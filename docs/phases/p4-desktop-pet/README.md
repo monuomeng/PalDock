@@ -24,7 +24,7 @@
 | ID | 优先 | 状态 | 要点 | 落点 | 备注 |
 |---|---|---|---|---|---|
 | P4-00 | 高 | ⬜ | **前置实验与素材**：透明置顶窗口、鼠标穿透、多屏与缩放、空闲占用、通知点击回调实测；动画格式；自己的占位形象与形象包导入格式 | `apps/desktop`、`findings.md` | 要在 Windows 实机上跑 |
-| P4-10 | 高 | 🔄 | **管理窗口界面改版**：统一样式变量与组件，重做对话页、会话切换、任务页；先出界面稿给你选 | `apps/desktop/static/style.css`、`apps/desktop/renderer/src/views/` | 2026-11-26 出了三个方向的对话页界面稿，等你选 |
+| P4-10 | 高 | 🧪 | **管理窗口界面改版**：统一样式变量与组件，重做对话页、会话切换、任务页；先出界面稿给你选 | `apps/desktop/static/style.css`、`apps/desktop/renderer/src/views/` | 2026-11-26 选定方案 A；`f5e90f4` 对话页三栏 + `chat.overview`，之后任务页列表 + 详情、Ctrl+K 快速切换；`scripts/p4/ui-preview.mjs` 浏览器预览截图（深浅色）。待你在 Electron 里实看；计划节点的竖线时间轴（界面稿里的样子）还没做 |
 | P4-01 | 高 | ⬜ | **托盘与生命周期模式**（默认托盘常驻） | `apps/desktop/src`、设置页 | |
 | P4-02 | 高 | ⬜ | **提醒投递与系统通知**：一个事项只打断一次，点开回到原对话 | `packages/application/src/delivery.ts`、`apps/desktop/src/notifications.ts` | |
 | P4-09 | 高 | ⬜ | **免打扰与紧急例外** | `packages/domain/src/focus.ts`、MCP 桥、渠道命令 | |

@@ -68,7 +68,7 @@ body { font: 14px/1.6 var(--font); margin: 0; color: var(--fg); background: var(
 #connection.ok::before { content: "● "; color: var(--ok); }
 #connection.down { color: var(--danger); font-weight: 600; }
 main { padding: 20px 28px 48px; max-width: 1180px; width: 100%; background: var(--bg); flex: 1 1 auto; min-height: 0; overflow-y: auto; }
-main[data-view="chat"] { padding: 0; max-width: none; }
+main[data-view="chat"], main[data-view="tasks"], main[data-view="task"] { padding: 0; max-width: none; }
 
 h2 { font-size: 18px; margin: 4px 0 12px; }
 h3 { font-size: 15px; margin: 20px 0 8px; }
@@ -150,6 +150,38 @@ pre.output { max-height: 360px; overflow: auto; }
 .progress .active { background: var(--accent); }
 .progress .bad { background: var(--danger); }
 .chat-side details { font-size: 13px; }
+.chat-side .asking .actions button, .composer button { white-space: nowrap; }
+
+/* Ctrl+K 快速切换会话 */
+dialog.switcher { width: min(620px, calc(100vw - 32px)); margin-top: 12vh; padding: 0; border: none; border-radius: 14px; background: var(--bg); color: var(--fg); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25); }
+dialog.switcher::backdrop { background: rgba(20, 24, 30, 0.45); }
+dialog.switcher input { border: none; border-bottom: 1px solid var(--border); border-radius: 0; padding: 14px 18px; font-size: 16px; }
+dialog.switcher input:focus-visible { outline: none; }
+dialog.switcher ul { list-style: none; margin: 0; padding: 8px; max-height: 50vh; overflow-y: auto; }
+.switcher-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding: 8px 10px; border-radius: var(--radius-sm); cursor: pointer; }
+.switcher-item[aria-selected="true"] { background: var(--accent-soft); }
+.switcher-item .name { font-weight: 500; }
+.switcher-item .preview { grid-column: 1 / -1; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.switcher-keys { margin: 0; padding: 8px 18px; border-top: 1px solid var(--border); }
+
+/* 列表 + 详情（任务页） */
+.split { display: grid; grid-template-columns: 320px minmax(0, 1fr); height: 100%; min-height: 520px; }
+.split > * { min-height: 0; overflow-y: auto; }
+.split-list { background: var(--sidebar); border-right: 1px solid var(--border); padding: 16px 12px; display: flex; flex-direction: column; gap: 12px; }
+.split-list h2 { margin: 0; font-size: 15px; }
+.split-list .list-foot { margin-top: auto; padding-top: 12px; }
+.split-main { background: var(--bg); padding: 20px 28px 48px; }
+.split-main > .empty { margin-top: 40px; text-align: center; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { min-height: 30px; padding: 2px 12px; border-radius: 15px; font-size: 13px; }
+.chip[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.task-detail h2 { font-size: 20px; }
+.task-detail .facts { background: var(--panel); border-radius: var(--radius); padding: 10px 14px; }
+details.run, .plan-nodes { border-radius: var(--radius); }
+table.tasks th { font-size: 12px; color: var(--muted); font-weight: 500; }
+@media (max-width: 900px) {
+  .split { grid-template-columns: minmax(0, 1fr); height: auto; }
+}
 @media (max-width: 1100px) {
   .chat { grid-template-columns: 220px minmax(0, 1fr); }
   .chat-side { grid-column: 1 / -1; border-left: none; border-top: 1px solid var(--border); }

@@ -57,7 +57,14 @@ const overview = [
   { session: sessions[2], workspaceName: 'PalDock', waiting: false, unread: 1, last: { body: '打包 0.3.8 完成', at: at(49) } },
   { session: sessions[3], workspaceName: '博客', waiting: false, unread: 0, last: null },
 ];
-const fixtures = { 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': [{}, {}], 'notice.ack': null, 'task.list': [] };
+const task = (id, title, status, min, origin = null) => ({ id, workspaceId: 'w1', title, goal: title, status, checkCommand: null, checkConfirmedAt: null, originConversationId: origin, continuedFromTaskId: null, integrationBranch: null, integrationWorktree: null, integrationBase: null, kind: 'work', version: 1, createdAt: at(min), updatedAt: at(min) });
+const taskList = [
+  { task: task('task1', '界面改版', 'waiting_approval', 14), subtaskStatus: 'waiting_approval', latestRunStatus: 'waiting_approval', lastActivityAt: at(4) },
+  { task: task('task2', '托盘与生命周期', 'queued', 10), subtaskStatus: 'queued', latestRunStatus: null, lastActivityAt: at(10) },
+  { task: task('task3', '打包 0.3.8', 'succeeded', 60, 'c1'), subtaskStatus: 'succeeded', latestRunStatus: 'succeeded', lastActivityAt: at(49) },
+];
+const taskDetail = { task: taskList[0].task, workspace: workspaces[0], subtask: null, runs: [], actions: { cancel: true, review: false, continueFrom: false, restart: false, resume: false, abandon: false }, plan };
+const fixtures = { 'task.get': taskDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': [{}, {}], 'notice.ack': null, 'task.list': taskList };
 
 const stub = `window.paldock = {
   request: async (name) => { const f = ${JSON.stringify(fixtures)}; return name in f ? { ok: true, value: f[name] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; },
@@ -81,10 +88,15 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: dark ? 'dark' : 'light' });
 page.on('pageerror', (e) => console.error('页面错误', e.message));
-for (const view of ['chat', 'tasks', 'attention']) {
+for (const view of ['chat', 'tasks', 'task/task1', 'attention']) {
   await page.goto(`${url}#/${view}`);
   await page.waitForTimeout(600);
-  await page.screenshot({ path: join(out, `${view}${dark ? '-dark' : ''}.png`) });
+  await page.screenshot({ path: join(out, `${view.replace('/', '-')}${dark ? '-dark' : ''}.png`) });
 }
+await page.goto(`${url}#/chat`);
+await page.waitForTimeout(400);
+await page.keyboard.press('Control+k');
+await page.waitForTimeout(300);
+await page.screenshot({ path: join(out, `switcher${dark ? '-dark' : ''}.png`) });
 await browser.close();
 server.close();

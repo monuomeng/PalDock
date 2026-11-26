@@ -3,6 +3,7 @@ import { bridge, call, type HostStatus } from './api.js';
 import { h } from './dom.js';
 import { appendLive, clearLive } from './live-output.js';
 import { currentRoute, type Route } from './router.js';
+import { installSwitcher } from './switcher.js';
 import { attentionView } from './views/attention.js';
 import { autoDecisionsView } from './views/auto-decisions.js';
 import { chatView } from './views/chat.js';
@@ -91,7 +92,7 @@ async function buildView(route: Route): Promise<HTMLElement> {
     case 'task': {
       const { element, ids } = await taskDetailView(route.taskId, route.runId, scheduleRender);
       detailScope = ids;
-      return element;
+      return tasksView({ taskId: route.taskId, detail: element });
     }
   }
 }
@@ -178,6 +179,10 @@ function onEvent(event: PersistentEvent): void {
 }
 
 window.addEventListener('hashchange', () => void renderRoute(currentRoute()));
+installSwitcher(() => {
+  const route = currentRoute();
+  return 'workspaceId' in route ? route.workspaceId : undefined;
+});
 bridge().onStatus(showStatus);
 bridge().onEvent(onEvent);
 bridge().onEphemeral((event) => {
