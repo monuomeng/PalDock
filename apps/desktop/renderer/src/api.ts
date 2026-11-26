@@ -16,7 +16,12 @@ interface Bridge {
   onEphemeral(listener: (event: EphemeralEvent) => void): () => void;
   onStatus(listener: (status: HostStatus) => void): () => void;
   debugCrashService(): Promise<void>;
+  /** 桌面外壳的设置（P4-01）：生命周期模式；packaged 为假时不写开机启动项（开发版）。 */
+  desktopSettings(): Promise<{ lifecycle: LifecycleMode; packaged: boolean } | undefined>;
+  setLifecycle(mode: LifecycleMode): Promise<void>;
 }
+
+export type LifecycleMode = 'exit' | 'tray' | 'login';
 
 /** 主进程推送的连接状态（apps/desktop/src/main.ts 的 publishStatus）。 */
 export type HostStatus =

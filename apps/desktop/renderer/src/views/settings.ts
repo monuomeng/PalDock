@@ -12,7 +12,7 @@ import type {
   RemoteApprovalLevel,
   WorkspaceRecord,
 } from '@paldock/contracts';
-import { call } from '../api.js';
+import { bridge, call, type LifecycleMode } from '../api.js';
 import { field, h } from '../dom.js';
 import { time } from '../format.js';
 
@@ -45,6 +45,7 @@ export async function settingsView(rerender: () => void): Promise<HTMLElement> {
     call('workspace.list', {}),
     call('agent.settings', {}),
   ]);
+  const desktop = await bridge().desktopSettings();
   const overrides = await Promise.all(workspaces.map((w) => call('agent.overrides', { workspaceId: w.id })));
   const error = h('p', { class: 'error', role: 'alert' });
   /** 执行一个修改，失败时显示原因；成功后重绘（拒绝配对等操作不产生事件）。 */
@@ -63,6 +64,7 @@ export async function settingsView(rerender: () => void): Promise<HTMLElement> {
     { 'aria-labelledby': 'settings-title' },
     h('h2', { id: 'settings-title' }, '设置'),
     error,
+    desktop ? lifecycleSection(desktop, act) : null,
     agentSection(agents, workspaces, overrides, act),
     h('h3', {}, '外部渠道'),
     h('p', { class: 'hint' }, '凭据保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串），不会显示或写入日志。'),
@@ -315,5 +317,26 @@ function groupSection(groups: ConversationRecord[], act: Act): HTMLElement {
   );
 }
 
+const LIFECYCLE_CHOICES: [LifecycleMode, string, string][] = [
+  ['tray', '关窗口后留在托盘（默认）', '任务、飞书和 Telegram 继续运行；右键托盘图标「退出」才完全退出。'],
+  ['login', '开机启动，直接进托盘', '登录 Windows 后在后台启动，不弹窗口；不会自动恢复高风险任务。'],
+  ['exit', '关窗口时退出', '关掉窗口就停止服务，外部渠道也收不到消息。'],
+];
 
-
+/** 运行方式（P4-01）：关窗口后留在托盘、开机启动、关窗口时退出。 */
+function lifecycleSection(desktop: { lifecycle: LifecycleMode; packaged: boolean }, act: (run: () => Promise<unknown>) => () => Promise<void>): HTMLElement {
+  return h(
+    'fieldset',
+    { class: 'lifecycle' },
+    h('legend', {}, '运行方式'),
+    ...LIFECYCLE_CHOICES.map(([mode, label, hint]) =>
+      h(
+        'label',
+        { class: 'choice' },
+        h('input', { type: 'radio', name: 'lifecycle', value: mode, checked: mode === desktop.lifecycle, onchange: act(() => bridge().setLifecycle(mode)) }),
+        h('span', {}, h('strong', {}, label), h('span', { class: 'hint' }, hint)),
+      ),
+    ),
+    desktop.packaged ? null : h('p', { class: 'hint' }, '开发版不写开机启动项，装好的版本才生效。'),
+  );
+}

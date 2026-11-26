@@ -21,4 +21,6 @@ contextBridge.exposeInMainWorld('paldock', {
   onEphemeral: (listener: Listener) => subscribe('paldock:ephemeral', listener),
   onStatus: (listener: Listener) => subscribe('paldock:status', listener),
   debugCrashService: () => ipcRenderer.invoke('paldock:debug:crash'),
+  desktopSettings: () => ipcRenderer.invoke('paldock:desktop:get'),
+  setLifecycle: (mode: string) => ipcRenderer.invoke('paldock:desktop:setLifecycle', mode),
 });

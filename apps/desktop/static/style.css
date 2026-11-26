@@ -228,3 +228,9 @@ table.agents { border-collapse: collapse; margin: 8px 0 12px; width: 100%; }
 table.agents th, table.agents td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
 .isolation.not_isolated, .isolation.unverified { color: var(--warn-fg); background: var(--warn-bg); font-weight: 600; }
 .isolation.read_only, .isolation.isolated { color: var(--ok); }
+
+/* 设置 → 运行方式 */
+fieldset.lifecycle { display: flex; flex-direction: column; gap: 4px; padding: 8px 16px 12px; }
+label.choice { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; margin-top: 6px; font-weight: normal; cursor: pointer; }
+label.choice input { margin-top: 5px; }
+label.choice > span { display: flex; flex-direction: column; }

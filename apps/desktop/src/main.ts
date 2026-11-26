@@ -7,9 +7,11 @@ import { P2_DEFAULTS } from '@paldock/domain';
 import { IpcClient } from '@paldock/platform';
 import { APP_ORIGIN, registerAppScheme, serveRenderer } from './app-protocol.js';
 import { defaultDataRoot, installDirOf, rejectDataRoot } from './data-root.js';
+import { LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWindowClose, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
 import { startPowerDiagnostics } from './power-diagnostics.js';
 import { watchPresence } from './presence.js';
 import { ServiceHost, type HostStatus } from './service-host.js';
+import { AppTray } from './tray.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const STATIC_DIR = join(here, '..', 'static');
@@ -26,11 +28,47 @@ let window: BrowserWindow | undefined;
 let host: ServiceHost | undefined;
 // 整个应用生命周期复用一个客户端：服务重启后用新的管道名和令牌重连，事件序号由客户端自己记住
 const client = new IpcClient(
-  (event: PersistentEvent) => sendToRenderer('paldock:event', event),
+  (event: PersistentEvent) => {
+    sendToRenderer('paldock:event', event);
+    refreshTray();
+  },
   (event: EphemeralEvent) => sendToRenderer('paldock:ephemeral', event),
 );
 let connected = false;
 let dataRoot: string | undefined;
+let tray: AppTray | undefined;
+/** 托盘菜单「退出」或系统关机：关窗口不再拦成隐藏。 */
+let quitting = false;
+const settingsPath = () => join(app.getPath('userData'), 'desktop-settings.json');
+let settings: DesktopSettings = loadDesktopSettings(settingsPath());
+
+function setLifecycle(mode: LifecycleMode): void {
+  settings = { ...settings, lifecycle: mode };
+  saveDesktopSettings(settingsPath(), settings);
+  // 开发版（没打包）不写登录项，免得把 electron.exe 加进开机启动
+  if (app.isPackaged) app.setLoginItemSettings(loginItemFor(mode));
+  tray?.rebuildMenu();
+}
+
+/** 托盘图标的数量：等你处理的事（「待我处理」）和在跑的任务；事件多时合并成一秒一次。 */
+let trayTimer: NodeJS.Timeout | undefined;
+function refreshTray(): void {
+  if (trayTimer) return;
+  trayTimer = setTimeout(() => {
+    trayTimer = undefined;
+    if (!connected) return tray?.update(0, 0, false);
+    void Promise.all([client.request('attention.list', {}), client.request('task.list', { limit: 200 })])
+      .then(([items, tasks]) => tray?.update(items.length, tasks.filter((t) => t.subtaskStatus === 'running' || t.subtaskStatus === 'queued').length, true))
+      .catch(() => {});
+  }, 1000);
+}
+
+function showWindow(): void {
+  if (!window || window.isDestroyed()) createWindow();
+  if (window!.isMinimized()) window!.restore();
+  window!.show();
+  window!.focus();
+}
 
 /**
  * 数据根由用户选择（可选 D 盘）。userData 下只存一个指向数据根的 bootstrap.json；
@@ -94,6 +132,7 @@ async function onHostStatus(status: HostStatus): Promise<void> {
   if (generation !== statusGeneration) return;
   connected = true;
   publishStatus({ state: 'connected', interruptedRuns: status.interruptedRuns, dataRoot });
+  refreshTray();
 }
 
 function fromOurRenderer(event: IpcMainInvokeEvent): boolean {
@@ -122,6 +161,12 @@ function registerIpc(): void {
     const picked = await dialog.showOpenDialog(window, { title: '选择项目（git 仓库根目录）', properties: ['openDirectory'] });
     return picked.canceled ? undefined : picked.filePaths[0];
   });
+  // 桌面外壳自己的设置（生命周期模式），不经本地服务
+  ipcMain.handle('paldock:desktop:get', (event) => (fromOurRenderer(event) ? { lifecycle: settings.lifecycle, packaged: app.isPackaged } : undefined));
+  ipcMain.handle('paldock:desktop:setLifecycle', (event, mode: unknown) => {
+    if (!fromOurRenderer(event) || !LIFECYCLE_MODES.includes(mode as LifecycleMode)) throw new Error('不允许的请求');
+    setLifecycle(mode as LifecycleMode);
+  });
   if (!app.isPackaged) {
     ipcMain.handle('paldock:debug:crash', (event) => {
       if (fromOurRenderer(event)) host?.crashForTesting();
@@ -146,15 +191,24 @@ function createWindow(): void {
   // 禁止导航和新窗口：页面只能是本地打包的管理界面
   window.webContents.on('will-navigate', (e) => e.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // 托盘常驻时关窗口只是隐藏；第一次提示一句服务还在跑
+  window.on('close', (event) => {
+    const { action, hint } = onWindowClose(settings, quitting);
+    if (action === 'quit') return;
+    event.preventDefault();
+    window?.hide();
+    if (hint) {
+      tray?.hint();
+      settings = { ...settings, closeHintShown: true };
+      saveDesktopSettings(settingsPath(), settings);
+    }
+  });
   void window.loadURL(RENDERER_URL);
 }
 
 async function boot(): Promise<void> {
   if (!app.requestSingleInstanceLock()) return app.quit();
-  app.on('second-instance', () => {
-    if (window?.isMinimized()) window.restore();
-    window?.focus();
-  });
+  app.on('second-instance', () => showWindow());
   await app.whenReady();
 
   dataRoot = await resolveDataRoot();
@@ -164,23 +218,29 @@ async function boot(): Promise<void> {
   serveRenderer(STATIC_DIR);
   registerIpc();
   if (process.env.PALDOCK_DIAGNOSTICS === '1') startPowerDiagnostics(dataRoot);
-  createWindow();
+  tray = new AppTray(STATIC_DIR, { open: showWindow, quit: () => app.quit(), mode: () => settings.lifecycle, setMode: setLifecycle });
+  if (!startsHidden(process.argv, settings.lifecycle)) createWindow();
   host = new ServiceHost(dataRoot, (status) => void onHostStatus(status).catch(() => {}));
   host.start();
   watchPresence(powerMonitor, P2_DEFAULTS.idleThresholdSeconds, (presence) => host?.setPresence(presence));
 
-  // 生命周期模式 1「随界面退出」：关闭窗口即通知服务收尾后退出
-  let quitting = false;
+  // 退出（托盘菜单、随界面退出模式下关窗口、系统关机）：先让服务收尾再退出
+  let stopping = false;
   app.on('before-quit', (event) => {
-    if (quitting) return;
-    event.preventDefault();
     quitting = true;
+    if (stopping) return;
+    event.preventDefault();
+    stopping = true;
+    tray?.destroy();
     void client
       .close()
       .then(() => host?.stop())
       .finally(() => app.quit());
   });
-  app.on('window-all-closed', () => app.quit());
+  // 托盘常驻时窗口全关也不退出
+  app.on('window-all-closed', () => {
+    if (settings.lifecycle === 'exit') app.quit();
+  });
 }
 
 void boot();
