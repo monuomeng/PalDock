@@ -16,7 +16,7 @@
 | [P1 本地最小产品](phases/p1-local-mvp/README.md) | 桌面 + 本地任务 + Codex | ✅ 完成 | 4 项全部完成 |
 | [P2 外部渠道](phases/p2-external-channels/README.md) | 飞书、Telegram 单聊与授权群聊 | 🟡 已合入，部分待实机 | 10 项：6 完成，3 待实机，1 部分完成 |
 | [P3 多助手协作](phases/p3-multi-assistant/README.md) | Codex + Claude 开发/测试/文档分工、协调助手主会话、对话里审批 | 🧪 待实机 | 12 项（P3-00…P3-11）2026-11-25 开发完成，之后追加到 0.3.8（对话里审批）；以 Willem 实测结果为准，待合并 |
-| [P4 桌面入口与打扰规则](phases/p4-desktop-pet/README.md) | 管理窗口界面改版、托盘与生命周期、提醒投递与免打扰、桌宠与气泡、对外 MCP、渠道里切换会话 | 📝 计划中 | 草案 P4-00…P4-10（[plan.md](phases/p4-desktop-pet/plan.md)，待审） |
+| [P4 桌面入口与打扰规则](phases/p4-desktop-pet/README.md) | 管理窗口界面改版、托盘与生命周期、提醒投递与免打扰、桌宠与气泡、对外 MCP、渠道里切换会话 | 🔄 进行中 | 11 项（P4-00…P4-10），2026-11-26 开工，先做界面改版 |
 | [P5 个人事务与项目跟进](phases/p5-personal-assistant/README.md) | 个人待办与优先级、显式偏好、项目阶段与关注规则、回来接着做、简报与陪伴风格 | ⬜ 未开始 | 候选 P5-00…P5-10，分三个切片 |
 | [P6 稳定与发布](phases/p6-stability-release/README.md) | 安装升级卸载、诊断、兼容矩阵、备份恢复、授权审查；个人数据迁移与提醒补测 | ⬜ 未开始 | |
 
