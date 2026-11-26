@@ -8,6 +8,7 @@ import type {
   ChannelProvider,
   ChannelState,
   ConversationRecord,
+  ExternalClientRecord,
   PairingRecord,
   RemoteApprovalLevel,
   WorkspaceRecord,
@@ -38,13 +39,14 @@ const LEVEL_LABEL: Record<RemoteApprovalLevel, string> = {
  * 凭据只写不读：输入框留空表示不修改，保存后立即清空。
  */
 export async function settingsView(rerender: () => void): Promise<HTMLElement> {
-  const [overview, pairings, accounts, groups, workspaces, agents] = await Promise.all([
+  const [overview, pairings, accounts, groups, workspaces, agents, externalClients] = await Promise.all([
     call('channel.overview', {}),
     call('channel.pairings', {}),
     call('channel.accounts', {}),
     call('channel.groups', {}),
     call('workspace.list', {}),
     call('agent.settings', {}),
+    call('external.list', {}),
   ]);
   const desktop = await bridge().desktopSettings();
   const [overrides, models] = await Promise.all([Promise.all(workspaces.map((w) => call('agent.overrides', { workspaceId: w.id }))), modelLists()]);
@@ -73,6 +75,7 @@ export async function settingsView(rerender: () => void): Promise<HTMLElement> {
     pairingSection(pairings, act),
     accountSection(accounts, act),
     groupSection(groups, act),
+    externalSection(externalClients, workspaces, act, rerender),
   );
 }
 
@@ -347,5 +350,70 @@ function lifecycleSection(desktop: { lifecycle: LifecycleMode; packaged: boolean
       ),
     ),
     desktop.packaged ? null : h('p', { class: 'hint' }, '开发版不写开机启动项，装好的版本才生效。'),
+  );
+}
+
+/**
+ * 对外接口（试验）：给外部 MCP 客户端（Claude Desktop、claude CLI）用的令牌。令牌只在生成时显示一次，
+ * 库里只存哈希；每个令牌限定能看到的项目，可随时作废。外部客户端只能读、给会话发话，不能审批或确认计划。
+ */
+function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceRecord[], act: Act, rerender: () => void): HTMLElement {
+  const name = h('input', { type: 'text', placeholder: '例如：Claude Desktop', 'aria-label': '令牌名称', maxlength: '100' });
+  const picks = workspaces.map((w) => ({ w, box: h('input', { type: 'checkbox', 'aria-label': `开放 ${w.name}` }) }));
+  const result = h('div', {});
+  const create = async () => {
+    result.replaceChildren();
+    try {
+      const workspaceIds = picks.filter((p) => p.box.checked).map((p) => p.w.id);
+      const { token } = await call('external.create', { name: name.value.trim() || '外部客户端', workspaceIds });
+      const shown = h('input', { type: 'text', readonly: true, value: token, 'aria-label': '新令牌', size: '60' });
+      result.replaceChildren(
+        h('p', { class: 'hint' }, '令牌只显示这一次，请现在复制到外部客户端的配置里（环境变量 PALDOCK_EXTERNAL_TOKEN）。'),
+        shown,
+        h('button', { type: 'button', onclick: () => void navigator.clipboard.writeText(token) }, '复制'),
+        h('button', { type: 'button', onclick: rerender }, '完成'),
+      );
+      shown.select();
+    } catch (e) {
+      result.replaceChildren(h('p', { class: 'error', role: 'alert' }, (e as Error).message));
+    }
+  };
+  const label = (c: ExternalClientRecord) =>
+    c.workspaceIds.map((id) => workspaces.find((w) => w.id === id)?.name ?? '（已删除的项目）').join('、') || '（没有开放项目）';
+  return h(
+    'div',
+    {},
+    h('h3', {}, '对外接口（试验）'),
+    h(
+      'p',
+      { class: 'hint' },
+      '让 Claude Desktop 等外部 MCP 客户端读项目、会话和任务，并给协调助手发话。外部客户端不能审批、确认计划或改文件；每次调用都记审计。',
+    ),
+    clients.length === 0
+      ? h('p', { class: 'empty' }, '还没有令牌。')
+      : h(
+          'div',
+          { class: 'facts' },
+          ...clients.flatMap((c) => [
+            h('dt', {}, c.name),
+            h(
+              'dd',
+              {},
+              `${label(c)} · 生成于 ${time(c.createdAt)}${c.lastUsedAt ? ` · 最近使用 ${time(c.lastUsedAt)}` : ''} `,
+              c.revokedAt
+                ? h('span', { class: 'hint' }, `已作废（${time(c.revokedAt)}）`)
+                : h('button', { type: 'button', class: 'danger', onclick: act(() => call('external.revoke', { id: c.id })) }, '作废'),
+            ),
+          ]),
+        ),
+    h(
+      'fieldset',
+      {},
+      h('legend', {}, '生成新令牌'),
+      h('label', {}, '名称 ', name),
+      workspaces.length === 0 ? h('p', { class: 'empty' }, '还没有项目。') : h('div', {}, ...picks.map(({ w, box }) => h('label', {}, box, ` ${w.name}`))),
+      h('button', { type: 'button', class: 'primary', onclick: () => void create() }, '生成'),
+      result,
+    ),
   );
 }

@@ -1,11 +1,16 @@
+import { rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, IntegrationService, RecoveryService, GitOpsService, McpGateway, PlanService, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, RecoveryService, GitOpsService, McpGateway, PlanService, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
   CommandArgs,
+  EXTERNAL_ENDPOINT_FILE,
   SCHEMA_VERSION,
+  type ExternalClientRecord,
+  type ExternalEndpoint,
   type CommandName,
   type EphemeralEvent,
   type ErrorCode,
@@ -67,12 +72,16 @@ const eventFrames = (events: PersistentEvent[]) =>
  */
 export class LocalService {
   private readonly clients = new Set<Socket>();
+  /** 所有连接（含 MCP 桥和对外 MCP 服务）：退出时一并断开，否则 server.close() 要等外部客户端自己断开。 */
+  private readonly sockets = new Set<Socket>();
   private server: Server | undefined;
 
   private handlers!: Handlers;
   private supervisor!: RunSupervisor;
   private channels!: ChannelService;
   private mcp!: McpGateway;
+  private external!: ExternalMcpService;
+  private endpointFile: string | undefined;
   private scheduler!: TaskGraphScheduler;
   private gate!: ReviewGate;
   private integration!: IntegrationService;
@@ -214,7 +223,8 @@ export class LocalService {
         publish,
         log,
       });
-      service.handlers = createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, {
+      service.external = new ExternalMcpService({ store, coordinator: service.coordinator, tasks });
+      service.handlers = createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, {
         version: SERVICE_VERSION,
         startedAt: new Date().toISOString(),
         interruptedRuns,
@@ -227,6 +237,9 @@ export class LocalService {
       // 重启前排定的简单计划自动确认重新排上（过了点的马上确认）
       plans.start();
       service.server = await listenIpc(ipcPath, (socket) => service.accept(socket));
+      // 对外 MCP 服务（试验）据此找到本机 IPC 端点；管道名不是秘密，连上后仍要外部客户端令牌
+      service.endpointFile = join(dataRoot, EXTERNAL_ENDPOINT_FILE);
+      writeFileSync(service.endpointFile, JSON.stringify({ ipcPath, pid: process.pid, serviceVersion: SERVICE_VERSION } satisfies ExternalEndpoint));
       log(`migration v${store.migration.from}→v${store.migration.to}, interrupted runs: ${interruptedRuns}`);
       return service;
     } catch (error) {
@@ -236,9 +249,12 @@ export class LocalService {
   }
 
   private accept(socket: Socket): void {
+    this.sockets.add(socket);
     let authed = false;
     /** MCP 桥的连接：只能列出、调用这个 Run 角色的工具，不加入事件广播。 */
     let mcp: McpCaller | undefined;
+    /** 对外 MCP 服务的连接（试验）：只能列出、调用对外工具。 */
+    let external: ExternalClientRecord | undefined;
     const helloTimer = setTimeout(() => socket.destroy(), HELLO_TIMEOUT_MS);
     const send = (frame: ServerFrame) => writeFrame(socket, frame);
     const drop = (reason: string) => {
@@ -249,6 +265,7 @@ export class LocalService {
     socket.on('close', () => {
       clearTimeout(helloTimer);
       this.clients.delete(socket);
+      this.sockets.delete(socket);
     });
     socket.on('error', () => socket.destroy());
 
@@ -258,11 +275,22 @@ export class LocalService {
       const frame = parsed.data;
 
       if (!authed && frame.kind === 'mcp_hello') {
-        mcp = this.mcp.authenticate(frame.token);
-        if (!mcp) return drop('mcp unauthorized');
+        // 外部客户端令牌带 pdx_ 前缀，Run 的一次性令牌没有
+        if (frame.token.startsWith('pdx_')) external = this.external.authenticate(frame.token);
+        else mcp = this.mcp.authenticate(frame.token);
+        if (!mcp && !external) return drop('mcp unauthorized');
         authed = true;
         clearTimeout(helloTimer);
         send({ kind: 'welcome', schemaVersion: SCHEMA_VERSION, serviceVersion: SERVICE_VERSION, headSeq: 0 });
+        return;
+      }
+      if (external) {
+        if (frame.kind !== 'mcp_list' && frame.kind !== 'mcp_call') return drop('external client sent a non-mcp frame');
+        const client = external;
+        const id = frame.id;
+        void this.externalCall(() => (frame.kind === 'mcp_list' ? this.external.tools() : this.external.call(client, frame.tool, frame.args))).then((outcome) =>
+          send('error' in outcome ? { kind: 'result', id, ok: false, error: outcome.error } : { kind: 'result', id, ok: true, value: outcome.value ?? null }),
+        );
         return;
       }
       if (mcp) {
@@ -320,6 +348,17 @@ export class LocalService {
     }
   }
 
+  /** 对外工具调用（可能要等协调助手回复）：业务错误原样返回，内部错误不带细节。 */
+  private async externalCall(run: () => unknown): Promise<Outcome> {
+    try {
+      return { value: await run() };
+    } catch (error) {
+      if (error instanceof CodedError) return { error: { code: error.code, message: error.message } };
+      this.log(`external call failed: ${(error as Error).name}`);
+      return { error: { code: 'internal', message: '内部错误' } };
+    }
+  }
+
   /** 按批读取并一次写出整批，减少系统调用。 */
   private replay(socket: Socket, afterSeq: number): void {
     for (let seq = afterSeq; ; ) {
@@ -351,6 +390,7 @@ export class LocalService {
   /** 正常退出：先停渠道（不再接收外部消息），再结束执行器进程树，让未结束的 Run 进入 interrupted 并落库，最后关闭连接、数据库和锁。 */
   async stop(): Promise<void> {
     this.delivery?.stop();
+    if (this.endpointFile) rmSync(this.endpointFile, { force: true });
     await this.channels.stop();
     this.coordinator.stop();
     this.approvals.stop();
@@ -358,8 +398,13 @@ export class LocalService {
     await this.supervisor.stop();
     await this.integration.idle();
     this.broadcast(this.store.interruptActiveWork('应用退出').events);
-    for (const client of this.clients) client.end();
+    for (const socket of this.sockets) socket.end();
+    // 外部客户端不一定配合关连接：给一点时间收尾，然后强制断开
+    const linger = setTimeout(() => {
+      for (const socket of this.sockets) socket.destroy();
+    }, 1000);
     await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
+    clearTimeout(linger);
     this.store.close();
     this.releaseLock();
   }

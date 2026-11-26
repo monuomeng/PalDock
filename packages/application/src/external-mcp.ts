@@ -1,0 +1,203 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import {
+  CodedError,
+  EXTERNAL_TOOLS,
+  externalToolDefinitions,
+  type ExternalClientRecord,
+  type ExternalToolName,
+  type McpToolDefinition,
+  type StorePort,
+} from '@paldock/contracts';
+import type { CoordinatorService } from './coordinator.js';
+import type { TaskService } from './task-service.js';
+
+export interface ExternalMcpDeps {
+  store: StorePort;
+  coordinator: CoordinatorService;
+  tasks: TaskService;
+  /** 等协调助手回复时的轮询间隔（测试里调小）。 */
+  pollMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const TOKEN_PREFIX = 'pdx_';
+const hashOf = (token: string) => createHash('sha256').update(token).digest('hex');
+
+/**
+ * 对外 MCP 接口（试验）：外部客户端令牌的生成、作废、认证，以及六个工具。
+ * 令牌只在生成时返回一次，库里只存 sha256；每个令牌限定能看到的项目，越界一律按「不存在」回。
+ * 只有读和 send_message（以用户身份对协调助手说一句话）；协调助手能做的事照旧受计划确认与审批约束。
+ * 每次认证和工具调用写一条审计（actor `external:<客户端 ID>`）。
+ */
+export class ExternalMcpService {
+  private readonly pollMs: number;
+  private readonly sleep: (ms: number) => Promise<void>;
+
+  constructor(private readonly deps: ExternalMcpDeps) {
+    this.pollMs = deps.pollMs ?? 500;
+    this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  }
+
+  // ---- 令牌（只在桌面有入口）----
+
+  list(): ExternalClientRecord[] {
+    return this.deps.store.externalClients.list();
+  }
+
+  create(name: string, workspaceIds: string[]): { client: ExternalClientRecord; token: string } {
+    const { store } = this.deps;
+    const unique = [...new Set(workspaceIds)];
+    for (const id of unique) if (!store.tasks.getWorkspace(id)) throw new CodedError('not_found', '项目不存在');
+    const token = `${TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`;
+    const client = store.externalClients.create({ name, tokenHash: hashOf(token), workspaceIds: unique });
+    store.audit.append('desktop', 'external.create', client.id, `projects:${unique.length}`);
+    return { client, token };
+  }
+
+  revoke(id: string): void {
+    if (!this.deps.store.externalClients.revoke(id)) throw new CodedError('not_found', '令牌不存在或已作废');
+    this.deps.store.audit.append('desktop', 'external.revoke', id, 'ok');
+  }
+
+  // ---- MCP ----
+
+  authenticate(token: string): ExternalClientRecord | undefined {
+    if (!token.startsWith(TOKEN_PREFIX)) return undefined;
+    const client = this.deps.store.externalClients.byTokenHash(hashOf(token));
+    this.deps.store.audit.append(client ? `external:${client.id}` : 'external:unknown', 'ext.hello', null, client ? 'ok' : 'denied:invalid_token');
+    if (client) this.deps.store.externalClients.touch(client.id);
+    return client;
+  }
+
+  tools(): McpToolDefinition[] {
+    return externalToolDefinitions();
+  }
+
+  async call(client: ExternalClientRecord, tool: string, rawArgs: unknown): Promise<unknown> {
+    const actor = `external:${client.id}`;
+    const audit = (target: string | null, result: string) => this.deps.store.audit.append(actor, `ext.${tool.slice(0, 64)}`, target, result);
+    // 每次调用都重新读令牌：桌面上作废后立即生效
+    const current = this.deps.store.externalClients.list().find((c) => c.id === client.id);
+    if (!current || current.revokedAt) {
+      audit(null, 'denied:revoked');
+      throw new CodedError('unauthorized', '令牌已作废');
+    }
+    if (!(tool in EXTERNAL_TOOLS)) {
+      audit(null, 'denied:unknown_tool');
+      throw new CodedError('bad_request', `没有这个工具：${tool}`);
+    }
+    const parsed = EXTERNAL_TOOLS[tool as ExternalToolName].args.safeParse(rawArgs ?? {});
+    if (!parsed.success) {
+      audit(null, 'denied:bad_args');
+      throw new CodedError('bad_request', parsed.error.issues[0]?.message ?? '参数错误');
+    }
+    const args = parsed.data as Record<string, unknown>;
+    const target = (args.sessionId ?? args.projectId ?? args.taskId ?? null) as string | null;
+    try {
+      const value = await this.dispatch(current, tool as ExternalToolName, args);
+      audit(target, tool === 'send_message' ? `ok:${(value as { status: string }).status}` : 'ok');
+      return value;
+    } catch (error) {
+      audit(target, `error:${error instanceof CodedError ? error.code : 'internal'}`);
+      throw error;
+    }
+  }
+
+  private async dispatch(client: ExternalClientRecord, tool: ExternalToolName, args: Record<string, unknown>): Promise<unknown> {
+    const { store, coordinator, tasks } = this.deps;
+    switch (tool) {
+      case 'list_projects':
+        return {
+          projects: client.workspaceIds
+            .map((id) => store.tasks.getWorkspace(id))
+            .filter((w) => w !== undefined)
+            .map((w) => ({ id: w.id, name: w.name, rootPath: w.rootPath })),
+        };
+      case 'list_sessions': {
+        const workspaceId = this.project(client, args.projectId as string);
+        return { sessions: coordinator.sessions(workspaceId).map((s) => ({ sessionId: s.sessionId, title: s.title, createdAt: s.createdAt })) };
+      }
+      case 'read_messages': {
+        const sessionId = this.sessionOf(client, args.sessionId as string);
+        return { messages: store.coordinator.recentMessages(sessionId, args.limit as number).map(messageView) };
+      }
+      case 'send_message':
+        return this.send(client, this.sessionOf(client, args.sessionId as string), args.text as string, args.waitSeconds as number);
+      case 'list_tasks': {
+        const workspaceId = this.project(client, args.projectId as string);
+        return {
+          tasks: store.tasks.listTasksOfWorkspace(workspaceId, args.limit as number).map(({ task, lastActivityAt }) => ({
+            id: task.id,
+            title: task.title,
+            status: task.status,
+            lastActivityAt,
+          })),
+        };
+      }
+      case 'get_task': {
+        const task = store.tasks.getTask(args.taskId as string);
+        if (!task || !client.workspaceIds.includes(task.workspaceId)) throw new CodedError('not_found', '任务不存在');
+        const detail = tasks.getTask(task.id);
+        return {
+          id: task.id,
+          title: task.title,
+          goal: task.goal,
+          status: task.status,
+          integrationBranch: task.integrationBranch,
+          plan: detail.plan && {
+            revision: detail.plan.plan.revision,
+            status: detail.plan.plan.status,
+            nodes: detail.plan.nodes.map(({ node, subtask, executor }) => ({
+              key: node.key,
+              title: node.title,
+              role: node.role,
+              executor,
+              dependsOn: node.dependsOn,
+              status: subtask?.status ?? 'not_started',
+              stage: subtask?.gateStage ?? null,
+              statusReason: subtask?.statusReason ?? null,
+            })),
+          },
+        };
+      }
+    }
+  }
+
+  /** 以用户身份说一句话并等协调助手处理完这次唤醒；超时返回 processing（消息已经进会话，不会丢）。 */
+  private async send(client: ExternalClientRecord, sessionId: string, text: string, waitSeconds: number) {
+    const { store, coordinator } = this.deps;
+    const lastMessageId = store.coordinator.recentMessages(sessionId, 1)[0]?.id ?? 0;
+    const lastWakeId = store.coordinator.listWakes(sessionId, 1)[0]?.id ?? 0;
+    coordinator.send(sessionId, text, `${client.id}:${randomUUID()}`);
+    const wake = store.coordinator.listWakes(sessionId, 5).find((w) => w.id > lastWakeId && w.trigger === 'user_message');
+    const deadline = Date.now() + waitSeconds * 1000;
+    const replies = () =>
+      store.coordinator
+        .recentMessages(sessionId, 50)
+        .filter((m) => m.id > lastMessageId && m.role === 'assistant')
+        .map(messageView);
+    for (;;) {
+      const state = wake && store.coordinator.listWakes(sessionId, 20).find((w) => w.id === wake.id)?.status;
+      if (state && state !== 'pending' && state !== 'running') {
+        return { status: state === 'done' ? 'replied' : state, replies: replies() };
+      }
+      if (Date.now() >= deadline) {
+        return { status: 'processing', replies: replies(), hint: '协调助手还在处理，稍后用 read_messages 读回复' };
+      }
+      await this.sleep(Math.min(this.pollMs, Math.max(0, deadline - Date.now())));
+    }
+  }
+
+  private project(client: ExternalClientRecord, projectId: string): string {
+    if (!client.workspaceIds.includes(projectId) || !this.deps.store.tasks.getWorkspace(projectId)) throw new CodedError('not_found', '项目不存在');
+    return projectId;
+  }
+
+  private sessionOf(client: ExternalClientRecord, sessionId: string): string {
+    const session = this.deps.store.coordinator.getMainSession(sessionId);
+    if (!session || !client.workspaceIds.includes(session.workspaceId)) throw new CodedError('not_found', '会话不存在');
+    return session.sessionId;
+  }
+}
+
+const messageView = (m: { id: number; role: string; body: string; createdAt: string }) => ({ id: m.id, role: m.role, text: m.body, createdAt: m.createdAt });

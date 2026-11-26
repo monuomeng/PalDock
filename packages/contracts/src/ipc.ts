@@ -14,6 +14,7 @@ import type { ModelOption } from './runtime.js';
 import type { AutoDecisionRecord, RecoveryItem } from './plans.js';
 import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView } from './project-settings.js';
 import { AgentModel, AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
+import type { ExternalClientRecord } from './external.js';
 
 /** 单帧上限；超长帧直接断开，防止本机客户端撑爆内存。 */
 export const MAX_FRAME_BYTES = 1024 * 1024;
@@ -119,6 +120,10 @@ export const CommandArgs = {
   'gitop.decide': z.object({ opId: Id, expectedVersion: Version, decision: z.enum(['confirm', 'cancel']), hunkIds: z.array(z.string().max(50)).max(2000).optional() }),
   /** 对话里问题下面的按钮（0.3.8）：按建议处理、都不要、只处理带目标的这一项（ref）。带版本，先到者为准。 */
   'question.decide': z.object({ questionId: Id, expectedVersion: Version, action: z.enum(['accept', 'reject', 'item']), ref: Id.optional() }),
+  /** 对外 MCP 接口的客户端令牌（试验）：只在桌面有入口；令牌只在生成时返回一次。 */
+  'external.list': z.object({}),
+  'external.create': z.object({ name: z.string().trim().min(1).max(100), workspaceIds: z.array(Id).max(100) }),
+  'external.revoke': z.object({ id: Id }),
   /** 远程审批等级只能在桌面修改：这条命令只在管理窗口里有入口，外部渠道没有对应命令。 */
   'workspace.setRemoteApprovalLevel': z.object({ workspaceId: Id, expectedVersion: Version, level: RemoteApprovalLevel }),
   /** worktree 准备命令（例如安装依赖），null 为取消；和远程审批等级一样只在桌面有入口。 */
@@ -227,6 +232,9 @@ export interface CommandResults {
   'workspace.resume': void;
   'gitop.decide': void;
   'question.decide': void;
+  'external.list': ExternalClientRecord[];
+  'external.create': { client: ExternalClientRecord; token: string };
+  'external.revoke': void;
   'workspace.setRemoteApprovalLevel': void;
   'workspace.setPrepareCommand': void;
   'channel.overview': ChannelOverview[];
