@@ -10,9 +10,10 @@ import {
 import { CheckCommand, type AgentOverrideRecord, type AgentSettings, type AttentionItem, type MessageRecord, type TaskDetail, type TaskSummary, type WorkspaceRecord } from './records.js';
 import type { ConversationDetail, MainSessionRecord, SessionOverview } from './conversations.js';
 import type { FocusView } from './focus.js';
+import type { ModelOption } from './runtime.js';
 import type { AutoDecisionRecord, RecoveryItem } from './plans.js';
 import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView } from './project-settings.js';
-import { AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
+import { AgentModel, AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
 
 /** 单帧上限；超长帧直接断开，防止本机客户端撑爆内存。 */
 export const MAX_FRAME_BYTES = 1024 * 1024;
@@ -154,10 +155,12 @@ export const CommandArgs = {
   'channel.groups': z.object({}),
   'channel.setGroupAllowed': z.object({ conversationId: Id, expectedVersion: Version, allowed: z.boolean() }),
   'agent.settings': z.object({}),
-  'agent.setExecutor': z.object({ role: AgentRole, expectedVersion: Version, executor: Executor }),
+  'agent.setExecutor': z.object({ role: AgentRole, expectedVersion: Version, executor: Executor, model: AgentModel.nullable().default(null) }),
+  /** 执行器里可选的模型（P4-11）：Codex 问 app-server（model/list），Claude 是 CLI 认的别名；都可以手填。 */
+  'agent.models': z.object({ executor: Executor }),
   'agent.overrides': z.object({ workspaceId: Id }),
   /** executor 为 null 时取消该项目对这个角色的覆盖。 */
-  'agent.setOverride': z.object({ workspaceId: Id, role: AgentRole, executor: Executor.nullable() }),
+  'agent.setOverride': z.object({ workspaceId: Id, role: AgentRole, executor: Executor.nullable(), model: AgentModel.nullable().default(null) }),
   /** 项目级助手设置（2026-11-26 已定）：只在桌面有入口。改成「直接在项目目录里改」要带 confirmDirect。 */
   'project.assistants': z.object({ workspaceId: Id }),
   'project.setMode': z.object({
@@ -236,6 +239,7 @@ export interface CommandResults {
   'channel.setGroupAllowed': void;
   'agent.settings': AgentSettings;
   'agent.setExecutor': void;
+  'agent.models': ModelOption[];
   'agent.overrides': AgentOverrideRecord[];
   'agent.setOverride': void;
   'project.assistants': ProjectAssistantsView;

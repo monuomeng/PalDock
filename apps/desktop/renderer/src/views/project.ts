@@ -2,6 +2,7 @@ import type { ApprovalStrictness, CommandArgsOf, Executor, Isolation, ProjectAss
 import { bridge, call } from '../api.js';
 import { h } from '../dom.js';
 import { navigate, projectLink } from '../router.js';
+import { modelInput, modelLists } from './model-picker.js';
 import { pausedBanner } from './paused.js';
 
 type Act = (run: () => Promise<unknown>) => () => Promise<void>;
@@ -46,7 +47,7 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     return h('section', {}, h('h2', {}, '项目'), h('p', { class: 'empty' }, '还没有项目。'), error, h('button', { type: 'button', class: 'primary', onclick: () => void pick() }, '选择项目目录…'));
   }
   const workspace = workspaces.find((w) => w.id === workspaceId) ?? workspaces[0]!;
-  const view = await call('project.assistants', { workspaceId: workspace.id });
+  const [view, models] = await Promise.all([call('project.assistants', { workspaceId: workspace.id }), modelLists()]);
   const act: Act = (run) => async () => {
     error.textContent = '';
     try {
@@ -68,6 +69,7 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     workspaceModeSection(view.workspace, act),
     modeSection(view, act),
     view.settings.mode === 'team' ? rolesSection(view, act) : null,
+    models,
     autoSection(view, act),
     prepareSection(view.workspace, act),
     remoteSection(view.workspace, act),
@@ -143,12 +145,12 @@ function rolesSection(view: ProjectAssistantsView, act: Act): HTMLElement {
       h(
         'thead',
         {},
-        h('tr', {}, h('th', {}, '启用'), h('th', {}, '角色'), h('th', {}, '执行器'), h('th', {}, '隔离方式'), h('th', {}, '审批'), h('th', {}, '跳过审阅'), h('th', {}, '检查')),
+        h('tr', {}, h('th', {}, '启用'), h('th', {}, '角色'), h('th', {}, '执行器'), h('th', {}, '模型'), h('th', {}, '隔离方式'), h('th', {}, '审批'), h('th', {}, '跳过审阅'), h('th', {}, '检查')),
       ),
       h(
         'tbody',
         {},
-        ...view.roles.map(({ profile, setting, executor, override, skipReview, check }) => {
+        ...view.roles.map(({ profile, setting, executor, override, model, skipReview, check }) => {
           const setRole = (patch: RolePatch, direct = false) =>
             act(() => call('project.setRole', { workspaceId: workspace.id, role: profile.role, expectedVersion: setting.version, ...patch, ...(direct ? { confirmDirect: true } : {}) }))();
           const enabled = h('input', { type: 'checkbox', checked: setting.enabled, 'aria-label': `启用${profile.displayName}` }) as HTMLInputElement;
@@ -173,9 +175,17 @@ function rolesSection(view: ProjectAssistantsView, act: Act): HTMLElement {
               'td',
               {},
               select(`${profile.displayName}的执行器`, { '': `跟随默认（${EXECUTOR_LABEL[profile.executor]}）`, codex: 'Codex', claude: 'Claude Code' }, override ?? '', (value) =>
-                void act(() => call('agent.setOverride', { workspaceId: workspace.id, role: profile.role, executor: (value || null) as Executor | null }))(),
+                void act(() => call('agent.setOverride', { workspaceId: workspace.id, role: profile.role, executor: (value || null) as Executor | null, model: null }))(),
               ),
               h('div', { class: 'hint' }, `实际：${EXECUTOR_LABEL[executor]}`),
+            ),
+            // 模型跟着执行器整组覆盖：改模型时把当前实际的执行器一起写成项目覆盖
+            h(
+              'td',
+              {},
+              modelInput(`${profile.displayName}的模型`, executor, model, (next) =>
+                void act(() => call('agent.setOverride', { workspaceId: workspace.id, role: profile.role, executor, model: next }))(),
+              ),
             ),
             h('td', {}, isolation),
             h('td', {}, select(`${profile.displayName}的审批严格度`, APPROVAL_OPTION, setting.approval, (approval) => void setRole({ approval }))),

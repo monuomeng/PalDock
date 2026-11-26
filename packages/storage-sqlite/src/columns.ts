@@ -33,7 +33,7 @@ export const COLUMNS = {
   ),
   session: cols(`id, kind, subtask_id AS subtaskId, role`),
   run: cols(
-    `id, subtask_id AS subtaskId, session_id AS sessionId, attempt, runtime, native_thread_id AS nativeThreadId,
+    `id, subtask_id AS subtaskId, session_id AS sessionId, attempt, runtime, model, native_thread_id AS nativeThreadId,
      native_turn_id AS nativeTurnId, resumes_run_id AS resumesRunId, role_session_id AS roleSessionId, status, failure_reason AS failureReason, purpose,
      version, started_at AS startedAt, ended_at AS endedAt`,
   ),
@@ -65,11 +65,11 @@ export const COLUMNS = {
   ),
   settings: cols(`provider, enabled, proxy_url AS proxyUrl, version`),
   agentProfile: cols(
-    `role, display_name AS displayName, description, prompt_version AS promptVersion, executor,
+    `role, display_name AS displayName, description, prompt_version AS promptVersion, executor, model,
      fallback_executor AS fallbackExecutor, workspace_access AS workspaceAccess, delivery_scope AS deliveryScope,
      max_run_minutes AS maxRunMinutes, max_concurrency AS maxConcurrency, version, updated_at AS updatedAt`,
   ),
-  agentOverride: cols(`workspace_id AS workspaceId, role, executor`),
+  agentOverride: cols(`workspace_id AS workspaceId, role, executor, model`),
   plan: cols(
     `id, task_id AS taskId, revision, status, proposed_by_run_id AS proposedByRunId, decision_note AS decisionNote,
      version, created_at AS createdAt, decided_at AS decidedAt, escalated_at AS escalatedAt, decided_via AS decidedVia,

@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type {
   McpServerSpec,
+  ModelOption,
   RunStartRequest,
   RuntimeAdapter,
   RuntimeApprovalDecision,
@@ -16,6 +17,12 @@ import type {
 import { killProcessTree, readFrames, writeFrame } from '@paldock/platform';
 import { claudeLoggedIn, claudeVersion, commandEnv, meetsMinimum, MIN_CLAUDE_VERSION, resolveClaudeCommand, type ClaudeCommand } from './discover.js';
 import { permissionResponse, resultEvent, toApprovalRequest, turnCheckFromTranscript, type ClaudeMessage } from './event-mapping.js';
+
+const CLAUDE_MODEL_ALIASES = [
+  ['opus', 'Opus（最新版）'],
+  ['sonnet', 'Sonnet（最新版）'],
+  ['haiku', 'Haiku（最新版）'],
+] as const;
 
 export interface ClaudeAdapterOptions {
   /** 设置里填写的 claude 可执行文件或 .js 入口；为空时在 PATH 上查找。 */
@@ -113,6 +120,11 @@ export class ClaudeAdapter implements RuntimeAdapter {
     return run;
   }
 
+  /** Claude CLI 认的模型别名（总是指向该系列的最新版）；完整模型名可以手填。 */
+  async listModels(): Promise<ModelOption[]> {
+    return CLAUDE_MODEL_ALIASES.map(([id, label]) => ({ id, label, isDefault: false }));
+  }
+
   /** 读会话记录核对指定的 turn；记录按工作目录分在 projects 下的子目录里，按 session_id 文件名找。 */
   async checkTurn(threadId: string, turnId: string): Promise<TurnCheck> {
     if (!SESSION_ID.test(threadId)) return { status: 'not_found' };
@@ -168,6 +180,7 @@ class ClaudeRun implements RuntimeRun {
       ...CLI_ARGS,
       ...mcpArgs(request.mcpServer),
       ...(request.resumeThreadId ? ['--resume', request.resumeThreadId] : []),
+      ...(request.model ? ['--model', request.model] : []),
     ];
     // posix 下 detached 让子进程成为进程组组长，便于整树结束
     const child = spawn(this.cmd.command, args, {

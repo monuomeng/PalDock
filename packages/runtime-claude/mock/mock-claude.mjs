@@ -106,7 +106,11 @@ async function runTurn(text, cwd) {
   // 子代理的输出带 parent_tool_use_id，宿主不应转发
   send({ type: 'stream_event', session_id: sessionId, parent_tool_use_id: 'toolu_sub', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '子代理' } } });
   delta('正在处理。');
-  if (text.includes('[mock:file-approval]')) {
+  if (text.includes('[mock:model]')) {
+    // 报告启动参数里的 --model（P4-11）
+    const at = args.indexOf('--model');
+    final = `model=${at >= 0 ? args[at + 1] : 'default'}`;
+  } else if (text.includes('[mock:file-approval]')) {
     const path = join(cwd, 'approved.txt');
     const decision = await ask('Write', { file_path: path, content: 'approved\n' });
     if (decision?.behavior === 'allow') writeFileSync(decision.updatedInput.file_path, 'approved\n');

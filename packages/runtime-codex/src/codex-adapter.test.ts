@@ -34,14 +34,14 @@ const adapter = (extraEnv: Record<string, string> = {}) =>
 /** 启动一次 Run，收集事件直到出现终态事件；onEvent 可在途中响应（例如批准审批）。 */
 async function runToEnd(
   prompt: string,
-  options: { codex?: CodexAdapter; resumeThreadId?: string; approve?: RuntimeApprovalDecision } = {},
+  options: { codex?: CodexAdapter; resumeThreadId?: string; model?: string; approve?: RuntimeApprovalDecision } = {},
 ) {
   const events: RuntimeEvent[] = [];
   let done!: () => void;
   const finished = new Promise<void>((resolve) => (done = resolve));
   const terminal = new Set(['completed', 'failed', 'interrupted', 'disconnected']);
   const started = (options.codex ?? adapter()).start(
-    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}) },
+    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.model ? { model: options.model } : {}) },
     (event) => {
       events.push(event);
       // 事件可能先于 start() 的返回值送达（同一批 I/O 里先处理了审批请求，CI 实测），所以经 started 回复
@@ -76,6 +76,18 @@ describe('Codex 适配器（模拟 app-server）', () => {
       usage: { inputTokens: 80, cacheReadTokens: 20, cacheWriteTokens: 0, outputTokens: 10 },
     });
     expect(existsSync(join(cwd, 'mock-change.txt'))).toBe(true);
+  });
+
+  it('模型（P4-11）：thread/start 与 thread/resume 带 model；可选列表来自 model/list，隐藏的不列', async () => {
+    const first = await runToEnd('[mock:model]', { model: 'gpt-mock' });
+    await first.finished;
+    expect(ofType(first.events, 'completed')[0]!.finalMessage).toBe('model=gpt-mock');
+    const threadId = ofType(first.events, 'thread')[0]!.threadId;
+    await run?.dispose();
+    const resumed = await runToEnd('[mock:model]', { model: 'gpt-mock-mini', resumeThreadId: threadId });
+    await resumed.finished;
+    expect(ofType(resumed.events, 'completed')[0]!.finalMessage).toBe('model=gpt-mock-mini');
+    expect(await adapter().listModels()).toEqual([{ id: 'gpt-mock', label: 'GPT Mock', isDefault: true }]);
   });
 
   it('用量只算这一次 Run：续做的 thread 累计里扣掉以前的 turn，重复上报不重复计', async () => {

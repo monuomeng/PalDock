@@ -398,20 +398,28 @@ export class RunSupervisor {
    * 子任务用哪个执行器：角色在项目里的执行器（项目覆盖优先）。只有一个适配器时直接用它。
    * 角色不在设置里（旧数据）时退回开发助手的设置。
    */
-  private executorOf(roleName: string, task: TaskRecord, mode: LiveRun['mode'], override?: Executor | null): { name: string; access?: WorkspaceAccess; label: string } {
-    const adapters = Object.values(this.deps.runtimes);
-    if (adapters.length === 1) return { name: adapters[0]!.name, label: roleName };
+  private executorOf(
+    roleName: string,
+    task: TaskRecord,
+    mode: LiveRun['mode'],
+    override?: Executor | null,
+  ): { name: string; model: string | null; access?: WorkspaceAccess; label: string } {
     const parsed = AgentRole.safeParse(roleName);
     const role = parsed.success ? parsed.data : 'developer';
+    // 模型属于执行器（P4-11）：只有实际用的执行器就是角色设置的那个时才带上设置的模型，否则用执行器默认
+    const resolved = this.deps.store.agents.resolveAgent(task.workspaceId, role);
+    const modelFor = (name: string) => (resolved?.executor === name ? resolved.model : null);
+    const adapters = Object.values(this.deps.runtimes);
+    if (adapters.length === 1) return { name: adapters[0]!.name, model: modelFor(adapters[0]!.name), label: roleName };
     const profile = this.deps.store.agents.getProfile(role)!;
     // 计划节点上指定的执行器（确认前可改）优先，其次单人模式的执行器、项目覆盖，最后角色默认
     // 只有主会话本身用单人设置；单人模式改完后的审阅（挂在对话任务上）照审阅角色的设置走
     const settings = mode === 'conversation' ? this.deps.store.projectSettings.get(task.workspaceId) : undefined;
     const solo = settings?.mode === 'solo';
-    const name = override ?? (solo ? settings!.soloExecutor : null) ?? this.deps.store.agents.resolveExecutor(task.workspaceId, role) ?? profile.executor;
+    const name = override ?? (solo ? settings!.soloExecutor : null) ?? resolved?.executor ?? profile.executor;
     // 能力检查按这次 Run 实际的隔离方式（只读按只读检查，其余按可写）
     const access = accessOf(this.policyOf(task, null, role, mode).isolation);
-    return { name, access, label: solo ? '单人助手' : profile.displayName };
+    return { name, model: modelFor(name), access, label: solo ? '单人助手' : profile.displayName };
   }
 
   /** 给这次 Run 签发 MCP 令牌（有效期为角色的单次时长上限再加 10 分钟），返回要注入的服务器。 */
@@ -450,6 +458,7 @@ export class RunSupervisor {
         subtaskId,
         sessionId,
         runtime: executor.name,
+        model: executor.model,
         ...(plan.threadId ? { nativeThreadId: plan.threadId } : {}),
         ...(plan.resumesRunId ? { resumesRunId: plan.resumesRunId } : {}),
         ...(plan.review ? { purpose: 'review' as const } : {}),
@@ -496,6 +505,7 @@ export class RunSupervisor {
           prompt: request.prompt,
           ...(request.resumeThreadId ? { resumeThreadId: request.resumeThreadId } : {}),
           ...(mcpServer ? { mcpServer } : {}),
+          ...(live.run.model ? { model: live.run.model } : {}),
           ...(request.instructions ? { instructions: request.instructions } : {}),
           ...(live.policy.isolation === 'readonly' ? { readOnly: true } : {}),
         },

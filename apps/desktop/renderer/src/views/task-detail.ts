@@ -199,7 +199,7 @@ function runView({ run, result, reviews, approvals, messages }: RunDetail, open:
 
 function runFacts(run: RunDetail['run']): HTMLElement[] {
   return [
-    ...fact('执行器', run.runtime),
+    ...fact('执行器', run.model ? `${run.runtime}（${run.model}）` : run.runtime),
     ...fact('原生会话', run.nativeThreadId ?? '—'),
     ...fact('turn', run.nativeTurnId ?? '—'),
     ...(run.resumesRunId ? fact('续做自', run.resumesRunId) : []),

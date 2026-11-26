@@ -112,6 +112,8 @@ export interface RunRecord {
   sessionId: string | null;
   attempt: number;
   runtime: string;
+  /** 这次 Run 用的模型（P4-11）；null 为执行器默认。 */
+  model: string | null;
   /** 原生会话（Codex thread）。同一子任务续做时沿用，重新开始时换新。 */
   nativeThreadId: string | null;
   /** 这次 Run 唯一对应的 turn，写入后不再修改；恢复核对只认它。 */
@@ -257,6 +259,8 @@ export interface AgentProfileRecord {
   description: string;
   promptVersion: number;
   executor: Executor;
+  /** 执行器里的模型（P4-11）；null 跟随执行器默认。 */
+  model: string | null;
   fallbackExecutor: Executor | null;
   workspaceAccess: WorkspaceAccess;
   /** 交付范围（glob，相对 worktree）；空表示整个 worktree。能否强制见能力检查，否则只由验收闸门核对。 */
@@ -272,6 +276,7 @@ export interface AgentOverrideRecord {
   workspaceId: string;
   role: AgentRole;
   executor: Executor;
+  model: string | null;
 }
 
 /** 一次 Run 的用量（主会话 + 子代理合计）。 */

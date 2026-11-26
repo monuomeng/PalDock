@@ -136,7 +136,8 @@ async function runTurn(thread, turn, text) {
 
   writeFileSync(join(thread.cwd, 'mock-change.txt'), `turn ${turn.id}\n`);
   for (const part of ['正在', '处理', '。完成。']) await say(part);
-  const finalMessage = '模拟执行完成：已写入 mock-change.txt。';
+  // 报告 thread 上的模型（P4-11）
+  const finalMessage = text.includes('[mock:model]') ? `model=${thread.model ?? 'default'}` : '模拟执行完成：已写入 mock-change.txt。';
   notify('item/completed', { ...base, item: { type: 'agentMessage', id: 'msg', text: finalMessage, phase: null }, completedAtMs: Date.now() });
 
   if (text.includes('[mock:crash-after-complete]')) {
@@ -172,15 +173,16 @@ const newTurn = () => ({ id: `turn_${randomUUID()}`, status: 'inProgress', items
 
 const handlers = {
   initialize: () => ({ userAgent: 'mock/0.0.0', codexHome: home, platformOs: process.platform }),
-  'thread/start': ({ cwd }) => {
-    const thread = { id: `thr_${randomUUID()}`, cwd, turns: [] };
+  'model/list': () => ({ data: [{ id: 'm1', model: 'gpt-mock', displayName: 'GPT Mock', isDefault: true }, { id: 'm2', model: 'gpt-mock-mini', displayName: 'GPT Mock mini', isDefault: false, hidden: true }] }),
+  'thread/start': ({ cwd, model }) => {
+    const thread = { id: `thr_${randomUUID()}`, cwd, turns: [], model: model ?? null };
     saveThread(thread);
     return { thread: { id: thread.id, turns: [] }, cwd, sandbox: { type: 'workspaceWrite' }, approvalPolicy: 'on-request' };
   },
-  'thread/resume': ({ threadId, cwd }) => {
+  'thread/resume': ({ threadId, cwd, model }) => {
     const thread = loadThread(threadId);
     if (!thread) throw Object.assign(new Error(`thread not found: ${threadId}`), { code: -32600 });
-    if (cwd) saveThread({ ...thread, cwd });
+    if (cwd || model) saveThread({ ...thread, ...(cwd ? { cwd } : {}), ...(model ? { model } : {}) });
     return { thread: { id: thread.id, turns: thread.turns } };
   },
   'thread/archive': ({ threadId }) => {

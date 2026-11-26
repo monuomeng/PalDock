@@ -88,6 +88,23 @@ describe('P3 按角色选执行器', () => {
     expect(third.runs.at(-1)!.run.runtime).toBe('claude');
   });
 
+  it('模型（P4-11）：角色设了模型，Run 记下并传给执行器；项目覆盖成别的执行器时不带过去', async () => {
+    await startService();
+    const settings = (await call('agent.settings', {})) as AgentSettings;
+    const dev = settings.agents.find((a) => a.profile.role === 'developer')!;
+    await call('agent.setExecutor', { role: 'developer', expectedVersion: dev.profile.version, executor: 'claude', model: 'opus' });
+    const first = await settled((await create('[mock:model] 报告模型')).task.id);
+    const run = first.runs.at(-1)!;
+    expect(run.run).toMatchObject({ runtime: 'claude', model: 'opus' });
+    expect(run.result?.finalMessage).toBe('model=opus');
+
+    await call('agent.setOverride', { workspaceId: first.workspace.id, role: 'developer', executor: 'codex' });
+    const second = await settled((await create('[mock:model] 再报告一次')).task.id);
+    expect(second.runs.at(-1)!.run).toMatchObject({ runtime: 'codex', model: null });
+    expect((await call('agent.models', { executor: 'claude' })).map((m) => m.id)).toContain('sonnet');
+    await expect(call('agent.setExecutor', { role: 'developer', expectedVersion: dev.profile.version + 1, executor: 'claude', model: '--dangerous' })).rejects.toMatchObject({ code: 'bad_request' });
+  });
+
   it('执行器不可用（Claude 未登录）时不启动，子任务阻塞并写明原因', async () => {
     await startService({ MOCK_CLAUDE_LOGGED_OUT: '1' });
     const settings = (await call('agent.settings', {})) as AgentSettings;

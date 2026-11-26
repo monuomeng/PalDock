@@ -32,8 +32,8 @@ import { applyTransition, insertWithEvent, newId, statusChanged, type Transition
 const SQL = {
   // 每次 Run 是独立尝试，attempt 在子任务内递增（走 UNIQUE (subtask_id, attempt) 索引）；旧 Run 及其证据保留
   insertRun: `
-    INSERT INTO runs (id, subtask_id, session_id, attempt, runtime, native_thread_id, resumes_run_id, status, started_at, purpose)
-    VALUES (?1, ?2, ?3, (SELECT coalesce(max(attempt), 0) + 1 FROM runs WHERE subtask_id = ?2), ?4, ?5, ?6, 'starting', ?7, ?8)
+    INSERT INTO runs (id, subtask_id, session_id, attempt, runtime, native_thread_id, resumes_run_id, status, started_at, purpose, model)
+    VALUES (?1, ?2, ?3, (SELECT coalesce(max(attempt), 0) + 1 FROM runs WHERE subtask_id = ?2), ?4, ?5, ?6, 'starting', ?7, ?8, ?9)
     RETURNING ${COLUMNS.run()}`,
   selectRun: `SELECT ${COLUMNS.run()} FROM runs WHERE id = ?`,
   selectRunsOfSubtask: `SELECT ${COLUMNS.run()} FROM runs WHERE subtask_id = ? ORDER BY attempt`,
@@ -149,6 +149,7 @@ export class RunRepository implements RunStorePort {
       input.resumesRunId ?? null,
       this.clock.iso(),
       input.purpose ?? 'work',
+      input.model ?? null,
     ];
     return insertWithEvent<RunRecord>(this.db, this.events, SQL.insertRun, params, (run) => ({
       type: 'run.created',

@@ -100,6 +100,12 @@ export const EXECUTORS = ['codex', 'claude'] as const;
 export const Executor = z.enum(EXECUTORS);
 export type Executor = z.infer<typeof Executor>;
 
+/**
+ * 执行器里的模型（P4-11）：Claude CLI 的 --model、Codex 的 thread model。不选为 null，跟随执行器自己的默认。
+ * 只认字母数字和 . _ : - [ ]，不能以 - 开头（作为命令行参数传给 CLI）。
+ */
+export const AgentModel = z.string().trim().min(1).max(80).regex(/^[A-Za-z0-9][A-Za-z0-9._:\-\[\]]*$/, '模型名只能包含字母、数字和 . _ : - [ ]');
+
 /** 角色对工作区的权限：不碰文件、只读、可写自己的 worktree。 */
 export const WORKSPACE_ACCESS = ['none', 'read', 'worktree_write'] as const;
 export const WorkspaceAccess = z.enum(WORKSPACE_ACCESS);

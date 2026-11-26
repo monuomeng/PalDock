@@ -20,19 +20,20 @@ const SQL = {
   selectProfiles: `SELECT ${COLUMNS.agentProfile()} FROM agent_profiles ORDER BY rowid`,
   selectProfile: `SELECT ${COLUMNS.agentProfile()} FROM agent_profiles WHERE role = ?`,
   setExecutor: `
-    UPDATE agent_profiles SET executor = ?, version = version + 1, updated_at = ? WHERE role = ? AND version = ?
+    UPDATE agent_profiles SET executor = ?, model = ?, version = version + 1, updated_at = ? WHERE role = ? AND version = ?
     RETURNING ${COLUMNS.agentProfile()}`,
   // 走主键 (workspace_id, role) 的前缀
   selectOverrides: `SELECT ${COLUMNS.agentOverride()} FROM agent_overrides WHERE workspace_id = ? ORDER BY role`,
   upsertOverride: `
-    INSERT INTO agent_overrides (workspace_id, role, executor, updated_at) VALUES (?1, ?2, ?3, ?4)
-    ON CONFLICT (workspace_id, role) DO UPDATE SET executor = ?3, updated_at = ?4
+    INSERT INTO agent_overrides (workspace_id, role, executor, model, updated_at) VALUES (?1, ?2, ?3, ?5, ?4)
+    ON CONFLICT (workspace_id, role) DO UPDATE SET executor = ?3, model = ?5, updated_at = ?4
     RETURNING ${COLUMNS.agentOverride()}`,
   deleteOverride: `DELETE FROM agent_overrides WHERE workspace_id = ? AND role = ?`,
   workspaceExists: `SELECT 1 AS found FROM workspaces WHERE id = ?`,
   // 项目覆盖优先；主键查找各一次
-  resolveExecutor: `
-    SELECT coalesce(o.executor, p.executor) AS executor
+  // 有项目覆盖时执行器和模型整组取覆盖的
+  resolveAgent: `
+    SELECT coalesce(o.executor, p.executor) AS executor, CASE WHEN o.executor IS NULL THEN p.model ELSE o.model END AS model
       FROM agent_profiles p LEFT JOIN agent_overrides o ON o.workspace_id = ?1 AND o.role = p.role
      WHERE p.role = ?2`,
 } as const;
@@ -54,11 +55,11 @@ export class AgentRepository implements AgentStorePort {
   }
 
   /** 改角色的默认执行器；先到者为准。 */
-  setExecutor(role: AgentRole, expectedVersion: number, executor: Executor): Change<AgentProfileRecord> {
+  setExecutor(role: AgentRole, expectedVersion: number, executor: Executor, model: string | null = null): Change<AgentProfileRecord> {
     return this.db.transaction(() => {
-      const row = this.db.get<ProfileRow>(SQL.setExecutor, executor, this.clock.iso(), role, expectedVersion);
+      const row = this.db.get<ProfileRow>(SQL.setExecutor, executor, model, this.clock.iso(), role, expectedVersion);
       if (!row) throw new CodedError(this.getProfile(role) ? 'conflict' : 'not_found', '角色不存在或已被修改');
-      return { record: toProfile(row), events: [this.events.append(role, { type: 'agent.profile_changed', payload: { executor } })] };
+      return { record: toProfile(row), events: [this.events.append(role, { type: 'agent.profile_changed', payload: { executor, model } })] };
     });
   }
 
@@ -67,16 +68,20 @@ export class AgentRepository implements AgentStorePort {
   }
 
   /** 项目覆盖没有并发冲突的顾虑（最后一次设置生效），不带版本号。 */
-  setOverride(workspaceId: string, role: AgentRole, executor: Executor | null): Change<AgentOverrideRecord | null> {
+  setOverride(workspaceId: string, role: AgentRole, executor: Executor | null, model: string | null = null): Change<AgentOverrideRecord | null> {
     return this.db.transaction(() => {
       if (!this.db.get(SQL.workspaceExists, workspaceId)) throw new CodedError('not_found', '项目不存在');
-      const record = executor ? this.db.get<AgentOverrideRecord>(SQL.upsertOverride, workspaceId, role, executor, this.clock.iso())! : null;
+      const record = executor ? this.db.get<AgentOverrideRecord>(SQL.upsertOverride, workspaceId, role, executor, this.clock.iso(), model)! : null;
       if (!executor) this.db.run(SQL.deleteOverride, workspaceId, role);
-      return { record, events: [this.events.append(workspaceId, { type: 'workspace.agent_override_changed', payload: { role, executor } })] };
+      return { record, events: [this.events.append(workspaceId, { type: 'workspace.agent_override_changed', payload: { role, executor, model: executor ? model : null } })] };
     });
   }
 
   resolveExecutor(workspaceId: string, role: AgentRole): Executor | undefined {
-    return this.db.get<{ executor: Executor }>(SQL.resolveExecutor, workspaceId, role)?.executor;
+    return this.resolveAgent(workspaceId, role)?.executor;
+  }
+
+  resolveAgent(workspaceId: string, role: AgentRole): { executor: Executor; model: string | null } | undefined {
+    return this.db.get<{ executor: Executor; model: string | null }>(SQL.resolveAgent, workspaceId, role);
   }
 }

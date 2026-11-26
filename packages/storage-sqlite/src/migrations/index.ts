@@ -22,6 +22,7 @@ import { currentWorkspaceSchema } from './017-current-workspace.js';
 import { commitScopeSchema } from './018-commit-scope.js';
 import { approvalQuestionsSchema } from './019-approval-questions.js';
 import { focusDeliveriesSchema } from './020-focus-deliveries.js';
+import { agentModelsSchema } from './021-agent-models.js';
 
 export interface Migration {
   version: number;
@@ -51,6 +52,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 18, name: 'commit-scope', sql: commitScopeSchema },
   { version: 19, name: 'approval-questions', sql: approvalQuestionsSchema },
   { version: 20, name: 'focus-deliveries', sql: focusDeliveriesSchema },
+  { version: 21, name: 'agent-models', sql: agentModelsSchema },
 ];
 
 export interface MigrateResult {

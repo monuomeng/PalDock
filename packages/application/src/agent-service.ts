@@ -5,6 +5,7 @@ import {
   type AgentOverrideRecord,
   type AgentSettings,
   type Executor,
+  type ModelOption,
   type PersistentEvent,
   type ProjectAssistantsView,
   type ProjectRolePatch,
@@ -36,16 +37,29 @@ export class AgentService {
     return { agents, runtimes };
   }
 
-  setExecutor(role: AgentRole, expectedVersion: number, executor: Executor): void {
-    this.deps.publish(this.deps.store.agents.setExecutor(role, expectedVersion, executor).events);
+  setExecutor(role: AgentRole, expectedVersion: number, executor: Executor, model: string | null = null): void {
+    this.deps.publish(this.deps.store.agents.setExecutor(role, expectedVersion, executor, model).events);
   }
+
+  /** 执行器里可选的模型（P4-11）。结果缓存在内存里（Codex 要起一次 app-server）；拿不到时为空，界面仍可手填。 */
+  async models(executor: Executor): Promise<ModelOption[]> {
+    const adapter = this.deps.runtimes[executor];
+    if (!adapter?.listModels) return [];
+    const cached = this.modelCache.get(executor);
+    if (cached) return cached;
+    const list = await adapter.listModels().catch(() => []);
+    if (list.length > 0) this.modelCache.set(executor, list);
+    return list;
+  }
+
+  private readonly modelCache = new Map<Executor, ModelOption[]>();
 
   overrides(workspaceId: string): AgentOverrideRecord[] {
     return this.deps.store.agents.listOverrides(workspaceId);
   }
 
-  setOverride(workspaceId: string, role: AgentRole, executor: Executor | null): void {
-    this.deps.publish(this.deps.store.agents.setOverride(workspaceId, role, executor).events);
+  setOverride(workspaceId: string, role: AgentRole, executor: Executor | null, model: string | null = null): void {
+    this.deps.publish(this.deps.store.agents.setOverride(workspaceId, role, executor, model).events);
   }
 
   /**
@@ -59,19 +73,21 @@ export class AgentService {
     const discovered = new Map(
       (await Promise.all(EXECUTORS.flatMap((name) => (this.deps.runtimes[name] ? [this.deps.runtimes[name].discover()] : [])))).map((d) => [d.runtime, d]),
     );
-    const overrides = new Map(store.agents.listOverrides(workspaceId).map((o) => [o.role, o.executor]));
+    const overrides = new Map(store.agents.listOverrides(workspaceId).map((o) => [o.role, o]));
     const settings = store.projectSettings.get(workspaceId);
     const roles = store.agents
       .listProfiles()
       .filter((profile) => profile.role !== 'coordinator')
       .map((profile) => {
         const setting = store.projectSettings.role(workspaceId, profile.role);
-        const executor = (overrides.get(profile.role) ?? profile.executor) as Executor;
+        const override = overrides.get(profile.role);
+        const executor = override?.executor ?? profile.executor;
         return {
           profile,
           setting,
           executor,
-          override: (overrides.get(profile.role) ?? null) as Executor | null,
+          override: override?.executor ?? null,
+          model: override ? override.model : profile.model,
           skipReview: workspace.autoPolicy.skipReviewRoles.includes(profile.role),
           check: checkCapability(accessOf(setting.isolation), executor, discovered.get(executor)),
         };

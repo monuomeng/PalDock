@@ -90,6 +90,7 @@ export interface NewRun {
   subtaskId: string;
   sessionId: string;
   runtime: string;
+  model?: string | null;
   /** 续做时沿用的原生会话，以及被续做的那次 Run。 */
   nativeThreadId?: string;
   resumesRunId?: string;
@@ -348,12 +349,15 @@ export interface AuditPort {
 export interface AgentStorePort {
   listProfiles(): AgentProfileRecord[];
   getProfile(role: AgentRole): AgentProfileRecord | undefined;
-  setExecutor(role: AgentRole, expectedVersion: number, executor: Executor): Change<AgentProfileRecord>;
+  /** 改执行器时模型一起改（模型属于执行器）；model 为 null 跟随执行器默认。 */
+  setExecutor(role: AgentRole, expectedVersion: number, executor: Executor, model?: string | null): Change<AgentProfileRecord>;
   listOverrides(workspaceId: string): AgentOverrideRecord[];
   /** executor 为 null 时取消覆盖。 */
-  setOverride(workspaceId: string, role: AgentRole, executor: Executor | null): Change<AgentOverrideRecord | null>;
+  setOverride(workspaceId: string, role: AgentRole, executor: Executor | null, model?: string | null): Change<AgentOverrideRecord | null>;
   /** 角色在某个项目里实际用的执行器：项目覆盖优先，否则角色默认。 */
   resolveExecutor(workspaceId: string, role: AgentRole): Executor | undefined;
+  /** 角色在项目里实际用的执行器和模型（项目覆盖整组优先）。 */
+  resolveAgent(workspaceId: string, role: AgentRole): { executor: Executor; model: string | null } | undefined;
 }
 
 export interface NewChannelAction {

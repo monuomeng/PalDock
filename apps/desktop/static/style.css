@@ -237,3 +237,5 @@ fieldset.lifecycle { display: flex; flex-direction: column; gap: 4px; padding: 8
 label.choice { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; margin-top: 6px; font-weight: normal; cursor: pointer; }
 label.choice input { margin-top: 5px; }
 label.choice > span { display: flex; flex-direction: column; }
+
+input.model { width: 12em; font: inherit; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); }

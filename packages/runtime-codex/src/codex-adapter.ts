@@ -1,5 +1,6 @@
 import type {
   McpServerSpec,
+  ModelOption,
   RunStartRequest,
   RuntimeAdapter,
   RuntimeApprovalDecision,
@@ -110,6 +111,19 @@ export class CodexAdapter implements RuntimeAdapter {
     }
   }
 
+  /** Codex 自己列出的模型（model/list，P4-11）。 */
+  async listModels(): Promise<ModelOption[]> {
+    const rpc = await this.open({});
+    try {
+      const { data } = await rpc.request<{ data?: { id?: string; model?: string; displayName?: string; isDefault?: boolean; hidden?: boolean }[] }>('model/list', {}, this.options.requestTimeoutMs);
+      return (data ?? [])
+        .filter((m) => !m.hidden && (m.model ?? m.id))
+        .map((m) => ({ id: (m.model ?? m.id)!, label: m.displayName ?? (m.model ?? m.id)!, isDefault: m.isDefault === true }));
+    } finally {
+      await rpc.dispose();
+    }
+  }
+
   /** 启动 app-server 并完成 initialize 握手。 */
   private async open(handlers: RpcHandlers): Promise<JsonRpcStdioClient> {
     const cmd = resolveCodexCommand(this.configuredPath);
@@ -172,7 +186,13 @@ class CodexRun implements RuntimeRun {
     });
     const timeout = this.options.requestTimeoutMs;
     try {
-      const threadParams = { cwd: request.cwd, ...THREAD_POLICY, ...(request.readOnly ? { sandbox: 'read-only' } : {}), ...mcpConfig(request.mcpServer) };
+      const threadParams = {
+        cwd: request.cwd,
+        ...THREAD_POLICY,
+        ...(request.readOnly ? { sandbox: 'read-only' } : {}),
+        ...(request.model ? { model: request.model } : {}),
+        ...mcpConfig(request.mcpServer),
+      };
       const { thread } = request.resumeThreadId
         ? await this.rpc.request<{ thread: { id: string } }>('thread/resume', { threadId: request.resumeThreadId, ...threadParams }, timeout)
         : await this.rpc.request<{ thread: { id: string } }>(

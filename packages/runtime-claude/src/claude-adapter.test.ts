@@ -26,13 +26,13 @@ const adapter = (extraEnv: Record<string, string> = {}) =>
   new ClaudeAdapter({ configuredPath: MOCK_CLAUDE_PATH, configDir: home, extraEnv, interruptWaitMs: 2_000, requestTimeoutMs: 10_000 });
 
 /** 启动一次 Run，收集事件直到出现终态事件；approve 给出时自动回复每个审批。 */
-async function runToEnd(prompt: string, options: { claude?: ClaudeAdapter; resumeThreadId?: string; approve?: RuntimeApprovalDecision } = {}) {
+async function runToEnd(prompt: string, options: { claude?: ClaudeAdapter; resumeThreadId?: string; model?: string; approve?: RuntimeApprovalDecision } = {}) {
   const events: RuntimeEvent[] = [];
   let done!: () => void;
   const finished = new Promise<void>((resolve) => (done = resolve));
   const terminal = new Set(['completed', 'failed', 'interrupted', 'disconnected']);
   const started = (options.claude ?? adapter()).start(
-    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}) },
+    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.model ? { model: options.model } : {}) },
     (event) => {
       events.push(event);
       // 事件可能先于 start() 的返回值送达，所以经 started 回复
@@ -74,6 +74,22 @@ describe('Claude 适配器（模拟 CLI）', () => {
       usage: { inputTokens: 12, outputTokens: 34, cacheReadTokens: 5, cacheWriteTokens: 6, costUsd: 0.011 },
     });
     expect(existsSync(join(cwd, 'mock-change.txt'))).toBe(true);
+  });
+
+  it('模型（P4-11）：按 --model 传给 CLI，续用会话时也能换；不选时不传；可选列表是 CLI 的别名', async () => {
+    const first = await runToEnd('[mock:model]', { model: 'opus' });
+    await first.finished;
+    expect(ofType(first.events, 'completed')[0]!.finalMessage).toBe('model=opus');
+    const threadId = ids(first.events).threadId;
+    await run?.dispose();
+    const resumed = await runToEnd('[mock:model]', { model: 'haiku', resumeThreadId: threadId });
+    await resumed.finished;
+    expect(ofType(resumed.events, 'completed')[0]!.finalMessage).toBe('已恢复：model=haiku');
+    await run?.dispose();
+    const plain = await runToEnd('[mock:model]');
+    await plain.finished;
+    expect(ofType(plain.events, 'completed')[0]!.finalMessage).toBe('model=default');
+    expect((await adapter().listModels()).map((m) => m.id)).toEqual(['opus', 'sonnet', 'haiku']);
   });
 
   it('turn ID 是宿主发出的用户消息 uuid，写进了会话记录', async () => {

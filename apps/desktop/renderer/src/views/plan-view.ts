@@ -131,7 +131,7 @@ function runsRow({ node, runs }: PlanNodeView, act: Act): HTMLElement {
               h(
                 'p',
                 { class: 'hint' },
-                `第 ${run.attempt} 次 · ${run.purpose === 'review' ? '审阅' : '工作'} · ${run.runtime} · `,
+                `第 ${run.attempt} 次 · ${run.purpose === 'review' ? '审阅' : '工作'} · ${run.runtime}${run.model ? `（${run.model}）` : ''} · `,
                 h('span', { class: `status status-${run.status}` }, RUN_LABEL[run.status]),
                 ` · ${time(run.startedAt)} · 用时 ${duration(run.startedAt, run.endedAt)}`,
                 result ? ` · 检查 ${CHECK_LABEL[result.checkStatus]}` : '',

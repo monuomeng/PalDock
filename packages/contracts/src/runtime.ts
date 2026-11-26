@@ -44,6 +44,8 @@ export interface RunStartRequest {
    * 续用会话时不再重发，免得每一轮都像新会话开头。
    */
   instructions?: string;
+  /** 执行器里的模型（P4-11）；不给时用执行器默认。续用会话时也传：两个 CLI 都支持续用时换模型。 */
+  model?: string;
   /** 只读（项目设置的隔离方式为只读）：Codex 用 read-only 沙箱；Claude 的写文件请求由宿主拒绝。 */
   readOnly?: boolean;
 }
@@ -141,4 +143,12 @@ export interface RuntimeAdapter {
   checkTurn(threadId: string, turnId: string): Promise<TurnCheck>;
   /** 归档 PalDock 换下的原生会话（Codex thread/archive）；不支持的执行器不实现。 */
   archiveThread?(threadId: string): Promise<void>;
+  /** 可选的模型（P4-11）；拿不到时返回空，界面上仍可手填。 */
+  listModels?(): Promise<ModelOption[]>;
+}
+
+export interface ModelOption {
+  id: string;
+  label: string;
+  isDefault: boolean;
 }

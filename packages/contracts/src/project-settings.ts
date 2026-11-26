@@ -67,6 +67,8 @@ export interface ProjectAssistantsView {
     /** 实际会用的执行器和项目覆盖（没有覆盖为 null）。 */
     executor: Executor;
     override: Executor | null;
+    /** 实际会用的模型（P4-11）；null 为执行器默认。 */
+    model: string | null;
     skipReview: boolean;
     /** 按项目实际的隔离方式算的能力检查。 */
     check: CapabilityCheck;

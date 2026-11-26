@@ -15,6 +15,7 @@ import type {
 import { bridge, call, type LifecycleMode } from '../api.js';
 import { field, h } from '../dom.js';
 import { time } from '../format.js';
+import { modelInput, modelLists } from './model-picker.js';
 
 const PROVIDER_LABEL: Record<ChannelProvider, string> = { feishu: '飞书', telegram: 'Telegram' };
 
@@ -46,7 +47,7 @@ export async function settingsView(rerender: () => void): Promise<HTMLElement> {
     call('agent.settings', {}),
   ]);
   const desktop = await bridge().desktopSettings();
-  const overrides = await Promise.all(workspaces.map((w) => call('agent.overrides', { workspaceId: w.id })));
+  const [overrides, models] = await Promise.all([Promise.all(workspaces.map((w) => call('agent.overrides', { workspaceId: w.id }))), modelLists()]);
   const error = h('p', { class: 'error', role: 'alert' });
   /** 执行一个修改，失败时显示原因；成功后重绘（拒绝配对等操作不产生事件）。 */
   const act = (run: () => Promise<unknown>) => async () => {
@@ -65,7 +66,7 @@ export async function settingsView(rerender: () => void): Promise<HTMLElement> {
     h('h2', { id: 'settings-title' }, '设置'),
     error,
     desktop ? lifecycleSection(desktop, act) : null,
-    agentSection(agents, workspaces, overrides, act),
+    agentSection(agents, models, workspaces, overrides, act),
     h('h3', {}, '外部渠道'),
     h('p', { class: 'hint' }, '凭据保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串），不会显示或写入日志。'),
     ...overview.map((item) => channelForm(item, act)),
@@ -102,7 +103,7 @@ const executorSelect = (label: string, current: Executor | '', withDefault: bool
  * 助手：每个角色的默认执行器、能力检查（隔离程度、不能启动的原因），各执行器是否可用，以及按项目覆盖执行器。
  * 「不隔离」是 Windows 实测的结论：可写角色获批的命令能写到 worktree 以外，交付范围只在验收时核对。
  */
-function agentSection({ agents, runtimes }: AgentSettings, workspaces: WorkspaceRecord[], overrides: AgentOverrideRecord[][], act: Act): HTMLElement {
+function agentSection({ agents, runtimes }: AgentSettings, models: HTMLElement, workspaces: WorkspaceRecord[], overrides: AgentOverrideRecord[][], act: Act): HTMLElement {
   return h(
     'div',
     {},
@@ -124,7 +125,7 @@ function agentSection({ agents, runtimes }: AgentSettings, workspaces: Workspace
     h(
       'table',
       { class: 'agents' },
-      h('thead', {}, h('tr', {}, h('th', {}, '角色'), h('th', {}, '执行器'), h('th', {}, '隔离'), h('th', {}, '检查'))),
+      h('thead', {}, h('tr', {}, h('th', {}, '角色'), h('th', {}, '执行器'), h('th', {}, '模型'), h('th', {}, '隔离'), h('th', {}, '检查'))),
       h(
         'tbody',
         {},
@@ -137,7 +138,14 @@ function agentSection({ agents, runtimes }: AgentSettings, workspaces: Workspace
               'td',
               {},
               executorSelect(`${profile.displayName}的执行器`, profile.executor, false, (executor) =>
-                void act(() => call('agent.setExecutor', { role: profile.role, expectedVersion: profile.version, executor: executor! }))(),
+                void act(() => call('agent.setExecutor', { role: profile.role, expectedVersion: profile.version, executor: executor!, model: null }))(),
+              ),
+            ),
+            h(
+              'td',
+              {},
+              modelInput(`${profile.displayName}的模型`, profile.executor, profile.model, (model) =>
+                void act(() => call('agent.setExecutor', { role: profile.role, expectedVersion: profile.version, executor: profile.executor, model }))(),
               ),
             ),
             h('td', { class: `isolation ${check.isolation}` }, ISOLATION_LABEL[check.isolation]),
@@ -146,7 +154,8 @@ function agentSection({ agents, runtimes }: AgentSettings, workspaces: Workspace
         ),
       ),
     ),
-    h('p', { class: 'hint' }, '这里是默认值。每个项目用哪种工作模式、启用哪些角色、每个角色的执行器、隔离方式和审批严格度，在「项目」页里按项目设置。'),
+    models,
+    h('p', { class: 'hint' }, '模型留空就用执行器自己的默认；换执行器时模型会清空。这里是默认值。每个项目用哪种工作模式、启用哪些角色、每个角色的执行器、隔离方式和审批严格度，在「项目」页里按项目设置。'),
   );
 }
 
