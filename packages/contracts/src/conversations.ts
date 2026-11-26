@@ -40,6 +40,8 @@ export interface SessionOverview {
   workspaceName: string;
   /** 这个对话里有正在问你的问题（0.3.8）。 */
   waiting: boolean;
+  /** 协调助手正在处理这个会话的一次唤醒（桌宠的「在想」，P4-03）。 */
+  thinking: boolean;
   /** 还没看过的通知条数。 */
   unread: number;
   /** 最后一条消息（截断）和时间；没有消息时为 null。 */

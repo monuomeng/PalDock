@@ -19,7 +19,7 @@ const live = ['PALDOCK_LIVE_CODEX', 'PALDOCK_LIVE_P3', 'PALDOCK_LIVE_EXT'].some(
 export default defineConfig({
   resolve: { alias: packageAliases },
   test: {
-    include: ['packages/*/src/**/*.test.ts', 'apps/*/src/**/*.test.ts', 'tests/**/*.test.ts'],
+    include: ['packages/*/src/**/*.test.ts', 'apps/*/src/**/*.test.ts', 'apps/desktop/renderer/src/**/*.test.ts', 'tests/**/*.test.ts'],
     exclude: ['**/node_modules/**', '**/dist/**', ...(live ? [] : ['**/*.live.test.ts'])],
     environment: 'node',
     testTimeout: 20_000,

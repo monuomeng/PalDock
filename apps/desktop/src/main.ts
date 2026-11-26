@@ -12,11 +12,14 @@ import { interruptLink, notificationOf, shouldNotify, type InterruptEvent } from
 import { startPowerDiagnostics } from './power-diagnostics.js';
 import { watchPresence } from './presence.js';
 import { ServiceHost, type HostStatus } from './service-host.js';
-import { AppTray } from './tray.js';
+import { PetWindow } from './pet-window.js';
+import type { PetSettings } from './pet.js';
+import { AppTray, focusMenuItem } from './tray.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const STATIC_DIR = join(here, '..', 'static');
 const RENDERER_URL = `${APP_ORIGIN}/index.html`;
+const PET_URL = `${APP_ORIGIN}/pet.html`;
 
 /** 渲染进程只能调用已登记的命令；即便页面被注入脚本，也拿不到令牌或 Node。 */
 const RENDERER_COMMANDS = new Set<string>(COMMAND_NAMES);
@@ -41,6 +44,7 @@ const client = new IpcClient(
 let connected = false;
 let dataRoot: string | undefined;
 let tray: AppTray | undefined;
+let pet: PetWindow | undefined;
 /** 托盘菜单「退出」或系统关机：关窗口不再拦成隐藏。 */
 let quitting = false;
 const settingsPath = () => join(app.getPath('userData'), 'desktop-settings.json');
@@ -52,6 +56,18 @@ function setLifecycle(mode: LifecycleMode): void {
   // 开发版（没打包）不写登录项，免得把 electron.exe 加进开机启动
   if (app.isPackaged) app.setLoginItemSettings(loginItemFor(mode));
   tray?.rebuildMenu();
+}
+
+function savePet(next: PetSettings): void {
+  const toggled = next.enabled !== settings.pet.enabled;
+  settings = { ...settings, pet: next };
+  saveDesktopSettings(settingsPath(), settings);
+  if (toggled) tray?.rebuildMenu();
+}
+
+function togglePet(): void {
+  savePet({ ...settings.pet, enabled: !settings.pet.enabled });
+  pet?.apply();
 }
 
 /** 当前的免打扰（托盘菜单用），随托盘一起刷新。 */
@@ -140,8 +156,10 @@ async function pickDataRoot(): Promise<string | undefined> {
   }
 }
 
+/** 事件和连接状态同时发给管理窗口和桌宠。 */
 function sendToRenderer(channel: string, payload: unknown): void {
   if (window && !window.isDestroyed()) window.webContents.send(channel, payload);
+  pet?.send(channel, payload);
 }
 
 // 每次状态变化递增；异步连接完成时若已有更新的状态，丢弃这次结果
@@ -251,7 +269,26 @@ async function boot(): Promise<void> {
   serveRenderer(STATIC_DIR);
   registerIpc();
   if (process.env.PALDOCK_DIAGNOSTICS === '1') startPowerDiagnostics(dataRoot);
-  tray = new AppTray(STATIC_DIR, { open: showWindow, quit: () => app.quit(), mode: () => settings.lifecycle, setMode: setLifecycle, focus: () => focus, setFocus });
+  tray = new AppTray(STATIC_DIR, {
+    open: showWindow,
+    quit: () => app.quit(),
+    mode: () => settings.lifecycle,
+    setMode: setLifecycle,
+    focus: () => focus,
+    setFocus,
+    pet: () => settings.pet.enabled,
+    togglePet,
+  });
+  pet = new PetWindow(PET_URL, join(here, 'preload.cjs'), {
+    settings: () => settings.pet,
+    save: savePet,
+    open: (hash) => {
+      showWindow();
+      if (hash) sendToRenderer('paldock:navigate', hash);
+    },
+    focusItem: () => focusMenuItem(focus, setFocus),
+  });
+  pet.apply();
   if (!startsHidden(process.argv, settings.lifecycle)) createWindow();
   host = new ServiceHost(dataRoot, (status) => void onHostStatus(status).catch(() => {}));
   host.start();
@@ -265,6 +302,7 @@ async function boot(): Promise<void> {
     event.preventDefault();
     stopping = true;
     tray?.destroy();
+    pet?.destroy();
     void client
       .close()
       .then(() => host?.stop())

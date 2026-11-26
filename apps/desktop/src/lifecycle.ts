@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { z } from 'zod';
+import { DEFAULT_PET, PetSettings } from './pet.js';
 
 /**
  * 生命周期模式（P4-01，2026-11-26 Willem 定默认「托盘常驻」）：
@@ -15,17 +16,19 @@ const DesktopSettings = z.object({
   lifecycle: z.enum(LIFECYCLE_MODES).catch('tray'),
   /** 第一次关窗口时提示过「还在托盘里运行」。 */
   closeHintShown: z.boolean().catch(false),
+  /** 桌宠（P4-03）。 */
+  pet: PetSettings.catch(() => ({ ...DEFAULT_PET })),
 });
 export type DesktopSettings = z.infer<typeof DesktopSettings>;
 
-export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = { lifecycle: 'tray', closeHintShown: false };
+export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = { lifecycle: 'tray', closeHintShown: false, pet: DEFAULT_PET };
 
 /** 读设置；文件不存在或内容坏了按默认值（坏的单项单独回到默认）。 */
 export function loadDesktopSettings(path: string): DesktopSettings {
   try {
     return DesktopSettings.parse(JSON.parse(readFileSync(path, 'utf8')));
   } catch {
-    return { ...DEFAULT_DESKTOP_SETTINGS };
+    return { ...DEFAULT_DESKTOP_SETTINGS, pet: { ...DEFAULT_PET } };
   }
 }
 

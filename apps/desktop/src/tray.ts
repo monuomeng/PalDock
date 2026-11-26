@@ -13,6 +13,9 @@ export interface TrayActions {
   focus(): FocusView | undefined;
   /** 开始（分钟数）或结束（null）免打扰。 */
   setFocus(minutes: number | null): void;
+  /** 桌宠开着没有；点了切换。 */
+  pet(): boolean;
+  togglePet(): void;
 }
 
 const FOCUS_CHOICES = [
@@ -55,7 +58,8 @@ export class AppTray {
       Menu.buildFromTemplate([
         { label: '打开 PalDock', click: () => this.actions.open() },
         { type: 'separator' },
-        this.focusItem(),
+        focusMenuItem(this.actions.focus(), this.actions.setFocus),
+        { label: '显示桌宠', type: 'checkbox', checked: this.actions.pet(), click: () => this.actions.togglePet() },
         { type: 'separator' },
         ...LIFECYCLE_MODES.map((mode) => ({
           label: MODE_LABEL[mode],
@@ -72,17 +76,16 @@ export class AppTray {
     );
   }
 
-  /** 免打扰：没开时选时长（要设例外请在对话里说）；开着时显示到几点，点了结束。 */
-  private focusItem(): MenuItemConstructorOptions {
-    const focus = this.actions.focus();
-    if (focus?.active && focus.until) {
-      const until = new Date(focus.until).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-      return { label: `结束免打扰（到 ${until}）`, click: () => this.actions.setFocus(null) };
-    }
-    return { label: '免打扰', submenu: FOCUS_CHOICES.map((c) => ({ label: c.label, click: () => this.actions.setFocus(c.minutes) })) };
-  }
-
   destroy(): void {
     this.tray.destroy();
   }
+}
+
+/** 免打扰（托盘和桌宠右键菜单共用）：没开时选时长（要设例外请在对话里说）；开着时显示到几点，点了结束。 */
+export function focusMenuItem(focus: FocusView | undefined, setFocus: (minutes: number | null) => void): MenuItemConstructorOptions {
+  if (focus?.active && focus.until) {
+    const until = new Date(focus.until).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    return { label: `结束免打扰（到 ${until}）`, click: () => setFocus(null) };
+  }
+  return { label: '免打扰', submenu: FOCUS_CHOICES.map((c) => ({ label: c.label, click: () => setFocus(c.minutes) })) };
 }

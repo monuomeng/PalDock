@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>PalDock 桌宠</title>
+    <link rel="stylesheet" href="pet.css" />
+  </head>
+  <body>
+    <section id="bubble" class="bubble hit" hidden aria-label="桌宠气泡"></section>
+    <button id="pet" type="button" class="pet hit" data-pose="idle" aria-label="PalDock 桌宠：空闲。回车打开气泡，菜单键打开菜单" aria-describedby="pose">
+      <svg viewBox="0 0 120 120" aria-hidden="true">
+        <ellipse class="shadow" cx="60" cy="112" rx="30" ry="5" />
+        <g class="figure">
+          <line class="antenna" x1="60" y1="22" x2="60" y2="10" />
+          <circle class="antenna-tip" cx="60" cy="9" r="4" />
+          <rect class="body" x="22" y="22" width="76" height="78" rx="30" />
+          <rect class="face" x="32" y="38" width="56" height="36" rx="16" />
+          <g class="eyes open">
+            <circle cx="48" cy="56" r="5" />
+            <circle cx="72" cy="56" r="5" />
+          </g>
+          <g class="eyes closed">
+            <path d="M42 57q6 4 12 0M66 57q6 4 12 0" />
+          </g>
+          <g class="eyes cross">
+            <path d="M44 52l8 8M52 52l-8 8M68 52l8 8M76 52l-8 8" />
+          </g>
+          <path class="mouth" d="M53 66q7 5 14 0" />
+          <circle class="cheek" cx="38" cy="66" r="3" />
+          <circle class="cheek" cx="82" cy="66" r="3" />
+        </g>
+        <g class="mark mark-waiting"><circle cx="100" cy="22" r="11" /><path d="M100 15v8M100 27v1" /></g>
+        <g class="mark mark-thinking"><circle cx="90" cy="18" r="3" /><circle cx="100" cy="18" r="3" /><circle cx="110" cy="18" r="3" /></g>
+        <g class="mark mark-dnd"><text x="92" y="24">z</text><text x="102" y="14">z</text></g>
+        <g class="mark mark-busy"><circle cx="102" cy="22" r="8" /><path d="M102 10v4M102 30v4M90 22h4M110 22h4" /></g>
+        <g class="mark mark-error"><path d="M100 10l11 20H89z" /><path d="M100 17v6M100 26v1" /></g>
+      </svg>
+    </button>
+    <p id="pose" class="sr-only" role="status" aria-live="polite"></p>
+    <script type="module" src="app/pet/main.js"></script>
+  </body>
+</html>

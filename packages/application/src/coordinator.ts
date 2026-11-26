@@ -100,6 +100,7 @@ export class CoordinatorService {
           session,
           workspaceName: workspace.name,
           waiting: waiting.has(session.sessionId),
+          thinking: coordinator.runningWake(session.sessionId) !== undefined,
           unread: coordinator.notices(session.sessionId, 20).filter((n) => n.status === 'open').length,
           last: last ? { body: last.body.slice(0, 80), at: last.createdAt } : null,
         };

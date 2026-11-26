@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { DEFAULT_PET } from './pet.js';
 import { DEFAULT_DESKTOP_SETTINGS, loadDesktopSettings, loginItemFor, onWindowClose, saveDesktopSettings, startsHidden, trayStateOf, trayTooltip } from './lifecycle.js';
 
 const dirs: string[] = [];
@@ -19,16 +20,17 @@ describe('生命周期模式（P4-01）', () => {
     writeFileSync(path, '{坏的');
     expect(loadDesktopSettings(path)).toEqual(DEFAULT_DESKTOP_SETTINGS);
     writeFileSync(path, JSON.stringify({ lifecycle: 'forever', closeHintShown: true }));
-    expect(loadDesktopSettings(path)).toEqual({ lifecycle: 'tray', closeHintShown: true });
-    saveDesktopSettings(path, { lifecycle: 'login', closeHintShown: false });
+    expect(loadDesktopSettings(path)).toEqual({ lifecycle: 'tray', closeHintShown: true, pet: DEFAULT_PET });
+    saveDesktopSettings(path, { lifecycle: 'login', closeHintShown: false, pet: { ...DEFAULT_PET, size: 'l' } });
+    expect(loadDesktopSettings(path).pet.size).toBe('l');
     expect(loadDesktopSettings(path).lifecycle).toBe('login');
   });
 
   it('关窗口：随界面退出就退出；托盘常驻隐藏，只有第一次提示；正在退出时不拦', () => {
-    expect(onWindowClose({ lifecycle: 'exit', closeHintShown: false }, false)).toEqual({ action: 'quit', hint: false });
-    expect(onWindowClose({ lifecycle: 'tray', closeHintShown: false }, false)).toEqual({ action: 'hide', hint: true });
-    expect(onWindowClose({ lifecycle: 'login', closeHintShown: true }, false)).toEqual({ action: 'hide', hint: false });
-    expect(onWindowClose({ lifecycle: 'tray', closeHintShown: true }, true)).toEqual({ action: 'quit', hint: false });
+    expect(onWindowClose({ lifecycle: 'exit', closeHintShown: false, pet: DEFAULT_PET }, false)).toEqual({ action: 'quit', hint: false });
+    expect(onWindowClose({ lifecycle: 'tray', closeHintShown: false, pet: DEFAULT_PET }, false)).toEqual({ action: 'hide', hint: true });
+    expect(onWindowClose({ lifecycle: 'login', closeHintShown: true, pet: DEFAULT_PET }, false)).toEqual({ action: 'hide', hint: false });
+    expect(onWindowClose({ lifecycle: 'tray', closeHintShown: true, pet: DEFAULT_PET }, true)).toEqual({ action: 'quit', hint: false });
   });
 
   it('登录项只在开机启动时打开，带 --background；带这个参数启动时不开窗口（随界面退出除外）', () => {

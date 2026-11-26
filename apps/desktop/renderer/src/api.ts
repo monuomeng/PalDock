@@ -21,6 +21,15 @@ interface Bridge {
   /** 桌面外壳的设置（P4-01）：生命周期模式；packaged 为假时不写开机启动项（开发版）。 */
   desktopSettings(): Promise<{ lifecycle: LifecycleMode; packaged: boolean } | undefined>;
   setLifecycle(mode: LifecycleMode): Promise<void>;
+  /** 只在桌宠窗口里有用（P4-03）。 */
+  pet: {
+    hit(over: boolean): void;
+    move(x: number, y: number): void;
+    moved(): void;
+    menu(): void;
+    open(hash?: string): void;
+    onSettings(listener: (settings: unknown) => void): () => void;
+  };
 }
 
 export type LifecycleMode = 'exit' | 'tray' | 'login';

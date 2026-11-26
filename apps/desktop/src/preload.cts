@@ -25,4 +25,13 @@ contextBridge.exposeInMainWorld('paldock', {
   debugCrashService: () => ipcRenderer.invoke('paldock:debug:crash'),
   desktopSettings: () => ipcRenderer.invoke('paldock:desktop:get'),
   setLifecycle: (mode: string) => ipcRenderer.invoke('paldock:desktop:setLifecycle', mode),
+  // 桌宠窗口（P4-03）：主进程只认桌宠窗口发来的这几条
+  pet: {
+    hit: (over: boolean) => ipcRenderer.send('paldock:pet:hit', over),
+    move: (x: number, y: number) => ipcRenderer.send('paldock:pet:move', x, y),
+    moved: () => ipcRenderer.send('paldock:pet:moved'),
+    menu: () => ipcRenderer.send('paldock:pet:menu'),
+    open: (hash?: string) => ipcRenderer.send('paldock:pet:open', hash),
+    onSettings: (listener: Listener) => subscribe('paldock:pet:settings', listener),
+  },
 });

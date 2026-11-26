@@ -1,0 +1,119 @@
+/* 桌宠窗口（P4-03）：背景全透明，只有身体和气泡接收鼠标。颜色沿用管理窗口方案 A 的暖色。 */
+:root {
+  --ink: #2b2620;
+  --paper: #fffaf3;
+  --line: #e4d9c8;
+  --body: #f2b872;
+  --body-dark: #d9924a;
+  --face: #fff6ea;
+  --accent: #3f7d6e;
+  --warn: #d9822b;
+  --danger: #c4483b;
+  --quiet: #8a8174;
+  --pet-size: 160px;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #f2ebe1;
+    --paper: #2b2722;
+    --line: #4a443c;
+    --face: #3a332b;
+  }
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font: 13px/1.5 "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  color: var(--ink);
+  user-select: none;
+}
+body {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  padding-bottom: 8px;
+  box-sizing: border-box;
+}
+body.size-s { --pet-size: 120px; }
+body.size-l { --pet-size: 220px; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.pet {
+  width: var(--pet-size);
+  height: var(--pet-size);
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: grab;
+  touch-action: none;
+}
+.pet:active { cursor: grabbing; }
+.pet:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 24px; }
+.pet svg { width: 100%; height: 100%; overflow: visible; }
+.shadow { fill: rgb(0 0 0 / 0.14); }
+.body { fill: var(--body); stroke: var(--body-dark); stroke-width: 3; }
+.face { fill: var(--face); }
+.antenna { stroke: var(--body-dark); stroke-width: 3; stroke-linecap: round; }
+.antenna-tip { fill: var(--accent); }
+.eyes circle { fill: var(--ink); }
+.eyes path, .mouth { fill: none; stroke: var(--ink); stroke-width: 3; stroke-linecap: round; }
+.cheek { fill: #f08f7a; opacity: 0.6; }
+.figure { transform-origin: 60px 100px; transform-box: view-box; }
+
+/* 每种姿态只显示自己的眼睛和角标 */
+.eyes.closed, .eyes.cross, .mark { display: none; }
+[data-pose="dnd"] .eyes.open, [data-pose="error"] .eyes.open { display: none; }
+[data-pose="dnd"] .eyes.closed, [data-pose="error"] .eyes.cross { display: inline; }
+[data-pose="waiting"] .mark-waiting,
+[data-pose="thinking"] .mark-thinking,
+[data-pose="dnd"] .mark-dnd,
+[data-pose="busy"] .mark-busy,
+[data-pose="error"] .mark-error { display: inline; }
+
+.mark-waiting circle { fill: var(--warn); }
+.mark-waiting path, .mark-error path:last-child { stroke: #fff; stroke-width: 3; stroke-linecap: round; }
+.mark-thinking circle { fill: var(--accent); }
+.mark-dnd text { fill: var(--quiet); font: 700 14px sans-serif; }
+.mark-busy circle { fill: none; stroke: var(--accent); stroke-width: 3; }
+.mark-busy path { stroke: var(--accent); stroke-width: 3; stroke-linecap: round; }
+.mark-error path:first-child { fill: var(--danger); }
+[data-pose="error"] .body { fill: #e6b3a3; stroke: var(--danger); }
+[data-pose="dnd"] .body { fill: #e3cfb4; }
+[data-pose="dnd"] .antenna-tip { fill: var(--quiet); }
+
+/* 动作：都很轻，不在免打扰时闹腾 */
+[data-pose="idle"] .figure { animation: breathe 4s ease-in-out infinite; }
+[data-pose="busy"] .figure { animation: bob 1.2s ease-in-out infinite; }
+[data-pose="busy"] .mark-busy { animation: spin 3s linear infinite; transform-origin: 102px 22px; transform-box: view-box; }
+[data-pose="thinking"] .mark-thinking circle { animation: blink 1.4s ease-in-out infinite; }
+[data-pose="thinking"] .mark-thinking circle:nth-child(2) { animation-delay: 0.2s; }
+[data-pose="thinking"] .mark-thinking circle:nth-child(3) { animation-delay: 0.4s; }
+[data-pose="waiting"] .figure { animation: hop 2.4s ease-in-out infinite; }
+[data-pose="dnd"] .figure { animation: breathe 6s ease-in-out infinite; }
+[data-pose="dnd"] .mark-dnd text { animation: float 3s ease-in-out infinite; }
+[data-pose="error"] .figure { animation: shake 0.5s ease-in-out 2; }
+
+@keyframes breathe { 50% { transform: scale(1.02, 0.98); } }
+@keyframes bob { 50% { transform: translateY(-4px); } }
+@keyframes hop { 0%, 70%, 100% { transform: none; } 80% { transform: translateY(-10px); } 90% { transform: translateY(0) scale(1.04, 0.96); } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes blink { 50% { opacity: 0.25; } }
+@keyframes float { 50% { transform: translateY(-4px); opacity: 0.6; } }
+@keyframes shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; }
+}
+body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::after { animation: none !important; }
+[data-pose="error"] .mouth { transform: scaleY(-1); transform-origin: 60px 68px; transform-box: view-box; }
