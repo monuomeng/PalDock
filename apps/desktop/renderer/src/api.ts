@@ -29,6 +29,8 @@ interface Bridge {
     menu(): void;
     open(hash?: string): void;
     onSettings(listener: (settings: unknown) => void): () => void;
+    /** 主动打断改走气泡时（P4-04）。 */
+    onInterrupt(listener: (event: unknown) => void): () => void;
   };
 }
 

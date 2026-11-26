@@ -82,10 +82,12 @@ function setFocus(minutes: number | null): void {
   }).catch(() => {});
 }
 
-/** 主动打断一次（P4-02）：弹系统通知，点开回到发起它的对话。 */
+/** 主动打断一次（P4-02）：桌宠开着走气泡（P4-04），否则弹系统通知；点开回到发起它的对话。 */
 function notify(event: InterruptEvent): void {
   const focused = !!window && !window.isDestroyed() && window.isVisible() && window.isFocused();
-  if (!shouldNotify(focused) || !Notification.isSupported()) return;
+  if (!shouldNotify(focused)) return;
+  if (pet?.visible) return pet.send('paldock:pet:interrupt', event);
+  if (!Notification.isSupported()) return;
   const notification = new Notification(notificationOf(event));
   notification.on('click', () => {
     showWindow();

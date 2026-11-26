@@ -16,6 +16,6 @@ describe('桌宠摆放（P4-03）', () => {
   it('位置夹回工作区（至少留一半在屏上）；坏的设置项回到默认', () => {
     expect(clampTo(primary.workArea, { x: -5000, y: 5000 }, size)).toEqual({ x: -160, y: 830 });
     expect(PetSettings.parse({ size: 'xl', opacity: 3, enabled: 'yes' })).toEqual(DEFAULT_PET);
-    expect(petWindowSize('l')).toEqual({ width: 380, height: 480 });
+    expect(petWindowSize('l')).toEqual({ width: 380, height: 550 });
   });
 });

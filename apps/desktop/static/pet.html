@@ -10,8 +10,22 @@
     <link rel="stylesheet" href="pet.css" />
   </head>
   <body>
-    <section id="bubble" class="bubble hit" hidden aria-label="桌宠气泡"></section>
-    <button id="pet" type="button" class="pet hit" data-pose="idle" aria-label="PalDock 桌宠：空闲。回车打开气泡，菜单键打开菜单" aria-describedby="pose">
+    <section id="bubble" class="bubble hit" hidden aria-label="桌宠气泡">
+      <ul id="bubble-lines" class="lines" aria-live="polite"></ul>
+      <p id="bubble-answer" class="answer" aria-live="polite" hidden></p>
+      <form id="quick" class="quick">
+        <select id="quick-session" aria-label="发到哪个会话"></select>
+        <div class="row">
+          <input id="quick-text" type="text" maxlength="8000" placeholder="说点什么，或问「你在忙什么」" aria-label="对协调助手说的话" autocomplete="off" />
+          <button type="submit">发送</button>
+        </div>
+      </form>
+      <div class="actions">
+        <button id="later" type="button" class="link">晚点说</button>
+        <button id="open-main" type="button" class="link">打开主窗口</button>
+      </div>
+    </section>
+    <button id="pet" type="button" class="pet hit" data-pose="idle" aria-label="PalDock 桌宠：空闲。回车打开气泡，菜单键打开菜单" aria-controls="bubble" aria-expanded="false" aria-describedby="pose">
       <svg viewBox="0 0 120 120" aria-hidden="true">
         <ellipse class="shadow" cx="60" cy="112" rx="30" ry="5" />
         <g class="figure">

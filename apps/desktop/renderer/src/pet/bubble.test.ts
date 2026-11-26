@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest';
+import { bubbleLines, LOCKED_TEXT, type BubbleInput } from './bubble.js';
+
+const base: BubbleInput = { connected: true, attention: [], sessions: [], focus: undefined };
+const session = (sessionId: string, title: string, waiting: boolean) => ({ session: { sessionId, title } as never, waiting, last: { body: '要读项目外的一张图，可以吗？', at: '2026-11-26T10:00:00Z' } });
+const interrupt = { type: 'delivery.interrupt' as const, matterKey: 'question:q1', title: '协调助手在问你', body: '读 D:\\a.png？', why: '你设了免打扰，A 除外', sessionId: 's1', taskId: null, sensitive: false };
+
+describe('桌宠气泡（P4-04）', () => {
+  it('打断、出错、在问你的对话、待处理数量、免打扰、最新回复，每行带回到原处的地址', () => {
+    const lines = bubbleLines(
+      {
+        connected: true,
+        interrupt,
+        attention: [
+          { kind: 'unconfirmed_run', taskId: 't1', runId: 'r1', title: '修登录' },
+          { kind: 'approval', taskId: 't2', runId: 'r2', title: '读图' },
+        ],
+        sessions: [session('s1', 'P4 开发', true), session('s2', '路线图', false)],
+        focus: { active: true, until: '2026-11-26T12:00:00Z', mode: 'exceptions' },
+        reply: { sessionId: 's2', title: '路线图', body: '已提交。' },
+      },
+      () => '12:00',
+    );
+    expect(lines.map((l) => [l.kind, l.text, l.link])).toEqual([
+      ['interrupt', '协调助手在问你：读 D:\\a.png？', '#/chat?session=s1'],
+      ['error', '1 次 Run 的执行状态待确认（执行器断线）', '#/task/t1?run=r1'],
+      ['question', '「P4 开发」在问你', '#/chat?session=s1'],
+      ['attention', '1 件事等你处理', '#/attention'],
+      ['focus', '免打扰到 12:00', undefined],
+      ['reply', '已提交。', '#/chat?session=s2'],
+    ]);
+    expect(lines[0]!.detail).toBe('为什么现在提醒：你设了免打扰，A 除外');
+  });
+
+  it('锁屏时的打断不露正文；没连上时说明；什么都没有时为空', () => {
+    expect(bubbleLines({ ...base, interrupt: { ...interrupt, sensitive: true } }, String)[0]).toEqual({ kind: 'interrupt', text: LOCKED_TEXT, link: '#/chat?session=s1' });
+    expect(bubbleLines({ ...base, connected: false }, String)[0]!.kind).toBe('error');
+    expect(bubbleLines(base, String)).toEqual([]);
+  });
+});

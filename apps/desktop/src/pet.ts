@@ -23,7 +23,7 @@ export type PetSettings = z.infer<typeof PetSettings>;
 export const DEFAULT_PET: PetSettings = { enabled: true, size: 'm', opacity: 1, alwaysOnTop: true, positions: {}, avatar: null };
 
 /** 桌宠窗口比身体大一圈：上面留出气泡的地方。 */
-export const petWindowSize = (size: PetSize) => ({ width: Math.max(320, PET_SIZES[size] + 160), height: PET_SIZES[size] + 260 });
+export const petWindowSize = (size: PetSize) => ({ width: Math.max(340, PET_SIZES[size] + 160), height: PET_SIZES[size] + 330 });
 
 export interface DisplayArea {
   id: number;

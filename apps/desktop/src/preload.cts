@@ -33,5 +33,6 @@ contextBridge.exposeInMainWorld('paldock', {
     menu: () => ipcRenderer.send('paldock:pet:menu'),
     open: (hash?: string) => ipcRenderer.send('paldock:pet:open', hash),
     onSettings: (listener: Listener) => subscribe('paldock:pet:settings', listener),
+    onInterrupt: (listener: Listener) => subscribe('paldock:pet:interrupt', listener),
   },
 });
