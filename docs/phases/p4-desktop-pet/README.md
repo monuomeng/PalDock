@@ -27,8 +27,8 @@
 | P4-10 | 高 | 🧪 | **管理窗口界面改版**：统一样式变量与组件，重做对话页、会话切换、任务页；先出界面稿给你选 | `apps/desktop/static/style.css`、`apps/desktop/renderer/src/views/` | 2026-11-26 选定方案 A；`f5e90f4` 对话页三栏 + `chat.overview`，之后任务页列表 + 详情、Ctrl+K 快速切换；`scripts/p4/ui-preview.mjs` 浏览器预览截图（深浅色）。待你在 Electron 里实看；计划节点的竖线时间轴（界面稿里的样子）还没做 |
 | P4-11 | 中 | ⬜ | **执行器里的模型选择**：角色选 Codex / Claude 时同时选模型，项目级也能单独设；按 `--model` / `-m` 传给 CLI，换模型开新会话 | `packages/platform` 适配器、角色设置、设置页 | 2026-11-26 你提出 |
 | P4-01 | 高 | 🧪 | **托盘与生命周期模式**（默认托盘常驻） | `apps/desktop/src/lifecycle.ts`、`tray.ts`、`main.ts`、设置页「运行方式」、`build/installer.nsh` | 2026-11-26 代码完成：三种模式、第一次关窗口提示、托盘图标按等你 / 在跑 / 空闲变化、`--background` 登录后只进托盘、卸载删登录项；免打扰和桌宠菜单项随 P4-09、P4-03 加。待 Windows 实测（开发版不写登录项） |
-| P4-02 | 高 | ⬜ | **提醒投递与系统通知**：一个事项只打断一次，点开回到原对话 | `packages/application/src/delivery.ts`、`apps/desktop/src/notifications.ts` | |
-| P4-09 | 高 | ⬜ | **免打扰与紧急例外** | `packages/domain/src/focus.ts`、MCP 桥、渠道命令 | |
+| P4-02 | 高 | 🧪 | **提醒投递与系统通知**：一个事项只打断一次，点开回到原对话 | `packages/application/src/delivery.ts`、`apps/desktop/src/notifications.ts` | 迁移 020 投递记录；桌面来源的问题、待确认计划、任务完成、阻塞各打断一次（同一子任务重复失败合并），窗口在前台不弹，锁屏只写概要，点开回原对话；外部来源的不另弹。待 Windows 实看通知；桌宠出口在 P4-04 |
+| P4-09 | 高 | 🧪 | **免打扰与紧急例外** | `packages/domain/src/focus.ts`、MCP 桥、渠道命令 | 带例外 / 完全静音两档；托盘菜单、页头状态、`/dnd 2h [项目]` `/dnd off`、协调助手 `set_focus`；期间不升级到单聊，例外里的阻塞打断一次（不在电脑前发单聊），到点或手动结束给摘要。还没做：「这次静音」「这类以后不要提醒」、桌宠右键入口（P4-05）、对话里的确认卡片（现在由协调助手转述） |
 | P4-03 | 高 | ⬜ | **桌宠窗口**（默认开） | `apps/desktop/src/pet-window.ts`、`apps/desktop/renderer/src/pet/` | |
 | P4-04 | 高 | ⬜ | **气泡与快速输入**、「你在忙什么」 | `apps/desktop/renderer/src/pet/` | |
 | P4-05 | 中 | ⬜ | **桌宠设置与可访问性** | 设置页、`apps/desktop/renderer/src/pet/` | |

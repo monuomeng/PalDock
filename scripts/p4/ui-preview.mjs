@@ -64,12 +64,12 @@ const taskList = [
   { task: task('task3', '打包 0.3.8', 'succeeded', 60, 'c1'), subtaskStatus: 'succeeded', latestRunStatus: 'succeeded', lastActivityAt: at(49) },
 ];
 const taskDetail = { task: taskList[0].task, workspace: workspaces[0], subtask: null, runs: [], actions: { cancel: true, review: false, continueFrom: false, restart: false, resume: false, abandon: false }, plan };
-const fixtures = { 'task.get': taskDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': [{}, {}], 'notice.ack': null, 'task.list': taskList };
+const fixtures = { 'task.get': taskDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': [{}, {}], 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null } };
 
 const stub = `window.paldock = {
   request: async (name) => { const f = ${JSON.stringify(fixtures)}; return name in f ? { ok: true, value: f[name] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; },
   status: async () => ({ state: 'connected', interruptedRuns: 0 }),
-  pickProject: async () => undefined, onEvent: () => () => {}, onEphemeral: () => () => {}, onStatus: () => () => {}, debugCrashService: async () => {},
+  pickProject: async () => undefined, onEvent: () => () => {}, onEphemeral: () => () => {}, onStatus: () => () => {}, onNavigate: () => () => {}, debugCrashService: async () => {},
 };`;
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
 const server = createServer(async (req, res) => {

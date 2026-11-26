@@ -1,0 +1,256 @@
+import type { Card, DeliveryRecord, EphemeralEvent, FocusException, FocusMode, FocusView, MatterClass, PersistentEvent, StorePort } from '@paldock/contracts';
+import { CodedError } from '@paldock/contracts';
+import { focusActive, interruptsLeft, MAX_FOCUS_MS, mayInterrupt, taskRef, type DesktopPresence } from '@paldock/domain';
+
+/**
+ * 提醒投递与免打扰（P4-02 / P4-09，规则见 docs/phases/p4-desktop-pet/plan.md「打扰与审批的统一规则」）。
+ * - 每个事项一条投递记录：桌面来源的事项最多主动打断一次（系统通知 / 桌宠气泡），重启后不重弹；
+ * - 免打扰期间要你决定的和结果都留在会话（单聊升级由 ChannelNotifier 看 quiet()），只有点名例外里的阻塞打断一次；
+ * - 免打扰到点或手动结束时给一份摘要。
+ * 外部会话发起的事项由渠道发回原会话，那一条就是那次打断，这里不再另弹。
+ */
+export interface DeliveryDeps {
+  store: StorePort;
+  publish(events: PersistentEvent[]): void;
+  publishEphemeral(event: EphemeralEvent): void;
+  log(message: string): void;
+  presence(): DesktopPresence;
+  /** 这个任务是哪个协调助手主会话提出的（点通知回到那个对话）。 */
+  sessionOfTask(taskId: string): string | undefined;
+  /** 不在电脑前时的出口：发到已绑定的单聊；没有可发的返回 false。 */
+  toPhone(card: Card, subject: string): boolean;
+  now?: () => Date;
+  /** 检查免打扰是否到点的间隔（缺省 30 秒）。 */
+  tickMs?: number;
+}
+
+export interface FocusInput {
+  minutes: number;
+  mode: FocusMode;
+  exceptions: { kind: FocusException['kind']; id: string }[];
+}
+
+interface MatterInput {
+  key: string;
+  class: MatterClass;
+  workspaceId: string;
+  taskId: string | null;
+  sessionId: string | null;
+  title: string;
+  body: string;
+}
+
+const clip = (text: string, n = 80) => (text.length > n ? `${text.slice(0, n)}…` : text);
+const clock = (iso: string) => new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+
+export class DeliveryService {
+  private readonly now: () => Date;
+  private timer: NodeJS.Timeout | undefined;
+  private lastSummary: string | null = null;
+
+  constructor(private readonly deps: DeliveryDeps) {
+    this.now = deps.now ?? (() => new Date());
+  }
+
+  private get store() {
+    return this.deps.store;
+  }
+
+  /** 重启前设的免打扰照常按点结束（到点了马上结束并给摘要）。 */
+  start(): void {
+    this.tick();
+    this.timer = setInterval(() => this.tick(), this.deps.tickMs ?? 30_000);
+    this.timer.unref();
+  }
+
+  stop(): void {
+    clearInterval(this.timer);
+  }
+
+  tick(): void {
+    const state = this.store.focus.current();
+    if (state && !focusActive(state, this.now().getTime())) this.end();
+  }
+
+  /** 免打扰在生效：要你决定的事不升级到单聊。 */
+  quiet(): boolean {
+    return focusActive(this.store.focus.current(), this.now().getTime());
+  }
+
+  view(): FocusView {
+    const state = this.store.focus.current();
+    const active = focusActive(state, this.now().getTime());
+    return {
+      active,
+      mode: active ? state.mode : null,
+      until: active ? state.until : null,
+      exceptions: active ? state.exceptions : [],
+      lastSummary: this.lastSummary,
+    };
+  }
+
+  set(input: FocusInput): FocusView {
+    const ms = input.minutes * 60_000;
+    if (!(ms > 0 && ms <= MAX_FOCUS_MS)) throw new CodedError('bad_request', '免打扰最长 24 小时');
+    const exceptions = input.mode === 'silent' ? [] : input.exceptions.map((e) => this.exception(e.kind, e.id));
+    const until = new Date(this.now().getTime() + ms).toISOString();
+    this.deps.publish(this.store.focus.set({ mode: input.mode, until, exceptions }).events);
+    return this.view();
+  }
+
+  /** 手动结束或到点：清掉免打扰，给一份摘要（桌面一条、不在电脑前时也发到单聊）。 */
+  end(): FocusView {
+    const change = this.store.focus.clear();
+    const state = change.record;
+    this.deps.publish(change.events);
+    if (!state) return this.view();
+    const summary = this.summarize(state.setAt, state.until);
+    this.store.focus.takeHeld();
+    this.lastSummary = summary;
+    this.interrupt({ key: `focus-summary:${state.setAt}`, class: 'result', workspaceId: '', taskId: null, sessionId: null, title: '免打扰结束', body: summary }, null, true);
+    return this.view();
+  }
+
+  /** 「我知道了」：这一条之后静默，问题解决时仍更新同一条。 */
+  acknowledge(matterKey: string): void {
+    this.store.focus.acknowledge(matterKey);
+  }
+
+  private exception(kind: FocusException['kind'], id: string): FocusException {
+    if (kind === 'workspace') {
+      const w = this.store.tasks.getWorkspace(id);
+      if (!w) throw new CodedError('not_found', '项目不存在');
+      return { kind, id, label: `项目「${w.name}」` };
+    }
+    const t = this.store.tasks.getTask(id);
+    if (!t) throw new CodedError('not_found', '任务不存在');
+    return { kind, id, label: `任务「${t.title}」` };
+  }
+
+  // ---- 事件 → 事项 ----
+
+  onEvents(events: PersistentEvent[]): void {
+    for (const event of events) {
+      try {
+        this.onEvent(event);
+      } catch (error) {
+        this.deps.log(`delivery ${event.type} failed: ${(error as Error).message}`);
+      }
+    }
+  }
+
+  private onEvent(event: PersistentEvent): void {
+    const { store } = this;
+    switch (event.type) {
+      case 'question.created': {
+        const q = store.questions.get(event.aggregateId);
+        const session = q && store.coordinator.getMainSession(q.sessionId);
+        // 外部会话的问题由渠道发回原会话
+        if (!q || !session || q.delivery !== 'desktop') return;
+        return this.consider({ key: `question:${q.id}`, class: 'decision', workspaceId: session.workspaceId, taskId: null, sessionId: q.sessionId, title: '协调助手在问你', body: clip(q.text) });
+      }
+      case 'question.closed':
+        return store.focus.resolve(`question:${event.aggregateId}`);
+      case 'plan.proposed': {
+        const plan = store.plans.getPlan(event.aggregateId);
+        const task = plan && this.desktopTask(plan.taskId);
+        // 简单计划会自动确认，属于「结果与进度」，不打断
+        if (!plan || !task || plan.autoConfirmAt) return;
+        return this.consider({ key: `plan:${plan.id}`, class: 'decision', workspaceId: task.workspaceId, taskId: task.id, sessionId: this.deps.sessionOfTask(task.id) ?? null, title: '计划等你确认', body: `任务 #${taskRef(task.id)}「${clip(task.title, 40)}」第 ${plan.revision} 版计划` });
+      }
+      case 'plan.status_changed':
+        if (event.payload.to !== 'proposed') store.focus.resolve(`plan:${event.aggregateId}`);
+        return;
+      case 'subtask.status_changed': {
+        const { to } = event.payload;
+        const key = `blocker:${event.aggregateId}`;
+        if (to === 'succeeded' || to === 'cancelled' || to === 'review') return store.focus.resolve(key);
+        if (to !== 'blocked' && to !== 'failed') return;
+        return this.blocker(event.aggregateId, to === 'failed' ? '失败' : '阻塞', event.payload.reason ?? null);
+      }
+      case 'gate.decided':
+        if (event.payload.outcome === 'human') this.blocker(event.aggregateId, event.payload.stage === 'check' ? '检查没过，交给你处理' : '交给你处理', event.payload.reason ?? null);
+        return;
+      case 'task.status_changed': {
+        if (event.payload.to !== 'succeeded') return;
+        const task = this.desktopTask(event.aggregateId);
+        if (!task) return;
+        return this.consider({ key: `done:${task.id}`, class: 'result', workspaceId: task.workspaceId, taskId: task.id, sessionId: this.deps.sessionOfTask(task.id) ?? null, title: '任务完成', body: `#${taskRef(task.id)}「${clip(task.title, 60)}」` });
+      }
+      case 'approval.decided': {
+        // 免打扰期间过期的审批进结束摘要（有效期照旧，这是安全约束）
+        if (event.payload.status !== 'expired' || !this.quiet()) return;
+        const approval = store.runs.getApproval(event.aggregateId);
+        const run = approval && store.runs.getRun(approval.runId);
+        const subtask = run && store.tasks.getSubtask(run.subtaskId);
+        const task = subtask && store.tasks.getTask(subtask.taskId);
+        if (!approval || !task) return;
+        const key = `expired:${approval.id}`;
+        store.focus.track({ matterKey: key, class: 'decision', workspaceId: task.workspaceId, taskId: task.id, sessionId: null, title: clip(approval.summary, 60) });
+        store.focus.markHeld(key);
+        store.focus.resolve(key);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  /** 桌面建的任务（外部建的由渠道发回原会话；协调助手主会话的载体任务不算）。 */
+  private desktopTask(taskId: string) {
+    const task = this.store.tasks.getTask(taskId);
+    return task && task.kind !== 'conversation' && !task.originConversationId ? task : undefined;
+  }
+
+  /** 同一个子任务的重复失败合并成一条，只打断一次。 */
+  private blocker(subtaskId: string, what: string, reason: string | null): void {
+    const subtask = this.store.tasks.getSubtask(subtaskId);
+    const task = subtask && this.desktopTask(subtask.taskId);
+    if (!subtask || !task) return;
+    const body = `#${taskRef(task.id)}「${clip(task.title, 40)}」${what}${reason ? `：${clip(reason, 60)}` : ''}`;
+    this.consider({ key: `blocker:${subtask.id}`, class: 'blocker', workspaceId: task.workspaceId, taskId: task.id, sessionId: this.deps.sessionOfTask(task.id) ?? null, title: '任务卡住了', body });
+  }
+
+  private consider(m: MatterInput): void {
+    const record = this.store.focus.track({ matterKey: m.key, class: m.class, workspaceId: m.workspaceId, taskId: m.taskId, sessionId: m.sessionId, title: m.body });
+    if (record.acknowledgedAt || record.resolvedAt || !interruptsLeft(record.interrupts, false)) return;
+    const decision = mayInterrupt(this.store.focus.current(), { class: m.class, workspaceId: m.workspaceId, taskId: m.taskId }, this.now().getTime());
+    if (!decision.interrupt) return this.store.focus.markHeld(m.key);
+    this.interrupt(m, decision.why, false);
+  }
+
+  /**
+   * 打断一次：桌面弹通知（窗口在前台时由桌面自己决定不弹）；
+   * 不在电脑前时，免打扰例外和结束摘要按「平时的出口」发到已绑定的单聊（要你决定的照旧由渠道按升级规则发）。
+   */
+  private interrupt(m: MatterInput, why: string | null, untracked: boolean): void {
+    const presence = this.deps.presence();
+    const away = presence.locked || presence.idle || !presence.uiRunning;
+    const outward = away && (why !== null || untracked);
+    const sent = outward && this.deps.toPhone({ title: m.title, tone: m.class === 'blocker' ? 'warning' : 'info', lines: [...(why ? [`为什么现在提醒：${why}`] : []), ...m.body.split('\n')], buttons: [] }, `delivery:${m.key}`);
+    if (!untracked) this.store.focus.recordInterrupt(m.key, sent ? 'channel' : 'desktop', why);
+    this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: m.key, title: m.title, body: m.body, why, sessionId: m.sessionId, taskId: m.taskId, sensitive: presence.locked });
+  }
+
+  private summarize(fromIso: string, untilIso: string): string {
+    const nowIso = this.now().toISOString();
+    const end = untilIso < nowIso ? untilIso : nowIso;
+    const touched = this.store.focus.touchedSince(fromIso);
+    const list = (items: DeliveryRecord[]) => items.map((d) => d.title).join('；');
+    // 被压住的才进摘要（打断过的你已经知道了）；已解决的不再列
+    const held = touched.filter((d) => d.held && !d.acknowledgedAt);
+    const done = held.filter((d) => d.matterKey.startsWith('done:'));
+    const expired = held.filter((d) => d.matterKey.startsWith('expired:'));
+    const waiting = held.filter((d) => d.class === 'decision' && !d.resolvedAt && !d.matterKey.startsWith('expired:'));
+    const blocked = held.filter((d) => d.class === 'blocker' && !d.resolvedAt);
+    const broke = touched.filter((d) => d.why !== null && d.interrupts > 0);
+    const lines = [`免打扰 ${clock(fromIso)}–${clock(end)} 结束。`];
+    if (done.length) lines.push(`完成了 ${done.length} 个任务：${list(done)}`);
+    if (waiting.length) lines.push(`在等你 ${waiting.length} 件：${list(waiting)}（在原对话里直接回复就行）`);
+    if (blocked.length) lines.push(`卡住了 ${blocked.length} 个：${list(blocked)}`);
+    if (expired.length) lines.push(`期间过期 ${expired.length} 个审批（已自动拒绝，需要的话让协调助手重新发起）：${list(expired)}`);
+    if (broke.length) lines.push(`例外打断了你 ${broke.length} 次：${list(broke)}`);
+    if (lines.length === 1) lines.push('期间没有需要你知道的事。');
+    return lines.join('\n');
+  }
+}

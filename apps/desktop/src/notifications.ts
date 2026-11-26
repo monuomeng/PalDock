@@ -1,0 +1,22 @@
+import type { EphemeralEvent } from '@paldock/contracts';
+
+export type InterruptEvent = Extract<EphemeralEvent, { type: 'delivery.interrupt' }>;
+
+/** 锁屏时系统通知只写这一句，不露正文（P4-02）。 */
+export const LOCKED_BODY = 'PalDock 有一件事需要你';
+
+/** 点开通知去哪：发起它的对话 → 任务详情 → 「待我处理」。 */
+export function interruptLink(event: Pick<InterruptEvent, 'sessionId' | 'taskId'>): string {
+  if (event.sessionId) return `#/chat?session=${encodeURIComponent(event.sessionId)}`;
+  if (event.taskId) return `#/task/${encodeURIComponent(event.taskId)}`;
+  return '#/attention';
+}
+
+/** 系统通知的标题和正文；正文末尾带一行「为什么现在提醒」。 */
+export function notificationOf(event: InterruptEvent): { title: string; body: string } {
+  if (event.sensitive) return { title: 'PalDock', body: LOCKED_BODY };
+  return { title: event.title, body: event.why ? `${event.body}\n为什么现在提醒：${event.why}` : event.body };
+}
+
+/** 窗口在前台（你正看着 PalDock）时不弹系统通知，事项已经在会话和「待我处理」里了。 */
+export const shouldNotify = (windowFocused: boolean) => !windowFocused;

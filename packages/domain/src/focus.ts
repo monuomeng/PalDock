@@ -34,7 +34,7 @@ export type InterruptDecision = { interrupt: true; why: string | null } | { inte
 export function mayInterrupt(state: FocusState | undefined, matter: Matter, nowMs: number): InterruptDecision {
   if (!focusActive(state, nowMs)) return { interrupt: true, why: null };
   const hit = matchedException(state, matter);
-  if (hit) return { interrupt: true, why: `你设了免打扰，${hit.label} 除外` };
+  if (hit) return { interrupt: true, why: `你设了免打扰，${hit.label}除外` };
   return { interrupt: false, held: true };
 }
 

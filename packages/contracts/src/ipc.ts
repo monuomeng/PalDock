@@ -9,6 +9,7 @@ import {
 } from './channels.js';
 import { CheckCommand, type AgentOverrideRecord, type AgentSettings, type AttentionItem, type MessageRecord, type TaskDetail, type TaskSummary, type WorkspaceRecord } from './records.js';
 import type { ConversationDetail, MainSessionRecord, SessionOverview } from './conversations.js';
+import type { FocusView } from './focus.js';
 import type { AutoDecisionRecord, RecoveryItem } from './plans.js';
 import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView } from './project-settings.js';
 import { AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
@@ -56,6 +57,15 @@ export const CommandArgs = {
   /** 项目的协调助手主会话；还没有时建一个默认的。 */
   'chat.sessions': z.object({ workspaceId: Id }),
   'chat.overview': z.object({}),
+  /** 免打扰（P4-09）：查看、设置（分钟数、档位、例外的项目或任务）、结束；「我知道了」让一个事项静默。 */
+  'focus.get': z.object({}),
+  'focus.set': z.object({
+    minutes: z.number().int().min(1).max(24 * 60),
+    mode: z.enum(['exceptions', 'silent']),
+    exceptions: z.array(z.object({ kind: z.enum(['workspace', 'task']), id: Id })).max(10).default([]),
+  }),
+  'focus.end': z.object({}),
+  'delivery.acknowledge': z.object({ matterKey: z.string().min(1).max(200) }),
   'chat.newSession': z.object({ workspaceId: Id, title: z.string().trim().min(1).max(60).optional() }),
   /** 按会话 ID，或按它的对话任务 ID（「待我处理」里的通知条目只带任务 ID）。 */
   'chat.get': z
@@ -189,6 +199,10 @@ export interface CommandResults {
   'merge.redo': void;
   'chat.sessions': MainSessionRecord[];
   'chat.overview': SessionOverview[];
+  'focus.get': FocusView;
+  'focus.set': FocusView;
+  'focus.end': FocusView;
+  'delivery.acknowledge': void;
   'chat.newSession': MainSessionRecord;
   'chat.get': ConversationDetail;
   'chat.send': void;

@@ -1,0 +1,131 @@
+/**
+ * P4-02 / P4-09 验收（离线）：提醒投递与免打扰。
+ * 真实存储 + DeliveryService；事件来自存储的真实状态变更（子任务阻塞、任务完成），渠道出口和桌面在线状态由测试控制。
+ */
+import { DeliveryService } from '@paldock/application';
+import type { Card, EphemeralEvent, PersistentEvent } from '@paldock/contracts';
+import { openStore, type Store } from '@paldock/storage-sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+
+let store: Store;
+afterEach(() => store?.close());
+
+async function setup() {
+  let nowMs = Date.parse('2026-11-26T10:00:00Z');
+  store = await openStore(':memory:', () => new Date(nowMs));
+  const interrupts: Extract<EphemeralEvent, { type: 'delivery.interrupt' }>[] = [];
+  const phone: { card: Card; subject: string }[] = [];
+  const presence = { uiRunning: true, locked: false, idle: false };
+  let bound = true;
+  const delivery = new DeliveryService({
+    store,
+    publish: (events) => delivery.onEvents(events),
+    publishEphemeral: (e) => {
+      if (e.type === 'delivery.interrupt') interrupts.push(e);
+    },
+    log: () => {},
+    presence: () => presence,
+    sessionOfTask: () => undefined,
+    toPhone: (card, subject) => {
+      if (bound) phone.push({ card, subject });
+      return bound;
+    },
+    now: () => new Date(nowMs),
+  });
+  const a = store.tasks.ensureWorkspace('A', 'D:/a');
+  const b = store.tasks.ensureWorkspace('B', 'D:/b');
+  const task = (workspaceId: string, title: string) =>
+    store.tasks.createTask({ workspaceId, title, goal: title, role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: title }).record;
+  /** 子任务走到 to，事件交给投递服务。 */
+  const move = (subtaskId: string, ...path: Parameters<Store['tasks']['transitionSubtask']>[2][]) => {
+    for (const to of path) {
+      const s = store.tasks.getSubtask(subtaskId)!;
+      if (s.status === to) continue;
+      delivery.onEvents(store.tasks.transitionSubtask(s.id, s.version, to, to === 'failed' ? '检查没过' : undefined).events as PersistentEvent[]);
+    }
+  };
+  return { delivery, interrupts, phone, presence, a, b, task, move, advance: (ms: number) => (nowMs += ms), unbind: () => (bound = false) };
+}
+
+describe('提醒投递与免打扰', () => {
+  it('平时：阻塞打断一次，重复失败合并不再打断；锁屏时只给概要', async () => {
+    const { interrupts, presence, a, task, move } = await setup();
+    const { subtask } = task(a.id, '修登录');
+    move(subtask.id, 'queued', 'running', 'failed');
+    expect(interrupts).toHaveLength(1);
+    expect(interrupts[0]).toMatchObject({ matterKey: `blocker:${subtask.id}`, why: null, sensitive: false });
+    expect(interrupts[0]!.body).toContain('修登录');
+    // 同一个子任务再失败（重试）不再打断
+    move(subtask.id, 'queued', 'running', 'failed');
+    expect(interrupts).toHaveLength(1);
+    presence.locked = true;
+    const other = task(a.id, '写文档');
+    move(other.subtask.id, 'queued', 'running', 'failed');
+    expect(interrupts[1]).toMatchObject({ sensitive: true });
+  });
+
+  it('两小时免打扰：任务完成和普通阻塞都只留着，例外项目的阻塞打断一次并写明原因，到点给摘要', async () => {
+    const { delivery, interrupts, phone, presence, a, b, task, move, advance } = await setup();
+    const view = delivery.set({ minutes: 120, mode: 'exceptions', exceptions: [{ kind: 'workspace', id: a.id }] });
+    expect(view).toMatchObject({ active: true, mode: 'exceptions', exceptions: [{ label: '项目「A」' }] });
+    expect(delivery.quiet()).toBe(true);
+
+    const done = task(b.id, 'B 的重构');
+    move(done.subtask.id, 'queued', 'running', 'review', 'succeeded');
+    for (const to of ['queued', 'running', 'succeeded'] as const) {
+      const t = store.tasks.getTask(done.task.id)!;
+      if (t.status !== to) delivery.onEvents(store.tasks.transitionTask(t.id, t.version, to).events as PersistentEvent[]);
+    }
+    const quiet = task(b.id, 'B 的测试');
+    move(quiet.subtask.id, 'queued', 'running', 'failed');
+    expect(interrupts).toHaveLength(0);
+
+    // 例外项目：锁屏时走平时的出口（单聊），带「为什么现在提醒」
+    presence.locked = true;
+    const urgent = task(a.id, 'A 的发布前测试');
+    move(urgent.subtask.id, 'queued', 'running', 'failed');
+    expect(interrupts).toHaveLength(1);
+    expect(interrupts[0]!.why).toBe('你设了免打扰，项目「A」除外');
+    expect(phone).toHaveLength(1);
+    expect(phone[0]!.card.lines[0]).toBe('为什么现在提醒：你设了免打扰，项目「A」除外');
+    move(urgent.subtask.id, 'queued', 'running', 'failed');
+    expect(interrupts).toHaveLength(1);
+
+    advance(121 * 60_000);
+    delivery.tick();
+    expect(delivery.view().active).toBe(false);
+    const summary = delivery.view().lastSummary!;
+    expect(summary).toContain('完成了 1 个任务');
+    expect(summary).toContain('卡住了 1 个');
+    expect(summary).toContain('B 的测试');
+    expect(summary).toContain('例外打断了你 1 次');
+    // 摘要本身打断一次（锁屏时也发到单聊）
+    expect(interrupts.at(-1)).toMatchObject({ title: '免打扰结束' });
+    expect(phone.at(-1)!.card.title).toBe('免打扰结束');
+  });
+
+  it('完全静音：例外也不打断；重启（新的服务实例）后结束时间不变', async () => {
+    const { delivery, interrupts, a, task, move } = await setup();
+    delivery.set({ minutes: 60, mode: 'silent', exceptions: [{ kind: 'workspace', id: a.id }] });
+    const t = task(a.id, 'A 的检查');
+    move(t.subtask.id, 'queued', 'running', 'failed');
+    expect(interrupts).toHaveLength(0);
+    const until = delivery.view().until;
+    const again = new DeliveryService({ store, publish: () => {}, publishEphemeral: () => {}, log: () => {}, presence: () => ({ uiRunning: true, locked: false, idle: false }), sessionOfTask: () => undefined, toPhone: () => false, now: () => new Date('2026-11-26T10:30:00Z') });
+    again.start();
+    again.stop();
+    expect(again.view()).toMatchObject({ active: true, until, mode: 'silent', exceptions: [] });
+  });
+
+  it('「我知道了」之后这一条静默；手动结束也给摘要', async () => {
+    const { delivery, interrupts, a, task, move } = await setup();
+    const t = task(a.id, '迁移');
+    store.focus.track({ matterKey: `blocker:${t.subtask.id}`, class: 'blocker', workspaceId: a.id, taskId: t.task.id, sessionId: null, title: '迁移' });
+    delivery.acknowledge(`blocker:${t.subtask.id}`);
+    move(t.subtask.id, 'queued', 'running', 'failed');
+    expect(interrupts).toHaveLength(0);
+    delivery.set({ minutes: 30, mode: 'exceptions', exceptions: [] });
+    expect(delivery.end().lastSummary).toContain('期间没有需要你知道的事');
+    expect(() => delivery.set({ minutes: 25 * 60, mode: 'silent', exceptions: [] })).toThrow('最长 24 小时');
+  });
+});

@@ -24,7 +24,7 @@ describe('免打扰与投递记录（迁移 020）', () => {
     store.focus.track({ matterKey: 'blocker:sub1', ...base });
     store.focus.track({ matterKey: 'blocker:sub1', ...base, title: '检查又失败了' });
     expect(store.focus.delivery('blocker:sub1')).toMatchObject({ interrupts: 0, title: '检查又失败了', held: false });
-    expect(store.focus.recordInterrupt('blocker:sub1', 'desktop', '你设了免打扰，A 除外')).toMatchObject({ interrupts: 1, lastVia: 'desktop' });
+    expect(store.focus.recordInterrupt('blocker:sub1', 'desktop', '你设了免打扰，A除外')).toMatchObject({ interrupts: 1, lastVia: 'desktop' });
     // 打断过的不再算被压住
     store.focus.markHeld('blocker:sub1');
     store.focus.track({ matterKey: 'decision:a1', ...base, class: 'decision', title: '读两张图' });
@@ -36,5 +36,8 @@ describe('免打扰与投递记录（迁移 020）', () => {
     expect(store.focus.delivery('blocker:sub1')?.resolvedAt).toBeNull();
     store.focus.resolve('blocker:sub1');
     expect(store.focus.delivery('blocker:sub1')?.resolvedAt).not.toBeNull();
+    // 解决后又出现：真正复发，重新计数
+    expect(store.focus.track({ matterKey: 'blocker:sub1', ...base })).toMatchObject({ interrupts: 0, acknowledgedAt: null, resolvedAt: null });
+    expect(store.focus.touchedSince('2000-01-01T00:00:00Z').map((d) => d.matterKey)).toEqual(['blocker:sub1', 'decision:a1']);
   });
 });

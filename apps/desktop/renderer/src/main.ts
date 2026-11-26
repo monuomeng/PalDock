@@ -2,6 +2,7 @@ import type { PersistentEvent } from '@paldock/contracts';
 import { bridge, call, type HostStatus } from './api.js';
 import { h } from './dom.js';
 import { appendLive, clearLive } from './live-output.js';
+import { shortTime } from './format.js';
 import { currentRoute, type Route } from './router.js';
 import { installSwitcher } from './switcher.js';
 import { attentionView } from './views/attention.js';
@@ -41,7 +42,19 @@ function showStatus(status: HostStatus): void {
   const banner = $('connection');
   banner.textContent = statusText(status);
   banner.className = connected ? 'ok' : 'down';
-  if (connected) scheduleRender();
+  if (connected) {
+    scheduleRender();
+    void updateFocus();
+  }
+}
+
+/** 页头的免打扰状态：到几点，可以直接结束（P4-09）。 */
+async function updateFocus(): Promise<void> {
+  const view = await call('focus.get', {}).catch(() => undefined);
+  const el = $('focus-state');
+  el.hidden = !view?.active;
+  if (!view?.active || !view.until) return;
+  el.querySelector('span')!.textContent = `免打扰到 ${shortTime(view.until)}${view.mode === 'silent' ? '（完全静音）' : view.exceptions.length ? `，${view.exceptions.map((e) => e.label).join('、')}除外` : ''}`;
 }
 
 async function updateAttentionCount(): Promise<void> {
@@ -173,6 +186,7 @@ function isRelevant(event: PersistentEvent): boolean {
 }
 
 function onEvent(event: PersistentEvent): void {
+  if (event.type === 'focus.changed') void updateFocus();
   if (event.type === 'message.created' && event.payload.runId) clearLive(event.payload.runId);
   if (isRelevant(event)) scheduleRender();
   else if (LIST_EVENTS.has(event.type)) void updateAttentionCount();
@@ -184,6 +198,10 @@ installSwitcher(() => {
   return 'workspaceId' in route ? route.workspaceId : undefined;
 });
 bridge().onStatus(showStatus);
+bridge().onNavigate((hash) => {
+  if (typeof hash === 'string' && hash.startsWith('#/')) location.hash = hash;
+});
+$('focus-state').querySelector('button')!.addEventListener('click', () => void call('focus.end', {}).then(updateFocus).catch(() => {}));
 bridge().onEvent(onEvent);
 bridge().onEphemeral((event) => {
   if (event.type === 'run.output_delta') appendLive(event.runId, event.text);

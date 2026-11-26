@@ -63,7 +63,10 @@ body { font: 14px/1.6 var(--font); margin: 0; color: var(--fg); background: var(
 /* 页面区：状态条 + 内容 */
 .page { min-width: 0; height: 100vh; display: flex; flex-direction: column; }
 .statusbar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 6px 24px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); background: var(--bg); }
-.statusbar:has(#connection.ok):has(#executor-warning[hidden]) { display: none; }
+.statusbar:has(#connection.ok):has(#executor-warning[hidden]):has(#focus-state[hidden]) { display: none; }
+#focus-state { margin: 0; color: var(--fg); }
+#focus-state::before { content: "☾ "; }
+#focus-state button.link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
 #connection { margin: 0; }
 #connection.ok::before { content: "● "; color: var(--ok); }
 #connection.down { color: var(--danger); font-weight: 600; }

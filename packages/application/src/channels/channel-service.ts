@@ -15,6 +15,7 @@ import {
 } from '@paldock/contracts';
 import { P2_DEFAULTS, type DesktopPresence, type P2Limits } from '@paldock/domain';
 import type { CoordinatorService } from '../coordinator.js';
+import type { DeliveryService } from '../delivery.js';
 import type { PlanService } from '../plan-service.js';
 import type { TaskService } from '../task-service.js';
 import { pairedCard } from './cards.js';
@@ -67,6 +68,8 @@ export interface ChannelServiceDeps {
   log(message: string): void;
   now?: () => Date;
   limits?: Partial<P2Limits>;
+  /** 免打扰（P4-09）：单聊升级看它，/dnd 设它。 */
+  delivery?: () => DeliveryService | undefined;
 }
 
 export interface ChannelConfigInput {
@@ -107,6 +110,7 @@ export class ChannelService {
       ...(deps.coordinator ? { coordinator: deps.coordinator } : {}),
       ...(deps.plans ? { plans: deps.plans } : {}),
       ...(deps.approvals ? { approvals: deps.approvals } : {}),
+      ...(deps.delivery ? { delivery: deps.delivery } : {}),
       reply: send,
     });
     const processor = new InboundProcessor({ ...common, handler: commands, reply: send });
@@ -122,6 +126,7 @@ export class ChannelService {
       presence: () => this.presence,
       attached: (p) => this.hub.isAttached(p),
       ...(deps.approvals ? { approvals: deps.approvals } : {}),
+      ...(deps.delivery ? { quiet: () => deps.delivery?.()?.quiet() ?? false } : {}),
     });
   }
 
@@ -157,6 +162,17 @@ export class ChannelService {
 
   escalate(): void {
     this.notifier.escalate();
+  }
+
+  currentPresence(): DesktopPresence {
+    return this.presence;
+  }
+
+  /** 发一条消息到所有可发的已绑定单聊（不在电脑前时的出口）；没有可发的返回 false。 */
+  toPhone(card: Card, subject: string): boolean {
+    const targets = this.notifier.escalationTargets();
+    for (const conversation of targets) this.send(conversation, card, subject);
+    return targets.length > 0;
   }
 
   /** 写 outbox 并唤醒投递（唤醒推迟到当前事务之后）。 */

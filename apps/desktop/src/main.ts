@@ -1,13 +1,14 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, type IpcMainInvokeEvent } from 'electron';
-import { COMMAND_NAMES, ErrorCode, type CommandName, type EphemeralEvent, type PersistentEvent, type RendererResult } from '@paldock/contracts';
+import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, type IpcMainInvokeEvent } from 'electron';
+import { COMMAND_NAMES, ErrorCode, type CommandName, type EphemeralEvent, type FocusView, type PersistentEvent, type RendererResult } from '@paldock/contracts';
 import { P2_DEFAULTS } from '@paldock/domain';
 import { IpcClient } from '@paldock/platform';
 import { APP_ORIGIN, registerAppScheme, serveRenderer } from './app-protocol.js';
 import { defaultDataRoot, installDirOf, rejectDataRoot } from './data-root.js';
 import { LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWindowClose, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
+import { interruptLink, notificationOf, shouldNotify, type InterruptEvent } from './notifications.js';
 import { startPowerDiagnostics } from './power-diagnostics.js';
 import { watchPresence } from './presence.js';
 import { ServiceHost, type HostStatus } from './service-host.js';
@@ -32,7 +33,10 @@ const client = new IpcClient(
     sendToRenderer('paldock:event', event);
     refreshTray();
   },
-  (event: EphemeralEvent) => sendToRenderer('paldock:ephemeral', event),
+  (event: EphemeralEvent) => {
+    sendToRenderer('paldock:ephemeral', event);
+    if (event.type === 'delivery.interrupt') notify(event);
+  },
 );
 let connected = false;
 let dataRoot: string | undefined;
@@ -50,6 +54,30 @@ function setLifecycle(mode: LifecycleMode): void {
   tray?.rebuildMenu();
 }
 
+/** 当前的免打扰（托盘菜单用），随托盘一起刷新。 */
+let focus: FocusView | undefined;
+
+function setFocus(minutes: number | null): void {
+  if (!connected) return;
+  const done = minutes === null ? client.request('focus.end', {}) : client.request('focus.set', { minutes, mode: 'exceptions', exceptions: [] });
+  void done.then((view) => {
+    focus = view;
+    tray?.rebuildMenu();
+  }).catch(() => {});
+}
+
+/** 主动打断一次（P4-02）：弹系统通知，点开回到发起它的对话。 */
+function notify(event: InterruptEvent): void {
+  const focused = !!window && !window.isDestroyed() && window.isVisible() && window.isFocused();
+  if (!shouldNotify(focused) || !Notification.isSupported()) return;
+  const notification = new Notification(notificationOf(event));
+  notification.on('click', () => {
+    showWindow();
+    sendToRenderer('paldock:navigate', interruptLink(event));
+  });
+  notification.show();
+}
+
 /** 托盘图标的数量：等你处理的事（「待我处理」）和在跑的任务；事件多时合并成一秒一次。 */
 let trayTimer: NodeJS.Timeout | undefined;
 function refreshTray(): void {
@@ -57,8 +85,13 @@ function refreshTray(): void {
   trayTimer = setTimeout(() => {
     trayTimer = undefined;
     if (!connected) return tray?.update(0, 0, false);
-    void Promise.all([client.request('attention.list', {}), client.request('task.list', { limit: 200 })])
-      .then(([items, tasks]) => tray?.update(items.length, tasks.filter((t) => t.subtaskStatus === 'running' || t.subtaskStatus === 'queued').length, true))
+    void Promise.all([client.request('attention.list', {}), client.request('task.list', { limit: 200 }), client.request('focus.get', {})])
+      .then(([items, tasks, view]) => {
+        const changed = focus?.active !== view.active || focus?.until !== view.until;
+        focus = view;
+        if (changed) tray?.rebuildMenu();
+        tray?.update(items.length, tasks.filter((t) => t.subtaskStatus === 'running' || t.subtaskStatus === 'queued').length, true);
+      })
       .catch(() => {});
   }, 1000);
 }
@@ -218,7 +251,7 @@ async function boot(): Promise<void> {
   serveRenderer(STATIC_DIR);
   registerIpc();
   if (process.env.PALDOCK_DIAGNOSTICS === '1') startPowerDiagnostics(dataRoot);
-  tray = new AppTray(STATIC_DIR, { open: showWindow, quit: () => app.quit(), mode: () => settings.lifecycle, setMode: setLifecycle });
+  tray = new AppTray(STATIC_DIR, { open: showWindow, quit: () => app.quit(), mode: () => settings.lifecycle, setMode: setLifecycle, focus: () => focus, setFocus });
   if (!startsHidden(process.argv, settings.lifecycle)) createWindow();
   host = new ServiceHost(dataRoot, (status) => void onHostStatus(status).catch(() => {}));
   host.start();

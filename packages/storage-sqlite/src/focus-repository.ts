@@ -58,7 +58,10 @@ export class FocusRepository implements FocusStorePort {
     return toRecord(
       this.db.get<Row>(
         `INSERT INTO deliveries (matter_key, class, workspace_id, task_id, session_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (matter_key) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at
+         ON CONFLICT (matter_key) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at,
+           interrupts = CASE WHEN resolved_at IS NULL THEN interrupts ELSE 0 END,
+           acknowledged_at = CASE WHEN resolved_at IS NULL THEN acknowledged_at ELSE NULL END,
+           resolved_at = NULL
          RETURNING ${COLS}`,
         input.matterKey,
         input.class,
@@ -96,9 +99,13 @@ export class FocusRepository implements FocusStorePort {
     this.db.run(`UPDATE deliveries SET resolved_at = COALESCE(resolved_at, ?1), updated_at = ?1 WHERE matter_key = ?2`, this.clock.iso(), matterKey);
   }
 
+  touchedSince(iso: string): DeliveryRecord[] {
+    return this.db.all<Row>(`SELECT ${COLS} FROM deliveries WHERE updated_at >= ? ORDER BY created_at, rowid`, iso).map(toRecord);
+  }
+
   takeHeld(): DeliveryRecord[] {
     return this.db.transaction(() => {
-      const rows = this.db.all<Row>(`SELECT ${COLS} FROM deliveries WHERE held = 1 ORDER BY created_at`).map(toRecord);
+      const rows = this.db.all<Row>(`SELECT ${COLS} FROM deliveries WHERE held = 1 ORDER BY created_at, rowid`).map(toRecord);
       this.db.run(`UPDATE deliveries SET held = 0 WHERE held = 1`);
       return rows;
     });

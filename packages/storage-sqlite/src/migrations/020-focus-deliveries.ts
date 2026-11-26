@@ -29,4 +29,5 @@ CREATE TABLE deliveries (
   updated_at      TEXT NOT NULL
 ) STRICT;
 CREATE INDEX deliveries_held ON deliveries (created_at) WHERE held = 1;
+CREATE INDEX deliveries_updated ON deliveries (updated_at);
 `;

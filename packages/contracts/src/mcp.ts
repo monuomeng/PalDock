@@ -171,6 +171,20 @@ export const MCP_TOOLS = {
       })
       .strict(),
   },
+  set_focus: {
+    roles: COORDINATOR,
+    description:
+      '用户说要专心、别打扰（「接下来两小时别吵我，A 项目出事除外」）时用：设免打扰。期间要他决定的事和任务完成都留在对话里，不发到手机；' +
+      '只有点名的例外（项目或任务）里卡住了才提醒他一次。minutes 为 0 表示结束免打扰。设完把结束时间和例外原样告诉他。',
+    args: z
+      .object({
+        minutes: z.number().int().min(0).max(1440).describe('持续多少分钟；0 表示结束'),
+        silent: z.boolean().default(false).describe('完全静音：例外也不打断'),
+        exceptProjects: z.array(z.string().trim().min(1).max(100)).max(10).default([]).describe('例外的项目名'),
+        exceptTasks: z.array(z.string().trim().min(1).max(40)).max(10).default([]).describe('例外的任务编号（例如 #a1b2c3）'),
+      })
+      .strict(),
+  },
 } as const;
 
 export type McpToolName = keyof typeof MCP_TOOLS;

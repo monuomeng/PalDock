@@ -13,6 +13,8 @@ import {
 } from '@paldock/contracts';
 import { createToken } from '@paldock/platform';
 import type { CoordinatorService } from './coordinator.js';
+import type { DeliveryService } from './delivery.js';
+import { taskIdPrefix } from '@paldock/domain';
 import type { PlanService } from './plan-service.js';
 import type { ApprovalConversation } from './approval-conversation.js';
 import type { GitOpsService } from './git-ops.js';
@@ -33,6 +35,8 @@ export interface McpGatewayDeps {
   gitOps?: () => GitOpsService | undefined;
   /** 审批对话（0.3.8）。 */
   approvals?: () => ApprovalConversation | undefined;
+  /** 免打扰（P4-09）：set_focus。 */
+  delivery?: () => DeliveryService | undefined;
   /** 主会话：请求计数、notify_user、write_summary 的后端；同样延后取。 */
   coordinator?: () => CoordinatorService | undefined;
   now?: () => number;
@@ -189,8 +193,36 @@ export class McpGateway {
         const plan = plans.propose(caller.runId, args as McpToolArgs<'propose_plan'>);
         return { taskId: plan.taskId, planId: plan.id, revision: plan.revision, status: plan.status, next: '计划已交给用户确认；确认前不会执行' };
       }
+      case 'set_focus':
+        return this.setFocus(args as McpToolArgs<'set_focus'>);
     }
     throw new CodedError('bad_request', `没有工具 ${tool}`);
+  }
+
+  private setFocus({ minutes, silent, exceptProjects, exceptTasks }: McpToolArgs<'set_focus'>) {
+    const delivery = this.deps.delivery?.();
+    if (!delivery) throw new CodedError('unavailable', '免打扰功能未启用');
+    if (minutes === 0) {
+      const view = delivery.end();
+      return { active: false, summary: view.lastSummary, next: '免打扰已结束；把摘要告诉用户' };
+    }
+    const { tasks } = this.deps.store;
+    const workspaces = tasks.listWorkspaces();
+    const exceptions = [
+      ...exceptProjects.map((name) => {
+        const w = workspaces.find((x) => x.name === name);
+        if (!w) throw new CodedError('not_found', `没有叫「${name}」的项目；现有项目：${workspaces.map((x) => x.name).join('、')}`);
+        return { kind: 'workspace' as const, id: w.id };
+      }),
+      ...exceptTasks.map((ref) => {
+        const prefix = taskIdPrefix(ref.replace(/^#/, '').toLowerCase());
+        const found = prefix ? tasks.findTasksByIdPrefix(prefix, 2) : [];
+        if (found.length !== 1) throw new CodedError('not_found', `找不到任务 ${ref}，或编号不唯一`);
+        return { kind: 'task' as const, id: found[0]!.id };
+      }),
+    ];
+    const view = delivery.set({ minutes, mode: silent ? 'silent' : 'exceptions', exceptions });
+    return { ...view, next: '已设好。用一句话告诉用户：到几点结束、哪些例外（或完全静音），期间审批照常到期；可以随时说「结束免打扰」' };
   }
 
   private approvalConversation(): ApprovalConversation {

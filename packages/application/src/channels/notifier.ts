@@ -31,6 +31,8 @@ export interface NotifierDeps {
   approvalGroupMs?: number;
   /** 协调助手在对话里问你的问题（0.3.8）：外部会话里的按钮按远程审批等级。 */
   approvals?: () => ApprovalConversation | undefined;
+  /** 免打扰在生效（P4-09）：要你决定的事留在会话，不升级到单聊。 */
+  quiet?: () => boolean;
 }
 
 /** 从外部建的任务在这些节点通知来源会话。 */
@@ -114,7 +116,7 @@ export class ChannelNotifier {
   }
 
   /** 升级目标：已绑定账号的单聊里，渠道正在运行的那些。 */
-  private escalationTargets(): ConversationRecord[] {
+  escalationTargets(): ConversationRecord[] {
     return this.channels.activeDirectConversations().filter((c) => this.deps.attached(c.provider));
   }
 
@@ -215,6 +217,8 @@ export class ChannelNotifier {
     // 先看有没有可发的单聊（便宜的查询），没有时不做联表扫描
     const targets = this.escalationTargets();
     if (targets.length === 0) return;
+    // 免打扰期间不升级；结束后按等待时间照常升级（例外里的阻塞由 DeliveryService 发）
+    if (this.deps.quiet?.()) return;
     const presence = this.deps.presence();
     const nowMs = this.deps.now().getTime();
     this.trackQuestionDelivery();

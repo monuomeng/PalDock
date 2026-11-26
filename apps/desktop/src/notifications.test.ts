@@ -1,0 +1,18 @@
+import { describe, expect, it } from 'vitest';
+import { interruptLink, LOCKED_BODY, notificationOf, shouldNotify, type InterruptEvent } from './notifications.js';
+
+const base: InterruptEvent = { type: 'delivery.interrupt', matterKey: 'blocker:s1', title: '任务卡住了', body: '#abc「修登录」失败', why: null, sessionId: null, taskId: 't1', sensitive: false };
+
+describe('系统通知（P4-02）', () => {
+  it('点开回到原对话，没有对话时回到任务，都没有去「待我处理」', () => {
+    expect(interruptLink({ sessionId: 's 1', taskId: 't1' })).toBe('#/chat?session=s%201');
+    expect(interruptLink({ sessionId: null, taskId: 't1' })).toBe('#/task/t1');
+    expect(interruptLink({ sessionId: null, taskId: null })).toBe('#/attention');
+  });
+
+  it('带「为什么现在提醒」；锁屏时只写概要', () => {
+    expect(notificationOf({ ...base, why: '你设了免打扰，项目「A」除外' }).body).toBe('#abc「修登录」失败\n为什么现在提醒：你设了免打扰，项目「A」除外');
+    expect(notificationOf({ ...base, sensitive: true })).toEqual({ title: 'PalDock', body: LOCKED_BODY });
+    expect(shouldNotify(true)).toBe(false);
+  });
+});

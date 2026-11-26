@@ -16,7 +16,7 @@ describe('免打扰（P4-09）', () => {
   });
 
   it('带例外：只有点名项目里的阻塞能打断并写明原因；例外项目的审批、其他项目的阻塞、结果都压住', () => {
-    expect(mayInterrupt(focus(), { class: 'blocker', workspaceId: 'A', taskId: 't1' }, now)).toEqual({ interrupt: true, why: '你设了免打扰，A 除外' });
+    expect(mayInterrupt(focus(), { class: 'blocker', workspaceId: 'A', taskId: 't1' }, now)).toEqual({ interrupt: true, why: '你设了免打扰，A除外' });
     expect(mayInterrupt(focus(), { class: 'decision', workspaceId: 'A', taskId: 't1' }, now)).toEqual({ interrupt: false, held: true });
     expect(mayInterrupt(focus(), { class: 'blocker', workspaceId: 'B', taskId: 't2' }, now)).toEqual({ interrupt: false, held: true });
     expect(mayInterrupt(focus(), { class: 'result', workspaceId: 'A', taskId: 't1' }, now).interrupt).toBe(false);

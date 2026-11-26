@@ -13,7 +13,8 @@ import {
   type TaskRecord,
   type WorkspaceRecord,
 } from '@paldock/contracts';
-import { canApproveRemotely, canConfirmPlanRemotely, taskIdPrefix, type P2Limits } from '@paldock/domain';
+import { canApproveRemotely, canConfirmPlanRemotely, parseFocusDuration, taskIdPrefix, type P2Limits } from '@paldock/domain';
+import type { DeliveryService } from '../delivery.js';
 import type { CoordinatorService } from '../coordinator.js';
 import type { PlanService } from '../plan-service.js';
 import type { CreateTaskInput, TaskService } from '../task-service.js';
@@ -22,6 +23,7 @@ import {
   confirmCancelCard,
   confirmCreateCard,
   confirmDoneCard,
+  focusCard,
   helpCard,
   notice,
   projectsCard,
@@ -49,6 +51,8 @@ export interface RemoteCommandsDeps {
   plans?: PlanService;
   /** 协调助手在对话里问你的问题（0.3.8）。 */
   approvals?: () => ApprovalConversation | undefined;
+  /** 免打扰（P4-09）：/dnd。 */
+  delivery?: () => DeliveryService | undefined;
   publish(events: PersistentEvent[]): void;
   /** 回复卡片；subject 非空时更新本会话里同主题的那张卡片。 */
   reply(conversation: ConversationRecord, card: Card, subject?: string): void;
@@ -61,7 +65,7 @@ const refOf = (arg: string) => arg.replace(/^#/, '').toLowerCase().split('/').at
 
 /** 群里只能看状态和建任务；继续、结束、取消、审批只在单聊（计划 P2-08、P2-10）。 */
 const GROUP_ACTIONS = new Set<ChannelActionRecord['kind']>(['create_task', 'dismiss']);
-const DM_ONLY_COMMANDS = new Set(['cancel', 'continue', 'done']);
+const DM_ONLY_COMMANDS = new Set(['cancel', 'continue', 'done', 'dnd']);
 
 /** 一张确认卡片的编号：卡片上各按钮的共同目标，也是更新这张卡片的主题。 */
 const newProposalId = () => `prop_${randomBytes(9).toString('base64url')}`;
@@ -215,9 +219,27 @@ export class RemoteCommands implements InboundHandler {
         return this.continueCommand(ctx, arg);
       case 'done':
         return this.withTask(ctx, arg, (task) => this.confirmDone(ctx, task));
+      case 'dnd':
+        return this.focusCommand(ctx, arg);
       default:
         return this.say(ctx, notice('不认识这个命令', '发送 /help 查看可用命令。'));
     }
+  }
+
+  /** /dnd 2h [项目名]、/dnd off、/dnd（查看）。设例外只认项目名；要按任务设，在对话里跟协调助手说。 */
+  private focusCommand(ctx: InboundContext, arg: string): InboundOutcome {
+    const delivery = this.deps.delivery?.();
+    if (!delivery) return this.say(ctx, notice('这里还不能设免打扰', '请在电脑上的 PalDock 托盘菜单里设置。'));
+    const [first = '', ...rest] = arg.split(/\s+/);
+    if (!first) return this.say(ctx, focusCard(delivery.view()));
+    const parsed = parseFocusDuration(first);
+    if (parsed === 'off') return this.say(ctx, focusCard(delivery.end()));
+    if (parsed === undefined) return this.say(ctx, notice('没看懂时长', '例如 /dnd 2h、/dnd 90m、/dnd 1.5小时；最长 24 小时。/dnd off 结束。'));
+    const name = rest.join(' ').trim();
+    const workspace = name ? this.deps.store.tasks.listWorkspaces().find((w) => w.name === name) : undefined;
+    if (name && !workspace) return this.say(ctx, projectsCard(this.deps.store.tasks.listWorkspaces(), ctx.conversation.defaultWorkspaceId));
+    const view = delivery.set({ minutes: Math.round(parsed / 60_000), mode: 'exceptions', exceptions: workspace ? [{ kind: 'workspace', id: workspace.id }] : [] });
+    return this.say(ctx, focusCard(view));
   }
 
   private useWorkspace(ctx: InboundContext, arg: string): InboundOutcome {

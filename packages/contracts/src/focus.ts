@@ -54,13 +54,24 @@ export interface FocusStorePort {
   /** 结束免打扰（到点或手动），返回结束前的状态。 */
   clear(): Change<FocusState | undefined>;
   delivery(matterKey: string): DeliveryRecord | undefined;
-  /** 第一次见到事项时登记；已有的只更新标题。 */
+  /** 第一次见到事项时登记；已有的只更新标题；已解决的又出现算真正复发，重新计数。 */
   track(input: Pick<DeliveryRecord, 'matterKey' | 'class' | 'workspaceId' | 'taskId' | 'sessionId' | 'title'>): DeliveryRecord;
   /** 记一次打断。 */
   recordInterrupt(matterKey: string, via: 'desktop' | 'channel', why: string | null): DeliveryRecord;
   markHeld(matterKey: string): void;
   acknowledge(matterKey: string): void;
   resolve(matterKey: string): void;
+  /** 这段时间里有变化的事项（免打扰结束摘要用）。 */
+  touchedSince(iso: string): DeliveryRecord[];
   /** 被压住、还没进摘要的事项（按时间）；取走后清掉 held。 */
   takeHeld(): DeliveryRecord[];
+}
+
+/** 给桌面和渠道看的免打扰状态。lastSummary：上一次免打扰结束时的摘要（服务重启后为 null）。 */
+export interface FocusView {
+  active: boolean;
+  mode: FocusMode | null;
+  until: string | null;
+  exceptions: FocusException[];
+  lastSummary: string | null;
 }

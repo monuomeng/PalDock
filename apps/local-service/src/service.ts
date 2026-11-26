@@ -1,6 +1,6 @@
 import type { Server, Socket } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ChannelService, CoordinatorService, IntegrationService, RecoveryService, GitOpsService, McpGateway, PlanService, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, IntegrationService, RecoveryService, GitOpsService, McpGateway, PlanService, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -79,6 +79,7 @@ export class LocalService {
   private coordinator!: CoordinatorService;
   private plans!: PlanService;
   private approvals!: ApprovalConversation;
+  private delivery!: DeliveryService;
 
   private constructor(
     private readonly store: Store,
@@ -117,6 +118,7 @@ export class LocalService {
         service.gate.onEvents(events);
         service.coordinator.onEvents(events);
         service.approvals.onEvents(events);
+        service.delivery?.onEvents(events);
       };
       // 计划用例依赖调度器，调度器依赖带这个网关的监管器：propose_plan 的后端延后取
       let plans: PlanService | undefined;
@@ -128,7 +130,7 @@ export class LocalService {
         indexChanged: (workspaceId) => void service.supervisor?.rebaseIndex(workspaceId).catch(() => {}),
         kick: () => service.supervisor?.kick(),
       });
-      service.mcp = new McpGateway({ store, publish, plans: () => plans, coordinator: () => service.coordinator, gitOps: () => gitOps, approvals: () => service.approvals });
+      service.mcp = new McpGateway({ store, publish, plans: () => plans, coordinator: () => service.coordinator, gitOps: () => gitOps, approvals: () => service.approvals, delivery: () => service.delivery });
       service.supervisor = new RunSupervisor({
         store,
         runtimes,
@@ -187,7 +189,18 @@ export class LocalService {
         publish,
         publishEphemeral: (event) => service.broadcastEphemeral(event),
         log,
+        delivery: () => service.delivery,
         ...(options.channels?.limits ? { limits: options.channels.limits } : {}),
+      });
+      // 提醒投递与免打扰（P4-02 / P4-09）
+      service.delivery = new DeliveryService({
+        store,
+        publish,
+        publishEphemeral: (event) => service.broadcastEphemeral(event),
+        log,
+        presence: () => service.channels.currentPresence(),
+        sessionOfTask: (taskId) => service.coordinator.sessionOfTask(taskId),
+        toPhone: (card, subject) => service.channels.toPhone(card, subject),
       });
       const agents = new AgentService({ store, runtimes, publish });
       // P3 的中间状态由恢复程序收拾（P1 / P2 的单子任务仍由用户手动恢复）；它也负责把唤醒放回队列
@@ -201,7 +214,7 @@ export class LocalService {
         publish,
         log,
       });
-      service.handlers = createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, {
+      service.handlers = createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, {
         version: SERVICE_VERSION,
         startedAt: new Date().toISOString(),
         interruptedRuns,
@@ -210,6 +223,7 @@ export class LocalService {
       service.supervisor.start();
       void recovery.recover(recoveryReport).catch((error) => log(`recovery failed: ${(error as Error).message}`));
       service.channels.start();
+      service.delivery.start();
       // 重启前排定的简单计划自动确认重新排上（过了点的马上确认）
       plans.start();
       service.server = await listenIpc(ipcPath, (socket) => service.accept(socket));
@@ -336,6 +350,7 @@ export class LocalService {
 
   /** 正常退出：先停渠道（不再接收外部消息），再结束执行器进程树，让未结束的 Run 进入 interrupted 并落库，最后关闭连接、数据库和锁。 */
   async stop(): Promise<void> {
+    this.delivery?.stop();
     await this.channels.stop();
     this.coordinator.stop();
     this.approvals.stop();

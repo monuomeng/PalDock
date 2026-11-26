@@ -15,6 +15,8 @@ interface Bridge {
   onEvent(listener: (event: PersistentEvent) => void): () => void;
   onEphemeral(listener: (event: EphemeralEvent) => void): () => void;
   onStatus(listener: (status: HostStatus) => void): () => void;
+  /** 点系统通知后跳到原对话（P4-02）。 */
+  onNavigate(listener: (hash: unknown) => void): () => void;
   debugCrashService(): Promise<void>;
   /** 桌面外壳的设置（P4-01）：生命周期模式；packaged 为假时不写开机启动项（开发版）。 */
   desktopSettings(): Promise<{ lifecycle: LifecycleMode; packaged: boolean } | undefined>;

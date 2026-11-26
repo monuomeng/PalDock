@@ -1,4 +1,4 @@
-import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, GitOpsService, IntegrationService, PlanService, RecoveryService, TaskService } from '@paldock/application';
+import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, GitOpsService, IntegrationService, PlanService, RecoveryService, TaskService } from '@paldock/application';
 import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contracts';
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
@@ -18,7 +18,7 @@ export function createHandlers(
   integration: IntegrationService,
   coordinator: CoordinatorService,
   recovery: RecoveryService,
-  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, info: ServiceInfo): Handlers {
+  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, info: ServiceInfo): Handlers {
   return {
     'service.status': () => info,
     'recovery.report': () => recovery.report(),
@@ -33,6 +33,10 @@ export function createHandlers(
     'run.checkOutput': ({ runId }) => tasks.checkOutput(runId),
     'chat.sessions': ({ workspaceId }) => coordinator.sessions(workspaceId),
     'chat.overview': () => coordinator.overview(),
+    'focus.get': () => delivery.view(),
+    'focus.set': (input) => delivery.set(input),
+    'focus.end': () => delivery.end(),
+    'delivery.acknowledge': ({ matterKey }) => delivery.acknowledge(matterKey),
     'chat.newSession': ({ workspaceId, title }) => coordinator.newSession(workspaceId, title),
     'chat.get': ({ sessionId, taskId, limit }) => {
       const id = sessionId ?? coordinator.sessionOfConversation(taskId!);

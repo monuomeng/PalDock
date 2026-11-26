@@ -245,7 +245,7 @@ export class CoordinatorService {
   }
 
   /** 这个会话提出的任务（计划的提出者 Run 所在的主会话）。 */
-  private sessionOfTask(taskId: string): string | undefined {
+  sessionOfTask(taskId: string): string | undefined {
     const plan = this.store.plans.latestPlan(taskId);
     const run = plan?.proposedByRunId ? this.store.runs.getRun(plan.proposedByRunId) : undefined;
     return run?.sessionId && this.store.coordinator.getMainSession(run.sessionId) ? run.sessionId : undefined;

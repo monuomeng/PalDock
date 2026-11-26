@@ -1,5 +1,6 @@
 import { join } from 'node:path';
-import { Menu, nativeImage, Tray } from 'electron';
+import type { FocusView } from '@paldock/contracts';
+import { Menu, nativeImage, Tray, type MenuItemConstructorOptions } from 'electron';
 import { LIFECYCLE_MODES, trayStateOf, trayTooltip, type LifecycleMode, type TrayState } from './lifecycle.js';
 
 const MODE_LABEL: Record<LifecycleMode, string> = { exit: '关窗口时退出', tray: '关窗口后留在托盘', login: '开机启动（进托盘）' };
@@ -9,7 +10,16 @@ export interface TrayActions {
   quit(): void;
   mode(): LifecycleMode;
   setMode(mode: LifecycleMode): void;
+  focus(): FocusView | undefined;
+  /** 开始（分钟数）或结束（null）免打扰。 */
+  setFocus(minutes: number | null): void;
 }
+
+const FOCUS_CHOICES = [
+  { label: '1 小时', minutes: 60 },
+  { label: '2 小时', minutes: 120 },
+  { label: '4 小时', minutes: 240 },
+];
 
 /** 托盘图标和菜单（P4-01）。图标按状态换：空闲、有任务在跑、有事等你；提示文字写明数量。 */
 export class AppTray {
@@ -45,6 +55,8 @@ export class AppTray {
       Menu.buildFromTemplate([
         { label: '打开 PalDock', click: () => this.actions.open() },
         { type: 'separator' },
+        this.focusItem(),
+        { type: 'separator' },
         ...LIFECYCLE_MODES.map((mode) => ({
           label: MODE_LABEL[mode],
           type: 'radio' as const,
@@ -58,6 +70,16 @@ export class AppTray {
         { label: '退出 PalDock', click: () => this.actions.quit() },
       ]),
     );
+  }
+
+  /** 免打扰：没开时选时长（要设例外请在对话里说）；开着时显示到几点，点了结束。 */
+  private focusItem(): MenuItemConstructorOptions {
+    const focus = this.actions.focus();
+    if (focus?.active && focus.until) {
+      const until = new Date(focus.until).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+      return { label: `结束免打扰（到 ${until}）`, click: () => this.actions.setFocus(null) };
+    }
+    return { label: '免打扰', submenu: FOCUS_CHOICES.map((c) => ({ label: c.label, click: () => this.actions.setFocus(c.minutes) })) };
   }
 
   destroy(): void {

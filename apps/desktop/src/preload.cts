@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('paldock', {
   onEvent: (listener: Listener) => subscribe('paldock:event', listener),
   onEphemeral: (listener: Listener) => subscribe('paldock:ephemeral', listener),
   onStatus: (listener: Listener) => subscribe('paldock:status', listener),
+  // 点系统通知后主进程让页面跳到原对话（只给 # 开头的站内地址）
+  onNavigate: (listener: Listener) => subscribe('paldock:navigate', listener),
   debugCrashService: () => ipcRenderer.invoke('paldock:debug:crash'),
   desktopSettings: () => ipcRenderer.invoke('paldock:desktop:get'),
   setLifecycle: (mode: string) => ipcRenderer.invoke('paldock:desktop:setLifecycle', mode),
