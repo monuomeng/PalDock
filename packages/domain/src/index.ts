@@ -9,3 +9,4 @@ export * from './task-graph.js';
 export * from './review-gate.js';
 export * from './git-hunks.js';
 export * from './read-access.js';
+export * from './focus.js';

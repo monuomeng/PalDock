@@ -1,0 +1,66 @@
+import type { Change } from './storage.js';
+
+/**
+ * 免打扰与提醒投递（P4-09 / P4-02）。规则见 docs/phases/p4-desktop-pet/plan.md「打扰与审批的统一规则」，纯规则在 @paldock/domain 的 focus.ts。
+ */
+
+/** 免打扰的例外：设免打扰时点名的项目或任务，只有它们里的阻塞能打断你。 */
+export interface FocusException {
+  kind: 'workspace' | 'task';
+  id: string;
+  /** 给人看的名字（项目名、任务标题）。 */
+  label: string;
+}
+
+/** exceptions：带例外的免打扰；silent：完全静音，例外也不打断，只有结束摘要。 */
+export type FocusMode = 'exceptions' | 'silent';
+
+export interface FocusState {
+  mode: FocusMode;
+  until: string;
+  exceptions: FocusException[];
+  setAt: string;
+}
+
+/** 事项的类别：要你决定、结果与进度、阻塞。 */
+export type MatterClass = 'decision' | 'result' | 'blocker';
+
+/**
+ * 一个事项的投递记录：编号稳定（审批、问题、计划、任务事件），后续变化更新这一条。
+ * 打断次数、最后一次从哪里打断、为什么；被免打扰压住的进结束摘要；「我知道了」和「已解决」分开记。
+ */
+export interface DeliveryRecord {
+  matterKey: string;
+  class: MatterClass;
+  workspaceId: string;
+  taskId: string | null;
+  sessionId: string | null;
+  title: string;
+  interrupts: number;
+  lastVia: 'desktop' | 'channel' | null;
+  why: string | null;
+  /** 被免打扰压住、还没进过摘要。 */
+  held: boolean;
+  acknowledgedAt: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FocusStorePort {
+  /** 当前的免打扰（可能已过期，由调用方按时间判断）；没设过为 undefined。 */
+  current(): FocusState | undefined;
+  set(state: Omit<FocusState, 'setAt'>): Change<FocusState>;
+  /** 结束免打扰（到点或手动），返回结束前的状态。 */
+  clear(): Change<FocusState | undefined>;
+  delivery(matterKey: string): DeliveryRecord | undefined;
+  /** 第一次见到事项时登记；已有的只更新标题。 */
+  track(input: Pick<DeliveryRecord, 'matterKey' | 'class' | 'workspaceId' | 'taskId' | 'sessionId' | 'title'>): DeliveryRecord;
+  /** 记一次打断。 */
+  recordInterrupt(matterKey: string, via: 'desktop' | 'channel', why: string | null): DeliveryRecord;
+  markHeld(matterKey: string): void;
+  acknowledge(matterKey: string): void;
+  resolve(matterKey: string): void;
+  /** 被压住、还没进摘要的事项（按时间）；取走后清掉 held。 */
+  takeHeld(): DeliveryRecord[];
+}

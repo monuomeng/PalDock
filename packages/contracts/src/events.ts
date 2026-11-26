@@ -61,6 +61,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   // 协调助手在对话里问你的问题（0.3.8）
   z.object({ type: z.literal('question.created'), payload: z.object({ sessionId: Id, author: z.enum(['coordinator', 'host']) }) }),
   z.object({ type: z.literal('question.closed'), payload: z.object({ sessionId: Id, status: z.enum(['replaced', 'done', 'void']) }) }),
+  /** 免打扰开始、改动或结束（P4-09）；聚合 ID 固定为 focus。 */
+  z.object({ type: z.literal('focus.changed'), payload: z.object({ active: z.boolean(), until: z.iso.datetime().nullable() }) }),
   z.object({ type: z.literal('git.finished'), payload: z.object({ status: z.enum(['done', 'failed', 'cancelled', 'stale']) }) }),
   /** 项目的工作区方式改了，或因为切了分支暂停 / 恢复了写入；聚合 ID 为 workspaceId。 */
   z.object({ type: z.literal('workspace.mode_changed'), payload: z.object({ mode: z.enum(['current', 'worktree']), pausedReason: z.string().nullable() }) }),
@@ -177,6 +179,18 @@ export type PersistentEvent = z.infer<typeof PersistentEvent>;
 export const EphemeralEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('run.output_delta'), runId: Id, text: z.string() }),
   z.object({ type: z.literal('run.heartbeat'), runId: Id, at: z.iso.datetime() }),
+  /** 主动打断你一次（P4-02）：桌面弹系统通知或桌宠气泡；sessionId 用来点开时回到原对话。 */
+  z.object({
+    type: z.literal('delivery.interrupt'),
+    matterKey: Id,
+    title: z.string(),
+    body: z.string(),
+    why: z.string().nullable(),
+    sessionId: Id.nullable(),
+    taskId: Id.nullable(),
+    /** 锁屏时只显示概要。 */
+    sensitive: z.boolean(),
+  }),
   z.object({ type: z.literal('service.health'), status: z.enum(['ok', 'degraded']) }),
   z.object({
     type: z.literal('channel.status'),

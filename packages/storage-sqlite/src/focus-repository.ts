@@ -1,0 +1,106 @@
+import type { Change, DeliveryRecord, FocusException, FocusState, FocusStorePort } from '@paldock/contracts';
+import type { Clock } from './clock.js';
+import type { Database } from './database.js';
+import type { EventLog } from './event-log.js';
+
+const FOCUS_ID = 'focus';
+const FOCUS_COLS = `mode, until, exceptions, set_at AS setAt`;
+type FocusRow = Omit<FocusState, 'exceptions'> & { exceptions: string };
+const toFocus = (row: FocusRow): FocusState => ({ ...row, exceptions: JSON.parse(row.exceptions) as FocusException[] });
+
+const COLS = `matter_key AS matterKey, class, workspace_id AS workspaceId, task_id AS taskId, session_id AS sessionId, title, interrupts,
+  last_via AS lastVia, why, held, acknowledged_at AS acknowledgedAt, resolved_at AS resolvedAt, created_at AS createdAt, updated_at AS updatedAt`;
+type Row = Omit<DeliveryRecord, 'held'> & { held: number };
+const toRecord = (row: Row): DeliveryRecord => ({ ...row, held: row.held === 1 });
+
+/** 免打扰与投递记录（P4-09 / P4-02）。 */
+export class FocusRepository implements FocusStorePort {
+  constructor(
+    private readonly db: Database,
+    private readonly events: EventLog,
+    private readonly clock: Clock,
+  ) {}
+
+  current(): FocusState | undefined {
+    const row = this.db.get<FocusRow>(`SELECT ${FOCUS_COLS} FROM focus_state WHERE id = 1`);
+    return row && toFocus(row);
+  }
+
+  set(state: Omit<FocusState, 'setAt'>): Change<FocusState> {
+    return this.db.transaction(() => {
+      const row = this.db.get<FocusRow>(
+        `INSERT INTO focus_state (id, mode, until, exceptions, set_at) VALUES (1, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET mode = excluded.mode, until = excluded.until, exceptions = excluded.exceptions, set_at = excluded.set_at
+         RETURNING ${FOCUS_COLS}`,
+        state.mode,
+        state.until,
+        JSON.stringify(state.exceptions),
+        this.clock.iso(),
+      )!;
+      return { record: toFocus(row), events: [this.events.append(FOCUS_ID, { type: 'focus.changed', payload: { active: true, until: state.until } })] };
+    });
+  }
+
+  clear(): Change<FocusState | undefined> {
+    return this.db.transaction(() => {
+      const row = this.db.get<FocusRow>(`DELETE FROM focus_state WHERE id = 1 RETURNING ${FOCUS_COLS}`);
+      return { record: row && toFocus(row), events: row ? [this.events.append(FOCUS_ID, { type: 'focus.changed', payload: { active: false, until: null } })] : [] };
+    });
+  }
+
+  delivery(matterKey: string): DeliveryRecord | undefined {
+    const row = this.db.get<Row>(`SELECT ${COLS} FROM deliveries WHERE matter_key = ?`, matterKey);
+    return row && toRecord(row);
+  }
+
+  track(input: Pick<DeliveryRecord, 'matterKey' | 'class' | 'workspaceId' | 'taskId' | 'sessionId' | 'title'>): DeliveryRecord {
+    const now = this.clock.iso();
+    return toRecord(
+      this.db.get<Row>(
+        `INSERT INTO deliveries (matter_key, class, workspace_id, task_id, session_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (matter_key) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at
+         RETURNING ${COLS}`,
+        input.matterKey,
+        input.class,
+        input.workspaceId,
+        input.taskId,
+        input.sessionId,
+        input.title.slice(0, 200),
+        now,
+        now,
+      )!,
+    );
+  }
+
+  recordInterrupt(matterKey: string, via: 'desktop' | 'channel', why: string | null): DeliveryRecord {
+    return toRecord(
+      this.db.get<Row>(
+        `UPDATE deliveries SET interrupts = interrupts + 1, last_via = ?, why = ?, held = 0, updated_at = ? WHERE matter_key = ? RETURNING ${COLS}`,
+        via,
+        why,
+        this.clock.iso(),
+        matterKey,
+      )!,
+    );
+  }
+
+  markHeld(matterKey: string): void {
+    this.db.run(`UPDATE deliveries SET held = 1, updated_at = ? WHERE matter_key = ? AND interrupts = 0`, this.clock.iso(), matterKey);
+  }
+
+  acknowledge(matterKey: string): void {
+    this.db.run(`UPDATE deliveries SET acknowledged_at = COALESCE(acknowledged_at, ?1), updated_at = ?1 WHERE matter_key = ?2`, this.clock.iso(), matterKey);
+  }
+
+  resolve(matterKey: string): void {
+    this.db.run(`UPDATE deliveries SET resolved_at = COALESCE(resolved_at, ?1), updated_at = ?1 WHERE matter_key = ?2`, this.clock.iso(), matterKey);
+  }
+
+  takeHeld(): DeliveryRecord[] {
+    return this.db.transaction(() => {
+      const rows = this.db.all<Row>(`SELECT ${COLS} FROM deliveries WHERE held = 1 ORDER BY created_at`).map(toRecord);
+      this.db.run(`UPDATE deliveries SET held = 0 WHERE held = 1`);
+      return rows;
+    });
+  }
+}
