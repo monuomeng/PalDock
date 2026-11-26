@@ -243,13 +243,14 @@ export class DeliveryService {
     const expired = held.filter((d) => d.matterKey.startsWith('expired:'));
     const waiting = held.filter((d) => d.class === 'decision' && !d.resolvedAt && !d.matterKey.startsWith('expired:'));
     const blocked = held.filter((d) => d.class === 'blocker' && !d.resolvedAt);
-    const broke = touched.filter((d) => d.why !== null && d.interrupts > 0);
+    // 只算这次免打扰期间因例外打断过的（why 会从上次留下来）
+    const broke = touched.filter((d) => d.why !== null && d.lastInterruptAt !== null && d.lastInterruptAt >= fromIso);
     const lines = [`免打扰 ${clock(fromIso)}–${clock(end)} 结束。`];
     if (done.length) lines.push(`完成了 ${done.length} 个任务：${list(done)}`);
     if (waiting.length) lines.push(`在等你 ${waiting.length} 件：${list(waiting)}（在原对话里直接回复就行）`);
     if (blocked.length) lines.push(`卡住了 ${blocked.length} 个：${list(blocked)}`);
     if (expired.length) lines.push(`期间过期 ${expired.length} 个审批（已自动拒绝，需要的话让协调助手重新发起）：${list(expired)}`);
-    if (broke.length) lines.push(`例外打断了你 ${broke.length} 次：${list(broke)}`);
+    if (broke.length) lines.push(`例外打断了你 ${broke.length} 件事：${list(broke)}`);
     if (lines.length === 1) lines.push('期间没有需要你知道的事。');
     return lines.join('\n');
   }

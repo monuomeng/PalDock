@@ -112,7 +112,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
       error,
       h(
         'div',
-        { class: 'messages' },
+        { class: 'messages', 'data-session': session.sessionId },
         detail.messages.length === 0 && detail.plans.length === 0 && detail.gitOps.length === 0 ? h('p', { class: 'empty' }, '还没有消息。说说你想做什么，例如：给登录页加「记住我」并补测试。') : null,
         ...timeline(detail).map((item) =>
           'plan' in item
@@ -135,8 +135,10 @@ export async function chatView(route: { workspaceId: string | undefined; session
     ),
     sidePanel(detail, asking, act),
   );
-  // 打开或重绘后停在最新的消息
-  requestAnimationFrame(() => element.querySelector('.messages')?.scrollTo({ top: Number.MAX_SAFE_INTEGER }));
+  // 打开时停在最新的消息；重绘时你在往上翻就留在原处，本来就在底部才跟到最新
+  const old = document.querySelector<HTMLElement>(`.messages[data-session="${CSS.escape(session.sessionId)}"]`);
+  const keep = old && old.scrollHeight - old.scrollTop - old.clientHeight > 80 ? old.scrollTop : undefined;
+  requestAnimationFrame(() => element.querySelector('.messages')?.scrollTo({ top: keep ?? Number.MAX_SAFE_INTEGER }));
   const ids = new Set([
     ...detail.plans.flatMap((p) => [p.plan.id, p.plan.taskId, ...p.nodes.flatMap((n) => (n.subtask ? [n.subtask.id] : []))]),
     ...detail.gitOps.map((op) => op.id),

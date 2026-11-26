@@ -42,6 +42,7 @@ describe('免打扰（P4-09）', () => {
   it('/dnd 时长', () => {
     expect(parseFocusDuration('2h')).toBe(7_200_000);
     expect(parseFocusDuration('90m')).toBe(5_400_000);
+    expect(parseFocusDuration('0.4m')).toBeUndefined();
     expect(parseFocusDuration('1.5小时')).toBe(5_400_000);
     expect(parseFocusDuration('30分钟')).toBe(1_800_000);
     expect(parseFocusDuration('off')).toBe('off');

@@ -98,10 +98,32 @@ describe('提醒投递与免打扰', () => {
     expect(summary).toContain('完成了 1 个任务');
     expect(summary).toContain('卡住了 1 个');
     expect(summary).toContain('B 的测试');
-    expect(summary).toContain('例外打断了你 1 次');
+    expect(summary).toContain('例外打断了你 1 件事');
     // 摘要本身打断一次（锁屏时也发到单聊）
     expect(interrupts.at(-1)).toMatchObject({ title: '免打扰结束' });
     expect(phone.at(-1)!.card.title).toBe('免打扰结束');
+  });
+
+  it('免打扰中途延长：之前压住的事仍进摘要；下一次免打扰不把上次的例外打断算进来', async () => {
+    const { delivery, a, b, task, move, advance } = await setup();
+    delivery.set({ minutes: 120, mode: 'exceptions', exceptions: [{ kind: 'workspace', id: a.id }] });
+    const quiet = task(b.id, 'B 的测试');
+    move(quiet.subtask.id, 'queued', 'running', 'failed');
+    const urgent = task(a.id, 'A 的发布前测试');
+    move(urgent.subtask.id, 'queued', 'running', 'failed');
+    advance(30 * 60_000);
+    delivery.set({ minutes: 120, mode: 'exceptions', exceptions: [{ kind: 'workspace', id: a.id }] });
+    advance(121 * 60_000);
+    delivery.tick();
+    const first = delivery.view().lastSummary!;
+    expect(first).toContain('B 的测试');
+    expect(first).toContain('例外打断了你 1 件事');
+
+    delivery.set({ minutes: 60, mode: 'exceptions', exceptions: [] });
+    move(urgent.subtask.id, 'queued', 'running', 'failed');
+    advance(61 * 60_000);
+    delivery.tick();
+    expect(delivery.view().lastSummary!).not.toContain('例外打断');
   });
 
   it('完全静音：例外也不打断；重启（新的服务实例）后结束时间不变', async () => {

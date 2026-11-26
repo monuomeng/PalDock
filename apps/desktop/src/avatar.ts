@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, type Stats } from 'node:fs';
 import { extname, join } from 'node:path';
 import { z } from 'zod';
 import { AVATAR_ID } from './pet.js';
@@ -55,13 +55,15 @@ export function readAvatarPack(dir: string): AvatarManifest {
   const parsed = AvatarManifest.safeParse(raw);
   if (!parsed.success) throw new Error(`manifest.json 不对：${parsed.error.issues[0]?.message ?? '格式错误'}`);
   for (const file of packFiles(parsed.data)) {
-    let size: number;
+    let stat: Stats;
     try {
-      size = statSync(join(dir, file)).size;
+      stat = lstatSync(join(dir, file));
     } catch {
       throw new Error(`找不到 ${file}`);
     }
-    if (size > MAX_IMAGE_BYTES) throw new Error(`${file} 超过 5 MB`);
+    // 链接可能指向包外的任意文件（例如私钥），导入时会被复制进来
+    if (!stat.isFile()) throw new Error(`${file} 不是普通文件（不收链接）`);
+    if (stat.size > MAX_IMAGE_BYTES) throw new Error(`${file} 超过 5 MB`);
   }
   return parsed.data;
 }

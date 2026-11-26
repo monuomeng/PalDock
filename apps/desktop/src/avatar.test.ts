@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -39,6 +39,11 @@ describe('桌宠形象包（P4-05）', () => {
     expect(() => readAvatarPack(pack({ name: 'x', poses: { idle: '../idle.png' } }))).toThrow(/不能带路径/);
     expect(() => readAvatarPack(pack({ name: 'x', poses: { idle: 'idle.exe' } }, ['idle.exe']))).toThrow(/图片只能是/);
     expect(() => readAvatarPack(pack({ name: 'x', poses: { idle: 'missing.png' } }))).toThrow(/找不到 missing\.png/);
+    const linked = pack({ name: 'x', poses: { idle: 'idle.png' } }, []);
+    const secret = join(tmp(), 'secret');
+    writeFileSync(secret, 'key');
+    symlinkSync(secret, join(linked, 'idle.png'));
+    expect(() => readAvatarPack(linked)).toThrow(/不是普通文件/);
   });
 
   it('坏掉的已导入形象在列表里跳过', () => {

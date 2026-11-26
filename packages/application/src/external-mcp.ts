@@ -140,7 +140,10 @@ export class ExternalMcpService {
       case 'list_tasks': {
         const workspaceId = this.project(client, args.projectId as string);
         return {
-          tasks: store.tasks.listTasksOfWorkspace(workspaceId, args.limit as number).map(({ task, lastActivityAt }) => ({
+          tasks: store.tasks
+            .listTasksOfWorkspace(workspaceId, args.limit as number)
+            .filter(({ task }) => this.taskVisible(client, task.id))
+            .map(({ task, lastActivityAt }) => ({
             id: task.id,
             title: task.title,
             status: task.status,
@@ -150,7 +153,7 @@ export class ExternalMcpService {
       }
       case 'get_task': {
         const task = store.tasks.getTask(args.taskId as string);
-        if (!task || !client.workspaceIds.includes(task.workspaceId)) throw new CodedError('not_found', '任务不存在');
+        if (!task || !client.workspaceIds.includes(task.workspaceId) || !this.taskVisible(client, task.id)) throw new CodedError('not_found', '任务不存在');
         const detail = tasks.getTask(task.id);
         return {
           id: task.id,
@@ -180,18 +183,21 @@ export class ExternalMcpService {
   /** 以用户身份说一句话并等协调助手处理完这次唤醒；超时返回 processing（消息已经进会话，不会丢）。 */
   private async send(client: ExternalClientRecord, sessionId: string, text: string, waitSeconds: number) {
     const { store, coordinator } = this.deps;
-    const lastMessageId = store.coordinator.recentMessages(sessionId, 1)[0]?.id ?? 0;
-    const lastWakeId = store.coordinator.listWakes(sessionId, 1)[0]?.id ?? 0;
-    coordinator.send(sessionId, text, `${client.id}:${randomUUID()}`, client.name);
-    const wake = store.coordinator.listWakes(sessionId, 5).find((w) => w.id > lastWakeId && w.trigger === 'user_message');
+    const sent = coordinator.send(sessionId, text, `${client.id}:${randomUUID()}`, client.name);
+    if (!sent) throw new CodedError('internal', '消息没有写进会话');
     const deadline = Date.now() + waitSeconds * 1000;
-    const replies = () =>
-      store.coordinator
+    const wake = () => store.coordinator.listWakes(sessionId, 50).find((w) => w.id === sent.wakeId);
+    // 只回这次唤醒的 Run 说的话；同一会话里桌面或别的客户端同时说话，不会混进来
+    const replies = () => {
+      const runId = wake()?.runId;
+      if (!runId) return [];
+      return store.coordinator
         .recentMessages(sessionId, 50)
-        .filter((m) => m.id > lastMessageId && m.role === 'assistant')
+        .filter((m) => m.id > sent.messageId && m.role === 'assistant' && m.runId === runId)
         .map(messageView);
+    };
     for (;;) {
-      const state = wake && store.coordinator.listWakes(sessionId, 20).find((w) => w.id === wake.id)?.status;
+      const state = wake()?.status;
       if (state && state !== 'pending' && state !== 'running') {
         return { status: state === 'done' ? 'replied' : state, replies: replies() };
       }
@@ -200,6 +206,11 @@ export class ExternalMcpService {
       }
       await this.sleep(Math.min(this.pollMs, Math.max(0, deadline - Date.now())));
     }
+  }
+
+  /** 绑定单会话的令牌只看得到从那个会话发起的任务。 */
+  private taskVisible(client: ExternalClientRecord, taskId: string): boolean {
+    return !client.sessionId || this.deps.coordinator.sessionOfTask(taskId) === client.sessionId;
   }
 
   private project(client: ExternalClientRecord, projectId: string): string {

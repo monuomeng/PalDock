@@ -39,6 +39,8 @@ export interface DeliveryRecord {
   interrupts: number;
   lastVia: 'desktop' | 'channel' | null;
   why: string | null;
+  /** 最近一次主动打断的时间。 */
+  lastInterruptAt: string | null;
   /** 被免打扰压住、还没进过摘要。 */
   held: boolean;
   acknowledgedAt: string | null;

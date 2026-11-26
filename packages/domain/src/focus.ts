@@ -55,5 +55,6 @@ export function parseFocusDuration(text: string): number | 'off' | undefined {
   if (!m) return undefined;
   const unit = m[2] === 'm' || m[2] === '分钟' || m[2] === '分' ? UNIT_MS.m : UNIT_MS.h;
   const ms = Math.round(Number(m[1]) * unit);
-  return ms > 0 && ms <= MAX_FOCUS_MS ? ms : undefined;
+  // 至少一分钟（按分钟存）；不到一分钟当没看懂，免得报「最长 24 小时」
+  return ms >= UNIT_MS.m && ms <= MAX_FOCUS_MS ? ms : undefined;
 }

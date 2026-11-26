@@ -42,7 +42,7 @@ export function createHandlers(
       const id = sessionId ?? coordinator.sessionOfConversation(taskId!);
       return { ...coordinator.detail(id, limit), plans: tasks.sessionPlans(id), gitOps: store.git.opsOfSession(id, 20) };
     },
-    'chat.send': ({ sessionId, text, idempotencyKey }) => coordinator.send(sessionId, text, idempotencyKey),
+    'chat.send': ({ sessionId, text, idempotencyKey }) => void coordinator.send(sessionId, text, idempotencyKey),
     'notice.ack': ({ sessionId }) => coordinator.ack(sessionId),
     'merge.redo': ({ subtaskId, expectedVersion }) => integration.redo(subtaskId, expectedVersion),
     'plan.confirm': ({ planId, expectedVersion, note }) => plans.confirm(planId, expectedVersion, note),

@@ -87,8 +87,7 @@ function desktopView(): { lifecycle: LifecycleMode; packaged: boolean; pet: PetS
 
 function summonPet(): void {
   if (pet?.summon()) return;
-  showWindow();
-  sendToMain('paldock:navigate', '#/chat');
+  showWindow('#/chat');
 }
 
 /** 当前的免打扰（托盘菜单用），随托盘一起刷新。 */
@@ -112,8 +111,7 @@ function notify(event: InterruptEvent): void {
   if (!Notification.isSupported()) return;
   const notification = new Notification(notificationOf(event));
   notification.on('click', () => {
-    showWindow();
-    sendToMain('paldock:navigate', interruptLink(event));
+    showWindow(interruptLink(event));
   });
   notification.show();
 }
@@ -136,8 +134,10 @@ function refreshTray(): void {
   }, 1000);
 }
 
-function showWindow(): void {
-  if (!window || window.isDestroyed()) createWindow();
+/** 打开主窗口；带 # 地址时跳过去（窗口刚建时页面还没监听，地址直接放进 URL）。 */
+function showWindow(hash?: string): void {
+  if (!window || window.isDestroyed()) createWindow(hash);
+  else if (hash) sendToMain('paldock:navigate', hash);
   if (window!.isMinimized()) window!.restore();
   window!.show();
   window!.focus();
@@ -281,7 +281,7 @@ function registerIpc(): void {
   }
 }
 
-function createWindow(): void {
+function createWindow(hash = ''): void {
   window = new BrowserWindow({
     width: 1100,
     height: 760,
@@ -294,7 +294,11 @@ function createWindow(): void {
   // 托盘常驻时关窗口只是隐藏；第一次提示一句服务还在跑
   window.on('close', (event) => {
     const { action, hint } = onWindowClose(settings, quitting);
-    if (action === 'quit') return;
+    if (action === 'quit') {
+      // 桌宠窗口还开着，window-all-closed 不会来，直接退出
+      if (!quitting) app.quit();
+      return;
+    }
     event.preventDefault();
     window?.hide();
     if (hint) {
@@ -303,7 +307,7 @@ function createWindow(): void {
       saveDesktopSettings(settingsPath(), settings);
     }
   });
-  void window.loadURL(RENDERER_URL);
+  void window.loadURL(`${RENDERER_URL}${hash}`);
 }
 
 async function boot(): Promise<void> {
@@ -319,7 +323,7 @@ async function boot(): Promise<void> {
   registerIpc();
   if (process.env.PALDOCK_DIAGNOSTICS === '1') startPowerDiagnostics(dataRoot);
   tray = new AppTray(STATIC_DIR, {
-    open: showWindow,
+    open: () => showWindow(),
     quit: () => app.quit(),
     mode: () => settings.lifecycle,
     setMode: setLifecycle,
@@ -331,10 +335,7 @@ async function boot(): Promise<void> {
   pet = new PetWindow(PET_URL, join(here, 'preload.cjs'), {
     settings: () => settings.pet,
     update: updatePet,
-    open: (hash) => {
-      showWindow();
-      if (hash) sendToMain('paldock:navigate', hash);
-    },
+    open: showWindow,
     focusItem: () => focusMenuItem(focus, setFocus),
     view: petView,
   });

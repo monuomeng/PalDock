@@ -9,7 +9,7 @@ type FocusRow = Omit<FocusState, 'exceptions'> & { exceptions: string };
 const toFocus = (row: FocusRow): FocusState => ({ ...row, exceptions: JSON.parse(row.exceptions) as FocusException[] });
 
 const COLS = `matter_key AS matterKey, class, workspace_id AS workspaceId, task_id AS taskId, session_id AS sessionId, title, interrupts,
-  last_via AS lastVia, why, held, acknowledged_at AS acknowledgedAt, resolved_at AS resolvedAt, created_at AS createdAt, updated_at AS updatedAt`;
+  last_via AS lastVia, why, last_interrupt_at AS lastInterruptAt, held, acknowledged_at AS acknowledgedAt, resolved_at AS resolvedAt, created_at AS createdAt, updated_at AS updatedAt`;
 type Row = Omit<DeliveryRecord, 'held'> & { held: number };
 const toRecord = (row: Row): DeliveryRecord => ({ ...row, held: row.held === 1 });
 
@@ -30,7 +30,9 @@ export class FocusRepository implements FocusStorePort {
     return this.db.transaction(() => {
       const row = this.db.get<FocusRow>(
         `INSERT INTO focus_state (id, mode, until, exceptions, set_at) VALUES (1, ?, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET mode = excluded.mode, until = excluded.until, exceptions = excluded.exceptions, set_at = excluded.set_at
+         ON CONFLICT (id) DO UPDATE SET mode = excluded.mode, until = excluded.until, exceptions = excluded.exceptions,
+           -- 还在免打扰中改时长或例外：起点不变，摘要从最初开始算
+           set_at = CASE WHEN focus_state.until > excluded.set_at THEN focus_state.set_at ELSE excluded.set_at END
          RETURNING ${FOCUS_COLS}`,
         state.mode,
         state.until,
@@ -76,12 +78,14 @@ export class FocusRepository implements FocusStorePort {
   }
 
   recordInterrupt(matterKey: string, via: 'desktop' | 'channel', why: string | null): DeliveryRecord {
+    const now = this.clock.iso();
     return toRecord(
       this.db.get<Row>(
-        `UPDATE deliveries SET interrupts = interrupts + 1, last_via = ?, why = ?, held = 0, updated_at = ? WHERE matter_key = ? RETURNING ${COLS}`,
+        `UPDATE deliveries SET interrupts = interrupts + 1, last_via = ?, why = ?, held = 0, updated_at = ?, last_interrupt_at = ? WHERE matter_key = ? RETURNING ${COLS}`,
         via,
         why,
-        this.clock.iso(),
+        now,
+        now,
         matterKey,
       )!,
     );

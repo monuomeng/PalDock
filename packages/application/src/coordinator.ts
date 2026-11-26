@@ -146,22 +146,24 @@ export class CoordinatorService {
 
   /** 你在对话里说的话：存为消息，同一事务记一次唤醒；同一幂等键重复提交只算一次。 */
   /** source：外部 MCP 客户端的名称（P4-06），对话里显示「来自 Claude Desktop」。 */
-  send(sessionId: string, text: string, idempotencyKey: string, source: string | null = null): void {
-    this.ingest(sessionId, text, `msg:${idempotencyKey}`, text, null, source);
+  /** 返回这句话的消息和唤醒编号（重复提交时为 undefined）。 */
+  send(sessionId: string, text: string, idempotencyKey: string, source: string | null = null): { messageId: number; wakeId: number } | undefined {
+    return this.ingest(sessionId, text, `msg:${idempotencyKey}`, text, null, source);
   }
 
   /** 一句用户的话进主会话：消息和唤醒同一事务，去重键已有时什么都不写。 */
-  private ingest(sessionId: string, text: string, dedupeKey: string, summary: string, channel: ChannelProvider | null, source: string | null = null): void {
+  private ingest(sessionId: string, text: string, dedupeKey: string, summary: string, channel: ChannelProvider | null, source: string | null = null): { messageId: number; wakeId: number } | undefined {
     this.session(sessionId);
-    const events = this.store.transaction(() => {
+    const added = this.store.transaction(() => {
       const wake = this.store.coordinator.addWake({ sessionId, trigger: 'user_message', dedupeKey, summary });
-      if (!wake) return [];
+      if (!wake) return undefined;
       const message = this.store.messages.append(sessionId, 'user', text, null, channel, source);
       this.store.coordinator.setWakeMessage(wake.record.id, message.record.id);
-      return [...message.events, ...wake.events];
+      return { ids: { messageId: message.record.id, wakeId: wake.record.id }, events: [...message.events, ...wake.events] };
     });
-    this.deps.publish(events);
+    if (added) this.deps.publish(added.events);
     this.schedule(sessionId);
+    return added?.ids;
   }
 
   /** 外部会话对应的主会话：第一次说话时在它的项目里新建（不和桌面的会话合并），之后沿用。 */
