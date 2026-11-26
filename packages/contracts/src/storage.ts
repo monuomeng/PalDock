@@ -394,6 +394,8 @@ export interface ChannelStorePort {
   conversationsFocusedOn(taskId: string): ConversationRecord[];
   /** 外部会话对应的主会话（只写一次）。 */
   setMainSession(conversationId: string, sessionId: string): ConversationRecord | undefined;
+  /** /switch（P4-07）：改成另一个主会话，默认项目跟着改。那个会话已连着别的外部会话时返回 undefined。 */
+  switchMainSession(conversationId: string, sessionId: string, workspaceId: string): ConversationRecord | undefined;
   /** 主会话对应的外部会话（协调助手的回复要发回去）。 */
   conversationOfMainSession(sessionId: string): ConversationRecord | undefined;
   /** 本会话里平台消息 ID 对应的已发卡片主题（引用回复用）。 */

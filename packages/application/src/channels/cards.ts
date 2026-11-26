@@ -13,6 +13,7 @@ import type {
   WorkspaceRecord,
   NoticeRecord,
   FocusView,
+  SessionOverview,
 } from '@paldock/contracts';
 import { noticeRef } from '@paldock/contracts';
 import { taskRef } from '@paldock/domain';
@@ -77,6 +78,7 @@ export function helpCard(group: boolean): Card {
     return card('PalDock 可用命令', 'info', [
       '@我 说一句话：在默认项目里新建任务（会先让你确认）。',
       ...shared,
+      '/sessions 列出会话，/switch <项目名> [编号] 把这个群切到那个会话（只有已绑定的账号能切）',
       '群里不能继续、结束、取消任务或审批，请到单聊或电脑上处理。',
     ]);
   }
@@ -86,8 +88,20 @@ export function helpCard(group: boolean): Card {
     '/done 结束当前任务（改动提交到任务分支，不合并）',
     ...shared,
     '/cancel #编号 取消任务；不带编号的命令都指当前任务',
+    '/sessions 列出会话，/switch <编号> 切换这里连着的会话',
     '/dnd 2h 免打扰两小时（/dnd 2h 项目名：这个项目里卡住了照样告诉你）；/dnd off 结束；/dnd 查看',
   ]);
+}
+
+/** /sessions（P4-07）：可以切换的会话，编号给 /switch 用；当前的标出来。 */
+export function sessionsCard(sessions: SessionOverview[], currentId: string | null, group: boolean): Card {
+  if (sessions.length === 0) return notice('还没有会话', '在电脑上的 PalDock 里打开对话页会建一个默认会话。');
+  const lines = sessions.map((s, i) => {
+    const last = s.last ? `：${clip(s.last.body.replace(/\s+/g, ' '), 30)}` : '';
+    return `${i + 1}. ${s.workspaceName} · ${s.session.title}${s.session.sessionId === currentId ? '（当前）' : ''}${s.waiting ? '（在等你回答）' : ''}${last}`;
+  });
+  lines.push(group ? '群里切换要写项目：/switch <项目名> [编号]' : '发送 /switch <编号> 切换；之后的消息进那个会话，回复也回到这里。');
+  return card('会话', 'info', lines);
 }
 
 /** /dnd 的回复：现在的免打扰（到几点、例外），或结束时的摘要。 */

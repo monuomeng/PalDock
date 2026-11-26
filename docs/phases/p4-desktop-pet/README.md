@@ -33,7 +33,7 @@
 | P4-04 | 高 | ⬜ | **气泡与快速输入**、「你在忙什么」 | `apps/desktop/renderer/src/pet/` | |
 | P4-05 | 中 | ⬜ | **桌宠设置与可访问性** | 设置页、`apps/desktop/renderer/src/pet/` | |
 | P4-06 | 中 | 🧪 | **对外 MCP 接口正式版** | `apps/local-service/bridge`、`packages/application/src/external-mcp.ts` | 并入 `37617fa`（迁移 023）；`external-mcp.mjs` 放到 asar 外（asarUnpack）；设置页生成令牌后给出整段 Claude Desktop 配置（用 PalDock 自己的程序以 Node 模式运行，不用另装 Node），另有带占位的模板；可以只绑定一个会话；外部客户端发的消息记来源，对话页显示「来自 Claude Desktop」。待做：装好的版本里在 Claude Desktop 实测，定 `send_message` 的默认等待 |
-| P4-07 | 中 | ⬜ | **渠道里切换会话**（群聊需指定项目） | `packages/application/src/channels` | |
+| P4-07 | 中 | 🧪 | **渠道里切换会话**（群聊需指定项目） | `packages/application/src/channels` | `/sessions` 列出所有项目的会话（标当前、在等你回答、最近一条）；单聊 `/switch <编号>`，群聊 `/switch <项目名> [编号]`；`/switch` 显示当前；切换后默认项目跟着改，已连着别的聊天的会话不能抢；写审计 `channel.switch`；旧会话还有问题在等你时提醒。离线测试覆盖单聊；群聊待飞书实测 |
 | P4-08 | 中 | ⬜ | **一日验收与收尾**、0.4.0 | `tests/live`、`findings.md`、`checklist.md` | |
 
 规划依据：Codex 整理的 [个人助理规划交接](assistant-roadmap.md)（2026-11-26）。

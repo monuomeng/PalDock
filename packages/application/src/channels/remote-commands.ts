@@ -25,6 +25,7 @@ import {
   confirmDoneCard,
   focusCard,
   helpCard,
+  sessionsCard,
   notice,
   projectsCard,
   recentTasksCard,
@@ -221,9 +222,53 @@ export class RemoteCommands implements InboundHandler {
         return this.withTask(ctx, arg, (task) => this.confirmDone(ctx, task));
       case 'dnd':
         return this.focusCommand(ctx, arg);
+      case 'sessions':
+        return this.say(ctx, sessionsCard(this.switchable(), ctx.conversation.mainSessionId, group));
+      case 'switch':
+        return this.switchSession(ctx, arg);
       default:
         return this.say(ctx, notice('不认识这个命令', '发送 /help 查看可用命令。'));
     }
+  }
+
+  /** 可以切换的会话：所有项目的协调助手主会话（编号按这个顺序）。 */
+  private switchable() {
+    return this.deps.coordinator?.overview().slice(0, 30) ?? [];
+  }
+
+  /**
+   * /switch（P4-07，2026-11-26 已定）：单聊 `/switch <编号>`；群聊必须写项目 `/switch <项目名> [编号]`（编号是这个项目里的第几个会话，缺省第一个）。
+   * 不带参数显示当前会话。只有已绑定的账号能走到这里；每次切换写审计，旧会话里还在问你的问题提醒一句。
+   */
+  private switchSession(ctx: InboundContext, arg: string): InboundOutcome {
+    const { conversation, account } = ctx;
+    const { store } = this.deps;
+    const current = conversation.mainSessionId ? store.coordinator.getMainSession(conversation.mainSessionId) : undefined;
+    const name = (id: string) => store.tasks.getWorkspace(id)?.name ?? '';
+    if (!arg) {
+      return this.say(ctx, current ? notice(`当前会话：${name(current.workspaceId)} · ${current.title}`, '发送 /sessions 列出可以切换的会话。') : notice('还没有会话', '直接发一句话会在默认项目里建一个；/sessions 列出已有的。'));
+    }
+    const all = this.switchable();
+    let target: (typeof all)[number] | undefined;
+    if (conversation.kind === 'group') {
+      const parts = arg.split(/\s+/);
+      const index = /^\d+$/.test(parts.at(-1) ?? '') && parts.length > 1 ? Number(parts.pop()) : 1;
+      const project = parts.join(' ');
+      const inProject = all.filter((s) => s.workspaceName === project);
+      if (inProject.length === 0) return this.say(ctx, notice('群里切换要写项目名', `例如 /switch ${all[0]?.workspaceName ?? '项目名'} 1。发送 /sessions 查看。`));
+      target = inProject[index - 1];
+    } else {
+      target = /^\d+$/.test(arg) ? all[Number(arg) - 1] : undefined;
+    }
+    if (!target) return this.say(ctx, sessionsCard(all, conversation.mainSessionId, conversation.kind === 'group'));
+    if (target.session.sessionId === conversation.mainSessionId) return this.say(ctx, notice(`已经在「${target.workspaceName} · ${target.session.title}」里了`));
+    const switched = this.channels.switchMainSession(conversation.id, target.session.sessionId, target.session.workspaceId);
+    if (!switched) return this.say(ctx, warning('这个会话已经连着另一个聊天', '同一个会话只能连一个外部聊天；请选别的会话，或在电脑上新建一个。'));
+    store.audit.append(`channel:${account.id}`, 'channel.switch', target.session.sessionId, `ok:${conversation.kind}`);
+    const pending = current && store.questions.openOf(current.sessionId);
+    const lines = ['之后在这里说的话进这个会话，协调助手的回复也回到这里。'];
+    if (pending) lines.push(`原来的会话「${current.title}」里还有一个问题在等你回答，要回答请先 /switch 回去，或到电脑上处理。`);
+    return this.say(ctx, notice(`已切换到 ${target.workspaceName} · ${target.session.title}`, ...lines));
   }
 
   /** /dnd 2h [项目名]、/dnd off、/dnd（查看）。设例外只认项目名；要按任务设，在对话里跟协调助手说。 */

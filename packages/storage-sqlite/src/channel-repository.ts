@@ -45,6 +45,11 @@ const P310 = {
   setMainSession: `
     UPDATE external_conversations SET main_session_id = ?, version = version + 1 WHERE id = ? AND main_session_id IS NULL
     RETURNING ${COLUMNS.conversation()}`,
+  // 已连着别的外部会话的主会话不能抢（部分唯一索引会拒绝），先查再改，同一事务
+  switchMainSession: `
+    UPDATE external_conversations SET main_session_id = ?1, default_workspace_id = ?2, version = version + 1
+     WHERE id = ?3 AND NOT EXISTS (SELECT 1 FROM external_conversations WHERE main_session_id = ?1 AND id <> ?3)
+    RETURNING ${COLUMNS.conversation()}`,
   // 部分唯一索引 conversations_by_main_session
   byMainSession: `SELECT ${COLUMNS.conversation()} FROM external_conversations WHERE main_session_id = ?`,
   subjectOfMessage: `SELECT subject FROM channel_messages WHERE conversation_id = ? AND message_ref = ?`,
@@ -228,6 +233,11 @@ export class ChannelRepository implements ChannelStorePort {
 
   setMainSession(conversationId: string, sessionId: string): ConversationRecord | undefined {
     const row = this.db.get<ConversationRow>(P310.setMainSession, sessionId, conversationId);
+    return row && toConversation(row);
+  }
+
+  switchMainSession(conversationId: string, sessionId: string, workspaceId: string): ConversationRecord | undefined {
+    const row = this.db.get<ConversationRow>(P310.switchMainSession, sessionId, workspaceId, conversationId);
     return row && toConversation(row);
   }
 

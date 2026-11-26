@@ -400,4 +400,29 @@ describe('P3 外部消息进主会话', () => {
     run.succeed('提了三个计划');
     await idle();
   });
+
+  it('P4-07：/sessions 列出会话，/switch 切到桌面上的会话后消息进那个会话、回复回到单聊；越界被拒，切换写审计', async () => {
+    const desk = coordinator.newSession(workspaceId, '桌面会话');
+    const index = coordinator.overview().findIndex((o) => o.session.sessionId === desk.sessionId) + 1;
+    adapter.say('wang', '/sessions');
+    const listed = await cardTitled('会话');
+    expect(listed.lines.some((l) => l.startsWith(`${index}. repo · 桌面会话`))).toBe(true);
+    adapter.say('wang', '/switch 99');
+    await until(() => adapter.cards().filter((c) => c.title === '会话').length, (n) => n === 2, '越界时再列一次');
+    adapter.say('wang', `/switch ${index}`);
+    await cardTitled('已切换到 repo · 桌面会话');
+    expect(session()).toBe(desk.sessionId);
+    adapter.say('wang', '/switch');
+    await cardTitled('当前会话：repo · 桌面会话');
+
+    adapter.say('wang', '切过来以后说的话');
+    const run = await coordRun(1);
+    expect(store.coordinator.recentMessages(desk.sessionId, 5)).toEqual([expect.objectContaining({ role: 'user', channel: 'feishu', body: '切过来以后说的话' })]);
+    run.succeed('在桌面会话里回复');
+    expect((await cardTitled('协调助手')).lines).toEqual(['在桌面会话里回复']);
+    await idle();
+    expect(store.db.all<{ action: string; target: string }>(`SELECT action, target FROM audit_log WHERE action = 'channel.switch'`)).toEqual([
+      expect.objectContaining({ target: desk.sessionId }),
+    ]);
+  });
 });
