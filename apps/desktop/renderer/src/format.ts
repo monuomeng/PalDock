@@ -68,6 +68,15 @@ const timeFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-
 
 export const time = (iso: string | null | undefined) => (iso ? timeFormat.format(new Date(iso)) : '—');
 
+const clockFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' });
+const dayFormat = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric' });
+
+/** 列表里的短时间：今天的只写时分，更早的只写月日。 */
+export function shortTime(iso: string): string {
+  const d = new Date(iso);
+  return d.toDateString() === new Date().toDateString() ? clockFormat.format(d) : dayFormat.format(d);
+}
+
 export function duration(fromIso: string, toIso: string | null): string {
   const ms = (toIso ? new Date(toIso).getTime() : Date.now()) - new Date(fromIso).getTime();
   const s = Math.max(0, Math.round(ms / 1000));

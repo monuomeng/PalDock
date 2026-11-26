@@ -216,6 +216,22 @@ describe('协调助手主会话', () => {
     await waitIdle();
   });
 
+  it('会话列表（P4-10）：按项目列出全部会话，带最后一条消息、未读和在等你', async () => {
+    await setup();
+    const other = coordinator.newSession(session.workspaceId, '第二个');
+    say('给登录页加「记住我」');
+    const run = await nthRun(1);
+    run.reply('好');
+    await waitIdle();
+    const rows = coordinator.overview();
+    expect(rows.map((r) => [r.session.sessionId, r.workspaceName, r.waiting, r.unread])).toEqual([
+      [session.sessionId, 'repo', false, 0],
+      [other.sessionId, 'repo', false, 0],
+    ]);
+    expect(rows[0]!.last?.body).toBe('好');
+    expect(rows[1]!.last).toBeNull();
+  });
+
   it('任务事件唤醒：两次之间至少隔一段时间，每天超过上限的跳过并通知你', async () => {
     await setup({ eventWakeMinIntervalMs: 400, eventWakesPerDay: 2 });
     say('开始');

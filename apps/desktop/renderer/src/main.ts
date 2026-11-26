@@ -100,8 +100,9 @@ let renderSeq = 0;
 async function renderRoute(route: Route): Promise<void> {
   const seq = ++renderSeq;
   const main = $('content');
+  main.dataset.view = route.view;
   for (const link of document.querySelectorAll<HTMLAnchorElement>('nav a')) {
-    link.toggleAttribute('aria-current', link.dataset.view === route.view);
+    link.toggleAttribute('aria-current', link.dataset.view === (route.view === 'task' ? 'tasks' : route.view));
   }
   if (!connected && route.view !== 'new') return main.replaceChildren(h('p', { class: 'empty' }, '等待本地服务连接…'));
   try {

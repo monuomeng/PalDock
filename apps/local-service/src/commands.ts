@@ -32,6 +32,7 @@ export function createHandlers(
     'run.recover': ({ subtaskId, expectedVersion, action }) => tasks.recover(subtaskId, expectedVersion, action),
     'run.checkOutput': ({ runId }) => tasks.checkOutput(runId),
     'chat.sessions': ({ workspaceId }) => coordinator.sessions(workspaceId),
+    'chat.overview': () => coordinator.overview(),
     'chat.newSession': ({ workspaceId, title }) => coordinator.newSession(workspaceId, title),
     'chat.get': ({ sessionId, taskId, limit }) => {
       const id = sessionId ?? coordinator.sessionOfConversation(taskId!);

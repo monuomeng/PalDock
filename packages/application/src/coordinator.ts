@@ -7,6 +7,7 @@ import {
   type ConversationRecord,
   type ConversationDetail,
   type MainSessionRecord,
+  type SessionOverview,
   type PersistentEvent,
   type StorePort,
   type TaskRecord,
@@ -86,6 +87,24 @@ export class CoordinatorService {
     if (!this.store.tasks.getWorkspace(workspaceId)) throw new CodedError('not_found', '项目不存在');
     const existing = this.store.coordinator.mainSessions(workspaceId);
     return existing.length > 0 ? existing : [this.newSession(workspaceId)];
+  }
+
+  /** 全部项目的会话列表：在等你的、未读条数、最后一条消息（P4-10 对话页左栏）。 */
+  overview(): SessionOverview[] {
+    const { coordinator, tasks, questions } = this.store;
+    const waiting = new Set(questions.allOpen().map((q) => q.sessionId));
+    return tasks.listWorkspaces().flatMap((workspace) =>
+      coordinator.mainSessions(workspace.id).map((session) => {
+        const last = coordinator.recentMessages(session.sessionId, 1)[0];
+        return {
+          session,
+          workspaceName: workspace.name,
+          waiting: waiting.has(session.sessionId),
+          unread: coordinator.notices(session.sessionId, 20).filter((n) => n.status === 'open').length,
+          last: last ? { body: last.body.slice(0, 80), at: last.createdAt } : null,
+        };
+      }),
+    );
   }
 
   newSession(workspaceId: string, title?: string): MainSessionRecord {

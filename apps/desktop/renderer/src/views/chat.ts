@@ -1,9 +1,9 @@
-import type { ConversationDetail, GitOpRecord, MainSessionRecord, MessageRecord, PlanDetail, WakeRecord, WorkspaceRecord } from '@paldock/contracts';
+import type { ConversationDetail, GitOpRecord, MainSessionRecord, MessageRecord, PlanDetail, QuestionRecord, SessionOverview, WakeRecord } from '@paldock/contracts';
 import { bridge, call } from '../api.js';
 import { h } from '../dom.js';
-import { noticeRef, time } from '../format.js';
+import { PLAN_LABEL, noticeRef, shortTime, time } from '../format.js';
 import { liveText } from '../live-output.js';
-import { chatLink, navigate } from '../router.js';
+import { chatLink, navigate, taskLink } from '../router.js';
 import { gitCard } from './git-card.js';
 import { questionView } from './question-card.js';
 import { pausedBanner } from './paused.js';
@@ -48,19 +48,18 @@ export async function chatView(route: { workspaceId: string | undefined; session
     };
   }
   let detail: ConversationDetail;
-  let sessions: MainSessionRecord[];
   if (route.sessionId || route.taskId) {
     detail = await call('chat.get', route.sessionId ? { sessionId: route.sessionId } : { taskId: route.taskId! });
-    sessions = await call('chat.sessions', { workspaceId: detail.session.workspaceId });
   } else {
     const workspace = workspaces.find((w) => w.id === route.workspaceId) ?? workspaces[0]!;
-    sessions = await call('chat.sessions', { workspaceId: workspace.id });
-    detail = await call('chat.get', { sessionId: sessions[0]!.sessionId });
+    const [first] = await call('chat.sessions', { workspaceId: workspace.id });
+    detail = await call('chat.get', { sessionId: first!.sessionId });
   }
   const { session } = detail;
+  const overview = await call('chat.overview', {});
   if (detail.notices.some((n) => n.status === 'open')) void call('notice.ack', { sessionId: session.sessionId }).catch(() => {});
 
-  const input = h('textarea', { id: 'chat-input', rows: 3, 'data-keep': `chat-${session.sessionId}`, placeholder: '告诉协调助手你想做什么，例如：给登录页加「记住我」并补测试' }) as HTMLTextAreaElement;
+  const input = h('textarea', { id: 'chat-input', rows: 2, 'data-keep': `chat-${session.sessionId}`, placeholder: '和协调助手说…（Enter 发送，Shift+Enter 换行）' }) as HTMLTextAreaElement;
   const send = async () => {
     const text = input.value.trim();
     if (!text) return input.focus();
@@ -74,6 +73,12 @@ export async function chatView(route: { workspaceId: string | undefined; session
     }
     refresh();
   };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      void send();
+    }
+  });
   const act: Act = (action) => async () => {
     error.textContent = '';
     try {
@@ -86,51 +91,52 @@ export async function chatView(route: { workspaceId: string | undefined; session
   };
   const running = detail.wakes.find((w) => w.status === 'running');
   const questionOf = (messageId: number) => detail.questions.find((q) => q.messageId === messageId);
+  const asking = detail.questions.find((q) => q.status === 'open');
   const live = running?.runId ? liveText(running.runId) : '';
+  const workspace = workspaces.find((w) => w.id === session.workspaceId);
 
   const element = h(
     'article',
     { class: 'chat', 'aria-labelledby': 'chat-title' },
-    h('h2', { id: 'chat-title' }, '对话'),
-    header(workspaces, sessions, session),
-    pausedBanner(workspaces.find((w) => w.id === session.workspaceId), act),
-    error,
+    sessionList(overview, session),
     h(
       'section',
-      { class: 'messages', 'aria-label': '消息' },
-      detail.messages.length === 0 && detail.plans.length === 0 && detail.gitOps.length === 0 ? h('p', { class: 'empty' }, '还没有消息。') : null,
-      ...timeline(detail).map((item) =>
-        'plan' in item
-          ? h('div', { class: 'message message-plan' }, planView(item, act, { inChat: true }))
-          : 'request' in item
-            ? h('div', { class: 'message message-plan' }, gitCard(item, act))
-            : questionOf(item.id)
-              ? h('div', {}, messageView(item), questionView(questionOf(item.id)!, act, detail.gitOps))
-              : messageView(item),
+      { class: 'chat-main', 'aria-label': '消息' },
+      h(
+        'header',
+        { class: 'chat-head' },
+        h('h2', { id: 'chat-title' }, session.title),
+        h('span', { class: 'hint' }, workspace?.name ?? ''),
       ),
-      live ? h('div', { class: 'message message-assistant live' }, h('span', { class: 'hint' }, '协调助手 · 正在回复'), h('pre', { 'data-live-run': running!.runId! }, live)) : null,
+      pausedBanner(workspace, act),
+      error,
+      h(
+        'div',
+        { class: 'messages' },
+        detail.messages.length === 0 && detail.plans.length === 0 && detail.gitOps.length === 0 ? h('p', { class: 'empty' }, '还没有消息。说说你想做什么，例如：给登录页加「记住我」并补测试。') : null,
+        ...timeline(detail).map((item) =>
+          'plan' in item
+            ? h('div', { class: 'message message-plan' }, planView(item, act, { inChat: true }))
+            : 'request' in item
+              ? h('div', { class: 'message message-plan' }, gitCard(item, act))
+              : questionOf(item.id)
+                ? questionMessage(item, questionOf(item.id)!, act)
+                : messageView(item),
+        ),
+        live ? h('div', { class: 'message message-assistant live' }, h('span', { class: 'hint' }, '协调助手 · 正在回复'), h('pre', { 'data-live-run': running!.runId! }, live)) : null,
+      ),
+      h(
+        'div',
+        { class: 'composer' },
+        h('label', { for: 'chat-input', class: 'visually-hidden' }, '你的消息'),
+        input,
+        h('button', { type: 'button', class: 'primary', onclick: () => void send() }, '发送'),
+      ),
     ),
-    h('label', { for: 'chat-input' }, '你的消息'),
-    input,
-    h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', onclick: () => void send() }, '发送')),
-    detail.notices.length > 0
-      ? h(
-          'section',
-          { class: 'panel', 'aria-label': '协调助手的通知' },
-          h('h3', {}, '通知'),
-          ...detail.notices.map((n) =>
-            h('p', {}, h('strong', {}, `${noticeRef(n.id)}${n.kind === 'question' ? ' · 问题' : ''}：`), n.body, h('span', { class: 'hint' }, ` ${time(n.createdAt)}${n.escalatedAt ? ' · 已发到手机' : ''}${n.answeredAt ? ' · 已答' : ''}`)),
-          ),
-        )
-      : null,
-    h(
-      'details',
-      {},
-      h('summary', {}, `最近的唤醒（${detail.wakes.length}）`),
-      ...detail.wakes.map((w) => h('p', { class: 'hint' }, `${time(w.createdAt)} · ${TRIGGER_LABEL[w.trigger]} · ${WAKE_LABEL[w.status]} · 请求 ${w.requests} 次 · ${w.summary.slice(0, 120)}${w.note ? `（${w.note}）` : ''}`)),
-      detail.summary ? h('p', { class: 'hint' }, `滚动摘要第 ${detail.summary.version} 版：${detail.summary.body.slice(0, 300)}`) : null,
-    ),
+    sidePanel(detail, asking, act),
   );
+  // 打开或重绘后停在最新的消息
+  requestAnimationFrame(() => element.querySelector('.messages')?.scrollTo({ top: Number.MAX_SAFE_INTEGER }));
   const ids = new Set([
     ...detail.plans.flatMap((p) => [p.plan.id, p.plan.taskId, ...p.nodes.flatMap((n) => (n.subtask ? [n.subtask.id] : []))]),
     ...detail.gitOps.map((op) => op.id),
@@ -156,23 +162,97 @@ function messageView(m: MessageRecord): HTMLElement {
   );
 }
 
-/** 选项目、选会话、新建会话。 */
-function header(workspaces: WorkspaceRecord[], sessions: MainSessionRecord[], session: MainSessionRecord): HTMLElement {
-  const project = h(
-    'select',
-    { 'aria-label': '项目' },
-    ...workspaces.map((w) => h('option', { value: w.id, selected: w.id === session.workspaceId }, w.name)),
-  ) as HTMLSelectElement;
-  project.addEventListener('change', () => navigate(chatLink({ workspaceId: project.value })));
-  const picker = h(
-    'select',
-    { 'aria-label': '会话' },
-    ...sessions.map((s) => h('option', { value: s.sessionId, selected: s.sessionId === session.sessionId }, s.title)),
-  ) as HTMLSelectElement;
-  picker.addEventListener('change', () => navigate(chatLink({ sessionId: picker.value })));
+/** 左栏：全部项目的会话，按项目分组，标出在等你和未读；可以按名字筛选、新建会话。 */
+function sessionList(rows: SessionOverview[], current: MainSessionRecord): HTMLElement {
+  const filter = h('input', { type: 'search', placeholder: '搜索会话', 'aria-label': '搜索会话', 'data-keep': 'chat-filter' }) as HTMLInputElement;
+  const links = rows.map((row) => {
+    const link = h(
+      'a',
+      { class: 'session-link', href: chatLink({ sessionId: row.session.sessionId }), 'aria-current': row.session.sessionId === current.sessionId ? 'page' : undefined, 'data-name': `${row.workspaceName} ${row.session.title}`.toLowerCase() },
+      h('span', { class: 'name' }, row.session.title),
+      row.waiting ? h('span', { class: 'pill waiting' }, '在等你') : row.unread > 0 ? h('span', { class: 'dot', 'aria-label': `${row.unread} 条未读` }) : row.last ? h('span', { class: 'hint' }, shortTime(row.last.at)) : null,
+      h('span', { class: 'preview' }, row.last?.body ?? '还没有消息'),
+    );
+    return link;
+  });
+  const groups = new Map<string, { name: string; links: HTMLElement[] }>();
+  rows.forEach((row, i) => {
+    const group = groups.get(row.session.workspaceId) ?? { name: row.workspaceName, links: [] };
+    group.links.push(links[i]!);
+    groups.set(row.session.workspaceId, group);
+  });
+  const sections = [...groups.values()].map((g) => h('div', { class: 'session-group' }, h('div', { class: 'group-name' }, g.name), ...g.links));
+  const apply = () => {
+    const q = filter.value.trim().toLowerCase();
+    links.forEach((l) => (l.hidden = q !== '' && !l.dataset.name!.includes(q)));
+    sections.forEach((s) => (s.hidden = [...s.querySelectorAll<HTMLElement>('.session-link')].every((l) => l.hidden)));
+  };
+  filter.addEventListener('input', apply);
+  queueMicrotask(apply); // 重绘后保留的筛选词
   const create = async () => {
-    const created = await call('chat.newSession', { workspaceId: session.workspaceId });
+    const created = await call('chat.newSession', { workspaceId: current.workspaceId });
     navigate(chatLink({ sessionId: created.sessionId }));
   };
-  return h('div', { class: 'row' }, project, picker, h('button', { type: 'button', onclick: () => void create() }, '新会话'));
+  return h(
+    'nav',
+    { class: 'chat-sessions', 'aria-label': '会话' },
+    h('div', { class: 'section-head' }, h('h2', {}, '对话'), h('button', { type: 'button', onclick: () => void create() }, '新对话')),
+    filter,
+    ...sections,
+  );
+}
+
+/** 右栏：正在问你的问题（固定可见），以及这个对话里提出的任务。 */
+function sidePanel(detail: ConversationDetail, asking: QuestionRecord | undefined, act: Act): HTMLElement {
+  const latest = new Map<string, PlanDetail>();
+  for (const p of detail.plans) latest.set(p.plan.taskId, p);
+  return h(
+    'aside',
+    { class: 'chat-side', 'aria-label': '正在问你与任务' },
+    h('h2', {}, '正在问你'),
+    asking
+      ? h('section', { class: 'asking', 'aria-label': '等你决定的问题' }, h('span', { class: 'kind-line' }, asking.author === 'host' ? 'PalDock 代问' : '协调助手'), h('p', {}, asking.text), questionView(asking, act))
+      : h('p', { class: 'empty' }, '现在没有要你决定的事。'),
+    h('h2', {}, '这个对话的任务'),
+    latest.size === 0
+      ? h('p', { class: 'empty' }, '还没有任务。')
+      : h('div', { class: 'session-group' }, ...[...latest.values()].map(sideTask)),
+    h(
+      'details',
+      {},
+      h('summary', {}, `最近的唤醒（${detail.wakes.length}）`),
+      ...detail.wakes.map((w) => h('p', { class: 'hint' }, `${time(w.createdAt)} · ${TRIGGER_LABEL[w.trigger]} · ${WAKE_LABEL[w.status]} · 请求 ${w.requests} 次 · ${w.summary.slice(0, 120)}${w.note ? `（${w.note}）` : ''}`)),
+      detail.summary ? h('p', { class: 'hint' }, `滚动摘要第 ${detail.summary.version} 版：${detail.summary.body.slice(0, 300)}`) : null,
+    ),
+    detail.notices.length > 0
+      ? h(
+          'details',
+          {},
+          h('summary', {}, `通知（${detail.notices.length}）`),
+          ...detail.notices.map((n) =>
+            h('p', {}, h('strong', {}, `${noticeRef(n.id)}${n.kind === 'question' ? ' · 问题' : ''}：`), n.body, h('span', { class: 'hint' }, ` ${time(n.createdAt)}${n.escalatedAt ? ' · 已发到手机' : ''}${n.answeredAt ? ' · 已答' : ''}`)),
+          ),
+        )
+      : null,
+  );
+}
+
+const PROGRESS: Partial<Record<string, string>> = { succeeded: 'done', waiting_approval: 'waiting', review: 'waiting', blocked: 'bad', failed: 'bad', running: 'active', queued: 'active' };
+
+function sideTask({ plan, nodes }: PlanDetail): HTMLElement {
+  const title = nodes.length === 1 ? nodes[0]!.node.title : `${nodes[0]?.node.title ?? '任务'} 等 ${nodes.length} 步`;
+  return h(
+    'a',
+    { class: 'side-task', href: taskLink(plan.taskId) },
+    h('span', {}, title),
+    h('span', { class: `status plan-${plan.status}` }, PLAN_LABEL[plan.status]),
+    h('span', { class: 'progress', 'aria-hidden': 'true' }, ...nodes.map((n) => h('span', { class: PROGRESS[n.subtask?.status ?? ''] ?? '' }))),
+  );
+}
+
+/** 问题那条消息：还在问时按钮在右栏，这里只提示；结束后显示结果。 */
+function questionMessage(m: MessageRecord, q: QuestionRecord, act: Act): HTMLElement {
+  const view = messageView(m);
+  view.append(q.status === 'open' ? h('span', { class: 'question-note' }, '等你决定 · 在右侧点按钮，或直接回复') : questionView(q, act));
+  return view;
 }

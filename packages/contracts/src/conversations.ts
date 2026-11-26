@@ -34,6 +34,18 @@ export interface MainSessionRecord {
   createdAt: string;
 }
 
+/** 会话列表的一行（P4-10）：左侧按项目分组显示，标出「在等你」和未读。 */
+export interface SessionOverview {
+  session: MainSessionRecord;
+  workspaceName: string;
+  /** 这个对话里有正在问你的问题（0.3.8）。 */
+  waiting: boolean;
+  /** 还没看过的通知条数。 */
+  unread: number;
+  /** 最后一条消息（截断）和时间；没有消息时为 null。 */
+  last: { body: string; at: string } | null;
+}
+
 export interface WakeRecord {
   id: number;
   sessionId: string;

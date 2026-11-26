@@ -8,7 +8,7 @@ import {
   type PairingRecord,
 } from './channels.js';
 import { CheckCommand, type AgentOverrideRecord, type AgentSettings, type AttentionItem, type MessageRecord, type TaskDetail, type TaskSummary, type WorkspaceRecord } from './records.js';
-import type { ConversationDetail, MainSessionRecord } from './conversations.js';
+import type { ConversationDetail, MainSessionRecord, SessionOverview } from './conversations.js';
 import type { AutoDecisionRecord, RecoveryItem } from './plans.js';
 import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView } from './project-settings.js';
 import { AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
@@ -55,6 +55,7 @@ export const CommandArgs = {
   'merge.redo': z.object({ subtaskId: Id, expectedVersion: Version }),
   /** 项目的协调助手主会话；还没有时建一个默认的。 */
   'chat.sessions': z.object({ workspaceId: Id }),
+  'chat.overview': z.object({}),
   'chat.newSession': z.object({ workspaceId: Id, title: z.string().trim().min(1).max(60).optional() }),
   /** 按会话 ID，或按它的对话任务 ID（「待我处理」里的通知条目只带任务 ID）。 */
   'chat.get': z
@@ -187,6 +188,7 @@ export interface CommandResults {
   'run.checkOutput': string;
   'merge.redo': void;
   'chat.sessions': MainSessionRecord[];
+  'chat.overview': SessionOverview[];
   'chat.newSession': MainSessionRecord;
   'chat.get': ConversationDetail;
   'chat.send': void;
