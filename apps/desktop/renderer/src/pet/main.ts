@@ -1,9 +1,9 @@
 import type { AttentionItem, FocusView, PersistentEvent, SessionOverview, TaskSummary } from '@paldock/contracts';
-import { bridge, call, type HostStatus, type PetView } from '../api.js';
+import { bridge, call, type AvatarInfo, type HostStatus, type PetView } from '../api.js';
 import { h } from '../dom.js';
 import { shortTime } from '../format.js';
-import { bubbleLines, type BubbleLine, type InterruptEvent } from './bubble.js';
-import { asksWhatsUp, busySummary, POSE_LABEL, poseOf } from './state.js';
+import { bubbleLines, LOCKED_TEXT, type BubbleLine, type InterruptEvent } from './bubble.js';
+import { asksWhatsUp, busySummary, POSE_LABEL, poseOf, type PetPose } from './state.js';
 
 /**
  * 桌宠页面：按服务端状态换姿态（P4-03），点开气泡、快速输入（P4-04）。
@@ -19,7 +19,7 @@ const sessionSelect = $<HTMLSelectElement>('quick-session');
 const input = $<HTMLInputElement>('quick-text');
 const avatarImg = $<HTMLImageElement>('avatar');
 const builtin = document.getElementById('builtin')!;
-let view: PetView = { size: 'm', reducedMotion: 'system', avatar: null };
+let avatar: AvatarInfo | null = null;
 
 let connected = false;
 let attention: AttentionItem[] = [];
@@ -49,11 +49,18 @@ const snapshot = () => ({ connected, attention, tasks, sessions, focus });
 
 function showPose(): void {
   const pose = poseOf(snapshot());
-  if (view.avatar) avatarImg.src = view.avatar.poses[pose];
+  showAvatar(pose);
   if (pet.dataset.pose === pose) return;
   pet.dataset.pose = pose;
   pet.setAttribute('aria-label', `PalDock 桌宠：${POSE_LABEL[pose]}。回车打开气泡，菜单键打开菜单`);
   poseText.textContent = POSE_LABEL[pose];
+}
+
+/** 导入的形象：按姿态换图；地址没变不重设（免得 GIF 从头播）。 */
+function showAvatar(pose: PetPose): void {
+  const src = avatar?.poses[pose];
+  if (!src) return avatarImg.removeAttribute('src');
+  if (avatarImg.getAttribute('src') !== src) avatarImg.src = src;
 }
 
 /** 选中会话里协调助手的最后一条回复。 */
@@ -77,14 +84,17 @@ function onEvent(event: PersistentEvent): void {
   scheduleRefresh();
   if (event.type !== 'message.created' || event.payload.role !== 'assistant') return;
   const { sessionId } = event.payload;
-  if (sessionId !== awaiting && sessionId !== sessionSelect.value) return;
-  const waited = sessionId === awaiting;
-  void loadReply(sessionId).then(() => {
-    if (!waited) return bubble.hidden ? undefined : renderBubble();
-    awaiting = undefined;
-    answerEl.hidden = true;
-    openBubble();
-  });
+  if (sessionId === awaiting) {
+    void loadReply(sessionId).then(() => {
+      awaiting = undefined;
+      answerEl.hidden = true;
+      openBubble();
+    });
+  } else if (sessionId === sessionSelect.value) {
+    // 气泡收着时先不取，打开时再取
+    reply = undefined;
+    if (!bubble.hidden) void loadReplyIfMissing();
+  }
 }
 
 function onStatus(status: HostStatus | undefined): void {
@@ -104,7 +114,12 @@ const remembered = () => {
 };
 
 /** 会话下拉：按项目 · 标题；默认上次选的，没有就第一个。 */
+let sessionsKey = '';
 function fillSessions(): void {
+  // 没变就不重建，免得打开着的下拉被关掉
+  const key = sessions.map((s) => `${s.session.sessionId}\u0000${s.workspaceName}\u0000${s.session.title}`).join('\u0001');
+  if (key === sessionsKey) return;
+  sessionsKey = key;
   const current = sessionSelect.value || remembered();
   sessionSelect.replaceChildren(...sessions.map((s) => h('option', { value: s.session.sessionId }, `${s.workspaceName} · ${s.session.title}`)));
   if (current && sessions.some((s) => s.session.sessionId === current)) sessionSelect.value = current;
@@ -132,7 +147,7 @@ function scheduleCollapse(ms: number): void {
 }
 
 function openBubble(ms = 15_000): void {
-  if (sessionSelect.value) void loadReplyIfMissing();
+  void loadReplyIfMissing();
   renderBubble();
   bubble.hidden = false;
   pet.setAttribute('aria-expanded', 'true');
@@ -140,7 +155,7 @@ function openBubble(ms = 15_000): void {
 }
 
 async function loadReplyIfMissing(): Promise<void> {
-  if (reply?.sessionId === sessionSelect.value) return;
+  if (!sessionSelect.value || reply?.sessionId === sessionSelect.value) return;
   reply = undefined;
   await loadReply(sessionSelect.value);
   if (!bubble.hidden) renderBubble();
@@ -164,7 +179,7 @@ function say(text: string): void {
 async function send(text: string): Promise<void> {
   if (asksWhatsUp(text)) {
     await refresh();
-    return say(busySummary({ ...snapshot(), focusUntil: focus?.until ?? null }, shortTime));
+    return say(busySummary(snapshot(), shortTime));
   }
   const sessionId = sessionSelect.value;
   const target = sessions.find((s) => s.session.sessionId === sessionId);
@@ -203,14 +218,14 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---- 鼠标穿透 ----
+// 拖动时指针被 #pet 捕获，事件都落在 .hit 上，不会误判成离开
 let over = false;
-let dragging = false;
 document.addEventListener('pointermove', (e) => {
-  const now = dragging || (e.target instanceof Element && e.target.closest('.hit:not([hidden])') !== null);
+  const now = e.target instanceof Element && e.target.closest('.hit:not([hidden])') !== null;
   if (now !== over) bridge().pet.hit((over = now));
 });
 document.addEventListener('pointerleave', () => {
-  if (over && !dragging) bridge().pet.hit((over = false));
+  if (over && !start?.moved) bridge().pet.hit((over = false));
 });
 
 // ---- 拖动；没拖动就是点击 ----
@@ -226,12 +241,11 @@ pet.addEventListener('pointermove', (e) => {
   const dx = e.screenX - start.x;
   const dy = e.screenY - start.y;
   if (!start.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
-  start.moved = dragging = true;
+  start.moved = true;
   bridge().pet.move(start.winX + dx, start.winY + dy);
 });
 pet.addEventListener('pointerup', () => {
   if (start?.moved) bridge().pet.moved();
-  dragging = false;
 });
 pet.addEventListener('click', () => {
   // 拖完松手也会触发 click，按住拖过的不算
@@ -251,17 +265,16 @@ pet.addEventListener('contextmenu', (e) => {
 
 /** 设置变了（P4-05）：大小、减少动画、换形象。 */
 function applyView(next: PetView): void {
-  view = next;
+  avatar = next.avatar;
   document.body.classList.remove('size-s', 'size-m', 'size-l');
   document.body.classList.add(`size-${next.size}`);
   document.body.classList.toggle('reduced-motion', next.reducedMotion === 'always');
   avatarImg.hidden = !next.avatar;
   builtin.toggleAttribute('hidden', !!next.avatar);
-  if (next.avatar) avatarImg.src = next.avatar.poses[poseOf(snapshot())];
-  else avatarImg.removeAttribute('src');
+  showAvatar(poseOf(snapshot()));
 }
 
-bridge().pet.onSettings((next) => applyView(next as PetView));
+bridge().pet.onSettings(applyView);
 // 全局快捷键：打开气泡、焦点到输入框
 bridge().pet.onSummon(() => {
   if (bubble.hidden) openBubble();
@@ -270,8 +283,8 @@ bridge().pet.onSummon(() => {
 
 // 主进程判断要打断你、且桌宠开着时，打断走气泡而不是系统通知（P4-04）
 bridge().pet.onInterrupt((event) => {
-  interrupt = event as InterruptEvent;
-  poseText.textContent = interrupt.sensitive ? 'PalDock 有一件事需要你' : `${interrupt.title}：${interrupt.body}`;
+  interrupt = event;
+  poseText.textContent = event.sensitive ? LOCKED_TEXT : `${event.title}：${event.body}`;
   openBubble(30_000);
 });
 bridge().onEvent(onEvent);

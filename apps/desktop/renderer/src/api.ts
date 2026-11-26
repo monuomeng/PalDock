@@ -22,7 +22,7 @@ interface Bridge {
   desktopSettings(): Promise<DesktopView | undefined>;
   setLifecycle(mode: LifecycleMode): Promise<void>;
   /** 桌宠设置与形象包（P4-05）。 */
-  setPet(change: Partial<Pick<PetSettings, 'enabled' | 'size' | 'opacity' | 'alwaysOnTop' | 'reducedMotion' | 'avatar'>>): Promise<void>;
+  setPet(change: Partial<PetSettings>): Promise<void>;
   importAvatar(): Promise<{ avatar: AvatarInfo } | { error: string } | null>;
   removeAvatar(id: string): Promise<void>;
   /** 只在桌宠窗口里有用（P4-03）。 */
@@ -32,9 +32,9 @@ interface Bridge {
     moved(): void;
     menu(): void;
     open(hash?: string): void;
-    onSettings(listener: (settings: unknown) => void): () => void;
+    onSettings(listener: (view: PetView) => void): () => void;
     /** 主动打断改走气泡时（P4-04）。 */
-    onInterrupt(listener: (event: unknown) => void): () => void;
+    onInterrupt(listener: (event: Extract<EphemeralEvent, { type: 'delivery.interrupt' }> & { link: string }) => void): () => void;
     /** 快捷键叫出来：打开气泡、焦点到输入框。 */
     onSummon(listener: () => void): () => void;
   };
@@ -42,7 +42,7 @@ interface Bridge {
 
 export type LifecycleMode = 'exit' | 'tray' | 'login';
 
-/** 和 apps/desktop/src/pet.ts、avatar.ts 对应（渲染进程不能从主进程代码导入）。 */
+/** 和 apps/desktop/src/pet.ts、avatar.ts 对应（渲染进程不能从主进程代码导入）；PetSettings 不含只由拖动改的位置。 */
 export type PetPoseName = 'idle' | 'busy' | 'thinking' | 'waiting' | 'dnd' | 'error';
 export interface PetSettings {
   enabled: boolean;

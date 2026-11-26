@@ -3,7 +3,7 @@ import { bubbleLines, LOCKED_TEXT, type BubbleInput } from './bubble.js';
 
 const base: BubbleInput = { connected: true, attention: [], sessions: [], focus: undefined };
 const session = (sessionId: string, title: string, waiting: boolean) => ({ session: { sessionId, title } as never, waiting, last: { body: '要读项目外的一张图，可以吗？', at: '2026-11-26T10:00:00Z' } });
-const interrupt = { type: 'delivery.interrupt' as const, matterKey: 'question:q1', title: '协调助手在问你', body: '读 D:\\a.png？', why: '你设了免打扰，A 除外', sessionId: 's1', taskId: null, sensitive: false };
+const interrupt = { type: 'delivery.interrupt' as const, matterKey: 'question:q1', title: '协调助手在问你', body: '读 D:\\a.png？', why: '你设了免打扰，A 除外', sessionId: 's1', taskId: null, sensitive: false, link: '#/chat?session=s1' };
 
 describe('桌宠气泡（P4-04）', () => {
   it('打断、出错、在问你的对话、待处理数量、免打扰、最新回复，每行带回到原处的地址', () => {
@@ -16,7 +16,7 @@ describe('桌宠气泡（P4-04）', () => {
           { kind: 'approval', taskId: 't2', runId: 'r2', title: '读图' },
         ],
         sessions: [session('s1', 'P4 开发', true), session('s2', '路线图', false)],
-        focus: { active: true, until: '2026-11-26T12:00:00Z', mode: 'exceptions' },
+        focus: { active: true, until: '2026-11-26T12:00:00Z', mode: 'exceptions', exceptions: [] },
         reply: { sessionId: 's2', title: '路线图', body: '已提交。' },
       },
       () => '12:00',

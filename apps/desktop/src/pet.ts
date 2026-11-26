@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { AvatarInfo } from './avatar.js';
 
 /**
  * 桌宠的设置与摆放（P4-03 / P4-05）。设置跟着桌面外壳存在 desktop-settings.json 里（只属于这台电脑）。
@@ -7,22 +8,54 @@ import { z } from 'zod';
 export const PET_SIZES = { s: 120, m: 160, l: 220 } as const;
 export type PetSize = keyof typeof PET_SIZES;
 
+/** 导入的形象包编号（avatar.ts 生成）。 */
+export const AVATAR_ID = /^[0-9a-f]{12}$/;
+
+/** 设置页能改的几项，校验严格（PetChange）；读文件时同一套字段坏了的单项回到默认（PetSettings）。 */
+const fields = {
+  enabled: z.boolean(),
+  size: z.enum(Object.keys(PET_SIZES) as [PetSize, ...PetSize[]]),
+  /** 0.4–1。 */
+  opacity: z.number().min(0.4).max(1),
+  alwaysOnTop: z.boolean(),
+  /** 减少动画：跟随系统，或一直减少（P4-05）。 */
+  reducedMotion: z.enum(['system', 'always']),
+  /** 换形象（P4-05）：导入的形象包编号；null 为自带的占位形象。 */
+  avatar: z.string().regex(AVATAR_ID).nullable(),
+};
+
 export const PetSettings = z.object({
   /** 2026-11-26 Willem 定：桌宠默认开。 */
-  enabled: z.boolean().catch(true),
-  size: z.enum(['s', 'm', 'l']).catch('m'),
-  /** 0.4–1。 */
-  opacity: z.number().min(0.4).max(1).catch(1),
-  alwaysOnTop: z.boolean().catch(true),
-  /** 显示器 ID → 左上角位置（DIP）。 */
+  enabled: fields.enabled.catch(true),
+  size: fields.size.catch('m'),
+  opacity: fields.opacity.catch(1),
+  alwaysOnTop: fields.alwaysOnTop.catch(true),
+  /** 显示器 ID → 左上角位置（DIP），只由拖动改。 */
   positions: z.record(z.string(), z.object({ x: z.number(), y: z.number() })).catch({}),
-  /** 减少动画：跟随系统，或一直减少（P4-05）。 */
-  reducedMotion: z.enum(['system', 'always']).catch('system'),
-  /** 换形象（P4-05）：导入的形象包 ID；null 为自带的占位形象。 */
-  avatar: z.string().nullable().catch(null),
+  reducedMotion: fields.reducedMotion.catch('system'),
+  avatar: fields.avatar.catch(null),
 });
 export type PetSettings = z.infer<typeof PetSettings>;
-export const DEFAULT_PET: PetSettings = { enabled: true, size: 'm', opacity: 1, alwaysOnTop: true, positions: {}, reducedMotion: 'system', avatar: null };
+export const DEFAULT_PET: PetSettings = PetSettings.parse({});
+
+export const PetChange = z.object(fields).partial().strict();
+export type PetChange = z.infer<typeof PetChange>;
+
+/** 桌宠页面的显示设置；和渲染进程 api.ts 的 PetView 同形。 */
+export interface PetView {
+  size: PetSize;
+  reducedMotion: PetSettings['reducedMotion'];
+  avatar: AvatarInfo | null;
+}
+
+/** 一次修改：给了的项才改（undefined 也算没给）。 */
+export type PetUpdate = { [K in keyof PetSettings]?: PetSettings[K] | undefined };
+
+/** 合并一次修改（设置页、右键菜单、托盘、拖动）。 */
+export function applyPetChange(current: PetSettings, change: PetUpdate): PetSettings {
+  const given = Object.fromEntries(Object.entries(change).filter(([, v]) => v !== undefined));
+  return { ...current, ...given };
+}
 
 /** 桌宠窗口比身体大一圈：上面留出气泡的地方。 */
 export const petWindowSize = (size: PetSize) => ({ width: Math.max(340, PET_SIZES[size] + 160), height: PET_SIZES[size] + 330 });
@@ -61,16 +94,3 @@ export function rememberPosition(positions: PetSettings['positions'], displayId:
   return Object.fromEntries([...rest.slice(-7), [String(displayId), { x: Math.round(pos.x), y: Math.round(pos.y) }]]);
 }
 
-/** 设置页能改的几项（位置只由拖动改）。 */
-export const PetChange = z
-  .object({
-    enabled: z.boolean(),
-    size: z.enum(['s', 'm', 'l']),
-    opacity: z.number().min(0.4).max(1),
-    alwaysOnTop: z.boolean(),
-    reducedMotion: z.enum(['system', 'always']),
-    avatar: z.string().regex(/^[0-9a-f]{12}$/).nullable(),
-  })
-  .partial()
-  .strict();
-export type PetChange = z.infer<typeof PetChange>;

@@ -1,4 +1,5 @@
 import type { AttentionItem, FocusView, SessionOverview, TaskSummary } from '@paldock/contracts';
+import type { PetPoseName } from '../api.js';
 
 /**
  * 桌宠的姿态（P4-03）。至少六种，和服务端状态一一对应：
@@ -9,7 +10,7 @@ import type { AttentionItem, FocusView, SessionOverview, TaskSummary } from '@pa
  * - busy：有任务在跑或排队；
  * - idle：什么都没有。
  */
-export type PetPose = 'error' | 'dnd' | 'waiting' | 'thinking' | 'busy' | 'idle';
+export type PetPose = PetPoseName;
 
 export interface PetSnapshot {
   connected: boolean;
@@ -28,25 +29,31 @@ export const POSE_LABEL: Record<PetPose, string> = {
   idle: '空闲',
 };
 
-const running = (s: PetSnapshot) => s.tasks.filter((t) => t.subtaskStatus === 'running' || t.subtaskStatus === 'queued').length;
+/** 「在跑」和托盘一样只算执行中、排队中（任务页的「进行中」还含等依赖）。 */
+const isRunning = (t: Pick<TaskSummary, 'subtaskStatus'>) => t.subtaskStatus === 'running' || t.subtaskStatus === 'queued';
 
 export function poseOf(s: PetSnapshot): PetPose {
   if (!s.connected || s.attention.some((a) => a.kind === 'unconfirmed_run')) return 'error';
   if (s.focus?.active) return 'dnd';
   if (s.attention.length > 0 || s.sessions.some((x) => x.waiting)) return 'waiting';
   if (s.sessions.some((x) => x.thinking)) return 'thinking';
-  return running(s) > 0 ? 'busy' : 'idle';
+  return s.tasks.some(isRunning) ? 'busy' : 'idle';
 }
 
 /** 「你在忙什么」（P4-04）：由宿主按当前状态汇总回答，不经模型。 */
-export function busySummary(s: Omit<PetSnapshot, 'tasks'> & { tasks: Pick<TaskSummary, 'subtaskStatus' | 'task'>[]; focusUntil?: string | null }, clock: (iso: string) => string): string {
+export interface BusyInput extends PetSnapshot {
+  tasks: Pick<TaskSummary, 'subtaskStatus' | 'task'>[];
+  focus: Pick<FocusView, 'active' | 'until'> | undefined;
+}
+
+export function busySummary(s: BusyInput, clock: (iso: string) => string): string {
   if (!s.connected) return '本地服务没连上，我现在看不到任务。';
-  const active = s.tasks.filter((t) => t.subtaskStatus === 'running' || t.subtaskStatus === 'queued');
+  const active = s.tasks.filter(isRunning);
   const lines: string[] = [];
   lines.push(active.length > 0 ? `在跑 ${active.length} 个任务：${active.slice(0, 3).map((t) => `「${t.task.title}」`).join('、')}${active.length > 3 ? ' 等' : ''}。` : '现在没有任务在跑。');
   if (s.sessions.some((x) => x.thinking)) lines.push('协调助手正在处理一条消息。');
   lines.push(s.attention.length > 0 ? `有 ${s.attention.length} 件事等你处理。` : '没有等你处理的事。');
-  if (s.focus?.active && s.focusUntil) lines.push(`免打扰到 ${clock(s.focusUntil)}。`);
+  if (s.focus?.active && s.focus.until) lines.push(`免打扰到 ${clock(s.focus.until)}。`);
   return lines.join('');
 }
 

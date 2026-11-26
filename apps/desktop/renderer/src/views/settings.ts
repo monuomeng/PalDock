@@ -364,7 +364,7 @@ const PET_SIZE_LABEL: Record<PetSettings['size'], string> = { s: '小', m: '中'
  */
 function petSection(desktop: DesktopView, act: Act): HTMLElement {
   const { pet, avatars } = desktop;
-  const set = (change: Parameters<ReturnType<typeof bridge>['setPet']>[0]) => act(() => bridge().setPet(change));
+  const set = (change: Partial<PetSettings>) => act(() => bridge().setPet(change));
   const check = (label: string, checked: boolean, key: 'enabled' | 'alwaysOnTop') =>
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked, onchange: (e: Event) => void set({ [key]: (e.target as HTMLInputElement).checked })() }), label);
   const opacity = h('input', { type: 'range', min: 40, max: 100, step: 5, value: Math.round(pet.opacity * 100), 'aria-label': '透明度（不透明的百分比）' });

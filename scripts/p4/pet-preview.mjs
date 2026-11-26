@@ -60,7 +60,7 @@ for (const [pose, data] of Object.entries(STATES)) {
       request: async (name) => ({ ok: true, value: results[name] ?? null }),
       status: async () => ({ state: 'connected', interruptedRuns: 0 }),
       onEvent: noop, onEphemeral: noop, onStatus: noop, onNavigate: noop,
-      pet: { hit() {}, move() {}, moved() {}, menu() {}, open() {}, onSettings: noop, onInterrupt: noop },
+      pet: { hit() {}, move() {}, moved() {}, menu() {}, open() {}, onSettings: noop, onInterrupt: noop, onSummon: noop },
     };
     document.documentElement.style.background = '#9fb3c8';
   }, data);

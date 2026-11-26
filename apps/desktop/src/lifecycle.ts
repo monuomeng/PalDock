@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { z } from 'zod';
-import { DEFAULT_PET, PetSettings } from './pet.js';
+import { PetSettings } from './pet.js';
 
 /**
  * 生命周期模式（P4-01，2026-11-26 Willem 定默认「托盘常驻」）：
@@ -17,18 +17,18 @@ const DesktopSettings = z.object({
   /** 第一次关窗口时提示过「还在托盘里运行」。 */
   closeHintShown: z.boolean().catch(false),
   /** 桌宠（P4-03）。 */
-  pet: PetSettings.catch(() => ({ ...DEFAULT_PET })),
+  pet: PetSettings.catch(() => PetSettings.parse({})),
 });
 export type DesktopSettings = z.infer<typeof DesktopSettings>;
 
-export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = { lifecycle: 'tray', closeHintShown: false, pet: DEFAULT_PET };
+export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = DesktopSettings.parse({});
 
 /** 读设置；文件不存在或内容坏了按默认值（坏的单项单独回到默认）。 */
 export function loadDesktopSettings(path: string): DesktopSettings {
   try {
     return DesktopSettings.parse(JSON.parse(readFileSync(path, 'utf8')));
   } catch {
-    return { ...DEFAULT_DESKTOP_SETTINGS, pet: { ...DEFAULT_PET } };
+    return DesktopSettings.parse({});
   }
 }
 
@@ -40,7 +40,7 @@ export const BACKGROUND_ARG = '--background';
 export const LOGIN_ITEM_NAME = 'PalDock';
 
 /** 关窗口时怎么做：随界面退出就退出；其余隐藏到托盘，第一次提示一句。正在退出（托盘菜单「退出」）时不拦。 */
-export function onWindowClose(settings: DesktopSettings, quitting: boolean): { action: 'quit' | 'hide'; hint: boolean } {
+export function onWindowClose(settings: Pick<DesktopSettings, 'lifecycle' | 'closeHintShown'>, quitting: boolean): { action: 'quit' | 'hide'; hint: boolean } {
   if (quitting || settings.lifecycle === 'exit') return { action: 'quit', hint: false };
   return { action: 'hide', hint: !settings.closeHintShown };
 }

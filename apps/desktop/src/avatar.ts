@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { z } from 'zod';
+import { AVATAR_ID } from './pet.js';
 
 /**
  * 桌宠形象包（P4-05）：一个文件夹，里面一份 manifest.json 和各姿态的图。
@@ -9,7 +10,7 @@ import { z } from 'zod';
  * 至少要有 idle，缺的姿态用 idle 顶上。导入时整包复制到 userData/avatars/<编号>/，之后和原文件夹无关。
  * 图经 paldock://app/avatars/ 读取（只允许图片类型），页面里按 <img> 显示，SVG 里的脚本不会执行。
  */
-export const POSES = ['idle', 'busy', 'thinking', 'waiting', 'dnd', 'error'] as const;
+const POSES = ['idle', 'busy', 'thinking', 'waiting', 'dnd', 'error'] as const;
 export const AVATAR_TYPES = ['.png', '.gif', '.webp', '.svg'] as const;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
@@ -18,7 +19,7 @@ const ImageFile = z
   .regex(/^[\w.-]+$/, '图片文件名只能是包内的文件名（不能带路径）')
   .refine((f) => (AVATAR_TYPES as readonly string[]).includes(extname(f).toLowerCase()), `图片只能是 ${AVATAR_TYPES.join(' / ')}`);
 
-export const AvatarManifest = z.object({
+const AvatarManifest = z.object({
   name: z.string().trim().min(1).max(40),
   author: z.string().max(80).optional(),
   license: z.string().max(80).optional(),
@@ -31,9 +32,10 @@ export const AvatarManifest = z.object({
     error: ImageFile.optional(),
   }),
 });
-export type AvatarManifest = z.infer<typeof AvatarManifest>;
+type AvatarManifest = z.infer<typeof AvatarManifest>;
 
 export interface AvatarInfo {
+  // 渲染进程 api.ts 里有同形的类型（渲染进程不能导入主进程代码）
   id: string;
   name: string;
   author: string | null;
@@ -52,7 +54,7 @@ export function readAvatarPack(dir: string): AvatarManifest {
   }
   const parsed = AvatarManifest.safeParse(raw);
   if (!parsed.success) throw new Error(`manifest.json 不对：${parsed.error.issues[0]?.message ?? '格式错误'}`);
-  for (const file of new Set(Object.values(parsed.data.poses).filter((f): f is string => !!f))) {
+  for (const file of packFiles(parsed.data)) {
     let size: number;
     try {
       size = statSync(join(dir, file)).size;
@@ -71,7 +73,7 @@ export function importAvatar(source: string, root: string): AvatarInfo {
   const target = join(root, id);
   mkdirSync(target, { recursive: true });
   try {
-    for (const file of new Set(Object.values(manifest.poses).filter((f): f is string => !!f))) copyFileSync(join(source, file), join(target, file));
+    for (const file of packFiles(manifest)) copyFileSync(join(source, file), join(target, file));
     writeFileSync(join(target, 'manifest.json'), JSON.stringify(manifest, null, 2));
   } catch (error) {
     rmSync(target, { recursive: true, force: true });
@@ -87,18 +89,25 @@ export function listAvatars(root: string): AvatarInfo[] {
   } catch {
     return [];
   }
-  return ids.flatMap((id) => {
-    try {
-      return [infoOf(id, readAvatarPack(join(root, id)))];
-    } catch {
-      return [];
-    }
-  });
+  return ids.map((id) => loadAvatar(root, id)).filter((a) => a !== null);
 }
 
 export function removeAvatar(root: string, id: string): void {
-  if (!/^[0-9a-f]{12}$/.test(id)) throw new Error('没有这个形象');
+  if (!AVATAR_ID.test(id)) throw new Error('没有这个形象');
   rmSync(join(root, id), { recursive: true, force: true });
+}
+
+/** 包里用到的图（去重）。 */
+const packFiles = (m: AvatarManifest) => new Set(Object.values(m.poses).filter((f): f is string => !!f));
+
+/** 读一个已导入的形象；不在或坏了为 null。 */
+export function loadAvatar(root: string, id: string): AvatarInfo | null {
+  if (!AVATAR_ID.test(id)) return null;
+  try {
+    return infoOf(id, readAvatarPack(join(root, id)));
+  } catch {
+    return null;
+  }
 }
 
 function infoOf(id: string, m: AvatarManifest): AvatarInfo {

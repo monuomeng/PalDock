@@ -1,15 +1,17 @@
 import { BrowserWindow, ipcMain, Menu, screen, type IpcMainEvent, type MenuItemConstructorOptions } from 'electron';
-import { clampTo, petWindowSize, placePet, rememberPosition, type PetSettings } from './pet.js';
+import { clampTo, petWindowSize, placePet, rememberPosition, type PetSettings, type PetUpdate, type PetView } from './pet.js';
+import { lockDown, secureWebPreferences } from './secure-window.js';
 
 export interface PetActions {
   settings(): PetSettings;
-  save(pet: PetSettings): void;
+  /** 改设置：存下来并调 apply()。 */
+  update(change: PetUpdate): void;
   /** 打开主窗口；带 # 开头的地址时跳过去。 */
   open(hash?: string): void;
   /** 右键菜单里的免打扰一项（和托盘共用）。 */
   focusItem(): MenuItemConstructorOptions;
   /** 页面要的显示设置（大小、减少动画、形象）。 */
-  view(): unknown;
+  view(): PetView;
 }
 
 /**
@@ -56,9 +58,13 @@ export class PetWindow {
     if (old.width !== size.width || old.height !== size.height) {
       this.window.setBounds({ x: Math.round(old.x + (old.width - size.width) / 2), y: old.y + old.height - size.height, ...size });
     }
-    this.window.setOpacity(pet.opacity);
-    this.window.setAlwaysOnTop(pet.alwaysOnTop, 'floating');
+    this.style(pet);
     this.send('paldock:pet:settings', this.actions.view());
+  }
+
+  private style(pet: PetSettings): void {
+    this.window?.setOpacity(pet.opacity);
+    this.window?.setAlwaysOnTop(pet.alwaysOnTop, 'floating');
   }
 
   /** 快捷键叫出来：显示、拿到焦点、打开气泡和输入框（P4-05 键盘可达）。 */
@@ -98,18 +104,15 @@ export class PetWindow {
       fullscreenable: false,
       skipTaskbar: true,
       hasShadow: false,
-      alwaysOnTop: pet.alwaysOnTop,
       show: false,
       title: 'PalDock 桌宠',
       backgroundColor: '#00000000',
-      webPreferences: { preload: this.preload, contextIsolation: true, sandbox: true, nodeIntegration: false },
+      webPreferences: secureWebPreferences(this.preload),
     });
     this.window = window;
-    window.setOpacity(pet.opacity);
-    if (pet.alwaysOnTop) window.setAlwaysOnTop(true, 'floating');
+    this.style(pet);
     window.setIgnoreMouseEvents(true, { forward: true });
-    window.webContents.on('will-navigate', (e) => e.preventDefault());
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    lockDown(window);
     // 不抢焦点：出现时不打断正在打字的人
     window.once('ready-to-show', () => window.showInactive());
     window.webContents.on('did-finish-load', () => this.send('paldock:pet:settings', this.actions.view()));
@@ -126,8 +129,7 @@ export class PetWindow {
     const display = screen.getDisplayMatching(bounds);
     const pos = clampTo(display.workArea, bounds, bounds);
     if (pos.x !== bounds.x || pos.y !== bounds.y) this.window.setPosition(pos.x, pos.y);
-    const pet = this.actions.settings();
-    this.actions.save({ ...pet, positions: rememberPosition(pet.positions, display.id, pos) });
+    this.actions.update({ positions: rememberPosition(this.actions.settings().positions, display.id, pos) });
   }
 
   private menu(): void {
@@ -137,15 +139,10 @@ export class PetWindow {
       { label: '打开 PalDock', click: () => this.actions.open() },
       { type: 'separator' },
       this.actions.focusItem(),
-      { label: '置顶', type: 'checkbox', checked: pet.alwaysOnTop, click: () => this.update({ alwaysOnTop: !pet.alwaysOnTop }) },
+      { label: '置顶', type: 'checkbox', checked: pet.alwaysOnTop, click: () => this.actions.update({ alwaysOnTop: !pet.alwaysOnTop }) },
       { label: '桌宠设置…', click: () => this.actions.open('#/settings') },
       { type: 'separator' },
-      { label: '隐藏桌宠', click: () => this.update({ enabled: false }) },
+      { label: '隐藏桌宠', click: () => this.actions.update({ enabled: false }) },
     ]).popup({ window: this.window });
-  }
-
-  private update(change: Partial<PetSettings>): void {
-    this.actions.save({ ...this.actions.settings(), ...change });
-    this.apply();
   }
 }

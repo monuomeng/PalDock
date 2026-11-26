@@ -1,11 +1,13 @@
 import type { AttentionItem, EphemeralEvent, FocusView, SessionOverview } from '@paldock/contracts';
-import { chatLink, taskLink } from '../router.js';
+import { clip, focusText } from '../format.js';
+import { attentionLink, chatLink, taskLink } from '../router.js';
 
 /**
  * 桌宠气泡的内容（P4-04）。只列要紧的几行，每行能点的都带着回到原处的地址；气泡里不放批准按钮，
  * 批不批在原对话里定（0.3.8）。
  */
-export type InterruptEvent = Extract<EphemeralEvent, { type: 'delivery.interrupt' }>;
+/** 主进程转来的主动打断，带着算好的地址（和系统通知点开去同一处，见 apps/desktop/src/notifications.ts）。 */
+export type InterruptEvent = Extract<EphemeralEvent, { type: 'delivery.interrupt' }> & { link: string };
 
 export interface BubbleLine {
   kind: 'interrupt' | 'error' | 'question' | 'attention' | 'focus' | 'reply';
@@ -20,30 +22,26 @@ export interface BubbleInput {
   connected: boolean;
   attention: Pick<AttentionItem, 'kind' | 'taskId' | 'runId' | 'title'>[];
   sessions: Pick<SessionOverview, 'session' | 'waiting' | 'last'>[];
-  focus: Pick<FocusView, 'active' | 'until' | 'mode'> | undefined;
+  focus: Pick<FocusView, 'active' | 'until' | 'mode' | 'exceptions'> | undefined;
   /** 刚刚主动打断的那件事；锁屏时（sensitive）不露正文。 */
   interrupt?: InterruptEvent | undefined;
   /** 选中会话里协调助手的最新回复。 */
   reply?: { sessionId: string; title: string; body: string } | undefined;
 }
 
+/** 锁屏时不露正文；和 apps/desktop/src/notifications.ts 的 LOCKED_BODY 一致。 */
 export const LOCKED_TEXT = 'PalDock 有一件事需要你';
-
-/** 打断点开去哪：原对话 → 任务 → 「待我处理」（和系统通知一致）。 */
-export const interruptHash = (e: Pick<InterruptEvent, 'sessionId' | 'taskId'>) =>
-  e.sessionId ? chatLink({ sessionId: e.sessionId }) : e.taskId ? taskLink(e.taskId) : '#/attention';
-
-const clip = (text: string, max = 140) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 export function bubbleLines(input: BubbleInput, clock: (iso: string) => string): BubbleLine[] {
   const lines: BubbleLine[] = [];
   const { interrupt } = input;
   if (interrupt) {
-    lines.push(
-      interrupt.sensitive
-        ? { kind: 'interrupt', text: LOCKED_TEXT, link: interruptHash(interrupt) }
-        : { kind: 'interrupt', text: clip(`${interrupt.title}：${interrupt.body}`), ...(interrupt.why ? { detail: `为什么现在提醒：${interrupt.why}` } : {}), link: interruptHash(interrupt) },
-    );
+    lines.push({
+      kind: 'interrupt',
+      text: interrupt.sensitive ? LOCKED_TEXT : clip(`${interrupt.title}：${interrupt.body}`),
+      ...(!interrupt.sensitive && interrupt.why ? { detail: `为什么现在提醒：${interrupt.why}` } : {}),
+      link: interrupt.link,
+    });
   }
   if (!input.connected) lines.push({ kind: 'error', text: '本地服务没连上，任务和渠道的状态暂时看不到。', detail: '主窗口里能看到重启进度' });
   const unconfirmed = input.attention.filter((a) => a.kind === 'unconfirmed_run');
@@ -54,9 +52,9 @@ export function bubbleLines(input: BubbleInput, clock: (iso: string) => string):
     lines.push({ kind: 'question', text: `「${s.session.title}」在问你`, ...(s.last ? { detail: clip(s.last.body, 80) } : {}), link: chatLink({ sessionId: s.session.sessionId }) });
   }
   const others = input.attention.length - unconfirmed.length;
-  if (others > 0) lines.push({ kind: 'attention', text: `${others} 件事等你处理`, link: '#/attention' });
+  if (others > 0) lines.push({ kind: 'attention', text: `${others} 件事等你处理`, link: attentionLink() });
   if (input.focus?.active && input.focus.until) {
-    lines.push({ kind: 'focus', text: `免打扰到 ${clock(input.focus.until)}${input.focus.mode === 'silent' ? '（完全静音）' : ''}` });
+    lines.push({ kind: 'focus', text: focusText(input.focus, clock) });
   }
   if (input.reply) lines.push({ kind: 'reply', text: clip(input.reply.body, 240), detail: `协调助手 · ${input.reply.title}`, link: chatLink({ sessionId: input.reply.sessionId }) });
   return lines;

@@ -19,7 +19,7 @@ describe('桌宠姿态（P4-03）', () => {
     expect(asksWhatsUp('在干啥')).toBe(true);
     expect(asksWhatsUp('帮我看看登录页在忙什么')).toBe(false);
     const text = busySummary(
-      { ...base, tasks: [{ subtaskStatus: 'running', task: { title: '修登录' } as never }], attention: [{ kind: 'approval' }], focus: { active: true }, focusUntil: '2026-11-26T12:00:00Z' },
+      { ...base, tasks: [{ subtaskStatus: 'running', task: { title: '修登录' } as never }], attention: [{ kind: 'approval' }], focus: { active: true, until: '2026-11-26T12:00:00Z' } },
       () => '12:00',
     );
     expect(text).toBe('在跑 1 个任务：「修登录」。有 1 件事等你处理。免打扰到 12:00。');

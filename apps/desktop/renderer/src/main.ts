@@ -2,7 +2,7 @@ import type { PersistentEvent } from '@paldock/contracts';
 import { bridge, call, type HostStatus } from './api.js';
 import { h } from './dom.js';
 import { appendLive, clearLive } from './live-output.js';
-import { shortTime } from './format.js';
+import { focusText } from './format.js';
 import { currentRoute, type Route } from './router.js';
 import { installSwitcher } from './switcher.js';
 import { attentionView } from './views/attention.js';
@@ -54,7 +54,7 @@ async function updateFocus(): Promise<void> {
   const el = $('focus-state');
   el.hidden = !view?.active;
   if (!view?.active || !view.until) return;
-  el.querySelector('span')!.textContent = `免打扰到 ${shortTime(view.until)}${view.mode === 'silent' ? '（完全静音）' : view.exceptions.length ? `，${view.exceptions.map((e) => e.label).join('、')}除外` : ''}`;
+  el.querySelector('span')!.textContent = focusText(view);
 }
 
 async function updateAttentionCount(): Promise<void> {

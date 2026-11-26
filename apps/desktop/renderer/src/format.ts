@@ -1,4 +1,4 @@
-import type { ApprovalStatus, AttentionKind, CheckStatus, GateStage, PlanStatus, RiskLevel, RunStatus, SubtaskStatus, TaskRecord } from '@paldock/contracts';
+import type { ApprovalStatus, AttentionKind, CheckStatus, FocusView, GateStage, PlanStatus, RiskLevel, RunStatus, SubtaskStatus, TaskRecord } from '@paldock/contracts';
 
 /** 状态与类别的中文名。颜色不是唯一提示：界面上同时显示文字。 */
 export const SUBTASK_LABEL: Record<SubtaskStatus, string> = {
@@ -85,3 +85,16 @@ export function duration(fromIso: string, toIso: string | null): string {
 
 /** 通知编号（和 contracts 的 noticeRef 一致）。渲染进程没有打包器，只能引用 @paldock/* 的类型，值要在这里各写一份。 */
 export const noticeRef = (id: number) => `Q${id}`;
+
+/** 截断长文本（气泡、卡片里用）。 */
+export function clip(text: string, max = 140): string {
+  const t = text.trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+/** 免打扰状态一句话：到几点、完全静音或哪些除外（页头和桌宠共用）。 */
+export function focusText(view: Pick<FocusView, 'until' | 'mode' | 'exceptions'>, clock: (iso: string) => string = shortTime): string {
+  const until = view.until ? `免打扰到 ${clock(view.until)}` : '免打扰中';
+  if (view.mode === 'silent') return `${until}（完全静音）`;
+  return view.exceptions.length ? `${until}，${view.exceptions.map((e) => e.label).join('、')}除外` : until;
+}

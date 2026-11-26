@@ -13,8 +13,9 @@ import { startPowerDiagnostics } from './power-diagnostics.js';
 import { watchPresence } from './presence.js';
 import { ServiceHost, type HostStatus } from './service-host.js';
 import { PetWindow } from './pet-window.js';
-import { importAvatar, listAvatars, removeAvatar } from './avatar.js';
-import { PetChange, PetSettings } from './pet.js';
+import { lockDown, secureWebPreferences } from './secure-window.js';
+import { importAvatar, listAvatars, loadAvatar, removeAvatar, type AvatarInfo } from './avatar.js';
+import { applyPetChange, PetChange, type PetSettings, type PetUpdate, type PetView } from './pet.js';
 import { AppTray, focusMenuItem } from './tray.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -36,11 +37,11 @@ let host: ServiceHost | undefined;
 // 整个应用生命周期复用一个客户端：服务重启后用新的管道名和令牌重连，事件序号由客户端自己记住
 const client = new IpcClient(
   (event: PersistentEvent) => {
-    sendToRenderer('paldock:event', event);
+    broadcast('paldock:event', event);
     refreshTray();
   },
   (event: EphemeralEvent) => {
-    sendToRenderer('paldock:ephemeral', event);
+    sendToMain('paldock:ephemeral', event);
     if (event.type === 'delivery.interrupt') notify(event);
   },
 );
@@ -61,34 +62,33 @@ function setLifecycle(mode: LifecycleMode): void {
   tray?.rebuildMenu();
 }
 
-function savePet(next: PetSettings): void {
+/** 改桌宠设置（设置页、右键菜单、托盘、拖动）：存下来，立即套用。 */
+function updatePet(change: PetUpdate): void {
+  const next = applyPetChange(settings.pet, change);
   const toggled = next.enabled !== settings.pet.enabled;
   settings = { ...settings, pet: next };
   saveDesktopSettings(settingsPath(), settings);
   if (toggled) tray?.rebuildMenu();
+  pet?.apply();
 }
 
 const avatarsDir = () => join(app.getPath('userData'), 'avatars');
 
 /** 桌宠页面要的：大小、减少动画、形象（导入的找不到了就回到自带的）。 */
-function petView() {
-  const avatar = settings.pet.avatar ? listAvatars(avatarsDir()).find((a) => a.id === settings.pet.avatar) ?? null : null;
+function petView(): PetView {
+  const avatar = settings.pet.avatar ? loadAvatar(avatarsDir(), settings.pet.avatar) : null;
   return { size: settings.pet.size, reducedMotion: settings.pet.reducedMotion, avatar };
 }
 
-function desktopView() {
+/** 设置页的桌面外壳部分；和渲染进程 api.ts 的 DesktopView 同形。 */
+function desktopView(): { lifecycle: LifecycleMode; packaged: boolean; pet: PetSettings; avatars: AvatarInfo[]; shortcut: string } {
   return { lifecycle: settings.lifecycle, packaged: app.isPackaged, pet: settings.pet, avatars: listAvatars(avatarsDir()), shortcut: PET_SHORTCUT };
 }
 
 function summonPet(): void {
   if (pet?.summon()) return;
   showWindow();
-  sendToRenderer('paldock:navigate', '#/chat');
-}
-
-function togglePet(): void {
-  savePet({ ...settings.pet, enabled: !settings.pet.enabled });
-  pet?.apply();
+  sendToMain('paldock:navigate', '#/chat');
 }
 
 /** 当前的免打扰（托盘菜单用），随托盘一起刷新。 */
@@ -107,12 +107,13 @@ function setFocus(minutes: number | null): void {
 function notify(event: InterruptEvent): void {
   const focused = !!window && !window.isDestroyed() && window.isVisible() && window.isFocused();
   if (!shouldNotify(focused)) return;
-  if (pet?.visible) return pet.send('paldock:pet:interrupt', event);
+  // 点开的地址由这里算好，气泡和系统通知去同一个地方
+  if (pet?.visible) return pet.send('paldock:pet:interrupt', { ...event, link: interruptLink(event) });
   if (!Notification.isSupported()) return;
   const notification = new Notification(notificationOf(event));
   notification.on('click', () => {
     showWindow();
-    sendToRenderer('paldock:navigate', interruptLink(event));
+    sendToMain('paldock:navigate', interruptLink(event));
   });
   notification.show();
 }
@@ -179,9 +180,13 @@ async function pickDataRoot(): Promise<string | undefined> {
   }
 }
 
-/** 事件和连接状态同时发给管理窗口和桌宠。 */
-function sendToRenderer(channel: string, payload: unknown): void {
+function sendToMain(channel: string, payload: unknown): void {
   if (window && !window.isDestroyed()) window.webContents.send(channel, payload);
+}
+
+/** 持久事件和连接状态：管理窗口和桌宠都要。 */
+function broadcast(channel: string, payload: unknown): void {
+  sendToMain(channel, payload);
   pet?.send(channel, payload);
 }
 
@@ -191,7 +196,7 @@ let lastStatus: unknown = { state: 'starting' };
 
 function publishStatus(status: unknown): void {
   lastStatus = status;
-  sendToRenderer('paldock:status', status);
+  broadcast('paldock:status', status);
 }
 
 async function onHostStatus(status: HostStatus): Promise<void> {
@@ -213,6 +218,9 @@ function fromOurRenderer(event: IpcMainInvokeEvent): boolean {
   return event.senderFrame?.url.startsWith(`${APP_ORIGIN}/`) ?? false;
 }
 
+/** 桌面外壳的设置、选目录只给管理窗口；桌宠页同源，但只用得着服务命令和它自己的几条 IPC。 */
+const fromMainWindow = (event: IpcMainInvokeEvent) => fromOurRenderer(event) && !!window && !window.isDestroyed() && event.sender === window.webContents;
+
 function registerIpc(): void {
   ipcMain.handle('paldock:request', async (event, name: unknown, args: unknown): Promise<RendererResult> => {
     if (!fromOurRenderer(event) || typeof name !== 'string' || !RENDERER_COMMANDS.has(name)) {
@@ -231,43 +239,39 @@ function registerIpc(): void {
   ipcMain.handle('paldock:status', (event) => (fromOurRenderer(event) ? lastStatus : undefined));
   // 选项目目录只能经主进程的系统对话框；渲染进程拿不到任意路径的读写能力
   ipcMain.handle('paldock:pickProject', async (event) => {
-    if (!fromOurRenderer(event) || !window) return undefined;
+    if (!fromMainWindow(event) || !window) return undefined;
     const picked = await dialog.showOpenDialog(window, { title: '选择项目（git 仓库根目录）', properties: ['openDirectory'] });
     return picked.canceled ? undefined : picked.filePaths[0];
   });
   // 桌面外壳自己的设置（生命周期模式），不经本地服务
-  ipcMain.handle('paldock:desktop:get', (event) => (fromOurRenderer(event) ? desktopView() : undefined));
+  ipcMain.handle('paldock:desktop:get', (event) => (fromMainWindow(event) ? desktopView() : undefined));
   // 桌宠设置（P4-05）：只收设置页能改的几项，立即生效
   ipcMain.handle('paldock:desktop:setPet', (event, change: unknown) => {
     const parsed = PetChange.safeParse(change);
-    if (!fromOurRenderer(event) || !parsed.success) throw new Error('不允许的请求');
-    const given = Object.fromEntries(Object.entries(parsed.data).filter(([, v]) => v !== undefined));
-    savePet(PetSettings.parse({ ...settings.pet, ...given }));
-    pet?.apply();
+    if (!fromMainWindow(event) || !parsed.success) throw new Error('不允许的请求');
+    updatePet(parsed.data);
   });
   ipcMain.handle('paldock:desktop:importAvatar', async (event) => {
-    if (!fromOurRenderer(event) || !window) throw new Error('不允许的请求');
+    if (!fromMainWindow(event) || !window) throw new Error('不允许的请求');
     const picked = await dialog.showOpenDialog(window, { title: '选择形象包文件夹（里面有 manifest.json）', properties: ['openDirectory'] });
     const source = picked.filePaths[0];
     if (picked.canceled || !source) return null;
     // 包不合格的原因原样给设置页显示（invoke 抛错会多一串前缀）
     try {
       const info = importAvatar(source, avatarsDir());
-      savePet({ ...settings.pet, avatar: info.id });
-      pet?.apply();
+      updatePet({ avatar: info.id });
       return { avatar: info };
     } catch (error) {
       return { error: (error as Error).message };
     }
   });
   ipcMain.handle('paldock:desktop:removeAvatar', (event, id: unknown) => {
-    if (!fromOurRenderer(event) || typeof id !== 'string') throw new Error('不允许的请求');
+    if (!fromMainWindow(event) || typeof id !== 'string') throw new Error('不允许的请求');
     removeAvatar(avatarsDir(), id);
-    if (settings.pet.avatar === id) savePet({ ...settings.pet, avatar: null });
-    pet?.apply();
+    updatePet(settings.pet.avatar === id ? { avatar: null } : {});
   });
   ipcMain.handle('paldock:desktop:setLifecycle', (event, mode: unknown) => {
-    if (!fromOurRenderer(event) || !LIFECYCLE_MODES.includes(mode as LifecycleMode)) throw new Error('不允许的请求');
+    if (!fromMainWindow(event) || !LIFECYCLE_MODES.includes(mode as LifecycleMode)) throw new Error('不允许的请求');
     setLifecycle(mode as LifecycleMode);
   });
   if (!app.isPackaged) {
@@ -284,16 +288,9 @@ function createWindow(): void {
     minWidth: 720,
     minHeight: 480,
     title: 'PalDock',
-    webPreferences: {
-      preload: join(here, 'preload.cjs'),
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
-    },
+    webPreferences: secureWebPreferences(join(here, 'preload.cjs')),
   });
-  // 禁止导航和新窗口：页面只能是本地打包的管理界面
-  window.webContents.on('will-navigate', (e) => e.preventDefault());
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  lockDown(window);
   // 托盘常驻时关窗口只是隐藏；第一次提示一句服务还在跑
   window.on('close', (event) => {
     const { action, hint } = onWindowClose(settings, quitting);
@@ -329,14 +326,14 @@ async function boot(): Promise<void> {
     focus: () => focus,
     setFocus,
     pet: () => settings.pet.enabled,
-    togglePet,
+    togglePet: () => updatePet({ enabled: !settings.pet.enabled }),
   });
   pet = new PetWindow(PET_URL, join(here, 'preload.cjs'), {
     settings: () => settings.pet,
-    save: savePet,
+    update: updatePet,
     open: (hash) => {
       showWindow();
-      if (hash) sendToRenderer('paldock:navigate', hash);
+      if (hash) sendToMain('paldock:navigate', hash);
     },
     focusItem: () => focusMenuItem(focus, setFocus),
     view: petView,

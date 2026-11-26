@@ -2,6 +2,7 @@ import { extname, join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { protocol } from 'electron';
 import { isInside } from '@paldock/platform';
+import { AVATAR_TYPES } from './avatar.js';
 
 /**
  * 管理界面经自定义协议 `paldock://app/` 加载，而不是 file://：
@@ -21,7 +22,7 @@ const TYPES: Record<string, string> = {
 };
 /** 导入的桌宠形象（P4-05）在 userData 里，经 /avatars/ 读，只给图片。 */
 const AVATAR_PREFIX = '/avatars/';
-const IMAGE = new Set(['.png', '.gif', '.webp', '.svg']);
+const IMAGE = new Set<string>(AVATAR_TYPES);
 
 /** 必须在 app ready 之前调用。 */
 export function registerAppScheme(): void {
@@ -40,7 +41,7 @@ export function serveRenderer(staticDir: string, avatarsDir: string): void {
     if (url.host !== 'app' || !isInside(root, file) || !type || (avatar && !IMAGE.has(ext))) return new Response('not found', { status: 404 });
     try {
       // 外来的 SVG 即便被直接打开也不能跑脚本
-      const headers: Record<string, string> = avatar ? { 'content-type': type, 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" } : { 'content-type': type };
+      const headers = { 'content-type': type, ...(avatar && { 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }) };
       return new Response(await readFile(file), { headers });
     } catch {
       return new Response('not found', { status: 404 });
