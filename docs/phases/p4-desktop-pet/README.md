@@ -19,12 +19,13 @@
 
 ## 工作项
 
-计划见 [plan.md](plan.md)（v2.3，待定点已全部定下）。顺序：P4-00 → P4-10 → P4-01 → P4-02 → P4-09 → P4-03 → P4-04 → P4-05 → P4-06 → P4-07 → P4-08。
+计划见 [plan.md](plan.md)（v2.4，待定点已全部定下）。顺序：P4-00 → P4-10 → P4-01 → P4-02 → P4-09 → P4-11 → P4-03 → P4-04 → P4-05 → P4-06 → P4-07 → P4-08。
 
 | ID | 优先 | 状态 | 要点 | 落点 | 备注 |
 |---|---|---|---|---|---|
 | P4-00 | 高 | ⬜ | **前置实验与素材**：透明置顶窗口、鼠标穿透、多屏与缩放、空闲占用、通知点击回调实测；动画格式；自己的占位形象与形象包导入格式 | `apps/desktop`、`findings.md` | 要在 Windows 实机上跑 |
 | P4-10 | 高 | 🧪 | **管理窗口界面改版**：统一样式变量与组件，重做对话页、会话切换、任务页；先出界面稿给你选 | `apps/desktop/static/style.css`、`apps/desktop/renderer/src/views/` | 2026-11-26 选定方案 A；`f5e90f4` 对话页三栏 + `chat.overview`，之后任务页列表 + 详情、Ctrl+K 快速切换；`scripts/p4/ui-preview.mjs` 浏览器预览截图（深浅色）。待你在 Electron 里实看；计划节点的竖线时间轴（界面稿里的样子）还没做 |
+| P4-11 | 中 | ⬜ | **执行器里的模型选择**：角色选 Codex / Claude 时同时选模型，项目级也能单独设；按 `--model` / `-m` 传给 CLI，换模型开新会话 | `packages/platform` 适配器、角色设置、设置页 | 2026-11-26 你提出 |
 | P4-01 | 高 | 🧪 | **托盘与生命周期模式**（默认托盘常驻） | `apps/desktop/src/lifecycle.ts`、`tray.ts`、`main.ts`、设置页「运行方式」、`build/installer.nsh` | 2026-11-26 代码完成：三种模式、第一次关窗口提示、托盘图标按等你 / 在跑 / 空闲变化、`--background` 登录后只进托盘、卸载删登录项；免打扰和桌宠菜单项随 P4-09、P4-03 加。待 Windows 实测（开发版不写登录项） |
 | P4-02 | 高 | ⬜ | **提醒投递与系统通知**：一个事项只打断一次，点开回到原对话 | `packages/application/src/delivery.ts`、`apps/desktop/src/notifications.ts` | |
 | P4-09 | 高 | ⬜ | **免打扰与紧急例外** | `packages/domain/src/focus.ts`、MCP 桥、渠道命令 | |
