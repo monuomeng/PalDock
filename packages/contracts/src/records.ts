@@ -196,6 +196,8 @@ export interface MessageRecord {
   body: string;
   /** 从哪个外部渠道来（P3-10）；桌面上写的为 null。 */
   channel: ChannelProvider | null;
+  /** 从哪个外部 MCP 客户端来（客户端名称，P4-06）；桌面和飞书 / Telegram 的为 null。 */
+  source: string | null;
   createdAt: string;
 }
 

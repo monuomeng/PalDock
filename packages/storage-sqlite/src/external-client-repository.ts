@@ -3,12 +3,12 @@ import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 import { newId } from './writes.js';
 
-const COLUMNS = `id, name, workspace_ids AS workspaceIds, created_at AS createdAt, revoked_at AS revokedAt, last_used_at AS lastUsedAt`;
+const COLUMNS = `id, name, workspace_ids AS workspaceIds, session_id AS sessionId, created_at AS createdAt, revoked_at AS revokedAt, last_used_at AS lastUsedAt`;
 type Row = Omit<ExternalClientRecord, 'workspaceIds'> & { workspaceIds: string };
 const toRecord = (row: Row): ExternalClientRecord => ({ ...row, workspaceIds: JSON.parse(row.workspaceIds) as string[] });
 
 const SQL = {
-  insert: `INSERT INTO external_clients (id, name, token_hash, workspace_ids, created_at) VALUES (?, ?, ?, ?, ?) RETURNING ${COLUMNS}`,
+  insert: `INSERT INTO external_clients (id, name, token_hash, workspace_ids, session_id, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING ${COLUMNS}`,
   list: `SELECT ${COLUMNS} FROM external_clients ORDER BY created_at DESC`,
   // token_hash 的唯一索引
   byHash: `SELECT ${COLUMNS} FROM external_clients WHERE token_hash = ? AND revoked_at IS NULL`,
@@ -23,8 +23,8 @@ export class ExternalClientRepository implements ExternalClientStorePort {
     private readonly clock: Clock,
   ) {}
 
-  create({ name, tokenHash, workspaceIds }: { name: string; tokenHash: string; workspaceIds: string[] }): ExternalClientRecord {
-    return toRecord(this.db.get<Row>(SQL.insert, newId('ext'), name, tokenHash, JSON.stringify(workspaceIds), this.clock.iso())!);
+  create({ name, tokenHash, workspaceIds, sessionId = null }: { name: string; tokenHash: string; workspaceIds: string[]; sessionId?: string | null }): ExternalClientRecord {
+    return toRecord(this.db.get<Row>(SQL.insert, newId('ext'), name, tokenHash, JSON.stringify(workspaceIds), sessionId, this.clock.iso())!);
   }
 
   list(): ExternalClientRecord[] {

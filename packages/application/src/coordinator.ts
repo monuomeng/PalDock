@@ -144,17 +144,18 @@ export class CoordinatorService {
   }
 
   /** 你在对话里说的话：存为消息，同一事务记一次唤醒；同一幂等键重复提交只算一次。 */
-  send(sessionId: string, text: string, idempotencyKey: string): void {
-    this.ingest(sessionId, text, `msg:${idempotencyKey}`, text, null);
+  /** source：外部 MCP 客户端的名称（P4-06），对话里显示「来自 Claude Desktop」。 */
+  send(sessionId: string, text: string, idempotencyKey: string, source: string | null = null): void {
+    this.ingest(sessionId, text, `msg:${idempotencyKey}`, text, null, source);
   }
 
   /** 一句用户的话进主会话：消息和唤醒同一事务，去重键已有时什么都不写。 */
-  private ingest(sessionId: string, text: string, dedupeKey: string, summary: string, channel: ChannelProvider | null): void {
+  private ingest(sessionId: string, text: string, dedupeKey: string, summary: string, channel: ChannelProvider | null, source: string | null = null): void {
     this.session(sessionId);
     const events = this.store.transaction(() => {
       const wake = this.store.coordinator.addWake({ sessionId, trigger: 'user_message', dedupeKey, summary });
       if (!wake) return [];
-      const message = this.store.messages.append(sessionId, 'user', text, null, channel);
+      const message = this.store.messages.append(sessionId, 'user', text, null, channel, source);
       this.store.coordinator.setWakeMessage(wake.record.id, message.record.id);
       return [...message.events, ...wake.events];
     });

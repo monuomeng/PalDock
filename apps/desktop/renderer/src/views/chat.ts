@@ -157,7 +157,7 @@ function messageView(m: MessageRecord): HTMLElement {
   return h(
     'div',
     { class: `message message-${m.role}` },
-    h('span', { class: 'hint' }, `${m.role === 'user' ? '你' : '协调助手'}${m.channel ? `（来自${CHANNEL_NAME[m.channel]}）` : ''} · ${time(m.createdAt)}`),
+    h('span', { class: 'hint' }, `${m.role === 'user' ? '你' : '协调助手'}${m.channel ? `（来自${CHANNEL_NAME[m.channel]}）` : m.source ? `（来自 ${m.source}）` : ''} · ${time(m.createdAt)}`),
     h('pre', {}, m.body),
   );
 }

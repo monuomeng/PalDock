@@ -48,7 +48,7 @@ export const COLUMNS = {
      commit_sha AS commitSha, out_of_scope AS outOfScope, prepare_status AS prepareStatus, collected_at AS collectedAt`,
   ),
   review: cols(`id, run_id AS runId, decision, note, reviewer_run_id AS reviewerRunId, commit_sha AS commitSha, decided_at AS decidedAt`),
-  message: cols(`id, session_id AS sessionId, run_id AS runId, role, body, channel, created_at AS createdAt`),
+  message: cols(`id, session_id AS sessionId, run_id AS runId, role, body, channel, source, created_at AS createdAt`),
   account: cols(
     `id, provider, account, external_id AS externalId, display_name AS displayName, status, version,
      created_at AS createdAt, updated_at AS updatedAt`,

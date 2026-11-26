@@ -4,6 +4,7 @@ import {
   EXTERNAL_TOOLS,
   externalToolDefinitions,
   type ExternalClientRecord,
+  type ExternalLaunch,
   type ExternalToolName,
   type McpToolDefinition,
   type StorePort,
@@ -15,6 +16,8 @@ export interface ExternalMcpDeps {
   store: StorePort;
   coordinator: CoordinatorService;
   tasks: TaskService;
+  /** Claude Desktop 等客户端启动对外服务的命令（由本地服务按安装位置给出）；没有时设置页不给配置。 */
+  launch?: () => ExternalLaunch | undefined;
   /** 等协调助手回复时的轮询间隔（测试里调小）。 */
   pollMs?: number;
   sleep?: (ms: number) => Promise<void>;
@@ -44,14 +47,24 @@ export class ExternalMcpService {
     return this.deps.store.externalClients.list();
   }
 
-  create(name: string, workspaceIds: string[]): { client: ExternalClientRecord; token: string } {
+  /** 生成令牌：开放若干项目，或只绑定一个会话（sessionId，项目随会话）。返回令牌原文和可以直接粘进 Claude Desktop 的配置。 */
+  create(name: string, workspaceIds: string[], sessionId?: string): { client: ExternalClientRecord; token: string; config: string | null } {
     const { store } = this.deps;
-    const unique = [...new Set(workspaceIds)];
+    const session = sessionId ? store.coordinator.getMainSession(sessionId) : undefined;
+    if (sessionId && !session) throw new CodedError('not_found', '会话不存在');
+    const unique = session ? [session.workspaceId] : [...new Set(workspaceIds)];
     for (const id of unique) if (!store.tasks.getWorkspace(id)) throw new CodedError('not_found', '项目不存在');
     const token = `${TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`;
-    const client = store.externalClients.create({ name, tokenHash: hashOf(token), workspaceIds: unique });
-    store.audit.append('desktop', 'external.create', client.id, `projects:${unique.length}`);
-    return { client, token };
+    const client = store.externalClients.create({ name, tokenHash: hashOf(token), workspaceIds: unique, sessionId: session?.sessionId ?? null });
+    store.audit.append('desktop', 'external.create', client.id, session ? 'session:1' : `projects:${unique.length}`);
+    return { client, token, config: this.config(token) };
+  }
+
+  /** Claude Desktop 的 claude_desktop_config.json 里 mcpServers 的一项；token 缺省时留占位。 */
+  config(token = '<在这里填令牌>'): string | null {
+    const launch = this.deps.launch?.();
+    if (!launch) return null;
+    return JSON.stringify({ mcpServers: { paldock: { ...launch, env: { ...launch.env, PALDOCK_EXTERNAL_TOKEN: token } } } }, null, 2);
   }
 
   revoke(id: string): void {
@@ -115,7 +128,8 @@ export class ExternalMcpService {
         };
       case 'list_sessions': {
         const workspaceId = this.project(client, args.projectId as string);
-        return { sessions: coordinator.sessions(workspaceId).map((s) => ({ sessionId: s.sessionId, title: s.title, createdAt: s.createdAt })) };
+        const sessions = client.sessionId ? [store.coordinator.getMainSession(client.sessionId)!].filter(Boolean) : coordinator.sessions(workspaceId);
+        return { sessions: sessions.map((s) => ({ sessionId: s.sessionId, title: s.title, createdAt: s.createdAt })) };
       }
       case 'read_messages': {
         const sessionId = this.sessionOf(client, args.sessionId as string);
@@ -168,7 +182,7 @@ export class ExternalMcpService {
     const { store, coordinator } = this.deps;
     const lastMessageId = store.coordinator.recentMessages(sessionId, 1)[0]?.id ?? 0;
     const lastWakeId = store.coordinator.listWakes(sessionId, 1)[0]?.id ?? 0;
-    coordinator.send(sessionId, text, `${client.id}:${randomUUID()}`);
+    coordinator.send(sessionId, text, `${client.id}:${randomUUID()}`, client.name);
     const wake = store.coordinator.listWakes(sessionId, 5).find((w) => w.id > lastWakeId && w.trigger === 'user_message');
     const deadline = Date.now() + waitSeconds * 1000;
     const replies = () =>
@@ -195,7 +209,8 @@ export class ExternalMcpService {
 
   private sessionOf(client: ExternalClientRecord, sessionId: string): string {
     const session = this.deps.store.coordinator.getMainSession(sessionId);
-    if (!session || !client.workspaceIds.includes(session.workspaceId)) throw new CodedError('not_found', '会话不存在');
+    // 绑定单会话的令牌只认那一个会话；越界和不存在一样回答
+    if (!session || !client.workspaceIds.includes(session.workspaceId) || (client.sessionId && client.sessionId !== session.sessionId)) throw new CodedError('not_found', '会话不存在');
     return session.sessionId;
   }
 }

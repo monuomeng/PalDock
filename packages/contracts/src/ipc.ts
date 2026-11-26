@@ -122,7 +122,9 @@ export const CommandArgs = {
   'question.decide': z.object({ questionId: Id, expectedVersion: Version, action: z.enum(['accept', 'reject', 'item']), ref: Id.optional() }),
   /** 对外 MCP 接口的客户端令牌（试验）：只在桌面有入口；令牌只在生成时返回一次。 */
   'external.list': z.object({}),
-  'external.create': z.object({ name: z.string().trim().min(1).max(100), workspaceIds: z.array(Id).max(100) }),
+  'external.create': z.object({ name: z.string().trim().min(1).max(100), workspaceIds: z.array(Id).max(100), sessionId: Id.optional() }),
+  /** 设置页显示的 Claude Desktop 配置（令牌处留占位）；开发版没有安装位置时为 null。 */
+  'external.config': z.object({}),
   'external.revoke': z.object({ id: Id }),
   /** 远程审批等级只能在桌面修改：这条命令只在管理窗口里有入口，外部渠道没有对应命令。 */
   'workspace.setRemoteApprovalLevel': z.object({ workspaceId: Id, expectedVersion: Version, level: RemoteApprovalLevel }),
@@ -233,7 +235,8 @@ export interface CommandResults {
   'gitop.decide': void;
   'question.decide': void;
   'external.list': ExternalClientRecord[];
-  'external.create': { client: ExternalClientRecord; token: string };
+  'external.create': { client: ExternalClientRecord; token: string; config: string | null };
+  'external.config': string | null;
   'external.revoke': void;
   'workspace.setRemoteApprovalLevel': void;
   'workspace.setPrepareCommand': void;

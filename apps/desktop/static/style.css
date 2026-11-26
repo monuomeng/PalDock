@@ -239,3 +239,4 @@ label.choice input { margin-top: 5px; }
 label.choice > span { display: flex; flex-direction: column; }
 
 input.model { width: 12em; font: inherit; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); }
+textarea.config { width: 100%; max-width: 640px; font: 12px/1.5 var(--mono, ui-monospace, monospace); padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--canvas); color: var(--fg); }

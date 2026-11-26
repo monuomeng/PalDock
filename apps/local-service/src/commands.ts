@@ -71,7 +71,8 @@ export function createHandlers(
       await approvals.decideByButton(questionId, expectedVersion, action, ref, 'desktop');
     },
     'external.list': () => external.list(),
-    'external.create': ({ name, workspaceIds }) => external.create(name, workspaceIds),
+    'external.create': ({ name, workspaceIds, sessionId }) => external.create(name, workspaceIds, sessionId),
+    'external.config': () => external.config(),
     'external.revoke': ({ id }) => external.revoke(id),
     'workspace.setRemoteApprovalLevel': ({ workspaceId, expectedVersion, level }) => tasks.setRemoteApprovalLevel(workspaceId, expectedVersion, level),
     'workspace.setPrepareCommand': ({ workspaceId, expectedVersion, command }) => tasks.setPrepareCommand(workspaceId, expectedVersion, command),

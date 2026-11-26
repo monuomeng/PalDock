@@ -20,8 +20,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 const BRIDGE = fileURLToPath(new URL('../../apps/local-service/bridge/external-mcp.mjs', import.meta.url));
 
 /** 按行收发的最小 MCP 客户端。 */
-function mcpClient(env: Record<string, string>) {
-  const child: ChildProcessWithoutNullStreams = spawn(process.execPath, [BRIDGE], { env: { ...process.env, ...env }, stdio: 'pipe' });
+function mcpClient(env: Record<string, string>, launch: { command: string; args: string[] } = { command: process.execPath, args: [BRIDGE] }) {
+  const child: ChildProcessWithoutNullStreams = spawn(launch.command, launch.args, { env: { ...process.env, ...env }, stdio: 'pipe' });
   const waiting = new Map<number, (message: Record<string, unknown>) => void>();
   createInterface({ input: child.stdout }).on('line', (line) => {
     const message = JSON.parse(line) as { id: number };
@@ -158,5 +158,36 @@ describe('对外 MCP 接口（试验）', () => {
     } finally {
       store.close();
     }
+  });
+
+  it('P4-06：按设置页给的 Claude Desktop 配置启动；只绑定一个会话的令牌看不到别的会话；消息标明来自哪个客户端', { timeout: 30_000 }, async () => {
+    root = mkdtempSync(join(tmpdir(), 'paldock-ext-mcp-'));
+    const dataRoot = join(root, 'data');
+    mkdirSync(dataRoot);
+    const ipcPath = createIpcPath(dataRoot);
+    const token = createToken();
+    service = await LocalService.start({ dataRoot, ipcPath, token, runtime: new ClaudeAdapter({ configuredPath: MOCK_CLAUDE_PATH, configDir: join(root, 'claude-home') }) });
+    client = new IpcClient(() => {}, () => {});
+    await client.connect(ipcPath, token);
+    const call = <N extends CommandName>(name: N, args: CommandArgsOf<N>) => client!.request(name, args);
+
+    const ws = await call('workspace.add', { rootPath: repo('one') });
+    const first = (await call('chat.sessions', { workspaceId: ws.id }))[0]!;
+    const second = await call('chat.newSession', { workspaceId: ws.id, title: '另一个会话' });
+    expect(await call('external.config', {})).toContain('<在这里填令牌>');
+    const created = await call('external.create', { name: 'Claude Desktop', workspaceIds: [], sessionId: second.sessionId });
+    expect(created.client).toMatchObject({ sessionId: second.sessionId, workspaceIds: [ws.id] });
+    const server = (JSON.parse(created.config!) as { mcpServers: { paldock: { command: string; args: string[]; env: Record<string, string> } } }).mcpServers.paldock;
+    expect(server.env).toMatchObject({ PALDOCK_DATA_ROOT: dataRoot, PALDOCK_EXTERNAL_TOKEN: created.token });
+
+    const mcp = mcpClient(server.env, server);
+    bridges.push(mcp);
+    expect((await mcp.tool('list_sessions', { projectId: ws.id })).value.sessions.map((x: { sessionId: string }) => x.sessionId)).toEqual([second.sessionId]);
+    expect((await mcp.tool('read_messages', { sessionId: first.sessionId })).error).toMatch(/会话不存在/);
+    expect((await mcp.tool('send_message', { sessionId: first.sessionId, text: '越界', waitSeconds: 0 })).error).toMatch(/会话不存在/);
+    await mcp.tool('send_message', { sessionId: second.sessionId, text: '从外面来的', waitSeconds: 20 });
+    const detail = await call('chat.get', { sessionId: second.sessionId });
+    expect(detail.messages.find((m) => m.body === '从外面来的')).toMatchObject({ source: 'Claude Desktop', channel: null });
+    expect((await call('chat.get', { sessionId: first.sessionId })).messages).toEqual([]);
   });
 });

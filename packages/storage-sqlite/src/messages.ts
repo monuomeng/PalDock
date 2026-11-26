@@ -11,7 +11,7 @@ const TRIGRAM_MIN_CHARS = 3;
 
 const SQL = {
   insert: `
-    INSERT INTO messages (session_id, run_id, role, body, channel, created_at) VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO messages (session_id, run_id, role, body, channel, created_at, source) VALUES (?, ?, ?, ?, ?, ?, ?)
     RETURNING ${COLUMNS.message()}`,
   select: `SELECT ${COLUMNS.message()} FROM messages WHERE id = ?`,
   searchFts: `
@@ -41,8 +41,8 @@ export class MessageStore {
   ) {}
 
   /** runId 为空表示不属于某次 Run 的消息（例如以后的主会话对话）。 */
-  append(sessionId: string, role: MessageRole, body: string, runId: string | null = null, channel: ChannelProvider | null = null): Change<MessageRecord> {
-    const params = [sessionId, runId, role, body, channel, this.clock.iso()];
+  append(sessionId: string, role: MessageRole, body: string, runId: string | null = null, channel: ChannelProvider | null = null, source: string | null = null): Change<MessageRecord> {
+    const params = [sessionId, runId, role, body, channel, this.clock.iso(), source];
     return insertWithEvent<MessageRecord>(this.db, this.events, SQL.insert, params, () => ({
       type: 'message.created',
       payload: channel ? { sessionId, runId, role, channel } : { sessionId, runId, role },

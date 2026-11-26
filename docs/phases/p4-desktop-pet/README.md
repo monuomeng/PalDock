@@ -32,7 +32,7 @@
 | P4-03 | 高 | ⬜ | **桌宠窗口**（默认开） | `apps/desktop/src/pet-window.ts`、`apps/desktop/renderer/src/pet/` | |
 | P4-04 | 高 | ⬜ | **气泡与快速输入**、「你在忙什么」 | `apps/desktop/renderer/src/pet/` | |
 | P4-05 | 中 | ⬜ | **桌宠设置与可访问性** | 设置页、`apps/desktop/renderer/src/pet/` | |
-| P4-06 | 中 | ⬜ | **对外 MCP 接口正式版** | `apps/local-service/bridge`、`packages/application/src/external-mcp.ts` | |
+| P4-06 | 中 | 🧪 | **对外 MCP 接口正式版** | `apps/local-service/bridge`、`packages/application/src/external-mcp.ts` | 并入 `37617fa`（迁移 023）；`external-mcp.mjs` 放到 asar 外（asarUnpack）；设置页生成令牌后给出整段 Claude Desktop 配置（用 PalDock 自己的程序以 Node 模式运行，不用另装 Node），另有带占位的模板；可以只绑定一个会话；外部客户端发的消息记来源，对话页显示「来自 Claude Desktop」。待做：装好的版本里在 Claude Desktop 实测，定 `send_message` 的默认等待 |
 | P4-07 | 中 | ⬜ | **渠道里切换会话**（群聊需指定项目） | `packages/application/src/channels` | |
 | P4-08 | 中 | ⬜ | **一日验收与收尾**、0.4.0 | `tests/live`、`findings.md`、`checklist.md` | |
 

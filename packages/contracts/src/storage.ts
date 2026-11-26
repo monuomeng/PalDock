@@ -466,7 +466,7 @@ export interface StorePort {
   autoDecisions: AutoDecisionStorePort;
   audit: AuditPort;
   messages: {
-    append(sessionId: string, role: MessageRole, body: string, runId?: string | null, channel?: ChannelProvider | null): Change<MessageRecord>;
+    append(sessionId: string, role: MessageRole, body: string, runId?: string | null, channel?: ChannelProvider | null, source?: string | null): Change<MessageRecord>;
     get(id: number): MessageRecord | undefined;
     /** FTS5（trigram）检索，短查询退回 LIKE。 */
     search(query: string, limit: number): MessageRecord[];

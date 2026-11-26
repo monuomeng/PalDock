@@ -9,6 +9,7 @@ import type {
   ChannelState,
   ConversationRecord,
   ExternalClientRecord,
+  SessionOverview,
   PairingRecord,
   RemoteApprovalLevel,
   WorkspaceRecord,
@@ -48,6 +49,7 @@ export async function settingsView(rerender: () => void): Promise<HTMLElement> {
     call('agent.settings', {}),
     call('external.list', {}),
   ]);
+  const [sessions, externalConfig] = await Promise.all([call('chat.overview', {}).catch(() => [] as SessionOverview[]), call('external.config', {}).catch(() => null)]);
   const desktop = await bridge().desktopSettings();
   const [overrides, models] = await Promise.all([Promise.all(workspaces.map((w) => call('agent.overrides', { workspaceId: w.id }))), modelLists()]);
   const error = h('p', { class: 'error', role: 'alert' });
@@ -75,7 +77,7 @@ export async function settingsView(rerender: () => void): Promise<HTMLElement> {
     pairingSection(pairings, act),
     accountSection(accounts, act),
     groupSection(groups, act),
-    externalSection(externalClients, workspaces, act, rerender),
+    externalSection(externalClients, workspaces, sessions, externalConfig, act, rerender),
   );
 }
 
@@ -357,33 +359,49 @@ function lifecycleSection(desktop: { lifecycle: LifecycleMode; packaged: boolean
  * 对外接口（试验）：给外部 MCP 客户端（Claude Desktop、claude CLI）用的令牌。令牌只在生成时显示一次，
  * 库里只存哈希；每个令牌限定能看到的项目，可随时作废。外部客户端只能读、给会话发话，不能审批或确认计划。
  */
-function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceRecord[], act: Act, rerender: () => void): HTMLElement {
+function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceRecord[], sessions: SessionOverview[], config: string | null, act: Act, rerender: () => void): HTMLElement {
   const name = h('input', { type: 'text', placeholder: '例如：Claude Desktop', 'aria-label': '令牌名称', maxlength: '100' });
   const picks = workspaces.map((w) => ({ w, box: h('input', { type: 'checkbox', 'aria-label': `开放 ${w.name}` }) }));
+  // 只绑定一个会话（P4-06）：选了会话就只开放它，项目勾选不再起作用
+  const bound = h(
+    'select',
+    { 'aria-label': '只绑定一个会话' },
+    h('option', { value: '' }, '不绑定（按上面勾选的项目）'),
+    ...sessions.map((s) => h('option', { value: s.session.sessionId }, `${s.workspaceName} · ${s.session.title}`)),
+  ) as HTMLSelectElement;
   const result = h('div', {});
+  const copyBlock = (label: string, text: string) => {
+    const area = h('textarea', { readonly: true, rows: String(Math.min(14, text.split('\n').length + 1)), 'aria-label': label, class: 'config' }, text) as HTMLTextAreaElement;
+    return h('div', {}, area, h('button', { type: 'button', onclick: () => void navigator.clipboard.writeText(text) }, '复制'));
+  };
   const create = async () => {
     result.replaceChildren();
     try {
       const workspaceIds = picks.filter((p) => p.box.checked).map((p) => p.w.id);
-      const { token } = await call('external.create', { name: name.value.trim() || '外部客户端', workspaceIds });
-      const shown = h('input', { type: 'text', readonly: true, value: token, 'aria-label': '新令牌', size: '60' });
+      const { token, config: filled } = await call('external.create', {
+        name: name.value.trim() || '外部客户端',
+        workspaceIds,
+        ...(bound.value ? { sessionId: bound.value } : {}),
+      });
       result.replaceChildren(
-        h('p', { class: 'hint' }, '令牌只显示这一次，请现在复制到外部客户端的配置里（环境变量 PALDOCK_EXTERNAL_TOKEN）。'),
-        shown,
-        h('button', { type: 'button', onclick: () => void navigator.clipboard.writeText(token) }, '复制'),
+        h('p', { class: 'hint' }, '令牌只显示这一次。把下面整段配置粘进 Claude Desktop 的 claude_desktop_config.json（已带上令牌），重启 Claude Desktop 即可。'),
+        filled ? copyBlock('Claude Desktop 配置', filled) : copyBlock('新令牌', token),
         h('button', { type: 'button', onclick: rerender }, '完成'),
       );
-      shown.select();
     } catch (e) {
       result.replaceChildren(h('p', { class: 'error', role: 'alert' }, (e as Error).message));
     }
   };
-  const label = (c: ExternalClientRecord) =>
-    c.workspaceIds.map((id) => workspaces.find((w) => w.id === id)?.name ?? '（已删除的项目）').join('、') || '（没有开放项目）';
+  const label = (c: ExternalClientRecord) => {
+    const projects = c.workspaceIds.map((id) => workspaces.find((w) => w.id === id)?.name ?? '（已删除的项目）').join('、') || '（没有开放项目）';
+    if (!c.sessionId) return projects;
+    const session = sessions.find((s) => s.session.sessionId === c.sessionId);
+    return `只绑定会话「${session?.session.title ?? '已删除的会话'}」（${projects}）`;
+  };
   return h(
     'div',
     {},
-    h('h3', {}, '对外接口（试验）'),
+    h('h3', {}, '对外接口'),
     h(
       'p',
       { class: 'hint' },
@@ -412,8 +430,12 @@ function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceR
       h('legend', {}, '生成新令牌'),
       h('label', {}, '名称 ', name),
       workspaces.length === 0 ? h('p', { class: 'empty' }, '还没有项目。') : h('div', {}, ...picks.map(({ w, box }) => h('label', {}, box, ` ${w.name}`))),
+      sessions.length > 0 ? h('label', {}, '或者只开放一个会话 ', bound) : null,
       h('button', { type: 'button', class: 'primary', onclick: () => void create() }, '生成'),
       result,
     ),
+    config
+      ? h('details', {}, h('summary', {}, 'Claude Desktop 配置模板（令牌处要换成你生成的令牌）'), copyBlock('Claude Desktop 配置模板', config))
+      : null,
   );
 }

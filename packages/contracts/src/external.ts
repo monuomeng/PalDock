@@ -11,6 +11,8 @@ export interface ExternalClientRecord {
   name: string;
   /** 能看到的项目；空数组表示一个都看不到。 */
   workspaceIds: string[];
+  /** 只绑定一个会话时的会话 ID（P4-06）：只能列出、读写这一个会话；项目只有它所在的那个。 */
+  sessionId: string | null;
   createdAt: string;
   revokedAt: string | null;
   lastUsedAt: string | null;
@@ -85,6 +87,13 @@ export function externalToolDefinitions(): McpToolDefinition[] {
 
 /** 本地服务启动时写在数据根下、退出时删掉：外部 MCP 服务据此找到本机 IPC 端点（Windows 上管道名每次启动都随机）。 */
 export const EXTERNAL_ENDPOINT_FILE = 'external-endpoint.json';
+/** 外部 MCP 客户端启动对外服务的方式（Claude Desktop 的 mcpServers 一项）；env 里的令牌由调用方填。 */
+export interface ExternalLaunch {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
 export interface ExternalEndpoint {
   ipcPath: string;
   pid: number;
@@ -92,7 +101,7 @@ export interface ExternalEndpoint {
 }
 
 export interface ExternalClientStorePort {
-  create(input: { name: string; tokenHash: string; workspaceIds: string[] }): ExternalClientRecord;
+  create(input: { name: string; tokenHash: string; workspaceIds: string[]; sessionId?: string | null }): ExternalClientRecord;
   list(): ExternalClientRecord[];
   /** 没作废的才返回。 */
   byTokenHash(tokenHash: string): ExternalClientRecord | undefined;

@@ -54,6 +54,9 @@
       ],
       "category": "public.app-category.developer-tools"
     },
-    "electronDist": "node_modules/electron/dist"
+    "electronDist": "node_modules/electron/dist",
+    "asarUnpack": [
+      "**/bridge/external-mcp.mjs"
+    ]
   }
 }

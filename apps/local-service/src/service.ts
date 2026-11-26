@@ -1,6 +1,6 @@
-import { rmSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, RecoveryService, GitOpsService, McpGateway, PlanService, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
@@ -62,6 +62,16 @@ type Outcome = { value: unknown } | { error: { code: ErrorCode; message: string 
 
 /** MCP 桥脚本（src/ 与 dist/ 下都按包根定位）；执行器用本进程的 Node（Electron 下以 Node 模式）运行它。 */
 const MCP_BRIDGE_PATH = fileURLToPath(new URL('../bridge/mcp-bridge.mjs', import.meta.url));
+
+/**
+ * 对外 MCP 服务脚本（P4-06）。安装版里它在 app.asar 外面（asarUnpack），外部客户端也能用普通 Node 运行；
+ * 开发版直接用源码目录里的。
+ */
+function externalBridgePath(): string {
+  const path = fileURLToPath(new URL('../bridge/external-mcp.mjs', import.meta.url));
+  const unpacked = path.replace(`app.asar${sep}`, `app.asar.unpacked${sep}`);
+  return unpacked !== path && existsSync(unpacked) ? unpacked : path;
+}
 
 const eventFrames = (events: PersistentEvent[]) =>
   events.map((event) => serializeFrame({ kind: 'event', event } satisfies ServerFrame)).join('');
@@ -223,7 +233,9 @@ export class LocalService {
         publish,
         log,
       });
-      service.external = new ExternalMcpService({ store, coordinator: service.coordinator, tasks });
+      // 外部客户端用 PalDock 自己的可执行文件（Electron 以 Node 模式）运行对外服务，不要求另装 Node
+      const launch = { command: process.execPath, args: [externalBridgePath()], env: { ...nodeRuntimeEnv(process.execPath), PALDOCK_DATA_ROOT: dataRoot } };
+      service.external = new ExternalMcpService({ store, coordinator: service.coordinator, tasks, launch: () => launch });
       service.handlers = createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, {
         version: SERVICE_VERSION,
         startedAt: new Date().toISOString(),
