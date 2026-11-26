@@ -14,7 +14,7 @@ import type {
   RemoteApprovalLevel,
   WorkspaceRecord,
 } from '@paldock/contracts';
-import { bridge, call, type LifecycleMode } from '../api.js';
+import { bridge, call, type DesktopView, type LifecycleMode, type PetSettings } from '../api.js';
 import { field, h } from '../dom.js';
 import { time } from '../format.js';
 import { modelInput, modelLists } from './model-picker.js';
@@ -70,6 +70,7 @@ export async function settingsView(rerender: () => void): Promise<HTMLElement> {
     h('h2', { id: 'settings-title' }, '设置'),
     error,
     desktop ? lifecycleSection(desktop, act) : null,
+    desktop ? petSection(desktop, act) : null,
     agentSection(agents, models, workspaces, overrides, act),
     h('h3', {}, '外部渠道'),
     h('p', { class: 'hint' }, '凭据保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串），不会显示或写入日志。'),
@@ -338,7 +339,7 @@ const LIFECYCLE_CHOICES: [LifecycleMode, string, string][] = [
 ];
 
 /** 运行方式（P4-01）：关窗口后留在托盘、开机启动、关窗口时退出。 */
-function lifecycleSection(desktop: { lifecycle: LifecycleMode; packaged: boolean }, act: (run: () => Promise<unknown>) => () => Promise<void>): HTMLElement {
+function lifecycleSection(desktop: DesktopView, act: Act): HTMLElement {
   return h(
     'fieldset',
     { class: 'lifecycle' },
@@ -352,6 +353,58 @@ function lifecycleSection(desktop: { lifecycle: LifecycleMode; packaged: boolean
       ),
     ),
     desktop.packaged ? null : h('p', { class: 'hint' }, '开发版不写开机启动项，装好的版本才生效。'),
+  );
+}
+
+const PET_SIZE_LABEL: Record<PetSettings['size'], string> = { s: '小', m: '中', l: '大' };
+
+/**
+ * 桌宠（P4-03 / P4-05）：开关、大小、透明度、置顶、减少动画、形象。都只存在这台电脑上，改了立即生效。
+ * 关掉桌宠后，原来走气泡的提醒改走系统通知，托盘和主窗口照常可用。
+ */
+function petSection(desktop: DesktopView, act: Act): HTMLElement {
+  const { pet, avatars } = desktop;
+  const set = (change: Parameters<ReturnType<typeof bridge>['setPet']>[0]) => act(() => bridge().setPet(change));
+  const check = (label: string, checked: boolean, key: 'enabled' | 'alwaysOnTop') =>
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked, onchange: (e: Event) => void set({ [key]: (e.target as HTMLInputElement).checked })() }), label);
+  const opacity = h('input', { type: 'range', min: 40, max: 100, step: 5, value: Math.round(pet.opacity * 100), 'aria-label': '透明度（不透明的百分比）' });
+  opacity.addEventListener('change', () => void set({ opacity: Number(opacity.value) / 100 })());
+  const select = <T extends string>(label: string, current: T, options: [T, string][], onPick: (value: T) => void) => {
+    const el = h('select', { 'aria-label': label }, ...options.map(([v, text]) => h('option', { value: v, selected: v === current }, text)));
+    el.addEventListener('change', () => onPick(el.value as T));
+    return h('label', {}, `${label} `, el);
+  };
+  const importPack = act(async () => {
+    const result = await bridge().importAvatar();
+    if (result && 'error' in result) throw new Error(`没导入：${result.error}`);
+  });
+  return h(
+    'fieldset',
+    { class: 'pet-settings' },
+    h('legend', {}, '桌宠'),
+    check('显示桌宠', pet.enabled, 'enabled'),
+    h(
+      'div',
+      { class: 'row' },
+      select('大小', pet.size, (['s', 'm', 'l'] as const).map((v) => [v, PET_SIZE_LABEL[v]]), (size) => void set({ size })()),
+      h('label', {}, '不透明度 ', opacity),
+      select('减少动画', pet.reducedMotion, [['system', '跟随系统设置'], ['always', '一直减少']], (reducedMotion) => void set({ reducedMotion })()),
+    ),
+    check('总在最前面', pet.alwaysOnTop, 'alwaysOnTop'),
+    h(
+      'div',
+      { class: 'row' },
+      select('形象', pet.avatar ?? '', [['', '自带的占位形象'], ...avatars.map((a): [string, string] => [a.id, a.name])], (id) => void set({ avatar: id || null })()),
+      h('button', { type: 'button', onclick: importPack }, '导入形象包…'),
+      pet.avatar ? h('button', { type: 'button', class: 'link', onclick: act(() => bridge().removeAvatar(pet.avatar!)) }, '删掉这个形象') : null,
+    ),
+    ...avatars.filter((a) => a.id === pet.avatar && (a.author || a.license)).map((a) => h('p', { class: 'hint' }, [a.author && `作者：${a.author}`, a.license && `许可：${a.license}`].filter(Boolean).join('　'))),
+    h(
+      'p',
+      { class: 'hint' },
+      `${desktop.shortcut.replace('CommandOrControl', 'Ctrl')} 随时叫出桌宠的输入框（桌宠关着时打开对话页）。拖动换位置，右键有菜单，双击打开主窗口。 `,
+      '形象包是一个文件夹：manifest.json 写名字和各姿态的图（png / gif / webp / svg，至少要有 idle），导入时复制一份。',
+    ),
   );
 }
 

@@ -19,3 +19,13 @@ describe('桌宠摆放（P4-03）', () => {
     expect(petWindowSize('l')).toEqual({ width: 380, height: 550 });
   });
 });
+
+describe('设置页改桌宠（P4-05）', () => {
+  it('只收能改的几项，值不对就拒绝；位置不能从设置页改', async () => {
+    const { PetChange } = await import('./pet.js');
+    expect(PetChange.safeParse({ size: 'l', opacity: 0.6, reducedMotion: 'always' }).success).toBe(true);
+    expect(PetChange.safeParse({ opacity: 0.1 }).success).toBe(false);
+    expect(PetChange.safeParse({ avatar: '../x' }).success).toBe(false);
+    expect(PetChange.safeParse({ positions: {} }).success).toBe(false);
+  });
+});

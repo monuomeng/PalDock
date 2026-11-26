@@ -25,6 +25,10 @@ contextBridge.exposeInMainWorld('paldock', {
   debugCrashService: () => ipcRenderer.invoke('paldock:debug:crash'),
   desktopSettings: () => ipcRenderer.invoke('paldock:desktop:get'),
   setLifecycle: (mode: string) => ipcRenderer.invoke('paldock:desktop:setLifecycle', mode),
+  // 桌宠设置与形象包（P4-05）
+  setPet: (change: unknown) => ipcRenderer.invoke('paldock:desktop:setPet', change),
+  importAvatar: () => ipcRenderer.invoke('paldock:desktop:importAvatar'),
+  removeAvatar: (id: string) => ipcRenderer.invoke('paldock:desktop:removeAvatar', id),
   // 桌宠窗口（P4-03）：主进程只认桌宠窗口发来的这几条
   pet: {
     hit: (over: boolean) => ipcRenderer.send('paldock:pet:hit', over),
@@ -34,5 +38,6 @@ contextBridge.exposeInMainWorld('paldock', {
     open: (hash?: string) => ipcRenderer.send('paldock:pet:open', hash),
     onSettings: (listener: Listener) => subscribe('paldock:pet:settings', listener),
     onInterrupt: (listener: Listener) => subscribe('paldock:pet:interrupt', listener),
+    onSummon: (listener: Listener) => subscribe('paldock:pet:summon', listener),
   },
 });

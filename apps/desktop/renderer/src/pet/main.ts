@@ -1,5 +1,5 @@
 import type { AttentionItem, FocusView, PersistentEvent, SessionOverview, TaskSummary } from '@paldock/contracts';
-import { bridge, call, type HostStatus } from '../api.js';
+import { bridge, call, type HostStatus, type PetView } from '../api.js';
 import { h } from '../dom.js';
 import { shortTime } from '../format.js';
 import { bubbleLines, type BubbleLine, type InterruptEvent } from './bubble.js';
@@ -17,6 +17,9 @@ const linesEl = $('bubble-lines');
 const answerEl = $('bubble-answer');
 const sessionSelect = $<HTMLSelectElement>('quick-session');
 const input = $<HTMLInputElement>('quick-text');
+const avatarImg = $<HTMLImageElement>('avatar');
+const builtin = document.getElementById('builtin')!;
+let view: PetView = { size: 'm', reducedMotion: 'system', avatar: null };
 
 let connected = false;
 let attention: AttentionItem[] = [];
@@ -46,6 +49,7 @@ const snapshot = () => ({ connected, attention, tasks, sessions, focus });
 
 function showPose(): void {
   const pose = poseOf(snapshot());
+  if (view.avatar) avatarImg.src = view.avatar.poses[pose];
   if (pet.dataset.pose === pose) return;
   pet.dataset.pose = pose;
   pet.setAttribute('aria-label', `PalDock 桌宠：${POSE_LABEL[pose]}。回车打开气泡，菜单键打开菜单`);
@@ -243,6 +247,25 @@ pet.addEventListener('dblclick', () => bridge().pet.open());
 pet.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   bridge().pet.menu();
+});
+
+/** 设置变了（P4-05）：大小、减少动画、换形象。 */
+function applyView(next: PetView): void {
+  view = next;
+  document.body.classList.remove('size-s', 'size-m', 'size-l');
+  document.body.classList.add(`size-${next.size}`);
+  document.body.classList.toggle('reduced-motion', next.reducedMotion === 'always');
+  avatarImg.hidden = !next.avatar;
+  builtin.toggleAttribute('hidden', !!next.avatar);
+  if (next.avatar) avatarImg.src = next.avatar.poses[poseOf(snapshot())];
+  else avatarImg.removeAttribute('src');
+}
+
+bridge().pet.onSettings((next) => applyView(next as PetView));
+// 全局快捷键：打开气泡、焦点到输入框
+bridge().pet.onSummon(() => {
+  if (bubble.hidden) openBubble();
+  input.focus();
 });
 
 // 主进程判断要打断你、且桌宠开着时，打断走气泡而不是系统通知（P4-04）

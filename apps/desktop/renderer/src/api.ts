@@ -19,8 +19,12 @@ interface Bridge {
   onNavigate(listener: (hash: unknown) => void): () => void;
   debugCrashService(): Promise<void>;
   /** 桌面外壳的设置（P4-01）：生命周期模式；packaged 为假时不写开机启动项（开发版）。 */
-  desktopSettings(): Promise<{ lifecycle: LifecycleMode; packaged: boolean } | undefined>;
+  desktopSettings(): Promise<DesktopView | undefined>;
   setLifecycle(mode: LifecycleMode): Promise<void>;
+  /** 桌宠设置与形象包（P4-05）。 */
+  setPet(change: Partial<Pick<PetSettings, 'enabled' | 'size' | 'opacity' | 'alwaysOnTop' | 'reducedMotion' | 'avatar'>>): Promise<void>;
+  importAvatar(): Promise<{ avatar: AvatarInfo } | { error: string } | null>;
+  removeAvatar(id: string): Promise<void>;
   /** 只在桌宠窗口里有用（P4-03）。 */
   pet: {
     hit(over: boolean): void;
@@ -31,10 +35,43 @@ interface Bridge {
     onSettings(listener: (settings: unknown) => void): () => void;
     /** 主动打断改走气泡时（P4-04）。 */
     onInterrupt(listener: (event: unknown) => void): () => void;
+    /** 快捷键叫出来：打开气泡、焦点到输入框。 */
+    onSummon(listener: () => void): () => void;
   };
 }
 
 export type LifecycleMode = 'exit' | 'tray' | 'login';
+
+/** 和 apps/desktop/src/pet.ts、avatar.ts 对应（渲染进程不能从主进程代码导入）。 */
+export type PetPoseName = 'idle' | 'busy' | 'thinking' | 'waiting' | 'dnd' | 'error';
+export interface PetSettings {
+  enabled: boolean;
+  size: 's' | 'm' | 'l';
+  opacity: number;
+  alwaysOnTop: boolean;
+  reducedMotion: 'system' | 'always';
+  avatar: string | null;
+}
+export interface AvatarInfo {
+  id: string;
+  name: string;
+  author: string | null;
+  license: string | null;
+  poses: Record<PetPoseName, string>;
+}
+/** 桌宠页面的显示设置。 */
+export interface PetView {
+  size: PetSettings['size'];
+  reducedMotion: PetSettings['reducedMotion'];
+  avatar: AvatarInfo | null;
+}
+export interface DesktopView {
+  lifecycle: LifecycleMode;
+  packaged: boolean;
+  pet: PetSettings;
+  avatars: AvatarInfo[];
+  shortcut: string;
+}
 
 /** 主进程推送的连接状态（apps/desktop/src/main.ts 的 publishStatus）。 */
 export type HostStatus =

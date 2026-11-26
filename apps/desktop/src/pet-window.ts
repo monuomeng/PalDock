@@ -8,6 +8,8 @@ export interface PetActions {
   open(hash?: string): void;
   /** 右键菜单里的免打扰一项（和托盘共用）。 */
   focusItem(): MenuItemConstructorOptions;
+  /** 页面要的显示设置（大小、减少动画、形象）。 */
+  view(): unknown;
 }
 
 /**
@@ -49,10 +51,23 @@ export class PetWindow {
     if (!pet.enabled) return this.close();
     const size = petWindowSize(pet.size);
     if (!this.window || this.window.isDestroyed()) return this.create(pet, size);
-    this.window.setSize(size.width, size.height);
+    // 换大小时身体的底边中点不动
+    const old = this.window.getBounds();
+    if (old.width !== size.width || old.height !== size.height) {
+      this.window.setBounds({ x: Math.round(old.x + (old.width - size.width) / 2), y: old.y + old.height - size.height, ...size });
+    }
     this.window.setOpacity(pet.opacity);
     this.window.setAlwaysOnTop(pet.alwaysOnTop, 'floating');
-    this.window.webContents.send('paldock:pet:settings', pet);
+    this.send('paldock:pet:settings', this.actions.view());
+  }
+
+  /** 快捷键叫出来：显示、拿到焦点、打开气泡和输入框（P4-05 键盘可达）。 */
+  summon(): boolean {
+    if (!this.window || this.window.isDestroyed()) return false;
+    this.window.show();
+    this.window.focus();
+    this.send('paldock:pet:summon', null);
+    return true;
   }
 
   send(channel: string, payload: unknown): void {
@@ -97,6 +112,7 @@ export class PetWindow {
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     // 不抢焦点：出现时不打断正在打字的人
     window.once('ready-to-show', () => window.showInactive());
+    window.webContents.on('did-finish-load', () => this.send('paldock:pet:settings', this.actions.view()));
     window.on('closed', () => {
       if (this.window === window) this.window = undefined;
     });

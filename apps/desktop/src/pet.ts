@@ -16,11 +16,13 @@ export const PetSettings = z.object({
   alwaysOnTop: z.boolean().catch(true),
   /** 显示器 ID → 左上角位置（DIP）。 */
   positions: z.record(z.string(), z.object({ x: z.number(), y: z.number() })).catch({}),
+  /** 减少动画：跟随系统，或一直减少（P4-05）。 */
+  reducedMotion: z.enum(['system', 'always']).catch('system'),
   /** 换形象（P4-05）：导入的形象包 ID；null 为自带的占位形象。 */
   avatar: z.string().nullable().catch(null),
 });
 export type PetSettings = z.infer<typeof PetSettings>;
-export const DEFAULT_PET: PetSettings = { enabled: true, size: 'm', opacity: 1, alwaysOnTop: true, positions: {}, avatar: null };
+export const DEFAULT_PET: PetSettings = { enabled: true, size: 'm', opacity: 1, alwaysOnTop: true, positions: {}, reducedMotion: 'system', avatar: null };
 
 /** 桌宠窗口比身体大一圈：上面留出气泡的地方。 */
 export const petWindowSize = (size: PetSize) => ({ width: Math.max(340, PET_SIZES[size] + 160), height: PET_SIZES[size] + 330 });
@@ -58,3 +60,17 @@ export function rememberPosition(positions: PetSettings['positions'], displayId:
   const rest = Object.entries(positions).filter(([id]) => id !== String(displayId));
   return Object.fromEntries([...rest.slice(-7), [String(displayId), { x: Math.round(pos.x), y: Math.round(pos.y) }]]);
 }
+
+/** 设置页能改的几项（位置只由拖动改）。 */
+export const PetChange = z
+  .object({
+    enabled: z.boolean(),
+    size: z.enum(['s', 'm', 'l']),
+    opacity: z.number().min(0.4).max(1),
+    alwaysOnTop: z.boolean(),
+    reducedMotion: z.enum(['system', 'always']),
+    avatar: z.string().regex(/^[0-9a-f]{12}$/).nullable(),
+  })
+  .partial()
+  .strict();
+export type PetChange = z.infer<typeof PetChange>;

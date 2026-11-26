@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Notification, powerMonitor, type IpcMainInvokeEvent } from 'electron';
 import { COMMAND_NAMES, ErrorCode, type CommandName, type EphemeralEvent, type FocusView, type PersistentEvent, type RendererResult } from '@paldock/contracts';
 import { P2_DEFAULTS } from '@paldock/domain';
 import { IpcClient } from '@paldock/platform';
@@ -13,13 +13,16 @@ import { startPowerDiagnostics } from './power-diagnostics.js';
 import { watchPresence } from './presence.js';
 import { ServiceHost, type HostStatus } from './service-host.js';
 import { PetWindow } from './pet-window.js';
-import type { PetSettings } from './pet.js';
+import { importAvatar, listAvatars, removeAvatar } from './avatar.js';
+import { PetChange, PetSettings } from './pet.js';
 import { AppTray, focusMenuItem } from './tray.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const STATIC_DIR = join(here, '..', 'static');
 const RENDERER_URL = `${APP_ORIGIN}/index.html`;
 const PET_URL = `${APP_ORIGIN}/pet.html`;
+/** 叫出桌宠快速输入的全局快捷键（P4-05）；桌宠关着时打开主窗口的对话页。 */
+const PET_SHORTCUT = 'CommandOrControl+Alt+Space';
 
 /** 渲染进程只能调用已登记的命令；即便页面被注入脚本，也拿不到令牌或 Node。 */
 const RENDERER_COMMANDS = new Set<string>(COMMAND_NAMES);
@@ -63,6 +66,24 @@ function savePet(next: PetSettings): void {
   settings = { ...settings, pet: next };
   saveDesktopSettings(settingsPath(), settings);
   if (toggled) tray?.rebuildMenu();
+}
+
+const avatarsDir = () => join(app.getPath('userData'), 'avatars');
+
+/** 桌宠页面要的：大小、减少动画、形象（导入的找不到了就回到自带的）。 */
+function petView() {
+  const avatar = settings.pet.avatar ? listAvatars(avatarsDir()).find((a) => a.id === settings.pet.avatar) ?? null : null;
+  return { size: settings.pet.size, reducedMotion: settings.pet.reducedMotion, avatar };
+}
+
+function desktopView() {
+  return { lifecycle: settings.lifecycle, packaged: app.isPackaged, pet: settings.pet, avatars: listAvatars(avatarsDir()), shortcut: PET_SHORTCUT };
+}
+
+function summonPet(): void {
+  if (pet?.summon()) return;
+  showWindow();
+  sendToRenderer('paldock:navigate', '#/chat');
 }
 
 function togglePet(): void {
@@ -215,7 +236,36 @@ function registerIpc(): void {
     return picked.canceled ? undefined : picked.filePaths[0];
   });
   // 桌面外壳自己的设置（生命周期模式），不经本地服务
-  ipcMain.handle('paldock:desktop:get', (event) => (fromOurRenderer(event) ? { lifecycle: settings.lifecycle, packaged: app.isPackaged } : undefined));
+  ipcMain.handle('paldock:desktop:get', (event) => (fromOurRenderer(event) ? desktopView() : undefined));
+  // 桌宠设置（P4-05）：只收设置页能改的几项，立即生效
+  ipcMain.handle('paldock:desktop:setPet', (event, change: unknown) => {
+    const parsed = PetChange.safeParse(change);
+    if (!fromOurRenderer(event) || !parsed.success) throw new Error('不允许的请求');
+    const given = Object.fromEntries(Object.entries(parsed.data).filter(([, v]) => v !== undefined));
+    savePet(PetSettings.parse({ ...settings.pet, ...given }));
+    pet?.apply();
+  });
+  ipcMain.handle('paldock:desktop:importAvatar', async (event) => {
+    if (!fromOurRenderer(event) || !window) throw new Error('不允许的请求');
+    const picked = await dialog.showOpenDialog(window, { title: '选择形象包文件夹（里面有 manifest.json）', properties: ['openDirectory'] });
+    const source = picked.filePaths[0];
+    if (picked.canceled || !source) return null;
+    // 包不合格的原因原样给设置页显示（invoke 抛错会多一串前缀）
+    try {
+      const info = importAvatar(source, avatarsDir());
+      savePet({ ...settings.pet, avatar: info.id });
+      pet?.apply();
+      return { avatar: info };
+    } catch (error) {
+      return { error: (error as Error).message };
+    }
+  });
+  ipcMain.handle('paldock:desktop:removeAvatar', (event, id: unknown) => {
+    if (!fromOurRenderer(event) || typeof id !== 'string') throw new Error('不允许的请求');
+    removeAvatar(avatarsDir(), id);
+    if (settings.pet.avatar === id) savePet({ ...settings.pet, avatar: null });
+    pet?.apply();
+  });
   ipcMain.handle('paldock:desktop:setLifecycle', (event, mode: unknown) => {
     if (!fromOurRenderer(event) || !LIFECYCLE_MODES.includes(mode as LifecycleMode)) throw new Error('不允许的请求');
     setLifecycle(mode as LifecycleMode);
@@ -268,7 +318,7 @@ async function boot(): Promise<void> {
   if (!dataRoot) return app.quit();
   mkdirSync(dataRoot, { recursive: true });
 
-  serveRenderer(STATIC_DIR);
+  serveRenderer(STATIC_DIR, avatarsDir());
   registerIpc();
   if (process.env.PALDOCK_DIAGNOSTICS === '1') startPowerDiagnostics(dataRoot);
   tray = new AppTray(STATIC_DIR, {
@@ -289,8 +339,11 @@ async function boot(): Promise<void> {
       if (hash) sendToRenderer('paldock:navigate', hash);
     },
     focusItem: () => focusMenuItem(focus, setFocus),
+    view: petView,
   });
   pet.apply();
+  // 被别的程序占了就算了，设置页照样写着；用托盘和主窗口也能做同样的事
+  if (!globalShortcut.register(PET_SHORTCUT, summonPet)) console.warn(`快捷键 ${PET_SHORTCUT} 注册失败`);
   if (!startsHidden(process.argv, settings.lifecycle)) createWindow();
   host = new ServiceHost(dataRoot, (status) => void onHostStatus(status).catch(() => {}));
   host.start();
@@ -305,6 +358,7 @@ async function boot(): Promise<void> {
     stopping = true;
     tray?.destroy();
     pet?.destroy();
+    globalShortcut.unregisterAll();
     void client
       .close()
       .then(() => host?.stop())
