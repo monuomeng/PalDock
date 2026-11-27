@@ -6,6 +6,10 @@ import { DEFAULT_ESCALATION_WAIT_MS } from './approval-policy.js';
 export const P1_DEFAULTS = {
   /** 审批无人处理多久后自动拒绝。 */
   approvalTtlMs: 30 * 60 * 1000,
+  /** 审批问到你之后给你的回答时间（从展示起算）。 */
+  approvalAnswerWindowMs: 30 * 60 * 1000,
+  /** 审批从提出起最长有效多久（绝对上限，展示晚了也不超过它）。 */
+  approvalHardCapMs: 2 * 60 * 60 * 1000,
   /** 取消时最多等 turn/started 多久，之后直接结束进程树。 */
   cancelWaitForTurnMs: 10_000,
   /** 同时执行的 Run 上限（02「上限与护栏」：全局同时最多 10 个模型调用）。 */

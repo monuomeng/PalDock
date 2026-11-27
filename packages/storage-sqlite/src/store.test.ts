@@ -203,6 +203,33 @@ describe('Run 的原生身份', () => {
 });
 
 describe('审批', () => {
+  it('回答时间从第一次问到你起算，不超过提出后的绝对上限；重发、外部送达不再延长', () => {
+    const { run, task } = seedRun();
+    const main = store.coordinator.createMainSession(task.workspaceId, '主会话').record;
+    const minutesFromNow = (iso: string) => Math.round((Date.parse(iso) - clock.getTime()) / 60_000);
+    const late = approvalOf(run.id);
+    // 提出 50 分钟后才问到你：原来 5 分钟后就过期
+    store.db.run(`UPDATE approvals SET requested_at = ?, expires_at = ? WHERE id = ?`, new Date(clock.getTime() - 50 * 60_000).toISOString(), new Date(clock.getTime() + 5 * 60_000).toISOString(), late.id);
+    const item = { ref: late.id, kind: 'approval' as const, version: 0, decision: 'allow' as const, label: 'l', target: null, highImpact: false, sensitive: false };
+    const q = store.questions.create({ sessionId: main.sessionId, runId: null, messageId: null, author: 'host', text: '要批吗', items: [item], delivery: 'desktop' }).record;
+    const shown = store.runs.getApproval(late.id)!;
+    expect(shown.shownAt).not.toBeNull();
+    expect(minutesFromNow(shown.expiresAt)).toBe(30);
+    // 重发到外部、送达：已经展示过，不再改
+    store.questions.setDelivery(q.id, 'sent');
+    expect(store.runs.getApproval(late.id)!.expiresAt).toBe(shown.expiresAt);
+    store.questions.close(q.id, q.version, 'void', null, []);
+
+    // 提出 1 小时 50 分才问到：回答时间被绝对上限截到 10 分钟
+    const old = approvalOf(run.id);
+    store.db.run(`UPDATE approvals SET requested_at = ?, expires_at = ? WHERE id = ?`, new Date(clock.getTime() - 110 * 60_000).toISOString(), new Date(clock.getTime() + 60_000).toISOString(), old.id);
+    store.questions.create({ sessionId: main.sessionId, runId: null, messageId: null, author: 'host', text: '要批吗', items: [{ ...item, ref: old.id }], delivery: 'pending' });
+    expect(store.runs.getApproval(old.id)!.shownAt).toBeNull();
+    const pendingQ = store.questions.openOf(main.sessionId)!;
+    store.questions.setDelivery(pendingQ.id, 'sent');
+    expect(minutesFromNow(store.runs.getApproval(old.id)!.expiresAt)).toBe(10);
+  });
+
   it('过期后不能再批准（重新投递不延长有效期）；拒绝照常', () => {
     const { run } = seedRun();
     const approval = approvalOf(run.id);

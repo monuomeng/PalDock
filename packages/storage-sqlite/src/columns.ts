@@ -40,7 +40,7 @@ export const COLUMNS = {
   approval: cols(
     `id, run_id AS runId, kind, risk_level AS riskLevel, summary, detail, cwd, status, requested_at AS requestedAt,
      expires_at AS expiresAt, decided_via AS decidedVia, escalated_at AS escalatedAt, access, sensitive, group_id AS groupId,
-     routed_to AS routedTo, question_id AS questionId, grant_op AS grantOp, fingerprint, purpose, decision_note AS decisionNote, decided_at AS decidedAt, version`,
+     routed_to AS routedTo, question_id AS questionId, grant_op AS grantOp, fingerprint, purpose, decision_note AS decisionNote, decided_at AS decidedAt, shown_at AS shownAt, version`,
   ),
   result: cols(
     `run_id AS runId, final_message AS finalMessage, diff_stat AS diffStat, check_status AS checkStatus,

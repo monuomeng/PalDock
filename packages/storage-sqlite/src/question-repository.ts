@@ -3,6 +3,7 @@ import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
 import { newId } from './writes.js';
+import { P1_DEFAULTS } from '@paldock/domain';
 
 const COLS = `id, session_id AS sessionId, run_id AS runId, message_id AS messageId, author, text, items, status, delivery,
   escalated_at AS escalatedAt, result, version, created_at AS createdAt, closed_at AS closedAt`;
@@ -36,6 +37,7 @@ export class QuestionRepository implements QuestionStorePort {
       const record = toRecord(row);
       // 不改审批的版本：标上问题编号只是归属，不算审批本身的变化
       for (const item of record.items) if (item.kind === 'approval') this.db.run(`UPDATE approvals SET question_id = ? WHERE id = ? AND status = 'pending'`, record.id, item.ref);
+      if (record.delivery === 'desktop') this.markShown(record);
       return { record, events: [this.events.append(record.id, { type: 'question.created', payload: { sessionId: record.sessionId, author: record.author } })] };
     });
   }
@@ -96,7 +98,30 @@ export class QuestionRepository implements QuestionStorePort {
   }
 
   setDelivery(id: string, delivery: QuestionDelivery): void {
-    this.db.run(`UPDATE approval_questions SET delivery = ? WHERE id = ?`, delivery, id);
+    this.db.transaction(() => {
+      this.db.run(`UPDATE approval_questions SET delivery = ? WHERE id = ?`, delivery, id);
+      const record = delivery === 'sent' ? this.get(id) : undefined;
+      if (record) this.markShown(record);
+    });
+  }
+
+  /**
+   * 问题第一次问到你（桌面对话里出现，或外部聊天送达）：里面每条还没展示过的审批记下展示时间，有效期改成从现在起算的回答时间，
+   * 但不超过提出后的绝对上限，也不比原来短。已经展示过的不动：重发、换渠道都不延长。
+   */
+  private markShown(record: QuestionRecord): void {
+    const now = Date.parse(this.clock.iso());
+    for (const item of record.items) {
+      if (item.kind !== 'approval') continue;
+      const a = this.db.get<{ requestedAt: string; expiresAt: string }>(
+        `SELECT requested_at AS requestedAt, expires_at AS expiresAt FROM approvals WHERE id = ? AND status = 'pending' AND shown_at IS NULL`,
+        item.ref,
+      );
+      if (!a) continue;
+      const cap = Date.parse(a.requestedAt) + P1_DEFAULTS.approvalHardCapMs;
+      const until = Math.min(cap, Math.max(Date.parse(a.expiresAt), now + P1_DEFAULTS.approvalAnswerWindowMs));
+      this.db.run(`UPDATE approvals SET shown_at = ?, expires_at = ? WHERE id = ?`, new Date(now).toISOString(), new Date(until).toISOString(), item.ref);
+    }
   }
 
   markEscalated(id: string): boolean {

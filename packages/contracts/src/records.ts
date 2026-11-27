@@ -143,7 +143,10 @@ export interface ApprovalRecord {
   cwd: string | null;
   status: ApprovalStatus;
   requestedAt: string;
+  /** 有效期：提出时按默认时长定；第一次问到你时改成「从展示起算」，但不超过提出后的绝对上限；之后不再变。 */
   expiresAt: string;
+  /** 第一次问到你的时间（桌面对话里出现或外部聊天送达）；还没问到为 null。 */
+  shownAt?: string | null;
   decidedVia: ApprovalChannel | null;
   /** 已升级到外部单聊的时间。 */
   escalatedAt: string | null;

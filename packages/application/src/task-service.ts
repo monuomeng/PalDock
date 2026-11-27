@@ -265,11 +265,11 @@ export class TaskService {
    */
   /**
    * 等你决定的审批送到哪了（P4-16）：区分「还没问到你」和「在等你回答」；外发失败时说明桌面入口还在。
-   * 有效期从提出时算，重新投递不延长。
+   * 回答时间从第一次问到你起算（不超过提出后的绝对上限），重新投递不延长。
    */
   private deliveryOf(approval: ApprovalRecord): DeliveryState {
     const left = Math.max(0, Math.round((Date.parse(approval.expiresAt) - Date.now()) / 60_000));
-    const expiry = `${left} 分钟后过期，重发不延长`;
+    const expiry = `${left} 分钟后过期（${approval.shownAt ? '从问到你时起算' : '还没问到你，问到时再给你回答时间'}），重发不延长`;
     const question = approval.questionId ? this.store.questions.get(approval.questionId) : undefined;
     if (!question || question.status !== 'open') return { state: 'not_delivered', text: `还没问到你：协调助手在写问题，拿不准时 PalDock 会直接问；${expiry}` };
     const where = `「${this.store.coordinator.getMainSession(question.sessionId)?.title ?? '对话'}」`;

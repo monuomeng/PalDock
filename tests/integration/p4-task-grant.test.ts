@@ -287,7 +287,7 @@ describe('任务代批（P4-15）', () => {
     expect(timeline.states[0]).toMatchObject({ owner: '测试助手', waitingOn: '你' });
     // 这条审批还没有在哪个对话里问到你：显示「还没问到你」，有效期从提出时算
     expect(timeline.states[0]!.delivery).toBe('not_delivered');
-    expect(timeline.states[0]!.next).toMatch(/还没问到你.*分钟后过期，重发不延长/);
+    expect(timeline.states[0]!.next).toMatch(/还没问到你.*分钟后过期.*重发不延长/);
     // 每条记录都落在某次执行上，界面能点过去
     expect(timeline.entries.every((e) => e.runId === run.request.runId)).toBe(true);
   });
