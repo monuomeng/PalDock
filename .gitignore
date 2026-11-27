@@ -23,6 +23,7 @@ secrets/
 node_modules/
 dist/
 build/
+!apps/desktop/build/
 coverage/
 .turbo/
 .cache/
