@@ -3,6 +3,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path';
 import {
   AgentRole,
   CodedError,
+  type ApprovalRecord,
   type AutoPolicy,
   type ApprovalChannel,
   type ApprovalDecision,
@@ -32,7 +33,7 @@ import type { IntegrationService } from './integration.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { requireSubtask, settleTask } from './transitions.js';
 import { allowForTask } from './grant-exceptions.js';
-import { teamTimeline } from './team-timeline.js';
+import { teamTimeline, type DeliveryState } from './team-timeline.js';
 
 export interface CreateTaskInput {
   /** 新任务的项目目录；接续任务时不填，项目取自来源任务。 */
@@ -262,6 +263,28 @@ export class TaskService {
    * 最新一版计划的节点。确认后带上当前在执行的子任务（按节点键；运行中提出的新一版还没确认时，显示同名节点现在的状态）、
    * 允许的操作、实际会用的执行器和各次 Run（不含输出正文）。
    */
+  /**
+   * 等你决定的审批送到哪了（P4-16）：区分「还没问到你」和「在等你回答」；外发失败时说明桌面入口还在。
+   * 有效期从提出时算，重新投递不延长。
+   */
+  private deliveryOf(approval: ApprovalRecord): DeliveryState {
+    const left = Math.max(0, Math.round((Date.parse(approval.expiresAt) - Date.now()) / 60_000));
+    const expiry = `${left} 分钟后过期，重发不延长`;
+    const question = approval.questionId ? this.store.questions.get(approval.questionId) : undefined;
+    if (!question || question.status !== 'open') return { state: 'not_delivered', text: `还没问到你：协调助手在写问题，拿不准时 PalDock 会直接问；${expiry}` };
+    const where = `「${this.store.coordinator.getMainSession(question.sessionId)?.title ?? '对话'}」`;
+    switch (question.delivery) {
+      case 'desktop':
+        return { state: 'waiting_you', text: `已在桌面对话${where}里问你；${expiry}` };
+      case 'sent':
+        return { state: 'waiting_you', text: `已发到外部聊天${where}，等你回答；${expiry}` };
+      case 'pending':
+        return { state: 'not_delivered', text: `正在发往外部聊天${where}，还没送到；${expiry}` };
+      case 'failed':
+        return { state: 'failed', text: `发往外部聊天失败；可以在桌面对话${where}或这里批；${expiry}` };
+    }
+  }
+
   /** 团队动态要的宿主记录：放行 / 拒绝（approval.auto）和叫停时点（run.stop），按时间。 */
   private runAudit(runId: string) {
     const actor = `run:${runId}`;
@@ -287,7 +310,7 @@ export class TaskService {
         return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, gaps, runs, ...(stopping ? { stopping } : {}) };
       });
     // 团队动态（P4-16）：确认后才有记录
-    const timeline = nodes.some((n) => n.subtask) ? teamTimeline(nodes, (role) => roleName(this.store, role), (runId) => this.runAudit(runId)) : undefined;
+    const timeline = nodes.some((n) => n.subtask) ? teamTimeline(nodes, (role) => roleName(this.store, role), (runId) => this.runAudit(runId), (approval) => this.deliveryOf(approval)) : undefined;
     return {
       plan,
       nodes,

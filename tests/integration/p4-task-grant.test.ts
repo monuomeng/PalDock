@@ -19,6 +19,8 @@ interface FakeRun {
   request: RunStartRequest;
   ask(request: Omit<RuntimeApprovalRequest, 'nativeRequestId'>): Promise<string>;
   succeed(): void;
+  /** 执行器把「完成」报了两次（重复投递）。 */
+  completeTwice(): void;
 }
 
 class FakeRuntime implements RuntimeAdapter {
@@ -43,6 +45,12 @@ class FakeRuntime implements RuntimeAdapter {
         if (ended) return;
         ended = true;
         begin();
+        onEvent({ type: 'completed', finalMessage: '完成' });
+      },
+      completeTwice: () => {
+        ended = true;
+        begin();
+        onEvent({ type: 'completed', finalMessage: '完成' });
         onEvent({ type: 'completed', finalMessage: '完成' });
       },
     };
@@ -175,6 +183,16 @@ describe('任务代批（P4-15）', () => {
     expect(audit('approval.auto').filter((r) => r === 'allow:grant:inventory_worktrees')).toHaveLength(1);
   });
 
+  it('重复投递「完成」：只有一条交付记录、一份结果', async () => {
+    await setup();
+    const { run, taskId } = await startNode('developer', () => claude);
+    run.completeTwice();
+    await until(() => store.db.all(`SELECT run_id FROM run_results WHERE run_id = ?`, run.request.runId), (r) => r.length > 0, '结果');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(store.db.all(`SELECT run_id FROM run_results WHERE run_id = ?`, run.request.runId)).toHaveLength(1);
+    expect(tasks.getTask(taskId).plan!.timeline!.entries.filter((e) => e.kind === 'delivery')).toHaveLength(1);
+  });
+
   it('首次沙箱外运行 EXE 问你；「本任务内同范围都允许」后同一个 EXE 复测由 PalDock 放行；新增上传、换了产物都重新问', async () => {
     await setup();
     const { run, taskId } = await startNode('tester', () => codex);
@@ -215,6 +233,11 @@ describe('任务代批（P4-15）', () => {
     expect(said).toContain(`你→测试助手：拒绝了 ${upload!.id}`);
     expect(timeline.entries.find((e) => e.ref === rebuilt!.id && e.kind === 'request')?.to).toBe('你');
     expect(timeline.states[0]).toMatchObject({ owner: '测试助手', waitingOn: '你' });
+    // 这条审批还没有在哪个对话里问到你：显示「还没问到你」，有效期从提出时算
+    expect(timeline.states[0]!.delivery).toBe('not_delivered');
+    expect(timeline.states[0]!.next).toMatch(/还没问到你.*分钟后过期，重发不延长/);
+    // 每条记录都落在某次执行上，界面能点过去
+    expect(timeline.entries.every((e) => e.runId === run.request.runId)).toBe(true);
   });
 
   it('可以代批的（联网安装依赖）在代批席位里由协调助手判断，不唤醒主对话；发起的 Run 不能自批；本任务内同范围之后不再问', async () => {

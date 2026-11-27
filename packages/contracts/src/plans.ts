@@ -174,6 +174,8 @@ export interface TimelineEntry {
   to: string | null;
   text: string;
   ref: string | null;
+  /** 这条记录落在哪次 Run（派单是第一次 Run）：界面据此跳到那次执行的记录、审批或交付。 */
+  runId: string | null;
   /** 节点键：同一个节点的记录可以一起看。 */
   nodeKey: string;
 }
@@ -184,6 +186,11 @@ export interface TimelineNodeState {
   owner: string;
   waitingOn: string | null;
   next: string;
+  /**
+   * 等你决定的审批送到没有（P4-16）：not_delivered 还没问到你（协调助手在写问题、或在发往外部）；waiting_you 已经在对话里问你；
+   * failed 发往外部失败（桌面对话和任务详情里仍能批）。
+   */
+  delivery?: 'not_delivered' | 'waiting_you' | 'failed';
 }
 
 export interface PlanDetail {

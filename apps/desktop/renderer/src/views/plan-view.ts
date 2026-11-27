@@ -1,7 +1,7 @@
 import type { PlanDetail, PlanNodeView, PlanRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
-import { CHECK_LABEL, GATE_LABEL, PLAN_LABEL, RUN_LABEL, SUBTASK_LABEL, duration, time } from '../format.js';
+import { APPROVAL_LABEL, CHECK_LABEL, GATE_LABEL, PLAN_LABEL, RUN_LABEL, SUBTASK_LABEL, duration, time } from '../format.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
 
@@ -127,15 +127,34 @@ function runsRow({ node, runs }: PlanNodeView, act: Act): HTMLElement {
             'details',
             {},
             h('summary', {}, `「${node.title}」的执行记录（${runs.length} 次）`),
-            ...runs.map(({ run, result }) =>
+            // 每次执行一块，团队动态里的「派单 / 批准 / 停止 / 交付」点过来就落在这里（P4-16）
+            ...runs.map(({ run, result, approvals }) =>
               h(
-                'p',
-                { class: 'hint' },
-                `第 ${run.attempt} 次 · ${run.purpose === 'review' ? '审阅' : '工作'} · ${run.runtime}${run.model ? `（${run.model}）` : ''} · `,
-                h('span', { class: `status status-${run.status}` }, RUN_LABEL[run.status]),
-                ` · ${time(run.startedAt)} · 用时 ${duration(run.startedAt, run.endedAt)}`,
-                result ? ` · 检查 ${CHECK_LABEL[result.checkStatus]}` : '',
-                run.failureReason ? ` · ${run.failureReason}` : '',
+                'div',
+                { class: 'plan-run', id: `plan-run-${run.id}` },
+                h(
+                  'p',
+                  { class: 'hint' },
+                  `第 ${run.attempt} 次 · ${run.purpose === 'review' ? '审阅' : '工作'} · ${run.runtime}${run.model ? `（${run.model}）` : ''} · `,
+                  h('span', { class: `status status-${run.status}` }, RUN_LABEL[run.status]),
+                  ` · ${time(run.startedAt)} · 用时 ${duration(run.startedAt, run.endedAt)}`,
+                  result ? ` · 检查 ${CHECK_LABEL[result.checkStatus]}` : '',
+                  run.failureReason ? ` · ${run.failureReason}` : '',
+                ),
+                result ? h('p', { class: 'hint' }, `交付：${result.diffStat ? result.diffStat.split('\n')[0] : '没有文件改动'}${result.commitSha ? ` · 提交 ${result.commitSha.slice(0, 10)}` : ''}`) : null,
+                approvals.length === 0
+                  ? null
+                  : h(
+                      'ul',
+                      { class: 'plan-run-approvals' },
+                      ...approvals.map((a) =>
+                        h(
+                          'li',
+                          { id: `plan-approval-${a.id}` },
+                          `#${a.id} · ${a.summary} · ${APPROVAL_LABEL[a.status]}${a.decidedAt ? ` · ${time(a.decidedAt)}` : ''}${a.decisionNote ? ` · 依据：${a.decisionNote}` : ''}`,
+                        ),
+                      ),
+                    ),
               ),
             ),
           ),
@@ -197,7 +216,7 @@ function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, dept
       : null;
   return h(
     'tr',
-    {},
+    { id: `plan-node-${node.key}` },
     h(
       'td',
       { style: `padding-left: ${8 + depth * 20}px` },

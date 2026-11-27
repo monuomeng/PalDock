@@ -254,4 +254,8 @@ fieldset.pet-settings label { font-weight: normal; }
 .timeline-request, .timeline-stop { border-left-color: var(--warn-fg) !important; }
 .timeline-decision, .timeline-auto { border-left-color: var(--ok) !important; }
 .timeline-entries .ref { font-size: 12px; }
+.timeline-states .badge { margin-left: 6px; padding: 0 6px; border-radius: 8px; font-size: 12px; background: var(--warn-bg); color: var(--warn-fg); }
+.timeline-states .delivery-failed .badge { color: var(--danger); }
+.plan-run { margin: 4px 0; }
+.plan-run-approvals { margin: 2px 0 4px; padding-left: 18px; font-size: 12px; color: var(--muted); }
 .flash { outline: 2px solid var(--warn-fg); transition: outline 0.3s; }

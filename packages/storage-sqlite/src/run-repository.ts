@@ -272,6 +272,11 @@ export class RunRepository implements RunStorePort {
     status: Exclude<ApprovalStatus, 'pending'>,
     via: ApprovalChannel,
   ): Change<ApprovalRecord> {
+    // 有效期从提出时算，只此一次：重新投递、换渠道、晚到的按钮都不能在过期后批准（拒绝、撤销、记过期照常）
+    if (status === 'approved') {
+      const row = this.db.get<{ expiresAt: string }>(`SELECT expires_at AS expiresAt FROM approvals WHERE id = ?`, id);
+      if (row && row.expiresAt <= this.clock.iso()) throw new CodedError('conflict', '这条审批已经过期，不能再批准；需要的话请让助手重新申请');
+    }
     return applyTransition(this.db, this.events, TRANSITIONS.approval, id, expectedVersion, status, () => ({
       params: { at: this.clock.iso(), via },
       event: { type: 'approval.decided', payload: { status, via } },

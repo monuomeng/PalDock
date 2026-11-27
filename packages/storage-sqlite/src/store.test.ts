@@ -203,6 +203,14 @@ describe('Run 的原生身份', () => {
 });
 
 describe('审批', () => {
+  it('过期后不能再批准（重新投递不延长有效期）；拒绝照常', () => {
+    const { run } = seedRun();
+    const approval = approvalOf(run.id);
+    store.db.run(`UPDATE approvals SET expires_at = ? WHERE id = ?`, '2000-01-01T00:00:00.000Z', approval.id);
+    expect(() => store.runs.decideApproval(approval.id, 0, 'approved', 'feishu')).toThrowError(/已经过期/);
+    expect(store.runs.decideApproval(approval.id, 0, 'denied', 'desktop').record.status).toBe('denied');
+  });
+
   it('先到者为准：第二个决定拿到 conflict', () => {
     const { run } = seedRun();
     const approval = approvalOf(run.id);

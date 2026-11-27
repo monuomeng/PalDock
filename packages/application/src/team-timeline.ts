@@ -3,6 +3,14 @@ import type { ApprovalRecord, AuditEntry, PlanNodeView, RunDetail, TimelineEntry
 /** 团队动态里的称呼：角色的显示名。 */
 export type NameOf = (role: string) => string;
 
+type Entry = Omit<TimelineEntry, 'nodeKey' | 'runId'>;
+
+/** 一条等你决定的审批现在送到哪了；由调用方按问题记录算。 */
+export interface DeliveryState {
+  state: NonNullable<TimelineNodeState['delivery']>;
+  text: string;
+}
+
 const COORDINATOR = '协调助手';
 const HOST = 'PalDock';
 const YOU = '你';
@@ -21,33 +29,39 @@ const AUTO_ROUTINE = /^allow:(?:write_in_worktree|run_command_in_worktree|read|r
  * - 停止：叫停后撤销的审批、中断的 Run。
  * 只读：不改任何状态。auditOf 按 Run 取宿主的放行记录。
  */
-export function teamTimeline(nodes: readonly PlanNodeView[], nameOf: NameOf, auditOf: (runId: string) => AuditEntry[]): { entries: TimelineEntry[]; states: TimelineNodeState[] } {
+export function teamTimeline(
+  nodes: readonly PlanNodeView[],
+  nameOf: NameOf,
+  auditOf: (runId: string) => AuditEntry[],
+  deliveryOf: (approval: ApprovalRecord) => DeliveryState = () => ({ state: 'waiting_you', text: '' }),
+): { entries: TimelineEntry[]; states: TimelineNodeState[] } {
   const entries: TimelineEntry[] = [];
   const states: TimelineNodeState[] = [];
   for (const view of nodes) {
     const { node, subtask } = view;
     if (!subtask) continue;
     const role = nameOf(node.role);
-    const add = (e: Omit<TimelineEntry, 'nodeKey'>) => entries.push({ ...e, nodeKey: node.key });
+    const add = (e: Entry, runId: string | null) => entries.push({ ...e, runId, nodeKey: node.key });
     const firstRun = view.runs[0]?.run;
-    add({ at: firstRun?.startedAt ?? subtask.updatedAt, kind: 'dispatch', from: COORDINATOR, to: role, text: `做什么：${node.title}。${firstLine(node.goal)}`, ref: subtask.id });
+    add({ at: firstRun?.startedAt ?? subtask.updatedAt, kind: 'dispatch', from: COORDINATOR, to: role, text: `做什么：${node.title}。${firstLine(node.goal)}`, ref: subtask.id }, firstRun?.id ?? null);
     for (const detail of view.runs) {
       const worker = detail.run.purpose === 'review' ? nameOf('reviewer') : role;
-      for (const approval of detail.approvals) approvalEntries(approval, worker).forEach(add);
-      hostEntries(auditOf(detail.run.id), worker, detail.run.id).forEach(add);
-      deliveryEntries(detail, worker, role).forEach(add);
-      if (detail.run.status === 'cancelled') add({ at: detail.run.endedAt ?? detail.run.startedAt, kind: 'stop', from: HOST, to: worker, text: `已停止这次执行${detail.run.failureReason ? `：${detail.run.failureReason}` : ''}`, ref: detail.run.id });
+      const here = (e: Entry) => add(e, detail.run.id);
+      for (const approval of detail.approvals) approvalEntries(approval, worker).forEach(here);
+      hostEntries(auditOf(detail.run.id), worker, detail.run.id).forEach(here);
+      deliveryEntries(detail, worker, role).forEach(here);
+      if (detail.run.status === 'cancelled') here({ at: detail.run.endedAt ?? detail.run.startedAt, kind: 'stop', from: HOST, to: worker, text: `已停止这次执行${detail.run.failureReason ? `：${detail.run.failureReason}` : ''}`, ref: detail.run.id });
     }
-    states.push(nodeState(view, role, nameOf));
+    states.push(nodeState(view, role, nameOf, deliveryOf));
   }
   entries.sort((a, b) => a.at.localeCompare(b.at));
   return { entries, states };
 }
 
-function approvalEntries(a: ApprovalRecord, worker: string): Omit<TimelineEntry, 'nodeKey'>[] {
+function approvalEntries(a: ApprovalRecord, worker: string): Entry[] {
   const to = a.routedTo === 'coordinator' || a.decidedVia === 'coordinator' ? COORDINATOR : YOU;
   const why = a.purpose ? `\n${a.purpose}` : '';
-  const out: Omit<TimelineEntry, 'nodeKey'>[] = [{ at: a.requestedAt, kind: 'request', from: worker, to, text: `申请：${a.summary}${why}`, ref: a.id }];
+  const out: Entry[] = [{ at: a.requestedAt, kind: 'request', from: worker, to, text: `申请：${a.summary}${why}`, ref: a.id }];
   if (a.status !== 'pending') {
     const by = a.status === 'cancelled' ? HOST : (DECIDED_BY[a.decidedVia ?? ''] ?? YOU);
     const note = a.decisionNote ? `；依据：${a.decisionNote}` : a.status === 'cancelled' ? '（任务已叫停或执行器收回了请求）' : '';
@@ -56,8 +70,8 @@ function approvalEntries(a: ApprovalRecord, worker: string): Omit<TimelineEntry,
   return out;
 }
 
-function hostEntries(audit: readonly AuditEntry[], worker: string, runId: string): Omit<TimelineEntry, 'nodeKey'>[] {
-  const out: Omit<TimelineEntry, 'nodeKey'>[] = [];
+function hostEntries(audit: readonly AuditEntry[], worker: string, runId: string): Entry[] {
+  const out: Entry[] = [];
   const routine = audit.filter((e) => AUTO_ROUTINE.test(e.result));
   if (routine.length > 0) out.push({ at: routine[0]!.at, kind: 'auto', from: HOST, to: worker, text: `按授权直接放行 ${routine.length} 次（改项目文件、运行构建和测试），没有问你`, ref: runId });
   for (const e of audit) {
@@ -69,8 +83,8 @@ function hostEntries(audit: readonly AuditEntry[], worker: string, runId: string
   return out;
 }
 
-function deliveryEntries(detail: RunDetail, worker: string, role: string): Omit<TimelineEntry, 'nodeKey'>[] {
-  const out: Omit<TimelineEntry, 'nodeKey'>[] = [];
+function deliveryEntries(detail: RunDetail, worker: string, role: string): Entry[] {
+  const out: Entry[] = [];
   const { result, run } = detail;
   if (result && run.purpose === 'work') {
     const parts = [
@@ -94,15 +108,16 @@ function deliveryEntries(detail: RunDetail, worker: string, role: string): Omit<
   return out;
 }
 
-function nodeState(view: PlanNodeView, role: string, nameOf: NameOf): TimelineNodeState {
+function nodeState(view: PlanNodeView, role: string, nameOf: NameOf, deliveryOf: (approval: ApprovalRecord) => DeliveryState): TimelineNodeState {
   const { subtask, node } = view;
   const pending = view.runs.flatMap((r) => r.approvals).find((a) => a.status === 'pending');
   const base = { nodeKey: node.key, owner: role };
   // 叫停了、执行器还没退出：显示「正在停止」，晚到的审批和回复都不会让它继续
   if (view.stopping) return { ...base, waitingOn: HOST, next: '正在停止：等执行器退出' };
   if (pending) {
-    const who = pending.routedTo === 'coordinator' ? COORDINATOR : YOU;
-    return { ...base, waitingOn: who, next: `${who}决定 ${pending.id}：${pending.summary}` };
+    if (pending.routedTo === 'coordinator') return { ...base, waitingOn: COORDINATOR, next: `${COORDINATOR}决定 ${pending.id}：${pending.summary}` };
+    const delivery = deliveryOf(pending);
+    return { ...base, waitingOn: YOU, next: `${YOU}决定 ${pending.id}：${pending.summary}${delivery.text ? `（${delivery.text}）` : ''}`, delivery: delivery.state };
   }
   switch (subtask!.status) {
     case 'running':
