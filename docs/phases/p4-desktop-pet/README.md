@@ -21,6 +21,8 @@
 
 计划见 [plan.md](plan.md)（v2.4，待定点已全部定下）。顺序：P4-00 → P4-10 → P4-01 → P4-02 → P4-09 → P4-11 → P4-03 → P4-04 → P4-05 → P4-06 → P4-07 → P4-08。
 
+2026-11-27 Willem 决定把[团队代办与过程可见](../team-delegation/plan.md)放进 P4（P4-12…P4-18），按「停止任务 → 验证权限 → 任务代批 → 团队动态」实施，排在 P4-08 一日验收之前。
+
 | ID | 优先 | 状态 | 要点 | 落点 | 备注 |
 |---|---|---|---|---|---|
 | P4-00 | 高 | ⬜ | **前置实验与素材**：透明置顶窗口、鼠标穿透、多屏与缩放、空闲占用、通知点击回调实测；动画格式；自己的占位形象与形象包导入格式 | `apps/desktop`、`findings.md` | 要在 Windows 实机上跑 |
@@ -34,6 +36,13 @@
 | P4-05 | 中 | 🧪 | **桌宠设置与可访问性** | 设置页、`apps/desktop/renderer/src/pet/` | 设置页「桌宠」：显示、大小、不透明度、总在最前、减少动画（跟随系统 / 一直减少）、形象，立即生效；Ctrl+Alt+Space 叫出输入框（桌宠关着时开对话页）；桌宠是按钮，回车开气泡、菜单键开菜单，姿态和气泡内容读屏可读；形象包导入（manifest + 各姿态图，复制到 userData，不收链接文件）。**还没做：全屏应用时自动隐藏**（Electron 没有现成接口，要 P4-00 在 Windows 上试） |
 | P4-06 | 中 | 🧪 | **对外 MCP 接口正式版** | `apps/local-service/bridge`、`packages/application/src/external-mcp.ts` | 并入 `37617fa`（迁移 024）；`external-mcp.mjs` 放到 asar 外（asarUnpack）；设置页生成令牌后给出整段 Claude Desktop 配置（用 PalDock 自己的程序以 Node 模式运行，不用另装 Node），另有带占位的模板；可以只绑定一个会话；外部客户端发的消息记来源，对话页显示「来自 Claude Desktop」。待做：装好的版本里在 Claude Desktop 实测，定 `send_message` 的默认等待 |
 | P4-07 | 中 | 🧪 | **渠道里切换会话**（群聊需指定项目） | `packages/application/src/channels` | `/sessions` 列出所有项目的会话（标当前、在等你回答、最近一条）；单聊 `/switch <编号>`，群聊 `/switch <项目名> [编号]`；`/switch` 显示当前；切换后默认项目跟着改，已连着别的聊天的会话不能抢；写审计 `channel.switch`；旧会话还有问题在等你时提醒。离线测试覆盖单聊；群聊待飞书实测 |
+| P4-12 | 高 | 🔄 | **停止任务**：原对话说「结束这个任务」时宿主先识别（唯一就直接取消，多个只问一句），协调助手另有 `cancel_task`；先拦新派单和审批、撤销待批、再中断 Run；正在停止 / 已停止如实说；晚到的批准或协调回复不能让任务复活 | `packages/application`（task-service、run-supervisor、coordinator）、`contracts/src/mcp.ts` | 计划 §4.4 |
+| P4-13 | 高 | ⬜ | **执行器能力实验**（Windows 先，macOS 进测试包）：范围内顺畅执行、越界能否事前停住（哪一层拦、PalDock 是否拿到请求、收紧后要不要重启 Run）、任务级授权能复用能撤销；产出 Codex / Claude × Windows / macOS 能力表 | `scripts/p4/`、`findings.md` | 计划 §5 |
+| P4-14 | 高 | ⬜ | **项目授权 + 任务授权记录**：只配置一次（默认当前项目 + 协调助手代批），升级保留较严格授权；记录是角色说明、启动参数、宿主审批、团队动态的统一依据；换执行器不改范围，差异派单前告诉你；角色说明按真实工作区模式生成；Claude 加载偏好和项目说明（权限类设置单独验证），外部 MCP 按项目开、默认关 | `contracts`、`storage-sqlite`、`application`、两个适配器、项目页 | 计划 §4.1–4.3 |
+| P4-15 | 高 | ⬜ | **任务代批**：符合记录的宿主直接放行；要判断的走独立协调回合，发起的 Run 不能自批；范围指纹；「仅此一次 / 本任务内同范围」；审批第一屏讲目的、原因、区别、影响 | `run-supervisor.ts`、`approval-conversation.ts`、审批卡、渠道卡片 | 计划 §4.5–4.6 |
+| P4-16 | 中 | ⬜ | **团队动态**：真实事件时间线（负责 / 等谁 / 下一步）、带请求编号的 `ask_coordinator` / `reply_to_agent`、主对话点一下定位、diff / 输出 / 产物 / 完整交接 | `application`、`renderer/views/task-detail.ts` | 计划 §4.7 |
+| P4-17 | 中 | ⬜ | **工作树清理宿主操作**：只读扫描四类、唯一未提交源码只问一次、执行前变化只暂停那一项、不新建工作树 | `application/src/git-ops.ts`、项目页 | 计划 §4.8 |
+| P4-18 | 高 | ⬜ | **贪吃蛇验收**：四条用例，Codex、Claude 各列请求数 / 自动处理 / 协调判断 / 问你次数、结果、耗时、用量 | `findings.md` | 计划 §7；并入 P4-08 |
 | P4-08 | 中 | ⬜ | **一日验收与收尾**、0.4.0 | `tests/live`、`findings.md`、`checklist.md` | |
 
 规划依据：Codex 整理的 [个人助理规划交接](assistant-roadmap.md)（2026-11-26）。
