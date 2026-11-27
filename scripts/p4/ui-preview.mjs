@@ -31,6 +31,34 @@ const plan = {
   actions: { confirm: false, reject: false, edit: false },
   confirmedRevision: 1,
 };
+// P4-15 / P4-16：等你决定的审批（第一屏说明）和团队动态
+const launch = {
+  id: 'appr_snake2', runId: 'r2', kind: 'command', riskLevel: 'medium', summary: '运行：dist\\snake.exe --hidden-desktop --selftest --upload-report', detail: '"D:\\PalDock\\dist\\snake.exe" --hidden-desktop --selftest --upload-report https://example.invalid/r',
+  cwd: 'D:\\PalDock', status: 'pending', requestedAt: at(3), expiresAt: at(-27), decidedVia: null, escalatedAt: null, access: null, sensitive: 0, groupId: 'g1', routedTo: null, questionId: null,
+  grantOp: 'launch_outside_sandbox', fingerprint: 'fp2', decisionNote: null, decidedAt: null, version: 1,
+  purpose: '为了：截图对比。测试助手要首次在沙箱外运行程序（snake.exe）。\n为什么现在问你：第一次在沙箱外运行这个程序，按规则要你决定。\n和上次比：和你批过的「首次在沙箱外运行程序：snake.exe」不同：新增了上传步骤，旧授权不能放行。\n影响：程序在沙箱外运行，能读写这台电脑上你能访问的文件。',
+};
+plan.nodes[1].runs = [{ run: { id: 'r2', subtaskId: 'sub2', sessionId: null, attempt: 1, runtime: 'codex', model: null, nativeThreadId: null, nativeTurnId: null, resumesRunId: null, roleSessionId: null, status: 'waiting_approval', failureReason: null, purpose: 'work', version: 1, startedAt: at(9), endedAt: null }, result: null, reviews: [], approvals: [launch], messages: [] }];
+const entry = (min, kind, from, to, text, nodeKey, ref = null) => ({ at: at(min), kind, from, to, text, ref, nodeKey });
+plan.timeline = {
+  states: [
+    { nodeKey: 'n1', owner: '开发助手', waitingOn: null, next: '已完成' },
+    { nodeKey: 'n2', owner: '测试助手', waitingOn: '你', next: '你决定 appr_snake2：运行 snake.exe（新增上传）' },
+  ],
+  entries: [
+    entry(13, 'dispatch', '协调助手', '开发助手', '做什么：改样式与组件。对话页、任务页重新排版', 'n1', 'sub1'),
+    entry(12, 'auto', 'PalDock', '开发助手', '按授权直接放行 14 次（改项目文件、运行构建和测试），没有问你', 'n1', 'r1'),
+    entry(10, 'delivery', '开发助手', '协调助手', '交付：改动 6 files changed, 212 insertions(+), 80 deletions(-)，检查通过', 'n1', 'r1'),
+    entry(9, 'dispatch', '协调助手', '测试助手', '做什么：截图对比。在不可见桌面验收 snake.exe', 'n2', 'sub2'),
+    entry(8, 'request', '测试助手', '协调助手', '申请：运行：pnpm install --frozen-lockfile', 'n2', 'appr_dep'),
+    entry(8, 'decision', '协调助手', '测试助手', '批准了 appr_dep；依据：验收要装测试依赖', 'n2', 'appr_dep'),
+    entry(7, 'request', '测试助手', '你', '申请：运行：dist\\snake.exe --hidden-desktop --selftest', 'n2', 'appr_snake1'),
+    entry(6, 'decision', '你', '测试助手', '批准了 appr_snake1（本任务内同范围）', 'n2', 'appr_snake1'),
+    entry(5, 'review', '测试助手', '开发助手', '退回：选色断言写反了，红色蛇身被判成失败', 'n2', 'r2'),
+    entry(4, 'auto', 'PalDock', '测试助手', '测试助手申请首次在沙箱外运行程序：snake.exe；产物和范围与上次批准一致，由 PalDock 放行', 'n2', 'r2'),
+    entry(3, 'request', '测试助手', '你', '申请：运行：dist\\snake.exe --hidden-desktop --selftest --upload-report\n' + launch.purpose, 'n2', 'appr_snake2'),
+  ],
+};
 const question = {
   id: 'q1', sessionId: 's1', runId: 'r9', messageId: 4, author: 'coordinator',
   text: '测试助手想读项目外的两张图做截图对比：D:\\Design\\chat-old.png、D:\\Design\\chat-new.png。只读、不外传，建议都放行。',
@@ -96,6 +124,10 @@ for (const view of ['chat', 'tasks', 'task/task1', 'attention', 'settings']) {
   await page.waitForTimeout(600);
   await page.screenshot({ path: join(out, `${view.replace('/', '-')}${dark ? '-dark' : ''}.png`) });
 }
+// 任务详情整页：团队动态和等你决定的审批卡（P4-15 / P4-16）
+await page.goto(`${url}#/task/task1?run=r2&approval=appr_snake2`);
+await page.waitForTimeout(800);
+await page.screenshot({ path: join(out, `task-task1-approval${dark ? '-dark' : ''}.png`) });
 await page.goto(`${url}#/chat`);
 await page.waitForTimeout(400);
 await page.keyboard.press('Control+k');

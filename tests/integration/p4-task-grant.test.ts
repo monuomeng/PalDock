@@ -203,8 +203,18 @@ describe('任务代批（P4-15）', () => {
     // 重新打包（产物哈希变了）：重新判断
     writeFileSync(join(cwd, 'dist', 'snake.exe'), 'build-2');
     void run.ask(command(exe, cwd));
-    await until(pending, (p) => p.length === 1, '换了产物要问');
+    const [rebuilt] = await until(pending, (p) => p.length === 1, '换了产物要问');
     expect(total()).toBe(3);
+
+    // 团队动态（P4-16）：来自真实的派单、申请和决定；节点显示在等谁
+    const timeline = tasks.getTask(taskId).plan!.timeline!;
+    const said = timeline.entries.map((e) => `${e.from}→${e.to ?? ''}：${e.text.split('\n')[0]}`);
+    expect(said[0]).toMatch(/^协调助手→测试助手：做什么：验收/);
+    expect(said).toContain(`你→测试助手：批准了 ${first!.id}`);
+    expect(said.some((t) => /^PalDock→测试助手：测试助手申请.*由 PalDock 放行$/.test(t))).toBe(true);
+    expect(said).toContain(`你→测试助手：拒绝了 ${upload!.id}`);
+    expect(timeline.entries.find((e) => e.ref === rebuilt!.id && e.kind === 'request')?.to).toBe('你');
+    expect(timeline.states[0]).toMatchObject({ owner: '测试助手', waitingOn: '你' });
   });
 
   it('可以代批的（联网安装依赖）在代批席位里由协调助手判断，不唤醒主对话；发起的 Run 不能自批；本任务内同范围之后不再问', async () => {
@@ -224,6 +234,9 @@ describe('任务代批（P4-15）', () => {
     expect(store.grants.exceptions(taskId)[0]).toMatchObject({ op: 'install_dependencies', decidedBy: 'coordinator' });
     expect(await run.ask(command('pnpm install --frozen-lockfile', run.request.cwd))).toBe('allow_once');
     expect(total()).toBe(1);
+    const entries = tasks.getTask(taskId).plan!.timeline!.entries;
+    expect(entries.find((e) => e.kind === 'request')).toMatchObject({ from: '测试助手', to: '协调助手', ref: a!.id });
+    expect(entries.find((e) => e.kind === 'decision')?.text).toBe(`批准了 ${a!.id}；依据：验收要装测试依赖`);
   });
 
   it('推送、首次沙箱外运行不交给协调助手；任务取消后例外失效', async () => {

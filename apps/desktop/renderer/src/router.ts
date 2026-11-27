@@ -1,5 +1,5 @@
 /**
- * 基于 hash 的路由：#/attention、#/chat[?ws=|session=|task=]、#/tasks、#/new[?from=<taskId>]、#/settings、#/task/<id>?run=<runId>。
+ * 基于 hash 的路由：#/attention、#/chat[?ws=|session=|task=]、#/tasks、#/new[?from=<taskId>]、#/settings、#/task/<id>?run=<runId>&approval=<approvalId>。
  * 重启或刷新后同一个地址仍能定位到同一对象（对象都在服务端持久化）。
  */
 export type Route =
@@ -10,13 +10,14 @@ export type Route =
   | { view: 'new'; fromTaskId: string | undefined }
   | { view: 'settings' }
   | { view: 'project'; workspaceId: string | undefined }
-  | { view: 'task'; taskId: string; runId: string | undefined };
+  | { view: 'task'; taskId: string; runId: string | undefined; approvalId: string | undefined };
 
 export function currentRoute(): Route {
   const [path = '', query = ''] = location.hash.replace(/^#/, '').split('?');
   const parts = path.split('/').filter(Boolean);
   if (parts[0] === 'task' && parts[1]) {
-    return { view: 'task', taskId: decodeURIComponent(parts[1]), runId: new URLSearchParams(query).get('run') ?? undefined };
+    const q = new URLSearchParams(query);
+    return { view: 'task', taskId: decodeURIComponent(parts[1]), runId: q.get('run') ?? undefined, approvalId: q.get('approval') ?? undefined };
   }
   if (parts[0] === 'auto') return { view: 'auto', workspaceId: new URLSearchParams(query).get('ws') ?? undefined };
   if (parts[0] === 'project') return { view: 'project', workspaceId: new URLSearchParams(query).get('ws') ?? undefined };
@@ -29,8 +30,13 @@ export function currentRoute(): Route {
   return { view: 'attention' };
 }
 
-export function taskLink(taskId: string, runId?: string | null): string {
-  return `#/task/${encodeURIComponent(taskId)}${runId ? `?run=${encodeURIComponent(runId)}` : ''}`;
+/** approvalId（P4-16）：打开后定位到这条审批（对话里找你决定时点「在任务记录里看」）。 */
+export function taskLink(taskId: string, runId?: string | null, approvalId?: string): string {
+  const q = new URLSearchParams();
+  if (runId) q.set('run', runId);
+  if (approvalId) q.set('approval', approvalId);
+  const s = q.toString();
+  return `#/task/${encodeURIComponent(taskId)}${s ? `?${s}` : ''}`;
 }
 
 /** 对话页：指定项目（取它的第一个会话）、会话，或对话任务（「待我处理」里的通知）。 */

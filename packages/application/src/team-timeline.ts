@@ -1,0 +1,127 @@
+import type { ApprovalRecord, AuditEntry, PlanNodeView, RunDetail, TimelineEntry, TimelineNodeState } from '@paldock/contracts';
+
+/** 团队动态里的称呼：角色的显示名。 */
+export type NameOf = (role: string) => string;
+
+const COORDINATOR = '协调助手';
+const HOST = 'PalDock';
+const YOU = '你';
+
+const DECIDED_BY: Record<string, string> = { coordinator: COORDINATOR, policy: HOST, desktop: YOU, feishu: `${YOU}（飞书）`, telegram: `${YOU}（Telegram）` };
+const STATUS_TEXT: Record<string, string> = { approved: '批准', denied: '拒绝', expired: '过期未批（自动拒绝）', cancelled: '撤销' };
+/** 宿主按授权放行、因叫停拒绝的审计结果（approval.auto 的 result）。日常的改文件、跑命令只计数，不逐条列。 */
+const AUTO_ROUTINE = /^allow:(?:write_in_worktree|run_command_in_worktree|read|read_own_output|grant:(?:read|write|run_commands))\b/;
+
+/**
+ * 团队动态（P4-16，2026-11-27 已定）：从计划节点的真实记录拼出「谁对谁、做了什么、为什么」，每个节点给出谁负责、在等谁、下一步。
+ * - 派单：协调助手 → 角色：做什么（节点目标）；
+ * - 申请：角色 → 协调助手 / 你：为什么需要权限（第一屏说明），带审批编号；
+ * - 决定：谁批准了（你、协调助手及其依据、PalDock 按例外放行）；
+ * - 交付：角色 → 协调助手：改了什么、检查结果；审阅：通过或退回及原因；
+ * - 停止：叫停后撤销的审批、中断的 Run。
+ * 只读：不改任何状态。auditOf 按 Run 取宿主的放行记录。
+ */
+export function teamTimeline(nodes: readonly PlanNodeView[], nameOf: NameOf, auditOf: (runId: string) => AuditEntry[]): { entries: TimelineEntry[]; states: TimelineNodeState[] } {
+  const entries: TimelineEntry[] = [];
+  const states: TimelineNodeState[] = [];
+  for (const view of nodes) {
+    const { node, subtask } = view;
+    if (!subtask) continue;
+    const role = nameOf(node.role);
+    const add = (e: Omit<TimelineEntry, 'nodeKey'>) => entries.push({ ...e, nodeKey: node.key });
+    const firstRun = view.runs[0]?.run;
+    add({ at: firstRun?.startedAt ?? subtask.updatedAt, kind: 'dispatch', from: COORDINATOR, to: role, text: `做什么：${node.title}。${firstLine(node.goal)}`, ref: subtask.id });
+    for (const detail of view.runs) {
+      const worker = detail.run.purpose === 'review' ? nameOf('reviewer') : role;
+      for (const approval of detail.approvals) approvalEntries(approval, worker).forEach(add);
+      hostEntries(auditOf(detail.run.id), worker, detail.run.id).forEach(add);
+      deliveryEntries(detail, worker, role).forEach(add);
+      if (detail.run.status === 'cancelled') add({ at: detail.run.endedAt ?? detail.run.startedAt, kind: 'stop', from: HOST, to: worker, text: `已停止这次执行${detail.run.failureReason ? `：${detail.run.failureReason}` : ''}`, ref: detail.run.id });
+    }
+    states.push(nodeState(view, role, nameOf));
+  }
+  entries.sort((a, b) => a.at.localeCompare(b.at));
+  return { entries, states };
+}
+
+function approvalEntries(a: ApprovalRecord, worker: string): Omit<TimelineEntry, 'nodeKey'>[] {
+  const to = a.routedTo === 'coordinator' || a.decidedVia === 'coordinator' ? COORDINATOR : YOU;
+  const why = a.purpose ? `\n${a.purpose}` : '';
+  const out: Omit<TimelineEntry, 'nodeKey'>[] = [{ at: a.requestedAt, kind: 'request', from: worker, to, text: `申请：${a.summary}${why}`, ref: a.id }];
+  if (a.status !== 'pending') {
+    const by = a.status === 'cancelled' ? HOST : (DECIDED_BY[a.decidedVia ?? ''] ?? YOU);
+    const note = a.decisionNote ? `；依据：${a.decisionNote}` : a.status === 'cancelled' ? '（任务已叫停或执行器收回了请求）' : '';
+    out.push({ at: a.decidedAt ?? a.requestedAt, kind: 'decision', from: by, to: worker, text: `${STATUS_TEXT[a.status] ?? a.status}了 ${a.id}${note}`, ref: a.id });
+  }
+  return out;
+}
+
+function hostEntries(audit: readonly AuditEntry[], worker: string, runId: string): Omit<TimelineEntry, 'nodeKey'>[] {
+  const out: Omit<TimelineEntry, 'nodeKey'>[] = [];
+  const routine = audit.filter((e) => AUTO_ROUTINE.test(e.result));
+  if (routine.length > 0) out.push({ at: routine[0]!.at, kind: 'auto', from: HOST, to: worker, text: `按授权直接放行 ${routine.length} 次（改项目文件、运行构建和测试），没有问你`, ref: runId });
+  for (const e of audit) {
+    if (e.result.endsWith(':exception')) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${worker}申请${e.target ?? ''}；产物和范围与上次批准一致，由 PalDock 放行`, ref: runId });
+    else if (e.result === 'allow:grant:inventory_worktrees') out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `只读盘点已登记的工作树，直接放行：${e.target ?? ''}`, ref: runId });
+    else if (e.result === 'deny:cancelled') out.push({ at: e.at, kind: 'stop', from: HOST, to: worker, text: `任务已叫停，拒绝了新的请求：${e.target ?? ''}`, ref: runId });
+  }
+  return out;
+}
+
+function deliveryEntries(detail: RunDetail, worker: string, role: string): Omit<TimelineEntry, 'nodeKey'>[] {
+  const out: Omit<TimelineEntry, 'nodeKey'>[] = [];
+  const { result, run } = detail;
+  if (result && run.purpose === 'work') {
+    const parts = [
+      result.diffStat ? `改动 ${firstLine(result.diffStat)}` : '没有文件改动',
+      result.commitSha ? `提交 ${result.commitSha.slice(0, 7)}` : null,
+      result.checkStatus ? `检查${result.checkStatus === 'passed' ? '通过' : result.checkStatus === 'failed' ? '没通过' : `：${result.checkStatus}`}` : null,
+      result.outOfScope?.length ? `越出交付范围 ${result.outOfScope.length} 个文件` : null,
+    ].filter(Boolean);
+    out.push({ at: result.collectedAt, kind: 'delivery', from: worker, to: COORDINATOR, text: `交付：${parts.join('，')}${result.finalMessage ? `。${firstLine(result.finalMessage)}` : ''}`, ref: run.id });
+  }
+  for (const review of detail.reviews) {
+    out.push({
+      at: review.decidedAt,
+      kind: 'review',
+      from: review.reviewerRunId ? '审阅助手' : YOU,
+      to: role,
+      text: review.decision === 'accept' ? `通过${review.note ? `：${firstLine(review.note)}` : ''}` : `退回：${review.note ? firstLine(review.note) : '没写原因'}`,
+      ref: run.id,
+    });
+  }
+  return out;
+}
+
+function nodeState(view: PlanNodeView, role: string, nameOf: NameOf): TimelineNodeState {
+  const { subtask, node } = view;
+  const pending = view.runs.flatMap((r) => r.approvals).find((a) => a.status === 'pending');
+  const base = { nodeKey: node.key, owner: role };
+  if (pending) {
+    const who = pending.routedTo === 'coordinator' ? COORDINATOR : YOU;
+    return { ...base, waitingOn: who, next: `${who}决定 ${pending.id}：${pending.summary}` };
+  }
+  switch (subtask!.status) {
+    case 'running':
+    case 'queued':
+      return { ...base, waitingOn: role, next: `${role}执行中` };
+    case 'review':
+      return { ...base, owner: nameOf('reviewer'), waitingOn: nameOf('reviewer'), next: '审阅这次交付' };
+    case 'waiting_dependency':
+      return { ...base, waitingOn: '上游节点', next: '上游节点通过后开始' };
+    case 'blocked':
+      return { ...base, waitingOn: YOU, next: subtask!.statusReason ? `处理：${subtask!.statusReason}` : '需要你看一下' };
+    case 'succeeded':
+      return { ...base, waitingOn: null, next: '已完成' };
+    case 'failed':
+    case 'cancelled':
+      return { ...base, waitingOn: null, next: subtask!.status === 'cancelled' ? '已取消' : `失败${subtask!.statusReason ? `：${subtask!.statusReason}` : ''}` };
+    default:
+      return { ...base, waitingOn: COORDINATOR, next: '等协调助手派单' };
+  }
+}
+
+function firstLine(text: string): string {
+  const line = text.trim().split('\n')[0] ?? '';
+  return line.length > 160 ? `${line.slice(0, 157)}…` : line;
+}

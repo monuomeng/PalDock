@@ -325,6 +325,8 @@ export interface RunStorePort {
   cancelPendingApprovals(runId: string): Change<ApprovalRecord[]>;
   expiredApprovals(): ApprovalRecord[];
   decideApproval(id: string, expectedVersion: number, status: Exclude<ApprovalStatus, 'pending'>, via: ApprovalChannel): Change<ApprovalRecord>;
+  /** 协调助手判断时给的一句话依据（团队动态里显示「谁批准了、为什么」）。 */
+  noteApproval(id: string, note: string): void;
   saveResult(result: NewRunResult): Change<RunResultRecord>;
   getResult(runId: string): RunResultRecord | undefined;
   /** 用户的验收或退回；审阅助手的结论带 reviewer（交结论的审阅 Run 与被审的 SHA），每次审阅 Run 只收一份。 */
@@ -350,6 +352,14 @@ export interface RunStorePort {
 /** 审计日志：只追加。actor 是调用者（例如 run:<id>），result 是 ok 或拒绝原因。 */
 export interface AuditPort {
   append(actor: string, action: string, target: string | null, result: string): void;
+  /** 某个执行者（`run:<id>`）的某类记录，按时间顺序（团队动态用）。 */
+  ofActor(actor: string, action: string, limit?: number): AuditEntry[];
+}
+
+export interface AuditEntry {
+  at: string;
+  target: string | null;
+  result: string;
 }
 
 /** 助手角色设置与按项目的执行器覆盖。 */

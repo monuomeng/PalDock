@@ -264,6 +264,10 @@ describe('停止任务', () => {
     const run = store.runs.getRun(dev.request.runId)!;
     expect(run.status).toBe('cancelled');
     expect(store.db.all(`SELECT result FROM audit_log WHERE action = 'approval.auto' AND result = 'deny:cancelled'`)).toHaveLength(1);
+    // 任务详情的团队动态里也能核对（P4-16）
+    const entries = tasks.getTask(taskId).plan!.timeline!.entries;
+    expect(entries.find((e) => e.kind === 'decision' && e.ref === pendingApproval!.id)).toMatchObject({ from: 'PalDock', text: expect.stringContaining('撤销了') });
+    expect(entries.filter((e) => e.kind === 'stop').map((e) => e.text)).toEqual(expect.arrayContaining([expect.stringMatching(/^任务已叫停，拒绝了新的请求/), expect.stringMatching(/^已停止这次执行/)]));
   });
 
   it('对话里有两个在跑的任务：只问一句结束哪个，回编号后结束那一个', async () => {

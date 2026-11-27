@@ -163,6 +163,9 @@ export interface ApprovalRecord {
   fingerprint: string | null;
   /** 第一屏的说明：为了完成什么、为什么现在要你决定、和上次有何不同、会造成什么影响。 */
   purpose: string | null;
+  /** 协调助手判断时给的一句话依据。 */
+  decisionNote: string | null;
+  decidedAt: string | null;
   version: number;
 }
 

@@ -2,6 +2,7 @@ import type { GitOpRecord, QuestionRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
 import type { Act } from './approval-card.js';
+import { taskLink } from '../router.js';
 
 const STATUS: Record<QuestionRecord['status'], string> = { open: '等你决定', replaced: '已被新的问题取代', done: '已处理', void: '已在别处处理' };
 
@@ -22,7 +23,8 @@ export function questionView(q: QuestionRecord, act: Act, gitOps: readonly GitOp
   return h(
     'div',
     { class: 'question', 'aria-label': '等你决定的问题' },
-    q.items.length > 1 ? h('ul', { class: 'hint' }, ...q.items.map((i) => h('li', {}, i.label))) : null,
+    q.items.length > 1 ? h('ul', { class: 'hint' }, ...q.items.map((i) => h('li', {}, i.label, locate(i))) ) : null,
+    q.items.length === 1 ? locate(q.items[0]!) : null,
     commitHunks.length > 0
       ? h(
           'div',
@@ -41,4 +43,9 @@ export function questionView(q: QuestionRecord, act: Act, gitOps: readonly GitOp
         )
       : h('p', { class: 'hint' }, `${STATUS[q.status]}${q.result ? `：${q.result}` : ''}`),
   );
+}
+
+/** 审批在哪个任务的哪次执行里（P4-16）：点一下打开任务详情并定位到这条审批和团队动态。 */
+function locate(item: QuestionRecord['items'][number]): HTMLElement | null {
+  return item.locate ? h('a', { class: 'hint ref', href: taskLink(item.locate.taskId, item.locate.runId, item.ref) }, ' 在任务记录里看') : null;
 }

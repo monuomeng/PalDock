@@ -25,6 +25,8 @@ export interface QuestionItem {
   highImpact: boolean;
   /** 敏感路径：外部渠道只提示到电脑上确认，不写路径、不能在外部批。 */
   sensitive: boolean;
+  /** 审批所在的任务和 Run（P4-16）：对话里点一下定位到任务详情里对应的记录。 */
+  locate?: { taskId: string; runId: string };
 }
 
 export type QuestionStatus = 'open' | 'replaced' | 'done' | 'void';

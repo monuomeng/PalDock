@@ -111,6 +111,18 @@ async function buildView(route: Route): Promise<HTMLElement> {
 }
 
 let renderSeq = 0;
+/** 已经定位过的地址：之后事件触发的重绘不再滚动。 */
+let located = '';
+function locateOnce(approvalId: string): void {
+  if (located === location.hash) return;
+  located = location.hash;
+  const el = document.getElementById(`approval-${approvalId}`) ?? document.getElementById(`timeline-${approvalId}`);
+  if (!el) return;
+  el.closest('details')?.setAttribute('open', '');
+  el.scrollIntoView({ block: 'center' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1500);
+}
 async function renderRoute(route: Route): Promise<void> {
   const seq = ++renderSeq;
   const main = $('content');
@@ -122,6 +134,7 @@ async function renderRoute(route: Route): Promise<void> {
   try {
     const view = await buildView(route);
     if (seq === renderSeq) preserveInputs(main, view); // 期间有更新的渲染时丢弃这次结果
+    if (seq === renderSeq && route.view === 'task' && route.approvalId) locateOnce(route.approvalId);
   } catch (error) {
     if (seq === renderSeq) main.replaceChildren(h('p', { class: 'error', role: 'alert' }, (error as Error).message));
   }

@@ -48,6 +48,8 @@ interface Described {
   /** 提交卡片上的全部块（协调助手只能从这里面挑）。 */
   cardHunkIds?: string[];
   who: string;
+  /** 审批所在的任务和 Run：对话里点一下定位到任务详情里对应的记录（P4-16）。 */
+  locate?: { taskId: string; runId: string };
 }
 
 /**
@@ -547,6 +549,7 @@ export class ApprovalConversation {
         highImpact: a.riskLevel === 'high' || !!a.sensitive,
         sensitive: !!a.sensitive,
         who,
+        ...(subtask ? { locate: { taskId: subtask.taskId, runId: a.runId } } : {}),
       };
     }
     const op = p.op;
@@ -588,6 +591,7 @@ function toItem(d: Described, decision: QuestionItem['decision'], hunkIds?: stri
     target: d.target,
     highImpact: d.highImpact,
     sensitive: d.sensitive,
+    ...(d.locate ? { locate: d.locate } : {}),
   };
 }
 

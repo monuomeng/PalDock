@@ -1,4 +1,4 @@
-import type { AuditPort } from '@paldock/contracts';
+import type { AuditEntry, AuditPort } from '@paldock/contracts';
 import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 
@@ -13,5 +13,10 @@ export class AuditLog implements AuditPort {
 
   append(actor: string, action: string, target: string | null, result: string): void {
     this.db.run(INSERT, this.clock.iso(), actor, action, target, result.slice(0, 500));
+  }
+
+  // 走索引 audit_by_actor
+  ofActor(actor: string, action: string, limit = 200): AuditEntry[] {
+    return this.db.all<AuditEntry>(`SELECT at, target, result FROM audit_log WHERE actor = ? AND action = ? ORDER BY id LIMIT ?`, actor, action, limit);
   }
 }

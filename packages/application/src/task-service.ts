@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import {
+  AgentRole,
   CodedError,
   type AutoPolicy,
   type ApprovalChannel,
@@ -8,6 +9,7 @@ import {
   type CheckCommand,
   type PersistentEvent,
   type PlanDetail,
+  type PlanNodeView,
   type PlanRecord,
   type RemoteApprovalLevel,
   type ReviewDecision,
@@ -30,6 +32,7 @@ import type { IntegrationService } from './integration.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { requireSubtask, settleTask } from './transitions.js';
 import { allowForTask } from './grant-exceptions.js';
+import { teamTimeline } from './team-timeline.js';
 
 export interface CreateTaskInput {
   /** 新任务的项目目录；接续任务时不填，项目取自来源任务。 */
@@ -264,9 +267,7 @@ export class TaskService {
     const pending = plan.status === 'proposed' && !taskMachine.isTerminal(task.status);
     const grant = this.store.grants.project(task.workspaceId);
     const workspaceMode = this.store.tasks.getWorkspace(task.workspaceId)?.workspaceMode ?? 'current';
-    return {
-      plan,
-      nodes: this.store.plans.nodes(plan.id).map((node) => {
+    const nodes: PlanNodeView[] = this.store.plans.nodes(plan.id).map((node) => {
         const executor = node.executor ?? executorOfRole(this.store, task.workspaceId, node.role);
         const subtask = subtasks.get(node.key) ?? null;
         const gaps = pending ? enforcementGaps(executor, process.platform, deriveScope(grant, { role: node.role, workspaceMode: workspaceMode, cwd: '', projectRoot: '', verify: null })) : [];
@@ -277,7 +278,13 @@ export class TaskService {
         const gate = latest ? { result: latest.result, reviews: latest.reviews } : null;
         const merge = this.store.merges.latestOf(subtask.id) ?? null;
         return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, gaps, runs };
-      }),
+      });
+    // 团队动态（P4-16）：确认后才有记录
+    const timeline = nodes.some((n) => n.subtask) ? teamTimeline(nodes, (role) => roleName(this.store, role), (runId) => this.store.audit.ofActor(`run:${runId}`, 'approval.auto')) : undefined;
+    return {
+      plan,
+      nodes,
+      ...(timeline ? { timeline } : {}),
       actions: { confirm: pending, reject: pending, edit: pending },
       confirmedRevision: this.store.plans.confirmedPlan(task.id)?.revision ?? null,
     };
@@ -446,4 +453,10 @@ export class TaskService {
     if (!existsSync(path)) return '（证据文件缺失：可能已被删除，或从不含该文件的备份恢复）';
     return readFileSync(path, 'utf8');
   }
+}
+
+/** 角色的显示名（团队动态里的「开发助手」「测试助手」）。 */
+function roleName(store: StorePort, role: string): string {
+  const parsed = AgentRole.safeParse(role);
+  return (parsed.success && store.agents.getProfile(parsed.data)?.displayName) || role;
 }

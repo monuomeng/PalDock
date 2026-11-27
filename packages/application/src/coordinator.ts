@@ -569,6 +569,7 @@ export class CoordinatorService {
     }
     const actor = `run:${runId}`;
     if (decision === 'unsure') {
+      store.runs.noteApproval(approvalId, `协调助手拿不准：${reason}`);
       const change = store.runs.routeApproval(approvalId, null, `协调助手拿不准：${reason}`);
       if (change) this.deps.publish(change.events);
       store.audit.append(actor, 'approval.coordinator', approval.summary.slice(0, 200), `unsure: ${reason.slice(0, 200)}`);
@@ -578,6 +579,7 @@ export class CoordinatorService {
     const change = store.transaction(() => {
       const decided = store.runs.decideApproval(approval.id, approval.version, decision === 'allow' ? 'approved' : 'denied', 'coordinator');
       if (forTask) allowForTask(store, decided.record, 'coordinator');
+      store.runs.noteApproval(approval.id, reason);
       return decided;
     });
     store.audit.append(actor, 'approval.coordinator', approval.summary.slice(0, 200), `${decision}${forTask ? ':task' : ''}: ${reason.slice(0, 200)}`);

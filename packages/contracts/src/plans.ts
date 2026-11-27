@@ -161,9 +161,34 @@ export interface PlanNodeView {
   runs: RunDetail[];
 }
 
+/**
+ * 团队动态的一条（P4-16）：都来自真实的派单、申请、批准、交付和审阅记录，不额外调用模型。
+ * ref 是请求编号（审批编号或 Run 编号），对话里找你决定时按它定位到这一条。
+ */
+export interface TimelineEntry {
+  at: string;
+  kind: 'dispatch' | 'request' | 'decision' | 'auto' | 'delivery' | 'review' | 'stop';
+  from: string;
+  to: string | null;
+  text: string;
+  ref: string | null;
+  /** 节点键：同一个节点的记录可以一起看。 */
+  nodeKey: string;
+}
+
+/** 每个节点现在的情况：谁负责、在等谁、下一步是什么。 */
+export interface TimelineNodeState {
+  nodeKey: string;
+  owner: string;
+  waitingOn: string | null;
+  next: string;
+}
+
 export interface PlanDetail {
   plan: PlanRecord;
   nodes: PlanNodeView[];
+  /** 团队动态（P4-16）：确认后的计划才有，按时间顺序。 */
+  timeline?: { entries: TimelineEntry[]; states: TimelineNodeState[] };
   /** edit：计划还在等确认时可以改执行器、检查命令或删节点。 */
   actions: { confirm: boolean; reject: boolean; edit: boolean };
   /** 当前在执行的那一版（这一版是运行中提出的新一版时才和 plan 不同）。 */

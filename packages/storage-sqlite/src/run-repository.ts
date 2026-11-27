@@ -278,6 +278,10 @@ export class RunRepository implements RunStorePort {
     }));
   }
 
+  noteApproval(id: string, note: string): void {
+    this.db.run(`UPDATE approvals SET decision_note = ? WHERE id = ?`, note.slice(0, 500), id);
+  }
+
   saveResult(result: NewRunResult): Change<RunResultRecord> {
     const params = [
       result.runId,

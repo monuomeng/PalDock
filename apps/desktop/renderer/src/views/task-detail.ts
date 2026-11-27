@@ -5,6 +5,7 @@ import { APPROVAL_LABEL, CHECK_LABEL, RISK_LABEL, RUN_LABEL, SUBTASK_LABEL, chec
 import { liveText } from '../live-output.js';
 import { approvalView } from './approval-card.js';
 import { planView, type Act } from './plan-view.js';
+import { timelineView } from './timeline.js';
 import { continueLink, navigate, taskLink } from '../router.js';
 
 
@@ -87,6 +88,7 @@ function planTaskView(detail: TaskDetail, error: HTMLElement, act: Act): Rendere
           h('p', {}, h('strong', {}, '待合并：'), `全部子任务已合进集成分支 ${task.integrationBranch}。请用 git 把它合进你自己的分支（PalDock 不推送、不改你的分支）。`),
         )
       : null,
+    plan ? timelineView(plan) : null,
     plan ? planView(plan, act) : null,
     cancel,
   );
