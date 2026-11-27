@@ -1,7 +1,7 @@
 import type { ApprovalRecord, PlanDetail, PlanNodeView, RunDetail, SubtaskRecord, TaskDetail } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h, type Child } from '../dom.js';
-import { APPROVAL_LABEL, CHECK_LABEL, RISK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, checkCommandText, duration, time } from '../format.js';
+import { APPROVAL_LABEL, CHECK_LABEL, RISK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, outsideWritesText, checkCommandText, duration, time } from '../format.js';
 import { liveText } from '../live-output.js';
 import { approvalView } from './approval-card.js';
 import { planView, type Act } from './plan-view.js';
@@ -212,7 +212,7 @@ function runView({ run, result, reviews, approvals, messages, binding }: RunDeta
     ),
     h('dl', { class: 'facts small' }, ...runFacts(run)),
     bindingText(binding) ? h('p', { class: 'hint binding' }, `在哪干活：${bindingText(binding)}`) : null,
-    result?.outsideWrites?.length ? h('p', { class: 'warning' }, `实际还写到了工作目录以外：${result.outsideWrites.join('，')}`) : null,
+    ...outsideWritesText(result?.outsideWrites, binding).map((l) => h('p', { class: l.warn ? 'warning' : 'hint' }, l.text)),
     run.status === 'unconfirmed' ? h('p', { class: 'warning', role: 'status' }, '与执行器的连接断开，正在核对这一轮的结果，暂不判定成功或失败。') : null,
     ...approvals.map((a) => approvalView(a, act)),
     h('h4', {}, '输出'),

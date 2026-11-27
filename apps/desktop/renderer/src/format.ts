@@ -110,3 +110,14 @@ export function bindingText(binding: RunBinding | undefined): string | null {
   const head = binding.head ? ` · 开工时 ${binding.head.slice(0, 7)}` : '';
   return `${mode} · ${binding.cwd} · ${branch}${head}`;
 }
+
+/**
+ * 有没有写到工作目录以外（P4-20）：观察到的写明实际位置；这个执行器在这台机器上看不到脚本内部的写入时明说「无法核实」，
+ * 不说「没有写到别处」。两者都没有时返回空。
+ */
+export function outsideWritesText(outsideWrites: string[] | null | undefined, binding: RunBinding | undefined): { text: string; warn: boolean }[] {
+  const lines: { text: string; warn: boolean }[] = [];
+  if (outsideWrites?.length) lines.push({ text: `实际还写到了工作目录以外：${outsideWrites.join('，')}`, warn: true });
+  if (binding?.writeCheck === 'unverifiable') lines.push({ text: '脚本内部有没有写到工作目录以外：这个执行器在这台机器上挡不住也看不到，无法核实', warn: false });
+  return lines;
+}

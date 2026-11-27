@@ -1,7 +1,7 @@
 import type { PlanDetail, PlanNodeView, PlanRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
-import { APPROVAL_LABEL, CHECK_LABEL, GATE_LABEL, PLAN_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, duration, time } from '../format.js';
+import { APPROVAL_LABEL, CHECK_LABEL, GATE_LABEL, PLAN_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, outsideWritesText, duration, time } from '../format.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
 
@@ -144,7 +144,7 @@ function runsRow({ node, runs }: PlanNodeView, act: Act): HTMLElement {
                 // 这次执行绑定在哪份代码上（P4-20）
                 bindingText(binding) ? h('p', { class: 'hint binding' }, `在哪干活：${bindingText(binding)}`) : null,
                 result ? h('p', { class: 'hint' }, `交付：${result.diffStat ? result.diffStat.split('\n')[0] : '没有文件改动'}${result.commitSha ? ` · 提交 ${result.commitSha.slice(0, 10)}` : ''}`) : null,
-                result?.outsideWrites?.length ? h('p', { class: 'warning' }, `实际还写到了工作目录以外：${result.outsideWrites.join('，')}`) : null,
+                ...outsideWritesText(result?.outsideWrites, binding).map((l) => h('p', { class: l.warn ? 'warning' : 'hint' }, l.text)),
                 approvals.length === 0
                   ? null
                   : h(

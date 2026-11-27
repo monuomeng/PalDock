@@ -4,6 +4,9 @@ import { execFile } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { childEnv } from '@paldock/platform';
 
+/** 改动统计不截断长路径（默认 80 列会把路径缩成 .../x），柱状图限 20 列；下游按文件名列出上游改了什么（P4-20）。 */
+const STAT = '--stat=1000,800,20';
+
 /**
  * PalDock 对 git 的全部调用都经这里：参数数组、不经 shell；统一带 `-c core.longpaths=true`
  * （Windows 上删除含超长路径的 worktree 否则会失败并残留文件，P0-04 实测），不修改用户的全局配置。
@@ -61,7 +64,7 @@ export async function addWorktree(repo: string, worktreePath: string, branch: st
 /** 暂存 worktree 内全部改动（含新文件），返回相对 base 的改动统计；没有改动时为空串。 */
 export async function stageAndDiffStat(worktree: string, base: string): Promise<string> {
   await git(worktree, ['add', '-A']);
-  return (await git(worktree, ['diff', '--cached', '--stat', base])).trimEnd();
+  return (await git(worktree, ['diff', '--cached', STAT, base])).trimEnd();
 }
 
 /**
@@ -159,7 +162,7 @@ export async function dirtyFiles(repo: string): Promise<string[]> {
 
 /** 已跟踪文件相对 HEAD 的改动统计（不含未跟踪文件，它们单独列出）。只读。 */
 export async function workingDiffStat(repo: string): Promise<string> {
-  return (await git(repo, ['diff', '--stat', 'HEAD'])).trimEnd();
+  return (await git(repo, ['diff', STAT, 'HEAD'])).trimEnd();
 }
 
 /**
@@ -189,7 +192,7 @@ export async function branchAndHead(repo: string): Promise<{ branch: string | nu
 /** 两个 tree 之间改动的文件（相对仓库根，`/` 分隔）。 */
 /** 两个快照之间的改动统计（共享工作区的交付 diff：只算这一轮做的，不含开工前就有的未提交改动）。 */
 export async function treeDiffStat(repo: string, from: string, to: string): Promise<string> {
-  return (await git(repo, ['diff', '--stat', from, to])).trimEnd();
+  return (await git(repo, ['diff', STAT, from, to])).trimEnd();
 }
 
 export async function treeChangedFiles(repo: string, from: string, to: string): Promise<string[]> {
