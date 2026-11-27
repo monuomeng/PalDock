@@ -207,7 +207,7 @@ function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, dept
       node.paths.length ? h('div', { class: 'hint' }, `路径：${node.paths.join('，')}`) : null,
       node.checkCommand ? h('div', { class: 'hint' }, `检查：${[node.checkCommand.executable, ...node.checkCommand.args].join(' ')}`) : null,
     ),
-    h('td', {}, node.role, h('div', { class: 'hint' }, `执行器：${view.executor}${node.executor ? '（已指定）' : ''}`), ...(editable ? editControls(view, editable, act) : [])),
+    h('td', {}, node.role, h('div', { class: 'hint' }, `执行器：${view.executor}${node.executor ? '（已指定）' : ''}`), view.gaps?.length ? h('div', { class: 'hint gaps' }, `注意：${view.gaps.join('；')}`) : null, ...(editable ? editControls(view, editable, act) : [])),
     h('td', {}, deps),
     h(
       'td',

@@ -27,6 +27,7 @@ import { focusDeliveriesSchema } from './022-focus-deliveries.js';
 import { agentModelsSchema } from './023-agent-models.js';
 import { externalClientsSchema } from './024-external-clients.js';
 import { deliveryInterruptTimeSchema } from './025-delivery-interrupt-time.js';
+import { grantsSchema } from './026-grants.js';
 
 export interface Migration {
   version: number;
@@ -61,6 +62,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 23, name: 'agent-models', sql: agentModelsSchema },
   { version: 24, name: 'external-clients', sql: externalClientsSchema },
   { version: 25, name: 'delivery-interrupt-time', sql: deliveryInterruptTimeSchema },
+  { version: 26, name: 'grants', sql: grantsSchema },
 ];
 
 export interface MigrateResult {

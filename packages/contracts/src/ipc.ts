@@ -180,6 +180,16 @@ export const CommandArgs = {
     soloReview: z.boolean().optional(),
     confirmDirect: z.boolean().optional(),
   }),
+  /** 项目授权（P4-14）：只在桌面有入口；改成「完全访问」要带确认。 */
+  'project.setGrant': z.object({
+    workspaceId: Id,
+    expectedVersion: z.number().int().nonnegative(),
+    access: z.enum(['readonly', 'project', 'full']).optional(),
+    approver: z.enum(['me', 'coordinator']).optional(),
+    network: z.enum(['off', 'delegated']).optional(),
+    externalMcp: z.array(z.string().trim().min(1).max(100)).max(20).optional(),
+    confirmFull: z.boolean().optional(),
+  }),
   'project.setRole': z.object({
     workspaceId: Id,
     role: AgentRole,
@@ -256,6 +266,7 @@ export interface CommandResults {
   'project.assistants': ProjectAssistantsView;
   'project.setMode': void;
   'project.setRole': void;
+  'project.setGrant': void;
 }
 export type CommandResultOf<N extends CommandName> = CommandResults[N];
 

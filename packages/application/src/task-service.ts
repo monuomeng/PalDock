@@ -20,7 +20,7 @@ import {
   type TaskSummary,
   type WorkspaceRecord,
 } from '@paldock/contracts';
-import { subtaskMachine, taskMachine } from '@paldock/domain';
+import { deriveScope, enforcementGaps, subtaskMachine, taskMachine } from '@paldock/domain';
 import { isInside, isSystemDirectory, samePath } from '@paldock/platform';
 import { commitStaged, headCommit, repositoryRoot } from './git.js';
 import { continuationPrompt, firstRunPrompt, nextStepPrompt, resumePrompt, titleOf } from './prompts.js';
@@ -261,18 +261,21 @@ export class TaskService {
   private planDetail(task: TaskRecord, plan: PlanRecord): PlanDetail {
     const subtasks = new Map(this.store.tasks.listSubtasks(task.id).map((s) => [s.nodeKey, s]));
     const pending = plan.status === 'proposed' && !taskMachine.isTerminal(task.status);
+    const grant = this.store.grants.project(task.workspaceId);
+    const workspaceMode = this.store.tasks.getWorkspace(task.workspaceId)?.workspaceMode ?? 'current';
     return {
       plan,
       nodes: this.store.plans.nodes(plan.id).map((node) => {
         const executor = node.executor ?? executorOfRole(this.store, task.workspaceId, node.role);
         const subtask = subtasks.get(node.key) ?? null;
-        if (!subtask) return { node, subtask, actions: null, gate: null, merge: null, executor, runs: [] };
+        const gaps = pending ? enforcementGaps(executor, process.platform, deriveScope(grant, { role: node.role, workspaceMode: workspaceMode, cwd: '', projectRoot: '', verify: null })) : [];
+        if (!subtask) return { node, subtask, actions: null, gate: null, merge: null, executor, gaps, runs: [] };
         // 各次 Run 不带输出正文（详情页每次事件都会重读）；闸门取最近一次工作 Run 的证据和结论
         const runs = this.store.runs.runDetails(subtask.id, { messages: false });
         const latest = runs.findLast((r) => r.run.purpose === 'work');
         const gate = latest ? { result: latest.result, reviews: latest.reviews } : null;
         const merge = this.store.merges.latestOf(subtask.id) ?? null;
-        return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, runs };
+        return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, gaps, runs };
       }),
       actions: { confirm: pending, reject: pending, edit: pending },
       confirmedRevision: this.store.plans.confirmedPlan(task.id)?.revision ?? null,

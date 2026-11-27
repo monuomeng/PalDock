@@ -100,6 +100,7 @@ export function createHandlers(
     'project.assistants': ({ workspaceId }) => agents.projectAssistants(workspaceId),
     'project.setMode': ({ workspaceId, expectedVersion, confirmDirect, ...patch }) => agents.setProjectMode(workspaceId, expectedVersion, definedOnly(patch), confirmDirect),
     'project.setRole': ({ workspaceId, role, expectedVersion, confirmDirect, ...patch }) => agents.setProjectRole(workspaceId, role, expectedVersion, definedOnly(patch), confirmDirect),
+    'project.setGrant': ({ workspaceId, expectedVersion, confirmFull, ...patch }) => agents.setProjectGrant(workspaceId, expectedVersion, definedOnly(patch), confirmFull),
   };
 }
 

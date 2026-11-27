@@ -1,4 +1,4 @@
-import type { ApprovalStrictness, CommandArgsOf, Executor, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord } from '@paldock/contracts';
+import type { CommandArgsOf, Executor, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord } from '@paldock/contracts';
 import { bridge, call } from '../api.js';
 import { h } from '../dom.js';
 import { navigate, projectLink } from '../router.js';
@@ -8,10 +8,14 @@ import { pausedBanner } from './paused.js';
 type Act = (run: () => Promise<unknown>) => () => Promise<void>;
 type ModePatch = Omit<CommandArgsOf<'project.setMode'>, 'workspaceId' | 'expectedVersion' | 'confirmDirect'>;
 type RolePatch = Omit<CommandArgsOf<'project.setRole'>, 'workspaceId' | 'role' | 'expectedVersion' | 'confirmDirect'>;
+type GrantPatch = Omit<CommandArgsOf<'project.setGrant'>, 'workspaceId' | 'expectedVersion' | 'confirmFull'>;
 
 const EXECUTOR_LABEL: Record<Executor, string> = { codex: 'Codex', claude: 'Claude Code' };
 const ISOLATION_OPTION: Record<RoleIsolation, string> = { worktree: '独立 worktree', direct: '直接在项目目录里改', readonly: '只读' };
-const APPROVAL_OPTION: Record<ApprovalStrictness, string> = { worktree_auto: '工作目录内自动批准', all: '每条都审批', high_only: '只审批高风险' };
+const ACCESS_OPTION = { project: '当前项目', readonly: '只读', full: '完全访问' } as const;
+const APPROVER_OPTION = { coordinator: '协调助手代批', me: '我来批' } as const;
+const NETWORK_OPTION = { delegated: '联网安装依赖可由协调助手按任务代批', off: '联网一律问我' } as const;
+const FULL_WARNING = '「完全访问」放宽的是执行器本身的访问边界：助手在项目外也能读写，项目外写入也可以由协调助手代批（推送、合并仍然问你）。确定开启吗？';
 const CHECK_LABEL: Record<Isolation, string> = { read_only: '只读', isolated: '隔离', not_isolated: '不隔离', unverified: '未验证' };
 const LEVEL_LABEL: Record<RemoteApprovalLevel, string> = {
   L0: 'L0：只在桌面审批',
@@ -66,6 +70,7 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     h('div', { class: 'row' }, picker, h('span', { class: 'hint' }, workspace.rootPath)),
     error,
     pausedBanner(view.workspace, act),
+    grantSection(view, act),
     workspaceModeSection(view.workspace, act),
     modeSection(view, act),
     view.settings.mode === 'team' ? rolesSection(view, act) : null,
@@ -111,7 +116,6 @@ function modeSection(view: ProjectAssistantsView, act: Act): HTMLElement {
               return el;
             })(),
           ),
-          h('label', {}, ' 审批 ', select('单人助手的审批严格度', APPROVAL_OPTION, settings.soloApproval, (soloApproval) => void setMode({ soloApproval }))),
           h(
             'label',
             { class: 'inline' },
@@ -138,19 +142,19 @@ function rolesSection(view: ProjectAssistantsView, act: Act): HTMLElement {
     'div',
     {},
     h('h3', {}, '角色'),
-    h('p', { class: 'hint' }, '协调助手只能派单给这里启用的角色。执行器、隔离方式、审批严格度只影响这个项目；没改过的跟随「设置 → 助手」。'),
+    h('p', { class: 'hint' }, '这里只决定谁来做：协调助手只能派单给启用的角色，执行器和模型只影响这个项目，没改过的跟随「设置 → 助手」。换执行器不改变上面的授权范围。'),
     h(
       'table',
       { class: 'agents' },
       h(
         'thead',
         {},
-        h('tr', {}, h('th', {}, '启用'), h('th', {}, '角色'), h('th', {}, '执行器'), h('th', {}, '模型'), h('th', {}, '隔离方式'), h('th', {}, '审批'), h('th', {}, '跳过审阅'), h('th', {}, '检查')),
+        h('tr', {}, h('th', {}, '启用'), h('th', {}, '角色'), h('th', {}, '执行器'), h('th', {}, '模型'), h('th', {}, '隔离方式'), h('th', {}, '跳过审阅'), h('th', {}, '检查')),
       ),
       h(
         'tbody',
         {},
-        ...view.roles.map(({ profile, setting, executor, override, model, skipReview, check }) => {
+        ...view.roles.map(({ profile, setting, executor, override, model, skipReview, check, gaps }) => {
           const setRole = (patch: RolePatch, direct = false) =>
             act(() => call('project.setRole', { workspaceId: workspace.id, role: profile.role, expectedVersion: setting.version, ...patch, ...(direct ? { confirmDirect: true } : {}) }))();
           const enabled = h('input', { type: 'checkbox', checked: setting.enabled, 'aria-label': `启用${profile.displayName}` }) as HTMLInputElement;
@@ -166,6 +170,7 @@ function rolesSection(view: ProjectAssistantsView, act: Act): HTMLElement {
             void act(() => call('workspace.setAutoPolicy', { workspaceId: workspace.id, expectedVersion: workspace.version, policy: { skipReviewRoles: next } }))();
           });
           const label = setting.isolation === 'direct' ? '不隔离（直接改项目目录）' : CHECK_LABEL[check.isolation];
+          const gapNote = gaps.length > 0 ? h('div', { class: 'hint gaps' }, `${EXECUTOR_LABEL[executor]}在这台电脑上：${gaps.join('；')}`) : null;
           return h(
             'tr',
             { class: setting.enabled ? '' : 'disabled' },
@@ -188,13 +193,39 @@ function rolesSection(view: ProjectAssistantsView, act: Act): HTMLElement {
               ),
             ),
             h('td', {}, isolation),
-            h('td', {}, select(`${profile.displayName}的审批严格度`, APPROVAL_OPTION, setting.approval, (approval) => void setRole({ approval }))),
             h('td', {}, skip),
-            h('td', { class: `isolation ${check.isolation}` }, label, h('div', { class: 'hint' }, check.ok ? check.warnings.join('；') : `不能启动：${check.problems.join('；')}`)),
+            h('td', { class: `isolation ${check.isolation}` }, label, h('div', { class: 'hint' }, check.ok ? check.warnings.join('；') : `不能启动：${check.problems.join('；')}`), gapNote),
           );
         }),
       ),
     ),
+  );
+}
+
+/**
+ * 授权（P4-14，2026-11-27 Willem 定）：整个项目只配置一次——助手可以在哪里工作、需要批准时谁来决定。
+ * 协调助手在这个范围内分工，宿主负责执行边界；不用逐个配置开发、测试、审阅。
+ */
+function grantSection(view: ProjectAssistantsView, act: Act): HTMLElement {
+  const { grant, workspace } = view;
+  const setGrant = (patch: GrantPatch, confirmFull = false) =>
+    act(() => call('project.setGrant', { workspaceId: workspace.id, expectedVersion: grant.version, ...patch, ...(confirmFull ? { confirmFull: true } : {}) }))();
+  const access = select('助手可以在哪里工作', ACCESS_OPTION, grant.access, (value) => {
+    if (value === 'full' && !window.confirm(FULL_WARNING)) return rerenderSelect(access, grant.access);
+    void setGrant({ access: value }, value === 'full');
+  });
+  const mcp = h('input', { type: 'text', value: grant.externalMcp.join(', '), placeholder: '默认关闭；填服务器名，逗号分隔', 'aria-label': '启用的外部 MCP' }) as HTMLInputElement;
+  mcp.addEventListener('change', () => void setGrant({ externalMcp: mcp.value.split(/[,，]/).map((x) => x.trim()).filter(Boolean) }));
+  return h(
+    'div',
+    { class: 'grant' },
+    h('h3', {}, '授权'),
+    h('p', { class: 'rule' }, view.grantRule),
+    h('label', {}, '助手可以在哪里工作 ', access),
+    h('label', {}, ' 需要批准时 ', select('需要批准时谁来决定', APPROVER_OPTION, grant.approver, (approver) => void setGrant({ approver }))),
+    h('label', {}, ' 联网 ', select('联网', NETWORK_OPTION, grant.network, (network) => void setGrant({ network }))),
+    h('label', {}, ' 外部 MCP ', mcp),
+    h('p', { class: 'hint' }, '对整个项目生效：开发、测试、审阅用 Codex 还是 Claude 都遵守这份授权。某个执行器挡不住的限制写在下面「角色」表里，派单前会再提醒。'),
   );
 }
 

@@ -191,14 +191,14 @@ describe('角色会话复用', () => {
     const x1 = await started('x1');
     expect(x1.request.resumeThreadId).toBeUndefined();
     expect(x1.request.instructions).toContain('你是 PalDock 的开发助手');
-    expect(x1.request.prompt).toContain(`这一轮的工作目录（只在这里操作）：${x1.request.cwd}`);
+    expect(x1.request.prompt).toContain(`工作方式：独立 worktree。工作目录是 ${x1.request.cwd}`);
     x1.succeed();
 
     const x2 = await started('x2');
     expect(x2.request.resumeThreadId).toBe(x1.threadId);
     expect(x2.request.instructions).toBeUndefined();
     expect(x2.request.cwd).not.toBe(x1.request.cwd);
-    expect(x2.request.prompt).toContain(`这一轮的工作目录（只在这里操作）：${x2.request.cwd}`);
+    expect(x2.request.prompt).toContain(`工作方式：独立 worktree。工作目录是 ${x2.request.cwd}`);
     x2.succeed();
     await idle();
     expect(sessions()).toEqual([{ role: 'developer', status: 'idle', turns: 2, native_thread_id: x1.threadId, summary: null }]);

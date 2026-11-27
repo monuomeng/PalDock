@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { AgentProfileRecord, CapabilityCheck, WorkspaceRecord } from './records.js';
 import type { Executor } from './states.js';
 import type { Change } from './storage.js';
+import type { ProjectGrant } from './grants.js';
 
 /**
  * 项目级助手设置（2026-11-26 已定，0.3.4）：全局「设置 → 助手」只当默认值，每个项目可以覆盖工作模式、
@@ -59,6 +60,9 @@ export interface ProjectSettingsStorePort {
 export interface ProjectAssistantsView {
   workspace: WorkspaceRecord;
   settings: ProjectAgentSettings;
+  /** 项目授权（P4-14，整个项目只配置一次）和它的一句话规则。 */
+  grant: ProjectGrant;
+  grantRule: string;
   /** 单人模式实际会用的执行器。 */
   soloExecutor: Executor;
   roles: {
@@ -72,5 +76,7 @@ export interface ProjectAssistantsView {
     skipReview: boolean;
     /** 按项目实际的隔离方式算的能力检查。 */
     check: CapabilityCheck;
+    /** 这个执行器在这个平台上挡不住、只能按命令文本拦或只能事后核对的限制（派单前告诉你）。 */
+    gaps: string[];
   }[];
 }

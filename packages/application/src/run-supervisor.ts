@@ -27,7 +27,7 @@ import type {
   TaskRecord,
   TurnCheck,
 } from '@paldock/contracts';
-import { checkCapability, isAutoApproved, isGitWrite, isSensitivePath, outOfScope, P1_DEFAULTS, routeRead, taskKey, toLf, type ReadRoute } from '@paldock/domain';
+import { checkCapability, deriveScope, grantEnforcementOf, scopeBrief, isAutoApproved, isGitWrite, isSensitivePath, outOfScope, P1_DEFAULTS, routeRead, taskKey, toLf, type ReadRoute } from '@paldock/domain';
 import { isInsideReal, relativeReal } from '@paldock/platform';
 import { contentDigest } from './attribution.js';
 import type { GitOpsService } from './git-ops.js';
@@ -52,7 +52,7 @@ import { accessOf, runPolicy, worksInProject, type RunPolicy } from './project-p
 import { redact } from './redact.js';
 import { operationOf, riskOf } from './risk.js';
 import type { McpGateway } from './mcp-gateway.js';
-import { roleInstructions, roleTurnPrompt } from './prompts.js';
+import { roleInstructions, roleTurnPrompt, workBrief } from './prompts.js';
 import { RoleSessionPool, type RoleSessionLease } from './role-sessions.js';
 import { nodeOf } from './task-graph-scheduler.js';
 import { moveSubtask, settleTask } from './transitions.js';
@@ -514,9 +514,10 @@ export class RunSupervisor {
         },
         (event) => this.onEvent(live, event),
       );
+    const brief = this.grantBrief(live);
     const lease = live.lease;
     if (!lease) {
-      return start({ prompt: plan.prompt, ...(plan.threadId ? { resumeThreadId: plan.threadId } : {}), ...(plan.instructions ? { instructions: plan.instructions } : {}) });
+      return start({ prompt: brief ? `${brief}\n\n${plan.prompt}` : plan.prompt, ...(plan.threadId ? { resumeThreadId: plan.threadId } : {}), ...(plan.instructions ? { instructions: plan.instructions } : {}) });
     }
     const turn = (fresh: boolean) => {
       const project = store.tasks.getWorkspace(live.task.workspaceId)!;
@@ -528,6 +529,7 @@ export class RunSupervisor {
           packet: plan.prompt,
           inheritedSummary: fresh ? this.pool.inheritedSummary(live.lease!.session) : null,
           writeSummary: live.lease!.summaryTurn,
+          ...(brief ? { brief } : {}),
         }),
         ...(fresh ? { instructions: roleInstructions({ name: live.role, displayName }, project) } : { resumeThreadId: live.lease!.session.nativeThreadId! }),
       };
@@ -545,6 +547,39 @@ export class RunSupervisor {
       live.run = store.runs.setRoleSession(live.run.id, live.lease.session.id, null);
       return start(turn(true));
     }
+  }
+
+  /**
+   * 任务授权记录（P4-14）：工作 Run 开始时按项目授权、角色和真实的工作区方式算一份范围，存成这次 Run 的快照，
+   * 返回发给助手的「工作方式」。协调助手的对话 Run 和审阅 Run 不在这里（审阅的说明在审阅提示词里）。
+   */
+  private grantBrief(live: LiveRun): string | undefined {
+    if (live.mode !== 'work' || !live.worktree) return undefined;
+    const { store } = this.deps;
+    const workspace = store.tasks.getWorkspace(live.task.workspaceId)!;
+    const shared = live.worktree === workspace.rootPath || isInsideReal(live.worktree, workspace.rootPath) && isInsideReal(workspace.rootPath, live.worktree);
+    const hasUpstream = (nodeOf(store, live.subtask)?.dependsOn.length ?? 0) > 0;
+    const subtask = store.tasks.getSubtask(live.subtask.id) ?? live.subtask;
+    const verify = !hasUpstream ? null : shared ? ({ kind: 'uncommitted' } as const) : subtask.baseCommit ? ({ kind: 'commit', sha: subtask.baseCommit } as const) : null;
+    const scope = deriveScope(store.grants.project(workspace.id), {
+      role: live.role,
+      workspaceMode: shared ? 'current' : 'worktree',
+      cwd: live.worktree,
+      projectRoot: workspace.rootPath,
+      verify,
+    });
+    if (live.policy.isolation === 'readonly') scope.writeDirs = [];
+    store.grants.recordRun({
+      runId: live.run.id,
+      subtaskId: live.subtask.id,
+      role: live.role,
+      executor: live.run.runtime,
+      platform: process.platform,
+      workspaceMode: scope.workspaceMode,
+      scope,
+      enforcement: Object.fromEntries(Object.keys(scope.tiers).map((op) => [op, grantEnforcementOf(live.run.runtime, process.platform, op as keyof typeof scope.tiers)])),
+    });
+    return workBrief(scope, scopeBrief(scope), shared ? null : subtask.branch);
   }
 
   private track(run: RunRecord, subtask: SubtaskRecord, task: TaskRecord, role: string): LiveRun {

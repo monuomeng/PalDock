@@ -1,3 +1,4 @@
+import { GrantRepository } from './grant-repository.js';
 import { join } from 'node:path';
 import type { PersistentEvent, RecoveryItem, RecoveryReport, StorePort } from '@paldock/contracts';
 import { AgentRepository } from './agent-repository.js';
@@ -63,6 +64,7 @@ export interface Store extends StorePort {
   outbox: Outbox;
   roleSessions: RoleSessionRepository;
   projectSettings: ProjectSettingsRepository;
+  grants: GrantRepository;
   git: GitRepository;
   questions: QuestionRepository;
   focus: FocusRepository;
@@ -104,6 +106,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     outbox: new Outbox(db, clock),
     roleSessions: new RoleSessionRepository(db, clock),
     projectSettings: new ProjectSettingsRepository(db, events, clock),
+    grants: new GrantRepository(db, events, clock),
     git: new GitRepository(db, events, clock),
     questions: new QuestionRepository(db, events, clock),
     focus: new FocusRepository(db, events, clock),

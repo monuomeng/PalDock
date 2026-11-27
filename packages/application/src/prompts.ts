@@ -1,9 +1,11 @@
+import type { TaskGrantScope } from '@paldock/contracts';
 /**
  * 发给执行器的提示词模板。只传目标、下一步指令和工作目录说明，不传整段聊天记录（02「助手间编排」）。
  */
 
+/** 工作目录、要验证什么、哪些操作不用申请，都在 PalDock 每轮开头给的「工作方式」里（按任务授权记录生成，P4-14）。 */
 const FRAME = [
-  '你在一个独立的 git worktree 里工作，只修改这个目录下的文件。',
+  '只在「工作方式」里写的工作目录里改文件。',
   '不要提交、推送或合并分支；PalDock 会收集改动供用户验收。',
   '完成后用几句话说明做了什么、如何验证。',
 ].join('\n');
@@ -38,7 +40,7 @@ export function planNodePrompt(task: { goal: string }, node: { title: string; go
   if (node.paths.length > 0) parts.push(`相关路径：\n${node.paths.map((p) => `- ${p}`).join('\n')}`);
   if (upstream.length > 0) {
     const lines = upstream.map((u) => `- ${u.title}：${u.summary ? u.summary.slice(0, 2000) : '（没有交接说明）'}`);
-    parts.push(`上游子任务已经完成，它们的改动已合进任务集成分支，你的工作目录从那里出发：\n${lines.join('\n')}`);
+    parts.push(`上游子任务已经完成（它们的改动在哪里、你要验证什么，见「工作方式」）：\n${lines.join('\n')}`);
   }
   parts.push(`整个任务的目标（背景）：\n${task.goal}`);
   return `${parts.join('\n\n')}\n\n${FRAME}`;
@@ -162,7 +164,7 @@ export function roleInstructions(role: { name: string; displayName: string }, pr
   return [
     `你是 PalDock 的${role.displayName}，在项目 ${project.name}（${project.rootPath}）里长期负责这一类工作。`,
     '- 每一轮 PalDock 会给你一个新的任务包（目标、这一轮的工作目录、相关路径、上游交接）。之前轮次的任务已经结束，不要再动它们的目录。',
-    '- 每个任务有自己独立的 git worktree，工作目录每一轮可能不同；只在这一轮指定的工作目录里操作。',
+    '- 每一轮开头的「工作方式」说明这一轮的工作目录、是共享当前工作区还是独立 worktree、要验证什么、哪些操作不用申请；以它为准，工作目录每一轮可能不同。',
     review
       ? '- 你只读：不修改、不提交、不删除任何文件；看完必须用 submit_review 交结论。'
       : '- 开始前可以用 get_task 读当前任务；做完用 submit_result 交接。不要提交、推送或合并分支。',
@@ -171,9 +173,28 @@ export function roleInstructions(role: { name: string; displayName: string }, pr
   ].join('\n');
 }
 
-/** 角色会话的这一轮：工作目录放最前面，接着是调用方给的任务包；新会话附上前一个会话留下的角色摘要；要轮换时要求先写摘要。 */
-export function roleTurnPrompt(turn: { worktree: string; packet: string; inheritedSummary: string | null; writeSummary: boolean }): string {
-  const parts = [`这一轮的工作目录（只在这里操作）：${turn.worktree}`];
+/**
+ * 这一轮的「工作方式」（P4-14）：按任务授权记录生成，和真实模式一致。
+ * 共享当前工作区：大家在项目目录里，测试 / 审阅要验证上游留在当前目录的未提交改动；独立 worktree：验证给定的提交。
+ */
+export function workBrief(scope: TaskGrantScope, brief: string, branch?: string | null): string {
+  const lines =
+    scope.workspaceMode === 'current'
+      ? [
+          `工作方式：共享当前工作区。工作目录就是项目目录 ${scope.cwd}，和其他助手共用，改动直接出现在用户当前分支的工作区里。`,
+          '不要提交、不要还原或覆盖别人留下的改动（git checkout / restore / stash 都不要用）。',
+        ]
+      : [`工作方式：独立 worktree。工作目录是 ${scope.cwd}${branch ? `（分支 ${branch}）` : ''}，只在这里改。`];
+  if (scope.verify?.kind === 'uncommitted') lines.push('你要验证的是上游助手留在当前目录里还没提交的改动：用 git status、git diff 查看（开始前就有的改动不算这次的交付）。');
+  if (scope.verify?.kind === 'commit') lines.push(`你要验证的是提交 ${scope.verify.sha}（上游的交付已经在里面）。`);
+  if (scope.writeDirs.length === 0) lines.push('你只读：不修改、不提交、不删除任何文件。');
+  lines.push('这一轮的授权：', brief);
+  return lines.join('\n');
+}
+
+/** 角色会话的这一轮：工作方式放最前面，接着是调用方给的任务包；新会话附上前一个会话留下的角色摘要；要轮换时要求先写摘要。 */
+export function roleTurnPrompt(turn: { worktree: string; packet: string; inheritedSummary: string | null; writeSummary: boolean; brief?: string }): string {
+  const parts = [turn.brief ?? `这一轮的工作目录（只在这里操作）：${turn.worktree}`];
   if (turn.inheritedSummary) parts.push(`你接手了这个角色之前的会话，它留下的摘要：\n${turn.inheritedSummary.slice(0, 6000)}`);
   parts.push(turn.packet);
   if (turn.writeSummary) {

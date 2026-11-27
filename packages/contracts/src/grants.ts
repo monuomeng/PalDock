@@ -1,0 +1,106 @@
+import type { Change } from './storage.js';
+
+/**
+ * 项目授权与任务授权记录（P4-14，2026-11-27 Willem 定）。规则（纯函数）在 domain 的 task-grant.ts。
+ */
+/** 助手可以在哪里工作。 */
+export type GrantAccess = 'readonly' | 'project' | 'full';
+/** 需要批准时谁来决定。 */
+export type GrantApprover = 'me' | 'coordinator';
+/** 联网：off 一律问你；delegated 安装依赖之类可以由协调助手按任务代批。 */
+export type GrantNetwork = 'off' | 'delegated';
+
+export interface ProjectGrant {
+  workspaceId: string;
+  access: GrantAccess;
+  approver: GrantApprover;
+  network: GrantNetwork;
+  /** 按项目启用的外部 MCP 服务器名（默认空，2026-11-27 已定）。 */
+  externalMcp: string[];
+  /** 还没保存过为 0。 */
+  version: number;
+}
+
+/**
+ * 授权里说的操作。和 OperationKind 的区别：这里是「你同意的工作范围」的粒度，加了读兄弟工作树、项目外读、首次在沙箱外运行程序。
+ */
+export type GrantOp =
+  | 'read'
+  | 'write'
+  | 'run_commands'
+  | 'inventory_worktrees'
+  | 'install_dependencies'
+  | 'network'
+  | 'delete_in_project'
+  | 'read_outside'
+  | 'read_sensitive'
+  | 'launch_outside_sandbox'
+  | 'write_outside'
+  | 'push'
+  | 'merge'
+  | 'rewrite_history'
+  | 'send_external';
+
+/** 一项操作在授权里归谁：直接做 / 协调助手可以代批 / 问你。 */
+export type GrantTier = 'allowed' | 'delegable' | 'ask_user';
+
+/**
+ * 限制落在哪一层（P4-13 能力表）：sandbox 执行器沙箱事前挡；host_pre 宿主事前审批（能拿到请求）；
+ * host_text 宿主按命令文本事前拦，脚本内部做的挡不住；host_post 只能事后核对；none 挡不住也查不到；unverified 还没实测。
+ */
+export type Enforcement = 'sandbox' | 'host_pre' | 'host_text' | 'host_post' | 'none' | 'unverified';
+
+/** 你批准过的一项例外（「本任务内允许同范围复测」）：范围指纹一致才复用。 */
+export interface GrantException {
+  op: GrantOp;
+  /** 范围指纹：运行目标、产物哈希、目录、网络、有无上传，见 scopeFingerprint。 */
+  fingerprint: string;
+  /** 给人看的一句话，例如「在不可见桌面验收 snake.exe」。 */
+  label: string;
+  decidedBy: 'you' | 'coordinator';
+  at: string;
+}
+
+export interface TaskGrantScope {
+  role: string;
+  workspaceMode: 'current' | 'worktree';
+  /** 这一轮的工作目录。 */
+  cwd: string;
+  /** 要验证的对象：共享工作区里是开发助手留下的未提交改动；独立 worktree 里是某个提交。 */
+  verify: { kind: 'uncommitted' } | { kind: 'commit'; sha: string } | null;
+  readDirs: string[];
+  writeDirs: string[];
+  tiers: Record<GrantOp, GrantTier>;
+  network: GrantNetwork;
+  artifacts: { path: string; sha256: string | null }[];
+}
+
+
+/** 一次 Run 的任务授权记录快照。 */
+export interface RunGrantRecord {
+  runId: string;
+  subtaskId: string;
+  role: string;
+  executor: string;
+  platform: string;
+  workspaceMode: 'current' | 'worktree';
+  scope: TaskGrantScope;
+  /** 每项操作在这个执行器、这个平台上能在哪一层挡住（P4-13 能力表）。 */
+  enforcement: Partial<Record<GrantOp, Enforcement>>;
+  createdAt: string;
+}
+
+export type ProjectGrantPatch = Partial<Pick<ProjectGrant, 'access' | 'approver' | 'network' | 'externalMcp'>>;
+
+export interface GrantStorePort {
+  /** 项目授权；没有行的项目按新项目默认（version 0）。 */
+  project(workspaceId: string): ProjectGrant;
+  setProject(workspaceId: string, expectedVersion: number, patch: ProjectGrantPatch): Change<ProjectGrant>;
+  recordRun(record: Omit<RunGrantRecord, 'createdAt'>): RunGrantRecord;
+  ofRun(runId: string): RunGrantRecord | undefined;
+  /** 子任务里还有效的例外。 */
+  exceptions(subtaskId: string): GrantException[];
+  addException(subtaskId: string, exception: Omit<GrantException, 'at'> & { approvalId?: string | null }): GrantException;
+  /** 任务结束、取消或范围变化：例外一并失效。返回失效的条数。 */
+  revokeExceptions(subtaskId: string): number;
+}

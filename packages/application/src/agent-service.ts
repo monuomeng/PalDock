@@ -8,13 +8,14 @@ import {
   type ModelOption,
   type PersistentEvent,
   type ProjectAssistantsView,
+  type ProjectGrantPatch,
   type ProjectRolePatch,
   type ProjectSettingsPatch,
   type RuntimeAdapter,
   type StorePort,
 } from '@paldock/contracts';
 import { accessOf, assertDirectConfirmed } from './project-policy.js';
-import { checkCapability } from '@paldock/domain';
+import { checkCapability, deriveScope, enforcementGaps, projectGrantRule } from '@paldock/domain';
 
 export interface AgentServiceDeps {
   store: StorePort;
@@ -75,6 +76,7 @@ export class AgentService {
     );
     const overrides = new Map(store.agents.listOverrides(workspaceId).map((o) => [o.role, o]));
     const settings = store.projectSettings.get(workspaceId);
+    const grant = store.grants.project(workspaceId);
     const roles = store.agents
       .listProfiles()
       .filter((profile) => profile.role !== 'coordinator')
@@ -90,10 +92,21 @@ export class AgentService {
           model: override ? override.model : profile.model,
           skipReview: workspace.autoPolicy.skipReviewRoles.includes(profile.role),
           check: checkCapability(accessOf(setting.isolation), executor, discovered.get(executor)),
+          gaps: enforcementGaps(executor, process.platform, deriveScope(grant, { role: profile.role, workspaceMode: workspace.workspaceMode, cwd: '', projectRoot: '', verify: null })),
         };
       });
     const soloExecutor = (settings.soloExecutor ?? executorOfRole(store, workspaceId, 'coordinator')) as Executor;
-    return { workspace, settings, soloExecutor, roles };
+    return { workspace, settings, grant, grantRule: projectGrantRule(grant), soloExecutor, roles };
+  }
+
+  /** 项目授权（P4-14）：整个项目只配置一次；「完全访问」放宽的是执行器本身的访问边界，要明确确认。 */
+  setProjectGrant(workspaceId: string, expectedVersion: number, patch: ProjectGrantPatch, confirmFull: boolean | undefined): void {
+    const { store } = this.deps;
+    if (!store.tasks.getWorkspace(workspaceId)) throw new CodedError('not_found', '项目不存在');
+    if (patch.access === 'full' && store.grants.project(workspaceId).access !== 'full' && !confirmFull) {
+      throw new CodedError('bad_request', '「完全访问」会让助手在项目外也能读写，请确认后再开启');
+    }
+    this.deps.publish(store.grants.setProject(workspaceId, expectedVersion, patch).events);
   }
 
   /** 工作模式与单人设置；单人模式改成「直接在项目目录里改」要带确认。 */

@@ -1,0 +1,91 @@
+import {
+  CodedError,
+  type Change,
+  type GrantException,
+  type GrantStorePort,
+  type ProjectGrant,
+  type ProjectGrantPatch,
+  type RunGrantRecord,
+} from '@paldock/contracts';
+import { DEFAULT_PROJECT_GRANT } from '@paldock/domain';
+import type { Clock } from './clock.js';
+import type { Database } from './database.js';
+import type { EventLog } from './event-log.js';
+
+type ProjectRow = Omit<ProjectGrant, 'externalMcp'> & { externalMcp: string };
+type RunRow = Omit<RunGrantRecord, 'scope' | 'enforcement'> & { scope: string; enforcement: string };
+type ExceptionRow = Omit<GrantException, 'decidedBy'> & { decidedBy: GrantException['decidedBy'] };
+
+const SQL = {
+  project: `SELECT workspace_id AS workspaceId, access, approver, network, external_mcp AS externalMcp, version FROM project_grants WHERE workspace_id = ?`,
+  upsertProject: `
+    INSERT INTO project_grants (workspace_id, access, approver, network, external_mcp, version, updated_at)
+    VALUES (?1, ?2, ?3, ?4, ?5, 1, ?7)
+    ON CONFLICT (workspace_id) DO UPDATE SET access = ?2, approver = ?3, network = ?4, external_mcp = ?5, version = version + 1, updated_at = ?7
+    WHERE version = ?6`,
+  insertRun: `
+    INSERT INTO run_grants (run_id, subtask_id, role, executor, platform, workspace_mode, scope, enforcement, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  run: `
+    SELECT run_id AS runId, subtask_id AS subtaskId, role, executor, platform, workspace_mode AS workspaceMode, scope, enforcement, created_at AS createdAt
+      FROM run_grants WHERE run_id = ?`,
+  exceptions: `
+    SELECT op, fingerprint, label, decided_by AS decidedBy, created_at AS at
+      FROM grant_exceptions WHERE subtask_id = ? AND revoked_at IS NULL ORDER BY id`,
+  insertException: `
+    INSERT INTO grant_exceptions (subtask_id, op, fingerprint, label, decided_by, approval_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  revoke: `UPDATE grant_exceptions SET revoked_at = ? WHERE subtask_id = ? AND revoked_at IS NULL`,
+} as const;
+
+/**
+ * 项目授权、任务授权记录、批准过的例外（P4-14）。项目授权按版本号更新，先到者为准；没有行的项目按新项目默认。
+ */
+export class GrantRepository implements GrantStorePort {
+  constructor(
+    private readonly db: Database,
+    private readonly events: EventLog,
+    private readonly clock: Clock,
+  ) {}
+
+  project(workspaceId: string): ProjectGrant {
+    const row = this.db.get<ProjectRow>(SQL.project, workspaceId);
+    if (!row) return { workspaceId, ...DEFAULT_PROJECT_GRANT, externalMcp: [], version: 0 };
+    return { ...row, externalMcp: JSON.parse(row.externalMcp) as string[] };
+  }
+
+  setProject(workspaceId: string, expectedVersion: number, patch: ProjectGrantPatch): Change<ProjectGrant> {
+    return this.db.transaction(() => {
+      const current = this.project(workspaceId);
+      if (current.version !== expectedVersion) throw new CodedError('conflict', '项目授权已被修改，请刷新');
+      const next = { ...current, ...patch };
+      const changed = this.db.run(SQL.upsertProject, workspaceId, next.access, next.approver, next.network, JSON.stringify(next.externalMcp), expectedVersion, this.clock.iso());
+      if (changed === 0) throw new CodedError('conflict', '项目授权已被修改，请刷新');
+      return { record: this.project(workspaceId), events: [this.events.append(workspaceId, { type: 'project.settings_changed', payload: { role: null } })] };
+    });
+  }
+
+  recordRun(record: Omit<RunGrantRecord, 'createdAt'>): RunGrantRecord {
+    const createdAt = this.clock.iso();
+    this.db.run(SQL.insertRun, record.runId, record.subtaskId, record.role, record.executor, record.platform, record.workspaceMode, JSON.stringify(record.scope), JSON.stringify(record.enforcement), createdAt);
+    return { ...record, createdAt };
+  }
+
+  ofRun(runId: string): RunGrantRecord | undefined {
+    const row = this.db.get<RunRow>(SQL.run, runId);
+    return row ? { ...row, scope: JSON.parse(row.scope), enforcement: JSON.parse(row.enforcement) } : undefined;
+  }
+
+  exceptions(subtaskId: string): GrantException[] {
+    return this.db.all<ExceptionRow>(SQL.exceptions, subtaskId);
+  }
+
+  addException(subtaskId: string, exception: Omit<GrantException, 'at'> & { approvalId?: string | null }): GrantException {
+    const at = this.clock.iso();
+    this.db.run(SQL.insertException, subtaskId, exception.op, exception.fingerprint, exception.label, exception.decidedBy, exception.approvalId ?? null, at);
+    return { op: exception.op, fingerprint: exception.fingerprint, label: exception.label, decidedBy: exception.decidedBy, at };
+  }
+
+  revokeExceptions(subtaskId: string): number {
+    return this.db.run(SQL.revoke, this.clock.iso(), subtaskId);
+  }
+}

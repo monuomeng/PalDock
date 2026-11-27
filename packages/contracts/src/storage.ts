@@ -18,6 +18,7 @@ import type { ExternalClientStorePort } from './external.js';
 import type { AutoDecisionRecord, AutoPolicy, PlanNodeEdit, RecoveryItem } from './plans.js';
 import type { RoleSessionStorePort } from './role-sessions.js';
 import type { ProjectSettingsStorePort } from './project-settings.js';
+import type { GrantStorePort } from './grants.js';
 import type { QuestionStorePort } from './questions.js';
 import type { GitStorePort } from './git-ops.js';
 import type { GateStage, GraphNode, MergeOpRecord, MergePhase, PlanNodeInput, PlanNodeRecord, PlanRecord } from './plans.js';
@@ -479,6 +480,7 @@ export interface StorePort {
   inbox: InboxPort;
   roleSessions: RoleSessionStorePort;
   projectSettings: ProjectSettingsStorePort;
+  grants: GrantStorePort;
   git: GitStorePort;
   questions: QuestionStorePort;
   focus: FocusStorePort;

@@ -213,7 +213,7 @@ describe('P3 任务集成分支', () => {
     const b = await started('做 b');
     expect(node(taskId, 'b').baseCommit).toBe(afterA);
     expect(readFileSync(join(b.request.cwd, 'src/a.ts'), 'utf8')).toBe('export const a = 1;\n');
-    expect(b.request.prompt).toContain('已合进任务集成分支');
+    expect(b.request.prompt).toMatch(/工作方式：独立 worktree[\s\S]*你要验证的是提交 [0-9a-f]{40}/);
     b.succeed({ 'src/b.ts': 'export const b = 2;\n' });
     await until(() => store.tasks.getTask(taskId)!.status, (s) => s === 'succeeded', '任务成功');
 

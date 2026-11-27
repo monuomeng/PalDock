@@ -16,3 +16,4 @@ export * from './supervisor.js';
 export * from './errors.js';
 export type * from './storage.js';
 export * from './focus.js';
+export * from './grants.js';
