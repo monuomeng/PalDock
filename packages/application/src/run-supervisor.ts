@@ -64,6 +64,7 @@ import {
   readHeadRef,
   registeredWorktrees,
   snapshotTree,
+  treeDiffStat,
   stageAndDiffStat,
   treeChangedFiles,
   workingDiffStat,
@@ -790,12 +791,18 @@ export class RunSupervisor {
 
   /** 结束快照（取证时、或 Run 结束时）；返回这段时间改动的文件。 */
   private async endSnapshot(live: LiveRun, repo: string): Promise<string[]> {
-    if (!live.snapshot || live.snapshot.ended) return [];
+    return (await this.endSnapshotDiff(live, repo))?.files ?? [];
+  }
+
+  /** 结束快照并给出这一轮的改动：文件和统计都以开工时的快照为基线（不含开工前就有的未提交改动）。没有快照时返回 undefined。 */
+  private async endSnapshotDiff(live: LiveRun, repo: string): Promise<{ files: string[]; stat: string } | undefined> {
+    if (!live.snapshot || live.snapshot.ended) return undefined;
     live.snapshot.ended = true;
     const endTree = await snapshotTree(repo, join(this.deps.dataRoot, 'tmp'));
     this.deps.store.git.endSnapshot(live.run.id, endTree);
     await this.checkIndex(live, repo);
-    return treeChangedFiles(repo, live.snapshot.startTree, endTree);
+    const [files, stat] = await Promise.all([treeChangedFiles(repo, live.snapshot.startTree, endTree), treeDiffStat(repo, live.snapshot.startTree, endTree)]);
+    return { files, stat };
   }
 
   /**
@@ -1237,7 +1244,10 @@ export class RunSupervisor {
     // 工作目录就是项目根目录（直接在项目目录里改）：那是用户自己的工作区，不暂存、不提交，按内容变化核对这次的改动
     const rootPath = this.deps.store.tasks.getWorkspace(live.task.workspaceId)!.rootPath;
     const inProject = resolve(worktree).toLowerCase() === resolve(rootPath).toLowerCase();
-    const base: Omit<NewRunResult, 'checkStatus'> = this.resultBase(live, finalMessage, inProject ? await workingDiffStat(worktree) : await stageAndDiffStat(worktree, baseCommit));
+    // diff 基线（P4-16）：共享工作区按开工时的快照算（你开工前的未提交改动不算这一轮的交付）；独立 worktree 按节点的基线提交
+    const shared = inProject ? await this.endSnapshotDiff(live, worktree) : undefined;
+    const diffStat = inProject ? (shared ? shared.stat : await workingDiffStat(worktree)) : await stageAndDiffStat(worktree, baseCommit);
+    const base: Omit<NewRunResult, 'checkStatus'> = this.resultBase(live, finalMessage, diffStat || null);
     let check: { command: TaskRecord['checkCommand']; confirmed: boolean } = { command: live.task.checkCommand, confirmed: live.task.checkConfirmedAt !== null };
     if (inProject) {
       // 取证时核对分支（变了照样记下改动，但项目已暂停）
@@ -1246,7 +1256,7 @@ export class RunSupervisor {
       if (node) {
         const parsed = AgentRole.safeParse(live.subtask.role);
         const roleScope = parsed.success ? (this.deps.store.agents.getProfile(parsed.data)?.deliveryScope ?? []) : [];
-        base.outOfScope = outOfScope(await this.endSnapshot(live, worktree), [...roleScope, ...node.paths]);
+        base.outOfScope = outOfScope(shared?.files ?? [], [...roleScope, ...node.paths]);
         check = { command: node.checkCommand, confirmed: true };
       }
     } else if (node) {

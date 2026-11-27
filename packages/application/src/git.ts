@@ -187,6 +187,11 @@ export async function branchAndHead(repo: string): Promise<{ branch: string | nu
 }
 
 /** 两个 tree 之间改动的文件（相对仓库根，`/` 分隔）。 */
+/** 两个快照之间的改动统计（共享工作区的交付 diff：只算这一轮做的，不含开工前就有的未提交改动）。 */
+export async function treeDiffStat(repo: string, from: string, to: string): Promise<string> {
+  return (await git(repo, ['diff', '--stat', from, to])).trimEnd();
+}
+
 export async function treeChangedFiles(repo: string, from: string, to: string): Promise<string[]> {
   return (await git(repo, ['diff', '--name-only', '-z', from, to])).split('\0').filter((f) => f !== '');
 }

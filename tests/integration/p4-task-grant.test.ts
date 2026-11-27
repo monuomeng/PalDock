@@ -183,6 +183,58 @@ describe('任务代批（P4-15）', () => {
     expect(audit('approval.auto').filter((r) => r === 'allow:grant:inventory_worktrees')).toHaveLength(1);
   });
 
+  it('完成证据的 diff 基线：共享工作区只算这一轮做的（你开工前的未提交改动不算），独立 worktree 按基线提交', async () => {
+    await setup();
+    const ws = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setWorkspaceMode(ws.id, ws.version, 'current');
+    writeFileSync(join(repo, 'README.md'), '# snake\n你开工前改的\n');
+    const { run } = await startNode('developer', () => claude);
+    expect(run.request.cwd).toBe(repo);
+    writeFileSync(join(repo, 'snake.js'), 'console.log(1)\n');
+    run.succeed();
+    const result = await until(() => store.runs.getResult(run.request.runId), (r) => r !== undefined, '结果');
+    expect(result!.diffStat).toContain('snake.js');
+    expect(result!.diffStat).not.toContain('README.md');
+
+    // 独立 worktree：按节点的基线提交，worktree 里的改动都算
+    const again = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setWorkspaceMode(again.id, again.version, 'worktree');
+    claude.runs.length = 0;
+    const second = await startNode('developer', () => claude);
+    expect(second.run.request.cwd).not.toBe(repo);
+    writeFileSync(join(second.run.request.cwd, 'snake.js'), 'console.log(2)\n');
+    second.run.succeed();
+    const isolated = await until(() => store.runs.getResult(second.run.request.runId), (r) => r !== undefined, '结果');
+    expect(isolated!.diffStat).toContain('snake.js');
+    expect(isolated!.commitSha).toMatch(/^[0-9a-f]{40}$/);
+    // 团队动态的交付：第一行摘要，证据（diff 统计）在详情里
+    const delivery = tasks.getTask(second.taskId).plan!.timeline!.entries.find((e) => e.kind === 'delivery')!;
+    const [head, ...rest] = delivery.text.split('\n');
+    expect(head).toMatch(/^交付：改动 1 file changed.*提交 [0-9a-f]{7}/);
+    expect(rest.join('\n')).toContain('snake.js');
+  });
+
+  it('只读调研的完成证据是报告：没改文件时交付写报告摘要，报告全文在详情里；什么证据都没有时明说', async () => {
+    await setup();
+    const { run, taskId } = await startNode('researcher', () => codex);
+    const researcher = gateway.authenticate(gateway.issue(run.request.runId, 'researcher', 60_000))!;
+    gateway.call(researcher, 'submit_result', { summary: '对比了三个贪吃蛇实现的帧率\n结论：用 requestAnimationFrame', notes: '数据见 notes.md' });
+    run.succeed();
+    await until(() => store.runs.getResult(run.request.runId), (r) => r !== undefined, '结果');
+    const delivery = tasks.getTask(taskId).plan!.timeline!.entries.find((e) => e.kind === 'delivery')!;
+    expect(delivery.text.split('\n')[0]).toBe('交付：报告：对比了三个贪吃蛇实现的帧率');
+    expect(delivery.text).toContain('结论：用 requestAnimationFrame');
+  });
+
+  it('没有改动、没有交接、没有检查的完成：交付里明说缺少证据', async () => {
+    await setup();
+    const other = await startNode('tester', () => codex);
+    other.run.succeed();
+    await until(() => store.runs.getResult(other.run.request.runId), (r) => r !== undefined, '结果');
+    const bare = tasks.getTask(other.taskId).plan!.timeline!.entries.find((e) => e.kind === 'delivery')!;
+    expect(bare.text).toContain('完成缺少证据');
+  });
+
   it('重复投递「完成」：只有一条交付记录、一份结果', async () => {
     await setup();
     const { run, taskId } = await startNode('developer', () => claude);

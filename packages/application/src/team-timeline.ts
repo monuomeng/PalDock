@@ -1,4 +1,4 @@
-import type { AgentRequestRecord, ApprovalRecord, AuditEntry, PlanNodeView, RunDetail, TimelineEntry, TimelineNodeState } from '@paldock/contracts';
+import type { AgentRequestRecord, ApprovalRecord, AuditEntry, PlanNodeView, RunDetail, RunHandoffRecord, TimelineEntry, TimelineNodeState } from '@paldock/contracts';
 
 /** 团队动态里的称呼：角色的显示名。 */
 export type NameOf = (role: string) => string;
@@ -37,12 +37,15 @@ export interface TimelineSources {
   deliveryOf?: (approval: ApprovalRecord) => DeliveryState;
   /** 节点里助手之间的请示和回复。 */
   requestsOf?: (subtaskId: string) => AgentRequestRecord[];
+  /** 这次执行用 submit_result 交的交接记录（只读调研的报告也在这里）。 */
+  handoffOf?: (runId: string) => RunHandoffRecord | undefined;
 }
 
 export function teamTimeline(nodes: readonly PlanNodeView[], sources: TimelineSources): { entries: TimelineEntry[]; states: TimelineNodeState[] } {
   const { nameOf, auditOf } = sources;
   const deliveryOf = sources.deliveryOf ?? (() => ({ state: 'waiting_you' as const, text: '' }));
   const requestsOf = sources.requestsOf ?? (() => []);
+  const handoffOf = sources.handoffOf ?? (() => undefined);
   const entries: TimelineEntry[] = [];
   const states: TimelineNodeState[] = [];
   for (const view of nodes) {
@@ -57,7 +60,7 @@ export function teamTimeline(nodes: readonly PlanNodeView[], sources: TimelineSo
       const here = (e: Entry) => add(e, detail.run.id);
       for (const approval of detail.approvals) approvalEntries(approval, worker).forEach(here);
       hostEntries(auditOf(detail.run.id), worker, detail.run.id).forEach(here);
-      deliveryEntries(detail, worker, role).forEach(here);
+      deliveryEntries(detail, worker, role, handoffOf(detail.run.id)).forEach(here);
       if (detail.run.status === 'cancelled') here({ at: detail.run.endedAt ?? detail.run.startedAt, kind: 'stop', from: HOST, to: worker, text: `已停止这次执行${detail.run.failureReason ? `：${detail.run.failureReason}` : ''}`, ref: detail.run.id });
     }
     const requests = requestsOf(subtask.id);
@@ -98,17 +101,33 @@ function hostEntries(audit: readonly AuditEntry[], worker: string, runId: string
   return out;
 }
 
-function deliveryEntries(detail: RunDetail, worker: string, role: string): Entry[] {
+const CHECK_TEXT: Record<string, string> = { passed: '检查通过', failed: '检查没通过', error: '检查出错', timed_out: '检查超时', cancelled: '检查被中止', not_confirmed: '检查命令没确认，没有跑' };
+
+/**
+ * 交付（P4-16「完成要有对应证据」）：第一行是摘要，证据放在展开的详情里，大输出只给前几十行。
+ * 改了文件的看 diff、提交和检查；没改文件的看交接记录（只读调研的报告、审阅结论）或检查结论；什么证据都没有时明说。
+ */
+function deliveryEntries(detail: RunDetail, worker: string, role: string, handoff: RunHandoffRecord | undefined): Entry[] {
   const out: Entry[] = [];
   const { result, run } = detail;
   if (result && run.purpose === 'work') {
+    const check = CHECK_TEXT[result.checkStatus] ?? null;
+    const changed = result.diffStat ? statSummary(result.diffStat) : null;
     const parts = [
-      result.diffStat ? `改动 ${firstLine(result.diffStat)}` : '没有文件改动',
-      result.commitSha ? `提交 ${result.commitSha.slice(0, 7)}` : null,
-      result.checkStatus ? `检查${result.checkStatus === 'passed' ? '通过' : result.checkStatus === 'failed' ? '没通过' : `：${result.checkStatus}`}` : null,
+      changed ? `改动 ${changed}` : handoff ? `报告：${firstLine(handoff.summary)}` : '没有文件改动',
+      result.commitSha && changed ? `提交 ${result.commitSha.slice(0, 7)}` : null,
+      check,
       result.outOfScope?.length ? `越出交付范围 ${result.outOfScope.length} 个文件` : null,
+      !changed && !handoff && !check ? '没有交接记录也没有检查结论，完成缺少证据' : null,
     ].filter(Boolean);
-    out.push({ at: result.collectedAt, kind: 'delivery', from: worker, to: COORDINATOR, text: `交付：${parts.join('，')}${result.finalMessage ? `。${firstLine(result.finalMessage)}` : ''}`, ref: run.id });
+    const details = [
+      ...(result.diffStat ? clipLines(result.diffStat, 30) : []),
+      ...(result.outOfScope?.length ? [`越出交付范围：${result.outOfScope.join('，')}`] : []),
+      ...(handoff ? clipLines(`交接：${handoff.summary}${handoff.notes ? `\n${handoff.notes}` : ''}`, 20) : []),
+      ...(result.checkOutputRef ? [`检查输出：${result.checkOutputRef}`] : []),
+      ...(result.finalMessage ? clipLines(`最后说明：${result.finalMessage}`, 10) : []),
+    ];
+    out.push({ at: result.collectedAt, kind: 'delivery', from: worker, to: COORDINATOR, text: [`交付：${parts.join('，')}`, ...details].join('\n'), ref: run.id });
   }
   for (const review of detail.reviews) {
     out.push({
@@ -154,6 +173,18 @@ function nodeState(view: PlanNodeView, role: string, nameOf: NameOf, deliveryOf:
     default:
       return { ...base, waitingOn: COORDINATOR, next: '等协调助手派单' };
   }
+}
+
+/** git diff --stat 的最后一行（「3 files changed, …」）；只有一行时就是它。 */
+function statSummary(stat: string): string {
+  const last = stat.trim().split('\n').at(-1) ?? '';
+  return firstLine(last);
+}
+
+/** 大输出只给前 n 行，其余说一句还有多少行。 */
+function clipLines(text: string, n: number): string[] {
+  const all = text.trimEnd().split('\n');
+  return all.length <= n ? all : [...all.slice(0, n), `……还有 ${all.length - n} 行`];
 }
 
 function firstLine(text: string): string {

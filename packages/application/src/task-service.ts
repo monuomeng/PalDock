@@ -315,6 +315,7 @@ export class TaskService {
             auditOf: (runId) => this.runAudit(runId),
             deliveryOf: (approval) => this.deliveryOf(approval),
             requestsOf: (subtaskId) => this.store.agentRequests.ofSubtask(subtaskId),
+            handoffOf: (runId) => this.store.runs.getHandoff(runId),
           }) : undefined;
     return {
       plan,

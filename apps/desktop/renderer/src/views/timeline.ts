@@ -79,7 +79,7 @@ function link(e: TimelineEntry, waiting: ReadonlySet<string>): HTMLElement | nul
 
 function lines(text: string): (string | HTMLElement)[] {
   const [first, ...rest] = text.split('\n');
-  return rest.length === 0 ? [first ?? ''] : [first ?? '', h('details', {}, h('summary', {}, '说明'), ...rest.map((l) => h('p', {}, l)))];
+  return rest.length === 0 ? [first ?? ''] : [first ?? '', h('details', {}, h('summary', {}, '详情'), ...rest.map((l) => h('p', {}, l)))];
 }
 
 function jump(event: Event, id: string): void {
