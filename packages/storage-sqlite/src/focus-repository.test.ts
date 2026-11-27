@@ -4,7 +4,7 @@ import { openStore, type Store } from './index.js';
 let store: Store;
 afterEach(() => store?.close());
 
-describe('免打扰与投递记录（迁移 020）', () => {
+describe('免打扰与投递记录（迁移 022）', () => {
   it('免打扰只有一份：设置、改、结束都发 focus.changed；结束时间持久化', async () => {
     store = await openStore(':memory:', () => new Date('2026-11-26T10:00:00Z'));
     expect(store.focus.current()).toBeUndefined();

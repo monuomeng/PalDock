@@ -22,10 +22,11 @@ import { currentWorkspaceSchema } from './017-current-workspace.js';
 import { commitScopeSchema } from './018-commit-scope.js';
 import { approvalQuestionsSchema } from './019-approval-questions.js';
 import { wakeMessageSchema } from './020-wake-message.js';
-import { focusDeliveriesSchema } from './021-focus-deliveries.js';
-import { agentModelsSchema } from './022-agent-models.js';
-import { externalClientsSchema } from './023-external-clients.js';
-import { deliveryInterruptTimeSchema } from './024-delivery-interrupt-time.js';
+import { questionDecisionsSchema } from './021-question-decisions.js';
+import { focusDeliveriesSchema } from './022-focus-deliveries.js';
+import { agentModelsSchema } from './023-agent-models.js';
+import { externalClientsSchema } from './024-external-clients.js';
+import { deliveryInterruptTimeSchema } from './025-delivery-interrupt-time.js';
 
 export interface Migration {
   version: number;
@@ -55,10 +56,11 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 18, name: 'commit-scope', sql: commitScopeSchema },
   { version: 19, name: 'approval-questions', sql: approvalQuestionsSchema },
   { version: 20, name: 'wake-message', sql: wakeMessageSchema },
-  { version: 21, name: 'focus-deliveries', sql: focusDeliveriesSchema },
-  { version: 22, name: 'agent-models', sql: agentModelsSchema },
-  { version: 23, name: 'external-clients', sql: externalClientsSchema },
-  { version: 24, name: 'delivery-interrupt-time', sql: deliveryInterruptTimeSchema },
+  { version: 21, name: 'question-decisions', sql: questionDecisionsSchema },
+  { version: 22, name: 'focus-deliveries', sql: focusDeliveriesSchema },
+  { version: 23, name: 'agent-models', sql: agentModelsSchema },
+  { version: 24, name: 'external-clients', sql: externalClientsSchema },
+  { version: 25, name: 'delivery-interrupt-time', sql: deliveryInterruptTimeSchema },
 ];
 
 export interface MigrateResult {

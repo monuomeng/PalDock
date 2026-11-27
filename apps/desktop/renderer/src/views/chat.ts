@@ -120,7 +120,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
             : 'request' in item
               ? h('div', { class: 'message message-plan' }, gitCard(item, act))
               : questionOf(item.id)
-                ? questionMessage(item, questionOf(item.id)!, act)
+                ? questionMessage(item, questionOf(item.id)!, act, detail.gitOps)
                 : messageView(item),
         ),
         live ? h('div', { class: 'message message-assistant live' }, h('span', { class: 'hint' }, '协调助手 · 正在回复'), h('pre', { 'data-live-run': running!.runId! }, live)) : null,
@@ -213,7 +213,7 @@ function sidePanel(detail: ConversationDetail, asking: QuestionRecord | undefine
     { class: 'chat-side', 'aria-label': '正在问你与任务' },
     h('h2', {}, '正在问你'),
     asking
-      ? h('section', { class: 'asking', 'aria-label': '等你决定的问题' }, h('span', { class: 'kind-line' }, asking.author === 'host' ? 'PalDock 代问' : '协调助手'), h('p', {}, asking.text), questionView(asking, act))
+      ? h('section', { class: 'asking', 'aria-label': '等你决定的问题' }, h('span', { class: 'kind-line' }, asking.author === 'host' ? 'PalDock 代问' : '协调助手'), h('p', {}, asking.text), questionView(asking, act, detail.gitOps))
       : h('p', { class: 'empty' }, '现在没有要你决定的事。'),
     h('h2', {}, '这个对话的任务'),
     latest.size === 0
@@ -253,8 +253,8 @@ function sideTask({ plan, nodes }: PlanDetail): HTMLElement {
 }
 
 /** 问题那条消息：还在问时按钮在右栏，这里只提示；结束后显示结果。 */
-function questionMessage(m: MessageRecord, q: QuestionRecord, act: Act): HTMLElement {
+function questionMessage(m: MessageRecord, q: QuestionRecord, act: Act, gitOps: readonly GitOpRecord[]): HTMLElement {
   const view = messageView(m);
-  view.append(q.status === 'open' ? h('span', { class: 'question-note' }, '等你决定 · 在右侧点按钮，或直接回复') : questionView(q, act));
+  view.append(q.status === 'open' ? h('span', { class: 'question-note' }, '等你决定 · 在右侧点按钮，或直接回复') : questionView(q, act, gitOps));
   return view;
 }
