@@ -46,9 +46,21 @@ class FakeAdapter implements ChannelAdapter {
   async edit(_address: ChannelAddress, ref: string, card: Card) {
     this.edits.push({ ref, card });
   }
-  inbound(user: string, body: InboundEnvelope['body']) {
-    const address: ChannelAddress = { provider: 'feishu', account: this.account, tenant: 't1', chatId: `oc_${user}`, threadKey: '', kind: 'dm' };
+  inbound(user: string, body: InboundEnvelope['body'], kind: 'dm' | 'group' = 'dm') {
+    const address: ChannelAddress = { provider: 'feishu', account: this.account, tenant: 't1', chatId: kind === 'dm' ? `oc_${user}` : 'oc_group', threadKey: '', kind };
     this.sink!.inbound({ eventId: randomUUID(), address, sender: { externalId: `ou_${user}`, displayName: user }, body });
+  }
+  /** 在群里 @ 机器人说一句。 */
+  groupSay(user: string, text: string) {
+    this.inbound(user, { kind: 'text', text, mentionsBot: true }, 'group');
+  }
+  groupClick(user: string, token: string) {
+    this.inbound(user, { kind: 'action', token }, 'group');
+  }
+  /** 发到群里的卡片。 */
+  groupCards(): Card[] {
+    const refs = new Set(this.sent.filter((s) => s.chatId === 'oc_group').map((s) => s.ref));
+    return [...this.sent.filter((s) => s.chatId === 'oc_group').map((s) => s.card), ...this.edits.filter((e) => refs.has(e.ref)).map((e) => e.card)];
   }
   say(user: string, text: string, replyTo?: string) {
     this.inbound(user, { kind: 'text', text, mentionsBot: false, ...(replyTo ? { replyTo } : {}) });
@@ -195,7 +207,7 @@ beforeEach(async () => {
     publish,
     publishEphemeral: () => {},
     log,
-    limits: { outboxSpacingMs: 0, escalationScanMs: 30, outboxRetryBaseMs: 20, escalationWaitMs: 60 * 60 * 1000 },
+    limits: { outboxSpacingMs: 0, escalationScanMs: 30, outboxRetryBaseMs: 20, escalationWaitMs: 60 * 60 * 1000, inboundPerMinute: 100 },
   });
   coordinator.start();
   channels.start();
@@ -424,5 +436,65 @@ describe('P3 外部消息进主会话', () => {
     expect(store.db.all<{ action: string; target: string }>(`SELECT action, target FROM audit_log WHERE action = 'channel.switch'`)).toEqual([
       expect.objectContaining({ target: desk.sessionId }),
     ]);
+  });
+
+  it('Codex 复核 P1/P2：群里列会话、输错参数、尝试切换都看不到私人项目；照卡片指令或按钮能切到本群项目的会话', async () => {
+    // 私人项目 A（两个会话，带可识别的标题和最近一句话）、群项目 B（一个会话）
+    const privateRoot = join(root, 'private');
+    mkdirSync(privateRoot);
+    const a = store.tasks.ensureWorkspace('私人项目A', privateRoot).id;
+    const secret = coordinator.newSession(a, '私密会话甲');
+    coordinator.newSession(a, '私密会话乙');
+    store.messages.append(secret.sessionId, 'user', '私密正文-XYZZY', null, null);
+    const b = coordinator.newSession(workspaceId, '群项目会话');
+
+    adapter.groupSay('wang', '/sessions');
+    const [group] = await until(() => channels.listGroups(), (g) => g.length === 1, '群会话');
+    // 群加白名单但还没定项目（有两个项目）：什么都不列
+    const allowed = store.channels.setConversation(group!.id, group!.version, { groupAllowed: true, defaultWorkspaceId: null }).record;
+    adapter.groupSay('wang', '/sessions');
+    const noScope = await until(() => adapter.groupCards(), (c) => c.length > 0, '群回复').then((c) => c.at(-1)!);
+    expect(noScope.title).toBe('这个群还没有设项目');
+    store.channels.setConversation(group!.id, allowed.version, { groupAllowed: true, defaultWorkspaceId: workspaceId });
+
+    const leaks = () => adapter.groupCards().flatMap((c) => [c.title, ...c.lines, ...c.buttons.map((x) => x.label)]).filter((l) => /私人项目A|私密会话|XYZZY/.test(l));
+    const groupCard = async (from: number) => until(() => adapter.groupCards().slice(from), (c) => c.length > 0, '群回复').then((c) => c.at(-1)!);
+    let from = adapter.groupCards().length;
+    adapter.groupSay('wang', '/sessions');
+    const listed = await groupCard(from);
+    expect(listed.title).toBe('会话');
+    const inB = coordinator.overview().filter((o) => o.session.workspaceId === workspaceId);
+    const index = inB.findIndex((o) => o.session.sessionId === b.sessionId) + 1;
+    expect(listed.lines).toContain(`${index}. repo · 群项目会话`);
+    expect(listed.lines.at(-1)).toBe('发送 /switch repo <编号> 切换，或点下面的按钮。');
+
+    // 输错参数、写别的项目名、用全局编号越界、查别的项目的任务和项目列表：都不提 A
+    for (const wrong of ['/switch 99', '/switch 私人项目A 1', '/switch abc', '/switch', '/projects', '/use 不存在的项目', '/tasks']) {
+      from = adapter.groupCards().length;
+      adapter.groupSay('wang', wrong);
+      await groupCard(from);
+    }
+    expect(leaks()).toEqual([]);
+    expect(session()).not.toBe(b.sessionId);
+
+    // 照卡片指令切到 B
+    from = adapter.groupCards().length;
+    adapter.groupSay('wang', `/switch repo ${index}`);
+    expect((await groupCard(from)).title).toBe('已切换到 repo · 群项目会话');
+    expect(store.channels.listGroups()[0]!.mainSessionId).toBe(b.sessionId);
+
+    // 按钮绑定会话 ID：切到 B 的另一个会话
+    const other = coordinator.newSession(workspaceId, '群项目会话二');
+    from = adapter.groupCards().length;
+    adapter.groupSay('wang', '/sessions');
+    const again = await groupCard(from);
+    const otherIndex = coordinator.overview().filter((o) => o.session.workspaceId === workspaceId).findIndex((o) => o.session.sessionId === other.sessionId) + 1;
+    const button = again.buttons.find((x) => x.label === `切到 ${otherIndex}`)!;
+    expect(again.buttons.every((x) => x.label !== `切到 ${index}`)).toBe(true);
+    from = adapter.groupCards().length;
+    adapter.groupClick('wang', button.token);
+    expect((await groupCard(from)).title).toBe('已切换到 repo · 群项目会话二');
+    expect(store.channels.listGroups()[0]!.mainSessionId).toBe(other.sessionId);
+    expect(leaks()).toEqual([]);
   });
 });

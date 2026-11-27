@@ -94,14 +94,24 @@ export function helpCard(group: boolean): Card {
 }
 
 /** /sessions（P4-07）：可以切换的会话，编号给 /switch 用；当前的标出来。 */
-export function sessionsCard(sessions: SessionOverview[], currentId: string | null, group: boolean): Card {
+/**
+ * /sessions 卡片：编号就是 /switch 用的编号（群里只有本群项目的会话，编号在这个列表里算）；前 5 个会话各带一个按钮，按钮绑定会话 ID。
+ * groupProject 非空表示在群里。
+ */
+export function sessionsCard(sessions: SessionOverview[], currentId: string | null, groupProject: string | null, tokenOf?: (sessionId: string) => string): Card {
   if (sessions.length === 0) return notice('还没有会话', '在电脑上的 PalDock 里打开对话页会建一个默认会话。');
   const lines = sessions.map((s, i) => {
     const last = s.last ? `：${clip(s.last.body.replace(/\s+/g, ' '), 30)}` : '';
     return `${i + 1}. ${s.workspaceName} · ${s.session.title}${s.session.sessionId === currentId ? '（当前）' : ''}${s.waiting ? '（在等你回答）' : ''}${last}`;
   });
-  lines.push(group ? '群里切换要写项目：/switch <项目名> [编号]' : '发送 /switch <编号> 切换；之后的消息进那个会话，回复也回到这里。');
-  return card('会话', 'info', lines);
+  lines.push(groupProject ? `发送 /switch ${groupProject} <编号> 切换，或点下面的按钮。` : '发送 /switch <编号> 切换，或点下面的按钮；之后的消息进那个会话，回复也回到这里。');
+  const buttons = tokenOf
+    ? sessions
+        .slice(0, 5)
+        .filter((s) => s.session.sessionId !== currentId)
+        .map((s) => button(`切到 ${sessions.indexOf(s) + 1}`, tokenOf(s.session.sessionId)))
+    : undefined;
+  return card('会话', 'info', lines, buttons);
 }
 
 /** /dnd 的回复：现在的免打扰（到几点、例外），或结束时的摘要。 */

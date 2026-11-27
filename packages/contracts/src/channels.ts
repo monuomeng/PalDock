@@ -151,6 +151,8 @@ export const CHANNEL_ACTION_KINDS = [
   'question_accept',
   'question_reject',
   'question_item',
+  /** /sessions 卡片上的「切到」：payload 是会话 ID，点的时候按会话的可见范围重新核对（P4-07，Codex 复核 P2）。 */
+  'switch_session',
 ] as const;
 export const ChannelActionKind = z.enum(CHANNEL_ACTION_KINDS);
 export type ChannelActionKind = z.infer<typeof ChannelActionKind>;

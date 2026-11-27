@@ -65,7 +65,7 @@ export interface RemoteCommandsDeps {
 const refOf = (arg: string) => arg.replace(/^#/, '').toLowerCase().split('/').at(-1) ?? '';
 
 /** 群里只能看状态和建任务；继续、结束、取消、审批只在单聊（计划 P2-08、P2-10）。 */
-const GROUP_ACTIONS = new Set<ChannelActionRecord['kind']>(['create_task', 'dismiss']);
+const GROUP_ACTIONS = new Set<ChannelActionRecord['kind']>(['create_task', 'dismiss', 'switch_session']);
 const DM_ONLY_COMMANDS = new Set(['cancel', 'continue', 'done', 'dnd']);
 
 /** 一张确认卡片的编号：卡片上各按钮的共同目标，也是更新这张卡片的主题。 */
@@ -134,7 +134,7 @@ export class RemoteCommands implements InboundHandler {
       return this.say(ctx, notice(`已把你的回复交给协调助手（${noticeRef(question.noticeId)}）`, '它看完会在这里回复你。'));
     }
     const workspace = this.defaultWorkspace(ctx.conversation);
-    if (!workspace) return this.say(ctx, projectsCard(this.deps.store.tasks.listWorkspaces(), null));
+    if (!workspace) return this.say(ctx, this.noProjectCard(ctx));
     const sessionId = coordinator.externalSession(ctx.conversation, workspace.id);
     const summary =
       question && 'candidates' in question
@@ -201,11 +201,11 @@ export class RemoteCommands implements InboundHandler {
       case 'help':
         return this.say(ctx, helpCard(group));
       case 'projects':
-        return this.say(ctx, projectsCard(this.deps.store.tasks.listWorkspaces(), ctx.conversation.defaultWorkspaceId));
+        return this.say(ctx, projectsCard(this.visibleWorkspaces(ctx), ctx.conversation.defaultWorkspaceId));
       case 'use':
         return this.useWorkspace(ctx, arg);
       case 'tasks':
-        return this.say(ctx, tasksCard(this.deps.store.tasks.listTasks(this.limits.taskListSize), ctx.conversation.currentTaskId));
+        return this.say(ctx, tasksCard(this.visibleTasks(ctx), ctx.conversation.currentTaskId));
       case 'status':
         return this.withTask(ctx, arg, (task) => {
           const detail = this.deps.tasks.getTask(task.id);
@@ -223,7 +223,7 @@ export class RemoteCommands implements InboundHandler {
       case 'dnd':
         return this.focusCommand(ctx, arg);
       case 'sessions':
-        return this.say(ctx, sessionsCard(this.switchable(), ctx.conversation.mainSessionId, group));
+        return this.sessionsList(ctx);
       case 'switch':
         return this.switchSession(ctx, arg);
       default:
@@ -231,43 +231,93 @@ export class RemoteCommands implements InboundHandler {
     }
   }
 
-  /** 可以切换的会话：所有项目的协调助手主会话（编号按这个顺序）。 */
-  private switchable() {
-    return this.deps.coordinator?.overview().slice(0, 30) ?? [];
+  /**
+   * 群聊能看到的范围（Codex 复核 P1）：只有这个群的项目。单聊返回 undefined（不限）；群还没定项目时返回 null，什么都不列，
+   * 免得把私人项目的名字、会话标题和最近的话发到群里。
+   */
+  private groupScope(ctx: InboundContext): WorkspaceRecord | null | undefined {
+    if (ctx.conversation.kind !== 'group') return undefined;
+    return this.defaultWorkspace(ctx.conversation) ?? null;
+  }
+
+  private visibleWorkspaces(ctx: InboundContext): WorkspaceRecord[] {
+    const scope = this.groupScope(ctx);
+    return scope === undefined ? this.deps.store.tasks.listWorkspaces() : scope ? [scope] : [];
+  }
+
+  private visibleTasks(ctx: InboundContext) {
+    const scope = this.groupScope(ctx);
+    const { tasks } = this.deps.store;
+    if (scope === undefined) return tasks.listTasks(this.limits.taskListSize);
+    return scope ? tasks.listTasksOfWorkspace(scope.id, this.limits.taskListSize) : [];
+  }
+
+  /** 没有可用项目时的回复：单聊列出项目；群里不列（只说怎么设）。 */
+  private noProjectCard(ctx: InboundContext): Card {
+    if (ctx.conversation.kind === 'group') return notice('这个群还没有设项目', '发送 /use <项目名> 设置，或在电脑上设置。');
+    return projectsCard(this.deps.store.tasks.listWorkspaces(), null);
+  }
+
+  /** 可以切换的会话：单聊是所有项目的协调助手主会话，群里只有本群项目的；卡片编号、/switch 编号和按钮都用这一份列表。 */
+  private switchable(ctx: InboundContext) {
+    const all = this.deps.coordinator?.overview() ?? [];
+    const scope = this.groupScope(ctx);
+    const visible = scope === undefined ? all : scope ? all.filter((s) => s.session.workspaceId === scope.id) : [];
+    return visible.slice(0, 30);
+  }
+
+  /** /sessions：列表加每个会话一个「切到」按钮（按钮绑定会话 ID，不靠编号）。 */
+  private sessionsList(ctx: InboundContext): InboundOutcome {
+    const scope = this.groupScope(ctx);
+    if (scope === null) return this.say(ctx, this.noProjectCard(ctx));
+    const sessions = this.switchable(ctx);
+    const proposal = newProposalId();
+    const token = (sessionId: string) =>
+      this.channels.createAction({ conversationId: ctx.conversation.id, kind: 'switch_session', targetId: proposal, payload: sessionId, ttlMs: this.limits.confirmActionTtlMs }).token;
+    return this.say(ctx, sessionsCard(sessions, ctx.conversation.mainSessionId, scope?.name ?? null, token), proposal);
   }
 
   /**
-   * /switch（P4-07，2026-11-26 已定）：单聊 `/switch <编号>`；群聊必须写项目 `/switch <项目名> [编号]`（编号是这个项目里的第几个会话，缺省第一个）。
-   * 不带参数显示当前会话。只有已绑定的账号能走到这里；每次切换写审计，旧会话里还在问你的问题提醒一句。
+   * /switch（P4-07，2026-11-26 已定）：单聊 `/switch <编号>`；群里 `/switch <编号>` 或 `/switch <本群项目名> <编号>`，编号都是 /sessions 卡片上的编号。
+   * 群里只能切到本群项目的会话，错误提示也不提别的项目。不带参数显示当前会话。只有已绑定的账号能走到这里；每次切换写审计，旧会话里还在问你的问题提醒一句。
    */
   private switchSession(ctx: InboundContext, arg: string): InboundOutcome {
+    const { conversation } = ctx;
+    const { store } = this.deps;
+    const scope = this.groupScope(ctx);
+    if (scope === null) return this.say(ctx, this.noProjectCard(ctx));
+    const current = conversation.mainSessionId ? store.coordinator.getMainSession(conversation.mainSessionId) : undefined;
+    const shown = current && (!scope || current.workspaceId === scope.id) ? current : undefined;
+    if (!arg) {
+      const name = (id: string) => store.tasks.getWorkspace(id)?.name ?? '';
+      if (shown) return this.say(ctx, notice(`当前会话：${name(shown.workspaceId)} · ${shown.title}`, '发送 /sessions 列出可以切换的会话。'));
+      return this.say(ctx, notice(current ? '当前会话不在本群的项目里' : '还没有会话', '发送 /sessions 列出可以切换的会话。'));
+    }
+    const all = this.switchable(ctx);
+    const parts = arg.split(/\s+/);
+    const index = /^\d+$/.test(parts.at(-1) ?? '') ? Number(parts.pop()) : undefined;
+    const project = parts.join(' ');
+    if (scope && project && project !== scope.name) {
+      return this.say(ctx, notice(`群里只能切到「${scope.name}」的会话`, `例如 /switch ${scope.name} 1；发送 /sessions 查看。`));
+    }
+    const target = index !== undefined && (scope || !project) ? all[index - 1] : undefined;
+    if (!target) return this.sessionsList(ctx);
+    return this.switchTo(ctx, target, shown);
+  }
+
+  private switchTo(ctx: InboundContext, target: ReturnType<RemoteCommands['switchable']>[number], shown: { sessionId: string; title: string } | undefined): InboundOutcome {
     const { conversation, account } = ctx;
     const { store } = this.deps;
-    const current = conversation.mainSessionId ? store.coordinator.getMainSession(conversation.mainSessionId) : undefined;
-    const name = (id: string) => store.tasks.getWorkspace(id)?.name ?? '';
-    if (!arg) {
-      return this.say(ctx, current ? notice(`当前会话：${name(current.workspaceId)} · ${current.title}`, '发送 /sessions 列出可以切换的会话。') : notice('还没有会话', '直接发一句话会在默认项目里建一个；/sessions 列出已有的。'));
-    }
-    const all = this.switchable();
-    let target: (typeof all)[number] | undefined;
-    if (conversation.kind === 'group') {
-      const parts = arg.split(/\s+/);
-      const index = /^\d+$/.test(parts.at(-1) ?? '') && parts.length > 1 ? Number(parts.pop()) : 1;
-      const project = parts.join(' ');
-      const inProject = all.filter((s) => s.workspaceName === project);
-      if (inProject.length === 0) return this.say(ctx, notice('群里切换要写项目名', `例如 /switch ${all[0]?.workspaceName ?? '项目名'} 1。发送 /sessions 查看。`));
-      target = inProject[index - 1];
-    } else {
-      target = /^\d+$/.test(arg) ? all[Number(arg) - 1] : undefined;
-    }
-    if (!target) return this.say(ctx, sessionsCard(all, conversation.mainSessionId, conversation.kind === 'group'));
     if (target.session.sessionId === conversation.mainSessionId) return this.say(ctx, notice(`已经在「${target.workspaceName} · ${target.session.title}」里了`));
     const switched = this.channels.switchMainSession(conversation.id, target.session.sessionId, target.session.workspaceId);
     if (!switched) return this.say(ctx, warning('这个会话已经连着另一个聊天', '同一个会话只能连一个外部聊天；请选别的会话，或在电脑上新建一个。'));
     store.audit.append(`channel:${account.id}`, 'channel.switch', target.session.sessionId, `ok:${conversation.kind}`);
-    const pending = current && store.questions.openOf(current.sessionId);
     const lines = ['之后在这里说的话进这个会话，协调助手的回复也回到这里。'];
-    if (pending) lines.push(`原来的会话「${current.title}」里还有一个问题在等你回答，要回答请先 /switch 回去，或到电脑上处理。`);
+    const current = conversation.mainSessionId ? store.coordinator.getMainSession(conversation.mainSessionId) : undefined;
+    if (current && store.questions.openOf(current.sessionId)) {
+      const which = shown ? `「${shown.title}」` : '';
+      lines.push(`原来的会话${which}里还有一个问题在等你回答，要回答请先 /switch 回去，或到电脑上处理。`);
+    }
     return this.say(ctx, notice(`已切换到 ${target.workspaceName} · ${target.session.title}`, ...lines));
   }
 
@@ -287,10 +337,13 @@ export class RemoteCommands implements InboundHandler {
     return this.say(ctx, focusCard(view));
   }
 
+  /** /use：单聊按编号或项目名；群里只认完整的项目名，认不出也不列出项目。 */
   private useWorkspace(ctx: InboundContext, arg: string): InboundOutcome {
     const workspaces = this.deps.store.tasks.listWorkspaces();
+    const group = ctx.conversation.kind === 'group';
     const index = Number(arg);
-    const chosen = Number.isInteger(index) && index >= 1 ? workspaces[index - 1] : workspaces.find((w) => w.name === arg);
+    const chosen = !group && Number.isInteger(index) && index >= 1 ? workspaces[index - 1] : workspaces.find((w) => w.name === arg);
+    if (!chosen && group) return this.say(ctx, notice('没有这个项目', '群里请写完整的项目名：/use <项目名>。'));
     if (!chosen) return this.say(ctx, projectsCard(workspaces, ctx.conversation.defaultWorkspaceId));
     const { conversation } = ctx;
     const change = this.channels.setConversation(conversation.id, conversation.version, {
@@ -313,8 +366,11 @@ export class RemoteCommands implements InboundHandler {
     }
     const prefix = taskIdPrefix(ref);
     const matches = prefix ? this.deps.store.tasks.findTasksByIdPrefix(prefix, 2) : [];
-    if (matches.length !== 1) return this.say(ctx, notice(matches.length === 0 ? '没有找到这个任务' : '编号不唯一，请多写几位'));
-    return fn(matches[0]!);
+    const scope = this.groupScope(ctx);
+    // 群里只认本群项目的任务；别的项目的任务当作没有（不说它存在）
+    const visible = scope === undefined ? matches : matches.filter((t) => t.workspaceId === scope?.id);
+    if (visible.length !== 1) return this.say(ctx, notice(visible.length === 0 ? '没有找到这个任务' : '编号不唯一，请多写几位'));
+    return fn(visible[0]!);
   }
 
   /** /continue：不带参数列出最近的任务；带编号时设为当前任务，再带指令就直接继续。 */
@@ -368,9 +424,7 @@ export class RemoteCommands implements InboundHandler {
   /** 不以 / 开头的文字：在默认项目里新建任务，先发确认卡片（只有一个项目时直接用它）。 */
   private proposeTask(ctx: InboundContext, goal: string): InboundOutcome {
     const workspace = this.defaultWorkspace(ctx.conversation);
-    if (!workspace) {
-      return this.say(ctx, projectsCard(this.deps.store.tasks.listWorkspaces(), null));
-    }
+    if (!workspace) return this.say(ctx, this.noProjectCard(ctx));
     const proposal = newProposalId();
     const base = { conversationId: ctx.conversation.id, targetId: proposal, ttlMs: this.limits.confirmActionTtlMs };
     const confirm = this.channels.createAction({ ...base, kind: 'create_task', payload: JSON.stringify({ workspaceId: workspace.id, goal }) });
@@ -444,6 +498,15 @@ export class RemoteCommands implements InboundHandler {
       case 'select_task':
         this.say(ctx, taskHistoryCard(this.select(ctx, action.payload!), this.deps.now()));
         return;
+      case 'switch_session': {
+        // 按点的时候的范围重新核对：群项目改了、会话删了都不切
+        const target = this.switchable(ctx).find((s) => s.session.sessionId === action.payload);
+        if (!target) throw new CodedError('not_found', '这个会话已经不能切换了，请重新发送 /sessions');
+        const current = ctx.conversation.mainSessionId ? this.deps.store.coordinator.getMainSession(ctx.conversation.mainSessionId) : undefined;
+        const scope = this.groupScope(ctx);
+        this.switchTo(ctx, target, current && (!scope || current.workspaceId === scope.id) ? current : undefined);
+        return;
+      }
       case 'confirm_plan':
       case 'reject_plan':
         return this.decidePlan(ctx, action);
