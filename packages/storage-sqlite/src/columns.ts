@@ -24,7 +24,7 @@ export const COLUMNS = {
      check_confirmed_at AS checkConfirmedAt, origin_conversation_id AS originConversationId,
      continued_from_task_id AS continuedFromTaskId, integration_branch AS integrationBranch,
      integration_worktree AS integrationWorktree, integration_base AS integrationBase, kind,
-     stop_requested_at AS stopRequestedAt, stop_requested_by AS stopRequestedBy,
+     stop_requested_at AS stopRequestedAt, stop_requested_by AS stopRequestedBy, stop_session_id AS stopSessionId,
      version, created_at AS createdAt, updated_at AS updatedAt`,
   ),
   subtask: cols(

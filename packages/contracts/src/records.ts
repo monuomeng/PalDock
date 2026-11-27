@@ -78,6 +78,8 @@ export interface TaskRecord {
    */
   stopRequestedAt: string | null;
   stopRequestedBy: string | null;
+  /** 在哪个对话里叫停的（重启后的说明发回这里）；桌面按钮等没有对话的为 null。 */
+  stopSessionId: string | null;
   version: number;
   createdAt: string;
   updatedAt: string;

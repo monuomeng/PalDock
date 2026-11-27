@@ -47,7 +47,7 @@ const SQL = {
   markPrepared: `UPDATE subtasks SET prepared_at = ? WHERE id = ? AND prepared_at IS NULL`,
   // 停止意图只写一次（P4-21）：先到的时刻和来源为准，不改版本号（不和正在进行的状态变化抢版本）
   requestStop: `
-    UPDATE tasks SET stop_requested_at = ?1, stop_requested_by = ?2, updated_at = ?1
+    UPDATE tasks SET stop_requested_at = ?1, stop_requested_by = ?2, stop_session_id = ?4, updated_at = ?1
      WHERE id = ?3 AND stop_requested_at IS NULL`,
   // 叫停过、还要收拾的任务：还没结束，或有等核实退出的 Run。外层条件与部分索引 tasks_stop_requested 逐字一致
   stopsToSettle: `
@@ -245,9 +245,9 @@ export class TaskRepository implements TaskStorePort {
     this.db.run(SQL.markPrepared, this.clock.iso(), subtaskId);
   }
 
-  requestStop(taskId: string, by: string): PersistentEvent[] {
+  requestStop(taskId: string, by: string, sessionId: string | null = null): PersistentEvent[] {
     const source = by.slice(0, 100);
-    if (this.db.run(SQL.requestStop, this.clock.iso(), source, taskId) === 0) return [];
+    if (this.db.run(SQL.requestStop, this.clock.iso(), source, taskId, sessionId) === 0) return [];
     return [this.events.append(taskId, { type: 'task.stop_requested', payload: { by: source } })];
   }
 

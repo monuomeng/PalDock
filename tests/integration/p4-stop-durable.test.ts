@@ -150,7 +150,7 @@ async function boot(options: { restart?: { alive: boolean } } = {}): Promise<Ser
   plans = new PlanService({ store, scheduler, supervisor, publish });
   coordinator = new CoordinatorService({ store, supervisor, publish, log, intercept: (s, t, source, by) => stopper.intercept(s, t, source, by) });
   const tasks = new TaskService({ store, supervisor, scheduler, dataRoot, publish });
-  stopper = new StopService({ store, cancelTask: (id, by) => tasks.cancelTask(id, by), supervisor, sessionOfTask: (id) => coordinator.sessionOfTask(id), publish, log });
+  stopper = new StopService({ store, cancelTask: (id, by, sessionId) => tasks.cancelTask(id, by, sessionId), supervisor, sessionOfTask: (id) => coordinator.sessionOfTask(id), publish, log });
   if (report) {
     const recovery = new RecoveryService({ store, supervisor, scheduler, gate, coordinator, stops: stopper, processAlive: () => options.restart!.alive, publish, log });
     await recovery.recover(report);

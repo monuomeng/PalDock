@@ -8,7 +8,7 @@ import { roleName } from './task-service.js';
 export interface StopDeps {
   store: StorePort;
   /** TaskService.cancelTask：先写停止意图，再拦新派单和审批、撤销待批、中断 Run。by 是叫停来源。 */
-  cancelTask(taskId: string, by: string): void;
+  cancelTask(taskId: string, by: string, sessionId: string | null): void;
   supervisor: { cancel(subtaskId: string): boolean; isActive(subtaskId: string): boolean; liveRunId(subtaskId: string): string | undefined };
   /** 任务是哪个主会话提出的（CoordinatorService.sessionOfTask）。 */
   sessionOfTask(taskId: string): string | undefined;
@@ -162,7 +162,7 @@ export class StopService {
     if (taskMachine.isTerminal(task.status)) throw new CodedError('conflict', '任务已经结束');
     const sessionId = this.deps.sessionOfTask(taskId);
     if (!sessionId) {
-      this.deps.cancelTask(taskId, by);
+      this.deps.cancelTask(taskId, by, null);
       return false;
     }
     this.stop(sessionId, [taskId], by, true);
@@ -174,8 +174,9 @@ export class StopService {
    * runIds 是这次恢复里核实过退出的 Run。
    */
   reportAfterRestart(taskId: string, runIds: string[]): void {
-    const sessionId = this.deps.sessionOfTask(taskId);
     const task = this.deps.store.tasks.getTask(taskId);
+    // 发回叫停的那个对话；桌面按钮叫停的发到提出任务的对话
+    const sessionId = task?.stopSessionId ?? this.deps.sessionOfTask(taskId);
     if (!sessionId || !task) return;
     const lines = this.summary(task, { sessionId, runIds, revoked: [] });
     this.say(sessionId, [`PalDock 重启过。「${task.title}」重启前已经叫停，没有续做。`, ...lines].join('\n'));
@@ -195,7 +196,7 @@ export class StopService {
       const entry: Stopping = { sessionId, runIds, revoked };
       this.stopping.set(taskId, entry);
       try {
-        this.deps.cancelTask(taskId, by);
+        this.deps.cancelTask(taskId, by, sessionId);
       } catch (error) {
         this.stopping.delete(taskId);
         if (strict) throw error;

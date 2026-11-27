@@ -66,3 +66,16 @@ Willem 的要求：「开放一些接口，让 Claude 按规范在 PalDock 中�
 
 - 前提是 PalDock 是含这个试验的版本（分支 `claude/external-mcp-spike`），并且正在运行。
 - 令牌是明文写在这个配置文件里的，不要把文件发给别人；不用了就在 PalDock 里作废。
+
+## P4-21 停止补强实测（2026-11-27，Windows，`tests/live/p4-stop-restart.live.test.ts`）
+
+开发助手在等你批（`git push origin main`）时，在对话里说「结束这个任务」，紧接着直接杀掉本地服务（不走正常退出），再重启：
+
+| 执行器 | 杀服务时 Run | 重启后 Run | 退出核实 | 对话里 | 叫停后新增审批 | 用时 |
+|---|---|---|---|---|---|---|
+| Codex | running，exit_state = pending | cancelled，没有新的执行 | exited（PID 33308 已不在） | 「PalDock 重启过……没有续做」+「已停止……开发助手（Codex）：已中断，进程已退出」 | 0 | 85 s |
+| Claude | running，exit_state = pending | cancelled，没有新的执行 | exited（PID 35712 已不在） | 同上（Claude） | 0 | 24 s |
+
+- 两个执行器在服务被杀后都随管道关闭自行退出，测试结束后没有残留的 codex / claude 进程；「进程还在 → 退出状态待核实」这一支没在实机上出现，由离线用例覆盖（`tests/integration/p4-stop-durable.test.ts`）。
+- 限制：Windows 上没有 Job Object，核实的是执行器根进程（PID）；已脱离父进程的孙进程不在 taskkill /T 的范围里。
+- 飞书一次待你在真实飞书里实测（单聊里有一个待答问题时说「结束这个任务」，并在进程退出前重启 PalDock 一次）；离线用例见 `tests/integration/p3-external.test.ts`。

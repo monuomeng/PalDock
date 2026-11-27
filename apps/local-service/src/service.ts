@@ -206,7 +206,7 @@ export class LocalService {
       // 停止任务（P4-12）：对话里的「结束这个任务」和协调助手的 cancel_task 落到同一个宿主取消
       service.stopper = new StopService({
         store,
-        cancelTask: (taskId, by) => tasks.cancelTask(taskId, by),
+        cancelTask: (taskId, by, sessionId) => tasks.cancelTask(taskId, by, sessionId),
         supervisor: service.supervisor,
         sessionOfTask: (taskId) => service.coordinator.sessionOfTask(taskId),
         publish,

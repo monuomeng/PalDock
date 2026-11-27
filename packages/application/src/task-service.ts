@@ -343,7 +343,7 @@ export class TaskService {
    * 停止意图先落库（P4-21）：从这一刻起不再派工（监管器拒绝入队）、旧审批不再生效、迟到的回报不推进调度也不唤醒协调助手、
    * 重启后不续做；还在等回复的请示当场结束，排着的任务事件唤醒作废。「已经停完」另由各 Run 的退出核实证明。
    */
-  cancelTask(taskId: string, by = 'desktop'): void {
+  cancelTask(taskId: string, by = 'desktop', sessionId: string | null = null): void {
     const task = this.store.tasks.getTask(taskId);
     if (!task) throw new CodedError('not_found', '任务不存在');
     const subtask = this.store.tasks.getSubtaskOfTask(taskId);
@@ -356,7 +356,7 @@ export class TaskService {
     if (!taskMachine.isTerminal(task.status)) {
       this.publish(
         this.store.transaction(() => [
-          ...this.store.tasks.requestStop(taskId, by),
+          ...this.store.tasks.requestStop(taskId, by, sessionId),
           ...this.store.coordinator.dropTaskWakes(taskId, '任务已叫停'),
           ...this.store.agentRequests.cancelOfTask(taskId, '任务已叫停'),
         ]),

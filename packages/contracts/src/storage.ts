@@ -155,7 +155,7 @@ export interface TaskStorePort {
   /** 节点 worktree 已跑过准备命令（之后各次 Run 共用）。 */
   markPrepared(subtaskId: string): void;
   /** 写下停止意图（P4-21），只写一次：已写过的返回空（不改时刻和来源）。不改版本号。 */
-  requestStop(taskId: string, by: string): PersistentEvent[];
+  requestStop(taskId: string, by: string, sessionId?: string | null): PersistentEvent[];
   /** 叫停过、还要收拾的任务（P4-21）：还没结束，或有等核实退出的 Run。恢复时据此不续做、补核实退出。 */
   stopsToSettle(): TaskRecord[];
   createTask(input: NewTask): Change<CreatedTask>;
