@@ -28,6 +28,33 @@ export const MCP_TOOLS = {
       })
       .strict(),
   },
+  ask_coordinator: {
+    roles: SPECIALISTS,
+    description:
+      '卡在一个要别人拿主意的判断上（需求有两种理解、要不要扩大范围、上游交付和说明对不上）时，原话请示协调助手。' +
+      '返回请示编号；接着用 get_reply 等回复（最多等 2 分钟，没回复就按你最稳妥的理解继续，并在 submit_result 里写明）。不要用它要权限：权限照常由执行器申请。',
+    args: z.object({ question: z.string().trim().min(1).max(2000).describe('请示原话：卡在哪、有哪几种做法、你倾向哪种') }).strict(),
+  },
+  get_reply: {
+    roles: SPECIALISTS,
+    description: '等 ask_coordinator 那条请示的回复：有回复返回原话；超时返回 pending（可以再等一次，或按自己的判断继续）；任务已叫停返回 cancelled，这时停下。',
+    args: z
+      .object({
+        requestId: z.string().trim().min(1).max(40).describe('ask_coordinator 返回的请示编号（例如 R-1a2b3c4d）'),
+        waitSeconds: z.number().int().min(0).max(120).default(60).describe('最多等多少秒'),
+      })
+      .strict(),
+  },
+  answer_request: {
+    roles: COORDINATOR,
+    description: '回复专业助手的请示（代批席位里会把请示原话和编号给你）：直接给结论和理由；要用户拿主意的，先用 notify_user 问用户，再按用户的话回复。每条请示只回一次。',
+    args: z
+      .object({
+        requestId: z.string().trim().min(1).max(40).describe('请示编号'),
+        answer: z.string().trim().min(1).max(4000).describe('回复原话'),
+      })
+      .strict(),
+  },
   submit_review: {
     roles: REVIEWER,
     description: '审阅结束时交结论：accept 通过，或 rework 退回并写明要改什么。只有审阅这次交付的 Run 能交，每次只能交一份。',

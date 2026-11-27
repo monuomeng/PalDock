@@ -169,7 +169,8 @@ export interface PlanNodeView {
  */
 export interface TimelineEntry {
   at: string;
-  kind: 'dispatch' | 'request' | 'decision' | 'auto' | 'delivery' | 'review' | 'stop';
+  /** ask / reply：助手之间的请示和回复（原话，ref 是请示编号）。 */
+  kind: 'dispatch' | 'request' | 'decision' | 'auto' | 'delivery' | 'review' | 'stop' | 'ask' | 'reply';
   from: string;
   to: string | null;
   text: string;

@@ -251,7 +251,7 @@ fieldset.pet-settings label { font-weight: normal; }
 .timeline-entries { list-style: none; padding: 0; margin: 0; }
 .timeline-entries li { border-left: 2px solid var(--border); padding: 2px 0 6px 10px; margin-left: 4px; }
 .timeline-entries li p { margin: 2px 0; }
-.timeline-request, .timeline-stop { border-left-color: var(--warn-fg) !important; }
+.timeline-request, .timeline-stop, .timeline-ask { border-left-color: var(--warn-fg) !important; }
 .timeline-decision, .timeline-auto { border-left-color: var(--ok) !important; }
 .timeline-entries .ref { font-size: 12px; }
 .timeline-states .badge { margin-left: 6px; padding: 0 6px; border-radius: 8px; font-size: 12px; background: var(--warn-bg); color: var(--warn-fg); }

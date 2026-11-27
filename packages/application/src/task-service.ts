@@ -310,7 +310,12 @@ export class TaskService {
         return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, gaps, runs, ...(stopping ? { stopping } : {}) };
       });
     // 团队动态（P4-16）：确认后才有记录
-    const timeline = nodes.some((n) => n.subtask) ? teamTimeline(nodes, (role) => roleName(this.store, role), (runId) => this.runAudit(runId), (approval) => this.deliveryOf(approval)) : undefined;
+    const timeline = nodes.some((n) => n.subtask) ? teamTimeline(nodes, {
+            nameOf: (role) => roleName(this.store, role),
+            auditOf: (runId) => this.runAudit(runId),
+            deliveryOf: (approval) => this.deliveryOf(approval),
+            requestsOf: (subtaskId) => this.store.agentRequests.ofSubtask(subtaskId),
+          }) : undefined;
     return {
       plan,
       nodes,
@@ -336,6 +341,8 @@ export class TaskService {
   cancelTask(taskId: string): void {
     const task = this.store.tasks.getTask(taskId);
     if (!task) throw new CodedError('not_found', '任务不存在');
+    // 叫停优先：还在等回复的请示当场结束，等回复的助手拿到 cancelled 就停下，晚到的回复不被采纳
+    if (!taskMachine.isTerminal(task.status)) this.publish(this.store.agentRequests.cancelOfTask(taskId, '任务已叫停'));
     const subtask = this.store.tasks.getSubtaskOfTask(taskId);
     if (!subtask) return this.cancelGraph(task);
     this.assertNotCommitting(subtask.id);

@@ -19,6 +19,7 @@ import type { AutoDecisionRecord, AutoPolicy, PlanNodeEdit, RecoveryItem } from 
 import type { RoleSessionStorePort } from './role-sessions.js';
 import type { ProjectSettingsStorePort } from './project-settings.js';
 import type { GrantOp, GrantStorePort } from './grants.js';
+import type { AgentRequestStorePort } from './agent-requests.js';
 import type { QuestionStorePort } from './questions.js';
 import type { GitStorePort } from './git-ops.js';
 import type { GateStage, GraphNode, MergeOpRecord, MergePhase, PlanNodeInput, PlanNodeRecord, PlanRecord } from './plans.js';
@@ -500,6 +501,7 @@ export interface StorePort {
   questions: QuestionStorePort;
   focus: FocusStorePort;
   externalClients: ExternalClientStorePort;
+  agentRequests: AgentRequestStorePort;
   /** 多个写入合成一个事务（内层用 SAVEPOINT）。 */
   transaction<T>(fn: () => T): T;
   interruptActiveWork(reason: string): RecoveryReport;

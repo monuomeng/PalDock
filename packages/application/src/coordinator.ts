@@ -303,6 +303,20 @@ export class CoordinatorService {
             `${approval.fingerprint ? '；同一任务里同范围的后续请求也可以放行时 scope 填 task' : ''}。`,
         };
       }
+      case 'agent_request.created': {
+        // 专业助手的请示（P4-16）：同样在代批席位里开独立的协调回合，原话和编号一起给它；主对话不出声
+        const request = store.agentRequests.get(event.aggregateId);
+        const subtask = request && store.tasks.getSubtask(request.subtaskId);
+        const task = subtask && store.tasks.getTask(subtask.taskId);
+        if (!request || request.status !== 'open' || !subtask || !task) return undefined;
+        const desk = store.coordinator.delegateSession(task.workspaceId);
+        this.deps.publish(desk.events);
+        const who = subtask.planId ? `节点「${nodeTitle(store, subtask)}」的${request.fromRole}` : `任务「${task.title}」的${request.fromRole}`;
+        return {
+          sessionId: desk.record.sessionId,
+          summary: `请示 ${request.id}（任务 #${taskRef(task.id)}「${task.title}」，${who}）原话：\n「${request.body}」\n请用 answer_request（requestId=${request.id}）原话回复。`,
+        };
+      }
       case 'subtask.status_changed': {
         if (event.payload.to !== 'blocked') return undefined;
         const node = this.nodeTitle(event.aggregateId);

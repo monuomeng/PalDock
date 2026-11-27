@@ -1,3 +1,4 @@
+import { AgentRequestRepository } from './agent-request-repository.js';
 import { GrantRepository } from './grant-repository.js';
 import { join } from 'node:path';
 import type { PersistentEvent, RecoveryItem, RecoveryReport, StorePort } from '@paldock/contracts';
@@ -69,6 +70,7 @@ export interface Store extends StorePort {
   questions: QuestionRepository;
   focus: FocusRepository;
   externalClients: ExternalClientRepository;
+  agentRequests: AgentRequestRepository;
   migration: MigrateResult;
   /** 中断所有未结束的工作（启动恢复、正常退出前）。 */
   interruptActiveWork(reason: string): RecoveryReport;
@@ -111,6 +113,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     questions: new QuestionRepository(db, events, clock),
     focus: new FocusRepository(db, events, clock),
     externalClients: new ExternalClientRepository(db, clock),
+    agentRequests: new AgentRequestRepository(db, events, clock),
     migration,
     interruptActiveWork: (reason) => interruptActiveWork(db, events, clock, reason),
     recordRecovery: ({ kind, targetId, outcome, detail }) =>

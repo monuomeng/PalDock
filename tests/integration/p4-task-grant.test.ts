@@ -278,6 +278,41 @@ describe('任务代批（P4-15）', () => {
     await until(() => store.grants.exceptions(taskId), (e) => e.length === 0, '例外失效');
   });
 
+  it('助手之间的请示：原话交给代批席位、主对话不出声；回复原话按编号回到发问的助手；团队动态两句都在；叫停后请示结束、晚到的回复不被采纳', async () => {
+    await setup({ coordinatorLoop: true });
+    const { run, taskId } = await startNode('tester', () => codex);
+    const tester = gateway.authenticate(gateway.issue(run.request.runId, 'tester', 60_000))!;
+    const question = '验收脚本里蛇撞墙算失败还是穿墙？README 两处说法不一样，我倾向按「撞墙失败」测。';
+    const { requestId } = gateway.call(tester, 'ask_coordinator', { question }) as { requestId: string };
+    expect(requestId).toMatch(/^R-[0-9a-f]{8}$/);
+    const deskTurn = await until(() => claude.runs.find((r) => r.request.prompt.includes('answer_request')), (r) => r !== undefined, '代批席位接到请示');
+    expect(deskTurn.request.prompt).toContain(`请示 ${requestId}`);
+    expect(deskTurn.request.prompt).toContain(question);
+    // 主对话不出声：没有唤醒，没有新消息
+    expect(store.coordinator.nextPendingWake(main.sessionId)).toBeUndefined();
+    expect(store.coordinator.recentMessages(main.sessionId, 10)).toEqual([]);
+
+    const reply = gateway.call(tester, 'get_reply', { requestId, waitSeconds: 10 }) as Promise<{ status: string; answer?: string }>;
+    const desk = gateway.authenticate(gateway.issue(deskTurn.request.runId, 'coordinator', 60_000))!;
+    const answer = '按撞墙失败测，README 第二处是旧说法；在交付里注明。';
+    gateway.call(desk, 'answer_request', { requestId, answer });
+    deskTurn.succeed();
+    expect(await reply).toEqual({ status: 'answered', answer });
+    expect(() => gateway.call(desk, 'answer_request', { requestId, answer: '再回一次' })).toThrow(/已经回复过了/);
+
+    const entries = tasks.getTask(taskId).plan!.timeline!.entries;
+    expect(entries.find((e) => e.kind === 'ask')).toMatchObject({ from: '测试助手', to: '协调助手', ref: requestId, text: `请示 ${requestId}：${question}` });
+    expect(entries.find((e) => e.kind === 'reply')).toMatchObject({ from: '协调助手', to: '测试助手', ref: requestId, text: `回复 ${requestId}：${answer}` });
+
+    // 第二条请示还没回复时叫停：等回复的拿到 cancelled，晚到的回复被拒
+    const second = (gateway.call(tester, 'ask_coordinator', { question: '要不要顺便测暂停键？' }) as { requestId: string }).requestId;
+    expect(tasks.getTask(taskId).plan!.timeline!.states[0]).toMatchObject({ waitingOn: '协调助手', next: `协调助手回复请示 ${second}` });
+    const waiting = gateway.call(tester, 'get_reply', { requestId: second, waitSeconds: 10 }) as Promise<{ status: string }>;
+    tasks.cancelTask(taskId);
+    expect((await waiting).status).toBe('cancelled');
+    expect(() => gateway.call(desk, 'answer_request', { requestId: second, answer: '测' })).toThrow();
+  });
+
   it('代批席位真的开一轮独立的协调回合：主对话的协调助手正忙也不排队；这一轮没给决定就交回给你', async () => {
     await setup({ coordinatorLoop: true });
     const { run } = await startNode('tester', () => codex);

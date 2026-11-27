@@ -110,6 +110,9 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   }),
   /** 审批已升级到外部单聊；聚合 ID 为 approvalId。 */
   z.object({ type: z.literal('approval.escalated'), payload: z.object({ channels: z.array(ChannelProvider) }) }),
+  /** 助手之间的请示（P4-16）；聚合 ID 为请示编号。 */
+  z.object({ type: z.literal('agent_request.created'), payload: z.object({ taskId: Id, runId: Id }) }),
+  z.object({ type: z.literal('agent_request.closed'), payload: z.object({ status: z.enum(['answered', 'cancelled']) }) }),
   /** 项目设置（远程审批等级）变更；聚合 ID 为 workspaceId。 */
   z.object({ type: z.literal('workspace.settings_changed'), payload: z.object({ remoteApprovalLevel: RemoteApprovalLevel }) }),
   /** 服务启动时恢复了一项 P3 的中间状态（节点的 Run、审阅、合并、唤醒、通知、调度）；聚合 ID 为对象 ID。 */

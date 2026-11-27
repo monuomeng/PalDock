@@ -10,6 +10,8 @@ const KIND_LABEL: Record<TimelineEntry['kind'], string> = {
   delivery: '交付',
   review: '审阅',
   stop: '停止',
+  ask: '请示',
+  reply: '回复',
 };
 
 const DELIVERY_LABEL = { not_delivered: '还没问到你', waiting_you: '等你回答', failed: '外发失败' } as const;

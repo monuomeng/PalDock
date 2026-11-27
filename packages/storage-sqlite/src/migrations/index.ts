@@ -29,6 +29,7 @@ import { externalClientsSchema } from './024-external-clients.js';
 import { deliveryInterruptTimeSchema } from './025-delivery-interrupt-time.js';
 import { grantsSchema } from './026-grants.js';
 import { delegationSchema } from './027-delegation.js';
+import { agentRequestsSchema } from './028-agent-requests.js';
 
 export interface Migration {
   version: number;
@@ -65,6 +66,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 25, name: 'delivery-interrupt-time', sql: deliveryInterruptTimeSchema },
   { version: 26, name: 'grants', sql: grantsSchema },
   { version: 27, name: 'delegation', sql: delegationSchema },
+  { version: 28, name: 'agent-requests', sql: agentRequestsSchema },
 ];
 
 export interface MigrateResult {

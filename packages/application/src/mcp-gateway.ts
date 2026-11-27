@@ -14,7 +14,7 @@ import {
 import { createToken } from '@paldock/platform';
 import type { CoordinatorService } from './coordinator.js';
 import type { DeliveryService } from './delivery.js';
-import { taskIdPrefix } from '@paldock/domain';
+import { taskIdPrefix, taskMachine } from '@paldock/domain';
 import type { PlanService } from './plan-service.js';
 import type { ApprovalConversation } from './approval-conversation.js';
 import type { GitOpsService } from './git-ops.js';
@@ -203,8 +203,63 @@ export class McpGateway {
       }
       case 'set_focus':
         return this.setFocus(args as McpToolArgs<'set_focus'>);
+      case 'ask_coordinator':
+        return this.askCoordinator(caller, (args as McpToolArgs<'ask_coordinator'>).question);
+      case 'get_reply': {
+        const { requestId, waitSeconds } = args as McpToolArgs<'get_reply'>;
+        return this.getReply(caller, requestId, waitSeconds);
+      }
+      case 'answer_request': {
+        const { requestId, answer } = args as McpToolArgs<'answer_request'>;
+        return this.answerRequest(caller, requestId, answer);
+      }
     }
     throw new CodedError('bad_request', `没有工具 ${tool}`);
+  }
+
+  /** 请示（P4-16）：记下原话和编号，交给项目的代批席位；主对话不出声。 */
+  private askCoordinator(caller: McpCaller, question: string) {
+    const { store } = this.deps;
+    const run = store.runs.getRun(caller.runId);
+    const subtask = run && store.tasks.getSubtask(run.subtaskId);
+    const task = subtask && store.tasks.getTask(subtask.taskId);
+    if (!run || !subtask || !task) throw new CodedError('not_found', '找不到这次执行所在的任务');
+    if (taskMachine.isTerminal(task.status)) throw new CodedError('conflict', '任务已经结束，不能再请示');
+    const { record, events } = store.agentRequests.create({ taskId: task.id, subtaskId: subtask.id, runId: run.id, fromRole: caller.role, body: question });
+    this.deps.publish(events);
+    return { requestId: record.id, next: `已交给协调助手；用 get_reply（requestId=${record.id}）等回复` };
+  }
+
+  /** 等回复：每半秒看一次，直到有回复、被取消、令牌作废或超时。只能取自己这个节点的请示（续做的 Run 也能取）。 */
+  private async getReply(caller: McpCaller, requestId: string, waitSeconds: number) {
+    const { store } = this.deps;
+    const own = store.runs.getRun(caller.runId)?.subtaskId;
+    const first = store.agentRequests.get(requestId);
+    if (!first || first.subtaskId !== own) throw new CodedError('not_found', `没有这条请示：${requestId}`);
+    const now = this.deps.now ?? Date.now;
+    const deadline = now() + waitSeconds * 1000;
+    for (;;) {
+      const request = store.agentRequests.get(requestId)!;
+      if (request.status === 'answered') return { status: 'answered', answer: request.answer };
+      if (request.status === 'cancelled') return { status: 'cancelled', reason: request.answer, next: '任务已结束，停下' };
+      if (!this.stillValid(caller)) return { status: 'cancelled', reason: '这次执行已结束', next: '停下' };
+      if (now() >= deadline) return { status: 'pending', next: '还没回复：可以再等一次，或按最稳妥的理解继续，并在 submit_result 里写明' };
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+
+  /** 协调助手回复请示：只能回自己项目里的、还开着的那条，只回一次。 */
+  private answerRequest(caller: McpCaller, requestId: string, answer: string) {
+    const { store } = this.deps;
+    const request = store.agentRequests.get(requestId);
+    const own = store.runs.getRun(caller.runId);
+    const ownTask = own && store.tasks.getSubtask(own.subtaskId);
+    const workspace = ownTask && store.tasks.getTask(ownTask.taskId)?.workspaceId;
+    if (!request || store.tasks.getTask(request.taskId)?.workspaceId !== workspace) throw new CodedError('not_found', `没有这条请示：${requestId}`);
+    const change = store.agentRequests.answer(requestId, answer, caller.runId);
+    if (!change) throw new CodedError('conflict', request.status === 'answered' ? '这条请示已经回复过了' : '这条请示已经结束（任务叫停或结束）');
+    this.deps.publish(change.events);
+    return { requestId, status: 'answered', next: '回复已交给发起请示的助手' };
   }
 
   private setFocus({ minutes, silent, exceptProjects, exceptTasks }: McpToolArgs<'set_focus'>) {
