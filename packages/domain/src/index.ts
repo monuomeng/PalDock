@@ -11,3 +11,4 @@ export * from './git-hunks.js';
 export * from './read-access.js';
 export * from './focus.js';
 export * from './task-grant.js';
+export * from './markdown.js';

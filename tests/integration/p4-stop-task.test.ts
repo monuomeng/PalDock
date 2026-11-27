@@ -16,6 +16,8 @@ interface FakeRun {
   ended: boolean;
   ask(request: Omit<RuntimeApprovalRequest, 'nativeRequestId'>): Promise<string>;
   succeed(text?: string): void;
+  /** 流式输出一段（不结束这一轮）。 */
+  speak(text: string): void;
 }
 
 class FakeRuntime implements RuntimeAdapter {
@@ -45,9 +47,13 @@ class FakeRuntime implements RuntimeAdapter {
       succeed: (text = '好的') => {
         if (run.ended) return;
         run.ended = true;
-        onEvent({ type: 'output_delta', text });
+        if (text) onEvent({ type: 'output_delta', text });
         begin();
         onEvent({ type: 'completed', finalMessage: text });
+      },
+      speak: (text) => {
+        begin();
+        onEvent({ type: 'output_delta', text });
       },
     };
     this.runs.push(run);
@@ -138,6 +144,8 @@ async function setup(options: { hostFallbackMs?: number } = {}) {
     publish,
     publishEphemeral: () => {},
     log,
+    // 检查点间隔调短：用来复现「回复中途停顿被拆成两条」
+    limits: { outputCheckpointMs: 20 },
   });
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   plans = new PlanService({ store, scheduler, publish });
@@ -233,6 +241,21 @@ describe('识别「结束这个任务」', () => {
     ['帮我写个结束页面', false],
   ])('%s → %s', (text, expected) => {
     expect(isStopIntent(text)).toBe(expected);
+  });
+});
+
+describe('协调助手的回复（2026-11-27 实测问题）', () => {
+  it('回复中途停顿超过检查点间隔，仍然只存成一条消息（外部渠道也就只发一张卡片）', async () => {
+    await setup();
+    say('先别做了，这个任务不用安排');
+    const turn = await coordinatorTurn(1);
+    turn.speak('已结束这项任务，未安排');
+    await new Promise((r) => setTimeout(r, 80));
+    turn.speak('开发、安装依赖或运行测试。');
+    turn.succeed('');
+    await until(() => store.coordinator.runningWake(main.sessionId), (w) => w === undefined, '这一轮结束');
+    const said = store.db.all<{ body: string; speaker: string | null }>(`SELECT body, speaker FROM messages WHERE session_id = ? AND role = 'assistant'`, main.sessionId);
+    expect(said).toEqual([{ body: '已结束这项任务，未安排开发、安装依赖或运行测试。', speaker: 'coordinator' }]);
   });
 });
 

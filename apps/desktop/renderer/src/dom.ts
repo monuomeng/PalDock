@@ -24,3 +24,22 @@ export function field<T extends HTMLInputElement | HTMLTextAreaElement>(root: Pa
   if (!el) throw new Error(`缺少表单项 ${selector}`);
   return el;
 }
+
+/**
+ * 协调助手写的 **粗体**、`行内代码` 显示成真的粗体和代码（2026-11-27 实测 Q18 记号原样显示）；只认这两种，其余原样，
+ * 仍然只用文本节点和 strong / code 元素，不解析 HTML。规则与 domain 的 richSegments 一致。
+ */
+export function rich(text: string): Child[] {
+  const out: Child[] = [];
+  let last = 0;
+  for (const m of text.matchAll(/\*\*(`[^`\n]+`|[^*\n]+?)\*\*|`([^`\n]+)`/g)) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    const bold = m[1];
+    const code = bold !== undefined ? /^`([^`\n]+)`$/.exec(bold)?.[1] : m[2];
+    if (bold !== undefined && code === undefined) out.push(h('strong', {}, bold));
+    else out.push(bold !== undefined ? h('strong', {}, h('code', {}, code!)) : h('code', {}, code!));
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}

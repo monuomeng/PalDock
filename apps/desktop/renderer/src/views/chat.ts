@@ -1,6 +1,6 @@
 import type { ConversationDetail, GitOpRecord, MainSessionRecord, MessageRecord, PlanDetail, QuestionRecord, SessionOverview, WakeRecord } from '@paldock/contracts';
 import { bridge, call } from '../api.js';
-import { h } from '../dom.js';
+import { h, rich } from '../dom.js';
 import { PLAN_LABEL, noticeRef, shortTime, time } from '../format.js';
 import { liveText } from '../live-output.js';
 import { chatLink, navigate, taskLink } from '../router.js';
@@ -160,7 +160,8 @@ function messageView(m: MessageRecord): HTMLElement {
     'div',
     { class: `message message-${m.role}` },
     h('span', { class: 'hint' }, `${m.role === 'user' ? '你' : m.role === 'system' ? 'PalDock' : '协调助手'}${m.channel ? `（来自${CHANNEL_NAME[m.channel]}）` : m.source && m.role === 'user' ? `（来自 ${m.source}）` : ''} · ${time(m.createdAt)}`),
-    h('pre', {}, m.body),
+    // 你的话原样显示；协调助手和 PalDock 写的认粗体和行内代码
+    h('pre', {}, ...(m.role === 'user' ? [m.body] : rich(m.body))),
   );
 }
 
@@ -232,7 +233,7 @@ function sidePanel(detail: ConversationDetail, asking: QuestionRecord | undefine
           {},
           h('summary', {}, `通知（${detail.notices.length}）`),
           ...detail.notices.map((n) =>
-            h('p', {}, h('strong', {}, `${noticeRef(n.id)}${n.kind === 'question' ? ' · 问题' : ''}：`), n.body, h('span', { class: 'hint' }, ` ${time(n.createdAt)}${n.escalatedAt ? ' · 已发到手机' : ''}${n.answeredAt ? ' · 已答' : ''}`)),
+            h('p', {}, h('strong', {}, `${noticeRef(n.id)}${n.kind === 'question' ? ' · 问题' : ''}：`), ...rich(n.body), h('span', { class: 'hint' }, ` ${time(n.createdAt)}${n.escalatedAt ? ' · 已发到手机' : ''}${n.answeredAt ? ' · 已答' : ''}`)),
           ),
         )
       : null,

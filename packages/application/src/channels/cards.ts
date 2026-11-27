@@ -16,7 +16,7 @@ import type {
   SessionOverview,
 } from '@paldock/contracts';
 import { noticeRef } from '@paldock/contracts';
-import { taskRef } from '@paldock/domain';
+import { plainFromMarkdown, taskRef } from '@paldock/domain';
 
 /**
  * 发到外部渠道的卡片文案。内容一律当纯文本（适配器不解析标记）；任务目标、执行器回复等都会截断，
@@ -271,7 +271,8 @@ export function taskProgressCard(
  */
 /** 协调助手在主会话里的回复，发回这个外部会话。 */
 export function coordinatorReplyCard(body: string): Card {
-  return card('协调助手', 'info', [clip(body, 3000)]);
+  // 渠道按纯文本发：协调助手写的 **粗体**、`代码` 去掉记号（2026-11-27 实测 Q18 原样显示了记号）
+  return card('协调助手', 'info', [clip(plainFromMarkdown(body), 3000)]);
 }
 
 /**
@@ -301,7 +302,7 @@ export function planDecidedCard(title: string, status: 'confirmed' | 'rejected' 
 /** 协调助手的通知或问题（桌面没人看时升级到单聊）；带编号，回复时带上它。 */
 export function noticeCard(notice: NoticeRecord): Card {
   const ref = noticeRef(notice.id);
-  const lines = [clip(notice.body, 1500)];
+  const lines = [clip(plainFromMarkdown(notice.body), 1500)];
   if (notice.kind === 'question') lines.push('', `回复时请带上编号 ${ref}，或到电脑上的 PalDock 对话里回答。`);
   return card(notice.kind === 'question' ? `协调助手的问题 · ${ref}` : `协调助手 · ${ref}`, notice.kind === 'question' ? 'warning' : 'info', lines);
 }
@@ -368,7 +369,7 @@ export function questionCard(
   blocked: readonly string[],
 ): Card {
   const sensitive = q.items.some((i) => i.sensitive);
-  const lines = sensitive ? [`协调助手在等你决定 ${q.items.length} 项，其中有敏感路径。`] : [clip(q.text, 800)];
+  const lines = sensitive ? [`协调助手在等你决定 ${q.items.length} 项，其中有敏感路径。`] : [clip(plainFromMarkdown(q.text), 800)];
   if (!sensitive && q.items.length > 1) lines.push(...q.items.map((i, n) => `${n + 1}. ${clip(i.label, 160)}`));
   lines.push(...blocked);
   const actions = [
@@ -380,7 +381,7 @@ export function questionCard(
 }
 
 export function questionClosedCard(q: QuestionRecord): Card {
-  const text = q.items.some((i) => i.sensitive) ? `${q.items.length} 项（含敏感路径）` : clip(q.text, 300);
+  const text = q.items.some((i) => i.sensitive) ? `${q.items.length} 项（含敏感路径）` : clip(plainFromMarkdown(q.text), 300);
   const how = q.status === 'replaced' ? '已被新的问题取代' : q.status === 'void' ? '已在别处处理' : '已处理';
   return card(`问题${how}`, 'info', [text, ...(q.result ? [clip(q.result, 300)] : [])]);
 }

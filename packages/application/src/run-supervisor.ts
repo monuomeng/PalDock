@@ -967,7 +967,9 @@ export class RunSupervisor {
         live.spoke = true;
         live.output += event.text;
         this.deps.publishEphemeral({ type: 'run.output_delta', runId: live.run.id, text: event.text });
-        live.flushTimer ??= setTimeout(() => this.flushOutput(live), this.limits.outputCheckpointMs);
+        // 协调助手的对话回复整轮存成一条（2026-11-27 实测：中途停顿超过检查点间隔会被拆成两条消息、两张卡片）；
+        // 桌面上的流式显示走临时事件，不受影响。专业助手的长输出照旧按检查点分段存
+        if (live.mode !== 'conversation') live.flushTimer ??= setTimeout(() => this.flushOutput(live), this.limits.outputCheckpointMs);
         return;
       case 'approval_request':
         if (event.request.writes?.length) live.writeRequests.set(event.request.nativeRequestId, event.request.writes);
