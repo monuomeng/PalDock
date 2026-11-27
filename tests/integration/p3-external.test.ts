@@ -159,6 +159,8 @@ let coordinator: CoordinatorService;
 let plans: PlanService;
 let integration: IntegrationService;
 let stopper: StopService;
+let gatewayRef: McpGateway;
+const gatewayOf = () => gatewayRef;
 let workspaceId: string;
 const logs: string[] = [];
 
@@ -189,6 +191,7 @@ beforeEach(async () => {
   const log = (message: string) => logs.push(message);
   const gateway = new McpGateway({ store, publish, plans: () => plans, coordinator: () => coordinator });
   runtime.gateway = gateway;
+  gatewayRef = gateway;
   supervisor = new RunSupervisor({
     store,
     runtimes: { claude: runtime },
@@ -278,7 +281,8 @@ describe('P3 外部消息进主会话', () => {
     const run = await coordRun(1);
     expect(run.request.prompt).toContain('用户说：\n帮我看看登录页能加记住我吗');
     const main = store.coordinator.getMainSession(session())!;
-    expect(main).toMatchObject({ title: '飞书 · wang', workspaceId });
+    // 2026-11-27 起不再单独建「飞书 · …」对话：项目里还没有会话时新建「默认会话」，之后桌面和飞书共用
+    expect(main).toMatchObject({ title: '默认会话', workspaceId });
     expect(store.coordinator.recentMessages(main.sessionId, 5)).toEqual([expect.objectContaining({ role: 'user', channel: 'feishu', body: '帮我看看登录页能加记住我吗' })]);
     // 不再直接弹「新建任务」
     expect(adapter.cards().some((c) => c.title === '新建任务？')).toBe(false);
@@ -294,7 +298,7 @@ describe('P3 外部消息进主会话', () => {
     await cardTitled('新建任务？');
     expect(runtime.of('协调')).toHaveLength(1);
     // 同一个外部会话沿用同一个主会话
-    expect(store.coordinator.mainSessions(workspaceId).filter((s) => s.title.startsWith('飞书'))).toHaveLength(1);
+    expect(store.coordinator.mainSessions(workspaceId)).toHaveLength(1);
   });
 
   it('对编号问题的回复：引用回复、Q 编号开头、只有一个待答问题，都交回提问方并标为已答', async () => {
@@ -384,6 +388,35 @@ describe('P3 外部消息进主会话', () => {
     expect(after).not.toContain('收到，已交给协调助手');
     expect(after.some((t) => t.startsWith('已把你的回复交给协调助手'))).toBe(false);
     expect(runtime.of('协调')).toHaveLength(1);
+  });
+
+  it('2026-11-27：桌面上发起的任务，在飞书单聊里叫停：不新建对话，回执写进原对话（标明来自飞书）并发回单聊；以前单独建的「飞书 · …」对话不再收新消息', async () => {
+    // 以前留下的渠道对话（保留数据，只是不再进新消息）
+    const legacy = store.coordinator.createMainSession(workspaceId, '飞书 · wang（旧）').record;
+    // 桌面「默认会话」里提出并确认的任务
+    const desk = store.coordinator.createMainSession(workspaceId, '默认会话').record;
+    store.messages.append(desk.sessionId, 'user', '加一个 c.txt');
+    const deskRun = store.runs.createRun({ subtaskId: desk.subtaskId, sessionId: desk.sessionId, runtime: 'claude' }).record.id;
+    const caller = gatewayOf().authenticate(gatewayOf().issue(deskRun, 'coordinator', 60_000))!;
+    const { planId, taskId } = gatewayOf().call(caller, 'propose_plan', { title: '加 c.txt', goal: 'g', nodes: [{ key: 'c', role: 'developer', title: '写 c', goal: '写 c.txt' }] }) as { planId: string; taskId: string };
+    await plans.confirm(planId, store.plans.getPlan(planId)!.version);
+    const dev = await until(() => runtime.of('写 c')[0], (r) => r !== undefined, '开发开始');
+    const sessionsBefore = store.coordinator.mainSessions(workspaceId).length;
+
+    adapter.say('wang', '结束这个任务');
+    await until(() => store.tasks.getTask(taskId)!.status, (s) => s === 'cancelled', '任务取消');
+    expect(dev!.ended).toBe(true);
+    // 没有新对话；飞书单聊连到了桌面的「默认会话」
+    expect(store.coordinator.mainSessions(workspaceId)).toHaveLength(sessionsBefore);
+    expect(store.channels.activeDirectConversations()[0]!.mainSessionId).toBe(desk.sessionId);
+    // 原对话里：你（来自飞书）说的话、PalDock 的回执
+    const said = store.db.all<{ role: string; body: string; channel: string | null }>(`SELECT role, body, channel FROM messages WHERE session_id = ? ORDER BY id`, desk.sessionId);
+    expect(said).toEqual(expect.arrayContaining([{ role: 'user', body: '结束这个任务', channel: 'feishu' }]));
+    await until(() => store.db.all<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'system'`, desk.sessionId).map((m) => m.body), (m) => m.some((b) => b.startsWith('已停止「加 c.txt」')), '原对话里有已停止');
+    // 回执也发回单聊，署名 PalDock
+    await until(() => adapter.cards().find((c) => c.title === 'PalDock' && c.lines[0]?.startsWith('已停止「加 c.txt」')), (c) => c !== undefined, '单聊收到回执');
+    // 旧的渠道对话没有新消息
+    expect(store.db.get<{ n: number }>(`SELECT count(*) AS n FROM messages WHERE session_id = ?`, legacy.sessionId)!.n).toBe(0);
   });
 
   it('外部发起的任务做完后，协调助手的汇总发回发起的单聊', async () => {

@@ -23,3 +23,6 @@ export function taskIdPrefix(key: string): string | undefined {
   }
   return `task_${parts.join('-')}`;
 }
+
+/** 审批的短编号（给人看的，例如收尾清单）：A- 加 6 位；全编号仍是 appr_…，界面里点开能看到。 */
+export const approvalRef = (approvalId: string) => `A-${approvalId.replace(/^appr_/, '').replace(/-/g, '').slice(0, 6)}`;

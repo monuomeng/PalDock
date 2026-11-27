@@ -18,6 +18,7 @@ import type {
   DispatchKind,
   DispatchOrigin,
   RunStatus,
+  RuntimeQuestion,
   RuntimeAdapter,
   RuntimeApprovalDecision,
   RuntimeApprovalRequest,
@@ -106,6 +107,11 @@ export interface SupervisorDeps {
   gitOps?: () => GitOpsService | undefined;
   /** 非敏感的项目外只读交给协调助手判断（2026-11-26 已定）；缺省时都交给你。 */
   coordinatorApprovals?: boolean;
+  /**
+   * 专业助手要问你（AskUserQuestion，2026-11-27 实测）：转到提出这个任务的对话，当作待答问题（不是审批）。
+   * 返回 false 表示没有可以问你的对话，执行器按最稳妥的理解继续。缺省时一律答不了。
+   */
+  askUser?: (input: { runId: string; nativeRequestId: string; text: string }) => boolean;
 }
 
 /** 一次 Run 的提示词与原生会话：续做或退回重做时沿用 thread，重新开始时不带。 */
@@ -192,6 +198,31 @@ interface PoolSlot {
 
 const TERMINAL_EVENTS = new Set<RuntimeEvent['type']>(['completed', 'failed', 'interrupted', 'disconnected']);
 const CANCELLED = '用户取消';
+
+/** 两段话说的是不是同一件事：去掉空白、标点和 Markdown 记号后，一段包含另一段，或字符二元组重合 80% 以上。 */
+export function nearlySame(a: string, b: string): boolean {
+  const norm = (s: string) => s.replace(/[\s*`#>_~\-—，。、；：？！,.;:?!「」『』（）()【】\[\]"'“”‘’]/g, '');
+  const x = norm(a);
+  const y = norm(b);
+  if (x.length === 0 || y.length === 0) return false;
+  if (x.includes(y) || y.includes(x)) return true;
+  const grams = (s: string) => new Set(Array.from({ length: s.length - 1 }, (_, i) => s.slice(i, i + 2)));
+  const [small, large] = x.length <= y.length ? [grams(x), grams(y)] : [grams(y), grams(x)];
+  if (small.size === 0) return false;
+  let shared = 0;
+  for (const g of small) if (large.has(g)) shared++;
+  return shared / small.size >= 0.8;
+}
+
+/** 专业助手的提问写成一条给你的问题：问题原文、选项（带编号和说明），可以回编号或直接写答复。 */
+function askText(who: string, questions: readonly RuntimeQuestion[]): string {
+  const blocks = questions.map((q, i) => {
+    const head = `${questions.length > 1 ? `${i + 1}）` : ''}${q.header ? `【${q.header}】` : ''}${q.question}${q.multiSelect ? '（可多选）' : ''}`;
+    const options = q.options.map((o, n) => `  ${n + 1}. ${o.label}${o.description ? ` — ${o.description}` : ''}`);
+    return [head, ...options].join('\n');
+  });
+  return `${who}问你：\n${blocks.join('\n')}\n回复选项编号、选项文字，或直接写你的答复。`;
+}
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const errorText = (error: unknown) => sharedErrorText(error, 500);
 
@@ -428,6 +459,25 @@ export class RunSupervisor {
     store.audit.append(`subtask:${subtaskId}`, 'dispatch.refused', subtaskId, 'stop_requested');
     if (subtaskMachine.isTerminal(subtask.status)) return;
     this.publish(store.transaction(() => [...moveSubtask(store, subtaskId, 'cancelled', CANCELLED).events, ...settleTask(store, subtask.taskId, CANCELLED)]));
+  }
+
+  /** 专业助手要问你（不是审批，不进审批计数）：问题和选项原文转到原对话；叫停了或没有可以问的对话就交回「问不到」。 */
+  private onUserQuestion(live: LiveRun, nativeRequestId: string, questions: readonly RuntimeQuestion[]): void {
+    const profile = AgentRole.safeParse(live.role);
+    const name = (profile.success && this.deps.store.agents.getProfile(profile.data)?.displayName) || live.role;
+    const who = `${name}${live.subtask.planId ? `（节点「${nodeOf(this.deps.store, live.subtask)?.title ?? live.subtask.goal.slice(0, 40)}」）` : ''}`;
+    const text = askText(who, questions);
+    const asked = !live.cancelRequested && !this.stopRequested(live.task.id) && (this.deps.askUser?.({ runId: live.run.id, nativeRequestId, text }) ?? false);
+    this.deps.store.audit.append(`run:${live.run.id}`, 'question.ask', questions[0]?.question.slice(0, 200) ?? '', asked ? 'asked' : 'not_asked');
+    if (!asked) live.handle?.answerQuestion?.(nativeRequestId, null);
+  }
+
+  /** 交回你的答复（答了执行器的提问）。这次执行已经结束的不再转告。 */
+  answerQuestion(runId: string, nativeRequestId: string, answer: string): boolean {
+    const live = this.liveRun(runId);
+    if (!live?.handle?.answerQuestion) return false;
+    live.handle.answerQuestion(nativeRequestId, answer);
+    return true;
   }
 
   /** 用户（或过期）已在库里决定审批，这里转告执行器。 */
@@ -976,6 +1026,8 @@ export class RunSupervisor {
         return this.onApprovalRequest(live, event.request);
       case 'file_written':
         return this.recordWrites(live, event.writes);
+      case 'user_question':
+        return this.onUserQuestion(live, event.nativeRequestId, event.questions);
       case 'approval_withdrawn':
         return this.onApprovalWithdrawn(live, event.nativeRequestId);
       case 'notice':
@@ -1064,9 +1116,9 @@ export class RunSupervisor {
     const fingerprint = scopeFingerprint({ target, artifactSha256: this.artifactHash(request.cwd ?? live.worktree!, target), dirs: scope.writeDirs, network: scope.network, upload });
     const exceptions = store.grants.exceptions(live.task.id).filter((e) => e.op === op);
     const reused = scope.tiers[op] !== 'allowed';
-    // 升级前把某个角色设成「每条都审批」的项目保留这份更严的设置：范围内的也问（批过的例外照常复用）
-    const strict = live.policy.approval === 'all' && !reused;
-    const route = strict ? 'user' : routeByGrant(scope, exceptions, op, fingerprint);
+    // 升级前把某个角色设成「每条都审批」的项目，按 2026-11-27 的决定已经升级成「我来批」（项目授权）：可以代批的问你，
+    // 范围内的照常由宿主放行，不再逐条问（实测：工作树里的 mkdir -p 也被转成审批）
+    const route = routeByGrant(scope, exceptions, op, fingerprint);
     const actor = `run:${live.run.id}`;
     if (route === 'allow') {
       store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), `allow:grant:${op}${reused ? ':exception' : ''}`);
@@ -1205,6 +1257,11 @@ export class RunSupervisor {
     // 进度唤醒（P4-19）：协调助手这一轮的话不进主对话
     if (live.quiet) live.output = '';
     if (live.output === '' || !live.run.sessionId) return;
+    // 协调助手这一轮已经用 suggest_decision 问过同一件事：回复几乎是同样的话就不再存一遍（2026-11-27 实测连发两条）
+    if (live.mode === 'conversation' && this.deps.store.messages.ofRun(live.run.id).some((m) => nearlySame(m.body, live.output))) {
+      live.output = '';
+      return;
+    }
     const text = live.output;
     live.output = '';
     this.publish(this.deps.store.messages.append(live.run.sessionId, 'assistant', text, live.run.id, null, null, live.role).events);
@@ -1224,6 +1281,8 @@ export class RunSupervisor {
   /** 让出并发名额（Run 与证据收集都结束后调用一次）。 */
   private release(live: LiveRun): void {
     this.deps.mcp?.gateway.revoke(live.run.id);
+    // 这次执行问你、还没答的问题一并关掉（答复已经交不回去了）
+    this.publish(this.deps.store.coordinator.closeAsksOfRun(live.run.id));
     live.guard?.stop();
     if (live.cancelRequested) this.background(this.checkExit(live));
     // 没取证的 Run（单人主会话、审阅、失败的）也记下结束快照，提交时据此找「这次的改动」

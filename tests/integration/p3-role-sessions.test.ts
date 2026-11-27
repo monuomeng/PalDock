@@ -351,10 +351,13 @@ describe('项目级助手设置（2026-11-26 已定）', () => {
     setRole('developer', { approval: 'all' });
     a.succeed();
 
-    // 每条都审批：工作目录里改文件也要问
+    // 升级前的「每条都审批」（2026-11-27）：项目授权已经是「我来批」，工作目录里的改动和命令照常放行（实测 mkdir -p 被转成审批），
+    // 可以代批的（装依赖）仍然问你
     const b = await started('b');
-    void b.ask({ kind: 'file_change', path: join(b.request.cwd, 'b.ts') });
-    await until(pending, (p) => p.some((x) => x.kind === 'file_change'), '每条都审批');
+    expect(await b.ask({ kind: 'file_change', path: join(b.request.cwd, 'b.ts') })).toBe('allow_once');
+    expect(await b.ask({ kind: 'command', command: `cd "${b.request.cwd.replaceAll('\\', '/')}" && mkdir -p utils tests` })).toBe('allow_once');
+    void b.ask({ kind: 'command', command: 'pnpm install' });
+    await until(pending, (p) => p.filter((x) => x.kind === 'command').length === 1, '装依赖仍然问你');
     setRole('developer', { approval: 'high_only' });
     b.succeed();
 
@@ -363,7 +366,7 @@ describe('项目级助手设置（2026-11-26 已定）', () => {
     expect(await c.ask({ kind: 'command', command: 'pnpm install' })).toBe('allow_once');
     void c.ask({ kind: 'file_change', path: join(root, 'outside.txt') });
     await until(pending, (p) => p.some((x) => x.risk_level === 'high'), '高风险要问');
-    expect(auto()).toEqual(['allow:write_in_worktree', 'allow:run_command_in_worktree', 'allow:install_dependencies:high_only']);
+    expect(auto()).toEqual(['allow:write_in_worktree', 'allow:run_command_in_worktree', 'allow:grant:write', 'allow:grant:run_commands', 'allow:install_dependencies:high_only']);
     c.succeed();
   });
 });

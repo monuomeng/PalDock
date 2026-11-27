@@ -12,7 +12,7 @@ import type {
   TaskRecord,
 } from '@paldock/contracts';
 import { canApproveRemotely, canConfirmPlanRemotely, shouldEscalateApproval, subtaskMachine, type DesktopPresence, type P2Limits } from '@paldock/domain';
-import { approvalCard, approvalDecidedCard, approvalGroupCard, approvalGroupDecidedCard, coordinatorReplyCard, noticeCard, planCard, planDecidedCard, taskProgressCard } from './cards.js';
+import { approvalCard, approvalDecidedCard, approvalGroupCard, approvalGroupDecidedCard, coordinatorReplyCard, hostReplyCard, noticeCard, planCard, planDecidedCard, taskProgressCard } from './cards.js';
 import { P1_DEFAULTS } from '@paldock/domain';
 import type { ApprovalConversation } from '../approval-conversation.js';
 import { questionCard, questionClosedCard } from './cards.js';
@@ -140,7 +140,8 @@ export class ChannelNotifier {
     if (!conversation || !message || !this.reachable(conversation)) return;
     // 宿主的消息只转发写给你的那些（停止任务的说明等，source 为 paldock）
     if (message.role === 'system' && message.source !== HOST_SOURCE) return;
-    this.deps.send(conversation, coordinatorReplyCard(message.body));
+    // 宿主自己发的（停止回执等）署名 PalDock，和桌面一致（2026-11-27 实测：飞书上写成了「协调助手」）
+    this.deps.send(conversation, message.role === 'system' ? hostReplyCard(message.body) : coordinatorReplyCard(message.body));
   }
 
   /** 计划在任何一端确认或退回后：作废卡片上的按钮，更新收到过卡片的会话。 */

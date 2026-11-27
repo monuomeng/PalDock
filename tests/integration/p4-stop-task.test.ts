@@ -6,8 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ApprovalConversation, CoordinatorService, isStopIntent, McpGateway, PlanService, RunSupervisor, StopService, TaskGraphScheduler, TaskService, type GitOpsService } from '@paldock/application';
-import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
+import { ApprovalConversation, CoordinatorService, questionClosedCard, isPlanConfirm, isStopIntent, McpGateway, PlanConfirmIntent, PlanService, RunSupervisor, StopService, TaskGraphScheduler, TaskService, type GitOpsService } from '@paldock/application';
+import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent, RuntimeQuestion } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -18,6 +18,8 @@ interface FakeRun {
   succeed(text?: string): void;
   /** 流式输出一段（不结束这一轮）。 */
   speak(text: string): void;
+  /** 像 Claude 的 AskUserQuestion 那样问你；resolve 为交回的答复（null 表示问不到）。 */
+  askUser(questions: RuntimeQuestion[]): Promise<string | null>;
 }
 
 class FakeRuntime implements RuntimeAdapter {
@@ -35,6 +37,7 @@ class FakeRuntime implements RuntimeAdapter {
     this.starting++;
     await this.startGate;
     const decisions = new Map<string, (decision: string) => void>();
+    const answers = new Map<string, (answer: string | null) => void>();
     const run: FakeRun = {
       request,
       ended: false,
@@ -55,6 +58,12 @@ class FakeRuntime implements RuntimeAdapter {
         begin();
         onEvent({ type: 'output_delta', text });
       },
+      askUser: (questions) =>
+        new Promise<string | null>((resolve) => {
+          const id = `ask_${Math.random()}`;
+          answers.set(id, resolve);
+          onEvent({ type: 'user_question', nativeRequestId: id, questions });
+        }),
     };
     this.runs.push(run);
     // 真实执行器总是先报 thread / turn 再报完成：测试先调 succeed 时也先补上，不靠 setImmediate 的时序（macOS CI 上曾因此偶发失败）
@@ -70,6 +79,7 @@ class FakeRuntime implements RuntimeAdapter {
     });
     return {
       respondApproval: (id: string, decision: string) => decisions.get(id)?.(decision),
+      answerQuestion: (id: string, answer: string | null) => answers.get(id)?.(answer),
       cancel: async () => {
         // 慢退出：执行器收到中断后过一会儿才真正结束（这期间还可能再来要审批）
         await new Promise((r) => setTimeout(r, this.exitDelayMs));
@@ -146,10 +156,22 @@ async function setup(options: { hostFallbackMs?: number } = {}) {
     log,
     // 检查点间隔调短：用来复现「回复中途停顿被拆成两条」
     limits: { outputCheckpointMs: 20 },
+    askUser: (question) => coordinator.askForExecutor(question),
   });
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   plans = new PlanService({ store, scheduler, publish });
-  coordinator = new CoordinatorService({ store, supervisor, publish, log, questionContext: (s, m) => conversation.openQuestionContext(s, m), intercept: (s, t, source) => stopper.intercept(s, t, source) });
+  const planConfirm = new PlanConfirmIntent({ store, plans: () => plans, publish, log });
+  coordinator = new CoordinatorService({
+    store,
+    supervisor,
+    publish,
+    log,
+    questionContext: (s, m) => conversation.openQuestionContext(s, m),
+    intercept: (s, t, source, by) => {
+      const stop = stopper.intercept(s, t, source, by);
+      return stop.handled ? stop : planConfirm.intercept(s, t, source, by);
+    },
+  });
   tasks = new TaskService({ store, supervisor, scheduler, dataRoot, publish });
   stopper = new StopService({ store, cancelTask: (id) => tasks.cancelTask(id), supervisor, sessionOfTask: (id) => coordinator.sessionOfTask(id), publish, log });
   conversation = new ApprovalConversation({
@@ -241,6 +263,110 @@ describe('识别「结束这个任务」', () => {
     ['帮我写个结束页面', false],
   ])('%s → %s', (text, expected) => {
     expect(isStopIntent(text)).toBe(expected);
+  });
+});
+
+describe('文字确认计划（2026-11-27 实测问题 3）', () => {
+  it.each([
+    ['确认', true],
+    ['确认了', true],
+    ['可以，开始吧', true],
+    ['好的。', true],
+    ['确认，但测试用 vitest', false],
+    ['确认一下计划里有没有测试？', false],
+    ['先别开始', false],
+  ])('%s → %s', (text, expected) => {
+    expect(isPlanConfirm(text)).toBe(expected);
+  });
+
+  it('对话里回「确认」：宿主直接确认这份计划（和按钮同一个操作），不唤醒协调助手转述；带了意见的照常交给协调助手', async () => {
+    await setup();
+    say('开发并测试贪吃蛇');
+    const turn = await coordinatorTurn(1);
+    const nodes = [
+      { key: 'd', role: 'developer', title: '开发', goal: '写代码' },
+      { key: 't', role: 'tester', title: '测试', goal: '跑测试', dependsOn: ['d'] },
+    ];
+    const { planId, taskId } = tools(turn).call('propose_plan', { title: '贪吃蛇', goal: 'g', nodes }) as { planId: string; taskId: string };
+    turn.succeed('计划在上面，确认后开始');
+    await until(() => store.coordinator.runningWake(main.sessionId), (w) => w === undefined, '这一轮结束');
+
+    say('确认，但测试用 vitest');
+    const asked = await coordinatorTurn(2);
+    expect(store.plans.getPlan(planId)!.status).toBe('proposed');
+    asked.succeed('好，确认前我先把测试改成 vitest');
+    await until(() => store.coordinator.runningWake(main.sessionId), (w) => w === undefined, '第二轮结束');
+
+    say('确认');
+    await until(() => store.plans.getPlan(planId)!.status, (s) => s === 'confirmed', '计划已确认');
+    await until(hostSays, (m) => m.at(-1)?.startsWith('已确认「贪吃蛇」的计划') ?? false, '宿主说已确认');
+    await until(() => runtime.runs.filter((r) => !isCoordinatorRun(r)).length, (n) => n === 1, '开发助手开始');
+    // 这句话没有再唤醒协调助手
+    expect(runtime.runs.filter(isCoordinatorRun)).toHaveLength(2);
+    expect(store.tasks.getTask(taskId)!.status).not.toBe('draft');
+  });
+});
+
+describe('专业助手问你（2026-11-27 实测问题 4：AskUserQuestion 被当成审批）', () => {
+  it('问题和选项原文转到原对话当作待答问题，不记审批；桌面上回编号就把那个选项交回去，不唤醒协调助手', async () => {
+    await setup();
+    const { dev } = await startDeveloper(1);
+    const answer = dev.askUser([
+      { question: '函数名用哪个？', header: '命名', options: [{ label: 'slugify', description: '和 lodash 一致' }, { label: 'toSlug' }] },
+    ]);
+    const ask = await until(() => store.coordinator.openAsks(main.sessionId)[0], (n) => n !== undefined, '待答问题');
+    expect(ask).toMatchObject({ kind: 'question', runId: dev.request.runId });
+    expect(ask.body).toContain('开发助手（节点「开发贪吃蛇」）问你');
+    expect(ask.body).toContain('【命名】函数名用哪个？');
+    expect(ask.body).toContain('1. slugify — 和 lodash 一致');
+    expect(ask.body).toContain('2. toSlug');
+    expect(hostSays().at(-1)).toContain(`Q${ask.id} 开发助手`);
+    // 不是审批
+    expect(approvals()).toHaveLength(0);
+
+    say('2');
+    expect(await answer).toBe('2');
+    expect(store.coordinator.getNotice(ask.id)!.answeredAt).not.toBeNull();
+    // 只有提计划的那一轮协调助手，答复没有再唤醒它
+    expect(runtime.runs.filter(isCoordinatorRun)).toHaveLength(1);
+  });
+
+  it('叫停后执行器再问：不转给你，直接交回「问不到」', async () => {
+    await setup();
+    runtime.exitDelayMs = 200;
+    const { dev } = await startDeveloper(1);
+    void install(dev);
+    await until(approvals, (a) => a.length === 1, '一条审批');
+    say('结束这个任务');
+    expect(await dev.askUser([{ question: '还要继续吗？', options: [] }])).toBeNull();
+    expect(store.coordinator.openAsks(main.sessionId)).toEqual([]);
+  });
+});
+
+describe('同一件事只说一次（2026-11-27 实测问题 5、9）', () => {
+  it('这一轮已经发出的问题，回复几乎是同样的话就不再存一遍', async () => {
+    await setup();
+    say('看看要不要装依赖');
+    const turn = await coordinatorTurn(1);
+    // 这一轮用 suggest_decision 发出的问题（消息带这一轮的 Run）
+    store.messages.append(main.sessionId, 'assistant', '开发助手要运行 **`npm install`**，需要联网。建议允许，要允许吗？', turn.request.runId);
+    turn.speak('开发助手要运行 npm install，需要联网。建议允许——要允许吗？');
+    turn.succeed('');
+    await until(() => store.coordinator.runningWake(main.sessionId), (w) => w === undefined, '这一轮结束');
+    expect(store.db.all(`SELECT body FROM messages WHERE session_id = ? AND role = 'assistant'`, main.sessionId)).toHaveLength(1);
+  });
+
+  it('任务叫停撤销了审批：对话里那个问题写「已撤销：任务已停止」，不写「已在别处处理」', async () => {
+    await setup({ hostFallbackMs: 30 });
+    runtime.exitDelayMs = 50;
+    const { dev } = await startDeveloper(1);
+    void install(dev);
+    // 协调助手没发问题时 PalDock 自己问（问题挂在对话里）
+    const question = await until(() => store.db.get<{ id: string }>(`SELECT id FROM approval_questions WHERE session_id = ? AND status = 'open'`, main.sessionId), (q) => q !== undefined, 'PalDock 发出问题');
+    say('结束这个任务');
+    const closed = await until(() => store.questions.get(question!.id)!, (q) => q.status !== 'open', '问题结束');
+    expect(closed).toMatchObject({ status: 'void', result: '已撤销：任务已停止' });
+    expect(questionClosedCard(closed).title).toBe('问题已撤销');
   });
 });
 

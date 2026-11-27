@@ -230,7 +230,7 @@ function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, dept
     h('td', {}, deps),
     h(
       'td',
-      {},
+      { class: 'node-status' },
       status,
       subtask?.statusReason ? h('div', { class: 'hint' }, subtask.statusReason) : null,
       gate ? gateView(gate) : null,

@@ -4,6 +4,7 @@
  * - approvals.reason：执行器自述为什么要这项权限（原来拼在 detail 末尾）；
  *   approvals.route_reason / routed_at：协调助手拿不准、超时或这一轮没给决定，转给你的原因和时间。
  * - messages.speaker：这条消息是谁说的（coordinator / reviewer / paldock 之类；你的话为 NULL）。
+ * - user_notices.ask_native_id：专业助手（执行器）问你的问题，答复按它交回那次执行（Claude 的 AskUserQuestion，2026-11-27 实测）。
  */
 export const teamTraceSchema = /* sql */ `
 CREATE TABLE dispatches (
@@ -22,4 +23,5 @@ ALTER TABLE approvals ADD COLUMN reason TEXT;
 ALTER TABLE approvals ADD COLUMN route_reason TEXT;
 ALTER TABLE approvals ADD COLUMN routed_at TEXT;
 ALTER TABLE messages ADD COLUMN speaker TEXT;
+ALTER TABLE user_notices ADD COLUMN ask_native_id TEXT;
 `;

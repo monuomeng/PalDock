@@ -36,6 +36,9 @@ type Pending = { kind: 'approval'; approval: ApprovalRecord } | { kind: 'gitop';
 /** 一项的说明、目标、是否高影响。 */
 const firstLine = (text: string) => text.trim().split('\n')[0] ?? '';
 
+/** 问题里的事项在桌面审批卡、Git 卡片等别处处理完了。 */
+export const CLOSED_ELSEWHERE = '这些事项已经在别处处理了';
+
 interface Described {
   ref: string;
   kind: 'approval' | 'gitop';
@@ -134,7 +137,23 @@ export class ApprovalConversation {
     const q = this.store.questions.get(questionId);
     if (!q || q.status !== 'open') return;
     if (q.items.some((item) => this.isPending(item.ref, item.kind))) return;
-    this.deps.publish(this.store.questions.close(q.id, q.version, 'void', '这些事项已经在别处处理了', q.items.map((i) => i.ref)).events);
+    this.deps.publish(this.store.questions.close(q.id, q.version, 'void', this.closedWhy(q), q.items.map((i) => i.ref)).events);
+  }
+
+  /**
+   * 问题为什么结束了（2026-11-27 实测：任务叫停撤销了审批，卡片却写「已在别处处理」，像是有人批过）：
+   * 审批都被撤销的，任务叫停了写「已撤销：任务已停止」，否则写执行器收回或执行已结束；都过期的写过期；其余才是在别处处理了。
+   */
+  private closedWhy(q: QuestionRecord): string {
+    const approvals = q.items.filter((i) => i.kind === 'approval').map((i) => this.store.runs.getApproval(i.ref));
+    if (approvals.length !== q.items.length || approvals.some((a) => !a)) return CLOSED_ELSEWHERE;
+    if (approvals.every((a) => a!.status === 'cancelled')) {
+      const run = this.store.runs.getRun(approvals[0]!.runId);
+      const task = run && this.store.tasks.getTask(this.store.tasks.getSubtask(run.subtaskId)?.taskId ?? '');
+      return task?.stopRequestedAt ? '已撤销：任务已停止' : '已撤销：执行器收回了请求，或这次执行已经结束';
+    }
+    if (approvals.every((a) => a!.status === 'expired')) return '已过期：没有及时决定，按拒绝处理';
+    return CLOSED_ELSEWHERE;
   }
 
   // ---- 排队与唤醒 ----

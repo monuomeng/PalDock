@@ -1,5 +1,5 @@
 import { CodedError, type PersistentEvent, type StorePort, type SubtaskRecord, type TaskRecord } from '@paldock/contracts';
-import { taskIdPrefix, taskMachine, taskRef } from '@paldock/domain';
+import { approvalRef, taskIdPrefix, taskMachine, taskRef } from '@paldock/domain';
 import { isSolo } from './project-policy.js';
 import { nodeTitle } from './task-graph-scheduler.js';
 import { roleName } from './task-service.js';
@@ -50,6 +50,8 @@ type Handled = { handled: false } | { handled: true; note: string };
 /** 一次叫停要等的：在哪个对话里说、叫停时还活着的 Run（等它们核实退出）、撤销了哪些审批。 */
 interface Stopping {
   sessionId: string;
+  /** 任务的原对话（提出它的会话）和叫停所在的不同时，回执也写进那里（2026-11-27 实测：飞书叫停，原对话看不出已停）。 */
+  originSessionId?: string;
   runIds: string[];
   revoked: { id: string; summary: string }[];
 }
@@ -193,7 +195,8 @@ export class StopService {
       const subtasks = this.deps.store.tasks.listSubtasks(taskId);
       // 叫停时还活着的 Run：收尾清单要等它们核实退出
       const runIds = subtasks.map((s) => this.deps.supervisor.liveRunId(s.id)).filter((id): id is string => id !== undefined);
-      const entry: Stopping = { sessionId, runIds, revoked };
+      const origin = this.deps.sessionOfTask(taskId);
+      const entry: Stopping = { sessionId, runIds, revoked, ...(origin && origin !== sessionId ? { originSessionId: origin } : {}) };
       this.stopping.set(taskId, entry);
       try {
         this.deps.cancelTask(taskId, by, sessionId);
@@ -208,14 +211,18 @@ export class StopService {
       if (!this.stopping.has(taskId)) continue;
       if (this.settled(taskId, entry)) {
         this.stopping.delete(taskId);
-        lines.push(...this.summary(this.deps.store.tasks.getTask(taskId)!, entry));
+        const summary = this.summary(this.deps.store.tasks.getTask(taskId)!, entry);
+        lines.push(...summary);
+        if (entry.originSessionId) this.say(entry.originSessionId, summary.join('\n'));
         continue;
       }
       allStopped = false;
       const running = subtasks.filter((s) => this.deps.supervisor.isActive(s.id)).length;
       const revokedText = revoked.length > 0 ? `撤销了 ${revoked.length} 条待批` : '没有待批项';
       const waiting = running > 0 ? `正在中断 ${running} 个执行，退出后告诉你` : '正在等执行器进程确认退出';
-      lines.push(`正在停止「${task.title}」：已拦住新的派单和审批，${revokedText}，${waiting}。`);
+      const line = `正在停止「${task.title}」：已拦住新的派单和审批，${revokedText}，${waiting}。`;
+      lines.push(line);
+      if (entry.originSessionId) this.say(entry.originSessionId, line);
     }
     if (lines.length > 0) this.say(sessionId, lines.join('\n'));
     return allStopped;
@@ -225,7 +232,9 @@ export class StopService {
     const entry = this.stopping.get(taskId);
     if (!entry || !this.settled(taskId, entry)) return;
     this.stopping.delete(taskId);
-    this.say(entry.sessionId, this.summary(this.deps.store.tasks.getTask(taskId)!, entry).join('\n'));
+    const summary = this.summary(this.deps.store.tasks.getTask(taskId)!, entry).join('\n');
+    this.say(entry.sessionId, summary);
+    if (entry.originSessionId) this.say(entry.originSessionId, summary);
   }
 
   private exitChecked(state: string | null | undefined): boolean {
@@ -259,7 +268,8 @@ export class StopService {
       if (subtask.status === 'cancelled') return run ? `- ${name}：已取消` : `- ${name}：还没开始，已取消，不会再启动`;
       return `- ${name}：叫停前已${subtask.status === 'succeeded' ? '完成' : '结束'}`;
     });
-    const approvals = entry.revoked.map((a) => `- 撤销审批 ${a.id}：${a.summary.slice(0, 80)}`);
+    // 短编号 + 一句描述（2026-11-27 实测：原来列的是 appr_… 全编号）
+    const approvals = entry.revoked.map((a) => `- 撤销了审批 ${approvalRef(a.id)}：${a.summary.length > 40 ? `${a.summary.slice(0, 39)}…` : a.summary}`);
     const head =
       unverified === 0
         ? `已停止「${task.title}」：所有执行都已退出。`

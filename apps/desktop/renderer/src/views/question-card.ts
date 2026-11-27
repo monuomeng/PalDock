@@ -41,7 +41,12 @@ export function questionView(q: QuestionRecord, act: Act, gitOps: readonly GitOp
           ...(q.items.length > 1 ? q.items.filter((i) => i.highImpact).map((i) => h('button', { type: 'button', onclick: decide('item', i.ref) }, `只处理：${i.target ?? i.label}`)) : []),
           h('button', { type: 'button', onclick: decide('reject') }, q.author === 'host' ? '拒绝' : '都不要'),
         )
-      : h('p', { class: 'hint' }, `${STATUS[q.status]}${q.result ? `：${q.result}` : ''}`),
+      : // 作废的：撤销、过期写清原因；笼统的「在别处处理了」不再显示（2026-11-27 实测：夹在两条消息之间像是又说了一遍）
+        q.status === 'void'
+        ? q.result?.startsWith('已撤销') || q.result?.startsWith('已过期')
+          ? h('p', { class: 'hint' }, q.result)
+          : null
+        : h('p', { class: 'hint' }, `${STATUS[q.status]}${q.result ? `：${q.result}` : ''}`),
   );
 }
 

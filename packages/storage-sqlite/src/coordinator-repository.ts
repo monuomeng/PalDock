@@ -77,8 +77,13 @@ const SQL = {
   // messages_by_session 倒序取最近 N 条
   recentMessages: `SELECT ${COLUMNS.message()} FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
   insertNotice: `
-    INSERT INTO user_notices (session_id, run_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?)
+    INSERT INTO user_notices (session_id, run_id, kind, body, created_at, ask_native_id) VALUES (?, ?, ?, ?, ?, ?)
     RETURNING ${COLUMNS.notice()}`,
+  closeAsksOfRun: `
+    UPDATE user_notices SET answered_at = ?2, status = 'read'
+     WHERE run_id = ?1 AND ask_native_id IS NOT NULL AND answered_at IS NULL
+    RETURNING ${COLUMNS.notice()}`,
+  openAsks: `SELECT ${COLUMNS.notice()} FROM user_notices WHERE session_id = ? AND ask_native_id IS NOT NULL AND answered_at IS NULL ORDER BY id`,
   notices: `SELECT ${COLUMNS.notice()} FROM user_notices WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
   getNotice: `SELECT ${COLUMNS.notice()} FROM user_notices WHERE id = ?`,
   ackNotices: `UPDATE user_notices SET status = 'read' WHERE session_id = ? AND status = 'open'`,
@@ -213,9 +218,19 @@ export class CoordinatorRepository implements CoordinatorStorePort {
     return this.db.all<MessageRecord>(SQL.recentMessages, sessionId, limit).reverse();
   }
 
-  addNotice(input: { sessionId: string; runId: string | null; kind: NoticeKind; body: string }): Change<NoticeRecord> {
-    const params = [input.sessionId, input.runId, input.kind, input.body, this.clock.iso()];
+  addNotice(input: { sessionId: string; runId: string | null; kind: NoticeKind; body: string; askNativeId?: string | null }): Change<NoticeRecord> {
+    const params = [input.sessionId, input.runId, input.kind, input.body, this.clock.iso(), input.askNativeId ?? null];
     return insertWithEvent<NoticeRecord>(this.db, this.events, SQL.insertNotice, params, (r) => ({ type: 'notice.created', payload: { noticeId: r.id, kind: r.kind } }), (r) => r.sessionId);
+  }
+
+  closeAsksOfRun(runId: string): PersistentEvent[] {
+    return this.db
+      .all<NoticeRecord>(SQL.closeAsksOfRun, runId, this.clock.iso())
+      .map((r) => this.events.append(r.sessionId, { type: 'notice.read', payload: { count: 1 } }));
+  }
+
+  openAsks(sessionId: string): NoticeRecord[] {
+    return this.db.all<NoticeRecord>(SQL.openAsks, sessionId);
   }
 
   notices(sessionId: string, limit: number): NoticeRecord[] {
@@ -233,10 +248,15 @@ export class CoordinatorRepository implements CoordinatorStorePort {
     });
   }
 
-  answerNotice(id: number, messageId: number, channel: ChannelProvider): Change<NoticeRecord> | undefined {
+  answerNotice(id: number, messageId: number, channel: ChannelProvider | null): Change<NoticeRecord> | undefined {
     return this.db.transaction(() => {
       const record = this.db.get<NoticeRecord>(SQL.answerNotice, this.clock.iso(), messageId, id);
-      return record && { record, events: [this.events.append(record.sessionId, { type: 'notice.answered', payload: { noticeId: id, channel } })] };
+      if (!record) return undefined;
+      // 桌面上答的（channel 为 null）记成「已看过」
+      const event = channel
+        ? this.events.append(record.sessionId, { type: 'notice.answered', payload: { noticeId: id, channel } })
+        : this.events.append(record.sessionId, { type: 'notice.read', payload: { count: 1 } });
+      return { record, events: [event] };
     });
   }
 

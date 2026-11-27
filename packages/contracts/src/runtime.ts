@@ -116,7 +116,16 @@ export type RuntimeEvent =
   | { type: 'failed'; message: string; usage?: RuntimeUsage }
   | { type: 'interrupted' }
   /** 与执行器的连接意外断开：结果未知，交给应用层核对。 */
-  | { type: 'disconnected'; message: string };
+  | { type: 'disconnected'; message: string }
+  /** 执行器要问你（Claude 的 AskUserQuestion）：不是审批，转到原对话当作待答问题，答了再交回（2026-11-27 实测）。 */
+  | { type: 'user_question'; nativeRequestId: string; questions: RuntimeQuestion[] };
+
+export interface RuntimeQuestion {
+  question: string;
+  header?: string;
+  options: { label: string; description?: string }[];
+  multiSelect?: boolean;
+}
 
 /** 一次 Run 的控制句柄。事件经 start 时传入的回调按顺序送达。 */
 export interface RuntimeRun {
@@ -127,6 +136,8 @@ export interface RuntimeRun {
   dispose(): Promise<void>;
   /** 执行器根进程的 PID（重启后核实退出用）；拿不到时为 undefined。 */
   readonly pid?: number | undefined;
+  /** 交回你对 user_question 的答复；answer 为 null 表示问不到你（执行器按最稳妥的理解继续）。 */
+  answerQuestion?(nativeRequestId: string, answer: string | null): void;
 }
 
 /** 核对某个 turn 的结果：只认这个 turn，不拿同一 thread 里别的 turn 顶替。 */

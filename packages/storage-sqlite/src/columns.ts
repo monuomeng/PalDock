@@ -89,7 +89,7 @@ export const COLUMNS = {
   ),
   notice: cols(
     `id, session_id AS sessionId, run_id AS runId, kind, body, status, escalated_at AS escalatedAt, answered_at AS answeredAt,
-     answer_message_id AS answerMessageId, created_at AS createdAt`,
+     answer_message_id AS answerMessageId, ask_native_id AS askNativeId, created_at AS createdAt`,
   ),
   summary: cols(`session_id AS sessionId, version, body, run_id AS runId, wakes_done AS wakesDone, created_at AS createdAt`),
   handoff: cols(`run_id AS runId, summary, notes, submitted_at AS submittedAt`),

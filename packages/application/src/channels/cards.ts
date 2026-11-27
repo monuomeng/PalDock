@@ -270,6 +270,11 @@ export function taskProgressCard(
  * 升级到外部单聊的审批。不允许远程批准（等级或类别不允许）时不放按钮，只提醒到桌面处理。
  */
 /** 协调助手在主会话里的回复，发回这个外部会话。 */
+/** PalDock 自己发到对话里的话（停止回执、确认计划的回执等）。 */
+export function hostReplyCard(body: string): Card {
+  return card('PalDock', 'info', [clip(plainFromMarkdown(body), 3000)]);
+}
+
 export function coordinatorReplyCard(body: string): Card {
   // 渠道按纯文本发：协调助手写的 **粗体**、`代码` 去掉记号（2026-11-27 实测 Q18 原样显示了记号）
   return card('协调助手', 'info', [clip(plainFromMarkdown(body), 3000)]);
@@ -382,6 +387,8 @@ export function questionCard(
 
 export function questionClosedCard(q: QuestionRecord): Card {
   const text = q.items.some((i) => i.sensitive) ? `${q.items.length} 项（含敏感路径）` : clip(plainFromMarkdown(q.text), 300);
-  const how = q.status === 'replaced' ? '已被新的问题取代' : q.status === 'void' ? '已在别处处理' : '已处理';
+  // 作废的原因按问题结束时记的（撤销、过期、在别处处理），标题跟着写，不笼统说「已在别处处理」
+  const voided = q.result?.startsWith('已撤销') ? '已撤销' : q.result?.startsWith('已过期') ? '已过期' : '已在别处处理';
+  const how = q.status === 'replaced' ? '已被新的问题取代' : q.status === 'void' ? voided : '已处理';
   return card(`问题${how}`, 'info', [text, ...(q.result ? [clip(q.result, 300)] : [])]);
 }

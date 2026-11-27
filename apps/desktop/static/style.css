@@ -181,6 +181,9 @@ dialog.switcher ul { list-style: none; margin: 0; padding: 8px; max-height: 50vh
 .task-detail h2 { font-size: 20px; }
 .task-detail .facts { background: var(--panel); border-radius: var(--radius); padding: 10px 14px; }
 details.run, .plan-nodes { border-radius: var(--radius); }
+/* 计划卡的状态列（2026-11-27 实测：「已取消 用户取消」被挤成竖排）：留出宽度，状态词不换行，原因在下一行 */
+.plan-nodes td.node-status { min-width: 8em; }
+.plan-nodes td.node-status .status { white-space: nowrap; }
 table.tasks th { font-size: 12px; color: var(--muted); font-weight: 500; }
 @media (max-width: 900px) {
   .split { grid-template-columns: minmax(0, 1fr); height: auto; }

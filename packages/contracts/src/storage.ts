@@ -267,12 +267,16 @@ export interface CoordinatorStorePort {
   /** 服务重启：正在跑的唤醒放回队列（对应的 Run 已中断），开始时间保留，频率计数照旧。 */
   requeueRunningWakes(note: string): Change<WakeRecord[]>;
   recentMessages(sessionId: string, limit: number): MessageRecord[];
-  addNotice(input: { sessionId: string; runId: string | null; kind: NoticeKind; body: string }): Change<NoticeRecord>;
+  addNotice(input: { sessionId: string; runId: string | null; kind: NoticeKind; body: string; askNativeId?: string | null }): Change<NoticeRecord>;
+  /** 这次执行问你、还没答的问题（执行器结束时一并关掉）。 */
+  closeAsksOfRun(runId: string): PersistentEvent[];
+  /** 会话里还没答的执行器提问（桌面上直接回复时据此交回）。 */
+  openAsks(sessionId: string): NoticeRecord[];
   notices(sessionId: string, limit: number): NoticeRecord[];
   getNotice(id: number): NoticeRecord | undefined;
   ackNotices(sessionId: string): Change<number>;
   /** 把一条消息记为问题的答复；问题已答过时返回 undefined。 */
-  answerNotice(id: number, messageId: number, channel: ChannelProvider): Change<NoticeRecord> | undefined;
+  answerNotice(id: number, messageId: number, channel: ChannelProvider | null): Change<NoticeRecord> | undefined;
   /** 发到过这个外部会话、还没答的问题。 */
   openQuestionsSentTo(conversationId: string): NoticeRecord[];
   unescalatedNotices(): NoticeRecord[];
@@ -503,6 +507,8 @@ export interface StorePort {
   messages: {
     append(sessionId: string, role: MessageRole, body: string, runId?: string | null, channel?: ChannelProvider | null, source?: string | null, speaker?: string | null): Change<MessageRecord>;
     get(id: number): MessageRecord | undefined;
+    /** 某次 Run 写下的消息（按顺序）。 */
+    ofRun(runId: string): MessageRecord[];
     /** FTS5（trigram）检索，短查询退回 LIKE。 */
     search(query: string, limit: number): MessageRecord[];
   };

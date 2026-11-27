@@ -79,6 +79,8 @@ export interface NoticeRecord {
   /** 问题的答复已交回提问的协调助手（P3-10）。 */
   answeredAt: string | null;
   answerMessageId: number | null;
+  /** 专业助手（执行器）问你的问题：执行器侧的请求 ID，答复交回那次执行（2026-11-27）；协调助手的问题为 null。 */
+  askNativeId: string | null;
   createdAt: string;
 }
 

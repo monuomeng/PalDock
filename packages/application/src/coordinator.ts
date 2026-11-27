@@ -7,6 +7,7 @@ import {
   type ConversationRecord,
   type ConversationDetail,
   type MainSessionRecord,
+  type NoticeRecord,
   type SessionOverview,
   type PersistentEvent,
   type StorePort,
@@ -21,18 +22,29 @@ import { dirtyFiles } from './git.js';
 import { nodeTitle } from './task-graph-scheduler.js';
 import { errorText, MicroBatch } from './util.js';
 import { ASK_WAKE_MARK } from './approval-conversation.js';
+import { HOST_SOURCE } from './stop-service.js';
 
 /**
  * 进度唤醒（P4-19，2026-11-27 Willem 定）：节点交付通过验收、被退回重做时唤醒协调助手，由它判断要不要告诉你。
  * 这一轮的回复不进主对话（普通交接只留在任务详情里，不把审批弹窗换成一串进度消息）；要告诉你时它调 notify_user。
  */
+/** 以前（2026-11-27 之前）给飞书、Telegram 单独建的对话：标题是「飞书 · …」「Telegram · …」。保留，新消息不再进去。 */
+const isChannelOnlySession = (s: MainSessionRecord) => /^(?:飞书|Telegram) · /.test(s.title);
+
 export const PROGRESS_WAKE_MARK = '【进度：这一轮的回复不会发给用户】';
 const PROGRESS_HINT = '\n这是团队的进度回报，你这一轮的回复不会发到对话里，也不会保存。只有需要用户决定、出了问题，或者整个任务收工时，才用 notify_user 告诉用户一句；普通交接不用说。';
 import type { RunPlan } from './run-supervisor.js';
 
 export interface CoordinatorDeps {
   store: StorePort;
-  supervisor: { enqueue(subtaskId: string, plan: RunPlan): void; isActive(subtaskId: string): boolean; cancel(subtaskId: string): boolean; forwardDecision(approval: ApprovalRecord, decision: ApprovalDecision): void };
+  supervisor: {
+    enqueue(subtaskId: string, plan: RunPlan): void;
+    isActive(subtaskId: string): boolean;
+    cancel(subtaskId: string): boolean;
+    forwardDecision(approval: ApprovalRecord, decision: ApprovalDecision): void;
+    /** 交回你对专业助手提问的答复（2026-11-27）。 */
+    answerQuestion?(runId: string, nativeRequestId: string, answer: string): boolean;
+  };
   publish(events: PersistentEvent[]): void;
   log(message: string): void;
   now?: () => number;
@@ -177,7 +189,15 @@ export class CoordinatorService {
       this.deps.publish(added.events);
       // 唤醒已和消息一起记下（幂等）；宿主处理掉的直接标为完成，协调助手不用再跑一轮
       // source：外部 MCP 客户端的名称（可信调用方身份，宿主据此限定它能停的任务）
-      const handled = this.deps.intercept?.(sessionId, text, source, channel ?? source ?? 'desktop');
+      let handled = this.deps.intercept?.(sessionId, text, source, channel ?? source ?? 'desktop');
+      // 桌面上回复：这个对话里正好有一个专业助手在等你答的问题，这句话就是答复（外部渠道按问题编号认，见 answerQuestion）
+      if (!handled?.handled && channel === null && source === null) {
+        const asks = this.store.coordinator.openAsks(sessionId);
+        if (asks.length === 1) {
+          this.answerAskWith(asks[0]!, text, added.ids.messageId);
+          handled = { handled: true, note: `宿主：答复 ${noticeRef(asks[0]!.id)} 交回专业助手` };
+        }
+      }
       if (handled?.handled) this.deps.publish(this.store.coordinator.setWake(added.ids.wakeId, 'done', { note: handled.note }).events);
       this.schedule(sessionId);
       return { ...added.ids, handled: handled?.handled ?? false };
@@ -186,12 +206,30 @@ export class CoordinatorService {
     return undefined;
   }
 
-  /** 外部会话对应的主会话：第一次说话时在它的项目里新建（不和桌面的会话合并），之后沿用。 */
+  /**
+   * 外部会话对应的主会话（2026-11-27 Willem 定：飞书、Telegram 不再单独建对话，并进原对话）：
+   * 已经连着一个桌面会话（或你用 /switch 选过的）就沿用；否则接到这个项目最近活跃的会话（没有被别的聊天连着的），
+   * 一个都没有时新建「默认会话」。以前单独建出来的「飞书 · …」「Telegram · …」对话保留，新消息不再进去。
+   */
   externalSession(conversation: ConversationRecord, workspaceId: string): string {
-    if (conversation.mainSessionId) return conversation.mainSessionId;
-    const title = `${CHANNEL_NAME[conversation.provider]} · ${conversation.title || (conversation.kind === 'dm' ? '单聊' : '群聊')}`;
-    const session = this.newSession(workspaceId, title);
-    return this.store.channels.setMainSession(conversation.id, session.sessionId)?.mainSessionId ?? session.sessionId;
+    const current = conversation.mainSessionId ? this.store.coordinator.getMainSession(conversation.mainSessionId) : undefined;
+    if (current && !isChannelOnlySession(current)) return current.sessionId;
+    const target = this.recentSessionFor(conversation, workspaceId) ?? this.newSession(workspaceId).sessionId;
+    const bound = conversation.mainSessionId
+      ? this.store.channels.switchMainSession(conversation.id, target, workspaceId)
+      : this.store.channels.setMainSession(conversation.id, target);
+    return bound?.mainSessionId ?? target;
+  }
+
+  /** 项目里最近活跃（最后一条消息最新）的会话，不含以前单独给渠道建的、已经连着别的聊天的。 */
+  private recentSessionFor(conversation: ConversationRecord, workspaceId: string): string | undefined {
+    const { coordinator, channels } = this.store;
+    const free = coordinator.mainSessions(workspaceId).filter((s) => {
+      const other = channels.conversationOfMainSession(s.sessionId);
+      return !isChannelOnlySession(s) && (!other || other.id === conversation.id);
+    });
+    const lastAt = (sessionId: string) => coordinator.recentMessages(sessionId, 1)[0]?.createdAt ?? '';
+    return free.map((s) => ({ id: s.sessionId, at: lastAt(s.sessionId) })).sort((a, b) => b.at.localeCompare(a.at))[0]?.id;
   }
 
   /**
@@ -207,6 +245,8 @@ export class CoordinatorService {
   answerQuestion(noticeId: number, text: string, channel: ChannelProvider, eventKey: string): boolean {
     const notice = this.store.coordinator.getNotice(noticeId);
     if (!notice || notice.kind !== 'question' || notice.answeredAt) return false;
+    // 专业助手问你的：答复交回那次执行，不唤醒协调助手
+    if (notice.askNativeId) return this.answerAsk(notice, text, channel);
     const events = this.store.transaction(() => {
       const summary = `用户在${CHANNEL_NAME[channel]}回复了你的问题 ${noticeRef(notice.id)}（${notice.body.slice(0, 200)}）：\n${text}`;
       const wake = this.store.coordinator.addWake({ sessionId: notice.sessionId, trigger: 'user_message', dedupeKey: `ext:${eventKey}`, summary });
@@ -218,6 +258,48 @@ export class CoordinatorService {
     });
     this.deps.publish(events);
     this.schedule(notice.sessionId);
+    return true;
+  }
+
+  /**
+   * 专业助手要问你（Claude 的 AskUserQuestion，2026-11-27 实测：原来被当成审批、问题内容也没取到）：
+   * 在提出这个任务的对话里记一个待答问题（不是审批，不进审批计数），外部会话照问题的规则外发；你答了交回那次执行。
+   * 没有可以问你的对话时返回 false。
+   */
+  askForExecutor(input: { runId: string; nativeRequestId: string; text: string }): boolean {
+    const run = this.store.runs.getRun(input.runId);
+    const subtask = run && this.store.tasks.getSubtask(run.subtaskId);
+    const sessionId = subtask && this.sessionOfTask(subtask.taskId);
+    if (!sessionId) return false;
+    const { record, events } = this.store.transaction(() => {
+      const notice = this.store.coordinator.addNotice({ sessionId, runId: input.runId, kind: 'question', body: input.text, askNativeId: input.nativeRequestId });
+      // 问题也作为一条 PalDock 的消息出现在对话里（带编号，回复时可以引用）
+      const message = this.store.messages.append(sessionId, 'system', `${noticeRef(notice.record.id)} ${input.text}`, null, null, HOST_SOURCE);
+      return { record: notice.record, events: [...notice.events, ...message.events] };
+    });
+    this.deps.publish(events);
+    this.deps.log(`ask ${noticeRef(record.id)} from run ${input.runId}`);
+    return true;
+  }
+
+  /** 桌面上直接回复（消息已经存了）：问题标为已答，答复交回那次执行。 */
+  private answerAskWith(notice: NoticeRecord, text: string, messageId: number): void {
+    const answered = this.store.coordinator.answerNotice(notice.id, messageId, null);
+    if (answered) this.deps.publish(answered.events);
+    const delivered = notice.runId && notice.askNativeId ? (this.deps.supervisor.answerQuestion?.(notice.runId, notice.askNativeId, text) ?? false) : false;
+    if (!delivered) this.notifyUser(notice.sessionId, null, `${noticeRef(notice.id)} 的那次执行已经结束，答复没能交回去。`, false);
+  }
+
+  /** 你答了专业助手的提问：记在对话里，问题标为已答，答复交回那次执行。 */
+  private answerAsk(notice: NoticeRecord, text: string, channel: ChannelProvider | null): boolean {
+    const events = this.store.transaction(() => {
+      const message = this.store.messages.append(notice.sessionId, 'user', `回复 ${noticeRef(notice.id)}：${text}`, null, channel);
+      const answered = this.store.coordinator.answerNotice(notice.id, message.record.id, channel);
+      return [...message.events, ...(answered?.events ?? [])];
+    });
+    this.deps.publish(events);
+    const delivered = notice.runId && notice.askNativeId ? (this.deps.supervisor.answerQuestion?.(notice.runId, notice.askNativeId, text) ?? false) : false;
+    if (!delivered) this.notifyUser(notice.sessionId, null, `${noticeRef(notice.id)} 的那次执行已经结束，答复没能交回去。`, false);
     return true;
   }
 

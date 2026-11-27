@@ -15,6 +15,7 @@ import type {
   TurnCheck,
 } from '@paldock/contracts';
 import { killProcessTree, readFrames, writeFrame } from '@paldock/platform';
+import { questionResponse, questionsOf } from './ask-user.js';
 import { claudeLoggedIn, claudeVersion, commandEnv, meetsMinimum, MIN_CLAUDE_VERSION, resolveClaudeCommand, type ClaudeCommand } from './discover.js';
 import { permissionResponse, resultEvent, toApprovalRequest, turnCheckFromTranscript, type ClaudeMessage } from './event-mapping.js';
 
@@ -151,6 +152,8 @@ function mcpArgs(server: McpServerSpec | undefined): string[] {
 /** 一次 Run 的状态：会话与 turn 身份、挂起的审批、中断请求。 */
 class ClaudeRun implements RuntimeRun {
   private child: ChildProcessWithoutNullStreams | undefined;
+  /** AskUserQuestion 的请求 ID → 交回答复（null 表示问不到你）。 */
+  private readonly asks = new Map<string, (answer: string | null) => void>();
   private cwd = '';
   private resumeThreadId: string | undefined;
   private threadId: string | undefined;
@@ -238,9 +241,17 @@ class ClaudeRun implements RuntimeRun {
     reply(decision);
   }
 
+  answerQuestion(nativeRequestId: string, answer: string | null): void {
+    const reply = this.asks.get(nativeRequestId);
+    if (!reply) return;
+    this.asks.delete(nativeRequestId);
+    reply(answer);
+  }
+
   async dispose(): Promise<void> {
     this.disposing = true;
     for (const id of [...this.approvals.keys()]) this.respondApproval(id, 'cancel');
+    for (const id of [...this.asks.keys()]) this.answerQuestion(id, null);
     if (!this.child) return;
     this.child.stdin.end();
     await killProcessTree(this.child);
@@ -301,6 +312,15 @@ class ClaudeRun implements RuntimeRun {
       return;
     }
     const input = request.input ?? {};
+    // 执行器要问你（AskUserQuestion）：不是审批，取出问题和选项交给宿主，等你答了再放行并把答复带回去
+    if (request.tool_name === 'AskUserQuestion') {
+      const questions = questionsOf(input);
+      this.asks.set(requestId, (answer) =>
+        this.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response: questionResponse(input, questions, answer) } }),
+      );
+      this.emit({ type: 'user_question', nativeRequestId: requestId, questions });
+      return;
+    }
     const approval = toApprovalRequest(request.tool_name ?? 'unknown', input, requestId, this.cwd);
     this.approvals.set(requestId, (decision) =>
       this.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response: permissionResponse(decision, input) } }),

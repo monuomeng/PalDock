@@ -14,6 +14,7 @@ const SQL = {
     INSERT INTO messages (session_id, run_id, role, body, channel, created_at, source, speaker) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING ${COLUMNS.message()}`,
   select: `SELECT ${COLUMNS.message()} FROM messages WHERE id = ?`,
+  ofRun: `SELECT ${COLUMNS.message()} FROM messages WHERE run_id = ? ORDER BY id`,
   searchFts: `
     SELECT ${COLUMNS.message('m.')}
       FROM messages_fts AS f
@@ -62,6 +63,10 @@ export class MessageStore {
 
   get(id: number): MessageRecord | undefined {
     return this.db.get<MessageRecord>(SQL.select, id);
+  }
+
+  ofRun(runId: string): MessageRecord[] {
+    return this.db.all<MessageRecord>(SQL.ofRun, runId);
   }
 
   search(query: string, limit: number): MessageRecord[] {

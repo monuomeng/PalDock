@@ -2,7 +2,7 @@ import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, RecoveryService, GitOpsService, McpGateway, PlanService, ReviewGate, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, RecoveryService, GitOpsService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -168,6 +168,8 @@ export class LocalService {
             env: { ...nodeRuntimeEnv(process.execPath), PALDOCK_IPC_PATH: ipcPath, PALDOCK_MCP_TOKEN: mcpToken },
           }),
         },
+        // 专业助手要问你（AskUserQuestion）：转到提出任务的对话，当作待答问题
+        askUser: (question) => service.coordinator.askForExecutor(question),
         dataRoot,
         publish,
         publishEphemeral: (event) => service.broadcastEphemeral(event),
@@ -180,13 +182,18 @@ export class LocalService {
       const limits = options.limits ? { limits: options.limits } : {};
       const integration = new IntegrationService({ store, supervisor: service.supervisor, dataRoot, publish, log, ...limits });
       service.integration = integration;
+      const planConfirm = new PlanConfirmIntent({ store, plans: () => plans, publish, log });
       service.coordinator = new CoordinatorService({
         store,
         supervisor: service.supervisor,
         publish,
         log,
         questionContext: (sessionId, messageId) => service.approvals.openQuestionContext(sessionId, messageId),
-        intercept: (sessionId, text, source, by) => service.stopper.intercept(sessionId, text, source, by),
+        // 宿主先处理的话：结束任务（P4-12）、文字确认计划（2026-11-27 实测）；都不是就交给协调助手
+        intercept: (sessionId, text, source, by) => {
+          const stop = service.stopper.intercept(sessionId, text, source, by);
+          return stop.handled ? stop : planConfirm.intercept(sessionId, text, source, by);
+        },
         ...(options.coordinatorLimits ? { limits: options.coordinatorLimits } : {}),
       });
       // 协调助手在发起的对话里找你批（0.3.8）

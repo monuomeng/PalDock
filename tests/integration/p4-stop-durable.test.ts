@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CoordinatorService, McpGateway, PlanService, RecoveryService, ReviewGate, RunSupervisor, StopService, TaskGraphScheduler, TaskService } from '@paldock/application';
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
-import { taskRef } from '@paldock/domain';
+import { approvalRef, taskRef } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -260,7 +260,9 @@ describe('停止意图持久化（P4-21）', () => {
     expect(summary).toContain('所有执行都已退出');
     expect(summary).toMatch(/开发助手「开发」（Claude）：已中断，进程已退出/);
     expect(summary).toMatch(/测试助手「测试」：还没开始，已取消，不会再启动/);
-    expect(summary).toContain(`撤销审批 ${approvalId}`);
+    // 短编号和简短描述，不是 appr_… 全编号
+    expect(summary).toContain(`撤销了审批 ${approvalRef(approvalId)}：运行：npm install left-pad`);
+    expect(summary).not.toContain(approvalId);
     expect(dev.exited).toBe(true);
     expect(s().store.runs.getRun(dev.request.runId)!.exitState).toBe('exited');
 

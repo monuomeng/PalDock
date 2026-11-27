@@ -1,0 +1,70 @@
+import type { StorePort } from '@paldock/contracts';
+import { canConfirmPlanRemotely, taskMachine } from '@paldock/domain';
+import type { PlanService } from './plan-service.js';
+import { HOST_SOURCE } from './stop-service.js';
+import { errorText } from './util.js';
+
+/**
+ * 对话里用文字确认计划（2026-11-27 实测：回「确认」后协调助手说「要在卡片上点确认」）：
+ * 宿主自己识别不带条件的确认，和卡片上的按钮走同一个确认操作，不交给协调助手转述。
+ * 只认整句就是确认（「确认」「可以，开始吧」）；带了修改意见、条件或问题的照常交给协调助手。
+ */
+const CONFIRM = /^(?:确认|确定|可以|行|好|好的|同意|没问题|开始|开始吧|就这样|按计划来|按这个来|照这个来|ok|okay|yes|confirm)(?:了|吧|啊|呀|的)*$/i;
+
+export function isPlanConfirm(text: string): boolean {
+  const clauses = text
+    .trim()
+    .split(/[，,。.!！~～\s]+/)
+    .filter(Boolean);
+  return clauses.length > 0 && clauses.length <= 3 && clauses.every((c) => CONFIRM.test(c));
+}
+
+export interface PlanConfirmDeps {
+  store: StorePort;
+  plans: () => PlanService | undefined;
+  publish(events: ReturnType<StorePort['messages']['append']>['events']): void;
+  log(message: string): void;
+}
+
+type Handled = { handled: false } | { handled: true; note: string };
+
+export class PlanConfirmIntent {
+  constructor(private readonly deps: PlanConfirmDeps) {}
+
+  /**
+   * 你在主会话里说的一句话。这个对话里正好有一份在等确认的计划、话又是不带条件的确认时，宿主直接确认。
+   * 外部 MCP 客户端的话不算你的决定；外部渠道里按项目的远程审批等级判断（和卡片按钮一样）。by：desktop / feishu / telegram。
+   */
+  intercept(sessionId: string, text: string, source: string | null, by: string): Handled {
+    if (source !== null || !isPlanConfirm(text)) return { handled: false };
+    const { store } = this.deps;
+    const plans = this.deps.plans();
+    if (!plans) return { handled: false };
+    const waiting = store.plans.plansOfSession(sessionId, 10).filter((p) => {
+      const task = store.tasks.getTask(p.taskId);
+      return p.status === 'proposed' && task && !taskMachine.isTerminal(task.status) && !task.stopRequestedAt;
+    });
+    // 没有或有好几份在等的：交给协调助手问清楚
+    if (waiting.length !== 1) return { handled: false };
+    const plan = waiting[0]!;
+    const task = store.tasks.getTask(plan.taskId)!;
+    const via = by === 'feishu' || by === 'telegram' ? by : 'desktop';
+    if (via !== 'desktop') {
+      const workspace = store.tasks.getWorkspace(task.workspaceId)!;
+      const hasChecks = store.plans.nodes(plan.id).some((n) => n.checkCommand !== null);
+      if (!canConfirmPlanRemotely(workspace.remoteApprovalLevel, hasChecks)) {
+        this.say(sessionId, hasChecks ? `「${task.title}」的计划带检查命令，按项目的远程审批等级只能在电脑上确认。` : `「${task.title}」的计划按项目的远程审批等级只能在电脑上确认。`);
+        return { handled: true, note: '宿主：计划只能在电脑上确认' };
+      }
+    }
+    plans.confirm(plan.id, plan.version, undefined, via).then(
+      () => this.say(sessionId, `已确认「${task.title}」的计划（第 ${plan.revision} 版），开始执行。`),
+      (error) => this.say(sessionId, `「${task.title}」的计划没能确认：${errorText(error, 200)}`),
+    );
+    return { handled: true, note: '宿主：文字确认计划' };
+  }
+
+  private say(sessionId: string, text: string): void {
+    this.deps.publish(this.deps.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE).events);
+  }
+}
