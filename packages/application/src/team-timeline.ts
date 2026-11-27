@@ -1,4 +1,9 @@
-import type { AgentRequestRecord, ApprovalRecord, AuditEntry, PlanNodeView, RunDetail, RunHandoffRecord, TimelineEntry, TimelineNodeState } from '@paldock/contracts';
+import type { AgentRequestRecord, ApprovalRecord, AuditEntry, DispatchRecord, PlanNodeView, RunDetail, RunHandoffRecord, TimelineEntry, TimelineNodeState } from '@paldock/contracts';
+
+/**
+ * 团队动态的一个节点：计划节点，或单子任务的任务（P4-19，当成只有一个节点）。只用到这几项。
+ */
+export type TimelineUnit = Pick<PlanNodeView, 'subtask' | 'runs' | 'stopping'> & { node: Pick<PlanNodeView['node'], 'key' | 'role' | 'title' | 'goal'> };
 
 /** 团队动态里的称呼：角色的显示名。 */
 export type NameOf = (role: string) => string;
@@ -17,8 +22,15 @@ const YOU = '你';
 
 const DECIDED_BY: Record<string, string> = { coordinator: COORDINATOR, policy: HOST, desktop: YOU, feishu: `${YOU}（飞书）`, telegram: `${YOU}（Telegram）` };
 const STATUS_TEXT: Record<string, string> = { approved: '批准', denied: '拒绝', expired: '过期未批（自动拒绝）', cancelled: '撤销' };
-/** 宿主按授权放行、因叫停拒绝的审计结果（approval.auto 的 result）。日常的改文件、跑命令只计数，不逐条列。 */
-const AUTO_ROUTINE = /^allow:(?:write_in_worktree|run_command_in_worktree|read|read_own_output|grant:(?:read|write|run_commands))\b/;
+/** 派工记录里谁派的（P4-19）。 */
+const DISPATCHED_BY: Record<DispatchRecord['origin'], string> = { coordinator: COORDINATOR, you: YOU, gate: `${HOST}（验收）`, restart: `${HOST}（重启后）` };
+/** 宿主拦下的请求（approval.auto 的 deny 结果）：逐条列出，说明为什么拦。 */
+const DENY_TEXT: Record<string, string> = {
+  'deny:git_write': '拦下改仓库状态的 git 命令（提交、推送、合并要你在对话里指挥）',
+  'deny:readonly': '拦下写文件：这个角色只读',
+};
+/** 日常放行：宿主按授权直接放行的改项目文件、跑命令和测试、读项目文件，只计数（可带审批严格度后缀）；联网、装依赖等其余放行逐条列。 */
+const ROUTINE = /^allow:(?:write_in_worktree|run_command_in_worktree|run_tests|read|read_own_output|grant:(?:read|write|run_commands))(?::[a-z_]+)?$/;
 
 /**
  * 团队动态（P4-16，2026-11-27 已定）：从计划节点的真实记录拼出「谁对谁、做了什么、为什么」，每个节点给出谁负责、在等谁、下一步。
@@ -39,13 +51,16 @@ export interface TimelineSources {
   requestsOf?: (subtaskId: string) => AgentRequestRecord[];
   /** 这次执行用 submit_result 交的交接记录（只读调研的报告也在这里）。 */
   handoffOf?: (runId: string) => RunHandoffRecord | undefined;
+  /** 节点的派工记录（P4-19）：派工行只从这里来；迁移 030 之前的老任务没有，退回按计划推断并注明。 */
+  dispatchesOf?: (subtaskId: string) => DispatchRecord[];
 }
 
-export function teamTimeline(nodes: readonly PlanNodeView[], sources: TimelineSources): { entries: TimelineEntry[]; states: TimelineNodeState[] } {
+export function teamTimeline(nodes: readonly TimelineUnit[], sources: TimelineSources): { entries: TimelineEntry[]; states: TimelineNodeState[] } {
   const { nameOf, auditOf } = sources;
   const deliveryOf = sources.deliveryOf ?? (() => ({ state: 'waiting_you' as const, text: '' }));
   const requestsOf = sources.requestsOf ?? (() => []);
   const handoffOf = sources.handoffOf ?? (() => undefined);
+  const dispatchesOf = sources.dispatchesOf ?? (() => []);
   const entries: TimelineEntry[] = [];
   const states: TimelineNodeState[] = [];
   for (const view of nodes) {
@@ -53,16 +68,24 @@ export function teamTimeline(nodes: readonly PlanNodeView[], sources: TimelineSo
     if (!subtask) continue;
     const role = nameOf(node.role);
     const add = (e: Entry, runId: string | null) => entries.push({ ...e, runId, nodeKey: node.key });
-    const firstRun = view.runs[0]?.run;
-    add({ at: firstRun?.startedAt ?? subtask.updatedAt, kind: 'dispatch', from: COORDINATOR, to: role, text: `做什么：${node.title}。${firstLine(node.goal)}`, ref: subtask.id }, firstRun?.id ?? null);
+    const dispatches = dispatchesOf(subtask.id);
+    for (const d of dispatches) add(dispatchEntry(d, node, nameOf), d.runId);
+    if (!dispatches.some((d) => d.kind === 'work')) {
+      // 迁移 030 之前开始的节点没有第一次派工的记录：按计划推断一行，并注明（计划节点是协调助手派的，单子任务是你）
+      const firstRun = view.runs[0]?.run;
+      const from = subtask.planId ? COORDINATOR : YOU;
+      add({ at: firstRun?.startedAt ?? subtask.updatedAt, kind: 'dispatch', from, to: role, text: `做什么：${node.title}。${firstLine(node.goal)}（早期任务没有派工记录，按计划推断）`, ref: subtask.id }, firstRun?.id ?? null);
+    }
     for (const detail of view.runs) {
       const worker = detail.run.purpose === 'review' ? nameOf('reviewer') : role;
       const here = (e: Entry) => add(e, detail.run.id);
       for (const approval of detail.approvals) approvalEntries(approval, worker).forEach(here);
       hostEntries(auditOf(detail.run.id), worker, detail.run.id).forEach(here);
-      deliveryEntries(detail, worker, role, handoffOf(detail.run.id)).forEach(here);
+      deliveryEntries(detail, worker, role, handoffOf(detail.run.id), nameOf).forEach(here);
       if (detail.run.status === 'cancelled') here({ at: detail.run.endedAt ?? detail.run.startedAt, kind: 'stop', from: HOST, to: worker, text: `已停止这次执行${detail.run.failureReason ? `：${detail.run.failureReason}` : ''}`, ref: detail.run.id });
     }
+    // 全部闸门都过了（检查、审阅、合并）：节点完成，协调助手会据此判断要不要告诉你
+    if (subtask.planId && subtask.status === 'succeeded') add({ at: subtask.updatedAt, kind: 'gate', from: HOST, to: COORDINATOR, text: `${role}这一步通过验收，节点完成`, ref: subtask.id }, view.runs.at(-1)?.run.id ?? null);
     const requests = requestsOf(subtask.id);
     for (const r of requests) {
       const asker = view.runs.find((d) => d.run.id === r.runId)?.run.purpose === 'review' ? nameOf('reviewer') : role;
@@ -76,13 +99,32 @@ export function teamTimeline(nodes: readonly PlanNodeView[], sources: TimelineSo
   return { entries, states };
 }
 
+/** 派工（P4-19）：谁派给谁、做什么；返工写原因，审阅写审什么，重启后写续做。说明原文放在详情里。 */
+function dispatchEntry(d: DispatchRecord, node: TimelineUnit['node'], nameOf: NameOf): Entry {
+  const what =
+    d.kind === 'work'
+      ? `做什么：${node.title}。${firstLine(node.goal)}`
+      : d.kind === 'review'
+        ? `安排审阅：${node.title} 的这次交付`
+        : d.kind === 'resume'
+          ? `续做：${node.title}（接着上次没做完的）`
+          : `退回重做：${node.title}`;
+  return { at: d.dispatchedAt, kind: 'dispatch', from: DISPATCHED_BY[d.origin], to: nameOf(d.role), text: [what, ...clipLines(`交给助手的说明：${d.brief}`, 20)].join('\n'), ref: d.id };
+}
+
+/**
+ * 一条审批的来龙去脉：申请（为什么要、执行器怎么说）→ 交给谁 →（拿不准、超时时）协调助手转给你及原因 → 谁按什么批了。
+ * 决定的依据只记协调助手给的（decided_via = coordinator）；你决定的不借用协调助手拿不准时的话（P4-19 修正）。
+ */
 function approvalEntries(a: ApprovalRecord, worker: string): Entry[] {
-  const to = a.routedTo === 'coordinator' || a.decidedVia === 'coordinator' ? COORDINATOR : YOU;
-  const why = a.purpose ? `\n${a.purpose}` : '';
+  const handedBack = a.routedAt !== null;
+  const to = a.routedTo === 'coordinator' || a.decidedVia === 'coordinator' || handedBack ? COORDINATOR : YOU;
+  const why = [a.purpose, a.reason ? `${worker}说：${a.reason}` : null].filter(Boolean).map((l) => `\n${l}`).join('');
   const out: Entry[] = [{ at: a.requestedAt, kind: 'request', from: worker, to, text: `申请：${a.summary}${why}`, ref: a.id }];
+  if (handedBack) out.push({ at: a.routedAt!, kind: 'route', from: COORDINATOR, to: YOU, text: `转给你决定 ${a.id}：${a.routeReason ?? '协调助手没有给出决定'}`, ref: a.id });
   if (a.status !== 'pending') {
     const by = a.status === 'cancelled' ? HOST : (DECIDED_BY[a.decidedVia ?? ''] ?? YOU);
-    const note = a.decisionNote ? `；依据：${a.decisionNote}` : a.status === 'cancelled' ? '（任务已叫停或执行器收回了请求）' : '';
+    const note = a.decidedVia === 'coordinator' && a.decisionNote ? `；依据：${a.decisionNote}` : a.status === 'cancelled' ? '（任务已叫停或执行器收回了请求）' : '';
     out.push({ at: a.decidedAt ?? a.requestedAt, kind: 'decision', from: by, to: worker, text: `${STATUS_TEXT[a.status] ?? a.status}了 ${a.id}${note}`, ref: a.id });
   }
   return out;
@@ -90,11 +132,13 @@ function approvalEntries(a: ApprovalRecord, worker: string): Entry[] {
 
 function hostEntries(audit: readonly AuditEntry[], worker: string, runId: string): Entry[] {
   const out: Entry[] = [];
-  const routine = audit.filter((e) => AUTO_ROUTINE.test(e.result));
+  const routine = audit.filter((e) => ROUTINE.test(e.result));
   if (routine.length > 0) out.push({ at: routine[0]!.at, kind: 'auto', from: HOST, to: worker, text: `按授权直接放行 ${routine.length} 次（改项目文件、运行构建和测试），没有问你`, ref: runId });
   for (const e of audit) {
     if (e.result.endsWith(':exception')) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${worker}申请${e.target ?? ''}；产物和范围与上次批准一致，由 PalDock 放行`, ref: runId });
     else if (e.result === 'allow:grant:inventory_worktrees') out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `只读盘点已登记的工作树，直接放行：${e.target ?? ''}`, ref: runId });
+    else if (e.result.startsWith('allow:') && !ROUTINE.test(e.result)) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `按授权放行（${e.result.slice('allow:'.length)}）：${e.target ?? ''}`, ref: runId });
+    else if (DENY_TEXT[e.result]) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${DENY_TEXT[e.result]}：${e.target ?? ''}`, ref: runId });
     else if (e.result === 'deny:cancelled') out.push({ at: e.at, kind: 'stop', from: HOST, to: worker, text: `任务已叫停，拒绝了新的请求：${e.target ?? ''}`, ref: runId });
     else if (e.result.startsWith('stop:requested')) out.push({ at: e.at, kind: 'stop', from: YOU, to: worker, text: e.result.endsWith(':starting') ? '叫停：执行器还在启动，不再启动它' : '叫停：已撤销待批，正在中断执行', ref: runId });
   }
@@ -107,7 +151,7 @@ const CHECK_TEXT: Record<string, string> = { passed: '检查通过', failed: '�
  * 交付（P4-16「完成要有对应证据」）：第一行是摘要，证据放在展开的详情里，大输出只给前几十行。
  * 改了文件的看 diff、提交和检查；没改文件的看交接记录（只读调研的报告、审阅结论）或检查结论；什么证据都没有时明说。
  */
-function deliveryEntries(detail: RunDetail, worker: string, role: string, handoff: RunHandoffRecord | undefined): Entry[] {
+function deliveryEntries(detail: RunDetail, worker: string, role: string, handoff: RunHandoffRecord | undefined, nameOf: NameOf): Entry[] {
   const out: Entry[] = [];
   const { result, run } = detail;
   if (result && run.purpose === 'work') {
@@ -133,16 +177,16 @@ function deliveryEntries(detail: RunDetail, worker: string, role: string, handof
     out.push({
       at: review.decidedAt,
       kind: 'review',
-      from: review.reviewerRunId ? '审阅助手' : YOU,
+      from: review.reviewerRunId ? nameOf('reviewer') : YOU,
       to: role,
       text: review.decision === 'accept' ? `通过${review.note ? `：${firstLine(review.note)}` : ''}` : `退回：${review.note ? firstLine(review.note) : '没写原因'}`,
-      ref: run.id,
+      ref: review.reviewerRunId ?? run.id,
     });
   }
   return out;
 }
 
-function nodeState(view: PlanNodeView, role: string, nameOf: NameOf, deliveryOf: (approval: ApprovalRecord) => DeliveryState, requests: readonly AgentRequestRecord[]): TimelineNodeState {
+function nodeState(view: TimelineUnit, role: string, nameOf: NameOf, deliveryOf: (approval: ApprovalRecord) => DeliveryState, requests: readonly AgentRequestRecord[]): TimelineNodeState {
   const { subtask, node } = view;
   const pending = view.runs.flatMap((r) => r.approvals).find((a) => a.status === 'pending');
   const base = { nodeKey: node.key, owner: role };

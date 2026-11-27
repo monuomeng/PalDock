@@ -20,6 +20,7 @@ import type { RoleSessionStorePort } from './role-sessions.js';
 import type { ProjectSettingsStorePort } from './project-settings.js';
 import type { GrantOp, GrantStorePort } from './grants.js';
 import type { AgentRequestStorePort } from './agent-requests.js';
+import type { DispatchStorePort } from './dispatches.js';
 import type { QuestionStorePort } from './questions.js';
 import type { GitStorePort } from './git-ops.js';
 import type { GateStage, GraphNode, MergeOpRecord, MergePhase, PlanNodeInput, PlanNodeRecord, PlanRecord } from './plans.js';
@@ -118,6 +119,8 @@ export interface NewApproval {
   grantOp?: GrantOp | null;
   fingerprint?: string | null;
   purpose?: string | null;
+  /** 执行器自述的理由（P4-19）。 */
+  reason?: string | null;
 }
 
 /** 提交 SHA 与越界文件只有计划节点才有。 */
@@ -257,8 +260,8 @@ export interface CoordinatorStorePort {
   countRequest(wakeId: number): number;
   /** 叫停的任务还没开始的任务事件唤醒标为 dropped（P4-21）。 */
   dropTaskWakes(taskId: string, note: string): PersistentEvent[];
-  /** 某时刻之后开始的任务事件唤醒：次数和最近一次的开始时间。 */
-  eventWakesSince(sessionId: string, sinceIso: string): { count: number; lastStartedAt: string | null };
+  /** 一天内跑过的任务事件唤醒（频率限制用）；excludePrefix 开头的（进度唤醒）不算。 */
+  eventWakesSince(sessionId: string, sinceIso: string, excludePrefix?: string): { count: number; lastStartedAt: string | null };
   doneWakes(sessionId: string): number;
   listWakes(sessionId: string, limit: number): WakeRecord[];
   /** 服务重启：正在跑的唤醒放回队列（对应的 Run 已中断），开始时间保留，频率计数照旧。 */
@@ -498,7 +501,7 @@ export interface StorePort {
   autoDecisions: AutoDecisionStorePort;
   audit: AuditPort;
   messages: {
-    append(sessionId: string, role: MessageRole, body: string, runId?: string | null, channel?: ChannelProvider | null, source?: string | null): Change<MessageRecord>;
+    append(sessionId: string, role: MessageRole, body: string, runId?: string | null, channel?: ChannelProvider | null, source?: string | null, speaker?: string | null): Change<MessageRecord>;
     get(id: number): MessageRecord | undefined;
     /** FTS5（trigram）检索，短查询退回 LIKE。 */
     search(query: string, limit: number): MessageRecord[];
@@ -515,6 +518,7 @@ export interface StorePort {
   focus: FocusStorePort;
   externalClients: ExternalClientStorePort;
   agentRequests: AgentRequestStorePort;
+  dispatches: DispatchStorePort;
   /** 多个写入合成一个事务（内层用 SAVEPOINT）。 */
   transaction<T>(fn: () => T): T;
   interruptActiveWork(reason: string): RecoveryReport;

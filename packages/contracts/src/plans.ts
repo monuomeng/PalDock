@@ -169,8 +169,11 @@ export interface PlanNodeView {
  */
 export interface TimelineEntry {
   at: string;
-  /** ask / reply：助手之间的请示和回复（原话，ref 是请示编号）。 */
-  kind: 'dispatch' | 'request' | 'decision' | 'auto' | 'delivery' | 'review' | 'stop' | 'ask' | 'reply';
+  /**
+   * ask / reply：助手之间的请示和回复（原话，ref 是请示编号）。route：协调助手把审批转给你（拿不准、超时）。
+   * gate：节点通过验收（全部闸门过了）。dispatch 来自派工记录（P4-19），ref 是派工编号。
+   */
+  kind: 'dispatch' | 'request' | 'decision' | 'route' | 'auto' | 'delivery' | 'review' | 'gate' | 'stop' | 'ask' | 'reply';
   from: string;
   to: string | null;
   text: string;

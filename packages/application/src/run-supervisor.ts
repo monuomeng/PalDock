@@ -15,6 +15,8 @@ import type {
   NewRunResult,
   PersistentEvent,
   RunRecord,
+  DispatchKind,
+  DispatchOrigin,
   RunStatus,
   RuntimeAdapter,
   RuntimeApprovalDecision,
@@ -118,6 +120,12 @@ export interface RunPlan {
    * 结论由审阅助手经 MCP 交，闸门在 Run 结束后处理。
    */
   review?: { sessionId: string; role: AgentRole };
+  /** 谁派的（P4-19 派工记录）；缺省按场景推断：审阅和计划节点的返工是闸门，计划节点是协调助手，其余是你。 */
+  origin?: DispatchOrigin;
+  /** 协调助手的进度唤醒（P4-19）：这一轮的回复不写进主对话，要告诉你时它调 notify_user。 */
+  quiet?: boolean;
+  /** 这次派工的记录（监管器入队时填）：Run 起来后补上 Run ID。 */
+  dispatchId?: string;
 }
 
 /** 正在执行的 Run：内存里只放控制所需的东西，事实都在库里。 */
@@ -161,6 +169,8 @@ interface LiveRun {
   approvalGroup: { id: string; at: number } | undefined;
   /** 这次 Run 的任务授权范围（P4-14 记录、P4-15 按它放行）；对话 Run 和审阅 Run 没有。 */
   grant?: TaskGrantScope;
+  /** 进度唤醒的协调回合（P4-19）：输出不写进主对话。 */
+  quiet?: boolean;
 }
 
 /** 审批带上的授权信息（P4-15）。 */
@@ -248,8 +258,10 @@ export class RunSupervisor {
     if (!subtask) return this.deps.log(`subtask ${subtaskId} 不存在`);
     if (this.stopRequested(subtask.taskId)) return this.refuseStopped(subtaskId);
     if (this.live.has(subtaskId) || this.queue.some((q) => q.subtaskId === subtaskId)) return;
-    if (this.hasRoom(subtask.taskId, subtaskId, plan)) this.background(this.launch(subtaskId, plan));
-    else this.queue.push({ subtaskId, taskId: subtask.taskId, plan });
+    const dispatchId = this.recordDispatch(subtask, plan);
+    const dispatched = dispatchId ? { ...plan, dispatchId } : plan;
+    if (this.hasRoom(subtask.taskId, subtaskId, dispatched)) this.background(this.launch(subtaskId, dispatched));
+    else this.queue.push({ subtaskId, taskId: subtask.taskId, plan: dispatched });
   }
 
   /** 全局、所在任务的并发，以及（用角色会话的 Run）这个角色的会话池都还有名额。 */
@@ -386,6 +398,19 @@ export class RunSupervisor {
     }, this.limits.stopWatchdogMs);
     watchdog.unref();
     return true;
+  }
+
+  /**
+   * 派工记录（P4-19）：每次把节点交给助手记一条（谁派、派给哪个角色、做什么），Run 起来后补 Run ID。
+   * 团队动态的派工行只从这里来。协调助手自己的对话 Run 和代批席位不算派工。
+   */
+  private recordDispatch(subtask: SubtaskRecord, plan: RunPlan): string | undefined {
+    const { store } = this.deps;
+    const task = store.tasks.getTask(subtask.taskId);
+    if (!task || task.kind === 'conversation') return undefined;
+    const kind: DispatchKind = plan.review ? 'review' : plan.resumesRunId ? 'resume' : subtask.reworkCount > 0 ? 'rework' : 'work';
+    const origin: DispatchOrigin = plan.origin ?? (kind === 'review' || (kind === 'rework' && subtask.planId) ? 'gate' : subtask.planId ? 'coordinator' : 'you');
+    return store.dispatches.record({ taskId: task.id, subtaskId: subtask.id, kind, origin, role: plan.review?.role ?? subtask.role, brief: plan.prompt }).id;
   }
 
   /** 叫停过的任务（P4-21）：不再派工、不再放行；协调助手主会话的对话任务不算（单人模式叫停的是那一轮）。 */
@@ -545,8 +570,10 @@ export class RunSupervisor {
         ...(plan.resumesRunId ? { resumesRunId: plan.resumesRunId } : {}),
         ...(plan.review ? { purpose: 'review' as const } : {}),
       });
+      if (plan.dispatchId) store.dispatches.attachRun(plan.dispatchId, run.record.id);
       this.publish([...moved.events, ...taskEvents, ...run.events]);
       const tracked = this.track(run.record, moved.record, task, role);
+      if (plan.quiet) tracked.quiet = true;
       // 计划节点和审阅：占用一个角色会话（优先上次用过的原生会话），Run 沿用它的原生会话
       const slot = this.poolSlot(subtaskId, plan);
       if (slot) {
@@ -1096,6 +1123,7 @@ export class RunSupervisor {
       groupId: live.approvalGroup.id,
       routedTo: read === 'coordinator' || grant?.toCoordinator ? 'coordinator' : null,
       ...(grant ? { grantOp: grant.op, fingerprint: grant.fingerprint, purpose: grant.purpose } : {}),
+      ...(request.reason ? { reason: request.reason } : {}),
     });
     live.approvals.set(change.record.id, request.nativeRequestId);
     if (read === 'coordinator' || grant?.toCoordinator) this.coordinatorDeadline(change.record.id);
@@ -1172,10 +1200,12 @@ export class RunSupervisor {
   private flushOutput(live: LiveRun): void {
     clearTimeout(live.flushTimer);
     live.flushTimer = undefined;
+    // 进度唤醒（P4-19）：协调助手这一轮的话不进主对话
+    if (live.quiet) live.output = '';
     if (live.output === '' || !live.run.sessionId) return;
     const text = live.output;
     live.output = '';
-    this.publish(this.deps.store.messages.append(live.run.sessionId, 'assistant', text, live.run.id).events);
+    this.publish(this.deps.store.messages.append(live.run.sessionId, 'assistant', text, live.run.id, null, null, live.role).events);
   }
 
   /**
@@ -1288,13 +1318,13 @@ export class RunSupervisor {
     if (live.mode === 'review') {
       // 单人模式改完后的审阅：结论作为一条消息出现在对话里（不卡流程）
       if (live.task.kind === 'conversation' && finalMessage && live.run.sessionId) {
-        this.publish(store.messages.append(live.run.sessionId, 'assistant', `审阅助手：${finalMessage}`, live.run.id).events);
+        this.publish(store.messages.append(live.run.sessionId, 'assistant', `审阅助手：${finalMessage}`, live.run.id, null, null, 'reviewer').events);
       }
       return this.release(live);
     }
     // 主会话：回复就是消息（流式输出已在上面合并；执行器只给了最终回复时补记一条），唤醒循环按 Run 结束的事件收尾
     if (live.mode === 'conversation') {
-      if (!live.spoke && finalMessage && live.run.sessionId) this.publish(store.messages.append(live.run.sessionId, 'assistant', finalMessage, live.run.id).events);
+      if (!live.spoke && !live.quiet && finalMessage && live.run.sessionId) this.publish(store.messages.append(live.run.sessionId, 'assistant', finalMessage, live.run.id, null, null, live.role).events);
       return this.release(live);
     }
     const result = await this.collectEvidence(live, finalMessage).catch((error) => ({

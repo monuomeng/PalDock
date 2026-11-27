@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CoordinatorService, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, McpGateway, IntegrationService, revokeOnTaskEnd } from '@paldock/application';
+import { CoordinatorService, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, McpGateway, IntegrationService, approvalCard, approvalDecidedCard, revokeOnTaskEnd } from '@paldock/application';
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -384,5 +384,81 @@ describe('任务代批（P4-15）', () => {
     const [a] = await until(pending, (p) => p.length === 1 && p[0]!.routed_to === null, '交回给你');
     expect(a!.grant_op).toBe('install_dependencies');
     mainRun.succeed();
+  });
+});
+
+describe('团队链路可见（P4-19）', () => {
+  it('派工行来自派工记录（谁派、派给谁、能点到节点和那次执行）；单子任务也有团队动态', async () => {
+    await setup();
+    const { run, taskId } = await startNode('tester', () => codex);
+    const node = store.tasks.listSubtasks(taskId)[0]!;
+    const [dispatch] = store.dispatches.ofSubtask(node.id);
+    expect(dispatch).toMatchObject({ kind: 'work', origin: 'coordinator', role: 'tester', runId: run.request.runId });
+    const entry = tasks.getTask(taskId).plan!.timeline!.entries[0]!;
+    expect(entry).toMatchObject({ kind: 'dispatch', from: '协调助手', to: '测试助手', ref: dispatch!.id, runId: run.request.runId, nodeKey: 'n' });
+    expect(entry.text).toMatch(/^做什么：验收。验收 snake\.exe\n交给助手的说明：/);
+
+    // 单子任务（你直接新建的）：派工是你，任务详情里有团队动态
+    const single = await tasks.createTask({ rootPath: repo, goal: '给 README 加一行', idempotencyKey: 'single-1' } as Parameters<TaskService['createTask']>[0]);
+    await until(() => claude.runs.find((r) => r.request.prompt.includes('给 README 加一行')) ?? codex.runs.find((r) => r.request.prompt.includes('给 README 加一行')), (r) => r !== undefined, '单子任务开始');
+    const detail = tasks.getTask(single.task.id);
+    expect(detail.timeline!.entries[0]).toMatchObject({ kind: 'dispatch', from: '你', ref: expect.stringMatching(/^disp/) });
+  });
+
+  it('协调助手拿不准转给你：申请写执行器自己说的理由，团队动态有「协调助手 → 你」的转交和原因；你批准后依据不算到你头上；渠道卡片带为什么', async () => {
+    await setup();
+    const { run, taskId } = await startNode('tester', () => codex);
+    void run.ask({ ...command('pnpm install --frozen-lockfile', run.request.cwd), reason: '测试要用 vitest，本地没有装依赖' });
+    const [a] = await until(pending, (p) => p.length === 1, '交协调助手');
+    const desk = store.coordinator.delegateSession(workspaceId).record;
+    const deskRun = store.runs.createRun({ subtaskId: desk.subtaskId, sessionId: desk.sessionId, runtime: 'claude' }).record.id;
+    expect(coordinator.decideApproval(deskRun, a!.id, 'unsure', '要联网下载，不确定用户是否允许')).toMatchObject({ status: 'pending' });
+    const handed = store.runs.getApproval(a!.id)!;
+    expect(handed).toMatchObject({ routedTo: null, routeReason: '协调助手拿不准：要联网下载，不确定用户是否允许', decisionNote: null, reason: '测试要用 vitest，本地没有装依赖' });
+
+    // 渠道卡片：为什么（PalDock 的说明 + 执行器说的）和转交原因都在第一屏
+    const candidate = { approval: handed, remoteApprovalLevel: 'L2' as const, workspaceName: 'snake', taskId, taskTitle: '验收贪吃蛇' };
+    const lines = approvalCard(candidate, undefined, null).lines.join('\n');
+    expect(lines).toContain(handed.purpose!.split('\n')[0]!);
+    expect(lines).toContain('执行器说：测试要用 vitest，本地没有装依赖');
+    expect(lines).toContain('协调助手转给你：协调助手拿不准');
+
+    tasks.decideApproval(a!.id, store.runs.getApproval(a!.id)!.version, 'allow_once');
+    const entries = tasks.getTask(taskId).plan!.timeline!.entries;
+    const said = entries.filter((e) => e.ref === a!.id).map((e) => `${e.kind}|${e.from}→${e.to}：${e.text}`);
+    expect(said[0]).toMatch(/^request\|测试助手→协调助手：申请：运行：pnpm install --frozen-lockfile/);
+    expect(said[0]).toContain('测试助手说：测试要用 vitest，本地没有装依赖');
+    expect(said[1]).toBe(`route|协调助手→你：转给你决定 ${a!.id}：协调助手拿不准：要联网下载，不确定用户是否允许`);
+    expect(said[2]).toBe(`decision|你→测试助手：批准了 ${a!.id}`);
+    // 决定后的卡片：你批的不写依据；协调助手批的写它的依据
+    expect(approvalDecidedCard({ ...candidate, approval: store.runs.getApproval(a!.id)! }, 'approved', 'desktop').lines.join(' ')).not.toContain('依据');
+  });
+
+  it('节点交付通过验收：唤醒协调助手判断要不要说，这一轮的回复不进主对话；整个任务收工时照常说一句', async () => {
+    await setup({ coordinatorLoop: true });
+    const caller = gateway.authenticate(gateway.issue(coordinatorRun, 'coordinator', 60_000))!;
+    const { planId } = gateway.call(caller, 'propose_plan', {
+      title: '贪吃蛇',
+      goal: 'g',
+      nodes: [
+        { key: 'd', role: 'developer', title: '开发', goal: '写代码' },
+        { key: 't', role: 'tester', title: '测试', goal: '跑测试', dependsOn: ['d'] },
+      ],
+    }) as { planId: string };
+    await plans.confirm(planId, store.plans.getPlan(planId)!.version);
+    const taskId = store.plans.getPlan(planId)!.taskId;
+    const devNode = store.tasks.listSubtasks(taskId).find((s) => s.nodeKey === 'd')!;
+    const dev = await until(() => [...claude.runs, ...codex.runs].find((r) => store.runs.getRun(r.request.runId)?.subtaskId === devNode.id), (r) => r !== undefined, '开发开始');
+    dev.succeed();
+    const inReview = await until(() => store.tasks.getSubtask(devNode.id)!, (s) => s.status === 'review', '开发交付');
+    // 闸门通过（这里不装审阅助手，直接按通过收尾）
+    const passed = store.tasks.transitionSubtask(inReview.id, inReview.version, 'succeeded');
+    coordinator.onEvents(passed.events);
+    const progress = await until(() => claude.runs.find((r) => r.request.prompt.includes('这一轮的回复不会发给用户')), (r) => r !== undefined, '进度唤醒');
+    expect(progress.request.prompt).toContain('节点「开发」交付并通过验收');
+    progress.succeed();
+    await until(() => store.coordinator.runningWake(main.sessionId), (w) => w === undefined, '进度唤醒结束');
+    const said = store.db.all<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'assistant'`, main.sessionId);
+    expect(said).toEqual([]);
   });
 });

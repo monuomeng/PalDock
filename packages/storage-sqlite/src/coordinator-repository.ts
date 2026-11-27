@@ -67,7 +67,8 @@ const SQL = {
   // wakes_event_starts：(session_id, started_at) WHERE trigger = 'task_event'
   eventWakesSince: `
     SELECT count(*) AS count, max(started_at) AS lastStartedAt
-      FROM wakes WHERE session_id = ? AND trigger = 'task_event' AND started_at >= ?`,
+      FROM wakes WHERE session_id = ?1 AND trigger = 'task_event' AND started_at >= ?2
+       AND (?3 IS NULL OR substr(summary, 1, length(?3)) <> ?3)`,
   doneWakes: `SELECT count(*) AS n FROM wakes WHERE session_id = ? AND status = 'done'`,
   listWakes: `SELECT ${COLUMNS.wake()} FROM wakes WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
   requeueRunning: `
@@ -189,8 +190,8 @@ export class CoordinatorRepository implements CoordinatorStorePort {
     return this.db.get<{ requests: number }>(SQL.countRequest, wakeId)?.requests ?? 0;
   }
 
-  eventWakesSince(sessionId: string, sinceIso: string): { count: number; lastStartedAt: string | null } {
-    return this.db.get<{ count: number; lastStartedAt: string | null }>(SQL.eventWakesSince, sessionId, sinceIso)!;
+  eventWakesSince(sessionId: string, sinceIso: string, excludePrefix?: string): { count: number; lastStartedAt: string | null } {
+    return this.db.get<{ count: number; lastStartedAt: string | null }>(SQL.eventWakesSince, sessionId, sinceIso, excludePrefix ?? null)!;
   }
 
   doneWakes(sessionId: string): number {

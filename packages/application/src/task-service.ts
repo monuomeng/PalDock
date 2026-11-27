@@ -33,7 +33,7 @@ import type { IntegrationService } from './integration.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { requireSubtask, settleTask } from './transitions.js';
 import { allowForTask } from './grant-exceptions.js';
-import { teamTimeline, type DeliveryState } from './team-timeline.js';
+import { teamTimeline, type DeliveryState, type TimelineSources } from './team-timeline.js';
 
 export interface CreateTaskInput {
   /** 新任务的项目目录；接续任务时不填，项目取自来源任务。 */
@@ -144,7 +144,7 @@ export class TaskService {
       continuedFromTaskId: input.continuedFromTaskId ?? null,
     });
     this.publish(events);
-    this.deps.supervisor.enqueue(record.subtask.id, { prompt });
+    this.deps.supervisor.enqueue(record.subtask.id, { prompt, origin: 'you' });
     // 刚写入的记录都在手里（RETURNING），不回查；Run 由监管器异步创建
     return { task: record.task, workspace, subtask: record.subtask, runs: [], actions: actionsOf(record.subtask, undefined), plan: null };
   }
@@ -250,7 +250,12 @@ export class TaskService {
     const subtask = this.store.tasks.getSubtaskOfTask(task.id);
     if (subtask) {
       const runs = this.store.runs.runDetails(subtask.id);
-      return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null };
+      // 单子任务也有团队动态（P4-19）：当成只有一个节点
+      const stopping = this.deps.supervisor.isStopping(subtask.id);
+      const unit = { node: { key: subtask.id, role: subtask.role, title: task.title, goal: task.goal }, subtask, runs, ...(stopping ? { stopping } : {}) };
+      // 协调助手主会话的对话任务不是派出去的活，没有团队动态
+      const timeline = task.kind === 'conversation' ? undefined : teamTimeline([unit], this.timelineSources());
+      return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null, ...(timeline ? { timeline } : {}) };
     }
     const plan = this.store.plans.latestPlan(task.id);
     if (!plan) throw new CodedError('not_found', '任务不存在');
@@ -285,6 +290,18 @@ export class TaskService {
     }
   }
 
+  /** 团队动态从哪些真实记录拼（P4-16 / P4-19）。 */
+  private timelineSources(): TimelineSources {
+    return {
+      nameOf: (role) => roleName(this.store, role),
+      auditOf: (runId) => this.runAudit(runId),
+      deliveryOf: (approval) => this.deliveryOf(approval),
+      requestsOf: (subtaskId) => this.store.agentRequests.ofSubtask(subtaskId),
+      handoffOf: (runId) => this.store.runs.getHandoff(runId),
+      dispatchesOf: (subtaskId) => this.store.dispatches.ofSubtask(subtaskId),
+    };
+  }
+
   /** 团队动态要的宿主记录：放行 / 拒绝（approval.auto）和叫停时点（run.stop），按时间。 */
   private runAudit(runId: string) {
     const actor = `run:${runId}`;
@@ -310,13 +327,7 @@ export class TaskService {
         return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, gaps, runs, ...(stopping ? { stopping } : {}) };
       });
     // 团队动态（P4-16）：确认后才有记录
-    const timeline = nodes.some((n) => n.subtask) ? teamTimeline(nodes, {
-            nameOf: (role) => roleName(this.store, role),
-            auditOf: (runId) => this.runAudit(runId),
-            deliveryOf: (approval) => this.deliveryOf(approval),
-            requestsOf: (subtaskId) => this.store.agentRequests.ofSubtask(subtaskId),
-            handoffOf: (runId) => this.store.runs.getHandoff(runId),
-          }) : undefined;
+    const timeline = nodes.some((n) => n.subtask) ? teamTimeline(nodes, this.timelineSources()) : undefined;
     return {
       plan,
       nodes,
@@ -458,6 +469,7 @@ export class TaskService {
       ]),
     );
     this.deps.supervisor.enqueue(subtaskId, {
+      origin: 'you',
       prompt: nextStepPrompt(subtask.planId ? subtask.goal : task.goal, reason),
       ...(run.nativeThreadId ? { threadId: run.nativeThreadId } : {}),
     });
@@ -487,7 +499,7 @@ export class TaskService {
       return task.continuedFromTaskId ? this.continuation(task.continuedFromTaskId, task.goal).prompt : firstRunPrompt(task.goal);
     };
     const goal = subtask.planId ? subtask.goal : task.goal;
-    this.deps.supervisor.enqueue(subtaskId, { prompt: action === 'resume' ? resumePrompt(goal) : restart(), ...plan });
+    this.deps.supervisor.enqueue(subtaskId, { prompt: action === 'resume' ? resumePrompt(goal) : restart(), ...plan, origin: 'you' });
   }
 
   /** 取消或放弃：被中断的最新 Run、子任务、任务同一事务进入终态。 */

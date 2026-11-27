@@ -25,11 +25,18 @@ export function approvalView(approval: ApprovalRecord, act: Act): HTMLElement {
       : h('pre', { class: 'approval-detail' }, raw)
     : null;
   const purpose = approval.purpose ? h('div', { class: 'approval-purpose' }, ...approval.purpose.split('\n').map((line) => h('p', {}, line))) : null;
+  // 执行器自己说的理由、协调助手转给你的原因、谁按什么决定的（P4-19）
+  const reason = approval.reason ? h('p', { class: 'hint' }, `执行器说：${approval.reason}`) : null;
+  const routed = approval.routedAt ? h('p', { class: 'hint' }, `协调助手转给你：${approval.routeReason ?? '它没有给出决定'}`) : null;
+  const decided = pending ? null : decidedLine(approval);
   return h(
     'section',
     { class: `approval risk-${approval.riskLevel} ${pending ? 'pending' : 'decided'}`, 'aria-label': `审批：${approval.summary}`, id: `approval-${approval.id}` },
     h('p', {}, h('strong', {}, pending ? '等待审批：' : `${APPROVAL_LABEL[approval.status]}：`), approval.summary, ` （${RISK_LABEL[approval.riskLevel]}）`),
     purpose,
+    reason,
+    routed,
+    decided,
     detail,
     pending ? h('p', { class: 'hint' }, `过期时间：${time(approval.expiresAt)}（过期即自动拒绝）`) : null,
     pending && approval.sensitive ? h('p', { class: 'hint' }, '敏感路径（凭据、密钥、.env 之类）：只能由你批准，协调助手不能批。') : null,
@@ -48,6 +55,16 @@ export function approvalView(approval: ApprovalRecord, act: Act): HTMLElement {
         )
       : null,
   );
+}
+
+const DECIDED_BY: Record<string, string> = { coordinator: '协调助手', policy: 'PalDock', desktop: '你（桌面）', feishu: '你（飞书）', telegram: '你（Telegram）' };
+
+/** 已决定的审批：谁决定的；协调助手代批的写它的依据。 */
+function decidedLine(approval: ApprovalRecord): HTMLElement | null {
+  if (!approval.decidedVia) return null;
+  const by = DECIDED_BY[approval.decidedVia] ?? approval.decidedVia;
+  const note = approval.decidedVia === 'coordinator' && approval.decisionNote ? `；依据：${approval.decisionNote}` : '';
+  return h('p', { class: 'hint' }, `由${by}决定${note}`);
 }
 
 /**

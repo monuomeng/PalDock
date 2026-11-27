@@ -41,7 +41,8 @@ export const COLUMNS = {
   approval: cols(
     `id, run_id AS runId, kind, risk_level AS riskLevel, summary, detail, cwd, status, requested_at AS requestedAt,
      expires_at AS expiresAt, decided_via AS decidedVia, escalated_at AS escalatedAt, access, sensitive, group_id AS groupId,
-     routed_to AS routedTo, question_id AS questionId, grant_op AS grantOp, fingerprint, purpose, decision_note AS decisionNote, decided_at AS decidedAt, shown_at AS shownAt, version`,
+     routed_to AS routedTo, question_id AS questionId, grant_op AS grantOp, fingerprint, purpose, decision_note AS decisionNote, decided_at AS decidedAt, shown_at AS shownAt,
+     reason, route_reason AS routeReason, routed_at AS routedAt, version`,
   ),
   result: cols(
     `run_id AS runId, final_message AS finalMessage, diff_stat AS diffStat, check_status AS checkStatus,
@@ -49,7 +50,7 @@ export const COLUMNS = {
      commit_sha AS commitSha, out_of_scope AS outOfScope, prepare_status AS prepareStatus, collected_at AS collectedAt`,
   ),
   review: cols(`id, run_id AS runId, decision, note, reviewer_run_id AS reviewerRunId, commit_sha AS commitSha, decided_at AS decidedAt`),
-  message: cols(`id, session_id AS sessionId, run_id AS runId, role, body, channel, source, created_at AS createdAt`),
+  message: cols(`id, session_id AS sessionId, run_id AS runId, role, body, channel, source, speaker, created_at AS createdAt`),
   account: cols(
     `id, provider, account, external_id AS externalId, display_name AS displayName, status, version,
      created_at AS createdAt, updated_at AS updatedAt`,

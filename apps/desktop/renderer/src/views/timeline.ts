@@ -1,4 +1,4 @@
-import type { PlanDetail, TimelineEntry } from '@paldock/contracts';
+import type { PlanDetail, TaskDetail, TimelineEntry, TimelineNodeState } from '@paldock/contracts';
 import { h } from '../dom.js';
 import { time } from '../format.js';
 
@@ -6,9 +6,11 @@ const KIND_LABEL: Record<TimelineEntry['kind'], string> = {
   dispatch: '派单',
   request: '申请',
   decision: '决定',
+  route: '转交',
   auto: '放行',
   delivery: '交付',
   review: '审阅',
+  gate: '验收',
   stop: '停止',
   ask: '请示',
   reply: '回复',
@@ -21,10 +23,31 @@ const DELIVERY_LABEL = { not_delivered: '还没问到你', waiting_you: '等你�
  * 申请和决定带审批编号，点一下跳到下面节点执行记录里的那张审批卡。
  */
 export function timelineView(plan: PlanDetail): HTMLElement | null {
-  const timeline = plan.timeline;
-  if (!timeline || timeline.entries.length === 0) return null;
+  if (!plan.timeline) return null;
   const title = new Map(plan.nodes.map((n) => [n.node.key, n.node.title]));
   const waiting = new Set(plan.nodes.flatMap((n) => n.runs.flatMap((r) => r.approvals.filter((a) => a.status === 'pending').map((a) => a.id))));
+  return timelineSection(plan.timeline, title, waiting, PLAN_TARGETS);
+}
+
+/** 单子任务的团队动态（P4-19）：只有一个节点，跳转目标是任务页上的执行记录和审批卡。 */
+export function singleTimelineView(detail: TaskDetail): HTMLElement | null {
+  if (!detail.timeline || !detail.subtask) return null;
+  const title = new Map([[detail.subtask.id, detail.task.title]]);
+  const waiting = new Set(detail.runs.flatMap((r) => r.approvals.filter((a) => a.status === 'pending').map((a) => a.id)));
+  return timelineSection(detail.timeline, title, waiting, { node: () => 'task-title', run: (id) => `run-${id}`, approval: (id) => `approval-${id}` });
+}
+
+/** 记录里的链接跳到哪：计划页和单子任务页的元素 ID 不同。 */
+interface Targets {
+  node: (key: string) => string;
+  run: (id: string) => string;
+  approval: (id: string) => string;
+}
+
+const PLAN_TARGETS: Targets = { node: (key) => `plan-node-${key}`, run: (id) => `plan-run-${id}`, approval: (id) => `plan-approval-${id}` };
+
+function timelineSection(timeline: { entries: TimelineEntry[]; states: TimelineNodeState[] }, title: ReadonlyMap<string, string>, waiting: ReadonlySet<string>, targets: Targets): HTMLElement | null {
+  if (timeline.entries.length === 0) return null;
   return h(
     'section',
     { class: 'panel timeline', 'aria-label': '团队动态' },
@@ -53,7 +76,7 @@ export function timelineView(plan: PlanDetail): HTMLElement | null {
           { class: `timeline-${e.kind}`, id: e.ref && (e.kind === 'request' || e.kind === 'dispatch') ? `timeline-${e.ref}` : undefined },
           h('span', { class: 'hint' }, `${time(e.at)} · ${KIND_LABEL[e.kind]} · ${title.get(e.nodeKey) ?? e.nodeKey}`),
           h('p', {}, h('strong', {}, e.to ? `${e.from} → ${e.to}` : e.from), '：', ...lines(e.text)),
-          link(e, waiting),
+          link(e, waiting, targets),
         ),
       ),
     ),
@@ -64,16 +87,17 @@ export function timelineView(plan: PlanDetail): HTMLElement | null {
  * 每条记录都能点到对应的东西：还在等的审批跳到审批卡（直接处理）；申请和决定跳到那次执行里的审批记录；
  * 派单跳到节点；放行、交付、审阅、停止跳到那次执行。
  */
-function link(e: TimelineEntry, waiting: ReadonlySet<string>): HTMLElement | null {
-  const approval = e.ref && (e.kind === 'request' || e.kind === 'decision') && e.ref.startsWith('appr') ? e.ref : null;
+function link(e: TimelineEntry, waiting: ReadonlySet<string>, targets: Targets): HTMLElement | null {
+  const approval = e.ref && (e.kind === 'request' || e.kind === 'decision' || e.kind === 'route') && e.ref.startsWith('appr') ? e.ref : null;
   if (approval && e.kind === 'request' && waiting.has(approval)) return h('a', { href: '#', class: 'ref', onclick: (ev: Event) => jump(ev, `approval-${approval}`) }, `#${approval} 去处理`);
-  const [target, label] = approval
-    ? [`plan-approval-${approval}`, `#${approval}`]
-    : e.kind === 'dispatch'
-      ? [`plan-node-${e.nodeKey}`, '看节点']
-      : e.runId
-        ? [`plan-run-${e.runId}`, '看这次执行']
-        : [null, null];
+  // 派工：能点到节点，Run 起来了还能点到那次执行
+  if (e.kind === 'dispatch') {
+    const node = h('a', { href: '#', class: 'ref', onclick: (ev: Event) => jump(ev, targets.node(e.nodeKey)) }, '看节点');
+    const runId = e.runId;
+    const run = runId ? h('a', { href: '#', class: 'ref', onclick: (ev: Event) => jump(ev, targets.run(runId)) }, '看这次执行') : null;
+    return h('span', {}, node, run ? ' · ' : '', run);
+  }
+  const [target, label] = approval ? [targets.approval(approval), `#${approval}`] : e.runId ? [targets.run(e.runId), '看这次执行'] : [null, null];
   return target ? h('a', { href: '#', class: 'ref', onclick: (ev: Event) => jump(ev, target) }, label) : null;
 }
 

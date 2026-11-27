@@ -34,6 +34,8 @@ export const ASK_WAKE_MARK = '【需要用户决定】';
 type Pending = { kind: 'approval'; approval: ApprovalRecord } | { kind: 'gitop'; op: GitOpRecord };
 
 /** 一项的说明、目标、是否高影响。 */
+const firstLine = (text: string) => text.trim().split('\n')[0] ?? '';
+
 interface Described {
   ref: string;
   kind: 'approval' | 'gitop';
@@ -48,6 +50,8 @@ interface Described {
   /** 提交卡片上的全部块（协调助手只能从这里面挑）。 */
   cardHunkIds?: string[];
   who: string;
+  /** 为什么要（P4-19）：PalDock 的说明、执行器自己说的理由、协调助手转给你的原因。 */
+  why?: string[];
   /** 审批所在的任务和 Run：对话里点一下定位到任务详情里对应的记录（P4-16）。 */
   locate?: { taskId: string; runId: string };
 }
@@ -208,7 +212,11 @@ export class ApprovalConversation {
     }
     const blocks = [...matters.values()].map((list, i) => {
       const head = `事项 ${i + 1}（${list[0]!.who}）：`;
-      const lines = list.map((d) => `- ${d.ref}：${d.label}${d.highImpact ? `（高影响，问题里要写明目标：${d.target ?? d.label}）` : ''}${d.hunkIds ? `（默认提交的块：${d.hunkIds.join('、')}）` : ''}`);
+      const lines = list.map(
+        (d) =>
+          `- ${d.ref}：${d.label}${d.highImpact ? `（高影响，问题里要写明目标：${d.target ?? d.label}）` : ''}${d.hunkIds ? `（默认提交的块：${d.hunkIds.join('、')}）` : ''}` +
+          (d.why?.length ? `\n  为什么：${d.why.join('；')}` : ''),
+      );
       const dirs = groupDirs(list.map((d) => d.target ?? '').filter(Boolean));
       return [head, ...lines, ...(dirs ? [`差异：${dirs}`] : [])].join('\n');
     });
@@ -225,8 +233,10 @@ export class ApprovalConversation {
     const { store } = this;
     if (items.length === 0 || store.questions.openOf(session.sessionId)) return undefined;
     const who = items[0]!.who;
+    const why = items.flatMap((d) => d.why ?? []);
     const text =
       `${who}在等你决定：${items.map((d) => d.label).join('；')}。` +
+      (why.length > 0 ? `为什么：${why.join('；')}。` : '') +
       (items.some((d) => d.sensitive) ? '其中有敏感路径（凭据、密钥之类），只能由你批。' : '') +
       '可以点下面的按钮，也可以直接回复。';
     return this.createQuestion(session, null, 'host', text, items.map((d) => toItem(d, d.kind === 'gitop' ? 'confirm' : 'allow')));
@@ -236,7 +246,7 @@ export class ApprovalConversation {
     const { store } = this;
     const external = store.channels.conversationOfMainSession(session.sessionId);
     const { record, events } = store.transaction(() => {
-      const message = store.messages.append(session.sessionId, author === 'host' ? 'system' : 'assistant', text, runId);
+      const message = store.messages.append(session.sessionId, author === 'host' ? 'system' : 'assistant', text, runId, null, null, author === 'host' ? 'paldock' : 'coordinator');
       const q = store.questions.create({ sessionId: session.sessionId, runId, messageId: message.record.id, author, text, items, delivery: external ? 'pending' : 'desktop' });
       return { record: q.record, events: [...message.events, ...q.events] };
     });
@@ -420,7 +430,7 @@ export class ApprovalConversation {
     // 结果写回对话（你能看到哪一步继续了）
     const remaining = q.items.filter((i) => !chosen.includes(i) && this.isPending(i.ref, i.kind));
     const note = `${results.join('；')}${remaining.length > 0 ? `。还在等你的：${remaining.map((i) => i.label).join('；')}` : ''}`;
-    this.deps.publish(store.messages.append(q.sessionId, 'system', note, null).events);
+    this.deps.publish(store.messages.append(q.sessionId, 'system', note, null, null, null, 'paldock').events);
     return closed.record;
   }
 
@@ -554,6 +564,12 @@ export class ApprovalConversation {
         highImpact: a.riskLevel === 'high' || !!a.sensitive,
         sensitive: !!a.sensitive,
         who,
+        why: [
+          a.purpose ? firstLine(a.purpose) : null,
+          // 执行器的原话压成一行、加引号：不能借换行在 PalDock 给协调助手的说明里冒充别的事项
+          a.reason ? `执行器说（原话）：「${a.reason.replace(/\s+/g, ' ').trim().slice(0, 200)}」` : null,
+          a.routedAt ? `协调助手转给你：${a.routeReason ?? '它没有给出决定'}` : null,
+        ].filter((l): l is string => l !== null),
         ...(subtask ? { locate: { taskId: subtask.taskId, runId: a.runId } } : {}),
       };
     }

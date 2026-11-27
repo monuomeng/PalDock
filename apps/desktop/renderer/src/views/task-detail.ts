@@ -5,7 +5,7 @@ import { APPROVAL_LABEL, CHECK_LABEL, RISK_LABEL, RUN_LABEL, SUBTASK_LABEL, chec
 import { liveText } from '../live-output.js';
 import { approvalView } from './approval-card.js';
 import { planView, type Act } from './plan-view.js';
-import { timelineView } from './timeline.js';
+import { singleTimelineView, timelineView } from './timeline.js';
 import { continueLink, navigate, taskLink } from '../router.js';
 
 
@@ -48,6 +48,7 @@ export async function taskDetailView(taskId: string, focusRunId: string | undefi
     stopBanner(detail),
     error,
     actions(detail, subtask, act),
+    singleTimelineView(detail),
     h('h3', {}, `执行记录（${detail.runs.length} 次）`),
     ...[...detail.runs].reverse().map((run) => runView(run, run.run.id === focus, act)),
   );

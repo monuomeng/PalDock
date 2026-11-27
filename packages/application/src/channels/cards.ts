@@ -313,6 +313,10 @@ export function approvalCard(c: EscalationCandidate, buttons: { approve: string;
     `任务：#${taskRef(c.taskId)} ${clip(c.taskTitle, 60)}`,
     `${RISK_LABEL[approval.riskLevel]}：${clip(approval.summary, 200)}`,
   ];
+  // 为什么要（P4-19）：PalDock 的说明在前，执行器自己说的理由在后；命令原文放在最后
+  if (approval.purpose) lines.push(clip(approval.purpose, 400));
+  if (approval.reason) lines.push(`执行器说：${clip(approval.reason, 300)}`);
+  if (approval.routedAt) lines.push(`协调助手转给你：${clip(approval.routeReason ?? '它没有给出决定', 200)}`);
   if (approval.detail) lines.push(clip(approval.detail, 500));
   if (approval.cwd) lines.push(`目录：${clip(approval.cwd, 200)}`);
   lines.push(`过期时间：${approval.expiresAt.replace('T', ' ').slice(0, 16)}（UTC）`);
@@ -349,6 +353,8 @@ export function approvalDecidedCard(c: EscalationCandidate, status: keyof typeof
     `任务：#${taskRef(c.taskId)} ${clip(c.taskTitle, 60)}`,
     clip(c.approval.summary, 200),
     `${VIA_TEXT[via ?? ''] ?? ''}${DECIDED_TEXT[status]}`,
+    // 协调助手代批的写依据（P4-19）；你决定的不借用别人的话
+    ...(via === 'coordinator' && c.approval.decisionNote ? [`依据：${clip(c.approval.decisionNote, 200)}`] : []),
   ]);
 }
 

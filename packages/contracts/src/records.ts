@@ -21,7 +21,7 @@ import type {
 } from './states.js';
 import type { RuntimeDiscovery } from './runtime.js';
 import type { ChannelProvider } from './channels.js';
-import type { AutoPolicy, GateStage, PlanDetail } from './plans.js';
+import type { AutoPolicy, GateStage, PlanDetail, TimelineEntry, TimelineNodeState } from './plans.js';
 import type { TaskKind } from './conversations.js';
 
 /**
@@ -184,6 +184,11 @@ export interface ApprovalRecord {
   purpose: string | null;
   /** 协调助手判断时给的一句话依据。 */
   decisionNote: string | null;
+  /** 执行器自述为什么要这项权限（P4-19）；执行器没说时为 null。 */
+  reason: string | null;
+  /** 协调助手拿不准、超时或这一轮没给决定，转给你的原因和时间（P4-19）；没转过为 null。 */
+  routeReason: string | null;
+  routedAt: string | null;
   decidedAt: string | null;
   version: number;
 }
@@ -227,6 +232,8 @@ export interface MessageRecord {
   channel: ChannelProvider | null;
   /** 从哪个外部 MCP 客户端来（客户端名称，P4-06）；桌面和飞书 / Telegram 的为 null。 */
   source: string | null;
+  /** 谁说的（P4-19）：coordinator / reviewer / paldock 等；你的话为 null。 */
+  speaker: string | null;
   createdAt: string;
 }
 
@@ -281,6 +288,8 @@ export interface TaskDetail {
   actions: TaskActions;
   /** 最新一版计划及其节点；没有计划的任务为 null。 */
   plan: PlanDetail | null;
+  /** 单子任务的团队动态（P4-19）；按计划拆分的任务在 plan.timeline。 */
+  timeline?: { entries: TimelineEntry[]; states: TimelineNodeState[] };
 }
 
 /** 助手角色的设置（agent_profiles）；执行器可按项目覆盖。 */

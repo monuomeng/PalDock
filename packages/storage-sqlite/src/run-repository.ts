@@ -58,8 +58,8 @@ const SQL = {
     RETURNING ${COLUMNS.run()}`,
   insertApproval: `
     INSERT INTO approvals (id, run_id, kind, risk_level, summary, detail, cwd, native_request_id, status, requested_at, expires_at, access, sensitive, group_id, routed_to,
-                           grant_op, fingerprint, purpose)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                           grant_op, fingerprint, purpose, reason)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING ${COLUMNS.approval()}`,
   selectApproval: `SELECT ${COLUMNS.approval()} FROM approvals WHERE id = ?`,
   // 走部分索引 approvals_pending（条件逐字一致）
@@ -233,6 +233,7 @@ export class RunRepository implements RunStorePort {
       input.grantOp ?? null,
       input.fingerprint ?? null,
       input.purpose ?? null,
+      input.reason?.slice(0, 2000) ?? null,
     ];
     return insertWithEvent(this.db, this.events, SQL.insertApproval, params, () => ({
       type: 'approval.requested',
@@ -248,9 +249,15 @@ export class RunRepository implements RunStorePort {
   routeApproval(id: string, to: 'coordinator' | null, reason?: string): Change<ApprovalRecord> | undefined {
     return this.db.transaction(() => {
       const record = this.db.get<ApprovalRecord>(
-        `UPDATE approvals SET routed_to = ?2, version = version + 1 WHERE id = ?1 AND status = 'pending' RETURNING ${COLUMNS.approval()}`,
+        // 转回给你时记下原因和时间（P4-19），团队动态据此写「协调助手 → 你」
+        `UPDATE approvals SET routed_to = ?2, version = version + 1,
+                route_reason = CASE WHEN ?2 IS NULL THEN ?3 ELSE route_reason END,
+                routed_at = CASE WHEN ?2 IS NULL THEN ?4 ELSE routed_at END
+          WHERE id = ?1 AND status = 'pending' RETURNING ${COLUMNS.approval()}`,
         id,
         to,
+        reason?.slice(0, 500) ?? null,
+        this.clock.iso(),
       );
       if (!record) return undefined;
       return { record, events: [this.events.append(id, { type: 'approval.routed', payload: { to, ...(reason ? { reason } : {}) } })] };

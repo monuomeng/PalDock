@@ -21,6 +21,13 @@ import { dirtyFiles } from './git.js';
 import { nodeTitle } from './task-graph-scheduler.js';
 import { errorText, MicroBatch } from './util.js';
 import { ASK_WAKE_MARK } from './approval-conversation.js';
+
+/**
+ * 进度唤醒（P4-19，2026-11-27 Willem 定）：节点交付通过验收、被退回重做时唤醒协调助手，由它判断要不要告诉你。
+ * 这一轮的回复不进主对话（普通交接只留在任务详情里，不把审批弹窗换成一串进度消息）；要告诉你时它调 notify_user。
+ */
+export const PROGRESS_WAKE_MARK = '【进度：这一轮的回复不会发给用户】';
+const PROGRESS_HINT = '\n这是团队的进度回报，你这一轮的回复不会发到对话里，也不会保存。只有需要用户决定、出了问题，或者整个任务收工时，才用 notify_user 告诉用户一句；普通交接不用说。';
 import type { RunPlan } from './run-supervisor.js';
 
 export interface CoordinatorDeps {
@@ -327,19 +334,36 @@ export class CoordinatorService {
         };
       }
       case 'subtask.status_changed': {
-        if (event.payload.to !== 'blocked') return undefined;
         const node = this.nodeTitle(event.aggregateId);
-        return node && at(node.taskId, `节点「${node.title}」阻塞${event.payload.reason ? `：${event.payload.reason}` : ''}`);
+        if (!node) return undefined;
+        if (event.payload.to === 'blocked') return at(node.taskId, `节点「${node.title}」阻塞${event.payload.reason ? `：${event.payload.reason}` : ''}`);
+        if (event.payload.to !== 'succeeded') return undefined;
+        // 节点交付通过验收（P4-19）：进度唤醒；这是最后一个节点时由任务收工的唤醒来说，不重复
+        const task = store.tasks.getTask(node.taskId);
+        if (!task || task.status === 'succeeded') return undefined;
+        const run = store.runs.latestRun(event.aggregateId);
+        const handoff = run && store.runs.getHandoff(run.id);
+        return this.progress(at(node.taskId, `节点「${node.title}」交付并通过验收${handoff ? `。交接：${handoff.summary.slice(0, 300)}` : ''}`));
       }
       case 'gate.decided': {
-        if (event.payload.outcome !== 'human') return undefined;
         const node = this.nodeTitle(event.aggregateId);
-        return node && at(node.taskId, `节点「${node.title}」交给用户处理${event.payload.reason ? `：${event.payload.reason}` : ''}`);
+        if (!node) return undefined;
+        const why = event.payload.reason ? `：${event.payload.reason}` : '';
+        if (event.payload.outcome === 'human') return at(node.taskId, `节点「${node.title}」交给用户处理${why}`);
+        // 退回重做（P4-19）：进度唤醒，由协调助手判断要不要说
+        if (event.payload.outcome === 'rework') return this.progress(at(node.taskId, `节点「${node.title}」被退回重做${why}`));
+        return undefined;
       }
       case 'task.status_changed': {
         const task = store.tasks.getTask(event.aggregateId);
-        if (event.payload.to !== 'succeeded' || !task?.integrationBranch) return undefined;
-        return at(task.id, `全部节点已通过，已合进集成分支 ${task.integrationBranch}，等用户自己合进他的分支`);
+        if (event.payload.to !== 'succeeded' || !task) return undefined;
+        // 整个任务收工：协调助手在主对话里说一句（当前工作区方式没有集成分支，改动在你的工作区里）
+        return at(
+          task.id,
+          task.integrationBranch
+            ? `全部节点已通过，已合进集成分支 ${task.integrationBranch}，等用户自己合进他的分支`
+            : '全部节点已通过，改动在用户的当前工作区里，还没提交；要提交、推送等用户在对话里说',
+        );
       }
       case 'plan.status_changed': {
         const plan = store.plans.getPlan(event.aggregateId);
@@ -363,6 +387,11 @@ export class CoordinatorService {
     }
   }
 
+  /** 进度唤醒的摘要：带上标记和说明（回复不进主对话）。 */
+  private progress(found: { sessionId: string; summary: string; taskId: string } | undefined) {
+    return found && { ...found, summary: `${PROGRESS_WAKE_MARK}${found.summary}${PROGRESS_HINT}` };
+  }
+
   // ---- 唤醒循环 ----
 
   /** 下一个微任务里推进会话（不在产生事件的事务里写库）。 */
@@ -382,7 +411,8 @@ export class CoordinatorService {
     if (!session || coordinator.runningWake(sessionId) || this.deps.supervisor.isActive(session.subtaskId)) return;
     for (let wake = coordinator.nextPendingWake(sessionId); wake; wake = coordinator.nextPendingWake(sessionId)) {
       // 等用户决定的事不能拖：审批唤醒（含代批席位）不受任务事件唤醒的频率限制
-      if (wake.trigger === 'task_event' && session.lane === 'chat' && !wake.summary.startsWith(ASK_WAKE_MARK)) {
+      // 进度唤醒（P4-19）也不受限：它不打扰你，也不该挤掉阻塞、收工这些要紧的唤醒（它们不计入频率限制）
+      if (wake.trigger === 'task_event' && session.lane === 'chat' && !wake.summary.startsWith(ASK_WAKE_MARK) && !wake.summary.startsWith(PROGRESS_WAKE_MARK)) {
         const gate = this.eventGate(session);
         if (gate === 'drop') {
           const note = `今天的自动唤醒已达 ${this.limits.eventWakesPerDay} 次`;
@@ -404,7 +434,7 @@ export class CoordinatorService {
   /** 任务事件唤醒能不能现在跑：可以返回 'go'，今天已满返回 'drop'（并通知你一次），太快返回要等的毫秒数。 */
   private eventGate(session: MainSessionRecord): 'go' | 'drop' | number {
     const now = this.now();
-    const { count, lastStartedAt } = this.store.coordinator.eventWakesSince(session.sessionId, new Date(now - DAY_MS).toISOString());
+    const { count, lastStartedAt } = this.store.coordinator.eventWakesSince(session.sessionId, new Date(now - DAY_MS).toISOString(), PROGRESS_WAKE_MARK);
     if (count >= this.limits.eventWakesPerDay) {
       const day = Math.floor(now / DAY_MS);
       if (this.capNoticeDay.get(session.sessionId) !== day) {
@@ -465,7 +495,9 @@ export class CoordinatorService {
     });
     // 角色说明只在新开会话时给；续用时会话里已经有了
     const instructions = solo ? soloInstructions(project, settings.soloIsolation) : coordinatorInstructions(project);
-    this.deps.supervisor.enqueue(session.subtaskId, threadId ? { prompt, threadId } : { prompt, instructions });
+    // 进度唤醒：这一轮的回复不进主对话，要告诉用户时它调 notify_user
+    const quiet = wake.summary.startsWith(PROGRESS_WAKE_MARK) ? { quiet: true } : {};
+    this.deps.supervisor.enqueue(session.subtaskId, threadId ? { prompt, threadId, ...quiet } : { prompt, instructions, ...quiet });
   }
 
   /** 单人模式改完后：工作目录（独立 worktree 或项目目录）有未提交的改动时，审阅助手在只读会话里看一遍，结论作为一条消息。 */
@@ -593,7 +625,7 @@ export class CoordinatorService {
     }
     const actor = `run:${runId}`;
     if (decision === 'unsure') {
-      store.runs.noteApproval(approvalId, `协调助手拿不准：${reason}`);
+      // 拿不准的理由记成转交原因（P4-19），不写进决定依据：之后是你决定的，依据不能算在你头上
       const change = store.runs.routeApproval(approvalId, null, `协调助手拿不准：${reason}`);
       if (change) this.deps.publish(change.events);
       store.audit.append(actor, 'approval.coordinator', approval.summary.slice(0, 200), `unsure: ${reason.slice(0, 200)}`);
