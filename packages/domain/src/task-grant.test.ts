@@ -45,7 +45,10 @@ describe('任务授权', () => {
 
   it('派单前的差异（P4-13 实测）：Codex 在 Windows 上挡不住联网，Claude 只能按命令文本拦', () => {
     const scope = deriveScope(DEFAULT_PROJECT_GRANT, ctx);
-    expect(enforcementGaps('codex', 'win32', scope)).toEqual(['其他联网：挡不住，PalDock 也收不到请求']);
+    expect(enforcementGaps('codex', 'win32', scope)).toEqual([
+      '联网安装依赖：沙箱整轮关网，装依赖会直接失败而不是来申请；需要联网装依赖时请换 Claude 或手动装好',
+      '其他联网：外网由执行器沙箱挡住，但不会来申请，所以没法按任务代批联网；访问本机（127.0.0.1）挡不住，PalDock 也收不到请求',
+    ]);
     expect(enforcementGaps('claude', 'win32', scope)).toContain('项目外写入：命令里写明的能事前拦住，脚本内部做的挡不住');
     expect(enforcementGaps('codex', 'darwin', scope)).toEqual([]);
   });

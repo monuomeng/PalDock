@@ -250,12 +250,21 @@ export function scopeBrief(scope: TaskGrantScope): string {
  * 只列实测过的；没列的一律 unverified。实测更新后改这里，界面和派单前的差异提示跟着变。
  */
 const GRANT_ENFORCEMENT: Record<string, Partial<Record<GrantOp, Enforcement>>> = {
-  // P4-13（2026-11-27，Codex 0.166.0）：项目外写入被沙箱挡住（%TEMP% 例外，沙箱默认可写）；
-  // 联网（本机回环）没被挡住，PalDock 也收不到请求。P3-00 的「不限制写入」是写在 %TEMP% 造成的误判。
-  'codex/win32': { write_outside: 'sandbox', network: 'none', read: 'sandbox' },
+  // P4-13（2026-11-27，Codex 0.166.0）：项目外写入（命令里写明、脚本内部、脱离的子进程）都被沙箱挡住（%TEMP% 例外）；
+  // 外网被沙箱挡住，本机回环（127.0.0.1）挡不住；被挡时 PalDock 收不到请求，只有文件工具的写入会来审批。
+  // P3-00 的「不限制写入」是写在 %TEMP% 造成的误判。
+  'codex/win32': { write_outside: 'sandbox', launch_outside_sandbox: 'sandbox', network: 'none', read: 'sandbox' },
   // P4-13（2026-11-27，Claude Code 2.1.325）：文件工具和命令里写明的越界都在执行前被 PalDock 拦住；
   // 脚本内部的写入、联网和启动程序挡不住（宿主只看得到命令文本）
   'claude/win32': { write_outside: 'host_text', install_dependencies: 'host_text', network: 'host_text', launch_outside_sandbox: 'host_text', push: 'host_text', merge: 'host_text', rewrite_history: 'host_text' },
+};
+
+/** 一个级别说不清的组合：给人看的实际效果（项目页、派单前的提示用这句）。 */
+const GRANT_NOTES: Record<string, Partial<Record<GrantOp, string>>> = {
+  'codex/win32': {
+    network: '外网由执行器沙箱挡住，但不会来申请，所以没法按任务代批联网；访问本机（127.0.0.1）挡不住，PalDock 也收不到请求',
+    install_dependencies: '沙箱整轮关网，装依赖会直接失败而不是来申请；需要联网装依赖时请换 Claude 或手动装好',
+  },
 };
 
 export function grantEnforcementOf(executor: string, platform: string, op: GrantOp): Enforcement {
@@ -280,6 +289,7 @@ export function enforcementGaps(executor: string, platform: string, scope: TaskG
   return (Object.keys(scope.tiers) as GrantOp[])
     .filter((op) => scope.tiers[op] !== 'allowed')
     .map((op) => [op, grantEnforcementOf(executor, platform, op)] as const)
-    .filter(([, e]) => WEAK.has(e) && e !== 'unverified')
-    .map(([op, e]) => `${OP_TEXT[op]}：${ENFORCEMENT_TEXT[e]}`);
+    .map(([op, e]) => [op, e, GRANT_NOTES[`${executor}/${platform}`]?.[op]] as const)
+    .filter(([, e, note]) => note !== undefined || (WEAK.has(e) && e !== 'unverified'))
+    .map(([op, e, note]) => `${OP_TEXT[op]}：${note ?? ENFORCEMENT_TEXT[e]}`);
 }
