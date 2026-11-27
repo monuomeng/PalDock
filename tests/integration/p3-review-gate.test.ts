@@ -287,7 +287,9 @@ describe('P3 验收闸门与审阅', () => {
       review.succeed();
       if (round === 1) {
         await until(() => node(taskId, 'dev').status, (s) => s === 'running', '重做');
-        runtime.runs.at(-1)!.succeed({ 'src/a.ts': '2\n' });
+        // 子任务先进「执行中」，重做的 Run 稍后才起：等它真的起来再结束它（Windows 上慢，at(-1) 可能还是刚结束的审阅）
+        const redo = await until(() => runtime.runs.find((r) => r.title !== '审阅:实现' && r.request.prompt.includes('审阅助手退回')), (r) => r !== undefined, '重做开始');
+        redo!.succeed({ 'src/a.ts': '2\n' });
       }
     }
     await until(() => node(taskId, 'dev').gateStage, (s) => s === 'human', '交给人');
