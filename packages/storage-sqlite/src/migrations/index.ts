@@ -32,6 +32,7 @@ import { delegationSchema } from './027-delegation.js';
 import { agentRequestsSchema } from './028-agent-requests.js';
 import { stopIntentSchema } from './029-stop-intent.js';
 import { teamTraceSchema } from './030-team-trace.js';
+import { outsideWritesSchema } from './031-outside-writes.js';
 
 export interface Migration {
   version: number;
@@ -71,6 +72,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 28, name: 'agent-requests', sql: agentRequestsSchema },
   { version: 29, name: 'stop-intent', sql: stopIntentSchema },
   { version: 30, name: 'team-trace', sql: teamTraceSchema },
+  { version: 31, name: 'outside-writes', sql: outsideWritesSchema },
 ];
 
 export interface MigrateResult {
