@@ -58,7 +58,8 @@ export function deriveScope(
 
 /**
  * 一次审批请求按授权属于哪类操作（P4-15）。在现有分类上补三条：
- * - 只读盘点本仓库已登记的工作树（git worktree list / status / log … 只碰登记过的目录）→ inventory_worktrees；
+ * - 只读盘点本仓库已登记的工作树（git worktree list / status / log、Get-Content … 只碰登记过的目录）→ inventory_worktrees；
+ * - 只读查看但碰到项目外的路径 → read_outside（敏感路径由调用方再升成 read_sensitive）；
  * - 执行器沙箱外的普通命令（Codex 来审批的命令都是要越过沙箱的）→ launch_outside_sandbox；
  * - 其余按 grantOpOf。
  */
@@ -67,25 +68,87 @@ export function grantOpFor(
   request: { kind: 'command' | 'file_change' | 'permissions'; command?: string | undefined },
   ctx: { sandboxEscape: boolean; worktrees: readonly string[]; isInside(root: string, path: string): boolean },
 ): GrantOp {
-  if (request.kind === 'command' && isWorktreeInventory(request.command ?? '', ctx.worktrees, ctx.isInside)) return 'inventory_worktrees';
+  if (request.kind === 'command') {
+    const paths = readOnlyPaths(request.command ?? '');
+    if (paths && isWorktreeInventory(request.command ?? '', ctx.worktrees, ctx.isInside)) return 'inventory_worktrees';
+    // 只读查看但碰到项目外：按项目外读取处理（可以代批），不当成项目外写入
+    if (paths && operation === 'write_outside_worktree') return 'read_outside';
+  }
   if (ctx.sandboxEscape && (operation === 'run_command_in_worktree' || operation === 'run_tests')) return 'launch_outside_sandbox';
   return grantOpOf(operation);
 }
 
 /** 只读的 git 子命令（盘点用）；branch 带删除、改名参数的不算。 */
-const READONLY_GIT = /^git(?:\s+-C\s+(?:"[^"]+"|'[^']+'|\S+))*\s+(?:worktree\s+list|status|log|rev-parse|show|diff|for-each-ref|ls-files|stash\s+list|branch(?![^\n]*\s-(?:[dDmM]|-delete|-move)\b))\b[^;|&<>`$]*$/i;
-const CHAIN = /\s*(?:&&|;|\|\|)\s*/;
-const QUOTED_OR_BARE_PATH = /(?:"([^"]+)"|'([^']+)'|(?<=\s)((?:[A-Za-z]:)?[\\/][^\s'"]+))/g;
+const READONLY_GIT = /^git(?:\.exe)?(?:\s+-C\s+(?:"[^"]+"|'[^']+'|\S+)|\s+-c\s+(?:"[^"]+"|'[^']+'|\S+)|\s+--no-pager)*\s+(?:worktree\s+list|status|log|rev-parse|show|diff|for-each-ref|ls-files|stash\s+list|branch(?![^\n]*\s-(?:[dDmM]|-delete|-move)\b))\b[^;|&<>`]*$/i;
+/** 只读的 shell / PowerShell 命令（看文件、列目录、格式化输出）。 */
+const READONLY_SHELL = /^(?:Get-Item|Get-ChildItem|Get-Content|Get-Location|Test-Path|Resolve-Path|Select-Object|Select-String|Format-List|Format-Table|Measure-Object|Sort-Object|Out-String|Write-Output|Write-Host|echo|ls|dir|cat|type|gci|gi|gc|pwd|head|tail|wc|stat)(?:\s[^=]*)?$/i;
+/** 这些写法可能藏着别的动作（子表达式、调用运算符、重定向、转义、执行字符串），一律不算只读。 */
+const HIDDEN_ACTION = /[`>]|\$\(|@\(|(?:^|[^&])&(?!&)|\b(?:iex|Invoke-|Start-Process|Set-|New-|Remove-|Move-|Copy-|Rename-|Add-Content|Clear-|Out-File|Tee-Object)/i;
+/** 执行器常把命令包成 `"…\powershell.exe" -Command "…"`：取出里面的命令。 */
+const WRAPPER = /^\s*(?:"[^"]+\.exe"|'[^']+\.exe'|\S+\.exe)\s+(?:-NoProfile\s+|-NonInteractive\s+)*-Command\s+(?:"([\s\S]*)"|'([\s\S]*)'|([\s\S]*))$/i;
+const STRING = /"([^"]*)"|'([^']*)'/g;
+const ABSOLUTE = /^(?:[A-Za-z]:)?[\\/]/;
+const PARENT = /(?:^|[\s'"=\\/])\.\.(?:[\\/]|$|[\s'"])/;
 
-/** 命令是不是只读盘点：每一段都是只读 git，碰到的绝对路径都在登记过的工作树（含项目目录）里。 */
+/**
+ * 命令是不是只读查看（P4-18 实测：Claude 盘点时写成 PowerShell 循环，`$b='…'; foreach ($w in 'a','b') { git -C "$b/$w" status }`）：
+ * 只认变量赋值字面量、foreach 列表、输出字符串、只读 git、只读查看命令；变量按赋值展开，循环变量取列表里的每一项。
+ * 是只读时返回碰到的绝对路径（展开后），否则 null。不碰文件系统。
+ */
+export function readOnlyPaths(command: string): string[] | null {
+  const wrapped = command.match(WRAPPER);
+  const text = (wrapped ? (wrapped[1] ?? wrapped[2] ?? wrapped[3] ?? '') : command).trim();
+  if (!text || HIDDEN_ACTION.test(text) || PARENT.test(text)) return null;
+  const vars = new Map<string, string[]>();
+  const expand = (s: string): string[] => {
+    let out = [s];
+    for (const m of s.matchAll(/\$\{?(\w+)\}?/g)) {
+      const values = vars.get(m[1]!.toLowerCase());
+      if (!values) continue;
+      out = out.flatMap((o) => values.map((v) => o.split(m[0]).join(v)));
+    }
+    return out;
+  };
+  const paths: string[] = [];
+  const literals = (s: string) => {
+    for (const m of s.matchAll(STRING)) for (const v of expand(m[1] ?? m[2] ?? '')) if (ABSOLUTE.test(v)) paths.push(v);
+    for (const m of s.matchAll(/(?<=\s|^)((?:[A-Za-z]:)?[\\/][^\s'";|]+)/g)) for (const v of expand(m[1]!)) paths.push(v);
+  };
+  const values = (list: string) => [...list.matchAll(STRING)].flatMap((m) => expand(m[1] ?? m[2] ?? ''));
+  for (const raw of text.split(/\s*(?:&&|\|\||;|\||\{|\}|\n)\s*/)) {
+    const part = raw.trim();
+    if (!part) continue;
+    const assign = part.match(/^\$(\w+)\s*=\s*((?:"[^"]*"|'[^']*')(?:\s*,\s*(?:"[^"]*"|'[^']*'))*)$/);
+    if (assign) {
+      // 赋值本身不碰路径（常见写法是先存公共上级目录），用到变量时再按展开后的路径判断
+      vars.set(assign[1]!.toLowerCase(), values(assign[2]!));
+      continue;
+    }
+    const loop = part.match(/^foreach\s*\(\s*\$(\w+)\s+in\s+(.+)\)$/i);
+    if (loop) {
+      const list = loop[2]!.trim();
+      const items = /^\$(\w+)$/.test(list) ? (vars.get(list.slice(1).toLowerCase()) ?? null) : /^(?:(?:"[^"]*"|'[^']*')\s*,?\s*)+$/.test(list) ? values(list) : null;
+      if (!items) return null;
+      vars.set(loop[1]!.toLowerCase(), items);
+      continue;
+    }
+    // 只是输出一段文字（PowerShell）：要带空格或等号、不带路径分隔符，免得在 bash 里被当成要运行的程序（例如 "C:/…/snake.exe"）
+    if (/^(?:"[^"\\/]*[\s=][^"\\/]*"|'[^'\\/]*[\s=][^'\\/]*')$/.test(part)) continue;
+    if (!READONLY_GIT.test(part) && !READONLY_SHELL.test(part)) return null;
+    // 用到没定义的变量（$LASTEXITCODE 这类自动变量除外）就判断不了碰的是哪里
+    if ([...part.matchAll(/\$\{?(\w+)\}?/g)].some((m) => !vars.has(m[1]!.toLowerCase()) && !/^(?:LASTEXITCODE|true|false|null|_|PSItem)$/i.test(m[1]!))) return null;
+    literals(part);
+  }
+  return paths;
+}
+
+/** 命令是不是只读盘点：只读 git 或只读查看，碰到的绝对路径都在登记过的工作树（含项目目录）里。 */
 export function isWorktreeInventory(command: string, worktrees: readonly string[], isInside: (root: string, path: string) => boolean): boolean {
-  const parts = command.trim().split(CHAIN).filter(Boolean);
-  if (parts.length === 0 || worktrees.length === 0) return false;
-  return parts.every((part) => {
-    if (!READONLY_GIT.test(part.trim())) return false;
-    const paths = [...part.matchAll(QUOTED_OR_BARE_PATH)].map((m) => m[1] ?? m[2] ?? m[3]!).filter((p) => /^(?:[A-Za-z]:)?[\\/]/.test(p));
-    return paths.every((p) => worktrees.some((root) => isInside(root, p)));
-  });
+  if (worktrees.length === 0) return false;
+  const paths = readOnlyPaths(command);
+  // 要么是 git 盘点，要么看的是工作树里的具体路径；`echo x` 这类什么都没碰的不算盘点（Codex 来审批它是要越过沙箱）
+  if (paths === null || (paths.length === 0 && !/(?<![\w.-])git\b/i.test(command))) return false;
+  return paths.every((p) => worktrees.some((root) => isInside(root, p)));
 }
 
 /** 命令里有没有上传（把本机内容发出去）：新增上传要重新判断（2026-11-27 已定）。 */

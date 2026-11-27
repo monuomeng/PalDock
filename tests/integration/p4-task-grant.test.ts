@@ -177,10 +177,15 @@ describe('任务代批（P4-15）', () => {
     const cwd = run.request.cwd;
     expect(await run.ask(command('git worktree list --porcelain', cwd))).toBe('allow_once');
     expect(await run.ask(command(`git -C "${old}" status --short && git -C "${old}" log -1 --oneline`, cwd))).toBe('allow_once');
+    // P4-18 实测 Claude 的写法：PowerShell 变量 + 循环，和用 Read 看旧工作树里的文件
+    const loop = `$b='${root.replaceAll('\\', '/')}'; foreach ($w in 'old-review') { "=== $w"; git -C "$b/$w" status --porcelain=v1; Get-ChildItem "$b/$w" | Select-Object Name }`;
+    expect(await run.ask(command(loop, cwd))).toBe('allow_once');
+    expect(await run.ask({ kind: 'command', summary: '读取（Read）', readPaths: [join(old, 'README.md')], cwd })).toBe('allow_once');
     expect(total()).toBe(0);
     void run.ask(command(`git -C "${join(root, 'elsewhere')}" status`, cwd));
     await until(pending, (p) => p.length === 1, '没登记的目录要问');
-    expect(audit('approval.auto').filter((r) => r === 'allow:grant:inventory_worktrees')).toHaveLength(1);
+    expect(pending()[0]!.grant_op).toBe('read_outside');
+    expect(audit('approval.auto').filter((r) => r === 'allow:grant:inventory_worktrees')).toHaveLength(3);
   });
 
   it('完成证据的 diff 基线：共享工作区只算这一轮做的（你开工前的未提交改动不算），独立 worktree 按基线提交', async () => {

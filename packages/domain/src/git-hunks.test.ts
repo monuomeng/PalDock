@@ -113,4 +113,26 @@ describe('改动块', () => {
       expect(isGitWrite(c)).toBe(true);
     for (const c of ['git status', 'git diff HEAD', 'git log --oneline', 'node --test', 'git branch']) expect(isGitWrite(c)).toBe(false);
   });
+
+  it('逐个 git 调用看子命令：盘点、路径里的 .git 不算改状态（P4-18 实测 Claude 盘点被误拒）', () => {
+    for (const c of [
+      "git worktree list; Test-Path 'C:/T/old-clean'",
+      "$b='C:/T'; Get-Item \"$b/old-dirty/.git\" | Format-List; Get-Content \"$b/old-dirty/src/only-here.js\"",
+      'git stash list',
+      'git -C "C:/T/old dirty" status --porcelain=v1',
+      'type .git\\HEAD; git log -1',
+      'git tag',
+    ])
+      expect(isGitWrite(c), c).toBe(false);
+    for (const c of [
+      "\"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -Command \"git -c safe.directory='*' worktree remove 'C:/T/old-clean'\"",
+      "git worktree remove 'C:/T/old-clean'; git worktree list",
+      'git -C D:/x commit -m wip',
+      'C:/Git/bin/git.exe push',
+      'git status && git add -A',
+      'git tag v1',
+      'git stash push -m x',
+    ])
+      expect(isGitWrite(c), c).toBe(true);
+  });
 });

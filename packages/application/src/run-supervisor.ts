@@ -41,6 +41,7 @@ import {
   scopeBrief,
   scopeFingerprint,
   isAutoApproved, isGitWrite, isSensitivePath, outOfScope, P1_DEFAULTS,
+  readOnlyPaths,
   routeRead,
   taskKey,
   toLf,
@@ -952,6 +953,12 @@ export class RunSupervisor {
       }
       // 只读工具要读允许范围之外的路径：按分层处理（2026-11-26 已定），不走下面的通用放行规则
       if (request.readPaths?.length) {
+        // 读本仓库已登记的工作树（任务授权的读范围）：和只读盘点一样由宿主放行（P4-18 实测：清理旧工作树前要先看里面的文件）
+        const scope = live.grant;
+        if (scope && request.readPaths.every((p) => scope.readDirs.some((root) => isInsideReal(root, p))) && !request.readPaths.some((p) => this.sensitive(p))) {
+          this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:grant:inventory_worktrees');
+          return this.reply(live, request.nativeRequestId, 'allow_once');
+        }
         const route = this.readRoute(live, request.readPaths);
         if (route === 'inside' || route === 'own_output') {
           this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), route === 'inside' ? 'allow:read' : 'allow:read_own_output');
@@ -979,7 +986,9 @@ export class RunSupervisor {
   private routeByGrant(live: LiveRun, request: RuntimeApprovalRequest, operation: OperationKind): void {
     const { store } = this.deps;
     const scope = live.grant!;
-    const op = grantOpFor(operation, request, { sandboxEscape: live.run.runtime !== 'claude', worktrees: scope.readDirs, isInside: isInsideReal });
+    let op = grantOpFor(operation, request, { sandboxEscape: live.run.runtime !== 'claude', worktrees: scope.readDirs, isInside: isInsideReal });
+    const outsideRead = op === 'read_outside' ? (readOnlyPaths(request.command ?? '') ?? []).filter((p) => !scope.readDirs.some((root) => isInsideReal(root, p))) : [];
+    if (outsideRead.some((p) => this.sensitive(p))) op = 'read_sensitive';
     const command = request.command ?? request.summary;
     const target = op === 'launch_outside_sandbox' ? launchTarget(command) : request.kind === 'file_change' ? (request.paths ?? []).join('\n') : command;
     const upload = request.kind === 'command' && hasUpload(command);
@@ -1055,6 +1064,18 @@ export class RunSupervisor {
     this.publish([...change.events, ...started, ...this.runTo(live, 'waiting_approval')]);
   }
 
+  /** 敏感路径（家目录下的凭据、PalDock 数据目录等），按原路径和真实路径（跟随链接）各判一次。 */
+  private sensitive(path: string): boolean {
+    const home = homedir();
+    let real = path;
+    try {
+      real = realpathSync(path);
+    } catch {
+      // 不存在就按原路径判断
+    }
+    return isSensitivePath(path, home, [this.deps.dataRoot]) || isSensitivePath(real, home, [this.deps.dataRoot]);
+  }
+
   /**
    * 项目外只读的分层：都在项目里、或都是这一轮生成的文件（创建时间不早于 Run 开始）→ 直接放行；
    * 有敏感路径 → 只能你批；发起读取的不是协调助手自己、项目有主会话 → 交协调助手判断；其余你批。路径按真实路径（跟随链接）判断。
@@ -1068,11 +1089,10 @@ export class RunSupervisor {
       }
     };
     const startMs = Date.parse(live.run.startedAt);
-    const home = homedir();
     return routeRead({
       paths,
       inside: (p) => isInsideReal(live.worktree!, p),
-      sensitive: (p) => isSensitivePath(p, home, [this.deps.dataRoot]) || isSensitivePath(real(p), home, [this.deps.dataRoot]),
+      sensitive: (p) => this.sensitive(p),
       createdThisRun: (p) => {
         try {
           return statSync(real(p)).birthtimeMs >= startMs;

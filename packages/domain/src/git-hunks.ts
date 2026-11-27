@@ -209,9 +209,30 @@ export function classifyHunk(owners: readonly LineOwner[], inScope: (runId: stri
   };
 }
 
-const GIT_WRITE = /\bgit\b[^;|&\n]*?\s(commit|push|merge|rebase|reset|checkout|switch|restore|stash|cherry-pick|revert|tag|branch\s+-[dDmM]|am|apply|clean|update-ref|pull|add|rm|mv|update-index|read-tree|worktree)\b/i;
+/**
+ * 一条 git 调用：`git` 前面不能是单词字符或点（路径里的 `.git` 不算；`C:/…/git.exe` 算），后面可以带 -C / -c 等全局参数，
+ * 到命令分隔符（; | & 换行、PowerShell 的花括号和括号）为止。
+ */
+const GIT_CALL = /(?<![\w.-])git(?:\.exe)?["']?((?:\s+-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|\s+--?[\w-]+(?:=(?:"[^"]*"|'[^']*'|\S+))?)*)\s+([\w-]+)([^;|&\n{}()]*)/gi;
+const WRITE_VERBS = new Set(['commit', 'push', 'merge', 'rebase', 'reset', 'checkout', 'switch', 'restore', 'cherry-pick', 'revert', 'am', 'apply', 'clean', 'update-ref', 'pull', 'add', 'rm', 'mv', 'update-index', 'read-tree', 'filter-branch']);
+/** 子命令本身只读、带某些参数才改状态的：按参数判断。 */
+const READ_UNLESS: Record<string, (rest: string) => boolean> = {
+  worktree: (rest) => /^\s*(?:add|remove|move|prune|lock|unlock|repair)\b/i.test(rest),
+  stash: (rest) => !/^\s*(?:list|show)\b/i.test(rest),
+  // 和原来一样：删、改名分支算改状态
+  branch: (rest) => /(?:^|\s)-(?:[dDmM]\b|-delete\b|-move\b)/.test(rest),
+  tag: (rest) => !/^\s*(?:-l\b|--list\b|$)/i.test(rest),
+};
 
-/** 改仓库状态或暂存区的 git 命令（当前工作区方式下由宿主拒绝：提交、推送、合并都要用户在对话里指挥，经卡片确认；暂存区是你的）。 */
+/** 改仓库状态或暂存区的 git 命令（当前工作区方式下由宿主拒绝：提交、推送、合并都要用户在对话里指挥，经卡片确认；暂存区是你的）。
+ * 逐个 git 调用看子命令：`git worktree list`、`git stash list`、路径里的 `.git` 不算（P4-18 实测 Claude 盘点被误拒）。 */
 export function isGitWrite(command: string): boolean {
-  return GIT_WRITE.test(command);
+  for (const m of command.matchAll(GIT_CALL)) {
+    const verb = m[2]!.toLowerCase();
+    const rest = m[3] ?? '';
+    if (WRITE_VERBS.has(verb)) return true;
+    const check = READ_UNLESS[verb];
+    if (check?.(rest)) return true;
+  }
+  return false;
 }

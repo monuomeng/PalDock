@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_PROJECT_GRANT, deriveScope, enforcementGaps, grantOpFor, grantPurpose, hasUpload, isWorktreeInventory, launchTarget, projectGrantRule, routeByGrant, scopeFingerprint } from './task-grant.js';
+import { DEFAULT_PROJECT_GRANT, deriveScope, enforcementGaps, grantOpFor, grantPurpose, hasUpload, isWorktreeInventory, launchTarget, readOnlyPaths, projectGrantRule, routeByGrant, scopeFingerprint } from './task-grant.js';
 
 const inside = (root: string, path: string) => path.replaceAll('\\', '/').toLowerCase().startsWith(root.replaceAll('\\', '/').toLowerCase());
 
@@ -72,6 +72,42 @@ describe('任务授权', () => {
     expect(isWorktreeInventory('git status > D:/x.txt', trees, inside)).toBe(false);
     const ctx2 = { sandboxEscape: false, worktrees: trees, isInside: inside };
     expect(grantOpFor('write_outside_worktree', { kind: 'command', command: 'git -C D:/PalDock-review-039 status' }, ctx2)).toBe('inventory_worktrees');
+  });
+
+  it('P4-18 实测的 PowerShell 盘点循环：变量、foreach、只读查看都认；碰到项目外按项目外读取（可代批），夹带写入的不算', () => {
+    const b = 'C:/T/snake-claude';
+    const trees = [`${b}/snake`, `${b}/data/worktrees/3f9c`, `${b}/old-clean`, `${b}/old-dirty`];
+    const loop = `$base='${b}'; foreach ($p in "$base/snake","$base/data/worktrees/3f9c","$base/old-clean","$base/old-dirty") { "=== $p"; git -C "$p" status --porcelain=v1 --ignored; git -C $p log -1 --oneline; "exit=$LASTEXITCODE" }`;
+    expect(readOnlyPaths(loop)).toEqual(expect.arrayContaining(trees));
+    expect(isWorktreeInventory(loop, trees, inside)).toBe(true);
+    const listVar = `$b='${b}'; foreach($w in 'old-clean','old-dirty'){ "=== $w"; git -C "$b/$w" status --porcelain=v1 --ignored --untracked-files=all }`;
+    expect(isWorktreeInventory(listVar, trees, inside)).toBe(true);
+    const peek = `$b='${b}'; Get-Item "$b/old-dirty/src/only-here.js" | Select-Object Length,LastWriteTime | Format-List; Get-Content "$b/old-dirty/src/only-here.js"`;
+    expect(isWorktreeInventory(peek, trees, inside)).toBe(true);
+    expect(isWorktreeInventory(`git worktree list; Test-Path '${b}/old-clean'`, trees, inside)).toBe(true);
+    // Codex 的包装
+    expect(isWorktreeInventory(`"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git -C '${b}/old-clean' status"`, trees, inside)).toBe(true);
+    // 项目外：只读 → read_outside；不是盘点
+    const ctx2 = { sandboxEscape: false, worktrees: trees, isInside: inside };
+    expect(grantOpFor('write_outside_worktree', { kind: 'command', command: `Get-Content 'D:/elsewhere/a.txt'` }, ctx2)).toBe('read_outside');
+    // 夹带动作、用到没定义的变量、跳出目录的都不算只读
+    for (const c of [
+      `$b='${b}'; Remove-Item "$b/old-clean" -Recurse`,
+      `git -C '${b}/old-clean' status > '${b}/x.txt'`,
+      `Get-Content $(Get-ChildItem ${b})`,
+      `& git -C '${b}/old-clean' status`,
+      `Get-Content "$env:USERPROFILE/.ssh/id_rsa"`,
+      `Get-Content "$other/a"`,
+      `Get-Content ../secret`,
+      `foreach ($w in Get-ChildItem) { git -C $w status }`,
+      `git -C '${b}/old-clean' worktree remove x`,
+      `Set-Content '${b}/a' x`,
+      `"${b}/snake/dist/snake.exe"`,
+      `'rm'`,
+    ])
+      expect(readOnlyPaths(c)).toBeNull();
+    expect(grantOpFor('run_command_in_worktree', { kind: 'command', command: 'echo early' }, { ...ctx2, sandboxEscape: true })).toBe('launch_outside_sandbox');
+    expect(grantOpFor('write_outside_worktree', { kind: 'command', command: `Remove-Item 'D:/elsewhere/a.txt'` }, ctx2)).toBe('write_outside');
   });
 
   it('沙箱外的普通命令算首次沙箱外运行；联网、推送照原分类', () => {
