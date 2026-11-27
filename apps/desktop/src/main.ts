@@ -77,8 +77,11 @@ const avatarsDir = () => join(app.getPath('userData'), 'avatars');
 /** 桌宠页面要的：大小、减少动画、形象（导入的找不到了就回到自带的）。 */
 function petView(): PetView {
   const avatar = settings.pet.avatar ? loadAvatar(avatarsDir(), settings.pet.avatar) : null;
-  return { size: settings.pet.size, reducedMotion: settings.pet.reducedMotion, avatar };
+  return { size: settings.pet.size, reducedMotion: settings.pet.reducedMotion, avatar, locked };
 }
+
+/** 现在是否锁屏；变了就推给桌宠（锁屏时气泡整个不露正文）。 */
+let locked = false;
 
 /** 设置页的桌面外壳部分；和渲染进程 api.ts 的 DesktopView 同形。 */
 function desktopView(): { lifecycle: LifecycleMode; packaged: boolean; pet: PetSettings; avatars: AvatarInfo[]; shortcut: string } {
@@ -103,7 +106,9 @@ function setFocus(minutes: number | null): void {
 }
 
 /** 主动打断一次（P4-02）：桌宠开着走气泡（P4-04），否则弹系统通知；点开回到发起它的对话。 */
-function notify(event: InterruptEvent): void {
+function notify(raw: InterruptEvent): void {
+  // 服务那边的锁屏状态是异步收到的；这边已经知道锁屏了就按锁屏处理，不露正文
+  const event = locked && !raw.sensitive ? { ...raw, sensitive: true } : raw;
   const focused = !!window && !window.isDestroyed() && window.isVisible() && window.isFocused();
   if (!shouldNotify(focused)) return;
   // 点开的地址由这里算好，气泡和系统通知去同一个地方
@@ -345,7 +350,14 @@ async function boot(): Promise<void> {
   if (!startsHidden(process.argv, settings.lifecycle)) createWindow();
   host = new ServiceHost(dataRoot, (status) => void onHostStatus(status).catch(() => {}));
   host.start();
-  watchPresence(powerMonitor, P2_DEFAULTS.idleThresholdSeconds, (presence) => host?.setPresence(presence));
+  watchPresence(powerMonitor, P2_DEFAULTS.idleThresholdSeconds, (presence) => {
+    // 先让桌宠收起正文，再让服务按新状态投递（锁屏后的打断不会赶在桌宠知道锁屏之前）
+    if (presence.locked !== locked) {
+      locked = presence.locked;
+      pet?.apply();
+    }
+    host?.setPresence(presence);
+  });
 
   // 退出（托盘菜单、随界面退出模式下关窗口、系统关机）：先让服务收尾再退出
   let stopping = false;

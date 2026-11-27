@@ -37,4 +37,27 @@ describe('桌宠气泡（P4-04）', () => {
     expect(bubbleLines({ ...base, connected: false }, String)[0]!.kind).toBe('error');
     expect(bubbleLines(base, String)).toEqual([]);
   });
+
+  it('Codex 复核 P1：锁屏时整个气泡只有一句，不出现打断正文、为什么提醒、在问你的会话、待确认的任务标题、最新回复；解锁且打断收起后才恢复', () => {
+    const marker = 'MARKER-上一条消息-7731';
+    const full: BubbleInput = {
+      connected: true,
+      attention: [{ kind: 'unconfirmed_run', taskId: 't1', runId: 'r1', title: marker }],
+      sessions: [{ ...session('s1', marker, true), last: { body: marker, at: '2026-11-26T10:00:00Z' } }],
+      focus: { active: true, until: '2026-11-26T12:00:00Z', mode: 'exceptions', exceptions: [{ kind: 'workspace', id: 'w', label: marker }] },
+      reply: { sessionId: 's1', title: marker, body: marker },
+    };
+    const text = (lines: ReturnType<typeof bubbleLines>) => JSON.stringify(lines);
+    // 锁屏时发来的打断，之后异步刷新进来的会话、回复照样不露
+    const sensitive = { ...interrupt, title: marker, body: marker, why: marker, sensitive: true };
+    const atLock = bubbleLines({ ...full, interrupt: sensitive }, String);
+    expect(atLock).toEqual([{ kind: 'interrupt', text: LOCKED_TEXT, link: '#/chat?session=s1' }]);
+    // 主进程推来锁屏、打断已经收起：同样只有一句
+    const stillLocked = bubbleLines({ ...full, locked: true }, String);
+    expect(stillLocked).toEqual([{ kind: 'interrupt', text: LOCKED_TEXT, link: '#/attention' }]);
+    expect(text(atLock) + text(stillLocked)).not.toContain(marker);
+    expect(bubbleLines({ ...base, locked: true }, String)).toEqual([]);
+    // 解锁、打断收起后恢复正常内容
+    expect(text(bubbleLines(full, String))).toContain(marker);
+  });
 });

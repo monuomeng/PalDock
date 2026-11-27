@@ -64,6 +64,8 @@ export interface PetView {
   size: PetSettings['size'];
   reducedMotion: PetSettings['reducedMotion'];
   avatar: AvatarInfo | null;
+  /** 锁着屏：气泡只说有事，不露任何标题和正文。 */
+  locked: boolean;
 }
 export interface DesktopView {
   lifecycle: LifecycleMode;

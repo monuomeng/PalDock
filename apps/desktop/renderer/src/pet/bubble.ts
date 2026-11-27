@@ -25,6 +25,8 @@ export interface BubbleInput {
   focus: Pick<FocusView, 'active' | 'until' | 'mode' | 'exceptions'> | undefined;
   /** 刚刚主动打断的那件事；锁屏时（sensitive）不露正文。 */
   interrupt?: InterruptEvent | undefined;
+  /** 现在锁着屏（主进程按系统锁屏事件推过来）。 */
+  locked?: boolean;
   /** 选中会话里协调助手的最新回复。 */
   reply?: { sessionId: string; title: string; body: string } | undefined;
 }
@@ -32,14 +34,27 @@ export interface BubbleInput {
 /** 锁屏时不露正文；和 apps/desktop/src/notifications.ts 的 LOCKED_BODY 一致。 */
 export const LOCKED_TEXT = 'PalDock 有一件事需要你';
 
+/** 气泡要不要整个收成一句（Codex 复核 P1）：锁着屏，或眼下这次打断是锁屏时发的。 */
+export const isPrivate = (input: Pick<BubbleInput, 'locked' | 'interrupt'>) => !!input.locked || !!input.interrupt?.sensitive;
+
+/**
+ * 锁屏时整个气泡只有一句「有一件事需要你」：不放会话标题、问题、回复、任务标题，也不放「为什么现在提醒」，
+ * 之后异步刷新进来的数据也一样，直到解锁、而且这次锁屏时的打断已经收起。
+ */
+function privateLines(input: BubbleInput): BubbleLine[] {
+  const anything = input.interrupt || input.attention.length > 0 || input.sessions.some((s) => s.waiting);
+  return anything ? [{ kind: 'interrupt', text: LOCKED_TEXT, link: input.interrupt?.link ?? attentionLink() }] : [];
+}
+
 export function bubbleLines(input: BubbleInput, clock: (iso: string) => string): BubbleLine[] {
+  if (isPrivate(input)) return privateLines(input);
   const lines: BubbleLine[] = [];
   const { interrupt } = input;
   if (interrupt) {
     lines.push({
       kind: 'interrupt',
-      text: interrupt.sensitive ? LOCKED_TEXT : clip(`${interrupt.title}：${interrupt.body}`),
-      ...(!interrupt.sensitive && interrupt.why ? { detail: `为什么现在提醒：${interrupt.why}` } : {}),
+      text: clip(`${interrupt.title}：${interrupt.body}`),
+      ...(interrupt.why ? { detail: `为什么现在提醒：${interrupt.why}` } : {}),
       link: interrupt.link,
     });
   }

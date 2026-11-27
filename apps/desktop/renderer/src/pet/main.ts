@@ -2,7 +2,7 @@ import type { AttentionItem, FocusView, PersistentEvent, SessionOverview, TaskSu
 import { bridge, call, type AvatarInfo, type HostStatus, type PetView } from '../api.js';
 import { h } from '../dom.js';
 import { shortTime } from '../format.js';
-import { bubbleLines, LOCKED_TEXT, type BubbleLine, type InterruptEvent } from './bubble.js';
+import { bubbleLines, isPrivate, LOCKED_TEXT, type BubbleLine, type InterruptEvent } from './bubble.js';
 import { asksWhatsUp, busySummary, POSE_LABEL, poseOf, type PetPose } from './state.js';
 
 /**
@@ -29,6 +29,8 @@ let focus: FocusView | undefined;
 /** 最近一次主动打断（「晚点说」或收起后清掉，事项本身还在「待我处理」和原对话里）。 */
 let interrupt: InterruptEvent | undefined;
 let reply: { sessionId: string; title: string; body: string } | undefined;
+/** 锁着屏（主进程推来）。 */
+let locked = false;
 /** 快速输入发出去、还在等回复的会话。 */
 let awaiting: string | undefined;
 
@@ -132,7 +134,11 @@ function lineEl(line: BubbleLine): HTMLElement {
 }
 
 function renderBubble(): void {
-  const lines = bubbleLines({ ...snapshot(), interrupt, reply }, shortTime);
+  const lines = bubbleLines({ ...snapshot(), interrupt, reply, locked }, shortTime);
+  // 锁屏时下拉里的会话标题、快速输入的回答也不露
+  const hide = isPrivate({ locked, interrupt });
+  sessionSelect.hidden = hide;
+  if (hide) answerEl.hidden = true;
   linesEl.replaceChildren(...(lines.length > 0 ? lines.map(lineEl) : [h('li', {}, h('p', {}, '没什么要你处理的。'))]));
 }
 
@@ -172,7 +178,7 @@ function closeBubble(): void {
 }
 
 function say(text: string): void {
-  answerEl.textContent = text;
+  answerEl.textContent = isPrivate({ locked, interrupt }) ? '锁着屏，解锁后再看。' : text;
   answerEl.hidden = false;
 }
 
@@ -266,6 +272,10 @@ pet.addEventListener('contextmenu', (e) => {
 /** 设置变了（P4-05）：大小、减少动画、换形象。 */
 function applyView(next: PetView): void {
   avatar = next.avatar;
+  if (locked !== next.locked) {
+    locked = next.locked;
+    if (!bubble.hidden) renderBubble();
+  }
   document.body.classList.remove('size-s', 'size-m', 'size-l');
   document.body.classList.add(`size-${next.size}`);
   document.body.classList.toggle('reduced-motion', next.reducedMotion === 'always');

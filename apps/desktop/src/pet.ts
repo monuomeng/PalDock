@@ -46,6 +46,8 @@ export interface PetView {
   size: PetSize;
   reducedMotion: PetSettings['reducedMotion'];
   avatar: AvatarInfo | null;
+  /** 锁着屏：气泡只说有事，不露任何标题和正文（Codex 复核 P1）。 */
+  locked: boolean;
 }
 
 /** 一次修改：给了的项才改（undefined 也算没给）。 */
