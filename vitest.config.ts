@@ -14,7 +14,7 @@ const packageAliases = Object.fromEntries(
 );
 
 /** 真实执行器测试（*.live.test.ts）会消耗额度，只在显式开启时运行。 */
-const live = ['PALDOCK_LIVE_CODEX', 'PALDOCK_LIVE_P3', 'PALDOCK_LIVE_EXT'].some((flag) => process.env[flag] === '1');
+const live = ['PALDOCK_LIVE_CODEX', 'PALDOCK_LIVE_P3', 'PALDOCK_LIVE_EXT', 'PALDOCK_LIVE_P4'].some((flag) => process.env[flag] === '1');
 
 export default defineConfig({
   resolve: { alias: packageAliases },
