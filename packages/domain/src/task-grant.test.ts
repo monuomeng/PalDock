@@ -22,6 +22,15 @@ describe('任务授权', () => {
     expect(routeByGrant(scope, [], 'write', null)).toBe('allow');
   });
 
+  it('协调助手代批的例外只在这类操作仍可代批时复用；你批的例外照常复用', () => {
+    const ex = (decidedBy: 'you' | 'coordinator') => [{ op: 'install_dependencies' as const, fingerprint: 'f', label: 'l', decidedBy, at: 't' }];
+    const delegating = deriveScope(DEFAULT_PROJECT_GRANT, ctx);
+    const strict = deriveScope({ access: 'project', approver: 'me', network: 'off' }, ctx);
+    expect(routeByGrant(delegating, ex('coordinator'), 'install_dependencies', 'f')).toBe('allow');
+    expect(routeByGrant(strict, ex('coordinator'), 'install_dependencies', 'f')).toBe('user');
+    expect(routeByGrant(strict, ex('you'), 'install_dependencies', 'f')).toBe('allow');
+  });
+
   it('换执行器不改范围：范围只来自项目授权和角色', () => {
     expect(deriveScope(DEFAULT_PROJECT_GRANT, ctx)).toEqual(deriveScope(DEFAULT_PROJECT_GRANT, ctx));
     const reviewer = deriveScope(DEFAULT_PROJECT_GRANT, { ...ctx, role: 'reviewer' });

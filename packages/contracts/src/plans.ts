@@ -159,6 +159,8 @@ export interface PlanNodeView {
   gaps?: string[];
   /** 这个节点的各次 Run（工作与审阅），按 attempt 升序；不含输出正文。 */
   runs: RunDetail[];
+  /** 叫停了、执行器还没退出（P4-12）：界面显示「正在停止」。 */
+  stopping?: boolean;
 }
 
 /**

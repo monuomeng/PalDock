@@ -344,6 +344,11 @@ export class RunSupervisor {
     return this.live.has(subtaskId) || this.queue.some((q) => q.subtaskId === subtaskId);
   }
 
+  /** 叫停了、执行器还没退出。 */
+  isStopping(subtaskId: string): boolean {
+    return this.live.get(subtaskId)?.cancelRequested ?? false;
+  }
+
   /** 取消正在执行或排队的 Run；不在这里的返回 false，由调用方直接改状态。 */
   cancel(subtaskId: string): boolean {
     const queued = this.queue.findIndex((q) => q.subtaskId === subtaskId);
@@ -355,6 +360,8 @@ export class RunSupervisor {
     if (!live) return false;
     // 停止优先（P4-12）：先拦住之后到达的审批（onApprovalRequest 直接回 cancel），撤销待批，再中断执行器
     live.cancelRequested = true;
+    // 记下叫停的时点（启动中 / 执行中），团队动态据此显示「正在停止」，直到 Run 真正结束
+    this.deps.store.audit.append(`run:${live.run.id}`, 'run.stop', live.run.id, live.handle ? 'stop:requested:running' : 'stop:requested:starting');
     this.publish(this.closeApprovals(live, true));
     live.check.abort();
     void live.handle?.cancel().catch((error) => this.deps.log(`cancel failed: ${errorText(error)}`));
@@ -513,6 +520,8 @@ export class RunSupervisor {
     try {
       const runtime = await this.readyRuntime(executor);
       live.worktree = await this.ensureWorktree(live);
+      // 启动中叫停（P4-12 三个停止时点之一）：执行器还没起就不起了，免得起来再杀
+      if (live.cancelRequested) return this.finish(live, 'cancelled', 'cancelled', CANCELLED);
       live.handle = await this.startRuntime(runtime, live, plan);
     } catch (error) {
       if (this.stopping) return;

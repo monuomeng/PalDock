@@ -64,6 +64,7 @@ function hostEntries(audit: readonly AuditEntry[], worker: string, runId: string
     if (e.result.endsWith(':exception')) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${worker}申请${e.target ?? ''}；产物和范围与上次批准一致，由 PalDock 放行`, ref: runId });
     else if (e.result === 'allow:grant:inventory_worktrees') out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `只读盘点已登记的工作树，直接放行：${e.target ?? ''}`, ref: runId });
     else if (e.result === 'deny:cancelled') out.push({ at: e.at, kind: 'stop', from: HOST, to: worker, text: `任务已叫停，拒绝了新的请求：${e.target ?? ''}`, ref: runId });
+    else if (e.result.startsWith('stop:requested')) out.push({ at: e.at, kind: 'stop', from: YOU, to: worker, text: e.result.endsWith(':starting') ? '叫停：执行器还在启动，不再启动它' : '叫停：已撤销待批，正在中断执行', ref: runId });
   }
   return out;
 }
@@ -97,6 +98,8 @@ function nodeState(view: PlanNodeView, role: string, nameOf: NameOf): TimelineNo
   const { subtask, node } = view;
   const pending = view.runs.flatMap((r) => r.approvals).find((a) => a.status === 'pending');
   const base = { nodeKey: node.key, owner: role };
+  // 叫停了、执行器还没退出：显示「正在停止」，晚到的审批和回复都不会让它继续
+  if (view.stopping) return { ...base, waitingOn: HOST, next: '正在停止：等执行器退出' };
   if (pending) {
     const who = pending.routedTo === 'coordinator' ? COORDINATOR : YOU;
     return { ...base, waitingOn: who, next: `${who}决定 ${pending.id}：${pending.summary}` };

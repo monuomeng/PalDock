@@ -138,7 +138,8 @@ export function grantOpOf(operation: OperationKind): GrantOp {
 export function routeByGrant(scope: TaskGrantScope, exceptions: readonly GrantException[], op: GrantOp, fingerprint: string | null): 'allow' | 'coordinator' | 'user' {
   const tier = scope.tiers[op];
   if (tier === 'allowed') return 'allow';
-  if (fingerprint && exceptions.some((e) => e.op === op && e.fingerprint === fingerprint)) return 'allow';
+  // 协调助手代批的例外只在这类操作仍可代批时有效（授权收紧成「问我」后不再借它放行）
+  if (fingerprint && exceptions.some((e) => e.op === op && e.fingerprint === fingerprint && (e.decidedBy === 'you' || tier === 'delegable'))) return 'allow';
   return tier === 'delegable' ? 'coordinator' : 'user';
 }
 

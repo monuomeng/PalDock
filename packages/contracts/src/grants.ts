@@ -103,4 +103,6 @@ export interface GrantStorePort {
   addException(taskId: string, exception: Omit<GrantException, 'at'> & { approvalId?: string | null }): GrantException;
   /** 任务结束、取消或范围变化：例外一并失效。返回失效的条数。 */
   revokeExceptions(taskId: string): number;
+  /** 启动时补一遍：已结束的任务还留着的例外（上次在结束和撤销之间退出）一并失效。 */
+  revokeEnded(): number;
 }

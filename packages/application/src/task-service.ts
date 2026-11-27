@@ -262,6 +262,12 @@ export class TaskService {
    * 最新一版计划的节点。确认后带上当前在执行的子任务（按节点键；运行中提出的新一版还没确认时，显示同名节点现在的状态）、
    * 允许的操作、实际会用的执行器和各次 Run（不含输出正文）。
    */
+  /** 团队动态要的宿主记录：放行 / 拒绝（approval.auto）和叫停时点（run.stop），按时间。 */
+  private runAudit(runId: string) {
+    const actor = `run:${runId}`;
+    return [...this.store.audit.ofActor(actor, 'approval.auto'), ...this.store.audit.ofActor(actor, 'run.stop')].sort((a, b) => a.at.localeCompare(b.at));
+  }
+
   private planDetail(task: TaskRecord, plan: PlanRecord): PlanDetail {
     const subtasks = new Map(this.store.tasks.listSubtasks(task.id).map((s) => [s.nodeKey, s]));
     const pending = plan.status === 'proposed' && !taskMachine.isTerminal(task.status);
@@ -277,10 +283,11 @@ export class TaskService {
         const latest = runs.findLast((r) => r.run.purpose === 'work');
         const gate = latest ? { result: latest.result, reviews: latest.reviews } : null;
         const merge = this.store.merges.latestOf(subtask.id) ?? null;
-        return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, gaps, runs };
+        const stopping = this.deps.supervisor.isStopping(subtask.id);
+        return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, gaps, runs, ...(stopping ? { stopping } : {}) };
       });
     // 团队动态（P4-16）：确认后才有记录
-    const timeline = nodes.some((n) => n.subtask) ? teamTimeline(nodes, (role) => roleName(this.store, role), (runId) => this.store.audit.ofActor(`run:${runId}`, 'approval.auto')) : undefined;
+    const timeline = nodes.some((n) => n.subtask) ? teamTimeline(nodes, (role) => roleName(this.store, role), (runId) => this.runAudit(runId)) : undefined;
     return {
       plan,
       nodes,

@@ -22,11 +22,16 @@ class FakeRuntime implements RuntimeAdapter {
   readonly name = 'claude';
   readonly runs: FakeRun[] = [];
   exitDelayMs = 0;
+  /** 设了就让启动卡住，模拟执行器进程还在起。 */
+  startGate: Promise<void> | undefined;
+  starting = 0;
   async discover() {
     const capabilities = { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false };
     return { runtime: this.name, available: true, capabilities };
   }
   async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
+    this.starting++;
+    await this.startGate;
     const decisions = new Map<string, (decision: string) => void>();
     const run: FakeRun = {
       request,
@@ -248,6 +253,8 @@ describe('停止任务', () => {
     expect(store.runs.getApproval(pendingApproval!.id)!.status).toBe('cancelled');
     expect(await answer).toBe('cancel');
     expect(hostSays().at(-1)).toMatch(/正在停止「开发贪吃蛇」：已拦住新的派单和审批，撤销了 1 条待批，正在中断 1 个执行/);
+    // 进程还活着：任务详情里这个节点显示「正在停止」，等的是 PalDock
+    expect(tasks.getTask(taskId).plan!.timeline!.states[0]).toMatchObject({ waitingOn: 'PalDock', next: '正在停止：等执行器退出' });
     // 执行器退出前又来要审批：不记审批，直接回 cancel
     expect(await install(dev)).toBe('cancel');
     // 晚到的批准：审批已作废
@@ -268,6 +275,29 @@ describe('停止任务', () => {
     const entries = tasks.getTask(taskId).plan!.timeline!.entries;
     expect(entries.find((e) => e.kind === 'decision' && e.ref === pendingApproval!.id)).toMatchObject({ from: 'PalDock', text: expect.stringContaining('撤销了') });
     expect(entries.filter((e) => e.kind === 'stop').map((e) => e.text)).toEqual(expect.arrayContaining([expect.stringMatching(/^任务已叫停，拒绝了新的请求/), expect.stringMatching(/^已停止这次执行/)]));
+  });
+
+  it('执行器还在启动时叫停：起来后立即中断、不再干活，任务取消，团队动态记下叫停时点', async () => {
+    await setup();
+    say('开发贪吃蛇');
+    const turn = await coordinatorTurn(1);
+    const { planId, taskId } = tools(turn).call('propose_plan', { title: '开发贪吃蛇', goal: 'g', nodes: [{ key: 'd', role: 'developer', title: '开发贪吃蛇', goal: '写代码' }] }) as { planId: string; taskId: string };
+    turn.succeed('计划已提出');
+    let release!: () => void;
+    runtime.startGate = new Promise((r) => (release = r));
+    const before = runtime.starting;
+    await plans.confirm(planId, store.plans.getPlan(planId)!.version);
+    await until(() => runtime.starting, (n) => n > before, '开始启动执行器');
+    say('结束这个任务');
+    expect(hostSays().at(-1)).toMatch(/正在停止「开发贪吃蛇」/);
+    release();
+    await until(() => taskStatus(taskId), (st) => st === 'cancelled', '任务取消');
+    await until(hostSays, (m) => m.at(-1)?.startsWith('已停止「开发贪吃蛇」') ?? false, '已停止');
+    // 开发助手的执行器起来就被中断，没机会再要审批
+    expect(runtime.runs.filter((r) => !isCoordinatorRun(r)).every((r) => r.ended)).toBe(true);
+    const entries = tasks.getTask(taskId).plan!.timeline!.entries;
+    expect(entries.filter((e) => e.kind === 'stop').map((e) => e.text)).toEqual(expect.arrayContaining(['叫停：执行器还在启动，不再启动它', expect.stringMatching(/^已停止这次执行/)]));
+    expect(approvals()).toHaveLength(0);
   });
 
   it('对话里有两个在跑的任务：只问一句结束哪个，回编号后结束那一个', async () => {

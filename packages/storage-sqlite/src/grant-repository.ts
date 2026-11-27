@@ -35,6 +35,12 @@ const SQL = {
   insertException: `
     INSERT INTO grant_exceptions (task_id, op, fingerprint, label, decided_by, approval_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
   revoke: `UPDATE grant_exceptions SET revoked_at = ? WHERE task_id = ? AND revoked_at IS NULL`,
+  revokeWorkspace: `
+    UPDATE grant_exceptions SET revoked_at = ?1
+     WHERE revoked_at IS NULL AND task_id IN (SELECT id FROM tasks WHERE workspace_id = ?2)`,
+  revokeEnded: `
+    UPDATE grant_exceptions SET revoked_at = ?1
+     WHERE revoked_at IS NULL AND task_id IN (SELECT id FROM tasks WHERE status IN ('succeeded', 'failed', 'cancelled'))`,
 } as const;
 
 /**
@@ -60,6 +66,8 @@ export class GrantRepository implements GrantStorePort {
       const next = { ...current, ...patch };
       const changed = this.db.run(SQL.upsertProject, workspaceId, next.access, next.approver, next.network, JSON.stringify(next.externalMcp), expectedVersion, this.clock.iso());
       if (changed === 0) throw new CodedError('conflict', '项目授权已被修改，请刷新');
+      // 项目授权改了：按旧授权批过的「本任务内同范围」例外一并失效，之后的请求按新授权重新判断
+      this.db.run(SQL.revokeWorkspace, this.clock.iso(), workspaceId);
       return { record: this.project(workspaceId), events: [this.events.append(workspaceId, { type: 'project.settings_changed', payload: { role: null } })] };
     });
   }
@@ -87,5 +95,9 @@ export class GrantRepository implements GrantStorePort {
 
   revokeExceptions(taskId: string): number {
     return this.db.run(SQL.revoke, this.clock.iso(), taskId);
+  }
+
+  revokeEnded(): number {
+    return this.db.run(SQL.revokeEnded, this.clock.iso());
   }
 }

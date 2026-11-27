@@ -38,4 +38,22 @@ describe('项目授权（P4-14）', () => {
     expect(store.grants.exceptions(record.task.id)).toEqual([]);
     store.close();
   });
+
+  it('恢复服从当前授权：改了项目授权，旧例外失效；启动时补撤已结束任务的例外，没结束的保留', async () => {
+    const store = await openStore(':memory:');
+    const w = store.tasks.ensureWorkspace('p', 'D:/p');
+    const task = (k: string) =>
+      store.tasks.createTask({ workspaceId: w.id, title: k, goal: 'g', role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: `k-${k}-12345678`, originConversationId: null, continuedFromTaskId: null }).record.task.id;
+    const live = task('live');
+    const ended = task('ended');
+    const add = (id: string) => store.grants.addException(id, { op: 'launch_outside_sandbox', fingerprint: 'f', label: '验收 snake.exe', decidedBy: 'you' });
+    add(live);
+    add(ended);
+    store.db.run(`UPDATE tasks SET status = 'cancelled' WHERE id = ?`, ended);
+    expect(store.grants.revokeEnded()).toBe(1);
+    expect(store.grants.exceptions(live)).toHaveLength(1);
+    store.grants.setProject(w.id, 0, { approver: 'me' });
+    expect(store.grants.exceptions(live)).toEqual([]);
+    store.close();
+  });
 });
