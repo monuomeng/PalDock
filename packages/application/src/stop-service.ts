@@ -62,8 +62,12 @@ export class StopService {
     this.now = deps.now ?? Date.now;
   }
 
-  /** 你在主会话里说的一句话（消息已存）。宿主处理掉了就不再唤醒协调助手。 */
-  intercept(sessionId: string, text: string): Handled {
+  /**
+   * 你在主会话里说的一句话（消息已存）。宿主处理掉了就不再唤醒协调助手。
+   * source 是外部 MCP 客户端的名称（桌面和飞书 / Telegram 为 null）：外部客户端只能停这个会话自己提出的任务，
+   * 不退到整个项目（绑定单会话的令牌不能停止其他会话的任务）。
+   */
+  intercept(sessionId: string, text: string, source: string | null): Handled {
     const trimmed = text.trim();
     const choice = this.choices.get(sessionId);
     if (choice && this.now() - choice.at <= CHOICE_TTL_MS) {
@@ -80,7 +84,7 @@ export class StopService {
       }
     }
     if (!isStopIntent(trimmed)) return { handled: false };
-    const candidates = this.candidates(sessionId, trimmed);
+    const candidates = this.candidates(sessionId, trimmed, source !== null);
     if (candidates.length === 1) {
       this.stop(sessionId, [candidates[0]!.id]);
       return { handled: true, note: '宿主：结束任务' };
@@ -101,7 +105,10 @@ export class StopService {
     return { handled: false };
   }
 
-  /** 协调助手的 cancel_task：只能结束它所在项目里的任务。 */
+  /**
+   * 协调助手的 cancel_task：只能结束它所在项目里的任务。这一轮是外部 MCP 客户端的消息触发的（调用方身份随唤醒带来），
+   * 只能结束这个会话自己提出的任务。
+   */
   cancelFromTool(runId: string, ref: string): { status: 'stopped' | 'stopping'; taskId: string; next: string } {
     const { store } = this.deps;
     const run = store.runs.getRun(runId);
@@ -109,6 +116,11 @@ export class StopService {
     if (!session) throw new CodedError('bad_request', '只有主会话里的协调助手能结束任务');
     const task = this.resolve(ref, session.workspaceId);
     if (!task) throw new CodedError('not_found', `这个项目里没有任务 ${ref}`);
+    const wake = store.coordinator.runningWake(session.sessionId);
+    const trigger = wake?.messageId ? store.messages.get(wake.messageId) : undefined;
+    if (trigger?.source && this.deps.sessionOfTask(task.id) !== session.sessionId) {
+      throw new CodedError('bad_request', `这一轮是外部客户端「${trigger.source}」的消息触发的，只能结束这个对话自己提出的任务`);
+    }
     if (taskMachine.isTerminal(task.status)) throw new CodedError('conflict', '任务已经结束');
     const stopped = this.stop(session.sessionId, [task.id]);
     return { status: stopped ? 'stopped' : 'stopping', taskId: task.id, next: stopped ? '任务已停止，已告诉用户' : '正在停止，执行器退出后 PalDock 会告诉用户「已停止」' };
@@ -167,20 +179,23 @@ export class StopService {
 
   /**
    * 能结束的任务：话里写了编号就按编号；否则是这个对话提出的、还没结束的任务，正在跑或在等的优先；
-   * 对话没提出过任务时，退到这个项目里所有没结束的任务（对话任务除外）。
+   * 对话没提出过任务时，退到这个项目里所有没结束的任务（对话任务除外）；外部客户端（ownOnly）不退。
    */
-  private candidates(sessionId: string, text: string): TaskRecord[] {
+  private candidates(sessionId: string, text: string, ownOnly: boolean): TaskRecord[] {
     const { store } = this.deps;
     const session = store.coordinator.getMainSession(sessionId);
     if (!session) return [];
-    const refs = [...text.matchAll(REF)].map((m) => this.resolve(m[1]!, session.workspaceId)).filter((t): t is TaskRecord => !!t && !taskMachine.isTerminal(t.status));
+    const mine = (t: TaskRecord) => !ownOnly || this.deps.sessionOfTask(t.id) === sessionId;
+    const refs = [...text.matchAll(REF)]
+      .map((m) => this.resolve(m[1]!, session.workspaceId))
+      .filter((t): t is TaskRecord => !!t && !taskMachine.isTerminal(t.status) && mine(t));
     if (refs.length > 0) return refs;
     const open = store.tasks
       .listTasksOfWorkspace(session.workspaceId, 50)
       .map((s) => s.task)
       .filter((t) => t.kind !== 'conversation' && !taskMachine.isTerminal(t.status));
     const own = open.filter((t) => this.deps.sessionOfTask(t.id) === sessionId);
-    const pool = own.length > 0 ? own : open;
+    const pool = own.length > 0 || ownOnly ? own : open;
     const busy = pool.filter((t) => t.status === 'draft' || store.tasks.listSubtasks(t.id).some((s) => this.deps.supervisor.isActive(s.id)));
     return busy.length > 0 ? busy : pool;
   }

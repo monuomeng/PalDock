@@ -666,3 +666,42 @@ describe('提交块限定在卡片和问题范围内（0.3.9）', () => {
     expect(store.db.get<{ outcome: string }>(`SELECT outcome FROM question_decisions WHERE question_id = ? AND message_id = ?`, questionId, msg)!.outcome).toMatch(/^拒绝/);
   });
 });
+
+describe('外部 MCP 客户端的消息（Codex 复核 P1，2026-11-27）', () => {
+  /** 外部 MCP 客户端（只有发消息权限）在这个对话里说话。 */
+  function sayFromClient(text: string): number {
+    coordinator.send(main.sessionId, text, `k-${Math.random()}`, 'Claude Desktop');
+    return store.db.get<{ id: number }>(`SELECT id FROM messages WHERE session_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1`, main.sessionId)!.id;
+  }
+
+  it('外部客户端回「确认」：宿主一项都不执行；同一问题由桌面本人确认仍能执行', async () => {
+    await setup();
+    const tester = await startTester();
+    const { a, b, answers, turn } = await twoImages(tester);
+    const { questionId } = tools(turn).call('suggest_decision', {
+      text: '测试助手要读项目外的 login-before.png 和 login-after.png 做比对，建议都放行，可以吗？',
+      items: [
+        { ref: a, decision: 'allow' },
+        { ref: b, decision: 'allow' },
+      ],
+    }) as { questionId: string };
+    turn.succeed('');
+
+    const fromClient = sayFromClient('确认');
+    const t3 = await coordinatorTurn(3);
+    await expect(tools(t3).async('resolve_approvals', { questionId, items: [{ ref: a, decision: 'allow' }, { ref: b, decision: 'allow' }], userMessageId: fromClient, decisionQuote: '确认' })).rejects.toThrow(/外部客户端「Claude Desktop」/);
+    t3.succeed('这句话不是你本人的确认，请在桌面回答。');
+    expect([statusOf(a), statusOf(b)]).toEqual(['pending', 'pending']);
+    expect(store.db.all(`SELECT action FROM audit_log WHERE action = 'approval.conversation'`)).toHaveLength(0);
+    expect(store.questions.get(questionId)!.status).toBe('open');
+
+    const mine = say('确认');
+    const t4 = await coordinatorTurn(4);
+    await tools(t4).async('resolve_approvals', { questionId, items: [{ ref: a, decision: 'allow' }, { ref: b, decision: 'allow' }], userMessageId: mine, decisionQuote: '确认' });
+    t4.succeed('已放行');
+    expect(await answers[0]).toBe('allow_once');
+    expect([statusOf(a), statusOf(b)]).toEqual(['approved', 'approved']);
+    expect(store.runs.getApproval(a)!.decidedVia).toBe('desktop');
+  });
+});
+

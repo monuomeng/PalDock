@@ -184,7 +184,7 @@ export class LocalService {
         publish,
         log,
         questionContext: (sessionId, messageId) => service.approvals.openQuestionContext(sessionId, messageId),
-        intercept: (sessionId, text) => service.stopper.intercept(sessionId, text),
+        intercept: (sessionId, text, source) => service.stopper.intercept(sessionId, text, source),
         ...(options.coordinatorLimits ? { limits: options.coordinatorLimits } : {}),
       });
       // 协调助手在发起的对话里找你批（0.3.8）

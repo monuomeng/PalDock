@@ -136,7 +136,7 @@ async function setup(options: { hostFallbackMs?: number } = {}) {
   });
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   plans = new PlanService({ store, scheduler, publish });
-  coordinator = new CoordinatorService({ store, supervisor, publish, log, questionContext: (s, m) => conversation.openQuestionContext(s, m), intercept: (s, t) => stopper.intercept(s, t) });
+  coordinator = new CoordinatorService({ store, supervisor, publish, log, questionContext: (s, m) => conversation.openQuestionContext(s, m), intercept: (s, t, source) => stopper.intercept(s, t, source) });
   tasks = new TaskService({ store, supervisor, scheduler, dataRoot, publish });
   stopper = new StopService({ store, cancelTask: (id) => tasks.cancelTask(id), supervisor, sessionOfTask: (id) => coordinator.sessionOfTask(id), publish, log });
   conversation = new ApprovalConversation({
@@ -300,4 +300,28 @@ describe('停止任务', () => {
     expect(dev.ended).toBe(true);
     expect(() => tools(turn).call('cancel_task', { task: taskId })).toThrow();
   });
+
+  it('外部 MCP 客户端的消息只能停这个对话自己提出的任务：别的会话的任务停不了，cancel_task 也不行；桌面本人照常能停', async () => {
+    await setup();
+    // 另一个会话提出并开始的任务
+    const other = store.coordinator.createMainSession(workspaceId, '另一个会话').record;
+    const otherRun = store.runs.createRun({ subtaskId: other.subtaskId, sessionId: other.sessionId, runtime: 'claude' }).record.id;
+    const caller = gateway.authenticate(gateway.issue(otherRun, 'coordinator', 60_000))!;
+    const { planId, taskId } = gateway.call(caller, 'propose_plan', { title: '别人的任务', goal: 'g', nodes: [{ key: 'd', role: 'developer', title: '别人的任务', goal: '写代码' }] }) as { planId: string; taskId: string };
+    await plans.confirm(planId, store.plans.getPlan(planId)!.version);
+    const dev = await until(() => runtime.runs.find((r) => !isCoordinatorRun(r)), (r) => r !== undefined, '开发助手开始');
+
+    // 主会话里，外部客户端说「结束这个任务」：宿主不处理（这个对话没提出过任务），交给协调助手
+    coordinator.send(main.sessionId, '结束这个任务', 'k-mcp-1', 'Claude Desktop');
+    const turn = await coordinatorTurn(1);
+    expect(() => tools(turn).call('cancel_task', { task: taskId })).toThrow(/外部客户端「Claude Desktop」/);
+    turn.succeed('这个任务不是这个对话提出的，停不了。');
+    expect(taskStatus(taskId)).toBe('running');
+    expect(dev.ended).toBe(false);
+
+    // 桌面本人在同一个对话里说：退到整个项目，照常停
+    say('结束这个任务');
+    await until(() => taskStatus(taskId), (st) => st === 'cancelled', '任务取消');
+  });
 });
+

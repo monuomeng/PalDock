@@ -326,6 +326,10 @@ export class ApprovalConversation {
     if (!quote || !squash(message.body).includes(squash(quote))) throw new CodedError('bad_request', 'decisionQuote 要原样引用用户那条消息里表示决定的话');
     if (input.items.length === 0) throw new CodedError('bad_request', '至少要有一项决定');
     const allows = input.items.some((i) => i.decision === 'allow' || i.decision === 'confirm');
+    // 外部 MCP 客户端（P4-06）只有发消息的权限：它发来的话不是你本人的决定，宿主一项都不执行（确认、拒绝都不算）
+    if (message.source) {
+      throw new CodedError('bad_request', `这句话来自外部客户端「${message.source}」，它只有发消息的权限，不能当作用户的确认；请等用户在桌面或已绑定的聊天里回答`);
+    }
     const refusal = allows ? notAConsent(message.body) : undefined;
     if (refusal) throw new CodedError('bad_request', `${refusal}，不能当作同意；请在原对话里追问一句，问题继续挂着`);
     const byRef = new Map(q.items.map((i) => [i.ref, i]));
@@ -365,7 +369,8 @@ export class ApprovalConversation {
         );
       }
     }
-    const via = message.channel ?? 'desktop';
+    // 只有桌面本人（没有渠道、也不是外部客户端）才算 desktop；外部客户端在上面已经拦下
+    const via: ApprovalChannel = message.channel ?? 'desktop';
     // 执行前核对：用户在这之后又说了话（比如「等等，不要」），这次决定作废，交给下一轮按最新的话处理
     const newer = store.coordinator.newerUserMessage(session.sessionId, message.id);
     if (newer) throw new CodedError('conflict', `用户在这之后又发了消息（「${newer.body.slice(0, 50)}」），这次决定作废、没有执行；问题继续挂着，下一轮按他最新的话处理`);
