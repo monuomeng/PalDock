@@ -33,6 +33,7 @@ import type {
   CheckCommand,
   MessageRecord,
   RunDetail,
+  RunExitState,
   RunRecord,
   RunResultRecord,
   RunReviewRecord,
@@ -153,6 +154,10 @@ export interface TaskStorePort {
   setPaused(id: string, reason: string | null): Change<WorkspaceRecord>;
   /** 节点 worktree 已跑过准备命令（之后各次 Run 共用）。 */
   markPrepared(subtaskId: string): void;
+  /** 写下停止意图（P4-21），只写一次：已写过的返回空（不改时刻和来源）。不改版本号。 */
+  requestStop(taskId: string, by: string): PersistentEvent[];
+  /** 叫停过、还要收拾的任务（P4-21）：还没结束，或有等核实退出的 Run。恢复时据此不续做、补核实退出。 */
+  stopsToSettle(): TaskRecord[];
   createTask(input: NewTask): Change<CreatedTask>;
   findTaskByIdempotencyKey(key: string): TaskRecord | undefined;
   getTask(id: string): TaskRecord | undefined;
@@ -250,6 +255,8 @@ export interface CoordinatorStorePort {
   setWake(id: number, status: WakeStatus, fields?: { runId?: string; note?: string }): Change<WakeRecord>;
   /** 唤醒里的一次工具调用，返回累计次数。 */
   countRequest(wakeId: number): number;
+  /** 叫停的任务还没开始的任务事件唤醒标为 dropped（P4-21）。 */
+  dropTaskWakes(taskId: string, note: string): PersistentEvent[];
   /** 某时刻之后开始的任务事件唤醒：次数和最近一次的开始时间。 */
   eventWakesSince(sessionId: string, sinceIso: string): { count: number; lastStartedAt: string | null };
   doneWakes(sessionId: string): number;
@@ -316,6 +323,12 @@ export interface RunStorePort {
   /** 这次 Run 用的角色会话和它的原生会话（换了新会话重试时 threadId 为 null，之后由 recordThread 记）。 */
   setRoleSession(runId: string, roleSessionId: string, threadId: string | null): RunRecord;
   recordTurn(runId: string, turnId: string): RunRecord | undefined;
+  /** 执行器根进程的 PID（P4-21，重启后核实退出用）。 */
+  setPid(runId: string, pid: number): void;
+  /** 叫停时还活着的 Run 记为等核实退出（P4-21）。 */
+  markExitPending(runId: string): void;
+  /** 等核实的 Run 记下核实结果（P4-21），只记一次；不在等核实的返回空。 */
+  setExitState(runId: string, state: 'exited' | 'unverified', reason?: string): PersistentEvent[];
   transitionRun(id: string, expectedVersion: number, to: RunStatus, reason?: string): Change<RunRecord>;
   requestApproval(input: NewApproval): Change<ApprovalRecord>;
   /** 交给协调助手判断，或回到你这里（to 为 null）；只改还在等待的，已处理的返回 undefined。 */

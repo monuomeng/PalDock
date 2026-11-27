@@ -45,6 +45,7 @@ export async function taskDetailView(taskId: string, focusRunId: string | undefi
       ...(subtask.reworkCount > 0 ? fact('继续次数', subtask.reworkCount) : []),
     ),
     h('details', {}, h('summary', {}, '目标'), h('pre', { class: 'goal' }, task.goal)),
+    stopBanner(detail),
     error,
     actions(detail, subtask, act),
     h('h3', {}, `执行记录（${detail.runs.length} 次）`),
@@ -75,6 +76,7 @@ function planTaskView(detail: TaskDetail, error: HTMLElement, act: Act): Rendere
       ...(task.integrationWorktree ? fact('集成 worktree', task.integrationWorktree) : []),
     ),
     h('details', {}, h('summary', {}, '目标'), h('pre', { class: 'goal' }, task.goal)),
+    stopBanner(detail),
     error,
     // 全部节点通过：合进你自己的分支由你用 git 做，PalDock 不碰它
     // 当前工作区方式：没有集成分支，改动就在你的工作区里，提交由你在对话里指挥
@@ -92,7 +94,8 @@ function planTaskView(detail: TaskDetail, error: HTMLElement, act: Act): Rendere
     plan ? planView(plan, act) : null,
     cancel,
   );
-  const ids = new Set([task.id, ...(plan ? [plan.plan.id, ...plan.nodes.flatMap((n) => (n.subtask ? [n.subtask.id] : []))] : [])]);
+  // 节点的 Run 也算：叫停后的退出核实（run.exit_checked）要刷新「正在停止 / 待核实」
+  const ids = new Set([task.id, ...(plan ? [plan.plan.id, ...plan.nodes.flatMap((n) => (n.subtask ? [n.subtask.id, ...n.runs.map((r) => r.run.id)] : []))] : [])]);
   return { element, ids };
 }
 
@@ -100,6 +103,27 @@ export interface RenderedDetail {
   element: HTMLElement;
   /** 这个页面涉及的聚合 ID；只有这些对象的事件才需要重绘。 */
   ids: Set<string>;
+}
+
+/**
+ * 叫停后的状态（P4-21）：停止意图只证明不再续做，「已停止」要等各 Run 核实退出。
+ * 叫停时还活着的 Run 在等核实（pending）→「正在停止」；有核实不了的 →「停止已请求，退出状态待核实」；都退出了 →「已停止」。
+ */
+function stopBanner({ task, runs, plan }: TaskDetail): HTMLElement | null {
+  if (!task.stopRequestedAt) return null;
+  const all = [...runs, ...(plan?.nodes.flatMap((n) => n.runs) ?? [])].map((r) => r.run);
+  const since = `${time(task.stopRequestedAt)} 叫停`;
+  if (all.some((r) => r.exitState === 'pending')) return h('section', { class: 'panel warning', role: 'status' }, h('p', {}, h('strong', {}, '正在停止：'), `${since}，不再派工、不再续做；正在等执行器进程退出。`));
+  const unverified = all.filter((r) => r.exitState === 'unverified');
+  if (unverified.length > 0) {
+    return h(
+      'section',
+      { class: 'panel warning', role: 'status' },
+      h('p', {}, h('strong', {}, '停止已请求，退出状态待核实：'), `${since}，不会再续做；有 ${unverified.length} 个执行没能确认进程已退出。`),
+      ...unverified.map((r) => h('p', { class: 'hint' }, r.exitNote ?? '原因未知')),
+    );
+  }
+  return h('section', { class: 'panel', role: 'status' }, h('p', {}, h('strong', {}, '已停止：'), `${since}，所有执行都已退出。`));
 }
 
 function scopeOf({ task, runs }: TaskDetail, subtask: SubtaskRecord): Set<string> {

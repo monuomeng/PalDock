@@ -338,26 +338,40 @@ export class TaskService {
     return this.store.plans.plansOfSession(sessionId, limit).map((plan) => this.planDetail(this.store.tasks.getTask(plan.taskId)!, plan));
   }
 
-  /** 执行中的 Run 由监管器中断，收尾时置为 cancelled；其余状态直接取消。 */
-  cancelTask(taskId: string): void {
+  /**
+   * 执行中的 Run 由监管器中断，收尾时置为 cancelled；其余状态直接取消。by 记叫停来源（desktop / feishu / telegram / coordinator …）。
+   * 停止意图先落库（P4-21）：从这一刻起不再派工（监管器拒绝入队）、旧审批不再生效、迟到的回报不推进调度也不唤醒协调助手、
+   * 重启后不续做；还在等回复的请示当场结束，排着的任务事件唤醒作废。「已经停完」另由各 Run 的退出核实证明。
+   */
+  cancelTask(taskId: string, by = 'desktop'): void {
     const task = this.store.tasks.getTask(taskId);
     if (!task) throw new CodedError('not_found', '任务不存在');
-    // 叫停优先：还在等回复的请示当场结束，等回复的助手拿到 cancelled 就停下，晚到的回复不被采纳
-    if (!taskMachine.isTerminal(task.status)) this.publish(this.store.agentRequests.cancelOfTask(taskId, '任务已叫停'));
     const subtask = this.store.tasks.getSubtaskOfTask(taskId);
+    // 先校验能不能停（已结束、正在提交），再写停止意图：停不了的不能留下「已叫停」的永久标记
+    if (subtask) this.assertNotCommitting(subtask.id);
+    else {
+      if (taskMachine.isTerminal(task.status)) throw new CodedError('conflict', '任务已经结束');
+      for (const s of this.store.tasks.listSubtasks(task.id)) if (!isFinished(s)) this.assertNotCommitting(s.id);
+    }
+    if (!taskMachine.isTerminal(task.status)) {
+      this.publish(
+        this.store.transaction(() => [
+          ...this.store.tasks.requestStop(taskId, by),
+          ...this.store.coordinator.dropTaskWakes(taskId, '任务已叫停'),
+          ...this.store.agentRequests.cancelOfTask(taskId, '任务已叫停'),
+        ]),
+      );
+    }
     if (!subtask) return this.cancelGraph(task);
-    this.assertNotCommitting(subtask.id);
     if (!this.deps.supervisor.cancel(subtask.id)) this.close(subtask, 'cancelled', CANCELLED);
   }
 
   /**
    * 取消按计划拆分的任务：还在等确认的计划退回、任务直接取消；已确认的，运行中的子任务交给监管器中断
-   * （收尾时记为取消），其余没结束的同一事务直接取消。任务状态随子任务推导。
+   * （收尾时记为取消），其余没结束的同一事务直接取消。任务状态随子任务推导。调用方已校验过能停。
    */
   private cancelGraph(task: TaskRecord): void {
-    if (taskMachine.isTerminal(task.status)) throw new CodedError('conflict', '任务已经结束');
     const subtasks = this.store.tasks.listSubtasks(task.id).filter((s) => !isFinished(s));
-    for (const s of subtasks) this.assertNotCommitting(s.id);
     const idle = subtasks.filter((s) => !this.deps.supervisor.cancel(s.id));
     this.publish(
       this.store.transaction(() => {
@@ -494,7 +508,7 @@ export class TaskService {
 }
 
 /** 角色的显示名（团队动态里的「开发助手」「测试助手」）。 */
-function roleName(store: StorePort, role: string): string {
+export function roleName(store: StorePort, role: string): string {
   const parsed = AgentRole.safeParse(role);
   return (parsed.success && store.agents.getProfile(parsed.data)?.displayName) || role;
 }

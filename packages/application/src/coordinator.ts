@@ -31,7 +31,8 @@ export interface CoordinatorDeps {
   now?: () => number;
   limits?: Partial<P3Limits>;
   /** 停止优先（P4-12）：你的话先给宿主看，叫停任务由宿主直接处理，不再唤醒协调助手。 */
-  intercept?: (sessionId: string, text: string, source: string | null) => { handled: false } | { handled: true; note: string };
+  /** by：这句话从哪来（desktop / feishu / telegram / 外部客户端名），叫停时记作停止来源。 */
+  intercept?: (sessionId: string, text: string, source: string | null, by: string) => { handled: false } | { handled: true; note: string };
   /** 对话里正在问用户的问题（0.3.8）：唤醒时附上，用户的话可能是在回答它。 */
   questionContext?: (sessionId: string, triggerMessageId: number | null) => string | undefined;
 }
@@ -151,11 +152,12 @@ export class CoordinatorService {
   /** source：外部 MCP 客户端的名称（P4-06），对话里显示「来自 Claude Desktop」。 */
   /** 返回这句话的消息和唤醒编号（重复提交时为 undefined）。 */
   send(sessionId: string, text: string, idempotencyKey: string, source: string | null = null): { messageId: number; wakeId: number } | undefined {
-    return this.ingest(sessionId, text, `msg:${idempotencyKey}`, text, null, source);
+    const added = this.ingest(sessionId, text, `msg:${idempotencyKey}`, text, null, source);
+    return added && { messageId: added.messageId, wakeId: added.wakeId };
   }
 
   /** 一句用户的话进主会话：消息和唤醒同一事务，去重键已有时什么都不写。 */
-  private ingest(sessionId: string, text: string, dedupeKey: string, summary: string, channel: ChannelProvider | null, source: string | null = null): { messageId: number; wakeId: number } | undefined {
+  private ingest(sessionId: string, text: string, dedupeKey: string, summary: string, channel: ChannelProvider | null, source: string | null = null): { messageId: number; wakeId: number; handled: boolean } | undefined {
     this.session(sessionId);
     const added = this.store.transaction(() => {
       const wake = this.store.coordinator.addWake({ sessionId, trigger: 'user_message', dedupeKey, summary });
@@ -168,11 +170,13 @@ export class CoordinatorService {
       this.deps.publish(added.events);
       // 唤醒已和消息一起记下（幂等）；宿主处理掉的直接标为完成，协调助手不用再跑一轮
       // source：外部 MCP 客户端的名称（可信调用方身份，宿主据此限定它能停的任务）
-      const handled = this.deps.intercept?.(sessionId, text, source);
+      const handled = this.deps.intercept?.(sessionId, text, source, channel ?? source ?? 'desktop');
       if (handled?.handled) this.deps.publish(this.store.coordinator.setWake(added.ids.wakeId, 'done', { note: handled.note }).events);
+      this.schedule(sessionId);
+      return { ...added.ids, handled: handled?.handled ?? false };
     }
     this.schedule(sessionId);
-    return added?.ids;
+    return undefined;
   }
 
   /** 外部会话对应的主会话：第一次说话时在它的项目里新建（不和桌面的会话合并），之后沿用。 */
@@ -187,8 +191,9 @@ export class CoordinatorService {
    * 外部渠道里的一句话进主会话：存为消息（标明渠道），同一事务记一次唤醒；同一入站事件只算一次。
    * summary 是交给协调助手的说明（拿不准是在答哪个问题时附上候选问题），缺省就是原话。
    */
-  receiveExternal(sessionId: string, text: string, channel: ChannelProvider, eventKey: string, summary = text): void {
-    this.ingest(sessionId, text, `ext:${eventKey}`, summary, channel);
+  /** 返回宿主是否已经处理掉这句话（例如「结束这个任务」），处理掉的就不必再说「已交给协调助手」。 */
+  receiveExternal(sessionId: string, text: string, channel: ChannelProvider, eventKey: string, summary = text): boolean {
+    return this.ingest(sessionId, text, `ext:${eventKey}`, summary, channel)?.handled ?? false;
   }
 
   /** 对编号问题的答复：记在提问的那个主会话里，问题标为已答（不再外发），唤醒提问的协调助手。 */
@@ -252,7 +257,9 @@ export class CoordinatorService {
     }
     const found = this.taskEvent(event);
     if (!found) return;
-    const wake = store.coordinator.addWake({ sessionId: found.sessionId, trigger: 'task_event', dedupeKey: `evt:${event.seq}`, summary: found.summary });
+    // 叫停的任务（P4-21）：之后的事件（迟到的交付、阻塞、审批结果）都不再唤醒协调助手
+    if (store.tasks.getTask(found.taskId)?.stopRequestedAt) return;
+    const wake = store.coordinator.addWake({ sessionId: found.sessionId, trigger: 'task_event', dedupeKey: `evt:${event.seq}:task:${found.taskId}`, summary: found.summary });
     if (!wake) return;
     this.deps.publish(wake.events);
     this.schedule(found.sessionId);
@@ -271,12 +278,12 @@ export class CoordinatorService {
   }
 
   /** 要唤醒协调助手的任务事件，以及一行摘要；其余事件返回 undefined。 */
-  private taskEvent(event: PersistentEvent): { sessionId: string; summary: string } | undefined {
+  private taskEvent(event: PersistentEvent): { sessionId: string; summary: string; taskId: string } | undefined {
     const { store } = this;
     const at = (taskId: string, summary: string) => {
       const sessionId = this.sessionOfTask(taskId);
       const task = store.tasks.getTask(taskId);
-      return sessionId && task ? { sessionId, summary: `任务 #${taskRef(task.id)}「${task.title}」：${summary}` } : undefined;
+      return sessionId && task ? { sessionId, taskId, summary: `任务 #${taskRef(task.id)}「${task.title}」：${summary}` } : undefined;
     };
     switch (event.type) {
       case 'approval.requested':
@@ -296,6 +303,7 @@ export class CoordinatorService {
         const kind = approval.access === 'read' ? '只读、不含 shell' : '项目授权里这类操作可以由你代批';
         return {
           sessionId: desk.record.sessionId,
+          taskId: task.id,
           summary:
             `审批 ${approval.id} 交给你判断（任务 #${taskRef(task.id)}「${task.title}」）：${who}要${approval.summary}。${what}` +
             `${approval.detail ? `\n请求内容：${approval.detail.slice(0, 800)}。` : ''}\n` +
@@ -314,6 +322,7 @@ export class CoordinatorService {
         const who = subtask.planId ? `节点「${nodeTitle(store, subtask)}」的${request.fromRole}` : `任务「${task.title}」的${request.fromRole}`;
         return {
           sessionId: desk.record.sessionId,
+          taskId: task.id,
           summary: `请示 ${request.id}（任务 #${taskRef(task.id)}「${task.title}」，${who}）原话：\n「${request.body}」\n请用 answer_request（requestId=${request.id}）原话回复。`,
         };
       }

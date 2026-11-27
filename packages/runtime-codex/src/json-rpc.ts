@@ -59,6 +59,11 @@ export class JsonRpcStdioClient {
     });
   }
 
+  /** 根进程 PID（重启后核实退出用）。 */
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
   get stderr(): NodeJS.ReadableStream {
     return this.child.stderr;
   }

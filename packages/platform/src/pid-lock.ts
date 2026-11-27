@@ -5,7 +5,8 @@ export const LOCK_FILE = 'paldock.lock';
 
 export type LockResult = { acquired: true; release: () => void } | { acquired: false; holderPid: number };
 
-function isAlive(pid: number): boolean {
+/** 进程是否还在（不能据此判断是不是同一个进程：PID 可能已被复用）。 */
+export function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -58,7 +59,7 @@ export function acquirePidLock(dataRoot: string, pid = process.pid): LockResult 
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       const holder = readHolder(path);
-      if (holder !== undefined && isAlive(holder)) return { acquired: false, holderPid: holder };
+      if (holder !== undefined && isProcessAlive(holder)) return { acquired: false, holderPid: holder };
       removeStaleLock(path, holder, pid);
     }
   }

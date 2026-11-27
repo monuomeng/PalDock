@@ -72,6 +72,12 @@ export interface TaskRecord {
   integrationBase: string | null;
   /** conversation：协调助手主会话的载体，任务列表不列。 */
   kind: TaskKind;
+  /**
+   * 叫停的时刻和来源（P4-21）：写下后不再改。它证明「不能再续做」——不再派工、旧审批不再生效、迟到回报不触发后续、
+   * 重启不续做；「已经停完」另看各 Run 的 exitState。
+   */
+  stopRequestedAt: string | null;
+  stopRequestedBy: string | null;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -127,10 +133,18 @@ export interface RunRecord {
   failureReason: string | null;
   /** work：助手做子任务；review：审阅助手在独立会话里审这个子任务的交付。 */
   purpose: RunPurpose;
+  /** 叫停时还活着的 Run 的退出核实（P4-21）：pending 等核实；exited 确认进程树已退出；unverified 等不到或重启后查不实；没叫停过的为 null。 */
+  exitState: RunExitState | null;
+  /** 核实不了退出时的原因。 */
+  exitNote: string | null;
+  /** 执行器根进程的 PID（重启后核实退出用，不据此杀进程）。 */
+  pid: number | null;
   version: number;
   startedAt: string;
   endedAt: string | null;
 }
+
+export type RunExitState = 'pending' | 'exited' | 'unverified';
 
 export interface ApprovalRecord {
   id: string;

@@ -17,6 +17,7 @@ import { canApproveRemotely, canConfirmPlanRemotely, parseFocusDuration, taskIdP
 import type { DeliveryService } from '../delivery.js';
 import type { CoordinatorService } from '../coordinator.js';
 import type { PlanService } from '../plan-service.js';
+import { isStopIntent, type StopService } from '../stop-service.js';
 import type { CreateTaskInput, TaskService } from '../task-service.js';
 import {
   clip,
@@ -54,6 +55,8 @@ export interface RemoteCommandsDeps {
   approvals?: () => ApprovalConversation | undefined;
   /** 免打扰（P4-09）：/dnd。 */
   delivery?: () => DeliveryService | undefined;
+  /** 停止任务（P4-21）：/cancel 确认后走 StopService（收尾清单发回原对话）；缺省时直接取消。 */
+  stop?: () => StopService | undefined;
   publish(events: PersistentEvent[]): void;
   /** 回复卡片；subject 非空时更新本会话里同主题的那张卡片。 */
   reply(conversation: ConversationRecord, card: Card, subject?: string): void;
@@ -107,8 +110,10 @@ export class RemoteCommands implements InboundHandler {
     if (trimmed.length === 0) return this.say(ctx, notice('暂时只支持文字消息'));
     const current = ctx.conversation.kind === 'dm' ? this.detailOf(ctx.conversation.currentTaskId) : undefined;
     if (!this.deps.coordinator) return current ? this.instruct(ctx, current, trimmed) : this.proposeTask(ctx, trimmed);
-    if (current && (current.actions.review || current.actions.continueFrom)) return this.instruct(ctx, current, trimmed);
-    return this.toCoordinator(ctx, this.deps.coordinator, trimmed, replyTo);
+    // 「结束这个任务」优先（P4-21）：不当成对当前任务的返工指令，也不当成对待答问题的回复，交给宿主识别
+    const stop = isStopIntent(trimmed);
+    if (!stop && current && (current.actions.review || current.actions.continueFrom)) return this.instruct(ctx, current, trimmed);
+    return this.toCoordinator(ctx, this.deps.coordinator, trimmed, replyTo, stop);
   }
 
   /** 这句话在回答哪个编号问题：确定的返回问题编号（和去掉编号前缀后的答复），拿不准时返回候选问题。 */
@@ -127,9 +132,9 @@ export class RemoteCommands implements InboundHandler {
     return pending.length > 1 ? { candidates: pending } : undefined;
   }
 
-  private toCoordinator(ctx: InboundContext, coordinator: CoordinatorService, text: string, replyTo: string | undefined): InboundOutcome {
+  private toCoordinator(ctx: InboundContext, coordinator: CoordinatorService, text: string, replyTo: string | undefined, stop = false): InboundOutcome {
     const { provider } = ctx.conversation;
-    const question = this.questionOf(ctx, text, replyTo);
+    const question = stop ? undefined : this.questionOf(ctx, text, replyTo);
     if (question && 'noticeId' in question && coordinator.answerQuestion(question.noticeId, question.text, provider, ctx.eventId)) {
       return this.say(ctx, notice(`已把你的回复交给协调助手（${noticeRef(question.noticeId)}）`, '它看完会在这里回复你。'));
     }
@@ -140,7 +145,8 @@ export class RemoteCommands implements InboundHandler {
       question && 'candidates' in question
         ? `${text}\n\n（这条消息可能是在回答你之前的问题：${question.candidates.map((n) => `${noticeRef(n.id)}「${n.body.slice(0, 80)}」`).join('；')}。请判断是哪一个；拿不准就问用户，不要猜。）`
         : text;
-    coordinator.receiveExternal(sessionId, text, provider, ctx.eventId, summary);
+    // 宿主已经处理掉（叫停）：它的话会作为 PalDock 的消息转发到这里，不再说「已交给协调助手」
+    if (coordinator.receiveExternal(sessionId, text, provider, ctx.eventId, summary)) return 'done';
     return this.say(ctx, notice('收到，已交给协调助手', `项目：${workspace.name}。它会在这里回复你；直接建任务请发 /new 内容。`));
   }
 
@@ -475,7 +481,12 @@ export class RemoteCommands implements InboundHandler {
       }
       case 'cancel_task': {
         const task = this.deps.store.tasks.getTask(action.payload!);
-        tasks.cancelTask(action.payload!);
+        const stop = this.deps.stop?.();
+        if (stop) {
+          // 收尾清单发到提出任务的对话；那个对话就是这里的主会话时，它的「正在停止 / 已停止」会转发过来，不再重复回复
+          const reported = stop.stopTask(action.payload!, ctx.conversation.provider);
+          if (reported && ctx.conversation.mainSessionId && this.deps.coordinator?.sessionOfTask(action.payload!) === ctx.conversation.mainSessionId) return;
+        } else tasks.cancelTask(action.payload!, ctx.conversation.provider);
         // 来源就是本会话的任务，结果通知会发「已取消」，不再重复回复
         const head = task && task.originConversationId !== ctx.conversation.id ? `已取消 #${taskRef(task.id)}` : '正在取消…';
         this.say(ctx, notice(head), action.targetId);

@@ -45,6 +45,16 @@ const SQL = {
     UPDATE workspaces SET prepare_command = ?, version = version + 1 WHERE id = ? AND version = ?
     RETURNING ${COLUMNS.workspace()}`,
   markPrepared: `UPDATE subtasks SET prepared_at = ? WHERE id = ? AND prepared_at IS NULL`,
+  // 停止意图只写一次（P4-21）：先到的时刻和来源为准，不改版本号（不和正在进行的状态变化抢版本）
+  requestStop: `
+    UPDATE tasks SET stop_requested_at = ?1, stop_requested_by = ?2, updated_at = ?1
+     WHERE id = ?3 AND stop_requested_at IS NULL`,
+  // 叫停过、还要收拾的任务：还没结束，或有等核实退出的 Run。外层条件与部分索引 tasks_stop_requested 逐字一致
+  stopsToSettle: `
+    SELECT ${COLUMNS.task('t.')} FROM tasks t
+     WHERE stop_requested_at IS NOT NULL
+       AND (t.status NOT IN ('succeeded', 'failed', 'cancelled')
+            OR EXISTS (SELECT 1 FROM subtasks s JOIN runs r ON r.subtask_id = s.id WHERE s.task_id = t.id AND r.exit_state = 'pending'))`,
   setRemoteApprovalLevel: `
     UPDATE workspaces SET remote_approval_level = ?, version = version + 1 WHERE id = ? AND version = ?
     RETURNING ${COLUMNS.workspace()}`,
@@ -233,6 +243,16 @@ export class TaskRepository implements TaskStorePort {
 
   markPrepared(subtaskId: string): void {
     this.db.run(SQL.markPrepared, this.clock.iso(), subtaskId);
+  }
+
+  requestStop(taskId: string, by: string): PersistentEvent[] {
+    const source = by.slice(0, 100);
+    if (this.db.run(SQL.requestStop, this.clock.iso(), source, taskId) === 0) return [];
+    return [this.events.append(taskId, { type: 'task.stop_requested', payload: { by: source } })];
+  }
+
+  stopsToSettle(): TaskRecord[] {
+    return this.db.all<TaskRow>(SQL.stopsToSettle).map(toTask);
   }
 
   /** 任务、开发子任务和它的助手会话同一事务创建；P1 不经草稿与计划确认，直接排队。 */

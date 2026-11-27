@@ -59,6 +59,11 @@ const SQL = {
      WHERE id = ?1
     RETURNING ${COLUMNS.wake()}`,
   countRequest: `UPDATE wakes SET requests = requests + 1 WHERE id = ? RETURNING requests`,
+  // 叫停的任务（P4-21）：它还没开始的任务事件唤醒一律不跑。任务事件唤醒的去重键形如 evt:<序号>:task:<任务 ID>
+  dropTaskWakes: `
+    UPDATE wakes SET status = 'dropped', note = ?2, ended_at = ?3
+     WHERE status = 'pending' AND trigger = 'task_event' AND dedupe_key LIKE 'evt:%:task:' || ?1
+    RETURNING ${COLUMNS.wake()}`,
   // wakes_event_starts：(session_id, started_at) WHERE trigger = 'task_event'
   eventWakesSince: `
     SELECT count(*) AS count, max(started_at) AS lastStartedAt
@@ -174,6 +179,10 @@ export class CoordinatorRepository implements CoordinatorStorePort {
       if (!record) throw new CodedError('not_found', '唤醒不存在');
       return { record, events: [this.wakeEvent(record)] };
     });
+  }
+
+  dropTaskWakes(taskId: string, note: string): PersistentEvent[] {
+    return this.db.all<WakeRecord>(SQL.dropTaskWakes, taskId, note.slice(0, 500), this.clock.iso()).map((record) => this.wakeEvent(record));
   }
 
   countRequest(wakeId: number): number {

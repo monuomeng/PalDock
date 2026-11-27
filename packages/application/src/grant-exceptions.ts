@@ -22,10 +22,11 @@ export function allowForTask(store: StorePort, approval: ApprovalRecord, decided
   return true;
 }
 
-/** 任务到了终态（完成、失败、取消）：它的例外一并失效，晚到的同范围请求不能再借旧授权放行。 */
+/** 任务叫停（P4-21）或到了终态（完成、失败、取消）：它的例外一并失效，晚到的同范围请求不能再借旧授权放行。 */
 export function revokeOnTaskEnd(store: StorePort, events: readonly PersistentEvent[]): void {
   for (const event of events) {
-    if (event.type !== 'task.status_changed' || !taskMachine.isTerminal(event.payload.to)) continue;
+    const ended = event.type === 'task.stop_requested' || (event.type === 'task.status_changed' && taskMachine.isTerminal(event.payload.to));
+    if (!ended) continue;
     store.grants.revokeExceptions(event.aggregateId);
     // 还没回复的请示一并结束：等回复的助手拿到 cancelled 就停下，晚到的回复也不会再被采纳
     store.agentRequests.cancelOfTask(event.aggregateId, '任务已结束');

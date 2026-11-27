@@ -16,6 +16,7 @@ import {
   PlanService,
   ReviewGate,
   RunSupervisor,
+  StopService,
   TaskGraphScheduler,
   TaskService,
   type ChannelCredential,
@@ -130,7 +131,12 @@ class FakeRuntime implements RuntimeAdapter {
         run.succeed();
       }
     });
-    return { cancel: async () => {}, respondApproval: () => {}, dispose: async () => {} };
+    const cancel = async () => {
+      if (run.ended) return;
+      run.ended = true;
+      onEvent({ type: 'interrupted' });
+    };
+    return { cancel, respondApproval: () => {}, dispose: async () => {} };
   }
   async checkTurn() {
     return { status: 'not_found' as const };
@@ -152,6 +158,7 @@ let channels: ChannelService;
 let coordinator: CoordinatorService;
 let plans: PlanService;
 let integration: IntegrationService;
+let stopper: StopService;
 let workspaceId: string;
 const logs: string[] = [];
 
@@ -177,6 +184,7 @@ beforeEach(async () => {
     gate.onEvents(batch);
     coordinator.onEvents(batch);
     channels.onEvents(batch);
+    stopper.onEvents(batch);
   };
   const log = (message: string) => logs.push(message);
   const gateway = new McpGateway({ store, publish, plans: () => plans, coordinator: () => coordinator });
@@ -193,9 +201,10 @@ beforeEach(async () => {
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   integration = new IntegrationService({ store, supervisor, dataRoot, publish, log });
   gate = new ReviewGate({ store, supervisor, publish, log, integration });
-  coordinator = new CoordinatorService({ store, supervisor, publish, log });
+  coordinator = new CoordinatorService({ store, supervisor, publish, log, intercept: (s, t, source, by) => stopper.intercept(s, t, source, by) });
   plans = new PlanService({ store, scheduler, integration, supervisor, publish });
   const tasks = new TaskService({ store, supervisor, scheduler, integration, dataRoot, publish });
+  stopper = new StopService({ store, cancelTask: (id, by) => tasks.cancelTask(id, by), supervisor, sessionOfTask: (id) => coordinator.sessionOfTask(id), publish, log });
   const credentials = new MemoryCredentials();
   channels = new ChannelService({
     store,
@@ -207,6 +216,7 @@ beforeEach(async () => {
     publish,
     publishEphemeral: () => {},
     log,
+    stop: () => stopper,
     limits: { outboxSpacingMs: 0, escalationScanMs: 30, outboxRetryBaseMs: 20, escalationWaitMs: 60 * 60 * 1000, inboundPerMinute: 100 },
   });
   coordinator.start();
@@ -349,6 +359,31 @@ describe('P3 外部消息进主会话', () => {
     expect(store.coordinator.getNotice(b.id)?.answeredAt).toBeNull();
     next.succeed('你是说哪个问题？');
     await idle();
+  });
+
+  it('P4-21：单聊里有一个待答问题时说「结束这个任务」：不当成答复，宿主直接叫停（来源记飞书），不再说「已交给协调助手」，收尾清单发回单聊', async () => {
+    leaveDesk();
+    adapter.say('wang', '加一个 b.txt');
+    const run = await coordRun(1);
+    const { planId, taskId } = run.call('propose_plan', { title: '加 b.txt', goal: 'g', nodes: [{ key: 'b', role: 'developer', title: '写 b', goal: '写 b.txt' }] }) as { planId: string; taskId: string };
+    const question = await ask(run, '文件名就叫 b.txt 吗？');
+    run.succeed('计划已提，问了一个问题');
+    await idle();
+    await plans.confirm(planId, store.plans.getPlan(planId)!.version);
+    const dev = await until(() => runtime.of('写 b')[0], (r) => r !== undefined, '开发开始');
+    const before = adapter.cards().length;
+    adapter.say('wang', '结束这个任务');
+    await until(() => store.tasks.getTask(taskId)!.status, (s) => s === 'cancelled', '任务取消');
+    expect(store.tasks.getTask(taskId)!.stopRequestedBy).toBe('feishu');
+    expect(dev!.ended).toBe(true);
+    // 不是对问题的答复，也没有交给协调助手
+    expect(store.coordinator.getNotice(question.id)!.answeredAt).toBeNull();
+    const done = await until(() => adapter.cards().slice(before).find((c) => c.lines[0]?.startsWith('已停止「加 b.txt」')), (c) => c !== undefined, '收尾清单发回单聊');
+    expect(done!.lines.join(' ')).toContain('所有执行都已退出');
+    const after = adapter.cards().slice(before).map((c) => c.title);
+    expect(after).not.toContain('收到，已交给协调助手');
+    expect(after.some((t) => t.startsWith('已把你的回复交给协调助手'))).toBe(false);
+    expect(runtime.of('协调')).toHaveLength(1);
   });
 
   it('外部发起的任务做完后，协调助手的汇总发回发起的单聊', async () => {

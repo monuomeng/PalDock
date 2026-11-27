@@ -1,0 +1,362 @@
+/**
+ * 停止补强（P4-21，2026-11-27 Willem 定）。离线，模拟执行器，真实文件系统和数据库文件（重启要重新打开）。
+ * 原则：停止意图只证明「不能再续做」；执行器和它的进程确实退出了，才证明「已经停完」。
+ * 验收：开发助手在等审批、测试助手在排队时叫停 → 旧审批失效，测试从不启动，迟到的回报不推进也不唤醒协调助手，
+ * 退出前说「正在停止」、确认退出后才说「已停止」并逐项列出；叫停后、进程退出前重启，开发不被续做，查不实的如实说「待核实」。
+ */
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CoordinatorService, McpGateway, PlanService, RecoveryService, ReviewGate, RunSupervisor, StopService, TaskGraphScheduler, TaskService } from '@paldock/application';
+import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
+import { taskRef } from '@paldock/domain';
+import { openStore, type Store } from '@paldock/storage-sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+
+interface FakeRun {
+  request: RunStartRequest;
+  ended: boolean;
+  /** 进程树已经退出（dispose 完成）。 */
+  exited: boolean;
+  ask(request: Omit<RuntimeApprovalRequest, 'nativeRequestId'>): Promise<string>;
+  succeed(text?: string): void;
+}
+
+class FakeRuntime implements RuntimeAdapter {
+  readonly name = 'claude';
+  readonly runs: FakeRun[] = [];
+  /** 收到中断后过多久才结束这一轮。 */
+  exitDelayMs = 0;
+  /** 为真时进程树退不掉（dispose 永远不返回），模拟残留进程。 */
+  hangOnDispose = false;
+  private nextPid = 40_000;
+  async discover() {
+    const capabilities = { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false };
+    return { runtime: this.name, available: true, capabilities };
+  }
+  async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
+    const decisions = new Map<string, (decision: string) => void>();
+    let begun = false;
+    const begin = () => {
+      if (begun) return;
+      begun = true;
+      onEvent({ type: 'thread', threadId: request.resumeThreadId ?? `thr_${request.runId}` });
+      onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
+    };
+    const run: FakeRun = {
+      request,
+      ended: false,
+      exited: false,
+      ask: (what) =>
+        new Promise<string>((resolve) => {
+          const id = `perm_${Math.random()}`;
+          decisions.set(id, resolve);
+          onEvent({ type: 'approval_request', request: { ...what, nativeRequestId: id } });
+        }),
+      succeed: (text = '好的') => {
+        if (run.ended) return;
+        run.ended = true;
+        begin();
+        onEvent({ type: 'completed', finalMessage: text });
+      },
+    };
+    this.runs.push(run);
+    setImmediate(begin);
+    const pid = this.nextPid++;
+    return {
+      pid,
+      respondApproval: (id: string, decision: string) => decisions.get(id)?.(decision),
+      cancel: async () => {
+        await new Promise((r) => setTimeout(r, this.exitDelayMs));
+        if (run.ended) return;
+        run.ended = true;
+        onEvent({ type: 'interrupted' });
+      },
+      dispose: () => {
+        if (this.hangOnDispose) return new Promise<void>(() => {});
+        run.exited = true;
+        return Promise.resolve();
+      },
+    };
+  }
+  async checkTurn() {
+    return { status: 'not_found' as const };
+  }
+}
+
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+
+interface Service {
+  store: Store;
+  supervisor: RunSupervisor;
+  plans: PlanService;
+  tasks: TaskService;
+  coordinator: CoordinatorService;
+  stopper: StopService;
+  gateway: McpGateway;
+}
+
+let root: string;
+let dataRoot: string;
+let runtime: FakeRuntime;
+let live: Service | undefined;
+let workspaceId: string;
+let main: MainSessionRecord;
+const logs: string[] = [];
+
+function prepare() {
+  root = mkdtempSync(join(tmpdir(), 'paldock-p4-stop-'));
+  const repo = join(root, 'repo');
+  dataRoot = join(root, 'data');
+  for (const d of [repo, dataRoot]) mkdirSync(d);
+  git(repo, 'init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'README.md'), '# demo\n');
+  git(repo, 'add', '-A');
+  git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
+  runtime = new FakeRuntime();
+  return repo;
+}
+
+/** 按本地服务的启动顺序装配；restart 为真时先跑存储层的中断，再跑恢复程序（PID 是否还在由 alive 决定）。 */
+async function boot(options: { restart?: { alive: boolean } } = {}): Promise<Service> {
+  const store = await openStore(dataRoot);
+  const report = options.restart ? store.interruptActiveWork('服务重启') : undefined;
+  let scheduler!: TaskGraphScheduler;
+  let coordinator!: CoordinatorService;
+  let stopper!: StopService;
+  let gate!: ReviewGate;
+  let plans!: PlanService;
+  const publish = (events: PersistentEvent[]) => {
+    scheduler.onEvents(events);
+    gate.onEvents(events);
+    coordinator.onEvents(events);
+    stopper.onEvents(events);
+  };
+  const log = (m: string) => logs.push(m);
+  const gateway = new McpGateway({ store, publish, plans: () => plans, coordinator: () => coordinator, stop: () => stopper });
+  const supervisor = new RunSupervisor({
+    store,
+    runtimes: { claude: runtime },
+    mcp: { gateway, server: (token) => ({ name: 'paldock', command: 'node', args: [], env: { PALDOCK_MCP_TOKEN: token } }) },
+    dataRoot,
+    publish,
+    publishEphemeral: () => {},
+    log,
+    limits: { exitWaitMs: 200, stopWatchdogMs: 2_000 },
+  });
+  scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
+  gate = new ReviewGate({ store, supervisor, publish, log });
+  plans = new PlanService({ store, scheduler, supervisor, publish });
+  coordinator = new CoordinatorService({ store, supervisor, publish, log, intercept: (s, t, source, by) => stopper.intercept(s, t, source, by) });
+  const tasks = new TaskService({ store, supervisor, scheduler, dataRoot, publish });
+  stopper = new StopService({ store, cancelTask: (id, by) => tasks.cancelTask(id, by), supervisor, sessionOfTask: (id) => coordinator.sessionOfTask(id), publish, log });
+  if (report) {
+    const recovery = new RecoveryService({ store, supervisor, scheduler, gate, coordinator, stops: stopper, processAlive: () => options.restart!.alive, publish, log });
+    await recovery.recover(report);
+  } else {
+    coordinator.start();
+  }
+  live = { store, supervisor, plans, tasks, coordinator, stopper, gateway };
+  return live;
+}
+
+/** 模拟进程被杀：停掉执行器与定时器、关库，不跑正常退出时的「全部中断」。 */
+async function kill(service: Service): Promise<void> {
+  service.coordinator.stop();
+  await service.supervisor.stop();
+  service.store.close();
+  live = undefined;
+}
+
+afterEach(async () => {
+  if (live) {
+    live.coordinator.stop();
+    await live.supervisor.stop();
+    live.store.close();
+    live = undefined;
+  }
+  logs.length = 0;
+  runtime.hangOnDispose = false;
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+});
+
+async function until<T>(read: () => T, ok: (value: T) => boolean, what: string): Promise<T> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const value = read();
+    if (ok(value)) return value;
+    if (Date.now() > deadline) throw new Error(`等待超时：${what}（当前 ${JSON.stringify(value)}；日志 ${logs.join(' / ')}）`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+const s = () => live!;
+const isCoordinatorRun = (r: FakeRun) => s().store.runs.getRun(r.request.runId)?.subtaskId === main.subtaskId;
+const nodeRuns = () => runtime.runs.filter((r) => !isCoordinatorRun(r));
+const say = (text: string) => s().coordinator.send(main.sessionId, text, `k-${Math.random()}`);
+const hostSays = () => s().store.db.all<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id`, main.sessionId).map((m) => m.body);
+const approvals = () => s().store.db.all<{ id: string; status: string }>(`SELECT id, status FROM approvals ORDER BY requested_at, rowid`);
+const subtaskOf = (taskId: string, key: string) => s().store.tasks.listSubtasks(taskId).find((x) => x.nodeKey === key)!;
+const pendingWakes = () => s().store.db.all<{ id: number }>(`SELECT id FROM wakes WHERE session_id = ? AND status = 'pending'`, main.sessionId).length;
+const install = (run: FakeRun) => run.ask({ kind: 'command', summary: '运行：npm install left-pad', command: 'npm install left-pad', cwd: run.request.cwd });
+const tools = (run: FakeRun) => {
+  const caller = s().gateway.authenticate(run.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
+  return (tool: string, args: unknown) => s().gateway.call(caller, tool, args);
+};
+
+/** 计划：开发 → 测试（测试依赖开发）。返回开发助手的 Run 和任务编号；开发已经要了一条审批在等你。 */
+async function devWaitingTesterQueued(): Promise<{ dev: FakeRun; taskId: string; approvalId: string; answer: Promise<string>; coordinatorTurn: FakeRun }> {
+  say('开发并测试贪吃蛇');
+  const turn = await until(() => runtime.runs.find(isCoordinatorRun), (r) => r !== undefined, '协调助手开始');
+  const { planId, taskId } = tools(turn)('propose_plan', {
+    title: '贪吃蛇',
+    goal: 'g',
+    nodes: [
+      { key: 'd', role: 'developer', title: '开发', goal: '写代码' },
+      { key: 't', role: 'tester', title: '测试', goal: '跑测试', dependsOn: ['d'] },
+    ],
+  }) as { planId: string; taskId: string };
+  turn.succeed('计划已提出');
+  await s().plans.confirm(planId, s().store.plans.getPlan(planId)!.version);
+  const dev = await until(() => nodeRuns()[0], (r) => r !== undefined, '开发助手开始');
+  const answer = install(dev);
+  await until(approvals, (a) => a.some((x) => x.status === 'pending'), '开发在等审批');
+  expect(subtaskOf(taskId, 't').status).toBe('waiting_dependency');
+  return { dev, taskId, approvalId: approvals().find((a) => a.status === 'pending')!.id, answer, coordinatorTurn: turn };
+}
+
+describe('停止意图持久化（P4-21）', () => {
+  it('开发在等审批、测试在排队时叫停：旧审批失效，测试从不启动，迟到的交付不推进也不唤醒协调助手；确认退出后才说「已停止」并逐项列出', async () => {
+    const repo = prepare();
+    await boot();
+    workspaceId = s().store.tasks.ensureWorkspace('repo', repo).id;
+    main = s().store.coordinator.createMainSession(workspaceId, '主会话').record;
+    runtime.exitDelayMs = 150;
+    const { dev, taskId, approvalId, answer } = await devWaitingTesterQueued();
+    const wakesBefore = s().store.db.get<{ n: number }>(`SELECT count(*) AS n FROM wakes`)!.n;
+
+    say('结束这个任务');
+    // 停止意图先落库，写明来源
+    expect(s().store.tasks.getTask(taskId)).toMatchObject({ stopRequestedAt: expect.any(String), stopRequestedBy: 'desktop' });
+    expect(s().store.runs.getApproval(approvalId)!.status).toBe('cancelled');
+    expect(await answer).toBe('cancel');
+    // 测试节点当场取消，从头到尾不启动
+    expect(subtaskOf(taskId, 't').status).toBe('cancelled');
+    expect(hostSays().at(-1)).toMatch(/^正在停止「贪吃蛇」：已拦住新的派单和审批，撤销了 1 条待批，正在中断 1 个执行/);
+
+    // 进程退出前：开发又要审批 → 直接回 cancel，不记审批；交了结果（迟到的回报）
+    expect(await install(dev)).toBe('cancel');
+    tools(dev)('submit_result', { summary: '写完了' });
+    // 停止中协调助手还在跑的那一轮：不能再给这个任务提新版计划
+    const coordinatorRun = s().store.runs.createRun({ subtaskId: main.subtaskId, sessionId: main.sessionId, runtime: 'claude' }).record.id;
+    const coordinator = s().gateway.authenticate(s().gateway.issue(coordinatorRun, 'coordinator', 60_000))!;
+    const revision = { taskId, title: '贪吃蛇', goal: 'g', nodes: [{ key: 'd2', role: 'developer', title: '再开发', goal: 'x' }] };
+    expect(() => s().gateway.call(coordinator, 'propose_plan', revision)).toThrow(/已经叫停/);
+
+    await until(() => s().store.tasks.getTask(taskId)!.status, (st) => st === 'cancelled', '任务取消');
+    await until(hostSays, (m) => m.at(-1)?.startsWith('已停止「贪吃蛇」') ?? false, '确认退出后才说已停止');
+    const summary = hostSays().at(-1)!;
+    expect(summary).toContain('所有执行都已退出');
+    expect(summary).toMatch(/开发助手「开发」（Claude）：已中断，进程已退出/);
+    expect(summary).toMatch(/测试助手「测试」：还没开始，已取消，不会再启动/);
+    expect(summary).toContain(`撤销审批 ${approvalId}`);
+    expect(dev.exited).toBe(true);
+    expect(s().store.runs.getRun(dev.request.runId)!.exitState).toBe('exited');
+
+    // 迟到的回报：开发节点记为取消，调度不放行测试，测试助手从没起过；没有新唤醒协调助手
+    await new Promise((r) => setTimeout(r, 100));
+    expect(subtaskOf(taskId, 'd').status).toBe('cancelled');
+    expect(s().store.tasks.listSubtasks(taskId).map((x) => x.status)).toEqual(['cancelled', 'cancelled']);
+    expect(nodeRuns()).toHaveLength(1);
+    expect(approvals()).toHaveLength(1);
+    expect(pendingWakes()).toBe(0);
+    expect(s().store.db.get<{ n: number }>(`SELECT count(*) AS n FROM wakes WHERE trigger = 'task_event'`)!.n).toBe(
+      s().store.db.get<{ n: number }>(`SELECT count(*) AS n FROM wakes WHERE trigger = 'task_event' AND id <= ?`, wakesBefore)!.n,
+    );
+  });
+
+  it('进程树退不掉：不说「已停止」，如实说「停止已请求，退出状态待核实」', async () => {
+    const repo = prepare();
+    await boot();
+    workspaceId = s().store.tasks.ensureWorkspace('repo', repo).id;
+    main = s().store.coordinator.createMainSession(workspaceId, '主会话').record;
+    const { dev, taskId } = await devWaitingTesterQueued();
+    runtime.hangOnDispose = true;
+    say('结束这个任务');
+    await until(hostSays, (m) => m.at(-1)?.includes('退出状态待核实') ?? false, '待核实');
+    expect(hostSays().at(-1)).toMatch(/^「贪吃蛇」停止已请求，不会再续做；有 1 个执行的退出状态待核实/);
+    expect(hostSays().some((m) => m.startsWith('已停止'))).toBe(false);
+    expect(s().store.runs.getRun(dev.request.runId)).toMatchObject({ exitState: 'unverified', exitNote: expect.stringMatching(/还没确认退出/) });
+    expect(s().store.tasks.getTask(taskId)!.status).toBe('cancelled');
+  });
+
+  it('叫停后、进程退出前重启：开发不被续做，测试不启动；进程还在时说「退出状态待核实」，不补说「已停止」', async () => {
+    const repo = prepare();
+    await boot();
+    workspaceId = s().store.tasks.ensureWorkspace('repo', repo).id;
+    main = s().store.coordinator.createMainSession(workspaceId, '主会话').record;
+    runtime.exitDelayMs = 60_000; // 执行器迟迟不退出
+    const { dev, taskId } = await devWaitingTesterQueued();
+    say('结束这个任务');
+    expect(hostSays().at(-1)).toMatch(/^正在停止「贪吃蛇」/);
+    const before = runtime.runs.length;
+    await kill(s());
+
+    await boot({ restart: { alive: true } });
+    // 不续做：没有新的执行，开发和测试都取消，任务取消
+    await new Promise((r) => setTimeout(r, 100));
+    expect(runtime.runs.length).toBe(before);
+    expect(s().store.tasks.listSubtasks(taskId).map((x) => x.status)).toEqual(['cancelled', 'cancelled']);
+    expect(s().store.tasks.getTask(taskId)!.status).toBe('cancelled');
+    expect(s().store.runs.getRun(dev.request.runId)).toMatchObject({ status: 'cancelled', exitState: 'unverified', exitNote: expect.stringMatching(/仍在/) });
+    const said = hostSays().at(-1)!;
+    expect(said).toMatch(/^PalDock 重启过。「贪吃蛇」重启前已经叫停，没有续做。/);
+    expect(said).toContain('退出状态待核实');
+    expect(hostSays().some((m) => m.startsWith('已停止'))).toBe(false);
+    // 任务例外随叫停失效；再重启一次不重复收拾
+    const count = hostSays().length;
+    await kill(s());
+    await boot({ restart: { alive: true } });
+    expect(hostSays()).toHaveLength(count);
+  });
+
+  it('执行器不响应中断：看门狗到点收尾，进程树结束后才说「已停止」；没有在跑的任务叫停只说一次', async () => {
+    const repo = prepare();
+    await boot();
+    workspaceId = s().store.tasks.ensureWorkspace('repo', repo).id;
+    main = s().store.coordinator.createMainSession(workspaceId, '主会话').record;
+    runtime.exitDelayMs = 60_000; // 中断不响应
+    const { dev, taskId } = await devWaitingTesterQueued();
+    say('结束这个任务');
+    await until(hostSays, (m) => m.at(-1)?.startsWith('已停止「贪吃蛇」') ?? false, '看门狗收尾后已停止');
+    expect(dev.exited).toBe(true);
+    expect(s().store.runs.getRun(dev.request.runId)).toMatchObject({ status: 'cancelled', exitState: 'exited' });
+    expect(s().store.tasks.getTask(taskId)!.status).toBe('cancelled');
+
+    // 计划还没确认的任务：叫停当场结束，收尾清单只发一次
+    say('再做个打包');
+    const turn = await until(() => runtime.runs.filter(isCoordinatorRun)[1], (r) => r !== undefined, '协调助手第二轮');
+    const draft = tools(turn)('propose_plan', { title: '打包', goal: 'g', nodes: [{ key: 'p', role: 'developer', title: '打包', goal: '打包' }] }) as { taskId: string };
+    turn.succeed('计划已提出');
+    await until(() => s().store.coordinator.runningWake(main.sessionId), (w) => w === undefined, '协调助手这一轮结束');
+    say(`结束这个任务 #${taskRef(draft.taskId)}`);
+    await until(() => s().store.tasks.getTask(draft.taskId)!.status, (st) => st === 'cancelled', '草稿任务取消');
+    expect(hostSays().filter((m) => m.startsWith('已停止「打包」'))).toHaveLength(1);
+  });
+
+  it('重启后进程已不在：记「已退出」，说「已停止」', async () => {
+    const repo = prepare();
+    await boot();
+    workspaceId = s().store.tasks.ensureWorkspace('repo', repo).id;
+    main = s().store.coordinator.createMainSession(workspaceId, '主会话').record;
+    runtime.exitDelayMs = 60_000;
+    const { dev, taskId } = await devWaitingTesterQueued();
+    say('结束这个任务');
+    await kill(s());
+    await boot({ restart: { alive: false } });
+    expect(s().store.runs.getRun(dev.request.runId)!.exitState).toBe('exited');
+    expect(s().store.tasks.getTask(taskId)!.status).toBe('cancelled');
+    expect(hostSays().at(-1)).toMatch(/已停止「贪吃蛇」：所有执行都已退出/);
+  });
+});

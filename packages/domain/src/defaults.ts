@@ -12,6 +12,10 @@ export const P1_DEFAULTS = {
   approvalHardCapMs: 2 * 60 * 60 * 1000,
   /** 取消时最多等 turn/started 多久，之后直接结束进程树。 */
   cancelWaitForTurnMs: 10_000,
+  /** 叫停后执行器最多多久内结束这一轮（P4-21 看门狗）：到点仍没结束，PalDock 直接按「已取消」收尾并结束进程树。 */
+  stopWatchdogMs: 30_000 as number,
+  /** 叫停的 Run 收尾后等进程树退出多久（P4-21）：等到了才记「已退出」，等不到记「退出状态待核实」。 */
+  exitWaitMs: 15_000 as number,
   /** 同时执行的 Run 上限（02「上限与护栏」：全局同时最多 10 个模型调用）。 */
   maxConcurrentRuns: 10,
   /** 同一任务同时执行的 Run 上限（ADR 0002：每任务最多 4 个并行子任务）。 */

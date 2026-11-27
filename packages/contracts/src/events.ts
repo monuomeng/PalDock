@@ -37,6 +37,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
     payload: z.object({ workspaceId: Id, title: z.string().min(1).max(200) }),
   }),
   z.object({ type: z.literal('task.status_changed'), payload: transition(TaskStatus) }),
+  /** 叫停（P4-21）：停止意图已写下，之后不再派工、不再续做；聚合 ID 为 taskId。by：desktop / feishu / telegram / coordinator / button 等。 */
+  z.object({ type: z.literal('task.stop_requested'), payload: z.object({ by: z.string().min(1).max(100) }) }),
   z.object({
     type: z.literal('subtask.created'),
     payload: z.object({ taskId: Id, role: z.string().min(1) }),
@@ -77,6 +79,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
     payload: z.object({ subtaskId: Id, runtime: z.string().min(1), attempt: z.number().int().positive() }),
   }),
   z.object({ type: z.literal('run.status_changed'), payload: transition(RunStatus) }),
+  /** 叫停的 Run 退出核实了（P4-21）：exited 进程树已退出；unverified 等不到、杀不掉或重启后查不实。 */
+  z.object({ type: z.literal('run.exit_checked'), payload: z.object({ state: z.enum(['exited', 'unverified']), reason: Reason }) }),
   z.object({
     type: z.literal('approval.requested'),
     payload: z.object({ runId: Id, kind: ApprovalKind, riskLevel: RiskLevel, expiresAt: z.iso.datetime() }),

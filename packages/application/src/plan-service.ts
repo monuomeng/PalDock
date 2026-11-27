@@ -87,6 +87,8 @@ export class PlanService {
     if (store.projectSettings.get(task.workspaceId).mode === 'solo') {
       throw new CodedError('bad_request', '这个项目是单人模式：不拆计划，直接在工作目录里动手做');
     }
+    // 叫停的任务（P4-21）不能再出新版计划：停止中协调助手那一轮还在跑也一样
+    if (args.taskId && store.tasks.getTask(args.taskId)?.stopRequestedAt) throw new CodedError('conflict', '这个任务已经叫停，不能再提新版计划；要接着做请提一个新任务');
     validatePlan(args.nodes, this.specialistRoles());
     this.assertEnabled(task.workspaceId, args.nodes);
     this.assertSameWorkspace(task.workspaceId, args.nodes.map((n) => ({ ...n, dependsOn: n.dependsOn ?? [] })));
@@ -178,6 +180,7 @@ export class PlanService {
     if (plan.version !== expectedVersion || plan.status !== 'proposed') throw new CodedError('conflict', '计划已被修改或已处理，请刷新');
     validatePlan(store.plans.nodes(planId), this.specialistRoles());
     const task = store.tasks.getTask(plan.taskId)!;
+    if (task.stopRequestedAt) throw new CodedError('conflict', '这个任务已经叫停，计划不能再确认');
     this.assertEnabled(task.workspaceId, store.plans.nodes(planId));
     this.assertSameWorkspace(task.workspaceId, store.plans.nodes(planId));
     // 当前工作区方式：大家都在项目目录里，不建任务集成分支、不合并

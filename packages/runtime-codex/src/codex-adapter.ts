@@ -178,6 +178,10 @@ class CodexRun implements RuntimeRun {
     private readonly emit: (event: RuntimeEvent) => void,
   ) {}
 
+  get pid(): number | undefined {
+    return this.rpc?.pid;
+  }
+
   async start(request: RunStartRequest): Promise<void> {
     this.rpc = await this.open({
       onNotification: (method, params) => this.onNotification(method, params),

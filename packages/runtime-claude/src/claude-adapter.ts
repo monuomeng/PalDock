@@ -220,6 +220,10 @@ class ClaudeRun implements RuntimeRun {
     }
   }
 
+  get pid(): number | undefined {
+    return this.child?.pid;
+  }
+
   async cancel(): Promise<void> {
     if (this.finished) return;
     this.interruptRequested = true;

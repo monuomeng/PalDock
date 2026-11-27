@@ -24,6 +24,7 @@ export const COLUMNS = {
      check_confirmed_at AS checkConfirmedAt, origin_conversation_id AS originConversationId,
      continued_from_task_id AS continuedFromTaskId, integration_branch AS integrationBranch,
      integration_worktree AS integrationWorktree, integration_base AS integrationBase, kind,
+     stop_requested_at AS stopRequestedAt, stop_requested_by AS stopRequestedBy,
      version, created_at AS createdAt, updated_at AS updatedAt`,
   ),
   subtask: cols(
@@ -35,7 +36,7 @@ export const COLUMNS = {
   run: cols(
     `id, subtask_id AS subtaskId, session_id AS sessionId, attempt, runtime, model, native_thread_id AS nativeThreadId,
      native_turn_id AS nativeTurnId, resumes_run_id AS resumesRunId, role_session_id AS roleSessionId, status, failure_reason AS failureReason, purpose,
-     version, started_at AS startedAt, ended_at AS endedAt`,
+     exit_state AS exitState, exit_note AS exitNote, pid, version, started_at AS startedAt, ended_at AS endedAt`,
   ),
   approval: cols(
     `id, run_id AS runId, kind, risk_level AS riskLevel, summary, detail, cwd, status, requested_at AS requestedAt,

@@ -17,6 +17,7 @@ import { P2_DEFAULTS, type DesktopPresence, type P2Limits } from '@paldock/domai
 import type { CoordinatorService } from '../coordinator.js';
 import type { DeliveryService } from '../delivery.js';
 import type { PlanService } from '../plan-service.js';
+import type { StopService } from '../stop-service.js';
 import type { TaskService } from '../task-service.js';
 import { pairedCard } from './cards.js';
 import { ChannelHub } from './channel-hub.js';
@@ -70,6 +71,8 @@ export interface ChannelServiceDeps {
   limits?: Partial<P2Limits>;
   /** 免打扰（P4-09）：单聊升级看它，/dnd 设它。 */
   delivery?: () => DeliveryService | undefined;
+  /** 停止任务（P4-21）：/cancel 确认后和对话里叫停走同一个操作。 */
+  stop?: () => StopService | undefined;
 }
 
 export interface ChannelConfigInput {
@@ -111,6 +114,7 @@ export class ChannelService {
       ...(deps.plans ? { plans: deps.plans } : {}),
       ...(deps.approvals ? { approvals: deps.approvals } : {}),
       ...(deps.delivery ? { delivery: deps.delivery } : {}),
+      ...(deps.stop ? { stop: deps.stop } : {}),
       reply: send,
     });
     const processor = new InboundProcessor({ ...common, handler: commands, reply: send });

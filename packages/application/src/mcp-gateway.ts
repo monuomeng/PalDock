@@ -225,6 +225,7 @@ export class McpGateway {
     const task = subtask && store.tasks.getTask(subtask.taskId);
     if (!run || !subtask || !task) throw new CodedError('not_found', '找不到这次执行所在的任务');
     if (taskMachine.isTerminal(task.status)) throw new CodedError('conflict', '任务已经结束，不能再请示');
+    if (task.stopRequestedAt) throw new CodedError('conflict', '任务已经叫停，请停下手里的工作，不要再请示');
     const { record, events } = store.agentRequests.create({ taskId: task.id, subtaskId: subtask.id, runId: run.id, fromRole: caller.role, body: question });
     this.deps.publish(events);
     return { requestId: record.id, next: `已交给协调助手；用 get_reply（requestId=${record.id}）等回复` };

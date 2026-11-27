@@ -1,4 +1,4 @@
-import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, IntegrationService, PlanService, RecoveryService, TaskService } from '@paldock/application';
+import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, IntegrationService, PlanService, RecoveryService, StopService, TaskService } from '@paldock/application';
 import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contracts';
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
@@ -18,7 +18,7 @@ export function createHandlers(
   integration: IntegrationService,
   coordinator: CoordinatorService,
   recovery: RecoveryService,
-  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, info: ServiceInfo): Handlers {
+  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, info: ServiceInfo): Handlers {
   return {
     'service.status': () => info,
     'recovery.report': () => recovery.report(),
@@ -26,7 +26,8 @@ export function createHandlers(
       tasks.createTask({ rootPath, goal, check, checkConfirmed, idempotencyKey, continuedFromTaskId }),
     'task.list': ({ limit }) => tasks.listTasks(limit),
     'task.get': ({ taskId }) => tasks.getTask(taskId),
-    'task.cancel': ({ taskId }) => tasks.cancelTask(taskId),
+    // 桌面按钮叫停（P4-21）：和对话里叫停同一个操作，收尾清单发到提出任务的对话
+    'task.cancel': ({ taskId }) => void stopper.stopTask(taskId, 'desktop'),
     'approval.decide': ({ approvalId, expectedVersion, decision, scope }) => tasks.decideApproval(approvalId, expectedVersion, decision, 'desktop', scope ?? 'once'),
     'review.decide': ({ subtaskId, expectedVersion, decision, note }) => tasks.decideReview(subtaskId, expectedVersion, decision, note),
     'run.recover': ({ subtaskId, expectedVersion, action }) => tasks.recover(subtaskId, expectedVersion, action),

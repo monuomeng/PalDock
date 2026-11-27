@@ -61,7 +61,8 @@ export class TaskGraphScheduler {
   advance(taskId: string): string[] {
     const { store } = this.deps;
     const task = store.tasks.getTask(taskId);
-    if (!task || task.status === 'draft' || taskMachine.isTerminal(task.status)) return [];
+    // 叫停的任务（P4-21）：停止中也不再放行下游，迟到的交付不推进调度
+    if (!task || task.status === 'draft' || task.stopRequestedAt || taskMachine.isTerminal(task.status)) return [];
     const graph = store.plans.graph(taskId);
     const changes = graphStep(graph);
     if (changes.length === 0) return [];

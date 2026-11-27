@@ -43,6 +43,8 @@ import {
   isAutoApproved, isGitWrite, isSensitivePath, outOfScope, P1_DEFAULTS,
   readOnlyPaths,
   routeRead,
+  runMachine,
+  subtaskMachine,
   taskKey,
   toLf,
   type OperationKind,
@@ -244,6 +246,7 @@ export class RunSupervisor {
   enqueue(subtaskId: string, plan: RunPlan): void {
     const subtask = this.deps.store.tasks.getSubtask(subtaskId);
     if (!subtask) return this.deps.log(`subtask ${subtaskId} 不存在`);
+    if (this.stopRequested(subtask.taskId)) return this.refuseStopped(subtaskId);
     if (this.live.has(subtaskId) || this.queue.some((q) => q.subtaskId === subtaskId)) return;
     if (this.hasRoom(subtask.taskId, subtaskId, plan)) this.background(this.launch(subtaskId, plan));
     else this.queue.push({ subtaskId, taskId: subtask.taskId, plan });
@@ -351,6 +354,11 @@ export class RunSupervisor {
     return this.live.get(subtaskId)?.cancelRequested ?? false;
   }
 
+  /** 子任务正在跑的那次 Run（排队中的还没有 Run）。 */
+  liveRunId(subtaskId: string): string | undefined {
+    return this.live.get(subtaskId)?.run.id;
+  }
+
   /** 取消正在执行或排队的 Run；不在这里的返回 false，由调用方直接改状态。 */
   cancel(subtaskId: string): boolean {
     const queued = this.queue.findIndex((q) => q.subtaskId === subtaskId);
@@ -362,12 +370,39 @@ export class RunSupervisor {
     if (!live) return false;
     // 停止优先（P4-12）：先拦住之后到达的审批（onApprovalRequest 直接回 cancel），撤销待批，再中断执行器
     live.cancelRequested = true;
+    // 叫停时还活着的 Run 记为「等核实退出」（P4-21）：只有核实到进程树退出才算停完，重启后也据此核实
+    this.deps.store.runs.markExitPending(live.run.id);
     // 记下叫停的时点（启动中 / 执行中），团队动态据此显示「正在停止」，直到 Run 真正结束
     this.deps.store.audit.append(`run:${live.run.id}`, 'run.stop', live.run.id, live.handle ? 'stop:requested:running' : 'stop:requested:starting');
     this.publish(this.closeApprovals(live, true));
     live.check.abort();
     void live.handle?.cancel().catch((error) => this.deps.log(`cancel failed: ${errorText(error)}`));
+    // 看门狗（P4-21）：执行器迟迟不结束这一轮（中断没响应、卡在请求里），到点直接按取消收尾；收尾后照常结束进程树并核实退出。
+    // 执行器还没起来（没有 handle）的交给 launch 起来后处理；这一轮已经完成、在收集证据的由 finishSucceeded 收尾
+    const watchdog = setTimeout(() => {
+      if (this.live.get(live.subtask.id) !== live || !live.handle || runMachine.isTerminal(live.run.status)) return;
+      this.deps.log(`run ${live.run.id} 叫停后 ${this.limits.stopWatchdogMs} ms 仍未结束，直接收尾`);
+      this.finish(live, 'cancelled', 'cancelled', CANCELLED);
+    }, this.limits.stopWatchdogMs);
+    watchdog.unref();
     return true;
+  }
+
+  /** 叫停过的任务（P4-21）：不再派工、不再放行；协调助手主会话的对话任务不算（单人模式叫停的是那一轮）。 */
+  private stopRequested(taskId: string): boolean {
+    const task = this.deps.store.tasks.getTask(taskId);
+    return !!task?.stopRequestedAt && task.kind !== 'conversation';
+  }
+
+  /** 叫停的任务又来派工（调度、退回重做、合并后续、恢复、排队中）：不起执行器，没结束的子任务直接记为取消。 */
+  private refuseStopped(subtaskId: string): void {
+    const { store } = this.deps;
+    const subtask = store.tasks.getSubtask(subtaskId);
+    if (!subtask) return;
+    this.deps.log(`task ${subtask.taskId} 已叫停，不再派工：${subtaskId}`);
+    store.audit.append(`subtask:${subtaskId}`, 'dispatch.refused', subtaskId, 'stop_requested');
+    if (subtaskMachine.isTerminal(subtask.status)) return;
+    this.publish(store.transaction(() => [...moveSubtask(store, subtaskId, 'cancelled', CANCELLED).events, ...settleTask(store, subtask.taskId, CANCELLED)]));
   }
 
   /** 用户（或过期）已在库里决定审批，这里转告执行器。 */
@@ -487,6 +522,8 @@ export class RunSupervisor {
 
   private async launch(subtaskId: string, plan: RunPlan): Promise<void> {
     const { store } = this.deps;
+    const queued = store.tasks.getSubtask(subtaskId);
+    if (queued && this.stopRequested(queued.taskId)) return this.refuseStopped(subtaskId);
     const sessionId = plan.review?.sessionId ?? store.tasks.getSessionOfSubtask(subtaskId)?.id;
     if (!sessionId) return this.deps.log(`subtask ${subtaskId} 没有会话`);
     let executor!: ReturnType<RunSupervisor['executorOf']>;
@@ -525,6 +562,7 @@ export class RunSupervisor {
       // 启动中叫停（P4-12 三个停止时点之一）：执行器还没起就不起了，免得起来再杀
       if (live.cancelRequested) return this.finish(live, 'cancelled', 'cancelled', CANCELLED);
       live.handle = await this.startRuntime(runtime, live, plan);
+      if (live.handle.pid) store.runs.setPid(live.run.id, live.handle.pid);
     } catch (error) {
       if (this.stopping) return;
       const resumed = live.lease ? !!live.lease.session.nativeThreadId : !!plan.threadId;
@@ -534,6 +572,8 @@ export class RunSupervisor {
     }
     for (const [nativeId, decision] of live.pendingReplies.splice(0)) live.handle.respondApproval(nativeId, decision);
     if (this.stopping) return live.handle.dispose();
+    // 启动期间这次 Run 已经收尾（例如叫停后启动失败之外的收尾路径）：起来的执行器直接结束，不留孤儿进程
+    if (this.live.get(live.subtask.id) !== live) return live.handle.dispose();
     if (live.cancelRequested) await live.handle.cancel();
   }
 
@@ -932,7 +972,7 @@ export class RunSupervisor {
     // 项目设置（2026-11-26 已定）：只读时写文件一律拒绝；审批严格度决定哪些由宿主直接放行。直接在项目目录里改时，工作目录就是项目目录。
     // 审批放行前核对分支：变了就不放行
     // 已叫停：不再记审批（停止后新增审批为 0），直接回 cancel
-    if (live.cancelRequested) {
+    if (live.cancelRequested || this.stopRequested(live.task.id)) {
       this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'deny:cancelled');
       return this.reply(live, request.nativeRequestId, 'cancel');
     }
@@ -1153,6 +1193,7 @@ export class RunSupervisor {
   private release(live: LiveRun): void {
     this.deps.mcp?.gateway.revoke(live.run.id);
     live.guard?.stop();
+    if (live.cancelRequested) this.background(this.checkExit(live));
     // 没取证的 Run（单人主会话、审阅、失败的）也记下结束快照，提交时据此找「这次的改动」
     if (live.snapshot && !live.snapshot.ended && live.worktree) {
       this.background(this.endSnapshot(live, live.worktree).then(() => undefined).catch((error) => this.deps.log(`end snapshot ${live.run.id} failed: ${errorText(error)}`)));
@@ -1165,6 +1206,29 @@ export class RunSupervisor {
     }
     if (this.live.get(live.subtask.id) === live) this.live.delete(live.subtask.id);
     queueMicrotask(() => this.dequeue());
+  }
+
+  /**
+   * 叫停的 Run 收尾后核实退出（P4-21）：等执行器进程树真正退出（dispose 在进程退出后才 resolve）。
+   * 等到了记 exited，等不到记 unverified；执行器根本没起来的记 exited。只有 exited 才能对你说「已停止」。
+   */
+  private async checkExit(live: LiveRun): Promise<void> {
+    const { store } = this.deps;
+    const handle = live.handle;
+    let state: 'exited' | 'unverified' = 'exited';
+    let reason: string | undefined = handle ? undefined : '执行器还没起来就叫停了';
+    if (handle) {
+      let timer: NodeJS.Timeout | undefined;
+      const exited = await Promise.race([
+        handle.dispose().then(() => true, (error) => (this.deps.log(`dispose ${live.run.id} failed: ${errorText(error)}`), false)),
+        new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), this.limits.exitWaitMs))),
+      ]).finally(() => clearTimeout(timer));
+      if (!exited) {
+        state = 'unverified';
+        reason = `等了 ${Math.round(this.limits.exitWaitMs / 1000)} 秒，执行器进程${handle.pid ? `（PID ${handle.pid}）` : ''}还没确认退出`;
+      }
+    }
+    this.publish(store.runs.setExitState(live.run.id, state, reason));
   }
 
   /** 按入队顺序启动还有名额的；所在任务已满的留在队里，不挡后面其他任务的。 */
@@ -1238,7 +1302,8 @@ export class RunSupervisor {
       checkStatus: 'error' as const,
     }));
     // 退出时检查命令已被中止（记为 cancelled），仍照常保存证据并进入待命中，不让子任务停在「执行中」
-    const cancelled = live.cancelRequested && !this.stopping;
+    // 叫停过的任务（停止意图已落库）不论是否在退出，迟到的交付都记为取消，不进入待命中、不推进调度（P4-21）
+    const cancelled = (live.cancelRequested && !this.stopping) || this.stopRequested(live.task.id);
     this.publish(
       store.transaction(() => [
         ...store.runs.saveResult(result).events,

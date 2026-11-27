@@ -1,13 +1,15 @@
-import { CodedError, type PersistentEvent, type StorePort, type TaskRecord } from '@paldock/contracts';
+import { CodedError, type PersistentEvent, type StorePort, type SubtaskRecord, type TaskRecord } from '@paldock/contracts';
 import { taskIdPrefix, taskMachine, taskRef } from '@paldock/domain';
 import { isSolo } from './project-policy.js';
+import { nodeTitle } from './task-graph-scheduler.js';
+import { roleName } from './task-service.js';
 
 /** 停止是最高优先级的控制操作（P4-12，2026-11-27 已定）：宿主先识别，不排在协调助手后面。 */
 export interface StopDeps {
   store: StorePort;
-  /** TaskService.cancelTask：先拦新派单和审批、撤销待批、再中断 Run。 */
-  cancelTask(taskId: string): void;
-  supervisor: { cancel(subtaskId: string): boolean; isActive(subtaskId: string): boolean };
+  /** TaskService.cancelTask：先写停止意图，再拦新派单和审批、撤销待批、中断 Run。by 是叫停来源。 */
+  cancelTask(taskId: string, by: string): void;
+  supervisor: { cancel(subtaskId: string): boolean; isActive(subtaskId: string): boolean; liveRunId(subtaskId: string): string | undefined };
   /** 任务是哪个主会话提出的（CoordinatorService.sessionOfTask）。 */
   sessionOfTask(taskId: string): string | undefined;
   publish(events: PersistentEvent[]): void;
@@ -45,6 +47,15 @@ export function isStopIntent(text: string): boolean {
 
 type Handled = { handled: false } | { handled: true; note: string };
 
+/** 一次叫停要等的：在哪个对话里说、叫停时还活着的 Run（等它们核实退出）、撤销了哪些审批。 */
+interface Stopping {
+  sessionId: string;
+  runIds: string[];
+  revoked: { id: string; summary: string }[];
+}
+
+const EXECUTOR_LABEL: Record<string, string> = { codex: 'Codex', claude: 'Claude' };
+
 /**
  * 对话里叫停任务：
  * - 原对话里只有一个可能的任务就直接取消；有多个时只问一句「结束哪个」，下一句回编号（或「全部」）即可；
@@ -54,8 +65,8 @@ type Handled = { handled: false } | { handled: true; note: string };
  */
 export class StopService {
   private readonly choices = new Map<string, { taskIds: string[]; at: number }>();
-  /** 正在停止、要在结束后补一句「已停止」的任务 → 对话。 */
-  private readonly stopping = new Map<string, string>();
+  /** 正在停止、要在执行器确认退出后补一份收尾清单的任务。 */
+  private readonly stopping = new Map<string, Stopping>();
   private readonly now: () => number;
 
   constructor(private readonly deps: StopDeps) {
@@ -67,7 +78,7 @@ export class StopService {
    * source 是外部 MCP 客户端的名称（桌面和飞书 / Telegram 为 null）：外部客户端只能停这个会话自己提出的任务，
    * 不退到整个项目（绑定单会话的令牌不能停止其他会话的任务）。
    */
-  intercept(sessionId: string, text: string, source: string | null): Handled {
+  intercept(sessionId: string, text: string, source: string | null, by = 'conversation'): Handled {
     const trimmed = text.trim();
     const choice = this.choices.get(sessionId);
     if (choice && this.now() - choice.at <= CHOICE_TTL_MS) {
@@ -79,14 +90,14 @@ export class StopService {
       }
       if (picked) {
         this.choices.delete(sessionId);
-        this.stop(sessionId, picked);
+        this.stop(sessionId, picked, by);
         return { handled: true, note: '宿主：按你的选择结束任务' };
       }
     }
     if (!isStopIntent(trimmed)) return { handled: false };
     const candidates = this.candidates(sessionId, trimmed, source !== null);
     if (candidates.length === 1) {
-      this.stop(sessionId, [candidates[0]!.id]);
+      this.stop(sessionId, [candidates[0]!.id], by);
       return { handled: true, note: '宿主：结束任务' };
     }
     if (candidates.length > 1) {
@@ -122,59 +133,155 @@ export class StopService {
       throw new CodedError('bad_request', `这一轮是外部客户端「${trigger.source}」的消息触发的，只能结束这个对话自己提出的任务`);
     }
     if (taskMachine.isTerminal(task.status)) throw new CodedError('conflict', '任务已经结束');
-    const stopped = this.stop(session.sessionId, [task.id]);
+    const stopped = this.stop(session.sessionId, [task.id], 'coordinator');
     return { status: stopped ? 'stopped' : 'stopping', taskId: task.id, next: stopped ? '任务已停止，已告诉用户' : '正在停止，执行器退出后 PalDock 会告诉用户「已停止」' };
   }
 
-  /** 停止中的任务到了终态：补一句「已停止」。 */
+  /**
+   * 停止中的任务：到了终态、而且叫停时还活着的 Run 都核实过退出（P4-21），才发收尾清单。
+   * 只有都核实「已退出」才说「已停止」；有核实不了的说「停止已请求，退出状态待核实」。
+   */
   onEvents(events: readonly PersistentEvent[]): void {
+    const touched = new Set<string>();
     for (const event of events) {
-      if (event.type !== 'task.status_changed' || !this.stopping.has(event.aggregateId) || !taskMachine.isTerminal(event.payload.to)) continue;
-      const sessionId = this.stopping.get(event.aggregateId)!;
-      this.stopping.delete(event.aggregateId);
-      const task = this.deps.store.tasks.getTask(event.aggregateId);
-      this.say(sessionId, `已停止「${task?.title ?? event.aggregateId}」：所有执行都已退出。`);
+      if (event.type === 'task.status_changed' && taskMachine.isTerminal(event.payload.to)) touched.add(event.aggregateId);
+      if (event.type === 'run.exit_checked') {
+        for (const [taskId, entry] of this.stopping) if (entry.runIds.includes(event.aggregateId)) touched.add(taskId);
+      }
     }
+    for (const taskId of touched) this.finishIfSettled(taskId);
+  }
+
+  /**
+   * 桌面按钮、渠道里的 /cancel（P4-21）：和对话里叫停走同一个操作，收尾清单发到提出这个任务的对话。
+   * 和对话里不同，停不了（任务已结束、正在提交）直接报错给按下按钮的人。返回收尾清单是否发到了对话里。
+   */
+  stopTask(taskId: string, by: string): boolean {
+    const task = this.deps.store.tasks.getTask(taskId);
+    if (!task) throw new CodedError('not_found', '任务不存在');
+    if (taskMachine.isTerminal(task.status)) throw new CodedError('conflict', '任务已经结束');
+    const sessionId = this.deps.sessionOfTask(taskId);
+    if (!sessionId) {
+      this.deps.cancelTask(taskId, by);
+      return false;
+    }
+    this.stop(sessionId, [taskId], by, true);
+    return true;
+  }
+
+  /**
+   * 重启时收拾过的叫停任务（RecoveryService 调用）：停止意图证明了不续做；退出状态按恢复时的核实如实说。
+   * runIds 是这次恢复里核实过退出的 Run。
+   */
+  reportAfterRestart(taskId: string, runIds: string[]): void {
+    const sessionId = this.deps.sessionOfTask(taskId);
+    const task = this.deps.store.tasks.getTask(taskId);
+    if (!sessionId || !task) return;
+    const lines = this.summary(task, { sessionId, runIds, revoked: [] });
+    this.say(sessionId, [`PalDock 重启过。「${task.title}」重启前已经叫停，没有续做。`, ...lines].join('\n'));
   }
 
   /** 取消并在对话里如实说明；全部已停时返回 true。 */
-  private stop(sessionId: string, taskIds: string[]): boolean {
+  private stop(sessionId: string, taskIds: string[], by: string, strict = false): boolean {
     const lines: string[] = [];
     let allStopped = true;
     for (const taskId of taskIds) {
       const task = this.deps.store.tasks.getTask(taskId);
       if (!task || taskMachine.isTerminal(task.status)) continue;
       const revoked = this.pendingApprovals(taskId);
+      const subtasks = this.deps.store.tasks.listSubtasks(taskId);
+      // 叫停时还活着的 Run：收尾清单要等它们核实退出
+      const runIds = subtasks.map((s) => this.deps.supervisor.liveRunId(s.id)).filter((id): id is string => id !== undefined);
+      const entry: Stopping = { sessionId, runIds, revoked };
+      this.stopping.set(taskId, entry);
       try {
-        this.deps.cancelTask(taskId);
+        this.deps.cancelTask(taskId, by);
       } catch (error) {
+        this.stopping.delete(taskId);
+        if (strict) throw error;
         lines.push(`「${task.title}」没能停止：${error instanceof Error ? error.message : String(error)}`);
         allStopped = false;
         continue;
       }
-      const running = this.deps.store.tasks.listSubtasks(taskId).filter((s) => this.deps.supervisor.isActive(s.id)).length;
-      const after = this.deps.store.tasks.getTask(taskId);
-      const revokedText = revoked > 0 ? `撤销了 ${revoked} 条待批` : '没有待批项';
-      if (after && !taskMachine.isTerminal(after.status) && running > 0) {
-        allStopped = false;
-        this.stopping.set(taskId, sessionId);
-        lines.push(`正在停止「${task.title}」：已拦住新的派单和审批，${revokedText}，正在中断 ${running} 个执行，退出后告诉你。`);
-      } else {
-        lines.push(`已停止「${task.title}」：${revokedText}。`);
+      // 叫停时就同步结束了的（没有在跑的 Run）：取消过程中 onEvents 已经发过收尾清单
+      if (!this.stopping.has(taskId)) continue;
+      if (this.settled(taskId, entry)) {
+        this.stopping.delete(taskId);
+        lines.push(...this.summary(this.deps.store.tasks.getTask(taskId)!, entry));
+        continue;
       }
+      allStopped = false;
+      const running = subtasks.filter((s) => this.deps.supervisor.isActive(s.id)).length;
+      const revokedText = revoked.length > 0 ? `撤销了 ${revoked.length} 条待批` : '没有待批项';
+      const waiting = running > 0 ? `正在中断 ${running} 个执行，退出后告诉你` : '正在等执行器进程确认退出';
+      lines.push(`正在停止「${task.title}」：已拦住新的派单和审批，${revokedText}，${waiting}。`);
     }
     if (lines.length > 0) this.say(sessionId, lines.join('\n'));
     return allStopped;
   }
 
-  private pendingApprovals(taskId: string): number {
+  private finishIfSettled(taskId: string): void {
+    const entry = this.stopping.get(taskId);
+    if (!entry || !this.settled(taskId, entry)) return;
+    this.stopping.delete(taskId);
+    this.say(entry.sessionId, this.summary(this.deps.store.tasks.getTask(taskId)!, entry).join('\n'));
+  }
+
+  private exitChecked(state: string | null | undefined): boolean {
+    return state === 'exited' || state === 'unverified';
+  }
+
+  /** 任务到了终态，叫停时还活着的 Run 都有了退出核实结果。 */
+  private settled(taskId: string, entry: Stopping): boolean {
+    const task = this.deps.store.tasks.getTask(taskId);
+    return !!task && taskMachine.isTerminal(task.status) && entry.runIds.every((id) => this.exitChecked(this.deps.store.runs.getRun(id)?.exitState));
+  }
+
+  /**
+   * 收尾清单（P4-21）：第一行是总结，之后逐项列出每个节点停在哪（进程已退出 / 退出状态待核实 / 没开始即取消 / 叫停前已结束）
+   * 和撤销的审批。只有全部核实「已退出」才说「已停止」。
+   */
+  private summary(task: TaskRecord, entry: Stopping): string[] {
+    const { store } = this.deps;
+    const waited = new Set(entry.runIds);
+    let unverified = 0;
+    const items = store.tasks.listSubtasks(task.id).map((subtask) => {
+      const name = this.nameOf(subtask);
+      const run = store.runs.latestRun(subtask.id);
+      if (run && waited.has(run.id)) {
+        const executor = EXECUTOR_LABEL[run.runtime] ?? run.runtime;
+        if (run.exitState === 'exited') return `- ${name}（${executor}）：已中断，进程已退出`;
+        unverified++;
+        const why = run.exitNote;
+        return `- ${name}（${executor}）：已叫停，退出状态待核实${why ? `（${why}）` : ''}`;
+      }
+      if (subtask.status === 'cancelled') return run ? `- ${name}：已取消` : `- ${name}：还没开始，已取消，不会再启动`;
+      return `- ${name}：叫停前已${subtask.status === 'succeeded' ? '完成' : '结束'}`;
+    });
+    const approvals = entry.revoked.map((a) => `- 撤销审批 ${a.id}：${a.summary.slice(0, 80)}`);
+    const head =
+      unverified === 0
+        ? `已停止「${task.title}」：所有执行都已退出。`
+        : `「${task.title}」停止已请求，不会再续做；有 ${unverified} 个执行的退出状态待核实。`;
+    return [head, ...items, ...approvals];
+  }
+
+  private nameOf(subtask: SubtaskRecord): string {
+    const role = roleName(this.deps.store, subtask.role);
+    return subtask.planId ? `${role}「${nodeTitle(this.deps.store, subtask)}」` : role;
+  }
+
+  private pendingApprovals(taskId: string): { id: string; summary: string }[] {
     const { store } = this.deps;
     const task = store.tasks.getTask(taskId);
-    if (!task) return 0;
-    return store.runs.pendingApprovalsOfWorkspace(task.workspaceId).filter((a) => {
-      const run = store.runs.getRun(a.runId);
-      return run && store.tasks.getSubtask(run.subtaskId)?.taskId === taskId;
-    }).length;
+    if (!task) return [];
+    return store.runs
+      .pendingApprovalsOfWorkspace(task.workspaceId)
+      .filter((a) => {
+        const run = store.runs.getRun(a.runId);
+        return run && store.tasks.getSubtask(run.subtaskId)?.taskId === taskId;
+      })
+      .map((a) => ({ id: a.id, summary: a.summary }));
   }
 
   /**

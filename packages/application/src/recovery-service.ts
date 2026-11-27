@@ -1,4 +1,6 @@
-import type { PersistentEvent, RecoveryItem, RecoveryKind, RecoveryReport, RuntimeAdapter, StorePort, SubtaskRecord, TurnCheck } from '@paldock/contracts';
+import type { PersistentEvent, RecoveryItem, RecoveryKind, RecoveryReport, RuntimeAdapter, StorePort, SubtaskRecord, TaskRecord, TurnCheck } from '@paldock/contracts';
+import { subtaskMachine } from '@paldock/domain';
+import { isProcessAlive } from '@paldock/platform';
 import type { CoordinatorService } from './coordinator.js';
 import type { IntegrationService } from './integration.js';
 import { resumePrompt } from './prompts.js';
@@ -20,10 +22,16 @@ export interface RecoveryDeps {
   gate: ReviewGate;
   integration?: IntegrationService;
   coordinator?: CoordinatorService;
+  /** 重启前叫停的任务收拾完后，在提出它的对话里如实说一句（StopService.reportAfterRestart）。 */
+  stops?: { reportAfterRestart(taskId: string, runIds: string[]): void };
+  /** 进程是否还在（测试替换）；缺省用 platform 的 isProcessAlive。 */
+  processAlive?: (pid: number) => boolean;
   publish(events: PersistentEvent[]): void;
   log(message: string): void;
   now?: () => Date;
 }
+
+const STOPPED = '已叫停，重启后不再续做';
 
 
 /**
@@ -56,14 +64,15 @@ export class RecoveryService {
     for (const item of (await this.deps.integration?.recover().catch((error) => (this.deps.log(`recover merges failed: ${errorText(error)}`), []))) ?? []) {
       this.record('merge', item.targetId, item.outcome, item.detail);
     }
-    // 唤醒先放回队列：后面哪一项出错都不影响主会话继续处理
+    // 重启前叫停的任务先收拾（P4-21）：停止意图证明不能续做，它的 Run、节点都不再排队，唤醒作废；退出状态另行核实
+    const handled = this.attempt('stops', () => this.settleStops()) ?? new Set<string>();
+    // 唤醒放回队列：后面哪一项出错都不影响主会话继续处理
     const wakes = this.attempt('wakes', () => this.deps.coordinator?.start() ?? []) ?? [];
     for (const wake of wakes) this.record('wake', wake.sessionId, '唤醒放回队列', wake.summary.slice(0, 200));
-    const handled = new Set<string>();
     for (const interrupted of report.interruptedRuns) {
       const run = store.runs.getRun(interrupted.id);
       const subtask = run && store.tasks.getSubtask(run.subtaskId);
-      if (!run || !subtask?.planId || run.purpose !== 'work') continue;
+      if (!run || !subtask?.planId || run.purpose !== 'work' || handled.has(subtask.id)) continue;
       handled.add(subtask.id);
       await this.recoverRun(run.id, subtask).catch((error) => this.deps.log(`recover run ${run.id} failed: ${errorText(error)}`));
     }
@@ -77,6 +86,57 @@ export class RecoveryService {
     if (notices > 0) this.record('notice', 'notices', '通知继续按升级规则外发', `${notices} 条还没在桌面看过`);
     this.attempt('reschedule', () => this.reschedule());
     return this.report();
+  }
+
+  /**
+   * 重启前叫停的任务（P4-21）：叫停时还活着（exit_state = pending）、这次被重启打断的 Run 记为取消，没结束的节点一律取消，任务按节点结算，
+   * 排着的唤醒作废——一律不续做、不重新排队。退出状态按记下的 PID 核实：进程已不在才记「已退出」；
+   * 进程还在（可能没退出，也可能 PID 已被复用）或没记下 PID 都记「退出状态待核实」，不补说「已停止」。
+   * 返回这些任务的子任务（后面的续做、重新排队都跳过它们）。
+   */
+  private settleStops(): Set<string> {
+    const { store } = this.deps;
+    const skip = new Set<string>();
+    for (const task of store.tasks.stopsToSettle()) {
+      const subtasks = store.tasks.listSubtasks(task.id);
+      // 先记下来：这个任务的收拾即使出错，后面的续做、重新排队也照样跳过它们
+      for (const s of subtasks) skip.add(s.id);
+      this.attempt(`stop ${task.id}`, () => this.settleStop(task, subtasks));
+    }
+    return skip;
+  }
+
+  /** 一个叫停的任务：等核实退出的 Run 按 PID 核实（这次被重启打断的记为取消），没结束的节点取消，任务结算，唤醒作废。 */
+  private settleStop(task: TaskRecord, subtasks: SubtaskRecord[]): void {
+    const { store } = this.deps;
+    const checked: string[] = [];
+    const events = store.transaction(() => {
+      const out: PersistentEvent[] = [];
+      for (const subtask of subtasks) {
+        for (const { run } of store.runs.runDetails(subtask.id, { messages: false })) {
+          if (run.exitState !== 'pending') continue;
+          if (run.status === 'interrupted') out.push(...store.runs.transitionRun(run.id, run.version, 'cancelled', STOPPED).events);
+          const [state, note] = this.exitAfterRestart(run.pid);
+          out.push(...store.runs.setExitState(run.id, state, note));
+          checked.push(run.id);
+        }
+        const current = store.tasks.getSubtask(subtask.id)!;
+        if (!subtaskMachine.isTerminal(current.status)) out.push(...store.tasks.transitionSubtask(current.id, current.version, 'cancelled', STOPPED).events);
+      }
+      return [...out, ...settleTask(store, task.id, STOPPED), ...store.coordinator.dropTaskWakes(task.id, '任务已叫停')];
+    });
+    if (events.length === 0) return;
+    this.deps.publish(events);
+    const unverified = checked.filter((id) => store.runs.getRun(id)?.exitState === 'unverified').length;
+    this.record('stop', task.id, '叫停的任务不续做', checked.length > 0 ? `核实了 ${checked.length} 个执行的退出：${checked.length - unverified} 个已退出，${unverified} 个待核实` : null);
+    this.deps.stops?.reportAfterRestart(task.id, checked);
+  }
+
+  /** 重启后核实叫停时还活着的 Run（exit_state = pending）：按记下的 PID 看进程还在不在。 */
+  private exitAfterRestart(pid: number | null): ['exited' | 'unverified', string | undefined] {
+    if (pid === null) return ['unverified', '没有记下执行器的进程号，重启后无法核实'];
+    const alive = (this.deps.processAlive ?? isProcessAlive)(pid);
+    return alive ? ['unverified', `重启后进程 ${pid} 仍在（可能是没退出的执行器，也可能进程号已被别的程序复用）`] : ['exited', undefined];
   }
 
   /** 每一项单独兜底：一项出错只记日志，不打断其余的恢复。 */

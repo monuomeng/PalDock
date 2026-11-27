@@ -47,6 +47,12 @@ const SQL = {
   insertRuntimeSession: `
     INSERT INTO runtime_sessions (runtime, native_id, session_id, created_at) VALUES (?, ?, ?, ?)
     ON CONFLICT (runtime, native_id) DO NOTHING`,
+  setPid: `UPDATE runs SET pid = ? WHERE id = ?`,
+  // 退出核实（P4-21）：叫停时记 pending，核实后记结果，只记一次
+  markExitPending: `UPDATE runs SET exit_state = 'pending' WHERE id = ? AND exit_state IS NULL`,
+  setExitState: `
+    UPDATE runs SET exit_state = ?, exit_note = ? WHERE id = ? AND exit_state = 'pending'
+    RETURNING ${COLUMNS.run()}`,
   setTurn: `
     UPDATE runs SET native_turn_id = ? WHERE id = ? AND native_turn_id IS NULL
     RETURNING ${COLUMNS.run()}`,
@@ -182,6 +188,19 @@ export class RunRepository implements RunStorePort {
   }
 
   /** turn 只记录一次；已有值时返回 undefined，调用方据此发现执行器异常。 */
+  setPid(runId: string, pid: number): void {
+    this.db.run(SQL.setPid, pid, runId);
+  }
+
+  markExitPending(runId: string): void {
+    this.db.run(SQL.markExitPending, runId);
+  }
+
+  setExitState(runId: string, state: 'exited' | 'unverified', reason?: string): PersistentEvent[] {
+    if (!this.db.get<RunRecord>(SQL.setExitState, state, reason?.slice(0, 500) ?? null, runId)) return [];
+    return [this.events.append(runId, { type: 'run.exit_checked', payload: { state, ...(reason ? { reason: reason.slice(0, 500) } : {}) } })];
+  }
+
   recordTurn(runId: string, turnId: string): RunRecord | undefined {
     return this.db.get<RunRecord>(SQL.setTurn, turnId, runId);
   }

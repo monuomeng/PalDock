@@ -123,8 +123,10 @@ export interface RuntimeRun {
   /** 取消：turn 已开始则中断，否则等到开始或超时后结束进程树。 */
   cancel(): Promise<void>;
   respondApproval(nativeRequestId: string, decision: RuntimeApprovalDecision): void;
-  /** 结束执行器进程（整个进程树）。 */
+  /** 结束执行器进程（整个进程树）；进程树退出后才 resolve，叫停时据此核实「已停止」（P4-21）。 */
   dispose(): Promise<void>;
+  /** 执行器根进程的 PID（重启后核实退出用）；拿不到时为 undefined。 */
+  readonly pid?: number | undefined;
 }
 
 /** 核对某个 turn 的结果：只认这个 turn，不拿同一 thread 里别的 turn 顶替。 */

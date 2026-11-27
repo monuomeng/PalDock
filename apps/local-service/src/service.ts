@@ -186,7 +186,7 @@ export class LocalService {
         publish,
         log,
         questionContext: (sessionId, messageId) => service.approvals.openQuestionContext(sessionId, messageId),
-        intercept: (sessionId, text, source) => service.stopper.intercept(sessionId, text, source),
+        intercept: (sessionId, text, source, by) => service.stopper.intercept(sessionId, text, source, by),
         ...(options.coordinatorLimits ? { limits: options.coordinatorLimits } : {}),
       });
       // 协调助手在发起的对话里找你批（0.3.8）
@@ -206,7 +206,7 @@ export class LocalService {
       // 停止任务（P4-12）：对话里的「结束这个任务」和协调助手的 cancel_task 落到同一个宿主取消
       service.stopper = new StopService({
         store,
-        cancelTask: (taskId) => tasks.cancelTask(taskId),
+        cancelTask: (taskId, by) => tasks.cancelTask(taskId, by),
         supervisor: service.supervisor,
         sessionOfTask: (taskId) => service.coordinator.sessionOfTask(taskId),
         publish,
@@ -224,6 +224,7 @@ export class LocalService {
         publishEphemeral: (event) => service.broadcastEphemeral(event),
         log,
         delivery: () => service.delivery,
+        stop: () => service.stopper,
         ...(options.channels?.limits ? { limits: options.channels.limits } : {}),
       });
       // 提醒投递与免打扰（P4-02 / P4-09）
@@ -245,13 +246,14 @@ export class LocalService {
         gate: service.gate,
         integration,
         coordinator: service.coordinator,
+        stops: service.stopper,
         publish,
         log,
       });
       // 外部客户端用 PalDock 自己的可执行文件（Electron 以 Node 模式）运行对外服务，不要求另装 Node
       const launch = { command: process.execPath, args: [externalBridgePath()], env: { ...nodeRuntimeEnv(process.execPath), PALDOCK_DATA_ROOT: dataRoot } };
       service.external = new ExternalMcpService({ store, coordinator: service.coordinator, tasks, launch: () => launch });
-      service.handlers = createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, {
+      service.handlers = createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, {
         version: SERVICE_VERSION,
         startedAt: new Date().toISOString(),
         interruptedRuns,
