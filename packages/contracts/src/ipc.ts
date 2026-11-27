@@ -47,7 +47,7 @@ export const CommandArgs = {
   'task.list': z.object({ limit: z.number().int().positive().max(500).default(100) }),
   'task.get': z.object({ taskId: Id }),
   'task.cancel': z.object({ taskId: Id }),
-  'approval.decide': z.object({ approvalId: Id, expectedVersion: Version, decision: ApprovalDecision }),
+  'approval.decide': z.object({ approvalId: Id, expectedVersion: Version, decision: ApprovalDecision, scope: z.enum(['once', 'task']).optional() }),
   'review.decide': z
     .object({ subtaskId: Id, expectedVersion: Version, decision: ReviewDecision, note: z.string().trim().max(2000).optional() })
     .refine((v) => v.decision === 'accept' || (v.note?.length ?? 0) > 0, { message: '继续时需要写下一步要做什么' }),

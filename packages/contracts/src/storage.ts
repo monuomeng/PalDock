@@ -18,7 +18,7 @@ import type { ExternalClientStorePort } from './external.js';
 import type { AutoDecisionRecord, AutoPolicy, PlanNodeEdit, RecoveryItem } from './plans.js';
 import type { RoleSessionStorePort } from './role-sessions.js';
 import type { ProjectSettingsStorePort } from './project-settings.js';
-import type { GrantStorePort } from './grants.js';
+import type { GrantOp, GrantStorePort } from './grants.js';
 import type { QuestionStorePort } from './questions.js';
 import type { GitStorePort } from './git-ops.js';
 import type { GateStage, GraphNode, MergeOpRecord, MergePhase, PlanNodeInput, PlanNodeRecord, PlanRecord } from './plans.js';
@@ -113,6 +113,9 @@ export interface NewApproval {
   sensitive?: boolean;
   groupId?: string | null;
   routedTo?: 'coordinator' | null;
+  grantOp?: GrantOp | null;
+  fingerprint?: string | null;
+  purpose?: string | null;
 }
 
 /** 提交 SHA 与越界文件只有计划节点才有。 */
@@ -231,6 +234,8 @@ export interface CoordinatorStorePort {
   createMainSession(workspaceId: string, title: string): Change<MainSessionRecord>;
   mainSessions(workspaceId: string): MainSessionRecord[];
   getMainSession(sessionId: string): MainSessionRecord | undefined;
+  /** 项目的代批席位（P4-15）：需要判断的审批在这里开独立的协调回合；没有就建一个。不在 mainSessions 里。 */
+  delegateSession(workspaceId: string): Change<MainSessionRecord>;
   /** 同一去重键只记一次；已有时返回 undefined。 */
   addWake(input: NewWake): Change<WakeRecord> | undefined;
   /** 记下触发这次唤醒的用户消息（和消息、唤醒同一事务）。 */

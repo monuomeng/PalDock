@@ -4,7 +4,7 @@
  *   没有行的项目按新项目默认（当前项目 + 协调助手代批）。**已有项目升级时保留原先较严格的授权**：这里给迁移前就有的项目写一行
  *   「当前项目 + 我来批 + 联网问我」，和升级前「工作目录内自动批准、其余都问你」一致。
  * - run_grants：每次 Run 开始时的任务授权记录快照（范围 JSON、执行器、平台、各项限制落在哪一层），角色说明、宿主审批、团队动态都从这里取值。
- * - grant_exceptions：你或协调助手批准过的例外（「本任务内允许同范围复测」），按子任务和范围指纹复用；任务结束、取消或范围变化即失效。
+ * - grant_exceptions：你或协调助手批准过的例外（「本任务内允许同范围复测」），按任务和范围指纹复用（开发修正后测试重跑仍算同一项工作）；任务结束、取消或范围变化即失效。
  */
 export const grantsSchema = /* sql */ `
 CREATE TABLE project_grants (
@@ -34,7 +34,7 @@ CREATE INDEX run_grants_by_subtask ON run_grants (subtask_id);
 
 CREATE TABLE grant_exceptions (
   id          INTEGER PRIMARY KEY,
-  subtask_id  TEXT NOT NULL REFERENCES subtasks (id),
+  task_id     TEXT NOT NULL REFERENCES tasks (id),
   op          TEXT NOT NULL,
   fingerprint TEXT NOT NULL,
   label       TEXT NOT NULL,
@@ -43,5 +43,5 @@ CREATE TABLE grant_exceptions (
   created_at  TEXT NOT NULL,
   revoked_at  TEXT
 ) STRICT;
-CREATE INDEX grant_exceptions_active ON grant_exceptions (subtask_id, op) WHERE revoked_at IS NULL;
+CREATE INDEX grant_exceptions_active ON grant_exceptions (task_id, op) WHERE revoked_at IS NULL;
 `;

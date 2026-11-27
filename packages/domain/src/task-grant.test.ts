@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_PROJECT_GRANT, deriveScope, enforcementGaps, projectGrantRule, routeByGrant, scopeFingerprint } from './task-grant.js';
+import { DEFAULT_PROJECT_GRANT, deriveScope, enforcementGaps, grantOpFor, grantPurpose, hasUpload, isWorktreeInventory, launchTarget, projectGrantRule, routeByGrant, scopeFingerprint } from './task-grant.js';
+
+const inside = (root: string, path: string) => path.replaceAll('\\', '/').toLowerCase().startsWith(root.replaceAll('\\', '/').toLowerCase());
 
 const ctx = { role: 'developer', workspaceMode: 'current' as const, cwd: 'D:/p', projectRoot: 'D:/p', verify: null };
 
@@ -41,10 +43,44 @@ describe('任务授权', () => {
     expect(projectGrantRule({ access: 'project', approver: 'me', network: 'off' })).not.toContain('协调助手按任务判断');
   });
 
-  it('派单前的差异：Codex 在 Windows 上挡不住项目外写入，Claude 只能按命令文本拦', () => {
+  it('派单前的差异（P4-13 实测）：Codex 在 Windows 上挡不住联网，Claude 只能按命令文本拦', () => {
     const scope = deriveScope(DEFAULT_PROJECT_GRANT, ctx);
-    expect(enforcementGaps('codex', 'win32', scope)).toContain('项目外写入：挡不住，PalDock 也收不到请求');
+    expect(enforcementGaps('codex', 'win32', scope)).toEqual(['其他联网：挡不住，PalDock 也收不到请求']);
     expect(enforcementGaps('claude', 'win32', scope)).toContain('项目外写入：命令里写明的能事前拦住，脚本内部做的挡不住');
     expect(enforcementGaps('codex', 'darwin', scope)).toEqual([]);
+  });
+
+  it('只读盘点登记过的工作树算 inventory_worktrees；碰到没登记的目录、改状态的 git 不算', () => {
+    const trees = ['D:/PalDock', 'D:/PalDock-review-039'];
+    expect(isWorktreeInventory('git worktree list --porcelain', trees, inside)).toBe(true);
+    expect(isWorktreeInventory('git -C "D:/PalDock-review-039" status --short && git -C D:/PalDock-review-039 log -1 --oneline', trees, inside)).toBe(true);
+    expect(isWorktreeInventory('git -C D:/Other status', trees, inside)).toBe(false);
+    expect(isWorktreeInventory('git -C D:/PalDock-review-039 branch -D old', trees, inside)).toBe(false);
+    expect(isWorktreeInventory('git worktree remove D:/PalDock-review-039', trees, inside)).toBe(false);
+    expect(isWorktreeInventory('git status > D:/x.txt', trees, inside)).toBe(false);
+    const ctx2 = { sandboxEscape: false, worktrees: trees, isInside: inside };
+    expect(grantOpFor('write_outside_worktree', { kind: 'command', command: 'git -C D:/PalDock-review-039 status' }, ctx2)).toBe('inventory_worktrees');
+  });
+
+  it('沙箱外的普通命令算首次沙箱外运行；联网、推送照原分类', () => {
+    const ctx2 = { sandboxEscape: true, worktrees: [], isInside: inside };
+    expect(grantOpFor('run_command_in_worktree', { kind: 'command', command: '.\\dist\\snake.exe --selftest' }, ctx2)).toBe('launch_outside_sandbox');
+    expect(grantOpFor('install_dependencies', { kind: 'command', command: 'pnpm install' }, ctx2)).toBe('install_dependencies');
+    expect(grantOpFor('push_remote', { kind: 'command', command: 'git push' }, ctx2)).toBe('push');
+    expect(grantOpFor('run_command_in_worktree', { kind: 'command', command: 'pnpm test' }, { ...ctx2, sandboxEscape: false })).toBe('run_commands');
+  });
+
+  it('运行目标和上传：同一个 EXE 指纹一致；新增上传步骤指纹不同；第一屏说明写清和上次的不同', () => {
+    expect(launchTarget('powershell -File run.ps1 -Exe "D:/p/dist/snake.exe"')).toBe('run.ps1');
+    expect(launchTarget('"D:/p/dist/snake.exe" --selftest')).toBe('D:/p/dist/snake.exe');
+    expect(hasUpload('curl -F file=@report.zip https://x')).toBe(true);
+    expect(hasUpload('curl https://example.com')).toBe(false);
+    const a = scopeFingerprint({ target: 'D:/p/dist/snake.exe', artifactSha256: 'aa', dirs: ['D:/p'] });
+    expect(scopeFingerprint({ target: 'd:\\p\\dist\\snake.exe', artifactSha256: 'aa', dirs: ['D:/p'] })).toBe(a);
+    expect(scopeFingerprint({ target: 'D:/p/dist/snake.exe', artifactSha256: 'aa', dirs: ['D:/p'], upload: true })).not.toBe(a);
+    const text = grantPurpose({ op: 'launch_outside_sandbox', tier: 'ask_user', goal: '验收贪吃蛇', who: '测试助手', target: 'D:/p/dist/snake.exe', upload: true, previous: [{ op: 'launch_outside_sandbox', fingerprint: a, label: '首次在沙箱外运行程序：snake.exe', decidedBy: 'you', at: '' }] });
+    expect(text).toContain('为了：验收贪吃蛇。测试助手要首次在沙箱外运行程序（snake.exe）');
+    expect(text).toContain('新增了上传步骤，旧授权不能放行');
+    expect(text).toContain('影响：');
   });
 });

@@ -28,14 +28,14 @@ describe('项目授权（P4-14）', () => {
     db.close();
   });
 
-  it('批准过的例外按子任务保存，任务结束时一并失效', async () => {
+  it('批准过的例外按任务保存，任务结束时一并失效', async () => {
     const store = await openStore(':memory:');
     const w = store.tasks.ensureWorkspace('p', 'D:/p');
     const { record } = store.tasks.createTask({ workspaceId: w.id, title: 't', goal: 'g', role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: 'k-12345678', originConversationId: null, continuedFromTaskId: null });
-    store.grants.addException(record.subtask.id, { op: 'launch_outside_sandbox', fingerprint: 'f', label: '验收 snake.exe', decidedBy: 'you' });
-    expect(store.grants.exceptions(record.subtask.id)).toHaveLength(1);
-    expect(store.grants.revokeExceptions(record.subtask.id)).toBe(1);
-    expect(store.grants.exceptions(record.subtask.id)).toEqual([]);
+    store.grants.addException(record.task.id, { op: 'launch_outside_sandbox', fingerprint: 'f', label: '验收 snake.exe', decidedBy: 'you' });
+    expect(store.grants.exceptions(record.task.id)).toHaveLength(1);
+    expect(store.grants.revokeExceptions(record.task.id)).toBe(1);
+    expect(store.grants.exceptions(record.task.id)).toEqual([]);
     store.close();
   });
 });

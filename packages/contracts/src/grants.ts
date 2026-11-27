@@ -98,9 +98,9 @@ export interface GrantStorePort {
   setProject(workspaceId: string, expectedVersion: number, patch: ProjectGrantPatch): Change<ProjectGrant>;
   recordRun(record: Omit<RunGrantRecord, 'createdAt'>): RunGrantRecord;
   ofRun(runId: string): RunGrantRecord | undefined;
-  /** 子任务里还有效的例外。 */
-  exceptions(subtaskId: string): GrantException[];
-  addException(subtaskId: string, exception: Omit<GrantException, 'at'> & { approvalId?: string | null }): GrantException;
+  /** 任务里还有效的例外。 */
+  exceptions(taskId: string): GrantException[];
+  addException(taskId: string, exception: Omit<GrantException, 'at'> & { approvalId?: string | null }): GrantException;
   /** 任务结束、取消或范围变化：例外一并失效。返回失效的条数。 */
-  revokeExceptions(subtaskId: string): number;
+  revokeExceptions(taskId: string): number;
 }

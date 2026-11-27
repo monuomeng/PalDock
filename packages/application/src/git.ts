@@ -130,6 +130,15 @@ export async function removeWorktree(repo: string, path: string): Promise<void> 
   await git(repo, ['worktree', 'prune']);
 }
 
+/** 本仓库已登记的工作树（含主工作树），`git worktree list --porcelain` 里的路径。只读。 */
+export async function registeredWorktrees(repo: string): Promise<string[]> {
+  const out = await git(repo, ['worktree', 'list', '--porcelain']);
+  return out
+    .split('\n')
+    .filter((line) => line.startsWith('worktree '))
+    .map((line) => line.slice('worktree '.length).trim());
+}
+
 /**
  * 工作区里有改动的文件（已跟踪的改动和未跟踪的新文件，相对仓库根，`/` 分隔）。只读：不暂存、不提交，
  * 用于「直接在项目目录里改」（改的是用户自己的工作区，不能动他的暂存区）。

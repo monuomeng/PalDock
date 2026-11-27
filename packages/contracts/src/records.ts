@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { GrantOp } from './grants.js';
 import type {
   AgentRole,
   ApprovalChannel,
@@ -156,6 +157,12 @@ export interface ApprovalRecord {
   routedTo: 'coordinator' | null;
   /** 正在（或曾经）在哪个对话问题里问你（0.3.8）。 */
   questionId: string | null;
+  /** 按任务授权属于哪类操作（P4-15）；按老规则来的审批为 null。 */
+  grantOp: GrantOp | null;
+  /** 范围指纹：「本任务内同范围都允许」按它复用。 */
+  fingerprint: string | null;
+  /** 第一屏的说明：为了完成什么、为什么现在要你决定、和上次有何不同、会造成什么影响。 */
+  purpose: string | null;
   version: number;
 }
 

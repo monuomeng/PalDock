@@ -1,0 +1,260 @@
+/**
+ * 任务代批（P4-15，2026-11-27 Willem 定）。离线，模拟执行器，真实 git 和文件系统。
+ * - 已经符合授权的操作宿主直接放行：只读盘点本仓库已登记的工作树 0 次询问；
+ * - 可以代批的（联网安装依赖）在代批席位里由协调助手判断，发起请求的 Run 不能自批；「本任务内同范围」之后不再问；
+ * - 首次在沙箱外运行 EXE 问你，第一屏写清为了什么、和上次有何不同；你选「本任务内同范围都允许」后同一个 EXE 复测不再问，
+ *   新增上传步骤或换了产物（哈希变了）旧授权不能放行；
+ * - 任务取消后例外失效。
+ */
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CoordinatorService, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, McpGateway, IntegrationService, revokeOnTaskEnd } from '@paldock/application';
+import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
+import { openStore, type Store } from '@paldock/storage-sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+
+interface FakeRun {
+  request: RunStartRequest;
+  ask(request: Omit<RuntimeApprovalRequest, 'nativeRequestId'>): Promise<string>;
+  succeed(): void;
+}
+
+class FakeRuntime implements RuntimeAdapter {
+  constructor(readonly name: 'claude' | 'codex') {}
+  readonly runs: FakeRun[] = [];
+  async discover() {
+    const capabilities = { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false };
+    return { runtime: this.name, available: true, capabilities };
+  }
+  async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
+    const decisions = new Map<string, (decision: string) => void>();
+    let ended = false;
+    const run: FakeRun = {
+      request,
+      ask: (what) =>
+        new Promise<string>((resolve) => {
+          const id = `perm_${Math.random()}`;
+          decisions.set(id, resolve);
+          onEvent({ type: 'approval_request', request: { ...what, nativeRequestId: id } });
+        }),
+      succeed: () => {
+        if (ended) return;
+        ended = true;
+        begin();
+        onEvent({ type: 'completed', finalMessage: '完成' });
+      },
+    };
+    this.runs.push(run);
+    // 真实执行器总是先报 thread / turn 再报完成：测试先调 succeed 时也先补上，不靠 setImmediate 的时序（macOS CI 上曾因此偶发失败）
+    let begun = false;
+    const begin = () => {
+      if (begun) return;
+      begun = true;
+      onEvent({ type: 'thread', threadId: `thr_${request.runId}` });
+      onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
+    };
+    setImmediate(() => {
+      begin();
+    });
+    return {
+      respondApproval: (id: string, decision: string) => decisions.get(id)?.(decision),
+      cancel: async () => {
+        ended = true;
+        onEvent({ type: 'interrupted' });
+      },
+      dispose: async () => {},
+    };
+  }
+  async checkTurn() {
+    return { status: 'not_found' as const };
+  }
+}
+
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+
+let root: string;
+let repo: string;
+let store: Store;
+let codex: FakeRuntime;
+let claude: FakeRuntime;
+let supervisor: RunSupervisor;
+let plans: PlanService;
+let tasks: TaskService;
+let coordinator: CoordinatorService;
+let gateway: McpGateway;
+let workspaceId: string;
+let main: MainSessionRecord;
+let coordinatorRun: string;
+const logs: string[] = [];
+
+async function setup(options: { coordinatorLoop?: boolean } = {}) {
+  root = mkdtempSync(join(tmpdir(), 'paldock-grant-'));
+  repo = join(root, 'repo');
+  const dataRoot = join(root, 'data');
+  for (const d of [repo, dataRoot]) mkdirSync(d);
+  git(repo, 'init', '-q', '-b', 'main');
+  mkdirSync(join(repo, 'dist'));
+  writeFileSync(join(repo, 'dist', 'snake.exe'), 'build-1');
+  writeFileSync(join(repo, 'README.md'), '# snake\n');
+  git(repo, 'add', '-A');
+  git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
+  // 一个旧的、已登记的工作树（工作树清理的盘点对象）
+  git(repo, 'worktree', 'add', '-q', '-b', 'old-review', join(root, 'old-review'));
+  store = await openStore(':memory:');
+  codex = new FakeRuntime('codex');
+  claude = new FakeRuntime('claude');
+  let scheduler!: TaskGraphScheduler;
+  const publish = (events: PersistentEvent[]) => {
+    scheduler.onEvents(events);
+    revokeOnTaskEnd(store, events);
+    if (options.coordinatorLoop) coordinator.onEvents(events);
+  };
+  const log = (message: string) => logs.push(message);
+  gateway = new McpGateway({ store, publish, plans: () => plans, coordinator: () => coordinator });
+  supervisor = new RunSupervisor({ store, runtimes: { codex, claude }, dataRoot, publish, publishEphemeral: () => {}, log, coordinatorApprovals: true });
+  scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
+  plans = new PlanService({ store, scheduler, publish });
+  const integration = new IntegrationService({ store, supervisor, dataRoot, publish, log });
+  tasks = new TaskService({ store, supervisor, scheduler, integration, dataRoot, publish });
+  coordinator = new CoordinatorService({ store, supervisor, publish, log });
+  workspaceId = store.tasks.ensureWorkspace('snake', repo).id;
+  main = store.coordinator.createMainSession(workspaceId, '主会话').record;
+  coordinatorRun = store.runs.createRun({ subtaskId: store.tasks.getSubtaskOfTask(main.taskId)!.id, sessionId: main.sessionId, runtime: 'claude' }).record.id;
+}
+
+afterEach(async () => {
+  await supervisor?.stop();
+  plans?.stop();
+  store?.close();
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  logs.length = 0;
+});
+
+async function startNode(role: string, adapter: () => FakeRuntime): Promise<{ run: FakeRun; taskId: string }> {
+  const caller = gateway.authenticate(gateway.issue(coordinatorRun, 'coordinator', 60_000))!;
+  const { planId } = gateway.call(caller, 'propose_plan', { title: '验收贪吃蛇', goal: '在不可见桌面验收 snake.exe', nodes: [{ key: 'n', role, title: '验收', goal: '验收 snake.exe' }] }) as { planId: string };
+  await plans.confirm(planId, store.plans.getPlan(planId)!.version);
+  const run = await until(() => adapter().runs[0], (r) => r !== undefined, '节点开始');
+  return { run, taskId: store.plans.getPlan(planId)!.taskId };
+}
+
+async function until<T>(read: () => T, ok: (value: T) => boolean, what: string): Promise<T> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const value = read();
+    if (ok(value)) return value;
+    if (Date.now() > deadline) throw new Error(`等待超时：${what}（当前 ${JSON.stringify(value)}；日志 ${logs.join(' / ')}）`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+const command = (cmd: string, cwd: string) => ({ kind: 'command' as const, summary: `运行：${cmd}`, command: cmd, cwd });
+const pending = () =>
+  store.db.all<{ id: string; version: number; routed_to: string | null; grant_op: string | null; fingerprint: string | null; purpose: string | null }>(
+    `SELECT id, version, routed_to, grant_op, fingerprint, purpose FROM approvals WHERE status = 'pending' ORDER BY requested_at, rowid`,
+  );
+const total = () => store.db.get<{ n: number }>(`SELECT count(*) AS n FROM approvals`)!.n;
+const audit = (action: string) => store.db.all<{ result: string }>(`SELECT result FROM audit_log WHERE action = ? ORDER BY id`, action).map((r) => r.result);
+const decide = (id: string, scope: 'once' | 'task') => tasks.decideApproval(id, store.runs.getApproval(id)!.version, 'allow_once', 'desktop', scope);
+
+describe('任务代批（P4-15）', () => {
+  it('每次工作 Run 记一份任务授权；只读盘点登记过的工作树 0 次询问，没登记的目录照常问', async () => {
+    await setup();
+    const { run } = await startNode('developer', () => claude);
+    const grant = store.grants.ofRun(run.request.runId)!;
+    expect(grant.scope.readDirs.some((d) => d.endsWith('old-review'))).toBe(true);
+    const old = join(root, 'old-review');
+    const cwd = run.request.cwd;
+    expect(await run.ask(command('git worktree list --porcelain', cwd))).toBe('allow_once');
+    expect(await run.ask(command(`git -C "${old}" status --short && git -C "${old}" log -1 --oneline`, cwd))).toBe('allow_once');
+    expect(total()).toBe(0);
+    void run.ask(command(`git -C "${join(root, 'elsewhere')}" status`, cwd));
+    await until(pending, (p) => p.length === 1, '没登记的目录要问');
+    expect(audit('approval.auto').filter((r) => r === 'allow:grant:inventory_worktrees')).toHaveLength(1);
+  });
+
+  it('首次沙箱外运行 EXE 问你；「本任务内同范围都允许」后同一个 EXE 复测由 PalDock 放行；新增上传、换了产物都重新问', async () => {
+    await setup();
+    const { run, taskId } = await startNode('tester', () => codex);
+    const cwd = run.request.cwd;
+    const exe = `"${join(cwd, 'dist', 'snake.exe')}" --hidden-desktop --selftest`;
+    void run.ask(command(exe, cwd));
+    const [first] = await until(pending, (p) => p.length === 1, '首次问你');
+    expect(first).toMatchObject({ routed_to: null, grant_op: 'launch_outside_sandbox' });
+    expect(first!.purpose).toContain('为了：验收贪吃蛇');
+    expect(first!.purpose).toContain('本任务里第一次');
+    decide(first!.id, 'task');
+    expect(store.grants.exceptions(taskId)).toHaveLength(1);
+
+    // 修正选色断言后复测：同一个 EXE、同样的范围 → 不再问
+    expect(await run.ask(command(exe, cwd))).toBe('allow_once');
+    expect(audit('approval.auto')).toContain('allow:grant:launch_outside_sandbox:exception');
+    const notice = store.events.since(0, 10_000).find((e) => e.type === 'run.notice' && e.payload.code === 'grant_reused');
+    expect(notice?.type === 'run.notice' && notice.payload.detail).toMatch(/申请首次在沙箱外运行程序.*产物和范围与上次批准一致，由 PalDock 放行/);
+
+    // 新增上传步骤：旧授权不能放行
+    void run.ask(command(`${exe} --upload-report https://example.invalid/r`, cwd));
+    const [upload] = await until(pending, (p) => p.length === 1, '新增上传要问');
+    expect(upload!.purpose).toContain('新增了上传步骤，旧授权不能放行');
+    tasks.decideApproval(upload!.id, upload!.version, 'deny');
+
+    // 重新打包（产物哈希变了）：重新判断
+    writeFileSync(join(cwd, 'dist', 'snake.exe'), 'build-2');
+    void run.ask(command(exe, cwd));
+    await until(pending, (p) => p.length === 1, '换了产物要问');
+    expect(total()).toBe(3);
+  });
+
+  it('可以代批的（联网安装依赖）在代批席位里由协调助手判断，不唤醒主对话；发起的 Run 不能自批；本任务内同范围之后不再问', async () => {
+    await setup();
+    const { run, taskId } = await startNode('tester', () => codex);
+    void run.ask(command('pnpm install --frozen-lockfile', run.request.cwd));
+    const [a] = await until(pending, (p) => p.length === 1, '交协调助手');
+    expect(a).toMatchObject({ routed_to: 'coordinator', grant_op: 'install_dependencies' });
+    coordinator.onEvents(store.events.since(0, 10_000).filter((e) => e.aggregateId === a!.id));
+    expect(store.coordinator.nextPendingWake(main.sessionId)).toBeUndefined();
+    const desk = store.coordinator.delegateSession(workspaceId).record;
+    expect(store.coordinator.nextPendingWake(desk.sessionId)?.summary).toContain(a!.id);
+    expect(() => coordinator.decideApproval(run.request.runId, a!.id, 'allow', '我自己批')).toThrow();
+    const deskRun = store.runs.createRun({ subtaskId: desk.subtaskId, sessionId: desk.sessionId, runtime: 'claude' }).record.id;
+    expect(coordinator.decideApproval(deskRun, a!.id, 'allow', '验收要装测试依赖', 'task')).toMatchObject({ status: 'approved' });
+    expect(audit('approval.coordinator')).toEqual(['allow:task: 验收要装测试依赖']);
+    expect(store.grants.exceptions(taskId)[0]).toMatchObject({ op: 'install_dependencies', decidedBy: 'coordinator' });
+    expect(await run.ask(command('pnpm install --frozen-lockfile', run.request.cwd))).toBe('allow_once');
+    expect(total()).toBe(1);
+  });
+
+  it('推送、首次沙箱外运行不交给协调助手；任务取消后例外失效', async () => {
+    await setup();
+    const { run, taskId } = await startNode('tester', () => codex);
+    void run.ask(command(`"${join(run.request.cwd, 'dist', 'snake.exe')}"`, run.request.cwd));
+    const [a] = await until(pending, (p) => p.length === 1, '问你');
+    expect(a!.routed_to).toBeNull();
+    expect(() => coordinator.decideApproval(coordinatorRun, a!.id, 'allow', '看着没问题')).toThrow(/没有交给你判断/);
+    void run.ask(command('git push origin HEAD', run.request.cwd));
+    const [, push] = await until(pending, (p) => p.length === 2, '推送问你');
+    expect(push).toMatchObject({ routed_to: null, grant_op: 'push' });
+    decide(a!.id, 'task');
+    expect(store.grants.exceptions(taskId)).toHaveLength(1);
+    tasks.cancelTask(taskId);
+    await until(() => store.grants.exceptions(taskId), (e) => e.length === 0, '例外失效');
+  });
+
+  it('代批席位真的开一轮独立的协调回合：主对话的协调助手正忙也不排队；这一轮没给决定就交回给你', async () => {
+    await setup({ coordinatorLoop: true });
+    const { run } = await startNode('tester', () => codex);
+    // 主对话正在忙（有一条在跑的唤醒）
+    coordinator.send(main.sessionId, '顺便看看 README', 'busy-1');
+    const mainRun = await until(() => claude.runs.find((r) => r.request.cwd === repo && !r.request.prompt.includes('代批')), (r) => r !== undefined, '主对话这一轮开始');
+    void run.ask(command('pnpm install', run.request.cwd));
+    const deskRun = await until(() => claude.runs.find((r) => r.request.prompt.includes('decide_approval')), (r) => r !== undefined, '代批回合开始');
+    expect(deskRun.request.prompt).toContain('为了：验收贪吃蛇');
+    expect(deskRun.request.instructions).toContain('代批席位');
+    deskRun.succeed();
+    const [a] = await until(pending, (p) => p.length === 1 && p[0]!.routed_to === null, '交回给你');
+    expect(a!.grant_op).toBe('install_dependencies');
+    mainRun.succeed();
+  });
+});

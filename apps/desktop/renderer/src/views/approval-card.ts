@@ -15,28 +15,35 @@ const LONG_DETAIL = 300;
  */
 export function approvalView(approval: ApprovalRecord, act: Act): HTMLElement {
   const pending = approval.status === 'pending';
-  const decide = (decision: 'allow_once' | 'deny') => act(() => call('approval.decide', { approvalId: approval.id, expectedVersion: approval.version, decision }));
-  const detail = approval.detail
-    ? approval.detail.length > LONG_DETAIL
-      ? h('details', {}, h('summary', {}, `展开全文（${approval.detail.length} 字）`), h('pre', { class: 'approval-detail' }, approval.detail))
-      : h('pre', { class: 'approval-detail' }, approval.detail)
+  const decide = (decision: 'allow_once' | 'deny', scope: 'once' | 'task' = 'once') =>
+    act(() => call('approval.decide', { approvalId: approval.id, expectedVersion: approval.version, decision, ...(scope === 'task' ? { scope } : {}) }));
+  const raw = [approval.detail, approval.cwd ? `目录：${approval.cwd}` : null].filter(Boolean).join('\n');
+  // 带授权说明的（P4-15）：第一屏只放为了什么、为什么问你、和上次有何不同、影响；命令和路径收进详情
+  const detail = raw
+    ? approval.purpose || raw.length > LONG_DETAIL
+      ? h('details', {}, h('summary', {}, approval.purpose ? '命令和路径' : `展开全文（${raw.length} 字）`), h('pre', { class: 'approval-detail' }, raw))
+      : h('pre', { class: 'approval-detail' }, raw)
     : null;
+  const purpose = approval.purpose ? h('div', { class: 'approval-purpose' }, ...approval.purpose.split('\n').map((line) => h('p', {}, line))) : null;
   return h(
     'section',
-    { class: `approval risk-${approval.riskLevel} ${pending ? 'pending' : 'decided'}`, 'aria-label': `审批：${approval.summary}` },
+    { class: `approval risk-${approval.riskLevel} ${pending ? 'pending' : 'decided'}`, 'aria-label': `审批：${approval.summary}`, id: `approval-${approval.id}` },
     h('p', {}, h('strong', {}, pending ? '等待审批：' : `${APPROVAL_LABEL[approval.status]}：`), approval.summary, ` （${RISK_LABEL[approval.riskLevel]}）`),
+    purpose,
     detail,
-    approval.cwd ? h('p', { class: 'hint' }, `目录：${approval.cwd}`) : null,
     pending ? h('p', { class: 'hint' }, `过期时间：${time(approval.expiresAt)}（过期即自动拒绝）`) : null,
     pending && approval.sensitive ? h('p', { class: 'hint' }, '敏感路径（凭据、密钥、.env 之类）：只能由你批准，协调助手不能批。') : null,
     pending && approval.routedTo === 'coordinator'
-      ? h('p', { class: 'hint' }, '项目外只读、不含 shell：协调助手正在判断，它拿不准或超时会交给你；你也可以现在直接处理。')
+      ? h('p', { class: 'hint' }, '协调助手正在判断，它拿不准或超时会交给你；你也可以现在直接处理。')
       : null,
     pending
       ? h(
           'div',
           { class: 'actions' },
-          h('button', { type: 'button', class: 'primary', onclick: decide('allow_once') }, '允许一次'),
+          h('button', { type: 'button', class: 'primary', onclick: decide('allow_once') }, '仅此一次'),
+          approval.fingerprint
+            ? h('button', { type: 'button', onclick: decide('allow_once', 'task'), title: '同一个运行目标、同一份产物、同样的范围，本任务内不再问；换目标、新增上传或扩大范围会重新问你' }, '本任务内同范围都允许')
+            : null,
           h('button', { type: 'button', onclick: decide('deny') }, '拒绝'),
         )
       : null,

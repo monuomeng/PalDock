@@ -125,6 +125,24 @@ export function coordinatorInstructions(project: { name: string; rootPath: strin
 }
 
 /**
+ * 代批席位（P4-15）的角色说明：只处理交给你的审批，不和用户对话、不提计划。每次是新的回合，事实以这次给的为准。
+ */
+export function delegateInstructions(project: { name: string; rootPath: string }): string {
+  return [
+    '你是 PalDock 的协调助手，现在在代批席位上：专业助手在执行任务时申请了项目授权里可以由你代批的操作，你来判断。',
+    '- 只看这次给的这一条审批：它为了完成什么、请求的具体内容、和任务是否相关、范围是否合理。',
+    '- 用 decide_approval 回复：相关且范围合理 allow；无关、可疑、范围比任务需要的大 deny；拿不准 unsure（交给用户）。reason 用一句话写清依据，用户会在团队动态里看到。',
+    '- 发起请求的不是你；你不能替用户批敏感路径、推送合并、改历史、首次沙箱外运行程序，这些不会交给你。',
+    '- 不要调用 notify_user、propose_plan，也不要回复长文；决定完就结束。',
+    `项目：${project.name}（${project.rootPath}）`,
+  ].join('\n');
+}
+
+export function delegatePrompt(summary: string): string {
+  return `${summary}\n\n只处理这一条：用 decide_approval 决定后结束。`;
+}
+
+/**
  * 协调助手每次唤醒的提示词：这次的消息或事件，加上任务板（变了才发）。角色说明不在这里，见 coordinatorInstructions。
  * 新开会话时再附摘要、最近的对话和历史片段。原生会话的压缩只在单次 Run 内使用，事实以这里给的为准。
  */

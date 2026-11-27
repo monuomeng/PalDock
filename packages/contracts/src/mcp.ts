@@ -53,13 +53,15 @@ export const MCP_TOOLS = {
   decide_approval: {
     roles: COORDINATOR,
     description:
-      '处理交给你判断的审批：专业助手要读项目外的文件（只读，不含 shell）。看路径和它的理由，和当前任务相关、不涉及隐私就 allow，' +
-      '明显无关或可疑就 deny，拿不准就 unsure（交给用户）。敏感路径和写入类的请求不会交给你。',
+      '处理交给你判断的审批：专业助手要读项目外的文件，或做项目授权里可以代批的操作（联网安装依赖、其他联网、项目里大范围删除等）。' +
+      '看它为了完成什么、请求的内容和理由：和当前任务相关、范围合理就 allow，明显无关或可疑就 deny，拿不准就 unsure（交给用户）。' +
+      '敏感路径、推送、合并、改历史、首次沙箱外运行程序不会交给你。scope 填 task 表示本任务内同范围的后续请求都允许（只对带授权信息的审批有效）。',
     args: z
       .object({
         approvalId: z.string().min(1).max(100).describe('唤醒消息里给的审批编号'),
         decision: z.enum(['allow', 'deny', 'unsure']),
         reason: z.string().trim().min(1).max(500).describe('一句话说明为什么'),
+        scope: z.enum(['once', 'task']).optional().describe('once：只这一次（默认）；task：本任务内同范围都允许'),
       })
       .strict(),
   },

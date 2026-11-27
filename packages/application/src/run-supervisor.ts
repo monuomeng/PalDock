@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -11,6 +11,7 @@ import type {
   ApprovalDecision,
   ApprovalRecord,
   EphemeralEvent,
+  GrantOp,
   NewRunResult,
   PersistentEvent,
   RunRecord,
@@ -24,10 +25,28 @@ import type {
   StorePort,
   SubtaskRecord,
   SubtaskStatus,
+  TaskGrantScope,
   TaskRecord,
   TurnCheck,
 } from '@paldock/contracts';
-import { checkCapability, deriveScope, grantEnforcementOf, scopeBrief, isAutoApproved, isGitWrite, isSensitivePath, outOfScope, P1_DEFAULTS, routeRead, taskKey, toLf, type ReadRoute } from '@paldock/domain';
+import {
+  checkCapability,
+  deriveScope,
+  grantEnforcementOf,
+  grantOpFor,
+  grantPurpose,
+  hasUpload,
+  launchTarget,
+  routeByGrant,
+  scopeBrief,
+  scopeFingerprint,
+  isAutoApproved, isGitWrite, isSensitivePath, outOfScope, P1_DEFAULTS,
+  routeRead,
+  taskKey,
+  toLf,
+  type OperationKind,
+  type ReadRoute,
+} from '@paldock/domain';
 import { isInsideReal, relativeReal } from '@paldock/platform';
 import { contentDigest } from './attribution.js';
 import type { GitOpsService } from './git-ops.js';
@@ -43,6 +62,7 @@ import {
   headCommit,
   indexTree,
   readHeadRef,
+  registeredWorktrees,
   snapshotTree,
   stageAndDiffStat,
   treeChangedFiles,
@@ -135,7 +155,20 @@ interface LiveRun {
   guard: { headRef: string; gitDir: string; stop: () => void; tripped: boolean } | undefined;
   /** 审批合并展示：这次 Run 当前这一组的编号和开始时间。 */
   approvalGroup: { id: string; at: number } | undefined;
+  /** 这次 Run 的任务授权范围（P4-14 记录、P4-15 按它放行）；对话 Run 和审阅 Run 没有。 */
+  grant?: TaskGrantScope;
 }
+
+/** 审批带上的授权信息（P4-15）。 */
+interface GrantAsk {
+  op: GrantOp;
+  fingerprint: string;
+  purpose: string;
+  toCoordinator: boolean;
+}
+
+/** 算产物哈希时最多读这么大（更大的按没有哈希处理，指纹只看路径）。 */
+const MAX_HASH_BYTES = 256 * 1024 * 1024;
 
 /** 角色会话池的键和池大小（角色的 maxConcurrency）。 */
 interface PoolSlot {
@@ -514,7 +547,7 @@ export class RunSupervisor {
         },
         (event) => this.onEvent(live, event),
       );
-    const brief = this.grantBrief(live);
+    const brief = await this.grantBrief(live);
     const lease = live.lease;
     if (!lease) {
       return start({ prompt: brief ? `${brief}\n\n${plan.prompt}` : plan.prompt, ...(plan.threadId ? { resumeThreadId: plan.threadId } : {}), ...(plan.instructions ? { instructions: plan.instructions } : {}) });
@@ -553,7 +586,7 @@ export class RunSupervisor {
    * 任务授权记录（P4-14）：工作 Run 开始时按项目授权、角色和真实的工作区方式算一份范围，存成这次 Run 的快照，
    * 返回发给助手的「工作方式」。协调助手的对话 Run 和审阅 Run 不在这里（审阅的说明在审阅提示词里）。
    */
-  private grantBrief(live: LiveRun): string | undefined {
+  private async grantBrief(live: LiveRun): Promise<string | undefined> {
     if (live.mode !== 'work' || !live.worktree) return undefined;
     const { store } = this.deps;
     const workspace = store.tasks.getWorkspace(live.task.workspaceId)!;
@@ -569,6 +602,10 @@ export class RunSupervisor {
       verify,
     });
     if (live.policy.isolation === 'readonly') scope.writeDirs = [];
+    // 本仓库已登记的工作树可以只读盘点（P4-15）：读范围里带上它们
+    const trees = await registeredWorktrees(workspace.rootPath).catch(() => []);
+    scope.readDirs = [...new Set([...scope.readDirs, live.worktree, ...trees])];
+    live.grant = scope;
     store.grants.recordRun({
       runId: live.run.id,
       subtaskId: live.subtask.id,
@@ -914,15 +951,70 @@ export class RunSupervisor {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), `allow:${operation}${live.policy.approval === 'worktree_auto' ? '' : `:${live.policy.approval}`}`);
         return this.reply(live, request.nativeRequestId, 'allow_once');
       }
+      if (live.grant) return this.routeByGrant(live, request, operation);
     }
     this.askApproval(live, request, request.readPaths?.length ? 'user' : undefined);
+  }
+
+  /**
+   * 按任务授权处理（P4-15，2026-11-27 已定）：在范围内、或和本任务里批过的例外同范围 → 宿主直接放行并记审计；
+   * 可以代批 → 交协调助手在代批席位里判断（独立协调回合，发起请求的 Run 不能自批）；其余问你，第一屏写清为了什么、和上次有何不同。
+   */
+  private routeByGrant(live: LiveRun, request: RuntimeApprovalRequest, operation: OperationKind): void {
+    const { store } = this.deps;
+    const scope = live.grant!;
+    const op = grantOpFor(operation, request, { sandboxEscape: live.run.runtime !== 'claude', worktrees: scope.readDirs, isInside: isInsideReal });
+    const command = request.command ?? request.summary;
+    const target = op === 'launch_outside_sandbox' ? launchTarget(command) : request.kind === 'file_change' ? (request.paths ?? []).join('\n') : command;
+    const upload = request.kind === 'command' && hasUpload(command);
+    const fingerprint = scopeFingerprint({ target, artifactSha256: this.artifactHash(request.cwd ?? live.worktree!, target), dirs: scope.writeDirs, network: scope.network, upload });
+    const exceptions = store.grants.exceptions(live.task.id).filter((e) => e.op === op);
+    const reused = scope.tiers[op] !== 'allowed';
+    // 升级前把某个角色设成「每条都审批」的项目保留这份更严的设置：范围内的也问（批过的例外照常复用）
+    const strict = live.policy.approval === 'all' && !reused;
+    const route = strict ? 'user' : routeByGrant(scope, exceptions, op, fingerprint);
+    const actor = `run:${live.run.id}`;
+    if (route === 'allow') {
+      store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), `allow:grant:${op}${reused ? ':exception' : ''}`);
+      if (reused) {
+        const label = exceptions.find((e) => e.fingerprint === fingerprint)!.label;
+        this.publish([store.runs.addNotice(live.run.id, 'grant_reused', `${this.whoOf(live)}申请${label}；产物和范围与上次批准一致，由 PalDock 放行。`)]);
+      }
+      return this.reply(live, request.nativeRequestId, 'allow_once');
+    }
+    const purpose = grantPurpose({ op, tier: scope.tiers[op], goal: live.task.title, who: this.whoOf(live), target, upload, previous: exceptions });
+    this.askApproval(live, request, undefined, { op, fingerprint, purpose, toCoordinator: route === 'coordinator' && this.coordinatorAvailable(live) });
+  }
+
+  /** 运行目标是一个现有文件时的内容哈希（同一个 EXE 才算同范围）；读不到或太大时为 null。 */
+  private artifactHash(cwd: string, target: string): string | null {
+    try {
+      const path = resolve(cwd, target);
+      const stat = statSync(path);
+      if (!stat.isFile() || stat.size > MAX_HASH_BYTES) return null;
+      return createHash('sha256').update(readFileSync(path)).digest('hex');
+    } catch {
+      return null;
+    }
+  }
+
+  /** 团队动态和审批说明里的「谁」：角色的显示名。 */
+  private whoOf(live: LiveRun): string {
+    const profile = AgentRole.safeParse(live.role);
+    return (profile.success && this.deps.store.agents.getProfile(profile.data)?.displayName) || live.role;
+  }
+
+  /** 有没有协调助手可以代批：服务开了协调代批、发起请求的不是协调助手自己、项目有主会话。 */
+  private coordinatorAvailable(live: LiveRun): boolean {
+    const isCoordinator = live.task.kind === 'conversation' || live.subtask.role === 'coordinator';
+    return (this.deps.coordinatorApprovals ?? false) && !isCoordinator && this.deps.store.coordinator.mainSessions(live.task.workspaceId).length > 0;
   }
 
   /**
    * 记一条待审批。同一次 Run 在 approvalGroupMs 之内的审批归为一组（桌面一张卡、外部渠道一条消息），各项仍独立审计、独立过期。
    * 项目外只读：敏感路径高风险、只能你批；交给协调助手的先标上 routed_to，协调助手 coordinatorApprovalMs 内没答复就回到你这里。
    */
-  private askApproval(live: LiveRun, request: RuntimeApprovalRequest, read: ReadRoute | undefined): void {
+  private askApproval(live: LiveRun, request: RuntimeApprovalRequest, read: ReadRoute | undefined, grant?: GrantAsk): void {
     const now = Date.now();
     if (!live.approvalGroup || now - live.approvalGroup.at > this.limits.approvalGroupMs) live.approvalGroup = { id: `grp_${randomUUID()}`, at: now };
     const change = this.deps.store.runs.requestApproval({
@@ -937,10 +1029,11 @@ export class RunSupervisor {
       access: read ? 'read' : null,
       sensitive: read === 'sensitive',
       groupId: live.approvalGroup.id,
-      routedTo: read === 'coordinator' ? 'coordinator' : null,
+      routedTo: read === 'coordinator' || grant?.toCoordinator ? 'coordinator' : null,
+      ...(grant ? { grantOp: grant.op, fingerprint: grant.fingerprint, purpose: grant.purpose } : {}),
     });
     live.approvals.set(change.record.id, request.nativeRequestId);
-    if (read === 'coordinator') this.coordinatorDeadline(change.record.id);
+    if (read === 'coordinator' || grant?.toCoordinator) this.coordinatorDeadline(change.record.id);
     // 审批请求可能先于 turn 事件到达（Run 仍是 starting），先进入 running
     const started = live.run.status === 'starting' ? this.runTo(live, 'running') : [];
     this.publish([...change.events, ...started, ...this.runTo(live, 'waiting_approval')]);
@@ -960,7 +1053,6 @@ export class RunSupervisor {
     };
     const startMs = Date.parse(live.run.startedAt);
     const home = homedir();
-    const isCoordinator = live.task.kind === 'conversation' || live.subtask.role === 'coordinator';
     return routeRead({
       paths,
       inside: (p) => isInsideReal(live.worktree!, p),
@@ -972,7 +1064,7 @@ export class RunSupervisor {
           return false;
         }
       },
-      coordinatorAvailable: (this.deps.coordinatorApprovals ?? false) && !isCoordinator && this.deps.store.coordinator.mainSessions(live.task.workspaceId).length > 0,
+      coordinatorAvailable: this.coordinatorAvailable(live),
     });
   }
 

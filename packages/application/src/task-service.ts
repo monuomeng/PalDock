@@ -29,6 +29,7 @@ import { executorOfRole } from './agent-service.js';
 import type { IntegrationService } from './integration.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { requireSubtask, settleTask } from './transitions.js';
+import { allowForTask } from './grant-exceptions.js';
 
 export interface CreateTaskInput {
   /** 新任务的项目目录；接续任务时不填，项目取自来源任务。 */
@@ -340,10 +341,16 @@ export class TaskService {
    * 先到者为准（版本号）。via 记录决定来自桌面还是哪个外部渠道。
    * 权限扩展（项目外写入、联网、敏感路径的读取等）2026-11-26 起你可以「允许一次」；外部渠道能不能批由远程审批规则决定。
    */
-  decideApproval(approvalId: string, expectedVersion: number, decision: ApprovalDecision, via: ApprovalChannel = 'desktop'): void {
+  /** scope 'task'（P4-15）：「本任务内同范围都允许」，同范围的后续请求由宿主直接放行（见 allowForTask）。 */
+  decideApproval(approvalId: string, expectedVersion: number, decision: ApprovalDecision, via: ApprovalChannel = 'desktop', scope: 'once' | 'task' = 'once'): void {
     const approval = this.store.runs.getApproval(approvalId);
     if (!approval) throw new CodedError('not_found', '审批不存在');
-    const change = this.store.runs.decideApproval(approval.id, expectedVersion, decision === 'allow_once' ? 'approved' : 'denied', via);
+    if (scope === 'task' && (decision !== 'allow_once' || !approval.fingerprint)) throw new CodedError('bad_request', '这条审批不能按「本任务内同范围」批');
+    const change = this.store.transaction(() => {
+      const decided = this.store.runs.decideApproval(approval.id, expectedVersion, decision === 'allow_once' ? 'approved' : 'denied', via);
+      if (scope === 'task') allowForTask(this.store, decided.record, 'you');
+      return decided;
+    });
     this.publish(change.events);
     this.deps.supervisor.forwardDecision(change.record, decision);
   }

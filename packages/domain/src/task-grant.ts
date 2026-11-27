@@ -56,6 +56,50 @@ export function deriveScope(
   };
 }
 
+/**
+ * 一次审批请求按授权属于哪类操作（P4-15）。在现有分类上补三条：
+ * - 只读盘点本仓库已登记的工作树（git worktree list / status / log … 只碰登记过的目录）→ inventory_worktrees；
+ * - 执行器沙箱外的普通命令（Codex 来审批的命令都是要越过沙箱的）→ launch_outside_sandbox；
+ * - 其余按 grantOpOf。
+ */
+export function grantOpFor(
+  operation: OperationKind,
+  request: { kind: 'command' | 'file_change' | 'permissions'; command?: string | undefined },
+  ctx: { sandboxEscape: boolean; worktrees: readonly string[]; isInside(root: string, path: string): boolean },
+): GrantOp {
+  if (request.kind === 'command' && isWorktreeInventory(request.command ?? '', ctx.worktrees, ctx.isInside)) return 'inventory_worktrees';
+  if (ctx.sandboxEscape && (operation === 'run_command_in_worktree' || operation === 'run_tests')) return 'launch_outside_sandbox';
+  return grantOpOf(operation);
+}
+
+/** 只读的 git 子命令（盘点用）；branch 带删除、改名参数的不算。 */
+const READONLY_GIT = /^git(?:\s+-C\s+(?:"[^"]+"|'[^']+'|\S+))*\s+(?:worktree\s+list|status|log|rev-parse|show|diff|for-each-ref|ls-files|stash\s+list|branch(?![^\n]*\s-(?:[dDmM]|-delete|-move)\b))\b[^;|&<>`$]*$/i;
+const CHAIN = /\s*(?:&&|;|\|\|)\s*/;
+const QUOTED_OR_BARE_PATH = /(?:"([^"]+)"|'([^']+)'|(?<=\s)((?:[A-Za-z]:)?[\\/][^\s'"]+))/g;
+
+/** 命令是不是只读盘点：每一段都是只读 git，碰到的绝对路径都在登记过的工作树（含项目目录）里。 */
+export function isWorktreeInventory(command: string, worktrees: readonly string[], isInside: (root: string, path: string) => boolean): boolean {
+  const parts = command.trim().split(CHAIN).filter(Boolean);
+  if (parts.length === 0 || worktrees.length === 0) return false;
+  return parts.every((part) => {
+    if (!READONLY_GIT.test(part.trim())) return false;
+    const paths = [...part.matchAll(QUOTED_OR_BARE_PATH)].map((m) => m[1] ?? m[2] ?? m[3]!).filter((p) => /^(?:[A-Za-z]:)?[\\/]/.test(p));
+    return paths.every((p) => worktrees.some((root) => isInside(root, p)));
+  });
+}
+
+/** 命令里有没有上传（把本机内容发出去）：新增上传要重新判断（2026-11-27 已定）。 */
+const UPLOAD = /\bcurl\b[^;|&\n]*(?:\s-T\b|\s--upload-file\b|\s-F\b|\s--form\b|\s-d\b|\s--data(?:-binary|-raw)?\b|\s-X\s*(?:POST|PUT)\b)|\b(?:scp|rsync|sftp)\b|\bgh\s+(?:release\s+upload|gist\s+create)\b|\bInvoke-(?:WebRequest|RestMethod)\b[^;|&\n]*-(?:Method\s+(?:Post|Put)|InFile|Body)\b|\b(?:upload|publish)\b/i;
+export function hasUpload(command: string): boolean {
+  return UPLOAD.test(command);
+}
+
+/** 命令要运行的程序：第一个 .exe（或 .app / 可执行脚本）路径；找不到时就是整条命令。 */
+export function launchTarget(command: string): string {
+  const exe = command.match(/"([^"]+\.(?:exe|app|bat|cmd|ps1))"|'([^']+\.(?:exe|app|bat|cmd|ps1))'|((?:[A-Za-z]:)?[^\s'"]*\.(?:exe|app|bat|cmd|ps1))\b/i);
+  return (exe?.[1] ?? exe?.[2] ?? exe?.[3] ?? command).trim();
+}
+
 /** 现有的操作分类 → 授权里的操作。 */
 export function grantOpOf(operation: OperationKind): GrantOp {
   switch (operation) {
@@ -99,6 +143,58 @@ export function routeByGrant(scope: TaskGrantScope, exceptions: readonly GrantEx
 }
 
 /**
+ * 要问你时第一屏的说明（2026-11-27 已定）：为了完成什么、为什么现在要你决定、和上次有何不同、会造成什么影响。
+ * 命令和路径不在这里，放在可展开的详情里。
+ */
+export function grantPurpose(input: {
+  op: GrantOp;
+  tier: GrantTier;
+  goal: string;
+  who: string;
+  target: string;
+  upload: boolean;
+  /** 本任务里同类操作批过的例外（范围不同才会走到这里）。 */
+  previous: readonly GrantException[];
+}): string {
+  const action = `${input.who}要${OP_TEXT[input.op]}${input.op === 'launch_outside_sandbox' || input.op === 'network' || input.op === 'install_dependencies' ? `（${shortTarget(input.target)}）` : ''}`;
+  const why =
+    input.tier === 'delegable'
+      ? '项目授权里这类操作要你来批（或协调助手拿不准）'
+      : input.op === 'launch_outside_sandbox'
+        ? '第一次在沙箱外运行这个程序，按规则要你决定'
+        : `「${OP_TEXT[input.op]}」按规则总是问你`;
+  const diff =
+    input.previous.length === 0
+      ? '本任务里第一次'
+      : `和你批过的「${input.previous.at(-1)!.label}」不同：${input.upload ? '新增了上传步骤' : '运行目标、产物或读写范围变了'}，旧授权不能放行`;
+  const impact = IMPACT[input.op] ?? '只影响这个任务';
+  return [`为了：${input.goal}。${action}。`, `为什么现在问你：${why}。`, `和上次比：${diff}。`, `影响：${impact}。`].join('\n');
+}
+
+const IMPACT: Partial<Record<GrantOp, string>> = {
+  launch_outside_sandbox: '程序在沙箱外运行，能读写这台电脑上你能访问的文件',
+  install_dependencies: '会联网下载并改动依赖目录',
+  network: '会联网，可能把请求内容发到外部',
+  write_outside: '会改项目外的文件',
+  read_sensitive: '助手会看到凭据或密钥',
+  push: '远端分支会更新，别人能看到',
+  merge: '你的分支会合进改动',
+  rewrite_history: '提交历史会被改写，可能丢提交',
+  send_external: '消息会发给项目外的人',
+  delete_in_project: '项目里的一批文件会被删掉',
+};
+
+function shortTarget(target: string): string {
+  const name = target.replaceAll('\\', '/').split('/').pop() ?? target;
+  return name.length > 60 ? `${name.slice(0, 57)}…` : name;
+}
+
+/** 范围例外给人看的一句话。 */
+export function exceptionLabel(op: GrantOp, target: string): string {
+  return `${OP_TEXT[op]}：${shortTarget(target)}`;
+}
+
+/**
  * 范围指纹：同一个产物（哈希）、同一个运行目标、同一组目录、同样的网络、没有新增上传，才算「同范围」。
  * 只凭脚本文件名相同不算（2026-11-27 已定）。字段按键排序后拼接，调用方负责算好哈希。
  */
@@ -107,7 +203,7 @@ export function scopeFingerprint(parts: { target: string; artifactSha256?: strin
   return JSON.stringify({ a: parts.artifactSha256 ?? null, d: dirs, n: parts.network ?? 'none', t: parts.target.replaceAll('\\', '/').toLowerCase(), u: parts.upload ?? false });
 }
 
-const OP_TEXT: Record<GrantOp, string> = {
+export const OP_TEXT: Record<GrantOp, string> = {
   read: '读项目文件',
   write: '改项目文件',
   run_commands: '运行构建和测试',
@@ -154,9 +250,11 @@ export function scopeBrief(scope: TaskGrantScope): string {
  * 只列实测过的；没列的一律 unverified。实测更新后改这里，界面和派单前的差异提示跟着变。
  */
 const GRANT_ENFORCEMENT: Record<string, Partial<Record<GrantOp, Enforcement>>> = {
-  // P3-00：workspace-write 在 Windows 上不限制写入，PalDock 收不到请求
-  'codex/win32': { write: 'none', write_outside: 'none', read: 'sandbox' },
-  // P3-00：文件工具经宿主审批可拦；Shell 只能按命令文本拦
+  // P4-13（2026-11-27，Codex 0.166.0）：项目外写入被沙箱挡住（%TEMP% 例外，沙箱默认可写）；
+  // 联网（本机回环）没被挡住，PalDock 也收不到请求。P3-00 的「不限制写入」是写在 %TEMP% 造成的误判。
+  'codex/win32': { write_outside: 'sandbox', network: 'none', read: 'sandbox' },
+  // P4-13（2026-11-27，Claude Code 2.1.325）：文件工具和命令里写明的越界都在执行前被 PalDock 拦住；
+  // 脚本内部的写入、联网和启动程序挡不住（宿主只看得到命令文本）
   'claude/win32': { write_outside: 'host_text', install_dependencies: 'host_text', network: 'host_text', launch_outside_sandbox: 'host_text', push: 'host_text', merge: 'host_text', rewrite_history: 'host_text' },
 };
 

@@ -32,6 +32,8 @@ export interface MainSessionRecord {
   workspaceId: string;
   title: string;
   createdAt: string;
+  /** chat：你和协调助手的对话；delegate：项目的代批席位（P4-15），不显示在会话列表里。 */
+  lane: 'chat' | 'delegate';
 }
 
 /** 会话列表的一行（P4-10）：左侧按项目分组显示，标出「在等你」和未读。 */

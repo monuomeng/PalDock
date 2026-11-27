@@ -216,6 +216,8 @@ details.run > summary { cursor: pointer; }
 .approval.risk-high { border-left-color: var(--danger); }
 .approval.risk-medium { border-left-color: var(--warn-fg); }
 .approval.risk-low { border-left-color: var(--ok); }
+.approval-purpose { margin: 6px 0; }
+.approval-purpose p { margin: 2px 0; }
 .check-passed { color: var(--ok); font-weight: 600; }
 .check-failed, .check-error, .check-timed_out { color: var(--danger); font-weight: 600; }
 .review-note { color: var(--muted); }

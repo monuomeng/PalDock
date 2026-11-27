@@ -211,13 +211,17 @@ describe('项目外只读的审批分层', () => {
     await until(() => store.runs.getApproval(b.id)!.routedTo, (r) => r === null, '超时交回');
   });
 
-  it('交给协调助手时唤醒提出这个任务的主会话，唤醒内容带审批编号和路径', async () => {
+  it('交给协调助手时在代批席位里开独立回合（P4-15），不排在主对话后面；唤醒内容带审批编号和路径', async () => {
     await setup();
     const run = await startNode();
     void run.ask(read(join(outside, 'reference.png')));
     const [a] = await until(pending, (p) => p.length === 1, '待审批');
     coordinator.onEvents(store.events.since(0, 1000).filter((e) => e.type === 'approval.requested' && e.aggregateId === a!.id));
-    const wake = store.coordinator.nextPendingWake(main.sessionId);
+    expect(store.coordinator.nextPendingWake(main.sessionId)).toBeUndefined();
+    const desk = store.coordinator.delegateSession(workspaceId).record;
+    expect(desk.lane).toBe('delegate');
+    expect(store.coordinator.mainSessions(workspaceId).map((s) => s.sessionId)).toEqual([main.sessionId]);
+    const wake = store.coordinator.nextPendingWake(desk.sessionId);
     expect(wake?.summary).toContain(a!.id);
     expect(wake?.summary).toContain('reference.png');
   });

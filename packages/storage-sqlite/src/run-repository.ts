@@ -51,8 +51,9 @@ const SQL = {
     UPDATE runs SET native_turn_id = ? WHERE id = ? AND native_turn_id IS NULL
     RETURNING ${COLUMNS.run()}`,
   insertApproval: `
-    INSERT INTO approvals (id, run_id, kind, risk_level, summary, detail, cwd, native_request_id, status, requested_at, expires_at, access, sensitive, group_id, routed_to)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)
+    INSERT INTO approvals (id, run_id, kind, risk_level, summary, detail, cwd, native_request_id, status, requested_at, expires_at, access, sensitive, group_id, routed_to,
+                           grant_op, fingerprint, purpose)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING ${COLUMNS.approval()}`,
   selectApproval: `SELECT ${COLUMNS.approval()} FROM approvals WHERE id = ?`,
   // 走部分索引 approvals_pending（条件逐字一致）
@@ -210,6 +211,9 @@ export class RunRepository implements RunStorePort {
       input.sensitive ? 1 : 0,
       input.groupId ?? null,
       input.routedTo ?? null,
+      input.grantOp ?? null,
+      input.fingerprint ?? null,
+      input.purpose ?? null,
     ];
     return insertWithEvent(this.db, this.events, SQL.insertApproval, params, () => ({
       type: 'approval.requested',

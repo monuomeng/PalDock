@@ -31,10 +31,10 @@ const SQL = {
       FROM run_grants WHERE run_id = ?`,
   exceptions: `
     SELECT op, fingerprint, label, decided_by AS decidedBy, created_at AS at
-      FROM grant_exceptions WHERE subtask_id = ? AND revoked_at IS NULL ORDER BY id`,
+      FROM grant_exceptions WHERE task_id = ? AND revoked_at IS NULL ORDER BY id`,
   insertException: `
-    INSERT INTO grant_exceptions (subtask_id, op, fingerprint, label, decided_by, approval_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  revoke: `UPDATE grant_exceptions SET revoked_at = ? WHERE subtask_id = ? AND revoked_at IS NULL`,
+    INSERT INTO grant_exceptions (task_id, op, fingerprint, label, decided_by, approval_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  revoke: `UPDATE grant_exceptions SET revoked_at = ? WHERE task_id = ? AND revoked_at IS NULL`,
 } as const;
 
 /**
@@ -75,17 +75,17 @@ export class GrantRepository implements GrantStorePort {
     return row ? { ...row, scope: JSON.parse(row.scope), enforcement: JSON.parse(row.enforcement) } : undefined;
   }
 
-  exceptions(subtaskId: string): GrantException[] {
-    return this.db.all<ExceptionRow>(SQL.exceptions, subtaskId);
+  exceptions(taskId: string): GrantException[] {
+    return this.db.all<ExceptionRow>(SQL.exceptions, taskId);
   }
 
-  addException(subtaskId: string, exception: Omit<GrantException, 'at'> & { approvalId?: string | null }): GrantException {
+  addException(taskId: string, exception: Omit<GrantException, 'at'> & { approvalId?: string | null }): GrantException {
     const at = this.clock.iso();
-    this.db.run(SQL.insertException, subtaskId, exception.op, exception.fingerprint, exception.label, exception.decidedBy, exception.approvalId ?? null, at);
+    this.db.run(SQL.insertException, taskId, exception.op, exception.fingerprint, exception.label, exception.decidedBy, exception.approvalId ?? null, at);
     return { op: exception.op, fingerprint: exception.fingerprint, label: exception.label, decidedBy: exception.decidedBy, at };
   }
 
-  revokeExceptions(subtaskId: string): number {
-    return this.db.run(SQL.revoke, this.clock.iso(), subtaskId);
+  revokeExceptions(taskId: string): number {
+    return this.db.run(SQL.revoke, this.clock.iso(), taskId);
   }
 }

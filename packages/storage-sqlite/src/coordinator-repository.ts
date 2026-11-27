@@ -20,7 +20,7 @@ import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
 import { insertWithEvent, newId } from './writes.js';
 
-const MAIN_SESSION = `ss.id AS sessionId, t.id AS taskId, s.id AS subtaskId, t.workspace_id AS workspaceId, t.title, ss.created_at AS createdAt`;
+const MAIN_SESSION = `ss.id AS sessionId, t.id AS taskId, s.id AS subtaskId, t.workspace_id AS workspaceId, t.title, ss.created_at AS createdAt, ss.lane`;
 
 const SQL = {
   insertTask: `
@@ -28,14 +28,14 @@ const SQL = {
     VALUES (?1, ?2, ?3, '与协调助手的对话', 'draft', 'conversation', ?4, ?4)`,
   insertSubtask: `
     INSERT INTO subtasks (id, task_id, role, goal, status, created_at, updated_at) VALUES (?1, ?2, 'coordinator', '协调助手主会话', 'draft', ?3, ?3)`,
-  insertSession: `INSERT INTO sessions (id, kind, subtask_id, role, created_at) VALUES (?, 'main', ?, 'coordinator', ?)`,
+  insertSession: `INSERT INTO sessions (id, kind, subtask_id, role, created_at, lane) VALUES (?, 'main', ?, 'coordinator', ?, ?)`,
   // 走部分索引 tasks_conversations；子任务和会话各走自己的索引（subtasks_by_task、sessions_by_subtask）
   mainSessions: `
     SELECT ${MAIN_SESSION}
       FROM tasks t
       JOIN subtasks s ON s.task_id = t.id
       JOIN sessions ss ON ss.subtask_id = s.id
-     WHERE t.workspace_id = ? AND t.kind = 'conversation'
+     WHERE t.workspace_id = ?1 AND t.kind = 'conversation' AND ss.lane = ?2
      ORDER BY t.created_at`,
   mainSession: `
     SELECT ${MAIN_SESSION}
@@ -109,20 +109,27 @@ export class CoordinatorRepository implements CoordinatorStorePort {
     private readonly clock: Clock,
   ) {}
 
-  createMainSession(workspaceId: string, title: string): Change<MainSessionRecord> {
+  createMainSession(workspaceId: string, title: string, lane: MainSessionRecord['lane'] = 'chat'): Change<MainSessionRecord> {
     return this.db.transaction(() => {
       const at = this.clock.iso();
       const [taskId, subtaskId, sessionId] = [newId('task'), newId('sub'), newId('sess')];
       this.db.run(SQL.insertTask, taskId, workspaceId, title, at);
       this.db.run(SQL.insertSubtask, subtaskId, taskId, at);
-      this.db.run(SQL.insertSession, sessionId, subtaskId, at);
-      const record: MainSessionRecord = { sessionId, taskId, subtaskId, workspaceId, title, createdAt: at };
+      this.db.run(SQL.insertSession, sessionId, subtaskId, at, lane);
+      const record: MainSessionRecord = { sessionId, taskId, subtaskId, workspaceId, title, createdAt: at, lane };
       return { record, events: [this.events.append(sessionId, { type: 'main_session.created', payload: { workspaceId } })] };
     });
   }
 
   mainSessions(workspaceId: string): MainSessionRecord[] {
-    return this.db.all<MainSessionRecord>(SQL.mainSessions, workspaceId);
+    return this.db.all<MainSessionRecord>(SQL.mainSessions, workspaceId, 'chat');
+  }
+
+  delegateSession(workspaceId: string): Change<MainSessionRecord> {
+    return this.db.transaction(() => {
+      const existing = this.db.get<MainSessionRecord>(SQL.mainSessions, workspaceId, 'delegate');
+      return existing ? { record: existing, events: [] } : this.createMainSession(workspaceId, '代批席位', 'delegate');
+    });
   }
 
   getMainSession(sessionId: string): MainSessionRecord | undefined {

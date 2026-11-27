@@ -14,7 +14,8 @@ import {
   type WakeRecord,
 } from '@paldock/contracts';
 import { P3_DEFAULTS, runMachine, taskRef, type P3Limits } from '@paldock/domain';
-import { coordinatorInstructions, soloInstructions, soloReviewPrompt, wakePrompt } from './prompts.js';
+import { coordinatorInstructions, delegateInstructions, delegatePrompt, soloInstructions, soloReviewPrompt, wakePrompt } from './prompts.js';
+import { allowForTask } from './grant-exceptions.js';
 import { executorOfRole } from './agent-service.js';
 import { dirtyFiles } from './git.js';
 import { nodeTitle } from './task-graph-scheduler.js';
@@ -237,6 +238,7 @@ export class CoordinatorService {
         return;
       }
       if (wake) this.wakeEnded(wake, run.status, run.failureReason);
+      if (wake && session.lane === 'delegate') this.handBack(wake);
       // 单人模式「改完让审阅助手看一遍」：这一轮成功、工作目录里有未提交的改动，先审再处理下一条消息
       if (wake && run.status === 'succeeded' && run.purpose === 'work') {
         const settings = store.projectSettings.get(session.workspaceId);
@@ -278,22 +280,26 @@ export class CoordinatorService {
     switch (event.type) {
       case 'approval.requested':
       case 'approval.routed': {
-        // 交给协调助手判断的项目外只读：唤醒提出这个任务的主会话（没有就用项目的第一个主会话）
+        // 交给协调助手判断的审批（P4-15）：在项目的代批席位里开独立的协调回合，不排在主对话后面
         if (event.type === 'approval.routed' && event.payload.to !== 'coordinator') return undefined;
         const approval = store.runs.getApproval(event.aggregateId);
         if (approval?.routedTo !== 'coordinator' || approval.status !== 'pending') return undefined;
-        const run = approval && store.runs.getRun(approval.runId);
+        const run = store.runs.getRun(approval.runId);
         const subtask = run && store.tasks.getSubtask(run.subtaskId);
         const task = subtask && store.tasks.getTask(subtask.taskId);
-        if (!approval || !subtask || !task) return undefined;
-        const sessionId = this.sessionOfTask(task.id) ?? store.coordinator.mainSessions(task.workspaceId)[0]?.sessionId;
-        if (!sessionId) return undefined;
+        if (!subtask || !task) return undefined;
+        const desk = store.coordinator.delegateSession(task.workspaceId);
+        this.deps.publish(desk.events);
         const who = subtask.planId ? `节点「${nodeTitle(store, subtask)}」的${subtask.role}` : `任务「${task.title}」的助手`;
+        const what = approval.purpose ? `\n${approval.purpose}` : '';
+        const kind = approval.access === 'read' ? '只读、不含 shell' : '项目授权里这类操作可以由你代批';
         return {
-          sessionId,
+          sessionId: desk.record.sessionId,
           summary:
-            `审批 ${approval.id} 交给你判断：${who}要${approval.summary}。${approval.detail ? `请求内容：${approval.detail.slice(0, 800)}。` : ''}` +
-            '只读、不含 shell；请用 decide_approval 回复 allow / deny / unsure（拿不准就 unsure，交给用户）。',
+            `审批 ${approval.id} 交给你判断（任务 #${taskRef(task.id)}「${task.title}」）：${who}要${approval.summary}。${what}` +
+            `${approval.detail ? `\n请求内容：${approval.detail.slice(0, 800)}。` : ''}\n` +
+            `${kind}；请用 decide_approval 回复 allow / deny / unsure（拿不准就 unsure，交给用户）` +
+            `${approval.fingerprint ? '；同一任务里同范围的后续请求也可以放行时 scope 填 task' : ''}。`,
         };
       }
       case 'subtask.status_changed': {
@@ -351,8 +357,8 @@ export class CoordinatorService {
     const session = coordinator.getMainSession(sessionId);
     if (!session || coordinator.runningWake(sessionId) || this.deps.supervisor.isActive(session.subtaskId)) return;
     for (let wake = coordinator.nextPendingWake(sessionId); wake; wake = coordinator.nextPendingWake(sessionId)) {
-      // 等用户决定的事不能拖：审批唤醒不受任务事件唤醒的频率限制
-      if (wake.trigger === 'task_event' && !wake.summary.startsWith(ASK_WAKE_MARK)) {
+      // 等用户决定的事不能拖：审批唤醒（含代批席位）不受任务事件唤醒的频率限制
+      if (wake.trigger === 'task_event' && session.lane === 'chat' && !wake.summary.startsWith(ASK_WAKE_MARK)) {
         const gate = this.eventGate(session);
         if (gate === 'drop') {
           const note = `今天的自动唤醒已达 ${this.limits.eventWakesPerDay} 次`;
@@ -400,6 +406,11 @@ export class CoordinatorService {
   private startWake(session: MainSessionRecord, wake: WakeRecord): void {
     const { store } = this;
     this.deps.publish(store.coordinator.setWake(wake.id, 'running').events);
+    // 代批席位：每次一个新的协调回合，只带这条审批，不带对话历史和任务板
+    if (session.lane === 'delegate') {
+      const project = store.tasks.getWorkspace(session.workspaceId)!;
+      return this.deps.supervisor.enqueue(session.subtaskId, { prompt: delegatePrompt(wake.summary), instructions: delegateInstructions(project) });
+    }
     const latest = store.runs.latestRun(session.subtaskId);
     // 工作模式（2026-11-26 已定，项目级助手设置）：单人模式的主会话换一套说明和执行器；模式或执行器变了就新开会话
     const settings = store.projectSettings.get(session.workspaceId);
@@ -466,6 +477,15 @@ export class CoordinatorService {
     return { summary: coordinator.latestSummary(sessionId)?.body ?? null, messages: shown.map((m) => ({ role: m.role, body: m.body })), history };
   }
 
+  /** 代批回合结束了还没决定的那条审批：交回给你（不等超时）。 */
+  private handBack(wake: WakeRecord): void {
+    const approvalId = /^审批 (\S+) 交给你判断/.exec(wake.summary)?.[1];
+    const approval = approvalId && this.store.runs.getApproval(approvalId);
+    if (!approval || approval.status !== 'pending' || approval.routedTo !== 'coordinator') return;
+    const change = this.store.runs.routeApproval(approval.id, null, '协调助手这一轮没有给出决定');
+    if (change) this.deps.publish(change.events);
+  }
+
   /** 唤醒的 Run 结束：成功记 done；原生会话续不上时放回队列（下次新开）；其余记 failed。 */
   private wakeEnded(wake: WakeRecord, status: string, reason: string | null): void {
     const { coordinator } = this.store;
@@ -529,10 +549,11 @@ export class CoordinatorService {
   }
 
   /**
-   * decide_approval（审批分层，2026-11-26 已定）：只处理交给协调助手判断的项目外只读（不含敏感路径）；
-   * 必须是同一个项目的主会话，发起读取的 Run 不能自己批。allow / deny 记审计 approval.coordinator，unsure 回到用户那里。
+   * decide_approval（审批分层，2026-11-26 已定；P4-15 扩到可代批的操作）：处理交给协调助手判断的审批——
+   * 项目外只读（不含敏感路径），或项目授权里可以代批的操作。必须是同一个项目的主会话或代批席位，发起请求的 Run 不能自己批。
+   * allow / deny 记审计 approval.coordinator，unsure 回到用户那里；scope 'task' 记成本任务的同范围例外。
    */
-  decideApproval(runId: string, approvalId: string, decision: 'allow' | 'deny' | 'unsure', reason: string): { status: string; next: string } {
+  decideApproval(runId: string, approvalId: string, decision: 'allow' | 'deny' | 'unsure', reason: string, scope: 'once' | 'task' = 'once'): { status: string; next: string } {
     const { store } = this;
     const session = this.mainSessionOfRun(runId);
     if (!session) throw new CodedError('bad_request', '只有主会话里的协调助手能处理审批');
@@ -543,8 +564,8 @@ export class CoordinatorService {
     const task = run && store.tasks.getTask(store.tasks.getSubtask(run.subtaskId)!.taskId);
     if (!task || task.workspaceId !== session.workspaceId) throw new CodedError('bad_request', '这条审批不在这个项目里');
     if (approval.status !== 'pending') return { status: approval.status, next: '这条审批已经处理过了' };
-    if (approval.routedTo !== 'coordinator' || approval.access !== 'read' || approval.sensitive) {
-      throw new CodedError('bad_request', '这条审批没有交给你判断（敏感路径、写入类的只能由用户批）');
+    if (approval.routedTo !== 'coordinator' || approval.sensitive || (approval.access !== 'read' && !approval.grantOp)) {
+      throw new CodedError('bad_request', '这条审批没有交给你判断（敏感路径、推送合并、首次沙箱外运行之类的只能由用户批）');
     }
     const actor = `run:${runId}`;
     if (decision === 'unsure') {
@@ -553,11 +574,16 @@ export class CoordinatorService {
       store.audit.append(actor, 'approval.coordinator', approval.summary.slice(0, 200), `unsure: ${reason.slice(0, 200)}`);
       return { status: 'pending', next: '已交给用户处理' };
     }
-    const change = store.runs.decideApproval(approval.id, approval.version, decision === 'allow' ? 'approved' : 'denied', 'coordinator');
-    store.audit.append(actor, 'approval.coordinator', approval.summary.slice(0, 200), `${decision}: ${reason.slice(0, 200)}`);
+    const forTask = decision === 'allow' && scope === 'task' && !!approval.fingerprint;
+    const change = store.transaction(() => {
+      const decided = store.runs.decideApproval(approval.id, approval.version, decision === 'allow' ? 'approved' : 'denied', 'coordinator');
+      if (forTask) allowForTask(store, decided.record, 'coordinator');
+      return decided;
+    });
+    store.audit.append(actor, 'approval.coordinator', approval.summary.slice(0, 200), `${decision}${forTask ? ':task' : ''}: ${reason.slice(0, 200)}`);
     this.deps.publish(change.events);
     this.deps.supervisor.forwardDecision(change.record, decision === 'allow' ? 'allow_once' : 'deny');
-    return { status: change.record.status, next: decision === 'allow' ? '已允许这一次' : '已拒绝' };
+    return { status: change.record.status, next: decision === 'allow' ? (forTask ? '已允许，本任务内同范围的请求之后直接放行' : '已允许这一次') : '已拒绝' };
   }
 
   /** write_summary：滚动摘要带版本号存库；记下当时已完成的唤醒数，用来判断下一次。 */

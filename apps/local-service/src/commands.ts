@@ -27,7 +27,7 @@ export function createHandlers(
     'task.list': ({ limit }) => tasks.listTasks(limit),
     'task.get': ({ taskId }) => tasks.getTask(taskId),
     'task.cancel': ({ taskId }) => tasks.cancelTask(taskId),
-    'approval.decide': ({ approvalId, expectedVersion, decision }) => tasks.decideApproval(approvalId, expectedVersion, decision),
+    'approval.decide': ({ approvalId, expectedVersion, decision, scope }) => tasks.decideApproval(approvalId, expectedVersion, decision, 'desktop', scope ?? 'once'),
     'review.decide': ({ subtaskId, expectedVersion, decision, note }) => tasks.decideReview(subtaskId, expectedVersion, decision, note),
     'run.recover': ({ subtaskId, expectedVersion, action }) => tasks.recover(subtaskId, expectedVersion, action),
     'run.checkOutput': ({ runId }) => tasks.checkOutput(runId),
