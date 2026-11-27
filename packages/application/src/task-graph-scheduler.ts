@@ -33,8 +33,18 @@ export function upstreamOf(store: StorePort, subtask: SubtaskRecord): UpstreamHa
   const self = graph.find((n) => n.id === subtask.id);
   return (self?.dependsOn ?? []).map((id) => {
     const latest = store.runs.latestRun(id);
-    return { title: graph.find((n) => n.id === id)?.title ?? id, summary: latest ? handoffOf(store, latest.id) : null };
+    const files = statFiles(latest ? store.runs.getResult(latest.id)?.diffStat : null);
+    return { title: graph.find((n) => n.id === id)?.title ?? id, summary: latest ? handoffOf(store, latest.id) : null, ...(files.length > 0 ? { files } : {}) };
   });
+}
+
+/** `git diff --stat` 每一行开头的文件名（最后一行汇总不算）。 */
+export function statFiles(stat: string | null | undefined): string[] {
+  if (!stat) return [];
+  return stat
+    .split('\n')
+    .map((line) => /^\s*(.+?)\s+\|\s/.exec(line)?.[1]?.trim())
+    .filter((f): f is string => !!f);
 }
 
 /**

@@ -29,6 +29,8 @@ export function continuationPrompt(previous: { goal: string; finalMessage: strin
 export interface UpstreamHandoff {
   title: string;
   summary: string | null;
+  /** 上游这次改了哪些文件（P4-20，取自它交付时的改动统计）；拿不到为空。 */
+  files?: string[];
 }
 
 /**
@@ -39,7 +41,9 @@ export function planNodePrompt(task: { goal: string }, node: { title: string; go
   const parts = [`你负责的子任务：${node.title}\n${node.goal}`];
   if (node.paths.length > 0) parts.push(`相关路径：\n${node.paths.map((p) => `- ${p}`).join('\n')}`);
   if (upstream.length > 0) {
-    const lines = upstream.map((u) => `- ${u.title}：${u.summary ? u.summary.slice(0, 2000) : '（没有交接说明）'}`);
+    const lines = upstream.map(
+      (u) => `- ${u.title}：${u.summary ? u.summary.slice(0, 2000) : '（没有交接说明）'}${u.files?.length ? `\n  这次改了：${u.files.join('、')}` : ''}`,
+    );
     parts.push(`上游子任务已经完成（它们的改动在哪里、你要验证什么，见「工作方式」）：\n${lines.join('\n')}`);
   }
   parts.push(`整个任务的目标（背景）：\n${task.goal}`);
@@ -205,7 +209,12 @@ export function workBrief(scope: TaskGrantScope, brief: string, branch?: string 
           '不要提交、不要还原或覆盖别人留下的改动（git checkout / restore / stash 都不要用）。',
         ]
       : [`工作方式：独立 worktree。工作目录是 ${scope.cwd}${branch ? `（分支 ${branch}）` : ''}，只在这里改。`];
-  if (scope.verify?.kind === 'uncommitted') lines.push('你要验证的是上游助手留在当前目录里还没提交的改动：用 git status、git diff 查看（开始前就有的改动不算这次的交付）。');
+  if (scope.verify?.kind === 'uncommitted') {
+    lines.push(
+      '你要验证的是上游助手这次留在当前目录里、还没提交的改动（改了哪些文件见下面「上游子任务」）：用 git status、git diff 查看这些文件，测试要跑在这些改动上。' +
+        '用户在任务开始前就有的其他改动不是上游的交付，不要动它们，也不要把它们当成上游的改动。',
+    );
+  }
   if (scope.verify?.kind === 'commit') lines.push(`你要验证的是提交 ${scope.verify.sha}（上游的交付已经在里面）。`);
   if (scope.writeDirs.length === 0) lines.push('你只读：不修改、不提交、不删除任何文件。');
   lines.push('这一轮的授权：', brief);

@@ -1,4 +1,4 @@
-import type { ApprovalStatus, AttentionKind, CheckStatus, FocusView, GateStage, PlanStatus, RiskLevel, RunStatus, SubtaskStatus, TaskRecord } from '@paldock/contracts';
+import type { ApprovalStatus, AttentionKind, CheckStatus, FocusView, GateStage, PlanStatus, RiskLevel, RunBinding, RunStatus, SubtaskStatus, TaskRecord } from '@paldock/contracts';
 
 /** 状态与类别的中文名。颜色不是唯一提示：界面上同时显示文字。 */
 export const SUBTASK_LABEL: Record<SubtaskStatus, string> = {
@@ -97,4 +97,16 @@ export function focusText(view: Pick<FocusView, 'until' | 'mode' | 'exceptions'>
   const until = view.until ? `免打扰到 ${clock(view.until)}` : '免打扰中';
   if (view.mode === 'silent') return `${until}（完全静音）`;
   return view.exceptions.length ? `${until}，${view.exceptions.map((e) => e.label).join('、')}除外` : until;
+}
+
+/**
+ * 这次执行实际在哪干活（P4-20）：工作方式 · 目录 · 分支 · 开工时 HEAD；写到目录以外的能不能核实。
+ * 没有授权记录的老执行返回 null。
+ */
+export function bindingText(binding: RunBinding | undefined): string | null {
+  if (!binding) return null;
+  const mode = binding.workspaceMode === 'current' ? '共享当前工作区' : '独立 worktree';
+  const branch = binding.branch ? `分支 ${binding.branch}` : '分离 HEAD 或分支未知';
+  const head = binding.head ? ` · 开工时 ${binding.head.slice(0, 7)}` : '';
+  return `${mode} · ${binding.cwd} · ${branch}${head}`;
 }

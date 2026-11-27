@@ -208,6 +208,8 @@ export interface RunResultRecord {
   outOfScope: string[] | null;
   /** 这次检查前跑了准备命令时的结果；没跑为 null。 */
   prepareStatus: CheckStatus | null;
+  /** PalDock 观察到的、写到工作目录以外的路径（文件工具、执行器报告的写入，P4-20）；没观察到为 null。 */
+  outsideWrites: string[] | null;
   collectedAt: string;
 }
 
@@ -265,6 +267,19 @@ export interface RunDetail {
   reviews: RunReviewRecord[];
   approvals: ApprovalRecord[];
   messages: MessageRecord[];
+  /** 这次执行绑定在哪份代码上（P4-20）：仓库目录、分支、开工时 HEAD、工作方式；没有授权记录的老 Run 为空。 */
+  binding?: RunBinding;
+}
+
+/** 一次执行实际在哪干活（P4-20）。writeCheck：写到工作目录以外的能不能核实（按执行器能力表）。 */
+export interface RunBinding {
+  workspaceMode: 'current' | 'worktree';
+  cwd: string;
+  branch: string | null;
+  head: string | null;
+  executor: string;
+  /** enforced：执行器或 PalDock 事前能挡住或看得到；unverifiable：脚本内部的写入 PalDock 看不到，无法核实。 */
+  writeCheck: 'enforced' | 'unverifiable';
 }
 
 /** 当前允许的用户操作，由服务端按状态机与续做条件给出，界面只按它显示按钮。 */

@@ -124,8 +124,8 @@ export interface NewApproval {
 }
 
 /** 提交 SHA 与越界文件只有计划节点才有。 */
-export type NewRunResult = Omit<RunResultRecord, 'collectedAt' | 'commitSha' | 'outOfScope' | 'prepareStatus'> &
-  Partial<Pick<RunResultRecord, 'commitSha' | 'outOfScope' | 'prepareStatus'>>;
+export type NewRunResult = Omit<RunResultRecord, 'collectedAt' | 'commitSha' | 'outOfScope' | 'prepareStatus' | 'outsideWrites'> &
+  Partial<Pick<RunResultRecord, 'commitSha' | 'outOfScope' | 'prepareStatus' | 'outsideWrites'>>;
 
 export interface InterruptedRun {
   id: string;

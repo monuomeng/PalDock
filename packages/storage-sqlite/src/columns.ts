@@ -47,7 +47,7 @@ export const COLUMNS = {
   result: cols(
     `run_id AS runId, final_message AS finalMessage, diff_stat AS diffStat, check_status AS checkStatus,
      check_exit_code AS checkExitCode, check_duration_ms AS checkDurationMs, check_output_ref AS checkOutputRef,
-     commit_sha AS commitSha, out_of_scope AS outOfScope, prepare_status AS prepareStatus, collected_at AS collectedAt`,
+     commit_sha AS commitSha, out_of_scope AS outOfScope, prepare_status AS prepareStatus, outside_writes AS outsideWrites, collected_at AS collectedAt`,
   ),
   review: cols(`id, run_id AS runId, decision, note, reviewer_run_id AS reviewerRunId, commit_sha AS commitSha, decided_at AS decidedAt`),
   message: cols(`id, session_id AS sessionId, run_id AS runId, role, body, channel, source, speaker, created_at AS createdAt`),
@@ -109,9 +109,13 @@ export const toWorkspace = (row: WorkspaceRow): WorkspaceRecord => ({
   autoPolicy: { skipReviewRoles: [], autoConfirmSimplePlans: true, ...(JSON.parse(row.autoPolicy) as Partial<AutoPolicy>) },
 });
 
-/** out_of_scope 以 JSON 文本存储，读出时还原。 */
-export type ResultRow = Omit<RunResultRecord, 'outOfScope'> & { outOfScope: string | null };
-export const toResult = (row: ResultRow): RunResultRecord => ({ ...row, outOfScope: row.outOfScope === null ? null : (JSON.parse(row.outOfScope) as string[]) });
+/** out_of_scope、outside_writes 以 JSON 文本存储，读出时还原。 */
+export type ResultRow = Omit<RunResultRecord, 'outOfScope' | 'outsideWrites'> & { outOfScope: string | null; outsideWrites: string | null };
+export const toResult = (row: ResultRow): RunResultRecord => ({
+  ...row,
+  outOfScope: row.outOfScope === null ? null : (JSON.parse(row.outOfScope) as string[]),
+  outsideWrites: row.outsideWrites === null ? null : (JSON.parse(row.outsideWrites) as string[]),
+});
 
 /** check_command 以 JSON 文本存储，读出时还原；其余列与记录类型一一对应。 */
 export type TaskRow = Omit<TaskRecord, 'checkCommand'> & { checkCommand: string | null };

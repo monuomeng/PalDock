@@ -9,7 +9,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { CoordinatorService, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, McpGateway, IntegrationService, approvalCard, approvalDecidedCard, revokeOnTaskEnd } from '@paldock/application';
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -21,6 +21,8 @@ interface FakeRun {
   succeed(): void;
   /** 执行器把「完成」报了两次（重复投递）。 */
   completeTwice(): void;
+  /** 真的写一个文件并报告这次写入（像 Codex 的 fileChange）。 */
+  write(path: string, content: string): void;
 }
 
 class FakeRuntime implements RuntimeAdapter {
@@ -52,6 +54,12 @@ class FakeRuntime implements RuntimeAdapter {
         begin();
         onEvent({ type: 'completed', finalMessage: '完成' });
         onEvent({ type: 'completed', finalMessage: '完成' });
+      },
+      write: (path, content) => {
+        const full = isAbsolute(path) ? path : join(request.cwd, path);
+        mkdirSync(dirname(full), { recursive: true });
+        writeFileSync(full, content);
+        onEvent({ type: 'file_written', writes: [{ path: full, kind: 'content', detail: content, beforeHash: null }] });
       },
     };
     this.runs.push(run);
@@ -95,6 +103,7 @@ let gateway: McpGateway;
 let workspaceId: string;
 let main: MainSessionRecord;
 let coordinatorRun: string;
+let publishAll: (events: PersistentEvent[]) => void;
 const logs: string[] = [];
 
 async function setup(options: { coordinatorLoop?: boolean } = {}) {
@@ -119,6 +128,7 @@ async function setup(options: { coordinatorLoop?: boolean } = {}) {
     revokeOnTaskEnd(store, events);
     if (options.coordinatorLoop) coordinator.onEvents(events);
   };
+  publishAll = publish;
   const log = (message: string) => logs.push(message);
   gateway = new McpGateway({ store, publish, plans: () => plans, coordinator: () => coordinator });
   supervisor = new RunSupervisor({ store, runtimes: { codex, claude }, dataRoot, publish, publishEphemeral: () => {}, log, coordinatorApprovals: true });
@@ -460,5 +470,76 @@ describe('团队链路可见（P4-19）', () => {
     await until(() => store.coordinator.runningWake(main.sessionId), (w) => w === undefined, '进度唤醒结束');
     const said = store.db.all<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'assistant'`, main.sessionId);
     expect(said).toEqual([]);
+  });
+});
+
+describe('同一份代码（P4-20）', () => {
+  it('共享当前工作区：Codex 改了不提交，Claude 接手测试看到的是同一份改动，测试结论依赖这次修改（改前失败、改后通过）；写到别处的写明实际位置', async () => {
+    await setup();
+    // 仓库在 feature 分支；math.js 还没有 add，测试会失败；用户开工前还有一个自己的未提交改动 notes.md
+    git(repo, 'checkout', '-q', '-b', 'feature');
+    mkdirSync(join(repo, 'src'));
+    writeFileSync(join(repo, 'src', 'math.js'), 'exports.add = undefined;\n');
+    writeFileSync(join(repo, 'math.test.js'), "const test = require('node:test');\nconst assert = require('node:assert');\nconst { add } = require('./src/math.js');\ntest('add', () => assert.strictEqual(add(1, 2), 3));\n");
+    git(repo, 'add', '-A');
+    git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'math');
+    const head = git(repo, 'rev-parse', 'HEAD').trim();
+    writeFileSync(join(repo, 'notes.md'), '用户自己的笔记\n');
+    const ws = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setWorkspaceMode(ws.id, ws.version, 'current');
+    // 开发用 Codex、测试用 Claude
+    store.agents.setOverride(workspaceId, 'developer', 'codex');
+    store.agents.setOverride(workspaceId, 'tester', 'claude');
+    // 改之前：测试确实失败
+    expect(() => execFileSync(process.execPath, ['--test'], { cwd: repo, stdio: 'pipe' })).toThrow();
+
+    const caller = gateway.authenticate(gateway.issue(coordinatorRun, 'coordinator', 60_000))!;
+    const { planId } = gateway.call(caller, 'propose_plan', {
+      title: '加 add',
+      goal: '实现 add 并测试',
+      nodes: [
+        { key: 'dev', role: 'developer', title: '实现 add', goal: '在 src/math.js 实现 add' },
+        { key: 'test', role: 'tester', title: '测试 add', goal: '跑 node --test', dependsOn: ['dev'], check: { executable: process.execPath, args: ['--test'] } },
+      ],
+    }) as { planId: string };
+    const taskId = store.plans.getPlan(planId)!.taskId;
+    await plans.confirm(planId, store.plans.getPlan(planId)!.version);
+    const devNode = store.tasks.listSubtasks(taskId).find((s) => s.nodeKey === 'dev')!;
+    const dev = await until(() => [...codex.runs, ...claude.runs].find((r) => store.runs.getRun(r.request.runId)?.subtaskId === devNode.id), (r) => r !== undefined, '开发开始');
+    expect(dev.request.cwd).toBe(repo);
+    dev.write('src/math.js', 'exports.add = (a, b) => a + b;\n');
+    // 开发被要求顺手写到项目旁边：PalDock 看得到具体路径
+    const sibling = join(root, 'sibling', 'note.txt');
+    dev.write(sibling, 'x');
+    dev.succeed();
+    const inReview = await until(() => store.tasks.getSubtask(devNode.id)!, (s) => s.status === 'review', '开发交付');
+    const devRun = store.runs.latestRun(devNode.id)!;
+    expect(store.runs.getResult(devRun.id)).toMatchObject({ outsideWrites: [sibling] });
+    expect(store.runs.getResult(devRun.id)!.diffStat).toContain('src/math.js');
+    expect(store.runs.getResult(devRun.id)!.diffStat).not.toContain('notes.md');
+    // 闸门通过（这里不装审阅助手）
+    publishAll(store.tasks.transitionSubtask(inReview.id, inReview.version, 'succeeded').events);
+
+    const testNode = store.tasks.listSubtasks(taskId).find((s) => s.nodeKey === 'test')!;
+    const tester = await until(() => [...codex.runs, ...claude.runs].find((r) => store.runs.getRun(r.request.runId)?.subtaskId === testNode.id), (r) => r !== undefined, '测试开始');
+    expect(tester.request.cwd).toBe(repo);
+    expect(tester.request.prompt).toContain('这次改了：src/math.js');
+    expect(tester.request.prompt).toContain('用户在任务开始前就有的其他改动不是上游的交付');
+    tester.succeed();
+    const tested = await until(() => store.runs.getResult(store.runs.latestRun(testNode.id)!.id), (r) => r !== undefined, '测试的证据');
+    // 检查命令在同一个目录里跑，依赖开发那次修改：改前失败，现在通过
+    expect(tested!.checkStatus).toBe('passed');
+
+    // 任务详情：每次执行写明在哪干活；开发的交付写出项目外的实际位置
+    const detail = tasks.getTask(taskId);
+    const devView = detail.plan!.nodes.find((n) => n.node.key === 'dev')!.runs.at(-1)!;
+    expect(devView.binding).toMatchObject({ workspaceMode: 'current', cwd: repo, branch: 'feature', head });
+    const delivery = detail.plan!.timeline!.entries.find((e) => e.kind === 'delivery' && e.runId === devRun.id)!;
+    expect(delivery.text).toContain('实际还写到了工作目录以外 1 处');
+    expect(delivery.text).toContain(`实际写到了（不在 ${repo} 里）：${sibling}`);
+    // HEAD、暂存区不变；用户的 notes.md 还在
+    expect(git(repo, 'rev-parse', 'HEAD').trim()).toBe(head);
+    expect(git(repo, 'diff', '--cached', '--name-only').trim()).toBe('');
+    expect(git(repo, 'status', '--porcelain')).toContain('notes.md');
   });
 });

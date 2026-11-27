@@ -1,7 +1,7 @@
 import type { PlanDetail, PlanNodeView, PlanRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
-import { APPROVAL_LABEL, CHECK_LABEL, GATE_LABEL, PLAN_LABEL, RUN_LABEL, SUBTASK_LABEL, duration, time } from '../format.js';
+import { APPROVAL_LABEL, CHECK_LABEL, GATE_LABEL, PLAN_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, duration, time } from '../format.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
 
@@ -128,7 +128,7 @@ function runsRow({ node, runs }: PlanNodeView, act: Act): HTMLElement {
             {},
             h('summary', {}, `「${node.title}」的执行记录（${runs.length} 次）`),
             // 每次执行一块，团队动态里的「派单 / 批准 / 停止 / 交付」点过来就落在这里（P4-16）
-            ...runs.map(({ run, result, approvals }) =>
+            ...runs.map(({ run, result, approvals, binding }) =>
               h(
                 'div',
                 { class: 'plan-run', id: `plan-run-${run.id}` },
@@ -141,7 +141,10 @@ function runsRow({ node, runs }: PlanNodeView, act: Act): HTMLElement {
                   result ? ` · 检查 ${CHECK_LABEL[result.checkStatus]}` : '',
                   run.failureReason ? ` · ${run.failureReason}` : '',
                 ),
+                // 这次执行绑定在哪份代码上（P4-20）
+                bindingText(binding) ? h('p', { class: 'hint binding' }, `在哪干活：${bindingText(binding)}`) : null,
                 result ? h('p', { class: 'hint' }, `交付：${result.diffStat ? result.diffStat.split('\n')[0] : '没有文件改动'}${result.commitSha ? ` · 提交 ${result.commitSha.slice(0, 10)}` : ''}`) : null,
+                result?.outsideWrites?.length ? h('p', { class: 'warning' }, `实际还写到了工作目录以外：${result.outsideWrites.join('，')}`) : null,
                 approvals.length === 0
                   ? null
                   : h(

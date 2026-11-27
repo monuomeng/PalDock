@@ -161,6 +161,8 @@ interface LiveRun {
   check: AbortController;
   /** 待审批的写文件请求带的内容（批准后记成写入证据）。 */
   writeRequests: Map<string, RuntimeWrite[]>;
+  /** 观察到的、写到工作目录以外的路径（P4-20）：交付里写明「实际写到了哪里」。 */
+  outsideWrites?: string[];
   /** 计划节点和审阅的 Run 占用的角色会话（P1 / P2 单子任务和协调助手没有）。 */
   lease: RoleSessionLease | undefined;
   /** 项目设置算出的隔离方式和审批严格度（2026-11-26 已定，项目级助手设置）。 */
@@ -505,7 +507,12 @@ export class RunSupervisor {
     for (const write of writes) {
       // 两边按真实路径算（macOS 的 /var 与 /private/var、软链的项目）
       const path = relativeReal(live.worktree, write.path);
-      if (!path) continue;
+      if (!path) {
+        // 写到了工作目录以外（批准过的文件工具写入、执行器报告的写入）：不算交付的改动，但要在交付里写明实际位置
+        live.outsideWrites ??= [];
+        if (!live.outsideWrites.includes(write.path)) live.outsideWrites.push(write.path);
+        continue;
+      }
       // 整文件写入：记下写之前文件的样子，重放时据此确认助手是在它看到的内容上写的（期间有人改过就不算证据）
       const full = join(live.worktree, path);
       const beforeHash = write.kind === 'content' && write.beforeHash === undefined ? (existsSync(full) ? contentDigest(toLf(readFileSync(full, 'utf8'))) : 'absent') : (write.beforeHash ?? null);
@@ -1406,7 +1413,8 @@ export class RunSupervisor {
   }
 
   private resultBase(live: LiveRun, finalMessage: string | null, diffStat: string | null) {
-    return { runId: live.run.id, finalMessage, diffStat, checkExitCode: null, checkDurationMs: null, checkOutputRef: null };
+    const outside = live.outsideWrites?.length ? { outsideWrites: [...live.outsideWrites] } : {};
+    return { runId: live.run.id, finalMessage, diffStat, checkExitCode: null, checkDurationMs: null, checkOutputRef: null, ...outside };
   }
 
   /**

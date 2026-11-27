@@ -14,6 +14,8 @@ import {
   type PlanRecord,
   type RemoteApprovalLevel,
   type ReviewDecision,
+  type RunBinding,
+  type RunDetail,
   type RunRecord,
   type StorePort,
   type SubtaskRecord,
@@ -249,7 +251,7 @@ export class TaskService {
     if (!task || !workspace) throw new CodedError('not_found', '任务不存在');
     const subtask = this.store.tasks.getSubtaskOfTask(task.id);
     if (subtask) {
-      const runs = this.store.runs.runDetails(subtask.id);
+      const runs = this.withBinding(this.store.runs.runDetails(subtask.id));
       // 单子任务也有团队动态（P4-19）：当成只有一个节点
       const stopping = this.deps.supervisor.isStopping(subtask.id);
       const unit = { node: { key: subtask.id, role: subtask.role, title: task.title, goal: task.goal }, subtask, runs, ...(stopping ? { stopping } : {}) };
@@ -290,6 +292,29 @@ export class TaskService {
     }
   }
 
+  /**
+   * 每次执行实际在哪干活（P4-20）：授权记录里的工作方式和目录、开工快照里的分支和 HEAD；
+   * 写到工作目录以外的能不能核实，按这个执行器在这个平台上的能力表（事前挡不住、也看不到的就是「无法核实」）。
+   */
+  private withBinding(details: RunDetail[]): RunDetail[] {
+    return details.map((detail) => {
+      const grant = this.store.grants.ofRun(detail.run.id);
+      if (!grant) return detail;
+      const snapshot = this.store.git.snapshot(detail.run.id);
+      const enforcement = grant.enforcement.write_outside;
+      const writeCheck = enforcement === 'sandbox' || enforcement === 'host_pre' ? ('enforced' as const) : ('unverifiable' as const);
+      const binding: RunBinding = {
+        workspaceMode: grant.workspaceMode,
+        cwd: grant.scope.cwd,
+        branch: snapshot?.branch ?? null,
+        head: snapshot?.head ?? null,
+        executor: grant.executor,
+        writeCheck,
+      };
+      return { ...detail, binding };
+    });
+  }
+
   /** 团队动态从哪些真实记录拼（P4-16 / P4-19）。 */
   private timelineSources(): TimelineSources {
     return {
@@ -319,7 +344,7 @@ export class TaskService {
         const gaps = pending ? enforcementGaps(executor, process.platform, deriveScope(grant, { role: node.role, workspaceMode: workspaceMode, cwd: '', projectRoot: '', verify: null })) : [];
         if (!subtask) return { node, subtask, actions: null, gate: null, merge: null, executor, gaps, runs: [] };
         // 各次 Run 不带输出正文（详情页每次事件都会重读）；闸门取最近一次工作 Run 的证据和结论
-        const runs = this.store.runs.runDetails(subtask.id, { messages: false });
+        const runs = this.withBinding(this.store.runs.runDetails(subtask.id, { messages: false }));
         const latest = runs.findLast((r) => r.run.purpose === 'work');
         const gate = latest ? { result: latest.result, reviews: latest.reviews } : null;
         const merge = this.store.merges.latestOf(subtask.id) ?? null;

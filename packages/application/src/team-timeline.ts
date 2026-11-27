@@ -162,11 +162,17 @@ function deliveryEntries(detail: RunDetail, worker: string, role: string, handof
       result.commitSha && changed ? `提交 ${result.commitSha.slice(0, 7)}` : null,
       check,
       result.outOfScope?.length ? `越出交付范围 ${result.outOfScope.length} 个文件` : null,
+      result.outsideWrites?.length ? `实际还写到了工作目录以外 ${result.outsideWrites.length} 处` : null,
       !changed && !handoff && !check ? '没有交接记录也没有检查结论，完成缺少证据' : null,
     ].filter(Boolean);
     const details = [
       ...(result.diffStat ? clipLines(result.diffStat, 30) : []),
       ...(result.outOfScope?.length ? [`越出交付范围：${result.outOfScope.join('，')}`] : []),
+      // 写到别处（P4-20）：看得到的写明实际位置；这个执行器挡不住、也看不到的明说无法核实，不说「没有写到别处」
+      ...(result.outsideWrites?.length ? [`实际写到了（不在 ${detail.binding?.cwd ?? '工作目录'} 里）：${result.outsideWrites.join('，')}`] : []),
+      ...(!result.outsideWrites?.length && detail.binding?.writeCheck === 'unverifiable'
+        ? ['有没有写到工作目录以外：文件工具和命令里写明的路径 PalDock 看得到，没发现；脚本内部的写入这个执行器在这台机器上挡不住、也看不到，无法核实']
+        : []),
       ...(handoff ? clipLines(`交接：${handoff.summary}${handoff.notes ? `\n${handoff.notes}` : ''}`, 20) : []),
       ...(result.checkOutputRef ? [`检查输出：${result.checkOutputRef}`] : []),
       ...(result.finalMessage ? clipLines(`最后说明：${result.finalMessage}`, 10) : []),
