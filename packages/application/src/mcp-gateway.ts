@@ -18,6 +18,7 @@ import { taskIdPrefix } from '@paldock/domain';
 import type { PlanService } from './plan-service.js';
 import type { ApprovalConversation } from './approval-conversation.js';
 import type { GitOpsService } from './git-ops.js';
+import type { StopService } from './stop-service.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
 
 /** 令牌对应的调用者：只认服务签发时记下的 Run 和角色，不信模型自报身份。 */
@@ -37,6 +38,8 @@ export interface McpGatewayDeps {
   approvals?: () => ApprovalConversation | undefined;
   /** 免打扰（P4-09）：set_focus。 */
   delivery?: () => DeliveryService | undefined;
+  /** 停止任务（P4-12）：cancel_task。 */
+  stop?: () => StopService | undefined;
   /** 主会话：请求计数、notify_user、write_summary 的后端；同样延后取。 */
   coordinator?: () => CoordinatorService | undefined;
   now?: () => number;
@@ -192,6 +195,11 @@ export class McpGateway {
         if (!plans) throw new CodedError('unavailable', '计划功能未启用');
         const plan = plans.propose(caller.runId, args as McpToolArgs<'propose_plan'>);
         return { taskId: plan.taskId, planId: plan.id, revision: plan.revision, status: plan.status, next: '计划已交给用户确认；确认前不会执行' };
+      }
+      case 'cancel_task': {
+        const stop = this.deps.stop?.();
+        if (!stop) throw new CodedError('unavailable', '停止任务功能未启用');
+        return stop.cancelFromTool(caller.runId, (args as McpToolArgs<'cancel_task'>).task);
       }
       case 'set_focus':
         return this.setFocus(args as McpToolArgs<'set_focus'>);

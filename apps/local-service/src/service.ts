@@ -2,7 +2,7 @@ import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, RecoveryService, GitOpsService, McpGateway, PlanService, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, RecoveryService, GitOpsService, McpGateway, PlanService, ReviewGate, RunSupervisor, StopService, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -99,6 +99,7 @@ export class LocalService {
   private plans!: PlanService;
   private approvals!: ApprovalConversation;
   private delivery!: DeliveryService;
+  private stopper!: StopService;
 
   private constructor(
     private readonly store: Store,
@@ -138,6 +139,7 @@ export class LocalService {
         service.coordinator.onEvents(events);
         service.approvals.onEvents(events);
         service.delivery?.onEvents(events);
+        service.stopper?.onEvents(events);
       };
       // 计划用例依赖调度器，调度器依赖带这个网关的监管器：propose_plan 的后端延后取
       let plans: PlanService | undefined;
@@ -149,7 +151,7 @@ export class LocalService {
         indexChanged: (workspaceId) => void service.supervisor?.rebaseIndex(workspaceId).catch(() => {}),
         kick: () => service.supervisor?.kick(),
       });
-      service.mcp = new McpGateway({ store, publish, plans: () => plans, coordinator: () => service.coordinator, gitOps: () => gitOps, approvals: () => service.approvals, delivery: () => service.delivery });
+      service.mcp = new McpGateway({ store, publish, plans: () => plans, coordinator: () => service.coordinator, gitOps: () => gitOps, approvals: () => service.approvals, delivery: () => service.delivery, stop: () => service.stopper });
       service.supervisor = new RunSupervisor({
         store,
         runtimes,
@@ -181,6 +183,7 @@ export class LocalService {
         publish,
         log,
         questionContext: (sessionId, messageId) => service.approvals.openQuestionContext(sessionId, messageId),
+        intercept: (sessionId, text) => service.stopper.intercept(sessionId, text),
         ...(options.coordinatorLimits ? { limits: options.coordinatorLimits } : {}),
       });
       // 协调助手在发起的对话里找你批（0.3.8）
@@ -197,6 +200,15 @@ export class LocalService {
       plans = new PlanService({ store, scheduler: service.scheduler, integration, supervisor: service.supervisor, publish, log });
       service.plans = plans;
       const tasks = new TaskService({ store, supervisor: service.supervisor, scheduler: service.scheduler, integration, dataRoot, publish });
+      // 停止任务（P4-12）：对话里的「结束这个任务」和协调助手的 cancel_task 落到同一个宿主取消
+      service.stopper = new StopService({
+        store,
+        cancelTask: (taskId) => tasks.cancelTask(taskId),
+        supervisor: service.supervisor,
+        sessionOfTask: (taskId) => service.coordinator.sessionOfTask(taskId),
+        publish,
+        log,
+      });
       service.channels = new ChannelService({
         store,
         tasks,

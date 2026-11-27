@@ -320,7 +320,9 @@ export class RunSupervisor {
     }
     const live = this.live.get(subtaskId);
     if (!live) return false;
+    // 停止优先（P4-12）：先拦住之后到达的审批（onApprovalRequest 直接回 cancel），撤销待批，再中断执行器
     live.cancelRequested = true;
+    this.publish(this.closeApprovals(live, true));
     live.check.abort();
     void live.handle?.cancel().catch((error) => this.deps.log(`cancel failed: ${errorText(error)}`));
     return true;
@@ -330,7 +332,8 @@ export class RunSupervisor {
   forwardDecision(approval: ApprovalRecord, decision: ApprovalDecision): void {
     const live = this.liveRun(approval.runId);
     const nativeId = live?.approvals.get(approval.id);
-    if (!live || nativeId === undefined) return;
+    // 已叫停的 Run：晚到的批准不再转告执行器
+    if (!live || nativeId === undefined || (live.cancelRequested && decision === 'allow_once')) return;
     this.releaseApproval(live, approval.id);
     this.reply(live, nativeId, decision);
   }
@@ -839,6 +842,11 @@ export class RunSupervisor {
     // 协调助手的对话 Run 不自动放行。每次记一条审计。
     // 项目设置（2026-11-26 已定）：只读时写文件一律拒绝；审批严格度决定哪些由宿主直接放行。直接在项目目录里改时，工作目录就是项目目录。
     // 审批放行前核对分支：变了就不放行
+    // 已叫停：不再记审批（停止后新增审批为 0），直接回 cancel
+    if (live.cancelRequested) {
+      this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'deny:cancelled');
+      return this.reply(live, request.nativeRequestId, 'cancel');
+    }
     if (this.branchMoved(live)) return this.reply(live, request.nativeRequestId, 'deny');
     if (live.worktree) {
       const operation = operationOf(request, live.worktree);

@@ -29,6 +29,8 @@ export interface CoordinatorDeps {
   log(message: string): void;
   now?: () => number;
   limits?: Partial<P3Limits>;
+  /** 停止优先（P4-12）：你的话先给宿主看，叫停任务由宿主直接处理，不再唤醒协调助手。 */
+  intercept?: (sessionId: string, text: string) => { handled: false } | { handled: true; note: string };
   /** 对话里正在问用户的问题（0.3.8）：唤醒时附上，用户的话可能是在回答它。 */
   questionContext?: (sessionId: string, triggerMessageId: number | null) => string | undefined;
 }
@@ -161,7 +163,12 @@ export class CoordinatorService {
       this.store.coordinator.setWakeMessage(wake.record.id, message.record.id);
       return { ids: { messageId: message.record.id, wakeId: wake.record.id }, events: [...message.events, ...wake.events] };
     });
-    if (added) this.deps.publish(added.events);
+    if (added) {
+      this.deps.publish(added.events);
+      // 唤醒已和消息一起记下（幂等）；宿主处理掉的直接标为完成，协调助手不用再跑一轮
+      const handled = this.deps.intercept?.(sessionId, text);
+      if (handled?.handled) this.deps.publish(this.store.coordinator.setWake(added.ids.wakeId, 'done', { note: handled.note }).events);
+    }
     this.schedule(sessionId);
     return added?.ids;
   }

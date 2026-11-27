@@ -16,6 +16,7 @@ import { approvalCard, approvalDecidedCard, approvalGroupCard, approvalGroupDeci
 import { P1_DEFAULTS } from '@paldock/domain';
 import type { ApprovalConversation } from '../approval-conversation.js';
 import { questionCard, questionClosedCard } from './cards.js';
+import { HOST_SOURCE } from '../stop-service.js';
 
 export interface NotifierDeps {
   store: StorePort;
@@ -66,7 +67,7 @@ export class ChannelNotifier {
     for (const event of events) {
       if (event.type === 'subtask.status_changed') this.onSubtask(event.aggregateId, event.payload.from, event.payload.to);
       else if (event.type === 'approval.decided') this.onApprovalDecided(event.aggregateId);
-      else if (event.type === 'message.created' && event.payload.role === 'assistant') this.onAssistantMessage(event.payload.sessionId, Number(event.aggregateId));
+      else if (event.type === 'message.created' && (event.payload.role === 'assistant' || event.payload.role === 'system')) this.onAssistantMessage(event.payload.sessionId, Number(event.aggregateId));
       else if (event.type === 'plan.status_changed') this.onPlanDecided(event.aggregateId);
       else if (event.type === 'question.created') this.onQuestionCreated(event.aggregateId);
       else if (event.type === 'question.closed') this.onQuestionClosed(event.aggregateId);
@@ -137,6 +138,8 @@ export class ChannelNotifier {
     const conversation = this.channels.conversationOfMainSession(sessionId);
     const message = conversation && this.deps.store.messages.get(messageId);
     if (!conversation || !message || !this.reachable(conversation)) return;
+    // 宿主的消息只转发写给你的那些（停止任务的说明等，source 为 paldock）
+    if (message.role === 'system' && message.source !== HOST_SOURCE) return;
     this.deps.send(conversation, coordinatorReplyCard(message.body));
   }
 

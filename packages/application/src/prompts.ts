@@ -109,6 +109,7 @@ const COORDINATOR_RULES = [
   '- 要动手的事用 propose_plan 拆成子任务（开发、测试、文档、调研……），用户确认后由专业助手执行；简单的问题直接回答。',
   '- get_status 看任务板；需要用户决定或要向用户汇报时用 notify_user（会先出现在桌面，用户不在电脑前时发到手机）。',
   '- 你在这里写的回复就是对话里的消息，简洁、说清楚下一步。',
+  '- 用户要结束某个任务时，PalDock 通常已经直接停掉并在对话里说明（以「PalDock」署名）；任务还没停时用 cancel_task。已结束的任务不要再提计划把它接着做，除非用户明确要求。',
   '- 用户说要专心、别打扰、开会（例如「两小时别吵我，A 项目出事除外」）时用 set_focus 设免打扰，说「结束免打扰」时 minutes 传 0；设完告诉他结束时间和例外。',
   '- 用户说「提交」「推送」「合并」时，分别用 propose_commit / propose_push / propose_merge 提出卡片，用户在桌面上确认后由 PalDock 执行；不要自己运行 git commit / push / merge。',
   '- 专业助手要读项目外的文件时，PalDock 会把审批交给你判断：用 decide_approval 回复 allow / deny / unsure，拿不准就 unsure 交给用户。',
@@ -130,7 +131,7 @@ export function wakePrompt(ctx: WakeContext, budget = 24_000): string {
   layers.push(ctx.wake.trigger === 'user_message' ? `用户说：\n${ctx.wake.summary}` : `任务事件（不是用户的消息）：\n${ctx.wake.summary}\n请决定下一步：需要时提一个新计划（例如解决冲突的子任务），或用 notify_user 向用户汇报。`);
   if (ctx.askSummary) layers.push('这次结束前请调用 write_summary，写这个会话到目前为止的滚动摘要：目标、已定的事、进行中的任务、待用户决定的问题。');
   if (ctx.fresh?.summary) layers.push(`这个会话之前的摘要：\n${ctx.fresh.summary}`);
-  if (ctx.fresh?.messages.length) layers.push(`最近的对话：\n${ctx.fresh.messages.map((m) => `${m.role === 'user' ? '用户' : '你'}：${m.body.slice(0, 1000)}`).join('\n')}`);
+  if (ctx.fresh?.messages.length) layers.push(`最近的对话：\n${ctx.fresh.messages.map((m) => `${m.role === 'user' ? '用户' : m.role === 'system' ? 'PalDock' : '你'}：${m.body.slice(0, 1000)}`).join('\n')}`);
   if (ctx.board) layers.push(`${ctx.fresh ? '任务板' : '任务板（有变化，最新）'}：\n${ctx.board.length > 0 ? ctx.board.join('\n') : '（还没有任务）'}`);
   if (ctx.fresh?.history.length) layers.push(`可能相关的历史片段：\n${ctx.fresh.history.map((h) => `- ${h.slice(0, 300)}`).join('\n')}`);
   let out = '';

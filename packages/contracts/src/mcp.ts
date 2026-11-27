@@ -171,6 +171,13 @@ export const MCP_TOOLS = {
       })
       .strict(),
   },
+  cancel_task: {
+    roles: COORDINATOR,
+    description:
+      '用户要结束某个任务时用（「结束这个任务」「别做了」）：由 PalDock 立刻取消——拦住新派单和审批、撤销待批、中断正在执行的助手，并在对话里告诉用户「正在停止 / 已停止」。' +
+      '用户的话通常已经被 PalDock 直接处理；只有在你确认用户要结束、而任务还没结束时才调用。不要说自己没有取消的工具。',
+    args: z.object({ task: z.string().trim().min(1).max(100).describe('任务编号（例如 #a1b2c3）或任务 ID') }).strict(),
+  },
   set_focus: {
     roles: COORDINATOR,
     description:
