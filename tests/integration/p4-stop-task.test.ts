@@ -467,6 +467,21 @@ describe('停止任务', () => {
     expect(runtime.runs.filter(isCoordinatorRun)).toHaveLength(2);
   });
 
+  it('2026-11-27：还没有开始的任务时说「结束这个任务」：PalDock 直接说没有要停的，收掉协调助手还没答的问题，不唤醒协调助手', async () => {
+    await setup();
+    say('加一个 slugify，动手前先问我函数名');
+    const turn = await coordinatorTurn(1);
+    const asked = tools(turn).call('notify_user', { message: '函数名用 slugify 还是 toSlug？', question: true }) as { noticeId: number };
+    turn.succeed('');
+    await until(() => store.coordinator.runningWake(main.sessionId), (w) => w === undefined, '这一轮结束');
+
+    say('结束这个任务');
+    expect(hostSays().at(-1)).toBe(`这个对话里还没有开始的任务，没有要停的。协调助手还没等到答复的问题（Q${asked.noticeId}）也一并收掉了。`);
+    expect(store.coordinator.getNotice(asked.noticeId)!.answeredAt).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(runtime.runs.filter(isCoordinatorRun)).toHaveLength(1);
+  });
+
   it('协调助手的 cancel_task 落到同一个宿主取消；别的话照常交给协调助手', async () => {
     await setup();
     const { dev, taskId } = await startDeveloper(1);

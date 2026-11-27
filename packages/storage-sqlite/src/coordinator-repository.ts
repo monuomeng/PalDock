@@ -83,6 +83,11 @@ const SQL = {
     UPDATE user_notices SET answered_at = ?2, status = 'read'
      WHERE run_id = ?1 AND ask_native_id IS NOT NULL AND answered_at IS NULL
     RETURNING ${COLUMNS.notice()}`,
+  // 协调助手问你、还没答的问题（不含专业助手的提问）：没有可停的任务时一并收掉
+  closeOpenQuestions: `
+    UPDATE user_notices SET answered_at = ?2, status = 'read'
+     WHERE session_id = ?1 AND kind = 'question' AND ask_native_id IS NULL AND answered_at IS NULL
+    RETURNING id`,
   openAsks: `SELECT ${COLUMNS.notice()} FROM user_notices WHERE session_id = ? AND ask_native_id IS NOT NULL AND answered_at IS NULL ORDER BY id`,
   notices: `SELECT ${COLUMNS.notice()} FROM user_notices WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
   getNotice: `SELECT ${COLUMNS.notice()} FROM user_notices WHERE id = ?`,
@@ -227,6 +232,11 @@ export class CoordinatorRepository implements CoordinatorStorePort {
     return this.db
       .all<NoticeRecord>(SQL.closeAsksOfRun, runId, this.clock.iso())
       .map((r) => this.events.append(r.sessionId, { type: 'notice.read', payload: { count: 1 } }));
+  }
+
+  closeOpenQuestions(sessionId: string): { ids: number[]; events: PersistentEvent[] } {
+    const ids = this.db.all<{ id: number }>(SQL.closeOpenQuestions, sessionId, this.clock.iso()).map((r) => r.id);
+    return { ids, events: ids.length > 0 ? [this.events.append(sessionId, { type: 'notice.read', payload: { count: ids.length } })] : [] };
   }
 
   openAsks(sessionId: string): NoticeRecord[] {

@@ -1,4 +1,4 @@
-import { CodedError, type PersistentEvent, type StorePort, type SubtaskRecord, type TaskRecord } from '@paldock/contracts';
+import { CodedError, noticeRef, type PersistentEvent, type StorePort, type SubtaskRecord, type TaskRecord } from '@paldock/contracts';
 import { approvalRef, taskIdPrefix, taskMachine, taskRef } from '@paldock/domain';
 import { isSolo } from './project-policy.js';
 import { nodeTitle } from './task-graph-scheduler.js';
@@ -114,6 +114,15 @@ export class StopService {
       this.deps.supervisor.cancel(session.subtaskId);
       this.say(sessionId, '正在停止这一轮：已撤销待批，正在中断执行。');
       return { handled: true, note: '宿主：中断单人模式这一轮' };
+    }
+    // 没有可停的任务（2026-11-27 实测：协调助手先问了函数名、还没提计划时说「结束这个任务」）：宿主直接说清楚，
+    // 并收掉这个对话里协调助手还没答的问题，不再交给协调助手。外部客户端只能停自己提出的任务，照旧交给协调助手判断
+    if (source === null) {
+      const closed = this.deps.store.coordinator.closeOpenQuestions(sessionId);
+      this.deps.publish(closed.events);
+      const refs = closed.ids.map((id) => noticeRef(id)).join('、');
+      this.say(sessionId, `这个对话里还没有开始的任务，没有要停的。${refs ? `协调助手还没等到答复的问题（${refs}）也一并收掉了。` : ''}`);
+      return { handled: true, note: '宿主：没有可停的任务' };
     }
     return { handled: false };
   }

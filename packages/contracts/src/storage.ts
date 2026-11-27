@@ -270,6 +270,8 @@ export interface CoordinatorStorePort {
   addNotice(input: { sessionId: string; runId: string | null; kind: NoticeKind; body: string; askNativeId?: string | null }): Change<NoticeRecord>;
   /** 这次执行问你、还没答的问题（执行器结束时一并关掉）。 */
   closeAsksOfRun(runId: string): PersistentEvent[];
+  /** 收掉会话里协调助手还没等到答复的问题（不含专业助手的提问）；返回收掉的编号。 */
+  closeOpenQuestions(sessionId: string): { ids: number[]; events: PersistentEvent[] };
   /** 会话里还没答的执行器提问（桌面上直接回复时据此交回）。 */
   openAsks(sessionId: string): NoticeRecord[];
   notices(sessionId: string, limit: number): NoticeRecord[];
