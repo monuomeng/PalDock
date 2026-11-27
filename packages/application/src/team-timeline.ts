@@ -90,7 +90,10 @@ export function teamTimeline(nodes: readonly TimelineUnit[], sources: TimelineSo
     for (const r of requests) {
       const asker = view.runs.find((d) => d.run.id === r.runId)?.run.purpose === 'review' ? nameOf('reviewer') : role;
       add({ at: r.createdAt, kind: 'ask', from: asker, to: COORDINATOR, text: `请示 ${r.id}：${r.body}`, ref: r.id }, r.runId);
-      if (r.status === 'answered') add({ at: r.answeredAt ?? r.createdAt, kind: 'reply', from: COORDINATOR, to: asker, text: `回复 ${r.id}：${r.answer ?? ''}`, ref: r.id }, r.runId);
+      if (r.escalatedAt) add({ at: r.escalatedAt, kind: 'route', from: COORDINATOR, to: YOU, text: `转给你决定请示 ${r.id}：${r.escalation ?? ''}`, ref: r.id }, r.runId);
+      // 转给你之后是你答的（answeredByRun 为空）
+      const replier = r.escalatedAt && !r.answeredByRun ? YOU : COORDINATOR;
+      if (r.status === 'answered') add({ at: r.answeredAt ?? r.createdAt, kind: 'reply', from: replier, to: asker, text: `回复 ${r.id}：${r.answer ?? ''}`, ref: r.id }, r.runId);
       else if (r.status === 'cancelled') add({ at: r.answeredAt ?? r.createdAt, kind: 'stop', from: HOST, to: asker, text: `请示 ${r.id} 没有回复就结束了：${r.answer ?? '任务已结束'}`, ref: r.id }, r.runId);
     }
     states.push(nodeState(view, role, nameOf, deliveryOf, requests));
@@ -206,7 +209,11 @@ function nodeState(view: TimelineUnit, role: string, nameOf: NameOf, deliveryOf:
     const delivery = deliveryOf(pending);
     return { ...base, waitingOn: YOU, next: `${YOU}决定 ${pending.id}：${pending.summary}${delivery.text ? `（${delivery.text}）` : ''}`, delivery: delivery.state };
   }
-  if (asking && subtask!.status === 'running') return { ...base, waitingOn: COORDINATOR, next: `${COORDINATOR}回复请示 ${asking.id}` };
+  if (asking && subtask!.status === 'running') {
+    return asking.escalatedAt
+      ? { ...base, waitingOn: YOU, next: `${YOU}回复请示 ${asking.id}：${asking.escalation ?? ''}` }
+      : { ...base, waitingOn: COORDINATOR, next: `${COORDINATOR}回复请示 ${asking.id}` };
+  }
   switch (subtask!.status) {
     case 'running':
     case 'queued':

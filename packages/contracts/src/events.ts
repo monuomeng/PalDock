@@ -116,6 +116,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   z.object({ type: z.literal('approval.escalated'), payload: z.object({ channels: z.array(ChannelProvider) }) }),
   /** 助手之间的请示（P4-16）；聚合 ID 为请示编号。 */
   z.object({ type: z.literal('agent_request.created'), payload: z.object({ taskId: Id, runId: Id }) }),
+  /** 协调助手把请示转给你（P4-19）。 */
+  z.object({ type: z.literal('agent_request.escalated'), payload: z.object({ taskId: Id }) }),
   z.object({ type: z.literal('agent_request.closed'), payload: z.object({ status: z.enum(['answered', 'cancelled']) }) }),
   /** 项目设置（远程审批等级）变更；聚合 ID 为 workspaceId。 */
   z.object({ type: z.literal('workspace.settings_changed'), payload: z.object({ remoteApprovalLevel: RemoteApprovalLevel }) }),

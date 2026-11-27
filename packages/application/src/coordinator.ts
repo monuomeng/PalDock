@@ -1,6 +1,8 @@
 import {
+  AgentRole,
   CodedError,
   noticeRef,
+  type AgentRequestRecord,
   type ApprovalDecision,
   type ApprovalRecord,
   type ChannelProvider,
@@ -34,6 +36,9 @@ const isChannelOnlySession = (s: MainSessionRecord) => /^(?:飞书|Telegram) · 
 export const PROGRESS_WAKE_MARK = '【进度：这一轮的回复不会发给用户】';
 const PROGRESS_HINT = '\n这是团队的进度回报，你这一轮的回复不会发到对话里，也不会保存。只有需要用户决定、出了问题，或者整个任务收工时，才用 notify_user 告诉用户一句；普通交接不用说。';
 import type { RunPlan } from './run-supervisor.js';
+
+/** 请示转给你时问题的关联键前缀（user_notices.ask_native_id = 'req:' + 请示编号）。 */
+const REQUEST_ASK = 'req:';
 
 export interface CoordinatorDeps {
   store: StorePort;
@@ -282,11 +287,44 @@ export class CoordinatorService {
     return true;
   }
 
+  /**
+   * 协调助手把专业助手的请示转给你（要你拿主意）：在提出这个任务的对话里记一个待答问题（Q 编号），
+   * 你答了直接交回发起请示的助手（作为这条请示的回复），不再经过协调助手。返回问题编号；没有可以问你的对话或请示已结束时返回 undefined。
+   */
+  askForRequest(request: AgentRequestRecord, question: string): string | undefined {
+    const sessionId = this.sessionOfTask(request.taskId);
+    if (!sessionId) return undefined;
+    const parsed = AgentRole.safeParse(request.fromRole);
+    const who = (parsed.success && this.store.agents.getProfile(parsed.data)?.displayName) || request.fromRole;
+    const result = this.store.transaction(() => {
+      const escalated = this.store.agentRequests.escalate(request.id, question);
+      if (!escalated) return undefined;
+      const notice = this.store.coordinator.addNotice({ sessionId, runId: request.runId, kind: 'question', body: question, askNativeId: `${REQUEST_ASK}${request.id}` });
+      const message = this.store.messages.append(sessionId, 'system', `${noticeRef(notice.record.id)} ${who}请示，协调助手转给你：${question}`, null, null, HOST_SOURCE);
+      return { ref: noticeRef(notice.record.id), events: [...escalated.events, ...notice.events, ...message.events] };
+    });
+    if (!result) return undefined;
+    this.deps.publish(result.events);
+    this.deps.log(`request ${request.id} escalated as ${result.ref}`);
+    return result.ref;
+  }
+
+  /** 把你的答复交回：请示转来的作为请示的回复；执行器自己问的交回那次执行。 */
+  private deliverAsk(notice: NoticeRecord, text: string): boolean {
+    if (!notice.askNativeId) return false;
+    if (notice.askNativeId.startsWith(REQUEST_ASK)) {
+      const change = this.store.agentRequests.answer(notice.askNativeId.slice(REQUEST_ASK.length), text, null);
+      if (change) this.deps.publish(change.events);
+      return change !== undefined;
+    }
+    return notice.runId ? (this.deps.supervisor.answerQuestion?.(notice.runId, notice.askNativeId, text) ?? false) : false;
+  }
+
   /** 桌面上直接回复（消息已经存了）：问题标为已答，答复交回那次执行。 */
   private answerAskWith(notice: NoticeRecord, text: string, messageId: number): void {
     const answered = this.store.coordinator.answerNotice(notice.id, messageId, null);
     if (answered) this.deps.publish(answered.events);
-    const delivered = notice.runId && notice.askNativeId ? (this.deps.supervisor.answerQuestion?.(notice.runId, notice.askNativeId, text) ?? false) : false;
+    const delivered = this.deliverAsk(notice, text);
     if (!delivered) this.notifyUser(notice.sessionId, null, `${noticeRef(notice.id)} 的那次执行已经结束，答复没能交回去。`, false);
   }
 
@@ -298,7 +336,7 @@ export class CoordinatorService {
       return [...message.events, ...(answered?.events ?? [])];
     });
     this.deps.publish(events);
-    const delivered = notice.runId && notice.askNativeId ? (this.deps.supervisor.answerQuestion?.(notice.runId, notice.askNativeId, text) ?? false) : false;
+    const delivered = this.deliverAsk(notice, text);
     if (!delivered) this.notifyUser(notice.sessionId, null, `${noticeRef(notice.id)} 的那次执行已经结束，答复没能交回去。`, false);
     return true;
   }

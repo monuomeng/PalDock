@@ -210,8 +210,8 @@ export class McpGateway {
         return this.getReply(caller, requestId, waitSeconds);
       }
       case 'answer_request': {
-        const { requestId, answer } = args as McpToolArgs<'answer_request'>;
-        return this.answerRequest(caller, requestId, answer);
+        const { requestId, answer, toUser } = args as McpToolArgs<'answer_request'>;
+        return toUser ? this.escalateRequest(caller, requestId, answer) : this.answerRequest(caller, requestId, answer);
       }
     }
     throw new CodedError('bad_request', `没有工具 ${tool}`);
@@ -244,7 +244,10 @@ export class McpGateway {
       if (request.status === 'answered') return { status: 'answered', answer: request.answer };
       if (request.status === 'cancelled') return { status: 'cancelled', reason: request.answer, next: '任务已结束，停下' };
       if (!this.stillValid(caller)) return { status: 'cancelled', reason: '这次执行已结束', next: '停下' };
-      if (now() >= deadline) return { status: 'pending', next: '还没回复：可以再等一次，或按最稳妥的理解继续，并在 submit_result 里写明' };
+      if (now() >= deadline) {
+        const waiting = request.escalatedAt ? '已转给用户，用户还没回复' : '还没回复';
+        return { status: 'pending', next: `${waiting}：可以再等一次，或按最稳妥的理解继续，并在 submit_result 里写明` };
+      }
       await new Promise((r) => setTimeout(r, 500));
     }
   }
@@ -252,15 +255,35 @@ export class McpGateway {
   /** 协调助手回复请示：只能回自己项目里的、还开着的那条，只回一次。 */
   private answerRequest(caller: McpCaller, requestId: string, answer: string) {
     const { store } = this.deps;
+    const request = this.ownRequest(caller, requestId);
+    if (request.escalatedAt) throw new CodedError('conflict', '这条请示已经转给用户，等用户的答复');
+    const change = store.agentRequests.answer(requestId, answer, caller.runId);
+    if (!change) throw new CodedError('conflict', request.status === 'answered' ? '这条请示已经回复过了' : '这条请示已经结束（任务叫停或结束）');
+    this.deps.publish(change.events);
+    return { requestId, status: 'answered', next: '回复已交给发起请示的助手' };
+  }
+
+  /** 只能处理自己项目里的请示。 */
+  private ownRequest(caller: McpCaller, requestId: string) {
+    const { store } = this.deps;
     const request = store.agentRequests.get(requestId);
     const own = store.runs.getRun(caller.runId);
     const ownTask = own && store.tasks.getSubtask(own.subtaskId);
     const workspace = ownTask && store.tasks.getTask(ownTask.taskId)?.workspaceId;
     if (!request || store.tasks.getTask(request.taskId)?.workspaceId !== workspace) throw new CodedError('not_found', `没有这条请示：${requestId}`);
-    const change = store.agentRequests.answer(requestId, answer, caller.runId);
-    if (!change) throw new CodedError('conflict', request.status === 'answered' ? '这条请示已经回复过了' : '这条请示已经结束（任务叫停或结束）');
-    this.deps.publish(change.events);
-    return { requestId, status: 'answered', next: '回复已交给发起请示的助手' };
+    return request;
+  }
+
+  /** 协调助手把请示转给用户（要用户拿主意）：在发起任务的对话里问一个带编号的问题，用户的答复直接交回请示的助手。 */
+  private escalateRequest(caller: McpCaller, requestId: string, question: string) {
+    const request = this.ownRequest(caller, requestId);
+    if (request.status !== 'open') throw new CodedError('conflict', request.status === 'answered' ? '这条请示已经回复过了' : '这条请示已经结束（任务叫停或结束）');
+    if (request.escalatedAt) throw new CodedError('conflict', '这条请示已经转给用户了');
+    const coordinator = this.deps.coordinator?.();
+    if (!coordinator) throw new CodedError('unavailable', '转给用户的功能未启用');
+    const ref = coordinator.askForRequest(request, question);
+    if (!ref) throw new CodedError('conflict', '没有可以问用户的对话，或这条请示已经结束；请直接回复');
+    return { requestId, status: 'escalated', question: ref, next: '已转给用户；用户的答复会直接交回发起请示的助手，你不用再回复' };
   }
 
   private setFocus({ minutes, silent, exceptProjects, exceptTasks }: McpToolArgs<'set_focus'>) {

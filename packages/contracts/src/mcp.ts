@@ -47,11 +47,13 @@ export const MCP_TOOLS = {
   },
   answer_request: {
     roles: COORDINATOR,
-    description: '回复专业助手的请示（代批席位里会把请示原话和编号给你）：直接给结论和理由；要用户拿主意的，先用 notify_user 问用户，再按用户的话回复。每条请示只回一次。',
+    description:
+      '回复专业助手的请示（代批席位里会把请示原话和编号给你）：直接给结论和理由。要用户拿主意的（取舍、偏好、范围变化），toUser 填 true，answer 写问用户的一两句话（要定什么、你的建议）：PalDock 原样转到发起任务的对话，用户的答复直接交回发起请示的助手。每条请示只回一次。',
     args: z
       .object({
         requestId: z.string().trim().min(1).max(40).describe('请示编号'),
-        answer: z.string().trim().min(1).max(4000).describe('回复原话'),
+        answer: z.string().trim().min(1).max(4000).describe('回复原话；toUser 为 true 时是问用户的话'),
+        toUser: z.boolean().default(false).describe('true：转给用户决定，不由你回复'),
       })
       .strict(),
   },

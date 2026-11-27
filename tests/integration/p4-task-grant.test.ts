@@ -380,6 +380,36 @@ describe('任务代批（P4-15）', () => {
     expect(() => gateway.call(desk, 'answer_request', { requestId: second, answer: '测' })).toThrow();
   });
 
+  it('请示转给你：协调助手拿不准就转给你（不替你定），对话里出现带编号的问题；你在桌面答了直接交回发问的助手；团队动态写明是你答的', async () => {
+    await setup({ coordinatorLoop: true });
+    const { run, taskId } = await startNode('tester', () => codex);
+    const tester = gateway.authenticate(gateway.issue(run.request.runId, 'tester', 60_000))!;
+    const question = 'README 说穿墙，测试脚本按撞墙失败写的，要按哪个测？';
+    const { requestId } = gateway.call(tester, 'ask_coordinator', { question }) as { requestId: string };
+    const deskTurn = await until(() => claude.runs.find((r) => r.request.prompt.includes('answer_request')), (r) => r !== undefined, '代批席位接到请示');
+    expect(deskTurn.request.instructions).toContain('toUser=true');
+    const desk = gateway.authenticate(gateway.issue(deskTurn.request.runId, 'coordinator', 60_000))!;
+    const ask = '撞墙算失败还是穿墙？两处说法不一样，我建议按 README 的穿墙测。';
+    expect(gateway.call(desk, 'answer_request', { requestId, answer: ask, toUser: true })).toMatchObject({ status: 'escalated' });
+    deskTurn.succeed();
+    // 只转一次；转了之后协调助手不能再替你答
+    expect(() => gateway.call(desk, 'answer_request', { requestId, answer: ask, toUser: true })).toThrow(/已经转给用户/);
+    expect(() => gateway.call(desk, 'answer_request', { requestId, answer: '按穿墙测' })).toThrow(/已经转给用户/);
+    const asked = store.coordinator.recentMessages(main.sessionId, 10).at(-1)!;
+    expect(asked.body).toMatch(new RegExp(`^Q\\d+ 测试助手请示，协调助手转给你：${ask}$`));
+    expect(tasks.getTask(taskId).plan!.timeline!.states[0]).toMatchObject({ waitingOn: '你', next: `你回复请示 ${requestId}：${ask}` });
+    expect(await (gateway.call(tester, 'get_reply', { requestId, waitSeconds: 0 }) as Promise<{ next: string }>)).toMatchObject({ status: 'pending', next: expect.stringContaining('已转给用户') });
+
+    // 你在桌面直接回复：这句话就是答复，不唤醒协调助手
+    const reply = gateway.call(tester, 'get_reply', { requestId, waitSeconds: 10 }) as Promise<{ status: string; answer?: string }>;
+    coordinator.send(main.sessionId, '按穿墙测', 'answer-1');
+    expect(await reply).toEqual({ status: 'answered', answer: '按穿墙测' });
+    expect(store.coordinator.nextPendingWake(main.sessionId)).toBeUndefined();
+    const entries = tasks.getTask(taskId).plan!.timeline!.entries;
+    expect(entries.find((e) => e.kind === 'route' && e.ref === requestId)).toMatchObject({ from: '协调助手', to: '你', text: `转给你决定请示 ${requestId}：${ask}` });
+    expect(entries.find((e) => e.kind === 'reply' && e.ref === requestId)).toMatchObject({ from: '你', to: '测试助手', text: `回复 ${requestId}：按穿墙测` });
+  });
+
   it('代批席位真的开一轮独立的协调回合：主对话的协调助手正忙也不排队；这一轮没给决定就交回给你', async () => {
     await setup({ coordinatorLoop: true });
     const { run } = await startNode('tester', () => codex);

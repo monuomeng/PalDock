@@ -5,7 +5,7 @@ import type { EventLog } from './event-log.js';
 import { newId } from './writes.js';
 
 const COLS = `id, task_id AS taskId, subtask_id AS subtaskId, run_id AS runId, from_role AS fromRole, body, status, answer,
-  answered_by_run AS answeredByRun, created_at AS createdAt, answered_at AS answeredAt`;
+  answered_by_run AS answeredByRun, escalated_at AS escalatedAt, escalation, created_at AS createdAt, answered_at AS answeredAt`;
 
 const SQL = {
   insert: `
@@ -15,6 +15,10 @@ const SQL = {
   answer: `
     UPDATE agent_requests SET status = 'answered', answer = ?2, answered_by_run = ?3, answered_at = ?4
      WHERE id = ?1 AND status = 'open'
+    RETURNING ${COLS}`,
+  escalate: `
+    UPDATE agent_requests SET escalated_at = ?3, escalation = ?2
+     WHERE id = ?1 AND status = 'open' AND escalated_at IS NULL
     RETURNING ${COLS}`,
   cancel: `
     UPDATE agent_requests SET status = 'cancelled', answer = ?2, answered_at = ?3
@@ -44,10 +48,17 @@ export class AgentRequestRepository implements AgentRequestStorePort {
     return this.db.get<AgentRequestRecord>(SQL.get, id);
   }
 
-  answer(id: string, answer: string, byRun: string): Change<AgentRequestRecord> | undefined {
+  answer(id: string, answer: string, byRun: string | null): Change<AgentRequestRecord> | undefined {
     return this.db.transaction(() => {
       const record = this.db.get<AgentRequestRecord>(SQL.answer, id, answer, byRun, this.clock.iso());
       return record ? { record, events: [this.events.append(id, { type: 'agent_request.closed', payload: { status: 'answered' } })] } : undefined;
+    });
+  }
+
+  escalate(id: string, question: string): Change<AgentRequestRecord> | undefined {
+    return this.db.transaction(() => {
+      const record = this.db.get<AgentRequestRecord>(SQL.escalate, id, question, this.clock.iso());
+      return record ? { record, events: [this.events.append(id, { type: 'agent_request.escalated', payload: { taskId: record.taskId } })] } : undefined;
     });
   }
 

@@ -19,8 +19,11 @@ export interface AgentRequestRecord {
   status: AgentRequestStatus;
   /** 回复原话；取消时是取消原因。 */
   answer: string | null;
-  /** 回复的协调助手 Run；任务叫停时为 null。 */
+  /** 回复的协调助手 Run；你答的（转给你之后）或任务叫停时为 null。 */
   answeredByRun: string | null;
+  /** 协调助手转给你的时间和问你的那句话（要你拿主意时）；没转为 null。 */
+  escalatedAt: string | null;
+  escalation: string | null;
   createdAt: string;
   answeredAt: string | null;
 }
@@ -28,8 +31,10 @@ export interface AgentRequestRecord {
 export interface AgentRequestStorePort {
   create(input: Pick<AgentRequestRecord, 'taskId' | 'subtaskId' | 'runId' | 'fromRole' | 'body'>): Change<AgentRequestRecord>;
   get(id: string): AgentRequestRecord | undefined;
-  /** 回复（只回一次，先到者为准）；已回复或已取消返回 undefined。 */
-  answer(id: string, answer: string, byRun: string): Change<AgentRequestRecord> | undefined;
+  /** 回复（只回一次，先到者为准）；byRun 为 null 表示你答的。已回复或已取消返回 undefined。 */
+  answer(id: string, answer: string, byRun: string | null): Change<AgentRequestRecord> | undefined;
+  /** 转给你：只能转还开着、没转过的；否则返回 undefined。 */
+  escalate(id: string, question: string): Change<AgentRequestRecord> | undefined;
   /** 任务结束或叫停：还开着的请示一并取消。 */
   cancelOfTask(taskId: string, reason: string): PersistentEvent[];
   ofSubtask(subtaskId: string): AgentRequestRecord[];
