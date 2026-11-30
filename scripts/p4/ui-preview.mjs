@@ -208,8 +208,16 @@ for (const width of widths) {
   await page.goto(`${url}#/chat?session=s1`, 500);
   await page.run(`document.querySelector('.session-row[data-session="s2"] .session-more').click()`);
   await page.screenshot(join(out, `sessions-menu${suffix}.png`));
-  await page.run(`document.querySelector('.session-menu')?.remove(); document.querySelector('.session-row[data-session="s1"] .name').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+  await page.run(`document.querySelector('.session-menu')?.remove(); const name = document.querySelector('.session-row[data-session="s1"] .name'); name.click(); name.click()`);
   await page.screenshot(join(out, `sessions-rename${suffix}.png`));
+  // 改名中页面重绘（这里用换个查询参数触发）：输入框、内容和光标都留着
+  await page.run(`(() => { const i = document.querySelector('input.session-rename'); i.value = 'P4 开发（改名草稿）'; i.setSelectionRange(4, 4); i.dispatchEvent(new Event('input')); location.hash = '#/chat?session=s1&ws=w1'; })()`);
+  await page.run(`new Promise((r) => setTimeout(r, 400))`);
+  await page.screenshot(join(out, `sessions-rename-kept${suffix}.png`));
+  await page.run(`document.querySelector('input.session-rename')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+  // 双击别的会话名：第一下切过去、页面重绘，第二下落在新画出来的行上，也进入改名
+  await page.run(`(async () => { const name = () => document.querySelector('.session-row[data-session="s2"] .name'); name().click(); await new Promise((r) => setTimeout(r, 250)); name().click(); await new Promise((r) => setTimeout(r, 400)); })()`);
+  await page.screenshot(join(out, `sessions-rename-other${suffix}.png`));
   await page.goto(`${url}#/chat?session=s2`, 500);
   await page.run(`document.querySelector('details.archived-sessions')?.setAttribute('open', '')`);
   await page.screenshot(join(out, `sessions-archived${suffix}.png`));

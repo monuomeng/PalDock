@@ -30,6 +30,29 @@ export function defaultSessionIds(rows: readonly SessionOverview[]): Set<string>
   return new Set([...first.values()].map((s) => s.sessionId));
 }
 
+/**
+ * 正在改名的会话：页面重绘（来了新消息、事件）会换掉整个左栏，重绘后按这里恢复输入框、内容和光标。
+ * 改名结束（保存或取消）时清空。
+ */
+export interface RenameState {
+  sessionId: string;
+  value: string;
+  start: number;
+  end: number;
+}
+let renaming: RenameState | null = null;
+
+/**
+ * 上一次单击的会话名。点别的会话时第一下就切过去并重绘，第二下落在新画出来的行上，浏览器不再报 dblclick；
+ * 所以自己认：同一个会话名两次单击间隔不超过 DOUBLE_CLICK_MS 就算双击。
+ */
+let lastClick: { sessionId: string; at: number } | null = null;
+export const DOUBLE_CLICK_MS = 500;
+
+export function isDoubleClick(last: { sessionId: string; at: number } | null, sessionId: string, now: number): boolean {
+  return last !== null && last.sessionId === sessionId && now - last.at >= 0 && now - last.at <= DOUBLE_CLICK_MS;
+}
+
 interface Ctx {
   current: MainSessionRecord;
   defaults: Set<string>;
@@ -112,11 +135,17 @@ function sessionRow(row: SessionOverview, ctx: Ctx): HTMLElement {
     e.preventDefault();
     open({ x: e.clientX, y: e.clientY });
   });
-  // 双击名字改名（点一下已经打开这个会话，所以当前会话上最好用）
-  name.addEventListener('dblclick', (e) => {
-    e.preventDefault();
-    rename();
+  // 双击名字改名：两次单击自己认（见 lastClick），点别的会话切过去之后第二下也算
+  name.addEventListener('click', (e) => {
+    const now = Date.now();
+    if (isDoubleClick(lastClick, session.sessionId, now)) {
+      e.preventDefault();
+      lastClick = null;
+      rename();
+    } else lastClick = { sessionId: session.sessionId, at: now };
   });
+  // 重绘前正在改这个会话的名字：接着改
+  if (renaming?.sessionId === session.sessionId) startRename(el, session, ctx, renaming);
   return el;
 }
 
@@ -181,18 +210,21 @@ function openMenu(row: HTMLElement, anchor: HTMLButtonElement, session: MainSess
   items()[0]?.focus();
 }
 
-/** 行内改名：Enter 或点外面保存，Esc 取消；空名、没改不保存。 */
-function startRename(row: HTMLElement, session: MainSessionRecord, ctx: Ctx): void {
-  const input = h('input', { type: 'text', class: 'session-rename', value: session.title, maxlength: SESSION_TITLE_MAX, 'aria-label': '会话名' }) as HTMLInputElement;
+/** 行内改名：Enter 或点外面保存，Esc 取消；空名、没改不保存。resume 是重绘前的输入内容和光标。 */
+function startRename(row: HTMLElement, session: MainSessionRecord, ctx: Ctx, resume?: RenameState): void {
+  const input = h('input', { type: 'text', class: 'session-rename', value: resume?.value ?? session.title, maxlength: SESSION_TITLE_MAX, 'aria-label': '会话名' }) as HTMLInputElement;
   const link = row.querySelector('.session-link')!;
+  const remember = () => (renaming = { sessionId: session.sessionId, value: input.value, start: input.selectionStart ?? input.value.length, end: input.selectionEnd ?? input.value.length });
   let done = false;
   const finish = (save: boolean) => {
     if (done) return;
     done = true;
+    renaming = null;
     const title = input.value.replace(/\s+/g, ' ').trim();
     input.replaceWith(link);
     if (save && title && title !== session.title) void run(ctx, () => call('chat.rename', { sessionId: session.sessionId, title }));
   };
+  for (const type of ['input', 'keyup', 'mouseup', 'select']) input.addEventListener(type, remember);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.isComposing) {
       e.preventDefault();
@@ -202,10 +234,19 @@ function startRename(row: HTMLElement, session: MainSessionRecord, ctx: Ctx): vo
       finish(false);
     }
   });
-  input.addEventListener('blur', () => finish(true));
+  // 失焦即保存；但重绘把输入框整个换掉时也会失焦，那时它已不在页面上，留着状态给新画出来的输入框
+  input.addEventListener('blur', () => setTimeout(() => input.isConnected && finish(true), 0));
   link.replaceWith(input);
-  input.focus();
-  input.select();
+  remember();
+  const focus = () => {
+    if (!input.isConnected) return;
+    input.focus();
+    if (resume) input.setSelectionRange(resume.start, resume.end);
+    else input.select();
+  };
+  // 重绘时这一行还没挂到页面上，等下一帧再聚焦
+  if (input.isConnected) focus();
+  else requestAnimationFrame(focus);
 }
 
 /** 删除前的应用内确认：写明删什么、不能恢复、任务记录留着；不能删时就地说明原因，给「改为归档」。 */

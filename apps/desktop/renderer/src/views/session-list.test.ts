@@ -1,6 +1,6 @@
 import type { MainSessionRecord, SessionOverview } from '@paldock/contracts';
 import { describe, expect, it } from 'vitest';
-import { defaultSessionIds, orderSessions } from './session-list.js';
+import { DOUBLE_CLICK_MS, defaultSessionIds, isDoubleClick, orderSessions } from './session-list.js';
 
 const row = (sessionId: string, createdAt: string, extra: Partial<MainSessionRecord> = {}, lastAt: string | null = null): SessionOverview => ({
   session: { sessionId, taskId: `t-${sessionId}`, subtaskId: `s-${sessionId}`, workspaceId: 'w1', title: sessionId, createdAt, lane: 'chat', pinnedAt: null, archivedAt: null, titleSource: 'default', ...extra },
@@ -26,5 +26,17 @@ describe('对话页左栏的会话顺序（2026-11-30 会话管理）', () => {
   it('每个项目最早建的会话是默认会话，不能删', () => {
     const rows = [row('b', '2026-11-02T00:00:00Z'), row('a', '2026-11-01T00:00:00Z', { archivedAt: '2026-11-03T00:00:00Z' }), { ...row('x', '2026-11-05T00:00:00Z'), session: { ...row('x', '2026-11-05T00:00:00Z').session, workspaceId: 'w2' } }];
     expect([...defaultSessionIds(rows)].sort()).toEqual(['a', 'x']);
+  });
+});
+
+describe('双击会话名改名（点别的会话会先切过去、页面重绘，第二下落在新画出来的行上）', () => {
+  it('同一个会话名两次单击间隔不超过阈值才算双击；换了会话、太慢、时间倒退都不算', () => {
+    const last = { sessionId: 'a', at: 1_000 };
+    expect(isDoubleClick(last, 'a', 1_000 + DOUBLE_CLICK_MS)).toBe(true);
+    expect(isDoubleClick(last, 'a', 1_200)).toBe(true);
+    expect(isDoubleClick(last, 'b', 1_200)).toBe(false);
+    expect(isDoubleClick(last, 'a', 1_000 + DOUBLE_CLICK_MS + 1)).toBe(false);
+    expect(isDoubleClick(last, 'a', 900)).toBe(false);
+    expect(isDoubleClick(null, 'a', 1_200)).toBe(false);
   });
 });
