@@ -33,6 +33,12 @@ export interface CleanupItem {
   stashes: number;
   /** 工作树里有被忽略的文件（例如 node_modules）：删工作树时一并删掉，不算改动。 */
   ignoredOnly: boolean;
+  /**
+   * 要保护的被忽略文件（2026-11-30 Willem 定）：.env、本地配置、密钥、数据库，或无法判断用途的（只有明确可以重建的产物才能删）。
+   * 有一个就保留整个工作树。最多列前 20 个（相对路径和原因），总数另给。
+   */
+  protectedIgnored: { path: string; reason: string }[];
+  protectedIgnoredTotal: number;
   /** 目录已经不在了（git 里还登记着）：只需 prune。 */
   missing: boolean;
   /** 盘点时的指纹：HEAD、状态（含被忽略的文件）、stash；执行前对不上就跳过这一项。 */

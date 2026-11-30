@@ -88,6 +88,9 @@ export function cleanupCard(record: CleanupRecord, act: Act): HTMLElement {
 
 function itemRow(item: CleanupItem, pending: boolean, selects: Map<string, HTMLSelectElement>, result: CleanupResult | undefined): HTMLElement {
   const unique = item.files.filter((f) => f.unique);
+  // 旧记录（加这两个字段之前盘点的）没有，按没有处理
+  const guarded = item.protectedIgnored ?? [];
+  const guardedTotal = item.protectedIgnoredTotal ?? guarded.length;
   let control: HTMLElement | null = null;
   if (pending && CHOICES[item.category].length > 1) {
     const select = h(
@@ -106,6 +109,14 @@ function itemRow(item: CleanupItem, pending: boolean, selects: Map<string, HTMLS
     ...item.reasons.map((r) => h('p', { class: 'cleanup-reason' }, ...autoCode(r))),
     unique.length > 0
       ? h('ul', { class: 'cleanup-files' }, ...unique.map((f) => h('li', {}, h('code', { class: 'inline' }, f.path), ` · ${f.state === 'untracked' ? '没跟踪的新文件' : '改过的文件'}${f.size !== null ? ` · ${f.size} 字节` : ''} · 唯一一份`)))
+      : null,
+    guarded.length > 0
+      ? h(
+          'ul',
+          { class: 'cleanup-files', 'aria-label': '要保护的被忽略文件' },
+          ...guarded.map((g) => h('li', {}, h('code', { class: 'inline' }, g.path), ` · ${g.reason}`)),
+          guardedTotal > guarded.length ? h('li', { class: 'hint' }, `共 ${guardedTotal} 个，只列出前 ${guarded.length} 个`) : null,
+        )
       : null,
     result && result.state !== 'pending'
       ? h('p', { class: `cleanup-result result-${result.state}` }, h('strong', {}, `${STATE_LABEL[result.state]}：`), ...autoCode(result.note ?? ''))

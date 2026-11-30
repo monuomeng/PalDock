@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import {
   CLEANUP_CHOICES,
@@ -110,14 +110,107 @@ export function classify(input: {
     return { category: 'commits', reasons: [`${input.branch ? `分支 ${input.branch}` : '分离的 HEAD'} 上有 ${input.uniqueCommits} 个提交在别的分支和远端都找不到：只能删工作树、留分支`] };
   }
   reasons.push('没有未提交的改动，也没有 stash');
-  if (input.ignored > 0) reasons.push(`只有 ${input.ignored} 个被忽略的文件（例如依赖目录、构建产物），删工作树时一并删掉`);
+  if (input.ignored > 0) reasons.push(`只有 ${input.ignored} 个可以重建的被忽略文件（依赖目录、构建产物、缓存），删工作树时一并删掉`);
   reasons.push(input.branch ? `分支 ${input.branch} 的提交在别的分支或远端都能找到` : '分离的 HEAD 的提交在别的分支或远端都能找到');
   return { category: 'clean', reasons };
 }
 
-/** 盘点时的指纹：HEAD、状态（含被忽略的文件）、这个分支的 stash。执行前重算，对不上就跳过（验收 B）。 */
-export function fingerprintOf(head: string | null, status: string, stashes: readonly string[]): string {
-  return createHash('sha256').update(`${head ?? ''}\n${status}\n${stashes.join('\n')}`).digest('hex').slice(0, 32);
+
+// ---- 被忽略的文件（2026-11-30 Willem 定）：只有明确可以重建的产物才跟着工作树一起删 ----
+
+/** 展开被忽略的目录时最多看这么多个文件；超过就按「无法判断」保留整个工作树。 */
+export const IGNORED_EXPAND_LIMIT = 200_000;
+/** 卡片上最多列出这么多个要保护的被忽略文件，其余只给总数。 */
+export const IGNORED_SHOW_LIMIT = 20;
+
+/** 明确可以重建的产物目录（依赖、构建输出、缓存）。.venv、vendor 这类可能装了本地东西的不算，按「无法判断」保留。 */
+const REBUILDABLE_DIRS = new Set([
+  'node_modules', 'dist', 'build', 'out', 'target', '.next', '.nuxt', '.turbo', '.cache', '.parcel-cache',
+  'coverage', '.nyc_output', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.gradle', '.svelte-kit',
+]);
+/** 明确可以重建的单个文件：Python 字节码、系统生成的缩略图和目录信息。 */
+const REBUILDABLE_FILE = /\.py[co]$|^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/i;
+/** 敏感或只在本地有的文件：在任何位置出现（包括可重建目录里面）都保留整个工作树。 */
+const SENSITIVE_IGNORED: readonly [RegExp, string][] = [
+  [/^\.env$|^\.env\./i, '环境变量文件，可能含密钥'],
+  [/^config\.local\.|\.local$|\.local\./i, '本地配置'],
+  [/\.(?:pem|key|p12|pfx|jks|keystore)$/i, '证书或密钥'],
+  [/^id_(?:rsa|dsa|ecdsa|ed25519)/i, 'SSH 密钥'],
+  [/\.(?:db|sqlite|sqlite3|db3)$|\.(?:db|sqlite3?)-(?:wal|shm|journal)$/i, '数据库文件'],
+  [/^(?:\.npmrc|\.netrc|_netrc|\.git-credentials|\.pypirc)$/i, '凭据配置'],
+  [/^(?:credentials|secrets?)(?:\.|$)/i, '凭据'],
+];
+
+/** 一个被忽略文件（相对工作树、/ 分隔）为什么要保护；能重建的返回 null。 */
+export function ignoredVerdict(path: string): string | null {
+  const parts = path.split('/').filter(Boolean);
+  const name = parts.at(-1) ?? path;
+  if (/^(?:Thumbs\.db)$/i.test(name)) return null;
+  for (const [pattern, reason] of SENSITIVE_IGNORED) if (pattern.test(name)) return reason;
+  if (parts.slice(0, -1).some((p) => REBUILDABLE_DIRS.has(p)) || REBUILDABLE_DIRS.has(name) || REBUILDABLE_FILE.test(name)) return null;
+  return '无法判断用途，不能确定能否重建';
+}
+
+/**
+ * git status --ignored 对整个被忽略的目录只报目录名（例如 config/），这里只读地展开成一个个文件（不跟随链接），
+ * 超过上限就停下并标 truncated。返回相对工作树、/ 分隔的路径，排好序。
+ */
+export function expandIgnored(root: string, entries: readonly string[], limit = IGNORED_EXPAND_LIMIT): { files: string[]; truncated: boolean } {
+  const files: string[] = [];
+  let truncated = false;
+  const walk = (rel: string) => {
+    if (truncated) return;
+    const full = join(root, rel);
+    let stat;
+    try {
+      stat = lstatSync(full);
+    } catch {
+      return;
+    }
+    if (stat.isDirectory()) {
+      for (const child of readdirSync(full)) {
+        walk(rel ? `${rel}/${child}` : child);
+        if (truncated) return;
+      }
+    } else {
+      files.push(rel);
+      if (files.length > limit) truncated = true;
+    }
+  };
+  for (const entry of entries) walk(entry.replace(/\\/g, '/').replace(/\/+$/, ''));
+  return { files: files.sort(), truncated };
+}
+
+/** 被忽略的文件里要保护的（敏感、本地、无法判断用途）和能重建的各有多少。 */
+export function reviewIgnored(expanded: { files: readonly string[]; truncated: boolean }): { protect: { path: string; reason: string }[]; total: number; rebuildable: number } {
+  const protect: { path: string; reason: string }[] = [];
+  for (const path of expanded.files) {
+    const reason = ignoredVerdict(path);
+    if (reason) protect.push({ path, reason });
+  }
+  if (expanded.truncated) protect.unshift({ path: '（太多，没有逐个看）', reason: `被忽略的文件超过 ${IGNORED_EXPAND_LIMIT} 个，无法逐个判断` });
+  return { protect: protect.slice(0, IGNORED_SHOW_LIMIT), total: protect.length, rebuildable: expanded.files.length - (protect.length - (expanded.truncated ? 1 : 0)) };
+}
+
+/** 一个工作树现在的被忽略文件（展开后）。 */
+function ignoredNow(path: string, statusOut: string): { files: string[]; truncated: boolean } {
+  return expandIgnored(path, parseStatus(statusOut).ignored);
+}
+
+/**
+ * 盘点时的指纹：HEAD、状态（含被忽略的文件）、这个分支的 stash，以及展开后的被忽略文件路径
+ * （git status 对整个被忽略的目录只报目录名，目录里新增了 .env 它看不出来）。执行前重算，对不上就跳过（验收 B）。
+ */
+export function fingerprintOf(
+  head: string | null,
+  status: string,
+  stashes: readonly string[],
+  ignored: { files: readonly string[]; truncated: boolean } = { files: [], truncated: false },
+): string {
+  return createHash('sha256')
+    .update(`${head ?? ''}\n${status}\n${stashes.join('\n')}\n${ignored.truncated ? 'truncated' : ''}\n${ignored.files.join('\n')}`)
+    .digest('hex')
+    .slice(0, 32);
 }
 
 /** 一个工作树现在的指纹（只读）。 */
@@ -128,7 +221,7 @@ export async function currentFingerprint(path: string, branch: string | null): P
     readGit(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored']),
     readGit(path, ['stash', 'list']).catch(() => ''),
   ]);
-  return fingerprintOf(head, status, stashLinesOf(stashOut, branch));
+  return fingerprintOf(head, status, stashLinesOf(stashOut, branch), ignoredNow(path, status));
 }
 
 const stashLinesOf = (out: string, branch: string | null) => (branch ? out.split(/\r?\n/).filter((l) => stashBranches(l)[0] === branch) : []);
@@ -155,14 +248,21 @@ export async function scanWorktrees(repo: string, keep: ReadonlyMap<string, stri
   const items: CleanupItem[] = [];
   for (const { entry, missing, status, parsed } of states) {
     const stashes = stashLinesOf(stashOut, entry.branch);
-    const fingerprint = missing ? 'missing' : fingerprintOf(entry.head, status, stashes);
-    const keepReason =
+    const fixedKeep =
       entry === main
         ? '主工作树（项目目录本身）'
         : (keepOf(entry.path) ?? (entry.locked ? 'git 里标了锁定（worktree lock）' : null));
+    // 被忽略的文件展开逐个看（只读）：有敏感、本地或无法判断用途的，保留整个工作树。
+    // 本来就保留的不展开（只能选保留，执行时不比指纹），省得把主工作树的依赖目录走一遍。
+    const ignored = fixedKeep || missing ? { files: [], truncated: false } : ignoredNow(entry.path, status);
+    const review = reviewIgnored(ignored);
+    const fingerprint = missing ? 'missing' : fingerprintOf(entry.head, status, stashes, ignored);
+    const first = review.protect[0];
+    const keepReason =
+      fixedKeep ?? (first ? `有 ${review.total} 个被忽略的文件不能确定能否重建（例如 ${first.path}：${first.reason}），保留整个工作树` : null);
     const files = keepReason || missing ? [] : await Promise.all(parsed.changed.map((f) => fileInfo(repo, entry, f, states, refs)));
     const uniqueCommits = keepReason || missing ? 0 : await uniqueCommitCount(repo, entry, refs);
-    const { category, reasons } = classify({ keepReason, files, stashes: stashes.length, uniqueCommits, ignored: parsed.ignored.length, missing, branch: entry.branch });
+    const { category, reasons } = classify({ keepReason, files, stashes: stashes.length, uniqueCommits, ignored: review.rebuildable, missing, branch: entry.branch });
     items.push({
       path: entry.path,
       branch: entry.branch,
@@ -173,6 +273,8 @@ export async function scanWorktrees(repo: string, keep: ReadonlyMap<string, stri
       uniqueCommits,
       stashes: stashes.length,
       ignoredOnly: parsed.changed.length === 0 && parsed.ignored.length > 0,
+      protectedIgnored: review.protect,
+      protectedIgnoredTotal: review.total,
       missing,
       fingerprint,
     });
@@ -233,13 +335,19 @@ async function describeChange(item: CleanupItem): Promise<string> {
   if (!existsSync(item.path)) return '确认后目录不见了';
   const parts: string[] = [];
   const head = await readGit(item.path, ['rev-parse', '--verify', '--quiet', 'HEAD']).then((h) => h.trim(), () => null);
-  const status = parseStatus(await readGit(item.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored']));
+  const statusOut = await readGit(item.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored']);
+  const status = parseStatus(statusOut);
+  const guarded = reviewIgnored(ignoredNow(item.path, statusOut));
   const known = new Map(item.files.map((f) => [f.path, f]));
   const added = status.changed.filter((f) => f.state === 'untracked' && !known.has(f.path)).map((f) => f.path);
   const edited = status.changed.filter((f) => f.state !== 'untracked' && !known.has(f.path)).map((f) => f.path);
   const list = (paths: string[]) => `${paths.slice(0, 5).join('、')}${paths.length > 5 ? ` 等 ${paths.length} 个` : ''}`;
   if (added.length > 0) parts.push(`确认后新增未提交文件 ${list(added)}`);
   if (edited.length > 0) parts.push(`确认后改动了已跟踪的文件 ${list(edited)}`);
+  if (guarded.total > (item.protectedIgnoredTotal ?? 0)) {
+    const shown = guarded.protect.slice(0, 3).map((g) => `${g.path}（${g.reason}）`).join('、');
+    parts.push(`确认后出现了不能确定能否重建的被忽略文件 ${shown}${guarded.total > 3 ? ` 等 ${guarded.total} 个` : ''}`);
+  }
   const stashes = stashLinesOf(await readGit(item.path, ['stash', 'list']).catch(() => ''), item.branch).length;
   if (stashes > item.stashes) parts.push(`确认后新增了 ${stashes - item.stashes} 个 stash`);
   if (head !== item.head) parts.push(`确认后 HEAD 变了（${item.head?.slice(0, 7) ?? '无'} → ${head?.slice(0, 7) ?? '无'}）`);

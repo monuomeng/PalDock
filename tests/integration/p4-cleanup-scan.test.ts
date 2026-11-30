@@ -95,7 +95,7 @@ describe('P4-17 工作树清理·只读盘点和四类判定', () => {
 
     const ignored = byName(scan.items, 'old-ignored');
     expect(ignored).toMatchObject({ category: 'clean', ignoredOnly: true });
-    expect(ignored.reasons.join('\n')).toContain('被忽略的文件');
+    expect(ignored.reasons.join('\n')).toContain('可以重建的被忽略文件');
 
     const dirty = byName(scan.items, 'old-dirty');
     expect(dirty.category).toBe('dirty');
