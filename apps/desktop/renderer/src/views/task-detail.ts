@@ -1,6 +1,6 @@
 import type { ApprovalRecord, PlanDetail, PlanNodeView, RunDetail, SubtaskRecord, TaskDetail } from '@paldock/contracts';
 import { call } from '../api.js';
-import { h, type Child } from '../dom.js';
+import { codeBlock, h, maskSecrets, richBlocks, type Child } from '../dom.js';
 import { APPROVAL_LABEL, CHECK_LABEL, RISK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, outsideWritesText, checkCommandText, duration, time } from '../format.js';
 import { liveText } from '../live-output.js';
 import { approvalView } from './approval-card.js';
@@ -216,11 +216,8 @@ function runView({ run, result, reviews, approvals, messages, binding }: RunDeta
     run.status === 'unconfirmed' ? h('p', { class: 'warning', role: 'status' }, '与执行器的连接断开，正在核对这一轮的结果，暂不判定成功或失败。') : null,
     ...approvals.map((a) => approvalView(a, act)),
     h('h4', {}, '输出'),
-    h(
-      'pre',
-      { class: 'output', 'data-live-run': run.id, 'data-empty': output === '', tabindex: 0, 'aria-label': `第 ${run.attempt} 次执行的输出` },
-      output || '（暂无输出）',
-    ),
+    // 执行输出：统一代码块，框内滚动；流式输出按 data-live-run 继续往里追加
+    codeBlock(output || '（暂无输出）', { scroll: true, live: run.id, empty: output === '' }),
     result ? evidenceView(run.id, result) : null,
     ...reviews.map((r) => h('p', { class: `review-note review-${r.decision}` }, r.decision === 'accept' ? '结束任务' : '继续', ` · ${time(r.decidedAt)}`, r.note ? `：${r.note}` : '')),
   );
@@ -237,20 +234,23 @@ function runFacts(run: RunDetail['run']): HTMLElement[] {
 }
 
 function evidenceView(runId: string, result: NonNullable<RunDetail['result']>): HTMLElement {
-  const checkOutput = h('pre', { class: 'check-output', hidden: true });
+  // 检查输出点开才加载：统一代码块（框内滚动，可复制），先遮住凭据
+  const checkOutput = codeBlock('', { label: '检查输出', scroll: true });
+  checkOutput.hidden = true;
+  const checkText = checkOutput.querySelector('pre')!;
   const showOutput = async () => {
     checkOutput.hidden = !checkOutput.hidden;
-    if (!checkOutput.hidden && checkOutput.textContent === '') {
-      checkOutput.textContent = await call('run.checkOutput', { runId }).catch((e: Error) => e.message);
+    if (!checkOutput.hidden && checkText.textContent === '') {
+      checkText.textContent = maskSecrets(await call('run.checkOutput', { runId }).catch((e: Error) => e.message));
     }
   };
   return h(
     'section',
     { class: 'evidence', 'aria-label': '证据' },
     h('h4', {}, '证据'),
-    h('p', {}, h('strong', {}, '最终回复：'), result.finalMessage ?? '（无）'),
-    h('p', {}, h('strong', {}, '改动：')),
-    h('pre', { class: 'diffstat' }, result.diffStat || '（没有改动）'),
+    h('p', {}, h('strong', {}, '最终回复：')),
+    h('div', { class: 'rich-text' }, ...(result.finalMessage ? richBlocks(result.finalMessage) : ['（无）'])),
+    codeBlock(result.diffStat || '（没有改动）', { label: '改动' }),
     h(
       'p',
       {},

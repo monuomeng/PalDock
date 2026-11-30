@@ -1,5 +1,5 @@
 import type { PlanDetail, TaskDetail, TimelineEntry, TimelineNodeState } from '@paldock/contracts';
-import { h } from '../dom.js';
+import { autoCode, h, type Child } from '../dom.js';
 import { time } from '../format.js';
 
 const KIND_LABEL: Record<TimelineEntry['kind'], string> = {
@@ -101,9 +101,10 @@ function link(e: TimelineEntry, waiting: ReadonlySet<string>, targets: Targets):
   return target ? h('a', { href: '#', class: 'ref', onclick: (ev: Event) => jump(ev, target) }, label) : null;
 }
 
-function lines(text: string): (string | HTMLElement)[] {
+/** 第一行直接显示，其余收进「详情」；里面的命令和路径显示成行内代码（2026-11-30 统一代码块）。 */
+function lines(text: string): Child[] {
   const [first, ...rest] = text.split('\n');
-  return rest.length === 0 ? [first ?? ''] : [first ?? '', h('details', {}, h('summary', {}, '详情'), ...rest.map((l) => h('p', {}, l)))];
+  return rest.length === 0 ? autoCode(first ?? '') : [...autoCode(first ?? ''), h('details', {}, h('summary', {}, '详情'), ...rest.map((l) => h('p', {}, ...autoCode(l))))];
 }
 
 function jump(event: Event, id: string): void {

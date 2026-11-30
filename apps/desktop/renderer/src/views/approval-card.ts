@@ -1,13 +1,10 @@
 import type { ApprovalRecord } from '@paldock/contracts';
 import { call } from '../api.js';
-import { h } from '../dom.js';
+import { autoCode, codeBlock, h } from '../dom.js';
 import { APPROVAL_LABEL, RISK_LABEL, time } from '../format.js';
 
 /** 操作失败时把错误显示在页面上（例如版本冲突：别处已处理）。 */
 export type Act = (action: () => Promise<unknown>) => () => Promise<void>;
-
-/** 超过这么长的命令 / 详情先收起，点开看全文。 */
-const LONG_DETAIL = 300;
 
 /**
  * 一条审批：请求内容（长命令可展开）、目录、风险、过期时间，待处理时「允许一次 / 拒绝」（带版本，先到者为准）。
@@ -18,21 +15,22 @@ export function approvalView(approval: ApprovalRecord, act: Act): HTMLElement {
   const decide = (decision: 'allow_once' | 'deny', scope: 'once' | 'task' = 'once') =>
     act(() => call('approval.decide', { approvalId: approval.id, expectedVersion: approval.version, decision, ...(scope === 'task' ? { scope } : {}) }));
   const raw = [approval.detail, approval.cwd ? `目录：${approval.cwd}` : null].filter(Boolean).join('\n');
-  // 带授权说明的（P4-15）：第一屏只放为了什么、为什么问你、和上次有何不同、影响；命令和路径收进详情
+  // 带授权说明的（P4-15）：第一屏只放为了什么、为什么问你、和上次有何不同、影响；命令和路径收进详情。
+  // 命令和路径用统一代码块（2026-11-30）：独立框、换行、超过 8 行收起、可复制
   const detail = raw
-    ? approval.purpose || raw.length > LONG_DETAIL
-      ? h('details', {}, h('summary', {}, approval.purpose ? '命令和路径' : `展开全文（${raw.length} 字）`), h('pre', { class: 'approval-detail' }, raw))
-      : h('pre', { class: 'approval-detail' }, raw)
+    ? approval.purpose
+      ? h('details', {}, h('summary', {}, '命令和路径'), codeBlock(raw))
+      : codeBlock(raw, { label: '命令和路径' })
     : null;
   const purpose = approval.purpose ? h('div', { class: 'approval-purpose' }, ...approval.purpose.split('\n').map((line) => h('p', {}, line))) : null;
   // 执行器自己说的理由、协调助手转给你的原因、谁按什么决定的（P4-19）
-  const reason = approval.reason ? h('p', { class: 'hint' }, `执行器说：${approval.reason}`) : null;
-  const routed = approval.routedAt ? h('p', { class: 'hint' }, `协调助手转给你：${approval.routeReason ?? '它没有给出决定'}`) : null;
+  const reason = approval.reason ? h('p', { class: 'hint' }, '执行器说：', ...autoCode(approval.reason)) : null;
+  const routed = approval.routedAt ? h('p', { class: 'hint' }, '协调助手转给你：', ...autoCode(approval.routeReason ?? '它没有给出决定')) : null;
   const decided = pending ? null : decidedLine(approval);
   return h(
     'section',
     { class: `approval risk-${approval.riskLevel} ${pending ? 'pending' : 'decided'}`, 'aria-label': `审批：${approval.summary}`, id: `approval-${approval.id}` },
-    h('p', {}, h('strong', {}, pending ? '等待审批：' : `${APPROVAL_LABEL[approval.status]}：`), approval.summary, ` （${RISK_LABEL[approval.riskLevel]}）`),
+    h('p', {}, h('strong', {}, pending ? '等待审批：' : `${APPROVAL_LABEL[approval.status]}：`), ...autoCode(approval.summary), ` （${RISK_LABEL[approval.riskLevel]}）`),
     purpose,
     reason,
     routed,

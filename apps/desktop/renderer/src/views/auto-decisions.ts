@@ -1,6 +1,6 @@
 import type { AutoDecisionKind } from '@paldock/contracts';
 import { call } from '../api.js';
-import { h, scrollTable } from '../dom.js';
+import { autoCode, h, scrollTable } from '../dom.js';
 import { time } from '../format.js';
 import { autoLink, navigate, taskLink } from '../router.js';
 
@@ -49,7 +49,7 @@ export async function autoDecisionsView(workspaceId: string | undefined): Promis
                   h('td', { class: 'nowrap' }, time(d.createdAt)),
                   h('td', { class: 'nowrap' }, names.get(d.workspaceId) ?? d.workspaceId),
                   h('td', { class: 'nowrap' }, KIND_LABEL[d.kind]),
-                  h('td', { class: 'grow' }, d.reason),
+                  h('td', { class: 'grow' }, ...autoCode(d.reason)),
                   h('td', { class: 'nowrap' }, h('a', { href: taskLink(d.taskId) }, '查看')),
                 ),
               ),

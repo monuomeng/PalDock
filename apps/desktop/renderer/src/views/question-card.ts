@@ -1,6 +1,6 @@
 import type { GitOpRecord, QuestionRecord } from '@paldock/contracts';
 import { call } from '../api.js';
-import { h } from '../dom.js';
+import { codeBlock, h } from '../dom.js';
 import type { Act } from './approval-card.js';
 import { taskLink } from '../router.js';
 
@@ -30,7 +30,7 @@ export function questionView(q: QuestionRecord, act: Act, gitOps: readonly GitOp
           'div',
           {},
           h('p', { class: 'hint' }, `要提交的改动块（${commitHunks.length}）：`),
-          ...commitHunks.map((hunk) => h('details', { open: true }, h('summary', {}, hunk.path), h('pre', { class: 'approval-detail' }, hunk.patch))),
+          ...commitHunks.map((hunk) => h('details', { open: true }, h('summary', {}, hunk.path), codeBlock(hunk.patch))),
         )
       : null,
     open

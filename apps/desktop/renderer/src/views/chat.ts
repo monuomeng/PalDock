@@ -1,6 +1,6 @@
 import type { ConversationDetail, GitOpRecord, MessageRecord, PlanDetail, QuestionRecord, WakeRecord } from '@paldock/contracts';
 import { bridge, call } from '../api.js';
-import { h, rich } from '../dom.js';
+import { autoCode, h, richBlocks } from '../dom.js';
 import { noticeRef, time } from '../format.js';
 import { liveText } from '../live-output.js';
 import { gitCard } from './git-card.js';
@@ -162,7 +162,8 @@ function messageView(m: MessageRecord): HTMLElement {
     { class: `message message-${m.role}` },
     h('span', { class: 'hint' }, `${m.role === 'user' ? '你' : m.role === 'system' ? 'PalDock' : '协调助手'}${m.channel ? `（来自${CHANNEL_NAME[m.channel]}）` : m.source && m.role === 'user' ? `（来自 ${m.source}）` : ''} · ${time(m.createdAt)}`),
     // 你的话原样显示；协调助手和 PalDock 写的认粗体和行内代码
-    h('pre', {}, ...(m.role === 'user' ? [m.body] : rich(m.body))),
+    // 协调助手消息里的 ``` 代码段显示成统一代码块，行内代码保持行内（2026-11-30）
+    h('pre', {}, ...(m.role === 'user' ? [m.body] : richBlocks(m.body))),
   );
 }
 
@@ -174,7 +175,7 @@ function sidePanel(detail: ConversationDetail, asking: QuestionRecord | undefine
     { class: 'chat-side', 'aria-label': '正在问你与任务' },
     h('h2', {}, '正在问你'),
     asking
-      ? h('section', { class: 'asking', 'aria-label': '等你决定的问题' }, h('span', { class: 'kind-line' }, asking.author === 'host' ? 'PalDock 代问' : '协调助手'), h('p', {}, asking.text), questionView(asking, act, detail.gitOps))
+      ? h('section', { class: 'asking', 'aria-label': '等你决定的问题' }, h('span', { class: 'kind-line' }, asking.author === 'host' ? 'PalDock 代问' : '协调助手'), h('p', {}, ...autoCode(asking.text)), questionView(asking, act, detail.gitOps))
       : h('p', { class: 'empty' }, '现在没有要你决定的事。'),
     h('h2', {}, '这个对话的任务'),
     sideTasksView(detail.plans),
@@ -191,7 +192,7 @@ function sidePanel(detail: ConversationDetail, asking: QuestionRecord | undefine
           {},
           h('summary', {}, `通知（${detail.notices.length}）`),
           ...detail.notices.map((n) =>
-            h('p', {}, h('strong', {}, `${noticeRef(n.id)}${n.kind === 'question' ? ' · 问题' : ''}：`), ...rich(n.body), h('span', { class: 'hint' }, ` ${time(n.createdAt)}${n.escalatedAt ? ' · 已发到手机' : ''}${n.answeredAt ? ' · 已答' : ''}`)),
+            h('p', {}, h('strong', {}, `${noticeRef(n.id)}${n.kind === 'question' ? ' · 问题' : ''}：`), ...richBlocks(n.body), h('span', { class: 'hint' }, ` ${time(n.createdAt)}${n.escalatedAt ? ' · 已发到手机' : ''}${n.answeredAt ? ' · 已答' : ''}`)),
           ),
         )
       : null,

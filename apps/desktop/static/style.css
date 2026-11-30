@@ -99,6 +99,24 @@ label { display: block; margin-top: 12px; font-weight: 600; }
 fieldset { margin-top: 16px; border: 1px solid var(--border); border-radius: var(--radius); }
 pre { white-space: pre-wrap; word-break: break-word; font: 13px/1.5 var(--mono); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; margin: 4px 0; }
 pre.output { max-height: 360px; overflow: auto; }
+/*
+ * 统一代码块（2026-11-30，dom.ts 的 codeBlock）：命令、输出、补丁、长路径。等宽字体、保留缩进自动换行、长单词也能断开；
+ * 浅底色独立框，右上角「复制」；超过 8 行默认收起（.collapsed），点「展开」看全文；执行输出固定高度框内滚动（.scroll）。
+ */
+.code-block { margin: 6px 0; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); min-width: 0; }
+.code-block .code-tools { display: flex; align-items: center; gap: 8px; padding: 2px 4px 0 10px; font: 12px/1.6 var(--font); color: var(--muted); }
+.code-block .code-copy { margin-left: auto; min-height: 0; padding: 1px 8px; border: none; border-radius: 6px; background: transparent; color: var(--accent); font-size: 12px; }
+.code-block .code-copy:hover { background: var(--border); }
+.code-block pre.code-text { margin: 0; padding: 2px 10px 8px; border: none; border-radius: 0; background: transparent; color: var(--fg); font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; tab-size: 4; }
+.code-block.collapsed pre.code-text { max-height: calc(8 * 1.5em + 10px); overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent); mask-image: linear-gradient(to bottom, #000 70%, transparent); }
+.code-block.scroll pre.code-text { max-height: 360px; overflow: auto; }
+.code-block .code-toggle { display: block; min-height: 0; margin: 0 0 4px; padding: 0 10px; border: none; background: none; color: var(--accent); font-size: 12px; }
+/* 行内代码（rich 的 `…`、autoCode 认出的命令和路径）：保持行内，可以断行 */
+code { font: 0.92em/1.4 var(--mono); padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); overflow-wrap: anywhere; word-break: normal; white-space: pre-wrap; }
+.message pre code { background: var(--bg); }
+.message-user pre code { background: transparent; border-color: currentColor; }
+.rich-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }
+.approval > p, .timeline-entries li p, .plan-run-approvals li { overflow-wrap: anywhere; }
 .row { display: flex; gap: 8px; }
 /* 下拉框加一段说明（项目页的项目路径）：放得下就同一行，放不下说明折到下一行，长路径在说明里折行，不溢出 */
 .row.wrap { flex-wrap: wrap; align-items: center; gap: 4px 12px; }

@@ -1,6 +1,6 @@
 import type { PlanDetail, PlanNodeView, PlanRecord } from '@paldock/contracts';
 import { call } from '../api.js';
-import { h, scrollTable } from '../dom.js';
+import { autoCode, h, scrollTable } from '../dom.js';
 import { APPROVAL_LABEL, CHECK_LABEL, GATE_LABEL, PLAN_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, outsideWritesText, duration, time } from '../format.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
@@ -156,7 +156,9 @@ function runsRow({ node, runs }: PlanNodeView, act: Act): HTMLElement {
                         h(
                           'li',
                           { id: `plan-approval-${a.id}` },
-                          `#${a.id} · ${a.summary} · ${APPROVAL_LABEL[a.status]}${a.decidedAt ? ` · ${time(a.decidedAt)}` : ''}${a.decisionNote ? ` · 依据：${a.decisionNote}` : ''}`,
+                          `#${a.id} · `,
+                          ...autoCode(a.summary),
+                          ` · ${APPROVAL_LABEL[a.status]}${a.decidedAt ? ` · ${time(a.decidedAt)}` : ''}${a.decisionNote ? ` · 依据：${a.decisionNote}` : ''}`,
                         ),
                       ),
                     ),

@@ -1,6 +1,6 @@
 import type { GitOpRecord } from '@paldock/contracts';
 import { call } from '../api.js';
-import { h } from '../dom.js';
+import { codeBlock, h } from '../dom.js';
 import { time } from '../format.js';
 import type { Act } from './approval-card.js';
 
@@ -48,7 +48,7 @@ export function gitCard(op: GitOpRecord, act: Act): HTMLElement {
               h('span', { class: 'hint' }, ` · ${hunk.note}`),
               hunk.stagedByUser ? h('span', { class: 'hint' }, ' · 这个文件你也暂存过') : null,
             ),
-            h('pre', { class: 'approval-detail' }, hunk.patch),
+            codeBlock(hunk.patch),
           ),
         ),
       ),
@@ -109,7 +109,7 @@ export function gitCard(op: GitOpRecord, act: Act): HTMLElement {
           h('ul', {}, ...request.targets.map((t) => h('li', {}, `${t.url}（${request.remoteBranch} 现在：${t.remoteSha ? t.remoteSha.slice(0, 10) : '还没有这个分支，会新建'}）`))),
         )
       : null,
-    h('details', {}, h('summary', {}, facts[1]!), h('pre', { class: 'approval-detail' }, request.commits.join('\n') || '（没有）')),
+    h('details', {}, h('summary', {}, facts[1]!), codeBlock(request.commits.join('\n') || '（没有）')),
     request.kind === 'push' ? h('p', { class: 'hint' }, '推送是高风险操作，只能在桌面确认；用你本机已有的 git 凭据。') : null,
     result,
     pending

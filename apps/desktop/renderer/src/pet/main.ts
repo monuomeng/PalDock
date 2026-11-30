@@ -1,6 +1,6 @@
 import type { AttentionItem, FocusView, PersistentEvent, SessionOverview, TaskSummary } from '@paldock/contracts';
 import { bridge, call, type AvatarInfo, type HostStatus, type PetActionName, type PetView } from '../api.js';
-import { h } from '../dom.js';
+import { autoCode, h } from '../dom.js';
 import { shortTime } from '../format.js';
 import { blurCloser, bubbleLines, closesOnBlur, Drafts, isPrivate, LOCKED_TEXT, type BubbleLine, type InterruptEvent } from './bubble.js';
 import { DIZZY_IMPACT, dragLean, isThrow, PokeCounter, RubDetector, Swing, VelocityTracker } from './gesture.js';
@@ -372,7 +372,8 @@ bubble.addEventListener('click', (e) => {
 /** 已经打过字的回复（同一条回复刷新时不重打）。 */
 let typedReply = '';
 function lineEl(line: BubbleLine): HTMLElement {
-  const text = h('span', {}, line.text);
+  // 审批行里的命令显示成行内代码（2026-11-30 统一代码块）；回复行要逐字打出来，保持纯文本
+  const text = h('span', {}, ...(line.kind === 'approval' ? autoCode(line.text) : [line.text]));
   const content = [text, line.detail ? h('small', {}, line.detail) : null];
   const go = () => bridge().pet.open(line.link);
   const expand = () => {

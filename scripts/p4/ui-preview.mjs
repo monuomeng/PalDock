@@ -105,6 +105,8 @@ const detail = {
     msg(2, 'assistant', '好，我拆成两个节点：开发助手改样式和组件，测试助手跑一遍截图对比。计划如下。', 14),
     msg(3, 'user', '可以，开始吧', 13, 'feishu'),
     msg(4, 'assistant', '测试助手想读项目外的两张图做截图对比，建议都放行。你点右侧按钮或者直接回复都行。', 4),
+    // 统一代码块（2026-11-30）：协调助手消息里的 ``` 代码段和行内代码
+    msg(5, 'assistant', ["测试助手跑的是 `node dist/snake.cjs --selftest --report D:/software/PalDockCache/worktrees/66d584dfb87c-dev/report.json`，输出如下：", "```", "$ node dist/snake.cjs --selftest", "selftest: board 20x20 ok", "selftest: snake moves ok", "selftest: food spawns ok", "selftest: collision ok", "selftest: score ok", "selftest: pause ok", "selftest: ui colors ok", "selftest: save ok", "selftest: load ok", "10 passed, 0 failed", "```", "全部通过。"].join(String.fromCharCode(10)), 3),
   ],
   notices: [], wakes: [{ id: 1, sessionId: 's1', trigger: 'user_message', summary: '你的消息', status: 'done', runId: 'r1', requests: 3, note: null, createdAt: at(16), startedAt: at(16), endedAt: at(14) }],
   summary: null, plans: [...sidePlans.slice(0, 3), plan, sidePlans[3]], gitOps: [], questions: [question],
@@ -200,6 +202,18 @@ for (const width of widths) {
       await page.screenshot(join(out, `${view.replace('/', '-')}-table${suffix}.png`));
     }
   }
+  // 对话里的代码段（统一代码块，2026-11-30）：滚到那条消息
+  await page.goto(`${url}#/chat`, 900);
+  // 对话页打开时会在下一帧滚到底：先截一次让它滚完，再滚到那条消息
+  const toCode = `[...document.querySelectorAll('.message')].find((m) => m.textContent.includes('selftest: board'))?.scrollIntoView({ block: 'start' })`;
+  await page.run(toCode);
+  await page.screenshot(join(out, `chat-code${suffix}.png`));
+  await page.run(toCode);
+  await page.screenshot(join(out, `chat-code${suffix}.png`));
+  // 审批卡片展开「命令和路径」
+  await page.goto(`${url}#/attention`, 600);
+  await page.run(`document.querySelectorAll('.approval details').forEach((d) => d.setAttribute('open', ''))`);
+  await page.screenshot(join(out, `attention-code${suffix}.png`));
   // 对话页右栏：展开「已结束」看取消、完成的任务
   await page.goto(`${url}#/chat`, 500);
   await page.run(`document.querySelector('details.ended-tasks')?.setAttribute('open', '')`);
