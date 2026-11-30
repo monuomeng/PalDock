@@ -46,6 +46,16 @@ describe('桌宠形象包（P4-05）', () => {
     expect(() => readAvatarPack(linked)).toThrow(/不是普通文件/);
   });
 
+  it('动作配图（P4-22）：可选，一起复制；不认识的动作拒绝', () => {
+    const source = pack({ name: '小橘', poses: { idle: 'idle.png' }, actions: { cheer: 'cheer.gif', sleep: 'sleep.png' } }, ['idle.png', 'cheer.gif', 'sleep.png']);
+    const root = tmp();
+    const info = importAvatar(source, root);
+    expect(info.actions).toEqual({ cheer: `avatars/${info.id}/cheer.gif`, sleep: `avatars/${info.id}/sleep.png` });
+    expect(readdirSync(join(root, info.id)).sort()).toEqual(['cheer.gif', 'idle.png', 'manifest.json', 'sleep.png']);
+    expect(importAvatar(pack({ name: 'x', poses: { idle: 'idle.png' } }), tmp()).actions).toEqual({});
+    expect(() => readAvatarPack(pack({ name: 'x', poses: { idle: 'idle.png' }, actions: { dance: 'idle.png' } }))).toThrow(/manifest\.json 不对/);
+  });
+
   it('坏掉的已导入形象在列表里跳过', () => {
     const root = tmp();
     mkdirSync(join(root, 'aaaaaaaaaaaa'));

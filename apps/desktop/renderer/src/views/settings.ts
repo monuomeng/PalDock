@@ -365,10 +365,12 @@ const PET_SIZE_LABEL: Record<PetSettings['size'], string> = { s: '小', m: '中'
 function petSection(desktop: DesktopView, act: Act): HTMLElement {
   const { pet, avatars } = desktop;
   const set = (change: Partial<PetSettings>) => act(() => bridge().setPet(change));
-  const check = (label: string, checked: boolean, key: 'enabled' | 'alwaysOnTop') =>
+  const check = (label: string, checked: boolean, key: 'enabled' | 'alwaysOnTop' | 'walk' | 'sounds') =>
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked, onchange: (e: Event) => void set({ [key]: (e.target as HTMLInputElement).checked })() }), label);
   const opacity = h('input', { type: 'range', min: 40, max: 100, step: 5, value: Math.round(pet.opacity * 100), 'aria-label': '透明度（不透明的百分比）' });
   opacity.addEventListener('change', () => void set({ opacity: Number(opacity.value) / 100 })());
+  const volume = h('input', { type: 'range', min: 0, max: 100, step: 10, value: Math.round(pet.volume * 100), disabled: !pet.sounds, 'aria-label': '音量（百分比）' });
+  volume.addEventListener('change', () => void set({ volume: Number(volume.value) / 100 })());
   const select = <T extends string>(label: string, current: T, options: [T, string][], onPick: (value: T) => void) => {
     const el = h('select', { 'aria-label': label }, ...options.map(([v, text]) => h('option', { value: v, selected: v === current }, text)));
     el.addEventListener('change', () => onPick(el.value as T));
@@ -394,6 +396,24 @@ function petSection(desktop: DesktopView, act: Act): HTMLElement {
     h(
       'div',
       { class: 'row' },
+      check('空闲时走动', pet.walk, 'walk'),
+      check('音效', pet.sounds, 'sounds'),
+      h('label', {}, '音量 ', volume),
+    ),
+    h(
+      'div',
+      { class: 'row' },
+      select(
+        '气泡停留',
+        String(pet.bubbleDwell),
+        [['auto', '按字数自动'], ...[5, 10, 20, 30, 60].map((n): [string, string] => [String(n), `${n} 秒`])],
+        (v) => void set({ bubbleDwell: v === 'auto' ? 'auto' : Number(v) })(),
+      ),
+      select('别的程序全屏时', pet.fullscreen, [['fade', '变淡'], ['hide', '隐藏'], ['none', '不管']], (fullscreen) => void set({ fullscreen })()),
+    ),
+    h(
+      'div',
+      { class: 'row' },
       select('形象', pet.avatar ?? '', [['', '自带的占位形象'], ...avatars.map((a): [string, string] => [a.id, a.name])], (id) => void set({ avatar: id || null })()),
       h('button', { type: 'button', onclick: importPack }, '导入形象包…'),
       pet.avatar ? h('button', { type: 'button', class: 'link', onclick: act(() => bridge().removeAvatar(pet.avatar!)) }, '删掉这个形象') : null,
@@ -402,8 +422,8 @@ function petSection(desktop: DesktopView, act: Act): HTMLElement {
     h(
       'p',
       { class: 'hint' },
-      `${desktop.shortcut.replace('CommandOrControl', 'Ctrl')} 随时叫出桌宠的输入框（桌宠关着时打开对话页）。拖动换位置，右键有菜单，双击打开主窗口。 `,
-      '形象包是一个文件夹：manifest.json 写名字和各姿态的图（png / gif / webp / svg，至少要有 idle），导入时复制一份。',
+      `${desktop.shortcut.replace('CommandOrControl', 'Ctrl')} 随时叫出桌宠的输入框（桌宠关着时打开对话页）。拖动换位置、甩一下会滑出去，戳它、摸头它有反应；鼠标停在身上出现说话、免打扰、穿透、隐藏四个按钮；右键有菜单，双击打开主窗口。鼠标穿透只在本次运行有效，托盘和右键菜单里能关。 `,
+      '形象包是一个文件夹：manifest.json 写名字和各姿态的图（png / gif / webp / svg，至少要有 idle），也可以在 actions 里给欢呼、担心、举手、被戳、开心、拎起、晕、打盹、睡着、走路、停下配图，导入时复制一份。',
     ),
   );
 }

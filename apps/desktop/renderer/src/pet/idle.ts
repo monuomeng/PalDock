@@ -1,0 +1,119 @@
+import type { AvatarInfo, PetActionName } from '../api.js';
+import type { PetPose } from './state.js';
+
+/**
+ * 桌宠此刻该做什么（P4-22）的唯一判断处：页面每秒调一次 decide()。
+ * 减少动画、锁屏、免打扰、开着气泡、在拖、别的程序全屏，都在这里一次性生效，各个动作不用各自判断。
+ */
+export interface IdleContext {
+  pose: PetPose;
+  locked: boolean;
+  bubbleOpen: boolean;
+  dragging: boolean;
+  fullscreen: boolean;
+  reducedMotion: boolean;
+  walkEnabled: boolean;
+  /** 窗口是否可见（全屏隐藏时不可见）。 */
+  visible: boolean;
+  /** 距离上一次「有动静」（事件、点击、鼠标靠近）多久，毫秒。 */
+  idleMs: number;
+}
+
+export type Vigil = 'awake' | 'doze' | 'sleep';
+
+export interface Decision {
+  vigil: Vigil;
+  /** 可以开始一次走动。 */
+  canWalk: boolean;
+  /** 要不要收光标位置（眼睛跟鼠标、靠近时醒来）。 */
+  track: boolean;
+  /** 可以眨眼、张望、伸懒腰这类小动作。 */
+  fidget: boolean;
+}
+
+export const DOZE_AFTER_MS = 3 * 60_000;
+export const SLEEP_AFTER_MS = 10 * 60_000;
+
+export function decide(c: IdleContext): Decision {
+  // 只有真正空闲时才会犯困；有任务在跑、在等你、出问题时一直醒着
+  const sleepy = c.pose === 'idle' || c.pose === 'dnd';
+  const vigil: Vigil = c.locked || (sleepy && c.idleMs >= SLEEP_AFTER_MS) ? 'sleep' : sleepy && c.idleMs >= DOZE_AFTER_MS ? 'doze' : 'awake';
+  const still = c.reducedMotion || c.locked || !c.visible || c.fullscreen;
+  return {
+    vigil,
+    canWalk: c.walkEnabled && !still && vigil === 'awake' && c.pose === 'idle' && !c.bubbleOpen && !c.dragging,
+    track: c.visible && !c.locked && !c.fullscreen,
+    fidget: !still && vigil === 'awake' && !c.dragging,
+  };
+}
+
+/** 随机数可注入（测试用固定序列）。 */
+export type Rng = () => number;
+const between = (rng: Rng, min: number, max: number) => min + rng() * (max - min);
+
+export const nextBlinkMs = (rng: Rng) => Math.round(between(rng, 3000, 7000));
+export const nextWalkMs = (rng: Rng) => Math.round(between(rng, 25_000, 70_000));
+/** 走多远：80–260 像素，方向随机；离左右边缘太近时往里走。 */
+export function walkDistance(rng: Rng, room: { left: number; right: number }): number {
+  const d = Math.round(between(rng, 80, 260));
+  const wantLeft = rng() < 0.5;
+  if (wantLeft && room.left >= d) return -d;
+  if (!wantLeft && room.right >= d) return d;
+  return room.left > room.right ? -Math.min(d, room.left) : Math.min(d, room.right);
+}
+
+/** 眼睛看向光标：瞳孔最多偏 max 像素（SVG 坐标）；光标就在眼前时不动。 */
+export function eyeOffset(cursor: { x: number; y: number }, center: { x: number; y: number }, max = 3): { dx: number; dy: number } {
+  const dx = cursor.x - center.x;
+  const dy = cursor.y - center.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 8) return { dx: 0, dy: 0 };
+  const k = Math.min(1, dist / 200) * max;
+  return { dx: Math.round((dx / dist) * k * 10) / 10, dy: Math.round((dy / dist) * k * 10) / 10 };
+}
+
+/** 气泡停留多久（毫秒）：自动按字数 8–40 秒，固定档按秒数。 */
+export function dwellMs(setting: 'auto' | number, textLength: number): number {
+  if (setting !== 'auto') return setting * 1000;
+  return Math.min(40_000, Math.max(8_000, 8_000 + textLength * 60));
+}
+
+/** 自带形象的脸（眼睛、嘴、角标）：动作优先，其次困意，最后姿态。 */
+export interface Face {
+  eyes: 'open' | 'closed' | 'cross' | 'happy' | 'dizzy';
+  mouth: 'smile' | 'frown' | 'o';
+  mark: 'sparkle' | 'sweat' | 'stars' | 'zzz' | 'none';
+  brows: boolean;
+}
+
+export function faceOf(pose: PetPose, action: PetActionName | null, vigil: Vigil): Face {
+  const face = (eyes: Face['eyes'], mouth: Face['mouth'], mark: Face['mark'] = 'none', brows = false): Face => ({ eyes, mouth, mark, brows });
+  switch (action) {
+    case 'cheer':
+      return face('happy', 'o', 'sparkle');
+    case 'happy':
+      return face('happy', 'smile', 'sparkle');
+    case 'poke':
+    case 'raise':
+    case 'lifted':
+      return face('open', 'o');
+    case 'worried':
+      return face('open', 'frown', 'sweat', true);
+    case 'dizzy':
+      return face('dizzy', 'frown', 'stars');
+    case 'halt':
+      return face('open', 'smile');
+    default:
+      break;
+  }
+  if (vigil !== 'awake') return face('closed', 'smile', 'zzz');
+  if (pose === 'error') return face('cross', 'frown');
+  if (pose === 'dnd') return face('closed', 'smile');
+  return face('open', 'smile');
+}
+
+/** 导入形象的图：动作或困意有配图就用，没有就用姿态的图。 */
+export function avatarSrc(avatar: Pick<AvatarInfo, 'poses' | 'actions'>, pose: PetPose, action: PetActionName | null, vigil: Vigil): string {
+  const state: PetActionName | null = action ?? (vigil === 'sleep' ? 'sleep' : vigil === 'doze' ? 'doze' : null);
+  return (state && avatar.actions[state]) || avatar.poses[pose];
+}

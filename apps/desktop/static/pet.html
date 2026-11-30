@@ -11,6 +11,7 @@
   </head>
   <body>
     <section id="bubble" class="bubble hit" hidden aria-label="桌宠气泡">
+      <button id="bubble-close" type="button" class="close" aria-label="收起气泡" title="收起">×</button>
       <ul id="bubble-lines" class="lines" aria-live="polite"></ul>
       <p id="bubble-answer" class="answer" aria-live="polite" hidden></p>
       <form id="quick" class="quick">
@@ -25,36 +26,90 @@
         <button id="open-main" type="button" class="link">打开主窗口</button>
       </div>
     </section>
-    <button id="pet" type="button" class="pet hit" data-pose="idle" aria-label="PalDock 桌宠：空闲。回车打开气泡，菜单键打开菜单" aria-controls="bubble" aria-expanded="false" aria-describedby="pose">
-      <img id="avatar" class="avatar" alt="" hidden />
-      <svg id="builtin" viewBox="0 0 120 120" aria-hidden="true">
-        <ellipse class="shadow" cx="60" cy="112" rx="30" ry="5" />
-        <g class="figure">
-          <line class="antenna" x1="60" y1="22" x2="60" y2="10" />
-          <circle class="antenna-tip" cx="60" cy="9" r="4" />
-          <rect class="body" x="22" y="22" width="76" height="78" rx="30" />
-          <rect class="face" x="32" y="38" width="56" height="36" rx="16" />
-          <g class="eyes open">
-            <circle cx="48" cy="56" r="5" />
-            <circle cx="72" cy="56" r="5" />
+    <button id="status" type="button" class="status hit" hidden aria-live="polite"></button>
+    <div class="stage">
+      <div id="hover" class="hover" hidden>
+        <button type="button" class="hover-btn hit left top" data-do="talk" aria-label="说话" title="说话">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v10H9l-5 4z" /></svg>
+        </button>
+        <button type="button" class="hover-btn hit left bottom" data-do="dnd" aria-label="免打扰" title="免打扰">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4a8 8 0 1 0 5 13A7 7 0 0 1 15 4z" /></svg>
+        </button>
+        <button type="button" class="hover-btn hit right top" data-do="through" aria-label="鼠标穿透" title="鼠标穿透（本次运行）">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3l12 9-5 1 3 6-2 1-3-6-4 4z" /></svg>
+        </button>
+        <button type="button" class="hover-btn hit right bottom" data-do="hide" aria-label="隐藏桌宠" title="隐藏桌宠（托盘里能再打开）">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12s3-6 9-6 9 6 9 6-3 6-9 6-9-6-9-6zM4 4l16 16" /></svg>
+        </button>
+      </div>
+      <button
+        id="pet"
+        type="button"
+        class="pet hit"
+        data-pose="idle"
+        data-eyes="open"
+        data-mouth="smile"
+        data-mark="none"
+        data-vigil="awake"
+        aria-label="PalDock 桌宠：空闲。回车打开气泡，菜单键打开菜单"
+        aria-controls="bubble"
+        aria-expanded="false"
+        aria-describedby="pose"
+      >
+        <img id="avatar" class="avatar" alt="" hidden />
+        <svg id="builtin" viewBox="0 0 120 120" aria-hidden="true">
+          <ellipse class="shadow" cx="60" cy="112" rx="30" ry="5" />
+          <g class="figure">
+            <g class="feet">
+              <ellipse class="foot left" cx="45" cy="102" rx="10" ry="6" />
+              <ellipse class="foot right" cx="75" cy="102" rx="10" ry="6" />
+            </g>
+            <ellipse class="arm left" cx="20" cy="68" rx="7" ry="12" />
+            <ellipse class="arm right" cx="100" cy="68" rx="7" ry="12" />
+            <line class="antenna" x1="60" y1="22" x2="60" y2="10" />
+            <circle class="antenna-tip" cx="60" cy="9" r="4" />
+            <rect class="body" x="22" y="22" width="76" height="78" rx="30" />
+            <rect class="face" x="32" y="38" width="56" height="36" rx="16" />
+            <g class="brows"><path d="M41 46l12 3M79 46l-12 3" /></g>
+            <g class="eyes open">
+              <g class="pupils">
+                <circle cx="48" cy="56" r="5" />
+                <circle cx="72" cy="56" r="5" />
+              </g>
+            </g>
+            <g class="eyes closed">
+              <path d="M42 57q6 4 12 0M66 57q6 4 12 0" />
+            </g>
+            <g class="eyes cross">
+              <path d="M44 52l8 8M52 52l-8 8M68 52l8 8M76 52l-8 8" />
+            </g>
+            <g class="eyes happy">
+              <path d="M42 59q6 -7 12 0M66 59q6 -7 12 0" />
+            </g>
+            <g class="eyes dizzy">
+              <circle cx="48" cy="56" r="5" />
+              <circle cx="48" cy="56" r="1.5" />
+              <circle cx="72" cy="56" r="5" />
+              <circle cx="72" cy="56" r="1.5" />
+            </g>
+            <path class="mouth smile" d="M53 66q7 5 14 0" />
+            <path class="mouth frown" d="M53 69q7 -5 14 0" />
+            <ellipse class="mouth o" cx="60" cy="68" rx="4" ry="4.5" />
+            <circle class="cheek" cx="38" cy="66" r="3" />
+            <circle class="cheek" cx="82" cy="66" r="3" />
           </g>
-          <g class="eyes closed">
-            <path d="M42 57q6 4 12 0M66 57q6 4 12 0" />
-          </g>
-          <g class="eyes cross">
-            <path d="M44 52l8 8M52 52l-8 8M68 52l8 8M76 52l-8 8" />
-          </g>
-          <path class="mouth" d="M53 66q7 5 14 0" />
-          <circle class="cheek" cx="38" cy="66" r="3" />
-          <circle class="cheek" cx="82" cy="66" r="3" />
-        </g>
-        <g class="mark mark-waiting"><circle cx="100" cy="22" r="11" /><path d="M100 15v8M100 27v1" /></g>
-        <g class="mark mark-thinking"><circle cx="90" cy="18" r="3" /><circle cx="100" cy="18" r="3" /><circle cx="110" cy="18" r="3" /></g>
-        <g class="mark mark-dnd"><text x="92" y="24">z</text><text x="102" y="14">z</text></g>
-        <g class="mark mark-busy"><circle cx="102" cy="22" r="8" /><path d="M102 10v4M102 30v4M90 22h4M110 22h4" /></g>
-        <g class="mark mark-error"><path d="M100 10l11 20H89z" /><path d="M100 17v6M100 26v1" /></g>
-      </svg>
-    </button>
+          <g class="mark mark-waiting"><circle cx="100" cy="22" r="11" /><path d="M100 15v8M100 27v1" /></g>
+          <g class="mark mark-thinking"><circle cx="90" cy="18" r="3" /><circle cx="100" cy="18" r="3" /><circle cx="110" cy="18" r="3" /></g>
+          <g class="mark mark-dnd"><path d="M38 40q22-26 44 0" /><rect x="30" y="38" width="10" height="16" rx="4" /><rect x="80" y="38" width="10" height="16" rx="4" /></g>
+          <g class="mark mark-busy"><circle cx="102" cy="22" r="8" /><path d="M102 10v4M102 30v4M90 22h4M110 22h4" /></g>
+          <g class="mark mark-error"><path d="M100 10l11 20H89z" /><path d="M100 17v6M100 26v1" /></g>
+          <g class="mark fx-sparkle"><path d="M14 20l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM104 8l1.5 4 4 1.5-4 1.5-1.5 4-1.5-4-4-1.5 4-1.5z" /></g>
+          <g class="mark fx-sweat"><path d="M92 34q5 8 0 11q-5 -3 0 -11z" /></g>
+          <g class="mark fx-stars"><g class="orbit"><circle cx="40" cy="14" r="3" /><circle cx="80" cy="14" r="3" /><circle cx="60" cy="6" r="3" /></g></g>
+          <g class="mark fx-zzz"><text x="90" y="26">z</text><text x="100" y="16">z</text><text x="108" y="8">z</text></g>
+        </svg>
+      </button>
+    </div>
     <p id="pose" class="sr-only" role="status" aria-live="polite"></p>
     <script type="module" src="app/pet/main.js"></script>
   </body>

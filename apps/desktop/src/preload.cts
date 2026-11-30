@@ -39,5 +39,13 @@ contextBridge.exposeInMainWorld('paldock', {
     onSettings: (listener: Listener) => subscribe('paldock:pet:settings', listener),
     onInterrupt: (listener: Listener) => subscribe('paldock:pet:interrupt', listener),
     onSummon: (listener: Listener) => subscribe('paldock:pet:summon', listener),
+    walk: (dx: number) => ipcRenderer.send('paldock:pet:walk', dx),
+    fling: (vx: number, vy: number) => ipcRenderer.send('paldock:pet:fling', vx, vy),
+    halt: () => ipcRenderer.send('paldock:pet:halt'),
+    track: (on: boolean) => ipcRenderer.send('paldock:pet:track', on),
+    toggle: (what: 'clickThrough' | 'hide') => ipcRenderer.send('paldock:pet:toggle', what),
+    onCursor: (listener: Listener) => subscribe('paldock:pet:cursor', listener),
+    onWalked: (listener: Listener) => subscribe('paldock:pet:walked', listener),
+    onLanded: (listener: Listener) => subscribe('paldock:pet:landed', listener),
   },
 });

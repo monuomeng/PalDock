@@ -75,9 +75,10 @@ function updatePet(change: PetUpdate): void {
 const avatarsDir = () => join(app.getPath('userData'), 'avatars');
 
 /** 桌宠页面要的：大小、减少动画、形象（导入的找不到了就回到自带的）。 */
-function petView(): PetView {
-  const avatar = settings.pet.avatar ? loadAvatar(avatarsDir(), settings.pet.avatar) : null;
-  return { size: settings.pet.size, reducedMotion: settings.pet.reducedMotion, avatar, locked };
+function petView(): Omit<PetView, 'clickThrough' | 'fullscreen'> {
+  const p = settings.pet;
+  const avatar = p.avatar ? loadAvatar(avatarsDir(), p.avatar) : null;
+  return { size: p.size, reducedMotion: p.reducedMotion, avatar, locked, walk: p.walk, sounds: p.sounds, volume: p.volume, bubbleDwell: p.bubbleDwell };
 }
 
 /** 现在是否锁屏；变了就推给桌宠（锁屏时气泡整个不露正文）。 */
@@ -336,6 +337,8 @@ async function boot(): Promise<void> {
     setFocus,
     pet: () => settings.pet.enabled,
     togglePet: () => updatePet({ enabled: !settings.pet.enabled }),
+    petClickThrough: () => !!pet?.clickThroughOn,
+    togglePetClickThrough: () => pet?.setClickThrough(!pet.clickThroughOn),
   });
   pet = new PetWindow(PET_URL, join(here, 'preload.cjs'), {
     settings: () => settings.pet,
@@ -343,6 +346,7 @@ async function boot(): Promise<void> {
     open: showWindow,
     focusItem: () => focusMenuItem(focus, setFocus),
     view: petView,
+    clickThroughChanged: () => tray?.rebuildMenu(),
   });
   pet.apply();
   // 被别的程序占了就算了，设置页照样写着；用托盘和主窗口也能做同样的事

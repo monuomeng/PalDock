@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clampTo, DEFAULT_PET, PetSettings, petWindowSize, placePet, rememberPosition } from './pet.js';
+import { clampTo, DEFAULT_PET, PetSettings, petWindowSize, placePet, rememberPosition, simulateFling, travelBounds, walkFrames } from './pet.js';
 
 const primary = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } };
 const second = { id: 2, workArea: { x: 1920, y: 0, width: 2560, height: 1400 } };
@@ -27,5 +27,40 @@ describe('设置页改桌宠（P4-05）', () => {
     expect(PetChange.safeParse({ opacity: 0.1 }).success).toBe(false);
     expect(PetChange.safeParse({ avatar: '../x' }).success).toBe(false);
     expect(PetChange.safeParse({ positions: {} }).success).toBe(false);
+  });
+});
+
+describe('走动、甩出去（P4-22）', () => {
+  const bounds = travelBounds(primary.workArea, size);
+
+  it('新设置项的默认值；坏值回到默认', () => {
+    expect(DEFAULT_PET).toMatchObject({ walk: true, sounds: false, volume: 0.5, bubbleDwell: 'auto', fullscreen: 'fade' });
+    expect(PetSettings.parse({ volume: 9, bubbleDwell: 999, fullscreen: 'x' })).toMatchObject({ volume: 0.5, bubbleDwell: 'auto', fullscreen: 'fade' });
+  });
+
+  it('设置页能改新几项', async () => {
+    const { PetChange } = await import('./pet.js');
+    expect(PetChange.safeParse({ walk: false, sounds: true, volume: 0.3, bubbleDwell: 20, fullscreen: 'hide' }).success).toBe(true);
+    expect(PetChange.safeParse({ bubbleDwell: 2 }).success).toBe(false);
+  });
+
+  it('活动范围是整个窗口留在工作区里', () => {
+    expect(bounds).toEqual({ minX: 0, maxX: 1600, minY: 0, maxY: 620 });
+  });
+
+  it('走动每帧最多 3 像素，夹在范围内', () => {
+    expect(walkFrames(100, 110, bounds)).toEqual([103, 106, 109, 110]);
+    expect(walkFrames(1590, 2000, bounds)).toEqual([1593, 1596, 1599, 1600]);
+    expect(walkFrames(1600, 2000, bounds)).toEqual([]);
+  });
+
+  it('甩出去：滑行减速、碰边反弹且不出界，撞得重时报撞击速度', () => {
+    const soft = simulateFling({ x: 800, y: 300, vx: 0.5, vy: 0 }, bounds);
+    expect(soft.impact).toBe(0);
+    expect(soft.frames.at(-1)!.x).toBeGreaterThan(800);
+    const hard = simulateFling({ x: 1500, y: 300, vx: 10, vy: 0 }, bounds);
+    expect(hard.impact).toBeGreaterThanOrEqual(1.5);
+    expect(hard.frames.every((f) => f.x >= 0 && f.x <= 1600 && f.y >= 0 && f.y <= 620)).toBe(true);
+    expect(hard.frames.length).toBeLessThanOrEqual(125);
   });
 });

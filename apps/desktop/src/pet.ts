@@ -22,6 +22,15 @@ const fields = {
   reducedMotion: z.enum(['system', 'always']),
   /** 换形象（P4-05）：导入的形象包编号；null 为自带的占位形象。 */
   avatar: z.string().regex(AVATAR_ID).nullable(),
+  /** 空闲时沿当前高度左右走一走（P4-22）。 */
+  walk: z.boolean(),
+  /** 音效（P4-22）：完成、提醒、互动三种短音；免打扰和锁屏时不响。 */
+  sounds: z.boolean(),
+  volume: z.number().min(0).max(1),
+  /** 气泡停留：auto 按字数（8–40 秒），数字为固定秒数（P4-22）。 */
+  bubbleDwell: z.union([z.literal('auto'), z.number().int().min(5).max(60)]),
+  /** 别的程序全屏时（P4-22，Windows）：变淡、隐藏或不管。 */
+  fullscreen: z.enum(['fade', 'hide', 'none']),
 };
 
 export const PetSettings = z.object({
@@ -34,6 +43,11 @@ export const PetSettings = z.object({
   positions: z.record(z.string(), z.object({ x: z.number(), y: z.number() })).catch({}),
   reducedMotion: fields.reducedMotion.catch('system'),
   avatar: fields.avatar.catch(null),
+  walk: fields.walk.catch(true),
+  sounds: fields.sounds.catch(false),
+  volume: fields.volume.catch(0.5),
+  bubbleDwell: fields.bubbleDwell.catch('auto'),
+  fullscreen: fields.fullscreen.catch('fade'),
 });
 export type PetSettings = z.infer<typeof PetSettings>;
 export const DEFAULT_PET: PetSettings = PetSettings.parse({});
@@ -48,6 +62,14 @@ export interface PetView {
   avatar: AvatarInfo | null;
   /** 锁着屏：气泡只说有事，不露任何标题和正文（Codex 复核 P1）。 */
   locked: boolean;
+  walk: boolean;
+  sounds: boolean;
+  volume: number;
+  bubbleDwell: PetSettings['bubbleDwell'];
+  /** 鼠标穿透（P4-22）：只在本次运行有效，不存。 */
+  clickThrough: boolean;
+  /** 别的程序正全屏盖着桌宠所在的屏（P4-22）。 */
+  fullscreen: boolean;
 }
 
 /** 一次修改：给了的项才改（undefined 也算没给）。 */
@@ -96,3 +118,62 @@ export function rememberPosition(positions: PetSettings['positions'], displayId:
   return Object.fromEntries([...rest.slice(-7), [String(displayId), { x: Math.round(pos.x), y: Math.round(pos.y) }]]);
 }
 
+
+/** 桌宠窗口所在显示器的工作区里，窗口能去的范围（整个窗口留在工作区内）。走动和甩出去都夹在这里面。 */
+export function travelBounds(area: DisplayArea['workArea'], size: { width: number; height: number }): { minX: number; maxX: number; minY: number; maxY: number } {
+  return { minX: area.x, maxX: Math.max(area.x, area.x + area.width - size.width), minY: area.y, maxY: Math.max(area.y, area.y + area.height - size.height) };
+}
+
+export interface Fling {
+  x: number;
+  y: number;
+  /** 像素 / 毫秒。 */
+  vx: number;
+  vy: number;
+}
+
+/**
+ * 甩出去（P4-22）：按松手时的速度滑行，摩擦减速，碰到工作区边缘反弹（损失一半速度）。
+ * 返回每一帧的位置和最大的一次撞击速度（页面据此决定要不要晕）。纯函数，帧间隔固定 16 毫秒，最多 2 秒。
+ */
+export function simulateFling(start: Fling, bounds: ReturnType<typeof travelBounds>): { frames: { x: number; y: number }[]; impact: number } {
+  const DT = 16;
+  const FRICTION = 0.93;
+  const clampSpeed = (v: number) => Math.max(-4, Math.min(4, v));
+  let { x, y } = start;
+  let vx = clampSpeed(start.vx);
+  let vy = clampSpeed(start.vy);
+  let impact = 0;
+  const frames: { x: number; y: number }[] = [];
+  for (let i = 0; i < 125 && Math.hypot(vx, vy) > 0.05; i++) {
+    x += vx * DT;
+    y += vy * DT;
+    if (x < bounds.minX || x > bounds.maxX) {
+      impact = Math.max(impact, Math.abs(vx));
+      x = Math.min(Math.max(x, bounds.minX), bounds.maxX);
+      vx = -vx * 0.5;
+    }
+    if (y < bounds.minY || y > bounds.maxY) {
+      impact = Math.max(impact, Math.abs(vy));
+      y = Math.min(Math.max(y, bounds.minY), bounds.maxY);
+      vy = -vy * 0.5;
+    }
+    vx *= FRICTION;
+    vy *= FRICTION;
+    frames.push({ x: Math.round(x), y: Math.round(y) });
+  }
+  return { frames, impact };
+}
+
+/** 走动（P4-22）：从 from 走到 to（夹在范围内），每帧最多 speed 像素；返回各帧横坐标。 */
+export function walkFrames(from: number, to: number, bounds: Pick<ReturnType<typeof travelBounds>, 'minX' | 'maxX'>, speed = 3): number[] {
+  const target = Math.round(Math.min(Math.max(to, bounds.minX), bounds.maxX));
+  const frames: number[] = [];
+  let x = from;
+  while (Math.abs(target - x) > speed) {
+    x += Math.sign(target - x) * speed;
+    frames.push(Math.round(x));
+  }
+  if (frames.at(-1) !== target && target !== from) frames.push(target);
+  return frames;
+}

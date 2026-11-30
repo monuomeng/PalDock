@@ -37,6 +37,16 @@ interface Bridge {
     onInterrupt(listener: (event: Extract<EphemeralEvent, { type: 'delivery.interrupt' }> & { link: string }) => void): () => void;
     /** 快捷键叫出来：打开气泡、焦点到输入框。 */
     onSummon(listener: () => void): () => void;
+    /** P4-22：走 dx 像素、按速度（像素 / 毫秒）甩出去、停下；主进程夹在工作区里逐帧挪窗口。 */
+    walk(dx: number): void;
+    fling(vx: number, vy: number): void;
+    halt(): void;
+    /** 要不要每秒 8 次收到光标位置（相对窗口左上角）。 */
+    track(on: boolean): void;
+    toggle(what: 'clickThrough' | 'hide'): void;
+    onCursor(listener: (at: { x: number; y: number }) => void): () => void;
+    onWalked(listener: () => void): () => void;
+    onLanded(listener: (result: { impact: number }) => void): () => void;
   };
 }
 
@@ -51,13 +61,21 @@ export interface PetSettings {
   alwaysOnTop: boolean;
   reducedMotion: 'system' | 'always';
   avatar: string | null;
+  walk: boolean;
+  sounds: boolean;
+  volume: number;
+  bubbleDwell: 'auto' | number;
+  fullscreen: 'fade' | 'hide' | 'none';
 }
+/** 一次性动作（P4-22）；形象包可以给其中任意几个配图，缺的用当前姿态的图。 */
+export type PetActionName = 'cheer' | 'worried' | 'raise' | 'poke' | 'happy' | 'lifted' | 'dizzy' | 'doze' | 'sleep' | 'walk' | 'halt';
 export interface AvatarInfo {
   id: string;
   name: string;
   author: string | null;
   license: string | null;
   poses: Record<PetPoseName, string>;
+  actions: Partial<Record<PetActionName, string>>;
 }
 /** 桌宠页面的显示设置。 */
 export interface PetView {
@@ -66,6 +84,12 @@ export interface PetView {
   avatar: AvatarInfo | null;
   /** 锁着屏：气泡只说有事，不露任何标题和正文。 */
   locked: boolean;
+  walk: boolean;
+  sounds: boolean;
+  volume: number;
+  bubbleDwell: PetSettings['bubbleDwell'];
+  clickThrough: boolean;
+  fullscreen: boolean;
 }
 export interface DesktopView {
   lifecycle: LifecycleMode;

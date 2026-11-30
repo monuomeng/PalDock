@@ -23,6 +23,7 @@
 }
 html,
 body {
+  --stage-pad: 44px;
   margin: 0;
   height: 100%;
   background: transparent;
@@ -68,48 +69,116 @@ body.size-l { --pet-size: 220px; }
 .face { fill: var(--face); }
 .antenna { stroke: var(--body-dark); stroke-width: 3; stroke-linecap: round; }
 .antenna-tip { fill: var(--accent); }
-.eyes circle { fill: var(--ink); }
-.eyes path, .mouth { fill: none; stroke: var(--ink); stroke-width: 3; stroke-linecap: round; }
+.pupils circle { fill: var(--ink); }
 .cheek { fill: #f08f7a; opacity: 0.6; }
 .figure { transform-origin: 60px 100px; transform-box: view-box; }
 
-/* 每种姿态只显示自己的眼睛和角标 */
-.eyes.closed, .eyes.cross, .mark { display: none; }
-[data-pose="dnd"] .eyes.open, [data-pose="error"] .eyes.open { display: none; }
-[data-pose="dnd"] .eyes.closed, [data-pose="error"] .eyes.cross { display: inline; }
+/* 脸（P4-22）：眼睛、嘴、动作角标由页面按「动作 > 困意 > 姿态」算好写在 data-* 上 */
+.eyes, .mouth, .brows, .mark { display: none; }
+[data-eyes="open"] .eyes.open,
+[data-eyes="closed"] .eyes.closed,
+[data-eyes="cross"] .eyes.cross,
+[data-eyes="happy"] .eyes.happy,
+[data-eyes="dizzy"] .eyes.dizzy,
+[data-mouth="smile"] .mouth.smile,
+[data-mouth="frown"] .mouth.frown,
+[data-mouth="o"] .mouth.o,
+[data-brows] .brows { display: inline; }
 [data-pose="waiting"] .mark-waiting,
 [data-pose="thinking"] .mark-thinking,
 [data-pose="dnd"] .mark-dnd,
 [data-pose="busy"] .mark-busy,
-[data-pose="error"] .mark-error { display: inline; }
+[data-pose="error"] .mark-error,
+[data-mark="sparkle"] .fx-sparkle,
+[data-mark="sweat"] .fx-sweat,
+[data-mark="stars"] .fx-stars,
+[data-mark="zzz"] .fx-zzz { display: inline; }
+/* 做动作时姿态角标让位 */
+.pet[data-action] .mark-waiting, .pet[data-action] .mark-busy, .pet[data-action] .mark-thinking { display: none; }
 
+.eyes.cross path, .eyes.happy path, .eyes.closed path, .mouth.smile, .mouth.frown, .brows path { fill: none; stroke: var(--ink); stroke-width: 3; stroke-linecap: round; }
+.eyes.dizzy circle { fill: none; stroke: var(--ink); stroke-width: 2; }
+.mouth.o { fill: var(--ink); }
+.pupils { transform: translate(var(--ex, 0px), var(--ey, 0px)); transition: transform 0.15s ease-out; }
+.pet.blink .eyes.open { transform: scaleY(0.12); transform-origin: 60px 56px; transform-box: view-box; }
+.feet .foot { fill: var(--body-dark); }
+.arm { fill: var(--body); stroke: var(--body-dark); stroke-width: 3; transform-box: view-box; }
+.arm.left { transform-origin: 24px 60px; }
+.arm.right { transform-origin: 96px 60px; }
 .mark-waiting circle { fill: var(--warn); }
 .mark-waiting path, .mark-error path:last-child { stroke: #fff; stroke-width: 3; stroke-linecap: round; }
 .mark-thinking circle { fill: var(--accent); }
-.mark-dnd text { fill: var(--quiet); font: 700 14px sans-serif; }
+.mark-dnd path { fill: none; stroke: var(--quiet); stroke-width: 4; stroke-linecap: round; }
+.mark-dnd rect { fill: var(--quiet); }
 .mark-busy circle { fill: none; stroke: var(--accent); stroke-width: 3; }
 .mark-busy path { stroke: var(--accent); stroke-width: 3; stroke-linecap: round; }
 .mark-error path:first-child { fill: var(--danger); }
+.fx-sparkle path { fill: #f5c542; }
+.fx-sweat path { fill: #7cc4e8; }
+.fx-stars circle { fill: #f5c542; }
+.fx-zzz text { fill: var(--quiet); font: 700 12px sans-serif; }
 [data-pose="error"] .body { fill: #e6b3a3; stroke: var(--danger); }
-[data-pose="error"] .mouth { transform: scaleY(-1); transform-origin: 60px 68px; transform-box: view-box; }
 [data-pose="dnd"] .body { fill: #e3cfb4; }
 [data-pose="dnd"] .antenna-tip { fill: var(--quiet); }
 
-/* 动作：都很轻，不在免打扰时闹腾 */
+/* 姿态的持续动作：都很轻，不在免打扰时闹腾 */
 [data-pose="idle"] .figure { animation: breathe 4s ease-in-out infinite; }
 [data-pose="busy"] .figure { animation: bob 1.2s ease-in-out infinite; }
 [data-pose="busy"] .mark-busy { animation: spin 3s linear infinite; transform-origin: 102px 22px; transform-box: view-box; }
 [data-pose="thinking"] .mark-thinking circle { animation: blink 1.4s ease-in-out infinite; }
 [data-pose="thinking"] .mark-thinking circle:nth-child(2) { animation-delay: 0.2s; }
 [data-pose="thinking"] .mark-thinking circle:nth-child(3) { animation-delay: 0.4s; }
+[data-pose="thinking"] .arm.right { transform: rotate(-35deg) translate(-6px, -4px); }
 [data-pose="waiting"] .figure { animation: hop 2.4s ease-in-out infinite; }
 [data-pose="dnd"] .figure { animation: breathe 6s ease-in-out infinite; }
-[data-pose="dnd"] .mark-dnd text { animation: float 3s ease-in-out infinite; }
 [data-pose="error"] .figure { animation: shake 0.5s ease-in-out 2; }
+
+/* 困意（P4-22）：坐下打盹、睡着 */
+.pet[data-vigil="doze"] .figure { animation: breathe 5s ease-in-out infinite; transform: translateY(4px) scale(1.03, 0.95); }
+.pet[data-vigil="sleep"] .figure { animation: breathe 6s ease-in-out infinite; transform: translateY(8px) scale(1.06, 0.9); }
+.pet[data-vigil="doze"] .feet, .pet[data-vigil="sleep"] .feet { opacity: 0; }
+.fx-zzz text { animation: float 3s ease-in-out infinite; }
+.fx-zzz text:nth-child(2) { animation-delay: 0.5s; }
+.fx-zzz text:nth-child(3) { animation-delay: 1s; }
+
+/* 一次性动作（P4-22）：data-action 写在 .pet 上，放完由页面摘掉 */
+.pet[data-action="cheer"] .figure { animation: jump 0.6s ease-out 3; }
+.pet[data-action="cheer"] .arm, .pet[data-action="raise"] .arm.right, .pet[data-action="lifted"] .arm { animation: none; }
+/* 手臂画在身体后面，举起时要朝外斜，不然被身体挡住 */
+.pet[data-action="cheer"] .arm.left, .pet[data-action="lifted"] .arm.left { transform: rotate(125deg); }
+.pet[data-action="cheer"] .arm.right, .pet[data-action="lifted"] .arm.right { transform: rotate(-125deg); }
+.pet[data-action="raise"] .arm.right { transform: rotate(-120deg); }
+.pet[data-action="raise"] .figure { animation: hop 1.6s ease-in-out 1; }
+.pet[data-action="worried"] .figure { animation: tremble 0.25s ease-in-out 6; }
+.pet[data-action="worried"] .arm { transform: translateY(-4px); }
+.pet[data-action="poke"] .figure { animation: poke 0.5s ease-out 1; }
+.pet[data-action="happy"] .figure { animation: wiggle 0.4s ease-in-out 4; }
+.pet[data-action="happy"] .cheek { opacity: 1; }
+.pet[data-action="dizzy"] .figure { animation: wobble 1.1s ease-in-out 2; }
+.pet[data-action="dizzy"] .orbit { animation: spin 1s linear infinite; transform-origin: 60px 14px; transform-box: view-box; }
+.pet[data-action="halt"] .figure { transform: scale(0.96, 1.05); }
+.pet[data-action="halt"] .arm { transform: translateY(6px); }
+.pet[data-action="lifted"] .figure { animation: dangle 1.2s ease-in-out infinite; transform-origin: 60px 10px; }
+.pet[data-action="lifted"] .feet { transform: translateY(6px); transform-box: view-box; }
+.pet[data-action="lifted"] .shadow { transform: scale(0.5); transform-origin: 60px 112px; transform-box: view-box; opacity: 0.5; }
+.pet[data-action="walk"] .figure { animation: gait 0.5s ease-in-out infinite; }
+.pet[data-action="walk"] .foot.left { animation: step 0.5s ease-in-out infinite; }
+.pet[data-action="walk"] .foot.right { animation: step 0.5s ease-in-out infinite reverse; }
+.pet[data-face="left"] svg { transform: scaleX(-1); }
+.pet.stretch .figure { animation: stretch 1.2s ease-in-out 1; }
 
 @keyframes breathe { 50% { transform: scale(1.02, 0.98); } }
 @keyframes bob { 50% { transform: translateY(-4px); } }
 @keyframes hop { 0%, 70%, 100% { transform: none; } 80% { transform: translateY(-10px); } 90% { transform: translateY(0) scale(1.04, 0.96); } }
+@keyframes jump { 0% { transform: none; } 40% { transform: translateY(-16px) scale(0.96, 1.05); } 80% { transform: translateY(0) scale(1.06, 0.94); } 100% { transform: none; } }
+@keyframes poke { 0% { transform: scale(1.08, 0.9); } 50% { transform: translateY(-8px); } 100% { transform: none; } }
+@keyframes wiggle { 25% { transform: rotate(-5deg); } 75% { transform: rotate(5deg); } }
+@keyframes tremble { 25% { transform: translateX(-1.5px); } 75% { transform: translateX(1.5px); } }
+@keyframes wobble { 25% { transform: rotate(-10deg); } 75% { transform: rotate(10deg); } }
+@keyframes dangle { 50% { transform: rotate(8deg); } 0%, 100% { transform: rotate(-8deg); } }
+@keyframes gait { 50% { transform: translateY(-3px); } }
+@keyframes step { 50% { transform: translateY(-4px); } }
+@keyframes stretch { 40% { transform: scale(0.95, 1.1); } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes blink { 50% { opacity: 0.25; } }
 @keyframes float { 50% { transform: translateY(-4px); opacity: 0.6; } }
@@ -171,3 +240,70 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
 .actions { display: flex; justify-content: space-between; margin-top: 6px; }
 .link { border: 0; background: none; padding: 0; color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* P4-22：舞台（身体 + 两侧悬停按钮）、状态气泡、气泡的关闭按钮、穿透时变淡 */
+.stage { position: relative; padding: 0 var(--stage-pad); }
+.hover { position: absolute; inset: 0; pointer-events: none; }
+.hover-btn {
+  position: absolute;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.16);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+  pointer-events: auto;
+  animation: pop 0.18s ease-out;
+}
+.hover-btn svg { width: 16px; height: 16px; fill: none; stroke: var(--ink); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.hover-btn[aria-pressed="true"] { background: var(--accent); }
+.hover-btn[aria-pressed="true"] svg { stroke: #fff; }
+.hover-btn.left { left: 4px; }
+.hover-btn.right { right: 4px; }
+.hover-btn.top { top: 22%; }
+.hover-btn.bottom { top: 52%; }
+@keyframes pop { from { transform: scale(0.4); opacity: 0; } }
+.status {
+  max-width: calc(100% - 24px);
+  margin: 0 0 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.4;
+  font-family: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);
+  cursor: pointer;
+}
+.status[data-tone="wait"] { border-color: var(--warn); }
+.status[data-tone="work"] { border-color: var(--accent); }
+.status[data-tone="quiet"] { color: var(--quiet); }
+.bubble { position: relative; }
+.bubble > .lines { padding-right: 18px; }
+.close {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1;
+  font-family: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+.typing { cursor: pointer; }
+body.ghost .stage { opacity: 0.3; transition: opacity 0.2s; }

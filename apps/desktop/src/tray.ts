@@ -16,6 +16,9 @@ export interface TrayActions {
   /** 桌宠开着没有；点了切换。 */
   pet(): boolean;
   togglePet(): void;
+  /** 桌宠的鼠标穿透（P4-22）：穿透时点不到桌宠本身，托盘这里能关。 */
+  petClickThrough(): boolean;
+  togglePetClickThrough(): void;
 }
 
 const FOCUS_CHOICES = [
@@ -60,6 +63,7 @@ export class AppTray {
         { type: 'separator' },
         focusMenuItem(this.actions.focus(), this.actions.setFocus),
         { label: '显示桌宠', type: 'checkbox', checked: this.actions.pet(), click: () => this.actions.togglePet() },
+        ...(this.actions.pet() ? [{ label: '桌宠鼠标穿透', type: 'checkbox' as const, checked: this.actions.petClickThrough(), click: () => this.actions.togglePetClickThrough() }] : []),
         { type: 'separator' },
         ...LIFECYCLE_MODES.map((mode) => ({
           label: MODE_LABEL[mode],

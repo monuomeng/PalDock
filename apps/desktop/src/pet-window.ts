@@ -1,5 +1,6 @@
 import { BrowserWindow, ipcMain, Menu, screen, type IpcMainEvent, type MenuItemConstructorOptions } from 'electron';
-import { clampTo, petWindowSize, placePet, rememberPosition, type PetSettings, type PetUpdate, type PetView } from './pet.js';
+import { coversDisplay, FullscreenWatch, type Foreground } from './fullscreen-watch.js';
+import { clampTo, petWindowSize, placePet, rememberPosition, simulateFling, travelBounds, walkFrames, type PetSettings, type PetUpdate, type PetView } from './pet.js';
 import { lockDown, secureWebPreferences } from './secure-window.js';
 
 export interface PetActions {
@@ -10,19 +11,35 @@ export interface PetActions {
   open(hash?: string): void;
   /** 右键菜单里的免打扰一项（和托盘共用）。 */
   focusItem(): MenuItemConstructorOptions;
-  /** 页面要的显示设置（大小、减少动画、形象）。 */
-  view(): PetView;
+  /** 页面要的显示设置（大小、减少动画、形象、锁屏）；穿透和全屏由这里补上。 */
+  view(): Omit<PetView, 'clickThrough' | 'fullscreen'>;
+  /** 穿透开关变了（托盘菜单跟着刷新）。 */
+  clickThroughChanged(): void;
 }
+
+/** 全屏时变淡到这个不透明度（P4-22）。 */
+const FULLSCREEN_OPACITY = 0.35;
 
 /**
  * 桌宠窗口（P4-03）：透明、无边框、不进任务栏，默认置顶。
  * 页面和管理窗口同源（paldock://app/pet.html），用同一个 preload；桌宠专用的 IPC 只认这个窗口发来的。
  * 透明的地方鼠标穿透：页面告诉主进程指针是否在身体或气泡上，不在时 setIgnoreMouseEvents(true, forward)。
  * 拖动由页面算屏幕坐标，主进程挪窗口；松手后按所在显示器记位置。
+ * P4-22：走动、甩出去由页面发起、这里按工作区夹住并逐帧挪窗口；页面需要时（眼睛跟鼠标、穿透时让开）每秒 8 次推光标位置；
+ * 鼠标穿透只在本次运行有效；Windows 上别的程序全屏时按设置变淡或隐藏。
  */
 export class PetWindow {
   private window: BrowserWindow | undefined;
   private readonly handlers: [string, (event: IpcMainEvent, ...args: unknown[]) => void][];
+  /** 正在走或在滑行的逐帧计时器。 */
+  private motion: NodeJS.Timeout | undefined;
+  private cursorTimer: NodeJS.Timeout | undefined;
+  private lastCursor = '';
+  private crashes: number[] = [];
+  private ready = false;
+  private clickThrough = false;
+  private fullscreen = false;
+  private readonly watch = new FullscreenWatch((fg) => this.onForeground(fg));
 
   constructor(
     private readonly url: string,
@@ -31,7 +48,18 @@ export class PetWindow {
   ) {
     this.handlers = [
       ['paldock:pet:hit', (_e, over) => this.window?.setIgnoreMouseEvents(over !== true, { forward: true })],
-      ['paldock:pet:move', (_e, x, y) => typeof x === 'number' && typeof y === 'number' && this.window?.setPosition(Math.round(x), Math.round(y))],
+      [
+        'paldock:pet:move',
+        (_e, x, y) => {
+          this.halt();
+          if (typeof x === 'number' && typeof y === 'number') this.window?.setPosition(Math.round(x), Math.round(y));
+        },
+      ],
+      ['paldock:pet:walk', (_e, dx) => typeof dx === 'number' && Number.isFinite(dx) && this.walk(dx)],
+      ['paldock:pet:fling', (_e, vx, vy) => typeof vx === 'number' && typeof vy === 'number' && Number.isFinite(vx) && Number.isFinite(vy) && this.fling(vx, vy)],
+      ['paldock:pet:halt', () => this.halt()],
+      ['paldock:pet:track', (_e, on) => this.track(on === true)],
+      ['paldock:pet:toggle', (_e, what) => (what === 'clickThrough' ? this.setClickThrough(!this.clickThrough) : what === 'hide' ? this.actions.update({ enabled: false }) : undefined)],
       ['paldock:pet:moved', () => this.remember()],
       ['paldock:pet:menu', () => this.menu()],
       ['paldock:pet:open', (_e, hash) => this.actions.open(typeof hash === 'string' && hash.startsWith('#') ? hash : undefined)],
@@ -59,12 +87,110 @@ export class PetWindow {
       this.window.setBounds({ x: Math.round(old.x + (old.width - size.width) / 2), y: old.y + old.height - size.height, ...size });
     }
     this.style(pet);
-    this.send('paldock:pet:settings', this.actions.view());
+    this.send('paldock:pet:settings', this.view());
+  }
+
+  /** 页面要的显示设置，加上只在本次运行有效的穿透和全屏状态。 */
+  view(): PetView {
+    return { ...this.actions.view(), clickThrough: this.clickThrough, fullscreen: this.fullscreen };
+  }
+
+  /** 鼠标穿透（P4-22）：悬停按钮、右键菜单、托盘都走这里；重启后恢复成关。 */
+  setClickThrough(on: boolean): void {
+    this.clickThrough = on;
+    if (on) this.window?.setIgnoreMouseEvents(true, { forward: true });
+    this.send('paldock:pet:settings', this.view());
+    this.actions.clickThroughChanged();
+  }
+
+  get clickThroughOn(): boolean {
+    return this.clickThrough;
   }
 
   private style(pet: PetSettings): void {
-    this.window?.setOpacity(pet.opacity);
-    this.window?.setAlwaysOnTop(pet.alwaysOnTop, 'floating');
+    if (!this.window || this.window.isDestroyed()) return;
+    // 只在要用时观察前台窗口：锁屏、设成「不管」时停掉小助手，也不再算全屏
+    if (pet.fullscreen !== 'none' && !this.actions.view().locked) this.watch.start();
+    else {
+      this.watch.stop();
+      this.fullscreen = false;
+    }
+    const hide = this.fullscreen && pet.fullscreen === 'hide';
+    this.window.setOpacity(this.fullscreen && pet.fullscreen === 'fade' ? Math.min(pet.opacity, FULLSCREEN_OPACITY) : pet.opacity);
+    this.window.setAlwaysOnTop(pet.alwaysOnTop, 'floating');
+    // 窗口第一次显示（ready-to-show）之前不动它，免得没画好就露出来
+    if (this.ready && hide && this.window.isVisible()) this.window.hide();
+    else if (this.ready && !hide && !this.window.isVisible()) this.window.showInactive();
+  }
+
+  /** 前台窗口变了：盖满桌宠所在的屏就算全屏（坐标从物理像素换算成 DIP）。 */
+  private onForeground(fg: Foreground | null): void {
+    let next = false;
+    if (fg && this.window && !this.window.isDestroyed()) {
+      const rect = process.platform === 'win32' ? screen.screenToDipRect(null, fg.rect) : fg.rect;
+      next = coversDisplay({ ...fg, rect }, screen.getDisplayMatching(this.window.getBounds()).bounds);
+    }
+    if (next === this.fullscreen) return;
+    this.fullscreen = next;
+    if (next) this.halt();
+    this.style(this.actions.settings());
+    this.send('paldock:pet:settings', this.view());
+  }
+
+  /** 走动（P4-22）：在当前高度左右走 dx（夹在工作区内），走完回报并记位置。 */
+  private walk(dx: number): void {
+    if (!this.window || this.window.isDestroyed()) return;
+    const bounds = this.window.getBounds();
+    const range = travelBounds(screen.getDisplayMatching(bounds).workArea, bounds);
+    const frames = walkFrames(bounds.x, bounds.x + dx, range).map((x) => ({ x, y: bounds.y }));
+    this.play(frames, 33, () => this.send('paldock:pet:walked', null));
+  }
+
+  /** 甩出去（P4-22）：按速度滑行、碰边反弹，落定后回报撞击速度并记位置。 */
+  private fling(vx: number, vy: number): void {
+    if (!this.window || this.window.isDestroyed()) return;
+    const bounds = this.window.getBounds();
+    const range = travelBounds(screen.getDisplayMatching(bounds).workArea, bounds);
+    const { frames, impact } = simulateFling({ x: bounds.x, y: bounds.y, vx, vy }, range);
+    this.play(frames, 16, () => this.send('paldock:pet:landed', { impact }));
+  }
+
+  private play(frames: { x: number; y: number }[], interval: number, done: () => void): void {
+    this.halt();
+    let i = 0;
+    const step = () => {
+      const frame = frames[i++];
+      if (!frame || !this.window || this.window.isDestroyed()) {
+        this.halt();
+        if (frames.length > 0) this.remember();
+        return done();
+      }
+      this.window.setPosition(frame.x, frame.y);
+    };
+    this.motion = setInterval(step, interval);
+  }
+
+  private halt(): void {
+    if (this.motion) clearInterval(this.motion);
+    this.motion = undefined;
+  }
+
+  /** 光标位置（相对窗口左上角，DIP），每秒 8 次，没变不推。 */
+  private track(on: boolean): void {
+    if (this.cursorTimer) clearInterval(this.cursorTimer);
+    this.cursorTimer = undefined;
+    this.lastCursor = '';
+    if (!on) return;
+    this.cursorTimer = setInterval(() => {
+      if (!this.window || this.window.isDestroyed() || !this.window.isVisible()) return;
+      const p = screen.getCursorScreenPoint();
+      const b = this.window.getBounds();
+      const at = { x: p.x - b.x, y: p.y - b.y };
+      const key = `${at.x},${at.y}`;
+      if (key === this.lastCursor) return;
+      this.lastCursor = key;
+      this.send('paldock:pet:cursor', at);
+    }, 125);
   }
 
   /** 快捷键叫出来：显示、拿到焦点、打开气泡和输入框（P4-05 键盘可达）。 */
@@ -81,6 +207,10 @@ export class PetWindow {
   }
 
   close(): void {
+    this.halt();
+    this.track(false);
+    this.watch.stop();
+    this.fullscreen = false;
     if (this.window && !this.window.isDestroyed()) this.window.destroy();
     this.window = undefined;
   }
@@ -114,8 +244,21 @@ export class PetWindow {
     window.setIgnoreMouseEvents(true, { forward: true });
     lockDown(window);
     // 不抢焦点：出现时不打断正在打字的人
-    window.once('ready-to-show', () => window.showInactive());
-    window.webContents.on('did-finish-load', () => this.send('paldock:pet:settings', this.actions.view()));
+    this.ready = false;
+    window.once('ready-to-show', () => {
+      this.ready = true;
+      if (!(this.fullscreen && this.actions.settings().fullscreen === 'hide')) window.showInactive();
+    });
+    window.webContents.on('did-finish-load', () => this.send('paldock:pet:settings', this.view()));
+    // 渲染进程崩了（Coopanion 在 Windows 上反复遇到）：记一笔，重建窗口；一分钟内超过 3 次就不再重建
+    window.webContents.on('render-process-gone', (_e, details) => {
+      console.warn(`桌宠页面退出：${details.reason}（${details.exitCode}）`);
+      const now = Date.now();
+      this.crashes = this.crashes.filter((t) => now - t < 60_000).concat(now);
+      if (this.window === window) this.window = undefined;
+      window.destroy();
+      if (this.crashes.length <= 3) this.apply();
+    });
     window.on('closed', () => {
       if (this.window === window) this.window = undefined;
     });
@@ -140,6 +283,8 @@ export class PetWindow {
       { type: 'separator' },
       this.actions.focusItem(),
       { label: '置顶', type: 'checkbox', checked: pet.alwaysOnTop, click: () => this.actions.update({ alwaysOnTop: !pet.alwaysOnTop }) },
+      { label: '走动', type: 'checkbox', checked: pet.walk, click: () => this.actions.update({ walk: !pet.walk }) },
+      { label: '鼠标穿透（本次运行）', type: 'checkbox', checked: this.clickThrough, click: () => this.setClickThrough(!this.clickThrough) },
       { label: '桌宠设置…', click: () => this.actions.open('#/settings') },
       { type: 'separator' },
       { label: '隐藏桌宠', click: () => this.actions.update({ enabled: false }) },
