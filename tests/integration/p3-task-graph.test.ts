@@ -310,6 +310,8 @@ describe('P3 任务图调度', () => {
     expect(statuses(taskId)).toEqual({ a: 'succeeded', b: 'cancelled', c: 'cancelled', d: 'cancelled' });
     expect(runtime.active()).toEqual([]);
     expect(() => tasks.cancelTask(taskId)).toThrow(/已经结束/);
+    // 计划仍是「已确认」，详情带上任务真实状态，对话页右栏据此显示「已取消」（2026-11-30 实测）
+    expect(tasks.getTask(taskId).plan).toMatchObject({ plan: { status: 'confirmed' }, taskStatus: 'cancelled' });
 
     const draft = propose('草稿');
     tasks.cancelTask(draft.taskId);

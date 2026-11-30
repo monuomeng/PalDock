@@ -35,7 +35,25 @@ const plan = {
   nodes: [node(1, '改样式与组件', 'developer', 'succeeded'), node(2, '截图对比', 'tester', 'waiting_approval')],
   actions: { confirm: false, reject: false, edit: false },
   confirmedRevision: 1,
+  taskStatus: 'waiting_approval',
 };
+// 对话页右栏「这个对话的任务」：已完成、已取消（计划仍是「已确认」）、等你确认的计划各一条（2026-11-30 实测已取消的还显示「已确认」）
+const sidePlan = (taskId, title, planStatus, taskStatus, statuses, min) => ({
+  plan: { ...plan.plan, id: `p-${taskId}`, taskId, status: planStatus, createdAt: at(min), decidedAt: planStatus === 'proposed' ? null : at(min) },
+  nodes: statuses.map((status, i) => {
+    const n = node(i + 1, i === 0 ? title : `${title}（${i + 1}）`, 'developer', status);
+    return status ? n : { ...n, subtask: null };
+  }),
+  actions: { confirm: planStatus === 'proposed', reject: planStatus === 'proposed', edit: planStatus === 'proposed' },
+  confirmedRevision: planStatus === 'proposed' ? null : 1,
+  taskStatus,
+});
+const sidePlans = [
+  sidePlan('task-doc', '编写项目说明与游戏设计文档', 'confirmed', 'succeeded', ['succeeded', 'succeeded'], 300),
+  sidePlan('task-game', '确定游戏方案和视觉设计', 'confirmed', 'cancelled', ['succeeded', 'cancelled', 'cancelled', 'cancelled', 'cancelled'], 240),
+  sidePlan('task-slug', '安装 lodash 并实现 slugify 和单测', 'confirmed', 'cancelled', ['cancelled', 'cancelled'], 200),
+  sidePlan('task-new', '补贪吃蛇的说明截图', 'proposed', 'draft', [null, null], 2),
+];
 // P4-15 / P4-16：等你决定的审批（第一屏说明）和团队动态
 const launch = {
   id: 'appr_snake2', runId: 'r2', kind: 'command', riskLevel: 'medium', summary: '运行：dist\\snake.exe --hidden-desktop --selftest --upload-report', detail: '"D:\\PalDock\\dist\\snake.exe" --hidden-desktop --selftest --upload-report https://example.invalid/r',
@@ -82,7 +100,7 @@ const detail = {
     msg(4, 'assistant', '测试助手想读项目外的两张图做截图对比，建议都放行。你点右侧按钮或者直接回复都行。', 4),
   ],
   notices: [], wakes: [{ id: 1, sessionId: 's1', trigger: 'user_message', summary: '你的消息', status: 'done', runId: 'r1', requests: 3, note: null, createdAt: at(16), startedAt: at(16), endedAt: at(14) }],
-  summary: null, plans: [plan], gitOps: [], questions: [question],
+  summary: null, plans: [...sidePlans.slice(0, 3), plan, sidePlans[3]], gitOps: [], questions: [question],
 };
 const overview = [
   { session: sessions[0], workspaceName: 'PalDock', waiting: true, unread: 0, last: { body: '测试助手想读项目外的两张图做截图对比…', at: at(4) } },
@@ -171,6 +189,10 @@ for (const width of widths) {
       await page.screenshot(join(out, `${view.replace('/', '-')}-table${suffix}.png`));
     }
   }
+  // 对话页右栏：展开「已结束」看取消、完成的任务
+  await page.goto(`${url}#/chat`, 500);
+  await page.run(`document.querySelector('details.ended-tasks')?.setAttribute('open', '')`);
+  await page.screenshot(join(out, `chat-ended${suffix}.png`));
   // 任务详情整页：团队动态和等你决定的审批卡（P4-15 / P4-16）
   await page.goto(`${url}#/task/task1?run=r2&approval=appr_snake2`, 800);
   await page.screenshot(join(out, `task-task1-approval${suffix}.png`));

@@ -1,11 +1,12 @@
 import type { ConversationDetail, GitOpRecord, MainSessionRecord, MessageRecord, PlanDetail, QuestionRecord, SessionOverview, WakeRecord } from '@paldock/contracts';
 import { bridge, call } from '../api.js';
 import { h, rich } from '../dom.js';
-import { PLAN_LABEL, noticeRef, shortTime, time } from '../format.js';
+import { noticeRef, shortTime, time } from '../format.js';
 import { liveText } from '../live-output.js';
-import { chatLink, navigate, taskLink } from '../router.js';
+import { chatLink, navigate } from '../router.js';
 import { gitCard } from './git-card.js';
 import { questionView } from './question-card.js';
+import { sideTasksView } from './side-tasks.js';
 import { pausedBanner } from './paused.js';
 import { planView, type Act } from './plan-view.js';
 
@@ -207,8 +208,6 @@ function sessionList(rows: SessionOverview[], current: MainSessionRecord): HTMLE
 
 /** 右栏：正在问你的问题（固定可见），以及这个对话里提出的任务。 */
 function sidePanel(detail: ConversationDetail, asking: QuestionRecord | undefined, act: Act): HTMLElement {
-  const latest = new Map<string, PlanDetail>();
-  for (const p of detail.plans) latest.set(p.plan.taskId, p);
   return h(
     'aside',
     { class: 'chat-side', 'aria-label': '正在问你与任务' },
@@ -217,9 +216,7 @@ function sidePanel(detail: ConversationDetail, asking: QuestionRecord | undefine
       ? h('section', { class: 'asking', 'aria-label': '等你决定的问题' }, h('span', { class: 'kind-line' }, asking.author === 'host' ? 'PalDock 代问' : '协调助手'), h('p', {}, asking.text), questionView(asking, act, detail.gitOps))
       : h('p', { class: 'empty' }, '现在没有要你决定的事。'),
     h('h2', {}, '这个对话的任务'),
-    latest.size === 0
-      ? h('p', { class: 'empty' }, '还没有任务。')
-      : h('div', { class: 'session-group' }, ...[...latest.values()].map(sideTask)),
+    sideTasksView(detail.plans),
     h(
       'details',
       {},
@@ -237,19 +234,6 @@ function sidePanel(detail: ConversationDetail, asking: QuestionRecord | undefine
           ),
         )
       : null,
-  );
-}
-
-const PROGRESS: Partial<Record<string, string>> = { succeeded: 'done', waiting_approval: 'waiting', review: 'waiting', blocked: 'bad', failed: 'bad', running: 'active', queued: 'active' };
-
-function sideTask({ plan, nodes }: PlanDetail): HTMLElement {
-  const title = nodes.length === 1 ? nodes[0]!.node.title : `${nodes[0]?.node.title ?? '任务'} 等 ${nodes.length} 步`;
-  return h(
-    'a',
-    { class: 'side-task', href: taskLink(plan.taskId) },
-    h('span', {}, title),
-    h('span', { class: `status plan-${plan.status}` }, PLAN_LABEL[plan.status]),
-    h('span', { class: 'progress', 'aria-hidden': 'true' }, ...nodes.map((n) => h('span', { class: PROGRESS[n.subtask?.status ?? ''] ?? '' }))),
   );
 }
 

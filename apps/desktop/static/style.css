@@ -162,6 +162,18 @@ pre.output { max-height: 360px; overflow: auto; }
 .progress .waiting { background: #f97316; }
 .progress .active { background: var(--accent); }
 .progress .bad { background: var(--danger); }
+/* 取消的节点不算完成：比没开始的格子更淡 */
+.progress .off { background: var(--border); }
+/* 对话页右栏任务的状态（按任务真实状态，见 side-tasks.ts）；结束了的收在「已结束」里，整体淡一些 */
+.side-state { font-weight: 600; white-space: nowrap; }
+.side-state.waiting { color: var(--warn-fg); }
+.side-state.bad { color: var(--danger); }
+.side-state.ok { color: var(--ok); }
+.side-state.active { color: var(--accent); }
+.side-task.ended { opacity: 0.75; }
+details.ended-tasks { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+details.ended-tasks > summary { cursor: pointer; color: var(--muted); padding: 4px 0; }
+details.ended-tasks > .side-task { margin-top: 6px; }
 .chat-side details { font-size: 13px; }
 .chat-side .asking .actions button, .composer button { white-space: nowrap; }
 

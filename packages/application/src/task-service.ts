@@ -359,6 +359,7 @@ export class TaskService {
       ...(timeline ? { timeline } : {}),
       actions: { confirm: pending, reject: pending, edit: pending },
       confirmedRevision: this.store.plans.confirmedPlan(task.id)?.revision ?? null,
+      taskStatus: task.status,
     };
   }
 

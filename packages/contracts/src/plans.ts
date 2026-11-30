@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { AgentRole, Executor, SubtaskStatus } from './states.js';
+import type { AgentRole, Executor, SubtaskStatus, TaskStatus } from './states.js';
 import { CheckCommand, type RunDetail, type RunResultRecord, type RunReviewRecord, type SubtaskRecord, type TaskActions } from './records.js';
 
 /** 一份计划最多几个节点（02「上限与护栏」：每任务最多 8 个子任务）；domain 校验与 MCP 参数共用。 */
@@ -206,6 +206,8 @@ export interface PlanDetail {
   actions: { confirm: boolean; reject: boolean; edit: boolean };
   /** 当前在执行的那一版（这一版是运行中提出的新一版时才和 plan 不同）。 */
   confirmedRevision: number | null;
+  /** 任务的真实状态：计划确认后一直是「已确认」，取消、完成、失败要看任务本身（2026-11-30 对话页右栏误显示）。 */
+  taskStatus: TaskStatus;
 }
 
 /** 调度器读的任务图：子任务及其依赖（子任务 ID）。 */
