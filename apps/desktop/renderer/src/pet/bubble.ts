@@ -40,36 +40,29 @@ export const isPrivate = (input: Pick<BubbleInput, 'locked' | 'interrupt'>) => !
 /**
  * 点桌宠和气泡以外的地方就收起气泡：别处的点击落在别的程序上，页面看不到，只能看桌宠窗口失去焦点。
  * 你点开的气泡（点桌宠、「说话」按钮、快捷键）窗口有焦点，点别处就会失焦；自己弹出的气泡没拿焦点，照旧按停留时间收。
- * 输入框里没发出去的字照样收，字留在输入框里，下次打开还在。
- * 不收的情况：正在拖、会话下拉正开着（Windows 上下拉弹层可能让窗口失焦）。
+ * 输入框里没发出去的字照样收，字留在输入框里，下次打开还在。正在拖时不收。
  */
-export function closesOnBlur(s: { open: boolean; dragging: boolean; picking: boolean }): boolean {
-  return s.open && !s.dragging && !s.picking;
-}
+export const closesOnBlur = (s: { open: boolean; dragging: boolean }): boolean => s.open && !s.dragging;
+
+/** 失焦后等多久再看焦点回没回来。 */
+export const BLUR_GRACE_MS = 150;
 
 /**
- * 会话下拉的弹层是不是正开着。不能看焦点在不在下拉上：选完以后焦点还留在下拉上，之后点别处就永远不收了。
- * 按下下拉（鼠标或 Alt+↓ / F4 / 空格）算打开；选中算关上；弹层开着时那次窗口失焦只放过一次。
- * 下拉自己失焦不算关上：Windows 上弹层是单独的原生窗口，打开时的顺序是
- * 下拉 pointerdown → 下拉 blur → 窗口 blur → 窗口 focus，下拉 blur 赶在窗口 blur 之前。
+ * 窗口失焦时先等一会儿再决定：Windows 上会话下拉的弹层是单独的原生窗口，有时会让桌宠窗口短暂失焦又立刻拿回焦点；
+ * 有时又完全不失焦（Esc 也到不了页面），所以不能靠数次数。等 150 毫秒后焦点还没回来，才算真的点了别处。
  */
-export class PickTracker {
-  private open = false;
-
-  opened(): void {
-    this.open = true;
-  }
-
-  closed(): void {
-    this.open = false;
-  }
-
-  /** 窗口失焦时问一次：弹层开着就当这次是弹层引起的，放过并复位。 */
-  takeBlur(): boolean {
-    const picking = this.open;
-    this.open = false;
-    return picking;
-  }
+export function blurCloser(o: {
+  hasFocus: () => boolean;
+  canClose: () => boolean;
+  close: () => void;
+  later?: (fn: () => void, ms: number) => unknown;
+}): () => void {
+  const later = o.later ?? ((fn, ms) => setTimeout(fn, ms));
+  return () => {
+    later(() => {
+      if (!o.hasFocus() && o.canClose()) o.close();
+    }, BLUR_GRACE_MS);
+  };
 }
 
 /**

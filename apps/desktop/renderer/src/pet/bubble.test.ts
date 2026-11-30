@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { bubbleLines, closesOnBlur, LOCKED_TEXT, PickTracker, type BubbleInput } from './bubble.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { blurCloser, BLUR_GRACE_MS, bubbleLines, closesOnBlur, LOCKED_TEXT, type BubbleInput } from './bubble.js';
 
 const base: BubbleInput = { connected: true, attention: [], sessions: [], focus: undefined };
 const session = (sessionId: string, title: string, waiting: boolean) => ({ session: { sessionId, title } as never, waiting, last: { body: '要读项目外的一张图，可以吗？', at: '2026-11-26T10:00:00Z' } });
@@ -63,42 +63,54 @@ describe('桌宠气泡（P4-04）', () => {
 });
 
 describe('点别处收起气泡（P4-22）', () => {
-  const base = { open: true, dragging: false, picking: false };
-  it('气泡开着、窗口失焦就收（没发的字留在输入框里）', () => {
-    expect(closesOnBlur(base)).toBe(true);
-  });
-  it('没开、在拖、下拉开着时不收', () => {
-    expect(closesOnBlur({ ...base, open: false })).toBe(false);
-    expect(closesOnBlur({ ...base, dragging: true })).toBe(false);
-    expect(closesOnBlur({ ...base, picking: true })).toBe(false);
-  });
-});
-
-describe('会话下拉和点别处收起（P4-22）', () => {
-  const blurCloses = (picker: PickTracker) => closesOnBlur({ open: true, dragging: false, picking: picker.takeBlur() });
-
-  it('选完一个会话后点别处，气泡照样收', () => {
-    const picker = new PickTracker();
-    picker.opened();
-    picker.closed(); // change
-    expect(blurCloses(picker)).toBe(true);
+  it('气泡开着、没在拖才收（没发的字留在输入框里）', () => {
+    expect(closesOnBlur({ open: true, dragging: false })).toBe(true);
+    expect(closesOnBlur({ open: false, dragging: false })).toBe(false);
+    expect(closesOnBlur({ open: true, dragging: true })).toBe(false);
   });
 
-  it('弹层开着时那次失焦放过，之后再点别处就收', () => {
-    const picker = new PickTracker();
-    picker.opened();
-    expect(blurCloses(picker)).toBe(false);
-    expect(blurCloses(picker)).toBe(true);
-  });
+  describe('失焦后等一会儿再看焦点', () => {
+    let focused: boolean;
+    let closed: number;
+    let onBlur: () => void;
+    beforeEach(() => {
+      vi.useFakeTimers();
+      focused = true;
+      closed = 0;
+      onBlur = blurCloser({ hasFocus: () => focused, canClose: () => true, close: () => closed++ });
+    });
+    afterEach(() => vi.useRealTimers());
 
-  it('Windows 上打开下拉：下拉先失焦、窗口再失焦，这次不收；之后点别处才收', () => {
-    const picker = new PickTracker();
-    picker.opened(); // pointerdown；随后的下拉 blur 不改状态
-    expect(blurCloses(picker)).toBe(false);
-    expect(blurCloses(picker)).toBe(true);
-  });
+    it('点了别处：焦点一直没回来，过一会儿收', () => {
+      focused = false;
+      onBlur();
+      vi.advanceTimersByTime(BLUR_GRACE_MS - 1);
+      expect(closed).toBe(0);
+      vi.advanceTimersByTime(1);
+      expect(closed).toBe(1);
+    });
 
-  it('从没碰过下拉时直接收', () => {
-    expect(blurCloses(new PickTracker())).toBe(true);
+    it('会话下拉的弹层短暂抢走焦点又还回来：不收', () => {
+      focused = false;
+      onBlur();
+      focused = true;
+      vi.advanceTimersByTime(BLUR_GRACE_MS);
+      expect(closed).toBe(0);
+    });
+
+    it('打开下拉又不选就关上（弹层没让窗口失焦），之后点别处照样收', () => {
+      // 弹层开、关都没有失焦事件；下一次真正的失焦就是点了别处
+      focused = false;
+      onBlur();
+      vi.advanceTimersByTime(BLUR_GRACE_MS);
+      expect(closed).toBe(1);
+    });
+
+    it('不该收的时候（在拖）不收', () => {
+      const drag = blurCloser({ hasFocus: () => false, canClose: () => false, close: () => closed++ });
+      drag();
+      vi.advanceTimersByTime(BLUR_GRACE_MS);
+      expect(closed).toBe(0);
+    });
   });
 });
