@@ -1,6 +1,6 @@
 import type { AutoDecisionKind } from '@paldock/contracts';
 import { call } from '../api.js';
-import { h } from '../dom.js';
+import { h, scrollTable } from '../dom.js';
 import { time } from '../format.js';
 import { autoLink, navigate, taskLink } from '../router.js';
 
@@ -34,22 +34,24 @@ export async function autoDecisionsView(workspaceId: string | undefined): Promis
     h('div', { class: 'row' }, filter),
     decisions.length === 0
       ? h('p', { class: 'empty' }, '还没有记录。')
-      : h(
-          'table',
-          { class: 'tasks' },
-          h('thead', {}, h('tr', {}, h('th', {}, '时间'), h('th', {}, '项目'), h('th', {}, '类别'), h('th', {}, '原因'), h('th', {}, ''))),
+      : scrollTable(
           h(
-            'tbody',
-            {},
-            ...decisions.map((d) =>
-              h(
-                'tr',
-                {},
-                h('td', {}, time(d.createdAt)),
-                h('td', {}, names.get(d.workspaceId) ?? d.workspaceId),
-                h('td', {}, KIND_LABEL[d.kind]),
-                h('td', {}, d.reason),
-                h('td', {}, h('a', { href: taskLink(d.taskId) }, '查看')),
+            'table',
+            { class: 'tasks' },
+            h('thead', {}, h('tr', {}, h('th', {}, '时间'), h('th', {}, '项目'), h('th', {}, '类别'), h('th', {}, '原因'), h('th', {}, ''))),
+            h(
+              'tbody',
+              {},
+              ...decisions.map((d) =>
+                h(
+                  'tr',
+                  {},
+                  h('td', { class: 'nowrap' }, time(d.createdAt)),
+                  h('td', { class: 'nowrap' }, names.get(d.workspaceId) ?? d.workspaceId),
+                  h('td', { class: 'nowrap' }, KIND_LABEL[d.kind]),
+                  h('td', { class: 'grow' }, d.reason),
+                  h('td', { class: 'nowrap' }, h('a', { href: taskLink(d.taskId) }, '查看')),
+                ),
               ),
             ),
           ),

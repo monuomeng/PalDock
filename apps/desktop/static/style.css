@@ -70,7 +70,8 @@ body { font: 14px/1.6 var(--font); margin: 0; color: var(--fg); background: var(
 #connection { margin: 0; }
 #connection.ok::before { content: "● "; color: var(--ok); }
 #connection.down { color: var(--danger); font-weight: 600; }
-main { padding: 20px 28px 48px; max-width: 1180px; width: 100%; background: var(--bg); flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+/* 内容区随窗口铺满（2026-11-30：最大化后右侧留白、滚动条停在内容中间），滚动条贴窗口右边；过宽的表单控件在下面单独限宽 */
+main { padding: 20px 28px 48px; width: 100%; background: var(--bg); flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 main[data-view="chat"], main[data-view="tasks"], main[data-view="task"] { padding: 0; max-width: none; }
 
 h2 { font-size: 18px; margin: 4px 0 12px; }
@@ -89,11 +90,20 @@ button.link { border: none; background: none; color: var(--accent); padding: 0; 
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 input, textarea, select { font: inherit; width: 100%; padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg); color: var(--fg); }
 input[type="checkbox"], input[type="radio"] { width: auto; }
+/* 内容区不再限宽，单独的输入框和下拉框在宽窗口里也别拉满整行（对话页输入框除外） */
+main:not([data-view="chat"]) :is(select, input:not([type="checkbox"]):not([type="radio"])) { max-width: 44em; }
+main:not([data-view="chat"]) textarea { max-width: 64em; }
+/* 输入框和下拉框照旧各占一行（以前靠 width: 100% 挤下去，限宽后要明确写出来）；表格单元格里的除外，flex 行里本来就按块排 */
+main:not([data-view="chat"]) :is(select, textarea, input:not([type="checkbox"]):not([type="radio"])):not(td *) { display: block; }
 label { display: block; margin-top: 12px; font-weight: 600; }
 fieldset { margin-top: 16px; border: 1px solid var(--border); border-radius: var(--radius); }
 pre { white-space: pre-wrap; word-break: break-word; font: 13px/1.5 var(--mono); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; margin: 4px 0; }
 pre.output { max-height: 360px; overflow: auto; }
 .row { display: flex; gap: 8px; }
+/* 下拉框加一段说明（项目页的项目路径）：放得下就同一行，放不下说明折到下一行，长路径在说明里折行，不溢出 */
+.row.wrap { flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.row.wrap > select { flex: 0 1 24em; }
+.row.wrap > .hint { flex: 1 1 16em; min-width: 0; overflow-wrap: anywhere; }
 .hint, .meta { color: var(--muted); font-size: 13px; }
 .empty { color: var(--muted); }
 .error:not(:empty) { color: var(--danger); font-weight: 600; }
@@ -181,10 +191,6 @@ dialog.switcher ul { list-style: none; margin: 0; padding: 8px; max-height: 50vh
 .task-detail h2 { font-size: 20px; }
 .task-detail .facts { background: var(--panel); border-radius: var(--radius); padding: 10px 14px; }
 details.run, .plan-nodes { border-radius: var(--radius); }
-/* 计划卡的状态列（2026-11-27 实测：「已取消 用户取消」被挤成竖排）：留出宽度，状态词不换行，原因在下一行 */
-.plan-nodes td.node-status { min-width: 8em; }
-.plan-nodes td.node-status .status { white-space: nowrap; }
-table.tasks th { font-size: 12px; color: var(--muted); font-weight: 500; }
 @media (max-width: 900px) {
   .split { grid-template-columns: minmax(0, 1fr); height: auto; }
 }
@@ -196,13 +202,38 @@ table.tasks th { font-size: 12px; color: var(--muted); font-weight: 500; }
 .attention-list { list-style: none; padding: 0; margin: 0; }
 .attention-item { display: grid; border-radius: var(--radius); grid-template-columns: 8em 1fr auto; gap: 2px 12px; width: 100%; text-align: left; padding: 10px 12px; margin-bottom: 6px; }
 .attention-item .reason { grid-column: 2; color: var(--muted); }
-.attention-item .meta { grid-column: 3; grid-row: 1; }
+.attention-item .meta { grid-column: 3; grid-row: 1; white-space: nowrap; }
+.attention-item .kind { white-space: nowrap; }
 .unread .title { font-weight: 700; }
 .kind { font-weight: 600; }
 .kind-approval, .kind-unconfirmed_run { color: var(--danger); }
 
-table.tasks { width: 100%; border-collapse: collapse; }
-table.tasks th, table.tasks td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+/*
+ * 表格统一规则（2026-11-30，所有 table.tasks / table.agents 共用）：
+ * - 表头不换行；短列（时间、项目、类别、状态、开关、执行器、操作）在单元格上标 nowrap，按内容宽度排开；
+ * - 长文本列（原因、说明、检查结果）标 grow，占剩余宽度并正常折行，留最小宽度，中文不会被挤成一字一行；
+ * - 其余混排的列（标题加说明、角色加提示）标 mid，正常折行但至少 6 个字宽；
+ * - 表格外面包一层 table-scroll：窗口太窄放不下时整张表横向滚动，而不是压字。
+ */
+.table-scroll { max-width: 100%; overflow-x: auto; margin: 8px 0 12px; }
+:is(table.tasks, table.agents) { width: 100%; border-collapse: collapse; }
+/* 列少、内容短的表（已绑定的账号）按内容宽度排，不在宽窗口里把列拉散 */
+:is(table.tasks, table.agents).compact { width: auto; }
+:is(table.tasks, table.agents) :is(th, td) { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+:is(table.tasks, table.agents) th { white-space: nowrap; font-size: 12px; color: var(--muted); font-weight: 500; }
+:is(table.tasks, table.agents) .nowrap { white-space: nowrap; }
+:is(table.tasks, table.agents) .grow { width: 100%; min-width: 12em; }
+:is(table.tasks, table.agents) .mid { min-width: 6em; }
+:is(table.tasks, table.agents) td :is(button, .status, .pill) { white-space: nowrap; }
+/* 表格里的下拉框和输入框按内容宽度、字号小一号，七列的角色表在 1000 宽的窗口里也能排下 */
+:is(table.tasks, table.agents) td :is(select, input:not([type="checkbox"]):not([type="radio"])) { font-size: 13px; padding: 4px 6px; }
+:is(table.tasks, table.agents) td select { width: auto; }
+:is(table.tasks, table.agents) td input.model { width: 9em; }
+/* 计划节点按依赖缩进（原来写在 style 属性里，被 CSP 挡掉了，没有生效） */
+.plan-nodes td[data-depth="1"] { padding-left: 28px; }
+.plan-nodes td[data-depth="2"] { padding-left: 48px; }
+.plan-nodes td[data-depth="3"] { padding-left: 68px; }
+.plan-nodes td[data-depth="4"] { padding-left: 88px; }
 .status { font-weight: 600; }
 .status-blocked, .status-failed, .status-unconfirmed, .status-interrupted { color: var(--danger); }
 .status-review, .status-waiting_approval { color: var(--warn-fg); }
@@ -232,8 +263,6 @@ label.inline { display: inline; font-weight: normal; margin: 0; }
 .channel-error, .channel-reconnecting, .account-revoked { color: var(--danger); }
 
 /* 设置 → 助手 */
-table.agents { border-collapse: collapse; margin: 8px 0 12px; width: 100%; }
-table.agents th, table.agents td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
 .isolation.not_isolated, .isolation.unverified { color: var(--warn-fg); background: var(--warn-bg); font-weight: 600; }
 .isolation.read_only, .isolation.isolated { color: var(--ok); }
 

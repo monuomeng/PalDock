@@ -1,7 +1,9 @@
 /**
  * P4-10 界面预览：不启动 Electron 和本地服务，用一份固定的示例数据替代 preload 桥，
  * 在浏览器里打开管理窗口各页并截图，用来对照界面稿、检查深浅色和缩放。
- * 用法：pnpm build 之后 `node scripts/p4/ui-preview.mjs <输出目录> [dark]`（需要 playwright）。
+ * 用法：pnpm build 之后 `node scripts/p4/ui-preview.mjs <输出目录> [dark] [宽度列表]`（需要 playwright），
+ * 或者用 Electron 跑 scripts/p4/ui-preview-electron.mjs（没装 playwright 时离屏截图，见那个文件）。
+ * 宽度列表形如 `1000,2000`：每个宽度各截一组，文件名带宽度后缀，用来核对窄窗口和最大化时的表格与布局；不给时按 1280 截。
  */
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -11,12 +13,15 @@ import { createRequire } from 'node:module';
 
 const root = resolve(fileURLToPath(import.meta.url), '../../../apps/desktop/static');
 const out = resolve(process.argv[2] ?? 'ui-preview');
-const dark = process.argv[3] === 'dark';
+const dark = process.argv.includes('dark');
+const widthArg = process.argv.slice(3).find((a) => /^\d+(,\d+)*$/.test(a));
+const widths = widthArg ? widthArg.split(',').map(Number) : [1280];
 const now = Date.parse('2026-11-26T10:20:00Z');
 const at = (min) => new Date(now - min * 60_000).toISOString();
 
-const ws = (id, name) => ({ id, name, rootPath: `D:\\${name}`, remoteApprovalLevel: 'L1', prepareCommand: null, autoPolicy: {}, workspaceMode: 'current', pausedReason: null, resumedAt: null, version: 1 });
-const workspaces = [ws('w1', 'PalDock'), ws('w2', '博客')];
+const ws = (id, name, rootPath = `D:\\${name}`) => ({ id, name, rootPath, remoteApprovalLevel: 'L1', prepareCommand: null, autoPolicy: {}, workspaceMode: 'current', pausedReason: null, resumedAt: null, version: 1 });
+// 第一个项目用一条较长的路径：核对项目页下拉框旁的路径会不会溢出
+const workspaces = [ws('w1', 'PalDock', 'D:\\projects\\demo\\demo01\\packages\\desktop-shell'), ws('w2', '博客')];
 const session = (sessionId, workspaceId, title, min) => ({ sessionId, taskId: `t-${sessionId}`, subtaskId: `st-${sessionId}`, workspaceId, title, createdAt: at(min) });
 const sessions = [session('s1', 'w1', 'P4 开发', 30), session('s2', 'w1', '路线图整理', 90), session('s3', 'w1', '飞书 · 单聊', 200), session('s4', 'w2', '文章排版', 1500)];
 const msg = (id, role, body, min, channel = null) => ({ id, sessionId: 's1', runId: null, role, body, channel, createdAt: at(min) });
@@ -92,9 +97,42 @@ const taskList = [
   { task: task('task3', '打包 0.3.8', 'succeeded', 60, 'c1'), subtaskStatus: 'succeeded', latestRunStatus: 'succeeded', lastActivityAt: at(49) },
 ];
 const taskDetail = { task: taskList[0].task, workspace: workspaces[0], subtask: null, runs: [], actions: { cancel: true, review: false, continueFrom: false, restart: false, resume: false, abandon: false }, plan };
-const fixtures = { 'task.get': taskDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': [{}, {}], 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
+// 自动处理记录、项目（角色表）、待我处理、设置 → 助手：2026-11-30 表格竖排字问题的复现数据（原因长、类别和状态短）
+const longReason = '审阅助手认为选色断言写反了：红色蛇身被判成失败，绿色被判成通过；要求开发助手改断言并补一条红绿各一次的用例，再交给测试助手跑一遍截图对比。';
+const autoList = [
+  { id: 1, workspaceId: 'w1', taskId: 'task1', planId: 'p1', subtaskId: 'sub2', kind: 'review_rework', reason: longReason, createdAt: at(5) },
+  { id: 2, workspaceId: 'w1', taskId: 'task1', planId: 'p1', subtaskId: null, kind: 'wake_dropped', reason: '同一对话里上一次唤醒还没结束，这次用户消息并进下一轮处理。', createdAt: at(9) },
+  { id: 3, workspaceId: 'w2', taskId: 'task3', planId: null, subtaskId: 'sub1', kind: 'review_passed', reason: '改动只涉及文档，检查通过。', createdAt: at(60) },
+  { id: 4, workspaceId: 'w1', taskId: 'task2', planId: 'p2', subtaskId: null, kind: 'plan_auto_confirmed', reason: '只有 1 个节点、不带检查命令，30 秒内没有撤回，自动确认。', createdAt: at(120) },
+];
+const profile = (role, displayName, executor) => ({ role, displayName, description: `${displayName}的职责说明`, promptVersion: 1, executor, model: null, fallbackExecutor: null, workspaceAccess: 'write', deliveryScope: [], maxRunMinutes: 30, maxConcurrency: 1, version: 1, updatedAt: at(600) });
+const profiles = [profile('coordinator', '协调助手', 'codex'), profile('developer', '开发助手', 'claude'), profile('tester', '测试助手', 'codex'), profile('reviewer', '审阅助手', 'codex')];
+const check = (isolation, warnings = [], problems = []) => ({ ok: problems.length === 0, isolation, problems, warnings });
+const checks = [check('read_only'), check('isolated', ['沙箱不拦网络访问，联网命令按命令文本审批']), check('isolated'), check('read_only')];
+const projectView = {
+  workspace: { ...workspaces[0], autoPolicy: { skipReviewRoles: ['tester'] } },
+  settings: { workspaceId: 'w1', mode: 'team', soloExecutor: null, soloIsolation: 'worktree', soloApproval: 'worktree_auto', soloReview: false, version: 1 },
+  grant: { workspaceId: 'w1', access: 'project', approver: 'coordinator', network: 'delegated', externalMcp: [], version: 1 },
+  grantRule: '助手只在当前项目里读写；需要批准时先由协调助手代批，推送、合并和项目外写入问你。',
+  soloExecutor: 'codex',
+  roles: profiles.map((p, i) => ({
+    profile: p, setting: { workspaceId: 'w1', role: p.role, enabled: true, isolation: p.role === 'reviewer' || p.role === 'coordinator' ? 'readonly' : 'worktree', approval: 'worktree_auto', version: 1 },
+    executor: p.executor, override: i === 1 ? 'claude' : null, model: null, skipReview: p.role === 'tester', check: checks[i],
+    gaps: p.executor === 'claude' ? ['不能按路径限制写入，只能事后核对交付范围'] : [],
+  })),
+};
+const attentionItems = [
+  { kind: 'approval', itemId: 'appr_snake2', taskId: 'task1', runId: 'r2', title: '界面改版 · 截图对比', reason: '首次在沙箱外运行程序 snake.exe，新增了上传步骤', since: at(3), read: false, approval: launch },
+  { kind: 'blocked', itemId: 'sub9', taskId: 'task2', runId: null, title: '托盘与生命周期', reason: longReason, since: at(30), read: true },
+  { kind: 'unconfirmed_run', itemId: 'r7', taskId: 'task3', runId: 'r7', title: '打包 0.3.8', reason: '执行器断线，这次执行是否完成待确认', since: at(50), read: false },
+];
+const accounts = [
+  { id: 'acc1', provider: 'feishu', displayName: '王某某（飞书单聊）', status: 'active', version: 1 },
+  { id: 'acc2', provider: 'telegram', displayName: 'willem_bot_test', status: 'revoked', version: 2 },
+];
+const fixtures = { 'task.get': taskDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'recovery.report': [], 'auto.list': autoList, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
-  'channel.overview': [], 'channel.pairings': [], 'channel.accounts': [], 'channel.groups': [], 'agent.settings': { agents: [], runtimes: [] }, 'external.list': [], 'external.config': null, 'agent.overrides': [], 'agent.models': [] };
+  'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes: [] }, 'external.list': [], 'external.config': null, 'agent.overrides': [], 'agent.models': [] };
 
 const stub = `window.paldock = {
   request: async (name) => { const f = ${JSON.stringify(fixtures)}; return name in f ? { ok: true, value: f[name] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; },
@@ -115,23 +153,80 @@ const server = createServer(async (req, res) => {
   }
 }).listen(0);
 const url = `http://127.0.0.1:${server.address().port}/`;
-const { chromium } = createRequire(import.meta.url)('playwright');
-const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: dark ? 'dark' : 'light' });
-page.on('pageerror', (e) => console.error('页面错误', e.message));
-for (const view of ['chat', 'tasks', 'task/task1', 'attention', 'settings']) {
-  await page.goto(`${url}#/${view}`);
-  await page.waitForTimeout(600);
-  await page.screenshot({ path: join(out, `${view.replace('/', '-')}${dark ? '-dark' : ''}.png`) });
+const browser = await openBrowser();
+const VIEWS = ['chat', 'tasks', 'task/task1', 'attention', 'settings', 'auto', 'project'];
+// 表格在第一屏以下的页面：再滚到表格截一张（文件名加 -table）
+const TABLE_AT = { 'task/task1': '.plan-nodes', settings: 'table.agents', project: 'table.agents' };
+for (const width of widths) {
+  // 只有一个默认宽度时沿用旧文件名，给了宽度列表才加后缀
+  const suffix = `${widthArg ? `-${width}` : ''}${dark ? '-dark' : ''}`;
+  const page = await browser.newPage(width, widthArg ? 1 : 2);
+  for (const view of VIEWS) {
+    await page.goto(`${url}#/${view}`, 600);
+    await page.screenshot(join(out, `${view.replace('/', '-')}${suffix}.png`));
+    if (TABLE_AT[view]) {
+      await page.run(`document.querySelector(${JSON.stringify(TABLE_AT[view])})?.closest('.table-scroll, table')?.scrollIntoView({ block: 'start' })`);
+      await page.screenshot(join(out, `${view.replace('/', '-')}-table${suffix}.png`));
+    }
+  }
+  // 任务详情整页：团队动态和等你决定的审批卡（P4-15 / P4-16）
+  await page.goto(`${url}#/task/task1?run=r2&approval=appr_snake2`, 800);
+  await page.screenshot(join(out, `task-task1-approval${suffix}.png`));
+  await page.goto(`${url}#/chat`, 400);
+  await page.ctrlK();
+  await page.screenshot(join(out, `switcher${suffix}.png`));
+  await page.close();
 }
-// 任务详情整页：团队动态和等你决定的审批卡（P4-15 / P4-16）
-await page.goto(`${url}#/task/task1?run=r2&approval=appr_snake2`);
-await page.waitForTimeout(800);
-await page.screenshot({ path: join(out, `task-task1-approval${dark ? '-dark' : ''}.png`) });
-await page.goto(`${url}#/chat`);
-await page.waitForTimeout(400);
-await page.keyboard.press('Control+k');
-await page.waitForTimeout(300);
-await page.screenshot({ path: join(out, `switcher${dark ? '-dark' : ''}.png`) });
 await browser.close();
 server.close();
+
+/**
+ * 有 playwright 时用它；没有时（本机常见）改用 `electron scripts/p4/ui-preview.mjs …` 运行，
+ * 用离屏窗口截图：不弹窗、不抢焦点，宽度可以超过屏幕。
+ */
+async function openBrowser() {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  if (!process.versions.electron) {
+    const { chromium } = createRequire(import.meta.url)('playwright');
+    const b = await chromium.launch();
+    return {
+      async newPage(width, scale) {
+        const page = await b.newPage({ viewport: { width, height: 800 }, deviceScaleFactor: scale, colorScheme: dark ? 'dark' : 'light' });
+        page.on('pageerror', (e) => console.error('页面错误', e.message));
+        return {
+          goto: async (target, ms) => (await page.goto(target), page.waitForTimeout(ms)),
+          screenshot: (path) => page.screenshot({ path }),
+          run: async (js) => (await page.evaluate(js), page.waitForTimeout(200)),
+          ctrlK: async () => (await page.keyboard.press('Control+k'), page.waitForTimeout(300)),
+          close: () => page.close(),
+        };
+      },
+      close: () => b.close(),
+    };
+  }
+  const { app, BrowserWindow, nativeTheme } = await import('electron');
+  const { writeFile } = await import('node:fs/promises');
+  await app.whenReady();
+  nativeTheme.themeSource = dark ? 'dark' : 'light';
+  return {
+    async newPage(width) {
+      const win = new BrowserWindow({ show: false, width, height: 800, useContentSize: true, webPreferences: { offscreen: true } });
+      // 创建时宽度会被夹到屏幕宽度以内，创建后再设一次才能截出比屏幕宽的页面
+      win.setContentSize(width, 800);
+      const seen = new Set();
+      win.webContents.on('console-message', (e) => e.level === 'error' && !seen.has(e.message) && (seen.add(e.message), console.error('页面错误', e.message)));
+      return {
+        goto: async (target, ms) => (await win.loadURL(target), wait(ms)),
+        screenshot: async (path) => writeFile(path, (await win.webContents.capturePage()).toPNG()),
+        run: async (js) => (await win.webContents.executeJavaScript(js), wait(200)),
+        ctrlK: async () => {
+          win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'K', modifiers: ['control'] });
+          win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'K', modifiers: ['control'] });
+          await wait(300);
+        },
+        close: async () => win.destroy(),
+      };
+    },
+    close: async () => app.quit(),
+  };
+}

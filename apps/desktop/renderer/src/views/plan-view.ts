@@ -1,6 +1,6 @@
 import type { PlanDetail, PlanNodeView, PlanRecord } from '@paldock/contracts';
 import { call } from '../api.js';
-import { h } from '../dom.js';
+import { h, scrollTable } from '../dom.js';
 import { APPROVAL_LABEL, CHECK_LABEL, GATE_LABEL, PLAN_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, outsideWritesText, duration, time } from '../format.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
@@ -85,11 +85,13 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision }: P
     isAutoConfirmed(plan) ? h('p', { class: 'hint' }, `简单计划，已自动确认（${time(plan.decidedAt)}）`) : null,
     options.inChat && !allowed.confirm ? h('p', {}, h('a', { href: taskLink(plan.taskId) }, '查看任务')) : null,
     decide,
-    h(
-      'table',
-      { class: 'tasks plan-nodes' },
-      h('thead', {}, h('tr', {}, h('th', {}, '节点'), h('th', {}, '角色 / 执行器'), h('th', {}, '依赖'), h('th', {}, '状态'), h('th', {}, ''))),
-      h('tbody', {}, ...orderByDeps(nodes).flatMap(({ view, depth }) => [nodeRow(view, titles, act, depth, allowed.edit && !options.inChat ? plan : null), runsRow(view, act)])),
+    scrollTable(
+      h(
+        'table',
+        { class: 'tasks plan-nodes' },
+        h('thead', {}, h('tr', {}, h('th', {}, '节点'), h('th', {}, '角色 / 执行器'), h('th', {}, '依赖'), h('th', {}, '状态'), h('th', {}, ''))),
+        h('tbody', {}, ...orderByDeps(nodes).flatMap(({ view, depth }) => [nodeRow(view, titles, act, depth, allowed.edit && !options.inChat ? plan : null), runsRow(view, act)])),
+      ),
     ),
   );
 }
@@ -222,18 +224,19 @@ function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, dept
     { id: `plan-node-${node.key}` },
     h(
       'td',
-      { style: `padding-left: ${8 + depth * 20}px` },
+      // 缩进层数交给样式表（CSP 不允许 style 属性），超过 4 层按 4 层
+      { class: 'grow', 'data-depth': Math.min(depth, 4) },
       depth > 0 ? h('span', { class: 'hint', 'aria-hidden': 'true' }, '└ ') : null,
       h('strong', {}, node.title),
       h('div', { class: 'hint' }, node.goal),
       node.paths.length ? h('div', { class: 'hint' }, `路径：${node.paths.join('，')}`) : null,
       node.checkCommand ? h('div', { class: 'hint' }, `检查：${[node.checkCommand.executable, ...node.checkCommand.args].join(' ')}`) : null,
     ),
-    h('td', {}, node.role, h('div', { class: 'hint' }, `执行器：${view.executor}${node.executor ? '（已指定）' : ''}`), view.gaps?.length ? h('div', { class: 'hint gaps' }, `注意：${view.gaps.join('；')}`) : null, ...(editable ? editControls(view, editable, act) : [])),
-    h('td', {}, deps),
+    h('td', { class: 'mid' }, node.role, h('div', { class: 'hint' }, `执行器：${view.executor}${node.executor ? '（已指定）' : ''}`), view.gaps?.length ? h('div', { class: 'hint gaps' }, `注意：${view.gaps.join('；')}`) : null, ...(editable ? editControls(view, editable, act) : [])),
+    h('td', { class: 'mid' }, deps),
     h(
       'td',
-      { class: 'node-status' },
+      { class: 'mid node-status' },
       status,
       subtask?.statusReason ? h('div', { class: 'hint' }, subtask.statusReason) : null,
       gate ? gateView(gate) : null,

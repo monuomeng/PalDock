@@ -1,6 +1,6 @@
 import type { CommandArgsOf, Executor, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord } from '@paldock/contracts';
 import { bridge, call } from '../api.js';
-import { h } from '../dom.js';
+import { h, scrollTable } from '../dom.js';
 import { navigate, projectLink } from '../router.js';
 import { modelInput, modelLists } from './model-picker.js';
 import { pausedBanner } from './paused.js';
@@ -67,7 +67,7 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     'section',
     { 'aria-labelledby': 'project-title' },
     h('h2', { id: 'project-title' }, '项目'),
-    h('div', { class: 'row' }, picker, h('span', { class: 'hint' }, workspace.rootPath)),
+    h('div', { class: 'row wrap' }, picker, h('span', { class: 'hint' }, workspace.rootPath)),
     error,
     pausedBanner(view.workspace, act),
     grantSection(view, act),
@@ -143,60 +143,62 @@ function rolesSection(view: ProjectAssistantsView, act: Act): HTMLElement {
     {},
     h('h3', {}, '角色'),
     h('p', { class: 'hint' }, '这里只决定谁来做：协调助手只能派单给启用的角色，执行器和模型只影响这个项目，没改过的跟随「设置 → 助手」。换执行器不改变上面的授权范围。'),
-    h(
-      'table',
-      { class: 'agents' },
+    scrollTable(
       h(
-        'thead',
-        {},
-        h('tr', {}, h('th', {}, '启用'), h('th', {}, '角色'), h('th', {}, '执行器'), h('th', {}, '模型'), h('th', {}, '隔离方式'), h('th', {}, '跳过审阅'), h('th', {}, '检查')),
-      ),
-      h(
-        'tbody',
-        {},
-        ...view.roles.map(({ profile, setting, executor, override, model, skipReview, check, gaps }) => {
-          const setRole = (patch: RolePatch, direct = false) =>
-            act(() => call('project.setRole', { workspaceId: workspace.id, role: profile.role, expectedVersion: setting.version, ...patch, ...(direct ? { confirmDirect: true } : {}) }))();
-          const enabled = h('input', { type: 'checkbox', checked: setting.enabled, 'aria-label': `启用${profile.displayName}` }) as HTMLInputElement;
-          enabled.addEventListener('change', () => void setRole({ enabled: enabled.checked }));
-          const isolation = select(`${profile.displayName}的隔离方式`, ISOLATION_OPTION, setting.isolation, (value) => {
-            if (value === 'direct' && !window.confirm(DIRECT_WARNING)) return rerenderSelect(isolation, setting.isolation);
-            void setRole({ isolation: value }, value === 'direct');
-          });
-          const skip = h('input', { type: 'checkbox', checked: skipReview, disabled: profile.role === 'reviewer', 'aria-label': `${profile.displayName}跳过审阅` }) as HTMLInputElement;
-          skip.addEventListener('change', () => {
-            const roles = workspace.autoPolicy.skipReviewRoles;
-            const next = skip.checked ? [...roles, profile.role] : roles.filter((r) => r !== profile.role);
-            void act(() => call('workspace.setAutoPolicy', { workspaceId: workspace.id, expectedVersion: workspace.version, policy: { skipReviewRoles: next } }))();
-          });
-          const label = setting.isolation === 'direct' ? '不隔离（直接改项目目录）' : CHECK_LABEL[check.isolation];
-          const gapNote = gaps.length > 0 ? h('div', { class: 'hint gaps' }, `${EXECUTOR_LABEL[executor]}在这台电脑上：${gaps.join('；')}`) : null;
-          return h(
-            'tr',
-            { class: setting.enabled ? '' : 'disabled' },
-            h('td', {}, enabled),
-            h('td', { title: profile.description }, profile.displayName),
-            h(
-              'td',
-              {},
-              select(`${profile.displayName}的执行器`, { '': `跟随默认（${EXECUTOR_LABEL[profile.executor]}）`, codex: 'Codex', claude: 'Claude Code' }, override ?? '', (value) =>
-                void act(() => call('agent.setOverride', { workspaceId: workspace.id, role: profile.role, executor: (value || null) as Executor | null, model: null }))(),
+        'table',
+        { class: 'agents' },
+        h(
+          'thead',
+          {},
+          h('tr', {}, h('th', {}, '启用'), h('th', {}, '角色'), h('th', {}, '执行器'), h('th', {}, '模型'), h('th', {}, '隔离方式'), h('th', {}, '跳过审阅'), h('th', {}, '检查')),
+        ),
+        h(
+          'tbody',
+          {},
+          ...view.roles.map(({ profile, setting, executor, override, model, skipReview, check, gaps }) => {
+            const setRole = (patch: RolePatch, direct = false) =>
+              act(() => call('project.setRole', { workspaceId: workspace.id, role: profile.role, expectedVersion: setting.version, ...patch, ...(direct ? { confirmDirect: true } : {}) }))();
+            const enabled = h('input', { type: 'checkbox', checked: setting.enabled, 'aria-label': `启用${profile.displayName}` }) as HTMLInputElement;
+            enabled.addEventListener('change', () => void setRole({ enabled: enabled.checked }));
+            const isolation = select(`${profile.displayName}的隔离方式`, ISOLATION_OPTION, setting.isolation, (value) => {
+              if (value === 'direct' && !window.confirm(DIRECT_WARNING)) return rerenderSelect(isolation, setting.isolation);
+              void setRole({ isolation: value }, value === 'direct');
+            });
+            const skip = h('input', { type: 'checkbox', checked: skipReview, disabled: profile.role === 'reviewer', 'aria-label': `${profile.displayName}跳过审阅` }) as HTMLInputElement;
+            skip.addEventListener('change', () => {
+              const roles = workspace.autoPolicy.skipReviewRoles;
+              const next = skip.checked ? [...roles, profile.role] : roles.filter((r) => r !== profile.role);
+              void act(() => call('workspace.setAutoPolicy', { workspaceId: workspace.id, expectedVersion: workspace.version, policy: { skipReviewRoles: next } }))();
+            });
+            const label = setting.isolation === 'direct' ? '不隔离（直接改项目目录）' : CHECK_LABEL[check.isolation];
+            const gapNote = gaps.length > 0 ? h('div', { class: 'hint gaps' }, `${EXECUTOR_LABEL[executor]}在这台电脑上：${gaps.join('；')}`) : null;
+            return h(
+              'tr',
+              { class: setting.enabled ? '' : 'disabled' },
+              h('td', { class: 'nowrap' }, enabled),
+              h('td', { class: 'nowrap', title: profile.description }, profile.displayName),
+              h(
+                'td',
+                { class: 'nowrap' },
+                select(`${profile.displayName}的执行器`, { '': `跟随默认（${EXECUTOR_LABEL[profile.executor]}）`, codex: 'Codex', claude: 'Claude Code' }, override ?? '', (value) =>
+                  void act(() => call('agent.setOverride', { workspaceId: workspace.id, role: profile.role, executor: (value || null) as Executor | null, model: null }))(),
+                ),
+                h('div', { class: 'hint' }, `实际：${EXECUTOR_LABEL[executor]}`),
               ),
-              h('div', { class: 'hint' }, `实际：${EXECUTOR_LABEL[executor]}`),
-            ),
-            // 模型跟着执行器整组覆盖：改模型时把当前实际的执行器一起写成项目覆盖
-            h(
-              'td',
-              {},
-              modelInput(`${profile.displayName}的模型`, executor, model, (next) =>
-                void act(() => call('agent.setOverride', { workspaceId: workspace.id, role: profile.role, executor, model: next }))(),
+              // 模型跟着执行器整组覆盖：改模型时把当前实际的执行器一起写成项目覆盖
+              h(
+                'td',
+                { class: 'nowrap' },
+                modelInput(`${profile.displayName}的模型`, executor, model, (next) =>
+                  void act(() => call('agent.setOverride', { workspaceId: workspace.id, role: profile.role, executor, model: next }))(),
+                ),
               ),
-            ),
-            h('td', {}, isolation),
-            h('td', {}, skip),
-            h('td', { class: `isolation ${check.isolation}` }, label, h('div', { class: 'hint' }, check.ok ? check.warnings.join('；') : `不能启动：${check.problems.join('；')}`), gapNote),
-          );
-        }),
+              h('td', { class: 'nowrap' }, isolation),
+              h('td', { class: 'nowrap' }, skip),
+              h('td', { class: `grow isolation ${check.isolation}` }, label, h('div', { class: 'hint' }, check.ok ? check.warnings.join('；') : `不能启动：${check.problems.join('；')}`), gapNote),
+            );
+          }),
+        ),
       ),
     ),
   );

@@ -15,7 +15,7 @@ import type {
   WorkspaceRecord,
 } from '@paldock/contracts';
 import { bridge, call, type DesktopView, type LifecycleMode, type PetSettings } from '../api.js';
-import { field, h } from '../dom.js';
+import { field, h, scrollTable } from '../dom.js';
 import { time } from '../format.js';
 import { modelInput, modelLists } from './model-picker.js';
 
@@ -128,34 +128,36 @@ function agentSection({ agents, runtimes }: AgentSettings, models: HTMLElement, 
         ),
       ]),
     ),
-    h(
-      'table',
-      { class: 'agents' },
-      h('thead', {}, h('tr', {}, h('th', {}, '角色'), h('th', {}, '执行器'), h('th', {}, '模型'), h('th', {}, '隔离'), h('th', {}, '检查'))),
+    scrollTable(
       h(
-        'tbody',
-        {},
-        ...agents.map(({ profile, check }) =>
-          h(
-            'tr',
-            {},
-            h('td', { title: profile.description }, profile.displayName),
+        'table',
+        { class: 'agents' },
+        h('thead', {}, h('tr', {}, h('th', {}, '角色'), h('th', {}, '执行器'), h('th', {}, '模型'), h('th', {}, '隔离'), h('th', {}, '检查'))),
+        h(
+          'tbody',
+          {},
+          ...agents.map(({ profile, check }) =>
             h(
-              'td',
+              'tr',
               {},
-              executorSelect(`${profile.displayName}的执行器`, profile.executor, false, (executor) =>
-                void act(() => call('agent.setExecutor', { role: profile.role, expectedVersion: profile.version, executor: executor!, model: null }))(),
+              h('td', { class: 'nowrap', title: profile.description }, profile.displayName),
+              h(
+                'td',
+                { class: 'nowrap' },
+                executorSelect(`${profile.displayName}的执行器`, profile.executor, false, (executor) =>
+                  void act(() => call('agent.setExecutor', { role: profile.role, expectedVersion: profile.version, executor: executor!, model: null }))(),
+                ),
               ),
-            ),
-            h(
-              'td',
-              {},
-              modelInput(`${profile.displayName}的模型`, profile.executor, profile.model, (model) =>
-                void act(() => call('agent.setExecutor', { role: profile.role, expectedVersion: profile.version, executor: profile.executor, model }))(),
+              h(
+                'td',
+                { class: 'nowrap' },
+                modelInput(`${profile.displayName}的模型`, profile.executor, profile.model, (model) =>
+                  void act(() => call('agent.setExecutor', { role: profile.role, expectedVersion: profile.version, executor: profile.executor, model }))(),
+                ),
               ),
+              h('td', { class: `nowrap isolation ${check.isolation}` }, ISOLATION_LABEL[check.isolation]),
+              h('td', { class: 'grow' }, check.ok ? [...check.warnings].join('；') || '通过' : `不能启动：${check.problems.join('；')}`),
             ),
-            h('td', { class: `isolation ${check.isolation}` }, ISOLATION_LABEL[check.isolation]),
-            h('td', {}, check.ok ? [...check.warnings].join('；') || '通过' : `不能启动：${check.problems.join('；')}`),
           ),
         ),
       ),
@@ -272,26 +274,28 @@ function accountSection(accounts: ChannelAccountRecord[], act: Act): HTMLElement
     h('h3', {}, '已绑定的账号'),
     known.length === 0
       ? h('p', { class: 'empty' }, '还没有绑定账号。')
-      : h(
-          'table',
-          { class: 'tasks' },
-          h('thead', {}, h('tr', {}, h('th', {}, '渠道'), h('th', {}, '名字'), h('th', {}, '状态'), h('th', {}, ''))),
+      : scrollTable(
           h(
-            'tbody',
-            {},
-            ...known.map((a) =>
-              h(
-                'tr',
-                {},
-                h('td', {}, PROVIDER_LABEL[a.provider]),
-                h('td', {}, a.displayName),
-                h('td', { class: `status account-${a.status}` }, ACCOUNT_LABEL[a.status]),
+            'table',
+            { class: 'tasks compact' },
+            h('thead', {}, h('tr', {}, h('th', {}, '渠道'), h('th', {}, '名字'), h('th', {}, '状态'), h('th', {}, ''))),
+            h(
+              'tbody',
+              {},
+              ...known.map((a) =>
                 h(
-                  'td',
+                  'tr',
                   {},
-                  a.status === 'active'
-                    ? h('button', { type: 'button', class: 'danger', onclick: act(() => call('channel.setAccountStatus', { accountId: a.id, expectedVersion: a.version, status: 'revoked' })) }, '解绑')
-                    : h('button', { type: 'button', onclick: act(() => call('channel.setAccountStatus', { accountId: a.id, expectedVersion: a.version, status: 'unbound' })) }, '允许重新配对'),
+                  h('td', { class: 'nowrap' }, PROVIDER_LABEL[a.provider]),
+                  h('td', { class: 'mid' }, a.displayName),
+                  h('td', { class: `nowrap status account-${a.status}` }, ACCOUNT_LABEL[a.status]),
+                  h(
+                    'td',
+                    { class: 'nowrap' },
+                    a.status === 'active'
+                      ? h('button', { type: 'button', class: 'danger', onclick: act(() => call('channel.setAccountStatus', { accountId: a.id, expectedVersion: a.version, status: 'revoked' })) }, '解绑')
+                      : h('button', { type: 'button', onclick: act(() => call('channel.setAccountStatus', { accountId: a.id, expectedVersion: a.version, status: 'unbound' })) }, '允许重新配对'),
+                  ),
                 ),
               ),
             ),

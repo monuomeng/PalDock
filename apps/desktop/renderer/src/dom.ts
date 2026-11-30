@@ -43,3 +43,8 @@ export function rich(text: string): Child[] {
   if (last < text.length) out.push(text.slice(last));
   return out;
 }
+
+/** 表格外面包一层横向滚动（样式见 style.css「表格统一规则」）：窗口太窄时整张表横向滚动，不把字压成竖排。 */
+export function scrollTable(table: HTMLTableElement): HTMLElement {
+  return h('div', { class: 'table-scroll' }, table);
+}
