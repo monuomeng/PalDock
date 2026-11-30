@@ -229,7 +229,7 @@ export class RemoteCommands implements InboundHandler {
       case 'dnd':
         return this.focusCommand(ctx, arg);
       case 'sessions':
-        return this.sessionsList(ctx);
+        return this.sessionsList(ctx, arg);
       case 'switch':
         return this.switchSession(ctx, arg);
       default:
@@ -269,18 +269,25 @@ export class RemoteCommands implements InboundHandler {
     const all = this.deps.coordinator?.overview() ?? [];
     const scope = this.groupScope(ctx);
     const visible = scope === undefined ? all : scope ? all.filter((s) => s.session.workspaceId === scope.id) : [];
-    return visible.slice(0, 30);
+    return visible;
   }
 
   /** /sessions：列表加每个会话一个「切到」按钮（按钮绑定会话 ID，不靠编号）。 */
-  private sessionsList(ctx: InboundContext): InboundOutcome {
+  private sessionsList(ctx: InboundContext, arg = ''): InboundOutcome {
     const scope = this.groupScope(ctx);
     if (scope === null) return this.say(ctx, this.noProjectCard(ctx));
     const sessions = this.switchable(ctx);
+    const pageSize = 5;
+    const pages = Math.max(1, Math.ceil(sessions.length / pageSize));
+    const page = arg ? Number(arg) : 1;
+    if ((arg && !/^\d+$/.test(arg)) || page < 1 || page > pages) {
+      return this.say(ctx, notice('会话页码无效', `页码范围为 1–${pages}，发送 /sessions 查看第一页。`));
+    }
+    const offset = (page - 1) * pageSize;
     const proposal = newProposalId();
     const token = (sessionId: string) =>
       this.channels.createAction({ conversationId: ctx.conversation.id, kind: 'switch_session', targetId: proposal, payload: sessionId, ttlMs: this.limits.confirmActionTtlMs }).token;
-    return this.say(ctx, sessionsCard(sessions, ctx.conversation.mainSessionId, scope?.name ?? null, token), proposal);
+    return this.say(ctx, sessionsCard(sessions.slice(offset, offset + pageSize), ctx.conversation.mainSessionId, scope?.name ?? null, token, { offset, pages, page }), proposal);
   }
 
   /**

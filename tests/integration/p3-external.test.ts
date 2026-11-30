@@ -506,6 +506,18 @@ describe('P3 外部消息进主会话', () => {
     ]);
   });
 
+  it('超过 30 个会话后仍可翻页，并按卡片上的全局编号切换', async () => {
+    for (let i = 0; i < 32; i++) coordinator.newSession(workspaceId, `翻页会话 ${i}`);
+    const target = coordinator.overview()[30]!;
+    adapter.say('wang', '/sessions 7');
+    const card = await cardTitled('会话');
+    expect(card.lines.some((line) => line.startsWith(`31. repo · ${target.session.title}`))).toBe(true);
+    expect(card.lines.join(' ')).toContain('上一页 /sessions 6');
+    adapter.say('wang', '/switch 31');
+    await cardTitled(`已切换到 repo · ${target.session.title}`);
+    expect(session()).toBe(target.session.sessionId);
+  });
+
   it('Codex 复核 P1/P2：群里列会话、输错参数、尝试切换都看不到私人项目；照卡片指令或按钮能切到本群项目的会话', async () => {
     // 私人项目 A（两个会话，带可识别的标题和最近一句话）、群项目 B（一个会话）
     const privateRoot = join(root, 'private');

@@ -78,7 +78,7 @@ export function helpCard(group: boolean): Card {
     return card('PalDock 可用命令', 'info', [
       '@我 说一句话：在默认项目里新建任务（会先让你确认）。',
       ...shared,
-      '/sessions 列出会话，/switch <项目名> [编号] 把这个群切到那个会话（只有已绑定的账号能切）',
+      '/sessions [页码] 列出会话，/switch <项目名> [编号] 把这个群切到那个会话（只有已绑定的账号能切）',
       '群里不能继续、结束、取消任务或审批，请到单聊或电脑上处理。',
     ]);
   }
@@ -88,7 +88,7 @@ export function helpCard(group: boolean): Card {
     '/done 结束当前任务（改动提交到任务分支，不合并）',
     ...shared,
     '/cancel #编号 取消任务；不带编号的命令都指当前任务',
-    '/sessions 列出会话，/switch <编号> 切换这里连着的会话',
+    '/sessions [页码] 列出会话，/switch <编号> 切换这里连着的会话',
     '/dnd 2h 免打扰两小时（/dnd 2h 项目名：这个项目里卡住了照样告诉你）；/dnd off 结束；/dnd 查看',
   ]);
 }
@@ -98,19 +98,23 @@ export function helpCard(group: boolean): Card {
  * /sessions 卡片：编号就是 /switch 用的编号（群里只有本群项目的会话，编号在这个列表里算）；前 5 个会话各带一个按钮，按钮绑定会话 ID。
  * groupProject 非空表示在群里。
  */
-export function sessionsCard(sessions: SessionOverview[], currentId: string | null, groupProject: string | null, tokenOf?: (sessionId: string) => string): Card {
+export function sessionsCard(sessions: SessionOverview[], currentId: string | null, groupProject: string | null, tokenOf: (sessionId: string) => string, pagination: { offset: number; pages: number; page: number }): Card {
+  const { offset, pages, page } = pagination;
   if (sessions.length === 0) return notice('还没有会话', '在电脑上的 PalDock 里打开对话页会建一个默认会话。');
   const lines = sessions.map((s, i) => {
     const last = s.last ? `：${clip(s.last.body.replace(/\s+/g, ' '), 30)}` : '';
-    return `${i + 1}. ${s.workspaceName} · ${s.session.title}${s.session.sessionId === currentId ? '（当前）' : ''}${s.waiting ? '（在等你回答）' : ''}${last}`;
+    return `${offset + i + 1}. ${s.workspaceName} · ${s.session.title}${s.session.sessionId === currentId ? '（当前）' : ''}${s.waiting ? '（在等你回答）' : ''}${last}`;
   });
+  if (pages > 1) {
+    const links = [];
+    if (page > 1) links.push(`上一页 /sessions ${page - 1}`);
+    if (page < pages) links.push(`下一页 /sessions ${page + 1}`);
+    lines.push(`第 ${page}/${pages} 页 · ${links.join(' · ')}`);
+  }
   lines.push(groupProject ? `发送 /switch ${groupProject} <编号> 切换，或点下面的按钮。` : '发送 /switch <编号> 切换，或点下面的按钮；之后的消息进那个会话，回复也回到这里。');
-  const buttons = tokenOf
-    ? sessions
-        .slice(0, 5)
-        .filter((s) => s.session.sessionId !== currentId)
-        .map((s) => button(`切到 ${sessions.indexOf(s) + 1}`, tokenOf(s.session.sessionId)))
-    : undefined;
+  const buttons = sessions.flatMap((s, i) =>
+    s.session.sessionId === currentId ? [] : [button(`切到 ${offset + i + 1}`, tokenOf(s.session.sessionId))],
+  );
   return card('会话', 'info', lines, buttons);
 }
 
