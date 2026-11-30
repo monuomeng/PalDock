@@ -48,6 +48,29 @@ export function closesOnBlur(s: { open: boolean; dragging: boolean; picking: boo
 }
 
 /**
+ * 会话下拉的弹层是不是正开着。不能看焦点在不在下拉上：选完以后焦点还留在下拉上，之后点别处就永远不收了。
+ * 按下下拉（鼠标或 Alt+↓ / F4 / 空格）算打开；选中、下拉失焦算关上；弹层开着时那次窗口失焦只放过一次。
+ */
+export class PickTracker {
+  private open = false;
+
+  opened(): void {
+    this.open = true;
+  }
+
+  closed(): void {
+    this.open = false;
+  }
+
+  /** 窗口失焦时问一次：弹层开着就当这次是弹层引起的，放过并复位。 */
+  takeBlur(): boolean {
+    const picking = this.open;
+    this.open = false;
+    return picking;
+  }
+}
+
+/**
  * 锁屏时整个气泡只有一句「有一件事需要你」：不放会话标题、问题、回复、任务标题，也不放「为什么现在提醒」，
  * 之后异步刷新进来的数据也一样，直到解锁、而且这次锁屏时的打断已经收起。
  */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bubbleLines, closesOnBlur, LOCKED_TEXT, type BubbleInput } from './bubble.js';
+import { bubbleLines, closesOnBlur, LOCKED_TEXT, PickTracker, type BubbleInput } from './bubble.js';
 
 const base: BubbleInput = { connected: true, attention: [], sessions: [], focus: undefined };
 const session = (sessionId: string, title: string, waiting: boolean) => ({ session: { sessionId, title } as never, waiting, last: { body: '要读项目外的一张图，可以吗？', at: '2026-11-26T10:00:00Z' } });
@@ -71,5 +71,27 @@ describe('点别处收起气泡（P4-22）', () => {
     expect(closesOnBlur({ ...base, open: false })).toBe(false);
     expect(closesOnBlur({ ...base, dragging: true })).toBe(false);
     expect(closesOnBlur({ ...base, picking: true })).toBe(false);
+  });
+});
+
+describe('会话下拉和点别处收起（P4-22）', () => {
+  const blurCloses = (picker: PickTracker) => closesOnBlur({ open: true, dragging: false, picking: picker.takeBlur() });
+
+  it('选完一个会话后点别处，气泡照样收', () => {
+    const picker = new PickTracker();
+    picker.opened();
+    picker.closed(); // change
+    expect(blurCloses(picker)).toBe(true);
+  });
+
+  it('弹层开着时那次失焦放过，之后再点别处就收', () => {
+    const picker = new PickTracker();
+    picker.opened();
+    expect(blurCloses(picker)).toBe(false);
+    expect(blurCloses(picker)).toBe(true);
+  });
+
+  it('从没碰过下拉时直接收', () => {
+    expect(blurCloses(new PickTracker())).toBe(true);
   });
 });
