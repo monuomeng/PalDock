@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CoordinatorService, McpGateway, PlanService, RecoveryService, ReviewGate, RunSupervisor, StopService, TaskGraphScheduler, TaskService } from '@paldock/application';
+import { CoordinatorService, McpGateway, PlanService, RecoveryService, ReviewGate, RunSupervisor, StopService, TaskGraphScheduler, TaskService, type ProcessOps } from '@paldock/application';
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
 import { approvalRef, taskRef } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -19,6 +19,8 @@ interface FakeRun {
   ended: boolean;
   /** 进程树已经退出（dispose 完成）。 */
   exited: boolean;
+  /** 模拟执行器根进程的 PID（构造的进程表里按它列出，P4-21 补强）。 */
+  pid: number;
   ask(request: Omit<RuntimeApprovalRequest, 'nativeRequestId'>): Promise<string>;
   succeed(text?: string): void;
 }
@@ -44,10 +46,12 @@ class FakeRuntime implements RuntimeAdapter {
       onEvent({ type: 'thread', threadId: request.resumeThreadId ?? `thr_${request.runId}` });
       onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
     };
+    const pid = this.nextPid++;
     const run: FakeRun = {
       request,
       ended: false,
       exited: false,
+      pid,
       ask: (what) =>
         new Promise<string>((resolve) => {
           const id = `perm_${Math.random()}`;
@@ -63,7 +67,6 @@ class FakeRuntime implements RuntimeAdapter {
     };
     this.runs.push(run);
     setImmediate(begin);
-    const pid = this.nextPid++;
     return {
       pid,
       respondApproval: (id: string, decision: string) => decisions.get(id)?.(decision),
@@ -118,7 +121,18 @@ function prepare() {
   return repo;
 }
 
-/** 按本地服务的启动顺序装配；restart 为真时先跑存储层的中断，再跑恢复程序（PID 是否还在由 alive 决定）。 */
+/**
+ * 构造的进程表（P4-21 补强）：每个模拟执行器是一个根进程，dispose 之后从表里消失；补杀不起作用（模拟「杀不掉」由 hangOnDispose 体现）。
+ * alive 给定时按它决定（重启后核实用）：true 表示叫停时的进程都还在，false 表示都不在了。
+ */
+const STARTED = '2026-11-30T00:00:00.000Z';
+const fakeProcesses = (alive?: boolean): ProcessOps => ({
+  list: async () => ({ ok: true, processes: runtime.runs.filter((r) => alive ?? !r.exited).map((r) => ({ pid: r.pid, ppid: 1, name: 'claude.exe', startedAt: STARTED })) }),
+  kill: async () => false,
+  exists: (pid) => runtime.runs.some((r) => r.pid === pid && (alive ?? !r.exited)),
+});
+
+/** 按本地服务的启动顺序装配；restart 为真时先跑存储层的中断，再跑恢复程序（叫停时追踪到的进程是否还在由 alive 决定）。 */
 async function boot(options: { restart?: { alive: boolean } } = {}): Promise<Service> {
   const store = await openStore(dataRoot);
   const report = options.restart ? store.interruptActiveWork('服务重启') : undefined;
@@ -143,7 +157,8 @@ async function boot(options: { restart?: { alive: boolean } } = {}): Promise<Ser
     publish,
     publishEphemeral: () => {},
     log,
-    limits: { exitWaitMs: 200, stopWatchdogMs: 2_000 },
+    limits: { exitWaitMs: 200, stopWatchdogMs: 2_000, exitPollMs: 20, exitKillWaitMs: 50, exitSnapshotMs: 500 },
+    processes: fakeProcesses(),
   });
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   gate = new ReviewGate({ store, supervisor, publish, log });
@@ -152,7 +167,7 @@ async function boot(options: { restart?: { alive: boolean } } = {}): Promise<Ser
   const tasks = new TaskService({ store, supervisor, scheduler, dataRoot, publish });
   stopper = new StopService({ store, cancelTask: (id, by, sessionId) => tasks.cancelTask(id, by, sessionId), supervisor, sessionOfTask: (id) => coordinator.sessionOfTask(id), publish, log });
   if (report) {
-    const recovery = new RecoveryService({ store, supervisor, scheduler, gate, coordinator, stops: stopper, processAlive: () => options.restart!.alive, publish, log });
+    const recovery = new RecoveryService({ store, supervisor, scheduler, gate, coordinator, stops: stopper, processes: fakeProcesses(options.restart.alive), publish, log });
     await recovery.recover(report);
   } else {
     coordinator.start();
@@ -257,8 +272,9 @@ describe('停止意图持久化（P4-21）', () => {
     await until(() => s().store.tasks.getTask(taskId)!.status, (st) => st === 'cancelled', '任务取消');
     await until(hostSays, (m) => m.at(-1)?.startsWith('已停止「贪吃蛇」') ?? false, '确认退出后才说已停止');
     const summary = hostSays().at(-1)!;
-    expect(summary).toContain('所有执行都已退出');
-    expect(summary).toMatch(/开发助手「开发」（Claude）：已中断，进程已退出/);
+    // 只说核实到了哪里：已追踪的进程数（P4-21 补强）
+    expect(summary).toMatch(/^已停止「贪吃蛇」：已追踪的 1 个进程均已退出。/);
+    expect(summary).toMatch(/开发助手「开发」（Claude）：已中断，已追踪的 1 个进程均已退出/);
     expect(summary).toMatch(/测试助手「测试」：还没开始，已取消，不会再启动/);
     // 短编号和简短描述，不是 appr_… 全编号
     expect(summary).toContain(`撤销了审批 ${approvalRef(approvalId)}：运行：npm install left-pad`);
@@ -289,7 +305,8 @@ describe('停止意图持久化（P4-21）', () => {
     await until(hostSays, (m) => m.at(-1)?.includes('退出状态待核实') ?? false, '待核实');
     expect(hostSays().at(-1)).toMatch(/^「贪吃蛇」停止已请求，不会再续做；有 1 个执行的退出状态待核实/);
     expect(hostSays().some((m) => m.startsWith('已停止'))).toBe(false);
-    expect(s().store.runs.getRun(dev.request.runId)).toMatchObject({ exitState: 'unverified', exitNote: expect.stringMatching(/还没确认退出/) });
+    // 补杀了也还在：列出它，保持待核实
+    expect(s().store.runs.getRun(dev.request.runId)).toMatchObject({ exitState: 'unverified', exitNote: expect.stringMatching(/还在：claude\.exe（PID \d+）；已补杀 2 轮/) });
     expect(s().store.tasks.getTask(taskId)!.status).toBe('cancelled');
   });
 
@@ -302,6 +319,8 @@ describe('停止意图持久化（P4-21）', () => {
     const { dev, taskId } = await devWaitingTesterQueued();
     say('结束这个任务');
     expect(hostSays().at(-1)).toMatch(/^正在停止「贪吃蛇」/);
+    // 快照已落库再重启（快照落库前就重启的时机见 p4-stop-tree.test.ts）
+    await until(() => s().store.runs.getExitTree(dev.request.runId), (t) => t !== null, '进程快照落库');
     const before = runtime.runs.length;
     await kill(s());
 
@@ -311,7 +330,7 @@ describe('停止意图持久化（P4-21）', () => {
     expect(runtime.runs.length).toBe(before);
     expect(s().store.tasks.listSubtasks(taskId).map((x) => x.status)).toEqual(['cancelled', 'cancelled']);
     expect(s().store.tasks.getTask(taskId)!.status).toBe('cancelled');
-    expect(s().store.runs.getRun(dev.request.runId)).toMatchObject({ status: 'cancelled', exitState: 'unverified', exitNote: expect.stringMatching(/仍在/) });
+    expect(s().store.runs.getRun(dev.request.runId)).toMatchObject({ status: 'cancelled', exitState: 'unverified', exitNote: expect.stringMatching(/还在：claude\.exe/) });
     const said = hostSays().at(-1)!;
     expect(said).toMatch(/^PalDock 重启过。「贪吃蛇」重启前已经叫停，没有续做。/);
     expect(said).toContain('退出状态待核实');
@@ -355,10 +374,11 @@ describe('停止意图持久化（P4-21）', () => {
     runtime.exitDelayMs = 60_000;
     const { dev, taskId } = await devWaitingTesterQueued();
     say('结束这个任务');
+    await until(() => s().store.runs.getExitTree(dev.request.runId), (t) => t !== null, '进程快照落库');
     await kill(s());
     await boot({ restart: { alive: false } });
-    expect(s().store.runs.getRun(dev.request.runId)!.exitState).toBe('exited');
+    expect(s().store.runs.getRun(dev.request.runId)).toMatchObject({ exitState: 'exited', exitTracked: 1 });
     expect(s().store.tasks.getTask(taskId)!.status).toBe('cancelled');
-    expect(hostSays().at(-1)).toMatch(/已停止「贪吃蛇」：所有执行都已退出/);
+    expect(hostSays().at(-1)).toMatch(/已停止「贪吃蛇」：已追踪的 1 个进程均已退出/);
   });
 });

@@ -264,12 +264,17 @@ export class StopService {
     const { store } = this.deps;
     const waited = new Set(entry.runIds);
     let unverified = 0;
+    let tracked = 0;
     const items = store.tasks.listSubtasks(task.id).map((subtask) => {
       const name = this.nameOf(subtask);
       const run = store.runs.latestRun(subtask.id);
       if (run && waited.has(run.id)) {
         const executor = EXECUTOR_LABEL[run.runtime] ?? run.runtime;
-        if (run.exitState === 'exited') return `- ${name}（${executor}）：已中断，进程已退出`;
+        if (run.exitState === 'exited') {
+          tracked += run.exitTracked ?? 0;
+          // 只说核实到了哪里（P4-21 补强，Willem 2026-11-30）：叫停前已经脱离的后代不在追踪范围里
+          return `- ${name}（${executor}）：已中断，${run.exitTracked ? `已追踪的 ${run.exitTracked} 个进程均已退出` : run.exitTracked === 0 ? '没有要追踪的进程' : '进程已退出'}`;
+        }
         unverified++;
         const why = run.exitNote;
         return `- ${name}（${executor}）：已叫停，退出状态待核实${why ? `（${why}）` : ''}`;
@@ -281,7 +286,7 @@ export class StopService {
     const approvals = entry.revoked.map((a) => `- 撤销了审批 ${approvalRef(a.id)}：${a.summary.length > 40 ? `${a.summary.slice(0, 39)}…` : a.summary}`);
     const head =
       unverified === 0
-        ? `已停止「${task.title}」：所有执行都已退出。`
+        ? `已停止「${task.title}」：${tracked > 0 ? `已追踪的 ${tracked} 个进程均已退出` : '所有执行都已退出'}。`
         : `「${task.title}」停止已请求，不会再续做；有 ${unverified} 个执行的退出状态待核实。`;
     return [head, ...items, ...approvals];
   }

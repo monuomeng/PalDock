@@ -15,6 +15,7 @@ import type {
   ReviewDecision,
   RiskLevel,
   RunDetail,
+  RunExitTree,
   RunRecord,
   RunResultRecord,
   RunReviewRecord,
@@ -50,8 +51,11 @@ const SQL = {
   setPid: `UPDATE runs SET pid = ? WHERE id = ?`,
   // 退出核实（P4-21）：叫停时记 pending，核实后记结果，只记一次
   markExitPending: `UPDATE runs SET exit_state = 'pending' WHERE id = ? AND exit_state IS NULL`,
+  setRootStartedAt: `UPDATE runs SET root_started_at = ? WHERE id = ?`,
+  setExitTree: `UPDATE runs SET exit_tree = ? WHERE id = ?`,
+  getExitTree: `SELECT exit_tree AS tree FROM runs WHERE id = ?`,
   setExitState: `
-    UPDATE runs SET exit_state = ?, exit_note = ? WHERE id = ? AND exit_state = 'pending'
+    UPDATE runs SET exit_state = ?, exit_note = ?, exit_tracked = ? WHERE id = ? AND exit_state = 'pending'
     RETURNING ${COLUMNS.run()}`,
   setTurn: `
     UPDATE runs SET native_turn_id = ? WHERE id = ? AND native_turn_id IS NULL
@@ -196,8 +200,21 @@ export class RunRepository implements RunStorePort {
     this.db.run(SQL.markExitPending, runId);
   }
 
-  setExitState(runId: string, state: 'exited' | 'unverified', reason?: string): PersistentEvent[] {
-    if (!this.db.get<RunRecord>(SQL.setExitState, state, reason?.slice(0, 500) ?? null, runId)) return [];
+  setRootStartedAt(runId: string, startedAt: string): void {
+    this.db.run(SQL.setRootStartedAt, startedAt, runId);
+  }
+
+  setExitTree(runId: string, tree: RunExitTree): void {
+    this.db.run(SQL.setExitTree, JSON.stringify(tree), runId);
+  }
+
+  getExitTree(runId: string): RunExitTree | null {
+    const row = this.db.get<{ tree: string | null }>(SQL.getExitTree, runId);
+    return row?.tree ? (JSON.parse(row.tree) as RunExitTree) : null;
+  }
+
+  setExitState(runId: string, state: 'exited' | 'unverified', reason?: string, tracked?: number): PersistentEvent[] {
+    if (!this.db.get<RunRecord>(SQL.setExitState, state, reason?.slice(0, 500) ?? null, tracked ?? null, runId)) return [];
     return [this.events.append(runId, { type: 'run.exit_checked', payload: { state, ...(reason ? { reason: reason.slice(0, 500) } : {}) } })];
   }
 

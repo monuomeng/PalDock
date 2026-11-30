@@ -31,6 +31,7 @@ import type {
   TaskGrantScope,
   TaskRecord,
   TurnCheck,
+  RunExitTree,
 } from '@paldock/contracts';
 import {
   checkCapability,
@@ -85,6 +86,7 @@ import { nodeOf } from './task-graph-scheduler.js';
 import { moveSubtask, settleTask } from './transitions.js';
 import { errorText as sharedErrorText } from './util.js';
 import { landingSession } from './landing-session.js';
+import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type ProcessOps } from './exit-check.js';
 
 export type Limits = typeof P1_DEFAULTS;
 
@@ -113,6 +115,8 @@ export interface SupervisorDeps {
    * 返回 false 表示没有可以问你的对话，执行器按最稳妥的理解继续。缺省时一律答不了。
    */
   askUser?: (input: { runId: string; nativeRequestId: string; text: string }) => boolean;
+  /** 列进程、结束单个进程（P4-21 补强，测试替换成构造的进程表）；缺省用 platform 的实现。 */
+  processes?: ProcessOps;
 }
 
 /** 一次 Run 的提示词与原生会话：续做或退回重做时沿用 thread，重新开始时不带。 */
@@ -159,6 +163,10 @@ interface LiveRun {
   output: string;
   flushTimer: NodeJS.Timeout | undefined;
   cancelRequested: boolean;
+  /** 执行器根进程的创建时间（启动后马上采集，身份 = PID + 创建时间）。 */
+  rootIdentity?: Promise<string | null>;
+  /** 叫停时、发中断前拍的第一份进程快照（P4-21 补强）。 */
+  exitSnapshot?: Promise<RunExitTree>;
   check: AbortController;
   /** 待审批的写文件请求带的内容（批准后记成写入证据）。 */
   writeRequests: Map<string, RuntimeWrite[]>;
@@ -422,7 +430,8 @@ export class RunSupervisor {
     this.deps.store.audit.append(`run:${live.run.id}`, 'run.stop', live.run.id, live.handle ? 'stop:requested:running' : 'stop:requested:starting');
     this.publish(this.closeApprovals(live, true));
     live.check.abort();
-    void live.handle?.cancel().catch((error) => this.deps.log(`cancel failed: ${errorText(error)}`));
+    // 停止意图已经落下（不再派工、不再接审批）：先限时拍进程快照，再发中断（P4-21 补强，Willem 2026-11-30）
+    void this.interrupt(live);
     // 看门狗（P4-21）：执行器迟迟不结束这一轮（中断没响应、卡在请求里），到点直接按取消收尾；收尾后照常结束进程树并核实退出。
     // 执行器还没起来（没有 handle）的交给 launch 起来后处理；这一轮已经完成、在收集证据的由 finishSucceeded 收尾
     const watchdog = setTimeout(() => {
@@ -647,7 +656,10 @@ export class RunSupervisor {
       // 启动中叫停（P4-12 三个停止时点之一）：执行器还没起就不起了，免得起来再杀
       if (live.cancelRequested) return this.finish(live, 'cancelled', 'cancelled', CANCELLED);
       live.handle = await this.startRuntime(runtime, live, plan);
-      if (live.handle.pid) store.runs.setPid(live.run.id, live.handle.pid);
+      if (live.handle.pid) {
+        store.runs.setPid(live.run.id, live.handle.pid);
+        live.rootIdentity = this.recordRoot(live, live.handle.pid);
+      }
     } catch (error) {
       if (this.stopping) return;
       const resumed = live.lease ? !!live.lease.session.nativeThreadId : !!plan.threadId;
@@ -659,7 +671,7 @@ export class RunSupervisor {
     if (this.stopping) return live.handle.dispose();
     // 启动期间这次 Run 已经收尾（例如叫停后启动失败之外的收尾路径）：起来的执行器直接结束，不留孤儿进程
     if (this.live.get(live.subtask.id) !== live) return live.handle.dispose();
-    if (live.cancelRequested) await live.handle.cancel();
+    if (live.cancelRequested) await this.interrupt(live);
   }
 
   /**
@@ -1307,27 +1319,81 @@ export class RunSupervisor {
     queueMicrotask(() => this.dequeue());
   }
 
+  private get processes(): ProcessOps {
+    return this.deps.processes ?? realProcessOps;
+  }
+
+  /** 执行器起来后马上记下根进程的创建时间（P4-21 补强：身份 = PID + 创建时间）。 */
+  private recordRoot(live: LiveRun, pid: number): Promise<string | null> {
+    return rootStartedAt(this.processes, pid)
+      .then((startedAt) => {
+        if (startedAt) this.deps.store.runs.setRootStartedAt(live.run.id, startedAt);
+        return startedAt;
+      })
+      .catch((error) => (this.deps.log(`root identity ${live.run.id} failed: ${errorText(error)}`), null));
+  }
+
+  /** 叫停时的第一份进程快照：限时；超时也返回（记「采集不完整」），并存库，重启后据此核实。 */
+  private snapshot(live: LiveRun): Promise<RunExitTree> {
+    const ms = this.limits.exitSnapshotMs;
+    const timedOut: RunExitTree = { members: [], gaps: [{ kind: 'timeout', detail: `叫停时 ${Math.round(ms / 1000)} 秒内没拍到进程快照` }] };
+    const work = (async () => {
+      const startedAt = await (live.rootIdentity ?? Promise.resolve(null));
+      return firstSnapshot(this.processes, { pid: live.handle?.pid ?? null, startedAt }, ms);
+    })().catch((error): RunExitTree => ({ members: [], gaps: [{ kind: 'list_failed', detail: `拍进程快照出错：${errorText(error)}` }] }));
+    let timer: NodeJS.Timeout | undefined;
+    return Promise.race([work, new Promise<RunExitTree>((resolve) => (timer = setTimeout(() => resolve(timedOut), ms)))])
+      .finally(() => clearTimeout(timer))
+      .then((tree) => {
+        this.deps.store.runs.setExitTree(live.run.id, tree);
+        return tree;
+      });
+  }
+
+  /** 发中断：先拍第一份快照（限时），再调执行器的 cancel；快照出错或超时也照样中断。 */
+  private async interrupt(live: LiveRun): Promise<void> {
+    const handle = live.handle;
+    if (!handle) return;
+    // 执行器没有独立进程（只在测试的模拟执行器里）：没有可拍的快照，当场中断
+    if (handle.pid === undefined) return handle.cancel().catch((error) => this.deps.log(`cancel failed: ${errorText(error)}`));
+    live.exitSnapshot ??= this.snapshot(live);
+    await live.exitSnapshot.catch(() => undefined);
+    await handle.cancel().catch((error) => this.deps.log(`cancel failed: ${errorText(error)}`));
+  }
+
   /**
-   * 叫停的 Run 收尾后核实退出（P4-21）：等执行器进程树真正退出（dispose 在进程退出后才 resolve）。
-   * 等到了记 exited，等不到记 unverified；执行器根本没起来的记 exited。只有 exited 才能对你说「已停止」。
+   * 叫停的 Run 收尾后核实退出（P4-21，2026-11-30 补强为整棵进程树）：先等执行器主进程退出（dispose），
+   * 再从第一份快照里仍能核实身份的存活成员补采后代、在期限内等它们退出，到期还在的按身份逐个从叶子到根补杀。
+   * 采集完整且已记录的进程全部退出才记 exited；执行器根本没起来的记 exited。只有 exited 才能对你说「已停止」。
    */
   private async checkExit(live: LiveRun): Promise<void> {
     const { store } = this.deps;
     const handle = live.handle;
-    let state: 'exited' | 'unverified' = 'exited';
-    let reason: string | undefined = handle ? undefined : '执行器还没起来就叫停了';
-    if (handle) {
-      let timer: NodeJS.Timeout | undefined;
-      const exited = await Promise.race([
-        handle.dispose().then(() => true, (error) => (this.deps.log(`dispose ${live.run.id} failed: ${errorText(error)}`), false)),
-        new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), this.limits.exitWaitMs))),
-      ]).finally(() => clearTimeout(timer));
-      if (!exited) {
-        state = 'unverified';
-        reason = `等了 ${Math.round(this.limits.exitWaitMs / 1000)} 秒，执行器进程${handle.pid ? `（PID ${handle.pid}）` : ''}还没确认退出`;
-      }
+    if (!handle) {
+      this.publish(store.runs.setExitState(live.run.id, 'exited', '执行器还没起来就叫停了', 0));
+      return;
     }
-    this.publish(store.runs.setExitState(live.run.id, state, reason));
+    const deadline = Date.now() + this.limits.exitWaitMs;
+    let timer: NodeJS.Timeout | undefined;
+    const mainExited = await Promise.race([
+      handle.dispose().then(() => true, (error) => (this.deps.log(`dispose ${live.run.id} failed: ${errorText(error)}`), false)),
+      new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), this.limits.exitWaitMs))),
+    ]).finally(() => clearTimeout(timer));
+    // 执行器没有独立进程（只在测试的模拟执行器里）：没有可追踪的进程，按 dispose 是否返回判断
+    if (handle.pid === undefined) {
+      const reason = mainExited ? undefined : `等了 ${Math.round(this.limits.exitWaitMs / 1000)} 秒，执行器还没确认退出`;
+      this.publish(store.runs.setExitState(live.run.id, mainExited ? 'exited' : 'unverified', reason, 0));
+      return;
+    }
+    const first = await (live.exitSnapshot ?? this.snapshot(live));
+    const { tree, verdict } = await verifyAndKill(this.processes, first, {
+      deadline,
+      pollMs: this.limits.exitPollMs,
+      rounds: this.limits.exitKillRounds,
+      roundWaitMs: this.limits.exitKillWaitMs,
+    });
+    store.runs.setExitTree(live.run.id, tree);
+    this.publish(store.runs.setExitState(live.run.id, verdict.state, verdict.note, verdict.tracked));
   }
 
   /** 按入队顺序启动还有名额的；所在任务已满的留在队里，不挡后面其他任务的。 */

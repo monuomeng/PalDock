@@ -36,7 +36,8 @@ export const COLUMNS = {
   run: cols(
     `id, subtask_id AS subtaskId, session_id AS sessionId, attempt, runtime, model, native_thread_id AS nativeThreadId,
      native_turn_id AS nativeTurnId, resumes_run_id AS resumesRunId, role_session_id AS roleSessionId, status, failure_reason AS failureReason, purpose,
-     exit_state AS exitState, exit_note AS exitNote, pid, version, started_at AS startedAt, ended_at AS endedAt`,
+     exit_state AS exitState, exit_note AS exitNote, pid, root_started_at AS rootStartedAt, exit_tracked AS exitTracked,
+     version, started_at AS startedAt, ended_at AS endedAt`,
   ),
   approval: cols(
     `id, run_id AS runId, kind, risk_level AS riskLevel, summary, detail, cwd, status, requested_at AS requestedAt,

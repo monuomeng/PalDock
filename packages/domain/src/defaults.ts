@@ -16,6 +16,13 @@ export const P1_DEFAULTS = {
   stopWatchdogMs: 30_000 as number,
   /** 叫停的 Run 收尾后等进程树退出多久（P4-21）：等到了才记「已退出」，等不到记「退出状态待核实」。 */
   exitWaitMs: 15_000 as number,
+  /** 叫停后、发中断前拍第一份进程快照的时限（P4-21 补强）：超时也照样中断，记「采集不完整」。 */
+  exitSnapshotMs: 3_000 as number,
+  /** 收尾核实时多久看一次进程号（便宜的检查；都不在了才列一次进程核实身份）。 */
+  exitPollMs: 300 as number,
+  /** 到期还有进程在时，按身份逐个补杀几轮、每轮之后再等多久。 */
+  exitKillRounds: 2 as number,
+  exitKillWaitMs: 2_000 as number,
   /** 同时执行的 Run 上限（02「上限与护栏」：全局同时最多 10 个模型调用）。 */
   maxConcurrentRuns: 10,
   /** 同一任务同时执行的 Run 上限（ADR 0002：每任务最多 4 个并行子任务）。 */

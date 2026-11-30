@@ -35,6 +35,7 @@ import type {
   MessageRecord,
   RunDetail,
   RunExitState,
+  RunExitTree,
   RunRecord,
   RunResultRecord,
   RunReviewRecord,
@@ -342,8 +343,13 @@ export interface RunStorePort {
   setPid(runId: string, pid: number): void;
   /** 叫停时还活着的 Run 记为等核实退出（P4-21）。 */
   markExitPending(runId: string): void;
-  /** 等核实的 Run 记下核实结果（P4-21），只记一次；不在等核实的返回空。 */
-  setExitState(runId: string, state: 'exited' | 'unverified', reason?: string): PersistentEvent[];
+  /** 等核实的 Run 记下核实结果（P4-21），只记一次；不在等核实的返回空。tracked 是追踪到的进程数。 */
+  setExitState(runId: string, state: 'exited' | 'unverified', reason?: string, tracked?: number): PersistentEvent[];
+  /** 执行器根进程的创建时间（P4-21 补强，启动后马上记）。 */
+  setRootStartedAt(runId: string, startedAt: string): void;
+  /** 叫停时的进程快照（每次采集后整份覆盖）。 */
+  setExitTree(runId: string, tree: RunExitTree): void;
+  getExitTree(runId: string): RunExitTree | null;
   transitionRun(id: string, expectedVersion: number, to: RunStatus, reason?: string): Change<RunRecord>;
   requestApproval(input: NewApproval): Change<ApprovalRecord>;
   /** 交给协调助手判断，或回到你这里（to 为 null）；只改还在等待的，已处理的返回 undefined。 */

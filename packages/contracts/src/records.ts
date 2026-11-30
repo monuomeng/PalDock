@@ -141,12 +141,25 @@ export interface RunRecord {
   exitNote: string | null;
   /** 执行器根进程的 PID（重启后核实退出用，不据此杀进程）。 */
   pid: number | null;
+  /** 执行器根进程的创建时间（P4-21 补强）：和 PID 一起才是进程身份。启动后没记下为 null。 */
+  rootStartedAt: string | null;
+  /** 核实时追踪到的进程数（「已追踪的 N 个进程均已退出」）；没核实过或旧数据为 null。 */
+  exitTracked: number | null;
   version: number;
   startedAt: string;
   endedAt: string | null;
 }
 
 export type RunExitState = 'pending' | 'exited' | 'unverified';
+
+/**
+ * 叫停时追踪到的进程（P4-21 补强）：members 是已记录的进程（PID + 创建时间是身份），gaps 是采集哪里不完整。
+ * 两者分开：采集完整、且全部成员已退出，才算「已停止」。
+ */
+export interface RunExitTree {
+  members: { pid: number; ppid: number; name: string; startedAt: string }[];
+  gaps: { kind: string; detail: string }[];
+}
 
 export interface ApprovalRecord {
   id: string;
