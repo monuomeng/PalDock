@@ -3,32 +3,43 @@ import { clip, focusText } from '../format.js';
 import { attentionLink, chatLink, taskLink } from '../router.js';
 
 /**
- * 桌宠气泡的内容（P4-04）。只列要紧的几行，每行能点的都带着回到原处的地址；气泡里不放批准按钮，
- * 批不批在原对话里定（0.3.8）。
+ * 桌宠气泡的内容（P4-04 / P4-22）。只列要紧的几行，每行能点的都带着回到原处的地址；气泡里不直接批准，
+ * 批不批在原处定（0.3.8），气泡里的选项只是带你过去。
+ *
+ * 主动聊天和主动提醒分开（P4-22，Willem 2026-11-30）：
+ * - 你点开的气泡只给这次快速对话：不翻出会话里的旧回复，空闲时也不写「没什么要你处理的」；
+ *   有待确认的事只收成一行「有 N 件事等你确认」，点开（expanded）才列详情；
+ * - 助手主动打断时直接写清楚：要做什么（目标）、为什么、有哪些选项。
  */
 /** 主进程转来的主动打断，带着算好的地址（和系统通知点开去同一处，见 apps/desktop/src/notifications.ts）。 */
 export type InterruptEvent = Extract<EphemeralEvent, { type: 'delivery.interrupt' }> & { link: string };
 
 export interface BubbleLine {
-  kind: 'interrupt' | 'error' | 'question' | 'attention' | 'focus' | 'reply';
+  kind: 'interrupt' | 'approval' | 'error' | 'question' | 'attention' | 'focus' | 'reply' | 'summary';
   text: string;
   /** 第二行小字：为什么现在提醒、回复的会话之类。 */
   detail?: string;
   /** 点了打开主窗口的哪里（# 开头）。 */
   link?: string;
+  /** 审批的选项：只是列出来，点了也是带你去原处选。 */
+  options?: string[];
+  /** 「有 N 件事等你确认」：点了在气泡里展开详情。 */
+  expands?: true;
 }
 
 export interface BubbleInput {
   connected: boolean;
-  attention: Pick<AttentionItem, 'kind' | 'taskId' | 'runId' | 'title'>[];
+  attention: (Pick<AttentionItem, 'kind' | 'taskId' | 'runId' | 'title'> & Partial<Pick<AttentionItem, 'reason' | 'approval'>>)[];
   sessions: Pick<SessionOverview, 'session' | 'waiting' | 'last'>[];
   focus: Pick<FocusView, 'active' | 'until' | 'mode' | 'exceptions'> | undefined;
   /** 刚刚主动打断的那件事；锁屏时（sensitive）不露正文。 */
   interrupt?: InterruptEvent | undefined;
   /** 现在锁着屏（主进程按系统锁屏事件推过来）。 */
   locked?: boolean;
-  /** 选中会话里协调助手的最新回复。 */
+  /** 这次快速对话的回复（只有经桌宠发出去、选中会话里的那条；不翻旧回复）。 */
   reply?: { sessionId: string; title: string; body: string } | undefined;
+  /** 「有 N 件事等你确认」点开了。 */
+  expanded?: boolean;
 }
 
 /** 锁屏时不露正文；和 apps/desktop/src/notifications.ts 的 LOCKED_BODY 一致。 */
@@ -74,19 +85,35 @@ function privateLines(input: BubbleInput): BubbleLine[] {
   return anything ? [{ kind: 'interrupt', text: LOCKED_TEXT, link: input.interrupt?.link ?? attentionLink() }] : [];
 }
 
-export function bubbleLines(input: BubbleInput, clock: (iso: string) => string): BubbleLine[] {
-  if (isPrivate(input)) return privateLines(input);
-  const lines: BubbleLine[] = [];
-  const { interrupt } = input;
-  if (interrupt) {
-    lines.push({
-      kind: 'interrupt',
-      text: clip(`${interrupt.title}：${interrupt.body}`),
-      ...(interrupt.why ? { detail: `为什么现在提醒：${interrupt.why}` } : {}),
-      link: interrupt.link,
-    });
+/** 等你确认的事：待我处理的条目加上在问你的对话（和状态气泡同一个算法）。 */
+export const pendingCount = (input: Pick<BubbleInput, 'attention' | 'sessions'>) => input.attention.length + input.sessions.filter((s) => s.waiting).length;
+
+/** 审批的几个选项，和桌面审批卡一致（approval-card.ts）。 */
+function approvalOptions(approval: NonNullable<AttentionItem['approval']>): string[] {
+  return ['仅此一次', ...(approval.fingerprint ? ['本任务内同范围都允许'] : []), '拒绝'];
+}
+
+/** 主动打断：是审批就写目标、原因、选项；否则写标题和正文。 */
+function interruptLine(interrupt: InterruptEvent, attention: BubbleInput['attention']): BubbleLine {
+  const why = interrupt.why ? `为什么现在提醒：${interrupt.why}` : undefined;
+  const questionId = interrupt.matterKey.startsWith('question:') ? interrupt.matterKey.slice('question:'.length) : null;
+  const item = attention.find((a) => a.approval && ((questionId && a.approval.questionId === questionId) || (!questionId && interrupt.taskId && a.taskId === interrupt.taskId)));
+  if (item?.approval) {
+    const reason = item.approval.routeReason ? `协调助手转给你：${item.approval.routeReason}` : item.reason;
+    return {
+      kind: 'approval',
+      text: `要你确认：${clip(item.approval.summary)}`,
+      detail: [reason && `原因：${reason}`, why].filter(Boolean).join('\n'),
+      link: taskLink(item.taskId, item.runId, item.approval.id),
+      options: approvalOptions(item.approval),
+    };
   }
-  if (!input.connected) lines.push({ kind: 'error', text: '本地服务没连上，任务和渠道的状态暂时看不到。', detail: '主窗口里能看到重启进度' });
+  return { kind: 'interrupt', text: clip(`${interrupt.title}：${interrupt.body}`), ...(why ? { detail: why } : {}), link: interrupt.link };
+}
+
+/** 「有 N 件事等你确认」展开后的详情。 */
+function pendingLines(input: BubbleInput): BubbleLine[] {
+  const lines: BubbleLine[] = [];
   const unconfirmed = input.attention.filter((a) => a.kind === 'unconfirmed_run');
   if (unconfirmed[0]) {
     lines.push({ kind: 'error', text: `${unconfirmed.length} 次 Run 的执行状态待确认（执行器断线）`, detail: unconfirmed[0].title, link: taskLink(unconfirmed[0].taskId, unconfirmed[0].runId) });
@@ -96,9 +123,43 @@ export function bubbleLines(input: BubbleInput, clock: (iso: string) => string):
   }
   const others = input.attention.length - unconfirmed.length;
   if (others > 0) lines.push({ kind: 'attention', text: `${others} 件事等你处理`, link: attentionLink() });
-  if (input.focus?.active && input.focus.until) {
-    lines.push({ kind: 'focus', text: focusText(input.focus, clock) });
+  return lines;
+}
+
+/**
+ * 气泡里的行：主动打断 → 没连上 → 待确认（收成一行，点开才列）→ 免打扰（只在展开时）→ 这次快速对话的回复。
+ * 什么都没有时为空：输入框就是全部内容。
+ */
+export function bubbleLines(input: BubbleInput, clock: (iso: string) => string): BubbleLine[] {
+  if (isPrivate(input)) return privateLines(input);
+  const lines: BubbleLine[] = [];
+  if (input.interrupt) lines.push(interruptLine(input.interrupt, input.attention));
+  if (!input.connected) lines.push({ kind: 'error', text: '本地服务没连上，任务和渠道的状态暂时看不到。', detail: '主窗口里能看到重启进度' });
+  const pending = pendingCount(input);
+  if (pending > 0 && !input.expanded) lines.push({ kind: 'summary', text: `有 ${pending} 件事等你确认`, detail: '点开看详情', expands: true });
+  if (input.expanded) {
+    lines.push(...pendingLines(input));
+    if (input.focus?.active && input.focus.until) lines.push({ kind: 'focus', text: focusText(input.focus, clock) });
   }
   if (input.reply) lines.push({ kind: 'reply', text: clip(input.reply.body, 240), detail: `协调助手 · ${input.reply.title}`, link: chatLink({ sessionId: input.reply.sessionId }) });
   return lines;
+}
+
+/**
+ * 每个会话一份草稿（P4-22）：切会话时先存下当前会话的字，再取出新会话的；收起气泡不清草稿，发出去才清。
+ * 回复也按会话放，切过去只看那个会话这次快速对话的回复，不把上一个会话的带过去。
+ */
+export class Drafts {
+  private readonly texts = new Map<string, string>();
+
+  /** 从 from 切到 to：存 from 的字，返回 to 的字。 */
+  switch(from: string, current: string, to: string): string {
+    if (from) this.set(from, current);
+    return this.texts.get(to) ?? '';
+  }
+
+  set(sessionId: string, text: string): void {
+    if (text.trim()) this.texts.set(sessionId, text);
+    else this.texts.delete(sessionId);
+  }
 }

@@ -1,15 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { blurCloser, BLUR_GRACE_MS, bubbleLines, closesOnBlur, LOCKED_TEXT, type BubbleInput } from './bubble.js';
+import { blurCloser, BLUR_GRACE_MS, bubbleLines, closesOnBlur, Drafts, LOCKED_TEXT, type BubbleInput } from './bubble.js';
 
 const base: BubbleInput = { connected: true, attention: [], sessions: [], focus: undefined };
 const session = (sessionId: string, title: string, waiting: boolean) => ({ session: { sessionId, title } as never, waiting, last: { body: '要读项目外的一张图，可以吗？', at: '2026-11-26T10:00:00Z' } });
 const interrupt = { type: 'delivery.interrupt' as const, matterKey: 'question:q1', title: '协调助手在问你', body: '读 D:\\a.png？', why: '你设了免打扰，A 除外', sessionId: 's1', taskId: null, sensitive: false, link: '#/chat?session=s1' };
 
 describe('桌宠气泡（P4-04）', () => {
-  it('打断、出错、在问你的对话、待处理数量、免打扰、最新回复，每行带回到原处的地址', () => {
+  it('展开后：打断、出错、在问你的对话、待处理数量、免打扰、这次快速对话的回复，每行带回到原处的地址', () => {
     const lines = bubbleLines(
       {
         connected: true,
+        expanded: true,
         interrupt,
         attention: [
           { kind: 'unconfirmed_run', taskId: 't1', runId: 'r1', title: '修登录' },
@@ -112,5 +113,60 @@ describe('点别处收起气泡（P4-22）', () => {
       vi.advanceTimersByTime(BLUR_GRACE_MS);
       expect(closed).toBe(0);
     });
+  });
+});
+
+describe('主动聊天和主动提醒分开（P4-22）', () => {
+  const approval = {
+    id: 'a1', runId: 'r1', summary: '读项目外的 D:\\shots\\a.png', fingerprint: 'fp', questionId: 'q1', routeReason: '敏感路径只能你批',
+  } as never;
+  const pendingApproval = { kind: 'approval' as const, taskId: 't1', runId: 'r1', title: '读图', reason: '测试要做截图对比', approval };
+
+  it('点开的气泡：空闲时什么行都没有（只剩输入框），不写「没什么要你处理的」', () => {
+    expect(bubbleLines(base, String)).toEqual([]);
+  });
+
+  it('点开的气泡：不带会话里的旧回复；有待确认的事收成一行，点开才列详情', () => {
+    const input: BubbleInput = { ...base, attention: [pendingApproval], sessions: [session('s1', 'P4 开发', true)] };
+    const lines = bubbleLines(input, String);
+    expect(lines).toEqual([{ kind: 'summary', text: '有 2 件事等你确认', detail: '点开看详情', expands: true }]);
+    expect(JSON.stringify(lines)).not.toContain('要读项目外的一张图');
+    expect(bubbleLines({ ...input, expanded: true }, String).map((l) => l.kind)).toEqual(['question', 'attention']);
+  });
+
+  it('这次快速对话的回复照常显示', () => {
+    const lines = bubbleLines({ ...base, reply: { sessionId: 's1', title: 'P4 开发', body: '好的，已经开始。' } }, String);
+    expect(lines.map((l) => [l.kind, l.text])).toEqual([['reply', '好的，已经开始。']]);
+  });
+
+  it('助手主动要你审批：直接写目标、原因和选项，选项带你去原处那张审批卡', () => {
+    const asks = { ...interrupt, matterKey: 'question:q1', why: '你不在电脑前，这件事只能你批' };
+    const [line, summary] = bubbleLines({ ...base, attention: [pendingApproval], interrupt: asks }, String);
+    expect(line).toEqual({
+      kind: 'approval',
+      text: '要你确认：读项目外的 D:\\shots\\a.png',
+      detail: '原因：协调助手转给你：敏感路径只能你批\n为什么现在提醒：你不在电脑前，这件事只能你批',
+      link: '#/task/t1?run=r1&approval=a1',
+      options: ['仅此一次', '本任务内同范围都允许', '拒绝'],
+    });
+    expect(summary?.kind).toBe('summary');
+  });
+
+  it('不是审批的打断照旧写标题和正文；锁屏时仍只有一句', () => {
+    expect(bubbleLines({ ...base, interrupt }, String)[0]!.kind).toBe('interrupt');
+    expect(bubbleLines({ ...base, attention: [pendingApproval], interrupt: { ...interrupt, matterKey: 'question:q1', sensitive: true } }, String)).toEqual([
+      { kind: 'interrupt', text: LOCKED_TEXT, link: '#/chat?session=s1' },
+    ]);
+  });
+
+  it('草稿按会话放：切过去取那个会话的，切回来还在；发出去清掉', () => {
+    const drafts = new Drafts();
+    expect(drafts.switch('', '', 'a')).toBe('');
+    expect(drafts.switch('a', '帮我看看登', 'b')).toBe('');
+    expect(drafts.switch('b', '另一个会话的话', 'a')).toBe('帮我看看登');
+    expect(drafts.switch('a', '帮我看看登录页', 'b')).toBe('另一个会话的话');
+    drafts.set('b', '');
+    expect(drafts.switch('b', '', 'a')).toBe('帮我看看登录页');
+    expect(drafts.switch('a', '', 'b')).toBe('');
   });
 });

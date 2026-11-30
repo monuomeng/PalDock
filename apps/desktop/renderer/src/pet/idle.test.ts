@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avatarSrc, decide, dwellMs, eyeOffset, faceOf, walkDistance, type IdleContext } from './idle.js';
+import { avatarMotion, avatarSrc, decide, dwellMs, eyeOffset, faceOf, footLift, gait, walkDistance, type IdleContext } from './idle.js';
 
 const base: IdleContext = { pose: 'idle', locked: false, bubbleOpen: false, dragging: false, fullscreen: false, reducedMotion: false, walkEnabled: true, visible: true, idleMs: 0 };
 const seq = (...xs: number[]) => () => xs.shift() ?? 0;
@@ -60,5 +60,36 @@ describe('空闲判断（P4-22）', () => {
     expect(avatarSrc(avatar, 'busy', 'worried', 'awake')).toBe('b.png');
     expect(avatarSrc(avatar, 'idle', null, 'sleep')).toBe('s.png');
     expect(avatarSrc(avatar, 'idle', null, 'doze')).toBe('i.png');
+  });
+});
+
+describe('走路步态（P4-22）', () => {
+  it('左右脚交替：任何时刻不会同时抬起，各自在半个周期里抬一次', () => {
+    const phases = Array.from({ length: 40 }, (_, i) => i / 40);
+    for (const p of phases) {
+      const g = gait(p);
+      expect(g.left * g.right).toBe(0);
+    }
+    expect(gait(0.25)).toEqual({ left: 1, right: 0, body: 1 });
+    expect(gait(0.75)).toEqual({ left: 0, right: 1, body: 1 });
+  });
+
+  it('身体一周期起伏两次，脚落地时身体也落下；停下（相位 0）双脚都踩着', () => {
+    expect(gait(0).body).toBe(0);
+    expect(gait(0.5).body).toBe(0);
+    expect(gait(0)).toMatchObject({ left: 0, right: 0 });
+    expect(footLift(1.25)).toBe(footLift(0.25));
+    expect(footLift(-0.75)).toBe(footLift(0.25));
+  });
+});
+
+describe('导入形象的动作（P4-22）', () => {
+  it('有这个动作的图或 GIF 用自己的；没有就用通用动作；放下的缓冲总是通用的；没动作时什么都不加', () => {
+    const avatar = { actions: { walk: 'walk.gif' } };
+    expect(avatarMotion(avatar, 'walk')).toBe('own');
+    expect(avatarMotion(avatar, 'lifted')).toBe('generic');
+    expect(avatarMotion({ actions: {} }, 'walk')).toBe('generic');
+    expect(avatarMotion(avatar, 'settle')).toBe('generic');
+    expect(avatarMotion(avatar, null)).toBeNull();
   });
 });

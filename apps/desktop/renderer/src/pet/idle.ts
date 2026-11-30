@@ -118,3 +118,34 @@ export function avatarSrc(avatar: Pick<AvatarInfo, 'poses' | 'actions'>, pose: P
   const state: PetActionName | null = action ?? (vigil === 'sleep' ? 'sleep' : vigil === 'doze' ? 'doze' : null);
   return (state && avatar.actions[state]) || avatar.poses[pose];
 }
+
+/**
+ * 走路的步态（P4-22）：一个周期里左右脚各迈一次，相差半个周期，不会同时抬起；
+ * 一只脚在前半个自己的周期里抬起落下，后半个踩在地上。身体在任一只脚抬到最高时也升到最高（一周期两次起伏）。
+ * pet.css 的 step / gait 关键帧按这里写：脚 0%→25% 抬到最高→50% 落地→100% 踩着；右脚延后半个周期；身体周期减半。
+ */
+export const GAIT_MS = 560;
+
+/** 一只脚在自己相位 phase（0–1，可越界）抬多高，0–1。 */
+export function footLift(phase: number): number {
+  const p = ((phase % 1) + 1) % 1;
+  return p < 0.5 ? Math.round(Math.sin(p * 2 * Math.PI) * 1000) / 1000 : 0;
+}
+
+/** 整个步态在 phase 时的样子：左脚、右脚抬多高，身体抬多高。 */
+export function gait(phase: number): { left: number; right: number; body: number } {
+  const left = footLift(phase);
+  const right = footLift(phase + 0.5);
+  return { left, right, body: Math.max(left, right) };
+}
+
+/**
+ * 导入形象怎么动（P4-22）：形象包给了这个动作的图（或 GIF）就用它自己的，不再叠通用动作，免得重复；
+ * 没给就用通用动作（走路起伏、被拎倾斜、放下缓冲），只有一张静态图也不会像贴纸。
+ * 减少动画时两种都不播动画，只保留静态的姿势（被拎时的倾斜、放下时的压一下）。
+ */
+export type AvatarMotion = 'own' | 'generic';
+export function avatarMotion(avatar: Pick<AvatarInfo, 'actions'>, action: PetActionName | 'settle' | null): AvatarMotion | null {
+  if (!action) return null;
+  return action !== 'settle' && avatar.actions[action] ? 'own' : 'generic';
+}

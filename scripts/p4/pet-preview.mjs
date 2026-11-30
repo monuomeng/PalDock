@@ -45,7 +45,8 @@ const STATES = {
   dizzy: { pose: 'idle', pokes: 4 },
   sleep: { pose: 'idle', view: { locked: true } },
   ghost: { pose: 'idle', view: { clickThrough: true }, hover: true },
-  // 点开的气泡：在问你的对话、待处理、免打扰、最新回复
+  // 点开的气泡（P4-22）：只给快速对话；空闲时只有输入框，待确认的事收成一行、点开才列；不翻旧回复
+  chat: { pose: 'idle', click: true },
   bubble: {
     attention: [{ kind: 'approval', taskId: 't1', runId: 'r1', title: '读图' }],
     sessions: [
@@ -54,7 +55,24 @@ const STATES = {
     ],
     detail: { session: { sessionId: 's1', title: 'P4 开发' }, messages: [{ role: 'assistant', body: '好，我拆成两个节点：开发助手改样式，测试助手跑截图对比。' }] },
     click: true,
+    pose: 'waiting',
   },
+  expanded: {
+    attention: [{ kind: 'approval', taskId: 't1', runId: 'r1', title: '读图' }],
+    sessions: [{ session: { sessionId: 's1', title: 'P4 开发' }, workspaceName: 'PalDock', waiting: true, thinking: false, unread: 0, last: { body: '测试助手想读项目外的两张图做截图对比。', at: '2026-11-26T10:00:00Z' } }],
+    click: true,
+    expand: true,
+    pose: 'waiting',
+  },
+  // 助手主动要你审批：目标、原因、选项（选项带你去原处）
+  approval: {
+    attention: [{ kind: 'approval', taskId: 't1', runId: 'r1', title: '读图', reason: '测试助手要拿两张图做截图对比', approval: { id: 'a1', runId: 'r1', summary: '读项目外的 D:\\shots\\login.png', fingerprint: 'fp', questionId: 'q1', routeReason: null } }],
+    interrupt: { type: 'delivery.interrupt', matterKey: 'question:q1', title: '协调助手在问你', body: '读 D:\\shots\\login.png？', why: '你设了免打扰，这件事只能你批', sessionId: 's1', taskId: 't1', sensitive: false, link: '#/chat?session=s1' },
+    pose: 'waiting',
+  },
+  // 导入的静态形象（只有一张图）：被拎起时的通用倾斜
+  'avatar-lifted': { pose: 'idle', view: { avatar: { id: 'x', name: '静态图', author: null, license: null, poses: { idle: 'tray/idle@2x.png', busy: 'tray/idle@2x.png', thinking: 'tray/idle@2x.png', waiting: 'tray/idle@2x.png', dnd: 'tray/idle@2x.png', error: 'tray/idle@2x.png' }, actions: {} } }, lift: 10 },
+  lifted: { pose: 'idle', lift: 10 },
 };
 
 const require = createRequire(import.meta.url);
@@ -81,7 +99,7 @@ for (const [pose, data] of Object.entries(STATES)) {
       pet: {
         hit() {}, move() {}, moved() {}, menu() {}, open() {}, walk() {}, fling() {}, halt() {}, track() {}, toggle() {},
         onSettings: (l) => (setTimeout(() => l(view), 0), () => {}),
-        onInterrupt: noop, onSummon: noop, onCursor: noop, onWalked: noop, onLanded: noop,
+        onInterrupt: (l) => (d.interrupt && setTimeout(() => l(d.interrupt), 300), () => {}), onSummon: noop, onCursor: noop, onWalked: noop, onLanded: noop,
       },
     };
     document.documentElement.style.background = '#9fb3c8';
@@ -100,10 +118,43 @@ for (const [pose, data] of Object.entries(STATES)) {
   if (pose === 'status') await page.waitForSelector('#status:not([hidden])');
   if (data.click) {
     await page.click('#pet');
-    await page.waitForSelector('.reply');
+    await page.waitForSelector('#bubble:not([hidden])');
+    if (data.expand) await page.click('.summary button');
+    await page.waitForTimeout(100);
+  }
+  if (data.interrupt) await page.waitForSelector('.approval');
+  if (data.lift) {
+    // 模拟被拎着：写上 lifted 和倾斜角（真实拖动时由页面按速度逐帧算）
+    await page.evaluate((deg) => {
+      const pet = document.getElementById('pet');
+      pet.dataset.action = 'lifted';
+      if (document.getElementById('avatar').getAttribute('src')) pet.dataset.motion = 'generic';
+      pet.style.setProperty('--lean', `${deg}deg`);
+    }, data.lift);
+    await page.waitForTimeout(100);
   }
   await page.screenshot({ path: join(out, `pet-${pose}${dark ? '-dark' : ''}.png`) });
   await page.close();
+}
+
+// 走路的四个相位（不减少动画）：左右脚交替抬起，身体跟着起伏
+const gaitPage = await browser.newPage({ viewport: { width: 340, height: 490 }, reducedMotion: 'no-preference' });
+await gaitPage.addInitScript(() => {
+  const noop = () => () => {};
+  window.paldock = {
+    request: async (name) => ({ ok: true, value: { 'attention.list': [], 'task.list': [], 'chat.overview': [], 'focus.get': { active: false } }[name] ?? null }),
+    status: async () => ({ state: 'connected', interruptedRuns: 0 }),
+    onEvent: noop, onEphemeral: noop, onStatus: noop, onNavigate: noop,
+    pet: { hit() {}, move() {}, moved() {}, menu() {}, open() {}, walk() {}, fling() {}, halt() {}, track() {}, toggle() {}, onSettings: noop, onInterrupt: noop, onSummon: noop, onCursor: noop, onWalked: noop, onLanded: noop },
+  };
+  document.documentElement.style.background = '#9fb3c8';
+});
+await gaitPage.goto(`http://localhost:${port}/pet.html`);
+await gaitPage.waitForFunction(() => document.getElementById('pet')?.dataset.pose === 'idle');
+await gaitPage.evaluate(() => (document.getElementById('pet').dataset.action = 'walk'));
+for (const [i, t] of [0, 140, 280, 420].entries()) {
+  await gaitPage.evaluate((ms) => document.getAnimations().forEach((a) => (a.pause(), (a.currentTime = ms))), t);
+  await gaitPage.locator('#pet').screenshot({ path: join(out, `pet-gait-${i}${dark ? '-dark' : ''}.png`) });
 }
 await browser.close();
 server.close();

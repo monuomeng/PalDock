@@ -40,8 +40,9 @@ export class VelocityTracker {
     this.samples = this.samples.filter((s) => t - s.t <= 100);
   }
 
-  /** 像素 / 毫秒；样本不够时为 0。 */
-  velocity(): { vx: number; vy: number } {
+  /** 像素 / 毫秒；样本不够时为 0。传 now 时先丢掉 100 毫秒以前的样本（手停住了速度就归零）。 */
+  velocity(now?: number): { vx: number; vy: number } {
+    if (now !== undefined) this.samples = this.samples.filter((s) => now - s.t <= 100);
     const first = this.samples[0];
     const last = this.samples.at(-1);
     if (!first || !last || last.t - first.t < 16) return { vx: 0, vy: 0 };
@@ -68,5 +69,49 @@ export class PokeCounter {
     if (this.times.length < 4) return false;
     this.times = [];
     return true;
+  }
+}
+
+/**
+ * 被拎着时的身体倾斜（P4-22）：拎的是头顶，往右拖时身体往左甩（顺时针为正），越快越斜，最多 14 度。
+ * 速度单位像素 / 毫秒，系数让 1 像素 / 毫秒的拖动斜 10 度左右。
+ */
+export const MAX_LEAN = 14;
+export function dragLean(vx: number): number {
+  return Math.max(-MAX_LEAN, Math.min(MAX_LEAN, vx * 10));
+}
+
+/**
+ * 摆动：带阻尼的弹簧，追着目标角度走。拖着走时目标随速度变，手一停目标回到 0，摆幅一下下变小直到停住。
+ * step 的 dt 是毫秒；刚度、阻尼让一次摆动大约 0.6 秒、三四下内停住。
+ */
+export class Swing {
+  angle = 0;
+  private speed = 0;
+
+  constructor(
+    private readonly stiffness = 0.00012,
+    private readonly damping = 0.006,
+  ) {}
+
+  step(target: number, dt: number): number {
+    // 帧间隔太大（切走、卡顿）时分几小步算，免得一下子飞出去
+    for (let left = Math.min(dt, 100); left > 0; left -= 16) {
+      const h = Math.min(16, left);
+      const accel = -this.stiffness * (this.angle - target) - this.damping * this.speed;
+      this.speed += accel * h;
+      this.angle += this.speed * h;
+    }
+    return this.angle;
+  }
+
+  /** 角度和速度都很小了：可以停掉逐帧计算。 */
+  get settled(): boolean {
+    return Math.abs(this.angle) < 0.2 && Math.abs(this.speed) < 0.002;
+  }
+
+  reset(): void {
+    this.angle = 0;
+    this.speed = 0;
   }
 }
