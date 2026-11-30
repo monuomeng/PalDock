@@ -12,3 +12,4 @@ export * from './read-access.js';
 export * from './focus.js';
 export * from './task-grant.js';
 export * from './markdown.js';
+export * from './redact.js';

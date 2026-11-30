@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { redact } from '@paldock/domain';
 import { describe, expect, it } from 'vitest';
 import { CODE_COLLAPSE_LINES, codeSegments, copyText, lineCount, maskSecrets, splitFences } from './dom.js';
 
@@ -20,6 +21,10 @@ describe('统一代码块（2026-11-30）', () => {
     expect(copied).toBe(text);
     expect(await copyText(text, { writeText: () => Promise.reject(new Error('denied')) })).toBe(false);
     expect(await copyText(text, undefined)).toBe(false);
+  });
+
+  it('页面和服务端用同一个脱敏函数（packages/domain/src/redact.ts），不各写一份', () => {
+    expect(maskSecrets).toBe(redact);
   });
 
   it('进代码块之前先遮住凭据：令牌、远端地址里的用户信息、口令', () => {

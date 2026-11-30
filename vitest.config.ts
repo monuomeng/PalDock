@@ -21,7 +21,13 @@ const exclude = ['**/node_modules/**', '**/dist/**', ...(live ? [] : ['**/*.live
 const processTests = ['tests/integration/p4-stop-tree.test.ts'];
 
 export default defineConfig({
-  resolve: { alias: packageAliases },
+  resolve: {
+    alias: [
+      ...Object.entries(packageAliases).map(([find, replacement]) => ({ find, replacement })),
+      // 桌面页面引用的共享模块在构建时才复制过去（scripts/copy-shared.mjs），测试里直接指到 domain 的源码
+      { find: /^\.\/shared-redact\.js$/, replacement: root('./packages/domain/src/redact.ts') },
+    ],
+  },
   test: {
     environment: 'node',
     testTimeout: 20_000,

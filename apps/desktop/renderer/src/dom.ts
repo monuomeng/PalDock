@@ -1,3 +1,5 @@
+import { redact } from './shared-redact.js';
+
 /**
  * 极简的 DOM 构造：只用文本节点写入内容，不拼 innerHTML，执行器输出和任务目标都按纯文本显示。
  */
@@ -55,25 +57,10 @@ export function scrollTable(table: HTMLTableElement): HTMLElement {
 export const CODE_COLLAPSE_LINES = 8;
 
 /**
- * 给人看的文本里的凭据先遮住再显示（规则和本地服务的 redact.ts 一致：服务端已经脱敏过的再过一遍不变）。
- * 页面只引 contracts 的类型、不引服务端代码，所以这里留一份。
+ * 给人看的文本里的凭据先遮住再显示：和服务端用同一份规则（packages/domain/src/redact.ts，
+ * 构建时复制成 static/app/shared-redact.js，见 scripts/copy-shared.mjs）。服务端已经脱敏过的再过一遍不变。
  */
-const SECRET_PATTERNS: readonly [RegExp, string][] = [
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[已脱敏：私钥]'],
-  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [已脱敏]'],
-  [/\b(sk-(?:ant-)?[A-Za-z0-9_-]{16,})/g, '[已脱敏：密钥]'],
-  [/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g, '[已脱敏：令牌]'],
-  [/\b(xox[abposr]-[A-Za-z0-9-]{10,})/g, '[已脱敏：令牌]'],
-  [/\b(AKIA[0-9A-Z]{16})\b/g, '[已脱敏：密钥]'],
-  [/\b(AIza[0-9A-Za-z_-]{30,})/g, '[已脱敏：密钥]'],
-  [/\b([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"',;]+)/gi, '$1$2[已脱敏]'],
-  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi, '$1[已脱敏]@'],
-  [/\b((?:https?|git|ssh|ftp):\/\/)[^\s/:@[\]]+@/gi, '$1[已脱敏]@'],
-];
-
-export function maskSecrets(text: string): string {
-  return SECRET_PATTERNS.reduce((out, [pattern, replacement]) => out.replace(pattern, replacement), text);
-}
+export const maskSecrets: (text: string) => string = redact;
 
 /** 行数（末尾的换行不算一行）。 */
 export function lineCount(text: string): number {

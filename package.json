@@ -8,7 +8,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "tsc -b && tsc -p apps/desktop/renderer",
+    "build": "tsc -b && tsc -p apps/desktop/renderer && node scripts/copy-shared.mjs",
     "typecheck": "tsc -b --noEmit false && tsc -p apps/desktop/renderer --noEmit",
     "test": "vitest run",
     "clean": "tsc -b --clean"

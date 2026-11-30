@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { childEnv } from '@paldock/platform';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { planSpawn, runCheck } from './check-runner.js';
-import { redact } from './redact.js';
+import { redact } from '@paldock/domain';
 import { isInside } from '@paldock/platform';
 import { operationOf } from './risk.js';
 import { titleOf } from './prompts.js';
