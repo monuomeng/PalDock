@@ -8,10 +8,11 @@
 
 ## 0. 安装
 
-1. 实测包已经打好（2026-11-30，分支头 `05c6f0a`）：`D:\PalDock\release\desktop\PalDock-Setup-0.4.0-p4.23.exe`，124,819,544 字节，SHA-256 `4dedc0be0371dd5f153be8cd4f463d7533345d9a55b48cffbec8fdb29e28dda1`。没有代码签名，Windows 可能提示「未知发布者」。包含：
+1. 实测包已经打好（2026-11-30，分支头 `5fb4c8e`）：`D:\PalDock\release\desktop\PalDock-Setup-0.4.0-p4.23.1.exe`，124,825,683 字节，SHA-256 `6189074a9221f7dbdf72f77e361435311d006ebac7b46b6391b36b2be4ea77c4`。上一版 p4.23 已挪到 `release\desktop\_superseded\`。没有代码签名，Windows 可能提示「未知发布者」。包含：
    - P4-21 进程树核实
    - P4-18/19 只读放行
-   - P4-17 工作树清理
+   - P4-17 工作树清理（含被忽略文件的保护）
+   - P4-07 外部会话列表分页
    - 会话管理
    - 任务面板
    - 表格布局
