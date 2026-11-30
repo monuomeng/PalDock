@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avatarMotion, avatarSrc, decide, dwellMs, eyeOffset, faceOf, facing, footLift, gait, walkDistance, type IdleContext } from './idle.js';
+import { avatarMotion, avatarSrc, decide, dwellMs, faceOf, facing, walkDistance, type IdleContext } from './idle.js';
 
 const base: IdleContext = { pose: 'idle', locked: false, bubbleOpen: false, dragging: false, fullscreen: false, reducedMotion: false, walkEnabled: true, visible: true, idleMs: 0 };
 const seq = (...xs: number[]) => () => xs.shift() ?? 0;
@@ -34,12 +34,6 @@ describe('空闲判断（P4-22）', () => {
     expect(walkDistance(seq(0, 0.9), { left: 0, right: 0 })).toBe(0);
   });
 
-  it('眼睛最多偏 3，光标就在眼前不动', () => {
-    expect(eyeOffset({ x: 62, y: 56 }, { x: 60, y: 56 })).toEqual({ dx: 0, dy: 0 });
-    expect(eyeOffset({ x: 1000, y: 56 }, { x: 60, y: 56 })).toEqual({ dx: 3, dy: 0 });
-    expect(eyeOffset({ x: 60, y: 156 }, { x: 60, y: 56 })).toEqual({ dx: 0, dy: 1.5 });
-  });
-
   it('气泡停留：自动 8–40 秒，固定档按秒', () => {
     expect(dwellMs('auto', 0)).toBe(8_000);
     expect(dwellMs('auto', 100)).toBe(14_000);
@@ -60,26 +54,6 @@ describe('空闲判断（P4-22）', () => {
     expect(avatarSrc(avatar, 'busy', 'worried', 'awake')).toBe('b.png');
     expect(avatarSrc(avatar, 'idle', null, 'sleep')).toBe('s.png');
     expect(avatarSrc(avatar, 'idle', null, 'doze')).toBe('i.png');
-  });
-});
-
-describe('走路步态（P4-22）', () => {
-  it('左右脚交替：任何时刻不会同时抬起，各自在半个周期里抬一次', () => {
-    const phases = Array.from({ length: 40 }, (_, i) => i / 40);
-    for (const p of phases) {
-      const g = gait(p);
-      expect(g.left * g.right).toBe(0);
-    }
-    expect(gait(0.25)).toEqual({ left: 1, right: 0, body: 1 });
-    expect(gait(0.75)).toEqual({ left: 0, right: 1, body: 1 });
-  });
-
-  it('身体一周期起伏两次，脚落地时身体也落下；停下（相位 0）双脚都踩着', () => {
-    expect(gait(0).body).toBe(0);
-    expect(gait(0.5).body).toBe(0);
-    expect(gait(0)).toMatchObject({ left: 0, right: 0 });
-    expect(footLift(1.25)).toBe(footLift(0.25));
-    expect(footLift(-0.75)).toBe(footLift(0.25));
   });
 });
 

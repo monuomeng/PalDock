@@ -59,45 +59,22 @@
       >
         <img id="avatar" class="avatar" alt="" hidden />
         <svg id="builtin" viewBox="0 0 120 120" aria-hidden="true">
+          <defs>
+            <!-- 在脚下方切开：尾巴绕这条线错切，毛还连着 -->
+            <clipPath id="courier-upper"><rect width="120" height="90" /></clipPath>
+            <clipPath id="courier-tail"><rect y="90" width="120" height="30" /></clipPath>
+          </defs>
           <ellipse class="shadow" cx="60" cy="112" rx="30" ry="5" />
           <g class="figure">
-            <g class="feet">
-              <ellipse class="foot left" cx="45" cy="102" rx="10" ry="6" />
-              <ellipse class="foot right" cx="75" cy="102" rx="10" ry="6" />
+            <image class="courier idle" href="courier/idle.png" width="120" height="120" />
+            <image class="courier stride-a" href="courier/stride-a.png" width="120" height="120" />
+            <image class="courier stride-b" href="courier/stride-b.png" width="120" height="120" />
+            <g class="courier lifted">
+              <image href="courier/lifted.png" width="120" height="120" clip-path="url(#courier-upper)" />
+              <g class="courier-tail"><image href="courier/lifted.png" width="120" height="120" clip-path="url(#courier-tail)" /></g>
             </g>
-            <ellipse class="arm left" cx="20" cy="68" rx="7" ry="12" />
-            <ellipse class="arm right" cx="100" cy="68" rx="7" ry="12" />
-            <line class="antenna" x1="60" y1="22" x2="60" y2="10" />
-            <circle class="antenna-tip" cx="60" cy="9" r="4" />
-            <rect class="body" x="22" y="22" width="76" height="78" rx="30" />
-            <rect class="face" x="32" y="38" width="56" height="36" rx="16" />
-            <g class="brows"><path d="M41 46l12 3M79 46l-12 3" /></g>
-            <g class="eyes open">
-              <g class="pupils">
-                <circle cx="48" cy="56" r="5" />
-                <circle cx="72" cy="56" r="5" />
-              </g>
-            </g>
-            <g class="eyes closed">
-              <path d="M42 57q6 4 12 0M66 57q6 4 12 0" />
-            </g>
-            <g class="eyes cross">
-              <path d="M44 52l8 8M52 52l-8 8M68 52l8 8M76 52l-8 8" />
-            </g>
-            <g class="eyes happy">
-              <path d="M42 59q6 -7 12 0M66 59q6 -7 12 0" />
-            </g>
-            <g class="eyes dizzy">
-              <circle cx="48" cy="56" r="5" />
-              <circle cx="48" cy="56" r="1.5" />
-              <circle cx="72" cy="56" r="5" />
-              <circle cx="72" cy="56" r="1.5" />
-            </g>
-            <path class="mouth smile" d="M53 66q7 5 14 0" />
-            <path class="mouth frown" d="M53 69q7 -5 14 0" />
-            <ellipse class="mouth o" cx="60" cy="68" rx="4" ry="4.5" />
-            <circle class="cheek" cx="38" cy="66" r="3" />
-            <circle class="cheek" cx="82" cy="66" r="3" />
+            <image class="courier flag" href="courier/flag.png" width="120" height="120" />
+            <image class="courier sleep" href="courier/sleep.png" width="120" height="120" />
           </g>
           <g class="mark mark-waiting"><circle cx="100" cy="22" r="11" /><path d="M100 15v8M100 27v1" /></g>
           <g class="mark mark-thinking"><circle cx="90" cy="18" r="3" /><circle cx="100" cy="18" r="3" /><circle cx="110" cy="18" r="3" /></g>

@@ -20,7 +20,7 @@ const fields = {
   alwaysOnTop: z.boolean(),
   /** 减少动画：跟随系统，或一直减少（P4-05）。 */
   reducedMotion: z.enum(['system', 'always']),
-  /** 换形象（P4-05）：导入的形象包编号；null 为自带的占位形象。 */
+  /** 换形象（P4-05）：导入的形象包编号；null 为港口信使飞鼠（内置）。 */
   avatar: z.string().regex(AVATAR_ID).nullable(),
   /** 空闲时沿当前高度左右走一走（P4-22）。 */
   walk: z.boolean(),

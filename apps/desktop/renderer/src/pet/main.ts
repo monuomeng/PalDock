@@ -4,7 +4,7 @@ import { h } from '../dom.js';
 import { shortTime } from '../format.js';
 import { blurCloser, bubbleLines, closesOnBlur, Drafts, isPrivate, LOCKED_TEXT, type BubbleLine, type InterruptEvent } from './bubble.js';
 import { DIZZY_IMPACT, dragLean, isThrow, PokeCounter, RubDetector, Swing, VelocityTracker } from './gesture.js';
-import { avatarMotion, avatarSrc, decide, dwellMs, eyeOffset, faceOf, facing, GAIT_MS, nextBlinkMs, nextWalkMs, walkDistance, type Decision } from './idle.js';
+import { avatarMotion, avatarSrc, decide, dwellMs, faceOf, facing, GAIT_MS, nextWalkMs, walkDistance, type Decision } from './idle.js';
 import { reactionOf, ReactionQueue } from './reactions.js';
 import { play, type SoundName } from './sound.js';
 import { asksWhatsUp, busySummary, POSE_LABEL, poseOf, type PetPose } from './state.js';
@@ -259,38 +259,16 @@ function tick(): void {
     showFace();
   }
   if (decision.track !== tracking) bridge().pet.track((tracking = decision.track));
-  if (!decision.track) lookAt(null);
   if (walking && !decision.canWalk) stopWalk();
   else if (!walking && decision.canWalk && Date.now() >= nextWalkAt) startWalk();
   showStatus();
 }
 
-/** 眨眼、伸懒腰、戴耳机：给 .pet 挂一个类，放完摘掉。 */
-const FIDGET_MS = { blink: 160, stretch: 1200, don: 900, settle: 380 } as const;
+/** 伸懒腰、戴耳机、放下的缓冲：给 .pet 挂一个类，放完摘掉。 */
+const FIDGET_MS = { stretch: 1200, don: 900, settle: 380 } as const;
 function fidget(name: keyof typeof FIDGET_MS): void {
   pet.classList.add(name);
   window.setTimeout(() => pet.classList.remove(name), FIDGET_MS[name]);
-}
-
-/** 张望：光标几秒没动时，偶尔左右看一眼（光标在动时眼睛跟着光标）。 */
-let lastCursorAt = 0;
-function glance(): void {
-  const dx = Math.random() < 0.5 ? -2.5 : 2.5;
-  pet.style.setProperty('--ex', `${dx}px`);
-  pet.style.setProperty('--ey', '-0.5px');
-  window.setTimeout(() => {
-    if (Date.now() - lastCursorAt > 3_000) lookAt(null);
-  }, 900);
-}
-
-function scheduleBlink(): void {
-  window.setTimeout(() => {
-    if (decision.fidget && !currentAction()) {
-      if (Math.random() < 0.25 && Date.now() - lastCursorAt > 3_000) glance();
-      else fidget('blink');
-    }
-    scheduleBlink();
-  }, nextBlinkMs(Math.random));
 }
 
 function startWalk(): void {
@@ -315,24 +293,16 @@ function walkEnded(): void {
   showFace();
 }
 
-/** 眼睛跟着光标（只动自带形象的瞳孔）；光标离桌宠近也算有动静。 */
+/**
+ * 光标离桌宠近也算有动静（打盹、睡着时靠近就醒）。内置飞鼠暂时没有眼睛素材，不再跟着光标转眼睛（表情素材补上后再加）。
+ */
 const NEAR_PX = 120;
-function lookAt(cursor: { x: number; y: number } | null): void {
+function noticeCursor(cursor: { x: number; y: number } | null): void {
   const rect = builtin.getBoundingClientRect();
-  if (!cursor || rect.width === 0) {
-    pet.style.removeProperty('--ex');
-    pet.style.removeProperty('--ey');
-    return;
-  }
+  if (!cursor || rect.width === 0) return;
   const scale = rect.width / 120;
   const centre = { x: rect.left + 60 * scale, y: rect.top + 56 * scale };
   if (Math.hypot(cursor.x - centre.x, cursor.y - centre.y) < NEAR_PX) stir();
-  if (!decision.fidget) return lookAt(null);
-  const at = { x: (cursor.x - rect.left) / scale, y: (cursor.y - rect.top) / scale };
-  const { dx, dy } = eyeOffset(at, { x: 60, y: 56 });
-  // 朝左时整个图是镜像的
-  pet.style.setProperty('--ex', `${pet.dataset.face === 'left' ? -dx : dx}px`);
-  pet.style.setProperty('--ey', `${dy}px`);
 }
 
 // ---- 气泡 ----
@@ -747,10 +717,7 @@ function applyView(next: PetView): void {
 // 步态周期只在 idle.ts 里定，CSS 从这里拿
 pet.style.setProperty('--gait', `${GAIT_MS}ms`);
 bridge().pet.onSettings(applyView);
-bridge().pet.onCursor((at) => {
-  lastCursorAt = Date.now();
-  lookAt(at);
-});
+bridge().pet.onCursor(noticeCursor);
 bridge().pet.onWalked(walkEnded);
 function land(impact: number): void {
   flinging = false;
@@ -781,4 +748,3 @@ void bridge().status().then(onStatus);
 // 免打扰到点、协调助手想完之类不一定有事件，隔一会儿兜底刷新
 window.setInterval(scheduleRefresh, 30_000);
 window.setInterval(tick, 1_000);
-scheduleBlink();

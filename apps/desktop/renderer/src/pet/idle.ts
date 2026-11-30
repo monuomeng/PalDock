@@ -52,7 +52,6 @@ export function decide(c: IdleContext): Decision {
 export type Rng = () => number;
 const between = (rng: Rng, min: number, max: number) => min + rng() * (max - min);
 
-export const nextBlinkMs = (rng: Rng) => Math.round(between(rng, 3000, 7000));
 export const nextWalkMs = (rng: Rng) => Math.round(between(rng, 25_000, 70_000));
 /** 走多远：80–260 像素，方向随机；离左右边缘太近时往里走。 */
 export function walkDistance(rng: Rng, room: { left: number; right: number }): number {
@@ -61,16 +60,6 @@ export function walkDistance(rng: Rng, room: { left: number; right: number }): n
   if (wantLeft && room.left >= d) return -d;
   if (!wantLeft && room.right >= d) return d;
   return room.left > room.right ? -Math.min(d, room.left) : Math.min(d, room.right);
-}
-
-/** 眼睛看向光标：瞳孔最多偏 max 像素（SVG 坐标）；光标就在眼前时不动。 */
-export function eyeOffset(cursor: { x: number; y: number }, center: { x: number; y: number }, max = 3): { dx: number; dy: number } {
-  const dx = cursor.x - center.x;
-  const dy = cursor.y - center.y;
-  const dist = Math.hypot(dx, dy);
-  if (dist < 8) return { dx: 0, dy: 0 };
-  const k = Math.min(1, dist / 200) * max;
-  return { dx: Math.round((dx / dist) * k * 10) / 10, dy: Math.round((dy / dist) * k * 10) / 10 };
 }
 
 /** 气泡停留多久（毫秒）：自动按字数 8–40 秒，固定档按秒数。 */
@@ -120,24 +109,10 @@ export function avatarSrc(avatar: Pick<AvatarInfo, 'poses' | 'actions'>, pose: P
 }
 
 /**
- * 走路的步态（P4-22）：一个周期里左右脚各迈一次，相差半个周期，不会同时抬起；
- * 一只脚在前半个自己的周期里抬起落下，后半个踩在地上。身体在任一只脚抬到最高时也升到最高（一周期两次起伏）。
- * pet.css 的 step / gait 关键帧按这里写：脚 0%→25% 抬到最高→50% 落地→100% 踩着；右脚延后半个周期；身体周期减半。
+ * 走路的步态周期（P4-22）：内置飞鼠在一个周期里换两张步态图（伸脚、收步各半个周期），身体随每一步起伏一次（周期减半）；
+ * 导入形象的通用走路起伏也用这个周期。pet.css 从页面设的 --gait 拿。
  */
 export const GAIT_MS = 560;
-
-/** 一只脚在自己相位 phase（0–1，可越界）抬多高，0–1。 */
-export function footLift(phase: number): number {
-  const p = ((phase % 1) + 1) % 1;
-  return p < 0.5 ? Math.round(Math.sin(p * 2 * Math.PI) * 1000) / 1000 : 0;
-}
-
-/** 整个步态在 phase 时的样子：左脚、右脚抬多高，身体抬多高。 */
-export function gait(phase: number): { left: number; right: number; body: number } {
-  const left = footLift(phase);
-  const right = footLift(phase + 0.5);
-  return { left, right, body: Math.max(left, right) };
-}
 
 /**
  * 导入形象怎么动（P4-22）：形象包给了这个动作的图（或 GIF）就用它自己的，不再叠通用动作，免得重复；

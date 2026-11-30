@@ -414,7 +414,7 @@ function petSection(desktop: DesktopView, act: Act): HTMLElement {
     h(
       'div',
       { class: 'row' },
-      select('形象', pet.avatar ?? '', [['', '自带的占位形象'], ...avatars.map((a): [string, string] => [a.id, a.name])], (id) => void set({ avatar: id || null })()),
+      select('形象', pet.avatar ?? '', [['', '港口信使飞鼠（内置）'], ...avatars.map((a): [string, string] => [a.id, a.name])], (id) => void set({ avatar: id || null })()),
       h('button', { type: 'button', onclick: importPack }, '导入形象包…'),
       pet.avatar ? h('button', { type: 'button', class: 'link', onclick: act(() => bridge().removeAvatar(pet.avatar!)) }, '删掉这个形象') : null,
     ),
