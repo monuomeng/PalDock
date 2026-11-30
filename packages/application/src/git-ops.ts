@@ -16,6 +16,7 @@ import { classifyHunk, hunkFromPatch, joinHunks, type DiffHunk } from '@paldock/
 import { attributeHunks, LITERAL } from './attribution.js';
 import { branchAndHead, git, gitInput, indexTree, snapshotTree, treeChangedFiles } from './git.js';
 import { errorText } from './util.js';
+import { landingSession } from './landing-session.js';
 
 export interface GitOpsDeps {
   store: StorePort;
@@ -213,10 +214,11 @@ export class GitOpsService {
   /** 这一轮里暂存区变了：暂停项目、提出一张「保留 / 恢复」卡片（由监管器在 Run 结束时调用）。 */
   proposeIndexChange(workspaceId: string, runId: string, before: string, after: string, paths: string[]): GitOpRecord {
     const { store } = this.deps;
-    const session = store.coordinator.mainSessions(workspaceId)[0];
+    // 卡片放进项目最近活跃的会话（以前是最早建的那个，默认会话现在可以删）
+    const session = landingSession(store, workspaceId, this.deps.publish);
     const files = `${paths.slice(0, 5).join('、')}${paths.length > 5 ? ` 等 ${paths.length} 个文件` : ''}`;
     this.deps.publish(store.tasks.setPaused(workspaceId, `${INDEX_PAUSE}（${files}），已暂停；请在对话里的暂存区卡片上选择保留或恢复`).events);
-    return this.propose({ workspaceId, sessionId: session?.sessionId ?? null }, runId, { kind: 'index', runId, before, after, paths });
+    return this.propose({ workspaceId, sessionId: session.sessionId }, runId, { kind: 'index', runId, before, after, paths });
   }
 
   // ---- 你的决定 ----

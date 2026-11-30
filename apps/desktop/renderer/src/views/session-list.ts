@@ -20,16 +20,6 @@ export function orderSessions(rows: readonly SessionOverview[]): SessionOverview
   return [...pinned, ...rest];
 }
 
-/** 项目的默认会话（最早建的那个）不能删，只能归档。 */
-export function defaultSessionIds(rows: readonly SessionOverview[]): Set<string> {
-  const first = new Map<string, MainSessionRecord>();
-  for (const { session } of rows) {
-    const known = first.get(session.workspaceId);
-    if (!known || session.createdAt < known.createdAt) first.set(session.workspaceId, session);
-  }
-  return new Set([...first.values()].map((s) => s.sessionId));
-}
-
 /**
  * 正在改名的会话：页面重绘（来了新消息、事件）会换掉整个左栏，重绘后按这里恢复输入框、内容和光标。
  * 改名结束（保存或取消）时清空。
@@ -55,7 +45,6 @@ export function isDoubleClick(last: { sessionId: string; at: number } | null, se
 
 interface Ctx {
   current: MainSessionRecord;
-  defaults: Set<string>;
   refresh: () => void;
   fail: (message: string) => void;
 }
@@ -64,7 +53,7 @@ export function sessionList(all: SessionOverview[], current: MainSessionRecord, 
   // 菜单挂在 body 上：页面重绘（换会话、来了事件）时收掉上一个
   document.querySelector('.session-menu')?.remove();
   const error = h('p', { class: 'error', role: 'alert' });
-  const ctx: Ctx = { current, defaults: defaultSessionIds(all), refresh, fail: (message) => (error.textContent = message) };
+  const ctx: Ctx = { current, refresh, fail: (message) => (error.textContent = message) };
   const filter = h('input', { type: 'search', placeholder: '搜索会话', 'aria-label': '搜索会话', 'data-keep': 'chat-filter' }) as HTMLInputElement;
   const live = all.filter((r) => !r.session.archivedAt);
   const archived = all.filter((r) => r.session.archivedAt);
@@ -172,7 +161,6 @@ function openMenu(row: HTMLElement, anchor: HTMLButtonElement, session: MainSess
   };
   const item = (label: string, onPick: () => void, extra: Record<string, string | boolean | undefined> = {}) =>
     h('button', { type: 'button', role: 'menuitem', tabindex: -1, ...extra, onclick: () => (close(), onPick()) }, label);
-  const isDefault = ctx.defaults.has(session.sessionId);
   const menu = h(
     'div',
     { class: 'session-menu', role: 'menu', 'aria-label': `「${session.title}」的操作` },
@@ -180,7 +168,7 @@ function openMenu(row: HTMLElement, anchor: HTMLButtonElement, session: MainSess
     item('重命名', rename),
     item('归档', () => void run(ctx, () => call('chat.archive', { sessionId: session.sessionId, archived: true }))),
     h('div', { class: 'menu-sep', role: 'separator' }),
-    item(isDefault ? '删除（默认会话不能删）' : '删除', () => confirmDelete(session, ctx), { class: 'danger', disabled: isDefault, title: isDefault ? '默认会话不能删除，可以归档' : undefined }),
+    item('删除', () => confirmDelete(session, ctx), { class: 'danger' }),
   );
   const items = () => [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')];
   menu.addEventListener('keydown', (e) => {
@@ -259,7 +247,7 @@ function confirmDelete(session: MainSessionRecord, ctx: Ctx): void {
     { class: 'confirm', 'aria-labelledby': 'confirm-title' },
     h('h2', { id: 'confirm-title' }, `删除「${session.title}」？`),
     h('p', {}, '会删掉这个会话里的全部消息、通知和问题，删除后不能恢复。'),
-    h('p', { class: 'hint' }, '这个会话里提出的任务记录会留在「任务」页；连着它的飞书 / Telegram 聊天之后会接到项目里别的会话。'),
+    h('p', { class: 'hint' }, '这个会话里提出的任务记录会留在「任务」页；连着它的飞书 / Telegram 聊天之后会接到项目里最近活跃的会话。删的是项目里最后一个会话时会新建一个空会话。'),
     message,
     h('div', { class: 'actions' }, h('button', { type: 'button', onclick: () => dialog.close() }, '取消'), archive, remove),
   ) as HTMLDialogElement;

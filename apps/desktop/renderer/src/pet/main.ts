@@ -316,14 +316,17 @@ const remembered = () => {
   }
 };
 
-/** 会话下拉：按项目 · 标题；默认上次选的，没有就第一个。 */
+/** 会话下拉：按项目 · 标题；默认上次选的，没有就最近活跃的。 */
 let sessionsKey = '';
 function fillSessions(): void {
   // 没变就不重建，免得打开着的下拉被关掉
   const key = sessions.map((s) => `${s.session.sessionId}\u0000${s.workspaceName}\u0000${s.session.title}`).join('\u0001');
   if (key === sessionsKey) return;
   sessionsKey = key;
-  const current = sessionSelect.value || remembered();
+  // 没选过时落在最近活跃的会话（默认会话可以删了，不再默认第一个）
+  const at = (s: SessionOverview) => s.last?.at ?? s.session.createdAt;
+  const recent = sessions.reduce<SessionOverview | undefined>((best, s) => (!best || at(s) > at(best) ? s : best), undefined);
+  const current = sessionSelect.value || remembered() || recent?.session.sessionId;
   sessionSelect.replaceChildren(...sessions.map((s) => h('option', { value: s.session.sessionId }, `${s.workspaceName} · ${s.session.title}`)));
   if (current && sessions.some((s) => s.session.sessionId === current)) sessionSelect.value = current;
   sessionChanged();

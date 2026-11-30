@@ -84,6 +84,7 @@ import { RoleSessionPool, type RoleSessionLease } from './role-sessions.js';
 import { nodeOf } from './task-graph-scheduler.js';
 import { moveSubtask, settleTask } from './transitions.js';
 import { errorText as sharedErrorText } from './util.js';
+import { landingSession } from './landing-session.js';
 
 export type Limits = typeof P1_DEFAULTS;
 
@@ -907,8 +908,8 @@ export class RunSupervisor {
 
   /** 在这个项目的主会话里留一条通知（桌面「待我处理」和对话里都看得到，没人看时按规则发到手机）。 */
   private notifyBranch(live: LiveRun, reason: string, changed: readonly string[]): void {
-    const session = this.deps.store.coordinator.mainSessions(live.task.workspaceId)[0];
-    if (!session) return;
+    // 通知放进项目最近活跃的会话；一个都没有就新建（以前是最早建的那个，默认会话现在可以删）
+    const session = landingSession(this.deps.store, live.task.workspaceId, (events) => this.publish(events));
     const files = changed.length > 0 ? `\n这段时间工作区里变动的文件（切换前后都有可能，已经写入的无法撤销）：\n${changed.slice(0, 50).map((f) => `- ${f}`).join('\n')}` : '';
     const body = `${reason}。正在跑的执行已中断（含测试）。请在「项目」页选择「在新分支上继续」或「取消」。${files}`;
     this.publish(this.deps.store.coordinator.addNotice({ sessionId: session.sessionId, runId: live.run.id, kind: 'info', body }).events);

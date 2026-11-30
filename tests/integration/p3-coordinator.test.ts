@@ -508,9 +508,8 @@ describe('会话管理（2026-11-30，仿 Claude 侧边栏）', () => {
     expect(b.archivedAt).toBeNull();
   });
 
-  it('删除：默认会话、有没结束的任务、协调助手在处理时不能删；删掉后消息清空、外部聊天解绑，任务记录还在', async () => {
+  it('删除：有没结束的任务、协调助手在处理时不能删；删掉后消息清空、外部聊天解绑，任务记录还在', async () => {
     await setup();
-    expect(() => coordinator.deleteSession(session.sessionId)).toThrow(/默认会话不能删除/);
     const other = coordinator.newSession(session.workspaceId, '临时');
     coordinator.send(other.sessionId, '给登录页加「记住我」', 'del-1');
     expect(() => coordinator.deleteSession(other.sessionId)).toThrow(/正在处理/);
@@ -533,5 +532,34 @@ describe('会话管理（2026-11-30，仿 Claude 侧边栏）', () => {
     // 任务记录留着（「任务」页还能看到）
     expect(store.tasks.getTask(planned.taskId)?.status).toBe('cancelled');
     expect(events.some((e) => e.type === 'main_session.deleted')).toBe(true);
+  });
+
+  it('默认会话也能删：外部聊天的新消息落到最近活跃的会话；删掉最后一个会话就新建一个空会话，全归档了也新建', async () => {
+    await setup();
+    const workspaceId = session.workspaceId;
+    const b = coordinator.newSession(workspaceId, 'B');
+    const c = coordinator.newSession(workspaceId, 'C');
+    store.messages.append(b.sessionId, 'assistant', 'B 最近说过话');
+    const conversation = store.channels.upsertConversation({ provider: 'telegram', account: 'bot', tenant: '', chatId: 'c1', threadKey: '', kind: 'dm' }, null, '单聊');
+    store.channels.setMainSession(conversation.id, session.sessionId);
+
+    // 删默认会话：接下来打开最近活跃的 B；外部聊天解绑后新消息也落到 B
+    expect(coordinator.deleteSession(session.sessionId)).toEqual({ nextSessionId: b.sessionId });
+    expect(coordinator.sessions(workspaceId)[0]?.sessionId).toBe(b.sessionId);
+    expect(coordinator.externalSession(store.channels.getConversation(conversation.id)!, workspaceId)).toBe(b.sessionId);
+
+    // 删到最后一个：新建一个空会话并切过去
+    expect(coordinator.deleteSession(c.sessionId)).toEqual({ nextSessionId: b.sessionId });
+    const { nextSessionId } = coordinator.deleteSession(b.sessionId);
+    expect(nextSessionId).not.toBeNull();
+    expect([session.sessionId, b.sessionId, c.sessionId]).not.toContain(nextSessionId);
+    expect(store.coordinator.mainSessions(workspaceId).map((s) => s.sessionId)).toEqual([nextSessionId]);
+    expect(store.coordinator.recentMessages(nextSessionId!, 5)).toEqual([]);
+
+    // 全归档了：对话页的落点新建一个
+    coordinator.archiveSession(nextSessionId!, true);
+    const [landing] = coordinator.sessions(workspaceId);
+    expect(landing!.sessionId).not.toBe(nextSessionId);
+    expect(landing!.archivedAt).toBeNull();
   });
 });

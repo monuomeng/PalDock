@@ -1,6 +1,6 @@
 import type { MainSessionRecord, SessionOverview } from '@paldock/contracts';
 import { describe, expect, it } from 'vitest';
-import { DOUBLE_CLICK_MS, defaultSessionIds, isDoubleClick, orderSessions } from './session-list.js';
+import { DOUBLE_CLICK_MS, isDoubleClick, orderSessions } from './session-list.js';
 
 const row = (sessionId: string, createdAt: string, extra: Partial<MainSessionRecord> = {}, lastAt: string | null = null): SessionOverview => ({
   session: { sessionId, taskId: `t-${sessionId}`, subtaskId: `s-${sessionId}`, workspaceId: 'w1', title: sessionId, createdAt, lane: 'chat', pinnedAt: null, archivedAt: null, titleSource: 'default', ...extra },
@@ -21,11 +21,6 @@ describe('对话页左栏的会话顺序（2026-11-30 会话管理）', () => {
       row('置顶一', '2026-11-05T00:00:00Z', { pinnedAt: '2026-11-27T00:00:00Z' }),
     ];
     expect(orderSessions(rows).map((r) => r.session.sessionId)).toEqual(['置顶一', '置顶二', '新建的', '默认', '旧']);
-  });
-
-  it('每个项目最早建的会话是默认会话，不能删', () => {
-    const rows = [row('b', '2026-11-02T00:00:00Z'), row('a', '2026-11-01T00:00:00Z', { archivedAt: '2026-11-03T00:00:00Z' }), { ...row('x', '2026-11-05T00:00:00Z'), session: { ...row('x', '2026-11-05T00:00:00Z').session, workspaceId: 'w2' } }];
-    expect([...defaultSessionIds(rows)].sort()).toEqual(['a', 'x']);
   });
 });
 

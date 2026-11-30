@@ -26,6 +26,7 @@ import { nodeTitle } from './task-graph-scheduler.js';
 import { errorText, MicroBatch } from './util.js';
 import { ASK_WAKE_MARK } from './approval-conversation.js';
 import { HOST_SOURCE } from './stop-service.js';
+import { createSession, landingSession, recentSessions } from './landing-session.js';
 
 /**
  * 进度唤醒（P4-19，2026-11-27 Willem 定）：节点交付通过验收、被退回重做时唤醒协调助手，由它判断要不要告诉你。
@@ -111,13 +112,14 @@ export class CoordinatorService {
 
   // ---- 会话 ----
 
-  /** 项目的主会话（置顶的在前，不含归档的；全归档了就列归档的）；还没有时建一个默认的。 */
+  /**
+   * 项目的主会话，最近活跃的在前、不含归档的；第一个就是打开对话页时的落点。
+   * 一个都没有（都删了或都归档了）时新建一个空会话（见 landing-session.ts）。
+   */
   sessions(workspaceId: string): MainSessionRecord[] {
     if (!this.store.tasks.getWorkspace(workspaceId)) throw new CodedError('not_found', '项目不存在');
-    const existing = this.ordered(this.store.coordinator.mainSessions(workspaceId));
-    if (existing.length === 0) return [this.newSession(workspaceId)];
-    const visible = existing.filter((s) => !s.archivedAt);
-    return visible.length > 0 ? visible : existing;
+    const visible = recentSessions(this.store, workspaceId);
+    return visible.length > 0 ? visible : [this.newSession(workspaceId)];
   }
 
   /**
@@ -178,13 +180,12 @@ export class CoordinatorService {
   }
 
   /**
-   * 删掉会话：默认会话（项目里最早的那个）不能删；里面有还没结束的任务、协调助手正在处理或有问题在等你时也不能删，
-   * 先停止或改为归档。任务记录留在「任务」页。返回接下来该打开的会话（项目里最近活跃的）。
+   * 删掉会话（哪个都能删，2026-11-30 Willem 定）：里面有还没结束的任务、协调助手正在处理或有问题在等你时不能删，
+   * 先停止或改为归档。任务记录留在「任务」页。返回接下来该打开的会话：项目里最近活跃的；删的是最后一个就新建一个空会话。
    */
   deleteSession(sessionId: string): { nextSessionId: string | null } {
     const session = this.session(sessionId);
     const { coordinator, plans, tasks, questions } = this.store;
-    if (coordinator.mainSessions(session.workspaceId)[0]?.sessionId === sessionId) throw new CodedError('conflict', '默认会话不能删除，可以归档');
     const open = plans.plansOfSession(sessionId, 200).some((p) => {
       const task = tasks.getTask(p.taskId);
       return task !== undefined && !taskMachine.isTerminal(task.status);
@@ -193,11 +194,7 @@ export class CoordinatorService {
     if (coordinator.runningWake(sessionId) || coordinator.nextPendingWake(sessionId)) throw new CodedError('conflict', '协调助手正在处理这个会话，等它处理完再删，或改为归档');
     if (questions.ofSession(sessionId, 20).some((q) => q.status === 'open')) throw new CodedError('conflict', '这个会话里还有问题在等你回答，先回答，或改为归档');
     this.deps.publish(coordinator.deleteMainSession(sessionId).events);
-    // 接下来打开项目里最近活跃的会话（不含归档的）
-    const lastAt = (s: MainSessionRecord) => coordinator.recentMessages(s.sessionId, 1)[0]?.createdAt ?? s.createdAt;
-    const rest = coordinator.mainSessions(session.workspaceId).filter((s) => !s.archivedAt);
-    const next = rest.sort((a, b) => lastAt(b).localeCompare(lastAt(a)))[0];
-    return { nextSessionId: next?.sessionId ?? null };
+    return { nextSessionId: landingSession(this.store, session.workspaceId, this.deps.publish).sessionId };
   }
 
   /** 自动命名：名字还是「会话 N」时，用第一条用户消息的前 20 个字（去掉换行）当名字；只发生一次，你改过名就不动。 */
@@ -212,10 +209,7 @@ export class CoordinatorService {
 
   newSession(workspaceId: string, title?: string): MainSessionRecord {
     if (!this.store.tasks.getWorkspace(workspaceId)) throw new CodedError('not_found', '项目不存在');
-    const count = this.store.coordinator.mainSessions(workspaceId).length;
-    const { record, events } = this.store.coordinator.createMainSession(workspaceId, title ?? (count === 0 ? '默认会话' : `会话 ${count + 1}`));
-    this.deps.publish(events);
-    return record;
+    return createSession(this.store, workspaceId, this.deps.publish, title);
   }
 
   private session(sessionId: string): MainSessionRecord {
@@ -288,8 +282,8 @@ export class CoordinatorService {
 
   /**
    * 外部会话对应的主会话（2026-11-27 Willem 定：飞书、Telegram 不再单独建对话，并进原对话）：
-   * 已经连着一个桌面会话（或你用 /switch 选过的）就沿用；否则接到这个项目最近活跃的会话（没有被别的聊天连着的），
-   * 一个都没有时新建「默认会话」。以前单独建出来的「飞书 · …」「Telegram · …」对话保留，新消息不再进去。
+   * 已经连着一个桌面会话（或你用 /switch 选过的）就沿用；否则接到这个项目最近活跃的未归档会话（没有被别的聊天连着的），
+   * 一个都没有时新建一个空会话。以前单独建出来的「飞书 · …」「Telegram · …」对话保留，新消息不再进去。
    */
   externalSession(conversation: ConversationRecord, workspaceId: string): string {
     const current = conversation.mainSessionId ? this.store.coordinator.getMainSession(conversation.mainSessionId) : undefined;
@@ -301,15 +295,13 @@ export class CoordinatorService {
     return bound?.mainSessionId ?? target;
   }
 
-  /** 项目里最近活跃（最后一条消息最新）的会话，不含以前单独给渠道建的、已经连着别的聊天的。 */
+  /** 项目里最近活跃的未归档会话，不含以前单独给渠道建的、已经连着别的聊天的。 */
   private recentSessionFor(conversation: ConversationRecord, workspaceId: string): string | undefined {
-    const { coordinator, channels } = this.store;
-    const free = coordinator.mainSessions(workspaceId).filter((s) => {
+    const { channels } = this.store;
+    return recentSessions(this.store, workspaceId).find((s) => {
       const other = channels.conversationOfMainSession(s.sessionId);
       return !isChannelOnlySession(s) && (!other || other.id === conversation.id);
-    });
-    const lastAt = (sessionId: string) => coordinator.recentMessages(sessionId, 1)[0]?.createdAt ?? '';
-    return free.map((s) => ({ id: s.sessionId, at: lastAt(s.sessionId) })).sort((a, b) => b.at.localeCompare(a.at))[0]?.id;
+    })?.sessionId;
   }
 
   /**
