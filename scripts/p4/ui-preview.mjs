@@ -102,6 +102,8 @@ const longReason = '审阅助手认为选色断言写反了：红色蛇身被判
 const autoList = [
   { id: 1, workspaceId: 'w1', taskId: 'task1', planId: 'p1', subtaskId: 'sub2', kind: 'review_rework', reason: longReason, createdAt: at(5) },
   { id: 2, workspaceId: 'w1', taskId: 'task1', planId: 'p1', subtaskId: null, kind: 'wake_dropped', reason: '同一对话里上一次唤醒还没结束，这次用户消息并进下一轮处理。', createdAt: at(9) },
+  // 实测里的长路径：不能把原因列撑出横向滚动
+  { id: 5, workspaceId: 'w1', taskId: 'task1', planId: 'p1', subtaskId: null, kind: 'wake_dropped', reason: '今天的自动唤醒已达 20 次，跳过：cd "D:/software/PalDockCache/worktrees/57c4b163f146-cleanup" && cat "D:/software/PalDockCache/worktrees/66d584dfb87c-dev/snake/__init__.py" > _cleanup_backup/66d584dfb87c-dev-uncommitted/snake/__init__.py', createdAt: at(7) },
   { id: 3, workspaceId: 'w2', taskId: 'task3', planId: null, subtaskId: 'sub1', kind: 'review_passed', reason: '改动只涉及文档，检查通过。', createdAt: at(60) },
   { id: 4, workspaceId: 'w1', taskId: 'task2', planId: 'p2', subtaskId: null, kind: 'plan_auto_confirmed', reason: '只有 1 个节点、不带检查命令，30 秒内没有撤回，自动确认。', createdAt: at(120) },
 ];
