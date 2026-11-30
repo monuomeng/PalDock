@@ -17,8 +17,11 @@ const packageAliases = Object.fromEntries(
 const live = ['PALDOCK_LIVE_CODEX', 'PALDOCK_LIVE_P3', 'PALDOCK_LIVE_EXT', 'PALDOCK_LIVE_P4'].some((flag) => process.env[flag] === '1');
 
 const exclude = ['**/node_modules/**', '**/dist/**', ...(live ? [] : ['**/*.live.test.ts'])];
-/** 起真实进程树、反复列进程的用例（P4-21 补强）：单独一组，等其他用例跑完再跑，免得和 git 密集的用例抢资源超时。 */
-const processTests = ['tests/integration/p4-stop-tree.test.ts'];
+/**
+ * 资源占用大的用例单独一组，等其他用例跑完再跑，免得和 git 密集的用例（p3-git-ops）抢资源超时：
+ * 起真实进程树、反复列进程的（P4-21 补强），以及在临时仓库里建一串工作树反复跑 git 的（P4-17 清理）。
+ */
+const processTests = ['tests/integration/p4-stop-tree.test.ts', 'tests/integration/p4-cleanup-*.test.ts'];
 
 export default defineConfig({
   resolve: {

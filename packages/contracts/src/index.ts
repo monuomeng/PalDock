@@ -6,6 +6,7 @@ export * from './mcp.js';
 export * from './role-sessions.js';
 export * from './project-settings.js';
 export * from './git-ops.js';
+export * from './worktree-cleanup.js';
 export * from './questions.js';
 export * from './external.js';
 export * from './records.js';
