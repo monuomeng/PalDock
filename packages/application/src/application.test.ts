@@ -95,6 +95,8 @@ describe('脱敏', () => {
     ['password=hunter2 next', 'password=[已脱敏] next'],
     ['API_KEY: "abc def"', 'API_KEY: [已脱敏]'],
     ['https://user:pass@example.com/x', 'https://[已脱敏]@example.com/x'],
+    // 2026-11-30：把令牌当用户名写在远端地址里（git remote -v、git push 的写法）
+    ['git push https://abcdef0123456789abcdef0123@git.example.com/o/r.git', 'https://[已脱敏]@git.example.com/o/r.git'],
     ['-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----', '[已脱敏：私钥]'],
   ])('%s', (input, expected) => {
     expect(redact(input)).toContain(expected);
@@ -102,6 +104,8 @@ describe('脱敏', () => {
 
   it('普通输出保持不变', () => {
     expect(redact('Tests  12 passed (12)')).toBe('Tests  12 passed (12)');
+    // SSH 写法的远端没有凭据，不动
+    expect(redact('git@github.com:o/r.git')).toBe('git@github.com:o/r.git');
   });
 });
 

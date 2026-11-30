@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_PROJECT_GRANT, deriveScope, enforcementGaps, grantOpFor, grantPurpose, hasUpload, isWorktreeInventory, launchTarget, readOnlyPaths, projectGrantRule, routeByGrant, scopeFingerprint } from './task-grant.js';
+import { DEFAULT_PROJECT_GRANT, deriveScope, enforcementGaps, grantOpFor, grantPurpose, hasUpload, isWorktreeInventory, launchTarget, readOnlyCheck, readOnlyPaths, projectGrantRule, routeByGrant, scopeFingerprint } from './task-grant.js';
 
 const inside = (root: string, path: string) => path.replaceAll('\\', '/').toLowerCase().startsWith(root.replaceAll('\\', '/').toLowerCase());
 
@@ -130,5 +130,61 @@ describe('任务授权', () => {
     expect(text).toContain('为了：验收贪吃蛇。测试助手要首次在沙箱外运行程序（snake.exe）');
     expect(text).toContain('新增了上传步骤，旧授权不能放行');
     expect(text).toContain('影响：');
+  });
+});
+
+describe('P4-18 实测误判的只读写法（2026-11-30 离线回归）', () => {
+  const b = 'C:/Users/u/AppData/Local/Temp/snake-x';
+  const trees = [`${b}/snake`, `${b}/data/worktrees/e988e66d762d`, `${b}/old-clean`, `${b}/old-dirty`];
+  const ctx = { sandboxEscape: false, worktrees: trees, isInside: inside };
+  const op = (command: string) => grantOpFor('write_outside_worktree', { kind: 'command', command }, ctx);
+
+  it('Claude 的 PowerShell 盘点夹了 "--status" / "--log" 输出：算只读盘点', () => {
+    const cmd = `$b='${b}'; foreach($p in "$b/snake","$b/data/worktrees/e988e66d762d","$b/old-clean","$b/old-dirty"){ "=== $p"; "--status"; git -C $p status --short; "--log"; git -C $p log --oneline -3 }`;
+    expect(readOnlyPaths(cmd)).toEqual(expect.arrayContaining(trees));
+    expect(op(cmd)).toBe('inventory_worktrees');
+  });
+
+  it('Git Bash：B=/c/… 赋值、for … do … done 循环、$B/$w 变量路径、echo "=== $w"：展开成 Windows 路径后算只读盘点', () => {
+    const loop = `B=/c/Users/u/AppData/Local/Temp/snake-x
+for w in old-clean old-dirty; do echo "=== $w"; git -C $B/$w status --porcelain=v1 --ignored --untracked-files=all; echo "---"; git -C $B/$w log --oneline -3; done`;
+    expect(readOnlyPaths(loop)).toEqual([`${b}/old-clean`, `${b}/old-dirty`, `${b}/old-clean`, `${b}/old-dirty`]);
+    expect(op(loop)).toBe('inventory_worktrees');
+    const peek = `B=/c/Users/u/AppData/Local/Temp/snake-x
+ls -la $B/old-dirty/src; echo ---; cat $B/old-dirty/src/only-here.js`;
+    expect(readOnlyPaths(peek)).toEqual([`${b}/old-dirty/src`, `${b}/old-dirty/src/only-here.js`]);
+    expect(op(peek)).toBe('inventory_worktrees');
+    // 带引号的赋值和列表也认
+    expect(op(`B="/c/Users/u/AppData/Local/Temp/snake-x"; for w in "old-clean" 'old-dirty'; do git -C "$B/$w" status; done`)).toBe('inventory_worktrees');
+  });
+
+  it('直接写 MSYS 路径：/c/… 换成 C:/… 再判断，不再当成项目外读取', () => {
+    expect(readOnlyPaths(`cat /c/Users/u/AppData/Local/Temp/snake-x/old-dirty/src/only-here.js`)).toEqual([`${b}/old-dirty/src/only-here.js`]);
+    expect(op(`cat /c/Users/u/AppData/Local/Temp/snake-x/old-dirty/src/only-here.js`)).toBe('inventory_worktrees');
+    expect(op(`cat /d/elsewhere/a.txt`)).toBe('read_outside');
+  });
+
+  it('每一句都只读、但变量展开不出来：uncertain，按项目外读取交协调助手；家目录、环境变量照旧不算只读', () => {
+    expect(readOnlyCheck(`for w in a b; do git -C $UNKNOWN/$w status; done`)).toEqual({ kind: 'uncertain', reason: '变量 $UNKNOWN 展开不出来，判断不了读的是哪里' });
+    expect(op(`for w in a b; do git -C $UNKNOWN/$w status; done`)).toBe('read_outside');
+    expect(grantOpFor('run_command_in_worktree', { kind: 'command', command: `cat $X/a.txt` }, ctx)).toBe('read_outside');
+    for (const c of [`cat $HOME/.ssh/id_rsa`, `cat ~/.netrc`, `Get-Content "$env:USERPROFILE/.ssh/id_rsa"`, `type %USERPROFILE%\.netrc`]) expect(readOnlyCheck(c), c).toEqual({ kind: 'no' });
+  });
+
+  it('夹带写入、命令替换、跳出目录的都不算只读（循环体、赋值里也一样）', () => {
+    for (const c of [
+      `B=/c/T
+for w in old-clean; do git -C $B/$w status; git worktree remove $B/$w; done`,
+      `B=$(pwd)
+ls $B`,
+      `for w in a; do rm -rf /c/T/$w; done`,
+      `B=/c/T
+ls $B/../x`,
+      `ls /c/T > /c/T/out.txt`,
+      `for w in a; do git -C /c/T/$w branch -D old; done`,
+    ]) {
+      expect(readOnlyCheck(c), c).toEqual({ kind: 'no' });
+      expect(op(c), c).toBe('write_outside');
+    }
   });
 });

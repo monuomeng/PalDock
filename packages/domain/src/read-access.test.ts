@@ -17,9 +17,13 @@ describe('项目外只读的分层', () => {
       String.raw`D:\certs\server.key`,
       String.raw`E:\backup\id_rsa`,
       String.raw`D:\software\PalDock\data\paldock.db`,
+      // 2026-11-30：任何位置的 git 凭据（远端地址可能带令牌）
+      'D:/proj/.git/config',
+      String.raw`C:\T\snake\.git\config`,
+      'D:/proj/.git-credentials',
     ])
       expect(isSensitivePath(p, HOME, [String.raw`D:\software\PalDock\data`]), p).toBe(true);
-    for (const p of [String.raw`C:\Users\me\AppData\Local\Temp\snake\2_menu_color.png`, String.raw`D:\assets\login-before.png`, String.raw`C:\Users\me\.sshx\a`, String.raw`D:\proj\environment.ts`])
+    for (const p of [String.raw`C:\Users\me\AppData\Local\Temp\snake\2_menu_color.png`, String.raw`D:\assets\login-before.png`, String.raw`C:\Users\me\.sshx\a`, String.raw`D:\proj\environment.ts`, 'D:/proj/.git/HEAD', 'D:/proj/src/config'])
       expect(isSensitivePath(p, HOME), p).toBe(false);
   });
 

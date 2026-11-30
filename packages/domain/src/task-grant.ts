@@ -73,6 +73,8 @@ export function grantOpFor(
     if (paths && isWorktreeInventory(request.command ?? '', ctx.worktrees, ctx.isInside)) return 'inventory_worktrees';
     // 只读查看但碰到项目外：按项目外读取处理（可以代批），不当成项目外写入
     if (paths && operation === 'write_outside_worktree') return 'read_outside';
+    // 每一句都只读、但有变量展开不出来（2026-11-30 Willem 定）：判断不了读的是哪里，交协调助手（按项目外读取分层）
+    if (readOnlyCheck(request.command ?? '').kind === 'uncertain') return 'read_outside';
   }
   if (ctx.sandboxEscape && (operation === 'run_command_in_worktree' || operation === 'run_tests')) return 'launch_outside_sandbox';
   return grantOpOf(operation);
@@ -90,16 +92,32 @@ const STRING = /"([^"]*)"|'([^']*)'/g;
 const ABSOLUTE = /^(?:[A-Za-z]:)?[\\/]/;
 const PARENT = /(?:^|[\s'"=\\/])\.\.(?:[\\/]|$|[\s'"])/;
 
+/** 只读判断的结果：readonly 带碰到的绝对路径；uncertain 是每一句都只读、但有变量展开不出来（交协调助手）；no 不是只读。 */
+export type ReadOnlyCheck = { kind: 'readonly'; paths: string[] } | { kind: 'uncertain'; reason: string } | { kind: 'no' };
+
+/** bash 赋值：`NAME=值`，值是字面量或已知变量拼起来的（不允许 $(…)、反引号，前面的 HIDDEN_ACTION 已经拦了）。 */
+const BASH_ASSIGN = /^([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s'"]*)$/;
+/** bash 循环头：`for NAME in 项 …`（do 可能跟在同一句后面，由分句时拆开）。 */
+const BASH_FOR = /^for\s+([A-Za-z_]\w*)\s+in\s+(.+)$/;
+/** 由环境决定的位置：家目录、环境变量。展开不了也不算「确定不了」，照旧不是只读（可能是凭据）。 */
+const ENV_VAR = /\$env:|\$\{?(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|PWD|OLDPWD)\b\}?|%[A-Za-z_]\w*%|(?:^|[\s'"=])~(?:[\\/]|$)/i;
+/** 输出一段文字的字符串（PowerShell 里单独一句字符串就是输出）：不带路径分隔符，并且以非字母数字开头或带空格 / 等号，免得在 bash 里被当成要运行的程序。 */
+const OUTPUT_STRING = /^(?:"(?:[^"\\/\w][^"\\/]*|[^"\\/]*[\s=][^"\\/]*)"|'(?:[^'\\/\w][^'\\/]*|[^'\\/]*[\s=][^'\\/]*)')$/;
+/** MSYS / Git Bash 的盘符路径 `/c/Users/…` → `C:/Users/…`。 */
+const msys = (path: string) => path.replace(/^\/([A-Za-z])(?=\/|$)/, (_, drive: string) => `${drive.toUpperCase()}:`);
+
 /**
- * 命令是不是只读查看（P4-18 实测：Claude 盘点时写成 PowerShell 循环，`$b='…'; foreach ($w in 'a','b') { git -C "$b/$w" status }`）：
- * 只认变量赋值字面量、foreach 列表、输出字符串、只读 git、只读查看命令；变量按赋值展开，循环变量取列表里的每一项。
- * 是只读时返回碰到的绝对路径（展开后），否则 null。不碰文件系统。
+ * 命令是不是只读查看（P4-18 实测：Claude 盘点时写成 PowerShell 循环 `$b='…'; foreach ($w in 'a','b') { git -C "$b/$w" status }`，
+ * 或 bash `B=/c/…; for w in a b; do git -C $B/$w status; done`）。只认变量赋值字面量、foreach / for 列表、输出字符串、
+ * 只读 git、只读查看命令；变量按赋值展开，循环变量取列表里的每一项，MSYS 盘符路径换成 Windows 写法。
+ * 展开后的目标和每一句都能确定是只读才算 readonly（2026-11-30 Willem 定）；每一句都只读但有变量展开不出来是 uncertain。不碰文件系统。
  */
-export function readOnlyPaths(command: string): string[] | null {
+export function readOnlyCheck(command: string): ReadOnlyCheck {
   const wrapped = command.match(WRAPPER);
   const text = (wrapped ? (wrapped[1] ?? wrapped[2] ?? wrapped[3] ?? '') : command).trim();
-  if (!text || HIDDEN_ACTION.test(text) || PARENT.test(text)) return null;
+  if (!text || HIDDEN_ACTION.test(text) || PARENT.test(text) || ENV_VAR.test(text)) return { kind: 'no' };
   const vars = new Map<string, string[]>();
+  const unresolved = new Set<string>();
   const expand = (s: string): string[] => {
     let out = [s];
     for (const m of s.matchAll(/\$\{?(\w+)\}?/g)) {
@@ -107,39 +125,64 @@ export function readOnlyPaths(command: string): string[] | null {
       if (!values) continue;
       out = out.flatMap((o) => values.map((v) => o.split(m[0]).join(v)));
     }
-    return out;
+    return out.map(msys);
   };
   const paths: string[] = [];
   const literals = (s: string) => {
     for (const m of s.matchAll(STRING)) for (const v of expand(m[1] ?? m[2] ?? '')) if (ABSOLUTE.test(v)) paths.push(v);
-    for (const m of s.matchAll(/(?<=\s|^)((?:[A-Za-z]:)?[\\/][^\s'";|]+)/g)) for (const v of expand(m[1]!)) paths.push(v);
+    // 不加引号的路径：绝对路径，或以变量开头、展开后是绝对路径的（bash 的 $B/old-dirty）
+    for (const m of s.matchAll(/(?<=\s|^)((?:[A-Za-z]:)?[\\/][^\s'";|]+|\$\{?\w+\}?[^\s'";|]*)/g)) for (const v of expand(m[1]!)) if (ABSOLUTE.test(v)) paths.push(v);
   };
   const values = (list: string) => [...list.matchAll(STRING)].flatMap((m) => expand(m[1] ?? m[2] ?? ''));
+  /** bash 的循环列表：空格分开的词，可以带引号、可以用变量。 */
+  const words = (list: string) => [...list.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].flatMap((m) => expand(m[1] ?? m[2] ?? m[3] ?? ''));
   for (const raw of text.split(/\s*(?:&&|\|\||;|\||\{|\}|\n)\s*/)) {
-    const part = raw.trim();
-    if (!part) continue;
+    // bash 的 do / done / then：去掉关键字后按普通命令看
+    const part = raw.trim().replace(/^(?:do|then|else)\s+/, '');
+    if (!part || /^(?:do|done|then|fi|else)$/.test(part)) continue;
     const assign = part.match(/^\$(\w+)\s*=\s*((?:"[^"]*"|'[^']*')(?:\s*,\s*(?:"[^"]*"|'[^']*'))*)$/);
     if (assign) {
       // 赋值本身不碰路径（常见写法是先存公共上级目录），用到变量时再按展开后的路径判断
       vars.set(assign[1]!.toLowerCase(), values(assign[2]!));
       continue;
     }
+    const bashAssign = part.match(BASH_ASSIGN);
+    if (bashAssign) {
+      const value = bashAssign[2]!.replace(/^(["'])([\s\S]*)\1$/, '$2');
+      vars.set(bashAssign[1]!.toLowerCase(), expand(value));
+      continue;
+    }
     const loop = part.match(/^foreach\s*\(\s*\$(\w+)\s+in\s+(.+)\)$/i);
     if (loop) {
       const list = loop[2]!.trim();
       const items = /^\$(\w+)$/.test(list) ? (vars.get(list.slice(1).toLowerCase()) ?? null) : /^(?:(?:"[^"]*"|'[^']*')\s*,?\s*)+$/.test(list) ? values(list) : null;
-      if (!items) return null;
+      if (!items) return { kind: 'no' };
       vars.set(loop[1]!.toLowerCase(), items);
       continue;
     }
-    // 只是输出一段文字（PowerShell）：要带空格或等号、不带路径分隔符，免得在 bash 里被当成要运行的程序（例如 "C:/…/snake.exe"）
-    if (/^(?:"[^"\\/]*[\s=][^"\\/]*"|'[^'\\/]*[\s=][^'\\/]*')$/.test(part)) continue;
-    if (!READONLY_GIT.test(part) && !READONLY_SHELL.test(part)) return null;
+    const forLoop = part.match(BASH_FOR);
+    if (forLoop) {
+      vars.set(forLoop[1]!.toLowerCase(), words(forLoop[2]!));
+      continue;
+    }
+    if (OUTPUT_STRING.test(part)) continue;
+    // 判断是不是只读命令时不看引号里的内容（echo "=== $w" 里的等号不是赋值）
+    const bare = part.replace(/"[^"]*"|'[^']*'/g, '""');
+    if (!READONLY_GIT.test(bare) && !READONLY_SHELL.test(bare)) return { kind: 'no' };
     // 用到没定义的变量（$LASTEXITCODE 这类自动变量除外）就判断不了碰的是哪里
-    if ([...part.matchAll(/\$\{?(\w+)\}?/g)].some((m) => !vars.has(m[1]!.toLowerCase()) && !/^(?:LASTEXITCODE|true|false|null|_|PSItem)$/i.test(m[1]!))) return null;
+    for (const m of part.matchAll(/\$\{?(\w+)\}?/g)) {
+      if (!vars.has(m[1]!.toLowerCase()) && !/^(?:LASTEXITCODE|true|false|null|_|PSItem|\?)$/i.test(m[1]!)) unresolved.add(m[1]!);
+    }
     literals(part);
   }
-  return paths;
+  if (unresolved.size > 0) return { kind: 'uncertain', reason: `变量 ${[...unresolved].map((v) => `$${v}`).join('、')} 展开不出来，判断不了读的是哪里` };
+  return { kind: 'readonly', paths };
+}
+
+/** 是只读时返回碰到的绝对路径（展开后），否则 null（确定不了的也算 null）。 */
+export function readOnlyPaths(command: string): string[] | null {
+  const check = readOnlyCheck(command);
+  return check.kind === 'readonly' ? check.paths : null;
 }
 
 /** 命令是不是只读盘点：只读 git 或只读查看，碰到的绝对路径都在登记过的工作树（含项目目录）里。 */

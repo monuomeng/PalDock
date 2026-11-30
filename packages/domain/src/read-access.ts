@@ -43,6 +43,9 @@ const SENSITIVE_UNDER_HOME = [
   '.config/google-chrome',
 ];
 
+/** 不论在哪都算敏感：仓库的 .git/config（远端地址可能带令牌）、.git-credentials、.netrc。 */
+const SENSITIVE_ANYWHERE = /(?:^|\/)\.git\/config$|(?:^|\/)(?:\.git-credentials|[._]netrc)$/;
+
 const SENSITIVE_NAME = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain))$/;
 
 /**
@@ -53,6 +56,8 @@ export function isSensitivePath(path: string, home: string, extraRoots: readonly
   const p = norm(path);
   const name = p.slice(p.lastIndexOf('/') + 1);
   if (SENSITIVE_NAME.test(name)) return true;
+  // 任何位置的 git 凭据：仓库配置里的远端地址可能带令牌（2026-11-30 Willem 定）
+  if (SENSITIVE_ANYWHERE.test(p)) return true;
   const h = norm(home);
   const roots = [...SENSITIVE_UNDER_HOME.map((s) => `${h}/${s}`), ...extraRoots.map(norm)];
   return roots.some((root) => p === root || p.startsWith(`${root}/`));

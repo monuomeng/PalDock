@@ -198,6 +198,45 @@ describe('任务代批（P4-15）', () => {
     expect(audit('approval.auto').filter((r) => r === 'allow:grant:inventory_worktrees')).toHaveLength(3);
   });
 
+  it('P4-18 实测误判的只读写法（2026-11-30）：bash 赋值和循环、MSYS 路径、"--status" 输出都由宿主放行；展开不了的交协调助手；.git/config 问你；令牌不进审批', async () => {
+    await setup();
+    const { run } = await startNode('developer', () => claude);
+    const cwd = run.request.cwd;
+    const win = root.replaceAll('\\', '/');
+    const bash = win.replace(/^([A-Za-z]):/, (_, d: string) => `/${d.toLowerCase()}`);
+    const samples = [
+      // PowerShell 盘点夹一句 "--status" 输出
+      `$b='${win}'; foreach($p in "$b/old-review"){ "=== $p"; "--status"; git -C $p status --short; "--log"; git -C $p log --oneline -3 }`,
+      // Git Bash：赋值 + for 循环 + 变量路径
+      `B=${bash}\nfor w in old-review; do echo "=== $w"; git -C $B/$w status --porcelain=v1 --ignored --untracked-files=all; echo "---"; git -C $B/$w log --oneline -3; done`,
+      // Git Bash：ls / cat 变量路径
+      `B=${bash}\nls -la $B/old-review; echo ---; cat $B/old-review/README.md`,
+      // 直接写 MSYS 路径
+      `cat ${bash}/old-review/README.md`,
+    ];
+    for (const sample of samples) expect(await run.ask(command(sample, cwd))).toBe('allow_once');
+    expect(total()).toBe(0);
+    expect(audit('approval.auto').filter((r) => r === 'allow:grant:inventory_worktrees')).toHaveLength(samples.length);
+
+    // 每一句都只读、但变量展开不出来：交协调助手（按项目外读取），不直接放行
+    void run.ask(command(`for w in old-review; do git -C $UNKNOWN/$w status; done`, cwd));
+    await until(pending, (p) => p.length === 1, '展开不了的要判断');
+    expect(pending()[0]!.grant_op).toBe('read_outside');
+
+    // 读 .git/config：远端地址可能带令牌，只能你批
+    void run.ask(command(`cat "${win}/old-review/.git/config"`, cwd));
+    await until(pending, (p) => p.length === 2, '.git/config 要问你');
+    expect(store.runs.getApproval(pending()[1]!.id)).toMatchObject({ sensitive: 1 });
+
+    // 带令牌的远端地址：审批卡片和审计里只看到脱敏后的
+    void run.ask(command('git push https://ghp_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r.git main', cwd));
+    await until(pending, (p) => p.length === 3, '推送要问');
+    const pushed = store.runs.getApproval(pending()[2]!.id)!;
+    expect(`${pushed.summary}\n${pushed.detail ?? ''}`).not.toContain('ghp_');
+    expect(pushed.summary).toMatch(/https:\/\/\[已脱敏[^\]]*\]@github\.com\/o\/r\.git/);
+    expect(store.db.all<{ target: string | null }>(`SELECT target FROM audit_log`).some((r) => r.target?.includes('ghp_'))).toBe(false);
+  });
+
   it('完成证据的 diff 基线：共享工作区只算这一轮做的（你开工前的未提交改动不算），独立 worktree 按基线提交', async () => {
     await setup();
     const ws = store.tasks.getWorkspace(workspaceId)!;

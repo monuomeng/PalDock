@@ -15,8 +15,9 @@ const PATTERNS: readonly [RegExp, string][] = [
   [/\b(AIza[0-9A-Za-z_-]{30,})/g, '[已脱敏：密钥]'],
   // key=value / key: value 形式的口令与令牌
   [/\b([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"',;]+)/gi, '$1$2[已脱敏]'],
-  // URL 里的用户名:密码
+  // URL 里的用户名:密码，以及只有一段的用户信息（`https://ghp_xxx@github.com/…` 这类把令牌当用户名的远端地址）
   [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi, '$1[已脱敏]@'],
+  [/\b((?:https?|git|ssh|ftp):\/\/)[^\s/:@[\]]+@/gi, '$1[已脱敏]@'],
 ];
 
 export function redact(text: string): string {

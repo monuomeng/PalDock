@@ -45,6 +45,7 @@ import {
   scopeBrief,
   scopeFingerprint,
   isAutoApproved, isGitWrite, isSensitivePath, outOfScope, P1_DEFAULTS,
+  readOnlyCheck,
   readOnlyPaths,
   routeRead,
   runMachine,
@@ -78,6 +79,20 @@ import {
 } from './git.js';
 import { accessOf, runPolicy, worksInProject, type RunPolicy } from './project-policy.js';
 import { redact } from './redact.js';
+
+/** 命令里读 git 凭据：仓库配置（远端地址可能带令牌）、.git-credentials。 */
+const SENSITIVE_GIT = /(?:^|[\s'"=\\/])\.git[\\/]config\b|\.git-credentials\b/i;
+
+/** 执行器的审批请求里给人看的文字先脱敏（说明、命令原文、细节、执行器自述）。 */
+function redactRequest(request: RuntimeApprovalRequest): RuntimeApprovalRequest {
+  return {
+    ...request,
+    summary: redact(request.summary),
+    ...(request.command !== undefined ? { command: redact(request.command) } : {}),
+    ...(request.detail !== undefined ? { detail: redact(request.detail) } : {}),
+    ...(request.reason !== undefined ? { reason: redact(request.reason) } : {}),
+  };
+}
 import { operationOf, riskOf } from './risk.js';
 import type { McpGateway } from './mcp-gateway.js';
 import { roleInstructions, roleTurnPrompt, workBrief } from './prompts.js';
@@ -1065,7 +1080,10 @@ export class RunSupervisor {
     }
   }
 
-  private onApprovalRequest(live: LiveRun, request: RuntimeApprovalRequest): void {
+  private onApprovalRequest(live: LiveRun, original: RuntimeApprovalRequest): void {
+    // 审批说明、命令原文、执行器自述先脱敏再用（2026-11-30：远端地址里可能带令牌，不进审批卡片和审计）；
+    // 脱敏只换掉凭据本身，路径和命令结构不变，不影响下面的分类
+    const request = redactRequest(original);
     // 宿主直接放行（2026-11-25 / 11-26 已定：Windows 上可写角色「不隔离」，不逐条审批）：worktree 内的文件改动，
     // 以及 Claude 在 worktree 内跑的普通命令。Codex 的 workspace-write 沙箱本来就不会为这些来要审批，它来审批的命令
     // 都是要越过沙箱的，照旧审批；不认识的执行器同样按越过沙箱对待。规则见 domain 的 classifyCommand / isAutoApproved。
@@ -1092,6 +1110,8 @@ export class RunSupervisor {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'deny:readonly');
         return this.reply(live, request.nativeRequestId, 'deny');
       }
+      // 读 git 凭据（.git/config、.git-credentials，2026-11-30 Willem 定）：远端地址可能带令牌，一律问你，不当成盘点或项目内命令放行
+      if (request.kind === 'command' && SENSITIVE_GIT.test(request.command ?? '')) return this.askApproval(live, request, 'sensitive');
       // 只读工具要读允许范围之外的路径：按分层处理（2026-11-26 已定），不走下面的通用放行规则
       if (request.readPaths?.length) {
         // 读本仓库已登记的工作树（任务授权的读范围）：和只读盘点一样由宿主放行（P4-18 实测：清理旧工作树前要先看里面的文件）
@@ -1107,10 +1127,13 @@ export class RunSupervisor {
         }
         return this.askApproval(live, request, route);
       }
+      // 每一句都只读、但有变量展开不出来：判断不了读的是哪里，不当成项目内命令直接放行，按授权交协调助手（2026-11-30 Willem 定）
+      const uncertain = request.kind === 'command' && readOnlyCheck(request.command ?? '').kind === 'uncertain';
       const auto =
-        live.policy.approval === 'high_only'
+        !uncertain &&
+        (live.policy.approval === 'high_only'
           ? riskOf(request, live.worktree) !== 'high'
-          : live.policy.approval === 'worktree_auto' && isAutoApproved(operation, { commandsAreSandboxEscapes: live.run.runtime !== 'claude' });
+          : live.policy.approval === 'worktree_auto' && isAutoApproved(operation, { commandsAreSandboxEscapes: live.run.runtime !== 'claude' }));
       if (auto && !(live.policy.isolation === 'readonly' && operation === 'write_in_worktree')) {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), `allow:${operation}${live.policy.approval === 'worktree_auto' ? '' : `:${live.policy.approval}`}`);
         return this.reply(live, request.nativeRequestId, 'allow_once');
@@ -1130,6 +1153,8 @@ export class RunSupervisor {
     let op = grantOpFor(operation, request, { sandboxEscape: live.run.runtime !== 'claude', worktrees: scope.readDirs, isInside: isInsideReal });
     const outsideRead = op === 'read_outside' ? (readOnlyPaths(request.command ?? '') ?? []).filter((p) => !scope.readDirs.some((root) => isInsideReal(root, p))) : [];
     if (outsideRead.some((p) => this.sensitive(p))) op = 'read_sensitive';
+    // 盘点也一样：碰到敏感路径（例如别的工作树的 .git/config）只能你批
+    if (op === 'inventory_worktrees' && (readOnlyPaths(request.command ?? '') ?? []).some((p) => this.sensitive(p))) op = 'read_sensitive';
     const command = request.command ?? request.summary;
     const target = op === 'launch_outside_sandbox' ? launchTarget(command) : request.kind === 'file_change' ? (request.paths ?? []).join('\n') : command;
     const upload = request.kind === 'command' && hasUpload(command);
