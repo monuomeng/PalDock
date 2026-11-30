@@ -2,6 +2,7 @@ import {
   AgentRole,
   CodedError,
   noticeRef,
+  SESSION_TITLE_MAX,
   type AgentRequestRecord,
   type ApprovalDecision,
   type ApprovalRecord,
@@ -16,7 +17,7 @@ import {
   type TaskRecord,
   type WakeRecord,
 } from '@paldock/contracts';
-import { P3_DEFAULTS, runMachine, taskRef, type P3Limits } from '@paldock/domain';
+import { P3_DEFAULTS, runMachine, taskMachine, taskRef, type P3Limits } from '@paldock/domain';
 import { coordinatorInstructions, delegateInstructions, delegatePrompt, soloInstructions, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { allowForTask } from './grant-exceptions.js';
 import { executorOfRole } from './agent-service.js';
@@ -110,30 +111,103 @@ export class CoordinatorService {
 
   // ---- 会话 ----
 
-  /** 项目的主会话；还没有时建一个默认的。 */
+  /** 项目的主会话（置顶的在前，不含归档的；全归档了就列归档的）；还没有时建一个默认的。 */
   sessions(workspaceId: string): MainSessionRecord[] {
     if (!this.store.tasks.getWorkspace(workspaceId)) throw new CodedError('not_found', '项目不存在');
-    const existing = this.store.coordinator.mainSessions(workspaceId);
-    return existing.length > 0 ? existing : [this.newSession(workspaceId)];
+    const existing = this.ordered(this.store.coordinator.mainSessions(workspaceId));
+    if (existing.length === 0) return [this.newSession(workspaceId)];
+    const visible = existing.filter((s) => !s.archivedAt);
+    return visible.length > 0 ? visible : existing;
   }
 
-  /** 全部项目的会话列表：在等你的、未读条数、最后一条消息（P4-10 对话页左栏）。 */
-  overview(): SessionOverview[] {
+  /**
+   * 全部项目的会话列表：在等你的、未读条数、最后一条消息（P4-10 对话页左栏）。
+   * 每个项目里置顶的在前；归档的只在 includeArchived 时列出（对话页的「已归档」），/sessions、Ctrl+K 都不列。
+   */
+  overview(includeArchived = false): SessionOverview[] {
     const { coordinator, tasks, questions } = this.store;
     const waiting = new Set(questions.allOpen().map((q) => q.sessionId));
     return tasks.listWorkspaces().flatMap((workspace) =>
-      coordinator.mainSessions(workspace.id).map((session) => {
-        const last = coordinator.recentMessages(session.sessionId, 1)[0];
-        return {
-          session,
-          workspaceName: workspace.name,
-          waiting: waiting.has(session.sessionId),
-          thinking: coordinator.runningWake(session.sessionId) !== undefined,
-          unread: coordinator.notices(session.sessionId, 20).filter((n) => n.status === 'open').length,
-          last: last ? { body: last.body.slice(0, 80), at: last.createdAt } : null,
-        };
-      }),
+      this.ordered(coordinator.mainSessions(workspace.id))
+        .filter((session) => includeArchived || !session.archivedAt)
+        .map((session) => {
+          const last = coordinator.recentMessages(session.sessionId, 1)[0];
+          return {
+            session,
+            workspaceName: workspace.name,
+            waiting: waiting.has(session.sessionId),
+            thinking: coordinator.runningWake(session.sessionId) !== undefined,
+            unread: coordinator.notices(session.sessionId, 20).filter((n) => n.status === 'open').length,
+            last: last ? { body: last.body.slice(0, 80), at: last.createdAt } : null,
+          };
+        }),
     );
+  }
+
+  /**
+   * 置顶的在前（按置顶先后），其余按创建顺序。顺序要稳定：/sessions 卡片上的编号就是 /switch 用的编号，
+   * 不能因为来了新消息就变；桌面左栏按最近活跃排，在页面里排（见 chat.ts）。
+   */
+  private ordered(sessions: MainSessionRecord[]): MainSessionRecord[] {
+    const pinned = sessions.filter((s) => s.pinnedAt).sort((a, b) => a.pinnedAt!.localeCompare(b.pinnedAt!));
+    return [...pinned, ...sessions.filter((s) => !s.pinnedAt)];
+  }
+
+  // ---- 会话管理（2026-11-30，仿 Claude 侧边栏）：改名、置顶、归档、删除 ----
+
+  /** 你改的名字：去掉换行和首尾空白，不能为空，最长 60 字；改过之后不再自动命名。 */
+  renameSession(sessionId: string, title: string): MainSessionRecord {
+    const name = title.replace(/\s+/g, ' ').trim();
+    if (!name) throw new CodedError('bad_request', '会话名不能为空');
+    if ([...name].length > SESSION_TITLE_MAX) throw new CodedError('bad_request', `会话名最长 ${SESSION_TITLE_MAX} 个字`);
+    const changed = this.store.coordinator.renameMainSession(sessionId, name, 'user')!;
+    this.deps.publish(changed.events);
+    return changed.record;
+  }
+
+  pinSession(sessionId: string, pinned: boolean): MainSessionRecord {
+    const { record, events } = this.store.coordinator.setSessionPinned(sessionId, pinned);
+    this.deps.publish(events);
+    return record;
+  }
+
+  archiveSession(sessionId: string, archived: boolean): MainSessionRecord {
+    const { record, events } = this.store.coordinator.setSessionArchived(sessionId, archived);
+    this.deps.publish(events);
+    return record;
+  }
+
+  /**
+   * 删掉会话：默认会话（项目里最早的那个）不能删；里面有还没结束的任务、协调助手正在处理或有问题在等你时也不能删，
+   * 先停止或改为归档。任务记录留在「任务」页。返回接下来该打开的会话（项目里最近活跃的）。
+   */
+  deleteSession(sessionId: string): { nextSessionId: string | null } {
+    const session = this.session(sessionId);
+    const { coordinator, plans, tasks, questions } = this.store;
+    if (coordinator.mainSessions(session.workspaceId)[0]?.sessionId === sessionId) throw new CodedError('conflict', '默认会话不能删除，可以归档');
+    const open = plans.plansOfSession(sessionId, 200).some((p) => {
+      const task = tasks.getTask(p.taskId);
+      return task !== undefined && !taskMachine.isTerminal(task.status);
+    });
+    if (open) throw new CodedError('conflict', '这个会话里还有进行中或等你确认的任务，先停止这些任务，或改为归档');
+    if (coordinator.runningWake(sessionId) || coordinator.nextPendingWake(sessionId)) throw new CodedError('conflict', '协调助手正在处理这个会话，等它处理完再删，或改为归档');
+    if (questions.ofSession(sessionId, 20).some((q) => q.status === 'open')) throw new CodedError('conflict', '这个会话里还有问题在等你回答，先回答，或改为归档');
+    this.deps.publish(coordinator.deleteMainSession(sessionId).events);
+    // 接下来打开项目里最近活跃的会话（不含归档的）
+    const lastAt = (s: MainSessionRecord) => coordinator.recentMessages(s.sessionId, 1)[0]?.createdAt ?? s.createdAt;
+    const rest = coordinator.mainSessions(session.workspaceId).filter((s) => !s.archivedAt);
+    const next = rest.sort((a, b) => lastAt(b).localeCompare(lastAt(a)))[0];
+    return { nextSessionId: next?.sessionId ?? null };
+  }
+
+  /** 自动命名：名字还是「会话 N」时，用第一条用户消息的前 20 个字（去掉换行）当名字；只发生一次，你改过名就不动。 */
+  private autoTitle(sessionId: string, text: string): void {
+    const session = this.store.coordinator.getMainSession(sessionId);
+    if (!session || session.titleSource !== 'default' || !/^会话 \d+$/.test(session.title)) return;
+    const name = [...text.replace(/\s+/g, ' ').trim()].slice(0, 20).join('');
+    if (!name) return;
+    const changed = this.store.coordinator.renameMainSession(sessionId, name, 'auto');
+    if (changed) this.deps.publish(changed.events);
   }
 
   newSession(workspaceId: string, title?: string): MainSessionRecord {
@@ -192,6 +266,7 @@ export class CoordinatorService {
     });
     if (added) {
       this.deps.publish(added.events);
+      this.autoTitle(sessionId, text);
       // 唤醒已和消息一起记下（幂等）；宿主处理掉的直接标为完成，协调助手不用再跑一轮
       // source：外部 MCP 客户端的名称（可信调用方身份，宿主据此限定它能停的任务）
       let handled = this.deps.intercept?.(sessionId, text, source, channel ?? source ?? 'desktop');

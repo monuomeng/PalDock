@@ -20,7 +20,8 @@ import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
 import { insertWithEvent, newId } from './writes.js';
 
-const MAIN_SESSION = `ss.id AS sessionId, t.id AS taskId, s.id AS subtaskId, t.workspace_id AS workspaceId, t.title, ss.created_at AS createdAt, ss.lane`;
+const MAIN_SESSION = `ss.id AS sessionId, t.id AS taskId, s.id AS subtaskId, t.workspace_id AS workspaceId, t.title, ss.created_at AS createdAt, ss.lane,
+  ss.pinned_at AS pinnedAt, ss.archived_at AS archivedAt, ss.title_source AS titleSource`;
 
 const SQL = {
   insertTask: `
@@ -35,14 +36,30 @@ const SQL = {
       FROM tasks t
       JOIN subtasks s ON s.task_id = t.id
       JOIN sessions ss ON ss.subtask_id = s.id
-     WHERE t.workspace_id = ?1 AND t.kind = 'conversation' AND ss.lane = ?2
+     WHERE t.workspace_id = ?1 AND t.kind = 'conversation' AND ss.lane = ?2 AND ss.deleted_at IS NULL
      ORDER BY t.created_at`,
   mainSession: `
     SELECT ${MAIN_SESSION}
       FROM sessions ss
       JOIN subtasks s ON s.id = ss.subtask_id
       JOIN tasks t ON t.id = s.task_id
-     WHERE ss.id = ? AND ss.kind = 'main'`,
+     WHERE ss.id = ? AND ss.kind = 'main' AND ss.deleted_at IS NULL`,
+  // 会话名就是对话任务的标题；auto 只在还是默认名时生效（自动命名只发生一次，你改过就不再动）
+  renameTask: `
+    UPDATE tasks SET title = ?2, updated_at = ?3
+     WHERE id = (SELECT s.task_id FROM sessions ss JOIN subtasks s ON s.id = ss.subtask_id WHERE ss.id = ?1)`,
+  setTitleSource: `UPDATE sessions SET title_source = ?2 WHERE id = ?1`,
+  setPinned: `UPDATE sessions SET pinned_at = ?2 WHERE id = ?1`,
+  setArchived: `UPDATE sessions SET archived_at = ?2 WHERE id = ?1`,
+  // 删除：先删引用别人的行（问题的决定 → 问题，通知 → 消息），各走按会话的索引
+  deleteQuestionDecisions: `DELETE FROM question_decisions WHERE question_id IN (SELECT id FROM approval_questions WHERE session_id = ?)`,
+  deleteQuestions: `DELETE FROM approval_questions WHERE session_id = ?`,
+  deleteNotices: `DELETE FROM user_notices WHERE session_id = ?`,
+  deleteMessages: `DELETE FROM messages WHERE session_id = ?`,
+  deleteSummaries: `DELETE FROM session_summaries WHERE session_id = ?`,
+  deleteWakes: `DELETE FROM wakes WHERE session_id = ?`,
+  unbindConversations: `UPDATE external_conversations SET main_session_id = NULL WHERE main_session_id = ?`,
+  markDeleted: `UPDATE sessions SET deleted_at = ?2, pinned_at = NULL, archived_at = NULL WHERE id = ?1`,
   insertWake: `
     INSERT INTO wakes (session_id, trigger, dedupe_key, summary, created_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (dedupe_key) DO NOTHING
@@ -132,7 +149,7 @@ export class CoordinatorRepository implements CoordinatorStorePort {
       this.db.run(SQL.insertTask, taskId, workspaceId, title, at);
       this.db.run(SQL.insertSubtask, subtaskId, taskId, at);
       this.db.run(SQL.insertSession, sessionId, subtaskId, at, lane);
-      const record: MainSessionRecord = { sessionId, taskId, subtaskId, workspaceId, title, createdAt: at, lane };
+      const record: MainSessionRecord = { sessionId, taskId, subtaskId, workspaceId, title, createdAt: at, lane, pinnedAt: null, archivedAt: null, titleSource: 'default' };
       return { record, events: [this.events.append(sessionId, { type: 'main_session.created', payload: { workspaceId } })] };
     });
   }
@@ -150,6 +167,53 @@ export class CoordinatorRepository implements CoordinatorStorePort {
 
   getMainSession(sessionId: string): MainSessionRecord | undefined {
     return this.db.get<MainSessionRecord>(SQL.mainSession, sessionId);
+  }
+
+  renameMainSession(sessionId: string, title: string, source: 'auto' | 'user'): Change<MainSessionRecord> | undefined {
+    return this.db.transaction(() => {
+      const session = this.existing(sessionId);
+      if (source === 'auto' && session.titleSource !== 'default') return undefined;
+      this.db.run(SQL.renameTask, sessionId, title, this.clock.iso());
+      this.db.run(SQL.setTitleSource, sessionId, source);
+      return this.updated(sessionId, 'title');
+    });
+  }
+
+  setSessionPinned(sessionId: string, pinned: boolean): Change<MainSessionRecord> {
+    return this.db.transaction(() => {
+      this.existing(sessionId);
+      this.db.run(SQL.setPinned, sessionId, pinned ? this.clock.iso() : null);
+      return this.updated(sessionId, 'pinned');
+    });
+  }
+
+  setSessionArchived(sessionId: string, archived: boolean): Change<MainSessionRecord> {
+    return this.db.transaction(() => {
+      this.existing(sessionId);
+      this.db.run(SQL.setArchived, sessionId, archived ? this.clock.iso() : null);
+      return this.updated(sessionId, 'archived');
+    });
+  }
+
+  deleteMainSession(sessionId: string): Change<{ sessionId: string; workspaceId: string }> {
+    return this.db.transaction(() => {
+      const { workspaceId } = this.existing(sessionId);
+      const purge = [SQL.deleteQuestionDecisions, SQL.deleteQuestions, SQL.deleteNotices, SQL.deleteMessages, SQL.deleteSummaries, SQL.deleteWakes, SQL.unbindConversations];
+      for (const sql of purge) this.db.run(sql, sessionId);
+      this.db.run(SQL.markDeleted, sessionId, this.clock.iso());
+      return { record: { sessionId, workspaceId }, events: [this.events.append(sessionId, { type: 'main_session.deleted', payload: { workspaceId } })] };
+    });
+  }
+
+  private existing(sessionId: string): MainSessionRecord {
+    const session = this.getMainSession(sessionId);
+    if (!session) throw new CodedError('not_found', '会话不存在');
+    return session;
+  }
+
+  private updated(sessionId: string, change: 'title' | 'pinned' | 'archived'): Change<MainSessionRecord> {
+    const record = this.existing(sessionId);
+    return { record, events: [this.events.append(sessionId, { type: 'main_session.updated', payload: { workspaceId: record.workspaceId, change } })] };
   }
 
   addWake(input: NewWake): Change<WakeRecord> | undefined {

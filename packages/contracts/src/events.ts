@@ -128,6 +128,10 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   }),
   /** 新建了协调助手主会话；聚合 ID 为会话 ID。 */
   z.object({ type: z.literal('main_session.created'), payload: z.object({ workspaceId: Id }) }),
+  /** 会话改名、置顶、归档（会话管理）；聚合 ID 为会话 ID。 */
+  z.object({ type: z.literal('main_session.updated'), payload: z.object({ workspaceId: Id, change: z.enum(['title', 'pinned', 'archived']) }) }),
+  /** 删掉了会话；聚合 ID 为会话 ID。 */
+  z.object({ type: z.literal('main_session.deleted'), payload: z.object({ workspaceId: Id }) }),
   /** 一次唤醒进入新状态；聚合 ID 为会话 ID。 */
   z.object({ type: z.literal('wake.changed'), payload: z.object({ wakeId: z.number().int().positive(), status: WakeStatus, trigger: WakeTrigger }) }),
   /** 协调助手发来通知；聚合 ID 为会话 ID。 */

@@ -22,8 +22,15 @@ const at = (min) => new Date(now - min * 60_000).toISOString();
 const ws = (id, name, rootPath = `D:\\${name}`) => ({ id, name, rootPath, remoteApprovalLevel: 'L1', prepareCommand: null, autoPolicy: {}, workspaceMode: 'current', pausedReason: null, resumedAt: null, version: 1 });
 // 第一个项目用一条较长的路径：核对项目页下拉框旁的路径会不会溢出
 const workspaces = [ws('w1', 'PalDock', 'D:\\projects\\demo\\demo01\\packages\\desktop-shell'), ws('w2', '博客')];
-const session = (sessionId, workspaceId, title, min) => ({ sessionId, taskId: `t-${sessionId}`, subtaskId: `st-${sessionId}`, workspaceId, title, createdAt: at(min) });
+const session = (sessionId, workspaceId, title, min, extra = {}) => ({ sessionId, taskId: `t-${sessionId}`, subtaskId: `st-${sessionId}`, workspaceId, title, createdAt: at(min), lane: 'chat', pinnedAt: null, archivedAt: null, titleSource: 'user', ...extra });
 const sessions = [session('s1', 'w1', 'P4 开发', 30), session('s2', 'w1', '路线图整理', 90), session('s3', 'w1', '飞书 · 单聊', 200), session('s4', 'w2', '文章排版', 1500)];
+// 会话管理（2026-11-30）：默认会话、置顶的、归档的、以前给飞书单独建的
+const moreSessions = [
+  session('s0', 'w1', '默认会话', 3000, { titleSource: 'default' }),
+  session('s5', 'w1', '发布清单', 600, { pinnedAt: at(20) }),
+  session('s6', 'w1', '旧的打包讨论', 2000, { archivedAt: at(300) }),
+  session('s7', 'w1', '飞书 · 飞书用户 …9e563a', 2500),
+];
 const msg = (id, role, body, min, channel = null) => ({ id, sessionId: 's1', runId: null, role, body, channel, createdAt: at(min) });
 const node = (position, title, role, status) => ({
   node: { planId: 'p1', position, key: `n${position}`, role, title, goal: title, paths: [], dependsOn: position > 1 ? ['n1'] : [], checkCommand: null, executor: null },
@@ -107,6 +114,10 @@ const overview = [
   { session: sessions[1], workspaceName: 'PalDock', waiting: false, unread: 0, last: { body: '已提交 e2cbc68', at: at(28) } },
   { session: sessions[2], workspaceName: 'PalDock', waiting: false, unread: 1, last: { body: '打包 0.3.8 完成', at: at(49) } },
   { session: sessions[3], workspaceName: '博客', waiting: false, unread: 0, last: null },
+  { session: moreSessions[0], workspaceName: 'PalDock', waiting: false, unread: 0, last: { body: '好，已经记下了', at: at(400) } },
+  { session: moreSessions[1], workspaceName: 'PalDock', waiting: false, unread: 0, last: { body: '0.4.0 发布前要过的几项', at: at(700) } },
+  { session: moreSessions[2], workspaceName: 'PalDock', waiting: false, unread: 0, last: { body: '打包脚本先这样', at: at(1900) } },
+  { session: moreSessions[3], workspaceName: 'PalDock', waiting: false, unread: 0, last: { body: '已停止「添加 slugify 工具函数」', at: at(1200) } },
 ];
 const task = (id, title, status, min, origin = null) => ({ id, workspaceId: 'w1', title, goal: title, status, checkCommand: null, checkConfirmedAt: null, originConversationId: origin, continuedFromTaskId: null, integrationBranch: null, integrationWorktree: null, integrationBase: null, kind: 'work', version: 1, createdAt: at(min), updatedAt: at(min) });
 const taskList = [
@@ -193,6 +204,18 @@ for (const width of widths) {
   await page.goto(`${url}#/chat`, 500);
   await page.run(`document.querySelector('details.ended-tasks')?.setAttribute('open', '')`);
   await page.screenshot(join(out, `chat-ended${suffix}.png`));
+  // 会话管理（2026-11-30）：「⋯」菜单、行内改名、已归档、删除确认框（文件名以 sessions- 开头）
+  await page.goto(`${url}#/chat?session=s1`, 500);
+  await page.run(`document.querySelector('.session-row[data-session="s2"] .session-more').click()`);
+  await page.screenshot(join(out, `sessions-menu${suffix}.png`));
+  await page.run(`document.querySelector('.session-menu')?.remove(); document.querySelector('.session-row[data-session="s1"] .name').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+  await page.screenshot(join(out, `sessions-rename${suffix}.png`));
+  await page.goto(`${url}#/chat?session=s2`, 500);
+  await page.run(`document.querySelector('details.archived-sessions')?.setAttribute('open', '')`);
+  await page.screenshot(join(out, `sessions-archived${suffix}.png`));
+  await page.run(`document.querySelector('.session-row[data-session="s7"] .session-more').click(); [...document.querySelectorAll('.session-menu [role=menuitem]')].at(-1).click()`);
+  await page.screenshot(join(out, `sessions-delete${suffix}.png`));
+  await page.run(`document.querySelector('dialog.confirm')?.close()`);
   // 任务详情整页：团队动态和等你决定的审批卡（P4-15 / P4-16）
   await page.goto(`${url}#/task/task1?run=r2&approval=appr_snake2`, 800);
   await page.screenshot(join(out, `task-task1-approval${suffix}.png`));

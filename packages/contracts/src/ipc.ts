@@ -58,7 +58,13 @@ export const CommandArgs = {
   'merge.redo': z.object({ subtaskId: Id, expectedVersion: Version }),
   /** 项目的协调助手主会话；还没有时建一个默认的。 */
   'chat.sessions': z.object({ workspaceId: Id }),
-  'chat.overview': z.object({}),
+  /** includeArchived：对话页要列出「已归档」；Ctrl+K、桌宠等不列。 */
+  'chat.overview': z.object({ includeArchived: z.boolean().optional() }),
+  /** 会话管理（2026-11-30）：改名、置顶、归档、删除。 */
+  'chat.rename': z.object({ sessionId: Id, title: z.string().max(200) }),
+  'chat.pin': z.object({ sessionId: Id, pinned: z.boolean() }),
+  'chat.archive': z.object({ sessionId: Id, archived: z.boolean() }),
+  'chat.delete': z.object({ sessionId: Id }),
   /** 免打扰（P4-09）：查看、设置（分钟数、档位、例外的项目或任务）、结束；「我知道了」让一个事项静默。 */
   'focus.get': z.object({}),
   'focus.set': z.object({
@@ -219,6 +225,10 @@ export interface CommandResults {
   'merge.redo': void;
   'chat.sessions': MainSessionRecord[];
   'chat.overview': SessionOverview[];
+  'chat.rename': MainSessionRecord;
+  'chat.pin': MainSessionRecord;
+  'chat.archive': MainSessionRecord;
+  'chat.delete': { nextSessionId: string | null };
   'focus.get': FocusView;
   'focus.set': FocusView;
   'focus.end': FocusView;

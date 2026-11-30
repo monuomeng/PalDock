@@ -178,6 +178,8 @@ function isRelevant(event: PersistentEvent): boolean {
   if (route.view === 'chat') {
     return (
       event.aggregateId === chatSession ||
+      // 会话改名、置顶、归档、删除：左栏要跟着变
+      event.type.startsWith('main_session.') ||
       (event.type === 'message.created' && event.payload.sessionId === chatSession) ||
       event.type === 'plan.proposed' ||
       (event.type === 'git.proposed' && event.payload.sessionId === chatSession) ||

@@ -132,6 +132,34 @@ pre.output { max-height: 360px; overflow: auto; }
 .session-link .name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-link .preview { grid-column: 1 / -1; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-link .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--accent); align-self: center; }
+/* 会话管理（2026-11-30，仿 Claude）：每行右侧悬停出「⋯」，右键同一个菜单 */
+.session-row { position: relative; }
+.chat-sessions > .error:empty { display: none; }
+.session-row .session-link { padding-right: 34px; }
+.session-row .star { color: #d97706; }
+.session-more { position: absolute; top: 6px; right: 4px; min-height: 0; width: 26px; height: 26px; padding: 0; border: none; border-radius: 6px; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; opacity: 0; }
+.session-row:hover .session-more, .session-row:focus-within .session-more, .session-row.menu-open .session-more { opacity: 1; }
+.session-more:hover:not(:disabled) { background: var(--border); color: var(--fg); }
+/* 有「⋯」时把右上角的时间 / 未读让开 */
+.session-row:hover .session-link > :nth-child(2), .session-row.menu-open .session-link > :nth-child(2) { visibility: hidden; }
+.session-menu { position: fixed; left: var(--x); top: var(--y); z-index: 20; min-width: 160px; padding: 4px; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16); }
+.session-menu [role="menuitem"] { min-height: 32px; border: none; background: none; text-align: left; padding: 4px 10px; border-radius: 6px; }
+.session-menu [role="menuitem"]:focus-visible, .session-menu [role="menuitem"]:hover:not(:disabled) { background: var(--panel); outline: none; }
+.session-menu .danger { color: var(--danger); }
+.session-menu .menu-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+input.session-rename { padding: 7px 10px; border-color: var(--accent); }
+details.archived-sessions { margin-top: auto; font-size: 13px; }
+details.archived-sessions > summary { cursor: pointer; color: var(--muted); padding: 4px 8px; }
+.archived-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; align-items: center; padding: 4px 8px; }
+.archived-row .name { color: var(--fg); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archived-row .hint { grid-row: 2; font-size: 12px; }
+.archived-row button { grid-row: 1 / span 2; grid-column: 2; }
+/* 应用内确认框（删除会话） */
+dialog.confirm { width: min(440px, calc(100vw - 32px)); padding: 20px 24px; border: none; border-radius: 14px; background: var(--bg); color: var(--fg); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25); }
+dialog.confirm::backdrop { background: rgba(20, 24, 30, 0.45); }
+dialog.confirm h2 { margin-top: 0; }
+dialog.confirm .actions { justify-content: flex-end; margin-bottom: 0; }
+button.danger-fill { background: var(--danger); border-color: var(--danger); color: #fff; }
 .chat-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
 .chat > * { min-height: 0; }
 .message-plan .plan, .message-plan .git-card { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 16px; margin: 0; background: var(--bg); }

@@ -245,6 +245,12 @@ export interface CoordinatorStorePort {
   getMainSession(sessionId: string): MainSessionRecord | undefined;
   /** 项目的代批席位（P4-15）：需要判断的审批在这里开独立的协调回合；没有就建一个。不在 mainSessions 里。 */
   delegateSession(workspaceId: string): Change<MainSessionRecord>;
+  /** 改名（会话管理）：source 为 auto 时只在名字还是默认名时改，返回 undefined 表示没改。 */
+  renameMainSession(sessionId: string, title: string, source: 'auto' | 'user'): Change<MainSessionRecord> | undefined;
+  setSessionPinned(sessionId: string, pinned: boolean): Change<MainSessionRecord>;
+  setSessionArchived(sessionId: string, archived: boolean): Change<MainSessionRecord>;
+  /** 删掉会话：消息、通知、问题、摘要、唤醒一并删，解除外部聊天的连接；会话行和对话任务留着（任务记录要在）。 */
+  deleteMainSession(sessionId: string): Change<{ sessionId: string; workspaceId: string }>;
   /** 同一去重键只记一次；已有时返回 undefined。 */
   addWake(input: NewWake): Change<WakeRecord> | undefined;
   /** 记下触发这次唤醒的用户消息（和消息、唤醒同一事务）。 */

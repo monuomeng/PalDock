@@ -34,7 +34,18 @@ export interface MainSessionRecord {
   createdAt: string;
   /** chat：你和协调助手的对话；delegate：项目的代批席位（P4-15），不显示在会话列表里。 */
   lane: 'chat' | 'delegate';
+  /** 置顶时间（2026-11-30 会话管理）：置顶的排在项目分组最前。 */
+  pinnedAt: string | null;
+  /** 归档时间：列表和 /sessions 不列，收到新消息自动取消归档。 */
+  archivedAt: string | null;
+  /** 名字从哪来：default（「会话 N」）、auto（第一条消息起的）、user（你改过）。只有 default 会自动改名。 */
+  titleSource: SessionTitleSource;
 }
+
+export const SESSION_TITLE_SOURCES = ['default', 'auto', 'user'] as const;
+export type SessionTitleSource = (typeof SESSION_TITLE_SOURCES)[number];
+/** 会话名最长 60 字（和新建会话一致）。 */
+export const SESSION_TITLE_MAX = 60;
 
 /** 会话列表的一行（P4-10）：左侧按项目分组显示，标出「在等你」和未读。 */
 export interface SessionOverview {

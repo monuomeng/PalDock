@@ -458,3 +458,80 @@ describe('单人模式（项目级助手设置，2026-11-26 已定）', () => {
     await until(() => store.coordinator.recentMessages(session.sessionId, 10).map((m) => m.body), (b) => b.includes('审阅助手：通过'), '审阅结论进对话');
   });
 });
+
+describe('会话管理（2026-11-30，仿 Claude 侧边栏）', () => {
+  it('改名：去换行、不能为空、最长 60 字；自动命名只在「会话 N」时发生一次，你改过名就不再变', async () => {
+    await setup();
+    expect(() => coordinator.renameSession(session.sessionId, ' \n ')).toThrow(/不能为空/);
+    expect(() => coordinator.renameSession(session.sessionId, '长'.repeat(61))).toThrow(/最长 60/);
+    expect(coordinator.renameSession(session.sessionId, '  登录\n改版 ')).toMatchObject({ title: '登录 改版', titleSource: 'user' });
+
+    const second = coordinator.newSession(session.workspaceId);
+    expect(second).toMatchObject({ title: '会话 2', titleSource: 'default' });
+    coordinator.send(second.sessionId, '把贪吃蛇的速度\n调慢一点，再加上暂停键和计分板', 'auto-1');
+    const named = store.coordinator.getMainSession(second.sessionId)!;
+    expect(named).toMatchObject({ title: '把贪吃蛇的速度 调慢一点，再加上暂停键和', titleSource: 'auto' });
+    (await until(() => runtime.active()[0], (r) => r !== undefined, '唤醒')).reply('好');
+    await until(() => store.coordinator.runningWake(second.sessionId), (w) => w === undefined, '唤醒结束');
+    coordinator.send(second.sessionId, '第二句话', 'auto-2');
+    expect(store.coordinator.getMainSession(second.sessionId)!.title).toBe(named.title);
+    (await until(() => runtime.active()[0], (r) => r !== undefined, '唤醒')).reply('好');
+    await until(() => store.coordinator.runningWake(second.sessionId), (w) => w === undefined, '唤醒结束');
+
+    // 「默认会话」不自动改名；你改过名的「会话 N」也不改
+    const third = coordinator.newSession(session.workspaceId);
+    coordinator.renameSession(third.sessionId, '会话 3');
+    expect(store.coordinator.renameMainSession(third.sessionId, '不该出现', 'auto')).toBeUndefined();
+    expect(store.coordinator.getMainSession(third.sessionId)!.title).toBe('会话 3');
+  });
+
+  it('置顶的排在项目最前，其余按创建顺序；归档的不在列表和 /sessions 里，收到新消息自动回来', async () => {
+    await setup();
+    const b = coordinator.newSession(session.workspaceId, 'B');
+    const c = coordinator.newSession(session.workspaceId, 'C');
+    // 置顶的在前，其余按创建顺序（/sessions 的编号要稳定，不随新消息变）
+    coordinator.pinSession(c.sessionId, true);
+    store.messages.append(b.sessionId, 'assistant', 'B 最近说过话');
+    expect(coordinator.overview().map((r) => r.session.title)).toEqual(['C', '默认会话', 'B']);
+    coordinator.pinSession(c.sessionId, false);
+    coordinator.pinSession(session.sessionId, true);
+    coordinator.pinSession(session.sessionId, false);
+
+    coordinator.archiveSession(c.sessionId, true);
+    expect(coordinator.overview().map((r) => r.session.title)).not.toContain('C');
+    expect(coordinator.overview(true).find((r) => r.session.sessionId === c.sessionId)?.session.archivedAt).not.toBeNull();
+    expect(coordinator.sessions(session.workspaceId).map((s) => s.title)).not.toContain('C');
+    // 任务回报、外部聊天回到原对话：任何一条新消息都让它回到列表
+    store.messages.append(c.sessionId, 'assistant', '任务完成了');
+    expect(coordinator.overview().map((r) => r.session.title)).toContain('C');
+    expect(store.coordinator.getMainSession(c.sessionId)!.archivedAt).toBeNull();
+    expect(b.archivedAt).toBeNull();
+  });
+
+  it('删除：默认会话、有没结束的任务、协调助手在处理时不能删；删掉后消息清空、外部聊天解绑，任务记录还在', async () => {
+    await setup();
+    expect(() => coordinator.deleteSession(session.sessionId)).toThrow(/默认会话不能删除/);
+    const other = coordinator.newSession(session.workspaceId, '临时');
+    coordinator.send(other.sessionId, '给登录页加「记住我」', 'del-1');
+    expect(() => coordinator.deleteSession(other.sessionId)).toThrow(/正在处理/);
+    const run = await until(() => runtime.active()[0], (r) => r !== undefined, '唤醒');
+    const planned = run.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [node] }) as { taskId: string };
+    run.reply('请确认计划');
+    await until(() => store.coordinator.runningWake(other.sessionId), (w) => w === undefined, '唤醒结束');
+    expect(() => coordinator.deleteSession(other.sessionId)).toThrow(/还有进行中或等你确认的任务/);
+
+    store.tasks.transitionTask(planned.taskId, store.tasks.getTask(planned.taskId)!.version, 'cancelled');
+    const conversation = store.channels.upsertConversation({ provider: 'telegram', account: 'bot', tenant: '', chatId: 'c1', threadKey: '', kind: 'dm' }, null, '单聊');
+    store.channels.setMainSession(conversation.id, other.sessionId);
+
+    expect(coordinator.deleteSession(other.sessionId)).toEqual({ nextSessionId: session.sessionId });
+    expect(store.coordinator.getMainSession(other.sessionId)).toBeUndefined();
+    expect(store.coordinator.recentMessages(other.sessionId, 10)).toEqual([]);
+    expect(store.coordinator.listWakes(other.sessionId, 10)).toEqual([]);
+    expect(coordinator.overview(true).map((r) => r.session.sessionId)).toEqual([session.sessionId]);
+    expect(store.channels.getConversation(conversation.id)?.mainSessionId).toBeNull();
+    // 任务记录留着（「任务」页还能看到）
+    expect(store.tasks.getTask(planned.taskId)?.status).toBe('cancelled');
+    expect(events.some((e) => e.type === 'main_session.deleted')).toBe(true);
+  });
+});

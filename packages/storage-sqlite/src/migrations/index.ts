@@ -34,6 +34,7 @@ import { stopIntentSchema } from './029-stop-intent.js';
 import { teamTraceSchema } from './030-team-trace.js';
 import { outsideWritesSchema } from './031-outside-writes.js';
 import { requestEscalationSchema } from './032-request-escalation.js';
+import { sessionManageSchema } from './033-session-manage.js';
 
 export interface Migration {
   version: number;
@@ -75,6 +76,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 30, name: 'team-trace', sql: teamTraceSchema },
   { version: 31, name: 'outside-writes', sql: outsideWritesSchema },
   { version: 32, name: 'request-escalation', sql: requestEscalationSchema },
+  { version: 33, name: 'session-manage', sql: sessionManageSchema },
 ];
 
 export interface MigrateResult {

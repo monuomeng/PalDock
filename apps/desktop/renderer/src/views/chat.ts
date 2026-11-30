@@ -1,11 +1,11 @@
-import type { ConversationDetail, GitOpRecord, MainSessionRecord, MessageRecord, PlanDetail, QuestionRecord, SessionOverview, WakeRecord } from '@paldock/contracts';
+import type { ConversationDetail, GitOpRecord, MessageRecord, PlanDetail, QuestionRecord, WakeRecord } from '@paldock/contracts';
 import { bridge, call } from '../api.js';
 import { h, rich } from '../dom.js';
-import { noticeRef, shortTime, time } from '../format.js';
+import { noticeRef, time } from '../format.js';
 import { liveText } from '../live-output.js';
-import { chatLink, navigate } from '../router.js';
 import { gitCard } from './git-card.js';
 import { questionView } from './question-card.js';
+import { sessionList } from './session-list.js';
 import { sideTasksView } from './side-tasks.js';
 import { pausedBanner } from './paused.js';
 import { planView, type Act } from './plan-view.js';
@@ -57,7 +57,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
     detail = await call('chat.get', { sessionId: first!.sessionId });
   }
   const { session } = detail;
-  const overview = await call('chat.overview', {});
+  const overview = await call('chat.overview', { includeArchived: true });
   if (detail.notices.some((n) => n.status === 'open')) void call('notice.ack', { sessionId: session.sessionId }).catch(() => {});
 
   const input = h('textarea', { id: 'chat-input', rows: 2, 'data-keep': `chat-${session.sessionId}`, placeholder: '和协调助手说…（Enter 发送，Shift+Enter 换行）' }) as HTMLTextAreaElement;
@@ -99,7 +99,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
   const element = h(
     'article',
     { class: 'chat', 'aria-labelledby': 'chat-title' },
-    sessionList(overview, session),
+    sessionList(overview, session, refresh),
     h(
       'section',
       { class: 'chat-main', 'aria-label': '消息' },
@@ -167,45 +167,6 @@ function messageView(m: MessageRecord): HTMLElement {
 }
 
 /** 左栏：全部项目的会话，按项目分组，标出在等你和未读；可以按名字筛选、新建会话。 */
-function sessionList(rows: SessionOverview[], current: MainSessionRecord): HTMLElement {
-  const filter = h('input', { type: 'search', placeholder: '搜索会话', 'aria-label': '搜索会话', 'data-keep': 'chat-filter' }) as HTMLInputElement;
-  const links = rows.map((row) => {
-    const link = h(
-      'a',
-      { class: 'session-link', href: chatLink({ sessionId: row.session.sessionId }), 'aria-current': row.session.sessionId === current.sessionId ? 'page' : undefined, 'data-name': `${row.workspaceName} ${row.session.title}`.toLowerCase() },
-      h('span', { class: 'name' }, row.session.title),
-      row.waiting ? h('span', { class: 'pill waiting' }, '在等你') : row.unread > 0 ? h('span', { class: 'dot', 'aria-label': `${row.unread} 条未读` }) : row.last ? h('span', { class: 'hint' }, shortTime(row.last.at)) : null,
-      h('span', { class: 'preview' }, row.last?.body ?? '还没有消息'),
-    );
-    return link;
-  });
-  const groups = new Map<string, { name: string; links: HTMLElement[] }>();
-  rows.forEach((row, i) => {
-    const group = groups.get(row.session.workspaceId) ?? { name: row.workspaceName, links: [] };
-    group.links.push(links[i]!);
-    groups.set(row.session.workspaceId, group);
-  });
-  const sections = [...groups.values()].map((g) => h('div', { class: 'session-group' }, h('div', { class: 'group-name' }, g.name), ...g.links));
-  const apply = () => {
-    const q = filter.value.trim().toLowerCase();
-    links.forEach((l) => (l.hidden = q !== '' && !l.dataset.name!.includes(q)));
-    sections.forEach((s) => (s.hidden = [...s.querySelectorAll<HTMLElement>('.session-link')].every((l) => l.hidden)));
-  };
-  filter.addEventListener('input', apply);
-  queueMicrotask(apply); // 重绘后保留的筛选词
-  const create = async () => {
-    const created = await call('chat.newSession', { workspaceId: current.workspaceId });
-    navigate(chatLink({ sessionId: created.sessionId }));
-  };
-  return h(
-    'nav',
-    { class: 'chat-sessions', 'aria-label': '会话' },
-    h('div', { class: 'section-head' }, h('h2', {}, '对话'), h('button', { type: 'button', onclick: () => void create() }, '新对话')),
-    filter,
-    ...sections,
-  );
-}
-
 /** 右栏：正在问你的问题（固定可见），以及这个对话里提出的任务。 */
 function sidePanel(detail: ConversationDetail, asking: QuestionRecord | undefined, act: Act): HTMLElement {
   return h(
