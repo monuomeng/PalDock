@@ -91,6 +91,13 @@ describe('会话下拉和点别处收起（P4-22）', () => {
     expect(blurCloses(picker)).toBe(true);
   });
 
+  it('Windows 上打开下拉：下拉先失焦、窗口再失焦，这次不收；之后点别处才收', () => {
+    const picker = new PickTracker();
+    picker.opened(); // pointerdown；随后的下拉 blur 不改状态
+    expect(blurCloses(picker)).toBe(false);
+    expect(blurCloses(picker)).toBe(true);
+  });
+
   it('从没碰过下拉时直接收', () => {
     expect(blurCloses(new PickTracker())).toBe(true);
   });

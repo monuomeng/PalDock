@@ -49,7 +49,9 @@ export function closesOnBlur(s: { open: boolean; dragging: boolean; picking: boo
 
 /**
  * 会话下拉的弹层是不是正开着。不能看焦点在不在下拉上：选完以后焦点还留在下拉上，之后点别处就永远不收了。
- * 按下下拉（鼠标或 Alt+↓ / F4 / 空格）算打开；选中、下拉失焦算关上；弹层开着时那次窗口失焦只放过一次。
+ * 按下下拉（鼠标或 Alt+↓ / F4 / 空格）算打开；选中算关上；弹层开着时那次窗口失焦只放过一次。
+ * 下拉自己失焦不算关上：Windows 上弹层是单独的原生窗口，打开时的顺序是
+ * 下拉 pointerdown → 下拉 blur → 窗口 blur → 窗口 focus，下拉 blur 赶在窗口 blur 之前。
  */
 export class PickTracker {
   private open = false;

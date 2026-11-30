@@ -490,7 +490,6 @@ sessionSelect.addEventListener('pointerdown', () => picker.opened());
 sessionSelect.addEventListener('keydown', (e) => {
   if (e.key === ' ' || e.key === 'F4' || (e.altKey && e.key === 'ArrowDown')) picker.opened();
 });
-sessionSelect.addEventListener('blur', () => picker.closed());
 window.addEventListener('blur', () => {
   if (closesOnBlur({ open: !bubble.hidden, dragging: !!drag?.moved, picking: picker.takeBlur() })) closeBubble();
 });
