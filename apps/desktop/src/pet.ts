@@ -140,7 +140,9 @@ export function simulateFling(start: Fling, bounds: ReturnType<typeof travelBoun
   const DT = 16;
   const FRICTION = 0.93;
   const clampSpeed = (v: number) => Math.max(-4, Math.min(4, v));
-  let { x, y } = start;
+  // 起点先夹进范围，免得第一帧就被当成撞墙
+  let x = Math.min(Math.max(start.x, bounds.minX), bounds.maxX);
+  let y = Math.min(Math.max(start.y, bounds.minY), bounds.maxY);
   let vx = clampSpeed(start.vx);
   let vy = clampSpeed(start.vy);
   let impact = 0;
@@ -176,4 +178,13 @@ export function walkFrames(from: number, to: number, bounds: Pick<ReturnType<typ
   }
   if (frames.at(-1) !== target && target !== from) frames.push(target);
   return frames;
+}
+
+/** 桌宠页面一分钟内最多重建几次（P4-22）；再崩就关掉桌宠并告诉你，免得反复闪。 */
+export const CRASH_REBUILDS = 3;
+
+/** 记一次崩溃（只留一分钟内的）；rebuild：还要不要重建。 */
+export function recordCrash(crashes: number[], now: number): { crashes: number[]; rebuild: boolean } {
+  const recent = crashes.filter((t) => now - t < 60_000).concat(now);
+  return { crashes: recent, rebuild: recent.length <= CRASH_REBUILDS };
 }

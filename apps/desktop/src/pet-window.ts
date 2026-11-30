@@ -1,6 +1,6 @@
 import { BrowserWindow, ipcMain, Menu, screen, type IpcMainEvent, type MenuItemConstructorOptions } from 'electron';
 import { coversDisplay, FullscreenWatch, type Foreground } from './fullscreen-watch.js';
-import { clampTo, petWindowSize, placePet, rememberPosition, simulateFling, travelBounds, walkFrames, type PetSettings, type PetUpdate, type PetView } from './pet.js';
+import { clampTo, CRASH_REBUILDS, petWindowSize, placePet, recordCrash, rememberPosition, simulateFling, travelBounds, walkFrames, type PetSettings, type PetUpdate, type PetView } from './pet.js';
 import { lockDown, secureWebPreferences } from './secure-window.js';
 
 export interface PetActions {
@@ -15,6 +15,8 @@ export interface PetActions {
   view(): Omit<PetView, 'clickThrough' | 'fullscreen'>;
   /** 穿透开关变了（托盘菜单跟着刷新）。 */
   clickThroughChanged(): void;
+  /** 页面崩得太频繁、已经把桌宠关掉了：告诉你一声。 */
+  crashedOff(): void;
 }
 
 /** 全屏时变淡到这个不透明度（P4-22）。 */
@@ -33,6 +35,8 @@ export class PetWindow {
   private readonly handlers: [string, (event: IpcMainEvent, ...args: unknown[]) => void][];
   /** 正在走或在滑行的逐帧计时器。 */
   private motion: NodeJS.Timeout | undefined;
+  /** 正在放的那段移动收尾要做的事（回报页面、记位置）；被打断时也要做，页面才不会卡在「被拎着」。 */
+  private motionDone: ((finished: boolean) => void) | undefined;
   private cursorTimer: NodeJS.Timeout | undefined;
   private lastCursor = '';
   private crashes: number[] = [];
@@ -142,7 +146,9 @@ export class PetWindow {
     if (!this.window || this.window.isDestroyed()) return;
     const bounds = this.window.getBounds();
     const range = travelBounds(screen.getDisplayMatching(bounds).workArea, bounds);
-    const frames = walkFrames(bounds.x, bounds.x + dx, range).map((x) => ({ x, y: bounds.y }));
+    // 起点在工作区外（刚换过屏、任务栏挪过）时先按范围夹住高度
+    const y = Math.min(Math.max(bounds.y, range.minY), range.maxY);
+    const frames = walkFrames(bounds.x, bounds.x + dx, range).map((x) => ({ x, y }));
     this.play(frames, 33, () => this.send('paldock:pet:walked', null));
   }
 
@@ -152,27 +158,32 @@ export class PetWindow {
     const bounds = this.window.getBounds();
     const range = travelBounds(screen.getDisplayMatching(bounds).workArea, bounds);
     const { frames, impact } = simulateFling({ x: bounds.x, y: bounds.y, vx, vy }, range);
-    this.play(frames, 16, () => this.send('paldock:pet:landed', { impact }));
+    // 半路被打断（又被抓住、别的程序全屏了）算没撞到
+    this.play(frames, 16, (finished) => this.send('paldock:pet:landed', { impact: finished ? impact : 0 }));
   }
 
-  private play(frames: { x: number; y: number }[], interval: number, done: () => void): void {
+  private play(frames: { x: number; y: number }[], interval: number, done: (finished: boolean) => void): void {
     this.halt();
     let i = 0;
-    const step = () => {
-      const frame = frames[i++];
-      if (!frame || !this.window || this.window.isDestroyed()) {
-        this.halt();
-        if (frames.length > 0) this.remember();
-        return done();
-      }
-      this.window.setPosition(frame.x, frame.y);
+    this.motionDone = (finished) => {
+      if (i > 0) this.remember();
+      done(finished);
     };
-    this.motion = setInterval(step, interval);
+    this.motion = setInterval(() => {
+      const frame = frames[i];
+      if (!frame || !this.window || this.window.isDestroyed()) return this.halt(true);
+      i++;
+      this.window.setPosition(frame.x, frame.y);
+    }, interval);
   }
 
-  private halt(): void {
+  /** 停下正在放的移动；收尾照做（页面收到 walked / landed），finished 表示是不是放完了。 */
+  private halt(finished = false): void {
     if (this.motion) clearInterval(this.motion);
     this.motion = undefined;
+    const done = this.motionDone;
+    this.motionDone = undefined;
+    done?.(finished);
   }
 
   /** 光标位置（相对窗口左上角，DIP），每秒 8 次，没变不推。 */
@@ -250,14 +261,23 @@ export class PetWindow {
       if (!(this.fullscreen && this.actions.settings().fullscreen === 'hide')) window.showInactive();
     });
     window.webContents.on('did-finish-load', () => this.send('paldock:pet:settings', this.view()));
-    // 渲染进程崩了（Coopanion 在 Windows 上反复遇到）：记一笔，重建窗口；一分钟内超过 3 次就不再重建
+    // 渲染进程崩了（Coopanion 在 Windows 上反复遇到）：记一笔，重建窗口；
+    // 一分钟内超过 3 次就不再重建，把「显示桌宠」设成关（设置页和托盘照实显示），并发一条系统通知
     window.webContents.on('render-process-gone', (_e, details) => {
       console.warn(`桌宠页面退出：${details.reason}（${details.exitCode}）`);
-      const now = Date.now();
-      this.crashes = this.crashes.filter((t) => now - t < 60_000).concat(now);
+      const { crashes, rebuild } = recordCrash(this.crashes, Date.now());
+      this.crashes = rebuild ? crashes : [];
+      // 跟着窗口的计时器、光标采样、全屏小助手一起停，重建时再按设置起
+      this.halt();
+      this.track(false);
+      this.watch.stop();
+      this.fullscreen = false;
       if (this.window === window) this.window = undefined;
       window.destroy();
-      if (this.crashes.length <= 3) this.apply();
+      if (rebuild) return this.apply();
+      console.warn(`桌宠页面一分钟内崩溃超过 ${CRASH_REBUILDS} 次，已关掉桌宠`);
+      this.actions.update({ enabled: false });
+      this.actions.crashedOff();
     });
     window.on('closed', () => {
       if (this.window === window) this.window = undefined;
@@ -267,7 +287,7 @@ export class PetWindow {
 
   /** 拖完：夹回所在屏幕的工作区，记下位置。 */
   private remember(): void {
-    if (!this.window) return;
+    if (!this.window || this.window.isDestroyed()) return;
     const bounds = this.window.getBounds();
     const display = screen.getDisplayMatching(bounds);
     const pos = clampTo(display.workArea, bounds, bounds);

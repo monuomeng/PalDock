@@ -15,7 +15,7 @@ import { ServiceHost, type HostStatus } from './service-host.js';
 import { PetWindow } from './pet-window.js';
 import { lockDown, secureWebPreferences } from './secure-window.js';
 import { importAvatar, listAvatars, loadAvatar, removeAvatar, type AvatarInfo } from './avatar.js';
-import { applyPetChange, PetChange, type PetSettings, type PetUpdate, type PetView } from './pet.js';
+import { applyPetChange, CRASH_REBUILDS, PetChange, type PetSettings, type PetUpdate, type PetView } from './pet.js';
 import { AppTray, focusMenuItem } from './tray.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -119,6 +119,14 @@ function notify(raw: InterruptEvent): void {
   notification.on('click', () => {
     showWindow(interruptLink(event));
   });
+  notification.show();
+}
+
+/** 桌宠页面反复崩溃、已自动关掉（P4-22）：发一条系统通知，点开到设置页；不支持通知时只留日志。 */
+function petCrashedOff(): void {
+  if (!Notification.isSupported()) return;
+  const notification = new Notification({ title: 'PalDock 桌宠已关掉', body: `桌宠页面一分钟内崩溃了 ${CRASH_REBUILDS + 1} 次，先关掉了。可以在托盘菜单或设置里重新打开。` });
+  notification.on('click', () => showWindow('#/settings'));
   notification.show();
 }
 
@@ -347,6 +355,7 @@ async function boot(): Promise<void> {
     focusItem: () => focusMenuItem(focus, setFocus),
     view: petView,
     clickThroughChanged: () => tray?.rebuildMenu(),
+    crashedOff: petCrashedOff,
   });
   pet.apply();
   // 被别的程序占了就算了，设置页照样写着；用托盘和主窗口也能做同样的事

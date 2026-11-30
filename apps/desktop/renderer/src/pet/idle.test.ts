@@ -20,11 +20,11 @@ describe('空闲判断（P4-22）', () => {
     }
   });
 
-  it('锁屏、全屏、看不见时不收光标；减少动画时不做小动作但仍收', () => {
+  it('锁屏、全屏、看不见、减少动画时不收光标；减少动画时也不做小动作', () => {
     expect(decide(base).track).toBe(true);
     expect(decide({ ...base, locked: true }).track).toBe(false);
     expect(decide({ ...base, fullscreen: true }).track).toBe(false);
-    expect(decide({ ...base, reducedMotion: true })).toMatchObject({ track: true, fidget: false });
+    expect(decide({ ...base, reducedMotion: true })).toMatchObject({ track: false, fidget: false });
   });
 
   it('走动距离：边上没地方时往里走', () => {

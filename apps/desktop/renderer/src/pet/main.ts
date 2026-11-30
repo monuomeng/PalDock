@@ -72,7 +72,10 @@ async function refresh(): Promise<void> {
   if (connected) {
     const loaded = await Promise.all([call('attention.list', {}), call('task.list', { limit: 200 }), call('chat.overview', {}), call('focus.get', {})]).catch(() => undefined);
     if (!loaded) return;
+    const wasQuiet = !!focus?.active;
     [attention, tasks, sessions, focus] = loaded;
+    // 免打扰刚开始：戴上耳机
+    if (focus?.active && !wasQuiet && !view.locked) fidget('don');
     running = await loadRunning();
   }
   showPose();
@@ -190,6 +193,9 @@ function react(event: PersistentEvent): void {
   const action = reactionOf(event);
   if (!action) return;
   if (action === 'cheer') sound('done');
+  // 有事就停下、转过来对着你
+  stopWalk();
+  delete pet.dataset.face;
   queue.push(action);
 }
 
@@ -239,14 +245,30 @@ function tick(): void {
   showStatus();
 }
 
-/** 眨眼、伸懒腰：给 .pet 挂一个类，放完摘掉。 */
-function fidget(name: 'blink' | 'stretch'): void {
+/** 眨眼、伸懒腰、戴耳机：给 .pet 挂一个类，放完摘掉。 */
+const FIDGET_MS = { blink: 160, stretch: 1200, don: 900 } as const;
+function fidget(name: keyof typeof FIDGET_MS): void {
   pet.classList.add(name);
-  window.setTimeout(() => pet.classList.remove(name), name === 'blink' ? 160 : 1200);
+  window.setTimeout(() => pet.classList.remove(name), FIDGET_MS[name]);
 }
+
+/** 张望：光标几秒没动时，偶尔左右看一眼（光标在动时眼睛跟着光标）。 */
+let lastCursorAt = 0;
+function glance(): void {
+  const dx = Math.random() < 0.5 ? -2.5 : 2.5;
+  pet.style.setProperty('--ex', `${dx}px`);
+  pet.style.setProperty('--ey', '-0.5px');
+  window.setTimeout(() => {
+    if (Date.now() - lastCursorAt > 3_000) lookAt(null);
+  }, 900);
+}
+
 function scheduleBlink(): void {
   window.setTimeout(() => {
-    if (decision.fidget && !currentAction()) fidget('blink');
+    if (decision.fidget && !currentAction()) {
+      if (Math.random() < 0.25 && Date.now() - lastCursorAt > 3_000) glance();
+      else fidget('blink');
+    }
     scheduleBlink();
   }, nextBlinkMs(Math.random));
 }
@@ -386,7 +408,11 @@ function scheduleCollapse(ms: number): void {
 }
 
 /** 停留多久：设置里的档位；自动档按气泡里的字数。 */
-const bubbleDwell = () => dwellMs(view.bubbleDwell, bubble.textContent?.length ?? 0);
+const bubbleDwell = () => {
+  // 打字机还没打完的部分也算进字数，不然长回复刚打开就按很短的字数计时
+  const pending = typing ? typing.text.length - (typing.el.textContent?.length ?? 0) : 0;
+  return dwellMs(view.bubbleDwell, (bubble.textContent?.length ?? 0) + pending);
+};
 
 function openBubble(ms?: number): void {
   stopWalk();
@@ -472,6 +498,16 @@ function hoverOn(inside: boolean): void {
   if (inside === !hoverEl.hidden) return;
   hoverTimer = window.setTimeout(() => (hoverEl.hidden = !inside), inside ? 400 : 600);
 }
+// 键盘：焦点到桌宠或按钮上时立刻出来，焦点离开这一块再收
+stage.addEventListener('focusin', (e) => {
+  // 鼠标点一下也会拿到焦点，那时按悬停的规矩来
+  if (!(e.target instanceof Element && e.target.matches(':focus-visible'))) return;
+  window.clearTimeout(hoverTimer);
+  hoverEl.hidden = false;
+});
+stage.addEventListener('focusout', (e) => {
+  if (!(e.relatedTarget instanceof Node && stage.contains(e.relatedTarget))) hoverOn(false);
+});
 function syncHoverButtons(): void {
   hoverEl.querySelector('[data-do="dnd"]')?.setAttribute('aria-pressed', String(!!focus?.active));
   hoverEl.querySelector('[data-do="through"]')?.setAttribute('aria-pressed', String(view.clickThrough));
@@ -556,6 +592,8 @@ pet.addEventListener('pointerup', () => {
   if (isThrow(v) && !reducedMotion()) {
     flinging = true;
     bridge().pet.fling(v.vx, v.vy);
+    // 主进程半路停下也会回报落地；万一没收到，3 秒后自己落地，不卡在「被拎着」
+    window.setTimeout(() => flinging && land(0), 3_000);
   } else bridge().pet.moved();
 });
 pet.addEventListener('click', () => {
@@ -596,13 +634,17 @@ function applyView(next: PetView): void {
 }
 
 bridge().pet.onSettings(applyView);
-bridge().pet.onCursor(lookAt);
+bridge().pet.onCursor((at) => {
+  lastCursorAt = Date.now();
+  lookAt(at);
+});
 bridge().pet.onWalked(walkEnded);
-bridge().pet.onLanded(({ impact }) => {
+function land(impact: number): void {
   flinging = false;
   if (impact >= DIZZY_IMPACT) reflex('dizzy');
   else showFace();
-});
+}
+bridge().pet.onLanded(({ impact }) => land(impact));
 // 全局快捷键：打开气泡、焦点到输入框
 bridge().pet.onSummon(() => {
   stir();
@@ -616,7 +658,7 @@ bridge().pet.onInterrupt((event) => {
   poseText.textContent = event.sensitive ? LOCKED_TEXT : `${event.title}：${event.body}`;
   stir();
   sound('alert');
-  queue.push('raise');
+  if (!view.locked) queue.push('raise');
   openBubble(Math.max(30_000, bubbleDwell()));
 });
 bridge().onEvent(onEvent);

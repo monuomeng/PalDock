@@ -26,7 +26,8 @@
         <button id="open-main" type="button" class="link">打开主窗口</button>
       </div>
     </section>
-    <button id="status" type="button" class="status hit" hidden aria-live="polite"></button>
+    <!-- 不设 aria-live：时长每秒在变，读屏会一直念；状态变化由下面的 #pose 播报 -->
+    <button id="status" type="button" class="status hit" hidden></button>
     <div class="stage">
       <div id="hover" class="hover" hidden>
         <button type="button" class="hover-btn hit left top" data-do="talk" aria-label="说话" title="说话">

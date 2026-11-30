@@ -25,7 +25,7 @@ export interface Decision {
   vigil: Vigil;
   /** 可以开始一次走动。 */
   canWalk: boolean;
-  /** 要不要收光标位置（眼睛跟鼠标、靠近时醒来）。 */
+  /** 要不要收光标位置（眼睛跟鼠标、靠近时醒来）；减少动画时不收。 */
   track: boolean;
   /** 可以眨眼、张望、伸懒腰这类小动作。 */
   fidget: boolean;
@@ -42,7 +42,8 @@ export function decide(c: IdleContext): Decision {
   return {
     vigil,
     canWalk: c.walkEnabled && !still && vigil === 'awake' && c.pose === 'idle' && !c.bubbleOpen && !c.dragging,
-    track: c.visible && !c.locked && !c.fullscreen,
+    // 减少动画时眼睛不动，也就不必每秒 8 次收光标
+    track: c.visible && !c.locked && !c.fullscreen && !c.reducedMotion,
     fidget: !still && vigil === 'awake' && !c.dragging,
   };
 }

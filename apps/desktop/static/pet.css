@@ -166,6 +166,8 @@ body.size-l { --pet-size: 220px; }
 .pet[data-action="walk"] .foot.right { animation: step 0.5s ease-in-out infinite reverse; }
 .pet[data-face="left"] svg { transform: scaleX(-1); }
 .pet.stretch .figure { animation: stretch 1.2s ease-in-out 1; }
+.pet.don .mark-dnd { animation: don 0.9s ease-out 1; }
+@keyframes don { from { transform: translateY(-16px); opacity: 0; } 60% { transform: translateY(2px); opacity: 1; } }
 
 @keyframes breathe { 50% { transform: scale(1.02, 0.98); } }
 @keyframes bob { 50% { transform: translateY(-4px); } }

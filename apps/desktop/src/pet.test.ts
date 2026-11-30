@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clampTo, DEFAULT_PET, PetSettings, petWindowSize, placePet, rememberPosition, simulateFling, travelBounds, walkFrames } from './pet.js';
+import { clampTo, DEFAULT_PET, PetSettings, petWindowSize, placePet, recordCrash, rememberPosition, simulateFling, travelBounds, walkFrames } from './pet.js';
 
 const primary = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } };
 const second = { id: 2, workArea: { x: 1920, y: 0, width: 2560, height: 1400 } };
@@ -62,5 +62,24 @@ describe('走动、甩出去（P4-22）', () => {
     expect(hard.impact).toBeGreaterThanOrEqual(1.5);
     expect(hard.frames.every((f) => f.x >= 0 && f.x <= 1600 && f.y >= 0 && f.y <= 620)).toBe(true);
     expect(hard.frames.length).toBeLessThanOrEqual(125);
+  });
+
+  it('起点在工作区外时先夹进来，不算撞墙', () => {
+    const outside = simulateFling({ x: 800, y: 900, vx: 0.3, vy: 0 }, bounds);
+    expect(outside.impact).toBe(0);
+    expect(outside.frames.every((f) => f.y === 620)).toBe(true);
+  });
+});
+
+describe('桌宠页面崩溃（P4-22）', () => {
+  it('一分钟内重建 3 次，第 4 次不再重建；一分钟前的不算', () => {
+    let crashes: number[] = [];
+    const rebuilds = [0, 1000, 2000, 3000].map((t) => {
+      const r = recordCrash(crashes, t);
+      crashes = r.crashes;
+      return r.rebuild;
+    });
+    expect(rebuilds).toEqual([true, true, true, false]);
+    expect(recordCrash([0, 1000, 2000], 61_000)).toEqual({ crashes: [2000, 61_000], rebuild: true });
   });
 });

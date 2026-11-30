@@ -15,7 +15,9 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 const server = createServer(async (req, res) => {
   try {
     const file = join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname));
-    res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' }).end(await readFile(file));
+    // 先读再写头：读不到时还能回 404（先写头的话 Windows 上会报 ERR_HTTP_HEADERS_SENT）
+    const body = await readFile(file);
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' }).end(body);
   } catch {
     res.writeHead(404).end();
   }
