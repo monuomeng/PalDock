@@ -66,6 +66,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   /** 免打扰开始、改动或结束（P4-09）；聚合 ID 固定为 focus。 */
   z.object({ type: z.literal('focus.changed'), payload: z.object({ active: z.boolean(), until: z.iso.datetime().nullable() }) }),
   z.object({ type: z.literal('git.finished'), payload: z.object({ status: z.enum(['done', 'failed', 'cancelled', 'stale']) }) }),
+  /** 工作树清理卡片（P4-17）：提出、确认开始执行、执行完；聚合 ID 为清理 ID。 */
+  z.object({ type: z.literal('cleanup.changed'), payload: z.object({ workspaceId: Id, sessionId: Id.nullable(), status: z.enum(['proposed', 'running', 'done', 'cancelled']) }) }),
   /** 项目的工作区方式改了，或因为切了分支暂停 / 恢复了写入；聚合 ID 为 workspaceId。 */
   z.object({ type: z.literal('workspace.mode_changed'), payload: z.object({ mode: z.enum(['current', 'worktree']), pausedReason: z.string().nullable() }) }),
   /** 项目级助手设置变了；聚合 ID 为 workspaceId，role 为空表示工作模式那一组。 */

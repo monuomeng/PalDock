@@ -18,6 +18,7 @@ import { taskIdPrefix, taskMachine } from '@paldock/domain';
 import type { PlanService } from './plan-service.js';
 import type { ApprovalConversation } from './approval-conversation.js';
 import type { GitOpsService } from './git-ops.js';
+import type { WorktreeCleanupService } from './worktree-cleanup.js';
 import type { StopService } from './stop-service.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
 
@@ -34,6 +35,8 @@ export interface McpGatewayDeps {
   plans?: () => PlanService | undefined;
   /** 提交 / 推送 / 合并卡片（默认在当前仓库协作）；同样延后取。 */
   gitOps?: () => GitOpsService | undefined;
+  /** 工作树清理（P4-17）：propose_cleanup。 */
+  cleanup?: () => WorktreeCleanupService | undefined;
   /** 审批对话（0.3.8）。 */
   approvals?: () => ApprovalConversation | undefined;
   /** 免打扰（P4-09）：set_focus。 */
@@ -189,6 +192,19 @@ export class McpGateway {
               ? gitOps.proposePush(caller.runId, (args as McpToolArgs<'propose_push'>).remote, (args as McpToolArgs<'propose_push'>).branch)
               : gitOps.proposeMerge(caller.runId, (args as McpToolArgs<'propose_merge'>).source, (args as McpToolArgs<'propose_merge'>).target);
         return card.then((op) => ({ cardId: op.id, kind: op.kind, next: '卡片已交给用户在桌面上确认；确认前不会执行' }));
+      }
+      case 'propose_cleanup': {
+        const cleanup = this.deps.cleanup?.();
+        if (!cleanup) throw new CodedError('unavailable', '工作树清理功能未启用');
+        return cleanup.proposeFromRun(caller.runId).then((record) => {
+          const count = (c: string) => record.scan.items.filter((i) => i.category === c).length;
+          return {
+            cardId: record.id,
+            counts: { clean: count('clean'), dirty: count('dirty'), commits: count('commits'), keep: count('keep') },
+            items: record.scan.items.map((i) => ({ path: i.path, branch: i.branch, category: i.category, reasons: i.reasons })),
+            next: '清理卡片已交给用户在桌面上确认；盘点没有改动任何东西，确认前不会删',
+          };
+        });
       }
       case 'propose_plan': {
         const plans = this.deps.plans?.();

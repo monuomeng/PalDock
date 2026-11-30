@@ -23,6 +23,7 @@ import { migrate, type MigrateResult } from './migrations/index.js';
 import { Outbox } from './outbox.js';
 import { PlanRepository } from './plan-repository.js';
 import { MergeRepository } from './merge-repository.js';
+import { CleanupRepository } from './cleanup-repository.js';
 import { CoordinatorRepository } from './coordinator-repository.js';
 import { AutoDecisionLog } from './auto-decisions.js';
 import { interruptActiveWork } from './recovery.js';
@@ -41,6 +42,7 @@ export type { MessageStore } from './messages.js';
 export type { Outbox } from './outbox.js';
 export type { PlanRepository } from './plan-repository.js';
 export type { MergeRepository } from './merge-repository.js';
+export type { CleanupRepository } from './cleanup-repository.js';
 export type { CoordinatorRepository } from './coordinator-repository.js';
 export type { AutoDecisionLog } from './auto-decisions.js';
 export { MIGRATIONS, migrate, type MigrateResult, type Migration } from './migrations/index.js';
@@ -68,6 +70,7 @@ export interface Store extends StorePort {
   projectSettings: ProjectSettingsRepository;
   grants: GrantRepository;
   git: GitRepository;
+  cleanups: CleanupRepository;
   questions: QuestionRepository;
   focus: FocusRepository;
   externalClients: ExternalClientRepository;
@@ -112,6 +115,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     projectSettings: new ProjectSettingsRepository(db, events, clock),
     grants: new GrantRepository(db, events, clock),
     git: new GitRepository(db, events, clock),
+    cleanups: new CleanupRepository(db, events, clock),
     questions: new QuestionRepository(db, events, clock),
     focus: new FocusRepository(db, events, clock),
     externalClients: new ExternalClientRepository(db, clock),

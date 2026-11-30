@@ -202,6 +202,14 @@ export const MCP_TOOLS = {
       })
       .strict(),
   },
+  propose_cleanup: {
+    roles: COORDINATOR,
+    description:
+      '用户要清理没用的工作树（或问「哪些能清」）时用：PalDock 只读盘点本仓库登记的工作树，分成可直接删、含未提交改动、有独有提交、必须保留四类，' +
+      '每一项写明依据，在对话里出一张清理卡片；用户在桌面上确认后由 PalDock 执行，执行前内容变了的项会跳过并说明。盘点不改任何东西、不用审批。' +
+      '不要自己运行 git worktree remove / git branch -D，也不要把清理派给专业助手。',
+    args: z.object({ reason: z.string().trim().max(500).optional().describe('为什么要清理（可选，会写在卡片上方）') }).strict(),
+  },
   cancel_task: {
     roles: COORDINATOR,
     description:

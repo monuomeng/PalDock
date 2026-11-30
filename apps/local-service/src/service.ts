@@ -2,7 +2,7 @@ import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, RecoveryService, GitOpsService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -154,7 +154,9 @@ export class LocalService {
         indexChanged: (workspaceId) => void service.supervisor?.rebaseIndex(workspaceId).catch(() => {}),
         kick: () => service.supervisor?.kick(),
       });
-      service.mcp = new McpGateway({ store, publish, plans: () => plans, coordinator: () => service.coordinator, gitOps: () => gitOps, approvals: () => service.approvals, delivery: () => service.delivery, stop: () => service.stopper });
+      // 工作树清理（P4-17）：盘点只读，确认后由宿主执行
+      const cleanup = new WorktreeCleanupService({ store, dataRoot, publish, log });
+      service.mcp = new McpGateway({ store, publish, plans: () => plans, coordinator: () => service.coordinator, gitOps: () => gitOps, cleanup: () => cleanup, approvals: () => service.approvals, delivery: () => service.delivery, stop: () => service.stopper });
       service.supervisor = new RunSupervisor({
         store,
         runtimes,
@@ -260,7 +262,7 @@ export class LocalService {
       // 外部客户端用 PalDock 自己的可执行文件（Electron 以 Node 模式）运行对外服务，不要求另装 Node
       const launch = { command: process.execPath, args: [externalBridgePath()], env: { ...nodeRuntimeEnv(process.execPath), PALDOCK_DATA_ROOT: dataRoot } };
       service.external = new ExternalMcpService({ store, coordinator: service.coordinator, tasks, launch: () => launch });
-      service.handlers = createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, {
+      service.handlers = createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, cleanup, {
         version: SERVICE_VERSION,
         startedAt: new Date().toISOString(),
         interruptedRuns,

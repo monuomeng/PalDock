@@ -1,4 +1,4 @@
-import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, IntegrationService, PlanService, RecoveryService, StopService, TaskService } from '@paldock/application';
+import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, IntegrationService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService } from '@paldock/application';
 import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contracts';
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
@@ -18,7 +18,7 @@ export function createHandlers(
   integration: IntegrationService,
   coordinator: CoordinatorService,
   recovery: RecoveryService,
-  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, info: ServiceInfo): Handlers {
+  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, info: ServiceInfo): Handlers {
   return {
     'service.status': () => info,
     'recovery.report': () => recovery.report(),
@@ -45,7 +45,7 @@ export function createHandlers(
     'chat.newSession': ({ workspaceId, title }) => coordinator.newSession(workspaceId, title),
     'chat.get': ({ sessionId, taskId, limit }) => {
       const id = sessionId ?? coordinator.sessionOfConversation(taskId!);
-      return { ...coordinator.detail(id, limit), plans: tasks.sessionPlans(id), gitOps: store.git.opsOfSession(id, 20) };
+      return { ...coordinator.detail(id, limit), plans: tasks.sessionPlans(id), gitOps: store.git.opsOfSession(id, 20), cleanups: store.cleanups.ofSession(id, 10) };
     },
     'chat.send': ({ sessionId, text, idempotencyKey }) => void coordinator.send(sessionId, text, idempotencyKey),
     'notice.ack': ({ sessionId }) => coordinator.ack(sessionId),
@@ -72,6 +72,10 @@ export function createHandlers(
     'gitop.decide': async ({ opId, expectedVersion, decision, hunkIds }) => {
       await gitOps.decide(opId, expectedVersion, decision, hunkIds ?? []);
     },
+    'cleanup.scan': ({ workspaceId }) => cleanup.scan(workspaceId),
+    'cleanup.propose': ({ workspaceId, sessionId }) => cleanup.propose({ workspaceId, sessionId: sessionId ?? null, runId: null }),
+    'cleanup.decide': ({ cleanupId, expectedVersion, decision, actions }) => cleanup.decide(cleanupId, expectedVersion, decision === 'cancel' ? 'cancel' : (actions ?? [])),
+    'cleanup.list': ({ workspaceId }) => store.cleanups.ofWorkspace(workspaceId, 5),
     'question.decide': async ({ questionId, expectedVersion, action, ref }) => {
       await approvals.decideByButton(questionId, expectedVersion, action, ref, 'desktop');
     },

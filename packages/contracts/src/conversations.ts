@@ -3,6 +3,7 @@ import type { MessageRecord } from './records.js';
 import type { PlanDetail } from './plans.js';
 import type { GitOpRecord } from './git-ops.js';
 import type { QuestionRecord } from './questions.js';
+import type { CleanupRecord } from './worktree-cleanup.js';
 
 /**
  * 协调助手主会话（P3-07）：每个项目一个或多个，消息持久化；唤醒循环把你的消息和任务事件变成一次次 Run。
@@ -121,4 +122,6 @@ export interface ConversationDetail {
   gitOps: GitOpRecord[];
   /** 协调助手在这个对话里问你的问题（0.3.8，按时间升序），按钮挂在问题那条消息下面。 */
   questions: QuestionRecord[];
+  /** 这个对话里提出的工作树清理卡片（P4-17，按时间升序）；旧版本没有。 */
+  cleanups?: CleanupRecord[];
 }

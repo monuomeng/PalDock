@@ -1,9 +1,10 @@
-import type { ConversationDetail, GitOpRecord, MessageRecord, PlanDetail, QuestionRecord, WakeRecord } from '@paldock/contracts';
+import type { CleanupRecord, ConversationDetail, GitOpRecord, MessageRecord, PlanDetail, QuestionRecord, WakeRecord } from '@paldock/contracts';
 import { bridge, call } from '../api.js';
 import { autoCode, h, richBlocks } from '../dom.js';
 import { noticeRef, time } from '../format.js';
 import { liveText } from '../live-output.js';
 import { gitCard } from './git-card.js';
+import { cleanupCard } from './cleanup-card.js';
 import { questionView } from './question-card.js';
 import { sessionList } from './session-list.js';
 import { sideTasksView } from './side-tasks.js';
@@ -120,9 +121,11 @@ export async function chatView(route: { workspaceId: string | undefined; session
             ? h('div', { class: 'message message-plan' }, planView(item, act, { inChat: true }))
             : 'request' in item
               ? h('div', { class: 'message message-plan' }, gitCard(item, act))
-              : questionOf(item.id)
-                ? questionMessage(item, questionOf(item.id)!, act, detail.gitOps)
-                : messageView(item),
+              : 'scan' in item
+                ? h('div', { class: 'message message-plan' }, cleanupCard(item, act))
+                : questionOf(item.id)
+                  ? questionMessage(item, questionOf(item.id)!, act, detail.gitOps)
+                  : messageView(item),
         ),
         live ? h('div', { class: 'message message-assistant live' }, h('span', { class: 'hint' }, '协调助手 · 正在回复'), h('pre', { 'data-live-run': running!.runId! }, live)) : null,
       ),
@@ -151,9 +154,9 @@ export async function chatView(route: { workspaceId: string | undefined; session
 }
 
 /** 消息和计划卡片按时间排在一起：计划卡片出现在协调助手提出它的那一刻。 */
-function timeline({ messages, plans, gitOps }: ConversationDetail): (MessageRecord | PlanDetail | GitOpRecord)[] {
-  const at = (item: MessageRecord | PlanDetail | GitOpRecord) => ('plan' in item ? item.plan.createdAt : item.createdAt);
-  return [...messages, ...plans, ...gitOps].sort((a, b) => at(a).localeCompare(at(b)));
+function timeline({ messages, plans, gitOps, cleanups }: ConversationDetail): (MessageRecord | PlanDetail | GitOpRecord | CleanupRecord)[] {
+  const at = (item: MessageRecord | PlanDetail | GitOpRecord | CleanupRecord) => ('plan' in item ? item.plan.createdAt : item.createdAt);
+  return [...messages, ...plans, ...gitOps, ...(cleanups ?? [])].sort((a, b) => at(a).localeCompare(at(b)));
 }
 
 function messageView(m: MessageRecord): HTMLElement {

@@ -23,6 +23,7 @@ import type { AgentRequestStorePort } from './agent-requests.js';
 import type { DispatchStorePort } from './dispatches.js';
 import type { QuestionStorePort } from './questions.js';
 import type { GitStorePort } from './git-ops.js';
+import type { CleanupStorePort } from './worktree-cleanup.js';
 import type { GateStage, GraphNode, MergeOpRecord, MergePhase, PlanNodeInput, PlanNodeRecord, PlanRecord } from './plans.js';
 import type {
   AgentOverrideRecord,
@@ -534,6 +535,8 @@ export interface StorePort {
   projectSettings: ProjectSettingsStorePort;
   grants: GrantStorePort;
   git: GitStorePort;
+  /** 工作树清理（P4-17）。 */
+  cleanups: CleanupStorePort;
   questions: QuestionStorePort;
   focus: FocusStorePort;
   externalClients: ExternalClientStorePort;

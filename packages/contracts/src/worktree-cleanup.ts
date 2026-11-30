@@ -44,3 +44,59 @@ export interface CleanupScan {
   scannedAt: string;
   items: CleanupItem[];
 }
+
+/**
+ * 每一项你选的处置：
+ * - remove：删工作树（git worktree remove，不加 --force）和分支（git branch -d，不用 -D）；只用于「可直接删」；
+ * - remove_keep_branch：只删工作树、留分支；用于「有独有提交」，「可直接删」也可以选；
+ * - backup_remove：未提交的文件先复制到 PalDock 数据目录，再删工作树、留分支；用于「含未提交改动」；
+ * - keep：保留不动（「最终成果须保留」只能选它）。
+ */
+export const CLEANUP_ACTIONS = ['remove', 'remove_keep_branch', 'backup_remove', 'keep'] as const;
+export type CleanupAction = (typeof CLEANUP_ACTIONS)[number];
+
+/** 一项执行后的结果：done 做完了；kept 按你的选择保留；skipped 执行前内容变了，为保护改动跳过；failed 出错。 */
+export type CleanupItemState = 'pending' | 'done' | 'kept' | 'skipped' | 'failed';
+
+export interface CleanupResult {
+  path: string;
+  action: CleanupAction;
+  state: CleanupItemState;
+  /** 给你看的一句话：做了什么、为什么跳过、备份在哪。 */
+  note: string | null;
+}
+
+export interface CleanupRecord {
+  id: string;
+  workspaceId: string;
+  sessionId: string | null;
+  runId: string | null;
+  /** proposed：等你确认；done：执行完；cancelled：你取消了。 */
+  status: 'proposed' | 'running' | 'done' | 'cancelled';
+  scan: CleanupScan;
+  /** 确认后每一项的处置和结果（按盘点顺序）；还没确认时为空。 */
+  results: CleanupResult[];
+  version: number;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+/** 各类别允许的处置和默认处置。 */
+export const CLEANUP_CHOICES: Record<CleanupCategory, { actions: readonly CleanupAction[]; default: CleanupAction }> = {
+  clean: { actions: ['remove', 'remove_keep_branch', 'keep'], default: 'remove' },
+  dirty: { actions: ['keep', 'backup_remove'], default: 'keep' },
+  commits: { actions: ['keep', 'remove_keep_branch'], default: 'keep' },
+  keep: { actions: ['keep'], default: 'keep' },
+};
+
+/** 工作树清理的存储（迁移 035）。 */
+export interface CleanupStorePort {
+  propose(input: { workspaceId: string; sessionId: string | null; runId: string | null; scan: CleanupScan }): import('./storage.js').Change<CleanupRecord>;
+  get(id: string): CleanupRecord | undefined;
+  /** 确认：proposed → running，记下每一项的处置（先到者为准，带版本）。 */
+  start(id: string, expectedVersion: number, results: CleanupResult[]): import('./storage.js').Change<CleanupRecord>;
+  /** 执行完写入每一项的结果；cancelled 是你取消了。 */
+  finish(id: string, status: 'done' | 'cancelled', results: CleanupResult[]): import('./storage.js').Change<CleanupRecord>;
+  ofSession(sessionId: string, limit: number): CleanupRecord[];
+  ofWorkspace(workspaceId: string, limit: number): CleanupRecord[];
+}

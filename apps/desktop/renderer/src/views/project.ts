@@ -1,9 +1,10 @@
-import type { CommandArgsOf, Executor, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord } from '@paldock/contracts';
+import type { CleanupRecord, CommandArgsOf, Executor, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord } from '@paldock/contracts';
 import { bridge, call } from '../api.js';
 import { h, scrollTable } from '../dom.js';
 import { navigate, projectLink } from '../router.js';
 import { modelInput, modelLists } from './model-picker.js';
 import { pausedBanner } from './paused.js';
+import { cleanupCard, scanView } from './cleanup-card.js';
 
 type Act = (run: () => Promise<unknown>) => () => Promise<void>;
 type ModePatch = Omit<CommandArgsOf<'project.setMode'>, 'workspaceId' | 'expectedVersion' | 'confirmDirect'>;
@@ -51,7 +52,7 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     return h('section', {}, h('h2', {}, '项目'), h('p', { class: 'empty' }, '还没有项目。'), error, h('button', { type: 'button', class: 'primary', onclick: () => void pick() }, '选择项目目录…'));
   }
   const workspace = workspaces.find((w) => w.id === workspaceId) ?? workspaces[0]!;
-  const [view, models] = await Promise.all([call('project.assistants', { workspaceId: workspace.id }), modelLists()]);
+  const [view, models, cleanups] = await Promise.all([call('project.assistants', { workspaceId: workspace.id }), modelLists(), call('cleanup.list', { workspaceId: workspace.id }).catch(() => [])]);
   const act: Act = (run) => async () => {
     error.textContent = '';
     try {
@@ -78,6 +79,7 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     autoSection(view, act),
     prepareSection(view.workspace, act),
     remoteSection(view.workspace, act),
+    worktreeSection(view.workspace, cleanups, act),
   );
 }
 
@@ -296,4 +298,35 @@ function workspaceModeSection(workspace: WorkspaceRecord, act: Act): HTMLElement
     void act(() => call('workspace.setMode', { workspaceId: workspace.id, expectedVersion: workspace.version, mode }))();
   });
   return h('div', {}, h('h3', {}, '工作区'), el);
+}
+
+/**
+ * 工作树（P4-17）：只读盘点本仓库登记的工作树（不改任何东西、不用审批），或提出一张清理卡片，确认后由 PalDock 执行。
+ * 最近一张没处理的卡片、最近一次清理的结果显示在这里（对话里提出的卡片也在对话页里）。
+ */
+function worktreeSection(workspace: WorkspaceRecord, cleanups: CleanupRecord[], act: Act): HTMLElement {
+  const result = h('div', {});
+  const scan = async () => {
+    result.replaceChildren(h('p', { class: 'hint' }, '正在盘点…'));
+    try {
+      result.replaceChildren(scanView(await call('cleanup.scan', { workspaceId: workspace.id })));
+    } catch (e) {
+      result.replaceChildren(h('p', { class: 'error' }, (e as Error).message));
+    }
+  };
+  const latest = cleanups[0];
+  return h(
+    'div',
+    {},
+    h('h3', {}, '工作树'),
+    h('p', { class: 'hint' }, '盘点只读：分成可直接删、含未提交改动、有独有提交、必须保留四类，每项写明依据。清理要你确认；执行前哪个目录有了变化，就跳过那一项并告诉你原因。清理不新建工作树。'),
+    h(
+      'div',
+      { class: 'actions' },
+      h('button', { type: 'button', onclick: () => void scan() }, '盘点（只读）'),
+      h('button', { type: 'button', onclick: act(() => call('cleanup.propose', { workspaceId: workspace.id })) }, '清理…'),
+    ),
+    result,
+    latest ? cleanupCard(latest, act) : null,
+  );
 }

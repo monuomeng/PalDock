@@ -98,6 +98,34 @@ const question = {
   ],
   status: 'open', delivery: 'delivered', escalatedAt: null, result: null, version: 1, createdAt: at(4), closedAt: null,
 };
+// 工作树清理（P4-17）：一张执行完的卡片（含跳过的一项）和一张待确认的
+const wt = (name, category, reasons, extra = {}) => ({
+  path: `C:/Users/u/AppData/Local/Temp/snake-x/${name}`, branch: name === 'snake' ? 'main' : name, head: 'a1b2c3d4e5f6a7b8', category, reasons,
+  files: [], uniqueCommits: 0, stashes: 0, ignoredOnly: false, missing: false, fingerprint: name, ...extra,
+});
+const cleanupScan = {
+  repo: 'C:/Users/u/AppData/Local/Temp/snake-x/snake', scannedAt: at(6),
+  items: [
+    wt('snake', 'keep', ['主工作树（项目目录本身）']),
+    wt('old-unique', 'dirty', ['有 1 个未提交的文件在别处找不到（唯一一份）：src/only-here.js'], { files: [{ path: 'src/only-here.js', state: 'untracked', size: 31, unique: true, foundIn: null }] }),
+    wt('old-commits', 'commits', ['分支 old-commits 上有 1 个提交在别的分支和远端都找不到：只能删工作树、留分支'], { uniqueCommits: 1 }),
+    wt('old-clean', 'clean', ['没有未提交的改动，也没有 stash', '分支 old-clean 的提交在别的分支或远端都能找到']),
+    wt('old-ignored', 'clean', ['没有未提交的改动，也没有 stash', '只有 312 个被忽略的文件（例如依赖目录、构建产物），删工作树时一并删掉', '分支 old-ignored 的提交在别的分支或远端都能找到'], { ignoredOnly: true }),
+    wt('data/worktrees/9f7dcc2b819e', 'keep', ['还没结束的任务「贪吃蛇打包」正在用']),
+  ],
+};
+const cleanupDone = {
+  id: 'clean_1', workspaceId: 'w1', sessionId: 's1', runId: null, status: 'done', scan: cleanupScan, version: 2, createdAt: at(6), decidedAt: at(5),
+  results: [
+    { path: cleanupScan.items[0].path, action: 'keep', state: 'kept', note: '主工作树（项目目录本身）' },
+    { path: cleanupScan.items[1].path, action: 'backup_remove', state: 'done', note: '未提交的 1 个文件已备份到 D:/software/PalDockCache/cleanup-backups/clean_1/old-unique；删了工作树，分支 old-unique 保留' },
+    { path: cleanupScan.items[2].path, action: 'keep', state: 'kept', note: '按你的选择保留' },
+    { path: cleanupScan.items[3].path, action: 'remove', state: 'skipped', note: '确认后新增未提交文件 src/x.ts，为保护你的改动已跳过，可以重新扫描' },
+    { path: cleanupScan.items[4].path, action: 'remove', state: 'done', note: '删了工作树和分支 old-ignored' },
+    { path: cleanupScan.items[5].path, action: 'keep', state: 'kept', note: '还没结束的任务「贪吃蛇打包」正在用' },
+  ],
+};
+const cleanupProposed = { ...cleanupDone, id: 'clean_2', status: 'proposed', version: 0, results: [], createdAt: at(1), decidedAt: null, scan: { ...cleanupScan, scannedAt: at(1) } };
 const detail = {
   session: sessions[0],
   messages: [
@@ -109,7 +137,7 @@ const detail = {
     msg(5, 'assistant', ["测试助手跑的是 `node dist/snake.cjs --selftest --report D:/software/PalDockCache/worktrees/66d584dfb87c-dev/report.json`，输出如下：", "```", "$ node dist/snake.cjs --selftest", "selftest: board 20x20 ok", "selftest: snake moves ok", "selftest: food spawns ok", "selftest: collision ok", "selftest: score ok", "selftest: pause ok", "selftest: ui colors ok", "selftest: save ok", "selftest: load ok", "10 passed, 0 failed", "```", "全部通过。"].join(String.fromCharCode(10)), 3),
   ],
   notices: [], wakes: [{ id: 1, sessionId: 's1', trigger: 'user_message', summary: '你的消息', status: 'done', runId: 'r1', requests: 3, note: null, createdAt: at(16), startedAt: at(16), endedAt: at(14) }],
-  summary: null, plans: [...sidePlans.slice(0, 3), plan, sidePlans[3]], gitOps: [], questions: [question],
+  summary: null, cleanups: [cleanupDone], plans: [...sidePlans.slice(0, 3), plan, sidePlans[3]], gitOps: [], questions: [question],
 };
 const overview = [
   { session: sessions[0], workspaceName: 'PalDock', waiting: true, unread: 0, last: { body: '测试助手想读项目外的两张图做截图对比…', at: at(4) } },
@@ -163,7 +191,7 @@ const accounts = [
   { id: 'acc1', provider: 'feishu', displayName: '王某某（飞书单聊）', status: 'active', version: 1 },
   { id: 'acc2', provider: 'telegram', displayName: 'willem_bot_test', status: 'revoked', version: 2 },
 ];
-const fixtures = { 'task.get': taskDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'recovery.report': [], 'auto.list': autoList, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
+const fixtures = { 'task.get': taskDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes: [] }, 'external.list': [], 'external.config': null, 'agent.overrides': [], 'agent.models': [] };
 
@@ -210,6 +238,13 @@ for (const width of widths) {
   await page.screenshot(join(out, `chat-code${suffix}.png`));
   await page.run(toCode);
   await page.screenshot(join(out, `chat-code${suffix}.png`));
+  // 工作树清理卡片（P4-17）：对话里执行完的一张（含跳过）、项目页待确认的一张
+  const toCleanup = `document.querySelector('.cleanup-card')?.scrollIntoView({ block: 'start' })`;
+  await page.run(toCleanup);
+  await page.screenshot(join(out, `cleanup-chat${suffix}.png`));
+  await page.goto(`${url}#/project`, 700);
+  await page.run(toCleanup);
+  await page.screenshot(join(out, `cleanup-project${suffix}.png`));
   // 审批卡片展开「命令和路径」
   await page.goto(`${url}#/attention`, 600);
   await page.run(`document.querySelectorAll('.approval details').forEach((d) => d.setAttribute('open', ''))`);

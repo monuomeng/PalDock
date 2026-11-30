@@ -1,8 +1,22 @@
 import { createHash } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
-import { join } from 'node:path';
-import type { CleanupCategory, CleanupFile, CleanupItem, CleanupScan } from '@paldock/contracts';
+import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import {
+  CLEANUP_CHOICES,
+  CodedError,
+  type CleanupAction,
+  type CleanupCategory,
+  type CleanupFile,
+  type CleanupItem,
+  type CleanupRecord,
+  type CleanupResult,
+  type CleanupScan,
+  type PersistentEvent,
+  type StorePort,
+} from '@paldock/contracts';
+import { taskMachine } from '@paldock/domain';
 import { git } from './git.js';
+import { errorText } from './util.js';
 
 /**
  * 工作树清理的只读盘点（P4-17，计划 docs/phases/p4-desktop-pet/p4-17-cleanup-plan.md）。
@@ -201,4 +215,160 @@ async function fileInfo(
     if (inRef === blob) return { path: file.path, state: file.state, size, unique: false, foundIn: ref.replace(/^refs\/(heads|remotes)\//, (_, k: string) => (k === 'heads' ? '分支 ' : '远端分支 ')) };
   }
   return { path: file.path, state: file.state, size, unique: true, foundIn: null };
+}
+
+// ---- 确认与执行（第二步）----
+
+export interface CleanupDeps {
+  store: StorePort;
+  dataRoot: string;
+  publish(events: PersistentEvent[]): void;
+  log(message: string): void;
+}
+
+export const CLEANUP_STATE_LABEL: Record<CleanupResult['state'], string> = { pending: '等待', done: '已处理', kept: '保留', skipped: '已跳过', failed: '出错' };
+
+/** 执行前和盘点时比，变了什么（给你看的一句话）。 */
+async function describeChange(item: CleanupItem): Promise<string> {
+  if (!existsSync(item.path)) return '确认后目录不见了';
+  const parts: string[] = [];
+  const head = await readGit(item.path, ['rev-parse', '--verify', '--quiet', 'HEAD']).then((h) => h.trim(), () => null);
+  const status = parseStatus(await readGit(item.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored']));
+  const known = new Map(item.files.map((f) => [f.path, f]));
+  const added = status.changed.filter((f) => f.state === 'untracked' && !known.has(f.path)).map((f) => f.path);
+  const edited = status.changed.filter((f) => f.state !== 'untracked' && !known.has(f.path)).map((f) => f.path);
+  const list = (paths: string[]) => `${paths.slice(0, 5).join('、')}${paths.length > 5 ? ` 等 ${paths.length} 个` : ''}`;
+  if (added.length > 0) parts.push(`确认后新增未提交文件 ${list(added)}`);
+  if (edited.length > 0) parts.push(`确认后改动了已跟踪的文件 ${list(edited)}`);
+  const stashes = stashLinesOf(await readGit(item.path, ['stash', 'list']).catch(() => ''), item.branch).length;
+  if (stashes > item.stashes) parts.push(`确认后新增了 ${stashes - item.stashes} 个 stash`);
+  if (head !== item.head) parts.push(`确认后 HEAD 变了（${item.head?.slice(0, 7) ?? '无'} → ${head?.slice(0, 7) ?? '无'}）`);
+  return parts.length > 0 ? parts.join('；') : '确认后工作树里的文件有变化';
+}
+
+/**
+ * 工作树清理（P4-17）：盘点只读；你在桌面确认后由宿主执行。执行前逐项重算指纹，对不上就跳过这一项并写明原因
+ * （验收 B：确认后新增了未提交源码，PalDock 保住它），其余照常。清理不新建工作树，不用 --force、不用 -D。
+ */
+export class WorktreeCleanupService {
+  constructor(private readonly deps: CleanupDeps) {}
+
+  /** 必须保留的目录：还没结束的任务在用的工作树和集成工作树、你上次清理时选了保留的。值是原因。 */
+  keepMap(workspaceId: string): Map<string, string> {
+    const { store } = this.deps;
+    const keep = new Map<string, string>();
+    for (const { task } of store.tasks.listTasksOfWorkspace(workspaceId, 500)) {
+      if (taskMachine.isTerminal(task.status)) continue;
+      if (task.integrationWorktree) keep.set(task.integrationWorktree, `还没结束的任务「${task.title}」的集成工作树`);
+      for (const s of store.tasks.listSubtasks(task.id)) if (s.worktreePath) keep.set(s.worktreePath, `还没结束的任务「${task.title}」正在用`);
+    }
+    for (const record of store.cleanups.ofWorkspace(workspaceId, 10)) {
+      for (const r of record.results) {
+        const item = record.scan.items.find((i) => i.path === r.path);
+        if (r.state === 'kept' && item && item.category !== 'keep' && !keep.has(r.path)) keep.set(r.path, `你上次清理时选了保留（${record.decidedAt?.slice(0, 10) ?? ''}）`);
+      }
+    }
+    return keep;
+  }
+
+  /** 只读盘点（项目页「工作树」一节）：不写库、不写 git。 */
+  async scan(workspaceId: string): Promise<CleanupScan> {
+    const workspace = this.deps.store.tasks.getWorkspace(workspaceId);
+    if (!workspace) throw new CodedError('not_found', '项目不存在');
+    return scanWorktrees(workspace.rootPath, this.keepMap(workspaceId));
+  }
+
+  /** 提出一张清理卡片：盘点后存下来，在对话里等你确认。不写 git。 */
+  async propose(input: { workspaceId: string; sessionId: string | null; runId: string | null }): Promise<CleanupRecord> {
+    const scan = await this.scan(input.workspaceId);
+    const { record, events } = this.deps.store.cleanups.propose({ ...input, scan });
+    this.deps.publish(events);
+    return record;
+  }
+
+  /** 协调助手经 propose_cleanup 提出（只协调助手能用）：卡片出在它所在的对话里。 */
+  proposeFromRun(runId: string): Promise<CleanupRecord> {
+    const { store } = this.deps;
+    const run = store.runs.getRun(runId);
+    const subtask = run && store.tasks.getSubtask(run.subtaskId);
+    const task = subtask && store.tasks.getTask(subtask.taskId);
+    if (!task || !run) throw new CodedError('not_found', '找不到这次 Run 所在的项目');
+    return this.propose({ workspaceId: task.workspaceId, sessionId: run.sessionId, runId });
+  }
+
+  /**
+   * 你在桌面上确认（或取消）。decisions 缺的项按默认处置；处置必须是这一类允许的。
+   * 逐项执行：保留的不动；其余先重算指纹，对不上就跳过（写明变了什么），对得上才动手。
+   */
+  async decide(id: string, expectedVersion: number, decisions: readonly { path: string; action: CleanupAction }[] | 'cancel'): Promise<CleanupRecord> {
+    const { store } = this.deps;
+    const record = store.cleanups.get(id);
+    if (!record) throw new CodedError('not_found', '清理卡片不存在');
+    if (record.status !== 'proposed' || record.version !== expectedVersion) throw new CodedError('conflict', '这张清理卡片已经处理过或已被修改，请重新扫描');
+    if (decisions === 'cancel') {
+      const { record: done, events } = store.cleanups.finish(id, 'cancelled', []);
+      this.deps.publish(events);
+      return done;
+    }
+    const chosen = new Map(decisions.map((d) => [d.path, d.action]));
+    const results: CleanupResult[] = record.scan.items.map((item) => {
+      const action = chosen.get(item.path) ?? CLEANUP_CHOICES[item.category].default;
+      if (!CLEANUP_CHOICES[item.category].actions.includes(action)) throw new CodedError('bad_request', `「${item.path}」不能选这个处置`);
+      return { path: item.path, action, state: 'pending', note: null };
+    });
+    const started = store.cleanups.start(id, expectedVersion, results);
+    this.deps.publish(started.events);
+    const repo = record.scan.repo;
+    for (const [i, item] of record.scan.items.entries()) {
+      const result = results[i]!;
+      try {
+        Object.assign(result, await this.execute(id, repo, item, result.action));
+      } catch (error) {
+        Object.assign(result, { state: 'failed', note: `出错了，没有处理完：${errorText(error)}` });
+      }
+    }
+    const { record: done, events } = store.cleanups.finish(id, 'done', results);
+    this.deps.publish(events);
+    this.report(done);
+    return done;
+  }
+
+  /** 执行一项。保留的不动；指纹对不上就跳过，原样保住目录、分支和文件。 */
+  private async execute(id: string, repo: string, item: CleanupItem, action: CleanupAction): Promise<Pick<CleanupResult, 'state' | 'note'>> {
+    if (action === 'keep') return { state: 'kept', note: item.category === 'keep' ? (item.reasons[0] ?? null) : '按你的选择保留' };
+    if (item.missing) {
+      await git(repo, ['worktree', 'prune']);
+      return { state: 'done', note: '目录已经不在了，清掉了 git 里的登记' };
+    }
+    if ((await currentFingerprint(item.path, item.branch)) !== item.fingerprint) {
+      return { state: 'skipped', note: `${await describeChange(item)}，为保护你的改动已跳过，可以重新扫描` };
+    }
+    if (action === 'backup_remove') {
+      const dir = join(this.deps.dataRoot, 'cleanup-backups', id, basename(item.path));
+      for (const f of item.files.filter((f) => f.state !== 'deleted')) {
+        mkdirSync(dirname(join(dir, f.path)), { recursive: true });
+        copyFileSync(join(item.path, f.path), join(dir, f.path));
+      }
+      // 改动已经备份：删掉目录再清登记（不用 worktree remove --force）；分支和它的提交都留着
+      rmSync(item.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      await git(repo, ['worktree', 'prune']);
+      return { state: 'done', note: `未提交的 ${item.files.length} 个文件已备份到 ${dir}；删了工作树${item.branch ? `，分支 ${item.branch} 保留` : ''}` };
+    }
+    // 干净的工作树：不加 --force（有改动 git 会拒绝，等于再兜一层底）；被忽略的文件随目录一起删
+    await git(repo, ['worktree', 'remove', item.path]);
+    if (action === 'remove_keep_branch' || !item.branch) return { state: 'done', note: `删了工作树${item.branch ? `，分支 ${item.branch} 保留` : ''}` };
+    const branchGone = await git(repo, ['branch', '-d', item.branch]).then(() => true, () => false);
+    return { state: 'done', note: branchGone ? `删了工作树和分支 ${item.branch}` : `删了工作树；分支 ${item.branch} 没删：git 认为它还没合进当前分支（不用 -D）` };
+  }
+
+  /** 执行完在对话里留一句（桌面对话页和外部渠道都看得到），跳过的写明原因。 */
+  private report(record: CleanupRecord): void {
+    if (!record.sessionId) return;
+    const lines = record.results
+      .filter((r) => r.state !== 'kept' || record.scan.items.find((i) => i.path === r.path)?.category !== 'keep')
+      .map((r) => `- ${basename(r.path)}：${CLEANUP_STATE_LABEL[r.state]}${r.note ? `，${r.note}` : ''}`);
+    const count = (s: CleanupResult['state']) => record.results.filter((r) => r.state === s).length;
+    const head = `工作树清理完成：处理了 ${count('done')} 项，保留 ${count('kept')} 项${count('skipped') > 0 ? `，跳过 ${count('skipped')} 项（执行前内容变了）` : ''}${count('failed') > 0 ? `，${count('failed')} 项出错` : ''}。`;
+    this.deps.publish(this.deps.store.messages.append(record.sessionId, 'system', [head, ...lines].join('\n'), null, null, 'paldock').events);
+  }
 }

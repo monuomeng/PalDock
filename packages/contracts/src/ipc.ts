@@ -1,3 +1,4 @@
+import { CLEANUP_ACTIONS, type CleanupRecord, type CleanupScan } from './worktree-cleanup.js';
 import { z } from 'zod';
 import { EphemeralEvent, PersistentEvent } from './events.js';
 import {
@@ -126,6 +127,16 @@ export const CommandArgs = {
   'gitop.decide': z.object({ opId: Id, expectedVersion: Version, decision: z.enum(['confirm', 'cancel']), hunkIds: z.array(z.string().max(50)).max(2000).optional() }),
   /** 对话里问题下面的按钮（0.3.8）：按建议处理、都不要、只处理带目标的这一项（ref）。带版本，先到者为准。 */
   'question.decide': z.object({ questionId: Id, expectedVersion: Version, action: z.enum(['accept', 'reject', 'item']), ref: Id.optional() }),
+  /** 工作树清理（P4-17）：只读盘点（项目页）；提出卡片（项目页「清理…」）；确认或取消（只在桌面有入口）；项目最近几次清理。 */
+  'cleanup.scan': z.object({ workspaceId: Id }),
+  'cleanup.propose': z.object({ workspaceId: Id, sessionId: Id.optional() }),
+  'cleanup.decide': z.object({
+    cleanupId: Id,
+    expectedVersion: Version,
+    decision: z.enum(['confirm', 'cancel']),
+    actions: z.array(z.object({ path: z.string().min(1).max(1000), action: z.enum(CLEANUP_ACTIONS) })).max(500).optional(),
+  }),
+  'cleanup.list': z.object({ workspaceId: Id }),
   /** 对外 MCP 接口的客户端令牌（试验）：只在桌面有入口；令牌只在生成时返回一次。 */
   'external.list': z.object({}),
   'external.create': z.object({ name: z.string().trim().min(1).max(100), workspaceIds: z.array(Id).max(100), sessionId: Id.optional() }),
@@ -254,6 +265,10 @@ export interface CommandResults {
   'workspace.resume': void;
   'gitop.decide': void;
   'question.decide': void;
+  'cleanup.scan': CleanupScan;
+  'cleanup.propose': CleanupRecord;
+  'cleanup.decide': CleanupRecord;
+  'cleanup.list': CleanupRecord[];
   'external.list': ExternalClientRecord[];
   'external.create': { client: ExternalClientRecord; token: string; config: string | null };
   'external.config': string | null;
