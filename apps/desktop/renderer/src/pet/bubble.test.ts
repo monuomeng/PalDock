@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bubbleLines, LOCKED_TEXT, type BubbleInput } from './bubble.js';
+import { bubbleLines, closesOnBlur, LOCKED_TEXT, type BubbleInput } from './bubble.js';
 
 const base: BubbleInput = { connected: true, attention: [], sessions: [], focus: undefined };
 const session = (sessionId: string, title: string, waiting: boolean) => ({ session: { sessionId, title } as never, waiting, last: { body: '要读项目外的一张图，可以吗？', at: '2026-11-26T10:00:00Z' } });
@@ -59,5 +59,17 @@ describe('桌宠气泡（P4-04）', () => {
     expect(bubbleLines({ ...base, locked: true }, String)).toEqual([]);
     // 解锁、打断收起后恢复正常内容
     expect(text(bubbleLines(full, String))).toContain(marker);
+  });
+});
+
+describe('点别处收起气泡（P4-22）', () => {
+  const base = { open: true, dragging: false, picking: false };
+  it('气泡开着、窗口失焦就收（没发的字留在输入框里）', () => {
+    expect(closesOnBlur(base)).toBe(true);
+  });
+  it('没开、在拖、下拉开着时不收', () => {
+    expect(closesOnBlur({ ...base, open: false })).toBe(false);
+    expect(closesOnBlur({ ...base, dragging: true })).toBe(false);
+    expect(closesOnBlur({ ...base, picking: true })).toBe(false);
   });
 });

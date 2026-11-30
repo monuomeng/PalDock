@@ -38,6 +38,16 @@ export const LOCKED_TEXT = 'PalDock 有一件事需要你';
 export const isPrivate = (input: Pick<BubbleInput, 'locked' | 'interrupt'>) => !!input.locked || !!input.interrupt?.sensitive;
 
 /**
+ * 点桌宠和气泡以外的地方就收起气泡：别处的点击落在别的程序上，页面看不到，只能看桌宠窗口失去焦点。
+ * 你点开的气泡（点桌宠、「说话」按钮、快捷键）窗口有焦点，点别处就会失焦；自己弹出的气泡没拿焦点，照旧按停留时间收。
+ * 输入框里没发出去的字照样收，字留在输入框里，下次打开还在。
+ * 不收的情况：正在拖、会话下拉正开着（Windows 上下拉弹层可能让窗口失焦）。
+ */
+export function closesOnBlur(s: { open: boolean; dragging: boolean; picking: boolean }): boolean {
+  return s.open && !s.dragging && !s.picking;
+}
+
+/**
  * 锁屏时整个气泡只有一句「有一件事需要你」：不放会话标题、问题、回复、任务标题，也不放「为什么现在提醒」，
  * 之后异步刷新进来的数据也一样，直到解锁、而且这次锁屏时的打断已经收起。
  */

@@ -2,7 +2,7 @@ import type { AttentionItem, FocusView, PersistentEvent, SessionOverview, TaskSu
 import { bridge, call, type AvatarInfo, type HostStatus, type PetActionName, type PetView } from '../api.js';
 import { h } from '../dom.js';
 import { shortTime } from '../format.js';
-import { bubbleLines, isPrivate, LOCKED_TEXT, type BubbleLine, type InterruptEvent } from './bubble.js';
+import { bubbleLines, closesOnBlur, isPrivate, LOCKED_TEXT, type BubbleLine, type InterruptEvent } from './bubble.js';
 import { DIZZY_IMPACT, isThrow, PokeCounter, RubDetector, VelocityTracker } from './gesture.js';
 import { avatarSrc, decide, dwellMs, eyeOffset, faceOf, nextBlinkMs, nextWalkMs, walkDistance, type Decision } from './idle.js';
 import { reactionOf, ReactionQueue } from './reactions.js';
@@ -481,6 +481,10 @@ sessionSelect.addEventListener('change', () => {
   void loadReplyIfMissing();
 });
 $('later').addEventListener('click', closeBubble);
+// 点到别处（别的程序、桌面）时桌宠窗口失焦：收起气泡
+window.addEventListener('blur', () => {
+  if (closesOnBlur({ open: !bubble.hidden, dragging: !!drag?.moved, picking: document.activeElement === sessionSelect })) closeBubble();
+});
 $('bubble-close').addEventListener('click', closeBubble);
 $('open-main').addEventListener('click', () => bridge().pet.open());
 document.addEventListener('keydown', (e) => {
