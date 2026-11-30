@@ -4,7 +4,7 @@ import { h } from '../dom.js';
 import { shortTime } from '../format.js';
 import { blurCloser, bubbleLines, closesOnBlur, Drafts, isPrivate, LOCKED_TEXT, type BubbleLine, type InterruptEvent } from './bubble.js';
 import { DIZZY_IMPACT, dragLean, isThrow, PokeCounter, RubDetector, Swing, VelocityTracker } from './gesture.js';
-import { avatarMotion, avatarSrc, decide, dwellMs, eyeOffset, faceOf, GAIT_MS, nextBlinkMs, nextWalkMs, walkDistance, type Decision } from './idle.js';
+import { avatarMotion, avatarSrc, decide, dwellMs, eyeOffset, faceOf, facing, GAIT_MS, nextBlinkMs, nextWalkMs, walkDistance, type Decision } from './idle.js';
 import { reactionOf, ReactionQueue } from './reactions.js';
 import { play, type SoundName } from './sound.js';
 import { asksWhatsUp, busySummary, POSE_LABEL, poseOf, type PetPose } from './state.js';
@@ -168,6 +168,8 @@ function sound(name: SoundName): void {
 
 const queue = new ReactionQueue(() => showFace());
 let walking = false;
+/** 这一趟往哪边走（朝向只在走路时用，见 idle.ts 的 facing）。 */
+let walkDir: 'left' | 'right' | null = null;
 let flinging = false;
 /** 当前该演的动作：被拎着、在滑行时手势反馈优先（期间来的事件动作排着，落地后再演），其次一次性动作、在走。 */
 function currentAction(): PetActionName | null {
@@ -187,6 +189,9 @@ function showFace(): void {
   pet.toggleAttribute('data-brows', face.brows);
   if (action) pet.dataset.action = action;
   else delete pet.dataset.action;
+  const side = facing(action, walkDir);
+  if (side) pet.dataset.face = side;
+  else delete pet.dataset.face;
   // 导入形象：这个动作有自己的图就用它的，没有就加通用动作（pet.css 按 data-motion 写）
   const a = avatar();
   const motion = a ? avatarMotion(a, action) : null;
@@ -209,9 +214,8 @@ function react(event: PersistentEvent): void {
   const action = reactionOf(event);
   if (!action) return;
   if (action === 'cheer') sound('done');
-  // 有事就停下、转过来对着你
+  // 有事就停下、转过来对着你（不走了，朝向自然回到正面）
   stopWalk();
-  delete pet.dataset.face;
   queue.push(action);
 }
 
@@ -297,7 +301,7 @@ function startWalk(): void {
   nextWalkAt = Date.now() + nextWalkMs(Math.random);
   if (dx === 0) return;
   walking = true;
-  pet.dataset.face = dx < 0 ? 'left' : 'right';
+  walkDir = dx < 0 ? 'left' : 'right';
   showFace();
   bridge().pet.walk(dx);
 }

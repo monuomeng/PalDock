@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avatarMotion, avatarSrc, decide, dwellMs, eyeOffset, faceOf, footLift, gait, walkDistance, type IdleContext } from './idle.js';
+import { avatarMotion, avatarSrc, decide, dwellMs, eyeOffset, faceOf, facing, footLift, gait, walkDistance, type IdleContext } from './idle.js';
 
 const base: IdleContext = { pose: 'idle', locked: false, bubbleOpen: false, dragging: false, fullscreen: false, reducedMotion: false, walkEnabled: true, visible: true, idleMs: 0 };
 const seq = (...xs: number[]) => () => xs.shift() ?? 0;
@@ -91,5 +91,15 @@ describe('导入形象的动作（P4-22）', () => {
     expect(avatarMotion({ actions: {} }, 'walk')).toBe('generic');
     expect(avatarMotion(avatar, 'settle')).toBe('generic');
     expect(avatarMotion(avatar, null)).toBeNull();
+  });
+});
+
+describe('朝向（P4-22）', () => {
+  it('只在走路时侧身；往左走过之后被拎起来面向你，倾斜不会跟着镜像反过来', () => {
+    expect(facing('walk', 'left')).toBe('left');
+    expect(facing('walk', 'right')).toBe('right');
+    expect(facing('lifted', 'left')).toBeNull();
+    expect(facing(null, 'left')).toBeNull();
+    expect(facing('cheer', 'left')).toBeNull();
   });
 });

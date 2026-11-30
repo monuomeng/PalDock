@@ -149,3 +149,11 @@ export function avatarMotion(avatar: Pick<AvatarInfo, 'actions'>, action: PetAct
   if (!action) return null;
   return action !== 'settle' && avatar.actions[action] ? 'own' : 'generic';
 }
+
+/**
+ * 朝向（P4-22）：只在走路时侧过身朝走的方向；其余时候（被拎着、演动作、站着）都面向你。
+ * 自带形象朝左是把整个 svg 镜像，被拎时的倾斜写在 svg 里面，要是还朝左，倾斜方向就跟着反了。
+ */
+export function facing(action: PetActionName | null, walkDir: 'left' | 'right' | null): 'left' | 'right' | null {
+  return action === 'walk' ? walkDir : null;
+}
