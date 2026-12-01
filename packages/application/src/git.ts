@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { execFile } from 'node:child_process';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { childEnv } from '@paldock/platform';
 
 /** 改动统计不截断长路径（默认 80 列会把路径缩成 .../x），柱状图限 20 列；下游按文件名列出上游改了什么（P4-20）。 */
@@ -223,6 +223,43 @@ export function gitDirOf(repo: string): string {
     // .git 是目录
   }
   return dotGit;
+}
+
+/**
+ * 这次 Run 不许直接写的位置（P4-17 宿主禁止写路径，2026-12-01 Willem 定），同步读文件、不起 git 进程：
+ * - git 管理目录：主仓库的 .git（独立 worktree 的 .git 文件指向 <common>/worktrees/<名字>，再按 commondir 找到主管理目录，整个都算）；
+ * - 自己工作树根下的 .git（独立 worktree 时是个文件）；
+ * - 同仓库其他登记过的工作树（主工作树和 <common>/worktrees/*\/gitdir 记的目录），自己这个除外。
+ * same(a, b) 判断两个目录是不是同一个（平台相关，由调用方注入）。
+ */
+export function protectedPathsOf(worktree: string, same: (a: string, b: string) => boolean): string[] {
+  const gitDir = gitDirOf(worktree);
+  let common = gitDir;
+  try {
+    const rel = readFileSync(join(gitDir, 'commondir'), 'utf8').trim();
+    if (rel) common = resolve(gitDir, rel);
+  } catch {
+    // 主工作树：.git 就是管理目录
+  }
+  const out = [common, join(worktree, '.git')];
+  const others: string[] = [];
+  if (basename(common).toLowerCase() === '.git') others.push(dirname(common));
+  let names: string[] = [];
+  try {
+    names = readdirSync(join(common, 'worktrees'));
+  } catch {
+    // 没有别的工作树
+  }
+  for (const name of names) {
+    try {
+      const pointer = readFileSync(join(common, 'worktrees', name, 'gitdir'), 'utf8').trim();
+      if (pointer) others.push(dirname(resolve(common, 'worktrees', name, pointer)));
+    } catch {
+      // 登记坏了：跳过
+    }
+  }
+  for (const other of others) if (!same(other, worktree)) out.push(other);
+  return out;
 }
 
 /** HEAD 的内容（`ref: refs/heads/x` 或分离时的提交），同步读；读不到时为空串。 */

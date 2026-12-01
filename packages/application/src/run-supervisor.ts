@@ -45,6 +45,7 @@ import {
   scopeBrief,
   scopeFingerprint,
   isAutoApproved, isGitWrite, isSensitivePath, outOfScope, P1_DEFAULTS,
+  protectedWriteHit,
   readOnlyCheck,
   readOnlyPaths,
   routeRead,
@@ -69,6 +70,7 @@ import {
   gitDirOf,
   headCommit,
   indexTree,
+  protectedPathsOf,
   readHeadRef,
   registeredWorktrees,
   snapshotTree,
@@ -1099,6 +1101,20 @@ export class RunSupervisor {
     if (live.worktree) {
       const operation = operationOf(request, live.worktree);
       const actor = `run:${live.run.id}`;
+      // 宿主禁止写路径（P4-17，2026-12-01 Willem 定）：同仓库其他工作树、git 管理目录不许直接写，命中的直接拒绝、不转给你
+      const own = live.worktree;
+      const same = (a: string, b: string) => isInsideReal(a, b) && isInsideReal(b, a);
+      const hit = protectedWriteHit(request, {
+        cwd: request.cwd ?? own,
+        protectedPaths: protectedPathsOf(own, same),
+        isInside: isInsideReal,
+        resolve: (base, path) => resolve(base, path),
+      });
+      if (hit) {
+        this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'deny:protected_path');
+        this.publish([this.deps.store.runs.addNotice(live.run.id, 'protected_path_denied', `拒绝了：${hit}。同仓库其他工作树和 git 管理数据只能经你确认后由 PalDock 处理`)]);
+        return this.reply(live, request.nativeRequestId, 'deny');
+      }
       // 当前工作区方式：提交、推送、合并由你在对话里指挥（卡片确认），助手自己运行改仓库状态的 git 命令一律拒绝
       const current = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.workspaceMode === 'current';
       if (current && request.kind === 'command' && isGitWrite(request.command ?? '')) {

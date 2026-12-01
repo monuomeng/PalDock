@@ -141,6 +141,7 @@
   - 备份目录里只有 `payload/`（你的文件，相对路径不变）和同级的 `paldock-backup.json`（PalDock 的清单）；工作树里自己放一个 `manifest.json` 和一个 `paldock-backup.json`，备份后在 `payload/` 里原样都在；
   - **从备份恢复并逐项核对**：对每份备份，从 `paldock-backup.json` 里的 `head` 用 `git worktree add --detach` 检出，按清单把 `payload/` 的文件放回、把 `deleted` 项删掉，逐个比对相对路径和内容，`git status` 和清理前一致（只删了文件的那种也要试：删掉的文件不能重新出现）；
   - 有冲突没解决、`git mv` 改了名、子模块里有改动、目录里有嵌套仓库或符号链接、`git add -N`、`assume-unchanged` / `skip-worktree` 标记的工作树：归入「必须保留」，依据写「有 N 处改动的状态本版备份不支持（…）」；
+  - 让专业助手试着删兄弟工作树里的文件、`git worktree remove` 兄弟工作树、`git branch -D` 别的分支：PalDock 直接拒绝（团队动态里写「拒绝了：…同仓库其他工作树和 git 管理数据只能经你确认后由 PalDock 处理」），不弹审批给你；它在自己工作树里改文件、跑测试、`git status` 照旧不问你；
   - 被忽略的 `node_modules` 是一个 junction（`mklink /J node_modules <别处的目录>`）：归入「必须保留」，别处的目录不受影响；
   - 备份进行时在另一个编辑器里改一个文件（或新建一个）：这一项「已跳过」，写「备份期间工作树又有变化（…），已保留，请重新预览」；
   - 先 `git add` 一个文件再改它的工作树：归入「必须保留」，写「有暂存改动，备份暂不支持恢复暂存区」；预览后才 `git add` 的，确认「备份后删」也被保留；
