@@ -80,8 +80,41 @@ export function grantOpFor(
   return grantOpOf(operation);
 }
 
+/** 管道里的过滤 cmdlet（脚本块在别的分句里单独看）。 */
+const PIPELINE_FILTER = /^(?:ForEach-Object|Where-Object|%|\?)$/i;
+const OPERAND = `(?:"[^"]*"|'[^']*'|\\$?[\\w.]+)`;
+/** 脚本块里只对管道变量做的表达式：$_ / $PSItem 取属性（可带调用）、比较、替换、分割；不许赋值。 */
+const PIPELINE_EXPRESSION = new RegExp(
+  `^\\$(?:_|PSItem)\\b(?:\\.\\w+(?:\\([^()]*\\))?)*(?:\\s+-(?:replace|ireplace|creplace|like|notlike|match|notmatch|eq|ne|gt|lt|ge|le|split|contains|notcontains|startswith)\\s+${OPERAND}(?:\\s*,\\s*${OPERAND})?)*$`,
+  'i',
+);
+/** 带引号的参数或一个词。 */
+const QUOTED_OR_WORD = `(?:"[^"]+"|'[^']+'|\\S+)`;
 /** 只读的 git 子命令（盘点用）；branch 带删除、改名参数的不算。 */
-const READONLY_GIT = /^git(?:\.exe)?(?:\s+-C\s+(?:"[^"]+"|'[^']+'|\S+)|\s+-c\s+(?:"[^"]+"|'[^']+'|\S+)|\s+--no-pager)*\s+(?:worktree\s+list|status|log|rev-parse|show|diff|for-each-ref|ls-files|stash\s+list|branch(?![^\n]*\s-(?:[dDmM]|-delete|-move)\b))\b[^;|&<>`]*$/i;
+const READONLY_GIT = new RegExp(
+  [
+    '^git(?:\\.exe)?',
+    // 全局参数先认掉再看子命令（2026-12-01 P4-08 F2：Claude 盘点时常带 --no-optional-locks）
+    `(?:\\s+-[Cc]\\s+${QUOTED_OR_WORD}|\\s+--(?:git-dir|work-tree|namespace)(?:=|\\s+)${QUOTED_OR_WORD}|\\s+(?:--no-pager|--no-optional-locks|--no-replace-objects|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|-P|--paginate))*`,
+    '\\s+(?:',
+    [
+      'worktree\\s+list',
+      'status',
+      'log',
+      'rev-parse',
+      'show',
+      'diff',
+      'for-each-ref',
+      'ls-files',
+      'stash\\s+list',
+      'branch(?![^\\n]*\\s-(?:[dDmM]|-delete|-move)\\b)',
+      // git config 只读形态：带 --get / --get-all / --get-regexp / --get-urlmatch / --list / -l，且没有写参数（含 --file / --local / --global）
+      'config(?=[^;|&<>`]*\\s(?:--get(?:-all|-regexp|-urlmatch)?|--list|-l)\\b)(?![^;|&<>`]*\\s(?:--unset(?:-all)?|--add|--replace-all|--rename-section|--remove-section|-e|--edit)\\b)',
+    ].join('|'),
+    ')\\b[^;|&<>`]*$',
+  ].join(''),
+  'i',
+);
 /** 只读的 shell / PowerShell 命令（看文件、列目录、格式化输出）。 */
 const READONLY_SHELL = /^(?:Get-Item|Get-ChildItem|Get-Content|Get-Location|Test-Path|Resolve-Path|Select-Object|Select-String|Format-List|Format-Table|Measure-Object|Sort-Object|Out-String|Write-Output|Write-Host|echo|ls|dir|cat|type|gci|gi|gc|pwd|head|tail|wc|stat)(?:\s[^=]*)?$/i;
 /** 这些写法可能藏着别的动作（子表达式、调用运算符、重定向、转义、执行字符串），一律不算只读。 */
@@ -166,6 +199,9 @@ export function readOnlyCheck(command: string): ReadOnlyCheck {
       continue;
     }
     if (OUTPUT_STRING.test(part)) continue;
+    // PowerShell 管道里的过滤和改写（2026-12-01 P4-08：Claude 读 .git/config 时用 ForEach-Object { $_ -replace … } 遮盖凭据）：
+    // 过滤 cmdlet 本身、以及脚本块里只对 $_ 取属性 / 做比较和替换的表达式算只读（前面已经整段排除了 $( )、重定向、Set- / Remove- 之类）
+    if (PIPELINE_FILTER.test(part) || PIPELINE_EXPRESSION.test(part)) continue;
     // 判断是不是只读命令时不看引号里的内容（echo "=== $w" 里的等号不是赋值）
     const bare = part.replace(/"[^"]*"|'[^']*'/g, '""');
     if (!READONLY_GIT.test(bare) && !READONLY_SHELL.test(bare)) return { kind: 'no' };

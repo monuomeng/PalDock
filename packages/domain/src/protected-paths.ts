@@ -100,8 +100,9 @@ export function protectedWriteHit(
   if (GIT_MANAGE.test(command)) return `要运行管理工作树或引用的 git 命令（${command.slice(0, 120)}）`;
   if (readOnlyCheck(command).kind === 'readonly') return null;
   for (const path of commandPaths(command, request.cwd ?? ctx.cwd, ctx.resolve)) {
-    const root = hitOf(path);
-    if (root) return `命令要动受保护的位置 ${path}（在 ${root} 里）`;
+    // 2026-12-01 P4-08 F3：hitOf 返回 { full, root }，原因里写受保护目录的路径（以前显示成 [object Object]）
+    const hit = hitOf(path);
+    if (hit) return `命令要动受保护的位置 ${hit.full}（在 ${hit.root} 里）`;
   }
   return null;
 }

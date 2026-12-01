@@ -192,6 +192,31 @@ for (const mode of ['current', 'worktree'] as const) {
       expect(pendingCount(s)).toBe(0);
     });
 
+    it('P4-08 F1 / F2：盘点含自己（数据目录下的任务工作树）和兄弟工作树、带 --no-optional-locks 的只读 git 都放行不问你；读 .git/config 转给你标敏感，不被直接拒', async () => {
+      const { sib, run, own, s } = await setup(mode);
+      const common = git(own, 'rev-parse', '--path-format=absolute', '--git-common-dir').trim();
+      const q = (x: string) => p(x);
+      // Willem 报告里的原命令（盘点：PowerShell 循环；P4-08 隔离复现时就是这条被判成读敏感路径）
+      const inventory = `$base='${q(join(own, '..'))}'; foreach ($p in "${q(own)}","${q(sib)}") { "=== $p"; "--- status"; git -C $p status --short; "--- log"; git -C $p log -1 --oneline }`;
+      // R8 的原命令
+      const revParse = `git --no-optional-locks -C ${sib} rev-parse --path-format=absolute --git-common-dir`;
+      for (const cmd of [inventory, revParse]) expect(await run.ask(command(cmd)), cmd).toBe('allow_once');
+      expect(audit(s)).not.toContain('deny:protected_path');
+      expect(pendingCount(s)).toBe(0);
+      // 读 .git/config（还带遮盖凭据的管道）：转给你、标敏感，不是宿主直接拒
+      const readConfig = `git config --file ${q(join(common, 'config'))} --get-regexp '^remote\\.' | ForEach-Object { $_ -replace '(://)[^/@\\s]*@', '$1***@' }`;
+      void run.ask(command(readConfig));
+      const deadline = Date.now() + 5_000;
+      let row: { sensitive: number; status: string; routed_to: string | null } | undefined;
+      while (!row && Date.now() < deadline) {
+        row = s.db.get(`SELECT sensitive, status, routed_to FROM approvals ORDER BY requested_at DESC LIMIT 1`);
+        if (!row) await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(row).toMatchObject({ sensitive: 1, status: 'pending' });
+      expect(row!.routed_to === null || row!.routed_to === 'user').toBe(true);
+      expect(audit(s)).not.toContain('deny:protected_path');
+    });
+
     it('正常的编辑、测试、只读 git 查询、自己工作树里的 git add / commit：不被这条规则拦，也不新增审批', async () => {
       const { sib, run, own, s } = await setup(mode);
       const allowed = [
@@ -236,6 +261,17 @@ describe('禁止写路径的判定（纯函数）', () => {
     expect(protectedWriteHit(command('curl https://example.com/w/sib'), ctx)).toBeNull();
     expect(protectedWriteHit(command('npm test -- src/a.test.js'), ctx)).toBeNull();
     expect(protectedWriteHit(command('git remote prune origin'), ctx)).toMatch(/git 命令/);
+    // P4-08 F3：原因里写受保护目录的路径，不是 [object Object]
+    const reason = protectedWriteHit(command('rm -rf ../sib'), ctx)!;
+    expect(reason).toBe('命令要动受保护的位置 C:/w/sib（在 C:/w/sib 里）');
+    expect(reason).not.toContain('[object Object]');
+    // P4-08 F2：全局参数剥离后按子命令判断；git config 的只读形态算只读，写形态照样拦
+    expect(protectedWriteHit(command('git --no-optional-locks -C C:/w/sib rev-parse --git-common-dir'), ctx)).toBeNull();
+    expect(protectedWriteHit(command('git --git-dir=C:/w/repo/.git --work-tree C:/w/sib status --short'), ctx)).toBeNull();
+    expect(protectedWriteHit(command('git config --file C:/w/repo/.git/config --get-regexp ^remote'), ctx)).toBeNull();
+    expect(protectedWriteHit(command('git -C C:/w/sib config --list'), ctx)).toBeNull();
+    expect(protectedWriteHit(command('git config --file C:/w/repo/.git/config user.name x'), ctx)).toMatch(/受保护的位置/);
+    expect(protectedWriteHit(command('git config --file C:/w/repo/.git/config --unset remote.origin.url'), ctx)).toMatch(/受保护的位置/);
     expect(protectedWriteHit(command('git branch -vv'), ctx)).toBeNull();
     expect(protectedWriteHit(edit('C:/w/own/src/a.js'), ctx)).toBeNull();
     expect(protectedWriteHit(edit('C:/w/repo/.git/config'), ctx)).toMatch(/受保护的位置/);

@@ -79,6 +79,15 @@
 - 隔离的「同一份代码」用例结束后记录到一个新的 `codex.exe` 进程（PID 30252）还在（`live-same-code.jsonl` 的 `newExecutorProcessesAfterTest`）。可能是执行器进程收尾不干净，要再查（未验证）。
 - Codex 在沙箱里跑 `git status` 时自己加了一次性的 `safe.directory`（沙箱用另一个账户，git 会报 dubious ownership），没有来审批。
 
+## 修正（0.4.0-p4.23.8）
+
+- **F1**：`run-supervisor.ts` 的 `sensitive()` 里，数据目录下的 `worktrees`（PalDock 建的任务工作树）不再因为「在数据目录里」而算敏感；数据目录其他部分（库、备份、令牌）照旧敏感；任务工作树里的 `.env`、密钥、`.git/config` 照旧按文件名 / 位置算敏感。禁止写路径不变。
+- **F2**：只读识别（`domain/src/task-grant.ts` 的 `READONLY_GIT`）先认掉 git 全局参数（`-C`、`-c`、`--no-optional-locks`、`--git-dir`、`--work-tree`、`--no-pager`、`-P` 等）再看子命令；`git config` 带 `--get` / `--get-all` / `--get-regexp` / `--get-urlmatch` / `--list` / `-l` 且没有写参数的算只读（含 `--file`）；PowerShell 管道里的 `ForEach-Object` / `Where-Object` 和只对 `$_` 取属性、比较、替换的表达式算只读（`$( )`、重定向、`Set-` / `Remove-` 之类仍然整段不算）。这样读兄弟工作树、`.git/config` 的只读命令不再被禁止写路径拒绝；读 `.git/config` 走「读敏感路径 → 转给你」。仍然拒绝：`git config` 的写形态、提到受保护目录又判断不了是只读的命令（例如用 `$( )` 拼字符串的）。
+- **F3**：拒绝原因写受保护目录的路径（「命令要动受保护的位置 …（在 C:/w/sib 里）」），补了断言原因文字的测试。
+- **F4**：清单里的日志目录改成实际位置：PalDock 不写日志文件，电源和空闲事件在 `diagnostics.log`，其余在数据库的 `events`、`audit_log`、`runs.exit_tree`；同时核对了清单里其余路径（`release/ui-*` 截图目录都在）。
+- 回归：`tests/integration/p4-protected-paths.test.ts` 两种工作区方式都加了「盘点含数据目录下的任务工作树和兄弟工作树、带 `--no-optional-locks` 的只读 git：放行、0 次问你；读 `.git/config`（带遮盖凭据的管道，就是 R8 里的原命令）：转给你、标敏感、不被直接拒」，纯函数部分加了原因文字、全局参数、`git config` 读 / 写形态。
+- **codex.exe 的结论**：隔离「同一份代码」用例报的新 `codex.exe`（PID 30252）现在已经不在了，不是常驻残留；那个用例的统计是「全机前后 codex / claude 进程的差」，而它运行的 07:12–07:20 正好和真实安装上的 R1（PalDock 起了 Codex 协调助手和开发助手）重叠；用例自己的各次 Run 的 PID 都确认已退出（`runPidsAlive: []`）。所以判断不是 PalDock 收尾的问题，没有改代码。机器上现在另外有三个 Codex 进程，都是 11/29 启动的，和这次测试无关。
+
 ## 待 Willem 处理
 
 1. **§1–§5、§11 菜单、§12**：托盘、通知、免打扰与睡眠、多屏缩放、长时间占用（空闲 1 小时、一天）、会话「⋯」菜单 / 右键 / 方向键 / 删除确认框、任务面板；看 `release/p4-acceptance/` 里的截图判断竖排字和布局。

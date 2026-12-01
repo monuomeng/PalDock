@@ -1257,7 +1257,11 @@ export class RunSupervisor {
     } catch {
       // 不存在就按原路径判断
     }
-    return isSensitivePath(path, home, [this.deps.dataRoot]) || isSensitivePath(real, home, [this.deps.dataRoot]);
+    // PalDock 自己的数据目录整个算敏感（库、备份、令牌），但它下面的 worktrees 是 PalDock 建的任务工作树，
+    // 只读盘点它们不算读敏感路径（2026-12-01 P4-08 F1）；里面的 .env、密钥、.git/config 之类仍按文件名 / 位置算敏感
+    const taskWorktrees = join(this.deps.dataRoot, 'worktrees');
+    const extra = (p: string) => (isInsideReal(taskWorktrees, p) ? [] : [this.deps.dataRoot]);
+    return isSensitivePath(path, home, extra(path)) || isSensitivePath(real, home, extra(real));
   }
 
   /**
