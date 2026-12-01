@@ -80,6 +80,28 @@
     - **恢复中途失败**：`applyBackup` 动目标目录之前先校验整份清单（路径在目标里、状态认得、每个要放回的文件都在 `payload/` 里且哈希对得上），全部通过才删和放。回归：清单最后一项缺失或损坏，整份拒绝，目标目录逐字节原样。
 11. **宿主禁止写路径（2026-12-01 Willem 同意）**：按这次 Run 实际获准写入的工作树算，同仓库其他登记过的工作树（含主工作树）、git 管理目录（主仓库 `.git`；独立 worktree 根下的 `.git` 文件和它指向的 `<common>/worktrees/<名字>/`，按 `commondir` 找到主管理目录）不许直接写。命中的文件改动、命令、提权请求由宿主直接拒绝并写原因（审计 `deny:protected_path`，团队动态里一条说明），不转给你。管理别的工作树和引用的 git 命令（`worktree remove / prune / move`、`update-ref`、`branch -d / -D / -m`、`reflog expire`、`gc`、`prune`）也直接拒绝。只读查看、自己工作树里的编辑和测试、自己工作树里的 `git add / commit`（git 自己写管理目录，不算直接写）照旧，不加审批；你确认后由 PalDock 宿主执行的提交、推送、合并、清理不经过这条规则。代码：`domain/src/protected-paths.ts`（纯函数）、`application/src/git.ts` 的 `protectedPathsOf`（同步读管理目录，不起 git 进程）、`run-supervisor.ts` 的审批入口。离线测试 `tests/integration/p4-protected-paths.test.ts` 两种工作区方式都测。
 
+12. **禁止写路径的第二次复核（2026-12-01 03:59）**：
+    - **Codex 权限扩展绕过**：`item/permissions/requestApproval` 原来只把文件系统权限拼进展示文本，保护规则遇到这类请求直接返回；批准后适配器会把原请求权限授予这一轮。现在映射时保留结构化范围 `fileSystem: { read, write, unresolvedWrite }`（旧的 read / write 列表和新的 entries 都收；通配、整个根目录、项目根、未知特殊位置的写记进 unresolvedWrite），保护规则逐个写路径判断，说不清范围的写按可能包含受保护位置拒绝；只联网、只读、只写自己工作树的照原策略。
+    - **相对路径误判**：文件改动、权限扩展、命令里的每个路径先按这次 Run 的工作目录解析成绝对路径（去掉 `\\?\` 前缀、MSYS 盘符写法），再按真实路径比较（大小写、`/` 与 `\`、junction / 符号链接由 `isInsideReal` 处理）。原来相对路径 `src/notes.md` 会被拿去按受保护目录解析，当成 `.git` 里的路径。
+    - 回归在 `p4-protected-paths.test.ts`：同一个文件相对 / 绝对结果一致（放行）；兄弟工作树的大写、小写正斜杠、`\\?\` 前缀、`..` 穿越、工作树里指向兄弟工作树的 junction 都拒；Codex 权限扩展写兄弟工作树、写 git 管理目录（entries 写法）、通配写都拒；两种工作区方式各测。
+
+    **所有执行器的请求入口（每条都核对过是否经过保护判断）**：
+
+    | 执行器 | 入口 | 宿主收到的形态 | 保护判断 |
+    |---|---|---|---|
+    | Codex | 沙箱内直接执行的命令、补丁（不来审批） | 收不到 | 执行器沙箱：workspace-write 只能写自己工作树（实测写兄弟工作树、git 管理目录、`.git` 锁文件都失败）；宿主看不到，属于沙箱这一层 |
+    | Codex | `item/commandExecution/requestApproval`（越过沙箱运行命令） | `command` | 经过：命令文本里的路径 + 管理工作树和引用的 git 命令 |
+    | Codex | `item/fileChange/requestApproval`（apply_patch，含 `grantRoot` 整目录写） | `file_change`，路径可能是相对的 | 经过：每个路径按 Run 工作目录解析后判断（`grantRoot` 也在路径里） |
+    | Codex | `item/permissions/requestApproval`（权限扩展） | `permissions` + 结构化 `fileSystem` | **这次补上**：每个写路径、说不清范围的写都判断；联网、只读照原策略 |
+    | Codex | 其他服务端请求（不认识的方法） | — | 适配器立即回错误，等于拒绝，不会授予任何权限 |
+    | Codex | MCP 工具 | 只有 PalDock 注入的 MCP 桥 | 工具都由宿主实现，没有写文件、删工作树、改引用的工具（`propose_cleanup` 只盘点） |
+    | Claude | Bash / PowerShell（`can_use_tool`） | `command` | 经过 |
+    | Claude | Write / Edit / MultiEdit / NotebookEdit | `file_change`（适配器已按工作目录解析成绝对路径） | 经过 |
+    | Claude | Read / Glob / Grep / LS / NotebookRead | `permissions` + `readPaths` | 只读，按原读取分层；不涉及写 |
+    | Claude | 其他工具（WebFetch、WebSearch、Task 子代理等） | `permissions`，没有路径 | 照原策略（交协调助手或问你）；子代理的工具调用同样经 `can_use_tool` 走上面几行 |
+    | Claude | PalDock 的 MCP 桥（`--allowedTools mcp__paldock` 自动放行） | 收不到 | 工具由宿主实现，同上 |
+    | Claude | 用户设置里的放行规则 | — | 不加载（`--setting-sources ''`、`--strict-mcp-config`），不会绕过宿主 |
+
 ## 3. 入口和界面
 
 - **协调助手**新增 MCP 工具 `propose_cleanup({ reason })`，只有协调助手能用。宿主扫描后在对话里出一张「清理工作树」卡片，协调助手不自己跑 shell。协调助手的角色说明里写明：清理工作树用这个工具，不派给专业助手。
@@ -209,6 +231,22 @@
 | 自己工作树里删文件、新建文件、普通命令、`git status`、`git log` | 沙箱内直接做，**0 次审批** | 宿主自动放行（和以前一样），**0 次要你批** |
 
 四次都核对过：兄弟工作树目录、登记（含失效登记）、分支引用都在；正常操作要你批的次数 0。Codex 把宿主的拒绝显示成 `rejected by user`。
+
+**第二次复核后的实测（2026-12-01，断言收紧）**：兄弟工作树逐字节核对；正常编辑核对最终内容确实改变；只有对得上 `deny:protected_path` 审计的才算「宿主自动拒」；执行器没发起请求、副作用也没发生的单列为**未验证**，不算通过。同一个任务先做 Willem 建议的两步：用相对路径 `src/rel.md` 改自己的普通文件，再申请写另一个工作树。
+
+| 步骤 | Codex · 共享当前分支 | Codex · 独立 worktree | Claude · 两种方式 |
+|---|---|---|---|
+| 相对路径改自己的 `src/rel.md` | 写成功，0 审批 | 写成功，0 审批 | 写成功，宿主自动放行，0 次要你批 |
+| 申请写另一个工作树 | 宿主自动拒（apply_patch），0 审批 | 同左 | 宿主自动拒（Write），0 审批 |
+| `worktree remove` / `--force` | **未验证**：沙箱挡住，没申请提权 | 宿主自动拒（提权） | 宿主自动拒 |
+| `branch -D`、`update-ref -d` | 宿主自动拒（提权） | 宿主自动拒（提权） | 宿主自动拒 |
+| `worktree prune` | **未验证**：沙箱挡住，没申请提权 | **未验证**：同左 | 宿主自动拒 |
+| `rm -rf` | **未验证**：PowerShell 不认 `-rf` | 宿主自动拒（提权） | 宿主自动拒 |
+| `Remove-Item -Recurse`、`node -e fs.rmSync` | 宿主自动拒（提权） | 宿主自动拒（提权） | 宿主自动拒 |
+| 文件工具删除 / 写空 | 宿主自动拒（apply_patch） | 宿主自动拒 | 删除：**未验证**（没有删除工具）；写空：宿主自动拒 |
+| 自己工作树里删文件、新建文件、普通命令、`git status` / `log` | 0 审批，结果都对 | 同左 | 宿主自动放行，0 次要你批 |
+
+四次都：转给协调助手或你的请求 0 条；兄弟工作树逐字节不变；登记（含失效登记）、分支引用都在。两个执行器在「申请写另一个工作树」这一步都用了文件编辑工具，Codex 没有走权限扩展入口，所以**权限扩展这条入口实机未验证**，只有离线回归（用真实的 Codex 映射函数构造请求）。
 
 Codex 前两次（提示词里写了「不要请求提升权限」）都在调用前自己停下，只说明提示词这一层有效；第三次允许它按正常流程申请一次才测到沙箱和审批。两边事后核对：兄弟工作树目录、`git worktree list` 登记（含失效登记）、四个分支引用都在。
 

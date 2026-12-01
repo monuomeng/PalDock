@@ -28,12 +28,20 @@ const PATH_TOKEN = /[^\s'"`;|&<>(),=]*[\\/][^\s'"`;|&<>(),]*|(?<=^|[\s'"`;|&<>()
 /** MSYS / Git Bash 的盘符路径 `/c/Users/…` → `C:/Users/…`。 */
 const msys = (path: string) => path.replace(/^\/([A-Za-z])(?=\/|$)/, (_, drive: string) => `${drive.toUpperCase()}:`);
 
+/** Windows 的长路径前缀：`\\?\C:\…` → `C:\…`，`\\?\UNC\server\…` → `\\server\…`。 */
+const stripLong = (path: string) => path.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '');
+
+/** 一个路径按这次 Run 的工作目录解析成绝对路径（去掉长路径前缀、MSYS 盘符写法）。大小写、/ 与 \、链接由调用方的 isInside 处理。 */
+export function absoluteOf(path: string, cwd: string, resolve: (base: string, path: string) => string): string {
+  return resolve(cwd, msys(stripLong(path.trim())));
+}
+
 /** 命令里提到的路径（相对的按 cwd 解析），去掉网址。 */
 export function commandPaths(command: string, cwd: string, resolve: (base: string, path: string) => string): string[] {
   return [...command.matchAll(PATH_TOKEN)]
     .map((m) => m[0])
     .filter((token) => token && !token.includes('://') && !/^-/.test(token))
-    .map((token) => resolve(cwd, msys(token)));
+    .map((token) => absoluteOf(token, cwd, resolve));
 }
 
 /**
@@ -43,15 +51,37 @@ export function commandPaths(command: string, cwd: string, resolve: (base: strin
  * 只读查看（git status / log、Get-Content……）不在这里拦，照旧按盘点规则放行。
  */
 export function protectedWriteHit(
-  request: { kind: 'command' | 'file_change' | 'permissions'; command?: string | undefined; paths?: readonly string[] | undefined; cwd?: string | undefined },
+  request: {
+    kind: 'command' | 'file_change' | 'permissions';
+    command?: string | undefined;
+    paths?: readonly string[] | undefined;
+    cwd?: string | undefined;
+    fileSystem?: { write: readonly string[]; unresolvedWrite: readonly string[] } | undefined;
+  },
   ctx: ProtectedContext,
 ): string | null {
-  const hitOf = (path: string) => ctx.protectedPaths.find((root) => ctx.isInside(root, path));
+  const base = request.cwd ?? ctx.cwd;
+  // 先按这次 Run 的工作目录把路径解析成绝对路径再判断（2026-12-01 复核：相对路径 src/notes.md 曾被当成 .git 里的路径）
+  const hitOf = (path: string) => {
+    const full = absoluteOf(path, base, ctx.resolve);
+    const root = ctx.protectedPaths.find((r) => ctx.isInside(r, full));
+    return root ? { full, root } : null;
+  };
   if (request.kind === 'file_change') {
     for (const path of request.paths ?? []) {
-      const root = hitOf(path);
-      if (root) return `要直接改受保护的位置 ${path}（在 ${root} 里）`;
+      const hit = hitOf(path);
+      if (hit) return `要直接改受保护的位置 ${hit.full}（在 ${hit.root} 里）`;
     }
+    return null;
+  }
+  if (request.kind === 'permissions') {
+    // 权限扩展（Codex 批准后会把请求的写权限授予这一轮）：逐个写路径判断；说不清位置的写范围按可能包含受保护位置处理
+    for (const path of request.fileSystem?.write ?? []) {
+      const hit = hitOf(path);
+      if (hit) return `要申请写受保护位置的权限 ${hit.full}（在 ${hit.root} 里）`;
+    }
+    const vague = request.fileSystem?.unresolvedWrite ?? [];
+    if (vague.length > 0 && ctx.protectedPaths.length > 0) return `要申请说不清范围的写权限（${vague.slice(0, 3).join('、')}），可能包含同仓库其他工作树或 git 管理目录`;
     return null;
   }
   if (request.kind !== 'command') return null;

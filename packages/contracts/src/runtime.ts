@@ -85,6 +85,12 @@ export interface RuntimeApprovalRequest {
   reason?: string;
   /** 只读工具（Read / Glob / Grep 之类，不含 shell）要读的路径：走项目外只读的分层（2026-11-26 已定）。 */
   readPaths?: string[];
+  /**
+   * 权限扩展请求里结构化的文件系统范围（Codex 的 item/permissions/requestApproval，2026-12-01 Willem 复核）：
+   * 批准后执行器会按原请求授予这一轮，所以宿主按这里的每个写路径判断，不只看展示文本。
+   * unresolvedWrite 是说不清具体位置的写范围（通配、整个根目录、项目根、未知的特殊位置），按可能包含受保护位置处理。
+   */
+  fileSystem?: { read: string[]; write: string[]; unresolvedWrite: string[] };
 }
 
 /** 「本会话允许」P1 不开放；`cancel` 用于审批过期、任务取消或 Run 结束时收尾。 */

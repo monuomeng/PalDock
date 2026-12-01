@@ -1111,7 +1111,8 @@ export class RunSupervisor {
         resolve: (base, path) => resolve(base, path),
       });
       if (hit) {
-        this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'deny:protected_path');
+        // 审计里带上原因（含完整的目标路径）：执行器把命令包成 powershell.exe -Command 时摘要被截断，事后要能对上是哪一步
+        this.deps.store.audit.append(actor, 'approval.auto', `${request.summary.slice(0, 200)} ⟶ ${hit}`.slice(0, 600), 'deny:protected_path');
         this.publish([this.deps.store.runs.addNotice(live.run.id, 'protected_path_denied', `拒绝了：${hit}。同仓库其他工作树和 git 管理数据只能经你确认后由 PalDock 处理`)]);
         return this.reply(live, request.nativeRequestId, 'deny');
       }

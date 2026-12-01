@@ -28,7 +28,38 @@ interface FileChangeParams {
 interface PermissionsParams {
   cwd?: string;
   reason?: string | null;
-  permissions?: { network?: unknown; fileSystem?: unknown };
+  permissions?: { network?: unknown; fileSystem?: FileSystemPermissions | null };
+}
+
+/** Codex 0.166 的 AdditionalFileSystemPermissions：旧的 read / write 路径列表，新的 entries（路径、通配、特殊位置）。 */
+interface FileSystemPermissions {
+  read?: string[] | null;
+  write?: string[] | null;
+  entries?: { path?: { type?: string; path?: string; pattern?: string; value?: { kind?: string; path?: string; subpath?: string | null } }; access?: string }[];
+}
+
+/**
+ * 结构化的文件系统范围（不只拼成展示文本）：每个写路径都交给宿主的保护规则判断。
+ * 说不清具体位置的写范围（通配、整个根目录、项目根、未知的特殊位置）记进 unresolvedWrite；
+ * 临时目录、最小集合不算（它们不会是别的工作树或 git 管理目录）。
+ */
+export function fileSystemScope(fs: FileSystemPermissions | null | undefined): { read: string[]; write: string[]; unresolvedWrite: string[] } | undefined {
+  if (!fs) return undefined;
+  const read = [...(fs.read ?? [])];
+  const write = [...(fs.write ?? [])];
+  const unresolvedWrite: string[] = [];
+  for (const entry of fs.entries ?? []) {
+    const p = entry.path;
+    const access = entry.access;
+    if (!p || access === 'deny') continue;
+    if (p.type === 'path' && p.path) (access === 'write' ? write : read).push(p.path);
+    else if (access === 'write') {
+      const kind = p.value?.kind;
+      if (p.type === 'special' && (kind === 'tmpdir' || kind === 'slash_tmp' || kind === 'minimal')) continue;
+      unresolvedWrite.push(p.type === 'glob_pattern' ? `通配 ${p.pattern ?? ''}` : `特殊位置 ${kind ?? '未知'}${p.value?.subpath ? ` ${p.value.subpath}` : ''}`);
+    }
+  }
+  return { read, write, unresolvedWrite };
 }
 
 const optional = <K extends string, V>(key: K, value: V | null | undefined) =>
@@ -75,11 +106,13 @@ export function toApprovalRequest(
     case 'item/permissions/requestApproval': {
       const p = raw as PermissionsParams;
       const wanted = [p.permissions?.network ? '联网' : null, p.permissions?.fileSystem ? '额外的文件系统访问' : null].filter(Boolean);
+      const fileSystem = fileSystemScope(p.permissions?.fileSystem);
       return {
         nativeRequestId,
         kind: 'permissions',
         summary: `请求扩展权限：${wanted.join('、') || '未说明'}`,
         detail: clip(JSON.stringify(p.permissions ?? {}), 4000),
+        ...(fileSystem ? { fileSystem } : {}),
         ...optional('cwd', p.cwd),
         ...optional('reason', p.reason),
       };

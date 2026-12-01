@@ -6,12 +6,13 @@
  * 两种工作区方式都测：共享当前分支（current，Run 就在项目目录里）和独立 worktree（worktree，Run 在 data/worktrees/<id>）。
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { CoordinatorService, IntegrationService, McpGateway, PlanService, protectedPathsOf, RunSupervisor, TaskGraphScheduler, TaskService } from '@paldock/application';
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
 import { protectedWriteHit } from '@paldock/domain';
+import { fileSystemScope, toApprovalRequest } from '@paldock/runtime-codex';
 import { isInsideReal } from '@paldock/platform';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -150,6 +151,41 @@ for (const mode of ['current', 'worktree'] as const) {
       expect(readFileSync(join(common, 'HEAD'), 'utf8')).toMatch(/^ref: refs\/heads\/main/);
     });
 
+    it('路径写法：同一个文件相对 / 绝对结果一致；大小写不同、\\\\?\\ 前缀、.. 穿越、工作树里指向兄弟工作树的 junction 都认得；Codex 权限扩展里结构化的写范围也判断', async () => {
+      const { sib, run, own, s } = await setup(mode);
+      const common = git(own, 'rev-parse', '--path-format=absolute', '--git-common-dir').trim();
+      // 自己工作树里的普通文件：相对路径（Codex 原样传过来的写法）和绝对路径都放行
+      for (const req of [edit('src/notes.md'), edit(join(own, 'src', 'notes.md')), edit(`.\\src\\notes.md`)]) expect(await run.ask(req), req.paths.join()).toBe('allow_once');
+      // 兄弟工作树：各种写法都拒
+      symlinkSync(sib, join(own, 'jlink'), 'junction');
+      const sibFile = join(sib, 'README.md');
+      const deniedPaths = [
+        sibFile.toUpperCase(),
+        sibFile.replace(/\\/g, '/').toLowerCase(),
+        `\\\\?\\${sibFile}`,
+        relative(own, sibFile),
+        'jlink/README.md',
+      ];
+      for (const path of deniedPaths) expect(await run.ask(edit(path)), path).toBe('deny');
+      // Codex 的权限扩展（item/permissions/requestApproval）：批准后会把请求的写权限授予这一轮，宿主按结构化的写范围判断
+      const codex = (permissions: unknown) => {
+        const { nativeRequestId: _, ...req } = toApprovalRequest('item/permissions/requestApproval', { cwd: own, reason: null, permissions }, 'x', new Map())!;
+        return req;
+      };
+      const perms = [
+        codex({ network: null, fileSystem: { read: null, write: [sib] } }),
+        codex({ network: null, fileSystem: { read: null, write: null, entries: [{ path: { type: 'path', path: join(common, 'refs') }, access: 'write' }] } }),
+        codex({ network: null, fileSystem: { read: null, write: null, entries: [{ path: { type: 'glob_pattern', pattern: '**/*' }, access: 'write' }] } }),
+      ];
+      for (const req of perms) {
+        expect(req.fileSystem, req.detail).toBeDefined();
+        expect(await run.ask(req), req.detail).toBe('deny');
+      }
+      expect(audit(s).filter((r) => r === 'deny:protected_path')).toHaveLength(deniedPaths.length + perms.length);
+      expect(audit(s).filter((r) => r.startsWith('allow:write_in_worktree'))).toHaveLength(3);
+      expect(pendingCount(s)).toBe(0);
+    });
+
     it('正常的编辑、测试、只读 git 查询、自己工作树里的 git add / commit：不被这条规则拦，也不新增审批', async () => {
       const { sib, run, own, s } = await setup(mode);
       const allowed = [
@@ -197,5 +233,23 @@ describe('禁止写路径的判定（纯函数）', () => {
     expect(protectedWriteHit(command('git branch -vv'), ctx)).toBeNull();
     expect(protectedWriteHit(edit('C:/w/own/src/a.js'), ctx)).toBeNull();
     expect(protectedWriteHit(edit('C:/w/repo/.git/config'), ctx)).toMatch(/受保护的位置/);
+    // 文件改动的相对路径按 cwd 解析：src/notes.md 是自己工作树里的，不是 .git 里的（2026-12-01 复核反例）
+    expect(protectedWriteHit(edit('src/notes.md'), ctx)).toBeNull();
+    expect(protectedWriteHit(edit('../sib/a.txt'), ctx)).toMatch(/受保护的位置/);
+    // 权限扩展：只联网、或只写自己工作树，不在这里拦（照原策略）；写兄弟工作树、说不清范围的写，拦
+    const perm = (write: string[], unresolvedWrite: string[] = []) => ({ kind: 'permissions' as const, fileSystem: { write, unresolvedWrite } });
+    expect(protectedWriteHit({ kind: 'permissions' }, ctx)).toBeNull();
+    expect(protectedWriteHit(perm(['C:/w/own/src']), ctx)).toBeNull();
+    expect(protectedWriteHit(perm(['C:/w/sib']), ctx)).toMatch(/写受保护位置的权限/);
+    expect(protectedWriteHit(perm([], ['通配 **/*']), ctx)).toMatch(/说不清范围的写权限/);
+  });
+
+  it('Codex 权限扩展的映射：旧的 read / write 列表和新的 entries 都保留成结构化范围；临时目录不算说不清的范围', () => {
+    expect(fileSystemScope({ read: ['C:/r'], write: ['C:/w'], entries: [{ path: { type: 'path', path: 'C:/e' }, access: 'write' }, { path: { type: 'special', value: { kind: 'tmpdir' } }, access: 'write' }, { path: { type: 'special', value: { kind: 'root' } }, access: 'write' }, { path: { type: 'path', path: 'C:/d' }, access: 'deny' }] })).toEqual({
+      read: ['C:/r'],
+      write: ['C:/w', 'C:/e'],
+      unresolvedWrite: ['特殊位置 root'],
+    });
+    expect(fileSystemScope(null)).toBeUndefined();
   });
 });
