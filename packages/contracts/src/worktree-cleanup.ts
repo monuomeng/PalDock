@@ -15,6 +15,8 @@ export interface CleanupFile {
   unique: boolean;
   /** 在哪里找到了一样的内容（unique 为假时），例如「main 分支」「工作树 old-dirty」。 */
   foundIn: string | null;
+  /** 盘点时磁盘上内容的 sha256（删掉的文件为 null）：执行前对比，确认后又改了同一个文件也能看出来。旧记录没有。 */
+  digest?: string | null;
 }
 
 export interface CleanupItem {
@@ -39,10 +41,17 @@ export interface CleanupItem {
    */
   protectedIgnored: { path: string; reason: string }[];
   protectedIgnoredTotal: number;
-  /** 目录已经不在了（git 里还登记着）：只需 prune。 */
+  /** 目录已经不在了（git 里还登记着）：只需注销这一条登记（git worktree remove）。 */
   missing: boolean;
-  /** 盘点时的指纹：HEAD、状态（含被忽略的文件）、stash；执行前对不上就跳过这一项。 */
+  /**
+   * 盘点时的指纹：HEAD、实际检出的分支、状态（含被忽略的文件）、stash、改动文件和未跟踪文件的内容、暂存区（ls-files -s）、
+   * 被忽略文件（展开后）的路径和内容；执行前对不上就跳过这一项。
+   */
   fingerprint: string;
+  /** 暂存区（git ls-files -s）的 sha256，用来说明「确认后暂存区变了」。旧记录没有。 */
+  indexDigest?: string;
+  /** 被忽略文件（展开后）的签名，用来说明「确认后被忽略的文件变了」（只说文件名，不显示内容）。旧记录没有。 */
+  ignoredDigest?: string;
 }
 
 export interface CleanupScan {

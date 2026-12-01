@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import {
   CLEANUP_CHOICES,
@@ -55,9 +55,11 @@ export function parseWorktreeList(out: string): WorktreeEntry[] {
 }
 
 /** `git status --porcelain=v1 -z --untracked-files=all --ignored`：拆成已跟踪改动、未跟踪、被忽略。 */
-export function parseStatus(out: string): { changed: { path: string; state: CleanupFile['state'] }[]; ignored: string[] } {
+export function parseStatus(out: string): { changed: { path: string; state: CleanupFile['state'] }[]; ignored: string[]; staged: string[] } {
   const changed: { path: string; state: CleanupFile['state'] }[] = [];
   const ignored: string[] = [];
+  // 暂存区和 HEAD 不一样的（第一列不是空格）：本版备份不能恢复暂存区，这类工作树一律保留
+  const staged: string[] = [];
   const entries = out.split('\0');
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!;
@@ -67,10 +69,11 @@ export function parseStatus(out: string): { changed: { path: string; state: Clea
     if (code === '!!') ignored.push(path);
     else if (code === '??') changed.push({ path, state: 'untracked' });
     else changed.push({ path, state: code.includes('D') ? 'deleted' : 'modified' });
+    if (code !== '!!' && code !== '??' && code[0] !== ' ') staged.push(path);
     // 重命名 / 复制后面跟着原路径
     if (code[0] === 'R' || code[0] === 'C') i++;
   }
-  return { changed, ignored };
+  return { changed, ignored, staged };
 }
 
 /** 一个 stash 属于哪个分支：消息形如「WIP on 分支: …」或「On 分支: …」。 */
@@ -107,7 +110,14 @@ export function classify(input: {
     return { category: 'dirty', reasons };
   }
   if (input.uniqueCommits > 0) {
-    return { category: 'commits', reasons: [`${input.branch ? `分支 ${input.branch}` : '分离的 HEAD'} 上有 ${input.uniqueCommits} 个提交在别的分支和远端都找不到：只能删工作树、留分支`] };
+    return {
+      category: 'commits',
+      reasons: [
+        input.branch
+          ? `分支 ${input.branch} 上有 ${input.uniqueCommits} 个提交在别的分支和远端都找不到：只能删工作树、留分支`
+          : `分离的 HEAD 上有 ${input.uniqueCommits} 个提交在别的分支和远端都找不到，也没有分支指向它们：默认保留；选「只删工作树」会先建恢复分支 paldock/rescue/…并核实指向这个提交，再删工作树`,
+      ],
+    };
   }
   reasons.push('没有未提交的改动，也没有 stash');
   if (input.ignored > 0) reasons.push(`只有 ${input.ignored} 个可以重建的被忽略文件（依赖目录、构建产物、缓存），删工作树时一并删掉`);
@@ -197,32 +207,97 @@ function ignoredNow(path: string, statusOut: string): { files: string[]; truncat
   return expandIgnored(path, parseStatus(statusOut).ignored);
 }
 
-/**
- * 盘点时的指纹：HEAD、状态（含被忽略的文件）、这个分支的 stash，以及展开后的被忽略文件路径
- * （git status 对整个被忽略的目录只报目录名，目录里新增了 .env 它看不出来）。执行前重算，对不上就跳过（验收 B）。
- */
-export function fingerprintOf(
-  head: string | null,
-  status: string,
-  stashes: readonly string[],
-  ignored: { files: readonly string[]; truncated: boolean } = { files: [], truncated: false },
-): string {
-  return createHash('sha256')
-    .update(`${head ?? ''}\n${status}\n${stashes.join('\n')}\n${ignored.truncated ? 'truncated' : ''}\n${ignored.files.join('\n')}`)
-    .digest('hex')
-    .slice(0, 32);
+const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
+
+/** 一个文件此刻的内容哈希（node 直接读，不写 git 对象库）；链接记链接目标，不是普通文件记类型，不在了返回 null。 */
+function digestOf(full: string): string | null {
+  let stat;
+  try {
+    stat = lstatSync(full);
+  } catch {
+    return null;
+  }
+  if (stat.isSymbolicLink()) return `link:${readlinkSync(full)}`;
+  if (!stat.isFile()) return 'not-a-file';
+  return sha256(readFileSync(full));
 }
 
-/** 一个工作树现在的指纹（只读）。 */
-export async function currentFingerprint(path: string, branch: string | null): Promise<string> {
-  if (!existsSync(path)) return 'missing';
+/**
+ * 被忽略文件（展开后）的签名，只进指纹、不显示内容：
+ * 要保护的（.env、本地配置、无法判断用途的）读内容算哈希；能重建的产物（node_modules 可能有几万个文件）看大小和修改时间。
+ */
+export function ignoredSignature(root: string, ignored: { files: readonly string[]; truncated: boolean }): string {
+  const hash = createHash('sha256').update(ignored.truncated ? 'truncated\n' : '\n');
+  for (const rel of ignored.files) {
+    const full = join(root, rel);
+    if (ignoredVerdict(rel) !== null) {
+      hash.update(`${rel}\0${digestOf(full) ?? 'gone'}\n`);
+      continue;
+    }
+    try {
+      const stat = lstatSync(full);
+      hash.update(`${rel}\0${stat.size}\0${stat.mtimeMs}\n`);
+    } catch {
+      hash.update(`${rel}\0gone\n`);
+    }
+  }
+  return hash.digest('hex');
+}
+
+/** 一个工作树此刻的只读快照：指纹的全部原料。 */
+export interface WorktreeState {
+  head: string | null;
+  /** 实际检出的分支（symbolic-ref，例如 refs/heads/dev）；分离 HEAD 记 detached。 */
+  checkedOut: string;
+  status: string;
+  stashes: readonly string[];
+  /** 改动文件和未跟踪文件此刻的内容哈希。 */
+  contents: ReadonlyMap<string, string | null>;
+  /** 暂存区（git ls-files -s，只读，不 write-tree）的哈希。 */
+  index: string;
+  /** 被忽略文件（展开后）的签名。 */
+  ignored: string;
+}
+
+/**
+ * 指纹（2026-12-01 Willem 复核后补全）：HEAD、实际检出的分支、状态（含被忽略的文件）、这个分支的 stash、
+ * 改动和未跟踪文件的内容、暂存区、被忽略文件（展开后，git status 对整个被忽略的目录只报目录名）的路径和内容。
+ * 执行前重算，对不上就跳过（验收 B）：预览后再改同一个文件、改暂存内容、切到同一提交的另一分支都算变了。
+ */
+export function fingerprintOf(state: WorktreeState): string {
+  const contents = [...state.contents].map(([p, d]) => `${p}\0${d ?? 'gone'}`).join('\n');
+  return sha256(`${state.head ?? ''}\n${state.checkedOut}\n${state.status}\n${state.stashes.join('\n')}\n${contents}\n${state.index}\n${state.ignored}`).slice(0, 32);
+}
+
+/** 读快照（全部只读，带 --no-optional-locks）。 */
+async function stateOf(path: string, head: string | null, status: string, stashes: readonly string[], ignored: { files: readonly string[]; truncated: boolean }): Promise<WorktreeState> {
+  const [checkedOut, index] = await Promise.all([
+    readGit(path, ['symbolic-ref', '-q', 'HEAD']).then((r) => r.trim() || 'detached', () => 'detached'),
+    readGit(path, ['ls-files', '-s', '-z']).then(sha256),
+  ]);
+  const contents = new Map(parseStatus(status).changed.map((f) => [f.path, digestOf(join(path, f.path))] as const));
+  return { head, checkedOut, status, stashes, contents, index, ignored: ignoredSignature(path, ignored) };
+}
+
+/** 一个工作树现在的快照（只读）；目录不在了返回 null。 */
+export async function currentState(path: string, branch: string | null): Promise<WorktreeState | null> {
+  if (!existsSync(path)) return null;
   const [head, status, stashOut] = await Promise.all([
     readGit(path, ['rev-parse', '--verify', '--quiet', 'HEAD']).then((h) => h.trim(), () => null),
     readGit(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored']),
     readGit(path, ['stash', 'list']).catch(() => ''),
   ]);
-  return fingerprintOf(head, status, stashLinesOf(stashOut, branch), ignoredNow(path, status));
+  return stateOf(path, head, status, stashLinesOf(stashOut, branch), ignoredNow(path, status));
 }
+
+/** 一个工作树现在的指纹（只读）。 */
+export async function currentFingerprint(path: string, branch: string | null): Promise<string> {
+  const state = await currentState(path, branch);
+  return state ? fingerprintOf(state) : 'missing';
+}
+
+/** 本版备份不能恢复暂存区：有暂存改动的工作树一律保留（扫描时和执行前都查）。 */
+export const STAGED_KEEP_REASON = '有暂存改动，备份暂不支持恢复暂存区';
 
 const stashLinesOf = (out: string, branch: string | null) => (branch ? out.split(/\r?\n/).filter((l) => stashBranches(l)[0] === branch) : []);
 
@@ -256,11 +331,18 @@ export async function scanWorktrees(repo: string, keep: ReadonlyMap<string, stri
     // 本来就保留的不展开（只能选保留，执行时不比指纹），省得把主工作树的依赖目录走一遍。
     const ignored = fixedKeep || missing ? { files: [], truncated: false } : ignoredNow(entry.path, status);
     const review = reviewIgnored(ignored);
-    const fingerprint = missing ? 'missing' : fingerprintOf(entry.head, status, stashes, ignored);
+    // 本来就保留的不算快照（只能选保留，执行时不比指纹）
+    const state = fixedKeep || missing ? null : await stateOf(entry.path, entry.head, status, stashes, ignored);
+    const fingerprint = missing ? 'missing' : state ? fingerprintOf(state) : 'keep';
     const first = review.protect[0];
+    const stagedPaths = parsed.staged;
     const keepReason =
-      fixedKeep ?? (first ? `有 ${review.total} 个被忽略的文件不能确定能否重建（例如 ${first.path}：${first.reason}），保留整个工作树` : null);
-    const files = keepReason || missing ? [] : await Promise.all(parsed.changed.map((f) => fileInfo(repo, entry, f, states, refs)));
+      fixedKeep ??
+      (stagedPaths.length > 0
+        ? `${STAGED_KEEP_REASON}（${stagedPaths.slice(0, 5).join('、')}${stagedPaths.length > 5 ? ` 等 ${stagedPaths.length} 个` : ''}），保留整个工作树`
+        : null) ??
+      (first ? `有 ${review.total} 个被忽略的文件不能确定能否重建（例如 ${first.path}：${first.reason}），保留整个工作树` : null);
+    const files = keepReason || missing ? [] : await Promise.all(parsed.changed.map((f) => fileInfo(repo, entry, f, states, refs, state?.contents.get(f.path) ?? null)));
     const uniqueCommits = keepReason || missing ? 0 : await uniqueCommitCount(repo, entry, refs);
     const { category, reasons } = classify({ keepReason, files, stashes: stashes.length, uniqueCommits, ignored: review.rebuildable, missing, branch: entry.branch });
     items.push({
@@ -277,6 +359,7 @@ export async function scanWorktrees(repo: string, keep: ReadonlyMap<string, stri
       protectedIgnoredTotal: review.total,
       missing,
       fingerprint,
+      ...(state ? { indexDigest: state.index, ignoredDigest: state.ignored } : {}),
     });
   }
   return { repo, scannedAt: now().toISOString(), items };
@@ -299,9 +382,10 @@ async function fileInfo(
   file: { path: string; state: CleanupFile['state'] },
   states: readonly { entry: WorktreeEntry; missing: boolean }[],
   refs: readonly string[],
+  digest: string | null,
 ): Promise<CleanupFile> {
   const full = join(entry.path, file.path);
-  if (file.state === 'deleted' || !existsSync(full)) return { path: file.path, state: file.state, size: null, unique: false, foundIn: '已跟踪的版本还在提交里' };
+  if (file.state === 'deleted' || !existsSync(full)) return { path: file.path, state: file.state, size: null, unique: false, foundIn: '已跟踪的版本还在提交里', digest: null };
   const size = statSync(full).size;
   // 只算哈希、不写对象库（不带 -w）
   const blob = (await readGit(entry.path, ['hash-object', '--', file.path])).trim();
@@ -310,13 +394,13 @@ async function fileInfo(
     const there = join(other.entry.path, file.path);
     if (!existsSync(there)) continue;
     const otherBlob = await readGit(other.entry.path, ['hash-object', '--', file.path]).then((b) => b.trim(), () => null);
-    if (otherBlob === blob) return { path: file.path, state: file.state, size, unique: false, foundIn: `工作树 ${other.entry.path}` };
+    if (otherBlob === blob) return { path: file.path, state: file.state, size, unique: false, foundIn: `工作树 ${other.entry.path}`, digest };
   }
   for (const ref of refs) {
     const inRef = await readGit(repo, ['rev-parse', '--verify', '--quiet', `${ref}:${file.path}`]).then((b) => b.trim(), () => null);
-    if (inRef === blob) return { path: file.path, state: file.state, size, unique: false, foundIn: ref.replace(/^refs\/(heads|remotes)\//, (_, k: string) => (k === 'heads' ? '分支 ' : '远端分支 ')) };
+    if (inRef === blob) return { path: file.path, state: file.state, size, unique: false, foundIn: ref.replace(/^refs\/(heads|remotes)\//, (_, k: string) => (k === 'heads' ? '分支 ' : '远端分支 ')), digest };
   }
-  return { path: file.path, state: file.state, size, unique: true, foundIn: null };
+  return { path: file.path, state: file.state, size, unique: true, foundIn: null, digest };
 }
 
 // ---- 确认与执行（第二步）----
@@ -326,24 +410,50 @@ export interface CleanupDeps {
   dataRoot: string;
   publish(events: PersistentEvent[]): void;
   log(message: string): void;
+  /** 复制一个文件（默认 copyFileSync）。只给测试注入「复制到一半出错」用。 */
+  copyFile?: (from: string, to: string) => void;
 }
+
+/** 备份目录名里用的安全片段：只留字母数字和 . _ -，不以点开头，最长 60。 */
+const safeSegment = (text: string) => text.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+/, '').slice(0, 60) || 'wt';
+
+/**
+ * 每个工作树独立的备份目录：<批次>/<序号>-<末两级目录名净化>-<完整路径短哈希>。
+ * 同一批里 A/dev 和 B/dev 不会撞到一起（2026-12-01 Willem 复核 P1）。
+ */
+export function backupDirName(index: number, path: string): string {
+  const norm = path.replace(/\\/g, '/').replace(/\/+$/, '');
+  const tail = norm.split('/').filter(Boolean).slice(-2).join('-');
+  return `${String(index + 1).padStart(2, '0')}-${safeSegment(tail)}-${sha256(norm.toLowerCase()).slice(0, 8)}`;
+}
+
+/** 分离 HEAD 的恢复分支名：paldock/rescue/<工作树名>-<sha7>。 */
+export const rescueBranchName = (path: string, sha: string) => `paldock/rescue/${safeSegment(basename(path.replace(/\\/g, '/').replace(/\/+$/, '')))}-${sha.slice(0, 7)}`;
 
 export const CLEANUP_STATE_LABEL: Record<CleanupResult['state'], string> = { pending: '等待', done: '已处理', kept: '保留', skipped: '已跳过', failed: '出错' };
 
 /** 执行前和盘点时比，变了什么（给你看的一句话）。 */
 async function describeChange(item: CleanupItem): Promise<string> {
-  if (!existsSync(item.path)) return '确认后目录不见了';
+  const now = await currentState(item.path, item.branch);
+  if (!now) return '确认后目录不见了';
   const parts: string[] = [];
-  const head = await readGit(item.path, ['rev-parse', '--verify', '--quiet', 'HEAD']).then((h) => h.trim(), () => null);
-  const statusOut = await readGit(item.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored']);
+  const head = now.head;
+  const statusOut = now.status;
   const status = parseStatus(statusOut);
   const guarded = reviewIgnored(ignoredNow(item.path, statusOut));
   const known = new Map(item.files.map((f) => [f.path, f]));
   const added = status.changed.filter((f) => f.state === 'untracked' && !known.has(f.path)).map((f) => f.path);
   const edited = status.changed.filter((f) => f.state !== 'untracked' && !known.has(f.path)).map((f) => f.path);
+  // 盘点时就有的改动文件，确认后又改了内容（只说文件名）
+  const rewritten = item.files.filter((f) => f.digest !== undefined && now.contents.has(f.path) && now.contents.get(f.path) !== f.digest).map((f) => f.path);
   const list = (paths: string[]) => `${paths.slice(0, 5).join('、')}${paths.length > 5 ? ` 等 ${paths.length} 个` : ''}`;
   if (added.length > 0) parts.push(`确认后新增未提交文件 ${list(added)}`);
   if (edited.length > 0) parts.push(`确认后改动了已跟踪的文件 ${list(edited)}`);
+  if (rewritten.length > 0) parts.push(`确认后又改了 ${list(rewritten)} 的内容`);
+  if (item.indexDigest !== undefined && now.index !== item.indexDigest) parts.push('确认后暂存区变了');
+  const before = item.branch ? `refs/heads/${item.branch}` : 'detached';
+  const short = (ref: string) => (ref === 'detached' ? '分离的 HEAD' : ref.replace(/^refs\/heads\//, ''));
+  if (now.checkedOut !== before) parts.push(`确认后检出的分支变了（${short(before)} → ${short(now.checkedOut)}）`);
   if (guarded.total > (item.protectedIgnoredTotal ?? 0)) {
     const shown = guarded.protect.slice(0, 3).map((g) => `${g.path}（${g.reason}）`).join('、');
     parts.push(`确认后出现了不能确定能否重建的被忽略文件 ${shown}${guarded.total > 3 ? ` 等 ${guarded.total} 个` : ''}`);
@@ -351,6 +461,8 @@ async function describeChange(item: CleanupItem): Promise<string> {
   const stashes = stashLinesOf(await readGit(item.path, ['stash', 'list']).catch(() => ''), item.branch).length;
   if (stashes > item.stashes) parts.push(`确认后新增了 ${stashes - item.stashes} 个 stash`);
   if (head !== item.head) parts.push(`确认后 HEAD 变了（${item.head?.slice(0, 7) ?? '无'} → ${head?.slice(0, 7) ?? '无'}）`);
+  // 被忽略的文件只说变了，不显示内容
+  if (parts.length === 0 && item.ignoredDigest !== undefined && now.ignored !== item.ignoredDigest) parts.push('确认后被忽略的文件有变化');
   return parts.length > 0 ? parts.join('；') : '确认后工作树里的文件有变化';
 }
 
@@ -430,7 +542,7 @@ export class WorktreeCleanupService {
     for (const [i, item] of record.scan.items.entries()) {
       const result = results[i]!;
       try {
-        Object.assign(result, await this.execute(id, repo, item, result.action));
+        Object.assign(result, await this.execute(id, i, repo, item, result.action));
       } catch (error) {
         Object.assign(result, { state: 'failed', note: `出错了，没有处理完：${errorText(error)}` });
       }
@@ -442,31 +554,81 @@ export class WorktreeCleanupService {
   }
 
   /** 执行一项。保留的不动；指纹对不上就跳过，原样保住目录、分支和文件。 */
-  private async execute(id: string, repo: string, item: CleanupItem, action: CleanupAction): Promise<Pick<CleanupResult, 'state' | 'note'>> {
+  private async execute(id: string, index: number, repo: string, item: CleanupItem, action: CleanupAction): Promise<Pick<CleanupResult, 'state' | 'note'>> {
     if (action === 'keep') return { state: 'kept', note: item.category === 'keep' ? (item.reasons[0] ?? null) : '按你的选择保留' };
     if (item.missing) {
-      await git(repo, ['worktree', 'prune']);
-      return { state: 'done', note: '目录已经不在了，清掉了 git 里的登记' };
+      // 只注销这一条登记（目录已经不在，worktree remove 会清掉它的登记）；不跑仓库级 prune，别的失效登记不受影响
+      await git(repo, ['worktree', 'remove', item.path]);
+      return { state: 'done', note: '目录已经不在了，注销了 git 里这一条登记' };
+    }
+    // 暂存改动由宿主强制保留：不管卡片上选了什么，也不管是盘点时就有还是预览后才 git add 的
+    const staged = parseStatus(await readGit(item.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])).staged;
+    if (staged.length > 0) {
+      return { state: 'kept', note: `${STAGED_KEEP_REASON}（${staged.slice(0, 5).join('、')}${staged.length > 5 ? ` 等 ${staged.length} 个` : ''}），已保留` };
     }
     if ((await currentFingerprint(item.path, item.branch)) !== item.fingerprint) {
       return { state: 'skipped', note: `${await describeChange(item)}，为保护你的改动已跳过，可以重新扫描` };
     }
-    if (action === 'backup_remove') {
-      const dir = join(this.deps.dataRoot, 'cleanup-backups', id, basename(item.path));
-      for (const f of item.files.filter((f) => f.state !== 'deleted')) {
-        mkdirSync(dirname(join(dir, f.path)), { recursive: true });
-        copyFileSync(join(item.path, f.path), join(dir, f.path));
+    // 分离 HEAD 上的独有提交：删目录之前先建恢复分支并核实，不然提交没人引用、可能被 git 回收
+    let rescued: string | null = null;
+    if (!item.branch && item.uniqueCommits > 0) {
+      try {
+        rescued = await this.rescue(repo, item);
+      } catch (error) {
+        return { state: 'skipped', note: `恢复分支没建成（${errorText(error)}），已保留工作树` };
       }
-      // 改动已经备份：删掉目录再清登记（不用 worktree remove --force）；分支和它的提交都留着
+    }
+    const kept = item.branch ? `，分支 ${item.branch} 保留` : rescued ? `，独有提交留在恢复分支 ${rescued}` : '';
+    if (action === 'backup_remove') {
+      const dir = join(this.deps.dataRoot, 'cleanup-backups', id, backupDirName(index, item.path));
+      try {
+        this.backup(item, dir);
+      } catch (error) {
+        return { state: 'skipped', note: `备份未完成，已保留（${errorText(error)}）` };
+      }
+      // 改动已经完整备份并逐个核对过：删掉目录，再只注销这一条登记（不用 worktree remove --force，不跑仓库级 prune）
       rmSync(item.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-      await git(repo, ['worktree', 'prune']);
-      return { state: 'done', note: `未提交的 ${item.files.length} 个文件已备份到 ${dir}；删了工作树${item.branch ? `，分支 ${item.branch} 保留` : ''}` };
+      await git(repo, ['worktree', 'remove', item.path]);
+      return { state: 'done', note: `未提交的 ${item.files.length} 个文件已备份到 ${dir}；删了工作树${kept}` };
     }
     // 干净的工作树：不加 --force（有改动 git 会拒绝，等于再兜一层底）；被忽略的文件随目录一起删
     await git(repo, ['worktree', 'remove', item.path]);
-    if (action === 'remove_keep_branch' || !item.branch) return { state: 'done', note: `删了工作树${item.branch ? `，分支 ${item.branch} 保留` : ''}` };
+    if (action === 'remove_keep_branch' || !item.branch) return { state: 'done', note: `删了工作树${kept}` };
     const branchGone = await git(repo, ['branch', '-d', item.branch]).then(() => true, () => false);
     return { state: 'done', note: branchGone ? `删了工作树和分支 ${item.branch}` : `删了工作树；分支 ${item.branch} 没删：git 认为它还没合进当前分支（不用 -D）` };
+  }
+
+  /**
+   * 备份：先把未提交的文件全部复制到 dir，再逐个核对（相对路径 + 内容哈希，和盘点时的一致），
+   * 最后写 manifest.json（HEAD、分支、每个文件的路径和哈希）。任何一步出错都抛出，调用方保留原目录。
+   */
+  private backup(item: CleanupItem, dir: string): void {
+    const copy = this.deps.copyFile ?? ((from: string, to: string) => copyFileSync(from, to));
+    const files = item.files.filter((f) => f.state !== 'deleted');
+    for (const f of files) {
+      mkdirSync(dirname(join(dir, f.path)), { recursive: true });
+      copy(join(item.path, f.path), join(dir, f.path));
+    }
+    const manifest = files.map((f) => {
+      const source = digestOf(join(item.path, f.path));
+      const copied = digestOf(join(dir, f.path));
+      if (!copied || copied !== source || (f.digest !== undefined && f.digest !== source)) throw new Error(`${f.path} 的备份和原件对不上`);
+      return { path: f.path, sha256: copied };
+    });
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ worktree: item.path, branch: item.branch, head: item.head, files: manifest }, null, 2));
+  }
+
+  /** 给分离 HEAD 建恢复分支并核实它指向这个提交；已有同名分支且指向别处就不建，报错。 */
+  private async rescue(repo: string, item: CleanupItem): Promise<string> {
+    const sha = item.head;
+    if (!sha) throw new Error('没有 HEAD');
+    const name = rescueBranchName(item.path, sha);
+    const at = () => readGit(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}^{commit}`]).then((r) => r.trim(), () => null);
+    const existing = await at();
+    if (existing && existing !== sha) throw new Error(`分支 ${name} 已经存在，指向别的提交`);
+    if (!existing) await git(repo, ['branch', name, sha]);
+    if ((await at()) !== sha) throw new Error(`分支 ${name} 没有指向 ${sha.slice(0, 7)}`);
+    return name;
   }
 
   /** 执行完在对话里留一句（桌面对话页和外部渠道都看得到），跳过的写明原因。 */

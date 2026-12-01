@@ -100,11 +100,11 @@ describe('P4-17 工作树清理·只读盘点和四类判定', () => {
     const dirty = byName(scan.items, 'old-dirty');
     expect(dirty.category).toBe('dirty');
     // 同样的内容在主工作树（先找工作树）和 main 分支里都有，不是唯一一份
-    expect(dirty.files).toEqual([{ path: 'README.md', state: 'modified', size: expect.any(Number), unique: false, foundIn: expect.stringMatching(/^工作树 .*snake$/) }]);
+    expect(dirty.files).toEqual([{ path: 'README.md', state: 'modified', size: expect.any(Number), unique: false, foundIn: expect.stringMatching(/^工作树 .*snake$/), digest: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
 
     const unique = byName(scan.items, 'old-unique');
     expect(unique.category).toBe('dirty');
-    expect(unique.files).toEqual([{ path: 'src/only-here.js', state: 'untracked', size: 31, unique: true, foundIn: null }]);
+    expect(unique.files).toEqual([{ path: 'src/only-here.js', state: 'untracked', size: 31, unique: true, foundIn: null, digest: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
     expect(unique.reasons[0]).toBe('有 1 个未提交的文件在别处找不到（唯一一份）：src/only-here.js');
 
     const commits = byName(scan.items, 'old-commits');
