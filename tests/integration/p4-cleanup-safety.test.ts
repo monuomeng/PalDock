@@ -154,14 +154,15 @@ describe('P4-17 工作树清理·复核后的安全修正', () => {
     expect(itemAt(record, early).category).toBe('keep');
     expect(itemAt(record, early).reasons[0]).toBe(`${STAGED_KEEP_REASON}（README.md），保留整个工作树`);
     expect(itemAt(record, late).category).toBe('dirty');
-    // 绕过界面直接调用清理服务：盘点时就有暂存改动的那项不接受「备份后删」，整张卡片不执行
-    await expect(decideAll(cleanup, record, [[early, 'backup_remove']])).rejects.toThrow(/不能选这个处置/);
-
-    // 预览后才 git add：卡片上选的是「备份后删」，宿主执行前查暂存区，强制保留
+    // 绕过界面直接调用清理服务，两项都传「备份后删」：
+    // 盘点时就有暂存改动的那项按保留执行；预览后才 git add 的，宿主执行前查暂存区，也强制保留
     git(late, 'add', 'README.md');
-    const done = await decideAll(cleanup, record, [[late, 'backup_remove']]);
+    const done = await decideAll(cleanup, record, [
+      [early, 'backup_remove'],
+      [late, 'backup_remove'],
+    ]);
+    expect(resultAt(done, early)).toMatchObject({ action: 'keep', state: 'kept', note: `${STAGED_KEEP_REASON}（README.md），保留整个工作树` });
     expect(resultAt(done, late)).toMatchObject({ state: 'kept', note: `${STAGED_KEEP_REASON}（README.md），已保留` });
-    expect(resultAt(done, early).state).toBe('kept');
     for (const wt of [early, late]) expect(existsSync(join(wt, 'README.md')), wt).toBe(true);
     expect(git(early, 'diff', '--cached')).toContain('版本 A');
     expect(readFileSync(join(early, 'README.md'), 'utf8')).toBe('# snake\n版本 B\n');

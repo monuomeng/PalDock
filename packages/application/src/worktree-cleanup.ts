@@ -532,8 +532,11 @@ export class WorktreeCleanupService {
     }
     const chosen = new Map(decisions.map((d) => [d.path, d.action]));
     const results: CleanupResult[] = record.scan.items.map((item) => {
-      const action = chosen.get(item.path) ?? CLEANUP_CHOICES[item.category].default;
-      if (!CLEANUP_CHOICES[item.category].actions.includes(action)) throw new CodedError('bad_request', `「${item.path}」不能选这个处置`);
+      let action = chosen.get(item.path) ?? CLEANUP_CHOICES[item.category].default;
+      // 「必须保留」的（主工作树、任务在用、有暂存改动、有要保护的被忽略文件……）不管传来什么处置，宿主都按保留执行并写原因
+      // （2026-12-01 Willem：绕过界面直接调用清理服务也得到同样结果）；其余类别传了不允许的处置仍整张拒绝
+      if (item.category === 'keep') action = 'keep';
+      else if (!CLEANUP_CHOICES[item.category].actions.includes(action)) throw new CodedError('bad_request', `「${item.path}」不能选这个处置`);
       return { path: item.path, action, state: 'pending', note: null };
     });
     const started = store.cleanups.start(id, expectedVersion, results);
