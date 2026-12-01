@@ -368,6 +368,11 @@ const GRANT_ENFORCEMENT: Record<string, Partial<Record<GrantOp, Enforcement>>> =
 
 /** 一个级别说不清的组合：给人看的实际效果（项目页、派单前的提示用这句）。 */
 const GRANT_NOTES: Record<string, Partial<Record<GrantOp, string>>> = {
+  // 2026-12-01 Willem 定：把能强制执行的边界写清楚，不为脚本另加审批；以后确实需要隔离任意脚本，再单独评估系统级方案
+  'claude/win32': {
+    write_outside:
+      'Claude 没有沙箱：命令文本、文件工具和权限请求里看得到的路径由 PalDock 事前拦住（同仓库其他工作树和 git 管理目录直接拒绝，不问你）；脚本文件内部、运行时拼出来的路径挡不住',
+  },
   'codex/win32': {
     network: '外网由执行器沙箱挡住，但不会来申请，所以没法按任务代批联网；访问本机（127.0.0.1）挡不住，PalDock 也收不到请求',
     install_dependencies: '沙箱整轮关网，装依赖会直接失败而不是来申请；需要联网装依赖时请换 Claude 或手动装好',

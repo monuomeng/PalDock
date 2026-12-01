@@ -58,7 +58,10 @@ describe('任务授权', () => {
       '联网安装依赖：沙箱整轮关网，装依赖会直接失败而不是来申请；需要联网装依赖时请换 Claude 或手动装好',
       '其他联网：外网由执行器沙箱挡住，但不会来申请，所以没法按任务代批联网；访问本机（127.0.0.1）挡不住，PalDock 也收不到请求',
     ]);
-    expect(enforcementGaps('claude', 'win32', scope)).toContain('项目外写入：命令里写明的能事前拦住，脚本内部做的挡不住');
+    // 2026-12-01：写清楚能强制执行的边界（不为脚本另加审批）
+    expect(enforcementGaps('claude', 'win32', scope)).toContain(
+      '项目外写入：Claude 没有沙箱：命令文本、文件工具和权限请求里看得到的路径由 PalDock 事前拦住（同仓库其他工作树和 git 管理目录直接拒绝，不问你）；脚本文件内部、运行时拼出来的路径挡不住',
+    );
     expect(enforcementGaps('codex', 'darwin', scope)).toEqual([]);
   });
 

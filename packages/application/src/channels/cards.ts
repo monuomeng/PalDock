@@ -100,7 +100,8 @@ export function helpCard(group: boolean): Card {
  */
 export function sessionsCard(sessions: SessionOverview[], currentId: string | null, groupProject: string | null, tokenOf: (sessionId: string) => string, pagination: { offset: number; pages: number; page: number }): Card {
   const { offset, pages, page } = pagination;
-  if (sessions.length === 0) return notice('还没有会话', '在电脑上的 PalDock 里打开对话页会建一个默认会话。');
+  // 和实际一致（2026-12-01 核对）：/sessions 不列已归档的；电脑上打开项目的对话页会进入最近活跃的会话，一个未归档的都没有时新建一个空会话
+  if (sessions.length === 0) return notice('没有可以切换的会话', '已归档的会话不在这里列出。在电脑上的 PalDock 里打开这个项目的对话页，会进入最近活跃的会话；一个未归档的都没有时会新建一个空会话。');
   const lines = sessions.map((s, i) => {
     const last = s.last ? `：${clip(s.last.body.replace(/\s+/g, ' '), 30)}` : '';
     return `${offset + i + 1}. ${s.workspaceName} · ${s.session.title}${s.session.sessionId === currentId ? '（当前）' : ''}${s.waiting ? '（在等你回答）' : ''}${last}`;

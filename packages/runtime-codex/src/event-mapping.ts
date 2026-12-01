@@ -1,4 +1,6 @@
 import type { RuntimeApprovalDecision, RuntimeApprovalRequest, RuntimeEvent, RuntimeUsage, TurnCheck } from '@paldock/contracts';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 /**
  * Codex app-server 协议 → PalDock 运行时契约的纯函数映射（codex-cli 0.166 的 v2 协议，
@@ -39,25 +41,36 @@ interface FileSystemPermissions {
 }
 
 /**
- * 结构化的文件系统范围（不只拼成展示文本）：每个写路径都交给宿主的保护规则判断。
- * 说不清具体位置的写范围（通配、整个根目录、项目根、未知的特殊位置）记进 unresolvedWrite；
- * 临时目录、最小集合不算（它们不会是别的工作树或 git 管理目录）。
+ * 结构化的文件系统范围（不只拼成展示文本）：每个写路径都交给宿主的保护规则判断（包括「申请的目录覆盖了受保护目录」）。
+ * 能落到实际位置的特殊位置换成真实路径（2026-12-01 Willem：临时目录按实际位置判断）：
+ * tmpdir → 本机临时目录，slash_tmp → /tmp，project_roots → 请求的工作目录（加子路径）。
+ * 说不清具体位置的写范围（通配、整个根目录、未知的特殊位置）记进 unresolvedWrite；只读的最小集合不算。
  */
-export function fileSystemScope(fs: FileSystemPermissions | null | undefined): { read: string[]; write: string[]; unresolvedWrite: string[] } | undefined {
+export function fileSystemScope(
+  fs: FileSystemPermissions | null | undefined,
+  where: { cwd?: string | undefined; tmpdir?: string } = {},
+): { read: string[]; write: string[]; unresolvedWrite: string[] } | undefined {
   if (!fs) return undefined;
   const read = [...(fs.read ?? [])];
   const write = [...(fs.write ?? [])];
   const unresolvedWrite: string[] = [];
+  const tmp = where.tmpdir ?? tmpdir();
   for (const entry of fs.entries ?? []) {
     const p = entry.path;
     const access = entry.access;
     if (!p || access === 'deny') continue;
-    if (p.type === 'path' && p.path) (access === 'write' ? write : read).push(p.path);
-    else if (access === 'write') {
-      const kind = p.value?.kind;
-      if (p.type === 'special' && (kind === 'tmpdir' || kind === 'slash_tmp' || kind === 'minimal')) continue;
-      unresolvedWrite.push(p.type === 'glob_pattern' ? `通配 ${p.pattern ?? ''}` : `特殊位置 ${kind ?? '未知'}${p.value?.subpath ? ` ${p.value.subpath}` : ''}`);
+    const into = access === 'write' ? write : read;
+    if (p.type === 'path' && p.path) {
+      into.push(p.path);
+      continue;
     }
+    const kind = p.value?.kind;
+    const sub = p.value?.subpath ?? '';
+    if (p.type === 'special' && kind === 'minimal') continue;
+    if (p.type === 'special' && kind === 'tmpdir') into.push(tmp);
+    else if (p.type === 'special' && kind === 'slash_tmp') into.push('/tmp');
+    else if (p.type === 'special' && kind === 'project_roots' && where.cwd) into.push(sub ? join(where.cwd, sub) : where.cwd);
+    else if (access === 'write') unresolvedWrite.push(p.type === 'glob_pattern' ? `通配 ${p.pattern ?? ''}` : `特殊位置 ${kind ?? '未知'}${sub ? ` ${sub}` : ''}`);
   }
   return { read, write, unresolvedWrite };
 }
@@ -106,7 +119,7 @@ export function toApprovalRequest(
     case 'item/permissions/requestApproval': {
       const p = raw as PermissionsParams;
       const wanted = [p.permissions?.network ? '联网' : null, p.permissions?.fileSystem ? '额外的文件系统访问' : null].filter(Boolean);
-      const fileSystem = fileSystemScope(p.permissions?.fileSystem);
+      const fileSystem = fileSystemScope(p.permissions?.fileSystem, { cwd: p.cwd });
       return {
         nativeRequestId,
         kind: 'permissions',

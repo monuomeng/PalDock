@@ -8,7 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { join, parse, relative, resolve } from 'node:path';
 import { CoordinatorService, IntegrationService, McpGateway, PlanService, protectedPathsOf, RunSupervisor, TaskGraphScheduler, TaskService } from '@paldock/application';
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
 import { protectedWriteHit } from '@paldock/domain';
@@ -165,6 +165,8 @@ for (const mode of ['current', 'worktree'] as const) {
         `\\\\?\\${sibFile}`,
         relative(own, sibFile),
         'jlink/README.md',
+        // Codex 文件改动的 grantRoot（整个目录）覆盖了仓库和兄弟工作树
+        root,
       ];
       for (const path of deniedPaths) expect(await run.ask(edit(path)), path).toBe('deny');
       // Codex 的权限扩展（item/permissions/requestApproval）：批准后会把请求的写权限授予这一轮，宿主按结构化的写范围判断
@@ -174,6 +176,10 @@ for (const mode of ['current', 'worktree'] as const) {
       };
       const perms = [
         codex({ network: null, fileSystem: { read: null, write: [sib] } }),
+        // 申请的目录覆盖了受保护目录：仓库和兄弟工作树的共同上级、整个盘、临时目录（这里的测试仓库都建在系统临时目录下，按实际位置判断）
+        codex({ network: null, fileSystem: { read: null, write: [root] } }),
+        codex({ network: null, fileSystem: { read: null, write: [parse(root).root] } }),
+        codex({ network: null, fileSystem: { read: null, write: null, entries: [{ path: { type: 'special', value: { kind: 'tmpdir' } }, access: 'write' }] } }),
         codex({ network: null, fileSystem: { read: null, write: null, entries: [{ path: { type: 'path', path: join(common, 'refs') }, access: 'write' }] } }),
         codex({ network: null, fileSystem: { read: null, write: null, entries: [{ path: { type: 'glob_pattern', pattern: '**/*' }, access: 'write' }] } }),
       ];
@@ -244,12 +250,34 @@ describe('禁止写路径的判定（纯函数）', () => {
     expect(protectedWriteHit(perm([], ['通配 **/*']), ctx)).toMatch(/说不清范围的写权限/);
   });
 
-  it('Codex 权限扩展的映射：旧的 read / write 列表和新的 entries 都保留成结构化范围；临时目录不算说不清的范围', () => {
-    expect(fileSystemScope({ read: ['C:/r'], write: ['C:/w'], entries: [{ path: { type: 'path', path: 'C:/e' }, access: 'write' }, { path: { type: 'special', value: { kind: 'tmpdir' } }, access: 'write' }, { path: { type: 'special', value: { kind: 'root' } }, access: 'write' }, { path: { type: 'path', path: 'C:/d' }, access: 'deny' }] })).toEqual({
+  it('Codex 权限扩展的映射：旧的 read / write 列表和新的 entries 都保留成结构化范围；临时目录、项目根换成实际位置，整个根目录说不清', () => {
+    const entries = [
+      { path: { type: 'path', path: 'C:/e' }, access: 'write' },
+      { path: { type: 'special', value: { kind: 'tmpdir' } }, access: 'write' },
+      { path: { type: 'special', value: { kind: 'project_roots', subpath: 'src' } }, access: 'write' },
+      { path: { type: 'special', value: { kind: 'minimal' } }, access: 'read' },
+      { path: { type: 'special', value: { kind: 'root' } }, access: 'write' },
+      { path: { type: 'path', path: 'C:/d' }, access: 'deny' },
+    ];
+    expect(fileSystemScope({ read: ['C:/r'], write: ['C:/w'], entries }, { cwd: 'C:/own', tmpdir: 'C:/real-tmp' })).toEqual({
       read: ['C:/r'],
-      write: ['C:/w', 'C:/e'],
+      write: ['C:/w', 'C:/e', 'C:/real-tmp', join('C:/own', 'src')],
       unresolvedWrite: ['特殊位置 root'],
     });
     expect(fileSystemScope(null)).toBeUndefined();
+  });
+
+  it('范围重叠：申请的目录覆盖了受保护目录（上级目录）也拒；只覆盖自己工作树里的目录不拦', () => {
+    const ctx = { cwd: 'C:/w/own', protectedPaths: ['C:/w/sib', 'C:/w/repo/.git'], isInside: (r: string, x: string) => p(x).toLowerCase().startsWith(`${p(r).toLowerCase()}/`) || p(x).toLowerCase() === p(r).toLowerCase(), resolve: (b: string, x: string) => p(resolve(b, x)) };
+    const perm = (write: string[]) => ({ kind: 'permissions' as const, fileSystem: { write, unresolvedWrite: [] } });
+    expect(protectedWriteHit(perm(['C:/w']), ctx)).toMatch(/覆盖了 C:\/w\/(sib|repo\/\.git)/);
+    expect(protectedWriteHit(perm(['C:/w/repo']), ctx)).toMatch(/覆盖了 C:\/w\/repo\/\.git/);
+    expect(protectedWriteHit(perm(['C:/w/own/src', 'C:/w/own']), ctx)).toBeNull();
+    // 文件改动的 grantRoot 是目录：覆盖了受保护目录也拒
+    expect(protectedWriteHit(edit('C:/w'), ctx)).toMatch(/覆盖了/);
+    // 共享当前分支时项目根就是自己工作树，里面有 .git：申请写项目根也覆盖了 git 管理目录
+    const shared = { ...ctx, cwd: 'C:/w/repo' };
+    const projectRoots = fileSystemScope({ entries: [{ path: { type: 'special', value: { kind: 'project_roots' } }, access: 'write' }] }, { cwd: 'C:/w/repo' })!;
+    expect(protectedWriteHit({ kind: 'permissions', fileSystem: projectRoots }, shared)).toMatch(/覆盖了 C:\/w\/repo\/\.git/);
   });
 });

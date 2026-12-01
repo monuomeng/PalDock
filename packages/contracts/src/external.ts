@@ -30,7 +30,8 @@ export const EXTERNAL_TOOLS = {
     args: z.object({}).strict(),
   },
   list_sessions: {
-    description: '列出项目里和协调助手的对话会话。项目还没有会话时会建一个默认会话。',
+    description:
+      '列出项目里和协调助手的对话会话（不含已归档的，最近活跃的在前；令牌绑定了某个会话时只列这一个）。项目里没有未归档的会话时，会新建一个空会话并返回它。',
     args: z.object({ projectId: Id.describe('list_projects 返回的项目 ID') }).strict(),
   },
   read_messages: {

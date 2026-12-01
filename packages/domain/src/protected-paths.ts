@@ -67,18 +67,29 @@ export function protectedWriteHit(
     const root = ctx.protectedPaths.find((r) => ctx.isInside(r, full));
     return root ? { full, root } : null;
   };
+  /**
+   * 范围重叠（2026-12-01 Willem 定）：申请的路径在受保护目录里，或者申请的目录覆盖了受保护目录
+   * （例如申请写仓库的上级目录、数据目录下的 worktrees、整个盘）。文件改动的 grantRoot、权限扩展的写范围都按这个判断。
+   */
+  const overlapOf = (path: string) => {
+    const inner = hitOf(path);
+    if (inner) return `${inner.full}（在 ${inner.root} 里）`;
+    const full = absoluteOf(path, base, ctx.resolve);
+    const covered = ctx.protectedPaths.find((r) => ctx.isInside(full, r));
+    return covered ? `${full}（覆盖了 ${covered}）` : null;
+  };
   if (request.kind === 'file_change') {
     for (const path of request.paths ?? []) {
-      const hit = hitOf(path);
-      if (hit) return `要直接改受保护的位置 ${hit.full}（在 ${hit.root} 里）`;
+      const hit = overlapOf(path);
+      if (hit) return `要直接改受保护的位置 ${hit}`;
     }
     return null;
   }
   if (request.kind === 'permissions') {
-    // 权限扩展（Codex 批准后会把请求的写权限授予这一轮）：逐个写路径判断；说不清位置的写范围按可能包含受保护位置处理
+    // 权限扩展（Codex 批准后会把请求的写权限授予这一轮）：逐个写路径判断重叠；说不清位置的写范围按可能包含受保护位置处理
     for (const path of request.fileSystem?.write ?? []) {
-      const hit = hitOf(path);
-      if (hit) return `要申请写受保护位置的权限 ${hit.full}（在 ${hit.root} 里）`;
+      const hit = overlapOf(path);
+      if (hit) return `要申请写受保护位置的权限 ${hit}`;
     }
     const vague = request.fileSystem?.unresolvedWrite ?? [];
     if (vague.length > 0 && ctx.protectedPaths.length > 0) return `要申请说不清范围的写权限（${vague.slice(0, 3).join('、')}），可能包含同仓库其他工作树或 git 管理目录`;
