@@ -365,8 +365,9 @@ describe('专业助手问你（2026-11-27 实测问题 4：AskUserQuestion 被�
     const wake = await until(() => runtime.runs.filter(isCoordinatorRun)[before], (r) => r !== undefined, '协调助手被唤醒');
     expect(wake.request.prompt).toContain('要，补登录页的 e2e');
     wake.succeed('收到');
-    // 问题已经答过：再次明确回复是 closed，同样可以转给协调助手
+    // 问题已经结束（回复到一半提问的执行结束、问题被关掉也是这样）：再次明确回复是 closed，原对话里同样当场说明、保留原话
     expect(coordinator.replyToQuestion(ask.id, '再说一次', null, 'desktop:t3')).toMatchObject({ status: 'closed', text: '再说一次' });
+    expect(hostSays().at(-1)).toBe(`Q${ask.id} 已经结束（提问的那次执行已经结束，或者已经答过），你的这句话没送达：\n「再说一次」\n可以点「把这句话发给协调助手」转给它，不用重新输入。`);
   });
 
   it('叫停后执行器再问：不转给你，直接交回「问不到」', async () => {

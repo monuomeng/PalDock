@@ -63,9 +63,9 @@ export async function chatView(route: { workspaceId: string | undefined; session
 
   // 待答问题的路由（2026-12-01 Willem 定）：普通输入一律交给协调助手；点问题上的「回复这个问题」后，下一句话才交给提问的助手
   const openQuestions = new Map(detail.notices.filter((n) => n.kind === 'question' && !n.answeredAt).map((n) => [n.id, n] as const));
-  const target = replying.get(session.sessionId);
-  if (target !== undefined && !openQuestions.has(target)) replying.delete(session.sessionId);
+  // 回复到一半问题结束了（提问的执行结束、被叫停）：不悄悄改成发给协调助手，提示留着并说明，发出后给「没送达 + 转给协调助手」（2026-12-01 实机验收发现）
   const replyTo = replying.get(session.sessionId);
+  const replyClosed = replyTo !== undefined && !openQuestions.has(replyTo);
   const input = h('textarea', {
     id: 'chat-input',
     rows: 2,
@@ -100,7 +100,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
       ? h(
           'div',
           { class: 'reply-hint', role: 'status' },
-          `正在回复 ${noticeRef(replyTo)}`,
+          replyClosed ? `正在回复 ${noticeRef(replyTo)}（这个问题已经结束，发出后不会送达，可以转给协调助手）` : `正在回复 ${noticeRef(replyTo)}`,
           h('button', { type: 'button', 'aria-label': `取消回复 ${noticeRef(replyTo)}`, title: '取消，改为发给协调助手', onclick: () => (replying.delete(session.sessionId), refresh()) }, '×'),
         )
       : null;

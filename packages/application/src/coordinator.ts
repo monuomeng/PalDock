@@ -385,7 +385,13 @@ export class CoordinatorService {
     eventKey: string,
   ): { status: 'delivered'; noticeId: number } | { status: 'undelivered'; noticeId: number; text: string; sessionId: string } | { status: 'closed'; noticeId: number; text: string } {
     const notice = this.store.coordinator.getNotice(noticeId);
-    if (!notice || notice.kind !== 'question' || notice.answeredAt) return { status: 'closed', noticeId, text };
+    if (!notice || notice.kind !== 'question') return { status: 'closed', noticeId, text };
+    if (notice.answeredAt) {
+      // 问题已经结束（提问的执行结束时会一并关掉、或已经答过）：同样在原对话里当场说明、保留原话（2026-12-01 实机验收发现：回复到一半问题被关掉）
+      const body = `${noticeRef(notice.id)} 已经结束（提问的那次执行已经结束，或者已经答过），你的这句话没送达：\n「${text}」\n可以点「把这句话发给协调助手」转给它，不用重新输入。`;
+      this.deps.publish(this.store.messages.append(notice.sessionId, 'system', body, null, null, HOST_SOURCE).events);
+      return { status: 'closed', noticeId, text };
+    }
     if (!notice.askNativeId) {
       this.answerCoordinatorQuestion(notice, text, channel, eventKey);
       return { status: 'delivered', noticeId };
