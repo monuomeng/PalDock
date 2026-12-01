@@ -22,6 +22,13 @@ const exclude = ['**/node_modules/**', '**/dist/**', ...(live ? [] : ['**/*.live
  * 起真实进程树、反复列进程的（P4-21 补强），以及在临时仓库里建一串工作树反复跑 git 的（P4-17 清理）。
  */
 const processTests = ['tests/integration/p4-stop-tree.test.ts', 'tests/integration/p4-cleanup-*.test.ts'];
+/**
+ * p3-git-ops 每条用例都在真实仓库里连着跑几十次 git（Windows 上起进程贵）。2026-12-01 用 JSON 报告查过：
+ * 它在 main 组开头和二十来个同样大量起进程的集成测试一起跑，22 核被占满，最慢的一条（任务 A、B 改同一个文件的不同块）
+ * 单独跑 3.8 秒、全量时 18.8～20 秒以上，整个文件慢了约 5 倍；和真实进程组、清理组不重叠（那两组在 main 之后才开始）。
+ * 不调大超时：单独一组排在最后，没有别的文件和它抢。
+ */
+const gitSerialTests = ['tests/integration/p3-git-ops.test.ts'];
 
 export default defineConfig({
   resolve: {
@@ -40,10 +47,11 @@ export default defineConfig({
         test: {
           name: 'main',
           include: ['packages/*/src/**/*.test.ts', 'apps/*/src/**/*.test.ts', 'apps/desktop/renderer/src/**/*.test.ts', 'tests/**/*.test.ts'],
-          exclude: [...exclude, ...processTests],
+          exclude: [...exclude, ...processTests, ...gitSerialTests],
         },
       },
       { extends: true, test: { name: 'processes', include: processTests, exclude, sequence: { groupOrder: 1 } } },
+      { extends: true, test: { name: 'git-serial', include: gitSerialTests, exclude, sequence: { groupOrder: 2 } } },
     ],
   },
 });
