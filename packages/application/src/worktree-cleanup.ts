@@ -345,12 +345,19 @@ export function unsupportedChanges(status: string, diffRaw: string, contents: Re
     if (tag === 'S') note(path, 'skip-worktree 标记（改动 git status 看不见）');
     else if (tag !== tag.toUpperCase()) note(path, 'assume-unchanged 标记（改动 git status 看不见）');
   }
+  for (const path of contents.keys()) if (windowsUnsafeName(path)) note(path, 'Windows 无法安全读取的文件名（结尾带点或空格）');
   for (const [path, digest] of contents) {
     if (digest?.startsWith('link:')) note(path, '符号链接');
     else if (digest === 'not-a-file') note(path, '不是普通文件（目录或嵌套的仓库）');
     else if (digest === 'unreadable') note(path, '无法读取');
   }
   return [...found].map(([path, reason]) => ({ path, reason }));
+}
+
+/** Windows 上结尾带点或空格的路径段（git 和很多工具打不开；. 和 .. 本身不算）。其他系统上这类名字是正常的。 */
+export function windowsUnsafeName(path: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform !== 'win32') return false;
+  return path.split('/').some((seg) => seg !== '.' && seg !== '..' && seg.length > 0 && /[. ]$/.test(seg));
 }
 
 /** 不支持的状态写成一句依据。 */
@@ -464,12 +471,44 @@ export async function scanWorktrees(repo: string, keep: ReadonlyMap<string, stri
   const states = await Promise.all(
     entries.map(async (entry) => {
       const missing = entry.prunable || !existsSync(entry.path);
-      const status = missing ? '' : await readGit(entry.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored']);
-      return { entry, missing, status, parsed: parseStatus(status) };
+      // 读状态出错只影响这一个工作树（下面归入保留），不让整次盘点失败
+      let statusError: string | null = null;
+      const status = missing
+        ? ''
+        : await readGit(entry.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored']).catch((error: unknown) => {
+            statusError = errorText(error);
+            return '';
+          });
+      return { entry, missing, status, parsed: parseStatus(status), statusError: statusError as string | null };
     }),
   );
   const items: CleanupItem[] = [];
-  for (const { entry, missing, status, parsed } of states) {
+  for (const { entry, missing, status, parsed, statusError } of states) {
+    try {
+      if (statusError) throw new Error(statusError);
+      items.push(await scanOne(entry, missing, status, parsed));
+    } catch (error) {
+      // 一个工作树盘点出错（例如 git 打不开某个文件）：这一个归入保留并写原因，其他照常
+      items.push({
+        path: entry.path,
+        branch: entry.branch,
+        head: entry.head,
+        category: 'keep',
+        reasons: [`盘点这个工作树时出错（${errorText(error)}），保留整个工作树`],
+        files: [],
+        uniqueCommits: 0,
+        stashes: 0,
+        ignoredOnly: false,
+        protectedIgnored: [],
+        protectedIgnoredTotal: 0,
+        missing,
+        fingerprint: 'error',
+      });
+    }
+  }
+  return { repo, scannedAt: now().toISOString(), items };
+
+  async function scanOne(entry: WorktreeEntry, missing: boolean, status: string, parsed: ReturnType<typeof parseStatus>): Promise<CleanupItem> {
     const stashes = stashLinesOf(stashOut, entry.branch);
     const fixedKeep =
       entry === main
@@ -485,8 +524,13 @@ export async function scanWorktrees(repo: string, keep: ReadonlyMap<string, stri
     const first = review.protect[0];
     const stagedPaths = parsed.staged;
     const unsupported = fixedKeep || missing ? [] : await unsupportedNow(entry.path, status);
+    // Windows 上结尾带点或空格的文件名：git 打不开，备份和删除都不可靠（2026-12-01 反例）
+    const unsafeNames = fixedKeep || missing ? [] : [...new Set([...parsed.changed.map((f) => f.path), ...ignored.files])].filter((p) => windowsUnsafeName(p));
     const keepReason =
       fixedKeep ??
+      (unsafeNames.length > 0
+        ? `含 Windows 无法安全读取的文件名（${unsafeNames.slice(0, 5).join('、')}${unsafeNames.length > 5 ? ` 等 ${unsafeNames.length} 个` : ''}），保留整个工作树`
+        : null) ??
       (unsupported.length > 0 ? `${unsupportedText(unsupported)}，保留整个工作树` : null) ??
       (stagedPaths.length > 0
         ? `${STAGED_KEEP_REASON}（${stagedPaths.slice(0, 5).join('、')}${stagedPaths.length > 5 ? ` 等 ${stagedPaths.length} 个` : ''}），保留整个工作树`
@@ -496,7 +540,7 @@ export async function scanWorktrees(repo: string, keep: ReadonlyMap<string, stri
     // 目录不在了也要数（分离 HEAD 时这条登记可能是独有提交唯一的引用）
     const uniqueCommits = keepReason ? 0 : await uniqueCommitCount(repo, entry, refs);
     const { category, reasons } = classify({ keepReason, files, stashes: stashes.length, uniqueCommits, ignored: review.rebuildable, missing, branch: entry.branch });
-    items.push({
+    return {
       path: entry.path,
       branch: entry.branch,
       head: entry.head,
@@ -511,9 +555,8 @@ export async function scanWorktrees(repo: string, keep: ReadonlyMap<string, stri
       missing,
       fingerprint,
       ...(state ? { indexDigest: state.index, ignoredDigest: state.ignored } : {}),
-    });
+    };
   }
-  return { repo, scannedAt: now().toISOString(), items };
 }
 
 /** 分支上别处到达不了的提交数：从别的分支和远端分支都到不了（分离 HEAD 按 HEAD 算）。 */

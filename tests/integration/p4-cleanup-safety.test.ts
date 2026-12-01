@@ -21,6 +21,7 @@ import {
   rescueBranchName,
   STAGED_KEEP_REASON,
   unsupportedChanges,
+  windowsUnsafeName,
   WorktreeCleanupService,
 } from '@paldock/application';
 import type { CleanupAction, CleanupRecord, MainSessionRecord } from '@paldock/contracts';
@@ -424,4 +425,51 @@ describe('P4-17 工作树清理·复核后的安全修正', () => {
     expect(registered(repo)).not.toContain(norm(gone1));
     expect(registered(repo)).toContain(norm(gone2));
   });
+
+  it('文件名结尾带点或空格：只在 Windows 上算不安全，. 和 .. 不算', () => {
+    expect(windowsUnsafeName('notes.', 'win32')).toBe(true);
+    expect(windowsUnsafeName('dist/cache ', 'win32')).toBe(true);
+    expect(windowsUnsafeName('dir./x.js', 'win32')).toBe(true);
+    expect(windowsUnsafeName('./a/../b.txt', 'win32')).toBe(false);
+    expect(windowsUnsafeName('.env', 'win32')).toBe(false);
+    expect(windowsUnsafeName('notes.', 'linux')).toBe(false);
+  });
+
+  it.runIf(process.platform === 'win32')(
+    'Windows 上结尾带点或空格的文件名（未跟踪 / 被忽略 / 预览后才出现）：这个工作树归入保留并写原因，其他工作树照常盘点，整次盘点不报错',
+    async () => {
+      const { cleanup, add, propose } = await setup();
+      // 普通 API 建不出这种名字，用 \\?\ 前缀绕过 Win32 路径规整
+      const raw = (path: string, text: string) => writeFileSync(`\\\\?\\${path}`, text);
+      const dot = add('dot-untracked', 'dot-untracked');
+      raw(join(dot, 'notes.'), '结尾带点\n');
+      const space = add('space-ignored', 'space-ignored');
+      mkdirSync(join(space, 'dist'));
+      raw(join(space, 'dist', 'cache '), '结尾带空格\n');
+      const late = add('late-dot', 'late-dot');
+      const normal = add('normal', 'normal');
+      write(join(normal, 'src', 'ok.js'), 'export const ok = 1;\n');
+
+      const record = await propose();
+      expect(itemAt(record, dot)).toMatchObject({ category: 'keep', reasons: ['含 Windows 无法安全读取的文件名（notes.），保留整个工作树'] });
+      expect(itemAt(record, space)).toMatchObject({ category: 'keep', reasons: ['含 Windows 无法安全读取的文件名（dist/cache ），保留整个工作树'] });
+      expect(itemAt(record, late).category).toBe('clean');
+      expect(itemAt(record, normal).category).toBe('dirty');
+
+      // 预览后才出现：执行前查到，保留
+      raw(join(late, 'late.'), '预览后才出现\n');
+      const done = await decideAll(cleanup, record, [
+        [dot, 'backup_remove'],
+        [space, 'remove'],
+        [late, 'remove'],
+        [normal, 'keep'],
+      ]);
+      expect(resultAt(done, dot).state).toBe('kept');
+      expect(resultAt(done, space).state).toBe('kept');
+      expect(resultAt(done, late)).toMatchObject({ state: 'kept', note: '有 1 处改动的状态本版备份不支持（late.：Windows 无法安全读取的文件名（结尾带点或空格）），已保留' });
+      for (const wt of [dot, space, late]) expect(existsSync(wt), wt).toBe(true);
+      expect(readdirSync(dot)).toContain('notes.');
+      expect(readdirSync(join(space, 'dist'))).toContain('cache ');
+    },
+  );
 });
