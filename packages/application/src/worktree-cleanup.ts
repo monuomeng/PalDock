@@ -655,8 +655,14 @@ export function applyBackup(dir: string, target: string): void {
     if (isAbsolute(rel) || /^[A-Za-z]:/.test(rel) || rel.split(/[\\/]/).includes('..') || !to.startsWith(base + sep)) throw new Error(`清单里的路径不在工作树里：${rel}`);
     return to;
   };
-  // 先全部检查一遍路径，再动手
-  for (const entry of manifest.entries) inside(entry.path);
+  // 动目标目录之前先把整份清单校验完：路径都在目标里、状态认得、每个要放回的文件都在 payload 里且哈希对得上。
+  // 任何一项不对就整份拒绝，目标目录保持原样（2026-12-01 复核：原来先删后校验，失败时旧文件已经不在了）
+  for (const entry of manifest.entries) {
+    inside(entry.path);
+    if (entry.state === 'deleted') continue;
+    if (entry.state !== 'added' && entry.state !== 'modified') throw new Error(`清单里 ${String((entry as { path: string }).path)} 的状态不认得`);
+    if (digestOf(join(dir, BACKUP_PAYLOAD, entry.path)) !== entry.sha256) throw new Error(`备份里的 ${entry.path} 缺失或和清单记的哈希对不上`);
+  }
   // 先删：删掉的文件留下的空目录也清掉（例如 src/x.js 删了、原地换成了同名文件 src）
   for (const entry of manifest.entries.filter((e) => e.state === 'deleted')) {
     const to = inside(entry.path);
@@ -840,6 +846,9 @@ export class WorktreeCleanupService {
     if (item.missing) {
       // 盘点时不在、现在又回来了（例如被挪走又挪回来）：不能当失效登记处理，保留
       if (existsSync(item.path)) return { state: 'skipped', note: '盘点时目录不在，现在又出现了，已保留，请重新预览' };
+      // 只剩登记的也要核实：注销登记前，预览时依赖的引用还在
+      const refsChanged = await this.commitRefsChanged(repo, item);
+      if (refsChanged) return { state: 'skipped', note: refsChanged };
       // 只注销这一条登记（目录已经不在，worktree remove 会清掉它的登记）；不跑仓库级 prune，别的失效登记不受影响
       await git(repo, ['worktree', 'remove', item.path]);
       return { state: 'done', note: '目录已经不在了，注销了 git 里这一条登记' };
@@ -855,6 +864,9 @@ export class WorktreeCleanupService {
     if ((await currentFingerprint(item.path, item.branch)) !== item.fingerprint) {
       return { state: 'skipped', note: `${await describeChange(item)}，为保护你的改动已跳过，可以重新扫描` };
     }
+    // 预览后能保住这些提交的引用可能变了（例如指向分离 HEAD 的临时分支被删）：按现在的引用重新数一次，对不上就保留
+    const refsChanged = await this.commitRefsChanged(repo, item);
+    if (refsChanged) return { state: 'skipped', note: refsChanged };
     // 分离 HEAD 上的独有提交：删目录之前先建恢复分支并核实，不然提交没人引用、可能被 git 回收
     let rescued: string | null = null;
     if (!item.branch && item.uniqueCommits > 0) {
@@ -960,6 +972,18 @@ export class WorktreeCleanupService {
     writeFileSync(join(dir, BACKUP_MANIFEST), JSON.stringify(written, null, 2));
     if (JSON.stringify(readBackupManifest(dir)) !== JSON.stringify(written)) throw new Error('备份清单写入后读回来对不上');
     await verifyBackup(dir, item.path);
+  }
+
+  /**
+   * 按现在的分支和远端分支重新数「别处到达不了的提交」。和预览时不一样就返回跳过的原因，一样返回 null。
+   * 分离 HEAD 时只有这条登记引用着 HEAD：预览时靠一个临时分支保住、执行前那个分支被删了，这里会发现。
+   */
+  private async commitRefsChanged(repo: string, item: CleanupItem): Promise<string | null> {
+    if (!item.head) return null;
+    const refs = (await readGit(repo, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'])).split(/\r?\n/).filter(Boolean);
+    const now = await uniqueCommitCount(repo, { path: item.path, head: item.head, branch: item.branch, locked: false, prunable: false }, refs);
+    if (now === item.uniqueCommits) return null;
+    return `预览后能保住这些提交的引用变了（预览时有 ${item.uniqueCommits} 个提交别处到达不了，现在 ${now} 个），已保留，请重新预览`;
   }
 
   /** 给分离 HEAD 建恢复分支并核实它指向这个提交；已有同名分支且指向别处就不建，报错。 */

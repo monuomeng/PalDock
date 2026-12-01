@@ -7,6 +7,7 @@
  * 5. 单项清理不跑仓库级 prune → 两个失效登记只勾一个，另一个的登记还在。
  * 6. 备份失败保住原目录 → 复制第二个文件时出错：原工作树、文件、登记都在，结果写「备份未完成，已保留」。
  */
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -472,4 +473,99 @@ describe('P4-17 工作树清理·复核后的安全修正', () => {
       expect(readdirSync(join(space, 'dist'))).toContain('cache ');
     },
   );
+
+  it('引用变化 a）分离 HEAD 预览时靠临时分支保住，确认前删掉临时分支：执行时重新核实引用，跳过并要求重新预览', async () => {
+    const { repo, cleanup, add, propose } = await setup();
+    const wt = add('det-tmp', null);
+    write(join(wt, 'x.js'), 'x\n');
+    git(wt, 'add', '-A');
+    commit(wt, 'only here');
+    const sha = git(wt, 'rev-parse', 'HEAD').trim();
+    git(repo, 'branch', 'tmp', sha);
+    const record = await propose();
+    expect(itemAt(record, wt)).toMatchObject({ category: 'clean', uniqueCommits: 0 });
+    git(repo, 'branch', '-D', 'tmp');
+    const done = await decideAll(cleanup, record, [[wt, 'remove']]);
+    expect(resultAt(done, wt)).toMatchObject({ state: 'skipped' });
+    expect(resultAt(done, wt).note).toBe('预览后能保住这些提交的引用变了（预览时有 0 个提交别处到达不了，现在 1 个），已保留，请重新预览');
+    expect(existsSync(wt)).toBe(true);
+    expect(registered(repo)).toContain(norm(wt));
+  });
+
+  it('引用变化 b）可直接删的分支，提交只在另一个分支上，确认前删掉那个分支：不删工作树也不删分支，写明原因', async () => {
+    const { repo, cleanup, add, propose } = await setup();
+    git(repo, 'branch', 'other', 'main');
+    const holder = add('holder', 'other-wt');
+    git(holder, 'switch', '-q', 'other');
+    git(holder, 'branch', '-D', 'other-wt');
+    write(join(holder, 'y.js'), 'y\n');
+    git(holder, 'add', '-A');
+    commit(holder, 'on other');
+    git(holder, 'switch', '-q', '--detach');
+    const feat = join(root!, 'feat');
+    git(repo, 'worktree', 'add', '-q', '-b', 'feat', feat, 'other');
+    const record = await propose();
+    expect(itemAt(record, feat)).toMatchObject({ category: 'clean', uniqueCommits: 0 });
+    git(repo, 'branch', '-D', 'other');
+    const done = await decideAll(cleanup, record, [
+      [feat, 'remove'],
+      [holder, 'keep'],
+    ]);
+    expect(resultAt(done, feat)).toMatchObject({ state: 'skipped' });
+    expect(resultAt(done, feat).note).toMatch(/^预览后能保住这些提交的引用变了（预览时有 0 个提交别处到达不了，现在 1 个），已保留，请重新预览$/);
+    expect(existsSync(feat)).toBe(true);
+    expect(branchAt(repo, 'feat')).not.toBe('');
+  });
+
+  it('引用变化 c）目录已经不在、只剩登记的分离 HEAD，预览时靠临时分支保住，确认前删掉：不注销登记', async () => {
+    const { repo, cleanup, add, propose } = await setup();
+    const wt = add('det-gone', null);
+    write(join(wt, 'z.js'), 'z\n');
+    git(wt, 'add', '-A');
+    commit(wt, 'only here');
+    git(repo, 'branch', 'tmp2', git(wt, 'rev-parse', 'HEAD').trim());
+    rmSync(wt, { recursive: true, force: true });
+    const record = await propose();
+    expect(itemAt(record, wt)).toMatchObject({ category: 'clean', missing: true, uniqueCommits: 0 });
+    git(repo, 'branch', '-D', 'tmp2');
+    const done = await decideAll(cleanup, record, [[wt, 'remove']]);
+    expect(resultAt(done, wt)).toMatchObject({ state: 'skipped' });
+    expect(resultAt(done, wt).note).toMatch(/^预览后能保住这些提交的引用变了/);
+    expect(registered(repo)).toContain(norm(wt));
+  });
+
+  it('恢复中途失败：清单最后一项缺失或损坏时，整份拒绝，目标目录逐字节保持原样（删除项也没执行）', async () => {
+    root = mkdtempSync(join(tmpdir(), 'paldock-p4-clean-safe-'));
+    const make = (name: string, last: 'missing' | 'corrupt') => {
+      const dir = at(name, 'backup');
+      write(join(dir, BACKUP_PAYLOAD, 'a.txt'), 'A\n');
+      write(join(dir, BACKUP_PAYLOAD, 'b.txt'), last === 'corrupt' ? '被改坏了\n' : '');
+      if (last === 'missing') rmSync(join(dir, BACKUP_PAYLOAD, 'b.txt'));
+      const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+      writeFileSync(
+        join(dir, BACKUP_MANIFEST),
+        JSON.stringify({
+          version: 1,
+          worktree: 'x',
+          branch: 'x',
+          head: 'x',
+          entries: [
+            { path: 'old.txt', state: 'deleted' },
+            { path: 'a.txt', state: 'added', sha256: sha('A\n') },
+            { path: 'b.txt', state: 'modified', sha256: sha('B\n') },
+          ],
+        }),
+      );
+      const target = at(name, 'target');
+      write(join(target, 'old.txt'), '要删的旧文件\n');
+      write(join(target, 'b.txt'), '原来的 b\n');
+      return { dir, target };
+    };
+    for (const last of ['missing', 'corrupt'] as const) {
+      const { dir, target } = make(last, last);
+      const before = Object.fromEntries(readdirSync(target).map((n) => [n, readFileSync(join(target, n)).toString('base64')]));
+      expect(() => applyBackup(dir, target), last).toThrow(/b\.txt 缺失或和清单记的哈希对不上/);
+      expect(Object.fromEntries(readdirSync(target).map((n) => [n, readFileSync(join(target, n)).toString('base64')])), last).toEqual(before);
+    }
+  });
 });
