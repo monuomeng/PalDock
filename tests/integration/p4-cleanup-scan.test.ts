@@ -133,11 +133,11 @@ describe('P4-17 工作树清理·只读盘点和四类判定', () => {
     expect(snapshot(repo, dirs)).toBe(before);
   });
 
-  it('分类规则（纯函数）：保留优先；未提交改动或 stash 先于独有提交；目录不在了只需 prune', () => {
+  it('分类规则（纯函数）：保留优先；未提交改动或 stash 先于独有提交；目录不在了只需注销这一条登记', () => {
     const base = { keepReason: null, files: [], stashes: 0, uniqueCommits: 0, ignored: 0, missing: false, branch: 'b' };
     expect(classify({ ...base, keepReason: '你标了保留', stashes: 2 }).category).toBe('keep');
     expect(classify({ ...base, stashes: 1, uniqueCommits: 3 })).toEqual({ category: 'dirty', reasons: ['分支 b 有 1 个 stash', '另外分支上有 3 个别处没有的提交'] });
-    expect(classify({ ...base, missing: true }).reasons[0]).toContain('worktree prune');
+    expect(classify({ ...base, missing: true }).reasons[0]).toBe('目录已经不在了，git 里还登记着：只需注销这一条登记');
     expect(classify({ ...base, branch: null }).reasons.at(-1)).toContain('分离的 HEAD');
   });
 });

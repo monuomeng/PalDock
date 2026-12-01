@@ -8,10 +8,21 @@
  * 6. 备份失败保住原目录 → 复制第二个文件时出错：原工作树、文件、登记都在，结果写「备份未完成，已保留」。
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
-import { backupDirName, currentFingerprint, rescueBranchName, STAGED_KEEP_REASON, WorktreeCleanupService } from '@paldock/application';
+import { join } from 'node:path';
+import {
+  applyBackup,
+  BACKUP_MANIFEST,
+  BACKUP_PAYLOAD,
+  backupDirName,
+  currentFingerprint,
+  readBackupManifest,
+  rescueBranchName,
+  STAGED_KEEP_REASON,
+  unsupportedChanges,
+  WorktreeCleanupService,
+} from '@paldock/application';
 import type { CleanupAction, CleanupRecord, MainSessionRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -68,23 +79,52 @@ const branchAt = (repo: string, name: string) => git(repo, 'for-each-ref', '--fo
 const decideAll = (cleanup: WorktreeCleanupService, record: CleanupRecord, picks: [string, CleanupAction][]) =>
   cleanup.decide(record.id, record.version, picks.map(([path, action]) => ({ path: itemAt(record, path).path, action })));
 
-/** 工作区里所有文件（不含 .git）：相对路径 → 内容。 */
-function filesOf(dir: string): Map<string, string> {
-  const out = new Map<string, string>();
-  const walk = (d: string) => {
-    for (const e of readdirSync(d, { withFileTypes: true })) {
-      if (e.name === '.git') continue;
-      const p = join(d, e.name);
-      if (e.isDirectory()) walk(p);
-      else out.set(relative(dir, p).replace(/\\/g, '/'), readFileSync(p, 'utf8'));
-    }
-  };
-  walk(dir);
-  return out;
+/** 清理前的工作树快照：git status --porcelain=v1 -z，以及所有已跟踪和未跟踪（不含被忽略）文件的相对路径 → 逐字节内容。 */
+function treeOf(dir: string): { status: string; files: Map<string, string> } {
+  const status = git(dir, 'status', '--porcelain=v1', '-z', '--untracked-files=all');
+  const files = new Map<string, string>();
+  for (const rel of git(dir, 'ls-files', '-z', '-c', '-o', '--exclude-standard').split('\0').filter(Boolean)) {
+    const full = join(dir, rel);
+    if (existsSync(full) && statSync(full).isFile()) files.set(rel, readFileSync(full).toString('base64'));
+  }
+  return { status, files: new Map([...files].sort(([x], [y]) => (x < y ? -1 : 1))) };
 }
 
+/**
+ * 往返校验（Willem 指定的验收口径）：从备份清单里的原 HEAD 新建一个工作树（只在测试的临时仓库里），
+ * 按清单把 payload 覆盖回去、执行删除项，再和清理前的快照比：status 一致，文件路径集合和逐字节内容一致。
+ */
+function roundTrip(repo: string, backupDir: string, before: { status: string; files: Map<string, string> }, label: string) {
+  const manifest = readBackupManifest(backupDir);
+  expect(manifest.head, label).toMatch(/^[0-9a-f]{40}$/);
+  const target = at('restored', `${label}-${Math.random().toString(36).slice(2, 8)}`);
+  git(repo, 'worktree', 'add', '-q', '--detach', target, manifest.head!);
+  applyBackup(backupDir, target);
+  const after = treeOf(target);
+  expect([...after.files.keys()], label).toEqual([...before.files.keys()]);
+  expect(after.files, label).toEqual(before.files);
+  expect(after.status, label).toBe(before.status);
+}
+
+const backupOf = (record: CleanupRecord, path: string) =>
+  join(at('data'), 'cleanup-backups', record.id, backupDirName(record.scan.items.indexOf(itemAt(record, path)), itemAt(record, path).path));
+
+/** 这台机器能不能建符号链接（Windows 没开开发者模式时不能）。 */
+const canSymlink = (() => {
+  const d = mkdtempSync(join(tmpdir(), 'paldock-link-'));
+  try {
+    writeFileSync(join(d, 'a'), 'a');
+    symlinkSync(join(d, 'a'), join(d, 'b'));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+})();
+
 describe('P4-17 工作树清理·复核后的安全修正', () => {
-  it('同名工作树 A/dev、B/dev 同批「备份后删」：各有独立备份目录；从两份备份分别还原，逐文件（相对路径 + 内容）和原件一致', async () => {
+  it('同名工作树 A/dev、B/dev 同批「备份后删」：各有独立备份目录；往返校验——从原 HEAD 和各自备份重建，和清理前一致', async () => {
     const { repo, cleanup, add, propose } = await setup();
     const a = add('A/dev', 'dev-a');
     const b = add('B/dev', 'dev-b');
@@ -92,7 +132,7 @@ describe('P4-17 工作树清理·复核后的安全修正', () => {
     write(join(a, 'README.md'), '# snake\nA 改的\n');
     write(join(b, 'src', 'same.js'), 'export const who = "B";\n');
     write(join(b, 'README.md'), '# snake\nB 改的\n');
-    const originals = new Map([a, b].map((p) => [p, { files: filesOf(p), status: git(p, 'status', '--porcelain') }]));
+    const before = new Map([a, b].map((p) => [p, treeOf(p)]));
 
     const record = await propose();
     expect(itemAt(record, a).category).toBe('dirty');
@@ -104,24 +144,55 @@ describe('P4-17 工作树清理·复核后的安全修正', () => {
     expect(resultAt(done, a).state).toBe('done');
     expect(resultAt(done, b).state).toBe('done');
     expect(existsSync(a) || existsSync(b)).toBe(false);
-
-    const backupOf = (p: string) => join(at('data'), 'cleanup-backups', record.id, backupDirName(record.scan.items.indexOf(itemAt(record, p)), itemAt(record, p).path));
-    expect(backupOf(a)).not.toBe(backupOf(b));
-    for (const [p, branch] of [
-      [a, 'dev-a'],
-      [b, 'dev-b'],
-    ] as const) {
-      // 还原：从分支重新检出一个工作树，把备份里的文件按 manifest 放回去
-      const restored = at('restored', branch);
-      git(repo, 'worktree', 'add', '-q', restored, branch);
-      const manifest = JSON.parse(readFileSync(join(backupOf(p), 'manifest.json'), 'utf8')) as { files: { path: string; sha256: string }[] };
-      for (const f of manifest.files) write(join(restored, f.path), readFileSync(join(backupOf(p), f.path), 'utf8'));
-      expect(filesOf(restored), branch).toEqual(originals.get(p)!.files);
-      expect(git(restored, 'status', '--porcelain'), branch).toBe(originals.get(p)!.status);
-    }
+    expect(backupOf(record, a)).not.toBe(backupOf(record, b));
+    roundTrip(repo, backupOf(record, a), before.get(a)!, 'A-dev');
+    roundTrip(repo, backupOf(record, b), before.get(b)!, 'B-dev');
   });
 
-  it('备份失败保住原目录：复制第二个文件时出错，原工作树、文件、登记、分支都在，结果写「备份未完成，已保留」', async () => {
+  it('用户自己有 manifest.json 和 paldock-backup.json：放在 payload/ 里原样保住，清单在同级不覆盖；往返校验一致', async () => {
+    const { repo, cleanup, add, propose } = await setup();
+    const wt = add('names', 'names');
+    write(join(wt, 'manifest.json'), '{ "mine": true, "note": "用户自己的清单" }\n');
+    write(join(wt, 'paldock-backup.json'), '{ "mine": "也是用户的" }\n');
+    write(join(wt, 'payload', 'x.txt'), '用户自己的 payload 目录\n');
+    write(join(wt, 'README.md'), '# snake\n改了\n');
+    const before = treeOf(wt);
+    const record = await propose();
+    const done = await decideAll(cleanup, record, [[wt, 'backup_remove']]);
+    expect(resultAt(done, wt).state).toBe('done');
+    const dir = backupOf(record, wt);
+    expect(readFileSync(join(dir, BACKUP_PAYLOAD, 'manifest.json'), 'utf8')).toBe('{ "mine": true, "note": "用户自己的清单" }\n');
+    expect(readFileSync(join(dir, BACKUP_PAYLOAD, 'paldock-backup.json'), 'utf8')).toBe('{ "mine": "也是用户的" }\n');
+    expect(readBackupManifest(dir).version).toBe(1);
+    expect(readdirSync(dir).sort()).toEqual([BACKUP_MANIFEST, BACKUP_PAYLOAD].sort());
+    roundTrip(repo, dir, before, 'names');
+  });
+
+  it('只删除文件、删除与修改与新增并存：清单逐项记 added / modified / deleted，只有删除也照常备份；往返校验一致（删掉的不会重新出现）', async () => {
+    const { repo, cleanup, add, propose } = await setup();
+    const only = add('only-delete', 'only-delete');
+    rmSync(join(only, 'README.md'));
+    const mixed = add('mixed', 'mixed');
+    rmSync(join(mixed, '.gitignore'));
+    write(join(mixed, 'README.md'), '# snake\n改了\n');
+    write(join(mixed, 'src', 'new.js'), 'export const fresh = 1;\n');
+    const before = new Map([only, mixed].map((p) => [p, treeOf(p)]));
+    const record = await propose();
+    expect(itemAt(record, only).category).toBe('dirty');
+    const done = await decideAll(cleanup, record, [
+      [only, 'backup_remove'],
+      [mixed, 'backup_remove'],
+    ]);
+    expect(resultAt(done, only).state).toBe('done');
+    expect(resultAt(done, mixed).state).toBe('done');
+    expect(readBackupManifest(backupOf(record, only)).entries).toEqual([{ path: 'README.md', state: 'deleted' }]);
+    const entries = readBackupManifest(backupOf(record, mixed)).entries.map((e) => `${e.path}:${e.state}`).sort();
+    expect(entries).toEqual(['.gitignore:deleted', 'README.md:modified', 'src/new.js:added']);
+    roundTrip(repo, backupOf(record, only), before.get(only)!, 'only-delete');
+    roundTrip(repo, backupOf(record, mixed), before.get(mixed)!, 'mixed');
+  });
+
+  it('备份失败保住原目录：复制第二个文件时出错，原工作树和清理前一致、登记和分支都在，结果写「备份未完成，已保留」', async () => {
     let copies = 0;
     const { repo, cleanup, add, propose } = await setup((from, to) => {
       copies += 1;
@@ -131,17 +202,101 @@ describe('P4-17 工作树清理·复核后的安全修正', () => {
     const wt = add('half', 'half');
     write(join(wt, 'a.js'), 'export const a = 1;\n');
     write(join(wt, 'b.js'), 'export const b = 2;\n');
+    const before = treeOf(wt);
     const record = await propose();
     const done = await decideAll(cleanup, record, [[wt, 'backup_remove']]);
     expect(resultAt(done, wt).state).toBe('skipped');
     expect(resultAt(done, wt).note).toMatch(/^备份未完成，已保留（.*模拟磁盘写满.*）$/);
-    expect(readFileSync(join(wt, 'a.js'), 'utf8')).toBe('export const a = 1;\n');
-    expect(readFileSync(join(wt, 'b.js'), 'utf8')).toBe('export const b = 2;\n');
+    expect(treeOf(wt)).toEqual(before);
     expect(registered(repo)).toContain(norm(wt));
     expect(branchAt(repo, 'half')).not.toBe('');
   });
 
-  it('暂存改动一律保留：盘点时有（先暂存 A 再改成 B）归入保留、绕过界面传「备份后删」被拒；预览后才 git add 的，宿主执行前强制保留', async () => {
+  it('白名单外的状态一律保留（真实仓库）：未合并冲突、重命名、子模块改动、嵌套仓库目录、符号链接；直接传「备份后删」也保留', async () => {
+    const { repo, cleanup, add, propose } = await setup();
+    // 未合并冲突：两边都改 README.md
+    const conflict = add('conflict', 'conflict');
+    write(join(conflict, 'README.md'), '# snake\n分支这边\n');
+    git(conflict, 'add', '-A');
+    commit(conflict, 'ours');
+    write(join(repo, 'README.md'), '# snake\nmain 那边\n');
+    git(repo, 'add', '-A');
+    commit(repo, 'theirs');
+    try {
+      git(conflict, '-c', 'user.name=t', '-c', 'user.email=t@t', 'merge', '-q', 'main');
+    } catch {
+      // 冲突：merge 返回非零是预期的
+    }
+    // 重命名（git mv）
+    const renamed = add('renamed', 'renamed');
+    git(renamed, 'mv', 'README.md', 'README2.md');
+    // 子模块改动：子模块里的已跟踪文件改了
+    const lib = at('lib-src');
+    mkdirSync(lib);
+    git(lib, 'init', '-q', '-b', 'main');
+    write(join(lib, 'lib.txt'), 'v1\n');
+    git(lib, 'add', '-A');
+    commit(lib, 'lib');
+    const withSub = add('with-sub', 'with-sub');
+    git(withSub, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'lib');
+    commit(withSub, 'add lib');
+    write(join(withSub, 'lib', 'lib.txt'), 'v2\n');
+    // 嵌套的仓库目录（未跟踪）
+    const nested = add('nested', 'nested');
+    git(join(nested), 'init', '-q', 'inner');
+    write(join(nested, 'inner', 'x.txt'), 'x\n');
+    // 符号链接（机器支持时）
+    const linked = canSymlink ? add('linked', 'linked') : null;
+    if (linked) symlinkSync(join(linked, 'README.md'), join(linked, 'link.md'));
+
+    const record = await propose();
+    const expectKeep = (wt: string, reason: RegExp) => {
+      const item = itemAt(record, wt);
+      expect(item.category, wt).toBe('keep');
+      expect(item.reasons[0], wt).toMatch(/^有 \d+ 处改动的状态本版备份不支持（/);
+      expect(item.reasons[0], wt).toMatch(reason);
+    };
+    expectKeep(conflict, /README\.md：未合并的冲突/);
+    expectKeep(renamed, /重命名或复制/);
+    expectKeep(withSub, /lib：(子模块改动|不是普通文件)/);
+    expectKeep(nested, /inner\/：不是普通文件/);
+    if (linked) expectKeep(linked, /link\.md：符号链接/);
+
+    const all = [conflict, renamed, withSub, nested, ...(linked ? [linked] : [])];
+    const before = new Map(all.map((wt) => [wt, treeOf(wt)]));
+    const done = await decideAll(cleanup, record, all.map((wt) => [wt, 'backup_remove'] as [string, CleanupAction]));
+    for (const wt of all) {
+      expect(resultAt(done, wt).state, wt).toBe('kept');
+      expect(treeOf(wt), wt).toEqual(before.get(wt));
+    }
+  });
+
+  it('白名单外的状态（构造输入）：类型变化、权限变化、子模块、符号链接、不是普通文件、无法读取、未合并、重命名都识别出来；白名单内的不报', () => {
+    const status = ['UU conflict.txt', 'AA both.txt', ' T typed', 'R  new.txt', 'old.txt', ' M exec.sh', ' M sub', ' M plain.txt', '?? added.txt', ' D gone.txt', ''].join('\0');
+    const raw = [':100644 100755 aaa bbb M', 'exec.sh', ':160000 160000 ccc ddd M', 'sub', ':100644 100644 eee fff M', 'plain.txt', ':100644 120000 ggg hhh T', 'typed', ''].join('\0');
+    const contents = new Map<string, string | null>([
+      ['plain.txt', 'f'.repeat(64)],
+      ['added.txt', 'e'.repeat(64)],
+      ['gone.txt', null],
+      ['link.md', 'link:README.md'],
+      ['dir/', 'not-a-file'],
+      ['locked.bin', 'unreadable'],
+    ]);
+    const found = Object.fromEntries(unsupportedChanges(status, raw, contents).map((u) => [u.path, u.reason]));
+    expect(found).toEqual({
+      'conflict.txt': '未合并的冲突',
+      'both.txt': '未合并的冲突',
+      typed: '类型变化（例如文件和符号链接互换）',
+      'new.txt': '重命名或复制',
+      'exec.sh': '权限变化（100644 → 100755，例如可执行位）',
+      sub: '子模块改动',
+      'link.md': '符号链接',
+      'dir/': '不是普通文件（目录或嵌套的仓库）',
+      'locked.bin': '无法读取',
+    });
+  });
+
+  it('暂存改动一律保留：盘点时有（先暂存 A 再改成 B）归入保留、绕过界面直接传「备份后删」也保留；预览后才 git add 的，宿主执行前强制保留', async () => {
     const { cleanup, add, propose } = await setup();
     const early = add('staged-early', 'staged-early');
     write(join(early, 'README.md'), '# snake\n版本 A\n');

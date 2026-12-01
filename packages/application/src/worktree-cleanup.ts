@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
   CLEANUP_CHOICES,
   CodedError,
@@ -15,7 +15,7 @@ import {
   type StorePort,
 } from '@paldock/contracts';
 import { taskMachine } from '@paldock/domain';
-import { git } from './git.js';
+import { git, gitInput } from './git.js';
 import { errorText } from './util.js';
 
 /**
@@ -70,8 +70,8 @@ export function parseStatus(out: string): { changed: { path: string; state: Clea
     else if (code === '??') changed.push({ path, state: 'untracked' });
     else changed.push({ path, state: code.includes('D') ? 'deleted' : 'modified' });
     if (code !== '!!' && code !== '??' && code[0] !== ' ') staged.push(path);
-    // 重命名 / 复制后面跟着原路径
-    if (code[0] === 'R' || code[0] === 'C') i++;
+    // 重命名 / 复制后面跟着原路径（第二列是 R / C 也一样：intent-to-add 加删除会被识别成工作区里的重命名）
+    if ('RC'.includes(code[0]!) || 'RC'.includes(code[1]!)) i++;
   }
   return { changed, ignored, staged };
 }
@@ -99,7 +99,10 @@ export function classify(input: {
 }): { category: CleanupCategory; reasons: string[] } {
   const reasons: string[] = [];
   if (input.keepReason) return { category: 'keep', reasons: [input.keepReason] };
-  if (input.missing) return { category: 'clean', reasons: ['目录已经不在了，git 里还登记着：只需清掉登记（worktree prune）'] };
+  if (input.missing && !input.branch && input.uniqueCommits > 0) {
+    return { category: 'keep', reasons: [`目录已经不在了，但分离的 HEAD 上有 ${input.uniqueCommits} 个提交只靠这条登记引用，注销会让它们被 git 回收：保留登记`] };
+  }
+  if (input.missing) return { category: 'clean', reasons: ['目录已经不在了，git 里还登记着：只需注销这一条登记'] };
   const unique = input.files.filter((f) => f.unique);
   if (input.files.length > 0 || input.stashes > 0) {
     if (unique.length > 0) reasons.push(`有 ${unique.length} 个未提交的文件在别处找不到（唯一一份）：${unique.slice(0, 5).map((f) => f.path).join('、')}${unique.length > 5 ? ' 等' : ''}`);
@@ -151,22 +154,55 @@ const SENSITIVE_IGNORED: readonly [RegExp, string][] = [
   [/^(?:credentials|secrets?)(?:\.|$)/i, '凭据'],
 ];
 
-/** 一个被忽略文件（相对工作树、/ 分隔）为什么要保护；能重建的返回 null。 */
-export function ignoredVerdict(path: string): string | null {
+/**
+ * 一个被忽略文件（相对工作树、/ 分隔）为什么要保护；能重建的返回 null。
+ * root：这个文件最浅的被忽略的上级目录（例如 node_modules/、packages/a/dist/；文件自己被忽略、没有被忽略的上级目录时为 null）。
+ * 给了 root 时，只有 root 本身是白名单里的产物目录才算能重建（2026-12-01 反例：private/ 里恰好有个子目录叫 out，不能因此算产物）；
+ * 不给 root（旧调用）按路径里任何一级目录名判断。
+ */
+export function ignoredVerdict(path: string, root?: string | null): string | null {
   const parts = path.split('/').filter(Boolean);
   const name = parts.at(-1) ?? path;
   if (/^(?:Thumbs\.db)$/i.test(name)) return null;
   for (const [pattern, reason] of SENSITIVE_IGNORED) if (pattern.test(name)) return reason;
-  if (parts.slice(0, -1).some((p) => REBUILDABLE_DIRS.has(p)) || REBUILDABLE_DIRS.has(name) || REBUILDABLE_FILE.test(name)) return null;
+  if (REBUILDABLE_FILE.test(name)) return null;
+  if (root !== undefined) {
+    const top = root?.replace(/\/+$/, '').split('/').at(-1);
+    return top && REBUILDABLE_DIRS.has(top) ? null : '无法判断用途，不能确定能否重建';
+  }
+  if (parts.slice(0, -1).some((p) => REBUILDABLE_DIRS.has(p)) || REBUILDABLE_DIRS.has(name)) return null;
   return '无法判断用途，不能确定能否重建';
 }
 
+/** rel 的上级目录里第一个是符号链接 / junction 的（相对路径）；没有返回 null。 */
+export function linkAncestor(root: string, rel: string): string | null {
+  const parts = rel.split('/').filter(Boolean);
+  for (let i = 1; i < parts.length; i++) {
+    const prefix = parts.slice(0, i).join('/');
+    try {
+      if (lstatSync(join(root, prefix)).isSymbolicLink()) return prefix;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** 展开后的被忽略文件：links 是其中的符号链接 / junction，roots 是每个文件最浅的被忽略上级目录。 */
+export interface IgnoredSet {
+  files: string[];
+  truncated: boolean;
+  links?: string[];
+  roots?: Record<string, string | null>;
+}
+
 /**
- * git status --ignored 对整个被忽略的目录只报目录名（例如 config/），这里只读地展开成一个个文件（不跟随链接），
- * 超过上限就停下并标 truncated。返回相对工作树、/ 分隔的路径，排好序。
+ * git status --ignored 有时只报目录名（例如 config/），这里只读地展开成一个个文件（不跟随链接），
+ * 超过上限就停下并标 truncated。返回相对工作树、/ 分隔的路径，排好序；符号链接和 junction 另记在 links 里。
  */
-export function expandIgnored(root: string, entries: readonly string[], limit = IGNORED_EXPAND_LIMIT): { files: string[]; truncated: boolean } {
+export function expandIgnored(root: string, entries: readonly string[], limit = IGNORED_EXPAND_LIMIT): IgnoredSet {
   const files: string[] = [];
+  const links: string[] = [];
   let truncated = false;
   const walk = (rel: string) => {
     if (truncated) return;
@@ -177,34 +213,78 @@ export function expandIgnored(root: string, entries: readonly string[], limit = 
     } catch {
       return;
     }
-    if (stat.isDirectory()) {
+    // Windows 上 junction 用 lstat 看也是符号链接：不跟进去，单独记下
+    if (stat.isSymbolicLink()) {
+      links.push(rel);
+      files.push(rel);
+    } else if (stat.isDirectory()) {
       for (const child of readdirSync(full)) {
         walk(rel ? `${rel}/${child}` : child);
         if (truncated) return;
       }
     } else {
       files.push(rel);
-      if (files.length > limit) truncated = true;
     }
+    if (files.length > limit) truncated = true;
   };
-  for (const entry of entries) walk(entry.replace(/\\/g, '/').replace(/\/+$/, ''));
-  return { files: files.sort(), truncated };
+  for (const entry of entries) {
+    const rel = entry.replace(/\\/g, '/').replace(/\/+$/, '');
+    // git 会顺着 junction 往里列（例如 node_modules 是 junction 时报 node_modules/p.txt）：上级目录是链接的，记链接本身，不往里走
+    const via = linkAncestor(root, rel);
+    if (via) {
+      if (!links.includes(via)) {
+        links.push(via);
+        files.push(via);
+      }
+      continue;
+    }
+    walk(rel);
+  }
+  return { files: [...new Set(files)].sort(), truncated, links: links.sort() };
 }
 
-/** 被忽略的文件里要保护的（敏感、本地、无法判断用途）和能重建的各有多少。 */
-export function reviewIgnored(expanded: { files: readonly string[]; truncated: boolean }): { protect: { path: string; reason: string }[]; total: number; rebuildable: number } {
+/** 被忽略的文件里要保护的（敏感、本地、无法判断用途、链接）和能重建的各有多少。 */
+export function reviewIgnored(expanded: IgnoredSet): { protect: { path: string; reason: string }[]; total: number; rebuildable: number } {
   const protect: { path: string; reason: string }[] = [];
+  const links = new Set(expanded.links ?? []);
   for (const path of expanded.files) {
-    const reason = ignoredVerdict(path);
+    // 被忽略的符号链接 / junction：git worktree remove 会顺着 junction 删到工作树外面（2026-12-01 反例），一律保留
+    const reason = links.has(path) ? '符号链接或 junction，删除时可能删到工作树外面' : ignoredVerdict(path, expanded.roots ? (expanded.roots[path] ?? null) : undefined);
     if (reason) protect.push({ path, reason });
   }
   if (expanded.truncated) protect.unshift({ path: '（太多，没有逐个看）', reason: `被忽略的文件超过 ${IGNORED_EXPAND_LIMIT} 个，无法逐个判断` });
   return { protect: protect.slice(0, IGNORED_SHOW_LIMIT), total: protect.length, rebuildable: expanded.files.length - (protect.length - (expanded.truncated ? 1 : 0)) };
 }
 
-/** 一个工作树现在的被忽略文件（展开后）。 */
-function ignoredNow(path: string, statusOut: string): { files: string[]; truncated: boolean } {
-  return expandIgnored(path, parseStatus(statusOut).ignored);
+/** 每个被忽略文件最浅的被忽略上级目录（只读：git check-ignore --stdin，目录带结尾的 /）。 */
+async function ignoreRoots(worktree: string, files: readonly string[]): Promise<Record<string, string | null>> {
+  const prefixes = new Set<string>();
+  for (const file of files) {
+    const parts = file.split('/');
+    for (let i = 1; i < parts.length; i++) prefixes.add(`${parts.slice(0, i).join('/')}/`);
+  }
+  const ignoredDirs = new Set<string>();
+  if (prefixes.size > 0) {
+    const out = await gitInput(worktree, ['--no-optional-locks', 'check-ignore', '-z', '--stdin'], `${[...prefixes].join('\0')}\0`).catch(() => '');
+    for (const p of out.split(/\0|\r?\n/).filter(Boolean)) ignoredDirs.add(p.replace(/\\/g, '/'));
+  }
+  const roots: Record<string, string | null> = {};
+  for (const file of files) {
+    const parts = file.split('/');
+    let found: string | null = null;
+    for (let i = 1; i < parts.length && !found; i++) {
+      const prefix = `${parts.slice(0, i).join('/')}/`;
+      if (ignoredDirs.has(prefix)) found = prefix;
+    }
+    roots[file] = found;
+  }
+  return roots;
+}
+
+/** 一个工作树现在的被忽略文件（展开后，带链接和每个文件最浅的被忽略上级目录）。 */
+async function ignoredNow(path: string, statusOut: string): Promise<IgnoredSet> {
+  const expanded = expandIgnored(path, parseStatus(statusOut).ignored);
+  return { ...expanded, roots: expanded.truncated ? {} : await ignoreRoots(path, expanded.files) };
 }
 
 const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
@@ -219,18 +299,86 @@ function digestOf(full: string): string | null {
   }
   if (stat.isSymbolicLink()) return `link:${readlinkSync(full)}`;
   if (!stat.isFile()) return 'not-a-file';
-  return sha256(readFileSync(full));
+  try {
+    return sha256(readFileSync(full));
+  } catch {
+    return 'unreadable';
+  }
+}
+
+/**
+ * 备份只支持经往返测试覆盖的状态（2026-12-01 Willem 定的白名单）：未跟踪新增、已跟踪修改、已跟踪删除（含二者并存）。
+ * 其余一律保留整个工作树并写原因：未合并冲突、类型变化、重命名 / 复制、可执行位等权限变化、子模块改动、符号链接、
+ * 不是普通文件（目录、嵌套仓库）、无法读取的文件。
+ * status：git status --porcelain=v1 -z；diffRaw：git diff --raw -z --no-renames（工作区对暂存区）；contents：改动文件此刻的内容哈希。
+ */
+export function unsupportedChanges(status: string, diffRaw: string, contents: ReadonlyMap<string, string | null>, lsFilesV = ''): { path: string; reason: string }[] {
+  const found = new Map<string, string>();
+  const note = (path: string, reason: string) => void (found.has(path) || found.set(path, reason));
+  const entries = status.split('\0');
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (entry.length < 4) continue;
+    const code = entry.slice(0, 2);
+    const path = entry.slice(3);
+    if (['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'].includes(code)) note(path, '未合并的冲突');
+    else if (code.includes('T')) note(path, '类型变化（例如文件和符号链接互换）');
+    else if ('RC'.includes(code[0]!) || 'RC'.includes(code[1]!)) note(path, '重命名或复制');
+    else if (code === ' A') note(path, 'intent-to-add（git add -N），还原后标记会丢');
+    if ('RC'.includes(code[0]!) || 'RC'.includes(code[1]!)) i++;
+  }
+  const raw = diffRaw.split('\0');
+  for (let i = 0; i + 1 < raw.length; i++) {
+    const meta = raw[i]!;
+    if (!meta.startsWith(':')) continue;
+    const [oldMode, newMode] = meta.slice(1).split(' ');
+    const path = raw[++i]!;
+    if (oldMode === '160000' || newMode === '160000') note(path, '子模块改动');
+    else if (oldMode === '120000' || newMode === '120000') note(path, '符号链接');
+    else if (oldMode !== newMode && oldMode !== '000000' && newMode !== '000000') note(path, `权限变化（${oldMode} → ${newMode}，例如可执行位）`);
+  }
+  // git ls-files -v -z：小写标记是 assume-unchanged，S 是 skip-worktree；这类文件的改动 git status 看不见，备份会漏掉
+  for (const line of lsFilesV.split('\0')) {
+    if (line.length < 3) continue;
+    const tag = line[0]!;
+    const path = line.slice(2);
+    if (tag === 'S') note(path, 'skip-worktree 标记（改动 git status 看不见）');
+    else if (tag !== tag.toUpperCase()) note(path, 'assume-unchanged 标记（改动 git status 看不见）');
+  }
+  for (const [path, digest] of contents) {
+    if (digest?.startsWith('link:')) note(path, '符号链接');
+    else if (digest === 'not-a-file') note(path, '不是普通文件（目录或嵌套的仓库）');
+    else if (digest === 'unreadable') note(path, '无法读取');
+  }
+  return [...found].map(([path, reason]) => ({ path, reason }));
+}
+
+/** 不支持的状态写成一句依据。 */
+const unsupportedText = (list: readonly { path: string; reason: string }[]) =>
+  `有 ${list.length} 处改动的状态本版备份不支持（${list.slice(0, 3).map((u) => `${u.path}：${u.reason}`).join('、')}${list.length > 3 ? ' 等' : ''}）`;
+
+/** 读一个工作树此刻不支持备份的改动（只读）。 */
+async function unsupportedNow(path: string, status: string): Promise<{ path: string; reason: string }[]> {
+  const [diffRaw, lsFilesV] = await Promise.all([
+    readGit(path, ['diff', '--raw', '-z', '--no-renames']).catch(() => ''),
+    readGit(path, ['ls-files', '-v', '-z']).catch(() => ''),
+  ]);
+  const changed = parseStatus(status).changed;
+  // 上级目录是符号链接 / junction 的改动：按链接处理（内容在工作树外面）
+  const contents = new Map(changed.map((f) => [f.path, linkAncestor(path, f.path) ? 'link:ancestor' : digestOf(join(path, f.path))] as const));
+  return unsupportedChanges(status, diffRaw, contents, lsFilesV);
 }
 
 /**
  * 被忽略文件（展开后）的签名，只进指纹、不显示内容：
  * 要保护的（.env、本地配置、无法判断用途的）读内容算哈希；能重建的产物（node_modules 可能有几万个文件）看大小和修改时间。
  */
-export function ignoredSignature(root: string, ignored: { files: readonly string[]; truncated: boolean }): string {
+export function ignoredSignature(root: string, ignored: IgnoredSet): string {
   const hash = createHash('sha256').update(ignored.truncated ? 'truncated\n' : '\n');
+  const links = new Set(ignored.links ?? []);
   for (const rel of ignored.files) {
     const full = join(root, rel);
-    if (ignoredVerdict(rel) !== null) {
+    if (links.has(rel) || ignoredVerdict(rel, ignored.roots ? (ignored.roots[rel] ?? null) : undefined) !== null) {
       hash.update(`${rel}\0${digestOf(full) ?? 'gone'}\n`);
       continue;
     }
@@ -270,7 +418,7 @@ export function fingerprintOf(state: WorktreeState): string {
 }
 
 /** 读快照（全部只读，带 --no-optional-locks）。 */
-async function stateOf(path: string, head: string | null, status: string, stashes: readonly string[], ignored: { files: readonly string[]; truncated: boolean }): Promise<WorktreeState> {
+async function stateOf(path: string, head: string | null, status: string, stashes: readonly string[], ignored: IgnoredSet): Promise<WorktreeState> {
   const [checkedOut, index] = await Promise.all([
     readGit(path, ['symbolic-ref', '-q', 'HEAD']).then((r) => r.trim() || 'detached', () => 'detached'),
     readGit(path, ['ls-files', '-s', '-z']).then(sha256),
@@ -287,7 +435,7 @@ export async function currentState(path: string, branch: string | null): Promise
     readGit(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored']),
     readGit(path, ['stash', 'list']).catch(() => ''),
   ]);
-  return stateOf(path, head, status, stashLinesOf(stashOut, branch), ignoredNow(path, status));
+  return stateOf(path, head, status, stashLinesOf(stashOut, branch), await ignoredNow(path, status));
 }
 
 /** 一个工作树现在的指纹（只读）。 */
@@ -329,21 +477,24 @@ export async function scanWorktrees(repo: string, keep: ReadonlyMap<string, stri
         : (keepOf(entry.path) ?? (entry.locked ? 'git 里标了锁定（worktree lock）' : null));
     // 被忽略的文件展开逐个看（只读）：有敏感、本地或无法判断用途的，保留整个工作树。
     // 本来就保留的不展开（只能选保留，执行时不比指纹），省得把主工作树的依赖目录走一遍。
-    const ignored = fixedKeep || missing ? { files: [], truncated: false } : ignoredNow(entry.path, status);
+    const ignored: IgnoredSet = fixedKeep || missing ? { files: [], truncated: false } : await ignoredNow(entry.path, status);
     const review = reviewIgnored(ignored);
     // 本来就保留的不算快照（只能选保留，执行时不比指纹）
     const state = fixedKeep || missing ? null : await stateOf(entry.path, entry.head, status, stashes, ignored);
     const fingerprint = missing ? 'missing' : state ? fingerprintOf(state) : 'keep';
     const first = review.protect[0];
     const stagedPaths = parsed.staged;
+    const unsupported = fixedKeep || missing ? [] : await unsupportedNow(entry.path, status);
     const keepReason =
       fixedKeep ??
+      (unsupported.length > 0 ? `${unsupportedText(unsupported)}，保留整个工作树` : null) ??
       (stagedPaths.length > 0
         ? `${STAGED_KEEP_REASON}（${stagedPaths.slice(0, 5).join('、')}${stagedPaths.length > 5 ? ` 等 ${stagedPaths.length} 个` : ''}），保留整个工作树`
         : null) ??
       (first ? `有 ${review.total} 个被忽略的文件不能确定能否重建（例如 ${first.path}：${first.reason}），保留整个工作树` : null);
     const files = keepReason || missing ? [] : await Promise.all(parsed.changed.map((f) => fileInfo(repo, entry, f, states, refs, state?.contents.get(f.path) ?? null)));
-    const uniqueCommits = keepReason || missing ? 0 : await uniqueCommitCount(repo, entry, refs);
+    // 目录不在了也要数（分离 HEAD 时这条登记可能是独有提交唯一的引用）
+    const uniqueCommits = keepReason ? 0 : await uniqueCommitCount(repo, entry, refs);
     const { category, reasons } = classify({ keepReason, files, stashes: stashes.length, uniqueCommits, ignored: review.rebuildable, missing, branch: entry.branch });
     items.push({
       path: entry.path,
@@ -412,6 +563,8 @@ export interface CleanupDeps {
   log(message: string): void;
   /** 复制一个文件（默认 copyFileSync）。只给测试注入「复制到一半出错」用。 */
   copyFile?: (from: string, to: string) => void;
+  /** 只给测试注入并发改动用：备份核对完（backed-up）、目录改名到隔离区之后（quarantined）。 */
+  onStage?: (stage: 'backed-up' | 'quarantined', path: string) => void;
 }
 
 /** 备份目录名里用的安全片段：只留字母数字和 . _ -，不以点开头，最长 60。 */
@@ -427,6 +580,84 @@ export function backupDirName(index: number, path: string): string {
   return `${String(index + 1).padStart(2, '0')}-${safeSegment(tail)}-${sha256(norm.toLowerCase()).slice(0, 8)}`;
 }
 
+/** 备份目录里：用户文件放 payload/，PalDock 的清单 paldock-backup.json 放在它的同级（永不同名）。 */
+export const BACKUP_PAYLOAD = 'payload';
+export const BACKUP_MANIFEST = 'paldock-backup.json';
+
+/** 清单里的一项：新增（未跟踪）、修改、删除（未暂存的删除，只记路径和状态）。 */
+export type BackupEntry = { path: string; state: 'added' | 'modified'; sha256: string } | { path: string; state: 'deleted' };
+
+export interface BackupManifest {
+  version: 1;
+  worktree: string;
+  branch: string | null;
+  /** 还原的起点：从这个提交检出，再按清单逐项放回 / 删除。 */
+  head: string | null;
+  entries: BackupEntry[];
+}
+
+export function readBackupManifest(dir: string): BackupManifest {
+  return JSON.parse(readFileSync(join(dir, BACKUP_MANIFEST), 'utf8')) as BackupManifest;
+}
+
+/**
+ * 把一份备份还原到一个从清单 head 检出的工作树里：新增和修改的从 payload/ 复制回去（先核对哈希），删除的删掉。
+ * 给验收和手动恢复用；清理流程本身不调用。
+ */
+export function applyBackup(dir: string, target: string): void {
+  const manifest = readBackupManifest(dir);
+  const base = resolve(target);
+  const inside = (rel: string) => {
+    const to = resolve(base, rel);
+    if (isAbsolute(rel) || /^[A-Za-z]:/.test(rel) || rel.split(/[\\/]/).includes('..') || !to.startsWith(base + sep)) throw new Error(`清单里的路径不在工作树里：${rel}`);
+    return to;
+  };
+  // 先全部检查一遍路径，再动手
+  for (const entry of manifest.entries) inside(entry.path);
+  // 先删：删掉的文件留下的空目录也清掉（例如 src/x.js 删了、原地换成了同名文件 src）
+  for (const entry of manifest.entries.filter((e) => e.state === 'deleted')) {
+    const to = inside(entry.path);
+    rmSync(to, { force: true });
+    for (let d = dirname(to); d !== base && d.startsWith(base + sep); d = dirname(d)) {
+      try {
+        if (readdirSync(d).length > 0) break;
+        rmdirSync(d);
+      } catch {
+        break;
+      }
+    }
+  }
+  for (const entry of manifest.entries) {
+    if (entry.state === 'deleted') continue;
+    const to = inside(entry.path);
+    const from = join(dir, BACKUP_PAYLOAD, entry.path);
+    if (digestOf(from) !== entry.sha256) throw new Error(`备份里的 ${entry.path} 和清单记的哈希对不上`);
+    mkdirSync(dirname(to), { recursive: true });
+    copyFileSync(from, to);
+  }
+}
+
+/**
+ * 清单 vs 工作树（不新建工作树，只比对）：工作树此刻改动的「路径 + 状态」集合和清单完全一致，
+ * 新增和修改的文件逐字节（哈希）等于清单记的、也等于 payload 里的，删除项不在 payload 里。对不上就抛出。
+ */
+export async function verifyBackup(dir: string, worktree: string): Promise<void> {
+  const manifest = readBackupManifest(dir);
+  const now = parseStatus(await readGit(worktree, ['status', '--porcelain=v1', '-z', '--untracked-files=all']));
+  const kind = (state: CleanupFile['state']) => (state === 'untracked' ? 'added' : state);
+  const expected = now.changed.map((f) => `${f.path}\0${kind(f.state)}`).sort();
+  const recorded = manifest.entries.map((e) => `${e.path}\0${e.state}`).sort();
+  if (expected.join('\n') !== recorded.join('\n')) throw new Error('备份清单和工作树此刻的改动对不上');
+  for (const entry of manifest.entries) {
+    const inPayload = join(dir, BACKUP_PAYLOAD, entry.path);
+    if (entry.state === 'deleted') {
+      if (existsSync(inPayload) || existsSync(join(worktree, entry.path))) throw new Error(`${entry.path} 的删除状态对不上`);
+      continue;
+    }
+    if (digestOf(join(worktree, entry.path)) !== entry.sha256 || digestOf(inPayload) !== entry.sha256) throw new Error(`${entry.path} 的备份和原件对不上`);
+  }
+}
+
 /** 分离 HEAD 的恢复分支名：paldock/rescue/<工作树名>-<sha7>。 */
 export const rescueBranchName = (path: string, sha: string) => `paldock/rescue/${safeSegment(basename(path.replace(/\\/g, '/').replace(/\/+$/, '')))}-${sha.slice(0, 7)}`;
 
@@ -440,7 +671,7 @@ async function describeChange(item: CleanupItem): Promise<string> {
   const head = now.head;
   const statusOut = now.status;
   const status = parseStatus(statusOut);
-  const guarded = reviewIgnored(ignoredNow(item.path, statusOut));
+  const guarded = reviewIgnored(await ignoredNow(item.path, statusOut));
   const known = new Map(item.files.map((f) => [f.path, f]));
   const added = status.changed.filter((f) => f.state === 'untracked' && !known.has(f.path)).map((f) => f.path);
   const edited = status.changed.filter((f) => f.state !== 'untracked' && !known.has(f.path)).map((f) => f.path);
@@ -530,9 +761,13 @@ export class WorktreeCleanupService {
       this.deps.publish(events);
       return done;
     }
-    const chosen = new Map(decisions.map((d) => [d.path, d.action]));
+    // 路径写法不同（反斜杠、大小写、结尾斜杠）也认；卡片里没有的路径整张拒绝，免得「保留」被静默忽略
+    const key = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const known = new Set(record.scan.items.map((i) => key(i.path)));
+    for (const d of decisions) if (!known.has(key(d.path))) throw new CodedError('bad_request', `卡片里没有「${d.path}」`);
+    const chosen = new Map(decisions.map((d) => [key(d.path), d.action]));
     const results: CleanupResult[] = record.scan.items.map((item) => {
-      let action = chosen.get(item.path) ?? CLEANUP_CHOICES[item.category].default;
+      let action = chosen.get(key(item.path)) ?? CLEANUP_CHOICES[item.category].default;
       // 「必须保留」的（主工作树、任务在用、有暂存改动、有要保护的被忽略文件……）不管传来什么处置，宿主都按保留执行并写原因
       // （2026-12-01 Willem：绕过界面直接调用清理服务也得到同样结果）；其余类别传了不允许的处置仍整张拒绝
       if (item.category === 'keep') action = 'keep';
@@ -560,12 +795,17 @@ export class WorktreeCleanupService {
   private async execute(id: string, index: number, repo: string, item: CleanupItem, action: CleanupAction): Promise<Pick<CleanupResult, 'state' | 'note'>> {
     if (action === 'keep') return { state: 'kept', note: item.category === 'keep' ? (item.reasons[0] ?? null) : '按你的选择保留' };
     if (item.missing) {
+      // 盘点时不在、现在又回来了（例如被挪走又挪回来）：不能当失效登记处理，保留
+      if (existsSync(item.path)) return { state: 'skipped', note: '盘点时目录不在，现在又出现了，已保留，请重新预览' };
       // 只注销这一条登记（目录已经不在，worktree remove 会清掉它的登记）；不跑仓库级 prune，别的失效登记不受影响
       await git(repo, ['worktree', 'remove', item.path]);
       return { state: 'done', note: '目录已经不在了，注销了 git 里这一条登记' };
     }
-    // 暂存改动由宿主强制保留：不管卡片上选了什么，也不管是盘点时就有还是预览后才 git add 的
-    const staged = parseStatus(await readGit(item.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])).staged;
+    // 白名单外的状态、暂存改动由宿主强制保留：不管卡片上选了什么，也不管是盘点时就有还是预览后才出现的
+    const statusNow = await readGit(item.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+    const unsupported = await unsupportedNow(item.path, statusNow);
+    if (unsupported.length > 0) return { state: 'kept', note: `${unsupportedText(unsupported)}，已保留` };
+    const staged = parseStatus(statusNow).staged;
     if (staged.length > 0) {
       return { state: 'kept', note: `${STAGED_KEEP_REASON}（${staged.slice(0, 5).join('、')}${staged.length > 5 ? ` 等 ${staged.length} 个` : ''}），已保留` };
     }
@@ -584,15 +824,49 @@ export class WorktreeCleanupService {
     const kept = item.branch ? `，分支 ${item.branch} 保留` : rescued ? `，独有提交留在恢复分支 ${rescued}` : '';
     if (action === 'backup_remove') {
       const dir = join(this.deps.dataRoot, 'cleanup-backups', id, backupDirName(index, item.path));
+      // 备份期间别的进程改了工作树：保留并提示重新预览（这次的备份留着，不影响原目录）
+      const changedSince = async (path: string) =>
+        (await currentFingerprint(path, item.branch)) !== item.fingerprint ? `备份期间工作树又有变化（${await describeChange({ ...item, path })}），已保留，请重新预览` : null;
       try {
-        this.backup(item, dir);
+        await this.backup(item, dir);
       } catch (error) {
-        return { state: 'skipped', note: `备份未完成，已保留（${errorText(error)}）` };
+        return { state: 'skipped', note: (await changedSince(item.path)) ?? `备份未完成，已保留（${errorText(error)}）` };
       }
-      // 改动已经完整备份并逐个核对过：删掉目录，再只注销这一条登记（不用 worktree remove --force，不跑仓库级 prune）
-      rmSync(item.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      this.deps.onStage?.('backed-up', item.path);
+      // 删除前对整个工作树再核对一次：和预览指纹比（含被忽略文件），和备份清单比
+      const drift = await changedSince(item.path);
+      if (drift) return { state: 'skipped', note: drift };
+      try {
+        await verifyBackup(dir, item.path);
+      } catch (error) {
+        return { state: 'skipped', note: `删除前核对备份没通过（${errorText(error)}），已保留，请重新预览` };
+      }
+      // 原子改名到同级的隔离名：改名之后再有进程往原路径写，写的是新目录，不会被删；
+      // Windows 上目录里有文件被占用时改名会失败，这时也保留
+      const quarantine = `${item.path.replace(/[\\/]+$/, '')}.paldock-removing-${id.slice(-8)}`;
+      try {
+        renameSync(item.path, quarantine);
+      } catch (error) {
+        return { state: 'skipped', note: `目录正被占用，没能移走（${errorText(error)}），已保留` };
+      }
+      this.deps.onStage?.('quarantined', quarantine);
+      // 隔离后再核对一次（改名前最后一刻的写入也算），对不上就改回原名、保留
+      const late = (await changedSince(quarantine)) ?? (await verifyBackup(dir, quarantine).then(() => null, (error: unknown) => `删除前核对备份没通过（${errorText(error)}），已保留，请重新预览`));
+      if (late) {
+        try {
+          renameSync(quarantine, item.path);
+        } catch (error) {
+          return { state: 'failed', note: `${late}；但没能改回原名，目录在 ${quarantine}（${errorText(error)}），里面的东西都没删` };
+        }
+        return { state: 'skipped', note: late };
+      }
+      // 核对通过：删隔离区，再只注销这一条登记（不用 worktree remove --force，不跑仓库级 prune）
+      rmSync(quarantine, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      if (existsSync(item.path)) {
+        return { state: 'done', note: `改动已备份到 ${dir}，工作树已删；原路径上又出现了一个新目录（不是这次清理的），没有动它，git 里的登记也留着` };
+      }
       await git(repo, ['worktree', 'remove', item.path]);
-      return { state: 'done', note: `未提交的 ${item.files.length} 个文件已备份到 ${dir}；删了工作树${kept}` };
+      return { state: 'done', note: `未提交的 ${item.files.length} 处改动（新增、修改、删除）已备份到 ${dir}（清单 ${BACKUP_MANIFEST}，文件在 ${BACKUP_PAYLOAD}/）；删了工作树${kept}` };
     }
     // 干净的工作树：不加 --force（有改动 git 会拒绝，等于再兜一层底）；被忽略的文件随目录一起删
     await git(repo, ['worktree', 'remove', item.path]);
@@ -602,23 +876,47 @@ export class WorktreeCleanupService {
   }
 
   /**
-   * 备份：先把未提交的文件全部复制到 dir，再逐个核对（相对路径 + 内容哈希，和盘点时的一致），
-   * 最后写 manifest.json（HEAD、分支、每个文件的路径和哈希）。任何一步出错都抛出，调用方保留原目录。
+   * 备份：用户文件按相对路径复制到 dir/payload/，清单写到同级的 paldock-backup.json（二者永不同名）。
+   * 清单逐项记新增、修改、删除（删除只记路径和状态）；只有删除时也建目录、写清单。
+   * 删除原工作树之前自检：重新读原工作树的状态，清单的「路径 + 状态」集合必须和它完全一致，
+   * payload 里每个文件逐字节（哈希）等于原件、也等于盘点时的内容，删除项不在 payload 里。任何一步不对都抛出，调用方保留原目录。
    */
-  private backup(item: CleanupItem, dir: string): void {
+  private async backup(item: CleanupItem, dir: string): Promise<void> {
     const copy = this.deps.copyFile ?? ((from: string, to: string) => copyFileSync(from, to));
-    const files = item.files.filter((f) => f.state !== 'deleted');
-    for (const f of files) {
-      mkdirSync(dirname(join(dir, f.path)), { recursive: true });
-      copy(join(item.path, f.path), join(dir, f.path));
+    const payload = join(dir, BACKUP_PAYLOAD);
+    // 只有删除改动时也要建目录、写清单（删除也是要还原的改动）
+    mkdirSync(payload, { recursive: true });
+    const entries: BackupEntry[] = [];
+    for (const f of item.files) {
+      if (f.state === 'deleted') {
+        if (existsSync(join(item.path, f.path))) throw new Error(`${f.path} 盘点时是删除，现在又出现了`);
+        entries.push({ path: f.path, state: 'deleted' });
+        continue;
+      }
+      mkdirSync(dirname(join(payload, f.path)), { recursive: true });
+      copy(join(item.path, f.path), join(payload, f.path));
+      entries.push({ path: f.path, state: f.state === 'untracked' ? 'added' : 'modified', sha256: '' });
     }
-    const manifest = files.map((f) => {
+    const manifest: BackupManifest = { version: 1, worktree: item.path, branch: item.branch, head: item.head, entries };
+    // 用户文件全在 payload/ 里，清单放在它的同级：用户自己的 manifest.json 不会被覆盖
+    writeFileSync(join(dir, BACKUP_MANIFEST), JSON.stringify(manifest, null, 2));
+    // 写完清单后，按最终落盘的备份逐个核对：payload 里的内容和原件、和盘点时一致，删除项不在 payload 里
+    const written = readBackupManifest(dir);
+    for (const [i, entry] of written.entries.entries()) {
+      const f = item.files[i]!;
+      if (entry.path !== f.path) throw new Error(`清单第 ${i + 1} 项对不上（${entry.path}）`);
+      if (entry.state === 'deleted') {
+        if (existsSync(join(payload, entry.path))) throw new Error(`${entry.path} 是删除项，不该在备份里`);
+        continue;
+      }
       const source = digestOf(join(item.path, f.path));
-      const copied = digestOf(join(dir, f.path));
+      const copied = digestOf(join(payload, f.path));
       if (!copied || copied !== source || (f.digest !== undefined && f.digest !== source)) throw new Error(`${f.path} 的备份和原件对不上`);
-      return { path: f.path, sha256: copied };
-    });
-    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ worktree: item.path, branch: item.branch, head: item.head, files: manifest }, null, 2));
+      entry.sha256 = copied;
+    }
+    writeFileSync(join(dir, BACKUP_MANIFEST), JSON.stringify(written, null, 2));
+    if (JSON.stringify(readBackupManifest(dir)) !== JSON.stringify(written)) throw new Error('备份清单写入后读回来对不上');
+    await verifyBackup(dir, item.path);
   }
 
   /** 给分离 HEAD 建恢复分支并核实它指向这个提交；已有同名分支且指向别处就不建，报错。 */

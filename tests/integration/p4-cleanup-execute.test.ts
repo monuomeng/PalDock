@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { backupDirName, McpGateway, WorktreeCleanupService } from '@paldock/application';
+import { BACKUP_PAYLOAD, backupDirName, McpGateway, WorktreeCleanupService } from '@paldock/application';
 import type { CleanupAction, CleanupRecord, MainSessionRecord, PersistentEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -138,7 +138,7 @@ describe('P4-17 工作树清理·确认与执行', () => {
     const unique = result(done, 'old-unique');
     expect(unique.state).toBe('done');
     const index = record.scan.items.indexOf(item(record, 'old-unique'));
-    const backup = join(root, 'data', 'cleanup-backups', record.id, backupDirName(index, item(record, 'old-unique').path), 'src', 'only-here.js');
+    const backup = join(root, 'data', 'cleanup-backups', record.id, backupDirName(index, item(record, 'old-unique').path), BACKUP_PAYLOAD, 'src', 'only-here.js');
     expect(readFileSync(backup, 'utf8')).toBe('export const secretSauce = 42;\n');
     expect(unique.note).toContain('已备份到');
     expect(existsSync(dir('old-unique'))).toBe(false);
