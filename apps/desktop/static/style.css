@@ -195,6 +195,12 @@ button.danger-fill { background: var(--danger); border-color: var(--danger); col
 .message.live pre { font-family: var(--mono); font-size: 13px; }
 .message .question-note { font-size: 12px; color: var(--warn-fg); }
 .composer { border-top: 1px solid var(--border); padding: 12px 24px; display: flex; gap: 10px; align-items: flex-end; }
+/* 明确回复某个问题（2026-12-01）：输入框上方的轻量提示，可以取消；没送达时保留原话，一键转给协调助手 */
+.reply-hint, .undelivered { margin: 0 24px; padding: 6px 10px; border-radius: var(--radius); font-size: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.reply-hint { background: var(--bg); border: 1px solid var(--border); color: var(--muted); }
+.undelivered { border: 1px solid var(--warn-border); color: var(--warn-fg); }
+.reply-hint button, .undelivered button { min-height: 28px; padding: 0 10px; font-size: 12px; }
+.message .reply-question { margin-top: 6px; min-height: 28px; padding: 0 10px; font-size: 12px; }
 .composer textarea { resize: none; border-radius: var(--radius); }
 .composer button { flex-shrink: 0; white-space: nowrap; min-height: 44px; padding: 0 20px; border-radius: var(--radius); }
 .asking { background: var(--bg); border: 1px solid var(--warn-border); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }

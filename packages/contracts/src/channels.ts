@@ -153,6 +153,8 @@ export const CHANNEL_ACTION_KINDS = [
   'question_item',
   /** /sessions 卡片上的「切到」：payload 是会话 ID，点的时候按会话的可见范围重新核对（P4-07，Codex 复核 P2）。 */
   'switch_session',
+  /** 明确回复问题但没送达时的「把这句话发给协调助手」：payload 是原话，点的时候当普通消息交给协调助手（2026-12-01）。 */
+  'forward_to_coordinator',
 ] as const;
 export const ChannelActionKind = z.enum(CHANNEL_ACTION_KINDS);
 export type ChannelActionKind = z.infer<typeof ChannelActionKind>;

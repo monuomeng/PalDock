@@ -308,7 +308,7 @@ describe('文字确认计划（2026-11-27 实测问题 3）', () => {
 });
 
 describe('专业助手问你（2026-11-27 实测问题 4：AskUserQuestion 被当成审批）', () => {
-  it('问题和选项原文转到原对话当作待答问题，不记审批；桌面上回编号就把那个选项交回去，不唤醒协调助手', async () => {
+  it('问题和选项原文转到原对话当作待答问题，不记审批；桌面上点「回复这个问题」回编号就把那个选项交回去，不唤醒协调助手', async () => {
     await setup();
     const { dev } = await startDeveloper(1);
     const answer = dev.askUser([
@@ -324,11 +324,49 @@ describe('专业助手问你（2026-11-27 实测问题 4：AskUserQuestion 被�
     // 不是审批
     expect(approvals()).toHaveLength(0);
 
-    say('2');
+    // 明确回复（桌面问题消息上的「回复这个问题」走 chat.reply → replyToQuestion）
+    expect(coordinator.replyToQuestion(ask.id, '2', null, 'desktop:t1')).toEqual({ status: 'delivered', noticeId: ask.id });
     expect(await answer).toBe('2');
     expect(store.coordinator.getNotice(ask.id)!.answeredAt).not.toBeNull();
     // 只有提计划的那一轮协调助手，答复没有再唤醒它
     expect(runtime.runs.filter(isCoordinatorRun)).toHaveLength(1);
+  });
+
+  it('2026-12-01 ①：挂着专业助手的问题时，普通输入（「盘点全部工作树」）照样交给协调助手，问题继续等着', async () => {
+    await setup();
+    const { dev } = await startDeveloper(1);
+    void dev.askUser([{ question: '函数名用哪个？', options: [{ label: 'slugify' }, { label: 'toSlug' }] }]);
+    const ask = await until(() => store.coordinator.openAsks(main.sessionId)[0], (n) => n !== undefined, '待答问题');
+    const before = runtime.runs.filter(isCoordinatorRun).length;
+    say('盘点全部工作树');
+    const wake = await until(() => runtime.runs.filter(isCoordinatorRun)[before], (r) => r !== undefined, '协调助手被唤醒');
+    expect(wake.request.prompt).toContain('盘点全部工作树');
+    expect(store.coordinator.getNotice(ask.id)!.answeredAt).toBeNull();
+    expect(store.coordinator.openAsks(main.sessionId).map((n) => n.id)).toEqual([ask.id]);
+    wake.succeed('好的，我来安排盘点');
+  });
+
+  it('2026-12-01 ②：明确回复但提问的那次执行已经结束：当场说没送达、保留原话；把原话发给协调助手不用重输', async () => {
+    await setup();
+    const { dev } = await startDeveloper(1);
+    void dev.askUser([{ question: '要不要补 e2e？', options: [] }]);
+    const ask = await until(() => store.coordinator.openAsks(main.sessionId)[0], (n) => n !== undefined, '待答问题');
+    dev.succeed('先交付了');
+    await until(() => store.runs.getRun(dev.request.runId)?.status, (s) => s === 'succeeded', '那次执行结束');
+    const result = coordinator.replyToQuestion(ask.id, '要，补登录页的 e2e', null, 'desktop:t2');
+    expect(result).toMatchObject({ status: 'undelivered', noticeId: ask.id, text: '要，补登录页的 e2e' });
+    // 原对话当场说明，原话保留；问题关掉，不会再被当成在等
+    expect(hostSays().at(-1)).toContain(`Q${ask.id} 的那次执行已经结束，你的这句话没送达：\n「要，补登录页的 e2e」`);
+    expect(hostSays().at(-1)).toContain('把这句话发给协调助手');
+    expect(store.coordinator.openAsks(main.sessionId)).toEqual([]);
+    // 「把这句话发给协调助手」：原话当普通消息交给协调助手
+    const before = runtime.runs.filter(isCoordinatorRun).length;
+    coordinator.send(main.sessionId, (result as { text: string }).text, 'forward-t2');
+    const wake = await until(() => runtime.runs.filter(isCoordinatorRun)[before], (r) => r !== undefined, '协调助手被唤醒');
+    expect(wake.request.prompt).toContain('要，补登录页的 e2e');
+    wake.succeed('收到');
+    // 问题已经答过：再次明确回复是 closed，同样可以转给协调助手
+    expect(coordinator.replyToQuestion(ask.id, '再说一次', null, 'desktop:t3')).toMatchObject({ status: 'closed', text: '再说一次' });
   });
 
   it('叫停后执行器再问：不转给你，直接交回「问不到」', async () => {

@@ -60,6 +60,10 @@ export const button = (label: string, token: string, style: CardButton['style'] 
 export const notice = (title: string, ...lines: string[]) => card(title, 'info', lines);
 export const warning = (title: string, ...lines: string[]) => card(title, 'warning', lines);
 
+/** 明确回复了一个问题但没送达（2026-12-01 Willem 定）：说明原因、保留原话，按钮把这句话原样发给协调助手。 */
+export const undeliveredCard = (title: string, why: string, text: string, token: string): Card =>
+  card(title, 'warning', [why, `你的原话：「${clip(text, 300)}」`], [button('把这句话发给协调助手', token)]);
+
 export function pairingCard(code: string): Card {
   return card('请在电脑上确认绑定', 'warning', [
     '这个账号还没有绑定到 PalDock。',

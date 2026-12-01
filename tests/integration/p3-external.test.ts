@@ -301,7 +301,7 @@ describe('P3 外部消息进主会话', () => {
     expect(store.coordinator.mainSessions(workspaceId)).toHaveLength(1);
   });
 
-  it('对编号问题的回复：引用回复、Q 编号开头、只有一个待答问题，都交回提问方并标为已答', async () => {
+  it('对编号问题的回复：引用回复、Q 编号开头交回提问方并标为已答；只有一个待答问题时普通消息不再当成答复（2026-12-01 Willem 定）', async () => {
     leaveDesk();
     adapter.say('wang', '开始吧');
     const run = await coordRun(1);
@@ -327,7 +327,7 @@ describe('P3 外部消息进主会话', () => {
     r3.succeed('明白');
     await idle();
 
-    // 3. 只有一个待答问题时直接回复
+    // 3. 只有一个待答问题时，普通消息照样交给协调助手（不当成答复），问题继续等着
     const r4run = await (async () => {
       adapter.say('wang', '还有吗');
       return coordRun(4);
@@ -335,19 +335,66 @@ describe('P3 外部消息进主会话', () => {
     const q3 = await ask(r4run, '要不要补 e2e 测试？');
     r4run.succeed('最后一个问题');
     await idle();
-    adapter.say('wang', '要');
-    await cardTitled(`已把你的回复交给协调助手（Q${q3.id}）`);
+    adapter.say('wang', '盘点全部工作树');
+    await cardTitled('收到，已交给协调助手');
     const r5 = await coordRun(5);
-    expect(r5.request.prompt).toContain(`Q${q3.id}（要不要补 e2e 测试？）：\n要`);
+    expect(r5.request.prompt).toContain('盘点全部工作树');
+    expect(r5.request.prompt).not.toContain(`回复了你的问题 Q${q3.id}`);
     r5.succeed('好');
     await idle();
-    // 答复记在提问的会话里，问题都已答、不再外发
+    expect(store.coordinator.getNotice(q3.id)?.answeredAt).toBeNull();
+    // 答复记在提问的会话里；明确回复过的已答，普通消息不算答复
     const messages = store.coordinator.recentMessages(session(), 50).filter((m) => m.role === 'user').map((m) => m.body);
-    expect(messages).toEqual(expect.arrayContaining([`回复 Q${q1.id}：用 cookie`, `回复 Q${q2.id}：30 天`, `回复 Q${q3.id}：要`]));
-    expect(store.coordinator.openQuestionsSentTo(store.channels.activeDirectConversations()[0]!.id)).toEqual([]);
+    expect(messages).toEqual(expect.arrayContaining([`回复 Q${q1.id}：用 cookie`, `回复 Q${q2.id}：30 天`, '盘点全部工作树']));
+    expect(store.coordinator.openQuestionsSentTo(store.channels.activeDirectConversations()[0]!.id).map((n) => n.id)).toEqual([q3.id]);
   });
 
-  it('有多个待答问题又认不出来时，不猜：交给协调助手并附上候选问题', async () => {
+  it('2026-12-01 ① ②（群里）：挂着 Q 时普通消息照样进协调助手、Q 继续等；明确回复没送达时卡片保留原话，按钮一键交给协调助手', async () => {
+    leaveDesk();
+    adapter.groupSay('wang', '/sessions');
+    const [group] = await until(() => channels.listGroups(), (g) => g.length === 1, '群会话');
+    store.channels.setConversation(group!.id, group!.version, { groupAllowed: true, defaultWorkspaceId: workspaceId });
+    const groupCard = (title: string | RegExp) =>
+      until(() => adapter.groupCards().find((c) => (typeof title === 'string' ? c.title === title : title.test(c.title))), (c) => c !== undefined, `群卡片 ${title}`).then((c) => c!);
+    const groupSession = () => store.channels.getConversation(group!.id)!.mainSessionId!;
+    const groupIdle = () => until(() => store.coordinator.runningWake(groupSession()), (w) => w === undefined, '群唤醒结束');
+    adapter.groupSay('wang', '开始吧');
+    const run = await coordRun(1);
+    const asked = run.call('notify_user', { message: '登录页要不要记住我？', question: true }) as { noticeId: number; ref: string };
+    // 问题按升级规则发到你的单聊；群里照样能用 Q 编号明确回复
+    await sentTitled(`协调助手的问题 · ${asked.ref}`);
+    run.succeed('问了一个问题');
+    await groupIdle();
+
+    // ① 直接发新要求：进协调助手，Q 还在等
+    adapter.groupSay('wang', '盘点全部工作树');
+    const r2 = await coordRun(2);
+    expect(r2.request.prompt).toContain('盘点全部工作树');
+    expect(r2.request.prompt).not.toContain(`回复了你的问题 ${asked.ref}`);
+    expect(store.coordinator.getNotice(asked.noticeId)?.answeredAt).toBeNull();
+    r2.succeed('好，我来安排盘点');
+    await groupIdle();
+
+    // 明确回复（Q 编号开头）：送达
+    adapter.groupSay('wang', `${asked.ref} 要`);
+    await groupCard(`已把你的回复交给协调助手（${asked.ref}）`);
+    const r3 = await coordRun(3);
+    expect(r3.request.prompt).toContain(`${asked.ref}（登录页要不要记住我？）：\n要`);
+    r3.succeed('好');
+    await groupIdle();
+
+    // ② 再明确回复同一个问题（已经答过）：卡片说明、保留原话，按钮把原话交给协调助手，不用重输
+    adapter.groupSay('wang', `${asked.ref} 再加一个自动登录`);
+    const missed = await groupCard(`${asked.ref} 已经答过或已结束`);
+    expect(missed.lines).toContain('你的原话：「再加一个自动登录」');
+    const forward = missed.buttons.find((b) => b.label === '把这句话发给协调助手')!;
+    adapter.groupClick('wang', forward.token);
+    const r4 = await coordRun(4);
+    expect(r4.request.prompt).toContain('再加一个自动登录');
+    r4.succeed('收到');
+  });
+
+  it('有多个待答问题时普通消息也只是交给协调助手：不当成答复，也不附候选问题让它猜（2026-12-01 Willem 定）', async () => {
     leaveDesk();
     adapter.say('wang', '开始吧');
     const run = await coordRun(1);
@@ -358,7 +405,8 @@ describe('P3 外部消息进主会话', () => {
     adapter.say('wang', '好的');
     await cardTitled('收到，已交给协调助手');
     const next = await coordRun(2);
-    expect(next.request.prompt).toContain(`这条消息可能是在回答你之前的问题：Q${a.id}「要支持手机端吗？」；Q${b.id}「要加埋点吗？」`);
+    expect(next.request.prompt).toContain('好的');
+    expect(next.request.prompt).not.toContain('这条消息可能是在回答你之前的问题');
     expect(store.coordinator.getNotice(a.id)?.answeredAt).toBeNull();
     expect(store.coordinator.getNotice(b.id)?.answeredAt).toBeNull();
     next.succeed('你是说哪个问题？');

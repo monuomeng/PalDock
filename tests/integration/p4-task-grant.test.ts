@@ -439,9 +439,10 @@ describe('任务代批（P4-15）', () => {
     expect(tasks.getTask(taskId).plan!.timeline!.states[0]).toMatchObject({ waitingOn: '你', next: `你回复请示 ${requestId}：${ask}` });
     expect(await (gateway.call(tester, 'get_reply', { requestId, waitSeconds: 0 }) as Promise<{ next: string }>)).toMatchObject({ status: 'pending', next: expect.stringContaining('已转给用户') });
 
-    // 你在桌面直接回复：这句话就是答复，不唤醒协调助手
+    // 你在桌面点「回复这个问题」明确回复（2026-12-01 起普通输入一律交给协调助手）：答复交回发问的助手，不唤醒协调助手
     const reply = gateway.call(tester, 'get_reply', { requestId, waitSeconds: 10 }) as Promise<{ status: string; answer?: string }>;
-    coordinator.send(main.sessionId, '按穿墙测', 'answer-1');
+    const noticeId = Number(/^Q(\d+)/.exec(asked.body)![1]);
+    expect(coordinator.replyToQuestion(noticeId, '按穿墙测', null, 'desktop:answer-1')).toEqual({ status: 'delivered', noticeId });
     expect(await reply).toEqual({ status: 'answered', answer: '按穿墙测' });
     expect(store.coordinator.nextPendingWake(main.sessionId)).toBeUndefined();
     const entries = tasks.getTask(taskId).plan!.timeline!.entries;

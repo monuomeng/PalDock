@@ -263,15 +263,9 @@ export class CoordinatorService {
       this.autoTitle(sessionId, text);
       // 唤醒已和消息一起记下（幂等）；宿主处理掉的直接标为完成，协调助手不用再跑一轮
       // source：外部 MCP 客户端的名称（可信调用方身份，宿主据此限定它能停的任务）
-      let handled = this.deps.intercept?.(sessionId, text, source, channel ?? source ?? 'desktop');
-      // 桌面上回复：这个对话里正好有一个专业助手在等你答的问题，这句话就是答复（外部渠道按问题编号认，见 answerQuestion）
-      if (!handled?.handled && channel === null && source === null) {
-        const asks = this.store.coordinator.openAsks(sessionId);
-        if (asks.length === 1) {
-          this.answerAskWith(asks[0]!, text, added.ids.messageId);
-          handled = { handled: true, note: `宿主：答复 ${noticeRef(asks[0]!.id)} 交回专业助手` };
-        }
-      }
+      // 普通输入一律交给协调助手（2026-12-01 Willem 定）：即使对话里正好有一个待答问题，也不再自动当成答复；
+      // 要答问题得明确回复（桌面「回复这个问题」、渠道引用问题或用 Q 编号开头），走 replyToQuestion
+      const handled = this.deps.intercept?.(sessionId, text, source, channel ?? source ?? 'desktop');
       if (handled?.handled) this.deps.publish(this.store.coordinator.setWake(added.ids.wakeId, 'done', { note: handled.note }).events);
       this.schedule(sessionId);
       return { ...added.ids, handled: handled?.handled ?? false };
@@ -313,24 +307,9 @@ export class CoordinatorService {
     return this.ingest(sessionId, text, `ext:${eventKey}`, summary, channel)?.handled ?? false;
   }
 
-  /** 对编号问题的答复：记在提问的那个主会话里，问题标为已答（不再外发），唤醒提问的协调助手。 */
+  /** 渠道里对编号问题的答复（旧入口，保留给调用方）：送达返回 true。 */
   answerQuestion(noticeId: number, text: string, channel: ChannelProvider, eventKey: string): boolean {
-    const notice = this.store.coordinator.getNotice(noticeId);
-    if (!notice || notice.kind !== 'question' || notice.answeredAt) return false;
-    // 专业助手问你的：答复交回那次执行，不唤醒协调助手
-    if (notice.askNativeId) return this.answerAsk(notice, text, channel);
-    const events = this.store.transaction(() => {
-      const summary = `用户在${CHANNEL_NAME[channel]}回复了你的问题 ${noticeRef(notice.id)}（${notice.body.slice(0, 200)}）：\n${text}`;
-      const wake = this.store.coordinator.addWake({ sessionId: notice.sessionId, trigger: 'user_message', dedupeKey: `ext:${eventKey}`, summary });
-      if (!wake) return [];
-      const message = this.store.messages.append(notice.sessionId, 'user', `回复 ${noticeRef(notice.id)}：${text}`, null, channel);
-      this.store.coordinator.setWakeMessage(wake.record.id, message.record.id);
-      const answered = this.store.coordinator.answerNotice(notice.id, message.record.id, channel);
-      return [...message.events, ...(answered?.events ?? []), ...wake.events];
-    });
-    this.deps.publish(events);
-    this.schedule(notice.sessionId);
-    return true;
+    return this.replyToQuestion(noticeId, text, channel, eventKey).status === 'delivered';
   }
 
   /**
@@ -376,36 +355,69 @@ export class CoordinatorService {
     return result.ref;
   }
 
-  /** 把你的答复交回：请示转来的作为请示的回复；执行器自己问的交回那次执行。 */
+  /**
+   * 把你的答复交回：请示转来的作为请示的回复；执行器自己问的交回那次执行。
+   * 只有发起的那个节点还有正在跑的执行时才算送达（2026-12-01 P4-08：执行已经结束时，以前记成「已回复」却没人取，任务停在进行中）。
+   */
   private deliverAsk(notice: NoticeRecord, text: string): boolean {
     if (!notice.askNativeId) return false;
     if (notice.askNativeId.startsWith(REQUEST_ASK)) {
-      const change = this.store.agentRequests.answer(notice.askNativeId.slice(REQUEST_ASK.length), text, null);
+      const request = this.store.agentRequests.get(notice.askNativeId.slice(REQUEST_ASK.length));
+      if (!request || request.status !== 'open' || !this.deps.supervisor.isActive(request.subtaskId)) return false;
+      const change = this.store.agentRequests.answer(request.id, text, null);
       if (change) this.deps.publish(change.events);
       return change !== undefined;
     }
     return notice.runId ? (this.deps.supervisor.answerQuestion?.(notice.runId, notice.askNativeId, text) ?? false) : false;
   }
 
-  /** 桌面上直接回复（消息已经存了）：问题标为已答，答复交回那次执行。 */
-  private answerAskWith(notice: NoticeRecord, text: string, messageId: number): void {
-    const answered = this.store.coordinator.answerNotice(notice.id, messageId, null);
-    if (answered) this.deps.publish(answered.events);
-    const delivered = this.deliverAsk(notice, text);
-    if (!delivered) this.notifyUser(notice.sessionId, null, `${noticeRef(notice.id)} 的那次执行已经结束，答复没能交回去。`, false);
-  }
-
-  /** 你答了专业助手的提问：记在对话里，问题标为已答，答复交回那次执行。 */
-  private answerAsk(notice: NoticeRecord, text: string, channel: ChannelProvider | null): boolean {
+  /**
+   * 你明确回复了一个待答问题（2026-12-01 Willem 定：桌面「回复这个问题」、渠道引用问题或用 Q 编号开头才算回复）：
+   * - 协调助手问的：记在对话里，问题标为已答，唤醒协调助手；
+   * - 专业助手问的：交回那次执行；那次执行已经结束就是「没送达」——问题关掉（它不会再有人取），原对话里当场说明并保留原文，
+   *   调用方给「把这句话发给协调助手」，不用重新输入；
+   * - 问题已经答过 / 不存在：closed，调用方同样可以把原文转给协调助手。
+   */
+  replyToQuestion(
+    noticeId: number,
+    text: string,
+    channel: ChannelProvider | null,
+    eventKey: string,
+  ): { status: 'delivered'; noticeId: number } | { status: 'undelivered'; noticeId: number; text: string; sessionId: string } | { status: 'closed'; noticeId: number; text: string } {
+    const notice = this.store.coordinator.getNotice(noticeId);
+    if (!notice || notice.kind !== 'question' || notice.answeredAt) return { status: 'closed', noticeId, text };
+    if (!notice.askNativeId) {
+      this.answerCoordinatorQuestion(notice, text, channel, eventKey);
+      return { status: 'delivered', noticeId };
+    }
     const events = this.store.transaction(() => {
       const message = this.store.messages.append(notice.sessionId, 'user', `回复 ${noticeRef(notice.id)}：${text}`, null, channel);
       const answered = this.store.coordinator.answerNotice(notice.id, message.record.id, channel);
       return [...message.events, ...(answered?.events ?? [])];
     });
     this.deps.publish(events);
-    const delivered = this.deliverAsk(notice, text);
-    if (!delivered) this.notifyUser(notice.sessionId, null, `${noticeRef(notice.id)} 的那次执行已经结束，答复没能交回去。`, false);
-    return true;
+    if (this.deliverAsk(notice, text)) return { status: 'delivered', noticeId };
+    // 没送达：在原对话里当场说清楚，原文留着（发回协调助手的按钮由桌面 / 渠道给）
+    // 写进对话（桌面时间线里当场看得到）；渠道那边由回复卡片带按钮说明，不再另发通知
+    const body = `${noticeRef(notice.id)} 的那次执行已经结束，你的这句话没送达：\n「${text}」\n可以点「把这句话发给协调助手」转给它，不用重新输入。`;
+    this.deps.publish(this.store.messages.append(notice.sessionId, 'system', body, null, null, HOST_SOURCE).events);
+    return { status: 'undelivered', noticeId, text, sessionId: notice.sessionId };
+  }
+
+  /** 协调助手问你的编号问题：记在提问的那个主会话里，问题标为已答（不再外发），唤醒提问的协调助手。 */
+  private answerCoordinatorQuestion(notice: NoticeRecord, text: string, channel: ChannelProvider | null, eventKey: string): void {
+    const where = channel ? `在${CHANNEL_NAME[channel]}` : '在桌面上';
+    const events = this.store.transaction(() => {
+      const summary = `用户${where}回复了你的问题 ${noticeRef(notice.id)}（${notice.body.slice(0, 200)}）：\n${text}`;
+      const wake = this.store.coordinator.addWake({ sessionId: notice.sessionId, trigger: 'user_message', dedupeKey: `ext:${eventKey}`, summary });
+      if (!wake) return [];
+      const message = this.store.messages.append(notice.sessionId, 'user', `回复 ${noticeRef(notice.id)}：${text}`, null, channel);
+      this.store.coordinator.setWakeMessage(wake.record.id, message.record.id);
+      const answered = this.store.coordinator.answerNotice(notice.id, message.record.id, channel);
+      return [...message.events, ...(answered?.events ?? []), ...wake.events];
+    });
+    this.deps.publish(events);
+    this.schedule(notice.sessionId);
   }
 
   /** 会话里的通知在桌面看过了：不再外发。 */

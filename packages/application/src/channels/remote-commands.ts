@@ -36,6 +36,7 @@ import {
   taskHistoryCard,
   taskRef,
   tasksCard,
+  undeliveredCard,
   warning,
 } from './cards.js';
 import type { InboundOutcome } from './channel-hub.js';
@@ -68,7 +69,7 @@ export interface RemoteCommandsDeps {
 const refOf = (arg: string) => arg.replace(/^#/, '').toLowerCase().split('/').at(-1) ?? '';
 
 /** 群里只能看状态和建任务；继续、结束、取消、审批只在单聊（计划 P2-08、P2-10）。 */
-const GROUP_ACTIONS = new Set<ChannelActionRecord['kind']>(['create_task', 'dismiss', 'switch_session']);
+const GROUP_ACTIONS = new Set<ChannelActionRecord['kind']>(['create_task', 'dismiss', 'switch_session', 'forward_to_coordinator']);
 const DM_ONLY_COMMANDS = new Set(['cancel', 'continue', 'done', 'dnd']);
 
 /** 一张确认卡片的编号：卡片上各按钮的共同目标，也是更新这张卡片的主题。 */
@@ -116,35 +117,37 @@ export class RemoteCommands implements InboundHandler {
     return this.toCoordinator(ctx, this.deps.coordinator, trimmed, replyTo, stop);
   }
 
-  /** 这句话在回答哪个编号问题：确定的返回问题编号（和去掉编号前缀后的答复），拿不准时返回候选问题。 */
-  private questionOf(ctx: InboundContext, text: string, replyTo: string | undefined): { noticeId: number; text: string } | { candidates: NoticeRecord[] } | undefined {
-    const { coordinator } = this.deps.store;
-    const open = (id: number) => {
-      const n = coordinator.getNotice(id);
-      return n?.kind === 'question' && !n.answeredAt ? n : undefined;
-    };
+  /**
+   * 这句话是不是在明确回复某个编号问题（2026-12-01 Willem 定）：只认引用（回复）问题那条消息、或者用「Q 编号」开头；
+   * 普通消息一律交给协调助手，即使只挂着一个待答问题也不当成答复，也不让你挑。
+   */
+  private questionOf(ctx: InboundContext, text: string, replyTo: string | undefined): { noticeId: number; text: string } | undefined {
     const quoted = replyTo ? /^notice:(\d+)$/.exec(this.channels.subjectOfMessage(ctx.conversation.id, replyTo) ?? '') : null;
-    if (quoted && open(Number(quoted[1]))) return { noticeId: Number(quoted[1]), text };
-    const prefixed = /^Q(\d+)(?:[\s:：,，.。、]+|$)([\s\S]*)$/i.exec(text);
-    if (prefixed && open(Number(prefixed[1]))) return { noticeId: Number(prefixed[1]), text: prefixed[2]!.trim() || text };
-    const pending = coordinator.openQuestionsSentTo(ctx.conversation.id);
-    if (pending.length === 1) return { noticeId: pending[0]!.id, text };
-    return pending.length > 1 ? { candidates: pending } : undefined;
+    if (quoted) return { noticeId: Number(quoted[1]), text };
+    const prefixed = /^(?:回复\s*)?Q(\d+)(?:[\s:：,，.。、]+|$)([\s\S]*)$/i.exec(text);
+    if (prefixed && this.deps.store.coordinator.getNotice(Number(prefixed[1]))?.kind === 'question') return { noticeId: Number(prefixed[1]), text: prefixed[2]!.trim() || text };
+    return undefined;
   }
 
   private toCoordinator(ctx: InboundContext, coordinator: CoordinatorService, text: string, replyTo: string | undefined, stop = false): InboundOutcome {
     const { provider } = ctx.conversation;
     const question = stop ? undefined : this.questionOf(ctx, text, replyTo);
-    if (question && 'noticeId' in question && coordinator.answerQuestion(question.noticeId, question.text, provider, ctx.eventId)) {
-      return this.say(ctx, notice(`已把你的回复交给协调助手（${noticeRef(question.noticeId)}）`, '它看完会在这里回复你。'));
+    if (question) {
+      const result = coordinator.replyToQuestion(question.noticeId, question.text, provider, ctx.eventId);
+      if (result.status === 'delivered') {
+        const who = this.deps.store.coordinator.getNotice(question.noticeId)?.askNativeId ? '提问的助手' : '协调助手';
+        return this.say(ctx, notice(`已把你的回复交给${who}（${noticeRef(question.noticeId)}）`, '它看完会在这里回复你。'));
+      }
+      // 没送达 / 问题已经结束：原文留在卡片上，按钮把这句话原样发给协调助手，不用重新输入
+      const token = this.channels.createAction({ conversationId: ctx.conversation.id, kind: 'forward_to_coordinator', targetId: `notice:${question.noticeId}`, payload: question.text, ttlMs: this.limits.confirmActionTtlMs }).token;
+      const head = result.status === 'undelivered' ? `${noticeRef(question.noticeId)} 没送达` : `${noticeRef(question.noticeId)} 已经答过或已结束`;
+      const why = result.status === 'undelivered' ? '提问的那次执行已经结束，这句话没交到它手里。' : '这个问题已经不在等答复了。';
+      return this.say(ctx, undeliveredCard(head, why, question.text, token));
     }
     const workspace = this.defaultWorkspace(ctx.conversation);
     if (!workspace) return this.say(ctx, this.noProjectCard(ctx));
     const sessionId = coordinator.externalSession(ctx.conversation, workspace.id);
-    const summary =
-      question && 'candidates' in question
-        ? `${text}\n\n（这条消息可能是在回答你之前的问题：${question.candidates.map((n) => `${noticeRef(n.id)}「${n.body.slice(0, 80)}」`).join('；')}。请判断是哪一个；拿不准就问用户，不要猜。）`
-        : text;
+    const summary = text;
     // 宿主已经处理掉（叫停）：它的话会作为 PalDock 的消息转发到这里，不再说「已交给协调助手」
     if (coordinator.receiveExternal(sessionId, text, provider, ctx.eventId, summary)) return 'done';
     return this.say(ctx, notice('收到，已交给协调助手', `项目：${workspace.name}。它会在这里回复你；直接建任务请发 /new 内容。`));
@@ -516,6 +519,13 @@ export class RemoteCommands implements InboundHandler {
       case 'select_task':
         this.say(ctx, taskHistoryCard(this.select(ctx, action.payload!), this.deps.now()));
         return;
+      case 'forward_to_coordinator': {
+        // 没送达的那句话原样交给协调助手（普通消息的路子），不用重新输入
+        const coordinator = this.deps.coordinator;
+        if (!coordinator) throw new CodedError('unavailable', '协调助手未启用');
+        this.toCoordinator(ctx, coordinator, action.payload ?? '', undefined);
+        return;
+      }
       case 'switch_session': {
         // 按点的时候的范围重新核对：群项目改了、会话删了都不切
         const target = this.switchable(ctx).find((s) => s.session.sessionId === action.payload);

@@ -82,6 +82,8 @@ export const CommandArgs = {
     .refine((v) => (v.sessionId === undefined) !== (v.taskId === undefined), { message: '请给会话 ID 或任务 ID 之一' }),
   /** 你在对话里说的话：存为消息并唤醒协调助手；重复提交（同一幂等键）只算一次。 */
   'chat.send': z.object({ sessionId: Id, text: z.string().trim().min(1).max(8000), idempotencyKey: z.string().min(8).max(100) }),
+  /** 明确回复一个待答问题（问题卡片上的「回复这个问题」，2026-12-01 Willem 定）；普通输入走 chat.send，一律交给协调助手。 */
+  'chat.reply': z.object({ noticeId: z.number().int().positive(), text: z.string().trim().min(1).max(8000), idempotencyKey: z.string().min(8).max(100) }),
   /** 会话里的通知在桌面看过了：不再外发。 */
   'notice.ack': z.object({ sessionId: Id }),
   /** 确认协调助手提出的计划：按节点建子任务并开始派单；带意见时交给协调助手。 */
@@ -247,6 +249,7 @@ export interface CommandResults {
   'chat.newSession': MainSessionRecord;
   'chat.get': ConversationDetail;
   'chat.send': void;
+  'chat.reply': { status: 'delivered'; noticeId: number } | { status: 'undelivered' | 'closed'; noticeId: number; text: string };
   'notice.ack': void;
   'plan.confirm': void;
   'plan.editNode': void;

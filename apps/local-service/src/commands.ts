@@ -48,6 +48,10 @@ export function createHandlers(
       return { ...coordinator.detail(id, limit), plans: tasks.sessionPlans(id), gitOps: store.git.opsOfSession(id, 20), cleanups: store.cleanups.ofSession(id, 10) };
     },
     'chat.send': ({ sessionId, text, idempotencyKey }) => void coordinator.send(sessionId, text, idempotencyKey),
+    'chat.reply': ({ noticeId, text, idempotencyKey }) => {
+      const r = coordinator.replyToQuestion(noticeId, text, null, `desktop:${idempotencyKey}`);
+      return r.status === 'delivered' ? r : { status: r.status, noticeId: r.noticeId, text: r.text };
+    },
     'notice.ack': ({ sessionId }) => coordinator.ack(sessionId),
     'merge.redo': ({ subtaskId, expectedVersion }) => integration.redo(subtaskId, expectedVersion),
     'plan.confirm': ({ planId, expectedVersion, note }) => plans.confirm(planId, expectedVersion, note),

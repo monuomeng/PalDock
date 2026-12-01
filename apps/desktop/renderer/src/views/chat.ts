@@ -61,13 +61,27 @@ export async function chatView(route: { workspaceId: string | undefined; session
   const overview = await call('chat.overview', { includeArchived: true });
   if (detail.notices.some((n) => n.status === 'open')) void call('notice.ack', { sessionId: session.sessionId }).catch(() => {});
 
-  const input = h('textarea', { id: 'chat-input', rows: 2, 'data-keep': `chat-${session.sessionId}`, placeholder: '和协调助手说…（Enter 发送，Shift+Enter 换行）' }) as HTMLTextAreaElement;
+  // 待答问题的路由（2026-12-01 Willem 定）：普通输入一律交给协调助手；点问题上的「回复这个问题」后，下一句话才交给提问的助手
+  const openQuestions = new Map(detail.notices.filter((n) => n.kind === 'question' && !n.answeredAt).map((n) => [n.id, n] as const));
+  const target = replying.get(session.sessionId);
+  if (target !== undefined && !openQuestions.has(target)) replying.delete(session.sessionId);
+  const replyTo = replying.get(session.sessionId);
+  const input = h('textarea', {
+    id: 'chat-input',
+    rows: 2,
+    'data-keep': `chat-${session.sessionId}`,
+    placeholder: replyTo !== undefined ? `回复 ${noticeRef(replyTo)}…（Enter 发送，Shift+Enter 换行）` : '和协调助手说…（Enter 发送，Shift+Enter 换行）',
+  }) as HTMLTextAreaElement;
   const send = async () => {
     const text = input.value.trim();
     if (!text) return input.focus();
     error.textContent = '';
     try {
-      await call('chat.send', { sessionId: session.sessionId, text, idempotencyKey: `chat-${crypto.randomUUID()}` });
+      if (replyTo !== undefined) {
+        const result = await call('chat.reply', { noticeId: replyTo, text, idempotencyKey: `reply-${crypto.randomUUID()}` });
+        replying.delete(session.sessionId);
+        if (result.status !== 'delivered') undelivered.set(session.sessionId, { noticeId: result.noticeId, text: result.text, status: result.status });
+      } else await call('chat.send', { sessionId: session.sessionId, text, idempotencyKey: `chat-${crypto.randomUUID()}` });
       input.value = '';
     } catch (e) {
       error.textContent = (e as Error).message;
@@ -75,6 +89,49 @@ export async function chatView(route: { workspaceId: string | undefined; session
     }
     refresh();
   };
+  const startReply = (noticeId: number) => {
+    replying.set(session.sessionId, noticeId);
+    refresh();
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('#chat-input')?.focus());
+  };
+  const missed = undelivered.get(session.sessionId);
+  const replyBar =
+    replyTo !== undefined
+      ? h(
+          'div',
+          { class: 'reply-hint', role: 'status' },
+          `正在回复 ${noticeRef(replyTo)}`,
+          h('button', { type: 'button', 'aria-label': `取消回复 ${noticeRef(replyTo)}`, title: '取消，改为发给协调助手', onclick: () => (replying.delete(session.sessionId), refresh()) }, '×'),
+        )
+      : null;
+  const missedBar = missed
+    ? h(
+        'div',
+        { class: 'undelivered', role: 'alert' },
+        `${noticeRef(missed.noticeId)} ${missed.status === 'undelivered' ? '没送达：提问的那次执行已经结束' : '已经答过或已结束'}。你的原话：「${missed.text.length > 200 ? `${missed.text.slice(0, 200)}…` : missed.text}」`,
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'primary',
+            // 原话当普通消息交给协调助手，不用重新输入
+            onclick: async () => {
+              error.textContent = '';
+              try {
+                await call('chat.send', { sessionId: session.sessionId, text: missed.text, idempotencyKey: `forward-${crypto.randomUUID()}` });
+              } catch (e) {
+                error.textContent = (e as Error).message;
+                return;
+              }
+              undelivered.delete(session.sessionId);
+              refresh();
+            },
+          },
+          '把这句话发给协调助手',
+        ),
+        h('button', { type: 'button', onclick: () => (undelivered.delete(session.sessionId), refresh()) }, '关闭'),
+      )
+    : null;
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
@@ -125,10 +182,12 @@ export async function chatView(route: { workspaceId: string | undefined; session
                 ? h('div', { class: 'message message-plan' }, cleanupCard(item, act))
                 : questionOf(item.id)
                   ? questionMessage(item, questionOf(item.id)!, act, detail.gitOps)
-                  : messageView(item),
+                  : withReply(messageView(item), item, openQuestions, startReply),
         ),
         live ? h('div', { class: 'message message-assistant live' }, h('span', { class: 'hint' }, '协调助手 · 正在回复'), h('pre', { 'data-live-run': running!.runId! }, live)) : null,
       ),
+      missedBar,
+      replyBar,
       h(
         'div',
         { class: 'composer' },
@@ -157,6 +216,19 @@ export async function chatView(route: { workspaceId: string | undefined; session
 function timeline({ messages, plans, gitOps, cleanups }: ConversationDetail): (MessageRecord | PlanDetail | GitOpRecord | CleanupRecord)[] {
   const at = (item: MessageRecord | PlanDetail | GitOpRecord | CleanupRecord) => ('plan' in item ? item.plan.createdAt : item.createdAt);
   return [...messages, ...plans, ...gitOps, ...(cleanups ?? [])].sort((a, b) => at(a).localeCompare(at(b)));
+}
+
+/** 每个对话正在回复哪个问题（点「回复这个问题」后设置，发出或取消后清掉）。 */
+const replying = new Map<string, number>();
+/** 每个对话最近一次没送达的回复：原话留着，可以一键转给协调助手。 */
+const undelivered = new Map<string, { noticeId: number; text: string; status: 'undelivered' | 'closed' }>();
+
+/** PalDock 转来的编号问题（「Q24 …问你：…」）还在等答时，消息下面加「回复这个问题」。 */
+function withReply(view: HTMLElement, m: MessageRecord, open: ReadonlyMap<number, unknown>, startReply: (noticeId: number) => void): HTMLElement {
+  const ref = m.role === 'system' ? /^Q(\d+)\s/.exec(m.body) : null;
+  const id = ref ? Number(ref[1]) : NaN;
+  if (ref && open.has(id)) view.append(h('button', { type: 'button', class: 'reply-question', onclick: () => startReply(id) }, '回复这个问题'));
+  return view;
 }
 
 function messageView(m: MessageRecord): HTMLElement {

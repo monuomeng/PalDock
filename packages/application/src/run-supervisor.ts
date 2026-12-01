@@ -505,6 +505,9 @@ export class RunSupervisor {
   answerQuestion(runId: string, nativeRequestId: string, answer: string): boolean {
     const live = this.liveRun(runId);
     if (!live?.handle?.answerQuestion) return false;
+    // 执行器已经结束（结果还在收尾、内存里还挂着）：交过去也没人取，按没送达处理（2026-12-01 P4-08）
+    const stored = this.deps.store.runs.getRun(runId);
+    if (!stored || runMachine.isTerminal(stored.status) || runMachine.isTerminal(live.run.status)) return false;
     live.handle.answerQuestion(nativeRequestId, answer);
     return true;
   }
