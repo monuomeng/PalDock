@@ -12,7 +12,7 @@
  * 结果追加到 PALDOCK_LIVE_REPORT（缺省系统临时目录下 paldock-p4-snake.jsonl）。
  */
 import { execFileSync, fork, type ChildProcess } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -99,6 +99,13 @@ async function shutdown(s: Running): Promise<void> {
 
 afterEach(async () => {
   if (current) await shutdown(current).catch(() => {});
+  // P4-08：要导出完整过程记录时，先把这次的库留一份（PALDOCK_LIVE_KEEP_DB=目录）
+  const keep = process.env.PALDOCK_LIVE_KEEP_DB;
+  if (keep && existsSync(join(root, 'data', 'paldock.db'))) {
+    const name = (expect.getState().currentTestName ?? 'case').replace(/[^\w一-龥-]+/g, '_').slice(0, 80);
+    mkdirSync(keep, { recursive: true });
+    for (const f of ['paldock.db', 'paldock.db-wal', 'paldock.db-shm']) if (existsSync(join(root, 'data', f))) copyFileSync(join(root, 'data', f), join(keep, `${name}.${f.replace('paldock.', '')}`));
+  }
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
 });
 
