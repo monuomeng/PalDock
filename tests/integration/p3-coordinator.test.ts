@@ -359,7 +359,7 @@ describe('协调助手主会话', () => {
     expect(sent).toEqual([]); // 桌面在、还没到 1 分钟：先等桌面
     skew = 61_000;
     notifier.escalate();
-    expect(sent).toEqual([expect.objectContaining({ title: `协调助手的问题 · ${asked.ref}`, lines: expect.arrayContaining([expect.stringContaining(`带上编号 ${asked.ref}`)]) })]);
+    expect(sent).toEqual([expect.objectContaining({ title: `协调助手的问题 · ${asked.ref}`, lines: expect.arrayContaining([expect.stringContaining(`或以 ${asked.ref} 开头`)]), buttons: [expect.objectContaining({ label: '回复这个问题' })] })]);
     notifier.escalate();
     expect(sent).toHaveLength(1);
     expect(store.coordinator.getNotice(asked.noticeId)?.escalatedAt).not.toBeNull();

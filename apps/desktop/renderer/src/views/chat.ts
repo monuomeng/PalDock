@@ -2,6 +2,7 @@ import type { CleanupRecord, ConversationDetail, GitOpRecord, MessageRecord, Pla
 import { bridge, call } from '../api.js';
 import { autoCode, h, richBlocks } from '../dom.js';
 import { noticeRef, time } from '../format.js';
+import { chatLink } from '../router.js';
 import { liveText } from '../live-output.js';
 import { gitCard } from './git-card.js';
 import { cleanupCard } from './cleanup-card.js';
@@ -27,7 +28,7 @@ export interface RenderedChat {
  * 对话：和协调助手的长期会话，每个项目一个或多个。你在这里说需求，它读项目和任务，经 propose_plan 提计划；
  * 它的通知（带编号）也在这里。打开这一页即把通知标为已读（桌面已看过，不再外发到手机）。
  */
-export async function chatView(route: { workspaceId: string | undefined; sessionId: string | undefined; taskId: string | undefined }, refresh: () => void): Promise<RenderedChat> {
+export async function chatView(route: { workspaceId: string | undefined; sessionId: string | undefined; taskId: string | undefined; reply?: number | undefined }, refresh: () => void): Promise<RenderedChat> {
   const error = h('p', { class: 'error', role: 'alert' });
   const workspaces = await call('workspace.list', {});
   if (workspaces.length === 0) {
@@ -63,6 +64,11 @@ export async function chatView(route: { workspaceId: string | undefined; session
 
   // 待答问题的路由（2026-12-01 Willem 定）：普通输入一律交给协调助手；点问题上的「回复这个问题」后，下一句话才交给提问的助手
   const openQuestions = new Map(detail.notices.filter((n) => n.kind === 'question' && !n.answeredAt).map((n) => [n.id, n] as const));
+  // 从桌宠气泡的问题行点进来（地址带 reply=Qn 的编号）：进入「正在回复」，再把地址里的 reply 去掉，取消后重绘不会又回到回复状态
+  if (route.reply !== undefined) {
+    if (detail.notices.some((n) => n.id === route.reply && n.kind === 'question' && !n.answeredAt)) replying.set(session.sessionId, route.reply);
+    history.replaceState(null, '', chatLink({ sessionId: session.sessionId }));
+  }
   // 回复到一半问题结束了（提问的执行结束、被叫停）：不悄悄改成发给协调助手，提示留着并说明，发出后给「没送达 + 转给协调助手」（2026-12-01 实机验收发现）
   const replyTo = replying.get(session.sessionId);
   const replyClosed = replyTo !== undefined && !openQuestions.has(replyTo);

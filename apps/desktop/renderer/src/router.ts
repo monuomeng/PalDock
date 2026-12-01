@@ -5,7 +5,7 @@
 export type Route =
   | { view: 'attention' }
   | { view: 'auto'; workspaceId: string | undefined }
-  | { view: 'chat'; workspaceId: string | undefined; sessionId: string | undefined; taskId: string | undefined }
+  | { view: 'chat'; workspaceId: string | undefined; sessionId: string | undefined; taskId: string | undefined; reply?: number | undefined }
   | { view: 'tasks' }
   | { view: 'new'; fromTaskId: string | undefined }
   | { view: 'settings' }
@@ -23,7 +23,8 @@ export function currentRoute(): Route {
   if (parts[0] === 'project') return { view: 'project', workspaceId: new URLSearchParams(query).get('ws') ?? undefined };
   if (parts[0] === 'chat') {
     const q = new URLSearchParams(query);
-    return { view: 'chat', workspaceId: q.get('ws') ?? undefined, sessionId: q.get('session') ?? undefined, taskId: q.get('task') ?? undefined };
+    const reply = Number(q.get('reply'));
+    return { view: 'chat', workspaceId: q.get('ws') ?? undefined, sessionId: q.get('session') ?? undefined, taskId: q.get('task') ?? undefined, ...(Number.isInteger(reply) && reply > 0 ? { reply } : {}) };
   }
   if (parts[0] === 'new') return { view: 'new', fromTaskId: new URLSearchParams(query).get('from') ?? undefined };
   if (parts[0] === 'tasks' || parts[0] === 'settings') return { view: parts[0] };
@@ -40,11 +41,13 @@ export function taskLink(taskId: string, runId?: string | null, approvalId?: str
 }
 
 /** 对话页：指定项目（取它的第一个会话）、会话，或对话任务（「待我处理」里的通知）。 */
-export function chatLink(target: { workspaceId?: string; sessionId?: string; taskId?: string } = {}): string {
+export function chatLink(target: { workspaceId?: string; sessionId?: string; taskId?: string; reply?: number } = {}): string {
   const q = new URLSearchParams();
   if (target.workspaceId) q.set('ws', target.workspaceId);
   if (target.sessionId) q.set('session', target.sessionId);
   if (target.taskId) q.set('task', target.taskId);
+  // 打开时直接进入「正在回复 Qn」（桌宠气泡的问题行，2026-12-01）
+  if (target.reply) q.set('reply', String(target.reply));
   const s = q.toString();
   return `#/chat${s ? `?${s}` : ''}`;
 }

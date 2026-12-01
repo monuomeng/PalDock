@@ -141,6 +141,7 @@ export class CoordinatorService {
             thinking: coordinator.runningWake(session.sessionId) !== undefined,
             unread: coordinator.notices(session.sessionId, 20).filter((n) => n.status === 'open').length,
             last: last ? { body: last.body.slice(0, 80), at: last.createdAt } : null,
+            asks: coordinator.openQuestions(session.sessionId).map((n) => ({ id: n.id, text: n.body.slice(0, 120) })),
           };
         }),
     );

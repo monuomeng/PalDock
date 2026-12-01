@@ -282,6 +282,8 @@ export interface CoordinatorStorePort {
   closeOpenQuestions(sessionId: string): { ids: number[]; events: PersistentEvent[] };
   /** 会话里还没答的执行器提问（桌面上直接回复时据此交回）。 */
   openAsks(sessionId: string): NoticeRecord[];
+  /** 会话里还没答的编号问题（协调助手问的、专业助手提问的都算；按编号升序，不受「最近 N 条」限制）。 */
+  openQuestions(sessionId: string): NoticeRecord[];
   notices(sessionId: string, limit: number): NoticeRecord[];
   getNotice(id: number): NoticeRecord | undefined;
   ackNotices(sessionId: string): Change<number>;

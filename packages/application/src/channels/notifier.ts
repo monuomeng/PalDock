@@ -17,6 +17,7 @@ import { P1_DEFAULTS } from '@paldock/domain';
 import type { ApprovalConversation } from '../approval-conversation.js';
 import { questionCard, questionClosedCard } from './cards.js';
 import { HOST_SOURCE } from '../stop-service.js';
+import { QUESTION_REPLY_TTL_MS } from './cards.js';
 
 export interface NotifierDeps {
   store: StorePort;
@@ -266,7 +267,11 @@ export class ChannelNotifier {
       this.deps.store.transaction(() => {
         const event = coordinator.markNoticeEscalated(notice.id, providers);
         if (!event) return;
-        for (const conversation of targets) this.deps.send(conversation, noticeCard(notice), `notice:${notice.id}`);
+        for (const conversation of targets) {
+          // 问题卡片的「回复这个问题」：每个会话各一个令牌（目标带会话，点了不作废别的渠道上的按钮）
+          const reply = notice.kind === 'question' ? this.channels.createAction({ conversationId: conversation.id, kind: 'reply_question', targetId: `notice:${notice.id}@${conversation.id}`, ttlMs: QUESTION_REPLY_TTL_MS }).token : undefined;
+          this.deps.send(conversation, noticeCard(notice, reply), `notice:${notice.id}`);
+        }
         this.deps.publish([event]);
       });
     }

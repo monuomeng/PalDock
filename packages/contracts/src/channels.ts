@@ -155,6 +155,8 @@ export const CHANNEL_ACTION_KINDS = [
   'switch_session',
   /** 明确回复问题但没送达时的「把这句话发给协调助手」：payload 是原话，点的时候当普通消息交给协调助手（2026-12-01）。 */
   'forward_to_coordinator',
+  /** 问题卡片上的「回复这个问题」：目标是 notice:<编号>@<会话>，点了这个聊天的下一句话就是对它的明确回复（2026-12-01）。 */
+  'reply_question',
 ] as const;
 export const ChannelActionKind = z.enum(CHANNEL_ACTION_KINDS);
 export type ChannelActionKind = z.infer<typeof ChannelActionKind>;

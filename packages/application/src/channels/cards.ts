@@ -313,12 +313,17 @@ export function planDecidedCard(title: string, status: 'confirmed' | 'rejected' 
   return card(`计划${text} · ${clip(title, 40)}`, 'info', [`${VIA_TEXT[via ?? ''] ?? ''}${text}`]);
 }
 
-/** 协调助手的通知或问题（桌面没人看时升级到单聊）；带编号，回复时带上它。 */
-export function noticeCard(notice: NoticeRecord): Card {
+/** 问题卡片上「回复这个问题」按钮的有效期：问题可能等上几个小时（过期后引用或带 Q 编号照样能答）。 */
+export const QUESTION_REPLY_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** 通知卡片；问题带「回复这个问题」按钮（replyToken，2026-12-01）：不点、不引用、不带编号的消息照旧交给协调助手。 */
+export function noticeCard(notice: NoticeRecord, replyToken?: string): Card {
   const ref = noticeRef(notice.id);
+  const question = notice.kind === 'question';
   const lines = [clip(plainFromMarkdown(notice.body), 1500)];
-  if (notice.kind === 'question') lines.push('', `回复时请带上编号 ${ref}，或到电脑上的 PalDock 对话里回答。`);
-  return card(notice.kind === 'question' ? `协调助手的问题 · ${ref}` : `协调助手 · ${ref}`, notice.kind === 'question' ? 'warning' : 'info', lines);
+  if (question) lines.push('', `回答它：点「回复这个问题」、引用这条消息回复，或以 ${ref} 开头；也可以到电脑上的 PalDock 对话里回答。`);
+  const buttons = question && replyToken ? [button('回复这个问题', replyToken, 'primary')] : [];
+  return card(question ? `协调助手的问题 · ${ref}` : `协调助手 · ${ref}`, question ? 'warning' : 'info', lines, buttons);
 }
 
 export function approvalCard(c: EscalationCandidate, buttons: { approve: string; deny: string } | undefined, why: string | null): Card {

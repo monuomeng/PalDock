@@ -60,6 +60,8 @@ export interface SessionOverview {
   unread: number;
   /** 最后一条消息（截断）和时间；没有消息时为 null。 */
   last: { body: string; at: string } | null;
+  /** 这个对话里还在等你答的编号问题（Q 编号和问题前 120 个字；桌宠气泡的问题行用，2026-12-01）。 */
+  asks?: { id: number; text: string }[];
 }
 
 export interface WakeRecord {

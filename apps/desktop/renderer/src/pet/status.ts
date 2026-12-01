@@ -1,5 +1,6 @@
 import type { AttentionItem, FocusView, SessionOverview, TimelineNodeState } from '@paldock/contracts';
 import { clip } from '../format.js';
+import { pendingCount } from './bubble.js';
 
 /**
  * 状态气泡（P4-22）：身体上方一行小字，说团队此刻在干什么。全部来自宿主已有的状态，不调模型：
@@ -18,7 +19,7 @@ export interface StatusInput {
   connected: boolean;
   locked: boolean;
   attention: Pick<AttentionItem, 'kind'>[];
-  sessions: (Pick<SessionOverview, 'thinking' | 'waiting'> & { session: { title: string } })[];
+  sessions: (Pick<SessionOverview, 'thinking' | 'waiting'> & Partial<Pick<SessionOverview, 'asks'>> & { session: { title: string } })[];
   focus: Pick<FocusView, 'active' | 'until'> | undefined;
   running: RunningTask[];
 }
@@ -71,7 +72,7 @@ export function taskLine(t: RunningTask): string {
 
 export function statusLine(s: StatusInput, now: number, clock: (iso: string) => string): StatusLine | null {
   if (!s.connected) return null;
-  const waiting = s.attention.length + s.sessions.filter((x) => x.waiting).length;
+  const waiting = pendingCount(s);
   if (s.locked) return waiting > 0 || s.running.length > 0 ? { text: '有事', tone: waiting > 0 ? 'wait' : 'work' } : null;
   if (waiting > 0 && !s.focus?.active) return { text: `在等你：${waiting} 件事`, tone: 'wait' };
   const [first, ...rest] = s.running;

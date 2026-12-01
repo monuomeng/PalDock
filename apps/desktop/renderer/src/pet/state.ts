@@ -1,5 +1,6 @@
 import type { AttentionItem, FocusView, SessionOverview, TaskSummary } from '@paldock/contracts';
 import type { PetPoseName } from '../api.js';
+import { needsYou } from './bubble.js';
 
 /**
  * 桌宠的姿态（P4-03）。至少六种，和服务端状态一一对应：
@@ -16,7 +17,7 @@ export interface PetSnapshot {
   connected: boolean;
   attention: Pick<AttentionItem, 'kind'>[];
   tasks: Pick<TaskSummary, 'subtaskStatus'>[];
-  sessions: Pick<SessionOverview, 'thinking' | 'waiting'>[];
+  sessions: (Pick<SessionOverview, 'thinking' | 'waiting'> & Partial<Pick<SessionOverview, 'asks'>>)[];
   focus: Pick<FocusView, 'active'> | undefined;
 }
 
@@ -35,7 +36,7 @@ const isRunning = (t: Pick<TaskSummary, 'subtaskStatus'>) => t.subtaskStatus ===
 export function poseOf(s: PetSnapshot): PetPose {
   if (!s.connected || s.attention.some((a) => a.kind === 'unconfirmed_run')) return 'error';
   if (s.focus?.active) return 'dnd';
-  if (s.attention.length > 0 || s.sessions.some((x) => x.waiting)) return 'waiting';
+  if (s.attention.length > 0 || s.sessions.some(needsYou)) return 'waiting';
   if (s.sessions.some((x) => x.thinking)) return 'thinking';
   return s.tasks.some(isRunning) ? 'busy' : 'idle';
 }

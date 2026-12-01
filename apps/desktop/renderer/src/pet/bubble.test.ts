@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { chatLink, currentRoute } from '../router.js';
 import { blurCloser, BLUR_GRACE_MS, bubbleLines, closesOnBlur, Drafts, LOCKED_TEXT, type BubbleInput } from './bubble.js';
 
 const base: BubbleInput = { connected: true, attention: [], sessions: [], focus: undefined };
@@ -60,6 +61,29 @@ describe('桌宠气泡（P4-04）', () => {
     expect(bubbleLines({ ...base, locked: true }, String)).toEqual([]);
     // 解锁、打断收起后恢复正常内容
     expect(text(bubbleLines(full, String))).toContain(marker);
+  });
+
+  it('等你答的编号问题（2026-12-01）：展开后每个一行「Qn · 问题」，带「回复这个问题」，点了打开那个对话并进入回复 Qn；计入待确认数；锁屏不露', () => {
+    const marker = '报告用中文还是英文？';
+    const withAsk: BubbleInput = { ...base, sessions: [{ ...session('s1', 'P4 开发', false), asks: [{ id: 29, text: marker }] }] };
+    expect(bubbleLines(withAsk, String)).toEqual([{ kind: 'summary', text: '有 1 件事等你确认', detail: '点开看详情', expands: true }]);
+    expect(bubbleLines({ ...withAsk, expanded: true }, String)).toEqual([
+      { kind: 'question', text: `Q29 · ${marker}`, detail: '「P4 开发」', link: '#/chat?session=s1&reply=29', options: ['回复这个问题'] },
+    ]);
+    const locked = bubbleLines({ ...withAsk, expanded: true, locked: true }, String);
+    expect(locked).toEqual([{ kind: 'interrupt', text: LOCKED_TEXT, link: '#/attention' }]);
+  });
+
+  it('地址里的 reply：chatLink 写进去，currentRoute 读出来；不是正整数就不带', () => {
+    expect(chatLink({ sessionId: 's1', reply: 29 })).toBe('#/chat?session=s1&reply=29');
+    vi.stubGlobal('location', { hash: '#/chat?session=s1&reply=29' });
+    try {
+      expect(currentRoute()).toEqual({ view: 'chat', workspaceId: undefined, sessionId: 's1', taskId: undefined, reply: 29 });
+      (location as { hash: string }).hash = '#/chat?session=s1&reply=abc';
+      expect(currentRoute()).toEqual({ view: 'chat', workspaceId: undefined, sessionId: 's1', taskId: undefined });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

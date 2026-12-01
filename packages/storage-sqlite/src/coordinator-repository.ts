@@ -106,6 +106,7 @@ const SQL = {
      WHERE session_id = ?1 AND kind = 'question' AND ask_native_id IS NULL AND answered_at IS NULL
     RETURNING id`,
   openAsks: `SELECT ${COLUMNS.notice()} FROM user_notices WHERE session_id = ? AND ask_native_id IS NOT NULL AND answered_at IS NULL ORDER BY id`,
+  openQuestions: `SELECT ${COLUMNS.notice()} FROM user_notices WHERE session_id = ? AND kind = 'question' AND answered_at IS NULL ORDER BY id`,
   notices: `SELECT ${COLUMNS.notice()} FROM user_notices WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
   getNotice: `SELECT ${COLUMNS.notice()} FROM user_notices WHERE id = ?`,
   ackNotices: `UPDATE user_notices SET status = 'read' WHERE session_id = ? AND status = 'open'`,
@@ -305,6 +306,10 @@ export class CoordinatorRepository implements CoordinatorStorePort {
 
   openAsks(sessionId: string): NoticeRecord[] {
     return this.db.all<NoticeRecord>(SQL.openAsks, sessionId);
+  }
+
+  openQuestions(sessionId: string): NoticeRecord[] {
+    return this.db.all<NoticeRecord>(SQL.openQuestions, sessionId);
   }
 
   notices(sessionId: string, limit: number): NoticeRecord[] {

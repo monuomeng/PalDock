@@ -3,7 +3,7 @@ import { bridge, call, type HostStatus } from './api.js';
 import { h } from './dom.js';
 import { appendLive, clearLive } from './live-output.js';
 import { focusText } from './format.js';
-import { currentRoute, type Route } from './router.js';
+import { currentRoute, navigate, type Route } from './router.js';
 import { installSwitcher } from './switcher.js';
 import { attentionView } from './views/attention.js';
 import { autoDecisionsView } from './views/auto-decisions.js';
@@ -215,7 +215,8 @@ installSwitcher(() => {
 });
 bridge().onStatus(showStatus);
 bridge().onNavigate((hash) => {
-  if (typeof hash === 'string' && hash.startsWith('#/')) location.hash = hash;
+  // 地址没变也重新渲染（桌宠里再点同一行「回复这个问题」也能再进入回复状态）
+  if (typeof hash === 'string' && hash.startsWith('#/')) navigate(hash);
 });
 $('focus-state').querySelector('button')!.addEventListener('click', () => void call('focus.end', {}).then(updateFocus).catch(() => {}));
 bridge().onEvent(onEvent);

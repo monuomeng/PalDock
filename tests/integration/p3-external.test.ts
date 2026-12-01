@@ -394,6 +394,102 @@ describe('P3 外部消息进主会话', () => {
     r4.succeed('收到');
   });
 
+  it('2026-12-01 问题卡片的「回复这个问题」：点了下一句交给提问方；「取消回复」后普通消息交给协调助手；问题结束后点按钮直接说明', async () => {
+    leaveDesk();
+    adapter.say('wang', '开始吧');
+    const run = await coordRun(1);
+    const q1 = await ask(run, '用 cookie 还是 localStorage？');
+    const q2 = await ask(run, '过期时间设多久？');
+    run.succeed('我问了两个问题');
+    await idle();
+    const card1 = (await sentTitled(`协调助手的问题 · Q${q1.id}`)).card;
+    const card2 = (await sentTitled(`协调助手的问题 · Q${q2.id}`)).card;
+    expect(card1.lines.join('\n')).toContain('点「回复这个问题」、引用这条消息回复，或以');
+    const replyButton = (c: Card) => c.buttons.find((b) => b.label === '回复这个问题')!.token;
+
+    // 点了 Q1 的按钮：进入「正在回复 Q1」，下一句（不带编号、不引用）交回协调助手、标为已答
+    adapter.click('wang', replyButton(card1));
+    await cardTitled(`正在回复 Q${q1.id}`);
+    adapter.say('wang', '用 cookie');
+    await cardTitled(`已把你的回复交给协调助手（Q${q1.id}）`);
+    const r2 = await coordRun(2);
+    expect(r2.request.prompt).toContain(`回复了你的问题 Q${q1.id}（用 cookie 还是 localStorage？）：\n用 cookie`);
+    r2.succeed('好的');
+    await idle();
+    // 用掉了：再下一句是普通消息
+    adapter.say('wang', '顺便看看日志');
+    const r3 = await coordRun(3);
+    expect(r3.request.prompt).not.toContain('回复了你的问题');
+    r3.succeed('好');
+    await idle();
+
+    // 点了 Q2 的按钮又「取消回复」：普通消息交给协调助手，Q2 继续等
+    adapter.click('wang', replyButton(card2));
+    await cardTitled(`正在回复 Q${q2.id}`);
+    adapter.say('wang', '取消回复');
+    await cardTitled(`已取消回复 Q${q2.id}`);
+    // 原卡片换上了新令牌：取消后还能再点；发命令同样结束「正在回复」
+    const refreshed = adapter.edits.filter((e) => e.card.title === `协调助手的问题 · Q${q2.id}`).at(-1)!.card;
+    expect(replyButton(refreshed)).not.toBe(replyButton(card2));
+    const replying = () => adapter.cards().filter((c) => c.title === `正在回复 Q${q2.id}`).length;
+    const before = replying();
+    adapter.click('wang', replyButton(refreshed));
+    await until(replying, (n) => n > before, '再次进入正在回复');
+    adapter.say('wang', '/help');
+    await cardTitled('PalDock 可用命令');
+    adapter.say('wang', '30 天');
+    const r4 = await coordRun(4);
+    expect(r4.request.prompt).not.toContain(`回复了你的问题 Q${q2.id}`);
+    r4.succeed('什么 30 天？');
+    await idle();
+    expect(store.coordinator.getNotice(q2.id)?.answeredAt).toBeNull();
+
+    // Q1 已经答过：它的按钮已用掉；另起一个问题答完后再点它的按钮，直接说明，不进入回复状态
+    const r5run = await (async () => {
+      adapter.say('wang', '还有问题吗');
+      return coordRun(5);
+    })();
+    const q3 = await ask(r5run, '要不要补 e2e？');
+    r5run.succeed('问了');
+    await idle();
+    adapter.say('wang', `Q${q3.id} 要`);
+    const r6 = await coordRun(6);
+    r6.succeed('好');
+    await idle();
+    adapter.click('wang', replyButton((await sentTitled(`协调助手的问题 · Q${q3.id}`)).card));
+    await cardTitled('没有完成');
+    expect(adapter.cards().some((c) => c.title === `正在回复 Q${q3.id}`)).toBe(false);
+  });
+
+  it('2026-12-01：单聊里有待命的当前任务时，引用问题卡片回复仍交给提问方，不当成任务的下一步指令', async () => {
+    leaveDesk();
+    adapter.say('wang', '开始吧');
+    const run = await coordRun(1);
+    const q = await ask(run, '文件内容写什么？');
+    run.succeed('问了一个问题');
+    await idle();
+
+    adapter.say('wang', '/new 加一个 c.txt');
+    adapter.click('wang', (await cardTitled('新建任务？')).buttons.find((b) => b.label === '新建并开始')!.token);
+    const dev = await until(() => runtime.runs.find((r) => r.title !== '协调' && r.title !== '审阅'), (r) => r !== undefined, '开发开始');
+    dev!.succeed('写好了', { 'c.txt': 'c' });
+    const conversation = () => store.channels.activeDirectConversations()[0]!;
+    const taskId = await until(() => conversation().currentTaskId, (id) => !!id, '当前任务');
+    await until(() => store.tasks.getSubtaskOfTask(taskId!)?.status, (st) => st === 'review', '任务待命');
+    await idle();
+    const wakes = runtime.of('协调').length;
+
+    adapter.say('wang', '写 hello', q.ref);
+    await cardTitled(`已把你的回复交给协调助手（Q${q.id}）`);
+    const r2 = await coordRun(wakes + 1);
+    expect(r2.request.prompt).toContain(`Q${q.id}（文件内容写什么？）：\n写 hello`);
+    r2.succeed('好');
+    await idle();
+    // 任务没被当成返工继续
+    expect(store.tasks.getSubtaskOfTask(taskId!)?.status).toBe('review');
+    expect(adapter.cards().some((c) => c.title.endsWith('继续执行'))).toBe(false);
+  });
+
   it('有多个待答问题时普通消息也只是交给协调助手：不当成答复，也不附候选问题让它猜（2026-12-01 Willem 定）', async () => {
     leaveDesk();
     adapter.say('wang', '开始吧');

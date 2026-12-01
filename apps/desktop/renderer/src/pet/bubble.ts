@@ -30,7 +30,7 @@ export interface BubbleLine {
 export interface BubbleInput {
   connected: boolean;
   attention: (Pick<AttentionItem, 'kind' | 'taskId' | 'runId' | 'title'> & Partial<Pick<AttentionItem, 'reason' | 'approval'>>)[];
-  sessions: Pick<SessionOverview, 'session' | 'waiting' | 'last'>[];
+  sessions: (Pick<SessionOverview, 'session' | 'waiting' | 'last'> & Partial<Pick<SessionOverview, 'asks'>>)[];
   focus: Pick<FocusView, 'active' | 'until' | 'mode' | 'exceptions'> | undefined;
   /** 刚刚主动打断的那件事；锁屏时（sensitive）不露正文。 */
   interrupt?: InterruptEvent | undefined;
@@ -81,12 +81,21 @@ export function blurCloser(o: {
  * 之后异步刷新进来的数据也一样，直到解锁、而且这次锁屏时的打断已经收起。
  */
 function privateLines(input: BubbleInput): BubbleLine[] {
-  const anything = input.interrupt || input.attention.length > 0 || input.sessions.some((s) => s.waiting);
+  const anything = input.interrupt || input.attention.length > 0 || input.sessions.some(needsYou);
   return anything ? [{ kind: 'interrupt', text: LOCKED_TEXT, link: input.interrupt?.link ?? attentionLink() }] : [];
 }
 
-/** 等你确认的事：待我处理的条目加上在问你的对话（和状态气泡同一个算法）。 */
-export const pendingCount = (input: Pick<BubbleInput, 'attention' | 'sessions'>) => input.attention.length + input.sessions.filter((s) => s.waiting).length;
+type PendingSession = Pick<SessionOverview, 'waiting'> & Partial<Pick<SessionOverview, 'asks'>>;
+
+/** 这个对话有事等你：在问你（按钮问题），或者有等你答的编号问题。桌宠姿态、锁屏那一句都按它判断。 */
+export const needsYou = (s: PendingSession) => s.waiting || (s.asks?.length ?? 0) > 0;
+
+/** 等你确认的事：待我处理的条目、在问你的对话，加上等你答的编号问题（气泡和状态行共用这个数）。 */
+export const pendingCount = (input: { attention: unknown[]; sessions: PendingSession[] }) =>
+  input.attention.length + input.sessions.reduce((n, s) => n + (s.waiting ? 1 : 0) + (s.asks?.length ?? 0), 0);
+
+/** 展开后每类最多列几行（其余在主窗口里看）。 */
+const MAX_LINES = 3;
 
 /** 审批的几个选项，和桌面审批卡一致（approval-card.ts）。 */
 function approvalOptions(approval: NonNullable<AttentionItem['approval']>): string[] {
@@ -118,8 +127,13 @@ function pendingLines(input: BubbleInput): BubbleLine[] {
   if (unconfirmed[0]) {
     lines.push({ kind: 'error', text: `${unconfirmed.length} 次 Run 的执行状态待确认（执行器断线）`, detail: unconfirmed[0].title, link: taskLink(unconfirmed[0].taskId, unconfirmed[0].runId) });
   }
-  for (const s of input.sessions.filter((x) => x.waiting).slice(0, 3)) {
+  for (const s of input.sessions.filter((x) => x.waiting).slice(0, MAX_LINES)) {
     lines.push({ kind: 'question', text: `「${s.session.title}」在问你`, ...(s.last ? { detail: clip(s.last.body, 80) } : {}), link: chatLink({ sessionId: s.session.sessionId }) });
+  }
+  // 等你答的编号问题（2026-12-01）：点「回复这个问题」打开那个对话并进入「正在回复 Qn」；气泡里的快速输入仍是普通输入，交给协调助手
+  const asks = input.sessions.flatMap((s) => (s.asks ?? []).map((a) => ({ s, a }))).slice(0, MAX_LINES);
+  for (const { s, a } of asks) {
+    lines.push({ kind: 'question', text: `Q${a.id} · ${clip(a.text, 60)}`, detail: `「${s.session.title}」`, link: chatLink({ sessionId: s.session.sessionId, reply: a.id }), options: ['回复这个问题'] });
   }
   const others = input.attention.length - unconfirmed.length;
   if (others > 0) lines.push({ kind: 'attention', text: `${others} 件事等你处理`, link: attentionLink() });

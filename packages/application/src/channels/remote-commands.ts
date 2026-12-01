@@ -28,6 +28,8 @@ import {
   helpCard,
   sessionsCard,
   notice,
+  noticeCard,
+  QUESTION_REPLY_TTL_MS,
   projectsCard,
   recentTasksCard,
   statusOf,
@@ -69,8 +71,11 @@ export interface RemoteCommandsDeps {
 const refOf = (arg: string) => arg.replace(/^#/, '').toLowerCase().split('/').at(-1) ?? '';
 
 /** 群里只能看状态和建任务；继续、结束、取消、审批只在单聊（计划 P2-08、P2-10）。 */
-const GROUP_ACTIONS = new Set<ChannelActionRecord['kind']>(['create_task', 'dismiss', 'switch_session', 'forward_to_coordinator']);
+const GROUP_ACTIONS = new Set<ChannelActionRecord['kind']>(['create_task', 'dismiss', 'switch_session', 'forward_to_coordinator', 'reply_question']);
 const DM_ONLY_COMMANDS = new Set(['cancel', 'continue', 'done', 'dnd']);
+
+/** 「正在回复」按人记：会话 + 绑定的账号。 */
+const replyKey = (ctx: InboundContext) => `${ctx.conversation.id}|${ctx.account.id}`;
 
 /** 一张确认卡片的编号：卡片上各按钮的共同目标，也是更新这张卡片的主题。 */
 const newProposalId = () => `prop_${randomBytes(9).toString('base64url')}`;
@@ -86,6 +91,12 @@ const errorText = (error: unknown) => (error instanceof CodedError ? error.messa
 export class RemoteCommands implements InboundHandler {
   constructor(private readonly deps: RemoteCommandsDeps) {}
 
+  /**
+   * 点了问题卡片上「回复这个问题」的人（2026-12-01）：会话 + 账号 → 在回复哪个问题、到什么时候。按人记，群里别人的话不会被当成答复。
+   * 只放内存，重启丢了无妨（下一句就是普通消息，交给协调助手）；用掉、取消、发命令、叫停或过期就删。
+   */
+  private readonly replying = new Map<string, { noticeId: number; untilMs: number }>();
+
   private get limits(): P2Limits {
     return this.deps.limits;
   }
@@ -100,21 +111,48 @@ export class RemoteCommands implements InboundHandler {
   }
 
   /**
-   * 普通文字：确定性命令照旧；单聊里用 /continue 选中、正在待命或可接续的当前任务，仍当作它的下一步（你用命令明确选的）；
-   * 其余交给协调助手：先看是不是在回答它的编号问题（引用回复、以 Q 编号开头、本会话只有一个待答问题），
-   * 认不出来又有多个待答问题时附上候选问题让它判断，不猜。
+   * 普通文字：确定性命令照旧；「结束这个任务」交给宿主识别（P4-21）；明确回复编号问题（点了「回复这个问题」、引用问题、
+   * 以 Q 编号开头）交给提问的一方；单聊里用 /continue 选中、正在待命或可接续的当前任务，仍当作它的下一步（你用命令明确选的）；
+   * 其余一律交给协调助手（2026-12-01 Willem 定）。明确回复排在当前任务之前：以前单聊有待命任务时，引用问题的回复会被当成任务指令。
    */
   async text(ctx: InboundContext, text: string, replyTo?: string): Promise<InboundOutcome> {
     const trimmed = text.trim();
-    if (trimmed.startsWith('/')) return this.command(ctx, trimmed);
+    const pending = this.pendingReply(ctx);
+    // 发命令、叫停、取消都结束「正在回复」：之后的普通消息不会再被当成答复
+    if (trimmed.startsWith('/')) {
+      this.replying.delete(replyKey(ctx));
+      return this.command(ctx, trimmed);
+    }
     // 图片、文件等非文字消息由适配器转成空文本
     if (trimmed.length === 0) return this.say(ctx, notice('暂时只支持文字消息'));
+    if (pending !== undefined && /^取消回复[。.!！]?$/.test(trimmed)) {
+      this.replying.delete(replyKey(ctx));
+      return this.say(ctx, notice(`已取消回复 ${noticeRef(pending)}`, '接下来的消息照常交给协调助手。'));
+    }
     const current = ctx.conversation.kind === 'dm' ? this.detailOf(ctx.conversation.currentTaskId) : undefined;
-    if (!this.deps.coordinator) return current ? this.instruct(ctx, current, trimmed) : this.proposeTask(ctx, trimmed);
+    const coordinator = this.deps.coordinator;
+    if (!coordinator) return current ? this.instruct(ctx, current, trimmed) : this.proposeTask(ctx, trimmed);
     // 「结束这个任务」优先（P4-21）：不当成对当前任务的返工指令，也不当成对待答问题的回复，交给宿主识别
     const stop = isStopIntent(trimmed);
-    if (!stop && current && (current.actions.review || current.actions.continueFrom)) return this.instruct(ctx, current, trimmed);
-    return this.toCoordinator(ctx, this.deps.coordinator, trimmed, replyTo, stop);
+    if (stop) {
+      this.replying.delete(replyKey(ctx));
+      return this.toCoordinator(ctx, coordinator, trimmed);
+    }
+    const question = pending !== undefined ? { noticeId: pending, text: trimmed } : this.questionOf(ctx, trimmed, replyTo);
+    if (question) {
+      this.replying.delete(replyKey(ctx));
+      return this.answer(ctx, coordinator, question);
+    }
+    if (current && (current.actions.review || current.actions.continueFrom)) return this.instruct(ctx, current, trimmed);
+    return this.toCoordinator(ctx, coordinator, trimmed);
+  }
+
+  /** 这个人在这个聊天里正在回复的问题编号（点了「回复这个问题」还没用掉、没过期）。 */
+  private pendingReply(ctx: InboundContext): number | undefined {
+    const pending = this.replying.get(replyKey(ctx));
+    if (pending && pending.untilMs > this.deps.now().getTime()) return pending.noticeId;
+    this.replying.delete(replyKey(ctx));
+    return undefined;
   }
 
   /**
@@ -129,27 +167,27 @@ export class RemoteCommands implements InboundHandler {
     return undefined;
   }
 
-  private toCoordinator(ctx: InboundContext, coordinator: CoordinatorService, text: string, replyTo: string | undefined, stop = false): InboundOutcome {
-    const { provider } = ctx.conversation;
-    const question = stop ? undefined : this.questionOf(ctx, text, replyTo);
-    if (question) {
-      const result = coordinator.replyToQuestion(question.noticeId, question.text, provider, ctx.eventId);
-      if (result.status === 'delivered') {
-        const who = this.deps.store.coordinator.getNotice(question.noticeId)?.askNativeId ? '提问的助手' : '协调助手';
-        return this.say(ctx, notice(`已把你的回复交给${who}（${noticeRef(question.noticeId)}）`, '它看完会在这里回复你。'));
-      }
-      // 没送达 / 问题已经结束：原文留在卡片上，按钮把这句话原样发给协调助手，不用重新输入
-      const token = this.channels.createAction({ conversationId: ctx.conversation.id, kind: 'forward_to_coordinator', targetId: `notice:${question.noticeId}`, payload: question.text, ttlMs: this.limits.confirmActionTtlMs }).token;
-      const head = result.status === 'undelivered' ? `${noticeRef(question.noticeId)} 没送达` : `${noticeRef(question.noticeId)} 已经答过或已结束`;
-      const why = result.status === 'undelivered' ? '提问的那次执行已经结束，这句话没交到它手里。' : '这个问题已经不在等答复了。';
-      return this.say(ctx, undeliveredCard(head, why, question.text, token));
+  /** 明确回复编号问题：送达就说交给了谁；没送达 / 问题已经结束时原文留在卡片上，按钮把这句话原样发给协调助手，不用重新输入。 */
+  private answer(ctx: InboundContext, coordinator: CoordinatorService, question: { noticeId: number; text: string }): InboundOutcome {
+    const result = coordinator.replyToQuestion(question.noticeId, question.text, ctx.conversation.provider, ctx.eventId);
+    if (result.status === 'delivered') {
+      const who = this.deps.store.coordinator.getNotice(question.noticeId)?.askNativeId ? '提问的助手' : '协调助手';
+      return this.say(ctx, notice(`已把你的回复交给${who}（${noticeRef(question.noticeId)}）`, '它看完会在这里回复你。'));
     }
+    const token = this.channels.createAction({ conversationId: ctx.conversation.id, kind: 'forward_to_coordinator', targetId: `notice:${question.noticeId}`, payload: question.text, ttlMs: this.limits.confirmActionTtlMs }).token;
+    const head = result.status === 'undelivered' ? `${noticeRef(question.noticeId)} 没送达` : `${noticeRef(question.noticeId)} 已经答过或已结束`;
+    const why = result.status === 'undelivered' ? '提问的那次执行已经结束，这句话没交到它手里。' : '这个问题已经不在等答复了。';
+    return this.say(ctx, undeliveredCard(head, why, question.text, token));
+  }
+
+  /** 普通消息交给协调助手（不认问题编号：明确回复在 text() 里先分出去了）。 */
+  private toCoordinator(ctx: InboundContext, coordinator: CoordinatorService, text: string): InboundOutcome {
     const workspace = this.defaultWorkspace(ctx.conversation);
     if (!workspace) return this.say(ctx, this.noProjectCard(ctx));
     const sessionId = coordinator.externalSession(ctx.conversation, workspace.id);
     const summary = text;
     // 宿主已经处理掉（叫停）：它的话会作为 PalDock 的消息转发到这里，不再说「已交给协调助手」
-    if (coordinator.receiveExternal(sessionId, text, provider, ctx.eventId, summary)) return 'done';
+    if (coordinator.receiveExternal(sessionId, text, ctx.conversation.provider, ctx.eventId, summary)) return 'done';
     return this.say(ctx, notice('收到，已交给协调助手', `项目：${workspace.name}。它会在这里回复你；直接建任务请发 /new 内容。`));
   }
 
@@ -523,7 +561,22 @@ export class RemoteCommands implements InboundHandler {
         // 没送达的那句话原样交给协调助手（普通消息的路子），不用重新输入
         const coordinator = this.deps.coordinator;
         if (!coordinator) throw new CodedError('unavailable', '协调助手未启用');
-        this.toCoordinator(ctx, coordinator, action.payload ?? '', undefined);
+        this.toCoordinator(ctx, coordinator, action.payload ?? '');
+        return;
+      }
+      case 'reply_question': {
+        // 这个聊天进入「正在回复 Qn」：下一句文字就是对它的明确回复；问题已经结束就直接说，不进入回复状态
+        const noticeId = Number(/^notice:(\d+)@/.exec(action.targetId)?.[1]);
+        const question = this.deps.store.coordinator.getNotice(noticeId);
+        if (!question || question.kind !== 'question' || question.answeredAt) throw new CodedError('conflict', `${noticeRef(noticeId)} 已经答过或已结束，不用再回复；有话直接发给协调助手`);
+        const nowMs = this.deps.now().getTime();
+        // 顺手清掉过期没用的（点了按钮再没发话的聊天），表不会越攒越多
+        for (const [key, entry] of this.replying) if (entry.untilMs <= nowMs) this.replying.delete(key);
+        this.replying.set(replyKey(ctx), { noticeId, untilMs: nowMs + this.limits.confirmActionTtlMs });
+        // 按钮是一次性令牌：原卡片换上新令牌，取消或过期后还能再点
+        const token = this.channels.createAction({ conversationId: ctx.conversation.id, kind: 'reply_question', targetId: action.targetId, ttlMs: QUESTION_REPLY_TTL_MS }).token;
+        this.say(ctx, noticeCard(question, token), `notice:${noticeId}`);
+        this.say(ctx, notice(`正在回复 ${noticeRef(noticeId)}`, '直接发你的答复；发「取消回复」改回普通消息。'));
         return;
       }
       case 'switch_session': {
