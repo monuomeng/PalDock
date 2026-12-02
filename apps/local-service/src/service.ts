@@ -280,6 +280,7 @@ export class LocalService {
         log,
         delivery: () => service.delivery,
         stop: () => service.stopper,
+        supervisor: service.supervisor,
         ...(options.channels?.limits ? { limits: options.channels.limits } : {}),
       });
       // 提醒投递与免打扰（P4-02 / P4-09）

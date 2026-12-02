@@ -23,6 +23,8 @@ import { pairedCard } from './cards.js';
 import { ChannelHub } from './channel-hub.js';
 import { InboundProcessor } from './inbound-processor.js';
 import { ChannelNotifier } from './notifier.js';
+import type { ReceiptSupervisor } from '../receipt-input.js';
+import { ReceiptService } from './receipts.js';
 import { RemoteCommands } from './remote-commands.js';
 
 /** 渠道凭据：飞书 user = App ID、secret = App Secret；Telegram user 固定为 bot、secret = Bot Token。 */
@@ -73,6 +75,8 @@ export interface ChannelServiceDeps {
   delivery?: () => DeliveryService | undefined;
   /** 停止任务（P4-21）：/cancel 确认后和对话里叫停走同一个操作。 */
   stop?: () => StopService | undefined;
+  /** 回执卡片看执行器进度（AU-15）；缺省时照旧回「收到，已交给协调助手」。 */
+  supervisor?: ReceiptSupervisor;
 }
 
 export interface ChannelConfigInput {
@@ -98,6 +102,8 @@ export class ChannelService {
   private readonly appIds = new Map<ChannelProvider, string>();
   private presence: DesktopPresence = { uiRunning: true, locked: false, idle: false };
   private escalationTimer: NodeJS.Timeout | undefined;
+  private receiptTimer: NodeJS.Timeout | undefined;
+  private readonly receipts: ReceiptService | undefined;
   /** 同一渠道的启停串行执行，避免连续保存设置时新旧适配器交错。 */
   private readonly applying = new Map<ChannelProvider, Promise<void>>();
 
@@ -107,6 +113,11 @@ export class ChannelService {
     // 限额与时钟在这里定一次，管线各部分共用
     const common = { store: deps.store, publish: deps.publish, limits: this.limits, now: this.now };
     const send = (c: ConversationRecord, card: Card, subject?: string) => this.send(c, card, subject);
+    const coordinator = deps.coordinator;
+    this.receipts =
+      deps.supervisor && coordinator
+        ? new ReceiptService({ store: deps.store, supervisor: deps.supervisor, stopRound: (wakeId) => coordinator.stopRound(wakeId), send, now: this.now, actionTtlMs: this.limits.confirmActionTtlMs })
+        : undefined;
     const commands = new RemoteCommands({
       ...common,
       tasks: deps.tasks,
@@ -115,6 +126,7 @@ export class ChannelService {
       ...(deps.approvals ? { approvals: deps.approvals } : {}),
       ...(deps.delivery ? { delivery: deps.delivery } : {}),
       ...(deps.stop ? { stop: deps.stop } : {}),
+      ...(this.receipts ? { receipts: this.receipts } : {}),
       reply: send,
     });
     const processor = new InboundProcessor({ ...common, handler: commands, reply: send });
@@ -144,10 +156,16 @@ export class ChannelService {
     }
     this.escalationTimer = setInterval(() => this.escalate(), this.limits.escalationScanMs);
     this.escalationTimer.unref();
+    if (this.receipts) {
+      const receipts = this.receipts;
+      this.receiptTimer = setInterval(() => receipts.tick(), this.limits.receiptTickMs);
+      this.receiptTimer.unref();
+    }
   }
 
   async stop(): Promise<void> {
     clearInterval(this.escalationTimer);
+    clearInterval(this.receiptTimer);
     await Promise.allSettled([...this.applying.values()]);
     await this.hub.stop();
   }

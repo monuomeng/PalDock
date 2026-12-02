@@ -43,6 +43,7 @@ import {
 } from './cards.js';
 import type { InboundOutcome } from './channel-hub.js';
 import type { InboundContext, InboundHandler } from './inbound-processor.js';
+import type { ReceiptService } from './receipts.js';
 
 export interface RemoteCommandsDeps {
   store: StorePort;
@@ -60,6 +61,8 @@ export interface RemoteCommandsDeps {
   delivery?: () => DeliveryService | undefined;
   /** 停止任务（P4-21）：/cancel 确认后走 StopService（收尾清单发回原对话）；缺省时直接取消。 */
   stop?: () => StopService | undefined;
+  /** 交给协调助手的一句话回一张原地更新的回执（AU-15）；缺省时照旧回「收到，已交给协调助手」。 */
+  receipts?: ReceiptService;
   publish(events: PersistentEvent[]): void;
   /** 回复卡片；subject 非空时更新本会话里同主题的那张卡片。 */
   reply(conversation: ConversationRecord, card: Card, subject?: string): void;
@@ -71,7 +74,8 @@ export interface RemoteCommandsDeps {
 const refOf = (arg: string) => arg.replace(/^#/, '').toLowerCase().split('/').at(-1) ?? '';
 
 /** 群里只能看状态和建任务；继续、结束、取消、审批只在单聊（计划 P2-08、P2-10）。 */
-const GROUP_ACTIONS = new Set<ChannelActionRecord['kind']>(['create_task', 'dismiss', 'switch_session', 'forward_to_coordinator', 'reply_question']);
+// 回执提醒的「继续等」群里也能点；「叫停」只在单聊
+const GROUP_ACTIONS = new Set<ChannelActionRecord['kind']>(['create_task', 'dismiss', 'switch_session', 'forward_to_coordinator', 'reply_question', 'receipt_wait']);
 const DM_ONLY_COMMANDS = new Set(['cancel', 'continue', 'done', 'dnd']);
 
 /** 「正在回复」按人记：会话 + 绑定的账号。 */
@@ -186,8 +190,13 @@ export class RemoteCommands implements InboundHandler {
     if (!workspace) return this.say(ctx, this.noProjectCard(ctx));
     const sessionId = coordinator.externalSession(ctx.conversation, workspace.id);
     const summary = text;
-    // 宿主已经处理掉（叫停）：它的话会作为 PalDock 的消息转发到这里，不再说「已交给协调助手」
-    if (coordinator.receiveExternal(sessionId, text, ctx.conversation.provider, ctx.eventId, summary)) return 'done';
+    const received = coordinator.receiveExternal(sessionId, text, ctx.conversation.provider, ctx.eventId, summary);
+    // 宿主已经处理掉（叫停）：它的话会作为 PalDock 的消息转发到这里，不再回执
+    if (received?.handled) return 'done';
+    if (received && this.deps.receipts) {
+      this.deps.receipts.open(ctx.conversation, received.wakeId);
+      return 'done';
+    }
     return this.say(ctx, notice('收到，已交给协调助手', `项目：${workspace.name}。它会在这里回复你；直接建任务请发 /new 内容。`));
   }
 
@@ -562,6 +571,14 @@ export class RemoteCommands implements InboundHandler {
         const coordinator = this.deps.coordinator;
         if (!coordinator) throw new CodedError('unavailable', '协调助手未启用');
         this.toCoordinator(ctx, coordinator, action.payload ?? '');
+        return;
+      }
+      case 'receipt_stop':
+      case 'receipt_wait': {
+        const wakeId = Number(action.targetId.slice('wake:'.length));
+        const receipts = this.deps.receipts;
+        if (!receipts) throw new CodedError('unavailable', '回执未启用');
+        receipts.settleStall(ctx.conversation, wakeId, receipts.onAction(action.kind, wakeId));
         return;
       }
       case 'reply_question': {

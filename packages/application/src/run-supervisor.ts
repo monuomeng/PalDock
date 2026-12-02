@@ -64,6 +64,7 @@ import {
   toLf,
   type OperationKind,
   type ReadRoute,
+  type ReceiptActivity,
 } from '@paldock/domain';
 import { isInsideReal, relativeReal } from '@paldock/platform';
 import { contentDigest } from './attribution.js';
@@ -187,6 +188,10 @@ interface LiveRun {
   mode: 'work' | 'review' | 'conversation';
   /** 这次 Run 有过流式输出（没有时把最终回复记成一条消息）。 */
   spoke: boolean;
+  /** 最近一条宿主事件（AU-15 回执卡片写「最近在：…」用，只在内存里）。 */
+  activity?: { atMs: number; kind: ReceiptActivity };
+  /** 执行器开了这一轮（离开 starting）的时间：回执的「已用多久」从这里算，不含启动（AU-15）。 */
+  runningAtMs?: number;
   worktree: string | undefined;
   handle: RuntimeRun | undefined;
   /** 拿到 handle 之前就要回复的审批（事件可能先于 start() 的返回值送达），拿到后补发。 */
@@ -473,6 +478,25 @@ export class RunSupervisor {
     return this.live.get(subtaskId)?.cancelRequested ?? false;
   }
 
+  /**
+   * 子任务现在走到哪一步（AU-15 回执）：排在并发上限后面（queued），执行器在启动（starting），在跑（running，带最近一条宿主事件）；
+   * 不在这里为 undefined。
+   */
+  progress(subtaskId: string): { state: 'queued' } | { state: 'starting' } | { state: 'running'; startedMs: number; last: NonNullable<LiveRun['activity']> | null } | undefined {
+    const live = this.live.get(subtaskId);
+    if (!live) return this.queue.some((q) => q.subtaskId === subtaskId) ? { state: 'queued' } : undefined;
+    if (live.runningAtMs === undefined) return { state: 'starting' };
+    // 在等审批时最近在做的就是等审批（等的是人，回执不算它卡住）
+    const last = live.run.status === 'waiting_approval' ? { atMs: live.activity?.atMs ?? live.runningAtMs, kind: 'approval' as const } : (live.activity ?? null);
+    return { state: 'running', startedMs: live.runningAtMs, last };
+  }
+
+  /** 记一条不经执行器事件的动静（协调助手调用 PalDock 工具，AU-15）。 */
+  noteActivity(subtaskId: string, kind: ReceiptActivity): void {
+    const live = this.live.get(subtaskId);
+    if (live) live.activity = { atMs: Date.now(), kind };
+  }
+
   /** 子任务正在跑的那次 Run（排队中的还没有 Run）。 */
   liveRunId(subtaskId: string): string | undefined {
     return this.live.get(subtaskId)?.run.id;
@@ -627,6 +651,7 @@ export class RunSupervisor {
 
   private runTo(live: LiveRun, to: RunStatus, reason?: string): PersistentEvent[] {
     if (live.run.status === to) return [];
+    if (live.run.status === 'starting') live.runningAtMs = Date.now();
     const change = this.deps.store.runs.transitionRun(live.run.id, live.run.version, to, reason);
     live.run = change.record;
     return change.events;
@@ -1161,6 +1186,8 @@ export class RunSupervisor {
 
   private handle(live: LiveRun, event: RuntimeEvent): void {
     const { store } = this.deps;
+    const kind = activityOf(event);
+    if (kind) live.activity = { atMs: Date.now(), kind };
     switch (event.type) {
       case 'thread':
         if (store.runs.recordThread(live.run, event.threadId)) live.run = { ...live.run, nativeThreadId: event.threadId };
@@ -1858,5 +1885,21 @@ export class RunSupervisor {
         this.deps.log(`expire ${approval.id} failed: ${errorText(error)}`);
       }
     }
+  }
+}
+
+/** 执行器事件对应的宿主事件类别（AU-15）：写回复、运行命令、改文件、读文件；别的不算动静。 */
+function activityOf(event: RuntimeEvent): ReceiptActivity | undefined {
+  switch (event.type) {
+    case 'output_delta':
+      return 'reply';
+    case 'file_written':
+      return 'file';
+    case 'approval_request':
+      return event.request.kind === 'command' ? 'command' : event.request.kind === 'file_change' ? 'file' : 'approval';
+    case 'user_question':
+      return 'approval';
+    default:
+      return undefined;
   }
 }

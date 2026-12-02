@@ -161,6 +161,9 @@ export const CHANNEL_ACTION_KINDS = [
   'forward_to_coordinator',
   /** 问题卡片上的「回复这个问题」：目标是 notice:<编号>@<会话>，点了这个聊天的下一句话就是对它的明确回复（2026-12-01）。 */
   'reply_question',
+  /** 回执卡片上「可能卡住了」提醒的「叫停」「继续等」（AU-15）：目标是 wake:<编号>。 */
+  'receipt_stop',
+  'receipt_wait',
 ] as const;
 export const ChannelActionKind = z.enum(CHANNEL_ACTION_KINDS);
 export type ChannelActionKind = z.infer<typeof ChannelActionKind>;
@@ -251,4 +254,30 @@ export interface ChannelOverview {
   appId: string | null;
   /** 断线恢复后的提示期内为 true：平台可能补投延迟的消息。 */
   recentlyRecovered: boolean;
+}
+
+/** 外部渠道发给协调助手的一句话对应的回执卡片（AU-15）：一次唤醒一张，原地更新。 */
+export interface ReceiptRecord {
+  wakeId: number;
+  conversationId: string;
+  createdAt: string;
+  /** 最近一次发出或更新卡片的时间和内容；还没发为 null。 */
+  sentAt: string | null;
+  sentText: string | null;
+  /** 「可能卡住了」提醒过的时间（只提醒一次）。 */
+  stallNoticedAt: string | null;
+  /** 收起（已回复、没做成、你说了「继续等」以外的结束）的时间。 */
+  closedAt: string | null;
+}
+
+export interface ReceiptStorePort {
+  /** 记一张回执（同一次唤醒只记一次）。 */
+  open(wakeId: number, conversationId: string): void;
+  /** 还没收起的。 */
+  active(): ReceiptRecord[];
+  get(wakeId: number): ReceiptRecord | undefined;
+  markSent(wakeId: number, text: string): void;
+  /** 记下提醒过「可能卡住了」；已经提醒过返回 false。 */
+  markStall(wakeId: number): boolean;
+  close(wakeId: number): void;
 }

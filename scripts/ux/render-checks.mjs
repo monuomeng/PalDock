@@ -137,6 +137,28 @@ check('选过模型之后再打开，下拉里仍能看到全部模型', chosen 
 await page.selectOption(modelPick, '\u0000custom');
 check('选「手填其他…」换出输入框', await page.isVisible('input[aria-label="开发助手的模型（手填）"]'));
 
+
+// 等待时看得见状态（AU-15）：「处理中」那一行写和渠道回执同一句，按秒走；没有回执输入时照旧写「正在回复」
+const receiptLine = await page.evaluate(async () => {
+  const chat = window.paldock.__f['chat.get'];
+  const now = Date.now();
+  chat.wakes = [{ ...chat.wakes[0], id: 9, status: 'running', runId: 'r9' }, ...chat.wakes];
+  chat.receipt = { receivedMs: now - 65_000, wake: 'running', ahead: 0, startedMs: now - 59_200, waiting: null, last: { atMs: now - 5_000, kind: 'command' }, failure: null };
+  location.hash = '#/chat?session=s1&r=' + now;
+  const line = async () => {
+    for (let i = 0; i < 50 && !document.querySelector('.message.live .hint'); i++) await new Promise((r) => setTimeout(r, 100));
+    return document.querySelector('.message.live .hint')?.textContent ?? '';
+  };
+  const first = await line();
+  await new Promise((r) => setTimeout(r, 1300));
+  return { first, later: await line(), rows: document.querySelectorAll('.message.live').length };
+});
+check(
+  '「处理中」那一行写回执同一句、按秒走、不带命令原文',
+  receiptLine.first === '协调助手已开始处理 · 已用 59 秒' && receiptLine.later === '还在处理 · 已用 1 分钟 · 最近在：运行命令' && receiptLine.rows === 1,
+  JSON.stringify(receiptLine),
+);
+
 server.close();
 
 // ---- 长内容只排版看得见的部分 ----

@@ -57,6 +57,8 @@ export const P2_DEFAULTS = {
   escalationWaitMs: DEFAULT_ESCALATION_WAIT_MS,
   /** 多久扫描一次待升级的审批。 */
   escalationScanMs: 15_000,
+  /** 多久看一次回执卡片该不该更新（AU-15；卡片本身更新间隔不小于 15 秒）。 */
+  receiptTickMs: 5_000,
   /** 系统空闲多久算「空闲」（升级条件之一）。 */
   idleThresholdSeconds: 5 * 60,
   /** 配对码有效期；全部渠道同时待确认的配对上限（每个账号只有一个，沿用未过期的）。 */

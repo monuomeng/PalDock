@@ -36,9 +36,12 @@ import { createSession, landingSession, recentSessions } from './landing-session
 /** 以前（2026-11-27 之前）给飞书、Telegram 单独建的对话：标题是「飞书 · …」「Telegram · …」。保留，新消息不再进去。 */
 const isChannelOnlySession = (s: MainSessionRecord) => /^(?:飞书|Telegram) · /.test(s.title);
 
-export const PROGRESS_WAKE_MARK = '【进度：这一轮的回复不会发给用户】';
 const PROGRESS_HINT = '\n这是团队的进度回报，你这一轮的回复不会发到对话里，也不会保存。只有需要用户决定、出了问题，或者整个任务收工时，才用 notify_user 告诉用户一句；普通交接不用说。';
-import type { RunPlan } from './run-supervisor.js';
+import type { RunPlan, RunSupervisor } from './run-supervisor.js';
+import { receiptInput } from './receipt-input.js';
+import { gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
+
+export { PROGRESS_WAKE_MARK };
 
 /** 请示转给你时问题的关联键前缀（user_notices.ask_native_id = 'req:' + 请示编号）。 */
 const REQUEST_ASK = 'req:';
@@ -52,6 +55,10 @@ export interface CoordinatorDeps {
     forwardDecision(approval: ApprovalRecord, decision: ApprovalDecision): void;
     /** 交回你对专业助手提问的答复（2026-11-27）。 */
     answerQuestion?(runId: string, nativeRequestId: string, answer: string): boolean;
+    /** 执行器进度：对话详情里「处理中」那一行的状态（AU-15）；没有时不给。 */
+    progress?: RunSupervisor['progress'];
+    /** 记一条宿主核实得了的动静（协调助手调用了 PalDock 工具）：回执里的「最近在」（AU-15）。 */
+    noteActivity?: RunSupervisor['noteActivity'];
   };
   publish(events: PersistentEvent[]): void;
   log(message: string): void;
@@ -235,11 +242,15 @@ export class CoordinatorService {
   detail(sessionId: string, limit: number): Omit<ConversationDetail, 'plans' | 'gitOps'> {
     const session = this.session(sessionId);
     const { coordinator } = this.store;
+    const wakes = coordinator.listWakes(sessionId, 10);
+    const running = wakes.find((w) => w.status === 'running');
+    const supervisor = this.deps.supervisor;
     return {
       session,
       messages: coordinator.recentMessages(sessionId, limit),
       notices: coordinator.notices(sessionId, 20),
-      wakes: coordinator.listWakes(sessionId, 10),
+      wakes,
+      receipt: running && supervisor.progress ? receiptInput(this.store, { progress: (id) => supervisor.progress!(id) }, running) : null,
       summary: coordinator.latestSummary(sessionId) ?? null,
       questions: this.store.questions.ofSession(sessionId, 20),
     };
@@ -306,10 +317,12 @@ export class CoordinatorService {
   /**
    * 外部渠道里的一句话进主会话：存为消息（标明渠道），同一事务记一次唤醒；同一入站事件只算一次。
    * summary 是交给协调助手的说明（拿不准是在答哪个问题时附上候选问题），缺省就是原话。
+   * 返回宿主是否已经处理掉这句话（例如「结束这个任务」，处理掉的就不必再回执）和这次唤醒的编号（回执卡片跟着它更新，AU-15）；
+   * 同一入站事件重复送来时返回 undefined。
    */
-  /** 返回宿主是否已经处理掉这句话（例如「结束这个任务」），处理掉的就不必再说「已交给协调助手」。 */
-  receiveExternal(sessionId: string, text: string, channel: ChannelProvider, eventKey: string, summary = text): boolean {
-    return this.ingest(sessionId, text, `ext:${eventKey}`, summary, channel)?.handled ?? false;
+  receiveExternal(sessionId: string, text: string, channel: ChannelProvider, eventKey: string, summary = text): { handled: boolean; wakeId: number } | undefined {
+    const added = this.ingest(sessionId, text, `ext:${eventKey}`, summary, channel);
+    return added && { handled: added.handled, wakeId: added.wakeId };
   }
 
   /** 渠道里对编号问题的答复（旧入口，保留给调用方）：送达返回 true。 */
@@ -653,7 +666,7 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
     for (let wake = coordinator.nextPendingWake(sessionId); wake; wake = coordinator.nextPendingWake(sessionId)) {
       // 等用户决定的事不能拖：审批唤醒（含代批席位）不受任务事件唤醒的频率限制
       // 进度唤醒（P4-19）也不受限：它不打扰你，也不该挤掉阻塞、收工这些要紧的唤醒（它们不计入频率限制）
-      if (wake.trigger === 'task_event' && session.lane === 'chat' && !wake.summary.startsWith(ASK_WAKE_MARK) && !wake.summary.startsWith(PROGRESS_WAKE_MARK)) {
+      if (session.lane === 'chat' && gatedEventWake(wake)) {
         const gate = this.eventGate(session);
         if (gate === 'drop') {
           const note = `今天的自动唤醒已达 ${this.limits.eventWakesPerDay} 次`;
@@ -789,6 +802,23 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
     if (change) this.deps.publish(change.events);
   }
 
+  /**
+   * 叫停协调助手这一轮（AU-15 回执提醒的「叫停」）：只停这次唤醒自己在跑的那一轮。
+   * 执行器在跑或在启动的中断它，Run 结束时唤醒照常记「没做成」；还排在并发上限后面（没开 Run）的从队列拿掉、直接记下，接着处理后面的。
+   * 返回 'stopped'；这次唤醒已经结束返回 'ended'，还在排队（前面有别的）返回 'queued'。
+   */
+  stopRound(wakeId: number): 'stopped' | 'ended' | 'queued' {
+    const { coordinator } = this.store;
+    const wake = coordinator.getWake(wakeId);
+    if (wake?.status === 'pending') return 'queued';
+    if (wake?.status !== 'running') return 'ended';
+    const session = coordinator.getMainSession(wake.sessionId);
+    if (session && this.deps.supervisor.cancel(session.subtaskId)) return 'stopped';
+    this.deps.publish(coordinator.setWake(wake.id, 'failed', { note: '你叫停了' }).events);
+    this.schedule(wake.sessionId);
+    return 'stopped';
+  }
+
   /** 唤醒的 Run 结束：成功记 done；原生会话续不上时放回队列（下次新开）；其余记 failed。 */
   private wakeEnded(wake: WakeRecord, status: string, reason: string | null): void {
     const { coordinator } = this.store;
@@ -819,6 +849,7 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
     const found = this.wakeOfRun(runId);
     if (!found) return undefined;
     const count = this.store.coordinator.countRequest(found.wake.id);
+    this.deps.supervisor.noteActivity?.(found.session.subtaskId, 'tool');
     if (count > this.limits.wakeHardRequests) {
       if (count === this.limits.wakeHardRequests + 1) {
         this.deps.supervisor.cancel(found.session.subtaskId);

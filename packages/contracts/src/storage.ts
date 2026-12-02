@@ -10,6 +10,7 @@ import type {
   ConversationRecord,
   InboundRejection,
   PairingRecord,
+  ReceiptStorePort,
 } from './channels.js';
 import type { PersistentEvent, RunNoticeCode } from './events.js';
 import type { MainSessionRecord, NoticeKind, NoticeRecord, SummaryRecord, WakeRecord, WakeStatus, WakeTrigger } from './conversations.js';
@@ -290,6 +291,9 @@ export interface CoordinatorStorePort {
   eventWakesSince(sessionId: string, sinceIso: string, excludePrefix?: string): { count: number; lastStartedAt: string | null };
   doneWakes(sessionId: string): number;
   listWakes(sessionId: string, limit: number): WakeRecord[];
+  getWake(id: number): WakeRecord | undefined;
+  /** 同一会话里编号比这次小、还在待处理的唤醒（回执算排在第几个，AU-15；哪些真的会先跑由用例层按调度规则筛）。 */
+  pendingWakesBefore(wake: Pick<WakeRecord, 'id' | 'sessionId'>): Pick<WakeRecord, 'trigger' | 'summary'>[];
   /** 服务重启：正在跑的唤醒放回队列（对应的 Run 已中断），开始时间保留，频率计数照旧。 */
   requeueRunningWakes(note: string): Change<WakeRecord[]>;
   recentMessages(sessionId: string, limit: number): MessageRecord[];
@@ -581,6 +585,8 @@ export interface StorePort {
   launches: RunLaunchStorePort;
   /** 任务群成员（AU-04）。 */
   members: MemberStorePort;
+  /** 外部渠道的回执卡片（AU-15）。 */
+  receipts: ReceiptStorePort;
   /** 多个写入合成一个事务（内层用 SAVEPOINT）。 */
   transaction<T>(fn: () => T): T;
   interruptActiveWork(reason: string): RecoveryReport;

@@ -4,6 +4,7 @@ import { autoCode, h, richBlocks } from '../dom.js';
 import { noticeRef, time } from '../format.js';
 import { chatLink } from '../router.js';
 import { liveText } from '../live-output.js';
+import { receiptStatus } from '../shared-receipt-status.js';
 import { gitCard } from './git-card.js';
 import { cleanupCard } from './cleanup-card.js';
 import { questionView } from './question-card.js';
@@ -190,7 +191,15 @@ export async function chatView(route: { workspaceId: string | undefined; session
                   ? questionMessage(item, questionOf(item.id)!, act, detail.gitOps)
                   : withReply(messageView(item), item, openQuestions, startReply),
         ),
-        live ? h('div', { class: 'message message-assistant live' }, h('span', { class: 'hint' }, '协调助手 · 正在回复'), h('pre', { 'data-live-run': running!.runId! }, live)) : null,
+        live || detail.receipt
+          ? h(
+              'div',
+              { class: 'message message-assistant live' },
+              statusLine(detail.receipt),
+              // 有 Run 就留好输出框：之后流式到的片段直接接上（还没有输出时不占地方，见 data-empty）
+              running?.runId ? h('pre', { 'data-live-run': running.runId, ...(live ? {} : { 'data-empty': true }) }, live) : null,
+            )
+          : null,
       ),
       missedBar,
       replyBar,
@@ -293,4 +302,22 @@ function questionMessage(m: MessageRecord, q: QuestionRecord, act: Act, gitOps: 
   const view = messageView(m);
   view.append(q.status === 'open' ? h('span', { class: 'question-note' }, '等你决定 · 在右侧点按钮，或直接回复') : questionView(q, act, gitOps));
   return view;
+}
+
+/** 「处理中」那一行（AU-15）：和飞书 / Telegram 回执同一句状态，每秒按本地时间重算「已用多久」；离开页面就停。 */
+function statusLine(receipt: ConversationDetail['receipt']): HTMLElement {
+  const label = h('span', { class: 'hint' }, '协调助手 · 正在回复');
+  if (!receipt) return label;
+  const render = () => {
+    label.textContent = receiptStatus({ ...receipt, nowMs: Date.now() }).text;
+  };
+  render();
+  // 页面可能晚一点才挂上去：挂上过又被换掉了、或者 10 秒都没挂上（被更新的一次重绘顶掉了）就停
+  const since = Date.now();
+  let shown = false;
+  const timer = setInterval(() => {
+    if (label.isConnected) (shown = true), render();
+    else if (shown || Date.now() - since > 10_000) clearInterval(timer);
+  }, 1000);
+  return label;
 }

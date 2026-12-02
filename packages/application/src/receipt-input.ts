@@ -1,0 +1,30 @@
+import type { ReceiptProgress, StorePort, WakeRecord } from '@paldock/contracts';
+import type { RunSupervisor } from './run-supervisor.js';
+import { gatedEventWake } from './wake-marks.js';
+
+/**
+ * 一次唤醒的回执输入（AU-15）：飞书 / Telegram 回执卡片（channels/receipts.ts）和桌面对话页「处理中」那一行共用，
+ * 状态句由 domain 的 receiptStatus 按现在的时间算。
+ */
+
+/** 回执要看的执行器进度：排队、启动、在跑和最近一条宿主事件。 */
+export type ReceiptSupervisor = Pick<RunSupervisor, 'progress'>;
+
+/** 一次唤醒现在的回执输入（不含现在时间）：桌面对话页也用它，自己按秒算「已用多久」。 */
+export function receiptInput(store: StorePort, supervisor: ReceiptSupervisor, wake: WakeRecord): ReceiptProgress {
+  const base: ReceiptProgress = { receivedMs: Date.parse(wake.createdAt), wake: wake.status, ahead: 0, startedMs: null, waiting: null, last: null, failure: wake.status === 'failed' ? wake.note : null };
+  if (wake.status === 'pending') return { ...base, ahead: wakesAhead(store, wake) };
+  if (wake.status !== 'running') return base;
+  const subtaskId = store.coordinator.getMainSession(wake.sessionId)?.subtaskId;
+  const progress = subtaskId ? supervisor.progress(subtaskId) : undefined;
+  if (progress?.state !== 'running') return { ...base, waiting: progress?.state === 'queued' ? 'busy' : 'starting' };
+  return { ...base, startedMs: progress.startedMs, last: progress.last };
+}
+
+/** 真的会排在它前面的：正在跑的那次，加编号更小、调度时不会被它越过的待处理唤醒（受频率限制的任务事件会让你的消息先跑）。 */
+function wakesAhead(store: StorePort, wake: WakeRecord): number {
+  const running = store.coordinator.runningWake(wake.sessionId) ? 1 : 0;
+  const pending = store.coordinator.pendingWakesBefore(wake).filter((w) => wake.trigger !== 'user_message' || !gatedEventWake(w));
+  return running + pending.length;
+}
+

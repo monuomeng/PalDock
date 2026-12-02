@@ -57,10 +57,15 @@ const SQL = {
   deleteNotices: `DELETE FROM user_notices WHERE session_id = ?`,
   deleteMessages: `DELETE FROM messages WHERE session_id = ?`,
   deleteSummaries: `DELETE FROM session_summaries WHERE session_id = ?`,
+  // 回执跟着唤醒删（AU-15，channel_receipts 的主键就是 wake_id）
+  deleteReceipts: `DELETE FROM channel_receipts WHERE wake_id IN (SELECT id FROM wakes WHERE session_id = ?)`,
   deleteWakes: `DELETE FROM wakes WHERE session_id = ?`,
   unbindConversations: `UPDATE external_conversations SET main_session_id = NULL WHERE main_session_id = ?`,
   markDeleted: `UPDATE sessions SET deleted_at = ?2, pinned_at = NULL, archived_at = NULL WHERE id = ?1`,
   isDeleted: `SELECT 1 AS yes FROM sessions WHERE id = ? AND deleted_at IS NOT NULL`,
+  getWake: `SELECT ${COLUMNS.wake()} FROM wakes WHERE id = ?`,
+  // 同一会话里编号更小的待处理唤醒（按会话的索引）
+  pendingWakesBefore: `SELECT trigger, summary FROM wakes WHERE session_id = ? AND status = 'pending' AND id < ? ORDER BY id`,
   insertWake: `
     INSERT INTO wakes (session_id, trigger, dedupe_key, summary, created_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (dedupe_key) DO NOTHING
@@ -207,7 +212,7 @@ export class CoordinatorRepository implements CoordinatorStorePort {
   deleteMainSession(sessionId: string): Change<{ sessionId: string; workspaceId: string }> {
     return this.db.transaction(() => {
       const { workspaceId } = this.existing(sessionId);
-      const purge = [SQL.deleteQuestionDecisions, SQL.deleteQuestions, SQL.deleteNotices, SQL.deleteMessages, SQL.deleteSummaries, SQL.deleteWakes, SQL.unbindConversations];
+      const purge = [SQL.deleteQuestionDecisions, SQL.deleteQuestions, SQL.deleteNotices, SQL.deleteMessages, SQL.deleteSummaries, SQL.deleteReceipts, SQL.deleteWakes, SQL.unbindConversations];
       for (const sql of purge) this.db.run(sql, sessionId);
       this.db.run(SQL.markDeleted, sessionId, this.clock.iso());
       return { record: { sessionId, workspaceId }, events: [this.events.append(sessionId, { type: 'main_session.deleted', payload: { workspaceId } })] };
@@ -289,6 +294,14 @@ export class CoordinatorRepository implements CoordinatorStorePort {
 
   doneWakes(sessionId: string): number {
     return this.db.get<{ n: number }>(SQL.doneWakes, sessionId)!.n;
+  }
+
+  getWake(id: number): WakeRecord | undefined {
+    return this.db.get<WakeRecord>(SQL.getWake, id);
+  }
+
+  pendingWakesBefore(wake: Pick<WakeRecord, 'id' | 'sessionId'>): Pick<WakeRecord, 'trigger' | 'summary'>[] {
+    return this.db.all<Pick<WakeRecord, 'trigger' | 'summary'>>(SQL.pendingWakesBefore, wake.sessionId, wake.id);
   }
 
   listWakes(sessionId: string, limit: number): WakeRecord[] {

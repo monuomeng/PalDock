@@ -1,0 +1,260 @@
+/**
+ * 等待时看得见状态（AU-15）：飞书 / Telegram 的回执卡片。离线，真实数据库（内存），假时钟、假执行器进度、记下发出的卡片。
+ * plan 的六种情况：正常一轮、排队、执行器没接上（30 秒写原因）、长时间没事件（提醒一次、叫停 / 继续等）、回复到了收起、更新节流。
+ * 另外：重启后照样接着更新（回执存库）；叫停只停这次唤醒自己那一轮；在等审批不算卡住；删对话时回执一起删。
+ */
+import type { Card, ConversationRecord, WakeRecord } from '@paldock/contracts';
+import { ASK_WAKE_MARK, CoordinatorService, ReceiptService, receiptSubject, type ReceiptSupervisor } from '@paldock/application';
+import { RECEIPT_LIMITS } from '@paldock/domain';
+import { openStore, type Store } from '@paldock/storage-sqlite';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+let clock = new Date('2026-12-02T08:00:00.000Z');
+const now = () => clock;
+const advance = (ms: number) => (clock = new Date(clock.getTime() + ms));
+
+type Progress = ReturnType<ReceiptSupervisor['progress']>;
+let store: Store;
+let progress: Map<string, Progress>;
+let supervisor: { progress: ReceiptSupervisor['progress']; cancel: ReturnType<typeof vi.fn>; isActive: () => boolean; enqueue: ReturnType<typeof vi.fn>; forwardDecision: () => void };
+let coordinator: CoordinatorService;
+let sent: { subject: string | undefined; card: Card; at: number }[];
+let conversation: ConversationRecord;
+let session: { sessionId: string; subtaskId: string };
+const dm = { provider: 'feishu', account: 'cli_app', tenant: 't1', chatId: 'oc_wang', threadKey: '', kind: 'dm' } as const;
+
+const service = () =>
+  new ReceiptService({
+    store,
+    supervisor,
+    stopRound: (wakeId) => coordinator.stopRound(wakeId),
+    send: (_c, card, subject) => void sent.push({ subject, card, at: clock.getTime() }),
+    now,
+    actionTtlMs: 30 * 60_000,
+  });
+
+beforeEach(async () => {
+  clock = new Date('2026-12-02T08:00:00.000Z');
+  store = await openStore(':memory:', now);
+  progress = new Map();
+  supervisor = { progress: (id) => progress.get(id), cancel: vi.fn(() => true), isActive: () => false, enqueue: vi.fn(), forwardDecision: () => {} };
+  coordinator = new CoordinatorService({ store, supervisor, publish: () => {}, log: () => {}, now: () => clock.getTime() });
+  sent = [];
+  const workspace = store.tasks.ensureWorkspace('PalDock', '/work/paldock');
+  session = store.coordinator.createMainSession(workspace.id, '默认会话').record;
+  const account = store.channels.upsertAccount(dm, 'ou_wang', '小王');
+  conversation = store.channels.upsertConversation(dm, account.id, '小王');
+});
+afterEach(() => {
+  coordinator.stop();
+  store.close();
+});
+
+const wakeOf = (key: string, trigger: WakeRecord['trigger'] = 'user_message') => store.coordinator.addWake({ sessionId: session.sessionId, trigger, dedupeKey: key, summary: key })!.record;
+/** 执行器开了这一轮（开始时间取现在），进度由假执行器报。 */
+function startRun(wakeId: number) {
+  store.coordinator.setWake(wakeId, 'running');
+  progress.set(session.subtaskId, { state: 'running', startedMs: clock.getTime(), last: null });
+}
+const titles = (subject: string) => sent.filter((s) => s.subject === subject).map((s) => s.card.title);
+const stallCards = (wakeId: number) => sent.filter((s) => s.subject === `receipt-stall:${wakeId}`).map((s) => s.card);
+const WHERE = '项目：PalDock。直接建任务请发 /new 内容';
+
+describe('AU-15 回执卡片', () => {
+  it('正常一轮：收到 → 开始 → 最近在做什么 → 已回复，同一张卡片原地更新，收起后不再动', () => {
+    const receipts = service();
+    const wake = wakeOf('a');
+    receipts.open(conversation, wake.id);
+    startRun(wake.id);
+    advance(20_000);
+    receipts.tick();
+    advance(70_000);
+    progress.set(session.subtaskId, { state: 'running', startedMs: clock.getTime() - 90_000, last: { atMs: clock.getTime() - 1_000, kind: 'command' } });
+    receipts.tick();
+    advance(20_000);
+    store.coordinator.setWake(wake.id, 'done');
+    receipts.tick();
+    advance(60_000);
+    receipts.tick();
+    expect(titles(receiptSubject(wake.id))).toEqual(['已收到，正在启动协调助手 · 已等 0 秒', '协调助手已开始处理 · 已用 20 秒', '还在处理 · 已用 1 分钟 · 最近在：运行命令', '已回复']);
+    // 全部是同一个 subject（渠道据此改原卡片 / 编辑原消息）；卡片上带项目、不带命令原文
+    expect(sent.every((s) => s.subject === receiptSubject(wake.id))).toBe(true);
+    expect(sent.map((s) => s.card.lines)).toEqual([[WHERE], [WHERE], [WHERE], ['项目：PalDock']]);
+    expect(store.receipts.get(wake.id)!.closedAt).not.toBeNull();
+    expect(store.receipts.active()).toEqual([]);
+  });
+
+  it('排队：前面有在跑的、排着的写第几个，30 秒后写原因；受频率限制的任务事件会让你的消息先跑，不算在前面', () => {
+    const receipts = service();
+    startRun(wakeOf('a').id);
+    wakeOf('事件：步骤完成', 'task_event');
+    wakeOf(`${ASK_WAKE_MARK}审批`, 'task_event');
+    const mine = wakeOf('b');
+    receipts.open(conversation, mine.id);
+    advance(RECEIPT_LIMITS.notStartedMs);
+    receipts.tick();
+    const cards = sent.map((s) => s.card);
+    expect(cards.map((c) => c.title)).toEqual(['已收到，排在第 3 个 · 已等 0 秒', '已收到，排在第 3 个 · 已等 30 秒']);
+    expect(cards[0]!.lines).toEqual([WHERE]);
+    expect(cards[1]!.lines[0]).toContain('前面还有消息在处理');
+  });
+
+  it('执行器没接上：同时在跑的满了、执行器还在启动，30 秒后各写原因和你能做什么', () => {
+    const receipts = service();
+    const wake = wakeOf('a');
+    store.coordinator.setWake(wake.id, 'running');
+    progress.set(session.subtaskId, { state: 'queued' });
+    receipts.open(conversation, wake.id);
+    advance(RECEIPT_LIMITS.notStartedMs);
+    receipts.tick();
+    expect(sent.at(-1)!.card.lines[0]).toContain('同时在跑的助手已经满了');
+    progress.set(session.subtaskId, { state: 'starting' });
+    advance(RECEIPT_LIMITS.minEditMs);
+    receipts.tick();
+    expect(sent.at(-1)!.card.title).toBe('已收到，正在启动协调助手 · 已等 45 秒');
+    expect(sent.at(-1)!.card.lines[0]).toContain('「设置 → 助手」点「重新检测」');
+  });
+
+  it('10 分钟没有任何新动静：另发一张「可能卡住了」（只一次），叫停停下这一轮，继续等不再动', () => {
+    const receipts = service();
+    const wake = wakeOf('a');
+    receipts.open(conversation, wake.id);
+    startRun(wake.id);
+    advance(RECEIPT_LIMITS.stalledMs - 1_000);
+    receipts.tick();
+    expect(stallCards(wake.id)).toEqual([]);
+    advance(1_000);
+    receipts.tick();
+    advance(RECEIPT_LIMITS.stalledMs);
+    receipts.tick();
+    const stall = stallCards(wake.id);
+    expect(stall).toHaveLength(1);
+    expect(stall[0]).toMatchObject({ title: '可能卡住了', tone: 'warning' });
+    expect(stall[0]!.buttons.map((b) => b.label)).toEqual(['叫停', '继续等']);
+    // 按钮各是这个对话里的一个动作令牌，指向这次唤醒
+    const actions = stall[0]!.buttons.map((b) => store.channels.useAction(b.token, conversation.id));
+    expect(actions.map((a) => [a?.kind, a?.targetId])).toEqual([
+      ['receipt_stop', `wake:${wake.id}`],
+      ['receipt_wait', `wake:${wake.id}`],
+    ]);
+    expect(receipts.onAction('receipt_wait', wake.id)).toContain('继续等');
+    expect(supervisor.cancel).not.toHaveBeenCalled();
+    // 执行器在跑：中断它，Run 结束时唤醒照常记「没做成」
+    expect(receipts.onAction('receipt_stop', wake.id)).toContain('已叫停');
+    expect(supervisor.cancel).toHaveBeenCalledWith(session.subtaskId);
+    store.coordinator.setWake(wake.id, 'failed', { note: '已取消' });
+    expect(receipts.onAction('receipt_stop', wake.id)).toBe('这一轮已经结束了');
+    advance(RECEIPT_LIMITS.minEditMs);
+    receipts.tick();
+    expect(sent.at(-1)!.card).toMatchObject({ title: '这一轮没做成：已取消', tone: 'warning', lines: ['项目：PalDock'] });
+  });
+
+  it('叫停只停这次唤醒自己那一轮：还在排队的不停别人；排在并发上限后面（没开 Run）的直接记下，接着处理后面的', () => {
+    const receipts = service();
+    const first = wakeOf('a');
+    store.coordinator.setWake(first.id, 'running');
+    const second = wakeOf('b');
+    expect(receipts.onAction('receipt_stop', second.id)).toBe('它还在排队，没有在跑的可以叫停');
+    expect(supervisor.cancel).not.toHaveBeenCalled();
+    // 第一次排在并发上限后面：supervisor 从队列拿掉、返回 false，唤醒由这里记下
+    supervisor.cancel.mockReturnValueOnce(false);
+    expect(receipts.onAction('receipt_stop', first.id)).toContain('已叫停');
+    expect(store.coordinator.getWake(first.id)).toMatchObject({ status: 'failed', note: '你叫停了' });
+  });
+
+  it('在等审批：等的是人，过了 10 分钟也不提醒「可能卡住了」，卡片写「最近在：等待审批」', () => {
+    const receipts = service();
+    const wake = wakeOf('a');
+    receipts.open(conversation, wake.id);
+    store.coordinator.setWake(wake.id, 'running');
+    // 执行器在等审批时报的最近一条（RunSupervisor.progress 把它记成等审批）
+    progress.set(session.subtaskId, { state: 'running', startedMs: clock.getTime(), last: { atMs: clock.getTime(), kind: 'approval' } });
+    advance(RECEIPT_LIMITS.stalledMs * 2);
+    receipts.tick();
+    expect(stallCards(wake.id)).toEqual([]);
+    expect(sent.at(-1)!.card.title).toBe('还在处理 · 已用 20 分钟 · 最近在：等待审批');
+  });
+
+  it('群里：提醒卡片只给「继续等」（叫停只在单聊）', () => {
+    const group = store.channels.upsertConversation({ ...dm, chatId: 'oc_group', kind: 'group' }, null, '项目群');
+    const receipts = service();
+    const wake = wakeOf('a');
+    receipts.open(group, wake.id);
+    startRun(wake.id);
+    advance(RECEIPT_LIMITS.stalledMs);
+    receipts.tick();
+    const [stall] = stallCards(wake.id);
+    expect(stall!.buttons.map((b) => b.label)).toEqual(['继续等']);
+    expect(stall!.lines[0]).toContain('群里只能继续等');
+  });
+
+  it('回复到了收起：最后一次也守 15 秒间隔，到点改成「已回复」再收起', () => {
+    const receipts = service();
+    const wake = wakeOf('a');
+    receipts.open(conversation, wake.id);
+    startRun(wake.id);
+    advance(1_000);
+    store.coordinator.setWake(wake.id, 'done');
+    receipts.tick();
+    expect(titles(receiptSubject(wake.id))).toEqual(['已收到，正在启动协调助手 · 已等 0 秒']);
+    expect(store.receipts.active()).toHaveLength(1);
+    advance(RECEIPT_LIMITS.minEditMs);
+    receipts.tick();
+    expect(titles(receiptSubject(wake.id)).at(-1)).toBe('已回复');
+    expect(store.receipts.active()).toEqual([]);
+  });
+
+  it('更新节流：两次更新间隔不小于 15 秒，内容没变不更新', () => {
+    const receipts = service();
+    const wake = wakeOf('a');
+    receipts.open(conversation, wake.id);
+    // 每秒扫一次，扫两分钟（还没开始时「已等」每秒都在变）
+    for (let i = 0; i < 120; i++) {
+      advance(1_000);
+      receipts.tick();
+    }
+    // 秒数每秒在变，但两次之间至少隔 15 秒：0、15、30、45 秒；之后按分钟写，只在变成 1 分钟、2 分钟时各改一次
+    expect(sent.map((x) => (x.at - sent[0]!.at) / 1_000)).toEqual([0, 15, 30, 45, 60, 120]);
+    expect(sent.map((x) => x.card.title.split(' · ')[1])).toEqual(['已等 0 秒', '已等 15 秒', '已等 30 秒', '已等 45 秒', '已等 1 分钟', '已等 2 分钟']);
+    const before = sent.length;
+    receipts.tick();
+    expect(sent).toHaveLength(before);
+  });
+
+  it('重启后照样接着更新：回执和「已提醒」都存在库里', () => {
+    const wake = wakeOf('a');
+    service().open(conversation, wake.id);
+    startRun(wake.id);
+    advance(RECEIPT_LIMITS.stalledMs);
+    service().tick();
+    expect(stallCards(wake.id)).toHaveLength(1);
+    // 换一个服务实例（宿主重启）：接着改同一张卡片，不再重复提醒
+    const restarted = service();
+    advance(RECEIPT_LIMITS.minEditMs);
+    restarted.tick();
+    store.coordinator.setWake(wake.id, 'done');
+    advance(RECEIPT_LIMITS.minEditMs);
+    restarted.tick();
+    expect(stallCards(wake.id)).toHaveLength(1);
+    expect(titles(receiptSubject(wake.id)).at(-1)).toBe('已回复');
+  });
+
+  it('删对话时回执跟着唤醒一起删', () => {
+    const wake = wakeOf('a');
+    service().open(conversation, wake.id);
+    store.coordinator.setWake(wake.id, 'done');
+    expect(() => store.coordinator.deleteMainSession(session.sessionId)).not.toThrow();
+    expect(store.receipts.get(wake.id)).toBeUndefined();
+  });
+
+  it('回执的查询走索引', () => {
+    const plan = (sql: string) =>
+      store.db.raw
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all()
+        .map((r) => String(r.detail))
+        .join(' | ');
+    expect(plan('SELECT wake_id FROM channel_receipts WHERE closed_at IS NULL ORDER BY wake_id')).toContain('channel_receipts_open');
+    expect(plan("SELECT trigger, summary FROM wakes WHERE session_id = 's' AND status = 'pending' AND id < 3 ORDER BY id")).toMatch(/USING (COVERING )?INDEX wakes_/);
+  });
+});

@@ -199,6 +199,7 @@ button.danger-fill { background: var(--danger); border-color: var(--danger); col
 .message-user pre { background: var(--accent); color: var(--on-accent); border-radius: 14px 14px 4px 14px; }
 .message-plan { max-width: 92%; }
 .message.live pre { font-family: var(--mono); font-size: 13px; }
+.message.live pre[data-empty] { display: none; }
 .message .question-note { font-size: 12px; color: var(--warn-fg); }
 .composer { border-top: 1px solid var(--border); padding: 12px 24px; display: flex; gap: 10px; align-items: flex-end; }
 /* 明确回复某个问题（2026-12-01）：输入框上方的轻量提示，可以取消；没送达时保留原话，一键转给协调助手 */

@@ -302,7 +302,7 @@ describe('外部建任务与结果回发', () => {
     await waitFor(async () => (await call('task.get', { taskId: task!.task.id })).subtask.status === 'succeeded' || undefined, '已结束');
     await waitFor(() => adapter.cards().find((c) => c.lines.some((l) => l.startsWith('任务已结束'))), '已结束卡片');
     adapter.say('wang', '再加一个文件');
-    await cardTitled('收到，已交给协调助手');
+    await cardTitled(/^已收到，/);
     expect(adapter.sent.filter((s) => s.card.title === '新建任务？')).toHaveLength(1);
   });
 
@@ -319,7 +319,7 @@ describe('外部建任务与结果回发', () => {
       return task?.latestRunStatus === 'waiting_approval' || undefined;
     }, '等待审批');
     adapter.say('wang', '顺便改个名字');
-    await cardTitled('收到，已交给协调助手');
+    await cardTitled(/^已收到，/);
     expect(ref).toMatch(/^\w{6}$/);
     expect(adapter.sent.filter((s) => s.card.title === '新建任务？')).toHaveLength(1);
   });

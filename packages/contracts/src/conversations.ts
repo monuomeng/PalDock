@@ -126,4 +126,26 @@ export interface ConversationDetail {
   questions: QuestionRecord[];
   /** 这个对话里提出的工作树清理卡片（P4-17，按时间升序）；旧版本没有。 */
   cleanups?: CleanupRecord[];
+  /** 正在处理的那次唤醒的回执输入（AU-15）：页面用 domain 的 receiptStatus 按秒算出「处理中」那一行写的一句；没有在处理的为 null，旧版本没有。 */
+  receipt?: ReceiptProgress | null;
+}
+
+/**
+ * 一次唤醒现在的回执输入（AU-15）：宿主能核实的进度，不含现在时间；状态句由 @paldock/domain 的 receiptStatus 算。
+ */
+export interface ReceiptProgress {
+  /** 收到这句话的时间（毫秒）。 */
+  receivedMs: number;
+  /** pending 排队、running 在处理、done 已回复、failed / dropped 没做成。 */
+  wake: WakeStatus;
+  /** 前面还有几件（真的会先跑的）。 */
+  ahead: number;
+  /** 执行器开这一轮的时间（离开启动）；还没开为 null。 */
+  startedMs: number | null;
+  /** 还没开时卡在哪一步：同时在跑的助手满了、执行器在启动。 */
+  waiting: 'busy' | 'starting' | null;
+  /** 最近一条宿主事件（类别，不含命令原文）。 */
+  last: { atMs: number; kind: 'reply' | 'command' | 'file' | 'approval' | 'tool' } | null;
+  /** 没做成时的原因。 */
+  failure: string | null;
 }
