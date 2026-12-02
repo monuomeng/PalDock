@@ -583,6 +583,34 @@ describe('P3 外部消息进主会话', () => {
     expect(summary!.lines[0]).toContain('等你合并');
   });
 
+  it('2026-12-02 第 2 组实测：桌面有人时，从飞书说的事也回到飞书——计划卡片当场发（简单计划写明多久后自动确认），协调助手的通知当场转过去，问题卡片带「回复这个问题」、不再另发一条纯文字', async () => {
+    // 桌面在、没锁屏没闲置：以前计划卡片和通知都留在桌面，飞书一句都收不到
+    const ws = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setAutoPolicy(workspaceId, ws.version, { ...ws.autoPolicy, autoConfirmSimplePlans: true });
+    adapter.say('wang', '帮我跑一下开发服务器');
+    const run = await coordRun(1);
+    const proposed = run.call('propose_plan', { title: '跑开发服务器', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '启动并保持运行', goal: '启动' }] }) as { planId: string; next: string };
+    // 工具结果告诉协调助手会自动确认，不让它叫你去确认
+    expect(proposed.next).toContain('会自动确认并开始执行');
+    const card = await cardTitled(/^计划待确认 · 跑开发服务器/);
+    expect(card.lines.join('\n')).toMatch(/简单计划：不处理的话 \d+ 秒后自动确认并开始执行；点「退回」可以拦下。/);
+    expect(card.buttons.map((b) => b.label)).toEqual(['确认', '退回']);
+
+    // 协调助手的通知：桌面马上标了已读，照样转到飞书
+    const info = run.call('notify_user', { message: '脚本要写工作树外的 pids，被拒了，需要你决定' }) as { noticeId: number };
+    coordinator.ack(session());
+    await cardTitled(`协调助手 · Q${info.noticeId}`);
+    // 问题：卡片带「回复这个问题」
+    const asked = run.call('notify_user', { message: '要不要改成在工作树里写 pids？', question: true }) as { noticeId: number };
+    const questionCard = await cardTitled(`协调助手的问题 · Q${asked.noticeId}`);
+    expect(questionCard.buttons.map((b) => b.label)).toEqual(['回复这个问题']);
+    run.succeed('计划已提出');
+    await idle();
+    // 每条只发一次：之后的升级扫描不再重发
+    await new Promise((r) => setTimeout(r, 150));
+    expect(adapter.cards().filter((c) => c.title === `协调助手 · Q${info.noticeId}`)).toHaveLength(1);
+  });
+
   it('计划确认卡片：桌面没人时发到单聊，可以确认（记下来自飞书）；L1 遇到带检查命令的计划只提醒；点的时候按当前等级重新判断', async () => {
     leaveDesk();
     adapter.say('wang', '开始吧');

@@ -19,6 +19,9 @@ import { questionCard, questionClosedCard } from './cards.js';
 import { HOST_SOURCE } from '../stop-service.js';
 import { QUESTION_REPLY_TTL_MS } from './cards.js';
 
+/** 「30 秒后」：自动确认还要多久（按秒取整，最少 1 秒）。 */
+const autoConfirmClock = (at: string, nowMs: number) => `${Math.max(1, Math.round((Date.parse(at) - nowMs) / 1000))} 秒后`;
+
 export interface NotifierDeps {
   store: StorePort;
   publish(events: PersistentEvent[]): void;
@@ -72,6 +75,9 @@ export class ChannelNotifier {
       else if (event.type === 'plan.status_changed') this.onPlanDecided(event.aggregateId);
       else if (event.type === 'question.created') this.onQuestionCreated(event.aggregateId);
       else if (event.type === 'question.closed') this.onQuestionClosed(event.aggregateId);
+      else if (event.type === 'notice.created') this.onNoticeCreated(Number(event.payload.noticeId));
+      // 计划提出后马上看一次（连着外部聊天的会话不等扫描）；放到这次调用之后，等自动确认的时间也定下来
+      else if (event.type === 'plan.proposed') queueMicrotask(() => this.escalate());
     }
   }
 
@@ -141,8 +147,38 @@ export class ChannelNotifier {
     if (!conversation || !message || !this.reachable(conversation)) return;
     // 宿主的消息只转发写给你的那些（停止任务的说明等，source 为 paldock）
     if (message.role === 'system' && message.source !== HOST_SOURCE) return;
+    // 「Qn 测试助手请示…」这类问题消息：问题卡片已经发过去了（onNoticeCreated），不再发一条一样的
+    const asked = message.role === 'system' ? /^Q(\d+) /.exec(message.body) : null;
+    if (asked && this.deps.store.coordinator.getNotice(Number(asked[1]))?.sessionId === sessionId) return;
     // 宿主自己发的（停止回执等）署名 PalDock，和桌面一致（2026-11-27 实测：飞书上写成了「协调助手」）
     this.deps.send(conversation, message.role === 'system' ? hostReplyCard(message.body) : coordinatorReplyCard(message.body));
+  }
+
+  /**
+   * 连着飞书 / Telegram 的会话（2026-12-02 第 2 组实测）：协调助手的通知和问题像它的回复一样当场转过去，
+   * 不看桌面有没有人、看没看过——你在那个聊天里说话，进展就该回到那里。问题卡片带「回复这个问题」。
+   */
+  private onNoticeCreated(noticeId: number): void {
+    const { store } = this.deps;
+    const notice = store.coordinator.getNotice(noticeId);
+    const conversation = notice && this.channels.conversationOfMainSession(notice.sessionId);
+    if (!notice || !conversation || !this.reachable(conversation) || !this.deps.attached(conversation.provider)) return;
+    store.transaction(() => {
+      const event = store.coordinator.markNoticeEscalated(notice.id, [conversation.provider]);
+      const reply =
+        notice.kind === 'question'
+          ? this.channels.createAction({ conversationId: conversation.id, kind: 'reply_question', targetId: `notice:${notice.id}@${conversation.id}`, ttlMs: QUESTION_REPLY_TTL_MS }).token
+          : undefined;
+      this.deps.send(conversation, noticeCard(notice, reply), `notice:${notice.id}`);
+      if (event) this.deps.publish([event]);
+    });
+  }
+
+  /** 提出这个计划的主会话连着的外部聊天（可以发的）；桌面会话没连时 undefined。 */
+  private linkedConversation(plan: { proposedByRunId: string | null }): ConversationRecord | undefined {
+    const run = plan.proposedByRunId ? this.deps.store.runs.getRun(plan.proposedByRunId) : undefined;
+    const conversation = run?.sessionId ? this.channels.conversationOfMainSession(run.sessionId) : undefined;
+    return conversation && this.reachable(conversation) && this.deps.attached(conversation.provider) ? conversation : undefined;
   }
 
   /** 计划在任何一端确认或退回后：作废卡片上的按钮，更新收到过卡片的会话。 */
@@ -162,7 +198,8 @@ export class ChannelNotifier {
     const { store } = this.deps;
     for (const c of this.channels.planEscalationCandidates()) {
       if (c.remoteApprovalLevel === 'L0') continue;
-      if (!shouldEscalateApproval(Date.parse(c.plan.createdAt), nowMs, presence, this.limits.escalationWaitMs)) continue;
+      const linked = this.linkedConversation(c.plan);
+      if (!linked && !shouldEscalateApproval(Date.parse(c.plan.createdAt), nowMs, presence, this.limits.escalationWaitMs)) continue;
       const task = store.tasks.getTask(c.plan.taskId)!;
       const nodes = store.plans.nodes(c.plan.id);
       const hasChecks = nodes.some((n) => n.checkCommand !== null);
@@ -177,7 +214,7 @@ export class ChannelNotifier {
       store.transaction(() => {
         const event = this.channels.markPlanEscalated(c.plan.id, providers);
         if (!event) return;
-        for (const conversation of targets) {
+        for (const conversation of linked ? [linked] : targets) {
           const ttlMs = this.limits.reviewActionTtlMs;
           const buttons = remote
             ? {
@@ -185,7 +222,8 @@ export class ChannelNotifier {
                 reject: this.channels.createAction({ conversationId: conversation.id, kind: 'reject_plan', targetId: c.plan.id, targetVersion: c.plan.version, ttlMs }).token,
               }
             : undefined;
-          const why = remote ? null : `这个计划带检查命令，项目「${c.workspaceName}」的远程审批等级是 ${c.remoteApprovalLevel}，请到电脑上确认。`;
+          const auto = c.plan.autoConfirmAt ? `简单计划：不处理的话 ${autoConfirmClock(c.plan.autoConfirmAt, nowMs)}自动确认并开始执行；点「退回」可以拦下。` : null;
+          const why = [remote ? null : `这个计划带检查命令，项目「${c.workspaceName}」的远程审批等级是 ${c.remoteApprovalLevel}，请到电脑上确认。`, auto].filter(Boolean).join('\n') || null;
           this.deps.send(conversation, planCard(c.taskTitle, c.plan.revision, lines, buttons, why), `plan:${c.plan.id}`);
         }
         this.deps.publish([event]);
