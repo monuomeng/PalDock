@@ -1,6 +1,6 @@
 import type { ApprovalRecord, PlanDetail, PlanNodeView, RunDetail, SubtaskRecord, TaskDetail, TaskRecord } from '@paldock/contracts';
 import { call } from '../api.js';
-import { codeBlock, h, maskSecrets, richBlocks, type Child } from '../dom.js';
+import { codeBlock, h, mark, maskSecrets, richBlocks, type Child } from '../dom.js';
 import { APPROVAL_LABEL, CHECK_LABEL, RISK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, isUnmetClosed, outsideWritesText, checkCommandText, duration, time, taskLabel, statusClass, waitingText } from '../format.js';
 import { liveText } from '../live-output.js';
 import { approvalView } from './approval-card.js';
@@ -36,7 +36,7 @@ export async function taskDetailView(taskId: string, focusRunId: string | undefi
     h(
       'dl',
       { class: 'facts' },
-      ...fact('状态', h('span', { class: `status status-${subtask.status}` }, SUBTASK_LABEL[subtask.status])),
+      ...fact('状态', h('span', { class: `status status-${subtask.status}`, 'data-e2e': 'task-status' }, SUBTASK_LABEL[subtask.status])),
       ...fact('项目', workspace.rootPath),
       ...fact('分支', subtask.branch ?? '（尚未创建）'),
       ...fact('worktree', subtask.worktreePath ?? '（尚未创建）'),
@@ -123,7 +123,7 @@ function planTaskStatus(status: TaskRecord['status'], subtasks: SubtaskRecord[])
   const closed = subtasks.filter(isUnmetClosed).length;
   const label = taskLabel(status, closed, waiting);
   const cls = waitingText(waiting.unmet, waiting.stuck) ? 'status status-review' : statusClass(status, status === 'succeeded' && closed > 0);
-  return h('span', { class: cls }, label);
+  return h('span', { class: cls, 'data-e2e': 'task-status' }, label);
 }
 
 export interface RenderedDetail {
@@ -175,7 +175,7 @@ function actions({ task, actions: allowed }: TaskDetail, subtask: SubtaskRecord,
     act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action }));
   return h(
     'section',
-    { class: 'panel blocked', 'aria-label': '阻塞处理' },
+    { class: 'panel blocked', 'aria-label': '阻塞处理', 'data-e2e': 'blocked-panel' },
     h('p', {}, h('strong', {}, '已阻塞：'), subtask.statusReason ?? '原因未知'),
     h(
       'p',
@@ -187,7 +187,7 @@ function actions({ task, actions: allowed }: TaskDetail, subtask: SubtaskRecord,
     h(
       'div',
       { class: 'actions' },
-      allowed.resume ? h('button', { type: 'button', class: 'primary', onclick: recover('resume') }, '恢复') : null,
+      allowed.resume ? h('button', { type: 'button', class: 'primary', 'data-action': 'resume', onclick: recover('resume') }, '恢复') : null,
       h('button', { type: 'button', onclick: recover('restart') }, '重新开始'),
       allowed.abandon ? h('button', { type: 'button', class: 'danger', onclick: recover('abandon') }, '放弃') : null,
     ),
@@ -205,7 +205,7 @@ function reviewActions(subtask: SubtaskRecord, act: Act, cancel: HTMLElement | n
     });
   return h(
     'section',
-    { class: 'panel review', 'aria-label': '待命中' },
+    { class: 'panel review', 'aria-label': '待命中', 'data-e2e': 'review-panel' },
     h(
       'p',
       {},
@@ -217,8 +217,8 @@ function reviewActions(subtask: SubtaskRecord, act: Act, cancel: HTMLElement | n
     h(
       'div',
       { class: 'actions' },
-      h('button', { type: 'button', class: 'primary', onclick: decide('rework') }, '继续'),
-      h('button', { type: 'button', onclick: decide('accept') }, '结束任务'),
+      h('button', { type: 'button', class: 'primary', 'data-action': 'continue', onclick: decide('rework') }, '继续'),
+      h('button', { type: 'button', 'data-action': 'finish', onclick: decide('accept') }, '结束任务'),
       cancel,
     ),
   );
@@ -228,7 +228,7 @@ function runView({ run, result, reviews, approvals, messages, binding }: RunDeta
   const output = messages.map((m) => m.body).join('') + liveText(run.id);
   return h(
     'details',
-    { class: `run run-${run.status}`, open, id: `run-${run.id}` },
+    { class: `run run-${run.status}`, open, id: `run-${run.id}`, 'data-e2e': 'run', 'data-status': run.status },
     h(
       'summary',
       {},
@@ -243,7 +243,7 @@ function runView({ run, result, reviews, approvals, messages, binding }: RunDeta
     ...approvals.map((a) => approvalView(a, act)),
     h('h4', {}, '输出'),
     // 执行输出：统一代码块，框内滚动；流式输出按 data-live-run 继续往里追加
-    codeBlock(output || '（暂无输出）', { scroll: true, live: run.id, empty: output === '' }),
+    mark(codeBlock(output || '（暂无输出）', { scroll: true, live: run.id, empty: output === '' }), 'run-output'),
     result ? evidenceView(run.id, result) : null,
     ...reviews.map((r) => h('p', { class: `review-note review-${r.decision}` }, r.decision === 'accept' ? '结束任务' : '继续', ` · ${time(r.decidedAt)}`, r.note ? `：${r.note}` : '')),
   );
@@ -261,7 +261,7 @@ function runFacts(run: RunDetail['run']): HTMLElement[] {
 
 function evidenceView(runId: string, result: NonNullable<RunDetail['result']>): HTMLElement {
   // 检查输出点开才加载：统一代码块（框内滚动，可复制），先遮住凭据
-  const checkOutput = codeBlock('', { label: '检查输出', scroll: true });
+  const checkOutput = mark(codeBlock('', { label: '检查输出', scroll: true }), 'check-output');
   checkOutput.hidden = true;
   const checkText = checkOutput.querySelector('pre')!;
   const showOutput = async () => {
@@ -276,16 +276,16 @@ function evidenceView(runId: string, result: NonNullable<RunDetail['result']>): 
     h('h4', {}, '证据'),
     h('p', {}, h('strong', {}, '最终回复：')),
     h('div', { class: 'rich-text' }, ...(result.finalMessage ? richBlocks(result.finalMessage) : ['（无）'])),
-    codeBlock(result.diffStat || '（没有改动）', { label: '改动' }),
+    mark(codeBlock(result.diffStat || '（没有改动）', { label: '改动' }), 'run-diffstat'),
     h(
       'p',
       {},
       h('strong', {}, '检查：'),
-      h('span', { class: `check check-${result.checkStatus}` }, CHECK_LABEL[result.checkStatus]),
+      h('span', { class: `check check-${result.checkStatus}`, 'data-e2e': 'check-status', 'data-status': result.checkStatus }, CHECK_LABEL[result.checkStatus]),
       result.checkExitCode !== null ? ` · 退出码 ${result.checkExitCode}` : '',
       result.checkDurationMs !== null ? ` · ${Math.round(result.checkDurationMs / 100) / 10} 秒` : '',
       ' ',
-      result.checkOutputRef ? h('button', { type: 'button', class: 'link', onclick: showOutput }, '查看输出（已脱敏）') : null,
+      result.checkOutputRef ? h('button', { type: 'button', class: 'link', 'data-action': 'show-check-output', onclick: showOutput }, '查看输出（已脱敏）') : null,
     ),
     checkOutput,
   );

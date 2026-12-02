@@ -41,15 +41,15 @@ function preflightPanel(plan: PlanRecord, preflight: PlanPreflightRecord | null,
     });
   return h(
     'section',
-    { class: 'panel warning', 'aria-label': '开工预检' },
+    { class: 'panel warning', 'aria-label': '开工预检', 'data-e2e': 'preflight' },
     h('p', {}, h('strong', {}, '开工前要你选：'), '这个任务用独立工作树（只有已提交的内容），下面这些提到的文件在工作树里没有或是旧的。'),
     h('ul', {}, ...preflight.issues.map((i) => h('li', {}, h('code', {}, i.path), `：${PREFLIGHT_PROBLEM[i.problem]}`))),
     h(
       'div',
       { class: 'actions' },
-      h('button', { type: 'button', class: 'primary', onclick: choose('recheck') }, '提交后重新检查'),
-      h('button', { type: 'button', onclick: choose('ignore') }, '不需要这些文件，照常开工'),
-      canShare ? h('button', { type: 'button', onclick: choose('shared') }, '这个任务改用共享当前分支') : null,
+      h('button', { type: 'button', class: 'primary', 'data-action': 'preflight-recheck', onclick: choose('recheck') }, '提交后重新检查'),
+      h('button', { type: 'button', 'data-action': 'preflight-ignore', onclick: choose('ignore') }, '不需要这些文件，照常开工'),
+      canShare ? h('button', { type: 'button', 'data-action': 'preflight-shared', onclick: choose('shared') }, '这个任务改用共享当前分支') : null,
     ),
     h('p', { class: 'hint' }, `${canShare ? '改用共享当前分支：只对这个任务，助手会直接在你的项目目录里改文件，确认后不能再改回。' : ''}不想做就点下面的「退回」。`),
   );
@@ -91,6 +91,7 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision, pre
                 {
                   type: 'button',
                   class: 'primary',
+                  'data-action': 'plan-confirm',
                   onclick: act(() => {
                     const text = note.value.trim();
                     return call('plan.confirm', { planId: plan.id, expectedVersion: plan.version, ...(text ? { note: text } : {}) });
@@ -237,7 +238,7 @@ function editControls(view: PlanNodeView, plan: PlanDetail['plan'], act: Act): H
 function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, depth: number, editable: PlanDetail['plan'] | null): HTMLElement {
   const { node, subtask, actions: allowed, gate, merge } = view;
   const deps = node.dependsOn.map((k) => titles.get(k) ?? k).join('、') || '—';
-  const status = subtask ? h('span', { class: statusClass(subtask.status, isUnmetClosed(subtask)) }, nodeLabel(subtask)) : '未开始';
+  const status = h('span', { class: subtask ? statusClass(subtask.status, isUnmetClosed(subtask)) : undefined, 'data-e2e': 'node-status' }, subtask ? nodeLabel(subtask) : '未开始');
   const decide = (decision: 'accept' | 'rework', note?: string) =>
     act(() => call('review.decide', { subtaskId: subtask!.id, expectedVersion: subtask!.version, decision, ...(note ? { note } : {}) }));
   const note = h('input', { type: 'text', 'data-keep': `rework-${subtask?.id ?? node.key}`, placeholder: '退回理由', 'aria-label': `${node.title} 的退回理由` }) as HTMLInputElement;
@@ -267,7 +268,7 @@ function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, dept
       : null;
   return h(
     'tr',
-    { id: `plan-node-${node.key}` },
+    { id: `plan-node-${node.key}`, 'data-e2e': 'plan-node', 'data-node-key': node.key },
     h(
       'td',
       // 缩进层数交给样式表（CSP 不允许 style 属性），超过 4 层按 4 层

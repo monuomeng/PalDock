@@ -1,3 +1,4 @@
+// 已由 scripts/ux/e2e-smoke.mjs 取代（AU-01，2026-12-02）：新脚本覆盖这里的各项，另加开工预检、未达成节点和关窗退出；这个文件留作 P1 验收记录，不再维护。
 // P1 桌面端到端检查（Windows / macOS 通用）：真实 Electron 窗口 + 本地服务 + 离线模拟 Codex + 临时 git 仓库。
 // 用法：先 `pnpm install && pnpm build`，再在仓库根目录运行 `node scripts/p1/e2e-check.mjs`。
 // 数据写在临时目录，不碰用户数据，不调用任何模型或外部服务。结果写到 ./p1-e2e-check.json，截图写到 ./p1-e2e-*.png。

@@ -34,12 +34,15 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
     ...extra,
   };
 
-  /** 起 Electron；debug 为 false 时不开调试端口（第二个实例）。输出收在 child.output，退出结果在 child.exited。 */
+  /**
+   * 起 Electron；debug 为 false 时不开调试端口（第二个实例），也不开主进程调试端口。
+   * 输出收在 child.output，退出结果在 child.exited。
+   */
   function launch({ debug = true } = {}) {
     // 以 root 跑（容器里）时 Chromium 要求关掉沙箱；平常不加
     // 窗口被遮住、最小化时 Chromium 会降频、不画帧，测量和冒烟都会等不到（只在脚本里加，不改产品）
     const keepAwake = ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-features=CalculateNativeWinOcclusion'];
-    const args = [appDir, ...keepAwake, ...(debug ? [`--remote-debugging-port=${port}`] : []), ...(process.getuid?.() === 0 ? ['--no-sandbox'] : [])];
+    const args = [appDir, ...keepAwake, ...(debug ? [`--remote-debugging-port=${port}`, `--inspect=${port + 500}`] : []), ...(process.getuid?.() === 0 ? ['--no-sandbox'] : [])];
     const child = spawn(electron, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     child.output = '';
     child.stdout.on('data', (d) => (child.output += d));
@@ -86,7 +89,29 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
     throw new Error('连不上 Electron 调试端口');
   }
 
-  return { work, dataRoot: data, env, port, launch, connectPage };
+  /**
+   * 像用户点关闭按钮那样关主窗口：在主进程里调 BrowserWindow.close()，会走 'close' 事件。
+   * 渲染页里的 window.close() 在 Linux 上不触发 'close' 事件，验不到产品的关窗逻辑。
+   */
+  async function closeMainWindow() {
+    const target = (await (await fetch(`http://127.0.0.1:${port + 500}/json/list`)).json())[0];
+    const ws = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((r, j) => (ws.addEventListener('open', r), ws.addEventListener('error', j)));
+    const expression = `(() => {
+      const { BrowserWindow } = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron');
+      const main = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('pet'));
+      setTimeout(() => main?.close(), 50);
+      return !!main;
+    })()`;
+    const found = await new Promise((done) => {
+      ws.addEventListener('message', (e) => done(JSON.parse(e.data).result?.result?.value === true));
+      ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
+    });
+    ws.close();
+    return found;
+  }
+
+  return { work, dataRoot: data, env, port, launch, connectPage, closeMainWindow };
 }
 
 /** 轮询表达式直到为真值；超时返回 undefined。 */

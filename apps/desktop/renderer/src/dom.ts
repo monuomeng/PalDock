@@ -46,6 +46,12 @@ export function rich(text: string): Child[] {
   return out;
 }
 
+/** 端到端冒烟（scripts/ux/e2e-smoke.mjs）认的稳定标记：不随样式类名改动。 */
+export function mark<T extends HTMLElement>(el: T, name: string): T {
+  el.dataset.e2e = name;
+  return el;
+}
+
 /** 表格外面包一层横向滚动（样式见 style.css「表格统一规则」）：窗口太窄时整张表横向滚动，不把字压成竖排。 */
 export function scrollTable(table: HTMLTableElement): HTMLElement {
   return h('div', { class: 'table-scroll' }, table);

@@ -29,7 +29,7 @@ export function approvalView(approval: ApprovalRecord, act: Act): HTMLElement {
   const decided = pending ? null : decidedLine(approval);
   return h(
     'section',
-    { class: `approval risk-${approval.riskLevel} ${pending ? 'pending' : 'decided'}`, 'aria-label': `审批：${approval.summary}`, id: `approval-${approval.id}` },
+    { class: `approval risk-${approval.riskLevel} ${pending ? 'pending' : 'decided'}`, 'aria-label': `审批：${approval.summary}`, id: `approval-${approval.id}`, 'data-e2e': 'approval', 'data-status': approval.status },
     h('p', {}, h('strong', {}, pending ? '等待审批：' : `${APPROVAL_LABEL[approval.status]}：`), ...autoCode(approval.summary), ` （${RISK_LABEL[approval.riskLevel]}）`),
     purpose,
     reason,
@@ -45,11 +45,11 @@ export function approvalView(approval: ApprovalRecord, act: Act): HTMLElement {
       ? h(
           'div',
           { class: 'actions' },
-          h('button', { type: 'button', class: 'primary', onclick: decide('allow_once') }, '仅此一次'),
+          h('button', { type: 'button', class: 'primary', 'data-action': 'allow-once', onclick: decide('allow_once') }, '仅此一次'),
           approval.fingerprint
             ? h('button', { type: 'button', onclick: decide('allow_once', 'task'), title: '同一个运行目标、同一份产物、同样的范围，本任务内不再问；换目标、新增上传或扩大范围会重新问你' }, '本任务内同范围都允许')
             : null,
-          h('button', { type: 'button', onclick: decide('deny') }, '拒绝'),
+          h('button', { type: 'button', 'data-action': 'deny', onclick: decide('deny') }, '拒绝'),
         )
       : null,
   );

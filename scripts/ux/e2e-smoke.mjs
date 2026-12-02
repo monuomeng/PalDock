@@ -1,0 +1,241 @@
+// 端到端冒烟（管理端改版起，每个关口和 AU-12 验收必跑）：真实 Electron 窗口 + 本地服务 + 离线模拟执行器 + 临时数据目录和临时 git 仓库。
+// 不调模型、不联网，不碰真实数据。取代 scripts/p1/e2e-check.mjs。
+// 用法：先 `pnpm install && pnpm build`，再在仓库根目录运行
+//   node scripts/ux/e2e-smoke.mjs [--out 目录] [--keep]
+// 结果写到 <out>/e2e-smoke.json，关键页面和每个失败的检查各存一张截图（<out>/e2e-*.png）；有失败时退出码 1，临时目录保留。
+// 页面元素只认 data-e2e / data-action / data-status 这类标记（见 apps/desktop/renderer/src），不认样式类名。
+// 覆盖：启动连接与隔离、表单建任务到完成、审批（允许 / 拒绝、待我处理、重载后还在）、服务被结束后自动重启并恢复任务、
+// 开工预检卡片出现并能选（AU-00）、未达成节点的显示（AU-00）、关掉再打开后数据还在。后续界面改动把自己的关键路径加进来。
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { harness, makeRepo, request, sleep, waitFor } from './harness.mjs';
+
+const argv = process.argv.slice(2);
+const at = argv.indexOf('--out');
+const out = resolve(at >= 0 && argv[at + 1] ? argv[at + 1] : 'e2e-results');
+mkdirSync(out, { recursive: true });
+const { work, dataRoot, launch, connectPage, closeMainWindow } = harness({ prefix: 'pd-e2e-' });
+const repo = join(work, 'demo repo');
+
+const results = [];
+let page = null;
+let shots = 0;
+const screenshot = async (name) => page?.screenshot(join(out, `e2e-${name}.png`)).catch(() => {});
+
+/** 记一项检查；没过时先截图。 */
+async function check(name, pass, detail = '') {
+  results.push({ name, pass: Boolean(pass), detail: String(detail ?? '') });
+  console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
+  if (!pass) await screenshot(`fail-${String(++shots).padStart(2, '0')}`);
+}
+
+// ---- 页面表达式：只用稳定标记 ----
+const q = (selector) => `document.querySelector(${JSON.stringify(selector)})`;
+const text = (selector) => `(${q(selector)}?.textContent ?? '')`;
+const click = (selector) => `(() => { const el = ${q(selector)}; if (!el || el.disabled) return false; el.click(); return true; })()`;
+const goto = (hash) => `(location.hash = ${JSON.stringify(hash)}, true)`;
+const connected = `${q('#connection')}?.dataset.state === 'connected'`;
+const taskStatus = text('[data-e2e="task-status"]');
+const currentTaskId = `decodeURIComponent(location.hash.split('/')[2]?.split('?')[0] ?? '')`;
+/** 建任务（走本地服务命令，和界面上的表单是同一个命令），返回任务 id。 */
+const createTask = (goal, key) => page.evaluate(`${request('task.create', { rootPath: repo, goal, idempotencyKey: key })}.then((r) => r.ok ? r.value.task.id : 'error: ' + r.message)`);
+const value = (name, args) => page.evaluate(`${request(name, args)}.then((r) => r.ok ? r.value : { error: r.message })`);
+
+/** 新建任务表单：项目路径由脚本填（真实使用时由系统对话框选择）。 */
+async function createViaForm(goal) {
+  await page.evaluate(goto('#/new'));
+  await waitFor(page.evaluate, `!!${q('form.new-task')}`);
+  return page.evaluate(`(() => {
+    const form = ${q('form.new-task')};
+    form.querySelector('#project').value = ${JSON.stringify(repo)};
+    form.querySelector('#goal').value = ${JSON.stringify(goal)};
+    form.querySelector('#check-exe').value = ${JSON.stringify(process.execPath)};
+    form.querySelector('#check-args').value = "-e\\nconsole.log('password=hunter2 ok')";
+    form.querySelector('#check-confirmed').checked = true;
+    form.requestSubmit();
+    return true;
+  })()`);
+}
+
+async function reconnect() {
+  page = await connectPage();
+  return waitFor(page.evaluate, connected, 60_000);
+}
+
+makeRepo(repo);
+let app = launch();
+try {
+  await check('启动后连上本地服务', await reconnect());
+
+  // ---- 隔离 ----
+  await check('渲染进程拿不到 Node', (await page.evaluate(`typeof require + ',' + typeof process`)) === 'undefined,undefined');
+  const keys = await page.evaluate(`Object.keys(window.paldock).sort().join(',')`);
+  await check(
+    'preload 只暴露白名单方法',
+    keys === 'debugCrashService,desktopSettings,importAvatar,onEphemeral,onEvent,onNavigate,onStatus,pet,pickProject,removeAvatar,request,setLifecycle,setPet,status',
+    keys,
+  );
+  await check('未登记的命令被拒绝', (await page.evaluate(`window.paldock.request('fs.deleteAll',{}).then((r) => r.ok ? 'allowed' : 'rejected', () => 'rejected')`)) === 'rejected');
+  await check('页面经自定义协议加载', (await page.evaluate('location.protocol')) === 'paldock:');
+  if (process.platform !== 'win32') {
+    const sock = join(dataRoot, 'paldock.sock');
+    const mode = existsSync(sock) ? (statSync(sock).mode & 0o777).toString(8) : 'missing';
+    await check('Unix 套接字权限为 600', mode === '600', `mode=${mode}`);
+  }
+
+  // ---- 表单建任务 → 执行 → 待命中 → 结束任务 ----
+  await createViaForm('加一个文件');
+  await check('提交后跳到任务详情', await waitFor(page.evaluate, `location.hash.startsWith('#/task/')`), await page.evaluate(`location.hash + ' ' + (${q('.error')}?.textContent ?? '')`));
+  await check('执行完成后进入待命中', await waitFor(page.evaluate, `${taskStatus} === '待命中'`), await page.evaluate(taskStatus));
+  await check('输出回显到页面', (await page.evaluate(text('[data-e2e="run"][open] [data-e2e="run-output"]'))).includes('完成'));
+  await check('证据含改动统计', (await page.evaluate(text('[data-e2e="run-diffstat"]'))).includes('mock-change.txt'));
+  await check('检查命令通过', (await page.evaluate(`${q('[data-e2e="check-status"]')}?.dataset.status`)) === 'passed');
+  await page.evaluate(click('[data-action="show-check-output"]'));
+  const checkOutput = await waitFor(page.evaluate, `${text('[data-e2e="check-output"] pre')} || false`);
+  await check('检查输出已脱敏', typeof checkOutput === 'string' && checkOutput.includes('password=') && !checkOutput.includes('hunter2'), checkOutput);
+  await screenshot('review');
+  await page.evaluate(click('[data-action="finish"]'));
+  await check('结束任务后任务完成', await waitFor(page.evaluate, `${taskStatus} === '已完成'`), await page.evaluate(taskStatus));
+
+  // ---- 审批：A、B 都等命令审批（装依赖要联网，协调助手不能代批），C 待命中 ----
+  const a = await createTask('[mock:command] 审批 A', 'e2e-a-0001');
+  const b = await createTask('[mock:command] 审批 B', 'e2e-b-0001');
+  const c = await createTask('普通任务 C', 'e2e-c-0001');
+  await page.evaluate(goto('#/attention'));
+  const kinds = await waitFor(
+    page.evaluate,
+    `(() => { const k = [...document.querySelectorAll('[data-e2e="attention-item"]')].map((e) => e.dataset.kind).sort().join(','); return k === 'approval,approval,review' ? k : false; })()`,
+  );
+  await check('「待我处理」列出两个审批和一个待命中', kinds, kinds ?? (await page.evaluate(`[...document.querySelectorAll('[data-e2e="attention-item"]')].map((e) => e.dataset.kind).join(',')`)));
+  await screenshot('attention');
+  await page.evaluate(`[...document.querySelectorAll('[data-e2e="attention-item"][data-kind="approval"] .attention-item')].find((x) => x.textContent.includes('审批 A'))?.click()`);
+  await check('点开审批直达 A 的详情', await waitFor(page.evaluate, `${currentTaskId} === ${JSON.stringify(a)} && !!${q('[data-e2e="approval"][data-status="pending"]')}`));
+  await screenshot('approval');
+  await page.evaluate(goto('#/attention'));
+  await check('点开后只记已读，待办仍在', await waitFor(page.evaluate, `!!${q('[data-e2e="attention-item"][data-kind="approval"][data-read="true"]')}`));
+
+  await page.send('Page.reload', { ignoreCache: true });
+  await sleep(1500);
+  await reconnect();
+  await page.evaluate(goto('#/attention'));
+  await check('窗口重载后审批仍在', await waitFor(page.evaluate, `document.querySelectorAll('[data-e2e="attention-item"][data-kind="approval"]').length === 2`));
+
+  await page.evaluate(goto(`#/task/${a}`));
+  await waitFor(page.evaluate, `!!${q('[data-e2e="approval"][data-status="pending"]')}`);
+  await page.evaluate(click('[data-e2e="approval"][data-status="pending"] [data-action="deny"]'));
+  await check('拒绝 A 后 A 进入待命中', await waitFor(page.evaluate, `${taskStatus} === '待命中' && !!${q('[data-e2e="approval"][data-status="denied"]')}`), await page.evaluate(taskStatus));
+  await page.evaluate(goto(`#/task/${b}`));
+  await waitFor(page.evaluate, `!!${q('[data-e2e="approval"][data-status="pending"]')}`);
+  await page.evaluate(click('[data-e2e="approval"][data-status="pending"] [data-action="allow-once"]'));
+  await check(
+    '允许 B 一次后 B 做完进入待命中',
+    await waitFor(page.evaluate, `${taskStatus} === '待命中' && !!${q('[data-e2e="approval"][data-status="approved"]')}`),
+    await page.evaluate(taskStatus),
+  );
+  await page.evaluate(goto('#/attention'));
+  await check('处理完的审批从「待我处理」移除', await waitFor(page.evaluate, `!${q('[data-e2e="attention-item"][data-kind="approval"]')}`));
+
+  // ---- 继续 C：旧证据保留，新一轮成为当前这一轮 ----
+  await page.evaluate(goto(`#/task/${c}`));
+  await waitFor(page.evaluate, `!!${q('#review-note')}`);
+  await page.evaluate(`(${q('#review-note')}.value = '补测试', true)`);
+  await page.evaluate(click('[data-action="continue"]'));
+  await check('继续后 C 再跑一轮并回到待命中，旧证据仍在', await waitFor(page.evaluate, `document.querySelectorAll('[data-e2e="run"]').length === 2 && ${taskStatus} === '待命中'`));
+
+  // ---- 服务被结束：进行中的执行被中断，自动重启后显示阻塞原因，可以恢复 ----
+  const crash = await createTask('[mock:slow] 崩溃中的任务', 'e2e-crash-1');
+  await page.evaluate(goto(`#/task/${crash}`));
+  await waitFor(page.evaluate, `!!${q('[data-e2e="run"][data-status="running"]')}`);
+  await page.evaluate(`window.paldock.debugCrashService()`);
+  await check('服务被结束后显示断开', await waitFor(page.evaluate, `!(${connected})`, 5000));
+  await check('自动重启并重连', await waitFor(page.evaluate, connected, 30_000));
+  await check('被中断的任务显示阻塞与原因', await waitFor(page.evaluate, `${text('[data-e2e="blocked-panel"]')}.includes('服务重启')`), await page.evaluate(text('[data-e2e="blocked-panel"]')));
+  await screenshot('blocked');
+  await page.evaluate(click('[data-action="resume"]'));
+  await check(
+    '恢复后续做完成（新的执行指回原来那次）',
+    await waitFor(page.evaluate, `${taskStatus} === '待命中' && ${text('[data-e2e="run"][open]')}.includes('续做自')`, 30_000),
+    await page.evaluate(taskStatus),
+  );
+
+  // ---- AU-00：开工预检、未达成节点 ----
+  // 协调助手和开发助手用模拟 Claude（它能调 MCP 工具：提计划、交接「没达成」）；tools/tree.cjs 只在项目里、没提交
+  const ws = (await value('workspace.list', {})).find((w) => w.rootPath === repo);
+  for (const role of ['coordinator', 'developer']) await value('agent.setOverride', { workspaceId: ws.id, role, executor: 'claude' });
+  // 新项目默认共享当前分支（不查预检）；改成独立工作树才会查
+  await value('workspace.setMode', { workspaceId: ws.id, expectedVersion: ws.version, mode: 'worktree' });
+  mkdirSync(join(repo, 'tools'), { recursive: true });
+  writeFileSync(join(repo, 'tools', 'tree.cjs'), "console.log('tree');\n");
+  const sessionId = (await value('chat.sessions', { workspaceId: ws.id }))[0]?.sessionId;
+  await value('chat.send', { sessionId, text: '[mock:propose-plan] 用 tools/tree.cjs 生成项目目录树', idempotencyKey: 'e2e-plan-0001' });
+  await page.evaluate(goto(`#/chat?session=${encodeURIComponent(sessionId)}`));
+  const preflight = await waitFor(page.evaluate, `${text('[data-e2e="preflight"]')} || false`, 30_000);
+  await check('开工预检卡片出现，列出没提交的 tools/tree.cjs', preflight && preflight.includes('tools/tree.cjs'), preflight);
+  await screenshot('preflight');
+  await page.evaluate(click('[data-e2e="preflight"] [data-action="preflight-ignore"]'));
+  await check('选「照常开工」后预检卡片消失', await waitFor(page.evaluate, `!${q('[data-e2e="preflight"]')}`));
+  const planTask = (await value('task.list', {})).find((t) => t.task.title === '生成目录树')?.task.id;
+  await page.evaluate(goto(`#/task/${planTask}`));
+  await check(
+    '没达成的节点显示「未达成，等你决定」',
+    await waitFor(page.evaluate, `${text('[data-e2e="plan-node"][data-node-key="dev"] [data-e2e="node-status"]')} === '未达成，等你决定'`, 40_000),
+    await page.evaluate(text('[data-e2e="plan-node"] [data-e2e="node-status"]')),
+  );
+  await check('任务状态写着等你决定', (await page.evaluate(taskStatus)).includes('等你决定：1 个未达成'), await page.evaluate(taskStatus));
+  await screenshot('unmet');
+  await page.evaluate(goto('#/tasks'));
+  await check(
+    '任务列表里这一行也写着等你决定',
+    await waitFor(page.evaluate, `${text(`[data-e2e="task-row"][data-task-id="${planTask}"] [data-e2e="task-row-status"]`)}.includes('等你决定：1 个未达成')`),
+  );
+
+  // ---- 第二个实例、外部网址 ----
+  const second = launch({ debug: false });
+  const secondExit = await Promise.race([second.exited, sleep(15_000).then(() => 'timeout')]);
+  if (secondExit === 'timeout') second.kill();
+  await check('第二个实例立即退出', secondExit !== 'timeout', JSON.stringify(secondExit));
+  await check('页面不能跳转到外部网址', (await page.evaluate(`(location.href='https://example.com', await new Promise(r=>setTimeout(r,1000)), location.protocol)`)) === 'paldock:');
+
+  // ---- 正常退出、关掉再打开 ----
+  // 默认关窗口是收到托盘；冒烟要验真正退出，改成「关窗口即退出」（设置存在临时 userData 里）
+  await page.evaluate(`window.paldock.setLifecycle('exit')`);
+  const before = (await value('task.list', {})).length;
+  await check('找到主窗口并点了关闭', await closeMainWindow());
+  const exit = await Promise.race([app.exited, sleep(40_000).then(() => 'timeout')]);
+  await check('关闭窗口后应用在 40 秒内退出', exit !== 'timeout', JSON.stringify(exit));
+  // 没退出就结束掉它，否则重新打开会撞上单实例锁
+  if (exit === 'timeout') app.kill(), await app.exited;
+  const left = readdirSync(dataRoot);
+  await check('正常退出后 PID 锁与套接字已清理', !left.includes('paldock.lock') && !left.includes('paldock.sock'), left.join(' '));
+
+  app = launch();
+  await check('重新打开后连上本地服务', await reconnect());
+  await page.evaluate(goto('#/tasks'));
+  await check('重新打开后任务列表仍在', await waitFor(page.evaluate, `document.querySelectorAll('[data-e2e="task-row"]').length === ${before}`), `应有 ${before} 个`);
+  await screenshot('tasks');
+  await closeMainWindow();
+  await Promise.race([app.exited, sleep(40_000)]);
+} catch (error) {
+  // 先截图再退出
+  await screenshot('error');
+  await check('冒烟脚本运行', false, error.stack ?? error.message);
+}
+app.kill();
+
+const failed = results.filter((r) => !r.pass).length;
+const report = {
+  checkedAt: new Date().toISOString(),
+  platform: `${process.platform}-${process.arch}`,
+  node: process.version,
+  passed: results.length - failed,
+  failed,
+  results,
+  appOutputTail: app.output.split('\n').slice(-60),
+};
+writeFileSync(join(out, 'e2e-smoke.json'), JSON.stringify(report, null, 2));
+console.log(`\n${report.passed} passed, ${failed} failed → ${join(out, 'e2e-smoke.json')}`);
+if (failed === 0 && !argv.includes('--keep')) {
+  await sleep(1000);
+  rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+} else console.log(`临时目录留着：${work}`);
+process.exit(failed === 0 ? 0 : 1);

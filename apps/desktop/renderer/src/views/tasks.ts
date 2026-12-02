@@ -68,9 +68,9 @@ function taskRow(summary: TaskSummary, current: boolean): HTMLElement {
   const pill = closed ? 'pill' : PILL[groupOf(summary)];
   return h(
     'a',
-    { class: 'session-link', href: taskLink(task.id), 'aria-current': current ? 'page' : undefined },
+    { class: 'session-link', href: taskLink(task.id), 'aria-current': current ? 'page' : undefined, 'data-e2e': 'task-row', 'data-task-id': task.id },
     h('span', { class: 'name' }, task.title),
-    h('span', { class: pill }, taskLabel(subtaskStatus, unmetClosed, { unmet: waitingUnmet, stuck: waitingStuck })),
+    h('span', { class: pill, 'data-e2e': 'task-row-status' }, taskLabel(subtaskStatus, unmetClosed, { unmet: waitingUnmet, stuck: waitingStuck })),
     h('span', { class: 'preview' }, `${shortTime(lastActivityAt)}${latestRunStatus ? ` · 最近执行${RUN_LABEL[latestRunStatus]}` : ''}${task.originConversationId ? ' · 外部渠道发起' : ''}`),
   );
 }

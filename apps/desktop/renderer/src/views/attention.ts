@@ -78,7 +78,7 @@ function row(item: AttentionItem, act: Act, group: readonly ApprovalRecord[] = [
   };
   return h(
     'li',
-    { class: item.read ? 'read' : 'unread' },
+    { class: item.read ? 'read' : 'unread', 'data-e2e': 'attention-item', 'data-kind': item.kind, 'data-read': String(item.read) },
     h(
       'button',
       { type: 'button', class: 'attention-item', onclick: open },
