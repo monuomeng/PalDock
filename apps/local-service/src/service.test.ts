@@ -116,6 +116,12 @@ describe('本地服务 IPC', () => {
         const launch = (await client.request('run.launch', { runId: detail.runs[0]!.run.id })) as { runtime: string; segments: { kind: string; body: string | null }[] };
         expect(launch.runtime).toBe('offline');
         expect(launch.segments.find((x) => x.kind === 'sent')!.body).toContain('样例任务');
+        // 任务群成员（AU-04）：单子任务的任务一步一个成员；Run 挂着它；能改显示名
+        const members = (await client.request('task.members', { taskId: detail.task.id })) as { id: string; role: string; name: string; status: string; steps: string[] }[];
+        expect(members.map((m) => [m.role, m.status, m.steps])).toEqual([[detail.subtask.role, 'blocked', [detail.subtask.id]]]);
+        expect(detail.runs[0]!.run.memberId).toBe(members[0]!.id);
+        await client.request('task.renameMember', { memberId: members[0]!.id, name: '小开' });
+        expect(((await client.request('task.members', { taskId: detail.task.id })) as { name: string }[])[0]!.name).toBe('小开');
         return client.close();
       }
       await new Promise((r) => setTimeout(r, 20));

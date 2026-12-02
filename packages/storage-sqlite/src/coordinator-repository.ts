@@ -68,6 +68,7 @@ const SQL = {
   nextPending: `SELECT ${COLUMNS.wake()} FROM wakes WHERE session_id = ? AND status = 'pending' ORDER BY id LIMIT 1`,
   nextPendingOf: `SELECT ${COLUMNS.wake()} FROM wakes WHERE session_id = ? AND status = 'pending' AND trigger = ? ORDER BY id LIMIT 1`,
   running: `SELECT ${COLUMNS.wake()} FROM wakes WHERE session_id = ? AND status = 'running'`,
+  dedupeKey: `SELECT dedupe_key AS key FROM wakes WHERE id = ?`,
   sessionsPending: `SELECT DISTINCT session_id AS sessionId FROM wakes WHERE status = 'pending'`,
   setWake: `
     UPDATE wakes SET status = ?2, run_id = coalesce(?3, run_id), note = coalesce(?4, note),
@@ -246,6 +247,12 @@ export class CoordinatorRepository implements CoordinatorStorePort {
   runningWake(sessionId: string): WakeRecord | undefined {
     return this.db.get<WakeRecord>(SQL.running, sessionId);
   }
+  wakeTask(wakeId: number): string | undefined {
+    // 任务事件唤醒的去重键是 evt:<序号>:task:<任务 ID>（见 coordinator.ts）
+    const key = this.db.get<{ key: string }>(SQL.dedupeKey, wakeId)?.key;
+    return key ? /:task:(.+)$/.exec(key)?.[1] : undefined;
+  }
+
 
   sessionsWithPendingWakes(): string[] {
     return this.db.all<{ sessionId: string }>(SQL.sessionsPending).map((r) => r.sessionId);

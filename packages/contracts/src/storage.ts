@@ -23,6 +23,7 @@ import type { AgentRequestStorePort } from './agent-requests.js';
 import type { DispatchStorePort } from './dispatches.js';
 import type { RequirementStorePort } from './requirements.js';
 import type { RunLaunchStorePort } from './run-launches.js';
+import type { MemberStorePort } from './members.js';
 import type { QuestionStorePort } from './questions.js';
 import type { GitStorePort } from './git-ops.js';
 import type { CleanupStorePort } from './worktree-cleanup.js';
@@ -106,6 +107,8 @@ export interface NewRun {
   resumesRunId?: string;
   /** 缺省为 work；审阅 Run 用独立的审阅会话。 */
   purpose?: RunPurpose;
+  /** 不经派工的回合挂哪个任务群成员（AU-04：代批席位的回合挂协调助手）；派工的 Run 由派工记录补。 */
+  memberId?: string;
 }
 
 export interface NewApproval {
@@ -266,6 +269,8 @@ export interface CoordinatorStorePort {
   /** 下一条待处理唤醒；给了 trigger 时只看这一类。 */
   nextPendingWake(sessionId: string, trigger?: WakeTrigger): WakeRecord | undefined;
   runningWake(sessionId: string): WakeRecord | undefined;
+  /** 任务事件唤醒是哪个任务引起的（去重键里记着）；用户消息的唤醒没有。 */
+  wakeTask(wakeId: number): string | undefined;
   /** 有待处理唤醒的会话。 */
   sessionsWithPendingWakes(): string[];
   setWake(id: number, status: WakeStatus, fields?: { runId?: string; note?: string }): Change<WakeRecord>;
@@ -560,6 +565,8 @@ export interface StorePort {
   requirements: RequirementStorePort;
   /** 运行快照（AU-03）。 */
   launches: RunLaunchStorePort;
+  /** 任务群成员（AU-04）。 */
+  members: MemberStorePort;
   /** 多个写入合成一个事务（内层用 SAVEPOINT）。 */
   transaction<T>(fn: () => T): T;
   interruptActiveWork(reason: string): RecoveryReport;

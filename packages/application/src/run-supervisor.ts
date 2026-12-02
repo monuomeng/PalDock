@@ -16,6 +16,7 @@ import type {
   PersistentEvent,
   RunRecord,
   DispatchKind,
+  DispatchRecord,
   DispatchOrigin,
   RunStatus,
   RuntimeQuestion,
@@ -103,6 +104,7 @@ import type { McpGateway } from './mcp-gateway.js';
 import { roleInstructions, roleTurnPrompt, workBrief } from './prompts.js';
 import { RoleSessionPool, type RoleSessionLease } from './role-sessions.js';
 import { nodeOf } from './task-graph-scheduler.js';
+import { coordinatorMember, memberOfDispatch } from './members.js';
 import { moveSubtask, settleTask } from './transitions.js';
 import { errorText as sharedErrorText } from './util.js';
 import { landingSession } from './landing-session.js';
@@ -159,6 +161,8 @@ export interface RunPlan {
   quiet?: boolean;
   /** 协调助手 / 代批席位的这一轮为什么被唤醒（触发方式和摘要），记进运行快照（AU-03）。 */
   wake?: string;
+  /** 不经派工的回合挂哪个任务群成员（AU-04：代批席位的回合挂那个任务的协调助手）。 */
+  memberId?: string;
   /** 这次派工的记录（监管器入队时填）：Run 起来后补上 Run ID。 */
   dispatchId?: string;
 }
@@ -334,8 +338,9 @@ export class RunSupervisor {
     if (!subtask) return this.deps.log(`subtask ${subtaskId} 不存在`);
     if (this.stopRequested(subtask.taskId)) return this.refuseStopped(subtaskId);
     if (this.live.has(subtaskId) || this.queue.some((q) => q.subtaskId === subtaskId)) return;
-    const dispatchId = this.recordDispatch(subtask, plan);
-    const dispatched = dispatchId ? { ...plan, dispatchId } : plan;
+    const dispatch = this.recordDispatch(subtask, plan);
+    // Run 建出来就挂派工的成员（AU-04）
+    const dispatched = dispatch ? { ...plan, dispatchId: dispatch.id, ...(dispatch.memberId ? { memberId: dispatch.memberId } : {}) } : plan;
     if (this.hasRoom(subtask.taskId, subtaskId, dispatched)) this.background(this.launch(subtaskId, dispatched));
     else this.queue.push({ subtaskId, taskId: subtask.taskId, plan: dispatched });
   }
@@ -481,13 +486,17 @@ export class RunSupervisor {
    * 派工记录（P4-19）：每次把节点交给助手记一条（谁派、派给哪个角色、做什么），Run 起来后补 Run ID。
    * 团队动态的派工行只从这里来。协调助手自己的对话 Run 和代批席位不算派工。
    */
-  private recordDispatch(subtask: SubtaskRecord, plan: RunPlan): string | undefined {
+  private recordDispatch(subtask: SubtaskRecord, plan: RunPlan): DispatchRecord | undefined {
     const { store } = this.deps;
     const task = store.tasks.getTask(subtask.taskId);
     if (!task || task.kind === 'conversation') return undefined;
     const kind: DispatchKind = plan.review ? 'review' : plan.resumesRunId ? 'resume' : subtask.reworkCount > 0 ? 'rework' : 'work';
     const origin: DispatchOrigin = plan.origin ?? (kind === 'review' || (kind === 'rework' && subtask.planId) ? 'gate' : subtask.planId ? 'coordinator' : 'you');
-    return store.dispatches.record({ taskId: task.id, subtaskId: subtask.id, kind, origin, role: plan.review?.role ?? subtask.role, brief: plan.prompt }).id;
+    const role = plan.review?.role ?? subtask.role;
+    // 派给哪个成员（AU-04）：按步骤归属；协调助手派的活，协调助手也在群里
+    const memberId = memberOfDispatch(store, task.id, subtask, !!plan.review);
+    if (origin === 'coordinator') coordinatorMember(store, task.id);
+    return store.dispatches.record({ taskId: task.id, subtaskId: subtask.id, kind, origin, role, brief: plan.prompt, memberId });
   }
 
   /** 叫停过的任务（P4-21）：不再派工、不再放行；协调助手主会话的对话任务不算（单人模式叫停的是那一轮）。 */
@@ -678,6 +687,7 @@ export class RunSupervisor {
         ...(plan.threadId ? { nativeThreadId: plan.threadId } : {}),
         ...(plan.resumesRunId ? { resumesRunId: plan.resumesRunId } : {}),
         ...(plan.review ? { purpose: 'review' as const } : {}),
+        ...(plan.memberId ? { memberId: plan.memberId } : {}),
       });
       if (plan.dispatchId) store.dispatches.attachRun(plan.dispatchId, run.record.id);
       this.publish([...moved.events, ...taskEvents, ...run.events]);

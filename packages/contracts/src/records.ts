@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { GrantOp } from './grants.js';
 import type { TaskRequirementRecord } from './requirements.js';
+import type { TaskMemberView } from './members.js';
 import type {
   AgentRole,
   ApprovalChannel,
@@ -155,6 +156,8 @@ export interface RunRecord {
   rootStartedAt: string | null;
   /** 核实时追踪到的进程数（「已追踪的 N 个进程均已退出」）；没核实过或旧数据为 null。 */
   exitTracked: number | null;
+  /** 这次 Run 是哪个任务群成员（AU-04，来自派工）；协调助手的对话 Run、迁移 039 之前的为 null。 */
+  memberId: string | null;
   version: number;
   startedAt: string;
   endedAt: string | null;
@@ -335,6 +338,8 @@ export interface TaskDetail {
   plan: PlanDetail | null;
   /** 单子任务的团队动态（P4-19）；按计划拆分的任务在 plan.timeline。 */
   timeline?: { entries: TimelineEntry[]; states: TimelineNodeState[] };
+  /** 任务群成员和各自现在的状态（AU-04）；和团队动态一起有。 */
+  members?: TaskMemberView[];
   /** 验收依据：当前生效的那版要求（v1 是你的原话，AU-00）；还没记下（计划没确认）时为 null。 */
   requirement: TaskRequirementRecord | null;
 }

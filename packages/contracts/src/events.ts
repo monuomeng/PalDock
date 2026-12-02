@@ -39,6 +39,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   z.object({ type: z.literal('task.status_changed'), payload: transition(TaskStatus) }),
   /** 叫停（P4-21）：停止意图已写下，之后不再派工、不再续做；聚合 ID 为 taskId。by：desktop / feishu / telegram / coordinator / button 等。 */
   z.object({ type: z.literal('task.stop_requested'), payload: z.object({ by: z.string().min(1).max(100) }) }),
+  /** 任务群成员改了显示名（AU-04）；聚合 ID 为 taskId。 */
+  z.object({ type: z.literal('task.member_renamed'), payload: z.object({ memberId: Id }) }),
   z.object({
     type: z.literal('subtask.created'),
     payload: z.object({ taskId: Id, role: z.string().min(1) }),

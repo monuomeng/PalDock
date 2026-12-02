@@ -59,8 +59,11 @@ export class LaunchRepository implements RunLaunchStorePort {
         return { ...rest, hash };
       });
       this.db.run(SQL.upsert, input.runId, JSON.stringify(segments), input.requirementVersion, input.runtime, input.modelConfigured, input.cwd, input.branch, input.head, now);
+      // 重发时换掉引用：上一次引用、这次不再用、也没有别的 Run 用的正文一起清掉
+      const previous = JSON.stringify(this.db.all<{ hash: string }>(SQL.hashesOf, JSON.stringify([input.runId])).map((h) => h.hash));
       this.db.run(SQL.clearRefs, input.runId);
       for (const { hash } of segments) if (hash) this.db.run(SQL.ref, hash, input.runId);
+      this.db.run(SQL.dropOrphans, previous);
     });
   }
 

@@ -230,6 +230,11 @@ describe('项目外只读的审批分层', () => {
     expect(segments.find((x) => x.kind === 'wake')!.body).toBe(`任务事件：${wake!.summary}`);
     expect(segments.find((x) => x.kind === 'role')!.body).toBe(deskRun!.request.instructions);
     expect(segments.find((x) => x.kind === 'sent')!.body).toBe(deskRun!.request.prompt);
+    // 代批席位的回合挂在那个任务的协调助手成员上（AU-04）
+    const taskId = store.tasks.getSubtask(store.runs.getRun(run.request.runId)!.subtaskId)!.taskId;
+    const coordinatorMember = store.members.ofTask(taskId).find((m) => m.role === 'coordinator');
+    expect(coordinatorMember).toBeDefined();
+    expect(store.runs.getRun(deskRun!.request.runId)!.memberId).toBe(coordinatorMember!.id);
   });
 });
 

@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { McpGateway, PlanService, RunSupervisor, TaskGraphScheduler } from '@paldock/application';
+import { McpGateway, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, assignSteps, coordinatorMember } from '@paldock/application';
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -252,6 +252,69 @@ describe('角色会话复用', () => {
     d1.succeed();
     await idle();
     expect(sessions().map((s) => `${s.role}:${s.turns}`).sort()).toEqual(['developer:1', 'tester:1', 'tester:2']);
+    // 交付后都在等审阅（这里没有审阅闸门放行）
+    // 任务群成员（AU-04）：三个互不依赖的测试步骤可能同时进行，分成三个测试成员；派工和 Run 都挂着步骤归属的成员
+    const taskId = store.tasks.getSubtask(store.runs.getRun(t1.request.runId)!.subtaskId)!.taskId;
+    const members = store.members.ofTask(taskId);
+    expect(members.map((m) => `${m.role}:${m.seq}`)).toEqual(['coordinator:1', 'developer:1', 'tester:1', 'tester:2', 'tester:3']);
+    const owner = new Map(store.members.steps(taskId).map((s) => [s.nodeKey, s.memberId]));
+    for (const [key, run] of [['t1', t1], ['t2', t2], ['t3', t3], ['d1', d1]] as const) {
+      expect(store.runs.getRun(run.request.runId)!.memberId).toBe(owner.get(key));
+      expect(store.dispatches.ofSubtask(store.runs.getRun(run.request.runId)!.subtaskId)[0]!.memberId).toBe(owner.get(key));
+    }
+    const detail = new TaskService({ store, supervisor, dataRoot: root, publish: () => {} }).getTask(taskId);
+    expect(detail.plan!.members!.map((m) => [m.role, m.name.endsWith(' A') || m.name.endsWith(' B') || m.name.endsWith(' C'), m.steps, m.status])).toEqual([
+      ['coordinator', false, [], 'idle'],
+      ['developer', false, ['d1'], 'waiting'],
+      ['tester', true, ['t1'], 'waiting'],
+      ['tester', true, ['t2'], 'waiting'],
+      ['tester', true, ['t3'], 'waiting'],
+    ]);
+    // 团队动态的派工行：协调助手 → 那一步的成员
+    const dispatchLine = detail.plan!.timeline!.entries.find((e) => e.kind === 'dispatch' && e.nodeKey === 't2')!;
+    expect([dispatchLine.fromMember, dispatchLine.toMember]).toEqual([members[0]!.id, owner.get('t2')]);
+    // 改显示名：和同任务别的成员重名的不收；改成功发 task.member_renamed，界面据此重画
+    const published: string[] = [];
+    const tasks = new TaskService({ store, supervisor, dataRoot: root, publish: (events) => published.push(...events.map((e) => e.type)) });
+    const [testerA, testerB] = detail.plan!.members!.filter((m) => m.role === 'tester');
+    expect(() => tasks.renameMember(testerB!.id, testerA!.name)).toThrow(/已经有叫/);
+    tasks.renameMember(testerB!.id, '小测');
+    expect(published).toEqual(['task.member_renamed']);
+    expect(tasks.members(taskId).find((m) => m.id === testerB!.id)!.name).toBe('小测');
+  });
+
+  it('任务群成员（AU-04）：串行的几步同角色只有一个成员；计划改版后原成员 ID 不变，新步骤按规则分', async () => {
+    await setup();
+    await runPlan([
+      { key: 'a', role: 'developer' },
+      { key: 'b', role: 'developer', dependsOn: ['a'] },
+    ]);
+    const a = await started('a');
+    const taskId = store.tasks.getSubtask(store.runs.getRun(a.request.runId)!.subtaskId)!.taskId;
+    const before = store.members.ofTask(taskId).filter((m) => m.role === 'developer');
+    expect(before).toHaveLength(1);
+    expect(Object.fromEntries(store.members.steps(taskId).map((s) => [s.nodeKey, s.memberId]))).toEqual({ a: before[0]!.id, b: before[0]!.id });
+    // 计划第 2 版（运行中改版确认后，下一次派工时分配新步骤）：加一步和 b 并行的 c
+    assignSteps(store, taskId, [
+      { key: 'a', role: 'developer', dependsOn: [] },
+      { key: 'b', role: 'developer', dependsOn: ['a'] },
+      { key: 'c', role: 'developer', dependsOn: ['a'] },
+    ]);
+    const after = Object.fromEntries(store.members.steps(taskId).map((s) => [s.nodeKey, s.memberId]));
+    expect(after.a).toBe(before[0]!.id);
+    expect(after.b).toBe(before[0]!.id);
+    expect(after.c).not.toBe(before[0]!.id);
+    expect(store.members.ofTask(taskId).filter((m) => m.role === 'developer').map((m) => m.seq)).toEqual([1, 2]);
+    // 改版前的任务（没有成员记录）一旦有了协调助手、审阅成员的记录就不再推断：这时先把步骤分好存库，步骤成员不丢
+    store.db.run('UPDATE runs SET member_id = NULL WHERE subtask_id IN (SELECT id FROM subtasks WHERE task_id = ?)', taskId);
+    store.db.run('UPDATE dispatches SET member_id = NULL WHERE task_id = ?', taskId);
+    store.db.run('DELETE FROM member_steps WHERE task_id = ?', taskId);
+    store.db.run('DELETE FROM task_members WHERE task_id = ?', taskId);
+    coordinatorMember(store, taskId);
+    // 已确认的计划是 a → b（上面的 c 是手动分的，不在计划里）
+    const developer = store.members.ofTask(taskId).find((m) => m.role === 'developer')!;
+    expect(store.members.ofTask(taskId).map((m) => `${m.role}:${m.seq}`)).toEqual(['coordinator:1', 'developer:1']);
+    expect(store.members.steps(taskId)).toEqual(expect.arrayContaining([{ nodeKey: 'a', memberId: developer.id }, { nodeKey: 'b', memberId: developer.id }]));
   });
 
   it('跑满阈值：下一轮要求写角色摘要，结束后换下并归档；新会话首轮注入摘要和角色说明', async () => {

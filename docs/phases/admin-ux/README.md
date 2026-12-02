@@ -25,8 +25,8 @@
 | AU-02 | 高 | 🔶 | **样式变量与组件**：先出界面稿给你选（G1）；模型选择改成真下拉 | [mock/](mock/README.md) 三个方向 × 7 页 × 长 / 空 + 深色 | 界面稿已出（2026-12-02），等 Willem 选方向 |
 | ↳ | | | **待做**：新建任务表单的草稿切到别的页再回来不保留（data-keep 只管同一页重绘），界面稿里定要不要保留、保留多久 | `scripts/ux/render-checks.mjs` 里的「现状」一行 | 监督线程 11:46Z |
 | ↳ | | | **AU-00 截图里已知待改**（留给 AU-02 界面稿一起改）：验收依据展开后平铺太长（8000 字撑好几屏）；计划节点表「状态」窄栏里塞整段原因；角色和执行器显示 developer / claude 这类内部名 | `scripts/p4/ui-preview.mjs` 的 au00-* 截图 | 监督线程 09:05Z |
-| AU-03 | 高 | 🔶 | **运行快照采集**：下发内容脱敏分段去重存、要求版本、模型回报、目录分支 HEAD；预留「项目背景」分段 | 迁移 037（run_launches、prompt_blobs）、038（正文引用表、按会话和子任务找 Run 的索引）；run-supervisor recordLaunch；命令 run.launch | 采集完成，界面在 AU-05；真实 Codex 的模型回报待他电脑上核实 |
-| AU-04 | 高 | ⬜ | **成员与任务群视图**（只读） | | 迁移 039 |
+| AU-03 | 高 | ✅ | **运行快照采集**：下发内容脱敏分段去重存、要求版本、模型回报、目录分支 HEAD；预留「项目背景」分段 | 迁移 037（run_launches、prompt_blobs）、038（正文引用表、按会话和子任务找 Run 的索引）；run-supervisor recordLaunch；命令 run.launch | 采集完成，界面在 AU-05；真实 Codex 的模型回报待他电脑上核实 |
+| AU-04 | 高 | 🔶 | **成员与任务群视图**（只读） | 迁移 039（task_members、member_steps、派工和 Run 的 member_id）；application/members.ts；domain/compose-target.ts；命令 task.members、task.renameMember | 数据层完成；版式等界面方向（G1） |
 | ↳ | | | **待做，这轮先不做**：任务群和对话默认只取最近一段（例如最近 200 条），往上翻到顶再取更早的 | | 监督线程 11:46Z；现在整段取，合成 2000 条消息时切进去 65 ms |
 | AU-05 | 高 | ⬜ | **成员资料面板** | | |
 | AU-06 | 高 | ⬜ | **审批变更描述模板**：一条审批两处显示、决定与结果分两层、按渠道裁剪 | | 迁移 040 |

@@ -11,6 +11,7 @@ import {
 import { CheckCommand, type AgentOverrideRecord, type AgentSettings, type AttentionItem, type MessageRecord, type TaskDetail, type TaskSummary, type WorkspaceRecord } from './records.js';
 import type { ConversationDetail, MainSessionRecord, SessionOverview } from './conversations.js';
 import type { RunLaunchRecord } from './run-launches.js';
+import type { TaskMemberView } from './members.js';
 import type { FocusView } from './focus.js';
 import type { ModelOption } from './runtime.js';
 import type { AutoDecisionRecord, RecoveryItem } from './plans.js';
@@ -58,6 +59,8 @@ export const CommandArgs = {
   'run.checkOutput': z.object({ runId: Id }),
   /** 运行快照（AU-03）：这次 Run 开工时实际下发的内容、模型、目录；改版前的 Run 为 null。 */
   'run.launch': z.object({ runId: Id }),
+  'task.members': z.object({ taskId: Id }),
+  'task.renameMember': z.object({ memberId: Id, name: z.string().trim().max(40).nullable() }),
   /** 合入集成分支冲突的节点交回开发助手：把集成分支最新提交合进节点 worktree（留冲突标记），回原会话处理。 */
   'merge.redo': z.object({ subtaskId: Id, expectedVersion: Version }),
   /** 项目的协调助手主会话；还没有时建一个默认的。 */
@@ -243,6 +246,8 @@ export interface CommandResults {
   'run.recover': void;
   'run.checkOutput': string;
   'run.launch': RunLaunchRecord | null;
+  'task.members': TaskMemberView[];
+  'task.renameMember': void;
   'merge.redo': void;
   'chat.sessions': MainSessionRecord[];
   'chat.overview': SessionOverview[];

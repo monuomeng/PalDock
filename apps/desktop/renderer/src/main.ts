@@ -122,7 +122,6 @@ async function buildView(route: Route): Promise<BuiltView> {
  * 切到别的页的这段时间里，旧页面的事件也只留着、不触发重画，免得一次次顶掉正在取数据的新页面。
  */
 let building = 0;
-let switching = 0;
 const held: PersistentEvent[] = [];
 
 let renderSeq = 0;
@@ -171,21 +170,17 @@ async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Pr
           main.replaceChildren(skeleton());
         }, SKELETON_AFTER_MS)
       : undefined;
-  const switched = location.hash !== renderedHash;
   building++;
-  if (switched) switching++;
   try {
-    const { element: view, scope, session } = await buildView(route).finally(() => {
-      clearTimeout(waiting);
-      building--;
-      if (switched) switching--;
-    });
+    const { element: view, scope, session } = await buildView(route).finally(() => (clearTimeout(waiting), building--));
     const built = performance.now();
     // 期间有更新的渲染时丢弃这次结果；换过骨架的，data-keep 的输入从收起来的旧页面里取
     if (seq === renderSeq) {
       detailScope = scope;
       chatSession = session;
+      // 留着的事件按刚画好的页面判断过了：相关就补画，然后清掉
       if (held.some(isRelevant)) scheduleRender();
+      held.length = 0;
       const anchor = !displaced && renderedHash === location.hash ? captureAnchor(main) : undefined;
       preserveInputs(main, view, displaced);
       if (anchor) restoreAnchor(main, anchor);
@@ -201,8 +196,11 @@ async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Pr
   } catch (error) {
     if (seq === renderSeq) main.replaceChildren(h('p', { class: 'error', role: 'alert' }, (error as Error).message));
   }
-  // 没有别的页面在取数据了：记下的事件已经按最新画好的页面判断过（成功、失败、被顶掉都清）
-  if (building === 0) held.length = 0;
+  // 没有页面在取数据了：最新那次画好之后才到、又被留下的事件（例如慢的旧页面还在取数据时），按现在的页面判断一次再清
+  if (building === 0 && held.length > 0) {
+    if (held.some(isRelevant)) scheduleRender();
+    held.length = 0;
+  }
 }
 
 // 同一轮内的多个事件合并为一次渲染；新建任务表单不随事件重绘
@@ -270,7 +268,9 @@ function onEvent(event: PersistentEvent): void {
   if (perfOn) perf({ kind: 'event', type: event.type, at: performance.now() });
   if (event.type === 'focus.changed') void updateFocus();
   if (event.type === 'message.created' && event.payload.runId) clearLive(event.payload.runId);
-  if (switching === 0 && isRelevant(event)) return scheduleRender();
+  // 正在切到别的页（新页面还没画好）时，旧页面的事件不触发重画，免得一次次顶掉正在取数据的新页面
+  const switching = building > 0 && location.hash !== renderedHash;
+  if (!switching && isRelevant(event)) return scheduleRender();
   if (building > 0 && held.length < 1000) held.push(event);
   if (LIST_EVENTS.has(event.type)) void updateAttentionCount();
 }

@@ -90,6 +90,22 @@ await page.evaluate(() => {
 });
 const listCaught = await page.waitForFunction(() => document.getElementById('content')?.textContent?.includes('取数据期间改的待办'), null, { timeout: 3000 }).then(() => true, () => false);
 check('切到列表页取数据期间来的列表事件：画好后补画', listCaught);
+
+// 先点一个数据慢的页（任务详情），马上点一个快的页（待我处理）：快的画好后、慢的还没回来时，快页关心的事件要照常重画
+await page.evaluate(() => localStorage.setItem('preview.delay', 'task.get:2500'));
+await go(`#/task/${taskId}`);
+await page.waitForTimeout(50);
+await go('#/attention');
+await page.waitForFunction(() => location.hash === '#/attention' && document.querySelector('#content [data-e2e="attention-item"]'), null, { timeout: 3000 });
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['attention.list'] = f['attention.list'].map((item, i) => (i === 0 ? { ...item, title: '慢页还在取数据时改的待办' } : item));
+  window.__previewEvent({ type: 'task.status_changed', aggregateId: 'task1', payload: {} });
+});
+const fastCaught = await page.waitForFunction(() => document.getElementById('content')?.textContent?.includes('慢页还在取数据时改的待办'), null, { timeout: 4000 }).then(() => true, () => false);
+check('慢页还在取数据时，已画好的快页关心的事件照常重画', fastCaught);
+await page.waitForTimeout(2600);
+await page.evaluate(() => localStorage.removeItem('preview.delay'));
 await page.evaluate(() => localStorage.removeItem('preview.delay'));
 await page.evaluate(() => localStorage.removeItem('preview.delay'));
 await page.evaluate(() => localStorage.removeItem('preview.delay'));

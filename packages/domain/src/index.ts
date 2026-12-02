@@ -18,3 +18,4 @@ export * from './protected-paths.js';
 export * from './preflight.js';
 export * from './claim-check.js';
 export * from './reason-text.js';
+export * from './compose-target.js';

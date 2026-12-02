@@ -40,6 +40,7 @@ import { worktreeCleanupsSchema } from './035-worktree-cleanups.js';
 import { doneCriteriaSchema } from './036-done-criteria.js';
 import { runLaunchesSchema } from './037-run-launches.js';
 import { launchRefsSchema } from './038-launch-refs.js';
+import { taskMembersSchema } from './039-task-members.js';
 
 export interface Migration {
   version: number;
@@ -87,6 +88,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 36, name: 'done-criteria', sql: doneCriteriaSchema },
   { version: 37, name: 'run-launches', sql: runLaunchesSchema },
   { version: 38, name: 'launch-refs', sql: launchRefsSchema },
+  { version: 39, name: 'task-members', sql: taskMembersSchema },
 ];
 
 export interface MigrateResult {

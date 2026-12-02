@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { AgentRole, Executor, SubtaskStatus, TaskStatus } from './states.js';
+import type { TaskMemberView } from './members.js';
 import { CheckCommand, type RunDetail, type RunResultRecord, type RunReviewRecord, type SubtaskRecord, type TaskActions } from './records.js';
 
 /** 一份计划最多几个节点（02「上限与护栏」：每任务最多 8 个子任务）；domain 校验与 MCP 参数共用。 */
@@ -182,6 +183,9 @@ export interface TimelineEntry {
   runId: string | null;
   /** 节点键：同一个节点的记录可以一起看。 */
   nodeKey: string;
+  /** 说话的和对象是哪个任务群成员（AU-04）；你、PalDock 不是成员，没有。 */
+  fromMember?: string;
+  toMember?: string;
 }
 
 /** 每个节点现在的情况：谁负责、在等谁、下一步是什么。 */
@@ -233,6 +237,8 @@ export interface PlanDetail {
   sharedOverride: boolean;
   /** 团队动态（P4-16）：确认后的计划才有，按时间顺序。 */
   timeline?: { entries: TimelineEntry[]; states: TimelineNodeState[] };
+  /** 任务群成员和各自现在的状态（AU-04）；和团队动态一起有。 */
+  members?: TaskMemberView[];
   /** edit：计划还在等确认时可以改执行器、检查命令或删节点。 */
   actions: { confirm: boolean; reject: boolean; edit: boolean };
   /** 当前在执行的那一版（这一版是运行中提出的新一版时才和 plan 不同）。 */

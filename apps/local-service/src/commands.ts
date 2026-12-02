@@ -33,6 +33,8 @@ export function createHandlers(
     'run.recover': ({ subtaskId, expectedVersion, action }) => tasks.recover(subtaskId, expectedVersion, action),
     'run.checkOutput': ({ runId }) => tasks.checkOutput(runId),
     'run.launch': ({ runId }) => store.launches.get(runId) ?? null,
+    'task.members': ({ taskId }) => tasks.members(taskId),
+    'task.renameMember': ({ memberId, name }) => tasks.renameMember(memberId, name),
     'chat.sessions': ({ workspaceId }) => coordinator.sessions(workspaceId),
     'chat.overview': ({ includeArchived }) => coordinator.overview(includeArchived ?? false),
     'chat.rename': ({ sessionId, title }) => coordinator.renameSession(sessionId, title),

@@ -2,6 +2,7 @@ import { AgentRequestRepository } from './agent-request-repository.js';
 import { DispatchRepository } from './dispatch-repository.js';
 import { RequirementRepository } from './requirement-repository.js';
 import { LaunchRepository } from './launch-repository.js';
+import { MemberRepository } from './member-repository.js';
 import { GrantRepository } from './grant-repository.js';
 import { join } from 'node:path';
 import type { PersistentEvent, RecoveryItem, RecoveryReport, StorePort } from '@paldock/contracts';
@@ -80,6 +81,7 @@ export interface Store extends StorePort {
   dispatches: DispatchRepository;
   requirements: RequirementRepository;
   launches: LaunchRepository;
+  members: MemberRepository;
   migration: MigrateResult;
   /** 中断所有未结束的工作（启动恢复、正常退出前）。 */
   interruptActiveWork(reason: string): RecoveryReport;
@@ -127,6 +129,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     dispatches: new DispatchRepository(db, clock),
     requirements: new RequirementRepository(db, clock),
     launches: new LaunchRepository(db, clock),
+    members: new MemberRepository(db, events, clock),
     migration,
     interruptActiveWork: (reason) => interruptActiveWork(db, events, clock, reason),
     recordRecovery: ({ kind, targetId, outcome, detail }) =>

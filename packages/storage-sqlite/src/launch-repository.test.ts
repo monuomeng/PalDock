@@ -73,6 +73,9 @@ describe('运行快照（AU-03）', () => {
     const got = store.launches.get(run.id)!;
     expect(got.segments[2]!.body).toBe('换新会话重发');
     expect(got.modelReported).toBeNull();
+    // 第一次那份任务说明和整段没人引用了：清掉；共用的角色说明还在
+    expect(store.db.all(`SELECT hash FROM prompt_blobs WHERE body LIKE '%第一次（续用会话失败）%'`)).toEqual([]);
+    expect(store.db.all(`SELECT hash FROM prompt_blobs WHERE body = ?`, ROLE)).toHaveLength(1);
     store.launches.setModelReported(run.id, 'gpt-5.1-codex-max');
     expect(store.launches.get(run.id)!.modelReported).toBe('gpt-5.1-codex-max');
   });

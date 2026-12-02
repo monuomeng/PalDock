@@ -21,12 +21,14 @@ export interface DispatchRecord {
   brief: string;
   /** 这次派工起来的 Run；排队中还没起的为 null。 */
   runId: string | null;
+  /** 派给哪个成员（AU-04）；迁移 039 之前的派工为 null。 */
+  memberId: string | null;
   dispatchedAt: string;
 }
 
 export interface DispatchStorePort {
   record(input: Omit<DispatchRecord, 'id' | 'runId' | 'dispatchedAt'>): DispatchRecord;
-  /** 这次派工的 Run 起来了。 */
+  /** 这次派工的 Run 起来了：记下 Run，Run 也挂上派工的成员。 */
   attachRun(dispatchId: string, runId: string): void;
   ofSubtask(subtaskId: string): DispatchRecord[];
 }

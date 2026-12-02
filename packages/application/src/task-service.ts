@@ -21,6 +21,7 @@ import {
   type SubtaskRecord,
   type TaskActions,
   type TaskDetail,
+  type TaskMemberView,
   type TaskRecord,
   type TaskSummary,
   type WorkspaceRecord,
@@ -35,7 +36,8 @@ import type { IntegrationService } from './integration.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { requireSubtask, settleTask } from './transitions.js';
 import { allowForTask } from './grant-exceptions.js';
-import { teamTimeline, type DeliveryState, type TimelineSources } from './team-timeline.js';
+import { teamTimeline, type DeliveryState, type TimelineSources, type TimelineUnit } from './team-timeline.js';
+import { memberViews, withMembers } from './members.js';
 import { recordFormRequirement } from './requirements.js';
 import { canShareTask, modeOf, sharedOverride } from './project-policy.js';
 
@@ -261,8 +263,8 @@ export class TaskService {
       const stopping = this.deps.supervisor.isStopping(subtask.id);
       const unit = { node: { key: subtask.id, role: subtask.role, title: task.title, goal: task.goal }, subtask, runs, ...(stopping ? { stopping } : {}) };
       // 协调助手主会话的对话任务不是派出去的活，没有团队动态
-      const timeline = task.kind === 'conversation' ? undefined : teamTimeline([unit], this.timelineSources());
-      return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null, requirement, ...(timeline ? { timeline } : {}) };
+      const group = task.kind === 'conversation' ? {} : this.group(task.id, [unit]);
+      return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null, requirement, ...group };
     }
     const plan = this.store.plans.latestPlan(task.id);
     if (!plan) throw new CodedError('not_found', '任务不存在');
@@ -320,6 +322,32 @@ export class TaskService {
     });
   }
 
+  /** 任务群成员和各自现在的状态（AU-04）；没有团队动态的（还没开工、对话任务）为空。 */
+  members(taskId: string): TaskMemberView[] {
+    const detail = this.getTask(taskId);
+    return detail.members ?? detail.plan?.members ?? [];
+  }
+
+  /** 改成员的显示名（@ 认 ID，不受影响）；null 恢复成按角色生成。按记录推断的旧任务成员不能改。 */
+  renameMember(memberId: string, name: string | null): void {
+    const member = this.store.members.get(memberId);
+    if (!member) throw new CodedError('not_found', '没有这个成员（改版前的任务成员是按记录推断的，不能改名）');
+    const wanted = name?.trim();
+    if (wanted && this.members(member.taskId).some((m) => m.id !== memberId && m.name === wanted)) {
+      throw new CodedError('conflict', `这个任务里已经有叫「${wanted}」的成员了`);
+    }
+    this.publish(this.store.members.rename(memberId, name)?.events ?? []);
+  }
+
+  /** 任务群（AU-04）：团队动态和成员一起算；发言挂成员 ID。 */
+  private group(taskId: string, units: readonly TimelineUnit[]): Pick<TaskDetail, 'timeline' | 'members'> {
+    const sources = this.timelineSources();
+    const { entries, states } = teamTimeline(units, sources);
+    const assigned = new Map(this.store.members.steps(taskId).map((s) => [s.nodeKey, s.memberId]));
+    const members = memberViews(this.store.members.ofTask(taskId), assigned, units, states, { nameOf: sources.nameOf, dispatchesOf: sources.dispatchesOf! });
+    return { timeline: { entries: withMembers(entries, members, units, sources.nameOf), states }, members };
+  }
+
   /** 团队动态从哪些真实记录拼（P4-16 / P4-19）。 */
   private timelineSources(): TimelineSources {
     return {
@@ -357,11 +385,11 @@ export class TaskService {
         return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, gaps, runs, ...(stopping ? { stopping } : {}) };
       });
     // 团队动态（P4-16）：确认后才有记录
-    const timeline = nodes.some((n) => n.subtask) ? teamTimeline(nodes, this.timelineSources()) : undefined;
+    const group = nodes.some((n) => n.subtask) ? this.group(task.id, nodes) : {};
     return {
       plan,
       nodes,
-      ...(timeline ? { timeline } : {}),
+      ...group,
       preflight: this.store.plans.preflight(plan.id) ?? null,
       canShare: pending && canShareTask(this.store, task),
       sharedOverride: sharedOverride(this.store, task),
