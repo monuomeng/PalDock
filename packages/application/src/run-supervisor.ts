@@ -1331,9 +1331,20 @@ export class RunSupervisor {
       live.output = '';
       return;
     }
+    // 回复几乎就是这一轮用 notify_user 发的通知（2026-12-02 飞书复测：发了 Q43 又把同样的话说一遍）：不再存一遍
+    if (live.mode === 'conversation' && this.repeatsNotice(live.run.sessionId, live.run.id, live.output)) {
+      live.output = '';
+      return;
+    }
     const text = live.output;
     live.output = '';
     this.publish(this.deps.store.messages.append(live.run.sessionId, 'assistant', text, live.run.id, null, null, live.role).events);
+  }
+
+  /** 这次 Run 在会话里发过和 text 几乎一样的通知（编号问题或普通通知）。 */
+  private repeatsNotice(sessionId: string, runId: string, text: string): boolean {
+    const mine = this.deps.store.coordinator.notices(sessionId, 20).filter((n) => n.runId === runId);
+    return mine.some((n) => nearlySame(n.body, text));
   }
 
   /**
@@ -1508,7 +1519,7 @@ export class RunSupervisor {
     }
     // 主会话：回复就是消息（流式输出已在上面合并；执行器只给了最终回复时补记一条），唤醒循环按 Run 结束的事件收尾
     if (live.mode === 'conversation') {
-      if (!live.spoke && !live.quiet && finalMessage && live.run.sessionId) this.publish(store.messages.append(live.run.sessionId, 'assistant', finalMessage, live.run.id, null, null, live.role).events);
+      if (!live.spoke && !live.quiet && finalMessage && live.run.sessionId && !this.repeatsNotice(live.run.sessionId, live.run.id, finalMessage)) this.publish(store.messages.append(live.run.sessionId, 'assistant', finalMessage, live.run.id, null, null, live.role).events);
       return this.release(live);
     }
     const result = await this.collectEvidence(live, finalMessage).catch((error) => ({

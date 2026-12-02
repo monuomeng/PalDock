@@ -639,6 +639,22 @@ describe('P3 外部消息进主会话', () => {
     expect(after.filter((t) => t.includes('交给你处理'))).toHaveLength(1);
   });
 
+  it('2026-12-02 飞书复测 Q43：协调助手这一轮发了编号问题，回复又把同样的话说一遍（还带「我会…」开头）：不再存、不再转发', async () => {
+    adapter.say('wang', 'tree.cjs 还在跑吗');
+    const run = await coordRun(1);
+    const asked = run.call('notify_user', {
+      message: 'PalDock 已将任务 #412562 标为成功。任务回报未提供 PID，系统进程查询也未获授权，因此目前无法确认 tree.cjs 是否仍在运行。我会等你的下一步指示。',
+      question: true,
+    }) as { noticeId: number };
+    await sentTitled(`协调助手的问题 · Q${asked.noticeId}`);
+    const before = adapter.sent.length;
+    run.succeed('我会核对执行记录里的进程状态，再向你汇报。PalDock 已将任务 #412562 标为成功。任务回报未提供 PID，进程查询也未获授权，因此我无法确认 tree.cjs 是否仍在运行。我会等你的下一步指示。');
+    await idle();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(adapter.sent.slice(before).map((s) => s.card.title)).not.toContain('协调助手');
+    expect(store.coordinator.recentMessages(session(), 20).filter((m) => m.role === 'assistant' && m.body.includes('我会核对执行记录'))).toHaveLength(0);
+  });
+
   it('计划确认卡片：桌面没人时发到单聊，可以确认（记下来自飞书）；L1 遇到带检查命令的计划只提醒；点的时候按当前等级重新判断', async () => {
     leaveDesk();
     adapter.say('wang', '开始吧');
