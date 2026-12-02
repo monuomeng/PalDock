@@ -209,6 +209,10 @@ function onEvent(event: PersistentEvent): void {
 }
 
 window.addEventListener('hashchange', () => void renderRoute(currentRoute()));
+// 回到主窗口：正在看的对话里的通知这时才算看过（不在眼前时不标，见 chat.ts）
+window.addEventListener('focus', () => {
+  if (chatSession) void call('notice.ack', { sessionId: chatSession }).catch(() => {});
+});
 installSwitcher(() => {
   const route = currentRoute();
   return 'workspaceId' in route ? route.workspaceId : undefined;

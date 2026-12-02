@@ -60,7 +60,8 @@ export async function chatView(route: { workspaceId: string | undefined; session
   }
   const { session } = detail;
   const overview = await call('chat.overview', { includeArchived: true });
-  if (detail.notices.some((n) => n.status === 'open')) void call('notice.ack', { sessionId: session.sessionId }).catch(() => {});
+  // 只有窗口真的在你眼前（可见、拿着焦点）才算看过；窗口停在这里人走开了，新通知照常发到手机。拿回焦点时 main.ts 再补标
+  if (detail.notices.some((n) => n.status === 'open') && seen()) void call('notice.ack', { sessionId: session.sessionId }).catch(() => {});
 
   // 待答问题的路由（2026-12-01 Willem 定）：普通输入一律交给协调助手；点问题上的「回复这个问题」后，下一句话才交给提问的助手
   const openQuestions = new Map(detail.notices.filter((n) => n.kind === 'question' && !n.answeredAt).map((n) => [n.id, n] as const));
@@ -226,6 +227,9 @@ function timeline({ messages, plans, gitOps, cleanups }: ConversationDetail): (M
 
 /** 每个对话正在回复哪个问题（点「回复这个问题」后设置，发出或取消后清掉）。 */
 const replying = new Map<string, number>();
+
+/** 主窗口现在在你眼前：页面可见、窗口拿着焦点。 */
+export const seen = () => document.visibilityState === 'visible' && document.hasFocus();
 /** 每个对话最近一次没送达的回复：原话留着，可以一键转给协调助手。 */
 const undelivered = new Map<string, { noticeId: number; text: string; status: 'undelivered' | 'closed' }>();
 

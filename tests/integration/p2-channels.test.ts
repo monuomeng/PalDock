@@ -21,6 +21,7 @@ import {
   type PersistentEvent,
 } from '@paldock/contracts';
 import { LocalService } from '@paldock/local-service';
+import type { Store } from '@paldock/storage-sqlite';
 import { IpcClient, createIpcPath, createToken } from '@paldock/platform';
 import { CodexAdapter, MOCK_APP_SERVER_PATH } from '@paldock/runtime-codex';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -412,6 +413,35 @@ describe('审批升级', () => {
       return d.runs.flatMap((r) => r.approvals).find((a) => a.status === 'pending') && d;
     }, '等待审批');
   }
+
+  it('2026-12-02 实测 Q33：锁屏或闲置时主窗口停在对话页也不算看过，问题照常发到单聊（带「回复这个问题」）；有人在桌面前才标已读', async () => {
+    await enableFeishu();
+    await pair('wang');
+    const workspace = await registerWorkspace();
+    const session = await call('chat.newSession', { workspaceId: workspace.id, title: '看过的判断' });
+    const { coordinator } = (service as unknown as { store: Store }).store;
+    const ask = (body: string) => coordinator.addNotice({ sessionId: session.sessionId, runId: null, kind: 'question', body }).record;
+
+    // 有人在桌面前：对话页标了已读，不外发
+    const seenAtDesk = ask('在桌面上看过的问题？');
+    await call('notice.ack', { sessionId: session.sessionId });
+    expect(coordinator.getNotice(seenAtDesk.id)?.status).toBe('read');
+
+    // 锁屏：停着的对话页照样调用 notice.ack，但不算看过，问题升级到单聊
+    service.setPresence({ locked: true, idle: false });
+    const away = ask('报告用中文还是英文？');
+    await call('notice.ack', { sessionId: session.sessionId });
+    expect(coordinator.getNotice(away.id)?.status).toBe('open');
+    const card = await cardTitled(`协调助手的问题 · Q${away.id}`);
+    expect(card.buttons.map((b) => b.label)).toEqual(['回复这个问题']);
+    expect(adapter.cards().some((c) => c.title === `协调助手的问题 · Q${seenAtDesk.id}`)).toBe(false);
+
+    // 闲置同样不算看过
+    service.setPresence({ locked: false, idle: true });
+    const idle = ask('要不要补测试？');
+    await call('notice.ack', { sessionId: session.sessionId });
+    expect(coordinator.getNotice(idle.id)?.status).toBe('open');
+  });
 
   it('锁屏时升级到已绑定的单聊，手机上批准后桌面同步、卡片更新为已批准', async () => {
     await enableFeishu();

@@ -157,6 +157,11 @@ export class ChannelService {
     this.notifier.onEvents(events);
   }
 
+  /** 有人在桌面前：没锁屏、没闲置。锁屏或闲置时打开着的对话页不算「看过」（2026-12-02 实测 Q33）。 */
+  attended(): boolean {
+    return !this.presence.locked && !this.presence.idle;
+  }
+
   /** 桌面状态来自 Electron 主进程（powerMonitor）；锁屏或空闲时待审批立即满足升级条件。 */
   setPresence(presence: DesktopPresence): void {
     const changed = presence.locked !== this.presence.locked || presence.idle !== this.presence.idle;

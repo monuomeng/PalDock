@@ -52,7 +52,10 @@ export function createHandlers(
       const r = coordinator.replyToQuestion(noticeId, text, null, `desktop:${idempotencyKey}`);
       return r.status === 'delivered' ? r : { status: r.status, noticeId: r.noticeId, text: r.text };
     },
-    'notice.ack': ({ sessionId }) => coordinator.ack(sessionId),
+    // 锁屏或闲置时窗口停在对话页也不算看过：通知照常升级到渠道（2026-12-02 实测 Q33 被停着的对话页标成已读，没发到手机）
+    'notice.ack': ({ sessionId }) => {
+      if (channels.attended()) coordinator.ack(sessionId);
+    },
     'merge.redo': ({ subtaskId, expectedVersion }) => integration.redo(subtaskId, expectedVersion),
     'plan.confirm': ({ planId, expectedVersion, note }) => plans.confirm(planId, expectedVersion, note),
     'plan.editNode': ({ planId, expectedVersion, edit }) => plans.editNode(planId, expectedVersion, edit),
