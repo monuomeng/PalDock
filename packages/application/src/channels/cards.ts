@@ -299,13 +299,16 @@ export function planCard(
   nodes: { title: string; role: string; executor: string; dependsOn: string[]; check: string | null }[],
   buttons: { confirm: string; reject: string } | undefined,
   why: string | null,
+  /** 简单计划会自动确认（2026-12-02）：标题写「马上开始」而不是「待确认」，按钮是「现在开始」，和协调助手说的「无需手动确认」一致。 */
+  auto = false,
 ): Card {
   const lines = nodes.map((n) => `· ${clip(n.title, 60)}（${n.role} · ${n.executor}${n.dependsOn.length ? ` · 依赖 ${n.dependsOn.join('、')}` : ''}）`);
   const checks = nodes.filter((n) => n.check);
   if (checks.length > 0) lines.push('', '检查命令（以你的账户权限运行）：', ...checks.map((n) => `· ${clip(n.title, 40)}：${n.check}`));
-  lines.push('', '改执行器、检查命令或删节点请到电脑上；这里只能确认或退回。');
+  lines.push('', auto ? '改执行器、检查命令或删节点请到电脑上；这里可以现在开始，或退回拦下。' : '改执行器、检查命令或删节点请到电脑上；这里只能确认或退回。');
   if (why) lines.push(why);
-  return card(`计划待确认 · ${clip(title, 40)}（第 ${revision} 版）`, 'warning', lines, buttons ? [button('确认', buttons.confirm, 'primary'), button('退回', buttons.reject, 'danger')] : []);
+  const head = auto ? `计划马上开始 · ${clip(title, 40)}（第 ${revision} 版）` : `计划待确认 · ${clip(title, 40)}（第 ${revision} 版）`;
+  return card(head, 'warning', lines, buttons ? [button(auto ? '现在开始' : '确认', buttons.confirm, 'primary'), button('退回', buttons.reject, 'danger')] : []);
 }
 
 export function planDecidedCard(title: string, status: 'confirmed' | 'rejected' | 'superseded', via: string | null): Card {

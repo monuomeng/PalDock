@@ -592,9 +592,10 @@ describe('P3 外部消息进主会话', () => {
     const proposed = run.call('propose_plan', { title: '跑开发服务器', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '启动并保持运行', goal: '启动' }] }) as { planId: string; next: string };
     // 工具结果告诉协调助手会自动确认，不让它叫你去确认
     expect(proposed.next).toContain('会自动确认并开始执行');
-    const card = await cardTitled(/^计划待确认 · 跑开发服务器/);
-    expect(card.lines.join('\n')).toMatch(/简单计划：不处理的话 \d+ 秒后自动确认并开始执行；点「退回」可以拦下。/);
-    expect(card.buttons.map((b) => b.label)).toEqual(['确认', '退回']);
+    // 和协调助手说的「无需手动确认」一致：标题「马上开始」，按钮「现在开始 / 退回」
+    const card = await cardTitled(/^计划马上开始 · 跑开发服务器/);
+    expect(card.lines.join('\n')).toMatch(/简单计划，不用确认：\d+ 秒后自动开始；想马上开始点「现在开始」，不想做点「退回」。/);
+    expect(card.buttons.map((b) => b.label)).toEqual(['现在开始', '退回']);
 
     // 协调助手的通知：桌面马上标了已读，照样转到飞书
     const info = run.call('notify_user', { message: '脚本要写工作树外的 pids，被拒了，需要你决定' }) as { noticeId: number };
@@ -611,14 +612,42 @@ describe('P3 外部消息进主会话', () => {
     expect(adapter.cards().filter((c) => c.title === `协调助手 · Q${info.noticeId}`)).toHaveLength(1);
   });
 
+  it('2026-12-02 飞书复测：节点被 PalDock 拒绝、交给你处理时，PalDock 自己问一次（原因和可选做法原样、带「回复这个问题」），协调助手那一轮不再另说', async () => {
+    adapter.say('wang', '帮我跑 tools/tree.cjs');
+    const run = await coordRun(1);
+    const { planId } = run.call('propose_plan', { title: '跑 tree', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '启动脚本', goal: '启动' }] }) as { planId: string };
+    run.succeed('计划已提出');
+    await idle();
+    await plans.confirm(planId, store.plans.getPlan(planId)!.version);
+    const dev = await until(() => runtime.of('启动脚本')[0], (r) => r !== undefined, '开发开始');
+    store.audit.append(`run:${dev!.request.runId}`, 'approval.auto', 'node tools/tree.cjs ⟶ 命令要动受保护的位置 D:\\r\\tools\\tree.cjs（在 D:\\r 里）', 'deny:protected_path');
+    const before = adapter.sent.length;
+    dev!.succeed('没启动');
+    const card = (await sentTitled(/^协调助手的问题 · Q\d+$/)).card;
+    const text = card.lines.join('\n');
+    expect(text).toContain('节点「启动脚本」交给你处理：这一步被 PalDock 拒绝了，没有产出：命令要动受保护的位置 D:\\r\\tools\\tree.cjs');
+    expect(text).toContain('可以把需要的文件提交进仓库后让它重试、把项目改成共享当前分支，或者放弃这一步');
+    expect(card.buttons.map((b) => b.label)).toEqual(['回复这个问题']);
+    // 协调助手这一轮：知道 PalDock 已经问过，它的回复不发到飞书
+    const r2 = await coordRun(2);
+    expect(r2.request.prompt).toContain('PalDock 已经在对话里把这件事原样问了用户');
+    r2.succeed('我会查看 PalDock 为这次启动请求提供的处理选项。请把 snake 切换为共享当前分支。');
+    await idle();
+    await new Promise((r) => setTimeout(r, 100));
+    const after = adapter.sent.slice(before).map((s) => `${s.card.title}|${s.card.lines.join(' ')}`);
+    expect(after.filter((t) => t.includes('我会查看'))).toHaveLength(0);
+    expect(after.filter((t) => t.includes('交给你处理'))).toHaveLength(1);
+  });
+
   it('计划确认卡片：桌面没人时发到单聊，可以确认（记下来自飞书）；L1 遇到带检查命令的计划只提醒；点的时候按当前等级重新判断', async () => {
     leaveDesk();
     adapter.say('wang', '开始吧');
     const run = await coordRun(1);
     const simple = run.call('propose_plan', { title: '简单计划', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '写 a', goal: '写 a' }] }) as { planId: string };
-    const card = await cardTitled(/^计划待确认 · 简单计划/);
-    expect(card.lines).toEqual(expect.arrayContaining(['· 写 a（developer · claude）', '改执行器、检查命令或删节点请到电脑上；这里只能确认或退回。']));
-    adapter.click('wang', card.buttons.find((b) => b.label === '确认')!.token);
+    // 简单计划默认会自动确认：卡片写「马上开始」，按钮「现在开始」（2026-12-02）
+    const card = await cardTitled(/^计划马上开始 · 简单计划/);
+    expect(card.lines).toEqual(expect.arrayContaining(['· 写 a（developer · claude）', '改执行器、检查命令或删节点请到电脑上；这里可以现在开始，或退回拦下。']));
+    adapter.click('wang', card.buttons.find((b) => b.label === '现在开始')!.token);
     await until(() => store.plans.getPlan(simple.planId)!.status, (s) => s === 'confirmed', '远程确认');
     expect(store.plans.getPlan(simple.planId)!.decidedVia).toBe('feishu');
     await cardTitled(/^计划已确认 · /);

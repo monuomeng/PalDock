@@ -555,7 +555,7 @@ export class CoordinatorService {
         const node = this.nodeTitle(event.aggregateId);
         if (!node) return undefined;
         const why = event.payload.reason ? `：${event.payload.reason}` : '';
-        if (event.payload.outcome === 'human') return at(node.taskId, `节点「${node.title}」交给用户处理${why}`);
+        if (event.payload.outcome === 'human') return this.handedToUser(at(node.taskId, `节点「${node.title}」交给用户处理${why}`), node.title, event.payload.reason ?? null);
         // 退回重做（P4-19）：进度唤醒，由协调助手判断要不要说
         if (event.payload.outcome === 'rework') return this.progress(at(node.taskId, `节点「${node.title}」被退回重做${why}`));
         return undefined;
@@ -591,6 +591,29 @@ export class CoordinatorService {
       default:
         return undefined;
     }
+  }
+
+  /**
+   * 节点交给你处理（2026-12-02 飞书复测：协调助手转述时丢了原因和一个可选做法，又把同一件事说了两遍、问题卡片还没有回复按钮）：
+   * PalDock 自己在对话里问你（带编号，原因和可选做法原样），可以「回复这个问题」或引用回复，答复交给协调助手；
+   * 协调助手这一轮不进主对话，也不要再 notify_user。
+   */
+  private handedToUser(found: { sessionId: string; summary: string; taskId: string } | undefined, title: string, reason: string | null) {
+    if (!found) return found;
+    const body = `节点「${title}」交给你处理${reason ? `：${reason}` : ''}`;
+    const { ref, events } = this.store.transaction(() => {
+      const notice = this.store.coordinator.addNotice({ sessionId: found.sessionId, runId: null, kind: 'question', body });
+      const ref = noticeRef(notice.record.id);
+      const message = this.store.messages.append(found.sessionId, 'system', `${ref} ${body}
+要怎么办直接回复这个问题，协调助手会接着安排。`, null, null, HOST_SOURCE);
+      return { ref, events: [...notice.events, ...message.events] };
+    });
+    this.deps.publish(events);
+    return {
+      ...found,
+      summary: `${PROGRESS_WAKE_MARK}${found.summary}
+PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和可选做法）。你这一轮的回复不会发给用户，也不要再用 notify_user 告诉他同一件事；用户回复 ${ref} 时你会被唤醒，再按他的决定安排。`,
+    };
   }
 
   /** 进度唤醒的摘要：带上标记和说明（回复不进主对话）。 */

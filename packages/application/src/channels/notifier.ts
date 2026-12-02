@@ -212,7 +212,7 @@ export class ChannelNotifier {
         check: n.checkCommand ? [n.checkCommand.executable, ...n.checkCommand.args].join(' ') : null,
       }));
       store.transaction(() => {
-        const event = this.channels.markPlanEscalated(c.plan.id, providers);
+        const event = this.channels.markPlanEscalated(c.plan.id, linked ? [linked.provider] : providers);
         if (!event) return;
         for (const conversation of linked ? [linked] : targets) {
           const ttlMs = this.limits.reviewActionTtlMs;
@@ -222,9 +222,9 @@ export class ChannelNotifier {
                 reject: this.channels.createAction({ conversationId: conversation.id, kind: 'reject_plan', targetId: c.plan.id, targetVersion: c.plan.version, ttlMs }).token,
               }
             : undefined;
-          const auto = c.plan.autoConfirmAt ? `简单计划：不处理的话 ${autoConfirmClock(c.plan.autoConfirmAt, nowMs)}自动确认并开始执行；点「退回」可以拦下。` : null;
+          const auto = c.plan.autoConfirmAt ? `简单计划，不用确认：${autoConfirmClock(c.plan.autoConfirmAt, nowMs)}自动开始；想马上开始点「现在开始」，不想做点「退回」。` : null;
           const why = [remote ? null : `这个计划带检查命令，项目「${c.workspaceName}」的远程审批等级是 ${c.remoteApprovalLevel}，请到电脑上确认。`, auto].filter(Boolean).join('\n') || null;
-          this.deps.send(conversation, planCard(c.taskTitle, c.plan.revision, lines, buttons, why), `plan:${c.plan.id}`);
+          this.deps.send(conversation, planCard(c.taskTitle, c.plan.revision, lines, buttons, why, !!c.plan.autoConfirmAt), `plan:${c.plan.id}`);
         }
         this.deps.publish([event]);
       });
