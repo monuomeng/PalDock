@@ -5,6 +5,7 @@
 //      a. 从「待我处理」点开很远的那条审批，要滚到并闪一下；b. 往上翻到中间时来了事件重绘，正看着的那条不动；
 //      c. 从底部一路往上翻（中间夹着 8000 字的长消息），正看着的内容每次移动的距离等于滚动的距离，不乱跳；
 //      d. 停在对话底部时来了新消息，仍跟到底部。
+//   3. 切页取数据期间来的事件，画好后按新页面的范围补画一次。
 // 用法：pnpm build 之后 `node scripts/ux/render-checks.mjs`；有失败时退出码 1。
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
 import { createRequire } from 'node:module';
@@ -53,6 +54,45 @@ await page.waitForSelector('[data-e2e="task-row"]');
 await go('#/new');
 await page.waitForSelector('#goal');
 console.log(`现状  新建任务草稿切走再回来：${(await page.inputValue('#goal')) ? '还在' : '没了'}`);
+
+// 切页取数据期间来的事件：按正在显示的页面看无关、按新页面看相关（以前取数据时范围先清空，这条被丢掉，页面停在旧状态；
+// 冒烟里抓到过计划卡片停在「预检中」）。task.get 慢回：它回的是请求那一刻的任务，这段时间里任务变了、事件到了
+await go('#/attention');
+await page.waitForSelector('[data-e2e="attention-item"]', { state: 'attached' });
+await page.evaluate(() => localStorage.setItem('preview.delay', 'task.get:600'));
+const taskId = await page.evaluate(() => window.paldock.__f['task.get'].task.id);
+await go(`#/task/${taskId}`);
+await page.waitForTimeout(250);
+await page.evaluate((id) => {
+  const f = window.paldock.__f;
+  f['task.get'] = { ...f['task.get'], task: { ...f['task.get'].task, title: '取数据期间改的标题' } };
+  window.__previewEvent({ type: 'task.stop_requested', aggregateId: id, payload: {} });
+}, taskId);
+const caughtUp = await page.waitForFunction(() => document.getElementById('content')?.textContent?.includes('取数据期间改的标题'), null, { timeout: 3000 }).then(() => true, () => false);
+check('切页取数据期间来的相关事件：画好后再画一次，不停在旧状态', caughtUp);
+
+// 反过来：从任务 A 切到任务 B 时 A 还在不停来事件，不能一次次顶掉 B 的取数据（停在 A 上不动、也不出骨架）
+await page.evaluate(() => localStorage.setItem('preview.delay', 'task.get:600'));
+const beat = setInterval(() => void page.evaluate((id) => window.__previewEvent({ type: 'run.status_changed', aggregateId: id, payload: {} }), taskId).catch(() => {}), 80);
+await go('#/task/task-au00');
+const otherShown = await page.waitForFunction(() => location.hash === '#/task/task-au00' && !document.querySelector('#content .skeleton') && document.querySelector('#content [data-e2e="task-status"]'), null, { timeout: 4000 }).then(() => true, () => false);
+clearInterval(beat);
+check('切页时旧页面还在来事件：新页面照样画出来', otherShown);
+
+// 切到列表页（待我处理）取数据期间，列表相关的事件到了：画好后同样补画
+await page.evaluate(() => localStorage.setItem('preview.delay', 'attention.list:600'));
+await go('#/attention');
+await page.waitForTimeout(250);
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['attention.list'] = f['attention.list'].map((item, i) => (i === 0 ? { ...item, title: '取数据期间改的待办' } : item));
+  window.__previewEvent({ type: 'task.status_changed', aggregateId: 'task1', payload: {} });
+});
+const listCaught = await page.waitForFunction(() => document.getElementById('content')?.textContent?.includes('取数据期间改的待办'), null, { timeout: 3000 }).then(() => true, () => false);
+check('切到列表页取数据期间来的列表事件：画好后补画', listCaught);
+await page.evaluate(() => localStorage.removeItem('preview.delay'));
+await page.evaluate(() => localStorage.removeItem('preview.delay'));
+await page.evaluate(() => localStorage.removeItem('preview.delay'));
 
 server.close();
 

@@ -216,7 +216,16 @@ describe('角色会话复用', () => {
     expect(segment(x1.request.runId, 'task').body).toContain('你负责的子任务：x1');
     expect(segment(x1.request.runId, 'brief').body).toContain('工作方式：独立 worktree');
     expect(segment(x1.request.runId, 'background')).toMatchObject({ body: null, note: '无', source: '项目规则 / 上次确认单' });
-    expect(segment(x2.request.runId, 'role')).toMatchObject({ body: null, hash: null, note: '沿用会话开始时的角色说明，这一轮没有重新下发' });
+    expect(segment(x2.request.runId, 'role')).toMatchObject({
+      body: null,
+      hash: null,
+      note: '沿用会话开始时的角色说明，这一轮没有重新下发',
+      ref: { runId: x1.request.runId, hash: segment(x1.request.runId, 'role').hash },
+    });
+    // 权限：指向这次 Run 的授权快照（P4-14 的 run_grants）
+    expect(segment(x1.request.runId, 'grant')).toEqual({ kind: 'grant', body: null, hash: null, note: '见这次 Run 的授权快照', ref: { runId: x1.request.runId } });
+    expect(store.grants.ofRun(x1.request.runId)).toBeDefined();
+    expect(segment(x1.request.runId, 'wake')).toMatchObject({ body: null, note: '派工或你直接发起' });
     expect(segment(x2.request.runId, 'sent').body).toBe(x2.request.prompt);
     // 同一份角色说明只存一份
     expect(store.db.all(`SELECT hash FROM prompt_blobs WHERE body = ?`, x1.request.instructions!)).toHaveLength(1);

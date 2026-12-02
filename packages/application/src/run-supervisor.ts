@@ -157,6 +157,8 @@ export interface RunPlan {
   origin?: DispatchOrigin;
   /** 协调助手的进度唤醒（P4-19）：这一轮的回复不写进主对话，要告诉你时它调 notify_user。 */
   quiet?: boolean;
+  /** 协调助手 / 代批席位的这一轮为什么被唤醒（触发方式和摘要），记进运行快照（AU-03）。 */
+  wake?: string;
   /** 这次派工的记录（监管器入队时填）：Run 起来后补上 Run ID。 */
   dispatchId?: string;
 }
@@ -265,6 +267,8 @@ interface SentParts {
   brief: string | undefined;
   handoff: string | null;
   resumed: boolean;
+  /** 协调助手 / 代批席位这一轮为什么被唤醒（RunPlan.wake）。 */
+  wake: string | undefined;
 }
 
 /**
@@ -747,7 +751,7 @@ export class RunSupervisor {
     if (!lease) {
       return start(
         { prompt: brief ? `${brief}\n\n${plan.prompt}` : plan.prompt, ...(plan.threadId ? { resumeThreadId: plan.threadId } : {}), ...(plan.instructions ? { instructions: plan.instructions } : {}) },
-        { task: plan.prompt, brief, handoff: null, resumed: !!plan.threadId },
+        { task: plan.prompt, brief, handoff: null, resumed: !!plan.threadId, wake: plan.wake },
       );
     }
     const turn = (fresh: boolean): [Parameters<typeof start>[0], SentParts] => {
@@ -760,7 +764,7 @@ export class RunSupervisor {
           prompt: roleTurnPrompt({ worktree: live.worktree!, packet: plan.prompt, inheritedSummary: handoff, writeSummary: live.lease!.summaryTurn, ...(brief ? { brief } : {}) }),
           ...(fresh ? { instructions: roleInstructions({ name: live.role, displayName }, project) } : { resumeThreadId: live.lease!.session.nativeThreadId! }),
         },
-        { task: plan.prompt, brief, handoff, resumed: !fresh },
+        { task: plan.prompt, brief, handoff, resumed: !fresh, wake: plan.wake },
       ];
     };
     if (!lease.session.nativeThreadId) return start(...turn(true));
@@ -784,7 +788,7 @@ export class RunSupervisor {
    * 运行快照（AU-03）：按实际发给执行器的内容分段存。续用原生会话的那一轮角色说明没有重新下发，如实写「沿用」，不当成又发了一遍；
    * 项目背景这轮还没有内容（P5 接记忆后在这里），写「无」。存不下来只记日志，不挡开工。
    */
-  private async recordLaunch(live: LiveRun, request: { prompt: string; instructions?: string }, parts: SentParts): Promise<void> {
+  private async recordLaunch(live: LiveRun, request: { prompt: string; resumeThreadId?: string; instructions?: string }, parts: SentParts): Promise<void> {
     const { store } = this.deps;
     // 在项目目录里干活的 Run 开工快照已经读过分支和 HEAD，不再多起一次 git
     const at = live.snapshot
@@ -795,15 +799,25 @@ export class RunSupervisor {
     // 读分支期间服务在退出：不写库也不起执行器（外层 catch 见 stopping 直接返回）
     if (this.stopping) throw new Error('服务正在退出');
     try {
+      // 续用会话：指向这个会话最近一次真正下发角色说明的那次 Run（之前没记过的写明）
+      const origin = !request.instructions && request.resumeThreadId ? store.launches.roleOrigin(request.resumeThreadId) : undefined;
+      const role = request.instructions
+        ? { body: request.instructions }
+        : parts.resumed
+          ? { body: null, note: origin ? '沿用会话开始时的角色说明，这一轮没有重新下发' : '沿用会话开始时的角色说明，这一轮没有重新下发；那一次在改版前，当时未记录', ...(origin ? { ref: origin } : {}) }
+          : { body: null, note: '这一轮没有单独的角色说明' };
       store.launches.record({
         runId: live.run.id,
+        // 角色说明固定在第一段（roleOrigin 按位置取）
         segments: [
-          request.instructions
-            ? { kind: 'role', body: request.instructions }
-            : { kind: 'role', body: null, note: parts.resumed ? '沿用会话开始时的角色说明，这一轮没有重新下发' : '这一轮没有单独的角色说明' },
+          { kind: 'role', ...role },
+          { kind: 'wake', body: parts.wake ?? null, ...(parts.wake ? {} : { note: '派工或你直接发起' }) },
           { kind: 'background', body: null, note: '无', source: '项目规则 / 上次确认单' },
           { kind: 'task', body: parts.task },
           { kind: 'brief', body: parts.brief ?? null, ...(parts.brief ? {} : { note: '这一轮没有工作方式说明' }) },
+          live.grant
+            ? { kind: 'grant', body: null, note: '见这次 Run 的授权快照', ref: { runId: live.run.id } }
+            : { kind: 'grant', body: null, note: live.mode === 'work' ? '这一轮没有记授权快照' : '这一轮没有授权快照（协调助手、审阅和只读对话不按项目授权派工）' },
           { kind: 'handoff', body: parts.handoff, ...(parts.handoff ? {} : { note: '没有交接内容' }) },
           { kind: 'sent', body: request.prompt },
         ],

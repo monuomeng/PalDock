@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { NewRunLaunch, RunLaunchRecord, RunLaunchStorePort, LaunchSegment } from '@paldock/contracts';
+import type { LaunchSegment, LaunchSegmentRef, NewRunLaunch, RunLaunchRecord, RunLaunchStorePort } from '@paldock/contracts';
 import { redact } from '@paldock/domain';
 import type { Clock } from './clock.js';
 import type { Database } from './database.js';
@@ -22,6 +22,21 @@ const SQL = {
       FROM run_launches WHERE run_id = ?`,
   // 按主键逐个取（json_each 展开哈希列表）
   bodies: `SELECT hash, body FROM prompt_blobs WHERE hash IN (SELECT value FROM json_each(?))`,
+  // 引用表（038）：重发时整份换掉
+  clearRefs: `DELETE FROM prompt_blob_refs WHERE run_id = ?`,
+  ref: `INSERT OR IGNORE INTO prompt_blob_refs (hash, run_id) VALUES (?, ?)`,
+  // 同一个原生会话里最近一次下发了角色说明的 Run（runs_by_thread；每个会话只有几十轮）
+  roleOrigin: `
+    SELECT l.run_id AS runId, json_extract(l.segments, '$[0].hash') AS hash
+      FROM runs r JOIN run_launches l ON l.run_id = r.id
+     WHERE r.native_thread_id = ? AND json_extract(l.segments, '$[0].kind') = 'role' AND json_extract(l.segments, '$[0].hash') IS NOT NULL
+     ORDER BY r.started_at DESC, l.rowid DESC LIMIT 1`,
+  // 删对话：这个对话任务各次 Run（runs_by_subtask）引用的正文先记下，删引用和快照，再删没人引用的正文（主键查引用）
+  runsOf: `SELECT id FROM runs WHERE subtask_id = ?`,
+  hashesOf: `SELECT DISTINCT hash FROM prompt_blob_refs WHERE run_id IN (SELECT value FROM json_each(?))`,
+  dropRefs: `DELETE FROM prompt_blob_refs WHERE run_id IN (SELECT value FROM json_each(?))`,
+  dropLaunches: `DELETE FROM run_launches WHERE run_id IN (SELECT value FROM json_each(?))`,
+  dropOrphans: `DELETE FROM prompt_blobs WHERE hash IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM prompt_blob_refs r WHERE r.hash = prompt_blobs.hash)`,
 } as const;
 
 const hashOf = (body: string) => createHash('sha256').update(body).digest('hex');
@@ -44,6 +59,8 @@ export class LaunchRepository implements RunLaunchStorePort {
         return { ...rest, hash };
       });
       this.db.run(SQL.upsert, input.runId, JSON.stringify(segments), input.requirementVersion, input.runtime, input.modelConfigured, input.cwd, input.branch, input.head, now);
+      this.db.run(SQL.clearRefs, input.runId);
+      for (const { hash } of segments) if (hash) this.db.run(SQL.ref, hash, input.runId);
     });
   }
 
@@ -58,5 +75,18 @@ export class LaunchRepository implements RunLaunchStorePort {
     const hashes = stored.flatMap((s) => (s.hash ? [s.hash] : []));
     const bodies = new Map(this.db.all<{ hash: string; body: string }>(SQL.bodies, JSON.stringify(hashes)).map((b) => [b.hash, b.body]));
     return { ...row, segments: stored.map((s) => ({ ...s, body: s.hash ? (bodies.get(s.hash) ?? null) : null })) };
+  }
+
+  roleOrigin(nativeThreadId: string): LaunchSegmentRef | undefined {
+    return this.db.get<LaunchSegmentRef>(SQL.roleOrigin, nativeThreadId);
+  }
+
+  deleteForSubtask(subtaskId: string): void {
+    this.db.transaction(() => {
+      const runs = JSON.stringify(this.db.all<{ id: string }>(SQL.runsOf, subtaskId).map((r) => r.id));
+      const hashes = JSON.stringify(this.db.all<{ hash: string }>(SQL.hashesOf, runs).map((h) => h.hash));
+      for (const sql of [SQL.dropRefs, SQL.dropLaunches]) this.db.run(sql, runs);
+      this.db.run(SQL.dropOrphans, hashes);
+    });
   }
 }

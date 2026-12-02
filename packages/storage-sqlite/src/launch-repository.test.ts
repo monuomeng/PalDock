@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { Database } from './database.js';
+import { MIGRATIONS, migrate } from './migrations/index.js';
 import { openStore, type Store } from './index.js';
 
 let store: Store;
@@ -77,5 +79,43 @@ describe('运行快照（AU-03）', () => {
 
   it('改版前的运行没有快照', () => {
     expect(store.launches.get(seedRun('e').id)).toBeUndefined();
+  });
+  it('续用会话指向同一个原生会话里最近一次下发了角色说明的 Run；之前没记过的没有', () => {
+    const a = seedRun('t1');
+    const b = seedRun('t2');
+    store.launches.record(launch(a.id, '第一轮'));
+    store.launches.record({ ...launch(b.id, '第二轮'), segments: [{ kind: 'role', body: null, note: '沿用' }, { kind: 'sent', body: '第二轮' }] });
+    for (const id of [a.id, b.id]) store.db.run(`UPDATE runs SET native_thread_id = 'thr_1' WHERE id = ?`, id);
+    expect(store.launches.roleOrigin('thr_1')).toEqual({ runId: a.id, hash: store.launches.get(a.id)!.segments[0]!.hash });
+    expect(store.launches.roleOrigin('thr_none')).toBeUndefined();
+  });
+
+  it('删对话：这个对话任务各次 Run 的快照和引用删掉；别的 Run 还在用的正文留着，没人引用的清掉', () => {
+    const a = seedRun('del-a');
+    const b = seedRun('del-b');
+    store.launches.record(launch(a.id, '只有 A 说过的话'));
+    store.launches.record(launch(b.id, '做 B'));
+    store.launches.deleteForSubtask(store.runs.getRun(a.id)!.subtaskId);
+    expect(store.launches.get(a.id)).toBeUndefined();
+    expect(store.db.all(`SELECT run_id FROM prompt_blob_refs WHERE run_id = ?`, a.id)).toEqual([]);
+    expect(store.db.all(`SELECT hash FROM prompt_blobs WHERE body LIKE '%只有 A 说过的话%'`)).toEqual([]);
+    // 角色说明 B 还在用
+    expect(store.launches.get(b.id)!.segments[0]!.body).toBe(ROLE);
+    expect(store.db.all<{ n: number }>(`SELECT count(*) AS n FROM prompt_blobs`)[0]!.n).toBe(3);
+  });
+  it('升级到 038 时给 037 已有的快照补登引用', async () => {
+    const db = Database.open(':memory:');
+    await migrate(db, { migrations: MIGRATIONS.filter((m) => m.version < 38) });
+    db.run('PRAGMA foreign_keys = OFF');
+    db.run(`INSERT INTO prompt_blobs (hash, body, created_at) VALUES ('h1', '角色', 't'), ('h2', '任务', 't')`);
+    const segments = JSON.stringify([{ kind: 'role', hash: 'h1' }, { kind: 'background', hash: null, note: '无' }, { kind: 'task', hash: 'h2' }]);
+    db.run(`INSERT INTO run_launches (run_id, segments, runtime, created_at) VALUES ('r1', ?, 'codex', 't')`, segments);
+    db.run('PRAGMA foreign_keys = ON');
+    await migrate(db);
+    expect(db.all(`SELECT hash, run_id FROM prompt_blob_refs ORDER BY hash`)).toEqual([
+      { hash: 'h1', run_id: 'r1' },
+      { hash: 'h2', run_id: 'r1' },
+    ]);
+    db.close();
   });
 });

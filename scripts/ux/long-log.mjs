@@ -183,7 +183,10 @@ async function awaitRoute(evaluate, to, t0) {
   const deadline = Date.now() + 70_000;
   for (;;) {
     collected.push(...(await take(evaluate)));
-    const done = collected.find((e) => e.kind === 'render' && e.cause === 'route' && e.view === view && !e.discarded && e.at >= t0);
+    // 切页那次渲染可能被期间事件触发的重画顶掉（跑任务时「待我处理」最常见），这时由那次重画把页面画出来：也算画好，记下来
+    const done =
+      collected.find((e) => e.kind === 'render' && e.cause === 'route' && e.view === view && !e.discarded && e.at >= t0) ??
+      collected.find((e) => e.kind === 'render' && e.view === view && !e.discarded && e.at >= t0);
     if (done || Date.now() > deadline) {
       const first = collected.find((e) => e.kind === 'render' && e.cause === 'route' && e.view === view && e.at >= t0);
       const requests = collected.filter((e) => e.kind === 'request' && e.at >= t0 && (!done || e.at <= done.at + done.paint));
@@ -192,6 +195,7 @@ async function awaitRoute(evaluate, to, t0) {
         contentMs: done ? done.at + done.paint - t0 : null,
         buildMs: done ? done.build : null,
         timedOut: !done,
+        byEvent: done ? done.cause !== 'route' : false,
         // 窗口不可见时等不到下一帧：只算到内容换上（perf.ts nextPaint）
         painted: done ? done.painted !== false : null,
         requests: requests.map((r) => ({ name: r.name, ms: r.ms })),
@@ -492,6 +496,7 @@ function summarize(result) {
       content: stats(list.filter((s) => s.painted).map((s) => s.contentMs)),
       swapped: stats(list.filter((s) => s.painted === false).map((s) => s.contentMs)),
       timedOut: list.filter((s) => s.timedOut).length,
+      byEvent: list.filter((s) => s.byEvent).length,
     }));
   };
   const requestRows = (list) => {
@@ -555,7 +560,7 @@ function markdown(result, summary) {
     '|---|---|---|---|---|---|',
     ...summary.idlePages.map((row) => {
       const busy = summary.busyPages.find((b) => b.to === row.to);
-      return `| ${row.to} | ${fmt(row.highlight)} | ${fmtContent(row)} | ${busy ? fmt(busy.highlight) : '—'} | ${busy ? fmtContent(busy) : '—'} | ${row.timedOut} / ${busy?.timedOut ?? 0} |`;
+      return `| ${row.to} | ${fmt(row.highlight)} | ${fmtContent(row)} | ${busy ? fmt(busy.highlight) : '—'} | ${busy ? fmtContent(busy) : '—'} | ${row.timedOut} / ${busy?.timedOut ?? 0}${row.byEvent + (busy?.byEvent ?? 0) ? `（另有 ${row.byEvent} / ${busy?.byEvent ?? 0} 次由事件重画画出）` : ''} |`;
     }),
     ...summary.busyPages.filter((b) => !summary.idlePages.some((r) => r.to === b.to)).map((b) => `| ${b.to} | — | — | ${fmt(b.highlight)} | ${fmtContent(b)} | — / ${b.timedOut} |`),
     '',

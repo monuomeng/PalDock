@@ -83,35 +83,47 @@ function preserveInputs(target: HTMLElement, next: HTMLElement, source: Element 
   if (focused) next.querySelector<HTMLElement>(`[data-keep="${CSS.escape(focused)}"]`)?.focus();
 }
 
-async function buildView(route: Route): Promise<HTMLElement> {
-  detailScope = new Set();
-  chatSession = null;
+/** 画好的页面和它关心的范围（详情页涉及的计划、任务、子任务、Run 的编号；对话页的会话）。 */
+interface BuiltView {
+  element: HTMLElement;
+  scope: Set<string>;
+  session: string | null;
+}
+
+async function buildView(route: Route): Promise<BuiltView> {
+  const plain = async (element: Promise<HTMLElement> | HTMLElement): Promise<BuiltView> => ({ element: await element, scope: new Set(), session: null });
   switch (route.view) {
     case 'attention':
-      return attentionView();
+      return plain(attentionView());
     case 'auto':
-      return autoDecisionsView(route.workspaceId);
+      return plain(autoDecisionsView(route.workspaceId));
     case 'chat': {
       const { element, sessionId, ids } = await chatView(route, scheduleRender);
-      chatSession = sessionId;
-      detailScope = ids;
-      return element;
+      return { element, scope: ids, session: sessionId };
     }
     case 'tasks':
-      return tasksView();
+      return plain(tasksView());
     case 'new':
-      return newTaskView(route.fromTaskId);
+      return plain(newTaskView(route.fromTaskId));
     case 'settings':
-      return settingsView(scheduleRender);
+      return plain(settingsView(scheduleRender));
     case 'project':
-      return projectView(route.workspaceId, scheduleRender);
+      return plain(projectView(route.workspaceId, scheduleRender));
     case 'task': {
       const { element, ids } = await taskDetailView(route.taskId, route.runId, scheduleRender);
-      detailScope = ids;
-      return tasksView({ taskId: route.taskId, detail: element });
+      return { element: await tasksView({ taskId: route.taskId, detail: element }), scope: ids, session: null };
     }
   }
 }
+
+/**
+ * 页面在取数据、还没画好的这段时间里来的事件先留着，画好后按新页面再判断一次，相关就补画——取数据时读到的可能是事件之前的状态
+ * （冒烟里抓到过：计划卡片停在「预检中」，「预检有问题」的事件正好在对话页取数据时到达，以前画之前先清空范围，这条事件被当成无关丢了）。
+ * 切到别的页的这段时间里，旧页面的事件也只留着、不触发重画，免得一次次顶掉正在取数据的新页面。
+ */
+let building = 0;
+let switching = 0;
+const held: PersistentEvent[] = [];
 
 let renderSeq = 0;
 /** 已经定位过的地址：之后事件触发的重绘不再滚动。 */
@@ -159,11 +171,21 @@ async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Pr
           main.replaceChildren(skeleton());
         }, SKELETON_AFTER_MS)
       : undefined;
+  const switched = location.hash !== renderedHash;
+  building++;
+  if (switched) switching++;
   try {
-    const view = await buildView(route).finally(() => clearTimeout(waiting));
+    const { element: view, scope, session } = await buildView(route).finally(() => {
+      clearTimeout(waiting);
+      building--;
+      if (switched) switching--;
+    });
     const built = performance.now();
     // 期间有更新的渲染时丢弃这次结果；换过骨架的，data-keep 的输入从收起来的旧页面里取
     if (seq === renderSeq) {
+      detailScope = scope;
+      chatSession = session;
+      if (held.some(isRelevant)) scheduleRender();
       const anchor = !displaced && renderedHash === location.hash ? captureAnchor(main) : undefined;
       preserveInputs(main, view, displaced);
       if (anchor) restoreAnchor(main, anchor);
@@ -179,6 +201,8 @@ async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Pr
   } catch (error) {
     if (seq === renderSeq) main.replaceChildren(h('p', { class: 'error', role: 'alert' }, (error as Error).message));
   }
+  // 没有别的页面在取数据了：记下的事件已经按最新画好的页面判断过（成功、失败、被顶掉都清）
+  if (building === 0) held.length = 0;
 }
 
 // 同一轮内的多个事件合并为一次渲染；新建任务表单不随事件重绘
@@ -246,8 +270,9 @@ function onEvent(event: PersistentEvent): void {
   if (perfOn) perf({ kind: 'event', type: event.type, at: performance.now() });
   if (event.type === 'focus.changed') void updateFocus();
   if (event.type === 'message.created' && event.payload.runId) clearLive(event.payload.runId);
-  if (isRelevant(event)) scheduleRender();
-  else if (LIST_EVENTS.has(event.type)) void updateAttentionCount();
+  if (switching === 0 && isRelevant(event)) return scheduleRender();
+  if (building > 0 && held.length < 1000) held.push(event);
+  if (LIST_EVENTS.has(event.type)) void updateAttentionCount();
 }
 
 window.addEventListener('hashchange', () => void renderRoute(currentRoute()));

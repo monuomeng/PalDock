@@ -205,6 +205,18 @@ describe('协调助手主会话', () => {
     expect(second.request.prompt).not.toContain('你只读');
     expect(second.request.prompt).toContain('任务板（有变化，最新）');
     expect(second.request.prompt).toContain('记住我（draft）');
+    // 运行快照（AU-03）：看得出这次为什么被唤醒；续用会话那一轮的角色说明指向会话开始那次
+    const launch = (runId: string) => store.launches.get(runId)!.segments;
+    const seg = (runId: string, kind: string) => launch(runId).find((x) => x.kind === kind)!;
+    expect(seg(first.request.runId, 'wake').body).toBe('你的消息：给登录页加「记住我」');
+    expect(seg(first.request.runId, 'role').body).toBe(first.request.instructions);
+    expect(seg(first.request.runId, 'grant')).toMatchObject({ body: null, note: '这一轮没有授权快照（协调助手、审阅和只读对话不按项目授权派工）' });
+    expect(seg(second.request.runId, 'wake').body).toBe('你的消息：顺便补测试');
+    expect(seg(second.request.runId, 'role')).toMatchObject({
+      body: null,
+      note: '沿用会话开始时的角色说明，这一轮没有重新下发',
+      ref: { runId: first.request.runId, hash: seg(first.request.runId, 'role').hash },
+    });
     second.reply('好');
     await waitIdle();
 
@@ -246,6 +258,7 @@ describe('协调助手主会话', () => {
     const woke = await nthRun(2);
     expect(woke.request.prompt).toContain('任务事件（不是用户的消息）');
     expect(woke.request.prompt).toMatch(/计划第 1 版被用户退回，意见：先别做/);
+    expect(store.launches.get(woke.request.runId)!.segments.find((x) => x.kind === 'wake')!.body).toMatch(/^任务事件：.*计划第 1 版被用户退回，意见：先别做/);
     const startedAt = Date.now();
     woke.reply('我改一下计划');
     await waitIdle();
@@ -551,8 +564,14 @@ describe('会话管理（2026-11-30，仿 Claude 侧边栏）', () => {
     const conversation = store.channels.upsertConversation({ provider: 'telegram', account: 'bot', tenant: '', chatId: 'c1', threadKey: '', kind: 'dm' }, null, '单聊');
     store.channels.setMainSession(conversation.id, other.sessionId);
 
+    // 删之前：协调助手那一轮的快照里有你的原话
+    expect(store.launches.get(run.request.runId)!.segments.find((x) => x.kind === 'wake')!.body).toBe('你的消息：给登录页加「记住我」');
     expect(coordinator.deleteSession(other.sessionId)).toEqual({ nextSessionId: session.sessionId });
     expect(store.coordinator.getMainSession(other.sessionId)).toBeUndefined();
+    // 快照随对话删掉，没人引用的正文也清掉
+    expect(store.launches.get(run.request.runId)).toBeUndefined();
+    expect(store.db.all(`SELECT hash FROM prompt_blob_refs WHERE run_id = ?`, run.request.runId)).toEqual([]);
+    expect(store.db.all(`SELECT hash FROM prompt_blobs WHERE body LIKE '%给登录页加「记住我」%'`)).toEqual([]);
     expect(store.coordinator.recentMessages(other.sessionId, 10)).toEqual([]);
     expect(store.coordinator.listWakes(other.sessionId, 10)).toEqual([]);
     expect(coordinator.overview(true).map((r) => r.session.sessionId)).toEqual([session.sessionId]);

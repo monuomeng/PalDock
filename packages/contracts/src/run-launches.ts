@@ -4,10 +4,17 @@
  */
 
 /**
- * 下发内容的分段：角色说明、项目背景、任务说明、工作方式（授权）、交接内容（上一段会话的摘要），
- * 以及实际发出去的整段提示词（各段拼起来之外还有框架文字，以它为准）。
+ * 下发内容的分段：这次为什么开工（协调助手 / 代批席位被唤醒的原因、宿主自动发起的审阅）、角色说明、项目背景、任务说明、工作方式（授权说明）、
+ * 权限（指向这次 Run 的授权快照）、交接内容（上一段会话的摘要），以及实际发出去的整段提示词（各段拼起来之外还有框架文字，以它为准）。
  */
-export type LaunchSegmentKind = 'role' | 'background' | 'task' | 'brief' | 'handoff' | 'sent';
+export type LaunchSegmentKind = 'wake' | 'role' | 'background' | 'task' | 'brief' | 'grant' | 'handoff' | 'sent';
+
+/** 这一段的内容在别的地方：续用会话时角色说明指向会话开始那次 Run 的快照；权限指向这次 Run 的授权快照（run_grants）。 */
+export interface LaunchSegmentRef {
+  runId: string;
+  /** 指向的那一段正文的哈希（角色说明）；授权快照没有。 */
+  hash?: string;
+}
 
 export interface NewLaunchSegment {
   kind: LaunchSegmentKind;
@@ -16,6 +23,7 @@ export interface NewLaunchSegment {
   note?: string;
   /** 正文从哪来（项目背景这轮写「项目规则 / 上次确认单」，P5 接记忆后换成记忆召回）。 */
   source?: string;
+  ref?: LaunchSegmentRef;
 }
 
 export interface LaunchSegment extends NewLaunchSegment {
@@ -47,6 +55,13 @@ export interface RunLaunchStorePort {
   /** 写一份快照（每个 Run 一份；同一个 Run 重发时以最后发出去的为准）；正文写盘前脱敏、按哈希去重。 */
   record(input: NewRunLaunch): void;
   setModelReported(runId: string, model: string): void;
-  /** 快照和各段正文；改版前的 Run 没有快照，返回 undefined（界面逐项写「当时未记录」）。 */
+  /**
+   * 快照和各段正文；改版前的 Run 没有快照，返回 undefined（界面逐项写「当时未记录」）。
+   * 对话删掉后，它各回合的快照也删了，同样返回 undefined：界面要先看 Run 所在的对话是否已删，删了的写「随对话删除」。
+   */
   get(runId: string): RunLaunchRecord | undefined;
+  /** 这个原生会话最近一次真正下发角色说明的那次 Run（续用会话的轮次指向它）；之前没记过返回 undefined。 */
+  roleOrigin(nativeThreadId: string): LaunchSegmentRef | undefined;
+  /** 删对话时：这个对话任务各次 Run 的快照一起删，再清掉没人引用的正文。 */
+  deleteForSubtask(subtaskId: string): void;
 }

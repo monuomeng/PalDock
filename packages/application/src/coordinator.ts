@@ -64,6 +64,8 @@ export interface CoordinatorDeps {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** 运行快照里「这次为什么被唤醒」（AU-03）：触发方式 + 唤醒摘要。 */
+const wakeText = (wake: WakeRecord) => `${wake.trigger === 'user_message' ? '你的消息' : '任务事件'}：${wake.summary}`;
 const CHANNEL_NAME: Record<ChannelProvider, string> = { feishu: '飞书', telegram: 'Telegram' };
 
 /**
@@ -191,9 +193,11 @@ export class CoordinatorService {
       return task !== undefined && !taskMachine.isTerminal(task.status);
     });
     if (open) throw new CodedError('conflict', '这个会话里还有进行中或等你确认的任务，先停止这些任务，或改为归档');
-    if (coordinator.runningWake(sessionId) || coordinator.nextPendingWake(sessionId)) throw new CodedError('conflict', '协调助手正在处理这个会话，等它处理完再删，或改为归档');
+    if (coordinator.runningWake(sessionId) || coordinator.nextPendingWake(sessionId) || this.deps.supervisor.isActive(session.subtaskId)) throw new CodedError('conflict', '协调助手正在处理这个会话，等它处理完再删，或改为归档');
     if (questions.ofSession(sessionId, 20).some((q) => q.status === 'open')) throw new CodedError('conflict', '这个会话里还有问题在等你回答，先回答，或改为归档');
-    this.deps.publish(coordinator.deleteMainSession(sessionId).events);
+    // 协调助手各回合的快照里有对话里的原话：随对话一起删（AU-03）
+    const deleted = this.store.transaction(() => (this.store.launches.deleteForSubtask(session.subtaskId), coordinator.deleteMainSession(sessionId)));
+    this.deps.publish(deleted.events);
     return { nextSessionId: landingSession(this.store, session.workspaceId, this.deps.publish).sessionId };
   }
 
@@ -699,7 +703,7 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
     // 代批席位：每次一个新的协调回合，只带这条审批，不带对话历史和任务板
     if (session.lane === 'delegate') {
       const project = store.tasks.getWorkspace(session.workspaceId)!;
-      return this.deps.supervisor.enqueue(session.subtaskId, { prompt: delegatePrompt(wake.summary), instructions: delegateInstructions(project) });
+      return this.deps.supervisor.enqueue(session.subtaskId, { prompt: delegatePrompt(wake.summary), instructions: delegateInstructions(project), wake: wakeText(wake) });
     }
     const latest = store.runs.latestRun(session.subtaskId);
     // 工作模式（2026-11-26 已定，项目级助手设置）：单人模式的主会话换一套说明和执行器；模式或执行器变了就新开会话
@@ -735,7 +739,8 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
     // 要你决定的审批（2026-12-02 Willem 签收前核对）：问题卡片（suggest_decision，或 20 秒内没问时宿主自己问）就是给你看的那句话，
     // 这一轮的其余回复（「我会登记这次审批」之类）不再进主对话，同一件事不说两遍
     const quiet = wake.summary.startsWith(PROGRESS_WAKE_MARK) || wake.summary.startsWith(ASK_WAKE_MARK) ? { quiet: true } : {};
-    this.deps.supervisor.enqueue(session.subtaskId, threadId ? { prompt, threadId, ...quiet } : { prompt, instructions, ...quiet });
+    const why = { wake: wakeText(wake), ...quiet };
+    this.deps.supervisor.enqueue(session.subtaskId, threadId ? { prompt, threadId, ...why } : { prompt, instructions, ...why });
   }
 
   /** 单人模式改完后：工作目录（独立 worktree 或项目目录）有未提交的改动时，审阅助手在只读会话里看一遍，结论作为一条消息。 */
@@ -744,7 +749,7 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
     const cwd = store.tasks.getSubtask(session.subtaskId)?.worktreePath ?? store.tasks.getWorkspace(session.workspaceId)!.rootPath;
     const changed = await dirtyFiles(cwd).catch(() => []);
     if (changed.length === 0) return;
-    this.deps.supervisor.enqueue(session.subtaskId, { prompt: soloReviewPrompt(cwd), review: { sessionId: session.sessionId, role: 'reviewer' } });
+    this.deps.supervisor.enqueue(session.subtaskId, { prompt: soloReviewPrompt(cwd), review: { sessionId: session.sessionId, role: 'reviewer' }, wake: '单人模式改完后，PalDock 自动请审阅助手看一遍' });
   }
 
   /** 本项目任务板：本项目最近的 10 个任务（不含对话任务），每行一个。 */
