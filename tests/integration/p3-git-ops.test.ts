@@ -51,8 +51,13 @@ function coordinator(key: string) {
 }
 
 /** 对话 chat 里的协调助手提出并确认一个计划任务，返回它的任务和第一个子任务。 */
-function planTask(chat: { runId: string; sessionId: string }, title: string) {
+function planTask(chat: { runId: string; sessionId: string }, title: string, options: { shared?: boolean } = {}) {
   const plan = store.plans.propose({ workspaceId, title, goal: title, nodes: [{ key: 'n', role: 'developer', title, goal: title, paths: [], dependsOn: [] }], proposedByRunId: chat.runId }).record;
+  // 开工预检里选了「这个任务改用共享当前分支」（AU-00）：确认时写进任务
+  if (options.shared) {
+    store.plans.setPreflight(plan.id, 'issues', [{ path: 'tools/tree.cjs', problem: 'untracked' }]);
+    store.plans.choosePreflight(plan.id, 'shared', 'desktop');
+  }
   const { created } = store.plans.confirm(plan.id, plan.version).record;
   return { taskId: plan.taskId, subtaskId: created[0]!.id, sessionId: chat.sessionId };
 }
@@ -456,5 +461,22 @@ describe('暂存区卡片：保留或恢复', () => {
     git(repo, 'commit', '-q', '-am', 'feature');
     expect(() => git(repo, 'merge', 'side')).toThrow();
     await expect(indexTree(repo, scratch())).rejects.toThrow(/读不出暂存区（git write-tree 失败/);
+  });
+});
+
+describe('AU-00：项目用独立 worktree、这个任务改用共享当前分支', () => {
+  it('这个对话里有改用共享的任务：提交、推送卡片照常；别的对话（没有这样的任务）仍然说项目用独立 worktree', async () => {
+    await setup();
+    const ws = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setWorkspaceMode(workspaceId, ws.version, 'worktree');
+    const task = planTask(chat1, '改 a', { shared: true });
+    expect(store.tasks.getTask(task.taskId)!.workspaceMode).toBe('current');
+    await assistantRun(task, (w) => w.replace('a.txt', 'a\n', 'a\n助手加的\n'));
+    const card = await ops.proposeCommit(chat1.runId, '加一行');
+    expect(summary(card)).toEqual([['a.txt', '+助手加的', true]]);
+    await expect(ops.proposeCommit(chat2.runId, '别的对话')).rejects.toThrow(/独立 worktree/);
+    await expect(ops.proposePush(chat2.runId)).rejects.toThrow(/独立 worktree/);
+    // 推送：这个对话可以提（这里没有远端，走到「没有名为 origin 的远端」说明过了工作区方式这一关）
+    await expect(ops.proposePush(chat1.runId)).rejects.toThrow(/没有名为 origin 的远端/);
   });
 });

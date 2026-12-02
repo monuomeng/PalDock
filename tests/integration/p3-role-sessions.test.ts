@@ -150,15 +150,15 @@ afterEach(async () => {
 
 /** 协调助手经 MCP 提一份全是独立节点的计划并确认（多节点，不会自动确认）。 */
 async function runPlan(nodes: { key: string; role: string; dependsOn?: string[] }[]): Promise<void> {
-  await plans.confirm(...proposeOnly(nodes));
+  await plans.confirm(...(await proposeOnly(nodes)));
 }
 
 /** 只提出不确认：返回计划 ID 和版本。 */
-function proposeOnly(nodes: { key: string; role: string; dependsOn?: string[] }[]): [string, number] {
+async function proposeOnly(nodes: { key: string; role: string; dependsOn?: string[] }[]): Promise<[string, number]> {
   const coordinator = store.tasks.createTask({ workspaceId, title: '协调', goal: 'g', role: 'coordinator', checkCommand: null, checkConfirmed: false, idempotencyKey: `c-${Math.random()}` }).record;
   const run = store.runs.createRun({ subtaskId: coordinator.subtask.id, sessionId: coordinator.session.id, runtime: 'claude' }).record;
   const caller = gateway.authenticate(gateway.issue(run.id, 'coordinator', 60_000))!;
-  const { planId } = gateway.call(caller, 'propose_plan', {
+  const { planId } = await gateway.call(caller, 'propose_plan', {
     title: '计划',
     goal: '目标',
     nodes: nodes.map((n) => ({ key: n.key, role: n.role, title: n.key, goal: `做 ${n.key}`, dependsOn: n.dependsOn ?? [] })),
@@ -379,12 +379,12 @@ describe('Codex 复审的修复（0.3.5）', () => {
   it('依赖两端一个直接改项目目录、一个用 worktree：提出时拒绝；提出后才改设置的，确认时拒绝', async () => {
     await setup();
     setRole('developer', { isolation: 'direct' });
-    expect(() => proposeOnly([{ key: 'd', role: 'developer' }, { key: 't', role: 'tester', dependsOn: ['d'] }])).toThrow(/拿不到上游的改动：d → t/);
+    await expect(proposeOnly([{ key: 'd', role: 'developer' }, { key: 't', role: 'tester', dependsOn: ['d'] }])).rejects.toThrow(/拿不到上游的改动：d → t/);
     // 没有依赖的可以混用
-    expect(() => proposeOnly([{ key: 'd', role: 'developer' }, { key: 't', role: 'tester' }])).not.toThrow();
+    await expect(proposeOnly([{ key: 'd', role: 'developer' }, { key: 't', role: 'tester' }])).resolves.toBeDefined();
 
     setRole('developer', { isolation: 'worktree' });
-    const [planId, version] = proposeOnly([{ key: 'd', role: 'developer' }, { key: 't', role: 'tester', dependsOn: ['d'] }]);
+    const [planId, version] = await proposeOnly([{ key: 'd', role: 'developer' }, { key: 't', role: 'tester', dependsOn: ['d'] }]);
     setRole('developer', { isolation: 'direct' });
     await expect(plans.confirm(planId, version)).rejects.toThrow(/拿不到上游的改动/);
     setRole('tester', { isolation: 'direct' });

@@ -590,6 +590,9 @@ export class RemoteCommands implements InboundHandler {
       }
       case 'confirm_plan':
       case 'reject_plan':
+      case 'preflight_recheck':
+      case 'preflight_ignore':
+      case 'preflight_shared':
         return this.decidePlan(ctx, action);
       case 'question_accept':
       case 'question_reject':
@@ -618,9 +621,15 @@ export class RemoteCommands implements InboundHandler {
     if (!plans || !plan || !workspace) throw new CodedError('not_found', '计划不存在');
     if (plan.status !== 'proposed' || plan.version !== action.targetVersion) throw new CodedError('conflict', '这个计划已经处理过了');
     if (action.kind === 'reject_plan') return plans.reject(plan.id, plan.version, '在手机上退回', ctx.conversation.provider);
+    // 重新检查不确认计划，不受远程审批等级约束；结果由预检事件更新卡片
+    if (action.kind === 'preflight_recheck') return void (await plans.resolvePreflight(plan.id, plan.version, 'recheck', ctx.conversation.provider));
     const hasChecks = store.plans.nodes(plan.id).some((n) => n.checkCommand !== null);
     if (!canConfirmPlanRemotely(workspace.remoteApprovalLevel, hasChecks)) {
       throw new CodedError('bad_request', hasChecks ? '这个计划带检查命令，按项目的远程审批等级只能在电脑上确认' : '这个项目的计划只能在电脑上确认');
+    }
+    if (action.kind === 'preflight_ignore' || action.kind === 'preflight_shared') {
+      await plans.resolvePreflight(plan.id, plan.version, action.kind === 'preflight_ignore' ? 'ignore' : 'shared', ctx.conversation.provider);
+      return;
     }
     await plans.confirm(plan.id, plan.version, undefined, ctx.conversation.provider);
   }

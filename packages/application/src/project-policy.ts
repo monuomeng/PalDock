@@ -1,4 +1,10 @@
-import { CodedError, type ApprovalStrictness, type ProjectAgentSettings, type RoleIsolation, type StorePort, type WorkspaceAccess } from '@paldock/contracts';
+import { CodedError, type ApprovalStrictness, type ProjectAgentSettings, type RoleIsolation, type StorePort, type TaskRecord, type WorkspaceAccess } from '@paldock/contracts';
+
+/** 任务实际用的工作区方式：开工预检里选了「这个任务改用共享当前分支」的按任务（AU-00），其余跟项目设置走。 */
+export type TaskModeSource = Pick<TaskRecord, 'workspaceId' | 'workspaceMode'>;
+export function modeOf(store: StorePort, task: TaskModeSource): 'current' | 'worktree' {
+  return task.workspaceMode ?? store.tasks.getWorkspace(task.workspaceId)?.workspaceMode ?? 'worktree';
+}
 
 /** 一次 Run 在项目里的写入方式与审批严格度（2026-11-26 已定，项目级助手设置）。 */
 export interface RunPolicy {
@@ -11,22 +17,23 @@ export interface RunPolicy {
  * - 主会话（对话）：团队模式下协调助手只读、每条都审批（现行规则）；单人模式按单人设置。
  * - 工作 Run、审阅 Run：按角色在这个项目里的设置（没有设置行时按默认）。
  */
-export function runPolicy(store: StorePort, workspaceId: string, role: string, mode: 'work' | 'review' | 'conversation'): RunPolicy {
+export function runPolicy(store: StorePort, task: TaskModeSource, role: string, mode: 'work' | 'review' | 'conversation'): RunPolicy {
+  const { workspaceId } = task;
   if (mode === 'conversation') {
     const settings = store.projectSettings.get(workspaceId);
     return settings.mode === 'solo' ? { isolation: settings.soloIsolation, approval: settings.soloApproval } : { isolation: 'readonly', approval: 'all' };
   }
   const setting = store.projectSettings.role(workspaceId, role);
   // 当前工作区方式（2026-11-26 已定，新项目默认）：所有角色都在项目目录里，可写角色直接改，只读角色只读
-  if (store.tasks.getWorkspace(workspaceId)?.workspaceMode === 'current') {
+  if (modeOf(store, task) === 'current') {
     return { isolation: setting.isolation === 'readonly' ? 'readonly' : 'direct', approval: setting.approval };
   }
   return { isolation: setting.isolation, approval: setting.approval };
 }
 
 /** 这个角色的计划节点是不是在项目目录里干活（当前工作区方式，或角色设成直接改）。 */
-export function worksInProject(store: StorePort, workspaceId: string, role: string): boolean {
-  return store.tasks.getWorkspace(workspaceId)?.workspaceMode === 'current' || store.projectSettings.role(workspaceId, role).isolation === 'direct';
+export function worksInProject(store: StorePort, task: TaskModeSource, role: string): boolean {
+  return modeOf(store, task) === 'current' || store.projectSettings.role(task.workspaceId, role).isolation === 'direct';
 }
 
 export const isSolo = (store: StorePort, workspaceId: string) => store.projectSettings.get(workspaceId).mode === 'solo';

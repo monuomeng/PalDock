@@ -226,7 +226,7 @@ const tools = (run: FakeRun) => {
 async function devWaitingTesterQueued(): Promise<{ dev: FakeRun; taskId: string; approvalId: string; answer: Promise<string>; coordinatorTurn: FakeRun }> {
   say('开发并测试贪吃蛇');
   const turn = await until(() => runtime.runs.find(isCoordinatorRun), (r) => r !== undefined, '协调助手开始');
-  const { planId, taskId } = tools(turn)('propose_plan', {
+  const { planId, taskId } = await tools(turn)('propose_plan', {
     title: '贪吃蛇',
     goal: 'g',
     nodes: [
@@ -360,7 +360,7 @@ describe('停止意图持久化（P4-21）', () => {
     // 计划还没确认的任务：叫停当场结束，收尾清单只发一次
     say('再做个打包');
     const turn = await until(() => runtime.runs.filter(isCoordinatorRun)[1], (r) => r !== undefined, '协调助手第二轮');
-    const draft = tools(turn)('propose_plan', { title: '打包', goal: 'g', nodes: [{ key: 'p', role: 'developer', title: '打包', goal: '打包' }] }) as { taskId: string };
+    const draft = await tools(turn)('propose_plan', { title: '打包', goal: 'g', nodes: [{ key: 'p', role: 'developer', title: '打包', goal: '打包' }] }) as { taskId: string };
     turn.succeed('计划已提出');
     await until(() => s().store.coordinator.runningWake(main.sessionId), (w) => w === undefined, '协调助手这一轮结束');
     say(`结束这个任务 #${taskRef(draft.taskId)}`);

@@ -37,6 +37,7 @@ import { requireSubtask, settleTask } from './transitions.js';
 import { allowForTask } from './grant-exceptions.js';
 import { teamTimeline, type DeliveryState, type TimelineSources } from './team-timeline.js';
 import { recordFormRequirement } from './requirements.js';
+import { modeOf } from './project-policy.js';
 
 export interface CreateTaskInput {
   /** 新任务的项目目录；接续任务时不填，项目取自来源任务。 */
@@ -340,7 +341,7 @@ export class TaskService {
     const subtasks = new Map(this.store.tasks.listSubtasks(task.id).map((s) => [s.nodeKey, s]));
     const pending = plan.status === 'proposed' && !taskMachine.isTerminal(task.status);
     const grant = this.store.grants.project(task.workspaceId);
-    const workspaceMode = this.store.tasks.getWorkspace(task.workspaceId)?.workspaceMode ?? 'current';
+    const workspaceMode = modeOf(this.store, task);
     const nodes: PlanNodeView[] = this.store.plans.nodes(plan.id).map((node) => {
         const executor = node.executor ?? executorOfRole(this.store, task.workspaceId, node.role);
         const subtask = subtasks.get(node.key) ?? null;
@@ -360,6 +361,9 @@ export class TaskService {
       plan,
       nodes,
       ...(timeline ? { timeline } : {}),
+      preflight: this.store.plans.preflight(plan.id) ?? null,
+      canShare: pending && task.status === 'draft' && workspaceMode !== 'current',
+      sharedOverride: task.workspaceMode === 'current' && this.store.tasks.getWorkspace(task.workspaceId)?.workspaceMode !== 'current',
       actions: { confirm: pending, reject: pending, edit: pending },
       confirmedRevision: this.store.plans.confirmedPlan(task.id)?.revision ?? null,
       taskStatus: task.status,

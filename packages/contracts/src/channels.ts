@@ -147,6 +147,10 @@ export const CHANNEL_ACTION_KINDS = [
   /** 计划确认卡片上的「确认」「退回」（P3-10），受远程审批等级约束。 */
   'confirm_plan',
   'reject_plan',
+  /** 开工预检有问题时计划卡片上的「重新检查」「照常开工」「改用共享当前分支」（AU-00）；放弃用 reject_plan。 */
+  'preflight_recheck',
+  'preflight_ignore',
+  'preflight_shared',
   /** 协调助手问题下面的按钮（0.3.8）：按建议处理、都不要、只处理带目标的这一项。 */
   'question_accept',
   'question_reject',

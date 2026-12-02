@@ -197,9 +197,40 @@ export interface TimelineNodeState {
   delivery?: 'not_delivered' | 'waiting_you' | 'failed';
 }
 
+/** 开工预检（AU-00）：独立工作树里拿不到的路径。untracked 没提交；ignored 被忽略（能重建的不算）；uncommitted 有没提交的改动。 */
+export type PreflightProblem = 'untracked' | 'ignored' | 'uncommitted';
+
+export interface PreflightIssue {
+  /** 相对项目根目录、/ 分隔。 */
+  path: string;
+  problem: PreflightProblem;
+}
+
+/** pending 正在查；clear 没问题；issues 有问题（等你选）；skipped 不用查（都在项目目录里干活）。 */
+export type PreflightStatus = 'pending' | 'clear' | 'issues' | 'skipped';
+
+/** 你的选择：ignore 不需要这些文件、照常开工；shared 这个任务改用共享当前分支。重新检查和放弃不记在这里。 */
+export type PreflightChoice = 'ignore' | 'shared';
+
+export interface PlanPreflightRecord {
+  planId: string;
+  status: PreflightStatus;
+  issues: PreflightIssue[];
+  choice: PreflightChoice | null;
+  /** 在哪一端选的：desktop / feishu / telegram。 */
+  chosenVia: string | null;
+  checkedAt: string;
+}
+
 export interface PlanDetail {
   plan: PlanRecord;
   nodes: PlanNodeView[];
+  /** 开工预检（AU-00）；还没查过的旧计划为 null。 */
+  preflight: PlanPreflightRecord | null;
+  /** 预检有问题时能不能选「这个任务改用共享当前分支」：节点还没开工、项目用独立 worktree。 */
+  canShare: boolean;
+  /** 这个任务改用了共享当前分支，而项目默认是独立 worktree。 */
+  sharedOverride: boolean;
   /** 团队动态（P4-16）：确认后的计划才有，按时间顺序。 */
   timeline?: { entries: TimelineEntry[]; states: TimelineNodeState[] };
   /** edit：计划还在等确认时可以改执行器、检查命令或删节点。 */

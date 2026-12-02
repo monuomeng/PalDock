@@ -1,7 +1,7 @@
-import type { PlanDetail, PlanNodeView, PlanRecord } from '@paldock/contracts';
+import type { PlanDetail, PlanNodeView, PlanPreflightRecord, PlanRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, scrollTable } from '../dom.js';
-import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, RUN_LABEL, bindingText, nodeLabel, outsideWritesText, duration, time } from '../format.js';
+import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, PREFLIGHT_PROBLEM, RUN_LABEL, SHARED_OVERRIDE, VIA_LABEL, bindingText, nodeLabel, outsideWritesText, duration, time } from '../format.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
 
@@ -22,10 +22,40 @@ function autoConfirmView(plan: PlanRecord, act: Act): HTMLElement | null {
 }
 
 /**
+ * 开工预检（AU-00）：还在查、查出了问题等你选、你已经选了。有问题时问题和选项都在这张计划卡片上；
+ * 「放弃」就是下面的「退回」。
+ */
+function preflightView(plan: PlanRecord, preflight: PlanPreflightRecord | null, canShare: boolean, pending: boolean, act: Act): HTMLElement | null {
+  if (!preflight) return null;
+  if (preflight.choice) {
+    const what = preflight.choice === 'shared' ? '这个任务改用共享当前分支' : '不需要这些文件，照常开工';
+    return h('p', { class: 'hint' }, `开工预检：你选了「${what}」${preflight.chosenVia ? `（${VIA_LABEL[preflight.chosenVia] ?? preflight.chosenVia}）` : ''}。`);
+  }
+  if (preflight.status === 'pending' && pending) return h('p', { class: 'hint' }, '正在做开工预检：看提到的文件在独立工作树里拿不拿得到……');
+  if (preflight.status !== 'issues' || !pending) return null;
+  const choose = (action: 'recheck' | 'ignore' | 'shared') => act(() => call('plan.preflight', { planId: plan.id, expectedVersion: plan.version, action }));
+  return h(
+    'section',
+    { class: 'panel warning', 'aria-label': '开工预检' },
+    h('p', {}, h('strong', {}, '开工前要你选：'), '这个任务用独立工作树（只有已提交的内容），下面这些提到的文件在工作树里没有或是旧的。'),
+    h('ul', {}, ...preflight.issues.map((i) => h('li', {}, h('code', {}, i.path), `：${PREFLIGHT_PROBLEM[i.problem]}`))),
+    h(
+      'div',
+      { class: 'actions' },
+      h('button', { type: 'button', class: 'primary', onclick: choose('recheck') }, '提交后重新检查'),
+      h('button', { type: 'button', onclick: choose('ignore') }, '不需要这些文件，照常开工'),
+      canShare ? h('button', { type: 'button', onclick: choose('shared') }, '这个任务改用共享当前分支') : null,
+    ),
+    canShare ? h('p', { class: 'hint' }, '改用共享当前分支：只对这个任务，助手会直接在你的项目目录里改文件，确认后不能再改回。不想做就点下面的「退回」。') : h('p', { class: 'hint' }, '不想做就点下面的「退回」。'),
+  );
+}
+
+/**
  * 一版计划：节点、依赖、状态，待确认时的确认 / 退回（可带意见）、简单计划的自动确认与撤回。
  * 任务详情页和对话页的计划卡片共用；对话页（inChat）不在卡片里改节点，给「在任务页修改」的链接。
  */
-export function planView({ plan, nodes, actions: allowed, confirmedRevision }: PlanDetail, act: Act, options: { inChat?: boolean } = {}): HTMLElement {
+export function planView({ plan, nodes, actions: allowed, confirmedRevision, preflight, canShare, sharedOverride }: PlanDetail, act: Act, options: { inChat?: boolean } = {}): HTMLElement {
+  const waitingChoice = preflight?.status === 'issues' && !preflight.choice;
   const noteId = `plan-note-${plan.id}`;
   const note = h('textarea', { id: noteId, rows: 2, 'data-keep': `plan-${plan.id}`, placeholder: '可选：给协调助手的意见（确认或退回都会交给它）' }) as HTMLTextAreaElement;
   const running = confirmedRevision !== null && confirmedRevision !== plan.revision;
@@ -42,24 +72,27 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision }: P
             : '确认后按下面的节点建子任务并开始派单；没有依赖的先开始。确认前可以改每个节点的执行器和检查命令，或删掉节点。',
         ),
         h('p', { class: 'hint' }, '检查命令以你的账户权限运行、可以联网；确认计划即确认这些命令。'),
+        preflightView(plan, preflight, canShare, true, act),
         autoConfirmView(plan, act),
         h('label', { for: noteId }, '意见'),
         note,
         h(
           'div',
           { class: 'actions' },
-          h(
-            'button',
-            {
-              type: 'button',
-              class: 'primary',
-              onclick: act(() => {
-                const text = note.value.trim();
-                return call('plan.confirm', { planId: plan.id, expectedVersion: plan.version, ...(text ? { note: text } : {}) });
-              }),
-            },
-            '确认计划',
-          ),
+          waitingChoice
+            ? null
+            : h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'primary',
+                  onclick: act(() => {
+                    const text = note.value.trim();
+                    return call('plan.confirm', { planId: plan.id, expectedVersion: plan.version, ...(text ? { note: text } : {}) });
+                  }),
+                },
+                '确认计划',
+              ),
           h(
             'button',
             {
@@ -83,6 +116,8 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision }: P
     plan.decisionNote ? h('p', { class: 'hint' }, `说明：${plan.decisionNote}`) : null,
     plan.decidedVia && plan.decidedVia !== 'desktop' ? h('p', { class: 'hint' }, `在${plan.decidedVia === 'feishu' ? '飞书' : 'Telegram'}上${plan.status === 'rejected' ? '退回' : '确认'}`) : null,
     isAutoConfirmed(plan) ? h('p', { class: 'hint' }, `简单计划，已自动确认（${time(plan.decidedAt)}）`) : null,
+    sharedOverride ? h('p', { class: 'hint warning' }, SHARED_OVERRIDE) : null,
+    allowed.confirm ? null : preflightView(plan, preflight, false, false, act),
     options.inChat && !allowed.confirm ? h('p', {}, h('a', { href: taskLink(plan.taskId) }, '查看任务')) : null,
     decide,
     scrollTable(

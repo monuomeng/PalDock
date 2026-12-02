@@ -59,11 +59,18 @@ export class GitOpsService {
     const task = subtask && store.tasks.getTask(subtask.taskId);
     const workspace = task && store.tasks.getWorkspace(task.workspaceId);
     if (!workspace) throw new CodedError('not_found', '找不到这次 Run 所在的项目');
-    if (workspace.workspaceMode !== 'current') {
+    const ctx = { workspaceId: workspace.id, repo: workspace.rootPath, sessionId: run.sessionId, taskId: task.id };
+    // 项目用独立 worktree，但这个对话发起的任务里有选了「改用共享当前分支」的（AU-00）：它的改动在你的分支上，照样由你指挥提交和推送
+    if (workspace.workspaceMode !== 'current' && !this.tasksOf(ctx).some((id) => this.deps.store.tasks.getTask(id)?.workspaceMode === 'current')) {
       throw new CodedError('bad_request', '这个项目用独立 worktree：改动在任务集成分支上，做完显示「待合并」，由用户自己合并');
     }
     if (workspace.pausedReason) throw new CodedError('bad_request', `项目已暂停：${workspace.pausedReason}`);
-    return { workspaceId: workspace.id, repo: workspace.rootPath, sessionId: run.sessionId, taskId: task.id };
+    return ctx;
+  }
+
+  /** 这个对话发起的任务（加上协调助手自己的）。 */
+  private tasksOf(ctx: { sessionId: string | null; taskId: string }): string[] {
+    return [...new Set([ctx.taskId, ...(ctx.sessionId ? this.deps.store.plans.plansOfSession(ctx.sessionId, 200).map((p) => p.taskId) : [])])];
   }
 
   private propose(ctx: { workspaceId: string; sessionId: string | null }, runId: string | null, request: GitOpRequest): GitOpRecord {
@@ -81,7 +88,7 @@ export class GitOpsService {
   private scopeOf(ctx: { sessionId: string | null; taskId: string }, taskId: string | undefined, wholeProject: boolean): CommitScope {
     const { store } = this.deps;
     if (wholeProject) return { kind: 'project', label: '整个项目（你明确要求扩大的范围）', taskIds: [] };
-    const mine = [...new Set([ctx.taskId, ...(ctx.sessionId ? store.plans.plansOfSession(ctx.sessionId, 200).map((p) => p.taskId) : [])])];
+    const mine = this.tasksOf(ctx);
     if (taskId) {
       if (!mine.includes(taskId)) throw new CodedError('bad_request', '这个任务不是这个对话发起的；要看别的任务或整个项目的改动，请用户明确说');
       return { kind: 'task', label: `任务「${store.tasks.getTask(taskId)?.title ?? taskId}」`, taskIds: [taskId] };

@@ -1,4 +1,4 @@
-import type { ApprovalStatus, AttentionKind, CheckStatus, FocusView, GateStage, PlanStatus, RiskLevel, RunBinding, RunStatus, SubtaskRecord, SubtaskStatus, TaskRecord } from '@paldock/contracts';
+import type { ApprovalStatus, AttentionKind, CheckStatus, FocusView, GateStage, PlanStatus, PreflightProblem, RiskLevel, RunBinding, RunStatus, SubtaskRecord, SubtaskStatus, TaskRecord } from '@paldock/contracts';
 
 /** 状态与类别的中文名。颜色不是唯一提示：界面上同时显示文字。 */
 export const SUBTASK_LABEL: Record<SubtaskStatus, string> = {
@@ -25,6 +25,19 @@ export function nodeLabel(subtask: Pick<SubtaskRecord, 'status' | 'gateStage' | 
   if (subtask.status === 'succeeded' && subtask.outcome === 'unmet') return UNMET_CLOSED;
   return `${SUBTASK_LABEL[subtask.status]}${subtask.gateStage ? `（${GATE_LABEL[subtask.gateStage]}）` : ''}`;
 }
+
+/** 开工预检（AU-00）：提到的文件为什么在独立工作树里拿不到。 */
+export const PREFLIGHT_PROBLEM: Record<PreflightProblem, string> = {
+  untracked: '没有提交进仓库',
+  ignored: '被 .gitignore 忽略',
+  uncommitted: '有还没提交的改动（工作树里是旧内容）',
+};
+
+/** 在哪一端做的决定。 */
+export const VIA_LABEL: Record<string, string> = { desktop: '在桌面上', feishu: '在飞书上', telegram: '在 Telegram 上' };
+
+/** 任务改用了共享当前分支（AU-00），和把项目切成共享时的提醒一样。 */
+export const SHARED_OVERRIDE = '这个任务用共享当前分支（项目默认是独立 worktree）：助手会直接在你的项目目录里改文件。';
 
 /** 任务状态：成功但有「未达成、已由你关闭」的节点时不写「已完成」。 */
 export const taskLabel = (status: SubtaskStatus, unmetClosed: number): string => (status === 'succeeded' && unmetClosed > 0 ? UNMET_CLOSED : SUBTASK_LABEL[status]);

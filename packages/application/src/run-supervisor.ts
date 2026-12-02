@@ -79,7 +79,7 @@ import {
   treeChangedFiles,
   workingDiffStat,
 } from './git.js';
-import { accessOf, runPolicy, worksInProject, type RunPolicy } from './project-policy.js';
+import { accessOf, modeOf, runPolicy, worksInProject, type RunPolicy } from './project-policy.js';
 import { redact } from './redact.js';
 
 /** 命令里读 git 凭据：仓库配置（远端地址可能带令牌）、.git-credentials。 */
@@ -357,7 +357,7 @@ export class RunSupervisor {
   private occupiesProject(task: TaskRecord, subtask: SubtaskRecord, role: string, mode: LiveRun['mode']): boolean {
     if (task.kind === 'conversation') return mode === 'review' || this.policyOf(task, subtask, role, mode).isolation === 'direct';
     if (!subtask.planId) return false;
-    return worksInProject(this.deps.store, task.workspaceId, role) || this.policyOf(task, subtask, role, mode).isolation === 'direct';
+    return worksInProject(this.deps.store, task, role) || this.policyOf(task, subtask, role, mode).isolation === 'direct';
   }
 
   private modeOf(task: TaskRecord, plan: RunPlan): LiveRun['mode'] {
@@ -369,7 +369,7 @@ export class RunSupervisor {
    * 旧入口的单子任务（新建任务、/new）始终在自己的 worktree 里，它们的继续 / 结束都靠那个 worktree。
    */
   private policyOf(task: TaskRecord, subtask: SubtaskRecord | null, role: string, mode: LiveRun['mode']): RunPolicy {
-    const policy = runPolicy(this.deps.store, task.workspaceId, role, mode);
+    const policy = runPolicy(this.deps.store, task, role, mode);
     const single = mode === 'work' && task.kind !== 'conversation' && !(subtask?.planId ?? null);
     return single && policy.isolation === 'direct' ? { ...policy, isolation: 'worktree' } : policy;
   }
@@ -1120,7 +1120,7 @@ export class RunSupervisor {
         return this.reply(live, request.nativeRequestId, 'deny');
       }
       // 当前工作区方式：提交、推送、合并由你在对话里指挥（卡片确认），助手自己运行改仓库状态的 git 命令一律拒绝
-      const current = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.workspaceMode === 'current';
+      const current = modeOf(this.deps.store, live.task) === 'current';
       if (current && request.kind === 'command' && isGitWrite(request.command ?? '')) {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'deny:git_write');
         this.publish([this.deps.store.runs.addNotice(live.run.id, 'git_write_denied', `拒绝了助手自己运行的 git 命令：${(request.command ?? '').slice(0, 200)}`)]);

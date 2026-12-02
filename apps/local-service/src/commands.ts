@@ -63,6 +63,7 @@ export function createHandlers(
     'auto.list': ({ workspaceId, limit }) => store.autoDecisions.list(workspaceId ?? null, limit),
     'plan.reject': ({ planId, expectedVersion, note }) => plans.reject(planId, expectedVersion, note),
     'plan.withdrawAuto': ({ planId, expectedVersion }) => plans.withdrawAutoConfirm(planId, expectedVersion),
+    'plan.preflight': async ({ planId, expectedVersion, action }) => void (await plans.resolvePreflight(planId, expectedVersion, action)),
     'events.since': ({ afterSeq, limit }) => store.events.since(afterSeq, limit),
     'attention.list': () =>
       store.attention.list().map((item) => {

@@ -295,11 +295,20 @@ export function coordinatorReplyCard(body: string): Card {
  * 计划确认卡片（P3-10）：每个节点一行（角色、执行器、依赖），检查命令原样列出；
  * buttons 为空时只提醒（L1 遇到带检查命令的计划），why 说明原因。修改只能在电脑上做。
  */
+/** 任务改用了共享当前分支（AU-00）：计划卡片和任务详情上都写，和把项目切成共享时的提醒一样。 */
+export const SHARED_OVERRIDE = '这个任务用共享当前分支（项目默认是独立 worktree）：助手会直接在你的项目目录里改文件。';
+
+/** 开工预检有问题时的卡片内容：问题说明和选项按钮（一件事一张卡片，不另发编号说明）。 */
+export interface PlanPreflightCard {
+  preflight: string[];
+  buttons: { label: string; token: string }[];
+}
+
 export function planCard(
   title: string,
   revision: number,
   nodes: { title: string; role: string; executor: string; dependsOn: string[]; check: string | null }[],
-  buttons: { confirm: string; reject: string } | undefined,
+  buttons: { confirm: string; reject: string } | PlanPreflightCard | undefined,
   why: string | null,
   /** 简单计划会自动确认（2026-12-02）：标题写「马上开始」而不是「待确认」，按钮是「现在开始」，和协调助手说的「无需手动确认」一致。 */
   auto = false,
@@ -307,10 +316,17 @@ export function planCard(
   const lines = nodes.map((n) => `· ${clip(n.title, 60)}（${n.role} · ${n.executor}${n.dependsOn.length ? ` · 依赖 ${n.dependsOn.join('、')}` : ''}）`);
   const checks = nodes.filter((n) => n.check);
   if (checks.length > 0) lines.push('', '检查命令（以你的账户权限运行）：', ...checks.map((n) => `· ${clip(n.title, 40)}：${n.check}`));
+  const preflight = buttons && 'preflight' in buttons ? buttons : undefined;
+  if (preflight) {
+    lines.push('', ...preflight.preflight);
+    if (why) lines.push(why);
+    return card(`计划开工前要你选 · ${clip(title, 40)}（第 ${revision} 版）`, 'warning', lines, preflight.buttons.map((b, i) => button(b.label, b.token, i === 0 ? 'primary' : b.label === '放弃' ? 'danger' : 'default')));
+  }
   lines.push('', auto ? '改执行器、检查命令或删节点请到电脑上；这里可以现在开始，或退回拦下。' : '改执行器、检查命令或删节点请到电脑上；这里只能确认或退回。');
   if (why) lines.push(why);
   const head = auto ? `计划马上开始 · ${clip(title, 40)}（第 ${revision} 版）` : `计划待确认 · ${clip(title, 40)}（第 ${revision} 版）`;
-  return card(head, 'warning', lines, buttons ? [button(auto ? '现在开始' : '确认', buttons.confirm, 'primary'), button('退回', buttons.reject, 'danger')] : []);
+  const plain = buttons && !('preflight' in buttons) ? buttons : undefined;
+  return card(head, 'warning', lines, plain ? [button(auto ? '现在开始' : '确认', plain.confirm, 'primary'), button('退回', plain.reject, 'danger')] : []);
 }
 
 export function planDecidedCard(title: string, status: 'confirmed' | 'rejected' | 'superseded', via: string | null): Card {

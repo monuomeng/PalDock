@@ -25,7 +25,7 @@ export const COLUMNS = {
      continued_from_task_id AS continuedFromTaskId, integration_branch AS integrationBranch,
      integration_worktree AS integrationWorktree, integration_base AS integrationBase, kind,
      stop_requested_at AS stopRequestedAt, stop_requested_by AS stopRequestedBy, stop_session_id AS stopSessionId,
-     version, created_at AS createdAt, updated_at AS updatedAt`,
+     workspace_mode AS workspaceMode, version, created_at AS createdAt, updated_at AS updatedAt`,
   ),
   subtask: cols(
     `id, task_id AS taskId, role, goal, status, status_reason AS statusReason, rework_count AS reworkCount,

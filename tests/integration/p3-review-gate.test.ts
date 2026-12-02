@@ -157,7 +157,7 @@ async function confirmPlan(check: CheckCommand = PASS): Promise<string> {
   const coord = store.tasks.createTask({ workspaceId, title: '协调', goal: 'g', role: 'coordinator', checkCommand: null, checkConfirmed: false, idempotencyKey: `c-${Math.random()}` }).record;
   const run = store.runs.createRun({ subtaskId: coord.subtask.id, sessionId: coord.session.id, runtime: 'claude' }).record;
   const caller = gateway.authenticate(gateway.issue(run.id, 'coordinator', 60_000))!;
-  const { taskId, planId } = gateway.call(caller, 'propose_plan', {
+  const { taskId, planId } = await gateway.call(caller, 'propose_plan', {
     title: '加记住我',
     goal: '给登录页加「记住我」',
     nodes: [

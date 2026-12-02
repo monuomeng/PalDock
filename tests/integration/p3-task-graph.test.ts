@@ -148,7 +148,7 @@ afterEach(async () => {
 });
 
 /** 协调助手的一次 Run，经 MCP 网关调用 propose_plan（令牌只认协调助手）。 */
-function propose(title = '加记住我'): { taskId: string; planId: string } {
+async function propose(title = '加记住我'): Promise<{ taskId: string; planId: string }> {
   const coordinator = store.tasks.createTask({
     workspaceId,
     title: '协调',
@@ -161,11 +161,11 @@ function propose(title = '加记住我'): { taskId: string; planId: string } {
   const run = store.runs.createRun({ subtaskId: coordinator.subtask.id, sessionId: coordinator.session.id, runtime: 'claude' }).record;
   const caller = gateway.authenticate(gateway.issue(run.id, 'coordinator', 60_000))!;
   const node = (key: string, role: string, dependsOn: string[] = []) => ({ key, role, title: `${title}-${key}`, goal: `完成 ${key}`, dependsOn });
-  return gateway.call(caller, 'propose_plan', {
+  return (await gateway.call(caller, 'propose_plan', {
     title,
     goal: '给登录页加「记住我」',
     nodes: [node('a', 'developer'), node('b', 'tester', ['a']), node('c', 'docs', ['a']), node('d', 'reviewer', ['b', 'c'])],
-  }) as { taskId: string; planId: string };
+  })) as { taskId: string; planId: string };
 }
 
 function confirm(planId: string) {
@@ -197,7 +197,7 @@ async function finishNode(taskId: string, key: string, title: string) {
 describe('P3 任务图调度', () => {
   it('写自己 worktree 里的文件、Claude 在 worktree 内跑普通命令由宿主直接批准并记审计；越界、装依赖、push 照旧要审批', async () => {
     await setup();
-    const { planId } = propose();
+    const { planId } = await propose();
     await confirm(planId);
     await until(() => runtime.active(), (x) => x.length === 1, 'A 开始');
     const a = runtime.latest('加记住我-a');
@@ -228,7 +228,7 @@ describe('P3 任务图调度', () => {
 
   it('只有协调助手能提计划；确认后按依赖放行，汇合点等全部上游，全部通过后任务成功', async () => {
     await setup();
-    const { taskId, planId } = propose();
+    const { taskId, planId } = await propose();
     expect(taskStatus(taskId)).toBe('draft');
     const detail: TaskDetail = tasks.getTask(taskId);
     expect(detail.subtask).toBeNull();
@@ -275,7 +275,7 @@ describe('P3 任务图调度', () => {
 
   it('上游失败时下游链式阻塞并写明原因；上游重新开始后自动解除', async () => {
     await setup();
-    const { taskId, planId } = propose();
+    const { taskId, planId } = await propose();
     await confirm(planId);
     await until(() => runtime.active(), (a) => a.length === 1, 'A 开始');
     runtime.latest('加记住我-a').fail('编译不过');
@@ -298,7 +298,7 @@ describe('P3 任务图调度', () => {
 
   it('取消任务：运行中的中断，没开始的直接取消，任务最终取消；草稿任务取消时计划一并退回', async () => {
     await setup();
-    const { taskId, planId } = propose();
+    const { taskId, planId } = await propose();
     await confirm(planId);
     await until(() => runtime.active(), (a) => a.length === 1, 'A 开始');
     await finishNode(taskId, 'a', '加记住我-a');
@@ -313,7 +313,7 @@ describe('P3 任务图调度', () => {
     // 计划仍是「已确认」，详情带上任务真实状态，对话页右栏据此显示「已取消」（2026-11-30 实测）
     expect(tasks.getTask(taskId).plan).toMatchObject({ plan: { status: 'confirmed' }, taskStatus: 'cancelled' });
 
-    const draft = propose('草稿');
+    const draft = await propose('草稿');
     tasks.cancelTask(draft.taskId);
     expect(taskStatus(draft.taskId)).toBe('cancelled');
     expect(store.plans.getPlan(draft.planId)).toMatchObject({ status: 'rejected', decisionNote: '任务已取消' });
@@ -323,9 +323,9 @@ describe('P3 任务图调度', () => {
 
   it('并发上限：全局和每个任务都满时排队，名额空出后按顺序启动', async () => {
     await setup({ maxConcurrentRuns: 2, maxRunsPerTask: 1 });
-    const one = propose('一');
-    const two = propose('二');
-    const three = propose('三');
+    const one = await propose('一');
+    const two = await propose('二');
+    const three = await propose('三');
     for (const p of [one, two, three]) await confirm(p.planId);
     await until(() => runtime.active(), (a) => a.length === 2, '两个 A 开始');
     await new Promise((r) => setTimeout(r, 50));

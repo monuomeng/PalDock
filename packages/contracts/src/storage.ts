@@ -25,7 +25,7 @@ import type { RequirementStorePort } from './requirements.js';
 import type { QuestionStorePort } from './questions.js';
 import type { GitStorePort } from './git-ops.js';
 import type { CleanupStorePort } from './worktree-cleanup.js';
-import type { GateStage, GraphNode, MergeOpRecord, MergePhase, PlanNodeInput, PlanNodeRecord, PlanRecord } from './plans.js';
+import type { GateStage, GraphNode, MergeOpRecord, MergePhase, PlanNodeInput, PlanNodeRecord, PlanPreflightRecord, PlanRecord, PreflightChoice, PreflightIssue, PreflightStatus } from './plans.js';
 import type {
   AgentOverrideRecord,
   AgentProfileRecord,
@@ -307,6 +307,10 @@ export interface AutoDecisionStorePort {
 }
 
 export interface PlanStorePort {
+  /** 开工预检（AU-00）：结果覆盖写，已做的选择保留；选择只记一次。 */
+  preflight(planId: string): PlanPreflightRecord | undefined;
+  setPreflight(planId: string, status: PreflightStatus, issues: PreflightIssue[]): Change<PlanPreflightRecord>;
+  choosePreflight(planId: string, choice: PreflightChoice, via: string): Change<PlanPreflightRecord>;
   /** 写入新一版计划（同任务里还在等确认的旧版本置为 superseded）。 */
   propose(input: NewPlan): Change<PlanRecord>;
   getPlan(id: string): PlanRecord | undefined;

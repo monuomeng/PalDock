@@ -189,7 +189,7 @@ function say(text: string): number {
 async function startTester(): Promise<FakeRun> {
   say('比对登录页前后的截图');
   const turn = await coordinatorTurn(1);
-  const { planId } = tools(turn).call('propose_plan', { title: '比对登录页', goal: 'g', nodes: [{ key: 't', role: 'tester', title: '比对截图', goal: '比对' }] }) as { planId: string };
+  const { planId } = await tools(turn).call('propose_plan', { title: '比对登录页', goal: 'g', nodes: [{ key: 't', role: 'tester', title: '比对截图', goal: '比对' }] }) as { planId: string };
   turn.succeed('计划已提出');
   await plans.confirm(planId, store.plans.getPlan(planId)!.version);
   return nodeRun();

@@ -1,6 +1,6 @@
 import type { StorePort } from '@paldock/contracts';
 import { canConfirmPlanRemotely, taskMachine } from '@paldock/domain';
-import type { PlanService } from './plan-service.js';
+import type { PlanService, PreflightAction } from './plan-service.js';
 import { HOST_SOURCE } from './stop-service.js';
 import { errorText } from './util.js';
 
@@ -17,6 +17,22 @@ export function isPlanConfirm(text: string): boolean {
     .split(/[，,。.!！~～\s]+/)
     .filter(Boolean);
   return clauses.length > 0 && clauses.length <= 3 && clauses.every((c) => CONFIRM.test(c));
+}
+
+/**
+ * 开工预检有问题时的文字回答（AU-00）：整句就是卡片上的一个选项才认；「放弃」等于退回。
+ * 和确认一样只在这个对话里正好有一份在等、而且预检在等你选的时候拦下来。
+ */
+const PREFLIGHT_REPLIES: readonly [RegExp, PreflightAction | 'abandon'][] = [
+  [/^(?:重新检查|再查一次|再检查一次|(?:我)?(?:已经)?提交了(?:，?重新检查)?)$/, 'recheck'],
+  [/^(?:照常开工|不需要这些文件(?:，?照常开工)?|不用这些文件)$/, 'ignore'],
+  [/^(?:改用共享当前分支|用共享当前分支|共享当前分支)$/, 'shared'],
+  [/^(?:放弃|放弃这个计划|不做了)$/, 'abandon'],
+];
+
+export function preflightReply(text: string): PreflightAction | 'abandon' | undefined {
+  const clean = text.trim().replace(/[。.!！~～\s]+$/, '');
+  return PREFLIGHT_REPLIES.find(([pattern]) => pattern.test(clean))?.[1];
 }
 
 export interface PlanConfirmDeps {
@@ -36,7 +52,8 @@ export class PlanConfirmIntent {
    * 外部 MCP 客户端的话不算你的决定；外部渠道里按项目的远程审批等级判断（和卡片按钮一样）。by：desktop / feishu / telegram。
    */
   intercept(sessionId: string, text: string, source: string | null, by: string): Handled {
-    if (source !== null || !isPlanConfirm(text)) return { handled: false };
+    const reply = preflightReply(text);
+    if (source !== null || (!reply && !isPlanConfirm(text))) return { handled: false };
     const { store } = this.deps;
     const plans = this.deps.plans();
     if (!plans) return { handled: false };
@@ -49,6 +66,22 @@ export class PlanConfirmIntent {
     const plan = waiting[0]!;
     const task = store.tasks.getTask(plan.taskId)!;
     const via = by === 'feishu' || by === 'telegram' ? by : 'desktop';
+    if (reply) {
+      const preflight = store.plans.preflight(plan.id);
+      if (preflight?.status !== 'issues' || preflight.choice) return { handled: false };
+      if (reply === 'abandon') {
+        plans.reject(plan.id, plan.version, '开工预检后你放弃了这个计划', via);
+        this.say(sessionId, `已放弃「${task.title}」的计划。`);
+        return { handled: true, note: '宿主：开工预检后放弃计划' };
+      }
+      if (reply === 'recheck') {
+        plans.resolvePreflight(plan.id, plan.version, 'recheck', via).then(
+          (again) => this.say(sessionId, again.status === 'issues' ? `重新检查了「${task.title}」：还有 ${again.issues.length} 个文件拿不到，见计划卡片。` : `重新检查了「${task.title}」：没问题了，可以确认计划。`),
+          (error) => this.say(sessionId, `没能重新检查：${errorText(error, 200)}`),
+        );
+        return { handled: true, note: '宿主：开工预检重新检查' };
+      }
+    }
     if (via !== 'desktop') {
       const workspace = store.tasks.getWorkspace(task.workspaceId)!;
       const hasChecks = store.plans.nodes(plan.id).some((n) => n.checkCommand !== null);
@@ -57,7 +90,8 @@ export class PlanConfirmIntent {
         return { handled: true, note: '宿主：计划只能在电脑上确认' };
       }
     }
-    plans.confirm(plan.id, plan.version, undefined, via).then(
+    const start = reply ? plans.resolvePreflight(plan.id, plan.version, reply, via) : plans.confirm(plan.id, plan.version, undefined, via);
+    start.then(
       () => this.say(sessionId, `已确认「${task.title}」的计划（第 ${plan.revision} 版），开始执行。`),
       (error) => this.say(sessionId, `「${task.title}」的计划没能确认：${errorText(error, 200)}`),
     );

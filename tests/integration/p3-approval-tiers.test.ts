@@ -130,7 +130,7 @@ afterEach(async () => {
 
 async function startNode(): Promise<FakeRun> {
   const caller = gateway.authenticate(gateway.issue(coordinatorRun, 'coordinator', 60_000))!;
-  const { planId } = gateway.call(caller, 'propose_plan', { title: '比对截图', goal: 'g', nodes: [{ key: 't', role: 'tester', title: '比对', goal: '比对截图' }] }) as { planId: string };
+  const { planId } = await gateway.call(caller, 'propose_plan', { title: '比对截图', goal: 'g', nodes: [{ key: 't', role: 'tester', title: '比对', goal: '比对截图' }] }) as { planId: string };
   await plans.confirm(planId, store.plans.getPlan(planId)!.version);
   return until(() => runtime.runs[0], (r) => r !== undefined, '节点开始');
 }

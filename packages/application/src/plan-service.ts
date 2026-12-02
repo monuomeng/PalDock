@@ -1,6 +1,7 @@
-import { CodedError, type McpToolArgs, type PersistentEvent, type PlanNodeEdit, type PlanRecord, type StorePort } from '@paldock/contracts';
-import { isSimplePlan, P3_DEFAULTS, validatePlan } from '@paldock/domain';
-import { worksInProject } from './project-policy.js';
+import { CodedError, type McpToolArgs, type PersistentEvent, type PlanNodeEdit, type PlanPreflightRecord, type PlanRecord, type StorePort } from '@paldock/contracts';
+import { isSimplePlan, P3_DEFAULTS, preflightLines, validatePlan } from '@paldock/domain';
+import { checkPlan } from './preflight.js';
+import { modeOf, worksInProject, type TaskModeSource } from './project-policy.js';
 import type { IntegrationService } from './integration.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { settleTask } from './transitions.js';
@@ -21,6 +22,15 @@ export interface PlanServiceDeps {
 }
 
 type Via = 'desktop' | 'feishu' | 'telegram';
+
+/** 开工预检有问题时你的回答（AU-00）：重新检查、不需要这些文件照常开工、这个任务改用共享当前分支。放弃就是退回。 */
+export type PreflightAction = 'recheck' | 'ignore' | 'shared';
+
+/** 预检有问题时可以怎么选（卡片按钮和文字回复同一套说法）。 */
+export const PREFLIGHT_CHOICES = '可以：提交后「重新检查」；不需要这些文件就「照常开工」；让这个任务「改用共享当前分支」（助手会直接在你的项目目录里改文件）；或者「放弃」这个计划。';
+
+/** 预检还卡着开工：查完有问题、你还没选。 */
+const blocking = (preflight: PlanPreflightRecord | undefined) => preflight?.status === 'pending' || (preflight?.status === 'issues' && !preflight.choice);
 
 /**
  * 计划的用例：协调助手经 MCP 桥提出（只产生待确认的计划），用户在桌面确认或退回（带版本，先到者为准）。
@@ -54,8 +64,8 @@ export class PlanService {
    * 依赖两端的工作区要一样（Codex 复审 P1）：「直接在项目目录里改」的节点和用 worktree（或只读）的节点之间有依赖时，
    * 下游拿不到上游的改动——直接写入的改动不进集成分支，worktree 节点的改动也不在你的工作区里。提出和确认时都查。
    */
-  private assertSameWorkspace(workspaceId: string, nodes: readonly { key: string; role: string; dependsOn: readonly string[] }[]): void {
-    const direct = (role: string) => worksInProject(this.deps.store, workspaceId, role);
+  private assertSameWorkspace(task: TaskModeSource, nodes: readonly { key: string; role: string; dependsOn: readonly string[] }[]): void {
+    const direct = (role: string) => worksInProject(this.deps.store, task, role);
     const byKey = new Map(nodes.map((n) => [n.key, n]));
     const crossing = nodes.flatMap((n) =>
       n.dependsOn.flatMap((dep) => {
@@ -78,8 +88,11 @@ export class PlanService {
     throw new CodedError('bad_request', `这个项目没有启用这些角色：${names.join('、')}（节点 ${disabled.map((n) => n.key).join('、')}）。请换成已启用的角色，或请用户在「项目 → 助手」里启用`);
   }
 
-  /** 协调助手这次 Run 所在的项目里提出计划；带 taskId 时给那个草稿任务提新一版。 */
-  propose(proposedByRunId: string, args: McpToolArgs<'propose_plan'>): PlanRecord {
+  /**
+   * 协调助手这次 Run 所在的项目里提出计划；带 taskId 时给那个草稿任务提新一版。
+   * 提出后马上做开工预检（AU-00）：查完没问题才排自动确认；有问题时计划卡片上列出来等你选。
+   */
+  propose(proposedByRunId: string, args: McpToolArgs<'propose_plan'>): Promise<{ plan: PlanRecord; preflight: PlanPreflightRecord }> {
     const { store } = this.deps;
     const run = store.runs.getRun(proposedByRunId);
     const subtask = run && store.tasks.getSubtask(run.subtaskId);
@@ -88,11 +101,12 @@ export class PlanService {
     if (store.projectSettings.get(task.workspaceId).mode === 'solo') {
       throw new CodedError('bad_request', '这个项目是单人模式：不拆计划，直接在工作目录里动手做');
     }
+    const target = args.taskId ? store.tasks.getTask(args.taskId) : undefined;
     // 叫停的任务（P4-21）不能再出新版计划：停止中协调助手那一轮还在跑也一样
-    if (args.taskId && store.tasks.getTask(args.taskId)?.stopRequestedAt) throw new CodedError('conflict', '这个任务已经叫停，不能再提新版计划；要接着做请提一个新任务');
+    if (target?.stopRequestedAt) throw new CodedError('conflict', '这个任务已经叫停，不能再提新版计划；要接着做请提一个新任务');
     validatePlan(args.nodes, this.specialistRoles());
     this.assertEnabled(task.workspaceId, args.nodes);
-    this.assertSameWorkspace(task.workspaceId, args.nodes.map((n) => ({ ...n, dependsOn: n.dependsOn ?? [] })));
+    this.assertSameWorkspace(target ?? { workspaceId: task.workspaceId, workspaceMode: null }, args.nodes.map((n) => ({ ...n, dependsOn: n.dependsOn ?? [] })));
     const { record, events } = store.plans.propose({
       workspaceId: task.workspaceId,
       title: args.title,
@@ -101,8 +115,45 @@ export class PlanService {
       proposedByRunId,
       ...(args.taskId ? { taskId: args.taskId } : {}),
     });
+    this.deps.publish([...events, ...store.plans.setPreflight(record.id, 'pending', []).events]);
+    // 校验和写入是同步的（不对时当场抛错），预检要跑 git，异步
+    return this.runPreflight(record).then((preflight) => ({ plan: store.plans.getPlan(record.id) ?? record, preflight }));
+  }
+
+  /**
+   * 查一次并记下结果。没问题时先排自动确认、再发预检事件：渠道收到事件就发卡片，卡片上要写对「马上开始」还是「待确认」。
+   */
+  private async runPreflight(plan: PlanRecord): Promise<PlanPreflightRecord> {
+    const { status, issues } = await checkPlan(this.deps.store, plan, this.deps.log);
+    const { record, events } = this.deps.store.plans.setPreflight(plan.id, status, issues);
+    if (status !== 'issues') this.maybeScheduleAutoConfirm(this.deps.store.plans.getPlan(plan.id) ?? plan);
     this.deps.publish(events);
-    return this.maybeScheduleAutoConfirm(record);
+    return record;
+  }
+
+  /**
+   * 开工预检有问题时你的回答：重新检查（提交后）；不需要这些文件照常开工；这个任务改用共享当前分支（只在节点开工前、
+   * 项目用独立 worktree 时）。后两个记下谁在哪一端选的，然后确认计划；确认的权限由调用方先按远程审批等级核对。
+   */
+  async resolvePreflight(planId: string, expectedVersion: number, action: PreflightAction, via: Via = 'desktop'): Promise<PlanPreflightRecord> {
+    const { store } = this.deps;
+    const plan = store.plans.getPlan(planId);
+    const preflight = store.plans.preflight(planId);
+    if (!plan || !preflight) throw new CodedError('not_found', '计划不存在或没有开工预检');
+    if (plan.version !== expectedVersion || plan.status !== 'proposed') throw new CodedError('conflict', '计划已被修改或已处理，请刷新');
+    if (preflight.status !== 'issues' || preflight.choice) throw new CodedError('conflict', '开工预检没有要你选的了');
+    if (action === 'recheck') {
+      return this.runPreflight(plan);
+    }
+    if (action === 'shared') {
+      const task = store.tasks.getTask(plan.taskId)!;
+      if (task.status !== 'draft') throw new CodedError('bad_request', '这个任务的节点已经开工，不能再改它的工作区方式');
+      if (modeOf(store, task) === 'current') throw new CodedError('bad_request', '这个任务已经在共享当前分支上');
+    }
+    const { record, events } = store.plans.choosePreflight(planId, action, via);
+    this.deps.publish(events);
+    await this.confirm(planId, expectedVersion, undefined, via);
+    return record;
   }
 
   /**
@@ -122,6 +173,7 @@ export class PlanService {
     const { store } = this.deps;
     const task = store.tasks.getTask(plan.taskId);
     const workspace = task && store.tasks.getWorkspace(task.workspaceId);
+    if (blocking(store.plans.preflight(plan.id))) return false;
     return !!workspace && workspace.autoPolicy.autoConfirmSimplePlans && plan.status === 'proposed' && isSimplePlan(store.plans.nodes(plan.id), task!.status === 'draft');
   }
 
@@ -183,9 +235,12 @@ export class PlanService {
     const task = store.tasks.getTask(plan.taskId)!;
     if (task.stopRequestedAt) throw new CodedError('conflict', '这个任务已经叫停，计划不能再确认');
     this.assertEnabled(task.workspaceId, store.plans.nodes(planId));
-    this.assertSameWorkspace(task.workspaceId, store.plans.nodes(planId));
-    // 当前工作区方式：大家都在项目目录里，不建任务集成分支、不合并
-    const current = store.tasks.getWorkspace(task.workspaceId)?.workspaceMode === 'current';
+    const preflight = await this.preflightGate(plan);
+    // 选了「这个任务改用共享当前分支」：按确认后的方式核对和建分支（方式由确认写进任务）
+    const effective: TaskModeSource = preflight?.choice === 'shared' && task.status === 'draft' ? { ...task, workspaceMode: 'current' } : task;
+    this.assertSameWorkspace(effective, store.plans.nodes(planId));
+    // 共享当前工作区：大家都在项目目录里，不建任务集成分支、不合并
+    const current = modeOf(store, effective) === 'current';
     if (this.deps.integration && task.status === 'draft' && !current) await this.deps.integration.ensureBranch(task);
     const { record, events } = store.plans.confirm(planId, expectedVersion, note?.trim() || null, via);
     // 第一次确认时记下你的原话（含这次确认写的意见），之后审阅和测试按它验收（AU-00）
@@ -197,6 +252,18 @@ export class PlanService {
       this.deps.scheduler.advance(task.id);
       this.deps.publish(store.transaction(() => settleTask(store, task.id)));
     }
+  }
+
+  /**
+   * 确认前核对开工预检：还在查就请你稍等；查出了问题而你还没选，先重新查一次（你可能已经提交了），还有问题就不确认、说明怎么选。
+   */
+  private async preflightGate(plan: PlanRecord): Promise<PlanPreflightRecord | undefined> {
+    const preflight = this.deps.store.plans.preflight(plan.id);
+    if (!blocking(preflight)) return preflight;
+    if (preflight!.status === 'pending') throw new CodedError('conflict', '开工预检还没查完，请稍等再确认');
+    const again = await this.runPreflight(plan);
+    if (again.status !== 'issues') return again;
+    throw new CodedError('conflict', [...preflightLines(again.issues), PREFLIGHT_CHOICES].join('\n'));
   }
 
   /** 确认前改一个节点：先在副本上校验整份计划，通过才写入。 */

@@ -80,6 +80,8 @@ export interface TaskRecord {
   stopRequestedBy: string | null;
   /** 在哪个对话里叫停的（重启后的说明发回这里）；桌面按钮等没有对话的为 null。 */
   stopSessionId: string | null;
+  /** 这个任务自己的工作区方式（AU-00 开工预检里选「改用共享当前分支」时为 current）；null 跟项目设置走。 */
+  workspaceMode: 'current' | 'worktree' | null;
   version: number;
   createdAt: string;
   updatedAt: string;

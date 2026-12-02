@@ -206,7 +206,7 @@ async function confirmPlan(service: Service, nodes: { key: string; dependsOn?: s
   const ws = service.store.tasks.ensureWorkspace('repo', repo);
   const coord = service.store.tasks.createTask({ workspaceId: ws.id, title: 'c', goal: 'g', role: 'coordinator', checkCommand: null, checkConfirmed: false, idempotencyKey: `c-${Math.random()}` }).record;
   const proposer = service.store.runs.createRun({ subtaskId: coord.subtask.id, sessionId: coord.session.id, runtime: 'claude' }).record;
-  const plan = service.plans.propose(proposer.id, {
+  const { plan } = await service.plans.propose(proposer.id, {
     title: '记住我',
     goal: '加记住我',
     nodes: nodes.map((n) => ({ key: n.key, role: 'developer', title: n.key, goal: `做 ${n.key}`, paths: [], dependsOn: n.dependsOn ?? [], ...(n.check ? { check: n.check } : {}) })),

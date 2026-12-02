@@ -3,10 +3,10 @@
  * 按角色跳过审阅与自动处理记录单。执行器是两个模拟（codex、claude），由测试决定每次 Run 何时结束；审阅 Run 自动交「通过」。
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IntegrationService, McpGateway, PlanService, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService } from '@paldock/application';
+import { IntegrationService, McpGateway, PlanConfirmIntent, PlanService, preflightReply, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService } from '@paldock/application';
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -140,8 +140,8 @@ afterEach(async () => {
 
 type NodeArg = { key: string; role?: string; goal?: string; dependsOn?: string[]; paths?: string[]; check?: { executable: string; args: string[] } };
 const nodesOf = (list: NodeArg[]) => list.map((n) => ({ role: 'developer', title: n.key, goal: n.goal ?? `做 ${n.key}`, paths: n.paths ?? [], dependsOn: n.dependsOn ?? [], ...n }));
-const propose = (list: NodeArg[], taskId?: string) =>
-  plans.propose(proposerRunId, { title: '记住我', goal: '加记住我', nodes: nodesOf(list), ...(taskId ? { taskId } : {}) });
+const propose = async (list: NodeArg[], taskId?: string) =>
+  (await plans.propose(proposerRunId, { title: '记住我', goal: '加记住我', nodes: nodesOf(list), ...(taskId ? { taskId } : {}) })).plan;
 const version = (planId: string) => store.plans.getPlan(planId)!.version;
 
 async function until<T>(read: () => T, ok: (value: T) => boolean, what: string): Promise<T> {
@@ -160,7 +160,7 @@ const PASS = { executable: process.execPath, args: ['-e', 'process.exit(0)'] };
 describe('P3 计划确认与自动处理记录', () => {
   it('确认前改执行器、检查命令、删节点；详情里显示实际执行器；确认后按改过的执行', async () => {
     await setup();
-    const plan = propose([{ key: 'a' }, { key: 'b' }, { key: 'c', dependsOn: ['a'] }]);
+    const plan = await propose([{ key: 'a' }, { key: 'b' }, { key: 'c', dependsOn: ['a'] }]);
     let detail = tasks.getTask(plan.taskId).plan!;
     expect(detail.actions).toEqual({ confirm: true, reject: true, edit: true });
     // 开发助手默认用 claude（出厂设置）
@@ -200,7 +200,7 @@ describe('P3 计划确认与自动处理记录', () => {
 
   it('运行中确认新一版：没变的沿用结论，改了的中断并重新执行，删掉的取消，新增的按依赖开始', async () => {
     await setup();
-    const first = propose([{ key: 'a' }, { key: 'b', dependsOn: ['a'] }, { key: 'x' }]);
+    const first = await propose([{ key: 'a' }, { key: 'b', dependsOn: ['a'] }, { key: 'x' }]);
     await plans.confirm(first.id, version(first.id));
     const taskId = first.taskId;
     (await started('a')).succeed({ 'a.txt': 'a' });
@@ -210,7 +210,7 @@ describe('P3 计划确认与自动处理记录', () => {
     const before = { b: node(taskId, 'b').id, x: node(taskId, 'x').id, a: node(taskId, 'a').id };
 
     // 第 2 版：b 换了目标，x 删掉，新增 c 依赖 b
-    const second = propose([{ key: 'a' }, { key: 'b', dependsOn: ['a'], goal: '换个做法' }, { key: 'c', dependsOn: ['b'] }], taskId);
+    const second = await propose([{ key: 'a' }, { key: 'b', dependsOn: ['a'], goal: '换个做法' }, { key: 'c', dependsOn: ['b'] }], taskId);
     const detail = tasks.getTask(taskId).plan!;
     expect(detail).toMatchObject({ plan: { revision: 2, status: 'proposed' }, confirmedRevision: 1, actions: { confirm: true } });
     await plans.confirm(second.id, version(second.id), '按新的来');
@@ -238,7 +238,7 @@ describe('P3 计划确认与自动处理记录', () => {
     await setup();
     const ws = store.tasks.getWorkspace(workspaceId)!;
     tasks.setAutoPolicy(ws.id, ws.version, { skipReviewRoles: ['docs'] });
-    const plan = propose([
+    const plan = await propose([
       { key: 'doc', role: 'docs', paths: ['docs'] },
       { key: 'dev', role: 'developer' },
     ]);
@@ -262,7 +262,7 @@ describe('P3 计划确认与自动处理记录', () => {
     expect(decisions[0]!.reason).toBe('审阅助手通过：看过了');
 
     // 越界时不跳过：交给人
-    const second = propose([{ key: 'doc2', role: 'docs', paths: ['docs'] }]);
+    const second = await propose([{ key: 'doc2', role: 'docs', paths: ['docs'] }]);
     await plans.confirm(second.id, version(second.id));
     (await started('doc2')).succeed({ 'outside.txt': 'x' });
     await until(() => node(second.taskId, 'doc2').gateStage, (s) => s === 'human', '交给人');
@@ -283,7 +283,7 @@ describe('P3 计划确认与自动处理记录', () => {
     it('新任务、1 个节点、不带检查命令：过一会儿自动确认并记一条；对话页的计划卡片里能看到', async () => {
       await setup();
       quick(50);
-      const plan = propose([{ key: 'a' }]);
+      const plan = await propose([{ key: 'a' }]);
       expect(plan.autoConfirmAt).not.toBeNull();
       const sessionId = store.runs.getRun(proposerRunId)!.sessionId!;
       expect(tasks.sessionPlans(sessionId).map((p) => [p.plan.id, p.plan.status, p.actions.confirm])).toEqual([[plan.id, 'proposed', true]]);
@@ -297,9 +297,9 @@ describe('P3 计划确认与自动处理记录', () => {
     it('两个节点、带检查命令、确认前加了检查命令、运行中提的新一版：都不自动确认', async () => {
       await setup();
       quick(30);
-      const two = propose([{ key: 'a' }, { key: 'b', dependsOn: ['a'] }]);
-      const checked = propose([{ key: 'c', check: PASS }]);
-      const edited = propose([{ key: 'e' }]);
+      const two = await propose([{ key: 'a' }, { key: 'b', dependsOn: ['a'] }]);
+      const checked = await propose([{ key: 'c', check: PASS }]);
+      const edited = await propose([{ key: 'e' }]);
       expect([two.autoConfirmAt, checked.autoConfirmAt]).toEqual([null, null]);
       expect(edited.autoConfirmAt).not.toBeNull();
       plans.editNode(edited.id, version(edited.id), { kind: 'check', nodeKey: 'e', check: PASS });
@@ -308,7 +308,7 @@ describe('P3 计划确认与自动处理记录', () => {
       expect([two, checked, edited].map((p) => store.plans.getPlan(p.id)!.status)).toEqual(['proposed', 'proposed', 'proposed']);
 
       await plans.confirm(two.id, version(two.id));
-      const revision = propose([{ key: 'a' }], two.taskId);
+      const revision = await propose([{ key: 'a' }], two.taskId);
       expect(revision.autoConfirmAt).toBeNull();
       expect(decisions()).toEqual([]);
     });
@@ -319,7 +319,7 @@ describe('P3 计划确认与自动处理记录', () => {
       const ws = store.tasks.getWorkspace(workspaceId)!;
       tasks.setAutoPolicy(ws.id, ws.version, { autoConfirmSimplePlans: false });
       expect(store.tasks.getWorkspace(workspaceId)!.autoPolicy).toEqual({ skipReviewRoles: [], autoConfirmSimplePlans: false });
-      const plan = propose([{ key: 'a' }]);
+      const plan = await propose([{ key: 'a' }]);
       expect(plan.autoConfirmAt).toBeNull();
       await new Promise((r) => setTimeout(r, 100));
       expect(store.plans.getPlan(plan.id)!.status).toBe('proposed');
@@ -328,7 +328,7 @@ describe('P3 计划确认与自动处理记录', () => {
     it('撤回：计划留在待确认、记一条，之后不再自动确认；已确认的不能撤回', async () => {
       await setup();
       quick(200);
-      const plan = propose([{ key: 'a' }]);
+      const plan = await propose([{ key: 'a' }]);
       plans.withdrawAutoConfirm(plan.id, version(plan.id));
       expect(store.plans.getPlan(plan.id)).toMatchObject({ status: 'proposed', autoConfirmAt: null });
       await new Promise((r) => setTimeout(r, 300));
@@ -344,12 +344,141 @@ describe('P3 计划确认与自动处理记录', () => {
     it('重启后：排定了、还没到点的重新排上，过了点的马上确认', async () => {
       await setup();
       quick(60_000);
-      const plan = propose([{ key: 'a' }]);
+      const plan = await propose([{ key: 'a' }]);
       plans.stop();
       // 新的服务实例，时间已经过了排定的点
       quick(60_000, () => Date.now() + 120_000).start();
       await until(() => store.plans.getPlan(plan.id)!.status, (s) => s === 'confirmed', '重启后自动确认');
       expect(decisions()).toEqual([{ kind: 'plan_auto_confirmed', plan_id: plan.id }]);
     });
+  });
+});
+
+describe('AU-00：开工预检', () => {
+  const repo = () => store.tasks.getWorkspace(workspaceId)!.rootPath;
+  const commitAll = (message: string) => {
+    git(repo(), 'add', '-A');
+    git(repo(), '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', message);
+  };
+  const untrackedTree = () => {
+    mkdirSync(join(repo(), 'tools'));
+    writeFileSync(join(repo(), 'tools', 'tree.cjs'), 'setInterval(() => {}, 1000);\n');
+  };
+  const submit = (run: FakeRun, goalMet: boolean, summary: string) =>
+    gateway.call(gateway.authenticate(run.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!, 'submit_result', { summary, goalMet });
+
+  it('tree.cjs 重演：脚本没提交、任务用独立工作树 → 派单前就问，不建子任务；直接确认被拦下并说明；提交后重新检查就能开工', async () => {
+    await setup();
+    untrackedTree();
+    const plan = await propose([{ key: 'a', goal: '用 node 运行 tree.cjs 并让它一直运行' }]);
+    expect(store.plans.preflight(plan.id)).toMatchObject({ status: 'issues', issues: [{ path: 'tools/tree.cjs', problem: 'untracked' }], choice: null });
+    expect(store.tasks.listSubtasks(plan.taskId)).toEqual([]);
+    const detail = tasks.sessionPlans(store.runs.getRun(proposerRunId)!.sessionId!)[0]!;
+    expect(detail).toMatchObject({ preflight: { status: 'issues' }, canShare: true, sharedOverride: false });
+
+    await expect(plans.confirm(plan.id, version(plan.id))).rejects.toThrow(/tools\/tree\.cjs：没有提交进仓库[\s\S]*重新检查/);
+    expect(store.tasks.listSubtasks(plan.taskId)).toEqual([]);
+
+    commitAll('加 tree.cjs');
+    expect(await plans.resolvePreflight(plan.id, version(plan.id), 'recheck')).toMatchObject({ status: 'clear', issues: [] });
+    await plans.confirm(plan.id, version(plan.id));
+    const run = await started('a');
+    expect(realpathSync(run.request.cwd)).not.toBe(realpathSync(repo()));
+    expect(existsSync(join(run.request.cwd, 'tools', 'tree.cjs'))).toBe(true);
+    run.succeed();
+  });
+
+  it('跟踪了但有没提交的改动也问；被忽略的问，能重建的产物（node_modules）不问；没提到的不管；都在项目目录里干活时不查', async () => {
+    await setup();
+    writeFileSync(join(repo(), '.gitignore'), 'node_modules/\nprivate/\n');
+    commitAll('忽略规则');
+    writeFileSync(join(repo(), 'README.md'), '# 改过\n');
+    mkdirSync(join(repo(), 'node_modules', 'left-pad'), { recursive: true });
+    writeFileSync(join(repo(), 'node_modules', 'left-pad', 'index.js'), '\n');
+    mkdirSync(join(repo(), 'private'));
+    writeFileSync(join(repo(), 'private', 'key.txt'), 'k\n');
+    writeFileSync(join(repo(), 'other.txt'), '没人提到\n');
+    const goal = '按 README.md 改；依赖在 node_modules/left-pad，密钥在 private/key.txt';
+    const plan = await propose([{ key: 'a', goal, paths: ['src'] }]);
+    expect(store.plans.preflight(plan.id)!.issues).toEqual([
+      { path: 'README.md', problem: 'uncommitted' },
+      { path: 'private', problem: 'ignored' },
+    ]);
+    plans.reject(plan.id, version(plan.id));
+
+    const ws = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setWorkspaceMode(workspaceId, ws.version, 'current');
+    const shared = await propose([{ key: 'b', goal }]);
+    expect(store.plans.preflight(shared.id)).toMatchObject({ status: 'skipped', issues: [] });
+  });
+
+  it('不需要这些文件，照常开工：记下谁在哪一端选的再确认；开发如实说没做到 → 未达成，任务不算完成', async () => {
+    await setup();
+    untrackedTree();
+    const plan = await propose([{ key: 'a', goal: '用 node 运行 tools/tree.cjs' }]);
+    await plans.resolvePreflight(plan.id, version(plan.id), 'ignore', 'feishu');
+    expect(store.plans.preflight(plan.id)).toMatchObject({ status: 'issues', choice: 'ignore', chosenVia: 'feishu' });
+    expect(store.plans.getPlan(plan.id)).toMatchObject({ status: 'confirmed', decidedVia: 'feishu' });
+    // 选过一次就不能再选
+    await expect(plans.resolvePreflight(plan.id, version(plan.id), 'shared')).rejects.toThrow(/已处理|没有要你选/);
+
+    const run = await started('a');
+    expect(existsSync(join(run.request.cwd, 'tools', 'tree.cjs'))).toBe(false);
+    submit(run, false, '工作树里没有 tools/tree.cjs，进程起不来');
+    run.succeed();
+    await until(() => node(plan.taskId, 'a'), (s) => s.gateStage === 'human', '交给你');
+    expect(node(plan.taskId, 'a').outcome).toBe('unmet');
+    expect(store.tasks.getTask(plan.taskId)!.status).not.toBe('succeeded');
+  });
+
+  it('这个任务改用共享当前分支：只改这个任务，在项目目录里干活、不建 worktree；同项目里别的任务照样用独立 worktree；开工后不能再改', async () => {
+    await setup();
+    untrackedTree();
+    const plan = await propose([{ key: 'a', goal: '用 node 运行 tools/tree.cjs' }]);
+    await plans.resolvePreflight(plan.id, version(plan.id), 'shared');
+    expect(store.tasks.getTask(plan.taskId)!.workspaceMode).toBe('current');
+    expect(store.tasks.getWorkspace(workspaceId)!.workspaceMode).toBe('worktree');
+    const run = await started('a');
+    expect(realpathSync(run.request.cwd)).toBe(realpathSync(repo()));
+    expect(store.grants.ofRun(run.request.runId)?.workspaceMode).toBe('current');
+    const detail = tasks.sessionPlans(store.runs.getRun(proposerRunId)!.sessionId!).find((p) => p.plan.id === plan.id)!;
+    expect(detail).toMatchObject({ sharedOverride: true, canShare: false, preflight: { choice: 'shared' } });
+
+    // 同一个项目里没选的任务：独立 worktree
+    const other = await propose([{ key: 'o', goal: '改 docs' }]);
+    expect(store.plans.preflight(other.id)!.status).toBe('clear');
+    await plans.confirm(other.id, version(other.id));
+    const otherRun = await started('o');
+    expect(realpathSync(otherRun.request.cwd)).not.toBe(realpathSync(repo()));
+    expect(store.tasks.getTask(other.taskId)!.workspaceMode).toBeNull();
+
+    // 运行中的任务提新一版又碰到没提交的文件：不能再改它的工作区方式
+    writeFileSync(join(repo(), 'notes.md'), '没提交\n');
+    const revision = await propose([{ key: 'o', goal: '改 docs，参考 notes.md' }], other.taskId);
+    expect(store.plans.preflight(revision.id)!.status).toBe('issues');
+    await expect(plans.resolvePreflight(revision.id, version(revision.id), 'shared')).rejects.toThrow(/已经开工/);
+    run.succeed();
+    otherRun.succeed();
+  });
+
+  it('文字回答卡片上的选项：「照常开工」确认、「放弃」退回；没有在等你选的预检时照常交给协调助手', async () => {
+    await setup();
+    untrackedTree();
+    const sessionId = store.runs.getRun(proposerRunId)!.sessionId!;
+    const intent = new PlanConfirmIntent({ store, plans: () => plans, publish: () => {}, log: (m) => logs.push(m) });
+    const first = await propose([{ key: 'a', goal: '运行 tools/tree.cjs' }]);
+    expect(intent.intercept(sessionId, '放弃', null, 'desktop')).toMatchObject({ handled: true });
+    expect(store.plans.getPlan(first.id)!.status).toBe('rejected');
+
+    const second = await propose([{ key: 'a', goal: '运行 tools/tree.cjs' }], first.taskId);
+    expect(intent.intercept(sessionId, '照常开工。', null, 'desktop')).toMatchObject({ handled: true });
+    await until(() => store.plans.getPlan(second.id)!.status, (s) => s === 'confirmed', '文字照常开工');
+    expect(store.plans.preflight(second.id)).toMatchObject({ choice: 'ignore', chosenVia: 'desktop' });
+    expect(intent.intercept(sessionId, '照常开工', null, 'desktop')).toEqual({ handled: false });
+    expect(preflightReply('不需要这些文件，照常开工')).toBe('ignore');
+    expect(preflightReply('改用共享当前分支')).toBe('shared');
+    expect(preflightReply('我提交了，重新检查')).toBe('recheck');
+    expect(preflightReply('照常开工，但先改 README')).toBeUndefined();
+    (await started('a')).succeed();
   });
 });

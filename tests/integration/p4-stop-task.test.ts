@@ -235,7 +235,7 @@ async function startDeveloper(turnNo: number, title = '开发贪吃蛇'): Promis
   const before = runtime.runs.filter((r) => !isCoordinatorRun(r)).length;
   say(title);
   const turn = await coordinatorTurn(turnNo);
-  const { planId, taskId } = tools(turn).call('propose_plan', { title, goal: 'g', nodes: [{ key: 'd', role: 'developer', title, goal: '写代码' }] }) as { planId: string; taskId: string };
+  const { planId, taskId } = await tools(turn).call('propose_plan', { title, goal: 'g', nodes: [{ key: 'd', role: 'developer', title, goal: '写代码' }] }) as { planId: string; taskId: string };
   turn.succeed('计划已提出');
   await plans.confirm(planId, store.plans.getPlan(planId)!.version);
   const dev = await until(() => runtime.runs.filter((r) => !isCoordinatorRun(r))[before], (r) => r !== undefined, '开发助手开始');
@@ -287,7 +287,7 @@ describe('文字确认计划（2026-11-27 实测问题 3）', () => {
       { key: 'd', role: 'developer', title: '开发', goal: '写代码' },
       { key: 't', role: 'tester', title: '测试', goal: '跑测试', dependsOn: ['d'] },
     ];
-    const { planId, taskId } = tools(turn).call('propose_plan', { title: '贪吃蛇', goal: 'g', nodes }) as { planId: string; taskId: string };
+    const { planId, taskId } = await tools(turn).call('propose_plan', { title: '贪吃蛇', goal: 'g', nodes }) as { planId: string; taskId: string };
     turn.succeed('计划在上面，确认后开始');
     await until(() => store.coordinator.runningWake(main.sessionId), (w) => w === undefined, '这一轮结束');
 
@@ -471,7 +471,7 @@ describe('停止任务', () => {
     await setup();
     say('开发贪吃蛇');
     const turn = await coordinatorTurn(1);
-    const { planId, taskId } = tools(turn).call('propose_plan', { title: '开发贪吃蛇', goal: 'g', nodes: [{ key: 'd', role: 'developer', title: '开发贪吃蛇', goal: '写代码' }] }) as { planId: string; taskId: string };
+    const { planId, taskId } = await tools(turn).call('propose_plan', { title: '开发贪吃蛇', goal: 'g', nodes: [{ key: 'd', role: 'developer', title: '开发贪吃蛇', goal: '写代码' }] }) as { planId: string; taskId: string };
     turn.succeed('计划已提出');
     let release!: () => void;
     runtime.startGate = new Promise((r) => (release = r));
@@ -542,7 +542,7 @@ describe('停止任务', () => {
     const other = store.coordinator.createMainSession(workspaceId, '另一个会话').record;
     const otherRun = store.runs.createRun({ subtaskId: other.subtaskId, sessionId: other.sessionId, runtime: 'claude' }).record.id;
     const caller = gateway.authenticate(gateway.issue(otherRun, 'coordinator', 60_000))!;
-    const { planId, taskId } = gateway.call(caller, 'propose_plan', { title: '别人的任务', goal: 'g', nodes: [{ key: 'd', role: 'developer', title: '别人的任务', goal: '写代码' }] }) as { planId: string; taskId: string };
+    const { planId, taskId } = await gateway.call(caller, 'propose_plan', { title: '别人的任务', goal: 'g', nodes: [{ key: 'd', role: 'developer', title: '别人的任务', goal: '写代码' }] }) as { planId: string; taskId: string };
     await plans.confirm(planId, store.plans.getPlan(planId)!.version);
     const dev = await until(() => runtime.runs.find((r) => !isCoordinatorRun(r)), (r) => r !== undefined, '开发助手开始');
 

@@ -93,7 +93,7 @@ async function setup(mode: 'current' | 'worktree') {
   const main: MainSessionRecord = store.coordinator.createMainSession(ws.id, '主会话').record;
   const coordinatorRun = store.runs.createRun({ subtaskId: store.tasks.getSubtaskOfTask(main.taskId)!.id, sessionId: main.sessionId, runtime: 'claude' }).record.id;
   const caller = gateway.authenticate(gateway.issue(coordinatorRun, 'coordinator', 60_000))!;
-  const { planId } = gateway.call(caller, 'propose_plan', { title: '改代码', goal: 'g', nodes: [{ key: 'd', role: 'developer', title: '改', goal: '改代码' }] }) as { planId: string };
+  const { planId } = await gateway.call(caller, 'propose_plan', { title: '改代码', goal: 'g', nodes: [{ key: 'd', role: 'developer', title: '改', goal: '改代码' }] }) as { planId: string };
   await plans.confirm(planId, store.plans.getPlan(planId)!.version);
   const deadline = Date.now() + 10_000;
   while (!runtime.runs[0] && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));

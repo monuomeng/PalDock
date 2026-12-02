@@ -515,7 +515,7 @@ describe('P3 外部消息进主会话', () => {
     leaveDesk();
     adapter.say('wang', '加一个 b.txt');
     const run = await coordRun(1);
-    const { planId, taskId } = run.call('propose_plan', { title: '加 b.txt', goal: 'g', nodes: [{ key: 'b', role: 'developer', title: '写 b', goal: '写 b.txt' }] }) as { planId: string; taskId: string };
+    const { planId, taskId } = await run.call('propose_plan', { title: '加 b.txt', goal: 'g', nodes: [{ key: 'b', role: 'developer', title: '写 b', goal: '写 b.txt' }] }) as { planId: string; taskId: string };
     const question = await ask(run, '文件名就叫 b.txt 吗？');
     run.succeed('计划已提，问了一个问题');
     await idle();
@@ -544,7 +544,7 @@ describe('P3 外部消息进主会话', () => {
     store.messages.append(desk.sessionId, 'user', '加一个 c.txt');
     const deskRun = store.runs.createRun({ subtaskId: desk.subtaskId, sessionId: desk.sessionId, runtime: 'claude' }).record.id;
     const caller = gatewayOf().authenticate(gatewayOf().issue(deskRun, 'coordinator', 60_000))!;
-    const { planId, taskId } = gatewayOf().call(caller, 'propose_plan', { title: '加 c.txt', goal: 'g', nodes: [{ key: 'c', role: 'developer', title: '写 c', goal: '写 c.txt' }] }) as { planId: string; taskId: string };
+    const { planId, taskId } = await gatewayOf().call(caller, 'propose_plan', { title: '加 c.txt', goal: 'g', nodes: [{ key: 'c', role: 'developer', title: '写 c', goal: '写 c.txt' }] }) as { planId: string; taskId: string };
     await plans.confirm(planId, store.plans.getPlan(planId)!.version);
     const dev = await until(() => runtime.of('写 c')[0], (r) => r !== undefined, '开发开始');
     const sessionsBefore = store.coordinator.mainSessions(workspaceId).length;
@@ -568,7 +568,7 @@ describe('P3 外部消息进主会话', () => {
   it('外部发起的任务做完后，协调助手的汇总发回发起的单聊', async () => {
     adapter.say('wang', '加一个 a.txt');
     const run = await coordRun(1);
-    const { planId, taskId } = run.call('propose_plan', {
+    const { planId, taskId } = await run.call('propose_plan', {
       title: '加 a.txt',
       goal: '加一个 a.txt',
       nodes: [{ key: 'a', role: 'developer', title: '写 a', goal: '写 a.txt' }],
@@ -591,7 +591,7 @@ describe('P3 外部消息进主会话', () => {
     store.tasks.setAutoPolicy(workspaceId, ws.version, { ...ws.autoPolicy, autoConfirmSimplePlans: true });
     adapter.say('wang', '帮我跑一下开发服务器');
     const run = await coordRun(1);
-    const proposed = run.call('propose_plan', { title: '跑开发服务器', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '启动并保持运行', goal: '启动' }] }) as { planId: string; next: string };
+    const proposed = await run.call('propose_plan', { title: '跑开发服务器', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '启动并保持运行', goal: '启动' }] }) as { planId: string; next: string };
     // 工具结果告诉协调助手会自动确认，不让它叫你去确认
     expect(proposed.next).toContain('会自动确认并开始执行');
     // 和协调助手说的「无需手动确认」一致：标题「马上开始」，按钮「现在开始 / 退回」
@@ -617,7 +617,7 @@ describe('P3 外部消息进主会话', () => {
   it('2026-12-02 飞书复测：节点被 PalDock 拒绝、交给你处理时，PalDock 自己问一次（原因和可选做法原样、带「回复这个问题」），协调助手那一轮不再另说', async () => {
     adapter.say('wang', '帮我跑 tools/tree.cjs');
     const run = await coordRun(1);
-    const { planId } = run.call('propose_plan', { title: '跑 tree', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '启动脚本', goal: '启动' }] }) as { planId: string };
+    const { planId } = await run.call('propose_plan', { title: '跑 tree', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '启动脚本', goal: '启动' }] }) as { planId: string };
     run.succeed('计划已提出');
     await idle();
     await plans.confirm(planId, store.plans.getPlan(planId)!.version);
@@ -662,7 +662,7 @@ describe('P3 外部消息进主会话', () => {
     leaveDesk();
     adapter.say('wang', '开始吧');
     const run = await coordRun(1);
-    const simple = run.call('propose_plan', { title: '简单计划', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '写 a', goal: '写 a' }] }) as { planId: string };
+    const simple = await run.call('propose_plan', { title: '简单计划', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '写 a', goal: '写 a' }] }) as { planId: string };
     // 简单计划默认会自动确认：卡片写「马上开始」，按钮「现在开始」（2026-12-02）
     const card = await cardTitled(/^计划马上开始 · 简单计划/);
     expect(card.lines).toEqual(expect.arrayContaining(['· 写 a（developer · claude）', '改执行器、检查命令或删节点请到电脑上；这里可以现在开始，或退回拦下。']));
@@ -672,7 +672,7 @@ describe('P3 外部消息进主会话', () => {
     await cardTitled(/^计划已确认 · /);
 
     // 带检查命令：L1（默认）只提醒，没有确认按钮
-    const checked = run.call('propose_plan', {
+    const checked = await run.call('propose_plan', {
       title: '带检查',
       goal: 'g',
       nodes: [{ key: 'b', role: 'developer', title: '写 b', goal: '写 b', check: { executable: 'pnpm', args: ['test'] } }],
@@ -685,7 +685,7 @@ describe('P3 外部消息进主会话', () => {
     // L2 时有按钮；点之前改回 L1：按当前等级拒绝
     let ws = store.tasks.getWorkspace(workspaceId)!;
     ws = store.tasks.setRemoteApprovalLevel(ws.id, ws.version, 'L2').record;
-    const third = run.call('propose_plan', {
+    const third = await run.call('propose_plan', {
       title: '第三个',
       goal: 'g',
       nodes: [{ key: 'c', role: 'developer', title: '写 c', goal: '写 c', check: { executable: 'pnpm', args: ['lint'] } }],
@@ -698,6 +698,32 @@ describe('P3 外部消息进主会话', () => {
     expect(refused.lines.join('')).toContain('只能在电脑上确认');
     expect(store.plans.getPlan(third.planId)!.status).toBe('proposed');
     run.succeed('提了三个计划');
+    await idle();
+  });
+
+  it('AU-00：开工预检在飞书上——问题和选项在同一张计划卡片上，不另发编号说明；点「重新检查」原卡片换上新结果；点「照常开工」确认并记下来自飞书', async () => {
+    leaveDesk();
+    mkdirSync(join(repo, 'tools'), { recursive: true });
+    writeFileSync(join(repo, 'tools', 'tree.cjs'), 'setInterval(() => {}, 1000);\n');
+    adapter.say('wang', '让 tools/tree.cjs 一直运行');
+    const run = await coordRun(1);
+    const from = adapter.cards().length;
+    const { planId } = await run.call('propose_plan', { title: '跑 tree', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '启动脚本', goal: '用 node 运行 tools/tree.cjs' }] }) as { planId: string };
+    const card = await cardTitled(/^计划开工前要你选 · 跑 tree/, from);
+    expect(card.lines).toEqual(expect.arrayContaining(['· tools/tree.cjs：没有提交进仓库', expect.stringContaining('「照常开工」')]));
+    expect(card.buttons.map((b) => b.label)).toEqual(['重新检查', '照常开工', '改用共享当前分支', '放弃']);
+    const planCards = () => adapter.cards().slice(from).filter((c) => /跑 tree/.test(c.title));
+    expect(planCards()).toHaveLength(1);
+
+    adapter.click('wang', card.buttons[0]!.token);
+    await until(planCards, (cards) => cards.length === 2, '重新检查后更新卡片');
+    const again = planCards()[1]!;
+    expect(again.title).toMatch(/^计划开工前要你选/);
+    adapter.click('wang', again.buttons.find((b) => b.label === '照常开工')!.token);
+    await until(() => store.plans.getPlan(planId)!.status, (s) => s === 'confirmed', '飞书上照常开工');
+    expect(store.plans.preflight(planId)).toMatchObject({ choice: 'ignore', chosenVia: 'feishu' });
+    expect(store.plans.getPlan(planId)!.decidedVia).toBe('feishu');
+    run.succeed('计划已提');
     await idle();
   });
 
@@ -809,7 +835,7 @@ describe('P3 外部消息进主会话', () => {
       { key: 'a', role: 'developer', title: '启动脚本', goal: '启动；缺少脚本就报告原因' },
       { key: 't', role: 'tester', title: '验证运行', goal: '看进程在不在', dependsOn: ['a'] },
     ];
-    const { planId } = second.call('propose_plan', { title: '跑 tree', goal: '启动 tree.cjs（缺少脚本就报告原因）', nodes }) as { planId: string };
+    const { planId } = await second.call('propose_plan', { title: '跑 tree', goal: '启动 tree.cjs（缺少脚本就报告原因）', nodes }) as { planId: string };
     second.succeed('计划已提出');
     await idle();
     await plans.confirm(planId, store.plans.getPlan(planId)!.version, '要一直开着');

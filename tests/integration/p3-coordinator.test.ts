@@ -182,7 +182,7 @@ describe('协调助手主会话', () => {
     // 角色说明只在新开会话时作为 instructions 给一次，不混在每一轮的提示词里
     expect(first.request.instructions).toContain('你只读');
     expect(first.request.prompt).not.toContain('你只读');
-    const planned = first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [node] }) as { taskId: string; planId: string };
+    const planned = await first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [node] }) as { taskId: string; planId: string };
     expect(store.plans.getPlan(planned.planId)?.proposedByRunId).toBe(first.request.runId);
     first.reply('已经拆成一个开发子任务，请在任务详情里确认计划。');
     await waitIdle();
@@ -236,12 +236,12 @@ describe('协调助手主会话', () => {
     await setup({ eventWakeMinIntervalMs: 400, eventWakesPerDay: 2 });
     say('开始');
     const first = await nthRun(1);
-    const { taskId, planId } = first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [node] }) as { taskId: string; planId: string };
+    const { taskId, planId } = await first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [node] }) as { taskId: string; planId: string };
     first.reply('计划已提');
     await waitIdle();
 
     const reject = (id: string, note: string) => plans.reject(id, store.plans.getPlan(id)!.version, note);
-    const repropose = () => plans.propose(first.request.runId, { taskId, title: '记住我', goal: '加记住我', nodes: [{ ...node, paths: [], dependsOn: [] }] }).id;
+    const repropose = async () => (await plans.propose(first.request.runId, { taskId, title: '记住我', goal: '加记住我', nodes: [{ ...node, paths: [], dependsOn: [] }] })).plan.id;
     reject(planId, '先别做');
     const woke = await nthRun(2);
     expect(woke.request.prompt).toContain('任务事件（不是用户的消息）');
@@ -251,7 +251,7 @@ describe('协调助手主会话', () => {
     await waitIdle();
 
     // 第二个事件来得太快：排队，到间隔后才唤醒
-    reject(repropose(), '还是不行');
+    reject(await repropose(), '还是不行');
     await new Promise((r) => setTimeout(r, 100));
     expect(runtime.runs).toHaveLength(2);
     expect(wakes().at(-1)).toMatchObject({ trigger: 'task_event', status: 'pending' });
@@ -268,7 +268,7 @@ describe('协调助手主会话', () => {
     await waitIdle();
 
     // 今天已经 2 次：第三个事件跳过，并通知你一次
-    reject(repropose(), '第三次');
+    reject(await repropose(), '第三次');
     await until(() => wakes().at(-1)?.status, (s) => s === 'dropped', '跳过');
     expect(runtime.runs).toHaveLength(4);
     const notices = store.coordinator.notices(session.sessionId, 10);
@@ -285,7 +285,7 @@ describe('协调助手主会话', () => {
     await setup();
     say('开始');
     const first = await nthRun(1);
-    const { planId } = first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [node] }) as { planId: string };
+    const { planId } = await first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [node] }) as { planId: string };
     first.reply('计划已提');
     await waitIdle();
     await plans.confirm(planId, store.plans.getPlan(planId)!.version);
@@ -307,7 +307,7 @@ describe('协调助手主会话', () => {
     await setup();
     say('开始');
     const first = await nthRun(1);
-    const { planId } = first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [{ ...node, role: 'reviewer' }] }) as { planId: string };
+    const { planId } = await first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [{ ...node, role: 'reviewer' }] }) as { planId: string };
     first.reply('计划已提');
     await waitIdle();
     await plans.confirm(planId, store.plans.getPlan(planId)!.version, '记得补文档');
@@ -514,7 +514,7 @@ describe('会话管理（2026-11-30，仿 Claude 侧边栏）', () => {
     coordinator.send(other.sessionId, '给登录页加「记住我」', 'del-1');
     expect(() => coordinator.deleteSession(other.sessionId)).toThrow(/正在处理/);
     const run = await until(() => runtime.active()[0], (r) => r !== undefined, '唤醒');
-    const planned = run.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [node] }) as { taskId: string };
+    const planned = await run.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [node] }) as { taskId: string };
     run.reply('请确认计划');
     await until(() => store.coordinator.runningWake(other.sessionId), (w) => w === undefined, '唤醒结束');
     expect(() => coordinator.deleteSession(other.sessionId)).toThrow(/还有进行中或等你确认的任务/);

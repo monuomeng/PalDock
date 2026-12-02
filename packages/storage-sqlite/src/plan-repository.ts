@@ -6,7 +6,11 @@ import {
   type NewPlan,
   type PersistentEvent,
   type PlanNodeRecord,
+  type PlanPreflightRecord,
   type PlanRecord,
+  type PreflightChoice,
+  type PreflightIssue,
+  type PreflightStatus,
   type PlanStatus,
   type PlanNodeEdit,
   type PlanStorePort,
@@ -30,7 +34,20 @@ const toNode = (row: NodeRow): PlanNodeRecord => ({
   checkCommand: row.checkCommand === null ? null : (JSON.parse(row.checkCommand) as CheckCommand),
 });
 
+type PreflightRow = Omit<PlanPreflightRecord, 'issues'> & { issues: string };
+const PREFLIGHT_COLUMNS = `plan_id AS planId, status, issues, choice, chosen_via AS chosenVia, checked_at AS checkedAt`;
+const toPreflight = (row: PreflightRow): PlanPreflightRecord => ({ ...row, issues: JSON.parse(row.issues) as PreflightIssue[] });
+
 const SQL = {
+  preflight: `SELECT ${PREFLIGHT_COLUMNS} FROM plan_preflights WHERE plan_id = ?`,
+  // 重新检查覆盖结果，已做的选择保留
+  setPreflight: `
+    INSERT INTO plan_preflights (plan_id, status, issues, checked_at) VALUES (?1, ?2, ?3, ?4)
+    ON CONFLICT (plan_id) DO UPDATE SET status = excluded.status, issues = excluded.issues, checked_at = excluded.checked_at
+    RETURNING ${PREFLIGHT_COLUMNS}`,
+  choosePreflight: `UPDATE plan_preflights SET choice = ?, chosen_via = ? WHERE plan_id = ? AND choice IS NULL RETURNING ${PREFLIGHT_COLUMNS}`,
+  // 和任务转为 queued 在同一个事务里（版本由那次转换加）
+  setTaskMode: `UPDATE tasks SET workspace_mode = ? WHERE id = ? AND status = 'draft'`,
   insertDraftTask: `
     INSERT INTO tasks (id, workspace_id, title, goal, status, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'draft', ?5, ?5)
     RETURNING ${COLUMNS.task()}`,
@@ -145,6 +162,31 @@ export class PlanRepository implements PlanStorePort {
     });
   }
 
+  preflight(planId: string): PlanPreflightRecord | undefined {
+    const row = this.db.get<PreflightRow>(SQL.preflight, planId);
+    return row && toPreflight(row);
+  }
+
+  setPreflight(planId: string, status: PreflightStatus, issues: PreflightIssue[]): Change<PlanPreflightRecord> {
+    return this.db.transaction(() => {
+      const record = toPreflight(this.db.get<PreflightRow>(SQL.setPreflight, planId, status, JSON.stringify(issues), this.clock.iso())!);
+      return { record, events: [this.preflightEvent(record)] };
+    });
+  }
+
+  choosePreflight(planId: string, choice: PreflightChoice, via: string): Change<PlanPreflightRecord> {
+    return this.db.transaction(() => {
+      const row = this.db.get<PreflightRow>(SQL.choosePreflight, choice, via, planId);
+      if (!row) throw new CodedError(this.preflight(planId) ? 'conflict' : 'not_found', '这个计划的开工预检已经选过了，或还没有结果');
+      const record = toPreflight(row);
+      return { record, events: [this.preflightEvent(record)] };
+    });
+  }
+
+  private preflightEvent(record: PlanPreflightRecord): PersistentEvent {
+    return this.events.append(record.planId, { type: 'plan.preflight_changed', payload: { status: record.status, choice: record.choice } });
+  }
+
   getPlan(id: string): PlanRecord | undefined {
     return this.db.get<PlanRecord>(SQL.selectPlan, id);
   }
@@ -213,6 +255,8 @@ export class PlanRepository implements PlanStorePort {
         created.push(subtask);
       }
       for (const n of nodes) for (const dep of n.dependsOn) this.db.run(SQL.insertDep, ids.get(n.key)!, ids.get(dep)!);
+      // 开工预检里选了「这个任务改用共享当前分支」：只在第一次确认（节点还没开工）时写下
+      if (!previous && this.preflight(plan.id)?.choice === 'shared') this.db.run(SQL.setTaskMode, 'current', task.id);
       if (!previous) events.push(...this.tasks.transitionTask(task.id, task.version, 'queued', `计划第 ${plan.revision} 版已确认`).events);
       return { record: { created, cancelled }, events };
     });

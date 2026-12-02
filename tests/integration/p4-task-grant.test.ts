@@ -154,7 +154,7 @@ afterEach(async () => {
 
 async function startNode(role: string, adapter: () => FakeRuntime): Promise<{ run: FakeRun; taskId: string }> {
   const caller = gateway.authenticate(gateway.issue(coordinatorRun, 'coordinator', 60_000))!;
-  const { planId } = gateway.call(caller, 'propose_plan', { title: '验收贪吃蛇', goal: '在不可见桌面验收 snake.exe', nodes: [{ key: 'n', role, title: '验收', goal: '验收 snake.exe' }] }) as { planId: string };
+  const { planId } = await gateway.call(caller, 'propose_plan', { title: '验收贪吃蛇', goal: '在不可见桌面验收 snake.exe', nodes: [{ key: 'n', role, title: '验收', goal: '验收 snake.exe' }] }) as { planId: string };
   await plans.confirm(planId, store.plans.getPlan(planId)!.version);
   const run = await until(() => adapter().runs[0], (r) => r !== undefined, '节点开始');
   return { run, taskId: store.plans.getPlan(planId)!.taskId };
@@ -519,7 +519,7 @@ describe('团队链路可见（P4-19）', () => {
   it('节点交付通过验收：唤醒协调助手判断要不要说，这一轮的回复不进主对话；整个任务收工时照常说一句', async () => {
     await setup({ coordinatorLoop: true });
     const caller = gateway.authenticate(gateway.issue(coordinatorRun, 'coordinator', 60_000))!;
-    const { planId } = gateway.call(caller, 'propose_plan', {
+    const { planId } = await gateway.call(caller, 'propose_plan', {
       title: '贪吃蛇',
       goal: 'g',
       nodes: [
@@ -566,7 +566,7 @@ describe('同一份代码（P4-20）', () => {
     expect(() => execFileSync(process.execPath, ['--test'], { cwd: repo, stdio: 'pipe' })).toThrow();
 
     const caller = gateway.authenticate(gateway.issue(coordinatorRun, 'coordinator', 60_000))!;
-    const { planId } = gateway.call(caller, 'propose_plan', {
+    const { planId } = await gateway.call(caller, 'propose_plan', {
       title: '加 add',
       goal: '实现 add 并测试',
       nodes: [
