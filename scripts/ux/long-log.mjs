@@ -16,8 +16,13 @@
 //   7. 可选 --from-copy <数据目录>：把这个数据目录整份复制到临时目录（数据库用在线备份，PalDock 开着也行），对副本运行。
 //      原目录只读：数据库用 SQLite 在线备份读出一份一致的快照（运行中的 PalDock 开着、有 -wal 也一样），打不开就报错退出、不重试。
 //      结果文件里只有耗时、条数这类数字和页面地址，不写对话或任务文本。
-//      副本里先做隔离再启动：渠道全部停用（不连飞书 / Telegram，不收不发）、项目路径改成临时空仓库并暂停（不派单、
-//      不碰你的仓库）、工作树路径改到不存在的位置、撤掉排定的自动确认。迁移只落在副本上，量完删掉副本（--keep 保留）。
+//      副本先迁移到当前版本（只跑迁移，不起服务），再做隔离，然后才启动：渠道全部停用（不连飞书 / Telegram，不收不发）、
+//      项目路径改成临时空仓库并暂停（不派单、不碰你的仓库）、工作树路径改到不存在的位置、撤掉排定的自动确认、
+//      没结束的工作树清理和 git 操作置为取消、没结束的合并置为冲突（合并没有「取消」这一状态）、排着的协调助手唤醒丢掉
+//      （不然模拟协调助手会被真实对话唤醒、往副本里写消息）。迁移只落在副本上，量完删掉副本（--keep 保留）。
+//      制造事件时只批本轮自己建的任务的审批，副本里原有的待批审批不碰。
+//      这时本地服务的输出不打到屏幕上（里面可能有标题或正文），写到临时目录里的 app.log，随副本一起删（--keep 保留）；
+//      失败时屏幕上只有错误信息。
 //      另外量「消息最多的对话」「节点最多的任务」两页切进切出，记它们的 DOM 节点数和拼页面耗时。
 // 结果写到 <out>/au01-<label>.json（原始条目 + 汇总）和 <out>/au01-<label>.md（汇总表，可以直接贴进 findings.md）。
 import { execFileSync, spawn } from 'node:child_process';
@@ -267,12 +272,17 @@ async function observe(evaluate, hash, seconds) {
  */
 async function prepareCopy(source) {
   const { DatabaseSync, backup } = await import('node:sqlite');
+  const { Database, migrate } = await import('../../packages/storage-sqlite/dist/index.js');
   if (!existsSync(join(source, 'paldock.db'))) throw new Error(`${source} 里没有 paldock.db`);
   mkdirSync(dataRoot, { recursive: true });
   if (existsSync(join(source, 'artifacts'))) cpSync(join(source, 'artifacts'), join(dataRoot, 'artifacts'), { recursive: true });
   const src = new DatabaseSync(join(source, 'paldock.db'), { readOnly: true });
   await backup(src, join(dataRoot, 'paldock.db'));
   src.close();
+  // 已安装版本的库可能比当前代码旧：先迁移副本（备份也落在副本目录里），隔离用到的列才都在
+  const store = Database.open(join(dataRoot, 'paldock.db'));
+  await migrate(store, { backupDir: join(dataRoot, 'backups') });
+  store.close();
   const db = new DatabaseSync(join(dataRoot, 'paldock.db'));
   const gone = join(work, 'gone');
   for (const { id } of db.prepare('SELECT id FROM workspaces').all()) {
@@ -282,7 +292,14 @@ async function prepareCopy(source) {
   }
   db.prepare('UPDATE tasks SET integration_worktree = ? || id WHERE integration_worktree IS NOT NULL').run(`${gone}/`);
   db.prepare('UPDATE subtasks SET worktree_path = ? || id WHERE worktree_path IS NOT NULL').run(`${gone}/`);
-  db.exec('UPDATE plans SET auto_confirm_at = NULL; UPDATE channel_settings SET enabled = 0;');
+  db.exec(`
+    UPDATE plans SET auto_confirm_at = NULL;
+    UPDATE channel_settings SET enabled = 0;
+    UPDATE worktree_cleanups SET status = 'cancelled' WHERE status IN ('proposed', 'running');
+    UPDATE git_ops SET status = 'cancelled' WHERE status = 'proposed';
+    UPDATE merge_ops SET phase = 'conflict', detail = 'AU-01 实测副本：撤销' WHERE phase IN ('started', 'candidate');
+    UPDATE wakes SET status = 'dropped' WHERE status IN ('pending', 'running');
+  `);
   const chat = db.prepare('SELECT session_id AS id, count(*) AS n FROM messages GROUP BY session_id ORDER BY n DESC LIMIT 1').get();
   const task = db.prepare('SELECT task_id AS id, count(*) AS n FROM subtasks GROUP BY task_id ORDER BY n DESC LIMIT 1').get();
   // 各表行数（只记数字）
@@ -297,21 +314,26 @@ async function prepareCopy(source) {
   };
 }
 
-/** 跑任务时制造持久事件：轮流给协调助手发消息、建要审批的任务、批掉出现的审批。返回停止函数。 */
+/** 跑任务时制造持久事件：轮流给协调助手发消息、建要审批的任务、批掉这些任务的审批（只批自己建的）。返回停止函数。 */
 function startChurn(evaluate) {
   if (!churnMs) return async () => {};
   let running = true;
+  const mine = [];
   const loop = (async () => {
     const ws = (await evaluate(`${request('workspace.list', {})}.then((r) => r.value)`)).find((w) => w.rootPath === repo);
     const sessionId = ws && (await evaluate(`${request('chat.sessions', { workspaceId: ws.id })}.then((r) => r.value[0]?.sessionId)`));
     for (let i = 1; running; i++) {
       const key = `au01-churn-${i}-${Date.now()}`;
       if (i % 3 === 1 && sessionId) await evaluate(request('chat.send', { sessionId, text: `实测消息 ${i}`, idempotencyKey: key })).catch(() => {});
-      if (i % 3 === 2) await evaluate(request('task.create', { rootPath: repo, goal: `[mock:command] 实测审批 ${i}`, idempotencyKey: key })).catch(() => {});
+      if (i % 3 === 2) {
+        const id = await evaluate(`${request('task.create', { rootPath: repo, goal: `[mock:command] 实测审批 ${i}`, idempotencyKey: key })}.then((r) => r.ok ? r.value.task.id : null)`).catch(() => null);
+        if (id) mine.push(id);
+      }
       if (i % 3 === 0) {
         await evaluate(`(async () => {
+          const mine = new Set(${JSON.stringify(mine)});
           const r = await window.paldock.request('attention.list', {});
-          for (const item of r.ok ? r.value : []) if (item.approval?.status === 'pending')
+          for (const item of r.ok ? r.value : []) if (mine.has(item.taskId) && item.approval?.status === 'pending')
             await window.paldock.request('approval.decide', { approvalId: item.approval.id, expectedVersion: item.approval.version, decision: 'allow_once' });
           return true;
         })()`).catch(() => {});
@@ -482,11 +504,13 @@ function markdown(result, summary) {
   return lines.join('\n');
 }
 
-makeRepo();
-const big = fromCopy ? await prepareCopy(resolve(fromCopy)) : null;
-const app = launch();
+let app = null;
 let failed = false;
 try {
+  makeRepo();
+  // 副本的准备也在 try 里：中途出错同样走 finally 删副本
+  const big = fromCopy ? await prepareCopy(resolve(fromCopy)) : null;
+  app = launch();
   let { evaluate, send } = await connectPage();
   if (!(await waitFor(evaluate, connected, 60_000))) throw new Error('本地服务没连上');
   // 打开计时（perf.ts 在页面加载时读这个开关），重新加载页面
@@ -561,13 +585,21 @@ try {
   console.log(`结果：${join(out, `au01-${label}.md`)}`);
 } catch (error) {
   failed = true;
-  console.error(error);
-  console.error(app.output.slice(-4000));
+  if (fromCopy) {
+    // 副本的服务日志里可能有标题或正文：屏幕上只打错误信息，日志在 app.log（随副本删，--keep 保留）
+    console.error(`失败：${error.message}`);
+  } else {
+    console.error(error);
+    if (app) console.error(app.output.slice(-4000));
+  }
 } finally {
-  app.kill();
-  // 等 Electron 和它带起来的进程（真实 codex 退出慢）真正结束再删；删不掉只提醒，不改退出码
-  await Promise.race([app.exited, sleep(15_000)]);
-  await sleep(1000);
+  if (app) {
+    app.kill();
+    // 等 Electron 和它带起来的进程（真实 codex 退出慢）真正结束再删；删不掉只提醒，不改退出码
+    await Promise.race([app.exited, sleep(15_000)]);
+    await sleep(1000);
+    if (fromCopy) writeFileSync(join(work, 'app.log'), app.output);
+  }
   if (flag('keep')) console.log(`数据留在 ${work}`);
   else {
     try {
