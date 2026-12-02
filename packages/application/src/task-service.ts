@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, isAbsolute, join, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import {
+  type ProjectSetupView,
   AgentRole,
   CodedError,
   type ApprovalRecord,
@@ -27,8 +28,9 @@ import {
   type WorkspaceRecord,
 } from '@paldock/contracts';
 import { deriveScope, enforcementGaps, subtaskMachine, taskMachine } from '@paldock/domain';
-import { isInside, isSystemDirectory, samePath } from '@paldock/platform';
-import { commitStaged, headCommit, repositoryRoot } from './git.js';
+import { isInside } from '@paldock/platform';
+import { commitStaged } from './git.js';
+import * as setup from './project-setup.js';
 import { continuationPrompt, firstRunPrompt, nextStepPrompt, resumePrompt, titleOf } from './prompts.js';
 import type { RunSupervisor } from './run-supervisor.js';
 import { executorOfRole } from './agent-service.js';
@@ -67,15 +69,6 @@ export interface TaskServiceDeps {
 
 /** P1 只有开发助手一个角色。 */
 const DEVELOPER = 'developer';
-
-/** 真实路径（解开符号链接与 8.3 短名）；路径不存在时退回 resolve。 */
-function canonical(path: string): string {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    return resolve(path);
-  }
-}
 
 /** 被中断且有原生会话的 Run 才能续做（新 Run 指回它、沿用同一 thread）。 */
 function resumePlan(latest: RunRecord | undefined): { threadId: string; resumesRunId: string } | undefined {
@@ -159,8 +152,22 @@ export class TaskService {
 
   /** 登记项目（不建任务）：和建任务同一套校验。 */
   async addWorkspace(rootPath: string): Promise<WorkspaceRecord> {
-    const root = await this.validateProject(rootPath);
-    return this.register(root);
+    return this.register(await setup.checkExistingRepo(rootPath, this.deps.dataRoot));
+  }
+
+  /** 添加项目前看一下文件夹（AU-16，只读）。 */
+  inspectFolder(path: string): Promise<ProjectSetupView> {
+    return setup.inspectFolder(path, this.deps.dataRoot);
+  }
+
+  /** 按你确认过的初始化或做第一次提交，再登记（AU-16）。 */
+  async initializeProject(path: string, confirmed: setup.ConfirmedSetup): Promise<WorkspaceRecord> {
+    return this.register(await setup.initializeFolder(path, this.deps.dataRoot, confirmed));
+  }
+
+  /** 新建空项目并登记（AU-16）。 */
+  async createProject(parent: string, name: string): Promise<WorkspaceRecord> {
+    return this.register(await setup.createProject(parent, name, this.deps.dataRoot));
   }
 
   /** 登记项目；第一次登记的项目默认用当前工作区方式（2026-11-26 已定），已有项目保持原样。 */
@@ -199,7 +206,7 @@ export class TaskService {
   /** 新任务：校验并登记项目。 */
   private async freshStart(rootPath: string | undefined, goal: string): Promise<{ workspace: WorkspaceRecord; prompt: string }> {
     if (!rootPath) throw new CodedError('bad_request', '请选择项目目录');
-    const root = await this.validateProject(rootPath);
+    const root = await setup.checkExistingRepo(rootPath, this.deps.dataRoot);
     return { workspace: this.register(root), prompt: firstRunPrompt(goal) };
   }
 
@@ -213,30 +220,6 @@ export class TaskService {
     const latest = this.store.runs.latestRun(subtask.id);
     const finalMessage = (latest && this.store.runs.getResult(latest.id)?.finalMessage) ?? null;
     return { workspace, prompt: continuationPrompt({ goal: source.goal, finalMessage }, instruction) };
-  }
-
-  /** 项目必须是 git 仓库根目录，不能是系统目录或 PalDock 自己的数据根。 */
-  private async validateProject(path: string): Promise<string> {
-    if (!isAbsolute(path) || !existsSync(path) || !statSync(path).isDirectory()) {
-      throw new CodedError('bad_request', '项目目录不存在');
-    }
-    // 比较前统一成真实路径：Windows 临时目录常是 8.3 短名（RUNNER~1），macOS 的 /var 是 /private/var 的链接，
-    // 而 git 返回的是长名、真实路径（CI 实测）
-    const full = canonical(path);
-    const dataRoot = canonical(this.deps.dataRoot);
-    if (isInside(dataRoot, full) || isInside(full, dataRoot)) {
-      throw new CodedError('bad_request', '项目目录不能与 PalDock 数据目录重叠');
-    }
-    if (isSystemDirectory(full)) throw new CodedError('bad_request', '不能选择系统目录');
-    const root = await repositoryRoot(full).catch(() => {
-      throw new CodedError('bad_request', '所选目录不是 git 仓库');
-    });
-    if (!samePath(canonical(root), full)) throw new CodedError('bad_request', `请选择仓库根目录：${root}`);
-    // 没有任何提交就无法建 worktree，建任务时就说清楚，而不是等执行时才失败（用户实测）
-    await headCommit(full).catch(() => {
-      throw new CodedError('bad_request', '这个仓库还没有任何提交，请先提交一次再建任务');
-    });
-    return full;
   }
 
   setRemoteApprovalLevel(workspaceId: string, expectedVersion: number, level: RemoteApprovalLevel): void {

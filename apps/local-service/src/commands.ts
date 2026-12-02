@@ -78,6 +78,9 @@ export function createHandlers(
     'maintenance.backup': () => store.backup(),
     'workspace.list': () => store.tasks.listWorkspaces(),
     'workspace.add': ({ rootPath }) => tasks.addWorkspace(rootPath),
+    'workspace.inspect': ({ path }) => tasks.inspectFolder(path),
+    'workspace.initialize': ({ path, ...confirmed }) => tasks.initializeProject(path, confirmed),
+    'workspace.create': ({ parent, name }) => tasks.createProject(parent, name),
     'workspace.setMode': ({ workspaceId, expectedVersion, mode }) => tasks.setWorkspaceMode(workspaceId, expectedVersion, mode),
     'workspace.resume': ({ workspaceId, action }) => tasks.resumeWorkspace(workspaceId, action),
     'gitop.decide': async ({ opId, expectedVersion, decision, hunkIds }) => {

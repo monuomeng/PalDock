@@ -15,7 +15,7 @@ import type { TaskMemberView } from './members.js';
 import type { FocusView } from './focus.js';
 import type { ModelOption } from './runtime.js';
 import type { AutoDecisionRecord, RecoveryItem } from './plans.js';
-import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView } from './project-settings.js';
+import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView, type ProjectSetupView } from './project-settings.js';
 import { AgentModel, AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
 import type { ExternalClientRecord } from './external.js';
 
@@ -129,6 +129,17 @@ export const CommandArgs = {
   'workspace.list': z.object({}),
   /** 登记一个项目（git 仓库根目录），不建任务：对话页要先有项目才能和协调助手说话。 */
   'workspace.add': z.object({ rootPath: z.string().min(1).max(1000) }),
+  /** 添加项目前先看一下文件夹（AU-16）：只读，不改任何东西。 */
+  'workspace.inspect': z.object({ path: z.string().min(1).max(1000) }),
+  /** 按你确认过的初始化（普通文件夹）或做第一次提交（还没提交过的仓库），再登记；state / ignore / fileCount 是你确认时看到的，现在不一样就不做。 */
+  'workspace.initialize': z.object({
+    path: z.string().min(1).max(1000),
+    state: z.enum(['no_commit', 'folder']),
+    ignore: z.array(z.string().max(200)).max(50),
+    fileCount: z.number().int().nonnegative(),
+  }),
+  /** 新建空项目：在 parent 下建 name 文件夹，初始化并做第一次提交，再登记。 */
+  'workspace.create': z.object({ parent: z.string().min(1).max(1000), name: z.string().min(1).max(80) }),
   /** 工作区方式：当前工作区（大家共用项目目录）/ 独立 worktree；只在桌面有入口。 */
   'workspace.setMode': z.object({ workspaceId: Id, expectedVersion: Version, mode: z.enum(['current', 'worktree']) }),
   /** 切了分支暂停后：在新分支上继续，或取消这个项目里还没结束的计划任务。 */
@@ -278,6 +289,9 @@ export interface CommandResults {
   'maintenance.backup': { path: string };
   'workspace.list': WorkspaceRecord[];
   'workspace.add': WorkspaceRecord;
+  'workspace.inspect': ProjectSetupView;
+  'workspace.initialize': WorkspaceRecord;
+  'workspace.create': WorkspaceRecord;
   'workspace.setMode': void;
   'workspace.resume': void;
   'gitop.decide': void;

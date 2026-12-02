@@ -1,9 +1,10 @@
 import type { CleanupRecord, CommandArgsOf, Executor, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord } from '@paldock/contracts';
-import { bridge, call } from '../api.js';
+import { call } from '../api.js';
 import { h, scrollTable } from '../dom.js';
 import { navigate, projectLink } from '../router.js';
 import { modelInput, modelLists } from './model-picker.js';
 import { pausedBanner } from './paused.js';
+import { pickAndAddProject } from './add-project.js';
 import { cleanupCard, scanView } from './cleanup-card.js';
 
 type Act = (run: () => Promise<unknown>) => () => Promise<void>;
@@ -40,16 +41,13 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
   const error = h('p', { class: 'error', role: 'alert' });
   if (workspaces.length === 0) {
     const pick = async () => {
-      const path = await bridge().pickProject();
-      if (!path) return;
       try {
-        await call('workspace.add', { rootPath: path });
-        rerender();
+        if (await pickAndAddProject()) rerender();
       } catch (e) {
         error.textContent = (e as Error).message;
       }
     };
-    return h('section', {}, h('h2', {}, '项目'), h('p', { class: 'empty' }, '还没有项目。'), error, h('button', { type: 'button', class: 'primary', onclick: () => void pick() }, '选择项目目录…'));
+    return h('section', {}, h('h2', {}, '项目'), h('p', { class: 'empty' }, '还没有项目。项目就是助手干活的那个文件夹（一个 git 仓库）：它们在里面读代码、改文件、跑测试，每次改动都看得到、能撤回。先选一个项目文件夹。'), error, h('button', { type: 'button', class: 'primary', onclick: () => void pick() }, '选择项目目录…'));
   }
   const workspace = workspaces.find((w) => w.id === workspaceId) ?? workspaces[0]!;
   const models = modelLists();

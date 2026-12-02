@@ -1,6 +1,7 @@
 import { bridge, call } from '../api.js';
 import { field, h } from '../dom.js';
 import { navigate, taskLink } from '../router.js';
+import { prepareProject } from './add-project.js';
 
 /**
  * 新建任务：选项目（主进程弹系统对话框）、写目标、可选检查命令。
@@ -60,7 +61,15 @@ export async function newTaskView(fromTaskId?: string): Promise<HTMLElement> {
 
   async function pick() {
     const path = await bridge().pickProject();
-    if (path) project.value = path;
+    if (!path) return;
+    error.textContent = '';
+    try {
+      // 不是有提交的仓库时先说要做什么，你确认后初始化（AU-16）；取消就不填
+      const ready = await prepareProject(path);
+      if (ready) project.value = ready.path;
+    } catch (e) {
+      error.textContent = (e as Error).message;
+    }
   }
   function syncConfirm() {
     confirmBox.hidden = field<HTMLInputElement>(form, '#check-exe').value.trim() === '';

@@ -1,5 +1,5 @@
 import type { CleanupRecord, ConversationDetail, GitOpRecord, MessageRecord, PlanDetail, QuestionRecord, WakeRecord } from '@paldock/contracts';
-import { bridge, call } from '../api.js';
+import { call } from '../api.js';
 import { autoCode, h, richBlocks } from '../dom.js';
 import { noticeRef, time } from '../format.js';
 import { chatLink } from '../router.js';
@@ -9,6 +9,7 @@ import { cleanupCard } from './cleanup-card.js';
 import { questionView } from './question-card.js';
 import { sessionList } from './session-list.js';
 import { sideTasksView } from './side-tasks.js';
+import { pickAndAddProject } from './add-project.js';
 import { pausedBanner } from './paused.js';
 import { planView, type Act } from './plan-view.js';
 
@@ -33,10 +34,8 @@ export async function chatView(route: { workspaceId: string | undefined; session
   const workspaces = await call('workspace.list', {});
   if (workspaces.length === 0) {
     const pick = async () => {
-      const path = await bridge().pickProject();
-      if (!path) return;
       try {
-        await call('workspace.add', { rootPath: path });
+        if (!(await pickAndAddProject())) return;
       } catch (e) {
         // 出错时不重绘：重绘会换掉这个提示
         error.textContent = (e as Error).message;
@@ -45,7 +44,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
       refresh();
     };
     return {
-      element: h('article', {}, h('h2', {}, '对话'), h('p', { class: 'empty' }, '还没有项目。先选一个项目目录（git 仓库根目录）。'), error, h('button', { type: 'button', class: 'primary', onclick: () => void pick() }, '选择项目目录…')),
+      element: h('article', {}, h('h2', {}, '对话'), h('p', { class: 'empty' }, '还没有项目。对话挂在项目下：项目就是助手干活的那个文件夹（一个 git 仓库），它们在里面读代码、改文件、跑测试。先选一个项目文件夹。'), error, h('button', { type: 'button', class: 'primary', onclick: () => void pick() }, '选择项目目录…')),
       sessionId: null,
       ids: new Set(),
     };

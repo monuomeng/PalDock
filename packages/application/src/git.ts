@@ -105,7 +105,7 @@ export async function stageAndDiffStat(worktree: string, base: string): Promise<
 export async function commitStaged(worktree: string, message: string): Promise<boolean> {
   const staged = await git(worktree, ['diff', '--cached', '--name-only']);
   if (staged.trim() === '') return false;
-  await git(worktree, ['-c', 'user.name=PalDock', '-c', 'user.email=paldock@localhost', 'commit', '--no-verify', '-m', message]);
+  await git(worktree, [...IDENTITY, 'commit', '--no-verify', '-m', message]);
   return true;
 }
 
@@ -115,7 +115,8 @@ export async function changedFiles(worktree: string, base: string, commit: strin
   return out.split('\0').filter((f) => f !== '');
 }
 
-const IDENTITY = ['-c', 'user.name=PalDock', '-c', 'user.email=paldock@localhost'];
+/** 用户没配提交人时 PalDock 的署名。 */
+export const IDENTITY = ['-c', 'user.name=PalDock', '-c', 'user.email=paldock@localhost'];
 
 /** 未解决冲突的文件。 */
 async function unmergedFiles(worktree: string): Promise<string[]> {

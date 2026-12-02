@@ -80,3 +80,18 @@ export interface ProjectAssistantsView {
     gaps: string[];
   }[];
 }
+
+/**
+ * 添加项目（AU-16）：选的文件夹现在是什么样、要做什么。repo 可以直接添加；no_commit / folder 要你确认 steps 后再初始化。
+ */
+export interface ProjectSetupView {
+  /** 真实路径（解开链接、短名后的）。 */
+  path: string;
+  state: 'repo' | 'no_commit' | 'folder';
+  /** 要做的事，一步一句；可以直接添加的为空。 */
+  steps: string[];
+  /** 会写进 .gitignore 的规则（已有 .gitignore 时只有要补的密钥规则）。 */
+  ignore: string[];
+  /** 要提交的文件数（数到 5000 为止）。 */
+  fileCount: number;
+}

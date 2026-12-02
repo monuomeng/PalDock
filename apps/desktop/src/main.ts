@@ -254,7 +254,7 @@ function registerIpc(): void {
   // 选项目目录只能经主进程的系统对话框；渲染进程拿不到任意路径的读写能力
   ipcMain.handle('paldock:pickProject', async (event) => {
     if (!fromMainWindow(event) || !window) return undefined;
-    const picked = await dialog.showOpenDialog(window, { title: '选择项目（git 仓库根目录）', properties: ['openDirectory'] });
+    const picked = await dialog.showOpenDialog(window, { title: '选择项目文件夹（git 仓库或普通文件夹）', properties: ['openDirectory'] });
     return picked.canceled ? undefined : picked.filePaths[0];
   });
   // 桌面外壳自己的设置（生命周期模式），不经本地服务
