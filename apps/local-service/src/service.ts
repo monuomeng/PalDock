@@ -1,4 +1,4 @@
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,9 +78,21 @@ const eventFrames = (events: PersistentEvent[]) =>
   events.map((event) => serializeFrame({ kind: 'event', event } satisfies ServerFrame)).join('');
 
 /**
- * 本地服务：持有唯一的数据库写连接，经本机 IPC 接收命令并广播持久事件。
- * 连接后的第一帧必须是带正确令牌的 hello，否则断开。
+ * 实测用的日志（慢请求、事件循环阻塞）：照常打到输出，另外设了 PALDOCK_PERF_LOG 时追加到这个文件。
+ * Windows 上 utilityProcess 继承的输出到不了测量脚本，只能靠文件（AU-01 实测时这两项在他电脑上「没有记录」）。
  */
+function perfLog(log: (message: string) => void, message: string): void {
+  log(message);
+  const file = process.env.PALDOCK_PERF_LOG;
+  if (file) {
+    try {
+      appendFileSync(file, `${message}\n`);
+    } catch {
+      // 写不进只是少一条实测记录
+    }
+  }
+}
+
 /**
  * 实测用（AU-01，环境变量 PALDOCK_LOOP_MONITOR=1 才开）：每 5 秒记一次事件循环被阻塞的最长时间和 p99，
  * 用来判断是不是服务端的同步调用卡住了所有请求。
@@ -89,7 +101,7 @@ function watchEventLoop(log: (message: string) => void): void {
   const histogram = monitorEventLoopDelay({ resolution: 10 });
   histogram.enable();
   setInterval(() => {
-    log(`loop delay max ${Math.round(histogram.max / 1e6)}ms p99 ${Math.round(histogram.percentile(99) / 1e6)}ms`);
+    perfLog(log, `loop delay max ${Math.round(histogram.max / 1e6)}ms p99 ${Math.round(histogram.percentile(99) / 1e6)}ms`);
     histogram.reset();
   }, 5000).unref();
 }
@@ -97,6 +109,10 @@ function watchEventLoop(log: (message: string) => void): void {
 /** 本地服务处理一条命令超过这么久就记一条慢请求日志（AU-01）。 */
 const SLOW_COMMAND_MS = 200;
 
+/**
+ * 本地服务：持有唯一的数据库写连接，经本机 IPC 接收命令并广播持久事件。
+ * 连接后的第一帧必须是带正确令牌的 hello，否则断开。
+ */
 export class LocalService {
   private readonly clients = new Set<Socket>();
   /** 所有连接（含 MCP 桥和对外 MCP 服务）：退出时一并断开，否则 server.close() 要等外部客户端自己断开。 */
@@ -394,7 +410,7 @@ export class LocalService {
     } finally {
       // 慢请求日志（AU-01）：只记命令名和耗时
       const ms = Math.round(performance.now() - started);
-      if (ms > SLOW_COMMAND_MS) this.log(`slow command ${name} ${ms}ms`);
+      if (ms > SLOW_COMMAND_MS) perfLog(this.log, `slow command ${name} ${ms}ms`);
     }
   }
 

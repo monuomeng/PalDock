@@ -27,11 +27,14 @@
 //   8. 启动后、测量前先「什么都不做」观察 --idle-watch 秒（默认 30）：每秒事件、每秒重绘、各请求次数，看有没有持续刷新。
 //   9. 空闲切页前要等页面安静（连续 400 毫秒没有重绘和请求，最多等 15 秒）；等不到时把这期间进来的条目按种类计数，
 //      写进结果「空闲时仍在发生的重绘和请求」；连续 3 次等不到后改成固定等 1 秒，并在结果里注明。
+//  11. 窗口被遮住、最小化或锁屏时浏览器不画帧：启动时加了不降频的参数（scripts/ux/harness.mjs）；开测前自检可见和画帧，
+//      不画帧时切页只记到「内容换上」，结果开头写明；连续 3 次切页超时就停这个阶段。--no-raf 模拟不画帧（云上验证用）。
+//      慢请求和事件循环阻塞由本地服务另写到临时目录的 perf.log（Windows 上它的输出到不了这里）。
 //  10. 时间预算 --budget 分钟（默认 20）：超了就不再开始后面的阶段（切页矩阵当场停），已量到的照常写结果并注明没量完。
 //      每个阶段开始、每切 10 次页打一行进度（只有计数和耗时）。
 // 结果写到 <out>/au01-<label>.json（原始条目 + 汇总）和 <out>/au01-<label>.md（汇总表，可以直接贴进 findings.md）。
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { resolveCodexCommand } from '../../packages/runtime-codex/dist/index.js';
 import { harness, makeRepo, request, root, sleep, waitFor } from './harness.mjs';
@@ -77,6 +80,9 @@ const { work, dataRoot, env, launch, connectPage } = harness({
   // 本地服务每 5 秒记一次事件循环最长阻塞（见 apps/local-service/src/service.ts watchEventLoop）
   env: { PALDOCK_LOOP_MONITOR: '1' },
 });
+// 慢请求和事件循环阻塞另写一份文件：Windows 上本地服务的输出到不了这里（见 apps/local-service/src/service.ts perfLog）
+const perfLogFile = join(work, 'perf.log');
+env.PALDOCK_PERF_LOG = perfLogFile;
 if (existsSync(dataRoot) && readdirSync(dataRoot).length > 0) {
   console.error(`--data 必须是不存在或空的目录（不碰已有数据）：${dataRoot}`);
   process.exit(2);
@@ -107,6 +113,9 @@ function gitHead() {
 
 const connected = `(document.querySelector('#connection')?.textContent ?? '').includes('已连接')`;
 const take = (evaluate) => evaluate('window.__paldockPerf.take()');
+
+/** 实测日志行：优先读 perf.log（各平台都有），没有时退回进程输出。 */
+const perfLines = () => (existsSync(perfLogFile) ? readFileSync(perfLogFile, 'utf8') : app?.output ?? '').split('\n');
 
 /** 条目的计数键：重绘按原因和页面，请求按命令名，事件按类型。 */
 const entryKey = (e) => (e.kind === 'render' ? `重绘 ${e.cause} ${e.view}` : e.kind === 'request' ? `请求 ${e.name}` : e.kind === 'event' ? `事件 ${e.type}` : e.kind);
@@ -173,6 +182,8 @@ async function switchPage(evaluate, from, to, busy) {
         contentMs: done ? done.at + done.paint - t0 : null,
         buildMs: done ? done.build : null,
         timedOut: !done,
+        // 窗口不可见时等不到下一帧：只算到内容换上（perf.ts nextPaint）
+        painted: done ? done.painted !== false : null,
         requests: requests.map((r) => ({ name: r.name, ms: r.ms })),
       };
     }
@@ -184,6 +195,7 @@ async function switchPage(evaluate, from, to, busy) {
 async function switchMatrix(evaluate, pages, busy) {
   const results = [];
   const total = rounds * pages.length * (pages.length - 1);
+  let timeoutStreak = 0;
   const t0 = Date.now();
   for (let r = 0; r < rounds; r++) {
     for (const from of pages) {
@@ -193,7 +205,13 @@ async function switchMatrix(evaluate, pages, busy) {
           skipped.push(`${busy ? '跑任务时' : '空闲时'}切页只量了 ${results.length} / ${total} 次（超出时间预算）`);
           return results;
         }
-        results.push(await switchPage(evaluate, from, to, busy));
+        const one = await switchPage(evaluate, from, to, busy);
+        results.push(one);
+        timeoutStreak = one.timedOut ? timeoutStreak + 1 : 0;
+        if (timeoutStreak >= 3) {
+          skipped.push(`${busy ? '跑任务时' : '空闲时'}切页连续 3 次超时，停在 ${results.length} / ${total} 次`);
+          return results;
+        }
         if (results.length % 10 === 0) progress(`${busy ? '跑任务时' : '空闲时'}切页 ${results.length} / ${total}，用时 ${Math.round((Date.now() - t0) / 1000)} 秒`);
       }
     }
@@ -399,6 +417,8 @@ const stats = (values) => {
   const q = (p) => v[Math.min(v.length - 1, Math.floor(p * v.length))];
   return { n: v.length, p50: q(0.5), p95: q(0.95), max: v[v.length - 1] };
 };
+/** 内容出来的耗时：上屏的；有没上屏的（只换了内容）另写在后面。 */
+const fmtContent = (row) => (row.swapped.n ? `${fmt(row.content)}；只换了内容 ${fmt(row.swapped)}` : fmt(row.content));
 const fmt = (s) => (s.n ? `${s.p50.toFixed(0)} / ${s.p95.toFixed(0)} / ${s.max.toFixed(0)}（${s.n}）` : '—');
 
 function summarize(result) {
@@ -408,7 +428,8 @@ function summarize(result) {
     return Object.entries(rows).map(([to, list]) => ({
       to,
       highlight: stats(list.map((s) => s.highlightMs)),
-      content: stats(list.map((s) => s.contentMs)),
+      content: stats(list.filter((s) => s.painted).map((s) => s.contentMs)),
+      swapped: stats(list.filter((s) => s.painted === false).map((s) => s.contentMs)),
       timedOut: list.filter((s) => s.timedOut).length,
     }));
   };
@@ -447,6 +468,7 @@ function markdown(result, summary) {
     `## AU-01 实测：${result.label}（${result.platform}，${result.at}）`,
     '',
     ...(result.skipped.length ? ['**没量完**：' + result.skipped.join('；'), ''] : []),
+    ...(result.paintCheck.raf && result.paintCheck.visibility === 'visible' ? [] : [`**${[result.paintCheck.visibility === 'visible' ? '' : `窗口不可见（${result.paintCheck.visibility}）`, result.paintCheck.raf ? '' : '1 秒内没有画帧'].filter(Boolean).join('，')}，以下切页没有上屏时间**，「只换了内容」是内容换进页面的时间。`, '']),
     `${result.fromCopy ? '数据：真实数据目录的副本（已隔离）。' : '数据：全新的空数据。'}长日志任务：${result.lines} 行，每秒 ${result.rate} 行；跑任务时每 ${result.churnMs || '—'} 毫秒制造一次持久事件（消息 / 建任务 / 批审批轮流）；每对页面切 ${result.rounds} 次。数值为 p50 / p95 / 最大（样本数），单位毫秒。`,
     '',
     ...(result.baseline
@@ -471,9 +493,9 @@ function markdown(result, summary) {
     '|---|---|---|---|---|---|',
     ...summary.idlePages.map((row) => {
       const busy = summary.busyPages.find((b) => b.to === row.to);
-      return `| ${row.to} | ${fmt(row.highlight)} | ${fmt(row.content)} | ${busy ? fmt(busy.highlight) : '—'} | ${busy ? fmt(busy.content) : '—'} | ${row.timedOut} / ${busy?.timedOut ?? 0} |`;
+      return `| ${row.to} | ${fmt(row.highlight)} | ${fmtContent(row)} | ${busy ? fmt(busy.highlight) : '—'} | ${busy ? fmtContent(busy) : '—'} | ${row.timedOut} / ${busy?.timedOut ?? 0} |`;
     }),
-    ...summary.busyPages.filter((b) => !summary.idlePages.some((r) => r.to === b.to)).map((b) => `| ${b.to} | — | — | ${fmt(b.highlight)} | ${fmt(b.content)} | — / ${b.timedOut} |`),
+    ...summary.busyPages.filter((b) => !summary.idlePages.some((r) => r.to === b.to)).map((b) => `| ${b.to} | — | — | ${fmt(b.highlight)} | ${fmtContent(b)} | — / ${b.timedOut} |`),
     '',
     '### 长日志任务跑着时停在某页',
     '',
@@ -540,12 +562,18 @@ try {
   if (!(await waitFor(evaluate, connected, 60_000))) throw new Error('本地服务没连上');
   // 打开计时（perf.ts 在页面加载时读这个开关），重新加载页面
   await evaluate(`(localStorage.setItem('paldock.perf', '1'), true)`);
+  // --no-raf（云上验证用）：让页面的 requestAnimationFrame 永远不触发，模拟窗口被遮住、最小化时不画帧
+  if (flag('no-raf')) await send('Page.enable'), await send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.requestAnimationFrame = () => 0;' });
   await send('Page.reload', { ignoreCache: true });
   await sleep(1500);
   ({ evaluate, send } = await connectPage());
   if (!(await waitFor(evaluate, `${connected} && !!window.__paldockPerf`, 60_000))) {
     throw new Error(`计时没打开：${await evaluate(`[location.href, localStorage.getItem('paldock.perf'), typeof window.__paldockPerf, document.querySelector('#connection')?.textContent].join(' | ')`)}`);
   }
+
+  // 自检：窗口可见、浏览器在画帧。不画帧时切页只能记到「内容换上」，结果开头写明
+  const paintCheck = await evaluate(`new Promise((done) => { const t = setTimeout(() => done({ visibility: document.visibilityState, raf: false }), 1000); requestAnimationFrame(() => { clearTimeout(t); done({ visibility: document.visibilityState, raf: true }); }); })`);
+  progress(`窗口${paintCheck.visibility === 'visible' ? '可见' : `不可见（${paintCheck.visibility}）`}，${paintCheck.raf ? '在画帧' : '1 秒内没有画帧：以下切页没有上屏时间，只有内容换上的时间'}`);
 
   // 什么都不做先看一会儿：真实数据下有没有持续的刷新
   const baseline = idleWatch > 0 ? await phase(`什么都不做观察 ${idleWatch} 秒`, () => idleBaseline(evaluate, idleWatch)) : null;
@@ -600,13 +628,14 @@ try {
     churnMs,
     fromCopy: Boolean(fromCopy),
     bigPages,
-    slowCommands: app.output.split('\n').filter((l) => l.includes('slow command')).map((l) => l.trim()),
-    loopDelay: app.output.split('\n').flatMap((l) => {
+    slowCommands: perfLines().filter((l) => l.includes('slow command')).map((l) => l.trim()),
+    loopDelay: perfLines().flatMap((l) => {
       const m = /loop delay max (\d+)ms p99 (\d+)ms/.exec(l);
       return m ? [{ max: Number(m[1]), p99: Number(m[2]) }] : [];
     }),
     tables: big?.tables ?? null,
     baseline,
+    paintCheck,
     quiet,
     skipped,
   };

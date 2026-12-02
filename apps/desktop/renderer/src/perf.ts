@@ -9,12 +9,13 @@ export type PerfEntry =
   /**
    * 一次页面渲染：cause 是切页（route）还是事件触发的重绘（event）；build 是取数据和拼页面，
    * swap 是替换进页面，paint 是从开始到替换后的下一帧；discarded 是期间有更新的渲染、这次结果没用上。
+   * painted 为 false：窗口被遮住、最小化或锁屏时浏览器不画帧，500 毫秒内没等到下一帧，paint 只算到「内容已换上」。
    */
-  | { kind: 'render'; view: string; cause: 'route' | 'event'; at: number; build: number; swap: number; paint: number; discarded: boolean }
+  | { kind: 'render'; view: string; cause: 'route' | 'event'; at: number; build: number; swap: number; paint: number; painted: boolean; discarded: boolean }
   /** 一个持久事件 / 一段流式输出到达渲染进程。 */
   | { kind: 'event'; type: string; at: number }
   /** 一次按键：从按键事件到下一帧画出来。 */
-  | { kind: 'key'; at: number; ms: number };
+  | { kind: 'key'; at: number; ms: number; painted: boolean };
 
 const PERF_MAX = 50_000;
 
@@ -35,8 +36,25 @@ export function perf(entry: PerfEntry): void {
   entries.push(entry);
 }
 
-/** 下一帧画出来的时间（requestAnimationFrame 之后再等一个任务，近似「已经上屏」）。 */
-export const nextPaint = (): Promise<number> => new Promise((done) => requestAnimationFrame(() => setTimeout(() => done(performance.now()), 0)));
+/** 等下一帧最多等这么久：窗口不可见时 requestAnimationFrame 不触发，不能让记录永远不来。 */
+const PAINT_WAIT_MS = 500;
+
+/**
+ * 下一帧画出来的时间（requestAnimationFrame 之后再等一个任务，近似「已经上屏」）；
+ * PAINT_WAIT_MS 内没等到就返回调用时的时间，painted 为 false。
+ */
+export function nextPaint(): Promise<{ at: number; painted: boolean }> {
+  const called = performance.now();
+  return new Promise((done) => {
+    const timer = setTimeout(() => done({ at: called, painted: false }), PAINT_WAIT_MS);
+    requestAnimationFrame(() =>
+      setTimeout(() => {
+        clearTimeout(timer);
+        done({ at: performance.now(), painted: true });
+      }, 0),
+    );
+  });
+}
 
 if (perfOn) {
   (window as unknown as { __paldockPerf: unknown }).__paldockPerf = {
@@ -48,7 +66,7 @@ if (perfOn) {
     'keydown',
     (event) => {
       const at = event.timeStamp;
-      void nextPaint().then((painted) => perf({ kind: 'key', at, ms: painted - at }));
+      void nextPaint().then((p) => perf({ kind: 'key', at, ms: p.at - at, painted: p.painted }));
     },
     true,
   );

@@ -43,6 +43,7 @@ function showStatus(status: HostStatus): void {
   const banner = $('connection');
   banner.textContent = statusText(status);
   banner.className = connected ? 'ok' : 'down';
+  banner.dataset.state = status.state;
   if (connected) {
     scheduleRender();
     void updateFocus();
@@ -142,7 +143,7 @@ async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Pr
     if (perfOn) {
       const swapped = performance.now();
       const discarded = seq !== renderSeq;
-      void nextPaint().then((painted) => perf({ kind: 'render', view: route.view, cause, at, build: built - at, swap: swapped - built, paint: painted - at, discarded }));
+      void nextPaint().then((p) => perf({ kind: 'render', view: route.view, cause, at, build: built - at, swap: swapped - built, paint: p.at - at, painted: p.painted, discarded }));
     }
   } catch (error) {
     if (seq === renderSeq) main.replaceChildren(h('p', { class: 'error', role: 'alert' }, (error as Error).message));

@@ -37,7 +37,9 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
   /** 起 Electron；debug 为 false 时不开调试端口（第二个实例）。输出收在 child.output，退出结果在 child.exited。 */
   function launch({ debug = true } = {}) {
     // 以 root 跑（容器里）时 Chromium 要求关掉沙箱；平常不加
-    const args = [appDir, ...(debug ? [`--remote-debugging-port=${port}`] : []), ...(process.getuid?.() === 0 ? ['--no-sandbox'] : [])];
+    // 窗口被遮住、最小化时 Chromium 会降频、不画帧，测量和冒烟都会等不到（只在脚本里加，不改产品）
+    const keepAwake = ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-features=CalculateNativeWinOcclusion'];
+    const args = [appDir, ...keepAwake, ...(debug ? [`--remote-debugging-port=${port}`] : []), ...(process.getuid?.() === 0 ? ['--no-sandbox'] : [])];
     const child = spawn(electron, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     child.output = '';
     child.stdout.on('data', (d) => (child.output += d));
@@ -55,8 +57,12 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
           const ws = new WebSocket(page.webSocketDebuggerUrl);
           await new Promise((r, j) => (ws.addEventListener('open', r), ws.addEventListener('error', j)));
           let id = 0;
+          // 页面关了（关窗口、重载）时连接断开：还在等的命令一律失败，不挂住
+          const closed = new Promise((_, fail) => ws.addEventListener('close', () => fail(new Error('调试连接已断开'))));
+          closed.catch(() => {});
           const send = (method, params) =>
-            new Promise((done) => {
+            new Promise((done, fail) => {
+              closed.catch(fail);
               const my = ++id;
               ws.addEventListener('message', function on(e) {
                 const m = JSON.parse(e.data);
@@ -80,7 +86,7 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
     throw new Error('连不上 Electron 调试端口');
   }
 
-  return { work, dataRoot: data, env, launch, connectPage };
+  return { work, dataRoot: data, env, port, launch, connectPage };
 }
 
 /** 轮询表达式直到为真值；超时返回 undefined。 */
