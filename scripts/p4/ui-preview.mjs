@@ -55,11 +55,19 @@ const sidePlan = (taskId, title, planStatus, taskStatus, statuses, min) => ({
   confirmedRevision: planStatus === 'proposed' ? null : 1,
   taskStatus,
 });
+// AU-00 开工预检：一次列多个问题，含一条很长的路径；四个选项（重新检查 / 照常开工 / 改用共享 / 退回）
+const preflightIssues = [
+  { path: 'tools/tree.cjs', problem: 'untracked' },
+  { path: 'packages/desktop-shell/src/renderer/views/settings/agents/model-picker/__fixtures__/codex-model-list-with-very-long-names.json', problem: 'uncommitted' },
+  { path: 'private', problem: 'ignored' },
+  { path: '文档/需求说明（第二版）.md', problem: 'untracked' },
+];
+const preflight = (planId, extra = {}) => ({ planId, status: 'issues', issues: preflightIssues, choice: null, chosenVia: null, checkedAt: at(2), ...extra });
 const sidePlans = [
   sidePlan('task-doc', '编写项目说明与游戏设计文档', 'confirmed', 'succeeded', ['succeeded', 'succeeded'], 300),
   sidePlan('task-game', '确定游戏方案和视觉设计', 'confirmed', 'cancelled', ['succeeded', 'cancelled', 'cancelled', 'cancelled', 'cancelled'], 240),
   sidePlan('task-slug', '安装 lodash 并实现 slugify 和单测', 'confirmed', 'cancelled', ['cancelled', 'cancelled'], 200),
-  sidePlan('task-new', '补贪吃蛇的说明截图', 'proposed', 'draft', [null, null], 2),
+  { ...sidePlan('task-new', '补贪吃蛇的说明截图', 'proposed', 'draft', [null, null], 2), preflight: preflight('p-task-new'), canShare: true, sharedOverride: false },
 ];
 // P4-15 / P4-16：等你决定的审批（第一屏说明）和团队动态
 const launch = {
@@ -134,6 +142,9 @@ const detail = {
     msg(3, 'user', '可以，开始吧', 13, 'feishu'),
     msg(4, 'assistant', '测试助手想读项目外的两张图做截图对比，建议都放行。你点右侧按钮或者直接回复都行。', 4),
     // 统一代码块（2026-11-30）：协调助手消息里的 ``` 代码段和行内代码
+    // AU-00：协调助手说「完成了」但记录不是：PalDock 按记录说一句，原话折叠、标「与记录不符」
+    { ...msg(6, 'system', 'PalDock 核对记录：任务「让 tree.cjs 一直运行」现在是「待验收」，不是已完成。协调助手刚才的说法和记录不符，以这里为准。', 5), source: 'paldock' },
+    { ...msg(7, 'assistant', '「让 tree.cjs 一直运行」已经完成了，进程在后台跑着，你可以去看截图。', 5), source: 'mismatch' },
     msg(5, 'assistant', ["测试助手跑的是 `node dist/snake.cjs --selftest --report D:/software/PalDockCache/worktrees/66d584dfb87c-dev/report.json`，输出如下：", "```", "$ node dist/snake.cjs --selftest", "selftest: board 20x20 ok", "selftest: snake moves ok", "selftest: food spawns ok", "selftest: collision ok", "selftest: score ok", "selftest: pause ok", "selftest: ui colors ok", "selftest: save ok", "selftest: load ok", "10 passed, 0 failed", "```", "全部通过。"].join(String.fromCharCode(10)), 3),
   ],
   notices: [], wakes: [{ id: 1, sessionId: 's1', trigger: 'user_message', summary: '你的消息', status: 'done', runId: 'r1', requests: 3, note: null, createdAt: at(16), startedAt: at(16), endedAt: at(14) }],
@@ -154,7 +165,50 @@ const taskList = [
   { task: task('task1', '界面改版', 'waiting_approval', 14), subtaskStatus: 'waiting_approval', latestRunStatus: 'waiting_approval', lastActivityAt: at(4) },
   { task: task('task2', '托盘与生命周期', 'queued', 10), subtaskStatus: 'queued', latestRunStatus: null, lastActivityAt: at(10) },
   { task: task('task3', '打包 0.3.8', 'succeeded', 60, 'c1'), subtaskStatus: 'succeeded', latestRunStatus: 'succeeded', lastActivityAt: at(49) },
+  // AU-00：有节点未达成、等你决定的任务；你接受了未达成的节点后结束的任务
+  { task: task('task-au00', '让 tree.cjs 一直运行', 'review', 20), subtaskStatus: 'review', latestRunStatus: 'succeeded', lastActivityAt: at(6), unmetClosed: 0 },
+  { task: task('task-closed', '整理 tree.cjs 的运行说明', 'succeeded', 90), subtaskStatus: 'succeeded', latestRunStatus: 'succeeded', lastActivityAt: at(80), unmetClosed: 1 },
 ];
+// AU-00：节点「未达成，等你决定」「卡住，等你处理」「未达成，已由你关闭」；任务改用了共享当前分支；验收依据 v1（含截断）
+const outcomeNode = (position, title, status, gateStage, outcome, statusReason) => {
+  const n = node(position, title, 'developer', status);
+  return { ...n, node: { ...n.node, planId: 'p-au00', dependsOn: [] }, subtask: { ...n.subtask, id: `sub-au00-${position}`, taskId: 'task-au00', gateStage, outcome, statusReason } };
+};
+const au00Plan = {
+  ...plan,
+  plan: { ...plan.plan, id: 'p-au00', taskId: 'task-au00' },
+  nodes: [
+    outcomeNode(1, '用 node 运行 tools/tree.cjs 并让它一直运行', 'review', 'human', 'unmet', '开发助手说这一步的目标没有达成：工作树里没有 tools/tree.cjs（没有提交进仓库），进程起不来。'),
+    outcomeNode(2, '把运行结果截图发给你', 'review', 'human', 'stuck', '助手这一轮没有说明目标达成没有（没有用 submit_result 交接，或没填 goalMet），不能算完成；越出交付范围：tools/tree.cjs'),
+    outcomeNode(3, '整理一份运行说明', 'succeeded', null, 'unmet', '你接受了：说明里缺「一直运行」的部分'),
+  ],
+  timeline: undefined,
+  taskStatus: 'review',
+  preflight: preflight('p-au00', { choice: 'shared', chosenVia: 'feishu' }),
+  canShare: false,
+  sharedOverride: true,
+};
+const longOriginal = '再帮我让 tree.cjs 一直运行，用 node 跑，跑起来之后截图发给我。'.repeat(3);
+const requirementBody = [
+  '主要原话（让协调助手提出这个计划的话）：',
+  longOriginal,
+  '',
+  '规划期间的补充（同一对话里，可能有和这个任务无关的话）：',
+  '脚本在 tools 目录里，我还没提交。',
+  '',
+  '顺便问一下，昨天那个打包的任务做完了吗？',
+  '',
+  '确认 / 退回计划时的意见：',
+  '先别改别的文件，只跑起来。',
+  '',
+  `补充的长日志（模拟超长原话）：${'运行日志 '.repeat(900)}`.slice(0, 7800) + '…（后面截断）',
+].join('\n');
+const au00Detail = {
+  task: { ...task('task-au00', '让 tree.cjs 一直运行', 'review', 20), workspaceMode: 'current' },
+  workspace: workspaces[0], subtask: null, runs: [], actions: { cancel: true, review: false, continueFrom: false, restart: false, resume: false, abandon: false },
+  plan: au00Plan,
+  requirement: { id: 1, taskId: 'task-au00', subtaskId: null, version: 1, kind: 'original', status: 'active', source: 'message', body: requirementBody, sourceMessageIds: [11, 12, 13], createdAt: at(19) },
+};
 const taskDetail = { task: taskList[0].task, workspace: workspaces[0], subtask: null, runs: [], actions: { cancel: true, review: false, continueFrom: false, restart: false, resume: false, abandon: false }, plan };
 // 自动处理记录、项目（角色表）、待我处理、设置 → 助手：2026-11-30 表格竖排字问题的复现数据（原因长、类别和状态短）
 const longReason = '审阅助手认为选色断言写反了：红色蛇身被判成失败，绿色被判成通过；要求开发助手改断言并补一条红绿各一次的用例，再交给测试助手跑一遍截图对比。';
@@ -191,12 +245,13 @@ const accounts = [
   { id: 'acc1', provider: 'feishu', displayName: '王某某（飞书单聊）', status: 'active', version: 1 },
   { id: 'acc2', provider: 'telegram', displayName: 'willem_bot_test', status: 'revoked', version: 2 },
 ];
-const fixtures = { 'task.get': taskDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
+const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes: [] }, 'external.list': [], 'external.config': null, 'agent.overrides': [], 'agent.models': [] };
 
 const stub = `window.paldock = {
-  request: async (name) => { const f = ${JSON.stringify(fixtures)}; return name in f ? { ok: true, value: f[name] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; },
+  // 按参数区分的示例数据写成「命令:任务 ID」（AU-00 起），没有时用命令名那份
+  request: async (name, args) => { const f = ${JSON.stringify(fixtures)}; const key = name + ':' + (args?.taskId ?? ''); const hit = key in f ? key : name; return hit in f ? { ok: true, value: f[hit] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; },
   status: async () => ({ state: 'connected', interruptedRuns: 0 }),
   pickProject: async () => undefined, onEvent: () => () => {}, onEphemeral: () => () => {}, onStatus: () => () => {}, onNavigate: () => () => {}, debugCrashService: async () => {},
   desktopSettings: async () => ({ lifecycle: 'tray', packaged: true, shortcut: 'CommandOrControl+Alt+Space', avatars: [{ id: 'a1b2c3d4e5f6', name: '小橘', author: '某画师', license: 'CC-BY-4.0', poses: {} }], pet: { enabled: true, size: 'm', opacity: 1, alwaysOnTop: true, reducedMotion: 'system', avatar: 'a1b2c3d4e5f6', positions: {} } }),
@@ -215,9 +270,9 @@ const server = createServer(async (req, res) => {
 }).listen(0);
 const url = `http://127.0.0.1:${server.address().port}/`;
 const browser = await openBrowser();
-const VIEWS = ['chat', 'tasks', 'task/task1', 'attention', 'settings', 'auto', 'project'];
+const VIEWS = ['chat', 'tasks', 'task/task1', 'task/task-au00', 'attention', 'settings', 'auto', 'project'];
 // 表格在第一屏以下的页面：再滚到表格截一张（文件名加 -table）
-const TABLE_AT = { 'task/task1': '.plan-nodes', settings: 'table.agents', project: 'table.agents' };
+const TABLE_AT = { 'task/task1': '.plan-nodes', 'task/task-au00': '.plan-nodes', settings: 'table.agents', project: 'table.agents' };
 for (const width of widths) {
   // 只有一个默认宽度时沿用旧文件名，给了宽度列表才加后缀
   const suffix = `${widthArg ? `-${width}` : ''}${dark ? '-dark' : ''}`;
@@ -273,6 +328,21 @@ for (const width of widths) {
   await page.run(`document.querySelector('.session-row[data-session="s7"] .session-more').click(); [...document.querySelectorAll('.session-menu [role=menuitem]')].at(-1).click()`);
   await page.screenshot(join(out, `sessions-delete${suffix}.png`));
   await page.run(`document.querySelector('dialog.confirm')?.close()`);
+  // AU-00（文件名以 au00- 开头）：对话里带开工预检问题的计划卡片；协调助手原话折叠（收起、展开）；任务详情的验收依据展开
+  await page.goto(`${url}#/chat`, 700);
+  await page.run(`document.querySelector('[aria-label="开工预检"]')?.scrollIntoView({ block: 'start' })`);
+  await page.screenshot(join(out, `au00-preflight${suffix}.png`));
+  await page.run(`document.querySelector('.message-mismatch')?.scrollIntoView({ block: 'center' })`);
+  await page.screenshot(join(out, `au00-mismatch${suffix}.png`));
+  await page.run(`document.querySelector('.message-mismatch')?.setAttribute('open', '')`);
+  await page.screenshot(join(out, `au00-mismatch-open${suffix}.png`));
+  await page.goto(`${url}#/task/task-au00`, 700);
+  await page.run(`(() => { const d = [...document.querySelectorAll('details')].find((x) => x.querySelector('summary')?.textContent.startsWith('验收依据')); d?.setAttribute('open', ''); d?.scrollIntoView({ block: 'start' }); })()`);
+  await page.screenshot(join(out, `au00-requirement${suffix}.png`));
+  await page.run(`(() => { const d = [...document.querySelectorAll('details')].find((x) => x.querySelector('summary')?.textContent.startsWith('验收依据')); d?.querySelector('pre')?.scrollTo(0, 1e6); d?.querySelector('pre')?.lastChild && d.scrollIntoView({ block: 'end' }); })()`);
+  await page.screenshot(join(out, `au00-requirement-end${suffix}.png`));
+  await page.run(`document.querySelector('.task-detail .hint.warning')?.scrollIntoView({ block: 'center' })`);
+  await page.screenshot(join(out, `au00-shared${suffix}.png`));
   // 任务详情整页：团队动态和等你决定的审批卡（P4-15 / P4-16）
   await page.goto(`${url}#/task/task1?run=r2&approval=appr_snake2`, 800);
   await page.screenshot(join(out, `task-task1-approval${suffix}.png`));
