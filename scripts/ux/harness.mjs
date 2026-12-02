@@ -1,0 +1,105 @@
+// 真实 Electron 窗口的测试脚手架（scripts/ux 下的实测和端到端冒烟共用）：临时数据目录、离线模拟执行器、
+// 起 Electron、经调试端口连上渲染页。不调模型、不联网，不碰真实数据。
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+export const root = resolve(import.meta.dirname, '..', '..');
+const appDir = join(root, 'apps', 'desktop');
+const electron = createRequire(join(appDir, 'package.json'))('electron');
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 页面里调本地服务命令的表达式（返回 { ok, value } 或 { ok: false, message }）。 */
+export const request = (name, args) => `window.paldock.request(${JSON.stringify(name)}, ${JSON.stringify(args)})`;
+
+/**
+ * 一套临时环境：prefix 是临时目录名前缀；dataRoot 不给时放在临时目录里；env 是额外的环境变量。
+ * 数据、userData（不和本机正在运行的 PalDock 争单实例锁）、模拟执行器的会话都在 work 下。
+ */
+export function harness({ prefix, dataRoot, env: extra = {} }) {
+  const work = mkdtempSync(join(tmpdir(), prefix));
+  const data = dataRoot ?? join(work, 'data');
+  const port = 9300 + Math.floor(Math.random() * 500);
+  const env = {
+    ...process.env,
+    PALDOCK_DATA_ROOT: data,
+    PALDOCK_USER_DATA: join(work, 'user-data'),
+    PALDOCK_CODEX_PATH: join(root, 'packages', 'runtime-codex', 'mock', 'mock-app-server.mjs'),
+    PALDOCK_CLAUDE_PATH: join(root, 'packages', 'runtime-claude', 'mock', 'mock-claude.mjs'),
+    CODEX_HOME: join(work, 'mock-home'),
+    CLAUDE_CONFIG_DIR: join(work, 'mock-claude'),
+    ...extra,
+  };
+
+  /** 起 Electron；debug 为 false 时不开调试端口（第二个实例）。输出收在 child.output，退出结果在 child.exited。 */
+  function launch({ debug = true } = {}) {
+    // 以 root 跑（容器里）时 Chromium 要求关掉沙箱；平常不加
+    const args = [appDir, ...(debug ? [`--remote-debugging-port=${port}`] : []), ...(process.getuid?.() === 0 ? ['--no-sandbox'] : [])];
+    const child = spawn(electron, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    child.output = '';
+    child.stdout.on('data', (d) => (child.output += d));
+    child.stderr.on('data', (d) => (child.output += d));
+    child.exited = new Promise((r) => child.on('exit', (code, signal) => r({ code, signal })));
+    return child;
+  }
+
+  /** 连上主窗口（不是桌宠）的调试端口：evaluate 执行表达式，send 发原始 CDP 命令，screenshot 存 PNG。 */
+  async function connectPage() {
+    for (let i = 0; i < 60; i++) {
+      try {
+        const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page' && !t.url.includes('pet'));
+        if (page) {
+          const ws = new WebSocket(page.webSocketDebuggerUrl);
+          await new Promise((r, j) => (ws.addEventListener('open', r), ws.addEventListener('error', j)));
+          let id = 0;
+          const send = (method, params) =>
+            new Promise((done) => {
+              const my = ++id;
+              ws.addEventListener('message', function on(e) {
+                const m = JSON.parse(e.data);
+                if (m.id !== my) return;
+                ws.removeEventListener('message', on);
+                done(m.result);
+              });
+              ws.send(JSON.stringify({ id: my, method, params }));
+            });
+          const evaluate = async (expression) =>
+            (await send('Runtime.evaluate', { expression: `(async () => (${expression}))()`, awaitPromise: true, returnByValue: true }))?.result?.value;
+          const screenshot = async (path) => {
+            const shot = await send('Page.captureScreenshot', { format: 'png' });
+            if (shot?.data) writeFileSync(path, Buffer.from(shot.data, 'base64'));
+          };
+          return { evaluate, send, screenshot };
+        }
+      } catch {}
+      await sleep(500);
+    }
+    throw new Error('连不上 Electron 调试端口');
+  }
+
+  return { work, dataRoot: data, env, launch, connectPage };
+}
+
+/** 轮询表达式直到为真值；超时返回 undefined。 */
+export async function waitFor(evaluate, expression, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await evaluate(expression).catch(() => undefined);
+    if (value) return value;
+    await sleep(200);
+  }
+  return undefined;
+}
+
+/** 建一个有一次提交的 git 仓库（项目目录）。 */
+export function makeRepo(dir) {
+  mkdirSync(dir, { recursive: true });
+  const git = (...args) => execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' });
+  git('init', '-q');
+  writeFileSync(join(dir, 'README.md'), '# demo\n');
+  git('add', '-A');
+  git('-c', 'user.name=ux', '-c', 'user.email=ux@localhost', 'commit', '-q', '-m', 'init');
+}

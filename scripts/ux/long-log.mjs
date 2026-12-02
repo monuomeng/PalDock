@@ -24,17 +24,17 @@
 //      这时本地服务的输出不打到屏幕上（里面可能有标题或正文），写到临时目录里的 app.log，随副本一起删（--keep 保留）；
 //      失败时屏幕上只有错误信息。
 //      另外量「消息最多的对话」「节点最多的任务」两页切进切出，记它们的 DOM 节点数和拼页面耗时。
+//   8. 启动后、测量前先「什么都不做」观察 --idle-watch 秒（默认 30）：每秒事件、每秒重绘、各请求次数，看有没有持续刷新。
+//   9. 空闲切页前要等页面安静（连续 400 毫秒没有重绘和请求，最多等 15 秒）；等不到时把这期间进来的条目按种类计数，
+//      写进结果「空闲时仍在发生的重绘和请求」；连续 3 次等不到后改成固定等 1 秒，并在结果里注明。
+//  10. 时间预算 --budget 分钟（默认 20）：超了就不再开始后面的阶段（切页矩阵当场停），已量到的照常写结果并注明没量完。
+//      每个阶段开始、每切 10 次页打一行进度（只有计数和耗时）。
 // 结果写到 <out>/au01-<label>.json（原始条目 + 汇总）和 <out>/au01-<label>.md（汇总表，可以直接贴进 findings.md）。
-import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { resolveCodexCommand } from '../../packages/runtime-codex/dist/index.js';
-
-const root = resolve(import.meta.dirname, '..', '..');
-const appDir = join(root, 'apps', 'desktop');
-const electron = createRequire(join(appDir, 'package.json'))('electron');
+import { harness, makeRepo, request, root, sleep, waitFor } from './harness.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -58,10 +58,25 @@ const out = resolve(opt('out', 'au01-results'));
 const lines = Number(opt('lines', 6000));
 const rate = Number(opt('rate', 50));
 const rounds = Number(opt('rounds', 2));
+const budgetMs = Number(opt('budget', 20)) * 60_000;
+const idleWatch = Number(opt('idle-watch', 30));
+const startedAt = Date.now();
+const overBudget = () => Date.now() - startedAt > budgetMs;
+const progress = (text) => {
+  const s = Math.round((Date.now() - startedAt) / 1000);
+  console.log(`[${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}] ${text}`);
+};
+/** 等安静的记录：超时次数、超时期间进来的条目（按种类计数）、是否已改成固定等 1 秒；没量完的阶段。 */
+const quiet = { timeouts: 0, streak: 0, fixedWait: false, leftovers: {} };
+const skipped = [];
 const PAGES = ['chat', 'tasks', 'attention', 'new', 'project', 'auto', 'settings'];
 
-const work = mkdtempSync(join(tmpdir(), 'pd-au01-'));
-const dataRoot = resolve(opt('data', join(work, 'data')));
+const { work, dataRoot, env, launch, connectPage } = harness({
+  prefix: 'pd-au01-',
+  dataRoot: flag('data') ? resolve(opt('data')) : undefined,
+  // 本地服务每 5 秒记一次事件循环最长阻塞（见 apps/local-service/src/service.ts watchEventLoop）
+  env: { PALDOCK_LOOP_MONITOR: '1' },
+});
 if (existsSync(dataRoot) && readdirSync(dataRoot).length > 0) {
   console.error(`--data 必须是不存在或空的目录（不碰已有数据）：${dataRoot}`);
   process.exit(2);
@@ -73,20 +88,6 @@ if (fromCopy && flag('data')) {
   console.error('--from-copy 和 --data 不能一起用');
   process.exit(2);
 }
-const port = 9300 + Math.floor(Math.random() * 500);
-const env = {
-  ...process.env,
-  PALDOCK_DATA_ROOT: dataRoot,
-  // 独立的 userData：不和本机正在运行的 PalDock 争单实例锁
-  PALDOCK_USER_DATA: join(work, 'user-data'),
-  PALDOCK_CODEX_PATH: join(root, 'packages', 'runtime-codex', 'mock', 'mock-app-server.mjs'),
-  PALDOCK_CLAUDE_PATH: join(root, 'packages', 'runtime-claude', 'mock', 'mock-claude.mjs'),
-  CODEX_HOME: join(work, 'mock-home'),
-  CLAUDE_CONFIG_DIR: join(work, 'mock-claude'),
-  // 本地服务每 5 秒记一次事件循环最长阻塞（见 apps/local-service/src/service.ts watchEventLoop）
-  PALDOCK_LOOP_MONITOR: '1',
-};
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** 模拟执行器取模型列表的方式（见 packages/runtime-codex/mock/mock-app-server.mjs 开头）；null 恢复固定的示例列表。 */
 const setModels = (mode) => {
   const file = join(env.CODEX_HOME, 'mock-models.json');
@@ -104,77 +105,41 @@ function gitHead() {
   }
 }
 
-function makeRepo(dir = repo) {
-  mkdirSync(dir, { recursive: true });
-  const git = (...args) => execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' });
-  git('init', '-q');
-  writeFileSync(join(dir, 'README.md'), '# demo\n');
-  git('add', '-A');
-  git('-c', 'user.name=au01', '-c', 'user.email=au01@localhost', 'commit', '-q', '-m', 'init');
-}
-
-function launch() {
-  // 以 root 跑（容器里）时 Chromium 要求关掉沙箱；平常不加
-  const extra = process.getuid?.() === 0 ? ['--no-sandbox'] : [];
-  const child = spawn(electron, [appDir, `--remote-debugging-port=${port}`, ...extra], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-  child.output = '';
-  child.stdout.on('data', (d) => (child.output += d));
-  child.stderr.on('data', (d) => (child.output += d));
-  child.exited = new Promise((r) => child.on('exit', r));
-  return child;
-}
-
-/** 连上渲染页的调试端口：evaluate 执行表达式，send 发原始 CDP 命令。 */
-async function connectPage() {
-  for (let i = 0; i < 60; i++) {
-    try {
-      const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page' && !t.url.includes('pet'));
-      if (page) {
-        const ws = new WebSocket(page.webSocketDebuggerUrl);
-        await new Promise((r, j) => (ws.addEventListener('open', r), ws.addEventListener('error', j)));
-        let id = 0;
-        const send = (method, params) =>
-          new Promise((done) => {
-            const my = ++id;
-            ws.addEventListener('message', function on(e) {
-              const m = JSON.parse(e.data);
-              if (m.id !== my) return;
-              ws.removeEventListener('message', on);
-              done(m.result);
-            });
-            ws.send(JSON.stringify({ id: my, method, params }));
-          });
-        const evaluate = async (expression) =>
-          (await send('Runtime.evaluate', { expression: `(async () => (${expression}))()`, awaitPromise: true, returnByValue: true }))?.result?.value;
-        return { evaluate, send };
-      }
-    } catch {}
-    await sleep(500);
-  }
-  throw new Error('连不上 Electron 调试端口');
-}
-
-async function waitFor(evaluate, expression, timeoutMs = 20_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = await evaluate(expression).catch(() => undefined);
-    if (value) return value;
-    await sleep(200);
-  }
-  return undefined;
-}
-
-const request = (name, args) => `window.paldock.request(${JSON.stringify(name)}, ${JSON.stringify(args)})`;
 const connected = `(document.querySelector('#connection')?.textContent ?? '').includes('已连接')`;
 const take = (evaluate) => evaluate('window.__paldockPerf.take()');
 
-/** 等页面安静下来：连续 quietMs 没有新的渲染和请求。 */
+/** 条目的计数键：重绘按原因和页面，请求按命令名，事件按类型。 */
+const entryKey = (e) => (e.kind === 'render' ? `重绘 ${e.cause} ${e.view}` : e.kind === 'request' ? `请求 ${e.name}` : e.kind === 'event' ? `事件 ${e.type}` : e.kind);
+const countBy = (entries, into = {}) => {
+  for (const e of entries) into[entryKey(e)] = (into[entryKey(e)] ?? 0) + 1;
+  return into;
+};
+
+/**
+ * 等页面安静下来：连续 quietMs 没有新的渲染和请求，最多等 timeoutMs。等不到时记下这期间进来的条目；
+ * 连续 3 次等不到后改成固定等 1 秒（真实数据下可能一直有刷新，每次等满 15 秒会把时间耗光）。
+ */
 async function settle(evaluate, quietMs = 400, timeoutMs = 15_000) {
+  if (quiet.fixedWait) {
+    await sleep(1000);
+    return;
+  }
   const deadline = Date.now() + timeoutMs;
+  const seen = [];
   while (Date.now() < deadline) {
     await sleep(quietMs);
     const entries = await take(evaluate);
-    if (!entries.some((e) => e.kind === 'render' || e.kind === 'request')) return;
+    if (!entries.some((e) => e.kind === 'render' || e.kind === 'request')) {
+      quiet.streak = 0;
+      return;
+    }
+    seen.push(...entries);
+  }
+  quiet.timeouts++;
+  countBy(seen, quiet.leftovers);
+  if (++quiet.streak >= 3) {
+    quiet.fixedWait = true;
+    progress('连续 3 次等不到页面安静，后面的空闲切页改成固定等 1 秒');
   }
 }
 
@@ -215,12 +180,51 @@ async function switchPage(evaluate, from, to, busy) {
   }
 }
 
+/** 每对页面切 rounds 次；超出时间预算就当场停，记进 skipped。 */
 async function switchMatrix(evaluate, pages, busy) {
   const results = [];
+  const total = rounds * pages.length * (pages.length - 1);
+  const t0 = Date.now();
   for (let r = 0; r < rounds; r++) {
-    for (const from of pages) for (const to of pages) if (from !== to) results.push(await switchPage(evaluate, from, to, busy));
+    for (const from of pages) {
+      for (const to of pages) {
+        if (from === to) continue;
+        if (overBudget()) {
+          skipped.push(`${busy ? '跑任务时' : '空闲时'}切页只量了 ${results.length} / ${total} 次（超出时间预算）`);
+          return results;
+        }
+        results.push(await switchPage(evaluate, from, to, busy));
+        if (results.length % 10 === 0) progress(`${busy ? '跑任务时' : '空闲时'}切页 ${results.length} / ${total}，用时 ${Math.round((Date.now() - t0) / 1000)} 秒`);
+      }
+    }
   }
   return results;
+}
+
+/** 什么都不做观察 seconds 秒：每秒事件、每秒重绘、各条目计数。 */
+async function idleBaseline(evaluate, seconds) {
+  await take(evaluate);
+  const entries = [];
+  for (let i = 0; i < seconds * 2; i++) {
+    await sleep(500);
+    entries.push(...(await take(evaluate)));
+  }
+  return {
+    seconds,
+    eventsPerSecond: entries.filter((e) => e.kind === 'event').length / seconds,
+    redrawsPerSecond: entries.filter((e) => e.kind === 'render').length / seconds,
+    counts: countBy(entries),
+  };
+}
+
+/** 一个阶段：超出时间预算时不开始，记进 skipped。 */
+async function phase(name, run) {
+  if (overBudget()) {
+    skipped.push(`${name}（超出时间预算，没量）`);
+    return null;
+  }
+  progress(name);
+  return run();
 }
 
 /** 在对话页输入框里打字：每 100 毫秒一个字母，共 count 个；打完清空（不留草稿）。 */
@@ -434,12 +438,33 @@ function summarize(result) {
   };
 }
 
+/** 条目计数 → 表格行（按次数从多到少）。 */
+const countTable = (counts) =>
+  Object.keys(counts).length === 0 ? ['（没有）', ''] : ['| 条目 | 次数 |', '|---|---|', ...Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => `| ${k} | ${n} |`), ''];
+
 function markdown(result, summary) {
   const lines = [
     `## AU-01 实测：${result.label}（${result.platform}，${result.at}）`,
     '',
+    ...(result.skipped.length ? ['**没量完**：' + result.skipped.join('；'), ''] : []),
     `${result.fromCopy ? '数据：真实数据目录的副本（已隔离）。' : '数据：全新的空数据。'}长日志任务：${result.lines} 行，每秒 ${result.rate} 行；跑任务时每 ${result.churnMs || '—'} 毫秒制造一次持久事件（消息 / 建任务 / 批审批轮流）；每对页面切 ${result.rounds} 次。数值为 p50 / p95 / 最大（样本数），单位毫秒。`,
     '',
+    ...(result.baseline
+      ? [
+          `### 启动后什么都不做（${result.baseline.seconds} 秒）`,
+          '',
+          `每秒事件 ${result.baseline.eventsPerSecond.toFixed(1)}，每秒重绘 ${result.baseline.redrawsPerSecond.toFixed(1)}。`,
+          '',
+          ...countTable(result.baseline.counts),
+        ]
+      : []),
+    '### 空闲时仍在发生的重绘和请求（切页前等不到安静时记下）',
+    '',
+    result.quiet.timeouts
+      ? `等不到安静 ${result.quiet.timeouts} 次${result.quiet.fixedWait ? '；连续 3 次后，后面的空闲切页改成固定等 1 秒（这部分「空闲」数据可能混有刷新）' : ''}。这期间进来的条目：`
+      : '（每次都等到了安静）',
+    '',
+    ...(result.quiet.timeouts ? countTable(result.quiet.leftovers) : []),
     '### 切页（点击 → 新内容画出来）',
     '',
     '| 切到 | 空闲：高亮 | 空闲：内容 | 跑任务时：高亮 | 跑任务时：内容 | 超时（空闲 / 跑任务） |',
@@ -507,7 +532,7 @@ function markdown(result, summary) {
 let app = null;
 let failed = false;
 try {
-  makeRepo();
+  makeRepo(repo);
   // 副本的准备也在 try 里：中途出错同样走 finally 删副本
   const big = fromCopy ? await prepareCopy(resolve(fromCopy)) : null;
   app = launch();
@@ -522,41 +547,45 @@ try {
     throw new Error(`计时没打开：${await evaluate(`[location.href, localStorage.getItem('paldock.perf'), typeof window.__paldockPerf, document.querySelector('#connection')?.textContent].join(' | ')`)}`);
   }
 
+  // 什么都不做先看一会儿：真实数据下有没有持续的刷新
+  const baseline = idleWatch > 0 ? await phase(`什么都不做观察 ${idleWatch} 秒`, () => idleBaseline(evaluate, idleWatch)) : null;
+
   // 建一个普通任务，让项目和对话存在（模拟执行器很快做完）
   const warm = await evaluate(`${request('task.create', { rootPath: repo, goal: '热身任务', idempotencyKey: 'au01-warm-0001' })}.then((r) => r.ok ? r.value.task.id : r.message)`);
-  console.log(`热身任务：${warm}`);
+  progress(`热身任务：${warm}`);
   await sleep(3000);
 
   // 模型列表要在任何页面取过之前量（取到非空列表后本地服务会一直缓存），而且要有项目（项目页才会去取）
   let models = null;
-  if (realCodex) {
-    console.log(`量 Codex 模型列表（真实 codex：${realCodexText}，只调 model/list）…`);
-    models = await measureModels(evaluate);
-  } else if (realCodex === undefined) console.log('给了 --real-models，但没找到 codex，跳过这一项');
+  if (realCodex) models = await phase(`量 Codex 模型列表（真实 codex：${realCodexText}，只调 model/list）`, () => measureModels(evaluate));
+  else if (realCodex === undefined) progress('给了 --real-models，但没找到 codex，跳过这一项');
 
   const hashes = PAGES.map((p) => `#/${p}`);
-  console.log('空闲时切页…');
-  const idle = { switches: await switchMatrix(evaluate, hashes, false), typing: await typing(evaluate, send) };
+  const idle = { switches: (await phase('空闲时切页', () => switchMatrix(evaluate, hashes, false))) ?? [], typing: (await phase('空闲时打字', () => typing(evaluate, send))) ?? {} };
 
-  console.log(`开长日志任务（${lines} 行，每秒 ${rate} 行）…`);
-  const taskId = await evaluate(
-    `${request('task.create', { rootPath: repo, goal: `[mock:long-log lines=${lines} rate=${rate}] 长日志任务`, idempotencyKey: `au01-long-${Date.now()}` })}.then((r) => r.ok ? r.value.task.id : null)`,
-  );
-  if (!taskId) throw new Error('长日志任务没建起来');
-  await sleep(2000);
-  const taskHash = `#/task/${encodeURIComponent(taskId)}`;
-  const stopChurn = startChurn(evaluate);
-  const busy = {
-    observe: [await observe(evaluate, taskHash, 10), await observe(evaluate, '#/tasks', 5), await observe(evaluate, '#/chat', 5), await observe(evaluate, '#/attention', 5)],
-    typing: await typing(evaluate, send),
-    switches: await switchMatrix(evaluate, [...hashes, taskHash], true),
-  };
-  await stopChurn();
-  const bigPages = big ? await measureBig(evaluate, big) : null;
+  const busy = { observe: [], typing: {}, switches: [] };
+  let bigPages = null;
+  await phase(`开长日志任务（${lines} 行，每秒 ${rate} 行）`, async () => {
+    const taskId = await evaluate(
+      `${request('task.create', { rootPath: repo, goal: `[mock:long-log lines=${lines} rate=${rate}] 长日志任务`, idempotencyKey: `au01-long-${Date.now()}` })}.then((r) => r.ok ? r.value.task.id : null)`,
+    );
+    if (!taskId) throw new Error('长日志任务没建起来');
+    await sleep(2000);
+    const taskHash = `#/task/${encodeURIComponent(taskId)}`;
+    const stopChurn = startChurn(evaluate);
+    for (const [hash, seconds] of [[taskHash, 10], ['#/tasks', 5], ['#/chat', 5], ['#/attention', 5]]) {
+      const o = await phase(`跑任务时停在 ${hash.startsWith('#/task/') ? '任务详情' : hash}`, () => observe(evaluate, hash, seconds));
+      if (o) busy.observe.push(o);
+    }
+    busy.typing = (await phase('跑任务时打字', () => typing(evaluate, send))) ?? {};
+    busy.switches = (await phase('跑任务时切页', () => switchMatrix(evaluate, [...hashes, taskHash], true))) ?? [];
+    await stopChurn();
+  });
+  if (big) bigPages = await phase('大页面切进切出', () => measureBig(evaluate, big));
   // 最后几秒还有没有输出：没有说明日志早就输出完了，后面一部分「跑任务时」的数据其实是空闲的
   await take(evaluate);
   await sleep(1500);
-  if (!(await take(evaluate)).some((e) => e.kind === 'event' && e.type === 'run.output_delta')) console.log('提醒：切页测完前长日志已经输出完了，可以加大 --lines');
+  if (busy.switches.length && !(await take(evaluate)).some((e) => e.kind === 'event' && e.type === 'run.output_delta')) progress('提醒：切页测完前长日志已经输出完了，可以加大 --lines');
 
   const result = {
     label,
@@ -577,6 +606,9 @@ try {
       return m ? [{ max: Number(m[1]), p99: Number(m[2]) }] : [];
     }),
     tables: big?.tables ?? null,
+    baseline,
+    quiet,
+    skipped,
   };
   const summary = summarize(result);
   mkdirSync(out, { recursive: true });

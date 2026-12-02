@@ -19,7 +19,13 @@
 //   [mock:crash-after-complete]  回复写进会话记录后、发出 result 之前退出
 //   [mock:mcp]             启动 --mcp-config 给的 MCP 服务器，列出工具、调用 get_task / submit_result，再越权调用 get_status，
 //                          把结果（JSON）作为最后一条回复
+//   [mock:unmet]           （开发助手）调 submit_result 交接「目标没达成」（goalMet: false），不改文件（端到端冒烟用）
+//   [mock:propose-plan]    （协调助手）调 propose_plan 提一版计划：一个开发节点，目标带 [mock:unmet]、路径是 tools/tree.cjs
+//                          （端到端冒烟用：项目里这个文件没提交时会触发开工预检）。[mock:unmet] 先判断，
+//                          所以开发助手的提示词里带着你的原话也不会再提计划
 // 默认：写入 mock-change.txt，流式输出几段文字后完成。
+// 协调助手的唤醒提示词只看这次的消息或事件里的指令，后面的摘要、最近的对话、任务板、历史片段里的不算：
+// 任务板会列出别的任务的目标，里面的指令不是给协调助手的（不然长日志任务会让协调助手也刷一遍日志）。
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -60,6 +66,8 @@ const record = (entry) => {
 };
 
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
+/** 指令只从这段文字里找：协调助手的唤醒提示词去掉摘要、最近的对话、任务板和历史片段（见文件开头）。 */
+const directiveText = (text) => text.split(/\n\n(?:这个会话之前的摘要|最近的对话|任务板|可能相关的历史片段)/, 1)[0];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let nextControl = 1;
@@ -155,6 +163,18 @@ async function runTurn(text, cwd) {
     final = '审批已收回。';
   } else if (text.includes('[mock:mcp]')) {
     final = JSON.stringify(await exerciseMcp());
+  } else if (text.includes('[mock:unmet]')) {
+    const submit = await withMcp((call) => call('submit_result', { summary: 'tools/tree.cjs 在工作树里不存在，脚本跑不起来', goalMet: false }));
+    final = submit?.isError ? `交接失败：${JSON.stringify(submit)}` : '目标没达成：tools/tree.cjs 在工作树里不存在。';
+  } else if (text.includes('[mock:propose-plan]')) {
+    const proposed = await withMcp((call) =>
+      call('propose_plan', {
+        title: '生成目录树',
+        goal: '用 tools/tree.cjs 生成项目目录树',
+        nodes: [{ key: 'dev', role: 'developer', title: '运行目录树脚本', goal: '[mock:unmet] 运行 tools/tree.cjs，把输出写进 TREE.md', paths: ['tools/tree.cjs'] }],
+      }),
+    );
+    final = proposed?.isError ? `提计划失败：${JSON.stringify(proposed)}` : '我提了一版计划，请看计划卡片。';
   } else if (text.includes('[mock:fail]')) {
     return result({ subtype: 'success', is_error: true, result: 'API Error: mock failure' });
   } else {
@@ -169,8 +189,23 @@ async function runTurn(text, cwd) {
 
 /** 像真实 CLI 一样按 --mcp-config 启动 MCP 服务器，走一遍 initialize、tools/list、tools/call。 */
 async function exerciseMcp() {
+  return (
+    (await withMcp(async (call, rpc, name) => {
+      const tools = (await rpc('tools/list', {})).result.tools.map((t) => t.name);
+      const task = (await call('get_task', {})).structuredContent;
+      const submit = await call('submit_result', { summary: '模拟交接', goalMet: true });
+      const again = await call('submit_result', { summary: '再交一次', goalMet: true });
+      const denied = await call('get_status', {});
+      const allowed = args[args.indexOf('--allowedTools') + 1];
+      return { server: name, allowed, tools, goal: task.goal, submitted: !submit.isError, resubmitDenied: again.isError === true, statusDenied: denied.isError === true };
+    })) ?? { error: 'no --mcp-config' }
+  );
+}
+
+/** 按 --mcp-config 起 MCP 服务器、initialize，交给 fn（call 调一个工具、返回 result；rpc 发原始请求）；没有 --mcp-config 时返回 undefined。 */
+async function withMcp(fn) {
   const at = args.indexOf('--mcp-config');
-  if (at < 0) return { error: 'no --mcp-config' };
+  if (at < 0) return undefined;
   const [name, server] = Object.entries(JSON.parse(args[at + 1]).mcpServers)[0];
   const child = spawn(server.command, server.args, { env: { ...process.env, ...server.env }, stdio: ['pipe', 'pipe', 'inherit'] });
   const waiting = new Map();
@@ -188,13 +223,7 @@ async function exerciseMcp() {
     });
   try {
     await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'mock-claude', version: '0' } });
-    const tools = (await rpc('tools/list', {})).result.tools.map((t) => t.name);
-    const task = (await rpc('tools/call', { name: 'get_task', arguments: {} })).result.structuredContent;
-    const submit = (await rpc('tools/call', { name: 'submit_result', arguments: { summary: '模拟交接', goalMet: true } })).result;
-    const again = (await rpc('tools/call', { name: 'submit_result', arguments: { summary: '再交一次', goalMet: true } })).result;
-    const denied = (await rpc('tools/call', { name: 'get_status', arguments: {} })).result;
-    const allowed = args[args.indexOf('--allowedTools') + 1];
-    return { server: name, allowed, tools, goal: task.goal, submitted: !submit.isError, resubmitDenied: again.isError === true, statusDenied: denied.isError === true };
+    return await fn(async (tool, input) => (await rpc('tools/call', { name: tool, arguments: input })).result, rpc, name);
   } finally {
     child.stdin.end();
     child.kill();
@@ -228,5 +257,5 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const text = (message.message?.content ?? []).map((b) => b.text ?? '').join('');
   record({ type: 'user', uuid: message.uuid, message: { role: 'user', content: text } });
   state.busy = true;
-  void runTurn(text, process.cwd()).finally(() => (state.busy = false));
+  void runTurn(directiveText(text), process.cwd()).finally(() => (state.busy = false));
 });

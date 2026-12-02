@@ -24,6 +24,8 @@
 //   [mock:withdraw]        请求审批后自己收回（serverRequest/resolved），然后完成
 //   [mock:early-approval]  在 turn/start 响应之前就发出命令审批（批准才写 early.txt）
 // 默认：写入 mock-change.txt，流式输出几段文字后完成。
+// 协调助手的唤醒提示词只看这次的消息或事件里的指令，后面的摘要、最近的对话、任务板、历史片段里的不算：
+// 任务板会列出别的任务的目标，里面的指令不是给协调助手的（不然长日志任务会让协调助手也刷一遍日志）。
 // MOCK_CODEX_START_DELAY_MS：turn/start 响应后延迟多久才发 turn/started（测试「开始前取消」）。
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -83,6 +85,8 @@ function realModels(command, args, extraEnv, codexHome) {
   });
 }
 const notify = (method, params) => send({ method, params });
+/** 指令只从这段文字里找：协调助手的唤醒提示词去掉摘要、最近的对话、任务板和历史片段（见文件开头）。 */
+const directiveText = (text) => text.split(/\n\n(?:这个会话之前的摘要|最近的对话|任务板|可能相关的历史片段)/, 1)[0];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const threadFile = (id) => join(threadsDir, `${id}.json`);
@@ -266,7 +270,7 @@ const handlers = {
     const turn = newTurn();
     thread.turns.push(turn);
     saveThread(thread);
-    const text = input.map((part) => part.text ?? '').join('\n');
+    const text = directiveText(input.map((part) => part.text ?? '').join('\n'));
     if (text.includes('[mock:early-approval]')) {
       // 先于 turn/start 的响应发出审批请求，验证客户端在 Run 尚未记录 turn 时也能处理
       const { response } = serverRequest('item/commandExecution/requestApproval', {
