@@ -21,7 +21,6 @@ import type { GitOpsService } from './git-ops.js';
 import type { WorktreeCleanupService } from './worktree-cleanup.js';
 import type { StopService } from './stop-service.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
-import { requirementView } from './requirements.js';
 
 /** 令牌对应的调用者：只认服务签发时记下的 Run 和角色，不信模型自报身份。 */
 export interface McpCaller {
@@ -214,15 +213,20 @@ export class McpGateway {
         const plans = this.deps.plans?.();
         if (!plans) throw new CodedError('unavailable', '计划功能未启用');
         return plans.propose(caller.runId, args as McpToolArgs<'propose_plan'>).then(({ plan, preflight }) => {
+          const issues = preflight.status === 'issues';
+          let next = '计划已交给用户确认；确认前不会执行';
+          if (issues) next = '开工预检发现提到的文件在独立工作树里拿不到（列在计划卡片上，选项也在卡片上）；用一两句告诉用户要他在计划卡片上选，不要另外列编号清单';
           // 简单计划会自动确认（2026-12-02 实测：协调助手照旧说「请确认计划卡片」，其实 30 秒后就自己确认了）
-          const next =
-            preflight.status === 'issues'
-              ? '开工预检发现提到的文件在独立工作树里拿不到（列在计划卡片上，选项也在卡片上）；用一两句告诉用户要他在计划卡片上选，不要另外列编号清单'
-              : plan.autoConfirmAt
-                ? `这是简单计划，${plan.autoConfirmAt} 会自动确认并开始执行，用户在这之前可以撤回或退回；不要让用户去确认，告诉他会自动开始就行`
-                : '计划已交给用户确认；确认前不会执行';
-          const issues = preflight.status === 'issues' ? { preflightIssues: preflight.issues } : {};
-          return { taskId: plan.taskId, planId: plan.id, revision: plan.revision, status: plan.status, ...(plan.autoConfirmAt ? { autoConfirmAt: plan.autoConfirmAt } : {}), ...issues, next };
+          else if (plan.autoConfirmAt) next = `这是简单计划，${plan.autoConfirmAt} 会自动确认并开始执行，用户在这之前可以撤回或退回；不要让用户去确认，告诉他会自动开始就行`;
+          return {
+            taskId: plan.taskId,
+            planId: plan.id,
+            revision: plan.revision,
+            status: plan.status,
+            ...(plan.autoConfirmAt ? { autoConfirmAt: plan.autoConfirmAt } : {}),
+            ...(issues ? { preflightIssues: preflight.issues } : {}),
+            next,
+          };
         });
       }
       case 'cancel_task': {
@@ -384,12 +388,13 @@ export class McpGateway {
     const node = nodeOf(store, subtask);
     const work = run.purpose === 'review' ? store.runs.latestRun(subtask.id) : undefined;
     const delivered = work && store.runs.getResult(work.id);
+    const requirement = store.requirements.current(task.id, subtask.id);
     return {
       taskId: task.id,
       title: task.title,
       goal: task.goal,
       // 验收依据是你的原话（AU-00）；goal 和子任务目标只是执行说明
-      requirement: requirementView(store.requirements.current(task.id, subtask.id)),
+      requirement: requirement ? { version: requirement.version, source: requirement.source, text: requirement.body } : null,
       subtask: { id: subtask.id, goal: subtask.goal, attempt: run.attempt, reworkCount: subtask.reworkCount },
       role: { name: caller.role, displayName: profile?.displayName, duty: profile?.description, deliveryScope: profile?.deliveryScope ?? [] },
       // 只给已确认的检查命令；未确认的不会运行，也不让助手据此行事

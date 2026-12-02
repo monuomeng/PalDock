@@ -139,10 +139,7 @@ export class ReviewGate {
       maxAutoReworks: this.maxAutoReworks,
       deniedByHost: this.deniedByHost(subtask.id),
       produced: this.workProduced(subtask.id),
-      ...(() => {
-        const work = store.runs.latestRun(subtask.id);
-        return work ? this.goalReport(work.id) : { goalMissing: true };
-      })(),
+      ...this.goalReport(store.runs.latestRun(subtask.id)?.id),
     });
     const task = store.tasks.getTask(subtask.taskId)!;
     switch (decision.outcome) {
@@ -160,8 +157,8 @@ export class ReviewGate {
   }
 
   /** 这次工作 Run 自报的目标达成情况（AU-00 必填）：没达成带交接摘要；没交接或没填算缺。 */
-  private goalReport(runId: string): { goalUnmet?: string; goalMissing?: boolean } {
-    const handoff = this.deps.store.runs.getHandoff(runId);
+  private goalReport(runId: string | undefined): { goalUnmet?: string; goalMissing?: boolean } {
+    const handoff = runId === undefined ? undefined : this.deps.store.runs.getHandoff(runId);
     if (handoff?.goalMet === false) return { goalUnmet: handoff.summary.slice(0, 400) };
     return handoff?.goalMet === true ? {} : { goalMissing: true };
   }

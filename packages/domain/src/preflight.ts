@@ -7,8 +7,8 @@ import type { PreflightIssue } from '@paldock/contracts';
  */
 
 /** 最多拿多少个候选词去比、最多列多少个问题。 */
-export const PREFLIGHT_MAX_CANDIDATES = 200;
-export const PREFLIGHT_MAX_ISSUES = 20;
+const PREFLIGHT_MAX_CANDIDATES = 200;
+const PREFLIGHT_MAX_ISSUES = 20;
 
 const URL = /[a-z][a-z0-9+.-]*:\/\/\S+/gi;
 

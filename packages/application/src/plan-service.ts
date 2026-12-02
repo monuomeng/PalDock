@@ -1,7 +1,7 @@
 import { CodedError, type McpToolArgs, type PersistentEvent, type PlanNodeEdit, type PlanPreflightRecord, type PlanRecord, type StorePort } from '@paldock/contracts';
 import { isSimplePlan, P3_DEFAULTS, preflightLines, validatePlan } from '@paldock/domain';
 import { checkPlan } from './preflight.js';
-import { modeOf, worksInProject, type TaskModeSource } from './project-policy.js';
+import { canShareTask, modeOf, worksInProject, type TaskModeSource } from './project-policy.js';
 import type { IntegrationService } from './integration.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { settleTask } from './transitions.js';
@@ -145,10 +145,8 @@ export class PlanService {
     if (action === 'recheck') {
       return this.runPreflight(plan);
     }
-    if (action === 'shared') {
-      const task = store.tasks.getTask(plan.taskId)!;
-      if (task.status !== 'draft') throw new CodedError('bad_request', '这个任务的节点已经开工，不能再改它的工作区方式');
-      if (modeOf(store, task) === 'current') throw new CodedError('bad_request', '这个任务已经在共享当前分支上');
+    if (action === 'shared' && !canShareTask(store, store.tasks.getTask(plan.taskId)!)) {
+      throw new CodedError('bad_request', '这个任务的节点已经开工或已经在共享当前分支上，不能再改它的工作区方式');
     }
     const { record, events } = store.plans.choosePreflight(planId, action, via);
     this.deps.publish(events);

@@ -19,10 +19,13 @@ export const GATE_LABEL: Record<GateStage, string> = { review: '审阅中', huma
 /** 你接受了没达成的节点：任务和节点都不写「已完成」（AU-00）。 */
 export const UNMET_CLOSED = '未达成，已由你关闭';
 
+/** 你接受了没达成的节点：成功了但仍标未达成。 */
+export const isUnmetClosed = (subtask: Pick<SubtaskRecord, 'status' | 'outcome'>) => subtask.status === 'succeeded' && subtask.outcome === 'unmet';
+
 /** 节点状态：交给你的分「未达成」「卡住」两种；关掉的未达成单独写（AU-00）。 */
 export function nodeLabel(subtask: Pick<SubtaskRecord, 'status' | 'gateStage' | 'outcome'>): string {
   if (subtask.status === 'review' && subtask.gateStage === 'human') return subtask.outcome === 'unmet' ? '未达成，等你决定' : '卡住，等你处理';
-  if (subtask.status === 'succeeded' && subtask.outcome === 'unmet') return UNMET_CLOSED;
+  if (isUnmetClosed(subtask)) return UNMET_CLOSED;
   return `${SUBTASK_LABEL[subtask.status]}${subtask.gateStage ? `（${GATE_LABEL[subtask.gateStage]}）` : ''}`;
 }
 

@@ -17,6 +17,7 @@ import { attributeHunks, LITERAL } from './attribution.js';
 import { branchAndHead, git, gitInput, indexTree, snapshotTree, treeChangedFiles } from './git.js';
 import { errorText } from './util.js';
 import { landingSession } from './landing-session.js';
+import { modeOf } from './project-policy.js';
 
 export interface GitOpsDeps {
   store: StorePort;
@@ -28,6 +29,8 @@ export interface GitOpsDeps {
   /** 项目恢复写入后，让调度器接着排。 */
   kick?(): void;
 }
+
+type GitContext = { workspaceId: string; repo: string; sessionId: string | null; taskId: string; tasks: string[] };
 
 /** 暂存区保护暂停项目时的原因前缀（0.3.7）。 */
 export const INDEX_PAUSE = '这一轮里暂存区变了';
@@ -51,26 +54,24 @@ export class GitOpsService {
     return dir;
   }
 
-  /** 协调助手这次 Run 所在的项目（必须是当前工作区方式）、主会话和它自己的任务。 */
-  private contextOf(runId: string): { workspaceId: string; repo: string; sessionId: string | null; taskId: string } {
+  /**
+   * 协调助手这次 Run 所在的项目、主会话、它自己的任务和这个对话发起的任务。要在当前工作区方式下：项目是共享当前分支，
+   * 或这个对话发起的任务里有选了「改用共享当前分支」的（AU-00，它的改动在你的分支上，照样由你指挥提交和推送）。
+   */
+  private contextOf(runId: string): GitContext {
     const { store } = this.deps;
     const run = store.runs.getRun(runId);
     const subtask = run && store.tasks.getSubtask(run.subtaskId);
     const task = subtask && store.tasks.getTask(subtask.taskId);
     const workspace = task && store.tasks.getWorkspace(task.workspaceId);
     if (!workspace) throw new CodedError('not_found', '找不到这次 Run 所在的项目');
-    const ctx = { workspaceId: workspace.id, repo: workspace.rootPath, sessionId: run.sessionId, taskId: task.id };
-    // 项目用独立 worktree，但这个对话发起的任务里有选了「改用共享当前分支」的（AU-00）：它的改动在你的分支上，照样由你指挥提交和推送
-    if (workspace.workspaceMode !== 'current' && !this.tasksOf(ctx).some((id) => this.deps.store.tasks.getTask(id)?.workspaceMode === 'current')) {
+    // 这个对话发起的任务（加上协调助手自己的）
+    const tasks = [...new Set([task.id, ...(run.sessionId ? store.plans.plansOfSession(run.sessionId, 200).map((p) => p.taskId) : [])])];
+    if (!tasks.some((id) => modeOf(store, store.tasks.getTask(id) ?? task) === 'current')) {
       throw new CodedError('bad_request', '这个项目用独立 worktree：改动在任务集成分支上，做完显示「待合并」，由用户自己合并');
     }
     if (workspace.pausedReason) throw new CodedError('bad_request', `项目已暂停：${workspace.pausedReason}`);
-    return ctx;
-  }
-
-  /** 这个对话发起的任务（加上协调助手自己的）。 */
-  private tasksOf(ctx: { sessionId: string | null; taskId: string }): string[] {
-    return [...new Set([ctx.taskId, ...(ctx.sessionId ? this.deps.store.plans.plansOfSession(ctx.sessionId, 200).map((p) => p.taskId) : [])])];
+    return { workspaceId: workspace.id, repo: workspace.rootPath, sessionId: run.sessionId, taskId: task.id, tasks };
   }
 
   private propose(ctx: { workspaceId: string; sessionId: string | null }, runId: string | null, request: GitOpRequest): GitOpRecord {
@@ -85,10 +86,10 @@ export class GitOpsService {
    * 提交卡片的范围：默认这个对话发起的任务（加上协调助手自己，单人模式时它也会改文件）；
    * 指定任务时只看这个任务，而且必须是这个对话发起的；整个项目只在你明确要求时（wholeProject）。
    */
-  private scopeOf(ctx: { sessionId: string | null; taskId: string }, taskId: string | undefined, wholeProject: boolean): CommitScope {
+  private scopeOf(ctx: GitContext, taskId: string | undefined, wholeProject: boolean): CommitScope {
     const { store } = this.deps;
     if (wholeProject) return { kind: 'project', label: '整个项目（你明确要求扩大的范围）', taskIds: [] };
-    const mine = this.tasksOf(ctx);
+    const mine = ctx.tasks;
     if (taskId) {
       if (!mine.includes(taskId)) throw new CodedError('bad_request', '这个任务不是这个对话发起的；要看别的任务或整个项目的改动，请用户明确说');
       return { kind: 'task', label: `任务「${store.tasks.getTask(taskId)?.title ?? taskId}」`, taskIds: [taskId] };

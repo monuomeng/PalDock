@@ -17,7 +17,7 @@ import {
   type TaskRecord,
   type WakeRecord,
 } from '@paldock/contracts';
-import { P3_DEFAULTS, runMachine, taskMachine, taskRef, type P3Limits } from '@paldock/domain';
+import { isUnmetClosed, P3_DEFAULTS, runMachine, taskMachine, taskRef, type P3Limits } from '@paldock/domain';
 import { coordinatorInstructions, delegateInstructions, delegatePrompt, soloInstructions, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { allowForTask } from './grant-exceptions.js';
 import { executorOfRole } from './agent-service.js';
@@ -571,7 +571,7 @@ export class CoordinatorService {
           ? `已合进集成分支 ${task.integrationBranch}，等用户自己合进他的分支`
           : '改动在用户的当前工作区里，还没提交；要提交、推送等用户在对话里说';
         // 用户接受了没达成的节点（AU-00）：不能说成「全部通过」
-        const unmet = store.tasks.listSubtasks(task.id).filter((s) => s.outcome === 'unmet' && s.status === 'succeeded');
+        const unmet = store.tasks.listSubtasks(task.id).filter(isUnmetClosed);
         if (unmet.length === 0) return at(task.id, `全部节点已通过，${where}`);
         const titles = unmet.map((s) => `「${nodeTitle(store, s)}」`).join('');
         return at(task.id, `全部节点已结束，但${titles}没有达成、是用户接受后关掉的，不能说成已完成；${where}`);

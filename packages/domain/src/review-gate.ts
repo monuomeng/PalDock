@@ -45,6 +45,9 @@ const CHECK_TEXT: Partial<Record<CheckStatus, string>> = { failed: '没通过', 
 /** 交给人的两种结局（AU-00）：unmet 如实报告没做到；stuck 卡住（检查没过、被拒、冲突、没报结果等）。 */
 export type HumanKind = 'unmet' | 'stuck';
 
+/** 你接受了没达成的节点（AU-00）：节点成功了但仍标「未达成，已由你关闭」，任务不算「已完成」。 */
+export const isUnmetClosed = (subtask: { status: string; outcome: string | null }) => subtask.status === 'succeeded' && subtask.outcome === 'unmet';
+
 export type WorkGateOutcome = { outcome: 'human'; reason: string; kind: HumanKind } | { outcome: 'review' } | { outcome: 'passed' };
 
 /**
@@ -56,6 +59,12 @@ export const DENIED_OPTIONS = '可以把需要的文件提交进仓库后让它�
 
 /** 没报目标达成没有：不能靠助手不说就放行（AU-00）。 */
 export const GOAL_MISSING = '助手这一轮没有说明目标达成没有（没有用 submit_result 交接，或没填 goalMet），不能算完成';
+
+/** 开发助手自报的目标达成情况（AU-00）：说没达成是「未达成」，没说是「卡住」；都不是时 undefined。 */
+function goalGate(input: { goalUnmet?: string | undefined; goalMissing?: boolean | undefined }): { outcome: 'human'; reason: string; kind: HumanKind } | undefined {
+  if (input.goalUnmet !== undefined) return { outcome: 'human', reason: `开发助手说这一步的目标没有达成：${input.goalUnmet}`, kind: 'unmet' };
+  return input.goalMissing ? { outcome: 'human', reason: GOAL_MISSING, kind: 'stuck' } : undefined;
+}
 
 export function gateAfterWork(input: {
   outOfScope: readonly string[];
@@ -72,12 +81,13 @@ export function gateAfterWork(input: {
   goalMissing?: boolean;
 }): WorkGateOutcome {
   // 如实报告了失败不等于完成：不送审、不算成功，交给人（2026-12-02 飞书复测：脚本缺失也被验收通过、任务记成功）
-  if (input.goalUnmet !== undefined) return { outcome: 'human', reason: `开发助手说这一步的目标没有达成：${input.goalUnmet}`, kind: 'unmet' };
+  const goal = goalGate(input);
+  if (goal?.kind === 'unmet') return goal;
   // 被拒了又什么都没交：审了也只能退回重做，重做还是被拒（实测空转 5 次），直接交给人
   if (input.deniedByHost && input.produced === false) {
     return { outcome: 'human', reason: `这一步被 PalDock 拒绝了，没有产出：${input.deniedByHost}。${DENIED_OPTIONS}`, kind: 'stuck' };
   }
-  if (input.goalMissing) return { outcome: 'human', reason: GOAL_MISSING, kind: 'stuck' };
+  if (goal) return goal;
   const problems: string[] = [];
   if (input.outOfScope.length > 0) {
     const shown = input.outOfScope.slice(0, 5).join('、');
@@ -119,12 +129,12 @@ export function gateAfterReview(input: {
   /** 开发助手没说目标达成没有：审阅通过也不算。 */
   goalMissing?: boolean;
 }): ReviewGateOutcome {
-  const { verdict, failure, previousReworks, maxAutoReworks, deniedByHost, produced, goalUnmet, goalMissing } = input;
+  const { verdict, failure, previousReworks, maxAutoReworks, deniedByHost, produced } = input;
   if (failure) return { outcome: 'human', reason: `审阅没有完成：${failure}`, kind: 'stuck' };
   if (!verdict) return { outcome: 'human', reason: '审阅助手没有给出结论', kind: 'stuck' };
   if (verdict.decision === 'accept') {
-    if (goalUnmet !== undefined) return { outcome: 'human', reason: `开发助手说这一步的目标没有达成：${goalUnmet}`, kind: 'unmet' };
-    if (goalMissing) return { outcome: 'human', reason: GOAL_MISSING, kind: 'stuck' };
+    const goal = goalGate(input);
+    if (goal) return goal;
     // 审阅必须对照你的原话明确说做到了：没说或说没做到，通过也不算
     if (verdict.requirementMet !== true) {
       return { outcome: 'human', reason: `审阅助手没有确认对照你的原话已经做到，不能算完成：${verdict.note ?? '（没有写理由）'}`, kind: unmetIf(verdict) };

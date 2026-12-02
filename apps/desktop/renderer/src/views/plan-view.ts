@@ -21,18 +21,18 @@ function autoConfirmView(plan: PlanRecord, act: Act): HTMLElement | null {
   );
 }
 
-/**
- * 开工预检（AU-00）：还在查、查出了问题等你选、你已经选了。有问题时问题和选项都在这张计划卡片上；
- * 「放弃」就是下面的「退回」。
- */
-function preflightView(plan: PlanRecord, preflight: PlanPreflightRecord | null, canShare: boolean, pending: boolean, act: Act): HTMLElement | null {
-  if (!preflight) return null;
-  if (preflight.choice) {
-    const what = preflight.choice === 'shared' ? '这个任务改用共享当前分支' : '不需要这些文件，照常开工';
-    return h('p', { class: 'hint' }, `开工预检：你选了「${what}」${preflight.chosenVia ? `（${VIA_LABEL[preflight.chosenVia] ?? preflight.chosenVia}）` : ''}。`);
-  }
-  if (preflight.status === 'pending' && pending) return h('p', { class: 'hint' }, '正在做开工预检：看提到的文件在独立工作树里拿不拿得到……');
-  if (preflight.status !== 'issues' || !pending) return null;
+/** 开工预检（AU-00）你做过的选择：选了什么、在哪一端选的。 */
+function preflightChoiceLine(preflight: PlanPreflightRecord | null): HTMLElement | null {
+  if (!preflight?.choice) return null;
+  const what = preflight.choice === 'shared' ? '这个任务改用共享当前分支' : '不需要这些文件，照常开工';
+  return h('p', { class: 'hint' }, `开工预检：你选了「${what}」${preflight.chosenVia ? `（${VIA_LABEL[preflight.chosenVia] ?? preflight.chosenVia}）` : ''}。`);
+}
+
+/** 计划待确认时的开工预检：还在查；查出问题等你选（问题和选项都在这张计划卡片上，「放弃」就是下面的「退回」）。 */
+function preflightPanel(plan: PlanRecord, preflight: PlanPreflightRecord | null, canShare: boolean, act: Act): HTMLElement | null {
+  if (!preflight || preflight.choice) return preflightChoiceLine(preflight);
+  if (preflight.status === 'pending') return h('p', { class: 'hint' }, '正在做开工预检：看提到的文件在独立工作树里拿不拿得到……');
+  if (preflight.status !== 'issues') return null;
   const choose = (action: 'recheck' | 'ignore' | 'shared') => act(() => call('plan.preflight', { planId: plan.id, expectedVersion: plan.version, action }));
   return h(
     'section',
@@ -46,7 +46,7 @@ function preflightView(plan: PlanRecord, preflight: PlanPreflightRecord | null, 
       h('button', { type: 'button', onclick: choose('ignore') }, '不需要这些文件，照常开工'),
       canShare ? h('button', { type: 'button', onclick: choose('shared') }, '这个任务改用共享当前分支') : null,
     ),
-    canShare ? h('p', { class: 'hint' }, '改用共享当前分支：只对这个任务，助手会直接在你的项目目录里改文件，确认后不能再改回。不想做就点下面的「退回」。') : h('p', { class: 'hint' }, '不想做就点下面的「退回」。'),
+    h('p', { class: 'hint' }, `${canShare ? '改用共享当前分支：只对这个任务，助手会直接在你的项目目录里改文件，确认后不能再改回。' : ''}不想做就点下面的「退回」。`),
   );
 }
 
@@ -72,7 +72,7 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision, pre
             : '确认后按下面的节点建子任务并开始派单；没有依赖的先开始。确认前可以改每个节点的执行器和检查命令，或删掉节点。',
         ),
         h('p', { class: 'hint' }, '检查命令以你的账户权限运行、可以联网；确认计划即确认这些命令。'),
-        preflightView(plan, preflight, canShare, true, act),
+        preflightPanel(plan, preflight, canShare, act),
         autoConfirmView(plan, act),
         h('label', { for: noteId }, '意见'),
         note,
@@ -114,10 +114,10 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision, pre
     { class: 'plan', 'aria-label': '计划' },
     h('h3', {}, `计划第 ${plan.revision} 版 · `, h('span', { class: `status plan-${plan.status}` }, PLAN_LABEL[plan.status])),
     plan.decisionNote ? h('p', { class: 'hint' }, `说明：${plan.decisionNote}`) : null,
-    plan.decidedVia && plan.decidedVia !== 'desktop' ? h('p', { class: 'hint' }, `在${plan.decidedVia === 'feishu' ? '飞书' : 'Telegram'}上${plan.status === 'rejected' ? '退回' : '确认'}`) : null,
+    plan.decidedVia && plan.decidedVia !== 'desktop' ? h('p', { class: 'hint' }, `${VIA_LABEL[plan.decidedVia] ?? plan.decidedVia}${plan.status === 'rejected' ? '退回' : '确认'}`) : null,
     isAutoConfirmed(plan) ? h('p', { class: 'hint' }, `简单计划，已自动确认（${time(plan.decidedAt)}）`) : null,
     sharedOverride ? h('p', { class: 'hint warning' }, SHARED_OVERRIDE) : null,
-    allowed.confirm ? null : preflightView(plan, preflight, false, false, act),
+    allowed.confirm ? null : preflightChoiceLine(preflight),
     options.inChat && !allowed.confirm ? h('p', {}, h('a', { href: taskLink(plan.taskId) }, '查看任务')) : null,
     decide,
     scrollTable(

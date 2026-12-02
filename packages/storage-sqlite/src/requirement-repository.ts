@@ -73,14 +73,14 @@ export class RequirementRepository implements RequirementStorePort {
     return this.db.all<Row>(SQL.list, taskId).map(toRecord);
   }
 
-  /**
-   * 原话的来源消息：从这个对话里上一次为别的任务提计划之后，到最后一版计划的触发消息为止，你说的话（最多最近 10 条）。
-   * 这样协调助手先追问、你回答、它才提计划的情况，你最早那句要求也在里面。
-   */
   planNotes(taskId: string): string[] {
     return this.db.all<{ note: string }>(SQL.planNotes, taskId).map((r) => r.note);
   }
 
+  /**
+   * 原话的来源消息：从这个对话里上一次为别的任务提计划之后，到最后一版计划的触发消息为止，你说的话（最多最近 10 条）。
+   * 这样协调助手先追问、你回答、它才提计划的情况，你最早那句要求也在里面。
+   */
   planSourceMessages(taskId: string): { id: number; body: string; createdAt: string; primary: boolean }[] {
     const triggers = this.db.all<{ sessionId: string; id: number }>(SQL.triggers, taskId);
     const first = triggers[0];

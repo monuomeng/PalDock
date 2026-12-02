@@ -2,6 +2,7 @@ import { executorOfRole } from '../agent-service.js';
 import type {
   Card,
   ChannelActionKind,
+  PlanPreflightRecord,
   ChannelProvider,
   ConversationRecord,
   EscalationCandidate,
@@ -13,17 +14,19 @@ import type {
   TaskRecord,
 } from '@paldock/contracts';
 import { canApproveRemotely, canConfirmPlanRemotely, preflightLines, shouldEscalateApproval, subtaskMachine, type DesktopPresence, type P2Limits } from '@paldock/domain';
-import { approvalCard, approvalDecidedCard, approvalGroupCard, approvalGroupDecidedCard, coordinatorReplyCard, hostReplyCard, noticeCard, planCard, planDecidedCard, SHARED_OVERRIDE, taskProgressCard } from './cards.js';
-
-type PlanCandidate = ReturnType<StorePort['channels']['planEscalationCandidates']>[number];
+import { approvalCard, approvalDecidedCard, approvalGroupCard, approvalGroupDecidedCard, coordinatorReplyCard, hostReplyCard, noticeCard, planCard, planDecidedCard, planPreflightCard, SHARED_OVERRIDE, taskProgressCard, type PlanCardNode } from './cards.js';
 import { P1_DEFAULTS } from '@paldock/domain';
 import type { ApprovalConversation } from '../approval-conversation.js';
 import { questionCard, questionClosedCard } from './cards.js';
 import { HOST_SOURCE } from '../stop-service.js';
 import { MISMATCH_SOURCE } from '../claim-check.js';
 import { PREFLIGHT_CHOICES } from '../plan-service.js';
-import { modeOf } from '../project-policy.js';
+import { canShareTask, sharedOverride } from '../project-policy.js';
 import { QUESTION_REPLY_TTL_MS } from './cards.js';
+
+type PlanCandidate = ReturnType<StorePort['channels']['planEscalationCandidates']>[number];
+/** 一份计划卡片里每个会话都一样的部分（每个会话只另取自己的一次性按钮）。 */
+type PlanCardBase = { c: PlanCandidate; nodes: PlanCardNode[]; remote: boolean; preflight: PlanPreflightRecord | undefined; share: boolean; shared: boolean };
 
 /** 「30 秒后」：自动确认还要多久（按秒取整，最少 1 秒）。 */
 const autoConfirmClock = (at: string, nowMs: number) => `${Math.max(1, Math.round((Date.parse(at) - nowMs) / 1000))} 秒后`;
@@ -204,29 +207,26 @@ export class ChannelNotifier {
   private escalatePlans(targets: ConversationRecord[], providers: ChannelProvider[], presence: DesktopPresence, nowMs: number): void {
     const { store } = this.deps;
     for (const c of this.channels.planEscalationCandidates()) {
+      if (c.remoteApprovalLevel === 'L0') continue;
+      const preflight = store.plans.preflight(c.plan.id);
       // 开工预检还没查完：等结果出来再发（问题和选项要在同一张卡片上）
-      if (c.remoteApprovalLevel === 'L0' || store.plans.preflight(c.plan.id)?.status === 'pending') continue;
+      if (preflight?.status === 'pending') continue;
       const linked = this.linkedConversation(c.plan);
       if (!linked && !shouldEscalateApproval(Date.parse(c.plan.createdAt), nowMs, presence, this.limits.escalationWaitMs)) continue;
+      const base = this.planCardBase(c, preflight);
       store.transaction(() => {
         const event = this.channels.markPlanEscalated(c.plan.id, linked ? [linked.provider] : providers);
         if (!event) return;
-        for (const conversation of linked ? [linked] : targets) this.deps.send(conversation, this.planCardFor(c, conversation, nowMs), `plan:${c.plan.id}`);
+        for (const conversation of linked ? [linked] : targets) this.deps.send(conversation, this.planCardFor(base, conversation, nowMs), `plan:${c.plan.id}`);
         this.deps.publish([event]);
       });
     }
   }
 
-  /**
-   * 一张计划卡片（每个会话各自的一次性按钮）。开工预检有问题、你还没选（AU-00）：问题和选项都在这张卡片上，
-   * 按钮换成「重新检查 / 照常开工 / 改用共享当前分支 / 放弃」；确认类的按钮同样受远程审批等级约束。
-   */
-  private planCardFor(c: PlanCandidate, conversation: ConversationRecord, nowMs: number): Card {
+  private planCardBase(c: PlanCandidate, preflight: PlanPreflightRecord | undefined): PlanCardBase {
     const { store } = this.deps;
     const task = store.tasks.getTask(c.plan.taskId)!;
     const nodes = store.plans.nodes(c.plan.id);
-    const hasChecks = nodes.some((n) => n.checkCommand !== null);
-    const remote = canConfirmPlanRemotely(c.remoteApprovalLevel, hasChecks);
     const lines = nodes.map((n) => ({
       title: n.title,
       role: n.role,
@@ -234,25 +234,31 @@ export class ChannelNotifier {
       dependsOn: n.dependsOn.map((k) => nodes.find((x) => x.key === k)?.title ?? k),
       check: n.checkCommand ? [n.checkCommand.executable, ...n.checkCommand.args].join(' ') : null,
     }));
+    const remote = canConfirmPlanRemotely(c.remoteApprovalLevel, nodes.some((n) => n.checkCommand !== null));
+    return { c, nodes: lines, remote, preflight, share: canShareTask(store, task), shared: sharedOverride(store, task) };
+  }
+
+  /**
+   * 一张计划卡片（每个会话各自的一次性按钮）。开工预检有问题、你还没选（AU-00）：问题和选项都在这张卡片上，
+   * 按钮换成「重新检查 / 照常开工 / 改用共享当前分支 / 放弃」；确认类的按钮同样受远程审批等级约束。
+   */
+  private planCardFor({ c, nodes, remote, preflight, share, shared }: PlanCardBase, conversation: ConversationRecord, nowMs: number): Card {
     const action = (kind: ChannelActionKind) =>
       this.channels.createAction({ conversationId: conversation.id, kind, targetId: c.plan.id, targetVersion: c.plan.version, ttlMs: this.limits.reviewActionTtlMs }).token;
-    const preflight = store.plans.preflight(c.plan.id);
     const notRemote = remote ? null : `这个计划带检查命令，项目「${c.workspaceName}」的远程审批等级是 ${c.remoteApprovalLevel}，请到电脑上确认。`;
     if (preflight?.status === 'issues' && !preflight.choice) {
-      const share = task.status === 'draft' && modeOf(store, task) !== 'current';
       const buttons = [
         { label: '重新检查', token: action('preflight_recheck') },
         ...(remote ? [{ label: '照常开工', token: action('preflight_ignore') }] : []),
         ...(remote && share ? [{ label: '改用共享当前分支', token: action('preflight_shared') }] : []),
         { label: '放弃', token: action('reject_plan') },
       ];
-      return planCard(c.taskTitle, c.plan.revision, lines, { preflight: [...preflightLines(preflight.issues), PREFLIGHT_CHOICES], buttons }, notRemote);
+      return planPreflightCard(c.taskTitle, c.plan.revision, nodes, [...preflightLines(preflight.issues), PREFLIGHT_CHOICES], buttons, notRemote);
     }
     const buttons = remote ? { confirm: action('confirm_plan'), reject: action('reject_plan') } : undefined;
     const auto = c.plan.autoConfirmAt ? `简单计划，不用确认：${autoConfirmClock(c.plan.autoConfirmAt, nowMs)}自动开始；想马上开始点「现在开始」，不想做点「退回」。` : null;
-    const shared = task.workspaceMode === 'current' && store.tasks.getWorkspace(task.workspaceId)?.workspaceMode !== 'current' ? SHARED_OVERRIDE : null;
-    const why = [notRemote, auto, shared].filter(Boolean).join('\n') || null;
-    return planCard(c.taskTitle, c.plan.revision, lines, buttons, why, !!c.plan.autoConfirmAt);
+    const why = [notRemote, auto, shared ? SHARED_OVERRIDE : null].filter(Boolean).join('\n') || null;
+    return planCard(c.taskTitle, c.plan.revision, nodes, buttons, why, !!c.plan.autoConfirmAt);
   }
 
   /**
@@ -268,12 +274,12 @@ export class ChannelNotifier {
     const task = store.tasks.getTask(plan.taskId);
     const workspace = task && store.tasks.getWorkspace(task.workspaceId);
     if (!task || !workspace) return;
-    const c: PlanCandidate = { plan, remoteApprovalLevel: workspace.remoteApprovalLevel, workspaceName: workspace.name, taskTitle: task.title };
+    const base = this.planCardBase({ plan, remoteApprovalLevel: workspace.remoteApprovalLevel, workspaceName: workspace.name, taskTitle: task.title }, store.plans.preflight(planId));
     const subject = `plan:${planId}`;
     this.channels.voidActions(planId);
     const nowMs = this.deps.now().getTime();
     for (const conversation of this.channels.activeDirectConversations()) {
-      if (store.outbox.hasSubject(conversation.id, subject)) this.deps.send(conversation, this.planCardFor(c, conversation, nowMs), subject);
+      if (store.outbox.hasSubject(conversation.id, subject)) this.deps.send(conversation, this.planCardFor(base, conversation, nowMs), subject);
     }
   }
 

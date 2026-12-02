@@ -37,7 +37,7 @@ export function recordPlanRequirement(store: StorePort, task: TaskRecord): void 
 }
 
 /** 给审阅和测试看的验收依据：你的原话（标版本），和派单说明分开。 */
-export function acceptanceBasis(requirement: TaskRequirementRecord | undefined, taskGoal: string): string {
+function acceptanceBasis(requirement: TaskRequirementRecord | undefined, taskGoal: string): string {
   if (!requirement || requirement.source === 'none') {
     return `验收依据：没有找到用户的原话，按任务目标验收：\n${requirement?.body ?? taskGoal}`;
   }
@@ -51,10 +51,4 @@ export function acceptanceBasis(requirement: TaskRequirementRecord | undefined, 
 /** 这个子任务当前的验收依据。 */
 export function basisOf(store: StorePort, task: TaskRecord, subtaskId: string): string {
   return acceptanceBasis(store.requirements.current(task.id, subtaskId), task.goal);
-}
-
-/** get_task 里给助手看的要求：版本、来源和原话；没找到原话时写明按任务目标。 */
-export function requirementView(requirement: TaskRequirementRecord | undefined) {
-  if (!requirement) return null;
-  return { version: requirement.version, source: requirement.source, text: requirement.body };
 }

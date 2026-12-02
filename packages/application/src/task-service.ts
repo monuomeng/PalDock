@@ -37,7 +37,7 @@ import { requireSubtask, settleTask } from './transitions.js';
 import { allowForTask } from './grant-exceptions.js';
 import { teamTimeline, type DeliveryState, type TimelineSources } from './team-timeline.js';
 import { recordFormRequirement } from './requirements.js';
-import { modeOf } from './project-policy.js';
+import { canShareTask, modeOf, sharedOverride } from './project-policy.js';
 
 export interface CreateTaskInput {
   /** 新任务的项目目录；接续任务时不填，项目取自来源任务。 */
@@ -363,8 +363,8 @@ export class TaskService {
       nodes,
       ...(timeline ? { timeline } : {}),
       preflight: this.store.plans.preflight(plan.id) ?? null,
-      canShare: pending && task.status === 'draft' && workspaceMode !== 'current',
-      sharedOverride: task.workspaceMode === 'current' && this.store.tasks.getWorkspace(task.workspaceId)?.workspaceMode !== 'current',
+      canShare: pending && canShareTask(this.store, task),
+      sharedOverride: sharedOverride(this.store, task),
       actions: { confirm: pending, reject: pending, edit: pending },
       confirmedRevision: this.store.plans.confirmedPlan(task.id)?.revision ?? null,
       taskStatus: task.status,
