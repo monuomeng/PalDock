@@ -9,6 +9,9 @@ export const USAGE_DIMENSIONS = ['project', 'task', 'member', 'role', 'executor'
 export const UsageDimension = z.enum(USAGE_DIMENSIONS);
 export type UsageDimension = z.infer<typeof UsageDimension>;
 
+/** 行的种类：一般任务、对话。 */
+export type UsageRowKind = 'task' | 'conversation';
+
 /** 用量的分类：现在只有一般运行（含审阅 Run）；开工会（AU-13）做的时候加 'kickoff'，单独记它花了多少。 */
 export type UsageCategory = 'work';
 
@@ -30,8 +33,15 @@ export interface UsageRow extends UsageTotals {
   /** 分组的值：项目 / 任务 / 成员 ID、角色、执行器、模型；没记录的为 null（成员：改版前的 Run；模型：执行器默认且没回报）。 */
   key: string | null;
   label: string;
-  /** 能点回去的任务（按任务、按成员时有）。 */
+  /**
+   * 这一行是一般任务还是对话（按任务、按成员时有）。对话是主会话那条任务：协调助手的对话回合、代批回合都挂在它下面，
+   * 不能当任务点回任务页，点回去用 sessionId。
+   */
+  kind: UsageRowKind | null;
+  /** 能点回去的任务（一般任务的行）。 */
   taskId: string | null;
+  /** 能点回去的对话（对话的行；代批席位、已删的对话没有）。 */
+  sessionId: string | null;
   workspaceId: string | null;
   category: UsageCategory;
 }
@@ -52,7 +62,12 @@ export interface UsageQuery {
 /** 存储层分组的一行：标签由用例层取。任务标题、成员名字的几列只在按任务、按成员时有。 */
 export interface UsageAggregate extends UsageTotals {
   key: string | null;
+  kind: UsageRowKind | null;
   taskId: string | null;
+  sessionId: string | null;
+  /** 对话的道（chat 对话、delegate 代批席位）和删了没有：写标签用。 */
+  lane: 'chat' | 'delegate' | null;
+  deleted: number | null;
   workspaceId: string | null;
   taskTitle: string | null;
   role: string | null;

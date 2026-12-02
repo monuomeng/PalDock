@@ -133,6 +133,49 @@ describe('AU-11 用量', () => {
     expect(usageReport(store, { from: '2026-12-01T00:00:00Z', to: '2026-12-08T00:00:00Z', by: 'role' }, nameOf).total.costUsd).toBe(1.85);
   });
 
+  it('对话回合和任务分开：对话点回对话，代批回合算在成员所在的任务；没记成员的对话回合单列「协调助手（对话）」', () => {
+    const a = store.tasks.ensureWorkspace('PalDock', '/work/paldock').id;
+    const chat = store.coordinator.createMainSession(a, '默认会话').record;
+    const gone = store.coordinator.createMainSession(a, '删掉的会话').record;
+    const desk = store.coordinator.delegateSession(a).record;
+    const work = task(a, '登录页加记住我');
+    const coordinator = member(work, 'coordinator', 1);
+    /** 主会话里的一次回合：挂在主会话那条对话任务的子任务下。 */
+    const inSession = (session: { sessionId: string; subtaskId: string }, memberId: string | null, tokens: number) => {
+      const id = `r-${++seq}`;
+      sql(
+        `INSERT INTO runs (id, subtask_id, session_id, attempt, runtime, status, started_at, member_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+         VALUES (?, ?, ?, ?, 'codex', 'succeeded', ?, ?, ?, 0, 0, 0)`,
+        id, session.subtaskId, session.sessionId, seq, at(3), memberId, tokens,
+      );
+    };
+    inSession(chat, null, 100); // 对话里的协调回合
+    inSession(gone, null, 10); // 对话后来删了
+    inSession(desk, coordinator, 1000); // 任务里的代批回合：挂代批席位，成员是这个任务的协调助手
+    run(work, { day: 3, tokens: 7 }); // 改版前的任务 Run：没记成员
+    store.coordinator.deleteMainSession(gone.sessionId);
+
+    const byTask = report('task').rows.map((r) => [r.label, r.kind, r.taskId, r.sessionId, r.inputTokens]);
+    expect(byTask).toEqual(
+      expect.arrayContaining([
+        ['对话：默认会话', 'conversation', null, chat.sessionId, 100],
+        ['已删除的对话', 'conversation', null, null, 10],
+        ['代批席位', 'conversation', null, null, 1000],
+        ['登录页加记住我', 'task', work, null, 7],
+      ]),
+    );
+    expect(byTask).toHaveLength(4);
+    expect(report('member').rows.map((r) => [r.label, r.kind, r.taskId, r.sessionId, r.inputTokens])).toEqual([
+      ['协调助手（对话）', 'conversation', null, null, 110],
+      ['当时未记录成员', 'task', null, null, 7],
+      ['协调助手 · 登录页加记住我', 'task', work, null, 1000],
+    ]);
+    expect(report('role').rows.map((r) => [r.label, r.inputTokens])).toEqual([
+      ['协调助手', 1110],
+      ['开发助手', 7],
+    ]);
+  });
+
   it('TaskService 按角色名取标签；命令参数要求开始早于结束', async () => {
     seed();
     const tasks = new TaskService({ store, publish: () => {}, log: () => {} } as never);

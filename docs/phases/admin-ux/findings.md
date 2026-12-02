@@ -276,6 +276,13 @@ sent 是每轮实际发出去的整段，基本去不了重；角色说明按哈
 
 单位毫秒。查询计划：`SEARCH r USING INDEX runs_by_start (started_at>? AND started_at<?)`，subtasks / tasks / task_members 按主键 SEARCH，按角色时再连 sessions、按模型时再连 run_launches（也按主键）；分组用临时 B 树（分组本身要排序，没法走索引）。任务标题、成员名字要用的列和同角色人数在同一条查询里取，不逐行另查（第一版逐行查时全年按成员 230 ms）。全年按成员最慢，约 6000 个分组。Windows 真机上还没量。
 
+**补对话区分后**（监督线程 21:1xZ）：按任务、按成员多算主会话、成员所在任务的几列，同一批数据重量一次：全年按任务 66 ms、按成员 121 ms，其余和上表在同一量级（单次测量批次）。
+
+**token 口径：续用同一个原生会话的多次 Run，各记各的还是累计的**（读代码；关系到合计会不会重复算）：
+- Codex：**各记各的（读代码能确定按设计如此）**。app-server 的 `thread/tokenUsage/updated` 里 `total` 是整个 thread 的累计，续做的 thread 含以前各次 Run；`CodexUsageMeter` 按 thread 记「本次第一次见到时的累计减去那一轮的 last」作基数，Run 结束时取「最新累计 − 基数」，同一连接上的子代理 thread 一并合计（packages/runtime-codex/src/event-mapping.ts）。前提是续做后第一条通知里的 `last` 就是本轮第一轮的量：**待真机核对**（看一次续做的通知原文，对一下 total 和 last）。
+- Claude：**按 CLI 的口径原样记，代码里没有做差**。取最后那条 `result` 的 `modelUsage`（没有时取 `usage`）和 `total_cost_usd`（packages/runtime-claude/src/event-mapping.ts `usageOf`）。`--resume` 续用会话时这几个数是这一次调用的还是整个会话累计的，代码里定不了：**待真机核对**（同一会话连续两次 Run，看第二次的数是否包含第一次）。如果是累计的，合计会重复算，要改成做差。
+- 两边的 inputTokens 都不含缓存命中（缓存命中单记在 cacheReadTokens），输入和缓存读相加不重复。
+
 ## 2026-12-02 Willem 电脑上 c987834 的结果（监督线程 20:5xZ 转来）
 
 **冒烟**：连跑 3 次，都是 36/36，退出码 0。耗时 29.7、28.6、29.1 秒，没有残留目录和进程。
