@@ -16,7 +16,7 @@ import type {
   SessionOverview,
 } from '@paldock/contracts';
 import { noticeRef } from '@paldock/contracts';
-import { headline, plainFromMarkdown, taskRef, waitingText } from '@paldock/domain';
+import { approvalView, headline, plainFromMarkdown, taskRef, waitingText } from '@paldock/domain';
 
 /**
  * 发到外部渠道的卡片文案。内容一律当纯文本（适配器不解析标记）；任务目标、执行器回复等都会截断，
@@ -348,17 +348,16 @@ export function noticeCard(notice: NoticeRecord, replyToken?: string): Card {
 
 export function approvalCard(c: EscalationCandidate, buttons: { approve: string; deny: string } | undefined, why: string | null): Card {
   const { approval } = c;
-  const lines = [
-    `项目：${c.workspaceName}`,
-    `任务：#${taskRef(c.taskId)} ${clip(c.taskTitle, 60)}`,
-    `${RISK_LABEL[approval.riskLevel]}：${clip(approval.summary, 200)}`,
-  ];
-  // 为什么要（P4-19）：PalDock 的说明在前，执行器自己说的理由在后；命令原文放在最后
-  if (approval.purpose) lines.push(clip(approval.purpose, 400));
-  if (approval.reason) lines.push(`执行器说：${clip(approval.reason, 300)}`);
-  if (approval.routedAt) lines.push(`协调助手转给你：${clip(approval.routeReason ?? '它没有给出决定', 200)}`);
-  if (approval.detail) lines.push(clip(approval.detail, 500));
-  if (approval.cwd) lines.push(`目录：${clip(approval.cwd, 200)}`);
+  // 三段的精简版（AU-06）：先按渠道裁剪（敏感路径只写「需到桌面确认」），再生成
+  const view = approvalView(approval, 'external');
+  const lines = [`项目：${c.workspaceName}`, `任务：#${taskRef(c.taskId)} ${clip(c.taskTitle, 60)}`, `${RISK_LABEL[approval.riskLevel]}：${clip(view.change, 200)}`];
+  if (view.background) lines.push(clip(view.background, 400));
+  if (view.impact) lines.push(`影响：${clip(view.impact, 200)}`);
+  if (view.reason) lines.push(`执行器说：${clip(view.reason, 300)}`);
+  if (approval.routedAt) lines.push(`协调助手转给你：${clip(view.askWhy ?? '它没有给出决定', 200)}`);
+  else if (view.askWhy) lines.push(`为什么要你决定：${clip(view.askWhy, 200)}`);
+  if (view.suggestion) lines.push(`建议：${clip(view.suggestion, 200)}`);
+  if (view.raw) lines.push(clip(view.raw, 600));
   lines.push(`过期时间：${approval.expiresAt.replace('T', ' ').slice(0, 16)}（UTC）`);
   if (why) lines.push(why);
   const actions = buttons ? [button('批准本次', buttons.approve, 'primary'), button('拒绝', buttons.deny, 'danger')] : [];
@@ -371,7 +370,7 @@ export function approvalGroupCard(cs: readonly EscalationCandidate[]): Card {
   const lines = [
     `项目：${first.workspaceName}`,
     `任务：#${taskRef(first.taskId)} ${clip(first.taskTitle, 60)}`,
-    ...cs.map((c, i) => `${i + 1}. ${RISK_LABEL[c.approval.riskLevel]}：${clip(c.approval.summary, 160)}`),
+    ...cs.map((c, i) => `${i + 1}. ${RISK_LABEL[c.approval.riskLevel]}：${clip(approvalView(c.approval, 'external').change, 160)}`),
     `共 ${cs.length} 项，请到电脑上一起或逐项处理（各项独立过期，最早 ${cs.map((c) => c.approval.expiresAt).sort()[0]!.replace('T', ' ').slice(0, 16)} UTC）。`,
   ];
   return card(`电脑上有 ${cs.length} 个审批等你处理`, cs.some((c) => c.approval.riskLevel === 'high') ? 'danger' : 'warning', lines, []);
@@ -389,10 +388,13 @@ const DECIDED_TEXT = { approved: '已批准', denied: '已拒绝', expired: '已
 const VIA_TEXT: Record<string, string> = { desktop: '在电脑上', feishu: '在飞书', telegram: '在 Telegram', policy: '', coordinator: '由协调助手' };
 
 export function approvalDecidedCard(c: EscalationCandidate, status: keyof typeof DECIDED_TEXT, via: string | null): Card {
+  const view = approvalView(c.approval, 'external');
   return card(`审批${DECIDED_TEXT[status]}`, 'info', [
     `任务：#${taskRef(c.taskId)} ${clip(c.taskTitle, 60)}`,
-    clip(c.approval.summary, 200),
+    clip(view.change, 200),
     `${VIA_TEXT[via ?? ''] ?? ''}${DECIDED_TEXT[status]}`,
+    // 批准后的实际结果（AU-06 两层）：收到结果再写，没收到写等待执行
+    ...(status === 'approved' && view.outcome ? [`结果：${clip(view.outcome, 300)}`] : []),
     // 协调助手代批的写依据（P4-19）；你决定的不借用别人的话
     ...(via === 'coordinator' && c.approval.decisionNote ? [`依据：${clip(c.approval.decisionNote, 200)}`] : []),
   ]);

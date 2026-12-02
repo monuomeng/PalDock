@@ -184,7 +184,8 @@ export class TaskService {
     }
     // 暂存区卡片还开着：在项目页选了继续 / 取消，就算保留现在的暂存区
     for (const op of this.store.git.openOps(workspaceId)) {
-      if (op.kind === 'index') this.publish(this.store.git.finishOp(op.id, op.version, 'cancelled', '你在「项目」页选了继续，保留了现在的暂存区').events);
+      // 已经批准、正在执行的不动（结果由执行那边记）
+      if (op.kind === 'index' && !op.confirmedAt) this.publish(this.store.git.finishOp(op.id, op.version, 'cancelled', '你在「项目」页选了继续，保留了现在的暂存区').events);
     }
     this.publish(this.store.tasks.setPaused(workspaceId, null).events);
     this.deps.supervisor.kick();

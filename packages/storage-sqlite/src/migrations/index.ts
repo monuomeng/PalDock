@@ -41,6 +41,7 @@ import { doneCriteriaSchema } from './036-done-criteria.js';
 import { runLaunchesSchema } from './037-run-launches.js';
 import { launchRefsSchema } from './038-launch-refs.js';
 import { taskMembersSchema } from './039-task-members.js';
+import { approvalContentSchema } from './040-approval-content.js';
 
 export interface Migration {
   version: number;
@@ -89,6 +90,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 37, name: 'run-launches', sql: runLaunchesSchema },
   { version: 38, name: 'launch-refs', sql: launchRefsSchema },
   { version: 39, name: 'task-members', sql: taskMembersSchema },
+  { version: 40, name: 'approval-content', sql: approvalContentSchema },
 ];
 
 export interface MigrateResult {

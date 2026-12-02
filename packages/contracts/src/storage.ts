@@ -33,6 +33,8 @@ import type {
   AgentProfileRecord,
   RunUsageRecord,
   RunHandoffRecord,
+  ApprovalContentFields,
+  ApprovalOutcome,
   ApprovalRecord,
   AttentionItem,
   CheckCommand,
@@ -129,6 +131,8 @@ export interface NewApproval {
   purpose?: string | null;
   /** 执行器自述的理由（P4-19）。 */
   reason?: string | null;
+  /** 结构化内容（AU-06）：宿主生成的那几段。 */
+  content?: Pick<ApprovalContentFields, 'background' | 'change' | 'impact' | 'askWhy'>;
 }
 
 /** 提交 SHA 与越界文件只有计划节点才有。 */
@@ -382,6 +386,12 @@ export interface RunStorePort {
   decideApproval(id: string, expectedVersion: number, status: Exclude<ApprovalStatus, 'pending'>, via: ApprovalChannel): Change<ApprovalRecord>;
   /** 协调助手判断时给的一句话依据（团队动态里显示「谁批准了、为什么」）。 */
   noteApproval(id: string, note: string): void;
+  /** 协调助手转给你时补的背景和建议（AU-06）；只改还在等待的，没给的保留宿主写的。 */
+  explainApproval(id: string, fields: { background?: string | undefined; suggestion?: string | undefined }): void;
+  /** 记下批准后的实际结果（AU-06）；只改还在等结果（outcome = pending）的，已经有结果的返回 undefined。 */
+  settleApproval(id: string, outcome: Exclude<ApprovalOutcome, 'pending'>, text: string): Change<ApprovalRecord> | undefined;
+  /** 这个 Run 里批准了、还在等结果的审批。 */
+  awaitingOutcome(runId: string): ApprovalRecord[];
   saveResult(result: NewRunResult): Change<RunResultRecord>;
   getResult(runId: string): RunResultRecord | undefined;
   /** 用户的验收或退回；审阅助手的结论带 reviewer（交结论的审阅 Run 与被审的 SHA），每次审阅 Run 只收一份。 */

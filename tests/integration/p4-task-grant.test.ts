@@ -229,6 +229,10 @@ describe('任务代批（P4-15）', () => {
     void run.ask(command(`cat "${win}/old-review/.git/config"`, cwd));
     await until(pending, (p) => p.length === 2, '.git/config 要问你');
     expect(store.runs.getApproval(pending()[1]!.id)).toMatchObject({ sensitive: 1 });
+    // 外部卡片（AU-06 按渠道裁剪）：只写需到桌面确认，正文、详情、目录都不带路径
+    const secretCard = approvalCard({ approval: store.runs.getApproval(pending()[1]!.id)!, remoteApprovalLevel: 'L2', workspaceName: 'snake', taskId: store.tasks.getSubtask(store.runs.getRun(run.request.runId)!.subtaskId)!.taskId, taskTitle: '验收' }, undefined, null);
+    expect(secretCard.lines.join('\n')).toContain('需到桌面确认');
+    expect(secretCard.lines.join('\n')).not.toMatch(/old-review|\.git\/config|目录：/);
 
     // 带令牌的远端地址：审批卡片和审计里只看到脱敏后的
     void run.ask(command('git push https://ghp_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r.git main', cwd));
@@ -367,7 +371,8 @@ describe('任务代批（P4-15）', () => {
     expect(total()).toBe(1);
     const entries = tasks.getTask(taskId).plan!.timeline!.entries;
     expect(entries.find((e) => e.kind === 'request')).toMatchObject({ from: '测试助手', to: '协调助手', ref: a!.id });
-    expect(entries.find((e) => e.kind === 'decision')?.text).toBe(`批准了 ${a!.id}；依据：验收要装测试依赖`);
+    // 决定和结果分两层（AU-06）：批准了、还没收到结果时写「等待执行」，不写成已完成
+    expect(entries.find((e) => e.kind === 'decision')?.text).toBe(`批准了 ${a!.id}；依据：验收要装测试依赖\n现在：协调助手已批准，等待执行`);
   });
 
   it('推送、首次沙箱外运行不交给协调助手；任务取消后例外失效', async () => {
@@ -494,16 +499,27 @@ describe('团队链路可见（P4-19）', () => {
     const [a] = await until(pending, (p) => p.length === 1, '交协调助手');
     const desk = store.coordinator.delegateSession(workspaceId).record;
     const deskRun = store.runs.createRun({ subtaskId: desk.subtaskId, sessionId: desk.sessionId, runtime: 'claude' }).record.id;
-    expect(coordinator.decideApproval(deskRun, a!.id, 'unsure', '要联网下载，不确定用户是否允许')).toMatchObject({ status: 'pending' });
+    const explain = { background: '测试助手在验收贪吃蛇，跑测试缺 vitest', suggestion: '建议允许：只装锁文件里的依赖' };
+    expect(coordinator.decideApproval(deskRun, a!.id, 'unsure', '要联网下载，不确定用户是否允许', 'once', explain)).toMatchObject({ status: 'pending' });
     const handed = store.runs.getApproval(a!.id)!;
     expect(handed).toMatchObject({ routedTo: null, routeReason: '协调助手拿不准：要联网下载，不确定用户是否允许', decisionNote: null, reason: '测试要用 vitest，本地没有装依赖' });
+    // 转给你时协调助手补了背景和建议（AU-06）；改动内容和影响是宿主按操作类型写的
+    expect(handed).toMatchObject({
+      background: explain.background,
+      suggestion: explain.suggestion,
+      change: '测试助手要联网安装依赖（pnpm install --frozen-lockfile）。',
+      impact: '会联网下载并改动依赖目录。',
+    });
 
-    // 渠道卡片：为什么（PalDock 的说明 + 执行器说的）和转交原因都在第一屏
+    // 渠道卡片：改动、背景、影响、执行器说的、转交原因、建议都在第一屏
     const candidate = { approval: handed, remoteApprovalLevel: 'L2' as const, workspaceName: 'snake', taskId, taskTitle: '验收贪吃蛇' };
     const lines = approvalCard(candidate, undefined, null).lines.join('\n');
-    expect(lines).toContain(handed.purpose!.split('\n')[0]!);
+    expect(lines).toContain(`中风险：${handed.change}`);
+    expect(lines).toContain(explain.background);
+    expect(lines).toContain('影响：会联网下载并改动依赖目录。');
     expect(lines).toContain('执行器说：测试要用 vitest，本地没有装依赖');
     expect(lines).toContain('协调助手转给你：协调助手拿不准');
+    expect(lines).toContain(`建议：${explain.suggestion}`);
 
     tasks.decideApproval(a!.id, store.runs.getApproval(a!.id)!.version, 'allow_once');
     const entries = tasks.getTask(taskId).plan!.timeline!.entries;
@@ -511,7 +527,7 @@ describe('团队链路可见（P4-19）', () => {
     expect(said[0]).toMatch(/^request\|测试助手→协调助手：申请：运行：pnpm install --frozen-lockfile/);
     expect(said[0]).toContain('测试助手说：测试要用 vitest，本地没有装依赖');
     expect(said[1]).toBe(`route|协调助手→你：转给你决定 ${a!.id}：协调助手拿不准：要联网下载，不确定用户是否允许`);
-    expect(said[2]).toBe(`decision|你→测试助手：批准了 ${a!.id}`);
+    expect(said[2]).toBe(`decision|你→测试助手：批准了 ${a!.id}\n现在：你已批准，等待执行`);
     // 决定后的卡片：你批的不写依据；协调助手批的写它的依据
     expect(approvalDecidedCard({ ...candidate, approval: store.runs.getApproval(a!.id)! }, 'approved', 'desktop').lines.join(' ')).not.toContain('依据');
   });
@@ -542,6 +558,56 @@ describe('团队链路可见（P4-19）', () => {
     await until(() => store.coordinator.runningWake(main.sessionId), (w) => w === undefined, '进度唤醒结束');
     const said = store.db.all<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'assistant'`, main.sessionId);
     expect(said).toEqual([]);
+  });
+});
+
+describe('审批内容和两层结果（AU-06）', () => {
+  it('批准后先「等待执行」；执行器报告了写入记成功、写明改了哪些；Run 结束还没结果的写「执行器没有回报」，不写成已完成；外部卡片跟着结果更新', async () => {
+    await setup();
+    const { run, taskId } = await startNode('developer', () => claude);
+    const outside = join(root, 'outside', 'notes.txt');
+    void run.ask({ kind: 'file_change', summary: `改 ${outside}`, paths: [outside] });
+    void run.ask(command('git push origin HEAD', run.request.cwd));
+    const [write, push] = await until(pending, (p) => p.length === 2, '两条问你');
+    // 宿主按操作类型写的内容：改动内容、影响、为什么要你决定都有，建议不写
+    expect(store.runs.getApproval(push!.id)).toMatchObject({ change: '开发助手要推送远端。', impact: '远端分支会更新，别人能看到。', suggestion: null });
+    expect(store.runs.getApproval(push!.id)!.background).toBe('为了：验收贪吃蛇。');
+    decide(write!.id, 'once');
+    decide(push!.id, 'once');
+    expect(store.runs.getApproval(write!.id)).toMatchObject({ status: 'approved', outcome: 'pending' });
+    const candidate = (id: string) => ({ approval: store.runs.getApproval(id)!, remoteApprovalLevel: 'L2' as const, workspaceName: 'snake', taskId, taskTitle: '验收贪吃蛇' });
+    expect(approvalDecidedCard(candidate(push!.id), 'approved', 'desktop').lines).toContain('结果：等待执行');
+
+    // 名字相近的别的文件（notes.txt.bak）不算：要按这条审批要写的确切路径
+    run.write(`${outside}.bak`, '备份');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(store.runs.getApproval(write!.id)!.outcome).toBe('pending');
+    run.write(outside, '记一笔');
+    await until(() => store.runs.getApproval(write!.id)!.outcome, (o) => o === 'succeeded', '写入记成功');
+    expect(store.runs.getApproval(write!.id)!.outcomeText).toBe(`改了 ${outside}`);
+    expect(store.runs.getApproval(push!.id)!.outcome).toBe('pending');
+
+    run.succeed();
+    await until(() => store.runs.getApproval(push!.id)!.outcome, (o) => o === 'unreported', 'Run 结束记没有回报');
+    expect(approvalDecidedCard(candidate(push!.id), 'approved', 'desktop').lines).toContain('结果：执行器没有回报结果（宿主看不到这条命令的退出码和输出）');
+    const decision = tasks.getTask(taskId).plan!.timeline!.entries.find((e) => e.kind === 'decision' && e.ref === push!.id)!;
+    expect(decision.text).toContain('现在：你已批准，执行器没有回报结果');
+    expect(store.events.since(0, 10_000).filter((e) => e.type === 'approval.outcome').map((e) => [e.aggregateId, e.payload])).toEqual([
+      [write!.id, { outcome: 'succeeded' }],
+      [push!.id, { outcome: 'unreported' }],
+    ]);
+  });
+
+  it('批准了、结果还没回来 PalDock 就重启了：重启时记「执行器没有回报」，不会一直显示等待执行', async () => {
+    await setup();
+    const { run } = await startNode('developer', () => claude);
+    void run.ask(command('git push origin HEAD', run.request.cwd));
+    const [push] = await until(pending, (p) => p.length === 1, '问你');
+    decide(push!.id, 'once');
+    expect(store.runs.getApproval(push!.id)!.outcome).toBe('pending');
+    const report = store.interruptActiveWork('服务重启');
+    expect(store.runs.getApproval(push!.id)).toMatchObject({ outcome: 'unreported', outcomeText: '结果还没回来就服务重启了' });
+    expect(report.events.filter((e) => e.type === 'approval.outcome').map((e) => e.aggregateId)).toEqual([push!.id]);
   });
 });
 

@@ -64,6 +64,18 @@ describe('提醒投递与免打扰', () => {
     expect(interrupts[1]).toMatchObject({ sensitive: true });
   });
 
+  it('协调助手问的事里有敏感路径（AU-06）：系统通知不带路径，问题原文只在桌面对话里', async () => {
+    const { delivery, interrupts, a } = await setup();
+    const session = store.coordinator.createMainSession(a.id, '主对话').record;
+    const secret = 'C:/Users/willem/.ssh/id_ed25519';
+    const item = { ref: 'appr_x', kind: 'approval' as const, version: 1, decision: 'deny' as const, label: `读 ${secret}`, target: secret, highImpact: true, sensitive: true };
+    const q = store.questions.create({ sessionId: session.sessionId, runId: null, messageId: null, author: 'coordinator', text: `开发助手要读 ${secret}，建议拒绝`, items: [item], delivery: 'desktop' });
+    delivery.onEvents(q.events as PersistentEvent[]);
+    expect(interrupts).toHaveLength(1);
+    expect(interrupts[0]!.body).toBe('有 1 项要你决定，其中有敏感路径：需到桌面确认');
+    expect(JSON.stringify(interrupts[0])).not.toContain('.ssh');
+  });
+
   it('两小时免打扰：任务完成和普通阻塞都只留着，例外项目的阻塞打断一次并写明原因，到点给摘要', async () => {
     const { delivery, interrupts, phone, presence, a, b, task, move, advance } = await setup();
     const view = delivery.set({ minutes: 120, mode: 'exceptions', exceptions: [{ kind: 'workspace', id: a.id }] });

@@ -1,5 +1,5 @@
 import type { AgentRequestRecord, ApprovalRecord, AuditEntry, DispatchRecord, PlanNodeView, RunDetail, RunHandoffRecord, TimelineEntry, TimelineNodeState } from '@paldock/contracts';
-import { headline } from '@paldock/domain';
+import { approvalStatusText, headline } from '@paldock/domain';
 
 /**
  * 团队动态的一个节点：计划节点，或单子任务的任务（P4-19，当成只有一个节点）。只用到这几项。
@@ -131,7 +131,9 @@ function approvalEntries(a: ApprovalRecord, worker: string): Entry[] {
   if (a.status !== 'pending') {
     const by = a.status === 'cancelled' ? HOST : (DECIDED_BY[a.decidedVia ?? ''] ?? YOU);
     const note = a.decidedVia === 'coordinator' && a.decisionNote ? `；依据：${a.decisionNote}` : a.status === 'cancelled' ? '（任务已叫停或执行器收回了请求）' : '';
-    out.push({ at: a.decidedAt ?? a.requestedAt, kind: 'decision', from: by, to: worker, text: `${STATUS_TEXT[a.status] ?? a.status}了 ${a.id}${note}`, ref: a.id });
+    // 批准后的结果（AU-06 两层）：主对话和任务群看的是同一条记录，这里跟着改
+    const outcome = a.outcome ? `\n现在：${approvalStatusText(a)}` : '';
+    out.push({ at: a.decidedAt ?? a.requestedAt, kind: 'decision', from: by, to: worker, text: `${STATUS_TEXT[a.status] ?? a.status}了 ${a.id}${note}${outcome}`, ref: a.id });
   }
   return out;
 }

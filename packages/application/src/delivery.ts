@@ -1,6 +1,6 @@
 import type { Card, DeliveryRecord, EphemeralEvent, FocusException, FocusMode, FocusView, MatterClass, PersistentEvent, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { focusActive, interruptsLeft, MAX_FOCUS_MS, mayInterrupt, taskRef, type DesktopPresence } from '@paldock/domain';
+import { approvalView, focusActive, interruptsLeft, MAX_FOCUS_MS, mayInterrupt, taskRef, type DesktopPresence } from '@paldock/domain';
 
 /**
  * 提醒投递与免打扰（P4-02 / P4-09，规则见 docs/phases/p4-desktop-pet/plan.md「打扰与审批的统一规则」）。
@@ -147,7 +147,9 @@ export class DeliveryService {
         const session = q && store.coordinator.getMainSession(q.sessionId);
         // 外部会话的问题由渠道发回原会话
         if (!q || !session || q.delivery !== 'desktop') return;
-        return this.consider({ key: `question:${q.id}`, class: 'decision', workspaceId: session.workspaceId, taskId: null, sessionId: q.sessionId, title: '协调助手在问你', body: clip(q.text) });
+        // 系统通知和发到手机的提醒都不带敏感路径（AU-06 按渠道裁剪）：问题原文在桌面对话里看
+        const body = q.items.some((i) => i.sensitive) ? `有 ${q.items.length} 项要你决定，其中有敏感路径：需到桌面确认` : clip(q.text);
+        return this.consider({ key: `question:${q.id}`, class: 'decision', workspaceId: session.workspaceId, taskId: null, sessionId: q.sessionId, title: '协调助手在问你', body });
       }
       case 'question.closed':
         return store.focus.resolve(`question:${event.aggregateId}`);
@@ -186,7 +188,8 @@ export class DeliveryService {
         const task = subtask && store.tasks.getTask(subtask.taskId);
         if (!approval || !task) return;
         const key = `expired:${approval.id}`;
-        store.focus.track({ matterKey: key, class: 'decision', workspaceId: task.workspaceId, taskId: task.id, sessionId: null, title: clip(approval.summary, 60) });
+        // 免打扰结束的摘要可能发到手机：按通知裁剪（敏感路径不露）
+        store.focus.track({ matterKey: key, class: 'decision', workspaceId: task.workspaceId, taskId: task.id, sessionId: null, title: clip(approvalView(approval, 'notification').change, 60) });
         store.focus.markHeld(key);
         store.focus.resolve(key);
         return;

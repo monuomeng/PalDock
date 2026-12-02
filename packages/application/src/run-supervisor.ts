@@ -9,6 +9,7 @@ import type {
   Executor,
   WorkspaceAccess,
   ApprovalDecision,
+  ApprovalKind,
   ApprovalRecord,
   EphemeralEvent,
   GrantOp,
@@ -42,7 +43,10 @@ import {
   deriveScope,
   grantEnforcementOf,
   grantOpFor,
+  grantContent,
   grantPurpose,
+  listOf,
+  requestContent,
   hasUpload,
   launchTarget,
   routeByGrant,
@@ -200,6 +204,10 @@ interface LiveRun {
   writeRequests: Map<string, RuntimeWrite[]>;
   /** 观察到的、写到工作目录以外的路径（P4-20）：交付里写明「实际写到了哪里」。 */
   outsideWrites?: string[];
+  /** 改文件审批要写的路径（AU-06）：执行器报告的写入把这些都写到了，这条审批才记成功。 */
+  fileApprovals?: Map<string, { keys: string[]; paths: readonly string[] }>;
+  /** 这一轮执行器报告写过的路径（同上，按 pathKey 归一）。 */
+  written?: Set<string>;
   /** 计划节点和审阅的 Run 占用的角色会话（P1 / P2 单子任务和协调助手没有）。 */
   lease: RoleSessionLease | undefined;
   /** 项目设置算出的隔离方式和审批严格度（2026-11-26 已定，项目级助手设置）。 */
@@ -218,11 +226,26 @@ interface LiveRun {
   quiet?: boolean;
 }
 
+/** 比较路径用的键：按 cwd 解析成绝对路径；Windows 不分大小写。 */
+const pathKey = (cwd: string, path: string): string => {
+  const full = resolve(cwd, path);
+  return process.platform === 'win32' ? full.toLowerCase() : full;
+};
+
+/** Run 结束时批准过、但没收到结果的审批写什么。 */
+const UNREPORTED: Record<ApprovalKind, string> = {
+  command: '宿主看不到这条命令的退出码和输出',
+  file_change: '执行器没有报告写了哪些文件',
+  permissions: '权限按请求给了这一轮，执行器没有报告用它做了什么',
+  other: '执行器没有报告结果',
+};
+
 /** 审批带上的授权信息（P4-15）。 */
 interface GrantAsk {
   op: GrantOp;
   fingerprint: string;
   purpose: string;
+  content: ReturnType<typeof grantContent>;
   toCoordinator: boolean;
 }
 
@@ -1159,7 +1182,10 @@ export class RunSupervisor {
         if (event.request.writes?.length) live.writeRequests.set(event.request.nativeRequestId, event.request.writes);
         return this.onApprovalRequest(live, event.request);
       case 'file_written':
-        return this.recordWrites(live, event.writes);
+        return this.publish(this.deps.store.transaction(() => {
+          this.recordWrites(live, event.writes);
+          return this.settleWritten(live, event.writes.map((w) => w.path));
+        }));
       case 'user_question':
         return this.onUserQuestion(live, event.nativeRequestId, event.questions);
       case 'approval_withdrawn':
@@ -1287,8 +1313,8 @@ export class RunSupervisor {
       }
       return this.reply(live, request.nativeRequestId, 'allow_once');
     }
-    const purpose = grantPurpose({ op, tier: scope.tiers[op], goal: live.task.title, who: this.whoOf(live), target, upload, previous: exceptions });
-    this.askApproval(live, request, undefined, { op, fingerprint, purpose, toCoordinator: route === 'coordinator' && this.coordinatorAvailable(live) });
+    const ask = { op, tier: scope.tiers[op], goal: live.task.title, who: this.whoOf(live), target, upload, previous: exceptions };
+    this.askApproval(live, request, undefined, { op, fingerprint, purpose: grantPurpose(ask), content: grantContent(ask), toCoordinator: route === 'coordinator' && this.coordinatorAvailable(live) });
   }
 
   /** 运行目标是一个现有文件时的内容哈希（同一个 EXE 才算同范围）；读不到或太大时为 null。 */
@@ -1322,23 +1348,43 @@ export class RunSupervisor {
   private askApproval(live: LiveRun, request: RuntimeApprovalRequest, read: ReadRoute | undefined, grant?: GrantAsk): void {
     const now = Date.now();
     if (!live.approvalGroup || now - live.approvalGroup.at > this.limits.approvalGroupMs) live.approvalGroup = { id: `grp_${randomUUID()}`, at: now };
+    const riskLevel = read ? (read === 'sensitive' ? 'high' : 'medium') : riskOf(request, live.worktree ?? '');
+    // 审批内容（AU-06）：按授权问的用授权的说明；其余宿主按请求类型写，背景取任务目标 + 执行器原话
+    const content =
+      grant?.content ??
+      requestContent({
+        kind: request.kind,
+        summary: request.summary,
+        paths: request.readPaths ?? request.paths,
+        goal: live.task.title,
+        who: this.whoOf(live),
+        reason: request.reason,
+        read: read === 'sensitive' ? 'sensitive' : read ? 'outside' : undefined,
+        risk: riskLevel,
+      });
     const change = this.deps.store.runs.requestApproval({
       runId: live.run.id,
       kind: request.kind,
-      riskLevel: read ? (read === 'sensitive' ? 'high' : 'medium') : riskOf(request, live.worktree ?? ''),
+      riskLevel,
       summary: request.summary,
       detail: request.reason ? `${request.detail ?? ''}\n理由（执行器自述）：${request.reason}`.trim() : (request.detail ?? null),
       cwd: request.cwd ?? null,
       nativeRequestId: request.nativeRequestId,
       ttlMs: this.limits.approvalTtlMs,
       access: read ? 'read' : null,
-      sensitive: read === 'sensitive',
+      // 按授权判成读敏感路径的也算（外部渠道据此不露路径）
+      sensitive: read === 'sensitive' || grant?.op === 'read_sensitive',
       groupId: live.approvalGroup.id,
       routedTo: read === 'coordinator' || grant?.toCoordinator ? 'coordinator' : null,
       ...(grant ? { grantOp: grant.op, fingerprint: grant.fingerprint, purpose: grant.purpose } : {}),
       ...(request.reason ? { reason: request.reason } : {}),
+      content,
     });
     live.approvals.set(change.record.id, request.nativeRequestId);
+    if (request.kind === 'file_change' && request.paths?.length) {
+      const cwd = request.cwd ?? live.worktree ?? '';
+      (live.fileApprovals ??= new Map()).set(change.record.id, { keys: request.paths.map((p) => pathKey(cwd, p)), paths: request.paths });
+    }
     if (read === 'coordinator' || grant?.toCoordinator) this.coordinatorDeadline(change.record.id);
     // 审批请求可能先于 turn 事件到达（Run 仍是 starting），先进入 running
     const started = live.run.status === 'starting' ? this.runTo(live, 'running') : [];
@@ -1466,6 +1512,30 @@ export class RunSupervisor {
     return [...this.deps.store.runs.cancelPendingApprovals(live.run.id).events, ...this.runTo(live, 'running')];
   }
 
+  /**
+   * 批准后的实际结果（AU-06：决定和结果分两层）。执行器报告了写入：改文件审批要写的路径都写到了才记成功，写明是哪些。
+   * 没有在等的改文件审批时不查库（file_written 很频繁）。
+   */
+  private settleWritten(live: LiveRun, written: readonly string[]): PersistentEvent[] {
+    const asked = live.fileApprovals;
+    if (!asked?.size) return [];
+    const seen = (live.written ??= new Set());
+    for (const p of written) seen.add(pathKey(live.worktree ?? '', p));
+    const { runs } = this.deps.store;
+    return runs.awaitingOutcome(live.run.id).flatMap((a) => {
+      const want = asked.get(a.id);
+      if (!want?.keys.every((k) => seen.has(k))) return [];
+      asked.delete(a.id);
+      return runs.settleApproval(a.id, 'succeeded', `改了 ${listOf(want.paths)}`)?.events ?? [];
+    });
+  }
+
+  /** Run 结束时还没结果的，如实记「执行器没有回报」：宿主看不到命令的退出码和输出，不把「已批准」写成「已完成」。 */
+  private settleUnreported(live: LiveRun): PersistentEvent[] {
+    const { runs } = this.deps.store;
+    return runs.awaitingOutcome(live.run.id).flatMap((a) => runs.settleApproval(a.id, 'unreported', UNREPORTED[a.kind])?.events ?? []);
+  }
+
   /** 让出并发名额（Run 与证据收集都结束后调用一次）。 */
   private release(live: LiveRun): void {
     this.deps.mcp?.gateway.revoke(live.run.id);
@@ -1588,6 +1658,7 @@ export class RunSupervisor {
     this.publish(
       store.transaction(() => [
         ...this.closeApprovals(live, true),
+        ...this.settleUnreported(live),
         ...this.runTo(live, runStatus, reason),
         ...(touchSubtask ? [...moveSubtask(store, live.subtask.id, subtaskStatus, reason).events, ...settleTask(store, live.subtask.taskId, reason)] : []),
       ]),
@@ -1615,7 +1686,7 @@ export class RunSupervisor {
     this.flushOutput(live);
     // 执行器在 turn 事件之前就报了完成（没收到 turn 时 Run 还在 starting）：先补进 running 再成功
     this.publish(
-      store.transaction(() => [...this.closeApprovals(live, false), ...(live.run.status === 'starting' ? this.runTo(live, 'running') : []), ...this.runTo(live, 'succeeded')]),
+      store.transaction(() => [...this.closeApprovals(live, false), ...this.settleUnreported(live), ...(live.run.status === 'starting' ? this.runTo(live, 'running') : []), ...this.runTo(live, 'succeeded')]),
     );
     // 审阅 Run 没有自己的证据：结论已经由审阅助手经 MCP 交了，闸门按 Run 结束的事件处理
     if (live.mode === 'review') {

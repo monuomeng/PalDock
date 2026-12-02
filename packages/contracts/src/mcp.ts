@@ -97,6 +97,8 @@ export const MCP_TOOLS = {
         decision: z.enum(['allow', 'deny', 'unsure']),
         reason: z.string().trim().min(1).max(500).describe('一句话说明为什么'),
         scope: z.enum(['once', 'task']).optional().describe('once：只这一次（默认）；task：本任务内同范围都允许'),
+        background: z.string().trim().min(1).max(500).optional().describe('unsure 时写：这个助手在做什么、遇到什么问题、希望达到什么状态（一两句，用户看审批时的背景）'),
+        suggestion: z.string().trim().min(1).max(300).optional().describe('unsure 时写：你建议用户怎么选、为什么（一句）；真没有倾向就不填'),
       })
       .strict(),
   },

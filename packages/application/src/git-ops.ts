@@ -12,7 +12,7 @@ import {
   type RunWriteRecord,
   type StorePort,
 } from '@paldock/contracts';
-import { classifyHunk, hunkFromPatch, INDEX_PAUSE, isIndexPause, joinHunks, type DiffHunk } from '@paldock/domain';
+import { classifyHunk, GIT_DOING, hunkFromPatch, INDEX_PAUSE, isIndexPause, joinHunks, type DiffHunk } from '@paldock/domain';
 import { attributeHunks, LITERAL } from './attribution.js';
 import { branchAndHead, git, gitInput, withWorktreeLock, indexTree, snapshotTree, treeChangedFiles } from './git.js';
 import { errorText } from './util.js';
@@ -240,12 +240,16 @@ export class GitOpsService {
     const op = store.git.getOp(opId);
     if (!op) throw new CodedError('not_found', '卡片不存在');
     if (op.status !== 'proposed' || op.version !== expectedVersion) throw new CodedError('conflict', '这张卡片已经处理过，请刷新');
+    if (op.confirmedAt) throw new CodedError('conflict', '这张卡片已经批准、正在执行，请等结果');
     const request = op.request;
     if (decision === 'cancel') {
       const cancelled = this.finish(op, 'cancelled', request.kind === 'index' ? '保留了现在的暂存区' : '你取消了');
       return request.kind === 'index' ? this.resumeAfterIndex(cancelled) : cancelled;
     }
     const repo = store.tasks.getWorkspace(op.workspaceId)!.rootPath;
+    // 先记「已批准，正在执行」（AU-06 两层）：执行期间卡片不能再确认第二次，结束时用确认后的版本收尾
+    const confirmed = store.git.confirmOp(op.id, op.version);
+    this.deps.publish(confirmed.events);
     try {
       const result =
         request.kind === 'commit'
@@ -256,12 +260,27 @@ export class GitOpsService {
               ? await this.merge(repo, request)
               : await this.restoreIndex(repo, request);
       if (request.kind === 'commit' && result.status === 'done') this.deps.indexChanged?.(op.workspaceId);
-      const finished = this.finish(op, result.status, result.detail);
+      const finished = this.finish(confirmed.record, result.status, result.detail);
       return request.kind === 'index' && result.status === 'done' ? this.resumeAfterIndex(finished) : finished;
     } catch (error) {
       // 执行中出错（查不到远端、git 失败）都如实记在卡片上
       this.deps.log(`git op ${op.id} failed: ${errorText(error)}`);
-      return this.finish(op, 'failed', errorText(error, 1000));
+      return this.finish(confirmed.record, 'failed', errorText(error, 1000));
+    }
+  }
+
+  /**
+   * 服务启动时：批准后还没执行完的卡片（执行中途 PalDock 退出了）如实记失败，不重做——
+   * 推送、合并可能已经做了一半，结果要你到仓库里核对。
+   */
+  recoverUnfinished(): void {
+    const { store } = this.deps;
+    for (const op of store.git.unfinishedOps()) {
+      this.finish(op, 'failed', `执行到一半 PalDock 退出了，不知道${GIT_DOING[op.request.kind]}有没有完成；请到仓库里核对后再决定要不要重新提出`);
+      // 暂存区卡片没了按钮：项目还暂停着，换成在「项目」页继续的说法
+      if (op.request.kind === 'index' && isIndexPause(store.tasks.getWorkspace(op.workspaceId)?.pausedReason)) {
+        this.deps.publish(store.tasks.setPaused(op.workspaceId, `${INDEX_PAUSE}，恢复做到一半 PalDock 退出了：请先看一下暂存区，再到「项目」页点继续`).events);
+      }
     }
   }
 

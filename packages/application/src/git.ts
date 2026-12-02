@@ -34,11 +34,14 @@ export class GitError extends Error {
 
 /**
  * git 报错里真正的原因：优先取 fatal: / error: 开头的那行（git worktree add 的第一行是「Preparing worktree」这种提示），
- * 没有时取最后一行非空的。
+ * 没有时取最后一行非空的。远端说了话（remote: 开头，例如钩子拒绝推送的理由）一并带上：只有 error 那行看不出为什么（AU-06）。
  */
 export function gitReason(stderr: string): string {
   const lines = stderr.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  return lines.find((l) => /^(?:fatal|error):/.test(l)) ?? lines.at(-1) ?? '';
+  const main = lines.find((l) => /^(?:fatal|error):/.test(l));
+  if (!main) return lines.at(-1) ?? '';
+  const remote = lines.flatMap((l) => (/^remote:/.test(l) ? [l.replace(/^remote:\s*/, '')] : [])).filter(Boolean);
+  return remote.length > 0 ? `${main}（远端说：${remote.join(' ').slice(0, 300)}）` : main;
 }
 
 /**

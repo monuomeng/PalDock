@@ -67,6 +67,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   z.object({ type: z.literal('question.closed'), payload: z.object({ sessionId: Id, status: z.enum(['replaced', 'done', 'void']) }) }),
   /** 免打扰开始、改动或结束（P4-09）；聚合 ID 固定为 focus。 */
   z.object({ type: z.literal('focus.changed'), payload: z.object({ active: z.boolean(), until: z.iso.datetime().nullable() }) }),
+  /** 你确认了 Git 卡片、开始执行（AU-06：先显示「你已确认，正在执行」，结果出来再改）。 */
+  z.object({ type: z.literal('git.confirmed'), payload: z.object({}) }),
   z.object({ type: z.literal('git.finished'), payload: z.object({ status: z.enum(['done', 'failed', 'cancelled', 'stale']) }) }),
   /** 工作树清理卡片（P4-17）：提出、确认开始执行、执行完；聚合 ID 为清理 ID。 */
   z.object({ type: z.literal('cleanup.changed'), payload: z.object({ workspaceId: Id, sessionId: Id.nullable(), status: z.enum(['proposed', 'running', 'done', 'cancelled']) }) }),
@@ -103,6 +105,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
     type: z.literal('approval.decided'),
     payload: z.object({ status: ApprovalStatus.exclude(['pending']), via: ApprovalChannel }),
   }),
+  /** 批准后收到了实际结果（AU-06）：成功、失败或执行器没有回报。 */
+  z.object({ type: z.literal('approval.outcome'), payload: z.object({ outcome: z.enum(['succeeded', 'failed', 'unreported']) }) }),
   z.object({
     type: z.literal('message.created'),
     payload: z.object({ sessionId: Id, runId: Id.nullable(), role: MessageRole, channel: ChannelProvider.nullable().optional() }),

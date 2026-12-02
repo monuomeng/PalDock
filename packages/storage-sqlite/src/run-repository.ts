@@ -9,6 +9,8 @@ import type {
   RunNoticeCode,
   RunStorePort,
   ApprovalKind,
+  ApprovalContentFields,
+  ApprovalOutcome,
   ApprovalRecord,
   ApprovalStatus,
   MessageRecord,
@@ -62,10 +64,20 @@ const SQL = {
     RETURNING ${COLUMNS.run()}`,
   insertApproval: `
     INSERT INTO approvals (id, run_id, kind, risk_level, summary, detail, cwd, native_request_id, status, requested_at, expires_at, access, sensitive, group_id, routed_to,
-                           grant_op, fingerprint, purpose, reason)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                           grant_op, fingerprint, purpose, reason, background, change_text, impact, ask_why)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING ${COLUMNS.approval()}`,
   selectApproval: `SELECT ${COLUMNS.approval()} FROM approvals WHERE id = ?`,
+  // 没给的段保留宿主写的
+  explainApproval: `
+    UPDATE approvals SET background = coalesce(?2, background), suggestion = coalesce(?3, suggestion)
+     WHERE id = ?1 AND status = 'pending'`,
+  settleApproval: `
+    UPDATE approvals SET outcome = ?2, outcome_text = ?3, outcome_at = ?4, version = version + 1
+     WHERE id = ?1 AND outcome = 'pending'
+    RETURNING ${COLUMNS.approval()}`,
+  // 走部分索引 approvals_awaiting_outcome（条件逐字一致）
+  awaitingOutcome: `SELECT ${COLUMNS.approval()} FROM approvals WHERE run_id = ? AND outcome = 'pending'`,
   // 走部分索引 approvals_pending（条件逐字一致）
   selectExpired: `SELECT ${COLUMNS.approval()} FROM approvals WHERE status = 'pending' AND expires_at <= ? ORDER BY requested_at`,
   // Run 结束时一次取消它全部挂起的审批（走 approvals_by_run）
@@ -125,7 +137,8 @@ const TRANSITIONS = {
     machine: approvalMachine,
     select: `SELECT status, version FROM approvals WHERE id = ?`,
     update: `
-      UPDATE approvals SET status = $to, version = version + 1, decided_at = $at, decided_via = $via
+      UPDATE approvals SET status = $to, version = version + 1, decided_at = $at, decided_via = $via,
+             outcome = CASE WHEN $to = 'approved' THEN 'pending' END
        WHERE id = $id AND version = $version
       RETURNING ${COLUMNS.approval()}`,
   },
@@ -259,6 +272,10 @@ export class RunRepository implements RunStorePort {
       input.fingerprint ?? null,
       input.purpose ?? null,
       input.reason?.slice(0, 2000) ?? null,
+      input.content?.background ?? null,
+      input.content?.change ?? null,
+      input.content?.impact ?? null,
+      input.content?.askWhy ?? null,
     ];
     return insertWithEvent(this.db, this.events, SQL.insertApproval, params, () => ({
       type: 'approval.requested',
@@ -336,6 +353,21 @@ export class RunRepository implements RunStorePort {
 
   noteApproval(id: string, note: string): void {
     this.db.run(`UPDATE approvals SET decision_note = ? WHERE id = ?`, note.slice(0, 500), id);
+  }
+
+  explainApproval(id: string, fields: { background?: string | undefined; suggestion?: string | undefined }): void {
+    this.db.run(SQL.explainApproval, id, fields.background?.trim().slice(0, 1000) || null, fields.suggestion?.trim().slice(0, 1000) || null);
+  }
+
+  settleApproval(id: string, outcome: Exclude<ApprovalOutcome, 'pending'>, text: string): Change<ApprovalRecord> | undefined {
+    return this.db.transaction(() => {
+      const record = this.db.get<ApprovalRecord>(SQL.settleApproval, id, outcome, text.slice(0, 2000), this.clock.iso());
+      return record && { record, events: [this.events.append(id, { type: 'approval.outcome', payload: { outcome } })] };
+    });
+  }
+
+  awaitingOutcome(runId: string): ApprovalRecord[] {
+    return this.db.all<ApprovalRecord>(SQL.awaitingOutcome, runId);
   }
 
   saveResult(result: NewRunResult): Change<RunResultRecord> {

@@ -79,7 +79,9 @@ export class ChannelNotifier {
   onEvents(events: PersistentEvent[]): void {
     for (const event of events) {
       if (event.type === 'subtask.status_changed') this.onSubtask(event.aggregateId, event.payload.from, event.payload.to);
+      // 批准后收到结果（AU-06 两层）也更新那张卡片：「已批准，等待执行」→ 成功 / 失败 / 执行器没有回报
       else if (event.type === 'approval.decided') this.onApprovalDecided(event.aggregateId);
+      else if (event.type === 'approval.outcome') this.onApprovalDecided(event.aggregateId, true);
       else if (event.type === 'message.created' && (event.payload.role === 'assistant' || event.payload.role === 'system')) this.onAssistantMessage(event.payload.sessionId, Number(event.aggregateId));
       else if (event.type === 'plan.status_changed') this.onPlanDecided(event.aggregateId);
       else if (event.type === 'plan.preflight_changed') this.onPreflightChanged(event.aggregateId, event.payload.status);
@@ -284,13 +286,14 @@ export class ChannelNotifier {
   }
 
   /** 已升级的审批被处理（桌面、外部或过期）：作废按钮，并更新每个单聊里的那张卡片。 */
-  private onApprovalDecided(approvalId: string): void {
-    this.channels.voidActions(approvalId);
+  private onApprovalDecided(approvalId: string, outcome = false): void {
+    if (!outcome) this.channels.voidActions(approvalId);
     const context = this.channels.approvalContext(approvalId);
     if (!context?.approval.escalatedAt || context.approval.status === 'pending') return;
-    // 合并外发的一组：全部处理完才更新那一条消息
+    // 合并外发的一组：全部处理完才更新那一条消息（组卡片不写结果，收到结果不用再发）
     const group = context.approval.groupId ? this.deps.store.runs.approvalsOfGroup(context.approval.groupId).filter((a) => a.escalatedAt) : [];
     if (group.length > 1) {
+      if (outcome) return;
       if (group.some((a) => a.status === 'pending')) return;
       const subject = groupSubject(context.approval.groupId!);
       const card = approvalGroupDecidedCard(context, group);

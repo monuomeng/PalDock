@@ -856,7 +856,14 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
    * 项目外只读（不含敏感路径），或项目授权里可以代批的操作。必须是同一个项目的主会话或代批席位，发起请求的 Run 不能自己批。
    * allow / deny 记审计 approval.coordinator，unsure 回到用户那里；scope 'task' 记成本任务的同范围例外。
    */
-  decideApproval(runId: string, approvalId: string, decision: 'allow' | 'deny' | 'unsure', reason: string, scope: 'once' | 'task' = 'once'): { status: string; next: string } {
+  decideApproval(
+    runId: string,
+    approvalId: string,
+    decision: 'allow' | 'deny' | 'unsure',
+    reason: string,
+    scope: 'once' | 'task' = 'once',
+    explain: { background?: string | undefined; suggestion?: string | undefined } = {},
+  ): { status: string; next: string } {
     const { store } = this;
     const session = this.mainSessionOfRun(runId);
     if (!session) throw new CodedError('bad_request', '只有主会话里的协调助手能处理审批');
@@ -873,7 +880,11 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
     const actor = `run:${runId}`;
     if (decision === 'unsure') {
       // 拿不准的理由记成转交原因（P4-19），不写进决定依据：之后是你决定的，依据不能算在你头上
-      const change = store.runs.routeApproval(approvalId, null, `协调助手拿不准：${reason}`);
+      // 转给你时它补背景和建议（AU-06）；为什么要你决定就是转交原因（它拿不准的理由）
+      const change = store.transaction(() => {
+        store.runs.explainApproval(approvalId, explain);
+        return store.runs.routeApproval(approvalId, null, `协调助手拿不准：${reason}`);
+      });
       if (change) this.deps.publish(change.events);
       store.audit.append(actor, 'approval.coordinator', approval.summary.slice(0, 200), `unsure: ${reason.slice(0, 200)}`);
       return { status: 'pending', next: '已交给用户处理' };

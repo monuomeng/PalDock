@@ -177,8 +177,8 @@ export class McpGateway {
         return { ...notice, next: '已发给用户；用户回复会作为新消息出现在对话里' };
       }
       case 'decide_approval': {
-        const { approvalId, decision, reason, scope } = args as McpToolArgs<'decide_approval'>;
-        return this.coordinatorService().decideApproval(caller.runId, approvalId, decision, reason, scope ?? 'once');
+        const { approvalId, decision, reason, scope, background, suggestion } = args as McpToolArgs<'decide_approval'>;
+        return this.coordinatorService().decideApproval(caller.runId, approvalId, decision, reason, scope ?? 'once', { background, suggestion });
       }
       case 'suggest_decision': {
         const { text, items } = args as McpToolArgs<'suggest_decision'>;

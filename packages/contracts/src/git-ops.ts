@@ -103,6 +103,8 @@ export interface GitOpRecord {
   version: number;
   createdAt: string;
   decidedAt: string | null;
+  /** 你确认、开始执行的时间（AU-06）；status 还是 proposed 而这里有值 = 正在执行，不能再确认第二次。 */
+  confirmedAt: string | null;
 }
 
 export interface GitStorePort {
@@ -117,6 +119,10 @@ export interface GitStorePort {
   writesOfRuns(runIds: readonly string[]): RunWriteRecord[];
   proposeOp(input: { workspaceId: string; sessionId: string | null; runId: string | null; request: GitOpRequest }): Change<GitOpRecord>;
   getOp(id: string): GitOpRecord | undefined;
+  /** 你确认了、开始执行（带版本，先到者为准）：记确认时间、版本加一；之后用新版本结束。 */
+  confirmOp(id: string, expectedVersion: number): Change<GitOpRecord>;
+  /** 确认后还没执行完的卡片（服务在执行中途退出过）。 */
+  unfinishedOps(): GitOpRecord[];
   /** 带版本结束一张卡片（先到者为准）。 */
   finishOp(id: string, expectedVersion: number, status: Exclude<GitOpStatus, 'proposed'>, result: string | null): Change<GitOpRecord>;
   opsOfSession(sessionId: string, limit: number): GitOpRecord[];

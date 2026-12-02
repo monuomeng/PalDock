@@ -174,7 +174,26 @@ export interface RunExitTree {
   gaps: { kind: string; detail: string }[];
 }
 
-export interface ApprovalRecord {
+/**
+ * 审批决定后的结果（AU-06：决定和结果分两层）：pending 你已允许、等执行；succeeded / failed 收到了结果；
+ * unreported 执行器没有回报（宿主看不到命令的结果时如实这样写，不把「已批准」写成「已完成」）。拒绝、过期、取消的没有结果（null）。
+ */
+export type ApprovalOutcome = 'pending' | 'succeeded' | 'failed' | 'unreported';
+
+/**
+ * 审批的结构化内容（AU-06，迁移 040）：背景与目标、改动内容（对象和操作）、影响和预期结果、为什么要你决定、建议。
+ * 对象、操作、影响由宿主按操作类型生成；背景和建议在协调助手转给你时由它写；直接问你的背景取任务目标 + 执行器原话，建议不写。
+ * 改版前的审批这些都为 null，照旧显示 purpose。
+ */
+export interface ApprovalContentFields {
+  background: string | null;
+  change: string | null;
+  impact: string | null;
+  askWhy: string | null;
+  suggestion: string | null;
+}
+
+export interface ApprovalRecord extends ApprovalContentFields {
   id: string;
   runId: string;
   kind: ApprovalKind;
@@ -216,6 +235,10 @@ export interface ApprovalRecord {
   routeReason: string | null;
   routedAt: string | null;
   decidedAt: string | null;
+  outcome: ApprovalOutcome | null;
+  /** 实际结果：完成了什么 / 失败原因 / 宿主看到了什么。 */
+  outcomeText: string | null;
+  outcomeAt: string | null;
   version: number;
 }
 

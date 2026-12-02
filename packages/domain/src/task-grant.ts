@@ -285,11 +285,7 @@ export function routeByGrant(scope: TaskGrantScope, exceptions: readonly GrantEx
   return tier === 'delegable' ? 'coordinator' : 'user';
 }
 
-/**
- * 要问你时第一屏的说明（2026-11-27 已定）：为了完成什么、为什么现在要你决定、和上次有何不同、会造成什么影响。
- * 命令和路径不在这里，放在可展开的详情里。
- */
-export function grantPurpose(input: {
+export interface GrantAskInput {
   op: GrantOp;
   tier: GrantTier;
   goal: string;
@@ -298,8 +294,37 @@ export function grantPurpose(input: {
   upload: boolean;
   /** 本任务里同类操作批过的例外（范围不同才会走到这里）。 */
   previous: readonly GrantException[];
-}): string {
-  const action = `${input.who}要${OP_TEXT[input.op]}${input.op === 'launch_outside_sandbox' || input.op === 'network' || input.op === 'install_dependencies' ? `（${shortTarget(input.target)}）` : ''}`;
+}
+
+/**
+ * 按授权要问你时的结构化内容（AU-06）：背景（为了什么）、改动内容（谁要做什么）、为什么要你决定（含和上次有何不同）、影响。
+ * 命令和路径不在这里，放在可展开的详情里。
+ */
+export function grantContent(input: GrantAskInput): { background: string; change: string; askWhy: string; impact: string } {
+  const { why, diff } = grantReasons(input);
+  return {
+    background: `为了：${input.goal}。`,
+    change: `${grantAction(input)}。`,
+    askWhy: `${why}；和上次比：${diff}。`,
+    impact: `${IMPACT[input.op] ?? '只影响这个任务'}。`,
+  };
+}
+
+/**
+ * 要问你时第一屏的说明（2026-11-27 已定）：为了完成什么、为什么现在要你决定、和上次有何不同、会造成什么影响。
+ * 命令和路径不在这里，放在可展开的详情里。
+ */
+export function grantPurpose(input: GrantAskInput): string {
+  const { why, diff } = grantReasons(input);
+  const impact = IMPACT[input.op] ?? '只影响这个任务';
+  return [`为了：${input.goal}。${grantAction(input)}。`, `为什么现在问你：${why}。`, `和上次比：${diff}。`, `影响：${impact}。`].join('\n');
+}
+
+function grantAction(input: GrantAskInput): string {
+  return `${input.who}要${OP_TEXT[input.op]}${input.op === 'launch_outside_sandbox' || input.op === 'network' || input.op === 'install_dependencies' ? `（${shortTarget(input.target)}）` : ''}`;
+}
+
+function grantReasons(input: GrantAskInput): { why: string; diff: string } {
   const why =
     input.tier === 'delegable'
       ? '项目授权里这类操作要你来批（或协调助手拿不准）'
@@ -310,8 +335,7 @@ export function grantPurpose(input: {
     input.previous.length === 0
       ? '本任务里第一次'
       : `和你批过的「${input.previous.at(-1)!.label}」不同：${input.upload ? '新增了上传步骤' : '运行目标、产物或读写范围变了'}，旧授权不能放行`;
-  const impact = IMPACT[input.op] ?? '只影响这个任务';
-  return [`为了：${input.goal}。${action}。`, `为什么现在问你：${why}。`, `和上次比：${diff}。`, `影响：${impact}。`].join('\n');
+  return { why, diff };
 }
 
 const IMPACT: Partial<Record<GrantOp, string>> = {

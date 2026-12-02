@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { contentDigest, GitOpsService, indexTree, snapshotTree } from '@paldock/application';
 import type { GitOpRecord, PersistentEvent } from '@paldock/contracts';
-import { toLf } from '@paldock/domain';
+import { gitOpStatusText, toLf } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -324,6 +324,39 @@ describe('推送与合并：只执行你预览过的', () => {
     expect(remoteSha(remote, 'feature')).toBe(git(repo, 'rev-parse', 'HEAD'));
   });
 
+  it('确认后先记「已批准，正在推送」（AU-06 两层）：执行期间不能再确认或取消；远端拒绝时卡片写「已批准，推送失败」和原因', async () => {
+    await setup();
+    const { remote } = remotes();
+    // 远端的 pre-receive 钩子拒绝一切推送
+    writeFileSync(join(remote, 'hooks', 'pre-receive'), '#!/bin/sh\necho "PalDock 测试：这个远端不收推送" >&2\nexit 1\n', { mode: 0o755 });
+    const before = remoteSha(remote, 'feature');
+    commitIn(repo, 'a.txt', 'a\n1\n');
+    const card = await ops.proposePush(chat1.runId);
+    const pushing = ops.decide(card.id, card.version, 'confirm');
+    const executing = store.git.getOp(card.id)!;
+    expect(gitOpStatusText(executing)).toBe('已批准，正在推送');
+    await expect(ops.decide(card.id, executing.version, 'confirm')).rejects.toThrow(/正在执行/);
+    await expect(ops.decide(card.id, executing.version, 'cancel')).rejects.toThrow(/正在执行/);
+    const failed = await pushing;
+    expect(failed.status).toBe('failed');
+    expect(gitOpStatusText(failed)).toMatch(/^已批准，推送失败：.*这个远端不收推送/s);
+    expect(remoteSha(remote, 'feature')).toBe(before);
+    expect(store.events.since(0, 10_000).filter((e) => e.aggregateId === card.id).map((e) => e.type)).toEqual(['git.proposed', 'git.confirmed', 'git.finished']);
+  });
+
+  it('批准后执行到一半服务退出：重启时如实记失败、要你到仓库核对，不重做', async () => {
+    await setup();
+    remotes();
+    commitIn(repo, 'a.txt', 'a\n1\n');
+    const card = await ops.proposePush(chat1.runId);
+    store.git.confirmOp(card.id, card.version);
+    ops.recoverUnfinished();
+    const op = store.git.getOp(card.id)!;
+    expect(op.status).toBe('failed');
+    expect(op.result).toContain('不知道推送有没有完成');
+    expect(store.git.unfinishedOps()).toEqual([]);
+  });
+
   it('卡片生成后另一份克隆更新了远端（本地 origin/feature 还是旧的）：旧卡片作废，远端不动', async () => {
     await setup();
     const { remote, other } = remotes();
@@ -438,6 +471,15 @@ describe('暂存区卡片：保留或恢复', () => {
     const done = await ops.decide(card.id, card.version, 'confirm');
     expect(done.status).toBe('stale');
     expect(git(repo, 'diff', '--cached', '--name-only').split('\n')).toEqual(['a.txt', 'b.txt', 'mine.txt']);
+  });
+
+  it('恢复做到一半 PalDock 退出了：重启时卡片记失败，项目仍暂停，说法换成到「项目」页继续（卡片已经没有按钮了）', async () => {
+    await setup();
+    const { card } = await changedIndex();
+    store.git.confirmOp(card.id, card.version);
+    ops.recoverUnfinished();
+    expect(store.git.getOp(card.id)!.status).toBe('failed');
+    expect(store.tasks.getWorkspace(workspaceId)!.pausedReason).toBe('这一轮里 git 暂存的改动变了，恢复做到一半 PalDock 退出了：请先看一下暂存区，再到「项目」页点继续');
   });
 
   it('保留：暂存区原样，项目恢复写入', async () => {

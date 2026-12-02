@@ -23,6 +23,11 @@ const SQL = {
     UPDATE approvals SET status = 'cancelled', version = version + 1, decided_at = ?, decided_via = 'policy'
      WHERE status = 'pending'
     RETURNING id`,
+  // 批准了、还在等结果的审批：Run 都不在了，结果收不到了（AU-06）；走 approvals_awaiting_outcome
+  orphanOutcomes: `
+    UPDATE approvals SET outcome = 'unreported', outcome_text = ?, outcome_at = ?, version = version + 1
+     WHERE outcome = 'pending'
+    RETURNING id`,
   subtasksInProgress: `SELECT id, status FROM subtasks WHERE ${IN_PROGRESS}`,
   blockSubtasks: `
     UPDATE subtasks SET status = 'blocked', status_reason = ?, version = version + 1, updated_at = ?
@@ -41,6 +46,7 @@ const SQL = {
 /**
  * 服务启动时（此时没有任何执行器连接、排队也只在内存里）和正常退出前运行，同一事务：
  * - 未结束的 Run 置为 interrupted，挂起的审批置为 cancelled（执行器侧请求已失效，恢复后会重新请求）；
+ *   批准了还在等结果的审批记「执行器没有回报」（AU-06，结果收不到了）；
  * - 执行中或还在排队的子任务和任务一律置为 blocked，出现在「待我处理」里，由用户选择恢复、重新开始或放弃；
  * - 处理中的入站事件放回队列重做；发送中的出站消息记为 unknown，不重发。
  * 外部副作用是否已发生在这里无法判定，交给后续核实。
@@ -57,6 +63,9 @@ export function interruptActiveWork(db: Database, events: EventLog, clock: Clock
     );
     for (const { id } of db.all<{ id: string }>(SQL.cancelPendingApprovals, at)) {
       emitted.push(events.append(id, { type: 'approval.decided', payload: { status: 'cancelled', via: 'policy' } }));
+    }
+    for (const { id } of db.all<{ id: string }>(SQL.orphanOutcomes, `结果还没回来就${reason}了`, at)) {
+      emitted.push(events.append(id, { type: 'approval.outcome', payload: { outcome: 'unreported' } }));
     }
     const subtasks = db.all<{ id: string; status: SubtaskStatus }>(SQL.subtasksInProgress);
     db.run(SQL.blockSubtasks, reason, at);

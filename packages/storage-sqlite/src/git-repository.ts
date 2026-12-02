@@ -19,7 +19,7 @@ const SNAPSHOT = `run_id AS runId, workspace_id AS workspaceId, branch, head, st
 /** 同上，列名带表别名 n.（和 runs、subtasks 联查时用）。 */
 const SNAPSHOT_N = SNAPSHOT.replace(/(^|, |\n\s*)(?=\w)/g, '$1n.');
 const OP = `id, workspace_id AS workspaceId, session_id AS sessionId, run_id AS runId, kind, status, request, result, version,
-  created_at AS createdAt, decided_at AS decidedAt`;
+  created_at AS createdAt, decided_at AS decidedAt, confirmed_at AS confirmedAt`;
 type OpRow = Omit<GitOpRecord, 'request'> & { request: string };
 const toOp = (row: OpRow): GitOpRecord => ({ ...row, request: JSON.parse(row.request) as GitOpRequest });
 
@@ -39,6 +39,12 @@ const SQL = {
     INSERT INTO git_ops (id, workspace_id, session_id, run_id, kind, status, request, created_at)
     VALUES (?, ?, ?, ?, ?, 'proposed', ?, ?) RETURNING ${OP}`,
   getOp: `SELECT ${OP} FROM git_ops WHERE id = ?`,
+  confirmOp: `
+    UPDATE git_ops SET confirmed_at = ?2, version = version + 1
+     WHERE id = ?1 AND status = 'proposed' AND confirmed_at IS NULL AND version = ?3
+    RETURNING ${OP}`,
+  // git_ops_unfinished（条件逐字一致）
+  unfinishedOps: `SELECT ${OP} FROM git_ops WHERE status = 'proposed' AND confirmed_at IS NOT NULL ORDER BY confirmed_at`,
   finishOp: `
     UPDATE git_ops SET status = ?2, result = ?3, decided_at = ?4, version = version + 1
      WHERE id = ?1 AND version = ?5 AND status = 'proposed' RETURNING ${OP}`,
@@ -107,6 +113,18 @@ export class GitRepository implements GitStorePort {
   getOp(id: string): GitOpRecord | undefined {
     const row = this.db.get<OpRow>(SQL.getOp, id);
     return row && toOp(row);
+  }
+
+  confirmOp(id: string, expectedVersion: number): Change<GitOpRecord> {
+    return this.db.transaction(() => {
+      const row = this.db.get<OpRow>(SQL.confirmOp, id, this.clock.iso(), expectedVersion);
+      if (!row) throw new CodedError(this.getOp(id) ? 'conflict' : 'not_found', '这张卡片已经处理过或正在执行，请刷新');
+      return { record: toOp(row), events: [this.events.append(id, { type: 'git.confirmed', payload: {} })] };
+    });
+  }
+
+  unfinishedOps(): GitOpRecord[] {
+    return this.db.all<OpRow>(SQL.unfinishedOps).map(toOp);
   }
 
   finishOp(id: string, expectedVersion: number, status: Exclude<GitOpStatus, 'proposed'>, result: string | null): Change<GitOpRecord> {

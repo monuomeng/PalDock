@@ -16,6 +16,10 @@ describe('git 报错和并发建工作树', () => {
     expect(gitReason('hint: one\r\nerror: pathspec did not match\r\n')).toBe('error: pathspec did not match');
     expect(gitReason('first\nlast line\n\n')).toBe('last line');
     expect(gitReason('')).toBe('');
+    // 钩子拒绝推送：error 那行看不出原因，远端说的话一并带上
+    // 没有 error 行时照旧取最后一行，不重复带远端的话
+    expect(gitReason('remote: Repository not found.\n')).toBe('remote: Repository not found.');
+    expect(gitReason("remote: 这个远端不收推送        \nerror: failed to push some refs to '../r.git'\n")).toBe("error: failed to push some refs to '../r.git'（远端说：这个远端不收推送）");
   });
 
   it('同一个仓库同时建、删很多工作树：一个一个来，全部成功', async () => {

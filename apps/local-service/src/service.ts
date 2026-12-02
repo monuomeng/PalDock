@@ -198,6 +198,8 @@ export class LocalService {
         indexChanged: (workspaceId) => void service.supervisor?.rebaseIndex(workspaceId).catch(() => {}),
         kick: () => service.supervisor?.kick(),
       });
+      // 上次批准后没执行完的 Git 卡片（执行中途退出）如实记失败（AU-06）
+      gitOps.recoverUnfinished();
       // 工作树清理（P4-17）：盘点只读，确认后由宿主执行
       const cleanup = new WorktreeCleanupService({ store, dataRoot, publish, log });
       service.mcp = new McpGateway({ store, publish, plans: () => plans, coordinator: () => service.coordinator, gitOps: () => gitOps, cleanup: () => cleanup, approvals: () => service.approvals, delivery: () => service.delivery, stop: () => service.stopper });
