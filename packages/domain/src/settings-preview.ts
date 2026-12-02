@@ -4,7 +4,7 @@
  * 审批卡片上「为什么要你决定」也用同一个 routeReason，保证预览和实际行为说的是同一件事。纯函数。
  * 说的是开发助手在项目授权下的走法；只读角色、在项目页给角色单独设的审批严格度、按工作区方式的拒绝，单独写一句提醒。
  */
-import type { FocusState, GrantOp, GrantRuleView, ProjectGrant, RemoteApprovalLevel, RiskLevel, SettingsPreview, TaskGrantScope } from '@paldock/contracts';
+import type { FocusState, GrantException, GrantOp, GrantRuleView, ProjectGrant, RemoteApprovalLevel, RiskLevel, SettingsPreview, TaskGrantScope } from '@paldock/contracts';
 import { canApproveRemotely } from './approval-policy.js';
 import { focusActive, mayInterrupt } from './focus.js';
 import { alwaysAsks, grantScope, OP_TEXT, routeByGrant, routeReason } from './task-grant.js';
@@ -60,6 +60,12 @@ export function grantLines(rules: readonly GrantRule[]): string[] {
 
 /** 共享当前分支时多说的一句（这条拒绝不在授权档位里，宿主按命令拦）。 */
 export const SHARED_BRANCH_LINE = '项目用共享当前分支：助手自己运行的提交、推送、合并命令一律拒绝，由你在对话里指挥。';
+
+/** 批过的例外里还算数、本来又要问的，归成一句「这个任务里批过、同范围不再问」（成员资料用，AU-05）。 */
+export function exceptionLines(exceptions: readonly (Pick<GrantException, 'op' | 'label' | 'decidedBy'> & { applies: boolean })[], tiers: TaskGrantScope['tiers']): string[] {
+  const kept = new Set(exceptions.filter((e) => e.applies && tiers[e.op] !== 'allowed').map((e) => `${OP_TEXT[e.op]}「${e.label}」（${e.decidedBy === 'you' ? '你' : '协调助手'}批的）`));
+  return kept.size > 0 ? [`这个任务里批过、同范围不再问：${[...kept].join('、')}。`] : [];
+}
 
 /** 当前选项翻译成的几句话。 */
 export function settingsPreview(input: SettingsPreviewInput): SettingsPreview {

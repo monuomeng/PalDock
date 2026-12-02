@@ -8,6 +8,13 @@ import { handoffOf, nodeOf } from './task-graph-scheduler.js';
 import { settleTask } from './transitions.js';
 import { MicroBatch } from './util.js';
 
+/** 按项目设置的隔离方式，这个角色会不会改东西（只读角色没有改动要审，交付直接通过）。 */
+export const writableRole = (store: StorePort, workspaceId: string, role: string): boolean => store.projectSettings.role(workspaceId, role).isolation !== 'readonly';
+
+/** 项目设置里勾了这个角色跳过审阅（范围和检查都过了直接合并）。 */
+export const skipsReview = (store: StorePort, workspaceId: string, role: string): boolean =>
+  (store.tasks.getWorkspace(workspaceId)?.autoPolicy.skipReviewRoles as readonly string[] | undefined)?.includes(role) ?? false;
+
 export interface ReviewGateDeps {
   store: StorePort;
   supervisor: { enqueue(subtaskId: string, plan: RunPlan): void };
@@ -69,8 +76,7 @@ export class ReviewGate {
     if (!subtask || !result) return;
     const role = AgentRole.safeParse(subtask.role);
     const task = store.tasks.getTask(subtask.taskId)!;
-    // 按项目设置的隔离方式（只读角色没有改动要审）
-    const writable = store.projectSettings.role(task.workspaceId, subtask.role).isolation !== 'readonly';
+    const writable = writableRole(store, task.workspaceId, subtask.role);
     const decision = gateAfterWork({
       outOfScope: result.outOfScope ?? [],
       checkStatus: result.checkStatus,
@@ -88,7 +94,7 @@ export class ReviewGate {
         return this.accept(subtask, { stage: 'check', runId, reason: REASON.readOnly });
       case 'review': {
         // 项目设置里勾了这个角色跳过审阅：范围和检查都过了，直接合并，记一条
-        if (role.success && store.tasks.getWorkspace(task.workspaceId)?.autoPolicy.skipReviewRoles.includes(role.data)) {
+        if (role.success && skipsReview(store, task.workspaceId, role.data)) {
           this.recordDecision(task, subtask, 'skip_review', `项目设置跳过「${store.agents.getProfile(role.data)?.displayName ?? role.data}」的审阅；交付在范围内、检查通过`);
           return this.accept(subtask, { stage: 'check', runId, reason: '按项目设置跳过审阅' });
         }

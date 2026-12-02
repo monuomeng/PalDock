@@ -273,6 +273,9 @@ export function grantOpOf(operation: OperationKind): GrantOp {
   }
 }
 
+/** 批过的例外在这一档下还算不算数：你批的一直算；协调助手批的只在这类仍可代批时算（授权收紧成「问我」后不再借它放行）。 */
+export const exceptionHonored = (tier: GrantTier, exception: Pick<GrantException, 'decidedBy'>): boolean => exception.decidedBy === 'you' || tier === 'delegable';
+
 /**
  * 一次请求按授权怎么处理：已在范围内 → 宿主放行；有同指纹的例外 → 宿主放行；
  * 可以代批 → 交协调助手（独立协调回合）；其余问你。
@@ -281,7 +284,7 @@ export function routeByGrant(scope: TaskGrantScope, exceptions: readonly GrantEx
   const tier = scope.tiers[op];
   if (tier === 'allowed') return 'allow';
   // 协调助手代批的例外只在这类操作仍可代批时有效（授权收紧成「问我」后不再借它放行）
-  if (fingerprint && exceptions.some((e) => e.op === op && e.fingerprint === fingerprint && (e.decidedBy === 'you' || tier === 'delegable'))) return 'allow';
+  if (fingerprint && exceptions.some((e) => e.op === op && e.fingerprint === fingerprint && exceptionHonored(tier, e))) return 'allow';
   return tier === 'delegable' ? 'coordinator' : 'user';
 }
 

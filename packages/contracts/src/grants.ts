@@ -61,6 +61,11 @@ export interface GrantException {
   at: string;
 }
 
+/** 库里的一条例外，带撤销时间（没撤销为 null）。 */
+export interface GrantExceptionRecord extends GrantException {
+  revokedAt: string | null;
+}
+
 export interface TaskGrantScope {
   role: string;
   workspaceMode: 'current' | 'worktree';
@@ -107,6 +112,8 @@ export interface GrantStorePort {
   ofRun(runId: string): RunGrantRecord | undefined;
   /** 任务里还有效的例外。 */
   exceptions(taskId: string): GrantException[];
+  /** 这个任务批过的全部例外，含已撤销的（任务结束、项目授权改了会撤销）；成员资料看某次 Run 当时生效的用（AU-05）。 */
+  exceptionHistory(taskId: string): GrantExceptionRecord[];
   addException(taskId: string, exception: Omit<GrantException, 'at'> & { approvalId?: string | null }): GrantException;
   /** 任务结束、取消或范围变化：例外一并失效。返回失效的条数。 */
   revokeExceptions(taskId: string): number;

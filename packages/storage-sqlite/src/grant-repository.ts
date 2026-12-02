@@ -2,6 +2,7 @@ import {
   CodedError,
   type Change,
   type GrantException,
+  type GrantExceptionRecord,
   type GrantStorePort,
   type ProjectGrant,
   type ProjectGrantPatch,
@@ -32,6 +33,10 @@ const SQL = {
   exceptions: `
     SELECT op, fingerprint, label, decided_by AS decidedBy, created_at AS at
       FROM grant_exceptions WHERE task_id = ? AND revoked_at IS NULL ORDER BY id`,
+  // 走 grant_exceptions_by_task（042）
+  exceptionHistory: `
+    SELECT op, fingerprint, label, decided_by AS decidedBy, created_at AS at, revoked_at AS revokedAt
+      FROM grant_exceptions WHERE task_id = ? ORDER BY id`,
   insertException: `
     INSERT INTO grant_exceptions (task_id, op, fingerprint, label, decided_by, approval_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
   revoke: `UPDATE grant_exceptions SET revoked_at = ? WHERE task_id = ? AND revoked_at IS NULL`,
@@ -85,6 +90,10 @@ export class GrantRepository implements GrantStorePort {
 
   exceptions(taskId: string): GrantException[] {
     return this.db.all<ExceptionRow>(SQL.exceptions, taskId);
+  }
+
+  exceptionHistory(taskId: string): GrantExceptionRecord[] {
+    return this.db.all<GrantExceptionRecord>(SQL.exceptionHistory, taskId);
   }
 
   addException(taskId: string, exception: Omit<GrantException, 'at'> & { approvalId?: string | null }): GrantException {

@@ -315,7 +315,7 @@ export class TaskService {
 
   /** 成员资料（AU-05）：不给 runId 是现在的资料，给了是那次 Run 的资料。只走桌面。 */
   memberProfile(taskId: string, memberId: string, runId?: string | null): MemberProfile {
-    return memberProfile(this.store, this.getTask(taskId), memberId, runId);
+    return memberProfile(this.store, this.getTask(taskId), this.timelineSources().nameOf, memberId, runId);
   }
 
   /** 改成员的显示名（@ 认 ID，不受影响）；null 恢复成按角色生成。按记录推断的旧任务成员不能改。 */

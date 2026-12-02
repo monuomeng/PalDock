@@ -1,4 +1,4 @@
-import type { GrantNetwork, GrantRuleView } from './grants.js';
+import type { GrantException, GrantNetwork, GrantRuleView } from './grants.js';
 import type { LaunchSegment } from './run-launches.js';
 import type { RunPurpose, RunStatus } from './states.js';
 import type { Change } from './storage.js';
@@ -88,6 +88,18 @@ export interface ProfilePermissions {
   lines: string[];
   /** 要问人的操作里，这个执行器在这个平台上不能确定事前挡住的。 */
   limits: string[];
+  /**
+   * 这个任务里批过的例外（「本任务内允许同范围」：范围一样就不再问）；看某次 Run 时只列那次结束前批的。
+   * applies：在这次的授权下还算不算数（协调助手批的，授权收紧成「问你」后不再算）。
+   */
+  exceptions: (Omit<GrantException, 'fingerprint'> & { applies: boolean })[];
+}
+
+/** 成员的产出交给谁：成员（memberId）或你、PalDock（memberId 为 null），和一句为什么。 */
+export interface ProfileDelivery {
+  memberId: string | null;
+  name: string;
+  why: string;
 }
 
 /**
@@ -103,6 +115,10 @@ export interface MemberProfile {
   note: string | null;
   /** 资料对应的那次 Run；成员还没开过工为 null。 */
   run: { id: string; purpose: RunPurpose; status: RunStatus; attempt: number; nodeKey: string | null; startedAt: string; endedAt: string | null } | null;
+  /** 交付给谁：按计划依赖和项目的免审阅设置算（现在的计划）。 */
+  deliversTo: ProfileDelivery[];
+  /** 角色现在的默认说明（脱敏规则同下发内容），界面用来和那次实际下发的对照。 */
+  roleTemplate: string;
   /** 在做的事：现在的资料是成员状态那句话；那次 Run 的资料写那一步的标题（Run 的状态看 run.status）。 */
   work: string;
   /** 执行器和模型：Run 自己记着执行器和配置的模型，没有快照也有；实际模型只有快照里有，没回报为 null（界面写「未上报」）。 */

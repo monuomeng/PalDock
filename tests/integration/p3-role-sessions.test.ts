@@ -353,6 +353,27 @@ describe('角色会话复用', () => {
     expect(permissions!.workspaceMode).toBe('worktree');
     expect(permissions!.lines.some((l) => l.startsWith('助手直接做：'))).toBe(true);
     expect(permissions!.rules.find((r) => r.op === 'push')!.route).not.toBe('allow');
+    expect(permissions!.exceptions).toEqual([]);
+    // 交付给谁：先送审阅，再给依赖它的下一步的成员；没有下一步的交给你。角色默认说明给现在的
+    const tester = byRole('tester');
+    expect(then.deliversTo).toEqual([
+      { memberId: null, name: '审阅助手', why: '交付先送审阅' },
+      { memberId: tester.id, name: tester.name, why: '接着做「t」' },
+    ]);
+    expect(tasks.memberProfile(taskId, tester.id).deliversTo.at(-1)).toEqual({ memberId: null, name: '你', why: '没有下一步：合入任务分支后由你验收' });
+    expect(then.roleTemplate).toContain('你是 PalDock 的开发助手');
+    // 这个任务里批过的例外：看那次 Run 只列它结束前批的，并写进权限的话里
+    store.grants.addException(taskId, { op: 'network', fingerprint: 'f1', label: '下载依赖', decidedBy: 'you' });
+    store.grants.addException(taskId, { op: 'network', fingerprint: 'f2', label: '之后才批的', decidedBy: 'you' });
+    store.db.run(`UPDATE grant_exceptions SET created_at = ? WHERE fingerprint = 'f1'`, first.startedAt);
+    const withException = tasks.memberProfile(taskId, developer.id, first.id);
+    const granted = 'value' in withException.permissions ? withException.permissions.value : null;
+    expect(granted!.exceptions.map((e) => [e.label, e.decidedBy, e.applies])).toEqual([['下载依赖', 'you', true]]);
+    expect(granted!.lines).toContain('这个任务里批过、同范围不再问：其他联网「下载依赖」（你批的）。');
+    // 任务结束时例外一并撤销：那次 Run 结束前还没撤销的照样列
+    store.db.run(`UPDATE grant_exceptions SET revoked_at = ? WHERE task_id = ?`, new Date(Date.parse(first.endedAt!) + 1).toISOString(), taskId);
+    const afterEnd = tasks.memberProfile(taskId, developer.id, first.id).permissions;
+    expect('value' in afterEnd && afterEnd.value.exceptions.map((e) => e.label)).toEqual(['下载依赖']);
 
     // 改版前的 Run（没有成员、没有快照）：按步骤归属认成员；点成员给的是它，逐项「当时未记录」，执行器取 Run 自己记的
     const old = store.runs.createRun({ subtaskId: first.subtaskId, sessionId: first.sessionId!, runtime: 'claude', model: 'm-old' }).record;
@@ -363,7 +384,6 @@ describe('角色会话复用', () => {
     for (const item of [now.workplace, now.requirementVersion, now.segments, now.permissions]) expect(item).toEqual({ missing: '当时未记录' });
 
     // 历史发言的 Run 不是这个成员的：给它现在的资料并说明；还没开工的成员逐项「还没开工」
-    const tester = byRole('tester');
     const mismatch = tasks.memberProfile(taskId, tester.id, first.id);
     expect([mismatch.basis, mismatch.run, mismatch.note]).toEqual(['current', null, expect.stringContaining('不在这个成员自己的某次运行里')]);
     expect(mismatch.segments).toEqual({ missing: '还没开工' });

@@ -1,4 +1,4 @@
-import type { TaskGrantScope } from '@paldock/contracts';
+import type { ProjectAgentSettings, TaskGrantScope } from '@paldock/contracts';
 /**
  * 发给执行器的提示词模板。只传目标、下一步指令和工作目录说明，不传整段聊天记录（02「助手间编排」）。
  */
@@ -142,6 +142,11 @@ const COORDINATOR_RULES = [
 /** 协调助手的角色说明：只在新开原生会话时发一次（RunPlan.instructions），续用时不再重发。 */
 export function coordinatorInstructions(project: { name: string; rootPath: string }): string {
   return `${COORDINATOR_RULES}\n项目：${project.name}（${project.rootPath}）`;
+}
+
+/** 主对话协调助手实际用的说明：项目是单人模式时换成单人助手的说明。 */
+export function mainInstructions(project: { name: string; rootPath: string }, settings: Pick<ProjectAgentSettings, 'mode' | 'soloIsolation'>): string {
+  return settings.mode === 'solo' ? soloInstructions(project, settings.soloIsolation) : coordinatorInstructions(project);
 }
 
 /**

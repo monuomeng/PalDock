@@ -1,6 +1,9 @@
-import { CodedError, type MemberProfile, type ProfileGap, type ProfileItem, type RunRecord, type StorePort, type TaskDetail, type TaskMemberView } from '@paldock/contracts';
-import { enforcementGaps, grantLines, grantRules, SHARED_BRANCH_LINE } from '@paldock/domain';
+import { CodedError, type GrantExceptionRecord, type MemberProfile, type ProfileDelivery, type ProfileGap, type ProfilePermissions, type ProfileItem, type RunRecord, type StorePort, type TaskDetail, type TaskGrantScope, type TaskMemberView } from '@paldock/contracts';
+import { enforcementGaps, exceptionHonored, exceptionLines, grantLines, grantRules, redact, SHARED_BRANCH_LINE } from '@paldock/domain';
 import { COORDINATOR_ROLE, memberNodeKey, membersOf, REVIEWER_ROLE } from './members.js';
+import { mainInstructions, roleInstructions } from './prompts.js';
+import { skipsReview, writableRole } from './review-gate.js';
+import type { NameOf } from './team-timeline.js';
 
 /**
  * 成员资料面板的数据（AU-05）：把成员（AU-04）、那次 Run 的运行快照（AU-03）和授权快照合起来。只读，只走桌面。
@@ -61,17 +64,72 @@ function launchGap(store: StorePort, run: RunRecord): ProfileGap {
   return run.memberId !== null ? '没下发就结束了' : '当时未记录';
 }
 
+/**
+ * 交付给谁（按现在的计划）：步骤成员的交付先送审阅（只读角色、项目设了免审阅的角色不送，同 review-gate），再给依赖它的下一步的成员
+ * （还没分成员的按步骤各列一条）；没有下一步的合入任务分支后由你验收。名下步骤都不在现在的计划里的，没有要交的。
+ * 单子任务的任务直接交给你。审阅助手的结论交 PalDock 验收，协调助手的结论在对话里交给你。
+ */
+function deliveriesOf(store: StorePort, detail: TaskDetail, member: TaskMemberView, nameOf: NameOf): ProfileDelivery[] {
+  const you = (why: string): ProfileDelivery => ({ memberId: null, name: '你', why });
+  if (member.role === COORDINATOR_ROLE) return [you('计划、派工和请示的结论在对话里交给你')];
+  if (member.role === REVIEWER_ROLE) return [{ memberId: null, name: 'PalDock', why: '审阅结论交给验收：通过就合入任务分支，退回就交回那一步的成员重做' }];
+  if (!detail.plan) return [you('交付由你验收')];
+  const nodes = detail.plan.nodes.map((n) => n.node);
+  const mine = new Set(member.steps);
+  if (!nodes.some((n) => mine.has(n.key))) return [];
+  const members = membersOf(detail);
+  const out: ProfileDelivery[] = [];
+  if (writableRole(store, detail.workspace.id, member.role) && !skipsReview(store, detail.workspace.id, member.role)) {
+    const reviewer = members.find((m) => m.role === REVIEWER_ROLE);
+    out.push({ memberId: reviewer?.id ?? null, name: reviewer?.name ?? nameOf(REVIEWER_ROLE), why: '交付先送审阅' });
+  }
+  const next = new Map<string, { memberId: string | null; name: string; steps: string[] }>();
+  for (const node of nodes) {
+    if (mine.has(node.key) || !node.dependsOn.some((d) => mine.has(d))) continue;
+    const owner = members.find((m) => m.steps.includes(node.key));
+    const key = owner?.id ?? node.key;
+    const entry = next.get(key) ?? { memberId: owner?.id ?? null, name: owner?.name ?? nameOf(node.role), steps: [] };
+    entry.steps.push(`「${node.title}」`);
+    next.set(key, entry);
+  }
+  for (const { memberId, name, steps } of next.values()) out.push({ memberId, name, why: `接着做${steps.join('、')}${memberId ? '' : '（还没分到成员）'}` });
+  return next.size > 0 ? out : [...out, you('没有下一步：合入任务分支后由你验收')];
+}
+
+/** 角色现在的默认说明：协调助手按项目的工作模式（单人 / 团队），其余按角色。脱敏后给。 */
+function roleTemplate(store: StorePort, detail: TaskDetail, member: TaskMemberView, nameOf: NameOf): string {
+  const project = detail.workspace;
+  if (member.role !== COORDINATOR_ROLE) return redact(roleInstructions({ name: member.role, displayName: nameOf(member.role) }, project));
+  return redact(mainInstructions(project, store.projectSettings.get(project.id)));
+}
+
+/**
+ * 批过的例外，在那次 Run 结束时（还没结束的按现在）生效的：那时已经批了、还没撤销。
+ * 在那次的授权下算不算数：本来就直接做的算；其余同 routeByGrant（exceptionHonored）。
+ */
+function exceptionsOf(all: readonly GrantExceptionRecord[], tiers: TaskGrantScope['tiers'], until: string | null): ProfilePermissions['exceptions'] {
+  return all
+    .filter((e) => (until === null ? e.revokedAt === null : e.at <= until && (e.revokedAt === null || e.revokedAt > until)))
+    .map(({ fingerprint: _, revokedAt: __, ...e }) => ({ ...e, applies: tiers[e.op] === 'allowed' || exceptionHonored(tiers[e.op], e) }));
+}
+
 /** 有就给值，没有就写原因。 */
 const item = <T, V>(source: T | undefined, gap: ProfileGap, pick: (source: T) => V): ProfileItem<V> => (source ? { value: pick(source) } : { missing: gap });
 
-export function memberProfile(store: StorePort, detail: TaskDetail, memberId: string, runId?: string | null): MemberProfile {
+export function memberProfile(store: StorePort, detail: TaskDetail, nameOf: NameOf, memberId: string, runId?: string | null): MemberProfile {
   const member = membersOf(detail).find((m) => m.id === memberId);
   if (!member) throw new CodedError('not_found', '这个任务里没有这个成员');
   const coordinator = member.role === COORDINATOR_ROLE;
   const mine = runsOf(store, detail, member);
   const asked = runId ? askedRun(store, member, mine, runId) : undefined;
   const picked = asked ?? mine.sort((a, b) => a.run.startedAt.localeCompare(b.run.startedAt)).at(-1);
-  const head = { member, basis: asked ? ('run' as const) : ('current' as const), note: runId && !asked ? '这条发言不在这个成员自己的某次运行里，下面是它现在的资料' : null };
+  const head = {
+    member,
+    deliversTo: deliveriesOf(store, detail, member, nameOf),
+    roleTemplate: roleTemplate(store, detail, member, nameOf),
+    basis: asked ? ('run' as const) : ('current' as const),
+    note: runId && !asked ? '这条发言不在这个成员自己的某次运行里，下面是它现在的资料' : null,
+  };
   if (!picked) {
     const gap = { missing: '还没开工' as const };
     return { ...head, run: null, work: member.statusText, runtime: gap, workplace: gap, requirementVersion: gap, segments: gap, permissions: gap };
@@ -93,14 +151,16 @@ export function memberProfile(store: StorePort, detail: TaskDetail, memberId: st
     // 授权快照和运行快照都在开工时写，没有时原因相同（P4-13 之后、AU-03 之前的 Run 只有授权快照）
     permissions: item(grant, coordinator ? '协调助手不领任务授权' : gap, (g) => {
       const rules = grantRules(g.scope);
+      const exceptions = exceptionsOf(store.grants.exceptionHistory(detail.task.id), g.scope.tiers, run.endedAt);
       return {
         workspaceMode: g.workspaceMode,
         readDirs: g.scope.readDirs,
         writeDirs: g.scope.writeDirs,
         network: g.scope.network,
         rules: rules.map(({ op, route, reason }) => ({ op, route, reason })),
-        lines: [...grantLines(rules), ...(g.workspaceMode === 'current' ? [SHARED_BRANCH_LINE] : [])],
+        lines: [...grantLines(rules), ...exceptionLines(exceptions, g.scope.tiers), ...(g.workspaceMode === 'current' ? [SHARED_BRANCH_LINE] : [])],
         limits: enforcementGaps(g.executor, g.platform, g.scope, (op) => g.enforcement[op] ?? 'unverified'),
+        exceptions,
       };
     }),
   };
