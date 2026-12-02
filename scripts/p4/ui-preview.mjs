@@ -93,7 +93,7 @@ for (const width of widths) {
   await page.screenshot(join(out, `reason-collapsed${suffix}.png`));
   await page.run(`document.querySelectorAll('.reason-detail').forEach((d) => d.setAttribute('open', ''))`);
   await page.screenshot(join(out, `reason-open${suffix}.png`));
-  // AU-01②（文件名以 au01- 开头）：模型列表还在读（输入框写「正在读取模型列表…」）；没读到时的说明和「重新读取」；
+  // AU-01②（文件名以 au01- 开头）：模型列表还在读（下拉框第一项写「正在读取模型列表…」）；没读到时的说明和「重新读取」；
   // 执行器检测和「重新检测」；切页等数据超过 100 毫秒出骨架
   // 只改地址里 # 后面的部分不会重新加载页面：设好之后重新加载一次
   const hold = (names) => page.run(`(${names ? `localStorage.setItem('preview.hold', '${names}')` : `localStorage.removeItem('preview.hold')`}, setTimeout(() => location.reload(), 0))`);

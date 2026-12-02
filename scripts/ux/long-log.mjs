@@ -420,7 +420,7 @@ async function measureCold() {
     await take(page.evaluate);
     return { ...page, before };
   };
-  const loaded = `!!document.querySelector('#models-codex option') || !!document.querySelector('.model-lists [role="status"]')`;
+  const loaded = `!!document.querySelector('.model-lists[data-loaded]')`;
 
   const stay = await relaunch();
   const t0 = await clickNav(stay.evaluate, 'project');

@@ -298,7 +298,7 @@ details.run, .plan-nodes { border-radius: var(--radius); }
 /* 表格里的下拉框和输入框按内容宽度、字号小一号，七列的角色表在 1000 宽的窗口里也能排下 */
 :is(table.tasks, table.agents) td :is(select, input:not([type="checkbox"]):not([type="radio"])) { font-size: 13px; padding: 4px 6px; }
 :is(table.tasks, table.agents) td select { width: auto; }
-:is(table.tasks, table.agents) td input.model { width: 9em; }
+:is(table.tasks, table.agents) td :is(input, select).model { width: 9em; }
 /* 计划节点按依赖缩进（原来写在 style 属性里，被 CSP 挡掉了，没有生效） */
 .plan-nodes td[data-depth="1"] { padding-left: 28px; }
 .plan-nodes td[data-depth="2"] { padding-left: 48px; }
@@ -344,7 +344,7 @@ label.choice { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1
 label.choice input { margin-top: 5px; }
 label.choice > span { display: flex; flex-direction: column; }
 
-input.model { width: 12em; font: inherit; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); }
+:is(input, select).model { width: 12em; font: inherit; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); }
 textarea.config { width: 100%; max-width: 640px; font: 12px/1.5 var(--mono, ui-monospace, monospace); padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--canvas); color: var(--fg); }
 fieldset.pet-settings { display: flex; flex-direction: column; gap: 8px; padding: 8px 16px 12px; }
 fieldset.pet-settings .row { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; }

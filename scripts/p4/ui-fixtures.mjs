@@ -213,7 +213,8 @@ const autoList = [
   { id: 4, workspaceId: 'w1', taskId: 'task2', planId: 'p2', subtaskId: null, kind: 'plan_auto_confirmed', reason: '只有 1 个节点、不带检查命令，30 秒内没有撤回，自动确认。', createdAt: at(120) },
 ];
 const profile = (role, displayName, executor) => ({ role, displayName, description: `${displayName}的职责说明`, promptVersion: 1, executor, model: null, fallbackExecutor: null, workspaceAccess: 'write', deliveryScope: [], maxRunMinutes: 30, maxConcurrency: 1, version: 1, updatedAt: at(600) });
-const profiles = [profile('coordinator', '协调助手', 'codex'), profile('developer', '开发助手', 'claude'), profile('tester', '测试助手', 'codex'), profile('reviewer', '审阅助手', 'codex')];
+// 开发助手选过模型（render-checks：选过之后下拉里仍能看到全部模型）
+const profiles = [profile('coordinator', '协调助手', 'codex'), { ...profile('developer', '开发助手', 'claude'), model: 'opus' }, profile('tester', '测试助手', 'codex'), profile('reviewer', '审阅助手', 'codex')];
 const check = (isolation, warnings = [], problems = []) => ({ ok: problems.length === 0, isolation, problems, warnings });
 const checks = [check('read_only'), check('isolated', ['沙箱不拦网络访问，联网命令按命令文本审批']), check('isolated'), check('read_only')];
 const projectView = {

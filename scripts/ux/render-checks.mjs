@@ -123,6 +123,20 @@ const outcomeRedrawn = async (hash, fixture) => {
 check('审批结果回来：主对话的计划卡片重画出结果', await outcomeRedrawn('#/chat?session=s1', 'chat.get'));
 check('审批结果回来：任务详情重画出结果', await outcomeRedrawn(`#/task/${taskId}`, 'task.get'));
 
+// 模型选择（Willem 2026-12-02 06:29Z）：选过一个模型后再打开，下拉里仍是全部模型，不只剩选过的那个；还有「执行器默认」和手填入口
+await go('#/settings');
+await page.waitForSelector('.model-lists[data-loaded]', { timeout: 5000 });
+const modelPick = 'select[aria-label="开发助手的模型"]';
+const modelOptions = () => page.$$eval(`${modelPick} option`, (os) => os.map((o) => o.value));
+const chosen = await page.$eval(modelPick, (s) => s.value);
+const before = await modelOptions();
+await page.selectOption(modelPick, 'sonnet');
+const after = await modelOptions();
+const fullList = (values) => JSON.stringify(values) === JSON.stringify(['', 'opus', 'sonnet', '\u0000custom']);
+check('选过模型之后再打开，下拉里仍能看到全部模型', chosen === 'opus' && fullList(before) && fullList(after), JSON.stringify({ chosen, before, after }));
+await page.selectOption(modelPick, '\u0000custom');
+check('选「手填其他…」换出输入框', await page.isVisible('input[aria-label="开发助手的模型（手填）"]'));
+
 server.close();
 
 // ---- 长内容只排版看得见的部分 ----
