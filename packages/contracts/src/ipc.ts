@@ -15,7 +15,7 @@ import type { TaskMemberView } from './members.js';
 import type { FocusView } from './focus.js';
 import type { ModelOption } from './runtime.js';
 import type { AutoDecisionRecord, RecoveryItem } from './plans.js';
-import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView, type ProjectSetupView } from './project-settings.js';
+import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView, type ProjectSetupView, type SettingsPreview } from './project-settings.js';
 import { AgentModel, AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
 import type { ExternalClientRecord } from './external.js';
 
@@ -221,6 +221,14 @@ export const CommandArgs = {
     soloReview: z.boolean().optional(),
     confirmDirect: z.boolean().optional(),
   }),
+  /** 设置首页的改动即预览（AU-07）：按还没保存的选项说出实际效果；免打扰按现在的。只读。 */
+  'settings.preview': z.object({
+    workspaceId: Id.optional(),
+    access: z.enum(['readonly', 'project', 'full']),
+    approver: z.enum(['me', 'coordinator']),
+    network: z.enum(['off', 'delegated']),
+    remoteApprovalLevel: RemoteApprovalLevel,
+  }),
   /** 项目授权（P4-14）：只在桌面有入口；改成「完全访问」要带确认。 */
   'project.setGrant': z.object({
     workspaceId: Id,
@@ -324,6 +332,7 @@ export interface CommandResults {
   'project.setMode': void;
   'project.setRole': void;
   'project.setGrant': void;
+  'settings.preview': SettingsPreview;
 }
 export type CommandResultOf<N extends CommandName> = CommandResults[N];
 

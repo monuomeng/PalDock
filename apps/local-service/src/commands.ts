@@ -2,6 +2,7 @@ import type { AgentService, ApprovalConversation, ChannelService, CoordinatorSer
 import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contracts';
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
+import { settingsPreview } from '@paldock/domain';
 
 /** 处理函数的返回类型由 contracts 的 CommandResults 约束；写入产生的事件由用例层直接广播。 */
 export type Handlers = {
@@ -42,6 +43,15 @@ export function createHandlers(
     'chat.archive': ({ sessionId, archived }) => coordinator.archiveSession(sessionId, archived),
     'chat.delete': ({ sessionId }) => coordinator.deleteSession(sessionId),
     'focus.get': () => delivery.view(),
+    'settings.preview': ({ workspaceId, remoteApprovalLevel, ...grant }) =>
+      settingsPreview({
+        grant,
+        remoteApprovalLevel,
+        focus: store.focus.current(),
+        nowMs: Date.now(),
+        workspaceMode: workspaceId ? store.tasks.getWorkspace(workspaceId)?.workspaceMode : undefined,
+        clock: (iso) => new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+      }),
     'focus.set': (input) => delivery.set(input),
     'focus.end': () => delivery.end(),
     'delivery.acknowledge': ({ matterKey }) => delivery.acknowledge(matterKey),

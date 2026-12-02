@@ -285,9 +285,32 @@ export function routeByGrant(scope: TaskGrantScope, exceptions: readonly GrantEx
   return tier === 'delegable' ? 'coordinator' : 'user';
 }
 
+/** 放得最宽的授权：这时还要问你的，就是「按规则总是问你」，和你的设置无关。 */
+const WIDEST: Pick<ProjectGrant, 'access' | 'approver' | 'network'> = { access: 'full', approver: 'coordinator', network: 'delegated' };
+
+/** 只看各类操作归谁时的授权范围（不关心目录，预览和规则判断用）。 */
+export const grantScope = (project: Pick<ProjectGrant, 'access' | 'approver' | 'network'>, role: string): TaskGrantScope =>
+  deriveScope(project, { role, workspaceMode: 'worktree', cwd: '', projectRoot: '', verify: null });
+
+/** 这一类操作不管项目授权怎么设都问你吗（只读角色的写入也算）。 */
+export const alwaysAsks = (op: GrantOp, role = 'developer'): boolean => grantScope(WIDEST, role).tiers[op] === 'ask_user';
+
+/**
+ * 一类操作为什么这样走（设置页预览和审批卡片「为什么要你决定」共用，AU-07）：
+ * 直接做；协调助手按授权判断；按规则总是问你；按你的项目设置问你。
+ */
+export function routeReason(op: GrantOp, tier: GrantTier, role = 'developer'): string {
+  const name = `「${OP_TEXT[op]}」`;
+  if (tier === 'allowed') return `${name}助手直接做`;
+  if (tier === 'delegable') return `${name}由协调助手按授权判断，拿不准或它不在时直接问你`;
+  return alwaysAsks(op, role) ? `${name}按规则总是问你` : `${name}按你的项目设置问你`;
+}
+
 export interface GrantAskInput {
   op: GrantOp;
   tier: GrantTier;
+  /** 发起的角色（只读角色的写入问你是规则，不是你的设置）；缺省按开发助手。 */
+  role?: string;
   goal: string;
   who: string;
   target: string;
@@ -325,12 +348,13 @@ function grantAction(input: GrantAskInput): string {
 }
 
 function grantReasons(input: GrantAskInput): { why: string; diff: string } {
+  // 「问你」的原因和设置页的预览同一句（routeReason，AU-07）；可代批转来的、首次在沙箱外运行，说的是这一次的具体原因
   const why =
     input.tier === 'delegable'
-      ? '项目授权里这类操作要你来批（或协调助手拿不准）'
+      ? '项目授权里这类操作由协调助手判断，它拿不准或不在时问你'
       : input.op === 'launch_outside_sandbox'
         ? '第一次在沙箱外运行这个程序，按规则要你决定'
-        : `「${OP_TEXT[input.op]}」按规则总是问你`;
+        : routeReason(input.op, input.tier, input.role);
   const diff =
     input.previous.length === 0
       ? '本任务里第一次'

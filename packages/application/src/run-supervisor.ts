@@ -1318,7 +1318,7 @@ export class RunSupervisor {
       }
       return this.reply(live, request.nativeRequestId, 'allow_once');
     }
-    const ask = { op, tier: scope.tiers[op], goal: live.task.title, who: this.whoOf(live), target, upload, previous: exceptions };
+    const ask = { op, tier: scope.tiers[op], role: scope.role, goal: live.task.title, who: this.whoOf(live), target, upload, previous: exceptions };
     this.askApproval(live, request, undefined, { op, fingerprint, purpose: grantPurpose(ask), content: grantContent(ask), toCoordinator: route === 'coordinator' && this.coordinatorAvailable(live) });
   }
 

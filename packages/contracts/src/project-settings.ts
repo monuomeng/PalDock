@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { AgentProfileRecord, CapabilityCheck, WorkspaceRecord } from './records.js';
 import type { Executor } from './states.js';
 import type { Change } from './storage.js';
-import type { ProjectGrant } from './grants.js';
+import type { GrantOp, ProjectGrant } from './grants.js';
 
 /**
  * 项目级助手设置（2026-11-26 已定，0.3.4）：全局「设置 → 助手」只当默认值，每个项目可以覆盖工作模式、
@@ -96,4 +96,15 @@ export interface ProjectSetupView {
   ignore: string[];
   /** 要提交的文件数（数到 5000 为止）。 */
   fileCount: number;
+}
+
+/**
+ * 设置首页的「改动即预览」（AU-07）：当前选项翻译成的几句话，由实际做判断的规则算出来（domain settings-preview.ts）。
+ * rules：每类操作实际怎么走（allow 助手直接做 / coordinator 协调助手判断 / user 问你）和原因。
+ */
+export interface SettingsPreview {
+  rules: { op: GrantOp; route: 'allow' | 'coordinator' | 'user'; reason: string }[];
+  approve: string[];
+  remote: string;
+  disturb: string[];
 }

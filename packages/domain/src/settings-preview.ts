@@ -1,0 +1,84 @@
+/**
+ * 设置首页的「改动即预览」（AU-07）：把「谁替我批、什么事还会打扰我」的当前选项翻译成几句话，保存前就显示。
+ * 每句话都由实际做判断的规则算出来（deriveScope + routeByGrant、canApproveRemotely、mayInterrupt），
+ * 审批卡片上「为什么要你决定」也用同一个 routeReason，保证预览和实际行为说的是同一件事。纯函数。
+ * 说的是开发助手在项目授权下的走法；只读角色、在项目页给角色单独设的审批严格度、按工作区方式的拒绝，单独写一句提醒。
+ */
+import type { FocusState, GrantOp, ProjectGrant, RemoteApprovalLevel, RiskLevel, SettingsPreview } from '@paldock/contracts';
+import { canApproveRemotely } from './approval-policy.js';
+import { focusActive, mayInterrupt } from './focus.js';
+import { alwaysAsks, grantScope, OP_TEXT, routeByGrant, routeReason } from './task-grant.js';
+
+export type { SettingsPreview } from '@paldock/contracts';
+export type GrantChoice = Pick<ProjectGrant, 'access' | 'approver' | 'network'>;
+
+export interface SettingsPreviewInput {
+  grant: GrantChoice;
+  remoteApprovalLevel: RemoteApprovalLevel;
+  /** 现在的免打扰（可能已过期，按 nowMs 判断）。 */
+  focus: FocusState | undefined;
+  nowMs: number;
+  /** 项目的工作区方式：共享当前分支时，助手自己跑的提交、推送、合并命令一律拒绝。 */
+  workspaceMode?: 'current' | 'worktree' | undefined;
+  /** 按哪个角色预览；默认开发助手。 */
+  role?: string;
+  /** 免打扰结束时间怎么写（应用层按你的时区给）；缺省写 UTC 的「时:分」。 */
+  clock?: (iso: string) => string;
+}
+
+const RISKS: readonly RiskLevel[] = ['low', 'medium', 'high'];
+const RISK_TEXT: Record<RiskLevel, string> = { low: '低风险', medium: '中风险', high: '高风险' };
+
+/** 当前选项翻译成的几句话。 */
+export function settingsPreview(input: SettingsPreviewInput): SettingsPreview {
+  const role = input.role ?? 'developer';
+  const scope = grantScope(input.grant, role);
+  const rules = (Object.keys(scope.tiers) as GrantOp[]).map((op) => ({
+    op,
+    route: routeByGrant(scope, [], op, null),
+    reason: routeReason(op, scope.tiers[op], role),
+    fixed: alwaysAsks(op, role),
+  }));
+  const line = (label: string, pick: (r: (typeof rules)[number]) => boolean) => {
+    const names = rules.filter(pick).map((r) => OP_TEXT[r.op]);
+    return names.length > 0 ? [`${label}：${names.join('、')}。`] : [];
+  };
+  const approve = [
+    ...line('助手直接做', (r) => r.route === 'allow'),
+    ...line('协调助手按授权判断，拿不准或它不在时直接问你', (r) => r.route === 'coordinator'),
+    ...line('按你的设置会问你', (r) => r.route === 'user' && !r.fixed),
+    ...line('按规则总是问你', (r) => r.route === 'user' && r.fixed),
+    ...(input.workspaceMode === 'current' ? ['项目用共享当前分支：助手自己运行的提交、推送、合并命令一律拒绝，由你在对话里指挥。'] : []),
+    '以上按开发助手说；审阅、调研助手只读，改文件一律问你；在项目页给某个角色单独设了审批严格度的，以那里为准。',
+  ];
+  return {
+    rules: rules.map(({ op, route, reason }) => ({ op, route, reason })),
+    approve,
+    remote: remoteSentence(input.remoteApprovalLevel),
+    disturb: disturbSentences(input.focus, input.nowMs, input.clock ?? ((iso) => `${iso.slice(11, 16)} UTC`)),
+  };
+}
+
+/** 外部渠道能批到哪一级：按 canApproveRemotely 逐级试出来。批不了的只发提醒、不带按钮（notifier 的做法）。 */
+function remoteSentence(level: RemoteApprovalLevel): string {
+  const ok = RISKS.filter((riskLevel) => canApproveRemotely(level, { riskLevel, kind: 'command' }));
+  const rest = RISKS.filter((r) => !ok.includes(r)).map((r) => RISK_TEXT[r]);
+  const head =
+    ok.length === 0
+      ? '在飞书 / Telegram 上只发提醒，审批都到电脑上处理'
+      : `在飞书 / Telegram 上可以批准或拒绝${ok.map((r) => RISK_TEXT[r]).join('、')}的审批${rest.length > 0 ? `；${rest.join('、')}的只发提醒，到电脑上处理` : ''}`;
+  return `${head}；碰到敏感路径（凭据、密钥之类）的一律到电脑上批。`;
+}
+
+/** 三类事项（要你决定、结果与进度、阻塞）在例外内外此刻会不会打断你：按 mayInterrupt 试出来。 */
+function disturbSentences(focus: FocusState | undefined, nowMs: number, clock: (iso: string) => string): string[] {
+  if (!focusActive(focus, nowMs)) {
+    return ['要你决定的事和阻塞会提醒你；结果和进度在你没看着对话页时提醒。', '同一件事最多打断一次，没人处理的审批再提醒一次。'];
+  }
+  const nextDay = Date.parse(focus.until) - nowMs > 12 * 3_600_000;
+  const lines = [`免打扰到${nextDay ? '明天' : ''} ${clock(focus.until)}：要你决定的事、进度和阻塞先攒着，结束时给你一份摘要；审批照常按时过期。`];
+  const through = focus.exceptions.filter((e) => mayInterrupt(focus, { class: 'blocker', workspaceId: e.kind === 'workspace' ? e.id : '', taskId: e.kind === 'task' ? e.id : null }, nowMs).interrupt);
+  if (through.length > 0) lines.push(`例外：${through.map((e) => e.label).join('、')}里阻塞的事项仍然立即提醒你（要你决定的事、进度不打断）。`);
+  else if (focus.mode === 'silent') lines.push('完全静音：例外也不打断。');
+  return lines;
+}
