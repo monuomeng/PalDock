@@ -40,6 +40,8 @@ const LEVEL_LABEL: Record<RemoteApprovalLevel, string> = {
  * 凭据只写不读：输入框留空表示不修改，保存后立即清空。
  */
 export async function settingsView(rerender: () => void): Promise<HTMLElement> {
+  // 模型列表不等（AU-01②）：先发出去，读到后自己填进页面
+  const models = modelLists();
   const [overview, pairings, accounts, groups, workspaces, agents, externalClients] = await Promise.all([
     call('channel.overview', {}),
     call('channel.pairings', {}),
@@ -51,7 +53,7 @@ export async function settingsView(rerender: () => void): Promise<HTMLElement> {
   ]);
   const [sessions, externalConfig] = await Promise.all([call('chat.overview', {}).catch(() => [] as SessionOverview[]), call('external.config', {}).catch(() => null)]);
   const desktop = await bridge().desktopSettings();
-  const [overrides, models] = await Promise.all([Promise.all(workspaces.map((w) => call('agent.overrides', { workspaceId: w.id }))), modelLists()]);
+  const overrides = await Promise.all(workspaces.map((w) => call('agent.overrides', { workspaceId: w.id })));
   const error = h('p', { class: 'error', role: 'alert' });
   /** 执行一个修改，失败时显示原因；成功后重绘（拒绝配对等操作不产生事件）。 */
   const act = (run: () => Promise<unknown>) => async () => {
@@ -128,6 +130,8 @@ function agentSection({ agents, runtimes }: AgentSettings, models: HTMLElement, 
         ),
       ]),
     ),
+    // 检测结果有缓存（AU-01②）：刚装好、登录或升级执行器后点这里
+    h('p', {}, h('button', { type: 'button', onclick: act(() => call('agent.settings', { refresh: true })) }, '重新检测')),
     scrollTable(
       h(
         'table',

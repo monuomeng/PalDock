@@ -124,6 +124,12 @@ code { font: 0.92em/1.4 var(--mono); padding: 0 4px; border: 1px solid var(--bor
 .row.wrap > .hint { flex: 1 1 16em; min-width: 0; overflow-wrap: anywhere; }
 .hint, .meta { color: var(--muted); font-size: 13px; }
 .empty { color: var(--muted); }
+/* 切页等数据时的骨架（AU-01②）：只有等超过 100 毫秒才出现 */
+.skeleton { display: grid; gap: 12px; padding: 8px 0; }
+.skeleton-line { height: 14px; width: 60%; border-radius: 4px; background: var(--border); animation: skeleton-pulse 1.2s ease-in-out infinite; }
+.skeleton-line.wide { height: 22px; width: 35%; }
+@keyframes skeleton-pulse { 50% { opacity: 0.5; } }
+@media (prefers-reduced-motion: reduce) { .skeleton-line { animation: none; } }
 .error:not(:empty) { color: var(--danger); font-weight: 600; }
 .warning { background: var(--warn-bg); color: var(--warn-fg); padding: 4px 10px; border-radius: var(--radius-sm); margin: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }

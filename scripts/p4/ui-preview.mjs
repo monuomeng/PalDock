@@ -245,13 +245,22 @@ const accounts = [
   { id: 'acc1', provider: 'feishu', displayName: '王某某（飞书单聊）', status: 'active', version: 1 },
   { id: 'acc2', provider: 'telegram', displayName: 'willem_bot_test', status: 'revoked', version: 2 },
 ];
+// AU-01②：执行器检测，一个可用、一个没找到（设置页「助手」一节，下面有「重新检测」）
+const runtimes = [
+  { runtime: 'codex', available: true, version: '0.166.0', executable: { path: 'C:\\Users\\willem\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js', source: 'path' }, capabilities: {} },
+  { runtime: 'claude', available: false, reason: '没找到 Claude Code：装好后在设置的「助手」里点「重新检测」', capabilities: {} },
+];
 const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
-  'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes: [] }, 'external.list': [], 'external.config': null, 'agent.overrides': [], 'agent.models': [] };
+  'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes },
+  'external.list': [], 'external.config': null, 'agent.overrides': [],
+  // AU-01②：Claude 读到了，Codex 没读到（页面上显示「没读到 Codex 的模型列表」和「重新读取」）
+  'agent.models:claude': [{ id: 'opus', label: 'Opus（最新）', isDefault: false }, { id: 'sonnet', label: 'Sonnet（最新）', isDefault: false }], 'agent.models:codex': [] };
 
 const stub = `window.paldock = {
   // 按参数区分的示例数据写成「命令:任务 ID」（AU-00 起），没有时用命令名那份
-  request: async (name, args) => { const f = ${JSON.stringify(fixtures)}; const key = name + ':' + (args?.taskId ?? ''); const hit = key in f ? key : name; return hit in f ? { ok: true, value: f[hit] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; },
+  // localStorage「preview.hold」里列出的命令一直不回（AU-01② 截「正在读取」和切页骨架）
+  request: async (name, args) => { if ((localStorage.getItem('preview.hold') ?? '').split(',').includes(name)) return new Promise(() => {}); const f = ${JSON.stringify(fixtures)}; const key = name + ':' + (args?.taskId ?? args?.executor ?? ''); const hit = key in f ? key : name; return hit in f ? { ok: true, value: f[hit] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; },
   status: async () => ({ state: 'connected', interruptedRuns: 0 }),
   pickProject: async () => undefined, onEvent: () => () => {}, onEphemeral: () => () => {}, onStatus: () => () => {}, onNavigate: () => () => {}, debugCrashService: async () => {},
   desktopSettings: async () => ({ lifecycle: 'tray', packaged: true, shortcut: 'CommandOrControl+Alt+Space', avatars: [{ id: 'a1b2c3d4e5f6', name: '小橘', author: '某画师', license: 'CC-BY-4.0', poses: {} }], pet: { enabled: true, size: 'm', opacity: 1, alwaysOnTop: true, reducedMotion: 'system', avatar: 'a1b2c3d4e5f6', positions: {} } }),
@@ -343,6 +352,23 @@ for (const width of widths) {
   await page.screenshot(join(out, `au00-requirement-end${suffix}.png`));
   await page.run(`document.querySelector('.task-detail .hint.warning')?.scrollIntoView({ block: 'center' })`);
   await page.screenshot(join(out, `au00-shared${suffix}.png`));
+  // AU-01②（文件名以 au01- 开头）：模型列表还在读（输入框写「正在读取模型列表…」）；没读到时的说明和「重新读取」；
+  // 执行器检测和「重新检测」；切页等数据超过 100 毫秒出骨架
+  // 只改地址里 # 后面的部分不会重新加载页面：设好之后重新加载一次
+  const hold = (names) => page.run(`(${names ? `localStorage.setItem('preview.hold', '${names}')` : `localStorage.removeItem('preview.hold')`}, setTimeout(() => location.reload(), 0))`);
+  await page.goto(`${url}#/settings`, 300);
+  await hold('agent.models');
+  await page.run(`new Promise((r) => setTimeout(r, 800))`);
+  await page.run(`document.querySelector('table.agents')?.closest('.table-scroll, table')?.scrollIntoView({ block: 'center' })`);
+  await page.screenshot(join(out, `au01-models-loading${suffix}.png`));
+  await hold('project.assistants');
+  await page.run(`new Promise((r) => setTimeout(r, 800))`);
+  await page.goto(`${url}#/project`, 600);
+  await page.screenshot(join(out, `au01-skeleton${suffix}.png`));
+  await hold(null);
+  await page.run(`new Promise((r) => setTimeout(r, 800))`);
+  await page.run(`document.querySelector('table.agents')?.closest('div')?.previousElementSibling?.scrollIntoView({ block: 'start' }); document.querySelector('.model-lists [role="status"]')?.scrollIntoView({ block: 'center' })`);
+  await page.screenshot(join(out, `au01-models-missing${suffix}.png`));
   // 任务详情整页：团队动态和等你决定的审批卡（P4-15 / P4-16）
   await page.goto(`${url}#/task/task1?run=r2&approval=appr_snake2`, 800);
   await page.screenshot(join(out, `task-task1-approval${suffix}.png`));

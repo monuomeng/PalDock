@@ -27,9 +27,10 @@ export interface AgentServiceDeps {
 export class AgentService {
   constructor(private readonly deps: AgentServiceDeps) {}
 
-  /** 每次打开设置页重新发现执行器（用户可能刚装好或登录），两个执行器并行检查。 */
-  async settings(): Promise<AgentSettings> {
+  /** 设置页「助手」：执行器检测有缓存（AU-01②），refresh 即「重新检测」（刚装好或登录后）；两个执行器并行检查。 */
+  async settings(refresh = false): Promise<AgentSettings> {
     const adapters = EXECUTORS.flatMap((name) => (this.deps.runtimes[name] ? [this.deps.runtimes[name]] : []));
+    if (refresh) for (const adapter of adapters) adapter.refresh?.();
     const runtimes = await Promise.all(adapters.map((adapter) => adapter.discover()));
     const discovered = new Map(runtimes.map((d) => [d.runtime, d]));
     const agents = this.deps.store.agents
@@ -42,18 +43,16 @@ export class AgentService {
     this.deps.publish(this.deps.store.agents.setExecutor(role, expectedVersion, executor, model).events);
   }
 
-  /** 执行器里可选的模型（P4-11）。结果缓存在内存里（Codex 要起一次 app-server）；拿不到时为空，界面仍可手填。 */
-  async models(executor: Executor): Promise<ModelOption[]> {
+  /**
+   * 执行器里可选的模型（P4-11）；拿不到时为空，界面仍可手填。缓存和合并同时请求在 CachedRuntime 里（AU-01②），
+   * refresh 即「重新读取」。
+   */
+  async models(executor: Executor, refresh = false): Promise<ModelOption[]> {
     const adapter = this.deps.runtimes[executor];
     if (!adapter?.listModels) return [];
-    const cached = this.modelCache.get(executor);
-    if (cached) return cached;
-    const list = await adapter.listModels().catch(() => []);
-    if (list.length > 0) this.modelCache.set(executor, list);
-    return list;
+    if (refresh) adapter.refresh?.();
+    return adapter.listModels().catch(() => []);
   }
-
-  private readonly modelCache = new Map<Executor, ModelOption[]>();
 
   overrides(workspaceId: string): AgentOverrideRecord[] {
     return this.deps.store.agents.listOverrides(workspaceId);

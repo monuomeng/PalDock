@@ -164,6 +164,8 @@ export interface RuntimeAdapter {
   archiveThread?(threadId: string): Promise<void>;
   /** 可选的模型（P4-11）；拿不到时返回空，界面上仍可手填。 */
   listModels?(): Promise<ModelOption[]>;
+  /** 清掉检测和模型列表的缓存（「重新检测」「重新读取」，AU-01②）；没有缓存的适配器不实现。 */
+  refresh?(): void;
 }
 
 export interface ModelOption {

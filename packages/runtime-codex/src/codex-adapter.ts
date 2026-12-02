@@ -23,6 +23,8 @@ export interface CodexAdapterOptions {
   interruptWaitMs?: number;
   /** 初始化、建 thread 等短请求的超时。 */
   requestTimeoutMs?: number;
+  /** 读模型列表（含起 app-server 握手）的超时：页面在等它，比别的请求短（AU-01②，见 decisions.md）。 */
+  modelListTimeoutMs?: number;
   /** 额外的环境变量（例如测试用的 MOCK_CODEX_HOME），仍在白名单之上合并。 */
   extraEnv?: Record<string, string>;
 }
@@ -49,12 +51,12 @@ export class CodexAdapter implements RuntimeAdapter {
 
   constructor({ configuredPath, ...options }: CodexAdapterOptions = {}) {
     this.configuredPath = configuredPath;
-    this.options = { cancelWaitMs: 10_000, interruptWaitMs: 10_000, requestTimeoutMs: 60_000, extraEnv: {}, ...options };
+    this.options = { cancelWaitMs: 10_000, interruptWaitMs: 10_000, requestTimeoutMs: 60_000, modelListTimeoutMs: 10_000, extraEnv: {}, ...options };
   }
 
   async discover(): Promise<RuntimeDiscovery> {
     const cmd = resolveCodexCommand(this.configuredPath);
-    if (!cmd) return { runtime: this.name, available: false, reason: '未找到 codex 可执行文件', capabilities: CAPABILITIES };
+    if (!cmd) return { runtime: this.name, available: false, reason: '没找到 Codex：装好后在设置的「助手」里点「重新检测」', capabilities: CAPABILITIES };
     const version = await codexVersion(cmd, this.options.extraEnv);
     if (!version) return { runtime: this.name, available: false, reason: '无法运行 codex --version', capabilities: CAPABILITIES };
     if (!meetsMinimum(version)) {
@@ -113,9 +115,10 @@ export class CodexAdapter implements RuntimeAdapter {
 
   /** Codex 自己列出的模型（model/list，P4-11）。 */
   async listModels(): Promise<ModelOption[]> {
-    const rpc = await this.open({});
+    const timeout = this.options.modelListTimeoutMs;
+    const rpc = await this.open({}, timeout);
     try {
-      const { data } = await rpc.request<{ data?: { id?: string; model?: string; displayName?: string; isDefault?: boolean; hidden?: boolean }[] }>('model/list', {}, this.options.requestTimeoutMs);
+      const { data } = await rpc.request<{ data?: { id?: string; model?: string; displayName?: string; isDefault?: boolean; hidden?: boolean }[] }>('model/list', {}, timeout);
       return (data ?? [])
         .filter((m) => !m.hidden && (m.model ?? m.id))
         .map((m) => ({ id: (m.model ?? m.id)!, label: m.displayName ?? (m.model ?? m.id)!, isDefault: m.isDefault === true }));
@@ -125,13 +128,13 @@ export class CodexAdapter implements RuntimeAdapter {
   }
 
   /** 启动 app-server 并完成 initialize 握手。 */
-  private async open(handlers: RpcHandlers): Promise<JsonRpcStdioClient> {
+  private async open(handlers: RpcHandlers, timeoutMs = this.options.requestTimeoutMs): Promise<JsonRpcStdioClient> {
     const cmd = resolveCodexCommand(this.configuredPath);
     if (!cmd) throw new Error('未找到 codex 可执行文件');
     const env = commandEnv(cmd, this.options.extraEnv);
     const rpc = new JsonRpcStdioClient(cmd.command, [...cmd.prefixArgs, 'app-server', '--listen', 'stdio://'], handlers, env);
     try {
-      await rpc.request('initialize', { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: false } }, this.options.requestTimeoutMs);
+      await rpc.request('initialize', { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: false } }, timeoutMs);
       rpc.notify('initialized');
       return rpc;
     } catch (error) {

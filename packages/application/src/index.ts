@@ -13,6 +13,7 @@ export * from './prompts.js';
 export * from './redact.js';
 export * from './risk.js';
 export * from './run-supervisor.js';
+export * from './runtime-cache.js';
 export * from './task-service.js';
 export * from './channels/index.js';
 export * from './role-sessions.js';

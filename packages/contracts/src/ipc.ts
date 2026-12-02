@@ -182,10 +182,12 @@ export const CommandArgs = {
   'channel.setAccountStatus': z.object({ accountId: Id, expectedVersion: Version, status: z.enum(['revoked', 'unbound']) }),
   'channel.groups': z.object({}),
   'channel.setGroupAllowed': z.object({ conversationId: Id, expectedVersion: Version, allowed: z.boolean() }),
-  'agent.settings': z.object({}),
+  /** refresh：「重新检测」，清掉执行器检测的缓存（AU-01②）。 */
+  'agent.settings': z.object({ refresh: z.boolean().optional() }),
   'agent.setExecutor': z.object({ role: AgentRole, expectedVersion: Version, executor: Executor, model: AgentModel.nullable().default(null) }),
   /** 执行器里可选的模型（P4-11）：Codex 问 app-server（model/list），Claude 是 CLI 认的别名；都可以手填。 */
-  'agent.models': z.object({ executor: Executor }),
+  /** refresh：「重新读取」，清掉这个执行器的模型列表缓存（AU-01②）。 */
+  'agent.models': z.object({ executor: Executor, refresh: z.boolean().optional() }),
   'agent.overrides': z.object({ workspaceId: Id }),
   /** executor 为 null 时取消该项目对这个角色的覆盖。 */
   'agent.setOverride': z.object({ workspaceId: Id, role: AgentRole, executor: Executor.nullable(), model: AgentModel.nullable().default(null) }),

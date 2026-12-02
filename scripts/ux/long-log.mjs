@@ -10,7 +10,7 @@
 //   5. 可选 --real-models [codex 路径]：只把「取 Codex 模型列表」指到本机真实的 codex（其余仍是模拟执行器），量模型列表
 //      返回空、失败、一直不回（超时）、真实冷启动第一次、第二次（有缓存）各要多久，以及冷启动时打开项目页要多久。
 //      真实的 codex 只被调 initialize 和 model/list，不开对话、不用额度。没给路径时在 PATH 里找，找不到就跳过这一项。
-//      加 --no-hang 跳过「一直不回」那一项（要等满超时，现在是 60 秒）。
+//      加 --no-hang 跳过「一直不回」那一项（要等满超时，AU-01② 起是 10 秒）。
 //   6. 跑任务时同时制造会让页面整页重绘的持久事件（--churn 毫秒，默认 1500；0 关掉）：给协调助手发消息（它会回）、
 //      建要审批的任务、把出现的审批批掉。长日志本身是临时输出事件，不触发整页重绘，只靠它量不到重绘。
 //   7. 可选 --from-copy <数据目录>：把这个数据目录整份复制到临时目录（数据库用在线备份，PalDock 开着也行），对副本运行。
@@ -30,6 +30,9 @@
 //  11. 窗口被遮住、最小化或锁屏时浏览器不画帧：启动时加了不降频的参数（scripts/ux/harness.mjs）；开测前自检可见和画帧，
 //      不画帧时切页只记到「内容换上」，结果开头写明；连续 3 次切页超时就停这个阶段。--no-raf 模拟不画帧（云上验证用）。
 //      慢请求和事件循环阻塞由本地服务另写到临时目录的 perf.log（Windows 上它的输出到不了这里）。
+//  12. 冷启动（AU-01②，最后做，要重启应用）：模型列表设成冷启动（模拟要 --cold-ms 毫秒，默认 3000；--real-models 时真实 codex），
+//      一打开就停在项目页并制造持久事件，量项目页内容出来的时间、数起了几个 codex app-server；再重启一次，点项目页、
+//      200 毫秒后点新建任务，量新建任务页内容出来的时间。
 //  10. 时间预算 --budget 分钟（默认 20）：超了就不再开始后面的阶段（切页矩阵当场停），已量到的照常写结果并注明没量完。
 //      每个阶段开始、每切 10 次页打一行进度（只有计数和耗时）。
 // 结果写到 <out>/au01-<label>.json（原始条目 + 汇总）和 <out>/au01-<label>.md（汇总表，可以直接贴进 findings.md）。
@@ -83,6 +86,9 @@ const { work, dataRoot, env, launch, connectPage } = harness({
 // 慢请求和事件循环阻塞另写一份文件：Windows 上本地服务的输出到不了这里（见 apps/local-service/src/service.ts perfLog）
 const perfLogFile = join(work, 'perf.log');
 env.PALDOCK_PERF_LOG = perfLogFile;
+// 设了模型列表方式时，模拟执行器每起一个 codex app-server 记一行（见 packages/runtime-codex/mock/mock-app-server.mjs），数冷启动时起了几个
+const spawnLog = join(env.CODEX_HOME, 'mock-spawns.log');
+const spawns = () => (existsSync(spawnLog) ? readFileSync(spawnLog, 'utf8').split('\n').filter(Boolean).length : 0);
 if (existsSync(dataRoot) && readdirSync(dataRoot).length > 0) {
   console.error(`--data 必须是不存在或空的目录（不碰已有数据）：${dataRoot}`);
   process.exit(2);
@@ -90,6 +96,7 @@ if (existsSync(dataRoot) && readdirSync(dataRoot).length > 0) {
 const repo = join(work, 'demo repo');
 const fromCopy = opt('from-copy', null);
 const churnMs = Number(opt('churn', 1500));
+const coldMs = Number(opt('cold-ms', 3000));
 if (fromCopy && flag('data')) {
   console.error('--from-copy 和 --data 不能一起用');
   process.exit(2);
@@ -100,7 +107,7 @@ const setModels = (mode) => {
   if (!mode) return rmSync(file, { force: true });
   mkdirSync(env.CODEX_HOME, { recursive: true });
   // 真实 codex 用你自己的 CODEX_HOME（登录信息在那里），不用模拟执行器的临时目录
-  writeFileSync(file, JSON.stringify({ mode, command: realCodex?.command, args: realCodex?.prefixArgs ?? [], env: realCodex?.env ?? {}, codexHome: process.env.CODEX_HOME ?? null }));
+  writeFileSync(file, JSON.stringify({ mode, ms: coldMs, command: realCodex?.command, args: realCodex?.prefixArgs ?? [], env: realCodex?.env ?? {}, codexHome: process.env.CODEX_HOME ?? null }));
 };
 
 function gitHead() {
@@ -165,6 +172,11 @@ async function switchPage(evaluate, from, to, busy) {
   const plain = /^#\/[a-z]+$/.test(to) && !to.startsWith('#/task/');
   const link = plain ? `document.querySelector('nav a[data-view="${to.slice(2)}"]')` : 'null';
   const t0 = await evaluate(`(() => { const t = performance.now(); const a = ${link}; if (a) a.click(); else location.hash = ${JSON.stringify(to)}; return t; })()`);
+  return { from, to, busy, ...(await awaitRoute(evaluate, to, t0)) };
+}
+
+/** 等 to 页的切页渲染画出来（没被丢弃的那次，点击时间 t0 之后）；最多等 70 秒。 */
+async function awaitRoute(evaluate, to, t0) {
   const view = to.startsWith('#/task/') ? 'task' : to.slice(2).split('?')[0];
   const collected = [];
   const deadline = Date.now() + 70_000;
@@ -175,9 +187,6 @@ async function switchPage(evaluate, from, to, busy) {
       const first = collected.find((e) => e.kind === 'render' && e.cause === 'route' && e.view === view && e.at >= t0);
       const requests = collected.filter((e) => e.kind === 'request' && e.at >= t0 && (!done || e.at <= done.at + done.paint));
       return {
-        from,
-        to,
-        busy,
         highlightMs: first ? first.at - t0 : null,
         contentMs: done ? done.at + done.paint - t0 : null,
         buildMs: done ? done.build : null,
@@ -190,6 +199,9 @@ async function switchPage(evaluate, from, to, busy) {
     await sleep(50);
   }
 }
+
+/** 点导航里的某一页，返回页面里的点击时间。 */
+const clickNav = (evaluate, view) => evaluate(`(() => { const t = performance.now(); document.querySelector('nav a[data-view="${view}"]').click(); return t; })()`);
 
 /** 每对页面切 rounds 次；超出时间预算就当场停，记进 skipped。 */
 async function switchMatrix(evaluate, pages, busy) {
@@ -385,26 +397,67 @@ async function measureBig(evaluate, big) {
   return rows;
 }
 
+/**
+ * 冷启动（AU-01②）：每个场景都重启一次应用，模型列表设成冷启动（模拟要 --cold-ms 毫秒，默认 3000；--real-models 时是真实的 codex）。
+ * ① 一打开就停在项目页，同时制造持久事件，等模型列表读到：量项目页内容出来的时间，数这期间起了几个 codex app-server；
+ * ② 点项目页，200 毫秒后点新建任务：量新建任务页内容出来的时间。
+ */
+async function measureCold() {
+  const relaunch = async () => {
+    app.kill();
+    await Promise.race([app.exited, sleep(15_000)]);
+    setModels(realCodex ? 'real' : 'slow');
+    // 启动时就会预先读模型列表（AU-01②），从启动前开始数
+    const before = spawns();
+    app = launch();
+    const page = await connectPage();
+    if (!(await waitFor(page.evaluate, `${connected} && !!window.__paldockPerf`, 60_000))) throw new Error('重启后没连上本地服务');
+    await take(page.evaluate);
+    return { ...page, before };
+  };
+  const loaded = `!!document.querySelector('#models-codex option') || !!document.querySelector('.model-lists [role="status"]')`;
+
+  const stay = await relaunch();
+  const t0 = await clickNav(stay.evaluate, 'project');
+  const stopChurn = startChurn(stay.evaluate);
+  const page = await awaitRoute(stay.evaluate, '#/project', t0);
+  const listed = await waitFor(stay.evaluate, loaded, 70_000);
+  await stopChurn();
+  const stayResult = { contentMs: page.contentMs, painted: page.painted, timedOut: page.timedOut, modelsLoaded: Boolean(listed), codexSpawned: spawns() - stay.before };
+
+  const hop = await relaunch();
+  await clickNav(hop.evaluate, 'project');
+  await sleep(200);
+  const t1 = await clickNav(hop.evaluate, 'new');
+  const next = await awaitRoute(hop.evaluate, '#/new', t1);
+  await waitFor(hop.evaluate, loaded, 70_000);
+  const hopResult = { contentMs: next.contentMs, painted: next.painted, timedOut: next.timedOut, codexSpawned: spawns() - hop.before };
+  return { coldMs: realCodex ? null : coldMs, real: Boolean(realCodex), stay: stayResult, hop: hopResult };
+}
+
 /** 直接请求一次 Codex 模型列表，记耗时和结果。 */
-const modelsOnce = (evaluate, what) =>
-  evaluate(`(async () => { const t = performance.now(); const r = await window.paldock.request('agent.models', { executor: 'codex' }); return { what: ${JSON.stringify(what)}, ms: performance.now() - t, ok: r.ok, count: r.ok ? r.value.length : null, error: r.ok ? null : r.message }; })()`);
+const modelsOnce = (evaluate, what, refresh = false) =>
+  evaluate(`(async () => { const t = performance.now(); const r = await window.paldock.request('agent.models', { executor: 'codex', refresh: ${refresh} }); return { what: ${JSON.stringify(what)}, ms: performance.now() - t, ok: r.ok, count: r.ok ? r.value.length : null, error: r.ok ? null : r.message }; })()`);
 
 /**
- * 模型列表（--real-models）：先量空、失败、一直不回（本地服务只缓存非空结果，这几种每次都重新起），
- * 最后真实冷启动：先从对话页切到项目页（页面等模型列表），再直接请求一次（应当命中缓存），再切一次项目页。
+ * 模型列表（--real-models）：先量空、失败、一直不回（每种第 1 次「重新读取」，第 2 次看有没有缓存），
+ * 最后真实冷启动：清掉缓存后从对话页切到项目页，再直接请求一次（等那次读完），再切一次项目页。
  */
 async function measureModels(evaluate) {
   const calls = [];
   const pages = [];
   for (const mode of ['empty', 'fail']) {
     setModels(mode);
-    calls.push(await modelsOnce(evaluate, `${mode}（第 1 次）`), await modelsOnce(evaluate, `${mode}（第 2 次）`));
+    // 第 1 次「重新读取」清掉缓存（AU-01② 起没读到的也缓存 1 分钟），第 2 次看有没有缓存
+    calls.push(await modelsOnce(evaluate, `${mode}（第 1 次）`, true), await modelsOnce(evaluate, `${mode}（第 2 次）`));
   }
   if (!flag('no-hang')) {
     setModels('hang');
-    calls.push(await modelsOnce(evaluate, 'hang（一直不回，等超时）'));
+    calls.push(await modelsOnce(evaluate, 'hang（一直不回，等超时）', true));
   }
   setModels('real');
+  // 清掉缓存再切页（不等这次请求）：项目页要么等模型列表（AU-01② 之前），要么先出内容
+  await evaluate(`(window.paldock.request('agent.models', { executor: 'codex', refresh: true }), true)`);
   pages.push({ what: '真实冷启动：切到项目页', ...(await switchPage(evaluate, '#/chat', '#/project', false)) });
   calls.push(await modelsOnce(evaluate, '真实：再请求一次（应有缓存）'));
   pages.push({ what: '真实有缓存：切到项目页', ...(await switchPage(evaluate, '#/chat', '#/project', false)) });
@@ -460,6 +513,7 @@ function summarize(result) {
 }
 
 /** 条目计数 → 表格行（按次数从多到少）。 */
+const coldCell = (r) => (r.timedOut ? '超时' : `${r.contentMs.toFixed(0)}${r.painted === false ? '（只换了内容）' : ''}`);
 const countTable = (counts) =>
   Object.keys(counts).length === 0 ? ['（没有）', ''] : ['| 条目 | 次数 |', '|---|---|', ...Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => `| ${k} | ${n} |`), ''];
 
@@ -526,6 +580,17 @@ function markdown(result, summary) {
       : realCodex === undefined
         ? ['### Codex 模型列表', '', '给了 --real-models，但没找到 codex，跳过。', '']
         : []),
+    ...(result.cold
+      ? [
+          `### 冷启动（每个场景重启一次应用；模型列表${result.cold.real ? '用真实 codex' : `模拟要 ${result.cold.coldMs} 毫秒`}）`,
+          '',
+          '| 场景 | 内容画出来 | 这期间起了几个 codex app-server |',
+          '|---|---|---|',
+          `| 一打开就停在项目页（同时制造持久事件，等到模型列表读完${result.cold.stay.modelsLoaded ? '' : '；没等到'}） | ${coldCell(result.cold.stay)} | ${result.cold.stay.codexSpawned} |`,
+          `| 点项目页，200 毫秒后点新建任务（量新建任务页） | ${coldCell(result.cold.hop)} | ${result.cold.hop.codexSpawned} |`,
+          '',
+        ]
+      : []),
     ...(result.bigPages
       ? [
           '### 大页面（数据副本里消息最多的对话、节点最多的任务；切进 / 切出各一次，每轮一行）',
@@ -583,7 +648,7 @@ try {
   progress(`热身任务：${warm}`);
   await sleep(3000);
 
-  // 模型列表要在任何页面取过之前量（取到非空列表后本地服务会一直缓存），而且要有项目（项目页才会去取）
+  // 模型列表要有项目（项目页才会去取）；AU-01② 起启动时就预取，所以每种情况先「重新读取」清掉缓存
   let models = null;
   if (realCodex) models = await phase(`量 Codex 模型列表（真实 codex：${realCodexText}，只调 model/list）`, () => measureModels(evaluate));
   else if (realCodex === undefined) progress('给了 --real-models，但没找到 codex，跳过这一项');
@@ -614,6 +679,8 @@ try {
   await take(evaluate);
   await sleep(1500);
   if (busy.switches.length && !(await take(evaluate)).some((e) => e.kind === 'event' && e.type === 'run.output_delta')) progress('提醒：切页测完前长日志已经输出完了，可以加大 --lines');
+  // 要重启应用，放在最后
+  const cold = await phase(`冷启动（重启应用，模型列表${realCodex ? '用真实 codex' : `模拟要 ${coldMs} 毫秒`}）`, measureCold);
 
   const result = {
     label,
@@ -625,6 +692,7 @@ try {
     idle,
     busy,
     models,
+    cold,
     churnMs,
     fromCopy: Boolean(fromCopy),
     bigPages,

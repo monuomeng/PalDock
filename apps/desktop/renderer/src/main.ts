@@ -125,6 +125,11 @@ function locateOnce(approvalId: string): void {
   el.classList.add('flash');
   setTimeout(() => el.classList.remove('flash'), 1500);
 }
+/** 切页时数据超过这么久还没到就先换上骨架（AU-01②）：慢请求不会让页面停在旧页上不动。 */
+const SKELETON_AFTER_MS = 100;
+const skeleton = () =>
+  h('div', { class: 'skeleton', role: 'status', 'aria-label': '正在打开' }, h('div', { class: 'skeleton-line wide' }), h('div', { class: 'skeleton-line' }), h('div', { class: 'skeleton-line' }));
+
 /** cause：切页还是事件触发的重绘（只用于 AU-01 计时）。 */
 async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Promise<void> {
   const seq = ++renderSeq;
@@ -135,8 +140,9 @@ async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Pr
     link.toggleAttribute('aria-current', link.dataset.view === (route.view === 'task' ? 'tasks' : route.view));
   }
   if (!connected && route.view !== 'new') return main.replaceChildren(h('p', { class: 'empty' }, '等待本地服务连接…'));
+  const waiting = cause === 'route' ? setTimeout(() => seq === renderSeq && main.replaceChildren(skeleton()), SKELETON_AFTER_MS) : undefined;
   try {
-    const view = await buildView(route);
+    const view = await buildView(route).finally(() => clearTimeout(waiting));
     const built = performance.now();
     if (seq === renderSeq) preserveInputs(main, view); // 期间有更新的渲染时丢弃这次结果
     if (seq === renderSeq && route.view === 'task' && route.approvalId) locateOnce(route.approvalId);

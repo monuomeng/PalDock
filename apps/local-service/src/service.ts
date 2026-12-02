@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -97,6 +97,23 @@ function perfLog(log: (message: string) => void, message: string): void {
  * 实测用（AU-01，环境变量 PALDOCK_LOOP_MONITOR=1 才开）：每 5 秒记一次事件循环被阻塞的最长时间和 p99，
  * 用来判断是不是服务端的同步调用卡住了所有请求。
  */
+/**
+ * 本机的两个执行器：检测和模型列表带缓存，并在启动时预先读一遍（AU-01②），第一次打开项目页、设置页不用等 codex 起进程。
+ */
+function defaultRuntimes(): Record<string, RuntimeAdapter> {
+  const runtimes = {
+    codex: new CachedRuntime(
+      new CodexAdapter({
+        ...(process.env.PALDOCK_CODEX_PATH ? { configuredPath: process.env.PALDOCK_CODEX_PATH } : {}),
+        cancelWaitMs: P1_DEFAULTS.cancelWaitForTurnMs,
+      }),
+    ),
+    claude: new CachedRuntime(new ClaudeAdapter(process.env.PALDOCK_CLAUDE_PATH ? { configuredPath: process.env.PALDOCK_CLAUDE_PATH } : {})),
+  };
+  for (const runtime of Object.values(runtimes)) runtime.prefetch();
+  return runtimes;
+}
+
 function watchEventLoop(log: (message: string) => void): void {
   const histogram = monitorEventLoopDelay({ resolution: 10 });
   histogram.enable();
@@ -157,13 +174,7 @@ export class LocalService {
       const runtimes: Record<string, RuntimeAdapter> = options.runtimes ??
         (options.runtime
         ? { [options.runtime.name]: options.runtime }
-        : {
-            codex: new CodexAdapter({
-              ...(process.env.PALDOCK_CODEX_PATH ? { configuredPath: process.env.PALDOCK_CODEX_PATH } : {}),
-              cancelWaitMs: P1_DEFAULTS.cancelWaitForTurnMs,
-            }),
-            claude: new ClaudeAdapter(process.env.PALDOCK_CLAUDE_PATH ? { configuredPath: process.env.PALDOCK_CLAUDE_PATH } : {}),
-          });
+        : defaultRuntimes());
       // 持久事件同时送给管理窗口、外部渠道（从外部建的任务的进度、审批处理结果）、
       // 任务图调度器（推进下游）和验收闸门（交付后核对、审阅）
       const publish = (events: PersistentEvent[]) => {

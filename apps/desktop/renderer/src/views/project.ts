@@ -52,7 +52,8 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     return h('section', {}, h('h2', {}, '项目'), h('p', { class: 'empty' }, '还没有项目。'), error, h('button', { type: 'button', class: 'primary', onclick: () => void pick() }, '选择项目目录…'));
   }
   const workspace = workspaces.find((w) => w.id === workspaceId) ?? workspaces[0]!;
-  const [view, models, cleanups] = await Promise.all([call('project.assistants', { workspaceId: workspace.id }), modelLists(), call('cleanup.list', { workspaceId: workspace.id }).catch(() => [])]);
+  const models = modelLists();
+  const [view, cleanups] = await Promise.all([call('project.assistants', { workspaceId: workspace.id }), call('cleanup.list', { workspaceId: workspace.id }).catch(() => [])]);
   const act: Act = (run) => async () => {
     error.textContent = '';
     try {

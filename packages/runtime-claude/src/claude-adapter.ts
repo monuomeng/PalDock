@@ -91,7 +91,7 @@ export class ClaudeAdapter implements RuntimeAdapter {
       capabilities: CAPABILITIES,
     });
     const cmd = resolveClaudeCommand(this.configuredPath);
-    if (!cmd) return unavailable('未找到 claude 可执行文件，请安装 Claude Code 或在设置里填写路径');
+    if (!cmd) return unavailable('没找到 Claude Code：装好后在设置的「助手」里点「重新检测」');
     const env = commandEnv(cmd, this.options.extraEnv);
     const version = await claudeVersion(cmd, env);
     if (!version) return unavailable('无法运行 claude --version');
