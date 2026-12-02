@@ -27,7 +27,8 @@ export async function checkPlan(store: StorePort, plan: PlanRecord, log?: (messa
   const candidates = pathCandidates(texts);
   let out: string;
   try {
-    out = await git(workspace.rootPath, ['status', '--porcelain=v1', '-z', '--ignored=matching', '--untracked-files=all']);
+    // --no-optional-locks：status 默认会顺手刷新索引、拿 index.lock，会和同时在建 worktree 的节点撞上（和清理盘点同一做法）
+    out = await git(workspace.rootPath, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--ignored=matching', '--untracked-files=all']);
   } catch (error) {
     log?.(`preflight ${plan.id}: git status failed: ${(error as Error).message}`);
     return { status: 'skipped', issues: [] };
