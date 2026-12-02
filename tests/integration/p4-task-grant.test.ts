@@ -8,9 +8,10 @@
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { CoordinatorService, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, McpGateway, IntegrationService, approvalCard, approvalDecidedCard, revokeOnTaskEnd } from '@paldock/application';
+import { approvalView } from '@paldock/domain';
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -24,6 +25,10 @@ interface FakeRun {
   completeTwice(): void;
   /** 真的写一个文件并报告这次写入（像 Codex 的 fileChange）。 */
   write(path: string, content: string): void;
+  /** 发过的审批请求 ID（按顺序）。 */
+  asked: string[];
+  /** 直接发一个执行器事件（例如命令执行完的结果）。 */
+  emit(event: RuntimeEvent): void;
 }
 
 class FakeRuntime implements RuntimeAdapter {
@@ -42,6 +47,7 @@ class FakeRuntime implements RuntimeAdapter {
         new Promise<string>((resolve) => {
           const id = `perm_${Math.random()}`;
           decisions.set(id, resolve);
+          run.asked.push(id);
           onEvent({ type: 'approval_request', request: { ...what, nativeRequestId: id } });
         }),
       succeed: () => {
@@ -63,6 +69,8 @@ class FakeRuntime implements RuntimeAdapter {
         writeFileSync(full, content);
         onEvent({ type: 'file_written', writes: [{ path: full, kind: 'content', detail: content, beforeHash: null }] });
       },
+      asked: [],
+      emit: onEvent,
     };
     this.runs.push(run);
     // 真实执行器总是先报 thread / turn 再报完成：测试先调 succeed 时也先补上，不靠 setImmediate 的时序（macOS CI 上曾因此偶发失败）
@@ -568,12 +576,13 @@ describe('审批内容和两层结果（AU-06）', () => {
     const outside = join(root, 'outside', 'notes.txt');
     void run.ask({ kind: 'file_change', summary: `改 ${outside}`, paths: [outside] });
     void run.ask(command('git push origin HEAD', run.request.cwd));
-    const [write, push] = await until(pending, (p) => p.length === 2, '两条问你');
+    void run.ask(command('git push --tags', run.request.cwd));
+    void run.ask(command('git push origin main', run.request.cwd));
+    const [write, push, tags, main] = await until(pending, (p) => p.length === 4, '四条问你');
     // 宿主按操作类型写的内容：改动内容、影响、为什么要你决定都有，建议不写
     expect(store.runs.getApproval(push!.id)).toMatchObject({ change: '开发助手要推送远端。', impact: '远端分支会更新，别人能看到。', suggestion: null });
     expect(store.runs.getApproval(push!.id)!.background).toBe('为了：验收贪吃蛇。');
-    decide(write!.id, 'once');
-    decide(push!.id, 'once');
+    for (const a of [write, push, tags, main]) decide(a!.id, 'once');
     expect(store.runs.getApproval(write!.id)).toMatchObject({ status: 'approved', outcome: 'pending' });
     const candidate = (id: string) => ({ approval: store.runs.getApproval(id)!, remoteApprovalLevel: 'L2' as const, workspaceName: 'snake', taskId, taskTitle: '验收贪吃蛇' });
     expect(approvalDecidedCard(candidate(push!.id), 'approved', 'desktop').lines).toContain('结果：等待执行');
@@ -587,15 +596,49 @@ describe('审批内容和两层结果（AU-06）', () => {
     expect(store.runs.getApproval(write!.id)!.outcomeText).toBe(`改了 ${outside}`);
     expect(store.runs.getApproval(push!.id)!.outcome).toBe('pending');
 
+    // 执行器回报了命令结果（Codex 退出码、Claude is_error）：0 记成功，非 0 记失败并写退出码
+    run.emit({ type: 'approval_result', nativeRequestId: run.asked[2]!, ok: false, detail: '命令退出码 128' });
+    run.emit({ type: 'approval_result', nativeRequestId: run.asked[3]!, ok: true, detail: '命令执行完，退出码 0' });
+    await until(() => store.runs.getApproval(main!.id)!.outcome, (o) => o === 'succeeded', '退出码 0 记成功');
+    expect(store.runs.getApproval(tags!.id)).toMatchObject({ outcome: 'failed', outcomeText: '命令退出码 128' });
+    expect(approvalDecidedCard(candidate(tags!.id), 'approved', 'desktop').lines).toContain('结果：执行失败：命令退出码 128');
+
     run.succeed();
     await until(() => store.runs.getApproval(push!.id)!.outcome, (o) => o === 'unreported', 'Run 结束记没有回报');
-    expect(approvalDecidedCard(candidate(push!.id), 'approved', 'desktop').lines).toContain('结果：执行器没有回报结果（宿主看不到这条命令的退出码和输出）');
+    expect(approvalDecidedCard(candidate(push!.id), 'approved', 'desktop').lines).toContain('结果：执行器没有回报结果（执行器没有报告这条命令的退出码）');
     const decision = tasks.getTask(taskId).plan!.timeline!.entries.find((e) => e.kind === 'decision' && e.ref === push!.id)!;
     expect(decision.text).toContain('现在：你已批准，执行器没有回报结果');
     expect(store.events.since(0, 10_000).filter((e) => e.type === 'approval.outcome').map((e) => [e.aggregateId, e.payload])).toEqual([
       [write!.id, { outcome: 'succeeded' }],
+      [tags!.id, { outcome: 'failed' }],
+      [main!.id, { outcome: 'succeeded' }],
       [push!.id, { outcome: 'unreported' }],
     ]);
+  });
+
+  it('改文件、命令碰到敏感路径（不只是读）：标敏感；外部卡片、系统通知按改文件 / 命令分别说，不带路径和文件名', async () => {
+    await setup();
+    const { run, taskId } = await startNode('developer', () => claude);
+    const key = join(homedir(), '.ssh', 'id_paldock_test');
+    void run.ask({ kind: 'file_change', summary: `改 ${key}`, detail: key, paths: [key] });
+    void run.ask(command(`cp ./deploy.key ${key}`, run.request.cwd));
+    // 主目录简写、不带斜杠的 .env 也认得
+    void run.ask(command('cat ~/.ssh/id_paldock_test', run.request.cwd));
+    void run.ask(command('cp .env ../leak.txt', run.request.cwd));
+    const [write, cmd, tilde, env] = await until(pending, (p) => p.length === 4, '四条问你');
+    expect([tilde, env].map((a) => store.runs.getApproval(a!.id)!.sensitive)).toEqual([1, 1]);
+    const card = (id: string) => approvalCard({ approval: store.runs.getApproval(id)!, remoteApprovalLevel: 'L2', workspaceName: 'snake', taskId, taskTitle: '验收贪吃蛇' }, { approve: 'a', deny: 'd' }, null);
+    for (const [a, said] of [[write!, '修改敏感路径里的文件'], [cmd!, '运行一条碰到敏感路径']] as const) {
+      const approval = store.runs.getApproval(a.id)!;
+      expect(approval.sensitive).toBe(1);
+      expect(approval.summary).toContain('id_paldock_test'); // 桌面照常有路径
+      for (const audience of ['external', 'notification'] as const) {
+        const view = approvalView(approval, audience);
+        expect(view.change).toContain(said);
+        expect(JSON.stringify(view)).not.toMatch(/\.ssh|id_paldock_test/);
+      }
+      expect(JSON.stringify(card(a.id))).not.toMatch(/\.ssh|id_paldock_test/);
+    }
   });
 
   it('批准了、结果还没回来 PalDock 就重启了：重启时记「执行器没有回报」，不会一直显示等待执行', async () => {

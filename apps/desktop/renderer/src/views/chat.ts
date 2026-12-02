@@ -209,6 +209,8 @@ export async function chatView(route: { workspaceId: string | undefined; session
   if (!old || old.scrollHeight - old.scrollTop - old.clientHeight <= 80) requestAnimationFrame(() => element.querySelector('.messages')?.scrollTo({ top: Number.MAX_SAFE_INTEGER }));
   const ids = new Set([
     ...detail.plans.flatMap((p) => [p.plan.id, p.plan.taskId, ...p.nodes.flatMap((n) => (n.subtask ? [n.subtask.id] : []))]),
+    // 计划卡片和团队动态里的审批：结果回来（approval.outcome）时跟着重画
+    ...detail.plans.flatMap((p) => p.nodes.flatMap((n) => n.runs.flatMap((r) => r.approvals.map((a) => a.id)))),
     ...detail.gitOps.map((op) => op.id),
     ...detail.questions.map((q) => q.id),
     ...detail.questions.flatMap((q) => q.items.map((i) => i.ref)),

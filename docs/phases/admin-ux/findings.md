@@ -191,3 +191,31 @@ sent 是每轮实际发出去的整段，基本去不了重；角色说明按哈
 - 所有页面超时 0 次。「由事件重画画出」的次数：表里没有注明，按脚本的写法就是 0 次（下一版脚本为 0 时也写出来）。
 - 项目页：冷启动 91 ms，清缓存后 108 ms，有缓存 12 ms。最慢的请求仍是 agent.models（模拟不回时 20073 ms，真实冷读 6021 ms）；切页和停留期间最慢的是 attention.list，16 ms。事件循环最长阻塞 34 ms。
 - 上次「待我处理」14 次里有 1 次没量到，这次没再出现。之前给的解释（切页那次被事件重画顶掉）仍然只是推断，没有被证实。
+
+## 2026-12-02 AU-06 返工：命令审批的结果从哪来（只读源码和模拟器，没用真额度）
+
+**Codex（app-server）**
+- 命令审批请求 `item/commandExecution/requestApproval` 带 `itemId`，就是那条命令条目的 ID。
+- 命令条目 `commandExecution` 在 `item/completed` 里带 `status`（completed / failed / declined）和 `exitCode`（可能为空）。
+- 依据：npm 上 Codex 0.173.0 linux-x64 包里的可执行文件，用字符串检索找到 `CommandExecutionItem`、`CommandExecutionRequestApprovalParams`、`exitCode`、`aggregatedOutput` 这些字段名。另外参考了对 app-server v2 协议的了解。**没有实际运行 Codex**（离线导出 schema 的那一步在这里被拦了），所以字段的确切形状没有用真实输出核对过。
+- 接法：适配器记下「条目 ID → 审批请求」，条目完成时：
+  - 有退出码：0 记成功，非 0 记失败，写「命令退出码 N」；
+  - 被拒绝、或者没有退出码：不回报，Run 结束时照旧记「没有回报」。
+- 模拟 app-server 也按这个形状发了条目完成。
+
+**Claude Code（stream-json）**
+- 权限请求 `can_use_tool` 带 `tool_use_id`。
+- 工具执行完，stdout 上的 `user` 消息里有 `tool_result` 块，带 `tool_use_id` 和 `is_error`。Bash 失败时 `is_error` 为真，内容里写「Exit code N」。
+- 依据：对 SDK 控制协议的了解，加上 PalDock 现有的会话记录解析（记录里本来就有 tool_result 块）。**同样没有用真实 CLI 核对**。如果真实的请求不带 `tool_use_id`，就对不上，照旧落到「没有回报」，不会记错。
+- 接法：
+  - 没报错：记成功，写「执行完了，没有报错」；
+  - 报错：记失败，能取到退出码就写「命令退出码 N」，取不到就写「执行器报告这一步出错了」；
+  - 内容原文可能带路径，不往外带。
+
+**仍然是「没有回报」的**
+- 权限扩展。
+- 执行器没给结果的命令。
+- 结果到之前 Run 就结束了的命令。
+- 服务重启时还在等结果的命令。
+
+**待在 Willem 电脑上核对**：真实的 Codex 和 Claude 各批一条会成功的命令、一条会失败的命令，看结果是不是「执行成功」和「执行失败：命令退出码 N」。如果还是「没有回报」，说明字段对不上。

@@ -188,3 +188,24 @@ export function turnCheckFromTranscript(lines: readonly string[], turnId: string
   }
   return { status: 'in_progress' };
 }
+
+/**
+ * stream-json 里一条 user 消息带的工具结果（AU-06 结果层）：tool_result 块的 tool_use_id 和 is_error。
+ * Bash 失败时内容里写「Exit code N」，取出退出码；内容本身可能带路径，不往外带。
+ */
+export interface ToolResult {
+  toolUseId: string;
+  ok: boolean;
+  detail: string;
+}
+export function toolResults(message: ClaudeMessage): ToolResult[] {
+  if (message.type !== 'user') return [];
+  return blocks(message as TranscriptEntry).flatMap((b): ToolResult[] => {
+    const block = b as Block & { tool_use_id?: unknown; is_error?: unknown; content?: unknown };
+    if (block.type !== 'tool_result' || typeof block.tool_use_id !== 'string') return [];
+    if (block.is_error !== true) return [{ toolUseId: block.tool_use_id, ok: true, detail: '执行完了，没有报错' }];
+    const text = textOf({ message: { content: block.content } });
+    const code = /Exit code (-?\d+)/.exec(text)?.[1];
+    return [{ toolUseId: block.tool_use_id, ok: false, detail: code ? `命令退出码 ${code}` : '执行器报告这一步出错了' }];
+  });
+}

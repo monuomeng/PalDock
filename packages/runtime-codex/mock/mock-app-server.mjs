@@ -163,6 +163,11 @@ async function runTurn(thread, turn, text) {
     });
     const { result } = await response;
     if (result?.decision === 'accept') writeFileSync(join(thread.cwd, 'installed.txt'), 'installed\n');
+    // 命令条目完成：带状态和退出码（0.166+ 的 commandExecution 条目；[mock:command-fail] 时退出码 1）
+    const failed = text.includes('[mock:command-fail]');
+    const status = result?.decision === 'accept' ? (failed ? 'failed' : 'completed') : 'declined';
+    const exitCode = result?.decision === 'accept' ? (failed ? 1 : 0) : null;
+    notify('item/completed', { ...base, item: { type: 'commandExecution', id: 'cmd', command: 'pnpm install', cwd: thread.cwd, status, exitCode, aggregatedOutput: '' } });
     await say(result?.decision === 'accept' ? '已安装。' : '命令被拒绝。');
   }
   if (text.includes('[mock:permissions]')) {

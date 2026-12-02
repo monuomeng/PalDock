@@ -36,12 +36,27 @@ export function absoluteOf(path: string, cwd: string, resolve: (base: string, pa
   return resolve(cwd, msys(stripLong(path.trim())));
 }
 
+/** 命令里的词按 PATH_TOKEN 的分隔符切开；参数开关（-x）和网址不算。 */
+const isWord = (token: string) => !!token && !token.includes('://') && !/^-/.test(token);
+
 /** 命令里提到的路径（相对的按 cwd 解析），去掉网址。 */
 export function commandPaths(command: string, cwd: string, resolve: (base: string, path: string) => string): string[] {
   return [...command.matchAll(PATH_TOKEN)]
     .map((m) => m[0])
-    .filter((token) => token && !token.includes('://') && !/^-/.test(token))
+    .filter(isWord)
     .map((token) => absoluteOf(token, cwd, resolve));
+}
+
+/** 命令里的主目录写法（~、$HOME、%USERPROFILE%、$env:USERPROFILE）换成 home。 */
+export const expandHome = (word: string, home: string): string => word.replace(/^(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|\$env:USERPROFILE)(?=$|[\\/])/i, () => home);
+
+/**
+ * 命令里所有可能是路径的词（不要求带斜杠：`cat .env` 里的 .env 也算），主目录写法展开后按 cwd 解析、去重。
+ * 用来判断命令碰没碰敏感路径（AU-06）：引号里的说明文字也会被当成路径，宁可多问。
+ */
+export function commandWords(command: string, cwd: string, home: string, resolve: (base: string, path: string) => string): string[] {
+  const words = command.split(/[\s'"`;|&<>(),=]+/).filter(isWord);
+  return [...new Set(words.map((w) => absoluteOf(expandHome(w, home), cwd, resolve)))];
 }
 
 /**

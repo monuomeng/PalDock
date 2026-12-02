@@ -12,7 +12,7 @@ import type {
 } from '@paldock/contracts';
 import { codexVersion, commandEnv, meetsMinimum, MIN_CODEX_VERSION, resolveCodexCommand } from './discover.js';
 import { JsonRpcStdioClient, RpcError, type RpcHandlers } from './json-rpc.js';
-import { approvalResponse, CodexUsageMeter, finalTurnEvent, toApprovalRequest, toTurnCheck, type CodexTurn } from './event-mapping.js';
+import { approvalResponse, CodexUsageMeter, commandResult, finalTurnEvent, toApprovalRequest, toTurnCheck, type CodexTurn } from './event-mapping.js';
 
 export interface CodexAdapterOptions {
   /** 设置里填写的 codex 可执行文件或 .js 入口；为空时在 PATH 上查找。 */
@@ -171,6 +171,8 @@ class CodexRun implements RuntimeRun {
   private readonly fileChanges = new Map<string, string[]>();
   /** 执行器请求 ID → 回复函数。 */
   private readonly approvals = new Map<string, (decision: RuntimeApprovalDecision) => void>();
+  /** 命令审批请求带的条目 ID → 审批请求 ID：条目完成时据退出码回报结果（AU-06）。 */
+  private readonly commandItems = new Map<string, string>();
   private readonly earlyCompletions = new Map<string, CodexTurn>();
   private readonly startedWaiters: (() => void)[] = [];
   private readonly completedWaiters: (() => void)[] = [];
@@ -294,9 +296,10 @@ class CodexRun implements RuntimeRun {
       case 'item/started':
       case 'item/completed': {
         const item = params.item as
-          | { type?: string; id?: string; text?: string; status?: string; changes?: { path: string; diff?: string; kind?: { type?: string; move_path?: string | null } }[] }
+          | { type?: string; id?: string; text?: string; status?: string; exitCode?: number | null; changes?: { path: string; diff?: string; kind?: { type?: string; move_path?: string | null } }[] }
           | undefined;
         if (!item?.id || params.threadId !== this.threadId) return;
+        if (method === 'item/completed' && item.type === 'commandExecution') return this.onCommandDone(item.id, item.status, item.exitCode);
         if (item.type === 'fileChange' && item.changes) this.fileChanges.set(item.id, item.changes.map((c) => c.path));
         // 写完的文件改动：补丁作为写入证据（提交时据此决定哪些改动块默认勾选）
         if (method === 'item/completed' && item.type === 'fileChange' && item.status === 'completed' && item.changes?.length) {
@@ -311,7 +314,10 @@ class CodexRun implements RuntimeRun {
         return;
       case 'serverRequest/resolved': {
         const id = String(params.requestId);
-        if (this.approvals.delete(id)) this.emit({ type: 'approval_withdrawn', nativeRequestId: id });
+        // 还没答复就被收回的才算撤回；答复之后 Codex 也会发这条，那时命令还要跑，条目对应要留着等结果
+        if (!this.approvals.delete(id)) return;
+        this.emit({ type: 'approval_withdrawn', nativeRequestId: id });
+        for (const [item, request] of this.commandItems) if (request === id) this.commandItems.delete(item);
         return;
       }
       case 'turn/completed': {
@@ -330,8 +336,19 @@ class CodexRun implements RuntimeRun {
     void this.dispose();
   }
 
+  /** 批准过的命令执行完：有退出码才回报（0 成功，其余失败）；被拒绝、没有退出码的不回报。 */
+  private onCommandDone(itemId: string, status: string | undefined, exitCode: number | null | undefined): void {
+    const nativeRequestId = this.commandItems.get(itemId);
+    if (nativeRequestId === undefined) return;
+    this.commandItems.delete(itemId);
+    const result = commandResult(status, exitCode);
+    if (result) this.emit({ type: 'approval_result', nativeRequestId, ...result });
+  }
+
   private onServerRequest(method: string, params: unknown, nativeRequestId: string): Promise<unknown> {
     const request = toApprovalRequest(method, params, nativeRequestId, this.fileChanges);
+    const itemId = (params as { itemId?: unknown } | null)?.itemId;
+    if (request?.kind === 'command' && typeof itemId === 'string') this.commandItems.set(itemId, nativeRequestId);
     if (!request) {
       // 未识别的请求立即回错误（等同拒绝），不让执行器一直等
       this.emit({ type: 'notice', code: 'unknown_request', detail: method });

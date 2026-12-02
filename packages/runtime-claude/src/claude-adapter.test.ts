@@ -122,6 +122,14 @@ describe('Claude 适配器（模拟 CLI）', () => {
     await command.finished;
     expect(ofType(command.events, 'approval_request')[0]!.request).toMatchObject({ kind: 'command', command: 'pnpm install', reason: '安装依赖' });
     expect(existsSync(join(cwd, 'installed.txt'))).toBe(true);
+    // 批准过的工具执行完：按 tool_use_id 对回审批（AU-06）
+    const id = ofType(command.events, 'approval_request')[0]!.request.nativeRequestId;
+    expect(ofType(command.events, 'approval_result')).toEqual([{ type: 'approval_result', nativeRequestId: id, ok: true, detail: '执行完了，没有报错' }]);
+    await run?.dispose();
+
+    const failed = await runToEnd('[mock:command] [mock:command-fail]', { approve: 'allow_once' });
+    await failed.finished;
+    expect(ofType(failed.events, 'approval_result')[0]).toMatchObject({ ok: false, detail: '命令退出码 1' });
     await run?.dispose();
 
     const tool = await runToEnd('[mock:tool]', { approve: 'deny' });

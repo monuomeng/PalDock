@@ -122,6 +122,11 @@ export type RuntimeEvent =
   | { type: 'notice'; code: 'unknown_request'; detail: string }
   /** 执行器报告的写入（Codex 的 fileChange 条目）：提交时据此决定哪些改动块默认勾选。 */
   | { type: 'file_written'; writes: RuntimeWrite[] }
+  /**
+   * 批准过的命令 / 工具执行完了（AU-06 结果层）：Codex 命令条目完成时的退出码、Claude 工具结果的 is_error。
+   * 执行器没给结果（例如退出码为空）就不发，宿主照旧在 Run 结束时记「没有回报」。detail 是给人看的一句（例如「退出码 1」）。
+   */
+  | { type: 'approval_result'; nativeRequestId: string; ok: boolean; detail: string }
   | { type: 'completed'; finalMessage: string | null; usage?: RuntimeUsage }
   /** kind：报错类别，适配器给（不给时应用层按原文猜）。 */
   | { type: 'failed'; message: string; kind?: RuntimeErrorKind; usage?: RuntimeUsage }

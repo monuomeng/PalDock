@@ -77,7 +77,10 @@ function controlRequest(request) {
   send({ type: 'control_request', request_id: id, request });
   return { id, response: new Promise((resolve) => pendingControls.set(id, resolve)) };
 }
-const ask = async (tool_name, input) => (await controlRequest({ subtype: 'can_use_tool', tool_name, input }).response)?.response;
+const ask = async (tool_name, input, tool_use_id) => (await controlRequest({ subtype: 'can_use_tool', tool_name, input, ...(tool_use_id ? { tool_use_id } : {}) }).response)?.response;
+/** 工具执行完的结果（stream-json 的 user 消息里的 tool_result 块）。 */
+const toolResult = (tool_use_id, content, is_error) =>
+  send({ type: 'user', session_id: sessionId, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id, content, is_error }] } });
 
 const state = { interrupted: false, initialized: false, busy: false };
 const usage = { input_tokens: 12, output_tokens: 34, cache_read_input_tokens: 5, cache_creation_input_tokens: 6 };
@@ -146,8 +149,10 @@ async function runTurn(text, cwd) {
     if (decision?.behavior === 'allow') writeFileSync(decision.updatedInput.file_path, 'approved\n');
     final = decision?.behavior === 'allow' ? '已写入 approved.txt。' : '写入被拒绝。';
   } else if (text.includes('[mock:command]')) {
-    const decision = await ask('Bash', { command: 'pnpm install', description: '安装依赖' });
+    const decision = await ask('Bash', { command: 'pnpm install', description: '安装依赖' }, 'toolu_mock_cmd');
     if (decision?.behavior === 'allow') writeFileSync(join(cwd, 'installed.txt'), 'ok\n');
+    // [mock:command-fail]：命令以退出码 1 失败（Claude Code 的 Bash 失败时 is_error 为真，内容里写 Exit code）
+    if (decision?.behavior === 'allow') toolResult('toolu_mock_cmd', text.includes('[mock:command-fail]') ? 'Exit code 1\nERR_PNPM_FETCH_404' : 'done', text.includes('[mock:command-fail]'));
     final = decision?.behavior === 'allow' ? '依赖已安装。' : '命令被拒绝。';
   } else if (text.includes('[mock:tool]')) {
     const decision = await ask('WebFetch', { url: 'https://example.com' });

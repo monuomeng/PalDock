@@ -131,8 +131,17 @@ export interface ApprovalView {
   trimmed: boolean;
 }
 
-/** 敏感路径（凭据、密钥之类）的读取：对象、理由和路径只在桌面显示。grantOp 那条兼顾 040 之前按授权判成读敏感、sensitive 没标上的审批。 */
+/** 碰到敏感路径（凭据、密钥之类）的审批：对象、理由和路径只在桌面显示。grantOp 那条兼顾 040 之前按授权判成读敏感、sensitive 没标上的审批。 */
 const isSensitiveApproval = (a: Pick<ApprovalRecord, 'sensitive' | 'grantOp'>): boolean => !!a.sensitive || a.grantOp === 'read_sensitive';
+
+/** 裁剪后的一句话按读、改文件、命令分开说（不带路径）。 */
+const TRIMMED_CHANGE: Record<'read' | ApprovalRecord['kind'], { change: string; impact: string }> = {
+  read: { change: '读取敏感路径（凭据、密钥之类）：需到桌面确认', impact: '助手会看到凭据或密钥。' },
+  file_change: { change: '修改敏感路径里的文件（凭据、密钥之类）：需到桌面确认', impact: '助手会改动凭据或密钥文件。' },
+  command: { change: '运行一条碰到敏感路径（凭据、密钥之类）的命令：需到桌面确认', impact: '命令会读或改凭据、密钥。' },
+  permissions: { change: '扩展权限，涉及敏感路径（凭据、密钥之类）：需到桌面确认', impact: '助手会能碰到凭据或密钥。' },
+  other: { change: '一项涉及敏感路径（凭据、密钥之类）的请求：需到桌面确认', impact: '可能碰到凭据或密钥。' },
+};
 
 /**
  * 一条审批按渠道该显示的内容。先裁剪再生成：敏感路径的审批在外部卡片和系统通知里只写「需到桌面确认」，
@@ -141,15 +150,16 @@ const isSensitiveApproval = (a: Pick<ApprovalRecord, 'sensitive' | 'grantOp'>): 
 export function approvalView(a: ApprovalRecord, audience: ApprovalAudience): ApprovalView {
   if (audience !== 'desktop' && isSensitiveApproval(a)) {
     const outcome = a.outcome ? TRIMMED_OUTCOME[a.outcome]! : null;
+    const trimmed = TRIMMED_CHANGE[a.access === 'read' || a.grantOp === 'read_sensitive' ? 'read' : a.kind];
     return {
       status: outcome ? `${VIA_WHO[a.decidedVia ?? ''] ?? ''}已批准，${outcome}` : approvalStatusText(a),
       outcome,
       background: null,
-      change: '读取敏感路径（凭据、密钥之类）：需到桌面确认',
+      change: trimmed.change,
       raw: null,
-      impact: '助手会看到凭据或密钥。',
+      impact: trimmed.impact,
       reason: null,
-      askWhy: '敏感路径只能在电脑上由你批。',
+      askWhy: '涉及敏感路径，详情只在电脑上显示。',
       suggestion: null,
       trimmed: true,
     };

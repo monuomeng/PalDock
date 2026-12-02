@@ -18,7 +18,7 @@ import { RuntimeError, runtimeErrorKind, type RuntimeErrorKind } from '@paldock/
 import { killProcessTree, readFrames, writeFrame } from '@paldock/platform';
 import { questionResponse, questionsOf } from './ask-user.js';
 import { claudeLoggedIn, claudeVersion, commandEnv, meetsMinimum, MIN_CLAUDE_VERSION, resolveClaudeCommand, type ClaudeCommand } from './discover.js';
-import { permissionResponse, resultEvent, toApprovalRequest, turnCheckFromTranscript, type ClaudeMessage } from './event-mapping.js';
+import { permissionResponse, resultEvent, toApprovalRequest, toolResults, turnCheckFromTranscript, type ClaudeMessage } from './event-mapping.js';
 
 const CLAUDE_MODEL_ALIASES = [
   ['opus', 'Opus（最新版）'],
@@ -167,6 +167,8 @@ class ClaudeRun implements RuntimeRun {
   private init: { resolve: () => void; reject: (error: Error) => void } | undefined;
   /** 执行器请求 ID → 回复函数。 */
   private readonly approvals = new Map<string, (decision: RuntimeApprovalDecision) => void>();
+  /** 审批过的工具调用 ID → 审批请求 ID：之后的工具结果据此回报（AU-06）。 */
+  private readonly toolUses = new Map<string, string>();
   private readonly completedWaiters: (() => void)[] = [];
 
   constructor(
@@ -280,11 +282,22 @@ class ClaudeRun implements RuntimeRun {
         }
         return;
       }
+      case 'user':
+        // 批准过的工具执行完了：按 tool_use_id 对回审批，回报成功 / 失败
+        for (const r of toolResults(message)) {
+          const nativeRequestId = this.toolUses.get(r.toolUseId);
+          if (nativeRequestId === undefined) continue;
+          this.toolUses.delete(r.toolUseId);
+          this.emit({ type: 'approval_result', nativeRequestId, ok: r.ok, detail: r.detail });
+        }
+        return;
       case 'control_request':
         return this.onControlRequest(String(message.request_id), message.request as ControlRequest | undefined);
       case 'control_cancel_request': {
         const id = String(message.request_id);
-        if (this.approvals.delete(id)) this.emit({ type: 'approval_withdrawn', nativeRequestId: id });
+        if (!this.approvals.delete(id)) return;
+        this.emit({ type: 'approval_withdrawn', nativeRequestId: id });
+        for (const [toolUse, request] of this.toolUses) if (request === id) this.toolUses.delete(toolUse);
         return;
       }
       case 'result':
@@ -326,6 +339,7 @@ class ClaudeRun implements RuntimeRun {
       return;
     }
     const approval = toApprovalRequest(request.tool_name ?? 'unknown', input, requestId, this.cwd);
+    if (request.tool_use_id) this.toolUses.set(request.tool_use_id, requestId);
     this.approvals.set(requestId, (decision) =>
       this.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response: permissionResponse(decision, input) } }),
     );
@@ -373,6 +387,8 @@ class ClaudeRun implements RuntimeRun {
 
 interface ControlRequest {
   subtype?: string;
+  /** 这次工具调用的 ID：之后的 tool_result 用它对上（AU-06 结果层）。 */
+  tool_use_id?: string;
   tool_name?: string;
   input?: Record<string, unknown>;
 }

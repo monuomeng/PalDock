@@ -113,7 +113,8 @@ function planTaskView(detail: TaskDetail, error: HTMLElement, act: Act): Rendere
     cancel,
   );
   // 节点的 Run 也算：叫停后的退出核实（run.exit_checked）要刷新「正在停止 / 待核实」
-  const ids = new Set([task.id, ...(plan ? [plan.plan.id, ...plan.nodes.flatMap((n) => (n.subtask ? [n.subtask.id, ...n.runs.map((r) => r.run.id)] : []))] : [])]);
+  // 节点的执行和审批都算：审批结果回来（approval.outcome，聚合是审批本身）时跟着重画
+  const ids = new Set([task.id, ...(plan ? [plan.plan.id, ...plan.nodes.flatMap((n) => (n.subtask ? [n.subtask.id, ...n.runs.flatMap((r) => [r.run.id, ...r.approvals.map((a) => a.id)])] : []))] : [])]);
   return { element, ids };
 }
 

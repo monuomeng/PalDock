@@ -2,6 +2,7 @@ import type { ApprovalRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, codeBlock, h } from '../dom.js';
 import { APPROVAL_LABEL, RISK_LABEL, time } from '../format.js';
+import { approvalOutcomeText } from '../shared-approval-content.js';
 
 /** 操作失败时把错误显示在页面上（例如版本冲突：别处已处理）。 */
 export type Act = (action: () => Promise<unknown>) => () => Promise<void>;
@@ -27,6 +28,9 @@ export function approvalView(approval: ApprovalRecord, act: Act): HTMLElement {
   const reason = approval.reason ? h('p', { class: 'hint' }, '执行器说：', ...autoCode(approval.reason)) : null;
   const routed = approval.routedAt ? h('p', { class: 'hint' }, '协调助手转给你：', ...autoCode(approval.routeReason ?? '它没有给出决定')) : null;
   const decided = pending ? null : decidedLine(approval);
+  // 决定之后的结果（AU-06）：等待执行 / 执行成功 / 失败（原因）/ 执行器没有回报
+  const outcome = approvalOutcomeText(approval);
+  const now = outcome ? h('p', { class: 'hint' }, `结果：${outcome}`) : null;
   return h(
     'section',
     { class: `approval risk-${approval.riskLevel} ${pending ? 'pending' : 'decided'}`, 'aria-label': `审批：${approval.summary}`, id: `approval-${approval.id}`, 'data-e2e': 'approval', 'data-status': approval.status },
@@ -35,6 +39,7 @@ export function approvalView(approval: ApprovalRecord, act: Act): HTMLElement {
     reason,
     routed,
     decided,
+    now,
     detail,
     pending ? h('p', { class: 'hint' }, `过期时间：${time(approval.expiresAt)}（过期即自动拒绝）`) : null,
     pending && approval.sensitive ? h('p', { class: 'hint' }, '敏感路径（凭据、密钥、.env 之类）：只能由你批准，协调助手不能批。') : null,

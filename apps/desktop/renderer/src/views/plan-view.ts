@@ -2,6 +2,7 @@ import type { PlanDetail, PlanNodeView, PlanPreflightRecord, PlanRecord } from '
 import { call } from '../api.js';
 import { autoCode, h, scrollTable } from '../dom.js';
 import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, PREFLIGHT_PROBLEM, RUN_LABEL, SHARED_OVERRIDE, VIA_LABEL, bindingText, isUnmetClosed, nodeLabel, statusClass, outsideWritesText, duration, time } from '../format.js';
+import { approvalOutcomeText } from '../shared-approval-content.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
 import { headline } from '../shared-reason-text.js';
@@ -201,7 +202,7 @@ function runsRow({ node, runs }: PlanNodeView, act: Act): HTMLElement {
                           { id: `plan-approval-${a.id}` },
                           `#${a.id} · `,
                           ...autoCode(a.summary),
-                          ` · ${APPROVAL_LABEL[a.status]}${a.decidedAt ? ` · ${time(a.decidedAt)}` : ''}${a.decisionNote ? ` · 依据：${a.decisionNote}` : ''}`,
+                          ` · ${APPROVAL_LABEL[a.status]}${approvalOutcomeText(a) ? `，${approvalOutcomeText(a)}` : ''}${a.decidedAt ? ` · ${time(a.decidedAt)}` : ''}${a.decisionNote ? ` · 依据：${a.decisionNote}` : ''}`,
                         ),
                       ),
                     ),

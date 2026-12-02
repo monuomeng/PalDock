@@ -61,6 +61,9 @@ describe('审批内容（AU-06）', () => {
     expect(everything(approvalView(done, 'external'))).not.toContain('credentials');
     expect(approvalView(done, 'external').status).toBe('你已批准，执行成功（详情需到桌面查看）');
     expect(approvalView({ ...done, outcome: 'failed', outcomeText: '权限不足' }, 'external').outcome).toBe('执行失败（原因需到桌面查看）');
+    // 改文件、命令碰到敏感路径：分别说，不写成「读取」
+    expect(approvalView(approval({ kind: 'file_change', access: null }), 'external').change).toBe('修改敏感路径里的文件（凭据、密钥之类）：需到桌面确认');
+    expect(approvalView(approval({ kind: 'command', access: null }), 'notification').change).toBe('运行一条碰到敏感路径（凭据、密钥之类）的命令：需到桌面确认');
     // 按授权判成读敏感路径的（sensitive 标记之外）同样裁剪
     expect(approvalView(approval({ sensitive: 0, grantOp: 'read_sensitive' }), 'external').trimmed).toBe(true);
   });

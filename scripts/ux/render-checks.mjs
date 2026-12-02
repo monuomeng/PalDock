@@ -106,9 +106,22 @@ const fastCaught = await page.waitForFunction(() => document.getElementById('con
 check('慢页还在取数据时，已画好的快页关心的事件照常重画', fastCaught);
 await page.waitForTimeout(2600);
 await page.evaluate(() => localStorage.removeItem('preview.delay'));
-await page.evaluate(() => localStorage.removeItem('preview.delay'));
-await page.evaluate(() => localStorage.removeItem('preview.delay'));
-await page.evaluate(() => localStorage.removeItem('preview.delay'));
+
+// 审批结果回来（AU-06 approval.outcome，聚合是审批本身）：主对话的计划卡片和任务详情都跟着重画，写出结果
+const outcomeRedrawn = async (hash, fixture) => {
+  await go(hash);
+  await page.waitForSelector('#content [id^="plan-approval-appr_snake2"]', { state: 'attached', timeout: 5000 });
+  await page.evaluate((key) => {
+    const f = window.paldock.__f;
+    const settle = (a) => (a.id === 'appr_snake2' ? { ...a, status: 'approved', decidedVia: 'desktop', outcome: 'failed', outcomeText: `命令退出码 7（${key}）` } : a);
+    const plans = key === 'chat.get' ? f[key].plans : [f[key].plan];
+    for (const p of plans) for (const n of p.nodes) n.runs = n.runs.map((r) => ({ ...r, approvals: r.approvals.map(settle) }));
+    window.__previewEvent({ type: 'approval.outcome', aggregateId: 'appr_snake2', payload: { outcome: 'failed' } });
+  }, fixture);
+  return page.waitForFunction((key) => document.getElementById('content')?.textContent?.includes(`执行失败：命令退出码 7（${key}）`), fixture, { timeout: 3000 }).then(() => true, () => false);
+};
+check('审批结果回来：主对话的计划卡片重画出结果', await outcomeRedrawn('#/chat?session=s1', 'chat.get'));
+check('审批结果回来：任务详情重画出结果', await outcomeRedrawn(`#/task/${taskId}`, 'task.get'));
 
 server.close();
 

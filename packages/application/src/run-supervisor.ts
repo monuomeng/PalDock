@@ -53,6 +53,7 @@ import {
   scopeBrief,
   scopeFingerprint,
   isAutoApproved, isGitWrite, isSensitivePath, outOfScope, P1_DEFAULTS,
+  commandWords,
   protectedWriteHit,
   readOnlyCheck,
   readOnlyPaths,
@@ -206,7 +207,9 @@ interface LiveRun {
   outsideWrites?: string[];
   /** 改文件审批要写的路径（AU-06）：执行器报告的写入把这些都写到了，这条审批才记成功。 */
   fileApprovals?: Map<string, { keys: string[]; paths: readonly string[] }>;
-  /** 这一轮执行器报告写过的路径（同上，按 pathKey 归一）。 */
+  /** 执行器请求 ID → 审批 ID：执行器回报命令 / 工具结果时对回审批（AU-06）。 */
+  askedBy?: Map<string, string>;
+  /** 这一轮执行器报告写过的路径（改文件审批对结果用，按 pathKey 归一）。 */
   written?: Set<string>;
   /** 计划节点和审阅的 Run 占用的角色会话（P1 / P2 单子任务和协调助手没有）。 */
   lease: RoleSessionLease | undefined;
@@ -234,7 +237,7 @@ const pathKey = (cwd: string, path: string): string => {
 
 /** Run 结束时批准过、但没收到结果的审批写什么。 */
 const UNREPORTED: Record<ApprovalKind, string> = {
-  command: '宿主看不到这条命令的退出码和输出',
+  command: '执行器没有报告这条命令的退出码',
   file_change: '执行器没有报告写了哪些文件',
   permissions: '权限按请求给了这一轮，执行器没有报告用它做了什么',
   other: '执行器没有报告结果',
@@ -1186,6 +1189,8 @@ export class RunSupervisor {
           this.recordWrites(live, event.writes);
           return this.settleWritten(live, event.writes.map((w) => w.path));
         }));
+      case 'approval_result':
+        return this.publish(this.settleResult(live, event.nativeRequestId, event.ok, event.detail));
       case 'user_question':
         return this.onUserQuestion(live, event.nativeRequestId, event.questions);
       case 'approval_withdrawn':
@@ -1349,6 +1354,9 @@ export class RunSupervisor {
     const now = Date.now();
     if (!live.approvalGroup || now - live.approvalGroup.at > this.limits.approvalGroupMs) live.approvalGroup = { id: `grp_${randomUUID()}`, at: now };
     const riskLevel = read ? (read === 'sensitive' ? 'high' : 'medium') : riskOf(request, live.worktree ?? '');
+    // 外部渠道据此不露路径：读敏感路径（含按授权判成的），改文件、命令碰到敏感路径的也算；敏感的只能你批，不交协调助手
+    const sensitive = read === 'sensitive' || grant?.op === 'read_sensitive' || this.touchesSensitive(live, request);
+    const toCoordinator = !sensitive && (read === 'coordinator' || !!grant?.toCoordinator);
     // 审批内容（AU-06）：按授权问的用授权的说明；其余宿主按请求类型写，背景取任务目标 + 执行器原话
     const content =
       grant?.content ??
@@ -1372,23 +1380,36 @@ export class RunSupervisor {
       nativeRequestId: request.nativeRequestId,
       ttlMs: this.limits.approvalTtlMs,
       access: read ? 'read' : null,
-      // 按授权判成读敏感路径的也算（外部渠道据此不露路径）
-      sensitive: read === 'sensitive' || grant?.op === 'read_sensitive',
+      sensitive,
       groupId: live.approvalGroup.id,
-      routedTo: read === 'coordinator' || grant?.toCoordinator ? 'coordinator' : null,
+      routedTo: toCoordinator ? 'coordinator' : null,
       ...(grant ? { grantOp: grant.op, fingerprint: grant.fingerprint, purpose: grant.purpose } : {}),
       ...(request.reason ? { reason: request.reason } : {}),
       content,
     });
     live.approvals.set(change.record.id, request.nativeRequestId);
+    (live.askedBy ??= new Map()).set(request.nativeRequestId, change.record.id);
     if (request.kind === 'file_change' && request.paths?.length) {
       const cwd = request.cwd ?? live.worktree ?? '';
       (live.fileApprovals ??= new Map()).set(change.record.id, { keys: request.paths.map((p) => pathKey(cwd, p)), paths: request.paths });
     }
-    if (read === 'coordinator' || grant?.toCoordinator) this.coordinatorDeadline(change.record.id);
+    if (toCoordinator) this.coordinatorDeadline(change.record.id);
     // 审批请求可能先于 turn 事件到达（Run 仍是 starting），先进入 running
     const started = live.run.status === 'starting' ? this.runTo(live, 'running') : [];
     this.publish([...change.events, ...started, ...this.runTo(live, 'waiting_approval')]);
+  }
+
+  /**
+   * 改文件的路径、权限扩展要的读写范围、命令里提到的词有没有敏感的（AU-06）。
+   * 命令按词判（commandWords：带不带斜杠都算，~ 和 $HOME 换成主目录）。
+   */
+  private touchesSensitive(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+    const cwd = request.cwd ?? live.worktree ?? '';
+    const paths =
+      request.kind === 'command'
+        ? commandWords(request.command ?? '', cwd, homedir(), resolve)
+        : (request.kind === 'file_change' ? (request.paths ?? []) : [...(request.fileSystem?.read ?? []), ...(request.fileSystem?.write ?? [])]).map((p) => resolve(cwd, p));
+    return paths.some((p) => this.sensitive(p));
   }
 
   /** 敏感路径（家目录下的凭据、PalDock 数据目录等），按原路径和真实路径（跟随链接）各判一次。 */
@@ -1528,6 +1549,14 @@ export class RunSupervisor {
       asked.delete(a.id);
       return runs.settleApproval(a.id, 'succeeded', `改了 ${listOf(want.paths)}`)?.events ?? [];
     });
+  }
+
+  /** 执行器回报了批准过的命令 / 工具的结果（Codex 退出码、Claude is_error）：0 / 没报错记成功，其余记失败并写退出码。 */
+  private settleResult(live: LiveRun, nativeRequestId: string, ok: boolean, detail: string): PersistentEvent[] {
+    const approvalId = live.askedBy?.get(nativeRequestId);
+    if (!approvalId) return [];
+    live.askedBy!.delete(nativeRequestId);
+    return this.deps.store.runs.settleApproval(approvalId, ok ? 'succeeded' : 'failed', detail)?.events ?? [];
   }
 
   /** Run 结束时还没结果的，如实记「执行器没有回报」：宿主看不到命令的退出码和输出，不把「已批准」写成「已完成」。 */

@@ -253,3 +253,14 @@ function minus(a: CodexTokenBreakdown, b: CodexTokenBreakdown | undefined): Code
     outputTokens: Math.max(0, n(a.outputTokens) - n(b?.outputTokens)),
   };
 }
+
+/**
+ * 命令条目完成时的结果（AU-06）：commandExecution 条目带 status（completed / failed / declined）和 exitCode。
+ * 有退出码、或状态是 failed 才算拿到了结果；被拒绝（declined）或什么都没说时返回 null，由宿主记「没有回报」。
+ */
+export function commandResult(status: string | undefined, exitCode: number | null | undefined): { ok: boolean; detail: string } | null {
+  if (status === 'declined') return null;
+  // 没跑完（启动失败、超时、被沙箱结束）时没有退出码，但 Codex 说了失败
+  if (typeof exitCode !== 'number') return status === 'failed' ? { ok: false, detail: '命令没有跑完（执行器没给退出码）' } : null;
+  return exitCode === 0 ? { ok: true, detail: '命令执行完，退出码 0' } : { ok: false, detail: `命令退出码 ${exitCode}` };
+}

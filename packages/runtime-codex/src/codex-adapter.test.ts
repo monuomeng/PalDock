@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { RuntimeApprovalDecision, RuntimeEvent, RuntimeRun } from '@paldock/contracts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CodexAdapter } from './codex-adapter.js';
-import { approvalResponse, errorKindOfTurn, finalTurnEvent, toApprovalRequest, toTurnCheck } from './event-mapping.js';
+import { approvalResponse, commandResult, errorKindOfTurn, finalTurnEvent, toApprovalRequest, toTurnCheck } from './event-mapping.js';
 import { MOCK_APP_SERVER_PATH } from './mock-path.js';
 
 let home: string;
@@ -119,6 +119,22 @@ describe('Codex 适配器（模拟 app-server）', () => {
     });
     await finished;
     expect(existsSync(join(cwd, 'installed.txt'))).toBe(true);
+  });
+
+  it('批准过的命令执行完：按条目 ID 对回审批，退出码 0 回报成功、非 0 回报失败；被拒绝的不回报（AU-06）', async () => {
+    const ok = await runToEnd('[mock:command]', { approve: 'allow_once' });
+    await ok.finished;
+    const id = ofType(ok.events, 'approval_request')[0]!.request.nativeRequestId;
+    expect(ofType(ok.events, 'approval_result')).toEqual([{ type: 'approval_result', nativeRequestId: id, ok: true, detail: '命令执行完，退出码 0' }]);
+    const failed = await runToEnd('[mock:command] [mock:command-fail]', { approve: 'allow_once' });
+    await failed.finished;
+    expect(ofType(failed.events, 'approval_result')[0]).toMatchObject({ ok: false, detail: '命令退出码 1' });
+    const denied = await runToEnd('[mock:command]', { approve: 'deny' });
+    await denied.finished;
+    expect(ofType(denied.events, 'approval_result')).toEqual([]);
+    // 没跑完（超时、启动失败）没有退出码，但状态是 failed：照样记失败；什么都没说的不回报
+    expect(commandResult('failed', null)).toEqual({ ok: false, detail: '命令没有跑完（执行器没给退出码）' });
+    expect(commandResult('completed', null)).toBeNull();
   });
 
   it('权限扩展：你允许一次才授予它请求的权限（只限本 turn），拒绝时授予空权限', async () => {
