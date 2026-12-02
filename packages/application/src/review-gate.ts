@@ -19,6 +19,9 @@ export interface ReviewGateDeps {
 
 const REVIEWER: AgentRole = 'reviewer';
 
+/** 一次交付有没有东西：有改动（改动统计；没改动时提交号就是基线，不算）或交了交接（submit_result；只有最后一句话不算，被拒时它只是在说没做成）。 */
+const produced = (result: RunResultRecord | undefined, handoff: string | undefined): boolean => !!(result?.diffStat?.trim() || handoff?.trim());
+
 /**
  * 计划节点的验收闸门，事件驱动（与调度器一样在下一个微任务里处理，不在别人的事务里写库）：
  * - 工作 Run 的证据收好（run.result_collected）→ 越界或检查没通过交给人；否则可写角色交给审阅助手，只读角色直接通过；
@@ -67,7 +70,14 @@ export class ReviewGate {
     const task = store.tasks.getTask(subtask.taskId)!;
     // 按项目设置的隔离方式（只读角色没有改动要审）
     const writable = store.projectSettings.role(task.workspaceId, subtask.role).isolation !== 'readonly';
-    const decision = gateAfterWork({ outOfScope: result.outOfScope ?? [], checkStatus: result.checkStatus, prepareStatus: result.prepareStatus, writable });
+    const decision = gateAfterWork({
+      outOfScope: result.outOfScope ?? [],
+      checkStatus: result.checkStatus,
+      prepareStatus: result.prepareStatus,
+      writable,
+      deniedByHost: this.deniedByHost(subtask.id),
+      produced: produced(result, store.runs.getHandoff(runId)?.summary),
+    });
     switch (decision.outcome) {
       case 'human':
         return this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'check', outcome: 'human', runId, reason: decision.reason }).events);
@@ -125,6 +135,8 @@ export class ReviewGate {
       // 这次的退回已经记进去了，之前的轮数要减掉它
       previousReworks: store.runs.autoReworkCount(subtask.id) - (verdict?.decision === 'rework' ? 1 : 0),
       maxAutoReworks: this.maxAutoReworks,
+      deniedByHost: this.deniedByHost(subtask.id),
+      produced: this.workProduced(subtask.id),
     });
     const task = store.tasks.getTask(subtask.taskId)!;
     switch (decision.outcome) {
@@ -139,6 +151,23 @@ export class ReviewGate {
         this.recordDecision(task, subtask, 'review_rework', `审阅助手自动退回：${decision.reason}`);
         return this.rework(subtask, review.id, decision.reason);
     }
+  }
+
+  /** 最近一次工作 Run 有没有产出（改动或交接说明）。 */
+  private workProduced(subtaskId: string): boolean {
+    const { store } = this.deps;
+    const work = store.runs.latestRun(subtaskId);
+    return !!work && produced(store.runs.getResult(work.id), store.runs.getHandoff(work.id)?.summary);
+  }
+
+  /** 最近一次工作 Run 里被 PalDock 拒绝的操作（受保护路径），取最后一条的原因；没有时 undefined。 */
+  private deniedByHost(subtaskId: string): string | undefined {
+    const { store } = this.deps;
+    const work = store.runs.latestRun(subtaskId);
+    if (!work) return undefined;
+    const denied = store.audit.ofActor(`run:${work.id}`, 'approval.auto').filter((e) => e.result === 'deny:protected_path');
+    const last = denied.at(-1);
+    return last ? (last.target?.split(' ⟶ ').at(-1) ?? '受保护的位置') : undefined;
   }
 
   /** 没经过用户的决定记进自动处理记录单。 */

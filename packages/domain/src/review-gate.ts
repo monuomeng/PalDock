@@ -48,7 +48,23 @@ export type WorkGateOutcome = { outcome: 'human'; reason: string } | { outcome: 
  * 工作 Run 交付后的第一道关：越界或检查没通过就交给人；否则可写角色交给审阅助手，只读角色（没有改动可审）直接通过。
  * 未配置检查命令不算失败；准备命令（安装依赖等）失败和检查失败一样交给人。
  */
-export function gateAfterWork(input: { outOfScope: readonly string[]; checkStatus: CheckStatus; prepareStatus?: CheckStatus | null; writable: boolean }): WorkGateOutcome {
+/** 被 PalDock 拒绝后可以怎么做（2026-12-02 第 2 组实测：缺的文件没提交进仓库，任务工作树里没有，只能去动主仓库）。 */
+export const DENIED_OPTIONS = '可以把需要的文件提交进仓库后让它重试、把项目改成共享当前分支，或者放弃这一步';
+
+export function gateAfterWork(input: {
+  outOfScope: readonly string[];
+  checkStatus: CheckStatus;
+  prepareStatus?: CheckStatus | null;
+  writable: boolean;
+  /** 这一轮被 PalDock 拒绝的操作（受保护路径等），最后一条的原因。 */
+  deniedByHost?: string | undefined;
+  /** 这一轮有没有产出：有改动或写了交接说明。 */
+  produced?: boolean;
+}): WorkGateOutcome {
+  // 被拒了又什么都没交：审了也只能退回重做，重做还是被拒（实测空转 5 次），直接交给人
+  if (input.deniedByHost && input.produced === false) {
+    return { outcome: 'human', reason: `这一步被 PalDock 拒绝了，没有产出：${input.deniedByHost}。${DENIED_OPTIONS}` };
+  }
   const problems: string[] = [];
   if (input.outOfScope.length > 0) {
     const shown = input.outOfScope.slice(0, 5).join('、');
@@ -63,6 +79,9 @@ export function gateAfterWork(input: { outOfScope: readonly string[]; checkStatu
   return input.writable ? { outcome: 'review' } : { outcome: 'passed' };
 }
 
+/** 审阅意见里「要你来定」的说法：权限、授权、审批、工作目录或写入范围的配置、用户决定、不得绕过拒绝。 */
+const NEEDS_USER = /(权限|授权|审批|需要用户|用户决定|由用户|你来决定|工作目录.{0,6}配置|写入范围|不得绕过|不能绕过)/;
+
 export type ReviewGateOutcome = { outcome: 'passed' } | { outcome: 'rework'; reason: string } | { outcome: 'human'; reason: string };
 
 /**
@@ -74,12 +93,21 @@ export function gateAfterReview(input: {
   failure: string | undefined;
   previousReworks: number;
   maxAutoReworks: number;
+  /** 这一轮工作被 PalDock 拒绝过的操作（受保护路径等）：退回重做也过不去，直接交给人（2026-12-02 实测空转 5 次）。 */
+  deniedByHost?: string | undefined;
+  /** 这一轮工作有没有产出（改动或交接说明）；连着两轮都没有产出就不再重做。 */
+  produced?: boolean;
 }): ReviewGateOutcome {
-  const { verdict, failure, previousReworks, maxAutoReworks } = input;
+  const { verdict, failure, previousReworks, maxAutoReworks, deniedByHost, produced } = input;
   if (failure) return { outcome: 'human', reason: `审阅没有完成：${failure}` };
   if (!verdict) return { outcome: 'human', reason: '审阅助手没有给出结论' };
   if (verdict.decision === 'accept') return { outcome: 'passed' };
   const note = verdict.note ?? '（没有写理由）';
+  if (deniedByHost) return { outcome: 'human', reason: `这一步被 PalDock 拒绝了，重做也过不去，需要你决定：${deniedByHost}。${DENIED_OPTIONS}。审阅意见：${note}` };
+  // 审阅意见本身说要权限、要改配置或要你决定：重做解决不了，交给人
+  if (NEEDS_USER.test(note)) return { outcome: 'human', reason: `审阅助手说这一步要你来定：${note}` };
+  // 已经退回过一次、这一轮还是什么都没交：不再循环
+  if (produced === false && previousReworks >= 1) return { outcome: 'human', reason: `退回重做后这一轮仍然没有产出，不再自动重做：${note}` };
   if (previousReworks >= maxAutoReworks) return { outcome: 'human', reason: `审阅助手已自动退回 ${previousReworks} 轮，这次仍退回：${note}` };
   return { outcome: 'rework', reason: note };
 }

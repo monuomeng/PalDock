@@ -302,6 +302,37 @@ describe('P3 验收闸门与审阅', () => {
     await waitRun('写文档');
   });
 
+  it('2026-12-02 第 2 组实测：这一轮被 PalDock 拒绝（受保护路径）又什么都没交，不送审阅、不重做，直接交给人并写明被拒的原因和可选做法', async () => {
+    await setup();
+    const taskId = await confirmPlan();
+    await waitRun('实现');
+    const work = runtime.latest('实现');
+    // 宿主拒绝写受保护的位置时记的审计（run-supervisor 的受保护路径分支）
+    store.audit.append(`run:${work.request.runId}`, 'approval.auto', 'node tools/tree.cjs ⟶ 命令要动受保护的位置 D:\\r\\tools\\tree.cjs（在 D:\\r 里）', 'deny:protected_path');
+    work.succeed();
+    await until(() => node(taskId, 'dev').gateStage, (s) => s === 'human', '交给人');
+    const dev = node(taskId, 'dev');
+    expect(dev.statusReason).toContain('这一步被 PalDock 拒绝了，没有产出：命令要动受保护的位置 D:\\r\\tools\\tree.cjs（在 D:\\r 里）');
+    expect(dev.statusReason).toContain('可以把需要的文件提交进仓库后让它重试');
+    expect(runCount('审阅:实现')).toBe(0);
+    expect(gateEvents(dev.id)).toEqual(['check:human']);
+    expect(store.attention.list()).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'review', taskId })]));
+  });
+
+  it('2026-12-02：审阅意见说要权限 / 配置 / 你来定时，不重做，交给人', async () => {
+    await setup();
+    const taskId = await confirmPlan();
+    await waitRun('实现');
+    runtime.latest('实现').succeed({ 'src/a.ts': 'a\n' });
+    await waitRun('审阅:实现');
+    const review = runtime.latest('审阅:实现');
+    submitReview(review, 'rework', '需先通过正常权限/工作目录配置流程解决写入受限，不得绕过拒绝');
+    review.succeed();
+    await until(() => node(taskId, 'dev').gateStage, (s) => s === 'human', '交给人');
+    expect(node(taskId, 'dev').statusReason).toContain('审阅助手说这一步要你来定');
+    expect(runtime.runs.filter((r) => r.request.prompt.includes('审阅助手退回'))).toHaveLength(0);
+  });
+
   it('越出交付范围：不送审阅，交给人并标出文件；人工通过后放行', async () => {
     await setup();
     const taskId = await confirmPlan();

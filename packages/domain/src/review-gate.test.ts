@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { gateAfterReview, gateAfterWork, outOfScope } from './review-gate.js';
+import { DENIED_OPTIONS, gateAfterReview, gateAfterWork, outOfScope } from './review-gate.js';
 
 describe('outOfScope', () => {
   const files = ['src/a.ts', 'src/deep/b.ts', 'tests/a.test.ts', 'docs/guide.md', 'README.md', 'package.json'];
@@ -53,6 +53,20 @@ describe('gateAfterWork', () => {
   });
 });
 
+describe('gateAfterWork：被 PalDock 拒绝（2026-12-02）', () => {
+  const base = { outOfScope: [], checkStatus: 'not_configured' as const, writable: true };
+  it('被拒又没有产出：不送审，直接交给人，写明被拒的原因和可选做法', () => {
+    expect(gateAfterWork({ ...base, deniedByHost: '命令要动受保护的位置 X', produced: false })).toEqual({
+      outcome: 'human',
+      reason: `这一步被 PalDock 拒绝了，没有产出：命令要动受保护的位置 X。${DENIED_OPTIONS}`,
+    });
+  });
+  it('被拒过但有产出、或没被拒：照常送审', () => {
+    expect(gateAfterWork({ ...base, deniedByHost: '某处', produced: true })).toEqual({ outcome: 'review' });
+    expect(gateAfterWork({ ...base, produced: false })).toEqual({ outcome: 'review' });
+  });
+});
+
 describe('gateAfterReview', () => {
   const base = { failure: undefined, previousReworks: 0, maxAutoReworks: 2 };
 
@@ -66,6 +80,24 @@ describe('gateAfterReview', () => {
     expect(gateAfterReview({ ...base, previousReworks: 2, verdict: { decision: 'rework', note: '还是不行' } })).toEqual({
       outcome: 'human',
       reason: '审阅助手已自动退回 2 轮，这次仍退回：还是不行',
+    });
+  });
+
+  it('2026-12-02：这一轮被 PalDock 拒绝过（受保护路径），审阅退回时不再重做，直接交给人；通过的照常放行', () => {
+    expect(gateAfterReview({ ...base, deniedByHost: '命令要动受保护的位置 D:\r\tools\tree.cjs', verdict: { decision: 'rework', note: '进程没启动' } })).toEqual({
+      outcome: 'human',
+      reason: `这一步被 PalDock 拒绝了，重做也过不去，需要你决定：命令要动受保护的位置 D:\r\tools\tree.cjs。${DENIED_OPTIONS}。审阅意见：进程没启动`,
+    });
+    expect(gateAfterReview({ ...base, deniedByHost: '某处', verdict: { decision: 'accept', note: null } })).toEqual({ outcome: 'passed' });
+  });
+
+  it('2026-12-02：审阅意见说要权限、配置或你来定，交给人；退回过一次后这一轮仍没产出，不再循环', () => {
+    expect(gateAfterReview({ ...base, verdict: { decision: 'rework', note: '需先通过正常权限/工作目录配置流程解决写入受限，不得绕过拒绝' } })).toMatchObject({ outcome: 'human' });
+    expect(gateAfterReview({ ...base, verdict: { decision: 'rework', note: '缺少测试' } })).toEqual({ outcome: 'rework', reason: '缺少测试' });
+    expect(gateAfterReview({ ...base, produced: false, verdict: { decision: 'rework', note: '没做' } })).toEqual({ outcome: 'rework', reason: '没做' });
+    expect(gateAfterReview({ ...base, produced: false, previousReworks: 1, verdict: { decision: 'rework', note: '还是没做' } })).toEqual({
+      outcome: 'human',
+      reason: '退回重做后这一轮仍然没有产出，不再自动重做：还是没做',
     });
   });
 
