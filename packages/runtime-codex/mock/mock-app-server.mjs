@@ -12,6 +12,10 @@
 //   [mock:permissions]     请求权限扩展（联网）
 //   [mock:unknown-request] 发一个未定义的服务端请求
 //   [mock:slow]            缓慢输出约 10 秒，可被中断
+// 模型列表（AU-01 实测）：CODEX_HOME 下有 mock-models.json 时按里面的 mode 来：
+//   real   转给本机真实的 codex（command，codexHome 是真实的 CODEX_HOME，缺省用它自己的默认目录），
+//          只做 initialize 和 model/list，不开对话、不用额度
+//   empty  返回空列表；fail 返回错误；hang 一直不回（量超时）
 //   [mock:long-log lines=3000 rate=50]  按每秒 rate 行持续输出 lines 行日志（AU-01 实测），可被中断
 //   [mock:fail]            turn 以 failed 结束
 //   [mock:crash]           turn 开始后进程直接退出（turn 留在 inProgress）
@@ -20,6 +24,7 @@
 //   [mock:early-approval]  在 turn/start 响应之前就发出命令审批（批准才写 early.txt）
 // 默认：写入 mock-change.txt，流式输出几段文字后完成。
 // MOCK_CODEX_START_DELAY_MS：turn/start 响应后延迟多久才发 turn/started（测试「开始前取消」）。
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -36,6 +41,46 @@ if (process.argv.includes('--version')) {
 }
 
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
+
+/** CODEX_HOME/mock-models.json 指定的模型列表行为；没有这个文件时 undefined（用固定的示例列表）。 */
+function modelsOverride() {
+  const file = join(home, 'mock-models.json');
+  if (!existsSync(file)) return undefined;
+  const { mode, command, codexHome } = JSON.parse(readFileSync(file, 'utf8'));
+  if (mode === 'empty') return { data: [] };
+  if (mode === 'fail') throw new Error('模拟：取模型列表失败');
+  if (mode === 'hang') return new Promise(() => {});
+  if (mode === 'real') return realModels(command, codexHome);
+  return undefined;
+}
+
+/** 起一次真实的 codex app-server，只做 initialize 和 model/list，拿到就结束它。 */
+function realModels(command, codexHome) {
+  const env = { ...process.env };
+  if (codexHome) env.CODEX_HOME = codexHome;
+  else delete env.CODEX_HOME;
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, ['app-server', '--listen', 'stdio://'], { env, stdio: ['pipe', 'pipe', 'ignore'], shell: process.platform === 'win32' });
+    const done = (fn, value) => (child.kill(), fn(value));
+    child.on('error', (error) => reject(error));
+    createInterface({ input: child.stdout }).on('line', (text) => {
+      let m;
+      try {
+        m = JSON.parse(text);
+      } catch {
+        return;
+      }
+      if (m.id === 1) {
+        child.stdin.write(`${JSON.stringify({ method: 'initialized' })}\n`);
+        child.stdin.write(`${JSON.stringify({ id: 2, method: 'model/list', params: {} })}\n`);
+      } else if (m.id === 2) {
+        if (m.error) done(reject, Object.assign(new Error(m.error.message), { code: m.error.code }));
+        else done(resolve, m.result);
+      }
+    });
+    child.stdin.write(`${JSON.stringify({ id: 1, method: 'initialize', params: { clientInfo: { name: 'paldock-au01', version: '0' }, capabilities: { experimentalApi: false } } })}\n`);
+  });
+}
 const notify = (method, params) => send({ method, params });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -191,7 +236,7 @@ const newTurn = () => ({ id: `turn_${randomUUID()}`, status: 'inProgress', items
 
 const handlers = {
   initialize: () => ({ userAgent: 'mock/0.0.0', codexHome: home, platformOs: process.platform }),
-  'model/list': () => ({ data: [{ id: 'm1', model: 'gpt-mock', displayName: 'GPT Mock', isDefault: true }, { id: 'm2', model: 'gpt-mock-mini', displayName: 'GPT Mock mini', isDefault: false, hidden: true }] }),
+  'model/list': () => modelsOverride() ?? ({ data: [{ id: 'm1', model: 'gpt-mock', displayName: 'GPT Mock', isDefault: true }, { id: 'm2', model: 'gpt-mock-mini', displayName: 'GPT Mock mini', isDefault: false, hidden: true }] }),
   'thread/start': ({ cwd, model }) => {
     const thread = { id: `thr_${randomUUID()}`, cwd, turns: [], model: model ?? null };
     saveThread(thread);

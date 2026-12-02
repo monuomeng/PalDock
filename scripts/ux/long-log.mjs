@@ -7,6 +7,10 @@
 //   2. 长日志任务（模拟执行器按每秒 rate 行输出 lines 行）跑着时：每秒到达的事件数、每次事件触发的重绘耗时、每个事件触发了几次请求。
 //   3. 输入框按键延迟：对话页输入框里打字，按键到下一帧画出来。
 //   4. 本地服务的慢请求日志（超过 200 毫秒的命令，从进程输出里收）。
+//   5. 可选 --real-models [codex 路径]：只把「取 Codex 模型列表」指到本机真实的 codex（其余仍是模拟执行器），量模型列表
+//      返回空、失败、一直不回（超时）、真实冷启动第一次、第二次（有缓存）各要多久，以及冷启动时打开项目页要多久。
+//      真实的 codex 只被调 initialize 和 model/list，不开对话、不用额度。没给路径时在 PATH 里找，找不到就跳过这一项。
+//      加 --no-hang 跳过「一直不回」那一项（要等满超时，现在是 60 秒）。
 // 结果写到 <out>/au01-<label>.json（原始条目 + 汇总）和 <out>/au01-<label>.md（汇总表，可以直接贴进 findings.md）。
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,6 +28,16 @@ const opt = (name, fallback) => {
   return at >= 0 && argv[at + 1] !== undefined ? argv[at + 1] : fallback;
 };
 const flag = (name) => argv.includes(`--${name}`);
+/** --real-models 后面跟的路径；只写开关时在 PATH 里找；没开时 null，找不到时 undefined。 */
+const realCodex = flag('real-models') ? (() => {
+  const given = opt('real-models', '');
+  if (given && !given.startsWith('--')) return existsSync(given) ? resolve(given) : undefined;
+  try {
+    return execFileSync(process.platform === 'win32' ? 'where' : 'which', ['codex'], { encoding: 'utf8' }).split(/\r?\n/)[0]?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+})() : null;
 const label = opt('label', gitHead());
 const out = resolve(opt('out', 'au01-results'));
 const lines = Number(opt('lines', 6000));
@@ -50,6 +64,14 @@ const env = {
   CLAUDE_CONFIG_DIR: join(work, 'mock-claude'),
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** 模拟执行器取模型列表的方式（见 packages/runtime-codex/mock/mock-app-server.mjs 开头）；null 恢复固定的示例列表。 */
+const setModels = (mode) => {
+  const file = join(env.CODEX_HOME, 'mock-models.json');
+  if (!mode) return rmSync(file, { force: true });
+  mkdirSync(env.CODEX_HOME, { recursive: true });
+  // 真实 codex 用你自己的 CODEX_HOME（登录信息在那里），不用模拟执行器的临时目录
+  writeFileSync(file, JSON.stringify({ mode, command: realCodex, codexHome: process.env.CODEX_HOME ?? null }));
+};
 
 function gitHead() {
   try {
@@ -219,6 +241,32 @@ async function observe(evaluate, hash, seconds) {
   };
 }
 
+/** 直接请求一次 Codex 模型列表，记耗时和结果。 */
+const modelsOnce = (evaluate, what) =>
+  evaluate(`(async () => { const t = performance.now(); const r = await window.paldock.request('agent.models', { executor: 'codex' }); return { what: ${JSON.stringify(what)}, ms: performance.now() - t, ok: r.ok, count: r.ok ? r.value.length : null, error: r.ok ? null : r.message }; })()`);
+
+/**
+ * 模型列表（--real-models）：先量空、失败、一直不回（本地服务只缓存非空结果，这几种每次都重新起），
+ * 最后真实冷启动：先从对话页切到项目页（页面等模型列表），再直接请求一次（应当命中缓存），再切一次项目页。
+ */
+async function measureModels(evaluate) {
+  const calls = [];
+  const pages = [];
+  for (const mode of ['empty', 'fail']) {
+    setModels(mode);
+    calls.push(await modelsOnce(evaluate, `${mode}（第 1 次）`), await modelsOnce(evaluate, `${mode}（第 2 次）`));
+  }
+  if (!flag('no-hang')) {
+    setModels('hang');
+    calls.push(await modelsOnce(evaluate, 'hang（一直不回，等超时）'));
+  }
+  setModels('real');
+  pages.push({ what: '真实冷启动：切到项目页', ...(await switchPage(evaluate, '#/chat', '#/project', false)) });
+  calls.push(await modelsOnce(evaluate, '真实：再请求一次（应有缓存）'));
+  pages.push({ what: '真实有缓存：切到项目页', ...(await switchPage(evaluate, '#/chat', '#/project', false)) });
+  return { codex: realCodex, calls, pages };
+}
+
 const stats = (values) => {
   const v = values.filter((x) => typeof x === 'number').sort((a, b) => a - b);
   if (v.length === 0) return { n: 0 };
@@ -295,6 +343,19 @@ function markdown(result, summary) {
     '|---|---|---|---|---|',
     ...summary.requests.slice(0, 25).map((r) => `| ${r.name} | ${r.p50.toFixed(0)} | ${r.p95.toFixed(0)} | ${r.max.toFixed(0)} | ${r.n} |`),
     '',
+    ...(result.models
+      ? [
+          `### Codex 模型列表（--real-models，${result.models.codex}）`,
+          '',
+          '| 情况 | 耗时 | 结果 |',
+          '|---|---|---|',
+          ...result.models.calls.map((c) => `| ${c.what} | ${c.ms.toFixed(0)} | ${c.ok ? `${c.count} 个模型${c.count === 0 ? '（失败也记成空）' : ''}` : `失败：${c.error}`} |`),
+          ...result.models.pages.map((p) => `| ${p.what} | ${p.contentMs === null ? '超时' : p.contentMs.toFixed(0)} | 其中 agent.models ${p.requests.filter((r) => r.name === 'agent.models').map((r) => r.ms.toFixed(0)).join(' / ') || '—'} |`),
+          '',
+        ]
+      : realCodex === undefined
+        ? ['### Codex 模型列表', '', '给了 --real-models，但没找到 codex，跳过。', '']
+        : []),
     '### 本地服务慢请求日志（> 200 毫秒）',
     '',
     ...(result.slowCommands.length ? result.slowCommands.map((l) => `- ${l}`) : ['（没有）']),
@@ -322,6 +383,13 @@ try {
   const warm = await evaluate(`${request('task.create', { rootPath: repo, goal: '热身任务', idempotencyKey: 'au01-warm-0001' })}.then((r) => r.ok ? r.value.task.id : r.message)`);
   console.log(`热身任务：${warm}`);
   await sleep(3000);
+
+  // 模型列表要在任何页面取过之前量（取到非空列表后本地服务会一直缓存），而且要有项目（项目页才会去取）
+  let models = null;
+  if (realCodex) {
+    console.log(`量 Codex 模型列表（真实 codex：${realCodex}，只调 model/list）…`);
+    models = await measureModels(evaluate);
+  } else if (realCodex === undefined) console.log('给了 --real-models，但没找到 codex，跳过这一项');
 
   const hashes = PAGES.map((p) => `#/${p}`);
   console.log('空闲时切页…');
@@ -353,6 +421,7 @@ try {
     rounds,
     idle,
     busy,
+    models,
     slowCommands: app.output.split('\n').filter((l) => l.includes('slow command')).map((l) => l.trim()),
   };
   const summary = summarize(result);
