@@ -159,6 +159,7 @@ let supervisor: RunSupervisor;
 let channels: ChannelService;
 let coordinator: CoordinatorService;
 let plans: PlanService;
+let tasks: TaskService;
 let integration: IntegrationService;
 let stopper: StopService;
 let gatewayRef: McpGateway;
@@ -208,7 +209,7 @@ beforeEach(async () => {
   gate = new ReviewGate({ store, supervisor, publish, log, integration });
   coordinator = new CoordinatorService({ store, supervisor, publish, log, intercept: (s, t, source, by) => stopper.intercept(s, t, source, by) });
   plans = new PlanService({ store, scheduler, integration, supervisor, publish });
-  const tasks = new TaskService({ store, supervisor, scheduler, integration, dataRoot, publish });
+  tasks = new TaskService({ store, supervisor, scheduler, integration, dataRoot, publish });
   stopper = new StopService({ store, cancelTask: (id, by, sessionId) => tasks.cancelTask(id, by, sessionId), supervisor, sessionOfTask: (id) => coordinator.sessionOfTask(id), publish, log });
   const credentials = new MemoryCredentials();
   channels = new ChannelService({
@@ -844,16 +845,23 @@ describe('P3 外部消息进主会话', () => {
       version: 1,
       kind: 'original',
       source: 'message',
-      body: '帮我让 tree.cjs 一直运行\n\n是 tools/tree.cjs，用 node 跑\n\n（确认 / 退回计划时的意见）要一直开着',
+      body: [
+        '主要原话（让协调助手提出这个计划的话）：\n是 tools/tree.cjs，用 node 跑',
+        '规划期间的补充（同一对话里，可能有和这个任务无关的话）：\n帮我让 tree.cjs 一直运行',
+        '确认 / 退回计划时的意见：\n要一直开着',
+      ].join('\n\n'),
     });
+    // 任务详情里看得到这份验收依据
+    expect(tasks.getTask(taskId).requirement).toMatchObject({ version: 1, source: 'message' });
     const dev = await until(() => runtime.of('启动脚本')[0], (r) => r !== undefined, '开发开始');
     expect(dev!.request.prompt).not.toContain('验收依据');
     dev!.succeed('启动了');
     const review = await until(() => runtime.of('审阅')[0], (r) => r !== undefined, '审阅开始');
-    expect(review!.request.prompt).toContain('验收依据（用户的原话，v1）：\n帮我让 tree.cjs 一直运行');
+    expect(review!.request.prompt).toContain('验收依据（用户的原话，v1）：\n主要原话（让协调助手提出这个计划的话）：\n是 tools/tree.cjs，用 node 跑');
     expect(review!.request.prompt).toContain('子任务的目标（执行说明）：\n启动；缺少脚本就报告原因');
     const tester = await until(() => runtime.of('验证运行')[0], (r) => r !== undefined, '测试开始');
-    expect(tester!.request.prompt).toContain('验收依据（用户的原话，v1）：\n帮我让 tree.cjs 一直运行');
+    expect(tester!.request.prompt).toContain('验收依据（用户的原话，v1）：\n主要原话');
+    expect(tester!.request.prompt).toContain('写出你对照的是哪几句');
     // 助手用 get_task 也能读到
     expect(tester!.call('get_task')).toMatchObject({ requirement: { version: 1, source: 'message' } });
     tester!.succeed();

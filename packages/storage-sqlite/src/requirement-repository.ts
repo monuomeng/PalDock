@@ -81,12 +81,16 @@ export class RequirementRepository implements RequirementStorePort {
     return this.db.all<{ note: string }>(SQL.planNotes, taskId).map((r) => r.note);
   }
 
-  planSourceMessages(taskId: string): { id: number; body: string; createdAt: string }[] {
+  planSourceMessages(taskId: string): { id: number; body: string; createdAt: string; primary: boolean }[] {
     const triggers = this.db.all<{ sessionId: string; id: number }>(SQL.triggers, taskId);
     const first = triggers[0];
     if (!first) return [];
     const last = triggers.filter((t) => t.sessionId === first.sessionId).at(-1)!;
     const boundary = this.db.get<{ id: number | null }>(SQL.boundary, first.sessionId, first.id, taskId)?.id ?? 0;
-    return this.db.all<{ id: number; body: string; createdAt: string }>(SQL.window, first.sessionId, boundary, last.id, MAX_MESSAGES).reverse();
+    const primary = new Set(triggers.map((t) => t.id));
+    return this.db
+      .all<{ id: number; body: string; createdAt: string }>(SQL.window, first.sessionId, boundary, last.id, MAX_MESSAGES)
+      .reverse()
+      .map((m) => ({ ...m, primary: primary.has(m.id) }));
   }
 }

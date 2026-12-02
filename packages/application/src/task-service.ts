@@ -148,11 +148,11 @@ export class TaskService {
       originConversationId: input.originConversationId ?? null,
       continuedFromTaskId: input.continuedFromTaskId ?? null,
     });
-    recordFormRequirement(this.store, record.task);
+    const requirement = recordFormRequirement(this.store, record.task);
     this.publish(events);
     this.deps.supervisor.enqueue(record.subtask.id, { prompt, origin: 'you' });
     // 刚写入的记录都在手里（RETURNING），不回查；Run 由监管器异步创建
-    return { task: record.task, workspace, subtask: record.subtask, runs: [], actions: actionsOf(record.subtask, undefined), plan: null };
+    return { task: record.task, workspace, subtask: record.subtask, runs: [], actions: actionsOf(record.subtask, undefined), plan: null, requirement };
   }
 
   /** 登记项目（不建任务）：和建任务同一套校验。 */
@@ -254,6 +254,7 @@ export class TaskService {
     const workspace = task && this.store.tasks.getWorkspace(task.workspaceId);
     if (!task || !workspace) throw new CodedError('not_found', '任务不存在');
     const subtask = this.store.tasks.getSubtaskOfTask(task.id);
+    const requirement = this.store.requirements.current(task.id) ?? null;
     if (subtask) {
       const runs = this.withBinding(this.store.runs.runDetails(subtask.id));
       // 单子任务也有团队动态（P4-19）：当成只有一个节点
@@ -261,12 +262,12 @@ export class TaskService {
       const unit = { node: { key: subtask.id, role: subtask.role, title: task.title, goal: task.goal }, subtask, runs, ...(stopping ? { stopping } : {}) };
       // 协调助手主会话的对话任务不是派出去的活，没有团队动态
       const timeline = task.kind === 'conversation' ? undefined : teamTimeline([unit], this.timelineSources());
-      return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null, ...(timeline ? { timeline } : {}) };
+      return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null, requirement, ...(timeline ? { timeline } : {}) };
     }
     const plan = this.store.plans.latestPlan(task.id);
     if (!plan) throw new CodedError('not_found', '任务不存在');
     const none = { cancel: false, review: false, continueFrom: false, resume: false, restart: false, abandon: false };
-    return { task, workspace, subtask: null, runs: [], actions: { ...none, cancel: !taskMachine.isTerminal(task.status) }, plan: this.planDetail(task, plan) };
+    return { task, workspace, subtask: null, runs: [], actions: { ...none, cancel: !taskMachine.isTerminal(task.status) }, plan: this.planDetail(task, plan), requirement };
   }
 
   /** 最新一版计划的节点；确认后带上物化出的子任务和各自允许的操作（逐个验收、恢复）。 */

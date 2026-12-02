@@ -45,6 +45,7 @@ export async function taskDetailView(taskId: string, focusRunId: string | undefi
       ...(subtask.reworkCount > 0 ? fact('继续次数', subtask.reworkCount) : []),
     ),
     h('details', {}, h('summary', {}, '目标'), h('pre', { class: 'goal' }, task.goal)),
+    requirementView(detail),
     stopBanner(detail),
     error,
     actions(detail, subtask, act),
@@ -53,6 +54,20 @@ export async function taskDetailView(taskId: string, focusRunId: string | undefi
     ...[...detail.runs].reverse().map((run) => runView(run, run.run.id === focus, act)),
   );
   return { element, ids: scopeOf(detail, subtask) };
+}
+
+const REQUIREMENT_SOURCE = { message: '对话里你说的话', task_form: '建任务时填写', none: '没有找到你的原话，按任务目标验收' } as const;
+
+/** 验收依据（AU-00）：审阅和测试对照的就是这段；最多保留 8000 字，超出的截断并在末尾写明。 */
+function requirementView({ requirement }: TaskDetail): HTMLElement | null {
+  if (!requirement) return null;
+  return h(
+    'details',
+    {},
+    h('summary', {}, `验收依据 v${requirement.version}（${REQUIREMENT_SOURCE[requirement.source]}）`),
+    h('pre', { class: 'goal' }, requirement.body),
+    h('p', { class: 'hint' }, '审阅和测试以这段为准；子任务目标只是执行说明。最多保留 8000 字，超出的截断并在末尾写明。'),
+  );
 }
 
 /**
@@ -77,6 +92,7 @@ function planTaskView(detail: TaskDetail, error: HTMLElement, act: Act): Rendere
       ...(task.integrationWorktree ? fact('集成 worktree', task.integrationWorktree) : []),
     ),
     h('details', {}, h('summary', {}, '目标'), h('pre', { class: 'goal' }, task.goal)),
+    requirementView(detail),
     stopBanner(detail),
     error,
     // 全部节点通过：合进你自己的分支由你用 git 做，PalDock 不碰它

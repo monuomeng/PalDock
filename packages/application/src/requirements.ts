@@ -11,9 +11,8 @@ const MAX_BODY = 8000;
 const clip = (text: string) => (text.length > MAX_BODY ? `${text.slice(0, MAX_BODY)}…（后面截断）` : text);
 
 /** 建任务时填写的目标就是原话。 */
-export function recordFormRequirement(store: StorePort, task: TaskRecord): void {
-  if (store.requirements.current(task.id)) return;
-  store.requirements.add({ taskId: task.id, kind: 'original', source: 'task_form', body: clip(task.goal) });
+export function recordFormRequirement(store: StorePort, task: TaskRecord): TaskRequirementRecord {
+  return store.requirements.current(task.id) ?? store.requirements.add({ taskId: task.id, kind: 'original', source: 'task_form', body: clip(task.goal) });
 }
 
 /**
@@ -28,7 +27,12 @@ export function recordPlanRequirement(store: StorePort, task: TaskRecord): void 
     store.requirements.add({ taskId: task.id, kind: 'original', source: 'none', body: clip(task.goal) });
     return;
   }
-  const body = [...messages.map((m) => m.body), ...notes.map((n) => `（确认 / 退回计划时的意见）${n}`)].join('\n\n');
+  const section = (title: string, lines: string[]) => (lines.length > 0 ? [`${title}\n${lines.join('\n\n')}`] : []);
+  const body = [
+    ...section('主要原话（让协调助手提出这个计划的话）：', messages.filter((m) => m.primary).map((m) => m.body)),
+    ...section('规划期间的补充（同一对话里，可能有和这个任务无关的话）：', messages.filter((m) => !m.primary).map((m) => m.body)),
+    ...section('确认 / 退回计划时的意见：', notes),
+  ].join('\n\n');
   store.requirements.add({ taskId: task.id, kind: 'original', source: 'message', body: clip(body), sourceMessageIds: messages.map((m) => m.id) });
 }
 
@@ -40,7 +44,7 @@ export function acceptanceBasis(requirement: TaskRequirementRecord | undefined, 
   return [
     `验收依据（用户的原话，v${requirement.version}）：`,
     requirement.body,
-    '以上是验收依据：子任务目标和派单说明只是执行说明，两者不一致时以用户的原话为准。',
+    '以上是验收依据：子任务目标和派单说明只是执行说明，两者不一致时以用户的原话为准。只对照和这个任务有关的句子，并在结论里写出你对照的是哪几句。',
   ].join('\n');
 }
 

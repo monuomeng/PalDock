@@ -60,7 +60,11 @@ describe('任务要求（AU-00）', () => {
     say('再帮我让 tree.cjs 一直运行');
     say('是 tools/tree.cjs，用 node 跑');
     const plan = propose(say('对，就这样').run.id, '跑 tree');
-    expect(store.requirements.planSourceMessages(plan.taskId).map((m) => m.body)).toEqual(['再帮我让 tree.cjs 一直运行', '是 tools/tree.cjs，用 node 跑', '对，就这样']);
+    expect(store.requirements.planSourceMessages(plan.taskId).map((m) => [m.body, m.primary])).toEqual([
+      ['再帮我让 tree.cjs 一直运行', false],
+      ['是 tools/tree.cjs，用 node 跑', false],
+      ['对，就这样', true],
+    ]);
   });
 
   it('同一任务提了新一版计划：原话到最后一版的触发消息为止；只取最近 10 条', () => {

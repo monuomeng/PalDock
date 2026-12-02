@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { GrantOp } from './grants.js';
+import type { TaskRequirementRecord } from './requirements.js';
 import type {
   AgentRole,
   ApprovalChannel,
@@ -331,6 +332,8 @@ export interface TaskDetail {
   plan: PlanDetail | null;
   /** 单子任务的团队动态（P4-19）；按计划拆分的任务在 plan.timeline。 */
   timeline?: { entries: TimelineEntry[]; states: TimelineNodeState[] };
+  /** 验收依据：当前生效的那版要求（v1 是你的原话，AU-00）；还没记下（计划没确认）时为 null。 */
+  requirement: TaskRequirementRecord | null;
 }
 
 /** 助手角色的设置（agent_profiles）；执行器可按项目覆盖。 */

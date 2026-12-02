@@ -48,9 +48,10 @@ export interface RequirementStorePort {
   list(taskId: string): TaskRequirementRecord[];
   /**
    * 原话的来源消息：同一对话里，从上一次为别的任务提计划之后，到这个任务最后一版计划的触发消息为止，用户说的话
-   * （含对问题的回答；最多最近几条），按先后排列。计划不是由用户消息触发的返回空。
+   * （含对问题的回答；最多最近几条），按先后排列。primary：直接让协调助手提出这个任务计划的那几句（主要原话），
+   * 其余是规划期间的补充。计划不是由用户消息触发的返回空。
    */
-  planSourceMessages(taskId: string): { id: number; body: string; createdAt: string }[];
+  planSourceMessages(taskId: string): { id: number; body: string; createdAt: string; primary: boolean }[];
   /** 你确认或退回这个任务的计划时写的意见（按版本先后）。 */
   planNotes(taskId: string): string[];
 }
