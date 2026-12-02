@@ -1,3 +1,6 @@
+import type { GrantNetwork, GrantRuleView } from './grants.js';
+import type { LaunchSegment } from './run-launches.js';
+import type { RunPurpose, RunStatus } from './states.js';
 import type { Change } from './storage.js';
 /**
  * 任务群的成员（AU-04）：每个任务里谁在干活。成员有稳定 ID，派工、Run、团队动态的发言都挂它；改名只改显示名，@ 认 ID。
@@ -62,4 +65,53 @@ export interface TaskMemberView {
   statusText: string;
   /** 改版前的任务没有成员记录，按派工记录和 Run 推出来的。 */
   inferred: boolean;
+}
+
+/**
+ * 成员资料里一项没有值的原因（AU-05）：改版前的 Run 没记；Run 所在的对话删了，快照随对话删除；成员还没开过工；
+ * Run 还在启动、快照还没写；Run 没下发就结束了（例如执行器没装好、建工作目录失败）；协调助手不按任务授权干活（它的回合没有授权快照）。
+ */
+export type ProfileGap = '当时未记录' | '随对话删除' | '还没开工' | '还在启动' | '没下发就结束了' | '协调助手不领任务授权';
+
+/** 资料的一项：有值，或者写明为什么没有。 */
+export type ProfileItem<T> = { value: T } | { missing: ProfileGap };
+
+/** 授权快照翻成的话（按那次 Run 记下的范围，不拿现在的设置去补）。 */
+export interface ProfilePermissions {
+  workspaceMode: 'current' | 'worktree';
+  readDirs: string[];
+  writeDirs: string[];
+  network: GrantNetwork;
+  /** 各类操作怎么走、为什么（和审批卡片「为什么要你决定」同一套话）。 */
+  rules: GrantRuleView[];
+  /** 按走法归成的几句（助手直接做 / 协调助手判断 / 问你）。 */
+  lines: string[];
+  /** 要问人的操作里，这个执行器在这个平台上不能确定事前挡住的。 */
+  limits: string[];
+}
+
+/**
+ * 成员资料面板（AU-05）：点成员看它现在的资料（名下最近一次 Run），点历史发言看那次 Run 的资料。
+ * 成员本身（名字、职责、步骤、状态）总是现在的；其余各项取自那次 Run 的运行快照（AU-03）和授权快照，没有的逐项写原因。
+ * 只走桌面（下发内容、目录可能含敏感信息）。
+ */
+export interface MemberProfile {
+  member: TaskMemberView;
+  /** current：成员现在的资料；run：指定那次 Run 的资料。 */
+  basis: 'current' | 'run';
+  /** 给人看的一句说明（例如指定的那次 Run 不是这个成员跑的，改给它现在的资料）；没有为 null。 */
+  note: string | null;
+  /** 资料对应的那次 Run；成员还没开过工为 null。 */
+  run: { id: string; purpose: RunPurpose; status: RunStatus; attempt: number; nodeKey: string | null; startedAt: string; endedAt: string | null } | null;
+  /** 在做的事：现在的资料是成员状态那句话；那次 Run 的资料写那一步的标题（Run 的状态看 run.status）。 */
+  work: string;
+  /** 执行器和模型：Run 自己记着执行器和配置的模型，没有快照也有；实际模型只有快照里有，没回报为 null（界面写「未上报」）。 */
+  runtime: ProfileItem<{ runtime: string; modelConfigured: string | null; modelReported: string | null }>;
+  /** 在哪干活。 */
+  workplace: ProfileItem<{ cwd: string | null; branch: string | null; head: string | null }>;
+  /** 按哪版任务要求；没有任务要求的回合为 null。 */
+  requirementVersion: ProfileItem<number | null>;
+  /** 实际下发的各段（已脱敏）。 */
+  segments: ProfileItem<LaunchSegment[]>;
+  permissions: ProfileItem<ProfilePermissions>;
 }

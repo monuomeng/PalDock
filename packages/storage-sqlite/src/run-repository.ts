@@ -42,6 +42,8 @@ const SQL = {
   selectRunsOfSubtask: `SELECT ${COLUMNS.run()} FROM runs WHERE subtask_id = ? ORDER BY attempt`,
   // 审阅 Run 不算：按 attempt 倒序跳过（每轮最多一次审阅，扫描很短）
   selectLatestRun: `SELECT ${COLUMNS.run()} FROM runs WHERE subtask_id = ? AND purpose = 'work' ORDER BY attempt DESC LIMIT 1`,
+  // 部分索引 runs_by_member（member_id = ? 隐含非空）
+  selectLatestOfMember: `SELECT ${COLUMNS.run()} FROM runs WHERE member_id = ? ORDER BY started_at DESC LIMIT 1`,
   // 原生 ID 只写一次：thread 在续做时已预先填好，turn 一旦记录就不再覆盖
   setRoleSession: `UPDATE runs SET role_session_id = ?2, native_thread_id = ?3 WHERE id = ?1 RETURNING ${COLUMNS.run()}`,
   setThread: `
@@ -195,6 +197,10 @@ export class RunRepository implements RunStorePort {
 
   latestRun(subtaskId: string): RunRecord | undefined {
     return this.db.get<RunRecord>(SQL.selectLatestRun, subtaskId);
+  }
+
+  latestOfMember(memberId: string): RunRecord | undefined {
+    return this.db.get<RunRecord>(SQL.selectLatestOfMember, memberId);
   }
 
   /** 记录原生会话，并登记到 runtime_sessions；同一 Run 换 thread 会被拒绝（返回 undefined）。 */

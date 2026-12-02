@@ -76,6 +76,13 @@ export interface TaskGrantScope {
 }
 
 
+/** 一类操作实际怎么走（allow 助手直接做 / coordinator 协调助手判断 / user 问你）和原因；设置预览和成员资料共用。 */
+export interface GrantRuleView {
+  op: GrantOp;
+  route: 'allow' | 'coordinator' | 'user';
+  reason: string;
+}
+
 /** 一次 Run 的任务授权记录快照。 */
 export interface RunGrantRecord {
   runId: string;

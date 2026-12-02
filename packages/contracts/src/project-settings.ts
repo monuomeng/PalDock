@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { AgentProfileRecord, CapabilityCheck, WorkspaceRecord } from './records.js';
 import type { Executor } from './states.js';
 import type { Change } from './storage.js';
-import type { GrantOp, ProjectGrant } from './grants.js';
+import type { GrantOp, GrantRuleView, ProjectGrant } from './grants.js';
 
 /**
  * 项目级助手设置（2026-11-26 已定，0.3.4）：全局「设置 → 助手」只当默认值，每个项目可以覆盖工作模式、
@@ -103,7 +103,7 @@ export interface ProjectSetupView {
  * rules：每类操作实际怎么走（allow 助手直接做 / coordinator 协调助手判断 / user 问你）和原因。
  */
 export interface SettingsPreview {
-  rules: { op: GrantOp; route: 'allow' | 'coordinator' | 'user'; reason: string }[];
+  rules: GrantRuleView[];
   approve: string[];
   remote: string;
   disturb: string[];

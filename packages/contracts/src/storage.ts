@@ -257,6 +257,8 @@ export interface CoordinatorStorePort {
   createMainSession(workspaceId: string, title: string): Change<MainSessionRecord>;
   mainSessions(workspaceId: string): MainSessionRecord[];
   getMainSession(sessionId: string): MainSessionRecord | undefined;
+  /** 这个会话被删掉了吗（AU-05：Run 所在的对话删了，资料写「随对话删除」）。 */
+  sessionDeleted(sessionId: string): boolean;
   /** 项目的代批席位（P4-15）：需要判断的审批在这里开独立的协调回合；没有就建一个。不在 mainSessions 里。 */
   delegateSession(workspaceId: string): Change<MainSessionRecord>;
   /** 改名（会话管理）：source 为 auto 时只在名字还是默认名时改，返回 undefined 表示没改。 */
@@ -359,6 +361,8 @@ export interface RunStorePort {
   getRun(id: string): RunRecord | undefined;
   /** 最近一次工作 Run（审阅 Run 不算）。 */
   latestRun(subtaskId: string): RunRecord | undefined;
+  /** 挂在这个任务群成员名下最近开始的一次 Run（AU-05）；改版前的 Run 没有成员。 */
+  latestOfMember(memberId: string): RunRecord | undefined;
   recordThread(run: Pick<RunRecord, 'id' | 'runtime' | 'sessionId'>, threadId: string): RunRecord | undefined;
   /** 这次 Run 用的角色会话和它的原生会话（换了新会话重试时 threadId 为 null，之后由 recordThread 记）。 */
   setRoleSession(runId: string, roleSessionId: string, threadId: string | null): RunRecord;

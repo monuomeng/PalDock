@@ -479,12 +479,17 @@ const ENFORCEMENT_TEXT: Record<Enforcement, string> = {
 
 /**
  * 派单前要告诉你的差异（2026-11-27 已定）：范围里要问人的操作，在这个执行器、这个平台上不能确定事前挡住的。
- * 返回给人看的句子；空表示没有要提醒的。
+ * 返回给人看的句子；空表示没有要提醒的。enforcementOf 缺省查现在的能力表；成员资料（AU-05）传那次 Run 记下的。
  */
-export function enforcementGaps(executor: string, platform: string, scope: TaskGrantScope): string[] {
+export function enforcementGaps(
+  executor: string,
+  platform: string,
+  scope: TaskGrantScope,
+  enforcementOf: (op: GrantOp) => Enforcement = (op) => grantEnforcementOf(executor, platform, op),
+): string[] {
   return (Object.keys(scope.tiers) as GrantOp[])
     .filter((op) => scope.tiers[op] !== 'allowed')
-    .map((op) => [op, grantEnforcementOf(executor, platform, op)] as const)
+    .map((op) => [op, enforcementOf(op)] as const)
     .map(([op, e]) => [op, e, GRANT_NOTES[`${executor}/${platform}`]?.[op]] as const)
     .filter(([, e, note]) => note !== undefined || (WEAK.has(e) && e !== 'unverified'))
     .map(([op, e, note]) => `${OP_TEXT[op]}：${note ?? ENFORCEMENT_TEXT[e]}`);

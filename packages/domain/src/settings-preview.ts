@@ -4,7 +4,7 @@
  * 审批卡片上「为什么要你决定」也用同一个 routeReason，保证预览和实际行为说的是同一件事。纯函数。
  * 说的是开发助手在项目授权下的走法；只读角色、在项目页给角色单独设的审批严格度、按工作区方式的拒绝，单独写一句提醒。
  */
-import type { FocusState, GrantOp, ProjectGrant, RemoteApprovalLevel, RiskLevel, SettingsPreview } from '@paldock/contracts';
+import type { FocusState, GrantOp, GrantRuleView, ProjectGrant, RemoteApprovalLevel, RiskLevel, SettingsPreview, TaskGrantScope } from '@paldock/contracts';
 import { canApproveRemotely } from './approval-policy.js';
 import { focusActive, mayInterrupt } from './focus.js';
 import { alwaysAsks, grantScope, OP_TEXT, routeByGrant, routeReason } from './task-grant.js';
@@ -29,26 +29,44 @@ export interface SettingsPreviewInput {
 const RISKS: readonly RiskLevel[] = ['low', 'medium', 'high'];
 const RISK_TEXT: Record<RiskLevel, string> = { low: '低风险', medium: '中风险', high: '高风险' };
 
-/** 当前选项翻译成的几句话。 */
-export function settingsPreview(input: SettingsPreviewInput): SettingsPreview {
-  const role = input.role ?? 'developer';
-  const scope = grantScope(input.grant, role);
-  const rules = (Object.keys(scope.tiers) as GrantOp[]).map((op) => ({
+export interface GrantRule extends GrantRuleView {
+  /** 不管项目授权怎么设都问你（规则，不是你的设置）。 */
+  fixed: boolean;
+}
+
+/** 一份授权范围里各类操作怎么走、为什么（按范围里的角色）。设置预览和成员资料（AU-05，按那次 Run 的授权快照）共用。 */
+export function grantRules(scope: TaskGrantScope): GrantRule[] {
+  return (Object.keys(scope.tiers) as GrantOp[]).map((op) => ({
     op,
     route: routeByGrant(scope, [], op, null),
-    reason: routeReason(op, scope.tiers[op], role),
-    fixed: alwaysAsks(op, role),
+    reason: routeReason(op, scope.tiers[op], scope.role),
+    fixed: alwaysAsks(op, scope.role),
   }));
-  const line = (label: string, pick: (r: (typeof rules)[number]) => boolean) => {
+}
+
+/** 按走法归成几句：助手直接做 / 协调助手判断 / 按你的设置问你 / 按规则总是问你。 */
+export function grantLines(rules: readonly GrantRule[]): string[] {
+  const line = (label: string, pick: (r: GrantRule) => boolean) => {
     const names = rules.filter(pick).map((r) => OP_TEXT[r.op]);
     return names.length > 0 ? [`${label}：${names.join('、')}。`] : [];
   };
-  const approve = [
+  return [
     ...line('助手直接做', (r) => r.route === 'allow'),
     ...line('协调助手按授权判断，拿不准或它不在时直接问你', (r) => r.route === 'coordinator'),
     ...line('按你的设置会问你', (r) => r.route === 'user' && !r.fixed),
     ...line('按规则总是问你', (r) => r.route === 'user' && r.fixed),
-    ...(input.workspaceMode === 'current' ? ['项目用共享当前分支：助手自己运行的提交、推送、合并命令一律拒绝，由你在对话里指挥。'] : []),
+  ];
+}
+
+/** 共享当前分支时多说的一句（这条拒绝不在授权档位里，宿主按命令拦）。 */
+export const SHARED_BRANCH_LINE = '项目用共享当前分支：助手自己运行的提交、推送、合并命令一律拒绝，由你在对话里指挥。';
+
+/** 当前选项翻译成的几句话。 */
+export function settingsPreview(input: SettingsPreviewInput): SettingsPreview {
+  const rules = grantRules(grantScope(input.grant, input.role ?? 'developer'));
+  const approve = [
+    ...grantLines(rules),
+    ...(input.workspaceMode === 'current' ? [SHARED_BRANCH_LINE] : []),
     '以上按开发助手说；审阅、调研助手只读，改文件一律问你；在项目页给某个角色单独设了审批严格度的，以那里为准。',
   ];
   return {

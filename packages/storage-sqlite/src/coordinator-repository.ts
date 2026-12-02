@@ -60,6 +60,7 @@ const SQL = {
   deleteWakes: `DELETE FROM wakes WHERE session_id = ?`,
   unbindConversations: `UPDATE external_conversations SET main_session_id = NULL WHERE main_session_id = ?`,
   markDeleted: `UPDATE sessions SET deleted_at = ?2, pinned_at = NULL, archived_at = NULL WHERE id = ?1`,
+  isDeleted: `SELECT 1 AS yes FROM sessions WHERE id = ? AND deleted_at IS NOT NULL`,
   insertWake: `
     INSERT INTO wakes (session_id, trigger, dedupe_key, summary, created_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (dedupe_key) DO NOTHING
@@ -171,6 +172,10 @@ export class CoordinatorRepository implements CoordinatorStorePort {
 
   getMainSession(sessionId: string): MainSessionRecord | undefined {
     return this.db.get<MainSessionRecord>(SQL.mainSession, sessionId);
+  }
+
+  sessionDeleted(sessionId: string): boolean {
+    return this.db.get(SQL.isDeleted, sessionId) !== undefined;
   }
 
   renameMainSession(sessionId: string, title: string, source: 'auto' | 'user'): Change<MainSessionRecord> | undefined {

@@ -22,6 +22,7 @@ import {
   type SubtaskRecord,
   type TaskActions,
   type TaskDetail,
+  type MemberProfile,
   type TaskMemberView,
   type TaskRecord,
   type TaskSummary,
@@ -39,7 +40,8 @@ import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { requireSubtask, settleTask } from './transitions.js';
 import { allowForTask } from './grant-exceptions.js';
 import { teamTimeline, type DeliveryState, type TimelineSources, type TimelineUnit } from './team-timeline.js';
-import { memberViews, withMembers } from './members.js';
+import { memberProfile } from './member-profile.js';
+import { membersOf, memberViews, withMembers } from './members.js';
 import { recordFormRequirement } from './requirements.js';
 import { canShareTask, modeOf, sharedOverride } from './project-policy.js';
 
@@ -308,8 +310,12 @@ export class TaskService {
 
   /** 任务群成员和各自现在的状态（AU-04）；没有团队动态的（还没开工、对话任务）为空。 */
   members(taskId: string): TaskMemberView[] {
-    const detail = this.getTask(taskId);
-    return detail.members ?? detail.plan?.members ?? [];
+    return membersOf(this.getTask(taskId));
+  }
+
+  /** 成员资料（AU-05）：不给 runId 是现在的资料，给了是那次 Run 的资料。只走桌面。 */
+  memberProfile(taskId: string, memberId: string, runId?: string | null): MemberProfile {
+    return memberProfile(this.store, this.getTask(taskId), memberId, runId);
   }
 
   /** 改成员的显示名（@ 认 ID，不受影响）；null 恢复成按角色生成。按记录推断的旧任务成员不能改。 */

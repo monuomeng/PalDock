@@ -3,6 +3,7 @@ import type {
   MemberStatus,
   StorePort,
   SubtaskRecord,
+  TaskDetail,
   TaskMemberRecord,
   TaskMemberView,
   TimelineEntry,
@@ -15,8 +16,8 @@ import type { NameOf, TimelineUnit } from './team-timeline.js';
  * 状态不调模型：步骤成员从团队动态的节点状态和子任务状态推；审阅成员看有没有步骤在审阅；协调助手看有没有步骤在等它。
  */
 
-const COORDINATOR_ROLE = 'coordinator';
-const REVIEWER_ROLE = 'reviewer';
+export const COORDINATOR_ROLE = 'coordinator';
+export const REVIEWER_ROLE = 'reviewer';
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 /** 计划的一步（单子任务的任务就一步，键是子任务 ID）。 */
@@ -28,6 +29,9 @@ export interface MemberStepInput {
 
 /** 成员对应的步骤键：计划节点用节点键，单子任务用子任务 ID（和团队动态的节点键一致）。 */
 export const memberNodeKey = (subtask: Pick<SubtaskRecord, 'id' | 'nodeKey'>): string => subtask.nodeKey ?? subtask.id;
+
+/** 任务详情里的成员（单子任务在详情上，计划任务在计划上）；没有团队动态的为空。 */
+export const membersOf = (detail: Pick<TaskDetail, 'members' | 'plan'>): TaskMemberView[] => detail.members ?? detail.plan?.members ?? [];
 
 /** 按依赖排的顺序（同层保持计划里的顺序）：上游总在下游前面。 */
 function ordered(steps: readonly MemberStepInput[]): MemberStepInput[] {

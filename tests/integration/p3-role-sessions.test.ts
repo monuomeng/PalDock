@@ -317,6 +317,84 @@ describe('角色会话复用', () => {
     expect(store.members.steps(taskId)).toEqual(expect.arrayContaining([{ nodeKey: 'a', memberId: developer.id }, { nodeKey: 'b', memberId: developer.id }]));
   });
 
+  it('成员资料（AU-05）：点成员是现在的资料，点历史发言是那次 Run 的；旧 Run 逐项「当时未记录」，对话删了写「随对话删除」', async () => {
+    await setup();
+    // 协调助手在对话里提出计划（它的回合有运行快照）
+    const session = store.coordinator.createMainSession(workspaceId, '会话 1').record;
+    const coordRun = store.runs.createRun({ subtaskId: session.subtaskId, sessionId: session.sessionId, runtime: 'claude' }).record;
+    store.launches.record({ runId: coordRun.id, segments: [{ kind: 'wake', body: '你说：先做 a，再测' }], requirementVersion: null, runtime: 'claude', modelConfigured: null, cwd: null, branch: null, head: null });
+    const caller = gateway.authenticate(gateway.issue(coordRun.id, 'coordinator', 60_000))!;
+    const { planId } = (await gateway.call(caller, 'propose_plan', {
+      title: '计划',
+      goal: '目标',
+      nodes: [
+        { key: 'a', role: 'developer', title: 'a', goal: '做 a', dependsOn: [] },
+        { key: 't', role: 'tester', title: 't', goal: '测 a', dependsOn: ['a'] },
+      ],
+    })) as { planId: string };
+    await plans.confirm(planId, store.plans.getPlan(planId)!.version);
+    const a = await started('a');
+    a.succeed();
+    await idle();
+    const first = store.runs.getRun(a.request.runId)!;
+    const taskId = store.tasks.getSubtask(first.subtaskId)!.taskId;
+    const tasks = new TaskService({ store, supervisor, dataRoot: root, publish: () => {} });
+    const byRole = (role: string) => tasks.members(taskId).find((m) => m.role === role)!;
+    const developer = byRole('developer');
+
+    // 点历史发言：那次 Run 的快照和授权快照
+    const then = tasks.memberProfile(taskId, developer.id, first.id);
+    expect([then.basis, then.note, then.run!.id, then.run!.nodeKey]).toEqual(['run', null, first.id, 'a']);
+    expect([then.work, then.run!.status]).toEqual(['a', 'succeeded']);
+    expect(then.runtime).toEqual({ value: { runtime: 'claude', modelConfigured: null, modelReported: 'claude-fake' } });
+    expect('value' in then.workplace && then.workplace.value.cwd).toBe(a.request.cwd);
+    expect('value' in then.segments && then.segments.value.map((x) => x.kind)).toContain('task');
+    const permissions = 'value' in then.permissions ? then.permissions.value : null;
+    expect(permissions!.workspaceMode).toBe('worktree');
+    expect(permissions!.lines.some((l) => l.startsWith('助手直接做：'))).toBe(true);
+    expect(permissions!.rules.find((r) => r.op === 'push')!.route).not.toBe('allow');
+
+    // 改版前的 Run（没有成员、没有快照）：按步骤归属认成员；点成员给的是它，逐项「当时未记录」，执行器取 Run 自己记的
+    const old = store.runs.createRun({ subtaskId: first.subtaskId, sessionId: first.sessionId!, runtime: 'claude', model: 'm-old' }).record;
+    store.db.run(`UPDATE runs SET started_at = ?, status = 'succeeded' WHERE id = ?`, new Date(Date.parse(first.startedAt) + 1000).toISOString(), old.id);
+    const now = tasks.memberProfile(taskId, developer.id);
+    expect([now.basis, now.run!.id, now.work]).toEqual(['current', old.id, developer.statusText]);
+    expect(now.runtime).toEqual({ value: { runtime: 'claude', modelConfigured: 'm-old', modelReported: null } });
+    for (const item of [now.workplace, now.requirementVersion, now.segments, now.permissions]) expect(item).toEqual({ missing: '当时未记录' });
+
+    // 历史发言的 Run 不是这个成员的：给它现在的资料并说明；还没开工的成员逐项「还没开工」
+    const tester = byRole('tester');
+    const mismatch = tasks.memberProfile(taskId, tester.id, first.id);
+    expect([mismatch.basis, mismatch.run, mismatch.note]).toEqual(['current', null, expect.stringContaining('不在这个成员自己的某次运行里')]);
+    expect(mismatch.segments).toEqual({ missing: '还没开工' });
+
+    // 协调助手：提出计划的那次对话回合；它不领任务授权。对话删了，快照随对话删除
+    const coordinator = byRole('coordinator');
+    const lead = tasks.memberProfile(taskId, coordinator.id);
+    expect(lead.run!.id).toBe(coordRun.id);
+    expect('value' in lead.segments && lead.segments.value[0]!.body).toBe('你说：先做 a，再测');
+    expect(lead.permissions).toEqual({ missing: '协调助手不领任务授权' });
+    store.transaction(() => (store.launches.deleteForSubtask(session.subtaskId), store.coordinator.deleteMainSession(session.sessionId)));
+    const gone = tasks.memberProfile(taskId, coordinator.id);
+    for (const item of [gone.workplace, gone.requirementVersion, gone.segments]) expect(item).toEqual({ missing: '随对话删除' });
+    // 代批席位的回合挂在协调助手名下：比提计划的回合新，就是它现在的资料
+    const delegate = store.runs.createRun({ subtaskId: first.subtaskId, sessionId: first.sessionId!, runtime: 'claude', memberId: coordinator.id }).record;
+    store.db.run('UPDATE runs SET started_at = ? WHERE id = ?', new Date(Date.parse(first.startedAt) + 2000).toISOString(), delegate.id);
+    expect(tasks.memberProfile(taskId, coordinator.id).run!.id).toBe(delegate.id);
+    expect(tasks.memberProfile(taskId, developer.id).run!.id).toBe(old.id);
+    // 较早的代批回合不是它现在的资料，点那条发言照样给那次的
+    store.db.run('UPDATE runs SET started_at = ? WHERE id = ?', new Date(Date.parse(first.startedAt) + 3000).toISOString(), (
+      store.runs.createRun({ subtaskId: first.subtaskId, sessionId: first.sessionId!, runtime: 'claude', memberId: coordinator.id }).record
+    ).id);
+    const earlier = tasks.memberProfile(taskId, coordinator.id, delegate.id);
+    expect([earlier.basis, earlier.run!.id, earlier.run!.nodeKey, earlier.note]).toEqual(['run', delegate.id, null, null]);
+    // 改版后的 Run 还在启动：快照还没写；没下发就结束了的照实说，不当成改版前
+    expect(earlier.segments).toEqual({ missing: '还在启动' });
+    store.db.run(`UPDATE runs SET status = 'failed' WHERE id = ?`, delegate.id);
+    expect(tasks.memberProfile(taskId, coordinator.id, delegate.id).segments).toEqual({ missing: '没下发就结束了' });
+    expect(() => tasks.memberProfile(taskId, 'nobody')).toThrow(/没有这个成员/);
+  });
+
   it('跑满阈值：下一轮要求写角色摘要，结束后换下并归档；新会话首轮注入摘要和角色说明', async () => {
     await setup({ maxRunsPerTask: 1, maxTurns: 1 });
     await runPlan([

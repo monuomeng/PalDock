@@ -28,7 +28,7 @@
 | AU-03 | 高 | ✅ | **运行快照采集**：下发内容脱敏分段去重存、要求版本、模型回报、目录分支 HEAD；预留「项目背景」分段 | 迁移 037（run_launches、prompt_blobs）、038（正文引用表、按会话和子任务找 Run 的索引）；run-supervisor recordLaunch；命令 run.launch | 采集完成，界面在 AU-05；真实 Codex 的模型回报待他电脑上核实 |
 | AU-04 | 高 | ✅（数据层） | **成员与任务群视图**（只读） | 迁移 039（task_members、member_steps、派工和 Run 的 member_id）；application/members.ts；domain/compose-target.ts；命令 task.members、task.renameMember | 数据层完成；版式等界面方向（G1） |
 | ↳ | | | **待做，这轮先不做**：任务群和对话默认只取最近一段（例如最近 200 条），往上翻到顶再取更早的 | | 监督线程 11:46Z；现在整段取，合成 2000 条消息时切进去 65 ms |
-| AU-05 | 高 | ⬜ | **成员资料面板** | | |
+| AU-05 | 高 | 🔶（数据） | **成员资料面板** | application/member-profile.ts；命令 member.profile（只走桌面）；迁移 041（按成员找 Run 的部分索引）；domain grantRules / grantLines 和设置预览共用 | 面板布局等方向（G1） |
 | AU-06 | 高 | ✅（数据层） | **审批变更描述模板**：一条审批两处显示、决定与结果分两层、按渠道裁剪 | 迁移 040（approvals 结构化字段与结果、git_ops.confirmed_at）；domain/approval-content.ts；外部卡片、系统通知按裁剪后的内容生成 | 桌面审批卡片、Git 卡片改用 approvalView / gitOpStatusText 等界面方向（G1）；Git 卡片执行中按钮要置灰 |
 | AU-07 | 高 | 🔶（预览逻辑） | **设置首页**：谁替我批、什么事还会打扰我，改动即预览 | domain/settings-preview.ts；命令 settings.preview；审批卡片「为什么要你决定」同用 routeReason | 设置首页的界面等方向（G1） |
 | AU-16 | 高 | ✅（逻辑层） | **添加项目**：三种方式常驻入口；报错写「怎么办」（个人空间在第二步） | application/project-setup.ts、domain/project-setup.ts；命令 workspace.inspect / initialize / create；空状态文字；现有三处「选择项目目录」（对话、项目、新任务）都先看一下、普通文件夹弹确认后初始化 | 入口放哪、长什么样等界面方向（G1）；「新建空项目」还没有界面入口（命令和测试有） |
