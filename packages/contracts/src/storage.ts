@@ -539,6 +539,11 @@ export interface OutboxPort {
   failPending(provider: ChannelProvider, error: string): number;
   /** 这个会话里该主题最近一张卡片的投递状态（没有时 undefined）。 */
   subjectStatus(conversationId: string, subject: string): 'pending' | 'sending' | 'sent' | 'failed' | 'unknown' | undefined;
+  /**
+   * 这个会话里该主题只留最后一行：较早的已发出的、被同主题新卡片取代的删掉（AU-15 回执收起时用）。
+   * 平台拒绝、结果不明、还在发的留着。返回删了几行。
+   */
+  pruneSubject(conversationId: string, subject: string): number;
 }
 
 export interface InboxPort {

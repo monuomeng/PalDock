@@ -256,6 +256,41 @@ describe('AU-15 回执卡片', () => {
     expect(titles(receiptSubject(wake.id)).at(-1)).toBe('已回复');
   });
 
+  it('发件箱不越积越多：一轮里每次更新各记一行，收起时同主题只留最后一行；平台拒绝的留着', () => {
+    // 回执走真实发件箱，投递即时标成已发出（第 3 次更新被平台拒绝）
+    let delivered = 0;
+    const receipts = new ReceiptService({
+      store,
+      supervisor,
+      stopRound: () => 'stopped',
+      send: (c, card, subject) => {
+        store.outbox.enqueue(c.provider, c.id, card, subject ?? null);
+        for (let item; (item = store.outbox.claimDue()); ) ++delivered === 3 ? store.outbox.markFinal(item.id, 'failed', '飞书拒绝：卡片格式') : store.outbox.markSent(item, 'om_1');
+      },
+      now,
+      actionTtlMs: 30 * 60_000,
+    });
+    const rows = () => store.db.all<{ status: string; e: string | null }>(`SELECT status, last_error AS e FROM outbox WHERE subject = ? ORDER BY id`, receiptSubject(wake.id));
+    const wake = wakeOf('a');
+    receipts.open(conversation, wake.id);
+    startRun(wake.id);
+    // 还没发出就被新内容取代的一行（同主题的旧卡片作废）
+    store.outbox.enqueue('feishu', conversation.id, { title: '旧', tone: 'info', lines: [], buttons: [] }, receiptSubject(wake.id));
+    for (let i = 0; i < 20; i++) {
+      advance(RECEIPT_LIMITS.minEditMs);
+      receipts.tick();
+    }
+    expect(rows().length).toBeGreaterThan(5);
+    store.coordinator.setWake(wake.id, 'done');
+    advance(RECEIPT_LIMITS.minEditMs);
+    receipts.tick();
+    expect(rows()).toEqual([
+      { status: 'failed', e: '飞书拒绝：卡片格式' },
+      { status: 'sent', e: null },
+    ]);
+    expect(store.outbox.subjectStatus(conversation.id, receiptSubject(wake.id))).toBe('sent');
+  });
+
   it('删对话时回执跟着唤醒一起删', () => {
     const wake = wakeOf('a');
     service().open(conversation, wake.id);
@@ -272,6 +307,8 @@ describe('AU-15 回执卡片', () => {
         .map((r) => String(r.detail))
         .join(' | ');
     expect(plan('SELECT wake_id FROM channel_receipts WHERE closed_at IS NULL ORDER BY wake_id')).toContain('channel_receipts_open');
+    expect(plan("DELETE FROM outbox WHERE target = 'c' AND subject = 's' AND id < 9")).toContain('outbox_by_subject');
+    expect(plan("SELECT status FROM outbox WHERE target = 'c' AND subject = 's' ORDER BY id DESC LIMIT 1")).toContain('outbox_by_subject');
     expect(plan("SELECT trigger, summary FROM wakes WHERE session_id = 's' AND status = 'pending' AND id < 3 ORDER BY id")).toMatch(/USING (COVERING )?INDEX wakes_/);
   });
 });

@@ -3,6 +3,9 @@ import type { Clock } from './clock.js';
 import { COLUMNS } from './columns.js';
 import type { Database } from './database.js';
 
+/** 同主题的新卡片到了、旧的还没发：旧的作废（不是发送失败，收起时会删掉）。 */
+const SUPERSEDED = '已被同主题的新卡片取代';
+
 const SQL = {
   insert: `
     INSERT INTO outbox (channel, target, subject, payload, next_attempt_at, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
@@ -11,8 +14,13 @@ const SQL = {
     UPDATE outbox SET status = 'sending', attempts = attempts + 1
      WHERE id = (SELECT id FROM outbox WHERE status = 'pending' AND next_attempt_at <= ? ORDER BY next_attempt_at, id LIMIT 1)
     RETURNING ${COLUMNS.outbox()}`,
-  // 以下两条走部分索引 outbox_pending_by_subject
-  supersede: `UPDATE outbox SET status = 'failed', last_error = '已被同主题的新卡片取代' WHERE status = 'pending' AND target = ? AND subject = ?`,
+  // 走部分索引 outbox_pending_by_subject（hasSubject 的前半同样）
+  supersede: `UPDATE outbox SET status = 'failed', last_error = '${SUPERSEDED}' WHERE status = 'pending' AND target = ? AND subject = ?`,
+  // 以下两条走 outbox_by_subject（044）
+  prune: `
+    DELETE FROM outbox WHERE target = ?1 AND subject = ?2 AND id < (SELECT max(id) FROM outbox WHERE target = ?1 AND subject = ?2)
+       AND (status = 'sent' OR (status = 'failed' AND last_error = '${SUPERSEDED}'))`,
+  subjectStatus: `SELECT status FROM outbox WHERE target = ? AND subject = ? ORDER BY id DESC LIMIT 1`,
   hasSubject: `
     SELECT 1 FROM channel_messages WHERE conversation_id = ? AND subject = ?
     UNION ALL
@@ -51,11 +59,11 @@ export class Outbox implements OutboxPort {
   }
 
   subjectStatus(conversationId: string, subject: string): 'pending' | 'sending' | 'sent' | 'failed' | 'unknown' | undefined {
-    return this.db.get<{ status: 'pending' | 'sending' | 'sent' | 'failed' | 'unknown' }>(
-      `SELECT status FROM outbox WHERE target = ? AND subject = ? ORDER BY id DESC LIMIT 1`,
-      conversationId,
-      subject,
-    )?.status;
+    return this.db.get<{ status: 'pending' | 'sending' | 'sent' | 'failed' | 'unknown' }>(SQL.subjectStatus, conversationId, subject)?.status;
+  }
+
+  pruneSubject(conversationId: string, subject: string): number {
+    return this.db.run(SQL.prune, conversationId, subject);
   }
 
   hasSubject(conversationId: string, subject: string): boolean {

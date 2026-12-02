@@ -62,7 +62,7 @@ export class ReceiptService {
     const { wakeId } = receipt;
     const wake = store.coordinator.getWake(wakeId);
     const conversation = store.channels.getConversation(receipt.conversationId);
-    if (!wake || !conversation) return void store.receipts.close(wakeId);
+    if (!wake || !conversation) return this.close(receipt.conversationId, wakeId);
     const nowMs = now().getTime();
     const status = receiptStatus({ ...receiptInput(store, this.deps.supervisor, wake), nowMs });
     const final = isFinal(status);
@@ -76,7 +76,17 @@ export class ReceiptService {
       this.deps.send(conversation, card, receiptSubject(wakeId));
       store.receipts.markSent(wakeId, text);
     }
-    if (final && (text === receipt.sentText || due)) store.receipts.close(wakeId);
+    if (final && (text === receipt.sentText || due)) this.close(receipt.conversationId, wakeId);
+  }
+
+  /** 收起：每次原地更新都在发件箱记一行，收起时同主题只留最后一行（AU-15 返工）。 */
+  private close(conversationId: string, wakeId: number): void {
+    const { store } = this.deps;
+    store.transaction(() => {
+      store.receipts.close(wakeId);
+      store.outbox.pruneSubject(conversationId, receiptSubject(wakeId));
+      store.outbox.pruneSubject(conversationId, stallSubject(wakeId));
+    });
   }
 
   /** 「可能卡住了」：另发一张（要提醒到你，不能只改回执），带「叫停」「继续等」；群里叫停不了，只给「继续等」。 */
