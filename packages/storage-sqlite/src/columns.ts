@@ -50,7 +50,7 @@ export const COLUMNS = {
      check_exit_code AS checkExitCode, check_duration_ms AS checkDurationMs, check_output_ref AS checkOutputRef,
      commit_sha AS commitSha, out_of_scope AS outOfScope, prepare_status AS prepareStatus, outside_writes AS outsideWrites, collected_at AS collectedAt`,
   ),
-  review: cols(`id, run_id AS runId, decision, note, reviewer_run_id AS reviewerRunId, commit_sha AS commitSha, decided_at AS decidedAt`),
+  review: cols(`id, run_id AS runId, decision, note, reviewer_run_id AS reviewerRunId, commit_sha AS commitSha, requirement_met AS requirementMet, decided_at AS decidedAt`),
   message: cols(`id, session_id AS sessionId, run_id AS runId, role, body, channel, source, speaker, created_at AS createdAt`),
   account: cols(
     `id, provider, account, external_id AS externalId, display_name AS displayName, status, version,
@@ -93,7 +93,7 @@ export const COLUMNS = {
      answer_message_id AS answerMessageId, ask_native_id AS askNativeId, created_at AS createdAt`,
   ),
   summary: cols(`session_id AS sessionId, version, body, run_id AS runId, wakes_done AS wakesDone, created_at AS createdAt`),
-  handoff: cols(`run_id AS runId, summary, notes, submitted_at AS submittedAt`),
+  handoff: cols(`run_id AS runId, summary, notes, goal_met AS goalMet, submitted_at AS submittedAt`),
   usage: cols(
     `input_tokens AS inputTokens, output_tokens AS outputTokens, cache_read_tokens AS cacheReadTokens,
      cache_write_tokens AS cacheWriteTokens, cost_usd AS costUsd`,

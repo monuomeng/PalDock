@@ -80,7 +80,7 @@ const SQL = {
     RETURNING ${COLUMNS.result()}`,
   selectResult: `SELECT ${COLUMNS.result()} FROM run_results WHERE run_id = ?`,
   insertReview: `
-    INSERT INTO run_reviews (id, run_id, decision, note, reviewer_run_id, commit_sha, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO run_reviews (id, run_id, decision, note, reviewer_run_id, commit_sha, requirement_met, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING ${COLUMNS.review()}`,
   // 走部分唯一索引 run_reviews_by_reviewer（= 隐含 IS NOT NULL）
   // 走 run_reviews_by_run
@@ -105,7 +105,7 @@ const SQL = {
   selectUsage: `SELECT ${COLUMNS.usage()} FROM runs WHERE id = ? AND input_tokens IS NOT NULL`,
   // 每次 Run 一份：主键冲突时不插入，RETURNING 为空
   insertHandoff: `
-    INSERT INTO run_handoffs (run_id, summary, notes, submitted_at) VALUES (?, ?, ?, ?)
+    INSERT INTO run_handoffs (run_id, summary, notes, goal_met, submitted_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (run_id) DO NOTHING
     RETURNING ${COLUMNS.handoff()}`,
   selectHandoff: `SELECT ${COLUMNS.handoff()} FROM run_handoffs WHERE run_id = ?`,
@@ -141,6 +141,13 @@ const groupByRun = <T extends { runId: string | null }>(rows: T[]) => {
   }
   return map;
 };
+
+/** SQLite 里的 0 / 1 / NULL 转成布尔或 null。 */
+const flag = (value: number | null): boolean | null => (value === null ? null : value === 1);
+type ReviewRow = Omit<RunReviewRecord, 'requirementMet'> & { requirementMet: number | null };
+type HandoffRow = Omit<RunHandoffRecord, 'goalMet'> & { goalMet: number | null };
+const toReview = (row: ReviewRow): RunReviewRecord => ({ ...row, requirementMet: flag(row.requirementMet) });
+const toHandoff = (row: HandoffRow): RunHandoffRecord => ({ ...row, goalMet: flag(row.goalMet) });
 
 /** Run、审批、证据与验收记录的写入口；规则同 TaskRepository。 */
 export class RunRepository implements RunStorePort {
@@ -361,17 +368,25 @@ export class RunRepository implements RunStorePort {
     return row && toResult(row);
   }
 
-  addReview(runId: string, decision: ReviewDecision, note: string | null, reviewer?: { runId: string; commitSha: string | null }): Change<RunReviewRecord> {
-    const params = [newId('rev'), runId, decision, note, reviewer?.runId ?? null, reviewer?.commitSha ?? null, this.clock.iso()];
-    return insertWithEvent(this.db, this.events, SQL.insertReview, params, () => ({ type: 'review.decided', payload: { decision } }));
+  addReview(
+    runId: string,
+    decision: ReviewDecision,
+    note: string | null,
+    reviewer?: { runId: string; commitSha: string | null; requirementMet: boolean },
+  ): Change<RunReviewRecord> {
+    const met = reviewer ? Number(reviewer.requirementMet) : null;
+    const params = [newId('rev'), runId, decision, note, reviewer?.runId ?? null, reviewer?.commitSha ?? null, met, this.clock.iso()];
+    const { record, events } = insertWithEvent<ReviewRow>(this.db, this.events, SQL.insertReview, params, () => ({ type: 'review.decided', payload: { decision } }));
+    return { record: toReview(record), events };
   }
 
   reviewsOfRun(runId: string): RunReviewRecord[] {
-    return this.db.all<RunReviewRecord>(SQL.selectReviewsOfRun, runId);
+    return this.db.all<ReviewRow>(SQL.selectReviewsOfRun, runId).map(toReview);
   }
 
   reviewOf(reviewerRunId: string): RunReviewRecord | undefined {
-    return this.db.get<RunReviewRecord>(SQL.selectReviewByReviewer, reviewerRunId);
+    const row = this.db.get<ReviewRow>(SQL.selectReviewByReviewer, reviewerRunId);
+    return row && toReview(row);
   }
 
   autoReworkCount(subtaskId: string): number {
@@ -386,18 +401,20 @@ export class RunRepository implements RunStorePort {
     return this.db.get<RunUsageRecord>(SQL.selectUsage, runId);
   }
 
-  submitHandoff(runId: string, summary: string, notes: string | null): Change<RunHandoffRecord> {
+  submitHandoff(runId: string, summary: string, notes: string | null, goalMet: boolean | null): Change<RunHandoffRecord> {
     return this.db.transaction(() => {
       const run = this.getRun(runId);
       if (!run) throw new CodedError('not_found', 'Run 不存在');
-      const record = this.db.get<RunHandoffRecord>(SQL.insertHandoff, runId, summary, notes, this.clock.iso());
-      if (!record) throw new CodedError('conflict', '这次 Run 已经提交过交接记录');
+      const row = this.db.get<HandoffRow>(SQL.insertHandoff, runId, summary, notes, goalMet === null ? null : Number(goalMet), this.clock.iso());
+      if (!row) throw new CodedError('conflict', '这次 Run 已经提交过交接记录');
+      const record = toHandoff(row);
       return { record, events: [this.events.append(runId, { type: 'run.handoff_submitted', payload: { subtaskId: run.subtaskId } })] };
     });
   }
 
   getHandoff(runId: string): RunHandoffRecord | undefined {
-    return this.db.get<RunHandoffRecord>(SQL.selectHandoff, runId);
+    const row = this.db.get<HandoffRow>(SQL.selectHandoff, runId);
+    return row && toHandoff(row);
   }
 
   addNotice(runId: string, code: RunNoticeCode, detail: string): PersistentEvent {
@@ -408,7 +425,7 @@ export class RunRepository implements RunStorePort {
   runDetails(subtaskId: string, options: { messages?: boolean } = {}): RunDetail[] {
     const runs = this.db.all<RunRecord>(SQL.selectRunsOfSubtask, subtaskId);
     const results = new Map(this.db.all<ResultRow>(SQL.resultsOfSubtask, subtaskId).map((r) => [r.runId, toResult(r)]));
-    const reviews = groupByRun(this.db.all<RunReviewRecord>(SQL.reviewsOfSubtask, subtaskId));
+    const reviews = groupByRun(this.db.all<ReviewRow>(SQL.reviewsOfSubtask, subtaskId).map(toReview));
     const approvals = groupByRun(this.db.all<ApprovalRecord>(SQL.approvalsOfSubtask, subtaskId));
     const messages = options.messages === false ? new Map<string, MessageRecord[]>() : groupByRun(this.db.all<MessageRecord>(SQL.messagesOfSubtask, subtaskId));
     return runs.map((run) => ({

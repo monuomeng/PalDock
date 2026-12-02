@@ -21,6 +21,7 @@ import {
 import type { PersistentEvent, RecoveryItem, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord, TurnCheck } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { reportGoalMet } from './fake-handoff.js';
 
 interface FakeRun {
   request: RunStartRequest;
@@ -58,6 +59,7 @@ class FakeRuntime implements RuntimeAdapter {
         if (run.ended) return;
         run.ended = true;
         for (const [path, content] of Object.entries(files)) writeFileSync(join(request.cwd, path), content);
+        reportGoalMet(this.gateway, request);
         void ready.then(() => onEvent({ type: 'completed', finalMessage: `${title} 完成` }));
       },
     };
@@ -67,7 +69,7 @@ class FakeRuntime implements RuntimeAdapter {
       onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
       started();
       if (review && this.autoReview) {
-        this.gateway.call(this.gateway.authenticate(request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!, 'submit_review', { decision: 'accept' });
+        this.gateway.call(this.gateway.authenticate(request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!, 'submit_review', { decision: 'accept', requirementMet: true, reason: '对照原话做到了' });
         run.succeed();
       }
     });
@@ -225,6 +227,8 @@ describe('P3 重启恢复', () => {
     const a = await started('a');
     await until(() => s.store.runs.latestRun(node(s, taskId, 'a').id)?.nativeTurnId, (t) => !!t, 'turn 记下');
     writeFileSync(join(a.request.cwd, 'a.txt'), 'a\n');
+    // 被杀之前它已经经 MCP 交了交接、说目标达成（AU-00 起没说不算完成）
+    s.store.runs.submitHandoff(a.request.runId, 'a 做完了', null, true);
     await kill(s);
 
     runtime.turns.set(`turn_${a.request.runId}`, { status: 'completed', finalMessage: 'a 做完了' });

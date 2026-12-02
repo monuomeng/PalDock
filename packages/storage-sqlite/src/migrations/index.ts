@@ -37,6 +37,7 @@ import { requestEscalationSchema } from './032-request-escalation.js';
 import { sessionManageSchema } from './033-session-manage.js';
 import { exitTreeSchema } from './034-exit-tree.js';
 import { worktreeCleanupsSchema } from './035-worktree-cleanups.js';
+import { doneCriteriaSchema } from './036-done-criteria.js';
 
 export interface Migration {
   version: number;
@@ -81,6 +82,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 33, name: 'session-manage', sql: sessionManageSchema },
   { version: 34, name: 'exit-tree', sql: exitTreeSchema },
   { version: 35, name: 'worktree-cleanups', sql: worktreeCleanupsSchema },
+  { version: 36, name: 'done-criteria', sql: doneCriteriaSchema },
 ];
 
 export interface MigrateResult {

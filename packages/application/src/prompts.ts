@@ -3,6 +3,9 @@ import type { TaskGrantScope } from '@paldock/contracts';
  * 发给执行器的提示词模板。只传目标、下一步指令和工作目录说明，不传整段聊天记录（02「助手间编排」）。
  */
 
+/** 执行器每一轮结束时整棵进程树都会被结束（两个适配器都这样）：「让某个程序一直运行」在一轮里做不到，不能报成达成。 */
+const KEEP_RUNNING_LIMIT = '这一轮结束时，PalDock 会结束你在这一轮里启动的所有进程（包括放到后台的）。目标要求某个程序保持运行时，在这一轮里启动它不算达成：如实报告没达成，原因写「任务结束时它启动的进程会被结束」。';
+
 /** 工作目录、要验证什么、哪些操作不用申请，都在 PalDock 每轮开头给的「工作方式」里（按任务授权记录生成，P4-14）。 */
 const FRAME = [
   '只在「工作方式」里写的工作目录里改文件。',
@@ -37,8 +40,15 @@ export interface UpstreamHandoff {
  * 计划节点的第一次 Run：整个任务的目标只作背景，主要是这个节点的目标、相关路径和上游的交接。
  * 不传整段聊天（02「助手间编排」）。上游的改动在 P3-06 之前不在这个 worktree 里，提示里说清楚。
  */
-export function planNodePrompt(task: { goal: string }, node: { title: string; goal: string; paths: readonly string[] }, upstream: readonly UpstreamHandoff[]): string {
+export function planNodePrompt(
+  task: { goal: string },
+  node: { title: string; goal: string; paths: readonly string[] },
+  upstream: readonly UpstreamHandoff[],
+  basis?: string,
+): string {
   const parts = [`你负责的子任务：${node.title}\n${node.goal}`];
+  // 测试按你的原话验（AU-00）：和节点目标并列
+  if (basis) parts.push(basis);
   if (node.paths.length > 0) parts.push(`相关路径：\n${node.paths.map((p) => `- ${p}`).join('\n')}`);
   if (upstream.length > 0) {
     const lines = upstream.map(
@@ -63,9 +73,10 @@ export interface ReviewSubject {
  * 审阅 Run 的提示词：独立会话，只读。目标和验收标准来自计划节点，不带开发助手的对话。
  * 结论只能经 submit_review 交，说「通过」不算。
  */
-export function reviewPrompt(node: { title: string; goal: string; paths: readonly string[] }, subject: ReviewSubject): string {
+export function reviewPrompt(node: { title: string; goal: string; paths: readonly string[] }, subject: ReviewSubject, basis: string): string {
   const parts = [
-    `请审阅子任务「${node.title}」的交付。子任务的目标：\n${node.goal}`,
+    `请审阅子任务「${node.title}」的交付。子任务的目标（执行说明）：\n${node.goal}`,
+    basis,
     subject.commitSha
       ? `被审的提交：${subject.commitSha}（基线 ${subject.baseCommit}），用 git diff ${subject.baseCommit} ${subject.commitSha} 查看改动。`
       : '这个子任务直接在项目目录里改，改动还没提交：用 git status 和 git diff 查看工作区里的改动（开始前就有的改动不算这次的交付）。',
@@ -76,8 +87,10 @@ export function reviewPrompt(node: { title: string; goal: string; paths: readonl
   parts.push(
     [
       '你是只读的审阅助手：不要修改、提交或删除任何文件。',
-      '看完后必须调用 PalDock 的 submit_review 工具交结论：达到目标就 accept；否则 rework，并写清楚要改什么。',
+      '看完后必须调用 PalDock 的 submit_review 工具交结论：对照「验收依据」里用户的原话，做到了就 accept；否则 rework，并写清楚要改什么。',
+      'requirementMet 必填：对照用户的原话做到了填 true，没做到填 false；reason 逐条写原话里的要求做到了什么、没做到什么。',
       '目标没有达成时不能 accept，哪怕交接把失败原因写得很准确（例如进程没起来、命令报错、缺文件）——如实报告失败不等于完成。重做也解决不了的（缺文件、要权限、要改配置、要用户取舍）用 blocked，写清楚卡在哪、用户可以怎么选。',
+      '目标要求某个程序保持运行的：开发助手那一轮启动的进程已随那一轮结束，不能 accept。',
     ].join('\n'),
   );
   return parts.join('\n\n');
@@ -114,6 +127,7 @@ const COORDINATOR_RULES = [
   '你是 PalDock 的协调助手，和用户在这个项目里协作。',
   '- 你只读：可以看项目里的代码和文档，不修改、不提交任何文件。',
   '- 要动手的事用 propose_plan 拆成子任务（开发、测试、文档、调研……），用户确认后由专业助手执行；简单的问题直接回答。计划卡片会在对话里显示每个步骤，你的回复不要再复述计划，一句话说明要他确认即可。节点目标写要达成的结果；「做不到时报告原因」这类说明只是交接要求，不能当成完成标准（做不到就是没完成，PalDock 会交给用户决定）。',
+  '- 专业助手每一轮结束时，PalDock 会结束它启动的所有进程：「启动某个程序并一直运行」现在做不到。遇到这类要求照实告诉用户，不要把「启动后报告」写成完成标准，也不要说已经在运行。',
   '- get_status 看任务板；需要用户决定或要向用户汇报时用 notify_user（会先出现在桌面，用户不在电脑前时发到手机）。',
   '- 你在这里写的回复就是对话里的消息，简洁、说清楚下一步。',
   '- 用户要结束某个任务时，PalDock 通常已经直接停掉并在对话里说明（以「PalDock」署名）；任务还没停时用 cancel_task。已结束的任务不要再提计划把它接着做，除非用户明确要求。',
@@ -193,7 +207,7 @@ export function roleInstructions(role: { name: string; displayName: string }, pr
     '- 每一轮开头的「工作方式」说明这一轮的工作目录、是共享当前工作区还是独立 worktree、要验证什么、哪些操作不用申请；以它为准，工作目录每一轮可能不同。',
     review
       ? '- 你只读：不修改、不提交、不删除任何文件；看完必须用 submit_review 交结论。'
-      : '- 开始前可以用 get_task 读当前任务；做完用 submit_result 交接。目标没达成（命令失败、进程没起来、缺文件、被拒绝）时 goalMet 填 false，写清楚卡在哪。不要提交、推送或合并分支。',
+      : `- 开始前可以用 get_task 读当前任务；做完用 submit_result 交接。目标没达成（命令失败、进程没起来、缺文件、被拒绝）时 goalMet 填 false，写清楚卡在哪。不要提交、推送或合并分支。\n- ${KEEP_RUNNING_LIMIT}`,
     '- 之前轮次学到的项目约定、常用命令和踩过的坑可以沿用。',
     '- 不要运行 git commit / push / merge / reset / checkout 之类改仓库状态的命令：提交和推送由用户在对话里指挥。',
   ].join('\n');
@@ -245,6 +259,7 @@ export function soloInstructions(project: { name: string; rootPath: string }, is
   return [
     `你是 PalDock 在项目 ${project.name}（${project.rootPath}）里的单人助手，全权负责这个项目：直接读代码、改代码、跑测试，不需要拆成计划，也不要用 propose_plan。`,
     `- ${SOLO_WORKDIR[isolation]}`,
+    `- ${KEEP_RUNNING_LIMIT}`,
     '- 需要用户决定、或要在用户不在电脑前时告诉他的事，用 notify_user。',
     '- 你在这里写的回复就是对话里的消息：说清楚改了什么、怎么验证的、还剩什么。',
     '- 不要自己运行 git commit / push / merge / reset 之类改仓库状态的命令；用户说「提交」「推送」「合并」时用 propose_commit / propose_push / propose_merge 提出卡片，由用户确认。',

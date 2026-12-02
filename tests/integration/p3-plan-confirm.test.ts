@@ -10,6 +10,7 @@ import { IntegrationService, McpGateway, PlanService, ReviewGate, RunSupervisor,
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { reportGoalMet } from './fake-handoff.js';
 
 interface FakeRun {
   runtime: string;
@@ -46,6 +47,7 @@ class FakeRuntime implements RuntimeAdapter {
         if (run.ended) return;
         run.ended = true;
         for (const [path, content] of Object.entries(files)) writeFileSync(join(request.cwd, path), content);
+        reportGoalMet(gateway, request);
         void ready.then(() => onEvent({ type: 'completed', finalMessage: `${title} 完成` }));
       },
     };
@@ -107,7 +109,7 @@ async function setup() {
   };
   const log = (message: string) => logs.push(message);
   gateway = new McpGateway({ store, publish, plans: () => plans });
-  const approve = (token: string) => void gateway.call(gateway.authenticate(token)!, 'submit_review', { decision: 'accept', reason: '看过了' });
+  const approve = (token: string) => void gateway.call(gateway.authenticate(token)!, 'submit_review', { decision: 'accept', requirementMet: true, reason: '看过了' });
   supervisor = new RunSupervisor({
     store,
     runtimes: { codex: new FakeRuntime('codex', approve), claude: new FakeRuntime('claude', approve) },

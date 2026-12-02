@@ -168,8 +168,8 @@ async function exerciseMcp() {
     await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'mock-claude', version: '0' } });
     const tools = (await rpc('tools/list', {})).result.tools.map((t) => t.name);
     const task = (await rpc('tools/call', { name: 'get_task', arguments: {} })).result.structuredContent;
-    const submit = (await rpc('tools/call', { name: 'submit_result', arguments: { summary: '模拟交接' } })).result;
-    const again = (await rpc('tools/call', { name: 'submit_result', arguments: { summary: '再交一次' } })).result;
+    const submit = (await rpc('tools/call', { name: 'submit_result', arguments: { summary: '模拟交接', goalMet: true } })).result;
+    const again = (await rpc('tools/call', { name: 'submit_result', arguments: { summary: '再交一次', goalMet: true } })).result;
     const denied = (await rpc('tools/call', { name: 'get_status', arguments: {} })).result;
     const allowed = args[args.indexOf('--allowedTools') + 1];
     return { server: name, allowed, tools, goal: task.goal, submitted: !submit.isError, resubmitDenied: again.isError === true, statusDenied: denied.isError === true };

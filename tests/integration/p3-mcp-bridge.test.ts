@@ -82,8 +82,8 @@ describe('MCP 网关', () => {
     expect(gateway.call(gateway.authenticate(gateway.issue('run_missing', 'coordinator', 60_000))!, 'get_status', {})).toEqual([]);
 
     const dev = gateway.authenticate(gateway.issue(run.id, 'developer', 60_000))!;
-    expect(gateway.call(dev, 'submit_result', { summary: '改好了', notes: '跑过测试' })).toMatchObject({ handoffId: run.id });
-    expect(() => gateway.call(dev, 'submit_result', { summary: '再交一次' })).toThrow(/已经提交过/);
+    expect(gateway.call(dev, 'submit_result', { summary: '改好了', notes: '跑过测试', goalMet: true })).toMatchObject({ handoffId: run.id });
+    expect(() => gateway.call(dev, 'submit_result', { summary: '再交一次', goalMet: true })).toThrow(/已经提交过/);
     expect(store.runs.getHandoff(run.id)).toMatchObject({ summary: '改好了', notes: '跑过测试' });
   });
 });

@@ -21,6 +21,7 @@ import type { ProjectSettingsStorePort } from './project-settings.js';
 import type { GrantOp, GrantStorePort } from './grants.js';
 import type { AgentRequestStorePort } from './agent-requests.js';
 import type { DispatchStorePort } from './dispatches.js';
+import type { RequirementStorePort } from './requirements.js';
 import type { QuestionStorePort } from './questions.js';
 import type { GitStorePort } from './git-ops.js';
 import type { CleanupStorePort } from './worktree-cleanup.js';
@@ -368,7 +369,7 @@ export interface RunStorePort {
   saveResult(result: NewRunResult): Change<RunResultRecord>;
   getResult(runId: string): RunResultRecord | undefined;
   /** 用户的验收或退回；审阅助手的结论带 reviewer（交结论的审阅 Run 与被审的 SHA），每次审阅 Run 只收一份。 */
-  addReview(runId: string, decision: ReviewDecision, note: string | null, reviewer?: { runId: string; commitSha: string | null }): Change<RunReviewRecord>;
+  addReview(runId: string, decision: ReviewDecision, note: string | null, reviewer?: { runId: string; commitSha: string | null; requirementMet: boolean }): Change<RunReviewRecord>;
   /** 针对某次工作 Run 的验收与审阅结论，按时间。 */
   reviewsOfRun(runId: string): RunReviewRecord[];
   /** 某次审阅 Run 交的结论。 */
@@ -383,7 +384,7 @@ export interface RunStorePort {
   recordUsage(runId: string, usage: RunUsageRecord): void;
   getUsage(runId: string): RunUsageRecord | undefined;
   /** 交接记录每次 Run 只收一份；已有时抛 conflict。 */
-  submitHandoff(runId: string, summary: string, notes: string | null): Change<RunHandoffRecord>;
+  submitHandoff(runId: string, summary: string, notes: string | null, goalMet: boolean | null): Change<RunHandoffRecord>;
   getHandoff(runId: string): RunHandoffRecord | undefined;
 }
 
@@ -544,6 +545,8 @@ export interface StorePort {
   externalClients: ExternalClientStorePort;
   agentRequests: AgentRequestStorePort;
   dispatches: DispatchStorePort;
+  /** 任务要求的各个版本（AU-00 起）。 */
+  requirements: RequirementStorePort;
   /** 多个写入合成一个事务（内层用 SAVEPOINT）。 */
   transaction<T>(fn: () => T): T;
   interruptActiveWork(reason: string): RecoveryReport;

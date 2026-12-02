@@ -11,6 +11,8 @@ import { IntegrationService, McpGateway, PlanService, ReviewGate, RunSupervisor,
 import type { CheckCommand, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { reportGoalMet, withoutHandoff } from './fake-handoff.js';
+import { GOAL_MISSING } from '@paldock/domain';
 
 interface FakeRun {
   request: RunStartRequest;
@@ -47,6 +49,7 @@ class FakeRuntime implements RuntimeAdapter {
           writeFileSync(join(request.cwd, path), content);
         }
         begin();
+        reportGoalMet(gateway, request, `${title} 完成`);
         onEvent({ type: 'completed', finalMessage: `${title} 完成` });
       },
     };
@@ -188,7 +191,7 @@ const gateEvents = (subtaskId: string) =>
 function submitReview(run: FakeRun, decision: 'accept' | 'rework', reason?: string) {
   const caller = gateway.authenticate(run.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
   expect(caller.role).toBe('reviewer');
-  return gateway.call(caller, 'submit_review', { decision, ...(reason ? { reason } : {}) }) as { commitSha: string };
+  return gateway.call(caller, 'submit_review', { decision, requirementMet: decision === 'accept', reason: reason ?? '对照原话做到了' }) as { commitSha: string };
 }
 
 describe('P3 验收闸门与审阅', () => {
@@ -221,7 +224,7 @@ describe('P3 验收闸门与审阅', () => {
     expect(devCaller).toBeUndefined(); // 工作 Run 结束时令牌已作废
     const reviewer = gateway.authenticate(review.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
     expect(gateway.call(reviewer, 'get_task', {})).toMatchObject({ review: { commitSha: result.commitSha, handoff: '实现 完成' } });
-    expect(() => gateway.call(reviewer, 'submit_result', { summary: 'x' })).toThrow(/submit_review/);
+    expect(() => gateway.call(reviewer, 'submit_result', { summary: 'x', goalMet: true })).toThrow(/submit_review/);
     // 人工覆盖在审阅中不可用
     await expect(tasks.decideReview(dev.id, node(taskId, 'dev').version, 'accept')).rejects.toThrow(/正在审/);
 
@@ -309,6 +312,7 @@ describe('P3 验收闸门与审阅', () => {
     const work = runtime.latest('实现');
     // 宿主拒绝写受保护的位置时记的审计（run-supervisor 的受保护路径分支）
     store.audit.append(`run:${work.request.runId}`, 'approval.auto', 'node tools/tree.cjs ⟶ 命令要动受保护的位置 D:\\r\\tools\\tree.cjs（在 D:\\r 里）', 'deny:protected_path');
+    withoutHandoff(work.request.runId);
     work.succeed();
     await until(() => node(taskId, 'dev').gateStage, (s) => s === 'human', '交给人');
     const dev = node(taskId, 'dev');
@@ -327,9 +331,10 @@ describe('P3 验收闸门与审阅', () => {
     const taskId = await confirmPlan();
     await waitRun('实现');
     const work = runtime.latest('实现');
-    // submit_result 带 goalMet=false 时网关记的（见 mcp-gateway）
-    store.runs.submitHandoff(work.request.runId, '在工作树根目录运行 node tools/tree.cjs：MODULE_NOT_FOUND，退出码 1，没有存活进程', null);
-    store.audit.append(`run:${work.request.runId}`, 'handoff.goal', null, 'unmet');
+    gateway.call(gateway.authenticate(work.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!, 'submit_result', {
+      summary: '在工作树根目录运行 node tools/tree.cjs：MODULE_NOT_FOUND，退出码 1，没有存活进程',
+      goalMet: false,
+    });
     work.succeed();
     await until(() => node(taskId, 'dev').gateStage, (s) => s === 'human', '交给人');
     const dev = node(taskId, 'dev');
@@ -388,5 +393,46 @@ describe('P3 验收闸门与审阅', () => {
     expect(redo.request.prompt).toContain('先把测试修好');
     expect(redo.request.resumeThreadId).toBe(`thr_${first.request.runId}`);
     expect(node(taskId, 'dev')).toMatchObject({ status: 'running', reworkCount: 1 });
+  });
+});
+
+describe('AU-00：完成判定', () => {
+  it('开发助手什么都没报（没用 submit_result 说目标达成没有）：不送审，交给人', async () => {
+    await setup();
+    const taskId = await confirmPlan();
+    await waitRun('实现');
+    const work = runtime.latest('实现');
+    withoutHandoff(work.request.runId);
+    work.succeed({ 'src/a.ts': 'a\n' });
+    await until(() => node(taskId, 'dev').gateStage, (s) => s === 'human', '交给人');
+    expect(node(taskId, 'dev').statusReason).toBe(GOAL_MISSING);
+    expect(runCount('审阅:实现')).toBe(0);
+    expect(tasks.getTask(taskId).task.status).not.toBe('succeeded');
+  });
+
+  it('审阅必须对照原话交 requirementMet：说没做到不能 accept；计划不是由你的消息触发时，提示里写明按任务目标验收', async () => {
+    await setup();
+    const taskId = await confirmPlan();
+    expect(store.requirements.current(taskId)).toMatchObject({ version: 1, source: 'none', body: '给登录页加「记住我」' });
+    await waitRun('实现');
+    runtime.latest('实现').succeed({ 'src/a.ts': 'a\n' });
+    await waitRun('审阅:实现');
+    const review = runtime.latest('审阅:实现');
+    expect(review.request.prompt).toContain('验收依据：没有找到用户的原话，按任务目标验收：\n给登录页加「记住我」');
+    const caller = gateway.authenticate(review.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
+    expect(() => gateway.call(caller, 'submit_review', { decision: 'accept', reason: '看过了' })).toThrow();
+    expect(() => gateway.call(caller, 'submit_review', { decision: 'accept', requirementMet: false, reason: '没做到' })).toThrow(/没做到时不能 accept/);
+    submitReview(review, 'accept');
+    review.succeed();
+    await until(() => node(taskId, 'dev').status, (s) => s === 'succeeded', '通过');
+  });
+
+  it('桌面新建任务：你填的目标就是原话（来源「建任务时填写」）', async () => {
+    await setup();
+    const detail = await tasks.createTask({ rootPath: repo, goal: '加一个 hello 文件', idempotencyKey: 'au00-form' });
+    expect(store.requirements.current(detail.task.id)).toMatchObject({ version: 1, kind: 'original', source: 'task_form', body: '加一个 hello 文件' });
+    await waitRun('?');
+    runtime.latest('?').succeed();
+    await until(() => store.tasks.getSubtask(detail.subtask.id)!.status, (s) => s === 'review', '待验收');
   });
 });

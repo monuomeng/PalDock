@@ -25,6 +25,7 @@ import {
 import type { Card, ChannelAdapter, ChannelAddress, ChannelSink, InboundEnvelope, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { reportGoalMet, withoutHandoff } from './fake-handoff.js';
 
 class FakeAdapter implements ChannelAdapter {
   readonly provider = 'feishu' as const;
@@ -118,6 +119,7 @@ class FakeRuntime implements RuntimeAdapter {
         if (run.ended) return;
         run.ended = true;
         for (const [path, content] of Object.entries(files)) writeFileSync(join(request.cwd, path), content);
+        reportGoalMet(this.gateway, request);
         void ready.then(() => onEvent({ type: 'completed', finalMessage: text }));
       },
     };
@@ -127,7 +129,7 @@ class FakeRuntime implements RuntimeAdapter {
       onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
       started();
       if (review) {
-        run.call('submit_review', { decision: 'accept' });
+        run.call('submit_review', { decision: 'accept', requirementMet: true, reason: '对照原话做到了' });
         run.succeed();
       }
     });
@@ -622,6 +624,7 @@ describe('P3 外部消息进主会话', () => {
     const dev = await until(() => runtime.of('启动脚本')[0], (r) => r !== undefined, '开发开始');
     store.audit.append(`run:${dev!.request.runId}`, 'approval.auto', 'node tools/tree.cjs ⟶ 命令要动受保护的位置 D:\\r\\tools\\tree.cjs（在 D:\\r 里）', 'deny:protected_path');
     const before = adapter.sent.length;
+    withoutHandoff(dev!.request.runId);
     dev!.succeed('没启动');
     const card = (await sentTitled(/^协调助手的问题 · Q\d+$/)).card;
     const text = card.lines.join('\n');
@@ -793,5 +796,50 @@ describe('P3 外部消息进主会话', () => {
     expect((await groupCard(from)).title).toBe('已切换到 repo · 群项目会话二');
     expect(store.channels.listGroups()[0]!.mainSessionId).toBe(other.sessionId);
     expect(leaks()).toEqual([]);
+  });
+
+  it('AU-00：验收依据是你的原话——飞书里先说要求、协调助手追问、你回答、它提计划、你确认时补一句；审阅和测试拿到的是这些原话，不是协调助手写的目标', async () => {
+    adapter.say('wang', '帮我让 tree.cjs 一直运行');
+    const first = await coordRun(1);
+    first.succeed('是哪个脚本？');
+    await idle();
+    adapter.say('wang', '是 tools/tree.cjs，用 node 跑');
+    const second = await coordRun(2);
+    const nodes = [
+      { key: 'a', role: 'developer', title: '启动脚本', goal: '启动；缺少脚本就报告原因' },
+      { key: 't', role: 'tester', title: '验证运行', goal: '看进程在不在', dependsOn: ['a'] },
+    ];
+    const { planId } = second.call('propose_plan', { title: '跑 tree', goal: '启动 tree.cjs（缺少脚本就报告原因）', nodes }) as { planId: string };
+    second.succeed('计划已提出');
+    await idle();
+    await plans.confirm(planId, store.plans.getPlan(planId)!.version, '要一直开着');
+    const taskId = store.plans.getPlan(planId)!.taskId;
+    expect(store.requirements.current(taskId)).toMatchObject({
+      version: 1,
+      kind: 'original',
+      source: 'message',
+      body: '帮我让 tree.cjs 一直运行\n\n是 tools/tree.cjs，用 node 跑\n\n（确认 / 退回计划时的意见）要一直开着',
+    });
+    const dev = await until(() => runtime.of('启动脚本')[0], (r) => r !== undefined, '开发开始');
+    expect(dev!.request.prompt).not.toContain('验收依据');
+    dev!.succeed('启动了');
+    const review = await until(() => runtime.of('审阅')[0], (r) => r !== undefined, '审阅开始');
+    expect(review!.request.prompt).toContain('验收依据（用户的原话，v1）：\n帮我让 tree.cjs 一直运行');
+    expect(review!.request.prompt).toContain('子任务的目标（执行说明）：\n启动；缺少脚本就报告原因');
+    const tester = await until(() => runtime.of('验证运行')[0], (r) => r !== undefined, '测试开始');
+    expect(tester!.request.prompt).toContain('验收依据（用户的原话，v1）：\n帮我让 tree.cjs 一直运行');
+    // 助手用 get_task 也能读到
+    expect(tester!.call('get_task')).toMatchObject({ requirement: { version: 1, source: 'message' } });
+    tester!.succeed();
+    await until(() => store.tasks.getTask(taskId)!.status, (st) => st === 'succeeded', '任务完成');
+    // 任务事件会唤醒协调助手（后面的事件唤醒按频率限制排着）：正在跑的那轮让它结束
+    await until(
+      () => {
+        for (const r of runtime.of('协调')) r.succeed('好');
+        return store.coordinator.runningWake(session());
+      },
+      (w) => w === undefined,
+      '协调助手处理完任务事件',
+    );
   });
 });

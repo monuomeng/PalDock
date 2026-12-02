@@ -234,6 +234,8 @@ export interface RunReviewRecord {
   /** 审阅助手给的结论：交结论的审阅 Run；用户自己的决定为 null。 */
   reviewerRunId: string | null;
   commitSha: string | null;
+  /** 审阅助手对照你的原话判的「做到了没有」（AU-00）；用户自己的决定和改版前的审阅为 null。 */
+  requirementMet: boolean | null;
   decidedAt: string;
 }
 
@@ -378,5 +380,7 @@ export interface RunHandoffRecord {
   runId: string;
   summary: string;
   notes: string | null;
+  /** 助手自报目标达成没有（AU-00 起必填）；改版前的交接为 null。 */
+  goalMet: boolean | null;
   submittedAt: string;
 }

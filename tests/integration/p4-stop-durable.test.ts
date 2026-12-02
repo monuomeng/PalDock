@@ -13,6 +13,7 @@ import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapte
 import { approvalRef, taskRef } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { reportGoalMet } from './fake-handoff.js';
 
 interface FakeRun {
   request: RunStartRequest;
@@ -62,6 +63,7 @@ class FakeRuntime implements RuntimeAdapter {
         if (run.ended) return;
         run.ended = true;
         begin();
+        reportGoalMet(live?.gateway, request);
         onEvent({ type: 'completed', finalMessage: text });
       },
     };
@@ -262,7 +264,7 @@ describe('停止意图持久化（P4-21）', () => {
 
     // 进程退出前：开发又要审批 → 直接回 cancel，不记审批；交了结果（迟到的回报）
     expect(await install(dev)).toBe('cancel');
-    tools(dev)('submit_result', { summary: '写完了' });
+    tools(dev)('submit_result', { summary: '写完了', goalMet: true });
     // 停止中协调助手还在跑的那一轮：不能再给这个任务提新版计划
     const coordinatorRun = s().store.runs.createRun({ subtaskId: main.subtaskId, sessionId: main.sessionId, runtime: 'claude' }).record.id;
     const coordinator = s().gateway.authenticate(s().gateway.issue(coordinatorRun, 'coordinator', 60_000))!;

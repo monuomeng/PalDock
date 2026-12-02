@@ -14,6 +14,7 @@ import { CoordinatorService, PlanService, RunSupervisor, TaskGraphScheduler, Tas
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { reportGoalMet } from './fake-handoff.js';
 
 interface FakeRun {
   request: RunStartRequest;
@@ -47,6 +48,7 @@ class FakeRuntime implements RuntimeAdapter {
         if (ended) return;
         ended = true;
         begin();
+        reportGoalMet(gateway, request);
         onEvent({ type: 'completed', finalMessage: '完成' });
       },
       completeTwice: () => {
@@ -272,7 +274,7 @@ describe('任务代批（P4-15）', () => {
     await setup();
     const { run, taskId } = await startNode('researcher', () => codex);
     const researcher = gateway.authenticate(gateway.issue(run.request.runId, 'researcher', 60_000))!;
-    gateway.call(researcher, 'submit_result', { summary: '对比了三个贪吃蛇实现的帧率\n结论：用 requestAnimationFrame', notes: '数据见 notes.md' });
+    gateway.call(researcher, 'submit_result', { summary: '对比了三个贪吃蛇实现的帧率\n结论：用 requestAnimationFrame', notes: '数据见 notes.md', goalMet: true });
     run.succeed();
     await until(() => store.runs.getResult(run.request.runId), (r) => r !== undefined, '结果');
     const delivery = tasks.getTask(taskId).plan!.timeline!.entries.find((e) => e.kind === 'delivery')!;

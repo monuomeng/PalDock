@@ -21,6 +21,7 @@ import type { GitOpsService } from './git-ops.js';
 import type { WorktreeCleanupService } from './worktree-cleanup.js';
 import type { StopService } from './stop-service.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
+import { requirementView } from './requirements.js';
 
 /** 令牌对应的调用者：只认服务签发时记下的 Run 和角色，不信模型自报身份。 */
 export interface McpCaller {
@@ -137,9 +138,8 @@ export class McpGateway {
       case 'submit_result': {
         if (this.reviewRun(caller)) throw new CodedError('bad_request', '审阅请用 submit_review 交结论');
         const { summary, notes, goalMet } = args as McpToolArgs<'submit_result'>;
-        const { record, events } = this.deps.store.runs.submitHandoff(caller.runId, summary, notes ?? null);
-        // 目标没达成（2026-12-02 飞书复测：脚本缺失、进程没起来，如实报告了就被当成完成）：记一条，闸门据此交给用户
-        if (goalMet === false) this.deps.store.audit.append(`run:${caller.runId}`, 'handoff.goal', null, 'unmet');
+        // 目标达成没有（2026-12-02 飞书复测：脚本缺失、进程没起来，如实报告了就被当成完成）：闸门据此判定，没达成交给用户
+        const { record, events } = this.deps.store.runs.submitHandoff(caller.runId, summary, notes ?? null, goalMet);
         this.deps.publish(events);
         return { handoffId: record.runId, submittedAt: record.submittedAt, next: 'PalDock 会在 Run 结束后核对检查命令和交付范围' };
       }
@@ -152,10 +152,10 @@ export class McpGateway {
         return this.deps.store.tasks.listTasksOfWorkspace(own.workspaceId, limit).map((t) => ({ taskId: t.task.id, title: t.task.title, status: t.task.status, subtaskStatus: t.subtaskStatus, lastActivityAt: t.lastActivityAt }));
       }
       case 'submit_review': {
-        const { decision, reason } = args as McpToolArgs<'submit_review'>;
+        const { decision, reason, requirementMet } = args as McpToolArgs<'submit_review'>;
         // blocked 按退回记（库里的结论只有两种），理由带上「需要用户决定」，闸门据此交给用户而不是重做
-        if (decision === 'blocked') return this.submitReview(caller, 'rework', `需要用户决定：${reason ?? ''}`);
-        return this.submitReview(caller, decision, reason ?? null);
+        if (decision === 'blocked') return this.submitReview(caller, 'rework', `需要用户决定：${reason}`, requirementMet);
+        return this.submitReview(caller, decision, reason, requirementMet);
       }
       case 'notify_user': {
         const { message, question } = args as McpToolArgs<'notify_user'>;
@@ -355,7 +355,7 @@ export class McpGateway {
   }
 
   /** 审阅结论绑定到被审的那次工作 Run 和它的提交；每次审阅 Run 只收一份，闸门在审阅 Run 结束后按它推进。 */
-  private submitReview(caller: McpCaller, decision: 'accept' | 'rework', reason: string | null) {
+  private submitReview(caller: McpCaller, decision: 'accept' | 'rework', reason: string, requirementMet: boolean) {
     const { store } = this.deps;
     const review = this.reviewRun(caller);
     if (!review) throw new CodedError('unauthorized', '只有审阅这次交付的 Run 能交审阅结论');
@@ -364,7 +364,7 @@ export class McpGateway {
     if (subtask?.status !== 'review' || subtask.gateStage !== 'review' || !work) throw new CodedError('conflict', '这次交付已不在审阅中');
     if (store.runs.reviewOf(review.id)) throw new CodedError('conflict', '这次审阅已经交过结论');
     const commitSha = store.runs.getResult(work.id)?.commitSha ?? null;
-    const { record, events } = store.runs.addReview(work.id, decision, reason, { runId: review.id, commitSha });
+    const { record, events } = store.runs.addReview(work.id, decision, reason, { runId: review.id, commitSha, requirementMet });
     this.deps.publish(events);
     return { reviewId: record.id, decision, commitSha, next: '结论已记下；这次审阅结束后 PalDock 会据此放行或退回' };
   }
@@ -383,6 +383,8 @@ export class McpGateway {
       taskId: task.id,
       title: task.title,
       goal: task.goal,
+      // 验收依据是你的原话（AU-00）；goal 和子任务目标只是执行说明
+      requirement: requirementView(store.requirements.current(task.id, subtask.id)),
       subtask: { id: subtask.id, goal: subtask.goal, attempt: run.attempt, reworkCount: subtask.reworkCount },
       role: { name: caller.role, displayName: profile?.displayName, duty: profile?.description, deliveryScope: profile?.deliveryScope ?? [] },
       // 只给已确认的检查命令；未确认的不会运行，也不让助手据此行事

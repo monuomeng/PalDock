@@ -1,6 +1,7 @@
 import type { PersistentEvent, PlanNodeRecord, StorePort, SubtaskRecord } from '@paldock/contracts';
 import { graphStep, taskMachine } from '@paldock/domain';
 import { planNodePrompt, type UpstreamHandoff } from './prompts.js';
+import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
 import { settleTask } from './transitions.js';
 import { MicroBatch } from './util.js';
@@ -112,6 +113,8 @@ export class TaskGraphScheduler {
     const { store } = this.deps;
     const task = store.tasks.getTask(subtask.taskId)!;
     const node = nodeOf(store, subtask) ?? { title: nodeTitle(store, subtask), goal: subtask.goal, paths: [] };
-    return planNodePrompt(task, node, upstreamOf(store, subtask));
+    // 测试助手按你的原话验（AU-00）
+    const basis = subtask.role === 'tester' ? basisOf(store, task, subtask.id) : undefined;
+    return planNodePrompt(task, node, upstreamOf(store, subtask), basis);
   }
 }

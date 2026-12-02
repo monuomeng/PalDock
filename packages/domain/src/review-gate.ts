@@ -51,6 +51,9 @@ export type WorkGateOutcome = { outcome: 'human'; reason: string } | { outcome: 
 /** 被 PalDock 拒绝后可以怎么做（2026-12-02 第 2 组实测：缺的文件没提交进仓库，任务工作树里没有，只能去动主仓库）。 */
 export const DENIED_OPTIONS = '可以把需要的文件提交进仓库后让它重试、把项目改成共享当前分支，或者放弃这一步';
 
+/** 没报目标达成没有：不能靠助手不说就放行（AU-00）。 */
+export const GOAL_MISSING = '助手这一轮没有说明目标达成没有（没有用 submit_result 交接，或没填 goalMet），不能算完成';
+
 export function gateAfterWork(input: {
   outOfScope: readonly string[];
   checkStatus: CheckStatus;
@@ -62,6 +65,8 @@ export function gateAfterWork(input: {
   produced?: boolean;
   /** 开发助手交接时说目标没达成（submit_result goalMet=false），这里带它的交接摘要。 */
   goalUnmet?: string | undefined;
+  /** 这一轮没交 submit_result，或交了但没说目标达成没有（AU-00：必填，缺了不算通过）。 */
+  goalMissing?: boolean;
 }): WorkGateOutcome {
   // 如实报告了失败不等于完成：不送审、不算成功，交给人（2026-12-02 飞书复测：脚本缺失也被验收通过、任务记成功）
   if (input.goalUnmet !== undefined) return { outcome: 'human', reason: `开发助手说这一步的目标没有达成：${input.goalUnmet}` };
@@ -69,6 +74,7 @@ export function gateAfterWork(input: {
   if (input.deniedByHost && input.produced === false) {
     return { outcome: 'human', reason: `这一步被 PalDock 拒绝了，没有产出：${input.deniedByHost}。${DENIED_OPTIONS}` };
   }
+  if (input.goalMissing) return { outcome: 'human', reason: GOAL_MISSING };
   const problems: string[] = [];
   if (input.outOfScope.length > 0) {
     const shown = input.outOfScope.slice(0, 5).join('、');
@@ -93,7 +99,8 @@ export type ReviewGateOutcome = { outcome: 'passed' } | { outcome: 'rework'; rea
  * 审阅失败、没交结论、或自动退回已满 maxAutoReworks 轮，交给人。previousReworks 是这次之前审阅助手已退回的次数。
  */
 export function gateAfterReview(input: {
-  verdict: { decision: ReviewDecision; note: string | null } | undefined;
+  /** requirementMet：审阅助手对照你的原话判的做到了没有；只有 true 才可能通过（AU-00）。 */
+  verdict: { decision: ReviewDecision; note: string | null; requirementMet?: boolean | null } | undefined;
   failure: string | undefined;
   previousReworks: number;
   maxAutoReworks: number;
@@ -103,11 +110,19 @@ export function gateAfterReview(input: {
   produced?: boolean;
   /** 开发助手说目标没达成：审阅就算给了通过也不算，交给人。 */
   goalUnmet?: string | undefined;
+  /** 开发助手没说目标达成没有：审阅通过也不算。 */
+  goalMissing?: boolean;
 }): ReviewGateOutcome {
-  const { verdict, failure, previousReworks, maxAutoReworks, deniedByHost, produced, goalUnmet } = input;
+  const { verdict, failure, previousReworks, maxAutoReworks, deniedByHost, produced, goalUnmet, goalMissing } = input;
   if (failure) return { outcome: 'human', reason: `审阅没有完成：${failure}` };
   if (!verdict) return { outcome: 'human', reason: '审阅助手没有给出结论' };
-  if (verdict.decision === 'accept') return goalUnmet !== undefined ? { outcome: 'human', reason: `开发助手说这一步的目标没有达成：${goalUnmet}` } : { outcome: 'passed' };
+  if (verdict.decision === 'accept') {
+    if (goalUnmet !== undefined) return { outcome: 'human', reason: `开发助手说这一步的目标没有达成：${goalUnmet}` };
+    if (goalMissing) return { outcome: 'human', reason: GOAL_MISSING };
+    // 审阅必须对照你的原话明确说做到了：没说或说没做到，通过也不算
+    if (verdict.requirementMet !== true) return { outcome: 'human', reason: `审阅助手没有确认对照你的原话已经做到，不能算完成：${verdict.note ?? '（没有写理由）'}` };
+    return { outcome: 'passed' };
+  }
   const note = verdict.note ?? '（没有写理由）';
   if (deniedByHost) return { outcome: 'human', reason: `这一步被 PalDock 拒绝了，重做也过不去，需要你决定：${deniedByHost}。${DENIED_OPTIONS}。审阅意见：${note}` };
   // 审阅意见本身说要权限、要改配置或要你决定：重做解决不了，交给人

@@ -2,6 +2,7 @@ import type { AutoDecisionKind, PersistentEvent, RunRecord, RunResultRecord, Sto
 import { AgentRole } from '@paldock/contracts';
 import { gateAfterReview, gateAfterWork, P1_DEFAULTS, runMachine } from '@paldock/domain';
 import { reviewPrompt, reviewReworkPrompt } from './prompts.js';
+import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
 import { handoffOf, nodeOf } from './task-graph-scheduler.js';
 import { settleTask } from './transitions.js';
@@ -77,7 +78,7 @@ export class ReviewGate {
       writable,
       deniedByHost: this.deniedByHost(subtask.id),
       produced: produced(result, store.runs.getHandoff(runId)?.summary),
-      goalUnmet: this.goalUnmet(runId),
+      ...this.goalReport(runId),
     });
     switch (decision.outcome) {
       case 'human':
@@ -115,12 +116,12 @@ export class ReviewGate {
     const { store } = this.deps;
     const node = nodeOf(store, subtask) ?? { title: subtask.goal.slice(0, 40), goal: subtask.goal, paths: [] };
     const session = store.tasks.createSession(REVIEWER);
-    const prompt = reviewPrompt(node, {
-      commitSha: result.commitSha,
-      baseCommit: subtask.baseCommit ?? 'HEAD',
-      diffStat: result.diffStat,
-      handoff: handoffOf(store, work.id),
-    });
+    const task = store.tasks.getTask(subtask.taskId)!;
+    const prompt = reviewPrompt(
+      node,
+      { commitSha: result.commitSha, baseCommit: subtask.baseCommit ?? 'HEAD', diffStat: result.diffStat, handoff: handoffOf(store, work.id) },
+      basisOf(store, task, subtask.id),
+    );
     this.deps.supervisor.enqueue(subtask.id, { prompt, review: { sessionId: session.id, role: REVIEWER } });
   }
 
@@ -138,9 +139,9 @@ export class ReviewGate {
       maxAutoReworks: this.maxAutoReworks,
       deniedByHost: this.deniedByHost(subtask.id),
       produced: this.workProduced(subtask.id),
-      goalUnmet: (() => {
+      ...(() => {
         const work = store.runs.latestRun(subtask.id);
-        return work ? this.goalUnmet(work.id) : undefined;
+        return work ? this.goalReport(work.id) : { goalMissing: true };
       })(),
     });
     const task = store.tasks.getTask(subtask.taskId)!;
@@ -158,11 +159,11 @@ export class ReviewGate {
     }
   }
 
-  /** 这次工作 Run 交接时说目标没达成：返回它的交接摘要；达成或没说时 undefined。 */
-  private goalUnmet(runId: string): string | undefined {
-    const { store } = this.deps;
-    if (!store.audit.ofActor(`run:${runId}`, 'handoff.goal').some((e) => e.result === 'unmet')) return undefined;
-    return (store.runs.getHandoff(runId)?.summary ?? '（没有写原因）').slice(0, 400);
+  /** 这次工作 Run 自报的目标达成情况（AU-00 必填）：没达成带交接摘要；没交接或没填算缺。 */
+  private goalReport(runId: string): { goalUnmet?: string; goalMissing?: boolean } {
+    const handoff = this.deps.store.runs.getHandoff(runId);
+    if (handoff?.goalMet === false) return { goalUnmet: handoff.summary.slice(0, 400) };
+    return handoff?.goalMet === true ? {} : { goalMissing: true };
   }
 
   /** 最近一次工作 Run 有没有产出（改动或交接说明）。 */

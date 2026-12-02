@@ -36,6 +36,7 @@ import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { requireSubtask, settleTask } from './transitions.js';
 import { allowForTask } from './grant-exceptions.js';
 import { teamTimeline, type DeliveryState, type TimelineSources } from './team-timeline.js';
+import { recordFormRequirement } from './requirements.js';
 
 export interface CreateTaskInput {
   /** 新任务的项目目录；接续任务时不填，项目取自来源任务。 */
@@ -145,6 +146,7 @@ export class TaskService {
       originConversationId: input.originConversationId ?? null,
       continuedFromTaskId: input.continuedFromTaskId ?? null,
     });
+    recordFormRequirement(this.store, record.task);
     this.publish(events);
     this.deps.supervisor.enqueue(record.subtask.id, { prompt, origin: 'you' });
     // 刚写入的记录都在手里（RETURNING），不回查；Run 由监管器异步创建

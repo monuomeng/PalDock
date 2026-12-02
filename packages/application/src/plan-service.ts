@@ -4,6 +4,7 @@ import { worksInProject } from './project-policy.js';
 import type { IntegrationService } from './integration.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { settleTask } from './transitions.js';
+import { recordPlanRequirement } from './requirements.js';
 
 export interface PlanServiceDeps {
   store: StorePort;
@@ -187,6 +188,8 @@ export class PlanService {
     const current = store.tasks.getWorkspace(task.workspaceId)?.workspaceMode === 'current';
     if (this.deps.integration && task.status === 'draft' && !current) await this.deps.integration.ensureBranch(task);
     const { record, events } = store.plans.confirm(planId, expectedVersion, note?.trim() || null, via);
+    // 第一次确认时记下你的原话（含这次确认写的意见），之后审阅和测试按它验收（AU-00）
+    recordPlanRequirement(store, task);
     this.deps.publish(events);
     for (const id of record.cancelled) this.deps.supervisor?.cancel(id);
     for (const subtask of record.created) if (subtask.status === 'queued') this.deps.scheduler.dispatch(subtask.id);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DENIED_OPTIONS, gateAfterReview, gateAfterWork, outOfScope } from './review-gate.js';
+import { DENIED_OPTIONS, GOAL_MISSING, gateAfterReview, gateAfterWork, outOfScope } from './review-gate.js';
 
 describe('outOfScope', () => {
   const files = ['src/a.ts', 'src/deep/b.ts', 'tests/a.test.ts', 'docs/guide.md', 'README.md', 'package.json'];
@@ -78,7 +78,7 @@ describe('gateAfterReview', () => {
   const base = { failure: undefined, previousReworks: 0, maxAutoReworks: 2 };
 
   it('通过放行；退回在轮数内回去重做', () => {
-    expect(gateAfterReview({ ...base, verdict: { decision: 'accept', note: null } })).toEqual({ outcome: 'passed' });
+    expect(gateAfterReview({ ...base, verdict: { decision: 'accept', note: null, requirementMet: true } })).toEqual({ outcome: 'passed' });
     expect(gateAfterReview({ ...base, verdict: { decision: 'rework', note: '缺测试' } })).toEqual({ outcome: 'rework', reason: '缺测试' });
     expect(gateAfterReview({ ...base, previousReworks: 1, verdict: { decision: 'rework', note: '还缺' } })).toEqual({ outcome: 'rework', reason: '还缺' });
   });
@@ -95,7 +95,7 @@ describe('gateAfterReview', () => {
       outcome: 'human',
       reason: `这一步被 PalDock 拒绝了，重做也过不去，需要你决定：命令要动受保护的位置 D:\r\tools\tree.cjs。${DENIED_OPTIONS}。审阅意见：进程没启动`,
     });
-    expect(gateAfterReview({ ...base, deniedByHost: '某处', verdict: { decision: 'accept', note: null } })).toEqual({ outcome: 'passed' });
+    expect(gateAfterReview({ ...base, deniedByHost: '某处', verdict: { decision: 'accept', note: null, requirementMet: true } })).toEqual({ outcome: 'passed' });
   });
 
   it('2026-12-02：审阅意见说要权限、配置或你来定，交给人；退回过一次后这一轮仍没产出，不再循环', () => {
@@ -119,5 +119,24 @@ describe('gateAfterReview', () => {
   it('审阅失败或没交结论交给人', () => {
     expect(gateAfterReview({ ...base, verdict: undefined })).toEqual({ outcome: 'human', reason: '审阅助手没有给出结论' });
     expect(gateAfterReview({ ...base, verdict: undefined, failure: '执行失败：额度用完' })).toEqual({ outcome: 'human', reason: '审阅没有完成：执行失败：额度用完' });
+  });
+});
+
+describe('AU-00：完成判定不靠助手自觉', () => {
+  const review = { failure: undefined, previousReworks: 0, maxAutoReworks: 2 };
+  it('开发助手没说目标达成没有：交付后不送审，交给人', () => {
+    expect(gateAfterWork({ outOfScope: [], checkStatus: 'passed', writable: true, produced: true, goalMissing: true })).toEqual({ outcome: 'human', reason: GOAL_MISSING });
+    expect(gateAfterWork({ outOfScope: [], checkStatus: 'passed', writable: false, goalMissing: true })).toEqual({ outcome: 'human', reason: GOAL_MISSING });
+  });
+  it('审阅通过但没说对照原话做到了，或说没做到：不算通过', () => {
+    expect(gateAfterReview({ ...review, verdict: { decision: 'accept', note: '交接准确', requirementMet: null } })).toEqual({
+      outcome: 'human',
+      reason: '审阅助手没有确认对照你的原话已经做到，不能算完成：交接准确',
+    });
+    expect(gateAfterReview({ ...review, verdict: { decision: 'accept', note: 'x', requirementMet: false } })).toMatchObject({ outcome: 'human' });
+    expect(gateAfterReview({ ...review, verdict: { decision: 'accept', note: 'x', requirementMet: true } })).toEqual({ outcome: 'passed' });
+  });
+  it('开发助手漏报目标、审阅给了通过：仍交给人（tree.cjs 案例的已知缺口）', () => {
+    expect(gateAfterReview({ ...review, goalMissing: true, verdict: { decision: 'accept', note: 'x', requirementMet: true } })).toEqual({ outcome: 'human', reason: GOAL_MISSING });
   });
 });

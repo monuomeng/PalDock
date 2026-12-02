@@ -27,8 +27,7 @@ export const MCP_TOOLS = {
         notes: z.string().trim().max(8000).optional().describe('给下游或审阅的补充：验证方式、已知问题、遗留事项'),
         goalMet: z
           .boolean()
-          .optional()
-          .describe('这一步的目标达成了没有。没达成（命令失败、进程没起来、缺文件、被拒绝）填 false：如实报告失败不等于完成，PalDock 会交给用户决定'),
+          .describe('必填：这一步的目标达成了没有。没达成（命令失败、进程没起来、缺文件、被拒绝）填 false：如实报告失败不等于完成，PalDock 会交给用户决定'),
       })
       .strict(),
   },
@@ -69,10 +68,11 @@ export const MCP_TOOLS = {
     args: z
       .object({
         decision: z.enum(['accept', 'rework', 'blocked']).describe('accept 通过；rework 退回重做；blocked 交给用户决定'),
-        reason: z.string().trim().max(4000).optional().describe('退回时必填：要改什么、为什么'),
+        requirementMet: z.boolean().describe('必填：对照「验收依据」里用户的原话，这次交付做到了没有。没做到时不能 accept'),
+        reason: z.string().trim().min(1).max(4000).describe('必填：对照用户原话写做到了什么、没做到什么；退回时写要改什么、为什么'),
       })
       .strict()
-      .refine((v) => v.decision === 'accept' || (v.reason?.length ?? 0) > 0, { message: '退回或交给用户时要写明理由' }),
+      .refine((v) => v.decision !== 'accept' || v.requirementMet, { message: '对照用户原话没做到时不能 accept：用 rework 或 blocked' }),
   },
   notify_user: {
     roles: COORDINATOR,
