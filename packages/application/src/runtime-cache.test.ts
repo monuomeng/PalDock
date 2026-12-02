@@ -75,6 +75,22 @@ describe('执行器检测和模型列表的缓存（AU-01②）', () => {
     expect(calls.discover).toBe(3);
   });
 
+  it('检测到不可用只缓存一分钟（刚装好、刚登录的不用等十分钟），可用的缓存十分钟', async () => {
+    const { inner, calls, setAvailable } = fakeRuntime();
+    const time = clock();
+    const runtime = new CachedRuntime(inner, time.now);
+    setAvailable(false);
+    await runtime.discover();
+    setAvailable(true);
+    time.advance(RUNTIME_CACHE_MS.discoverMissing - 1);
+    expect((await runtime.discover()).available).toBe(false);
+    time.advance(1);
+    expect((await runtime.discover()).available).toBe(true);
+    time.advance(RUNTIME_CACHE_MS.discover - 1);
+    await runtime.discover();
+    expect(calls.discover).toBe(2);
+  });
+
   it('检测本身出错不留缓存', async () => {
     let throws = true;
     const { inner } = fakeRuntime();

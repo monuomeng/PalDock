@@ -31,7 +31,7 @@
 //      不画帧时切页只记到「内容换上」，结果开头写明；连续 3 次切页超时就停这个阶段。--no-raf 模拟不画帧（云上验证用）。
 //      慢请求和事件循环阻塞由本地服务另写到临时目录的 perf.log（Windows 上它的输出到不了这里）。
 //  12. 冷启动（AU-01②，最后做，要重启应用）：模型列表设成冷启动（模拟要 --cold-ms 毫秒，默认 3000；--real-models 时真实 codex），
-//      一打开就停在项目页并制造持久事件，量项目页内容出来的时间、数起了几个 codex app-server；再重启一次，点项目页、
+//      一打开就停在项目页并制造持久事件，量项目页内容出来的时间、数读了几次模型列表；再重启一次，点项目页、
 //      200 毫秒后点新建任务，量新建任务页内容出来的时间。
 //  10. 时间预算 --budget 分钟（默认 20）：超了就不再开始后面的阶段（切页矩阵当场停），已量到的照常写结果并注明没量完。
 //      每个阶段开始、每切 10 次页打一行进度（只有计数和耗时）。
@@ -86,9 +86,10 @@ const { work, dataRoot, env, launch, connectPage } = harness({
 // 慢请求和事件循环阻塞另写一份文件：Windows 上本地服务的输出到不了这里（见 apps/local-service/src/service.ts perfLog）
 const perfLogFile = join(work, 'perf.log');
 env.PALDOCK_PERF_LOG = perfLogFile;
-// 设了模型列表方式时，模拟执行器每起一个 codex app-server 记一行（见 packages/runtime-codex/mock/mock-app-server.mjs），数冷启动时起了几个
-const spawnLog = join(env.CODEX_HOME, 'mock-spawns.log');
-const spawns = () => (existsSync(spawnLog) ? readFileSync(spawnLog, 'utf8').split('\n').filter(Boolean).length : 0);
+// 设了模型列表方式时，模拟执行器每读一次模型列表记一行（见 packages/runtime-codex/mock/mock-app-server.mjs）：
+// 只数读模型列表的，不数制造事件时协调助手干活起的 app-server
+const readsLog = join(env.CODEX_HOME, 'mock-model-reads.log');
+const modelReads = () => (existsSync(readsLog) ? readFileSync(readsLog, 'utf8').split('\n').filter(Boolean).length : 0);
 if (existsSync(dataRoot) && readdirSync(dataRoot).length > 0) {
   console.error(`--data 必须是不存在或空的目录（不碰已有数据）：${dataRoot}`);
   process.exit(2);
@@ -399,7 +400,7 @@ async function measureBig(evaluate, big) {
 
 /**
  * 冷启动（AU-01②）：每个场景都重启一次应用，模型列表设成冷启动（模拟要 --cold-ms 毫秒，默认 3000；--real-models 时是真实的 codex）。
- * ① 一打开就停在项目页，同时制造持久事件，等模型列表读到：量项目页内容出来的时间，数这期间起了几个 codex app-server；
+ * ① 一打开就停在项目页，同时制造持久事件，等模型列表读到：量项目页内容出来的时间，数这期间读了几次模型列表；
  * ② 点项目页，200 毫秒后点新建任务：量新建任务页内容出来的时间。
  */
 async function measureCold() {
@@ -408,7 +409,7 @@ async function measureCold() {
     await Promise.race([app.exited, sleep(15_000)]);
     setModels(realCodex ? 'real' : 'slow');
     // 启动时就会预先读模型列表（AU-01②），从启动前开始数
-    const before = spawns();
+    const before = modelReads();
     app = launch();
     const page = await connectPage();
     if (!(await waitFor(page.evaluate, `${connected} && !!window.__paldockPerf`, 60_000))) throw new Error('重启后没连上本地服务');
@@ -423,7 +424,7 @@ async function measureCold() {
   const page = await awaitRoute(stay.evaluate, '#/project', t0);
   const listed = await waitFor(stay.evaluate, loaded, 70_000);
   await stopChurn();
-  const stayResult = { contentMs: page.contentMs, painted: page.painted, timedOut: page.timedOut, modelsLoaded: Boolean(listed), codexSpawned: spawns() - stay.before };
+  const stayResult = { contentMs: page.contentMs, painted: page.painted, timedOut: page.timedOut, modelsLoaded: Boolean(listed), modelReads: modelReads() - stay.before };
 
   const hop = await relaunch();
   await clickNav(hop.evaluate, 'project');
@@ -431,7 +432,7 @@ async function measureCold() {
   const t1 = await clickNav(hop.evaluate, 'new');
   const next = await awaitRoute(hop.evaluate, '#/new', t1);
   await waitFor(hop.evaluate, loaded, 70_000);
-  const hopResult = { contentMs: next.contentMs, painted: next.painted, timedOut: next.timedOut, codexSpawned: spawns() - hop.before };
+  const hopResult = { contentMs: next.contentMs, painted: next.painted, timedOut: next.timedOut, modelReads: modelReads() - hop.before };
   return { coldMs: realCodex ? null : coldMs, real: Boolean(realCodex), stay: stayResult, hop: hopResult };
 }
 
@@ -446,22 +447,29 @@ const modelsOnce = (evaluate, what, refresh = false) =>
 async function measureModels(evaluate) {
   const calls = [];
   const pages = [];
+  /** 记下这一步期间读了几次模型列表（服务端每个请求各记一条慢请求，共用同一次读取的请求只算一次读）。 */
+  const counted = async (run) => {
+    const before = modelReads();
+    const row = await run();
+    return { ...row, reads: modelReads() - before };
+  };
   for (const mode of ['empty', 'fail']) {
     setModels(mode);
     // 第 1 次「重新读取」清掉缓存（AU-01② 起没读到的也缓存 1 分钟），第 2 次看有没有缓存
-    calls.push(await modelsOnce(evaluate, `${mode}（第 1 次）`, true), await modelsOnce(evaluate, `${mode}（第 2 次）`));
+    calls.push(await counted(() => modelsOnce(evaluate, `${mode}（第 1 次，清缓存）`, true)), await counted(() => modelsOnce(evaluate, `${mode}（第 2 次）`)));
   }
   if (!flag('no-hang')) {
     setModels('hang');
-    calls.push(await modelsOnce(evaluate, 'hang（一直不回，等超时）', true));
+    calls.push(await counted(() => modelsOnce(evaluate, 'hang（一直不回，等超时）', true)));
   }
   setModels('real');
-  // 清掉缓存再切页（不等这次请求）：项目页要么等模型列表（AU-01② 之前），要么先出内容
+  // 清掉缓存后马上切页（不等清缓存那个请求）：项目页要么等模型列表（AU-01② 之前），要么先出内容
+  const before = modelReads();
   await evaluate(`(window.paldock.request('agent.models', { executor: 'codex', refresh: true }), true)`);
-  pages.push({ what: '真实冷启动：切到项目页', ...(await switchPage(evaluate, '#/chat', '#/project', false)) });
-  calls.push(await modelsOnce(evaluate, '真实：再请求一次（应有缓存）'));
+  pages.push({ what: '真实冷启动：清缓存后马上切到项目页', ...(await switchPage(evaluate, '#/chat', '#/project', false)) });
+  calls.push(await counted(() => modelsOnce(evaluate, '真实：紧接着再请求一次（和清缓存那次共用同一次读取，等它读完）')));
   pages.push({ what: '真实有缓存：切到项目页', ...(await switchPage(evaluate, '#/chat', '#/project', false)) });
-  return { codex: realCodexText, calls, pages };
+  return { codex: realCodexText, calls, pages, realReads: modelReads() - before };
 }
 
 const stats = (values) => {
@@ -571,10 +579,12 @@ function markdown(result, summary) {
       ? [
           `### Codex 模型列表（--real-models，${result.models.codex}）`,
           '',
-          '| 情况 | 耗时 | 结果 |',
-          '|---|---|---|',
-          ...result.models.calls.map((c) => `| ${c.what} | ${c.ms.toFixed(0)} | ${c.ok ? `${c.count} 个模型${c.count === 0 ? '（失败也记成空）' : ''}` : `失败：${c.error}`} |`),
-          ...result.models.pages.map((p) => `| ${p.what} | ${p.contentMs === null ? '超时' : p.contentMs.toFixed(0)} | 其中 agent.models ${p.requests.filter((r) => r.name === 'agent.models').map((r) => r.ms.toFixed(0)).join(' / ') || '—'} |`),
+          '| 情况 | 耗时 | 结果 | 这一步读了几次 |',
+          '|---|---|---|---|',
+          ...result.models.calls.map((c) => `| ${c.what} | ${c.ms.toFixed(0)} | ${c.ok ? `${c.count} 个模型${c.count === 0 ? '（失败也记成空）' : ''}` : `失败：${c.error}`} | ${c.reads} |`),
+          ...result.models.pages.map((p) => `| ${p.what} | ${p.contentMs === null ? '超时' : p.contentMs.toFixed(0)} | 其中 agent.models ${p.requests.filter((r) => r.name === 'agent.models').map((r) => r.ms.toFixed(0)).join(' / ') || '—'} | |`),
+          '',
+          `真实 codex 这几步一共读了 ${result.models.realReads} 次模型列表。慢请求日志按请求记：共用同一次读取的几个请求各记一条。`,
           '',
         ]
       : realCodex === undefined
@@ -584,10 +594,10 @@ function markdown(result, summary) {
       ? [
           `### 冷启动（每个场景重启一次应用；模型列表${result.cold.real ? '用真实 codex' : `模拟要 ${result.cold.coldMs} 毫秒`}）`,
           '',
-          '| 场景 | 内容画出来 | 这期间起了几个 codex app-server |',
+          '| 场景 | 内容画出来 | 这期间读了几次模型列表（real 时即起了几次真实 codex） |',
           '|---|---|---|',
-          `| 一打开就停在项目页（同时制造持久事件，等到模型列表读完${result.cold.stay.modelsLoaded ? '' : '；没等到'}） | ${coldCell(result.cold.stay)} | ${result.cold.stay.codexSpawned} |`,
-          `| 点项目页，200 毫秒后点新建任务（量新建任务页） | ${coldCell(result.cold.hop)} | ${result.cold.hop.codexSpawned} |`,
+          `| 一打开就停在项目页（同时制造持久事件，等到模型列表读完${result.cold.stay.modelsLoaded ? '' : '；没等到'}） | ${coldCell(result.cold.stay)} | ${result.cold.stay.modelReads} |`,
+          `| 点项目页，200 毫秒后点新建任务（量新建任务页） | ${coldCell(result.cold.hop)} | ${result.cold.hop.modelReads} |`,
           '',
         ]
       : []),

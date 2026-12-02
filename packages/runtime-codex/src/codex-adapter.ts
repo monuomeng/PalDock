@@ -51,12 +51,12 @@ export class CodexAdapter implements RuntimeAdapter {
 
   constructor({ configuredPath, ...options }: CodexAdapterOptions = {}) {
     this.configuredPath = configuredPath;
-    this.options = { cancelWaitMs: 10_000, interruptWaitMs: 10_000, requestTimeoutMs: 60_000, modelListTimeoutMs: 10_000, extraEnv: {}, ...options };
+    this.options = { cancelWaitMs: 10_000, interruptWaitMs: 10_000, requestTimeoutMs: 60_000, modelListTimeoutMs: 20_000, extraEnv: {}, ...options };
   }
 
   async discover(): Promise<RuntimeDiscovery> {
     const cmd = resolveCodexCommand(this.configuredPath);
-    if (!cmd) return { runtime: this.name, available: false, reason: '没找到 Codex：装好后在设置的「助手」里点「重新检测」', capabilities: CAPABILITIES };
+    if (!cmd) return { runtime: this.name, available: false, reason: '没找到 Codex', capabilities: CAPABILITIES };
     const version = await codexVersion(cmd, this.options.extraEnv);
     if (!version) return { runtime: this.name, available: false, reason: '无法运行 codex --version', capabilities: CAPABILITIES };
     if (!meetsMinimum(version)) {

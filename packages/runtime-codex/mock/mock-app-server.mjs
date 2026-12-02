@@ -17,8 +17,8 @@
 //          CODEX_HOME，缺省用它自己的默认目录），
 //          只做 initialize 和 model/list，不开对话、不用额度
 //   empty  返回空列表；fail 返回错误；hang 一直不回（量超时）；slow 等 ms 毫秒（默认 3000）再返回示例列表（模拟冷启动）
-//   有 mock-models.json 时，每起一个 app-server 往 CODEX_HOME/mock-spawns.log 追加一行（AU-01② 实测数起了几个 codex；
-//   执行器的环境变量是白名单，另加的变量传不进来）。
+//   有 mock-models.json 时，每收到一次 model/list 往 CODEX_HOME/mock-model-reads.log 追加一行（AU-01② 实测数读了几次模型列表，
+//   real 模式下每次就是起一次真实 codex；不数干活的 Run 起的 app-server。执行器的环境变量是白名单，另加的变量传不进来）。
 //   [mock:long-log lines=3000 rate=50]  按每秒 rate 行持续输出 lines 行日志（AU-01 实测），可被中断
 //   [mock:fail]            turn 以 failed 结束
 //   [mock:crash]           turn 开始后进程直接退出（turn 留在 inProgress）
@@ -45,8 +45,6 @@ if (process.argv.includes('--version')) {
   process.exit(0);
 }
 
-if (existsSync(join(home, 'mock-models.json'))) appendFileSync(join(home, 'mock-spawns.log'), `${process.pid}\n`);
-
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 
 /** CODEX_HOME/mock-models.json 指定的模型列表行为；没有这个文件时 undefined（用固定的示例列表）。 */
@@ -54,6 +52,7 @@ function modelsOverride() {
   const file = join(home, 'mock-models.json');
   if (!existsSync(file)) return undefined;
   const { mode, command, args = [], env = {}, codexHome, ms = 3000 } = JSON.parse(readFileSync(file, 'utf8'));
+  appendFileSync(join(home, 'mock-model-reads.log'), `${new Date().toISOString()} ${mode}\n`);
   if (mode === 'empty') return { data: [] };
   if (mode === 'slow') return new Promise((resolve) => setTimeout(() => resolve(undefined), ms));
   if (mode === 'fail') throw new Error('模拟：取模型列表失败');

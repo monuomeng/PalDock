@@ -5,8 +5,10 @@ import type { ModelOption, RunStartRequest, RuntimeAdapter, RuntimeDiscovery, Ru
  * 每次打开页面都重跑是「切页卡几秒」的主因。
  */
 export const RUNTIME_CACHE_MS = {
-  /** 检测结果（可用或不可用都一样）：装好、登录后在设置里点「重新检测」，或下一次启动失败时清掉。 */
+  /** 检测到可用：设置里点「重新检测」或下一次启动失败时清掉。 */
   discover: 10 * 60_000,
+  /** 检测到不可用：刚装好、刚登录的人不一定知道去点「重新检测」，很快再检测一次。 */
+  discoverMissing: 60_000,
   /** 读到的模型列表；设置里可以「重新读取」。 */
   models: 30 * 60_000,
   /** 没读到（出错、超时或空列表）：很快再试一次。 */
@@ -60,7 +62,7 @@ export class CachedRuntime implements RuntimeAdapter {
     now: () => number = Date.now,
   ) {
     this.name = inner.name;
-    this.discovery = new Cached(() => inner.discover(), () => RUNTIME_CACHE_MS.discover, now);
+    this.discovery = new Cached(() => inner.discover(), (d) => (d.available ? RUNTIME_CACHE_MS.discover : RUNTIME_CACHE_MS.discoverMissing), now);
     const list = inner.listModels?.bind(inner);
     this.models = new Cached(
       () => (list ? list().catch(() => []) : Promise.resolve([])),

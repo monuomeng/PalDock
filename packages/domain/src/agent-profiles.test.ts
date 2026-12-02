@@ -25,7 +25,8 @@ describe('能力检查', () => {
   it('执行器不可用或缺少审批、取消时拒绝，原因来自发现结果', () => {
     expect(checkCapability('read', 'claude', { ...available, available: false, reason: 'Claude Code 未登录' }, 'win32')).toMatchObject({
       ok: false,
-      problems: ['Claude Code 未登录'],
+      // 原因后面附上去哪里重新检测（AU-01② 检测结果有缓存）
+      problems: ['Claude Code 未登录。处理好后在设置的「助手」里点「重新检测」'],
     });
     expect(checkCapability('read', 'codex', undefined, 'win32')).toMatchObject({ ok: false, problems: ['codex 不可用'] });
     const noApprovals = { ...available, capabilities: { ...available.capabilities, approvals: false, cancel: false } };

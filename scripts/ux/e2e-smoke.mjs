@@ -18,6 +18,7 @@ const { work, dataRoot, launch, connectPage, closeMainWindow } = harness({ prefi
 const repo = join(work, 'demo repo');
 
 const results = [];
+let firstOutput = '';
 let page = null;
 let shots = 0;
 const screenshot = async (name) => page?.screenshot(join(out, `e2e-${name}.png`)).catch(() => {});
@@ -201,8 +202,11 @@ try {
   await page.evaluate(`window.paldock.setLifecycle('exit')`);
   const before = (await value('task.list', {})).length;
   await check('找到主窗口并点了关闭', await closeMainWindow());
+  const closedAt = Date.now();
   const exit = await Promise.race([app.exited, sleep(40_000).then(() => 'timeout')]);
-  await check('关闭窗口后应用在 40 秒内退出', exit !== 'timeout', JSON.stringify(exit));
+  // 退出要等服务收尾，最多 35 秒后强制结束服务（restart-policy.ts SHUTDOWN_GRACE_MS）：用时接近 35 秒说明服务没正常收尾
+  await check('关闭窗口后应用在 40 秒内退出', exit !== 'timeout', `${JSON.stringify(exit)}，用时 ${((Date.now() - closedAt) / 1000).toFixed(1)} 秒`);
+  firstOutput = app.output;
   // 没退出就结束掉它，否则重新打开会撞上单实例锁
   if (exit === 'timeout') app.kill(), await app.exited;
   const left = readdirSync(dataRoot);
@@ -231,6 +235,8 @@ const report = {
   failed,
   results,
   appOutputTail: app.output.split('\n').slice(-60),
+  // 关掉之前那次的完整输出（含本地服务日志）：查「关窗后锁没清」这类问题用
+  ...(failed ? { firstRunOutput: firstOutput.split('\n').filter((l) => !l.includes('dbus')) } : {}),
 };
 writeFileSync(join(out, 'e2e-smoke.json'), JSON.stringify(report, null, 2));
 console.log(`\n${report.passed} passed, ${failed} failed → ${join(out, 'e2e-smoke.json')}`);

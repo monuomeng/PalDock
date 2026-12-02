@@ -373,11 +373,15 @@ async function boot(): Promise<void> {
   });
 
   // 退出（托盘菜单、随界面退出模式下关窗口、系统关机）：先让服务收尾再退出
+  // 收尾期间再来的退出请求（比如关窗口后 window-all-closed 又调一次 app.quit）也要挡住，收尾完才真正退出：
+  // 否则主进程先退了，服务还在收尾，锁和套接字没删（2026-12-02 冒烟偶发）
   let stopping = false;
+  let stopped = false;
   app.on('before-quit', (event) => {
     quitting = true;
-    if (stopping) return;
+    if (stopped) return;
     event.preventDefault();
+    if (stopping) return;
     stopping = true;
     tray?.destroy();
     pet?.destroy();
@@ -385,7 +389,10 @@ async function boot(): Promise<void> {
     void client
       .close()
       .then(() => host?.stop())
-      .finally(() => app.quit());
+      .finally(() => {
+        stopped = true;
+        app.quit();
+      });
   });
   // 托盘常驻时窗口全关也不退出
   app.on('window-all-closed', () => {

@@ -107,6 +107,9 @@ const executorSelect = (label: string, current: Executor | '', withDefault: bool
   return select;
 };
 
+/** 能力检查的原因里写的是「在设置的「助手」里点」（给别的页面和外部渠道看）；人已经在这一页上，改成指向这一页的按钮。 */
+const here = (problem: string) => problem.replace('在设置的「助手」里点「重新检测」', '点上面的「重新检测」');
+
 /**
  * 助手：每个角色的默认执行器、能力检查（隔离程度、不能启动的原因），各执行器是否可用，以及按项目覆盖执行器。
  * 「不隔离」是 Windows 实测的结论：可写角色获批的命令能写到 worktree 以外，交付范围只在验收时核对。
@@ -126,7 +129,7 @@ function agentSection({ agents, runtimes }: AgentSettings, models: HTMLElement, 
           { title: d.executable?.path ?? '' },
           d.available
             ? `可用 ${d.version ?? ''}${d.executable ? `（${SOURCE_LABEL[d.executable.source] ?? d.executable.source}）` : ''}`
-            : `不可用：${d.reason ?? '原因未知'}`,
+            : `${d.reason ?? '不可用，原因未知'}。${d.reason?.startsWith('没找到') ? '装好' : '处理好'}后点下面的「重新检测」`,
         ),
       ]),
     ),
@@ -155,12 +158,16 @@ function agentSection({ agents, runtimes }: AgentSettings, models: HTMLElement, 
               h(
                 'td',
                 { class: 'nowrap' },
-                modelInput(`${profile.displayName}的模型`, profile.executor, profile.model, (model) =>
-                  void act(() => call('agent.setExecutor', { role: profile.role, expectedVersion: profile.version, executor: profile.executor, model }))(),
+                modelInput(
+                  `${profile.displayName}的模型`,
+                  profile.executor,
+                  profile.model,
+                  (model) => void act(() => call('agent.setExecutor', { role: profile.role, expectedVersion: profile.version, executor: profile.executor, model }))(),
+                  runtimes.find((d) => d.runtime === profile.executor)?.available === false,
                 ),
               ),
               h('td', { class: `nowrap isolation ${check.isolation}` }, ISOLATION_LABEL[check.isolation]),
-              h('td', { class: 'grow' }, check.ok ? [...check.warnings].join('；') || '通过' : `不能启动：${check.problems.join('；')}`),
+              h('td', { class: 'grow' }, check.ok ? [...check.warnings].join('；') || '通过' : `不能启动：${check.problems.map(here).join('；')}`),
             ),
           ),
         ),

@@ -67,10 +67,10 @@ async function updateAttentionCount(): Promise<void> {
 }
 
 /** 重新渲染时保留正在输入的内容和焦点（标了 data-keep 的控件）。 */
-function preserveInputs(target: HTMLElement, next: HTMLElement): void {
+function preserveInputs(target: HTMLElement, next: HTMLElement, source: Element = target): void {
   const kept = new Map<string, string>();
   const isBox = (el: HTMLInputElement | HTMLTextAreaElement): el is HTMLInputElement => el.type === 'checkbox';
-  for (const el of target.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-keep]')) kept.set(el.dataset.keep!, isBox(el) ? String(el.checked) : el.value);
+  for (const el of source.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-keep]')) kept.set(el.dataset.keep!, isBox(el) ? String(el.checked) : el.value);
   const focused = (document.activeElement as HTMLElement | null)?.dataset?.keep;
   for (const el of next.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-keep]')) {
     const value = kept.get(el.dataset.keep!);
@@ -127,6 +127,8 @@ function locateOnce(approvalId: string): void {
 }
 /** 切页时数据超过这么久还没到就先换上骨架（AU-01②）：慢请求不会让页面停在旧页上不动。 */
 const SKELETON_AFTER_MS = 100;
+/** 换上骨架时收起来的旧页面：下一次画好的页面从这里取 data-keep 的输入（同一页内跳转、期间事件重绘都不丢草稿）。 */
+let displaced: HTMLElement | undefined;
 const skeleton = () =>
   h('div', { class: 'skeleton', role: 'status', 'aria-label': '正在打开' }, h('div', { class: 'skeleton-line wide' }), h('div', { class: 'skeleton-line' }), h('div', { class: 'skeleton-line' }));
 
@@ -140,11 +142,23 @@ async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Pr
     link.toggleAttribute('aria-current', link.dataset.view === (route.view === 'task' ? 'tasks' : route.view));
   }
   if (!connected && route.view !== 'new') return main.replaceChildren(h('p', { class: 'empty' }, '等待本地服务连接…'));
-  const waiting = cause === 'route' ? setTimeout(() => seq === renderSeq && main.replaceChildren(skeleton()), SKELETON_AFTER_MS) : undefined;
+  const waiting =
+    cause === 'route'
+      ? setTimeout(() => {
+          if (seq !== renderSeq) return;
+          // 旧页面先收到页面外（输入框的值还在）；已经是骨架时不再收
+          if (!displaced) displaced = h('div', {}, ...main.childNodes);
+          main.replaceChildren(skeleton());
+        }, SKELETON_AFTER_MS)
+      : undefined;
   try {
     const view = await buildView(route).finally(() => clearTimeout(waiting));
     const built = performance.now();
-    if (seq === renderSeq) preserveInputs(main, view); // 期间有更新的渲染时丢弃这次结果
+    // 期间有更新的渲染时丢弃这次结果；换过骨架的，data-keep 的输入从收起来的旧页面里取
+    if (seq === renderSeq) {
+      preserveInputs(main, view, displaced);
+      displaced = undefined;
+    }
     if (seq === renderSeq && route.view === 'task' && route.approvalId) locateOnce(route.approvalId);
     if (perfOn) {
       const swapped = performance.now();

@@ -49,11 +49,11 @@ function setState(executor: Executor, state: ListState): void {
   for (const input of inputs) if (input.getAttribute('list') === `models-${executor}`) input.placeholder = PLACEHOLDER[state];
 }
 
-/** 模型输入框：留空跟随执行器默认；改完（失焦或回车）才提交。 */
-export function modelInput(label: string, executor: Executor, current: string | null, onCommit: (model: string | null) => void): HTMLInputElement {
-  const placeholder = PLACEHOLDER[states.get(executor) ?? 'loading'];
+/** 模型输入框：留空跟随执行器默认；改完（失焦或回车）才提交。unavailable：执行器没检测到，提示里不说「正在读取」。 */
+export function modelInput(label: string, executor: Executor, current: string | null, onCommit: (model: string | null) => void, unavailable = false): HTMLInputElement {
+  const placeholder = unavailable ? '执行器不可用' : PLACEHOLDER[states.get(executor) ?? 'loading'];
   const input = h('input', { type: 'text', class: 'model', list: `models-${executor}`, value: current ?? '', placeholder, 'aria-label': label, spellcheck: false }) as HTMLInputElement;
-  inputs.add(input);
+  if (!unavailable) inputs.add(input);
   input.addEventListener('change', () => {
     const value = input.value.trim() || null;
     if (value !== current) onCommit(value);

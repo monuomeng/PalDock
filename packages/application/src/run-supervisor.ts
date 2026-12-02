@@ -629,7 +629,12 @@ export class RunSupervisor {
     const runtime = this.adapter(executor.name);
     if (!runtime) throw new Error(`没有名为 ${executor.name} 的执行器`);
     if (!executor.access) return runtime;
-    const check = checkCapability(executor.access, executor.name as Executor, await runtime.discover());
+    let check = checkCapability(executor.access, executor.name as Executor, await runtime.discover());
+    // 检测结果有缓存（AU-01②）：缓存里说不行时先重新检测一次再决定，刚装好、刚登录的不被旧结果挡住
+    if (!check.ok && runtime.refresh) {
+      runtime.refresh();
+      check = checkCapability(executor.access, executor.name as Executor, await runtime.discover());
+    }
     if (!check.ok) throw new Error(`${executor.label}不能用 ${executor.name}：${check.problems.join('；')}`);
     return runtime;
   }

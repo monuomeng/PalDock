@@ -88,6 +88,9 @@ export function enforcementOf(executor: Executor, platform: NodeJS.Platform = pr
   return ENFORCEMENT[platform]?.[executor] ?? { readOnly: 'unverified' as const, directoryScope: 'unverified' as const };
 }
 
+/** 执行器不可用时附在原因后面的一句（设置页自己的那一行另有说法）。 */
+export const RECHECK_HINT = '处理好后在设置的「助手」里点「重新检测」';
+
 /**
  * 角色能不能用这个执行器：执行器必须可用，并报告宿主审批、取消、恢复；
  * 只读角色要求只读实测可强制（实测挡不住时拒绝，未验证的平台只提醒）；
@@ -101,7 +104,9 @@ export function checkCapability(
 ): CapabilityCheck {
   const problems: string[] = [];
   const warnings: string[] = [];
-  if (!discovery?.available) problems.push(discovery?.reason ?? `${executor} 不可用`);
+  // 执行器检测有缓存（AU-01②）：检测出的原因后面告诉你处理好以后去哪里重新检测（启动失败会出现在对话和外部渠道里）
+  if (discovery && !discovery.available) problems.push(`${discovery.reason ?? `${executor} 不可用`}。${RECHECK_HINT}`);
+  else if (!discovery) problems.push(`${executor} 不可用`);
   else {
     const caps = discovery.capabilities;
     if (!caps.approvals) problems.push(`${executor} 不支持宿主审批`);
