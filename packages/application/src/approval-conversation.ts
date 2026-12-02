@@ -33,6 +33,18 @@ export const ASK_WAKE_MARK = '【需要用户决定】';
 
 type Pending = { kind: 'approval'; approval: ApprovalRecord } | { kind: 'gitop'; op: GitOpRecord };
 
+/**
+ * 命令审批给你看的那一行（2026-12-02 飞书复测：问题里原样是一长串转义过的 PowerShell）：去掉 powershell.exe -Command 的外壳，
+ * 双反斜杠收成一个，过长截断；为什么要跑看后面的「为什么」（执行器的原话）。原命令在桌面审批卡上看。
+ */
+export function commandLabel(summary: string): string {
+  let text = summary.replace(/\\\\/g, '\\').trim();
+  const wrapped = /^(?:运行：\s*)?"?[^"\s]*?(?:powershell|pwsh)(?:\.exe)?"?\s+(?:-NoProfile\s+)?-Command\s+([\s\S]+)$/i.exec(text);
+  // 摘要可能被截断，结尾的引号不一定在：开头、结尾的引号各自去掉
+  if (wrapped) text = wrapped[1]!.replace(/^"/, '').replace(/"$/, '').replace(/\\"/g, '"');
+  return `运行命令：${text.length > 120 ? `${text.slice(0, 120)}…` : text}`;
+}
+
 /** 一项的说明、目标、是否高影响。 */
 const firstLine = (text: string) => text.trim().split('\n')[0] ?? '';
 
@@ -578,7 +590,7 @@ export class ApprovalConversation {
         kind: 'approval',
         version: a.version,
         matter: `${run?.subtaskId ?? '?'}:${a.access === 'read' ? 'read' : a.kind}`,
-        label: a.summary,
+        label: a.kind === 'command' ? commandLabel(a.summary) : a.summary,
         target: a.sensitive || a.riskLevel === 'high' ? target : (target ?? null),
         highImpact: a.riskLevel === 'high' || !!a.sensitive,
         sensitive: !!a.sensitive,
