@@ -19,7 +19,7 @@ const report: Record<string, unknown> = { probedAt: new Date().toISOString() };
 
 async function main(): Promise<void> {
   const exe = resolveClaude();
-  if (!exe) throw new Error('未找到 claude');
+  if (!exe) throw new Error('没找到 Claude Code');
   const cwd = mkdtempSync(join(tmpdir(), 'paldock-claude-subagent-'));
   writeFileSync(join(cwd, 'note.txt'), 'PalDock 子代理探测文件');
   const session = new ClaudeSession(exe, cwd, ['--forward-subagent-text']);

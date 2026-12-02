@@ -111,7 +111,7 @@ describe('本地服务 IPC', () => {
     for (let i = 0; i < 100; i++) {
       const detail = (await client.request('task.get', { taskId: task.id })) as { subtask: { status: string; statusReason: string } };
       if (detail.subtask.status === 'blocked') {
-        expect(detail.subtask.statusReason).toMatch(/启动失败/);
+        expect(detail.subtask.statusReason).toBe('没能启动 offline\n\n细节：offline');
         return client.close();
       }
       await new Promise((r) => setTimeout(r, 20));

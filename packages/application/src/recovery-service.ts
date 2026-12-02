@@ -1,5 +1,6 @@
 import type { PersistentEvent, RecoveryItem, RecoveryKind, RecoveryReport, RuntimeAdapter, StorePort, SubtaskRecord, TaskRecord, TurnCheck } from '@paldock/contracts';
-import { subtaskMachine } from '@paldock/domain';
+import { runtimeErrorKind } from '@paldock/contracts';
+import { REASON, subtaskMachine } from '@paldock/domain';
 import type { ProcessList } from '@paldock/platform';
 import { realProcessOps, verdictAfterRestart, type ProcessOps } from './exit-check.js';
 import type { CoordinatorService } from './coordinator.js';
@@ -160,7 +161,7 @@ export class RecoveryService {
         this.deps.supervisor.adoptCompleted(run.id, check.finalMessage);
         return this.record('run', subtask.id, '补记结果', '重启后核对到这一轮已经完成，照常收集证据并验收');
       case 'failed': {
-        const reason = `执行失败：${check.message}`;
+        const reason = REASON.runFailed(run.runtime, check.kind ?? runtimeErrorKind(check.message), check.message);
         this.deps.publish(store.runs.transitionRun(run.id, run.version, 'failed', reason).events);
         return this.record('run', subtask.id, '记为失败', reason);
       }

@@ -133,7 +133,7 @@ describe('P3 按角色选执行器', () => {
     expect(settings.agents.find((a) => a.profile.role === 'developer')!.check).toMatchObject({ ok: false, problems: [expect.stringContaining('未登录')] });
     const blocked = await settled((await create('做不了')).task.id);
     expect(blocked.subtask.status).toBe('blocked');
-    expect(blocked.subtask.statusReason).toMatch(/开发助手不能用 claude.*未登录/);
+    expect(blocked.subtask.statusReason).toBe('开发助手不能用 Claude Code：Claude Code 未登录，请先在终端运行 claude 登录。处理好后在设置的「助手」里点「重新检测」');
   });
 
   it('检测结果有缓存（AU-01②）：缓存里说不可用时，启动前重新检测一次，这时可用就照常启动', async () => {

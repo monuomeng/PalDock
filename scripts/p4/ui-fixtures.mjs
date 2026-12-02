@@ -169,8 +169,10 @@ const au00Plan = {
   plan: { ...plan.plan, id: 'p-au00', taskId: 'task-au00' },
   nodes: [
     outcomeNode(1, '用 node 运行 tools/tree.cjs 并让它一直运行', 'review', 'human', 'unmet', '开发助手说这一步的目标没有达成：工作树里没有 tools/tree.cjs（没有提交进仓库），进程起不来。'),
-    outcomeNode(2, '把运行结果截图发给你', 'review', 'human', 'stuck', '助手这一轮没有说明目标达成没有（没有用 submit_result 交接，或没填 goalMet），不能算完成；越出交付范围：tools/tree.cjs'),
+    outcomeNode(2, '把运行结果截图发给你', 'review', 'human', 'stuck', '这一轮助手没有明确说目标达成没有，不能算完成\n\n细节：没有通过交接工具报告结果'),
     outcomeNode(3, '整理一份运行说明', 'succeeded', null, 'unmet', '你接受了：说明里缺「一直运行」的部分'),
+    // 原因两层（原因文案第一、四部分）：第一句给人看，执行器的英文原文收在「展开看细节」里
+    outcomeNode(4, '补一条红绿各一次的截图对比用例', 'blocked', null, null, "Codex 这一轮没做完：额度或调用频率到上限了\n\n细节：You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again in 3 days 4 hours 12 minutes."),
   ],
   timeline: undefined,
   taskStatus: 'review',

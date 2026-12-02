@@ -4,6 +4,8 @@ import { autoCode, h, scrollTable } from '../dom.js';
 import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, PREFLIGHT_PROBLEM, RUN_LABEL, SHARED_OVERRIDE, VIA_LABEL, bindingText, isUnmetClosed, nodeLabel, statusClass, outsideWritesText, duration, time } from '../format.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
+import { headline } from '../shared-reason-text.js';
+import { reasonView } from './reason.js';
 
 export type { Act } from './approval-card.js';
 
@@ -182,7 +184,7 @@ function runsRow({ node, runs }: PlanNodeView, act: Act): HTMLElement {
                   h('span', { class: `status status-${run.status}` }, RUN_LABEL[run.status]),
                   ` · ${time(run.startedAt)} · 用时 ${duration(run.startedAt, run.endedAt)}`,
                   result ? ` · 检查 ${CHECK_LABEL[result.checkStatus]}` : '',
-                  run.failureReason ? ` · ${run.failureReason}` : '',
+                  run.failureReason ? ` · ${headline(run.failureReason)}` : '',
                 ),
                 // 这次执行绑定在哪份代码上（P4-20）
                 bindingText(binding) ? h('p', { class: 'hint binding' }, `在哪干活：${bindingText(binding)}`) : null,
@@ -285,7 +287,7 @@ function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, dept
       'td',
       { class: 'mid node-status' },
       status,
-      subtask?.statusReason ? h('div', { class: 'hint' }, subtask.statusReason) : null,
+      subtask?.statusReason ? h('div', { class: 'hint' }, reasonView(subtask.statusReason)) : null,
       gate ? gateView(gate) : null,
       merge?.phase === 'done' && merge.candidateSha ? h('div', { class: 'hint' }, `已合进集成分支：${merge.candidateSha.slice(0, 10)}`) : null,
     ),

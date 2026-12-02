@@ -32,7 +32,7 @@ const approvals: { threadId: string | undefined }[] = [];
 
 async function main(): Promise<void> {
   const cmd = resolveCodexCommand(process.env.PALDOCK_CODEX_PATH);
-  if (!cmd) throw new Error('未找到 codex');
+  if (!cmd) throw new Error('没找到 Codex');
   let mainThread = '';
   let finish: (status: string) => void = () => {};
   const finished = new Promise<string>((resolve) => (finish = resolve));

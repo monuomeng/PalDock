@@ -443,7 +443,7 @@ describe('暂存区保护（0.3.7）', () => {
     git(repo, 'add', 'staged-by-agent.txt');
     a.succeed({ 'src/a.ts': 'a\n' });
     await until(() => store.tasks.getWorkspace(workspaceId)!.pausedReason, (r) => r !== null, '暂停');
-    expect(store.tasks.getWorkspace(workspaceId)!.pausedReason).toMatch(/暂存区变了（staged-by-agent.txt）/);
+    expect(store.tasks.getWorkspace(workspaceId)!.pausedReason).toMatch(/^这一轮里 git 暂存的改动变了（staged-by-agent.txt），先暂停/);
     // 不自动恢复：还在暂存区里
     expect(git(repo, 'diff', '--cached', '--name-only')).toBe('staged-by-agent.txt');
   });
@@ -486,7 +486,7 @@ describe('分支保护（默认在当前仓库协作，2026-11-26 已定）', ()
     await until(() => node(taskId, 'a').status, (s) => s === 'blocked', 'a 被中断');
     expect(node(taskId, 'a').statusReason).toBe('分支变了，已暂停');
     expect(runtime.cancelled).toContain(a);
-    expect(store.tasks.getWorkspace(workspaceId)!.pausedReason).toMatch(/分支从 main 变成了 other/);
+    expect(store.tasks.getWorkspace(workspaceId)!.pausedReason).toBe('项目的分支从 main 换成了 other，PalDock 暂停了助手改文件，请在「项目」页确认');
     // 暂停期间 b 不开始
     await new Promise((r) => setTimeout(r, 200));
     expect(runtime.work('做 b')).toBeUndefined();
@@ -506,7 +506,7 @@ describe('分支保护（默认在当前仓库协作，2026-11-26 已定）', ()
     git(repo, 'checkout', '-q', '--detach');
     const taskId = await confirmPlan([{ key: 'a', paths: ['src'] }]);
     await until(() => node(taskId, 'a').status, (s) => s === 'blocked', 'a 没开始');
-    expect(node(taskId, 'a').statusReason).toMatch(/分离 HEAD/);
+    expect(node(taskId, 'a').statusReason).toBe('项目现在没有停在任何分支上，请先切到一个分支再让助手改');
     expect(runtime.runs).toHaveLength(0);
     logs.length = 0;
   });

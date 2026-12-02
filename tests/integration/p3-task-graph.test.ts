@@ -281,7 +281,7 @@ describe('P3 任务图调度', () => {
     runtime.latest('加记住我-a').fail('编译不过');
     await until(() => statuses(taskId), (s) => s.d === 'blocked', '下游阻塞');
     expect(statuses(taskId)).toEqual({ a: 'blocked', b: 'blocked', c: 'blocked', d: 'blocked' });
-    expect(subtask(taskId, 'a').statusReason).toBe('执行失败：编译不过');
+    expect(subtask(taskId, 'a').statusReason).toBe('Claude Code 这一轮没做完：它报错了\n\n细节：编译不过');
     expect(subtask(taskId, 'b').statusReason).toBe('上游「加记住我-a」阻塞');
     expect(subtask(taskId, 'd').statusReason).toBe('上游「加记住我-b」阻塞');
     expect(taskStatus(taskId)).toBe('blocked');

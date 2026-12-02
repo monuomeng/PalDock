@@ -12,7 +12,7 @@
 
 **退出条件**：整体验收一次（AU-12）：P4 签收三组 + 本轮主线 + tree.cjs 原样重做，通过后合进 master、发 0.4.0。
 
-文档：[plan.md](plan.md)（权威）、[requirements.md](requirements.md)、[ideas-backlog.md](ideas-backlog.md)、[decisions.md](decisions.md)（开发中替 Willem 定的细节）、[考察报告](../p4-desktop-pet/coopanion-admin-study.md)。
+文档：[plan.md](plan.md)（权威）、[glossary.md](glossary.md)（界面词表）、[requirements.md](requirements.md)、[ideas-backlog.md](ideas-backlog.md)、[decisions.md](decisions.md)（开发中替 Willem 定的细节）、[考察报告](../p4-desktop-pet/coopanion-admin-study.md)。
 
 ## 工作项
 
@@ -21,7 +21,7 @@
 | ID | 优先 | 状态 | 要点 | 落点 | 备注 |
 |---|---|---|---|---|---|
 | AU-00 | 高 | 🔶 | **完成判定与开工预检**：审阅 / 测试拿你的原话验收；完成 / 未达成 / 卡住三种结局分开；独立工作树派单前查未跟踪、未提交的路径；「一直运行」类目标如实报未达成；协调助手说「完成」要和宿主记录对上 | 迁移 036；domain preflight / claim-check / review-gate；application plan-service / requirements / claim-check；桌面计划卡片、任务详情、对话 | 离线测试通过；「一直运行」的进程记录（⑤）待定；桌面界面和飞书真机没法在云上核实 |
-| AU-01 | 高 | 🔶 | **先测「卡」再换渲染方式**：长日志任务实测；切页先出骨架；模型列表不挡页面；长内容只排版看得见的部分（按 key 增量更新不做，见 decisions.md） | `scripts/ux/long-log.mjs`、`big-render.mjs`、`render-checks.mjs`；本地服务 CachedRuntime；渲染进程 main.ts、scroll-anchor.ts、model-picker.ts | AU-01② 在 copy5 上通过；合成大数据下对话、任务详情快了约一半，p50 在 100 ms 上下 |
+| AU-01 | 高 | ✅ | **先测「卡」再换渲染方式**：长日志任务实测；切页先出骨架；模型列表不挡页面；长内容只排版看得见的部分（按 key 增量更新不做，见 decisions.md） | `scripts/ux/long-log.mjs`、`big-render.mjs`、`render-checks.mjs`；本地服务 CachedRuntime；渲染进程 main.ts、scroll-anchor.ts、model-picker.ts | AU-01② 在 copy5 上通过；合成大数据下对话、任务详情快了约一半，p50 在 100 ms 上下 |
 | AU-02 | 高 | 🔶 | **样式变量与组件**：先出界面稿给你选（G1）；模型选择改成真下拉 | [mock/](mock/README.md) 三个方向 × 7 页 × 长 / 空 + 深色 | 界面稿已出（2026-12-02），等 Willem 选方向 |
 | ↳ | | | **待做**：新建任务表单的草稿切到别的页再回来不保留（data-keep 只管同一页重绘），界面稿里定要不要保留、保留多久 | `scripts/ux/render-checks.mjs` 里的「现状」一行 | 监督线程 11:46Z |
 | ↳ | | | **AU-00 截图里已知待改**（留给 AU-02 界面稿一起改）：验收依据展开后平铺太长（8000 字撑好几屏）；计划节点表「状态」窄栏里塞整段原因；角色和执行器显示 developer / claude 这类内部名 | `scripts/p4/ui-preview.mjs` 的 au00-* 截图 | 监督线程 09:05Z |

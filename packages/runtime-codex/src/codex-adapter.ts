@@ -130,7 +130,7 @@ export class CodexAdapter implements RuntimeAdapter {
   /** 启动 app-server 并完成 initialize 握手。 */
   private async open(handlers: RpcHandlers, timeoutMs = this.options.requestTimeoutMs): Promise<JsonRpcStdioClient> {
     const cmd = resolveCodexCommand(this.configuredPath);
-    if (!cmd) throw new Error('未找到 codex 可执行文件');
+    if (!cmd) throw new Error('没找到 Codex');
     const env = commandEnv(cmd, this.options.extraEnv);
     const rpc = new JsonRpcStdioClient(cmd.command, [...cmd.prefixArgs, 'app-server', '--listen', 'stdio://'], handlers, env);
     try {
@@ -344,7 +344,7 @@ class CodexRun implements RuntimeRun {
   private onExit(): void {
     // 拿到 turn 之前退出：start() 会因请求失败而拒绝，由调用方按启动失败处理，这里不再上报断线
     if (this.disposing || this.finished || this.turnId === undefined) return;
-    this.finish({ type: 'disconnected', message: 'Codex app-server 意外退出' });
+    this.finish({ type: 'disconnected', message: 'Codex app-server 意外退出', kind: 'exited' });
   }
 
   private finish(event: RuntimeEvent): void {

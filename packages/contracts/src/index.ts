@@ -13,6 +13,7 @@ export * from './records.js';
 export * from './plans.js';
 export * from './conversations.js';
 export type * from './runtime.js';
+export * from './runtime-errors.js';
 export * from './supervisor.js';
 export * from './errors.js';
 export type * from './storage.js';

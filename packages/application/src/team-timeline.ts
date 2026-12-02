@@ -1,4 +1,5 @@
 import type { AgentRequestRecord, ApprovalRecord, AuditEntry, DispatchRecord, PlanNodeView, RunDetail, RunHandoffRecord, TimelineEntry, TimelineNodeState } from '@paldock/contracts';
+import { headline } from '@paldock/domain';
 
 /**
  * 团队动态的一个节点：计划节点，或单子任务的任务（P4-19，当成只有一个节点）。只用到这几项。
@@ -84,7 +85,7 @@ export function teamTimeline(nodes: readonly TimelineUnit[], sources: TimelineSo
       for (const approval of detail.approvals) approvalEntries(approval, worker).forEach(here);
       hostEntries(auditOf(detail.run.id), worker, detail.run.id).forEach(here);
       deliveryEntries(detail, worker, role, handoffOf(detail.run.id), nameOf).forEach(here);
-      if (detail.run.status === 'cancelled') here({ at: detail.run.endedAt ?? detail.run.startedAt, kind: 'stop', from: HOST, to: worker, text: `已停止这次执行${detail.run.failureReason ? `：${detail.run.failureReason}` : ''}`, ref: detail.run.id });
+      if (detail.run.status === 'cancelled') here({ at: detail.run.endedAt ?? detail.run.startedAt, kind: 'stop', from: HOST, to: worker, text: `已停止这次执行${detail.run.failureReason ? `：${headline(detail.run.failureReason)}` : ''}`, ref: detail.run.id });
     }
     // 全部闸门都过了（检查、审阅、合并）：节点完成，协调助手会据此判断要不要告诉你
     if (subtask.planId && subtask.status === 'succeeded') add({ at: subtask.updatedAt, kind: 'gate', from: HOST, to: COORDINATOR, text: `${role}这一步通过验收，节点完成`, ref: subtask.id }, view.runs.at(-1)?.run.id ?? null);
@@ -225,12 +226,12 @@ function nodeState(view: TimelineUnit, role: string, nameOf: NameOf, deliveryOf:
     case 'waiting_dependency':
       return { ...base, waitingOn: '上游节点', next: '上游节点通过后开始' };
     case 'blocked':
-      return { ...base, waitingOn: YOU, next: subtask!.statusReason ? `处理：${subtask!.statusReason}` : '需要你看一下' };
+      return { ...base, waitingOn: YOU, next: subtask!.statusReason ? `处理：${headline(subtask!.statusReason)}` : '需要你看一下' };
     case 'succeeded':
       return { ...base, waitingOn: null, next: '已完成' };
     case 'failed':
     case 'cancelled':
-      return { ...base, waitingOn: null, next: subtask!.status === 'cancelled' ? '已取消' : `失败${subtask!.statusReason ? `：${subtask!.statusReason}` : ''}` };
+      return { ...base, waitingOn: null, next: subtask!.status === 'cancelled' ? '已取消' : `失败${subtask!.statusReason ? `：${headline(subtask!.statusReason)}` : ''}` };
     default:
       return { ...base, waitingOn: COORDINATOR, next: '等协调助手派单' };
   }

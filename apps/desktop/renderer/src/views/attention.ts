@@ -4,6 +4,7 @@ import { h } from '../dom.js';
 import { ATTENTION_LABEL, time } from '../format.js';
 import { chatLink, navigate, taskLink } from '../router.js';
 import { approvalGroupView, approvalView, type Act } from './approval-card.js';
+import { headline } from '../shared-reason-text.js';
 
 /**
  * 首页「待我处理」：审批、待命中、阻塞、执行状态待确认，按时间排序。
@@ -84,7 +85,7 @@ function row(item: AttentionItem, act: Act, group: readonly ApprovalRecord[] = [
       { type: 'button', class: 'attention-item', onclick: open },
       h('span', { class: `kind kind-${item.kind}` }, ATTENTION_LABEL[item.kind]),
       h('span', { class: 'title' }, item.title),
-      item.reason ? h('span', { class: 'reason' }, item.reason) : null,
+      item.reason ? h('span', { class: 'reason' }, headline(item.reason)) : null,
       h('span', { class: 'meta' }, time(item.since), item.read ? '' : ' · 未读'),
     ),
     // 审批直接在这里处理：P3 计划任务的详情页以前没有审批卡片，点进去找不到按钮（0.3.1 实测）

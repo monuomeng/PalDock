@@ -293,7 +293,7 @@ describe('协调助手主会话', () => {
     expect(work.request.prompt).toContain('你负责的子任务：实现');
     work.fail('编译不过');
     const woke = await nthRun(3);
-    expect(woke.request.prompt).toMatch(/任务事件（不是用户的消息）：\n任务 #[0-9a-f]{6}「记住我」：节点「实现」阻塞：执行失败：编译不过/);
+    expect(woke.request.prompt).toMatch(/任务事件（不是用户的消息）：\n任务 #[0-9a-f]{6}「记住我」：节点「实现」阻塞：Claude Code 这一轮没做完：它报错了\n\n细节：编译不过\n请决定下一步/);
     expect(wakes().map((w) => [w.trigger, w.status])).toEqual([
       ['user_message', 'done'],
       ['task_event', 'running'],

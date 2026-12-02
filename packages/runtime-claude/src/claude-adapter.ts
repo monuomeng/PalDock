@@ -14,6 +14,7 @@ import type {
   RuntimeRun,
   TurnCheck,
 } from '@paldock/contracts';
+import { RuntimeError, runtimeErrorKind, type RuntimeErrorKind } from '@paldock/contracts';
 import { killProcessTree, readFrames, writeFrame } from '@paldock/platform';
 import { questionResponse, questionsOf } from './ask-user.js';
 import { claudeLoggedIn, claudeVersion, commandEnv, meetsMinimum, MIN_CLAUDE_VERSION, resolveClaudeCommand, type ClaudeCommand } from './discover.js';
@@ -115,7 +116,7 @@ export class ClaudeAdapter implements RuntimeAdapter {
   async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void): Promise<RuntimeRun> {
     await this.ensureSupported();
     const cmd = resolveClaudeCommand(this.configuredPath);
-    if (!cmd) throw new Error('未找到 claude 可执行文件');
+    if (!cmd) throw new Error('没找到 Claude Code');
     const run = new ClaudeRun(cmd, this.options, onEvent);
     await run.start(request);
     return run;
@@ -195,7 +196,7 @@ class ClaudeRun implements RuntimeRun {
     });
     this.child = child;
     const initialized = new Promise<void>((resolve, reject) => (this.init = { resolve, reject }));
-    const timer = setTimeout(() => this.failStart(`等待 Claude Code 启动超时（${this.options.requestTimeoutMs} ms）`), this.options.requestTimeoutMs);
+    const timer = setTimeout(() => this.failStart(`等待 Claude Code 启动超时（${this.options.requestTimeoutMs} ms）`, 'timeout'), this.options.requestTimeoutMs);
     // 非 JSON 行跳过；单行超限说明输出失控，结束进程
     readFrames(child.stdout, (frame) => this.onMessage(frame as ClaudeMessage), (error) => {
       if (error.kind === 'too_large') void this.dispose();
@@ -328,17 +329,18 @@ class ClaudeRun implements RuntimeRun {
     this.emit({ type: 'approval_request', request: approval });
   }
 
-  private failStart(message: string): void {
+  private failStart(message: string, kind: RuntimeErrorKind = 'other'): void {
     const tail = this.stderrTail.trim();
-    this.init?.reject(new Error(tail ? `${message}：${tail}` : message));
+    const text = tail ? `${message}：${tail}` : message;
+    this.init?.reject(new RuntimeError(text, kind === 'other' ? runtimeErrorKind(text) : kind));
     this.init = undefined;
   }
 
   private onExit(reason: string): void {
     if (this.disposing || this.finished) return;
     // 拿到会话之前退出：start() 按启动失败拒绝（例如要恢复的会话不存在），不上报断线
-    if (!this.threadId) return this.failStart(`Claude Code 启动失败（${reason}）`);
-    this.finish({ type: 'disconnected', message: `Claude Code 意外退出（${reason}）` });
+    if (!this.threadId) return this.failStart(`Claude Code 启动失败（${reason}）`, 'exited');
+    this.finish({ type: 'disconnected', message: `Claude Code 意外退出（${reason}）`, kind: 'exited' });
   }
 
   /** 执行器不响应中断时直接结束进程树，按「已中断」上报。 */

@@ -422,7 +422,7 @@ describe('暂存区卡片：保留或恢复', () => {
   it('恢复：暂存区回到这一轮开始前（你自己暂存的还在），工作区文件内容不动，项目恢复写入', async () => {
     await setup();
     const { before, card } = await changedIndex();
-    expect(store.tasks.getWorkspace(workspaceId)!.pausedReason).toMatch(/暂存区变了/);
+    expect(store.tasks.getWorkspace(workspaceId)!.pausedReason).toBe('这一轮里 git 暂存的改动变了（a.txt），先暂停，请在对话里的暂存区卡片上选「保留」或「恢复」');
     expect((await ops.decide(card.id, card.version, 'confirm')).status).toBe('done');
     expect(await indexTree(repo, scratch())).toBe(before);
     expect(git(repo, 'diff', '--cached', '--name-only')).toBe('mine.txt');

@@ -1,7 +1,7 @@
 // 真实 Electron 窗口的测试脚手架（scripts/ux 下的实测和端到端冒烟共用）：临时数据目录、离线模拟执行器、
 // 起 Electron、经调试端口连上渲染页。不调模型、不联网，不碰真实数据。
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -22,11 +22,13 @@ export const request = (name, args) => `window.paldock.request(${JSON.stringify(
 export function harness({ prefix, dataRoot, env: extra = {} }) {
   const work = mkdtempSync(join(tmpdir(), prefix));
   const data = dataRoot ?? join(work, 'data');
-  const port = 9300 + Math.floor(Math.random() * 500);
+  const userData = join(work, 'user-data');
+  /** 最近一次 launch 的进程：调试端口每次启动由系统分配，从它读。 */
+  let current;
   const env = {
     ...process.env,
     PALDOCK_DATA_ROOT: data,
-    PALDOCK_USER_DATA: join(work, 'user-data'),
+    PALDOCK_USER_DATA: userData,
     PALDOCK_CODEX_PATH: join(root, 'packages', 'runtime-codex', 'mock', 'mock-app-server.mjs'),
     PALDOCK_CLAUDE_PATH: join(root, 'packages', 'runtime-claude', 'mock', 'mock-claude.mjs'),
     CODEX_HOME: join(work, 'mock-home'),
@@ -37,13 +39,18 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
   /**
    * 起 Electron；debug 为 false 时不开调试端口（第二个实例），也不开主进程调试端口。
    * 输出收在 child.output，退出结果在 child.exited。
+   * 调试端口都写 0 由系统分配（不自己挑：他电脑上随机挑的端口撞上过别的程序占着的出站端口，devtools 起不来）：
+   * 渲染页的端口从 userData 里的 DevToolsActivePort 读，主进程 --inspect 的端口从输出里「Debugger listening on」那行读。
    */
   function launch({ debug = true } = {}) {
     // 以 root 跑（容器里）时 Chromium 要求关掉沙箱；平常不加
     // 窗口被遮住、最小化时 Chromium 会降频、不画帧，测量和冒烟都会等不到（只在脚本里加，不改产品）
     const keepAwake = ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-features=CalculateNativeWinOcclusion'];
-    const args = [appDir, ...keepAwake, ...(debug ? [`--remote-debugging-port=${port}`, `--inspect=${port + 500}`] : []), ...(process.getuid?.() === 0 ? ['--no-sandbox'] : [])];
+    // 上一次启动留下的端口文件先删掉，免得读到旧端口
+    if (debug) rmSync(join(userData, 'DevToolsActivePort'), { force: true });
+    const args = [appDir, ...keepAwake, ...(debug ? ['--remote-debugging-port=0', '--inspect=0'] : []), ...(process.getuid?.() === 0 ? ['--no-sandbox'] : [])];
     const child = spawn(electron, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    if (debug) current = child;
     child.output = '';
     child.stdout.on('data', (d) => (child.output += d));
     child.stderr.on('data', (d) => (child.output += d));
@@ -59,7 +66,9 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       try {
-        const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page' && !t.url.includes('pet'));
+        const { devtools } = ports();
+        if (!devtools) throw new Error('还没有端口');
+        const page = (await (await fetch(`http://127.0.0.1:${devtools}/json`)).json()).find((t) => t.type === 'page' && !t.url.includes('pet'));
         if (page) {
           const ws = new WebSocket(page.webSocketDebuggerUrl);
           await new Promise((r, j) => (ws.addEventListener('open', r), ws.addEventListener('error', j)));
@@ -90,7 +99,8 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
       } catch {}
       await sleep(500);
     }
-    throw new Error(`${Math.round(timeoutMs / 1000)} 秒内连不上 Electron 调试端口 ${port}`);
+    const { devtools } = ports();
+    throw new Error(`${Math.round(timeoutMs / 1000)} 秒内连不上 Electron 调试端口${devtools ? ` ${devtools}` : '（还没有写出 DevToolsActivePort）'}`);
   }
 
   /**
@@ -98,7 +108,9 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
    * 渲染页里的 window.close() 在 Linux 上不触发 'close' 事件，验不到产品的关窗逻辑。
    */
   async function closeMainWindow() {
-    const target = (await (await fetch(`http://127.0.0.1:${port + 500}/json/list`)).json())[0];
+    const { inspect } = ports();
+    if (!inspect) throw new Error('输出里没有主进程调试端口（Debugger listening on）');
+    const target = (await (await fetch(`http://127.0.0.1:${inspect}/json/list`)).json())[0];
     const ws = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((r, j) => (ws.addEventListener('open', r), ws.addEventListener('error', j)));
     const expression = `(() => {
@@ -115,7 +127,15 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
     return found;
   }
 
-  return { work, dataRoot: data, env, port, launch, connectPage, closeMainWindow };
+  /** 最近一次带调试端口启动的 Electron 实际用的端口；还没写出来时是 undefined。 */
+  function ports() {
+    const file = join(userData, 'DevToolsActivePort');
+    const devtools = existsSync(file) ? Number.parseInt(readFileSync(file, 'utf8'), 10) || undefined : undefined;
+    const inspect = Number(current?.output.match(/Debugger listening on ws:\/\/127\.0\.0\.1:(\d+)\//)?.[1]) || undefined;
+    return { devtools, inspect };
+  }
+
+  return { work, dataRoot: data, env, ports, launch, connectPage, closeMainWindow };
 }
 
 /** 进程还在不在。 */

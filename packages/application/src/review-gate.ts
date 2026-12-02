@@ -1,6 +1,6 @@
 import type { AutoDecisionKind, PersistentEvent, RunRecord, RunResultRecord, StorePort, SubtaskRecord, TaskRecord } from '@paldock/contracts';
 import { AgentRole } from '@paldock/contracts';
-import { gateAfterReview, gateAfterWork, P1_DEFAULTS, runMachine } from '@paldock/domain';
+import { gateAfterReview, gateAfterWork, P1_DEFAULTS, REASON, runMachine } from '@paldock/domain';
 import { reviewPrompt, reviewReworkPrompt } from './prompts.js';
 import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
@@ -84,8 +84,8 @@ export class ReviewGate {
       case 'human':
         return this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'check', outcome: 'human', runId, reason: decision.reason, kind: decision.kind }).events);
       case 'passed':
-        this.recordDecision(task, subtask, 'skip_review', '只读角色，没有改动要审，直接通过');
-        return this.accept(subtask, { stage: 'check', runId, reason: '只读角色，没有改动要审' });
+        this.recordDecision(task, subtask, 'skip_review', `${REASON.readOnly}，直接通过`);
+        return this.accept(subtask, { stage: 'check', runId, reason: REASON.readOnly });
       case 'review': {
         // 项目设置里勾了这个角色跳过审阅：范围和检查都过了，直接合并，记一条
         if (role.success && store.tasks.getWorkspace(task.workspaceId)?.autoPolicy.skipReviewRoles.includes(role.data)) {

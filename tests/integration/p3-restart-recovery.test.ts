@@ -254,7 +254,7 @@ describe('P3 重启恢复', () => {
     runtime.turns.set(`turn_${a.request.runId}`, { status: 'failed', message: '编译不过' });
     s = await boot({ restart: true });
     expect(outcomes(s)).toContain('run:记为失败');
-    expect(s.store.runs.getRun(a.request.runId)).toMatchObject({ status: 'failed', failureReason: '执行失败：编译不过' });
+    expect(s.store.runs.getRun(a.request.runId)).toMatchObject({ status: 'failed', failureReason: 'Claude Code 这一轮没做完：它报错了\n\n细节：编译不过' });
     expect(node(s, taskId, 'a').status).toBe('blocked');
     await until(() => node(s, taskId, 'b').status, (st) => st === 'blocked', 'b 阻塞');
     expect(runtime.of('a')).toHaveLength(1);

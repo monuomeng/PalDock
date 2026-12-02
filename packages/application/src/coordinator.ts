@@ -17,7 +17,7 @@ import {
   type TaskRecord,
   type WakeRecord,
 } from '@paldock/contracts';
-import { isUnmetClosed, P3_DEFAULTS, runMachine, taskMachine, taskRef, type P3Limits } from '@paldock/domain';
+import { isResumeFailure, isUnmetClosed, P3_DEFAULTS, runMachine, taskMachine, taskRef, type P3Limits } from '@paldock/domain';
 import { coordinatorInstructions, delegateInstructions, delegatePrompt, soloInstructions, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { allowForTask } from './grant-exceptions.js';
 import { executorOfRole } from './agent-service.js';
@@ -65,7 +65,6 @@ export interface CoordinatorDeps {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CHANNEL_NAME: Record<ChannelProvider, string> = { feishu: '飞书', telegram: 'Telegram' };
-const RESUME_FAILED = '续做失败';
 
 /**
  * 协调助手主会话与最小唤醒循环：你在对话里说的话、它提出的任务里的关键事件，各变成一次唤醒（wakes 带去重键）；
@@ -711,7 +710,7 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
     const modeChanged = this.lastMode.has(session.sessionId) && this.lastMode.get(session.sessionId) !== modeKey;
     this.lastMode.set(session.sessionId, modeKey);
     // 沿用上一次的原生会话；上次续做失败、从没有过、或者换了模式 / 执行器，就新开并注入摘要和最近的消息
-    const reusable = latest?.nativeThreadId && !latest.failureReason?.startsWith(RESUME_FAILED) && !modeChanged && latest.runtime === executor;
+    const reusable = latest?.nativeThreadId && !isResumeFailure(latest.failureReason) && !modeChanged && latest.runtime === executor;
     const threadId = reusable ? latest.nativeThreadId! : undefined;
     const done = store.coordinator.doneWakes(session.sessionId);
     const summary = store.coordinator.latestSummary(session.sessionId);
@@ -785,7 +784,7 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
   private wakeEnded(wake: WakeRecord, status: string, reason: string | null): void {
     const { coordinator } = this.store;
     if (status === 'succeeded') return this.deps.publish(coordinator.setWake(wake.id, 'done').events);
-    if (reason?.startsWith(RESUME_FAILED)) return this.deps.publish(coordinator.setWake(wake.id, 'pending', { note: '原生会话续不上，新开会话重试' }).events);
+    if (isResumeFailure(reason)) return this.deps.publish(coordinator.setWake(wake.id, 'pending', { note: '原生会话续不上，新开会话重试' }).events);
     this.deps.publish(coordinator.setWake(wake.id, 'failed', { note: reason ?? status }).events);
   }
 

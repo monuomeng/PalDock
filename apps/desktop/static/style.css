@@ -381,3 +381,7 @@ fieldset.pet-settings label { font-weight: normal; }
 .cleanup-keep .cleanup-item { border-left: 3px solid var(--ok); }
 .cleanup-result.result-skipped, .cleanup-result.result-failed { color: var(--warn-fg); background: var(--warn-bg); border-radius: 6px; padding: 2px 8px; }
 .cleanup-result.result-done { color: var(--ok); }
+/* 两层原因（views/reason.ts）：细节是原文，默认收起 */
+.reason-detail { margin-top: 4px; }
+.reason-detail > summary { cursor: pointer; color: var(--muted); font-size: 0.9em; }
+.reason-detail > pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16em; overflow: auto; margin: 4px 0 0; font-size: 0.9em; }

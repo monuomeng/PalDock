@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { PendingRequests, killProcessTree, readFrames, writeFrame } from '@paldock/platform';
+import { RuntimeError } from '@paldock/contracts';
 
 type RequestId = number | string;
 
@@ -54,7 +55,7 @@ export class JsonRpcStdioClient {
     this.child.on('error', (error) => this.pending.rejectAll(error));
     this.child.stdin.on('error', () => {});
     this.child.on('exit', (code) => {
-      this.pending.rejectAll(new Error(`进程已退出（${code}）`));
+      this.pending.rejectAll(new RuntimeError(`进程已退出（${code}）`, 'exited'));
       handlers.onExit?.(code);
     });
   }
@@ -74,7 +75,7 @@ export class JsonRpcStdioClient {
     if (timeoutMs === undefined) return response;
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${method} 超时（${timeoutMs} ms）`)), timeoutMs);
+      timer = setTimeout(() => reject(new RuntimeError(`${method} 超时（${timeoutMs} ms）`, 'timeout')), timeoutMs);
     });
     return Promise.race([response, timeout]).finally(() => clearTimeout(timer));
   }

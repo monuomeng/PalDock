@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { AgentRole } from '@paldock/contracts';
+import { AgentRole, errorKindOf, runtimeErrorKind } from '@paldock/contracts';
 import type {
   CheckCommand,
   McpServerSpec,
@@ -34,6 +34,9 @@ import type {
   RunExitTree,
 } from '@paldock/contracts';
 import {
+  REASON,
+  ReasonError,
+  runtimeLabel,
   checkCapability,
   deriveScope,
   grantEnforcementOf,
@@ -635,7 +638,7 @@ export class RunSupervisor {
       runtime.refresh();
       check = checkCapability(executor.access, executor.name as Executor, await runtime.discover());
     }
-    if (!check.ok) throw new Error(`${executor.label}不能用 ${executor.name}：${check.problems.join('；')}`);
+    if (!check.ok) throw new ReasonError(`${executor.label}不能用 ${runtimeLabel(executor.name)}：${check.problems.join('；')}`);
     return runtime;
   }
 
@@ -690,7 +693,13 @@ export class RunSupervisor {
     } catch (error) {
       if (this.stopping) return;
       const resumed = live.lease ? !!live.lease.session.nativeThreadId : !!plan.threadId;
-      const reason = resumed ? `续做失败：${errorText(error)}` : `启动失败：${errorText(error)}`;
+      // PalDock 自己的检查没过：原样显示；续做时仍标成续做失败（协调助手据此换新会话重试，和以前一样）
+      const reason =
+        error instanceof ReasonError
+          ? resumed
+            ? REASON.resumeBlocked(live.run.runtime, error.message)
+            : error.message
+          : (resumed ? REASON.resumeFailed : REASON.startFailed)(live.run.runtime, errorKindOf(error), errorText(error));
       if (resumed) this.publish([store.runs.addNotice(live.run.id, 'resume_failed', reason)]);
       return this.finishFailed(live, reason);
     }
@@ -748,7 +757,7 @@ export class RunSupervisor {
     } catch (error) {
       // 原生会话续不上（被删、执行器换了）：换下它，开新会话重试一次
       this.deps.log(`role session ${lease.session.id} resume failed, starting a new one: ${errorText(error)}`);
-      this.publish([store.runs.addNotice(live.run.id, 'resume_failed', `角色会话续不上，换新会话：${errorText(error)}`)]);
+      this.publish([store.runs.addNotice(live.run.id, 'resume_failed', REASON.sessionReset(errorText(error)))]);
       this.pool.abandon(lease);
       const slot = { workspaceId: lease.session.workspaceId, role: lease.session.role, executor: lease.session.executor };
       live.lease = this.pool.createFresh(slot);
@@ -870,12 +879,12 @@ export class RunSupervisor {
     const previous = this.deps.store.git.lastSnapshotOfTask(live.task.id);
     const resumedAt = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.resumedAt;
     if (previous && previous.branch !== branch && !(resumedAt && previous.createdAt <= resumedAt)) {
-      const reason = `分支从 ${previous.branch ?? '分离 HEAD'} 变成了 ${branch ?? '分离 HEAD'}，已暂停这个项目的写入`;
+      const reason = REASON.branchChanged(previous.branch, branch);
       this.publish(this.deps.store.tasks.setPaused(live.task.workspaceId, reason).events);
       this.notifyBranch(live, reason, []);
-      throw new Error(reason);
+      throw new ReasonError(reason);
     }
-    if (!branch) throw new Error('当前是分离 HEAD：请先切到一个分支再让助手改');
+    if (!branch) throw new ReasonError(REASON.detachedHead);
     // 暂存区保护（0.3.7）：记下开始时的暂存区；读不出来（比如有未解决的合并冲突）就不开始，不能当成「没变」
     const index = await indexTree(repo, join(this.deps.dataRoot, 'tmp')).catch((error: unknown) => {
       throw new Error(`${errorText(error)}；没法核对暂存区，先解决之后再让助手改`);
@@ -924,7 +933,7 @@ export class RunSupervisor {
     guard.tripped = true;
     const now = readHeadRef(guard.gitDir);
     const name = (ref: string) => ref.replace(/^ref: refs\/heads\//, '') || '（读不到）';
-    const reason = `分支从 ${name(guard.headRef)} 变成了 ${name(now)}，已暂停这个项目的写入`;
+    const reason = REASON.branchChanged(name(guard.headRef), name(now));
     const detectedAt = Date.now();
     this.publish(this.deps.store.tasks.setPaused(live.task.workspaceId, reason).events);
     this.publish([this.deps.store.runs.addNotice(live.run.id, 'branch_changed', reason)]);
@@ -990,8 +999,8 @@ export class RunSupervisor {
     this.deps.log(`index changed during run ${live.run.id}: ${paths.join(', ')}`);
     const gitOps = this.deps.gitOps?.();
     if (gitOps) gitOps.proposeIndexChange(live.task.workspaceId, live.run.id, before, after, paths);
-    else this.publish(this.deps.store.tasks.setPaused(live.task.workspaceId, `这一轮里暂存区变了（${paths.join('、')}），已暂停`).events);
-    this.publish([this.deps.store.runs.addNotice(live.run.id, 'index_changed', `这一轮里暂存区变了：${paths.slice(0, 20).join('、')}`)]);
+    else this.publish(this.deps.store.tasks.setPaused(live.task.workspaceId, REASON.indexChanged(paths)).events);
+    this.publish([this.deps.store.runs.addNotice(live.run.id, 'index_changed', REASON.indexChanged(paths.slice(0, 20)))]);
   }
 
   /** 宿主自己改了暂存区（提交卡片、恢复卡片）：这个项目里正在跑的 Run 以现在的暂存区为准，免得结束时误报。 */
@@ -1022,18 +1031,18 @@ export class RunSupervisor {
     const integration = task.integrationBranch;
     if (integration) {
       return branchCommit(repo, integration).catch(() => {
-        throw new Error(`任务集成分支 ${integration} 已不存在（可能已被删除），无法创建 worktree`);
+        throw new ReasonError(REASON.taskBranchMissing(integration));
       });
     }
     const source = task.continuedFromTaskId ? this.deps.store.tasks.getSubtaskOfTask(task.continuedFromTaskId) : undefined;
     if (!source?.branch) {
       return headCommit(repo).catch(() => {
-        throw new Error('项目还没有任何提交，无法创建 worktree');
+        throw new ReasonError(REASON.noCommits);
       });
     }
     const branch = source.branch;
     return branchCommit(repo, branch).catch(() => {
-      throw new Error(`接续的任务分支 ${branch} 已不存在（可能已被删除），无法创建 worktree`);
+      throw new ReasonError(REASON.continuedBranchMissing(branch));
     });
   }
 
@@ -1044,7 +1053,7 @@ export class RunSupervisor {
     } catch (error) {
       // 状态写入失败（例如版本冲突）不能让执行器事件循环崩溃；记录后按失败收尾
       this.deps.log(`run ${live.run.id} event ${event.type} failed: ${errorText(error)}`);
-      if (TERMINAL_EVENTS.has(event.type) && this.live.get(live.subtask.id) === live) this.finish(live, 'failed', 'blocked', '内部错误');
+      if (TERMINAL_EVENTS.has(event.type) && this.live.get(live.subtask.id) === live) this.finish(live, 'failed', 'blocked', REASON.internalError(errorText(error)));
     }
   }
 
@@ -1084,9 +1093,9 @@ export class RunSupervisor {
         return this.background(this.finishSucceeded(live, event.finalMessage));
       case 'failed':
         if (event.usage) store.runs.recordUsage(live.run.id, { ...event.usage, costUsd: event.usage.costUsd ?? null });
-        return this.finishFailed(live, `执行失败：${event.message}`);
+        return this.finishFailed(live, REASON.runFailed(live.run.runtime, event.kind ?? runtimeErrorKind(event.message), event.message));
       case 'interrupted':
-        return this.finishInterrupted(live, '执行被中断');
+        return this.finishInterrupted(live, REASON.interrupted);
       case 'disconnected':
         return this.background(this.reconcile(live, event.message));
     }
@@ -1417,11 +1426,11 @@ export class RunSupervisor {
   /** 叫停时的第一份进程快照：限时；超时也返回（记「采集不完整」），并存库，重启后据此核实。 */
   private snapshot(live: LiveRun): Promise<RunExitTree> {
     const ms = this.limits.exitSnapshotMs;
-    const timedOut: RunExitTree = { members: [], gaps: [{ kind: 'timeout', detail: `叫停时 ${Math.round(ms / 1000)} 秒内没拍到进程快照` }] };
+    const timedOut: RunExitTree = { members: [], gaps: [{ kind: 'timeout', detail: REASON.snapshotMissing(`叫停时 ${Math.round(ms / 1000)} 秒内没拍到进程快照`) }] };
     const work = (async () => {
       const startedAt = await (live.rootIdentity ?? Promise.resolve(null));
       return firstSnapshot(this.processes, { pid: live.handle?.pid ?? null, startedAt }, ms);
-    })().catch((error): RunExitTree => ({ members: [], gaps: [{ kind: 'list_failed', detail: `拍进程快照出错：${errorText(error)}` }] }));
+    })().catch((error): RunExitTree => ({ members: [], gaps: [{ kind: 'list_failed', detail: REASON.snapshotMissing(`拍进程快照出错：${errorText(error)}`) }] }));
     let timer: NodeJS.Timeout | undefined;
     return Promise.race([work, new Promise<RunExitTree>((resolve) => (timer = setTimeout(() => resolve(timedOut), ms)))])
       .finally(() => clearTimeout(timer))
@@ -1462,7 +1471,7 @@ export class RunSupervisor {
     ]).finally(() => clearTimeout(timer));
     // 执行器没有独立进程（只在测试的模拟执行器里）：没有可追踪的进程，按 dispose 是否返回判断
     if (handle.pid === undefined) {
-      const reason = mainExited ? undefined : `等了 ${Math.round(this.limits.exitWaitMs / 1000)} 秒，执行器还没确认退出`;
+      const reason = mainExited ? undefined : REASON.exitUnconfirmed(live.run.runtime, Math.round(this.limits.exitWaitMs / 1000));
       this.publish(store.runs.setExitState(live.run.id, mainExited ? 'exited' : 'unverified', reason, 0));
       return;
     }
@@ -1544,7 +1553,7 @@ export class RunSupervisor {
       return this.release(live);
     }
     const result = await this.collectEvidence(live, finalMessage).catch((error) => ({
-      ...this.resultBase(live, finalMessage, `收集证据失败：${errorText(error)}`),
+      ...this.resultBase(live, finalMessage, REASON.evidenceFailed(errorText(error))),
       checkStatus: 'error' as const,
     }));
     // 退出时检查命令已被中止（记为 cancelled），仍照常保存证据并进入待命中，不让子任务停在「执行中」
@@ -1641,11 +1650,11 @@ export class RunSupervisor {
       case 'completed':
         return this.finishSucceeded(live, check.finalMessage);
       case 'failed':
-        return this.finishFailed(live, `执行失败：${check.message}`);
+        return this.finishFailed(live, REASON.runFailed(live.run.runtime, check.kind ?? runtimeErrorKind(check.message), check.message));
       case 'interrupted':
-        return this.finishInterrupted(live, '执行被中断');
+        return this.finishInterrupted(live, REASON.interrupted);
       default:
-        return this.finishInterrupted(live, live.run.nativeTurnId ? '执行器断线，无法确认这一轮的结果' : '执行器在开始前断线');
+        return this.finishInterrupted(live, REASON.disconnected(live.run.runtime, !!live.run.nativeTurnId, message));
     }
   }
 

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { CodedError, type CheckCommand, type GateDecision, type PersistentEvent, type StorePort, type SubtaskRecord, type TaskRecord } from '@paldock/contracts';
-import { P1_DEFAULTS, taskKey } from '@paldock/domain';
+import { P1_DEFAULTS, REASON, taskKey } from '@paldock/domain';
 import { runCheck } from './check-runner.js';
 import { addWorktree, branchCommit, git, headCommit, mergeInto, mergeNoCommit, removeWorktree, withWorktreeLock } from './git.js';
 import { mergeRedoPrompt } from './prompts.js';
@@ -173,10 +173,10 @@ export class IntegrationService {
     const task = store.tasks.getTask(subtask.taskId)!;
     const work = store.runs.latestRun(subtask.id);
     const runId = work?.id ?? subtask.id;
-    if (!task.integrationBranch || !task.integrationWorktree) return this.succeed(subtask, { stage: 'merge', outcome: 'passed', runId, reason: '任务没有集成分支' });
+    if (!task.integrationBranch || !task.integrationWorktree) return this.succeed(subtask, { stage: 'merge', outcome: 'passed', runId, reason: REASON.noMerge });
     // 直接在项目目录里改的节点（没有 worktree、交付没有提交）：改动已经在你的工作区里，不走集成分支合并
     if (!subtask.worktreePath && work && store.runs.getResult(work.id)?.commitSha === null) {
-      return this.succeed(subtask, { stage: 'merge', outcome: 'passed', runId, reason: '直接在项目目录里改，不走集成分支合并' });
+      return this.succeed(subtask, { stage: 'merge', outcome: 'passed', runId, reason: REASON.directEdit });
     }
 
     const repo = store.tasks.getWorkspace(task.workspaceId)!.rootPath;
@@ -184,7 +184,7 @@ export class IntegrationService {
     const reviewed = work ? store.runs.getResult(work.id)?.commitSha : null;
     const head = subtask.worktreePath ? await headCommit(subtask.worktreePath) : reviewed;
     const source = typeof from === 'object' ? from.sha : from === 'head' ? head : reviewed;
-    if (!source) return this.handOver(subtask.id, { stage: 'merge', outcome: 'human', runId, reason: '找不到节点的交付提交' });
+    if (!source) return this.handOver(subtask.id, { stage: 'merge', outcome: 'human', runId, reason: REASON.deliveryMissing });
     if (from === 'reviewed' && head && head !== source) {
       const reason = `节点分支在验收之后又有新提交（验收的是 ${source.slice(0, 10)}，现在是 ${head.slice(0, 10)}），没有自动合并；确认后在桌面上「重试合并」`;
       return this.handOver(subtask.id, { stage: 'merge', outcome: 'human', runId, reason });

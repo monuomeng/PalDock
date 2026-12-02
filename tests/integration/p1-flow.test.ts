@@ -320,7 +320,7 @@ describe('崩溃与恢复', () => {
     const blocked = await until(first.task.id, (d) => d.subtask.status === 'blocked');
     const [old, crashed] = blocked.runs;
     expect(crashed!.run).toMatchObject({ status: 'interrupted', nativeThreadId: old!.run.nativeThreadId });
-    expect(crashed!.run.failureReason).toMatch(/无法确认/);
+    expect(crashed!.run.failureReason).toBe('和 Codex 的连接断了，不确定这一轮做完没有\n\n细节：Codex app-server 意外退出');
     expect(events.some((e) => e.aggregateId === crashed!.run.id && e.type === 'run.status_changed' && e.payload.to === 'unconfirmed')).toBe(true);
     expect(old!.reviews[0]).toMatchObject({ decision: 'rework' });
     expect((await attention()).map((i) => [i.kind, i.itemId])).toEqual([['blocked', crashed!.run.id]]);
@@ -369,7 +369,7 @@ describe('崩溃与恢复', () => {
     await call('run.recover', { subtaskId: blocked.subtask.id, expectedVersion: blocked.subtask.version, action: 'resume' });
     const failed = await until(created.task.id, (d) => d.subtask.status === 'blocked' && d.runs.length === 2);
     expect(latest(failed).run).toMatchObject({ status: 'failed' });
-    expect(latest(failed).run.failureReason).toMatch(/续做失败/);
+    expect(latest(failed).run.failureReason).toMatch(/^Codex 没能接着上次继续\n\n细节：thread not found/);
     expect(events.some((e) => e.type === 'run.notice' && e.payload.code === 'resume_failed')).toBe(true);
     const again = await detail(created.task.id);
     await expect(

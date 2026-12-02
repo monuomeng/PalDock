@@ -12,7 +12,7 @@ import {
   type RunWriteRecord,
   type StorePort,
 } from '@paldock/contracts';
-import { classifyHunk, hunkFromPatch, joinHunks, type DiffHunk } from '@paldock/domain';
+import { classifyHunk, hunkFromPatch, INDEX_PAUSE, isIndexPause, joinHunks, type DiffHunk } from '@paldock/domain';
 import { attributeHunks, LITERAL } from './attribution.js';
 import { branchAndHead, git, gitInput, withWorktreeLock, indexTree, snapshotTree, treeChangedFiles } from './git.js';
 import { errorText } from './util.js';
@@ -34,7 +34,6 @@ export interface GitOpsDeps {
 type GitContext = { workspaceId: string; repo: string; sessionId: string | null; taskId: string; tasks: string[]; projectShared: boolean };
 
 /** 暂存区保护暂停项目时的原因前缀（0.3.7）。 */
-export const INDEX_PAUSE = '这一轮里暂存区变了';
 const SCOPE_LIMIT = 500;
 
 /**
@@ -229,7 +228,7 @@ export class GitOpsService {
     // 卡片放进项目最近活跃的会话（以前是最早建的那个，默认会话现在可以删）
     const session = landingSession(store, workspaceId, this.deps.publish);
     const files = `${paths.slice(0, 5).join('、')}${paths.length > 5 ? ` 等 ${paths.length} 个文件` : ''}`;
-    this.deps.publish(store.tasks.setPaused(workspaceId, `${INDEX_PAUSE}（${files}），已暂停；请在对话里的暂存区卡片上选择保留或恢复`).events);
+    this.deps.publish(store.tasks.setPaused(workspaceId, `${INDEX_PAUSE}（${files}），先暂停，请在对话里的暂存区卡片上选「保留」或「恢复」`).events);
     return this.propose({ workspaceId, sessionId: session.sessionId }, runId, { kind: 'index', runId, before, after, paths });
   }
 
@@ -426,7 +425,7 @@ export class GitOpsService {
   /** 暂存区卡片处理完：项目还因为它暂停着就恢复写入。 */
   private resumeAfterIndex(op: GitOpRecord): GitOpRecord {
     const { store } = this.deps;
-    if (store.tasks.getWorkspace(op.workspaceId)?.pausedReason?.startsWith(INDEX_PAUSE)) {
+    if (isIndexPause(store.tasks.getWorkspace(op.workspaceId)?.pausedReason)) {
       this.deps.publish(store.tasks.setPaused(op.workspaceId, null).events);
       this.deps.kick?.();
     }

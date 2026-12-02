@@ -6,6 +6,7 @@ import { liveText } from '../live-output.js';
 import { approvalView } from './approval-card.js';
 import { planView, type Act } from './plan-view.js';
 import { singleTimelineView, timelineView } from './timeline.js';
+import { reasonView } from './reason.js';
 import { continueLink, navigate, taskLink } from '../router.js';
 
 
@@ -176,7 +177,7 @@ function actions({ task, actions: allowed }: TaskDetail, subtask: SubtaskRecord,
   return h(
     'section',
     { class: 'panel blocked', 'aria-label': '阻塞处理', 'data-e2e': 'blocked-panel' },
-    h('p', {}, h('strong', {}, '已阻塞：'), subtask.statusReason ?? '原因未知'),
+    h('p', {}, h('strong', {}, '已阻塞：'), subtask.statusReason ? reasonView(subtask.statusReason) : '原因未知'),
     h(
       'p',
       { class: 'hint' },
@@ -255,7 +256,7 @@ function runFacts(run: RunDetail['run']): HTMLElement[] {
     ...fact('原生会话', run.nativeThreadId ?? '—'),
     ...fact('turn', run.nativeTurnId ?? '—'),
     ...(run.resumesRunId ? fact('续做自', run.resumesRunId) : []),
-    ...(run.failureReason ? fact('原因', run.failureReason) : []),
+    ...(run.failureReason ? fact('原因', reasonView(run.failureReason)) : []),
   ];
 }
 

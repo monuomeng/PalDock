@@ -14,7 +14,7 @@ const argv = process.argv.slice(2);
 const at = argv.indexOf('--out');
 const out = resolve(at >= 0 && argv[at + 1] ? argv[at + 1] : 'e2e-results');
 mkdirSync(out, { recursive: true });
-const { work, dataRoot, port, launch, connectPage, closeMainWindow } = harness({ prefix: 'pd-e2e-' });
+const { work, dataRoot, ports, launch, connectPage, closeMainWindow } = harness({ prefix: 'pd-e2e-' });
 const repo = join(work, 'demo repo');
 
 const results = [];
@@ -77,7 +77,7 @@ try {
   try {
     page = await connectPage();
   } catch (error) {
-    startFailure = { message: '应用没起来，检查一项都没跑', error: error.message, port, electronStillRunning: app.exitCode === null && app.signalCode === null, electronExit: { code: app.exitCode, signal: app.signalCode }, servicePid: lockPid() ?? null, serviceStillRunning: alive(lockPid()) };
+    startFailure = { message: '应用没起来，检查一项都没跑', error: error.message, ports: ports(), electronStillRunning: app.exitCode === null && app.signalCode === null, electronExit: { code: app.exitCode, signal: app.signalCode }, servicePid: lockPid() ?? null, serviceStillRunning: alive(lockPid()) };
     throw error;
   }
   await check('启动后连上本地服务', await waitFor(page.evaluate, connected, 60_000));
@@ -191,13 +191,14 @@ try {
   await check('选「照常开工」后预检卡片消失', await waitFor(page.evaluate, `!${q('[data-e2e="preflight"]')}`));
   const planTask = (await value('task.list', {})).find((t) => t.task.title === '生成目录树')?.task.id;
   await page.evaluate(goto(`#/task/${planTask}`));
+  // 对话页的计划卡片里也有同样标记的节点：先等任务详情真的换上来（有任务状态），否则可能在对话页上就对上了
   await check(
     '没达成的节点显示「未达成，等你决定」',
-    await waitFor(page.evaluate, `${text('[data-e2e="plan-node"][data-node-key="dev"] [data-e2e="node-status"]')} === '未达成，等你决定'`, 40_000),
+    await waitFor(page.evaluate, `!!${q('[data-e2e="task-status"]')} && ${text('[data-e2e="plan-node"][data-node-key="dev"] [data-e2e="node-status"]')} === '未达成，等你决定'`, 40_000),
     await page.evaluate(text('[data-e2e="plan-node"] [data-e2e="node-status"]')),
   );
-  const st = await page.evaluate(`[${taskStatus}, document.querySelector('#content').innerHTML.slice(0, 300), location.hash]`);
-  await check('任务状态写着等你决定', st[0].includes('等你决定：1 个未达成'), JSON.stringify(st));
+  const status = await page.evaluate(taskStatus);
+  await check('任务状态写着等你决定', status.includes('等你决定：1 个未达成'), status);
   await screenshot('unmet');
   await page.evaluate(goto('#/tasks'));
   await check(

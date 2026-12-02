@@ -1,4 +1,5 @@
 import type { CheckStatus, ReviewDecision } from '@paldock/contracts';
+import { REASON } from './reason-text.js';
 
 /**
  * 计划节点的验收闸门：交付范围核对、检查结果与审阅结论的判定。都是纯函数，执行（git、检查命令、审阅 Run）在应用层。
@@ -58,7 +59,7 @@ export type WorkGateOutcome = { outcome: 'human'; reason: string; kind: HumanKin
 export const DENIED_OPTIONS = '可以把需要的文件提交进仓库后让它重试、把项目改成共享当前分支，或者放弃这一步';
 
 /** 没报目标达成没有：不能靠助手不说就放行（AU-00）。 */
-export const GOAL_MISSING = '助手这一轮没有说明目标达成没有（没有用 submit_result 交接，或没填 goalMet），不能算完成';
+export const GOAL_MISSING = REASON.goalMissing;
 
 /** 开发助手自报的目标达成情况（AU-00）：说没达成是「未达成」，没说是「卡住」；都不是时 undefined。 */
 function goalGate(input: { goalUnmet?: string | undefined; goalMissing?: boolean | undefined }): { outcome: 'human'; reason: string; kind: HumanKind } | undefined {

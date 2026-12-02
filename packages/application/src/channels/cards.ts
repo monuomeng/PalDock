@@ -16,7 +16,7 @@ import type {
   SessionOverview,
 } from '@paldock/contracts';
 import { noticeRef } from '@paldock/contracts';
-import { plainFromMarkdown, taskRef, waitingText } from '@paldock/domain';
+import { headline, plainFromMarkdown, taskRef, waitingText } from '@paldock/domain';
 
 /**
  * 发到外部渠道的卡片文案。内容一律当纯文本（适配器不解析标记）；任务目标、执行器回复等都会截断，
@@ -220,7 +220,7 @@ export function taskHistoryCard(detail: TaskDetail, now: Date, maxRounds = 5): C
     if (run.result?.finalMessage) lines.push(`说明：${clip(run.result.finalMessage, 300)}`);
     const diff = diffSummary(run.result, 120);
     if (diff) lines.push(`改动：${diff}`);
-    if (run.run.failureReason) lines.push(`原因：${clip(run.run.failureReason, 120)}`);
+    if (run.run.failureReason) lines.push(`原因：${clip(headline(run.run.failureReason), 120)}`);
   });
   lines.push('', nextStep(detail));
   return card(`#${taskRef(task.id)} ${clip(task.title, 60)}`, 'info', lines);
@@ -234,7 +234,7 @@ export function confirmDoneCard(task: TaskRecord, confirm: string, dismiss: stri
 }
 
 export function taskCard(task: TaskRecord, workspace: WorkspaceRecord, status: SubtaskStatus, reason: string | null): Card {
-  const lines = [`项目：${workspace.name}`, `状态：${SUBTASK_LABEL[status]}${reason ? `（${clip(reason, 200)}）` : ''}`];
+  const lines = [`项目：${workspace.name}`, `状态：${SUBTASK_LABEL[status]}${reason ? `（${clip(headline(reason), 200)}）` : ''}`];
   return card(`#${taskRef(task.id)} ${clip(task.title, 60)}`, 'info', lines);
 }
 
@@ -268,9 +268,9 @@ export function taskProgressCard(
       return card(head, 'success', lines, buttons);
     }
     case 'blocked':
-      return card(head, 'warning', [`阻塞：${clip(reason ?? '原因未知', 200)}`, '请到电脑上选择恢复、重新开始或放弃。']);
+      return card(head, 'warning', [`阻塞：${clip(reason ? headline(reason) : '原因未知', 200)}`, '请到电脑上选择恢复、重新开始或放弃。']);
     case 'failed':
-      return card(head, 'danger', [`失败：${clip(reason ?? '原因未知', 200)}`]);
+      return card(head, 'danger', [`失败：${clip(reason ? headline(reason) : '原因未知', 200)}`]);
     case 'succeeded':
       return card(head, 'success', [
         '任务已结束，改动已提交到 PalDock 分支（未合并）。',

@@ -1,3 +1,5 @@
+import type { RuntimeErrorKind } from './runtime-errors.js';
+
 /**
  * 执行器适配器契约。供应商差异（Codex JSON-RPC、Claude stream-json）在适配器内转换，
  * 应用层只看这里的类型。
@@ -119,10 +121,11 @@ export type RuntimeEvent =
   /** 执行器报告的写入（Codex 的 fileChange 条目）：提交时据此决定哪些改动块默认勾选。 */
   | { type: 'file_written'; writes: RuntimeWrite[] }
   | { type: 'completed'; finalMessage: string | null; usage?: RuntimeUsage }
-  | { type: 'failed'; message: string; usage?: RuntimeUsage }
+  /** kind：报错类别，适配器给（不给时应用层按原文猜）。 */
+  | { type: 'failed'; message: string; kind?: RuntimeErrorKind; usage?: RuntimeUsage }
   | { type: 'interrupted' }
   /** 与执行器的连接意外断开：结果未知，交给应用层核对。 */
-  | { type: 'disconnected'; message: string }
+  | { type: 'disconnected'; message: string; kind?: RuntimeErrorKind }
   /** 执行器要问你（Claude 的 AskUserQuestion）：不是审批，转到原对话当作待答问题，答了再交回（2026-11-27 实测）。 */
   | { type: 'user_question'; nativeRequestId: string; questions: RuntimeQuestion[] };
 
@@ -149,7 +152,7 @@ export interface RuntimeRun {
 /** 核对某个 turn 的结果：只认这个 turn，不拿同一 thread 里别的 turn 顶替。 */
 export type TurnCheck =
   | { status: 'completed'; finalMessage: string | null }
-  | { status: 'failed'; message: string }
+  | { status: 'failed'; message: string; kind?: RuntimeErrorKind }
   | { status: 'interrupted' }
   | { status: 'in_progress' }
   | { status: 'not_found' };
