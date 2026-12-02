@@ -388,6 +388,18 @@ describe('AU-00：开工预检', () => {
     run.succeed();
   });
 
+  it('只写目录名、中文路径也查得出：项目里真有 tools 目录；文档/需求.md 没提交', async () => {
+    await setup();
+    untrackedTree();
+    mkdirSync(join(repo(), '文档'));
+    writeFileSync(join(repo(), '文档', '需求.md'), '# 需求\n');
+    const plan = await propose([{ key: 'a', goal: '运行 tools 目录里的 tree 脚本，按 文档/需求.md 实现' }]);
+    expect(store.plans.preflight(plan.id)!.issues).toEqual([
+      { path: 'tools/tree.cjs', problem: 'untracked' },
+      { path: '文档/需求.md', problem: 'untracked' },
+    ]);
+  });
+
   it('跟踪了但有没提交的改动也问；被忽略的问，能重建的产物（node_modules）不问；没提到的不管；都在项目目录里干活时不查', async () => {
     await setup();
     writeFileSync(join(repo(), '.gitignore'), 'node_modules/\nprivate/\n');
