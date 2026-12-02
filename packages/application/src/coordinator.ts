@@ -701,8 +701,10 @@ export class CoordinatorService {
     });
     // 角色说明只在新开会话时给；续用时会话里已经有了
     const instructions = solo ? soloInstructions(project, settings.soloIsolation) : coordinatorInstructions(project);
-    // 进度唤醒：这一轮的回复不进主对话，要告诉用户时它调 notify_user
-    const quiet = wake.summary.startsWith(PROGRESS_WAKE_MARK) ? { quiet: true } : {};
+    // 进度唤醒：这一轮的回复不进主对话，要告诉用户时它调 notify_user。
+    // 要你决定的审批（2026-12-02 Willem 签收前核对）：问题卡片（suggest_decision，或 20 秒内没问时宿主自己问）就是给你看的那句话，
+    // 这一轮的其余回复（「我会登记这次审批」之类）不再进主对话，同一件事不说两遍
+    const quiet = wake.summary.startsWith(PROGRESS_WAKE_MARK) || wake.summary.startsWith(ASK_WAKE_MARK) ? { quiet: true } : {};
     this.deps.supervisor.enqueue(session.subtaskId, threadId ? { prompt, threadId, ...quiet } : { prompt, instructions, ...quiet });
   }
 

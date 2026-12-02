@@ -234,9 +234,12 @@ describe('发布条件', () => {
         { ref: b, decision: 'allow' },
       ],
     }) as { questionId: string };
-    turn.succeed('');
+    // 这一轮问完还多说一句：不进主对话，对话里只有问题卡片（2026-12-02）
+    turn.succeed('我会把这两张图的读取列入审批卡，等你决定。');
     expect(pending().every((p) => p.question_id === questionId)).toBe(true);
     expect(store.messages.get(store.questions.get(questionId)!.messageId!)!.body).toContain('我建议只允许读这两张');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(store.db.all(`SELECT id FROM messages WHERE body LIKE '%列入审批卡%'`)).toHaveLength(0);
 
     // 追问：协调助手先回答，问题继续挂着
     say('图片在哪？');
