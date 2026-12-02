@@ -355,6 +355,10 @@ fieldset.pet-settings label { font-weight: normal; }
 .timeline-entries { list-style: none; padding: 0; margin: 0; }
 .timeline-entries li { border-left: 2px solid var(--border); padding: 2px 0 6px 10px; margin-left: 4px; }
 .timeline-entries li p { margin: 2px 0; }
+/* 长列表只排版看得见的部分（AU-01，2026-12-02 定）：屏幕外的条目先按估计高度占位，画过一次后记住实际高度。
+   对话里最近 20 条总是照常排版（打开时停在底部）；重绘后的滚动位置按元素对齐（scroll-anchor.ts），点开审批多对齐两帧（main.ts locateOnce）。
+   检查：scripts/ux/render-checks.mjs；耗时：scripts/ux/big-render.mjs */
+.messages > .message:not(:nth-last-child(-n + 20)), .timeline-entries > li, .attention-list > li { content-visibility: auto; contain-intrinsic-block-size: auto 80px; }
 .timeline-request, .timeline-stop, .timeline-ask { border-left-color: var(--warn-fg) !important; }
 .timeline-decision, .timeline-auto { border-left-color: var(--ok) !important; }
 .timeline-entries .ref { font-size: 12px; }

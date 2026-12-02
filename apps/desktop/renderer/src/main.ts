@@ -4,6 +4,7 @@ import { h } from './dom.js';
 import { appendLive, clearLive } from './live-output.js';
 import { focusText } from './format.js';
 import { nextPaint, perf, perfOn } from './perf.js';
+import { captureAnchor, restoreAnchor } from './scroll-anchor.js';
 import { currentRoute, navigate, type Route } from './router.js';
 import { installSwitcher } from './switcher.js';
 import { attentionView } from './views/attention.js';
@@ -121,7 +122,12 @@ function locateOnce(approvalId: string): void {
   const el = document.getElementById(`approval-${approvalId}`) ?? document.getElementById(`timeline-${approvalId}`);
   if (!el) return;
   el.closest('details')?.setAttribute('open', '');
+  // 再在接下来两帧各滚一次：滚过去以后，中间的条目才按实际高度排版（content-visibility），目标会被挤开一点
   el.scrollIntoView({ block: 'center' });
+  requestAnimationFrame(() => {
+    el.scrollIntoView({ block: 'center' });
+    requestAnimationFrame(() => el.scrollIntoView({ block: 'center' }));
+  });
   el.classList.add('flash');
   setTimeout(() => el.classList.remove('flash'), 1500);
 }
@@ -129,6 +135,8 @@ function locateOnce(approvalId: string): void {
 const SKELETON_AFTER_MS = 100;
 /** 换上骨架时收起来的旧页面：下一次画好的页面从这里取 data-keep 的输入（同一页内跳转、期间事件重绘都不丢草稿）。 */
 let displaced: HTMLElement | undefined;
+/** 上一次画好的地址：同一地址重画时按你正看着的内容留在原处（scroll-anchor.ts）。 */
+let renderedHash = '';
 const skeleton = () =>
   h('div', { class: 'skeleton', role: 'status', 'aria-label': '正在打开' }, h('div', { class: 'skeleton-line wide' }), h('div', { class: 'skeleton-line' }), h('div', { class: 'skeleton-line' }));
 
@@ -156,8 +164,11 @@ async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Pr
     const built = performance.now();
     // 期间有更新的渲染时丢弃这次结果；换过骨架的，data-keep 的输入从收起来的旧页面里取
     if (seq === renderSeq) {
+      const anchor = !displaced && renderedHash === location.hash ? captureAnchor(main) : undefined;
       preserveInputs(main, view, displaced);
+      if (anchor) restoreAnchor(main, anchor);
       displaced = undefined;
+      renderedHash = location.hash;
     }
     if (seq === renderSeq && route.view === 'task' && route.approvalId) locateOnce(route.approvalId);
     if (perfOn) {

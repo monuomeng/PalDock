@@ -7,7 +7,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LocalService } from '@paldock/local-service';
-import type { AgentSettings, CommandArgsOf, CommandName, TaskDetail } from '@paldock/contracts';
+import type { AgentSettings, CommandArgsOf, CommandName, RuntimeAdapter, TaskDetail } from '@paldock/contracts';
+import { CachedRuntime } from '@paldock/application';
 import { IpcClient, createIpcPath, createToken } from '@paldock/platform';
 import { ClaudeAdapter, MOCK_CLAUDE_PATH } from '@paldock/runtime-claude';
 import { CodexAdapter, MOCK_APP_SERVER_PATH } from '@paldock/runtime-codex';
@@ -20,7 +21,28 @@ let client: IpcClient;
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'core.longpaths=true', '-C', cwd, ...args], { encoding: 'utf8' });
 
-async function startService(claudeEnv: Record<string, string> = {}) {
+/**
+ * 检测结果按 answers 依次给（true 可用、false 不可用，用完重复最后一个），外面包上本地服务用的缓存（AU-01②）。
+ * calls 记检测了几次（不含适配器启动时自己的版本检查）。
+ */
+function scriptedClaude(answers: boolean[]) {
+  const inner = new ClaudeAdapter({ configuredPath: MOCK_CLAUDE_PATH, configDir: join(root, 'claude-home') });
+  const calls = { discover: 0 };
+  const scripted: RuntimeAdapter = {
+    name: inner.name,
+    discover: async () => {
+      const available = answers[Math.min(calls.discover++, answers.length - 1)];
+      const found = await inner.discover();
+      return available ? found : { ...found, available: false, reason: '没找到 Claude Code' };
+    },
+    start: inner.start.bind(inner),
+    checkTurn: inner.checkTurn.bind(inner),
+    listModels: inner.listModels.bind(inner),
+  };
+  return { claude: new CachedRuntime(scripted), calls };
+}
+
+async function startService(claudeEnv: Record<string, string> = {}, claude?: RuntimeAdapter) {
   const dataRoot = join(root, 'data');
   const ipcPath = createIpcPath(dataRoot);
   const token = createToken();
@@ -30,7 +52,7 @@ async function startService(claudeEnv: Record<string, string> = {}) {
     token,
     runtimes: {
       codex: new CodexAdapter({ configuredPath: MOCK_APP_SERVER_PATH, extraEnv: { MOCK_CODEX_HOME: join(root, 'codex-home') } }),
-      claude: new ClaudeAdapter({ configuredPath: MOCK_CLAUDE_PATH, configDir: join(root, 'claude-home'), extraEnv: claudeEnv }),
+      claude: claude ?? new ClaudeAdapter({ configuredPath: MOCK_CLAUDE_PATH, configDir: join(root, 'claude-home'), extraEnv: claudeEnv }),
     },
     limits: { confirmIntervalMs: 50, expiryScanMs: 50, outputCheckpointMs: 50 },
   });
@@ -112,5 +134,26 @@ describe('P3 按角色选执行器', () => {
     const blocked = await settled((await create('做不了')).task.id);
     expect(blocked.subtask.status).toBe('blocked');
     expect(blocked.subtask.statusReason).toMatch(/开发助手不能用 claude.*未登录/);
+  });
+
+  it('检测结果有缓存（AU-01②）：缓存里说不可用时，启动前重新检测一次，这时可用就照常启动', async () => {
+    const { claude, calls } = scriptedClaude([false, true]);
+    await startService({}, claude);
+    // 打开设置页：检测到不可用，结果进了缓存
+    const settings = (await call('agent.settings', {})) as AgentSettings;
+    expect(settings.runtimes.find((d) => d.runtime === 'claude')?.available).toBe(false);
+    const done = await settled((await create('刚装好 Claude Code')).task.id);
+    expect(done.subtask.status).toBe('review');
+    expect(calls.discover).toBe(2);
+  });
+
+  it('重新检测仍然不可用：只重检一次，子任务阻塞并写明原因和去哪里重新检测', async () => {
+    const { claude, calls } = scriptedClaude([false]);
+    await startService({}, claude);
+    await call('agent.settings', {});
+    const blocked = await settled((await create('还是没装')).task.id);
+    expect(blocked.subtask.status).toBe('blocked');
+    expect(blocked.subtask.statusReason).toMatch(/没找到 Claude Code。处理好后在设置的「助手」里点「重新检测」/);
+    expect(calls.discover).toBe(2);
   });
 });

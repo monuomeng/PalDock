@@ -205,10 +205,9 @@ export async function chatView(route: { workspaceId: string | undefined; session
     ),
     sidePanel(detail, asking, act),
   );
-  // 打开时停在最新的消息；重绘时你在往上翻就留在原处，本来就在底部才跟到最新
+  // 打开时停在最新的消息；本来就在底部的重绘后跟到最新。你在往上翻时，由整页重绘按你正看着的那条留在原处（scroll-anchor.ts）
   const old = document.querySelector<HTMLElement>(`.messages[data-session="${CSS.escape(session.sessionId)}"]`);
-  const keep = old && old.scrollHeight - old.scrollTop - old.clientHeight > 80 ? old.scrollTop : undefined;
-  requestAnimationFrame(() => element.querySelector('.messages')?.scrollTo({ top: keep ?? Number.MAX_SAFE_INTEGER }));
+  if (!old || old.scrollHeight - old.scrollTop - old.clientHeight <= 80) requestAnimationFrame(() => element.querySelector('.messages')?.scrollTo({ top: Number.MAX_SAFE_INTEGER }));
   const ids = new Set([
     ...detail.plans.flatMap((p) => [p.plan.id, p.plan.taskId, ...p.nodes.flatMap((n) => (n.subtask ? [n.subtask.id] : []))]),
     ...detail.gitOps.map((op) => op.id),

@@ -51,9 +51,13 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
     return child;
   }
 
-  /** 连上主窗口（不是桌宠）的调试端口：evaluate 执行表达式，send 发原始 CDP 命令，screenshot 存 PNG。 */
-  async function connectPage() {
-    for (let i = 0; i < 60; i++) {
+  /**
+   * 连上主窗口（不是桌宠）的调试端口：evaluate 执行表达式，send 发原始 CDP 命令，screenshot 存 PNG。
+   * 最多等 timeoutMs（默认 90 秒，连上即走）：新构建在 Windows 上第一次启动可能要过一遍安全扫描，慢得多。
+   */
+  async function connectPage({ timeoutMs = 90_000 } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
       try {
         const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page' && !t.url.includes('pet'));
         if (page) {
@@ -86,7 +90,7 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
       } catch {}
       await sleep(500);
     }
-    throw new Error('连不上 Electron 调试端口');
+    throw new Error(`${Math.round(timeoutMs / 1000)} 秒内连不上 Electron 调试端口 ${port}`);
   }
 
   /**
@@ -112,6 +116,35 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
   }
 
   return { work, dataRoot: data, env, port, launch, connectPage, closeMainWindow };
+}
+
+/** 进程还在不在。 */
+export function alive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+/**
+ * 结束应用和它带起来的进程（本地服务、执行器）：Windows 上按进程树结束（只结束 Electron 主进程时子进程不一定跟着退）；
+ * 其余平台先 SIGTERM（会正常收尾），10 秒不退再 SIGKILL。
+ */
+export async function stopApp(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    } catch {}
+  } else child.kill('SIGTERM');
+  const exited = await Promise.race([child.exited.then(() => true), sleep(10_000).then(() => false)]);
+  if (!exited) {
+    child.kill('SIGKILL');
+    await Promise.race([child.exited, sleep(2_000)]);
+  }
 }
 
 /** 轮询表达式直到为真值；超时返回 undefined。 */

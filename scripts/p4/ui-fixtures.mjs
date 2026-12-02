@@ -249,6 +249,46 @@ export const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Deta
 
 
 /**
+ * 放大的示例数据（AU-01 量大数据重绘、检查滚动）：一个对话 2000 条消息、一个任务 60 个节点加 500 条团队动态、500 个任务，乘 scale。
+ */
+export function bigFixtures(scale = 1) {
+  const SIZE = { messages: 2000 * scale, nodes: 60 * scale, timeline: 500 * scale, tasks: 500 * scale };
+  const f = structuredClone(fixtures);
+  const chat = f['chat.get'];
+  const baseMessages = chat.messages;
+  // 每 250 条夹一条 8000 字的长消息：实际高度和估计高度差很多（量滚动条会不会乱跳）
+  const long = '很长的一段说明，'.repeat(1000);
+  chat.messages = Array.from({ length: SIZE.messages }, (_, i) => ({ ...baseMessages[i % baseMessages.length], id: i + 1, createdAt: at(SIZE.messages - i), ...(i % 250 === 100 ? { body: long } : {}) }));
+
+  const plan = f['task.get'].plan;
+  const [baseNode] = plan.nodes;
+  plan.nodes = Array.from({ length: SIZE.nodes }, (_, i) => {
+    const key = `n${i + 1}`;
+    return {
+      ...structuredClone(baseNode),
+      node: { ...baseNode.node, position: i + 1, key, title: `第 ${i + 1} 步：${baseNode.node.title}`, dependsOn: i > 0 ? [`n${i}`] : [] },
+      subtask: { ...baseNode.subtask, id: `sub${i + 1}` },
+    };
+  });
+  const baseEntries = plan.timeline.entries;
+  plan.timeline = {
+    states: plan.nodes.map((n) => ({ nodeKey: n.node.key, owner: '开发助手', waitingOn: null, next: '已完成' })),
+    entries: Array.from({ length: SIZE.timeline }, (_, i) => ({ ...baseEntries[i % baseEntries.length], at: at(SIZE.timeline - i), nodeKey: `n${(i % SIZE.nodes) + 1}` })),
+  };
+  // 最后一条是一次只出现一次的审批申请：从「待我处理」点开要滚到很远的地方（#/task/task1?approval=appr_far）
+  Object.assign(plan.timeline.entries.at(-1), { kind: 'request', ref: 'appr_far', text: '申请：运行：dist\\snake.exe --far-away（最后一条）' });
+
+  const baseRows = f['task.list'];
+  f['task.list'] = Array.from({ length: SIZE.tasks }, (_, i) => {
+    const row = structuredClone(baseRows[i % baseRows.length]);
+    row.task = { ...row.task, id: `big-task-${i}`, title: `${row.task.title}（${i + 1}）` };
+    return row;
+  });
+  return { fixtures: f, size: SIZE };
+}
+
+
+/**
  * 起一个本机预览服务：页面是 apps/desktop/static，preload 桥换成按 fixtures 回答的假桥。
  * 按参数区分的示例数据写成「命令:任务 ID」或「命令:执行器」（AU-00 起），没有时用命令名那份；
  * localStorage「preview.hold」里列出的命令一直不回（AU-01② 截「正在读取」和切页骨架）；「preview.delay」写成「命令:毫秒,…」，

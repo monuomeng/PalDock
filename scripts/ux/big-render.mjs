@@ -11,7 +11,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
-import { at, fixtures } from '../p4/ui-fixtures.mjs';
+import { bigFixtures } from '../p4/ui-fixtures.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -21,39 +21,7 @@ const opt = (name, fallback) => {
 const out = resolve(opt('out', 'au01-results'));
 const rounds = Number(opt('rounds', 5));
 const scale = Number(opt('scale', 1));
-const SIZE = { messages: 2000 * scale, nodes: 60 * scale, timeline: 500 * scale, tasks: 500 * scale };
-
-/** 把示例数据放大：消息、计划节点、团队动态、任务列表都按原样轮着复制，编号各不相同。 */
-function bigFixtures() {
-  const f = structuredClone(fixtures);
-  const chat = f['chat.get'];
-  const baseMessages = chat.messages;
-  chat.messages = Array.from({ length: SIZE.messages }, (_, i) => ({ ...baseMessages[i % baseMessages.length], id: i + 1, createdAt: at(SIZE.messages - i) }));
-
-  const plan = f['task.get'].plan;
-  const [baseNode] = plan.nodes;
-  plan.nodes = Array.from({ length: SIZE.nodes }, (_, i) => {
-    const key = `n${i + 1}`;
-    return {
-      ...structuredClone(baseNode),
-      node: { ...baseNode.node, position: i + 1, key, title: `第 ${i + 1} 步：${baseNode.node.title}`, dependsOn: i > 0 ? [`n${i}`] : [] },
-      subtask: { ...baseNode.subtask, id: `sub${i + 1}` },
-    };
-  });
-  const baseEntries = plan.timeline.entries;
-  plan.timeline = {
-    states: plan.nodes.map((n) => ({ nodeKey: n.node.key, owner: '开发助手', waitingOn: null, next: '已完成' })),
-    entries: Array.from({ length: SIZE.timeline }, (_, i) => ({ ...baseEntries[i % baseEntries.length], at: at(SIZE.timeline - i), nodeKey: `n${(i % SIZE.nodes) + 1}` })),
-  };
-
-  const baseRows = f['task.list'];
-  f['task.list'] = Array.from({ length: SIZE.tasks }, (_, i) => {
-    const row = structuredClone(baseRows[i % baseRows.length]);
-    row.task = { ...row.task, id: `big-task-${i}`, title: `${row.task.title}（${i + 1}）` };
-    return row;
-  });
-  return f;
-}
+const { fixtures: big, size: SIZE } = bigFixtures(scale);
 
 const PAGES = [
   { what: `对话（${SIZE.messages} 条消息）`, hash: '#/chat?session=s1', event: { type: 'plan.proposed', aggregateId: 'p-big', payload: { taskId: 'task1' } } },
@@ -62,7 +30,7 @@ const PAGES = [
 ];
 
 const { previewServer } = await import('../p4/ui-fixtures.mjs');
-const server = previewServer(bigFixtures());
+const server = previewServer(big);
 const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });

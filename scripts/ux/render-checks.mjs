@@ -1,9 +1,14 @@
-// 切页骨架和输入保留的检查（AU-01②）：用界面预览的示例数据（scripts/p4/ui-fixtures.mjs），在 Chromium 里打开管理窗口
-// （需要 playwright），让某个命令晚一点回，看骨架出现时输入框里没提交的内容会不会丢。不起 Electron 和本地服务。
+// 渲染检查（AU-01）：用界面预览的示例数据（scripts/p4/ui-fixtures.mjs），在 Chromium 里打开管理窗口（需要 playwright），
+// 不起 Electron 和本地服务。
+//   1. 切页骨架和输入保留（AU-01②）：让某个命令晚一点回，看骨架出现时输入框里没提交的内容会不会丢；
+//   2. 长内容只排版看得见的部分（content-visibility）的三个坑，用放大的示例数据（2000 条消息、500 条团队动态）：
+//      a. 从「待我处理」点开很远的那条审批，要滚到并闪一下；b. 往上翻到中间时来了事件重绘，正看着的那条不动；
+//      c. 从底部一路往上翻（中间夹着 8000 字的长消息），正看着的内容每次移动的距离等于滚动的距离，不乱跳；
+//      d. 停在对话底部时来了新消息，仍跟到底部。
 // 用法：pnpm build 之后 `node scripts/ux/render-checks.mjs`；有失败时退出码 1。
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
 import { createRequire } from 'node:module';
-import { previewServer } from '../p4/ui-fixtures.mjs';
+import { bigFixtures, previewServer } from '../p4/ui-fixtures.mjs';
 
 const server = previewServer();
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -49,6 +54,104 @@ await go('#/new');
 await page.waitForSelector('#goal');
 console.log(`现状  新建任务草稿切走再回来：${(await page.inputValue('#goal')) ? '还在' : '没了'}`);
 
-await browser.close();
 server.close();
+
+// ---- 长内容只排版看得见的部分 ----
+const big = previewServer(bigFixtures().fixtures);
+await page.goto(`${big.url}#/attention`);
+await page.evaluate(() => localStorage.clear());
+await page.reload();
+await page.waitForSelector('[data-e2e="attention-item"]', { state: 'attached' });
+
+// a. 点开很远的那条审批：滚到并闪一下，过一会儿（离屏条目陆续画出来）仍在屏幕上
+await go('#/task/task1?approval=appr_far');
+const flashed = await page.waitForSelector('#timeline-appr_far.flash', { timeout: 5000 }).then(() => true, () => false);
+await page.waitForTimeout(1500);
+const inView = await page.evaluate(() => {
+  const r = document.getElementById('timeline-appr_far')?.getBoundingClientRect();
+  return r ? { top: Math.round(r.top), bottom: Math.round(r.bottom), height: innerHeight } : null;
+});
+check('点开很远的审批：滚到并闪一下', flashed && !!inView && inView.top >= 0 && inView.bottom <= inView.height, JSON.stringify(inView));
+
+/** 屏幕三分之一高处那个元素：记下它，事件重绘后按同一位置找回来，比它离视口顶的距离。 */
+const anchorShift = async (container, fire) => {
+  const before = await page.evaluate((sel) => {
+    const box = document.querySelector(sel).getBoundingClientRect();
+    const el = document.elementFromPoint(box.left + box.width / 2, box.top + Math.min(box.height, innerHeight - box.top) / 3);
+    const path = [];
+    for (let n = el; n && n !== document.querySelector('#content'); n = n.parentElement) path.unshift([...n.parentElement.children].indexOf(n));
+    return { path, top: el.getBoundingClientRect().top, text: el.textContent.slice(0, 30) };
+  }, container);
+  await page.evaluate(() => window.__paldockPerf?.take?.());
+  await page.evaluate(fire);
+  await page.waitForTimeout(800);
+  const after = await page.evaluate((path) => {
+    let el = document.querySelector('#content');
+    for (const i of path) el = el?.children[i];
+    return el ? { top: el.getBoundingClientRect().top, text: el.textContent.slice(0, 30) } : null;
+  }, before.path);
+  return { shift: after ? Math.round(after.top - before.top) : null, same: after?.text === before.text };
+};
+
+// b. 往上翻到中间时来了事件重绘：对话、任务详情各一次
+await go('#/chat?session=s1');
+await page.waitForSelector('.messages .message', { state: 'attached' });
+await page.waitForTimeout(800);
+await page.evaluate(() => { const m = document.querySelector('.messages'); m.scrollTop = m.scrollHeight / 2; });
+await page.waitForTimeout(800);
+const chatShift = await anchorShift('.messages', () => window.__previewEvent({ type: 'plan.proposed', aggregateId: 'p-big', payload: { taskId: 'task1' } }));
+check('对话往上翻到中间时事件重绘，正看着的那条不动', chatShift.same && Math.abs(chatShift.shift) <= 4, JSON.stringify(chatShift));
+await go('#/task/task1');
+await page.waitForSelector('.timeline-entries li', { state: 'attached' });
+await page.waitForTimeout(800);
+await page.evaluate(() => { const m = document.querySelector('#content'); m.scrollTop = m.scrollHeight / 2; });
+await page.waitForTimeout(800);
+const taskShift = await anchorShift('#content', () => window.__previewEvent({ type: 'task.status_changed', aggregateId: 'task1', payload: {} }));
+check('任务详情翻到中间时事件重绘，正看着的那条不动', taskShift.same && Math.abs(taskShift.shift) <= 4, JSON.stringify(taskShift));
+
+// c. 从对话底部一路往上翻，每次 400 像素：正看着的那条每次都应正好下移 400（到顶前），不乱跳
+await go('#/attention');
+await page.waitForSelector('[data-e2e="attention-item"]', { state: 'attached' });
+await go('#/chat?session=s1');
+await page.waitForSelector('.messages .message', { state: 'attached' });
+await page.waitForTimeout(800);
+const jumps = await page.evaluate(async () => {
+  const box = document.querySelector('.messages');
+  const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const found = [];
+  let steps = 0;
+  while (box.scrollTop > 0 && steps < 2000) {
+    const rect = box.getBoundingClientRect();
+    // 正看着的那条：跨过视口三分之一高那条线的消息（点在两条消息的空隙里时也找得到）
+    const y = rect.top + rect.height / 3;
+    const el = [...box.children].find((c) => { const r = c.getBoundingClientRect(); return r.height > 0 && r.bottom >= y; });
+    if (!el) break;
+    const t0 = el.getBoundingClientRect().top;
+    const s0 = box.scrollTop;
+    box.scrollBy(0, -400);
+    await frame();
+    const moved = el.getBoundingClientRect().top - t0;
+    // 到顶时滚不满 400：按实际滚了多少算（scrollTop 可能被滚动锚定改过，只在滚满时比）
+    if (s0 >= 400 && Math.abs(moved - 400) > 40) found.push({ step: steps, moved: Math.round(moved) });
+    steps++;
+  }
+  return { steps, found: found.slice(0, 5), count: found.length };
+});
+check('对话从底部往上翻到顶，正看着的内容不乱跳', jumps.count === 0, JSON.stringify(jumps));
+
+// d. 停在对话底部时来了新消息（事件重绘）：仍然跟到底部，新消息看得见
+const follow = await page.evaluate(async () => {
+  const box = () => document.querySelector('.messages');
+  box().scrollTop = box().scrollHeight;
+  await new Promise((r) => setTimeout(r, 300));
+  const chat = window.paldock.__f['chat.get'];
+  chat.messages = [...chat.messages, { ...chat.messages.at(-1), id: chat.messages.length + 1, body: '新来的一条：发布清单已经整理好了' }];
+  window.__previewEvent({ type: 'plan.proposed', aggregateId: 'p-big', payload: { taskId: 'task1' } });
+  await new Promise((r) => setTimeout(r, 800));
+  const b = box();
+  return { gap: Math.round(b.scrollHeight - b.scrollTop - b.clientHeight), last: b.lastElementChild?.textContent.includes('新来的一条') };
+});
+check('停在对话底部时来了新消息，仍跟到底部', follow.last && follow.gap <= 2, JSON.stringify(follow));
+big.close();
+await browser.close();
 process.exit(results.every((r) => r.pass) ? 0 : 1);

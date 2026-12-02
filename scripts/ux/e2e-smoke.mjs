@@ -6,15 +6,15 @@
 // 页面元素只认 data-e2e / data-action / data-status 这类标记（见 apps/desktop/renderer/src），不认样式类名。
 // 覆盖：启动连接与隔离、表单建任务到完成、审批（允许 / 拒绝、待我处理、重载后还在）、服务被结束后自动重启并恢复任务、
 // 开工预检卡片出现并能选（AU-00）、未达成节点的显示（AU-00）、关掉再打开后数据还在。后续界面改动把自己的关键路径加进来。
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { harness, makeRepo, request, sleep, waitFor } from './harness.mjs';
+import { alive, harness, makeRepo, request, sleep, stopApp, waitFor } from './harness.mjs';
 
 const argv = process.argv.slice(2);
 const at = argv.indexOf('--out');
 const out = resolve(at >= 0 && argv[at + 1] ? argv[at + 1] : 'e2e-results');
 mkdirSync(out, { recursive: true });
-const { work, dataRoot, launch, connectPage, closeMainWindow } = harness({ prefix: 'pd-e2e-' });
+const { work, dataRoot, port, launch, connectPage, closeMainWindow } = harness({ prefix: 'pd-e2e-' });
 const repo = join(work, 'demo repo');
 
 const results = [];
@@ -63,10 +63,24 @@ async function reconnect() {
   return waitFor(page.evaluate, connected, 60_000);
 }
 
+/** 锁文件里记的本地服务进程号（没起来或已正常退出时没有）。 */
+const lockPid = () => {
+  const file = join(dataRoot, 'paldock.lock');
+  return existsSync(file) ? Number.parseInt(readFileSync(file, 'utf8'), 10) || undefined : undefined;
+};
+
 makeRepo(repo);
 let app = launch();
+/** 应用没起来（连不上调试端口）：和「检查没过」分开报，一项检查都没跑。 */
+let startFailure = null;
 try {
-  await check('启动后连上本地服务', await reconnect());
+  try {
+    page = await connectPage();
+  } catch (error) {
+    startFailure = { message: '应用没起来，检查一项都没跑', error: error.message, port, electronStillRunning: app.exitCode === null && app.signalCode === null, electronExit: { code: app.exitCode, signal: app.signalCode }, servicePid: lockPid() ?? null, serviceStillRunning: alive(lockPid()) };
+    throw error;
+  }
+  await check('启动后连上本地服务', await waitFor(page.evaluate, connected, 60_000));
 
   // ---- 隔离 ----
   await check('渲染进程拿不到 Node', (await page.evaluate(`typeof require + ',' + typeof process`)) === 'undefined,undefined');
@@ -182,7 +196,8 @@ try {
     await waitFor(page.evaluate, `${text('[data-e2e="plan-node"][data-node-key="dev"] [data-e2e="node-status"]')} === '未达成，等你决定'`, 40_000),
     await page.evaluate(text('[data-e2e="plan-node"] [data-e2e="node-status"]')),
   );
-  await check('任务状态写着等你决定', (await page.evaluate(taskStatus)).includes('等你决定：1 个未达成'), await page.evaluate(taskStatus));
+  const st = await page.evaluate(`[${taskStatus}, document.querySelector('#content').innerHTML.slice(0, 300), location.hash]`);
+  await check('任务状态写着等你决定', st[0].includes('等你决定：1 个未达成'), JSON.stringify(st));
   await screenshot('unmet');
   await page.evaluate(goto('#/tasks'));
   await check(
@@ -222,24 +237,36 @@ try {
 } catch (error) {
   // 先截图再退出
   await screenshot('error');
-  await check('冒烟脚本运行', false, error.stack ?? error.message);
+  if (!startFailure) await check('冒烟脚本运行', false, error.stack ?? error.message);
 }
-app.kill();
+await stopApp(app);
+// 结束后不该有残留：Electron 主进程、锁文件里记的本地服务进程都应已退出
+const servicePid = lockPid() ?? null;
+const leftovers = { electron: alive(app.pid), service: servicePid !== null && alive(servicePid) ? servicePid : null };
 
-const failed = results.filter((r) => !r.pass).length;
+const failed = results.filter((r) => !r.pass).length + (startFailure ? 1 : 0);
 const report = {
   checkedAt: new Date().toISOString(),
   platform: `${process.platform}-${process.arch}`,
   node: process.version,
-  passed: results.length - failed,
+  passed: results.filter((r) => r.pass).length,
   failed,
+  ...(startFailure ? { startFailure } : {}),
   results,
+  leftovers,
   appOutputTail: app.output.split('\n').slice(-60),
   // 关掉之前那次的完整输出（含本地服务日志）：查「关窗后锁没清」这类问题用
   ...(failed ? { firstRunOutput: firstOutput.split('\n').filter((l) => !l.includes('dbus')) } : {}),
+  // 应用没起来时那段时间的完整输出（假数据，可以打出来）
+  ...(startFailure ? { startOutput: app.output.split('\n').filter((l) => !l.includes('dbus')) } : {}),
 };
+if (startFailure) {
+  console.log(`\n${startFailure.message}：${startFailure.error}；Electron ${startFailure.electronStillRunning ? '当时还在运行' : `已退出 ${JSON.stringify(startFailure.electronExit)}`}；本地服务${startFailure.serviceStillRunning ? `在运行（${startFailure.servicePid}）` : '没在运行'}`);
+  console.log(app.output.split('\n').filter((l) => !l.includes('dbus')).slice(-40).join('\n'));
+}
+if (leftovers.electron || leftovers.service) console.log(`结束后有残留进程：${JSON.stringify(leftovers)}`);
 writeFileSync(join(out, 'e2e-smoke.json'), JSON.stringify(report, null, 2));
-console.log(`\n${report.passed} passed, ${failed} failed → ${join(out, 'e2e-smoke.json')}`);
+console.log(`\n${report.passed} passed, ${failed} failed${startFailure ? '（应用没起来）' : ''} → ${join(out, 'e2e-smoke.json')}`);
 if (failed === 0 && !argv.includes('--keep')) {
   await sleep(1000);
   rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
