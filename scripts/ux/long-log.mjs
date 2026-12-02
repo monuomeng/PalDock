@@ -560,7 +560,7 @@ function markdown(result, summary) {
     '|---|---|---|---|---|---|',
     ...summary.idlePages.map((row) => {
       const busy = summary.busyPages.find((b) => b.to === row.to);
-      return `| ${row.to} | ${fmt(row.highlight)} | ${fmtContent(row)} | ${busy ? fmt(busy.highlight) : '—'} | ${busy ? fmtContent(busy) : '—'} | ${row.timedOut} / ${busy?.timedOut ?? 0}${row.byEvent + (busy?.byEvent ?? 0) ? `（另有 ${row.byEvent} / ${busy?.byEvent ?? 0} 次由事件重画画出）` : ''} |`;
+      return `| ${row.to} | ${fmt(row.highlight)} | ${fmtContent(row)} | ${busy ? fmt(busy.highlight) : '—'} | ${busy ? fmtContent(busy) : '—'} | ${row.timedOut} / ${busy?.timedOut ?? 0}（由事件重画画出 ${row.byEvent} / ${busy?.byEvent ?? 0} 次） |`;
     }),
     ...summary.busyPages.filter((b) => !summary.idlePages.some((r) => r.to === b.to)).map((b) => `| ${b.to} | — | — | ${fmt(b.highlight)} | ${fmtContent(b)} | — / ${b.timedOut} |`),
     '',
