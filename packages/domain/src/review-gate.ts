@@ -60,7 +60,11 @@ export function gateAfterWork(input: {
   deniedByHost?: string | undefined;
   /** 这一轮有没有产出：有改动或写了交接说明。 */
   produced?: boolean;
+  /** 开发助手交接时说目标没达成（submit_result goalMet=false），这里带它的交接摘要。 */
+  goalUnmet?: string | undefined;
 }): WorkGateOutcome {
+  // 如实报告了失败不等于完成：不送审、不算成功，交给人（2026-12-02 飞书复测：脚本缺失也被验收通过、任务记成功）
+  if (input.goalUnmet !== undefined) return { outcome: 'human', reason: `开发助手说这一步的目标没有达成：${input.goalUnmet}` };
   // 被拒了又什么都没交：审了也只能退回重做，重做还是被拒（实测空转 5 次），直接交给人
   if (input.deniedByHost && input.produced === false) {
     return { outcome: 'human', reason: `这一步被 PalDock 拒绝了，没有产出：${input.deniedByHost}。${DENIED_OPTIONS}` };
@@ -97,11 +101,13 @@ export function gateAfterReview(input: {
   deniedByHost?: string | undefined;
   /** 这一轮工作有没有产出（改动或交接说明）；连着两轮都没有产出就不再重做。 */
   produced?: boolean;
+  /** 开发助手说目标没达成：审阅就算给了通过也不算，交给人。 */
+  goalUnmet?: string | undefined;
 }): ReviewGateOutcome {
-  const { verdict, failure, previousReworks, maxAutoReworks, deniedByHost, produced } = input;
+  const { verdict, failure, previousReworks, maxAutoReworks, deniedByHost, produced, goalUnmet } = input;
   if (failure) return { outcome: 'human', reason: `审阅没有完成：${failure}` };
   if (!verdict) return { outcome: 'human', reason: '审阅助手没有给出结论' };
-  if (verdict.decision === 'accept') return { outcome: 'passed' };
+  if (verdict.decision === 'accept') return goalUnmet !== undefined ? { outcome: 'human', reason: `开发助手说这一步的目标没有达成：${goalUnmet}` } : { outcome: 'passed' };
   const note = verdict.note ?? '（没有写理由）';
   if (deniedByHost) return { outcome: 'human', reason: `这一步被 PalDock 拒绝了，重做也过不去，需要你决定：${deniedByHost}。${DENIED_OPTIONS}。审阅意见：${note}` };
   // 审阅意见本身说要权限、要改配置或要你决定：重做解决不了，交给人

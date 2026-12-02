@@ -25,6 +25,10 @@ export const MCP_TOOLS = {
       .object({
         summary: z.string().trim().min(1).max(4000).describe('做了什么、结果如何'),
         notes: z.string().trim().max(8000).optional().describe('给下游或审阅的补充：验证方式、已知问题、遗留事项'),
+        goalMet: z
+          .boolean()
+          .optional()
+          .describe('这一步的目标达成了没有。没达成（命令失败、进程没起来、缺文件、被拒绝）填 false：如实报告失败不等于完成，PalDock 会交给用户决定'),
       })
       .strict(),
   },
@@ -59,14 +63,16 @@ export const MCP_TOOLS = {
   },
   submit_review: {
     roles: REVIEWER,
-    description: '审阅结束时交结论：accept 通过，或 rework 退回并写明要改什么。只有审阅这次交付的 Run 能交，每次只能交一份。',
+    description:
+      '审阅结束时交结论：accept 通过；rework 退回并写明要改什么；blocked：目标没达成、重做也解决不了（缺文件、要权限、要改配置、要用户取舍），交给用户决定。' +
+      '只有审阅这次交付的 Run 能交，每次只能交一份。',
     args: z
       .object({
-        decision: z.enum(['accept', 'rework']).describe('accept 通过；rework 退回重做'),
+        decision: z.enum(['accept', 'rework', 'blocked']).describe('accept 通过；rework 退回重做；blocked 交给用户决定'),
         reason: z.string().trim().max(4000).optional().describe('退回时必填：要改什么、为什么'),
       })
       .strict()
-      .refine((v) => v.decision === 'accept' || (v.reason?.length ?? 0) > 0, { message: '退回时要写明理由' }),
+      .refine((v) => v.decision === 'accept' || (v.reason?.length ?? 0) > 0, { message: '退回或交给用户时要写明理由' }),
   },
   notify_user: {
     roles: COORDINATOR,

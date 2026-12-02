@@ -77,6 +77,7 @@ export class ReviewGate {
       writable,
       deniedByHost: this.deniedByHost(subtask.id),
       produced: produced(result, store.runs.getHandoff(runId)?.summary),
+      goalUnmet: this.goalUnmet(runId),
     });
     switch (decision.outcome) {
       case 'human':
@@ -137,6 +138,10 @@ export class ReviewGate {
       maxAutoReworks: this.maxAutoReworks,
       deniedByHost: this.deniedByHost(subtask.id),
       produced: this.workProduced(subtask.id),
+      goalUnmet: (() => {
+        const work = store.runs.latestRun(subtask.id);
+        return work ? this.goalUnmet(work.id) : undefined;
+      })(),
     });
     const task = store.tasks.getTask(subtask.taskId)!;
     switch (decision.outcome) {
@@ -151,6 +156,13 @@ export class ReviewGate {
         this.recordDecision(task, subtask, 'review_rework', `审阅助手自动退回：${decision.reason}`);
         return this.rework(subtask, review.id, decision.reason);
     }
+  }
+
+  /** 这次工作 Run 交接时说目标没达成：返回它的交接摘要；达成或没说时 undefined。 */
+  private goalUnmet(runId: string): string | undefined {
+    const { store } = this.deps;
+    if (!store.audit.ofActor(`run:${runId}`, 'handoff.goal').some((e) => e.result === 'unmet')) return undefined;
+    return (store.runs.getHandoff(runId)?.summary ?? '（没有写原因）').slice(0, 400);
   }
 
   /** 最近一次工作 Run 有没有产出（改动或交接说明）。 */

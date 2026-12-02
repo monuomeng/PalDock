@@ -61,6 +61,13 @@ describe('gateAfterWork：被 PalDock 拒绝（2026-12-02）', () => {
       reason: `这一步被 PalDock 拒绝了，没有产出：命令要动受保护的位置 X。${DENIED_OPTIONS}`,
     });
   });
+  it('开发助手说目标没达成（goalMet=false）：不送审、不算完成，交给人（2026-12-02 飞书复测：脚本缺失也被验收通过）', () => {
+    expect(gateAfterWork({ ...base, produced: true, goalUnmet: 'node tools/tree.cjs 报 MODULE_NOT_FOUND，退出码 1' })).toEqual({
+      outcome: 'human',
+      reason: '开发助手说这一步的目标没有达成：node tools/tree.cjs 报 MODULE_NOT_FOUND，退出码 1',
+    });
+  });
+
   it('被拒过但有产出、或没被拒：照常送审', () => {
     expect(gateAfterWork({ ...base, deniedByHost: '某处', produced: true })).toEqual({ outcome: 'review' });
     expect(gateAfterWork({ ...base, produced: false })).toEqual({ outcome: 'review' });
@@ -99,6 +106,14 @@ describe('gateAfterReview', () => {
       outcome: 'human',
       reason: '退回重做后这一轮仍然没有产出，不再自动重做：还是没做',
     });
+  });
+
+  it('开发助手说目标没达成时，审阅给了通过也不算；审阅交 blocked（记成「需要用户决定」的退回）交给人', () => {
+    expect(gateAfterReview({ ...base, goalUnmet: '进程没起来', verdict: { decision: 'accept', note: '交接准确' } })).toEqual({
+      outcome: 'human',
+      reason: '开发助手说这一步的目标没有达成：进程没起来',
+    });
+    expect(gateAfterReview({ ...base, verdict: { decision: 'rework', note: '需要用户决定：工作树里没有 tools/tree.cjs' } })).toMatchObject({ outcome: 'human' });
   });
 
   it('审阅失败或没交结论交给人', () => {

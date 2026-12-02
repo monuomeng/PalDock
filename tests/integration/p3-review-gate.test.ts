@@ -322,6 +322,22 @@ describe('P3 验收闸门与审阅', () => {
     expect(entries.find((e) => e.kind === 'auto' && e.text.startsWith('拒绝了：要动同仓库'))?.text).toContain('tree.cjs');
   });
 
+  it('2026-12-02 飞书复测：开发助手如实报告脚本缺失、进程没起来（goalMet=false），节点不算完成、不送审，交给人；任务不会记成成功', async () => {
+    await setup();
+    const taskId = await confirmPlan();
+    await waitRun('实现');
+    const work = runtime.latest('实现');
+    // submit_result 带 goalMet=false 时网关记的（见 mcp-gateway）
+    store.runs.submitHandoff(work.request.runId, '在工作树根目录运行 node tools/tree.cjs：MODULE_NOT_FOUND，退出码 1，没有存活进程', null);
+    store.audit.append(`run:${work.request.runId}`, 'handoff.goal', null, 'unmet');
+    work.succeed();
+    await until(() => node(taskId, 'dev').gateStage, (s) => s === 'human', '交给人');
+    const dev = node(taskId, 'dev');
+    expect(dev.statusReason).toBe('开发助手说这一步的目标没有达成：在工作树根目录运行 node tools/tree.cjs：MODULE_NOT_FOUND，退出码 1，没有存活进程');
+    expect(runCount('审阅:实现')).toBe(0);
+    expect(tasks.getTask(taskId).task.status).not.toBe('succeeded');
+  });
+
   it('2026-12-02：审阅意见说要权限 / 配置 / 你来定时，不重做，交给人', async () => {
     await setup();
     const taskId = await confirmPlan();

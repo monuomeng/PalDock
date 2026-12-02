@@ -136,8 +136,10 @@ export class McpGateway {
         return this.getTask(caller);
       case 'submit_result': {
         if (this.reviewRun(caller)) throw new CodedError('bad_request', '审阅请用 submit_review 交结论');
-        const { summary, notes } = args as McpToolArgs<'submit_result'>;
+        const { summary, notes, goalMet } = args as McpToolArgs<'submit_result'>;
         const { record, events } = this.deps.store.runs.submitHandoff(caller.runId, summary, notes ?? null);
+        // 目标没达成（2026-12-02 飞书复测：脚本缺失、进程没起来，如实报告了就被当成完成）：记一条，闸门据此交给用户
+        if (goalMet === false) this.deps.store.audit.append(`run:${caller.runId}`, 'handoff.goal', null, 'unmet');
         this.deps.publish(events);
         return { handoffId: record.runId, submittedAt: record.submittedAt, next: 'PalDock 会在 Run 结束后核对检查命令和交付范围' };
       }
@@ -151,6 +153,8 @@ export class McpGateway {
       }
       case 'submit_review': {
         const { decision, reason } = args as McpToolArgs<'submit_review'>;
+        // blocked 按退回记（库里的结论只有两种），理由带上「需要用户决定」，闸门据此交给用户而不是重做
+        if (decision === 'blocked') return this.submitReview(caller, 'rework', `需要用户决定：${reason ?? ''}`);
         return this.submitReview(caller, decision, reason ?? null);
       }
       case 'notify_user': {
