@@ -11,12 +11,21 @@
 //      返回空、失败、一直不回（超时）、真实冷启动第一次、第二次（有缓存）各要多久，以及冷启动时打开项目页要多久。
 //      真实的 codex 只被调 initialize 和 model/list，不开对话、不用额度。没给路径时在 PATH 里找，找不到就跳过这一项。
 //      加 --no-hang 跳过「一直不回」那一项（要等满超时，现在是 60 秒）。
+//   6. 跑任务时同时制造会让页面整页重绘的持久事件（--churn 毫秒，默认 1500；0 关掉）：给协调助手发消息（它会回）、
+//      建要审批的任务、把出现的审批批掉。长日志本身是临时输出事件，不触发整页重绘，只靠它量不到重绘。
+//   7. 可选 --from-copy <数据目录>：把这个数据目录整份复制到临时目录（数据库用在线备份，PalDock 开着也行），对副本运行。
+//      原目录只读：数据库用 SQLite 在线备份读出一份一致的快照（运行中的 PalDock 开着、有 -wal 也一样），打不开就报错退出、不重试。
+//      结果文件里只有耗时、条数这类数字和页面地址，不写对话或任务文本。
+//      副本里先做隔离再启动：渠道全部停用（不连飞书 / Telegram，不收不发）、项目路径改成临时空仓库并暂停（不派单、
+//      不碰你的仓库）、工作树路径改到不存在的位置、撤掉排定的自动确认。迁移只落在副本上，量完删掉副本（--keep 保留）。
+//      另外量「消息最多的对话」「节点最多的任务」两页切进切出，记它们的 DOM 节点数和拼页面耗时。
 // 结果写到 <out>/au01-<label>.json（原始条目 + 汇总）和 <out>/au01-<label>.md（汇总表，可以直接贴进 findings.md）。
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { resolveCodexCommand } from '../../packages/runtime-codex/dist/index.js';
 
 const root = resolve(import.meta.dirname, '..', '..');
 const appDir = join(root, 'apps', 'desktop');
@@ -28,16 +37,17 @@ const opt = (name, fallback) => {
   return at >= 0 && argv[at + 1] !== undefined ? argv[at + 1] : fallback;
 };
 const flag = (name) => argv.includes(`--${name}`);
-/** --real-models 后面跟的路径；只写开关时在 PATH 里找；没开时 null，找不到时 undefined。 */
-const realCodex = flag('real-models') ? (() => {
-  const given = opt('real-models', '');
-  if (given && !given.startsWith('--')) return existsSync(given) ? resolve(given) : undefined;
-  try {
-    return execFileSync(process.platform === 'win32' ? 'where' : 'which', ['codex'], { encoding: 'utf8' }).split(/\r?\n/)[0]?.trim() || undefined;
-  } catch {
-    return undefined;
-  }
-})() : null;
+/**
+ * --real-models 后面跟的路径；只写开关时和 PalDock 一样找（resolveCodexCommand：按 PATHEXT、npm 的 codex.cmd 外壳改成直接起程序）。
+ * 没开时 null，找不到时 undefined。
+ */
+const realCodex = flag('real-models')
+  ? (() => {
+      const given = opt('real-models', '');
+      return resolveCodexCommand(given && !given.startsWith('--') ? resolve(given) : undefined, process.execPath);
+    })()
+  : null;
+const realCodexText = realCodex ? [realCodex.command, ...realCodex.prefixArgs].join(' ') : ''; 
 const label = opt('label', gitHead());
 const out = resolve(opt('out', 'au01-results'));
 const lines = Number(opt('lines', 6000));
@@ -52,6 +62,12 @@ if (existsSync(dataRoot) && readdirSync(dataRoot).length > 0) {
   process.exit(2);
 }
 const repo = join(work, 'demo repo');
+const fromCopy = opt('from-copy', null);
+const churnMs = Number(opt('churn', 1500));
+if (fromCopy && flag('data')) {
+  console.error('--from-copy 和 --data 不能一起用');
+  process.exit(2);
+}
 const port = 9300 + Math.floor(Math.random() * 500);
 const env = {
   ...process.env,
@@ -62,6 +78,8 @@ const env = {
   PALDOCK_CLAUDE_PATH: join(root, 'packages', 'runtime-claude', 'mock', 'mock-claude.mjs'),
   CODEX_HOME: join(work, 'mock-home'),
   CLAUDE_CONFIG_DIR: join(work, 'mock-claude'),
+  // 本地服务每 5 秒记一次事件循环最长阻塞（见 apps/local-service/src/service.ts watchEventLoop）
+  PALDOCK_LOOP_MONITOR: '1',
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** 模拟执行器取模型列表的方式（见 packages/runtime-codex/mock/mock-app-server.mjs 开头）；null 恢复固定的示例列表。 */
@@ -70,7 +88,7 @@ const setModels = (mode) => {
   if (!mode) return rmSync(file, { force: true });
   mkdirSync(env.CODEX_HOME, { recursive: true });
   // 真实 codex 用你自己的 CODEX_HOME（登录信息在那里），不用模拟执行器的临时目录
-  writeFileSync(file, JSON.stringify({ mode, command: realCodex, codexHome: process.env.CODEX_HOME ?? null }));
+  writeFileSync(file, JSON.stringify({ mode, command: realCodex?.command, args: realCodex?.prefixArgs ?? [], env: realCodex?.env ?? {}, codexHome: process.env.CODEX_HOME ?? null }));
 };
 
 function gitHead() {
@@ -81,11 +99,11 @@ function gitHead() {
   }
 }
 
-function makeRepo() {
-  mkdirSync(repo, { recursive: true });
-  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' });
+function makeRepo(dir = repo) {
+  mkdirSync(dir, { recursive: true });
+  const git = (...args) => execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' });
   git('init', '-q');
-  writeFileSync(join(repo, 'README.md'), '# demo\n');
+  writeFileSync(join(dir, 'README.md'), '# demo\n');
   git('add', '-A');
   git('-c', 'user.name=au01', '-c', 'user.email=au01@localhost', 'commit', '-q', '-m', 'init');
 }
@@ -164,9 +182,11 @@ async function switchPage(evaluate, from, to, busy) {
   if (busy) await sleep(600);
   else await settle(evaluate);
   await take(evaluate);
-  const link = to.startsWith('#/task/') ? `null` : `document.querySelector('nav a[data-view="${to.slice(2)}"]')`;
+  // 带参数的地址（某个任务、某个对话）直接改地址；其余点导航
+  const plain = /^#\/[a-z]+$/.test(to) && !to.startsWith('#/task/');
+  const link = plain ? `document.querySelector('nav a[data-view="${to.slice(2)}"]')` : 'null';
   const t0 = await evaluate(`(() => { const t = performance.now(); const a = ${link}; if (a) a.click(); else location.hash = ${JSON.stringify(to)}; return t; })()`);
-  const view = to.startsWith('#/task/') ? 'task' : to.slice(2);
+  const view = to.startsWith('#/task/') ? 'task' : to.slice(2).split('?')[0];
   const collected = [];
   const deadline = Date.now() + 70_000;
   for (;;) {
@@ -181,6 +201,7 @@ async function switchPage(evaluate, from, to, busy) {
         busy,
         highlightMs: first ? first.at - t0 : null,
         contentMs: done ? done.at + done.paint - t0 : null,
+        buildMs: done ? done.build : null,
         timedOut: !done,
         requests: requests.map((r) => ({ name: r.name, ms: r.ms })),
       };
@@ -241,6 +262,85 @@ async function observe(evaluate, hash, seconds) {
   };
 }
 
+/**
+ * --from-copy：在线备份数据库、复制产物到 dataRoot，再在副本上做隔离（见文件开头）。返回「消息最多的对话」「节点最多的任务」。
+ */
+async function prepareCopy(source) {
+  const { DatabaseSync, backup } = await import('node:sqlite');
+  if (!existsSync(join(source, 'paldock.db'))) throw new Error(`${source} 里没有 paldock.db`);
+  mkdirSync(dataRoot, { recursive: true });
+  if (existsSync(join(source, 'artifacts'))) cpSync(join(source, 'artifacts'), join(dataRoot, 'artifacts'), { recursive: true });
+  const src = new DatabaseSync(join(source, 'paldock.db'), { readOnly: true });
+  await backup(src, join(dataRoot, 'paldock.db'));
+  src.close();
+  const db = new DatabaseSync(join(dataRoot, 'paldock.db'));
+  const gone = join(work, 'gone');
+  for (const { id } of db.prepare('SELECT id FROM workspaces').all()) {
+    const dir = join(work, 'projects', id);
+    makeRepo(dir);
+    db.prepare('UPDATE workspaces SET root_path = ?, paused_reason = ? WHERE id = ?').run(dir, 'AU-01 实测副本：不派单', id);
+  }
+  db.prepare('UPDATE tasks SET integration_worktree = ? || id WHERE integration_worktree IS NOT NULL').run(`${gone}/`);
+  db.prepare('UPDATE subtasks SET worktree_path = ? || id WHERE worktree_path IS NOT NULL').run(`${gone}/`);
+  db.exec('UPDATE plans SET auto_confirm_at = NULL; UPDATE channel_settings SET enabled = 0;');
+  const chat = db.prepare('SELECT session_id AS id, count(*) AS n FROM messages GROUP BY session_id ORDER BY n DESC LIMIT 1').get();
+  const task = db.prepare('SELECT task_id AS id, count(*) AS n FROM subtasks GROUP BY task_id ORDER BY n DESC LIMIT 1').get();
+  // 各表行数（只记数字）
+  const tables = Object.fromEntries(
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(({ name }) => [name, db.prepare(`SELECT count(*) AS n FROM "${name}"`).get().n]),
+  );
+  db.close();
+  return {
+    tables,
+    chat: chat && { hash: `#/chat?session=${encodeURIComponent(chat.id)}`, count: chat.n },
+    task: task && { hash: `#/task/${encodeURIComponent(task.id)}`, count: task.n },
+  };
+}
+
+/** 跑任务时制造持久事件：轮流给协调助手发消息、建要审批的任务、批掉出现的审批。返回停止函数。 */
+function startChurn(evaluate) {
+  if (!churnMs) return async () => {};
+  let running = true;
+  const loop = (async () => {
+    const ws = (await evaluate(`${request('workspace.list', {})}.then((r) => r.value)`)).find((w) => w.rootPath === repo);
+    const sessionId = ws && (await evaluate(`${request('chat.sessions', { workspaceId: ws.id })}.then((r) => r.value[0]?.sessionId)`));
+    for (let i = 1; running; i++) {
+      const key = `au01-churn-${i}-${Date.now()}`;
+      if (i % 3 === 1 && sessionId) await evaluate(request('chat.send', { sessionId, text: `实测消息 ${i}`, idempotencyKey: key })).catch(() => {});
+      if (i % 3 === 2) await evaluate(request('task.create', { rootPath: repo, goal: `[mock:command] 实测审批 ${i}`, idempotencyKey: key })).catch(() => {});
+      if (i % 3 === 0) {
+        await evaluate(`(async () => {
+          const r = await window.paldock.request('attention.list', {});
+          for (const item of r.ok ? r.value : []) if (item.approval?.status === 'pending')
+            await window.paldock.request('approval.decide', { approvalId: item.approval.id, expectedVersion: item.approval.version, decision: 'allow_once' });
+          return true;
+        })()`).catch(() => {});
+      }
+      await sleep(churnMs);
+    }
+  })();
+  return async () => {
+    running = false;
+    await loop.catch(() => {});
+  };
+}
+
+/** 大页面（--from-copy）：从列表页切进去、再切出来，记耗时、DOM 节点数、拼页面耗时。 */
+async function measureBig(evaluate, big) {
+  const rows = [];
+  for (const [what, target] of [['消息最多的对话', big.chat], ['节点最多的任务', big.task]]) {
+    if (!target) continue;
+    for (let r = 0; r < rounds; r++) {
+      const inbound = await switchPage(evaluate, '#/tasks', target.hash, false);
+      await sleep(300);
+      const nodes = await evaluate(`document.querySelector('#content').getElementsByTagName('*').length`);
+      const outbound = await switchPage(evaluate, target.hash, '#/attention', false);
+      rows.push({ what, size: target.count, inMs: inbound.contentMs, buildMs: inbound.buildMs, nodes, outMs: outbound.contentMs });
+    }
+  }
+  return rows;
+}
+
 /** 直接请求一次 Codex 模型列表，记耗时和结果。 */
 const modelsOnce = (evaluate, what) =>
   evaluate(`(async () => { const t = performance.now(); const r = await window.paldock.request('agent.models', { executor: 'codex' }); return { what: ${JSON.stringify(what)}, ms: performance.now() - t, ok: r.ok, count: r.ok ? r.value.length : null, error: r.ok ? null : r.message }; })()`);
@@ -264,7 +364,7 @@ async function measureModels(evaluate) {
   pages.push({ what: '真实冷启动：切到项目页', ...(await switchPage(evaluate, '#/chat', '#/project', false)) });
   calls.push(await modelsOnce(evaluate, '真实：再请求一次（应有缓存）'));
   pages.push({ what: '真实有缓存：切到项目页', ...(await switchPage(evaluate, '#/chat', '#/project', false)) });
-  return { codex: realCodex, calls, pages };
+  return { codex: realCodexText, calls, pages };
 }
 
 const stats = (values) => {
@@ -301,6 +401,7 @@ function summarize(result) {
     observe: result.busy.observe.map((o) => ({
       page: o.page,
       eventsPerSecond: o.eventsPerSecond,
+      redrawsPerSecond: o.redraws.length / o.seconds,
       requestsPerEvent: o.requestsPerEvent,
       redrawPaint: stats(o.redraws.map((r) => r.paint)),
       redrawBuild: stats(o.redraws.map((r) => r.build)),
@@ -315,7 +416,7 @@ function markdown(result, summary) {
   const lines = [
     `## AU-01 实测：${result.label}（${result.platform}，${result.at}）`,
     '',
-    `长日志任务：${result.lines} 行，每秒 ${result.rate} 行；每对页面切 ${result.rounds} 次。数值为 p50 / p95 / 最大（样本数），单位毫秒。`,
+    `${result.fromCopy ? '数据：真实数据目录的副本（已隔离）。' : '数据：全新的空数据。'}长日志任务：${result.lines} 行，每秒 ${result.rate} 行；跑任务时每 ${result.churnMs || '—'} 毫秒制造一次持久事件（消息 / 建任务 / 批审批轮流）；每对页面切 ${result.rounds} 次。数值为 p50 / p95 / 最大（样本数），单位毫秒。`,
     '',
     '### 切页（点击 → 新内容画出来）',
     '',
@@ -329,9 +430,9 @@ function markdown(result, summary) {
     '',
     '### 长日志任务跑着时停在某页',
     '',
-    '| 页面 | 每秒事件 | 每个事件的请求数 | 重绘到上屏 | 其中取数据和拼页面 | 被丢弃的重绘 |',
-    '|---|---|---|---|---|---|',
-    ...summary.observe.map((o) => `| ${o.page} | ${o.eventsPerSecond.toFixed(1)} | ${o.requestsPerEvent.toFixed(2)} | ${fmt(o.redrawPaint)} | ${fmt(o.redrawBuild)} | ${o.discarded} |`),
+    '| 页面 | 每秒事件 | 每秒重绘 | 每个事件的请求数 | 重绘到上屏 | 其中取数据和拼页面 | 被丢弃的重绘 |',
+    '|---|---|---|---|---|---|---|',
+    ...summary.observe.map((o) => `| ${o.page} | ${o.eventsPerSecond.toFixed(1)} | ${o.redrawsPerSecond.toFixed(1)} | ${o.requestsPerEvent.toFixed(2)} | ${fmt(o.redrawPaint)} | ${fmt(o.redrawBuild)} | ${o.discarded} |`),
     '',
     '### 输入框按键延迟（按键 → 下一帧）',
     '',
@@ -356,6 +457,23 @@ function markdown(result, summary) {
       : realCodex === undefined
         ? ['### Codex 模型列表', '', '给了 --real-models，但没找到 codex，跳过。', '']
         : []),
+    ...(result.bigPages
+      ? [
+          '### 大页面（数据副本里消息最多的对话、节点最多的任务；切进 / 切出各一次，每轮一行）',
+          '',
+          '| 页面 | 规模 | 切进去（内容画出来） | 其中拼页面 | DOM 节点数 | 切出去 |',
+          '|---|---|---|---|---|---|',
+          ...result.bigPages.map((b) => `| ${b.what} | ${b.size} 条 | ${b.inMs?.toFixed(0) ?? '超时'} | ${b.buildMs?.toFixed(0) ?? '—'} | ${b.nodes} | ${b.outMs?.toFixed(0) ?? '超时'} |`),
+          '',
+        ]
+      : []),
+    '### 本地服务事件循环阻塞（每 5 秒一个窗口）',
+    '',
+    result.loopDelay.length
+      ? `最长阻塞：最大 ${Math.max(...result.loopDelay.map((d) => d.max))} 毫秒；各窗口最大值 p50 / p95 / 最大：${fmt(stats(result.loopDelay.map((d) => d.max)))}；p99 的最大值 ${Math.max(...result.loopDelay.map((d) => d.p99))} 毫秒`
+      : '（没有记录）',
+    '',
+    ...(result.tables ? ['### 数据副本各表行数', '', '| 表 | 行数 |', '|---|---|', ...Object.entries(result.tables).map(([t, n]) => `| ${t} | ${n} |`), ''] : []),
     '### 本地服务慢请求日志（> 200 毫秒）',
     '',
     ...(result.slowCommands.length ? result.slowCommands.map((l) => `- ${l}`) : ['（没有）']),
@@ -365,6 +483,7 @@ function markdown(result, summary) {
 }
 
 makeRepo();
+const big = fromCopy ? await prepareCopy(resolve(fromCopy)) : null;
 const app = launch();
 let failed = false;
 try {
@@ -387,7 +506,7 @@ try {
   // 模型列表要在任何页面取过之前量（取到非空列表后本地服务会一直缓存），而且要有项目（项目页才会去取）
   let models = null;
   if (realCodex) {
-    console.log(`量 Codex 模型列表（真实 codex：${realCodex}，只调 model/list）…`);
+    console.log(`量 Codex 模型列表（真实 codex：${realCodexText}，只调 model/list）…`);
     models = await measureModels(evaluate);
   } else if (realCodex === undefined) console.log('给了 --real-models，但没找到 codex，跳过这一项');
 
@@ -402,11 +521,14 @@ try {
   if (!taskId) throw new Error('长日志任务没建起来');
   await sleep(2000);
   const taskHash = `#/task/${encodeURIComponent(taskId)}`;
+  const stopChurn = startChurn(evaluate);
   const busy = {
-    observe: [await observe(evaluate, taskHash, 10), await observe(evaluate, '#/tasks', 5), await observe(evaluate, '#/chat', 5)],
+    observe: [await observe(evaluate, taskHash, 10), await observe(evaluate, '#/tasks', 5), await observe(evaluate, '#/chat', 5), await observe(evaluate, '#/attention', 5)],
     typing: await typing(evaluate, send),
     switches: await switchMatrix(evaluate, [...hashes, taskHash], true),
   };
+  await stopChurn();
+  const bigPages = big ? await measureBig(evaluate, big) : null;
   // 最后几秒还有没有输出：没有说明日志早就输出完了，后面一部分「跑任务时」的数据其实是空闲的
   await take(evaluate);
   await sleep(1500);
@@ -422,7 +544,15 @@ try {
     idle,
     busy,
     models,
+    churnMs,
+    fromCopy: Boolean(fromCopy),
+    bigPages,
     slowCommands: app.output.split('\n').filter((l) => l.includes('slow command')).map((l) => l.trim()),
+    loopDelay: app.output.split('\n').flatMap((l) => {
+      const m = /loop delay max (\d+)ms p99 (\d+)ms/.exec(l);
+      return m ? [{ max: Number(m[1]), p99: Number(m[2]) }] : [];
+    }),
+    tables: big?.tables ?? null,
   };
   const summary = summarize(result);
   mkdirSync(out, { recursive: true });
@@ -435,8 +565,16 @@ try {
   console.error(app.output.slice(-4000));
 } finally {
   app.kill();
-  await Promise.race([app.exited, sleep(5000)]);
-  if (!flag('keep')) rmSync(work, { recursive: true, force: true, maxRetries: 5 });
-  else console.log(`数据留在 ${work}`);
+  // 等 Electron 和它带起来的进程（真实 codex 退出慢）真正结束再删；删不掉只提醒，不改退出码
+  await Promise.race([app.exited, sleep(15_000)]);
+  await sleep(1000);
+  if (flag('keep')) console.log(`数据留在 ${work}`);
+  else {
+    try {
+      rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+    } catch (error) {
+      console.warn(`临时目录没删掉（${error.code ?? error.message}），请稍后手动删：${work}`);
+    }
+  }
 }
 process.exit(failed ? 1 : 0);

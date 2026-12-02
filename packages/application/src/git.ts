@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { basename, dirname, join, resolve } from 'node:path';
-import { childEnv } from '@paldock/platform';
+import { childEnv, realOrNearest } from '@paldock/platform';
 
 /** 改动统计不截断长路径（默认 80 列会把路径缩成 .../x），柱状图限 20 列；下游按文件名列出上游改了什么（P4-20）。 */
 const STAT = '--stat=1000,800,20';
@@ -47,7 +47,8 @@ export function gitReason(stderr: string): string {
  */
 const worktreeQueues = new Map<string, Promise<unknown>>();
 export function withWorktreeLock<T>(repo: string, job: () => Promise<T>): Promise<T> {
-  const key = resolve(repo);
+  // 同一仓库的不同写法（相对 / 绝对、大小写、符号链接）排成一条队：和清理盘点认路径的办法一致
+  const key = realOrNearest(resolve(repo)).toLowerCase();
   const run = (worktreeQueues.get(key) ?? Promise.resolve()).then(job, job);
   const tail = run.catch(() => {});
   worktreeQueues.set(key, tail);

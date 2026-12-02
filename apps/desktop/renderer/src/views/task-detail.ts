@@ -122,7 +122,7 @@ function planTaskStatus(status: TaskRecord['status'], subtasks: SubtaskRecord[])
   const waiting = { unmet: human.filter((s) => s.outcome === 'unmet').length, stuck: human.filter((s) => s.outcome !== 'unmet').length };
   const closed = subtasks.filter(isUnmetClosed).length;
   const label = taskLabel(status, closed, waiting);
-  const cls = waitingText(waiting) ? 'status status-review' : statusClass(status, status === 'succeeded' && closed > 0);
+  const cls = waitingText(waiting.unmet, waiting.stuck) ? 'status status-review' : statusClass(status, status === 'succeeded' && closed > 0);
   return h('span', { class: cls }, label);
 }
 

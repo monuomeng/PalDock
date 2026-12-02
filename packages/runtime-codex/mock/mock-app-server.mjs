@@ -13,7 +13,8 @@
 //   [mock:unknown-request] 发一个未定义的服务端请求
 //   [mock:slow]            缓慢输出约 10 秒，可被中断
 // 模型列表（AU-01 实测）：CODEX_HOME 下有 mock-models.json 时按里面的 mode 来：
-//   real   转给本机真实的 codex（command，codexHome 是真实的 CODEX_HOME，缺省用它自己的默认目录），
+//   real   转给本机真实的 codex（command + args + env，按产品自己的 resolveCodexCommand 找到的；codexHome 是真实的
+//          CODEX_HOME，缺省用它自己的默认目录），
 //          只做 initialize 和 model/list，不开对话、不用额度
 //   empty  返回空列表；fail 返回错误；hang 一直不回（量超时）
 //   [mock:long-log lines=3000 rate=50]  按每秒 rate 行持续输出 lines 行日志（AU-01 实测），可被中断
@@ -46,21 +47,21 @@ const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 function modelsOverride() {
   const file = join(home, 'mock-models.json');
   if (!existsSync(file)) return undefined;
-  const { mode, command, codexHome } = JSON.parse(readFileSync(file, 'utf8'));
+  const { mode, command, args = [], env = {}, codexHome } = JSON.parse(readFileSync(file, 'utf8'));
   if (mode === 'empty') return { data: [] };
   if (mode === 'fail') throw new Error('模拟：取模型列表失败');
   if (mode === 'hang') return new Promise(() => {});
-  if (mode === 'real') return realModels(command, codexHome);
+  if (mode === 'real') return realModels(command, args, env, codexHome);
   return undefined;
 }
 
 /** 起一次真实的 codex app-server，只做 initialize 和 model/list，拿到就结束它。 */
-function realModels(command, codexHome) {
-  const env = { ...process.env };
+function realModels(command, args, extraEnv, codexHome) {
+  const env = { ...process.env, ...extraEnv };
   if (codexHome) env.CODEX_HOME = codexHome;
   else delete env.CODEX_HOME;
   return new Promise((resolve, reject) => {
-    const child = spawn(command, ['app-server', '--listen', 'stdio://'], { env, stdio: ['pipe', 'pipe', 'ignore'], shell: process.platform === 'win32' });
+    const child = spawn(command, [...args, 'app-server', '--listen', 'stdio://'], { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     const done = (fn, value) => (child.kill(), fn(value));
     child.on('error', (error) => reject(error));
     createInterface({ input: child.stdout }).on('line', (text) => {

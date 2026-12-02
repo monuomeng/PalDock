@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { addWorktree, gitReason, registeredWorktrees, removeWorktree } from './git.js';
+import { addWorktree, gitReason, registeredWorktrees, removeWorktree, withWorktreeLock } from './git.js';
 
 describe('git 报错和并发建工作树', () => {
   let root: string | undefined;
@@ -32,5 +32,19 @@ describe('git 报错和并发建工作树', () => {
       await Promise.all([...paths.slice(0, 3).map((path) => removeWorktree(repo, path)), addWorktree(repo, paths[0]!, `b-${round}-0`, 'HEAD')]);
     }
     expect((await registeredWorktrees(repo)).length).toBeGreaterThanOrEqual(1 + 3 * 3);
+  });
+
+  it('同一个仓库的不同写法排同一条队：前一个没做完，后一个不开始', async () => {
+    root = mkdtempSync(join(tmpdir(), 'pd-wt-key-'));
+    const order: string[] = [];
+    let release!: () => void;
+    const first = withWorktreeLock(root, () => new Promise<void>((r) => (release = () => (order.push('first'), r()))));
+    const second = withWorktreeLock(`${root}/sub/..`, async () => void order.push('second'));
+    const viaRelative = withWorktreeLock(relative(process.cwd(), root), async () => void order.push('relative'));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(order).toEqual([]);
+    release();
+    await Promise.all([first, second, viaRelative]);
+    expect(order).toEqual(['first', 'second', 'relative']);
   });
 });

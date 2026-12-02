@@ -25,6 +25,7 @@ import { CodexAdapter } from '@paldock/runtime-codex';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { createAdapter, systemCredentials } from './channels.js';
 import { createHandlers, type Handlers } from './commands.js';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 
 export const SERVICE_VERSION = '0.3.11-p3';
 const HELLO_TIMEOUT_MS = 5_000;
@@ -80,6 +81,19 @@ const eventFrames = (events: PersistentEvent[]) =>
  * 本地服务：持有唯一的数据库写连接，经本机 IPC 接收命令并广播持久事件。
  * 连接后的第一帧必须是带正确令牌的 hello，否则断开。
  */
+/**
+ * 实测用（AU-01，环境变量 PALDOCK_LOOP_MONITOR=1 才开）：每 5 秒记一次事件循环被阻塞的最长时间和 p99，
+ * 用来判断是不是服务端的同步调用卡住了所有请求。
+ */
+function watchEventLoop(log: (message: string) => void): void {
+  const histogram = monitorEventLoopDelay({ resolution: 10 });
+  histogram.enable();
+  setInterval(() => {
+    log(`loop delay max ${Math.round(histogram.max / 1e6)}ms p99 ${Math.round(histogram.percentile(99) / 1e6)}ms`);
+    histogram.reset();
+  }, 5000).unref();
+}
+
 /** 本地服务处理一条命令超过这么久就记一条慢请求日志（AU-01）。 */
 const SLOW_COMMAND_MS = 200;
 
@@ -282,6 +296,7 @@ export class LocalService {
       service.endpointFile = join(dataRoot, EXTERNAL_ENDPOINT_FILE);
       writeFileSync(service.endpointFile, JSON.stringify({ ipcPath, pid: process.pid, serviceVersion: SERVICE_VERSION } satisfies ExternalEndpoint));
       log(`migration v${store.migration.from}→v${store.migration.to}, interrupted runs: ${interruptedRuns}`);
+      if (process.env.PALDOCK_LOOP_MONITOR === '1') watchEventLoop(log);
       return service;
     } catch (error) {
       lock.release();

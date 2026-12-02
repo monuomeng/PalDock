@@ -16,7 +16,7 @@ import type {
   SessionOverview,
 } from '@paldock/contracts';
 import { noticeRef } from '@paldock/contracts';
-import { plainFromMarkdown, taskRef } from '@paldock/domain';
+import { plainFromMarkdown, taskRef, waitingText } from '@paldock/domain';
 
 /**
  * 发到外部渠道的卡片文案。内容一律当纯文本（适配器不解析标记）；任务目标、执行器回复等都会截断，
@@ -161,8 +161,7 @@ export function confirmCreateCard(workspace: WorkspaceRecord, goal: string, conf
 function taskLine({ task, subtaskStatus, lastActivityAt, unmetClosed, waitingUnmet, waitingStuck }: TaskSummary, currentId: string | null, now?: Date): string {
   const when = now ? ` · ${ago(lastActivityAt, now)}` : '';
   // 有节点交给你时写在等你什么；有「未达成、已由你关闭」的节点时不写「已完成」（AU-00）
-  const waiting = [waitingUnmet > 0 ? `${waitingUnmet} 个未达成` : '', waitingStuck > 0 ? `${waitingStuck} 个卡住` : ''].filter(Boolean).join('、');
-  const status = waiting ? `等你决定：${waiting}` : taskLabel(subtaskStatus, unmetClosed > 0);
+  const status = waitingText(waitingUnmet, waitingStuck) ?? taskLabel(subtaskStatus, unmetClosed > 0);
   return `#${taskRef(task.id)}${task.id === currentId ? '（当前）' : ''} ${status}${when} · ${clip(task.title, 40)}`;
 }
 

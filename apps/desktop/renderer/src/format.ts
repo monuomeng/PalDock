@@ -1,4 +1,5 @@
 import type { ApprovalStatus, AttentionKind, CheckStatus, FocusView, GateStage, PlanStatus, PreflightProblem, RiskLevel, RunBinding, RunStatus, SubtaskRecord, SubtaskStatus, TaskRecord } from '@paldock/contracts';
+import { waitingText } from './shared-waiting-text.js';
 
 /** 状态与类别的中文名。颜色不是唯一提示：界面上同时显示文字。 */
 export const SUBTASK_LABEL: Record<SubtaskStatus, string> = {
@@ -44,18 +45,13 @@ export const SHARED_OVERRIDE = '这个任务用共享当前分支（项目默认
 
 /** 任务里交给你的节点数（AU-00）：未达成的、卡住的。 */
 export type TaskWaiting = { unmet: number; stuck: number };
-
-/** 任务在等你时的说法：「等你决定：1 个未达成、1 个卡住」；不在等你时 undefined。 */
-export function waitingText({ unmet, stuck }: TaskWaiting): string | undefined {
-  const parts = [unmet > 0 ? `${unmet} 个未达成` : '', stuck > 0 ? `${stuck} 个卡住` : ''].filter(Boolean);
-  return parts.length > 0 ? `等你决定：${parts.join('、')}` : undefined;
-}
+export { waitingText };
 
 /**
  * 任务状态：有节点交给你时写在等你什么（不写「待命中」）；成功但有「未达成、已由你关闭」的节点时不写「已完成」。
  */
 export const taskLabel = (status: SubtaskStatus, unmetClosed: number, waiting: TaskWaiting = { unmet: 0, stuck: 0 }): string =>
-  waitingText(waiting) ?? (status === 'succeeded' && unmetClosed > 0 ? UNMET_CLOSED : SUBTASK_LABEL[status]);
+  waitingText(waiting.unmet, waiting.stuck) ?? (status === 'succeeded' && unmetClosed > 0 ? UNMET_CLOSED : SUBTASK_LABEL[status]);
 
 /** 状态文字的样式：「未达成，已由你关闭」用中性色（不是绿色的做成了，也不再要你处理）。 */
 export const statusClass = (status: SubtaskStatus, closed: boolean): string => `status ${closed ? 'status-closed' : `status-${status}`}`;
