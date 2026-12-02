@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { CoordinatorService, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, McpGateway, IntegrationService, approvalCard, approvalDecidedCard, revokeOnTaskEnd } from '@paldock/application';
-import { approvalView } from '@paldock/domain';
+import { approvalView, canApproveRemotely } from '@paldock/domain';
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -627,6 +627,9 @@ describe('审批内容和两层结果（AU-06）', () => {
     void run.ask(command('cp .env ../leak.txt', run.request.cwd));
     const [write, cmd, tilde, env] = await until(pending, (p) => p.length === 4, '四条问你');
     expect([tilde, env].map((a) => store.runs.getApproval(a!.id)!.sensitive)).toEqual([1, 1]);
+    // 敏感的不交协调助手（它批不了敏感项）；远程能不能批仍按 2026-11-26 的等级规则：高风险只有 L2 的卡片按钮能「允许一次」
+    expect(store.runs.getApproval(write!.id)).toMatchObject({ routedTo: null, riskLevel: 'high' });
+    expect(['L0', 'L1', 'L2'].map((level) => canApproveRemotely(level as 'L0', store.runs.getApproval(write!.id)!))).toEqual([false, false, true]);
     const card = (id: string) => approvalCard({ approval: store.runs.getApproval(id)!, remoteApprovalLevel: 'L2', workspaceName: 'snake', taskId, taskTitle: '验收贪吃蛇' }, { approve: 'a', deny: 'd' }, null);
     for (const [a, said] of [[write!, '修改敏感路径里的文件'], [cmd!, '运行一条碰到敏感路径']] as const) {
       const approval = store.runs.getApproval(a.id)!;
@@ -639,6 +642,16 @@ describe('审批内容和两层结果（AU-06）', () => {
       }
       expect(JSON.stringify(card(a.id))).not.toMatch(/\.ssh|id_paldock_test/);
     }
+  });
+
+  it('引号里的说明文字提到 .env 之类也会标敏感（按词判，宁可多问）：不再交协调助手代批', async () => {
+    await setup();
+    const { run } = await startNode('developer', () => claude);
+    void run.ask(command('cp notes.txt ../out.txt && echo "see config/.env.example"', run.request.cwd));
+    void run.ask(command('cp notes.txt ../out2.txt', run.request.cwd));
+    const [quoted, plain] = await until(pending, (p) => p.length === 2, '两条问你');
+    expect(store.runs.getApproval(quoted!.id)!.sensitive).toBe(1);
+    expect(store.runs.getApproval(plain!.id)!.sensitive).toBe(0);
   });
 
   it('批准了、结果还没回来 PalDock 就重启了：重启时记「执行器没有回报」，不会一直显示等待执行', async () => {

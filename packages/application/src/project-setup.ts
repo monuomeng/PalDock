@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { homedir } from 'node:os';
 import { isAbsolute, join, parse } from 'node:path';
 import { CodedError, type ProjectSetupView } from '@paldock/contracts';
-import { FIRST_COMMIT_MESSAGE, isSkippedDir, MANY_FILES, projectNameProblem, setupSteps, suggestedIgnore, type FolderState } from '@paldock/domain';
+import { FIRST_COMMIT_MESSAGE, isSkippedDir, MANY_FILES, projectNameProblem, secretsToCommit, setupSteps, suggestedIgnore, type FolderState } from '@paldock/domain';
 import { isInside, isSystemDirectory, realOrNearest, samePath } from '@paldock/platform';
 import { git, GitError, gitDirOf, gitReason, headCommit, IDENTITY } from './git.js';
 import { errorText } from './util.js';
@@ -13,8 +13,8 @@ import { errorText } from './util.js';
  * 报错都写「怎么办」。
  */
 
-/** 你确认时看到的：状态、要写的忽略规则、要提交的文件数。现在算出来不一样就不做。 */
-export type ConfirmedSetup = Pick<ProjectSetupView, 'ignore' | 'fileCount'> & { state: Exclude<FolderState, 'repo'> };
+/** 你确认时看到的：状态、要写的忽略规则、点名的密钥文件、要提交的文件数。现在算出来不一样就不做。 */
+export type ConfirmedSetup = Pick<ProjectSetupView, 'ignore' | 'secrets' | 'fileCount'> & { state: Exclude<FolderState, 'repo'> };
 
 const bad = (message: string) => new CodedError('bad_request', message);
 
@@ -50,7 +50,11 @@ async function stateOf(full: string): Promise<FolderState> {
     // 固定成英文输出：按「不是仓库」这句判断，不受用户系统语言影响
     root = (await git(full, ['rev-parse', '--show-toplevel'], 60_000, { LC_ALL: 'C', LANGUAGE: 'C' })).trim();
   } catch (error) {
-    if (error instanceof GitError && /not a git repository/i.test(error.stderr)) return 'folder';
+    if (error instanceof GitError && /not a git repository/i.test(error.stderr)) {
+      // git 认不出、但文件夹里已经有 .git（损坏或不完整的仓库）：不能当普通文件夹去初始化，失败撤销时会连它一起删掉
+      if (existsSync(join(full, '.git'))) throw bad('这里有一个 git 认不出的 .git，可能是损坏的仓库。PalDock 不会动它：请先自己修好或者移走，再选一次');
+      return 'folder';
+    }
     const reason = error instanceof GitError ? gitReason(error.stderr) : String(error);
     throw bad(`git 读不了这个文件夹（${reason}）。按 git 的提示处理好（例如文件夹归属不对时把它加进 safe.directory）再选一次`);
   }
@@ -72,7 +76,7 @@ export async function checkExistingRepo(path: string, dataRoot: string): Promise
 export async function inspectFolder(path: string, dataRoot: string): Promise<ProjectSetupView> {
   const full = checkPlace(path, dataRoot);
   const state = await stateOf(full);
-  if (state === 'repo') return { path: full, state, steps: [], ignore: [], fileCount: 0 };
+  if (state === 'repo') return { path: full, state, steps: [], ignore: [], secrets: [], fileCount: 0 };
   refuseWholeDisk(full);
   let top: string[];
   try {
@@ -83,8 +87,9 @@ export async function inspectFolder(path: string, dataRoot: string): Promise<Pro
   const existingIgnore = readIgnore(full);
   const ignore = suggestedIgnore(top, existingIgnore);
   const fileCount = countFiles(full, [...ignore, ...ignoredDirs(existingIgnore)]);
-  const steps = setupSteps({ state, ignore, hasGitignore: existingIgnore !== null, fileCount, hasIdentity: await hasIdentity(full) });
-  return { path: full, state, steps, ignore, fileCount };
+  const secrets = secretsToCommit(top, [...ignore, ...(existingIgnore ?? '').split(/\r?\n/)]);
+  const steps = setupSteps({ state, ignore, hasGitignore: existingIgnore !== null, secrets, fileCount, hasIdentity: await hasIdentity(full) });
+  return { path: full, state, steps, ignore, secrets, fileCount };
 }
 
 /** 主目录、磁盘根整个初始化成仓库会把所有文件纳入：只拦这种整片的。 */
@@ -155,14 +160,16 @@ function keep(file: string): () => void {
  */
 export async function initializeFolder(path: string, dataRoot: string, confirmed: ConfirmedSetup): Promise<string> {
   const view = await inspectFolder(path, dataRoot);
-  if (view.state !== confirmed.state || view.fileCount !== confirmed.fileCount || view.ignore.join('\n') !== confirmed.ignore.join('\n')) {
+  if (view.state !== confirmed.state || view.fileCount !== confirmed.fileCount || view.ignore.join('\n') !== confirmed.ignore.join('\n') || view.secrets.join('\n') !== confirmed.secrets.join('\n')) {
     throw new CodedError('conflict', '文件夹和你确认时不一样了（可能刚初始化、提交过，或者文件有变化），请重新看一下要做的事');
   }
   const undo: Undo = [];
   try {
     if (view.state === 'folder') {
-      // 能走到这里说明 git 认定这里不是仓库，.git 是这次新建的
-      undo.push(() => rmSync(join(view.path, '.git'), { recursive: true, force: true }));
+      const dotGit = join(view.path, '.git');
+      // 撤销只删这一次确实新建的 .git（看一下时已经拒绝了原有的，这里再守一道）
+      if (existsSync(dotGit)) throw new CodedError('conflict', '文件夹里刚出现了一个 .git，请重新看一下要做的事');
+      undo.push(() => rmSync(dotGit, { recursive: true, force: true }));
       await git(view.path, ['init', '-q']);
     }
     await firstCommit(view.path, view.ignore, undo);

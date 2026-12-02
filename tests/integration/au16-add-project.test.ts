@@ -3,12 +3,16 @@
  * 系统目录、和数据目录重叠照旧拒绝；报错写「怎么办」。
  */
 import { execFileSync } from 'node:child_process';
+import { connect } from 'node:net';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
-import { TaskService } from '@paldock/application';
+import { McpGateway, TaskService } from '@paldock/application';
+import { SCHEMA_VERSION } from '@paldock/contracts';
 import { FIRST_COMMIT_MESSAGE } from '@paldock/domain';
-import { systemDirectories } from '@paldock/platform';
+import { LocalService } from '@paldock/local-service';
+import { IpcClient, createIpcPath, createToken, readFrames, systemDirectories, writeFrame } from '@paldock/platform';
+import { ClaudeAdapter, MOCK_CLAUDE_PATH } from '@paldock/runtime-claude';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -48,7 +52,7 @@ describe('添加项目（AU-16）', () => {
     git(dir, 'init', '-q');
     git(dir, 'add', '-A');
     git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
-    expect(await tasks.inspectFolder(dir)).toEqual({ path: dir, state: 'repo', steps: [], ignore: [], fileCount: 0 });
+    expect(await tasks.inspectFolder(dir)).toEqual({ path: dir, state: 'repo', steps: [], ignore: [], secrets: [], fileCount: 0 });
     const ws = await tasks.addWorkspace(dir);
     expect(ws).toMatchObject({ rootPath: dir, name: 'ready' });
   });
@@ -137,6 +141,29 @@ describe('添加项目（AU-16）', () => {
     expect(existsSync(join(dataRoot, 'inside'))).toBe(false);
   });
 
+  it('文件夹里有 git 认不出的 .git（损坏的仓库）：看一下就拒绝、说怎么办；里面的文件一个不少', async () => {
+    const dir = folder('broken', { 'a.txt': 'a\n', '.git/objects/ab/cdef': 'blob\n', '.git/description': 'x\n' });
+    const before = listing(join(dir, '.git'));
+    await expect(tasks.inspectFolder(dir)).rejects.toThrow(/git 认不出的 \.git.*PalDock 不会动它/);
+    await expect(tasks.initializeProject(dir, { state: 'folder', ignore: [], secrets: [], fileCount: 1 })).rejects.toThrow(/git 认不出的 \.git/);
+    await expect(tasks.addWorkspace(dir)).rejects.toThrow(/git 认不出的 \.git/);
+    expect(listing(join(dir, '.git'))).toEqual(before);
+    expect(readFileSync(join(dir, '.git', 'objects', 'ab', 'cdef'), 'utf8')).toBe('blob\n');
+  });
+
+  it('第一层有看起来像密钥的文件、又没被忽略：要做的事里点名列出、说会提交进去；不替你忽略', async () => {
+    const dir = folder('keys', { 'server.pem': 'k\n', 'id_rsa': 'k\n', '.env': 'T=1\n', 'a.txt': 'a\n' });
+    const view = await tasks.inspectFolder(dir);
+    expect(view.secrets.sort()).toEqual(['id_rsa', 'server.pem']); // .env 有建议的忽略规则挡着
+    expect(view.steps.join('\n')).toContain('这些看起来像密钥的文件会一起提交进去');
+    expect(view.ignore).not.toContain('server.pem');
+    await tasks.initializeProject(dir, view);
+    expect(git(dir, 'ls-files').split('\n').sort()).toEqual(['.gitignore', 'a.txt', 'id_rsa', 'server.pem']);
+    // 已有 .gitignore 挡住的不再点名
+    const covered = folder('covered', { '.gitignore': '*.pem\n', 'server.pem': 'k\n' });
+    expect((await tasks.inspectFolder(covered)).secrets).toEqual([]);
+  });
+
   it('照旧拒绝：系统目录、和数据目录重叠、仓库里的子文件夹、整个磁盘根；报错写怎么办', async () => {
     const system = systemDirectories().find((d) => existsSync(d))!;
     await expect(tasks.inspectFolder(system)).rejects.toThrow(/系统文件夹.*请选你自己的项目文件夹/);
@@ -148,5 +175,45 @@ describe('添加项目（AU-16）', () => {
     await expect(tasks.inspectFolder(join(repo, 'sub'))).rejects.toThrow(/仓库里的子文件夹.*仓库根目录/);
     const disk = parse(root).root;
     if (!systemDirectories().some((d) => d === disk)) await expect(tasks.inspectFolder(disk)).rejects.toThrow(/磁盘根目录|数据目录重叠/);
+  });
+});
+
+describe('添加项目的命令只有桌面窗口能调（AU-16）', () => {
+  it('执行器的 MCP 和对外 MCP 都没有这类工具；对外客户端发桌面命令帧被断开，文件夹不变', { timeout: 30_000 }, async () => {
+    const data = join(root, 'svc-data');
+    mkdirSync(data);
+    const ipcPath = createIpcPath(data);
+    const token = createToken();
+    const service = await LocalService.start({ dataRoot: data, ipcPath, token, runtime: new ClaudeAdapter({ configuredPath: MOCK_CLAUDE_PATH, configDir: join(root, 'claude-home') }) });
+    const client = new IpcClient(() => {}, () => {});
+    try {
+      await client.connect(ipcPath, token);
+      const plain = folder('plain-ipc', { 'a.txt': 'a\n' });
+      const { token: extToken } = await client.request('external.create', { name: 'x', workspaceIds: [] });
+      // 工具名单里没有添加 / 初始化 / 新建项目
+      const forbidden = /workspace|project|init|create_project|add_project/i;
+      const gateway = new McpGateway({ store, publish: () => {} });
+      for (const role of ['coordinator', 'developer'] as const) {
+        const names = gateway.list(gateway.authenticate(gateway.issue('run_x', role, 60_000))!).map((t) => t.name);
+        expect(names.filter((n) => forbidden.test(n) && n !== 'list_projects')).toEqual([]);
+      }
+      // 对外客户端（pdx_ 令牌）发桌面才有的命令帧：连接直接断开，不执行
+      const closed = await new Promise<{ results: unknown[] }>((resolve) => {
+        const socket = connect(ipcPath);
+        const results: unknown[] = [];
+        readFrames(socket, (frame) => {
+          const f = frame as { kind: string };
+          if (f.kind === 'welcome') writeFrame(socket, { kind: 'command', id: 'c1', name: 'workspace.initialize', args: { path: plain, state: 'folder', ignore: [], secrets: [], fileCount: 1 } });
+          if (f.kind === 'result') results.push(f);
+        }, () => {});
+        socket.on('close', () => resolve({ results }));
+        writeFrame(socket, { kind: 'mcp_hello', schemaVersion: SCHEMA_VERSION, token: extToken });
+      });
+      expect(closed.results).toEqual([]);
+      expect(existsSync(join(plain, '.git'))).toBe(false);
+    } finally {
+      await client.close();
+      await service.stop();
+    }
   });
 });

@@ -219,3 +219,15 @@ sent 是每轮实际发出去的整段，基本去不了重；角色说明按哈
 - 服务重启时还在等结果的命令。
 
 **待在 Willem 电脑上核对**：真实的 Codex 和 Claude 各批一条会成功的命令、一条会失败的命令，看结果是不是「执行成功」和「执行失败：命令退出码 N」。如果还是「没有回报」，说明字段对不上。
+
+## 2026-12-02 添加项目的三个命令只有桌面窗口能调（AU-16）
+
+- workspace.inspect / initialize / create 是本地服务的桌面命令帧。这种帧只有用桌面令牌连上来的连接能发（service.ts：`hello` 帧要比对桌面令牌）。
+- 另外两种连接只能发 `mcp_list` / `mcp_call`，发别的帧会被直接断开：
+  - 执行器 Run 的一次性令牌（MCP 网关）；
+  - 对外 MCP 客户端（pdx_ 令牌）。
+- 执行器 MCP 的工具里没有添加、初始化、新建项目这类工具；对外 MCP 只有 list_projects 这类只读工具。
+- 飞书 / Telegram 的命令和按钮走 remote-commands.ts，只在已登记项目的 rootPath 下建任务，不调用这三个命令，也不调用 TaskService 的 inspectFolder / initializeProject / createProject。
+- 测试（tests/integration/au16-add-project.test.ts 最后一条）：
+  - 两种角色的执行器 MCP 工具名单里没有这类工具；
+  - 对外客户端连上后发 workspace.initialize 命令帧，连接被断开，没有结果，文件夹里没有生成 .git。

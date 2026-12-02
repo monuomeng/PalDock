@@ -90,6 +90,8 @@ export interface ProjectSetupView {
   state: 'repo' | 'no_commit' | 'folder';
   /** 要做的事，一步一句；可以直接添加的为空。 */
   steps: string[];
+  /** 第一层看起来像密钥、会被提交进去的文件（只提醒，不自动忽略）。 */
+  secrets: string[];
   /** 会写进 .gitignore 的规则（已有 .gitignore 时只有要补的密钥规则）。 */
   ignore: string[];
   /** 要提交的文件数（数到 5000 为止）。 */

@@ -131,11 +131,12 @@ export const CommandArgs = {
   'workspace.add': z.object({ rootPath: z.string().min(1).max(1000) }),
   /** 添加项目前先看一下文件夹（AU-16）：只读，不改任何东西。 */
   'workspace.inspect': z.object({ path: z.string().min(1).max(1000) }),
-  /** 按你确认过的初始化（普通文件夹）或做第一次提交（还没提交过的仓库），再登记；state / ignore / fileCount 是你确认时看到的，现在不一样就不做。 */
+  /** 按你确认过的初始化（普通文件夹）或做第一次提交（还没提交过的仓库），再登记；state / ignore / secrets / fileCount 是你确认时看到的，现在不一样就不做。 */
   'workspace.initialize': z.object({
     path: z.string().min(1).max(1000),
     state: z.enum(['no_commit', 'folder']),
     ignore: z.array(z.string().max(200)).max(50),
+    secrets: z.array(z.string().max(300)).max(500),
     fileCount: z.number().int().nonnegative(),
   }),
   /** 新建空项目：在 parent 下建 name 文件夹，初始化并做第一次提交，再登记。 */

@@ -3,6 +3,8 @@
  * 三种方式：选已有的 git 仓库（直接登记）；选普通文件夹或还没提交过的仓库（初始化 / 做第一次提交）；新建空项目。
  */
 
+import { isSensitiveName } from './read-access.js';
+
 /** repo：可以直接用；no_commit：是仓库但还没有提交；folder：普通文件夹。 */
 export type FolderState = 'repo' | 'no_commit' | 'folder';
 
@@ -43,6 +45,22 @@ export function suggestedIgnore(topLevel: readonly string[], existing: string | 
   return [...new Set([...extra, ...BASE_IGNORE])];
 }
 
+/** 一条忽略规则挡不挡得住第一层的这个名字（只认整名、/整名、前缀*、*.后缀这几种简单写法）。 */
+const ignores = (rule: string, name: string): boolean => {
+  const r = rule.trim().replace(/^\//, '');
+  if (r === name) return true;
+  if (r.startsWith('*.') && !r.includes('/')) return name.endsWith(r.slice(1));
+  return r.endsWith('*') && !r.includes('/') && name.startsWith(r.slice(0, -1));
+};
+
+/**
+ * 第一层看起来像密钥、又没被忽略的文件（按敏感路径的文件名规则）：第一次提交会把它们带进去，要点名告诉你。
+ * 只提醒，不替你忽略。rules 是建议的规则加已有 .gitignore 的行。
+ */
+export function secretsToCommit(topLevel: readonly string[], rules: readonly string[]): string[] {
+  return topLevel.filter((name) => isSensitiveName(name) && !rules.some((r) => ignores(r, name)));
+}
+
 /** 数文件时跳过的目录（不进第一次提交的大头）：.git 和建议忽略里的目录。 */
 export const isSkippedDir = (name: string, ignore: readonly string[]): boolean => name === '.git' || ignore.includes(`${name}/`);
 
@@ -51,6 +69,8 @@ export interface SetupInput {
   ignore: readonly string[];
   /** 已经有 .gitignore（ignore 是补在它末尾的）。 */
   hasGitignore: boolean;
+  /** 第一层看起来像密钥、会被提交进去的文件。 */
+  secrets: readonly string[];
   /** 要提交的文件数（数到 MANY_FILES 为止）。 */
   fileCount: number;
   /** 你的 git 配了提交身份（user.name 和 user.email）。 */
@@ -69,6 +89,7 @@ export function setupSteps(input: SetupInput): string[] {
     ...(input.state === 'folder' ? ['在这个文件夹里初始化 git（建一个 .git 子文件夹，别的文件不动）'] : []),
     ...(input.ignore.length === 0 ? [] : input.hasGitignore ? [`在已有的 .gitignore 末尾补上（挡住密钥文件）：${input.ignore.join('、')}`] : [`新建 .gitignore，先不纳入：${input.ignore.join('、')}`]),
     `${files}，说明写「${FIRST_COMMIT_MESSAGE}」`,
+    ...(input.secrets.length > 0 ? [`注意：这些看起来像密钥的文件会一起提交进去：${input.secrets.join('、')}。不想提交就先取消，把它们移走或写进 .gitignore 再来`] : []),
     ...(input.hasIdentity ? [] : ['你的 git 还没配置提交人（user.name / user.email），这次用「PalDock」署名；之后可以在 git 里改']),
   ];
 }

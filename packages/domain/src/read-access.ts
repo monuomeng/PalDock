@@ -47,6 +47,8 @@ const SENSITIVE_UNDER_HOME = [
 const SENSITIVE_ANYWHERE = /(?:^|\/)\.git\/config$|(?:^|\/)(?:\.git-credentials|[._]netrc)$/;
 
 const SENSITIVE_NAME = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain))$/;
+/** 文件名看起来像密钥（.env*、*.pem、*.key、私钥文件……），不看位置。 */
+export const isSensitiveName = (name: string): boolean => SENSITIVE_NAME.test(name);
 
 /**
  * 敏感路径：家目录下的凭据 / 密钥 / 浏览器配置 / ~/.codex、~/.claude，任何位置的 .env*、*.pem、*.key、私钥文件，

@@ -9,7 +9,7 @@ export async function prepareProject(path: string): Promise<{ path: string; regi
   if (view.state === 'repo') return { path: view.path, registered: false };
   const lead = view.state === 'folder' ? '这个文件夹还不是 git 仓库' : '这个仓库还没有任何提交';
   if (!window.confirm(`${lead}。PalDock 会帮你做这些，确认后才开始：\n\n${view.steps.map((s) => `· ${s}`).join('\n')}`)) return null;
-  await call('workspace.initialize', { path: view.path, state: view.state, ignore: view.ignore, fileCount: view.fileCount });
+  await call('workspace.initialize', { path: view.path, state: view.state, ignore: view.ignore, secrets: view.secrets, fileCount: view.fileCount });
   return { path: view.path, registered: true };
 }
 
