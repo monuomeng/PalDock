@@ -260,8 +260,9 @@ describe('协调助手主会话', () => {
     const answered = await nthRun(3);
     expect(answered.request.prompt).toContain('用户说：\n先回答我一下');
     answered.reply('好');
-    await waitIdle();
+    // 这里不等「空闲」：你的消息处理完时间隔可能已经过了（Windows 上起 git 慢），任务事件唤醒紧接着就开始，中间没有空闲的一刻
     const third = await nthRun(4);
+    expect(wakes().find((w) => w.trigger === 'user_message' && w.runId === answered.request.runId)).toMatchObject({ status: 'done' });
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(350);
     expect(third.request.prompt).toContain('计划第 2 版被用户退回');
     third.reply('好');

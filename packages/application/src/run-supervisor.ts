@@ -786,7 +786,12 @@ export class RunSupervisor {
    */
   private async recordLaunch(live: LiveRun, request: { prompt: string; instructions?: string }, parts: SentParts): Promise<void> {
     const { store } = this.deps;
-    const at = live.worktree ? await branchAndHead(live.worktree).catch(() => ({ branch: null, head: null })) : { branch: null, head: null };
+    // 在项目目录里干活的 Run 开工快照已经读过分支和 HEAD，不再多起一次 git
+    const at = live.snapshot
+      ? { branch: live.snapshot.branch, head: live.snapshot.head }
+      : live.worktree
+        ? await branchAndHead(live.worktree).catch(() => ({ branch: null, head: null }))
+        : { branch: null, head: null };
     // 读分支期间服务在退出：不写库也不起执行器（外层 catch 见 stopping 直接返回）
     if (this.stopping) throw new Error('服务正在退出');
     try {
