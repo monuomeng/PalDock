@@ -200,15 +200,17 @@ class CodexRun implements RuntimeRun {
         ...(request.model ? { model: request.model } : {}),
         ...mcpConfig(request.mcpServer),
       };
-      const { thread } = request.resumeThreadId
-        ? await this.rpc.request<{ thread: { id: string } }>('thread/resume', { threadId: request.resumeThreadId, ...threadParams }, timeout)
-        : await this.rpc.request<{ thread: { id: string } }>(
+      // 响应里的 model 是这一轮实际用的模型（AU-03 模型回报）
+      const { thread, model } = request.resumeThreadId
+        ? await this.rpc.request<{ thread: { id: string }; model?: unknown }>('thread/resume', { threadId: request.resumeThreadId, ...threadParams }, timeout)
+        : await this.rpc.request<{ thread: { id: string }; model?: unknown }>(
             'thread/start',
             { ...threadParams, ephemeral: false, ...(request.instructions ? { developerInstructions: request.instructions } : {}) },
             timeout,
           );
       this.threadId = thread.id;
       this.emit({ type: 'thread', threadId: thread.id });
+      if (typeof model === 'string' && model) this.emit({ type: 'model', model });
 
       const { turn } = await this.rpc.request<{ turn: { id: string } }>(
         'turn/start',

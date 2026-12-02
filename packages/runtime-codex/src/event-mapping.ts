@@ -1,4 +1,4 @@
-import type { RuntimeApprovalDecision, RuntimeApprovalRequest, RuntimeEvent, RuntimeUsage, TurnCheck } from '@paldock/contracts';
+import type { RuntimeApprovalDecision, RuntimeApprovalRequest, RuntimeErrorKind, RuntimeEvent, RuntimeUsage, TurnCheck } from '@paldock/contracts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,7 +11,29 @@ export interface CodexTurn {
   id: string;
   status: 'completed' | 'interrupted' | 'failed' | 'inProgress';
   items?: { type: string; text?: string }[];
-  error?: { message: string } | null;
+  /** TurnError：codexErrorInfo 是结构化的错误类型（字符串或 { 类型: 详情 }），老版本没有。 */
+  error?: { message: string; codexErrorInfo?: unknown } | null;
+}
+
+/** codexErrorInfo → 报错类别（原因文案第四部分）；认不出的不给，交应用层按原文猜。 */
+const ERROR_KIND: Record<string, RuntimeErrorKind> = {
+  usageLimitExceeded: 'quota',
+  rateLimitExceeded: 'quota',
+  sessionBudgetExceeded: 'quota',
+  apiKeySpendLimitExceeded: 'quota',
+  projectSpendLimitExceeded: 'quota',
+  organizationSpendLimitExceeded: 'quota',
+  unauthorized: 'auth',
+  httpConnectionFailed: 'network',
+  responseStreamConnectionFailed: 'network',
+  responseStreamDisconnected: 'network',
+  responseTooManyFailedAttempts: 'network',
+};
+/** 协议里的 codexErrorInfo 是字符串或单键对象（如 { httpConnectionFailed: { httpStatusCode } }）。 */
+export function errorKindOfTurn(info: unknown): RuntimeErrorKind | undefined {
+  const key = typeof info === 'string' ? info : info && typeof info === 'object' ? Object.keys(info)[0] : undefined;
+  if (!key) return undefined;
+  return ERROR_KIND[key];
 }
 
 /** 摘要和细节只用于展示，截断防止超长命令撑爆界面与数据库。 */
@@ -158,7 +180,7 @@ export function finalTurnEvent(turn: CodexTurn, lastAgentMessage: string | null,
     case 'completed':
       return { type: 'completed', finalMessage: lastAgentMessage ?? check.finalMessage, ...withUsage };
     case 'failed':
-      return { type: 'failed', message: check.message, ...withUsage };
+      return { type: 'failed', message: check.message, ...(check.kind ? { kind: check.kind } : {}), ...withUsage };
     case 'interrupted':
       return { type: 'interrupted' };
     default:
@@ -174,8 +196,10 @@ export function toTurnCheck(turn: CodexTurn | undefined): TurnCheck {
       return { status: 'completed', finalMessage: agentText(turn) };
     case 'interrupted':
       return { status: 'interrupted' };
-    case 'failed':
-      return { status: 'failed', message: turn.error?.message ?? 'turn 失败' };
+    case 'failed': {
+      const kind = errorKindOfTurn(turn.error?.codexErrorInfo);
+      return { status: 'failed', message: turn.error?.message ?? 'Codex 没有给出原因', ...(kind ? { kind } : {}) };
+    }
     default:
       return { status: 'in_progress' };
   }

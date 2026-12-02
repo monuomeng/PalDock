@@ -72,6 +72,7 @@ class FakeRuntime implements RuntimeAdapter {
       if (begun) return;
       begun = true;
       onEvent({ type: 'thread', threadId });
+      onEvent({ type: 'model', model: 'claude-fake' });
       onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
     };
     setImmediate(begin);
@@ -205,6 +206,20 @@ describe('角色会话复用', () => {
     // 两次 Run 都记着用的是这个角色会话
     const roleSessionIds = store.db.all<{ role_session_id: string }>(`SELECT DISTINCT role_session_id FROM runs WHERE role_session_id IS NOT NULL`);
     expect(roleSessionIds).toHaveLength(1);
+    // 运行快照（AU-03）：发了什么记什么；续用会话那一轮角色说明没有重新下发，如实写「沿用」
+    const segment = (runId: string, kind: string) => store.launches.get(runId)!.segments.find((x) => x.kind === kind)!;
+    const first = store.launches.get(x1.request.runId)!;
+    expect(first).toMatchObject({ runtime: 'claude', modelConfigured: null, modelReported: 'claude-fake', cwd: x1.request.cwd });
+    expect(first.head).toMatch(/^[0-9a-f]{40}$/);
+    expect(segment(x1.request.runId, 'role').body).toBe(x1.request.instructions);
+    expect(segment(x1.request.runId, 'sent').body).toBe(x1.request.prompt);
+    expect(segment(x1.request.runId, 'task').body).toContain('你负责的子任务：x1');
+    expect(segment(x1.request.runId, 'brief').body).toContain('工作方式：独立 worktree');
+    expect(segment(x1.request.runId, 'background')).toMatchObject({ body: null, note: '无', source: '项目规则 / 上次确认单' });
+    expect(segment(x2.request.runId, 'role')).toMatchObject({ body: null, hash: null, note: '沿用会话开始时的角色说明，这一轮没有重新下发' });
+    expect(segment(x2.request.runId, 'sent').body).toBe(x2.request.prompt);
+    // 同一份角色说明只存一份
+    expect(store.db.all(`SELECT hash FROM prompt_blobs WHERE body = ?`, x1.request.instructions!)).toHaveLength(1);
   });
 
   it('不同角色用不同的会话；并行时按角色的并发上限建会话池，满了就排队，空出来再复用', async () => {
@@ -250,6 +265,7 @@ describe('角色会话复用', () => {
     expect(r3.request.resumeThreadId).toBeUndefined();
     expect(r3.request.instructions).toContain('你是 PalDock 的开发助手');
     expect(r3.request.prompt).toContain('测试用 node --test；入口在 main.py');
+    expect(store.launches.get(r3.request.runId)!.segments.find((x) => x.kind === 'handoff')!.body).toContain('测试用 node --test；入口在 main.py');
     r3.succeed();
     await idle();
     expect(sessions().map((s) => [s.status, s.turns])).toEqual([
@@ -272,6 +288,10 @@ describe('角色会话复用', () => {
     const f2 = await started('f2');
     expect(f2.request.resumeThreadId).toBeUndefined();
     expect(f2.request.instructions).toContain('你是 PalDock 的开发助手');
+    // 快照以最后真正发出去的为准（新会话、带角色说明），不是续用失败的那次
+    const retried = store.launches.get(f2.request.runId)!.segments;
+    expect(retried.find((x) => x.kind === 'role')!.body).toBe(f2.request.instructions);
+    expect(retried.find((x) => x.kind === 'sent')!.body).toBe(f2.request.prompt);
     f2.succeed();
     await idle();
     expect(sessions().map((s) => s.status)).toEqual(['retired', 'idle']);

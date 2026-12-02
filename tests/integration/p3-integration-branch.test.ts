@@ -486,7 +486,7 @@ describe('分支保护（默认在当前仓库协作，2026-11-26 已定）', ()
     await until(() => node(taskId, 'a').status, (s) => s === 'blocked', 'a 被中断');
     expect(node(taskId, 'a').statusReason).toBe('分支变了，已暂停');
     expect(runtime.cancelled).toContain(a);
-    expect(store.tasks.getWorkspace(workspaceId)!.pausedReason).toBe('项目的分支从 main 换成了 other，PalDock 暂停了助手改文件，请在「项目」页确认');
+    expect(store.tasks.getWorkspace(workspaceId)!.pausedReason).toBe('项目的分支从 main 换成了 other，PalDock 暂停了助手改文件');
     // 暂停期间 b 不开始
     await new Promise((r) => setTimeout(r, 200));
     expect(runtime.work('做 b')).toBeUndefined();

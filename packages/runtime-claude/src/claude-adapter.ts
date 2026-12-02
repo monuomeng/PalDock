@@ -267,7 +267,10 @@ class ClaudeRun implements RuntimeRun {
     if (this.finished) return; // 已上报终态（例如强制结束）后，进程退出前的残余输出一律丢弃
     switch (message.type) {
       case 'system':
-        if (message.subtype === 'init') this.onInit(String(message.session_id ?? ''));
+        if (message.subtype === 'init') {
+          this.onInit(String(message.session_id ?? ''));
+          if (typeof message.model === 'string' && message.model) this.emit({ type: 'model', model: message.model });
+        }
         return;
       case 'stream_event': {
         const event = message.event as { type?: string; delta?: { type?: string; text?: unknown } } | undefined;

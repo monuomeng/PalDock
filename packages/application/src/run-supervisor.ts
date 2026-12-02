@@ -259,6 +259,14 @@ function askText(who: string, questions: readonly RuntimeQuestion[]): string {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const errorText = (error: unknown) => sharedErrorText(error, 500);
 
+/** 这一轮发出去的各段（运行快照用，AU-03）：任务说明、工作方式、交接内容；resumed = 续用原生会话（角色说明不重新下发）。 */
+interface SentParts {
+  task: string;
+  brief: string | undefined;
+  handoff: string | null;
+  resumed: boolean;
+}
+
 /**
  * 执行器监管：启动 Run、把执行器事件写成状态与事件、处理审批与取消、断线后按 turn 核对、
  * Run 结束后收集证据。确定性规则都在这里，模型说「完成」只会让子任务进入待命中（等用户继续或结束）。
@@ -630,7 +638,7 @@ export class RunSupervisor {
   /** 启动前的能力检查（只在多执行器时做）；不满足时抛出原因，按启动失败处理。 */
   private async readyRuntime(executor: { name: string; access?: WorkspaceAccess; label: string }): Promise<RuntimeAdapter> {
     const runtime = this.adapter(executor.name);
-    if (!runtime) throw new Error(`没有名为 ${executor.name} 的执行器`);
+    if (!runtime) throw new ReasonError(REASON.unknownRuntime(executor.name));
     if (!executor.access) return runtime;
     let check = checkCapability(executor.access, executor.name as Executor, await runtime.discover());
     // 检测结果有缓存（AU-01②）：缓存里说不行时先重新检测一次再决定，刚装好、刚登录的不被旧结果挡住
@@ -717,8 +725,10 @@ export class RunSupervisor {
   private async startRuntime(runtime: RuntimeAdapter, live: LiveRun, plan: RunPlan): Promise<RuntimeRun> {
     const { store } = this.deps;
     const mcpServer = this.mcpServerFor(live.run, live.role);
-    const start = (request: { prompt: string; resumeThreadId?: string; instructions?: string }) =>
-      runtime.start(
+    // 发出去之前存一份运行快照（AU-03）：发了什么就记什么
+    const start = async (request: { prompt: string; resumeThreadId?: string; instructions?: string }, parts: SentParts) => {
+      await this.recordLaunch(live, request, parts);
+      return runtime.start(
         {
           runId: live.run.id,
           cwd: live.worktree!,
@@ -731,30 +741,34 @@ export class RunSupervisor {
         },
         (event) => this.onEvent(live, event),
       );
+    };
     const brief = await this.grantBrief(live);
     const lease = live.lease;
     if (!lease) {
-      return start({ prompt: brief ? `${brief}\n\n${plan.prompt}` : plan.prompt, ...(plan.threadId ? { resumeThreadId: plan.threadId } : {}), ...(plan.instructions ? { instructions: plan.instructions } : {}) });
+      return start(
+        { prompt: brief ? `${brief}\n\n${plan.prompt}` : plan.prompt, ...(plan.threadId ? { resumeThreadId: plan.threadId } : {}), ...(plan.instructions ? { instructions: plan.instructions } : {}) },
+        { task: plan.prompt, brief, handoff: null, resumed: !!plan.threadId },
+      );
     }
-    const turn = (fresh: boolean) => {
+    const turn = (fresh: boolean): [Parameters<typeof start>[0], SentParts] => {
       const project = store.tasks.getWorkspace(live.task.workspaceId)!;
       const profile = AgentRole.safeParse(live.role);
       const displayName = (profile.success && store.agents.getProfile(profile.data)?.displayName) || live.role;
-      return {
-        prompt: roleTurnPrompt({
-          worktree: live.worktree!,
-          packet: plan.prompt,
-          inheritedSummary: fresh ? this.pool.inheritedSummary(live.lease!.session) : null,
-          writeSummary: live.lease!.summaryTurn,
-          ...(brief ? { brief } : {}),
-        }),
-        ...(fresh ? { instructions: roleInstructions({ name: live.role, displayName }, project) } : { resumeThreadId: live.lease!.session.nativeThreadId! }),
-      };
+      const handoff = fresh ? this.pool.inheritedSummary(live.lease!.session) : null;
+      return [
+        {
+          prompt: roleTurnPrompt({ worktree: live.worktree!, packet: plan.prompt, inheritedSummary: handoff, writeSummary: live.lease!.summaryTurn, ...(brief ? { brief } : {}) }),
+          ...(fresh ? { instructions: roleInstructions({ name: live.role, displayName }, project) } : { resumeThreadId: live.lease!.session.nativeThreadId! }),
+        },
+        { task: plan.prompt, brief, handoff, resumed: !fresh },
+      ];
     };
-    if (!lease.session.nativeThreadId) return start(turn(true));
+    if (!lease.session.nativeThreadId) return start(...turn(true));
     try {
-      return await start(turn(false));
+      return await start(...turn(false));
     } catch (error) {
+      // 服务在退出：不是会话续不上，不能换掉这个会话
+      if (this.stopping) throw error;
       // 原生会话续不上（被删、执行器换了）：换下它，开新会话重试一次
       this.deps.log(`role session ${lease.session.id} resume failed, starting a new one: ${errorText(error)}`);
       this.publish([store.runs.addNotice(live.run.id, 'resume_failed', REASON.sessionReset(errorText(error)))]);
@@ -762,7 +776,40 @@ export class RunSupervisor {
       const slot = { workspaceId: lease.session.workspaceId, role: lease.session.role, executor: lease.session.executor };
       live.lease = this.pool.createFresh(slot);
       live.run = store.runs.setRoleSession(live.run.id, live.lease.session.id, null);
-      return start(turn(true));
+      return start(...turn(true));
+    }
+  }
+
+  /**
+   * 运行快照（AU-03）：按实际发给执行器的内容分段存。续用原生会话的那一轮角色说明没有重新下发，如实写「沿用」，不当成又发了一遍；
+   * 项目背景这轮还没有内容（P5 接记忆后在这里），写「无」。存不下来只记日志，不挡开工。
+   */
+  private async recordLaunch(live: LiveRun, request: { prompt: string; instructions?: string }, parts: SentParts): Promise<void> {
+    const { store } = this.deps;
+    const at = live.worktree ? await branchAndHead(live.worktree).catch(() => ({ branch: null, head: null })) : { branch: null, head: null };
+    // 读分支期间服务在退出：不写库也不起执行器（外层 catch 见 stopping 直接返回）
+    if (this.stopping) throw new Error('服务正在退出');
+    try {
+      store.launches.record({
+        runId: live.run.id,
+        segments: [
+          request.instructions
+            ? { kind: 'role', body: request.instructions }
+            : { kind: 'role', body: null, note: parts.resumed ? '沿用会话开始时的角色说明，这一轮没有重新下发' : '这一轮没有单独的角色说明' },
+          { kind: 'background', body: null, note: '无', source: '项目规则 / 上次确认单' },
+          { kind: 'task', body: parts.task },
+          { kind: 'brief', body: parts.brief ?? null, ...(parts.brief ? {} : { note: '这一轮没有工作方式说明' }) },
+          { kind: 'handoff', body: parts.handoff, ...(parts.handoff ? {} : { note: '没有交接内容' }) },
+          { kind: 'sent', body: request.prompt },
+        ],
+        requirementVersion: store.requirements.current(live.task.id, live.subtask.id)?.version ?? null,
+        runtime: live.run.runtime,
+        modelConfigured: live.run.model,
+        cwd: live.worktree ?? null,
+        ...at,
+      });
+    } catch (error) {
+      this.deps.log(`run ${live.run.id} launch snapshot failed: ${errorText(error)}`);
     }
   }
 
@@ -887,7 +934,7 @@ export class RunSupervisor {
     if (!branch) throw new ReasonError(REASON.detachedHead);
     // 暂存区保护（0.3.7）：记下开始时的暂存区；读不出来（比如有未解决的合并冲突）就不开始，不能当成「没变」
     const index = await indexTree(repo, join(this.deps.dataRoot, 'tmp')).catch((error: unknown) => {
-      throw new Error(`${errorText(error)}；没法核对暂存区，先解决之后再让助手改`);
+      throw new ReasonError(REASON.indexUnreadable(errorText(error)));
     });
     const startTree = await snapshotTree(repo, join(this.deps.dataRoot, 'tmp'));
     live.snapshot = { startTree, branch, head, ended: false, index };
@@ -989,7 +1036,7 @@ export class RunSupervisor {
     try {
       after = await indexTree(repo, join(this.deps.dataRoot, 'tmp'));
     } catch (error) {
-      const reason = `${errorText(error)}；没法核对这一轮有没有改动暂存区，已暂停这个项目的写入。处理好之后在「项目」页选择继续`;
+      const reason = REASON.indexUncheckable(errorText(error));
       this.publish(this.deps.store.tasks.setPaused(live.task.workspaceId, reason).events);
       this.publish([this.deps.store.runs.addNotice(live.run.id, 'index_changed', reason)]);
       return;
@@ -999,7 +1046,7 @@ export class RunSupervisor {
     this.deps.log(`index changed during run ${live.run.id}: ${paths.join(', ')}`);
     const gitOps = this.deps.gitOps?.();
     if (gitOps) gitOps.proposeIndexChange(live.task.workspaceId, live.run.id, before, after, paths);
-    else this.publish(this.deps.store.tasks.setPaused(live.task.workspaceId, REASON.indexChanged(paths)).events);
+    else this.publish(this.deps.store.tasks.setPaused(live.task.workspaceId, `${REASON.indexChanged(paths)}，请在「项目」页确认`).events);
     this.publish([this.deps.store.runs.addNotice(live.run.id, 'index_changed', REASON.indexChanged(paths.slice(0, 20)))]);
   }
 
@@ -1065,6 +1112,8 @@ export class RunSupervisor {
         else this.deps.log(`run ${live.run.id} 的 thread 与记录不符`);
         if (live.lease) this.pool.recordThread(live.lease, event.threadId);
         return;
+      case 'model':
+        return store.launches.setModelReported(live.run.id, event.model);
       case 'turn':
         if (store.runs.recordTurn(live.run.id, event.turnId)) live.run = { ...live.run, nativeTurnId: event.turnId };
         // 早到的审批可能已让 Run 进入 waiting_approval，此时不回退

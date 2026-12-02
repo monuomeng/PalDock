@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { RuntimeApprovalDecision, RuntimeEvent, RuntimeRun } from '@paldock/contracts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CodexAdapter } from './codex-adapter.js';
-import { approvalResponse, toApprovalRequest } from './event-mapping.js';
+import { approvalResponse, errorKindOfTurn, finalTurnEvent, toApprovalRequest, toTurnCheck } from './event-mapping.js';
 import { MOCK_APP_SERVER_PATH } from './mock-path.js';
 
 let home: string;
@@ -64,11 +64,13 @@ describe('Codex 适配器（模拟 app-server）', () => {
     expect(await adapter().discover()).toMatchObject({ available: true, version: '0.166.0-mock', capabilities: { cancel: true } });
   });
 
-  it('正常流程：thread、turn、流式输出、完成并带最后一条回复', async () => {
+  it('正常流程：thread、模型回报、turn、流式输出、完成并带最后一条回复', async () => {
     const { events, finished } = await runToEnd('做一点改动');
     await finished;
     expect(events[0]).toMatchObject({ type: 'thread' });
-    expect(events[1]).toMatchObject({ type: 'turn' });
+    // thread/start 响应里的 model（AU-03 模型回报）
+    expect(events[1]).toEqual({ type: 'model', model: 'gpt-mock' });
+    expect(events[2]).toMatchObject({ type: 'turn' });
     expect(ofType(events, 'output_delta').map((e) => e.text).join('')).toBe('正在处理。完成。');
     expect(events.at(-1)).toEqual({
       type: 'completed',
@@ -201,6 +203,18 @@ describe('Codex 适配器（模拟 app-server）', () => {
 });
 
 describe('协议映射', () => {
+  it('失败的 turn 按 codexErrorInfo 给出报错类别：字符串和单键对象都认，认不出的不给', () => {
+    expect(errorKindOfTurn('usageLimitExceeded')).toBe('quota');
+    expect(errorKindOfTurn('unauthorized')).toBe('auth');
+    expect(errorKindOfTurn({ httpConnectionFailed: { httpStatusCode: 502 } })).toBe('network');
+    expect(errorKindOfTurn('contextWindowExceeded')).toBeUndefined();
+    expect(errorKindOfTurn(null)).toBeUndefined();
+    const turn = { id: 't', status: 'failed', error: { message: 'You have hit your usage limit', codexErrorInfo: 'usageLimitExceeded' } } as const;
+    expect(toTurnCheck(turn)).toEqual({ status: 'failed', message: 'You have hit your usage limit', kind: 'quota' });
+    expect(finalTurnEvent(turn, null)).toEqual({ type: 'failed', message: 'You have hit your usage limit', kind: 'quota' });
+    expect(toTurnCheck({ id: 't', status: 'failed', error: null })).toEqual({ status: 'failed', message: 'Codex 没有给出原因' });
+  });
+
   it('fileChange 带 grantRoot 时一并列入路径', () => {
     const request = toApprovalRequest('item/fileChange/requestApproval', { itemId: 'x', grantRoot: 'C:/' }, '7', new Map());
     expect(request).toMatchObject({ kind: 'file_change', paths: ['C:/'], summary: '修改 1 个文件' });

@@ -7,9 +7,11 @@ export type RuntimeErrorKind = 'quota' | 'auth' | 'network' | 'exited' | 'timeou
 // 中文只认明确的说法：失败原文里常有助手自己的话（比如任务就是改「登录页」），宽了会误判
 const PATTERNS: [RuntimeErrorKind, RegExp][] = [
   ['quota', /usage limit|rate.?limit|quota|too many requests|\b429\b|insufficient.?credit|billing|额度用完|额度不足/i],
-  ['auth', /unauthori[sz]ed|\b401\b|\b403\b|forbidden|not logged in|please run \/login|authenticat|invalid api.?key|token (?:has )?expired|未登录|登录已?失效|请重新登录/i],
-  ['timeout', /timed? ?out\b|timeout|超时（/i],
-  ['network', /network error|econn(?:reset|refused|aborted)|enotfound|eai_again|socket hang up|stream disconnected|connection (?:reset|refused|closed|error)|fetch failed|网络错误|网络连接/i],
+  // 403 / forbidden 不算：走代理时常是地区或网关拦截，说成「要重新登录」会让人白登录一次
+  ['auth', /unauthori[sz]ed|\b401\b|not logged in|please run \/login|authenticat|invalid api.?key|token (?:has )?expired|未登录|登录已?失效|请重新登录/i],
+  // 只认执行器和接口自己的超时写法；助手跑的命令超时（command timed out）是它这一轮里的事，不是执行器没回应
+  ['timeout', /\b(?:request|stream|api|response|connection) timed? ?out\b|\bidle timeout\b|超时（\d+ ?ms）/i],
+  ['network', /network error|econn(?:reset|refused|aborted)|e(?:socket)?timedout|enotfound|eai_again|socket hang up|stream disconnected|connection (?:reset|refused|closed|error)|fetch failed|网络错误|网络连接/i],
 ];
 
 export function runtimeErrorKind(text: string): RuntimeErrorKind {

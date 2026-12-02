@@ -112,6 +112,8 @@ export type RuntimeEvent =
   | { type: 'thread'; threadId: string }
   /** turn/start 的响应里就有 turn ID，先于 turn/started 通知送达，便于尽早记录。 */
   | { type: 'turn'; turnId: string }
+  /** 执行器报告这一轮实际用的模型（AU-03 运行快照的「模型回报」）；不报的执行器不发。 */
+  | { type: 'model'; model: string }
   | { type: 'output_delta'; text: string }
   | { type: 'approval_request'; request: RuntimeApprovalRequest }
   /** 执行器自己收回了挂起的请求（例如 turn 已结束），对应的审批应取消。 */

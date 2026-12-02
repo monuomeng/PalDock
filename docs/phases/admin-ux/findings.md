@@ -87,3 +87,28 @@
 | 停在对话底部时来了新消息（事件重绘）：离底部还差多少 | 0 px（不处理时 83 px，新消息被挡在下面；code-review 查出来的） |
 
 - 为了第二、三项，事件重绘改成按「同一个元素」对齐（`renderer/src/scroll-anchor.ts`）：记下视口三分之一高处那个元素的位置路径和离顶距离，换上新页面后对齐一次、接下来两帧再各对齐一次。去掉这段代码，对话那项位移 585 px；任务详情那项和定位审批那项不靠它也能过（任务详情原来整页按像素恢复也差不多，定位靠 scrollIntoView 后再补两帧）。
+
+## 冒烟脚手架的调试端口（2026-12-02）
+
+- 改法：渲染页 `--remote-debugging-port=0` + userData 里的 DevToolsActivePort，主进程 `--inspect=0` + 输出里的「Debugger listening on」。
+- 云上（Linux）：占住旧范围 9300～10299 的 1000 个端口，新写法 37 项全过，旧写法 300 秒内没跑通。
+- **他电脑上（Windows）已核实**：db6ae69，连跑 3 次，每次 36/36，各约 27.5 秒，退出码 0；上次占 9581 的程序全程在运行，没有影响；临时目录每次都删了，没有残留进程（监督线程 13:3xZ 转述）。
+
+## Codex 失败事件有没有结构化的错误类型（2026-12-02）
+
+- 查法：GitHub 代码搜索 openai/codex 的 app-server 协议定义（v2 的 TurnError、CodexErrorInfo、ThreadStartResponse），没有用真实额度。
+- 结论：有。`TurnError = { message, codexErrorInfo: CodexErrorInfo | null, additionalDetails }`；CodexErrorInfo 是字符串（如 `usageLimitExceeded`、`unauthorized`、`contextWindowExceeded`、`serverOverloaded`）或单键对象（如 `{ httpConnectionFailed: { httpStatusCode } }`）。适配器（runtime-codex/event-mapping.ts 的 errorKindOfTurn）直接把它映射成类别，失败事件和断线核对都带上；老版本没有这个字段时照旧按原文猜。
+- 同时看到 `ThreadStartResponse` 有 `model: string`，AU-03 的模型回报取这里。
+- 都是读源码得出的，真实 Codex 运行时的取值**没法在云上核实**。
+
+## 原因拼进更长句子发给人的地方（自查，2026-12-02）
+
+| 位置 | 处理 |
+|------|------|
+| coordinator.ts「交给你了」通知正文 | 已改成只拼第一句（headline） |
+| 桌宠气泡（pet/bubble.ts） | 已改成只拼第一句 |
+| run-supervisor notifyBranch 的对话通知 | 分支原因本来没有细节；操作提示只在这里给一次 |
+| 飞书 / Telegram 卡片、任务群动态 | db6ae69 起就只发第一句 |
+| run.notice 的 payload.detail | 只是事件，不直接显示给人，保留全文 |
+| 协调助手被唤醒时的摘要（coordinator.ts 约 545 / 557 行） | 给协调助手看的，故意保留全文（含细节） |
+| 外部 MCP 的 statusReason | 给助手看的，保留全文 |

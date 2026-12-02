@@ -249,13 +249,13 @@ const handlers = {
   'thread/start': ({ cwd, model }) => {
     const thread = { id: `thr_${randomUUID()}`, cwd, turns: [], model: model ?? null };
     saveThread(thread);
-    return { thread: { id: thread.id, turns: [] }, cwd, sandbox: { type: 'workspaceWrite' }, approvalPolicy: 'on-request' };
+    return { thread: { id: thread.id, turns: [] }, model: model ?? 'gpt-mock', cwd, sandbox: { type: 'workspaceWrite' }, approvalPolicy: 'on-request' };
   },
   'thread/resume': ({ threadId, cwd, model }) => {
     const thread = loadThread(threadId);
     if (!thread) throw Object.assign(new Error(`thread not found: ${threadId}`), { code: -32600 });
     if (cwd || model) saveThread({ ...thread, ...(cwd ? { cwd } : {}), ...(model ? { model } : {}) });
-    return { thread: { id: thread.id, turns: thread.turns } };
+    return { thread: { id: thread.id, turns: thread.turns }, model: model ?? thread.model ?? 'gpt-mock' };
   },
   'thread/archive': ({ threadId }) => {
     const thread = loadThread(threadId);

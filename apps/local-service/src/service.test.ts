@@ -109,9 +109,13 @@ describe('本地服务 IPC', () => {
     const client = await connectClient();
     const { task } = await newTask(client, 'key-dddddddd');
     for (let i = 0; i < 100; i++) {
-      const detail = (await client.request('task.get', { taskId: task.id })) as { subtask: { status: string; statusReason: string } };
+      const detail = (await client.request('task.get', { taskId: task.id })) as { subtask: { status: string; statusReason: string }; runs: { run: { id: string } }[] };
       if (detail.subtask.status === 'blocked') {
         expect(detail.subtask.statusReason).toBe('没能启动 offline\n\n细节：offline');
+        // 运行快照（AU-03）在发给执行器之前就存了：启动失败也能看到当时发了什么
+        const launch = (await client.request('run.launch', { runId: detail.runs[0]!.run.id })) as { runtime: string; segments: { kind: string; body: string | null }[] };
+        expect(launch.runtime).toBe('offline');
+        expect(launch.segments.find((x) => x.kind === 'sent')!.body).toContain('样例任务');
         return client.close();
       }
       await new Promise((r) => setTimeout(r, 20));

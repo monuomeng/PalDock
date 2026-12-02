@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DENIED_OPTIONS, GOAL_MISSING, gateAfterReview, gateAfterWork, outOfScope } from './review-gate.js';
+import { REASON, splitReason } from './reason-text.js';
 
 describe('outOfScope', () => {
   const files = ['src/a.ts', 'src/deep/b.ts', 'tests/a.test.ts', 'docs/guide.md', 'README.md', 'package.json'];
@@ -119,6 +120,10 @@ describe('gateAfterReview', () => {
   it('审阅失败或没交结论交给人', () => {
     expect(gateAfterReview({ ...base, verdict: undefined })).toMatchObject({ outcome: 'human', reason: '审阅助手没有给出结论' });
     expect(gateAfterReview({ ...base, verdict: undefined, failure: '执行失败：额度用完' })).toMatchObject({ outcome: 'human', reason: '审阅没有完成：执行失败：额度用完' });
+    // 两层原因再包一层后仍拆得开：第一句带上外层说法，细节还是原文
+    const wrapped = gateAfterReview({ ...base, verdict: undefined, failure: REASON.runFailed('codex', 'quota', 'usage limit') });
+    expect(wrapped).toMatchObject({ outcome: 'human' });
+    expect(splitReason((wrapped as { reason: string }).reason)).toEqual({ text: '审阅没有完成：Codex 这一轮没做完：额度或调用频率到上限了', detail: 'usage limit' });
   });
 });
 

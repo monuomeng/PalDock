@@ -67,6 +67,8 @@ describe('Claude 适配器（模拟 CLI）', () => {
     expect(events[0]).toMatchObject({ type: 'thread' });
     expect(events[1]).toMatchObject({ type: 'turn' });
     expect(ofType(events, 'output_delta').map((e) => e.text).join('')).toBe('正在处理。完成。');
+    // system/init 里的 model（AU-03 模型回报）
+    expect(ofType(events, 'model')).toEqual([{ type: 'model', model: 'claude-mock' }]);
     expect(events.at(-1)).toEqual({
       type: 'completed',
       finalMessage: '模拟执行完成：已写入 mock-change.txt。',

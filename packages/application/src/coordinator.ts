@@ -17,7 +17,7 @@ import {
   type TaskRecord,
   type WakeRecord,
 } from '@paldock/contracts';
-import { isResumeFailure, isUnmetClosed, P3_DEFAULTS, runMachine, taskMachine, taskRef, type P3Limits } from '@paldock/domain';
+import { headline, isResumeFailure, isUnmetClosed, P3_DEFAULTS, runMachine, taskMachine, taskRef, type P3Limits } from '@paldock/domain';
 import { coordinatorInstructions, delegateInstructions, delegatePrompt, soloInstructions, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { allowForTask } from './grant-exceptions.js';
 import { executorOfRole } from './agent-service.js';
@@ -605,9 +605,9 @@ export class CoordinatorService {
   private handedToUser(found: { sessionId: string; summary: string; taskId: string } | undefined, title: string, reason: string | null, unmet = false) {
     if (!found) return found;
     // 未达成只有你能关闭（AU-00）：接受、换做法或放弃
-    const body = unmet
-      ? `节点「${title}」没有达成，要你决定：接受、换个做法，还是放弃${reason ? `。${reason}` : ''}`
-      : `节点「${title}」交给你处理${reason ? `：${reason}` : ''}`;
+    // 这条问题会升级到飞书 / Telegram：原因只放第一句（细节在桌面任务详情里展开看）
+    const why = reason ? headline(reason) : null;
+    const body = unmet ? `节点「${title}」没有达成，要你决定：接受、换个做法，还是放弃${why ? `。${why}` : ''}` : `节点「${title}」交给你处理${why ? `：${why}` : ''}`;
     const { ref, events } = this.store.transaction(() => {
       const notice = this.store.coordinator.addNotice({ sessionId: found.sessionId, runId: null, kind: 'question', body });
       const ref = noticeRef(notice.record.id);

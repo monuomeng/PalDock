@@ -1,5 +1,6 @@
 import type { AttentionItem, EphemeralEvent, FocusView, SessionOverview } from '@paldock/contracts';
 import { clip, focusText } from '../format.js';
+import { headline } from '../shared-reason-text.js';
 import { attentionLink, chatLink, taskLink } from '../router.js';
 
 /**
@@ -108,7 +109,7 @@ function interruptLine(interrupt: InterruptEvent, attention: BubbleInput['attent
   const questionId = interrupt.matterKey.startsWith('question:') ? interrupt.matterKey.slice('question:'.length) : null;
   const item = attention.find((a) => a.approval && ((questionId && a.approval.questionId === questionId) || (!questionId && interrupt.taskId && a.taskId === interrupt.taskId)));
   if (item?.approval) {
-    const reason = item.approval.routeReason ? `协调助手转给你：${item.approval.routeReason}` : item.reason;
+    const reason = item.approval.routeReason ? `协调助手转给你：${item.approval.routeReason}` : item.reason && headline(item.reason);
     return {
       kind: 'approval',
       text: `要你确认：${clip(item.approval.summary)}`,

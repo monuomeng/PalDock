@@ -22,6 +22,7 @@ import type { GrantOp, GrantStorePort } from './grants.js';
 import type { AgentRequestStorePort } from './agent-requests.js';
 import type { DispatchStorePort } from './dispatches.js';
 import type { RequirementStorePort } from './requirements.js';
+import type { RunLaunchStorePort } from './run-launches.js';
 import type { QuestionStorePort } from './questions.js';
 import type { GitStorePort } from './git-ops.js';
 import type { CleanupStorePort } from './worktree-cleanup.js';
@@ -557,6 +558,8 @@ export interface StorePort {
   dispatches: DispatchStorePort;
   /** 任务要求的各个版本（AU-00 起）。 */
   requirements: RequirementStorePort;
+  /** 运行快照（AU-03）。 */
+  launches: RunLaunchStorePort;
   /** 多个写入合成一个事务（内层用 SAVEPOINT）。 */
   transaction<T>(fn: () => T): T;
   interruptActiveWork(reason: string): RecoveryReport;

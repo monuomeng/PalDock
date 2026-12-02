@@ -59,9 +59,12 @@ export const REASON = {
   evidenceFailed: (raw: string) => withDetail('没能整理出这一轮改了什么', raw),
   snapshotMissing: (raw: string) => withDetail('停下时没能确认还有哪些程序在跑', raw),
   detachedHead: '项目现在没有停在任何分支上，请先切到一个分支再让助手改',
-  branchChanged: (from: string | null, to: string | null) =>
-    `项目的分支从 ${from ?? '（没在分支上）'} 换成了 ${to ?? '（没在分支上）'}，PalDock 暂停了助手改文件，请在「项目」页确认`,
-  indexChanged: (paths: string[]) => `${INDEX_PAUSE}（${paths.join('、')}），先暂停，请在「项目」页确认`,
+  // 下面两条只写发生了什么；去哪里处理由用的地方接（项目页、对话里的暂存区卡片），免得一句话里指两处
+  branchChanged: (from: string | null, to: string | null) => `项目的分支从 ${from ?? '（没在分支上）'} 换成了 ${to ?? '（没在分支上）'}，PalDock 暂停了助手改文件`,
+  indexChanged: (paths: string[]) => `${INDEX_PAUSE}（${paths.join('、')}），先暂停`,
+  indexUnreadable: (raw: string) => withDetail('读不出项目的 git 暂存区（常见原因是有没解决的合并冲突），先在项目里处理好再让助手改', raw),
+  indexUncheckable: (raw: string) => withDetail('这一轮结束时读不出 git 暂存区，没法核对助手有没有改它，先暂停；处理好之后在「项目」页选择继续', raw),
+  unknownRuntime: (runtime: string) => `设置里选的执行器「${runtime}」PalDock 不认识，请在设置的「助手」里换一个`,
   taskBranchMissing: (branch: string) => `这个任务的工作分支 ${branch} 找不到了（可能被删了），没法给助手准备独立工作目录`,
   noCommits: '项目还没有任何提交，先提交一次再派活',
   continuedBranchMissing: (branch: string) => `要接着做的那个任务的分支 ${branch} 找不到了，没法接着做`,

@@ -32,6 +32,7 @@ export function createHandlers(
     'review.decide': ({ subtaskId, expectedVersion, decision, note }) => tasks.decideReview(subtaskId, expectedVersion, decision, note),
     'run.recover': ({ subtaskId, expectedVersion, action }) => tasks.recover(subtaskId, expectedVersion, action),
     'run.checkOutput': ({ runId }) => tasks.checkOutput(runId),
+    'run.launch': ({ runId }) => store.launches.get(runId) ?? null,
     'chat.sessions': ({ workspaceId }) => coordinator.sessions(workspaceId),
     'chat.overview': ({ includeArchived }) => coordinator.overview(includeArchived ?? false),
     'chat.rename': ({ sessionId, title }) => coordinator.renameSession(sessionId, title),
