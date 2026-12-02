@@ -48,3 +48,5 @@ p1-e2e-*.png
 p2-*-check.json
 p3-*-check.json
 tests/live/outside-*.txt
+# AU-01 实测输出（结果整理进 docs/phases/admin-ux/findings.md）
+au01-results/

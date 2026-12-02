@@ -3,6 +3,7 @@ import { bridge, call, type HostStatus } from './api.js';
 import { h } from './dom.js';
 import { appendLive, clearLive } from './live-output.js';
 import { focusText } from './format.js';
+import { nextPaint, perf, perfOn } from './perf.js';
 import { currentRoute, navigate, type Route } from './router.js';
 import { installSwitcher } from './switcher.js';
 import { attentionView } from './views/attention.js';
@@ -123,8 +124,10 @@ function locateOnce(approvalId: string): void {
   el.classList.add('flash');
   setTimeout(() => el.classList.remove('flash'), 1500);
 }
-async function renderRoute(route: Route): Promise<void> {
+/** cause：切页还是事件触发的重绘（只用于 AU-01 计时）。 */
+async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Promise<void> {
   const seq = ++renderSeq;
+  const at = performance.now();
   const main = $('content');
   main.dataset.view = route.view;
   for (const link of document.querySelectorAll<HTMLAnchorElement>('nav a')) {
@@ -133,8 +136,14 @@ async function renderRoute(route: Route): Promise<void> {
   if (!connected && route.view !== 'new') return main.replaceChildren(h('p', { class: 'empty' }, '等待本地服务连接…'));
   try {
     const view = await buildView(route);
+    const built = performance.now();
     if (seq === renderSeq) preserveInputs(main, view); // 期间有更新的渲染时丢弃这次结果
     if (seq === renderSeq && route.view === 'task' && route.approvalId) locateOnce(route.approvalId);
+    if (perfOn) {
+      const swapped = performance.now();
+      const discarded = seq !== renderSeq;
+      void nextPaint().then((painted) => perf({ kind: 'render', view: route.view, cause, at, build: built - at, swap: swapped - built, paint: painted - at, discarded }));
+    }
   } catch (error) {
     if (seq === renderSeq) main.replaceChildren(h('p', { class: 'error', role: 'alert' }, (error as Error).message));
   }
@@ -148,7 +157,7 @@ function scheduleRender(): void {
   queueMicrotask(() => {
     renderQueued = false;
     const route = currentRoute();
-    if (route.view !== 'new') void renderRoute(route);
+    if (route.view !== 'new') void renderRoute(route, 'event');
     void updateAttentionCount();
   });
 }
@@ -202,6 +211,7 @@ function isRelevant(event: PersistentEvent): boolean {
 }
 
 function onEvent(event: PersistentEvent): void {
+  if (perfOn) perf({ kind: 'event', type: event.type, at: performance.now() });
   if (event.type === 'focus.changed') void updateFocus();
   if (event.type === 'message.created' && event.payload.runId) clearLive(event.payload.runId);
   if (isRelevant(event)) scheduleRender();
@@ -225,6 +235,7 @@ bridge().onNavigate((hash) => {
 $('focus-state').querySelector('button')!.addEventListener('click', () => void call('focus.end', {}).then(updateFocus).catch(() => {}));
 bridge().onEvent(onEvent);
 bridge().onEphemeral((event) => {
+  if (perfOn) perf({ kind: 'event', type: event.type, at: performance.now() });
   if (event.type === 'run.output_delta') appendLive(event.runId, event.text);
   else if (event.type === 'channel.status' && currentRoute().view === 'settings') scheduleRender();
 });

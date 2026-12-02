@@ -80,6 +80,9 @@ const eventFrames = (events: PersistentEvent[]) =>
  * 本地服务：持有唯一的数据库写连接，经本机 IPC 接收命令并广播持久事件。
  * 连接后的第一帧必须是带正确令牌的 hello，否则断开。
  */
+/** 本地服务处理一条命令超过这么久就记一条慢请求日志（AU-01）。 */
+const SLOW_COMMAND_MS = 200;
+
 export class LocalService {
   private readonly clients = new Set<Socket>();
   /** 所有连接（含 MCP 桥和对外 MCP 服务）：退出时一并断开，否则 server.close() 要等外部客户端自己断开。 */
@@ -365,6 +368,7 @@ export class LocalService {
   private async execute(name: CommandName, rawArgs: unknown): Promise<Outcome> {
     const args = CommandArgs[name].safeParse(rawArgs ?? {});
     if (!args.success) return { error: { code: 'bad_request', message: args.error.issues[0]?.message ?? '参数错误' } };
+    const started = performance.now();
     try {
       return { value: await (this.handlers[name] as (a: unknown) => unknown)(args.data) };
     } catch (error) {
@@ -372,6 +376,10 @@ export class LocalService {
       // 不把内部错误细节（可能含路径或 SQL）返回给客户端
       this.log(`command ${name} failed: ${(error as Error).name}`);
       return { error: { code: 'internal', message: '内部错误' } };
+    } finally {
+      // 慢请求日志（AU-01）：只记命令名和耗时
+      const ms = Math.round(performance.now() - started);
+      if (ms > SLOW_COMMAND_MS) this.log(`slow command ${name} ${ms}ms`);
     }
   }
 

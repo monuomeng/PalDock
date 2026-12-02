@@ -1,0 +1,373 @@
+// 管理端改版 AU-01 实测：真实 Electron 窗口 + 本地服务 + 离线模拟执行器（不调模型、不联网），量「卡」在哪里。
+// 用法：先 `pnpm install && pnpm build`，再在仓库根目录运行
+//   node scripts/ux/long-log.mjs [--out 目录] [--label 名字] [--data 全新的空目录] [--lines 6000] [--rate 50] [--rounds 2] [--keep]
+// 数据一律写在全新的临时目录（--data 给的目录必须不存在或是空的），不碰真实数据，也不会触发迁移冻结。
+// 量的东西（都在渲染进程里用 window.__paldockPerf 记，见 apps/desktop/renderer/src/perf.ts）：
+//   1. 切页：从每一页点导航到每一页，「点击 → 导航高亮」「点击 → 新内容画出来」，以及这期间每个请求的耗时。空闲、有长日志任务在跑各一遍。
+//   2. 长日志任务（模拟执行器按每秒 rate 行输出 lines 行）跑着时：每秒到达的事件数、每次事件触发的重绘耗时、每个事件触发了几次请求。
+//   3. 输入框按键延迟：对话页输入框里打字，按键到下一帧画出来。
+//   4. 本地服务的慢请求日志（超过 200 毫秒的命令，从进程输出里收）。
+// 结果写到 <out>/au01-<label>.json（原始条目 + 汇总）和 <out>/au01-<label>.md（汇总表，可以直接贴进 findings.md）。
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const root = resolve(import.meta.dirname, '..', '..');
+const appDir = join(root, 'apps', 'desktop');
+const electron = createRequire(join(appDir, 'package.json'))('electron');
+
+const argv = process.argv.slice(2);
+const opt = (name, fallback) => {
+  const at = argv.indexOf(`--${name}`);
+  return at >= 0 && argv[at + 1] !== undefined ? argv[at + 1] : fallback;
+};
+const flag = (name) => argv.includes(`--${name}`);
+const label = opt('label', gitHead());
+const out = resolve(opt('out', 'au01-results'));
+const lines = Number(opt('lines', 6000));
+const rate = Number(opt('rate', 50));
+const rounds = Number(opt('rounds', 2));
+const PAGES = ['chat', 'tasks', 'attention', 'new', 'project', 'auto', 'settings'];
+
+const work = mkdtempSync(join(tmpdir(), 'pd-au01-'));
+const dataRoot = resolve(opt('data', join(work, 'data')));
+if (existsSync(dataRoot) && readdirSync(dataRoot).length > 0) {
+  console.error(`--data 必须是不存在或空的目录（不碰已有数据）：${dataRoot}`);
+  process.exit(2);
+}
+const repo = join(work, 'demo repo');
+const port = 9300 + Math.floor(Math.random() * 500);
+const env = {
+  ...process.env,
+  PALDOCK_DATA_ROOT: dataRoot,
+  // 独立的 userData：不和本机正在运行的 PalDock 争单实例锁
+  PALDOCK_USER_DATA: join(work, 'user-data'),
+  PALDOCK_CODEX_PATH: join(root, 'packages', 'runtime-codex', 'mock', 'mock-app-server.mjs'),
+  PALDOCK_CLAUDE_PATH: join(root, 'packages', 'runtime-claude', 'mock', 'mock-claude.mjs'),
+  CODEX_HOME: join(work, 'mock-home'),
+  CLAUDE_CONFIG_DIR: join(work, 'mock-claude'),
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function gitHead() {
+  try {
+    return execFileSync('git', ['-C', root, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
+  } catch {
+    return 'unknown';
+  }
+}
+
+function makeRepo() {
+  mkdirSync(repo, { recursive: true });
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' });
+  git('init', '-q');
+  writeFileSync(join(repo, 'README.md'), '# demo\n');
+  git('add', '-A');
+  git('-c', 'user.name=au01', '-c', 'user.email=au01@localhost', 'commit', '-q', '-m', 'init');
+}
+
+function launch() {
+  // 以 root 跑（容器里）时 Chromium 要求关掉沙箱；平常不加
+  const extra = process.getuid?.() === 0 ? ['--no-sandbox'] : [];
+  const child = spawn(electron, [appDir, `--remote-debugging-port=${port}`, ...extra], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  child.output = '';
+  child.stdout.on('data', (d) => (child.output += d));
+  child.stderr.on('data', (d) => (child.output += d));
+  child.exited = new Promise((r) => child.on('exit', r));
+  return child;
+}
+
+/** 连上渲染页的调试端口：evaluate 执行表达式，send 发原始 CDP 命令。 */
+async function connectPage() {
+  for (let i = 0; i < 60; i++) {
+    try {
+      const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page' && !t.url.includes('pet'));
+      if (page) {
+        const ws = new WebSocket(page.webSocketDebuggerUrl);
+        await new Promise((r, j) => (ws.addEventListener('open', r), ws.addEventListener('error', j)));
+        let id = 0;
+        const send = (method, params) =>
+          new Promise((done) => {
+            const my = ++id;
+            ws.addEventListener('message', function on(e) {
+              const m = JSON.parse(e.data);
+              if (m.id !== my) return;
+              ws.removeEventListener('message', on);
+              done(m.result);
+            });
+            ws.send(JSON.stringify({ id: my, method, params }));
+          });
+        const evaluate = async (expression) =>
+          (await send('Runtime.evaluate', { expression: `(async () => (${expression}))()`, awaitPromise: true, returnByValue: true }))?.result?.value;
+        return { evaluate, send };
+      }
+    } catch {}
+    await sleep(500);
+  }
+  throw new Error('连不上 Electron 调试端口');
+}
+
+async function waitFor(evaluate, expression, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await evaluate(expression).catch(() => undefined);
+    if (value) return value;
+    await sleep(200);
+  }
+  return undefined;
+}
+
+const request = (name, args) => `window.paldock.request(${JSON.stringify(name)}, ${JSON.stringify(args)})`;
+const connected = `(document.querySelector('#connection')?.textContent ?? '').includes('已连接')`;
+const take = (evaluate) => evaluate('window.__paldockPerf.take()');
+
+/** 等页面安静下来：连续 quietMs 没有新的渲染和请求。 */
+async function settle(evaluate, quietMs = 400, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await sleep(quietMs);
+    const entries = await take(evaluate);
+    if (!entries.some((e) => e.kind === 'render' || e.kind === 'request')) return;
+  }
+}
+
+/**
+ * 切一次页：先停在 from 页并等安静，清掉记录，在页面里记下点击时间并点导航；等到 to 页的切页渲染画出来（没被丢弃的那次）。
+ * busy 时不等安静（一直有事件），只清记录。
+ */
+async function switchPage(evaluate, from, to, busy) {
+  await evaluate(`(location.hash = ${JSON.stringify(from)}, true)`);
+  if (busy) await sleep(600);
+  else await settle(evaluate);
+  await take(evaluate);
+  const link = to.startsWith('#/task/') ? `null` : `document.querySelector('nav a[data-view="${to.slice(2)}"]')`;
+  const t0 = await evaluate(`(() => { const t = performance.now(); const a = ${link}; if (a) a.click(); else location.hash = ${JSON.stringify(to)}; return t; })()`);
+  const view = to.startsWith('#/task/') ? 'task' : to.slice(2);
+  const collected = [];
+  const deadline = Date.now() + 70_000;
+  for (;;) {
+    collected.push(...(await take(evaluate)));
+    const done = collected.find((e) => e.kind === 'render' && e.cause === 'route' && e.view === view && !e.discarded && e.at >= t0);
+    if (done || Date.now() > deadline) {
+      const first = collected.find((e) => e.kind === 'render' && e.cause === 'route' && e.view === view && e.at >= t0);
+      const requests = collected.filter((e) => e.kind === 'request' && e.at >= t0 && (!done || e.at <= done.at + done.paint));
+      return {
+        from,
+        to,
+        busy,
+        highlightMs: first ? first.at - t0 : null,
+        contentMs: done ? done.at + done.paint - t0 : null,
+        timedOut: !done,
+        requests: requests.map((r) => ({ name: r.name, ms: r.ms })),
+      };
+    }
+    await sleep(50);
+  }
+}
+
+async function switchMatrix(evaluate, pages, busy) {
+  const results = [];
+  for (let r = 0; r < rounds; r++) {
+    for (const from of pages) for (const to of pages) if (from !== to) results.push(await switchPage(evaluate, from, to, busy));
+  }
+  return results;
+}
+
+/** 在对话页输入框里打字：每 100 毫秒一个字母，共 count 个；打完清空（不留草稿）。 */
+async function typing(evaluate, send, count = 40) {
+  await evaluate(`(location.hash = '#/chat', true)`);
+  if (!(await waitFor(evaluate, `!!document.querySelector('#chat-input')`, 10_000))) return { skipped: '对话页没有输入框' };
+  await evaluate(`(document.querySelector('#chat-input').focus(), true)`);
+  await take(evaluate);
+  for (let i = 0; i < count; i++) {
+    const key = String.fromCharCode(97 + (i % 26));
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key, text: key, unmodifiedText: key, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0) });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0) });
+    await sleep(100);
+  }
+  await sleep(300);
+  const keys = (await take(evaluate)).filter((e) => e.kind === 'key').map((e) => e.ms);
+  await evaluate(`(() => { const el = document.querySelector('#chat-input'); if (el) el.value = ''; return true; })()`);
+  return { keys };
+}
+
+/** 停在某页 seconds 秒，收集事件、重绘、请求。 */
+async function observe(evaluate, hash, seconds) {
+  await evaluate(`(location.hash = ${JSON.stringify(hash)}, true)`);
+  await sleep(500);
+  await take(evaluate);
+  const entries = [];
+  for (let i = 0; i < seconds * 4; i++) {
+    await sleep(250);
+    entries.push(...(await take(evaluate)));
+  }
+  const events = entries.filter((e) => e.kind === 'event');
+  const renders = entries.filter((e) => e.kind === 'render' && e.cause === 'event');
+  const requests = entries.filter((e) => e.kind === 'request');
+  const byType = {};
+  for (const e of events) byType[e.type] = (byType[e.type] ?? 0) + 1;
+  return {
+    page: hash,
+    seconds,
+    eventsPerSecond: events.length / seconds,
+    eventTypes: byType,
+    redraws: renders.map((r) => ({ build: r.build, swap: r.swap, paint: r.paint, discarded: r.discarded })),
+    requestsPerEvent: events.length ? requests.length / events.length : 0,
+    requests: requests.map((r) => ({ name: r.name, ms: r.ms })),
+  };
+}
+
+const stats = (values) => {
+  const v = values.filter((x) => typeof x === 'number').sort((a, b) => a - b);
+  if (v.length === 0) return { n: 0 };
+  const q = (p) => v[Math.min(v.length - 1, Math.floor(p * v.length))];
+  return { n: v.length, p50: q(0.5), p95: q(0.95), max: v[v.length - 1] };
+};
+const fmt = (s) => (s.n ? `${s.p50.toFixed(0)} / ${s.p95.toFixed(0)} / ${s.max.toFixed(0)}（${s.n}）` : '—');
+
+function summarize(result) {
+  const pageRows = (switches) => {
+    const rows = {};
+    for (const s of switches) (rows[s.to] ??= []).push(s);
+    return Object.entries(rows).map(([to, list]) => ({
+      to,
+      highlight: stats(list.map((s) => s.highlightMs)),
+      content: stats(list.map((s) => s.contentMs)),
+      timedOut: list.filter((s) => s.timedOut).length,
+    }));
+  };
+  const requestRows = (list) => {
+    const rows = {};
+    for (const r of list) (rows[r.name] ??= []).push(r.ms);
+    return Object.entries(rows)
+      .map(([name, ms]) => ({ name, ...stats(ms) }))
+      .sort((a, b) => b.max - a.max);
+  };
+  const allSwitchRequests = [...result.idle.switches, ...result.busy.switches].flatMap((s) => s.requests);
+  return {
+    idlePages: pageRows(result.idle.switches),
+    busyPages: pageRows(result.busy.switches),
+    requests: requestRows([...allSwitchRequests, ...result.busy.observe.flatMap((o) => o.requests)]),
+    observe: result.busy.observe.map((o) => ({
+      page: o.page,
+      eventsPerSecond: o.eventsPerSecond,
+      requestsPerEvent: o.requestsPerEvent,
+      redrawPaint: stats(o.redraws.map((r) => r.paint)),
+      redrawBuild: stats(o.redraws.map((r) => r.build)),
+      discarded: o.redraws.filter((r) => r.discarded).length,
+    })),
+    keysIdle: stats(result.idle.typing.keys ?? []),
+    keysBusy: stats(result.busy.typing.keys ?? []),
+  };
+}
+
+function markdown(result, summary) {
+  const lines = [
+    `## AU-01 实测：${result.label}（${result.platform}，${result.at}）`,
+    '',
+    `长日志任务：${result.lines} 行，每秒 ${result.rate} 行；每对页面切 ${result.rounds} 次。数值为 p50 / p95 / 最大（样本数），单位毫秒。`,
+    '',
+    '### 切页（点击 → 新内容画出来）',
+    '',
+    '| 切到 | 空闲：高亮 | 空闲：内容 | 跑任务时：高亮 | 跑任务时：内容 | 超时（空闲 / 跑任务） |',
+    '|---|---|---|---|---|---|',
+    ...summary.idlePages.map((row) => {
+      const busy = summary.busyPages.find((b) => b.to === row.to);
+      return `| ${row.to} | ${fmt(row.highlight)} | ${fmt(row.content)} | ${busy ? fmt(busy.highlight) : '—'} | ${busy ? fmt(busy.content) : '—'} | ${row.timedOut} / ${busy?.timedOut ?? 0} |`;
+    }),
+    ...summary.busyPages.filter((b) => !summary.idlePages.some((r) => r.to === b.to)).map((b) => `| ${b.to} | — | — | ${fmt(b.highlight)} | ${fmt(b.content)} | — / ${b.timedOut} |`),
+    '',
+    '### 长日志任务跑着时停在某页',
+    '',
+    '| 页面 | 每秒事件 | 每个事件的请求数 | 重绘到上屏 | 其中取数据和拼页面 | 被丢弃的重绘 |',
+    '|---|---|---|---|---|---|',
+    ...summary.observe.map((o) => `| ${o.page} | ${o.eventsPerSecond.toFixed(1)} | ${o.requestsPerEvent.toFixed(2)} | ${fmt(o.redrawPaint)} | ${fmt(o.redrawBuild)} | ${o.discarded} |`),
+    '',
+    '### 输入框按键延迟（按键 → 下一帧）',
+    '',
+    `空闲：${fmt(summary.keysIdle)}；跑任务时：${fmt(summary.keysBusy)}`,
+    '',
+    '### 请求耗时（切页和停留期间，按最大值排序）',
+    '',
+    '| 命令 | p50 | p95 | 最大 | 次数 |',
+    '|---|---|---|---|---|',
+    ...summary.requests.slice(0, 25).map((r) => `| ${r.name} | ${r.p50.toFixed(0)} | ${r.p95.toFixed(0)} | ${r.max.toFixed(0)} | ${r.n} |`),
+    '',
+    '### 本地服务慢请求日志（> 200 毫秒）',
+    '',
+    ...(result.slowCommands.length ? result.slowCommands.map((l) => `- ${l}`) : ['（没有）']),
+    '',
+  ];
+  return lines.join('\n');
+}
+
+makeRepo();
+const app = launch();
+let failed = false;
+try {
+  let { evaluate, send } = await connectPage();
+  if (!(await waitFor(evaluate, connected, 60_000))) throw new Error('本地服务没连上');
+  // 打开计时（perf.ts 在页面加载时读这个开关），重新加载页面
+  await evaluate(`(localStorage.setItem('paldock.perf', '1'), true)`);
+  await send('Page.reload', { ignoreCache: true });
+  await sleep(1500);
+  ({ evaluate, send } = await connectPage());
+  if (!(await waitFor(evaluate, `${connected} && !!window.__paldockPerf`, 60_000))) {
+    throw new Error(`计时没打开：${await evaluate(`[location.href, localStorage.getItem('paldock.perf'), typeof window.__paldockPerf, document.querySelector('#connection')?.textContent].join(' | ')`)}`);
+  }
+
+  // 建一个普通任务，让项目和对话存在（模拟执行器很快做完）
+  const warm = await evaluate(`${request('task.create', { rootPath: repo, goal: '热身任务', idempotencyKey: 'au01-warm-0001' })}.then((r) => r.ok ? r.value.task.id : r.message)`);
+  console.log(`热身任务：${warm}`);
+  await sleep(3000);
+
+  const hashes = PAGES.map((p) => `#/${p}`);
+  console.log('空闲时切页…');
+  const idle = { switches: await switchMatrix(evaluate, hashes, false), typing: await typing(evaluate, send) };
+
+  console.log(`开长日志任务（${lines} 行，每秒 ${rate} 行）…`);
+  const taskId = await evaluate(
+    `${request('task.create', { rootPath: repo, goal: `[mock:long-log lines=${lines} rate=${rate}] 长日志任务`, idempotencyKey: `au01-long-${Date.now()}` })}.then((r) => r.ok ? r.value.task.id : null)`,
+  );
+  if (!taskId) throw new Error('长日志任务没建起来');
+  await sleep(2000);
+  const taskHash = `#/task/${encodeURIComponent(taskId)}`;
+  const busy = {
+    observe: [await observe(evaluate, taskHash, 10), await observe(evaluate, '#/tasks', 5), await observe(evaluate, '#/chat', 5)],
+    typing: await typing(evaluate, send),
+    switches: await switchMatrix(evaluate, [...hashes, taskHash], true),
+  };
+  // 最后几秒还有没有输出：没有说明日志早就输出完了，后面一部分「跑任务时」的数据其实是空闲的
+  await take(evaluate);
+  await sleep(1500);
+  if (!(await take(evaluate)).some((e) => e.kind === 'event' && e.type === 'run.output_delta')) console.log('提醒：切页测完前长日志已经输出完了，可以加大 --lines');
+
+  const result = {
+    label,
+    platform: `${process.platform}-${process.arch}`,
+    at: new Date().toISOString(),
+    lines,
+    rate,
+    rounds,
+    idle,
+    busy,
+    slowCommands: app.output.split('\n').filter((l) => l.includes('slow command')).map((l) => l.trim()),
+  };
+  const summary = summarize(result);
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, `au01-${label}.json`), JSON.stringify({ ...result, summary }, null, 2));
+  writeFileSync(join(out, `au01-${label}.md`), markdown(result, summary));
+  console.log(`结果：${join(out, `au01-${label}.md`)}`);
+} catch (error) {
+  failed = true;
+  console.error(error);
+  console.error(app.output.slice(-4000));
+} finally {
+  app.kill();
+  await Promise.race([app.exited, sleep(5000)]);
+  if (!flag('keep')) rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+  else console.log(`数据留在 ${work}`);
+}
+process.exit(failed ? 1 : 0);

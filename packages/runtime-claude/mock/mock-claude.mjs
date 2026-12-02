@@ -12,6 +12,7 @@
 //   [mock:unknown-request] 发一个未定义的控制请求
 //   [mock:withdraw]        请求审批后自己收回（control_cancel_request），然后完成
 //   [mock:slow]            缓慢输出约 10 秒，可被中断
+//   [mock:long-log lines=3000 rate=50]  按每秒 rate 行持续输出 lines 行日志（AU-01 实测），可被中断
 //   [mock:ignore-interrupt] 缓慢输出且不理会中断
 //   [mock:fail]            以 is_error 结束（模拟 API 报错）
 //   [mock:crash]           收到提示词后进程直接退出（会话记录里只有用户消息）
@@ -89,6 +90,18 @@ function reply(text) {
   send({ type: 'assistant', session_id: sessionId, parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text }] } });
 }
 
+/** [mock:long-log lines=3000 rate=50]：按每秒 rate 行持续输出 lines 行像构建 / 测试日志的文字（管理端改版 AU-01 实测用），可被中断。 */
+function longLog(text) {
+  const m = /\[mock:long-log([^\]]*)\]/.exec(text);
+  if (!m) return null;
+  const num = (key, fallback) => Number(new RegExp(`${key}=(\\d+)`).exec(m[1])?.[1] ?? fallback);
+  return { lines: num('lines', 3000), rate: Math.max(1, num('rate', 50)) };
+}
+const logLine = (i) =>
+  i % 97 === 0
+    ? `[${String(i).padStart(5, '0')}] FAIL packages/demo/src/module-${i}.test.ts > 长输出 > 断言\n    AssertionError: expected ${'x'.repeat(120)} to equal ${'y'.repeat(120)}\n    at file:///repo/packages/demo/src/module-${i}.test.ts:${i % 300}:17\n`
+    : `[${String(i).padStart(5, '0')}] PASS packages/demo/src/module-${i}.test.ts (${(i * 7) % 900} ms)\n`;
+
 async function runTurn(text, cwd) {
   state.interrupted = false;
   if (text.includes('[mock:crash]')) process.exit(1);
@@ -101,6 +114,15 @@ async function runTurn(text, cwd) {
       delta('.');
       await sleep(100);
     }
+  }
+  const log = longLog(text);
+  for (let i = 1; log && i <= log.lines; i++) {
+    if (state.interrupted) {
+      record({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+      return result({ subtype: 'error_during_execution', is_error: false });
+    }
+    delta(logLine(i));
+    await sleep(1000 / log.rate);
   }
   let final = '模拟执行完成：已写入 mock-change.txt。';
   // 子代理的输出带 parent_tool_use_id，宿主不应转发

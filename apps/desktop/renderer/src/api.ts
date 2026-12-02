@@ -6,6 +6,7 @@ import type {
   PersistentEvent,
   RendererResult,
 } from '@paldock/contracts';
+import { perf, perfOn } from './perf.js';
 
 /** preload 暴露的白名单方法（见 apps/desktop/src/preload.cts）。 */
 interface Bridge {
@@ -114,7 +115,9 @@ declare global {
 
 /** 调用本地服务命令；失败时抛出带 code 的错误（code 取自 contracts 的 ErrorCode）。 */
 export async function call<N extends CommandName>(name: N, args: CommandArgsOf<N>): Promise<CommandResultOf<N>> {
+  const at = performance.now();
   const result = await window.paldock.request(name, args);
+  if (perfOn) perf({ kind: 'request', name, at, ms: performance.now() - at, ok: result.ok });
   if (!result.ok) throw Object.assign(new Error(result.message), { code: result.code });
   return result.value as CommandResultOf<N>;
 }

@@ -12,6 +12,7 @@
 //   [mock:permissions]     请求权限扩展（联网）
 //   [mock:unknown-request] 发一个未定义的服务端请求
 //   [mock:slow]            缓慢输出约 10 秒，可被中断
+//   [mock:long-log lines=3000 rate=50]  按每秒 rate 行持续输出 lines 行日志（AU-01 实测），可被中断
 //   [mock:fail]            turn 以 failed 结束
 //   [mock:crash]           turn 开始后进程直接退出（turn 留在 inProgress）
 //   [mock:crash-after-complete]  turn 完成并落盘后、发出 turn/completed 之前退出
@@ -52,6 +53,18 @@ function serverRequest(method, params) {
 
 /** 当前进行中的 turn，供 turn/interrupt 使用。 */
 const active = new Map();
+
+/** [mock:long-log lines=3000 rate=50]：按每秒 rate 行持续输出 lines 行像构建 / 测试日志的文字（管理端改版 AU-01 实测用），可被中断。 */
+function longLog(text) {
+  const m = /\[mock:long-log([^\]]*)\]/.exec(text);
+  if (!m) return null;
+  const num = (key, fallback) => Number(new RegExp(`${key}=(\\d+)`).exec(m[1])?.[1] ?? fallback);
+  return { lines: num('lines', 3000), rate: Math.max(1, num('rate', 50)) };
+}
+const logLine = (i) =>
+  i % 97 === 0
+    ? `[${String(i).padStart(5, '0')}] FAIL packages/demo/src/module-${i}.test.ts > 长输出 > 断言\n    AssertionError: expected ${'x'.repeat(120)} to equal ${'y'.repeat(120)}\n    at file:///repo/packages/demo/src/module-${i}.test.ts:${i % 300}:17\n`
+    : `[${String(i).padStart(5, '0')}] PASS packages/demo/src/module-${i}.test.ts (${(i * 7) % 900} ms)\n`;
 
 async function runTurn(thread, turn, text) {
   const ctl = { interrupted: false, started: false };
@@ -130,6 +143,11 @@ async function runTurn(thread, turn, text) {
       await say(`${i} `);
       await sleep(45);
     }
+  }
+  const log = longLog(text);
+  for (let i = 1; log && i <= log.lines && !ctl.interrupted; i++) {
+    notify('item/agentMessage/delta', { ...base, itemId: 'msg', delta: logLine(i) });
+    await sleep(1000 / log.rate);
   }
   if (ctl.interrupted) return finish(thread, turn, 'interrupted');
   if (text.includes('[mock:fail]')) return finish(thread, turn, 'failed', null, { message: '模拟失败' });
