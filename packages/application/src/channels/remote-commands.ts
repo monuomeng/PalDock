@@ -639,6 +639,9 @@ export class RemoteCommands implements InboundHandler {
     const context = this.channels.approvalContext(action.targetId);
     if (!context || context.approval.status !== 'pending') throw new CodedError('conflict', '这个审批已经处理过了');
     const approve = action.kind === 'approve';
+    if (approve && (context.approval.sensitive || context.approval.grantOp === 'read_sensitive')) {
+      throw new CodedError('bad_request', '这个审批涉及敏感路径，这里只能拒绝；请到电脑上看清楚再批');
+    }
     if (approve && !canApproveRemotely(context.remoteApprovalLevel, context.approval)) {
       const need = context.approval.riskLevel === 'high' ? 'L2' : 'L1 或 L2';
       throw new CodedError('bad_request', `这个项目的远程审批等级是 ${context.remoteApprovalLevel}，这个审批在这里只能拒绝；请到电脑上批，或把远程审批等级调到 ${need}`);

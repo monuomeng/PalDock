@@ -58,6 +58,9 @@ describe('approval policy', () => {
     // 权限扩展（含敏感路径的读取）是高风险：L2 能远程允许一次，L1 只能拒绝（2026-11-26 已定）
     expect(canApproveRemotely('L2', of('high', 'permissions'))).toBe(true);
     expect(canApproveRemotely('L1', of('high', 'permissions'))).toBe(false);
+    // 敏感路径：L2 也不能远程批准（外部卡片看不到对象）
+    expect(canApproveRemotely('L2', { ...of('high'), sensitive: 1 })).toBe(false);
+    expect(canApproveRemotely('L2', { ...of('high'), grantOp: 'read_sensitive' })).toBe(false);
   });
 
   it('桌面优先，满足任一条件才升级', () => {

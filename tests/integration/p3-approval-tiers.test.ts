@@ -267,19 +267,20 @@ describe('同一次 Run 的审批合成一组', () => {
     expect(sent).toHaveLength(1);
   });
 
-  it('外部渠道：权限扩展、敏感路径的读取按远程审批等级——L2 能远程「允许一次」，L1 只能拒绝并说明原因', async () => {
+  it('外部渠道：高风险按远程审批等级——L2 能远程「允许一次」，L1 只能拒绝并说明原因；敏感路径的 L2 也没有按钮（2026-12-02 改）', async () => {
     await setup();
     const run = await startNode();
-    void run.ask(read(join(homedir(), '.ssh', 'id_ed25519')));
+    void run.ask({ kind: 'permissions', summary: '使用工具 WebFetch', detail: '{"url":"https://example.com"}' });
     await until(pending, (p) => p.length === 1, '待审批');
     const dm = { provider: 'telegram' as const, account: 'bot', tenant: '', chatId: 'c1', threadKey: '', kind: 'dm' as const };
     const account = store.channels.upsertAccount(dm, 'u1', '我');
     if (account.status !== 'active') store.channels.setAccountStatus(account.id, account.version, 'active');
     store.channels.upsertConversation(dm, account.id, '我');
-    const escalate = (level: 'L1' | 'L2') => {
+    const escalate = (level: 'L1' | 'L2', only?: string) => {
       const ws = store.tasks.getWorkspace(workspaceId)!;
       store.tasks.setRemoteApprovalLevel(ws.id, ws.version, level);
       store.db.run(`UPDATE approvals SET escalated_at = NULL`);
+      if (only) store.db.run(`UPDATE approvals SET escalated_at = ? WHERE id <> ?`, new Date().toISOString(), only);
       const sent: Card[] = [];
       new ChannelNotifier({
         store,
@@ -297,5 +298,15 @@ describe('同一次 Run 的审批合成一组', () => {
     expect(l1.lines.join('\n')).toMatch(/远程审批等级是 L1.*只能拒绝.*调到 L2/);
     const l2 = escalate('L2');
     expect(l2.buttons.map((b) => b.label)).toEqual(['批准本次', '拒绝']);
+
+    // 敏感路径：卡片上看不到对象和路径，L2 也只发提醒、不放按钮；点旧按钮或回复也批不了
+    const [perm] = pending();
+    tasks.decideApproval(perm!.id, perm!.version, 'deny');
+    void run.ask(read(join(homedir(), '.ssh', 'id_ed25519')));
+    const [secret] = await until(pending, (p) => p.length === 1, '敏感待审批');
+    const card = escalate('L2', secret!.id);
+    expect(card.buttons).toHaveLength(0);
+    expect(card.lines.join('\n')).toMatch(/涉及敏感路径.*只能拒绝.*到电脑上/);
+    expect(card.lines.join('\n')).not.toMatch(/\.ssh|id_ed25519/);
   });
 });

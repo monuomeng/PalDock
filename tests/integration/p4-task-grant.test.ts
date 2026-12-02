@@ -627,9 +627,9 @@ describe('审批内容和两层结果（AU-06）', () => {
     void run.ask(command('cp .env ../leak.txt', run.request.cwd));
     const [write, cmd, tilde, env] = await until(pending, (p) => p.length === 4, '四条问你');
     expect([tilde, env].map((a) => store.runs.getApproval(a!.id)!.sensitive)).toEqual([1, 1]);
-    // 敏感的不交协调助手（它批不了敏感项）；远程能不能批仍按 2026-11-26 的等级规则：高风险只有 L2 的卡片按钮能「允许一次」
+    // 敏感的不交协调助手（它批不了敏感项），哪个远程审批等级都不能在外部渠道批准（2026-12-02 改）
     expect(store.runs.getApproval(write!.id)).toMatchObject({ routedTo: null, riskLevel: 'high' });
-    expect(['L0', 'L1', 'L2'].map((level) => canApproveRemotely(level as 'L0', store.runs.getApproval(write!.id)!))).toEqual([false, false, true]);
+    expect(['L0', 'L1', 'L2'].map((level) => canApproveRemotely(level as 'L0', store.runs.getApproval(write!.id)!))).toEqual([false, false, false]);
     const card = (id: string) => approvalCard({ approval: store.runs.getApproval(id)!, remoteApprovalLevel: 'L2', workspaceName: 'snake', taskId, taskTitle: '验收贪吃蛇' }, { approve: 'a', deny: 'd' }, null);
     for (const [a, said] of [[write!, '修改敏感路径里的文件'], [cmd!, '运行一条碰到敏感路径']] as const) {
       const approval = store.runs.getApproval(a.id)!;

@@ -8,10 +8,12 @@ const REMOTELY_APPROVABLE: Readonly<Record<RemoteApprovalLevel, ReadonlySet<Risk
 };
 
 /**
- * 外部渠道能否批准这条审批：只看项目的远程审批等级与风险。权限扩展、敏感路径的读取都是高风险，
- * 只有 L2 能远程「允许一次」，L0 / L1 远程只能拒绝（2026-11-26 已定）。拒绝总是允许，不经这里。
+ * 外部渠道能否批准这条审批：按项目的远程审批等级与风险。权限扩展是高风险，只有 L2 能远程「允许一次」，
+ * L0 / L1 远程只能拒绝（2026-11-26 已定）。敏感路径的一律不能远程批准，L2 也一样：外部卡片不显示对象和路径，
+ * 看不到内容就不该在手机上批（2026-12-02 监督线程定，待 Willem 过目）。拒绝总是允许，不经这里。
  */
-export function canApproveRemotely(level: RemoteApprovalLevel, approval: { riskLevel: RiskLevel; kind: ApprovalKind }): boolean {
+export function canApproveRemotely(level: RemoteApprovalLevel, approval: { riskLevel: RiskLevel; kind: ApprovalKind; sensitive?: number; grantOp?: string | null }): boolean {
+  if (approval.sensitive || approval.grantOp === 'read_sensitive') return false;
   return REMOTELY_APPROVABLE[level].has(approval.riskLevel);
 }
 

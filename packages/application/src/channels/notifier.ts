@@ -383,7 +383,9 @@ export class ChannelNotifier {
       : undefined;
     const why = remote
       ? null
-      : `这个项目的远程审批等级是 ${c.remoteApprovalLevel}，${approval.riskLevel === 'high' ? '高风险（含权限扩展、敏感路径的读取）' : '这类'}审批在这里只能拒绝；请到电脑上批，或把项目的远程审批等级调到 ${approval.riskLevel === 'high' ? 'L2' : 'L1 或 L2'}。`;
+      : approval.sensitive || approval.grantOp === 'read_sensitive'
+        ? '涉及敏感路径（凭据、密钥之类），这里看不到对象，只能拒绝；请到电脑上看清楚再批。'
+        : `这个项目的远程审批等级是 ${c.remoteApprovalLevel}，${approval.riskLevel === 'high' ? '高风险（含权限扩展、敏感路径的读取）' : '这类'}审批在这里只能拒绝；请到电脑上批，或把项目的远程审批等级调到 ${approval.riskLevel === 'high' ? 'L2' : 'L1 或 L2'}。`;
     this.deps.send(conversation, approvalCard(c, buttons, why), approvalSubject(approval.id));
   }
 
