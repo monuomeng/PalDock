@@ -87,6 +87,8 @@ const SQL = {
       FROM wakes WHERE session_id = ?1 AND trigger = 'task_event' AND started_at >= ?2
        AND (?3 IS NULL OR substr(summary, 1, length(?3)) <> ?3)`,
   doneWakes: `SELECT count(*) AS n FROM wakes WHERE session_id = ? AND status = 'done'`,
+  // wakes_by_run
+  eventWakeKeysOfRun: `SELECT dedupe_key AS key FROM wakes WHERE run_id = ? AND trigger = 'task_event'`,
   listWakes: `SELECT ${COLUMNS.wake()} FROM wakes WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
   requeueRunning: `
     UPDATE wakes SET status = 'pending', note = ?, run_id = NULL WHERE status = 'running'
@@ -259,6 +261,10 @@ export class CoordinatorRepository implements CoordinatorStorePort {
 
   dropTaskWakes(taskId: string, note: string): PersistentEvent[] {
     return this.db.all<WakeRecord>(SQL.dropTaskWakes, taskId, note.slice(0, 500), this.clock.iso()).map((record) => this.wakeEvent(record));
+  }
+
+  eventWakeKeysOfRun(runId: string): string[] {
+    return this.db.all<{ key: string }>(SQL.eventWakeKeysOfRun, runId).map((r) => r.key);
   }
 
   countRequest(wakeId: number): number {

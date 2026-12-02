@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ChannelNotifier, CoordinatorService, McpGateway, PlanService, RunSupervisor, TaskGraphScheduler } from '@paldock/application';
+import { ChannelNotifier, claimMismatch, CoordinatorService, McpGateway, PlanService, RunSupervisor, TaskGraphScheduler } from '@paldock/application';
 import type { Card, ChannelAddress, MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
 import { P2_DEFAULTS } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -300,6 +300,33 @@ describe('协调助手主会话', () => {
     ]);
     woke.call('notify_user', { message: '开发子任务编译失败，要我换个执行器重试吗？', question: true });
     woke.reply('已问用户');
+    await waitIdle();
+  });
+
+  it('AU-00：任务事件之后协调助手说「完成了」而记录不是：宿主按记录说一句，原话标「与记录不符」放在后面；带「部分 / 还在」的不拦', async () => {
+    await setup();
+    say('开始');
+    const first = await nthRun(1);
+    const { planId } = await first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [node] }) as { planId: string };
+    first.reply('计划已提');
+    await waitIdle();
+    await plans.confirm(planId, store.plans.getPlan(planId)!.version);
+    (await nthRun(2)).fail('编译不过');
+    const woke = await nthRun(3);
+    woke.reply('「记住我」已经完成了，可以去看看。');
+    await waitIdle();
+    const tail = store.coordinator.recentMessages(session.sessionId, 3).slice(-2);
+    expect(tail).toEqual([
+      expect.objectContaining({ role: 'system', source: 'paldock', body: expect.stringMatching(/^PalDock 核对记录：任务「记住我」现在是「(阻塞|执行中)」，不是已完成/) }),
+      expect.objectContaining({ role: 'assistant', source: 'mismatch', body: '「记住我」已经完成了，可以去看看。' }),
+    ]);
+
+    // 不是任务事件唤醒的（你问的）、带限定的说法：照常存
+    expect(claimMismatch(store, woke.request.runId, '部分完成，还在跑测试')).toBeUndefined();
+    say('现在怎样');
+    const asked = await nthRun(4);
+    expect(claimMismatch(store, asked.request.runId, '已经完成了')).toBeUndefined();
+    asked.reply('好的');
     await waitIdle();
   });
 

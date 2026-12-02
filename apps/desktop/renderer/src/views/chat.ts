@@ -242,6 +242,10 @@ function withReply(view: HTMLElement, m: MessageRecord, open: ReadonlyMap<number
 }
 
 function messageView(m: MessageRecord): HTMLElement {
+  // 协调助手和记录不符的说法（AU-00）：折叠在 PalDock 按记录说的那句下面
+  if (m.source === 'mismatch') {
+    return h('details', { class: 'message message-mismatch' }, h('summary', { class: 'hint' }, `协调助手原话（与记录不符） · ${time(m.createdAt)}`), h('pre', {}, ...richBlocks(m.body)));
+  }
   return h(
     'div',
     { class: `message message-${m.role}` },

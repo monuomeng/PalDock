@@ -272,6 +272,8 @@ export interface CoordinatorStorePort {
   countRequest(wakeId: number): number;
   /** 叫停的任务还没开始的任务事件唤醒标为 dropped（P4-21）。 */
   dropTaskWakes(taskId: string, note: string): PersistentEvent[];
+  /** 这次协调助手 Run 处理的任务事件唤醒的去重键（AU-00 核对它的说法用）。 */
+  eventWakeKeysOfRun(runId: string): string[];
   /** 一天内跑过的任务事件唤醒（频率限制用）；excludePrefix 开头的（进度唤醒）不算。 */
   eventWakesSince(sessionId: string, sinceIso: string, excludePrefix?: string): { count: number; lastStartedAt: string | null };
   doneWakes(sessionId: string): number;

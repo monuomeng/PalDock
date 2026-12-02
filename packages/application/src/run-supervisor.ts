@@ -104,6 +104,8 @@ import { moveSubtask, settleTask } from './transitions.js';
 import { errorText as sharedErrorText } from './util.js';
 import { landingSession } from './landing-session.js';
 import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type ProcessOps } from './exit-check.js';
+import { HOST_SOURCE } from './stop-service.js';
+import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 
 export type Limits = typeof P1_DEFAULTS;
 
@@ -1338,7 +1340,21 @@ export class RunSupervisor {
     }
     const text = live.output;
     live.output = '';
-    this.publish(this.deps.store.messages.append(live.run.sessionId, 'assistant', text, live.run.id, null, null, live.role).events);
+    this.appendReply(live, live.run.sessionId, text);
+  }
+
+  /**
+   * 存一段回复。协调助手在任务事件之后说「完成 / 成功」而记录对不上（AU-00）：先存宿主按记录说的一句，
+   * 原话标成「与记录不符」存在后面（桌面折叠显示，渠道不转发）。
+   */
+  private appendReply(live: LiveRun, sessionId: string, text: string): void {
+    const { store } = this.deps;
+    const host = live.mode === 'conversation' ? claimMismatch(store, live.run.id, text) : undefined;
+    if (!host) return this.publish(store.messages.append(sessionId, 'assistant', text, live.run.id, null, null, live.role).events);
+    this.publish([
+      ...store.messages.append(sessionId, 'system', host, live.run.id, null, HOST_SOURCE, 'paldock').events,
+      ...store.messages.append(sessionId, 'assistant', text, live.run.id, null, MISMATCH_SOURCE, live.role).events,
+    ]);
   }
 
   /** 这次 Run 在会话里发过和 text 几乎一样的通知（编号问题或普通通知）。 */
@@ -1519,7 +1535,7 @@ export class RunSupervisor {
     }
     // 主会话：回复就是消息（流式输出已在上面合并；执行器只给了最终回复时补记一条），唤醒循环按 Run 结束的事件收尾
     if (live.mode === 'conversation') {
-      if (!live.spoke && !live.quiet && finalMessage && live.run.sessionId && !this.repeatsNotice(live.run.sessionId, live.run.id, finalMessage)) this.publish(store.messages.append(live.run.sessionId, 'assistant', finalMessage, live.run.id, null, null, live.role).events);
+      if (!live.spoke && !live.quiet && finalMessage && live.run.sessionId && !this.repeatsNotice(live.run.sessionId, live.run.id, finalMessage)) this.appendReply(live, live.run.sessionId, finalMessage);
       return this.release(live);
     }
     const result = await this.collectEvidence(live, finalMessage).catch((error) => ({

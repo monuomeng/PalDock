@@ -20,6 +20,7 @@ import { P1_DEFAULTS } from '@paldock/domain';
 import type { ApprovalConversation } from '../approval-conversation.js';
 import { questionCard, questionClosedCard } from './cards.js';
 import { HOST_SOURCE } from '../stop-service.js';
+import { MISMATCH_SOURCE } from '../claim-check.js';
 import { PREFLIGHT_CHOICES } from '../plan-service.js';
 import { modeOf } from '../project-policy.js';
 import { QUESTION_REPLY_TTL_MS } from './cards.js';
@@ -151,8 +152,8 @@ export class ChannelNotifier {
     const conversation = this.channels.conversationOfMainSession(sessionId);
     const message = conversation && this.deps.store.messages.get(messageId);
     if (!conversation || !message || !this.reachable(conversation)) return;
-    // 宿主的消息只转发写给你的那些（停止任务的说明等，source 为 paldock）
-    if (message.role === 'system' && message.source !== HOST_SOURCE) return;
+    // 宿主的消息只转发写给你的那些（停止任务的说明等，source 为 paldock）；协调助手和记录不符的原话不转发（宿主那句已经发了）
+    if ((message.role === 'system' && message.source !== HOST_SOURCE) || message.source === MISMATCH_SOURCE) return;
     // 「Qn 测试助手请示…」这类问题消息：问题卡片已经发过去了（onNoticeCreated），不再发一条一样的
     const asked = message.role === 'system' ? /^Q(\d+) /.exec(message.body) : null;
     if (asked && this.deps.store.coordinator.getNotice(Number(asked[1]))?.sessionId === sessionId) return;
