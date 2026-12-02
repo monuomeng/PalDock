@@ -37,6 +37,7 @@ export function createHandlers(
     'task.members': ({ taskId }) => tasks.members(taskId),
     'task.renameMember': ({ memberId, name }) => tasks.renameMember(memberId, name),
     'member.profile': ({ taskId, memberId, runId }) => tasks.memberProfile(taskId, memberId, runId),
+    'usage.report': (query) => tasks.usageReport(query),
     'chat.sessions': ({ workspaceId }) => coordinator.sessions(workspaceId),
     'chat.overview': ({ includeArchived }) => coordinator.overview(includeArchived ?? false),
     'chat.rename': ({ sessionId, title }) => coordinator.renameSession(sessionId, title),

@@ -27,6 +27,8 @@ import {
   type TaskRecord,
   type TaskSummary,
   type WorkspaceRecord,
+  type UsageQuery,
+  type UsageReport,
 } from '@paldock/contracts';
 import { deriveScope, enforcementGaps, subtaskMachine, taskMachine } from '@paldock/domain';
 import { isInside } from '@paldock/platform';
@@ -41,6 +43,7 @@ import { requireSubtask, settleTask } from './transitions.js';
 import { allowForTask } from './grant-exceptions.js';
 import { teamTimeline, type DeliveryState, type TimelineSources, type TimelineUnit } from './team-timeline.js';
 import { memberProfile } from './member-profile.js';
+import { usageReport } from './usage-report.js';
 import { membersOf, memberViews, withMembers } from './members.js';
 import { recordFormRequirement } from './requirements.js';
 import { canShareTask, modeOf, sharedOverride } from './project-policy.js';
@@ -311,6 +314,11 @@ export class TaskService {
   /** 任务群成员和各自现在的状态（AU-04）；没有团队动态的（还没开工、对话任务）为空。 */
   members(taskId: string): TaskMemberView[] {
     return membersOf(this.getTask(taskId));
+  }
+
+  /** 用量（AU-11）：按时间范围、一个维度拆分，可按模型筛选。只读，只走桌面。 */
+  usageReport(query: UsageQuery): UsageReport {
+    return usageReport(this.store, query, (role) => roleName(this.store, role));
   }
 
   /** 成员资料（AU-05）：不给 runId 是现在的资料，给了是那次 Run 的资料。只走桌面。 */

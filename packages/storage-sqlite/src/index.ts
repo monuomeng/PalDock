@@ -3,6 +3,7 @@ import { DispatchRepository } from './dispatch-repository.js';
 import { RequirementRepository } from './requirement-repository.js';
 import { LaunchRepository } from './launch-repository.js';
 import { MemberRepository } from './member-repository.js';
+import { UsageRepository } from './usage-repository.js';
 import { ReceiptRepository } from './receipt-repository.js';
 import { GrantRepository } from './grant-repository.js';
 import { join } from 'node:path';
@@ -84,6 +85,7 @@ export interface Store extends StorePort {
   launches: LaunchRepository;
   members: MemberRepository;
   receipts: ReceiptRepository;
+  usage: UsageRepository;
   migration: MigrateResult;
   /** 中断所有未结束的工作（启动恢复、正常退出前）。 */
   interruptActiveWork(reason: string): RecoveryReport;
@@ -133,6 +135,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     launches: new LaunchRepository(db, clock),
     members: new MemberRepository(db, events, clock),
     receipts: new ReceiptRepository(db, clock),
+    usage: new UsageRepository(db),
     migration,
     interruptActiveWork: (reason) => interruptActiveWork(db, events, clock, reason),
     recordRecovery: ({ kind, targetId, outcome, detail }) =>

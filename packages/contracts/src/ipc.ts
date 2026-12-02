@@ -12,6 +12,7 @@ import { CheckCommand, type AgentOverrideRecord, type AgentSettings, type Attent
 import type { ConversationDetail, MainSessionRecord, SessionOverview } from './conversations.js';
 import type { RunLaunchRecord } from './run-launches.js';
 import type { MemberProfile, TaskMemberView } from './members.js';
+import { UsageDimension, type UsageReport } from './usage.js';
 import type { FocusView } from './focus.js';
 import type { ModelOption } from './runtime.js';
 import type { AutoDecisionRecord, RecoveryItem } from './plans.js';
@@ -63,6 +64,10 @@ export const CommandArgs = {
   'task.renameMember': z.object({ memberId: Id, name: z.string().trim().max(40).nullable() }),
   /** 成员资料（AU-05）：点成员不带 runId（现在的资料）；点历史发言带那条发言的 runId（那次 Run 的资料）。 */
   'member.profile': z.object({ taskId: Id, memberId: Id, runId: Id.nullish() }),
+  /** 用量（AU-11）：[from, to) 内开始的 Run，按 by 拆分；model 给了就只看这个模型（null = 执行器默认且没回报模型的）。 */
+  'usage.report': z
+    .object({ from: z.iso.datetime(), to: z.iso.datetime(), by: UsageDimension, model: z.string().trim().min(1).max(200).nullable().optional() })
+    .refine((v) => Date.parse(v.from) < Date.parse(v.to), { message: '开始时间要早于结束时间' }),
   /** 合入集成分支冲突的节点交回开发助手：把集成分支最新提交合进节点 worktree（留冲突标记），回原会话处理。 */
   'merge.redo': z.object({ subtaskId: Id, expectedVersion: Version }),
   /** 项目的协调助手主会话；还没有时建一个默认的。 */
@@ -271,6 +276,7 @@ export interface CommandResults {
   'task.members': TaskMemberView[];
   'task.renameMember': void;
   'member.profile': MemberProfile;
+  'usage.report': UsageReport;
   'merge.redo': void;
   'chat.sessions': MainSessionRecord[];
   'chat.overview': SessionOverview[];
