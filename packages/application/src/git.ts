@@ -27,9 +27,32 @@ export class GitError extends Error {
     readonly command: string,
     readonly stderr: string,
   ) {
-    super(`git ${command} 失败：${stderr.split('\n')[0]}`);
+    super(`git ${command} 失败：${gitReason(stderr)}`);
     this.name = 'GitError';
   }
+}
+
+/**
+ * git 报错里真正的原因：优先取 fatal: / error: 开头的那行（git worktree add 的第一行是「Preparing worktree」这种提示），
+ * 没有时取最后一行非空的。
+ */
+export function gitReason(stderr: string): string {
+  const lines = stderr.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return lines.find((l) => /^(?:fatal|error):/.test(l)) ?? lines.at(-1) ?? '';
+}
+
+/**
+ * 同一个仓库里改工作树登记的 git 命令（worktree add / remove / prune）一个一个来：并行的节点同时开工时，
+ * 并发的 worktree add 偶发失败（macOS CI，2026-12-02）。只串行建和删，建好之后各节点照样并行干活。
+ */
+const worktreeQueues = new Map<string, Promise<unknown>>();
+export function withWorktreeLock<T>(repo: string, job: () => Promise<T>): Promise<T> {
+  const key = resolve(repo);
+  const run = (worktreeQueues.get(key) ?? Promise.resolve()).then(job, job);
+  const tail = run.catch(() => {});
+  worktreeQueues.set(key, tail);
+  void tail.then(() => worktreeQueues.get(key) === tail && worktreeQueues.delete(key));
+  return run;
 }
 
 /** 项目目录必须是 git 仓库的根目录（不接受子目录，避免 worktree 位置混乱）。 */
@@ -49,7 +72,11 @@ export const branchCommit = (repo: string, branch: string) => resolveCommit(repo
  * 在 base 提交上新建分支并检出到 worktreePath，返回分支实际的起点。可重入：上次已建好分支
  * （例如建完 worktree 后、记录入库前进程退出）时复用该分支，起点取它与 base 的分叉点。
  */
-export async function addWorktree(repo: string, worktreePath: string, branch: string, base: string): Promise<string> {
+export function addWorktree(repo: string, worktreePath: string, branch: string, base: string): Promise<string> {
+  return withWorktreeLock(repo, () => addWorktreeNow(repo, worktreePath, branch, base));
+}
+
+async function addWorktreeNow(repo: string, worktreePath: string, branch: string, base: string): Promise<string> {
   const exists = await git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(() => true, () => false);
   if (!exists) {
     await git(repo, ['worktree', 'add', '-b', branch, worktreePath, base]);
@@ -120,7 +147,11 @@ export async function mergeNoCommit(worktree: string, commit: string): Promise<s
  * 删掉临时 worktree。Windows 上刚结束的进程（检查命令、杀毒扫描）可能还占着文件，`worktree remove` 偶尔失败：
  * 重试几次，仍不行就直接删目录再 `worktree prune`。
  */
-export async function removeWorktree(repo: string, path: string): Promise<void> {
+export function removeWorktree(repo: string, path: string): Promise<void> {
+  return withWorktreeLock(repo, () => removeWorktreeNow(repo, path));
+}
+
+async function removeWorktreeNow(repo: string, path: string): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await git(repo, ['worktree', 'remove', '--force', path]);

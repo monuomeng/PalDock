@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { CodedError, type CheckCommand, type GateDecision, type PersistentEvent, type StorePort, type SubtaskRecord, type TaskRecord } from '@paldock/contracts';
 import { P1_DEFAULTS, taskKey } from '@paldock/domain';
 import { runCheck } from './check-runner.js';
-import { addWorktree, branchCommit, git, headCommit, mergeInto, mergeNoCommit, removeWorktree } from './git.js';
+import { addWorktree, branchCommit, git, headCommit, mergeInto, mergeNoCommit, removeWorktree, withWorktreeLock } from './git.js';
 import { mergeRedoPrompt } from './prompts.js';
 import type { RunPlan } from './run-supervisor.js';
 import { nodeTitle } from './task-graph-scheduler.js';
@@ -195,7 +195,7 @@ export class IntegrationService {
     const temp = join(this.deps.dataRoot, 'merges', op.id);
     mkdirSync(join(this.deps.dataRoot, 'merges'), { recursive: true });
     await this.deps.checkpoint?.('started');
-    await git(repo, ['worktree', 'add', '--detach', temp, oldHead]);
+    await withWorktreeLock(repo, () => git(repo, ['worktree', 'add', '--detach', temp, oldHead]));
     try {
       const merged = await mergeInto(temp, source, `paldock: 合入「${title}」`);
       if (!merged.ok) {

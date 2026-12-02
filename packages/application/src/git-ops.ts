@@ -14,7 +14,7 @@ import {
 } from '@paldock/contracts';
 import { classifyHunk, hunkFromPatch, joinHunks, type DiffHunk } from '@paldock/domain';
 import { attributeHunks, LITERAL } from './attribution.js';
-import { branchAndHead, git, gitInput, indexTree, snapshotTree, treeChangedFiles } from './git.js';
+import { branchAndHead, git, gitInput, withWorktreeLock, indexTree, snapshotTree, treeChangedFiles } from './git.js';
 import { errorText } from './util.js';
 import { landingSession } from './landing-session.js';
 import { modeOf } from './project-policy.js';
@@ -388,7 +388,7 @@ export class GitOpsService {
     }
     // 目标不是当前分支：在临时 worktree 里合并，成功后推进目标分支（旧值核对）
     const temp = join(this.scratch(), `merge-${randomUUID()}`);
-    await git(repo, ['worktree', 'add', '--detach', temp, request.targetSha]);
+    await withWorktreeLock(repo, () => git(repo, ['worktree', 'add', '--detach', temp, request.targetSha]));
     try {
       const ok = await git(temp, ['merge', '--no-edit', '-m', message, request.sourceSha], 300_000).then(() => true, () => false);
       if (!ok) {
@@ -400,7 +400,7 @@ export class GitOpsService {
       await git(repo, ['update-ref', `refs/heads/${request.target}`, merged, request.targetSha]);
       return { status: 'done' as const, detail: `已把 ${request.source}@${request.sourceSha.slice(0, 10)} 合进 ${request.target}（${merged.slice(0, 10)}）` };
     } finally {
-      await git(repo, ['worktree', 'remove', '--force', temp]).catch(() => rmSync(temp, { recursive: true, force: true }));
+      await withWorktreeLock(repo, () => git(repo, ['worktree', 'remove', '--force', temp])).catch(() => rmSync(temp, { recursive: true, force: true }));
     }
   }
 
