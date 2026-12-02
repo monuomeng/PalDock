@@ -317,6 +317,9 @@ describe('P3 验收闸门与审阅', () => {
     expect(runCount('审阅:实现')).toBe(0);
     expect(gateEvents(dev.id)).toEqual(['check:human']);
     expect(store.attention.list()).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'review', taskId })]));
+    // 团队动态里看得到被拒的那一步（以前只看到「没有文件改动」的交付）
+    const entries = tasks.getTask(taskId).plan!.timeline!.entries;
+    expect(entries.find((e) => e.kind === 'auto' && e.text.startsWith('拒绝了：要动同仓库'))?.text).toContain('tree.cjs');
   });
 
   it('2026-12-02：审阅意见说要权限 / 配置 / 你来定时，不重做，交给人', async () => {

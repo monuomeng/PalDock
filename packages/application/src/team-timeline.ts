@@ -28,6 +28,8 @@ const DISPATCHED_BY: Record<DispatchRecord['origin'], string> = { coordinator: C
 const DENY_TEXT: Record<string, string> = {
   'deny:git_write': '拦下改仓库状态的 git 命令（提交、推送、合并要你在对话里指挥）',
   'deny:readonly': '拦下写文件：这个角色只读',
+  // 2026-12-02 第 2 组实测：被拒的那一步团队动态里看不到，只看到「没有文件改动」的交付
+  'deny:protected_path': '拒绝了：要动同仓库的主工作区、其他工作树或 git 管理数据，只能经你确认后由 PalDock 处理',
 };
 /** 日常放行：宿主按授权直接放行的改项目文件、跑命令和测试、读项目文件，只计数（可带审批严格度后缀）；联网、装依赖等其余放行逐条列。 */
 const ROUTINE = /^allow:(?:write_in_worktree|run_command_in_worktree|run_tests|read|read_own_output|grant:(?:read|write|run_commands))(?::[a-z_]+)?$/;
