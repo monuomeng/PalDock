@@ -407,6 +407,8 @@ describe('AU-00：完成判定', () => {
     await until(() => node(taskId, 'dev').gateStage, (s) => s === 'human', '交给人');
     expect(node(taskId, 'dev').statusReason).toBe(GOAL_MISSING);
     expect(runCount('审阅:实现')).toBe(0);
+    // 任务列表看得出在等你：卡住 1 个
+    expect(store.tasks.listTasks(10).find((t) => t.task.id === taskId)).toMatchObject({ waitingUnmet: 0, waitingStuck: 1 });
     expect(tasks.getTask(taskId).task.status).not.toBe('succeeded');
   });
 
@@ -448,6 +450,7 @@ describe('AU-00：完成判定', () => {
     expect(events.find((e) => e.type === 'gate.decided' && e.payload.outcome === 'human')?.payload).toMatchObject({ kind: 'unmet' });
     expect(node(taskId, 'docs').status).toBe('waiting_dependency');
     expect(tasks.getTask(taskId).plan!.nodes[0]!.actions).toMatchObject({ review: true, abandon: true });
+    expect(store.tasks.listTasks(10).find((t) => t.task.id === taskId)).toMatchObject({ waitingUnmet: 1, waitingStuck: 0 });
 
     const dev = node(taskId, 'dev');
     await tasks.decideReview(dev.id, dev.version, 'accept', '先这样');
@@ -459,7 +462,7 @@ describe('AU-00：完成判定', () => {
     submitReview(runtime.latest('审阅:写文档'), 'accept');
     runtime.latest('审阅:写文档').succeed();
     await until(() => store.tasks.getTask(taskId)!.status, (s) => s === 'succeeded', '任务结束');
-    expect(store.tasks.listTasks(10).find((t) => t.task.id === taskId)).toMatchObject({ unmetClosed: 1 });
+    expect(store.tasks.listTasks(10).find((t) => t.task.id === taskId)).toMatchObject({ unmetClosed: 1, waitingUnmet: 0, waitingStuck: 0 });
   });
 
   it('放弃未达成的节点：按失败处理，下游阻塞，任务不算完成；检查没过的节点是「卡住」，你让它重做后结局清空', async () => {

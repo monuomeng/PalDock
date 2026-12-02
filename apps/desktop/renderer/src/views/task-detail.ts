@@ -1,7 +1,7 @@
-import type { ApprovalRecord, PlanDetail, PlanNodeView, RunDetail, SubtaskRecord, TaskDetail } from '@paldock/contracts';
+import type { ApprovalRecord, PlanDetail, PlanNodeView, RunDetail, SubtaskRecord, TaskDetail, TaskRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { codeBlock, h, maskSecrets, richBlocks, type Child } from '../dom.js';
-import { APPROVAL_LABEL, CHECK_LABEL, RISK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, isUnmetClosed, outsideWritesText, checkCommandText, duration, time, taskLabel } from '../format.js';
+import { APPROVAL_LABEL, CHECK_LABEL, RISK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, isUnmetClosed, outsideWritesText, checkCommandText, duration, time, taskLabel, statusClass, waitingText } from '../format.js';
 import { liveText } from '../live-output.js';
 import { approvalView } from './approval-card.js';
 import { planView, type Act } from './plan-view.js';
@@ -86,7 +86,7 @@ function planTaskView(detail: TaskDetail, error: HTMLElement, act: Act): Rendere
     h(
       'dl',
       { class: 'facts' },
-      ...fact('状态', h('span', { class: `status status-${task.status}` }, taskLabel(task.status, plan?.nodes.filter((n) => n.subtask && isUnmetClosed(n.subtask)).length ?? 0))),
+      ...fact('状态', planTaskStatus(task.status, plan?.nodes.flatMap((n) => (n.subtask ? [n.subtask] : [])) ?? [])),
       ...fact('项目', workspace.rootPath),
       ...(task.integrationBranch ? fact('集成分支', task.integrationBranch) : []),
       ...(task.integrationWorktree ? fact('集成 worktree', task.integrationWorktree) : []),
@@ -114,6 +114,16 @@ function planTaskView(detail: TaskDetail, error: HTMLElement, act: Act): Rendere
   // 节点的 Run 也算：叫停后的退出核实（run.exit_checked）要刷新「正在停止 / 待核实」
   const ids = new Set([task.id, ...(plan ? [plan.plan.id, ...plan.nodes.flatMap((n) => (n.subtask ? [n.subtask.id, ...n.runs.map((r) => r.run.id)] : []))] : [])]);
   return { element, ids };
+}
+
+/** 按计划拆分的任务的状态：有节点交给你时写在等你什么，有关掉的未达成节点时不写「已完成」（AU-00）。 */
+function planTaskStatus(status: TaskRecord['status'], subtasks: SubtaskRecord[]): HTMLElement {
+  const human = subtasks.filter((s) => s.status === 'review' && s.gateStage === 'human');
+  const waiting = { unmet: human.filter((s) => s.outcome === 'unmet').length, stuck: human.filter((s) => s.outcome !== 'unmet').length };
+  const closed = subtasks.filter(isUnmetClosed).length;
+  const label = taskLabel(status, closed, waiting);
+  const cls = waitingText(waiting) ? 'status status-review' : statusClass(status, status === 'succeeded' && closed > 0);
+  return h('span', { class: cls }, label);
 }
 
 export interface RenderedDetail {

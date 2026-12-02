@@ -1,7 +1,7 @@
 import type { PlanDetail, PlanNodeView, PlanPreflightRecord, PlanRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, scrollTable } from '../dom.js';
-import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, PREFLIGHT_PROBLEM, RUN_LABEL, SHARED_OVERRIDE, VIA_LABEL, bindingText, nodeLabel, outsideWritesText, duration, time } from '../format.js';
+import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, PREFLIGHT_PROBLEM, RUN_LABEL, SHARED_OVERRIDE, VIA_LABEL, bindingText, isUnmetClosed, nodeLabel, statusClass, outsideWritesText, duration, time } from '../format.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
 
@@ -237,7 +237,7 @@ function editControls(view: PlanNodeView, plan: PlanDetail['plan'], act: Act): H
 function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, depth: number, editable: PlanDetail['plan'] | null): HTMLElement {
   const { node, subtask, actions: allowed, gate, merge } = view;
   const deps = node.dependsOn.map((k) => titles.get(k) ?? k).join('、') || '—';
-  const status = subtask ? h('span', { class: `status status-${subtask.status}` }, nodeLabel(subtask)) : '未开始';
+  const status = subtask ? h('span', { class: statusClass(subtask.status, isUnmetClosed(subtask)) }, nodeLabel(subtask)) : '未开始';
   const decide = (decision: 'accept' | 'rework', note?: string) =>
     act(() => call('review.decide', { subtaskId: subtask!.id, expectedVersion: subtask!.version, decision, ...(note ? { note } : {}) }));
   const note = h('input', { type: 'text', 'data-keep': `rework-${subtask?.id ?? node.key}`, placeholder: '退回理由', 'aria-label': `${node.title} 的退回理由` }) as HTMLInputElement;

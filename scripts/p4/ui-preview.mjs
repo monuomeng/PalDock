@@ -166,7 +166,7 @@ const taskList = [
   { task: task('task2', '托盘与生命周期', 'queued', 10), subtaskStatus: 'queued', latestRunStatus: null, lastActivityAt: at(10) },
   { task: task('task3', '打包 0.3.8', 'succeeded', 60, 'c1'), subtaskStatus: 'succeeded', latestRunStatus: 'succeeded', lastActivityAt: at(49) },
   // AU-00：有节点未达成、等你决定的任务；你接受了未达成的节点后结束的任务
-  { task: task('task-au00', '让 tree.cjs 一直运行', 'review', 20), subtaskStatus: 'review', latestRunStatus: 'succeeded', lastActivityAt: at(6), unmetClosed: 0 },
+  { task: task('task-au00', '让 tree.cjs 一直运行', 'review', 20), subtaskStatus: 'review', latestRunStatus: 'succeeded', lastActivityAt: at(6), unmetClosed: 0, waitingUnmet: 1, waitingStuck: 1 },
   { task: task('task-closed', '整理 tree.cjs 的运行说明', 'succeeded', 90), subtaskStatus: 'succeeded', latestRunStatus: 'succeeded', lastActivityAt: at(80), unmetClosed: 1 },
 ];
 // AU-00：节点「未达成，等你决定」「卡住，等你处理」「未达成，已由你关闭」；任务改用了共享当前分支；验收依据 v1（含截断）

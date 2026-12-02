@@ -286,6 +286,9 @@ export interface TaskSummary {
   lastActivityAt: string;
   /** 「未达成、已由你关闭」的节点数（AU-00）：大于 0 时任务不显示「已完成」。 */
   unmetClosed: number;
+  /** 交给你、在等你的节点（AU-00）：未达成的几个、卡住的几个。 */
+  waitingUnmet: number;
+  waitingStuck: number;
 }
 
 export interface RunDetail {

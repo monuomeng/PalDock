@@ -302,6 +302,8 @@ details.run, .plan-nodes { border-radius: var(--radius); }
 .status-blocked, .status-failed, .status-unconfirmed, .status-interrupted { color: var(--danger); }
 .status-review, .status-waiting_approval { color: var(--warn-fg); }
 .status-succeeded { color: var(--ok); }
+/* 未达成、已由你关闭（AU-00）：中性色 */
+.status-closed { color: var(--muted); }
 
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 8px 0; }
 .facts dt { color: var(--muted); }
