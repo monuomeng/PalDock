@@ -143,7 +143,7 @@ function hostEntries(audit: readonly AuditEntry[], worker: string, runId: string
     else if (e.result.startsWith('allow:') && !ROUTINE.test(e.result)) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `按授权放行（${e.result.slice('allow:'.length)}）：${e.target ?? ''}`, ref: runId });
     else if (DENY_TEXT[e.result]) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${DENY_TEXT[e.result]}：${e.target ?? ''}`, ref: runId });
     else if (e.result === 'deny:cancelled') out.push({ at: e.at, kind: 'stop', from: HOST, to: worker, text: `任务已叫停，拒绝了新的请求：${e.target ?? ''}`, ref: runId });
-    else if (e.result.startsWith('stop:requested')) out.push({ at: e.at, kind: 'stop', from: YOU, to: worker, text: e.result.endsWith(':starting') ? '叫停：执行器还在启动，不再启动它' : '叫停：已撤销待批，正在中断执行', ref: runId });
+    else if (e.result.startsWith('stop:requested')) out.push({ at: e.at, kind: 'stop', from: YOU, to: worker, text: e.result.endsWith(':starting') ? '叫停：执行器还在启动，不再启动它' : '叫停：正在中断执行（还在等的审批一并撤销，撤销了哪些见审批记录）', ref: runId });
   }
   return out;
 }

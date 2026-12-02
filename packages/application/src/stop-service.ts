@@ -112,7 +112,7 @@ export class StopService {
     const session = this.deps.store.coordinator.getMainSession(sessionId);
     if (session && isSolo(this.deps.store, session.workspaceId) && this.deps.supervisor.isActive(session.subtaskId)) {
       this.deps.supervisor.cancel(session.subtaskId);
-      this.say(sessionId, '正在停止这一轮：已撤销待批，正在中断执行。');
+      this.say(sessionId, '正在停止这一轮：正在中断执行，还在等的审批一并撤销。');
       return { handled: true, note: '宿主：中断单人模式这一轮' };
     }
     // 没有可停的任务（2026-11-27 实测：协调助手先问了函数名、还没提计划时说「结束这个任务」）：宿主直接说清楚，

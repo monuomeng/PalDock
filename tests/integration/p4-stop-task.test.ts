@@ -463,6 +463,8 @@ describe('停止任务', () => {
     const entries = tasks.getTask(taskId).plan!.timeline!.entries;
     expect(entries.find((e) => e.kind === 'decision' && e.ref === pendingApproval!.id)).toMatchObject({ from: 'PalDock', text: expect.stringContaining('撤销了') });
     expect(entries.filter((e) => e.kind === 'stop').map((e) => e.text)).toEqual(expect.arrayContaining([expect.stringMatching(/^任务已叫停，拒绝了新的请求/), expect.stringMatching(/^已停止这次执行/)]));
+    // 叫停那一条不说「已撤销待批」（没有待批时和对话里「没有待批项」矛盾，2026-12-02 核对）；撤销了哪些看审批记录
+    expect(entries.find((e) => e.kind === 'stop' && e.from === '你')?.text).toBe('叫停：正在中断执行（还在等的审批一并撤销，撤销了哪些见审批记录）');
   });
 
   it('执行器还在启动时叫停：起来后立即中断、不再干活，任务取消，团队动态记下叫停时点', async () => {
