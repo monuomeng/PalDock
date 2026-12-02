@@ -152,9 +152,11 @@ export function confirmCreateCard(workspace: WorkspaceRecord, goal: string, conf
 }
 
 /** 列表里的一行：编号（当前任务加标记）、状态、[多久之前]、目标摘要。 */
-function taskLine({ task, subtaskStatus, lastActivityAt }: TaskSummary, currentId: string | null, now?: Date): string {
+function taskLine({ task, subtaskStatus, lastActivityAt, unmetClosed }: TaskSummary, currentId: string | null, now?: Date): string {
   const when = now ? ` · ${ago(lastActivityAt, now)}` : '';
-  return `#${taskRef(task.id)}${task.id === currentId ? '（当前）' : ''} ${SUBTASK_LABEL[subtaskStatus]}${when} · ${clip(task.title, 40)}`;
+  // 有「未达成、已由你关闭」的节点时不写「已完成」（AU-00）
+  const status = subtaskStatus === 'succeeded' && unmetClosed > 0 ? '未达成，已由你关闭' : SUBTASK_LABEL[subtaskStatus];
+  return `#${taskRef(task.id)}${task.id === currentId ? '（当前）' : ''} ${status}${when} · ${clip(task.title, 40)}`;
 }
 
 export function tasksCard(tasks: TaskSummary[], currentId: string | null): Card {

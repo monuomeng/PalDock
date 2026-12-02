@@ -85,6 +85,8 @@ export interface TaskRecord {
   updatedAt: string;
 }
 
+export type SubtaskOutcome = 'unmet' | 'stuck';
+
 export interface SubtaskRecord {
   id: string;
   taskId: string;
@@ -102,6 +104,11 @@ export interface SubtaskRecord {
   nodeKey: string | null;
   /** 计划节点在 review 内的闸门阶段（见 GateStage）。 */
   gateStage: GateStage | null;
+  /**
+   * 交给你的节点是哪种结局（AU-00）：unmet 如实报告没做到；stuck 卡住（检查没过、被拒、冲突、没报结果等）。
+   * 你接受后节点成功但仍保留 unmet，界面写「未达成，已由你关闭」；重新做时清空。
+   */
+  outcome: SubtaskOutcome | null;
   /** 节点 worktree 跑过准备命令的时间。 */
   preparedAt: string | null;
   version: number;
@@ -274,6 +281,8 @@ export interface TaskSummary {
   latestRunStatus: RunStatus | null;
   /** 子任务最后一次变化的时间（开始、待命、继续、结束等）。 */
   lastActivityAt: string;
+  /** 「未达成、已由你关闭」的节点数（AU-00）：大于 0 时任务不显示「已完成」。 */
+  unmetClosed: number;
 }
 
 export interface RunDetail {

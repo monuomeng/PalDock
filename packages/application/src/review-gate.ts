@@ -82,7 +82,7 @@ export class ReviewGate {
     });
     switch (decision.outcome) {
       case 'human':
-        return this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'check', outcome: 'human', runId, reason: decision.reason }).events);
+        return this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'check', outcome: 'human', runId, reason: decision.reason, kind: decision.kind }).events);
       case 'passed':
         this.recordDecision(task, subtask, 'skip_review', '只读角色，没有改动要审，直接通过');
         return this.accept(subtask, { stage: 'check', runId, reason: '只读角色，没有改动要审' });
@@ -151,7 +151,7 @@ export class ReviewGate {
         return this.accept(subtask, { stage: 'review', runId: review.id });
       case 'human':
         return this.deps.publish(
-          store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'review', outcome: 'human', runId: review.id, reason: decision.reason }).events,
+          store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'review', outcome: 'human', runId: review.id, reason: decision.reason, kind: decision.kind }).events,
         );
       case 'rework':
         this.recordDecision(task, subtask, 'review_rework', `审阅助手自动退回：${decision.reason}`);

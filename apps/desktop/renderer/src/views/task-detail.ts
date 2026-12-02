@@ -1,7 +1,7 @@
 import type { ApprovalRecord, PlanDetail, PlanNodeView, RunDetail, SubtaskRecord, TaskDetail } from '@paldock/contracts';
 import { call } from '../api.js';
 import { codeBlock, h, maskSecrets, richBlocks, type Child } from '../dom.js';
-import { APPROVAL_LABEL, CHECK_LABEL, RISK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, outsideWritesText, checkCommandText, duration, time } from '../format.js';
+import { APPROVAL_LABEL, CHECK_LABEL, RISK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, outsideWritesText, checkCommandText, duration, time, taskLabel } from '../format.js';
 import { liveText } from '../live-output.js';
 import { approvalView } from './approval-card.js';
 import { planView, type Act } from './plan-view.js';
@@ -71,7 +71,7 @@ function planTaskView(detail: TaskDetail, error: HTMLElement, act: Act): Rendere
     h(
       'dl',
       { class: 'facts' },
-      ...fact('状态', h('span', { class: `status status-${task.status}` }, SUBTASK_LABEL[task.status])),
+      ...fact('状态', h('span', { class: `status status-${task.status}` }, taskLabel(task.status, plan?.nodes.filter((n) => n.subtask?.outcome === 'unmet' && n.subtask.status === 'succeeded').length ?? 0))),
       ...fact('项目', workspace.rootPath),
       ...(task.integrationBranch ? fact('集成分支', task.integrationBranch) : []),
       ...(task.integrationWorktree ? fact('集成 worktree', task.integrationWorktree) : []),

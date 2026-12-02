@@ -1,7 +1,7 @@
 import type { PlanDetail, PlanNodeView, PlanRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, scrollTable } from '../dom.js';
-import { APPROVAL_LABEL, CHECK_LABEL, GATE_LABEL, PLAN_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, outsideWritesText, duration, time } from '../format.js';
+import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, RUN_LABEL, bindingText, nodeLabel, outsideWritesText, duration, time } from '../format.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
 
@@ -197,8 +197,7 @@ function editControls(view: PlanNodeView, plan: PlanDetail['plan'], act: Act): H
 function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, depth: number, editable: PlanDetail['plan'] | null): HTMLElement {
   const { node, subtask, actions: allowed, gate, merge } = view;
   const deps = node.dependsOn.map((k) => titles.get(k) ?? k).join('、') || '—';
-  const stage = subtask?.gateStage ? `（${GATE_LABEL[subtask.gateStage]}）` : '';
-  const status = subtask ? h('span', { class: `status status-${subtask.status}` }, SUBTASK_LABEL[subtask.status], stage) : '未开始';
+  const status = subtask ? h('span', { class: `status status-${subtask.status}` }, nodeLabel(subtask)) : '未开始';
   const decide = (decision: 'accept' | 'rework', note?: string) =>
     act(() => call('review.decide', { subtaskId: subtask!.id, expectedVersion: subtask!.version, decision, ...(note ? { note } : {}) }));
   const note = h('input', { type: 'text', 'data-keep': `rework-${subtask?.id ?? node.key}`, placeholder: '退回理由', 'aria-label': `${node.title} 的退回理由` }) as HTMLInputElement;
@@ -217,6 +216,11 @@ function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, dept
           h('button', { type: 'button', onclick: () => void (note.value.trim() ? decide('rework', note.value.trim())() : (note.focus(), undefined)) }, '退回'),
         ]
       : [];
+  // 交给你的节点也可以放弃（AU-00）：按失败处理，下游随之阻塞
+  const abandon =
+    subtask && allowed?.abandon && subtask.status === 'review'
+      ? h('button', { type: 'button', class: 'danger', onclick: act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action: 'abandon' })) }, '放弃这一步')
+      : null;
   const restart =
     subtask && allowed?.restart
       ? h('button', { type: 'button', onclick: act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action: 'restart' })) }, '重新开始')
@@ -244,7 +248,7 @@ function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, dept
       gate ? gateView(gate) : null,
       merge?.phase === 'done' && merge.candidateSha ? h('div', { class: 'hint' }, `已合进集成分支：${merge.candidateSha.slice(0, 10)}`) : null,
     ),
-    h('td', {}, ...review, restart),
+    h('td', {}, ...review, abandon, restart),
   );
 }
 

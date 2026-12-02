@@ -435,4 +435,53 @@ describe('AU-00：完成判定', () => {
     runtime.latest('?').succeed();
     await until(() => store.tasks.getSubtask(detail.subtask.id)!.status, (s) => s === 'review', '待验收');
   });
+
+  it('三种结局：开发如实说没做到 → 「未达成」，下游不开工；你接受后节点成功但仍标未达成，任务完成后列表里不算「已完成」', async () => {
+    await setup();
+    const taskId = await confirmPlan();
+    await waitRun('实现');
+    const work = runtime.latest('实现');
+    gateway.call(gateway.authenticate(work.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!, 'submit_result', { summary: '脚本不在仓库里', goalMet: false });
+    work.succeed();
+    await until(() => node(taskId, 'dev').gateStage, (s) => s === 'human', '交给人');
+    expect(node(taskId, 'dev')).toMatchObject({ status: 'review', outcome: 'unmet' });
+    expect(events.find((e) => e.type === 'gate.decided' && e.payload.outcome === 'human')?.payload).toMatchObject({ kind: 'unmet' });
+    expect(node(taskId, 'docs').status).toBe('waiting_dependency');
+    expect(tasks.getTask(taskId).plan!.nodes[0]!.actions).toMatchObject({ review: true, abandon: true });
+
+    const dev = node(taskId, 'dev');
+    await tasks.decideReview(dev.id, dev.version, 'accept', '先这样');
+    await until(() => node(taskId, 'dev').status, (s) => s === 'succeeded', '你接受');
+    expect(node(taskId, 'dev').outcome).toBe('unmet');
+    await waitRun('写文档');
+    runtime.latest('写文档').succeed({ 'docs.md': 'd\n' });
+    await waitRun('审阅:写文档');
+    submitReview(runtime.latest('审阅:写文档'), 'accept');
+    runtime.latest('审阅:写文档').succeed();
+    await until(() => store.tasks.getTask(taskId)!.status, (s) => s === 'succeeded', '任务结束');
+    expect(store.tasks.listTasks(10).find((t) => t.task.id === taskId)).toMatchObject({ unmetClosed: 1 });
+  });
+
+  it('放弃未达成的节点：按失败处理，下游阻塞，任务不算完成；检查没过的节点是「卡住」，你让它重做后结局清空', async () => {
+    await setup();
+    const taskId = await confirmPlan();
+    await waitRun('实现');
+    const work = runtime.latest('实现');
+    gateway.call(gateway.authenticate(work.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!, 'submit_result', { summary: '做不到', goalMet: false });
+    work.succeed();
+    await until(() => node(taskId, 'dev').gateStage, (s) => s === 'human', '交给人');
+    tasks.recover(node(taskId, 'dev').id, node(taskId, 'dev').version, 'abandon');
+    expect(node(taskId, 'dev')).toMatchObject({ status: 'failed', outcome: 'unmet', statusReason: '未达成，你放弃了这一步' });
+    await until(() => node(taskId, 'docs').status, (s) => s === 'blocked', '下游阻塞');
+    expect(store.tasks.getTask(taskId)!.status).not.toBe('succeeded');
+
+    await setup();
+    const second = await confirmPlan(FAIL);
+    await waitRun('实现');
+    runtime.latest('实现').succeed({ 'src/a.ts': 'a\n' });
+    await until(() => node(second, 'dev').gateStage, (s) => s === 'human', '检查没过');
+    expect(node(second, 'dev').outcome).toBe('stuck');
+    await tasks.decideReview(node(second, 'dev').id, node(second, 'dev').version, 'rework', '修好测试');
+    expect(node(second, 'dev').outcome).toBeNull();
+  });
 });

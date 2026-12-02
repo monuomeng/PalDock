@@ -1,4 +1,4 @@
-import type { ApprovalStatus, AttentionKind, CheckStatus, FocusView, GateStage, PlanStatus, RiskLevel, RunBinding, RunStatus, SubtaskStatus, TaskRecord } from '@paldock/contracts';
+import type { ApprovalStatus, AttentionKind, CheckStatus, FocusView, GateStage, PlanStatus, RiskLevel, RunBinding, RunStatus, SubtaskRecord, SubtaskStatus, TaskRecord } from '@paldock/contracts';
 
 /** 状态与类别的中文名。颜色不是唯一提示：界面上同时显示文字。 */
 export const SUBTASK_LABEL: Record<SubtaskStatus, string> = {
@@ -15,6 +15,19 @@ export const SUBTASK_LABEL: Record<SubtaskStatus, string> = {
 };
 
 export const GATE_LABEL: Record<GateStage, string> = { review: '审阅中', human: '等你处理' };
+
+/** 你接受了没达成的节点：任务和节点都不写「已完成」（AU-00）。 */
+export const UNMET_CLOSED = '未达成，已由你关闭';
+
+/** 节点状态：交给你的分「未达成」「卡住」两种；关掉的未达成单独写（AU-00）。 */
+export function nodeLabel(subtask: Pick<SubtaskRecord, 'status' | 'gateStage' | 'outcome'>): string {
+  if (subtask.status === 'review' && subtask.gateStage === 'human') return subtask.outcome === 'unmet' ? '未达成，等你决定' : '卡住，等你处理';
+  if (subtask.status === 'succeeded' && subtask.outcome === 'unmet') return UNMET_CLOSED;
+  return `${SUBTASK_LABEL[subtask.status]}${subtask.gateStage ? `（${GATE_LABEL[subtask.gateStage]}）` : ''}`;
+}
+
+/** 任务状态：成功但有「未达成、已由你关闭」的节点时不写「已完成」。 */
+export const taskLabel = (status: SubtaskStatus, unmetClosed: number): string => (status === 'succeeded' && unmetClosed > 0 ? UNMET_CLOSED : SUBTASK_LABEL[status]);
 
 export const PLAN_LABEL: Record<PlanStatus, string> = { proposed: '待确认', confirmed: '已确认', rejected: '已退回', superseded: '已被新一版取代' };
 

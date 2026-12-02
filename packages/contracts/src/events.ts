@@ -107,7 +107,14 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   /** 计划节点过闸门的结论（检查、审阅、合入集成分支）；聚合 ID 为子任务。outcome：通过、退回重做、交给人。 */
   z.object({
     type: z.literal('gate.decided'),
-    payload: z.object({ stage: z.enum(['check', 'review', 'merge']), outcome: z.enum(['passed', 'rework', 'human']), runId: Id, reason: Reason }),
+    payload: z.object({
+      stage: z.enum(['check', 'review', 'merge']),
+      outcome: z.enum(['passed', 'rework', 'human']),
+      runId: Id,
+      reason: Reason,
+      /** 交给人时：unmet 未达成 / stuck 卡住（AU-00）。 */
+      kind: z.enum(['unmet', 'stuck']).optional(),
+    }),
   }),
   /** 需要让用户知道、但不改变状态的情况，例如执行器发来未识别的请求、恢复失败。 */
   z.object({

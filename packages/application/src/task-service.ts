@@ -99,7 +99,8 @@ function actionsOf(subtask: SubtaskRecord, latest: RunRecord | undefined, busy =
     continueFrom: single && canContinueFrom(subtask),
     resume: blocked && resumePlan(latest) !== undefined,
     restart: blocked,
-    abandon: blocked,
+    // 交给你的计划节点（未达成或卡住）也可以放弃：按失败处理，下游随之阻塞（AU-00）
+    abandon: blocked || (!single && subtask.status === 'review' && subtask.gateStage === 'human' && !busy),
   };
 }
 
@@ -509,6 +510,7 @@ export class TaskService {
    */
   recover(subtaskId: string, expectedVersion: number, action: 'resume' | 'restart' | 'abandon'): void {
     this.assertNotCommitting(subtaskId);
+    if (action === 'abandon' && this.store.tasks.getSubtask(subtaskId)?.gateStage === 'human') return this.abandonNode(subtaskId, expectedVersion);
     const subtask = requireSubtask(this.store, subtaskId, 'blocked', expectedVersion);
     if (action === 'abandon') return this.close(subtask, 'failed', '用户放弃');
 
@@ -528,6 +530,16 @@ export class TaskService {
     };
     const goal = subtask.planId ? subtask.goal : task.goal;
     this.deps.supervisor.enqueue(subtaskId, { prompt: action === 'resume' ? resumePrompt(goal) : restart(), ...plan, origin: 'you' });
+  }
+
+  /** 放弃交给你的计划节点（未达成或卡住）：节点记失败、保留是哪种结局，下游由调度器按上游失败阻塞。 */
+  private abandonNode(subtaskId: string, expectedVersion: number): void {
+    const subtask = requireSubtask(this.store, subtaskId, 'review', expectedVersion);
+    if (this.deps.supervisor.isActive(subtaskId)) throw new CodedError('conflict', '这一步还在运行，请等它结束');
+    const reason = subtask.outcome === 'unmet' ? '未达成，你放弃了这一步' : '你放弃了这一步';
+    this.publish(
+      this.store.transaction(() => [...this.store.tasks.transitionSubtask(subtaskId, expectedVersion, 'failed', reason).events, ...settleTask(this.store, subtask.taskId, reason)]),
+    );
   }
 
   /** 取消或放弃：被中断的最新 Run、子任务、任务同一事务进入终态。 */

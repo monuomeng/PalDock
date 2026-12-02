@@ -30,7 +30,8 @@ import { applyTransition, newId, statusChanged, type TransitionSpec } from './wr
  * 按计划拆分的任务没有单子任务（左联接为空），状态与时间取任务自己的。
  */
 const SUMMARY_COLUMNS = `${COLUMNS.task('t.')}, coalesce(s.status, t.status) AS subtaskStatus, coalesce(s.updated_at, t.updated_at) AS lastActivityAt,
-       (SELECT r.status FROM runs r WHERE r.subtask_id = s.id ORDER BY r.attempt DESC LIMIT 1) AS latestRunStatus`;
+       (SELECT r.status FROM runs r WHERE r.subtask_id = s.id ORDER BY r.attempt DESC LIMIT 1) AS latestRunStatus,
+       (SELECT count(*) FROM subtasks u WHERE u.task_id = t.id AND u.outcome = 'unmet' AND u.status = 'succeeded') AS unmetClosed`;
 
 const SQL = {
   // 按项目路径找到或创建；DO UPDATE 让 RETURNING 在已存在时也返回该行
@@ -105,7 +106,7 @@ const SQL = {
     RETURNING ${COLUMNS.session()}`,
   // 只在 review 内设置；版本条件保证先到者为准
   setGateStage: `
-    UPDATE subtasks SET gate_stage = ?, status_reason = ?, version = version + 1, updated_at = ?
+    UPDATE subtasks SET gate_stage = ?, status_reason = ?, outcome = ?, version = version + 1, updated_at = ?
      WHERE id = ? AND version = ? AND status = 'review'
     RETURNING ${COLUMNS.subtask()}`,
   // 最新 Run 走 UNIQUE (subtask_id, attempt) 索引倒序取一条
@@ -149,7 +150,8 @@ const TRANSITIONS = {
     select: `SELECT status, version FROM subtasks WHERE id = ?`,
     update: `
       UPDATE subtasks SET status = $to, status_reason = $reason, version = version + 1, updated_at = $at,
-             rework_count = rework_count + $rework, gate_stage = NULL
+             rework_count = rework_count + $rework, gate_stage = NULL,
+             outcome = CASE WHEN $to IN ('succeeded', 'failed') THEN outcome END
        WHERE id = $id AND version = $version
       RETURNING ${COLUMNS.subtask()}`,
   },
@@ -321,9 +323,7 @@ export class TaskRepository implements TaskStorePort {
   }
 
   listTasksOfWorkspace(workspaceId: string, limit: number): TaskSummary[] {
-    return this.db
-      .all<TaskRow & Omit<TaskSummary, 'task'>>(SQL.listTasksOfWorkspace, workspaceId, limit)
-      .map(({ subtaskStatus, latestRunStatus, lastActivityAt, ...task }) => ({ task: toTask(task), subtaskStatus, latestRunStatus, lastActivityAt }));
+    return this.summaries(SQL.listTasksOfWorkspace, workspaceId, limit);
   }
 
   findTasksByIdPrefix(prefix: string, limit: number): TaskRecord[] {
@@ -334,10 +334,10 @@ export class TaskRepository implements TaskStorePort {
     return this.summaries(SQL.recentTasks, limit);
   }
 
-  private summaries(sql: string, limit: number): TaskSummary[] {
+  private summaries(sql: string, ...params: (string | number)[]): TaskSummary[] {
     return this.db
-      .all<TaskRow & Omit<TaskSummary, 'task'>>(sql, limit)
-      .map(({ subtaskStatus, latestRunStatus, lastActivityAt, ...task }) => ({ task: toTask(task), subtaskStatus, latestRunStatus, lastActivityAt }));
+      .all<TaskRow & Omit<TaskSummary, 'task'>>(sql, ...params)
+      .map(({ subtaskStatus, latestRunStatus, lastActivityAt, unmetClosed, ...task }) => ({ task: toTask(task), subtaskStatus, latestRunStatus, lastActivityAt, unmetClosed }));
   }
 
   /** worktree 只设置一次；之后各次 Run 共用。 */
@@ -347,7 +347,8 @@ export class TaskRepository implements TaskStorePort {
 
   setGateStage(subtaskId: string, expectedVersion: number, stage: GateStage, decision: GateDecision): Change<SubtaskRecord> {
     return this.db.transaction(() => {
-      const record = this.db.get<SubtaskRecord>(SQL.setGateStage, stage, decision.reason ?? null, this.clock.iso(), subtaskId, expectedVersion);
+      const outcome = stage === 'human' ? (decision.kind ?? 'stuck') : null;
+      const record = this.db.get<SubtaskRecord>(SQL.setGateStage, stage, decision.reason ?? null, outcome, this.clock.iso(), subtaskId, expectedVersion);
       if (!record) throw new CodedError(this.getSubtask(subtaskId) ? 'conflict' : 'not_found', '子任务不存在、不在待验收或已被修改');
       return { record, events: [this.gateDecided(subtaskId, decision)] };
     });
@@ -355,7 +356,8 @@ export class TaskRepository implements TaskStorePort {
 
   gateDecided(subtaskId: string, decision: GateDecision): PersistentEvent {
     const { stage, outcome, runId, reason } = decision;
-    const payload = reason === undefined ? { stage, outcome, runId } : { stage, outcome, runId, reason: reason.slice(0, 500) };
+    const kind = outcome === 'human' ? { kind: decision.kind ?? 'stuck' } : {};
+    const payload = reason === undefined ? { stage, outcome, runId, ...kind } : { stage, outcome, runId, reason: reason.slice(0, 500), ...kind };
     return this.events.append(subtaskId, { type: 'gate.decided', payload });
   }
 

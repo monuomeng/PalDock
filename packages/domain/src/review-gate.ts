@@ -42,7 +42,10 @@ export function outOfScope(files: readonly string[], scope: readonly string[]): 
 
 const CHECK_TEXT: Partial<Record<CheckStatus, string>> = { failed: '没通过', timed_out: '超时', error: '没能运行', cancelled: '被中止' };
 
-export type WorkGateOutcome = { outcome: 'human'; reason: string } | { outcome: 'review' } | { outcome: 'passed' };
+/** 交给人的两种结局（AU-00）：unmet 如实报告没做到；stuck 卡住（检查没过、被拒、冲突、没报结果等）。 */
+export type HumanKind = 'unmet' | 'stuck';
+
+export type WorkGateOutcome = { outcome: 'human'; reason: string; kind: HumanKind } | { outcome: 'review' } | { outcome: 'passed' };
 
 /**
  * 工作 Run 交付后的第一道关：越界或检查没通过就交给人；否则可写角色交给审阅助手，只读角色（没有改动可审）直接通过。
@@ -69,12 +72,12 @@ export function gateAfterWork(input: {
   goalMissing?: boolean;
 }): WorkGateOutcome {
   // 如实报告了失败不等于完成：不送审、不算成功，交给人（2026-12-02 飞书复测：脚本缺失也被验收通过、任务记成功）
-  if (input.goalUnmet !== undefined) return { outcome: 'human', reason: `开发助手说这一步的目标没有达成：${input.goalUnmet}` };
+  if (input.goalUnmet !== undefined) return { outcome: 'human', reason: `开发助手说这一步的目标没有达成：${input.goalUnmet}`, kind: 'unmet' };
   // 被拒了又什么都没交：审了也只能退回重做，重做还是被拒（实测空转 5 次），直接交给人
   if (input.deniedByHost && input.produced === false) {
-    return { outcome: 'human', reason: `这一步被 PalDock 拒绝了，没有产出：${input.deniedByHost}。${DENIED_OPTIONS}` };
+    return { outcome: 'human', reason: `这一步被 PalDock 拒绝了，没有产出：${input.deniedByHost}。${DENIED_OPTIONS}`, kind: 'stuck' };
   }
-  if (input.goalMissing) return { outcome: 'human', reason: GOAL_MISSING };
+  if (input.goalMissing) return { outcome: 'human', reason: GOAL_MISSING, kind: 'stuck' };
   const problems: string[] = [];
   if (input.outOfScope.length > 0) {
     const shown = input.outOfScope.slice(0, 5).join('、');
@@ -85,14 +88,17 @@ export function gateAfterWork(input: {
   const check = CHECK_TEXT[input.checkStatus];
   if (prepare) problems.push('准备命令失败');
   else if (check) problems.push(`检查命令${check}`);
-  if (problems.length > 0) return { outcome: 'human', reason: problems.join('；') };
+  if (problems.length > 0) return { outcome: 'human', reason: problems.join('；'), kind: 'stuck' };
   return input.writable ? { outcome: 'review' } : { outcome: 'passed' };
 }
 
 /** 审阅意见里「要你来定」的说法：权限、授权、审批、工作目录或写入范围的配置、用户决定、不得绕过拒绝。 */
 const NEEDS_USER = /(权限|授权|审批|需要用户|用户决定|由用户|你来决定|工作目录.{0,6}配置|写入范围|不得绕过|不能绕过)/;
 
-export type ReviewGateOutcome = { outcome: 'passed' } | { outcome: 'rework'; reason: string } | { outcome: 'human'; reason: string };
+/** 审阅助手明确说对照原话没做到（交 blocked 或说没做到）：未达成；没说的算卡住。 */
+const unmetIf = (verdict: { requirementMet?: boolean | null }): HumanKind => (verdict.requirementMet === false ? 'unmet' : 'stuck');
+
+export type ReviewGateOutcome = { outcome: 'passed' } | { outcome: 'rework'; reason: string } | { outcome: 'human'; reason: string; kind: HumanKind };
 
 /**
  * 审阅 Run 结束后：通过放行；退回且自动轮数没用完就回到开发助手的会话重做；
@@ -114,21 +120,25 @@ export function gateAfterReview(input: {
   goalMissing?: boolean;
 }): ReviewGateOutcome {
   const { verdict, failure, previousReworks, maxAutoReworks, deniedByHost, produced, goalUnmet, goalMissing } = input;
-  if (failure) return { outcome: 'human', reason: `审阅没有完成：${failure}` };
-  if (!verdict) return { outcome: 'human', reason: '审阅助手没有给出结论' };
+  if (failure) return { outcome: 'human', reason: `审阅没有完成：${failure}`, kind: 'stuck' };
+  if (!verdict) return { outcome: 'human', reason: '审阅助手没有给出结论', kind: 'stuck' };
   if (verdict.decision === 'accept') {
-    if (goalUnmet !== undefined) return { outcome: 'human', reason: `开发助手说这一步的目标没有达成：${goalUnmet}` };
-    if (goalMissing) return { outcome: 'human', reason: GOAL_MISSING };
+    if (goalUnmet !== undefined) return { outcome: 'human', reason: `开发助手说这一步的目标没有达成：${goalUnmet}`, kind: 'unmet' };
+    if (goalMissing) return { outcome: 'human', reason: GOAL_MISSING, kind: 'stuck' };
     // 审阅必须对照你的原话明确说做到了：没说或说没做到，通过也不算
-    if (verdict.requirementMet !== true) return { outcome: 'human', reason: `审阅助手没有确认对照你的原话已经做到，不能算完成：${verdict.note ?? '（没有写理由）'}` };
+    if (verdict.requirementMet !== true) {
+      return { outcome: 'human', reason: `审阅助手没有确认对照你的原话已经做到，不能算完成：${verdict.note ?? '（没有写理由）'}`, kind: unmetIf(verdict) };
+    }
     return { outcome: 'passed' };
   }
   const note = verdict.note ?? '（没有写理由）';
-  if (deniedByHost) return { outcome: 'human', reason: `这一步被 PalDock 拒绝了，重做也过不去，需要你决定：${deniedByHost}。${DENIED_OPTIONS}。审阅意见：${note}` };
+  if (deniedByHost) {
+    return { outcome: 'human', reason: `这一步被 PalDock 拒绝了，重做也过不去，需要你决定：${deniedByHost}。${DENIED_OPTIONS}。审阅意见：${note}`, kind: 'stuck' };
+  }
   // 审阅意见本身说要权限、要改配置或要你决定：重做解决不了，交给人
-  if (NEEDS_USER.test(note)) return { outcome: 'human', reason: `审阅助手说这一步要你来定：${note}` };
+  if (NEEDS_USER.test(note)) return { outcome: 'human', reason: `审阅助手说这一步要你来定：${note}`, kind: unmetIf(verdict) };
   // 已经退回过一次、这一轮还是什么都没交：不再循环
-  if (produced === false && previousReworks >= 1) return { outcome: 'human', reason: `退回重做后这一轮仍然没有产出，不再自动重做：${note}` };
-  if (previousReworks >= maxAutoReworks) return { outcome: 'human', reason: `审阅助手已自动退回 ${previousReworks} 轮，这次仍退回：${note}` };
+  if (produced === false && previousReworks >= 1) return { outcome: 'human', reason: `退回重做后这一轮仍然没有产出，不再自动重做：${note}`, kind: 'stuck' };
+  if (previousReworks >= maxAutoReworks) return { outcome: 'human', reason: `审阅助手已自动退回 ${previousReworks} 轮，这次仍退回：${note}`, kind: 'stuck' };
   return { outcome: 'rework', reason: note };
 }

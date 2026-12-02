@@ -555,7 +555,10 @@ export class CoordinatorService {
         const node = this.nodeTitle(event.aggregateId);
         if (!node) return undefined;
         const why = event.payload.reason ? `：${event.payload.reason}` : '';
-        if (event.payload.outcome === 'human') return this.handedToUser(at(node.taskId, `节点「${node.title}」交给用户处理${why}`), node.title, event.payload.reason ?? null);
+        if (event.payload.outcome === 'human') {
+          const unmet = event.payload.kind === 'unmet';
+          return this.handedToUser(at(node.taskId, `节点「${node.title}」${unmet ? '未达成，' : ''}交给用户处理${why}`), node.title, event.payload.reason ?? null, unmet);
+        }
         // 退回重做（P4-19）：进度唤醒，由协调助手判断要不要说
         if (event.payload.outcome === 'rework') return this.progress(at(node.taskId, `节点「${node.title}」被退回重做${why}`));
         return undefined;
@@ -564,12 +567,14 @@ export class CoordinatorService {
         const task = store.tasks.getTask(event.aggregateId);
         if (event.payload.to !== 'succeeded' || !task) return undefined;
         // 整个任务收工：协调助手在主对话里说一句（当前工作区方式没有集成分支，改动在你的工作区里）
-        return at(
-          task.id,
-          task.integrationBranch
-            ? `全部节点已通过，已合进集成分支 ${task.integrationBranch}，等用户自己合进他的分支`
-            : '全部节点已通过，改动在用户的当前工作区里，还没提交；要提交、推送等用户在对话里说',
-        );
+        const where = task.integrationBranch
+          ? `已合进集成分支 ${task.integrationBranch}，等用户自己合进他的分支`
+          : '改动在用户的当前工作区里，还没提交；要提交、推送等用户在对话里说';
+        // 用户接受了没达成的节点（AU-00）：不能说成「全部通过」
+        const unmet = store.tasks.listSubtasks(task.id).filter((s) => s.outcome === 'unmet' && s.status === 'succeeded');
+        if (unmet.length === 0) return at(task.id, `全部节点已通过，${where}`);
+        const titles = unmet.map((s) => `「${nodeTitle(store, s)}」`).join('');
+        return at(task.id, `全部节点已结束，但${titles}没有达成、是用户接受后关掉的，不能说成已完成；${where}`);
       }
       case 'plan.status_changed': {
         const plan = store.plans.getPlan(event.aggregateId);
@@ -598,9 +603,12 @@ export class CoordinatorService {
    * PalDock 自己在对话里问你（带编号，原因和可选做法原样），可以「回复这个问题」或引用回复，答复交给协调助手；
    * 协调助手这一轮不进主对话，也不要再 notify_user。
    */
-  private handedToUser(found: { sessionId: string; summary: string; taskId: string } | undefined, title: string, reason: string | null) {
+  private handedToUser(found: { sessionId: string; summary: string; taskId: string } | undefined, title: string, reason: string | null, unmet = false) {
     if (!found) return found;
-    const body = `节点「${title}」交给你处理${reason ? `：${reason}` : ''}`;
+    // 未达成只有你能关闭（AU-00）：接受、换做法或放弃
+    const body = unmet
+      ? `节点「${title}」没有达成，要你决定：接受、换个做法，还是放弃${reason ? `。${reason}` : ''}`
+      : `节点「${title}」交给你处理${reason ? `：${reason}` : ''}`;
     const { ref, events } = this.store.transaction(() => {
       const notice = this.store.coordinator.addNotice({ sessionId: found.sessionId, runId: null, kind: 'question', body });
       const ref = noticeRef(notice.record.id);

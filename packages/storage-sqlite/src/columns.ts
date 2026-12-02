@@ -30,7 +30,7 @@ export const COLUMNS = {
   subtask: cols(
     `id, task_id AS taskId, role, goal, status, status_reason AS statusReason, rework_count AS reworkCount,
      worktree_path AS worktreePath, branch, base_commit AS baseCommit, plan_id AS planId, node_key AS nodeKey,
-     gate_stage AS gateStage, prepared_at AS preparedAt, version, updated_at AS updatedAt`,
+     gate_stage AS gateStage, outcome, prepared_at AS preparedAt, version, updated_at AS updatedAt`,
   ),
   session: cols(`id, kind, subtask_id AS subtaskId, role`),
   run: cols(

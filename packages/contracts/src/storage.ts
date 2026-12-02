@@ -46,6 +46,7 @@ import type {
   TaskRecord,
   TaskSummary,
   WorkspaceRecord,
+  SubtaskOutcome,
 } from './records.js';
 import type {
   AgentRole,
@@ -212,6 +213,8 @@ export interface GateDecision {
   outcome: 'passed' | 'rework' | 'human';
   runId: string;
   reason?: string;
+  /** 交给人时是哪种结局（AU-00）：没写的按「卡住」。 */
+  kind?: SubtaskOutcome;
 }
 
 export interface NewMergeOp {

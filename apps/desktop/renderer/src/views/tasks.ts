@@ -1,7 +1,7 @@
 import type { SubtaskStatus, TaskSummary } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
-import { RUN_LABEL, SUBTASK_LABEL, shortTime } from '../format.js';
+import { RUN_LABEL, shortTime, taskLabel } from '../format.js';
 import { navigate, taskLink } from '../router.js';
 
 type Filter = 'all' | 'waiting' | 'active' | 'done';
@@ -58,12 +58,14 @@ function taskList(tasks: TaskSummary[], selectedId: string | undefined): HTMLEle
   );
 }
 
-function taskRow({ task, subtaskStatus, latestRunStatus, lastActivityAt }: TaskSummary, current: boolean): HTMLElement {
+function taskRow({ task, subtaskStatus, latestRunStatus, lastActivityAt, unmetClosed }: TaskSummary, current: boolean): HTMLElement {
+  // 有「未达成、已由你关闭」的节点：不显示成绿色的已完成（AU-00）
+  const pill = subtaskStatus === 'succeeded' && unmetClosed > 0 ? PILL.waiting : PILL[GROUP[subtaskStatus]];
   return h(
     'a',
     { class: 'session-link', href: taskLink(task.id), 'aria-current': current ? 'page' : undefined },
     h('span', { class: 'name' }, task.title),
-    h('span', { class: PILL[GROUP[subtaskStatus]] }, SUBTASK_LABEL[subtaskStatus]),
+    h('span', { class: pill }, taskLabel(subtaskStatus, unmetClosed)),
     h('span', { class: 'preview' }, `${shortTime(lastActivityAt)}${latestRunStatus ? ` · 最近执行${RUN_LABEL[latestRunStatus]}` : ''}${task.originConversationId ? ' · 外部渠道发起' : ''}`),
   );
 }

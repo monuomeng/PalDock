@@ -3,6 +3,7 @@
  * - task_requirements：任务要求的各个版本，v1 是你的原话；AU-10 的变更、AU-13 的开工确认单接着往上加，不再改结构。
  * - run_handoffs.goal_met：助手自报目标达成没有（必填后才有值，改版前的为 NULL）。
  * - run_reviews.requirement_met：审阅助手对照原话判的做到了没有。
+ * - subtasks.outcome：交给你的节点是「未达成」（如实报告没做到）还是「卡住」（检查没过、被拒、冲突等）；你接受未达成后保留，界面写「未达成，已由你关闭」。
  * - wakes_by_run、plans_by_proposer：从提出计划的 Run 找回触发它的消息，以及同一对话里上一次提计划的位置。
  */
 export const doneCriteriaSchema = /* sql */ `
@@ -22,6 +23,9 @@ CREATE TABLE task_requirements (
 
 ALTER TABLE run_handoffs ADD COLUMN goal_met INTEGER CHECK (goal_met IN (0, 1));
 ALTER TABLE run_reviews ADD COLUMN requirement_met INTEGER CHECK (requirement_met IN (0, 1));
+ALTER TABLE subtasks ADD COLUMN outcome TEXT CHECK (outcome IN ('unmet', 'stuck'));
+-- 任务列表数「未达成、已由你关闭」的节点
+CREATE INDEX subtasks_unmet ON subtasks (task_id) WHERE outcome = 'unmet';
 
 CREATE INDEX wakes_by_run ON wakes (run_id) WHERE run_id IS NOT NULL;
 -- 同一对话里上一次为别的任务提计划是哪条消息（原话从那之后算起）
