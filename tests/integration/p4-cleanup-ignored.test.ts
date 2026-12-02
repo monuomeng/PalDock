@@ -7,7 +7,7 @@
  * b) 预览时只有构建产物、确认后新增被忽略的 .env，执行必须跳过并写明原因（指纹覆盖展开后的路径）。
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expandIgnored, IGNORED_SHOW_LIMIT, ignoredVerdict, reviewIgnored, scanWorktrees, WorktreeCleanupService } from '@paldock/application';
@@ -27,7 +27,7 @@ const byName = (items: readonly CleanupItem[], name: string) => items.find((i) =
 
 /** 主工作树 + 若干工作树；.gitignore 整体忽略 config/、node_modules/、dist/、__pycache__/，以及 .env、*.log。 */
 function repoWith(names: readonly string[]) {
-  root = mkdtempSync(join(tmpdir(), 'paldock-p4-clean-ig-'));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'paldock-p4-clean-ig-')));
   const repo = join(root, 'snake');
   mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');
@@ -67,7 +67,7 @@ describe('P4-17 被忽略文件的保护', () => {
   });
 
   it('展开超过上限按无法判断；卡片最多列前 20 个，总数另给', () => {
-    root = mkdtempSync(join(tmpdir(), 'paldock-p4-clean-ig-'));
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), 'paldock-p4-clean-ig-')));
     const base = root;
     for (let i = 0; i < 5; i++) write(join(base, 'node_modules', `m${i}.js`), 'x');
     const over = expandIgnored(base, ['node_modules/'], 3);

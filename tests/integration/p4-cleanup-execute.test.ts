@@ -6,7 +6,7 @@
  */
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { BACKUP_PAYLOAD, backupDirName, McpGateway, WorktreeCleanupService } from '@paldock/application';
@@ -28,7 +28,7 @@ const NAMES = ['clean-a', 'clean-b', 'clean-c', 'clean-d', 'old-ignored', 'old-u
 
 /** 主工作树 + 八个工作树：四个干净的（clean-a…d）、只有被忽略文件的、唯一一份源码的、有独有提交的、还没结束的任务在用的。 */
 async function setup() {
-  root = mkdtempSync(join(tmpdir(), 'paldock-p4-clean-x-'));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'paldock-p4-clean-x-')));
   const repo = join(root, 'snake');
   mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');

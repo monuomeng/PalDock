@@ -6,9 +6,9 @@
  * 两种工作区方式都测：共享当前分支（current，Run 就在项目目录里）和独立 worktree（worktree，Run 在 data/worktrees/<id>）。
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, parse, relative, resolve } from 'node:path';
+import { join, parse, relative, resolve, win32 } from 'node:path';
 import { CoordinatorService, IntegrationService, McpGateway, PlanService, protectedPathsOf, RunSupervisor, TaskGraphScheduler, TaskService } from '@paldock/application';
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
 import { protectedWriteHit } from '@paldock/domain';
@@ -63,7 +63,7 @@ let supervisor: RunSupervisor | undefined;
 let plans: PlanService | undefined;
 
 async function setup(mode: 'current' | 'worktree') {
-  root = mkdtempSync(join(tmpdir(), 'paldock-protected-'));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'paldock-protected-')));
   const repo = join(root, 'repo');
   const dataRoot = join(root, 'data');
   mkdirSync(repo);
@@ -236,7 +236,7 @@ for (const mode of ['current', 'worktree'] as const) {
 
 describe('禁止写路径的判定（纯函数）', () => {
   it('受保护的位置：git 管理目录、自己的 .git、兄弟工作树；自己不在里面', async () => {
-    root = mkdtempSync(join(tmpdir(), 'paldock-protected-'));
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), 'paldock-protected-')));
     const repo = join(root, 'repo');
     mkdirSync(repo);
     git(repo, 'init', '-q', '-b', 'main');
@@ -253,7 +253,7 @@ describe('禁止写路径的判定（纯函数）', () => {
   });
 
   it('命令：只读查看兄弟工作树不拦；带 .. 跳到兄弟工作树、MSYS 盘符写法也认得；网址不算路径', () => {
-    const ctx = { cwd: 'C:/w/own', protectedPaths: ['C:/w/sib', 'C:/w/repo/.git'], isInside: (r: string, x: string) => p(x).toLowerCase().startsWith(`${p(r).toLowerCase()}/`) || p(x).toLowerCase() === p(r).toLowerCase(), resolve: (b: string, x: string) => p(resolve(b, x)) };
+    const ctx = { cwd: 'C:/w/own', protectedPaths: ['C:/w/sib', 'C:/w/repo/.git'], isInside: (r: string, x: string) => p(x).toLowerCase().startsWith(`${p(r).toLowerCase()}/`) || p(x).toLowerCase() === p(r).toLowerCase(), resolve: (b: string, x: string) => p(win32.resolve(b, x)) };
     expect(protectedWriteHit(command('git -C C:/w/sib status'), ctx)).toBeNull();
     expect(protectedWriteHit(command('Get-Content C:/w/sib/README.md'), ctx)).toBeNull();
     expect(protectedWriteHit(command('rm -rf ../sib'), ctx)).toMatch(/受保护的位置/);
@@ -304,7 +304,7 @@ describe('禁止写路径的判定（纯函数）', () => {
   });
 
   it('范围重叠：申请的目录覆盖了受保护目录（上级目录）也拒；只覆盖自己工作树里的目录不拦', () => {
-    const ctx = { cwd: 'C:/w/own', protectedPaths: ['C:/w/sib', 'C:/w/repo/.git'], isInside: (r: string, x: string) => p(x).toLowerCase().startsWith(`${p(r).toLowerCase()}/`) || p(x).toLowerCase() === p(r).toLowerCase(), resolve: (b: string, x: string) => p(resolve(b, x)) };
+    const ctx = { cwd: 'C:/w/own', protectedPaths: ['C:/w/sib', 'C:/w/repo/.git'], isInside: (r: string, x: string) => p(x).toLowerCase().startsWith(`${p(r).toLowerCase()}/`) || p(x).toLowerCase() === p(r).toLowerCase(), resolve: (b: string, x: string) => p(win32.resolve(b, x)) };
     const perm = (write: string[]) => ({ kind: 'permissions' as const, fileSystem: { write, unresolvedWrite: [] } });
     expect(protectedWriteHit(perm(['C:/w']), ctx)).toMatch(/覆盖了 C:\/w\/(sib|repo\/\.git)/);
     expect(protectedWriteHit(perm(['C:/w/repo']), ctx)).toMatch(/覆盖了 C:\/w\/repo\/\.git/);

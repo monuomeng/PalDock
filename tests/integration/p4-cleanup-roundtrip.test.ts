@@ -7,7 +7,7 @@
  * 2. 运行时并发：复制中途、备份核对完之后、改名到隔离区之后，另一个进程改了工作树 → 保留并提示重新预览，原目录和登记都在。
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { applyBackup, backupDirName, readBackupManifest, WorktreeCleanupService } from '@paldock/application';
@@ -38,7 +38,7 @@ const TRACKED: Record<string, string | Buffer> = {
 };
 
 async function setup(hooks: { copyFile?: (from: string, to: string) => void; onStage?: (stage: 'backed-up' | 'quarantined', path: string) => void } = {}) {
-  root = mkdtempSync(join(tmpdir(), 'paldock-p4-clean-rt-'));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'paldock-p4-clean-rt-')));
   const repo = at('snake');
   mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');

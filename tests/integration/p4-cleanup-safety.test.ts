@@ -9,7 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -41,7 +41,7 @@ const at = (...parts: string[]) => join(root!, ...parts);
 
 /** 主工作树 snake；.gitignore 忽略 dist/ 和 .env。add(相对路径, 分支或 null=分离 HEAD) 加工作树。 */
 async function setup(copyFile?: (from: string, to: string) => void) {
-  root = mkdtempSync(join(tmpdir(), 'paldock-p4-clean-safe-'));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'paldock-p4-clean-safe-')));
   const repo = at('snake');
   mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');
@@ -535,7 +535,7 @@ describe('P4-17 工作树清理·复核后的安全修正', () => {
   });
 
   it('恢复中途失败：清单最后一项缺失或损坏时，整份拒绝，目标目录逐字节保持原样（删除项也没执行）', async () => {
-    root = mkdtempSync(join(tmpdir(), 'paldock-p4-clean-safe-'));
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), 'paldock-p4-clean-safe-')));
     const make = (name: string, last: 'missing' | 'corrupt') => {
       const dir = at(name, 'backup');
       write(join(dir, BACKUP_PAYLOAD, 'a.txt'), 'A\n');

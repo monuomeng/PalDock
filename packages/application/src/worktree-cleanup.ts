@@ -15,6 +15,7 @@ import {
   type StorePort,
 } from '@paldock/contracts';
 import { taskMachine } from '@paldock/domain';
+import { realOrNearest } from '@paldock/platform';
 import { git, gitInput } from './git.js';
 import { errorText } from './util.js';
 
@@ -464,8 +465,11 @@ export async function scanWorktrees(repo: string, keep: ReadonlyMap<string, stri
   const entries = parseWorktreeList(await readGit(repo, ['worktree', 'list', '--porcelain']));
   const stashOut = await readGit(repo, ['stash', 'list']).catch(() => '');
   const refs = (await readGit(repo, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'])).split(/\r?\n/).filter(Boolean);
-  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  const keepOf = (path: string) => [...keep.entries()].find(([p]) => norm(p) === norm(path))?.[1] ?? null;
+  // 按真实路径比：PalDock 记下的写法和 git 报的写法可能不同（符号链接、junction、Windows 短文件名、macOS 的 /var 与 /private/var），
+  // 对不上会把任务正在用的工作树判成「可直接删」（2026-12-02 CI 实测）
+  const keepKey = (p: string) => realOrNearest(p).toLowerCase();
+  const keepByKey = new Map([...keep].map(([path, reason]) => [keepKey(path), reason] as const));
+  const keepOf = (path: string) => keepByKey.get(keepKey(path)) ?? null;
   const main = entries[0];
   // 先把每个工作树的状态读出来（后面判断「别处有没有同样的内容」要用到别的工作树）
   const states = await Promise.all(

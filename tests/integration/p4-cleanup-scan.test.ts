@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { classify, scanWorktrees } from '@paldock/application';
@@ -26,7 +26,7 @@ const write = (path: string, text: string) => {
  * - old-unique：未跟踪的 src/only-here.js，别处没有；old-commits：分支有一个独有提交；old-active：还没结束的任务在用。
  */
 function setup(): { repo: string; dir: (name: string) => string } {
-  root = mkdtempSync(join(tmpdir(), 'paldock-p4-cleanup-'));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'paldock-p4-cleanup-')));
   const repo = join(root, 'snake');
   mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');
@@ -115,6 +115,22 @@ describe('P4-17 工作树清理·只读盘点和四类判定', () => {
     // 指纹各不相同、稳定：再扫一次一样
     const again = await scanWorktrees(repo, new Map([[dir('old-active'), '还没结束的任务「贪吃蛇打包」正在用']]));
     expect(again.items.map((i) => i.fingerprint)).toEqual(scan.items.map((i) => i.fingerprint));
+  });
+
+  it('在用工作树记下的路径和 git 报的写法不同（中间经过 junction / 符号链接）：照样认出来、保留', async () => {
+    const { repo, dir } = setup();
+    const alias = join(root, 'alias');
+    symlinkSync(root, alias, 'junction');
+    try {
+      const aliased = join(alias, 'old-active');
+      expect(aliased).not.toBe(dir('old-active'));
+      const scan = await scanWorktrees(repo, new Map([[aliased, '还没结束的任务「贪吃蛇打包」正在用']]));
+      expect(byName(scan.items, 'old-active')).toMatchObject({ category: 'keep', reasons: ['还没结束的任务「贪吃蛇打包」正在用'] });
+      expect(byName(scan.items, 'old-clean').category).toBe('clean');
+    } finally {
+      // 先拆链接，免得清理临时目录时顺着它走
+      unlinkSync(alias);
+    }
   });
 
   it('验收 A：只问「哪些能清」零改动——盘点前后 worktree list、branch -avv、stash、各工作树状态和所有文件（含 .git）的修改时间与哈希完全一致', async () => {

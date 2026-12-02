@@ -11,7 +11,7 @@
  * 每个 it 的断言写的是「正确的行为」：代码有问题时测试失败。
  */
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyBackup, BACKUP_MANIFEST, BACKUP_PAYLOAD, backupDirName, readBackupManifest, WorktreeCleanupService } from '@paldock/application';
@@ -34,7 +34,7 @@ const at = (...parts: string[]) => join(root!, ...parts);
 
 /** 主工作树 snake；gitignore 可定制（默认忽略 dist/ 和 .env）。仓库级显式设 core.autocrlf=false，不受本机全局配置影响。 */
 async function setup(gitignore = 'dist/\n.env\n') {
-  root = mkdtempSync(join(tmpdir(), 'paldock-p4-clean-adv-'));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'paldock-p4-clean-adv-')));
   const repo = at('snake');
   mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');
