@@ -461,6 +461,26 @@ describe('AU-00：开工预检', () => {
     otherRun.succeed();
   });
 
+  it('选择和确认一起记下：确认不成时不留选择；选的时候写的意见交给协调助手；查到一半服务停了，重启后重新查', async () => {
+    await setup();
+    untrackedTree();
+    const plan = await propose([{ key: 'a', goal: '用 node 运行 tools/tree.cjs' }]);
+    const developer = store.projectSettings.role(workspaceId, 'developer');
+    store.projectSettings.setRole(workspaceId, 'developer', developer.version, { enabled: false });
+    await expect(plans.resolvePreflight(plan.id, version(plan.id), 'ignore')).rejects.toThrow(/没有启用/);
+    expect(store.plans.preflight(plan.id)).toMatchObject({ status: 'issues', choice: null });
+    store.projectSettings.setRole(workspaceId, 'developer', store.projectSettings.role(workspaceId, 'developer').version, { enabled: true });
+    await plans.resolvePreflight(plan.id, version(plan.id), 'ignore', 'desktop', '  脚本不用管  ');
+    expect(store.plans.getPlan(plan.id)).toMatchObject({ status: 'confirmed', decisionNote: '脚本不用管' });
+    (await started('a')).succeed();
+
+    // 查到一半服务停了：预检停在「查着」，重启后重新查完
+    const stale = await propose([{ key: 'b', goal: '运行 tools/tree.cjs' }]);
+    store.plans.setPreflight(stale.id, 'pending', []);
+    plans.start();
+    await until(() => store.plans.preflight(stale.id)!.status, (s) => s === 'issues', '重启后重新查');
+  });
+
   it('文字回答卡片上的选项：「照常开工」确认、「放弃」退回；没有在等你选的预检时照常交给协调助手', async () => {
     await setup();
     untrackedTree();

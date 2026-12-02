@@ -30,7 +30,8 @@ export interface GitOpsDeps {
   kick?(): void;
 }
 
-type GitContext = { workspaceId: string; repo: string; sessionId: string | null; taskId: string; tasks: string[] };
+/** tasks：这个对话发起的、在项目目录里干活的任务；projectShared：项目本身是共享当前工作区（才能按整个项目提交）。 */
+type GitContext = { workspaceId: string; repo: string; sessionId: string | null; taskId: string; tasks: string[]; projectShared: boolean };
 
 /** 暂存区保护暂停项目时的原因前缀（0.3.7）。 */
 export const INDEX_PAUSE = '这一轮里暂存区变了';
@@ -65,13 +66,12 @@ export class GitOpsService {
     const task = subtask && store.tasks.getTask(subtask.taskId);
     const workspace = task && store.tasks.getWorkspace(task.workspaceId);
     if (!workspace) throw new CodedError('not_found', '找不到这次 Run 所在的项目');
-    // 这个对话发起的任务（加上协调助手自己的）
-    const tasks = [...new Set([task.id, ...(run.sessionId ? store.plans.plansOfSession(run.sessionId, 200).map((p) => p.taskId) : [])])];
-    if (!tasks.some((id) => modeOf(store, store.tasks.getTask(id) ?? task) === 'current')) {
-      throw new CodedError('bad_request', '这个项目用独立 worktree：改动在任务集成分支上，做完显示「待合并」，由用户自己合并');
-    }
+    // 这个对话发起的任务（加上协调助手自己的）里，在项目目录里干活的：项目用独立 worktree 时只有改用共享当前分支的任务
+    const started = new Set([task.id, ...(run.sessionId ? store.plans.plansOfSession(run.sessionId, 200).map((p) => p.taskId) : [])]);
+    const tasks = [...started].filter((id) => modeOf(store, store.tasks.getTask(id) ?? task) === 'current');
+    if (tasks.length === 0) throw new CodedError('bad_request', '这个项目用独立 worktree：改动在任务集成分支上，做完显示「待合并」，由用户自己合并');
     if (workspace.pausedReason) throw new CodedError('bad_request', `项目已暂停：${workspace.pausedReason}`);
-    return { workspaceId: workspace.id, repo: workspace.rootPath, sessionId: run.sessionId, taskId: task.id, tasks };
+    return { workspaceId: workspace.id, repo: workspace.rootPath, sessionId: run.sessionId, taskId: task.id, tasks, projectShared: workspace.workspaceMode === 'current' };
   }
 
   private propose(ctx: { workspaceId: string; sessionId: string | null }, runId: string | null, request: GitOpRequest): GitOpRecord {
@@ -88,10 +88,14 @@ export class GitOpsService {
    */
   private scopeOf(ctx: GitContext, taskId: string | undefined, wholeProject: boolean): CommitScope {
     const { store } = this.deps;
-    if (wholeProject) return { kind: 'project', label: '整个项目（你明确要求扩大的范围）', taskIds: [] };
+    if (wholeProject) {
+      // 独立 worktree 的项目里别的任务的改动在各自分支上，项目目录里只该提交改用共享的那几个任务的
+      if (!ctx.projectShared) throw new CodedError('bad_request', '这个项目用独立 worktree，不能按整个项目提交；只能提交这个对话里改用共享当前分支的任务');
+      return { kind: 'project', label: '整个项目（你明确要求扩大的范围）', taskIds: [] };
+    }
     const mine = ctx.tasks;
     if (taskId) {
-      if (!mine.includes(taskId)) throw new CodedError('bad_request', '这个任务不是这个对话发起的；要看别的任务或整个项目的改动，请用户明确说');
+      if (!mine.includes(taskId)) throw new CodedError('bad_request', '这个任务不是这个对话发起的或不在项目目录里干活；要看别的任务或整个项目的改动，请用户明确说');
       return { kind: 'task', label: `任务「${store.tasks.getTask(taskId)?.title ?? taskId}」`, taskIds: [taskId] };
     }
     return { kind: 'session', label: '这个对话发起的任务', taskIds: mine };

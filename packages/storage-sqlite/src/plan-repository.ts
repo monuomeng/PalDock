@@ -45,6 +45,8 @@ const SQL = {
     INSERT INTO plan_preflights (plan_id, status, issues, checked_at) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT (plan_id) DO UPDATE SET status = excluded.status, issues = excluded.issues, checked_at = excluded.checked_at
     RETURNING ${PREFLIGHT_COLUMNS}`,
+  // plan_preflights_pending
+  pendingPreflights: `SELECT ${COLUMNS.plan('p.')} FROM plan_preflights f JOIN plans p ON p.id = f.plan_id WHERE f.status = 'pending' AND p.status = 'proposed'`,
   choosePreflight: `UPDATE plan_preflights SET choice = ?, chosen_via = ? WHERE plan_id = ? AND choice IS NULL RETURNING ${PREFLIGHT_COLUMNS}`,
   // 和任务转为 queued 在同一个事务里（版本由那次转换加）
   setTaskMode: `UPDATE tasks SET workspace_mode = ? WHERE id = ? AND status = 'draft'`,
@@ -174,7 +176,11 @@ export class PlanRepository implements PlanStorePort {
     });
   }
 
-  choosePreflight(planId: string, choice: PreflightChoice, via: string): Change<PlanPreflightRecord> {
+  pendingPreflights(): PlanRecord[] {
+    return this.db.all<PlanRecord>(SQL.pendingPreflights);
+  }
+
+  private choosePreflight(planId: string, choice: PreflightChoice, via: string): Change<PlanPreflightRecord> {
     return this.db.transaction(() => {
       const row = this.db.get<PreflightRow>(SQL.choosePreflight, choice, via, planId);
       if (!row) throw new CodedError(this.preflight(planId) ? 'conflict' : 'not_found', '这个计划的开工预检已经选过了，或还没有结果');
@@ -209,7 +215,13 @@ export class PlanRepository implements PlanStorePort {
    * 运行中的任务：上一版 superseded；没变的节点沿用原子任务（换挂到新版本），改了的、新增的建新子任务
    * （新建的一律先 waiting_dependency，由调度器按依赖放行），被替换的和没了的取消。依赖按新版本重建。
    */
-  confirm(id: string, expectedVersion: number, note: string | null = null, via: 'desktop' | 'feishu' | 'telegram' | null = 'desktop'): Change<{ created: SubtaskRecord[]; cancelled: string[] }> {
+  confirm(
+    id: string,
+    expectedVersion: number,
+    note: string | null = null,
+    via: 'desktop' | 'feishu' | 'telegram' | null = 'desktop',
+    preflightChoice?: PreflightChoice,
+  ): Change<{ created: SubtaskRecord[]; cancelled: string[] }> {
     return this.db.transaction(() => {
       const plan0 = this.getPlan(id);
       const task = plan0 && this.tasks.getTask(plan0.taskId);
@@ -223,6 +235,8 @@ export class PlanRepository implements PlanStorePort {
       const planChange = this.transition(id, expectedVersion, 'confirmed', note ?? undefined, via);
       const plan = planChange.record;
       events.push(...planChange.events);
+      // 开工预检的选择和确认一起记下：确认失败时选择也不留
+      if (preflightChoice) events.push(...this.choosePreflight(plan.id, preflightChoice, via ?? 'auto').events);
 
       const at = this.clock.iso();
       const nodes = this.nodes(plan.id);

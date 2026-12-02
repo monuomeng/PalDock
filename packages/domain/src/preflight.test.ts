@@ -8,6 +8,8 @@ describe('开工预检（AU-00）', () => {
     expect(
       pathCandidates(['再帮我让 tree.cjs 一直运行，是 ./tools/tree.cjs。', 'tools\\tree.cjs 和 https://example.com/a.js、/etc/hosts、C:/x.txt、../up.txt、tree.cjs']),
     ).toEqual(['tree.cjs', 'tools/tree.cjs']);
+    // 点开头的文件和目录保留
+    expect(pathCandidates(['改一下 .env.local 和 .github/workflows/ci.yml。'])).toEqual(['.env.local', '.github/workflows/ci.yml']);
   });
 
   it('git status -z：改名条目后面的原路径跳过', () => {

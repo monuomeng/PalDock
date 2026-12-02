@@ -13,14 +13,15 @@ const PREFLIGHT_MAX_ISSUES = 20;
 const URL = /[a-z][a-z0-9+.-]*:\/\/\S+/gi;
 
 /**
- * 文本里像路径的词：ASCII 字母数字和 . / \ - _ 组成、至少 2 个字符；去掉首尾的标点和 ./，反斜杠统一成 /。
+ * 文本里像路径的词：ASCII 字母数字和 . / \ - _ 组成、至少 2 个字符；去掉开头的 ,;: 和 ./、结尾的标点，反斜杠统一成 /。
+ * 开头的点保留（.env.local、.github/workflows/ci.yml）。
  * 绝对路径、带 .. 的、URL 不算（只查项目里的）。保持出现顺序、去重。
  */
 export function pathCandidates(texts: readonly string[]): string[] {
   const out = new Set<string>();
   for (const text of texts) {
     for (const raw of text.replace(URL, ' ').match(/[A-Za-z0-9_.\-/\\]+/g) ?? []) {
-      const word = raw.replaceAll('\\', '/').replace(/^[.,;:]+(?=[^./])/, '').replace(/[.,;:]+$/, '').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+      const word = raw.replaceAll('\\', '/').replace(/^[,;:]+/, '').replace(/[.,;:]+$/, '').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
       if (word.length < 2 || word.startsWith('/') || /^[A-Za-z]:/.test(word) || word.split('/').includes('..')) continue;
       out.add(word);
       if (out.size >= PREFLIGHT_MAX_CANDIDATES) return [...out];

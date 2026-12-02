@@ -312,7 +312,8 @@ export interface PlanStorePort {
   /** 开工预检（AU-00）：结果覆盖写，已做的选择保留；选择只记一次。 */
   preflight(planId: string): PlanPreflightRecord | undefined;
   setPreflight(planId: string, status: PreflightStatus, issues: PreflightIssue[]): Change<PlanPreflightRecord>;
-  choosePreflight(planId: string, choice: PreflightChoice, via: string): Change<PlanPreflightRecord>;
+  /** 预检还在查、计划还待确认的（服务重启时重新查）。 */
+  pendingPreflights(): PlanRecord[];
   /** 写入新一版计划（同任务里还在等确认的旧版本置为 superseded）。 */
   propose(input: NewPlan): Change<PlanRecord>;
   getPlan(id: string): PlanRecord | undefined;
@@ -323,9 +324,9 @@ export interface PlanStorePort {
   /**
    * 确认，同一事务：计划 confirmed，按节点建子任务与会话和依赖；草稿任务 draft → queued。
    * 运行中确认新一版时：上一版 superseded，没变的节点沿用原子任务，改了的和新增的建新子任务，没了的和被替换的取消。
-   * 返回新建的子任务和被取消的子任务（有 Run 在跑的由调用方中断）。
+   * 返回新建的子任务和被取消的子任务（有 Run 在跑的由调用方中断）。带 preflightChoice 时同一事务里记下开工预检的选择。
    */
-  confirm(id: string, expectedVersion: number, note?: string | null, via?: 'desktop' | 'feishu' | 'telegram' | null): Change<{ created: SubtaskRecord[]; cancelled: string[] }>;
+  confirm(id: string, expectedVersion: number, note?: string | null, via?: 'desktop' | 'feishu' | 'telegram' | null, preflightChoice?: PreflightChoice): Change<{ created: SubtaskRecord[]; cancelled: string[] }>;
   /** 排定或撤回（at 为 null）待确认计划的自动确认；带计划版本。 */
   setAutoConfirm(id: string, expectedVersion: number, at: string | null): Change<PlanRecord>;
   /** 排定了自动确认、还在待确认的计划（重启后重新排定用）。 */

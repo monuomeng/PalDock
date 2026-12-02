@@ -111,7 +111,7 @@ export const CommandArgs = {
   /** 撤回简单计划的自动确认：还没确认时计划留在待确认。 */
   'plan.withdrawAuto': z.object({ planId: Id, expectedVersion: Version }),
   /** 开工预检有问题时的选择（AU-00）：重新检查；照常开工、这个任务改用共享当前分支（这两个选完就确认计划）。 */
-  'plan.preflight': z.object({ planId: Id, expectedVersion: Version, action: z.enum(['recheck', 'ignore', 'shared']) }),
+  'plan.preflight': z.object({ planId: Id, expectedVersion: Version, action: z.enum(['recheck', 'ignore', 'shared']), note: z.string().trim().max(500).optional() }),
   'events.since': z.object({
     afterSeq: z.number().int().nonnegative(),
     limit: z.number().int().positive().max(1000).default(200),

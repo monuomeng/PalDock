@@ -54,11 +54,8 @@ function coordinator(key: string) {
 function planTask(chat: { runId: string; sessionId: string }, title: string, options: { shared?: boolean } = {}) {
   const plan = store.plans.propose({ workspaceId, title, goal: title, nodes: [{ key: 'n', role: 'developer', title, goal: title, paths: [], dependsOn: [] }], proposedByRunId: chat.runId }).record;
   // 开工预检里选了「这个任务改用共享当前分支」（AU-00）：确认时写进任务
-  if (options.shared) {
-    store.plans.setPreflight(plan.id, 'issues', [{ path: 'tools/tree.cjs', problem: 'untracked' }]);
-    store.plans.choosePreflight(plan.id, 'shared', 'desktop');
-  }
-  const { created } = store.plans.confirm(plan.id, plan.version).record;
+  if (options.shared) store.plans.setPreflight(plan.id, 'issues', [{ path: 'tools/tree.cjs', problem: 'untracked' }]);
+  const { created } = store.plans.confirm(plan.id, plan.version, null, 'desktop', options.shared ? 'shared' : undefined).record;
   return { taskId: plan.taskId, subtaskId: created[0]!.id, sessionId: chat.sessionId };
 }
 
@@ -476,6 +473,10 @@ describe('AU-00：项目用独立 worktree、这个任务改用共享当前分�
     expect(summary(card)).toEqual([['a.txt', '+助手加的', true]]);
     await expect(ops.proposeCommit(chat2.runId, '别的对话')).rejects.toThrow(/独立 worktree/);
     await expect(ops.proposePush(chat2.runId)).rejects.toThrow(/独立 worktree/);
+    // 项目本身用独立 worktree：不能按整个项目提交，也不能指定这个对话里没改用共享的任务（协调助手自己的）
+    await expect(ops.proposeCommit(chat1.runId, '全部', { wholeProject: true })).rejects.toThrow(/不能按整个项目提交/);
+    const own = store.tasks.getSubtask(store.runs.getRun(chat1.runId)!.subtaskId)!.taskId;
+    await expect(ops.proposeCommit(chat1.runId, '协调助手的', { taskId: own })).rejects.toThrow(/不在项目目录里干活/);
     // 推送：这个对话可以提（这里没有远端，走到「没有名为 origin 的远端」说明过了工作区方式这一关）
     await expect(ops.proposePush(chat1.runId)).rejects.toThrow(/没有名为 origin 的远端/);
   });

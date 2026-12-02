@@ -121,13 +121,28 @@ export class McpGateway {
       // 主会话里协调助手的每次调用都计数：到软上限在结果里提醒收尾，超过硬上限这里就抛错
       const warning = caller.role === 'coordinator' ? this.deps.coordinator?.()?.onToolCall(caller.runId) : undefined;
       const result = this.run(caller, tool, args.data as never);
-      this.deps.store.audit.append(actor, `mcp.${tool}`, caller.runId, 'ok');
-      if (!warning) return result;
-      return result !== null && typeof result === 'object' && !Array.isArray(result) ? { ...result, warning } : { result, warning };
+      // 异步的工具（提出计划要跑开工预检）：等结果出来再记审计、合并提醒
+      if (result instanceof Promise) {
+        return result.then(
+          (value) => this.done(actor, tool, caller.runId, value, warning),
+          (error) => this.failed(actor, tool, caller.runId, error),
+        );
+      }
+      return this.done(actor, tool, caller.runId, result, warning);
     } catch (error) {
-      this.deps.store.audit.append(actor, `mcp.${tool}`, caller.runId, `error:${error instanceof CodedError ? error.code : 'internal'}`);
-      throw error;
+      return this.failed(actor, tool, caller.runId, error);
     }
+  }
+
+  private done(actor: string, tool: string, runId: string, result: unknown, warning: string | undefined): unknown {
+    this.deps.store.audit.append(actor, `mcp.${tool}`, runId, 'ok');
+    if (!warning) return result;
+    return result !== null && typeof result === 'object' && !Array.isArray(result) ? { ...result, warning } : { result, warning };
+  }
+
+  private failed(actor: string, tool: string, runId: string, error: unknown): never {
+    this.deps.store.audit.append(actor, `mcp.${tool}`, runId, `error:${error instanceof CodedError ? error.code : 'internal'}`);
+    throw error;
   }
 
   private run<N extends McpToolName>(caller: McpCaller, tool: N, args: McpToolArgs<N>): unknown {

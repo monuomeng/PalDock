@@ -105,9 +105,13 @@ const SQL = {
     INSERT INTO sessions (id, kind, role, created_at) VALUES (?, 'agent', ?, ?)
     RETURNING ${COLUMNS.session()}`,
   // 只在 review 内设置；版本条件保证先到者为准
+  // 交给你时：说了是哪种（未达成 / 卡住）就记哪种，没说就保留已有的结局（比如先判了未达成再交给你），都没有算卡住
   setGateStage: `
-    UPDATE subtasks SET gate_stage = ?, status_reason = ?, outcome = ?, version = version + 1, updated_at = ?
-     WHERE id = ? AND version = ? AND status = 'review'
+    UPDATE subtasks
+       SET gate_stage = ?1, status_reason = ?2,
+           outcome = CASE WHEN ?1 = 'human' THEN coalesce(?3, outcome, 'stuck') END,
+           version = version + 1, updated_at = ?4
+     WHERE id = ?5 AND version = ?6 AND status = 'review'
     RETURNING ${COLUMNS.subtask()}`,
   // 最新 Run 走 UNIQUE (subtask_id, attempt) 索引倒序取一条
   // 两条都按各自的索引倒序取前 N 条（tasks_by_created / subtasks_by_activity）
@@ -347,10 +351,10 @@ export class TaskRepository implements TaskStorePort {
 
   setGateStage(subtaskId: string, expectedVersion: number, stage: GateStage, decision: GateDecision): Change<SubtaskRecord> {
     return this.db.transaction(() => {
-      const outcome = stage === 'human' ? (decision.kind ?? 'stuck') : null;
-      const record = this.db.get<SubtaskRecord>(SQL.setGateStage, stage, decision.reason ?? null, outcome, this.clock.iso(), subtaskId, expectedVersion);
+      const record = this.db.get<SubtaskRecord>(SQL.setGateStage, stage, decision.reason ?? null, decision.kind ?? null, this.clock.iso(), subtaskId, expectedVersion);
       if (!record) throw new CodedError(this.getSubtask(subtaskId) ? 'conflict' : 'not_found', '子任务不存在、不在待验收或已被修改');
-      return { record, events: [this.gateDecided(subtaskId, decision)] };
+      // 事件里的结局和行上保留下来的一致
+      return { record, events: [this.gateDecided(subtaskId, record.outcome ? { ...decision, kind: record.outcome } : decision)] };
     });
   }
 

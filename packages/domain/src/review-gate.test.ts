@@ -127,6 +127,11 @@ describe('AU-00：完成判定不靠助手自觉', () => {
   it('开发助手没说目标达成没有：交付后不送审，交给人', () => {
     expect(gateAfterWork({ outOfScope: [], checkStatus: 'passed', writable: true, produced: true, goalMissing: true })).toEqual({ outcome: 'human', reason: GOAL_MISSING, kind: 'stuck' });
     expect(gateAfterWork({ outOfScope: [], checkStatus: 'passed', writable: false, goalMissing: true })).toMatchObject({ outcome: 'human', reason: GOAL_MISSING });
+    // 同时越界、检查失败：一起列出来
+    expect(gateAfterWork({ outOfScope: ['x.ts'], checkStatus: 'failed', writable: true, produced: true, goalMissing: true })).toMatchObject({
+      outcome: 'human',
+      reason: expect.stringMatching(new RegExp(`^${GOAL_MISSING.replace(/[()]/g, '\\$&')}；越出交付范围：x\\.ts；检查命令`)),
+    });
   });
   it('审阅通过但没说对照原话做到了，或说没做到：不算通过', () => {
     expect(gateAfterReview({ ...review, verdict: { decision: 'accept', note: '交接准确', requirementMet: null } })).toMatchObject({

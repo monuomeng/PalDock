@@ -29,11 +29,16 @@ function preflightChoiceLine(preflight: PlanPreflightRecord | null): HTMLElement
 }
 
 /** 计划待确认时的开工预检：还在查；查出问题等你选（问题和选项都在这张计划卡片上，「放弃」就是下面的「退回」）。 */
-function preflightPanel(plan: PlanRecord, preflight: PlanPreflightRecord | null, canShare: boolean, act: Act): HTMLElement | null {
+function preflightPanel(plan: PlanRecord, preflight: PlanPreflightRecord | null, canShare: boolean, note: HTMLTextAreaElement, act: Act): HTMLElement | null {
   if (!preflight || preflight.choice) return preflightChoiceLine(preflight);
   if (preflight.status === 'pending') return h('p', { class: 'hint' }, '正在做开工预检：看提到的文件在独立工作树里拿不拿得到……');
   if (preflight.status !== 'issues') return null;
-  const choose = (action: 'recheck' | 'ignore' | 'shared') => act(() => call('plan.preflight', { planId: plan.id, expectedVersion: plan.version, action }));
+  // 照常开工 / 改用共享也会确认计划：下面写的意见一起交给协调助手
+  const choose = (action: 'recheck' | 'ignore' | 'shared') =>
+    act(() => {
+      const text = action === 'recheck' ? '' : note.value.trim();
+      return call('plan.preflight', { planId: plan.id, expectedVersion: plan.version, action, ...(text ? { note: text } : {}) });
+    });
   return h(
     'section',
     { class: 'panel warning', 'aria-label': '开工预检' },
@@ -72,7 +77,7 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision, pre
             : '确认后按下面的节点建子任务并开始派单；没有依赖的先开始。确认前可以改每个节点的执行器和检查命令，或删掉节点。',
         ),
         h('p', { class: 'hint' }, '检查命令以你的账户权限运行、可以联网；确认计划即确认这些命令。'),
-        preflightPanel(plan, preflight, canShare, act),
+        preflightPanel(plan, preflight, canShare, note, act),
         autoConfirmView(plan, act),
         h('label', { for: noteId }, '意见'),
         note,

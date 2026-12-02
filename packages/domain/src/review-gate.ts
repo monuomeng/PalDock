@@ -87,8 +87,8 @@ export function gateAfterWork(input: {
   if (input.deniedByHost && input.produced === false) {
     return { outcome: 'human', reason: `这一步被 PalDock 拒绝了，没有产出：${input.deniedByHost}。${DENIED_OPTIONS}`, kind: 'stuck' };
   }
-  if (goal) return goal;
-  const problems: string[] = [];
+  // 没说目标达成没有：和越界、检查失败一起列出来，你一次看全
+  const problems: string[] = goal ? [goal.reason] : [];
   if (input.outOfScope.length > 0) {
     const shown = input.outOfScope.slice(0, 5).join('、');
     problems.push(`越出交付范围：${shown}${input.outOfScope.length > 5 ? ` 等 ${input.outOfScope.length} 个文件` : ''}`);

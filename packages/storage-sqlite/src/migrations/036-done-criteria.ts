@@ -37,6 +37,8 @@ CREATE TABLE plan_preflights (
   chosen_via TEXT,
   checked_at TEXT NOT NULL
 ) STRICT;
+-- 启动时把查到一半的预检重新查
+CREATE INDEX plan_preflights_pending ON plan_preflights (plan_id) WHERE status = 'pending';
 ALTER TABLE tasks ADD COLUMN workspace_mode TEXT CHECK (workspace_mode IN ('current', 'worktree'));
 
 CREATE INDEX wakes_by_run ON wakes (run_id) WHERE run_id IS NOT NULL;

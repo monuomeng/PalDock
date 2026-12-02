@@ -71,7 +71,13 @@ describe('验收闸门的存储', () => {
     expect(record).toMatchObject({ status: 'review', gateStage: 'human', statusReason: '越出交付范围：package.json', version: inReview.version + 1 });
     expect(events[0]).toMatchObject({ aggregateId: subtask.id, type: 'gate.decided', payload: decision });
     expect(() => store.tasks.setGateStage(subtask.id, inReview.version, 'review', { ...decision, outcome: 'passed' })).toThrow(/已被修改/);
-    const back = store.tasks.transitionSubtask(subtask.id, record.version, 'queued', '退回').record;
+    expect(record.outcome).toBe('stuck');
+    // 已判未达成，再交给你时没说是哪种：保留未达成，事件里也是未达成
+    const unmet = store.tasks.setGateStage(subtask.id, record.version, 'human', { ...decision, kind: 'unmet' }).record;
+    const again = store.tasks.setGateStage(subtask.id, unmet.version, 'human', decision);
+    expect(again.record.outcome).toBe('unmet');
+    expect(again.events[0]!.payload).toMatchObject({ kind: 'unmet' });
+    const back = store.tasks.transitionSubtask(subtask.id, again.record.version, 'queued', '退回').record;
     expect(back).toMatchObject({ status: 'queued', gateStage: null, reworkCount: 1 });
   });
 
