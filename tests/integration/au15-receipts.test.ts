@@ -5,7 +5,7 @@
  */
 import type { Card, ConversationRecord, WakeRecord } from '@paldock/contracts';
 import { ASK_WAKE_MARK, CoordinatorService, ReceiptService, receiptSubject, type ReceiptSupervisor } from '@paldock/application';
-import { RECEIPT_LIMITS } from '@paldock/domain';
+import { RECEIPT_LIMITS, withDetail } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -186,6 +186,23 @@ describe('AU-15 回执卡片', () => {
     const [stall] = stallCards(wake.id);
     expect(stall!.buttons.map((b) => b.label)).toEqual(['继续等']);
     expect(stall!.lines[0]).toContain('群里只能继续等');
+  });
+
+  it('没做成：卡片只写原因的第一句并脱敏，细节（路径、报错原文）不发到渠道', () => {
+    const receipts = service();
+    const wake = wakeOf('a');
+    receipts.open(conversation, wake.id);
+    startRun(wake.id);
+    const secret = 'sk-proj-abcdefghijklmnopqrstuvwxyz0123456789';
+    store.coordinator.setWake(wake.id, 'failed', { note: withDetail(`执行器出错了 ${secret}`, 'Error: ENOENT C:\\Users\\w\\.codex\\auth.json') });
+    advance(RECEIPT_LIMITS.minEditMs);
+    receipts.tick();
+    const card = sent.at(-1)!.card;
+    const shown = [card.title, ...card.lines].join('\n');
+    expect(card.title.startsWith('这一轮没做成：执行器出错了')).toBe(true);
+    expect(shown).not.toContain('细节');
+    expect(shown).not.toContain('auth.json');
+    expect(shown).not.toContain(secret);
   });
 
   it('回复到了收起：最后一次也守 15 秒间隔，到点改成「已回复」再收起', () => {

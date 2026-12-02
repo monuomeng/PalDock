@@ -1,4 +1,5 @@
 import type { ReceiptProgress, StorePort, WakeRecord } from '@paldock/contracts';
+import { headline, redact } from '@paldock/domain';
 import type { RunSupervisor } from './run-supervisor.js';
 import { gatedEventWake } from './wake-marks.js';
 
@@ -12,7 +13,9 @@ export type ReceiptSupervisor = Pick<RunSupervisor, 'progress'>;
 
 /** 一次唤醒现在的回执输入（不含现在时间）：桌面对话页也用它，自己按秒算「已用多久」。 */
 export function receiptInput(store: StorePort, supervisor: ReceiptSupervisor, wake: WakeRecord): ReceiptProgress {
-  const base: ReceiptProgress = { receivedMs: Date.parse(wake.createdAt), wake: wake.status, ahead: 0, startedMs: null, waiting: null, last: null, failure: wake.status === 'failed' ? wake.note : null };
+  // 没做成的原因会发到飞书 / Telegram：只要第一句（细节可能带路径、报错原文，在桌面看），再过一遍脱敏
+  const failure = wake.status === 'failed' && wake.note ? redact(headline(wake.note)) : null;
+  const base: ReceiptProgress = { receivedMs: Date.parse(wake.createdAt), wake: wake.status, ahead: 0, startedMs: null, waiting: null, last: null, failure };
   if (wake.status === 'pending') return { ...base, ahead: wakesAhead(store, wake) };
   if (wake.status !== 'running') return base;
   const subtaskId = store.coordinator.getMainSession(wake.sessionId)?.subtaskId;
