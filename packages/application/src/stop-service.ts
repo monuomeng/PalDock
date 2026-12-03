@@ -54,6 +54,8 @@ interface Stopping {
   originSessionId?: string;
   runIds: string[];
   revoked: { id: string; summary: string }[];
+  /** 叫停时它启动的、还在运行的托管进程（AU-14 规则 2：一并停，核实后才说已停止）。 */
+  hosted: string[];
 }
 
 const EXECUTOR_LABEL: Record<string, string> = { codex: 'Codex', claude: 'Claude' };
@@ -174,6 +176,7 @@ export class StopService {
       if (event.type === 'run.exit_checked') {
         for (const [taskId, entry] of this.stopping) if (entry.runIds.includes(event.aggregateId)) touched.add(taskId);
       }
+      if (event.type === 'process.changed' && this.stopping.has(event.payload.taskId)) touched.add(event.payload.taskId);
     }
     for (const taskId of touched) this.finishIfSettled(taskId);
   }
@@ -204,7 +207,7 @@ export class StopService {
     // 发回叫停的那个对话；桌面按钮叫停的发到提出任务的对话
     const sessionId = task?.stopSessionId ?? this.deps.sessionOfTask(taskId);
     if (!sessionId || !task) return;
-    const lines = this.summary(task, { sessionId, runIds, revoked: [] });
+    const lines = this.summary(task, { sessionId, runIds, revoked: [], hosted: [] });
     this.say(sessionId, [`PalDock 重启过。「${task.title}」重启前已经叫停，没有续做。`, ...lines].join('\n'));
   }
 
@@ -220,7 +223,8 @@ export class StopService {
       // 叫停时还活着的 Run：收尾清单要等它们核实退出
       const runIds = subtasks.map((s) => this.deps.supervisor.liveRunId(s.id)).filter((id): id is string => id !== undefined);
       const origin = this.deps.sessionOfTask(taskId);
-      const entry: Stopping = { sessionId, runIds, revoked, ...(origin && origin !== sessionId ? { originSessionId: origin } : {}) };
+      const hosted = this.deps.store.processes.ofTask(taskId).filter((p) => p.status === 'starting' || p.status === 'running' || p.status === 'stopping').map((p) => p.id);
+      const entry: Stopping = { sessionId, runIds, revoked, hosted, ...(origin && origin !== sessionId ? { originSessionId: origin } : {}) };
       this.stopping.set(taskId, entry);
       try {
         this.deps.cancelTask(taskId, by, sessionId);
@@ -268,7 +272,12 @@ export class StopService {
   /** 任务到了终态，叫停时还活着的 Run 都有了退出核实结果。 */
   private settled(taskId: string, entry: Stopping): boolean {
     const task = this.deps.store.tasks.getTask(taskId);
-    return !!task && taskMachine.isTerminal(task.status) && entry.runIds.every((id) => this.exitChecked(this.deps.store.runs.getRun(id)?.exitState));
+    if (!task || !taskMachine.isTerminal(task.status) || !entry.runIds.every((id) => this.exitChecked(this.deps.store.runs.getRun(id)?.exitState))) return false;
+    // 托管进程停过一次（停掉了、或停止中且记了这次停的时间 = 没能确认停掉）
+    return entry.hosted.every((id) => {
+      const p = this.deps.store.processes.get(id);
+      return !p || (p.status !== 'starting' && p.status !== 'running' && (p.status !== 'stopping' || p.endedAt !== null));
+    });
   }
 
   /**
@@ -297,13 +306,23 @@ export class StopService {
       if (subtask.status === 'cancelled') return run ? `- ${name}：已取消` : `- ${name}：还没开始，已取消，不会再启动`;
       return `- ${name}：叫停前已${subtask.status === 'succeeded' ? '完成' : '结束'}`;
     });
+    let stuck = 0;
+    const processes = entry.hosted.flatMap((id) => {
+      const p = store.processes.get(id);
+      if (!p) return [];
+      if (p.status === 'stopped') return [`- 常驻进程「${p.name}」：已停止，进程树核实退出`];
+      if (p.status !== 'stopping') return [`- 常驻进程「${p.name}」：叫停前已经退出`];
+      stuck++;
+      return [`- 常驻进程「${p.name}」：${p.outcomeText ?? '没能确认停掉'}；可以在项目页再停一次`];
+    });
     // 短编号 + 一句描述（2026-11-27 实测：原来列的是 appr_… 全编号）
     const approvals = entry.revoked.map((a) => `- 撤销了审批 ${approvalRef(a.id)}：${a.summary.length > 40 ? `${a.summary.slice(0, 39)}…` : a.summary}`);
+    const stuckText = stuck > 0 ? `有 ${stuck} 个常驻进程没能确认停掉` : '';
     const head =
-      unverified === 0
-        ? `已停止「${task.title}」：${tracked > 0 ? `已追踪的 ${tracked} 个进程均已退出` : '所有执行都已退出'}。`
-        : `「${task.title}」停止已请求，不会再续做；有 ${unverified} 个执行的退出状态待核实。`;
-    return [head, ...items, ...approvals];
+      unverified === 0 && stuck === 0
+        ? `已停止「${task.title}」：${tracked > 0 ? `已追踪的 ${tracked} 个进程均已退出` : '所有执行都已退出'}${processes.length > 0 ? '，它启动的常驻进程也都不在运行了' : ''}。`
+        : `「${task.title}」停止已请求，不会再续做；${[unverified > 0 ? `有 ${unverified} 个执行的退出状态待核实` : '', stuckText].filter(Boolean).join('，')}。`;
+    return [head, ...items, ...processes, ...approvals];
   }
 
   private nameOf(subtask: SubtaskRecord): string {

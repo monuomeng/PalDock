@@ -135,6 +135,8 @@ export interface HostedProcessStorePort {
   activeOfWorkspace(workspaceId: string): HostedProcessRecord[];
   /** 全部占着名额的（重启核实、定时查退出）。 */
   active(): HostedProcessRecord[];
+  /** 退出 PalDock 时停的、还没在启动时列给你看过的（规则 4）。 */
+  quitUnreported(): HostedProcessRecord[];
   /** 每个项目同时最多几个（项目设置，默认 5）。 */
   limitOf(workspaceId: string): number;
 }

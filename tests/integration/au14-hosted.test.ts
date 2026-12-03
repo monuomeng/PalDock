@@ -8,8 +8,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HostedProcessService, IntegrationService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService, type McpCaller } from '@paldock/application';
-import type { HostedProcessRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
+import { HostedProcessService, IntegrationService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, RunSupervisor, StopService, TaskGraphScheduler, TaskService, type McpCaller, type ProcessOps } from '@paldock/application';
+import type { ProcessList } from '@paldock/platform';
+import type { HostedPatch, HostedProcessRecord, HostedStatus, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { canApproveRemotely } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -71,6 +72,7 @@ let gate: ReviewGate;
 let plans: PlanService;
 let tasks: TaskService;
 let hosted: HostedProcessService;
+let stopper: StopService;
 let gateway: McpGateway;
 let workspaceId: string;
 let proposerRunId: string;
@@ -96,6 +98,7 @@ async function setup(limits: Partial<typeof LIMITS & { approvalTtlMs: number }> 
   writeFileSync(join(repo, 'server.js'), "require('node:http').createServer((q, s) => s.end('ok')).listen(Number(process.argv[2]), '127.0.0.1');\nconsole.log('listening');\n");
   writeFileSync(join(repo, 'crash.js'), "console.log('boom: 缺少配置');\nprocess.exit(3);\n");
   writeFileSync(join(repo, 'idle.js'), 'setInterval(() => {}, 1000);\n');
+  writeFileSync(join(repo, 'late.js'), "console.log('跑了一会儿');\nsetTimeout(() => process.exit(7), 1800);\n");
   git(repo, 'add', '-A');
   git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
   const data = join(root, 'data');
@@ -107,13 +110,18 @@ async function setup(limits: Partial<typeof LIMITS & { approvalTtlMs: number }> 
     scheduler.onEvents(batch);
     gate.onEvents(batch);
     hosted.onEvents(batch);
+    stopper.onEvents(batch);
   };
   // 只收这一个用例的日志：上一个用例收尾后才到的不算到这里（Windows 上列进程慢，曾经串到下一个用例里）
   const generation = ++generations;
   const log = (message: string) => void (generation === generations && logs.push(message));
   hosted = new HostedProcessService({ store, publish, log, dataRoot: data, limits: { ...LIMITS, ...limits } });
   gateway = new McpGateway({ store, publish, plans: () => plans, hosted: () => hosted });
-  const approve = (token: string) => void gateway.call(gateway.authenticate(token)!, 'submit_review', { decision: 'accept', requirementMet: true, reason: '看过了' });
+  // 叫停后审阅那一轮的身份已经作废：不再交结论
+  const approve = (token: string) => {
+    const caller = gateway.authenticate(token);
+    if (caller) gateway.call(caller, 'submit_review', { decision: 'accept', requirementMet: true, reason: '看过了' });
+  };
   supervisor = new RunSupervisor({
     store,
     runtimes: { claude: new FakeRuntime(approve) },
@@ -128,6 +136,9 @@ async function setup(limits: Partial<typeof LIMITS & { approvalTtlMs: number }> 
   plans = new PlanService({ store, scheduler, supervisor, publish });
   tasks = new TaskService({ store, supervisor, scheduler, dataRoot: data, publish });
   workspaceId = store.tasks.ensureWorkspace('repo', repo).id;
+  // 叫停回执发到项目的主会话（测试里的任务不是从对话里提出的）
+  const main = store.coordinator.createMainSession(workspaceId, '默认会话').record;
+  stopper = new StopService({ store, cancelTask: (id, by, sessionId) => tasks.cancelTask(id, by, sessionId), supervisor, sessionOfTask: () => main.sessionId, publish, log });
   const coord = store.tasks.createTask({ workspaceId, title: 'c', goal: 'g', role: 'coordinator', checkCommand: null, checkConfirmed: false, idempotencyKey: 'c' }).record;
   proposerRunId = store.runs.createRun({ subtaskId: coord.subtask.id, sessionId: coord.session.id, runtime: 'claude' }).record.id;
   hosted.start();
@@ -148,10 +159,8 @@ async function quiet(): Promise<void> {
 afterEach(async () => {
   if (store) await quiet();
   closing = true;
-  hosted?.stop();
-  await supervisor?.stop();
   // 测试起的进程一律停掉（事件不再往下传）
-  for (const p of store?.processes.active() ?? []) if (p.status === 'running' || p.status === 'starting') await hosted.stopProcess(p, 'user');
+  await Promise.all([hosted?.shutdown(), supervisor?.stop()]);
   const failed = logs.filter((l) => / failed/.test(l) && !/finished: failed/.test(l));
   // 先收尾再断言：一个用例没过不连累后面的（状态都复位）
   store?.close();
@@ -199,6 +208,8 @@ const startService = (args: Record<string, unknown>) => (caller: McpCaller) => v
 const processesOf = (taskId: string) => store.processes.ofTask(taskId);
 const one = (taskId: string, status: string, index = 0) =>
   until(() => processesOf(taskId)[index], (p): p is HostedProcessRecord => p?.status === status, `进程 ${index} 到 ${status}`);
+/** PalDock 写进主会话的话（含任务群里看得到的）。 */
+const said = () => store.coordinator.mainSessions(workspaceId).flatMap((s) => store.coordinator.recentMessages(s.sessionId, 50).filter((m) => m.source === 'paldock'));
 const approve = (p: HostedProcessRecord, scope: 'once' | 'task' = 'once') => tasks.decideApproval(p.approvalId!, store.runs.getApproval(p.approvalId!)!.version, 'allow_once', 'desktop', scope);
 
 // 每次列进程在 Windows 上要起一次 PowerShell（一两秒），核实、停止都要列几次：时限放宽到 60 秒
@@ -420,4 +431,159 @@ describe('AU-14 托管常驻进程', { timeout: 60_000 }, () => {
     // 审批卡的影响里写了在独立工作目录里运行
     expect(store.runs.getApproval(running.approvalId!)!.impact).toMatch(/在这个任务的独立工作目录里运行/);
   });
+
+  it('叫停任务（规则 2）：它启动的常驻进程一并停，按进程树核实后回执才说「已停止」并列出它', async () => {
+    await setup();
+    onWork = startService({ name: '演示网页', command: node('idle.js'), purpose: '演示' });
+    // 任务先不结束（审阅等着），叫停的是还在进行的任务
+    let release!: () => void;
+    reviewHold = new Promise((r) => (release = r));
+    const { taskId } = await runTask();
+    approve(await one(taskId, 'asking'));
+    const running = await one(taskId, 'running');
+    stopper.stopTask(taskId, 'desktop');
+    const stopped = await one(taskId, 'stopped');
+    expect(stopped.stopReason).toBe('task_cancelled');
+    for (const pid of [running.pid!, running.childPid!]) expect(alive(pid)).toBe(false);
+    const receipt = await until(() => said().find((m) => m.body.startsWith('已停止「网页」')), (m) => m !== undefined, '叫停回执');
+    expect(receipt!.body).toContain('它启动的常驻进程也都不在运行了');
+    expect(receipt!.body).toContain('- 常驻进程「演示网页」：已停止，进程树核实退出');
+    release();
+  });
+
+  it('进程自己退出（规则 3）：记退出码，不自动重启，在对话和任务群里提醒一次', async () => {
+    await setup();
+    onWork = startService({ name: '会退出的服务', command: node('late.js'), purpose: '演示' });
+    const { taskId } = await runTask();
+    approve(await one(taskId, 'asking'));
+    await until(() => processesOf(taskId)[0], (p) => p?.outcome === 'met', '核实达成');
+    const exited = await one(taskId, 'exited');
+    expect([exited.exitCode, exited.outcome, exited.outcomeText, exited.stopReason]).toEqual([7, 'unmet', '自己退出了，退出码 7', null]);
+    expect(exited.notifiedAt).not.toBeNull();
+    const notes = said().filter((m) => m.body.includes('「会退出的服务」自己退出了'));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.taskId).toBe(taskId);
+    expect(notes[0]!.body).toMatch(/退出码 7（任务「网页」启动的）。PalDock 不会自动重启它/);
+    expect(notes[0]!.body).toContain('跑了一会儿');
+    // 之后不再提醒、不重启
+    await new Promise((r) => setTimeout(r, 500));
+    expect(said().filter((m) => m.body.includes('自己退出了'))).toHaveLength(1);
+    expect(processesOf(taskId)).toHaveLength(1);
+  });
+
+  it('退出 PalDock（规则 4）：先停掉并核实；下次启动列一次「上次退出时停掉了这些」，不自动拉起', async () => {
+    await setup();
+    onWork = startService({ name: '演示网页', command: node('idle.js'), purpose: '演示' });
+    const { taskId } = await runTask();
+    approve(await one(taskId, 'asking'));
+    const running = await one(taskId, 'running');
+    await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
+    await hosted.shutdown();
+    const stopped = store.processes.get(running.id)!;
+    expect([stopped.status, stopped.stopReason]).toEqual(['stopped', 'quit']);
+    for (const pid of [running.pid!, running.childPid!]) expect(alive(pid)).toBe(false);
+    // 重新打开：列一次，不拉起；再开一次不再列
+    for (let i = 0; i < 2; i++) {
+      hosted = new HostedProcessService({ store, publish: (b) => events.push(...b), log: (m) => logs.push(m), dataRoot: join(root, 'data'), limits: LIMITS });
+      hosted.start();
+      await until(() => store.processes.get(running.id)!.reportedAt, (at) => at !== null, '列过');
+      hosted.stop();
+    }
+    const reports = said().filter((m) => m.body.startsWith('上次退出 PalDock 时停掉了这些常驻进程'));
+    expect(reports.map((m) => m.body)).toEqual(['上次退出 PalDock 时停掉了这些常驻进程，没有自动重新启动（要用时让助手再启动）：\n- 「演示网页」：已停止']);
+    expect(store.processes.ofTask(taskId).map((p) => p.status)).toEqual(['stopped']);
+  });
 });
+
+/** 构造的进程表（规则 5）：PalDock 不在时进程怎么样了由表决定；补杀一律不应发生。 */
+describe('AU-14 重启后按身份核实（构造的进程表）', { timeout: 60_000 }, () => {
+  const WRAPPER = { pid: 4100, ppid: 1, name: 'node.exe', startedAt: '2026-12-03T10:00:00.000Z' };
+  const CHILD = { pid: 4200, ppid: 4100, name: 'node.exe', startedAt: '2026-12-03T10:00:01.000Z' };
+
+  /** 一条已经在运行的记录（PalDock 异常退出前的样子），可按需改成停止中。 */
+  function seeded(status: HostedStatus = 'running', patch: HostedPatch = {}): HostedProcessRecord {
+    const created = store.tasks.createTask({ workspaceId, title: '网页', goal: '启动网页', role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: `k${Math.random()}` }).record;
+    const run = store.runs.createRun({ subtaskId: created.subtask.id, sessionId: created.session.id, runtime: 'claude' }).record;
+    const logPath = join(root, `${run.id}.log`);
+    const record = store.processes.create({ kind: 'service', workspaceId, taskId: created.task.id, subtaskId: created.subtask.id, runId: run.id, role: 'developer', name: '演示网页', purpose: '演示', command: node('idle.js'), cwd: repo, readyCheck: null, fingerprint: 'fp', replaces: null }).record;
+    const identity = { pid: WRAPPER.pid, processStartedAt: WRAPPER.startedAt, childPid: CHILD.pid, childStartedAt: CHILD.startedAt, logPath, launchedAt: WRAPPER.startedAt };
+    const started = store.processes.update(record.id, record.version, 'starting', identity).record;
+    const ran = store.processes.update(started.id, started.version, 'running', { outcome: 'met', outcomeText: '存活满 10 秒' }).record;
+    return status === 'running' ? ran : store.processes.update(ran.id, ran.version, status, patch).record;
+  }
+
+  /** 重启时补杀了几次（应当为 0）；收尾时停进程的补杀不算。 */
+  let kills = 0;
+  let table: ProcessList = { ok: true, processes: [] };
+  const ops: ProcessOps = {
+    list: async () => table,
+    kill: async (pid) => {
+      kills++;
+      if (table.ok) table = { ok: true, processes: table.processes.filter((p) => p.pid !== pid) };
+      return true;
+    },
+    exists: (pid) => table.ok && table.processes.some((p) => p.pid === pid),
+  };
+
+  /** 起一个新的宿主服务（重启），进程表按 list 给；返回核实完的记录。 */
+  async function restart(record: HostedProcessRecord, list: ProcessList): Promise<HostedProcessRecord> {
+    table = list;
+    kills = 0;
+    // 换掉前一个宿主服务（setup 起的那个用真实进程表，不能让它也来核实这些构造的记录）
+    hosted.stop();
+    hosted = new HostedProcessService({ store, publish: (b) => events.push(...b), log: (m) => logs.push(m), dataRoot: join(root, 'data'), ops, limits: LIMITS });
+    hosted.start();
+    await new Promise((r) => setTimeout(r, 300));
+    hosted.stop();
+    return store.processes.get(record.id)!;
+  }
+
+  it('包装和命令都在：仍在运行，不动它', async () => {
+    await setup();
+    const after = await restart(seeded(), { ok: true, processes: [WRAPPER, CHILD] });
+    expect([after.status, after.wrapperGone, kills]).toEqual(['running', false, 0]);
+  });
+
+  it('包装不在、命令还在：仍在运行，记下包装不在了（之后退出记不到退出码）；不补杀', async () => {
+    await setup();
+    const after = await restart(seeded(), { ok: true, processes: [CHILD] });
+    expect([after.status, after.wrapperGone, after.outcome, kills]).toEqual(['running', true, 'met', 0]);
+  });
+
+  it('都不在了：包装写了退出码的带上退出码；进程号被别的程序占了也算不在；各提醒一次', async () => {
+    await setup();
+    const withExit = seeded();
+    writeFileSync(`${withExit.logPath!}.exit`, JSON.stringify({ code: 2, signal: null }));
+    const exited = await restart(withExit, { ok: true, processes: [] });
+    expect([exited.status, exited.exitCode, exited.outcomeText]).toEqual(['exited', 2, '自己退出了，退出码 2']);
+    const reused = await restart(seeded(), { ok: true, processes: [{ ...WRAPPER, startedAt: '2026-12-03T11:00:00.000Z' }, { ...CHILD, startedAt: '2026-12-03T11:00:00.000Z' }] });
+    expect([reused.status, reused.exitCode, reused.outcomeText]).toEqual(['exited', null, '已经不在了，退出码没记到（启动包装也不在了）']);
+    expect(said().filter((m) => m.body.includes('「演示网页」'))).toHaveLength(2);
+    expect(kills).toBe(0);
+  });
+
+  it('列不出进程：什么都不改，下次再核实', async () => {
+    await setup();
+    const after = await restart(seeded(), { ok: false, reason: 'timeout', detail: '超时' });
+    expect([after.status, after.wrapperGone, after.version]).toEqual(['running', false, 3]);
+  });
+
+  it('卡在「停止中」（上次没能确认停掉）：核实到都不在了记「已停止」；还在的留着，不补杀', async () => {
+    await setup();
+    const patch = { stopReason: 'user', endedAt: '2026-12-03T10:05:00.000Z', outcomeText: '没能确认停掉：还在：node.exe（PID 4200）' };
+    const gone = await restart(seeded('stopping', patch), { ok: true, processes: [] });
+    expect([gone.status, gone.outcomeText]).toEqual(['stopped', '之后核实已经停掉了']);
+    const still = await restart(seeded('stopping', patch), { ok: true, processes: [CHILD] });
+    expect([still.status, still.outcomeText, kills]).toEqual(['stopping', patch.outcomeText, 0]);
+  });
+});
+
+/** 进程还在不在（进程号在、能收信号）。 */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}

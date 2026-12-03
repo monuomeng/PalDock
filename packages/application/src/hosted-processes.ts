@@ -17,12 +17,14 @@ import {
   type StorePort,
 } from '@paldock/contracts';
 import { classifyRisk, commandWords, isGitWrite, OP_TEXT, protectedWriteHit, scopeFingerprint, taskMachine, type OperationKind } from '@paldock/domain';
-import { childEnv, findSame, isInsideReal, launchHosted, readHostedChildPid, readHostedExit, tailLog, type HostedSpawnSpec } from '@paldock/platform';
+import { childEnv, findSame, isInsideReal, launchHosted, readHostedChildPid, readHostedExit, tailLog, type HostedExit, type HostedSpawnSpec, type ProcessInfo } from '@paldock/platform';
 import { planSpawn, runCheck } from './check-runner.js';
 import { realProcessOps, rootStartedAt, verifyAndKill, type ProcessOps } from './exit-check.js';
 import { protectedPathsOf } from './git.js';
+import { landingSession, originSession } from './landing-session.js';
 import { operationOf } from './risk.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
+import { HOST_SOURCE } from './stop-service.js';
 import { MicroBatch } from './util.js';
 
 /** 启动审批的关联键：approvals.native_request_id = 'host:' + 进程 ID（不挂执行器，Run 结束时不撤销）。 */
@@ -42,9 +44,11 @@ export interface HostedLimits {
   watchMs: number;
   /** 启动审批的有效期（和执行器的审批一样，默认 30 分钟；过期即拒绝）。 */
   approvalTtlMs: number;
+  /** 多久按身份核实一次在运行和没确认停掉的进程（列进程在 Windows 上要起一次 PowerShell，所以比查退出码隔得久）。 */
+  aliveCheckMs: number;
 }
 
-const DEFAULT_LIMITS: HostedLimits = { aliveMs: 10_000, readyTimeoutMs: 60_000, readyPollMs: 1_000, watchMs: 5_000, approvalTtlMs: 30 * 60 * 1000 };
+const DEFAULT_LIMITS: HostedLimits = { aliveMs: 10_000, readyTimeoutMs: 60_000, readyPollMs: 1_000, watchMs: 5_000, approvalTtlMs: 30 * 60 * 1000, aliveCheckMs: 30_000 };
 
 export interface HostedDeps {
   store: StorePort;
@@ -111,6 +115,10 @@ export class HostedProcessService {
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private watcher: ReturnType<typeof setInterval> | undefined;
   private stopping = false;
+  /** 正在停的进程：同一个只停一次（叫停任务和退出 PalDock 可能同时来）。 */
+  private readonly stops = new Map<string, Promise<boolean>>();
+  private checking = false;
+  private lastCheck = 0;
 
   constructor(private readonly deps: HostedDeps) {
     this.limits = { ...DEFAULT_LIMITS, ...deps.limits };
@@ -123,11 +131,13 @@ export class HostedProcessService {
   }
 
   start(): void {
-    // 重启后接着走：审批已经有结论、还没处理的照常处理；启动后还没核实完的重新核实（在运行的按身份核实是第 2 个提交）
+    // 重启后接着走：审批已经有结论、还没处理的照常处理；启动后还没核实完的重新核实
     for (const p of this.store.processes.active()) {
       if (p.status === 'asking' && p.approvalId && this.store.runs.getApproval(p.approvalId)?.status !== 'pending') this.onDecided(p.approvalId);
       else if (p.status === 'starting') this.background(this.verify(p.id), `verify ${p.id}`);
     }
+    // 在运行的、没确认停掉的马上按身份核实一次（规则 5），再把上次退出时停掉的列给你（规则 4）
+    this.background(this.checkAlive().then(() => this.reportQuit()), 'restart check');
     this.watcher = setInterval(() => this.watch(), this.limits.watchMs);
     this.watcher.unref?.();
   }
@@ -137,6 +147,16 @@ export class HostedProcessService {
     if (this.watcher) clearInterval(this.watcher);
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
+  }
+
+  /**
+   * 退出 PalDock（规则 4）：先把托管的进程停掉并按进程树核实，下次启动时列出「上次退出时停掉了这些」，不自动拉起。
+   * 还在等审批的留着，下次启动接着等。
+   */
+  async shutdown(): Promise<void> {
+    this.stop();
+    const live = this.store.processes.active().filter((p) => p.status !== 'asking');
+    await Promise.all(live.map((p) => this.stopProcess(p, 'quit').catch((error: unknown) => this.deps.log(`hosted quit ${p.id} failed: ${(error as Error).message}`))));
   }
 
   onEvents(events: readonly PersistentEvent[]): void {
@@ -149,12 +169,15 @@ export class HostedProcessService {
 
   private onEvent(event: PersistentEvent): void {
     if (event.type === 'approval.decided') return this.onDecided(event.aggregateId);
-    // 任务叫停或结束：还在等审批的一并撤销，之后不能再被批了启动（停掉在运行的进程是第 2 个提交）
+    // 叫停（规则 2）：它启动的进程一并停，按进程树核实；正常完成、失败的留着（规则 1），在项目页还能停
+    const cancelled = event.type === 'task.stop_requested' || (event.type === 'task.status_changed' && event.payload.to === 'cancelled');
+    // 任务叫停或结束：还在等审批的一并撤销，之后不能再被批了启动
     for (const p of this.store.processes.ofTask(event.aggregateId)) {
       const approval = p.status === 'asking' && p.approvalId ? this.store.runs.getApproval(p.approvalId) : undefined;
       if (approval?.status === 'pending') this.deps.publish(this.store.runs.decideApproval(approval.id, approval.version, 'cancelled', 'policy').events);
       // 已经批了、还在等旧的停掉（替换）：不再启动，批准的结果记失败
       else if (p.status === 'asking') this.settle(p, 'denied', DENIED_TEXT.cancelled!, p.approvalId ? this.store.runs.getApproval(p.approvalId) : undefined);
+      else if (cancelled && (p.status === 'starting' || p.status === 'running')) this.background(this.stopProcess(p, 'task_cancelled'), `stop ${p.id}`);
     }
   }
 
@@ -225,7 +248,6 @@ export class HostedProcessService {
     return { executable: relativePath ? resolve(cwd, exe) : exe, args: [...command.args] };
   }
 
-  /** 记一条启动审批：kind command、grant_op start_process；风险和沙箱外运行命令一样按中，碰到敏感路径的高、只能你批。 */
   /**
    * 命令策略（和执行器的命令同一套分类）：改仓库状态的 git 命令（提交、推送、合并、改历史）有专门的卡片，不能变成一张「启动进程」的审批；
    * 碰到受保护的位置（同仓库其他工作树、git 管理目录）直接拒绝；其余按操作分类定风险（至少中），碰敏感路径或读 git 凭据的记高、只能你批。
@@ -251,6 +273,7 @@ export class HostedProcessService {
     return { risk: sensitive ? 'high' : risk, sensitive };
   }
 
+  /** 记一条启动审批：kind command、grant_op start_process；风险按命令策略（至少中），碰到敏感路径的高、只能你批。 */
   private ask(record: HostedProcessRecord, goal: string, replaces: HostedProcessRecord | undefined, policy: { risk: RiskLevel; sensitive: boolean }, inWorktree: boolean): void {
     const { store } = this;
     const line = commandLine(record.command);
@@ -316,7 +339,7 @@ export class HostedProcessService {
 
   /** 没启动就结束（被拒、过期、撤销）：未达成，带原因。 */
   private settle(record: HostedProcessRecord, status: 'denied', reason: string, approval?: ApprovalRecord): void {
-    const events = this.store.processes.update(record.id, record.version, status, { outcome: 'unmet', outcomeText: reason, endedAt: new Date().toISOString() }).events;
+    const events = this.store.processes.update(record.id, record.version, status, { outcome: 'unmet', outcomeText: reason, endedAt: nowIso() }).events;
     const settled = approval && this.store.runs.settleApproval(approval.id, 'failed', reason);
     this.deps.publish([...events, ...(settled?.events ?? [])]);
   }
@@ -326,7 +349,7 @@ export class HostedProcessService {
     if (this.stopping || record.status !== 'asking') return;
     const dir = join(this.deps.dataRoot, 'logs', 'hosted');
     const logPath = join(dir, `${record.id}.log`);
-    const launchedAt = new Date().toISOString();
+    const launchedAt = nowIso();
     let pid: number;
     try {
       mkdirSync(dir, { recursive: true });
@@ -361,7 +384,7 @@ export class HostedProcessService {
     if (!record.childStartedAt) await this.identify(id);
     record = this.store.processes.get(id)!;
     const gone = await this.exitedOrGone(record);
-    if (gone) return this.finish(record, 'exited', 'unmet', gone.text, { exitCode: gone.code, endedAt: new Date().toISOString() });
+    if (gone) return this.finish(record, 'exited', 'unmet', gone.text, { exitCode: gone.code, endedAt: nowIso() });
     const deadline = Date.parse(record.launchedAt!) + this.limits.readyTimeoutMs;
     while (record.readyCheck && !(await ready(record.readyCheck, record.cwd))) {
       // PalDock 在退出：不写结论，重启后再核实
@@ -375,12 +398,12 @@ export class HostedProcessService {
       const now = this.store.processes.get(id)!;
       if (now.status !== 'starting') return;
       const exited = await this.exitedOrGone(now);
-      if (exited) return this.finish(now, 'exited', 'unmet', exited.text, { exitCode: exited.code, endedAt: new Date().toISOString() });
+      if (exited) return this.finish(now, 'exited', 'unmet', exited.text, { exitCode: exited.code, endedAt: nowIso() });
     }
     const now = this.store.processes.get(id)!;
     if (now.status !== 'starting' || this.stopping) return;
     const seconds = Math.round(this.limits.aliveMs / 1000);
-    this.finish(now, 'running', 'met', record.readyCheck ? `存活满 ${seconds} 秒，就绪检查通过` : `存活满 ${seconds} 秒`, { readyAt: new Date().toISOString() });
+    this.finish(now, 'running', 'met', record.readyCheck ? `存活满 ${seconds} 秒，就绪检查通过` : `存活满 ${seconds} 秒`, { readyAt: nowIso() });
   }
 
   /** 包装写了退出码，或包装和命令都已不在（按身份核实）：返回退出码和给人看的原因。 */
@@ -388,16 +411,11 @@ export class HostedProcessService {
     const exit = record.logPath ? readHostedExit(record.logPath) : undefined;
     const tail = record.logPath ? tailLog(record.logPath, TAIL_LINES) : '';
     const output = tail ? `。最后几行输出：\n${tail}` : '';
-    if (exit) return { code: exit.code, text: `启动后就退出了，退出码 ${exit.code ?? `没有（${exit.signal ?? exit.error ?? '未知'}）`}${output}` };
+    if (exit) return { code: exit.code, text: `启动后就退出了，退出码 ${codeText(exit)}${output}` };
     const list = await this.ops.list();
     if (!list.ok) return undefined;
-    const alive = [
-      record.pid && record.processStartedAt ? { pid: record.pid, startedAt: record.processStartedAt } : undefined,
-      record.childPid && record.childStartedAt ? { pid: record.childPid, startedAt: record.childStartedAt } : undefined,
-    ].some((id) => id && findSame(id, list.processes));
-    // 身份没记下时只能按进程号看
-    const unknown = !record.processStartedAt && record.pid !== null && list.processes.some((p) => p.pid === record.pid);
-    return alive || unknown ? undefined : { code: null, text: `启动后就不在了，退出码没记到${output}` };
+    const { wrapper, child } = aliveOf(record, list.processes);
+    return wrapper || child ? undefined : { code: null, text: `启动后就不在了，退出码没记到${output}` };
   }
 
   /** 记结论；批准过的启动审批一并记实际结果（AU-06：决定和结果分两层）。 */
@@ -415,20 +433,98 @@ export class HostedProcessService {
     this.deps.publish([...events, ...(settled?.events ?? [])]);
   }
 
-  /** 定时看在运行的进程退出没有（包装写了退出码）。退出提醒是第 2 个提交。 */
+  /** 定时看在运行的进程退出没有（包装写了退出码）；隔 aliveCheckMs 再按身份核实一次（包装不在了的写不出退出码）。 */
   private watch(): void {
     for (const record of this.store.processes.active()) {
       if (record.status !== 'running' || !record.logPath) continue;
       const exit = readHostedExit(record.logPath);
-      if (!exit) continue;
-      this.deps.publish(this.store.processes.update(record.id, record.version, 'exited', { exitCode: exit.code, endedAt: new Date().toISOString() }).events);
+      if (exit) this.exited(record, exit.code, `自己退出了，退出码 ${codeText(exit)}`);
+    }
+    if (Date.now() - this.lastCheck >= this.limits.aliveCheckMs) this.background(this.checkAlive(), 'alive check');
+  }
+
+  /**
+   * 按身份核实在运行的和没确认停掉的进程（定时，以及重启后马上一次）。只核实，不补杀、不拉起（规则 5，和 P4-21 重启后只核实一致）：
+   * - 包装和命令都不在了：在运行的记「自己退出了」（包装写了退出码就带上），停止中的记「已停止」；
+   * - 包装不在、命令还在（包装被单独结束了）：仍在运行，记 wrapperGone，之后退出时记不到退出码。
+   */
+  private async checkAlive(): Promise<void> {
+    if (this.checking) return;
+    this.checking = true;
+    this.lastCheck = Date.now();
+    try {
+      const watched = () => this.store.processes.active().filter((p) => (p.status === 'running' || p.status === 'stopping') && !this.stops.has(p.id));
+      if (watched().length === 0) return;
+      const list = await this.ops.list();
+      if (!list.ok || this.stopping) return;
+      for (const record of watched()) {
+        const { wrapper, child } = aliveOf(record, list.processes);
+        if (wrapper || child) {
+          if (!wrapper && !record.wrapperGone && record.status === 'running') this.deps.publish(this.store.processes.update(record.id, record.version, 'running', { wrapperGone: true }).events);
+          continue;
+        }
+        const exit = record.logPath ? readHostedExit(record.logPath) : undefined;
+        if (record.status === 'running') this.exited(record, exit?.code ?? null, exit ? `自己退出了，退出码 ${codeText(exit)}` : '已经不在了，退出码没记到（启动包装也不在了）');
+        else this.deps.publish(this.store.processes.update(record.id, record.version, 'stopped', { endedAt: nowIso(), ...(exit ? { exitCode: exit.code } : {}), outcomeText: '之后核实已经停掉了' }).events);
+      }
+    } finally {
+      this.checking = false;
     }
   }
 
-  /** 停掉一个进程：按包装和命令的身份往下找整棵树，从叶子到根逐个结束并核实。 */
-  async stopProcess(record: HostedProcessRecord, reason: string): Promise<boolean> {
-    const stopping = this.store.processes.update(record.id, record.version, 'stopping', { stopReason: reason });
-    this.deps.publish(stopping.events);
+  /** 在运行的进程自己退出了（规则 3）：记退出码，不自动重启；在发起任务的对话和任务群里提醒一次。 */
+  private exited(record: HostedProcessRecord, code: number | null, text: string): void {
+    this.deps.publish(this.store.processes.update(record.id, record.version, 'exited', { exitCode: code, endedAt: nowIso(), outcome: 'unmet', outcomeText: text }).events);
+    if (record.notifiedAt) return;
+    const tail = record.logPath ? tailLog(record.logPath, TAIL_LINES) : '';
+    const task = this.store.tasks.getTask(record.taskId);
+    const body = `常驻进程「${record.name}」${text}${task ? `（任务「${task.title}」启动的）` : ''}。PalDock 不会自动重启它，要用时让助手再启动。${tail ? `\n最后几行输出：\n${tail}` : ''}`;
+    this.say(this.sessionOf(record), body, record.taskId);
+    this.store.processes.mark(record.id, { notifiedAt: nowIso() });
+  }
+
+  /** 启动时列一次「上次退出 PalDock 时停掉了这些」（规则 4），按发起任务的对话分组；不自动拉起。 */
+  private reportQuit(): void {
+    const rows = this.store.processes.quitUnreported();
+    const bySession = new Map<string, HostedProcessRecord[]>();
+    for (const p of rows) {
+      const sessionId = this.sessionOf(p);
+      bySession.set(sessionId, [...(bySession.get(sessionId) ?? []), p]);
+    }
+    for (const [sessionId, list] of bySession) {
+      const lines = list.map((p) => `- 「${p.name}」：${p.status === 'stopped' ? '已停止' : `${p.outcomeText ?? '没能确认停掉'}；可以在项目页再停一次`}`);
+      this.say(sessionId, `上次退出 PalDock 时停掉了这些常驻进程，没有自动重新启动（要用时让助手再启动）：\n${lines.join('\n')}`);
+    }
+    for (const p of rows) this.store.processes.mark(p.id, { reportedAt: nowIso() });
+  }
+
+  /** 发起这个任务的对话；没有（直接建的任务、对话删了）就用项目的落点会话。 */
+  private sessionOf(record: HostedProcessRecord): string {
+    return (originSession(this.store, record.taskId) ?? landingSession(this.store, record.workspaceId, (events) => this.deps.publish(events))).sessionId;
+  }
+
+  /** 宿主写进对话的一句话；带任务的也记到任务上，任务群里看得到。 */
+  private say(sessionId: string, text: string, taskId: string | null = null): void {
+    this.deps.publish(this.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE, undefined, taskId).events);
+  }
+
+  /** 停掉一个进程（同一个正在停的不重复停）：按包装和命令的身份往下找整棵树，从叶子到根逐个结束并核实。确认停掉返回 true。 */
+  stopProcess(record: HostedProcessRecord, reason: string): Promise<boolean> {
+    const running = this.stops.get(record.id);
+    if (running) return running;
+    const work = this.stopTree(record.id, reason).finally(() => this.stops.delete(record.id));
+    this.stops.set(record.id, work);
+    return work;
+  }
+
+  /**
+   * 没确认停掉的（列不出进程、补杀后还在）留在 stopping，写上「没能确认停掉」和原因，endedAt 记这次停的时间（叫停回执据此知道停过了）；
+   * 之后定时核实到它不在了再记「已停止」，也可以再停一次。
+   */
+  private async stopTree(id: string, reason: string): Promise<boolean> {
+    const record = this.store.processes.get(id)!;
+    if (record.status !== 'starting' && record.status !== 'running' && record.status !== 'stopping') return record.status !== 'asking';
+    this.deps.publish(this.store.processes.update(record.id, record.version, 'stopping', { stopReason: reason, endedAt: null }).events);
     const roots = [
       record.pid && record.processStartedAt ? { pid: record.pid, ppid: 0, name: '启动包装', startedAt: record.processStartedAt } : undefined,
       record.childPid && record.childStartedAt ? { pid: record.childPid, ppid: record.pid ?? 0, name: basename(record.command.executable), startedAt: record.childStartedAt } : undefined,
@@ -441,16 +537,17 @@ export class HostedProcessService {
     }
     const alive = list.ok ? roots.filter((r) => findSame(r, list.processes)) : roots;
     const { verdict } = await verifyAndKill(this.ops, { members: alive, gaps: [] }, { deadline: 0, pollMs: 300, rounds: 3, roundWaitMs: 3_000 });
-    const now = this.store.processes.get(record.id)!;
+    const current = this.store.processes.get(record.id)!;
     const exit = record.logPath ? readHostedExit(record.logPath) : undefined;
+    const stopped = verdict.state === 'exited';
     this.deps.publish(
-      this.store.processes.update(now.id, now.version, verdict.state === 'exited' ? 'stopped' : 'stopping', {
-        endedAt: new Date().toISOString(),
+      this.store.processes.update(current.id, current.version, stopped ? 'stopped' : 'stopping', {
+        endedAt: nowIso(),
         ...(exit ? { exitCode: exit.code } : {}),
-        ...(verdict.note ? { outcomeText: verdict.note } : {}),
+        ...(stopped ? {} : { outcomeText: `没能确认停掉${verdict.note ? `：${verdict.note}` : ''}` }),
       }).events,
     );
-    return verdict.state === 'exited';
+    return stopped;
   }
 
   /** 不等结果的异步步骤：出错只记日志（版本冲突说明别处已经改了它），不让服务崩掉。 */
@@ -469,6 +566,18 @@ export class HostedProcessService {
 
 const STARTED_NEXT = 'PalDock 已按本任务里批过的同一范围启动它，正在核实（存活满 10 秒、就绪检查通过才算达成）。这一轮照常交接，达成与否以 PalDock 的核实为准，不要自己再启动一份。';
 const ASKING_NEXT = '已提交给用户批准；批了由 PalDock 启动并核实（存活满 10 秒、就绪检查通过才算达成）。这一轮照常交接，达成与否以 PalDock 的核实为准，不要自己再启动一份。';
+
+const nowIso = () => new Date().toISOString();
+
+/** 退出码给人看的写法：没有退出码时写信号或启动错误。 */
+const codeText = (exit: HostedExit): string => (exit.code === null ? `没有（${exit.signal ?? exit.error ?? '未知'}）` : String(exit.code));
+
+/** 按身份看包装和命令还在不在；包装的身份没记下时只能按进程号看。 */
+function aliveOf(record: HostedProcessRecord, processes: readonly ProcessInfo[]): { wrapper: boolean; child: boolean } {
+  const wrapper = record.pid !== null && (record.processStartedAt ? !!findSame({ pid: record.pid, startedAt: record.processStartedAt }, processes) : processes.some((p) => p.pid === record.pid));
+  const child = record.childPid !== null && record.childStartedAt !== null && !!findSame({ pid: record.childPid, startedAt: record.childStartedAt }, processes);
+  return { wrapper, child };
+}
 
 function readyText(check: ReadyCheck): string {
   return 'port' in check ? `本机端口 ${check.port} 能连上` : `${commandLine(check.command)} 退出码为 0`;

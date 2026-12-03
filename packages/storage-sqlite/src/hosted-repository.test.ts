@@ -52,8 +52,12 @@ describe('托管进程（AU-14）', () => {
     expect(running.events[0]).toMatchObject({ payload: { status: 'running', outcome: 'met' } });
     expect(store.processes.activeOfWorkspace(ws.id).map((p) => p.id)).toEqual([record.id]);
     expect(store.processes.ofRun(run.id)).toHaveLength(1);
-    store.processes.update(record.id, 3, 'stopped', { stopReason: 'user' });
+    store.processes.update(record.id, 3, 'stopped', { stopReason: 'quit' });
     expect(store.processes.active()).toEqual([]);
+    // 退出时停的：下次启动列一次，列过就不再出现
+    expect(store.processes.quitUnreported().map((p) => p.id)).toEqual([record.id]);
+    store.processes.mark(record.id, { reportedAt: '2026-12-03T12:01:00.000Z' });
+    expect(store.processes.quitUnreported()).toEqual([]);
     // 每个项目的上限默认 5
     expect(store.processes.limitOf(ws.id)).toBe(5);
   });
@@ -84,6 +88,7 @@ describe('托管进程（AU-14）', () => {
     expect(queryPlan(`SELECT ${cols} FROM hosted_processes WHERE subtask_id = ?`, 's')).toMatch(/hosted_by_subtask/);
     expect(queryPlan(`SELECT ${cols} FROM hosted_processes WHERE workspace_id = ? AND status IN ('asking', 'starting', 'running', 'stopping') ORDER BY created_at, rowid`, 'w')).toMatch(/hosted_active/);
     expect(queryPlan(`SELECT ${cols} FROM hosted_processes WHERE status IN ('asking', 'starting', 'running', 'stopping') ORDER BY created_at, rowid`)).toMatch(/hosted_active/);
+    expect(queryPlan(`SELECT ${cols} FROM hosted_processes WHERE stop_reason = 'quit' AND reported_at IS NULL ORDER BY created_at`)).toMatch(/hosted_quit_unreported/);
     expect(queryPlan(`SELECT id FROM approvals WHERE run_id = ? AND status = 'pending' AND grant_op IS NOT 'start_process'`, 'r')).toMatch(/approvals_by_run/);
   });
 });

@@ -65,6 +65,8 @@ const SQL = {
   // 走 hosted_active（条件和部分索引的一样写）
   activeOfWorkspace: `SELECT ${COLS} FROM hosted_processes WHERE workspace_id = ? AND status IN (${ACTIVE}) ORDER BY created_at, rowid`,
   active: `SELECT ${COLS} FROM hosted_processes WHERE status IN (${ACTIVE}) ORDER BY created_at, rowid`,
+  // 走 hosted_quit_unreported（056，条件和部分索引的一样写）
+  quitUnreported: `SELECT ${COLS} FROM hosted_processes WHERE stop_reason = 'quit' AND reported_at IS NULL ORDER BY created_at`,
   limit: `SELECT hosted_limit AS n FROM project_agent_settings WHERE workspace_id = ?`,
 } as const;
 
@@ -160,6 +162,10 @@ export class HostedRepository implements HostedProcessStorePort {
 
   active(): HostedProcessRecord[] {
     return this.db.all<Row>(SQL.active).map(toRecord);
+  }
+
+  quitUnreported(): HostedProcessRecord[] {
+    return this.db.all<Row>(SQL.quitUnreported).map(toRecord);
   }
 
   limitOf(workspaceId: string): number {

@@ -513,7 +513,7 @@ export class LocalService {
     this.channels.setPresence({ uiRunning: true, ...presence });
   }
 
-  /** 正常退出：先停渠道（不再接收外部消息），再结束执行器进程树，让未结束的 Run 进入 interrupted 并落库，最后关闭连接、数据库和锁。 */
+  /** 正常退出：先停渠道（不再接收外部消息），再停托管进程、结束执行器进程树，让未结束的 Run 进入 interrupted 并落库，最后关闭连接、数据库和锁。 */
   async stop(): Promise<void> {
     this.delivery?.stop();
     if (this.endpointFile) rmSync(this.endpointFile, { force: true });
@@ -523,8 +523,8 @@ export class LocalService {
     this.plans.stop();
     // 退出时被中断的开工会那一轮不算失败：下次启动接着问（先停开工会再停执行器）
     this.kickoff.stop();
-    this.hosted.stop();
-    await this.supervisor.stop();
+    // 托管的进程先停掉并核实（AU-14 规则 4），和结束执行器同时进行
+    await Promise.all([this.hosted.shutdown(), this.supervisor.stop()]);
     await this.integration.idle();
     this.broadcast(this.store.interruptActiveWork('应用退出').events);
     for (const socket of this.sockets) socket.end();
