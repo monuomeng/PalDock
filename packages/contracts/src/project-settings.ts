@@ -31,6 +31,8 @@ export interface ProjectAgentSettings {
   soloApproval: ApprovalStrictness;
   /** 单人模式每轮改完让审阅助手看一遍。 */
   soloReview: boolean;
+  /** 开工前先开会（AU-13）：确认计划后每个有节点的角色先问一轮，默认开。 */
+  kickoff: boolean;
   /** 还没保存过为 0。 */
   version: number;
 }
@@ -59,7 +61,7 @@ export interface ProjectRoleSetting {
   sourceAt: string | null;
 }
 
-export type ProjectSettingsPatch = Partial<Pick<ProjectAgentSettings, 'mode' | 'soloExecutor' | 'soloIsolation' | 'soloApproval' | 'soloReview'>>;
+export type ProjectSettingsPatch = Partial<Pick<ProjectAgentSettings, 'mode' | 'soloExecutor' | 'soloIsolation' | 'soloApproval' | 'soloReview' | 'kickoff'>>;
 export type ProjectRolePatch = Partial<Pick<ProjectRoleSetting, 'enabled' | 'isolation' | 'approval'>>;
 
 export interface ProjectSettingsStorePort {

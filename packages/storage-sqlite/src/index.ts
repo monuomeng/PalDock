@@ -1,6 +1,7 @@
 import { AgentRequestRepository } from './agent-request-repository.js';
 import { DispatchRepository } from './dispatch-repository.js';
 import { RequirementRepository } from './requirement-repository.js';
+import { KickoffRepository } from './kickoff-repository.js';
 import { LaunchRepository } from './launch-repository.js';
 import { MemberRepository } from './member-repository.js';
 import { UsageRepository } from './usage-repository.js';
@@ -84,6 +85,7 @@ export interface Store extends StorePort {
   agentRequests: AgentRequestRepository;
   dispatches: DispatchRepository;
   requirements: RequirementRepository;
+  kickoffs: KickoffRepository;
   launches: LaunchRepository;
   members: MemberRepository;
   receipts: ReceiptRepository;
@@ -136,6 +138,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     agentRequests: new AgentRequestRepository(db, events, clock),
     dispatches: new DispatchRepository(db, clock),
     requirements: new RequirementRepository(db, clock),
+    kickoffs: new KickoffRepository(db, events, clock),
     launches: new LaunchRepository(db, clock),
     members: new MemberRepository(db, events, clock),
     receipts: new ReceiptRepository(db, clock),

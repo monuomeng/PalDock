@@ -23,6 +23,7 @@ import type { GrantOp, GrantStorePort } from './grants.js';
 import type { AgentRequestStorePort } from './agent-requests.js';
 import type { DispatchStorePort } from './dispatches.js';
 import type { RequirementStorePort } from './requirements.js';
+import type { KickoffStorePort } from './kickoffs.js';
 import type { RunLaunchStorePort } from './run-launches.js';
 import type { MemberStorePort } from './members.js';
 import type { UsageStorePort } from './usage.js';
@@ -655,6 +656,7 @@ export interface StorePort {
   dispatches: DispatchStorePort;
   /** 任务要求的各个版本（AU-00 起）。 */
   requirements: RequirementStorePort;
+  kickoffs: KickoffStorePort;
   /** 运行快照（AU-03）。 */
   launches: RunLaunchStorePort;
   /** 任务群成员（AU-04）。 */

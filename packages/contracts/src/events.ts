@@ -83,6 +83,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
     type: z.literal('plan.preflight_changed'),
     payload: z.object({ status: z.enum(['pending', 'clear', 'issues', 'skipped']), choice: z.enum(['ignore', 'shared']).nullable() }),
   }),
+  /** 开工会（AU-13）开了、成员交了问题、协调助手答了、问你了、开工了或叫停了；聚合 ID 为开工会 ID。 */
+  z.object({ type: z.literal('kickoff.changed'), payload: z.object({ taskId: Id, status: z.enum(['asking', 'answering', 'waiting_user', 'started', 'stopped']) }) }),
   /** 计划被确认、退回或被新一版取代；聚合 ID 为 planId。 */
   z.object({ type: z.literal('plan.status_changed'), payload: transition(PlanStatus) }),
   z.object({

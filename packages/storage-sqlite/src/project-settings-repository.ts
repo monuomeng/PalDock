@@ -12,19 +12,19 @@ import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
 
-type SettingsRow = Omit<ProjectAgentSettings, 'soloReview'> & { soloReview: number };
+type SettingsRow = Omit<ProjectAgentSettings, 'soloReview' | 'kickoff'> & { soloReview: number; kickoff: number };
 type RoleRow = Omit<ProjectRoleSetting, 'enabled'> & { enabled: number };
 
 const SQL = {
   settings: `
     SELECT workspace_id AS workspaceId, mode, solo_executor AS soloExecutor, solo_isolation AS soloIsolation,
-           solo_approval AS soloApproval, solo_review AS soloReview, version
+           solo_approval AS soloApproval, solo_review AS soloReview, kickoff, version
       FROM project_agent_settings WHERE workspace_id = ?`,
   upsertSettings: `
-    INSERT INTO project_agent_settings (workspace_id, mode, solo_executor, solo_isolation, solo_approval, solo_review, version, updated_at)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?8)
+    INSERT INTO project_agent_settings (workspace_id, mode, solo_executor, solo_isolation, solo_approval, solo_review, kickoff, version, updated_at)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?9, 1, ?8)
     ON CONFLICT (workspace_id) DO UPDATE SET mode = ?2, solo_executor = ?3, solo_isolation = ?4, solo_approval = ?5, solo_review = ?6,
-      version = version + 1, updated_at = ?8
+      kickoff = ?9, version = version + 1, updated_at = ?8
     WHERE version = ?7`,
   role: `
     SELECT workspace_id AS workspaceId, role, enabled, isolation, approval, version, source, source_task_id AS sourceTaskId, source_at AS sourceAt
@@ -57,8 +57,8 @@ export class ProjectSettingsRepository implements ProjectSettingsStorePort {
 
   get(workspaceId: string): ProjectAgentSettings {
     const row = this.db.get<SettingsRow>(SQL.settings, workspaceId);
-    if (!row) return { workspaceId, mode: 'team', soloExecutor: null, soloIsolation: 'direct', soloApproval: 'worktree_auto', soloReview: false, version: 0 };
-    return { ...row, soloReview: row.soloReview === 1 };
+    if (!row) return { workspaceId, mode: 'team', soloExecutor: null, soloIsolation: 'direct', soloApproval: 'worktree_auto', soloReview: false, kickoff: true, version: 0 };
+    return { ...row, soloReview: row.soloReview === 1, kickoff: row.kickoff === 1 };
   }
 
   set(workspaceId: string, expectedVersion: number, patch: ProjectSettingsPatch): Change<ProjectAgentSettings> {
@@ -76,6 +76,7 @@ export class ProjectSettingsRepository implements ProjectSettingsStorePort {
         next.soloReview ? 1 : 0,
         expectedVersion,
         this.clock.iso(),
+        next.kickoff ? 1 : 0,
       );
       if (changed === 0) throw new CodedError('conflict', '项目设置已被修改，请刷新');
       return { record: this.get(workspaceId), events: [this.events.append(workspaceId, { type: 'project.settings_changed', payload: { role: null } })] };

@@ -22,6 +22,7 @@ export * from './grants.js';
 export * from './agent-requests.js';
 export * from './dispatches.js';
 export * from './requirements.js';
+export * from './kickoffs.js';
 export type * from './run-launches.js';
 export type * from './members.js';
 export * from './usage.js';
