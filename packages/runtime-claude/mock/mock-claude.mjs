@@ -23,6 +23,11 @@
 //   [mock:propose-plan]    （协调助手）调 propose_plan 提一版计划：一个开发节点，目标带 [mock:unmet]、路径是 tools/tree.cjs
 //                          （端到端冒烟用：项目里这个文件没提交时会触发开工预检）。[mock:unmet] 先判断，
 //                          所以开发助手的提示词里带着你的原话也不会再提计划
+//   [mock:steer-text]      （AU-08）慢慢出字约 1 秒，给插话留时间
+//   [mock:steer-command]   （AU-08）请求 Bash 审批（那条 15 秒的等待命令），批准后约 0.8 秒报工具结果 done
+// AU-08 插话：一轮进行中收到的 user 消息记下来，这一轮里用上（不另开一轮）；开着 --replay-user-messages 时
+//   每条收到的 user 消息都原样回写到 stdout。这只是让探测脚本能在云端跑通的约定，不代表真实 CLI 的行为：
+//   提示词或这一轮里追加的消息里出现 ZEBRA-17 时，最后的回复末尾加一行 ZEBRA-17。
 // 默认：写入 mock-change.txt，流式输出几段文字后完成。
 // 协调助手的唤醒提示词只看这次的消息或事件里的指令，后面的摘要、最近的对话、任务板、历史片段里的不算：
 // 任务板会列出别的任务的目标，里面的指令不是给协调助手的（不然长日志任务会让协调助手也刷一遍日志）。
@@ -82,7 +87,7 @@ const ask = async (tool_name, input, tool_use_id) => (await controlRequest({ sub
 const toolResult = (tool_use_id, content, is_error) =>
   send({ type: 'user', session_id: sessionId, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id, content, is_error }] } });
 
-const state = { interrupted: false, initialized: false, busy: false };
+const state = { interrupted: false, initialized: false, busy: false, steered: [] };
 const usage = { input_tokens: 12, output_tokens: 34, cache_read_input_tokens: 5, cache_creation_input_tokens: 6 };
 const modelUsage = {
   'claude-mock-main': { inputTokens: 10, outputTokens: 30, cacheReadInputTokens: 5, cacheCreationInputTokens: 6, costUSD: 0.01 },
@@ -115,6 +120,7 @@ const logLine = (i) =>
 
 async function runTurn(text, cwd) {
   state.interrupted = false;
+  state.steered = [];
   if (text.includes('[mock:crash]')) process.exit(1);
   if (text.includes('[mock:slow]') || text.includes('[mock:ignore-interrupt]')) {
     for (let i = 0; i < 100; i++) {
@@ -126,6 +132,7 @@ async function runTurn(text, cwd) {
       await sleep(100);
     }
   }
+  if (text.includes('[mock:steer-text]')) for (let i = 0; i < 25; i++) delta(`${i} `), await sleep(40);
   const log = longLog(text);
   for (let i = 1; log && i <= log.lines; i++) {
     if (state.interrupted) {
@@ -154,6 +161,10 @@ async function runTurn(text, cwd) {
     // [mock:command-fail]：命令以退出码 1 失败（Claude Code 的 Bash 失败时 is_error 为真，内容里写 Exit code）
     if (decision?.behavior === 'allow') toolResult('toolu_mock_cmd', text.includes('[mock:command-fail]') ? 'Exit code 1\nERR_PNPM_FETCH_404' : 'done', text.includes('[mock:command-fail]'));
     final = decision?.behavior === 'allow' ? '依赖已安装。' : '命令被拒绝。';
+  } else if (text.includes('[mock:steer-command]')) {
+    const decision = await ask('Bash', { command: `node -e "setTimeout(()=>console.log('done'),15000)"` }, 'toolu_wait');
+    if (decision?.behavior === 'allow') await sleep(800), toolResult('toolu_wait', 'done', false);
+    final = decision?.behavior === 'allow' ? '输出了 done。' : '命令被拒绝。';
   } else if (text.includes('[mock:tool]')) {
     const decision = await ask('WebFetch', { url: 'https://example.com' });
     final = decision?.behavior === 'allow' ? '已联网。' : '联网被拒绝。';
@@ -186,6 +197,8 @@ async function runTurn(text, cwd) {
     writeFileSync(join(cwd, 'mock-change.txt'), 'mock\n');
   }
   if (resumeId) final = `已恢复：${final}`;
+  if ([text, ...state.steered].some((t) => t.includes('ZEBRA-17'))) final += '\nZEBRA-17';
+  state.steered = [];
   delta('完成。');
   reply(final);
   if (text.includes('[mock:crash-after-complete]')) process.exit(1);
@@ -254,12 +267,14 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id } });
     return;
   }
-  if (message.type !== 'user' || state.busy) return;
+  if (message.type !== 'user') return;
+  const text = (message.message?.content ?? []).map((b) => b.text ?? '').join('');
+  if (args.includes('--replay-user-messages')) send({ ...message, session_id: sessionId, isReplay: true });
+  if (state.busy) return void state.steered.push(text);
   if (!state.initialized) {
     state.initialized = true;
     send({ type: 'system', subtype: 'init', session_id: sessionId, model: 'claude-mock', permissionMode: 'default', tools: ['Bash', 'Write'] });
   }
-  const text = (message.message?.content ?? []).map((b) => b.text ?? '').join('');
   record({ type: 'user', uuid: message.uuid, message: { role: 'user', content: text } });
   state.busy = true;
   void runTurn(directiveText(text), process.cwd()).finally(() => (state.busy = false));

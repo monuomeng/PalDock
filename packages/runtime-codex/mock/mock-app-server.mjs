@@ -25,6 +25,12 @@
 //   [mock:crash-after-complete]  turn 完成并落盘后、发出 turn/completed 之前退出
 //   [mock:withdraw]        请求审批后自己收回（serverRequest/resolved），然后完成
 //   [mock:early-approval]  在 turn/start 响应之前就发出命令审批（批准才写 early.txt）
+//   [mock:steer-text]      （AU-08）慢慢出字约 1 秒，给插话留时间
+//   [mock:steer-command]   （AU-08）先报一条命令开始，约 0.8 秒后报命令完成（退出码 0，输出 done）
+// AU-08 插话：turn/steer 按真实协议（threadId、input、expectedTurnId，返回 turnId）把消息记到进行中的 turn 上；
+//   没有进行中的 turn 或 expectedTurnId 对不上时报错 -32600。turn 进行中再发 turn/start 也报错。
+//   这只是让探测脚本能在云端跑通的约定，不代表真实 Codex 的行为：
+//   提示词或追加的消息里出现 ZEBRA-17 时，最后的回复末尾加一行 ZEBRA-17。
 // 默认：写入 mock-change.txt，流式输出几段文字后完成。
 // 协调助手的唤醒提示词只看这次的消息或事件里的指令，后面的摘要、最近的对话、任务板、历史片段里的不算：
 // 任务板会列出别的任务的目标，里面的指令不是给协调助手的（不然长日志任务会让协调助手也刷一遍日志）。
@@ -121,7 +127,7 @@ const logLine = (i) =>
     : `[${String(i).padStart(5, '0')}] PASS packages/demo/src/module-${i}.test.ts (${(i * 7) % 900} ms)\n`;
 
 async function runTurn(thread, turn, text) {
-  const ctl = { interrupted: false, started: false };
+  const ctl = { interrupted: false, started: false, steered: [] };
   active.set(turn.id, ctl);
   const base = { threadId: thread.id, turnId: turn.id };
   if (startDelayMs > 0) await sleep(startDelayMs);
@@ -197,6 +203,14 @@ async function runTurn(thread, turn, text) {
     serverRequests.delete(id);
     notify('serverRequest/resolved', { threadId: thread.id, requestId: id });
   }
+  if (text.includes('[mock:steer-text]')) for (let i = 0; i < 25; i++) await say(`${i} `), await sleep(40);
+  if (text.includes('[mock:steer-command]')) {
+    const item = { type: 'commandExecution', id: 'wait', command: 'node -e ...', cwd: thread.cwd };
+    notify('item/started', { ...base, item: { ...item, status: 'inProgress' } });
+    await sleep(800);
+    notify('item/completed', { ...base, item: { ...item, status: 'completed', exitCode: 0, aggregatedOutput: 'done\n' } });
+    await say('输出了 done。');
+  }
   if (text.includes('[mock:slow]')) {
     for (let i = 0; i < 200 && !ctl.interrupted; i++) {
       await say(`${i} `);
@@ -214,7 +228,8 @@ async function runTurn(thread, turn, text) {
   writeFileSync(join(thread.cwd, 'mock-change.txt'), `turn ${turn.id}\n`);
   for (const part of ['正在', '处理', '。完成。']) await say(part);
   // 报告 thread 上的模型（P4-11）
-  const finalMessage = text.includes('[mock:model]') ? `model=${thread.model ?? 'default'}` : '模拟执行完成：已写入 mock-change.txt。';
+  const marker = [text, ...ctl.steered].some((t) => t.includes('ZEBRA-17')) ? '\nZEBRA-17' : '';
+  const finalMessage = (text.includes('[mock:model]') ? `model=${thread.model ?? 'default'}` : '模拟执行完成：已写入 mock-change.txt。') + marker;
   notify('item/completed', { ...base, item: { type: 'agentMessage', id: 'msg', text: finalMessage, phase: null }, completedAtMs: Date.now() });
 
   if (text.includes('[mock:crash-after-complete]')) {
@@ -250,6 +265,7 @@ const newTurn = () => ({ id: `turn_${randomUUID()}`, status: 'inProgress', items
 
 const handlers = {
   initialize: () => ({ userAgent: 'mock/0.0.0', codexHome: home, platformOs: process.platform }),
+  'account/read': () => ({ account: { type: 'mock' }, requiresOpenaiAuth: false }),
   'model/list': async () => (await modelsOverride()) ?? ({ data: [{ id: 'm1', model: 'gpt-mock', displayName: 'GPT Mock', isDefault: true }, { id: 'm2', model: 'gpt-mock-mini', displayName: 'GPT Mock mini', isDefault: false, hidden: true }] }),
   'thread/start': ({ cwd, model }) => {
     const thread = { id: `thr_${randomUUID()}`, cwd, turns: [], model: model ?? null };
@@ -276,6 +292,7 @@ const handlers = {
   'turn/start': ({ threadId, input }) => {
     const thread = loadThread(threadId);
     if (!thread) throw Object.assign(new Error(`thread not found: ${threadId}`), { code: -32600 });
+    if (thread.turns.some((t) => active.has(t.id))) throw Object.assign(new Error('a turn is already in progress'), { code: -32600 });
     const turn = newTurn();
     thread.turns.push(turn);
     saveThread(thread);
@@ -300,6 +317,12 @@ const handlers = {
     }
     setImmediate(() => void runTurn(thread, turn, text));
     return { turn };
+  },
+  'turn/steer': ({ threadId, input, expectedTurnId }) => {
+    const ctl = active.get(expectedTurnId);
+    if (!ctl?.started || !loadThread(threadId)?.turns.some((t) => t.id === expectedTurnId)) throw Object.assign(new Error('no active turn to steer'), { code: -32600 });
+    ctl.steered.push(input.map((part) => part.text ?? '').join('\n'));
+    return { turnId: expectedTurnId };
   },
   'turn/interrupt': ({ turnId }) => {
     const ctl = active.get(turnId);

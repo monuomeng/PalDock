@@ -6,18 +6,27 @@
  * `--approval` 在只读沙箱里要求写文件，验证审批请求（探测一律拒绝）；
  * `--resume` 改用非 ephemeral thread，结束 app-server 后在新进程里 thread/resume（会在 Codex 历史里留下一条会话）。
  * 这些会消耗账号额度，需用户同意后再运行。输出不含邮箱、令牌和回复正文。
+ *
+ * AU-08 中途插话实测（见 steer-probe.ts）：`--steer-all` 或分开的 `--steer-text`（C1）`--steer-command`（C2）
+ * `--steer-approval`（C3）`--steer-after`（C4）`--steer-start`（C5），`--repeat N` 每种跑几次（缺省 1）；
+ * `--check-mapping` 顺带核对模型回报和命令结果映射（2 次）。`--model`、`--effort` 指定模型和推理强度。
+ * 预算：`--max-runs`（缺省为计划次数）、`--max-minutes`（缺省 75）或 `--deadline-at`、`--run-timeout-s`（缺省 180），
+ * 超了就停、照实报告，失败的那次不重试。插话模式只跑这些，不做上面默认的几步。
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ProbeBudget, probeArgs, probeLimits } from '@paldock/platform';
 import { codexVersion, resolveCodexCommand, type CodexCommand } from './discover.js';
 import { JsonRpcStdioClient } from './json-rpc.js';
+import { CODEX_STEER_CASES, runCodexSteerProbe } from './steer-probe.js';
 
 interface Report {
   [key: string]: unknown;
 }
 
-const flags = new Set(process.argv.slice(2));
+const args = probeArgs(process.argv.slice(2));
+const { flags } = args;
 const report: Report = { probedAt: new Date().toISOString(), platform: `${process.platform}-${process.arch}` };
 const notifications = new Map<string, number>();
 let cmd: CodexCommand;
@@ -44,6 +53,7 @@ async function main(): Promise<void> {
   cmd = found;
   report.source = cmd.source;
   report.version = await codexVersion(cmd);
+  if ([...flags].some((f) => f.startsWith('--steer-')) || flags.has('--check-mapping')) return steerMode(cmd);
 
   const cwd = mkdtempSync(join(tmpdir(), 'paldock-codex-probe-'));
   let rpc = await openAppServer();
@@ -81,6 +91,24 @@ async function main(): Promise<void> {
     await rpc.dispose();
     rmSync(cwd, { recursive: true, force: true });
   }
+}
+
+async function steerMode(found: CodexCommand): Promise<void> {
+  const cases = CODEX_STEER_CASES.filter((c) => flags.has('--steer-all') || flags.has(`--steer-${c}`));
+  const repeat = args.num('--repeat', 1);
+  const checkMapping = flags.has('--check-mapping');
+  const budget = new ProbeBudget(probeLimits(args, cases.length * repeat + (checkMapping ? 2 : 0)));
+  report.au08 = await runCodexSteerProbe({
+    cmd: found,
+    cases,
+    repeat,
+    checkMapping,
+    budget,
+    graceMs: args.num('--grace-ms', 5000),
+    model: args.str('--model'),
+    effort: args.str('--effort'),
+    mock: /-mock\b/.test(String(report.version)),
+  });
 }
 
 async function openAppServer(): Promise<JsonRpcStdioClient> {

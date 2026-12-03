@@ -384,3 +384,18 @@ sent 是每轮实际发出去的整段，基本去不了重；角色说明按哈
 ## 本地全量跑时「按项目改助手提示词（AU-21）」失败一次（记次数：1）
 
 2026-12-03 AU-22 审阅修正时本地跑全量，这条失败一次，失败信息没留下；单独跑这条 3 次、整个文件 3 次、再跑一次全量都通过。原因没查到。再出现就把失败信息留下来查，不改超时。
+
+## 2026-12-03 AU-08 插话实测脚本（云端只跑了模拟执行器）
+
+**Codex `turn/steer` 的协议形状（GitHub 代码搜索 openai/codex 主分支，没运行 Codex）**
+- 参数 `TurnSteerParams`：`threadId`、`input`（UserInput 数组）、`expectedTurnId`（必填，和当前进行中的 turn 对不上就报错），另有可选的 `clientUserMessageId`；返回 `TurnSteerResponse { turnId }`。
+- 没有进行中的 turn 时报 `-32600 no active turn to steer`（TUI 的测试里这样模拟）。`turn/steer` 本身不是实验接口（实验的只有它的两个可选字段）。
+- 协议注释里有一句：当前这一轮不能接受同轮插话时（例如 /review、手动 /compact），`turn/start` 或 `turn/steer` 会返回某个错误。说明 turn 进行中再发 `turn/start` 不一定是另开一轮，C5 要看实测。
+- 以上是主分支源码，Willem 电脑上的版本可能不同；第 0 步导出的 schema 里核对 `TurnSteerParams` 是不是这几个字段。
+
+**脚本**
+- `node scripts/ux/au08-steer.mjs`：先 Codex 后 Claude，两边共用一个总时长上限（缺省 75 分钟），各自有次数上限（repeat 3 时 Codex 15 + 2、Claude 18 + 2）、单次 180 秒超时；超了就停、照实写进结果，失败的那次不重试。结果在 `e2e-results/au08/`。
+- 每次都是新的临时目录、新的进程、新会话。Codex 用 ephemeral thread；Claude 每次跑完按会话 ID 删 `~/.claude` 里这次的会话记录（projects 下的记录和临时目录对应的空目录、todos、file-history、session-env），报告只记删了几项。
+- 报告只有布尔值和数字（是否触发、是否送达、同一轮还是下一轮、标记词在哪一轮出现、命令是否正常完成和退出码、错误码、耗时、token 数）；映射核对多记一个执行器回报的模型名。不记回复正文、提示词、报错原文和账号信息，有测试（tests/integration/au08-steer-probe.test.ts）。
+- 映射核对（AU-03 模型回报、AU-06 命令结果）各 2 次：批准一条会成功、一条退出码 3 的命令。Codex 按适配器同样的规则（审批请求的 itemId 就是命令条目，条目完成时按 status / exitCode 映射）；Claude 按 tool_result 的 is_error 和「Exit code N」。Codex 在只读沙箱里可能不请求审批就失败，这时记「没请求审批」，不算映射错。
+- 模拟执行器加了插话约定（追加的消息里有 ZEBRA-17 就在回复末尾加一行），只为让脚本在云端跑通，不代表真实执行器的行为。
