@@ -12,6 +12,7 @@ import {
   IntegrationService,
   KickoffService,
   McpGateway,
+  type McpCaller,
   PlanService,
   RecoveryService,
   ReviewGate,
@@ -39,12 +40,16 @@ interface FakeRun {
 }
 
 const runs: FakeRun[] = [];
+/** 令牌在服务停掉之前就失效了的那几轮（任务/节点/用途）：用例结束时必须为空。 */
+const lostTokens: string[] = [];
 /** 按角色（提示里写的名字）定开工会那一轮怎么做；没写的按「没有疑问」。 */
 let behavior: Record<string, Behavior> = {};
 
 class FakeRuntime implements RuntimeAdapter {
   readonly name = 'claude';
-  constructor(private readonly reviewer: (token: string) => void) {}
+  /** 服务已停（用例收尾或重启）：之后才轮到的回调直接返回，不再拿已作废的令牌去调工具。 */
+  closed = false;
+  constructor(private readonly reviewer: (caller: McpCaller) => void) {}
 
   async discover() {
     const capabilities = { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false };
@@ -76,16 +81,18 @@ class FakeRuntime implements RuntimeAdapter {
     // 续用会话时沿用原来的线程，不续用时按这次 Run 新开
     const thread = request.resumeThreadId ?? `thr_${request.runId}`;
     setImmediate(() => {
+      if (this.closed) return;
       onEvent({ type: 'thread', threadId: thread });
       onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
       started();
+      if (!review && !kickoff) return;
+      const caller = gateway.authenticate(request.mcpServer!.env.PALDOCK_MCP_TOKEN!);
+      if (!caller) return void lostTokens.push(describeRun(request.runId));
       if (review) {
-        this.reviewer(request.mcpServer!.env.PALDOCK_MCP_TOKEN!);
+        this.reviewer(caller);
         return run.succeed();
       }
-      if (!kickoff) return;
       const what = behavior[role] ?? { ask: [] };
-      const caller = gateway.authenticate(request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
       if (what === 'hang') return;
       if (what === 'fail') {
         run.ended = true;
@@ -125,6 +132,13 @@ class FakeRuntime implements RuntimeAdapter {
   }
 }
 
+/** 这次 Run 是哪一轮：任务标题 / 节点 / 用途。 */
+function describeRun(runId: string): string {
+  const run = store.runs.getRun(runId);
+  const subtask = run && store.tasks.getSubtask(run.subtaskId);
+  return `${subtask ? store.tasks.getTask(subtask.taskId)?.title : '?'} / ${subtask?.nodeKey ?? '?'} / ${run?.purpose ?? '?'}`;
+}
+
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'core.longpaths=true', '-C', cwd, ...args], { encoding: 'utf8' }).trim();
 
 let root: string;
@@ -137,6 +151,7 @@ let tasks: TaskService;
 let kickoffs: KickoffService;
 let coordinator: CoordinatorService;
 let gateway: McpGateway;
+let runtime: FakeRuntime | undefined;
 let workspaceId: string;
 let main: MainSessionRecord;
 let proposerRunId: string;
@@ -162,10 +177,13 @@ async function setup(options: { roundTimeoutMs?: number; db?: string } = {}) {
   };
   const log = (message: string) => logs.push(message);
   gateway = new McpGateway({ store, publish, plans: () => plans, kickoff: () => kickoffs });
-  const approve = (token: string) => void gateway.call(gateway.authenticate(token)!, 'submit_review', { decision: 'accept', requirementMet: true, reason: '看过了' });
+  const approve = (caller: McpCaller) => void gateway.call(caller, 'submit_review', { decision: 'accept', requirementMet: true, reason: '看过了' });
+  // 重启时上一套服务已停：它的回调不再算
+  if (runtime) runtime.closed = true;
+  runtime = new FakeRuntime(approve);
   supervisor = new RunSupervisor({
     store,
-    runtimes: { claude: new FakeRuntime(approve) },
+    runtimes: { claude: runtime },
     mcp: { gateway, server: (token) => ({ name: 'paldock', command: 'node', args: [], env: { PALDOCK_MCP_TOKEN: token } }) },
     dataRoot: join(root, 'data'),
     publish,
@@ -196,8 +214,13 @@ async function setup(options: { roundTimeoutMs?: number; db?: string } = {}) {
 }
 
 afterEach(async () => {
+  // 先置收尾标记：用例自己起的每一轮都该在用例里等到结束；这之前令牌就失效的写明是哪一轮
+  if (runtime) runtime.closed = true;
+  runtime = undefined;
+  const lost = lostTokens.splice(0);
   kickoffs?.stop();
   await supervisor?.stop();
+  expect(lost, '令牌在用例结束前就失效的 Run').toEqual([]);
   expect(logs.filter((l) => / failed/.test(l) && !/finished: failed/.test(l))).toEqual([]);
   store?.close();
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
@@ -349,6 +372,8 @@ describe('AU-13 开工会', () => {
     dev.succeed({ 'dev.txt': 'x' });
     const review = await started('审阅:dev');
     expect(review.request.prompt).toContain('7 天就行');
+    // 等这一轮审阅交完：它在下一拍才交，用例先结束的话会拖到下一个用例里才跑（macOS CI f9915f6、77fb064）
+    await until(() => node(plan.taskId, 'dev').status, (s) => s === 'succeeded', 'dev 审阅过了');
     expect(review.request.prompt.indexOf('验收依据')).toBeLessThan(review.request.prompt.indexOf('开工说明'));
   });
 
@@ -356,7 +381,7 @@ describe('AU-13 开工会', () => {
     await setup();
     const simple = await confirm([{ key: 'one' }]);
     (await started('one')).succeed({ 'one.txt': '1' });
-    // 等审阅那一轮做完：它在下一拍才用令牌交审阅，用例先结束停掉服务的话令牌已作废（macOS CI f9915f6 上抛了未捕获的异常）
+    // 等审阅那一轮做完：它在下一拍才用令牌交审阅
     await until(() => node(simple.taskId, 'one').status, (s) => s === 'succeeded', '简单计划审阅过了');
     expect(store.kickoffs.latestOfTask(simple.taskId)).toBeUndefined();
 
@@ -420,6 +445,8 @@ describe('AU-13 开工会', () => {
     working.succeed();
     await until(() => member().status, (s) => s === 'asked', '开发交了问题');
     expect(busy.taskId).not.toBe(plan.taskId);
+    // 占位子那个任务的审阅也等它交完
+    await until(() => node(busy.taskId, 'busy').status, (s) => s === 'succeeded', 'busy 审阅过了');
   });
 
   it('重启时停在等协调助手作答：作答的唤醒还在就等它，结束了（消息没来得及处理）就按原计划开工并写明', async () => {
