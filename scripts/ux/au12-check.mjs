@@ -3,15 +3,35 @@
  * AU-12 只读核对（装好以后在设备上跑，不耗额度）：
  *   node scripts/ux/au12-check.mjs --data D:\software\PalDockCache [--app D:\software\PalDock] [--days 30] [--out 结果.json]
  *
- * 只读：数据库用只读连接打开（不写、不建表、不跑迁移），app.asar 和 backups 只读文件头和大小。
+ * 只读：原目录里的 paldock.db（和留着的 -wal）只被复制到临时目录，读的是临时目录里的那份，读完删掉。直接用只读连接打开
+ * WAL 库也会在原目录里建出 -shm / -wal（或改 -shm 的时间），所以不直接开原库。app.asar 和 backups 只读文件头和大小。
+ * PalDock 开着时库在变，拷出来的可能不是一致的快照：脚本做 quick_check，不通过就报错；要准就在 PalDock 退出后跑。
  * 只输出数字：数据库版本、各表行数、备份（版本、大小）、app.asar 里的版本，以及用量页按项目的合计和直接用 SQL 算的逐项比对。
  * 不输出任何对话、任务、日志、提示词的正文，也不输出项目名和路径：项目用编号（按加入的先后）代替。
  * 要在 PalDock 仓库里、`pnpm build` 之后运行（用量页那段 SQL 取构建产物里的同一份）。
  */
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+/**
+ * 把数据目录里的库拷到 dir 下打开，原目录只读文件、不打开库（直接开原库，哪怕只读，也会在原目录建出 -shm / -wal 或改 -shm）。
+ * 只拷库和留着的 -wal（-shm 是共享内存索引，打开的一方自己重建）；拷完 quick_check，不过就报错（PalDock 正在写时可能拷到一半）。
+ * 调用方用完关掉、删掉 dir。
+ */
+export function openCopy(dataRoot, dir) {
+  const file = join(dataRoot, 'paldock.db');
+  if (!existsSync(file)) throw new Error('数据目录里没有 paldock.db');
+  for (const suffix of ['', '-wal']) if (existsSync(file + suffix)) copyFileSync(file + suffix, join(dir, `paldock.db${suffix}`));
+  const db = new DatabaseSync(join(dir, 'paldock.db'));
+  if (Object.values(db.prepare('PRAGMA quick_check').get())[0] !== 'ok') {
+    db.close();
+    throw new Error('拷出来的库校验不过（PalDock 可能正在写）：退出 PalDock 后再跑');
+  }
+  return db;
+}
 
 /** 用量比对的指标（用量页合计那几格）。 */
 const METRICS = ['runs', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'costRuns'];
@@ -21,10 +41,10 @@ const METRICS = ['runs', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cost
  * 返回的对象只有数字和编号。
  */
 export function inspect(dataRoot, { appDir = null, days = 30, now = new Date(), UsageRepository, latestMigration = null }) {
-  const file = join(dataRoot, 'paldock.db');
-  if (!existsSync(file)) throw new Error('数据目录里没有 paldock.db');
-  const db = new DatabaseSync(file, { readOnly: true });
+  const work = mkdtempSync(join(tmpdir(), 'pd-au12-check-'));
+  let db;
   try {
+    db = openCopy(dataRoot, work);
     const one = (sql, ...args) => db.prepare(sql).get(...args);
     const dbVersion = one('SELECT max(version) AS v FROM schema_migrations')?.v ?? 0;
     const tables = Object.fromEntries(
@@ -51,7 +71,8 @@ export function inspect(dataRoot, { appDir = null, days = 30, now = new Date(), 
     const usage = UsageRepository && (latestMigration === null || dbVersion === latestMigration) ? compareUsage(db, UsageRepository, numberOf, days, now) : null;
     return { dbVersion, latestMigration, upToDate: latestMigration === null ? null : dbVersion === latestMigration, counts, tables, backups: backupsOf(dataRoot), app: appDir ? appVersion(appDir) : null, usage };
   } finally {
-    db.close();
+    db?.close();
+    rmSync(work, { recursive: true, force: true });
   }
 }
 

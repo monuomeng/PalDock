@@ -13,8 +13,10 @@
 //      加 --no-hang 跳过「一直不回」那一项（要等满超时，AU-01② 起是 10 秒）。
 //   6. 跑任务时同时制造会让页面整页重绘的持久事件（--churn 毫秒，默认 1500；0 关掉）：给协调助手发消息（它会回）、
 //      建要审批的任务、把出现的审批批掉。长日志本身是临时输出事件，不触发整页重绘，只靠它量不到重绘。
-//   7. 可选 --from-copy <数据目录>：把这个数据目录整份复制到临时目录（数据库用在线备份，PalDock 开着也行），对副本运行。
-//      原目录只读：数据库用 SQLite 在线备份读出一份一致的快照（运行中的 PalDock 开着、有 -wal 也一样），打不开就报错退出、不重试。
+//   7. 可选 --from-copy <数据目录>：把这个数据目录整份复制到临时目录，对副本运行。
+//      原目录只读文件、不打开库：库和留着的 -wal 按文件拷过来（直接开原库，哪怕只读，也会在原目录建出 -shm / -wal），
+//      拷过来以后 quick_check，不过就报错退出、不重试（PalDock 正在写时可能拷到一半；要准就在 PalDock 退出后跑）。
+//      结果里有迁移前、迁移后各表的行数（AU-12 核对升级没丢数据）。
 //      结果文件里只有耗时、条数这类数字和页面地址，不写对话或任务文本。
 //      副本先迁移到当前版本（只跑迁移，不起服务），再做隔离，然后才启动：渠道全部停用（不连飞书 / Telegram，不收不发）、
 //      项目路径改成临时空仓库并暂停（不派单、不碰你的仓库）、工作树路径改到不存在的位置、撤掉排定的自动确认、
@@ -316,19 +318,32 @@ async function observe(evaluate, hash, seconds) {
  * --from-copy：在线备份数据库、复制产物到 dataRoot，再在副本上做隔离（见文件开头）。返回「消息最多的对话」「节点最多的任务」。
  */
 async function prepareCopy(source) {
-  const { DatabaseSync, backup } = await import('node:sqlite');
+  const { DatabaseSync } = await import('node:sqlite');
   const { Database, migrate } = await import('../../packages/storage-sqlite/dist/index.js');
+  const { openCopy } = await import('./au12-check.mjs');
   if (!existsSync(join(source, 'paldock.db'))) throw new Error(`${source} 里没有 paldock.db`);
   mkdirSync(dataRoot, { recursive: true });
   if (existsSync(join(source, 'artifacts'))) cpSync(join(source, 'artifacts'), join(dataRoot, 'artifacts'), { recursive: true });
-  const src = new DatabaseSync(join(source, 'paldock.db'), { readOnly: true });
-  await backup(src, join(dataRoot, 'paldock.db'));
-  src.close();
+  // 原目录只拷文件、不打开库（只读连接也会在原目录建 -shm / -wal）；拷过来的那份合并掉 -wal，副本目录里只剩一个库文件
+  const copy = openCopy(source, dataRoot);
+  copy.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  copy.close();
+  // 各表行数（只记数字）：迁移前、迁移后各记一次，AU-12 用来核对升级没丢数据
+  const countTables = (db) =>
+    Object.fromEntries(
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(({ name }) => [name, db.prepare(`SELECT count(*) AS n FROM "${name}"`).get().n]),
+    );
+  const versionOf = (db) => db.prepare("SELECT max(version) AS v FROM schema_migrations").get()?.v ?? 0;
+  const fresh = new DatabaseSync(join(dataRoot, 'paldock.db'), { readOnly: true });
+  const before = { version: versionOf(fresh), tables: countTables(fresh) };
+  fresh.close();
   // 已安装版本的库可能比当前代码旧：先迁移副本（备份也落在副本目录里），隔离用到的列才都在
   const store = Database.open(join(dataRoot, 'paldock.db'));
   await migrate(store, { backupDir: join(dataRoot, 'backups') });
   store.close();
   const db = new DatabaseSync(join(dataRoot, 'paldock.db'));
+  // 迁移后、隔离前的行数（隔离只改列，不增删行）
+  const migrated = { version: versionOf(db), tables: countTables(db) };
   const gone = join(work, 'gone');
   for (const { id } of db.prepare('SELECT id FROM workspaces').all()) {
     const dir = join(work, 'projects', id);
@@ -347,13 +362,10 @@ async function prepareCopy(source) {
   `);
   const chat = db.prepare('SELECT session_id AS id, count(*) AS n FROM messages GROUP BY session_id ORDER BY n DESC LIMIT 1').get();
   const task = db.prepare('SELECT task_id AS id, count(*) AS n FROM subtasks GROUP BY task_id ORDER BY n DESC LIMIT 1').get();
-  // 各表行数（只记数字）
-  const tables = Object.fromEntries(
-    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(({ name }) => [name, db.prepare(`SELECT count(*) AS n FROM "${name}"`).get().n]),
-  );
   db.close();
   return {
-    tables,
+    tables: migrated.tables,
+    upgrade: { before, after: migrated },
     chat: chat && { hash: `#/chat?session=${encodeURIComponent(chat.id)}`, count: chat.n },
     task: task && { hash: `#/task/${encodeURIComponent(task.id)}`, count: task.n },
   };
@@ -650,7 +662,19 @@ function markdown(result, summary) {
       ? `最长阻塞：最大 ${Math.max(...result.loopDelay.map((d) => d.max))} 毫秒；各窗口最大值 p50 / p95 / 最大：${fmt(stats(result.loopDelay.map((d) => d.max)))}；p99 的最大值 ${Math.max(...result.loopDelay.map((d) => d.p99))} 毫秒`
       : '（没有记录）',
     '',
-    ...(result.tables ? ['### 数据副本各表行数', '', '| 表 | 行数 |', '|---|---|', ...Object.entries(result.tables).map(([t, n]) => `| ${t} | ${n} |`), ''] : []),
+    ...(result.upgrade
+      ? [
+          `### 数据副本各表行数（迁移前第 ${result.upgrade.before.version} 版 → 迁移后第 ${result.upgrade.after.version} 版）`,
+          '',
+          '| 表 | 迁移前 | 迁移后 |',
+          '|---|---|---|',
+          ...Object.entries(result.upgrade.after.tables).map(([t, n]) => `| ${t} | ${result.upgrade.before.tables[t] ?? '（新表）'} | ${n} |`),
+          ...Object.keys(result.upgrade.before.tables).filter((t) => !(t in result.upgrade.after.tables)).map((t) => `| ${t} | ${result.upgrade.before.tables[t]} | （迁移后没有这张表） |`),
+          '',
+        ]
+      : result.tables
+        ? ['### 数据副本各表行数', '', '| 表 | 行数 |', '|---|---|', ...Object.entries(result.tables).map(([t, n]) => `| ${t} | ${n} |`), '']
+        : []),
     '### 本地服务慢请求日志（> 200 毫秒）',
     '',
     ...(result.slowCommands.length ? result.slowCommands.map((l) => `- ${l}`) : ['（没有）']),
@@ -747,6 +771,7 @@ try {
       return m ? [{ max: Number(m[1]), p99: Number(m[2]) }] : [];
     }),
     tables: big?.tables ?? null,
+    upgrade: big?.upgrade ?? null,
     baseline,
     paintCheck,
     inactiveWindow,
