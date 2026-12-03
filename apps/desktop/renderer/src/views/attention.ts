@@ -106,7 +106,8 @@ function row(item: AttentionItem, act: Act, group: readonly ApprovalRecord[] = [
     h(
       'button',
       { type: 'button', class: 'attention-item', onclick: open },
-      h('span', { class: `kind kind-${item.kind}` }, ATTENTION_LABEL[item.kind]),
+      // 交给你决定的步骤（AU-00 的未达成、卡住）写「等你决定」，和任务群里的说法一致
+      h('span', { class: `kind kind-${item.kind}` }, item.kind === 'review' && item.stuck ? '等你决定' : ATTENTION_LABEL[item.kind]),
       h('span', { class: 'title' }, item.title),
       reason ? h('span', { class: 'reason' }, reason) : null,
       project ? h('span', { class: 'proj-tag' }, project) : null,
