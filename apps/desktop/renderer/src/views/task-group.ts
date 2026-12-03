@@ -1,11 +1,11 @@
-import type { ApprovalRecord, MessageRecord, PlanDetail, PlanNodeView, TaskDetail, TaskMessage, TimelineEntry } from '@paldock/contracts';
+import type { ApprovalRecord, MessageRecord, PlanDetail, PlanNodeView, RunDetail, TaskDetail, TaskMessage, TimelineEntry } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, richBlocks, type Child } from '../dom.js';
 import { CHANNEL_NAME, nodeLabel, PLAN_LABEL, shortTime, statusClass, isUnmetClosed, time, VIA_LABEL } from '../format.js';
 import { atBottom } from '../scroll-anchor.js';
 import { chatLink, taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
-import { nodeDecisions, planView } from './plan-view.js';
+import { nodeDecisions, orderByDeps, planView } from './plan-view.js';
 import { reasonView } from './reason.js';
 
 /**
@@ -98,7 +98,8 @@ interface Item {
 
 function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null): HTMLElement {
   const { task, talk, plan } = detail;
-  const approvals = approvalsOf(detail);
+  const stepNo = new Map(orderByDeps(plan?.nodes ?? []).map(({ view }, i) => [view.node.key, i + 1]));
+  const approvals = approvalsOf(detail, stepNo);
   const carded = new Set(approvals.map(({ approval }) => approval.id));
   const items: Item[] = [
     ...(talk?.origin ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, false) })),
@@ -106,7 +107,7 @@ function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null): H
     ...entriesOf(detail, carded),
     ...approvals.map(({ approval, who, step }) => ({ at: approval.requestedAt, el: approvalCard(approval, who, step, act) })),
     ...(plan ? [planItem(plan, act)] : []),
-    ...(plan?.nodes ?? []).flatMap((view, i) => decideItem(view, i, act)),
+    ...(plan?.nodes ?? []).flatMap((view) => decideItem(view, stepNo.get(view.node.key) ?? 0, act)),
   ];
   // 046 之前建的任务：开工后你在对话里说的话没有记到任务上（排在建任务那一刻，原话之后）
   if (talk?.since && task.createdAt < talk.since) {
@@ -150,7 +151,12 @@ function speech(who: string, mine: boolean, meta: Child[], body: Child[], at: st
 }
 
 function messageView(m: MessageRecord | TaskMessage, recorded: boolean): HTMLElement {
-  if (m.role === 'system') return sysLine(...autoCode(m.body), ` · ${shortTime(m.createdAt)}`);
+  if (m.role === 'system') {
+    // 专业助手问你的编号问题：任务群的输入框交给协调助手，答问题要在对话里点「回复这个问题」
+    const ref = /^Q(\d+)\s/.exec(m.body);
+    const reply = ref ? [' · ', h('a', { href: chatLink({ sessionId: m.sessionId, reply: Number(ref[1]) }) }, '去对话里回复')] : [];
+    return sysLine(...autoCode(m.body), ` · ${shortTime(m.createdAt)}`, ...reply);
+  }
   const mine = m.role === 'user';
   const meta: Child[] = [
     m.channel ? h('span', { class: 'from-tag' }, `来自${CHANNEL_NAME[m.channel]}`) : null,
@@ -206,13 +212,15 @@ function entryView(e: TimelineEntry): HTMLElement {
   return speech(e.from, mine, [kind], body, e.at);
 }
 
-/** 各次执行里的审批，带上是谁、哪一步提的。 */
-function approvalsOf({ subtask, runs, plan, members }: TaskDetail): { approval: ApprovalRecord; who: string; step: string }[] {
+/** 各次执行里的审批，带上是谁（审阅那次是审阅助手）、哪一步提的。步骤号和右栏计划的顺序一致。 */
+function approvalsOf({ subtask, runs, plan, members }: TaskDetail, stepNo: ReadonlyMap<string, number>): { approval: ApprovalRecord; who: string; step: string }[] {
+  const reviewer = members?.find((m) => m.role === 'reviewer')?.name ?? '审阅助手';
+  const who = (run: RunDetail['run'], worker: string) => (run.purpose === 'review' ? reviewer : worker);
   if (subtask) {
-    const who = members?.find((m) => m.steps.length > 0 || m.role === subtask.role)?.name ?? '助手';
-    return runs.flatMap((r) => r.approvals.map((approval) => ({ approval, who, step: `第 ${r.run.attempt} 次运行` })));
+    const worker = members?.find((m) => m.role === subtask.role)?.name ?? '助手';
+    return runs.flatMap((r) => r.approvals.map((approval) => ({ approval, who: who(r.run, worker), step: `第 ${r.run.attempt} 次运行` })));
   }
-  return (plan?.nodes ?? []).flatMap((n, i) => n.runs.flatMap((r) => r.approvals.map((approval) => ({ approval, who: n.roleName, step: `第 ${i + 1} 步` }))));
+  return (plan?.nodes ?? []).flatMap((n) => n.runs.flatMap((r) => r.approvals.map((approval) => ({ approval, who: who(r.run, n.roleName), step: `第 ${stepNo.get(n.node.key)} 步` }))));
 }
 
 function approvalCard(approval: ApprovalRecord, who: string, step: string, act: Act): HTMLElement {
@@ -224,13 +232,14 @@ function approvalCard(approval: ApprovalRecord, who: string, step: string, act: 
 /** 计划：等你确认时整张计划卡（可以改每一步、确认或退回）；确认过、退回、被取代的收成一行，每一步在右栏。 */
 function planItem(plan: PlanDetail, act: Act): Item {
   const { plan: record, nodes, actions } = plan;
-  if (actions.confirm) return { at: record.createdAt, el: h('div', { class: 's-card plan-card' }, planView(plan, act)) };
+  // 已有的步骤等你决定的按钮和待批的审批在发言流里各有一张卡，计划卡里不再放
+  if (actions.confirm) return { at: record.createdAt, el: h('div', { class: 's-card plan-card' }, planView(plan, act, { inGroup: true })) };
   const by = record.decidedVia && record.decidedVia !== 'desktop' ? `（${VIA_LABEL[record.decidedVia] ?? record.decidedVia}）` : '';
   return { at: record.decidedAt ?? record.createdAt, el: sysLine(`计划第 ${record.revision} 版 · ${nodes.length} 步 · ${PLAN_LABEL[record.status]}${by} · ${time(record.decidedAt ?? record.createdAt)}`) };
 }
 
 /** 交给你、等你决定的一步：状态、原因和能做的决定；放在它最后一次变化的时刻。 */
-function decideItem(view: PlanNodeView, index: number, act: Act): Item[] {
+function decideItem(view: PlanNodeView, step: number, act: Act): Item[] {
   const buttons = nodeDecisions(view, act);
   const { subtask } = view;
   if (!subtask || buttons.length === 0) return [];
@@ -239,8 +248,8 @@ function decideItem(view: PlanNodeView, index: number, act: Act): Item[] {
       at: subtask.updatedAt,
       el: h(
         'section',
-        { class: 's-card decide', 'aria-label': `第 ${index + 1} 步等你决定`, 'data-e2e': 'decide-card' },
-        h('div', { class: 's-card-head' }, h('span', { class: statusClass(subtask.status, isUnmetClosed(subtask)) }, nodeLabel(subtask)), h('span', { class: 'hint' }, `第 ${index + 1} 步 · ${view.roleName}`), h('strong', {}, view.node.title)),
+        { class: 's-card decide', 'aria-label': `第 ${step} 步等你决定`, 'data-e2e': 'decide-card' },
+        h('div', { class: 's-card-head' }, h('span', { class: statusClass(subtask.status, isUnmetClosed(subtask)) }, nodeLabel(subtask)), h('span', { class: 'hint' }, `第 ${step} 步 · ${view.roleName}`), h('strong', {}, view.node.title)),
         subtask.statusReason ? h('div', { class: 'why' }, reasonView(subtask.statusReason)) : null,
         h('div', { class: 'actions' }, ...buttons),
       ),
@@ -259,9 +268,13 @@ function composer({ task, talk }: TaskDetail, refresh: () => void): HTMLElement 
     'data-keep': `task-say-${task.id}`,
     placeholder: '在群里说点什么…（Enter 发送，Shift+Enter 换行）',
   }) as HTMLTextAreaElement;
+  // 发送中不再发：连按两次 Enter 不会说两遍
+  let sending = false;
   const send = async () => {
     const text = input.value.trim();
     if (!text) return input.focus();
+    if (sending) return;
+    sending = true;
     error.textContent = '';
     try {
       const { sessionId } = await call('task.say', { taskId: task.id, text, idempotencyKey: `say-${crypto.randomUUID()}` });
@@ -270,6 +283,8 @@ function composer({ task, talk }: TaskDetail, refresh: () => void): HTMLElement 
     } catch (e) {
       error.textContent = (e as Error).message;
       return;
+    } finally {
+      sending = false;
     }
     refresh();
   };

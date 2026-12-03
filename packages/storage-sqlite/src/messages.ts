@@ -103,7 +103,7 @@ export class MessageStore {
   /** 从什么时候起开始把话记到任务上（迁移 046 的时间）。 */
   taskTrackingSince(): string | null {
     // 迁移跑完就不会变：读一次记住
-    this.trackingSince ??= this.db.get<{ at: string }>(SQL.trackingSince)?.at ?? null;
+    if (this.trackingSince === undefined) this.trackingSince = this.db.get<{ at: string }>(SQL.trackingSince)?.at ?? null;
     return this.trackingSince;
   }
 

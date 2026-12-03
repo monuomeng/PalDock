@@ -689,6 +689,25 @@ describe('AU-02 b 段：任务群里说的话（迁移 046）', () => {
     expect(talk(task.id)).toEqual([]);
   });
 
+  it('② 原生会话续不上、换一次重跑：重跑那次的回复照样记到任务上', async () => {
+    await setup();
+    say('开始');
+    const first = await nthRun(1);
+    const { taskId } = await first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [node] }) as { taskId: string };
+    first.reply('计划已提');
+    await waitIdle();
+    runtime.failResume = true;
+    coordinator.sayAboutTask(taskId, '再加一条', 'tg-resume');
+    const retry = await nthRun(2);
+    expect(retry.request.resumeThreadId).toBeUndefined();
+    retry.reply('好，加上');
+    await waitIdle();
+    expect(talk(taskId)).toEqual([
+      ['user', '再加一条', false],
+      ['assistant', '好，加上', false],
+    ]);
+  });
+
   it('⑤ 渠道里明确回复专业助手的问题：记到那个任务上；问题本身也在任务群里', async () => {
     await setup();
     say('开始');
@@ -704,6 +723,8 @@ describe('AU-02 b 段：任务群里说的话（迁移 046）', () => {
     expect(talk(taskId)).toEqual([
       ['system', `${`Q${notice.id}`} 记住多少天？`, false],
       ['user', `回复 Q${notice.id}：30 天`, false],
+      // 测试里的执行器不收答复：没送达的说明也在任务群里，不会让人以为答到了
+      ['system', expect.stringContaining(`Q${notice.id} 的那次执行已经结束，你的这句话没送达`), false],
     ]);
     // 对话里普通的一句（没引用问题）不记到任务上
     say('顺便问下进度');
@@ -711,7 +732,7 @@ describe('AU-02 b 段：任务群里说的话（迁移 046）', () => {
     await until(() => runtime.runs.length, (n) => n >= 3, '下一轮唤醒');
     for (const r of runtime.active()) r.reply('好');
     await waitIdle();
-    expect(talk(taskId)).toHaveLength(2);
+    expect(talk(taskId)).toHaveLength(3);
   });
 });
 

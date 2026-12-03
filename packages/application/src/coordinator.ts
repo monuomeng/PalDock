@@ -422,7 +422,7 @@ export class CoordinatorService {
     if (notice.answeredAt) {
       // 问题已经结束（提问的执行结束时会一并关掉、或已经答过）：同样在原对话里当场说明、保留原话（2026-12-01 实机验收发现：回复到一半问题被关掉）
       const body = `${noticeRef(notice.id)} 已经结束（提问的那次执行已经结束，或者已经答过），你的这句话没送达：\n「${text}」\n可以点「把这句话发给协调助手」转给它，不用重新输入。`;
-      this.deps.publish(this.store.messages.append(notice.sessionId, 'system', body, null, null, HOST_SOURCE).events);
+      this.deps.publish(this.store.messages.append(notice.sessionId, 'system', body, null, null, HOST_SOURCE, undefined, this.taskOfRun(notice.runId)).events);
       return { status: 'closed', noticeId, text };
     }
     if (!notice.askNativeId) {
@@ -440,7 +440,7 @@ export class CoordinatorService {
     // 没送达：在原对话里当场说清楚，原文留着（发回协调助手的按钮由桌面 / 渠道给）
     // 写进对话（桌面时间线里当场看得到）；渠道那边由回复卡片带按钮说明，不再另发通知
     const body = `${noticeRef(notice.id)} 的那次执行已经结束，你的这句话没送达：\n「${text}」\n可以点「把这句话发给协调助手」转给它，不用重新输入。`;
-    this.deps.publish(this.store.messages.append(notice.sessionId, 'system', body, null, null, HOST_SOURCE).events);
+    this.deps.publish(this.store.messages.append(notice.sessionId, 'system', body, null, null, HOST_SOURCE, undefined, this.taskOfRun(notice.runId)).events);
     return { status: 'undelivered', noticeId, text, sessionId: notice.sessionId };
   }
 
@@ -486,7 +486,9 @@ export class CoordinatorService {
       if (!run || !session) return;
       const wake = store.coordinator.runningWake(session.sessionId);
       if (event.type === 'run.created') {
-        if (wake && !wake.runId) this.deps.publish(store.coordinator.setWake(wake.id, 'running', { runId: run.id }).events);
+        // 续不上原生会话重排的唤醒还挂着失败的那次：换成这次（回复按唤醒找它处理的话，AU-02 b 段）
+        const stale = wake?.runId && runMachine.isTerminal(store.runs.getRun(wake.runId)?.status ?? 'failed');
+        if (wake && (!wake.runId || stale)) this.deps.publish(store.coordinator.setWake(wake.id, 'running', { runId: run.id }).events);
         return;
       }
       if (wake) this.wakeEnded(wake, run.status, run.failureReason);

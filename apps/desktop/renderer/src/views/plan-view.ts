@@ -142,7 +142,7 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision, pre
 }
 
 /** 按依赖缩进：根节点在前，每个节点排在它最后一个依赖之后，缩进层数是最长依赖链的长度。 */
-function orderByDeps(nodes: PlanNodeView[]): { view: PlanNodeView; depth: number }[] {
+export function orderByDeps(nodes: PlanNodeView[]): { view: PlanNodeView; depth: number }[] {
   const depth = new Map<string, number>();
   const byKey = new Map(nodes.map((n) => [n.node.key, n]));
   const level = (key: string, seen = new Set<string>()): number => {
