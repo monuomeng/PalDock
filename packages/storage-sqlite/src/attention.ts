@@ -27,7 +27,7 @@ const SQL = {
        AND (EXISTS (SELECT 1 FROM approval_questions q WHERE q.session_id = ss.id AND q.status = 'open')
             OR EXISTS (SELECT 1 FROM tasks w WHERE w.from_conversation_task_id = cs.task_id AND ${TASK_NEEDS_YOU('w')}))`,
   // 视图里的条目，加上等你确认的计划（AU-18，在代码里合并，不改视图）；步骤条目只留在等你的（同上面的口径）。
-  // 项目按任务主键找；步骤条目的 item_id 是最近一次 Run（没有 Run 时是子任务本身），按主键找回子任务。
+  // 项目按任务主键找；步骤条目的 item_id 是最近一次 Run（没有 Run 时是子任务本身），按主键找回子任务；审批、执行状态待确认按 Run 主键找子任务。
   // 等确认的计划不多，按状态过滤整表读
   list: `
     WITH items AS (
@@ -36,7 +36,8 @@ const SQL = {
       SELECT 'plan', p.id, p.task_id, NULL, t.title, NULL, p.created_at FROM plans p JOIN tasks t ON t.id = p.task_id WHERE p.status = 'proposed'
     )
     SELECT i.kind, i.item_id AS itemId, i.task_id AS taskId, i.run_id AS runId, i.title, i.reason, i.since, r.item_id IS NOT NULL AS read,
-           t.workspace_id AS workspaceId, coalesce(${STEP_STUCK('u')}, 0) AS stuck
+           t.workspace_id AS workspaceId, coalesce(${STEP_STUCK('u')}, 0) AS stuck,
+           coalesce(u.id, CASE WHEN i.kind IN ('approval', 'unconfirmed_run') THEN (SELECT run.subtask_id FROM runs run WHERE run.id = i.run_id) END) AS subtaskId
       FROM items AS i
       JOIN tasks t ON t.id = i.task_id
       LEFT JOIN subtasks u ON i.kind IN ('blocked', 'review') AND u.id = coalesce((SELECT run.subtask_id FROM runs run WHERE run.id = i.run_id), i.item_id)

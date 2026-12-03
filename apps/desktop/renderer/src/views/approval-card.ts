@@ -11,9 +11,9 @@ export type Act = (action: () => Promise<unknown>) => () => Promise<void>;
  * 一条审批：请求内容（长命令可展开）、目录、风险、过期时间，待处理时「允许一次 / 拒绝」（带版本，先到者为准）。
  * 任务详情（单子任务的各次 Run、计划节点的执行记录）和「待我处理」共用，所以哪里都能直接处理。
  */
-export function approvalView(approval: ApprovalRecord, act: Act, options: { card?: boolean } = {}): HTMLElement {
+export function approvalView(approval: ApprovalRecord, act: Act, options: { card?: boolean; bare?: boolean } = {}): HTMLElement {
   const pending = approval.status === 'pending';
-  const { card = false } = options;
+  const { card = false, bare = false } = options;
   const decide = (decision: 'allow_once' | 'deny', scope: 'once' | 'task' = 'once') =>
     act(() => call('approval.decide', { approvalId: approval.id, expectedVersion: approval.version, decision, ...(scope === 'task' ? { scope } : {}) }));
   const raw = [approval.detail, approval.cwd ? `目录：${approval.cwd}` : null].filter(Boolean).join('\n');
@@ -44,7 +44,10 @@ export function approvalView(approval: ApprovalRecord, act: Act, options: { card
           h('b', { class: 'approval-title' }, approval.summary),
           h('span', { class: 'hint' }, RISK_LABEL[approval.riskLevel]),
         )
-      : h('p', {}, h('strong', {}, pending ? '等待审批：' : `${APPROVAL_LABEL[approval.status]}：`), ...autoCode(approval.summary), ` （${RISK_LABEL[approval.riskLevel]}）`),
+      : // bare：待我处理的卡片头上已经写了审批的一句话（AU-18），这里不再重复
+        bare
+        ? null
+        : h('p', {}, h('strong', {}, pending ? '等待审批：' : `${APPROVAL_LABEL[approval.status]}：`), ...autoCode(approval.summary), ` （${RISK_LABEL[approval.riskLevel]}）`),
     purpose,
     reason,
     routed,

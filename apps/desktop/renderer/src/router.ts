@@ -1,9 +1,9 @@
 /**
- * 基于 hash 的路由：#/attention[?ws=&focus=unconfirmed]、#/chat[?ws=|session=|task=]、#/tasks、#/new[?from=<taskId>]、#/settings、#/task/<id>?run=<runId>&approval=<approvalId>。
+ * 基于 hash 的路由：#/attention[?ws=&type=&focus=unconfirmed]、#/chat[?ws=|session=|task=]、#/tasks、#/new[?from=<taskId>]、#/settings、#/task/<id>?run=<runId>&approval=<approvalId>。
  * 重启或刷新后同一个地址仍能定位到同一对象（对象都在服务端持久化）。
  */
 export type Route =
-  | { view: 'attention'; workspaceId: string | undefined; focus: string | undefined }
+  | { view: 'attention'; workspaceId: string | undefined; filter: string | undefined; focus: string | undefined }
   | { view: 'auto'; workspaceId: string | undefined }
   | { view: 'chat'; workspaceId: string | undefined; sessionId: string | undefined; taskId: string | undefined; reply?: number | undefined }
   | { view: 'tasks' }
@@ -29,7 +29,7 @@ export function currentRoute(): Route {
   if (parts[0] === 'new') return { view: 'new', fromTaskId: new URLSearchParams(query).get('from') ?? undefined };
   if (parts[0] === 'tasks' || parts[0] === 'settings') return { view: parts[0] };
   const q = new URLSearchParams(query);
-  return { view: 'attention', workspaceId: q.get('ws') ?? undefined, focus: q.get('focus') ?? undefined };
+  return { view: 'attention', workspaceId: q.get('ws') ?? undefined, filter: q.get('type') ?? undefined, focus: q.get('focus') ?? undefined };
 }
 
 /** approvalId（P4-16）：打开后定位到这条审批（对话里找你决定时点「在任务记录里看」）。 */
@@ -67,5 +67,11 @@ export function navigate(hash: string): void {
   else location.hash = hash;
 }
 
-/** 待我处理：选中的项目记在地址里（切页回来还在），默认全部项目。 */
-export const attentionLink = (workspaceId?: string) => `#/attention${workspaceId ? `?ws=${encodeURIComponent(workspaceId)}` : ''}`;
+/** 待我处理：选中的项目和筛选记在地址里（切页回来还在），默认全部项目、全部类别。 */
+export function attentionLink(workspaceId?: string, filter?: string): string {
+  const q = new URLSearchParams();
+  if (workspaceId) q.set('ws', workspaceId);
+  if (filter) q.set('type', filter);
+  const query = q.toString();
+  return `#/attention${query ? `?${query}` : ''}`;
+}

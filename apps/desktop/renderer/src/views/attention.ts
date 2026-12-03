@@ -5,9 +5,10 @@ import { ATTENTION_LABEL, time } from '../format.js';
 import { attentionLink, chatLink, navigate, taskLink } from '../router.js';
 import { revealAndFlash } from '../scroll-anchor.js';
 import { approvalGroupView, approvalView, type Act } from './approval-card.js';
-import { countCards, dirOrder, grouped, type DirCounts } from './attention-counts.js';
+import { countCards, dirOrder, filterCounts, filterOf, FILTER_LABEL, grouped, type AttentionFilter, type DirCounts } from './attention-counts.js';
+import { nodeDecisions, preflightPanel } from './plan-view.js';
+import { reasonView } from './reason.js';
 import { projectDir, workspaceRow } from './project-dir.js';
-import { headline } from '../shared-reason-text.js';
 
 function badges({ wait, stuck, notices }: DirCounts): HTMLElement {
   if (!wait && !notices) return h('span', { class: 'hint dir-none' }, '没有要你处理的');
@@ -21,12 +22,13 @@ function badges({ wait, stuck, notices }: DirCounts): HTMLElement {
 }
 
 /**
- * 「待我处理」（AU-18）：左边项目目录（全部项目、每个项目等你几件 / 卡住几件，通知另写），右边是选中项目的卡片：
- * 审批、阻塞和交给你决定的步骤、执行状态待确认、等你确认的计划、协调助手的通知，按时间排序。
- * 点开只记已读、不移除；处理完（审批决定、继续或结束、恢复、计划确认或退回）后由业务状态让条目消失。
+ * 「待我处理」（AU-18，稿 待我处理v2-a）：左边项目目录（全部项目、每个项目等你几件 / 卡住几件，通知另写）；右边顶上按类别筛选
+ * （只列有的类别，选中的记在地址里），下面每条一张整卡：类别、标题、「项目 · 助手 · 任务或步骤」、正文和能做的决定都在卡里。
+ * 审批、交给你决定的步骤、开工预检直接在卡上处理；计划去对话里确认，其余去任务页或对话。
+ * 点标题只记已读、不移除；处理完（审批决定、继续或结束、恢复、计划确认或退回）后由业务状态让条目消失。
  * focus = unconfirmed：从顶上「有执行器断线」那条点进来，滚到第一条执行状态待确认并闪一下。
  */
-export async function attentionView(route: { workspaceId: string | undefined; focus?: string | undefined }, refresh: () => void): Promise<HTMLElement> {
+export async function attentionView(route: { workspaceId: string | undefined; filter?: string | undefined; focus?: string | undefined }, refresh: () => void): Promise<HTMLElement> {
   const [items, recovered, workspaces] = await Promise.all([call('attention.list', {}), call('recovery.report', {}).catch(() => [] as RecoveryItem[]), call('workspace.list', {})]);
   const error = h('p', { class: 'error', role: 'alert' });
   // 处理完由事件重绘（审批决定后条目消失）；失败时把原因留在页面上
@@ -40,22 +42,29 @@ export async function attentionView(route: { workspaceId: string | undefined; fo
   };
   const cards = grouped(items);
   const selected = workspaces.find((w) => w.id === route.workspaceId) ?? null;
-  const shown = selected ? cards.filter(([i]) => i.workspaceId === selected.id) : cards;
+  const inProject = selected ? cards.filter(([i]) => i.workspaceId === selected.id) : cards;
+  const filters = filterCounts(inProject);
+  // 选的类别在这个项目里没有了（处理完了、换了项目）就看全部
+  const filter = filters.find(([f]) => f === route.filter)?.[0] ?? null;
+  const shown = filter ? inProject.filter(([i]) => filterOf(i) === filter) : inProject;
   const names = new Map(workspaces.map((w) => [w.id, w.name]));
   const rows = workspaces
     .map((w) => ({ w, counts: countCards(cards.filter(([i]) => i.workspaceId === w.id)) }))
     .sort((a, b) => dirOrder(a.counts, b.counts));
+  // 换项目时筛选跟着走
   const dir = projectDir(
-    { id: null, name: '全部项目', href: attentionLink(), badges: badges(countCards(cards)) },
-    rows.map(({ w, counts }) => workspaceRow(w, attentionLink(w.id), badges(counts), !counts.wait && !counts.notices)),
+    { id: null, name: '全部项目', href: attentionLink(undefined, filter ?? undefined), badges: badges(countCards(cards)) },
+    rows.map(({ w, counts }) => workspaceRow(w, attentionLink(w.id, filter ?? undefined), badges(counts), !counts.wait && !counts.notices)),
     selected?.id ?? null,
     refresh,
   );
-  const list = h('ul', { class: 'attention-list' }, ...shown.map(([item, group]) => row(item, act, group, selected ? null : names.get(item.workspaceId) ?? null)));
+  const list = h('ul', { class: 'attention-list' }, ...shown.map(([item, group]) => card(item, act, group, selected ? null : names.get(item.workspaceId) ?? null)));
   if (route.focus === 'unconfirmed') requestAnimationFrame(() => {
     const first = list.querySelector('[data-kind="unconfirmed_run"]');
     if (first) revealAndFlash(first);
   });
+  const chip = (f: AttentionFilter | null, label: string, n: number) =>
+    h('a', { class: 'chip', role: 'button', href: attentionLink(selected?.id, f ?? undefined), 'aria-pressed': String(f === filter), 'data-e2e': 'att-filter', 'data-filter': f ?? '' }, `${label} ${n}`);
   return h(
     'div',
     { class: 'att-page' },
@@ -63,10 +72,11 @@ export async function attentionView(route: { workspaceId: string | undefined; fo
     h(
       'section',
       { class: 'att-main', 'aria-labelledby': 'attention-title' },
-      h('header', { class: 'att-top' }, h('h2', { id: 'attention-title' }, `待我处理（${shown.length}）`), h('span', { class: 'hint' }, selected ? selected.name : '全部项目')),
+      h('header', { class: 'att-top' }, h('h2', { id: 'attention-title' }, '待我处理'), h('span', { class: 'hint' }, selected ? selected.name : '全部项目')),
+      inProject.length > 0 ? h('nav', { class: 'chips att-filters', 'aria-label': '按类别筛选' }, chip(null, '全部', inProject.length), ...filters.map(([f, n]) => chip(f, FILTER_LABEL[f], n))) : null,
       error,
       recovered.length > 0 ? recoveryPanel(recovered) : null,
-      shown.length === 0 ? emptyState(selected) : list,
+      inProject.length === 0 ? emptyState(selected) : list,
     ),
   );
 }
@@ -92,31 +102,66 @@ function recoveryPanel(items: RecoveryItem[]): HTMLElement {
   );
 }
 
-function row(item: AttentionItem, act: Act, group: readonly ApprovalRecord[] = [], project: string | null = null): HTMLElement {
+/** 卡片头上的类别：交给你决定的步骤（AU-00 的未达成、卡住）写「等你决定」，和任务群里的说法一致。 */
+function tagOf(item: AttentionItem, filter: AttentionFilter): string {
+  if (filter === 'preflight') return FILTER_LABEL.preflight;
+  return item.kind === 'review' && item.stuck ? '等你决定' : ATTENTION_LABEL[item.kind];
+}
+
+/** 不在卡上处理的去哪看：通知和计划去对话，其余去任务页。 */
+const GO_LABEL: Record<AttentionFilter, string> = {
+  approval: '去任务页看',
+  stuck: '去任务页处理',
+  review: '去任务页验收',
+  preflight: '去对话里看计划',
+  plan: '去对话里确认',
+  unconfirmed: '去任务页确认',
+  notice: '去对话里看',
+};
+
+/**
+ * 一张卡：头上类别、标题（审批写它要做的事，其余写任务名）、时间；下面「项目 · 助手 · 任务或步骤」；
+ * 正文和按钮按类别：审批用审批卡（v2.1）的内容和按钮；交给你决定的计划步骤用任务群「等你决定」卡的同一套按钮；
+ * 开工预检查出问题的计划直接在卡上选；其余写原因，按钮去任务页或对话。
+ */
+function card(item: AttentionItem, act: Act, group: readonly ApprovalRecord[] = [], project: string | null = null): HTMLElement {
+  const filter = filterOf(item);
   const target = item.kind === 'notice' ? chatLink({ taskId: item.taskId }) : item.kind === 'plan' ? planLink(item) : taskLink(item.taskId, item.runId, item.approval?.id);
   const open = async () => {
     if (!item.read) await call('attention.markRead', { itemKind: item.kind, itemId: item.itemId }).catch(() => {});
-    // 协调助手的通知、等你确认的计划在对话页看；其余打开对应任务（和那次 Run）
     navigate(target);
   };
-  const reason = item.kind === 'plan' ? planLine(item) : item.reason ? headline(item.reason) : null;
+  const approval = group.length > 1 ? null : (item.approval ?? null);
+  const step = item.step;
+  // 计划步骤的标题和任务名不同时才写；审批的标题是它要做的事，任务名写在这一行
+  const where = [step?.roleName, approval || group.length > 1 ? item.title : null, step && step.title !== item.title ? step.title : null].filter((x): x is string => !!x);
+  const decisions = step?.subtask.planId && (item.kind === 'blocked' || item.kind === 'review') ? nodeDecisions({ ...step, node: { title: step.title } }, act) : [];
+  const preflight = filter === 'preflight' && item.plan ? preflightPanel({ id: item.itemId, version: item.plan.version }, item.plan.preflight, item.plan.canShare, null, act) : null;
+  const body =
+    group.length > 1
+      ? [approvalGroupView(group, act)]
+      : approval
+        ? [approvalView(approval, act, { bare: true })]
+        : [
+            item.kind === 'plan' ? h('p', {}, planLine(item)) : item.reason ? h('div', { class: item.kind === 'notice' ? 'att-body' : 'why' }, reasonView(item.reason)) : null,
+            preflight,
+            decisions.length ? h('div', { class: 'actions' }, ...decisions) : null,
+          ];
+  // 卡上处理不了的（或开工预检之外还要看计划）给一个去处
+  const go = approval || group.length > 1 || decisions.length ? null : h('div', { class: 'actions' }, h('button', { type: 'button', class: filter === 'plan' ? 'primary' : undefined, 'data-e2e': item.kind === 'plan' ? 'plan-go' : 'att-go', onclick: open }, item.kind === 'plan' && !item.plan?.sessionId ? '去任务页确认' : GO_LABEL[filter]));
   return h(
     'li',
-    { class: item.read ? 'read' : 'unread', 'data-e2e': 'attention-item', 'data-kind': item.kind, 'data-read': String(item.read), 'data-ws': item.workspaceId },
+    { class: `att-card ${item.read ? 'read' : 'unread'}${item.kind === 'notice' ? ' light' : ''}`, 'data-e2e': 'attention-item', 'data-kind': item.kind, 'data-filter': filter, 'data-read': String(item.read), 'data-ws': item.workspaceId },
     h(
       'button',
-      { type: 'button', class: 'attention-item', onclick: open },
-      // 交给你决定的步骤（AU-00 的未达成、卡住）写「等你决定」，和任务群里的说法一致
-      h('span', { class: `kind kind-${item.kind}` }, item.kind === 'review' && item.stuck ? '等你决定' : ATTENTION_LABEL[item.kind]),
-      h('span', { class: 'title' }, item.title),
-      reason ? h('span', { class: 'reason' }, reason) : null,
-      project ? h('span', { class: 'proj-tag' }, project) : null,
-      h('span', { class: 'meta' }, time(item.since), item.read ? '' : ' · 未读'),
+      { type: 'button', class: 'attention-item', onclick: open, title: '打开' },
+      h('span', { class: `att-tag tag-${filter}` }, tagOf(item, filter)),
+      h('span', { class: 'title' }, approval ? approval.summary : item.title),
+      h('span', { class: 'meta hint' }, time(item.since), item.read ? '' : ' · 未读'),
+      project || where.length ? h('span', { class: 'att-where hint' }, project ? h('span', { class: 'proj-tag' }, project) : null, [...(project ? [''] : []), ...where].join(' · ')) : null,
     ),
-    // 审批直接在这里处理：P3 计划任务的详情页以前没有审批卡片，点进去找不到按钮（0.3.1 实测）
-    group.length > 1 ? approvalGroupView(group, act) : item.approval ? approvalView(item.approval, act) : null,
-    // 计划不在这里确认：确认要看得到步骤和检查命令，那些在对话的计划卡上
-    item.kind === 'plan' ? h('p', { class: 'att-actions' }, h('button', { type: 'button', class: 'primary', 'data-e2e': 'plan-go', onclick: open }, item.plan?.sessionId ? '去对话里确认' : '去任务页确认')) : null,
+    ...body,
+    go,
   );
 }
 

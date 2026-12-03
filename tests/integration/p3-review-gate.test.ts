@@ -300,6 +300,10 @@ describe('P3 验收闸门与审阅', () => {
     expect(dev).toMatchObject({ status: 'review', statusReason: '审阅助手已自动退回 1 轮，这次仍退回：第 2 次退回' });
     expect(tasks.getTask(taskId).plan!.nodes[0]!.actions).toMatchObject({ review: true });
     expect(store.attention.list()).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'review', taskId })]));
+    // 待我处理的卡片（AU-18 稿 v2-a）：带上这一步的标题、助手名和能做的决定（和任务群同一套规则）
+    const card = tasks.attentionCards(store.attention.list()).find((i) => i.taskId === taskId)!;
+    expect(card).toMatchObject({ subtaskId: dev.id, stuck: true, step: { title: '实现', subtask: { id: dev.id }, actions: { review: true, abandon: true } } });
+    expect(card.step!.roleName).not.toBe('developer');
     await tasks.decideReview(dev.id, dev.version, 'accept', '我看过了');
     await until(() => node(taskId, 'dev').status, (s) => s === 'succeeded', '人工通过');
     await waitRun('写文档');

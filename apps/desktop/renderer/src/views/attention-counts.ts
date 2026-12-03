@@ -41,3 +41,39 @@ export function countCards(cards: readonly [AttentionItem, ApprovalRecord[]][]):
 /** 目录排序：等你多的在前，只有通知的其次，都没有的在后。 */
 export const dirOrder = (a: DirCounts, b: DirCounts) => b.wait - a.wait || Number(b.notices > 0) - Number(a.notices > 0);
 
+
+/** 右边顶上的筛选（AU-18 稿 v2-a）：按你要做的事分，只列有的类别。 */
+export type AttentionFilter = 'approval' | 'stuck' | 'review' | 'preflight' | 'plan' | 'unconfirmed' | 'notice';
+export const FILTER_LABEL: Record<AttentionFilter, string> = {
+  approval: '审批',
+  stuck: '未达成和卡住',
+  review: '待命中',
+  preflight: '开工预检',
+  plan: '计划待确认',
+  unconfirmed: '执行状态待确认',
+  notice: '通知',
+};
+const FILTER_ORDER = Object.keys(FILTER_LABEL) as AttentionFilter[];
+
+/** 一条属于哪个筛选：阻塞和交给你决定的步骤都算「未达成和卡住」；开工预检查出问题、还没选的计划单算。 */
+export function filterOf(item: AttentionItem): AttentionFilter {
+  switch (item.kind) {
+    case 'blocked':
+      return 'stuck';
+    case 'review':
+      return item.stuck ? 'stuck' : 'review';
+    case 'plan':
+      return item.plan?.preflight?.status === 'issues' && !item.plan.preflight.choice ? 'preflight' : 'plan';
+    case 'unconfirmed_run':
+      return 'unconfirmed';
+    default:
+      return item.kind;
+  }
+}
+
+/** 每个筛选几张卡，按固定顺序，只留有的。 */
+export function filterCounts(cards: readonly [AttentionItem, ApprovalRecord[]][]): [AttentionFilter, number][] {
+  const n = new Map<AttentionFilter, number>();
+  for (const [item] of cards) n.set(filterOf(item), (n.get(filterOf(item)) ?? 0) + 1);
+  return FILTER_ORDER.filter((f) => n.has(f)).map((f) => [f, n.get(f)!]);
+}

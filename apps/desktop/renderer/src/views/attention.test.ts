@@ -1,8 +1,8 @@
 import type { ApprovalRecord, AttentionItem } from '@paldock/contracts';
 import { describe, expect, it } from 'vitest';
-import { countCards, dirOrder, grouped } from './attention-counts.js';
+import { countCards, dirOrder, filterCounts, filterOf, grouped } from './attention-counts.js';
 
-const item = (kind: AttentionItem['kind'], extra: Partial<AttentionItem> = {}): AttentionItem => ({ kind, itemId: `${kind}-${Math.random()}`, taskId: 't', runId: null, title: kind, reason: null, since: '2026-12-03T00:00:00Z', read: false, workspaceId: 'w1', stuck: false, ...extra });
+const item = (kind: AttentionItem['kind'], extra: Partial<AttentionItem> = {}): AttentionItem => ({ kind, itemId: `${kind}-${Math.random()}`, taskId: 't', runId: null, title: kind, reason: null, since: '2026-12-03T00:00:00Z', read: false, workspaceId: 'w1', stuck: false, subtaskId: null, ...extra });
 const approval = (id: string, groupId: string | null) => ({ id, groupId }) as ApprovalRecord;
 
 describe('待我处理目录的数字（AU-18）', () => {
@@ -32,5 +32,15 @@ describe('待我处理目录的数字（AU-18）', () => {
       { name: '等你 4', c: { wait: 4, stuck: 1, notices: 0 } },
     ];
     expect(rows.sort((a, b) => dirOrder(a.c, b.c)).map((r) => r.name)).toEqual(['等你 4', '等你 1', '只有通知', '没事']);
+  });
+
+  it('筛选（稿 v2-a）：阻塞和交给你决定的算一类；开工预检查出问题、还没选的计划单算；只列有的类别，同一组审批算一张', () => {
+    const plan = (preflight: unknown) => ({ revision: 1, version: 1, steps: 2, sessionId: null, conversation: null, canShare: false, preflight }) as NonNullable<AttentionItem['plan']>;
+    expect(filterOf(item('review', { stuck: true }))).toBe('stuck');
+    expect(filterOf(item('review'))).toBe('review');
+    expect(filterOf(item('plan', { plan: plan({ status: 'issues', choice: null }) }))).toBe('preflight');
+    expect(filterOf(item('plan', { plan: plan({ status: 'issues', choice: 'ignore' }) }))).toBe('plan');
+    const cards = grouped([item('approval', { approval: approval('a1', 'g') }), item('approval', { approval: approval('a2', 'g') }), item('blocked', { stuck: true }), item('review', { stuck: true }), item('notice')]);
+    expect(filterCounts(cards)).toEqual([['approval', 1], ['stuck', 2], ['notice', 1]]);
   });
 });

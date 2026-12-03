@@ -33,14 +33,14 @@ function preflightChoiceLine(preflight: PlanPreflightRecord | null): HTMLElement
 }
 
 /** 计划待确认时的开工预检：还在查；查出问题等你选（问题和选项都在这张计划卡片上，「放弃」就是下面的「退回」）。 */
-function preflightPanel(plan: PlanRecord, preflight: PlanPreflightRecord | null, canShare: boolean, note: HTMLTextAreaElement, act: Act): HTMLElement | null {
+export function preflightPanel(plan: Pick<PlanRecord, 'id' | 'version'>, preflight: PlanPreflightRecord | null, canShare: boolean, note: HTMLTextAreaElement | null, act: Act): HTMLElement | null {
   if (!preflight || preflight.choice) return preflightChoiceLine(preflight);
   if (preflight.status === 'pending') return h('p', { class: 'hint' }, '正在做开工预检：看提到的文件在独立工作目录里拿不拿得到……');
   if (preflight.status !== 'issues') return null;
   // 照常开工 / 改用共享也会确认计划：下面写的意见一起交给协调助手
   const choose = (action: 'recheck' | 'ignore' | 'shared') =>
     act(() => {
-      const text = action === 'recheck' ? '' : note.value.trim();
+      const text = action === 'recheck' || !note ? '' : note.value.trim();
       return call('plan.preflight', { planId: plan.id, expectedVersion: plan.version, action, ...(text ? { note: text } : {}) });
     });
   return h(
@@ -55,7 +55,8 @@ function preflightPanel(plan: PlanRecord, preflight: PlanPreflightRecord | null,
       h('button', { type: 'button', 'data-action': 'preflight-ignore', onclick: choose('ignore') }, '不需要这些文件，照常开工'),
       canShare ? h('button', { type: 'button', 'data-action': 'preflight-shared', onclick: choose('shared') }, '这个任务改用共享当前分支') : null,
     ),
-    h('p', { class: 'hint' }, `${canShare ? '改用共享当前分支：只对这个任务，助手会直接在你的项目目录里改文件，确认后不能再改回。' : ''}不想做就点下面的「退回」。`),
+    // 待我处理的卡片上没有意见框和「退回」：退回在对话的计划卡上
+    h('p', { class: 'hint' }, `${canShare ? '改用共享当前分支：只对这个任务，助手会直接在你的项目目录里改文件，确认后不能再改回。' : ''}${note ? '不想做就点下面的「退回」。' : '不想做就到对话里把这一版计划退回。'}`),
   );
 }
 
@@ -238,7 +239,7 @@ function editControls(view: PlanNodeView, plan: PlanDetail['plan'], act: Act): H
  * 交给你的这一步能做的决定：通过 / 退回（带理由），合并失败时交回重做 / 重试合并，放弃这一步，重新开始。
  * 计划表和任务群发言流里「等你决定」的卡片共用（AU-02 b 段）。
  */
-export function nodeDecisions(view: PlanNodeView, act: Act): HTMLElement[] {
+export function nodeDecisions(view: Pick<PlanNodeView, 'subtask' | 'actions' | 'merge'> & { node: { title: string } }, act: Act): HTMLElement[] {
   const { node, subtask, actions: allowed, merge } = view;
   if (!subtask || !allowed) return [];
   const decide = (decision: 'accept' | 'rework', note?: string) =>

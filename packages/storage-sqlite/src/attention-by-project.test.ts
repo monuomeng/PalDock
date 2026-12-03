@@ -39,8 +39,9 @@ describe('待我处理按项目（AU-18）', () => {
 
     const items = store.attention.list();
     const of = (taskId: string) => items.find((i) => i.taskId === taskId);
-    expect(of(approval.task)).toMatchObject({ kind: 'approval', workspaceId: a.id, stuck: false });
-    expect(of(human.task)).toMatchObject({ kind: 'review', workspaceId: b.id, stuck: true });
+    // subtaskId：审批按 Run 找回子任务，步骤条目就是那一步（卡片上写哪个助手、哪一步）
+    expect(of(approval.task)).toMatchObject({ kind: 'approval', workspaceId: a.id, stuck: false, subtaskId: approval.subtask });
+    expect(of(human.task)).toMatchObject({ kind: 'review', workspaceId: b.id, stuck: true, subtaskId: human.subtask });
     expect(of(reviewing.task)).toBeUndefined();
     expect(of(delivered.task)).toMatchObject({ kind: 'review', workspaceId: b.id, stuck: false });
     expect(of(blocked.task)).toMatchObject({ kind: 'blocked', workspaceId: a.id, stuck: true });

@@ -600,13 +600,13 @@ const allDir = await dirOf();
 const [allRow, ...projRows] = allDir.rows;
 check(
   '待我处理目录：全部项目在最上面；每个项目「等你 N」「卡住 N」醒目，通知另写「N 条通知」；有事的在前、只有通知的其次、没事的最后且淡',
-  allRow.ws === '' && allRow.current && allRow.wait === '等你 5' && allRow.stuck === '卡住 2' && allRow.notices === '1 条通知' && projRows.map((r) => r.ws).join() === 'w1,w2,w3' && projRows[1].wait === '' && projRows[1].notices === '1 条通知' && !projRows[1].quiet && projRows[2].quiet && allDir.overflow <= 0,
+  allRow.ws === '' && allRow.current && allRow.wait === '等你 6' && allRow.stuck === '卡住 2' && allRow.notices === '1 条通知' && projRows.map((r) => r.ws).join() === 'w1,w2,w3' && projRows[1].wait === '' && projRows[1].notices === '1 条通知' && !projRows[1].quiet && projRows[2].quiet && allDir.overflow <= 0,
   JSON.stringify(allDir.rows),
 );
 // 图标栏铃铛：和「全部项目」的等你数一致（通知不算）；只有通知时一个小点、没有数字
 const badgeOf = () => page.evaluate(() => { const b = document.querySelector('[data-e2e="attention-count"]'); return { text: b.textContent, dot: b.hasAttribute('data-dot'), label: b.getAttribute('aria-label'), w: Math.round(b.getBoundingClientRect().width) }; });
 await page.evaluate(() => window.__previewEvent({ type: 'task.status_changed', aggregateId: 'x', payload: {} }));
-await page.waitForFunction(() => document.querySelector('[data-e2e="attention-count"]').textContent === '5');
+await page.waitForFunction(() => document.querySelector('[data-e2e="attention-count"]').textContent === '6');
 const bell = await badgeOf();
 await page.evaluate(() => {
   const f = window.paldock.__f;
@@ -621,12 +621,12 @@ await page.evaluate(() => {
   f['attention.list'] = f.__att0;
   window.__previewEvent({ type: 'task.status_changed', aggregateId: 'x', payload: {} });
 });
-await page.waitForFunction(() => document.querySelector('[data-e2e="attention-count"]').textContent === '5');
-check('图标栏铃铛的数字等于「全部项目」的等你数（通知不算）；只有通知时一个小点、不显示数字', bell.text === '5' && !bell.dot && bellDot.text === '' && bellDot.dot && bellDot.w === 8 && bellDot.label === '1 条通知', JSON.stringify({ bell, bellDot }));
-check('全部项目时每张卡写项目名', allDir.cards.length === 6 && allDir.cards.every((c) => c.tag === (c.ws === 'w1' ? 'PalDock' : '博客')), JSON.stringify(allDir.cards));
+await page.waitForFunction(() => document.querySelector('[data-e2e="attention-count"]').textContent === '6');
+check('图标栏铃铛的数字等于「全部项目」的等你数（通知不算）；只有通知时一个小点、不显示数字', bell.text === '6' && !bell.dot && bellDot.text === '' && bellDot.dot && bellDot.w === 8 && bellDot.label === '1 条通知', JSON.stringify({ bell, bellDot }));
+check('全部项目时每张卡写项目名', allDir.cards.length === 7 && allDir.cards.every((c) => c.tag === (c.ws === 'w1' ? 'PalDock' : '博客')), JSON.stringify(allDir.cards));
 // 选一个项目：右边只剩它的卡片，数字（等你 + 通知）和卡片数对得上；选中记在地址里，切页回来还在
 await page.click('.proj-dir [data-e2e="dir-row"][data-ws="w1"]');
-await page.waitForFunction(() => location.hash === '#/attention?ws=w1' && document.querySelectorAll('[data-e2e="attention-item"]').length === 5);
+await page.waitForFunction(() => location.hash === '#/attention?ws=w1' && document.querySelectorAll('[data-e2e="attention-item"]').length === 6);
 await go('#/tasks');
 await page.goBack();
 await page.waitForFunction(() => location.hash === '#/attention?ws=w1' && document.querySelector('.proj-dir [aria-current]')?.dataset.ws === 'w1');
@@ -644,9 +644,41 @@ for (const ws of ['w1', 'w2', 'w3']) {
     })(),
   );
 }
-check('选中一个项目只剩它的卡片、卡片上不再写项目名；地址里记着，切页回来还在；每个项目「等你」加「通知」等于它的卡片数', one.cards.length === 5 && sums.every((s) => s.counted === s.cards && s.others === 0 && s.tags === 0), JSON.stringify(sums));
+check('选中一个项目只剩它的卡片、卡片上不再写项目名；地址里记着，切页回来还在；每个项目「等你」加「通知」等于它的卡片数', one.cards.length === 6 && sums.every((s) => s.counted === s.cards && s.others === 0 && s.tags === 0), JSON.stringify(sums));
 const emptyProject = await page.evaluate(() => document.querySelector('.att-empty')?.textContent ?? '');
 check('没事的项目：右边写清楚这里会出现什么', emptyProject.includes('没有要你处理的事') && emptyProject.includes('等你确认的计划'), emptyProject);
+// 右边按稿 v2-a：顶上按类别筛选（只列有的类别，选中的记在地址里），每条一张整卡，能做的决定在卡里
+const cardsOf = () =>
+  page.evaluate(() => ({
+    chips: [...document.querySelectorAll('[data-e2e="att-filter"]')].map((c) => `${c.textContent}${c.getAttribute('aria-pressed') === 'true' ? '*' : ''}`),
+    cards: [...document.querySelectorAll('[data-e2e="attention-item"]')].map((li) => ({
+      filter: li.dataset.filter,
+      tag: li.querySelector('.att-tag')?.textContent,
+      where: li.querySelector('.att-where')?.textContent ?? '',
+      buttons: [...li.querySelectorAll('button:not(.attention-item)')].map((b) => b.textContent),
+    })),
+  }));
+await goShown('#/attention');
+const v2a = await cardsOf();
+await page.click('[data-e2e="att-filter"][data-filter="stuck"]');
+await page.waitForFunction(() => location.hash === '#/attention?type=stuck' && document.getElementById('content').dataset.shown === location.hash);
+const stuckOnly = await cardsOf();
+await goShown('#/tasks');
+await page.goBack();
+await page.waitForFunction(() => document.getElementById('content').dataset.shown === '#/attention?type=stuck');
+const stuckBack = await cardsOf();
+const cardOf = (pick) => v2a.cards.find(pick) ?? { where: '', buttons: [] };
+const approvalCard = cardOf((c) => c.filter === 'approval');
+check(
+  '待我处理右边：顶上按类别筛选、只列有的类别，选中的记在地址里；卡上写「项目 · 助手 · 任务或步骤」；审批、等你决定、开工预检的按钮都在卡里',
+  v2a.chips.join() === '全部 7*,审批 1,未达成和卡住 2,开工预检 1,计划待确认 1,执行状态待确认 1,通知 1' &&
+    stuckOnly.cards.length === 2 && stuckOnly.cards.every((c) => c.filter === 'stuck') && stuckOnly.chips.includes('未达成和卡住 2*') && stuckBack.cards.length === 2 &&
+    approvalCard.where.startsWith('PalDock · 测试助手 · ') && approvalCard.buttons.includes('仅此一次') && approvalCard.buttons.includes('拒绝') &&
+    cardOf((c) => c.tag === '等你决定').buttons.includes('放弃这一步') &&
+    cardOf((c) => c.filter === 'preflight').buttons.includes('不需要这些文件，照常开工') &&
+    cardOf((c) => c.filter === 'unconfirmed').buttons.join() === '去任务页确认',
+  JSON.stringify({ chips: v2a.chips, stuck: stuckOnly.chips, cards: v2a.cards }),
+);
 // 等你确认的计划：一张卡，写第几版、几步、哪个对话提的；这里不确认，按钮去对话
 await goShown('#/attention?r=plan');
 await page.waitForSelector('[data-e2e="attention-item"][data-kind="plan"]');

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { GrantOp } from './grants.js';
 import type { TaskRequirementRecord } from './requirements.js';
 import type { TaskMemberView } from './members.js';
+import type { MergeOpRecord, PlanPreflightRecord } from './plans.js';
 import type {
   AgentRole,
   ApprovalChannel,
@@ -311,10 +312,23 @@ export interface AttentionItem {
   workspaceId: string;
   /** 卡住：阻塞的步骤，或交给你决定的步骤（AU-00 的未达成、卡住）。 */
   stuck: boolean;
-  /** 等你确认的计划（AU-18）：第几版、几步、哪个对话里提的（去那里确认）。 */
-  plan?: { revision: number; steps: number; sessionId: string | null; conversation: string | null };
+  /** 这一条落在哪个子任务上（步骤条目、审批、执行状态待确认）；协调助手的通知和计划没有。 */
+  subtaskId: string | null;
+  /** 这一步是哪个助手、叫什么，交给你的这一步能做的决定（AU-18 稿 v2-a，和任务群「等你决定」卡同一套规则）。 */
+  step?: AttentionStep;
+  /** 等你确认的计划（AU-18）：第几版、几步、哪个对话里提的（去那里确认）；开工预检查出问题时在卡片上直接选。 */
+  plan?: { revision: number; version: number; steps: number; sessionId: string | null; conversation: string | null; preflight: PlanPreflightRecord | null; canShare: boolean };
   /** 审批条目带上审批本身，「待我处理」里直接批准或拒绝（P3 计划节点的审批以前只能在详情里找）。 */
   approval?: ApprovalRecord;
+}
+
+/** 待我处理卡片上的一步：标题（计划步骤的标题，单子任务用任务标题）、助手名、子任务、允许的操作、最近一次合并。 */
+export interface AttentionStep {
+  title: string;
+  roleName: string;
+  subtask: SubtaskRecord;
+  actions: TaskActions;
+  merge: MergeOpRecord | null;
 }
 
 export interface TaskSummary {

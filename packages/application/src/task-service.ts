@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
+  type AttentionItem,
   type ProjectSetupView,
   AgentRole,
   CodedError,
@@ -434,6 +435,37 @@ export class TaskService {
     const workspace = this.store.tasks.getWorkspace(workspaceId);
     if (!workspace) throw new CodedError('not_found', '项目不存在');
     this.publish(this.store.tasks.setAutoPolicy(workspaceId, expectedVersion, { ...workspace.autoPolicy, ...policy }).events);
+  }
+
+  /**
+   * 待我处理的卡片（AU-18 稿 v2-a）：审批带上审批本身；落在某一步上的条目带上这一步是哪个助手、叫什么、能做的决定
+   * （和任务群「等你决定」卡同一个 actionsOf）；等你确认的计划带上第几版、几步、哪个对话里提的、开工预检。
+   */
+  attentionCards(items: readonly AttentionItem[]): AttentionItem[] {
+    const { store } = this;
+    const { nameOf } = this.timelineSources();
+    return items.map((item) => {
+      if (item.kind === 'plan') {
+        const plan = store.plans.getPlan(item.itemId);
+        if (!plan) return item;
+        const origin = store.coordinator.originSession(item.taskId);
+        const preflight = store.plans.preflight(plan.id) ?? null;
+        const task = store.tasks.getTask(item.taskId);
+        const canShare = !!task && preflight?.status === 'issues' && canShareTask(store, task);
+        return { ...item, plan: { revision: plan.revision, version: plan.version, steps: store.plans.nodes(plan.id).length, sessionId: origin?.sessionId ?? null, conversation: origin?.title ?? null, preflight, canShare } };
+      }
+      const approval = item.kind === 'approval' ? store.runs.getApproval(item.itemId) : undefined;
+      const subtask = item.subtaskId ? store.tasks.getSubtask(item.subtaskId) : undefined;
+      const node = subtask?.planId && subtask.nodeKey ? store.plans.node(subtask.planId, subtask.nodeKey) : undefined;
+      const step = subtask && {
+        title: node?.title ?? item.title,
+        roleName: nameOf(subtask.role),
+        subtask,
+        actions: actionsOf(subtask, store.runs.latestRun(subtask.id), this.deps.supervisor.isActive(subtask.id)),
+        merge: store.merges.latestOf(subtask.id) ?? null,
+      };
+      return { ...item, ...(approval ? { approval } : {}), ...(step ? { step } : {}) };
+    });
   }
 
   /** 会话里协调助手提出的计划，每一版一张卡片（对话页在消息流里显示，可以直接确认）。 */
