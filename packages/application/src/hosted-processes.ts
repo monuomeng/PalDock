@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { createConnection } from 'node:net';
-import { homedir } from 'node:os';
+import { homedir, uptime } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import {
   AgentRole,
@@ -61,6 +61,8 @@ export interface HostedDeps {
   /** 测试里可以换掉真正的启动。 */
   launch?: (spec: HostedSpawnSpec) => number;
   limits?: Partial<HostedLimits>;
+  /** 这台电脑这次开机的时间（毫秒）；测试里换掉。 */
+  bootTime?: () => number;
 }
 
 /** start_service 的参数（见 contracts/mcp.ts）。 */
@@ -137,7 +139,7 @@ export class HostedProcessService {
       else if (p.status === 'starting') this.background(this.verify(p.id), `verify ${p.id}`);
     }
     // 在运行的、没确认停掉的马上按身份核实一次（规则 5），再把上次退出时停掉的列给你（规则 4）
-    this.background(this.checkAlive().then(() => this.reportQuit()), 'restart check');
+    this.background(this.checkAlive(true).then(() => this.reportQuit()), 'restart check');
     this.watcher = setInterval(() => this.watch(), this.limits.watchMs);
     this.watcher.unref?.();
   }
@@ -447,8 +449,9 @@ export class HostedProcessService {
    * 按身份核实在运行的和没确认停掉的进程（定时，以及重启后马上一次）。只核实，不补杀、不拉起（规则 5，和 P4-21 重启后只核实一致）：
    * - 包装和命令都不在了：在运行的记「自己退出了」（包装写了退出码就带上），停止中的记「已停止」；
    * - 包装不在、命令还在（包装被单独结束了）：仍在运行，记 wrapperGone，之后退出时记不到退出码。
+   * 重启后那一次：在这次开机之前启动、现在不在了的，是电脑重启或关机带走的，合并成一条说明，不逐个提醒「自己退出了」。
    */
-  private async checkAlive(): Promise<void> {
+  private async checkAlive(restart = false): Promise<void> {
     if (this.checking) return;
     this.checking = true;
     this.lastCheck = Date.now();
@@ -457,6 +460,8 @@ export class HostedProcessService {
       if (watched().length === 0) return;
       const list = await this.ops.list();
       if (!list.ok || this.stopping) return;
+      const boot = restart ? (this.deps.bootTime ?? (() => Date.now() - uptime() * 1000))() : 0;
+      const rebooted: HostedProcessRecord[] = [];
       for (const record of watched()) {
         const { wrapper, child } = aliveOf(record, list.processes);
         if (wrapper || child) {
@@ -464,21 +469,30 @@ export class HostedProcessService {
           continue;
         }
         const exit = record.logPath ? readHostedExit(record.logPath) : undefined;
-        if (record.status === 'running') this.exited(record, exit?.code ?? null, exit ? `自己退出了，退出码 ${codeText(exit)}` : '已经不在了，退出码没记到（启动包装也不在了）');
+        if (record.status === 'running' && record.launchedAt && Date.parse(record.launchedAt) < boot) {
+          this.exited(record, exit?.code ?? null, '电脑重启或关机后不在了', false);
+          rebooted.push(record);
+        } else if (record.status === 'running') this.exited(record, exit?.code ?? null, exit ? `自己退出了，退出码 ${codeText(exit)}` : '已经不在了，退出码没记到（启动包装也不在了）');
         else this.deps.publish(this.store.processes.update(record.id, record.version, 'stopped', { endedAt: nowIso(), ...(exit ? { exitCode: exit.code } : {}), outcomeText: '之后核实已经停掉了' }).events);
       }
+      for (const [sessionId, list] of this.bySession(rebooted)) {
+        this.say(sessionId, `电脑重启或关机后，这些常驻进程不在了，PalDock 不会自动重新启动（要用时让助手再启动）：\n${list.map((p) => `- 「${p.name}」${this.taskText(p)}`).join('\n')}`);
+      }
+      for (const p of rebooted) this.store.processes.mark(p.id, { notifiedAt: nowIso() });
     } finally {
       this.checking = false;
     }
   }
 
-  /** 在运行的进程自己退出了（规则 3）：记退出码，不自动重启；在发起任务的对话和任务群里提醒一次。 */
-  private exited(record: HostedProcessRecord, code: number | null, text: string): void {
+  /**
+   * 在运行的进程自己退出了（规则 3）：记退出码，不自动重启；在发起任务的对话和任务群里提醒一次（notify 为假时由调用方合并着说）。
+   * 只改进程自己的结论，不回头改已经判完的任务。
+   */
+  private exited(record: HostedProcessRecord, code: number | null, text: string, notify = true): void {
     this.deps.publish(this.store.processes.update(record.id, record.version, 'exited', { exitCode: code, endedAt: nowIso(), outcome: 'unmet', outcomeText: text }).events);
-    if (record.notifiedAt) return;
+    if (record.notifiedAt || !notify) return;
     const tail = record.logPath ? tailLog(record.logPath, TAIL_LINES) : '';
-    const task = this.store.tasks.getTask(record.taskId);
-    const body = `常驻进程「${record.name}」${text}${task ? `（任务「${task.title}」启动的）` : ''}。PalDock 不会自动重启它，要用时让助手再启动。${tail ? `\n最后几行输出：\n${tail}` : ''}`;
+    const body = `常驻进程「${record.name}」${text}${this.taskText(record)}。PalDock 不会自动重启它，要用时让助手再启动。${tail ? `\n最后几行输出：\n${tail}` : ''}`;
     this.say(this.sessionOf(record), body, record.taskId);
     this.store.processes.mark(record.id, { notifiedAt: nowIso() });
   }
@@ -486,16 +500,26 @@ export class HostedProcessService {
   /** 启动时列一次「上次退出 PalDock 时停掉了这些」（规则 4），按发起任务的对话分组；不自动拉起。 */
   private reportQuit(): void {
     const rows = this.store.processes.quitUnreported();
-    const bySession = new Map<string, HostedProcessRecord[]>();
-    for (const p of rows) {
-      const sessionId = this.sessionOf(p);
-      bySession.set(sessionId, [...(bySession.get(sessionId) ?? []), p]);
-    }
-    for (const [sessionId, list] of bySession) {
+    for (const [sessionId, list] of this.bySession(rows)) {
       const lines = list.map((p) => `- 「${p.name}」：${p.status === 'stopped' ? '已停止' : `${p.outcomeText ?? '没能确认停掉'}；可以在项目页再停一次`}`);
       this.say(sessionId, `上次退出 PalDock 时停掉了这些常驻进程，没有自动重新启动（要用时让助手再启动）：\n${lines.join('\n')}`);
     }
     for (const p of rows) this.store.processes.mark(p.id, { reportedAt: nowIso() });
+  }
+
+  /** 按发起任务的对话分组（合并着说的那几种）。 */
+  private bySession(rows: readonly HostedProcessRecord[]): Map<string, HostedProcessRecord[]> {
+    const groups = new Map<string, HostedProcessRecord[]>();
+    for (const p of rows) {
+      const sessionId = this.sessionOf(p);
+      groups.set(sessionId, [...(groups.get(sessionId) ?? []), p]);
+    }
+    return groups;
+  }
+
+  private taskText(record: HostedProcessRecord): string {
+    const task = this.store.tasks.getTask(record.taskId);
+    return task ? `（任务「${task.title}」启动的）` : '';
   }
 
   /** 发起这个任务的对话；没有（直接建的任务、对话删了）就用项目的落点会话。 */

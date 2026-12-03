@@ -471,6 +471,24 @@ describe('AU-14 托管常驻进程', { timeout: 60_000 }, () => {
     expect(processesOf(taskId)).toHaveLength(1);
   });
 
+  it('任务完成后进程才自己退出：只改进程的结论并提醒一次，已经完成的任务不回头改', async () => {
+    await setup();
+    onWork = startService({ name: '演示网页', command: node('idle.js'), purpose: '演示' });
+    const { taskId, subtask } = await runTask();
+    approve(await one(taskId, 'asking'));
+    const running = await one(taskId, 'running');
+    await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
+    const before = subtask();
+    // 过了一阵进程被别的原因结束了（这里直接结束那条命令）
+    process.kill(running.childPid!);
+    const exited = await one(taskId, 'exited');
+    expect([exited.outcome, exited.outcomeText]).toEqual(['unmet', expect.stringMatching(/^自己退出了，退出码/)]);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(store.tasks.getTask(taskId)!.status).toBe('succeeded');
+    expect([subtask().status, subtask().gateStage, subtask().version]).toEqual([before.status, before.gateStage, before.version]);
+    expect(said().filter((m) => m.body.includes('「演示网页」自己退出了'))).toHaveLength(1);
+  });
+
   it('退出 PalDock（规则 4）：先停掉并核实；下次启动列一次「上次退出时停掉了这些」，不自动拉起', async () => {
     await setup();
     onWork = startService({ name: '演示网页', command: node('idle.js'), purpose: '演示' });
@@ -526,12 +544,12 @@ describe('AU-14 重启后按身份核实（构造的进程表）', { timeout: 60
   };
 
   /** 起一个新的宿主服务（重启），进程表按 list 给；返回核实完的记录。 */
-  async function restart(record: HostedProcessRecord, list: ProcessList): Promise<HostedProcessRecord> {
+  async function restart(record: HostedProcessRecord, list: ProcessList, bootTime = 0): Promise<HostedProcessRecord> {
     table = list;
     kills = 0;
     // 换掉前一个宿主服务（setup 起的那个用真实进程表，不能让它也来核实这些构造的记录）
     hosted.stop();
-    hosted = new HostedProcessService({ store, publish: (b) => events.push(...b), log: (m) => logs.push(m), dataRoot: join(root, 'data'), ops, limits: LIMITS });
+    hosted = new HostedProcessService({ store, publish: (b) => events.push(...b), log: (m) => logs.push(m), dataRoot: join(root, 'data'), ops, limits: LIMITS, bootTime: () => bootTime });
     hosted.start();
     await new Promise((r) => setTimeout(r, 300));
     hosted.stop();
@@ -560,6 +578,19 @@ describe('AU-14 重启后按身份核实（构造的进程表）', { timeout: 60
     expect([reused.status, reused.exitCode, reused.outcomeText]).toEqual(['exited', null, '已经不在了，退出码没记到（启动包装也不在了）']);
     expect(said().filter((m) => m.body.includes('「演示网页」'))).toHaveLength(2);
     expect(kills).toBe(0);
+  });
+
+  it('电脑重启过（进程在这次开机前启动、现在都不在了）：合并成一条说明，不逐个提醒「自己退出了」', async () => {
+    await setup();
+    const first = seeded();
+    const second = seeded();
+    await restart(first, { ok: true, processes: [] }, Date.parse('2026-12-03T11:00:00.000Z'));
+    for (const p of [first, second].map((r) => store.processes.get(r.id)!)) {
+      expect([p.status, p.outcomeText, p.notifiedAt !== null]).toEqual(['exited', '电脑重启或关机后不在了', true]);
+    }
+    expect(said().map((m) => m.body)).toEqual([
+      '电脑重启或关机后，这些常驻进程不在了，PalDock 不会自动重新启动（要用时让助手再启动）：\n- 「演示网页」（任务「网页」启动的）\n- 「演示网页」（任务「网页」启动的）',
+    ]);
   });
 
   it('列不出进程：什么都不改，下次再核实', async () => {
