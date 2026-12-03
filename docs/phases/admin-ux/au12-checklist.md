@@ -21,7 +21,7 @@
 - 用例 `apps/local-service/src/version.test.ts` 核对：
   - 两处版本一致；
   - 这一版比 `0.4.0-p4.24.3` 和 `0.4.0-ux.2` 都新，比 `0.4.0` 早。
-- 冒烟多了一项：「关于」的版本等于 package.json，数据库版本等于最后一个迁移号。冒烟现在是 41 项。
+- 冒烟多了一项：「关于」的版本等于 package.json，数据库版本等于最后一个迁移号。冒烟现在 Windows 上 40 项、Linux / macOS 上 41 项（「Unix 套接字权限为 600」只在非 Windows 跑）。
 - 降级：electron-builder 26.18.0 的 NSIS 模板里没有比版本的步骤（装新版 = 卸旧版再装），也没用 electron-updater，所以盖装在 p4.24.3 上不会被当成降级拦下。按 semver 比，`0.4.0-ux.3` 也比 `0.4.0-p4.24.3` 新（预发布段 `ux` 排在 `p4` 后面）。
 - 以后打包**不再**传 `-c.extraMetadata.version=…`：传了的话安装包版本会和「关于」里的版本对不上。换版本就改 package.json，单独提交。
 - 合进 master 发正式版时改成 `0.4.0`。
@@ -29,12 +29,12 @@
 ### 0.2 打包前的关卡
 
 1. **CI**：要打包的那个提交，CI 第 1 次运行在 Windows 和 macOS 上都要过。不重跑，不在 Willem 电脑上跑全量 `pnpm test`。
-2. **设备上**（`D:\PalDock-verify`，取那个提交，工作树干净）：
+2. **渲染检查在云上跑**：`node scripts/ux/render-checks.mjs` 要 playwright，他电脑上没有，也不往他电脑上装依赖；在云上对同一个提交跑，要求全部 PASS。
+3. **设备上**（`D:\PalDock-verify`，取那个提交，工作树干净）：
    - `pnpm install --frozen-lockfile`，然后 `pnpm build`。
-   - 冒烟跑 3 次：`node scripts/ux/e2e-smoke.mjs --out <临时目录>`，每次都要 41/41。以前有过 1/6 的失败记录，3 次里有一次不过就不打包，把那次的证据交回来。
-   - `node scripts/ux/render-checks.mjs`：要求全部 PASS。
+   - 冒烟跑 3 次：`node scripts/ux/e2e-smoke.mjs --out <临时目录>`，Windows 上每次都要 40/40（其他平台 41/41）。以前有过 1/6 的失败记录，3 次里有一次不过就不打包，把那次的证据交回来。
    - 进程树那组单独跑：`pnpm vitest run tests/integration/p4-stop-tree.test.ts tests/integration/p4-cleanup-*.test.ts`（现在共 7 个文件），全过。
-3. **在他数据的拷贝上验升级 35 → 58**：全自动，只出数字；不截图，不人工打开他的任务和审批页面。
+4. **在他数据的拷贝上验升级 35 → 58**：全自动，只出数字；不截图，不人工打开他的任务和审批页面。
    1. 先读一遍原库：`node scripts/ux/au12-check.mjs --data D:\software\PalDockCache --out <临时目录>\before.json`。只读连接，记下数据库版本（应是 35）和各表行数。
    2. 再跑 `node scripts/ux/long-log.mjs --from-copy D:\software\PalDockCache`：
       - 用在线备份拷到 `%TEMP%\pd-au01-*`，原目录只读；
@@ -45,7 +45,7 @@
       - 新加的表只多不少；
       - 不一样的写明是哪张表、差几行。
    4. 回报只有数字：before.json、long-log 结果里的行数和耗时，再加一句拷贝已删（long-log 删不掉时会打出路径，照实报）。
-4. 以上都过了才打包。
+5. 以上都过了才打包。
 
 ### 0.3 打包和记录
 
@@ -79,7 +79,7 @@
 
 ### 0.5 从备份恢复演练
 
-- 条件和 0.2 第 3 步一样：临时目录里的拷贝，原数据只读，只报数字，用完删掉。
+- 条件和 0.2 第 4 步一样：临时目录里的拷贝，原数据只读，只报数字，用完删掉。
 - 时机：装好 ux.3 以后（这时 `backups\` 里已有升级前那份 `paldock-v35-*.db`）。
 - 设备上没有 p4.24.3 的构建，核对只用只读核对脚本。
 
@@ -96,7 +96,7 @@
 2. 在拷贝上做上面的第 2、3 步。
 3. `node scripts/ux/au12-check.mjs --data %TEMP%\pd-restore-<随机>` 核对：
    - 数据库版本是 35；
-   - 各表行数和 0.2 第 3 步的 before.json 一致。
+   - 各表行数和 0.2 第 4 步的 before.json 一致。
 4. 删掉拷贝，回报里写明已删。
 5. 步骤和结果写进 findings。
 
