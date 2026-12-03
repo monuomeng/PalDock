@@ -153,6 +153,7 @@ function showWindow(hash?: string): void {
   if (!window || window.isDestroyed()) createWindow(hash);
   else if (hash) sendToMain('paldock:navigate', hash);
   if (window!.isMinimized()) window!.restore();
+  if (inactiveForTests) return void window!.showInactive();
   window!.show();
   window!.focus();
 }
@@ -295,8 +296,15 @@ function registerIpc(): void {
   }
 }
 
+/**
+ * 冒烟和测量脚本在你正用着的电脑上跑时，主窗口出现不抢前台（scripts/ux/harness.mjs 设这个环境变量）；
+ * 只在没打包的开发构建里认，装好的 PalDock 不受影响。
+ */
+const inactiveForTests = !app.isPackaged && process.env.PALDOCK_TEST_INACTIVE_WINDOW === '1';
+
 function createWindow(hash = ''): void {
   window = new BrowserWindow({
+    ...(inactiveForTests ? { show: false } : {}),
     width: 1100,
     height: 760,
     minWidth: 720,
@@ -305,6 +313,7 @@ function createWindow(hash = ''): void {
     webPreferences: secureWebPreferences(join(here, 'preload.cjs')),
   });
   lockDown(window);
+  if (inactiveForTests) window.showInactive();
   // 托盘常驻时关窗口只是隐藏；第一次提示一句服务还在跑
   window.on('close', (event) => {
     const { action, hint } = onWindowClose(settings, quitting);

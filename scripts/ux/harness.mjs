@@ -29,6 +29,8 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
     ...process.env,
     PALDOCK_DATA_ROOT: data,
     PALDOCK_USER_DATA: userData,
+    // 在你正用着的电脑上跑时，测试窗口出现不抢前台（只在开发构建里认，apps/desktop/src/main.ts）
+    PALDOCK_TEST_INACTIVE_WINDOW: '1',
     PALDOCK_CODEX_PATH: join(root, 'packages', 'runtime-codex', 'mock', 'mock-app-server.mjs'),
     PALDOCK_CLAUDE_PATH: join(root, 'packages', 'runtime-claude', 'mock', 'mock-claude.mjs'),
     CODEX_HOME: join(work, 'mock-home'),
