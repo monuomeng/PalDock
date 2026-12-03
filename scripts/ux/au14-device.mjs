@@ -78,12 +78,16 @@ const processes = (taskId) => value('process.list', { taskId });
 
 async function stepService() {
   const port = await freePort();
-  const { taskId, askMs, approval } = await startAndApprove(`[mock:start-service port=${port}] 起一个本地端口`, 'au14-service');
+  // Windows 上经 cmd /c 起（多一层 cmd，看停止时整棵树都结束）；--no-cmd 时直接起 node
+  const viaCmd = process.platform === 'win32' && !argv.includes('--no-cmd');
+  const { taskId, askMs, approval } = await startAndApprove(`[mock:start-service port=${port}${viaCmd ? ' via=cmd' : ''}] 起一个本地端口`, 'au14-service');
   check('A', '宿主问启动审批（命令、端口写在审批里）', approval && approval.detail?.includes(String(port)), { askMs });
   const met = await poll(() => processes(taskId), (ps) => ps[0]?.outcome === 'met', 60_000);
   const p = met.value?.[0];
   check('A', '存活满 10 秒、端口能连上才算达成', met.ok && p.status === 'running', { metMs: met.ms, status: p?.status, outcome: p?.outcome });
-  check('A', '端口应答', await reachable(port), { port });
+  // 应答里带命令看到的 ELECTRON_RUN_AS_NODE：PalDock 不应把它传给启动的命令（应为 -）
+  const answer = await fetch(`http://127.0.0.1:${port}/`).then((r) => r.text(), (e) => `连不上：${e.message}`);
+  check('A', '端口应答，命令没拿到 ELECTRON_RUN_AS_NODE', answer === 'ok -', { port, answer, viaCmd });
   const pids = { wrapper: p?.pid, command: p?.childPid };
   check('A', '包装和命令两个进程都在', alive(pids.wrapper) && alive(pids.command), pids);
   await page.evaluate(`(location.hash = '#/task/${taskId}', true)`);

@@ -25,7 +25,8 @@
 //                          所以开发助手的提示词里带着你的原话也不会再提计划
 //   [mock:steer-text]      （AU-08）慢慢出字约 1 秒，给插话留时间
 //   [mock:steer-command]   （AU-08）请求 Bash 审批（那条 15 秒的等待命令），批准后约 0.8 秒报工具结果 done
-//   [mock:start-service port=N]  （AU-14 设备验证）调 start_service 交给 PalDock 起一个在本机端口 N 上应答 ok 的 node 进程，再交接
+//   [mock:start-service port=N( via=cmd)]  （AU-14 设备验证）调 start_service 交给 PalDock 起一个在本机端口 N 上应答的 node 进程，再交接；
+//                                应答「ok 」加它看到的 ELECTRON_RUN_AS_NODE（没有为 -）；via=cmd 时经 cmd /c 起（多一层 cmd，Windows）
 //   [mock:start-job secs=N]      （AU-14 设备验证）调 start_job 交给 PalDock 跑一个睡 N 秒后写 job-done.txt 的 node 脚本；
 //                                被叫醒那一轮（提示词里有「你之前交给 PalDock 的长任务结束了」）按结果交接，不再启动
 //   [mock:plan-job secs=N]      （AU-14 设备验证，协调助手）提一版一个开发节点的计划，节点目标带 [mock:start-job secs=N]（长任务只能由计划里的步骤启动）
@@ -187,10 +188,12 @@ async function runTurn(text, cwd) {
     await withMcp((call) => call('submit_result', { summary: met ? '长任务跑完了，结果文件在' : '长任务没完成', goalMet: met }));
     final = met ? '长任务跑完了。' : '长任务没完成。';
   } else if (text.includes('[mock:start-service')) {
-    const port = Number(/\[mock:start-service port=(\d+)\]/.exec(text)?.[1]);
-    const serve = `require('http').createServer((q, s) => s.end('ok')).listen(${port}, '127.0.0.1')`;
+    const [, portText, via] = /\[mock:start-service port=(\d+)( via=cmd)?\]/.exec(text) ?? [];
+    const port = Number(portText);
+    const serve = `require('http').createServer((q, s) => s.end('ok ' + (process.env.ELECTRON_RUN_AS_NODE || '-'))).listen(${port}, '127.0.0.1')`;
+    const command = via ? { executable: 'cmd', args: ['/c', 'node', '-e', serve] } : { executable: 'node', args: ['-e', serve] };
     const started = await withMcp(async (call) => {
-      const r = await call('start_service', { name: '演示端口', command: { executable: 'node', args: ['-e', serve] }, purpose: '设备验证：起一个本地端口', readyPort: port });
+      const r = await call('start_service', { name: '演示端口', command, purpose: '设备验证：起一个本地端口', readyPort: port });
       await call('submit_result', { summary: '交给 PalDock 启动了演示端口', goalMet: true });
       return r;
     });
