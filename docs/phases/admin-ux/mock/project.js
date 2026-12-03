@@ -126,15 +126,9 @@ function services() {
     .join('')}</section>`;
 }
 
-// ---- 编辑提示词：PalDock 固定的规则（只读）+ 你可以改的那段 ----
-const FIXED = [
-  '你是 PalDock 的开发助手，在项目 PalDock（D:\\PalDock）里长期负责写代码、跑命令。',
-  '每一轮 PalDock 会给你一个新的任务包（目标、这一轮的工作目录、相关路径、上游交接）；工作目录以任务包里写的为准。',
-  '做完用「交接」交回结果；目标没达成（命令失败、进程没起来、缺文件、被拒绝）要如实写没达成和卡在哪。',
-  '这一轮结束时，PalDock 会结束你在这一轮里启动的所有进程；要一直运行的程序用「启动常驻进程」。',
-  '不要提交、推送、合并分支，不要运行改仓库状态的 git 命令：这些要用户批。',
-  '需要审批的操作会停下来等用户；不要换个写法绕过去。',
-].join('\n');
+// ---- 编辑提示词：左边是设置里的两块（只读预览，去设置里看），右边是这个助手的三段；底下一行拼好的全文 ----
+const showFull = P.get('full') === '1';
+const BASE_DEV = window.PROMPT_TEXT.developer;
 const EDITABLE = `职责
 写代码、跑命令，把任务包里的目标做完。改动尽量小，只动和目标有关的文件。
 
@@ -147,13 +141,16 @@ const EDITABLE = `职责
 用中文，先说结果（做到了 / 没做到），再列改了哪些文件、怎么验证的；命令输出只贴关键几行。`;
 
 function promptDialog() {
+  const full = `${BASE_DEV}\n\n${USER_PROFILE}\n\n${EDITABLE}`;
+  const preview = (title, text, lines) => `<div class="pr-prev"><div class="pr-head"><b>${title}</b>${pill('muted', '在这里只读')}<span class="spacer"></span><a class="link small">去设置里看</a></div><div class="ro"><div class="clamp-${lines}">${esc(text)}</div></div></div>`;
   return `<div class="backdrop"><section class="dialog wide"><div class="d-head"><b>开发助手的提示词</b><span class="muted small">PalDock 项目 · 第 2 版 · 你 11/30 改过</span><span class="spacer"></span>${scopeTag(SCOPE.later)}<button class="icon-btn" title="关闭">×</button></div>
     <div class="d-body prompt-body">
-      <div class="pr-sec fixed"><div class="pr-head"><b>PalDock 固定的规则</b>${pill('muted', '改不了')}</div>
-        <p class="muted small">交接、审批、进程和分支这些规则是 PalDock 认出「做完没做完」、替你守住审批的前提，改了它就认不出交接、也可能绕过审批，所以只能看。</p><pre class="prose ro">${esc(FIXED)}</pre></div>
-      <div class="pr-sec"><div class="pr-head"><b>你可以改的</b><span class="muted small">职责、做事习惯、汇报风格</span><span class="spacer"></span><a class="link small">恢复默认</a></div>
+      <div class="pr-sec fixed"><p class="muted small">左边两块在「设置 → 系统提示词」里，所有项目共用：基础运行约定改不了，使用者档案在那里改。</p>
+        ${preview('基础运行约定 · 开发助手这一段', BASE_DEV, 7)}${preview('使用者档案', USER_PROFILE, 4)}</div>
+      <div class="pr-sec"><div class="pr-head"><b>这个助手的三段</b><span class="muted small">只管这个项目里的开发助手</span><span class="spacer"></span><a class="link small">恢复默认</a></div>
         <div class="textarea editable">${esc(EDITABLE)}</div></div>
     </div>
+    <details class="pr-full" ${showFull ? 'open' : ''}><summary><b>最终发给这个助手的内容</b><span class="muted small">= 基础运行约定 ＋ 使用者档案 ＋ 这个助手的三段 · 约 ${full.length.toLocaleString()} 字</span></summary><pre class="ro">${esc(full)}</pre></details>
     <div class="d-foot"><span class="muted small">保存后，这个助手先写一份小结、再换一个新会话，从下次开工起用新提示词；正在跑的这一轮还用旧的。</span><span class="spacer"></span><button class="btn quiet">取消</button><button class="btn primary">保存</button></div></section></div>`;
 }
 

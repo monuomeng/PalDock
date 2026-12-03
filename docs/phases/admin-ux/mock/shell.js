@@ -95,3 +95,16 @@ function precheckCard(s) {
 function receiptLine(s) {
   return `<div class="receipt-line"><span class="spinner"></span><b>${esc(s.who)}正在处理</b><span class="muted">已用 ${s.took} · 最近在：${esc(s.doing)}</span><button class="btn small-btn quiet">叫停</button></div>`;
 }
+
+// ---- 使用者档案（系统提示词稿和项目页提示词弹框共用的例子） ----
+const USER_PROFILE = `称呼：Willem
+语言：用中文回复；代码、命令、路径、报错保持原文。
+时间：北京时间，工作日 9:30–19:00；22 点以后除非有东西坏了，别打扰。
+电脑：Windows 11，PowerShell 和 Git Bash 都用。Git Bash 里路径写正斜杠。
+做事习惯：
+- 先说结论，再说依据；拿不准就直接说拿不准，别编。
+- 要我决定的事一次问一件，带上你的建议和理由。
+- 推送、合并我自己来，不要替我做，也不要催。
+- 测试别只跑一遍就说通过；失败过、重跑才过的，要写出来。
+- 改动尽量小，顺手发现的别的问题列出来问我，不要一起改。
+汇报：手机上看的消息三行以内，细节放桌面；命令输出只贴关键几行。`;
