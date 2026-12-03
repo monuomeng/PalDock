@@ -26,13 +26,13 @@ const adapter = (extraEnv: Record<string, string> = {}) =>
   new ClaudeAdapter({ configuredPath: MOCK_CLAUDE_PATH, configDir: home, extraEnv, interruptWaitMs: 2_000, requestTimeoutMs: 10_000 });
 
 /** 启动一次 Run，收集事件直到出现终态事件；approve 给出时自动回复每个审批。 */
-async function runToEnd(prompt: string, options: { claude?: ClaudeAdapter; resumeThreadId?: string; model?: string; approve?: RuntimeApprovalDecision } = {}) {
+async function runToEnd(prompt: string, options: { claude?: ClaudeAdapter; resumeThreadId?: string; model?: string; approve?: RuntimeApprovalDecision; beforeExit?: () => Promise<void> } = {}) {
   const events: RuntimeEvent[] = [];
   let done!: () => void;
   const finished = new Promise<void>((resolve) => (done = resolve));
   const terminal = new Set(['completed', 'failed', 'interrupted', 'disconnected']);
   const started = (options.claude ?? adapter()).start(
-    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.model ? { model: options.model } : {}) },
+    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.model ? { model: options.model } : {}), ...(options.beforeExit ? { beforeExit: options.beforeExit } : {}) },
     (event) => {
       events.push(event);
       // 事件可能先于 start() 的返回值送达，所以经 started 回复
@@ -55,6 +55,33 @@ const ids = (events: RuntimeEvent[]) => ({
 });
 
 describe('Claude 适配器（模拟 CLI）', () => {
+  it('这一轮结束后、结束进程树之前调 beforeExit（AU-14）：调的时候执行器进程还在，返回后才结束', async () => {
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let resolveExit!: () => void;
+    const seen: boolean[] = [];
+    const { finished, run } = await runToEnd('做一点改动', {
+      beforeExit: () => {
+        seen.push(alive(run.pid!));
+        return new Promise<void>((resolve) => (resolveExit = resolve));
+      },
+    });
+    await finished;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(seen).toEqual([true]);
+    expect(alive(run.pid!)).toBe(true);
+    resolveExit();
+    const deadline = Date.now() + 10_000;
+    while (alive(run.pid!) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    expect(alive(run.pid!)).toBe(false);
+  });
+
   it('发现：报告版本与能力；未登录时不可用', async () => {
     expect(await adapter().discover()).toMatchObject({ available: true, version: '2.1.325-mock', capabilities: { resume: true, cancel: true } });
     expect(await adapter({ MOCK_CLAUDE_LOGGED_OUT: '1' }).discover()).toMatchObject({ available: false, reason: expect.stringContaining('未登录') });

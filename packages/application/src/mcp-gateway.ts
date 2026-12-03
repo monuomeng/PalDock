@@ -85,6 +85,26 @@ export class McpGateway {
     return token;
   }
 
+  /**
+   * 各次 Run 的 MCP 桥进程号（桥握手时报上来，AU-14）：Run 结束记还活着的进程时排除 PalDock 自己的桥。
+   * 只在 Run 结束时取一次（取走即删）；令牌作废时不删，Run 的收尾可能晚于作废。
+   */
+  private readonly bridges = new Map<string, Set<number>>();
+
+  noteBridge(caller: McpCaller, pid: number): void {
+    const pids = this.bridges.get(caller.runId) ?? new Set<number>();
+    pids.add(pid);
+    this.bridges.set(caller.runId, pids);
+    // 没走到收尾的（崩溃、测试）不让表一直涨：只留最近的
+    if (this.bridges.size > 200) this.bridges.delete(this.bridges.keys().next().value!);
+  }
+
+  takeBridges(runId: string): number[] {
+    const pids = [...(this.bridges.get(runId) ?? [])];
+    this.bridges.delete(runId);
+    return pids;
+  }
+
   revoke(runId: string): void {
     const key = this.byRun.get(runId);
     if (key) this.grants.delete(key);

@@ -34,14 +34,14 @@ const adapter = (extraEnv: Record<string, string> = {}) =>
 /** 启动一次 Run，收集事件直到出现终态事件；onEvent 可在途中响应（例如批准审批）。 */
 async function runToEnd(
   prompt: string,
-  options: { codex?: CodexAdapter; resumeThreadId?: string; model?: string; approve?: RuntimeApprovalDecision } = {},
+  options: { codex?: CodexAdapter; resumeThreadId?: string; model?: string; approve?: RuntimeApprovalDecision; beforeExit?: () => Promise<void> } = {},
 ) {
   const events: RuntimeEvent[] = [];
   let done!: () => void;
   const finished = new Promise<void>((resolve) => (done = resolve));
   const terminal = new Set(['completed', 'failed', 'interrupted', 'disconnected']);
   const started = (options.codex ?? adapter()).start(
-    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.model ? { model: options.model } : {}) },
+    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.model ? { model: options.model } : {}), ...(options.beforeExit ? { beforeExit: options.beforeExit } : {}) },
     (event) => {
       events.push(event);
       // 事件可能先于 start() 的返回值送达（同一批 I/O 里先处理了审批请求，CI 实测），所以经 started 回复
@@ -60,6 +60,33 @@ const ofType = <T extends RuntimeEvent['type']>(events: RuntimeEvent[], type: T)
   events.filter((e): e is Extract<RuntimeEvent, { type: T }> => e.type === type);
 
 describe('Codex 适配器（模拟 app-server）', () => {
+  it('这一轮结束后、结束进程树之前调 beforeExit（AU-14）：调的时候执行器进程还在，返回后才结束', async () => {
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let resolveExit!: () => void;
+    const seen: boolean[] = [];
+    const { finished, run } = await runToEnd('做一点改动', {
+      beforeExit: () => {
+        seen.push(alive(run.pid!));
+        return new Promise<void>((resolve) => (resolveExit = resolve));
+      },
+    });
+    await finished;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(seen).toEqual([true]);
+    expect(alive(run.pid!)).toBe(true);
+    resolveExit();
+    const deadline = Date.now() + 10_000;
+    while (alive(run.pid!) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    expect(alive(run.pid!)).toBe(false);
+  });
+
   it('发现：模拟执行器报告版本与能力', async () => {
     expect(await adapter().discover()).toMatchObject({ available: true, version: '0.166.0-mock', capabilities: { cancel: true } });
   });

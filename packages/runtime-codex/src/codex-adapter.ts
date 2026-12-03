@@ -163,6 +163,7 @@ class CodexRun implements RuntimeRun {
   private threadId: string | undefined;
   private turnId: string | undefined;
   private started = false;
+  private beforeExit: (() => Promise<void>) | undefined;
   private finished = false;
   private disposing = false;
   private lastAgentMessage: string | null = null;
@@ -188,6 +189,7 @@ class CodexRun implements RuntimeRun {
   }
 
   async start(request: RunStartRequest): Promise<void> {
+    this.beforeExit = request.beforeExit;
     this.rpc = await this.open({
       onNotification: (method, params) => this.onNotification(method, params),
       onServerRequest: (method, params, id) => this.onServerRequest(method, params, String(id)),
@@ -333,7 +335,8 @@ class CodexRun implements RuntimeRun {
 
   private complete(turn: CodexTurn): void {
     this.finish(finalTurnEvent(turn, this.lastAgentMessage, this.usage.usage()));
-    void this.dispose();
+    // 结束进程树之前让宿主记下还活着、将随之被结束的进程（AU-14）
+    void (this.beforeExit?.() ?? Promise.resolve()).catch(() => {}).finally(() => void this.dispose());
   }
 
   /** 批准过的命令执行完：有退出码才回报（0 成功，其余失败）；被拒绝、没有退出码的不回报。 */

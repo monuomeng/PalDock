@@ -159,6 +159,7 @@ class ClaudeRun implements RuntimeRun {
   private resumeThreadId: string | undefined;
   private threadId: string | undefined;
   private readonly turnId = randomUUID();
+  private beforeExit: (() => Promise<void>) | undefined;
   private finished = false;
   private disposing = false;
   private interruptRequested = false;
@@ -179,6 +180,7 @@ class ClaudeRun implements RuntimeRun {
 
   /** 启动 CLI 并发出提示词；CLI 收到第一条输入后才发 system/init，拿到会话 ID 即视为启动成功。 */
   async start(request: RunStartRequest): Promise<void> {
+    this.beforeExit = request.beforeExit;
     this.cwd = request.cwd;
     this.resumeThreadId = request.resumeThreadId;
     const args = [
@@ -303,7 +305,8 @@ class ClaudeRun implements RuntimeRun {
       case 'result':
         if (!this.threadId) return;
         this.finish(resultEvent(message, this.interruptRequested));
-        void this.dispose();
+        // 结束进程树之前让宿主记下还活着、将随之被结束的进程（AU-14）
+        void (this.beforeExit?.() ?? Promise.resolve()).catch(() => {}).finally(() => void this.dispose());
         return;
     }
   }

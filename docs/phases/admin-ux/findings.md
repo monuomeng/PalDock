@@ -478,3 +478,14 @@ start_service 的命令和检查命令按命令行分类：`cmd /c`、`powershel
 - 228eef9（run 47126352159）：p3-coordinator「任务事件唤醒：两次之间至少隔一段时间」，`expected 1949 to be greater than or equal to 1950`（记次数：1，这种现象第一次）。和 AU-14 无关（协调助手唤醒间隔的用例，这次没改）。看起来是用例的计时起点和产品里算间隔的起点不是同一刻，Windows 计时精度下差了 1 毫秒；再出现就查两个起点，不放松下限。
   - 监督线程指出这条用例 fe4895e 也出过一次问题，按规矩查了：产品的间隔从「上一次任务事件唤醒记下的开始时间」（wakes.started_at，CoordinatorService.eventGate）起算；用例里的起点是第一次唤醒开始以后、测试自己再取的墙上时间，两者不是同一刻，50 毫秒余量只是碰运气。改成断言两次任务事件唤醒记录的开始时间之差不小于配置的 2 秒（量产品保证的东西，没有余量）。产品没改。
 - cd5950f（run 47128191487）：Windows 第 1 次通过；Mac 被取消（不是通过），照实记。
+
+## Mac CI 两次没跑起来（cd5950f、7fbedf4，第 1 次，不重跑）
+
+- cd5950f（run 47128191487）和 7fbedf4（run 47135843708）：Windows 第 1 次通过；Mac 任务一步都没执行，15 分钟后被取消。注解：`The job was not acquired by Runner of type hosted even after multiple attempts`、`Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times`。是 GitHub 的 macOS 托管机器排不上，不是用例失败；照实记「Mac 被取消，没有结果」，不重跑。这两个提交在 Mac 上没有验证过，下一个提交的 CI 会在 Mac 上跑到包含它们的代码。
+
+## AU-14 第 5 个提交：只看得到进程名，执行器自己的进程靠进程关系排除（固有限制）
+
+- 进程表里只有进程号、父进程号、启动时间和进程名，没有命令行。执行器自己的进程按关系排除：根、PalDock 的 MCP 桥（握手时报进程号）和它的子进程、桥的祖先（执行器链）、conhost.exe。
+- 你自己在 Codex / Claude 里配的其他 MCP 服务器（全局配置）也是执行器的子进程，会被算成「随这一轮一起结束的进程」，单人模式会多一句改用团队模式的提示。
+- 没有桥报上进程号时（旧桥、没配 PalDock 编排工具的 Run）执行器链分不出来，执行器自己的子进程也会被列出来。
+- 设备上用真实执行器验一次（步骤见 /mnt/project-files/admin-ux/au14-device-steps.md），看实际列出来的是什么。

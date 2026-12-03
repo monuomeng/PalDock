@@ -177,6 +177,16 @@ export interface RunRecord {
 export type RunExitState = 'pending' | 'exited' | 'unverified';
 
 /**
+ * Run 正常结束、宿主结束执行器进程树之前还活着、随之被结束的进程（AU-14 第 5 个提交，runs.leftover）：
+ * 执行器根进程的后代，排除 PalDock 自己的 MCP 桥。只有进程名（进程表里没有命令行）。
+ */
+export interface LeftoverProcess {
+  pid: number;
+  name: string;
+  startedAt: string | null;
+}
+
+/**
  * 叫停时追踪到的进程（P4-21 补强）：members 是已记录的进程（PID + 创建时间是身份），gaps 是采集哪里不完整。
  * 两者分开：采集完整、且全部成员已退出，才算「已停止」。
  */

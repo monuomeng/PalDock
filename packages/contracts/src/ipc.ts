@@ -428,7 +428,8 @@ export const ClientFrame = z.discriminatedUnion('kind', [
   }),
   z.object({ kind: z.literal('command'), id: Id, name: z.enum(COMMAND_NAMES), args: z.unknown() }),
   /** MCP 桥的握手：只带这次 Run 的一次性令牌，连接之后只能列出、调用这个角色的工具，收不到事件。 */
-  z.object({ kind: z.literal('mcp_hello'), schemaVersion: z.literal(SCHEMA_VERSION), token: z.string().min(32).max(200) }),
+  // pid：MCP 桥自己的进程号（AU-14）：Run 结束时记还活着的进程，排除 PalDock 自己的桥；旧桥不带
+  z.object({ kind: z.literal('mcp_hello'), schemaVersion: z.literal(SCHEMA_VERSION), token: z.string().min(32).max(200), pid: z.number().int().positive().optional() }),
   z.object({ kind: z.literal('mcp_list'), id: Id }),
   z.object({ kind: z.literal('mcp_call'), id: Id, tool: z.string().min(1).max(64), args: z.unknown() }),
 ]);

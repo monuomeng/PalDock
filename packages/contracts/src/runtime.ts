@@ -50,6 +50,11 @@ export interface RunStartRequest {
   model?: string;
   /** 只读（项目设置的隔离方式为只读）：Codex 用 read-only 沙箱；Claude 的写文件请求由宿主拒绝。 */
   readOnly?: boolean;
+  /**
+   * 这一轮正常结束后、执行器结束自己的进程树之前调一次（AU-14：宿主记下还活着、将随之被结束的进程）。
+   * 执行器等它返回再结束进程树；调用方自己限时，出错不影响结束。
+   */
+  beforeExit?: () => Promise<void>;
 }
 
 /** stdio MCP 服务器的启动方式。env 里带这次 Run 的一次性令牌，只能调用这个角色的编排工具。 */

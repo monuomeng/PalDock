@@ -18,6 +18,7 @@ import type {
   RiskLevel,
   RunDetail,
   RunExitTree,
+  LeftoverProcess,
   RunRecord,
   RunResultRecord,
   RunReviewRecord,
@@ -62,6 +63,8 @@ const SQL = {
   setRootStartedAt: `UPDATE runs SET root_started_at = ? WHERE id = ?`,
   setExitTree: `UPDATE runs SET exit_tree = ? WHERE id = ?`,
   getExitTree: `SELECT exit_tree AS tree FROM runs WHERE id = ?`,
+  setLeftover: `UPDATE runs SET leftover = ? WHERE id = ?`,
+  getLeftover: `SELECT leftover FROM runs WHERE id = ?`,
   setExitState: `
     UPDATE runs SET exit_state = ?, exit_note = ?, exit_tracked = ? WHERE id = ? AND exit_state = 'pending'
     RETURNING ${COLUMNS.run()}`,
@@ -239,6 +242,15 @@ export class RunRepository implements RunStorePort {
 
   setExitTree(runId: string, tree: RunExitTree): void {
     this.db.run(SQL.setExitTree, JSON.stringify(tree), runId);
+  }
+
+  setLeftover(runId: string, processes: LeftoverProcess[]): void {
+    this.db.run(SQL.setLeftover, JSON.stringify(processes), runId);
+  }
+
+  getLeftover(runId: string): LeftoverProcess[] | null {
+    const row = this.db.get<{ leftover: string | null }>(SQL.getLeftover, runId);
+    return row?.leftover ? (JSON.parse(row.leftover) as LeftoverProcess[]) : null;
   }
 
   getExitTree(runId: string): RunExitTree | null {

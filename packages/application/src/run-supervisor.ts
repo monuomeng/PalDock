@@ -34,6 +34,7 @@ import type {
   TaskRecord,
   TurnCheck,
   RunExitTree,
+  LeftoverProcess,
 } from '@paldock/contracts';
 import {
   REASON,
@@ -66,7 +67,7 @@ import {
   type ReadRoute,
   type ReceiptActivity,
 } from '@paldock/domain';
-import { isInsideReal, relativeReal } from '@paldock/platform';
+import { describe, isInsideReal, relativeReal } from '@paldock/platform';
 import { contentDigest } from './attribution.js';
 import type { GitOpsService } from './git-ops.js';
 import { runCheck } from './check-runner.js';
@@ -116,6 +117,27 @@ import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type Proce
 import { HOST_SOURCE } from './stop-service.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
+
+/** 单人模式里这一轮启动的进程随这一轮结束被结束时，宿主在对话里说的一句（AU-14，监督线程选 B）。 */
+export const SOLO_LEFTOVER_HINT = '这一轮启动的进程随这一轮结束被结束了；要一直运行，请在项目设置里改用团队模式，由 PalDock 托管';
+
+/**
+ * 这一轮结束时还活着的进程里，哪些是执行器启动、将随它被结束的（AU-14）。排除：根进程；MCP 桥和它的子进程；
+ * 桥的祖先（就是执行器自己的进程链，例如 cmd → node → codex.exe）；Windows 的控制台宿主 conhost.exe。
+ * 只有进程名可看：用户自己配的其他 MCP 服务器也会被算进来（findings 记了）；没有桥时执行器链也分不出来。
+ */
+export function leftoverOf(members: RunExitTree['members'], root: number, bridges: ReadonlySet<number>): LeftoverProcess[] {
+  const parent = new Map(members.map((m) => [m.pid, m.ppid]));
+  const chain = (pid: number): number[] => {
+    const up: number[] = [];
+    for (let cur: number | undefined = pid; cur !== undefined && up.length < 64; cur = parent.get(cur)) up.push(cur);
+    return up;
+  };
+  const executor = new Set([root, ...[...bridges].flatMap((b) => chain(b).slice(1))]);
+  return members
+    .filter((m) => !executor.has(m.pid) && !/^conhost\.exe$/i.test(m.name) && !chain(m.pid).some((p) => bridges.has(p)))
+    .map(({ pid, name, startedAt }) => ({ pid, name, startedAt }));
+}
 
 export type Limits = typeof P1_DEFAULTS;
 
@@ -818,6 +840,7 @@ export class RunSupervisor {
           ...(live.run.model ? { model: live.run.model } : {}),
           ...(request.instructions ? { instructions: request.instructions } : {}),
           ...(live.policy.isolation === 'readonly' ? { readOnly: true } : {}),
+          beforeExit: () => this.recordLeftover(live),
         },
         (event) => this.onEvent(live, event),
       );
@@ -1652,6 +1675,36 @@ export class RunSupervisor {
         return startedAt;
       })
       .catch((error) => (this.deps.log(`root identity ${live.run.id} failed: ${errorText(error)}`), null));
+  }
+
+  /**
+   * 这一轮正常结束、执行器结束自己的进程树之前（AU-14 第 5 个提交）：记下根进程下还活着、将随之被结束的进程，
+   * 排除执行器自己（见 leftoverOf）。有的话记一条运行提示；单人模式另由宿主在对话里说怎么才能一直运行。
+   * 限时（同叫停快照），列不出、超时都不记，不挡执行器收尾。
+   */
+  private async recordLeftover(live: LiveRun): Promise<void> {
+    const bridges = new Set(this.deps.mcp?.gateway.takeBridges(live.run.id) ?? []);
+    const pid = live.handle?.pid ?? null;
+    if (pid === null) return;
+    const ms = this.limits.exitSnapshotMs;
+    const work = (async () => {
+      const startedAt = await (live.rootIdentity ?? Promise.resolve(null));
+      return firstSnapshot(this.processes, { pid, startedAt }, ms);
+    })();
+    let timer: NodeJS.Timeout | undefined;
+    const tree = await Promise.race([work, new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), ms)))])
+      .catch((error) => (this.deps.log(`leftover ${live.run.id} failed: ${errorText(error)}`), null))
+      .finally(() => clearTimeout(timer));
+    if (!tree) return;
+    const left = leftoverOf(tree.members, pid, bridges);
+    if (left.length === 0) return;
+    const { store } = this.deps;
+    store.runs.setLeftover(live.run.id, left);
+    this.publish([store.runs.addNotice(live.run.id, 'leftover_killed', `这一轮结束时还在运行、随这一轮一起结束的进程：${describe(left)}`)]);
+    const sessionId = live.run.sessionId;
+    if (sessionId && live.mode === 'conversation' && store.projectSettings.get(live.task.workspaceId).mode === 'solo') {
+      this.publish(store.messages.append(sessionId, 'system', SOLO_LEFTOVER_HINT, live.run.id, null, HOST_SOURCE, 'paldock').events);
+    }
   }
 
   /** 叫停时的第一份进程快照：限时；超时也返回（记「采集不完整」），并存库，重启后据此核实。 */

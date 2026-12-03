@@ -405,6 +405,7 @@ export class LocalService {
         if (frame.token.startsWith('pdx_')) external = this.external.authenticate(frame.token);
         else mcp = this.mcp.authenticate(frame.token);
         if (!mcp && !external) return drop('mcp unauthorized');
+        if (mcp && frame.pid) this.mcp.noteBridge(mcp, frame.pid);
         authed = true;
         clearTimeout(helloTimer);
         send({ kind: 'welcome', schemaVersion: SCHEMA_VERSION, serviceVersion: SERVICE_VERSION, headSeq: 0 });

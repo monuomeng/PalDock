@@ -26,7 +26,7 @@ let welcomed;
 const ready = new Promise((resolve, reject) => (welcomed = { resolve, reject }));
 const socket = connect(ipcPath);
 socket.setEncoding('utf8');
-socket.on('connect', () => socket.write(`${JSON.stringify({ kind: 'mcp_hello', schemaVersion: SCHEMA_VERSION, token })}\n`));
+socket.on('connect', () => socket.write(`${JSON.stringify({ kind: 'mcp_hello', schemaVersion: SCHEMA_VERSION, token, pid: process.pid })}\n`));
 socket.on('error', () => {});
 socket.on('close', () => {
   welcomed.reject(new Error('PalDock 拒绝了连接或已关闭'));

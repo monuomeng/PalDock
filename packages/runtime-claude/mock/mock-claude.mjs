@@ -25,6 +25,11 @@
 //                          所以开发助手的提示词里带着你的原话也不会再提计划
 //   [mock:steer-text]      （AU-08）慢慢出字约 1 秒，给插话留时间
 //   [mock:steer-command]   （AU-08）请求 Bash 审批（那条 15 秒的等待命令），批准后约 0.8 秒报工具结果 done
+//   [mock:start-service port=N]  （AU-14 设备验证）调 start_service 交给 PalDock 起一个在本机端口 N 上应答 ok 的 node 进程，再交接
+//   [mock:start-job secs=N]      （AU-14 设备验证）调 start_job 交给 PalDock 跑一个睡 N 秒后写 job-done.txt 的 node 脚本；
+//                                被叫醒那一轮（提示词里有「你之前交给 PalDock 的长任务结束了」）按结果交接，不再启动
+//   [mock:plan-job secs=N]      （AU-14 设备验证，协调助手）提一版一个开发节点的计划，节点目标带 [mock:start-job secs=N]（长任务只能由计划里的步骤启动）
+//   [mock:leftover]              （AU-14 设备验证）自己起一个一直运行的 node 子进程、进程号写进 leftover.pid，不管它就结束这一轮
 // AU-08 插话：一轮进行中收到的 user 消息记下来，这一轮里用上（不另开一轮）；开着 --replay-user-messages 时
 //   每条收到的 user 消息都原样回写到 stdout。这只是让探测脚本能在云端跑通的约定，不代表真实 CLI 的行为：
 //   提示词或这一轮里追加的消息里出现 ZEBRA-17 时，最后的回复末尾加一行 ZEBRA-17。
@@ -177,11 +182,41 @@ async function runTurn(text, cwd) {
     pendingControls.delete(id);
     send({ type: 'control_cancel_request', request_id: id });
     final = '审批已收回。';
+  } else if (text.includes('你之前交给 PalDock 的长任务结束了')) {
+    const met = /：完成。/.test(text);
+    await withMcp((call) => call('submit_result', { summary: met ? '长任务跑完了，结果文件在' : '长任务没完成', goalMet: met }));
+    final = met ? '长任务跑完了。' : '长任务没完成。';
+  } else if (text.includes('[mock:start-service')) {
+    const port = Number(/\[mock:start-service port=(\d+)\]/.exec(text)?.[1]);
+    const serve = `require('http').createServer((q, s) => s.end('ok')).listen(${port}, '127.0.0.1')`;
+    const started = await withMcp(async (call) => {
+      const r = await call('start_service', { name: '演示端口', command: { executable: 'node', args: ['-e', serve] }, purpose: '设备验证：起一个本地端口', readyPort: port });
+      await call('submit_result', { summary: '交给 PalDock 启动了演示端口', goalMet: true });
+      return r;
+    });
+    final = started?.isError ? `启动失败：${JSON.stringify(started)}` : '已交给 PalDock 启动演示端口。';
+  } else if (text.includes('[mock:start-job')) {
+    const secs = Number(/\[mock:start-job secs=(\d+)\]/.exec(text)?.[1] ?? 30);
+    const script = `setTimeout(() => { require('fs').writeFileSync('job-done.txt', 'ok'); console.log('睡够了'); }, ${secs * 1000})`;
+    const started = await withMcp((call) =>
+      call('start_job', { name: '睡一会儿', command: { executable: 'node', args: ['-e', script] }, purpose: '设备验证：跑一个睡一会儿就退出的脚本', maxMinutes: 2, resultFile: 'job-done.txt' }),
+    );
+    final = started?.isError ? `启动失败：${JSON.stringify(started)}` : '已交给 PalDock 跑长任务。';
+  } else if (text.includes('[mock:leftover]')) {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    writeFileSync(join(cwd, 'leftover.pid'), String(child.pid));
+    final = '起了一个子进程，没管它。';
   } else if (text.includes('[mock:mcp]')) {
     final = JSON.stringify(await exerciseMcp());
   } else if (text.includes('[mock:unmet]')) {
     const submit = await withMcp((call) => call('submit_result', { summary: 'tools/tree.cjs 在工作树里不存在，脚本跑不起来', goalMet: false }));
     final = submit?.isError ? `交接失败：${JSON.stringify(submit)}` : '目标没达成：tools/tree.cjs 在工作树里不存在。';
+  } else if (text.includes('[mock:plan-job')) {
+    const secs = Number(/\[mock:plan-job secs=(\d+)\]/.exec(text)?.[1] ?? 30);
+    const proposed = await withMcp((call) =>
+      call('propose_plan', { title: '跑一个长任务', goal: '跑一个睡一会儿就退出的脚本，看结果', nodes: [{ key: 'job', role: 'developer', title: '跑长任务', goal: `[mock:start-job secs=${secs}] 跑一个长任务` }] }),
+    );
+    final = proposed?.isError ? `提计划失败：${JSON.stringify(proposed)}` : '我提了一版计划，请看计划卡片。';
   } else if (text.includes('[mock:propose-plan]')) {
     const proposed = await withMcp((call) =>
       call('propose_plan', {

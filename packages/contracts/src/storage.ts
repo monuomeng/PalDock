@@ -47,6 +47,7 @@ import type {
   RunDetail,
   RunExitState,
   RunExitTree,
+  LeftoverProcess,
   RunRecord,
   RunResultRecord,
   RunReviewRecord,
@@ -402,6 +403,9 @@ export interface RunStorePort {
   /** 叫停时的进程快照（每次采集后整份覆盖）。 */
   setExitTree(runId: string, tree: RunExitTree): void;
   getExitTree(runId: string): RunExitTree | null;
+  /** 这一轮结束时随进程树被结束的进程（AU-14，runs.leftover）；没有的不记。 */
+  setLeftover(runId: string, processes: LeftoverProcess[]): void;
+  getLeftover(runId: string): LeftoverProcess[] | null;
   transitionRun(id: string, expectedVersion: number, to: RunStatus, reason?: string): Change<RunRecord>;
   requestApproval(input: NewApproval): Change<ApprovalRecord>;
   /** 交给协调助手判断，或回到你这里（to 为 null）；只改还在等待的，已处理的返回 undefined。 */
