@@ -307,6 +307,10 @@ export interface AttentionItem {
   reason: string | null;
   since: string;
   read: boolean;
+  /** 所在项目（AU-18 待我处理的项目目录按它分组）。 */
+  workspaceId: string;
+  /** 卡住：阻塞的步骤，或交给你决定的步骤（AU-00 的未达成、卡住）。 */
+  stuck: boolean;
   /** 审批条目带上审批本身，「待我处理」里直接批准或拒绝（P3 计划节点的审批以前只能在详情里找）。 */
   approval?: ApprovalRecord;
 }
