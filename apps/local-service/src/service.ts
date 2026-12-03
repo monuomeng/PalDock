@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, HostedProcessService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, HostedProcessService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -171,6 +171,8 @@ export class LocalService {
     if (!lock.acquired) throw new DataRootLockedError(lock.holderPid);
     try {
       const store = await openStore(dataRoot);
+      // 个人空间（AU-16）：第一次启动就有，之后每次启动确认一遍
+      ensurePersonalSpace(store, dataRoot);
       // 启动时没有任何执行器连接：未结束的 Run 一律中断，由用户在「待我处理」里选择恢复、重新开始或放弃
       const recoveryReport = store.interruptActiveWork('服务重启');
       // 重启后只保留仍有效的任务授权：已结束任务的例外补一遍撤销

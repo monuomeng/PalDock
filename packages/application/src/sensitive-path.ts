@@ -4,10 +4,14 @@ import { join } from 'node:path';
 import { isSensitivePath } from '@paldock/domain';
 import { isInsideReal } from '@paldock/platform';
 
+/** 个人空间的目录（AU-16）：数据目录下的普通文件夹，不是 git 仓库。 */
+export const personalSpaceDir = (dataRoot: string): string => join(dataRoot, 'personal');
+
 /**
  * 敏感路径（家目录下的凭据、PalDock 数据目录等），按原路径和真实路径（跟随链接）各判一次。
  * PalDock 自己的数据目录整个算敏感（库、备份、令牌），但它下面的 worktrees 是 PalDock 建的任务工作树，
  * 只读盘点它们不算读敏感路径（2026-12-01 P4-08 F1）；里面的 .env、密钥、.git/config 之类仍按文件名 / 位置算敏感。
+ * 个人空间的目录（数据目录下的 personal，AU-16）同样放出来；上一级（库、日志、备份）照旧敏感。
  */
 export function isSensitiveFor(dataRoot: string, path: string): boolean {
   const home = homedir();
@@ -17,8 +21,8 @@ export function isSensitiveFor(dataRoot: string, path: string): boolean {
   } catch {
     // 不存在就按原路径判断
   }
-  const taskWorktrees = join(dataRoot, 'worktrees');
-  const extra = (p: string) => (isInsideReal(taskWorktrees, p) ? [] : [dataRoot]);
+  const released = [join(dataRoot, 'worktrees'), personalSpaceDir(dataRoot)];
+  const extra = (p: string) => (released.some((dir) => isInsideReal(dir, p)) ? [] : [dataRoot]);
   return isSensitivePath(path, home, extra(path)) || isSensitivePath(real, home, extra(real));
 }
 

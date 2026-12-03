@@ -23,6 +23,7 @@ import type { StopService } from './stop-service.js';
 import type { KickoffService } from './kickoff.js';
 import type { HostedProcessService } from './hosted-processes.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
+import { isPersonalSpace, personalRefusal, PERSONAL_BLOCKED_TOOLS } from './personal-space.js';
 
 /** 令牌对应的调用者：只认服务签发时记下的 Run 和角色，不信模型自报身份。 */
 export interface McpCaller {
@@ -130,7 +131,18 @@ export class McpGateway {
   }
 
   list(caller: McpCaller): McpToolDefinition[] {
-    return mcpToolsFor(caller.role);
+    const tools = mcpToolsFor(caller.role);
+    // 个人空间（AU-16）：派工、计划、进程这些工具不列出来
+    return this.inPersonalSpace(caller) ? tools.filter((t) => !PERSONAL_BLOCKED_TOOLS.has(t.name)) : tools;
+  }
+
+  /** 这次 Run 在个人空间里（AU-16）。 */
+  private inPersonalSpace(caller: McpCaller): boolean {
+    const { store } = this.deps;
+    const subtaskId = store.runs.getRun(caller.runId)?.subtaskId;
+    const taskId = subtaskId && store.tasks.getSubtask(subtaskId)?.taskId;
+    const workspaceId = taskId && store.tasks.getTask(taskId)?.workspaceId;
+    return !!workspaceId && isPersonalSpace(store, workspaceId);
   }
 
   /** 校验身份、角色与参数后执行；拒绝与成功都写审计（不记参数正文）。 */
@@ -179,6 +191,8 @@ export class McpGateway {
     if (this.deps.store.runs.getRun(caller.runId)?.purpose === 'kickoff' && !KICKOFF_ROUND_TOOLS.has(tool)) {
       throw new CodedError('bad_request', '这是开工会那一轮：只看计划、用 kickoff_questions 交问题，不要开始干活');
     }
+    // 个人空间只用来说话、记事、查东西（AU-16）：只有项目里才能做的事当场拒绝，指个去处
+    if (PERSONAL_BLOCKED_TOOLS.has(tool) && this.inPersonalSpace(caller)) throw personalRefusal(this.deps.store);
     switch (tool) {
       case 'kickoff_questions':
         return this.kickoffService().submitQuestions(caller.runId, (args as McpToolArgs<'kickoff_questions'>).questions);

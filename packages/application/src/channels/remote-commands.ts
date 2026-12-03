@@ -328,9 +328,14 @@ export class RemoteCommands implements InboundHandler {
     }
   }
 
+  /** 代码项目（不含个人空间，AU-16）：/projects、/use 编号、默认项目推断、/dnd 例外都只认项目，和加个人空间之前一样。 */
+  private projects(): WorkspaceRecord[] {
+    return this.deps.store.tasks.listWorkspaces().filter((w) => w.kind === 'project');
+  }
+
   private visibleWorkspaces(ctx: InboundContext): WorkspaceRecord[] {
     const scope = this.groupScope(ctx);
-    return scope === undefined ? this.deps.store.tasks.listWorkspaces() : scope ? [scope] : [];
+    return scope === undefined ? this.projects() : scope ? [scope] : [];
   }
 
   private visibleTasks(ctx: InboundContext) {
@@ -343,7 +348,7 @@ export class RemoteCommands implements InboundHandler {
   /** 没有可用项目时的回复：单聊列出项目；群里不列（只说怎么设）。 */
   private noProjectCard(ctx: InboundContext): Card {
     if (ctx.conversation.kind === 'group') return notice('这个群还没有设项目', '发送 /use <项目名> 设置，或在电脑上设置。');
-    return projectsCard(this.deps.store.tasks.listWorkspaces(), null);
+    return projectsCard(this.projects(), null);
   }
 
   /** 可以切换的会话：单聊是所有项目的协调助手主会话，群里只有本群项目的；卡片编号、/switch 编号和按钮都用这一份列表。 */
@@ -426,15 +431,15 @@ export class RemoteCommands implements InboundHandler {
     if (parsed === 'off') return this.say(ctx, focusCard(delivery.end()));
     if (parsed === undefined) return this.say(ctx, notice('没看懂时长', '例如 /dnd 2h、/dnd 90m、/dnd 1.5小时；最长 24 小时。/dnd off 结束。'));
     const name = rest.join(' ').trim();
-    const workspace = name ? this.deps.store.tasks.listWorkspaces().find((w) => w.name === name) : undefined;
-    if (name && !workspace) return this.say(ctx, projectsCard(this.deps.store.tasks.listWorkspaces(), ctx.conversation.defaultWorkspaceId));
+    const workspace = name ? this.projects().find((w) => w.name === name) : undefined;
+    if (name && !workspace) return this.say(ctx, projectsCard(this.projects(), ctx.conversation.defaultWorkspaceId));
     const view = delivery.set({ minutes: Math.round(parsed / 60_000), mode: 'exceptions', exceptions: workspace ? [{ kind: 'workspace', id: workspace.id }] : [] });
     return this.say(ctx, focusCard(view));
   }
 
   /** /use：单聊按编号或项目名；群里只认完整的项目名，认不出也不列出项目。 */
   private useWorkspace(ctx: InboundContext, arg: string): InboundOutcome {
-    const workspaces = this.deps.store.tasks.listWorkspaces();
+    const workspaces = this.projects();
     const group = ctx.conversation.kind === 'group';
     const index = Number(arg);
     const chosen = !group && Number.isInteger(index) && index >= 1 ? workspaces[index - 1] : workspaces.find((w) => w.name === arg);
@@ -529,7 +534,7 @@ export class RemoteCommands implements InboundHandler {
 
   private defaultWorkspace(conversation: ConversationRecord): WorkspaceRecord | undefined {
     if (conversation.defaultWorkspaceId) return this.deps.store.tasks.getWorkspace(conversation.defaultWorkspaceId);
-    const all = this.deps.store.tasks.listWorkspaces();
+    const all = this.projects();
     return all.length === 1 ? all[0] : undefined;
   }
 

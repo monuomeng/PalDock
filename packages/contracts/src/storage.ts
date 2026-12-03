@@ -163,6 +163,8 @@ export interface RecoveryReport {
 
 export interface TaskStorePort {
   ensureWorkspace(name: string, rootPath: string): WorkspaceRecord;
+  /** 个人空间（AU-16）：没有就建一个，返回它；每次启动调一次。 */
+  ensurePersonalSpace(rootPath: string): WorkspaceRecord;
   getWorkspace(id: string): WorkspaceRecord | undefined;
   listWorkspaces(): WorkspaceRecord[];
   setRemoteApprovalLevel(id: string, expectedVersion: number, level: RemoteApprovalLevel): Change<WorkspaceRecord>;

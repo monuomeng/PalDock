@@ -1,5 +1,6 @@
 import {
   CodedError,
+  PERSONAL_SPACE_NAME,
   type AutoPolicy,
   type Change,
   type CheckCommand,
@@ -47,6 +48,9 @@ const SQL = {
     ON CONFLICT (root_path) DO UPDATE SET name = name
     RETURNING ${COLUMNS.workspace()}`,
   selectWorkspace: `SELECT ${COLUMNS.workspace()} FROM workspaces WHERE id = ?`,
+  // 个人空间（AU-16）：已有就不动（目录或个人空间已存在都算冲突），再按 kind 取（走部分唯一索引 workspaces_one_personal）
+  insertPersonal: `INSERT INTO workspaces (id, name, root_path, kind, created_at) VALUES (?, ?, ?, 'personal', ?) ON CONFLICT DO NOTHING`,
+  selectPersonal: `SELECT ${COLUMNS.workspace()} FROM workspaces WHERE kind = 'personal'`,
   // 项目数量很少（每个仓库一行），整表按创建顺序读
   // 项目页（AU-19）目录和项目现况的数字：每个项目逐个按 tasks_by_workspace（任务、在跑的）和 tasks_conversations（对话）找
   workspaceStats: `
@@ -200,6 +204,14 @@ export class TaskRepository implements TaskStorePort {
 
   ensureWorkspace(name: string, rootPath: string): WorkspaceRecord {
     return toWorkspace(this.db.get<WorkspaceRow>(SQL.upsertWorkspace, newId('ws'), name, rootPath, this.clock.iso())!);
+  }
+
+  /** 个人空间：没有就建一个（每次启动调一次），返回它。 */
+  ensurePersonalSpace(rootPath: string): WorkspaceRecord {
+    this.db.run(SQL.insertPersonal, newId('ws'), PERSONAL_SPACE_NAME, rootPath, this.clock.iso());
+    const row = this.db.get<WorkspaceRow>(SQL.selectPersonal);
+    if (!row) throw new Error(`个人空间建不起来：目录 ${rootPath} 已被一个项目占用`);
+    return toWorkspace(row);
   }
 
   getWorkspace(id: string): WorkspaceRecord | undefined {

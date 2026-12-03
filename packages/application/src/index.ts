@@ -37,3 +37,5 @@ export * from './role-prompts.js';
 export * from './role-roster.js';
 export * from './kickoff.js';
 export * from './hosted-processes.js';
+export * from './personal-space.js';
+export { isSensitiveFor, personalSpaceDir } from './sensitive-path.js';

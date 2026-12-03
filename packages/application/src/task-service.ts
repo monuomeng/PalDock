@@ -56,6 +56,7 @@ import { originSession, recentSessions } from './landing-session.js';
 import { recordFormRequirement } from './requirements.js';
 import { canShareTask, modeOf, sharedOverride } from './project-policy.js';
 import { addRolesForTask, rolesToAdd } from './role-roster.js';
+import { personalRefusal } from './personal-space.js';
 
 export interface CreateTaskInput {
   /** 新任务的项目目录；接续任务时不填，项目取自来源任务。 */
@@ -146,6 +147,8 @@ export class TaskService {
     // 校验期间（await）可能已有同一幂等键的请求建好了任务
     const raced = this.store.tasks.findTaskByIdempotencyKey(input.idempotencyKey);
     if (raced) return this.getTask(raced.id);
+    // 个人空间不派开发（AU-16）
+    if (workspace.kind === 'personal') throw personalRefusal(this.store);
     // 你直接建的任务（新建任务页、飞书 / Telegram 的 /new、接续任务）不经过计划：用到的助手在同一个事务里加上，来源记这个任务；
     // 你自己建的就等于同意，撤掉过的也直接加回（AU-22）
     const { record, events } = this.store.transaction(() => {

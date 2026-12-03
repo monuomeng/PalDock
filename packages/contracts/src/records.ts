@@ -64,8 +64,14 @@ export interface WorkspaceRecord {
   pausedReason: string | null;
   /** 上次解除暂停（在新分支上继续）的时间。 */
   resumedAt: string | null;
+  /** project：代码项目（一个 git 仓库）；personal：个人空间（AU-16，内置、只有一个、不是代码项目，只有协调助手）。 */
+  kind: WorkspaceKind;
   version: number;
 }
+
+export type WorkspaceKind = 'project' | 'personal';
+/** 个人空间的名字（固定，不能改）。 */
+export const PERSONAL_SPACE_NAME = '个人空间';
 
 export interface TaskRecord {
   id: string;
