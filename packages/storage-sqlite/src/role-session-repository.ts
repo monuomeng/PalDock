@@ -30,7 +30,8 @@ const SQL = {
      ORDER BY retired_at IS NULL, retired_at DESC LIMIT 1`,
   releaseAll: `UPDATE role_sessions SET status = 'idle' WHERE status = 'busy'`,
   // 部分索引 role_sessions_open 只按组合查；全表扫没换下的，行数是项目数 × 角色数 × 执行器数的量级
-  started: `SELECT ${COLUMNS} FROM role_sessions WHERE status <> 'retired' AND native_thread_id IS NOT NULL ORDER BY workspace_id, role`,
+  // 开过会话的：有原生会话 ID，或者第一轮正在跑、执行器还没报回会话 ID（这一轮用的已经是旧说明，也要换）
+  started: `SELECT ${COLUMNS} FROM role_sessions WHERE status <> 'retired' AND (native_thread_id IS NOT NULL OR status = 'busy') ORDER BY workspace_id, role`,
 } as const;
 
 /** 角色会话池的存储：占用 / 放回用条件更新，同一会话同一时刻只有一个 turn。 */

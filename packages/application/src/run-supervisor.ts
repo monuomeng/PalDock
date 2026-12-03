@@ -92,9 +92,6 @@ import {
 import { accessOf, modeOf, runPolicy, worksInProject, type RunPolicy } from './project-policy.js';
 import { redact } from './redact.js';
 
-/** 命令里读 git 凭据：仓库配置（远端地址可能带令牌）、.git-credentials。 */
-const SENSITIVE_GIT = /(?:^|[\s'"=\\/])\.git[\\/]config\b|\.git-credentials\b/i;
-
 /** 执行器的审批请求里给人看的文字先脱敏（说明、命令原文、细节、执行器自述）。 */
 function redactRequest(request: RuntimeApprovalRequest): RuntimeApprovalRequest {
   return {
@@ -117,7 +114,7 @@ import { errorText as sharedErrorText } from './util.js';
 import { landingSession } from './landing-session.js';
 import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type ProcessOps } from './exit-check.js';
 import { HOST_SOURCE } from './stop-service.js';
-import { isSensitiveFor } from './sensitive-path.js';
+import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 
 export type Limits = typeof P1_DEFAULTS;

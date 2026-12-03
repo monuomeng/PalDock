@@ -21,3 +21,6 @@ export function isSensitiveFor(dataRoot: string, path: string): boolean {
   const extra = (p: string) => (isInsideReal(taskWorktrees, p) ? [] : [dataRoot]);
   return isSensitivePath(path, home, extra(path)) || isSensitivePath(real, home, extra(real));
 }
+
+/** 命令里读 git 凭据：仓库配置（远端地址可能带令牌）、.git-credentials。 */
+export const SENSITIVE_GIT = /(?:^|[\s'"=\\/])\.git[\\/]config\b|\.git-credentials\b/i;

@@ -6,10 +6,11 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HostedProcessService, IntegrationService, McpGateway, PlanService, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService, type McpCaller } from '@paldock/application';
+import { HostedProcessService, IntegrationService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService, type McpCaller } from '@paldock/application';
 import type { HostedProcessRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
+import { canApproveRemotely } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { reportGoalMet } from './fake-handoff.js';
@@ -76,6 +77,8 @@ let proposerRunId: string;
 const logs: string[] = [];
 const prompts: string[] = [];
 const events: PersistentEvent[] = [];
+/** 收尾开始后不再把事件交给调度器和闸门（停进程时的事件不能再派出新的 Run）。 */
+let closing = false;
 /** 交给你时闸门写的原因。 */
 const humanReason = (subtaskId: string) => events.flatMap((e) => (e.type === 'gate.decided' && e.aggregateId === subtaskId && e.payload.outcome === 'human' ? [e.payload] : [])).at(-1);
 
@@ -98,6 +101,7 @@ async function setup(limits: Partial<typeof LIMITS & { approvalTtlMs: number }> 
   mkdirSync(data);
   store = await openStore(data);
   const publish = (batch: PersistentEvent[]) => {
+    if (closing) return;
     events.push(...batch);
     scheduler.onEvents(batch);
     gate.onEvents(batch);
@@ -140,13 +144,15 @@ async function quiet(): Promise<void> {
 
 afterEach(async () => {
   if (store) await quiet();
-  // 测试起的进程一律停掉
-  for (const p of store?.processes.active() ?? []) if (p.status === 'running' || p.status === 'starting') await hosted.stopProcess(p, 'user');
+  closing = true;
   hosted?.stop();
   await supervisor?.stop();
+  // 测试起的进程一律停掉（事件不再往下传）
+  for (const p of store?.processes.active() ?? []) if (p.status === 'running' || p.status === 'starting') await hosted.stopProcess(p, 'user');
   expect(logs.filter((l) => / failed/.test(l) && !/finished: failed/.test(l))).toEqual([]);
   store?.close();
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  closing = false;
   logs.length = 0;
   results.length = 0;
   errors.length = 0;
@@ -352,6 +358,7 @@ describe('AU-14 托管常驻进程', { timeout: 60_000 }, () => {
     // 停着的时候批了（事件没人处理）：新的宿主服务起来后接着启动
     store.runs.decideApproval(asking.approvalId!, store.runs.getApproval(asking.approvalId!)!.version, 'approved', 'desktop');
     const publish = (batch: PersistentEvent[]) => {
+      if (closing) return;
       events.push(...batch);
       gate.onEvents(batch);
       scheduler.onEvents(batch);
@@ -362,5 +369,50 @@ describe('AU-14 托管常驻进程', { timeout: 60_000 }, () => {
     const running = await one(taskId, 'running');
     expect(running.outcome).toBe('met');
     await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
+  });
+
+  it('就绪检查也算范围：同命令同目录换一条检查命令，批过的「本任务内同范围」不放行，重新问', async () => {
+    await setup();
+    onWork = startService({ name: '坏服务', command: node('crash.js'), purpose: '演示', readyCommand: node('idle.js') });
+    const { taskId } = await runTask();
+    approve(await one(taskId, 'asking'), 'task');
+    await one(taskId, 'exited');
+    const run = store.runs.latestRun(processesOf(taskId)[0]!.subtaskId)!;
+    const caller = gateway.authenticate(gateway.issue(run.id, 'developer', 60_000))!;
+    expect(gateway.call(caller, 'start_service', { name: '坏服务', command: node('crash.js'), purpose: '演示', readyCommand: node('server.js', '1') })).toMatchObject({ status: 'asking' });
+    expect(processesOf(taskId)[1]!.approvalId).not.toBeNull();
+  });
+
+  it('命令策略：改仓库状态的 git 命令当场拒绝并指向推送 / 合并卡片；碰敏感路径（含检查命令）的记高风险，只能在电脑上批', async () => {
+    await setup();
+    onWork = (caller) => {
+      for (const command of [{ executable: 'git', args: ['push', 'origin', 'main'] }, node('idle.js')]) {
+        const ready = command.executable === 'git' ? {} : { readyCommand: { executable: 'git', args: ['merge', 'feature'] } };
+        expect(() => gateway.call(caller, 'start_service', { name: 'x', command, purpose: '演示', ...ready })).toThrow(/不能交给 PalDock 当进程启动：.*propose_push/);
+      }
+      startService({ name: '读密钥', command: node('idle.js'), purpose: '演示', readyCommand: node('idle.js', join(homedir(), '.ssh', 'id_rsa')) })(caller);
+    };
+    const { taskId } = await runTask();
+    const asking = await one(taskId, 'asking');
+    expect(errors).toEqual([]);
+    const approval = store.runs.getApproval(asking.approvalId!)!;
+    expect([approval.riskLevel, approval.sensitive]).toEqual(['high', 1]);
+    expect(canApproveRemotely('L2', approval)).toBe(false);
+    // 普通的启动审批：L1 能在外部批
+    expect(canApproveRemotely('L1', { ...approval, riskLevel: 'medium', sensitive: 0 })).toBe(true);
+  });
+
+  it('工作树清理：有托管进程在用的工作目录保留，写明原因', async () => {
+    await setup();
+    onWork = startService({ name: '演示网页', command: node('idle.js'), purpose: '演示' });
+    const { taskId } = await runTask();
+    approve(await one(taskId, 'asking'));
+    const running = await until(() => processesOf(taskId)[0], (p) => p?.status === 'running', '在运行');
+    // 任务结束了，工作目录照样保留
+    await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
+    const cleanup = new WorktreeCleanupService({ store, dataRoot: join(root, 'data'), publish: () => {}, log: () => {} });
+    expect([...cleanup.keepMap(workspaceId)]).toContainEqual([store.tasks.getSubtask(running.subtaskId)!.worktreePath, '有 PalDock 托管的进程「演示网页」在用']);
+    // 审批卡的影响里写了在独立工作目录里运行
+    expect(store.runs.getApproval(running.approvalId!)!.impact).toMatch(/在这个任务的独立工作目录里运行/);
   });
 });

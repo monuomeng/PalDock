@@ -12,13 +12,17 @@ import {
   type HostedStatus,
   type PersistentEvent,
   type ReadyCheck,
+  type RiskLevel,
+  type RuntimeApprovalRequest,
   type StorePort,
 } from '@paldock/contracts';
-import { commandWords, OP_TEXT, scopeFingerprint, taskMachine } from '@paldock/domain';
+import { classifyRisk, commandWords, isGitWrite, OP_TEXT, protectedWriteHit, scopeFingerprint, taskMachine, type OperationKind } from '@paldock/domain';
 import { childEnv, findSame, isInsideReal, launchHosted, readHostedChildPid, readHostedExit, tailLog, type HostedSpawnSpec } from '@paldock/platform';
 import { planSpawn, runCheck } from './check-runner.js';
 import { realProcessOps, rootStartedAt, verifyAndKill, type ProcessOps } from './exit-check.js';
-import { isSensitiveFor } from './sensitive-path.js';
+import { protectedPathsOf } from './git.js';
+import { operationOf } from './risk.js';
+import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
 import { MicroBatch } from './util.js';
 
 /** 启动审批的关联键：approvals.native_request_id = 'host:' + 进程 ID（不挂执行器，Run 结束时不撤销）。 */
@@ -84,6 +88,10 @@ export function hostedGate(processes: readonly HostedProcessRecord[]): HostedGat
 
 /** 命令的一行写法（给人看、算指纹）。 */
 export const commandLine = (command: CheckCommand): string => [command.executable, ...command.args].map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ');
+
+/** 有专门卡片的操作：不能借「启动进程」绕过去。 */
+const GIT_CHANNELS: ReadonlySet<OperationKind> = new Set(['push_remote', 'merge_branch', 'rewrite_git_history']);
+const RISK_ORDER: readonly RiskLevel[] = ['low', 'medium', 'high'];
 
 const DENIED_TEXT: Record<string, string> = {
   denied: '启动没有被批准',
@@ -169,7 +177,10 @@ export class HostedProcessService {
     const command = this.normalize(input.command, cwd);
     const readyCommand = input.readyCommand && this.normalize(input.readyCommand, cwd);
     const readyCheck: ReadyCheck | null = input.readyPort ? { port: input.readyPort } : readyCommand ? { command: readyCommand } : null;
-    const fingerprint = scopeFingerprint({ target: commandLine(command), dirs: [cwd] });
+    // 命令和检查命令都过命令策略：有专门通道的、碰保护路径的当场拒绝；风险取最严的
+    const policy = this.policy([command, ...(readyCommand ? [readyCommand] : [])], cwd, base);
+    // 指纹含就绪检查：检查命令也是宿主在沙箱外反复跑的，换了就要重新问
+    const fingerprint = scopeFingerprint({ target: JSON.stringify({ command: commandLine(command), ready: readyCheck }), dirs: [cwd] });
 
     const active = store.processes.activeOfWorkspace(task.workspaceId);
     const waiting = active.find((p) => p.fingerprint === fingerprint && p.status === 'asking');
@@ -203,7 +214,7 @@ export class HostedProcessService {
       this.launch(record);
       return { processId: record.id, status: 'starting', next: STARTED_NEXT };
     }
-    this.ask(record, task.title, same);
+    this.ask(record, task.title, same, policy, base !== workspace.rootPath);
     return { processId: record.id, status: 'asking', next: ASKING_NEXT };
   }
 
@@ -215,15 +226,40 @@ export class HostedProcessService {
   }
 
   /** 记一条启动审批：kind command、grant_op start_process；风险和沙箱外运行命令一样按中，碰到敏感路径的高、只能你批。 */
-  private ask(record: HostedProcessRecord, goal: string, replaces: HostedProcessRecord | undefined): void {
+  /**
+   * 命令策略（和执行器的命令同一套分类）：改仓库状态的 git 命令（提交、推送、合并、改历史）有专门的卡片，不能变成一张「启动进程」的审批；
+   * 碰到受保护的位置（同仓库其他工作树、git 管理目录）直接拒绝；其余按操作分类定风险（至少中），碰敏感路径或读 git 凭据的记高、只能你批。
+   */
+  private policy(commands: readonly CheckCommand[], cwd: string, worktree: string): { risk: RiskLevel; sensitive: boolean } {
+    let risk: RiskLevel = 'medium';
+    let sensitive = false;
+    const same = (a: string, b: string) => isInsideReal(a, b) && isInsideReal(b, a);
+    for (const command of commands) {
+      const line = commandLine(command);
+      // 分类时可执行文件只看名字：它是要运行的程序，不是写入目标（node.exe 的绝对路径不算「项目外写入」）；参数照常判断
+      const classified = commandLine({ executable: basename(command.executable), args: command.args });
+      const request: RuntimeApprovalRequest = { kind: 'command', command: classified, cwd, summary: line, nativeRequestId: '' };
+      const operation = operationOf(request, worktree);
+      if (isGitWrite(classified) || GIT_CHANNELS.has(operation)) {
+        throw new CodedError('bad_request', `「${line}」不能交给 PalDock 当进程启动：提交、推送、合并由用户在对话里说，协调助手用 propose_commit / propose_push / propose_merge 出卡片确认；如实报告没达成`);
+      }
+      const hit = protectedWriteHit(request, { cwd, protectedPaths: protectedPathsOf(worktree, same), isInside: isInsideReal, resolve: (b, p) => resolve(b, p) });
+      if (hit) throw new CodedError('bad_request', `「${line}」碰到了受保护的位置：${hit}。同仓库其他工作树和 git 管理数据只能经用户确认后由 PalDock 处理`);
+      if (SENSITIVE_GIT.test(line) || commandWords(line, cwd, homedir(), resolve).some((p) => isSensitiveFor(this.deps.dataRoot, p))) sensitive = true;
+      if (RISK_ORDER.indexOf(classifyRisk(operation)) > RISK_ORDER.indexOf(risk)) risk = classifyRisk(operation);
+    }
+    return { risk: sensitive ? 'high' : risk, sensitive };
+  }
+
+  private ask(record: HostedProcessRecord, goal: string, replaces: HostedProcessRecord | undefined, policy: { risk: RiskLevel; sensitive: boolean }, inWorktree: boolean): void {
     const { store } = this;
     const line = commandLine(record.command);
-    const sensitive = commandWords(line, record.cwd, homedir(), resolve).some((p) => isSensitiveFor(this.deps.dataRoot, p));
+    const { sensitive } = policy;
     const who = this.whoOf(record.role);
     const change = store.runs.requestApproval({
       runId: record.runId,
       kind: 'command',
-      riskLevel: sensitive ? 'high' : 'medium',
+      riskLevel: policy.risk,
       summary: `启动并保持运行：${record.name}`,
       detail: `${line}\n目录：${record.cwd}${record.readyCheck ? `\n就绪检查：${readyText(record.readyCheck)}` : ''}`,
       cwd: record.cwd,
@@ -238,7 +274,9 @@ export class HostedProcessService {
         change: replaces
           ? `${who}要重启一直留着的进程「${record.name}」：先停掉正在运行的同一条命令，再启动一份新的。命令：${line}`
           : `${who}要 PalDock 启动一个一直留着的进程「${record.name}」（任务结束后还在运行，直到你停掉）。命令：${line}`,
-        impact: `${OP_TEXT.start_process}：程序在沙箱外运行，能读写这台电脑上你能访问的文件；任务结束后还在运行，可以在任务群或项目页停掉。`,
+        impact:
+          `${OP_TEXT.start_process}：程序在沙箱外运行，能读写这台电脑上你能访问的文件；任务结束后还在运行，可以在任务群或项目页停掉。` +
+          (inWorktree ? '它在这个任务的独立工作目录里运行：任务合并后这个目录还在、跑的仍是这里的代码；有它在用时清理工作树会保留这个目录。' : ''),
         askWhy: replaces ? '同一条命令已经在运行，替换要你确认。' : '启动常驻进程按规则要你决定（第一次）。',
       },
     });

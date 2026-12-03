@@ -45,7 +45,7 @@ export interface RoleSessionStorePort {
   release(id: string, tokens: number): RoleSessionRecord | undefined;
   setThread(id: string, threadId: string): void;
   requestRetire(id: string): void;
-  /** 没换下、已经开过原生会话的（AU-20 换新会话的范围）。 */
+  /** 没换下、已经开过原生会话的，加上第一轮正在跑、还没报回会话 ID 的（AU-20 换新会话的范围）。 */
   started(): RoleSessionRecord[];
   retire(id: string): void;
   setSummary(id: string, summary: string): void;

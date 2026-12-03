@@ -15,7 +15,7 @@ import {
   type StorePort,
 } from '@paldock/contracts';
 import { taskMachine } from '@paldock/domain';
-import { realOrNearest } from '@paldock/platform';
+import { isInsideReal, realOrNearest } from '@paldock/platform';
 import { git, gitInput, withWorktreeLock } from './git.js';
 import { errorText } from './util.js';
 
@@ -766,6 +766,12 @@ export class WorktreeCleanupService {
       if (task.integrationWorktree) keep.set(task.integrationWorktree, `还没结束的任务「${task.title}」的集成工作目录`);
       for (const s of store.tasks.listSubtasks(task.id)) if (s.worktreePath) keep.set(s.worktreePath, `还没结束的任务「${task.title}」正在用`);
     }
+    // 有 PalDock 托管的进程在里面跑的（AU-14）：任务结束了也不清
+    for (const p of store.processes.activeOfWorkspace(workspaceId)) {
+      const dir = store.tasks.getSubtask(p.subtaskId)?.worktreePath;
+      const path = dir && isInsideReal(dir, p.cwd) ? dir : p.cwd;
+      if (!keep.has(path)) keep.set(path, `有 PalDock 托管的进程「${p.name}」在用`);
+    }
     for (const record of store.cleanups.ofWorkspace(workspaceId, 10)) {
       for (const r of record.results) {
         const item = record.scan.items.find((i) => i.path === r.path);
@@ -847,6 +853,9 @@ export class WorktreeCleanupService {
   /** 执行一项。保留的不动；指纹对不上就跳过，原样保住目录、分支和文件。 */
   private async execute(id: string, index: number, repo: string, item: CleanupItem, action: CleanupAction): Promise<Pick<CleanupResult, 'state' | 'note'>> {
     if (action === 'keep') return { state: 'kept', note: item.category === 'keep' ? (item.reasons[0] ?? null) : '按你的选择保留' };
+    // 盘点之后才有托管进程在里面起来的：照样保住（AU-14）
+    const hosted = this.deps.store.processes.active().find((p) => isInsideReal(item.path, p.cwd));
+    if (hosted) return { state: 'kept', note: `有 PalDock 托管的进程「${hosted.name}」在用` };
     if (item.missing) {
       // 盘点时不在、现在又回来了（例如被挪走又挪回来）：不能当失效登记处理，保留
       if (existsSync(item.path)) return { state: 'skipped', note: '盘点时目录不在，现在又出现了，已保留，请重新预览' };
