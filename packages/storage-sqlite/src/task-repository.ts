@@ -86,6 +86,8 @@ const SQL = {
      WHERE task_id = ?1 AND (plan_id IS NULL OR plan_id = (SELECT id FROM plans WHERE task_id = ?1 AND status = 'confirmed'))
      ORDER BY created_at`,
   // 审阅中的节点：status = 'review' 的行很少，走 subtasks_needing_attention（WHERE 含 review）后再按阶段过滤
+  // 计划步骤交付了、还没过闸门（重启恢复重走判定）：走 subtasks_needing_attention
+  deliveredBeforeGate: `SELECT ${COLUMNS.subtask()} FROM subtasks WHERE status IN ('blocked', 'review') AND status = 'review' AND gate_stage IS NULL AND plan_id IS NOT NULL`,
   subtasksInReview: `SELECT ${COLUMNS.subtask()} FROM subtasks WHERE status IN ('blocked', 'review') AND status = 'review' AND gate_stage = 'review'`,
   setAutoPolicy: `
     UPDATE workspaces SET auto_policy = ?, version = version + 1 WHERE id = ? AND version = ?
@@ -321,6 +323,10 @@ export class TaskRepository implements TaskStorePort {
 
   getSubtaskOfTask(taskId: string): SubtaskRecord | undefined {
     return this.db.get<SubtaskRecord>(SQL.selectSubtaskByTask, taskId);
+  }
+
+  deliveredBeforeGate(): SubtaskRecord[] {
+    return this.db.all<SubtaskRecord>(SQL.deliveredBeforeGate);
   }
 
   subtasksInReview(): SubtaskRecord[] {

@@ -86,6 +86,8 @@ export class RecoveryService {
       this.attempt(`requeue ${id}`, () => this.requeue(subtask, '排队中被重启打断，重新排队'));
     }
     this.attempt('reviews', () => this.restartReviews());
+    // 在重新审阅之后：重走判定时派出的审阅不会再被上面重派一次
+    this.attempt('gates', () => this.redoGates());
     const notices = store.coordinator.unescalatedNotices().length;
     if (notices > 0) this.record('notice', 'notices', '通知继续按升级规则外发', `${notices} 条还没在桌面看过`);
     this.attempt('reschedule', () => this.reschedule());
@@ -187,6 +189,14 @@ export class RecoveryService {
   private restartReviews(): void {
     for (const subtask of this.deps.store.tasks.subtasksInReview()) {
       if (this.attempt(`review ${subtask.id}`, () => this.deps.gate.restartReview(subtask.id))) this.record('review', subtask.id, '用新会话重新审阅');
+    }
+  }
+
+  /** 交付了、还没过闸门的步骤：重走一次判定，仍没结论的交给你。 */
+  private redoGates(): void {
+    for (const subtask of this.deps.store.tasks.deliveredBeforeGate()) {
+      const outcome = this.attempt(`gate ${subtask.id}`, () => this.deps.gate.redoGate(subtask.id));
+      if (outcome) this.record('review', subtask.id, outcome === 'gated' ? '重启后重新判定交付' : '重启后判定不了，交给你');
     }
   }
 

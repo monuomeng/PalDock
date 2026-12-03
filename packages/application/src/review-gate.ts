@@ -105,6 +105,27 @@ export class ReviewGate {
     }
   }
 
+  /**
+   * 重启恢复：计划里的步骤交付了、还没过闸门（进程在交付和闸门判定之间结束，或判定中途出错）。重走一次 afterWork
+   * （freshDelivery 保证只处理还没判定的这次交付）；已经通过、合并已经开始的不管（合并有自己的恢复）。
+   * 重走后仍没有结论的交给你并写明原因，这样它会出现在待我处理里，不会既卡住又看不见。
+   * 返回 gated（重新判定了）、human（交给你）或 undefined（不是这种情况）。
+   */
+  redoGate(subtaskId: string): 'gated' | 'human' | undefined {
+    const { store } = this.deps;
+    const subtask = store.tasks.getSubtask(subtaskId);
+    if (!subtask?.planId || subtask.status !== 'review' || subtask.gateStage !== null) return undefined;
+    const work = store.runs.latestRun(subtask.id);
+    const result = work && store.runs.getResult(work.id);
+    if (result?.commitSha && store.merges.latestOf(subtask.id)?.sourceSha === result.commitSha) return undefined;
+    if (work && result) this.afterWork(work.id);
+    const now = store.tasks.getSubtask(subtaskId)!;
+    if (now.status !== 'review' || now.gateStage !== null || (result?.commitSha && store.merges.latestOf(now.id)?.sourceSha === result.commitSha)) return 'gated';
+    const reason = result ? REASON.gateLost : REASON.resultLost;
+    this.deps.publish(store.tasks.setGateStage(now.id, now.version, 'human', { stage: 'check', outcome: 'human', runId: work?.id ?? '', reason, kind: 'stuck' }).events);
+    return 'human';
+  }
+
   /** 重启恢复：审阅中的节点（审阅 Run 已被中断）用新的独立会话重新审阅同一次交付。 */
   restartReview(subtaskId: string): boolean {
     const { store } = this.deps;

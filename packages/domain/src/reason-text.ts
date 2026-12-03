@@ -53,6 +53,9 @@ export const REASON = {
   disconnected: (runtime: string, started: boolean, raw?: string) =>
     withDetail(started ? `和 ${runtimeLabel(runtime)} 的连接断了，不确定这一轮做完没有` : `${runtimeLabel(runtime)} 还没开始就断开了`, raw),
   interrupted: '这一轮被中断了，可以恢复或重新开始',
+  // 重启恢复时交付还没过闸门、重走判定也没结论（AU-18 监督线程第 2 条）
+  gateLost: 'PalDock 重启后重新判定这次交付，没能得出结论，交给你看一下',
+  resultLost: '这一步交付了，但 PalDock 重启后找不到这次交付的结果，交给你看一下',
   exitUnconfirmed: (runtime: string, seconds: number) => `等了 ${seconds} 秒，${runtimeLabel(runtime)} 还没确认已经停下`,
   // ---- PalDock 自己（第一部分）----
   internalError: (raw?: string) => withDetail('PalDock 处理这一轮时出了错，这一步停下了。可以点「重新开始」再试', raw),

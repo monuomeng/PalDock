@@ -122,7 +122,7 @@ function prepareRepo() {
 }
 
 /** 按本地服务的启动顺序装配；restart 为真时先跑存储层的中断，再跑恢复程序。 */
-async function boot(options: { restart: boolean; limits?: { maxRunsPerTask?: number } }): Promise<Service> {
+async function boot(options: { restart: boolean; limits?: { maxRunsPerTask?: number }; gateOff?: boolean }): Promise<Service> {
   const store = await openStore(dataRoot);
   const report = options.restart ? store.interruptActiveWork('服务重启') : undefined;
   let scheduler!: TaskGraphScheduler;
@@ -131,7 +131,8 @@ async function boot(options: { restart: boolean; limits?: { maxRunsPerTask?: num
   let plans!: PlanService;
   const publish = (batch: PersistentEvent[]) => {
     scheduler.onEvents(batch);
-    gate.onEvents(batch);
+    // gateOff：模拟进程在交付之后、闸门判定之前结束（判定是事件触发的微批，这里让它收不到）
+    if (!options.gateOff) gate.onEvents(batch);
     coordinator.onEvents(batch);
   };
   const log = (message: string) => logs.push(message);
@@ -297,6 +298,40 @@ describe('P3 重启恢复', () => {
     const review2 = await started('审阅:a', 2);
     expect(s.store.runs.getRun(review2.request.runId)!.sessionId).not.toBe(firstSession);
     await until(() => node(s, taskId, 'a').status, (st) => st === 'succeeded', 'a 通过');
+  });
+
+  it('交付了、还没过闸门时被杀：重启后重走一次判定，照常审阅、通过（AU-18 监督线程第 2 条）', async () => {
+    prepareRepo();
+    let s = await boot({ restart: false, gateOff: true });
+    const taskId = await confirmPlan(s, [{ key: 'a' }]);
+    (await started('a')).succeed({ 'a.txt': 'a\n' });
+    await until(() => node(s, taskId, 'a'), (n) => n.status === 'review' && n.gateStage === null, 'a 交付、没判定');
+    await kill(s);
+
+    s = await boot({ restart: true });
+    expect(outcomes(s)).toContain('review:重启后重新判定交付');
+    await started('审阅:a');
+    await until(() => node(s, taskId, 'a').status, (st) => st === 'succeeded', 'a 通过');
+    expect(runtime.of('a')).toHaveLength(1); // 没重新执行
+  });
+
+  it('交付了、还没过闸门，重启后找不到交付结果：交给你、写明原因，出现在待我处理里', async () => {
+    prepareRepo();
+    let s = await boot({ restart: false, gateOff: true });
+    const taskId = await confirmPlan(s, [{ key: 'a' }]);
+    const a = await started('a');
+    a.succeed({ 'a.txt': 'a\n' });
+    await until(() => node(s, taskId, 'a'), (n) => n.status === 'review' && n.gateStage === null, 'a 交付、没判定');
+    // 交付前后都还不在待我处理里（它不等你）
+    expect(s.store.attention.list().filter((i) => i.taskId === taskId)).toEqual([]);
+    s.store.db.run('DELETE FROM run_results WHERE run_id = ?', a.request.runId);
+    await kill(s);
+
+    s = await boot({ restart: true });
+    expect(outcomes(s)).toContain('review:重启后判定不了，交给你');
+    expect(node(s, taskId, 'a')).toMatchObject({ status: 'review', gateStage: 'human', outcome: 'stuck' });
+    expect(s.store.attention.list().filter((i) => i.taskId === taskId)).toEqual([expect.objectContaining({ kind: 'review', stuck: true })]);
+    expect(runtime.of('审阅:a')).toHaveLength(0);
   });
 
   for (const [point, outcome] of [

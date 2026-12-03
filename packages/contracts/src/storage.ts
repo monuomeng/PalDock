@@ -205,6 +205,8 @@ export interface TaskStorePort {
   transitionTask(id: string, expectedVersion: number, to: TaskStatus, reason?: string): Change<TaskRecord>;
   transitionSubtask(id: string, expectedVersion: number, to: SubtaskStatus, reason?: string): Change<SubtaskRecord>;
   /** 审阅中的计划节点（重启恢复重新发起审阅用）。 */
+  /** 计划步骤交付了、还没过闸门（重启恢复重走判定）。 */
+  deliveredBeforeGate(): SubtaskRecord[];
   subtasksInReview(): SubtaskRecord[];
   /** 任务的全部子任务（单子任务的任务只有一个），按创建顺序。 */
   listSubtasks(taskId: string): SubtaskRecord[];
