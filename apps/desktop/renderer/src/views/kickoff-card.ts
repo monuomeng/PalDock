@@ -43,13 +43,27 @@ export function kickoffCard({ kickoff, members, questions }: KickoffView, refres
     ),
     open ? h('p', { class: 'hint' }, `这版计划里 ${kickoff.held.length} 步先不派：成员问清楚、${waiting ? '你答完' : '答完'}再开工。`) : null,
     h('ul', { class: 'kickoff-members' }, ...members.map((m) => h('li', {}, h('strong', {}, m.name), h('span', { class: `hint m-${m.status}` }, memberText(m.status, questions.filter((q) => q.role === m.role).length))))),
-    questions.length ? h('ol', { class: 'kickoff-questions' }, ...questions.map((q) => h('li', { 'data-ask-user': String(q.askUser) }, h('p', {}, h('strong', {}, `${q.name}：`), q.body), ...answerLines(q, kickoff.status)))) : null,
+    ...questionLists(questions, kickoff.status),
     userReply(questions),
     kickoff.brief ? h('details', { class: 'fold' }, h('summary', {}, '开工说明（协调助手写的，原样发给成员）'), h('div', { class: 'kickoff-brief' }, ...kickoff.brief.split('\n').filter(Boolean).map((line) => h('p', {}, line)))) : null,
     // 谁没问上和原因、协调助手没答的几条：开工时写的一句（AU-13 ⑦）
     kickoff.note ? h('p', { class: 'hint' }, kickoff.note) : null,
     waiting && kickoff.noticeId ? replyBox(kickoff.noticeId, refresh) : null,
   );
+}
+
+/**
+ * 问题分两组：问你的那几条在前、编号和那张编号问题（对话、飞书、Telegram）一致，你按 1、2 答的就是这几条；
+ * 其余的（成员问、协调助手答的）另起一组，不编号，不占那套编号。
+ */
+function questionLists(questions: KickoffView['questions'], status: KickoffStatus): HTMLElement[] {
+  const item = (q: KickoffView['questions'][number]) => h('li', { 'data-ask-user': String(q.askUser) }, h('p', {}, h('strong', {}, `${q.name}：`), q.body), ...answerLines(q, status));
+  const asked = questions.filter((q) => q.askUser);
+  const rest = questions.filter((q) => !q.askUser);
+  return [
+    ...(asked.length ? [h('p', { class: 'kickoff-group' }, '问你的（编号和发给你的那张问题一致）'), h('ol', { class: 'kickoff-questions', 'data-e2e': 'kickoff-asked' }, ...asked.map(item))] : []),
+    ...(rest.length ? [h('p', { class: 'kickoff-group' }, asked.length ? '其余的问题' : '成员的问题'), h('ul', { class: 'kickoff-questions plain', 'data-e2e': 'kickoff-rest' }, ...rest.map(item))] : []),
+  ];
 }
 
 /** 你在开工会上的回答：PalDock 原样记成验收依据的新一版，这里照原样显示一次。 */

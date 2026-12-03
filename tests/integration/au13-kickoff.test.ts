@@ -237,6 +237,8 @@ function coordinatorCall(tool: 'answer_kickoff', args: unknown) {
 }
 /** 改项目设置（带当前版本）。 */
 const settings = (patch: Parameters<Store['projectSettings']['set']>[2]) => store.projectSettings.set(workspaceId, store.projectSettings.get(workspaceId).version, patch);
+/** 测试里成员那一轮的超时。 */
+const ROUND_MS = 2000;
 const BRIEF = { what: '加记住我', how: '改登录表单', result: '勾选后 30 天免登录', acceptance: '勾选、重开浏览器仍登录' };
 
 describe('AU-13 开工会', () => {
@@ -302,15 +304,17 @@ describe('AU-13 开工会', () => {
 
   it('涉及你的取舍 → 一张编号问题问你 → 你答完才开工；回答记成要求的新一版，审阅看得到；同一张再答算已结束', async () => {
     await setup();
-    behavior = { 开发助手: { ask: ['记住几天？', 'cookie 还是本地存储？'] } };
+    behavior = { 开发助手: { ask: ['记住几天？', 'cookie 还是本地存储？', '过期了提示吗？'] } };
     const plan = await confirm([{ key: 'dev' }, { key: 'doc', role: 'docs' }]);
     await statusOf(plan.taskId, 'answering');
     const kickoff = kickoffOf(plan.taskId);
-    const [days, where] = store.kickoffs.questions(kickoff.id);
+    const [days, where, expire] = store.kickoffs.questions(kickoff.id);
+    // 协调助手给的顺序和问题编号不一致：那张问题按问题编号排，和桌面开工会卡同一套编号
     const result = coordinatorCall('answer_kickoff', {
       kickoffId: kickoff.id,
       brief: BRIEF,
       answers: [
+        { questionId: expire!.id, askUser: true },
         { questionId: days!.id, askUser: true, answer: '建议 30 天', later: true },
         { questionId: where!.id, answer: 'cookie' },
       ],
@@ -319,7 +323,7 @@ describe('AU-13 开工会', () => {
     const waiting = kickoffOf(plan.taskId);
     expect(waiting.noticeId).not.toBeNull();
     const notice = store.coordinator.getNotice(waiting.noticeId!)!;
-    expect(notice.body).toContain('1. 记住几天？（开发助手问的）\n   协调助手的建议：建议 30 天');
+    expect(notice.body).toContain('1. 记住几天？（开发助手问的）\n   协调助手的建议：建议 30 天\n2. 过期了提示吗？（开发助手问的）');
     expect(notice.askNativeId).toBe(`kickoff:${kickoff.id}`);
     // 等你时不派工，也不替你答
     await new Promise((r) => setTimeout(r, 50));
@@ -333,6 +337,7 @@ describe('AU-13 开工会', () => {
     expect(store.kickoffs.questions(kickoff.id).map((q) => [q.answer, q.answeredBy, q.later])).toEqual([
       ['7 天就行', 'user', true],
       ['cookie', 'coordinator', false],
+      ['7 天就行', 'user', false],
     ]);
     // 问题已答：另一处再答一次是「已结束」，不会再开工一次
     expect(coordinator.replyToQuestion(notice.id, '还是 30 天', 'feishu', 'k2').status).toBe('closed');
@@ -368,7 +373,8 @@ describe('AU-13 开工会', () => {
   });
 
   it('成员没交 / 失败 / 超时：不卡住开工，开工会上写明谁没问上；开会那一轮要的权限一律拒绝', async () => {
-    await setup({ roundTimeoutMs: 300 });
+    // 超时要比 Windows CI 上一轮从建 Run 到结束的时间长（300 毫秒时失败、调审批的那几轮也被记成超时，0eb215d）
+    await setup({ roundTimeoutMs: ROUND_MS });
     behavior = { 开发助手: 'silent', 测试助手: 'fail', 文档助手: 'hang', 调研助手: 'approval' };
     const plan = await confirm([{ key: 'dev' }, { key: 'test', role: 'tester' }, { key: 'doc', role: 'docs' }, { key: 'res', role: 'researcher' }]);
     await statusOf(plan.taskId, 'started');
@@ -393,7 +399,7 @@ describe('AU-13 开工会', () => {
   });
 
   it('超时从这一轮的 Run 建出来起算：同一角色在别的任务上占着位子时，排队的时间不算', async () => {
-    await setup({ roundTimeoutMs: 300 });
+    await setup({ roundTimeoutMs: ROUND_MS });
     // 开发助手只有一个位子；先关掉开会，让它在另一个任务上干着活占着
     store.db.raw.exec(`UPDATE agent_profiles SET max_concurrency = 1 WHERE role = 'developer'`);
     settings({ kickoff: false });
@@ -405,7 +411,7 @@ describe('AU-13 开工会', () => {
     const plan = await confirm(TWO_ROLES);
     const member = () => store.kickoffs.members(kickoffOf(plan.taskId).id).find((m) => m.role === 'developer')!;
     // 排了超过超时的时间，还没起 Run：不算超时
-    await new Promise((r) => setTimeout(r, 700));
+    await new Promise((r) => setTimeout(r, ROUND_MS + 500));
     expect(member()).toMatchObject({ status: 'running', runId: null });
     expect(runs.some((r) => r.title === '开工会:开发助手')).toBe(false);
     // 位子空出来后这一轮才开始，照常交问题

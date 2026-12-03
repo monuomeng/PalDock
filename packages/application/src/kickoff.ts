@@ -304,7 +304,8 @@ export class KickoffService {
     const unknown = args.answers.find((a) => !questions.has(a.questionId));
     if (unknown) throw new CodedError('bad_request', `开工会 ${kickoff.id} 里没有问题 ${unknown.questionId}`);
     const brief = kickoffBriefText(args.brief);
-    const ask = args.answers.filter((a) => a.askUser);
+    // 问你的那几条按问题编号排：那张编号问题里的 1、2……和桌面开工会卡上的同一套编号
+    const ask = args.answers.filter((a) => a.askUser).sort((a, b) => a.questionId - b.questionId);
     const answered = new Set(args.answers.filter((a) => a.askUser || a.answer).map((a) => a.questionId));
     const skipped = [...questions.keys()].filter((id) => !answered.has(id));
     const note = lines(kickoff.note, skipped.length > 0 ? [`协调助手没答第 ${skipped.join('、')} 条`] : []);

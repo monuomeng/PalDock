@@ -383,6 +383,8 @@ section.approval.s-card.decided { border-color: var(--border); }
 .kickoff-members { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; }
 .kickoff-members strong { margin-right: 6px; font-weight: 600; }
 .kickoff-questions { margin: 0; padding-left: 1.6em; display: flex; flex-direction: column; gap: 8px; }
+.kickoff-questions.plain { list-style: none; padding-left: 0; }
+.s-card.kickoff .kickoff-group { font-size: 13px; color: var(--muted); font-weight: 600; }
 .kickoff-questions li { line-height: 1.5; overflow-wrap: anywhere; }
 .kickoff-questions li[data-ask-user="true"]::marker { color: var(--warn-fg); font-weight: 600; }
 .kickoff-answer { margin-top: 2px !important; padding-left: 10px; border-left: 2px solid var(--border); }
