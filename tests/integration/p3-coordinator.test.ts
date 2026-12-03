@@ -300,7 +300,8 @@ describe('协调助手主会话', () => {
   });
 
   it('任务事件唤醒：两次之间至少隔一段时间，每天超过上限的跳过并通知你', async () => {
-    await setup({ eventWakeMinIntervalMs: 400, eventWakesPerDay: 2 });
+    // 间隔取 2 秒：Windows 上重提计划要跑 git 预检，400 毫秒时第二个事件来之前间隔可能已经过了（CI fe4895e 一次），排队那一步就看不到
+    await setup({ eventWakeMinIntervalMs: 2000, eventWakesPerDay: 2 });
     say('开始');
     const first = await nthRun(1);
     const { taskId, planId } = await first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [node] }) as { taskId: string; planId: string };
@@ -331,7 +332,7 @@ describe('协调助手主会话', () => {
     // 这里不等「空闲」：你的消息处理完时间隔可能已经过了（Windows 上起 git 慢），任务事件唤醒紧接着就开始，中间没有空闲的一刻
     const third = await nthRun(4);
     expect(wakes().find((w) => w.trigger === 'user_message' && w.runId === answered.request.runId)).toMatchObject({ status: 'done' });
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(350);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1950);
     expect(third.request.prompt).toContain('计划第 2 版被用户退回');
     third.reply('好');
     await waitIdle();
