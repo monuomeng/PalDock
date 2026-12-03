@@ -38,6 +38,7 @@ export default defineConfig({
       { find: /^\.\/shared-redact\.js$/, replacement: root('./packages/domain/src/redact.ts') },
       { find: /^(?:\.|\.\.)\/shared-waiting-text\.js$/, replacement: root('./packages/domain/src/waiting-text.ts') },
       { find: /^(?:\.|\.\.)\/shared-reason-text\.js$/, replacement: root('./packages/domain/src/reason-text.ts') },
+      { find: /^(?:\.|\.\.)\/shared-role-adds\.js$/, replacement: root('./packages/domain/src/role-adds.ts') },
     ],
   },
   test: {

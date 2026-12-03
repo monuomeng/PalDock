@@ -35,6 +35,16 @@ export interface ProjectAgentSettings {
   version: number;
 }
 
+/**
+ * 助手是怎么到这个项目里的（AU-22）：original 升级前就有；default 新建项目时默认（协调、审阅）；
+ * task 你确认某个任务的计划时按计划加的；manual 你在项目页手动加或撤。
+ */
+export const ROLE_SOURCES = ['original', 'default', 'task', 'manual'] as const;
+export type RoleSource = (typeof ROLE_SOURCES)[number];
+
+/** 新项目默认启用的角色（AU-22）；审阅助手判定完成要用，和协调助手一样不能撤。 */
+export const DEFAULT_PROJECT_ROLES: readonly string[] = ['coordinator', 'reviewer'];
+
 export interface ProjectRoleSetting {
   workspaceId: string;
   role: string;
@@ -42,6 +52,11 @@ export interface ProjectRoleSetting {
   isolation: RoleIsolation;
   approval: ApprovalStrictness;
   version: number;
+  source: RoleSource;
+  /** source 为 task 时是哪个任务。 */
+  sourceTaskId: string | null;
+  /** 记下这个来源的时间；默认和升级前就有的为 null。 */
+  sourceAt: string | null;
 }
 
 export type ProjectSettingsPatch = Partial<Pick<ProjectAgentSettings, 'mode' | 'soloExecutor' | 'soloIsolation' | 'soloApproval' | 'soloReview'>>;
@@ -53,7 +68,12 @@ export interface ProjectSettingsStorePort {
   /** 角色在项目里的设置；没有行时按角色默认（只读角色为只读，其余独立 worktree）。 */
   role(workspaceId: string, role: string): ProjectRoleSetting;
   roles(workspaceId: string): ProjectRoleSetting[];
+  /** 启用或撤掉时来源记成手动（AU-22）；只改隔离、审批时来源不变。 */
   setRole(workspaceId: string, role: string, expectedVersion: number, patch: ProjectRolePatch): Change<ProjectRoleSetting>;
+  /** 确认计划时按计划加上没启用的角色（AU-22），来源记这个任务；已启用的不动（返回 null）。 */
+  enableForTask(workspaceId: string, role: string, taskId: string): Change<ProjectRoleSetting> | null;
+  /** 这个项目里各角色排队或在跑的步骤数（撤掉前要做完）。 */
+  activeSteps(workspaceId: string): Record<string, number>;
 }
 
 /** 「项目 → 助手」页的数据。 */
@@ -76,6 +96,10 @@ export interface ProjectAssistantsView {
     skipReview: boolean;
     /** 这个项目里给这个助手写过补充提示词（AU-21；三段都空不算）。 */
     promptEdited: boolean;
+    /** source 为 task 时那个任务的标题（任务删了为 null）。 */
+    sourceTaskTitle: string | null;
+    /** 不能撤的原因（协调、审阅一直在；有步骤排队或在跑）；能撤或没启用为 null。 */
+    lockReason: string | null;
     /** 按项目实际的隔离方式算的能力检查。 */
     check: CapabilityCheck;
     /** 这个执行器在这个平台上挡不住、只能按命令文本拦或只能事后核对的限制（派单前告诉你）。 */

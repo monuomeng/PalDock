@@ -1,7 +1,7 @@
 import type { AgentRole, CleanupRecord, CommandArgsOf, Executor, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord, WorkspaceStats } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h, scrollTable } from '../dom.js';
-import { EXECUTOR_LABEL, ROLE_DUTY } from '../format.js';
+import { EXECUTOR_LABEL, ROLE_DUTY, roleSourceText } from '../format.js';
 import { attentionLink, chatLink, projectLink, tasksLink } from '../router.js';
 import { modelInput, modelLists } from './model-picker.js';
 import { pausedBanner } from './paused.js';
@@ -155,10 +155,10 @@ function statusLinks(workspace: WorkspaceRecord, stats: WorkspaceStats | undefin
 
 /** 助手表：角色 / 负责 / 执行器 / 模型；项目单独设置过的在「负责」下面写一句（全局是什么）。 */
 /** 「编辑提示词」（AU-21）：打开弹框；存了以后项目页重画。 */
-/** 「编辑提示词」按钮；这个项目里给它写过补充的，按钮前标「已改」，不用逐个点开看。 */
+/** 「编辑提示词」按钮；这个项目里给它写过补充的，按钮下面标「已改」（不加宽这一列），不用逐个点开看。 */
 const editPromptButton = (workspace: WorkspaceRecord, role: AgentRole, edited: boolean, act: Act, label = '编辑提示词') => [
-  edited ? h('span', { class: 'tag quiet', 'data-e2e': 'role-prompt-edited' }, '已改') : null,
   h('button', { type: 'button', 'data-e2e': 'role-prompt-open', 'data-role': role, onclick: () => void act(() => openRolePrompt(workspace.id, role, workspace.name, () => void act(async () => {})()))() }, label),
+  edited ? h('span', { class: 'tag quiet', 'data-e2e': 'role-prompt-edited' }, '已改') : null,
 ];
 
 function assistantsTable(view: ProjectAssistantsView, act: Act): HTMLElement {
@@ -173,12 +173,19 @@ function assistantsTable(view: ProjectAssistantsView, act: Act): HTMLElement {
       h(
         'tbody',
         {},
-        ...view.roles.map(({ profile, setting, executor, override, model, promptEdited }) =>
+        ...view.roles.map(({ profile, setting, executor, override, model, promptEdited, sourceTaskTitle }) =>
           h(
             'tr',
             { class: setting.enabled ? '' : 'disabled', 'data-e2e': 'proj-role' },
-            h('td', { class: 'nowrap' }, h('strong', {}, profile.displayName), setting.enabled ? null : h('div', { class: 'hint' }, '这个项目没启用')),
-            h('td', { class: 'grow' }, ROLE_DUTY[profile.role], override ? h('div', { class: 'hint' }, `本项目单独设置（全局是 ${EXECUTOR_LABEL[profile.executor]}）`) : null),
+            h('td', { class: 'nowrap' }, h('strong', {}, profile.displayName)),
+            // 怎么来的（AU-22）写在宽的「负责」列里，不挤在角色名下面
+            h(
+              'td',
+              { class: 'grow' },
+              ROLE_DUTY[profile.role],
+              h('div', { class: 'hint', 'data-e2e': 'role-source' }, roleSourceText(setting, sourceTaskTitle)),
+              override ? h('div', { class: 'hint' }, `本项目单独设置（全局是 ${EXECUTOR_LABEL[profile.executor]}）`) : null,
+            ),
             h(
               'td',
               { class: 'nowrap' },
@@ -188,7 +195,7 @@ function assistantsTable(view: ProjectAssistantsView, act: Act): HTMLElement {
             ),
             // 模型跟着执行器整组覆盖：改模型时把当前实际的执行器一起写成项目覆盖
             h('td', { class: 'nowrap' }, modelInput(`${profile.displayName}的模型`, executor, model, (next) => void act(() => call('agent.setOverride', { workspaceId: workspace.id, role: profile.role, executor, model: next }))())),
-            h('td', { class: 'nowrap' }, ...editPromptButton(workspace, profile.role, promptEdited, act)),
+            h('td', { class: 'prompt-cell' }, ...editPromptButton(workspace, profile.role, promptEdited, act)),
           ),
         ),
       ),
@@ -207,7 +214,7 @@ function rolesSection(view: ProjectAssistantsView, act: Act): HTMLElement {
     'details',
     { class: 'proj-more' },
     h('summary', {}, '每个助手的更多设置：启用、隔离方式、跳过审阅、能力检查'),
-    h('p', { class: 'hint' }, '协调助手只能派单给启用的角色。换执行器不改变下面的授权范围。'),
+    h('p', { class: 'hint' }, '新项目只有协调和审阅；计划用到别的助手，你确认计划时自动加上。撤掉的再被用到，计划要你点确认。换执行器不改变下面的授权范围。'),
     scrollTable(
       h(
         'table',
@@ -220,10 +227,11 @@ function rolesSection(view: ProjectAssistantsView, act: Act): HTMLElement {
         h(
           'tbody',
           {},
-          ...view.roles.filter(({ profile }) => profile.role !== 'coordinator').map(({ profile, setting, executor, skipReview, check, gaps }) => {
+          ...view.roles.filter(({ profile }) => profile.role !== 'coordinator').map(({ profile, setting, executor, skipReview, check, gaps, lockReason }) => {
             const setRole = (patch: RolePatch, direct = false) =>
               act(() => call('project.setRole', { workspaceId: workspace.id, role: profile.role, expectedVersion: setting.version, ...patch, ...(direct ? { confirmDirect: true } : {}) }))();
-            const enabled = h('input', { type: 'checkbox', checked: setting.enabled, 'aria-label': `启用${profile.displayName}` }) as HTMLInputElement;
+            // 不能撤的（审阅助手、还有步骤没做完的）勾选框点不了，旁边写原因（AU-22）
+            const enabled = h('input', { type: 'checkbox', checked: setting.enabled, disabled: !!lockReason, 'aria-label': `启用${profile.displayName}` }) as HTMLInputElement;
             enabled.addEventListener('change', () => void setRole({ enabled: enabled.checked }));
             const isolation = select(`${profile.displayName}的隔离方式`, ISOLATION_OPTION, setting.isolation, (value) => {
               if (value === 'direct' && !window.confirm(DIRECT_WARNING)) return rerenderSelect(isolation, setting.isolation);
@@ -244,7 +252,15 @@ function rolesSection(view: ProjectAssistantsView, act: Act): HTMLElement {
               h('td', { class: 'nowrap', title: profile.description }, profile.displayName),
               h('td', { class: 'nowrap' }, isolation),
               h('td', { class: 'nowrap' }, skip),
-              h('td', { class: `grow isolation ${check.isolation}` }, label, h('div', { class: 'hint' }, check.ok ? check.warnings.join('；') : `不能启动：${check.problems.join('；')}`), gapNote),
+              h(
+                'td',
+                { class: `grow isolation ${check.isolation}` },
+                // 为什么点不了启用（AU-22）：放在宽的这一列最前面
+                lockReason ? h('div', { class: 'hint role-lock', 'data-e2e': 'role-lock' }, `启用：${lockReason}`) : null,
+                label,
+                h('div', { class: 'hint' }, check.ok ? check.warnings.join('；') : `不能启动：${check.problems.join('；')}`),
+                gapNote,
+              ),
             );
           }),
         ),

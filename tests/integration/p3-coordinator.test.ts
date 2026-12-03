@@ -535,6 +535,9 @@ describe('单人模式（项目级助手设置，2026-11-26 已定）', () => {
     review.reply('通过，改动合理');
     await until(() => store.coordinator.recentMessages(session.sessionId, 10).map((m) => m.body), (b) => b.includes('审阅助手：通过，改动合理'), '审阅结论进对话');
     expect(store.runs.getRun(review.request.runId)).toMatchObject({ purpose: 'review' });
+    // 新项目只有协调和审阅（AU-22）：单人模式不受影响，单人改、审阅看都照常；也没有因此加别的助手
+    expect(store.projectSettings.roles(session.workspaceId).filter((r) => r.enabled).map((r) => r.role)).toEqual(['reviewer']);
+    expect(store.projectSettings.role(session.workspaceId, 'reviewer').source).toBe('default');
   });
 
   it('单人用 Codex、审阅设为 Claude：改完后的审阅照审阅角色的设置，实际启动 Claude，只读（Codex 复审 P2）', async () => {

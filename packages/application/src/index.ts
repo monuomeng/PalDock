@@ -34,3 +34,4 @@ export * from './usage-report.js';
 export * from './prompt-settings.js';
 export * from './session-refresh.js';
 export * from './role-prompts.js';
+export * from './role-roster.js';

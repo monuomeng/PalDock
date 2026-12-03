@@ -565,6 +565,8 @@ main .dir-ways .row input { display: block; width: 100%; min-width: 0; }
 :is(table.tasks, table.agents) :is(th, td) { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--border); }
 :is(table.tasks, table.agents) th { white-space: nowrap; font-size: 12px; color: var(--muted); font-weight: 500; }
 :is(table.tasks, table.agents) .nowrap { white-space: nowrap; }
+table.agents td.prompt-cell { white-space: nowrap; }
+table.agents td.prompt-cell .tag { display: block; width: max-content; margin-top: 4px; }
 :is(table.tasks, table.agents) .grow { width: 100%; min-width: 12em; }
 :is(table.tasks, table.agents) .mid { min-width: 6em; }
 :is(table.tasks, table.agents) td :is(button, .status, .pill) { white-space: nowrap; }

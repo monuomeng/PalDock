@@ -53,6 +53,7 @@ import { taskFromConversationSchema } from './048-task-from-conversation.js';
 import { userProfileSchema } from './049-user-profile.js';
 import { freshSessionSchema } from './050-fresh-session.js';
 import { rolePromptsSchema } from './051-role-prompts.js';
+import { roleRosterSchema } from './052-role-roster.js';
 
 export interface Migration {
   version: number;
@@ -113,6 +114,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 49, name: 'user-profile', sql: userProfileSchema },
   { version: 50, name: 'fresh-session', sql: freshSessionSchema },
   { version: 51, name: 'role-prompts', sql: rolePromptsSchema },
+  { version: 52, name: 'role-roster', sql: roleRosterSchema },
 ];
 
 export interface MigrateResult {

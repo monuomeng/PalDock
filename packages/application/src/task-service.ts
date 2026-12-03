@@ -52,6 +52,7 @@ import { membersOf, memberViews, withMembers } from './members.js';
 import { originSession, recentSessions } from './landing-session.js';
 import { recordFormRequirement } from './requirements.js';
 import { canShareTask, modeOf, sharedOverride } from './project-policy.js';
+import { rolesToAdd } from './role-roster.js';
 
 export interface CreateTaskInput {
   /** 新任务的项目目录；接续任务时不填，项目取自来源任务。 */
@@ -423,6 +424,7 @@ export class TaskService {
       nodes,
       ...group,
       preflight: this.store.plans.preflight(plan.id) ?? null,
+      adds: pending ? rolesToAdd(this.store, task.workspaceId, nodes.map((n) => n.node.role)) : [],
       canShare: pending && canShareTask(this.store, task),
       sharedOverride: sharedOverride(this.store, task),
       actions: { confirm: pending, reject: pending, edit: pending },

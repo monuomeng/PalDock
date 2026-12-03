@@ -7,9 +7,9 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { IntegrationService, McpGateway, PlanConfirmIntent, PlanService, preflightReply, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService } from '@paldock/application';
-import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
+import { CodedError, type PersistentEvent, type RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type SubtaskRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { reportGoalMet } from './fake-handoff.js';
 
 interface FakeRun {
@@ -269,6 +269,28 @@ describe('P3 计划确认与自动处理记录', () => {
     expect(store.autoDecisions.list(workspaceId, 10)).toHaveLength(2);
   });
 
+  it('按任务自动加助手（AU-22）：新项目只有协调和审阅；计划卡片列出会加上的；确认时加上并记来源任务；任务取消后留着', async () => {
+    await setup();
+    const enabled = () => store.projectSettings.roles(workspaceId).filter((r) => r.enabled).map((r) => r.role);
+    expect(enabled()).toEqual(['reviewer']);
+    expect(store.projectSettings.role(workspaceId, 'coordinator')).toMatchObject({ enabled: true, source: 'default' });
+    const plan = await propose([{ key: 'a' }, { key: 'b', role: 'tester', dependsOn: ['a'] }, { key: 'c' }]);
+    expect(tasks.getTask(plan.taskId).plan!.adds).toEqual([
+      { role: 'developer', name: '开发助手', removedByYou: false },
+      { role: 'tester', name: '测试助手', removedByYou: false },
+    ]);
+    // 提出时还没加
+    expect(enabled()).toEqual(['reviewer']);
+    await plans.confirm(plan.id, version(plan.id));
+    expect(enabled()).toEqual(['developer', 'tester', 'reviewer']);
+    expect(store.projectSettings.role(workspaceId, 'tester')).toMatchObject({ source: 'task', sourceTaskId: plan.taskId });
+    expect(store.projectSettings.role(workspaceId, 'tester').sourceAt).not.toBeNull();
+    expect(tasks.getTask(plan.taskId).plan!.adds).toEqual([]);
+    await started('a');
+    tasks.cancelTask(plan.taskId);
+    expect(enabled()).toEqual(['developer', 'tester', 'reviewer']);
+  });
+
   describe('简单计划自动确认（2026-11-26 已定）', () => {
     /** 换一个等待很短的 PlanService（setup 里的用默认 30 秒）。 */
     const quick = (delayMs: number, now?: () => number) => {
@@ -292,6 +314,25 @@ describe('P3 计划确认与自动处理记录', () => {
       expect(decisions()).toEqual([{ kind: 'plan_auto_confirmed', plan_id: plan.id }]);
       await started('a');
       expect(tasks.sessionPlans(sessionId)[0]!.plan.status).toBe('confirmed');
+    });
+
+    it('你撤掉过的助手要加回来：计划写明、不自动确认，你点确认才加（AU-22）；第一次加的照常自动确认', async () => {
+      await setup();
+      quick(30);
+      const setRole = (role: string, enabled: boolean) => store.projectSettings.setRole(workspaceId, role, store.projectSettings.role(workspaceId, role).version, { enabled });
+      setRole('docs', true);
+      setRole('docs', false);
+      expect(store.projectSettings.role(workspaceId, 'docs')).toMatchObject({ enabled: false, source: 'manual' });
+      const again = await propose([{ key: 'd', role: 'docs' }]);
+      expect(again.autoConfirmAt).toBeNull();
+      expect(tasks.getTask(again.taskId).plan!.adds).toEqual([{ role: 'docs', name: '文档助手', removedByYou: true }]);
+      const first = await propose([{ key: 'a' }]);
+      expect(first.autoConfirmAt).not.toBeNull();
+      await until(() => store.plans.getPlan(first.id)!.status, (s) => s === 'confirmed', '第一次加开发助手，照常自动确认');
+      expect(store.projectSettings.role(workspaceId, 'developer')).toMatchObject({ enabled: true, source: 'task', sourceTaskId: first.taskId });
+      expect(store.plans.getPlan(again.id)!.status).toBe('proposed');
+      await plans.confirm(again.id, version(again.id));
+      expect(store.projectSettings.role(workspaceId, 'docs')).toMatchObject({ enabled: true, source: 'task', sourceTaskId: again.taskId });
     });
 
     it('两个节点、带检查命令、确认前加了检查命令、运行中提的新一版：都不自动确认', async () => {
@@ -477,11 +518,14 @@ describe('AU-00：开工预检', () => {
     await setup();
     untrackedTree();
     const plan = await propose([{ key: 'a', goal: '用 node 运行 tools/tree.cjs' }]);
-    const developer = store.projectSettings.role(workspaceId, 'developer');
-    store.projectSettings.setRole(workspaceId, 'developer', developer.version, { enabled: false });
-    await expect(plans.resolvePreflight(plan.id, version(plan.id), 'ignore')).rejects.toThrow(/没有启用/);
+    // 确认不成（原来用「角色没启用」造，AU-22 以后确认时会自动加上角色，改成确认这一步写库失败）：选择不留，角色也没加上
+    const failing = vi.spyOn(store.plans, 'confirm').mockImplementationOnce(() => {
+      throw new CodedError('conflict', '模拟确认失败');
+    });
+    await expect(plans.resolvePreflight(plan.id, version(plan.id), 'ignore')).rejects.toThrow(/模拟确认失败/);
+    failing.mockRestore();
     expect(store.plans.preflight(plan.id)).toMatchObject({ status: 'issues', choice: null });
-    store.projectSettings.setRole(workspaceId, 'developer', store.projectSettings.role(workspaceId, 'developer').version, { enabled: true });
+    expect(store.projectSettings.role(workspaceId, 'developer')).toMatchObject({ enabled: false, source: 'default' });
     await plans.resolvePreflight(plan.id, version(plan.id), 'ignore', 'desktop', '  脚本不用管  ');
     expect(store.plans.getPlan(plan.id)).toMatchObject({ status: 'confirmed', decisionNote: '脚本不用管' });
     (await started('a')).succeed();

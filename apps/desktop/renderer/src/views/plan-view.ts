@@ -6,12 +6,18 @@ import { approvalOutcomeText } from '../shared-approval-content.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
 import { orderByDeps as orderSteps } from '../shared-plan-order.js';
+import { addsText } from '../shared-role-adds.js';
 import { headline } from '../shared-reason-text.js';
 import { reasonView } from './reason.js';
 
 export type { Act } from './approval-card.js';
 
 /** 自动确认的计划：确认时没有经过任何一端（decidedVia 为空），且排定过自动确认。 */
+/** 确认后会加上的助手（AU-22）：你撤掉过的写成提醒色。 */
+export const addsNote = (adds: PlanDetail['adds']) => {
+  const text = addsText(adds);
+  return text ? h('p', { class: `hint${adds.some((a) => a.removedByYou) ? ' warning' : ''}`, 'data-e2e': 'plan-adds' }, text) : null;
+};
 const isAutoConfirmed = (plan: PlanRecord) => plan.status === 'confirmed' && plan.decidedVia === null && plan.autoConfirmAt !== null;
 
 /** 简单计划排定了自动确认：显示时间和「撤回」（撤回后留在待确认，等你确认）。 */
@@ -65,7 +71,7 @@ export function preflightPanel(plan: Pick<PlanRecord, 'id' | 'version'>, preflig
  * 任务详情页和对话页的计划卡片共用；对话页（inChat）不在卡片里改节点，给「在任务页修改」的链接。
  * 任务群右栏（inGroup，AU-02 b 段）不放等你决定的按钮和待批的审批：它们作为卡片在发言流里。
  */
-export function planView({ plan, nodes, actions: allowed, confirmedRevision, preflight, canShare, sharedOverride }: PlanDetail, act: Act, options: { inChat?: boolean; inGroup?: boolean } = {}): HTMLElement {
+export function planView({ plan, nodes, actions: allowed, confirmedRevision, preflight, canShare, sharedOverride, adds }: PlanDetail, act: Act, options: { inChat?: boolean; inGroup?: boolean } = {}): HTMLElement {
   const waitingChoice = preflight?.status === 'issues' && !preflight.choice;
   const noteId = `plan-note-${plan.id}`;
   const note = h('textarea', { id: noteId, rows: 2, 'data-keep': `plan-${plan.id}`, placeholder: '可选：给协调助手的意见（确认或退回都会交给它）' }) as HTMLTextAreaElement;
@@ -136,6 +142,7 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision, pre
     plan.decidedVia && plan.decidedVia !== 'desktop' ? h('p', { class: 'hint' }, `${VIA_LABEL[plan.decidedVia] ?? plan.decidedVia}${plan.status === 'rejected' ? '退回' : '确认'}`) : null,
     isAutoConfirmed(plan) ? h('p', { class: 'hint' }, `简单计划，已自动确认（${time(plan.decidedAt)}）`) : null,
     sharedOverride ? h('p', { class: 'hint warning' }, SHARED_OVERRIDE) : null,
+    addsNote(adds),
     allowed.confirm ? null : preflightChoiceLine(preflight),
     decide,
     scrollTable(

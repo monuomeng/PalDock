@@ -1,5 +1,6 @@
 import {
   CodedError,
+  DEFAULT_PROJECT_ROLES,
   type Change,
   type ProjectAgentSettings,
   type ProjectRolePatch,
@@ -26,20 +27,26 @@ const SQL = {
       version = version + 1, updated_at = ?8
     WHERE version = ?7`,
   role: `
-    SELECT workspace_id AS workspaceId, role, enabled, isolation, approval, version
+    SELECT workspace_id AS workspaceId, role, enabled, isolation, approval, version, source, source_task_id AS sourceTaskId, source_at AS sourceAt
       FROM project_role_settings WHERE workspace_id = ? AND role = ?`,
   roles: `SELECT role FROM agent_profiles WHERE role <> 'coordinator' ORDER BY rowid`,
   access: `SELECT workspace_access AS access FROM agent_profiles WHERE role = ?`,
   upsertRole: `
-    INSERT INTO project_role_settings (workspace_id, role, enabled, isolation, approval, version, updated_at)
-    VALUES (?1, ?2, ?3, ?4, ?5, 1, ?7)
-    ON CONFLICT (workspace_id, role) DO UPDATE SET enabled = ?3, isolation = ?4, approval = ?5, version = version + 1, updated_at = ?7
+    INSERT INTO project_role_settings (workspace_id, role, enabled, isolation, approval, version, updated_at, source, source_task_id, source_at)
+    VALUES (?1, ?2, ?3, ?4, ?5, 1, ?7, ?8, ?9, ?10)
+    ON CONFLICT (workspace_id, role) DO UPDATE SET enabled = ?3, isolation = ?4, approval = ?5, version = version + 1, updated_at = ?7,
+      source = ?8, source_task_id = ?9, source_at = ?10
     WHERE version = ?6`,
+  // 排队、在跑、等审批 / 依赖、卡住、待审的步骤都算还有活（subtasks_by_task + tasks 按项目的索引）
+  activeSteps: `
+    SELECT s.role, count(*) AS n FROM tasks t JOIN subtasks s ON s.task_id = t.id
+     WHERE t.workspace_id = ? AND s.status IN ('queued', 'running', 'waiting_approval', 'waiting_dependency', 'blocked', 'review')
+     GROUP BY s.role`,
 } as const;
 
 /**
  * 项目级助手设置（2026-11-26 已定）。没有行时返回默认值（version 0），第一次保存插入；之后按版本号更新，先到者为准。
- * 默认：团队模式；单人模式直接在项目目录里改、worktree 内自动批准、不审阅；角色全部启用，可写角色独立 worktree、只读角色只读。
+ * 默认：团队模式；单人模式直接在项目目录里改、worktree 内自动批准、不审阅；只启用协调和审阅（AU-22），可写角色独立 worktree、只读角色只读。
  */
 export class ProjectSettingsRepository implements ProjectSettingsStorePort {
   constructor(
@@ -78,8 +85,10 @@ export class ProjectSettingsRepository implements ProjectSettingsStorePort {
   role(workspaceId: string, role: string): ProjectRoleSetting {
     const row = this.db.get<RoleRow>(SQL.role, workspaceId, role);
     if (row) return { ...row, enabled: row.enabled === 1 };
+    // 没有行 = 新项目（老项目升级时已补齐，迁移 052）：只启用协调和审阅
     const access = this.db.get<{ access: string }>(SQL.access, role)?.access;
-    return { workspaceId, role, enabled: true, isolation: access === 'worktree_write' ? 'worktree' : 'readonly', approval: 'worktree_auto', version: 0 };
+    const isolation = access === 'worktree_write' ? 'worktree' : 'readonly';
+    return { workspaceId, role, enabled: DEFAULT_PROJECT_ROLES.includes(role), isolation, approval: 'worktree_auto', version: 0, source: 'default', sourceTaskId: null, sourceAt: null };
   }
 
   roles(workspaceId: string): ProjectRoleSetting[] {
@@ -90,10 +99,29 @@ export class ProjectSettingsRepository implements ProjectSettingsStorePort {
     return this.db.transaction(() => {
       const current = this.role(workspaceId, role);
       if (current.version !== expectedVersion) throw new CodedError('conflict', '项目设置已被修改，请刷新');
-      const next = { ...current, ...patch };
-      const changed = this.db.run(SQL.upsertRole, workspaceId, role, next.enabled ? 1 : 0, next.isolation, next.approval, expectedVersion, this.clock.iso());
-      if (changed === 0) throw new CodedError('conflict', '项目设置已被修改，请刷新');
-      return { record: this.role(workspaceId, role), events: [this.events.append(workspaceId, { type: 'project.settings_changed', payload: { role } })] };
+      const toggled = patch.enabled !== undefined && patch.enabled !== current.enabled;
+      const next: ProjectRoleSetting = { ...current, ...patch, ...(toggled ? { source: 'manual', sourceTaskId: null, sourceAt: this.clock.iso() } : {}) };
+      return this.write(next, expectedVersion);
     });
+  }
+
+  enableForTask(workspaceId: string, role: string, taskId: string): Change<ProjectRoleSetting> | null {
+    return this.db.transaction(() => {
+      const current = this.role(workspaceId, role);
+      if (current.enabled) return null;
+      return this.write({ ...current, enabled: true, source: 'task', sourceTaskId: taskId, sourceAt: this.clock.iso() }, current.version);
+    });
+  }
+
+  activeSteps(workspaceId: string): Record<string, number> {
+    return Object.fromEntries(this.db.all<{ role: string; n: number }>(SQL.activeSteps, workspaceId).map((r) => [r.role, r.n]));
+  }
+
+  private write(next: ProjectRoleSetting, expectedVersion: number): Change<ProjectRoleSetting> {
+    const { workspaceId, role } = next;
+    const at = this.clock.iso();
+    const changed = this.db.run(SQL.upsertRole, workspaceId, role, next.enabled ? 1 : 0, next.isolation, next.approval, expectedVersion, at, next.source, next.sourceTaskId, next.sourceAt);
+    if (changed === 0) throw new CodedError('conflict', '项目设置已被修改，请刷新');
+    return { record: this.role(workspaceId, role), events: [this.events.append(workspaceId, { type: 'project.settings_changed', payload: { role } })] };
   }
 }

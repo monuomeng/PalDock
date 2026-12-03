@@ -599,6 +599,8 @@ describe('P3 外部消息进主会话', () => {
     const card = await cardTitled(/^计划马上开始 · 跑开发服务器/);
     expect(card.lines.join('\n')).toMatch(/简单计划，不用确认：\d+ 秒后自动开始；想马上开始点「现在开始」，不想做点「退回」。/);
     expect(card.buttons.map((b) => b.label)).toEqual(['现在开始', '退回']);
+    // 新项目还没有开发助手（AU-22）：卡片上写明确认后会加上；第一次加照常自动确认
+    expect(card.lines.join('\n')).toContain('确认后会加上：开发助手。');
 
     // 协调助手的通知：桌面马上标了已读，照样转到飞书
     const info = run.call('notify_user', { message: '脚本要写工作树外的 pids，被拒了，需要你决定' }) as { noticeId: number };
@@ -613,6 +615,22 @@ describe('P3 外部消息进主会话', () => {
     // 每条只发一次：之后的升级扫描不再重发
     await new Promise((r) => setTimeout(r, 150));
     expect(adapter.cards().filter((c) => c.title === `协调助手 · Q${info.noticeId}`)).toHaveLength(1);
+  });
+
+  it('你撤掉过的助手又被计划用到（AU-22）：飞书的计划卡写明、要你点确认，不自动开始；点了确认才加回来', async () => {
+    const ws = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setAutoPolicy(workspaceId, ws.version, { ...ws.autoPolicy, autoConfirmSimplePlans: true });
+    store.projectSettings.setRole(workspaceId, 'docs', store.projectSettings.role(workspaceId, 'docs').version, { enabled: true });
+    store.projectSettings.setRole(workspaceId, 'docs', store.projectSettings.role(workspaceId, 'docs').version, { enabled: false });
+    adapter.say('wang', '把 README 补一段');
+    const run = await coordRun(1);
+    run.call('propose_plan', { title: '补 README', goal: 'g', nodes: [{ key: 'a', role: 'docs', title: '补一段说明', goal: '补' }] });
+    const card = await cardTitled(/^计划待确认 · 补 README/);
+    expect(card.lines.join('\n')).toContain('确认后会加上：文档助手。文档助手是你撤掉过的，这份计划要你点确认，不会自动开始。');
+    expect(card.buttons.map((b) => b.label)).toEqual(['确认', '退回']);
+    expect(store.projectSettings.role(workspaceId, 'docs').enabled).toBe(false);
+    run.succeed('计划已提出');
+    await idle();
   });
 
   it('2026-12-02 飞书复测：节点被 PalDock 拒绝、交给你处理时，PalDock 自己问一次（原因和可选做法原样、带「回复这个问题」），协调助手那一轮不再另说', async () => {

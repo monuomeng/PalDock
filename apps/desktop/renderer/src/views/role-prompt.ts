@@ -1,6 +1,7 @@
 import type { AgentRole, RolePromptParts } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
+import { monthDay } from '../format.js';
 import { settingsLink } from '../router.js';
 
 const MAX = 2000;
@@ -10,7 +11,6 @@ const SECTIONS: { key: keyof RolePromptParts; label: string; placeholder: string
   { key: 'reporting', label: '汇报风格', placeholder: '例如：先说结果（做到了 / 没做到），再列改了哪些文件、怎么验证的。' },
 ];
 const fmt = (n: number) => n.toLocaleString('en-US');
-const day = (iso: string) => new Date(iso).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 
 /**
  * 项目页「编辑提示词」弹框（AU-21 稿 系统提示词 v1 f / g）：左边基础运行约定（这个助手那一段）和使用者档案只读，各带「去设置里看」；
@@ -88,7 +88,7 @@ export async function openRolePrompt(workspaceId: string, role: AgentRole, works
       'div',
       { class: 'role-prompt-head' },
       h('h2', { id: 'role-prompt-title' }, `${view.roleName}的提示词`),
-      h('span', { class: 'hint' }, [`${workspaceName} 项目`, view.prompt ? `第 ${view.prompt.version} 版 · ${day(view.prompt.updatedAt)} 改过` : '还没改过'].join(' · ')),
+      h('span', { class: 'hint' }, [`${workspaceName} 项目`, view.prompt ? `第 ${view.prompt.version} 版 · ${monthDay(view.prompt.updatedAt)} 改过` : '还没改过'].join(' · ')),
       h('button', { type: 'button', class: 'icon-close', 'aria-label': '关闭', onclick: close }, '×'),
     ),
     h(

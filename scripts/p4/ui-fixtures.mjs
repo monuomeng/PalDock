@@ -35,6 +35,7 @@ const plan = {
   actions: { confirm: false, reject: false, edit: false },
   confirmedRevision: 1,
   taskStatus: 'waiting_approval',
+  adds: [],
 };
 // 对话页右栏「这个对话的任务」：已完成、已取消（计划仍是「已确认」）、等你确认的计划各一条（2026-11-30 实测已取消的还显示「已确认」）
 const sidePlan = (taskId, title, planStatus, taskStatus, statuses, min) => ({
@@ -46,6 +47,7 @@ const sidePlan = (taskId, title, planStatus, taskStatus, statuses, min) => ({
   actions: { confirm: planStatus === 'proposed', reject: planStatus === 'proposed', edit: planStatus === 'proposed' },
   confirmedRevision: planStatus === 'proposed' ? null : 1,
   taskStatus,
+  adds: [],
 });
 // AU-00 开工预检：一次列多个问题，含一条很长的路径；四个选项（重新检查 / 照常开工 / 改用共享 / 退回）
 const preflightIssues = [
@@ -59,7 +61,8 @@ const sidePlans = [
   sidePlan('task-doc', '编写项目说明与游戏设计文档', 'confirmed', 'succeeded', ['succeeded', 'succeeded'], 300),
   sidePlan('task-game', '确定游戏方案和视觉设计', 'confirmed', 'cancelled', ['succeeded', 'cancelled', 'cancelled', 'cancelled', 'cancelled'], 240),
   sidePlan('task-slug', '安装 lodash 并实现 slugify 和单测', 'confirmed', 'cancelled', ['cancelled', 'cancelled'], 200),
-  { ...sidePlan('task-new', '补贪吃蛇的说明截图', 'proposed', 'draft', [null, null], 2), preflight: preflight('p-task-new'), canShare: true, sharedOverride: false },
+  // AU-22：这个项目还没有测试助手，确认后会加上
+  { ...sidePlan('task-new', '补贪吃蛇的说明截图', 'proposed', 'draft', [null, null], 2), preflight: preflight('p-task-new'), canShare: true, sharedOverride: false, adds: [{ role: 'tester', name: '测试助手', removedByYou: false }] },
 ];
 // P4-15 / P4-16：等你决定的审批（第一屏说明）和团队动态
 const launch = {
@@ -320,9 +323,18 @@ const DESCRIPTION = {
 };
 const profile = (role, displayName, executor) => ({ role, displayName, description: DESCRIPTION[role], promptVersion: 1, executor, model: null, fallbackExecutor: null, workspaceAccess: 'write', deliveryScope: [], maxRunMinutes: 30, maxConcurrency: 1, version: 1, updatedAt: at(600) });
 // 开发助手选过模型（render-checks：选过之后下拉里仍能看到全部模型）
-const profiles = [profile('coordinator', '协调助手', 'codex'), { ...profile('developer', '开发助手', 'claude'), model: 'opus' }, profile('tester', '测试助手', 'codex'), profile('reviewer', '审阅助手', 'codex')];
+const profiles = [profile('coordinator', '协调助手', 'codex'), { ...profile('developer', '开发助手', 'claude'), model: 'opus' }, profile('tester', '测试助手', 'codex'), profile('reviewer', '审阅助手', 'codex'), profile('docs', '文档助手', 'claude'), profile('researcher', '调研助手', 'codex')];
 const check = (isolation, warnings = [], problems = []) => ({ ok: problems.length === 0, isolation, problems, warnings });
-const checks = [check('read_only'), check('isolated', ['沙箱不拦网络访问，联网命令按命令文本审批']), check('isolated'), check('read_only')];
+const checks = [check('read_only'), check('isolated', ['沙箱不拦网络访问，联网命令按命令文本审批']), check('isolated'), check('read_only'), check('isolated'), check('read_only')];
+// AU-22 名单：协调、审阅默认就有；开发因为一个任务加的（还有步骤在跑，不能撤）；测试你手动加的；文档你撤掉了；调研还没加
+const ROSTER = {
+  coordinator: { enabled: true, source: 'default', lock: '一直在，不能撤' },
+  developer: { enabled: true, source: 'task', sourceTaskId: 'task1', sourceAt: at(60 * 24), title: '修复导出按钮在 Safari 上点了没反应、导出的文件名也乱码', lock: '有 2 个步骤在排队或在跑，做完才能撤' },
+  tester: { enabled: true, source: 'manual', sourceAt: at(60 * 30) },
+  reviewer: { enabled: true, source: 'default', lock: '判定完成要用，不能撤' },
+  docs: { enabled: false, source: 'manual', sourceAt: at(60 * 5) },
+  researcher: { enabled: false, source: 'default' },
+};
 const projectView = {
   workspace: { ...workspaces[0], autoPolicy: { skipReviewRoles: ['tester'] } },
   settings: { workspaceId: 'w1', mode: 'team', soloExecutor: null, soloIsolation: 'worktree', soloApproval: 'worktree_auto', soloReview: false, version: 1 },
@@ -330,7 +342,9 @@ const projectView = {
   grantRule: '助手只在当前项目里读写；需要批准时先由协调助手代批，推送、合并和项目外写入问你。',
   soloExecutor: 'codex',
   roles: profiles.map((p, i) => ({
-    profile: p, setting: { workspaceId: 'w1', role: p.role, enabled: true, isolation: p.role === 'reviewer' || p.role === 'coordinator' ? 'readonly' : 'worktree', approval: 'worktree_auto', version: 1 },
+    profile: p,
+    setting: { workspaceId: 'w1', role: p.role, enabled: ROSTER[p.role].enabled, isolation: ['reviewer', 'coordinator', 'researcher'].includes(p.role) ? 'readonly' : 'worktree', approval: 'worktree_auto', version: 1, source: ROSTER[p.role].source, sourceTaskId: ROSTER[p.role].sourceTaskId ?? null, sourceAt: ROSTER[p.role].sourceAt ?? null },
+    sourceTaskTitle: ROSTER[p.role].title ?? null, lockReason: ROSTER[p.role].lock ?? null,
     executor: p.executor, override: i === 1 ? 'claude' : null, model: null, skipReview: p.role === 'tester', promptEdited: p.role === 'developer', check: checks[i],
     gaps: p.executor === 'claude' ? ['不能按路径限制写入，只能事后核对交付范围'] : [],
   })),

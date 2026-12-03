@@ -16,6 +16,8 @@ import {
 } from '@paldock/contracts';
 import { accessOf, assertDirectConfirmed } from './project-policy.js';
 import { hasRolePrompt } from './prompts.js';
+import { lockReason } from './role-roster.js';
+import { roleName } from './task-service.js';
 import { checkCapability, deriveScope, enforcementGaps, projectGrantRule } from '@paldock/domain';
 
 export interface AgentServiceDeps {
@@ -77,6 +79,7 @@ export class AgentService {
     const overrides = new Map(store.agents.listOverrides(workspaceId).map((o) => [o.role, o]));
     const settings = store.projectSettings.get(workspaceId);
     const grant = store.grants.project(workspaceId);
+    const active = store.projectSettings.activeSteps(workspaceId);
     // 协调助手也在这张表里（执行器、模型、提示词）；启用、隔离那些更多设置界面上只列专业助手
     const roles = store.agents
       .listProfiles()
@@ -93,6 +96,8 @@ export class AgentService {
           skipReview: workspace.autoPolicy.skipReviewRoles.includes(profile.role),
           check: checkCapability(accessOf(setting.isolation), executor, discovered.get(executor)),
           promptEdited: hasRolePrompt(store.rolePrompts.get(workspaceId, profile.role)),
+          sourceTaskTitle: setting.sourceTaskId ? (store.tasks.getTask(setting.sourceTaskId)?.title ?? null) : null,
+          lockReason: lockReason(setting, active[profile.role] ?? 0),
           gaps: enforcementGaps(executor, process.platform, deriveScope(grant, { role: profile.role, workspaceMode: workspace.workspaceMode, cwd: '', projectRoot: '', verify: null })),
         };
       });
@@ -126,7 +131,11 @@ export class AgentService {
     const { store } = this.deps;
     if (!store.tasks.getWorkspace(workspaceId)) throw new CodedError('not_found', '项目不存在');
     if (role === 'coordinator') throw new CodedError('bad_request', '协调助手在团队模式下总是启用；单人设置在工作模式里改');
-    assertDirectConfirmed(patch.isolation, store.projectSettings.role(workspaceId, role).isolation, confirmDirect);
+    const current = store.projectSettings.role(workspaceId, role);
+    // 撤掉前核对（AU-22）：审阅助手一直在；还有步骤排队或在跑的做完才能撤
+    const locked = patch.enabled === false && lockReason(current, store.projectSettings.activeSteps(workspaceId)[role] ?? 0);
+    if (locked) throw new CodedError('conflict', `${roleName(store, role)}${locked}`);
+    assertDirectConfirmed(patch.isolation, current.isolation, confirmDirect);
     this.deps.publish(store.projectSettings.setRole(workspaceId, role, expectedVersion, patch).events);
   }
 }

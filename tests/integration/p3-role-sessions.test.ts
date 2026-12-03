@@ -553,10 +553,16 @@ describe('项目级助手设置（2026-11-26 已定）', () => {
   const pending = () => store.db.all<{ kind: string; risk_level: string }>(`SELECT kind, risk_level FROM approvals WHERE status = 'pending'`);
   const auto = () => store.db.all<{ result: string }>(`SELECT result FROM audit_log WHERE action = 'approval.auto' ORDER BY id`).map((r) => r.result);
 
-  it('项目里没启用的角色不能派单', async () => {
+  it('你撤掉的角色计划又用到（AU-22 改了 2026-11-26 的「不能派单」）：提计划不拦，确认时加回来、来源记这个任务，照常派单', async () => {
     await setup();
+    setRole('tester', { enabled: true });
     setRole('tester', { enabled: false });
-    await expect(runPlan([{ key: 't', role: 'tester' }, { key: 'd', role: 'developer' }])).rejects.toThrow(/没有启用这些角色：测试助手/);
+    await runPlan([{ key: 't', role: 'tester' }, { key: 'd', role: 'developer' }]);
+    const t = await started('t');
+    expect(store.projectSettings.role(workspaceId, 'tester')).toMatchObject({ enabled: true, source: 'task', sourceTaskId: store.tasks.getSubtask(store.runs.getRun(t.request.runId)!.subtaskId)!.taskId });
+    t.succeed();
+    (await started('d')).succeed();
+    await idle();
   });
 
   it('直接在项目目录里改：工作目录是项目根目录，不建 worktree、不动你的暂存区；同一时刻只有一个写入者；交付按新改动核对，不提交', async () => {

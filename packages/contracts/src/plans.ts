@@ -228,6 +228,13 @@ export interface PlanPreflightRecord {
   checkedAt: string;
 }
 
+/** 确认计划时会加上的一个助手（AU-22）。removedByYou：你撤掉过它，这份计划不自动确认。 */
+export interface RoleAddition {
+  role: string;
+  name: string;
+  removedByYou: boolean;
+}
+
 export interface PlanDetail {
   plan: PlanRecord;
   nodes: PlanNodeView[];
@@ -241,6 +248,8 @@ export interface PlanDetail {
   timeline?: { entries: TimelineEntry[]; states: TimelineNodeState[] };
   /** 任务群成员和各自现在的状态（AU-04）；和团队动态一起有。 */
   members?: TaskMemberView[];
+  /** 确认这份计划时会加上的助手（AU-22，这个项目还没启用的）；只在等确认时有。 */
+  adds: RoleAddition[];
   /** edit：计划还在等确认时可以改执行器、检查命令或删节点。 */
   actions: { confirm: boolean; reject: boolean; edit: boolean };
   /** 当前在执行的那一版（这一版是运行中提出的新一版时才和 plan 不同）。 */

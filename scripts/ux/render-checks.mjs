@@ -11,7 +11,7 @@
 // 用法：pnpm build 之后 `node scripts/ux/render-checks.mjs`；有失败时退出码 1。
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
 import { createRequire } from 'node:module';
-import { bigFixtures, previewServer, rolePromptFilled } from '../p4/ui-fixtures.mjs';
+import { at, bigFixtures, previewServer, rolePromptFilled } from '../p4/ui-fixtures.mjs';
 
 const server = previewServer();
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -527,6 +527,7 @@ const lightPlan = async (patch) => {
       const next = { ...p, preflight: p.preflight && { ...p.preflight, status: 'clear', issues: [] } };
       if (patch.checks) next.nodes = next.nodes.map((n, i) => ({ ...n, node: { ...n.node, checkCommand: i === 0 ? { executable: 'pnpm', args: ['test', '--', 'snake'] } : null } }));
       if (patch.running) next.confirmedRevision = 1, next.plan = { ...next.plan, revision: 2 };
+      if (patch.removed) next.adds = next.adds.map((a) => ({ ...a, removedByYou: true }));
       return next;
     });
     f['chat.get'] = c;
@@ -544,6 +545,8 @@ const lightPlan = async (patch) => {
       checkText: card.querySelector('[data-e2e="plan-checks"]')?.textContent ?? '',
       textarea: !!card.querySelector('textarea'),
       link: card.querySelector('.plan-edit-link')?.textContent,
+      adds: card.querySelector('[data-e2e="plan-adds"]')?.textContent ?? null,
+      addsWarn: !!card.querySelector('[data-e2e="plan-adds"].warning'),
     };
   });
 };
@@ -553,6 +556,9 @@ check(
   simple.head.includes('等你确认') && simple.head.includes('计划第 1 版 · 2 步') && simple.head.includes('补贪吃蛇的说明截图') && simple.steps.length === 2 && simple.steps[0].startsWith('开发助手') && simple.steps[1].endsWith('要等第 1 步') && simple.perStepCards === 0 && simple.checks === null && !simple.textarea && simple.buttons.join() === '确认，开工,改一下,不做了' && simple.link === '在任务页修改',
   JSON.stringify(simple),
 );
+check('计划用到项目里还没有的助手（AU-22）：卡上写「确认后会加上」，第一次加的不标提醒色', simple.adds === '确认后会加上：测试助手。' && !simple.addsWarn, JSON.stringify(simple));
+const readd = await lightPlan({ removed: 1 });
+check('你撤掉过的助手又被用到（AU-22）：卡上写明要你点确认、不会自动开始，标提醒色', readd.adds === '确认后会加上：测试助手。测试助手是你撤掉过的，这份计划要你点确认，不会自动开始。' && readd.addsWarn, JSON.stringify(readd));
 const withChecks = await lightPlan({ checks: 1 });
 check('有检查命令：卡上写「确认计划也就确认了这 N 条检查命令」，展开看得到命令原文', withChecks.checks === '确认计划也就确认了这 1 条检查命令（以你的账户权限运行、可以联网）' && withChecks.checkText.includes('pnpm test -- snake'), JSON.stringify(withChecks));
 // 改一下：点了才出意见框，发出去就是退回（带意见）；不做了：再确认一次才取消任务
@@ -858,6 +864,40 @@ check(
   JSON.stringify({ scoped, unscoped }),
 );
 
+// ---- AU-22 按项目的助手名单：名字下面写怎么来的；更多设置里不能撤的勾选框点不了、写原因 ----
+await page.setViewportSize({ width: 1440, height: 900 });
+await goShown('#/project?ws=w1');
+await page.click('.proj-more summary');
+const roster = await page.evaluate(() => ({
+  sources: [...document.querySelectorAll('[data-e2e="proj-role"]')].map((tr) => `${tr.querySelector('strong').textContent}:${tr.querySelector('[data-e2e="role-source"]').textContent}`),
+  more: [...document.querySelectorAll('.proj-more tbody tr')].map((tr) => ({
+    name: tr.children[1].textContent,
+    disabled: tr.querySelector('input[type="checkbox"]').disabled,
+    lock: tr.querySelector('[data-e2e="role-lock"]')?.textContent ?? null,
+    lockInWide: !tr.querySelector('[data-e2e="role-lock"]') || !!tr.querySelector('td.grow [data-e2e="role-lock"]'),
+  })),
+  // 来源写在宽的「负责」列，角色名一行不折
+  sourceInWide: [...document.querySelectorAll('[data-e2e="role-source"]')].every((el) => el.closest('td.grow')),
+  nameOneLine: [...document.querySelectorAll('[data-e2e="proj-role"] strong')].every((el) => el.getClientRects().length === 1 && el.getBoundingClientRect().height < 30),
+  overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+}));
+const day = (min) => new Date(at(min)).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
+check(
+  '助手名单（AU-22）：每个助手名字下写怎么来的（默认、因为哪个任务、手动加、撤掉了、还没加）；更多设置里协调助手不列，审阅和还有步骤在跑的勾选框点不了、写明原因；来源和原因写在宽列里，角色名一行',
+  roster.sources.join('|') ===
+    ['协调助手:新建项目时默认加的', `开发助手:因为「修复导出按钮在 Safari 上点了没反应、导…」加的 · ${day(60 * 24)}`, `测试助手:你手动加的 · ${day(60 * 30)}`, '审阅助手:新建项目时默认加的', `文档助手:你撤掉了 · ${day(60 * 5)}；计划再用到时要你点确认`, '调研助手:还没加：计划用到时，你确认计划就会加上'].join('|') &&
+    JSON.stringify(roster.more) ===
+      JSON.stringify([
+        { name: '开发助手', disabled: true, lock: '启用：有 2 个步骤在排队或在跑，做完才能撤', lockInWide: true },
+        { name: '测试助手', disabled: false, lock: null, lockInWide: true },
+        { name: '审阅助手', disabled: true, lock: '启用：判定完成要用，不能撤', lockInWide: true },
+        { name: '文档助手', disabled: false, lock: null, lockInWide: true },
+        { name: '调研助手', disabled: false, lock: null, lockInWide: true },
+      ]) &&
+    roster.sourceInWide && roster.nameOneLine && roster.overflow <= 0,
+  JSON.stringify(roster),
+);
+
 // ---- AU-21 项目页「编辑提示词」（稿 系统提示词 v1 f / g）----
 await page.setViewportSize({ width: 1440, height: 900 });
 await goShown('#/project?ws=w1');
@@ -914,7 +954,7 @@ await page.click('[data-e2e="role-prompt-to-settings"]');
 const rpStay = await page.evaluate(() => ({ asked: window.__asked, open: !!document.querySelector('dialog[data-e2e="role-prompt"][open]'), hash: location.hash, value: document.querySelector('[data-e2e="role-prompt-input"][data-key="habits"]').value, secret: document.querySelector('[data-e2e="role-prompt-secret"]')?.textContent, shared: !!document.querySelector('[data-e2e="role-prompt-shared"]') }));
 await page.evaluate(() => (window.__answer = true));
 await page.click('[data-e2e="role-prompt-to-settings"]');
-await page.waitForFunction(() => location.hash === '#/settings/prompts', null, { timeout: 2000 }).catch(() => {});
+await page.waitForFunction(() => location.hash === '#/settings/prompts' && !document.querySelector('dialog[data-e2e="role-prompt"]'), null, { timeout: 2000 }).catch(() => {});
 const rpLeft = await page.evaluate(() => ({ asked: window.__asked, gone: !document.querySelector('dialog[data-e2e="role-prompt"]'), hash: location.hash }));
 await goShown('#/project?ws=w1');
 await page.evaluate(() => (window.paldock.__f['rolePrompt.get'] = { ...window.paldock.__f['rolePrompt.get'], role: 'coordinator', roleName: '单人助手' }));

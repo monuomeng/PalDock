@@ -3,7 +3,7 @@ import { call } from '../api.js';
 import { h } from '../dom.js';
 import { streamTime, time } from '../format.js';
 import { taskLink } from '../router.js';
-import { orderByDeps, type Act } from './plan-view.js';
+import { addsNote, orderByDeps, type Act } from './plan-view.js';
 
 /** 点了「改一下」、还没发出去的计划：意见框开着，写了一半的字留着（事件重绘不丢）。 */
 const editing = new Map<string, string>();
@@ -65,6 +65,7 @@ export function chatPlanCard(detail: PlanDetail, title: string, act: Act): HTMLE
     ),
     running !== null ? h('p', { class: 'hint' }, `正在执行的是第 ${running} 版。换成这一版后，没变的步骤沿用原结论，改了的步骤重新执行，删掉的步骤取消。`) : null,
     steps,
+    addsNote(detail.adds),
     safety,
     auto,
     decideRow(detail, running, act),

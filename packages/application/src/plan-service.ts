@@ -6,6 +6,7 @@ import type { IntegrationService } from './integration.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { settleTask } from './transitions.js';
 import { recordPlanRequirement } from './requirements.js';
+import { addRolesForTask, rolesToAdd } from './role-roster.js';
 
 export interface PlanServiceDeps {
   store: StorePort;
@@ -82,14 +83,6 @@ export class PlanService {
     );
   }
 
-  /** 项目里没启用的角色不能派单（2026-11-26 已定，项目级助手设置）；提出和确认时都查。 */
-  private assertEnabled(workspaceId: string, nodes: readonly { key: string; role: string }[]): void {
-    const disabled = nodes.filter((n) => !this.deps.store.projectSettings.role(workspaceId, n.role).enabled);
-    if (disabled.length === 0) return;
-    const names = [...new Set(disabled.map((n) => this.deps.store.agents.listProfiles().find((p) => p.role === n.role)?.displayName ?? n.role))];
-    throw new CodedError('bad_request', `这个项目没有启用这些角色：${names.join('、')}（节点 ${disabled.map((n) => n.key).join('、')}）。请换成已启用的角色，或请用户在「项目 → 助手」里启用`);
-  }
-
   /**
    * 协调助手这次 Run 所在的项目里提出计划；带 taskId 时给那个草稿任务提新一版。
    * 提出后马上做开工预检（AU-00）：查完没问题才排自动确认；有问题时计划卡片上列出来等你选。
@@ -106,8 +99,8 @@ export class PlanService {
     const target = args.taskId ? store.tasks.getTask(args.taskId) : undefined;
     // 叫停的任务（P4-21）不能再出新版计划：停止中协调助手那一轮还在跑也一样
     if (target?.stopRequestedAt) throw new CodedError('conflict', '这个任务已经叫停，不能再提新版计划；要接着做请提一个新任务');
+    // 没启用的角色不拦（AU-22）：计划卡片上列出「确认后会加上」，你确认时宿主加上
     validatePlan(args.nodes, this.specialistRoles());
-    this.assertEnabled(task.workspaceId, args.nodes);
     this.assertSameWorkspace(target ?? { workspaceId: task.workspaceId, workspaceMode: null }, args.nodes.map((n) => ({ ...n, dependsOn: n.dependsOn ?? [] })));
     const { record, events } = store.plans.propose({
       workspaceId: task.workspaceId,
@@ -171,7 +164,10 @@ export class PlanService {
     const task = store.tasks.getTask(plan.taskId);
     const workspace = task && store.tasks.getWorkspace(task.workspaceId);
     if (blocking(store.plans.preflight(plan.id))) return false;
-    return !!workspace && workspace.autoPolicy.autoConfirmSimplePlans && plan.status === 'proposed' && isSimplePlan(store.plans.nodes(plan.id), task!.status === 'draft');
+    const nodes = store.plans.nodes(plan.id);
+    // 你撤掉过的助手要加回来（AU-22）：要你点确认，不自动开始
+    const readds = task ? rolesToAdd(store, task.workspaceId, nodes.map((n) => n.role)).some((a) => a.removedByYou) : false;
+    return !!workspace && workspace.autoPolicy.autoConfirmSimplePlans && plan.status === 'proposed' && !readds && isSimplePlan(nodes, task!.status === 'draft');
   }
 
   private arm(planId: string, at: number): void {
@@ -231,7 +227,6 @@ export class PlanService {
     validatePlan(store.plans.nodes(planId), this.specialistRoles());
     const task = store.tasks.getTask(plan.taskId)!;
     if (task.stopRequestedAt) throw new CodedError('conflict', '这个任务已经叫停，计划不能再确认');
-    this.assertEnabled(task.workspaceId, store.plans.nodes(planId));
     const preflight = await this.preflightGate(plan, task, choice);
     const shared = (choice ?? preflight?.choice) === 'shared';
     // 选了「这个任务改用共享当前分支」：按确认后的方式核对和建分支（方式由确认写进任务）
@@ -240,7 +235,12 @@ export class PlanService {
     // 共享当前工作区：大家都在项目目录里，不建任务集成分支、不合并
     const current = modeOf(store, effective) === 'current';
     if (this.deps.integration && task.status === 'draft' && !current) await this.deps.integration.ensureBranch(task);
-    const { record, events } = store.plans.confirm(planId, expectedVersion, note?.trim() || null, via, choice);
+    // 计划里用到还没启用的助手：和确认在同一个事务里加上，记下因为这个任务（AU-22）
+    const { record, events } = store.transaction(() => {
+      const added = addRolesForTask(store, task.workspaceId, task.id, store.plans.nodes(planId).map((n) => n.role));
+      const confirmed = store.plans.confirm(planId, expectedVersion, note?.trim() || null, via, choice);
+      return { record: confirmed.record, events: [...added, ...confirmed.events] };
+    });
     // 第一次确认时记下你的原话（含这次确认写的意见），之后审阅和测试按它验收（AU-00）
     recordPlanRequirement(store, task);
     this.deps.publish(events);

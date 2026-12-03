@@ -1,4 +1,4 @@
-import type { AgentRole, ApprovalStatus, AttentionKind, CheckStatus, Executor, FocusView, GateStage, PlanStatus, PreflightProblem, RiskLevel, RunBinding, RunStatus, SubtaskRecord, SubtaskStatus, TaskRecord } from '@paldock/contracts';
+import type { AgentRole, ApprovalStatus, AttentionKind, CheckStatus, Executor, FocusView, GateStage, PlanStatus, PreflightProblem, ProjectRoleSetting, RiskLevel, RunBinding, RunStatus, SubtaskRecord, SubtaskStatus, TaskRecord } from '@paldock/contracts';
 import { waitingText } from './shared-waiting-text.js';
 
 /** 状态与类别的中文名。颜色不是唯一提示：界面上同时显示文字。 */
@@ -190,3 +190,15 @@ export const ROLE_DUTY: Record<AgentRole, string> = {
   docs: '写说明和变更记录',
   researcher: '只读查代码和资料，给出结论',
 };
+
+/** 月/日，例如 12/3。 */
+export const monthDay = (iso: string) => new Date(iso).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
+
+/** 项目页助手表名字下面的一行（AU-22）：这个助手是怎么到这个项目里的；没启用的写计划再用到时会怎样。 */
+export function roleSourceText({ enabled, source, sourceAt }: Pick<ProjectRoleSetting, 'enabled' | 'source' | 'sourceAt'>, taskTitle: string | null): string {
+  const at = sourceAt ? ` · ${monthDay(sourceAt)}` : '';
+  if (!enabled) return source === 'default' ? '还没加：计划用到时，你确认计划就会加上' : `你撤掉了${source === 'manual' ? at : ''}；计划再用到时要你点确认`;
+  if (source === 'task') return taskTitle ? `因为「${clip(taskTitle, 24)}」加的${at}` : `因为一个已删除的任务加的${at}`;
+  return { default: '新建项目时默认加的', original: '升级前就有', manual: `你手动加的${at}` }[source];
+}
+
