@@ -10,9 +10,11 @@ const root = resolve(fileURLToPath(import.meta.url), '../../../apps/desktop/stat
 const now = Date.parse('2026-11-26T10:20:00Z');
 export const at = (min) => new Date(now - min * 60_000).toISOString();
 
-const ws = (id, name, rootPath = `D:\\${name}`) => ({ id, name, rootPath, remoteApprovalLevel: 'L1', prepareCommand: null, autoPolicy: {}, workspaceMode: 'current', pausedReason: null, resumedAt: null, version: 1 });
+const ws = (id, name, rootPath = `D:\\${name}`, kind = 'project') => ({ id, name, rootPath, kind, remoteApprovalLevel: 'L1', prepareCommand: null, autoPolicy: {}, workspaceMode: 'current', pausedReason: null, resumedAt: null, version: 1 });
 // 第一个项目用一条较长的路径：核对项目页下拉框旁的路径会不会溢出
-const workspaces = [ws('w1', 'PalDock', 'D:\\projects\\demo\\demo01\\packages\\desktop-shell'), ws('w2', '博客')];
+// 个人空间（AU-16）：内置，老用户升级时排在最后加的位置
+const personal = ws('wp', '个人空间', 'D:\\PalDockData\\personal', 'personal');
+const workspaces = [ws('w1', 'PalDock', 'D:\\projects\\demo\\demo01\\packages\\desktop-shell'), ws('w2', '博客'), personal];
 const session = (sessionId, workspaceId, title, min, extra = {}) => ({ sessionId, taskId: `t-${sessionId}`, subtaskId: `st-${sessionId}`, workspaceId, title, createdAt: at(min), lane: 'chat', pinnedAt: null, archivedAt: null, titleSource: 'user', ...extra });
 const sessions = [session('s1', 'w1', 'P4 开发', 30), session('s2', 'w1', '路线图整理', 90), session('s3', 'w1', '飞书 · 单聊', 200), session('s4', 'w2', '文章排版', 1500)];
 // 会话管理（2026-11-30）：默认会话、置顶的、归档的、以前给飞书单独建的
@@ -589,4 +591,20 @@ export function previewServer(data = fixtures) {
     }
   }).listen(0);
   return { url: `http://127.0.0.1:${server.address().port}/`, close: () => server.close() };
+}
+
+/**
+ * 一个项目都没有（AU-16）：只有个人空间，对话页落在个人空间的对话里（空的），桌宠也落在这里。
+ */
+export function noProjectFixtures() {
+  const f = structuredClone(fixtures);
+  const space = { ...session('sp', 'wp', '新对话', 1), titleSource: 'default' };
+  f['workspace.list'] = [personal];
+  f['workspace.stats'] = [{ workspaceId: 'wp', tasks: 0, active: 0, conversations: 1 }];
+  f['chat.sessions'] = [space];
+  f['chat.get'] = { session: space, messages: [], notices: [], wakes: [], summary: null, cleanups: [], plans: [], gitOps: [], questions: [] };
+  f['chat.overview'] = [{ session: space, workspaceName: '个人空间', waiting: false, unread: 0, last: null }];
+  f['attention.list'] = [];
+  f['task.list'] = [];
+  return f;
 }

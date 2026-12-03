@@ -44,7 +44,13 @@ const SECTIONS = [
   ['mcp', '外部 MCP'],
   ['resident', '常驻进程'],
 ] as const;
-type SectionId = (typeof SECTIONS)[number][0];
+/** 个人空间页的几块。 */
+const PERSONAL_SECTIONS = [
+  ['about', '这里能做什么'],
+  ['assistants', '助手'],
+  ['status', '现况'],
+] as const;
+type SectionId = (typeof SECTIONS)[number][0] | (typeof PERSONAL_SECTIONS)[number][0];
 
 /** 目录一行右边的数字：任务几个，有事等你写「等你 N」，否则有没结束的写「进行中 N」。 */
 function dirBadges(stats: WorkspaceStats | undefined, wait: number): HTMLElement {
@@ -66,17 +72,20 @@ function dirBadges(stats: WorkspaceStats | undefined, wait: number): HTMLElement
 export async function projectView(workspaceId: string | undefined, rerender: () => void): Promise<HTMLElement> {
   const [workspaces, stats, items] = await Promise.all([call('workspace.list', {}), call('workspace.stats', {}), call('attention.list', {}).catch(() => [])]);
   const error = h('p', { class: 'error', role: 'alert' });
-  const workspace = workspaces.find((w) => w.id === workspaceId) ?? workspaces[0];
+  // 个人空间（AU-16）排在目录第一行；没指定时落在第一个代码项目，一个项目都没有时落在个人空间
+  const projects = workspaces.filter((w) => w.kind === 'project');
+  const ordered = [...workspaces.filter((w) => w.kind === 'personal'), ...projects];
+  const workspace = workspaces.find((w) => w.id === workspaceId) ?? projects[0] ?? ordered[0];
   // 等你几件和待我处理目录同一个算法（同一组审批算一件、通知不算）
   const cards = grouped(items);
   const waitOf = (id: string) => countCards(cards.filter(([i]) => i.workspaceId === id)).wait;
   const statOf = new Map(stats.map((x) => [x.workspaceId, x]));
   const dir = projectDir(
     null,
-    workspaces.map((w) => workspaceRow(w, projectLink(w.id), dirBadges(statOf.get(w.id), waitOf(w.id)))),
+    ordered.map((w) => workspaceRow(w, projectLink(w.id), dirBadges(statOf.get(w.id), waitOf(w.id)))),
     workspace?.id ?? null,
     rerender,
-    workspaces.length === 0,
+    projects.length === 0,
   );
   if (!workspace) {
     return h(
@@ -91,27 +100,17 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     );
   }
   const models = modelLists();
+  if (workspace.kind === 'personal') return h('div', { class: 'att-page proj-page' }, dir, await personalMain(workspace, projects.length > 0, models, error, rerender));
   const [view, cleanups, processes] = await Promise.all([
     call('project.assistants', { workspaceId: workspace.id }),
     call('cleanup.list', { workspaceId: workspace.id }).catch(() => []),
     call('process.list', { workspaceId: workspace.id }).catch(() => []),
   ]);
-  const act: Act = (run) => async () => {
-    error.textContent = '';
-    try {
-      await run();
-      rerender();
-    } catch (e) {
-      error.textContent = (e as Error).message;
-      rerender();
-    }
-  };
-  const block = (id: SectionId, title: string, hint: string | null, ...body: (HTMLElement | null)[]) =>
-    h('section', { class: 's-card proj-sec', id: `proj-${id}`, 'aria-labelledby': `proj-${id}-title` }, h('div', { class: 'proj-sec-head' }, h('h3', { id: `proj-${id}-title` }, title), hint ? h('span', { class: 'hint' }, hint) : null), ...body);
+  const act = actWith(error, rerender);
   const main = h(
     'section',
     { class: 'proj-main', 'aria-labelledby': 'project-title' },
-    jumpBar(workspace),
+    jumpBar(workspace, SECTIONS),
     error,
     pausedBanner(view.workspace, act),
     block('assistants', assistantsHead(view), '这个项目里有哪些助手、各用哪个执行器和模型；没单独设置的跟全局走', assistantsTable(view, act), models, view.settings.mode === 'team' ? rolesSection(view, act) : null),
@@ -124,8 +123,52 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
   return h('div', { class: 'att-page proj-page' }, dir, main);
 }
 
+/** 执行一个修改，失败时把原因写在页面上；成功失败都重绘。 */
+const actWith =
+  (error: HTMLElement, rerender: () => void): Act =>
+  (run) =>
+  async () => {
+    error.textContent = '';
+    try {
+      await run();
+      rerender();
+    } catch (e) {
+      error.textContent = (e as Error).message;
+      rerender();
+    }
+  };
+
+/** 右边的一块：标题、一句说明、内容；id 也是快捷跳转的锚点。 */
+const block = (id: SectionId, title: string, hint: string | null, ...body: (HTMLElement | null)[]) =>
+  h('section', { class: 's-card proj-sec', id: `proj-${id}`, 'aria-labelledby': `proj-${id}-title` }, h('div', { class: 'proj-sec-head' }, h('h3', { id: `proj-${id}-title` }, title), hint ? h('span', { class: 'hint' }, hint) : null), ...body);
+
+/**
+ * 个人空间（AU-16）：只列用得上的设置。只有协调助手（能改执行器、模型、提示词），没有授权、工作方式、准备命令、工作树、外部 MCP、常驻进程；
+ * 上面写清这里能做什么、改代码去哪。
+ */
+async function personalMain(workspace: WorkspaceRecord, hasProjects: boolean, models: HTMLElement, error: HTMLElement, rerender: () => void): Promise<HTMLElement> {
+  const view = await call('project.assistants', { workspaceId: workspace.id });
+  const coordinatorOnly = { ...view, roles: view.roles.filter((r) => r.profile.role === 'coordinator') };
+  const act = actWith(error, rerender);
+  return h(
+    'section',
+    { class: 'proj-main', 'aria-labelledby': 'project-title' },
+    jumpBar(workspace, PERSONAL_SECTIONS),
+    error,
+    block(
+      'about',
+      '这里能做什么',
+      null,
+      h('p', { 'data-e2e': 'personal-about' }, '陪你说话、回答问题、查东西。助手在这个文件夹里只能读，不改文件、不派开发和测试、不提计划、不起进程；记事和提醒是后面的版本才有的。'),
+      h('p', { class: 'hint' }, hasProjects ? '要让助手改代码，到对应项目的对话里说。' : '要让助手改代码，先在左边的项目目录里添加一个项目。'),
+    ),
+    block('assistants', '助手 1', '个人空间只有协调助手；可以改它用哪个执行器和模型', assistantsTable(coordinatorOnly, act, true), models),
+    block('status', '现况', '点了去对话', h('div', { class: 'stat-links' }, h('a', { class: 'stat-link', href: chatLink({ workspaceId: workspace.id }), 'data-e2e': 'proj-stat' }, '对话 ›'))),
+  );
+}
+
 /** 顶上一条：项目名和路径，后面是本页各块的快捷跳转（不改地址，地址是页面路由）。 */
-function jumpBar(workspace: WorkspaceRecord): HTMLElement {
+function jumpBar(workspace: WorkspaceRecord, sections: readonly (readonly [SectionId, string])[]): HTMLElement {
   const jump = (id: SectionId) => () => {
     const target = document.getElementById(`proj-${id}`);
     if (!target) return;
@@ -138,7 +181,7 @@ function jumpBar(workspace: WorkspaceRecord): HTMLElement {
     'header',
     { class: 'proj-jump' },
     h('div', { class: 'proj-id' }, h('h2', { id: 'project-title' }, workspace.name), h('span', { class: 'dir-path' }, workspace.rootPath)),
-    h('nav', { class: 'chips', 'aria-label': '跳到本页的一块' }, ...SECTIONS.map(([id, label]) => h('button', { type: 'button', class: 'chip', 'data-e2e': 'proj-jump', 'data-target': id, onclick: jump(id) }, label))),
+    h('nav', { class: 'chips', 'aria-label': '跳到本页的一块' }, ...sections.map(([id, label]) => h('button', { type: 'button', class: 'chip', 'data-e2e': 'proj-jump', 'data-target': id, onclick: jump(id) }, label))),
   );
 }
 
@@ -179,7 +222,8 @@ const editPromptButton = (workspace: WorkspaceRecord, role: AgentRole, edited: b
   edited ? h('span', { class: 'tag quiet', 'data-e2e': 'role-prompt-edited' }, '已改') : null,
 ];
 
-function assistantsTable(view: ProjectAssistantsView, act: Act): HTMLElement {
+/** personal：个人空间（AU-16）里协调助手只陪你说话，「负责」照实写，不写怎么来的。 */
+function assistantsTable(view: ProjectAssistantsView, act: Act, personal = false): HTMLElement {
   const { workspace } = view;
   if (view.settings.mode === 'solo')
     return h('p', { class: 'hint' }, `单人模式：一个助手全权接管（${EXECUTOR_LABEL[view.soloExecutor]}），不拆计划。在下面「授权」的「团队还是单人」里改。`, ' ', ...editPromptButton(workspace, 'coordinator', !!view.roles.find((r) => r.profile.role === 'coordinator')?.promptEdited, act, '编辑单人助手的提示词'));
@@ -200,8 +244,8 @@ function assistantsTable(view: ProjectAssistantsView, act: Act): HTMLElement {
             h(
               'td',
               { class: 'grow' },
-              ROLE_DUTY[profile.role],
-              h('div', { class: 'hint', 'data-e2e': 'role-source' }, roleSourceText(setting, sourceTaskTitle)),
+              personal ? '和你说话、回答问题、查东西' : ROLE_DUTY[profile.role],
+              personal ? null : h('div', { class: 'hint', 'data-e2e': 'role-source' }, roleSourceText(setting, sourceTaskTitle)),
               override ? h('div', { class: 'hint' }, `本项目单独设置（全局是 ${EXECUTOR_LABEL[profile.executor]}）`) : null,
             ),
             h(

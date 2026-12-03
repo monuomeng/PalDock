@@ -191,7 +191,7 @@ export class McpGateway {
     if (this.deps.store.runs.getRun(caller.runId)?.purpose === 'kickoff' && !KICKOFF_ROUND_TOOLS.has(tool)) {
       throw new CodedError('bad_request', '这是开工会那一轮：只看计划、用 kickoff_questions 交问题，不要开始干活');
     }
-    // 个人空间只用来说话、记事、查东西（AU-16）：只有项目里才能做的事当场拒绝，指个去处
+    // 个人空间只用来说话、查东西（AU-16）：只有项目里才能做的事当场拒绝，指个去处
     if (PERSONAL_BLOCKED_TOOLS.has(tool) && this.inPersonalSpace(caller)) throw personalRefusal(this.deps.store);
     switch (tool) {
       case 'kickoff_questions':

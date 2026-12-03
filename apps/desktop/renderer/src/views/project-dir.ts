@@ -10,6 +10,8 @@ export interface DirRow {
   href: string;
   badges: HTMLElement | null;
   quiet?: boolean;
+  /** 个人空间（AU-16）：不算进项目个数；项目页排第一行，和下面的项目隔开（待我处理按有没有事排）。 */
+  personal?: boolean;
 }
 
 /** 点了「添加项目」、还没做完：添加的几种方式开着，新项目名字写了一半留着（事件重绘不丢）。 */
@@ -18,7 +20,7 @@ let adding: { name: string } | null = null;
 let created: string | null = null;
 
 /**
- * 项目目录（AU-18 待我处理、AU-19 项目页共用）：头上「项目目录 N」和「添加项目」，第一行「全部项目」（有的话），下面每个项目一行
+ * 项目目录（AU-18 待我处理、AU-19 项目页共用）：头上「项目目录 N」和「添加项目」，第一行「全部项目」（有的话），再是个人空间（有的话，AU-16），下面每个项目一行
  * （名字最多两行，路径一行、过长从左边省略）。选中的一行浮起来；顺序、标记由调用方给。
  * 「添加项目」点开是三种方式：已有的 git 仓库、普通文件夹（先列出初始化步骤，你确认后才做）、新建空项目（起个名字，选放在哪）。
  * openAdd：没有项目时一打开就把这几种方式摆出来。
@@ -64,7 +66,7 @@ export function projectDir(all: DirRow | null, rows: readonly DirRow[], selected
   const row = (r: DirRow) =>
     h(
       'a',
-      { class: `dir-row${r.quiet ? ' quiet' : ''}`, href: r.href, 'data-e2e': 'dir-row', 'data-ws': r.id ?? '', 'aria-current': r.id === selected ? 'page' : undefined, title: r.path ?? r.name },
+      { class: `dir-row${r.quiet ? ' quiet' : ''}${r.personal ? ' personal' : ''}`, href: r.href, 'data-e2e': 'dir-row', 'data-ws': r.id ?? '', 'aria-current': r.id === selected ? 'page' : undefined, title: r.path ?? r.name },
       h('span', { class: 'dir-name' }, r.name),
       r.path ? h('span', { class: 'dir-path' }, r.path) : null,
       r.badges,
@@ -76,15 +78,15 @@ export function projectDir(all: DirRow | null, rows: readonly DirRow[], selected
       'div',
       { class: 'dir-head' },
       h('h2', {}, '项目目录'),
-      h('span', { class: 'hint' }, String(rows.length)),
+      h('span', { class: 'hint' }, String(rows.filter((r) => !r.personal).length)),
       openAdd ? null : h('button', { type: 'button', class: 'dir-add', 'data-e2e': 'dir-add', 'aria-expanded': String(!!adding), onclick: () => ((adding = adding ? null : { name: '' }), (created = null), draw()) }, '＋ 添加项目'),
     ),
     error,
     created ? h('p', { class: 'hint dir-created', role: 'status', 'data-e2e': 'dir-created' }, '新项目建好了，在 ', h('code', {}, created)) : null,
     ways,
-    h('div', { class: 'dir-scroll' }, all ? row(all) : null, all ? h('hr', { class: 'dir-sep' }) : null, ...rows.map(row)),
+    h('div', { class: 'dir-scroll' }, all ? row(all) : null, all ? h('hr', { class: 'dir-sep' }) : null, ...rows.flatMap((r, i) => (r.personal && i === 0 && rows.length > 1 ? [row(r), h('hr', { class: 'dir-sep' })] : [row(r)]))),
   );
 }
 
 /** 按项目的目录行（路径用项目根目录）。 */
-export const workspaceRow = (w: WorkspaceRecord, href: string, badges: HTMLElement | null, quiet = false): DirRow => ({ id: w.id, name: w.name, path: w.rootPath, href, badges, quiet });
+export const workspaceRow = (w: WorkspaceRecord, href: string, badges: HTMLElement | null, quiet = false): DirRow => ({ id: w.id, name: w.name, path: w.rootPath, href, badges, quiet, personal: w.kind === 'personal' });

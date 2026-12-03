@@ -172,7 +172,7 @@ export class LocalService {
     try {
       const store = await openStore(dataRoot);
       // 个人空间（AU-16）：第一次启动就有，之后每次启动确认一遍
-      ensurePersonalSpace(store, dataRoot);
+      const personal = ensurePersonalSpace(store, dataRoot);
       // 启动时没有任何执行器连接：未结束的 Run 一律中断，由用户在「待我处理」里选择恢复、重新开始或放弃
       const recoveryReport = store.interruptActiveWork('服务重启');
       // 重启后只保留仍有效的任务授权：已结束任务的例外补一遍撤销
@@ -355,6 +355,8 @@ export class LocalService {
         interruptedRuns,
         runtime: Object.keys(runtimes).join(', '),
       });
+      // 一个代码项目都没有时先给个人空间备好对话：桌宠和渠道有地方说话（有项目的老用户不动，桌宠落点不变）
+      if (!store.tasks.listWorkspaces().some((w) => w.kind === 'project')) service.coordinator.sessions(personal.id);
       service.supervisor.start();
       void recovery.recover(recoveryReport).catch((error) => log(`recovery failed: ${(error as Error).message}`));
       service.channels.start();

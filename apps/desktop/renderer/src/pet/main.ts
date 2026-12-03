@@ -474,7 +474,7 @@ async function send(text: string): Promise<void> {
   }
   const sessionId = sessionSelect.value;
   const target = sessions.find((s) => s.session.sessionId === sessionId);
-  if (!target) return say('还没有可以发的会话，先在主窗口加一个项目。');
+  if (!target) return say('还没有可以发的对话，到主窗口的对话页开一个。');
   // 新的一句：这个会话上一轮的回复不再显示
   replies.delete(sessionId);
   if (!bubble.hidden) renderBubble();

@@ -479,9 +479,12 @@ start_service 的命令和检查命令按命令行分类：`cmd /c`、`powershel
   - 监督线程指出这条用例 fe4895e 也出过一次问题，按规矩查了：产品的间隔从「上一次任务事件唤醒记下的开始时间」（wakes.started_at，CoordinatorService.eventGate）起算；用例里的起点是第一次唤醒开始以后、测试自己再取的墙上时间，两者不是同一刻，50 毫秒余量只是碰运气。改成断言两次任务事件唤醒记录的开始时间之差不小于配置的 2 秒（量产品保证的东西，没有余量）。产品没改。
 - cd5950f（run 47128191487）：Windows 第 1 次通过；Mac 被取消（不是通过），照实记。
 
-## Mac CI 两次没跑起来（cd5950f、7fbedf4，第 1 次，不重跑）
+## Mac CI 五次没跑起来（cd5950f、7fbedf4、f7d8946、256ed31、072efb0，第 1 次，不重跑）
 
 - cd5950f（run 47128191487）和 7fbedf4（run 47135843708）：Windows 第 1 次通过；Mac 任务一步都没执行，15 分钟后被取消。注解：`The job was not acquired by Runner of type hosted even after multiple attempts`、`Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times`。是 GitHub 的 macOS 托管机器排不上，不是用例失败；照实记「Mac 被取消，没有结果」，不重跑。这两个提交在 Mac 上没有验证过，下一个提交的 CI 会在 Mac 上跑到包含它们的代码。
+- f7d8946（run 47149982152）：同样，Windows 第 1 次通过，Mac 没排上机器被取消（注解同上）。f7d8946 只改设备脚本和模拟执行器，Mac 上的结果看后面提交的 CI。
+- 256ed31（run 47151692863，个人空间第 1 个提交）：同样，Windows 第 1 次通过，Mac 没排上被取消。
+- 072efb0（run 47153238637，个人空间第 2 个提交）：同样。从 f7d8946 起连着三次 Mac 都没排上，Mac 上最近一次有结果的是 d6116a4（run 47148489139）；个人空间三个提交在 Mac 上都还没验证过。
 
 ## AU-14 第 5 个提交：只看得到进程名，执行器自己的进程靠进程关系排除（固有限制）
 

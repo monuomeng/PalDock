@@ -9,7 +9,7 @@
 // 整轮结束前再拍一张 e2e-end-of-run.png。
 // 页面元素只认 data-e2e / data-action / data-status 这类标记（见 apps/desktop/renderer/src），不认样式类名。
 // 覆盖：启动连接与隔离、表单建任务到完成、审批（允许 / 拒绝、待我处理、重载后还在）、服务被结束后自动重启并恢复任务、
-// 开工预检卡片出现并能选（AU-00）、未达成节点的显示（AU-00）、关掉再打开后数据还在。后续界面改动把自己的关键路径加进来。
+// 开工预检卡片出现并能选（AU-00）、未达成节点的显示（AU-00）、没有项目时落在个人空间（AU-16）、关掉再打开后数据还在。后续界面改动把自己的关键路径加进来。
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { alive, harness, lastWait, makeRepo, request, sleep, stopApp, waitFor } from './harness.mjs';
@@ -162,6 +162,16 @@ try {
     const mode = existsSync(sock) ? (statSync(sock).mode & 0o777).toString(8) : 'missing';
     await check('Unix 套接字权限为 600', mode === '600', `mode=${mode}`);
   }
+
+  // ---- 个人空间（AU-16）：全新数据目录第一次启动就有，还没有项目时对话页落在这里 ----
+  await page.evaluate(`location.hash = '#/chat'`);
+  await check(
+    '还没有项目时对话页落在个人空间，写明只聊天不改代码、给「添加项目」',
+    await waitFor(page.evaluate, `!!${q('[data-e2e="personal-note"] [data-e2e="chat-add-project"]')} && ${text('.chat-head .tag')} === '个人空间'`),
+    await page.evaluate(`location.hash + ' ' + (${q('.chat-head')}?.textContent ?? '')`),
+  );
+  await screenshot('personal');
+  await check('个人空间目录在数据目录下、不是 git 仓库', existsSync(join(dataRoot, 'personal')) && !existsSync(join(dataRoot, 'personal', '.git')));
 
   // ---- 表单建任务 → 执行 → 待命中 → 结束任务 ----
   await createViaForm('加一个文件');

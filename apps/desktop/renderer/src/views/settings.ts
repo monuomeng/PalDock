@@ -456,7 +456,8 @@ function petSection(desktop: DesktopView, act: Act): HTMLElement {
  */
 function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceRecord[], sessions: SessionOverview[], config: string | null, act: Act, rerender: () => void): HTMLElement {
   const name = h('input', { type: 'text', placeholder: '例如：Claude Desktop', 'aria-label': '令牌名称', maxlength: '100' });
-  const picks = workspaces.map((w) => ({ w, box: h('input', { type: 'checkbox', 'aria-label': `开放 ${w.name}` }) }));
+  // 外部客户端只开放代码项目，个人空间（AU-16）不列
+  const picks = workspaces.filter((w) => w.kind === 'project').map((w) => ({ w, box: h('input', { type: 'checkbox', 'aria-label': `开放 ${w.name}` }) }));
   // 只绑定一个会话（P4-06）：选了会话就只开放它，项目勾选不再起作用
   const bound = h(
     'select',
@@ -524,7 +525,7 @@ function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceR
       {},
       h('legend', {}, '生成新令牌'),
       h('label', {}, '名称 ', name),
-      workspaces.length === 0 ? h('p', { class: 'empty' }, '还没有项目。') : h('div', {}, ...picks.map(({ w, box }) => h('label', {}, box, ` ${w.name}`))),
+      picks.length === 0 ? h('p', { class: 'empty' }, '还没有项目。') : h('div', {}, ...picks.map(({ w, box }) => h('label', {}, box, ` ${w.name}`))),
       sessions.length > 0 ? h('label', {}, '或者只开放一个会话 ', bound) : null,
       h('button', { type: 'button', class: 'primary', onclick: () => void create() }, '生成'),
       result,

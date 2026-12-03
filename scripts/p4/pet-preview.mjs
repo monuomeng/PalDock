@@ -57,6 +57,12 @@ const STATES = {
     click: true,
     pose: 'waiting',
   },
+  // 一个项目都没有（AU-16）：会话下拉里只有个人空间的对话，发出去的话交给个人空间的协调助手
+  personal: {
+    sessions: [{ session: { sessionId: 'sp', title: '新对话' }, workspaceName: '个人空间', waiting: false, thinking: false, unread: 0, last: null }],
+    click: true,
+    pose: 'idle',
+  },
   expanded: {
     attention: [{ kind: 'approval', taskId: 't1', runId: 'r1', title: '读图' }],
     sessions: [{ session: { sessionId: 's1', title: 'P4 开发' }, workspaceName: 'PalDock', waiting: true, thinking: false, unread: 0, last: { body: '测试助手想读项目外的两张图做截图对比。', at: '2026-11-26T10:00:00Z' } }],

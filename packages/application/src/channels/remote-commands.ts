@@ -19,6 +19,7 @@ import type { HostedProcessService } from '../hosted-processes.js';
 import type { CoordinatorService } from '../coordinator.js';
 import type { PlanService } from '../plan-service.js';
 import { isStopIntent, type StopService } from '../stop-service.js';
+import { personalSpaceOf } from '../personal-space.js';
 import type { CreateTaskInput, TaskService } from '../task-service.js';
 import {
   clip,
@@ -44,7 +45,7 @@ import {
 } from './cards.js';
 import type { InboundOutcome } from './channel-hub.js';
 import type { InboundContext, InboundHandler } from './inbound-processor.js';
-import type { ReceiptService } from './receipts.js';
+import { personalWhere, type ReceiptService } from './receipts.js';
 
 export interface RemoteCommandsDeps {
   store: StorePort;
@@ -189,7 +190,9 @@ export class RemoteCommands implements InboundHandler {
 
   /** 普通消息交给协调助手（不认问题编号：明确回复在 text() 里先分出去了）。 */
   private toCoordinator(ctx: InboundContext, coordinator: CoordinatorService, text: string): InboundOutcome {
-    const workspace = this.defaultWorkspace(ctx.conversation);
+    // 单聊没有默认项目：交给个人空间的协调助手（AU-16），回执上写明在个人空间答复；群里照旧要先设项目，不把私人空间接到群里
+    const fallback = ctx.conversation.kind === 'group' ? undefined : personalSpaceOf(this.deps.store);
+    const workspace = this.defaultWorkspace(ctx.conversation) ?? fallback;
     if (!workspace) return this.say(ctx, this.noProjectCard(ctx));
     const sessionId = coordinator.externalSession(ctx.conversation, workspace.id);
     const summary = text;
@@ -200,7 +203,8 @@ export class RemoteCommands implements InboundHandler {
       this.deps.receipts.open(ctx.conversation, received.wakeId);
       return 'done';
     }
-    return this.say(ctx, notice('收到，已交给协调助手', `项目：${workspace.name}。它会在这里回复你；直接建任务请发 /new 内容。`));
+    const where = workspace.kind === 'personal' ? `${personalWhere({ name: workspace.name, hasProjects: this.projects().length > 0 }, false)}。它会在这里回复你。` : `项目：${workspace.name}。它会在这里回复你；直接建任务请发 /new 内容。`;
+    return this.say(ctx, notice('收到，已交给协调助手', where));
   }
 
   /** 当前任务的详情；任务已不存在时当作没有当前任务。 */

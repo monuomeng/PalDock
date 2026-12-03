@@ -324,6 +324,22 @@ describe('外部建任务与结果回发', () => {
     expect(adapter.sent.filter((s) => s.card.title === '新建任务？')).toHaveLength(1);
   });
 
+  it('没有默认项目时单聊里的话交给个人空间（AU-16），回执写明在个人空间答复（群里照旧要先设项目，见 p3-external）', async () => {
+    // 一个项目都没有：启动时已给个人空间备好对话（桌宠和渠道有地方说话）
+    const [space] = (await call('workspace.list', {})).filter((w) => w.kind === 'personal');
+    expect((await call('chat.overview', {})).map((s) => s.session.workspaceId)).toEqual([space!.id]);
+    await enableFeishu();
+    await pair('wang');
+    const before = adapter.cards().length;
+    adapter.say('wang', '今天几号');
+    const receipt = await cardTitled(/^已收到，/, before);
+    expect(receipt.lines.at(-1)).toBe('在个人空间里答复（还没有项目）。要动代码先在电脑上添加项目');
+    const [session] = await call('chat.sessions', { workspaceId: space!.id });
+    const detail = await call('chat.get', { sessionId: session!.sessionId });
+    expect(detail.messages.map((m) => m.body)).toContain('今天几号');
+    expect(adapter.cards().slice(before).map((c) => c.title)).not.toContain('还没有项目');
+  });
+
   it('/continue 列出最近的任务；选中桌面上已结束的任务后，一句话就基于它的分支新建任务', async () => {
     await enableFeishu();
     await pair('wang');

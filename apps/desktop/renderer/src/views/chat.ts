@@ -70,7 +70,8 @@ export async function chatView(route: { workspaceId: string | undefined; session
   if (route.sessionId || route.taskId) {
     detail = await call('chat.get', route.sessionId ? { sessionId: route.sessionId } : { taskId: route.taskId! });
   } else {
-    const workspace = workspaces.find((w) => w.id === route.workspaceId) ?? workspaces[0]!;
+    // 没指定项目：落在第一个代码项目，一个都没有时落在个人空间（AU-16）
+    const workspace = workspaces.find((w) => w.id === route.workspaceId) ?? workspaces.find((w) => w.kind === 'project') ?? workspaces[0]!;
     const [first] = await call('chat.sessions', { workspaceId: workspace.id });
     detail = await call('chat.get', { sessionId: first!.sessionId });
   }
@@ -197,12 +198,15 @@ export async function chatView(route: { workspaceId: string | undefined; session
         h('div', { class: 'tags' }, workspace ? h('span', { class: 'tag' }, workspace.name) : null, meta ? h('span', { class: 'hint' }, meta) : null),
       ),
       pausedBanner(workspace, act),
+      workspace?.kind === 'personal' ? personalBanner(workspaces.some((w) => w.kind === 'project'), error, refresh) : null,
       error,
       h(
         'div',
         { class: 'messages tg-stream', 'data-session': session.sessionId },
         detail.messages.length === 0 && detail.plans.length === 0 && detail.gitOps.length === 0
-          ? h('div', { class: 'empty chat-empty' }, h('p', {}, h('strong', {}, '跟协调助手说要做什么')), h('p', { class: 'hint' }, '它会先问清楚，再拆成任务、派给开发、测试、审阅这些助手。计划、审批和要你决定的事都作为卡片出现在对话里；每个任务另有自己的任务群。'))
+          ? workspace?.kind === 'personal'
+            ? h('div', { class: 'empty chat-empty' }, h('p', {}, h('strong', {}, '想聊什么都可以')), h('p', { class: 'hint' }, '问问题、查资料、读你电脑上的文件都行；读 PalDock 自己的数据、凭据之类的敏感文件会先问你。'))
+            : h('div', { class: 'empty chat-empty' }, h('p', {}, h('strong', {}, '跟协调助手说要做什么')), h('p', { class: 'hint' }, '它会先问清楚，再拆成任务、派给开发、测试、审阅这些助手。计划、审批和要你决定的事都作为卡片出现在对话里；每个任务另有自己的任务群。'))
           : null,
         ...[
           ...timeline(detail).map((item) => ({
@@ -385,4 +389,30 @@ function statusLine(receipt: ConversationDetail['receipt']): HTMLElement {
     else if (shown || Date.now() - since > 10_000) clearInterval(timer);
   }, 1000);
   return label;
+}
+
+/**
+ * 个人空间的对话顶上一条（AU-16）：这里只聊天、查东西，不改代码；还没有项目时给「添加项目」，有项目时说去项目里。
+ */
+function personalBanner(hasProjects: boolean, error: HTMLElement, refresh: () => void): HTMLElement {
+  const pick = async () => {
+    try {
+      if (await pickAndAddProject()) refresh();
+    } catch (e) {
+      error.textContent = (e as Error).message;
+    }
+  };
+  return h(
+    'section',
+    { class: 'panel personal-note', 'aria-label': '个人空间', 'data-e2e': 'personal-note' },
+    h('p', {}, h('strong', {}, '个人空间：'), '陪你说话、回答问题、查东西，不改文件、不派开发和测试、不起进程；记事和提醒是后面的版本才有的。'),
+    hasProjects
+      ? h('p', { class: 'hint' }, '要让助手改代码，在左边对话列表上方切到那个项目再说。')
+      : h(
+          'p',
+          { class: 'hint' },
+          '要让助手改代码，先添加一个项目：项目就是助手干活的那个文件夹（一个 git 仓库）。 ',
+          h('button', { type: 'button', 'data-e2e': 'chat-add-project', onclick: () => void pick() }, '添加项目…'),
+        ),
+  );
 }

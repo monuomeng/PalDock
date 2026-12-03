@@ -15,9 +15,23 @@ const stallSubject = (wakeId: number) => `receipt-stall:${wakeId}`;
 /** 回复到了或没做成：这一轮结束，回执收起。 */
 const isFinal = (status: ReceiptStatus) => status.stage === 'replied' || status.stage === 'failed';
 
-/** 回执卡片：标题就是那一句状态；30 秒没开始的写原因；末尾一行是哪个项目（还在处理时提一句怎么直接建任务）。 */
-export function receiptCard(status: ReceiptStatus, project: string | undefined): Card {
-  const where = project ? [`项目：${project}${isFinal(status) ? '' : '。直接建任务请发 /new 内容'}`] : [];
+/** 回执卡片在哪个空间答复：项目，或者个人空间（AU-16，没有默认项目时落到这里；hasProjects：有没有代码项目可去）。 */
+export interface ReceiptPlace {
+  name: string;
+  personal: boolean;
+  hasProjects: boolean;
+}
+
+/** 在个人空间里答复的那一行；还在处理时说要动代码去哪（有项目切过去，没有项目先添加）。 */
+export function personalWhere(place: Pick<ReceiptPlace, 'name' | 'hasProjects'>, final: boolean): string {
+  if (final) return `在${place.name}里答复`;
+  return place.hasProjects ? `在${place.name}里答复。要动代码请发 /sessions 切到项目的对话` : `在${place.name}里答复（还没有项目）。要动代码先在电脑上添加项目`;
+}
+
+/** 回执卡片：标题就是那一句状态；30 秒没开始的写原因；末尾一行是在哪答复（还在处理时提一句怎么直接建任务 / 去项目里）。 */
+export function receiptCard(status: ReceiptStatus, place: ReceiptPlace | undefined): Card {
+  const final = isFinal(status);
+  const where = !place ? [] : [place.personal ? personalWhere(place, final) : `项目：${place.name}${final ? '' : '。直接建任务请发 /new 内容'}`];
   const lines = [...(status.reason ? [status.reason] : []), ...where];
   return status.stage === 'failed' ? warning(status.text, ...lines) : notice(status.text, ...lines);
 }
@@ -68,8 +82,8 @@ export class ReceiptService {
     const final = isFinal(status);
     // 只对在跑的提醒：排队的叫停停不到它自己
     if (status.stalled && status.stage === 'working' && store.receipts.markStall(wakeId)) this.stallNotice(conversation, wakeId);
-    const project = store.tasks.getWorkspace(store.coordinator.getMainSession(wake.sessionId)?.workspaceId ?? '')?.name;
-    const card = receiptCard(status, project);
+    const workspace = store.tasks.getWorkspace(store.coordinator.getMainSession(wake.sessionId)?.workspaceId ?? '');
+    const card = receiptCard(status, workspace && { name: workspace.name, personal: workspace.kind === 'personal', hasProjects: store.tasks.listWorkspaces().some((w) => w.kind === 'project') });
     const text = [card.title, ...card.lines].join('\n');
     const due = first || receipt.sentAt === null || nowMs - Date.parse(receipt.sentAt) >= RECEIPT_LIMITS.minEditMs;
     if (text !== receipt.sentText && due) {

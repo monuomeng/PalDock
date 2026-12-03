@@ -11,7 +11,7 @@
 // 用法：pnpm build 之后 `node scripts/ux/render-checks.mjs`；有失败时退出码 1。
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
 import { createRequire } from 'node:module';
-import { at, bigFixtures, kickoffExtras, previewServer, rolePromptFilled } from '../p4/ui-fixtures.mjs';
+import { at, bigFixtures, kickoffExtras, noProjectFixtures, previewServer, rolePromptFilled } from '../p4/ui-fixtures.mjs';
 
 const server = previewServer();
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -492,7 +492,7 @@ const cv = await page.evaluate(() => {
     overflow: stream.scrollWidth - stream.clientWidth,
   };
 });
-check('对话左栏只列当前项目的对话；切项目是真下拉，写别的项目几个对话在等你；来自 Telegram、等你的点', !cv.rows.includes('文章排版') && cv.options.length === 2 && cv.others === '别的项目还有 1 个对话在等你' && cv.telegram.join() === '来自 Telegram,来自飞书' && cv.waitDot, JSON.stringify(cv));
+check('对话左栏只列当前项目的对话；切项目是真下拉（两个项目和个人空间），写别的项目几个对话在等你；来自 Telegram、等你的点', !cv.rows.includes('文章排版') && cv.options.join() === 'PalDock（1 个对话等你）,博客（1 个对话等你）,个人空间' && cv.others === '别的项目还有 1 个对话在等你' && cv.telegram.join() === '来自 Telegram,来自飞书' && cv.waitDot, JSON.stringify(cv));
 check('对话右栏：这个对话提出的任务，点了进任务群；顶上写几个任务、开始时间、从哪发起', cv.tasks.join() === '#/task/task-au00,#/task/task1,#/task/task3' && /3 个任务 · 开始于 .* · 在桌面发起/.test(cv.head), JSON.stringify(cv));
 check('对话发言流：气泡、确认过的计划收成一行带「在任务群里看」、等你确认的计划整张卡、审批卡在流里；不横向滚动', cv.bubbles > 3 && cv.collapsedPlans >= 4 && cv.pendingPlan && cv.approvalCard && cv.overflow <= 0, JSON.stringify(cv));
 
@@ -653,8 +653,8 @@ const dirOf = () =>
 const allDir = await dirOf();
 const [allRow, ...projRows] = allDir.rows;
 check(
-  '待我处理目录：全部项目在最上面；每个项目「等你 N」「卡住 N」醒目，通知另写「N 条通知」；有事的在前、只有通知的其次、没事的最后且淡',
-  allRow.ws === '' && allRow.current && allRow.wait === '等你 6' && allRow.stuck === '卡住 2' && allRow.notices === '1 条通知' && projRows.map((r) => r.ws).join() === 'w1,w2,w3' && projRows[1].wait === '' && projRows[1].notices === '1 条通知' && !projRows[1].quiet && projRows[2].quiet && allDir.overflow <= 0,
+  '待我处理目录：全部项目在最上面；每个项目「等你 N」「卡住 N」醒目，通知另写「N 条通知」；有事的在前、只有通知的其次、没事的最后且淡（没事的个人空间也一样）',
+  allRow.ws === '' && allRow.current && allRow.wait === '等你 6' && allRow.stuck === '卡住 2' && allRow.notices === '1 条通知' && projRows.map((r) => r.ws).join() === 'w1,w2,wp,w3' && projRows[1].wait === '' && projRows[1].notices === '1 条通知' && !projRows[1].quiet && projRows[2].quiet && projRows[3].quiet && allDir.overflow <= 0,
   JSON.stringify(allDir.rows),
 );
 // 图标栏铃铛：和「全部项目」的等你数一致（通知不算）；只有通知时一个小点、没有数字
@@ -1231,7 +1231,47 @@ const kickSwitch = await page.evaluate(() => {
 });
 check('项目页其他设置：「开工前先开会」默认开，写明每个角色要多花一轮用量', kickSwitch.label === '开工前先开会' && kickSwitch.value.startsWith('开：') && kickSwitch.value.includes('每个角色要多花一轮用量'), JSON.stringify(kickSwitch));
 
+// ---- 个人空间（AU-16） ----
+await goShown('#/project');
+const personalDir = await page.evaluate(() => ({
+  rows: [...document.querySelectorAll('.proj-dir [data-e2e="dir-row"]')].map((r) => r.dataset.ws),
+  sepAfterFirst: document.querySelector('.proj-dir .dir-scroll > .dir-row + .dir-sep') !== null,
+  count: document.querySelector('.proj-dir .dir-head .hint')?.textContent,
+  selected: document.querySelector('.proj-dir [aria-current="page"]')?.dataset.ws,
+}));
+check('项目目录：个人空间在第一行、和项目隔开，不算进项目个数；没指定时仍落在第一个项目', personalDir.rows.join() === 'wp,w1,w2' && personalDir.sepAfterFirst && personalDir.count === '2' && personalDir.selected === 'w1', JSON.stringify(personalDir));
+await goShown('#/project?ws=wp');
+const personalPage = await page.evaluate(() => ({
+  sections: [...document.querySelectorAll('.proj-main > .proj-sec')].map((x) => x.id),
+  chips: [...document.querySelectorAll('[data-e2e="proj-jump"]')].map((b) => b.textContent),
+  roles: [...document.querySelectorAll('[data-e2e="proj-role"] strong')].map((x) => x.textContent),
+  about: document.querySelector('[data-e2e="personal-about"]')?.textContent ?? '',
+  overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+}));
+check('个人空间页只列用得上的：这里能做什么、只有协调助手（执行器和模型能改）、对话；没有授权、工作方式、常驻进程', personalPage.sections.join() === 'proj-about,proj-assistants,proj-status' && personalPage.chips.join() === '这里能做什么,助手,现况' && personalPage.roles.join() === '协调助手' && personalPage.about.includes('不改文件') && personalPage.overflow <= 0, JSON.stringify(personalPage));
+
 server.close();
+
+// 一个项目都没有：对话页落在个人空间的对话里，顶上说清楚、给「添加项目」；项目页选中个人空间，添加项目的几种方式摆出来
+const bare = previewServer(noProjectFixtures());
+await page.goto(`${bare.url}#/chat`);
+await page.waitForSelector('[data-e2e="personal-note"]', { timeout: 5000 });
+const bareChat = await page.evaluate(() => ({
+  note: document.querySelector('[data-e2e="personal-note"]')?.textContent ?? '',
+  add: !!document.querySelector('[data-e2e="personal-note"] [data-e2e="chat-add-project"]'),
+  empty: document.querySelector('.chat-empty strong')?.textContent,
+  tag: document.querySelector('.chat-head .tag')?.textContent,
+}));
+check('没有项目时对话页落在个人空间：写明只聊天不改代码、记事提醒以后才有，给「添加项目」', bareChat.tag === '个人空间' && bareChat.note.includes('不改文件') && bareChat.note.includes('后面的版本') && bareChat.add && bareChat.empty === '想聊什么都可以', JSON.stringify(bareChat));
+await goShown('#/project');
+const bareProject = await page.evaluate(() => ({
+  selected: document.querySelector('.proj-dir [aria-current="page"]')?.dataset.ws,
+  ways: !!document.querySelector('[data-e2e="dir-pick"]'),
+  count: document.querySelector('.proj-dir .dir-head .hint')?.textContent,
+  hint: document.querySelector('#proj-about .hint')?.textContent ?? '',
+}));
+check('没有项目时项目页选中个人空间，添加项目的方式直接摆出来，项目个数 0', bareProject.selected === 'wp' && bareProject.ways && bareProject.count === '0' && bareProject.hint.includes('先在左边的项目目录里添加'), JSON.stringify(bareProject));
+bare.close();
 
 // ---- 长内容只排版看得见的部分 ----
 const big = previewServer(bigFixtures().fixtures);

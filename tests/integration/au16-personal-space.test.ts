@@ -17,6 +17,7 @@ import {
   PERSONAL_SETTINGS_FIXED,
   PERSONAL_SPACE_RULES,
   PlanService,
+  receiptCard,
   RunSupervisor,
   TaskGraphScheduler,
   TaskService,
@@ -226,7 +227,7 @@ describe('个人空间（AU-16 后半）', () => {
     for (const tool of PERSONAL_BLOCKED_TOOLS) expect(listed).not.toContain(tool);
     expect(listed).toContain('notify_user');
     expect(() => run.call('propose_plan', { title: 't', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: 'a', goal: 'a' }] })).toThrow(
-      '个人空间只用来说话、记事、查东西，不派开发和测试、不提计划、不起进程；要让助手改代码，先在 PalDock 里添加一个项目',
+      '个人空间只用来说话、查东西，不派开发和测试、不提计划、不起进程；要让助手改代码，先在 PalDock 里添加一个项目',
     );
     run.reply('好的');
     await until(() => store.coordinator.recentMessages(session!.sessionId, 5).map((m) => m.body), (b) => b.includes('好的'), '回复进对话');
@@ -300,6 +301,16 @@ describe('个人空间（AU-16 后半）', () => {
     run.reply('在');
     await until(() => store.coordinator.recentMessages(session!.sessionId, 5).map((m) => m.body), (b) => b.includes('在'), '回复进对话');
     expect(personal()).toEqual([space]);
+  });
+
+  it('渠道回执在个人空间答复时写明：没有项目说先添加，有项目说切到项目的对话；回复到了只留一句在哪答复', () => {
+    const working = { stage: 'working', text: '协调助手在想' } as Parameters<typeof receiptCard>[0];
+    const replied = { stage: 'replied', text: '已回复' } as Parameters<typeof receiptCard>[0];
+    const place = { name: '个人空间', personal: true, hasProjects: false };
+    expect(receiptCard(working, place).lines).toEqual(['在个人空间里答复（还没有项目）。要动代码先在电脑上添加项目']);
+    expect(receiptCard(working, { ...place, hasProjects: true }).lines).toEqual(['在个人空间里答复。要动代码请发 /sessions 切到项目的对话']);
+    expect(receiptCard(replied, place).lines).toEqual(['在个人空间里答复']);
+    expect(receiptCard(working, { name: 'snake', personal: false, hasProjects: true }).lines).toEqual(['项目：snake。直接建任务请发 /new 内容']);
   });
 
   it('敏感路径：个人空间这个目录放出来，上一级（库、日志、备份）照旧敏感，绕上去的也一样', () => {
