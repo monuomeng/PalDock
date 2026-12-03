@@ -14,6 +14,8 @@ export interface DirRow {
 
 /** 点了「添加项目」、还没做完：添加的几种方式开着，新项目名字写了一半留着（事件重绘不丢）。 */
 let adding: { name: string } | null = null;
+/** 刚新建的空项目建在了哪（完整路径）：写在目录里，直到下一次添加。 */
+let created: string | null = null;
 
 /**
  * 项目目录（AU-18 待我处理、AU-19 项目页共用）：头上「项目目录 N」和「添加项目」，第一行「全部项目」（有的话），下面每个项目一行
@@ -24,11 +26,14 @@ let adding: { name: string } | null = null;
 export function projectDir(all: DirRow | null, rows: readonly DirRow[], selected: string | null, onAdded: () => void, openAdd = false): HTMLElement {
   const error = h('p', { class: 'error', role: 'alert' });
   const ways = h('div', { class: 'dir-ways' });
-  const run = async (work: () => Promise<boolean>) => {
+  // 做成了返回 true，新建空项目返回建在了哪
+  const run = async (work: () => Promise<boolean | string | null>) => {
     error.textContent = '';
     try {
-      if (await work()) {
+      const done = await work();
+      if (done) {
         adding = null;
+        created = typeof done === 'string' ? done : null;
         onAdded();
       }
     } catch (e) {
@@ -72,9 +77,10 @@ export function projectDir(all: DirRow | null, rows: readonly DirRow[], selected
       { class: 'dir-head' },
       h('h2', {}, '项目目录'),
       h('span', { class: 'hint' }, String(rows.length)),
-      openAdd ? null : h('button', { type: 'button', class: 'dir-add', 'data-e2e': 'dir-add', 'aria-expanded': String(!!adding), onclick: () => ((adding = adding ? null : { name: '' }), draw()) }, '＋ 添加项目'),
+      openAdd ? null : h('button', { type: 'button', class: 'dir-add', 'data-e2e': 'dir-add', 'aria-expanded': String(!!adding), onclick: () => ((adding = adding ? null : { name: '' }), (created = null), draw()) }, '＋ 添加项目'),
     ),
     error,
+    created ? h('p', { class: 'hint dir-created', role: 'status', 'data-e2e': 'dir-created' }, '新项目建好了，在 ', h('code', {}, created)) : null,
     ways,
     h('div', { class: 'dir-scroll' }, all ? row(all) : null, all ? h('hr', { class: 'dir-sep' }) : null, ...rows.map(row)),
   );

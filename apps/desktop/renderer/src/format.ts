@@ -1,4 +1,4 @@
-import type { ApprovalStatus, AttentionKind, CheckStatus, Executor, FocusView, GateStage, PlanStatus, PreflightProblem, RiskLevel, RunBinding, RunStatus, SubtaskRecord, SubtaskStatus, TaskRecord } from '@paldock/contracts';
+import type { AgentRole, ApprovalStatus, AttentionKind, CheckStatus, Executor, FocusView, GateStage, PlanStatus, PreflightProblem, RiskLevel, RunBinding, RunStatus, SubtaskRecord, SubtaskStatus, TaskRecord } from '@paldock/contracts';
 import { waitingText } from './shared-waiting-text.js';
 
 /** 状态与类别的中文名。颜色不是唯一提示：界面上同时显示文字。 */
@@ -177,3 +177,16 @@ export function outsideWritesText(outsideWrites: string[] | null | undefined, bi
   if (binding?.writeCheck === 'unverifiable') lines.push({ text: '脚本内部有没有写到工作目录以外：这个执行器在这台机器上挡不住也看不到，无法核实', warn: false });
   return lines;
 }
+
+/**
+ * 项目页助手表「负责」一列（AU-19 稿 v2）：只给人看的一句话。agent_profiles.description 也会作为职责发给助手（MCP 网关的 role.duty），
+ * 改它会改助手看到的内容，所以界面上的说法单独放这里。
+ */
+export const ROLE_DUTY: Record<AgentRole, string> = {
+  coordinator: '和你对话、拆计划、派工、汇总',
+  developer: '写代码、跑命令',
+  tester: '按你的原话验收',
+  reviewer: '对照原话审交付',
+  docs: '写说明和变更记录',
+  researcher: '只读查代码和资料，给出结论',
+};

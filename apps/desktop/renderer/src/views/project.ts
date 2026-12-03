@@ -1,8 +1,8 @@
 import type { CleanupRecord, CommandArgsOf, Executor, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord, WorkspaceStats } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h, scrollTable } from '../dom.js';
-import { EXECUTOR_LABEL } from '../format.js';
-import { attentionLink, chatLink, projectLink } from '../router.js';
+import { EXECUTOR_LABEL, ROLE_DUTY } from '../format.js';
+import { attentionLink, chatLink, projectLink, tasksLink } from '../router.js';
 import { modelInput, modelLists } from './model-picker.js';
 import { pausedBanner } from './paused.js';
 import { countCards, grouped } from './attention-counts.js';
@@ -146,7 +146,7 @@ function statusLinks(workspace: WorkspaceRecord, stats: WorkspaceStats | undefin
     'div',
     { class: 'stat-links' },
     link(chatLink({ workspaceId: workspace.id }), '对话 ', stats?.conversations ?? 0),
-    link('#/tasks', '任务 ', stats?.tasks ?? 0),
+    link(tasksLink(workspace.id), '任务 ', stats?.tasks ?? 0),
     link(attentionLink(workspace.id), '等你处理 ', wait, wait ? ' waiting' : ''),
     h('span', { class: 'stat-link off', title: '还不能用' }, '常驻进程 ', h('span', { class: 'hint' }, '还不能用')),
   );
@@ -169,7 +169,7 @@ function assistantsTable(view: ProjectAssistantsView, act: Act): HTMLElement {
             'tr',
             { class: setting.enabled ? '' : 'disabled', 'data-e2e': 'proj-role' },
             h('td', { class: 'nowrap' }, h('strong', {}, profile.displayName), setting.enabled ? null : h('div', { class: 'hint' }, '这个项目没启用')),
-            h('td', { class: 'grow' }, profile.description, override ? h('div', { class: 'hint' }, `本项目单独设置（全局是 ${EXECUTOR_LABEL[profile.executor]}）`) : null),
+            h('td', { class: 'grow' }, ROLE_DUTY[profile.role], override ? h('div', { class: 'hint' }, `本项目单独设置（全局是 ${EXECUTOR_LABEL[profile.executor]}）`) : null),
             h(
               'td',
               { class: 'nowrap' },
@@ -184,57 +184,6 @@ function assistantsTable(view: ProjectAssistantsView, act: Act): HTMLElement {
       ),
     ),
   );
-}
-
-/** 团队还是单人：下拉框，单人时下面是单人助手的执行器、隔离方式和要不要审阅。 */
-function modeControls(view: ProjectAssistantsView, act: Act): [HTMLSelectElement, HTMLElement | null] {
-  const { settings, workspace } = view;
-  const setMode = (patch: ModePatch, direct = false) =>
-    act(() => call('project.setMode', { workspaceId: workspace.id, expectedVersion: settings.version, ...patch, ...(direct ? { confirmDirect: true } : {}) }))();
-  const modeSelect = select('工作模式', { team: '团队：协调助手提计划，专业助手分工', solo: '单人：一个助手全权接管' }, settings.mode, (mode) => {
-    // 切到单人模式时，默认直接在项目目录里改：先确认
-    if (mode === 'solo' && settings.soloIsolation === 'direct' && !window.confirm(DIRECT_WARNING)) return rerenderSelect(modeSelect, settings.mode);
-    void setMode({ mode }, mode === 'solo' && settings.soloIsolation === 'direct');
-  });
-  const solo =
-    settings.mode === 'solo'
-      ? h(
-          'div',
-          { class: 'facts' },
-          h('p', { class: 'hint' }, '你在「对话」里直接和它说话：它读代码、改代码、跑测试，不拆计划。'),
-          h(
-            'label',
-            {},
-            '执行器 ',
-            select('单人助手的执行器', { '': `跟随协调助手（${EXECUTOR_LABEL[view.soloExecutor]}）`, codex: EXECUTOR_LABEL.codex, claude: EXECUTOR_LABEL.claude }, settings.soloExecutor ?? '', (value) =>
-              void setMode({ soloExecutor: (value || null) as Executor | null }),
-            ),
-          ),
-          h(
-            'label',
-            {},
-            ' 隔离方式 ',
-            (() => {
-              const el = select('单人助手的隔离方式', ISOLATION_OPTION, settings.soloIsolation, (soloIsolation) => {
-                if (soloIsolation === 'direct' && !window.confirm(DIRECT_WARNING)) return rerenderSelect(el, settings.soloIsolation);
-                void setMode({ soloIsolation }, soloIsolation === 'direct');
-              });
-              return el;
-            })(),
-          ),
-          h(
-            'label',
-            { class: 'inline' },
-            (() => {
-              const box = h('input', { type: 'checkbox', checked: settings.soloReview, 'aria-label': '改完让审阅助手看一遍' }) as HTMLInputElement;
-              box.addEventListener('change', () => void setMode({ soloReview: box.checked }));
-              return box;
-            })(),
-            ' 改完让审阅助手看一遍（结论作为一条消息出现在对话里）',
-          ),
-        )
-      : null;
-  return [modeSelect, solo];
 }
 
 /** 用户在确认框里取消：把下拉框恢复成原来的值。 */
@@ -294,49 +243,140 @@ function rolesSection(view: ProjectAssistantsView, act: Act): HTMLElement {
   );
 }
 
+/** 授权表里点了「改」、还没保存的行（按项目和行记着，事件重绘后还开着、选的值还在）。 */
+const editing = new Map<string, string>();
+
+/**
+ * 授权表的一行（AU-19 稿 v2）：平时只写现在的值；点「改」才展开下拉，选好按「保存」才生效，「取消」收起。
+ * 这些是审批规则，不能滚轮或键盘一碰就变。consequence：保存前写出改成这个值以后会怎样；confirm：要再确认一次的写在这里。
+ */
+interface Choice<T extends string> {
+  key: string;
+  label: string;
+  options: Record<T, string>;
+  current: T;
+  save: (value: T) => Promise<unknown>;
+  consequence?: (value: T) => string | null;
+  confirm?: (value: T) => string | null;
+}
+
+function choiceRow<T extends string>(workspaceId: string, c: Choice<T>, act: Act): HTMLElement {
+  const id = `${workspaceId}:${c.key}`;
+  const value = h('div', { class: 'grant-value' });
+  const draw = (): void => {
+    const picked = editing.get(id) as T | undefined;
+    if (picked === undefined) {
+      value.replaceChildren(
+        h('span', { class: 'grant-now' }, c.options[c.current], ' ', h('button', { type: 'button', class: 'link', 'data-e2e': 'grant-edit', 'data-key': c.key, onclick: () => (editing.set(id, c.current), draw()) }, '改')),
+      );
+      return;
+    }
+    const el = h('select', { 'aria-label': c.label }, ...(Object.keys(c.options) as T[]).map((v) => h('option', { value: v, selected: v === picked }, c.options[v]))) as HTMLSelectElement;
+    const note = h('p', { class: 'hint grant-consequence', 'data-e2e': 'grant-consequence' });
+    const explain = () => (note.textContent = el.value !== c.current ? (c.consequence?.(el.value as T) ?? '') : '');
+    el.addEventListener('change', () => (editing.set(id, el.value), explain()));
+    explain();
+    const save = () => {
+      const next = el.value as T;
+      if (next === c.current) return editing.delete(id), draw();
+      const warning = c.confirm?.(next);
+      if (warning && !window.confirm(warning)) return;
+      editing.delete(id);
+      void act(() => c.save(next))();
+    };
+    value.replaceChildren(
+      el,
+      note,
+      h(
+        'div',
+        { class: 'actions' },
+        h('button', { type: 'button', class: 'primary', 'data-e2e': 'grant-save', onclick: save }, '保存'),
+        h('button', { type: 'button', onclick: () => (editing.delete(id), draw()) }, '取消'),
+      ),
+    );
+  };
+  draw();
+  return h('div', { class: 'grant-row', 'data-key': c.key }, h('span', { class: 'grant-label' }, c.label), value);
+}
+
+const WORKSPACE_MODE = { current: '当前工作区：助手直接改这个目录，提交和推送由你指挥', worktree: '独立工作目录：每个任务一份，只有已提交的内容，做完合进集成分支' } as const;
+const TEAM_MODE = { team: '团队：协调助手拆计划、派给各个助手', solo: '单人：一个助手全权接管，不拆计划' } as const;
+const AUTO_OPTION = { on: '开：只有 1 步、不带检查命令的新计划，提出 30 秒后自动确认（期间可以在对话里撤回）', off: '关：每个计划都等你确认' } as const;
+const SOLO_REVIEW = { on: '要：改完让审阅助手看一遍，结论作为一条消息出现在对话里', off: '不要' } as const;
+
 /**
  * 授权（P4-14，2026-11-27 Willem 定）：整个项目只配置一次——助手能碰的范围、需要批准时谁来决定、联网、工作方式、
- * 团队还是单人、简单计划自动确认、手机上能批到哪（AU-19 稿 v2 把原来分散的几块收成一张表）。
+ * 团队还是单人、简单计划自动确认、手机上能批到哪（AU-19 稿 v2 把原来分散的几块收成一张表）；单人时多出单人助手的三行。
  * 协调助手在这个范围内分工，宿主负责执行边界；不用逐个配置开发、测试、审阅。
  */
 function grantSection(view: ProjectAssistantsView, act: Act): HTMLElement {
-  const { grant, workspace } = view;
-  const setGrant = (patch: GrantPatch, confirmFull = false) =>
-    act(() => call('project.setGrant', { workspaceId: workspace.id, expectedVersion: grant.version, ...patch, ...(confirmFull ? { confirmFull: true } : {}) }))();
-  const access = select('助手能碰的范围', ACCESS_OPTION, grant.access, (value) => {
-    if (value === 'full' && !window.confirm(FULL_WARNING)) return rerenderSelect(access, grant.access);
-    void setGrant({ access: value }, value === 'full');
-  });
-  const [mode, solo] = modeControls(view, act);
-  const row = (label: string, ...control: (HTMLElement | null)[]) => h('div', { class: 'grant-row' }, h('span', { class: 'grant-label' }, label), h('div', { class: 'grant-value' }, ...control));
+  const { grant, workspace, settings } = view;
+  const setGrant = (patch: GrantPatch, confirmFull = false) => call('project.setGrant', { workspaceId: workspace.id, expectedVersion: grant.version, ...patch, ...(confirmFull ? { confirmFull: true } : {}) });
+  const setMode = (patch: ModePatch, direct = false) => call('project.setMode', { workspaceId: workspace.id, expectedVersion: settings.version, ...patch, ...(direct ? { confirmDirect: true } : {}) });
+  const row = <T extends string>(c: Choice<T>) => choiceRow(workspace.id, c, act);
+  const soloExecutor = { '': `跟随协调助手（${EXECUTOR_LABEL[view.soloExecutor]}）`, codex: EXECUTOR_LABEL.codex, claude: EXECUTOR_LABEL.claude };
   return h(
     'div',
     { class: 'grant' },
     h('p', { class: 'rule' }, view.grantRule),
-    row('助手能碰的范围', access),
-    row('需要批准时', select('需要批准时谁来决定', APPROVER_OPTION, grant.approver, (approver) => void setGrant({ approver }))),
-    row('联网', select('联网', NETWORK_OPTION, grant.network, (network) => void setGrant({ network }))),
-    row('工作方式', workspaceModeSelect(workspace, act)),
-    row('团队还是单人', mode, solo),
-    row('简单计划自动确认', autoToggle(view, act)),
-    row('手机上能批到哪', remoteSelect(workspace, act), h('div', { class: 'hint' }, '审批先在桌面等待；桌面 3 分钟无人处理、或锁屏、空闲时才发到已绑定的单聊。权限类审批始终只能在桌面处理。')),
-    h('p', { class: 'hint' }, '某个执行器在这台电脑上挡不住的限制写在上面「每个助手的更多设置」里，派单前会再提醒。'),
+    row({ key: 'access', label: '助手能碰的范围', options: ACCESS_OPTION, current: grant.access, confirm: (v) => (v === 'full' ? FULL_WARNING : null), save: (access) => setGrant({ access }, access === 'full') }),
+    row({ key: 'approver', label: '需要批准时', options: APPROVER_OPTION, current: grant.approver, save: (approver) => setGrant({ approver }) }),
+    row({ key: 'network', label: '联网', options: NETWORK_OPTION, current: grant.network, save: (network) => setGrant({ network }) }),
+    row({
+      key: 'workspaceMode',
+      label: '工作方式',
+      options: WORKSPACE_MODE,
+      current: workspace.workspaceMode,
+      consequence: (v) =>
+        v === 'current'
+          ? '改了以后：助手直接改这个目录（你当前的分支和工作区），你在编辑器里马上看到改动；同一项目同一时刻只跑一个助手；提交、推送由你在对话里指挥。'
+          : '改了以后：每个任务一份独立工作目录，只有已提交的内容（没提交的文件助手看不到）；做完合进任务的集成分支，显示「待合并」。',
+      confirm: (v) => (v === 'current' ? '改成当前工作区：助手会直接改这个目录（你当前的分支和工作区），同一项目同一时刻只跑一个助手。确定吗？' : null),
+      save: (mode) => call('workspace.setMode', { workspaceId: workspace.id, expectedVersion: workspace.version, mode }),
+    }),
+    row({
+      key: 'mode',
+      label: '团队还是单人',
+      options: TEAM_MODE,
+      current: settings.mode,
+      consequence: (v) =>
+        v === 'solo'
+          ? `改了以后：你在对话里直接和一个助手说话，它读代码、改代码、跑测试，不拆计划、不派给别的助手${settings.soloIsolation === 'direct' ? '；它直接在项目目录里改（你当前的分支和工作区）' : ''}。`
+          : '改了以后：协调助手和你对话、拆计划，派给开发、测试、审阅这些助手；每一步要过审阅。',
+      confirm: (v) => (v === 'solo' && settings.soloIsolation === 'direct' ? DIRECT_WARNING : null),
+      save: (mode) => setMode({ mode }, mode === 'solo' && settings.soloIsolation === 'direct'),
+    }),
+    ...(settings.mode === 'solo'
+      ? [
+          row({ key: 'soloExecutor', label: '单人助手用', options: soloExecutor, current: settings.soloExecutor ?? '', save: (v) => setMode({ soloExecutor: (v || null) as Executor | null }) }),
+          row({
+            key: 'soloIsolation',
+            label: '单人助手改在哪',
+            options: ISOLATION_OPTION,
+            current: settings.soloIsolation,
+            confirm: (v) => (v === 'direct' ? DIRECT_WARNING : null),
+            save: (soloIsolation) => setMode({ soloIsolation }, soloIsolation === 'direct'),
+          }),
+          row({ key: 'soloReview', label: '单人改完要审阅', options: SOLO_REVIEW, current: settings.soloReview ? 'on' : 'off', save: (v) => setMode({ soloReview: v === 'on' }) }),
+        ]
+      : []),
+    row({
+      key: 'auto',
+      label: '简单计划自动确认',
+      options: AUTO_OPTION,
+      current: workspace.autoPolicy.autoConfirmSimplePlans ? 'on' : 'off',
+      save: (v) => call('workspace.setAutoPolicy', { workspaceId: workspace.id, expectedVersion: workspace.version, policy: { skipReviewRoles: workspace.autoPolicy.skipReviewRoles, autoConfirmSimplePlans: v === 'on' } }),
+    }),
+    row({
+      key: 'remote',
+      label: '手机上能批到哪',
+      options: LEVEL_LABEL,
+      current: workspace.remoteApprovalLevel,
+      confirm: (v) => (v === 'L2' ? `确定让外部渠道也能批准「${workspace.name}」的高风险操作吗？` : null),
+      save: (level) => call('workspace.setRemoteApprovalLevel', { workspaceId: workspace.id, expectedVersion: workspace.version, level }),
+    }),
+    h('p', { class: 'hint' }, '审批先在桌面等待；桌面 3 分钟无人处理、或锁屏、空闲时才发到已绑定的单聊，权限类审批始终只能在桌面处理。某个执行器在这台电脑上挡不住的限制写在上面「每个助手的更多设置」里，派单前会再提醒。'),
   );
-}
-
-/** 简单计划自动确认：只有 1 步、不带检查命令的新计划，提出 30 秒后自动确认。 */
-function autoToggle({ workspace }: ProjectAssistantsView, act: Act): HTMLElement {
-  const box = h('input', { type: 'checkbox', checked: workspace.autoPolicy.autoConfirmSimplePlans, 'aria-label': '简单计划自动确认' }) as HTMLInputElement;
-  box.addEventListener('change', () => {
-    void act(() =>
-      call('workspace.setAutoPolicy', {
-        workspaceId: workspace.id,
-        expectedVersion: workspace.version,
-        policy: { skipReviewRoles: workspace.autoPolicy.skipReviewRoles, autoConfirmSimplePlans: box.checked },
-      }),
-    )();
-  });
-  return h('label', { class: 'inline' }, box, ' 只有 1 步、不带检查命令的新计划，提出 30 秒后自动确认（这段时间里可以在对话里撤回，每次都记进「自动处理记录」）');
 }
 
 function prepareSection(workspace: WorkspaceRecord, act: Act): HTMLElement {
@@ -356,28 +396,6 @@ function prepareSection(workspace: WorkspaceRecord, act: Act): HTMLElement {
     args,
     h('div', { class: 'actions' }, h('button', { type: 'button', onclick: () => void save() }, '保存')),
   );
-}
-
-function remoteSelect(workspace: WorkspaceRecord, act: Act): HTMLSelectElement {
-  const level = select('手机上能批到哪', LEVEL_LABEL, workspace.remoteApprovalLevel, (value) => {
-    if (value === 'L2' && !window.confirm(`确定让外部渠道也能批准「${workspace.name}」的高风险操作吗？`)) return rerenderSelect(level, workspace.remoteApprovalLevel);
-    void act(() => call('workspace.setRemoteApprovalLevel', { workspaceId: workspace.id, expectedVersion: workspace.version, level: value }))();
-  });
-  return level;
-}
-
-/**
- * 工作区方式（2026-11-26 已定）：当前工作区（新项目默认）——所有助手直接改这个目录，你在 IDE 里马上看到改动，
- * 提交、推送由你在对话里指挥；独立工作目录——每个子任务一个 worktree，做完合进任务集成分支，显示「待合并」。
- */
-function workspaceModeSelect(workspace: WorkspaceRecord, act: Act): HTMLSelectElement {
-  const el = select('工作区方式', { current: '当前工作区：助手直接改这个目录，提交和推送由你指挥', worktree: '独立工作目录：每个子任务一个 worktree，做完合进集成分支' }, workspace.workspaceMode, (mode) => {
-    if (mode === 'current' && !window.confirm('改成当前工作区：助手会直接改这个目录（你当前的分支和工作区），同一项目同一时刻只跑一个助手。确定吗？')) {
-      return rerenderSelect(el, workspace.workspaceMode);
-    }
-    void act(() => call('workspace.setMode', { workspaceId: workspace.id, expectedVersion: workspace.version, mode }))();
-  });
-  return el;
 }
 
 /**

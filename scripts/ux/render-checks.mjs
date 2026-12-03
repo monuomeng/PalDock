@@ -759,16 +759,41 @@ const proj = await page.evaluate(() => {
     reserved,
     mcpInput: !!document.querySelector('[aria-label="启用的外部 MCP"]'),
     grantRows: [...document.querySelectorAll('#proj-grant .grant-label')].map((l) => l.textContent),
+    grantSelects: document.querySelectorAll('#proj-grant select').length,
+    grantEdits: document.querySelectorAll('#proj-grant [data-e2e="grant-edit"]').length,
+    duty: [...document.querySelectorAll('.proj-agents tbody tr')].map((tr) => tr.querySelector('td.grow')?.firstChild?.textContent ?? ''),
     overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
   };
 });
 check(
   '项目页：目录每个项目写任务数和等你几件（和待我处理同一个数）；顶上快捷跳转；助手表四列、模型是真下拉；项目现况点了去对应页面',
-  proj.dir.find((d) => d.ws === 'w1')?.text === '任务 5等你 6' && proj.dir.find((d) => d.ws === 'w1').current && proj.dir.find((d) => d.ws === 'w2')?.text === '任务 2' &&
+  proj.dir.find((d) => d.ws === 'w1')?.text === '任务 5等你 6' && proj.dir.find((d) => d.ws === 'w1').current && proj.dir.find((d) => d.ws === 'w2')?.text === '任务 0' &&
     proj.jump.join() === '助手,项目现况,授权,其他设置,外部 MCP,常驻进程' && proj.heads.join() === '角色,负责,执行器,模型' && proj.roles > 0 && proj.modelSelects === proj.roles &&
-    proj.stats.join() === '对话 3 ›|#/chat?ws=w1,任务 5 ›|#/tasks,等你处理 6 ›|#/attention?ws=w1' && proj.residentStat === 'SPAN' &&
+    proj.stats.join() === '对话 3 ›|#/chat?ws=w1,任务 5 ›|#/tasks?ws=w1,等你处理 6 ›|#/attention?ws=w1' && proj.residentStat === 'SPAN' &&
     proj.grantRows.join() === '助手能碰的范围,需要批准时,联网,工作方式,团队还是单人,简单计划自动确认,手机上能批到哪' && proj.overflow <= 0,
   JSON.stringify(proj),
+);
+check(
+  '项目页：「负责」一列是一句短话（不是给助手看的长职责）；授权表平时只写现在的值和「改」，没有下拉',
+  proj.duty.length > 0 && proj.duty.every((d) => d.length > 0 && d.length <= 20) && proj.duty.includes('写代码、跑命令') && proj.grantSelects === 0 && proj.grantEdits === proj.grantRows.length,
+  JSON.stringify({ duty: proj.duty, grantSelects: proj.grantSelects, grantEdits: proj.grantEdits }),
+);
+// 授权表：点「改」才出下拉；换了值写出改了以后会怎样；「取消」收起、值没变
+await page.click('[data-e2e="grant-edit"][data-key="workspaceMode"]');
+const grantOpen = await page.evaluate(() => {
+  const row = document.querySelector('#proj-grant .grant-row[data-key="workspaceMode"]');
+  const sel = row.querySelector('select');
+  const before = row.querySelector('[data-e2e="grant-consequence"]').textContent;
+  sel.value = [...sel.options].find((o) => !o.selected).value;
+  sel.dispatchEvent(new Event('change'));
+  return { selects: document.querySelectorAll('#proj-grant select').length, before, after: row.querySelector('[data-e2e="grant-consequence"]').textContent, save: !!row.querySelector('[data-e2e="grant-save"]') };
+});
+await page.click('#proj-grant .grant-row[data-key="workspaceMode"] .actions button:not(.primary)');
+const grantClosed = await page.evaluate(() => ({ selects: document.querySelectorAll('#proj-grant select').length, now: document.querySelector('#proj-grant .grant-row[data-key="workspaceMode"] .grant-now')?.textContent ?? '' }));
+check(
+  '授权表：点「改」才出下拉，换了值才写「改了以后…」，有保存；取消收起，还是原来的值',
+  grantOpen.selects === 1 && grantOpen.before === '' && grantOpen.after.startsWith('改了以后') && grantOpen.save && grantClosed.selects === 0 && grantClosed.now.length > 0,
+  JSON.stringify({ grantOpen, grantClosed }),
 );
 check('项目页：外部 MCP、常驻进程两格写「还不能用」，里面没有任何可点的控件；原来的外部 MCP 输入框拿掉了', proj.reserved.every((n) => n === 0) && !proj.mcpInput, JSON.stringify({ reserved: proj.reserved, mcpInput: proj.mcpInput }));
 // 快捷跳转：点「授权」滚到那一块（停在跳转条下面），标题短暂高亮；地址不变
@@ -800,6 +825,37 @@ check(
   '项目目录「添加项目」点开是选文件夹和新建空项目，能收起；没有项目时这几种方式一直摆在目录里',
   addOpen.pick && addOpen.create && addOpen.name && addClosed && noProj.pick && noProj.create && !noProj.add && noProj.right.includes('还没有项目'),
   JSON.stringify({ addOpen, addClosed, noProj }),
+);
+
+// 新建空项目：建好以后在目录下面说建在了哪（路径可能很长，换行不撑宽）
+await goShown('#/project?ws=w1');
+await page.evaluate(() => {
+  window.paldock.pickProject = async () => 'D:\\projects\\notes-parent';
+  window.paldock.__f['workspace.create'] = { rootPath: 'D:\\projects\\notes-parent\\读书笔记' };
+});
+if (!(await page.$('[data-e2e="dir-pick"]'))) await page.click('[data-e2e="dir-add"]');
+await page.fill('input[aria-label="新项目的名字"]', '读书笔记');
+await page.click('[data-e2e="dir-create"]');
+const createdMsg = await page.waitForSelector('[data-e2e="dir-created"]', { timeout: 3000 }).then((el) => el.textContent(), () => '');
+await page.evaluate(() => {
+  window.paldock.pickProject = async () => undefined;
+  delete window.paldock.__f['workspace.create'];
+});
+check('新建空项目：建好以后说「新项目建好了，在 …」带完整路径，添加的几种方式收起', createdMsg === '新项目建好了，在 D:\\projects\\notes-parent\\读书笔记' && !(await page.$('[data-e2e="dir-pick"]')), createdMsg);
+// 任务页按项目筛（从项目现况点「任务」进来）：顶上一个能去掉的「项目：博客」，空的时候说这个项目还没有任务
+await goShown('#/tasks?ws=w2');
+const scoped = await page.evaluate(() => ({
+  tag: document.querySelector('[data-e2e="tasks-scope"] .scope-name')?.textContent ?? '',
+  clear: document.querySelector('[data-e2e="tasks-scope"] .scope-clear')?.getAttribute('href'),
+  empty: document.querySelector('.split-main .empty')?.textContent ?? '',
+  rows: document.querySelectorAll('[data-e2e="task-row"], .mini-task').length,
+}));
+await goShown('#/tasks');
+const unscoped = await page.evaluate(() => ({ tag: !!document.querySelector('[data-e2e="tasks-scope"]'), rows: document.querySelectorAll('[data-e2e="task-row"], .mini-task').length }));
+check(
+  '任务页按项目筛：顶上写「项目：博客」能点 × 去掉；这个项目没任务时就这么说；不筛时没有这个标签',
+  scoped.tag === '项目：博客' && scoped.clear === '#/tasks' && scoped.rows === 0 && scoped.empty === '「博客」还没有任务。' && !unscoped.tag && unscoped.rows > 0,
+  JSON.stringify({ scoped, unscoped }),
 );
 
 server.close();

@@ -22,10 +22,9 @@ export async function pickAndAddProject(): Promise<boolean> {
   return true;
 }
 
-/** 新建空项目（AU-19）：选放在哪个文件夹下，PalDock 建好文件夹、初始化 git 并做第一次提交，登记成项目。没选返回 false。 */
-export async function createEmptyProject(name: string): Promise<boolean> {
+/** 新建空项目（AU-19）：选放在哪个文件夹下，PalDock 建好文件夹、初始化 git 并做第一次提交，登记成项目。返回建在了哪；没选返回 null。 */
+export async function createEmptyProject(name: string): Promise<string | null> {
   const parent = await bridge().pickProject('parent');
-  if (!parent) return false;
-  await call('workspace.create', { parent, name });
-  return true;
+  if (!parent) return null;
+  return (await call('workspace.create', { parent, name })).rootPath;
 }

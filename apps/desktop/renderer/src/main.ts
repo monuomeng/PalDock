@@ -126,7 +126,7 @@ async function buildView(route: Route): Promise<BuiltView> {
       return { element, scope: ids, session: sessionId };
     }
     case 'tasks':
-      return plain(tasksView());
+      return plain(tasksView(undefined, route.workspaceId));
     case 'new':
       return plain(newTaskView(route.fromTaskId));
     case 'settings':
@@ -136,7 +136,7 @@ async function buildView(route: Route): Promise<BuiltView> {
     case 'task': {
       // 带审批定位的链接只定位到审批卡，不打开宽的执行记录（会盖住要批的那张卡）
       const { element, ids } = await taskDetailView(route.taskId, route.approvalId ? undefined : route.runId, scheduleRender);
-      return { element: await tasksView({ taskId: route.taskId, detail: element }), scope: ids, session: null };
+      return { element: await tasksView({ taskId: route.taskId, detail: element }, route.workspaceId), scope: ids, session: null };
     }
   }
 }

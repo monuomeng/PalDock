@@ -48,7 +48,8 @@ export const CommandArgs = {
     .refine((v) => (v.rootPath === undefined) !== (v.continuedFromTaskId === undefined), {
       message: '新建任务请选择项目目录；接续任务时项目取自来源任务',
     }),
-  'task.list': z.object({ limit: z.number().int().positive().max(500).default(100) }),
+  /** workspaceId：只列这个项目的（任务页按项目筛，AU-19 项目现况点过去）。 */
+  'task.list': z.object({ limit: z.number().int().positive().max(500).default(100), workspaceId: Id.optional() }),
   'task.get': z.object({ taskId: Id }),
   'task.cancel': z.object({ taskId: Id }),
   'approval.decide': z.object({ approvalId: Id, expectedVersion: Version, decision: ApprovalDecision, scope: z.enum(['once', 'task']).optional() }),

@@ -1,23 +1,23 @@
 /**
- * 基于 hash 的路由：#/attention[?ws=&type=&focus=unconfirmed]、#/chat[?ws=|session=|task=]、#/tasks、#/new[?from=<taskId>]、#/settings、#/task/<id>?run=<runId>&approval=<approvalId>。
+ * 基于 hash 的路由：#/attention[?ws=&type=&focus=unconfirmed]、#/chat[?ws=|session=|task=]、#/tasks[?ws=]、#/new[?from=<taskId>]、#/settings、#/task/<id>?run=<runId>&approval=<approvalId>&ws=<项目>。
  * 重启或刷新后同一个地址仍能定位到同一对象（对象都在服务端持久化）。
  */
 export type Route =
   | { view: 'attention'; workspaceId: string | undefined; filter: string | undefined; focus: string | undefined }
   | { view: 'auto'; workspaceId: string | undefined }
   | { view: 'chat'; workspaceId: string | undefined; sessionId: string | undefined; taskId: string | undefined; reply?: number | undefined }
-  | { view: 'tasks' }
+  | { view: 'tasks'; workspaceId: string | undefined }
   | { view: 'new'; fromTaskId: string | undefined }
   | { view: 'settings' }
   | { view: 'project'; workspaceId: string | undefined }
-  | { view: 'task'; taskId: string; runId: string | undefined; approvalId: string | undefined };
+  | { view: 'task'; taskId: string; runId: string | undefined; approvalId: string | undefined; workspaceId: string | undefined };
 
 export function currentRoute(): Route {
   const [path = '', query = ''] = location.hash.replace(/^#/, '').split('?');
   const parts = path.split('/').filter(Boolean);
   if (parts[0] === 'task' && parts[1]) {
     const q = new URLSearchParams(query);
-    return { view: 'task', taskId: decodeURIComponent(parts[1]), runId: q.get('run') ?? undefined, approvalId: q.get('approval') ?? undefined };
+    return { view: 'task', taskId: decodeURIComponent(parts[1]), runId: q.get('run') ?? undefined, approvalId: q.get('approval') ?? undefined, workspaceId: q.get('ws') ?? undefined };
   }
   if (parts[0] === 'auto') return { view: 'auto', workspaceId: new URLSearchParams(query).get('ws') ?? undefined };
   if (parts[0] === 'project') return { view: 'project', workspaceId: new URLSearchParams(query).get('ws') ?? undefined };
@@ -27,16 +27,19 @@ export function currentRoute(): Route {
     return { view: 'chat', workspaceId: q.get('ws') ?? undefined, sessionId: q.get('session') ?? undefined, taskId: q.get('task') ?? undefined, ...(Number.isInteger(reply) && reply > 0 ? { reply } : {}) };
   }
   if (parts[0] === 'new') return { view: 'new', fromTaskId: new URLSearchParams(query).get('from') ?? undefined };
-  if (parts[0] === 'tasks' || parts[0] === 'settings') return { view: parts[0] };
+  if (parts[0] === 'tasks') return { view: 'tasks', workspaceId: new URLSearchParams(query).get('ws') ?? undefined };
+  if (parts[0] === 'settings') return { view: 'settings' };
   const q = new URLSearchParams(query);
   return { view: 'attention', workspaceId: q.get('ws') ?? undefined, filter: q.get('type') ?? undefined, focus: q.get('focus') ?? undefined };
 }
 
 /** approvalId（P4-16）：打开后定位到这条审批（对话里找你决定时点「在任务记录里看」）。 */
-export function taskLink(taskId: string, runId?: string | null, approvalId?: string): string {
+/** 任务页；workspaceId：左边的任务列表按这个项目筛（AU-19）。 */
+export function taskLink(taskId: string, runId?: string | null, approvalId?: string, workspaceId?: string): string {
   const q = new URLSearchParams();
   if (runId) q.set('run', runId);
   if (approvalId) q.set('approval', approvalId);
+  if (workspaceId) q.set('ws', workspaceId);
   const s = q.toString();
   return `#/task/${encodeURIComponent(taskId)}${s ? `?${s}` : ''}`;
 }
@@ -54,6 +57,8 @@ export function chatLink(target: { workspaceId?: string; sessionId?: string; tas
 }
 
 /** 「项目 → 助手」页。 */
+/** 任务页的列表；workspaceId：只列这个项目的。 */
+export const tasksLink = (workspaceId?: string) => `#/tasks${workspaceId ? `?ws=${encodeURIComponent(workspaceId)}` : ''}`;
 export const projectLink = (workspaceId?: string) => `#/project${workspaceId ? `?ws=${encodeURIComponent(workspaceId)}` : ''}`;
 
 /** 自动处理记录，可按项目筛选。 */

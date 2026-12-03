@@ -25,7 +25,7 @@ export function createHandlers(
     'recovery.report': () => recovery.report(),
     'task.create': ({ rootPath, goal, check, checkConfirmed, idempotencyKey, continuedFromTaskId }) =>
       tasks.createTask({ rootPath, goal, check, checkConfirmed, idempotencyKey, continuedFromTaskId }),
-    'task.list': ({ limit }) => tasks.listTasks(limit),
+    'task.list': ({ limit, workspaceId }) => tasks.listTasks(limit, workspaceId),
     'task.get': ({ taskId }) => tasks.getTask(taskId),
     // 桌面按钮叫停（P4-21）：和对话里叫停同一个操作，收尾清单发到提出任务的对话
     'task.cancel': ({ taskId }) => void stopper.stopTask(taskId, 'desktop'),

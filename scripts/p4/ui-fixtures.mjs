@@ -308,7 +308,16 @@ const autoList = [
   { id: 3, workspaceId: 'w2', taskId: 'task3', planId: null, subtaskId: 'sub1', kind: 'review_passed', reason: '改动只涉及文档，检查通过。', createdAt: at(60) },
   { id: 4, workspaceId: 'w1', taskId: 'task2', planId: 'p2', subtaskId: null, kind: 'plan_auto_confirmed', reason: '只有 1 步、不带检查命令，30 秒内没有撤回，自动确认。', createdAt: at(120) },
 ];
-const profile = (role, displayName, executor) => ({ role, displayName, description: `${displayName}的职责说明`, promptVersion: 1, executor, model: null, fallbackExecutor: null, workspaceAccess: 'write', deliveryScope: [], maxRunMinutes: 30, maxConcurrency: 1, version: 1, updatedAt: at(600) });
+// 和 packages/domain/src/agent-profiles.ts 内置的一样（真实数据里就是这几句）
+const DESCRIPTION = {
+  coordinator: '和你对话，拆分任务、提出计划、汇总结果；不直接改代码',
+  developer: '在自己的 worktree 里改代码并提交结果',
+  tester: '补测试、跑测试，只交付测试文件',
+  reviewer: '只读审阅改动，给出通过或退回意见',
+  docs: '写和更新文档，只交付文档',
+  researcher: '只读调研代码和资料，产出结论',
+};
+const profile = (role, displayName, executor) => ({ role, displayName, description: DESCRIPTION[role], promptVersion: 1, executor, model: null, fallbackExecutor: null, workspaceAccess: 'write', deliveryScope: [], maxRunMinutes: 30, maxConcurrency: 1, version: 1, updatedAt: at(600) });
 // 开发助手选过模型（render-checks：选过之后下拉里仍能看到全部模型）
 const profiles = [profile('coordinator', '协调助手', 'codex'), { ...profile('developer', '开发助手', 'claude'), model: 'opus' }, profile('tester', '测试助手', 'codex'), profile('reviewer', '审阅助手', 'codex')];
 const check = (isolation, warnings = [], problems = []) => ({ ok: problems.length === 0, isolation, problems, warnings });
@@ -350,7 +359,7 @@ const runtimes = [
   { runtime: 'codex', available: true, version: '0.166.0', executable: { path: 'C:\\Users\\willem\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js', source: 'path' }, capabilities: {} },
   { runtime: 'claude', available: false, reason: '没找到 Claude Code：装好后在设置的「助手」里点「重新检测」', capabilities: {} },
 ];
-export const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 2, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
+export const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes },
   'external.list': [], 'external.config': null, 'agent.overrides': [],
@@ -400,7 +409,7 @@ export function bigFixtures(scale = 1) {
 
 /**
  * 起一个本机预览服务：页面是 apps/desktop/static，preload 桥换成按 fixtures 回答的假桥。
- * 按参数区分的示例数据写成「命令:任务 ID」或「命令:执行器」（AU-00 起），没有时用命令名那份；
+ * 按参数区分的示例数据写成「命令:任务 ID」「命令:执行器」（AU-00 起）或「命令:项目 ID」（AU-19），没有时用命令名那份；
  * localStorage「preview.hold」里列出的命令一直不回（AU-01② 截「正在读取」和切页骨架）；「preview.delay」写成「命令:毫秒,…」，
  * 这些命令晚这么久才回（量骨架和输入保留；回的是请求那一刻的数据，和真实服务一样）；
  * 页面订阅的持久事件回调存在 window.__previewEvent，测量脚本用它模拟事件触发的重绘。
@@ -408,7 +417,7 @@ export function bigFixtures(scale = 1) {
 export function previewServer(data = fixtures) {
   const stub = `window.paldock = {
   __f: ${JSON.stringify(data)},
-  request: async (name, args) => { if ((localStorage.getItem('preview.hold') ?? '').split(',').includes(name)) return new Promise(() => {}); const f = window.paldock.__f; const key = name + ':' + (args?.taskId ?? args?.executor ?? ''); const hit = key in f ? key : name; const reply = hit in f ? { ok: true, value: f[hit] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; const delay = (localStorage.getItem('preview.delay') ?? '').split(',').map((x) => x.split(':')).find(([n]) => n === name); if (delay) await new Promise((r) => setTimeout(r, Number(delay[1]))); return reply; },
+  request: async (name, args) => { if ((localStorage.getItem('preview.hold') ?? '').split(',').includes(name)) return new Promise(() => {}); const f = window.paldock.__f; const key = name + ':' + (args?.taskId ?? args?.executor ?? args?.workspaceId ?? ''); const hit = key in f ? key : name; const reply = hit in f ? { ok: true, value: f[hit] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; const delay = (localStorage.getItem('preview.delay') ?? '').split(',').map((x) => x.split(':')).find(([n]) => n === name); if (delay) await new Promise((r) => setTimeout(r, Number(delay[1]))); return reply; },
   status: async () => ({ state: 'connected', interruptedRuns: 0 }),
   pickProject: async () => undefined, onEvent: (fn) => ((window.__previewEvent = fn), () => {}), onEphemeral: () => () => {}, onStatus: () => () => {}, onNavigate: () => () => {}, debugCrashService: async () => {},
   desktopSettings: async () => ({ lifecycle: 'tray', packaged: true, shortcut: 'CommandOrControl+Alt+Space', avatars: [{ id: 'a1b2c3d4e5f6', name: '小橘', author: '某画师', license: 'CC-BY-4.0', poses: {} }], pet: { enabled: true, size: 'm', opacity: 1, alwaysOnTop: true, reducedMotion: 'system', avatar: 'a1b2c3d4e5f6', positions: {} } }),

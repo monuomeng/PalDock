@@ -2,7 +2,7 @@ import type { SubtaskStatus, TaskSummary } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
 import { fromChannel, RUN_LABEL, shortTime, taskLabel } from '../format.js';
-import { navigate, taskLink } from '../router.js';
+import { navigate, taskLink, tasksLink } from '../router.js';
 import { collapseButton, persistedFlag } from './collapse.js';
 
 type Filter = 'all' | 'waiting' | 'active' | 'done';
@@ -22,6 +22,8 @@ const GROUP: Record<SubtaskStatus, Exclude<Filter, 'all'>> = {
 const PILL: Record<Exclude<Filter, 'all'>, string> = { waiting: 'pill waiting', active: 'pill', done: 'pill ok' };
 /** 筛选只是这一页的显示偏好，换页后保留。 */
 let filter: Filter = 'all';
+/** 按项目筛（地址里 ws=，AU-19 项目现况点过来）：列表只列这个项目的，行的链接带上它，「×」去掉。 */
+let scope: { id: string; name: string } | null = null;
 /** 任务列表收起（AU-02，v2.1 稿）：收起后中间变宽；记在本机（collapse.ts）。 */
 const collapsed = persistedFlag('tasks.listCollapsed', () => false);
 
@@ -42,13 +44,15 @@ const collapseToggle = (collapse: boolean, tasks: TaskSummary[], selectedId: str
  * 任务页（P4-10；AU-02 方向 C）：左栏任务列表（按「等你 / 进行中 / 已结束」筛选，可以收起），右侧是选中任务的详情；
  * 没选任务时右侧给个提示。
  */
-export async function tasksView(selected?: { taskId: string; detail: HTMLElement }): Promise<HTMLElement> {
-  const tasks = await call('task.list', { limit: 200 });
+export async function tasksView(selected?: { taskId: string; detail: HTMLElement }, workspaceId?: string): Promise<HTMLElement> {
+  const [tasks, workspaces] = await Promise.all([call('task.list', { limit: 200, ...(workspaceId ? { workspaceId } : {}) }), workspaceId ? call('workspace.list', {}) : Promise.resolve([])]);
+  const workspace = workspaces.find((w) => w.id === workspaceId);
+  scope = workspace ? { id: workspace.id, name: workspace.name } : null;
   return h(
     'div',
     { class: collapsed.get() ? 'split collapsed' : 'split' },
     listColumn(tasks, selected?.taskId),
-    h('section', { class: 'split-main' }, selected?.detail ?? h('p', { class: 'empty' }, tasks.length === 0 ? '还没有任务。可以在对话里交代，或者点「新建任务」。' : '在左边选一个任务查看详情。')),
+    h('section', { class: 'split-main' }, selected?.detail ?? h('p', { class: 'empty' }, tasks.length === 0 ? (scope ? `「${scope.name}」还没有任务。` : '还没有任务。可以在对话里交代，或者点「新建任务」。') : '在左边选一个任务查看详情。')),
   );
 }
 
@@ -58,7 +62,7 @@ const groupOf = (t: TaskSummary): Exclude<Filter, 'all'> => (t.waitingUnmet + t.
 function taskList(tasks: TaskSummary[], selectedId: string | undefined): HTMLElement {
   const count = (f: Filter) => (f === 'all' ? tasks.length : tasks.filter((t) => groupOf(t) === f).length);
   const shown = filter === 'all' ? tasks : tasks.filter((t) => groupOf(t) === filter);
-  const list = h('div', { class: 'session-group' }, ...shown.map((t) => taskRow(t, t.task.id === selectedId)));
+  const list = h('div', { class: 'session-group' }, ...shown.map((t) => taskRow(t, t.task.id === selectedId, scope?.id)));
   const chips = FILTERS.map(([f, label]) => {
     const chip = h('button', { type: 'button', class: 'chip', 'aria-pressed': String(f === filter) }, `${label} ${count(f)}`);
     chip.addEventListener('click', () => {
@@ -77,6 +81,7 @@ function taskList(tasks: TaskSummary[], selectedId: string | undefined): HTMLEle
       h('button', { type: 'button', class: 'list-new', onclick: () => navigate('#/new') }, '新建任务'),
       collapseToggle(true, tasks, selectedId),
     ),
+    scope ? h('p', { class: 'list-scope' }, h('span', { class: 'tag', 'data-e2e': 'tasks-scope' }, h('span', { class: 'scope-name' }, `项目：${scope.name}`), h('a', { href: tasksLink(), class: 'scope-clear', 'aria-label': '不按项目筛', title: '不按项目筛' }, ' ×'))) : null,
     h('div', { class: 'chips', role: 'group', 'aria-label': '筛选' }, ...chips),
     shown.length === 0 ? h('p', { class: 'empty' }, '没有这一类的任务。') : list,
     h('div', { class: 'list-foot' }, backupButton()),
@@ -90,7 +95,7 @@ function collapsedList(tasks: TaskSummary[], selectedId: string | undefined): HT
   const dots = waitingFirst.map((t) =>
     h(
       'a',
-      { class: `mini-task ${groupOf(t)}`, href: taskLink(t.task.id), title: t.task.title, 'aria-current': t.task.id === selectedId ? 'page' : undefined },
+      { class: `mini-task ${groupOf(t)}`, href: taskLink(t.task.id, undefined, undefined, scope?.id), title: t.task.title, 'aria-current': t.task.id === selectedId ? 'page' : undefined },
       h('span', { class: 'dot', 'aria-hidden': 'true' }),
     ),
   );
@@ -107,7 +112,7 @@ function collapsedList(tasks: TaskSummary[], selectedId: string | undefined): HT
 const WHO_VERB: Record<Exclude<Filter, 'all'>, string> = { waiting: '等你', active: '在做', done: '' };
 
 /** 一行（v2.1 稿）：标题最多两行；状态标签另起一行；下面一行时间和谁在做。 */
-export function taskRow(summary: TaskSummary, current: boolean): HTMLElement {
+export function taskRow(summary: TaskSummary, current: boolean, workspaceId?: string): HTMLElement {
   const { task, subtaskStatus, latestRunStatus, lastActivityAt, unmetClosed, waitingUnmet, waitingStuck, activeAgent, originChannel } = summary;
   const group = groupOf(summary);
   // 有「未达成、已由你关闭」的节点：中性色，不是绿色的已完成，也不再要你处理（AU-00）
@@ -116,7 +121,7 @@ export function taskRow(summary: TaskSummary, current: boolean): HTMLElement {
   const meta = [shortTime(lastActivityAt), who, originChannel ? fromChannel(originChannel) : ''].filter(Boolean).join(' · ');
   return h(
     'a',
-    { class: 'task-link', href: taskLink(task.id), 'aria-current': current ? 'page' : undefined, 'data-e2e': 'task-row', 'data-task-id': task.id },
+    { class: 'task-link', href: taskLink(task.id, undefined, undefined, workspaceId), 'aria-current': current ? 'page' : undefined, 'data-e2e': 'task-row', 'data-task-id': task.id },
     h('span', { class: 'name' }, task.title),
     h('span', { class: closed ? 'pill' : PILL[group], 'data-e2e': 'task-row-status' }, taskLabel(subtaskStatus, unmetClosed, { unmet: waitingUnmet, stuck: waitingStuck })),
     h('span', { class: 'preview' }, meta),

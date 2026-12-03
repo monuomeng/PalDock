@@ -241,8 +241,9 @@ export class TaskService {
     this.publish(this.store.tasks.setPrepareCommand(workspaceId, expectedVersion, command).events);
   }
 
-  listTasks(limit: number): TaskSummary[] {
-    return this.store.tasks.listTasks(limit);
+  /** 任务列表；给了项目只列这个项目的。 */
+  listTasks(limit: number, workspaceId?: string): TaskSummary[] {
+    return workspaceId ? this.store.tasks.listTasksOfWorkspace(workspaceId, limit) : this.store.tasks.listTasks(limit);
   }
 
   getTask(taskId: string): TaskDetail {
