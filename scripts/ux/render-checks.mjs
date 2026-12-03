@@ -6,6 +6,7 @@
 //      c. 从底部一路往上翻（中间夹着 8000 字的长消息），正看着的内容每次移动的距离等于滚动的距离，不乱跳；
 //      d. 停在对话底部时来了新消息，仍跟到底部。
 //   3. 切页取数据期间来的事件，画好后按新页面的范围补画一次。
+//   4. 外壳（AU-02 方向 C）：免打扰在图标栏最下面、点一下结束；任务列表收起、展开、重新打开还记得。
 // 用法：pnpm build 之后 `node scripts/ux/render-checks.mjs`；有失败时退出码 1。
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
 import { createRequire } from 'node:module';
@@ -136,6 +137,42 @@ const fullList = (values) => JSON.stringify(values) === JSON.stringify(['', 'opu
 check('选过模型之后再打开，下拉里仍能看到全部模型', chosen === 'opus' && fullList(before) && fullList(after), JSON.stringify({ chosen, before, after }));
 await page.selectOption(modelPick, '\u0000custom');
 check('选「手填其他…」换出输入框', await page.isVisible('input[aria-label="开发助手的模型（手填）"]'));
+
+// 外壳（AU-02 方向 C，v2.1 稿）：免打扰在图标栏最下面，点一下结束；任务列表能收起，收起后中间变宽，重新打开还记得
+await go('#/tasks');
+await page.waitForSelector('[data-e2e="task-row"]');
+const focusBox = await page.evaluate(() => {
+  const el = document.getElementById('focus-state');
+  const r = el.getBoundingClientRect();
+  return { inRail: !!el.closest('.rail'), shown: !el.hidden && r.height > 0, belowNav: r.top >= document.querySelector('.rail nav').getBoundingClientRect().bottom - 1, title: el.title };
+});
+check('免打扰在图标栏最下面，悬停能看到完整说明', focusBox.inRail && focusBox.shown && focusBox.belowNav && focusBox.title.includes('免打扰到'), JSON.stringify(focusBox));
+const ended = await page.evaluate(async () => {
+  const bridge = window.paldock;
+  const original = bridge.request;
+  let called = false;
+  bridge.request = (name, args) => ((called ||= name === 'focus.end'), original(name, args));
+  document.getElementById('focus-state').click();
+  await new Promise((r) => setTimeout(r, 100));
+  bridge.request = original;
+  return called;
+});
+check('点图标栏的免打扰：结束免打扰', ended);
+await go('#/task/task1');
+await page.waitForSelector('[data-e2e="list-collapse"]');
+const mainWidth = () => page.$eval('.split-main', (el) => Math.round(el.getBoundingClientRect().width));
+const wide = await mainWidth();
+await page.click('[data-e2e="list-collapse"]');
+await page.waitForSelector('[data-e2e="list-expand"]');
+const wider = await mainWidth();
+const dots = await page.$$eval('.split.collapsed .mini-task', (els) => els.map((a) => ({ label: a.title, current: a.hasAttribute('aria-current') })));
+check('任务列表收起：中间变宽，每个任务留一个状态点，当前任务标出来', wider - wide > 200 && dots.length > 0 && dots.filter((d) => d.current).length === 1 && dots.every((d) => d.label), JSON.stringify({ wide, wider, dots: dots.length }));
+await page.reload();
+await page.waitForSelector('.split-main');
+check('收起后重新打开窗口还是收起的', await page.isVisible('[data-e2e="list-expand"]'));
+await page.click('[data-e2e="list-expand"]');
+await page.waitForSelector('[data-e2e="list-collapse"]');
+check('展开后回到原来的宽度', (await mainWidth()) === wide);
 
 
 // 等待时看得见状态（AU-15）：「处理中」那一行写和渠道回执同一句，按秒走；没有回执输入时照旧写「正在回复」

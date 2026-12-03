@@ -21,17 +21,50 @@ const GROUP: Record<SubtaskStatus, Exclude<Filter, 'all'>> = {
 const PILL: Record<Exclude<Filter, 'all'>, string> = { waiting: 'pill waiting', active: 'pill', done: 'pill ok' };
 /** 筛选只是这一页的显示偏好，换页后保留。 */
 let filter: Filter = 'all';
+/** 任务列表收起（AU-02，v2.1 稿）：收起后中间变宽；记在本机，重启后照旧。存不了（隐私模式等）就只在这次打开里有效。 */
+const COLLAPSED_KEY = 'tasks.listCollapsed';
+let collapsed = readCollapsed();
+
+function readCollapsed(): boolean {
+  try {
+    return localStorage.getItem(COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** 收起、展开只换左栏，右边的详情不动，也不重新取数据。 */
+function setCollapsed(value: boolean, tasks: TaskSummary[], selectedId: string | undefined, list: HTMLElement): void {
+  collapsed = value;
+  try {
+    localStorage.setItem(COLLAPSED_KEY, value ? '1' : '0');
+  } catch {
+    // 存不下只影响下次打开
+  }
+  list.parentElement?.classList.toggle('collapsed', value);
+  list.replaceWith(listColumn(tasks, selectedId));
+}
+
+const listColumn = (tasks: TaskSummary[], selectedId: string | undefined) => (collapsed ? collapsedList(tasks, selectedId) : taskList(tasks, selectedId));
+
+/** 收起 «、展开 » 按钮。 */
+function collapseToggle(collapse: boolean, tasks: TaskSummary[], selectedId: string | undefined): HTMLElement {
+  const label = collapse ? '收起任务列表' : '展开任务列表';
+  const button = h('button', { type: 'button', class: 'icon-button', title: collapse ? '收起任务列表，中间变宽' : label, 'aria-label': label, 'aria-expanded': String(!collapse), 'data-e2e': collapse ? 'list-collapse' : 'list-expand' }, collapse ? '«' : '»');
+  button.addEventListener('click', () => setCollapsed(collapse, tasks, selectedId, button.closest('nav')!));
+  return button;
+}
 
 /**
- * 任务页（P4-10，方案 A）：左栏任务列表（按「等你 / 进行中 / 已结束」筛选），右侧是选中任务的详情；
+ * 任务页（P4-10；AU-02 方向 C）：左栏任务列表（按「等你 / 进行中 / 已结束」筛选，可以收起），右侧是选中任务的详情；
  * 没选任务时右侧给个提示。
  */
 export async function tasksView(selected?: { taskId: string; detail: HTMLElement }): Promise<HTMLElement> {
   const tasks = await call('task.list', { limit: 200 });
   return h(
     'div',
-    { class: 'split' },
-    taskList(tasks, selected?.taskId),
+    { class: collapsed ? 'split collapsed' : 'split' },
+    listColumn(tasks, selected?.taskId),
     h('section', { class: 'split-main' }, selected?.detail ?? h('p', { class: 'empty' }, tasks.length === 0 ? '还没有任务。可以在对话里交代，或者点「新建任务」。' : '在左边选一个任务查看详情。')),
   );
 }
@@ -54,10 +87,34 @@ function taskList(tasks: TaskSummary[], selectedId: string | undefined): HTMLEle
   return h(
     'nav',
     { class: 'split-list', 'aria-label': '任务列表' },
-    h('div', { class: 'section-head' }, h('h2', {}, '任务'), h('button', { type: 'button', onclick: () => navigate('#/new') }, '新建任务')),
+    h(
+      'div',
+      { class: 'section-head' },
+      h('h2', {}, '任务'),
+      h('button', { type: 'button', class: 'list-new', onclick: () => navigate('#/new') }, '新建任务'),
+      collapseToggle(true, tasks, selectedId),
+    ),
     h('div', { class: 'chips', role: 'group', 'aria-label': '筛选' }, ...chips),
     shown.length === 0 ? h('p', { class: 'empty' }, '没有这一类的任务。') : list,
     h('div', { class: 'list-foot' }, backupButton()),
+  );
+}
+
+/** 收起后的窄栏：展开按钮、任务数，每个任务一个状态点（悬停看标题，点了进任务）。 */
+function collapsedList(tasks: TaskSummary[], selectedId: string | undefined): HTMLElement {
+  const dots = tasks.map((t) =>
+    h(
+      'a',
+      { class: `mini-task ${groupOf(t)}`, href: taskLink(t.task.id), title: t.task.title, 'aria-current': t.task.id === selectedId ? 'page' : undefined },
+      h('span', { class: 'dot', 'aria-hidden': 'true' }),
+    ),
+  );
+  return h(
+    'nav',
+    { class: 'split-list', 'aria-label': '任务列表（已收起）' },
+    collapseToggle(false, tasks, selectedId),
+    h('span', { class: 'mini-label' }, `任务 ${tasks.length}`),
+    ...dots,
   );
 }
 

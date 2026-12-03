@@ -2,7 +2,7 @@ import type { PersistentEvent } from '@paldock/contracts';
 import { bridge, call, type HostStatus } from './api.js';
 import { h } from './dom.js';
 import { appendLive, clearLive } from './live-output.js';
-import { focusText } from './format.js';
+import { focusText, shortTime } from './format.js';
 import { nextPaint, perf, perfOn } from './perf.js';
 import { captureAnchor, restoreAnchor } from './scroll-anchor.js';
 import { currentRoute, navigate, type Route } from './router.js';
@@ -51,13 +51,15 @@ function showStatus(status: HostStatus): void {
   }
 }
 
-/** 页头的免打扰状态：到几点，可以直接结束（P4-09）。 */
+/** 图标栏最下面的免打扰（P4-09，AU-02 从页头挪来）：写到几点，点一下结束；完整说明（例外、静音）在悬停提示和读屏文字里。 */
 async function updateFocus(): Promise<void> {
   const view = await call('focus.get', {}).catch(() => undefined);
   const el = $('focus-state');
   el.hidden = !view?.active;
-  if (!view?.active || !view.until) return;
-  el.querySelector('span')!.textContent = focusText(view);
+  if (!view?.active) return;
+  el.querySelector('.focus-until')!.textContent = view.until ? `到 ${shortTime(view.until)}` : '';
+  el.title = `${focusText(view)}。点一下结束免打扰`;
+  el.setAttribute('aria-label', el.title);
 }
 
 async function updateAttentionCount(): Promise<void> {
@@ -289,7 +291,7 @@ bridge().onNavigate((hash) => {
   // 地址没变也重新渲染（桌宠里再点同一行「回复这个问题」也能再进入回复状态）
   if (typeof hash === 'string' && hash.startsWith('#/')) navigate(hash);
 });
-$('focus-state').querySelector('button')!.addEventListener('click', () => void call('focus.end', {}).then(updateFocus).catch(() => {}));
+$('focus-state').addEventListener('click', () => void call('focus.end', {}).then(updateFocus).catch(() => {}));
 bridge().onEvent(onEvent);
 bridge().onEphemeral((event) => {
   if (perfOn) perf({ kind: 'event', type: event.type, at: performance.now() });

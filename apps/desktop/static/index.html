@@ -21,12 +21,12 @@
         <a href="#/auto" data-view="auto"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v4l3 2M21 12a9 9 0 1 1-9-9" /></svg>自动记录</a>
         <a href="#/settings" data-view="settings" class="bottom"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1" /></svg>设置</a>
       </nav>
+      <button type="button" id="focus-state" class="rail-focus" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" /></svg><span>免打扰</span><span class="focus-until"></span></button>
     </aside>
     <div class="page">
       <div class="statusbar">
         <p id="connection" class="down" role="status" aria-live="polite">本地服务启动中…</p>
         <p id="executor-warning" class="warning" role="status" aria-live="polite" hidden>有执行器断线，部分任务的执行状态待确认。</p>
-        <p id="focus-state" role="status" aria-live="polite" hidden><span></span> <button type="button" class="link">结束</button></p>
       </div>
       <main id="content" tabindex="-1"></main>
     </div>
