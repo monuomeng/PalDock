@@ -8,6 +8,7 @@ import { captureAnchor, restoreAnchor, revealAndFlash } from './scroll-anchor.js
 import { currentRoute, navigate, type Route } from './router.js';
 import { installSwitcher } from './switcher.js';
 import { attentionView } from './views/attention.js';
+import { countCards, grouped } from './views/attention-counts.js';
 import { autoDecisionsView } from './views/auto-decisions.js';
 import { chatView } from './views/chat.js';
 import { newTaskView } from './views/new-task.js';
@@ -81,7 +82,12 @@ async function updateFocus(): Promise<void> {
 async function updateAttentionCount(): Promise<void> {
   const items = await call('attention.list', {}).catch(() => undefined);
   if (!items) return;
-  $('attention-count').textContent = items.length > 0 ? String(items.length) : '';
+  // 和待我处理目录「全部项目」的等你数一致（同一组审批算一件、通知不算）；只有通知时只放一个小点
+  const { wait, notices } = countCards(grouped(items));
+  const badge = $('attention-count');
+  badge.textContent = wait > 0 ? String(wait) : '';
+  badge.toggleAttribute('data-dot', wait === 0 && notices > 0);
+  badge.setAttribute('aria-label', wait > 0 ? `等你 ${wait} 件` : notices > 0 ? `${notices} 条通知` : '没有要你处理的');
   $('executor-warning').hidden = !items.some((i) => i.kind === 'unconfirmed_run');
 }
 

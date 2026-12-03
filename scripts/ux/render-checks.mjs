@@ -598,6 +598,26 @@ check(
   allRow.ws === '' && allRow.current && allRow.wait === '等你 5' && allRow.stuck === '卡住 2' && allRow.notices === '1 条通知' && projRows.map((r) => r.ws).join() === 'w1,w2,w3' && projRows[1].wait === '' && projRows[1].notices === '1 条通知' && !projRows[1].quiet && projRows[2].quiet && allDir.overflow <= 0,
   JSON.stringify(allDir.rows),
 );
+// 图标栏铃铛：和「全部项目」的等你数一致（通知不算）；只有通知时一个小点、没有数字
+const badgeOf = () => page.evaluate(() => { const b = document.querySelector('[data-e2e="attention-count"]'); return { text: b.textContent, dot: b.hasAttribute('data-dot'), label: b.getAttribute('aria-label'), w: Math.round(b.getBoundingClientRect().width) }; });
+await page.evaluate(() => window.__previewEvent({ type: 'task.status_changed', aggregateId: 'x', payload: {} }));
+await page.waitForFunction(() => document.querySelector('[data-e2e="attention-count"]').textContent === '5');
+const bell = await badgeOf();
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f.__att0 = f['attention.list'];
+  f['attention.list'] = f.__att0.filter((i) => i.kind === 'notice');
+  window.__previewEvent({ type: 'task.status_changed', aggregateId: 'x', payload: {} });
+});
+await page.waitForFunction(() => document.querySelector('[data-e2e="attention-count"]').hasAttribute('data-dot'));
+const bellDot = await badgeOf();
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['attention.list'] = f.__att0;
+  window.__previewEvent({ type: 'task.status_changed', aggregateId: 'x', payload: {} });
+});
+await page.waitForFunction(() => document.querySelector('[data-e2e="attention-count"]').textContent === '5');
+check('图标栏铃铛的数字等于「全部项目」的等你数（通知不算）；只有通知时一个小点、不显示数字', bell.text === '5' && !bell.dot && bellDot.text === '' && bellDot.dot && bellDot.w === 8 && bellDot.label === '1 条通知', JSON.stringify({ bell, bellDot }));
 check('全部项目时每张卡写项目名', allDir.cards.length === 6 && allDir.cards.every((c) => c.tag === (c.ws === 'w1' ? 'PalDock' : '博客')), JSON.stringify(allDir.cards));
 // 选一个项目：右边只剩它的卡片，数字（等你 + 通知）和卡片数对得上；选中记在地址里，切页回来还在
 await page.click('.proj-dir [data-e2e="dir-row"][data-ws="w1"]');
