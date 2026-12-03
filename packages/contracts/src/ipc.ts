@@ -37,7 +37,7 @@ export interface PromptSettingsView {
  * sessions：一共几个会话（对话数 + 专业助手数；同一角色多个执行器算一个）。
  */
 export interface RefreshPlan {
-  projects: { workspaceId: string; name: string; conversations: number; roles: { role: string; busy: boolean }[] }[];
+  projects: { workspaceId: string; name: string; conversations: number; roles: { role: string; name: string; busy: boolean }[] }[];
   sessions: number;
 }
 

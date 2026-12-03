@@ -466,7 +466,7 @@ describe('角色会话复用', () => {
     const r1 = await started('r1');
     // 还没开过原生会话的不在范围里；这一轮开了以后在，正在跑写明
     await until(() => refreshPlan(store).projects, (p) => p.length === 1, '开过会话');
-    expect(refreshPlan(store).projects[0]).toMatchObject({ conversations: 0, roles: [{ role: 'developer', busy: true }] });
+    expect(refreshPlan(store).projects[0]).toMatchObject({ conversations: 0, roles: [{ role: 'developer', name: '开发助手', busy: true }] });
     store.userProfile.set('汇报：三行以内');
     expect(requestRefresh(store).sessions).toBe(1);
     r1.succeed();

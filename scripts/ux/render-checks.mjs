@@ -919,6 +919,27 @@ check(
     back.value === '称呼：Willem' && back.open.includes('profile') && back.open.includes('base') && undone,
   JSON.stringify({ typed, back, undone }),
 );
+// 现在就让助手换新会话：先列出哪些项目哪些助手会换、谁正在跑一轮；确认后写一句结果；没开过会话时只说不用换
+await page.click('[data-e2e="refresh-open"]');
+await page.waitForSelector('dialog.refresh-dialog[open]');
+const refreshDialog = await page.evaluate(() => ({
+  projects: [...document.querySelectorAll('[data-e2e="refresh-project"]')].map((li) => [...li.children].map((c) => c.textContent).join('|')),
+  confirm: document.querySelector('[data-e2e="refresh-confirm"]').textContent,
+}));
+await page.click('[data-e2e="refresh-confirm"]');
+const refreshDone = await page.waitForSelector('[data-e2e="refresh-done"]', { timeout: 3000 }).then((el) => el.textContent(), () => '');
+await page.evaluate(() => (window.paldock.__f['sessions.refreshPlan'] = { projects: [], sessions: 0 }));
+await page.click('[data-e2e="refresh-open"]');
+await page.waitForSelector('dialog.refresh-dialog[open]');
+const refreshNone = await page.evaluate(() => ({ none: !!document.querySelector('[data-e2e="refresh-none"]'), confirm: !!document.querySelector('[data-e2e="refresh-confirm"]') }));
+await page.click('dialog.refresh-dialog .actions button');
+check(
+  '换新会话：确认框按项目列出会换的助手、谁正在跑一轮要等跑完，按钮写几个项目几个会话；确认后写一句结果；没有开过会话的只说不用换、没有确认按钮',
+  refreshDialog.projects.join() === 'PalDock|协调助手（3 个对话）、开发助手、审阅助手|开发助手正在跑一轮，跑完这一轮再换,博客|协调助手（1 个对话）' &&
+    refreshDialog.confirm === '换新会话（2 个项目、6 个会话）' && refreshDone === '记下了：6 个会话下一轮先写小结、再换新会话。' && refreshNone.none && !refreshNone.confirm,
+  JSON.stringify({ refreshDialog, refreshDone, refreshNone }),
+);
+
 // 1100 宽：块的说明换到下一行，不横向滚动；常用设置还是原来那些
 await page.setViewportSize({ width: 1100, height: 800 });
 const promptsNarrow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth + (document.querySelector('.set-main').scrollWidth - document.querySelector('.set-main').clientWidth));

@@ -1,4 +1,4 @@
-import type { PromptSettingsView } from '@paldock/contracts';
+import type { PromptSettingsView, RefreshPlan } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
 import { settingsLink } from '../router.js';
@@ -68,7 +68,12 @@ function promptsMain(view: PromptSettingsView, rerender: () => void): HTMLElemen
       'div',
       { class: 'prompts-when' },
       h('strong', {}, '什么时候生效'),
-      h('p', {}, '保存后，每个助手下次开新会话时才用上：这些内容只在会话开头发一次，正在进行的会话还用旧的。'),
+      h(
+        'div',
+        { class: 'prompts-when-row' },
+        h('p', {}, '保存后，每个助手下次开新会话时才用上：这些内容只在会话开头发一次，正在进行的会话还用旧的。要马上用上，点右边：每个助手在这一轮结束时先写一份小结，再换新会话，不打断正在跑的那一轮。'),
+        h('button', { type: 'button', 'data-e2e': 'refresh-open', onclick: () => void openRefresh(error) }, '现在就让助手换新会话…'),
+      ),
       saved && !dirty ? h('p', { class: 'hint', role: 'status', 'data-e2e': 'prompts-saved' }, '保存了。') : null,
     ),
     baseBlock(view),
@@ -138,7 +143,7 @@ function profileBlock(body: string, savedBody: string, max: number, onDirty: (te
     '使用者档案',
     [tag('可编辑', false)],
     '所有项目的协调助手、单人助手和各专业助手，排在基础运行约定后面；代批席位不带',
-    '你是谁、怎么称呼、几点别打扰、做事和汇报的习惯。改一次，所有助手都用上。',
+    '你是谁、怎么称呼、几点别打扰、做事和汇报的习惯。改一次，所有项目里和你对话、替你干活的助手都用上。',
     h('p', { class: 'hint prompt-secret', 'data-e2e': 'profile-secret' }, '档案会原样发给 Codex 和 Claude Code，不要写密码、密钥这类内容。'),
     input,
     h('div', { class: 'prompt-edit-foot' }, size, note, clear),
@@ -153,4 +158,60 @@ function reservedBlock(title: string, who: string, summary: string): HTMLElement
     blockMeta(title, [tag('还不能用')], who),
     h('p', { class: 'hint prompt-reserved-text' }, summary, ' ', h('strong', {}, '还不能用')),
   );
+}
+
+/** 「现在就让助手换新会话」（AU-20）：先列出哪些项目的哪些助手会换、哪个正在跑一轮要等跑完，确认后记下。 */
+async function openRefresh(error: HTMLElement): Promise<void> {
+  error.textContent = '';
+  let plan: RefreshPlan;
+  try {
+    plan = await call('sessions.refreshPlan', {});
+  } catch (e) {
+    error.textContent = (e as Error).message;
+    return;
+  }
+  const message = h('p', { class: 'error', role: 'alert' });
+  const confirm = h('button', { type: 'button', class: 'primary', 'data-e2e': 'refresh-confirm' }, `换新会话（${plan.projects.length} 个项目、${plan.sessions} 个会话）`) as HTMLButtonElement;
+  const project = (p: RefreshPlan['projects'][number]) => {
+    const who = [...(p.conversations ? [`协调助手（${p.conversations} 个对话）`] : []), ...p.roles.map((r) => r.name)].join('、');
+    const busy = p.roles.filter((r) => r.busy).map((r) => r.name);
+    return h(
+      'li',
+      { class: 'refresh-project', 'data-e2e': 'refresh-project' },
+      h('strong', {}, p.name),
+      h('span', {}, who),
+      busy.length ? h('span', { class: 'warn-text' }, `${busy.join('、')}正在跑一轮，跑完这一轮再换`) : null,
+    );
+  };
+  const dialog = h(
+    'dialog',
+    { class: 'confirm refresh-dialog', 'aria-labelledby': 'refresh-title' },
+    h('h2', { id: 'refresh-title' }, '现在就让助手换新会话'),
+    ...(plan.sessions
+      ? [
+          h('p', {}, '下面这些助手会先写一份小结（目标、已定的事、进行中的任务、等你决定的问题），再换新会话；新会话开头带上新的使用者档案和这份小结。'),
+          h('ul', { class: 'refresh-list' }, ...plan.projects.map(project)),
+          h('p', { class: 'hint' }, '还没开过会话的助手不用换，下次开工自然用新的。'),
+        ]
+      : [h('p', { 'data-e2e': 'refresh-none' }, '现在没有开过会话的助手，不用换：下次开工自然用新的。')]),
+    message,
+    h('div', { class: 'actions' }, h('button', { type: 'button', onclick: () => dialog.close() }, plan.sessions ? '先不换' : '知道了'), plan.sessions ? confirm : null),
+  ) as HTMLDialogElement;
+  confirm.addEventListener('click', async () => {
+    confirm.disabled = true;
+    try {
+      const done = await call('sessions.refresh', {});
+      dialog.close();
+      // 结果只写在这一次打开的页面上（不跟着页面存下来）
+      const status = document.querySelector('[data-e2e="refresh-done"]') ?? document.querySelector('.prompts-when')?.appendChild(h('p', { class: 'hint', role: 'status', 'data-e2e': 'refresh-done' }));
+      if (status) status.textContent = `记下了：${done.sessions} 个会话下一轮先写小结、再换新会话。`;
+    } catch (e) {
+      message.textContent = (e as Error).message;
+      confirm.disabled = false;
+    }
+  });
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  dialog.querySelector<HTMLButtonElement>('button')?.focus();
 }
