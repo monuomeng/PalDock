@@ -1535,11 +1535,14 @@ export class RunSupervisor {
    */
   private appendReply(live: LiveRun, sessionId: string, text: string): void {
     const { store } = this.deps;
-    const host = live.mode === 'conversation' ? claimMismatch(store, live.run.id, text) : undefined;
-    if (!host) return this.publish(store.messages.append(sessionId, 'assistant', text, live.run.id, null, null, live.role).events);
+    const conversation = live.mode === 'conversation';
+    const host = conversation ? claimMismatch(store, live.run.id, text) : undefined;
+    // 这一轮处理的话都说同一个任务时，回复也记到那个任务上（任务群里看得到回答，AU-02 b 段）
+    const taskId = conversation ? store.messages.replyTaskOf(live.run.id) : null;
+    if (!host) return this.publish(store.messages.append(sessionId, 'assistant', text, live.run.id, null, null, live.role, taskId).events);
     this.publish([
-      ...store.messages.append(sessionId, 'system', host, live.run.id, null, HOST_SOURCE, 'paldock').events,
-      ...store.messages.append(sessionId, 'assistant', text, live.run.id, null, MISMATCH_SOURCE, live.role).events,
+      ...store.messages.append(sessionId, 'system', host, live.run.id, null, HOST_SOURCE, 'paldock', taskId).events,
+      ...store.messages.append(sessionId, 'assistant', text, live.run.id, null, MISMATCH_SOURCE, live.role, taskId).events,
     ]);
   }
 

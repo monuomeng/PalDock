@@ -27,7 +27,7 @@ import { nodeTitle } from './task-graph-scheduler.js';
 import { errorText, MicroBatch } from './util.js';
 import { ASK_WAKE_MARK } from './approval-conversation.js';
 import { HOST_SOURCE } from './stop-service.js';
-import { createSession, landingSession, recentSessions } from './landing-session.js';
+import { createSession, landingSession, originSession, recentSessions } from './landing-session.js';
 
 /**
  * 进度唤醒（P4-19，2026-11-27 Willem 定）：节点交付通过验收、被退回重做时唤醒协调助手，由它判断要不要告诉你。
@@ -195,9 +195,11 @@ export class CoordinatorService {
    */
   deleteSession(sessionId: string): { nextSessionId: string | null } {
     const session = this.session(sessionId);
-    const { coordinator, plans, tasks, questions } = this.store;
-    const open = plans.plansOfSession(sessionId, 200).some((p) => {
-      const task = tasks.getTask(p.taskId);
+    const { coordinator, plans, tasks, questions, messages } = this.store;
+    // 这个对话提出的任务，加上任务群发言记在这个对话里的任务（AU-02 b 段：删对话会把那些话一起删掉）
+    const related = [...plans.plansOfSession(sessionId, 200).map((p) => p.taskId), ...messages.tasksOfSession(sessionId)];
+    const open = related.some((id) => {
+      const task = tasks.getTask(id);
       return task !== undefined && !taskMachine.isTerminal(task.status);
     });
     if (open) throw new CodedError('conflict', '这个会话里还有进行中或等你确认的任务，先停止这些任务，或改为归档');
@@ -264,13 +266,25 @@ export class CoordinatorService {
     return added && { messageId: added.messageId, wakeId: added.wakeId };
   }
 
-  /** 一句用户的话进主会话：消息和唤醒同一事务，去重键已有时什么都不写。 */
-  private ingest(sessionId: string, text: string, dedupeKey: string, summary: string, channel: ChannelProvider | null, source: string | null = null): { messageId: number; wakeId: number; handled: boolean } | undefined {
+  /**
+   * 任务群输入框里的一句话（AU-02 b 段）：交给发起这个任务的对话里的协调助手；没有发起对话（新建任务页直接建的）就交给项目最近活跃的对话。
+   * 库里存原话并记上任务；「关于任务「标题」」只加在给协调助手的唤醒文字里。返回落在哪个对话。
+   */
+  sayAboutTask(taskId: string, text: string, idempotencyKey: string): { sessionId: string } {
+    const task = this.store.tasks.getTask(taskId);
+    if (!task || task.kind !== 'work') throw new CodedError('not_found', '找不到这个任务');
+    const sessionId = this.sessionOfTask(taskId) ?? landingSession(this.store, task.workspaceId, this.deps.publish).sessionId;
+    this.ingest(sessionId, text, `task:${idempotencyKey}`, `关于任务「${task.title}」，用户在任务群里说：\n${text}`, null, null, taskId);
+    return { sessionId };
+  }
+
+  /** 一句用户的话进主会话：消息和唤醒同一事务，去重键已有时什么都不写。taskId：说的是哪个任务（只记在消息上，正文是原话）。 */
+  private ingest(sessionId: string, text: string, dedupeKey: string, summary: string, channel: ChannelProvider | null, source: string | null = null, taskId: string | null = null): { messageId: number; wakeId: number; handled: boolean } | undefined {
     this.session(sessionId);
     const added = this.store.transaction(() => {
       const wake = this.store.coordinator.addWake({ sessionId, trigger: 'user_message', dedupeKey, summary });
       if (!wake) return undefined;
-      const message = this.store.messages.append(sessionId, 'user', text, null, channel, source);
+      const message = this.store.messages.append(sessionId, 'user', text, null, channel, source, null, taskId);
       this.store.coordinator.setWakeMessage(wake.record.id, message.record.id);
       return { ids: { messageId: message.record.id, wakeId: wake.record.id }, events: [...message.events, ...wake.events] };
     });
@@ -343,7 +357,7 @@ export class CoordinatorService {
     const { record, events } = this.store.transaction(() => {
       const notice = this.store.coordinator.addNotice({ sessionId, runId: input.runId, kind: 'question', body: input.text, askNativeId: input.nativeRequestId });
       // 问题也作为一条 PalDock 的消息出现在对话里（带编号，回复时可以引用）
-      const message = this.store.messages.append(sessionId, 'system', `${noticeRef(notice.record.id)} ${input.text}`, null, null, HOST_SOURCE);
+      const message = this.store.messages.append(sessionId, 'system', `${noticeRef(notice.record.id)} ${input.text}`, null, null, HOST_SOURCE, undefined, subtask.taskId);
       return { record: notice.record, events: [...notice.events, ...message.events] };
     });
     this.deps.publish(events);
@@ -364,7 +378,7 @@ export class CoordinatorService {
       const escalated = this.store.agentRequests.escalate(request.id, question);
       if (!escalated) return undefined;
       const notice = this.store.coordinator.addNotice({ sessionId, runId: request.runId, kind: 'question', body: question, askNativeId: `${REQUEST_ASK}${request.id}` });
-      const message = this.store.messages.append(sessionId, 'system', `${noticeRef(notice.record.id)} ${who}请示，协调助手转给你：${question}`, null, null, HOST_SOURCE);
+      const message = this.store.messages.append(sessionId, 'system', `${noticeRef(notice.record.id)} ${who}请示，协调助手转给你：${question}`, null, null, HOST_SOURCE, undefined, request.taskId);
       return { ref: noticeRef(notice.record.id), events: [...escalated.events, ...notice.events, ...message.events] };
     });
     if (!result) return undefined;
@@ -415,7 +429,8 @@ export class CoordinatorService {
       return { status: 'delivered', noticeId };
     }
     const events = this.store.transaction(() => {
-      const message = this.store.messages.append(notice.sessionId, 'user', `回复 ${noticeRef(notice.id)}：${text}`, null, channel);
+      // 专业助手问的问题挂在它那次执行上：答复确定是针对那个任务的，记到任务上（任务群里看得到）
+      const message = this.store.messages.append(notice.sessionId, 'user', `回复 ${noticeRef(notice.id)}：${text}`, null, channel, null, null, this.taskOfRun(notice.runId));
       const answered = this.store.coordinator.answerNotice(notice.id, message.record.id, channel);
       return [...message.events, ...(answered?.events ?? [])];
     });
@@ -495,11 +510,15 @@ export class CoordinatorService {
     this.schedule(found.sessionId);
   }
 
-  /** 这个会话提出的任务（计划的提出者 Run 所在的主会话）。 */
+  /** 某次执行属于哪个工作任务；对话回合（协调助手）不算。 */
+  private taskOfRun(runId: string | null): string | null {
+    const subtask = runId ? this.store.tasks.getSubtask(this.store.runs.getRun(runId)?.subtaskId ?? '') : undefined;
+    return (subtask && this.store.tasks.getTask(subtask.taskId)?.kind === 'work' && subtask.taskId) || null;
+  }
+
+  /** 发起这个任务的对话（计划的提出者 Run 所在的主会话）。 */
   sessionOfTask(taskId: string): string | undefined {
-    const plan = this.store.plans.latestPlan(taskId);
-    const run = plan?.proposedByRunId ? this.store.runs.getRun(plan.proposedByRunId) : undefined;
-    return run?.sessionId && this.store.coordinator.getMainSession(run.sessionId) ? run.sessionId : undefined;
+    return originSession(this.store, taskId);
   }
 
   private nodeTitle(subtaskId: string): { taskId: string; title: string } | undefined {

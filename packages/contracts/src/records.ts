@@ -287,7 +287,14 @@ export interface MessageRecord {
   source: string | null;
   /** 谁说的（P4-19）：coordinator / reviewer / paldock 等；你的话为 null。 */
   speaker: string | null;
+  /** 说的是哪个任务（AU-02 b 段，迁移 046）：任务群输入框里说的、确定针对某个任务的渠道回复、协调助手对这些话的回复；其余为 null。 */
+  taskId: string | null;
   createdAt: string;
+}
+
+/** 任务群发言流里的一条你说的话或协调助手的回复。replyElsewhere：你这句话那一轮协调助手的回复没记到这个任务上（那一轮混了别的事），要去对话里看。 */
+export interface TaskMessage extends MessageRecord {
+  replyElsewhere: boolean;
 }
 
 /** 「待我处理」条目；`runId` 是点击后要打开的那次 Run（审批所在或最新一次）。 */
@@ -367,6 +374,11 @@ export interface TaskDetail {
   members?: TaskMemberView[];
   /** 验收依据：当前生效的那版要求（v1 是你的原话，AU-00）；还没记下（计划没确认）时为 null。 */
   requirement: TaskRequirementRecord | null;
+  /**
+   * 任务群发言流里你说的话和协调助手的回复（AU-02 b 段）。sessionId 是发起这个任务的对话（没有为 null，输入框交给项目最近活跃的对话）；
+   * since：从什么时候起开始记（迁移 046），之前建的任务开工后说的话没有记上。对话任务没有。
+   */
+  talk?: { messages: TaskMessage[]; sessionId: string | null; since: string | null };
 }
 
 /** 助手角色的设置（agent_profiles）；执行器可按项目覆盖。 */

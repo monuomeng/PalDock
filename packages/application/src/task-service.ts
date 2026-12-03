@@ -45,6 +45,7 @@ import { teamTimeline, type DeliveryState, type TimelineSources, type TimelineUn
 import { memberProfile } from './member-profile.js';
 import { usageReport } from './usage-report.js';
 import { membersOf, memberViews, withMembers } from './members.js';
+import { originSession } from './landing-session.js';
 import { recordFormRequirement } from './requirements.js';
 import { canShareTask, modeOf, sharedOverride } from './project-policy.js';
 
@@ -252,13 +253,19 @@ export class TaskService {
       const stopping = this.deps.supervisor.isStopping(subtask.id);
       const unit = { node: { key: subtask.id, role: subtask.role, title: task.title, goal: task.goal }, subtask, runs, ...(stopping ? { stopping } : {}) };
       // 协调助手主会话的对话任务不是派出去的活，没有团队动态
-      const group = task.kind === 'conversation' ? {} : this.group(task.id, [unit]);
+      const group = task.kind === 'conversation' ? {} : { ...this.group(task.id, [unit]), talk: this.talk(task.id) };
       return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null, requirement, ...group };
     }
     const plan = this.store.plans.latestPlan(task.id);
     if (!plan) throw new CodedError('not_found', '任务不存在');
     const none = { cancel: false, review: false, continueFrom: false, resume: false, restart: false, abandon: false };
-    return { task, workspace, subtask: null, runs: [], actions: { ...none, cancel: !taskMachine.isTerminal(task.status) }, plan: this.planDetail(task, plan), requirement };
+    return { task, workspace, subtask: null, runs: [], actions: { ...none, cancel: !taskMachine.isTerminal(task.status) }, plan: this.planDetail(task, plan), requirement, talk: this.talk(task.id) };
+  }
+
+  /** 任务群发言流里记到这个任务上的话，和发起它的对话（AU-02 b 段）。 */
+  private talk(taskId: string): NonNullable<TaskDetail['talk']> {
+    const { messages } = this.store;
+    return { messages: messages.ofTask(taskId), sessionId: originSession(this.store, taskId) ?? null, since: messages.taskTrackingSince() };
   }
 
   /** 最新一版计划的节点；确认后带上物化出的子任务和各自允许的操作（逐个验收、恢复）。 */

@@ -62,6 +62,8 @@ export const CommandArgs = {
   'run.launch': z.object({ runId: Id }),
   'task.members': z.object({ taskId: Id }),
   'task.renameMember': z.object({ memberId: Id, name: z.string().trim().max(40).nullable() }),
+  // 任务群输入框（AU-02 b 段）：服务端自己找发起这个任务的对话，界面不传对话
+  'task.say': z.object({ taskId: Id, text: z.string().trim().min(1).max(8000), idempotencyKey: z.string().min(8).max(100) }),
   /** 成员资料（AU-05）：点成员不带 runId（现在的资料）；点历史发言带那条发言的 runId（那次 Run 的资料）。 */
   'member.profile': z.object({ taskId: Id, memberId: Id, runId: Id.nullish() }),
   /** 用量（AU-11）：[from, to) 内开始的 Run，按 by 拆分；model 给了就只看这个模型（null = 执行器默认且没回报模型的）。 */
@@ -275,6 +277,7 @@ export interface CommandResults {
   'run.launch': RunLaunchRecord | null;
   'task.members': TaskMemberView[];
   'task.renameMember': void;
+  'task.say': { sessionId: string };
   'member.profile': MemberProfile;
   'usage.report': UsageReport;
   'merge.redo': void;

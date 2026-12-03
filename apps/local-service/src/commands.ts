@@ -36,6 +36,7 @@ export function createHandlers(
     'run.launch': ({ runId }) => store.launches.get(runId) ?? null,
     'task.members': ({ taskId }) => tasks.members(taskId),
     'task.renameMember': ({ memberId, name }) => tasks.renameMember(memberId, name),
+    'task.say': ({ taskId, text, idempotencyKey }) => coordinator.sayAboutTask(taskId, text, idempotencyKey),
     'member.profile': ({ taskId, memberId, runId }) => tasks.memberProfile(taskId, memberId, runId),
     'usage.report': (query) => tasks.usageReport(query),
     'chat.sessions': ({ workspaceId }) => coordinator.sessions(workspaceId),

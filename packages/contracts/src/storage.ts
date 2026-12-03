@@ -41,6 +41,7 @@ import type {
   AttentionItem,
   CheckCommand,
   MessageRecord,
+  TaskMessage,
   RunDetail,
   RunExitState,
   RunExitTree,
@@ -563,10 +564,18 @@ export interface StorePort {
   autoDecisions: AutoDecisionStorePort;
   audit: AuditPort;
   messages: {
-    append(sessionId: string, role: MessageRole, body: string, runId?: string | null, channel?: ChannelProvider | null, source?: string | null, speaker?: string | null): Change<MessageRecord>;
+    append(sessionId: string, role: MessageRole, body: string, runId?: string | null, channel?: ChannelProvider | null, source?: string | null, speaker?: string | null, taskId?: string | null): Change<MessageRecord>;
     get(id: number): MessageRecord | undefined;
     /** 某次 Run 写下的消息（按顺序）。 */
     ofRun(runId: string): MessageRecord[];
+    /** 记到这个任务上的话（AU-02 b 段，按顺序）。 */
+    ofTask(taskId: string): TaskMessage[];
+    /** 协调助手这一轮的回复该记到哪个任务上；不该记时为 null。 */
+    replyTaskOf(runId: string): string | null;
+    /** 这个对话里记了哪些任务的任务群发言。 */
+    tasksOfSession(sessionId: string): string[];
+    /** 从什么时候起开始把话记到任务上（迁移 046 的时间）。 */
+    taskTrackingSince(): string | null;
     /** FTS5（trigram）检索，短查询退回 LIKE。 */
     search(query: string, limit: number): MessageRecord[];
   };

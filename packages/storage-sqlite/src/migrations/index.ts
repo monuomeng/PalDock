@@ -47,6 +47,7 @@ import { exceptionHistorySchema } from './042-exception-history.js';
 import { channelReceiptsSchema } from './043-channel-receipts.js';
 import { outboxBySubjectSchema } from './044-outbox-by-subject.js';
 import { runsByStartSchema } from './045-runs-by-start.js';
+import { messageTaskSchema } from './046-message-task.js';
 
 export interface Migration {
   version: number;
@@ -101,6 +102,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 43, name: 'channel-receipts', sql: channelReceiptsSchema },
   { version: 44, name: 'outbox-by-subject', sql: outboxBySubjectSchema },
   { version: 45, name: 'runs-by-start', sql: runsByStartSchema },
+  { version: 46, name: 'message-task', sql: messageTaskSchema },
 ];
 
 export interface MigrateResult {

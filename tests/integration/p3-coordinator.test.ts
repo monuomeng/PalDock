@@ -610,3 +610,101 @@ describe('会话管理（2026-11-30，仿 Claude 侧边栏）', () => {
     expect(landing!.archivedAt).toBeNull();
   });
 });
+
+describe('AU-02 b 段：任务群里说的话（迁移 046）', () => {
+  /** 某个对话的下一次唤醒回一句话并等它结束。 */
+  const answerIn = async (sessionId: string, n: number, text: string) => {
+    const run = await nthRun(n);
+    run.reply(text);
+    await until(() => store.coordinator.runningWake(sessionId) ?? store.coordinator.nextPendingWake(sessionId), (w) => w === undefined, '唤醒结束');
+    return run;
+  };
+  const talk = (taskId: string) => store.messages.ofTask(taskId).map((m) => [m.role, m.body, m.replyElsewhere]);
+
+  it('①② 库里存原话并记上任务，「关于任务」只在唤醒文字里；验收依据用原话；回复只在这一轮都说这个任务时记上', async () => {
+    await setup();
+    say('给登录页加「记住我」');
+    const first = await nthRun(1);
+    const { taskId } = await first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [node] }) as { taskId: string };
+    first.reply('计划已提');
+    await waitIdle();
+
+    expect(coordinator.sayAboutTask(taskId, '登录失败三次要锁定', 'tg-1')).toEqual({ sessionId: session.sessionId });
+    coordinator.sayAboutTask(taskId, '登录失败三次要锁定', 'tg-1'); // 同一幂等键只算一次
+    const run = await nthRun(2);
+    expect(run.request.prompt).toContain('关于任务「记住我」，用户在任务群里说：\n登录失败三次要锁定');
+    // 协调助手据此改计划：这句话成了新一版计划的触发消息
+    await run.call('propose_plan', { taskId, title: '记住我', goal: '加记住我，失败三次锁定', nodes: [node] });
+    await answerIn(session.sessionId, 2, '好，我加进计划里');
+    expect(talk(taskId)).toEqual([
+      ['user', '登录失败三次要锁定', false],
+      ['assistant', '好，我加进计划里', false],
+    ]);
+
+    // 对话里说的别的话、协调助手的回答不记到任务上
+    say('另外看看 README');
+    await answerIn(session.sessionId, 3, '好');
+    expect(talk(taskId)).toHaveLength(2);
+
+    // 计划确认时记下的原话：用的是你说的原话，不带前缀
+    const latest = store.plans.latestPlan(taskId)!;
+    expect(latest.revision).toBe(2);
+    await plans.confirm(latest.id, latest.version);
+    const requirement = store.requirements.current(taskId)!;
+    expect(requirement.body).toContain('登录失败三次要锁定');
+    expect(requirement.body).not.toContain('关于任务');
+    expect(requirement.body).not.toContain('任务群');
+    (await nthRun(4)).reply('做完了');
+  });
+
+  it('③④⑧ 只认工作任务；没有发起对话的任务交给项目最近活跃的对话；结束了的任务照样能说；删对话前要求这些任务已结束', async () => {
+    await setup();
+    expect(() => coordinator.sayAboutTask('nope', '在吗', 'tg-x')).toThrow(/找不到这个任务/);
+    expect(() => coordinator.sayAboutTask(session.taskId, '在吗', 'tg-y')).toThrow(/找不到这个任务/);
+
+    const workspaceId = session.workspaceId;
+    const task = store.tasks.createTask({ workspaceId, title: '表单建的任务', goal: 'g', role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: 'form-1' }).record.task;
+    const b = coordinator.newSession(workspaceId, 'B');
+    store.messages.append(b.sessionId, 'assistant', 'B 最近说过话');
+    expect(coordinator.sayAboutTask(task.id, '补一句', 'tg-2')).toEqual({ sessionId: b.sessionId });
+    await answerIn(b.sessionId, 1, '收到');
+    expect(talk(task.id)).toEqual([
+      ['user', '补一句', false],
+      ['assistant', '收到', false],
+    ]);
+    expect(() => coordinator.deleteSession(b.sessionId)).toThrow(/还有进行中或等你确认的任务/);
+
+    store.tasks.transitionTask(task.id, store.tasks.getTask(task.id)!.version, 'cancelled');
+    expect(coordinator.sayAboutTask(task.id, '结束了也还能说', 'tg-3').sessionId).toBe(b.sessionId);
+    await answerIn(b.sessionId, 2, '好');
+    expect(talk(task.id)).toHaveLength(4);
+    coordinator.deleteSession(b.sessionId);
+    expect(talk(task.id)).toEqual([]);
+  });
+
+  it('⑤ 渠道里明确回复专业助手的问题：记到那个任务上；问题本身也在任务群里', async () => {
+    await setup();
+    say('开始');
+    const first = await nthRun(1);
+    const { taskId, planId } = await first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [node] }) as { taskId: string; planId: string };
+    first.reply('计划已提');
+    await waitIdle();
+    await plans.confirm(planId, store.plans.getPlan(planId)!.version);
+    const work = await nthRun(2);
+    expect(coordinator.askForExecutor({ runId: work.request.runId, nativeRequestId: 'ask-1', text: '记住多少天？' })).toBe(true);
+    const notice = store.coordinator.notices(session.sessionId, 5).find((n) => n.kind === 'question')!;
+    coordinator.replyToQuestion(notice.id, '30 天', 'feishu', 'fs-1');
+    expect(talk(taskId)).toEqual([
+      ['system', `${`Q${notice.id}`} 记住多少天？`, false],
+      ['user', `回复 Q${notice.id}：30 天`, false],
+    ]);
+    // 对话里普通的一句（没引用问题）不记到任务上
+    say('顺便问下进度');
+    work.reply('做完了');
+    await until(() => runtime.runs.length, (n) => n >= 3, '下一轮唤醒');
+    for (const r of runtime.active()) r.reply('好');
+    await waitIdle();
+    expect(talk(taskId)).toHaveLength(2);
+  });
+});
+
