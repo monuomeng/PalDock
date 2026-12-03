@@ -98,7 +98,8 @@ async function setup(limits: Partial<typeof LIMITS & { approvalTtlMs: number }> 
   writeFileSync(join(repo, 'server.js'), "require('node:http').createServer((q, s) => s.end('ok')).listen(Number(process.argv[2]), '127.0.0.1');\nconsole.log('listening');\n");
   writeFileSync(join(repo, 'crash.js'), "console.log('boom: 缺少配置');\nprocess.exit(3);\n");
   writeFileSync(join(repo, 'idle.js'), 'setInterval(() => {}, 1000);\n');
-  writeFileSync(join(repo, 'late.js'), "console.log('跑了一会儿');\nsetTimeout(() => process.exit(7), 1800);\n");
+  // 跑着，直到测试放下 exit-now 这个文件才以退出码 7 退出（不靠计时：Windows 上核实要列进程，慢）
+  writeFileSync(join(repo, 'late.js'), "console.log('跑了一会儿');\nsetInterval(() => require('node:fs').existsSync('exit-now') && process.exit(7), 100);\n");
   git(repo, 'add', '-A');
   git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
   const data = join(root, 'data');
@@ -456,7 +457,8 @@ describe('AU-14 托管常驻进程', { timeout: 60_000 }, () => {
     onWork = startService({ name: '会退出的服务', command: node('late.js'), purpose: '演示' });
     const { taskId } = await runTask();
     approve(await one(taskId, 'asking'));
-    await until(() => processesOf(taskId)[0], (p) => p?.outcome === 'met', '核实达成');
+    const met = await until(() => processesOf(taskId)[0], (p) => p?.outcome === 'met', '核实达成');
+    writeFileSync(join(met.cwd, 'exit-now'), '');
     const exited = await one(taskId, 'exited');
     expect([exited.exitCode, exited.outcome, exited.outcomeText, exited.stopReason]).toEqual([7, 'unmet', '自己退出了，退出码 7', null]);
     expect(exited.notifiedAt).not.toBeNull();

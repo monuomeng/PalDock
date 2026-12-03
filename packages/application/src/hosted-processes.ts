@@ -410,14 +410,19 @@ export class HostedProcessService {
 
   /** 包装写了退出码，或包装和命令都已不在（按身份核实）：返回退出码和给人看的原因。 */
   private async exitedOrGone(record: HostedProcessRecord): Promise<{ code: number | null; text: string } | undefined> {
-    const exit = record.logPath ? readHostedExit(record.logPath) : undefined;
+    const readExit = () => (record.logPath ? readHostedExit(record.logPath) : undefined);
+    let exit = readExit();
+    if (!exit) {
+      const list = await this.ops.list();
+      if (!list.ok) return undefined;
+      const { wrapper, child } = aliveOf(record, list.processes);
+      if (wrapper || child) return undefined;
+      // 列进程之前包装可能刚写完退出码就退出了：都不在了再读一次（2026-12-03 Windows CI 上撞到过）
+      exit = readExit();
+    }
     const tail = record.logPath ? tailLog(record.logPath, TAIL_LINES) : '';
     const output = tail ? `。最后几行输出：\n${tail}` : '';
-    if (exit) return { code: exit.code, text: `启动后就退出了，退出码 ${codeText(exit)}${output}` };
-    const list = await this.ops.list();
-    if (!list.ok) return undefined;
-    const { wrapper, child } = aliveOf(record, list.processes);
-    return wrapper || child ? undefined : { code: null, text: `启动后就不在了，退出码没记到${output}` };
+    return exit ? { code: exit.code, text: `启动后就退出了，退出码 ${codeText(exit)}${output}` } : { code: null, text: `启动后就不在了，退出码没记到${output}` };
   }
 
   /** 记结论；批准过的启动审批一并记实际结果（AU-06：决定和结果分两层）。 */
