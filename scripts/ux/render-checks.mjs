@@ -134,6 +134,9 @@ check('审批结果回来：任务详情重画出结果', await outcomeRedrawn(`
 // 模型选择（Willem 2026-12-02 06:29Z）：选过一个模型后再打开，下拉里仍是全部模型，不只剩选过的那个；还有「执行器默认」和手填入口
 await go('#/settings');
 await page.waitForSelector('.model-lists[data-loaded]', { timeout: 5000 });
+// AU-12：设置页最后写着装的是哪一版、数据库第几版
+const about = await page.$eval('[data-e2e="about-version"]', (e) => e.textContent).catch(() => null);
+check('设置页「关于」写着版本和数据库版本', about === 'PalDock 0.4.0-ux.3 · 数据库第 58 版', about);
 const modelPick = 'select[aria-label="开发助手的模型"]';
 const modelOptions = () => page.$$eval(`${modelPick} option`, (os) => os.map((o) => o.value));
 const chosen = await page.$eval(modelPick, (s) => s.value);

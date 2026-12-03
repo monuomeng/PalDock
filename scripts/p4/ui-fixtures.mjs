@@ -555,6 +555,7 @@ export const fixtures = { 'task.get': taskDetail, 'task.get:task-proc': procDeta
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes },
   'external.list': [], 'external.config': null, 'agent.overrides': [],
+  'service.status': { version: '0.4.0-ux.3', dbVersion: 58, startedAt: '2026-11-26T08:00:00Z', interruptedRuns: 0, runtime: 'claude, codex' },
   // AU-01②：Claude 读到了，Codex 没读到（页面上显示「没读到 Codex 的模型列表」和「重新读取」）
   'agent.models:claude': [{ id: 'opus', label: 'Opus（最新）', isDefault: false }, { id: 'sonnet', label: 'Sonnet（最新）', isDefault: false }], 'agent.models:codex': [] };
 

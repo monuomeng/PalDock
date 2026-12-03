@@ -12,6 +12,7 @@ import type {
   SessionOverview,
   PairingRecord,
   RemoteApprovalLevel,
+  CommandResultOf,
   WorkspaceRecord,
 } from '@paldock/contracts';
 import { settingsNav } from './prompts.js';
@@ -52,7 +53,11 @@ export async function settingsView(rerender: () => void): Promise<HTMLElement> {
     call('agent.settings', {}),
     call('external.list', {}),
   ]);
-  const [sessions, externalConfig] = await Promise.all([call('chat.overview', {}).catch(() => [] as SessionOverview[]), call('external.config', {}).catch(() => null)]);
+  const [sessions, externalConfig, status] = await Promise.all([
+    call('chat.overview', {}).catch(() => [] as SessionOverview[]),
+    call('external.config', {}).catch(() => null),
+    call('service.status', {}).catch(() => null),
+  ]);
   const desktop = await bridge().desktopSettings();
   const overrides = await Promise.all(workspaces.map((w) => call('agent.overrides', { workspaceId: w.id })));
   const error = h('p', { class: 'error', role: 'alert' });
@@ -82,11 +87,16 @@ export async function settingsView(rerender: () => void): Promise<HTMLElement> {
     accountSection(accounts, act),
     groupSection(groups, act),
     externalSection(externalClients, workspaces, sessions, externalConfig, act, rerender),
+    status ? aboutSection(status) : null,
   );
   return h('div', { class: 'att-page set-page' }, settingsNav('main'), main);
 }
 
 type Act = (run: () => Promise<unknown>) => () => Promise<void>;
+
+/** 关于：装的是哪一版、数据库升到第几版（验收时对安装包和升级用）。 */
+const aboutSection = (status: CommandResultOf<'service.status'>) =>
+  h('div', { class: 'about' }, h('h3', {}, '关于'), h('p', { 'data-e2e': 'about-version' }, `PalDock ${status.version} · 数据库第 ${status.dbVersion} 版`));
 
 const ISOLATION_LABEL: Record<Isolation, string> = { read_only: '只读', isolated: '隔离', not_isolated: '不隔离', unverified: '未验证' };
 const SOURCE_LABEL: Record<string, string> = {

@@ -38,6 +38,9 @@ Thumbs.db
 # IDE
 .idea/
 
+# 构建时按 apps/desktop/package.json 生成的版本号（scripts/gen-version.mjs）
+apps/local-service/src/version.ts
+
 # 渲染进程编译产物
 apps/desktop/static/app/
 

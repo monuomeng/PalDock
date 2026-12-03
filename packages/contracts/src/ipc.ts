@@ -321,7 +321,7 @@ export type CommandArgsOf<N extends CommandName> = z.input<(typeof CommandArgs)[
 
 /** 各命令的返回值；服务端处理函数与客户端调用共用，返回 void 的命令结果为 null。 */
 export interface CommandResults {
-  'service.status': { version: string; startedAt: string; interruptedRuns: number; runtime: string };
+  'service.status': { version: string; /** 数据库迁移到第几版。 */ dbVersion: number; startedAt: string; interruptedRuns: number; runtime: string };
   'recovery.report': RecoveryItem[];
   'task.create': TaskDetail;
   'task.list': TaskSummary[];

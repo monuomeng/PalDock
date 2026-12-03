@@ -25,9 +25,11 @@ import { CodexAdapter } from '@paldock/runtime-codex';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { createAdapter, systemCredentials } from './channels.js';
 import { createHandlers, type Handlers } from './commands.js';
+import { SERVICE_VERSION } from './version.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 
-export const SERVICE_VERSION = '0.3.11-p3';
+/** 版本号：构建前由 scripts/gen-version.mjs 按 apps/desktop/package.json 生成（只写在那一处）。 */
+export { SERVICE_VERSION };
 const HELLO_TIMEOUT_MS = 5_000;
 const REPLAY_BATCH = 500;
 
@@ -351,6 +353,7 @@ export class LocalService {
       service.external = new ExternalMcpService({ store, coordinator: service.coordinator, tasks, launch: () => launch });
       service.handlers = createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, cleanup, service.hosted, {
         version: SERVICE_VERSION,
+        dbVersion: store.migration.to,
         startedAt: new Date().toISOString(),
         interruptedRuns,
         runtime: Object.keys(runtimes).join(', '),

@@ -8,8 +8,8 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "tsc -b && tsc -p apps/desktop/renderer && node scripts/copy-shared.mjs",
-    "typecheck": "tsc -b --noEmit false && tsc -p apps/desktop/renderer --noEmit",
+    "build": "node scripts/gen-version.mjs && tsc -b && tsc -p apps/desktop/renderer && node scripts/copy-shared.mjs",
+    "typecheck": "node scripts/gen-version.mjs && tsc -b --noEmit false && tsc -p apps/desktop/renderer --noEmit",
     "test": "vitest run",
     "clean": "tsc -b --clean"
   },

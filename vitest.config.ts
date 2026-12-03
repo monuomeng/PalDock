@@ -1,6 +1,10 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
+import { writeVersion } from './scripts/gen-version.mjs';
+
+// 用例直接引源码：先按 apps/desktop/package.json 生成本地服务的版本号（和 pnpm build 同一步）
+writeVersion();
 
 const root = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 

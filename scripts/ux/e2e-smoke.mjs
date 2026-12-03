@@ -12,7 +12,8 @@
 // 开工预检卡片出现并能选（AU-00）、未达成节点的显示（AU-00）、没有项目时落在个人空间（AU-16）、用量页点回任务（AU-11）、关掉再打开后数据还在。后续界面改动把自己的关键路径加进来。
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { alive, harness, lastWait, makeRepo, request, sleep, stopApp, waitFor } from './harness.mjs';
+import { pathToFileURL } from 'node:url';
+import { alive, harness, lastWait, makeRepo, request, root, sleep, stopApp, waitFor } from './harness.mjs';
 
 const argv = process.argv.slice(2);
 const at = argv.indexOf('--out');
@@ -286,6 +287,16 @@ try {
   );
 
   // ---- 用量（AU-11）：前面跑过的几轮都算进来，按任务能点回任务 ----
+  // AU-12：设置页「关于」的版本就是 apps/desktop/package.json 的版本（版本号只写在那一处），数据库是当前版本
+  await page.evaluate(`location.hash = '#/settings'`);
+  const version = JSON.parse(readFileSync(join(root, 'apps/desktop/package.json'), 'utf8')).version;
+  const { MIGRATIONS } = await import(pathToFileURL(join(root, 'packages/storage-sqlite/dist/index.js')).href);
+  const about = `PalDock ${version} · 数据库第 ${MIGRATIONS.at(-1).version} 版`;
+  await check(
+    '设置页「关于」的版本和安装包一致',
+    await waitFor(page.evaluate, `${text('[data-e2e="about-version"]')} === ${JSON.stringify(about)}`),
+    await page.evaluate(text('[data-e2e="about-version"]')),
+  );
   await page.evaluate(`location.hash = '#/usage?by=task'`);
   await check(
     '用量页列出前面跑过的运行，按任务的行能点回任务',
