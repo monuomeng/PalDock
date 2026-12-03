@@ -182,7 +182,7 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
     return { devtools, inspect };
   }
 
-  return { work, dataRoot: data, env, ports, launch, connectPage, closeMainWindow, mainWindowEval, warnings };
+  return { work, dataRoot: data, env, ports, launch, connectPage, closeMainWindow, mainWindowEval, mainWindowState, warnings };
 }
 
 /** 进程还在不在。 */
@@ -214,15 +214,32 @@ export async function stopApp(child) {
   }
 }
 
-/** 轮询表达式直到为真值；超时返回 undefined。 */
+/**
+ * 最近一次 waitFor 的经过（冒烟没过时当场留证据用）：等了多久、轮询几次、最慢的一次 evaluate 多久、
+ * 有几次单次超过 5 秒（页面卡住或窗口被收起时 evaluate 会拖很久）、几次报错。
+ */
+export const lastWait = { expression: '', ms: 0, polls: 0, slowestEvalMs: 0, slowEvals: 0, errors: 0, endedAt: 0 };
+
+/** 轮询表达式直到为真值；超时返回 undefined。单次 evaluate 卡住超过 5 秒时当场打一行，经过记在 lastWait。 */
 export async function waitFor(evaluate, expression, timeoutMs = 20_000) {
-  const deadline = Date.now() + timeoutMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
+  Object.assign(lastWait, { expression: expression.slice(0, 200), ms: 0, polls: 0, slowestEvalMs: 0, slowEvals: 0, errors: 0, endedAt: 0 });
+  const done = (value) => (Object.assign(lastWait, { ms: Date.now() - startedAt, endedAt: Date.now() }), value);
   while (Date.now() < deadline) {
-    const value = await evaluate(expression).catch(() => undefined);
-    if (value) return value;
+    const at = Date.now();
+    const value = await evaluate(expression).catch(() => (lastWait.errors++, undefined));
+    const took = Date.now() - at;
+    lastWait.polls++;
+    lastWait.slowestEvalMs = Math.max(lastWait.slowestEvalMs, took);
+    if (took > 5_000) {
+      lastWait.slowEvals++;
+      console.log(`WARN  一次 evaluate 用了 ${Math.round(took / 100) / 10} 秒（${expression.slice(0, 80)}）`);
+    }
+    if (value) return done(value);
     await sleep(200);
   }
-  return undefined;
+  return done(undefined);
 }
 
 /** 建一个有一次提交的 git 仓库（项目目录）。 */

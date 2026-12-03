@@ -2,20 +2,29 @@
 // 不调模型、不联网，不碰真实数据。取代 scripts/p1/e2e-check.mjs。
 // 用法：先 `pnpm install && pnpm build`，再在仓库根目录运行
 //   node scripts/ux/e2e-smoke.mjs [--out 目录] [--keep]
-// 结果写到 <out>/e2e-smoke.json，关键页面和每个失败的检查各存一张截图（<out>/e2e-*.png）；有失败时退出码 1，临时目录保留，
-// 这次的报告和截图另存到 <out>/failed-<时间>/，后面再跑不会覆盖。
+// 结果写到 <out>/e2e-smoke.json，关键页面各存一张截图（<out>/e2e-*.png）；有失败时退出码 1，临时目录保留，
+// 这次的报告和截图另存到 <out>/failed-<时间>/，后面再跑不会覆盖。上一次留在 <out> 的截图开跑时挪到 <out>/previous/。
+// 检查没过的那一刻当场取证（报告里该项的 evidence）：地址、当前任务、所有任务状态和审批卡的状态、窗口状态、
+// 刚才那次等待的经过（等了多久、轮询几次、单次 evaluate 最慢多久），并当场截图 e2e-fail-NN-at-check.png；
+// 整轮结束前再拍一张 e2e-end-of-run.png。
 // 页面元素只认 data-e2e / data-action / data-status 这类标记（见 apps/desktop/renderer/src），不认样式类名。
 // 覆盖：启动连接与隔离、表单建任务到完成、审批（允许 / 拒绝、待我处理、重载后还在）、服务被结束后自动重启并恢复任务、
 // 开工预检卡片出现并能选（AU-00）、未达成节点的显示（AU-00）、关掉再打开后数据还在。后续界面改动把自己的关键路径加进来。
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { alive, harness, makeRepo, request, sleep, stopApp, waitFor } from './harness.mjs';
+import { alive, harness, lastWait, makeRepo, request, sleep, stopApp, waitFor } from './harness.mjs';
 
 const argv = process.argv.slice(2);
 const at = argv.indexOf('--out');
 const out = resolve(at >= 0 && argv[at + 1] ? argv[at + 1] : 'e2e-results');
 mkdirSync(out, { recursive: true });
-const { work, dataRoot, ports, launch, connectPage, closeMainWindow, warnings } = harness({ prefix: 'pd-e2e-' });
+// 上一次留下的截图挪到 previous/（不删），免得这次没拿到的图被上一次的同名图顶替
+const stale = readdirSync(out).filter((name) => name.startsWith('e2e-') && name.endsWith('.png'));
+if (stale.length) {
+  mkdirSync(join(out, 'previous'), { recursive: true });
+  for (const name of stale) renameSync(join(out, name), join(out, 'previous', name));
+}
+const { work, dataRoot, ports, launch, connectPage, closeMainWindow, mainWindowState, warnings } = harness({ prefix: 'pd-e2e-' });
 const repo = join(work, 'demo repo');
 
 const results = [];
@@ -25,11 +34,43 @@ let shots = 0;
 // 截图超时不算失败，记进报告的 warnings（harness.mjs）
 const screenshot = async (name) => page?.screenshot(join(out, `e2e-${name}.png`)).catch(() => {});
 
-/** 记一项检查；没过时先截图。 */
+/** 记一项检查；没过时当场留证据（见 evidence）。 */
 async function check(name, pass, detail = '') {
-  results.push({ name, pass: Boolean(pass), detail: String(detail ?? '') });
+  const entry = { name, pass: Boolean(pass), detail: String(detail ?? '') };
+  results.push(entry);
   console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
-  if (!pass) await screenshot(`fail-${String(++shots).padStart(2, '0')}`);
+  if (!pass) entry.evidence = await evidence(`fail-${String(++shots).padStart(2, '0')}-at-check`);
+}
+
+/**
+ * 没过的那一刻：地址、当前任务、页面上所有任务状态和审批卡的状态、窗口状态（最小化、可见、在前台）、
+ * 刚才那次等待等了多久、轮询几次、有没有单次 evaluate 卡住，再当场截一张图（记下截图用了多久、拿没拿到）。
+ * 每样各自限时，拿不到就写拿不到，不让取证本身把冒烟挂住。
+ */
+async function evidence(shot) {
+  const wait = { ...lastWait, endedAgoMs: lastWait.endedAt ? Date.now() - lastWait.endedAt : null };
+  const within = (promise, ms) => Promise.race([promise, sleep(ms).then(() => `${ms / 1000} 秒没拿到`)]).catch((e) => `拿不到（${e.message}）`);
+  const pageState = await within(
+    page.evaluate(`({
+      hash: location.hash,
+      taskId: ${currentTaskId},
+      shown: ${q('#content')}?.dataset.shown ?? null,
+      visibility: document.visibilityState,
+      hasFocus: document.hasFocus(),
+      taskStatus: [...document.querySelectorAll('[data-e2e="task-status"]')].map((e) => e.textContent),
+      approvals: [...document.querySelectorAll('[data-e2e="approval"]')].map((e) => e.dataset.status),
+      streams: [...document.querySelectorAll('.tg-stream')].map((e) => e.dataset.task),
+      error: ${q('#content .error[role="alert"]')}?.textContent ?? '',
+    })`),
+    10_000,
+  );
+  const windowState = await within(mainWindowState(), 10_000);
+  const at = Date.now();
+  const file = `e2e-${shot}.png`;
+  const shotOk = (await page?.screenshot(join(out, file)).catch(() => false)) === true;
+  const found = { at: new Date().toISOString(), wait, page: pageState, window: windowState, screenshot: { file, ok: shotOk, ms: Date.now() - at } };
+  console.log(`      证据：${JSON.stringify(found)}`);
+  return found;
 }
 
 // ---- 页面表达式：只用稳定标记 ----
@@ -261,6 +302,8 @@ try {
   await open('#/tasks');
   await check('重新打开后任务列表仍在', await waitFor(page.evaluate, `document.querySelectorAll('[data-e2e="task-row"]').length === ${before}`), `应有 ${before} 个`);
   await screenshot('tasks');
+  // 有没过的检查时整轮结束前再拍一张，名字写明是结束时拍的，和没过那一刻的图（fail-NN-at-check）分开
+  if (results.some((r) => !r.pass)) await screenshot('end-of-run');
   await closeMainWindow();
   await Promise.race([app.exited, sleep(40_000)]);
 } catch (error) {
