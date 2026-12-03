@@ -4,7 +4,10 @@
  * 两边共用一个总时长上限，各自有次数上限；结果写到 e2e-results/au08/（不进仓库）。会花真实额度，要 Willem 同意后再跑。
  *
  *   node scripts/ux/au08-steer.mjs [--repeat 3] [--max-minutes 75] [--codex-effort low] [--codex-model M] [--claude-model haiku]
- *                                  [--only codex|claude] [--no-mapping]
+ *                                  [--only codex|claude] [--no-mapping] [--no-replay]
+ *
+ * --no-replay：这版 Claude Code 没有 --replay-user-messages 时用，不跑 L1、L2 的回放对照（少 2 × repeat 次）。
+ * Claude Code 按产品的查找顺序找（PALDOCK_CLAUDE_PATH → PATH → ~/.local/bin、~/.claude/local → Claude 桌面版自带的那份）。
  *
  * 次数：Codex C1–C5 × repeat + 映射核对 2；Claude L1–L4 × repeat + L1、L2 回放对照 2 × repeat + 映射核对 2。
  * repeat 3 时 Codex 15 + 2、Claude 18 + 2，合计 37（插话 33 次，映射核对多出 4 次）。
@@ -33,7 +36,7 @@ mkdirSync(out, { recursive: true });
 const common = ['--repeat', repeat, '--deadline-at', String(deadlineAt), ...mapping];
 const runs = [
   { name: 'codex', script: 'packages/runtime-codex/dist/probe.js', args: ['--steer-all', '--effort', opt('--codex-effort', 'low'), ...(opt('--codex-model') ? ['--model', opt('--codex-model')] : [])] },
-  { name: 'claude', script: 'packages/runtime-claude/dist/probe.js', args: ['--steer-all', '--steer-replay', '--delete-sessions', '--model', opt('--claude-model', 'haiku')] },
+  { name: 'claude', script: 'packages/runtime-claude/dist/probe.js', args: ['--steer-all', ...(argv.includes('--no-replay') ? [] : ['--steer-replay']), '--delete-sessions', '--model', opt('--claude-model', 'haiku')] },
 ].filter((r) => !only || r.name === only);
 
 const summary = { startedAt: new Date().toISOString(), repeat: Number(repeat), deadlineAt: new Date(deadlineAt).toISOString() };
