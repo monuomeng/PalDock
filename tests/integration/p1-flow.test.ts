@@ -13,6 +13,7 @@ import type {
   CommandName,
   EphemeralEvent,
   PersistentEvent,
+  ProjectAssistantsView,
   RunDetail,
   TaskDetail,
 } from '@paldock/contracts';
@@ -150,8 +151,15 @@ describe('P1 主流程', () => {
 
     await call('review.decide', { subtaskId: reviewed.subtask.id, expectedVersion: reviewed.subtask.version, decision: 'accept' });
     expect((await detail(created.task.id)).actions.continueFrom).toBe(true);
+    // 直接建的任务不经过计划（AU-22）：新项目里建任务就把开发助手加上，来源记这个任务；做完后你撤掉它，接续任务时又直接加回来
+    const developer = async () =>
+      ((await call('project.assistants', { workspaceId: created.workspace.id })) as ProjectAssistantsView).roles.find((r) => r.profile.role === 'developer')!;
+    expect(await developer()).toMatchObject({ setting: { enabled: true, source: 'task', sourceTaskId: created.task.id }, sourceTaskTitle: created.task.title });
+    await call('project.setRole', { workspaceId: created.workspace.id, role: 'developer', expectedVersion: (await developer()).setting.version, enabled: false });
+    expect((await developer()).setting).toMatchObject({ enabled: false, source: 'manual' });
     const next = await create('接着做', { rootPath: undefined, continuedFromTaskId: created.task.id });
     expect(next.task.continuedFromTaskId).toBe(created.task.id);
+    expect((await developer()).setting).toMatchObject({ enabled: true, source: 'task', sourceTaskId: next.task.id });
     const started = await until(next.task.id, (d) => d.subtask.worktreePath !== null);
     expect(started.subtask.baseCommit).toBe(git(repo, 'rev-parse', reviewed.subtask.branch!).trim());
     expect(git(started.subtask.worktreePath!, 'log', '--format=%s', '-1').trim()).toBe('paldock: 加一个文件');
@@ -451,7 +459,8 @@ describe('项目设置成「直接在项目目录里改」时的旧入口单任�
     const statusBefore = git(repo, 'status', '--porcelain');
 
     const created = await create('做一点改动');
-    await call('project.setRole', { workspaceId: created.workspace.id, role: 'developer', expectedVersion: 0, isolation: 'direct', confirmDirect: true });
+    // 建任务时已经把开发助手加上了（AU-22，写了第 1 版设置）
+    await call('project.setRole', { workspaceId: created.workspace.id, role: 'developer', expectedVersion: 1, isolation: 'direct', confirmDirect: true });
     const second = await create('再做一点改动');
     const done = await until(second.task.id, (d) => d.subtask.status === 'review');
     expect(done.subtask.worktreePath).not.toBeNull();

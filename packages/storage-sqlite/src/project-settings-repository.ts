@@ -84,7 +84,8 @@ export class ProjectSettingsRepository implements ProjectSettingsStorePort {
 
   role(workspaceId: string, role: string): ProjectRoleSetting {
     const row = this.db.get<RoleRow>(SQL.role, workspaceId, role);
-    if (row) return { ...row, enabled: row.enabled === 1 };
+    // 协调和审阅一直在（AU-22）：老项目升级前取消勾选过的审阅行（迁移 052 保留了 enabled = 0）也按启用算，审阅关卡本来就照样用它
+    if (row) return { ...row, enabled: row.enabled === 1 || DEFAULT_PROJECT_ROLES.includes(role) };
     // 没有行 = 新项目（老项目升级时已补齐，迁移 052）：只启用协调和审阅
     const access = this.db.get<{ access: string }>(SQL.access, role)?.access;
     const isolation = access === 'worktree_write' ? 'worktree' : 'readonly';

@@ -36,6 +36,20 @@ describe('按项目的助手名单（AU-22）', () => {
     db.close();
   });
 
+  it('升级前取消勾选过的审阅助手：库里还是 0（迁移不改），读出来一律算启用，审阅关卡本来就照样用它', async () => {
+    const db = Database.open(':memory:');
+    await migrate(db, { migrations: MIGRATIONS.filter((m) => m.version < 52) });
+    db.run(`INSERT INTO workspaces (id, name, root_path, created_at) VALUES ('w', 'a', 'D:/a', 't')`);
+    db.run(`INSERT INTO project_role_settings (workspace_id, role, enabled, isolation, approval, version, updated_at) VALUES ('w', 'reviewer', 0, 'readonly', 'worktree_auto', 2, 't')`);
+    await migrate(db);
+    const clock = new Clock(() => new Date('2026-12-03T10:00:00Z'));
+    const settings = new ProjectSettingsRepository(db, new EventLog(db, clock), clock);
+    expect(db.get<{ enabled: number }>(`SELECT enabled FROM project_role_settings WHERE workspace_id = 'w' AND role = 'reviewer'`)!.enabled).toBe(0);
+    expect(settings.role('w', 'reviewer')).toMatchObject({ enabled: true, source: 'original' });
+    expect(settings.roles('w').filter((r) => r.enabled).map((r) => r.role)).toEqual(SPECIALISTS);
+    db.close();
+  });
+
   it('新项目只有协调和审阅；按任务加记来源、已启用的不动；手动启用或撤掉记手动，只改隔离不改来源；排队和在跑的步骤按角色数', async () => {
     const store = await openStore(':memory:', () => new Date('2026-12-03T10:00:00Z'));
     const ws = store.tasks.ensureWorkspace('p', 'D:/p').id;

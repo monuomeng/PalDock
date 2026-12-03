@@ -34,4 +34,16 @@ describe('项目页的助手名单（AU-22）', () => {
     expect((await row('docs')).setting).toMatchObject({ enabled: true, source: 'manual' });
     store.close();
   });
+
+  it('老项目升级前取消勾选过的审阅助手：项目页照样显示启用并锁定，撤不掉', async () => {
+    const store = await openStore(':memory:');
+    const agents = new AgentService({ store, runtimes: {}, publish: () => {} });
+    const ws = store.tasks.ensureWorkspace('p', 'D:/p').id;
+    // 升级时补出来的样子：审阅那一行 enabled = 0、来源 original
+    store.db.run(`INSERT INTO project_role_settings (workspace_id, role, enabled, isolation, approval, version, updated_at, source) VALUES (?, 'reviewer', 0, 'readonly', 'worktree_auto', 1, 't', 'original')`, ws);
+    const reviewer = (await agents.projectAssistants(ws)).roles.find((r) => r.profile.role === 'reviewer')!;
+    expect(reviewer).toMatchObject({ setting: { enabled: true, source: 'original' }, lockReason: '判定完成要用，不能撤' });
+    expect(() => agents.setProjectRole(ws, 'reviewer', reviewer.setting.version, { enabled: false })).toThrow('审阅助手判定完成要用，不能撤');
+    store.close();
+  });
 });

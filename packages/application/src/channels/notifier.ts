@@ -13,7 +13,7 @@ import type {
   SubtaskStatus,
   TaskRecord,
 } from '@paldock/contracts';
-import { addsText, canApproveRemotely, canConfirmPlanRemotely, preflightLines, shouldEscalateApproval, subtaskMachine, type DesktopPresence, type P2Limits } from '@paldock/domain';
+import { addsText, runtimeLabel, canApproveRemotely, canConfirmPlanRemotely, preflightLines, shouldEscalateApproval, subtaskMachine, type DesktopPresence, type P2Limits } from '@paldock/domain';
 import { approvalCard, approvalDecidedCard, approvalGroupCard, approvalGroupDecidedCard, coordinatorReplyCard, hostReplyCard, noticeCard, planCard, planDecidedCard, planPreflightCard, SHARED_OVERRIDE, taskProgressCard, type PlanCardNode } from './cards.js';
 import { P1_DEFAULTS } from '@paldock/domain';
 import type { ApprovalConversation } from '../approval-conversation.js';
@@ -24,6 +24,7 @@ import { PREFLIGHT_CHOICES } from '../plan-service.js';
 import { canShareTask, sharedOverride } from '../project-policy.js';
 import { QUESTION_REPLY_TTL_MS } from './cards.js';
 import { rolesToAdd } from '../role-roster.js';
+import { roleName } from '../task-service.js';
 
 type PlanCandidate = ReturnType<StorePort['channels']['planEscalationCandidates']>[number];
 /** 一份计划卡片里每个会话都一样的部分（每个会话只另取自己的一次性按钮）。 */
@@ -232,8 +233,9 @@ export class ChannelNotifier {
     const nodes = store.plans.nodes(c.plan.id);
     const lines = nodes.map((n) => ({
       title: n.title,
-      role: n.role,
-      executor: n.executor ?? executorOfRole(store, task.workspaceId, n.role),
+      // 卡片上写给人看的名字（开发助手 · Claude Code），不写角色和执行器的代码
+      role: roleName(store, n.role),
+      executor: runtimeLabel(n.executor ?? executorOfRole(store, task.workspaceId, n.role)),
       dependsOn: n.dependsOn.map((k) => nodes.find((x) => x.key === k)?.title ?? k),
       check: n.checkCommand ? [n.checkCommand.executable, ...n.checkCommand.args].join(' ') : null,
     }));

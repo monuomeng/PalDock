@@ -57,12 +57,18 @@ const preflightIssues = [
   { path: '文档/需求说明（第二版）.md', problem: 'untracked' },
 ];
 const preflight = (planId, extra = {}) => ({ planId, status: 'issues', issues: preflightIssues, choice: null, chosenVia: null, checkedAt: at(2), ...extra });
+const newPlan = (() => {
+  const p = { ...sidePlan('task-new', '补贪吃蛇的说明截图', 'proposed', 'draft', [null, null], 2), preflight: preflight('p-task-new'), canShare: true, sharedOverride: false, adds: [{ role: 'tester', name: '测试助手', removedByYou: false }] };
+  const [first, second] = p.nodes;
+  const tester = { ...second, node: { ...second.node, role: 'tester', title: '对照说明截图验收' }, executor: 'codex', roleName: ROLE_NAME.tester };
+  return { ...p, nodes: [first, tester] };
+})();
 const sidePlans = [
   sidePlan('task-doc', '编写项目说明与游戏设计文档', 'confirmed', 'succeeded', ['succeeded', 'succeeded'], 300),
   sidePlan('task-game', '确定游戏方案和视觉设计', 'confirmed', 'cancelled', ['succeeded', 'cancelled', 'cancelled', 'cancelled', 'cancelled'], 240),
   sidePlan('task-slug', '安装 lodash 并实现 slugify 和单测', 'confirmed', 'cancelled', ['cancelled', 'cancelled'], 200),
-  // AU-22：这个项目还没有测试助手，确认后会加上
-  { ...sidePlan('task-new', '补贪吃蛇的说明截图', 'proposed', 'draft', [null, null], 2), preflight: preflight('p-task-new'), canShare: true, sharedOverride: false, adds: [{ role: 'tester', name: '测试助手', removedByYou: false }] },
+  // AU-22：第 2 步是测试助手，这个项目还没有，确认后会加上
+  newPlan,
 ];
 // P4-15 / P4-16：等你决定的审批（第一屏说明）和团队动态
 const launch = {

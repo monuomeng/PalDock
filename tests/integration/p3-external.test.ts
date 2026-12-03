@@ -26,6 +26,8 @@ import type { Card, ChannelAdapter, ChannelAddress, ChannelSink, InboundEnvelope
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { reportGoalMet, withoutHandoff } from './fake-handoff.js';
+import { renderCard } from '@paldock/channel-feishu';
+import { renderMessage } from '@paldock/channel-telegram';
 
 class FakeAdapter implements ChannelAdapter {
   readonly provider = 'feishu' as const;
@@ -627,6 +629,11 @@ describe('P3 外部消息进主会话', () => {
     run.call('propose_plan', { title: '补 README', goal: 'g', nodes: [{ key: 'a', role: 'docs', title: '补一段说明', goal: '补' }] });
     const card = await cardTitled(/^计划待确认 · 补 README/);
     expect(card.lines.join('\n')).toContain('确认后会加上：文档助手。文档助手是你撤掉过的，这份计划要你点确认，不会自动开始。');
+    // 步骤行写给人看的名字，不写角色和执行器的代码（AU-22 审阅）
+    expect(card.lines[0]).toBe('· 补一段说明（文档助手 · Claude Code）');
+    // 飞书和 Telegram 发出去的正文里都是这一行
+    expect(renderCard(card, 'p2p')).toContain('补一段说明（文档助手 · Claude Code）');
+    expect(renderMessage(card).text).toContain('补一段说明（文档助手 · Claude Code）');
     expect(card.buttons.map((b) => b.label)).toEqual(['确认', '退回']);
     expect(store.projectSettings.role(workspaceId, 'docs').enabled).toBe(false);
     run.succeed('计划已提出');
@@ -684,7 +691,7 @@ describe('P3 外部消息进主会话', () => {
     const simple = await run.call('propose_plan', { title: '简单计划', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '写 a', goal: '写 a' }] }) as { planId: string };
     // 简单计划默认会自动确认：卡片写「马上开始」，按钮「现在开始」（2026-12-02）
     const card = await cardTitled(/^计划马上开始 · 简单计划/);
-    expect(card.lines).toEqual(expect.arrayContaining(['· 写 a（developer · claude）', '改执行器、检查命令或删节点请到电脑上；这里可以现在开始，或退回拦下。']));
+    expect(card.lines).toEqual(expect.arrayContaining(['· 写 a（开发助手 · Claude Code）', '改执行器、检查命令或删节点请到电脑上；这里可以现在开始，或退回拦下。']));
     adapter.click('wang', card.buttons.find((b) => b.label === '现在开始')!.token);
     await until(() => store.plans.getPlan(simple.planId)!.status, (s) => s === 'confirmed', '远程确认');
     expect(store.plans.getPlan(simple.planId)!.decidedVia).toBe('feishu');

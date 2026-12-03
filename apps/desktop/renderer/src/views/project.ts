@@ -109,7 +109,7 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     jumpBar(workspace),
     error,
     pausedBanner(view.workspace, act),
-    block('assistants', `助手 ${view.roles.filter((r) => r.setting.enabled).length}`, '这个项目里有哪些助手、各用哪个执行器和模型；没单独设置的跟全局走', assistantsTable(view, act), models, view.settings.mode === 'team' ? rolesSection(view, act) : null),
+    block('assistants', assistantsHead(view), '这个项目里有哪些助手、各用哪个执行器和模型；没单独设置的跟全局走', assistantsTable(view, act), models, view.settings.mode === 'team' ? rolesSection(view, act) : null),
     block('status', '项目现况', '只看这个项目；点了去对应的页面', statusLinks(workspace, statOf.get(workspace.id), waitOf(workspace.id))),
     block('grant', '授权', '对整个项目生效：开发、测试、审阅用 Codex 还是 Claude Code 都遵守', grantSection(view, act)),
     block('other', '其他设置', null, prepareSection(view.workspace, act), worktreeSection(view.workspace, cleanups, act)),
@@ -155,6 +155,13 @@ function statusLinks(workspace: WorkspaceRecord, stats: WorkspaceStats | undefin
 
 /** 助手表：角色 / 负责 / 执行器 / 模型；项目单独设置过的在「负责」下面写一句（全局是什么）。 */
 /** 「编辑提示词」（AU-21）：打开弹框；存了以后项目页重画。 */
+/** 「助手 4」；有没加或撤掉的写「另有 N 个没加」（AU-22），单人模式只有一个助手在干活，不写。 */
+function assistantsHead(view: ProjectAssistantsView): string {
+  const on = view.roles.filter((r) => r.setting.enabled).length;
+  const off = view.roles.length - on;
+  return `助手 ${on}${off && view.settings.mode === 'team' ? `（另有 ${off} 个没加）` : ''}`;
+}
+
 /** 「编辑提示词」按钮；这个项目里给它写过补充的，按钮下面标「已改」（不加宽这一列），不用逐个点开看。 */
 const editPromptButton = (workspace: WorkspaceRecord, role: AgentRole, edited: boolean, act: Act, label = '编辑提示词') => [
   h('button', { type: 'button', 'data-e2e': 'role-prompt-open', 'data-role': role, onclick: () => void act(() => openRolePrompt(workspace.id, role, workspace.name, () => void act(async () => {})()))() }, label),

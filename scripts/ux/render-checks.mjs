@@ -553,7 +553,7 @@ const lightPlan = async (patch) => {
 const simple = await lightPlan({});
 check(
   '对话里没有预检问题的计划：一张轻卡，标题行写等你确认、第几版、几步、任务名；每步一行「谁 + 做什么」，依赖在行尾；没有每步一张小卡；没有检查命令就不写那一行；意见框默认不出',
-  simple.head.includes('等你确认') && simple.head.includes('计划第 1 版 · 2 步') && simple.head.includes('补贪吃蛇的说明截图') && simple.steps.length === 2 && simple.steps[0].startsWith('开发助手') && simple.steps[1].endsWith('要等第 1 步') && simple.perStepCards === 0 && simple.checks === null && !simple.textarea && simple.buttons.join() === '确认，开工,改一下,不做了' && simple.link === '在任务页修改',
+  simple.head.includes('等你确认') && simple.head.includes('计划第 1 版 · 2 步') && simple.head.includes('补贪吃蛇的说明截图') && simple.steps.length === 2 && simple.steps[0].startsWith('开发助手') && simple.steps[1].startsWith('测试助手') && simple.steps[1].endsWith('要等第 1 步') && simple.perStepCards === 0 && simple.checks === null && !simple.textarea && simple.buttons.join() === '确认，开工,改一下,不做了' && simple.link === '在任务页修改',
   JSON.stringify(simple),
 );
 check('计划用到项目里还没有的助手（AU-22）：卡上写「确认后会加上」，第一次加的不标提醒色', simple.adds === '确认后会加上：测试助手。' && !simple.addsWarn, JSON.stringify(simple));
@@ -880,10 +880,21 @@ const roster = await page.evaluate(() => ({
   sourceInWide: [...document.querySelectorAll('[data-e2e="role-source"]')].every((el) => el.closest('td.grow')),
   nameOneLine: [...document.querySelectorAll('[data-e2e="proj-role"] strong')].every((el) => el.getClientRects().length === 1 && el.getBoundingClientRect().height < 30),
   overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  head: document.getElementById('proj-assistants-title').textContent,
+  faded: [...document.querySelectorAll('[data-e2e="proj-role"]')].map((tr) => Number(getComputedStyle(tr.children[0]).opacity)),
 }));
+// 1100 宽时整张助手表放得下，「编辑提示词」不被切（AU-22 审阅）
+await page.setViewportSize({ width: 1100, height: 900 });
+await page.waitForTimeout(200);
+const narrowTable = await page.evaluate(() => {
+  const t = document.querySelector('.proj-agents');
+  const wrap = t.parentElement.getBoundingClientRect();
+  return { scroll: t.scrollWidth - t.parentElement.clientWidth, buttonsInside: [...t.querySelectorAll('[data-e2e="role-prompt-open"]')].every((b) => b.getBoundingClientRect().right <= wrap.right + 0.5) };
+});
+await page.setViewportSize({ width: 1440, height: 900 });
 const day = (min) => new Date(at(min)).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 check(
-  '助手名单（AU-22）：每个助手名字下写怎么来的（默认、因为哪个任务、手动加、撤掉了、还没加）；更多设置里协调助手不列，审阅和还有步骤在跑的勾选框点不了、写明原因；来源和原因写在宽列里，角色名一行',
+  '助手名单（AU-22）：每个助手名字下写怎么来的（默认、因为哪个任务、手动加、撤掉了、还没加）；标题写另有几个没加，没加和撤掉的整行变淡；1100 宽整张表放得下；更多设置里协调助手不列，审阅和还有步骤在跑的勾选框点不了、写明原因；来源和原因写在宽列里，角色名一行',
   roster.sources.join('|') ===
     ['协调助手:新建项目时默认加的', `开发助手:因为「修复导出按钮在 Safari 上点了没反应、导…」加的 · ${day(60 * 24)}`, `测试助手:你手动加的 · ${day(60 * 30)}`, '审阅助手:新建项目时默认加的', `文档助手:你撤掉了 · ${day(60 * 5)}；计划再用到时要你点确认`, '调研助手:还没加：计划用到时，你确认计划就会加上'].join('|') &&
     JSON.stringify(roster.more) ===
@@ -894,8 +905,9 @@ check(
         { name: '文档助手', disabled: false, lock: null, lockInWide: true },
         { name: '调研助手', disabled: false, lock: null, lockInWide: true },
       ]) &&
-    roster.sourceInWide && roster.nameOneLine && roster.overflow <= 0,
-  JSON.stringify(roster),
+    roster.sourceInWide && roster.nameOneLine && roster.overflow <= 0 &&
+    roster.head === '助手 4（另有 2 个没加）' && roster.faded.join() === '1,1,1,1,0.5,0.5' && narrowTable.scroll <= 0 && narrowTable.buttonsInside,
+  JSON.stringify({ roster, narrowTable }),
 );
 
 // ---- AU-21 项目页「编辑提示词」（稿 系统提示词 v1 f / g）----
