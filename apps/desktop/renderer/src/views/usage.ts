@@ -36,8 +36,8 @@ export function rangeOf(route: UsageRoute, now = new Date()): { from: Date; to: 
 const int = new Intl.NumberFormat('zh-CN');
 /** token 数：上万写「万」，看得快。 */
 export const tokens = (n: number) => (n >= 10_000 ? `${(n / 10_000).toFixed(n >= 1_000_000 ? 0 : 1)} 万` : int.format(n));
-/** 美元：1 以上两位小数；不到 1 的最多四位、去掉末尾的 0（$0.62、$0.0035）。 */
-const usd = (n: number) => `$${n >= 1 ? n.toFixed(2) : String(Number(n.toFixed(4)))}`;
+/** 美元：0.01 以上一律两位小数；不到 0.01 才用到四位、去掉末尾的 0（$0.0035）。 */
+const usd = (n: number) => `$${n >= 0.01 ? n.toFixed(2) : String(Number(n.toFixed(4)))}`;
 
 /** 费用一格：没有金额写「未上报」，只有部分运行有金额时写覆盖了几次。缺金额的不算成 0。 */
 export function costText(t: Pick<UsageTotals, 'costUsd' | 'costRuns' | 'runs'>): string {
@@ -132,7 +132,7 @@ function summary(report: UsageReport): HTMLElement {
       figure('输入', tokens(total.inputTokens)),
       figure('输出', tokens(total.outputTokens)),
       figure('缓存命中', tokens(total.cacheReadTokens)),
-      figure('已知费用', total.costUsd === null ? '未上报' : usd(total.costUsd)),
+      figure('已知费用（执行器估算）', total.costUsd === null ? '未上报' : usd(total.costUsd)),
     ),
     h('p', { 'data-e2e': 'usage-cost' }, costSummary(total), total.runs > 0 ? ` token 来自其中 ${total.usageRuns} 次回报了用量的运行。` : ''),
     kickoff ? h('p', { class: 'hint', 'data-e2e': 'usage-kickoff' }, `其中开工会 ${kickoff.runs} 次：输入 ${tokens(kickoff.inputTokens)}、输出 ${tokens(kickoff.outputTokens)}，${costSummary(kickoff)}`) : null,
@@ -153,7 +153,7 @@ function rowsTable(report: UsageReport): HTMLElement {
       h(
         'table',
         { class: 'tasks usage-rows' },
-        h('thead', {}, h('tr', {}, h('th', {}, BY_LABEL[report.by]), h('th', { class: 'num' }, '运行'), h('th', { class: 'num' }, '输入'), h('th', { class: 'num' }, '输出'), h('th', { class: 'num' }, '缓存命中'), h('th', { class: 'num' }, '已知费用'))),
+        h('thead', {}, h('tr', {}, h('th', {}, BY_LABEL[report.by]), h('th', { class: 'num' }, '运行'), h('th', { class: 'num' }, '输入'), h('th', { class: 'num' }, '输出'), h('th', { class: 'num' }, '缓存命中'), h('th', { class: 'num' }, '已知费用（执行器估算）'))),
         h(
           'tbody',
           {},

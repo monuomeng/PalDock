@@ -515,7 +515,8 @@ const procDetail = {
     ],
   },
 };
-// 用量（AU-11）：近 7 天，Claude 有金额、Codex 没有；有开工会；按项目 / 任务 / 成员 / 模型各一份
+// 用量（AU-11）：近 7 天，Claude 有金额、Codex 没有；有开工会；按项目 / 任务 / 成员 / 模型各一份。
+// 和真实报表一样：按成员时没记成员的两行（对话里的回合、当时未记录成员）没有 taskId、sessionId，不能点
 const usageTotals = (runs, input, output, cache, cost, costRuns, usageRuns = runs) => ({ runs, usageRuns, inputTokens: input, outputTokens: output, cacheReadTokens: cache, cacheWriteTokens: 0, costUsd: cost, costRuns });
 const usageRow = (key, label, totals, extra = {}) => ({ key, label, kind: null, taskId: null, sessionId: null, workspaceId: 'w1', category: 'work', ...totals, ...extra });
 const usageReport = (by, rows) => ({
@@ -541,8 +542,8 @@ const usageFixtures = {
   'usage.report:member': usageReport('member', [
     usageRow('m1', '开发助手 A · 界面改版：对话页、任务页、项目页按新稿重排', usageTotals(9, 910_000, 70_000, 2_500_000, 12.4, 9, 9), { kind: 'task', taskId: 'task1' }),
     usageRow('m2', '开发助手 B · 界面改版：对话页、任务页、项目页按新稿重排', usageTotals(7, 410_000, 30_000, 1_000_000, null, 0, 7), { kind: 'task', taskId: 'task1' }),
-    usageRow(null, '对话里的回合', usageTotals(17, 560_000, 41_000, 1_400_000, 11.1, 17, 17), { kind: 'conversation', sessionId: 's1' }),
-    usageRow(null, '当时未记录成员', usageTotals(2, 30_000, 2_000, 0, null, 0, 1), { kind: 'task', taskId: 'task3' }),
+    usageRow(null, '对话里的回合', usageTotals(17, 560_000, 41_000, 1_400_000, 11.1, 17, 17), { kind: 'conversation' }),
+    usageRow(null, '当时未记录成员', usageTotals(2, 30_000, 2_000, 0, null, 0, 1), { kind: 'task' }),
   ]),
   'usage.report:model': usageReport('model', [
     usageRow('opus', 'opus', usageTotals(38, 2_300_000, 170_000, 6_000_000, 41.2873, 38, 38), { workspaceId: null }),

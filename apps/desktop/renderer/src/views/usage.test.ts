@@ -17,6 +17,9 @@ describe('用量页（AU-11）', () => {
     expect(costText(totals(3, null, 0))).toBe('未上报');
     expect(costText(totals(3, 0.62, 1))).toBe('$0.62（1/3 次）');
     expect(costText(totals(2, 12.4, 2))).toBe('$12.40');
+    // 0.01 以上一律两位小数，不到 0.01 才用到四位
+    expect([costText(totals(1, 0.9852, 1)), costText(totals(1, 0.0035, 1)), costText(totals(1, 0.01, 1))]).toEqual(['$0.99', '$0.0035', '$0.01']);
+    expect(costSummary(totals(4, 0.9852, 2))).toBe('已知费用合计 $0.99，覆盖 2/4 次运行。');
     expect(costSummary(totals(12, 4.5, 8))).toBe('已知费用合计 $4.50，覆盖 8/12 次运行。');
     expect(costSummary(totals(5, null, 0))).toBe('已知费用：都未上报（5 次运行里没有一次回报金额）。');
     expect(costSummary(totals(0, null, 0))).toBe('这段时间没有运行。');
