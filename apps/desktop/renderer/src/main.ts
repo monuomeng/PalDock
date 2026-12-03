@@ -4,7 +4,7 @@ import { h } from './dom.js';
 import { appendLive, clearLive } from './live-output.js';
 import { focusText, shortTime } from './format.js';
 import { nextPaint, perf, perfOn } from './perf.js';
-import { captureAnchor, restoreAnchor } from './scroll-anchor.js';
+import { captureAnchor, restoreAnchor, revealAndFlash } from './scroll-anchor.js';
 import { currentRoute, navigate, type Route } from './router.js';
 import { installSwitcher } from './switcher.js';
 import { attentionView } from './views/attention.js';
@@ -151,14 +151,7 @@ function locateOnce(approvalId: string): void {
   const el = document.getElementById(`approval-${approvalId}`) ?? document.getElementById(`timeline-${approvalId}`);
   if (!el) return;
   el.closest('details')?.setAttribute('open', '');
-  // 再在接下来两帧各滚一次：滚过去以后，中间的条目才按实际高度排版（content-visibility），目标会被挤开一点
-  el.scrollIntoView({ block: 'center' });
-  requestAnimationFrame(() => {
-    el.scrollIntoView({ block: 'center' });
-    requestAnimationFrame(() => el.scrollIntoView({ block: 'center' }));
-  });
-  el.classList.add('flash');
-  setTimeout(() => el.classList.remove('flash'), 1500);
+  revealAndFlash(el);
 }
 /** 切页时数据超过这么久还没到就先换上骨架（AU-01②）：慢请求不会让页面停在旧页上不动。 */
 const SKELETON_AFTER_MS = 100;

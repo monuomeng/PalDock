@@ -381,7 +381,26 @@ export interface TaskDetail {
    * since：从什么时候起开始记（迁移 046），之前建的任务开工后说的话没有记上。origin：验收依据取自的那几句原话（对话删了就没有）。
    * channel：从哪个外部聊天发起的。对话任务没有。
    */
+  /** 运行记录的关键节点（AU-02 c 段），从早到晚；对话任务没有。 */
+  keyNodes?: KeyNode[];
   talk?: { messages: TaskMessage[]; origin: MessageRecord[]; sessionId: string | null; sessionTitle: string | null; fromChat: boolean; since: string | null; channel: ChannelProvider | null };
+}
+
+/**
+ * 运行记录里的一个关键节点（AU-02 c 段）：谁、什么事、什么时候。who：成员（memberId）、你（you）或 PalDock（都没有）。
+ * kind：requirement 验收依据各版；plan 计划和开工预检；step 一步开始和结束；review 审阅；approval 要批的审批；decision 你对一步的决定；end 任务结束。
+ * why：一句原因；tone decide：要你处理或没达成。runId / approvalId：点开时找对应的执行和审批卡。
+ */
+export interface KeyNode {
+  at: string;
+  who: { memberId: string | null; name: string; you: boolean };
+  kind: 'requirement' | 'plan' | 'step' | 'review' | 'approval' | 'decision' | 'end';
+  text: string;
+  why: string | null;
+  tone: 'decide' | null;
+  runId: string | null;
+  approvalId: string | null;
+  nodeKey: string | null;
 }
 
 /** 助手角色的设置（agent_profiles）；执行器可按项目覆盖。 */

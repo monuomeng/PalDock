@@ -42,6 +42,14 @@ const currentTaskId = `decodeURIComponent(location.hash.split('/')[2]?.split('?'
 const createTask = (goal, key) => page.evaluate(`${request('task.create', { rootPath: repo, goal, idempotencyKey: key })}.then((r) => r.ok ? r.value.task.id : 'error: ' + r.message)`);
 const value = (name, args) => page.evaluate(`${request(name, args)}.then((r) => r.ok ? r.value : { error: r.message })`);
 
+/** 打开右栏「执行记录 N 次」的宽面板（各次执行的输出、改动、检查）：等按钮出现再点，等面板里有执行记录。 */
+async function openRuns(taskId) {
+  // 先等这个任务的页面换上来，免得点到上一个任务页上的按钮
+  await waitFor(page.evaluate, `${currentTaskId} === ${JSON.stringify(taskId)} && !!document.querySelector('.tg-side[data-task="' + ${JSON.stringify(taskId)} + '"] [data-action="open-runs"]')`);
+  await waitFor(page.evaluate, click('[data-action="open-runs"]'));
+  return waitFor(page.evaluate, `!!${q('[data-e2e="run"]')}`);
+}
+
 /** 新建任务表单：项目路径由脚本填（真实使用时由系统对话框选择）。 */
 async function createViaForm(goal) {
   await page.evaluate(goto('#/new'));
@@ -102,6 +110,8 @@ try {
   await createViaForm('加一个文件');
   await check('提交后跳到任务详情', await waitFor(page.evaluate, `location.hash.startsWith('#/task/')`), await page.evaluate(`location.hash + ' ' + (${q('.error')}?.textContent ?? '')`));
   await check('执行完成后进入待命中', await waitFor(page.evaluate, `${taskStatus} === '待命中'`), await page.evaluate(taskStatus));
+  // 各次执行的完整记录在右栏「执行记录 N 次」打开的宽面板里（AU-02 c 段）
+  await openRuns(await page.evaluate(currentTaskId));
   await check('输出回显到页面', (await page.evaluate(text('[data-e2e="run"][open] [data-e2e="run-output"]'))).includes('完成'));
   await check('证据含改动统计', (await page.evaluate(text('[data-e2e="run-diffstat"]'))).includes('mock-change.txt'));
   await check('检查命令通过', (await page.evaluate(`${q('[data-e2e="check-status"]')}?.dataset.status`)) === 'passed');
@@ -155,11 +165,13 @@ try {
   await waitFor(page.evaluate, `!!${q('#review-note')}`);
   await page.evaluate(`(${q('#review-note')}.value = '补测试', true)`);
   await page.evaluate(click('[data-action="continue"]'));
+  await openRuns(c);
   await check('继续后 C 再跑一轮并回到待命中，旧证据仍在', await waitFor(page.evaluate, `document.querySelectorAll('[data-e2e="run"]').length === 2 && ${taskStatus} === '待命中'`));
 
   // ---- 服务被结束：进行中的执行被中断，自动重启后显示阻塞原因，可以恢复 ----
   const crash = await createTask('[mock:slow] 崩溃中的任务', 'e2e-crash-1');
   await page.evaluate(goto(`#/task/${crash}`));
+  await openRuns(crash);
   await waitFor(page.evaluate, `!!${q('[data-e2e="run"][data-status="running"]')}`);
   await page.evaluate(`window.paldock.debugCrashService()`);
   await check('服务被结束后显示断开', await waitFor(page.evaluate, `!(${connected})`, 5000));

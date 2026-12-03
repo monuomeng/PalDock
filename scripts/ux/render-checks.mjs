@@ -112,7 +112,8 @@ await page.evaluate(() => localStorage.removeItem('preview.delay'));
 // 审批结果回来（AU-06 approval.outcome，聚合是审批本身）：主对话的计划卡片和任务详情都跟着重画，写出结果
 const outcomeRedrawn = async (hash, fixture) => {
   await go(hash);
-  await page.waitForSelector('#content [id^="plan-approval-appr_snake2"]', { state: 'attached', timeout: 5000 });
+  // 任务页上审批卡在发言流里（id approval-…），主对话的计划卡片里是 plan-approval-…
+  await page.waitForSelector('#content :is([id^="plan-approval-appr_snake2"], #approval-appr_snake2)', { state: 'attached', timeout: 5000 });
   await page.evaluate((key) => {
     const f = window.paldock.__f;
     const settle = (a) => (a.id === 'appr_snake2' ? { ...a, status: 'approved', decidedVia: 'desktop', outcome: 'failed', outcomeText: `命令退出码 7（${key}）` } : a);
@@ -339,6 +340,70 @@ const oldNote = await page.evaluate(async () => {
   return { at, afterOrigin: at === 3, link: !!note?.querySelector('a[href*="session=s1"]') };
 });
 check('老任务说明开工后的话没记到任务上，排在原话之后，带去对话的链接', oldNote.afterOrigin && oldNote.link, JSON.stringify(oldNote));
+
+// ---- 任务群右栏（AU-02 c 段，v2.1 稿）：成员、计划摘要、运行记录（关键节点）----
+await go('#/task/task-au00?r=side');
+await page.waitForSelector('.tg-side .tl');
+await page.waitForTimeout(300);
+const side = await page.evaluate(() => {
+  const s = document.querySelector('.tg-side');
+  const runs = s.querySelector('.r-runs');
+  const rows = [...s.querySelectorAll('.tl')];
+  return {
+    members: [...s.querySelectorAll('.r-member b')].map((b) => b.textContent),
+    plan: s.querySelector('.r-plan .r-head b')?.textContent,
+    steps: [...s.querySelectorAll('.r-step')].map((r) => r.querySelector('[data-e2e="node-status"]').textContent),
+    nodes: rows.length,
+    latest: rows.at(-1)?.classList.contains('latest'),
+    atLatest: Math.abs(runs.scrollHeight - runs.scrollTop - runs.clientHeight) < 4,
+    overflow: s.scrollWidth - s.clientWidth,
+  };
+});
+check('右栏：成员 4 个、计划第几版几步和每步状态短词', side.members.length === 4 && side.plan === '计划第 1 版 · 4 步 · 已确认' && side.steps.join('/') === '未达成，等你决定/卡住，等你处理/未达成，已由你关闭/阻塞', JSON.stringify(side));
+check('运行记录：关键节点从早到晚，最新一条突出，打开时停在最新；右栏不横向滚动', side.nodes === 11 && side.latest && side.atLatest && side.overflow <= 0, JSON.stringify(side));
+
+// 点最新那条（申请审批）：就地展开，中间跳到那张审批卡并闪一下
+const jumped = await page.evaluate(async () => {
+  document.querySelector('.tg-side .tl.latest .tl-row').click();
+  for (let i = 0; i < 40 && !document.querySelector('.tg-side .tl.open'); i++) await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 200));
+  const card = document.getElementById('approval-appr_keep').closest('[data-at]');
+  const box = card.getBoundingClientRect();
+  const stream = document.querySelector('.tg-stream').getBoundingClientRect();
+  return { open: !!document.querySelector('.tg-side .tl.open .tl-detail'), command: document.querySelector('.tg-side .tl.open')?.textContent.includes('Start-Process -FilePath'), flash: card.classList.contains('flash'), visible: box.bottom > stream.top && box.top < stream.bottom };
+});
+check('点一条关键节点：就地展开要紧几项，中间跳到当时那一句并闪一下', jumped.open && jumped.command && jumped.flash && jumped.visible, JSON.stringify(jumped));
+
+// 点成员：资料面板盖住右栏；点计划：宽面板盖住中间，状态和原因占整行（不塞窄栏）
+await page.click('.tg-side [data-member="m-dev"]');
+await page.waitForSelector('.tg-side .profile .p-kv');
+const prof = await page.evaluate(() => {
+  const p = document.querySelector('.tg-side .profile');
+  const side = document.querySelector('.tg-side').getBoundingClientRect();
+  const box = p.getBoundingClientRect();
+  return { covers: Math.abs(box.left - side.left) < 2 && Math.abs(box.width - side.width) < 2, text: p.innerText };
+});
+check('点成员：资料面板盖住右栏，写执行器、在哪干活、按哪版要求、交给谁', prof.covers && ['Codex · gpt-5.2-codex', 'D:\\PalDock', '验收依据 v1', '审阅助手'].every((t) => prof.text.includes(t)), JSON.stringify(prof).slice(0, 300));
+await page.click('.tg-side [data-action="close-profile"]');
+await page.click('.tg-side [data-action="open-plan"]');
+await page.waitForSelector('.tg-panel .plan-nodes');
+const panel = await page.evaluate(() => {
+  const p = document.querySelector('.tg-panel').getBoundingClientRect();
+  const main = document.querySelector('.tg-main').getBoundingClientRect();
+  const status = document.querySelector('.tg-panel [data-e2e="plan-node"] td:nth-child(4)').getBoundingClientRect();
+  return { covers: p.left <= main.left && p.right >= main.right - 2, statusWidth: Math.round(status.width), rowWidth: Math.round(document.querySelector('.tg-panel [data-e2e="plan-node"]').getBoundingClientRect().width), profileGone: !document.querySelector('.tg-side .profile') };
+});
+await page.click('.tg-panel [data-action="close-panel"]');
+const closed = await page.waitForSelector('.tg-panel', { state: 'detached', timeout: 3000 }).then(() => true, () => false);
+check('点计划：宽面板盖住中间栏，每一步的状态和原因占整行；关掉回到任务群', panel.covers && panel.statusWidth > panel.rowWidth * 0.8 && panel.profileGone && closed, JSON.stringify(panel));
+
+// 单个任务：右栏「执行记录 N 次」打开宽面板，里面是各次执行的完整记录
+await go('#/task/task3');
+await page.waitForSelector('.tg-side');
+const single = await page.evaluate(() => ({ link: !!document.querySelector('.tg-side [data-action="open-runs"]'), plan: !!document.querySelector('.tg-side .r-plan') }));
+if (single.link) await page.click('.tg-side [data-action="open-runs"]');
+const runsPanel = single.link && (await page.waitForSelector('.tg-panel [data-e2e="run"]', { timeout: 3000 }).then(() => true, () => false));
+check('单个任务：没有计划摘要；「执行记录」打开宽面板看各次执行', !single.plan && single.link && runsPanel, JSON.stringify({ ...single, runsPanel }));
 
 // 1100 宽：中间至少 400，发言流不横向滚动
 await page.setViewportSize({ width: 1100, height: 800 });

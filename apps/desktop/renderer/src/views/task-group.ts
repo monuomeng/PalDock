@@ -116,6 +116,8 @@ function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null): H
   }
   // 同一时刻的按放进来的顺序（sort 是稳定的）
   items.sort((a, b) => a.at.localeCompare(b.at));
+  // 运行记录的关键节点按时间跳到发言流里当时那一句（task-side.ts）
+  for (const i of items) i.el.dataset.at = i.at;
   const stream = h(
     'div',
     { class: 'tg-stream', 'data-task': task.id, 'aria-label': '任务群发言' },
@@ -136,7 +138,7 @@ function sysLine(...children: Child[]): HTMLElement {
 }
 
 /** 成员头像：名字的第一个字；你、PalDock 和各个助手各一个颜色。 */
-function avatar(name: string): HTMLElement {
+export function avatar(name: string): HTMLElement {
   const tone = name === '你' ? 'you' : String([...name].reduce((n, c) => n + c.charCodeAt(0), 0) % 5);
   return h('span', { class: `avatar av-${tone}`, 'aria-hidden': 'true' }, [...name][0] ?? '?');
 }

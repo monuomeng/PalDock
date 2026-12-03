@@ -3,10 +3,11 @@ import { call } from '../api.js';
 import { codeBlock, h, mark, maskSecrets, richBlocks, type Child } from '../dom.js';
 import { CHECK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, isUnmetClosed, outsideWritesText, checkCommandText, duration, executorText, time, taskLabel, statusClass, waitingText } from '../format.js';
 import { liveText } from '../live-output.js';
-import { planView, type Act } from './plan-view.js';
+import type { Act } from './plan-view.js';
+import { groupSide } from './task-side.js';
 import { reasonView } from './reason.js';
 import { taskGroupMain } from './task-group.js';
-import { continueLink, navigate } from '../router.js';
+import { continueLink, navigate, taskLink } from '../router.js';
 
 
 /**
@@ -35,32 +36,29 @@ export async function taskDetailView(taskId: string, focusRunId: string | undefi
     banner: h('div', { class: 'tg-banners' }, error, stopBanner(detail)),
     decide: subtask ? decidePanel(detail, subtask, act) : null,
   });
-  const side = subtask ? singleSide(detail, subtask, focusRunId ?? detail.runs.at(-1)?.run.id) : planSide(detail, act);
-  const element = h('article', { class: 'task-detail task-group' }, main, side);
+  const facts = subtask ? singleFacts(detail, subtask) : planFacts(detail);
+  const { side, overlay } = groupSide(detail, act, { runView, facts, focusRunId });
+  const element = h('article', { class: 'task-detail task-group' }, main, side, overlay);
   return { element, ids: subtask ? scopeOf(detail, subtask) : planScope(detail) };
 }
 
-/** 右栏（单个子任务）：在哪干活、检查命令，和各次执行记录（新的在上）。待批的审批在发言流里。 */
-function singleSide(detail: TaskDetail, subtask: SubtaskRecord, focus: string | undefined): HTMLElement {
-  return h(
-    'aside',
-    { class: 'tg-side', 'aria-label': '运行记录' },
+/** 右栏顶上（单个子任务）：在哪干活、检查命令。 */
+function singleFacts(detail: TaskDetail, subtask: SubtaskRecord): Child[] {
+  const last = detail.runs.at(-1)?.run.id;
+  return [
     h('dl', { class: 'facts small' }, ...fact('分支', subtask.branch ?? '（尚未创建）'), ...fact('工作目录', subtask.worktreePath ?? '（尚未创建）'), ...fact('检查命令', checkCommandText(detail.task))),
-    h('h3', {}, `运行记录（${detail.runs.length} 次）`),
-    ...[...detail.runs].reverse().map((run) => runView(run, run.run.id === focus)),
-  );
+    // 各次执行的完整记录（输出、改动、检查）在宽面板里
+    last ? h('a', { class: 'small-btn side-runs', href: taskLink(detail.task.id, last), 'data-action': 'open-runs' }, `执行记录 ${detail.runs.length} 次 ›`) : null,
+  ];
 }
 
 /**
- * 右栏（按计划拆分）：合并说明、每一步和它的执行记录。等你决定的按钮和待批的审批在发言流里，这里不重复；
- * 计划等你确认时整张计划卡在发言流里。
+ * 右栏顶上（按计划拆分）：任务分支，和全部步骤通过后的说明。每一步在下面的计划摘要和宽的计划面板里；
+ * 等你决定的按钮和待批的审批在发言流里，这里不重复。
  */
-function planSide(detail: TaskDetail, act: Act): HTMLElement {
-  const { task, plan } = detail;
-  return h(
-    'aside',
-    { class: 'tg-side', 'aria-label': '计划和运行记录' },
-    task.integrationBranch ? h('dl', { class: 'facts small' }, ...fact('集成分支', task.integrationBranch), ...(task.integrationWorktree ? fact('集成工作目录', task.integrationWorktree) : [])) : null,
+function planFacts({ task, plan }: TaskDetail): Child[] {
+  return [
+    task.integrationBranch ? h('dl', { class: 'facts small' }, ...fact('任务分支', task.integrationBranch), ...(task.integrationWorktree ? fact('任务的工作目录', task.integrationWorktree) : [])) : null,
     // 全部步骤通过：合进你自己的分支由你用 git 做，PalDock 不碰它
     // 当前工作区方式：没有集成分支，改动就在你的工作区里，提交由你在对话里指挥
     task.status === 'succeeded' && !task.integrationBranch && plan
@@ -70,11 +68,10 @@ function planSide(detail: TaskDetail, act: Act): HTMLElement {
       ? h(
           'section',
           { class: 'panel review', 'aria-label': '待合并' },
-          h('p', {}, h('strong', {}, '待合并：'), `全部步骤已合进集成分支 ${task.integrationBranch}。请用 git 把它合进你自己的分支（PalDock 不推送、不改你的分支）。`),
+          h('p', {}, h('strong', {}, '待合并：'), `全部步骤已合进任务分支 ${task.integrationBranch}。请用 git 把它合进你自己的分支（PalDock 不推送、不改你的分支）。`),
         )
       : null,
-    !plan ? null : plan.actions.confirm ? h('p', { class: 'hint' }, '计划等你确认：在左边的发言里看每一步、确认或退回。') : planView(plan, act, { inGroup: true }),
-  );
+  ];
 }
 
 /** 节点的 Run 也算：叫停后的退出核实（run.exit_checked）要刷新「正在停止 / 待核实」；节点的执行和审批结果回来时跟着重画。 */

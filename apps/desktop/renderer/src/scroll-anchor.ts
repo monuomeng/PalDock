@@ -17,6 +17,17 @@ const BOTTOM_SLACK = 80;
 /** 滚动容器停在底部附近（对话、任务群打开时跟到最新、重绘后仍跟着）。 */
 export const atBottom = (scroller: Element) => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= BOTTOM_SLACK;
 
+/** 滚到视口中间并闪一下；再在接下来两帧各滚一次：中间的条目这时才按实际高度排版（content-visibility），目标会被挤开一点。 */
+export function revealAndFlash(el: Element): void {
+  el.scrollIntoView({ block: 'center' });
+  requestAnimationFrame(() => {
+    el.scrollIntoView({ block: 'center' });
+    requestAnimationFrame(() => el.scrollIntoView({ block: 'center' }));
+  });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1500);
+}
+
 export function captureAnchor(root: HTMLElement): ScrollAnchor | undefined {
   const box = root.getBoundingClientRect();
   if (box.height === 0) return undefined;

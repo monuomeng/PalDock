@@ -24,6 +24,7 @@ import {
   type TaskActions,
   type TaskDetail,
   type MemberProfile,
+  type KeyNode,
   type TaskMemberView,
   type TaskRecord,
   type TaskSummary,
@@ -42,6 +43,7 @@ import type { IntegrationService } from './integration.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { requireSubtask, settleTask } from './transitions.js';
 import { allowForTask } from './grant-exceptions.js';
+import { keyNodes } from './key-nodes.js';
 import { teamTimeline, type DeliveryState, type TimelineSources, type TimelineUnit } from './team-timeline.js';
 import { memberProfile } from './member-profile.js';
 import { usageReport } from './usage-report.js';
@@ -248,19 +250,30 @@ export class TaskService {
     if (!task || !workspace) throw new CodedError('not_found', '任务不存在');
     const subtask = this.store.tasks.getSubtaskOfTask(task.id);
     const requirement = this.store.requirements.current(task.id) ?? null;
+    // 团队动态、成员、关键节点读同一批派工、交接和助手名：这次请求里只读一次
+    const sources = this.timelineSources();
     if (subtask) {
       const runs = this.withBinding(this.store.runs.runDetails(subtask.id));
       // 单子任务也有团队动态（P4-19）：当成只有一个节点
       const stopping = this.deps.supervisor.isStopping(subtask.id);
       const unit = { node: { key: subtask.id, role: subtask.role, title: task.title, goal: task.goal }, subtask, runs, ...(stopping ? { stopping } : {}) };
       // 协调助手主会话的对话任务不是派出去的活，没有团队动态
-      const group = task.kind === 'conversation' ? {} : { ...this.group(task.id, [unit]), talk: this.talk(task, requirement) };
-      return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null, requirement, ...group };
+      if (task.kind === 'conversation') return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null, requirement };
+      const group = this.group(task.id, [unit], sources);
+      const keyNodes = this.keyNodes(task, null, [unit], group.members ?? [], sources);
+      return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null, requirement, ...group, keyNodes, talk: this.talk(task, requirement) };
     }
     const plan = this.store.plans.latestPlan(task.id);
     if (!plan) throw new CodedError('not_found', '任务不存在');
     const none = { cancel: false, review: false, continueFrom: false, resume: false, restart: false, abandon: false };
-    return { task, workspace, subtask: null, runs: [], actions: { ...none, cancel: !taskMachine.isTerminal(task.status) }, plan: this.planDetail(task, plan), requirement, talk: this.talk(task, requirement) };
+    const detail = this.planDetail(task, plan, sources);
+    const keyNodes = this.keyNodes(task, detail, detail.nodes, detail.members ?? [], sources);
+    return { task, workspace, subtask: null, runs: [], actions: { ...none, cancel: !taskMachine.isTerminal(task.status) }, plan: detail, requirement, keyNodes, talk: this.talk(task, requirement) };
+  }
+
+  /** 运行记录的关键节点（AU-02 c 段）。 */
+  private keyNodes(task: TaskRecord, plan: PlanDetail | null, units: readonly TimelineUnit[], members: TaskMemberView[], sources: TimelineSources): KeyNode[] {
+    return keyNodes({ task, requirements: this.store.requirements.list(task.id), plan, units, members, nameOf: sources.nameOf, handoffOf: sources.handoffOf!, dispatchesOf: sources.dispatchesOf! });
   }
 
   /**
@@ -353,23 +366,26 @@ export class TaskService {
   }
 
   /** 任务群（AU-04）：团队动态和成员一起算；发言挂成员 ID。 */
-  private group(taskId: string, units: readonly TimelineUnit[]): Pick<TaskDetail, 'timeline' | 'members'> {
-    const sources = this.timelineSources();
+  private group(taskId: string, units: readonly TimelineUnit[], sources = this.timelineSources()): Pick<TaskDetail, 'timeline' | 'members'> {
     const { entries, states } = teamTimeline(units, sources);
     const assigned = new Map(this.store.members.steps(taskId).map((s) => [s.nodeKey, s.memberId]));
     const members = memberViews(this.store.members.ofTask(taskId), assigned, units, states, { nameOf: sources.nameOf, dispatchesOf: sources.dispatchesOf! });
     return { timeline: { entries: withMembers(entries, members, units, sources.nameOf), states }, members };
   }
 
-  /** 团队动态从哪些真实记录拼（P4-16 / P4-19）。 */
+  /** 团队动态从哪些真实记录拼（P4-16 / P4-19）。助手名、交接、派工在这一批里记住，同一次请求里几处共用只读一次。 */
   private timelineSources(): TimelineSources {
+    const once = <K, V>(read: (key: K) => V) => {
+      const seen = new Map<K, V>();
+      return (key: K) => (seen.has(key) ? seen.get(key)! : seen.set(key, read(key)).get(key)!);
+    };
     return {
-      nameOf: (role) => roleName(this.store, role),
+      nameOf: once((role: string) => roleName(this.store, role)),
       auditOf: (runId) => this.runAudit(runId),
       deliveryOf: (approval) => this.deliveryOf(approval),
       requestsOf: (subtaskId) => this.store.agentRequests.ofSubtask(subtaskId),
-      handoffOf: (runId) => this.store.runs.getHandoff(runId),
-      dispatchesOf: (subtaskId) => this.store.dispatches.ofSubtask(subtaskId),
+      handoffOf: once((runId: string) => this.store.runs.getHandoff(runId)),
+      dispatchesOf: once((subtaskId: string) => this.store.dispatches.ofSubtask(subtaskId)),
     };
   }
 
@@ -379,17 +395,15 @@ export class TaskService {
     return [...this.store.audit.ofActor(actor, 'approval.auto'), ...this.store.audit.ofActor(actor, 'run.stop')].sort((a, b) => a.at.localeCompare(b.at));
   }
 
-  private planDetail(task: TaskRecord, plan: PlanRecord): PlanDetail {
+  private planDetail(task: TaskRecord, plan: PlanRecord, sources = this.timelineSources()): PlanDetail {
     const subtasks = new Map(this.store.tasks.listSubtasks(task.id).map((s) => [s.nodeKey, s]));
     const pending = plan.status === 'proposed' && !taskMachine.isTerminal(task.status);
     const grant = this.store.grants.project(task.workspaceId);
     const workspaceMode = modeOf(this.store, task);
-    // 助手名每个角色查一次
-    const names = new Map<string, string>();
     const nodes: PlanNodeView[] = this.store.plans.nodes(plan.id).map((node) => {
         const executor = node.executor ?? executorOfRole(this.store, task.workspaceId, node.role);
         const subtask = subtasks.get(node.key) ?? null;
-        const name = names.get(node.role) ?? names.set(node.role, roleName(this.store, node.role)).get(node.role)!;
+        const name = sources.nameOf(node.role);
         const gaps = pending ? enforcementGaps(executor, process.platform, deriveScope(grant, { role: node.role, workspaceMode: workspaceMode, cwd: '', projectRoot: '', verify: null })) : [];
         if (!subtask) return { node, subtask, actions: null, gate: null, merge: null, executor, roleName: name, gaps, runs: [] };
         // 各次 Run 不带输出正文（详情页每次事件都会重读）；闸门取最近一次工作 Run 的证据和结论
@@ -401,7 +415,7 @@ export class TaskService {
         return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, roleName: name, gaps, runs, ...(stopping ? { stopping } : {}) };
       });
     // 团队动态（P4-16）：确认后才有记录
-    const group = nodes.some((n) => n.subtask) ? this.group(task.id, nodes) : {};
+    const group = nodes.some((n) => n.subtask) ? this.group(task.id, nodes, sources) : {};
     return {
       plan,
       nodes,

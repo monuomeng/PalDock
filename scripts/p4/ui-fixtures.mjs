@@ -221,10 +221,51 @@ const au00Messages = [
   { ...msg(12, 'user', '脚本在 tools 目录里，我还没提交。', 21), sessionId: 's1' },
   { ...msg(13, 'user', '先别改别的文件，只跑起来。', 20), sessionId: 's1' },
 ];
+// AU-02 c 段：成员和运行记录的关键节点（照 v2.1 稿的那条线）
+const member = (id, role, name, status, statusText, duty) => ({ id, role, name, duty, steps: [], runMode: 'session', status, statusText, inferred: false });
+const au00Members = [
+  member('m-coord', 'coordinator', '协调助手', 'waiting', '等你处理第 1、2 步', '拆计划、派工、转达你的话'),
+  member('m-dev', 'developer', '开发助手', 'waiting', '等你审批：运行 Start-Process node tools/tree.cjs（任务结束后还在）', '第 1 步：用 node 运行 tools/tree.cjs 并让它一直运行'),
+  member('m-rev', 'reviewer', '审阅助手', 'blocked', '卡住，等你处理', '对照你的原话审每一步的交付'),
+  member('m-test', 'tester', '测试助手', 'idle', '没开始：等第 2 步', '按你的原话验收截图和进程'),
+];
+const who = (m) => (m === 'you' ? { memberId: null, name: '你', you: true } : m === 'host' ? { memberId: null, name: 'PalDock', you: false } : { memberId: m.id, name: m.name, you: false });
+const key = (min, m, kind, text, more = {}) => ({ at: at(min), who: who(m), kind, text, why: null, tone: null, runId: null, approvalId: null, nodeKey: null, ...more });
+const [coordM, devM, revM] = au00Members;
+const au00KeyNodes = [
+  key(19.5, 'host', 'requirement', '记下验收依据 v1：你的原话'),
+  key(19.4, coordM, 'plan', '提出计划第 1 版：4 步'),
+  key(19.3, 'host', 'plan', '开工预检：1 个文件在独立工作目录里拿不到', { why: '你选了「改用共享当前分支」' }),
+  key(19.2, 'you', 'plan', '确认了计划（在飞书上）'),
+  key(19, devM, 'step', '开始第 1 步', { runId: 'r1', nodeKey: 'n1' }),
+  key(15, devM, 'step', '第 1 步结束 · 未达成', { why: '脚本能运行，但这一轮结束时进程被一起结束，活不过任务结束', tone: 'decide', runId: 'r1', nodeKey: 'n1' }),
+  key(14, revM, 'review', '开始审第 2 步', { nodeKey: 'n2' }),
+  key(13, revM, 'review', '审阅结束 · 没写结论', { tone: 'decide', nodeKey: 'n2' }),
+  key(8, 'you', 'decision', '第 3 步：接受并关闭（未达成）', { nodeKey: 'n3' }),
+  key(4, devM, 'step', '第 4 步第 2 次开始', { runId: 'r-au00-4', nodeKey: 'n4' }),
+  key(3, devM, 'approval', '申请：运行：Start-Process node tools/tree.cjs（任务结束后还在）', { tone: 'decide', runId: 'r-au00-4', approvalId: 'appr_keep', nodeKey: 'n4' }),
+];
+const au00Profile = {
+  member: au00Members[1], basis: 'current', note: null,
+  run: { id: 'r-au00-4', purpose: 'work', status: 'waiting_approval', attempt: 2, nodeKey: 'n4', startedAt: at(4), endedAt: null },
+  deliversTo: [{ memberId: 'm-rev', name: '审阅助手', why: '按计划，这一步交付后由审阅助手对照你的原话审' }],
+  roleTemplate: '开发助手：写代码、跑命令，把派给你的那一步做完。',
+  work: au00Members[1].statusText,
+  runtime: { value: { runtime: 'codex', modelConfigured: 'gpt-5.2-codex', modelReported: null } },
+  workplace: { value: { cwd: 'D:\\PalDock', branch: 'master', head: 'fd8a898' } },
+  requirementVersion: { value: 1 },
+  segments: { value: [
+    { kind: 'brief', body: '补一条红绿各一次的截图对比用例（第 2 次）。这次用 Start-Process 起一个和任务分开的进程，日志写进 .paldock/logs/tree.log。', hash: 'h1' },
+    { kind: 'role', body: null, note: '续用之前的对话，角色说明没有重新下发', hash: null },
+  ] },
+  permissions: { value: { workspaceMode: 'current', readDirs: ['D:\\PalDock'], writeDirs: ['D:\\PalDock'], network: 'ask', rules: [], lines: ['改项目里的文件、运行构建和测试：直接做', '起常驻进程、推送、联网：问你'], limits: [], exceptions: [] } },
+};
 const au00Detail = {
   task: { ...task('task-au00', '让 tree.cjs 一直运行', 'review', 20), workspaceMode: 'current' },
   workspace: workspaces[0], subtask: null, runs: [], actions: { cancel: true, review: false, continueFrom: false, restart: false, resume: false, abandon: false },
-  plan: au00Plan,
+  plan: { ...au00Plan, members: au00Members },
+  members: au00Members,
+  keyNodes: au00KeyNodes,
   requirement: { id: 1, taskId: 'task-au00', subtaskId: null, version: 1, kind: 'original', status: 'active', source: 'message', body: requirementBody, sourceMessageIds: [11, 12, 13], createdAt: at(19) },
   talk: {
     origin: au00Messages,
@@ -235,6 +276,20 @@ const au00Detail = {
     ],
     sessionId: 's1', sessionTitle: 'P4 开发', fromChat: true, since: at(30), channel: null,
   },
+};
+// 单个任务（没有计划）：右栏没有计划摘要，执行记录在宽面板里
+const singleRun = plan.nodes[1].runs[0];
+const singleDetail = {
+  task: taskList.find((t) => t.task.id === 'task3').task,
+  workspace: workspaces[0],
+  subtask: { ...au00Plan.nodes[0].subtask, id: 'sub-single', taskId: 'task3', planId: null, nodeKey: null, status: 'succeeded', gateStage: null, outcome: null, statusReason: null, branch: 'paldock/single', worktreePath: 'D:\\software\\PalDockCache\\worktrees\\single' },
+  runs: [{ ...singleRun, run: { ...singleRun.run, id: 'r-single-1', subtaskId: 'sub-single', attempt: 1, status: 'succeeded', startedAt: at(58), endedAt: at(55) } }],
+  actions: { cancel: false, review: false, continueFrom: true, restart: false, resume: false, abandon: false },
+  plan: null,
+  requirement: null,
+  members: [member('m-s-dev', 'developer', '开发助手', 'done', '做完了', '打包 0.3.8')],
+  keyNodes: [key(58, { id: 'm-s-dev', name: '开发助手' }, 'step', '开始干活', { runId: 'r-single-1' }), key(55, { id: 'm-s-dev', name: '开发助手' }, 'step', '这一轮结束 · 交付了', { runId: 'r-single-1' })],
+  talk: { origin: [], messages: [], sessionId: null, sessionTitle: null, fromChat: false, since: at(30), channel: 'feishu' },
 };
 const taskDetail = { task: taskList[0].task, workspace: workspaces[0], subtask: null, runs: [], actions: { cancel: true, review: false, continueFrom: false, restart: false, resume: false, abandon: false }, plan };
 // 自动处理记录、项目（角色表）、待我处理、设置 → 助手：2026-11-30 表格竖排字问题的复现数据（原因长、类别和状态短）
@@ -278,7 +333,7 @@ const runtimes = [
   { runtime: 'codex', available: true, version: '0.166.0', executable: { path: 'C:\\Users\\willem\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js', source: 'path' }, capabilities: {} },
   { runtime: 'claude', available: false, reason: '没找到 Claude Code：装好后在设置的「助手」里点「重新检测」', capabilities: {} },
 ];
-export const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
+export const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes },
   'external.list': [], 'external.config': null, 'agent.overrides': [],
