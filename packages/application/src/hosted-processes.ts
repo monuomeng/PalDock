@@ -1,0 +1,458 @@
+import { mkdirSync } from 'node:fs';
+import { createConnection } from 'node:net';
+import { homedir } from 'node:os';
+import { basename, isAbsolute, join, resolve } from 'node:path';
+import {
+  AgentRole,
+  CodedError,
+  HOSTED_PENDING,
+  type ApprovalRecord,
+  type CheckCommand,
+  type HostedProcessRecord,
+  type HostedStatus,
+  type PersistentEvent,
+  type ReadyCheck,
+  type StorePort,
+} from '@paldock/contracts';
+import { commandWords, OP_TEXT, scopeFingerprint, taskMachine } from '@paldock/domain';
+import { childEnv, findSame, isInsideReal, launchHosted, readHostedChildPid, readHostedExit, tailLog, type HostedSpawnSpec } from '@paldock/platform';
+import { planSpawn, runCheck } from './check-runner.js';
+import { realProcessOps, rootStartedAt, verifyAndKill, type ProcessOps } from './exit-check.js';
+import { isSensitiveFor } from './sensitive-path.js';
+import { MicroBatch } from './util.js';
+
+/** 启动审批的关联键：approvals.native_request_id = 'host:' + 进程 ID（不挂执行器，Run 结束时不撤销）。 */
+export const HOSTED_REQUEST = 'host:';
+
+/** 启动失败、启动即退出时带多少行输出。 */
+const TAIL_LINES = 20;
+
+export interface HostedLimits {
+  /** 启动后存活多久才算「起来了」（默认 10 秒）。 */
+  aliveMs: number;
+  /** 就绪检查最多等多久（从启动算起，默认 60 秒）。 */
+  readyTimeoutMs: number;
+  /** 就绪检查的间隔。 */
+  readyPollMs: number;
+  /** 多久查一次在运行的进程退出没有。 */
+  watchMs: number;
+  /** 启动审批的有效期（和执行器的审批一样，默认 30 分钟；过期即拒绝）。 */
+  approvalTtlMs: number;
+}
+
+const DEFAULT_LIMITS: HostedLimits = { aliveMs: 10_000, readyTimeoutMs: 60_000, readyPollMs: 1_000, watchMs: 5_000, approvalTtlMs: 30 * 60 * 1000 };
+
+export interface HostedDeps {
+  store: StorePort;
+  publish(events: PersistentEvent[]): void;
+  log(message: string): void;
+  /** 日志放在 <dataRoot>/logs/hosted 下；数据目录本身算敏感路径。 */
+  dataRoot: string;
+  /** 测试里换成构造的进程表。 */
+  ops?: ProcessOps;
+  /** 测试里可以换掉真正的启动。 */
+  launch?: (spec: HostedSpawnSpec) => number;
+  limits?: Partial<HostedLimits>;
+}
+
+/** start_service 的参数（见 contracts/mcp.ts）。 */
+export interface StartServiceInput {
+  name: string;
+  command: CheckCommand;
+  cwd?: string | undefined;
+  purpose: string;
+  readyPort?: number | undefined;
+  readyCommand?: CheckCommand | undefined;
+}
+
+/** 闸门看的：这一轮起的常驻进程核实完没有、达成没有。 */
+export type HostedGate = { pending: true } | { pending: false; unmet?: string };
+
+/**
+ * 闸门的判断（AU-14：对照宿主的核实结果，不看助手自己报的）：还在等审批或在核实的先不判；
+ * 被拒、过期、撤销、启动即退出、就绪检查没过的，带原因算未达成。
+ */
+export function hostedGate(processes: readonly HostedProcessRecord[]): HostedGate {
+  // 同一条命令同一个目录在这一轮里起过几次（修好后重起、替换）：只看最后一次
+  const latest = new Map<string, HostedProcessRecord>();
+  for (const p of processes) if (p.kind === 'service') latest.set(p.fingerprint, p);
+  const services = [...latest.values()];
+  if (services.some((p) => (HOSTED_PENDING as readonly HostedStatus[]).includes(p.status))) return { pending: true };
+  const unmet = services.filter((p) => p.outcome === 'unmet').map((p) => `「${p.name}」${p.outcomeText ?? '没有达成'}`);
+  return unmet.length > 0 ? { pending: false, unmet: unmet.join('；') } : { pending: false };
+}
+
+/** 命令的一行写法（给人看、算指纹）。 */
+export const commandLine = (command: CheckCommand): string => [command.executable, ...command.args].map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ');
+
+const DENIED_TEXT: Record<string, string> = {
+  denied: '启动没有被批准',
+  expired: '启动的审批过期了',
+  cancelled: '启动的审批被撤销了（任务叫停或取消）',
+};
+
+/**
+ * 托管常驻进程（AU-14）：助手调 start_service，宿主记一条「要启动」，按授权过审批（approvals 表，kind command、grant_op start_process，
+ * 不挂执行器，Run 结束时不撤销，过期即拒绝）；批了由宿主经启动包装启动，存活满 aliveMs 且就绪检查通过才算达成。
+ * 每次状态变化都发 process.changed，闸门等这一轮起的常驻进程核实完再判（见 hostedGate）。
+ */
+export class HostedProcessService {
+  private readonly limits: HostedLimits;
+  private readonly ops: ProcessOps;
+  private readonly batch: MicroBatch<PersistentEvent>;
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+  private watcher: ReturnType<typeof setInterval> | undefined;
+  private stopping = false;
+
+  constructor(private readonly deps: HostedDeps) {
+    this.limits = { ...DEFAULT_LIMITS, ...deps.limits };
+    this.ops = deps.ops ?? realProcessOps;
+    this.batch = new MicroBatch((event) => this.onEvent(event), deps.log, 'hosted', (e) => String(e.seq));
+  }
+
+  private get store() {
+    return this.deps.store;
+  }
+
+  start(): void {
+    // 重启后接着走：审批已经有结论、还没处理的照常处理；启动后还没核实完的重新核实（在运行的按身份核实是第 2 个提交）
+    for (const p of this.store.processes.active()) {
+      if (p.status === 'asking' && p.approvalId && this.store.runs.getApproval(p.approvalId)?.status !== 'pending') this.onDecided(p.approvalId);
+      else if (p.status === 'starting') this.background(this.verify(p.id), `verify ${p.id}`);
+    }
+    this.watcher = setInterval(() => this.watch(), this.limits.watchMs);
+    this.watcher.unref?.();
+  }
+
+  stop(): void {
+    this.stopping = true;
+    if (this.watcher) clearInterval(this.watcher);
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers.clear();
+  }
+
+  onEvents(events: readonly PersistentEvent[]): void {
+    for (const event of events) {
+      if (event.type === 'approval.decided' || event.type === 'task.stop_requested' || (event.type === 'task.status_changed' && taskMachine.isTerminal(event.payload.to))) {
+        this.batch.add(event);
+      }
+    }
+  }
+
+  private onEvent(event: PersistentEvent): void {
+    if (event.type === 'approval.decided') return this.onDecided(event.aggregateId);
+    // 任务叫停或结束：还在等审批的一并撤销，之后不能再被批了启动（停掉在运行的进程是第 2 个提交）
+    for (const p of this.store.processes.ofTask(event.aggregateId)) {
+      const approval = p.status === 'asking' && p.approvalId ? this.store.runs.getApproval(p.approvalId) : undefined;
+      if (approval?.status === 'pending') this.deps.publish(this.store.runs.decideApproval(approval.id, approval.version, 'cancelled', 'policy').events);
+      // 已经批了、还在等旧的停掉（替换）：不再启动，批准的结果记失败
+      else if (p.status === 'asking') this.settle(p, 'denied', DENIED_TEXT.cancelled!, p.approvalId ? this.store.runs.getApproval(p.approvalId) : undefined);
+    }
+  }
+
+  /**
+   * start_service：校验、记一条「要启动」，然后按授权走：本任务里批过同范围（命令加目录）的直接启动；
+   * 其余问你（同一命令同一目录已经在运行的，问的是「要不要替换」）。立即返回，不等审批和核实。
+   */
+  startService(runId: string, input: StartServiceInput): { processId: string; status: HostedStatus; next: string } {
+    const { store } = this;
+    const run = store.runs.getRun(runId);
+    const subtask = run && store.tasks.getSubtask(run.subtaskId);
+    const task = subtask && store.tasks.getTask(subtask.taskId);
+    if (!run || !subtask || !task || run.purpose !== 'work') throw new CodedError('bad_request', '只有专业助手干活的那一轮能启动常驻进程');
+    if (taskMachine.isTerminal(task.status) || task.stopRequestedAt) throw new CodedError('bad_request', '任务已经结束或正在停止，不能再启动进程');
+    if (store.grants.ofRun(runId)?.scope.writeDirs.length === 0) throw new CodedError('bad_request', '这一轮是只读的，不能启动进程');
+    const workspace = store.tasks.getWorkspace(task.workspaceId)!;
+    const base = store.launches.get(runId)?.cwd ?? subtask.worktreePath ?? workspace.rootPath;
+    const cwd = input.cwd ? resolve(base, input.cwd) : base;
+    if (!isInsideReal(base, cwd) && !isInsideReal(workspace.rootPath, cwd)) throw new CodedError('bad_request', `工作目录必须在这一轮的工作目录或项目里：${cwd}`);
+    const command = this.normalize(input.command, cwd);
+    const readyCommand = input.readyCommand && this.normalize(input.readyCommand, cwd);
+    const readyCheck: ReadyCheck | null = input.readyPort ? { port: input.readyPort } : readyCommand ? { command: readyCommand } : null;
+    const fingerprint = scopeFingerprint({ target: commandLine(command), dirs: [cwd] });
+
+    const active = store.processes.activeOfWorkspace(task.workspaceId);
+    const waiting = active.find((p) => p.fingerprint === fingerprint && p.status === 'asking');
+    if (waiting) throw new CodedError('bad_request', `同一条命令已经在等用户批准（${waiting.name}），不要重复启动`);
+    const same = active.find((p) => p.fingerprint === fingerprint && (p.status === 'running' || p.status === 'starting'));
+    const limit = store.processes.limitOf(task.workspaceId);
+    if (!same && active.length >= limit) {
+      throw new CodedError('bad_request', `这个项目已经有 ${active.length} 个托管进程（上限 ${limit} 个），先停掉不用的再启动；如实报告没达成`);
+    }
+    const created = store.processes.create({
+      kind: 'service',
+      workspaceId: task.workspaceId,
+      taskId: task.id,
+      subtaskId: subtask.id,
+      runId,
+      role: subtask.role,
+      name: input.name,
+      purpose: input.purpose,
+      command,
+      cwd,
+      readyCheck,
+      fingerprint,
+      replaces: same?.id ?? null,
+    });
+    this.deps.publish(created.events);
+    const record = created.record;
+    // 本任务里批过同范围的直接启动；要替换已有进程的总要问你
+    const exception = !same && store.grants.exceptions(task.id).find((e) => e.op === 'start_process' && e.fingerprint === fingerprint);
+    if (exception) {
+      store.audit.append(`run:${runId}`, 'approval.auto', commandLine(command).slice(0, 200), 'allow:grant:start_process:exception');
+      this.launch(record);
+      return { processId: record.id, status: 'starting', next: STARTED_NEXT };
+    }
+    this.ask(record, task.title, same);
+    return { processId: record.id, status: 'asking', next: ASKING_NEXT };
+  }
+
+  /** 相对路径的可执行文件按工作目录解析（./server.sh、tools/run.cmd）；其余照 PATH 找。 */
+  private normalize(command: CheckCommand, cwd: string): CheckCommand {
+    const exe = command.executable;
+    const relativePath = !isAbsolute(exe) && /[\\/]/.test(exe);
+    return { executable: relativePath ? resolve(cwd, exe) : exe, args: [...command.args] };
+  }
+
+  /** 记一条启动审批：kind command、grant_op start_process；风险和沙箱外运行命令一样按中，碰到敏感路径的高、只能你批。 */
+  private ask(record: HostedProcessRecord, goal: string, replaces: HostedProcessRecord | undefined): void {
+    const { store } = this;
+    const line = commandLine(record.command);
+    const sensitive = commandWords(line, record.cwd, homedir(), resolve).some((p) => isSensitiveFor(this.deps.dataRoot, p));
+    const who = this.whoOf(record.role);
+    const change = store.runs.requestApproval({
+      runId: record.runId,
+      kind: 'command',
+      riskLevel: sensitive ? 'high' : 'medium',
+      summary: `启动并保持运行：${record.name}`,
+      detail: `${line}\n目录：${record.cwd}${record.readyCheck ? `\n就绪检查：${readyText(record.readyCheck)}` : ''}`,
+      cwd: record.cwd,
+      nativeRequestId: `${HOSTED_REQUEST}${record.id}`,
+      ttlMs: this.limits.approvalTtlMs,
+      sensitive,
+      grantOp: 'start_process',
+      fingerprint: record.fingerprint,
+      purpose: `为了：${goal}。${who}要 PalDock 启动一个一直留着的进程「${record.name}」：${record.purpose}`,
+      content: {
+        background: `为了：${goal}。\n${who}说：${record.purpose}`,
+        change: replaces
+          ? `${who}要重启一直留着的进程「${record.name}」：先停掉正在运行的同一条命令，再启动一份新的。命令：${line}`
+          : `${who}要 PalDock 启动一个一直留着的进程「${record.name}」（任务结束后还在运行，直到你停掉）。命令：${line}`,
+        impact: `${OP_TEXT.start_process}：程序在沙箱外运行，能读写这台电脑上你能访问的文件；任务结束后还在运行，可以在任务群或项目页停掉。`,
+        askWhy: replaces ? '同一条命令已经在运行，替换要你确认。' : '启动常驻进程按规则要你决定（第一次）。',
+      },
+    });
+    const asked = store.processes.update(record.id, record.version, 'asking', { approvalId: change.record.id });
+    this.deps.publish([...change.events, ...asked.events]);
+  }
+
+  private whoOf(role: string): string {
+    const profile = AgentRole.safeParse(role);
+    return (profile.success && this.store.agents.getProfile(profile.data)?.displayName) || role;
+  }
+
+  /** 审批有了结论：批了就启动（要替换的先停旧的），被拒、过期、撤销都记未达成。 */
+  private onDecided(approvalId: string): void {
+    const record = this.store.processes.byApproval(approvalId);
+    const approval = this.store.runs.getApproval(approvalId);
+    if (!record || !approval || record.status !== 'asking') return;
+    if (approval.status !== 'approved') return this.settle(record, 'denied', DENIED_TEXT[approval.status] ?? DENIED_TEXT.denied!);
+    // 批的时候任务已经结束或在停：不再启动（撤销没赶上的那一刻）
+    const task = this.store.tasks.getTask(record.taskId);
+    if (!task || taskMachine.isTerminal(task.status) || task.stopRequestedAt) return this.settle(record, 'denied', DENIED_TEXT.cancelled!, approval);
+    const old = record.replaces ? this.store.processes.get(record.replaces) : undefined;
+    if (old && (old.status === 'running' || old.status === 'starting')) {
+      // 旧的确认停掉了才起新的；没停掉的不起，免得两份抢同一个端口
+      this.background(
+        this.stopProcess(old, 'replaced').then((stopped) => {
+          const now = this.store.processes.get(record.id)!;
+          if (stopped) this.launch(now, approval);
+          else if (now.status === 'asking') this.settle(now, 'denied', `旧的「${old.name}」没能确认停掉，没有启动新的`, approval);
+        }),
+        `replace ${record.id}`,
+      );
+      return;
+    }
+    this.launch(record, approval);
+  }
+
+  /** 没启动就结束（被拒、过期、撤销）：未达成，带原因。 */
+  private settle(record: HostedProcessRecord, status: 'denied', reason: string, approval?: ApprovalRecord): void {
+    const events = this.store.processes.update(record.id, record.version, status, { outcome: 'unmet', outcomeText: reason, endedAt: new Date().toISOString() }).events;
+    const settled = approval && this.store.runs.settleApproval(approval.id, 'failed', reason);
+    this.deps.publish([...events, ...(settled?.events ?? [])]);
+  }
+
+  /** 经启动包装启动；记下包装的身份，aliveMs 后核实。起不来的直接记未达成。 */
+  private launch(record: HostedProcessRecord, approval?: ApprovalRecord): void {
+    if (this.stopping || record.status !== 'asking') return;
+    const dir = join(this.deps.dataRoot, 'logs', 'hosted');
+    const logPath = join(dir, `${record.id}.log`);
+    const launchedAt = new Date().toISOString();
+    let pid: number;
+    try {
+      mkdirSync(dir, { recursive: true });
+      const plan = planSpawn(record.command, childEnv());
+      pid = (this.deps.launch ?? launchHosted)({ file: plan.file, args: plan.args, verbatim: plan.verbatim, cwd: record.cwd, logPath });
+    } catch (error) {
+      return this.finish(record, 'exited', 'unmet', `没有启动起来：${(error as Error).message}`, { logPath, launchedAt }, approval);
+    }
+    this.deps.publish(this.store.processes.update(record.id, record.version, 'starting', { pid, logPath, launchedAt }).events);
+    this.background(this.identify(record.id), `identify ${record.id}`);
+    this.later(() => this.background(this.verify(record.id), `verify ${record.id}`), this.limits.aliveMs);
+  }
+
+  /** 记下包装和命令的身份（PID + 创建时间）：列一次进程表；命令的 PID 由包装写进 `<日志>.pid`。 */
+  private async identify(id: string): Promise<void> {
+    const record = this.store.processes.get(id);
+    if (!record?.pid || !record.logPath) return;
+    const startedAt = await rootStartedAt(this.ops, record.pid);
+    const childPid = readHostedChildPid(record.logPath);
+    const list = childPid ? await this.ops.list() : undefined;
+    const child = childPid && list?.ok ? list.processes.find((p) => p.pid === childPid) : undefined;
+    this.store.processes.mark(id, { processStartedAt: startedAt, ...(child?.startedAt ? { childPid: child.pid, childStartedAt: child.startedAt } : {}) });
+  }
+
+  /**
+   * 存活满 aliveMs 后核实：包装写了退出码的是启动即退出（带退出码和最后几行输出）；还活着的按就绪检查等到 readyTimeoutMs，
+   * 通过才算达成，没通过的还在运行但记未达成。
+   */
+  private async verify(id: string): Promise<void> {
+    let record = this.store.processes.get(id);
+    if (!record || record.status !== 'starting' || this.stopping) return;
+    if (!record.childStartedAt) await this.identify(id);
+    record = this.store.processes.get(id)!;
+    const gone = await this.exitedOrGone(record);
+    if (gone) return this.finish(record, 'exited', 'unmet', gone.text, { exitCode: gone.code, endedAt: new Date().toISOString() });
+    const deadline = Date.parse(record.launchedAt!) + this.limits.readyTimeoutMs;
+    while (record.readyCheck && !(await ready(record.readyCheck, record.cwd))) {
+      // PalDock 在退出：不写结论，重启后再核实
+      if (this.stopping) return;
+      if (Date.now() >= deadline) {
+        const now = this.store.processes.get(id)!;
+        if (now.status !== 'starting') return;
+        return this.finish(now, 'running', 'unmet', `在运行，但就绪检查 ${Math.round(this.limits.readyTimeoutMs / 1000)} 秒内没有通过（${readyText(record.readyCheck)}）`);
+      }
+      await new Promise<void>((r) => this.later(r, this.limits.readyPollMs));
+      const now = this.store.processes.get(id)!;
+      if (now.status !== 'starting') return;
+      const exited = await this.exitedOrGone(now);
+      if (exited) return this.finish(now, 'exited', 'unmet', exited.text, { exitCode: exited.code, endedAt: new Date().toISOString() });
+    }
+    const now = this.store.processes.get(id)!;
+    if (now.status !== 'starting' || this.stopping) return;
+    const seconds = Math.round(this.limits.aliveMs / 1000);
+    this.finish(now, 'running', 'met', record.readyCheck ? `存活满 ${seconds} 秒，就绪检查通过` : `存活满 ${seconds} 秒`, { readyAt: new Date().toISOString() });
+  }
+
+  /** 包装写了退出码，或包装和命令都已不在（按身份核实）：返回退出码和给人看的原因。 */
+  private async exitedOrGone(record: HostedProcessRecord): Promise<{ code: number | null; text: string } | undefined> {
+    const exit = record.logPath ? readHostedExit(record.logPath) : undefined;
+    const tail = record.logPath ? tailLog(record.logPath, TAIL_LINES) : '';
+    const output = tail ? `。最后几行输出：\n${tail}` : '';
+    if (exit) return { code: exit.code, text: `启动后就退出了，退出码 ${exit.code ?? `没有（${exit.signal ?? exit.error ?? '未知'}）`}${output}` };
+    const list = await this.ops.list();
+    if (!list.ok) return undefined;
+    const alive = [
+      record.pid && record.processStartedAt ? { pid: record.pid, startedAt: record.processStartedAt } : undefined,
+      record.childPid && record.childStartedAt ? { pid: record.childPid, startedAt: record.childStartedAt } : undefined,
+    ].some((id) => id && findSame(id, list.processes));
+    // 身份没记下时只能按进程号看
+    const unknown = !record.processStartedAt && record.pid !== null && list.processes.some((p) => p.pid === record.pid);
+    return alive || unknown ? undefined : { code: null, text: `启动后就不在了，退出码没记到${output}` };
+  }
+
+  /** 记结论；批准过的启动审批一并记实际结果（AU-06：决定和结果分两层）。 */
+  private finish(
+    record: HostedProcessRecord,
+    status: 'running' | 'exited',
+    outcome: 'met' | 'unmet',
+    text: string,
+    patch: Parameters<StorePort['processes']['update']>[3] = {},
+    approval?: ApprovalRecord,
+  ): void {
+    const events = this.store.processes.update(record.id, record.version, status, { ...patch, outcome, outcomeText: text.slice(0, 4000) }).events;
+    const approvalId = approval?.id ?? record.approvalId;
+    const settled = approvalId ? this.store.runs.settleApproval(approvalId, outcome === 'met' ? 'succeeded' : 'failed', text) : undefined;
+    this.deps.publish([...events, ...(settled?.events ?? [])]);
+  }
+
+  /** 定时看在运行的进程退出没有（包装写了退出码）。退出提醒是第 2 个提交。 */
+  private watch(): void {
+    for (const record of this.store.processes.active()) {
+      if (record.status !== 'running' || !record.logPath) continue;
+      const exit = readHostedExit(record.logPath);
+      if (!exit) continue;
+      this.deps.publish(this.store.processes.update(record.id, record.version, 'exited', { exitCode: exit.code, endedAt: new Date().toISOString() }).events);
+    }
+  }
+
+  /** 停掉一个进程：按包装和命令的身份往下找整棵树，从叶子到根逐个结束并核实。 */
+  async stopProcess(record: HostedProcessRecord, reason: string): Promise<boolean> {
+    const stopping = this.store.processes.update(record.id, record.version, 'stopping', { stopReason: reason });
+    this.deps.publish(stopping.events);
+    const roots = [
+      record.pid && record.processStartedAt ? { pid: record.pid, ppid: 0, name: '启动包装', startedAt: record.processStartedAt } : undefined,
+      record.childPid && record.childStartedAt ? { pid: record.childPid, ppid: record.pid ?? 0, name: basename(record.command.executable), startedAt: record.childStartedAt } : undefined,
+    ].filter((r) => r !== undefined);
+    const list = await this.ops.list();
+    // 身份还没记下（刚启动、列进程失败过）：按进程号找，只认父子关系对得上的
+    if (list.ok && roots.length === 0 && record.pid) {
+      const wrapper = list.processes.find((p) => p.pid === record.pid);
+      if (wrapper?.startedAt) roots.push({ pid: wrapper.pid, ppid: wrapper.ppid, name: '启动包装', startedAt: wrapper.startedAt });
+    }
+    const alive = list.ok ? roots.filter((r) => findSame(r, list.processes)) : roots;
+    const { verdict } = await verifyAndKill(this.ops, { members: alive, gaps: [] }, { deadline: 0, pollMs: 300, rounds: 3, roundWaitMs: 3_000 });
+    const now = this.store.processes.get(record.id)!;
+    const exit = record.logPath ? readHostedExit(record.logPath) : undefined;
+    this.deps.publish(
+      this.store.processes.update(now.id, now.version, verdict.state === 'exited' ? 'stopped' : 'stopping', {
+        endedAt: new Date().toISOString(),
+        ...(exit ? { exitCode: exit.code } : {}),
+        ...(verdict.note ? { outcomeText: verdict.note } : {}),
+      }).events,
+    );
+    return verdict.state === 'exited';
+  }
+
+  /** 不等结果的异步步骤：出错只记日志（版本冲突说明别处已经改了它），不让服务崩掉。 */
+  private background(work: Promise<unknown>, label: string): void {
+    work.catch((error: unknown) => this.deps.log(`hosted ${label} failed: ${(error as Error).message}`));
+  }
+
+  private later(fn: () => void, ms: number): void {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      fn();
+    }, ms);
+    this.timers.add(timer);
+  }
+}
+
+const STARTED_NEXT = 'PalDock 已按本任务里批过的同一范围启动它，正在核实（存活满 10 秒、就绪检查通过才算达成）。这一轮照常交接，达成与否以 PalDock 的核实为准，不要自己再启动一份。';
+const ASKING_NEXT = '已提交给用户批准；批了由 PalDock 启动并核实（存活满 10 秒、就绪检查通过才算达成）。这一轮照常交接，达成与否以 PalDock 的核实为准，不要自己再启动一份。';
+
+function readyText(check: ReadyCheck): string {
+  return 'port' in check ? `本机端口 ${check.port} 能连上` : `${commandLine(check.command)} 退出码为 0`;
+}
+
+/** 就绪检查一次：端口能连上，或检查命令退出码为 0（最多 30 秒）。 */
+async function ready(check: ReadyCheck, cwd: string): Promise<boolean> {
+  if ('port' in check) return (await connects('127.0.0.1', check.port)) || connects('::1', check.port);
+  const outcome = await runCheck(check.command, { cwd, timeoutMs: 30_000, maxOutputBytes: 16 * 1024 });
+  return outcome.status === 'passed';
+}
+
+/** 本机端口能不能连上（开发服务器常常只听 IPv6 的 ::1，两个都试）。 */
+function connects(host: string, port: number): Promise<boolean> {
+  return new Promise((done) => {
+    const socket = createConnection({ host, port });
+    const end = (ok: boolean) => {
+      socket.destroy();
+      done(ok);
+    };
+    socket.setTimeout(2_000, () => end(false));
+    socket.once('connect', () => end(true));
+    socket.once('error', () => end(false));
+  });
+}

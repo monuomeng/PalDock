@@ -56,6 +56,7 @@ import { rolePromptsSchema } from './051-role-prompts.js';
 import { roleRosterSchema } from './052-role-roster.js';
 import { kickoffsSchema } from './053-kickoffs.js';
 import { kickoffRunsSchema } from './054-kickoff-runs.js';
+import { hostedProcessesSchema } from './055-hosted-processes.js';
 
 export interface Migration {
   version: number;
@@ -119,6 +120,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 52, name: 'role-roster', sql: roleRosterSchema },
   { version: 53, name: 'kickoffs', sql: kickoffsSchema },
   { version: 54, name: 'kickoff_runs', sql: kickoffRunsSchema },
+  { version: 55, name: 'hosted_processes', sql: hostedProcessesSchema },
 ];
 
 export interface MigrateResult {

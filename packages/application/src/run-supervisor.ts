@@ -52,7 +52,7 @@ import {
   routeByGrant,
   scopeBrief,
   scopeFingerprint,
-  isAutoApproved, isGitWrite, isSensitivePath, outOfScope, P1_DEFAULTS,
+  isAutoApproved, isGitWrite, outOfScope, P1_DEFAULTS,
   commandWords,
   protectedWriteHit,
   readOnlyCheck,
@@ -107,7 +107,7 @@ function redactRequest(request: RuntimeApprovalRequest): RuntimeApprovalRequest 
 }
 import { operationOf, riskOf } from './risk.js';
 import type { McpGateway } from './mcp-gateway.js';
-import { roleTurnPrompt, workBrief } from './prompts.js';
+import { HOSTED_HINT, roleTurnPrompt, workBrief } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
 import { RoleSessionPool, type RoleSessionLease } from './role-sessions.js';
 import { nodeOf } from './task-graph-scheduler.js';
@@ -117,6 +117,7 @@ import { errorText as sharedErrorText } from './util.js';
 import { landingSession } from './landing-session.js';
 import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type ProcessOps } from './exit-check.js';
 import { HOST_SOURCE } from './stop-service.js';
+import { isSensitiveFor } from './sensitive-path.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 
 export type Limits = typeof P1_DEFAULTS;
@@ -940,7 +941,7 @@ export class RunSupervisor {
       scope,
       enforcement: Object.fromEntries(Object.keys(scope.tiers).map((op) => [op, grantEnforcementOf(live.run.runtime, process.platform, op as keyof typeof scope.tiers)])),
     });
-    return workBrief(scope, scopeBrief(scope), shared ? null : subtask.branch);
+    return `${workBrief(scope, scopeBrief(scope), shared ? null : subtask.branch)}\n${HOSTED_HINT}`;
   }
 
   private track(run: RunRecord, subtask: SubtaskRecord, task: TaskRecord, role: string): LiveRun {
@@ -1461,20 +1462,9 @@ export class RunSupervisor {
     return paths.some((p) => this.sensitive(p));
   }
 
-  /** 敏感路径（家目录下的凭据、PalDock 数据目录等），按原路径和真实路径（跟随链接）各判一次。 */
+  /** 敏感路径（家目录下的凭据、PalDock 数据目录等），见 isSensitiveFor。 */
   private sensitive(path: string): boolean {
-    const home = homedir();
-    let real = path;
-    try {
-      real = realpathSync(path);
-    } catch {
-      // 不存在就按原路径判断
-    }
-    // PalDock 自己的数据目录整个算敏感（库、备份、令牌），但它下面的 worktrees 是 PalDock 建的任务工作树，
-    // 只读盘点它们不算读敏感路径（2026-12-01 P4-08 F1）；里面的 .env、密钥、.git/config 之类仍按文件名 / 位置算敏感
-    const taskWorktrees = join(this.deps.dataRoot, 'worktrees');
-    const extra = (p: string) => (isInsideReal(taskWorktrees, p) ? [] : [this.deps.dataRoot]);
-    return isSensitivePath(path, home, extra(path)) || isSensitivePath(real, home, extra(real));
+    return isSensitiveFor(this.deps.dataRoot, path);
   }
 
   /**

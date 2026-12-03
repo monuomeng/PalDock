@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, HostedProcessService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -55,6 +55,8 @@ export interface ServiceOptions {
   coordinatorLimits?: ConstructorParameters<typeof CoordinatorService>[0]['limits'];
   /** 审批对话的聚合窗口和宿主兜底时间（测试用）。 */
   approvalLimits?: ConstructorParameters<typeof ApprovalConversation>[0]['limits'];
+  /** 托管进程的核实时长（测试里调小）。 */
+  hostedLimits?: ConstructorParameters<typeof HostedProcessService>[0]['limits'];
   /** 外部渠道的适配器工厂、凭据库与默认值；缺省为飞书/Telegram 适配器与系统凭据库（测试注入假的）。 */
   channels?: { createAdapter?: AdapterFactory; credentials?: CredentialPort; limits?: Partial<P2Limits> };
 }
@@ -148,6 +150,7 @@ export class LocalService {
   private coordinator!: CoordinatorService;
   private plans!: PlanService;
   private kickoff!: KickoffService;
+  private hosted!: HostedProcessService;
   private approvals!: ApprovalConversation;
   private delivery!: DeliveryService;
   private stopper!: StopService;
@@ -188,6 +191,7 @@ export class LocalService {
         service.delivery?.onEvents(events);
         service.stopper?.onEvents(events);
         service.kickoff?.onEvents(events);
+        service.hosted?.onEvents(events);
         revokeOnTaskEnd(store, events);
       };
       // 计划用例依赖调度器，调度器依赖带这个网关的监管器：propose_plan 的后端延后取
@@ -215,6 +219,7 @@ export class LocalService {
         delivery: () => service.delivery,
         stop: () => service.stopper,
         kickoff: () => service.kickoff,
+        hosted: () => service.hosted,
       });
       service.supervisor = new RunSupervisor({
         store,
@@ -281,6 +286,8 @@ export class LocalService {
         publish,
         log,
       });
+      // 托管常驻进程（AU-14）：start_service 记一条、过审批，批了由宿主启动并核实
+      service.hosted = new HostedProcessService({ store, publish, log, dataRoot, ...(options.hostedLimits ? { limits: options.hostedLimits } : {}) });
       plans = new PlanService({ store, scheduler: service.scheduler, integration, supervisor: service.supervisor, kickoff: service.kickoff, publish, log });
       service.plans = plans;
       const tasks = new TaskService({ store, supervisor: service.supervisor, scheduler: service.scheduler, integration, dataRoot, publish });
@@ -348,6 +355,7 @@ export class LocalService {
       service.delivery.start();
       // 重启前排定的简单计划自动确认重新排上（过了点的马上确认）
       plans.start();
+      service.hosted.start();
       service.server = await listenIpc(ipcPath, (socket) => service.accept(socket));
       // 对外 MCP 服务（试验）据此找到本机 IPC 端点；管道名不是秘密，连上后仍要外部客户端令牌
       service.endpointFile = join(dataRoot, EXTERNAL_ENDPOINT_FILE);
@@ -515,6 +523,7 @@ export class LocalService {
     this.plans.stop();
     // 退出时被中断的开工会那一轮不算失败：下次启动接着问（先停开工会再停执行器）
     this.kickoff.stop();
+    this.hosted.stop();
     await this.supervisor.stop();
     await this.integration.idle();
     this.broadcast(this.store.interruptActiveWork('应用退出').events);

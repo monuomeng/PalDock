@@ -24,6 +24,7 @@ import type { AgentRequestStorePort } from './agent-requests.js';
 import type { DispatchStorePort } from './dispatches.js';
 import type { RequirementStorePort } from './requirements.js';
 import type { KickoffStorePort } from './kickoffs.js';
+import type { HostedProcessStorePort } from './hosted.js';
 import type { RunLaunchStorePort } from './run-launches.js';
 import type { MemberStorePort } from './members.js';
 import type { UsageStorePort } from './usage.js';
@@ -659,6 +660,8 @@ export interface StorePort {
   /** 任务要求的各个版本（AU-00 起）。 */
   requirements: RequirementStorePort;
   kickoffs: KickoffStorePort;
+  /** 托管进程（AU-14）。 */
+  processes: HostedProcessStorePort;
   /** 运行快照（AU-03）。 */
   launches: RunLaunchStorePort;
   /** 任务群成员（AU-04）。 */

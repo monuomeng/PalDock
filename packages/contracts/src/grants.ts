@@ -39,7 +39,9 @@ export type GrantOp =
   | 'push'
   | 'merge'
   | 'rewrite_history'
-  | 'send_external';
+  | 'send_external'
+  /** AU-14：由 PalDock 启动并持有、任务结束后还留着的进程（常驻进程或长任务）。 */
+  | 'start_process';
 
 /** 一项操作在授权里归谁：直接做 / 协调助手可以代批 / 问你。 */
 export type GrantTier = 'allowed' | 'delegable' | 'ask_user';

@@ -21,6 +21,7 @@ import type { GitOpsService } from './git-ops.js';
 import type { WorktreeCleanupService } from './worktree-cleanup.js';
 import type { StopService } from './stop-service.js';
 import type { KickoffService } from './kickoff.js';
+import type { HostedProcessService } from './hosted-processes.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
 
 /** 令牌对应的调用者：只认服务签发时记下的 Run 和角色，不信模型自报身份。 */
@@ -48,6 +49,8 @@ export interface McpGatewayDeps {
   coordinator?: () => CoordinatorService | undefined;
   /** 开工会（AU-13）：kickoff_questions、answer_kickoff。 */
   kickoff?: () => KickoffService | undefined;
+  /** 托管进程（AU-14）：start_service。 */
+  hosted?: () => HostedProcessService | undefined;
   now?: () => number;
 }
 
@@ -161,6 +164,11 @@ export class McpGateway {
         return this.kickoffService().submitQuestions(caller.runId, (args as McpToolArgs<'kickoff_questions'>).questions);
       case 'answer_kickoff':
         return this.kickoffService().answer(caller.runId, args as McpToolArgs<'answer_kickoff'>);
+      case 'start_service': {
+        const service = this.deps.hosted?.();
+        if (!service) throw new CodedError('unavailable', '托管进程功能未启用');
+        return service.startService(caller.runId, args as McpToolArgs<'start_service'>);
+      }
       case 'get_task':
         return this.getTask(caller);
       case 'submit_result': {

@@ -159,4 +159,12 @@ describe('AU-00：完成判定不靠助手自觉', () => {
   it('开发助手漏报目标、审阅给了通过：仍交给人（tree.cjs 案例的已知缺口）', () => {
     expect(gateAfterReview({ ...review, goalMissing: true, verdict: { decision: 'accept', note: 'x', requirementMet: true } })).toMatchObject({ outcome: 'human', reason: GOAL_MISSING });
   });
+
+  it('宿主核实这一轮要它启动的进程没达成（AU-14）：助手报达成、审阅通过都不算，按未达成交给人', () => {
+    const work = { outOfScope: [], checkStatus: 'passed' as const, writable: true, produced: true };
+    const reason = 'PalDock 核实这一轮要它启动的进程没有达成：「网页」启动后就退出了，退出码 1';
+    expect(gateAfterWork({ ...work, hostUnmet: '「网页」启动后就退出了，退出码 1' })).toEqual({ outcome: 'human', reason, kind: 'unmet' });
+    expect(gateAfterWork({ ...work, hostUnmet: '「网页」启动后就退出了，退出码 1', goalUnmet: '没起来' })).toMatchObject({ reason });
+    expect(gateAfterReview({ ...review, hostUnmet: '「网页」启动后就退出了，退出码 1', verdict: { decision: 'accept', note: 'x', requirementMet: true } })).toEqual({ outcome: 'human', reason, kind: 'unmet' });
+  });
 });

@@ -373,3 +373,21 @@ export function kickoffWorkBlock(input: { answers: readonly { body: string; answ
   if (input.brief) parts.push(`开工说明（协调助手写的，只作参考；和用户的原话或回答不一致时，以用户的为准）：\n${input.brief}`);
   return parts.join('\n\n');
 }
+
+// ---- 托管进程（AU-14）：只追加，上面的说明一字不改 ----
+
+/** 每一轮「工作方式」后面加的一句：要一直运行的程序交给 PalDock 启动（上面 KEEP_RUNNING_LIMIT 说的限制由它解决）。 */
+export const HOSTED_HINT =
+  '目标要求某个程序在这一轮结束后还保持运行时，用 start_service 交给 PalDock 启动并持有（第一次要用户批准），不要在这一轮里自己启动；' +
+  '经它启动的不受「这一轮结束时进程会被结束」的限制。达成与否以 PalDock 的核实为准（存活满 10 秒、就绪检查通过），交接里写明调用了它。';
+
+/** 审阅任务包里加的一段：这一轮经 start_service 起的进程，PalDock 核实到的情况（审阅按它判，不按开发助手说的）。 */
+export function hostedReviewBlock(items: readonly { name: string; command: string; state: string }[]): string {
+  if (items.length === 0) return '';
+  const lines = items.map((p) => `- 「${p.name}」（${p.command}）：${p.state}`);
+  return [
+    '这一轮开发助手经 start_service 交给 PalDock 启动的进程，PalDock 核实到的情况（「保持运行」类目标按这里判，不按交接里说的）：',
+    ...lines,
+    '这些进程由 PalDock 持有，任务结束后还在运行，不受「那一轮启动的进程会被结束」的限制；核实没达成的 PalDock 已经按未达成处理。',
+  ].join('\n');
+}

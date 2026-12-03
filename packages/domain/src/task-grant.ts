@@ -41,6 +41,7 @@ export function deriveScope(
     merge: 'ask_user',
     rewrite_history: 'ask_user',
     send_external: 'ask_user',
+    start_process: 'ask_user',
   };
   if (project.approver === 'me') for (const op of Object.keys(tiers) as GrantOp[]) if (tiers[op] === 'delegable') tiers[op] = 'ask_user';
   return {
@@ -376,6 +377,7 @@ const IMPACT: Partial<Record<GrantOp, string>> = {
   rewrite_history: '提交历史会被改写，可能丢提交',
   send_external: '消息会发给项目外的人',
   delete_in_project: '项目里的一批文件会被删掉',
+  start_process: '程序由 PalDock 启动，任务结束后还在运行，能读写这台电脑上你能访问的文件',
 };
 
 function shortTarget(target: string): string {
@@ -413,6 +415,7 @@ export const OP_TEXT: Record<GrantOp, string> = {
   merge: '合并分支',
   rewrite_history: '改写提交历史',
   send_external: '对外发消息',
+  start_process: '启动常驻进程或长任务',
 };
 
 const ACCESS_TEXT: Record<GrantAccess, string> = { readonly: '只读', project: '当前项目', full: '完全访问' };
@@ -467,6 +470,8 @@ const GRANT_NOTES: Record<string, Partial<Record<GrantOp, string>>> = {
 };
 
 export function grantEnforcementOf(executor: string, platform: string, op: GrantOp): Enforcement {
+  // 托管进程（AU-14）不经执行器：一律由宿主启动，启动前就要过审批
+  if (op === 'start_process') return 'host_pre';
   return GRANT_ENFORCEMENT[`${executor}/${platform}`]?.[op] ?? 'unverified';
 }
 

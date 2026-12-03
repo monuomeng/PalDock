@@ -1,7 +1,9 @@
 import type { AutoDecisionKind, PersistentEvent, RunRecord, RunResultRecord, StorePort, SubtaskRecord, TaskRecord } from '@paldock/contracts';
 import { AgentRole } from '@paldock/contracts';
+import { HOSTED_PENDING, type HostedProcessRecord } from '@paldock/contracts';
 import { gateAfterReview, gateAfterWork, P1_DEFAULTS, REASON, runMachine } from '@paldock/domain';
-import { reviewPrompt, reviewReworkPrompt } from './prompts.js';
+import { commandLine, hostedGate } from './hosted-processes.js';
+import { hostedReviewBlock, reviewPrompt, reviewReworkPrompt } from './prompts.js';
 import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
 import { handoffOf, nodeOf } from './task-graph-scheduler.js';
@@ -56,6 +58,8 @@ export class ReviewGate {
   onEvents(events: readonly PersistentEvent[]): void {
     for (const event of events) {
       if (event.type === 'run.result_collected') this.batch.add({ kind: 'work', runId: event.aggregateId });
+      // 这一轮起的常驻进程核实完了（AU-14）：之前先没判的交付接着判；还没交付的 afterWork 里会跳过
+      else if (event.type === 'process.changed' && !(HOSTED_PENDING as readonly string[]).includes(event.payload.status)) this.batch.add({ kind: 'work', runId: event.payload.runId });
       else if (event.type === 'run.status_changed' && runMachine.isTerminal(event.payload.to)) {
         const run = this.deps.store.runs.getRun(event.aggregateId);
         if (run?.purpose === 'review') this.batch.add({ kind: 'review', runId: run.id });
@@ -76,6 +80,9 @@ export class ReviewGate {
     const subtask = run && this.freshDelivery(run);
     const result = subtask && store.runs.getResult(runId);
     if (!subtask || !result) return;
+    // 这一轮要宿主启动的常驻进程还在等审批或在核实（AU-14）：先不判，核实完由 process.changed 再进来
+    const hosted = hostedGate(store.processes.ofRun(runId));
+    if (hosted.pending) return;
     const role = AgentRole.safeParse(subtask.role);
     const task = store.tasks.getTask(subtask.taskId)!;
     const writable = writableRole(store, task.workspaceId, subtask.role);
@@ -120,6 +127,8 @@ export class ReviewGate {
     const work = store.runs.latestRun(subtask.id);
     const result = work && store.runs.getResult(work.id);
     if (result?.commitSha && store.merges.latestOf(subtask.id)?.sourceSha === result.commitSha) return undefined;
+    // 这一轮要宿主启动的常驻进程还在等审批或核实（AU-14，启动审批重启后还在）：不算丢了，核实完闸门照常接着判
+    if (work && result && hostedGate(store.processes.ofRun(work.id)).pending) return 'gated';
     if (work && result) this.afterWork(work.id);
     const now = store.tasks.getSubtask(subtaskId)!;
     if (now.status !== 'review' || now.gateStage !== null || (result?.commitSha && store.merges.latestOf(now.id)?.sourceSha === result.commitSha)) return 'gated';
@@ -150,7 +159,7 @@ export class ReviewGate {
       node,
       { commitSha: result.commitSha, baseCommit: subtask.baseCommit ?? 'HEAD', diffStat: result.diffStat, handoff: handoffOf(store, work.id) },
       // 验收依据在前、按它判；开工说明在后只作参考（AU-13）
-      [basisOf(store, task, subtask.id), this.deps.kickoff?.()?.reviewBlock(subtask)].filter(Boolean).join('\n\n'),
+      [basisOf(store, task, subtask.id), this.deps.kickoff?.()?.reviewBlock(subtask), hostedReview(store.processes.ofRun(work.id))].filter(Boolean).join('\n\n'),
     );
     this.deps.supervisor.enqueue(subtask.id, { prompt, review: { sessionId: session.id, role: REVIEWER } });
   }
@@ -186,11 +195,17 @@ export class ReviewGate {
     }
   }
 
-  /** 这次工作 Run 自报的目标达成情况（AU-00 必填）：没达成带交接摘要；没交接或没填算缺。 */
-  private goalReport(runId: string | undefined): { goalUnmet?: string; goalMissing?: boolean } {
-    const handoff = runId === undefined ? undefined : this.deps.store.runs.getHandoff(runId);
-    if (handoff?.goalMet === false) return { goalUnmet: handoff.summary.slice(0, 400) };
-    return handoff?.goalMet === true ? {} : { goalMissing: true };
+  /**
+   * 这次工作 Run 的目标达成情况：自报的（AU-00 必填，没达成带交接摘要；没交接或没填算缺），
+   * 加上宿主核实的这一轮起的常驻进程（AU-14，没达成带原因）。
+   */
+  private goalReport(runId: string | undefined): { goalUnmet?: string; goalMissing?: boolean; hostUnmet?: string } {
+    if (runId === undefined) return { goalMissing: true };
+    const hosted = hostedGate(this.deps.store.processes.ofRun(runId));
+    const host = !hosted.pending && hosted.unmet ? { hostUnmet: hosted.unmet.slice(0, 600) } : {};
+    const handoff = this.deps.store.runs.getHandoff(runId);
+    if (handoff?.goalMet === false) return { ...host, goalUnmet: handoff.summary.slice(0, 400) };
+    return handoff?.goalMet === true ? host : { ...host, goalMissing: true };
   }
 
   /** 最近一次工作 Run 有没有产出（改动或交接说明）。 */
@@ -239,4 +254,13 @@ export class ReviewGate {
       ...(work?.nativeThreadId ? { threadId: work.nativeThreadId } : {}),
     });
   }
+}
+
+/** 审阅任务包里的托管进程一段（AU-14）：只列常驻进程，状态写宿主核实到的。 */
+function hostedReview(processes: readonly HostedProcessRecord[]): string {
+  const STATE: Record<string, string> = { running: '在运行', exited: '已退出', stopped: '已停止', stopping: '正在停止', denied: '没有启动' };
+  const items = processes
+    .filter((p) => p.kind === 'service')
+    .map((p) => ({ name: p.name, command: commandLine(p.command), state: `${STATE[p.status] ?? p.status}${p.outcomeText ? `，${p.outcome === 'met' ? '已达成' : '没达成'}：${p.outcomeText.split('\n', 1)[0]}` : ''}` }));
+  return hostedReviewBlock(items);
 }

@@ -23,6 +23,7 @@ export * from './agent-requests.js';
 export * from './dispatches.js';
 export * from './requirements.js';
 export * from './kickoffs.js';
+export * from './hosted.js';
 export type * from './run-launches.js';
 export type * from './members.js';
 export * from './usage.js';

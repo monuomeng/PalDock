@@ -1,11 +1,14 @@
 import { z } from 'zod';
 import type { McpToolDefinition } from './ipc.js';
 import { MAX_PLAN_NODES, PlanNodeInput } from './plans.js';
+import { CheckCommand } from './records.js';
 import type { AgentRole } from './states.js';
 
 const SPECIALISTS: readonly AgentRole[] = ['developer', 'tester', 'reviewer', 'docs', 'researcher'];
 const COORDINATOR: readonly AgentRole[] = ['coordinator'];
 const REVIEWER: readonly AgentRole[] = ['reviewer'];
+/** 干活的专业助手（审阅只读，不在里面）。 */
+const WORKERS: readonly AgentRole[] = ['developer', 'tester', 'docs', 'researcher'];
 
 /**
  * PalDock MCP 桥的工具：名字、哪些角色能用、参数。服务端按调用者令牌对应的角色校验，不信模型自报身份。
@@ -282,6 +285,24 @@ export const MCP_TOOLS = {
           .describe('每条问题一项；没写到的问题算你没作答，开工时写明'),
       })
       .strict(),
+  },
+  start_service: {
+    roles: WORKERS,
+    description:
+      '目标要求某个程序在这一轮结束后还保持运行（网页服务、开发服务器、后台监听）时用：交给 PalDock 启动并持有它，不要在你这一轮里自己启动（这一轮结束时会被结束）。' +
+      '第一次要用户批准（同一条命令同一个目录已经在运行的，会问用户要不要替换）；PalDock 启动后核实「存活满 10 秒、就绪检查通过」才算达成。' +
+      '调用后这一轮照常用 submit_result 交接，写明调用了它；达成与否以 PalDock 的核实为准。命令是可执行文件加参数，不经 shell。',
+    args: z
+      .object({
+        name: z.string().trim().min(1).max(60).describe('给人看的名字，例如「贪吃蛇网页」'),
+        command: CheckCommand.describe('要运行的命令：可执行文件加参数数组，例如 {"executable":"node","args":["server.js"]}'),
+        cwd: z.string().trim().min(1).max(1000).optional().describe('工作目录，缺省为这一轮的工作目录；必须在这一轮的工作目录或项目里'),
+        purpose: z.string().trim().min(1).max(500).describe('为什么要它一直运行（会写在给用户的审批里）'),
+        readyPort: z.number().int().min(1).max(65535).optional().describe('就绪检查：本机这个端口能连上就算起来了'),
+        readyCommand: CheckCommand.optional().describe('就绪检查：这条命令退出码为 0 就算起来了（和 readyPort 二选一）'),
+      })
+      .strict()
+      .refine((a) => !(a.readyPort && a.readyCommand), 'readyPort 和 readyCommand 只能填一个'),
   },
 } as const;
 

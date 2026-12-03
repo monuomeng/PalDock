@@ -61,8 +61,12 @@ export const DENIED_OPTIONS = '可以把需要的文件提交进仓库后让它�
 /** 没报目标达成没有：不能靠助手不说就放行（AU-00）。 */
 export const GOAL_MISSING = REASON.goalMissing;
 
-/** 开发助手自报的目标达成情况（AU-00）：说没达成是「未达成」，没说是「卡住」；都不是时 undefined。 */
-function goalGate(input: { goalUnmet?: string | undefined; goalMissing?: boolean | undefined }): { outcome: 'human'; reason: string; kind: HumanKind } | undefined {
+/**
+ * 目标达成情况：宿主核实到这一轮起的常驻进程没达成（AU-14，优先于助手自报）、开发助手说没达成，都是「未达成」；
+ * 没说是「卡住」；都不是时 undefined。
+ */
+function goalGate(input: { goalUnmet?: string | undefined; goalMissing?: boolean | undefined; hostUnmet?: string | undefined }): { outcome: 'human'; reason: string; kind: HumanKind } | undefined {
+  if (input.hostUnmet !== undefined) return { outcome: 'human', reason: `PalDock 核实这一轮要它启动的进程没有达成：${input.hostUnmet}`, kind: 'unmet' };
   if (input.goalUnmet !== undefined) return { outcome: 'human', reason: `开发助手说这一步的目标没有达成：${input.goalUnmet}`, kind: 'unmet' };
   return input.goalMissing ? { outcome: 'human', reason: GOAL_MISSING, kind: 'stuck' } : undefined;
 }
@@ -80,6 +84,8 @@ export function gateAfterWork(input: {
   goalUnmet?: string | undefined;
   /** 这一轮没交 submit_result，或交了但没说目标达成没有（AU-00：必填，缺了不算通过）。 */
   goalMissing?: boolean;
+  /** 宿主核实这一轮经 start_service 起的进程没达成（AU-14），带原因。 */
+  hostUnmet?: string | undefined;
 }): WorkGateOutcome {
   // 如实报告了失败不等于完成：不送审、不算成功，交给人（2026-12-02 飞书复测：脚本缺失也被验收通过、任务记成功）
   const goal = goalGate(input);
@@ -129,6 +135,8 @@ export function gateAfterReview(input: {
   goalUnmet?: string | undefined;
   /** 开发助手没说目标达成没有：审阅通过也不算。 */
   goalMissing?: boolean;
+  /** 宿主核实这一轮经 start_service 起的进程没达成（AU-14）：审阅通过也不算。 */
+  hostUnmet?: string | undefined;
 }): ReviewGateOutcome {
   const { verdict, failure, previousReworks, maxAutoReworks, deniedByHost, produced } = input;
   if (failure) return { outcome: 'human', reason: `审阅没有完成：${failure}`, kind: 'stuck' };

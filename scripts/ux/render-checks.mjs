@@ -1088,12 +1088,15 @@ const kickWait = await page.evaluate(() => {
     reply: !!card?.querySelector('[data-e2e="kickoff-reply"]'),
     asked: [...(card?.querySelectorAll('[data-e2e="kickoff-asked"] > li') ?? [])].map((li) => li.querySelector('p')?.textContent.slice(0, 12)),
     rest: card?.querySelector('[data-e2e="kickoff-rest"]')?.tagName,
+    // 回答框紧跟在问你的那组下面、在其余的问题前面
+    replyFirst: !!card && [...card.children].indexOf(card.querySelector('.kickoff-reply')) === [...card.children].indexOf(card.querySelector('[data-e2e="kickoff-asked"]')) + 1 &&
+      [...card.children].indexOf(card.querySelector('.kickoff-reply')) < [...card.children].indexOf(card.querySelector('[data-e2e="kickoff-rest"]')),
   };
 });
 check(
-  '开工会卡的编号和发给你的那张问题一致：问你的两条在前编 1、2（原来是第 1 和第 4 条），协调助手答了的另起一组、不编号',
-  kickWait.asked.join() === '开发助手：导出文件的编码,测试助手：导出的列顺序要' && kickWait.rest === 'UL',
-  JSON.stringify({ asked: kickWait.asked, rest: kickWait.rest }),
+  '开工会卡的编号和发给你的那张问题一致：问你的两条在前编 1、2（原来是第 1 和第 4 条），回答框紧跟其下，协调助手答了的另起一组、不编号',
+  kickWait.asked.join() === '开发助手：导出文件的编码,测试助手：导出的列顺序要' && kickWait.rest === 'UL' && kickWait.replyFirst,
+  JSON.stringify({ asked: kickWait.asked, rest: kickWait.rest, replyFirst: kickWait.replyFirst }),
 );
 check(
   '开工会等你答：卡上写「等你回答」、问你的两条标出来、协调助手答的写明是它答的、「以后也适用」写明还存不了；任务状态写「开工会等你答」；卡上能直接答',

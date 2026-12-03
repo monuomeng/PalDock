@@ -83,13 +83,14 @@ const SQL = {
      WHERE id = ?1 AND outcome = 'pending'
     RETURNING ${COLUMNS.approval()}`,
   // 走部分索引 approvals_awaiting_outcome（条件逐字一致）
-  awaitingOutcome: `SELECT ${COLUMNS.approval()} FROM approvals WHERE run_id = ? AND outcome = 'pending'`,
+  // 托管进程的启动审批（grant_op start_process，AU-14）由宿主核实后记结果，不跟 Run 走
+  awaitingOutcome: `SELECT ${COLUMNS.approval()} FROM approvals WHERE run_id = ? AND outcome = 'pending' AND grant_op IS NOT 'start_process'`,
   // 走部分索引 approvals_pending（条件逐字一致）
   selectExpired: `SELECT ${COLUMNS.approval()} FROM approvals WHERE status = 'pending' AND expires_at <= ? ORDER BY requested_at`,
   // Run 结束时一次取消它全部挂起的审批（走 approvals_by_run）
   cancelPendingOfRun: `
     UPDATE approvals SET status = 'cancelled', version = version + 1, decided_at = ?, decided_via = 'policy'
-     WHERE run_id = ? AND status = 'pending'
+     WHERE run_id = ? AND status = 'pending' AND grant_op IS NOT 'start_process'
     RETURNING ${COLUMNS.approval()}`,
   insertResult: `
     INSERT INTO run_results (run_id, final_message, diff_stat, check_status, check_exit_code, check_duration_ms, check_output_ref,

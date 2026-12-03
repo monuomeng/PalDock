@@ -18,15 +18,15 @@ const SQL = {
   markRunsInterrupted: `
     UPDATE runs SET status = 'interrupted', version = version + 1, failure_reason = ?
      WHERE ${ACTIVE}`,
-  // 服务或执行器重启后执行器侧的请求已失效；走 approvals_pending
+  // 服务或执行器重启后执行器侧的请求已失效；走 approvals_pending。托管进程的启动审批（AU-14）不挂执行器，重启后照样能批，照常过期
   cancelPendingApprovals: `
     UPDATE approvals SET status = 'cancelled', version = version + 1, decided_at = ?, decided_via = 'policy'
-     WHERE status = 'pending'
+     WHERE status = 'pending' AND grant_op IS NOT 'start_process'
     RETURNING id`,
   // 批准了、还在等结果的审批：Run 都不在了，结果收不到了（AU-06）；走 approvals_awaiting_outcome
   orphanOutcomes: `
     UPDATE approvals SET outcome = 'unreported', outcome_text = ?, outcome_at = ?, version = version + 1
-     WHERE outcome = 'pending'
+     WHERE outcome = 'pending' AND grant_op IS NOT 'start_process'
     RETURNING id`,
   subtasksInProgress: `SELECT id, status FROM subtasks WHERE ${IN_PROGRESS}`,
   blockSubtasks: `
