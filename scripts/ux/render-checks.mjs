@@ -935,8 +935,8 @@ const refreshNone = await page.evaluate(() => ({ none: !!document.querySelector(
 await page.click('dialog.refresh-dialog .actions button');
 check(
   '换新会话：确认框按项目列出会换的助手、谁正在跑一轮要等跑完，按钮写几个项目几个会话；确认后写一句结果；没有开过会话的只说不用换、没有确认按钮',
-  refreshDialog.projects.join() === 'PalDock|协调助手（3 个对话）、开发助手、审阅助手|开发助手正在跑一轮，跑完这一轮再换,博客|协调助手（1 个对话）' &&
-    refreshDialog.confirm === '换新会话（2 个项目、6 个会话）' && refreshDone === '记下了：6 个会话下一轮先写小结、再换新会话。' && refreshNone.none && !refreshNone.confirm,
+  refreshDialog.projects.join() === 'PalDock|协调助手（3 个对话）、开发助手、审阅助手|开发助手正在跑一轮，不打断它,博客|协调助手（1 个对话）' &&
+    refreshDialog.confirm === '换新会话（2 个项目、6 个会话）' && refreshDone === '记下了 6 个会话：协调助手从你下一句话起用新会话，带上最近的小结和最近几条消息；专业助手下一轮照旧并写小结，再下一轮起用新会话。' && refreshNone.none && !refreshNone.confirm,
   JSON.stringify({ refreshDialog, refreshDone, refreshNone }),
 );
 

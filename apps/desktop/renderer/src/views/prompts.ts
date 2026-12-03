@@ -71,7 +71,7 @@ function promptsMain(view: PromptSettingsView, rerender: () => void): HTMLElemen
       h(
         'div',
         { class: 'prompts-when-row' },
-        h('p', {}, '保存后，每个助手下次开新会话时才用上：这些内容只在会话开头发一次，正在进行的会话还用旧的。要马上用上，点右边：每个助手在这一轮结束时先写一份小结，再换新会话，不打断正在跑的那一轮。'),
+        h('p', {}, '保存后，每个助手下次开新会话时才用上：这些内容只在会话开头发一次，正在进行的会话还用旧的。要马上用上，点右边：协调助手从你下一句话起用新会话，带上最近的小结和最近几条消息；专业助手下一轮照旧并写小结，再下一轮起用新会话。都不打断正在跑的那一轮。'),
         h('button', { type: 'button', 'data-e2e': 'refresh-open', onclick: () => void openRefresh(error) }, '现在就让助手换新会话…'),
       ),
       saved && !dirty ? h('p', { class: 'hint', role: 'status', 'data-e2e': 'prompts-saved' }, '保存了。') : null,
@@ -180,7 +180,7 @@ async function openRefresh(error: HTMLElement): Promise<void> {
       { class: 'refresh-project', 'data-e2e': 'refresh-project' },
       h('strong', {}, p.name),
       h('span', {}, who),
-      busy.length ? h('span', { class: 'warn-text' }, `${busy.join('、')}正在跑一轮，跑完这一轮再换`) : null,
+      busy.length ? h('span', { class: 'warn-text' }, `${busy.join('、')}正在跑一轮，不打断它`) : null,
     );
   };
   const dialog = h(
@@ -189,7 +189,7 @@ async function openRefresh(error: HTMLElement): Promise<void> {
     h('h2', { id: 'refresh-title' }, '现在就让助手换新会话'),
     ...(plan.sessions
       ? [
-          h('p', {}, '下面这些助手会先写一份小结（目标、已定的事、进行中的任务、等你决定的问题），再换新会话；新会话开头带上新的使用者档案和这份小结。'),
+          h('p', {}, '下面这些助手会换新会话：协调助手从你下一句话起用新会话，带上最近的小结和最近几条消息；专业助手下一轮照旧并写小结，再下一轮起用新会话。新会话开头带上新的使用者档案。'),
           h('ul', { class: 'refresh-list' }, ...plan.projects.map(project)),
           h('p', { class: 'hint' }, '还没开过会话的助手不用换，下次开工自然用新的。'),
         ]
@@ -204,7 +204,7 @@ async function openRefresh(error: HTMLElement): Promise<void> {
       dialog.close();
       // 结果只写在这一次打开的页面上（不跟着页面存下来）
       const status = document.querySelector('[data-e2e="refresh-done"]') ?? document.querySelector('.prompts-when')?.appendChild(h('p', { class: 'hint', role: 'status', 'data-e2e': 'refresh-done' }));
-      if (status) status.textContent = `记下了：${done.sessions} 个会话下一轮先写小结、再换新会话。`;
+      if (status) status.textContent = `记下了 ${done.sessions} 个会话：协调助手从你下一句话起用新会话，带上最近的小结和最近几条消息；专业助手下一轮照旧并写小结，再下一轮起用新会话。`;
     } catch (e) {
       message.textContent = (e as Error).message;
       confirm.disabled = false;
