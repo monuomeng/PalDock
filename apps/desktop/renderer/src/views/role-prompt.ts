@@ -70,12 +70,16 @@ export async function openRolePrompt(workspaceId: string, role: AgentRole, works
     '恢复默认',
   );
 
-  const close = () => {
-    if (dirty() && !window.confirm('改的还没保存，确定不要了吗？')) return;
+  /** 关掉弹框：改了没保存的先问；选「不」就留着，返回 false。 */
+  const leave = (): boolean => {
+    if (dirty() && !window.confirm('改的还没保存，确定不要了吗？')) return false;
     clearTimeout(timer);
     dialog.close();
+    return true;
   };
-  const toSettings = h('a', { href: settingsLink('prompts'), class: 'link', onclick: () => dialog.close() }, '去设置里看');
+  const close = () => void leave();
+  // 去设置页也是离开弹框：和关闭走同一个确认，选「不」就不跳
+  const toSettings = () => h('a', { href: settingsLink('prompts'), class: 'link', 'data-e2e': 'role-prompt-to-settings', onclick: (e: Event) => leave() || e.preventDefault() }, '去设置里看');
   const coordinator = role === 'coordinator';
   const dialog = h(
     'dialog',
@@ -94,14 +98,16 @@ export async function openRolePrompt(workspaceId: string, role: AgentRole, works
         'div',
         { class: 'role-prompt-left' },
         h('p', { class: 'hint' }, '左边两块在「设置 → 系统提示词」里，所有项目共用：基础运行约定改不了，使用者档案在那里改。'),
-        readonlyBlock(`基础运行约定 · ${view.roleName}这一段`, view.base, toSettings),
-        readonlyBlock('使用者档案', view.profile ?? '还没写。', toSettings.cloneNode(true) as HTMLElement, () => dialog.close()),
+        readonlyBlock(`基础运行约定 · ${view.roleName}这一段`, view.base, toSettings()),
+        readonlyBlock('使用者档案', view.profile ?? '还没写。', toSettings()),
       ),
       h(
         'div',
         { class: 'role-prompt-right' },
         h('div', { class: 'role-part-head' }, h('h3', {}, '这个助手的三段'), h('span', { class: 'hint' }, `只管这个项目里的${view.roleName}`), reset),
+        coordinator ? h('p', { class: 'hint', 'data-e2e': 'role-prompt-shared' }, '团队模式的协调助手和单人模式的助手共用这三段。') : null,
         ...SECTIONS.map(section),
+        h('p', { class: 'hint prompt-secret', 'data-e2e': 'role-prompt-secret' }, '这三段会原样发给 Codex 和 Claude Code，不要写密码、密钥这类内容。'),
       ),
     ),
     final,
@@ -109,7 +115,7 @@ export async function openRolePrompt(workspaceId: string, role: AgentRole, works
     h(
       'div',
       { class: 'role-prompt-foot' },
-      h('p', { class: 'hint' }, coordinator ? '保存后，协调助手从你下一句话起用新会话，带上最近的小结和最近几条消息；正在跑的这一轮不打断。' : `保存后，${view.roleName}下一轮照旧并写小结，再下一轮起用新提示词；正在跑的这一轮不打断。`),
+      h('p', { class: 'hint' }, coordinator ? `保存后，${view.roleName}从你下一句话起用新会话，带上最近的小结和最近几条消息；正在跑的这一轮不打断。` : `保存后，${view.roleName}下一轮照旧并写小结，再下一轮起用新提示词；正在跑的这一轮不打断。`),
       h('div', { class: 'actions' }, h('button', { type: 'button', onclick: close }, '取消'), save),
     ),
   ) as HTMLDialogElement;
@@ -134,8 +140,7 @@ export async function openRolePrompt(workspaceId: string, role: AgentRole, works
   inputs.get('duty')?.focus();
 }
 
-function readonlyBlock(title: string, text: string, link: HTMLElement, onLink?: () => void): HTMLElement {
-  if (onLink) link.addEventListener('click', onLink);
+function readonlyBlock(title: string, text: string, link: HTMLElement): HTMLElement {
   return h('section', { class: 'role-readonly' }, h('div', { class: 'role-part-head' }, h('strong', {}, title), h('span', { class: 'tag quiet' }, '在这里只读'), link), h('pre', { class: 'prompt-text' }, text));
 }
 

@@ -15,6 +15,7 @@ import {
   type StorePort,
 } from '@paldock/contracts';
 import { accessOf, assertDirectConfirmed } from './project-policy.js';
+import { hasRolePrompt } from './prompts.js';
 import { checkCapability, deriveScope, enforcementGaps, projectGrantRule } from '@paldock/domain';
 
 export interface AgentServiceDeps {
@@ -76,9 +77,9 @@ export class AgentService {
     const overrides = new Map(store.agents.listOverrides(workspaceId).map((o) => [o.role, o]));
     const settings = store.projectSettings.get(workspaceId);
     const grant = store.grants.project(workspaceId);
+    // 协调助手也在这张表里（执行器、模型、提示词）；启用、隔离那些更多设置界面上只列专业助手
     const roles = store.agents
       .listProfiles()
-      .filter((profile) => profile.role !== 'coordinator')
       .map((profile) => {
         const setting = store.projectSettings.role(workspaceId, profile.role);
         const override = overrides.get(profile.role);
@@ -91,6 +92,7 @@ export class AgentService {
           model: override ? override.model : profile.model,
           skipReview: workspace.autoPolicy.skipReviewRoles.includes(profile.role),
           check: checkCapability(accessOf(setting.isolation), executor, discovered.get(executor)),
+          promptEdited: hasRolePrompt(store.rolePrompts.get(workspaceId, profile.role)),
           gaps: enforcementGaps(executor, process.platform, deriveScope(grant, { role: profile.role, workspaceMode: workspace.workspaceMode, cwd: '', projectRoot: '', verify: null })),
         };
       });

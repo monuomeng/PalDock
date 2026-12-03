@@ -331,7 +331,7 @@ const projectView = {
   soloExecutor: 'codex',
   roles: profiles.map((p, i) => ({
     profile: p, setting: { workspaceId: 'w1', role: p.role, enabled: true, isolation: p.role === 'reviewer' || p.role === 'coordinator' ? 'readonly' : 'worktree', approval: 'worktree_auto', version: 1 },
-    executor: p.executor, override: i === 1 ? 'claude' : null, model: null, skipReview: p.role === 'tester', check: checks[i],
+    executor: p.executor, override: i === 1 ? 'claude' : null, model: null, skipReview: p.role === 'tester', promptEdited: p.role === 'developer', check: checks[i],
     gaps: p.executor === 'claude' ? ['不能按路径限制写入，只能事后核对交付范围'] : [],
   })),
 };

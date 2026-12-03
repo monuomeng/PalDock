@@ -903,6 +903,34 @@ await page.keyboard.press('Escape');
 await page.waitForFunction(() => !document.querySelector('dialog[data-e2e="role-prompt"]'), null, { timeout: 2000 }).catch(() => {});
 check('编辑提示词：改过的写第几版、哪天改的，三段是存着的，全文里档案在前、三段在后', rpFilled.meta === 'PalDock 项目 · 第 2 版 · 11/30 改过' && rpFilled.inputs.join('|') === '写代码、跑命令||先说结果' && rpFilled.order, JSON.stringify(rpFilled));
 
+// AU-21 审阅：改过的行标「已改」；「去设置里看」走和关闭同一个确认（选「不」不跳）；三段旁边提醒不写密钥；协调助手写明和单人共用
+const rpTags = await page.evaluate(() => [...document.querySelectorAll('[data-e2e="proj-role"]')].filter((r) => r.querySelector('[data-e2e="role-prompt-edited"]')).map((r) => r.querySelector('strong').textContent));
+await page.evaluate(() => (window.confirm = () => ((window.__asked = (window.__asked ?? 0) + 1), window.__answer)));
+await page.click('[data-e2e="role-prompt-open"][data-role="developer"]');
+await page.waitForSelector('dialog[data-e2e="role-prompt"][open]');
+await page.fill('[data-e2e="role-prompt-input"][data-key="habits"]', '先读测试');
+await page.evaluate(() => (window.__answer = false));
+await page.click('[data-e2e="role-prompt-to-settings"]');
+const rpStay = await page.evaluate(() => ({ asked: window.__asked, open: !!document.querySelector('dialog[data-e2e="role-prompt"][open]'), hash: location.hash, value: document.querySelector('[data-e2e="role-prompt-input"][data-key="habits"]').value, secret: document.querySelector('[data-e2e="role-prompt-secret"]')?.textContent, shared: !!document.querySelector('[data-e2e="role-prompt-shared"]') }));
+await page.evaluate(() => (window.__answer = true));
+await page.click('[data-e2e="role-prompt-to-settings"]');
+await page.waitForFunction(() => location.hash === '#/settings/prompts', null, { timeout: 2000 }).catch(() => {});
+const rpLeft = await page.evaluate(() => ({ asked: window.__asked, gone: !document.querySelector('dialog[data-e2e="role-prompt"]'), hash: location.hash }));
+await goShown('#/project?ws=w1');
+await page.evaluate(() => (window.paldock.__f['rolePrompt.get'] = { ...window.paldock.__f['rolePrompt.get'], role: 'coordinator', roleName: '单人助手' }));
+await page.click('[data-e2e="role-prompt-open"][data-role="coordinator"]');
+await page.waitForSelector('dialog[data-e2e="role-prompt"][open]');
+const rpCoord = await page.evaluate(() => ({ title: document.querySelector('dialog[data-e2e="role-prompt"] h2').textContent, shared: document.querySelector('[data-e2e="role-prompt-shared"]')?.textContent, foot: document.querySelector('.role-prompt-foot .hint').textContent }));
+await page.keyboard.press('Escape');
+await page.waitForFunction(() => !document.querySelector('dialog[data-e2e="role-prompt"]'), null, { timeout: 2000 }).catch(() => {});
+check(
+  '编辑提示词（AU-21 审阅）：改过的行标「已改」；有没保存的改动时点「去设置里看」先问，选「不」留在弹框、改的还在，选「是」才跳；三段旁提醒不写密钥；协调助手那一行写明和单人共用、单人模式标题写单人助手',
+  rpTags.join() === '开发助手' && rpStay.asked === 1 && rpStay.open && rpStay.hash.startsWith('#/project') && rpStay.value === '先读测试' &&
+    rpStay.secret === '这三段会原样发给 Codex 和 Claude Code，不要写密码、密钥这类内容。' && !rpStay.shared && rpLeft.asked === 2 && rpLeft.gone && rpLeft.hash === '#/settings/prompts' &&
+    rpCoord.title === '单人助手的提示词' && rpCoord.shared === '团队模式的协调助手和单人模式的助手共用这三段。' && rpCoord.foot.startsWith('保存后，单人助手从你下一句话起用新会话'),
+  JSON.stringify({ rpTags, rpStay, rpLeft, rpCoord }),
+);
+
 // ---- AU-20 设置里的「系统提示词」页（稿 系统提示词 v1）----
 await page.setViewportSize({ width: 1440, height: 900 });
 await goShown('#/settings/prompts');

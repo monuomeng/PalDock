@@ -74,6 +74,8 @@ export interface ProjectAssistantsView {
     /** 实际会用的模型（P4-11）；null 为执行器默认。 */
     model: string | null;
     skipReview: boolean;
+    /** 这个项目里给这个助手写过补充提示词（AU-21；三段都空不算）。 */
+    promptEdited: boolean;
     /** 按项目实际的隔离方式算的能力检查。 */
     check: CapabilityCheck;
     /** 这个执行器在这个平台上挡不住、只能按命令文本拦或只能事后核对的限制（派单前告诉你）。 */

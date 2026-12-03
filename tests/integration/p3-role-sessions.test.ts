@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { McpGateway, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, assignSteps, coordinatorMember, refreshPlan, requestRefresh, rolePromptView, saveRolePrompt } from '@paldock/application';
+import { McpGateway, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, assignSteps, coordinatorMember, hasRolePrompt, refreshPlan, requestRefresh, rolePromptView, saveRolePrompt } from '@paldock/application';
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -507,6 +507,18 @@ describe('角色会话复用', () => {
     expect(r3.request.instructions).toBe(saved.final);
     expect(store.launches.get(r3.request.runId)!.segments.find((x) => x.kind === 'role')!.body).toBe(saved.final);
     r3.succeed();
+    await idle();
+  });
+
+  it('改助手提示词（AU-21 审阅）：项目不存在报 not_found；单人模式下协调助手那一行叫单人助手；三段都空不算改过', async () => {
+    await setup();
+    expect(() => rolePromptView(store, 'no-such-project', 'developer')).toThrow(expect.objectContaining({ code: 'not_found' }));
+    expect(rolePromptView(store, workspaceId, 'coordinator').roleName).toBe('协调助手');
+    store.projectSettings.set(workspaceId, 0, { mode: 'solo' });
+    expect(rolePromptView(store, workspaceId, 'coordinator').roleName).toBe('单人助手');
+    expect(hasRolePrompt(null)).toBe(false);
+    expect(hasRolePrompt(saveRolePrompt(store, { workspaceId, role: 'tester', duty: '  ', habits: '', reporting: '', expectedVersion: 0 }).prompt)).toBe(false);
+    expect(hasRolePrompt(saveRolePrompt(store, { workspaceId, role: 'tester', duty: '', habits: '先读测试', reporting: '', expectedVersion: 1 }).prompt)).toBe(true);
     await idle();
   });
 
