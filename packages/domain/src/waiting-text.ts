@@ -6,3 +6,6 @@ export function waitingText(unmet: number, stuck: number): string | undefined {
   const parts = [unmet > 0 ? `${unmet} 个未达成` : '', stuck > 0 ? `${stuck} 个卡住` : ''].filter(Boolean);
   return parts.length > 0 ? `等你决定：${parts.join('、')}` : undefined;
 }
+
+/** 步骤在等前面的步骤（团队动态、桌宠状态句共用一处写法，按词表叫「步骤」）。 */
+export const WAITING_EARLIER = '前面的步骤';

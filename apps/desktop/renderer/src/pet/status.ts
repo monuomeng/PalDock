@@ -1,5 +1,6 @@
 import type { AttentionItem, FocusView, SessionOverview, TimelineNodeState } from '@paldock/contracts';
 import { clip } from '../format.js';
+import { WAITING_EARLIER } from '../shared-waiting-text.js';
 import { pendingCount } from './bubble.js';
 
 /**
@@ -39,15 +40,14 @@ export function elapsed(fromIso: string, now: number): string {
   return `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
 }
 
-/** 团队动态里「在等你」「等上游」的写法（application/src/team-timeline.ts）。 */
+/** 团队动态里「在等你」「等前面的步骤」的写法（application/src/team-timeline.ts；后者和它共用 domain 里的一处）。 */
 const YOU = '你';
-const UPSTREAM = '上游节点';
 
-/** 节点有多值得说：在等你 > 正在做 > 在等协调助手或审阅 > 等上游 > 已结束。 */
+/** 节点有多值得说：在等你 > 正在做 > 在等协调助手或审阅 > 等前面的步骤 > 已结束。 */
 function rank(s: RunningTask['states'][number]): number {
   if (s.waitingOn === YOU) return 0;
   if (s.waitingOn === s.owner) return 1;
-  if (s.waitingOn && s.waitingOn !== UPSTREAM) return 2;
+  if (s.waitingOn && s.waitingOn !== WAITING_EARLIER) return 2;
   return s.waitingOn ? 3 : 4;
 }
 
@@ -64,7 +64,7 @@ export function taskLine(t: RunningTask): string {
     case 2:
       return `${node.owner}在等${node.waitingOn}`;
     case 3:
-      return `${title}等上游节点`;
+      return `${title}等${WAITING_EARLIER}`;
     default:
       return `${title}${clip(node.next, 12)}`;
   }

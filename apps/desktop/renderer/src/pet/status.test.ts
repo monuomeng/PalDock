@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { WAITING_EARLIER } from '../shared-waiting-text.js';
 import { elapsed, statusLine, taskLine, type StatusInput } from './status.js';
 
 const now = Date.parse('2026-11-30T10:10:00Z');
@@ -16,10 +17,10 @@ describe('状态气泡（P4-22）', () => {
   it('团队动态取最值得说的节点：等你 > 在做 > 等别人 > 等上游', () => {
     const t = (states: { owner: string; waitingOn: string | null; next: string }[]) => taskLine({ title: '修登录页', states, since: '' });
     expect(t([])).toBe('在跑「修登录页」');
-    expect(t([{ owner: '测试', waitingOn: '上游节点', next: '' }, { owner: '开发', waitingOn: '开发', next: '' }])).toBe('开发在做「修登录页」');
+    expect(t([{ owner: '测试', waitingOn: WAITING_EARLIER, next: '' }, { owner: '开发', waitingOn: '开发', next: '' }])).toBe('开发在做「修登录页」');
     expect(t([{ owner: '开发', waitingOn: '开发', next: '' }, { owner: '审阅', waitingOn: '你', next: '' }])).toBe('审阅在等你决定');
     expect(t([{ owner: '开发', waitingOn: '协调助手', next: '' }])).toBe('开发在等协调助手');
-    expect(t([{ owner: '测试', waitingOn: '上游节点', next: '' }])).toBe('「修登录页」等上游节点');
+    expect(t([{ owner: '测试', waitingOn: WAITING_EARLIER, next: '' }])).toBe('「修登录页」等前面的步骤');
   });
 
   it('优先级：没连上不显示 > 等你 > 在跑 > 在想 > 免打扰', () => {

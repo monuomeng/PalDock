@@ -1,5 +1,5 @@
 import type { AgentRequestRecord, ApprovalRecord, AuditEntry, DispatchRecord, PlanNodeView, RunDetail, RunHandoffRecord, TimelineEntry, TimelineNodeState } from '@paldock/contracts';
-import { approvalStatusText, headline } from '@paldock/domain';
+import { approvalStatusText, headline, WAITING_EARLIER } from '@paldock/domain';
 
 /**
  * 团队动态的一个节点：计划节点，或单子任务的任务（P4-19，当成只有一个节点）。只用到这几项。
@@ -226,7 +226,7 @@ function nodeState(view: TimelineUnit, role: string, nameOf: NameOf, deliveryOf:
     case 'review':
       return { ...base, owner: nameOf('reviewer'), waitingOn: nameOf('reviewer'), next: '审阅这次交付' };
     case 'waiting_dependency':
-      return { ...base, waitingOn: '上游节点', next: '上游节点通过后开始' };
+      return { ...base, waitingOn: WAITING_EARLIER, next: `${WAITING_EARLIER}通过后开始` };
     case 'blocked':
       return { ...base, waitingOn: YOU, next: subtask!.statusReason ? `处理：${headline(subtask!.statusReason)}` : '需要你看一下' };
     case 'succeeded':
