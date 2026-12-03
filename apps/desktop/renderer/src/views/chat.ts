@@ -4,6 +4,7 @@ import { autoCode, h, richBlocks } from '../dom.js';
 import { CHANNEL_NAME, noticeRef, time } from '../format.js';
 import { chatLink } from '../router.js';
 import { liveText } from '../live-output.js';
+import { atBottom } from '../scroll-anchor.js';
 import { receiptStatus } from '../shared-receipt-status.js';
 import { gitCard } from './git-card.js';
 import { cleanupCard } from './cleanup-card.js';
@@ -214,7 +215,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
   );
   // 打开时停在最新的消息；本来就在底部的重绘后跟到最新。你在往上翻时，由整页重绘按你正看着的那条留在原处（scroll-anchor.ts）
   const old = document.querySelector<HTMLElement>(`.messages[data-session="${CSS.escape(session.sessionId)}"]`);
-  if (!old || old.scrollHeight - old.scrollTop - old.clientHeight <= 80) requestAnimationFrame(() => element.querySelector('.messages')?.scrollTo({ top: Number.MAX_SAFE_INTEGER }));
+  if (!old || atBottom(old)) requestAnimationFrame(() => element.querySelector('.messages')?.scrollTo({ top: Number.MAX_SAFE_INTEGER }));
   const ids = new Set([
     ...detail.plans.flatMap((p) => [p.plan.id, p.plan.taskId, ...p.nodes.flatMap((n) => (n.subtask ? [n.subtask.id] : []))]),
     // 计划卡片和团队动态里的审批：结果回来（approval.outcome）时跟着重画

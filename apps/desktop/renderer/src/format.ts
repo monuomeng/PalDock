@@ -1,4 +1,4 @@
-import type { ApprovalStatus, AttentionKind, CheckStatus, FocusView, GateStage, PlanStatus, PreflightProblem, RiskLevel, RunBinding, RunStatus, SubtaskRecord, SubtaskStatus, TaskRecord } from '@paldock/contracts';
+import type { ApprovalStatus, AttentionKind, CheckStatus, Executor, FocusView, GateStage, PlanStatus, PreflightProblem, RiskLevel, RunBinding, RunStatus, SubtaskRecord, SubtaskStatus, TaskRecord } from '@paldock/contracts';
 import { waitingText } from './shared-waiting-text.js';
 
 /** 状态与类别的中文名。颜色不是唯一提示：界面上同时显示文字。 */
@@ -81,8 +81,8 @@ export const APPROVAL_LABEL: Record<ApprovalStatus, string> = {
 export const CHANNEL_NAME = { feishu: '飞书', telegram: 'Telegram' } as const;
 
 /** 执行器在界面上的名字（不显示内部代号）。 */
-export const EXECUTOR_LABEL: Record<string, string> = { codex: 'Codex', claude: 'Claude Code' };
-export const executorText = (runtime: string, model?: string | null) => `${EXECUTOR_LABEL[runtime] ?? runtime}${model ? ` · ${model}` : ''}`;
+export const EXECUTOR_LABEL: Record<Executor, string> = { codex: 'Codex', claude: 'Claude Code' };
+export const executorText = (runtime: string, model?: string | null) => `${EXECUTOR_LABEL[runtime as Executor] ?? runtime}${model ? ` · ${model}` : ''}`;
 
 export const RISK_LABEL: Record<RiskLevel, string> = { low: '低风险', medium: '中风险', high: '高风险' };
 

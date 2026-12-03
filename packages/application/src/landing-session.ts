@@ -22,10 +22,10 @@ export function recentSessions(store: StorePort, workspaceId: string): MainSessi
  * 发起这个任务的对话：提出计划的那次协调助手回合所在的主会话（plans.proposed_by_run_id → runs.session_id）。
  * 新建任务页直接建的、没经过协调助手的任务没有。任务群的输入框、叫停回报都认这一处。
  */
-export function originSession(store: StorePort, taskId: string): string | undefined {
+export function originSession(store: StorePort, taskId: string): MainSessionRecord | undefined {
   const plan = store.plans.latestPlan(taskId);
   const run = plan?.proposedByRunId ? store.runs.getRun(plan.proposedByRunId) : undefined;
-  return run?.sessionId && store.coordinator.getMainSession(run.sessionId) ? run.sessionId : undefined;
+  return run?.sessionId ? store.coordinator.getMainSession(run.sessionId) : undefined;
 }
 
 export function landingSession(store: StorePort, workspaceId: string, publish: (events: PersistentEvent[]) => void): MainSessionRecord {

@@ -16,7 +16,7 @@ import type {
 } from '@paldock/contracts';
 import { bridge, call, type DesktopView, type LifecycleMode, type PetSettings } from '../api.js';
 import { field, h, scrollTable } from '../dom.js';
-import { time } from '../format.js';
+import { EXECUTOR_LABEL, time } from '../format.js';
 import { modelInput, modelLists } from './model-picker.js';
 
 const PROVIDER_LABEL: Record<ChannelProvider, string> = { feishu: '飞书', telegram: 'Telegram' };
@@ -86,7 +86,6 @@ export async function settingsView(rerender: () => void): Promise<HTMLElement> {
 
 type Act = (run: () => Promise<unknown>) => () => Promise<void>;
 
-const EXECUTOR_LABEL: Record<Executor, string> = { codex: 'Codex', claude: 'Claude Code' };
 const ISOLATION_LABEL: Record<Isolation, string> = { read_only: '只读', isolated: '隔离', not_isolated: '不隔离', unverified: '未验证' };
 const SOURCE_LABEL: Record<string, string> = {
   configured: '设置里的路径',

@@ -15,12 +15,12 @@ const SQL = {
     RETURNING ${COLUMNS.message()}`,
   select: `SELECT ${COLUMNS.message()} FROM messages WHERE id = ?`,
   ofRun: `SELECT ${COLUMNS.message()} FROM messages WHERE run_id = ? ORDER BY id`,
-  // 那句话的唤醒在同一对话里找（wakes_by_session），这一轮协调助手的回复有没记到这个任务上的就算「回复在对话里」
+  // 那句话的唤醒按 wakes_by_message 找（迁移 047），这一轮协调助手的回复有没记到这个任务上的就算「回复在对话里」
   ofTask: `
     SELECT ${COLUMNS.message('m.')},
            (m.role = 'user' AND EXISTS (
              SELECT 1 FROM wakes w JOIN messages r ON r.run_id = w.run_id AND r.role = 'assistant'
-              WHERE w.session_id = m.session_id AND w.message_id = m.id AND r.task_id IS NOT m.task_id)) AS replyElsewhere
+              WHERE w.message_id = m.id AND r.task_id IS NOT m.task_id)) AS replyElsewhere
       FROM messages AS m
      WHERE m.task_id = ?
      ORDER BY m.id`,
@@ -49,6 +49,9 @@ const toFtsPhrase = (query: string) => `"${query.replaceAll('"', '""')}"`;
 const toLikePattern = (query: string) => `%${query.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
 export class MessageStore {
+  /** 迁移 046 的时间（读一次记住）。 */
+  private trackingSince: string | null | undefined;
+
   constructor(
     private readonly db: Database,
     private readonly events: EventLog,
@@ -99,7 +102,9 @@ export class MessageStore {
 
   /** 从什么时候起开始把话记到任务上（迁移 046 的时间）。 */
   taskTrackingSince(): string | null {
-    return this.db.get<{ at: string }>(SQL.trackingSince)?.at ?? null;
+    // 迁移跑完就不会变：读一次记住
+    this.trackingSince ??= this.db.get<{ at: string }>(SQL.trackingSince)?.at ?? null;
+    return this.trackingSince;
   }
 
   /** 协调助手这一轮的回复记到哪个任务上：这一轮处理的消息都说同一个任务时就是它；混了别的任务、不带任务的消息或任务事件时不记。 */

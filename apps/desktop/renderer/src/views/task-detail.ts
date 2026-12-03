@@ -5,7 +5,7 @@ import { CHECK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, isUnmetClosed, outs
 import { liveText } from '../live-output.js';
 import { planView, type Act } from './plan-view.js';
 import { reasonView } from './reason.js';
-import { sentTo, taskGroupMain } from './task-group.js';
+import { taskGroupMain } from './task-group.js';
 import { continueLink, navigate } from '../router.js';
 
 
@@ -37,9 +37,7 @@ export async function taskDetailView(taskId: string, focusRunId: string | undefi
   });
   const side = subtask ? singleSide(detail, subtask, focusRunId ?? detail.runs.at(-1)?.run.id) : planSide(detail, act);
   const element = h('article', { class: 'task-detail task-group' }, main, side);
-  // 任务群里的话落在哪个对话：那里有新消息（协调助手的回答）时跟着重画
-  const talk = [detail.talk?.sessionId, sentTo.get(task.id)?.sessionId].filter((id): id is string => !!id);
-  return { element, ids: new Set([...(subtask ? scopeOf(detail, subtask) : planScope(detail)), ...talk]) };
+  return { element, ids: subtask ? scopeOf(detail, subtask) : planScope(detail) };
 }
 
 /** 右栏（单个子任务）：在哪干活、检查命令，和各次执行记录（新的在上）。待批的审批在发言流里。 */

@@ -1,6 +1,7 @@
 import type { CleanupRecord, CommandArgsOf, Executor, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h, scrollTable } from '../dom.js';
+import { EXECUTOR_LABEL } from '../format.js';
 import { navigate, projectLink } from '../router.js';
 import { modelInput, modelLists } from './model-picker.js';
 import { pausedBanner } from './paused.js';
@@ -12,7 +13,6 @@ type ModePatch = Omit<CommandArgsOf<'project.setMode'>, 'workspaceId' | 'expecte
 type RolePatch = Omit<CommandArgsOf<'project.setRole'>, 'workspaceId' | 'role' | 'expectedVersion' | 'confirmDirect'>;
 type GrantPatch = Omit<CommandArgsOf<'project.setGrant'>, 'workspaceId' | 'expectedVersion' | 'confirmFull'>;
 
-const EXECUTOR_LABEL: Record<Executor, string> = { codex: 'Codex', claude: 'Claude Code' };
 const ISOLATION_OPTION: Record<RoleIsolation, string> = { worktree: '独立 worktree', direct: '直接在项目目录里改', readonly: '只读' };
 const ACCESS_OPTION = { project: '当前项目', readonly: '只读', full: '完全访问' } as const;
 const APPROVER_OPTION = { coordinator: '协调助手代批', me: '我来批' } as const;
@@ -101,7 +101,7 @@ function modeSection(view: ProjectAssistantsView, act: Act): HTMLElement {
             'label',
             {},
             '执行器 ',
-            select('单人助手的执行器', { '': `跟随协调助手（${EXECUTOR_LABEL[view.soloExecutor]}）`, codex: 'Codex', claude: 'Claude Code' }, settings.soloExecutor ?? '', (value) =>
+            select('单人助手的执行器', { '': `跟随协调助手（${EXECUTOR_LABEL[view.soloExecutor]}）`, codex: EXECUTOR_LABEL.codex, claude: EXECUTOR_LABEL.claude }, settings.soloExecutor ?? '', (value) =>
               void setMode({ soloExecutor: (value || null) as Executor | null }),
             ),
           ),
@@ -181,7 +181,7 @@ function rolesSection(view: ProjectAssistantsView, act: Act): HTMLElement {
               h(
                 'td',
                 { class: 'nowrap' },
-                select(`${profile.displayName}的执行器`, { '': `跟随默认（${EXECUTOR_LABEL[profile.executor]}）`, codex: 'Codex', claude: 'Claude Code' }, override ?? '', (value) =>
+                select(`${profile.displayName}的执行器`, { '': `跟随默认（${EXECUTOR_LABEL[profile.executor]}）`, codex: EXECUTOR_LABEL.codex, claude: EXECUTOR_LABEL.claude }, override ?? '', (value) =>
                   void act(() => call('agent.setOverride', { workspaceId: workspace.id, role: profile.role, executor: (value || null) as Executor | null, model: null }))(),
                 ),
                 h('div', { class: 'hint' }, `实际：${EXECUTOR_LABEL[executor]}`),

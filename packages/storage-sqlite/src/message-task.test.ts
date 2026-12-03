@@ -79,13 +79,14 @@ describe('任务群发言（迁移 046）', () => {
     ]);
   });
 
-  it('⑥按任务取走部分索引；对话里记了哪些任务；从迁移 046 起才开始记', () => {
+  it('⑥按任务、按消息找唤醒都走部分索引；对话里记了哪些任务；从迁移 046 起才开始记', () => {
     const { sid, task, said } = seed();
     const a = task('A');
     said('说 A', a);
     said('普通', null);
     expect(store.messages.tasksOfSession(sid)).toEqual([a]);
     expect(queryPlan(`SELECT id FROM messages WHERE task_id = ? ORDER BY id`, a)).toContain('messages_by_task');
+    expect(queryPlan(`SELECT 1 FROM wakes WHERE message_id = ?`, 1)).toContain('wakes_by_message');
     expect(store.messages.taskTrackingSince()).toMatch(/^\d{4}-\d\d-\d\dT/);
   });
 });

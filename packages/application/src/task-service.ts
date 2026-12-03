@@ -5,6 +5,7 @@ import {
   AgentRole,
   CodedError,
   type ApprovalRecord,
+  type TaskRequirementRecord,
   type AutoPolicy,
   type ApprovalChannel,
   type ApprovalDecision,
@@ -45,7 +46,7 @@ import { teamTimeline, type DeliveryState, type TimelineSources, type TimelineUn
 import { memberProfile } from './member-profile.js';
 import { usageReport } from './usage-report.js';
 import { membersOf, memberViews, withMembers } from './members.js';
-import { originSession } from './landing-session.js';
+import { originSession, recentSessions } from './landing-session.js';
 import { recordFormRequirement } from './requirements.js';
 import { canShareTask, modeOf, sharedOverride } from './project-policy.js';
 
@@ -253,24 +254,26 @@ export class TaskService {
       const stopping = this.deps.supervisor.isStopping(subtask.id);
       const unit = { node: { key: subtask.id, role: subtask.role, title: task.title, goal: task.goal }, subtask, runs, ...(stopping ? { stopping } : {}) };
       // 协调助手主会话的对话任务不是派出去的活，没有团队动态
-      const group = task.kind === 'conversation' ? {} : { ...this.group(task.id, [unit]), talk: this.talk(task) };
+      const group = task.kind === 'conversation' ? {} : { ...this.group(task.id, [unit]), talk: this.talk(task, requirement) };
       return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null, requirement, ...group };
     }
     const plan = this.store.plans.latestPlan(task.id);
     if (!plan) throw new CodedError('not_found', '任务不存在');
     const none = { cancel: false, review: false, continueFrom: false, resume: false, restart: false, abandon: false };
-    return { task, workspace, subtask: null, runs: [], actions: { ...none, cancel: !taskMachine.isTerminal(task.status) }, plan: this.planDetail(task, plan), requirement, talk: this.talk(task) };
+    return { task, workspace, subtask: null, runs: [], actions: { ...none, cancel: !taskMachine.isTerminal(task.status) }, plan: this.planDetail(task, plan), requirement, talk: this.talk(task, requirement) };
   }
 
-  /** 任务群发言流里记到这个任务上的话，和发起它的对话（AU-02 b 段）。 */
-  private talk(task: TaskRecord): NonNullable<TaskDetail['talk']> {
-    const { messages, requirements, channels } = this.store;
-    const sourceIds = requirements.current(task.id)?.sourceMessageIds ?? [];
-    const origin = sourceIds.flatMap((id) => messages.get(id) ?? []);
+  /**
+   * 任务群发言流里记到这个任务上的话，和任务群输入框交给哪个对话（AU-02 b 段）：发起这个任务的对话；
+   * 没有（新建任务页建的、对话删了）就是项目最近用过的对话（和 task.say 同一个规则，这里只看不建）。
+   */
+  private talk(task: TaskRecord, requirement: TaskRequirementRecord | null): NonNullable<TaskDetail['talk']> {
+    const { messages, channels } = this.store;
+    const origin = (requirement?.sourceMessageIds ?? []).flatMap((id) => messages.get(id) ?? []);
     const channel = task.originConversationId ? (channels.getConversation(task.originConversationId)?.provider ?? null) : null;
-    const sessionId = originSession(this.store, task.id) ?? null;
-    const sessionTitle = sessionId ? (this.store.coordinator.getMainSession(sessionId)?.title ?? null) : null;
-    return { messages: messages.ofTask(task.id), origin, sessionId, sessionTitle, since: messages.taskTrackingSince(), channel };
+    const from = originSession(this.store, task.id);
+    const target = from ?? recentSessions(this.store, task.workspaceId)[0];
+    return { messages: messages.ofTask(task.id), origin, sessionId: target?.sessionId ?? null, sessionTitle: target?.title ?? null, fromChat: from !== undefined, since: messages.taskTrackingSince(), channel };
   }
 
   /** 最新一版计划的节点；确认后带上物化出的子任务和各自允许的操作（逐个验收、恢复）。 */
@@ -381,20 +384,21 @@ export class TaskService {
     const pending = plan.status === 'proposed' && !taskMachine.isTerminal(task.status);
     const grant = this.store.grants.project(task.workspaceId);
     const workspaceMode = modeOf(this.store, task);
+    // 助手名每个角色查一次
+    const names = new Map<string, string>();
     const nodes: PlanNodeView[] = this.store.plans.nodes(plan.id).map((node) => {
         const executor = node.executor ?? executorOfRole(this.store, task.workspaceId, node.role);
         const subtask = subtasks.get(node.key) ?? null;
-        const role = AgentRole.safeParse(node.role);
-        const roleName = (role.success && this.store.agents.getProfile(role.data)?.displayName) || node.role;
+        const name = names.get(node.role) ?? names.set(node.role, roleName(this.store, node.role)).get(node.role)!;
         const gaps = pending ? enforcementGaps(executor, process.platform, deriveScope(grant, { role: node.role, workspaceMode: workspaceMode, cwd: '', projectRoot: '', verify: null })) : [];
-        if (!subtask) return { node, subtask, actions: null, gate: null, merge: null, executor, roleName, gaps, runs: [] };
+        if (!subtask) return { node, subtask, actions: null, gate: null, merge: null, executor, roleName: name, gaps, runs: [] };
         // 各次 Run 不带输出正文（详情页每次事件都会重读）；闸门取最近一次工作 Run 的证据和结论
         const runs = this.withBinding(this.store.runs.runDetails(subtask.id, { messages: false }));
         const latest = runs.findLast((r) => r.run.purpose === 'work');
         const gate = latest ? { result: latest.result, reviews: latest.reviews } : null;
         const merge = this.store.merges.latestOf(subtask.id) ?? null;
         const stopping = this.deps.supervisor.isStopping(subtask.id);
-        return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, roleName, gaps, runs, ...(stopping ? { stopping } : {}) };
+        return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, roleName: name, gaps, runs, ...(stopping ? { stopping } : {}) };
       });
     // 团队动态（P4-16）：确认后才有记录
     const group = nodes.some((n) => n.subtask) ? this.group(task.id, nodes) : {};

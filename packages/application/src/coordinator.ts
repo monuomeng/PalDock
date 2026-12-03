@@ -290,12 +290,13 @@ export class CoordinatorService {
     });
     if (added) {
       this.deps.publish(added.events);
-      this.autoTitle(sessionId, text);
+      if (!taskId) this.autoTitle(sessionId, text);
       // 唤醒已和消息一起记下（幂等）；宿主处理掉的直接标为完成，协调助手不用再跑一轮
       // source：外部 MCP 客户端的名称（可信调用方身份，宿主据此限定它能停的任务）
       // 普通输入一律交给协调助手（2026-12-01 Willem 定）：即使对话里正好有一个待答问题，也不再自动当成答复；
       // 要答问题得明确回复（桌面「回复这个问题」、渠道引用问题或用 Q 编号开头），走 replyToQuestion
-      const handled = this.deps.intercept?.(sessionId, text, source, channel ?? source ?? 'desktop');
+      // 任务群里说的话（taskId）只交给协调助手：「停止」「确认」这类口令按对话找任务，可能落到别的任务上，这里不拦
+      const handled = taskId ? undefined : this.deps.intercept?.(sessionId, text, source, channel ?? source ?? 'desktop');
       if (handled?.handled) this.deps.publish(this.store.coordinator.setWake(added.ids.wakeId, 'done', { note: handled.note }).events);
       this.schedule(sessionId);
       return { ...added.ids, handled: handled?.handled ?? false };
@@ -518,7 +519,7 @@ export class CoordinatorService {
 
   /** 发起这个任务的对话（计划的提出者 Run 所在的主会话）。 */
   sessionOfTask(taskId: string): string | undefined {
-    return originSession(this.store, taskId);
+    return originSession(this.store, taskId)?.sessionId;
   }
 
   private nodeTitle(subtaskId: string): { taskId: string; title: string } | undefined {

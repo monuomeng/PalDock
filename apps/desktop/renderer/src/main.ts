@@ -269,8 +269,7 @@ function isRelevant(event: PersistentEvent): boolean {
       detailScope.has(event.aggregateId)
     );
   }
-  // 任务群（AU-02 b 段）：记到这个任务上的话
-  if (event.type === 'message.created') return route.view === 'task' && event.payload.taskId !== undefined && detailScope.has(event.payload.taskId);
+  if (event.type === 'message.created' && route.view !== 'task') return false;
   if (route.view === 'settings') return isSettingsEvent(event);
   if (route.view === 'project') return isSettingsEvent(event) || event.type === 'cleanup.changed' || event.type === 'project.settings_changed' || event.type === 'workspace.agent_override_changed' || event.type === 'agent.profile_changed' || event.type === 'workspace.mode_changed';
   if (route.view === 'auto') return event.type === 'auto.decided';
@@ -279,7 +278,9 @@ function isRelevant(event: PersistentEvent): boolean {
     detailScope.has(event.aggregateId) ||
     (event.type === 'run.created' && detailScope.has(event.payload.subtaskId)) ||
     (event.type === 'approval.requested' && detailScope.has(event.payload.runId)) ||
-    (event.type === 'plan.proposed' && detailScope.has(event.payload.taskId))
+    (event.type === 'plan.proposed' && detailScope.has(event.payload.taskId)) ||
+    // 任务群（AU-02 b 段）：记到这个任务上的话
+    (event.type === 'message.created' && detailScope.has(event.payload.taskId ?? ''))
   );
 }
 

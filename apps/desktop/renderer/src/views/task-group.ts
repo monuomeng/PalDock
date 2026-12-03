@@ -1,7 +1,8 @@
-import type { ApprovalRecord, MessageRecord, PlanNodeView, TaskDetail, TaskMessage, TimelineEntry } from '@paldock/contracts';
+import type { ApprovalRecord, MessageRecord, PlanDetail, PlanNodeView, TaskDetail, TaskMessage, TimelineEntry } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, richBlocks, type Child } from '../dom.js';
-import { CHANNEL_NAME, nodeLabel, PLAN_LABEL, shortTime, statusClass, isUnmetClosed, time } from '../format.js';
+import { CHANNEL_NAME, nodeLabel, PLAN_LABEL, shortTime, statusClass, isUnmetClosed, time, VIA_LABEL } from '../format.js';
+import { atBottom } from '../scroll-anchor.js';
 import { chatLink, taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
 import { nodeDecisions, planView } from './plan-view.js';
@@ -44,7 +45,7 @@ function head(detail: TaskDetail, status: HTMLElement, headActions: HTMLElement 
       'div',
       { class: 'tags' },
       h('span', { class: 'tag' }, workspace.name),
-      talk?.sessionId ? h('a', { class: 'tag quiet', href: chatLink({ sessionId: talk.sessionId }), title: '去发起这个任务的对话' }, `对话「${talk.sessionTitle ?? '对话'}」`) : null,
+      talk?.fromChat && talk.sessionId ? h('a', { class: 'tag quiet', href: chatLink({ sessionId: talk.sessionId }), title: '去发起这个任务的对话' }, `对话「${talk.sessionTitle ?? '对话'}」`) : null,
       talk?.channel ? h('span', { class: 'tag quiet' }, `来自${CHANNEL_NAME[talk.channel]}`) : null,
       status,
       h('span', { class: 'hint' }, [task.workspaceMode === 'current' ? '共享当前分支' : task.workspaceMode === 'worktree' ? '独立工作树' : '', `开始于 ${time(task.createdAt)}`].filter(Boolean).join(' · ')),
@@ -104,7 +105,7 @@ function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null): H
     ...(talk?.messages ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, true) })),
     ...entriesOf(detail, carded),
     ...approvals.map(({ approval, who, step }) => ({ at: approval.requestedAt, el: approvalCard(approval, who, step, act) })),
-    ...(plan ? [planItem(detail, act)] : []),
+    ...(plan ? [planItem(plan, act)] : []),
     ...(plan?.nodes ?? []).flatMap((view, i) => decideItem(view, i, act)),
   ];
   // 046 之前建的任务：开工后你在对话里说的话没有记到任务上（排在建任务那一刻，原话之后）
@@ -124,7 +125,7 @@ function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null): H
   // 打开时停在最新；本来就在底部的重绘后跟到最新，往上翻着的留在原处（scroll-anchor.ts）；点审批进来的由 main.ts 滚到那张卡
   const old = document.querySelector<HTMLElement>(`.tg-stream[data-task="${CSS.escape(task.id)}"]`);
   if (location.hash.includes('approval=')) return stream;
-  if (!old || old.scrollHeight - old.scrollTop - old.clientHeight <= 80) requestAnimationFrame(() => document.querySelector('.tg-stream')?.scrollTo({ top: Number.MAX_SAFE_INTEGER }));
+  if (!old || atBottom(old)) requestAnimationFrame(() => document.querySelector('.tg-stream')?.scrollTo({ top: Number.MAX_SAFE_INTEGER }));
   return stream;
 }
 
@@ -161,6 +162,7 @@ function messageView(m: MessageRecord | TaskMessage, recorded: boolean): HTMLEle
   return speech(mine ? '你' : '协调助手', mine, meta, mine ? [m.body] : richBlocks(m.body), m.createdAt, elsewhere);
 }
 
+/** 团队动态各条的种类。 */
 const KIND_LABEL: Record<TimelineEntry['kind'], string> = {
   dispatch: '派单',
   request: '申请',
@@ -220,10 +222,10 @@ function approvalCard(approval: ApprovalRecord, who: string, step: string, act: 
 }
 
 /** 计划：等你确认时整张计划卡（可以改每一步、确认或退回）；确认过、退回、被取代的收成一行，每一步在右栏。 */
-function planItem({ plan }: TaskDetail, act: Act): Item {
-  const { plan: record, nodes, actions } = plan!;
-  if (actions.confirm) return { at: record.createdAt, el: h('div', { class: 's-card plan-card' }, planView(plan!, act)) };
-  const by = record.decidedVia === 'feishu' ? '（在飞书上）' : record.decidedVia === 'telegram' ? '（在 Telegram 上）' : '';
+function planItem(plan: PlanDetail, act: Act): Item {
+  const { plan: record, nodes, actions } = plan;
+  if (actions.confirm) return { at: record.createdAt, el: h('div', { class: 's-card plan-card' }, planView(plan, act)) };
+  const by = record.decidedVia && record.decidedVia !== 'desktop' ? `（${VIA_LABEL[record.decidedVia] ?? record.decidedVia}）` : '';
   return { at: record.decidedAt ?? record.createdAt, el: sysLine(`计划第 ${record.revision} 版 · ${nodes.length} 步 · ${PLAN_LABEL[record.status]}${by} · ${time(record.decidedAt ?? record.createdAt)}`) };
 }
 
@@ -246,8 +248,8 @@ function decideItem(view: PlanNodeView, index: number, act: Act): Item[] {
   ];
 }
 
-/** 发出去的话交给了哪个对话：发完后在输入框下面说一句（按任务记着，重绘后还在）；那个对话有新消息时任务页跟着重画。 */
-export const sentTo = new Map<string, { sessionId: string }>();
+/** 发出去的话交给了哪个对话：发完后在输入框下面说一句（按任务记着，重绘后还在）。 */
+const sentTo = new Map<string, { sessionId: string }>();
 
 function composer({ task, talk }: TaskDetail, refresh: () => void): HTMLElement {
   const error = h('p', { class: 'error', role: 'alert' });
@@ -278,9 +280,10 @@ function composer({ task, talk }: TaskDetail, refresh: () => void): HTMLElement 
     }
   });
   const sent = sentTo.get(task.id);
-  const where = talk?.sessionId
-    ? ['你说的话交给协调助手，它在', h('a', { href: chatLink({ sessionId: talk.sessionId }) }, `对话「${talk.sessionTitle ?? '对话'}」`), '里回答，也会出现在这里。']
-    : ['这个任务不是从对话里发起的：你说的话交给项目最近用过的对话里的协调助手。'];
+  const target = talk?.sessionId ? h('a', { href: chatLink({ sessionId: talk.sessionId }) }, `对话「${talk.sessionTitle ?? '对话'}」`) : '项目最近用过的对话';
+  const where = talk?.fromChat
+    ? ['你说的话交给协调助手，它在', target, '里回答，也会出现在这里。']
+    : ['这个任务不是从对话里发起的：你说的话交给', target, '里的协调助手。'];
   return h(
     'footer',
     { class: 'tg-composer' },

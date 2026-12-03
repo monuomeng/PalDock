@@ -377,11 +377,11 @@ export interface TaskDetail {
   /** 验收依据：当前生效的那版要求（v1 是你的原话，AU-00）；还没记下（计划没确认）时为 null。 */
   requirement: TaskRequirementRecord | null;
   /**
-   * 任务群发言流里你说的话和协调助手的回复（AU-02 b 段）。sessionId 是发起这个任务的对话（没有为 null，输入框交给项目最近活跃的对话）；
+   * 任务群发言流里你说的话和协调助手的回复（AU-02 b 段）。sessionId 是输入框交给的对话：fromChat 时是发起这个任务的对话，否则是项目最近用过的对话（一个都没有为 null）；
    * since：从什么时候起开始记（迁移 046），之前建的任务开工后说的话没有记上。origin：验收依据取自的那几句原话（对话删了就没有）。
    * channel：从哪个外部聊天发起的。对话任务没有。
    */
-  talk?: { messages: TaskMessage[]; origin: MessageRecord[]; sessionId: string | null; sessionTitle: string | null; since: string | null; channel: ChannelProvider | null };
+  talk?: { messages: TaskMessage[]; origin: MessageRecord[]; sessionId: string | null; sessionTitle: string | null; fromChat: boolean; since: string | null; channel: ChannelProvider | null };
 }
 
 /** 助手角色的设置（agent_profiles）；执行器可按项目覆盖。 */

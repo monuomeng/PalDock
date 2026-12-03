@@ -14,6 +14,9 @@ export interface ScrollAnchor {
 /** 离底部这么近算「在底部」，和对话跟到底部的判断一致（chat.ts）。 */
 const BOTTOM_SLACK = 80;
 
+/** 滚动容器停在底部附近（对话、任务群打开时跟到最新、重绘后仍跟着）。 */
+export const atBottom = (scroller: Element) => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= BOTTOM_SLACK;
+
 export function captureAnchor(root: HTMLElement): ScrollAnchor | undefined {
   const box = root.getBoundingClientRect();
   if (box.height === 0) return undefined;
@@ -23,7 +26,7 @@ export function captureAnchor(root: HTMLElement): ScrollAnchor | undefined {
   const path: number[] = [];
   for (let node: Element = target; node !== root; node = node.parentElement!) path.unshift(Array.prototype.indexOf.call(node.parentElement!.children, node));
   const scroller = scrollerOf(target, root);
-  return { path, top: target.getBoundingClientRect().top, atBottom: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= BOTTOM_SLACK };
+  return { path, top: target.getBoundingClientRect().top, atBottom: atBottom(scroller) };
 }
 
 /**

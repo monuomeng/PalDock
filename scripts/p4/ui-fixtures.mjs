@@ -233,7 +233,7 @@ const au00Detail = {
       { ...msg(22, 'assistant', '记下了：「一直运行」按「关掉任务以后进程还在」来验收。等第 1 步重新开始时，我让开发助手用和任务分开的进程来跑。', 11), taskId: 'task-au00', replyElsewhere: false },
       { ...msg(23, 'user', '日志也要，写清楚在哪。', 9), taskId: 'task-au00', replyElsewhere: true },
     ],
-    sessionId: 's1', sessionTitle: 'P4 开发', since: at(30), channel: null,
+    sessionId: 's1', sessionTitle: 'P4 开发', fromChat: true, since: at(30), channel: null,
   },
 };
 const taskDetail = { task: taskList[0].task, workspace: workspaces[0], subtask: null, runs: [], actions: { cancel: true, review: false, continueFrom: false, restart: false, resume: false, abandon: false }, plan };
