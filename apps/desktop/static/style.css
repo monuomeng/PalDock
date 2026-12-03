@@ -770,3 +770,19 @@ dialog.confirm.role-prompt-dialog { width: min(1120px, calc(100vw - 32px)); max-
 .warn-tag { color: var(--warn-fg); background: var(--warn-bg); border-radius: 6px; padding: 0 6px; font-size: 12px; }
 .process-list { display: grid; gap: 8px; }
 .bubble .process-card { min-width: min(560px, 100%); }
+
+/* 用量页（AU-11）：上面一排时间范围和筛选，合计几个大数字，下面按维度的表；数字列右对齐 */
+.usage-page { max-width: 1100px; }
+.usage-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 0 12px; }
+.usage-controls select { width: auto; }
+.usage-dates { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.usage-dates input { width: auto; }
+.usage-summary { padding: 14px 18px; }
+.usage-summary p { margin: 8px 0 0; }
+.usage-figures { display: flex; flex-wrap: wrap; gap: 12px 32px; }
+.usage-figure { display: flex; flex-direction: column; gap: 2px; }
+.usage-figure strong { font-size: 20px; font-variant-numeric: tabular-nums; }
+table.usage-rows :is(th, td).num { text-align: right; font-variant-numeric: tabular-nums; }
+table.usage-rows td.quiet { color: var(--muted); }
+table.usage-rows td .tag { margin-left: 6px; }
+.usage-note { margin-top: 12px; }

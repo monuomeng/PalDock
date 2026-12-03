@@ -10,7 +10,20 @@ export type Route =
   | { view: 'new'; fromTaskId: string | undefined }
   | { view: 'settings'; page: 'main' | 'prompts' }
   | { view: 'project'; workspaceId: string | undefined }
+  | ({ view: 'usage' } & UsageRoute)
   | { view: 'task'; taskId: string; runId: string | undefined; approvalId: string | undefined; workspaceId: string | undefined };
+
+/** 用量页（AU-11）：时间范围（自定义时带起止日期）、按什么拆、按模型筛（「-」= 执行器默认、没回报模型的）。 */
+export interface UsageRoute {
+  range: 'today' | '7d' | '30d' | 'custom';
+  from?: string | undefined;
+  to?: string | undefined;
+  by: 'project' | 'task' | 'member' | 'role' | 'executor' | 'model';
+  model?: string | undefined;
+}
+
+const USAGE_RANGES = ['today', '7d', '30d', 'custom'] as const;
+const USAGE_BY = ['project', 'task', 'member', 'role', 'executor', 'model'] as const;
 
 export function currentRoute(): Route {
   const [path = '', query = ''] = location.hash.replace(/^#/, '').split('?');
@@ -20,6 +33,11 @@ export function currentRoute(): Route {
     return { view: 'task', taskId: decodeURIComponent(parts[1]), runId: q.get('run') ?? undefined, approvalId: q.get('approval') ?? undefined, workspaceId: q.get('ws') ?? undefined };
   }
   if (parts[0] === 'auto') return { view: 'auto', workspaceId: new URLSearchParams(query).get('ws') ?? undefined };
+  if (parts[0] === 'usage') {
+    const q = new URLSearchParams(query);
+    const pick = <T extends string>(list: readonly T[], value: string | null, fallback: T): T => (list.includes(value as T) ? (value as T) : fallback);
+    return { view: 'usage', range: pick(USAGE_RANGES, q.get('range'), '7d'), from: q.get('from') ?? undefined, to: q.get('to') ?? undefined, by: pick(USAGE_BY, q.get('by'), 'project'), model: q.get('model') ?? undefined };
+  }
   if (parts[0] === 'project') return { view: 'project', workspaceId: new URLSearchParams(query).get('ws') ?? undefined };
   if (parts[0] === 'chat') {
     const q = new URLSearchParams(query);
@@ -60,6 +78,18 @@ export function chatLink(target: { workspaceId?: string; sessionId?: string; tas
 /** 任务页的列表；workspaceId：只列这个项目的。 */
 export const tasksLink = (workspaceId?: string) => `#/tasks${workspaceId ? `?ws=${encodeURIComponent(workspaceId)}` : ''}`;
 export const projectLink = (workspaceId?: string) => `#/project${workspaceId ? `?ws=${encodeURIComponent(workspaceId)}` : ''}`;
+
+/** 用量页；默认近 7 天、按项目。 */
+export function usageLink(route: Partial<UsageRoute> = {}): string {
+  const q = new URLSearchParams();
+  if (route.range && route.range !== '7d') q.set('range', route.range);
+  if (route.range === 'custom' && route.from) q.set('from', route.from);
+  if (route.range === 'custom' && route.to) q.set('to', route.to);
+  if (route.by && route.by !== 'project') q.set('by', route.by);
+  if (route.model) q.set('model', route.model);
+  const s = q.toString();
+  return `#/usage${s ? `?${s}` : ''}`;
+}
 
 /** 自动处理记录，可按项目筛选。 */
 export const autoLink = (workspaceId?: string) => `#/auto${workspaceId ? `?ws=${encodeURIComponent(workspaceId)}` : ''}`;

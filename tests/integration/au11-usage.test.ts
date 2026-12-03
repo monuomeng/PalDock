@@ -154,7 +154,7 @@ describe('AU-11 用量', () => {
     expect(usageReport(store, { from: '2026-12-01T00:00:00Z', to: '2026-12-08T00:00:00Z', by: 'role' }, nameOf).total.costUsd).toBe(1.85);
   });
 
-  it('对话回合和任务分开：对话点回对话，代批回合算在成员所在的任务；没记成员的对话回合单列「协调助手（对话）」', () => {
+  it('对话回合和任务分开：对话点回对话，代批回合算在成员所在的任务；没记成员的对话回合单列「对话里的回合」', () => {
     const a = store.tasks.ensureWorkspace('PalDock', '/work/paldock').id;
     const chat = store.coordinator.createMainSession(a, '默认会话').record;
     const gone = store.coordinator.createMainSession(a, '删掉的会话').record;
@@ -187,7 +187,7 @@ describe('AU-11 用量', () => {
     );
     expect(byTask).toHaveLength(4);
     expect(report('member').rows.map((r) => [r.label, r.kind, r.taskId, r.sessionId, r.inputTokens])).toEqual([
-      ['协调助手（对话）', 'conversation', null, null, 110],
+      ['对话里的回合', 'conversation', null, null, 110],
       ['当时未记录成员', 'task', null, null, 7],
       ['协调助手 · 登录页加记住我', 'task', work, null, 1000],
     ]);

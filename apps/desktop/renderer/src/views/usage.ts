@@ -1,0 +1,185 @@
+import type { UsageDimension, UsageReport, UsageRow, UsageTotals } from '@paldock/contracts';
+import { call } from '../api.js';
+import { h, scrollTable } from '../dom.js';
+import { chatLink, navigate, taskLink, usageLink, type UsageRoute } from '../router.js';
+
+/** 时间范围：今天、近 7 天、近 30 天按这台电脑的本地日期算到现在；自定义按选的两天（含结束那天）。 */
+const RANGE_LABEL = { today: '今天', '7d': '近 7 天', '30d': '近 30 天', custom: '自定义' } as const;
+export type UsageRange = keyof typeof RANGE_LABEL;
+
+const BY_LABEL: Record<UsageDimension, string> = { project: '项目', task: '任务', member: '成员', role: '角色', executor: '执行器', model: '模型' };
+
+/** 一次最多列多少行（按成员一年能有几千行）；多出的写一句。 */
+const MAX_ROWS = 200;
+
+/** 地址里的「执行器默认、没回报模型」：model 参数写成这个。 */
+export const DEFAULT_MODEL = '-';
+
+const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+/** 本地日期 yyyy-mm-dd（日期框的值）。 */
+const dayText = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const parseDay = (s: string | undefined) => (s && /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(`${s}T00:00:00`) : undefined);
+
+/** 范围换成 [from, to)：今天 / 近 N 天到现在为止；自定义到结束那天的次日零点。 */
+export function rangeOf(route: UsageRoute, now = new Date()): { from: Date; to: Date } {
+  const today = startOfDay(now);
+  if (route.range === 'custom') {
+    const from = parseDay(route.from) ?? addDays(today, -6);
+    const to = parseDay(route.to) ?? today;
+    return to < from ? { from: to, to: addDays(from, 1) } : { from, to: addDays(to, 1) };
+  }
+  const days = route.range === '30d' ? 30 : route.range === '7d' ? 7 : 1;
+  return { from: addDays(today, 1 - days), to: new Date(now.getTime() + 1) };
+}
+
+const int = new Intl.NumberFormat('zh-CN');
+/** token 数：上万写「万」，看得快。 */
+export const tokens = (n: number) => (n >= 10_000 ? `${(n / 10_000).toFixed(n >= 1_000_000 ? 0 : 1)} 万` : int.format(n));
+/** 美元：1 以上两位小数；不到 1 的最多四位、去掉末尾的 0（$0.62、$0.0035）。 */
+const usd = (n: number) => `$${n >= 1 ? n.toFixed(2) : String(Number(n.toFixed(4)))}`;
+
+/** 费用一格：没有金额写「未上报」，只有部分运行有金额时写覆盖了几次。缺金额的不算成 0。 */
+export function costText(t: Pick<UsageTotals, 'costUsd' | 'costRuns' | 'runs'>): string {
+  if (t.costUsd === null) return '未上报';
+  return t.costRuns < t.runs ? `${usd(t.costUsd)}（${t.costRuns}/${t.runs} 次）` : usd(t.costUsd);
+}
+
+/** 合计那一句：「已知费用合计 $X，覆盖 a/b 次运行」；一次都没有金额时说未上报。 */
+export function costSummary(t: UsageTotals): string {
+  if (t.runs === 0) return '这段时间没有运行。';
+  if (t.costUsd === null) return `已知费用：都未上报（${t.runs} 次运行里没有一次回报金额）。`;
+  return `已知费用合计 ${usd(t.costUsd)}，覆盖 ${t.costRuns}/${t.runs} 次运行。`;
+}
+
+/**
+ * 用量（AU-11）：这段时间哪个项目、哪个任务、哪个助手用得多。时间范围、按什么拆、按模型筛记在地址里；
+ * 每行能点回任务（对话的行点回对话）；开工会单独成行。费用口径写在页面上：金额是执行器自报的估算，Codex 不回报。
+ */
+export async function usageView(route: UsageRoute): Promise<HTMLElement> {
+  const { from, to } = rangeOf(route);
+  const model = route.model === undefined ? undefined : route.model === DEFAULT_MODEL ? null : route.model;
+  const query = { from: from.toISOString(), to: to.toISOString() };
+  // 模型下拉的选项：同一范围按模型拆一次（不筛模型）
+  const [report, models] = await Promise.all([
+    call('usage.report', { ...query, by: route.by, ...(model !== undefined ? { model } : {}) }),
+    route.by === 'model' && model === undefined ? Promise.resolve(null) : call('usage.report', { ...query, by: 'model' }),
+  ]);
+  const modelRows = (models ?? report).rows;
+  const go = (patch: Partial<UsageRoute>) => navigate(usageLink({ ...route, ...patch }));
+  return h(
+    'article',
+    { class: 'usage-page', 'aria-labelledby': 'usage-title' },
+    h('h2', { id: 'usage-title' }, '用量'),
+    controls(route, modelRows, go),
+    summary(report),
+    rowsTable(report),
+    h(
+      'p',
+      { class: 'hint usage-note', 'data-e2e': 'usage-note' },
+      '口径：按运行开始的时间算。token 只合计回报了用量的运行；输入不含缓存命中，缓存命中单列。金额是执行器自己报的估算：Claude Code 按它的价目估，用订阅登录时不等于你实际付的钱；Codex 不回报金额，标「未上报」。缺金额的不算成 0。',
+    ),
+  );
+}
+
+function controls(route: UsageRoute, modelRows: readonly UsageRow[], go: (patch: Partial<UsageRoute>) => void): HTMLElement {
+  const chip = (range: UsageRange) =>
+    h('button', { type: 'button', class: 'chip', 'aria-pressed': String(route.range === range), 'data-e2e': 'usage-range', 'data-range': range, onclick: () => go({ range, ...(range === 'custom' ? defaultsForCustom(route) : {}) }) }, RANGE_LABEL[range]);
+  const by = h('select', { 'aria-label': '按什么拆分', 'data-e2e': 'usage-by' }, ...Object.entries(BY_LABEL).map(([value, label]) => h('option', { value, selected: value === route.by }, `按${label}`))) as HTMLSelectElement;
+  by.addEventListener('change', () => go({ by: by.value as UsageDimension }));
+  // 模型：同一范围里出现过的；选中的就算这段时间没出现也留着，免得选了以后下拉里找不到
+  const seen = new Map(modelRows.map((r) => [r.key ?? DEFAULT_MODEL, r.key ?? '执行器默认（没回报具体模型）']));
+  if (route.model && !seen.has(route.model)) seen.set(route.model, route.model === DEFAULT_MODEL ? '执行器默认（没回报具体模型）' : route.model);
+  const model = h(
+    'select',
+    { 'aria-label': '按模型筛选', 'data-e2e': 'usage-model' },
+    h('option', { value: '', selected: !route.model }, '全部模型'),
+    ...[...seen].map(([value, label]) => h('option', { value, selected: value === route.model }, label)),
+  ) as HTMLSelectElement;
+  model.addEventListener('change', () => go({ model: model.value || undefined }));
+  const custom =
+    route.range === 'custom'
+      ? (() => {
+          const { from, to } = rangeOf(route);
+          const start = h('input', { type: 'date', 'aria-label': '从哪天', value: dayText(from), 'data-e2e': 'usage-from' }) as HTMLInputElement;
+          const end = h('input', { type: 'date', 'aria-label': '到哪天（含这天）', value: dayText(addDays(to, -1)), 'data-e2e': 'usage-to' }) as HTMLInputElement;
+          const apply = () => start.value && end.value && go({ from: start.value, to: end.value });
+          start.addEventListener('change', apply);
+          end.addEventListener('change', apply);
+          return h('span', { class: 'usage-dates' }, start, ' 到 ', end);
+        })()
+      : null;
+  return h('div', { class: 'usage-controls' }, h('div', { class: 'chips', role: 'group', 'aria-label': '时间范围' }, ...(Object.keys(RANGE_LABEL) as UsageRange[]).map(chip)), custom, by, model);
+}
+
+/** 切到自定义时先填上现在看的这段（近 7 天就是那 7 天）。 */
+function defaultsForCustom(route: UsageRoute): Partial<UsageRoute> {
+  if (route.range === 'custom') return {};
+  const { from, to } = rangeOf(route);
+  return { from: dayText(from), to: dayText(startOfDay(new Date(to.getTime() - 1))) };
+}
+
+function summary(report: UsageReport): HTMLElement {
+  const { total, byCategory } = report;
+  const kickoff = byCategory.kickoff;
+  return h(
+    'section',
+    { class: 's-card usage-summary', 'data-e2e': 'usage-summary' },
+    h(
+      'div',
+      { class: 'usage-figures' },
+      figure('运行', `${int.format(total.runs)} 次`),
+      figure('输入', tokens(total.inputTokens)),
+      figure('输出', tokens(total.outputTokens)),
+      figure('缓存命中', tokens(total.cacheReadTokens)),
+      figure('已知费用', total.costUsd === null ? '未上报' : usd(total.costUsd)),
+    ),
+    h('p', { 'data-e2e': 'usage-cost' }, costSummary(total), total.runs > 0 ? ` token 来自其中 ${total.usageRuns} 次回报了用量的运行。` : ''),
+    kickoff ? h('p', { class: 'hint', 'data-e2e': 'usage-kickoff' }, `其中开工会 ${kickoff.runs} 次：输入 ${tokens(kickoff.inputTokens)}、输出 ${tokens(kickoff.outputTokens)}，${costSummary(kickoff)}`) : null,
+  );
+}
+
+const figure = (label: string, value: string) => h('div', { class: 'usage-figure' }, h('span', { class: 'hint' }, label), h('strong', {}, value));
+
+/** 行：多的在前（输入 + 输出），开工会那一行标出来；任务点回任务，对话点回对话。 */
+function rowsTable(report: UsageReport): HTMLElement {
+  if (report.rows.length === 0) return h('p', { class: 'empty' }, '这段时间没有运行。');
+  const rows = [...report.rows].sort((a, b) => b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens) || b.runs - a.runs);
+  const shown = rows.slice(0, MAX_ROWS);
+  return h(
+    'div',
+    {},
+    scrollTable(
+      h(
+        'table',
+        { class: 'tasks usage-rows' },
+        h('thead', {}, h('tr', {}, h('th', {}, BY_LABEL[report.by]), h('th', { class: 'num' }, '运行'), h('th', { class: 'num' }, '输入'), h('th', { class: 'num' }, '输出'), h('th', { class: 'num' }, '缓存命中'), h('th', { class: 'num' }, '已知费用'))),
+        h(
+          'tbody',
+          {},
+          ...shown.map((r) =>
+            h(
+              'tr',
+              { 'data-e2e': 'usage-row', 'data-category': r.category },
+              h('td', { class: 'grow' }, rowLabel(r), r.category === 'kickoff' ? h('span', { class: 'tag quiet' }, '开工会') : null),
+              h('td', { class: 'nowrap num' }, int.format(r.runs)),
+              h('td', { class: 'nowrap num' }, tokens(r.inputTokens)),
+              h('td', { class: 'nowrap num' }, tokens(r.outputTokens)),
+              h('td', { class: 'nowrap num' }, tokens(r.cacheReadTokens)),
+              h('td', { class: `nowrap num${r.costUsd === null ? ' quiet' : ''}` }, costText(r)),
+            ),
+          ),
+        ),
+      ),
+    ),
+    rows.length > MAX_ROWS ? h('p', { class: 'hint' }, `只列了用得最多的 ${MAX_ROWS} 行，共 ${rows.length} 行；缩短时间范围或按模型筛选看其余的。`) : null,
+  );
+}
+
+/** 行的名字：任务点回任务页，对话点回对话；项目、角色、执行器、模型只写名字。 */
+function rowLabel(r: UsageRow): HTMLElement {
+  const name = r.label || '（没有名字）';
+  if (r.taskId) return h('a', { href: taskLink(r.taskId), 'data-e2e': 'usage-link' }, name);
+  if (r.sessionId) return h('a', { href: chatLink({ sessionId: r.sessionId }), 'data-e2e': 'usage-link' }, name);
+  return h('span', {}, name);
+}

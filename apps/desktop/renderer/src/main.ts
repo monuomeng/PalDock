@@ -10,6 +10,7 @@ import { installSwitcher } from './switcher.js';
 import { attentionView } from './views/attention.js';
 import { countCards, grouped } from './views/attention-counts.js';
 import { autoDecisionsView } from './views/auto-decisions.js';
+import { usageView } from './views/usage.js';
 import { chatView } from './views/chat.js';
 import { newTaskView } from './views/new-task.js';
 import { projectView } from './views/project.js';
@@ -122,6 +123,8 @@ async function buildView(route: Route): Promise<BuiltView> {
       return plain(attentionView(route, scheduleRender));
     case 'auto':
       return plain(autoDecisionsView(route.workspaceId));
+    case 'usage':
+      return plain(usageView(route));
     case 'chat': {
       const { element, sessionId, ids } = await chatView(route, scheduleRender);
       return { element, scope: ids, session: sessionId };
@@ -278,6 +281,8 @@ function isRelevant(event: PersistentEvent): boolean {
   if (route.view === 'settings') return route.page === 'main' && isSettingsEvent(event);
   if (route.view === 'project') return isSettingsEvent(event) || event.type === 'cleanup.changed' || event.type === 'process.changed' || event.type === 'project.settings_changed' || event.type === 'workspace.agent_override_changed' || event.type === 'agent.profile_changed' || event.type === 'workspace.mode_changed';
   if (route.view === 'auto') return event.type === 'auto.decided';
+  // 用量页不跟事件重绘：看着的数字不跳，切范围或重新打开时取最新的
+  if (route.view === 'usage') return false;
   if (route.view !== 'task') return LIST_EVENTS.has(event.type);
   return (
     detailScope.has(event.aggregateId) ||

@@ -1,11 +1,11 @@
 import { USAGE_CATEGORIES, type StorePort, type UsageAggregate, type UsageDimension, type UsageQuery, type UsageReport, type UsageRow, type UsageTotals } from '@paldock/contracts';
 import { runtimeLabel } from '@paldock/domain';
-import { COORDINATOR_ROLE, memberName } from './members.js';
+import { memberName } from './members.js';
 import type { NameOf } from './team-timeline.js';
 
 /**
  * 用量（AU-11 数据层）：按时间范围、一个维度拆分，可按模型筛选；标签在这里取（项目名、任务标题、成员名、角色名）。
- * 成员按稳定成员 ID 分；没记成员的：对话里的协调助手回合单列「协调助手（对话）」，改版前的任务 Run 单列「当时未记录成员」，不按推断归。
+ * 成员按稳定成员 ID 分；没记成员的：对话里的回合单列「对话里的回合」（单人模式下是单人助手跑的，不写成协调助手），改版前的任务 Run 单列「当时未记录成员」，不按推断归。
  * 对话（主会话那条任务）和一般任务分开标，对话点回对话、不点回任务页。
  */
 export function usageReport(store: StorePort, input: UsageQuery, nameOf: NameOf): UsageReport {
@@ -49,7 +49,7 @@ function labeler(store: StorePort, by: UsageDimension, nameOf: NameOf): (g: Usag
       const roles = new Map<string, string>();
       const roleName = (role: string) => roles.get(role) ?? roles.set(role, nameOf(role)).get(role)!;
       return (g) => {
-        if (!g.key || !g.role || !g.seq) return g.kind === 'conversation' ? `${roleName(COORDINATOR_ROLE)}（对话）` : '当时未记录成员';
+        if (!g.key || !g.role || !g.seq) return g.kind === 'conversation' ? '对话里的回合' : '当时未记录成员';
         return `${memberName({ role: g.role, seq: g.seq, customName: g.customName }, g.sameRole ?? 1, roleName)} · ${g.taskTitle ?? ''}`;
       };
     }

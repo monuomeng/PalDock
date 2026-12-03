@@ -1251,6 +1251,33 @@ const personalPage = await page.evaluate(() => ({
 }));
 check('个人空间页只列用得上的：这里能做什么、只有协调助手（执行器和模型能改）、对话；没有授权、工作方式、常驻进程', personalPage.sections.join() === 'proj-about,proj-assistants,proj-status' && personalPage.chips.join() === '这里能做什么,助手,现况' && personalPage.roles.join() === '协调助手' && personalPage.about.includes('不改文件') && personalPage.overflow <= 0, JSON.stringify(personalPage));
 
+// ---- 用量（AU-11） ----
+await goShown('#/usage?by=task');
+const usage = await page.evaluate(() => ({
+  range: document.querySelector('[data-e2e="usage-range"][aria-pressed="true"]')?.dataset.range,
+  by: document.querySelector('[data-e2e="usage-by"]')?.value,
+  cost: document.querySelector('[data-e2e="usage-cost"]')?.textContent ?? '',
+  kickoff: document.querySelector('[data-e2e="usage-kickoff"]')?.textContent ?? '',
+  rows: [...document.querySelectorAll('[data-e2e="usage-row"]')].map((r) => ({ category: r.dataset.category, href: r.querySelector('[data-e2e="usage-link"]')?.getAttribute('href') ?? null, cost: r.lastElementChild?.textContent })),
+  models: [...document.querySelectorAll('[data-e2e="usage-model"] option')].map((o) => o.textContent),
+  note: document.querySelector('[data-e2e="usage-note"]')?.textContent ?? '',
+  overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  internal: /tester|claude|codex_|kickoff/.test(document.querySelector('.usage-page')?.textContent ?? ''),
+}));
+check(
+  '用量页：默认近 7 天；合计写「已知费用合计 $X，覆盖 a/b 次运行」，开工会单写一句；多的在前，任务点回任务、对话点回对话；没金额的写未上报；口径写在页面上',
+  usage.range === '7d' && usage.by === 'task' && usage.cost.startsWith('已知费用合计 $41.29，覆盖 38/64 次运行') && usage.kickoff.startsWith('其中开工会 6 次') &&
+    usage.rows[0].href === '#/task/task1' && usage.rows.some((r) => r.href === '#/chat?session=s1') && usage.rows.some((r) => r.category === 'kickoff') && usage.rows.some((r) => r.cost === '未上报') &&
+    usage.models.join() === '全部模型,opus,gpt-5.5-codex,执行器默认（没回报具体模型）' && usage.note.includes('订阅登录时不等于') && usage.overflow <= 0 && !usage.internal,
+  JSON.stringify(usage),
+);
+await page.selectOption('[data-e2e="usage-model"]', '-');
+await page.waitForFunction(() => location.hash.includes('model=-'));
+await page.click('[data-e2e="usage-range"][data-range="custom"]');
+await page.waitForFunction(() => location.hash.includes('range=custom'));
+const customHash = await page.evaluate(() => location.hash);
+check('用量页：筛选和范围记在地址里；切到自定义先填上刚才看的那 7 天', /model=-/.test(customHash) && /from=\d{4}-\d{2}-\d{2}/.test(customHash) && /to=\d{4}-\d{2}-\d{2}/.test(customHash) && /by=task/.test(customHash), customHash);
+
 server.close();
 
 // 一个项目都没有：对话页落在个人空间的对话里，顶上说清楚、给「添加项目」；项目页选中个人空间，添加项目的几种方式摆出来

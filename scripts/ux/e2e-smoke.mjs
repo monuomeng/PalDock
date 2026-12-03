@@ -9,7 +9,7 @@
 // 整轮结束前再拍一张 e2e-end-of-run.png。
 // 页面元素只认 data-e2e / data-action / data-status 这类标记（见 apps/desktop/renderer/src），不认样式类名。
 // 覆盖：启动连接与隔离、表单建任务到完成、审批（允许 / 拒绝、待我处理、重载后还在）、服务被结束后自动重启并恢复任务、
-// 开工预检卡片出现并能选（AU-00）、未达成节点的显示（AU-00）、没有项目时落在个人空间（AU-16）、关掉再打开后数据还在。后续界面改动把自己的关键路径加进来。
+// 开工预检卡片出现并能选（AU-00）、未达成节点的显示（AU-00）、没有项目时落在个人空间（AU-16）、用量页点回任务（AU-11）、关掉再打开后数据还在。后续界面改动把自己的关键路径加进来。
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { alive, harness, lastWait, makeRepo, request, sleep, stopApp, waitFor } from './harness.mjs';
@@ -284,6 +284,15 @@ try {
     '任务列表里这一行也写着等你决定',
     await waitFor(page.evaluate, `${text(`[data-e2e="task-row"][data-task-id="${planTask}"] [data-e2e="task-row-status"]`)}.includes('等你决定：1 个未达成')`),
   );
+
+  // ---- 用量（AU-11）：前面跑过的几轮都算进来，按任务能点回任务 ----
+  await page.evaluate(`location.hash = '#/usage?by=task'`);
+  await check(
+    '用量页列出前面跑过的运行，按任务的行能点回任务',
+    await waitFor(page.evaluate, `${q('[data-e2e="usage-summary"]')} !== null && !!${q('[data-e2e="usage-row"] [data-e2e="usage-link"][href^="#/task/"]')}`),
+    await page.evaluate(`${text('[data-e2e="usage-summary"]')} + ' | ' + ${text('.usage-page')}.slice(0, 200)`),
+  );
+  await screenshot('usage');
 
   // ---- 第二个实例、外部网址 ----
   const second = launch({ debug: false });

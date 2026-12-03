@@ -515,7 +515,42 @@ const procDetail = {
     ],
   },
 };
-export const fixtures = { 'task.get': taskDetail, 'task.get:task-proc': procDetail, 'process.list:w1': [procs.web, procs.stuck, procs.job], 'process.list': [], 'process.stop': procs.web, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'task.get:task-kick': kickWaitingDetail, 'task.get:task-kick2': kickStartedDetail, 'task.get:task-kick3': kickAskingDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
+// 用量（AU-11）：近 7 天，Claude 有金额、Codex 没有；有开工会；按项目 / 任务 / 成员 / 模型各一份
+const usageTotals = (runs, input, output, cache, cost, costRuns, usageRuns = runs) => ({ runs, usageRuns, inputTokens: input, outputTokens: output, cacheReadTokens: cache, cacheWriteTokens: 0, costUsd: cost, costRuns });
+const usageRow = (key, label, totals, extra = {}) => ({ key, label, kind: null, taskId: null, sessionId: null, workspaceId: 'w1', category: 'work', ...totals, ...extra });
+const usageReport = (by, rows) => ({
+  from: '2026-11-20T00:00:00.000Z', to: '2026-11-26T10:20:00.001Z', by,
+  total: usageTotals(64, 3_812_400, 286_900, 9_120_000, 41.2873, 38, 61),
+  byCategory: { work: usageTotals(58, 3_640_100, 271_300, 8_700_000, 39.9021, 34, 55), kickoff: usageTotals(6, 172_300, 15_600, 420_000, 1.3852, 4, 6) },
+  rows,
+});
+const usageFixtures = {
+  'usage.report:project': usageReport('project', [
+    usageRow('w1', 'PalDock', usageTotals(51, 3_102_000, 231_000, 7_900_000, 36.512, 31, 49)),
+    usageRow('w1', 'PalDock', usageTotals(6, 172_300, 15_600, 420_000, 1.3852, 4, 6), { category: 'kickoff' }),
+    usageRow('w2', '博客', usageTotals(5, 498_100, 37_300, 760_000, 3.3901, 3, 4)),
+    usageRow('wp', '个人空间', usageTotals(2, 40_000, 3_000, 40_000, null, 0, 2)),
+  ]),
+  'usage.report:task': usageReport('task', [
+    usageRow('task1', '界面改版：对话页、任务页、项目页按新稿重排，长内容只排版看得见的部分，窄窗口不横向滚动', usageTotals(22, 1_480_000, 112_000, 3_900_000, 18.204, 14, 21), { kind: 'task', taskId: 'task1' }),
+    usageRow('task-au00', '让 tree.cjs 一直运行', usageTotals(12, 820_000, 61_000, 2_100_000, null, 0, 12), { kind: 'task', taskId: 'task-au00' }),
+    usageRow('task-au00', '让 tree.cjs 一直运行', usageTotals(4, 120_300, 10_100, 300_000, 0.9852, 2, 4), { kind: 'task', taskId: 'task-au00', category: 'kickoff' }),
+    usageRow('c1', '对话：P4 开发', usageTotals(17, 560_000, 41_000, 1_400_000, 11.1, 17, 17), { kind: 'conversation', sessionId: 's1' }),
+    usageRow('task3', '打包 0.3.8', usageTotals(3, 92_000, 8_000, 120_000, 0.62, 1, 3), { kind: 'task', taskId: 'task3' }),
+  ]),
+  'usage.report:member': usageReport('member', [
+    usageRow('m1', '开发助手 A · 界面改版：对话页、任务页、项目页按新稿重排', usageTotals(9, 910_000, 70_000, 2_500_000, 12.4, 9, 9), { kind: 'task', taskId: 'task1' }),
+    usageRow('m2', '开发助手 B · 界面改版：对话页、任务页、项目页按新稿重排', usageTotals(7, 410_000, 30_000, 1_000_000, null, 0, 7), { kind: 'task', taskId: 'task1' }),
+    usageRow(null, '对话里的回合', usageTotals(17, 560_000, 41_000, 1_400_000, 11.1, 17, 17), { kind: 'conversation', sessionId: 's1' }),
+    usageRow(null, '当时未记录成员', usageTotals(2, 30_000, 2_000, 0, null, 0, 1), { kind: 'task', taskId: 'task3' }),
+  ]),
+  'usage.report:model': usageReport('model', [
+    usageRow('opus', 'opus', usageTotals(38, 2_300_000, 170_000, 6_000_000, 41.2873, 38, 38), { workspaceId: null }),
+    usageRow('gpt-5.5-codex', 'gpt-5.5-codex', usageTotals(20, 1_300_000, 100_000, 2_900_000, null, 0, 20), { workspaceId: null }),
+    usageRow(null, '执行器默认（没回报具体模型）', usageTotals(6, 212_400, 16_900, 220_000, null, 0, 3), { workspaceId: null }),
+  ]),
+};
+export const fixtures = { 'task.get': taskDetail, 'task.get:task-proc': procDetail, 'process.list:w1': [procs.web, procs.stuck, procs.job], 'process.list': [], 'process.stop': procs.web, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'task.get:task-kick': kickWaitingDetail, 'task.get:task-kick2': kickStartedDetail, 'task.get:task-kick3': kickAskingDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, ...usageFixtures, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes },
   'external.list': [], 'external.config': null, 'agent.overrides': [],
@@ -573,7 +608,7 @@ export function bigFixtures(scale = 1) {
 export function previewServer(data = fixtures) {
   const stub = `window.paldock = {
   __f: ${JSON.stringify(data)},
-  request: async (name, args) => { if ((localStorage.getItem('preview.hold') ?? '').split(',').includes(name)) return new Promise(() => {}); const f = window.paldock.__f; const key = name + ':' + (args?.taskId ?? args?.executor ?? args?.workspaceId ?? ''); const hit = key in f ? key : name; const reply = hit in f ? { ok: true, value: f[hit] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; const delay = (localStorage.getItem('preview.delay') ?? '').split(',').map((x) => x.split(':')).find(([n]) => n === name); if (delay) await new Promise((r) => setTimeout(r, Number(delay[1]))); return reply; },
+  request: async (name, args) => { if ((localStorage.getItem('preview.hold') ?? '').split(',').includes(name)) return new Promise(() => {}); const f = window.paldock.__f; const key = name + ':' + (args?.taskId ?? args?.executor ?? args?.workspaceId ?? args?.by ?? ''); const hit = key in f ? key : name; const reply = hit in f ? { ok: true, value: f[hit] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; const delay = (localStorage.getItem('preview.delay') ?? '').split(',').map((x) => x.split(':')).find(([n]) => n === name); if (delay) await new Promise((r) => setTimeout(r, Number(delay[1]))); return reply; },
   status: async () => ({ state: 'connected', interruptedRuns: 0 }),
   pickProject: async () => undefined, onEvent: (fn) => ((window.__previewEvent = fn), () => {}), onEphemeral: () => () => {}, onStatus: () => () => {}, onNavigate: () => () => {}, debugCrashService: async () => {}, setKeepAwake: async () => {},
   desktopSettings: async () => ({ lifecycle: 'tray', packaged: true, keepAwakeForJobs: true, shortcut: 'CommandOrControl+Alt+Space', avatars: [{ id: 'a1b2c3d4e5f6', name: '小橘', author: '某画师', license: 'CC-BY-4.0', poses: {} }], pet: { enabled: true, size: 'm', opacity: 1, alwaysOnTop: true, reducedMotion: 'system', avatar: 'a1b2c3d4e5f6', positions: {} } }),
