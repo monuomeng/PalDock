@@ -102,8 +102,8 @@ function decideRow({ plan }: PlanDetail, running: number | null, act: Act): HTML
     }
     const third =
       running !== null
-        ? h('button', { type: 'button', class: 'quiet', onclick: act(() => call('plan.reject', { planId: plan.id, expectedVersion: plan.version })) }, `不换，按第 ${running} 版继续`)
-        : h('button', { type: 'button', class: 'quiet', 'data-e2e': 'plan-quit', onclick: () => (quitting.add(plan.id), draw()) }, '不做了');
+        ? h('button', { type: 'button', onclick: act(() => call('plan.reject', { planId: plan.id, expectedVersion: plan.version })) }, `不换，按第 ${running} 版继续`)
+        : h('button', { type: 'button', 'data-e2e': 'plan-quit', onclick: () => (quitting.add(plan.id), draw()) }, '不做了');
     return [h('div', { class: 'actions' }, confirm, h('button', { type: 'button', 'data-e2e': 'plan-edit', onclick: () => (editing.set(plan.id, ''), draw(), row.querySelector('textarea')?.focus()) }, '改一下'), third)];
   };
   draw();
