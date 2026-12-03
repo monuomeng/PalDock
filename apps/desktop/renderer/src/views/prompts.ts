@@ -1,0 +1,154 @@
+import type { PromptSettingsView } from '@paldock/contracts';
+import { call } from '../api.js';
+import { h } from '../dom.js';
+import { settingsLink } from '../router.js';
+
+/**
+ * 设置左边的分页（AU-20）：现有的设置还是一整页，系统提示词单独一页。
+ */
+export function settingsNav(current: 'main' | 'prompts'): HTMLElement {
+  const item = (page: 'main' | 'prompts', label: string) =>
+    h('a', { class: 'dir-row set-nav-row', href: settingsLink(page), 'data-e2e': 'settings-nav', 'aria-current': page === current ? 'page' : undefined }, h('span', { class: 'dir-name' }, label));
+  return h('nav', { class: 'proj-dir set-nav', 'aria-label': '设置分页' }, h('div', { class: 'dir-head' }, h('h2', {}, '设置')), item('main', '常用设置'), item('prompts', '系统提示词'));
+}
+
+/** 使用者档案里还没保存的改动（切走再回来、事件重绘都还在）；null = 没改。 */
+let draft: string | null = null;
+/** 展开着的块（按块名记着，重绘后还开着）；默认全部收起。 */
+const opened = new Set<string>();
+let saved = false;
+
+const SUGGESTED_MAX = 2000;
+const count = (text: string) => [...text].length;
+const fmt = (n: number) => n.toLocaleString('en-US');
+
+/**
+ * 设置里「系统提示词」页（AU-20 稿 系统提示词 v1）：上面一行几块、合起来大约多大和撤销 / 保存；下面每块一行，默认收起。
+ * 基础运行约定只读显示原文（服务端用同一组生成函数拼出来）；使用者档案可编辑；桌宠、记忆使用约定、工作区文件清单只留位置。
+ */
+export async function promptsView(rerender: () => void): Promise<HTMLElement> {
+  const view = await call('prompts.get', {});
+  return h('div', { class: 'att-page set-page' }, settingsNav('prompts'), promptsMain(view, rerender));
+}
+
+function promptsMain(view: PromptSettingsView, rerender: () => void): HTMLElement {
+  const savedBody = view.profile?.body ?? '';
+  const body = draft ?? savedBody;
+  const dirty = draft !== null && draft !== savedBody;
+  const error = h('p', { class: 'error', role: 'alert' });
+  const save = async () => {
+    error.textContent = '';
+    try {
+      await call('profile.set', { body });
+      draft = null;
+      saved = true;
+      rerender();
+    } catch (e) {
+      error.textContent = (e as Error).message;
+    }
+  };
+  const undo = () => ((draft = null), (saved = false), rerender());
+  const undoButton = h('button', { type: 'button', 'data-e2e': 'prompts-undo', disabled: !dirty, onclick: undo }, '撤销') as HTMLButtonElement;
+  const saveButton = h('button', { type: 'button', class: 'primary', 'data-e2e': 'prompts-save', disabled: !dirty, onclick: () => void save() }, '保存') as HTMLButtonElement;
+  // 打字时只让撤销 / 保存跟着亮灭，不重绘整页（光标不跳）
+  const onDirty = (changed: boolean) => ((undoButton.disabled = !changed), (saveButton.disabled = !changed));
+  const total = count(view.base.coordinator) + (body.trim() ? count(body.trim()) : 0);
+  return h(
+    'section',
+    { class: 'proj-main set-main', 'aria-labelledby': 'prompts-title' },
+    h(
+      'div',
+      { class: 'prompts-head' },
+      h('div', { class: 'proj-id' }, h('h2', { id: 'prompts-title' }, '系统提示词'), h('span', { class: 'hint', 'data-e2e': 'prompts-size' }, `5 块 · 现在能用 2 块 · 协调助手拿到的最多，合起来大约 ${fmt(total)} 字`)),
+      h('div', { class: 'actions' }, undoButton, saveButton),
+    ),
+    error,
+    h(
+      'div',
+      { class: 'prompts-when' },
+      h('strong', {}, '什么时候生效'),
+      h('p', {}, '保存后，每个助手下次开新会话时才用上：这些内容只在会话开头发一次，正在进行的会话还用旧的。'),
+      saved && !dirty ? h('p', { class: 'hint', role: 'status', 'data-e2e': 'prompts-saved' }, '保存了。') : null,
+    ),
+    baseBlock(view),
+    profileBlock(body, savedBody, onDirty, rerender),
+    reservedBlock('桌宠', '只给桌宠', '桌宠叫什么、说话的口吻、什么时候主动冒泡提醒你。'),
+    reservedBlock('记忆使用约定', '所有助手', '什么时候查记忆、什么能记、记之前要不要先问你。等记忆功能做好再有（个人事务那一轮）。'),
+    reservedBlock('工作区文件清单', '所有助手', '开工时给助手看的项目文件清单，PalDock 自动生成。和记忆一起做。'),
+    h('p', { class: 'hint prompts-foot' }, '每个助手最终拿到的 = 基础运行约定（它那一段）+ 使用者档案。'),
+  );
+}
+
+/** 一块：左边名字、能不能改、给谁；右边一句说明，点开看内容。 */
+function blockRow(key: string, title: string, tags: HTMLElement[], who: string, summary: string, ...body: HTMLElement[]): HTMLElement {
+  const details = h('details', { class: 'prompt-body', open: opened.has(key) }, h('summary', { 'data-e2e': 'prompt-toggle', 'data-key': key }, summary), ...body) as HTMLDetailsElement;
+  details.addEventListener('toggle', () => (details.open ? opened.add(key) : opened.delete(key)));
+  return h('section', { class: 'prompt-block', 'data-key': key, 'data-e2e': 'prompt-block' }, blockMeta(title, tags, who), details);
+}
+
+const blockMeta = (title: string, tags: HTMLElement[], who: string) => h('div', { class: 'prompt-meta' }, h('h3', {}, title), h('div', { class: 'prompt-tags' }, ...tags), h('span', { class: 'hint' }, who));
+const tag = (text: string, quiet = true) => h('span', { class: quiet ? 'tag quiet' : 'tag' }, text);
+
+function baseBlock(view: PromptSettingsView): HTMLElement {
+  const part = (key: string, name: string, duty: string, text: string) => {
+    const d = h(
+      'details',
+      { class: 'prompt-part', open: opened.has(key), 'data-key': key },
+      h('summary', { 'data-e2e': 'prompt-toggle', 'data-key': key }, h('strong', {}, name), ' ', h('span', { class: 'hint' }, `${duty} · ${fmt(count(text))} 字`)),
+      h('pre', { class: 'prompt-text', 'data-e2e': 'prompt-text' }, text),
+    ) as HTMLDetailsElement;
+    d.addEventListener('toggle', () => (d.open ? opened.add(key) : opened.delete(key)));
+    return d;
+  };
+  return blockRow(
+    'base',
+    '基础运行约定',
+    [tag('只读')],
+    '每个助手拿到自己那一段',
+    'PalDock 怎么派活、怎么交接、什么要等你批。改不了：PalDock 靠这些规则认出「做完没做完」、替你守住审批。',
+    h('p', { class: 'hint' }, '原样发给助手。里面的英文词（propose_plan、submit_result 这类）是助手调用的工具名，不是给你看的说明。项目名和目录按项目填。'),
+    part('base-coordinator', '协调助手', '和你对话、拆计划、派工、汇总', view.base.coordinator),
+    part('base-specialist', '专业助手', '开发、测试、文档这些干活的助手共用一段，名字换成各自的', view.base.specialist),
+    part('base-reviewer', '审阅助手', '只读，看完交结论', view.base.reviewer),
+  );
+}
+
+function profileBlock(body: string, savedBody: string, onDirty: (changed: boolean) => void, rerender: () => void): HTMLElement {
+  const input = h('textarea', { class: 'prompt-edit', 'aria-label': '使用者档案', 'data-e2e': 'profile-input', rows: 12, placeholder: '例如：称呼、用什么语言回复、几点以后别打扰、做事和汇报的习惯。空着就是没有档案。' }) as HTMLTextAreaElement;
+  input.value = body;
+  const size = h('span', { 'data-e2e': 'profile-size' });
+  const note = h('span', { class: 'warn-text', 'data-e2e': 'profile-dirty' });
+  const show = () => {
+    const n = count(input.value);
+    size.textContent = `${fmt(n)} 字 · 建议 ${fmt(SUGGESTED_MAX)} 字以内（每个助手每次开会话都带上）`;
+    size.classList.toggle('warn-text', n > SUGGESTED_MAX);
+    note.textContent = input.value !== savedBody ? '改了，还没保存' : '';
+  };
+  show();
+  input.addEventListener('input', () => {
+    draft = input.value;
+    saved = false;
+    show();
+    onDirty(draft !== savedBody);
+  });
+  const clear = h('button', { type: 'button', class: 'link', 'data-e2e': 'profile-clear', disabled: !body, onclick: () => ((draft = ''), rerender()) }, '恢复为空');
+  return blockRow(
+    'profile',
+    '使用者档案',
+    [tag('可编辑', false)],
+    '所有项目的所有助手，排在基础运行约定后面',
+    '你是谁、怎么称呼、几点别打扰、做事和汇报的习惯。改一次，所有助手都用上。',
+    input,
+    h('div', { class: 'prompt-edit-foot' }, size, note, clear),
+  );
+}
+
+/** 只留位置的块：写「还不能用」，没有可点的东西。 */
+function reservedBlock(title: string, who: string, summary: string): HTMLElement {
+  return h(
+    'section',
+    { class: 'prompt-block reserved-block', 'data-e2e': 'prompt-reserved' },
+    blockMeta(title, [tag('还不能用')], who),
+    h('p', { class: 'hint prompt-reserved-text' }, summary, ' ', h('strong', {}, '还不能用')),
+  );
+}

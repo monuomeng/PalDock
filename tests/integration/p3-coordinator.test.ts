@@ -168,6 +168,15 @@ const waitIdle = () => until(() => store.coordinator.runningWake(session.session
 const node = { key: 'dev', role: 'developer', title: '实现', goal: '实现记住我' };
 
 describe('协调助手主会话', () => {
+  it('使用者档案（AU-20）：新开会话的说明末尾带上档案，前面原文不变', async () => {
+    await setup();
+    store.userProfile.set('称呼：Willem');
+    say('你好');
+    const first = await nthRun(1);
+    expect(first.request.instructions).toContain('你只读');
+    expect(first.request.instructions).toMatch(/\n\n使用者档案（[^\n]*\n称呼：Willem$/);
+  });
+
   it('你的消息唤醒协调助手；它经 MCP 提计划、回复存成消息；下一次沿用同一个原生会话', async () => {
     await setup();
     expect(session).toMatchObject({ title: '默认会话' });

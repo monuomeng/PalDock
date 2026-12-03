@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { coordinatorInstructions, roleInstructions } from '../../packages/application/dist/prompts.js';
 
 const root = resolve(fileURLToPath(import.meta.url), '../../../apps/desktop/static');
 const now = Date.parse('2026-11-26T10:20:00Z');
@@ -359,7 +360,18 @@ const runtimes = [
   { runtime: 'codex', available: true, version: '0.166.0', executable: { path: 'C:\\Users\\willem\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js', source: 'path' }, capabilities: {} },
   { runtime: 'claude', available: false, reason: '没找到 Claude Code：装好后在设置的「助手」里点「重新检测」', capabilities: {} },
 ];
-export const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
+// AU-20：系统提示词页的原文用真实的生成函数（和服务端 promptSettingsView 同一组），档案默认空（真实界面不预填）
+const SAMPLE_PROJECT = { name: '〈项目名〉', rootPath: '〈项目目录〉' };
+const promptSettings = {
+  base: {
+    coordinator: coordinatorInstructions(SAMPLE_PROJECT),
+    specialist: roleInstructions({ name: 'developer', displayName: '开发助手' }, SAMPLE_PROJECT),
+    reviewer: roleInstructions({ name: 'reviewer', displayName: '审阅助手' }, SAMPLE_PROJECT),
+  },
+  profile: null,
+};
+
+export const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes },
   'external.list': [], 'external.config': null, 'agent.overrides': [],

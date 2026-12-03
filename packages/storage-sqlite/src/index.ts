@@ -16,6 +16,7 @@ import { ProjectSettingsRepository } from './project-settings-repository.js';
 import { GitRepository } from './git-repository.js';
 import { QuestionRepository } from './question-repository.js';
 import { FocusRepository } from './focus-repository.js';
+import { UserProfileRepository } from './user-profile-repository.js';
 import { ExternalClientRepository } from './external-client-repository.js';
 import { backupDataRoot, type BackupResult } from './backup.js';
 import { ChannelRepository } from './channel-repository.js';
@@ -86,6 +87,7 @@ export interface Store extends StorePort {
   members: MemberRepository;
   receipts: ReceiptRepository;
   usage: UsageRepository;
+  userProfile: UserProfileRepository;
   migration: MigrateResult;
   /** 中断所有未结束的工作（启动恢复、正常退出前）。 */
   interruptActiveWork(reason: string): RecoveryReport;
@@ -136,6 +138,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     members: new MemberRepository(db, events, clock),
     receipts: new ReceiptRepository(db, clock),
     usage: new UsageRepository(db),
+    userProfile: new UserProfileRepository(db, clock),
     migration,
     interruptActiveWork: (reason) => interruptActiveWork(db, events, clock, reason),
     recordRecovery: ({ kind, targetId, outcome, detail }) =>

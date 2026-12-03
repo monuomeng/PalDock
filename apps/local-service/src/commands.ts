@@ -3,6 +3,7 @@ import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contrac
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
 import { settingsPreview } from '@paldock/domain';
+import { promptSettingsView } from '@paldock/application';
 
 /** 处理函数的返回类型由 contracts 的 CommandResults 约束；写入产生的事件由用例层直接广播。 */
 export type Handlers = {
@@ -90,6 +91,8 @@ export function createHandlers(
     'maintenance.backup': () => store.backup(),
     'workspace.list': () => store.tasks.listWorkspaces(),
     'workspace.stats': () => store.tasks.workspaceStats(),
+    'prompts.get': () => promptSettingsView(store),
+    'profile.set': ({ body }) => (store.userProfile.set(body), promptSettingsView(store)),
     'workspace.add': ({ rootPath }) => tasks.addWorkspace(rootPath),
     'workspace.inspect': ({ path }) => tasks.inspectFolder(path),
     'workspace.initialize': ({ path, ...confirmed }) => tasks.initializeProject(path, confirmed),

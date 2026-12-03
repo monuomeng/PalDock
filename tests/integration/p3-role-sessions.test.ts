@@ -183,6 +183,16 @@ const sessions = () => store.db.all<{ role: string; status: string; turns: numbe
 const idle = () => until(() => store.db.all(`SELECT id FROM role_sessions WHERE status = 'busy'`).length, (n) => n === 0, '会话都放回');
 
 describe('角色会话复用', () => {
+  it('使用者档案（AU-20）：专业助手新开会话的说明末尾带上档案', async () => {
+    await setup({ maxRunsPerTask: 1 });
+    store.userProfile.set('汇报：三行以内');
+    await runPlan([{ key: 'x1', role: 'developer' }]);
+    const x1 = await started('x1');
+    expect(x1.request.instructions).toContain('你是 PalDock 的开发助手');
+    expect(x1.request.instructions).toMatch(/\n\n使用者档案（[^\n]*\n汇报：三行以内$/);
+    x1.succeed();
+  });
+
   it('同一角色的多个子任务在同一个原生会话里开新 turn：角色说明只发一次，每轮带这一轮的工作目录', async () => {
     await setup({ maxRunsPerTask: 1 });
     await runPlan([

@@ -1,5 +1,5 @@
 /**
- * 基于 hash 的路由：#/attention[?ws=&type=&focus=unconfirmed]、#/chat[?ws=|session=|task=]、#/tasks[?ws=]、#/new[?from=<taskId>]、#/settings、#/task/<id>?run=<runId>&approval=<approvalId>&ws=<项目>。
+ * 基于 hash 的路由：#/attention[?ws=&type=&focus=unconfirmed]、#/chat[?ws=|session=|task=]、#/tasks[?ws=]、#/new[?from=<taskId>]、#/settings[/prompts]、#/task/<id>?run=<runId>&approval=<approvalId>&ws=<项目>。
  * 重启或刷新后同一个地址仍能定位到同一对象（对象都在服务端持久化）。
  */
 export type Route =
@@ -8,7 +8,7 @@ export type Route =
   | { view: 'chat'; workspaceId: string | undefined; sessionId: string | undefined; taskId: string | undefined; reply?: number | undefined }
   | { view: 'tasks'; workspaceId: string | undefined }
   | { view: 'new'; fromTaskId: string | undefined }
-  | { view: 'settings' }
+  | { view: 'settings'; page: 'main' | 'prompts' }
   | { view: 'project'; workspaceId: string | undefined }
   | { view: 'task'; taskId: string; runId: string | undefined; approvalId: string | undefined; workspaceId: string | undefined };
 
@@ -28,7 +28,7 @@ export function currentRoute(): Route {
   }
   if (parts[0] === 'new') return { view: 'new', fromTaskId: new URLSearchParams(query).get('from') ?? undefined };
   if (parts[0] === 'tasks') return { view: 'tasks', workspaceId: new URLSearchParams(query).get('ws') ?? undefined };
-  if (parts[0] === 'settings') return { view: 'settings' };
+  if (parts[0] === 'settings') return { view: 'settings', page: parts[1] === 'prompts' ? 'prompts' : 'main' };
   const q = new URLSearchParams(query);
   return { view: 'attention', workspaceId: q.get('ws') ?? undefined, filter: q.get('type') ?? undefined, focus: q.get('focus') ?? undefined };
 }
@@ -79,4 +79,9 @@ export function attentionLink(workspaceId?: string, filter?: string): string {
   if (filter) q.set('type', filter);
   const query = q.toString();
   return `#/attention${query ? `?${query}` : ''}`;
+}
+
+/** 设置的分页（AU-20）：常用设置、系统提示词。 */
+export function settingsLink(page: 'main' | 'prompts' = 'main'): string {
+  return page === 'prompts' ? '#/settings/prompts' : '#/settings';
 }

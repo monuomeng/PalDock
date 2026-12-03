@@ -9,6 +9,7 @@ import {
   type PairingRecord,
 } from './channels.js';
 import { CheckCommand, type AgentOverrideRecord, type AgentSettings, type AttentionItem, type MessageRecord, type TaskDetail, type TaskSummary, type WorkspaceRecord, type WorkspaceStats } from './records.js';
+import type { UserProfile } from './storage.js';
 import type { ConversationDetail, MainSessionRecord, SessionOverview } from './conversations.js';
 import type { RunLaunchRecord } from './run-launches.js';
 import type { MemberProfile, TaskMemberView } from './members.js';
@@ -19,6 +20,12 @@ import type { AutoDecisionRecord, RecoveryItem } from './plans.js';
 import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView, type ProjectSetupView, type SettingsPreview } from './project-settings.js';
 import { AgentModel, AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
 import type { ExternalClientRecord } from './external.js';
+
+/** 设置里「系统提示词」页（AU-20）：三段基础运行约定的原文（项目名和目录用占位），加使用者档案。 */
+export interface PromptSettingsView {
+  base: { coordinator: string; specialist: string; reviewer: string };
+  profile: UserProfile | null;
+}
 
 /** 单帧上限；超长帧直接断开，防止本机客户端撑爆内存。 */
 export const MAX_FRAME_BYTES = 1024 * 1024;
@@ -139,6 +146,10 @@ export const CommandArgs = {
   'workspace.list': z.object({}),
   /** 项目页的数字（AU-19）：每个项目几个任务、几个没结束、几个对话。 */
   'workspace.stats': z.object({}),
+  /** 设置里「系统提示词」页（AU-20）。 */
+  'prompts.get': z.object({}),
+  /** 存使用者档案；空白 = 恢复为空。 */
+  'profile.set': z.object({ body: z.string().max(20_000) }),
   /** 登记一个项目（git 仓库根目录），不建任务：对话页要先有项目才能和协调助手说话。 */
   'workspace.add': z.object({ rootPath: z.string().min(1).max(1000) }),
   /** 添加项目前先看一下文件夹（AU-16）：只读，不改任何东西。 */
@@ -313,6 +324,8 @@ export interface CommandResults {
   'maintenance.backup': { path: string };
   'workspace.list': WorkspaceRecord[];
   'workspace.stats': WorkspaceStats[];
+  'prompts.get': PromptSettingsView;
+  'profile.set': PromptSettingsView;
   'workspace.add': WorkspaceRecord;
   'workspace.inspect': ProjectSetupView;
   'workspace.initialize': WorkspaceRecord;

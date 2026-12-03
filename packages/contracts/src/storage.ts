@@ -562,6 +562,19 @@ export interface InboxPort {
   finish(queue: string, eventId: string, outcome: 'done' | 'rejected'): boolean;
 }
 
+/** 使用者档案（AU-20）：用户自己写的，拼在每个助手说明的末尾；全局一份。 */
+export interface UserProfile {
+  body: string;
+  updatedAt: string;
+}
+
+export interface UserProfileStorePort {
+  /** 没有档案时 null。 */
+  get(): UserProfile | null;
+  /** 存空白 = 恢复为空（删掉），返回 null。 */
+  set(body: string): UserProfile | null;
+}
+
 export interface StorePort {
   tasks: TaskStorePort;
   runs: RunStorePort;
@@ -616,6 +629,8 @@ export interface StorePort {
   usage: UsageStorePort;
   /** 外部渠道的回执卡片（AU-15）。 */
   receipts: ReceiptStorePort;
+  /** 使用者档案（AU-20）。 */
+  userProfile: UserProfileStorePort;
   /** 多个写入合成一个事务（内层用 SAVEPOINT）。 */
   transaction<T>(fn: () => T): T;
   interruptActiveWork(reason: string): RecoveryReport;

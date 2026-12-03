@@ -14,6 +14,7 @@ import type {
   RemoteApprovalLevel,
   WorkspaceRecord,
 } from '@paldock/contracts';
+import { settingsNav } from './prompts.js';
 import { bridge, call, type DesktopView, type LifecycleMode, type PetSettings } from '../api.js';
 import { field, h, scrollTable } from '../dom.js';
 import { EXECUTOR_LABEL, time } from '../format.js';
@@ -66,10 +67,10 @@ export async function settingsView(rerender: () => void): Promise<HTMLElement> {
     }
   };
 
-  return h(
+  const main = h(
     'section',
-    { 'aria-labelledby': 'settings-title' },
-    h('h2', { id: 'settings-title' }, '设置'),
+    { class: 'set-main set-classic', 'aria-labelledby': 'settings-title' },
+    h('h2', { id: 'settings-title' }, '常用设置'),
     error,
     desktop ? lifecycleSection(desktop, act) : null,
     desktop ? petSection(desktop, act) : null,
@@ -82,6 +83,7 @@ export async function settingsView(rerender: () => void): Promise<HTMLElement> {
     groupSection(groups, act),
     externalSection(externalClients, workspaces, sessions, externalConfig, act, rerender),
   );
+  return h('div', { class: 'att-page set-page' }, settingsNav('main'), main);
 }
 
 type Act = (run: () => Promise<unknown>) => () => Promise<void>;

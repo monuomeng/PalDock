@@ -858,6 +858,66 @@ check(
   JSON.stringify({ scoped, unscoped }),
 );
 
+// ---- AU-20 设置里的「系统提示词」页（稿 系统提示词 v1）----
+await page.setViewportSize({ width: 1440, height: 900 });
+await goShown('#/settings/prompts');
+const prompts = await page.evaluate(() => {
+  const reserved = [...document.querySelectorAll('[data-e2e="prompt-reserved"]')];
+  return {
+    nav: [...document.querySelectorAll('[data-e2e="settings-nav"]')].map((a) => `${a.textContent}${a.hasAttribute('aria-current') ? '*' : ''}`),
+    blocks: [...document.querySelectorAll('[data-e2e="prompt-block"], [data-e2e="prompt-reserved"]')].map((b) => b.querySelector('h3').textContent),
+    open: document.querySelectorAll('details[open]').length,
+    reservedControls: reserved.map((b) => b.querySelectorAll('button, input, select, textarea, a, details, [tabindex]').length),
+    reservedText: reserved.every((b) => b.textContent.includes('还不能用')),
+    size: document.querySelector('[data-e2e="prompts-size"]').textContent,
+    undo: document.querySelector('[data-e2e="prompts-undo"]').disabled,
+    save: document.querySelector('[data-e2e="prompts-save"]').disabled,
+    clear: document.querySelector('[data-e2e="profile-clear"]').disabled,
+    coordinator: window.paldock.__f['prompts.get'].base.coordinator,
+  };
+});
+check(
+  '系统提示词页：设置左边分页；5 块默认全部收起；桌宠、记忆、文件清单写「还不能用」且没有可点的东西；档案空时撤销、保存、恢复为空都不能点',
+  prompts.nav.join() === '常用设置,系统提示词*' && prompts.blocks.join() === '基础运行约定,使用者档案,桌宠,记忆使用约定,工作区文件清单' && prompts.open === 0 &&
+    prompts.reservedControls.every((n) => n === 0) && prompts.reservedText && prompts.size === `5 块 · 现在能用 2 块 · 协调助手拿到的最多，合起来大约 ${[...prompts.coordinator].length.toLocaleString('en-US')} 字` &&
+    prompts.undo && prompts.save && prompts.clear,
+  JSON.stringify({ ...prompts, coordinator: undefined }),
+);
+// 点开基础运行约定和协调助手：显示的是生成函数拼出的原文，一字不差
+await page.click('[data-e2e="prompt-toggle"][data-key="base"]');
+await page.click('[data-e2e="prompt-toggle"][data-key="base-coordinator"]');
+const baseText = await page.evaluate(() => ({ text: document.querySelector('[data-key="base-coordinator"] [data-e2e="prompt-text"]').textContent, want: window.paldock.__f['prompts.get'].base.coordinator }));
+check('系统提示词页：基础运行约定点开是协调助手的原文（和运行时生成的逐字相同）', baseText.text === baseText.want && baseText.want.includes('propose_plan'), baseText.text.split('\n')[0]);
+// 改档案：打字时光标不跳、撤销和保存亮起、写「改了，还没保存」；切走再回来草稿还在、展开的块还开着；撤销回到空
+await page.click('[data-e2e="prompt-toggle"][data-key="profile"]');
+await page.click('[data-e2e="profile-input"]');
+await page.keyboard.type('称呼：Willem');
+const typed = await page.evaluate(() => ({
+  focus: document.activeElement?.dataset.e2e,
+  undo: document.querySelector('[data-e2e="prompts-undo"]').disabled,
+  save: document.querySelector('[data-e2e="prompts-save"]').disabled,
+  dirty: document.querySelector('[data-e2e="profile-dirty"]').textContent,
+  size: document.querySelector('[data-e2e="profile-size"]').textContent,
+}));
+await goShown('#/tasks');
+await goShown('#/settings/prompts');
+const back = await page.evaluate(() => ({ value: document.querySelector('[data-e2e="profile-input"]').value, open: [...document.querySelectorAll('details[open]')].map((d) => d.dataset.key ?? d.closest('[data-key]')?.dataset.key) }));
+await page.click('[data-e2e="prompts-undo"]');
+const undone = await page.waitForFunction(() => document.querySelector('[data-e2e="profile-input"]')?.value === '' && document.querySelector('[data-e2e="prompts-save"]').disabled, null, { timeout: 3000 }).then(() => true, () => false);
+check(
+  '系统提示词页：改档案时光标不跳、撤销和保存亮起、写「改了，还没保存」；切走再回来草稿和展开的块都还在；撤销回到原来',
+  typed.focus === 'profile-input' && !typed.undo && !typed.save && typed.dirty === '改了，还没保存' && typed.size.startsWith('9 字 · 建议 2,000 字以内') &&
+    back.value === '称呼：Willem' && back.open.includes('profile') && back.open.includes('base') && undone,
+  JSON.stringify({ typed, back, undone }),
+);
+// 1100 宽：块的说明换到下一行，不横向滚动；常用设置还是原来那些
+await page.setViewportSize({ width: 1100, height: 800 });
+const promptsNarrow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth + (document.querySelector('.set-main').scrollWidth - document.querySelector('.set-main').clientWidth));
+await goShown('#/settings');
+const classic = await page.evaluate(() => ({ title: document.getElementById('settings-title')?.textContent, nav: document.querySelector('[data-e2e="settings-nav"][aria-current]')?.textContent, channels: [...document.querySelectorAll('.set-main h3')].some((x) => x.textContent === '外部渠道') }));
+await page.setViewportSize({ width: 1440, height: 900 });
+check('系统提示词页 1100 宽不横向滚动；常用设置在左边分页的第一项，原来的内容都在', promptsNarrow <= 0 && classic.title === '常用设置' && classic.nav === '常用设置' && classic.channels, JSON.stringify({ promptsNarrow, classic }));
+
 server.close();
 
 // ---- 长内容只排版看得见的部分 ----

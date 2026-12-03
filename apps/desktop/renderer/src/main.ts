@@ -5,7 +5,7 @@ import { appendLive, clearLive } from './live-output.js';
 import { focusText, shortTime } from './format.js';
 import { nextPaint, perf, perfOn } from './perf.js';
 import { captureAnchor, restoreAnchor, revealAndFlash } from './scroll-anchor.js';
-import { currentRoute, navigate, type Route } from './router.js';
+import { currentRoute, navigate, settingsLink, type Route } from './router.js';
 import { installSwitcher } from './switcher.js';
 import { attentionView } from './views/attention.js';
 import { countCards, grouped } from './views/attention-counts.js';
@@ -14,6 +14,7 @@ import { chatView } from './views/chat.js';
 import { newTaskView } from './views/new-task.js';
 import { projectView } from './views/project.js';
 import { settingsView } from './views/settings.js';
+import { promptsView } from './views/prompts.js';
 import { taskDetailView } from './views/task-detail.js';
 import { tasksView } from './views/tasks.js';
 
@@ -130,7 +131,7 @@ async function buildView(route: Route): Promise<BuiltView> {
     case 'new':
       return plain(newTaskView(route.fromTaskId));
     case 'settings':
-      return plain(settingsView(scheduleRender));
+      return plain(route.page === 'prompts' ? promptsView(scheduleRender) : settingsView(scheduleRender));
     case 'project':
       return plain(projectView(route.workspaceId, scheduleRender));
     case 'task': {
@@ -272,7 +273,8 @@ function isRelevant(event: PersistentEvent): boolean {
     );
   }
   if (event.type === 'message.created' && route.view !== 'task') return false;
-  if (route.view === 'settings') return isSettingsEvent(event);
+  // 系统提示词页不跟事件重绘：正在改的使用者档案不能被打断
+  if (route.view === 'settings') return route.page === 'main' && isSettingsEvent(event);
   if (route.view === 'project') return isSettingsEvent(event) || event.type === 'cleanup.changed' || event.type === 'project.settings_changed' || event.type === 'workspace.agent_override_changed' || event.type === 'agent.profile_changed' || event.type === 'workspace.mode_changed';
   if (route.view === 'auto') return event.type === 'auto.decided';
   if (route.view !== 'task') return LIST_EVENTS.has(event.type);
@@ -319,7 +321,7 @@ bridge().onEvent(onEvent);
 bridge().onEphemeral((event) => {
   if (perfOn) perf({ kind: 'event', type: event.type, at: performance.now() });
   if (event.type === 'run.output_delta') appendLive(event.runId, event.text);
-  else if (event.type === 'channel.status' && currentRoute().view === 'settings') scheduleRender();
+  else if (event.type === 'channel.status' && currentRoute().view === 'settings' && location.hash !== settingsLink('prompts')) scheduleRender();
 });
 void bridge().status().then((status) => status && showStatus(status));
 void renderRoute(currentRoute());

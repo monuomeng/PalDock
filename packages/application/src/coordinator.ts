@@ -744,7 +744,7 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
       // 代批席位的回合挂在那个任务的协调助手成员上（AU-04）
       const taskId = store.coordinator.wakeTask(wake.id);
       const member = taskId && store.tasks.getTask(taskId) ? { memberId: coordinatorMember(store, taskId) } : {};
-      return this.deps.supervisor.enqueue(session.subtaskId, { prompt: delegatePrompt(wake.summary), instructions: delegateInstructions(project), wake: wakeText(wake), ...member });
+      return this.deps.supervisor.enqueue(session.subtaskId, { prompt: delegatePrompt(wake.summary), instructions: delegateInstructions(project, store.userProfile.get()?.body), wake: wakeText(wake), ...member });
     }
     const latest = store.runs.latestRun(session.subtaskId);
     // 工作模式（2026-11-26 已定，项目级助手设置）：单人模式的主会话换一套说明和执行器；模式或执行器变了就新开会话
@@ -775,7 +775,7 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
       askSummary,
     });
     // 角色说明只在新开会话时给；续用时会话里已经有了
-    const instructions = mainInstructions(project, settings);
+    const instructions = mainInstructions(project, settings, store.userProfile.get()?.body);
     // 进度唤醒：这一轮的回复不进主对话，要告诉用户时它调 notify_user。
     // 要你决定的审批（2026-12-02 Willem 签收前核对）：问题卡片（suggest_decision，或 20 秒内没问时宿主自己问）就是给你看的那句话，
     // 这一轮的其余回复（「我会登记这次审批」之类）不再进主对话，同一件事不说两遍

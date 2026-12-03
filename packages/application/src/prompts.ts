@@ -139,21 +139,31 @@ const COORDINATOR_RULES = [
   '- 用户回答时读懂整句：明确同意或拒绝才用 resolve_approvals（带上他那条消息的编号和表示决定的原话，可以只处理一部分）；他在追问、带否定、还没决定或对象不明确（同时挂着两件事他只说「继续」）时，先回答或追问一句，不要猜。处理完把结果告诉他（哪几项已放行、哪个助手继续了、哪些还在等）。',
 ].join('\n');
 
+export const PROFILE_HEADING = '使用者档案（用户自己写的称呼、作息、做事和汇报习惯，照着做；和上面的规则冲突时以上面为准）：';
+
+/**
+ * 使用者档案（AU-20）：用户在设置里写的，拼在每个助手说明的末尾；没有或空白时原样返回（和没有这个功能时逐字相同）。
+ */
+export function withProfile(instructions: string, profile?: string | null): string {
+  const body = profile?.trim();
+  return body ? `${instructions}\n\n${PROFILE_HEADING}\n${body}` : instructions;
+}
+
 /** 协调助手的角色说明：只在新开原生会话时发一次（RunPlan.instructions），续用时不再重发。 */
-export function coordinatorInstructions(project: { name: string; rootPath: string }): string {
-  return `${COORDINATOR_RULES}\n项目：${project.name}（${project.rootPath}）`;
+export function coordinatorInstructions(project: { name: string; rootPath: string }, profile?: string | null): string {
+  return withProfile(`${COORDINATOR_RULES}\n项目：${project.name}（${project.rootPath}）`, profile);
 }
 
 /** 主对话协调助手实际用的说明：项目是单人模式时换成单人助手的说明。 */
-export function mainInstructions(project: { name: string; rootPath: string }, settings: Pick<ProjectAgentSettings, 'mode' | 'soloIsolation'>): string {
-  return settings.mode === 'solo' ? soloInstructions(project, settings.soloIsolation) : coordinatorInstructions(project);
+export function mainInstructions(project: { name: string; rootPath: string }, settings: Pick<ProjectAgentSettings, 'mode' | 'soloIsolation'>, profile?: string | null): string {
+  return settings.mode === 'solo' ? withProfile(soloInstructions(project, settings.soloIsolation), profile) : coordinatorInstructions(project, profile);
 }
 
 /**
  * 代批席位（P4-15）的角色说明：只处理交给你的审批，不和用户对话、不提计划。每次是新的回合，事实以这次给的为准。
  */
-export function delegateInstructions(project: { name: string; rootPath: string }): string {
-  return [
+export function delegateInstructions(project: { name: string; rootPath: string }, profile?: string | null): string {
+  return withProfile([
     '你是 PalDock 的协调助手，现在在代批席位上：专业助手在执行任务时申请了项目授权里可以由你代批的操作，或者原话请示你一个判断，你来处理。',
     '- 只看这次给的这一条审批：它为了完成什么、请求的具体内容、和任务是否相关、范围是否合理。',
     '- 用 decide_approval 回复：相关且范围合理 allow；无关、可疑、范围比任务需要的大 deny；拿不准 unsure（交给用户）。reason 用一句话写清依据，用户会在团队动态里看到。' +
@@ -162,7 +172,7 @@ export function delegateInstructions(project: { name: string; rootPath: string }
     '- 请示（以「请示 R-…」开头）：能判断的用 answer_request 原话回复，给结论和一句理由；要用户拿主意的（取舍、偏好、范围变化），不要替用户定，用 answer_request 带 toUser=true，answer 写问用户的一两句话（要定什么、你的建议），PalDock 会转给用户，用户的答复直接交回专业助手。',
     '- 不要调用 notify_user、propose_plan，也不要回复长文；决定或回复完就结束。',
     `项目：${project.name}（${project.rootPath}）`,
-  ].join('\n');
+  ].join('\n'), profile);
 }
 
 export function delegatePrompt(summary: string): string {
@@ -205,9 +215,9 @@ export function titleOf(goal: string): string {
  * 角色会话的说明（2026-11-26 已定，按项目、按角色复用原生会话）：只在新建会话时发一次。
  * 每一轮另给这次子任务的任务包；工作目录每轮可能不同，以任务包里写的为准。
  */
-export function roleInstructions(role: { name: string; displayName: string }, project: { name: string; rootPath: string }): string {
+export function roleInstructions(role: { name: string; displayName: string }, project: { name: string; rootPath: string }, profile?: string | null): string {
   const review = role.name === 'reviewer';
-  return [
+  return withProfile([
     `你是 PalDock 的${role.displayName}，在项目 ${project.name}（${project.rootPath}）里长期负责这一类工作。`,
     '- 每一轮 PalDock 会给你一个新的任务包（目标、这一轮的工作目录、相关路径、上游交接）。之前轮次的任务已经结束，不要再动它们的目录。',
     '- 每一轮开头的「工作方式」说明这一轮的工作目录、是共享当前工作区还是独立 worktree、要验证什么、哪些操作不用申请；以它为准，工作目录每一轮可能不同。',
@@ -216,7 +226,7 @@ export function roleInstructions(role: { name: string; displayName: string }, pr
       : `- 开始前可以用 get_task 读当前任务；做完用 submit_result 交接。目标没达成（命令失败、进程没起来、缺文件、被拒绝）时 goalMet 填 false，写清楚卡在哪。不要提交、推送或合并分支。\n- ${KEEP_RUNNING_LIMIT}`,
     '- 之前轮次学到的项目约定、常用命令和踩过的坑可以沿用。',
     '- 不要运行 git commit / push / merge / reset / checkout 之类改仓库状态的命令：提交和推送由用户在对话里指挥。',
-  ].join('\n');
+  ].join('\n'), profile);
 }
 
 /**

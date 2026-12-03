@@ -823,7 +823,7 @@ export class RunSupervisor {
       return [
         {
           prompt: roleTurnPrompt({ worktree: live.worktree!, packet: plan.prompt, inheritedSummary: handoff, writeSummary: live.lease!.summaryTurn, ...(brief ? { brief } : {}) }),
-          ...(fresh ? { instructions: roleInstructions({ name: live.role, displayName }, project) } : { resumeThreadId: live.lease!.session.nativeThreadId! }),
+          ...(fresh ? { instructions: roleInstructions({ name: live.role, displayName }, project, store.userProfile.get()?.body) } : { resumeThreadId: live.lease!.session.nativeThreadId! }),
         },
         { task: plan.prompt, brief, handoff, resumed: !fresh, wake: plan.wake },
       ];

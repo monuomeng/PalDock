@@ -31,3 +31,4 @@ export * from './plan-confirm-intent.js';
 export * from './claim-check.js';
 export * from './receipt-input.js';
 export * from './usage-report.js';
+export * from './prompt-settings.js';
