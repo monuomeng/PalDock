@@ -315,6 +315,8 @@ export interface TaskSummary {
   /** 交给你、在等你的节点（AU-00）：未达成的几个、卡住的几个。 */
   waitingUnmet: number;
   waitingStuck: number;
+  /** 谁在做（AU-02 任务列表行）：还没结束的步骤里最近动过的那个助手的名字；都结束了为空。 */
+  activeAgent: string | null;
 }
 
 export interface RunDetail {

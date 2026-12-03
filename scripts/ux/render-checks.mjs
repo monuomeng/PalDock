@@ -138,7 +138,7 @@ check('选过模型之后再打开，下拉里仍能看到全部模型', chosen 
 await page.selectOption(modelPick, '\u0000custom');
 check('选「手填其他…」换出输入框', await page.isVisible('input[aria-label="开发助手的模型（手填）"]'));
 
-// 外壳（AU-02 方向 C，v2.1 稿）：免打扰在图标栏最下面，点一下结束；任务列表能收起，收起后中间变宽，重新打开还记得
+// 外壳（AU-02 方向 C，v2.1 稿）：免打扰在图标栏最下面，点开先看说明、里面才结束；没有页头，连接状态是栏底小圆点；任务列表能收起
 await go('#/tasks');
 await page.waitForSelector('[data-e2e="task-row"]');
 const focusBox = await page.evaluate(() => {
@@ -147,17 +147,36 @@ const focusBox = await page.evaluate(() => {
   return { inRail: !!el.closest('.rail'), shown: !el.hidden && r.height > 0, belowNav: r.top >= document.querySelector('.rail nav').getBoundingClientRect().bottom - 1, title: el.title };
 });
 check('免打扰在图标栏最下面，悬停能看到完整说明', focusBox.inRail && focusBox.shown && focusBox.belowNav && focusBox.title.includes('免打扰到'), JSON.stringify(focusBox));
-const ended = await page.evaluate(async () => {
+const focusFlow = await page.evaluate(async () => {
   const bridge = window.paldock;
   const original = bridge.request;
-  let called = false;
-  bridge.request = (name, args) => ((called ||= name === 'focus.end'), original(name, args));
+  const calls = [];
+  bridge.request = (name, args) => (calls.push(name), original(name, args));
+  const pop = document.getElementById('focus-pop');
   document.getElementById('focus-state').click();
+  await new Promise((r) => setTimeout(r, 50));
+  const opened = { shown: pop.matches(':popover-open'), focused: document.activeElement?.id, detail: pop.textContent, endedOnOpen: calls.includes('focus.end') };
+  document.getElementById('focus-end').click();
   await new Promise((r) => setTimeout(r, 100));
   bridge.request = original;
-  return called;
+  // 服务那边结束了：图标栏的免打扰收起，读屏播报一句
+  bridge.__f['focus.get'] = { ...bridge.__f['focus.get'], active: false, until: null };
+  window.__previewEvent({ type: 'focus.changed', aggregateId: 'focus', payload: { active: false, until: null } });
+  await new Promise((r) => setTimeout(r, 100));
+  return { ...opened, ended: calls.includes('focus.end'), live: document.getElementById('focus-live').textContent, liveRole: document.getElementById('focus-live').getAttribute('aria-live'), gone: document.getElementById('focus-state').hidden && !pop.matches(':popover-open') };
 });
-check('点图标栏的免打扰：结束免打扰', ended);
+check(
+  '点免打扰先弹出说明（不直接结束），点里面的「结束免打扰」才结束，结束时读屏播报',
+  focusFlow.shown && focusFlow.focused === 'focus-end' && focusFlow.detail.includes('除外') && !focusFlow.endedOnOpen && focusFlow.ended && focusFlow.live === '免打扰已结束' && focusFlow.liveRole === 'polite' && focusFlow.gone,
+  JSON.stringify(focusFlow),
+);
+const chrome = await page.evaluate(() => {
+  const bar = document.querySelector('.statusbar');
+  const warn = document.getElementById('executor-warning');
+  return { warn: !warn.hidden, barHeight: Math.round(bar.getBoundingClientRect().height), connText: getComputedStyle(document.getElementById('connection')).display, dot: document.getElementById('connection-dot').className };
+});
+// 预览数据里有一条「执行器断线」：顶上只出这一条细横幅，「已连接」不占地方，连接状态看栏底小圆点
+check('没有页头：连上了只在栏底亮绿点；执行器断线时顶上才出一条细横幅', chrome.warn && chrome.barHeight > 0 && chrome.barHeight <= 30 && chrome.connText === 'none' && chrome.dot.includes('ok'), JSON.stringify(chrome));
 await go('#/task/task1');
 await page.waitForSelector('[data-e2e="list-collapse"]');
 const mainWidth = () => page.$eval('.split-main', (el) => Math.round(el.getBoundingClientRect().width));
@@ -165,7 +184,9 @@ const wide = await mainWidth();
 await page.click('[data-e2e="list-collapse"]');
 await page.waitForSelector('[data-e2e="list-expand"]');
 const wider = await mainWidth();
-const dots = await page.$$eval('.split.collapsed .mini-task', (els) => els.map((a) => ({ label: a.title, current: a.hasAttribute('aria-current') })));
+const dots = await page.$$eval('.split.collapsed .mini-task', (els) => els.map((a) => ({ label: a.title, current: a.hasAttribute('aria-current'), waiting: a.classList.contains('waiting') })));
+const firstOther = dots.findIndex((d) => !d.waiting);
+check('收起后展开按钮下只放任务数，等你的点排最前', (await page.$eval('.mini-count', (el) => el.textContent)) === String(dots.length) && !dots.slice(firstOther).some((d) => d.waiting), JSON.stringify(dots.map((d) => d.waiting)));
 check('任务列表收起：中间变宽，每个任务留一个状态点，当前任务标出来', wider - wide > 200 && dots.length > 0 && dots.filter((d) => d.current).length === 1 && dots.every((d) => d.label), JSON.stringify({ wide, wider, dots: dots.length }));
 await page.reload();
 await page.waitForSelector('.split-main');
@@ -173,6 +194,35 @@ check('收起后重新打开窗口还是收起的', await page.isVisible('[data-
 await page.click('[data-e2e="list-expand"]');
 await page.waitForSelector('[data-e2e="list-collapse"]');
 check('展开后回到原来的宽度', (await mainWidth()) === wide);
+
+// 任务列表行（v2.1 稿）：长标题最多两行，状态另起一行，下面一行时间和谁在做；200 个任务收起后窄栏自己滚动
+const savedList = await page.evaluate(() => {
+  const f = window.paldock.__f;
+  const saved = f['task.list'];
+  const base = saved[0];
+  const long = '让 tools/tree.cjs 在项目根目录一直运行，并把打印出来的目录树截图发给我（Windows 上验证，进程要在任务结束后还活着）';
+  f['task.list'] = Array.from({ length: 200 }, (_, i) => ({ ...base, task: { ...base.task, id: `long${i}`, title: `${long} 第 ${i} 个` }, activeAgent: '开发助手', waitingUnmet: i % 7 === 0 ? 1 : 0, waitingStuck: 0 }));
+  location.hash = '#/task/long3';
+  return saved;
+});
+await page.waitForSelector('[data-task-id="long199"]');
+const rowShape = await page.$eval('[data-task-id="long1"]', (a) => {
+  const [name, pill, preview] = a.children;
+  const box = (el) => el.getBoundingClientRect();
+  const line = parseFloat(getComputedStyle(name).lineHeight);
+  return { lines: Math.round(box(name).height / line), pillBelow: box(pill).top >= box(name).bottom - 1, metaBelow: box(preview).top >= box(pill).bottom - 1, meta: preview.textContent };
+});
+check('任务行：长标题最多两行，状态另起一行，下面一行时间和谁在做', rowShape.lines === 2 && rowShape.pillBelow && rowShape.metaBelow && rowShape.meta.includes('开发助手'), JSON.stringify(rowShape));
+await page.click('[data-e2e="list-collapse"]');
+await page.waitForSelector('[data-e2e="list-expand"]');
+const railScroll = await page.$eval('.mini-dots', (el) => {
+  const before = el.scrollTop;
+  el.scrollTop = 400;
+  return { scrolls: el.scrollHeight > el.clientHeight, moved: el.scrollTop > before, count: el.children.length, toggleShown: document.querySelector('[data-e2e="list-expand"]').getBoundingClientRect().top >= 0 };
+});
+check('200 个任务时收起的窄栏自己滚动，展开按钮一直在', railScroll.scrolls && railScroll.moved && railScroll.count === 200 && railScroll.toggleShown, JSON.stringify(railScroll));
+await page.click('[data-e2e="list-expand"]');
+await page.evaluate((saved) => (window.paldock.__f['task.list'] = saved), savedList);
 
 
 // 等待时看得见状态（AU-15）：「处理中」那一行写和渠道回执同一句，按秒走；没有回执输入时照旧写「正在回复」

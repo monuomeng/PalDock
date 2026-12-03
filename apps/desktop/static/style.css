@@ -81,13 +81,19 @@ body { font: 14px/1.6 var(--font); margin: 0; color: var(--fg); background: var(
 .rail-focus:hover:not(:disabled) { background: var(--rail-hover); }
 .rail-focus[hidden] { display: none; }
 .rail-focus svg { width: 20px; height: 20px; margin-bottom: 2px; }
+/* 点免打扰先弹出说明（浏览器自带的 popover：点别处、按 Esc 收起），里面才是「结束免打扰」，免得误点就把例外规则丢了 */
+.focus-pop { position: fixed; inset: auto auto 40px 86px; margin: 0; width: 260px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--raised-bg); color: var(--fg); box-shadow: var(--raised-shadow), 0 8px 24px rgb(0 0 0 / 0.18); font-size: 13px; line-height: 1.6; }
+.focus-pop p { margin: 0 0 10px; }
+.rail-conn { width: 8px; height: 8px; border-radius: 50%; margin-top: 10px; background: var(--danger); }
+.rail-conn.ok { background: var(--ok); }
 
 /* 页面区：状态条 + 内容 */
 .page { min-width: 0; height: 100vh; display: flex; flex-direction: column; }
-.statusbar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 6px 24px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); background: var(--bg); }
+/* 没有页头（v2.1 稿）：连接状态是图标栏底的小圆点；只有出问题时顶上才出一条细横幅（服务没连上、有执行器断线） */
+.statusbar { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; padding: 3px 16px; font-size: 12px; background: var(--warn-bg); color: var(--warn-fg); }
 .statusbar:has(#connection.ok):has(#executor-warning[hidden]) { display: none; }
-#connection { margin: 0; }
-#connection.ok::before { content: "● "; color: var(--ok); }
+.statusbar p { margin: 0; }
+#connection.ok { display: none; }
 #connection.down { color: var(--danger); font-weight: 600; }
 /* 内容区随窗口铺满（2026-11-30：最大化后右侧留白、滚动条停在内容中间），滚动条贴窗口右边；过宽的表单控件在下面单独限宽 */
 main { padding: 20px 28px 48px; width: 100%; background: var(--bg); flex: 1 1 auto; min-height: 0; overflow-y: auto; }
@@ -173,7 +179,12 @@ code { font: 0.92em/1.4 var(--mono); padding: 0 4px; border: 1px solid var(--bor
 .session-group > .group-name { font-size: 12px; color: var(--muted); font-weight: 500; padding: 0 8px 2px; }
 .session-link { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding: 8px 10px; border-radius: var(--radius); color: var(--fg); text-decoration: none; }
 .session-link:hover { background: var(--panel); }
-:is(.session-link, .mini-task)[aria-current] { background: var(--raised-bg); box-shadow: var(--raised-shadow); }
+/* 任务列表的一行（v2.1 稿）：标题最多两行，状态另起一行，下面时间和谁在做 */
+.task-link { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 8px 10px; border-radius: var(--radius); color: var(--fg); text-decoration: none; }
+.task-link:hover { background: var(--panel); }
+.task-link .name { font-weight: 500; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.45; }
+.task-link .preview { align-self: stretch; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(.session-link, .task-link, .mini-task)[aria-current] { background: var(--raised-bg); box-shadow: var(--raised-shadow); }
 .session-link .name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-link .preview { grid-column: 1 / -1; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-link .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--accent); align-self: center; }
@@ -278,9 +289,10 @@ dialog.switcher ul { list-style: none; margin: 0; padding: 8px; max-height: 50vh
 .split-list .list-foot { margin-top: auto; padding-top: 12px; }
 .split-list .section-head { flex-wrap: nowrap; }
 .split-list .list-new { margin-left: auto; min-height: 30px; padding: 2px 12px; font-size: 13px; }
-/* 收起后的窄栏：展开按钮、竖排的任务数、每个任务一个状态点 */
+/* 收起后的窄栏：展开按钮、下面的任务数、每个任务一个状态点（这一列自己滚动） */
 .split.collapsed > .split-list { padding: 14px 0; align-items: center; gap: 10px; }
-.mini-label { writing-mode: vertical-rl; color: var(--muted); font-size: 12px; letter-spacing: 0.1em; }
+.mini-count { color: var(--muted); font-size: 12px; font-weight: 600; }
+.mini-dots { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 2px 0; }
 .mini-task { width: 30px; height: 30px; border-radius: var(--radius-sm); display: grid; place-items: center; color: var(--muted); flex: none; }
 .mini-task .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .mini-task.waiting { color: var(--warn-fg); }

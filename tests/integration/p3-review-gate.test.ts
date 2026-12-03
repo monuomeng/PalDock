@@ -408,7 +408,7 @@ describe('AU-00：完成判定', () => {
     expect(node(taskId, 'dev').statusReason).toBe(GOAL_MISSING);
     expect(runCount('审阅:实现')).toBe(0);
     // 任务列表看得出在等你：卡住 1 个
-    expect(store.tasks.listTasks(10).find((t) => t.task.id === taskId)).toMatchObject({ waitingUnmet: 0, waitingStuck: 1 });
+    expect(store.tasks.listTasks(10).find((t) => t.task.id === taskId)).toMatchObject({ waitingUnmet: 0, waitingStuck: 1, activeAgent: '开发助手' });
     expect(tasks.getTask(taskId).task.status).not.toBe('succeeded');
   });
 
@@ -462,7 +462,7 @@ describe('AU-00：完成判定', () => {
     submitReview(runtime.latest('审阅:写文档'), 'accept');
     runtime.latest('审阅:写文档').succeed();
     await until(() => store.tasks.getTask(taskId)!.status, (s) => s === 'succeeded', '任务结束');
-    expect(store.tasks.listTasks(10).find((t) => t.task.id === taskId)).toMatchObject({ unmetClosed: 1, waitingUnmet: 0, waitingStuck: 0 });
+    expect(store.tasks.listTasks(10).find((t) => t.task.id === taskId)).toMatchObject({ unmetClosed: 1, waitingUnmet: 0, waitingStuck: 0, activeAgent: null });
   });
 
   it('放弃未达成的节点：按失败处理，下游阻塞，任务不算完成；检查没过的节点是「卡住」，你让它重做后结局清空', async () => {

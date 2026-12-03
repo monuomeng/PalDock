@@ -38,29 +38,45 @@ function statusText(status: HostStatus): string {
   }
 }
 
-/** 页头常驻的连接状态，用 aria-live 播报。 */
+/** 连接状态：图标栏底的小圆点（悬停看原因）；没连上时顶上的细横幅写原因，用 aria-live 播报。 */
 function showStatus(status: HostStatus): void {
   connected = status.state === 'connected';
   const banner = $('connection');
   banner.textContent = statusText(status);
   banner.className = connected ? 'ok' : 'down';
   banner.dataset.state = status.state;
+  const dot = $('connection-dot');
+  dot.className = connected ? 'rail-conn ok' : 'rail-conn';
+  dot.title = banner.textContent;
   if (connected) {
     scheduleRender();
     void updateFocus();
   }
 }
 
-/** 图标栏最下面的免打扰（P4-09，AU-02 从页头挪来）：写到几点，点一下结束；完整说明（例外、静音）在悬停提示和读屏文字里。 */
+/** 上一次看到的免打扰开没开：变了才播报（刚打开窗口时不播）。 */
+let focusWasActive: boolean | undefined;
+
+/**
+ * 图标栏最下面的免打扰（P4-09，AU-02 从页头挪来）：按钮上写到几点；点开（popover）是完整说明和「结束免打扰」，误点不会直接结束。
+ * 开始、结束都在读屏的状态区播报一句。
+ */
 async function updateFocus(): Promise<void> {
   const view = await call('focus.get', {}).catch(() => undefined);
+  const active = view?.active === true;
+  // 取不到（服务断了）时和以前一样先收起，不留着旧的「到几点」
+  if (view && focusWasActive !== undefined && focusWasActive !== active) $('focus-live').textContent = active ? `已开始${focusText(view)}` : '免打扰已结束';
+  if (view) focusWasActive = active;
   const el = $('focus-state');
-  el.hidden = !view?.active;
-  if (!view?.active) return;
+  el.hidden = !active;
+  if (!view || !active) return $('focus-pop').hidePopover();
+  const text = focusText(view);
   el.querySelector('.focus-until')!.textContent = view.until ? `到 ${shortTime(view.until)}` : '';
-  el.title = `${focusText(view)}。点一下结束免打扰`;
+  el.title = `${text}。点开看说明`;
   el.setAttribute('aria-label', el.title);
+  $('focus-pop').querySelector('.focus-detail')!.textContent = `${text}。期间普通进展只留在对话和任务群里；结束后照常提醒你。`;
 }
+
 
 async function updateAttentionCount(): Promise<void> {
   const items = await call('attention.list', {}).catch(() => undefined);
@@ -291,7 +307,10 @@ bridge().onNavigate((hash) => {
   // 地址没变也重新渲染（桌宠里再点同一行「回复这个问题」也能再进入回复状态）
   if (typeof hash === 'string' && hash.startsWith('#/')) navigate(hash);
 });
-$('focus-state').addEventListener('click', () => void call('focus.end', {}).then(updateFocus).catch(() => {}));
+$('focus-pop').addEventListener('toggle', (event) => {
+  if ((event as ToggleEvent).newState === 'open') $('focus-end').focus();
+});
+$('focus-end').addEventListener('click', () => void call('focus.end', {}).then(updateFocus).catch(() => {}));
 bridge().onEvent(onEvent);
 bridge().onEphemeral((event) => {
   if (perfOn) perf({ kind: 'event', type: event.type, at: performance.now() });

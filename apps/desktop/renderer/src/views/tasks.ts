@@ -100,9 +100,11 @@ function taskList(tasks: TaskSummary[], selectedId: string | undefined): HTMLEle
   );
 }
 
-/** 收起后的窄栏：展开按钮、任务数，每个任务一个状态点（悬停看标题，点了进任务）。 */
+/** 收起后的窄栏：展开按钮、下面只放任务数；每个任务一个状态点（等你的排最前，悬停看标题，点了进任务），任务多时这一栏自己滚动。 */
 function collapsedList(tasks: TaskSummary[], selectedId: string | undefined): HTMLElement {
-  const dots = tasks.map((t) =>
+  const waiting = (t: TaskSummary) => groupOf(t) === 'waiting';
+  const waitingFirst = [...tasks.filter(waiting), ...tasks.filter((t) => !waiting(t))];
+  const dots = waitingFirst.map((t) =>
     h(
       'a',
       { class: `mini-task ${groupOf(t)}`, href: taskLink(t.task.id), title: t.task.title, 'aria-current': t.task.id === selectedId ? 'page' : undefined },
@@ -113,22 +115,28 @@ function collapsedList(tasks: TaskSummary[], selectedId: string | undefined): HT
     'nav',
     { class: 'split-list', 'aria-label': '任务列表（已收起）' },
     collapseToggle(false, tasks, selectedId),
-    h('span', { class: 'mini-label' }, `任务 ${tasks.length}`),
-    ...dots,
+    h('span', { class: 'mini-count', title: `${tasks.length} 个任务` }, String(tasks.length)),
+    h('div', { class: 'mini-dots' }, ...dots),
   );
 }
 
+/** 等你的写「谁等你」，进行中的写「谁在做」，结束的不写人。 */
+const WHO_VERB: Record<Exclude<Filter, 'all'>, string> = { waiting: '等你', active: '在做', done: '' };
+
+/** 一行（v2.1 稿）：标题最多两行；状态标签另起一行；下面一行时间和谁在做。 */
 function taskRow(summary: TaskSummary, current: boolean): HTMLElement {
-  const { task, subtaskStatus, latestRunStatus, lastActivityAt, unmetClosed, waitingUnmet, waitingStuck } = summary;
+  const { task, subtaskStatus, latestRunStatus, lastActivityAt, unmetClosed, waitingUnmet, waitingStuck, activeAgent } = summary;
+  const group = groupOf(summary);
   // 有「未达成、已由你关闭」的节点：中性色，不是绿色的已完成，也不再要你处理（AU-00）
-  const closed = groupOf(summary) === 'done' && subtaskStatus === 'succeeded' && unmetClosed > 0;
-  const pill = closed ? 'pill' : PILL[groupOf(summary)];
+  const closed = group === 'done' && subtaskStatus === 'succeeded' && unmetClosed > 0;
+  const who = activeAgent && WHO_VERB[group] ? `${activeAgent}${WHO_VERB[group]}` : latestRunStatus ? `最近执行${RUN_LABEL[latestRunStatus]}` : '';
+  const meta = [shortTime(lastActivityAt), who, task.originConversationId ? '外部渠道发起' : ''].filter(Boolean).join(' · ');
   return h(
     'a',
-    { class: 'session-link', href: taskLink(task.id), 'aria-current': current ? 'page' : undefined, 'data-e2e': 'task-row', 'data-task-id': task.id },
+    { class: 'task-link', href: taskLink(task.id), 'aria-current': current ? 'page' : undefined, 'data-e2e': 'task-row', 'data-task-id': task.id },
     h('span', { class: 'name' }, task.title),
-    h('span', { class: pill, 'data-e2e': 'task-row-status' }, taskLabel(subtaskStatus, unmetClosed, { unmet: waitingUnmet, stuck: waitingStuck })),
-    h('span', { class: 'preview' }, `${shortTime(lastActivityAt)}${latestRunStatus ? ` · 最近执行${RUN_LABEL[latestRunStatus]}` : ''}${task.originConversationId ? ' · 外部渠道发起' : ''}`),
+    h('span', { class: closed ? 'pill' : PILL[group], 'data-e2e': 'task-row-status' }, taskLabel(subtaskStatus, unmetClosed, { unmet: waitingUnmet, stuck: waitingStuck })),
+    h('span', { class: 'preview' }, meta),
   );
 }
 
