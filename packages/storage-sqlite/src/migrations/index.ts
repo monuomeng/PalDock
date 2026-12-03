@@ -51,6 +51,7 @@ import { messageTaskSchema } from './046-message-task.js';
 import { wakeByMessageSchema } from './047-wake-by-message.js';
 import { taskFromConversationSchema } from './048-task-from-conversation.js';
 import { userProfileSchema } from './049-user-profile.js';
+import { freshSessionSchema } from './050-fresh-session.js';
 
 export interface Migration {
   version: number;
@@ -109,6 +110,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 47, name: 'wake-by-message', sql: wakeByMessageSchema },
   { version: 48, name: 'task-from-conversation', sql: taskFromConversationSchema },
   { version: 49, name: 'user-profile', sql: userProfileSchema },
+  { version: 50, name: 'fresh-session', sql: freshSessionSchema },
 ];
 
 export interface MigrateResult {

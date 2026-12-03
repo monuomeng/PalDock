@@ -27,6 +27,15 @@ export interface PromptSettingsView {
   profile: UserProfile | null;
 }
 
+/**
+ * 「现在就让助手换新会话」会换哪些（AU-20）：按项目，开过会话的对话数和专业助手（busy = 正在跑一轮，跑完再换）。
+ * sessions：一共几个会话（对话数 + 专业助手数；同一角色多个执行器算一个）。
+ */
+export interface RefreshPlan {
+  projects: { workspaceId: string; name: string; conversations: number; roles: { role: string; busy: boolean }[] }[];
+  sessions: number;
+}
+
 /** 单帧上限；超长帧直接断开，防止本机客户端撑爆内存。 */
 export const MAX_FRAME_BYTES = 1024 * 1024;
 
@@ -150,6 +159,9 @@ export const CommandArgs = {
   'prompts.get': z.object({}),
   /** 存使用者档案；空白 = 恢复为空。 */
   'profile.set': z.object({ body: z.string().max(20_000) }),
+  /** 换新会话前列出会换哪些；确认后 sessions.refresh 记下。 */
+  'sessions.refreshPlan': z.object({}),
+  'sessions.refresh': z.object({}),
   /** 登记一个项目（git 仓库根目录），不建任务：对话页要先有项目才能和协调助手说话。 */
   'workspace.add': z.object({ rootPath: z.string().min(1).max(1000) }),
   /** 添加项目前先看一下文件夹（AU-16）：只读，不改任何东西。 */
@@ -326,6 +338,8 @@ export interface CommandResults {
   'workspace.stats': WorkspaceStats[];
   'prompts.get': PromptSettingsView;
   'profile.set': PromptSettingsView;
+  'sessions.refreshPlan': RefreshPlan;
+  'sessions.refresh': RefreshPlan;
   'workspace.add': WorkspaceRecord;
   'workspace.inspect': ProjectSetupView;
   'workspace.initialize': WorkspaceRecord;

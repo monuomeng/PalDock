@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ChannelNotifier, claimMismatch, CoordinatorService, McpGateway, PlanService, RunSupervisor, TaskGraphScheduler } from '@paldock/application';
+import { ChannelNotifier, claimMismatch, CoordinatorService, McpGateway, PlanService, RunSupervisor, TaskGraphScheduler, refreshPlan, requestRefresh } from '@paldock/application';
 import type { Card, ChannelAddress, MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
 import { P2_DEFAULTS } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -175,6 +175,36 @@ describe('协调助手主会话', () => {
     const first = await nthRun(1);
     expect(first.request.instructions).toContain('你只读');
     expect(first.request.instructions).toMatch(/\n\n使用者档案（[^\n]*\n称呼：Willem$/);
+  });
+
+  it('现在就让助手换新会话（AU-20）：正在跑的一轮不打断；下次唤醒开新会话（带摘要和最近消息、新档案），之后照常续用', async () => {
+    await setup();
+    expect(refreshPlan(store)).toEqual({ projects: [], sessions: 0 });
+    say('第一句');
+    const first = await nthRun(1);
+    first.reply('好的');
+    await waitIdle();
+    say('第二句');
+    const second = await nthRun(2);
+    expect(second.request.resumeThreadId).toBe(`thr_${first.request.runId}`);
+    // 第二轮正在跑时点换新会话：这一轮照常跑完
+    store.userProfile.set('称呼：Willem');
+    expect(requestRefresh(store)).toMatchObject({ projects: [{ conversations: 1, roles: [] }], sessions: 1 });
+    second.reply('收到');
+    await waitIdle();
+    expect(wakes().map((w) => w.status)).toEqual(['done', 'done']);
+    say('第三句');
+    const third = await nthRun(3);
+    expect(third.request.resumeThreadId).toBeUndefined();
+    expect(third.request.instructions).toMatch(/称呼：Willem$/);
+    expect(third.request.prompt).toContain('最近的对话');
+    third.reply('好');
+    await waitIdle();
+    say('第四句');
+    const fourth = await nthRun(4);
+    expect(fourth.request.resumeThreadId).toBe(`thr_${third.request.runId}`);
+    fourth.reply('嗯');
+    await waitIdle();
   });
 
   it('你的消息唤醒协调助手；它经 MCP 提计划、回复存成消息；下一次沿用同一个原生会话', async () => {

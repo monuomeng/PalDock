@@ -24,6 +24,18 @@ const MAIN_SESSION = `ss.id AS sessionId, t.id AS taskId, s.id AS subtaskId, t.w
   ss.pinned_at AS pinnedAt, ss.archived_at AS archivedAt, ss.title_source AS titleSource`;
 
 const SQL = {
+  // 对话任务走部分索引 tasks_conversations，Run 走 runs_by_subtask
+  startedChats: `
+    SELECT ss.id AS sessionId, t.workspace_id AS workspaceId
+      FROM tasks t
+      JOIN subtasks s ON s.task_id = t.id
+      JOIN sessions ss ON ss.subtask_id = s.id
+     WHERE t.kind = 'conversation' AND ss.lane = 'chat' AND ss.deleted_at IS NULL
+       AND EXISTS (SELECT 1 FROM runs r WHERE r.subtask_id = s.id AND r.native_thread_id IS NOT NULL)
+     ORDER BY t.workspace_id, t.created_at`,
+  requestFresh: `UPDATE sessions SET fresh_requested = 1 WHERE id = ? AND kind = 'main'`,
+  freshRequested: `SELECT fresh_requested AS v FROM sessions WHERE id = ?`,
+  clearFresh: `UPDATE sessions SET fresh_requested = 0 WHERE id = ? AND fresh_requested = 1`,
   insertTask: `
     INSERT INTO tasks (id, workspace_id, title, goal, status, kind, created_at, updated_at)
     VALUES (?1, ?2, ?3, '与协调助手的对话', 'draft', 'conversation', ?4, ?4)`,
@@ -191,6 +203,22 @@ export class CoordinatorRepository implements CoordinatorStorePort {
 
   getMainSession(sessionId: string): MainSessionRecord | undefined {
     return this.db.get<MainSessionRecord>(SQL.mainSession, sessionId);
+  }
+
+  startedChatSessions(): { sessionId: string; workspaceId: string }[] {
+    return this.db.all(SQL.startedChats);
+  }
+
+  requestFresh(sessionIds: readonly string[]): void {
+    this.db.transaction(() => sessionIds.forEach((id) => this.db.run(SQL.requestFresh, id)));
+  }
+
+  freshRequested(sessionId: string): boolean {
+    return this.db.get<{ v: number }>(SQL.freshRequested, sessionId)?.v === 1;
+  }
+
+  clearFresh(sessionId: string): void {
+    this.db.run(SQL.clearFresh, sessionId);
   }
 
   sessionDeleted(sessionId: string): boolean {

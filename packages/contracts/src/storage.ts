@@ -266,6 +266,12 @@ export interface CoordinatorStorePort {
   /** 任务是哪个对话提出的（迁移 048）；新建任务页直接建的、对话删了的没有。 */
   originSession(taskId: string): MainSessionRecord | undefined;
   getMainSession(sessionId: string): MainSessionRecord | undefined;
+  /** 开过原生会话的对话（AU-20 换新会话的范围）：没删、不是代批席位、跑过带原生会话的 Run。 */
+  startedChatSessions(): { sessionId: string; workspaceId: string }[];
+  /** 记下「下次唤醒开新会话」（迁移 050）。 */
+  requestFresh(sessionIds: readonly string[]): void;
+  freshRequested(sessionId: string): boolean;
+  clearFresh(sessionId: string): void;
   /** 这个会话被删掉了吗（AU-05：Run 所在的对话删了，资料写「随对话删除」）。 */
   sessionDeleted(sessionId: string): boolean;
   /** 项目的代批席位（P4-15）：需要判断的审批在这里开独立的协调回合；没有就建一个。不在 mainSessions 里。 */

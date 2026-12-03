@@ -755,8 +755,11 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
     const modeChanged = this.lastMode.has(session.sessionId) && this.lastMode.get(session.sessionId) !== modeKey;
     this.lastMode.set(session.sessionId, modeKey);
     // 沿用上一次的原生会话；上次续做失败、从没有过、或者换了模式 / 执行器，就新开并注入摘要和最近的消息
-    const reusable = latest?.nativeThreadId && !isResumeFailure(latest.failureReason) && !modeChanged && latest.runtime === executor;
+    // 设置里点了「现在就让助手换新会话」（AU-20）：这次开新会话，开了就清掉记号
+    const freshRequested = store.coordinator.freshRequested(session.sessionId);
+    const reusable = latest?.nativeThreadId && !isResumeFailure(latest.failureReason) && !modeChanged && !freshRequested && latest.runtime === executor;
     const threadId = reusable ? latest.nativeThreadId! : undefined;
+    if (freshRequested) store.coordinator.clearFresh(session.sessionId);
     const done = store.coordinator.doneWakes(session.sessionId);
     const summary = store.coordinator.latestSummary(session.sessionId);
     const askSummary = (!threadId && done > 0) || done - (summary?.wakesDone ?? 0) >= this.limits.summaryEveryWakes;

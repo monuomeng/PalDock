@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { McpGateway, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, assignSteps, coordinatorMember } from '@paldock/application';
+import { McpGateway, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, assignSteps, coordinatorMember, refreshPlan, requestRefresh } from '@paldock/application';
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -454,6 +454,32 @@ describe('角色会话复用', () => {
     ]);
     await until(() => runtime.archived, (a) => a.length === 1, '换下的会话归档');
     expect(runtime.archived).toEqual([r1.threadId]);
+  });
+
+  it('现在就让助手换新会话（AU-20）：正在跑的一轮不打断；下一轮先写摘要，再换新会话、说明带上新档案', async () => {
+    await setup({ maxRunsPerTask: 1 });
+    await runPlan([
+      { key: 'r1', role: 'developer' },
+      { key: 'r2', role: 'developer' },
+      { key: 'r3', role: 'developer' },
+    ]);
+    const r1 = await started('r1');
+    // 还没开过原生会话的不在范围里；这一轮开了以后在，正在跑写明
+    await until(() => refreshPlan(store).projects, (p) => p.length === 1, '开过会话');
+    expect(refreshPlan(store).projects[0]).toMatchObject({ conversations: 0, roles: [{ role: 'developer', busy: true }] });
+    store.userProfile.set('汇报：三行以内');
+    expect(requestRefresh(store).sessions).toBe(1);
+    r1.succeed();
+    const r2 = await started('r2');
+    expect(r2.request.resumeThreadId).toBe(r1.threadId);
+    expect(r2.request.prompt).toContain('调用 write_summary');
+    r2.succeed();
+    const r3 = await started('r3');
+    expect(r3.request.resumeThreadId).toBeUndefined();
+    expect(r3.request.instructions).toMatch(/汇报：三行以内$/);
+    r3.succeed();
+    await idle();
+    expect(sessions().map((s) => s.status)).toEqual(['retired', 'idle']);
   });
 
   it('续用失败（原生会话没了）：换下这个会话，开新会话重试，带角色说明', async () => {

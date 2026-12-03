@@ -29,6 +29,8 @@ const SQL = {
     SELECT summary FROM role_sessions WHERE workspace_id = ? AND role = ? AND executor = ? AND summary IS NOT NULL
      ORDER BY retired_at IS NULL, retired_at DESC LIMIT 1`,
   releaseAll: `UPDATE role_sessions SET status = 'idle' WHERE status = 'busy'`,
+  // 部分索引 role_sessions_open 只按组合查；全表扫没换下的，行数是项目数 × 角色数 × 执行器数的量级
+  started: `SELECT ${COLUMNS} FROM role_sessions WHERE status <> 'retired' AND native_thread_id IS NOT NULL ORDER BY workspace_id, role`,
 } as const;
 
 /** 角色会话池的存储：占用 / 放回用条件更新，同一会话同一时刻只有一个 turn。 */
@@ -63,6 +65,10 @@ export class RoleSessionRepository implements RoleSessionStorePort {
 
   setThread(id: string, threadId: string): void {
     this.db.run(SQL.setThread, id, threadId);
+  }
+
+  started(): RoleSessionRecord[] {
+    return this.db.all<Row>(SQL.started).map(toRecord);
   }
 
   requestRetire(id: string): void {
