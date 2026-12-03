@@ -260,6 +260,9 @@ describe('个人空间（AU-16 后半）', () => {
       { kind: 'command' as const, summary: '写文件', command: 'echo hi > notes.txt', cwd: space!.rootPath },
       { kind: 'command' as const, summary: '装依赖', command: 'npm install left-pad', cwd: space!.rootPath },
       { kind: 'permissions' as const, summary: '要网络' },
+      // 带了读路径、但同时要改文件 / 要写入范围的，不算只读
+      { kind: 'file_change' as const, summary: '读完顺手改', readPaths: [join(space!.rootPath, 'notes.txt')], paths: [join(space!.rootPath, 'notes.txt')] },
+      { kind: 'permissions' as const, summary: '读写', readPaths: [space!.rootPath], fileSystem: { read: [space!.rootPath], write: [space!.rootPath], unresolvedWrite: [] } },
     ];
     for (const what of denied) expect(await run.ask(what)).toBe('deny');
     expect(audit().filter((r) => r === 'deny:personal_readonly')).toHaveLength(denied.length);

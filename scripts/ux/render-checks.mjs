@@ -1238,8 +1238,9 @@ const personalDir = await page.evaluate(() => ({
   sepAfterFirst: document.querySelector('.proj-dir .dir-scroll > .dir-row + .dir-sep') !== null,
   count: document.querySelector('.proj-dir .dir-head .hint')?.textContent,
   selected: document.querySelector('.proj-dir [aria-current="page"]')?.dataset.ws,
+  personalBadge: document.querySelector('.proj-dir [data-ws="wp"]')?.children.length,
 }));
-check('项目目录：个人空间在第一行、和项目隔开，不算进项目个数；没指定时仍落在第一个项目', personalDir.rows.join() === 'wp,w1,w2' && personalDir.sepAfterFirst && personalDir.count === '2' && personalDir.selected === 'w1', JSON.stringify(personalDir));
+check('项目目录：个人空间在第一行、和项目隔开，不算进项目个数、不写任务数；没指定时仍落在第一个项目', personalDir.rows.join() === 'wp,w1,w2' && personalDir.sepAfterFirst && personalDir.count === '2' && personalDir.selected === 'w1' && personalDir.personalBadge === 2, JSON.stringify(personalDir));
 await goShown('#/project?ws=wp');
 const personalPage = await page.evaluate(() => ({
   sections: [...document.querySelectorAll('.proj-main > .proj-sec')].map((x) => x.id),
@@ -1261,8 +1262,9 @@ const bareChat = await page.evaluate(() => ({
   add: !!document.querySelector('[data-e2e="personal-note"] [data-e2e="chat-add-project"]'),
   empty: document.querySelector('.chat-empty strong')?.textContent,
   tag: document.querySelector('.chat-head .tag')?.textContent,
+  side: document.querySelector('[data-e2e="personal-side"]')?.textContent ?? '',
 }));
-check('没有项目时对话页落在个人空间：写明只聊天不改代码、记事提醒以后才有，给「添加项目」', bareChat.tag === '个人空间' && bareChat.note.includes('不改文件') && bareChat.note.includes('后面的版本') && bareChat.add && bareChat.empty === '想聊什么都可以', JSON.stringify(bareChat));
+check('没有项目时对话页落在个人空间：写明只聊天不改代码、记事提醒以后才有，给「添加项目」；右栏说这里不派任务', bareChat.tag === '个人空间' && bareChat.note.includes('不改文件') && bareChat.note.includes('后面的版本') && bareChat.add && bareChat.empty === '想聊什么都可以' && bareChat.side.includes('不派任务'), JSON.stringify(bareChat));
 await goShown('#/project');
 const bareProject = await page.evaluate(() => ({
   selected: document.querySelector('.proj-dir [aria-current="page"]')?.dataset.ws,

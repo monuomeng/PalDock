@@ -356,6 +356,8 @@ describe('AU-13 开工会', () => {
     await setup();
     const simple = await confirm([{ key: 'one' }]);
     (await started('one')).succeed({ 'one.txt': '1' });
+    // 等审阅那一轮做完：它在下一拍才用令牌交审阅，用例先结束停掉服务的话令牌已作废（macOS CI f9915f6 上抛了未捕获的异常）
+    await until(() => node(simple.taskId, 'one').status, (s) => s === 'succeeded', '简单计划审阅过了');
     expect(store.kickoffs.latestOfTask(simple.taskId)).toBeUndefined();
 
     settings({ kickoff: false });

@@ -455,6 +455,14 @@ export class RemoteCommands implements InboundHandler {
       defaultWorkspaceId: chosen.id,
     });
     this.deps.publish(change.events);
+    // 单聊连着别处（个人空间或别的项目）的对话：搬到这个项目最近活跃的对话，之后的话进那里
+    const coordinator = this.deps.coordinator;
+    const bound = change.record.mainSessionId ? this.deps.store.coordinator.getMainSession(change.record.mainSessionId) : undefined;
+    if (!group && coordinator && bound && bound.workspaceId !== chosen.id) {
+      const sessionId = coordinator.attachExternal(change.record, chosen.id);
+      const title = this.deps.store.coordinator.getMainSession(sessionId)?.title ?? '';
+      return this.say(ctx, notice(`默认项目：${chosen.name}`, `之后的话进「${chosen.name}」的对话「${title}」；直接发一句话即可在这个项目里新建任务。`));
+    }
     return this.say(ctx, notice(`默认项目：${chosen.name}`, '直接发一句话即可在这个项目里新建任务。'));
   }
 

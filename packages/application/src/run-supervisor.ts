@@ -124,7 +124,9 @@ export const SOLO_LEFTOVER_HINT = '这一轮启动的进程随这一轮结束被
 
 /** 只读的请求：只读工具（带读路径），或每一句都只读的命令（AU-16 个人空间用）。 */
 function readsOnly(request: RuntimeApprovalRequest): boolean {
-  if (request.readPaths?.length) return true;
+  // 读工具的请求：只带要读的路径，没有命令、要改的文件、写入范围（收紧：混着写的不算只读）
+  const writesNothing = !request.command && !request.paths?.length && !request.writes?.length && !request.fileSystem?.write.length && !request.fileSystem?.unresolvedWrite.length;
+  if (request.readPaths?.length && writesNothing) return true;
   return request.kind === 'command' && readOnlyCheck(request.command ?? '').kind === 'readonly';
 }
 

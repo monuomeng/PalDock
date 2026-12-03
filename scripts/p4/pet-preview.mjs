@@ -125,6 +125,8 @@ for (const [pose, data] of Object.entries(STATES)) {
   if (data.click) {
     await page.click('#pet');
     await page.waitForSelector('#bubble:not([hidden])');
+    // 会话下拉在刷新后才填上（约 400 毫秒）：有会话的状态等选项出来再拍，不然拍到的是空下拉
+    if (data.sessions?.length) await page.waitForFunction((n) => document.querySelectorAll('#quick-session option').length === n, data.sessions.length);
     if (data.expand) await page.click('.summary button');
     await page.waitForTimeout(100);
   }

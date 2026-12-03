@@ -324,7 +324,7 @@ describe('外部建任务与结果回发', () => {
     expect(adapter.sent.filter((s) => s.card.title === '新建任务？')).toHaveLength(1);
   });
 
-  it('没有默认项目时单聊里的话交给个人空间（AU-16），回执写明在个人空间答复（群里照旧要先设项目，见 p3-external）', async () => {
+  it('没有默认项目时单聊里的话交给个人空间（AU-16），回执写明在个人空间答复；/use 之后搬到项目的对话（群里照旧要先设项目，见 p3-external）', async () => {
     // 一个项目都没有：启动时已给个人空间备好对话（桌宠和渠道有地方说话）
     const [space] = (await call('workspace.list', {})).filter((w) => w.kind === 'personal');
     expect((await call('chat.overview', {})).map((s) => s.session.workspaceId)).toEqual([space!.id]);
@@ -338,6 +338,31 @@ describe('外部建任务与结果回发', () => {
     const detail = await call('chat.get', { sessionId: session!.sessionId });
     expect(detail.messages.map((m) => m.body)).toContain('今天几号');
     expect(adapter.cards().slice(before).map((c) => c.title)).not.toContain('还没有项目');
+
+    // 加了项目后 /use：从个人空间搬到这个项目的对话，回话写明之后进哪个对话；下一句的回执写项目
+    await registerWorkspace();
+    const used = adapter.cards().length;
+    adapter.say('wang', '/use 1');
+    const moved = await cardTitled('默认项目：repo', used);
+    expect(moved.lines.join('\n')).toMatch(/之后的话进「repo」的对话「.+」/);
+    const next = adapter.cards().length;
+    adapter.say('wang', '看看 README');
+    expect((await cardTitled(/^已收到，/, next)).lines.at(-1)).toBe('项目：repo。直接建任务请发 /new 内容');
+
+    // 连着项目 A 时 /use B：同样搬到 B 的对话
+    const other = join(root, 'blog');
+    mkdirSync(other);
+    git(other, 'init', '-q', '-b', 'main');
+    writeFileSync(join(other, 'a.md'), 'a\n');
+    git(other, 'add', '-A');
+    git(other, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
+    await call('workspace.add', { rootPath: other });
+    const switched = adapter.cards().length;
+    adapter.say('wang', '/use 2');
+    expect((await cardTitled('默认项目：blog', switched)).lines.join('\n')).toMatch(/之后的话进「blog」的对话/);
+    const last = adapter.cards().length;
+    adapter.say('wang', '写一篇');
+    expect((await cardTitled(/^已收到，/, last)).lines.at(-1)).toBe('项目：blog。直接建任务请发 /new 内容');
   });
 
   it('/continue 列出最近的任务；选中桌面上已结束的任务后，一句话就基于它的分支新建任务', async () => {

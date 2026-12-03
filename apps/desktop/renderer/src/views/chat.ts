@@ -205,7 +205,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
         { class: 'messages tg-stream', 'data-session': session.sessionId },
         detail.messages.length === 0 && detail.plans.length === 0 && detail.gitOps.length === 0
           ? workspace?.kind === 'personal'
-            ? h('div', { class: 'empty chat-empty' }, h('p', {}, h('strong', {}, '想聊什么都可以')), h('p', { class: 'hint' }, '问问题、查资料、读你电脑上的文件都行；读 PalDock 自己的数据、凭据之类的敏感文件会先问你。'))
+            ? h('div', { class: 'empty chat-empty' }, h('p', {}, h('strong', {}, '想聊什么都可以')), h('p', { class: 'hint' }, '问问题、查资料都行，它只读不改。读这个文件夹以外的文件：用 Claude Code 时每次先问你；用 Codex 时在它的只读沙箱里直接读，不会先问。'))
             : h('div', { class: 'empty chat-empty' }, h('p', {}, h('strong', {}, '跟协调助手说要做什么')), h('p', { class: 'hint' }, '它会先问清楚，再拆成任务、派给开发、测试、审阅这些助手。计划、审批和要你决定的事都作为卡片出现在对话里；每个任务另有自己的任务群。'))
           : null,
         ...[
@@ -249,7 +249,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
         h('button', { type: 'button', class: 'primary', onclick: () => void send() }, '发送'),
       ),
     ),
-    sidePanel(own),
+    sidePanel(own, workspace?.kind === 'personal'),
   );
   // 打开时停在最新的消息；本来就在底部的重绘后跟到最新。你在往上翻时，由整页重绘按你正看着的那条留在原处（scroll-anchor.ts）
   const old = document.querySelector<HTMLElement>(`.messages[data-session="${CSS.escape(session.sessionId)}"]`);
@@ -338,8 +338,8 @@ function planItem(detail: PlanDetail, act: Act, titles: ReadonlyMap<string, stri
   );
 }
 
-/** 右栏：这个对话提出的任务（AU-17），每个一行，点了进任务群；可以收起。 */
-function sidePanel(tasks: readonly TaskSummary[]): HTMLElement {
+/** 右栏：这个对话提出的任务（AU-17），每个一行，点了进任务群；可以收起。个人空间里不派任务（AU-16），只写一句说明。 */
+function sidePanel(tasks: readonly TaskSummary[], personal = false): HTMLElement {
   const toggle = (collapse: boolean) =>
     collapseButton({
       collapse,
@@ -350,15 +350,17 @@ function sidePanel(tasks: readonly TaskSummary[]): HTMLElement {
         sideCollapsed.set(collapse);
         const side = button.closest('aside')!;
         side.parentElement?.classList.toggle('side-collapsed', collapse);
-        side.replaceWith(sidePanel(tasks));
+        side.replaceWith(sidePanel(tasks, personal));
       },
     });
   if (sideCollapsed.get()) return h('aside', { class: 'chat-side', 'aria-label': '这个对话里的任务（已收起）' }, toggle(false), h('span', { class: 'mini-count', title: `${tasks.length} 个任务` }, String(tasks.length)));
   return h(
     'aside',
     { class: 'chat-side', 'aria-label': '这个对话里的任务' },
-    h('div', { class: 'section-head' }, h('h2', {}, `这个对话里的任务 ${tasks.length}`), toggle(true)),
-    tasks.length === 0 ? h('p', { class: 'empty' }, '协调助手在这个对话里提出的任务会列在这里，点一行进那个任务的任务群。') : h('div', { class: 'session-group' }, ...tasks.map((t) => taskRow(t, false))),
+    h('div', { class: 'section-head' }, h('h2', {}, personal && tasks.length === 0 ? '任务' : `这个对话里的任务 ${tasks.length}`), toggle(true)),
+    personal && tasks.length === 0
+      ? h('p', { class: 'empty', 'data-e2e': 'personal-side' }, '个人空间里不提计划、不派任务。要让助手改代码，到项目的对话里说。')
+      : tasks.length === 0 ? h('p', { class: 'empty' }, '协调助手在这个对话里提出的任务会列在这里，点一行进那个任务的任务群。') : h('div', { class: 'session-group' }, ...tasks.map((t) => taskRow(t, false))),
   );
 }
 

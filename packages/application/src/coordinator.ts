@@ -320,6 +320,14 @@ export class CoordinatorService {
   externalSession(conversation: ConversationRecord, workspaceId: string): string {
     const current = conversation.mainSessionId ? this.store.coordinator.getMainSession(conversation.mainSessionId) : undefined;
     if (current && !isChannelOnlySession(current)) return current.sessionId;
+    return this.attachExternal(conversation, workspaceId);
+  }
+
+  /**
+   * 把外部聊天接到项目里最近活跃的会话（没有就新建一个），返回会话 ID。新聊天第一次说话时用；
+   * 单聊里你明确 /use 了别的项目时也用它搬过去（AU-16 审：原来连着个人空间或别的项目的对话，/use 之后话还进旧对话）。
+   */
+  attachExternal(conversation: ConversationRecord, workspaceId: string): string {
     const target = this.recentSessionFor(conversation, workspaceId) ?? this.newSession(workspaceId).sessionId;
     const bound = conversation.mainSessionId
       ? this.store.channels.switchMainSession(conversation.id, target, workspaceId)

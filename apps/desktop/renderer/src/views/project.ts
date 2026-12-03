@@ -82,7 +82,8 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
   const statOf = new Map(stats.map((x) => [x.workspaceId, x]));
   const dir = projectDir(
     null,
-    ordered.map((w) => workspaceRow(w, projectLink(w.id), dirBadges(statOf.get(w.id), waitOf(w.id)))),
+    // 个人空间不派任务，不写「任务 0」
+    ordered.map((w) => workspaceRow(w, projectLink(w.id), w.kind === 'personal' ? null : dirBadges(statOf.get(w.id), waitOf(w.id)))),
     workspace?.id ?? null,
     rerender,
     projects.length === 0,
