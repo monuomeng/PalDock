@@ -50,8 +50,11 @@ const SQL = {
   choosePreflight: `UPDATE plan_preflights SET choice = ?, chosen_via = ? WHERE plan_id = ? AND choice IS NULL RETURNING ${PREFLIGHT_COLUMNS}`,
   // 和任务转为 queued 在同一个事务里（版本由那次转换加）
   setTaskMode: `UPDATE tasks SET workspace_mode = ? WHERE id = ? AND status = 'draft'`,
+  // 发起对话（迁移 048）：提出这一版的协调助手回合所在的对话任务；不是对话里的回合就为空。runs 按主键、subtasks 按主键
   insertDraftTask: `
-    INSERT INTO tasks (id, workspace_id, title, goal, status, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'draft', ?5, ?5)
+    INSERT INTO tasks (id, workspace_id, title, goal, status, created_at, updated_at, from_conversation_task_id)
+    VALUES (?1, ?2, ?3, ?4, 'draft', ?5, ?5,
+            (SELECT c.id FROM runs r JOIN subtasks s ON s.id = r.subtask_id JOIN tasks c ON c.id = s.task_id AND c.kind = 'conversation' WHERE r.id = ?6))
     RETURNING ${COLUMNS.task()}`,
   // 新一版的版本号与「还在等确认的旧版本」都走 UNIQUE (task_id, revision) 的自动索引
   insertPlan: `
@@ -140,7 +143,7 @@ export class PlanRepository implements PlanStorePort {
           events.push(...this.transition(old.id, old.version, 'superseded', '有了新一版').events);
         }
       } else {
-        const task = toTask(this.db.get<TaskRow>(SQL.insertDraftTask, newId('task'), input.workspaceId, input.title, input.goal, at)!);
+        const task = toTask(this.db.get<TaskRow>(SQL.insertDraftTask, newId('task'), input.workspaceId, input.title, input.goal, at, input.proposedByRunId)!);
         taskId = task.id;
         events.push(this.events.append(task.id, { type: 'task.created', payload: { workspaceId: task.workspaceId, title: task.title } }));
       }

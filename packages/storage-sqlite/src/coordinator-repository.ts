@@ -44,6 +44,14 @@ const SQL = {
       JOIN subtasks s ON s.id = ss.subtask_id
       JOIN tasks t ON t.id = s.task_id
      WHERE ss.id = ? AND ss.kind = 'main' AND ss.deleted_at IS NULL`,
+  // 任务是哪个对话提出的（迁移 048）：任务按主键、对话任务的子任务走 subtasks_by_task、会话走 sessions_by_subtask；对话删了就没有
+  originSession: `
+    SELECT ${MAIN_SESSION}
+      FROM tasks w
+      JOIN tasks t ON t.id = w.from_conversation_task_id
+      JOIN subtasks s ON s.task_id = t.id
+      JOIN sessions ss ON ss.subtask_id = s.id
+     WHERE w.id = ? AND ss.kind = 'main' AND ss.lane = 'chat' AND ss.deleted_at IS NULL`,
   // 会话名就是对话任务的标题；auto 只在还是默认名时生效（自动命名只发生一次，你改过就不再动）
   renameTask: `
     UPDATE tasks SET title = ?2, updated_at = ?3
@@ -173,6 +181,10 @@ export class CoordinatorRepository implements CoordinatorStorePort {
       const existing = this.db.get<MainSessionRecord>(SQL.mainSessions, workspaceId, 'delegate');
       return existing ? { record: existing, events: [] } : this.createMainSession(workspaceId, '代批席位', 'delegate');
     });
+  }
+
+  originSession(taskId: string): MainSessionRecord | undefined {
+    return this.db.get<MainSessionRecord>(SQL.originSession, taskId);
   }
 
   getMainSession(sessionId: string): MainSessionRecord | undefined {

@@ -1,0 +1,74 @@
+import type { PlanNodeInput } from '@paldock/contracts';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { openStore, type Store } from './index.js';
+import { migrate } from './migrations/index.js';
+
+let clock = Date.parse('2026-12-03T08:00:00.000Z');
+let store: Store;
+beforeEach(async () => {
+  store = await openStore(':memory:', () => new Date((clock += 1000)));
+});
+afterEach(() => store.close());
+
+const queryPlan = (sql: string, ...params: string[]) =>
+  store.db.raw
+    .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+    .all(...params)
+    .map((r) => String(r.detail))
+    .join(' | ');
+const NODES: PlanNodeInput[] = [{ key: 'a', role: 'developer', title: '做 a', goal: 'a', paths: [], dependsOn: [] }];
+const fromOf = (taskId: string) => store.db.get<{ f: string | null }>('SELECT from_conversation_task_id AS f FROM tasks WHERE id = ?', taskId)!.f;
+
+function seed() {
+  const ws = store.tasks.ensureWorkspace('demo', 'D:/demo');
+  const conversation = (title: string) => {
+    const { record: session } = store.coordinator.createMainSession(ws.id, title);
+    const run = store.runs.createRun({ subtaskId: session.subtaskId, sessionId: session.sessionId, runtime: 'claude' }).record.id;
+    const propose = (title: string, taskId?: string) => store.plans.propose({ workspaceId: ws.id, title, goal: 'g', nodes: NODES, proposedByRunId: run, ...(taskId ? { taskId } : {}) }).record.taskId;
+    return { session, propose };
+  };
+  // 新建任务页直接建的：没有发起对话
+  const direct = store.tasks.createTask({ workspaceId: ws.id, title: '直接建的', goal: 'g', role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: 'direct' }).record.task.id;
+  // 不是对话里的协调助手回合提的（旧的单子任务式协调助手）：也没有
+  const work = store.tasks.createTask({ workspaceId: ws.id, title: '协调', goal: 'g', role: 'coordinator', checkCommand: null, checkConfirmed: false, idempotencyKey: 'coord' }).record;
+  const workRun = store.runs.createRun({ subtaskId: work.subtask.id, sessionId: work.session.id, runtime: 'claude' }).record.id;
+  const notFromChat = store.plans.propose({ workspaceId: ws.id, title: '非对话', goal: 'g', nodes: NODES, proposedByRunId: workRun }).record.taskId;
+  return { conversation, direct, notFromChat };
+}
+
+describe('任务从哪个对话提出（迁移 048）', () => {
+  it('对话里提的计划建任务时记上发起对话；另一个对话提新一版不改；直接建的、不是对话回合提的没有；右栏按新的在前列出', () => {
+    const { conversation, direct, notFromChat } = seed();
+    const a = conversation('对话 A');
+    const b = conversation('对话 B');
+    const first = a.propose('第一个');
+    const second = a.propose('第二个');
+    b.propose('第一个的新一版', first);
+    expect(fromOf(first)).toBe(a.session.taskId);
+    expect(store.coordinator.originSession(first)?.sessionId).toBe(a.session.sessionId);
+    expect(store.tasks.tasksFromConversation(a.session.taskId, 10).map((t) => t.task.title)).toEqual(['第二个', '第一个']);
+    expect(store.tasks.tasksFromConversation(b.session.taskId, 10)).toEqual([]);
+    for (const id of [direct, notFromChat, a.session.taskId]) expect(fromOf(id)).toBeNull();
+    expect(store.coordinator.originSession(direct)).toBeUndefined();
+    // 对话删了：任务还在，只是找不到发起对话
+    store.db.run('UPDATE sessions SET deleted_at = ? WHERE id = ?', 'x', a.session.sessionId);
+    expect(store.coordinator.originSession(first)).toBeUndefined();
+  });
+
+  it('升级时回填：按第 1 版计划的提出者，只写对话提出的任务，对话任务本身不写', async () => {
+    const { conversation, direct, notFromChat } = seed();
+    const a = conversation('对话 A');
+    const b = conversation('对话 B');
+    const first = a.propose('第一个');
+    b.propose('新一版', first);
+    // 退回 047：拿掉这一列和索引，再升级一次
+    store.db.raw.exec(`DROP INDEX tasks_from_conversation; ALTER TABLE tasks DROP COLUMN from_conversation_task_id; DELETE FROM schema_migrations WHERE version = 48;`);
+    expect((await migrate(store.db)).to).toBe(48);
+    expect(fromOf(first)).toBe(a.session.taskId);
+    for (const id of [direct, notFromChat, a.session.taskId, b.session.taskId]) expect(fromOf(id)).toBeNull();
+  });
+
+  it('右栏和发起对话的查询走索引', () => {
+    expect(queryPlan('SELECT id FROM tasks t WHERE t.from_conversation_task_id = ? ORDER BY t.created_at DESC', 'x')).toContain('USING INDEX tasks_from_conversation');
+  });
+});

@@ -135,6 +135,14 @@ const SQL = {
      WHERE t.workspace_id = ? AND t.kind = 'work'
      ORDER BY t.created_at DESC
      LIMIT ?`,
+  // 对话页右栏：这个对话提出的任务（迁移 048），走部分索引 tasks_from_conversation
+  tasksFromConversation: `
+    SELECT ${SUMMARY_COLUMNS}
+      FROM tasks t
+      LEFT JOIN subtasks s ON s.task_id = t.id AND s.plan_id IS NULL
+     WHERE t.from_conversation_task_id = ?
+     ORDER BY t.created_at DESC
+     LIMIT ?`,
   // 外部渠道的 /continue 列表只列单子任务的任务（任务图在渠道里的入口随 P3-10）
   recentTasks: `
     SELECT ${SUMMARY_COLUMNS}
@@ -333,6 +341,10 @@ export class TaskRepository implements TaskStorePort {
 
   listTasksOfWorkspace(workspaceId: string, limit: number): TaskSummary[] {
     return this.summaries(SQL.listTasksOfWorkspace, workspaceId, limit);
+  }
+
+  tasksFromConversation(conversationTaskId: string, limit: number): TaskSummary[] {
+    return this.summaries(SQL.tasksFromConversation, conversationTaskId, limit);
   }
 
   findTasksByIdPrefix(prefix: string, limit: number): TaskRecord[] {

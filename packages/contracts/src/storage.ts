@@ -185,6 +185,8 @@ export interface TaskStorePort {
   listTasks(limit: number): TaskSummary[];
   /** 某个项目最近的任务（不含对话任务）。 */
   listTasksOfWorkspace(workspaceId: string, limit: number): TaskSummary[];
+  /** 这个对话（对话任务）提出的任务，新的在前（迁移 048）。 */
+  tasksFromConversation(conversationTaskId: string, limit: number): TaskSummary[];
   /** 按最近活动（子任务最后变化）倒序。 */
   recentTasks(limit: number): TaskSummary[];
   /** ID 以 prefix 开头的任务（主键范围查询），最多 limit 个。 */
@@ -259,6 +261,8 @@ export interface CoordinatorStorePort {
   /** 建对话任务、协调助手子任务和主会话，同一事务。 */
   createMainSession(workspaceId: string, title: string): Change<MainSessionRecord>;
   mainSessions(workspaceId: string): MainSessionRecord[];
+  /** 任务是哪个对话提出的（迁移 048）；新建任务页直接建的、对话删了的没有。 */
+  originSession(taskId: string): MainSessionRecord | undefined;
   getMainSession(sessionId: string): MainSessionRecord | undefined;
   /** 这个会话被删掉了吗（AU-05：Run 所在的对话删了，资料写「随对话删除」）。 */
   sessionDeleted(sessionId: string): boolean;

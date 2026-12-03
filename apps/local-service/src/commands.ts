@@ -61,7 +61,9 @@ export function createHandlers(
     'chat.newSession': ({ workspaceId, title }) => coordinator.newSession(workspaceId, title),
     'chat.get': ({ sessionId, taskId, limit }) => {
       const id = sessionId ?? coordinator.sessionOfConversation(taskId!);
-      return { ...coordinator.detail(id, limit), plans: tasks.sessionPlans(id), gitOps: store.git.opsOfSession(id, 20), cleanups: store.cleanups.ofSession(id, 10) };
+      const detail = coordinator.detail(id, limit);
+      const own = store.tasks.tasksFromConversation(detail.session.taskId, 50);
+      return { ...detail, plans: tasks.sessionPlans(id), gitOps: store.git.opsOfSession(id, 20), cleanups: store.cleanups.ofSession(id, 10), tasks: own };
     },
     'chat.send': ({ sessionId, text, idempotencyKey }) => void coordinator.send(sessionId, text, idempotencyKey),
     'chat.reply': ({ noticeId, text, idempotencyKey }) => {

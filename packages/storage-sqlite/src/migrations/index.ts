@@ -49,6 +49,7 @@ import { outboxBySubjectSchema } from './044-outbox-by-subject.js';
 import { runsByStartSchema } from './045-runs-by-start.js';
 import { messageTaskSchema } from './046-message-task.js';
 import { wakeByMessageSchema } from './047-wake-by-message.js';
+import { taskFromConversationSchema } from './048-task-from-conversation.js';
 
 export interface Migration {
   version: number;
@@ -105,6 +106,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 45, name: 'runs-by-start', sql: runsByStartSchema },
   { version: 46, name: 'message-task', sql: messageTaskSchema },
   { version: 47, name: 'wake-by-message', sql: wakeByMessageSchema },
+  { version: 48, name: 'task-from-conversation', sql: taskFromConversationSchema },
 ];
 
 export interface MigrateResult {

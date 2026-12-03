@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { MessageRecord } from './records.js';
+import type { MessageRecord, TaskSummary } from './records.js';
 import type { PlanDetail } from './plans.js';
 import type { GitOpRecord } from './git-ops.js';
 import type { QuestionRecord } from './questions.js';
@@ -126,6 +126,8 @@ export interface ConversationDetail {
   questions: QuestionRecord[];
   /** 这个对话里提出的工作树清理卡片（P4-17，按时间升序）；旧版本没有。 */
   cleanups?: CleanupRecord[];
+  /** 这个对话提出的任务（AU-17 右栏，迁移 048），新的在前；旧版本没有。 */
+  tasks?: TaskSummary[];
   /** 正在处理的那次唤醒的回执输入（AU-15）：页面用 domain 的 receiptStatus 按秒算出「处理中」那一行写的一句；没有在处理的为 null，旧版本没有。 */
   receipt?: ReceiptProgress | null;
 }

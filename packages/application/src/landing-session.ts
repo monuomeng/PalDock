@@ -19,13 +19,11 @@ export function recentSessions(store: StorePort, workspaceId: string): MainSessi
 }
 
 /**
- * 发起这个任务的对话：提出计划的那次协调助手回合所在的主会话（plans.proposed_by_run_id → runs.session_id）。
- * 新建任务页直接建的、没经过协调助手的任务没有。任务群的输入框、叫停回报都认这一处。
+ * 发起这个任务的对话：tasks.from_conversation_task_id（迁移 048，提出第一版计划的那次协调助手回合所在的对话）。
+ * 新建任务页直接建的、没经过协调助手的任务没有；对话删了也没有。任务群的输入框、叫停回报、对话页右栏都认这一处。
  */
 export function originSession(store: StorePort, taskId: string): MainSessionRecord | undefined {
-  const plan = store.plans.latestPlan(taskId);
-  const run = plan?.proposedByRunId ? store.runs.getRun(plan.proposedByRunId) : undefined;
-  return run?.sessionId ? store.coordinator.getMainSession(run.sessionId) : undefined;
+  return store.coordinator.originSession(taskId);
 }
 
 export function landingSession(store: StorePort, workspaceId: string, publish: (events: PersistentEvent[]) => void): MainSessionRecord {
