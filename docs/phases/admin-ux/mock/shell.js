@@ -80,7 +80,7 @@ function planCard(s) {
   const head = `<div class="s-card-head">${s.done ? pill('muted', '已确认') : pill('decide', '等你确认')}<b>计划第 ${s.version} 版 · ${s.steps.length} 步</b><span class="muted small">${esc(s.task)}</span><span class="muted small time">${s.time}</span></div>`;
   if (s.done) return `<section class="s-card plan settled">${head}<p class="done-line">✓ ${esc(s.done)}<a class="link">在任务群里看 →</a></p></section>`;
   const steps = s.steps.map(([who, text]) => `<li><b>${who}</b><span>${esc(text)}</span></li>`).join('');
-  return `<section class="s-card plan">${head}<ol class="plan-steps">${steps}</ol>${buttons(['确认，开工', '改一下', '不做了'])}</section>`;
+  return `<section class="s-card plan">${head}<ol class="plan-list">${steps}</ol>${buttons(['确认，开工', '改一下', '不做了'])}<p class="muted small">也可以直接在下面的输入框里说要改哪一步。</p></section>`;
 }
 
 // 开工预检卡：开工前发现的问题，三个选法；选过的收成一行

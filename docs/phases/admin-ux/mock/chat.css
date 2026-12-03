@@ -29,8 +29,9 @@
 .g2 .s-card.settled { border-color: var(--border); background: var(--panel); padding: 8px 16px; }
 .s-card .done-line { display: flex; gap: 8px; align-items: baseline; margin: 4px 0 0; }
 .s-card .done-line .link { margin-left: auto; }
-.plan-steps { margin: 8px 0; padding-left: 22px; display: flex; flex-direction: column; gap: 4px; }
-.plan-steps b { margin-right: 8px; }
+.plan-list { margin: 8px 0; padding-left: 22px; display: flex; flex-direction: column; gap: 4px; }
+.plan-list li { padding-left: 4px; }
+.plan-list b { margin-right: 10px; }
 .receipt-line { align-self: flex-start; margin-left: 46px; display: flex; gap: 10px; align-items: baseline; border: 1px dashed var(--border); border-radius: 12px; padding: 6px 12px; background: var(--bg); font-size: 0.92em; }
 .receipt-line b, .receipt-line .btn { flex: none; }
 .receipt-line .muted { min-width: 0; }

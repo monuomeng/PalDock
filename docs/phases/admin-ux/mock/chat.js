@@ -4,7 +4,8 @@ const P = new URLSearchParams(location.search);
 const state = P.get('state') ?? 'long'; // long：长内容；empty：项目里还没有对话；none：还没有项目
 const collapsed = P.get('collapsed') === '1';
 const switchOpen = P.get('switch') === '1';
-const atTop = P.get('top') === '1'; // 发言流停在最上面（看计划卡、开工预检卡）
+const atTop = P.get('top') === '1';
+const pendingPlan = P.get('plan') === '1'; // 你回答完 Q2，协调助手提了计划、等你确认 // 发言流停在最上面（看计划卡、开工预检卡）
 document.documentElement.dataset.theme = P.get('theme') ?? 'light';
 const M = window.MOCK;
 
@@ -23,7 +24,7 @@ const CHATS = [
 ];
 const TASKS = [
   { title: '让 tools/tree.cjs 一直运行（关了任务进程也得在），交回目录树截图和日志位置', tone: 'decide', label: '等你：1 个审批、1 个卡住', meta: '1 分钟前 · 开发助手等你审批' },
-  { title: '飞书回执改成一张卡、就地更新：已用多久、最近在做什么、能叫停', tone: 'decide', label: '开工前等你回答 1 个问题', meta: '10:18 · 协调助手等你回答 Q2' },
+  { title: '飞书回执改成一张卡、就地更新：已用多久、最近在做什么、能叫停', tone: 'decide', ...(pendingPlan ? { label: '计划等你确认', meta: '10:21 · 协调助手提了 3 步' } : { label: '开工前等你回答 1 个问题', meta: '10:18 · 协调助手等你回答 Q2' }) },
   { title: '实测项目页和设置页从点到出来要多久（各 5 次取中位数）', tone: 'run', label: '进行中', meta: '测试助手在量第 3 次' },
 ];
 const ASK = `飞书回执卡开工前有两件事要你定：
@@ -44,6 +45,16 @@ const STREAM = [
   { card: 'approval', who: 'devA', step: `${T1} · 第 1 步`, title: '开发助手要运行一条命令', text: '在后台启动 node 进程运行 tools/tree.cjs，任务结束后它还在；输出写到 .paldock\\logs\\tree.log。以后你可以在项目页的「常驻进程」里停掉它。', cmd: CMD, buttons: ['允许', '拒绝'], time: '10:16' },
   { card: 'receipt', who: '协调助手', took: '1 分 40 秒', doing: '看测试助手交回的第 3 次测量（项目页 2.8 秒）' },
 ];
+const PLAN_ASKED = [
+  { who: 'you', time: '10:20', text: 'Q2 先提交，我这就提交。' },
+  { who: 'coord', time: '10:21', text: '看到你的提交了（模板改动在里面）。两个问题都定了，飞书回执卡的计划在下面，确认后开工。' },
+  { card: 'plan', version: 1, task: '飞书回执改成一张卡', time: '10:21', steps: [
+    ['开发助手', '把「每一步发一条新消息」改成一张卡就地更新：已用多久、最近在做什么、叫停按钮；任务结束后卡片收成一行结论（你 Q1 选的）。Telegram 那边同样改。'],
+    ['测试助手', '在飞书测试群里跑一个 3 步的小任务：卡片从头到尾只有一张、每一步都更新、叫停能用、结束后收成一行；Telegram 照样走一遍。'],
+    ['审阅助手', '对照你 09:58 的原话和 Q1、Q2 的回答审改动，写明每条达成没有。'],
+  ] },
+];
+if (pendingPlan) STREAM.splice(STREAM.length - 1, 1, ...PLAN_ASKED);
 
 // ---- 左栏：切项目 + 对话列表（可收起） ----
 function projectSwitch() {
@@ -73,7 +84,7 @@ function chatList() {
 
 // ---- 中间：一行对话标题、发言流、输入框（固定在底部） ----
 function composer() {
-  const replying = state === 'long' ? `<div class="reply-to"><span>正在回复 <b>Q2</b>「先提交还是改用共享当前分支」</span><a class="link">取消</a></div>` : '';
+  const replying = state === 'long' && !pendingPlan ? `<div class="reply-to"><span>正在回复 <b>Q2</b>「先提交还是改用共享当前分支」</span><a class="link">取消</a></div>` : '';
   return `<footer class="g2-composer">${replying}<div class="g2-input"><span class="muted">跟协调助手说要做什么…（Enter 发送，Shift+Enter 换行）</span></div>
     <div class="composer-foot"><span class="muted small">你不在电脑前时，等你的事会发到飞书；在飞书里回的话也落在这个对话里。</span>${scopeTag(SCOPE.now)}<span class="spacer"></span><button class="btn primary">发送</button></div></footer>`;
 }
