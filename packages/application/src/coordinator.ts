@@ -137,9 +137,8 @@ export class CoordinatorService {
    * 每个项目里置顶的在前；归档的只在 includeArchived 时列出（对话页的「已归档」），/sessions、Ctrl+K 都不列。
    */
   overview(includeArchived = false): SessionOverview[] {
-    const { coordinator, tasks, questions } = this.store;
-    // 等你：有没答的问题，或者这个对话提出的任务有待批的审批
-    const waiting = new Set([...questions.allOpen().map((q) => q.sessionId), ...coordinator.sessionsWithPendingApprovals()]);
+    const { coordinator, tasks, attention } = this.store;
+    const waiting = new Set(attention.waitingSessions());
     return tasks.listWorkspaces().flatMap((workspace) =>
       this.ordered(coordinator.mainSessions(workspace.id))
         .filter((session) => includeArchived || !session.archivedAt)

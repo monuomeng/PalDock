@@ -304,8 +304,6 @@ export interface CoordinatorStorePort {
   requeueRunningWakes(note: string): Change<WakeRecord[]>;
   /** 你在这个对话里说的第一句（对话从什么时候、从哪个外部聊天开始，AU-17）。 */
   firstUserMessage(sessionId: string): MessageRecord | undefined;
-  /** 有待批审批的任务是从哪些对话提出的（会话 id）。 */
-  sessionsWithPendingApprovals(): string[];
   recentMessages(sessionId: string, limit: number): MessageRecord[];
   addNotice(input: { sessionId: string; runId: string | null; kind: NoticeKind; body: string; askNativeId?: string | null }): Change<NoticeRecord>;
   /** 这次执行问你、还没答的问题（执行器结束时一并关掉）。 */
@@ -587,7 +585,12 @@ export interface StorePort {
     /** FTS5（trigram）检索，短查询退回 LIKE。 */
     search(query: string, limit: number): MessageRecord[];
   };
-  attention: { list(): AttentionItem[]; markRead(kind: AttentionKind, itemId: string): void };
+  attention: {
+    list(): AttentionItem[];
+    /** 在等你的对话（会话 id）：有没答的提问，或它提出的任务有待批审批、卡住、等你决定、执行状态待确认、等确认的计划。 */
+    waitingSessions(): string[];
+    markRead(kind: AttentionKind, itemId: string): void;
+  };
   channels: ChannelStorePort;
   outbox: OutboxPort;
   inbox: InboxPort;

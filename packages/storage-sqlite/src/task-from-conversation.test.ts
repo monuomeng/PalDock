@@ -68,20 +68,54 @@ describe('任务从哪个对话提出（迁移 048）', () => {
     for (const id of [direct, notFromChat, a.session.taskId, b.session.taskId]) expect(fromOf(id)).toBeNull();
   });
 
-  it('对话提出的任务有待批审批：这个对话算「等你」；批掉或对话删了就不算', () => {
+  it('「等你」的口径：没答的提问、等确认的计划、它提出的任务有待批审批 / 阻塞 / 等你决定 / 执行状态待确认；助手审阅中、通知不算；对话删了就不算', () => {
     const { conversation } = seed();
     const a = conversation('对话 A');
     const b = conversation('对话 B');
+    const waiting = () => store.attention.waitingSessions();
     const first = a.propose('第一个');
+    // 等确认的计划
+    expect(waiting()).toEqual([a.session.sessionId]);
     const plan = store.plans.latestPlan(first)!;
     const sub = store.plans.confirm(plan.id, plan.version).record.created[0]!;
+    expect(waiting()).toEqual([]);
     const run = store.runs.createRun({ subtaskId: sub.id, sessionId: null, runtime: 'claude' }).record.id;
-    expect(store.coordinator.sessionsWithPendingApprovals()).toEqual([]);
+    // 待批审批
     const approval = store.runs.requestApproval({ runId: run, kind: 'command', riskLevel: 'medium', summary: 'pnpm install', detail: null, cwd: null, nativeRequestId: 'r1', ttlMs: 60_000 }).record;
-    expect(store.coordinator.sessionsWithPendingApprovals()).toEqual([a.session.sessionId]);
-    expect(store.coordinator.sessionsWithPendingApprovals()).not.toContain(b.session.sessionId);
+    expect(waiting()).toEqual([a.session.sessionId]);
     store.runs.decideApproval(approval.id, approval.version, 'approved', 'desktop');
-    expect(store.coordinator.sessionsWithPendingApprovals()).toEqual([]);
+    expect(waiting()).toEqual([]);
+    // 步骤：阻塞、交给你决定的算；助手审阅中的不算
+    const step = (status: string, gate: string | null) => store.db.run('UPDATE subtasks SET status = ?, gate_stage = ? WHERE id = ?', status, gate, sub.id);
+    step('blocked', null);
+    expect(waiting()).toEqual([a.session.sessionId]);
+    step('review', 'human');
+    expect(waiting()).toEqual([a.session.sessionId]);
+    step('review', 'review');
+    expect(waiting()).toEqual([]);
+    // 执行状态待确认
+    store.db.run(`UPDATE runs SET status = 'unconfirmed' WHERE id = ?`, run);
+    expect(waiting()).toEqual([a.session.sessionId]);
+    store.db.run(`UPDATE runs SET status = 'succeeded' WHERE id = ?`, run);
+    // 协调助手的通知不算；没答的提问算
+    store.coordinator.addNotice({ sessionId: b.session.sessionId, runId: null, kind: 'info', body: '做完了' });
+    expect(waiting()).toEqual([]);
+    store.questions.create({ sessionId: b.session.sessionId, runId: null, messageId: null, author: 'host', text: '要批吗', items: [], delivery: 'desktop' });
+    expect(waiting()).toEqual([b.session.sessionId]);
+    // 对话删了就不算
+    step('blocked', null);
+    expect(waiting().sort()).toEqual([a.session.sessionId, b.session.sessionId].sort());
+    store.db.run('UPDATE sessions SET deleted_at = ? WHERE id = ?', 'x', a.session.sessionId);
+    expect(waiting()).toEqual([b.session.sessionId]);
+  });
+
+  it('「等你」按对话逐个查，每一项都走索引', () => {
+    const plan = queryPlan(`SELECT 1 FROM tasks w WHERE w.from_conversation_task_id = 'x' AND (
+      EXISTS (SELECT 1 FROM subtasks s WHERE s.task_id = w.id AND (s.status = 'blocked' OR (s.status = 'review' AND s.gate_stage = 'human')))
+      OR EXISTS (SELECT 1 FROM subtasks s JOIN runs r ON r.subtask_id = s.id WHERE s.task_id = w.id AND r.status = 'unconfirmed')
+      OR EXISTS (SELECT 1 FROM subtasks s JOIN runs r ON r.subtask_id = s.id JOIN approvals a ON a.run_id = r.id WHERE s.task_id = w.id AND a.status = 'pending')
+      OR EXISTS (SELECT 1 FROM plans p WHERE p.task_id = w.id AND p.status = 'proposed'))`);
+    expect(plan).not.toMatch(/SCAN (s|r|a|p|w)\b/);
   });
 
   it('右栏和发起对话的查询走索引', () => {
