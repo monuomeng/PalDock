@@ -48,14 +48,21 @@ const EXTRA: Partial<Record<UsageDimension, Partial<Record<(typeof COLUMNS)[numb
   },
 };
 
+const column = (by: UsageDimension, c: (typeof COLUMNS)[number]) => `${EXTRA[by]?.[c] ?? 'NULL'} AS ${c}`;
+/** 开工会那一轮（AU-13，迁移 054 的标记）单独一类。 */
+const CATEGORY = `CASE r.kickoff WHEN 1 THEN 'kickoff' ELSE 'work' END`;
+
 const METRICS = `count(*) AS runs, count(r.input_tokens) AS usageRuns,
   coalesce(sum(r.input_tokens), 0) AS inputTokens, coalesce(sum(r.output_tokens), 0) AS outputTokens,
   coalesce(sum(r.cache_read_tokens), 0) AS cacheReadTokens, coalesce(sum(r.cache_write_tokens), 0) AS cacheWriteTokens,
   sum(r.cost_usd) AS costUsd, count(r.cost_usd) AS costRuns`;
 
-/** 范围走 runs_by_start（045），其余按主键连；会话只在按角色时连，运行快照只在按模型或按模型筛时连。按 key 和种类分组（没有成员的回合按对话 / 任务分两行）。 */
+/**
+ * 范围走 runs_by_start（045），其余按主键连；会话只在按角色时连，运行快照只在按模型或按模型筛时连。
+ * 按 key、种类（没有成员的回合按对话 / 任务分两行）和分类（开工会那一轮，054 的 runs.kickoff）分组。
+ */
 const sql = (by: UsageDimension, byModel: boolean) => `
-  SELECT ${KEY[by]} AS key, ${COLUMNS.map((c) => `${EXTRA[by]?.[c] ?? 'NULL'} AS ${c}`).join(', ')}, ${METRICS}
+  SELECT ${KEY[by]} AS key, ${column(by, 'kind')}, ${CATEGORY} AS category, ${COLUMNS.slice(1).map((c) => column(by, c)).join(', ')}, ${METRICS}
     FROM runs r
     JOIN subtasks st ON st.id = r.subtask_id
     JOIN tasks t ON t.id = st.task_id
@@ -64,8 +71,9 @@ const sql = (by: UsageDimension, byModel: boolean) => `
     ${by === 'role' ? 'LEFT JOIN sessions s ON s.id = r.session_id' : ''}
     ${by === 'model' || byModel ? 'LEFT JOIN run_launches l ON l.run_id = r.id' : ''}
    WHERE r.started_at >= ?1 AND r.started_at < ?2 ${byModel ? `AND ${KEY.model} IS ?3` : ''}
-   GROUP BY 1, 2
-   ORDER BY runs DESC, key`;
+   -- key、种类、分类（前三列）
+   GROUP BY 1, 2, 3
+   ORDER BY runs DESC, key, category DESC`;
 
 /** 用量（AU-11）。 */
 export class UsageRepository implements UsageStorePort {

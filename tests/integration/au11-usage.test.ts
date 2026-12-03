@@ -32,15 +32,16 @@ function member(taskId: string, role: string, n: number) {
   return id;
 }
 /** 一次 Run：用量、费用、配置和回报的模型都可以没有。 */
-function run(taskId: string, o: { day: number; runtime?: string; role?: string; member?: string; tokens?: number; cost?: number; model?: string; reported?: string }) {
+function run(taskId: string, o: { day: number; runtime?: string; role?: string; member?: string; tokens?: number; cost?: number; model?: string; reported?: string; kickoff?: boolean }) {
   const n = ++seq;
   const [subtask, session, id] = [`st-${n}`, `s-${n}`, `r-${n}`];
   sql(`INSERT INTO subtasks (id, task_id, role, goal, status, created_at, updated_at) VALUES (?, ?, ?, '', 'succeeded', ?, ?)`, subtask, taskId, o.role ?? 'developer', at(1), at(1));
   sql(`INSERT INTO sessions (id, kind, subtask_id, role, created_at) VALUES (?, 'agent', ?, ?, ?)`, session, subtask, o.role ?? 'developer', at(1));
   sql(
-    `INSERT INTO runs (id, subtask_id, session_id, attempt, runtime, status, started_at, member_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd)
-     VALUES (?, ?, ?, 1, ?, 'succeeded', ?, ?, ?, ?, ?, ?, ?, ?)`,
-    id, subtask, session, o.runtime ?? 'codex', at(o.day), o.member ?? null, o.model ?? null,
+    `INSERT INTO runs (id, subtask_id, session_id, attempt, purpose, kickoff, runtime, status, started_at, member_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'succeeded', ?, ?, ?, ?, ?, ?, ?, ?)`,
+    // 开工会那一轮（AU-13，迁移 054）：库里是 purpose = review、attempt < 0 加标记
+    id, subtask, session, o.kickoff ? -1 : 1, o.kickoff ? 'review' : 'work', o.kickoff ? 1 : 0, o.runtime ?? 'codex', at(o.day), o.member ?? null, o.model ?? null,
     o.tokens ?? null, o.tokens === undefined ? null : Math.round(o.tokens / 10), o.tokens === undefined ? null : o.tokens * 2, o.tokens === undefined ? null : 0, o.cost ?? null,
   );
   if (o.reported) sql(`INSERT INTO run_launches (run_id, segments, runtime, model_reported, created_at) VALUES (?, '[]', ?, ?, ?)`, id, o.runtime ?? 'codex', o.reported, at(o.day));
@@ -97,6 +98,26 @@ describe('AU-11 用量', () => {
       [tester, '测试助手 · 登录页加记住我', 1, 0, null, 0, login],
     ]);
     expect(report('member').rows.every((r) => r.category === 'work')).toBe(true);
+  });
+
+  it('开工会那一轮单独分类：同一个成员的一般运行和开工会分两行，另给各分类合计；不开会时只有一般运行', () => {
+    const { devA, tester, login } = seed();
+    expect(report('project').byCategory).toEqual({ work: report('project').total });
+    run(login, { day: 2, runtime: 'claude', member: devA, tokens: 100, cost: 0.05, kickoff: true });
+    run(login, { day: 2, runtime: 'claude', role: 'tester', member: tester, tokens: 200, kickoff: true });
+    const r = report('member');
+    expect(r.rows.filter((x) => x.key === devA).map((x) => [x.category, x.runs, x.inputTokens, x.costUsd])).toEqual([
+      ['work', 2, 4000, 1.75],
+      ['kickoff', 1, 100, 0.05],
+    ]);
+    expect(r.byCategory.kickoff).toMatchObject({ runs: 2, usageRuns: 2, inputTokens: 300, costUsd: 0.05, costRuns: 1 });
+    expect(r.byCategory.work).toMatchObject({ runs: 5, inputTokens: 6500 });
+    expect(r.total).toMatchObject({ runs: 7, inputTokens: 6800, costUsd: 1.8 });
+    expect(report('project').rows.map((x) => [x.label, x.category, x.runs])).toEqual([
+      ['PalDock', 'work', 4],
+      ['PalDock', 'kickoff', 2],
+      ['官网', 'work', 1],
+    ]);
   });
 
   it('按角色、执行器、模型；按模型筛选（null 只看执行器默认且没回报的）', () => {

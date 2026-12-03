@@ -12,8 +12,9 @@ export type UsageDimension = z.infer<typeof UsageDimension>;
 /** 行的种类：一般任务、对话。 */
 export type UsageRowKind = 'task' | 'conversation';
 
-/** 用量的分类：现在只有一般运行（含审阅 Run）；开工会（AU-13）做的时候加 'kickoff'，单独记它花了多少。 */
-export type UsageCategory = 'work';
+/** 用量的分类：一般运行（含审阅 Run）；开工会那一轮（AU-13，runs.kickoff）单独记它花了多少。 */
+export const USAGE_CATEGORIES = ['work', 'kickoff'] as const;
+export type UsageCategory = (typeof USAGE_CATEGORIES)[number];
 
 export interface UsageTotals {
   runs: number;
@@ -48,6 +49,9 @@ export interface UsageRow extends UsageTotals {
 
 export interface UsageReport extends UsageQuery {
   total: UsageTotals;
+  /** 各分类合计（只列有的）：开工会花了多少一眼能看。 */
+  byCategory: Partial<Record<UsageCategory, UsageTotals>>;
+  /** 同一个 key 的一般运行和开工会分成两行。 */
   rows: UsageRow[];
 }
 
@@ -62,6 +66,7 @@ export interface UsageQuery {
 /** 存储层分组的一行：标签由用例层取。任务标题、成员名字的几列只在按任务、按成员时有。 */
 export interface UsageAggregate extends UsageTotals {
   key: string | null;
+  category: UsageCategory;
   kind: UsageRowKind | null;
   taskId: string | null;
   sessionId: string | null;

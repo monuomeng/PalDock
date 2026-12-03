@@ -1,4 +1,4 @@
-import type { StorePort, UsageAggregate, UsageDimension, UsageQuery, UsageReport, UsageRow, UsageTotals } from '@paldock/contracts';
+import { USAGE_CATEGORIES, type StorePort, type UsageAggregate, type UsageDimension, type UsageQuery, type UsageReport, type UsageRow, type UsageTotals } from '@paldock/contracts';
 import { runtimeLabel } from '@paldock/domain';
 import { COORDINATOR_ROLE, memberName } from './members.js';
 import type { NameOf } from './team-timeline.js';
@@ -13,8 +13,13 @@ export function usageReport(store: StorePort, input: UsageQuery, nameOf: NameOf)
   const query = { ...input, from: new Date(input.from).toISOString(), to: new Date(input.to).toISOString() };
   const groups = store.usage.aggregate(query);
   const label = labeler(store, query.by, nameOf);
-  const rows: UsageRow[] = groups.map((g) => ({ ...totalsOf([g]), key: g.key, label: label(g), kind: g.kind, taskId: g.taskId, sessionId: g.sessionId, workspaceId: g.workspaceId, category: 'work' }));
-  return { ...query, total: totalsOf(groups), rows };
+  const rows: UsageRow[] = groups.map((g) => ({ ...totalsOf([g]), key: g.key, label: label(g), kind: g.kind, taskId: g.taskId, sessionId: g.sessionId, workspaceId: g.workspaceId, category: g.category }));
+  const byCategory: UsageReport['byCategory'] = {};
+  for (const category of USAGE_CATEGORIES) {
+    const of = groups.filter((g) => g.category === category);
+    if (of.length > 0) byCategory[category] = totalsOf(of);
+  }
+  return { ...query, total: totalsOf(groups), byCategory, rows };
 }
 
 function totalsOf(groups: readonly UsageAggregate[]): UsageTotals {
