@@ -87,7 +87,7 @@ function speech(s) {
 
 function decisionCards() {
   return `<section class="decide-card card"><div class="decide-head">${pill('decide', '未达成，等你决定')}<b>在项目根目录运行 tools/tree.cjs 并保持运行</b></div>
-    <p>脚本能运行，但 Run 结束时进程树被结束，活不过任务结束。</p>
+    <p>脚本能运行，但这一轮结束时进程被一起结束，活不过任务结束。</p>
     <p class="why">只有你能决定：接受「跑一次截图」就关闭这一步；要一直运行，就等托管进程做完再重做。</p>
     <div class="actions"><button class="btn primary">接受并关闭</button><button class="btn">重新开始这一步</button><button class="btn quiet">放弃这一步</button></div></section>
     <section class="decide-card card"><div class="decide-head">${pill('decide', '卡住，等你处理')}<b>对照你的原话审交付</b></div>

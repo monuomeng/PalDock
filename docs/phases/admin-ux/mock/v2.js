@@ -5,7 +5,7 @@ const empty = P.get('state') === 'empty';
 const collapsed = P.get('collapsed') === '1';
 const profileOf = P.get('profile');
 const modal = P.get('modal'); // req：验收依据弹框；plan：计划详情
-const openRun = P.has('run') ? Number(P.get('run')) : -1;
+const openRun = P.has('run') ? Number(P.get('run')) : -1; // 运行记录展开第几条（从 0 数）
 document.documentElement.dataset.theme = P.get('theme') ?? 'light';
 const M = window.MOCK;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -30,15 +30,6 @@ const RUNS = [
   { who: 'coord', step: '拆计划', result: '完成', tone: 'muted', at: '10:02', took: '48 秒' },
   { who: 'coord', step: '开工预检', result: '等你选 → 已选', tone: 'muted', at: '10:01', took: '22 秒' },
 ];
-const RUN_DETAIL = {
-  2: {
-    brief: '在项目根目录用 node 运行 tools/tree.cjs，让它在任务结束后还在；交回目录树截图（至少三层）和日志位置。',
-    exec: 'Codex · gpt-5.2-codex',
-    cmds: ['node --version', 'node tools/tree.cjs --depth 3 > .paldock/logs/tree-1009.log', 'Get-Process node'],
-    files: '没有改文件（多了 1 个日志文件）',
-    result: '未达成：脚本能运行，但这一轮结束时进程被一起结束',
-  },
-};
 // 验收依据 v1 → v2：改了哪几句、来自哪条消息、什么时候
 const REQ_CHANGES = [
   { at: '10:05', from: '你在飞书说：「要一直运行，关了任务也得在」', item: '第 2 条', del: '「一直运行」的意思是：我截图的时候进程还在。', ins: '「一直运行」的意思是：PalDock 关掉任务以后，这个进程还在，我在任务管理器里能看到 node.exe，命令行参数里有 tools/tree.cjs；我随时可以在项目页上把它停掉。' },
@@ -51,6 +42,22 @@ const PLAN_ROWS = [
   { ...M.nodes[1], reasonLabel: '原因', conclusion: '' },
   { title: '按你的原话验收截图和进程', goal: '按验收依据 v2 的四条逐条验收：截图层数、关掉任务 10 分钟后进程还在、工作目录是项目根目录、日志位置写在任务群里。每条写明看到了什么。', role: '测试助手', exec: 'Claude Code', deps: '第 2 步', status: '没开始', tone: 'muted', reason: '', conclusion: '' },
 ];
+// 运行记录 = 这个任务一路走过来的关键节点（从早到晚），普通发言、命令、工具调用不进来。ref 是聊天里对应那一句的序号。
+const DECISION = (choice, card) => ({ type: 'decision', choice, card });
+const TIMELINE = [
+  { who: 'coord', text: '整理出要求 v1：你的原话', at: '10:02', ref: 0, detail: { type: 'req', text: 'v1 就是你 10:02 说的话（7,4xx 字），审阅和测试按它验收。', link: '看全文' } },
+  { who: 'coord', text: '提出计划第 1 版：3 步', at: '10:02', ref: 1, detail: { type: 'note', text: '开发助手运行并保持运行 → 审阅助手审交付 → 测试助手验收。', link: '看计划详情' } },
+  { who: 'coord', text: '开工预检：tools/tree.cjs 没提交进仓库', at: '10:02', ref: 1, detail: { type: 'note', text: '独立工作树里拿不到这个文件，问你怎么办。' } },
+  { who: 'you', text: '确认计划，预检选了「改用共享当前分支」', at: '10:03', ref: 2, detail: DECISION('这个任务改用共享当前分支（在飞书上选的）', '计划第 1 版的开工预检卡（10:02）') },
+  { who: 'devA', text: '开始第 1 步', at: '10:03', ref: 3 },
+  { who: 'coord', text: '整理出要求 v2：并进你补的两句', at: '10:07', ref: 6, detail: { type: 'req', text: '改了 3 处：「一直运行」改成关掉任务后进程还在；加了「关掉任务 10 分钟后还在」和「日志位置写清楚」两条。', link: '看改动' } },
+  { who: 'devA', text: '第 1 步结束 · 未达成', why: '进程活不过任务结束', at: '10:09', ref: 7, tone: 'decide', detail: { type: 'run', ...{ brief: '在项目根目录用 node 运行 tools/tree.cjs，让它在任务结束后还在；交回目录树截图（至少三层）和日志位置。', exec: 'Codex · gpt-5.2-codex', cmds: ['node --version', 'node tools/tree.cjs --depth 3 > .paldock/logs/tree-1009.log', 'Get-Process node'], files: '没有改文件（多了 1 个日志文件）', result: '未达成：脚本能运行，但这一轮结束时进程被一起结束' } } },
+  { who: 'rev', text: '开始审交付', at: '10:10', ref: 8 },
+  { who: 'rev', text: '审阅结束 · 卡住', why: '没写达成没有', at: '10:11', ref: 8, tone: 'decide' },
+  { who: 'you', text: '第 1 步：重新开始这一步', at: '10:15', ref: 10, detail: DECISION('重新开始这一步（没选「接受并关闭」「放弃这一步」）', '第 1 步「未达成，等你决定」那张卡（10:11）') },
+  { who: 'devA', text: '第 1 步第 2 次开始', at: '10:15', ref: 12 },
+  { who: 'devA', text: '申请起常驻进程，等你审批', at: '10:16', ref: 14, tone: 'decide' },
+];
 const DESC = '在项目根目录用 node 运行 tools/tree.cjs，任务结束后进程还要在；交回目录树截图（至少到第三层）和日志文件的位置。脚本还没提交进仓库，所以这个任务改用共享当前分支。';
 const CMD = "Start-Process -FilePath node -ArgumentList 'tools/tree.cjs','--watch','--depth','3' `\n  -WorkingDirectory 'D:\\PalDock' -WindowStyle Hidden `\n  -RedirectStandardOutput 'D:\\PalDock\\.paldock\\logs\\tree.log'";
 const old = (i) => M.stream[i];
@@ -59,6 +66,9 @@ const STREAM = [
   { ...old(1), text: '我拆成 3 步：开发助手运行脚本并让它一直运行；审阅助手对照你的原话审交付；测试助手按你的原话验收截图和进程。开工前预检发现 tools/tree.cjs 没有提交进仓库，独立工作树里拿不到。' },
   old(2),
   old(3),
+  { who: 'you', time: '10:05', text: '要一直运行，关了任务也得在。（来自飞书）' },
+  { who: 'you', time: '10:07', text: '日志也要，写清楚在哪。' },
+  { who: 'paldock', time: '10:07', text: '验收依据更新为 v2：并进你 10:05 和 10:07 补的两句' },
   old(4),
   old(5),
   old(6),
@@ -76,6 +86,7 @@ const ICONS = {
   attention: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20h4"/>',
   new: '<path d="M12 5v14M5 12h14"/>',
   project: '<path d="M3 7h7l2 2h9v10H3z"/>',
+  moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>',
 };
 const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>`;
@@ -83,7 +94,7 @@ function nav() {
   const items = [['chat', '对话'], ['tasks', '任务'], ['attention', '待我处理'], ['new', '新建任务'], ['project', '项目'], ['settings', '设置']]
     .map(([k, label]) => `<a class="nav-item" ${k === 'tasks' ? 'aria-current="page"' : ''}>${icon(k)}<span>${label}</span>${k === 'attention' && !empty ? '<b class="badge">2</b>' : ''}</a>`)
     .join('');
-  return `<aside class="nav g2-nav"><div class="brand"><span class="logo">P</span></div><nav>${items}</nav><div class="nav-foot"><span class="dot ok"></span></div></aside>`;
+  return `<aside class="nav g2-nav"><div class="brand"><span class="logo">P</span></div><nav>${items}</nav><div class="dnd" title="免打扰到 18:00，「PalDock」的审批除外；点一下结束">${icon('moon')}<span>免打扰</span><span>到 18:00</span></div><div class="nav-foot"><span class="dot ok"></span></div></aside>`;
 }
 
 const pill = (tone, text) => `<span class="pill tone-${tone}">${tone === 'decide' ? '<i class="dot"></i>' : ''}${esc(text)}</span>`;
@@ -148,7 +159,7 @@ function composer() {
 
 function middle() {
   if (empty) return `<section class="g2-mid"><div class="empty-box mid-empty"><p><b>选一个任务看它的工作群</b></p><p class="muted">任务群里是派工、提问、交接、验收这些真实发生的事；审批和要你决定的事作为卡片出现在发言里，命令和日志折叠在对应发言下面。</p></div></section>`;
-  return `<section class="g2-mid">${head()}<div class="g2-stream" id="stream">${STREAM.map(speech).join('')}</div>${composer()}</section>`;
+  return `<section class="g2-mid">${head()}<div class="g2-stream" id="stream">${STREAM.map((x, i) => speech(x).replace(/^<(\w+)/, `<$1 id="s-${i}"`)).join('')}</div>${composer()}</section>`;
 }
 
 // ---- 右栏：成员、计划、运行记录；点成员打开资料面板盖住右栏 ----
@@ -156,15 +167,24 @@ function right() {
   if (empty) return `<aside class="g2-right"><div class="r-sec"><h3>成员</h3><p class="muted small">选了任务后，这里列出成员和各自在做什么、计划第几版几步、这个任务每次运行的记录。</p></div></aside>`;
   const members = MEMBERS.map((m) => `<li class="r-member ${m.id === profileOf ? 'sel' : ''}">${avatar(m.id, m.avatar)}<div><b>${m.name}</b><span class="mstatus tone-${m.tone}">${esc(m.status)}</span></div></li>`).join('');
   const steps = STEPS.map((s, i) => `<li class="r-step tone-${s.tone}"><span class="num">${i + 1}</span><div><span class="r-step-title">${esc(s.title)}</span><span class="muted small block">${s.who} · <span class="st">${esc(s.status)}</span></span></div></li>`).join('');
-  const runs = RUNS.map((r, i) => `<li class="r-run ${i === openRun ? 'open' : ''}"><a>${avatar(r.who, member(r.who).avatar)}<div><b>${member(r.who).name}</b><span class="muted small"> · ${r.step}</span><span class="small block"><span class="${r.tone === 'decide' ? 'warn' : 'muted'}">${esc(r.result)}</span><span class="muted"> · ${r.at} · ${r.took}</span></span></div><span class="chev">${i === openRun ? '⌄' : '›'}</span></a>${i === openRun ? runDetail(RUN_DETAIL[i]) : ''}</li>`).join('');
+  const last = TIMELINE.length - 1;
+  const runs = TIMELINE.map((n, i) => {
+    const who = n.who === 'you' ? { name: '你', avatar: '你' } : member(n.who);
+    return `<li class="tl ${i === openRun ? 'open' : ''} ${i === last ? 'latest' : ''}"><a>${avatar(n.who, who.avatar)}<div><span class="tl-line"><b>${who.name}</b> <span class="${n.tone === 'decide' ? 'warn' : ''}">${esc(n.text)}</span>${n.why ? `<span class="muted">：${esc(n.why)}</span>` : ''}</span></div><span class="muted small tl-at">${n.at}</span></a>${i === openRun && n.detail ? nodeDetail(n.detail) : ''}</li>`;
+  }).join('');
   return `<aside class="g2-right">
     <div class="r-sec"><h3>成员 4</h3><ul class="r-list">${members}</ul></div>
     <a class="r-sec r-plan ${modal === 'plan' ? 'sel' : ''}"><div class="r-head"><h3>计划第 1 版 · 3 步</h3><span class="muted small">点开看每一步 ›</span></div><ol class="r-steps">${steps}</ol></a>
-    <div class="r-sec r-runs"><div class="r-head"><h3>运行记录 5</h3><span class="muted small">这个任务</span></div><ul class="r-list">${runs}</ul></div>
+    <div class="r-sec r-runs-wrap"><div class="r-head"><h3>运行记录</h3><span class="muted small">这个任务</span></div></div><div class="r-runs" id="timeline"><ol class="r-list">${runs}</ol></div>
     ${profileOf ? profile(member(profileOf)) : ''}</aside>`;
 }
 
 // 运行记录就地展开：只放要紧的几项，完整的在宽的 Run 资料里
+function nodeDetail(d) {
+  if (d.type === 'run') return runDetail(d);
+  if (d.type === 'decision') return `<dl class="run-detail"><dt>你选了</dt><dd>${esc(d.choice)}</dd><dt>依据</dt><dd>${esc(d.card)}</dd></dl>`;
+  return `<div class="run-detail"><p>${esc(d.text)}</p></div>${d.link ? `<button class="btn small-btn run-more">${d.link}</button>` : ''}`;
+}
 function runDetail(d) {
   return `<dl class="run-detail"><dt>下发了什么</dt><dd>${esc(d.brief)}</dd><dt>执行器和模型</dt><dd>${d.exec}</dd>
     <dt>跑了 ${d.cmds.length} 条命令</dt><dd>${d.cmds.map((c) => `<code class="block">${esc(c)}</code>`).join('')}</dd>
@@ -201,7 +221,15 @@ function profile(m) {
     <div class="actions"><button class="btn">叫停它这一轮</button><button class="btn quiet" disabled>直接发消息（第二步）</button></div></section>`;
 }
 
-document.title = '任务群 v2';
+document.title = '任务群 v2.1';
 document.body.innerHTML = `<div class="g2 ${collapsed ? 'collapsed' : ''}">${nav()}${taskList()}${middle()}${right()}${modal === 'plan' ? planPanel() : ''}</div>${modal === 'req' ? reqModal() : ''}`;
 const stream = document.getElementById('stream');
-if (stream && P.get('top') !== '1') stream.scrollTop = stream.scrollHeight;
+const timeline = document.getElementById('timeline');
+// 运行记录打开时停在最新一条；点开一条：就地展开，聊天跳到当时那一句并闪一下
+if (timeline) timeline.scrollTop = timeline.scrollHeight;
+const target = openRun >= 0 && document.getElementById(`s-${TIMELINE[openRun].ref}`);
+if (target) {
+  target.classList.add('flash');
+  target.scrollIntoView({ block: 'center' });
+  timeline.querySelector('.tl.open').scrollIntoView({ block: 'nearest' });
+} else if (stream && P.get('top') !== '1') stream.scrollTop = stream.scrollHeight;

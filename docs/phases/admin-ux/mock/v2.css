@@ -98,7 +98,8 @@ body { overflow: hidden; }
 .r-step.tone-decide .num { border-color: var(--decide); color: var(--decide); }
 .r-step.tone-decide .st { color: var(--decide); font-weight: 600; }
 .r-step-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.4; }
-.r-runs { flex: 1; min-height: 0; overflow: auto; border-bottom: none; }
+.r-runs-wrap { border-bottom: none; padding-bottom: 4px; }
+.r-runs { flex: 1; min-height: 0; overflow: auto; padding: 0 10px 12px; }
 .r-run a { display: flex; gap: 10px; align-items: center; padding: 6px; border-radius: 10px; color: inherit; text-decoration: none; }
 .r-run a:hover { background: var(--panel); }
 .r-run a > div { flex: 1; min-width: 0; line-height: 1.4; }
@@ -153,3 +154,20 @@ body { overflow: hidden; }
 .pl-facts { margin: 2px 0 0 36px; }
 .pl-goal, .pl-reason { margin: 8px 0 0 36px; }
 .pl-reason { padding-top: 8px; border-top: 1px dashed var(--border); }
+
+/* v2.1 运行记录：关键节点时间线，最新在最下面 */
+.tl > a { display: flex; gap: 8px; align-items: flex-start; padding: 5px 6px; border-radius: 10px; color: inherit; text-decoration: none; cursor: pointer; position: relative; }
+.tl .avatar { width: 24px; height: 24px; font-size: 11px; margin-top: 1px; }
+.tl > a > div { flex: 1; min-width: 0; line-height: 1.45; font-size: 0.92em; }
+.tl-at { white-space: nowrap; margin-top: 2px; }
+.tl:not(:last-child) > a::after { content: ""; position: absolute; left: 17px; top: 30px; bottom: -6px; border-left: 1px solid var(--border); }
+.tl.latest > a { background: var(--decide-bg); }
+.tl.open > a { background: var(--panel); box-shadow: inset 0 0 0 1px var(--border); }
+.tl .run-detail { margin-left: 38px; }
+.tl .run-detail p { margin: 4px 0; }
+.tl .run-more { margin-left: 38px; }
+.flash { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 12px; background: var(--accent-soft); }
+
+/* 免打扰：图标栏最下面 */
+.dnd { margin-top: auto; display: flex; flex-direction: column; align-items: center; font-size: 11px; line-height: 1.3; color: var(--decide); cursor: pointer; padding: 6px 0; }
+.dnd svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; margin-bottom: 2px; }
