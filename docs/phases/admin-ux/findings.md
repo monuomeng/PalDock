@@ -360,3 +360,10 @@ sent 是每轮实际发出去的整段，基本去不了重；角色说明按哈
 - 拆开看用他那份 copy11 的 JSON（每次切页都记了请求耗时、拼页面耗时、内容出来的时间）：
   `node -e "const r=require('./au01-<label>.json');r.idle.switches.forEach((s,i)=>s.to==='#/chat'&&console.log(i,s.from,Math.round(s.contentMs),'拼',Math.round(s.buildMs),s.painted?'上屏':'只换内容',s.requests.map(q=>q.name+':'+Math.round(q.ms)).join(' ')))"`
   请求加起来占大头 = 服务端（看是 chat.get 还是 chat.overview）；拼占大头 = 渲染；两者都小 = 样式、排版和画出来，或者那一刻主进程或服务在忙（同一时刻的慢请求日志 perf.log 里有）。只有一次、其余正常，按 12-03 设置页 p95 的同样口径算一次抖动。
+
+**设备核实（监督线程 09:39Z 转述，d32e90f）**
+- copy11：开头自检是「窗口可见，在画帧」，但空闲 84 次只有 3 次上屏、跑任务 112 次 0 次上屏；warnings 0、等不到安静 0。自检只在开头查一次，之后窗口被收起就看不出来，报告里也没有提示。
+- 448 那次：`#/tasks → #/chat 448，拼 7，上屏；workspace.list 1、chat.sessions 1、chat.get 2、chat.overview 2、notice.ack 5`。请求和拼页面加起来不到 20 ms，其余是等上屏（那一刻没画帧），不是对话页慢。
+- copy12（锁屏状态，348 秒，0 超时，196 次全部上屏）：和 copy10 比没有变慢，监督线程按通过记。
+- 更正一处：PALDOCK_TEST_INACTIVE_WINDOW 不是设备上留下的环境变量，是 harness.mjs 自己给每次启动加的（196fe31），copy12 也带着。所以 copy11 不画帧的原因是那段时间窗口被最小化或收起，不是这个变量本身；copy12 的窗口一直可见（锁屏时有不降频参数），所以全部上屏。
+- 改了什么：long-log 不再沿用冒烟的「不抢前台」（运行前自己设了 PALDOCK_TEST_INACTIVE_WINDOW=1 才用，报告开头写明不能和别的报告比上屏数）；切页上屏低于九成时，报告开头写明上屏几次、只换了内容几次，退出码 3（真失败是 1）。

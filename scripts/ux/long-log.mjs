@@ -35,6 +35,8 @@
 //      200 毫秒后点新建任务，量新建任务页内容出来的时间。
 //  10. 时间预算 --budget 分钟（默认 20）：超了就不再开始后面的阶段（切页矩阵当场停），已量到的照常写结果并注明没量完。
 //      每个阶段开始、每切 10 次页打一行进度（只有计数和耗时）。
+//  13. 上屏比例：切页里上屏低于九成时（窗口被最小化或收起），报告开头写明上屏几次、只换了内容几次，退出码 3（真失败是 1）。
+//      测量不沿用冒烟的「测试窗口不抢前台」；运行前自己设了 PALDOCK_TEST_INACTIVE_WINDOW=1 时照用，报告开头写明。
 // 结果写到 <out>/au01-<label>.json（原始条目 + 汇总）和 <out>/au01-<label>.md（汇总表，可以直接贴进 findings.md）。
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -48,6 +50,9 @@ const opt = (name, fallback) => {
   return at >= 0 && argv[at + 1] !== undefined ? argv[at + 1] : fallback;
 };
 const flag = (name) => argv.includes(`--${name}`);
+const inactiveWindow = process.env.PALDOCK_TEST_INACTIVE_WINDOW === '1';
+/** 切页里上屏的比例低于这个数，报告开头醒目写出，退出码 3（和真失败的 1 区分）。 */
+const MIN_PAINTED = 0.9;
 /**
  * --real-models 后面跟的路径；只写开关时和 PalDock 一样找（resolveCodexCommand：按 PATHEXT、npm 的 codex.cmd 外壳改成直接起程序）。
  * 没开时 null，找不到时 undefined。
@@ -81,7 +86,8 @@ const { work, dataRoot, env, launch, connectPage, warnings } = harness({
   prefix: 'pd-au01-',
   dataRoot: flag('data') ? resolve(opt('data')) : undefined,
   // 本地服务每 5 秒记一次事件循环最长阻塞（见 apps/local-service/src/service.ts watchEventLoop）
-  env: { PALDOCK_LOOP_MONITOR: '1' },
+  // 测量要窗口一直画帧：不沿用冒烟的「不抢前台」，除非这次运行前自己设了 PALDOCK_TEST_INACTIVE_WINDOW=1（报告开头会写明）
+  env: { PALDOCK_LOOP_MONITOR: '1', PALDOCK_TEST_INACTIVE_WINDOW: inactiveWindow ? '1' : '0' },
 });
 // 慢请求和事件循环阻塞另写一份文件：Windows 上本地服务的输出到不了这里（见 apps/local-service/src/service.ts perfLog）
 const perfLogFile = join(work, 'perf.log');
@@ -536,11 +542,23 @@ const coldCell = (r) => (r.timedOut ? '超时' : `${r.contentMs.toFixed(0)}${r.p
 const countTable = (counts) =>
   Object.keys(counts).length === 0 ? ['（没有）', ''] : ['| 条目 | 次数 |', '|---|---|', ...Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => `| ${k} | ${n} |`), ''];
 
+/** 切页里上屏了几次、只换了内容几次（空闲和跑任务合起来，超时的不算）。 */
+const paintedOf = (result) => {
+  const all = [...result.idle.switches, ...result.busy.switches].filter((s) => !s.timedOut);
+  const painted = all.filter((s) => s.painted !== false).length;
+  return { total: all.length, painted, swapped: all.length - painted, low: all.length > 0 && painted / all.length < MIN_PAINTED };
+};
+
 function markdown(result, summary) {
+  const paint = paintedOf(result);
   const lines = [
     `## AU-01 实测：${result.label}（${result.platform}，${result.at}）`,
     '',
     ...(result.skipped.length ? ['**没量完**：' + result.skipped.join('；'), ''] : []),
+    ...(paint.low
+      ? [`**切页上屏只有 ${paint.painted} / ${paint.total} 次（只换了内容 ${paint.swapped} 次）**：测量期间窗口多半被最小化或收起了，这份报告的切页数字不能和别的报告比。窗口保持可见（被别的窗口挡住没关系）再测一次。`, '']
+      : []),
+    ...(result.inactiveWindow ? ['**测试窗口以不抢前台的方式出现（运行前设了 PALDOCK_TEST_INACTIVE_WINDOW=1）**：不能和别的报告比上屏数，先看上面有没有上屏比例的提示。', ''] : []),
     ...(result.paintCheck.raf && result.paintCheck.visibility === 'visible' ? [] : [`**${[result.paintCheck.visibility === 'visible' ? '' : `窗口不可见（${result.paintCheck.visibility}）`, result.paintCheck.raf ? '' : '1 秒内没有画帧'].filter(Boolean).join('，')}，以下切页没有上屏时间**，「只换了内容」是内容换进页面的时间。`, '']),
     `${result.fromCopy ? '数据：真实数据目录的副本（已隔离）。' : '数据：全新的空数据。'}长日志任务：${result.lines} 行，每秒 ${result.rate} 行；跑任务时每 ${result.churnMs || '—'} 毫秒制造一次持久事件（消息 / 建任务 / 批审批轮流）；每对页面切 ${result.rounds} 次。数值为 p50 / p95 / 最大（样本数），单位毫秒。`,
     '',
@@ -643,6 +661,8 @@ function markdown(result, summary) {
 
 let app = null;
 let failed = false;
+// 切页上屏比例太低（窗口被最小化或收起）：量完了但数字不能比，退出码 3
+let lowPaint = false;
 try {
   makeRepo(repo);
   // 副本的准备也在 try 里：中途出错同样走 finally 删副本
@@ -729,6 +749,7 @@ try {
     tables: big?.tables ?? null,
     baseline,
     paintCheck,
+    inactiveWindow,
     quiet,
     skipped,
     // CDP 命令超时这类（harness.mjs）：不算失败，报告里看得见
@@ -739,6 +760,11 @@ try {
   writeFileSync(join(out, `au01-${label}.json`), JSON.stringify({ ...result, summary }, null, 2));
   writeFileSync(join(out, `au01-${label}.md`), markdown(result, summary));
   console.log(`结果：${join(out, `au01-${label}.md`)}`);
+  const paint = paintedOf(result);
+  if (paint.low) {
+    lowPaint = true;
+    console.log(`切页上屏只有 ${paint.painted} / ${paint.total} 次（只换了内容 ${paint.swapped} 次）：窗口多半被最小化或收起了，切页数字不能和别的报告比；退出码 3`);
+  }
 } catch (error) {
   failed = true;
   if (fromCopy) {
@@ -765,4 +791,4 @@ try {
     }
   }
 }
-process.exit(failed ? 1 : 0);
+process.exit(failed ? 1 : lowPaint ? 3 : 0);
