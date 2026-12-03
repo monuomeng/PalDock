@@ -14,6 +14,7 @@ import { approvalCard, speech, sysLine } from './task-group.js';
 import { taskRow } from './tasks.js';
 import { pickAndAddProject } from './add-project.js';
 import { pausedBanner } from './paused.js';
+import { chatPlanCard } from './plan-card.js';
 import { nodeDecisions, orderByDeps, planView, type Act } from './plan-view.js';
 import { collapseButton, persistedFlag } from './collapse.js';
 
@@ -319,9 +320,11 @@ function messageView(m: MessageRecord): HTMLElement {
 
 /** 计划：等你确认时整张卡；确认过、退回、被取代的收成一行，带「在任务群里看」。 */
 function planItem(detail: PlanDetail, act: Act, titles: ReadonlyMap<string, string>): HTMLElement {
-  const { plan, nodes, actions } = detail;
-  if (actions.confirm) return h('div', { class: 's-card plan-card message message-plan' }, planView(detail, act, { inChat: true }));
+  const { plan, nodes, actions, preflight } = detail;
   const title = titles.get(plan.taskId) ?? nodes[0]?.node.title ?? '';
+  // 开工预检有问题、还没选的：完整的计划卡（那是你必须选的）；其余等确认的用轻卡（稿 a3）
+  if (actions.confirm && preflight?.status === 'issues' && !preflight.choice) return h('div', { class: 's-card plan-card message message-plan' }, planView(detail, act, { inChat: true }));
+  if (actions.confirm) return chatPlanCard(detail, title, act);
   // 有一步交给你决定（未达成、卡住、合并冲突）：这一行写出来，决定在任务群里做
   const waiting = nodes.some((n) => nodeDecisions(n, act).length > 0);
   return sysLine(

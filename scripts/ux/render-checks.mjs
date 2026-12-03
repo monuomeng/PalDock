@@ -503,6 +503,71 @@ await page.evaluate(() => {
   f['workspace.list'] = f.__ws;
 });
 
+// ---- 对话里等你确认的计划（AU-17 验收后续，稿 a3）：没有开工预检问题时是一张轻卡 ----
+const lightPlan = async (patch) => {
+  await page.evaluate((patch) => {
+    const f = window.paldock.__f;
+    f.__chat ??= f['chat.get'];
+    const c = structuredClone(f.__chat);
+    c.plans = c.plans.map((p) => {
+      if (p.plan.status !== 'proposed') return p;
+      const next = { ...p, preflight: p.preflight && { ...p.preflight, status: 'clear', issues: [] } };
+      if (patch.checks) next.nodes = next.nodes.map((n, i) => ({ ...n, node: { ...n.node, checkCommand: i === 0 ? { executable: 'pnpm', args: ['test', '--', 'snake'] } : null } }));
+      if (patch.running) next.confirmedRevision = 1, next.plan = { ...next.plan, revision: 2 };
+      return next;
+    });
+    f['chat.get'] = c;
+  }, patch);
+  await go(`#/chat?session=s1&r=light${Object.keys(patch).join('')}${Math.random()}`);
+  await page.waitForSelector('[data-e2e="plan-light"]');
+  return page.evaluate(() => {
+    const card = document.querySelector('[data-e2e="plan-light"]');
+    return {
+      head: card.querySelector('.s-card-head').textContent,
+      steps: [...card.querySelectorAll('.plan-list li')].map((li) => li.textContent),
+      perStepCards: card.querySelectorAll('.plan-nodes').length,
+      buttons: [...card.querySelectorAll('.plan-decide button')].map((b) => b.textContent),
+      checks: card.querySelector('[data-e2e="plan-checks"] summary')?.textContent ?? null,
+      checkText: card.querySelector('[data-e2e="plan-checks"]')?.textContent ?? '',
+      textarea: !!card.querySelector('textarea'),
+      link: card.querySelector('.plan-edit-link')?.textContent,
+    };
+  });
+};
+const simple = await lightPlan({});
+check(
+  '对话里没有预检问题的计划：一张轻卡，标题行写等你确认、第几版、几步、任务名；每步一行「谁 + 做什么」，依赖在行尾；没有每步一张小卡；没有检查命令就不写那一行；意见框默认不出',
+  simple.head.includes('等你确认') && simple.head.includes('计划第 1 版 · 2 步') && simple.head.includes('补贪吃蛇的说明截图') && simple.steps.length === 2 && simple.steps[0].startsWith('开发助手') && simple.steps[1].endsWith('要等第 1 步') && simple.perStepCards === 0 && simple.checks === null && !simple.textarea && simple.buttons.join() === '确认，开工,改一下,不做了' && simple.link === '在任务页修改',
+  JSON.stringify(simple),
+);
+const withChecks = await lightPlan({ checks: 1 });
+check('有检查命令：卡上写「确认计划也就确认了这 N 条检查命令」，展开看得到命令原文', withChecks.checks === '确认计划也就确认了这 1 条检查命令（以你的账户权限运行、可以联网）' && withChecks.checkText.includes('pnpm test -- snake'), JSON.stringify(withChecks));
+// 改一下：点了才出意见框，发出去就是退回（带意见）；不做了：再确认一次才取消任务
+await page.click('[data-e2e="plan-edit"]');
+await page.fill('[data-e2e="plan-light"] textarea', '第二步先不要');
+await page.evaluate(() => (window.__sent = []));
+await page.evaluate(() => {
+  const real = window.paldock.request;
+  window.paldock.request = (name, args) => (window.__sent.push([name, args]), real(name, args));
+});
+await page.click('[data-e2e="plan-edit-send"]');
+await page.waitForFunction(() => window.__sent.some(([n]) => n === 'plan.reject'));
+const rejected = await page.evaluate(() => window.__sent.find(([n]) => n === 'plan.reject')[1]);
+// 示例数据不真退回（发不出去时意见框留着、字不丢）：点「算了」收起
+await page.evaluate(() => [...document.querySelectorAll('[data-e2e="plan-light"] .plan-decide button')].find((b) => b.textContent === '算了')?.click());
+await lightPlan({});
+await page.click('[data-e2e="plan-quit"]');
+const quitAsk = await page.evaluate(() => ({ text: document.querySelector('[data-e2e="plan-light"] .warning')?.textContent, sent: window.__sent.some(([n]) => n === 'task.cancel') }));
+await page.click('[data-e2e="plan-quit-confirm"]');
+await page.waitForFunction(() => window.__sent.some(([n]) => n === 'task.cancel'));
+check('「改一下」点了才出意见框，发出去是带意见的退回；「不做了」先问一次，确定后才取消任务', rejected.note === '第二步先不要' && quitAsk.text?.includes('任务会取消') && !quitAsk.sent, JSON.stringify({ rejected, quitAsk }));
+const revision = await lightPlan({ running: 1 });
+check('在跑的任务提新一版：按钮是「确认，换成这一版」「改一下」「不换，按第 1 版继续」', revision.buttons.join() === '确认，换成这一版,改一下,不换，按第 1 版继续', JSON.stringify(revision.buttons));
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['chat.get'] = f.__chat;
+});
+
 // ---- 待我处理（AU-18，待我处理 v2 稿）----
 // 多项目：PalDock 有 5 条（其中 2 条卡住）、博客只有 1 条通知、再加一个没事的项目；有事的在前，只有通知的其次，没事的最后并且淡
 await page.evaluate(() => {
