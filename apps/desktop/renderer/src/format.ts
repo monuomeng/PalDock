@@ -94,6 +94,7 @@ export const ATTENTION_LABEL: Record<AttentionKind, string> = {
   blocked: '阻塞',
   unconfirmed_run: '执行状态待确认',
   notice: '协调助手',
+  plan: '计划待确认',
 };
 
 export const CHECK_LABEL: Record<CheckStatus, string> = {

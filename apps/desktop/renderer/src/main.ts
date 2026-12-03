@@ -112,7 +112,7 @@ async function buildView(route: Route): Promise<BuiltView> {
   const plain = async (element: Promise<HTMLElement> | HTMLElement): Promise<BuiltView> => ({ element: await element, scope: new Set(), session: null });
   switch (route.view) {
     case 'attention':
-      return plain(attentionView());
+      return plain(attentionView(route, scheduleRender));
     case 'auto':
       return plain(autoDecisionsView(route.workspaceId));
     case 'chat': {

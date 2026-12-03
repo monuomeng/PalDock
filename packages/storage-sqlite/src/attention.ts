@@ -3,12 +3,16 @@ import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 
 /**
- * 「等你」的口径（AU-17、AU-18 共用这一处）：任务 w 有待批的审批、阻塞或交给你决定的步骤、执行状态待确认的 Run，
- * 或有等你确认的计划。协调助手的通知不算。每一项都从任务出发按索引找：subtasks_by_task、runs_by_subtask、
- * approvals_by_run、plans 的 (task_id, revision) 唯一索引。
+ * 「等你」的口径（AU-17 对话左栏、AU-18 待我处理共用这一处）：
+ * - 步骤 s 在等你：阻塞；或在交付关口等你（审阅关口到了你这里，AU-00 的未达成、卡住；单子任务交付后等你验收）。
+ *   计划里的步骤刚交付、还没进审阅（关口为空）和助手审阅中都不算。
+ * - 任务 w 在等你：有这样的步骤、执行状态待确认的 Run、待批的审批，或等你确认的计划。协调助手的通知不算。
+ * 每一项都从任务出发按索引找：subtasks_by_task、runs_by_subtask、approvals_by_run、plans 的 (task_id, revision) 唯一索引。
  */
+const STEP_NEEDS_YOU = (s: string) => `(${s}.status = 'blocked' OR (${s}.status = 'review' AND (${s}.gate_stage = 'human' OR (${s}.gate_stage IS NULL AND ${s}.plan_id IS NULL))))`;
+const STEP_STUCK = (s: string) => `(${s}.status = 'blocked' OR (${s}.status = 'review' AND ${s}.gate_stage = 'human'))`;
 const TASK_NEEDS_YOU = (w: string) => `(
-  EXISTS (SELECT 1 FROM subtasks s WHERE s.task_id = ${w}.id AND (s.status = 'blocked' OR (s.status = 'review' AND s.gate_stage = 'human')))
+  EXISTS (SELECT 1 FROM subtasks s WHERE s.task_id = ${w}.id AND ${STEP_NEEDS_YOU('s')})
   OR EXISTS (SELECT 1 FROM subtasks s JOIN runs r ON r.subtask_id = s.id WHERE s.task_id = ${w}.id AND r.status = 'unconfirmed')
   OR EXISTS (SELECT 1 FROM subtasks s JOIN runs r ON r.subtask_id = s.id JOIN approvals a ON a.run_id = r.id WHERE s.task_id = ${w}.id AND a.status = 'pending')
   OR EXISTS (SELECT 1 FROM plans p WHERE p.task_id = ${w}.id AND p.status = 'proposed'))`;
@@ -22,21 +26,22 @@ const SQL = {
      WHERE ss.kind = 'main' AND ss.lane = 'chat' AND ss.deleted_at IS NULL
        AND (EXISTS (SELECT 1 FROM approval_questions q WHERE q.session_id = ss.id AND q.status = 'open')
             OR EXISTS (SELECT 1 FROM tasks w WHERE w.from_conversation_task_id = cs.task_id AND ${TASK_NEEDS_YOU('w')}))`,
-  // 项目（AU-18 按项目分组）：任务按主键找到项目；卡住 = 阻塞的步骤，或交给你决定的步骤（AU-00 的未达成、卡住，审阅关口在你这里）。
-  // 审阅条目的 item_id 是最近一次 Run（没有 Run 时是子任务本身），按主键找回子任务
+  // 视图里的条目，加上等你确认的计划（AU-18，在代码里合并，不改视图）；步骤条目只留在等你的（同上面的口径）。
+  // 项目按任务主键找；步骤条目的 item_id 是最近一次 Run（没有 Run 时是子任务本身），按主键找回子任务。
+  // 等确认的计划不多，按状态过滤整表读
   list: `
+    WITH items AS (
+      SELECT kind, item_id, task_id, run_id, title, reason, since FROM attention_items
+      UNION ALL
+      SELECT 'plan', p.id, p.task_id, NULL, t.title, NULL, p.created_at FROM plans p JOIN tasks t ON t.id = p.task_id WHERE p.status = 'proposed'
+    )
     SELECT i.kind, i.item_id AS itemId, i.task_id AS taskId, i.run_id AS runId, i.title, i.reason, i.since, r.item_id IS NOT NULL AS read,
-           t.workspace_id AS workspaceId,
-           CASE i.kind
-             WHEN 'blocked' THEN 1
-             WHEN 'review' THEN EXISTS (
-               SELECT 1 FROM subtasks u
-                WHERE u.id = coalesce((SELECT run.subtask_id FROM runs run WHERE run.id = i.run_id), i.item_id) AND u.gate_stage = 'human')
-             ELSE 0
-           END AS stuck
-      FROM attention_items AS i
+           t.workspace_id AS workspaceId, coalesce(${STEP_STUCK('u')}, 0) AS stuck
+      FROM items AS i
       JOIN tasks t ON t.id = i.task_id
+      LEFT JOIN subtasks u ON i.kind IN ('blocked', 'review') AND u.id = coalesce((SELECT run.subtask_id FROM runs run WHERE run.id = i.run_id), i.item_id)
       LEFT JOIN attention_reads AS r ON r.item_kind = i.kind AND r.item_id = i.item_id
+     WHERE i.kind NOT IN ('blocked', 'review') OR ${STEP_NEEDS_YOU('u')}
      ORDER BY i.since`,
   markRead: `
     INSERT INTO attention_reads (item_kind, item_id, read_at) VALUES (?, ?, ?)

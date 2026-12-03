@@ -503,6 +503,104 @@ await page.evaluate(() => {
   f['workspace.list'] = f.__ws;
 });
 
+// ---- 待我处理（AU-18，待我处理 v2 稿）----
+// 多项目：PalDock 有 5 条（其中 2 条卡住）、博客只有 1 条通知、再加一个没事的项目；有事的在前，只有通知的其次，没事的最后并且淡
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f.__ws = f['workspace.list'];
+  f['workspace.list'] = [...f.__ws, { ...f.__ws[1], id: 'w3', name: 'yunxiao-regression-测试集（2026 Q4 大模型回归）', rootPath: 'D:\\work\\clients\\某客户\\yunxiao-regression-2026q4\\packages\\runner' }];
+});
+await go('#/attention?r=au18');
+await page.waitForSelector('.proj-dir [data-e2e="dir-row"]');
+const dirOf = () =>
+  page.evaluate(() => ({
+    rows: [...document.querySelectorAll('.proj-dir [data-e2e="dir-row"]')].map((r) => ({
+      ws: r.dataset.ws,
+      wait: r.querySelector('[data-e2e="cnt-wait"]')?.textContent ?? '',
+      stuck: r.querySelector('[data-e2e="cnt-stuck"]')?.textContent ?? '',
+      notices: r.querySelector('[data-e2e="cnt-notices"]')?.textContent ?? '',
+      quiet: r.classList.contains('quiet'),
+      current: r.hasAttribute('aria-current'),
+    })),
+    cards: [...document.querySelectorAll('[data-e2e="attention-item"]')].map((c) => ({ ws: c.dataset.ws, kind: c.dataset.kind, tag: c.querySelector('.proj-tag')?.textContent ?? '' })),
+    head: document.querySelector('.att-top')?.textContent,
+    overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  }));
+const allDir = await dirOf();
+const [allRow, ...projRows] = allDir.rows;
+check(
+  '待我处理目录：全部项目在最上面；每个项目「等你 N」「卡住 N」醒目，通知另写「N 条通知」；有事的在前、只有通知的其次、没事的最后且淡',
+  allRow.ws === '' && allRow.current && allRow.wait === '等你 5' && allRow.stuck === '卡住 2' && allRow.notices === '1 条通知' && projRows.map((r) => r.ws).join() === 'w1,w2,w3' && projRows[1].wait === '' && projRows[1].notices === '1 条通知' && !projRows[1].quiet && projRows[2].quiet && allDir.overflow <= 0,
+  JSON.stringify(allDir.rows),
+);
+check('全部项目时每张卡写项目名', allDir.cards.length === 6 && allDir.cards.every((c) => c.tag === (c.ws === 'w1' ? 'PalDock' : '博客')), JSON.stringify(allDir.cards));
+// 选一个项目：右边只剩它的卡片，数字（等你 + 通知）和卡片数对得上；选中记在地址里，切页回来还在
+await page.click('.proj-dir [data-e2e="dir-row"][data-ws="w1"]');
+await page.waitForFunction(() => location.hash === '#/attention?ws=w1' && document.querySelectorAll('[data-e2e="attention-item"]').length === 5);
+await go('#/tasks');
+await page.goBack();
+await page.waitForFunction(() => location.hash === '#/attention?ws=w1' && document.querySelector('.proj-dir [aria-current]')?.dataset.ws === 'w1');
+const one = await dirOf();
+const sums = [];
+for (const ws of ['w1', 'w2', 'w3']) {
+  sums.push(
+    await (async () => {
+    await go(`#/attention?ws=${ws}`);
+    await page.waitForFunction((w) => document.querySelector('.proj-dir [aria-current]')?.dataset.ws === w, ws);
+    const d = await dirOf();
+    const row = d.rows.find((r) => r.ws === ws);
+    const n = (t) => Number(t.match(/\d+/)?.[0] ?? 0);
+    return { ws, counted: n(row.wait) + n(row.notices), cards: d.cards.length, others: d.cards.filter((c) => c.ws !== ws).length, tags: d.cards.filter((c) => c.tag).length };
+    })(),
+  );
+}
+check('选中一个项目只剩它的卡片、卡片上不再写项目名；地址里记着，切页回来还在；每个项目「等你」加「通知」等于它的卡片数', one.cards.length === 5 && sums.every((s) => s.counted === s.cards && s.others === 0 && s.tags === 0), JSON.stringify(sums));
+const emptyProject = await page.evaluate(() => document.querySelector('.att-empty')?.textContent ?? '');
+check('没事的项目：右边写清楚这里会出现什么', emptyProject.includes('没有要你处理的事') && emptyProject.includes('等你确认的计划'), emptyProject);
+// 等你确认的计划：一张卡，写第几版、几步、哪个对话提的；这里不确认，按钮去对话
+await go('#/attention?r=plan');
+await page.waitForSelector('[data-e2e="attention-item"][data-kind="plan"]');
+const planCard = await page.evaluate(() => {
+  const li = document.querySelector('[data-e2e="attention-item"][data-kind="plan"]');
+  return { text: li.textContent, buttons: [...li.querySelectorAll('button')].map((b) => b.textContent) };
+});
+await page.click('[data-e2e="plan-go"]');
+await page.waitForFunction(() => location.hash.startsWith('#/chat?session=s1'));
+check('等你确认的计划：写第几版、几步、哪个对话提的；只有「去对话里确认」，点了到那个对话', planCard.text.includes('计划第 1 版 · 2 步 · 协调助手在对话「P4 开发」里提的') && planCard.buttons.at(-1) === '去对话里确认' && !planCard.buttons.some((b) => b.includes('确认计划')), JSON.stringify(planCard));
+// 顶上「有执行器断线」能点：到待我处理，滚到执行状态待确认那条并闪一下
+await page.evaluate(() => document.getElementById('executor-warning').removeAttribute('hidden'));
+await page.click('[data-e2e="executor-warning-go"]');
+const warnFlashed = await page.waitForFunction(() => document.querySelector('[data-kind="unconfirmed_run"].flash'), null, { timeout: 3000 }).then(() => true, () => false);
+check('顶上「有执行器断线」点了到待我处理，滚到执行状态待确认那条并闪一下', warnFlashed);
+// 没有任何待办：两边都说清楚
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f.__att = f['attention.list'];
+  f['attention.list'] = [];
+});
+await go('#/attention?r=none');
+await page.waitForSelector('.att-empty');
+const none = await dirOf();
+check('没有任何待办：全部项目写「没有要你处理的」，每个项目都淡，右边写会出现什么', none.rows.every((r) => !r.wait && !r.notices) && none.rows.slice(1).every((r) => r.quiet), JSON.stringify(none.rows));
+// 很多条：目录和右边各自滚动，整页不横向滚动
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  // 每条审批各自一组（同一组的审批会合成一张卡）
+  f['attention.list'] = Array.from({ length: 120 }, (_, i) => ({ ...f.__att[i % 5], ...(f.__att[i % 5].approval ? { approval: { ...f.__att[i % 5].approval, id: `a${i}`, groupId: null } } : {}), itemId: `x${i}`, title: `${f.__att[i % 5].title}（第 ${i + 1} 条，标题故意写得很长很长，看会不会把右边撑宽或者挤到时间那一列）` }));
+});
+await go('#/attention?r=long');
+await page.waitForSelector('[data-e2e="attention-item"]');
+const long = await page.evaluate(() => {
+  const main = document.querySelector('.att-main');
+  return { cards: document.querySelectorAll('[data-e2e="attention-item"]').length, scrolls: main.scrollHeight > main.clientHeight, pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, listOverflow: main.scrollWidth - main.clientWidth };
+});
+check('很多条：右边自己滚动，长标题不撑宽', long.cards === 120 && long.scrolls && long.pageOverflow <= 0 && long.listOverflow <= 0, JSON.stringify(long));
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['attention.list'] = f.__att;
+  f['workspace.list'] = f.__ws;
+});
+
 // 1100 宽：中间至少 400，发言流不横向滚动
 await page.setViewportSize({ width: 1100, height: 800 });
 await go('#/task/task-au00?r=narrow');

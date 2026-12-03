@@ -86,8 +86,14 @@ export function createHandlers(
     'events.since': ({ afterSeq, limit }) => store.events.since(afterSeq, limit),
     'attention.list': () =>
       store.attention.list().map((item) => {
-        const approval = item.kind === 'approval' ? store.runs.getApproval(item.itemId) : undefined;
-        return approval ? { ...item, approval } : item;
+        if (item.kind === 'approval') {
+          const approval = store.runs.getApproval(item.itemId);
+          return approval ? { ...item, approval } : item;
+        }
+        if (item.kind !== 'plan') return item;
+        const plan = store.plans.getPlan(item.itemId);
+        const origin = store.coordinator.originSession(item.taskId);
+        return plan ? { ...item, plan: { revision: plan.revision, steps: store.plans.nodes(plan.id).length, sessionId: origin?.sessionId ?? null, conversation: origin?.title ?? null } } : item;
       }),
     'attention.markRead': ({ itemKind, itemId }) => store.attention.markRead(itemKind, itemId),
     'messages.search': ({ query, limit }) => store.messages.search(query, limit),

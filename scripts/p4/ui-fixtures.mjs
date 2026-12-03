@@ -324,10 +324,14 @@ const projectView = {
     gaps: p.executor === 'claude' ? ['不能按路径限制写入，只能事后核对交付范围'] : [],
   })),
 };
+// AU-18：每条带项目和「卡住」；PalDock 里有审批、阻塞、交给你决定、执行状态待确认、等你确认的计划，博客只有一条协调助手的通知
 const attentionItems = [
-  { kind: 'approval', itemId: 'appr_snake2', taskId: 'task1', runId: 'r2', title: '界面改版 · 截图对比', reason: '首次在沙箱外运行程序 snake.exe，新增了上传步骤', since: at(3), read: false, approval: launch },
-  { kind: 'blocked', itemId: 'sub9', taskId: 'task2', runId: null, title: '托盘与生命周期', reason: longReason, since: at(30), read: true },
-  { kind: 'unconfirmed_run', itemId: 'r7', taskId: 'task3', runId: 'r7', title: '打包 0.3.8', reason: '执行器断线，这次执行是否完成待确认', since: at(50), read: false },
+  { kind: 'approval', itemId: 'appr_snake2', taskId: 'task1', runId: 'r2', title: '界面改版 · 截图对比', reason: '首次在沙箱外运行程序 snake.exe，新增了上传步骤', since: at(3), read: false, approval: launch, workspaceId: 'w1', stuck: false },
+  { kind: 'plan', itemId: 'p-task-new', taskId: 'task-new', runId: null, title: '补贪吃蛇的说明截图', reason: null, since: at(2), read: false, workspaceId: 'w1', stuck: false, plan: { revision: 1, steps: 2, sessionId: 's1', conversation: 'P4 开发' } },
+  { kind: 'review', itemId: 'r-au00', taskId: 'task-au00', runId: 'r-au00', title: '让 tree.cjs 一直运行', reason: '未达成：进程在任务结束后没有留下来', since: at(6), read: false, workspaceId: 'w1', stuck: true },
+  { kind: 'blocked', itemId: 'sub9', taskId: 'task2', runId: null, title: '托盘与生命周期', reason: longReason, since: at(30), read: true, workspaceId: 'w1', stuck: true },
+  { kind: 'unconfirmed_run', itemId: 'r7', taskId: 'task3', runId: 'r7', title: '打包 0.3.8', reason: '执行器断线，这次执行是否完成待确认', since: at(50), read: false, workspaceId: 'w1', stuck: false },
+  { kind: 'notice', itemId: '41', taskId: 't-s4', runId: null, title: 'Q41 · 协调助手', reason: '文章排版的第二稿好了，放在 drafts/second.md', since: at(70), read: true, workspaceId: 'w2', stuck: false },
 ];
 const accounts = [
   { id: 'acc1', provider: 'feishu', displayName: '王某某（飞书单聊）', status: 'active', version: 1 },

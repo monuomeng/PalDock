@@ -23,7 +23,7 @@ function taskIn(workspaceId: string, key: string) {
 const setStatus = (subtaskId: string, status: string, gate: string | null) => store.db.run('UPDATE subtasks SET status = ?, gate_stage = ? WHERE id = ?', status, gate, subtaskId);
 
 describe('待我处理按项目（AU-18）', () => {
-  it('每条带所在项目；阻塞和交给你决定的步骤算卡住，审批和助手审阅中的不算；按项目数出来的和条目对得上', () => {
+  it('每条带所在项目；阻塞和交给你决定的步骤算卡住；助手审阅中的不列；单子任务交付后等你验收的列、不算卡住', () => {
     const a = store.tasks.ensureWorkspace('a', 'D:/a');
     const b = store.tasks.ensureWorkspace('b', 'D:/b');
     const approval = taskIn(a.id, 'approval');
@@ -32,18 +32,36 @@ describe('待我处理按项目（AU-18）', () => {
     setStatus(human.subtask, 'review', 'human');
     const reviewing = taskIn(b.id, 'reviewing');
     setStatus(reviewing.subtask, 'review', 'review');
+    const delivered = taskIn(b.id, 'delivered');
+    setStatus(delivered.subtask, 'review', null);
     const blocked = taskIn(a.id, 'blocked');
     setStatus(blocked.subtask, 'blocked', null);
 
     const items = store.attention.list();
-    const of = (taskId: string) => items.find((i) => i.taskId === taskId)!;
+    const of = (taskId: string) => items.find((i) => i.taskId === taskId);
     expect(of(approval.task)).toMatchObject({ kind: 'approval', workspaceId: a.id, stuck: false });
     expect(of(human.task)).toMatchObject({ kind: 'review', workspaceId: b.id, stuck: true });
-    expect(of(reviewing.task)).toMatchObject({ kind: 'review', workspaceId: b.id, stuck: false });
+    expect(of(reviewing.task)).toBeUndefined();
+    expect(of(delivered.task)).toMatchObject({ kind: 'review', workspaceId: b.id, stuck: false });
     expect(of(blocked.task)).toMatchObject({ kind: 'blocked', workspaceId: a.id, stuck: true });
-    const count = (ws: string) => ({ wait: items.filter((i) => i.workspaceId === ws).length, stuck: items.filter((i) => i.workspaceId === ws && i.stuck).length });
-    expect(count(a.id)).toEqual({ wait: 2, stuck: 1 });
-    expect(count(b.id)).toEqual({ wait: 2, stuck: 1 });
+    const count = (ws: string) => ({ cards: items.filter((i) => i.workspaceId === ws).length, stuck: items.filter((i) => i.workspaceId === ws && i.stuck).length });
+    expect(count(a.id)).toEqual({ cards: 2, stuck: 1 });
+    expect(count(b.id)).toEqual({ cards: 2, stuck: 1 });
+  });
+
+  it('等你确认的计划也是一条；确认或退回后自动消失；计划里刚交付、还没进审阅的步骤不列', () => {
+    const ws = store.tasks.ensureWorkspace('a', 'D:/a');
+    const nodes = [{ key: 'a', role: 'developer', title: '做 a', goal: 'a', paths: [], dependsOn: [] }];
+    const propose = (title: string) => store.plans.propose({ workspaceId: ws.id, title, goal: 'g', nodes, proposedByRunId: null }).record;
+    const plans = () => store.attention.list().filter((i) => i.kind === 'plan');
+    const first = propose('第一个');
+    const second = propose('第二个');
+    expect(plans()).toEqual([expect.objectContaining({ itemId: first.id, taskId: first.taskId, workspaceId: ws.id, title: '第一个', stuck: false }), expect.objectContaining({ itemId: second.id, title: '第二个' })]);
+    const step = store.plans.confirm(first.id, first.version).record.created[0]!;
+    store.plans.reject(second.id, second.version, null);
+    expect(plans()).toEqual([]);
+    setStatus(step.id, 'review', null);
+    expect(store.attention.list()).toEqual([]);
   });
 
   it('找项目和卡住都按主键', () => {

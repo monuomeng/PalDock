@@ -1,9 +1,9 @@
 /**
- * 基于 hash 的路由：#/attention、#/chat[?ws=|session=|task=]、#/tasks、#/new[?from=<taskId>]、#/settings、#/task/<id>?run=<runId>&approval=<approvalId>。
+ * 基于 hash 的路由：#/attention[?ws=&focus=unconfirmed]、#/chat[?ws=|session=|task=]、#/tasks、#/new[?from=<taskId>]、#/settings、#/task/<id>?run=<runId>&approval=<approvalId>。
  * 重启或刷新后同一个地址仍能定位到同一对象（对象都在服务端持久化）。
  */
 export type Route =
-  | { view: 'attention' }
+  | { view: 'attention'; workspaceId: string | undefined; focus: string | undefined }
   | { view: 'auto'; workspaceId: string | undefined }
   | { view: 'chat'; workspaceId: string | undefined; sessionId: string | undefined; taskId: string | undefined; reply?: number | undefined }
   | { view: 'tasks' }
@@ -28,7 +28,8 @@ export function currentRoute(): Route {
   }
   if (parts[0] === 'new') return { view: 'new', fromTaskId: new URLSearchParams(query).get('from') ?? undefined };
   if (parts[0] === 'tasks' || parts[0] === 'settings') return { view: parts[0] };
-  return { view: 'attention' };
+  const q = new URLSearchParams(query);
+  return { view: 'attention', workspaceId: q.get('ws') ?? undefined, focus: q.get('focus') ?? undefined };
 }
 
 /** approvalId（P4-16）：打开后定位到这条审批（对话里找你决定时点「在任务记录里看」）。 */
@@ -66,4 +67,5 @@ export function navigate(hash: string): void {
   else location.hash = hash;
 }
 
-export const attentionLink = () => '#/attention';
+/** 待我处理：选中的项目记在地址里（切页回来还在），默认全部项目。 */
+export const attentionLink = (workspaceId?: string) => `#/attention${workspaceId ? `?ws=${encodeURIComponent(workspaceId)}` : ''}`;

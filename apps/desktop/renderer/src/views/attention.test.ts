@@ -1,0 +1,36 @@
+import type { ApprovalRecord, AttentionItem } from '@paldock/contracts';
+import { describe, expect, it } from 'vitest';
+import { countCards, dirOrder, grouped } from './attention-counts.js';
+
+const item = (kind: AttentionItem['kind'], extra: Partial<AttentionItem> = {}): AttentionItem => ({ kind, itemId: `${kind}-${Math.random()}`, taskId: 't', runId: null, title: kind, reason: null, since: '2026-12-03T00:00:00Z', read: false, workspaceId: 'w1', stuck: false, ...extra });
+const approval = (id: string, groupId: string | null) => ({ id, groupId }) as ApprovalRecord;
+
+describe('待我处理目录的数字（AU-18）', () => {
+  it('等你几件、卡住几件、几条通知；同一组审批算一张卡；等你加通知等于卡片数', () => {
+    const items = [
+      item('approval', { approval: approval('a1', 'g') }),
+      item('approval', { approval: approval('a2', 'g') }),
+      item('approval', { approval: approval('a3', null) }),
+      item('review', { stuck: true }),
+      item('blocked', { stuck: true }),
+      item('plan'),
+      item('unconfirmed_run'),
+      item('notice'),
+      item('notice'),
+    ];
+    const cards = grouped(items);
+    const counts = countCards(cards);
+    expect(counts).toEqual({ wait: 6, stuck: 2, notices: 2 });
+    expect(counts.wait + counts.notices).toBe(cards.length);
+  });
+
+  it('排序：等你多的在前，只有通知的其次，都没有的最后', () => {
+    const rows = [
+      { name: '没事', c: { wait: 0, stuck: 0, notices: 0 } },
+      { name: '只有通知', c: { wait: 0, stuck: 0, notices: 3 } },
+      { name: '等你 1', c: { wait: 1, stuck: 0, notices: 0 } },
+      { name: '等你 4', c: { wait: 4, stuck: 1, notices: 0 } },
+    ];
+    expect(rows.sort((a, b) => dirOrder(a.c, b.c)).map((r) => r.name)).toEqual(['等你 4', '等你 1', '只有通知', '没事']);
+  });
+});
