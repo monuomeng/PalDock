@@ -520,6 +520,8 @@ describe('停止任务', () => {
     expect(hostSays().some((b) => b.includes('你要结束哪个任务'))).toBe(false);
     const receipt = store.db.get<{ body: string }>(`SELECT body FROM messages WHERE task_id = ? AND role = 'system' ORDER BY id DESC LIMIT 1`, second.taskId);
     expect(receipt?.body).toMatch(/打包贪吃蛇/);
+    // 宿主写的回执记 speaker = paldock（迁移 030 的约定），对话里的停止回执也一样
+    expect(store.db.all<{ speaker: string | null }>(`SELECT speaker FROM messages WHERE source = 'paldock' AND role = 'system'`).every((m) => m.speaker === 'paldock')).toBe(true);
     expect(runtime.runs.filter(isCoordinatorRun)).toHaveLength(coordinatorRuns);
     coordinator.sayAboutTask(second.taskId, '停止这个任务', 'tg-stop-2');
     expect(hostSays().at(-1)).toBe('「打包贪吃蛇」已经结束了，没有要停的。');

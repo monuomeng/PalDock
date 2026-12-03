@@ -5,6 +5,7 @@ import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, PREFLIGHT_PROBLEM, RUN_LABEL, 
 import { approvalOutcomeText } from '../shared-approval-content.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
+import { orderByDeps as orderSteps } from '../shared-plan-order.js';
 import { headline } from '../shared-reason-text.js';
 import { reasonView } from './reason.js';
 
@@ -143,18 +144,7 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision, pre
 
 /** 按依赖缩进：根节点在前，每个节点排在它最后一个依赖之后，缩进层数是最长依赖链的长度。 */
 export function orderByDeps(nodes: PlanNodeView[]): { view: PlanNodeView; depth: number }[] {
-  const depth = new Map<string, number>();
-  const byKey = new Map(nodes.map((n) => [n.node.key, n]));
-  const level = (key: string, seen = new Set<string>()): number => {
-    if (depth.has(key)) return depth.get(key)!;
-    if (seen.has(key)) return 0;
-    seen.add(key);
-    const deps = byKey.get(key)?.node.dependsOn ?? [];
-    const d = deps.length === 0 ? 0 : 1 + Math.max(...deps.map((k) => level(k, seen)));
-    depth.set(key, d);
-    return d;
-  };
-  return nodes.map((view) => ({ view, depth: level(view.node.key) })).sort((a, b) => a.depth - b.depth || a.view.node.position - b.view.node.position);
+  return orderSteps(nodes, (n) => n.node).map(({ item, depth }) => ({ view: item, depth }));
 }
 
 /** 节点的各次 Run：工作 / 审阅、执行器、状态、用时、检查结果。 */

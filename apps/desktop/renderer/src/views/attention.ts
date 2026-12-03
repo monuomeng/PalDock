@@ -75,7 +75,7 @@ function row(item: AttentionItem, act: Act, group: readonly ApprovalRecord[] = [
   const open = async () => {
     if (!item.read) await call('attention.markRead', { itemKind: item.kind, itemId: item.itemId }).catch(() => {});
     // 协调助手的通知在对话页看；其余打开对应任务（和那次 Run）
-    navigate(item.kind === 'notice' ? chatLink({ taskId: item.taskId }) : taskLink(item.taskId, item.runId));
+    navigate(item.kind === 'notice' ? chatLink({ taskId: item.taskId }) : taskLink(item.taskId, item.runId, item.approval?.id));
   };
   return h(
     'li',

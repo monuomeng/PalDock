@@ -26,6 +26,8 @@ let state: SideState = { taskId: '', plan: false, profile: null, open: null };
 let profileCache: { memberId: string; profile: MemberProfile; fresh: boolean } | null = null;
 /** 上次整页重绘拿到的数据：开关只用它重画右栏。 */
 let last: { detail: TaskDetail; act: Act; parts: SideParts } | null = null;
+/** 正在取资料的成员：取到前的重画不再发第二次。 */
+let loadingProfile: string | null = null;
 
 export interface SideParts {
   /** 宽的执行记录（?run=）：这一步的各次执行，看的那次和最新一次展开。 */
@@ -128,15 +130,21 @@ function planSummary(view: PlanDetail): HTMLElement {
       ),
     ),
   );
+  // 整块都能点（稿上是这样）；里面有列表，用 role=button 而不是 <button>
+  const toggle = () => showPlan(!state.plan);
   return h(
-    'button',
+    'div',
     {
-      type: 'button',
+      role: 'button',
+      tabindex: '0',
       class: `r-sec r-plan${state.plan ? ' sel' : ''}`,
+      'aria-expanded': String(state.plan),
       'data-action': 'open-plan',
-      onclick: () => {
-        state.plan = !state.plan;
-        redraw();
+      onclick: toggle,
+      onkeydown: (e: Event) => {
+        if (!(e instanceof KeyboardEvent) || (e.key !== 'Enter' && e.key !== ' ')) return;
+        e.preventDefault();
+        toggle();
       },
     },
     h('span', { class: 'r-head' }, h('b', {}, planTitle(view)), h('span', { class: 'hint' }, state.plan ? '收起 ›' : '点开看每一步 ›')),
@@ -186,7 +194,7 @@ function keyNodesView(detail: TaskDetail): HTMLElement {
 }
 
 /** 一行就地展开：只放要紧的几项；一步结束的给「看完整记录」，要求的给「看全文」，计划的给「看计划详情」。 */
-const rowKey = (n: KeyNode) => `${n.kind}|${n.runId ?? ''}|${n.approvalId ?? ''}|${n.at}`;
+const rowKey = (n: KeyNode) => `${n.kind}|${n.runId ?? ''}|${n.approvalId ?? ''}|${n.at}|${n.text}`;
 const planTitle = (view: PlanDetail) => `计划第 ${view.plan.revision} 版 · ${view.nodes.length} 步 · ${PLAN_LABEL[view.plan.status]}`;
 
 function nodeDetail(detail: TaskDetail, n: KeyNode): HTMLElement {
@@ -205,7 +213,7 @@ function nodeDetail(detail: TaskDetail, n: KeyNode): HTMLElement {
     n.kind === 'requirement'
       ? h('button', { type: 'button', class: 'small-btn', onclick: () => document.querySelector<HTMLButtonElement>('[data-action="requirement-open"]')?.click() }, '看全文')
       : n.kind === 'plan' && detail.plan
-        ? h('button', { type: 'button', class: 'small-btn', onclick: () => ((state.plan = true), redraw()) }, '看计划详情')
+        ? h('button', { type: 'button', class: 'small-btn', onclick: () => showPlan(true) }, '看计划详情')
         : run
           ? h('a', { class: 'small-btn', href: taskLink(detail.task.id, run.run.id), 'data-action': 'open-run' }, '看完整记录')
           : null;
@@ -228,7 +236,14 @@ function runsOf(detail: TaskDetail): RunDetail[] {
 
 /** 宽的计划面板：盖住任务列表和中间栏，内容是原来的计划表（每一步谁做、目标、状态、原因和你的结论）。 */
 function planPanel(view: PlanDetail, act: Act): HTMLElement {
-  return widePanel(planTitle(view), () => ((state.plan = false), redraw()), planView(view, act, { inGroup: true }));
+  return widePanel(planTitle(view), () => showPlan(false), planView(view, act, { inGroup: true }));
+}
+
+/** 开关计划面板；执行记录面板开着（地址里有 ?run=）时先关掉它，后点的那个显示出来。 */
+function showPlan(on: boolean): void {
+  state.plan = on;
+  if (on && last?.parts.focusRunId) navigate(taskLink(state.taskId));
+  else redraw();
 }
 
 /** 宽的执行记录：这一步的各次执行（新的在上），看的那次和最新一次展开。 */
@@ -258,15 +273,19 @@ function profilePanel(taskId: string, members: readonly TaskMemberView[], member
   const member = members.find((m) => m.id === memberId);
   const cached = profileCache?.memberId === memberId ? profileCache : null;
   const body = h('div', { class: 'p-body' }, ...(cached ? profileBody(cached.profile, taskId) : [h('p', { class: 'hint' }, '正在读取……')]));
-  if (!cached?.fresh) {
+  if (!cached?.fresh && loadingProfile !== memberId) {
+    loadingProfile = memberId;
+    // 取到后换当时页面上的那块（期间可能重画过）；换了人或关了面板就丢掉
+    const current = () => (state.taskId === taskId && state.profile === memberId ? document.querySelector('.tg-side .profile .p-body') : null);
     call('member.profile', { taskId, memberId })
       .then((profile) => {
-        // 取的时候换了人或关了面板：丢掉
-        if (state.taskId !== taskId || state.profile !== memberId) return;
         profileCache = { memberId, profile, fresh: true };
-        body.replaceWith(h('div', { class: 'p-body' }, ...profileBody(profile, taskId)));
+        current()?.replaceWith(h('div', { class: 'p-body' }, ...profileBody(profile, taskId)));
       })
-      .catch((e: Error) => body.replaceChildren(h('p', { class: 'error' }, e.message)));
+      .catch((e: Error) => current()?.replaceChildren(h('p', { class: 'error' }, e.message)))
+      .finally(() => {
+        if (loadingProfile === memberId) loadingProfile = null;
+      });
   }
   return h(
     'section',

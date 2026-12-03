@@ -368,6 +368,6 @@ export class StopService {
 
   /** taskId：在任务群里说的，回执也记到那个任务上。 */
   private say(sessionId: string, text: string, taskId: string | null = null): void {
-    this.deps.publish(this.deps.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE, null, taskId).events);
+    this.deps.publish(this.deps.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE, undefined, taskId).events);
   }
 }

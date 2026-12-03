@@ -397,6 +397,18 @@ await page.click('.tg-panel [data-action="close-panel"]');
 const closed = await page.waitForSelector('.tg-panel', { state: 'detached', timeout: 3000 }).then(() => true, () => false);
 check('点计划：宽面板盖住中间栏，每一步的状态和原因占整行；关掉回到任务群', panel.covers && panel.statusWidth > panel.rowWidth * 0.8 && panel.profileGone && closed, JSON.stringify(panel));
 
+// 带审批定位的链接（桌宠、待我处理）：只定位到审批卡，不打开执行记录盖住它；执行记录开着时点计划，换成计划面板
+await go('#/task/task-au00?run=r-au00-4&approval=appr_keep');
+await page.waitForSelector('#approval-appr_keep');
+await page.waitForTimeout(300);
+const located = await page.evaluate(() => !document.querySelector('.tg-panel'));
+await go('#/task/task-au00?run=r-au00-4');
+await page.waitForSelector('.tg-panel [data-e2e="run"]');
+await page.click('.tg-side [data-action="open-plan"]');
+const swapped = await page.waitForSelector('.tg-panel .plan-nodes', { timeout: 3000 }).then(() => true, () => false);
+check('审批链接不被执行记录盖住；执行记录开着时点计划换成计划面板', located && swapped, JSON.stringify({ located, swapped }));
+await page.click('.tg-panel [data-action="close-panel"]');
+
 // 单个任务：右栏「执行记录 N 次」打开宽面板，里面是各次执行的完整记录
 await go('#/task/task3');
 await page.waitForSelector('.tg-side');

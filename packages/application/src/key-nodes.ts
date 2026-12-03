@@ -1,5 +1,5 @@
 import type { DispatchRecord, KeyNode, PlanDetail, RunDetail, RunHandoffRecord, TaskMemberView, TaskRecord, TaskRequirementRecord } from '@paldock/contracts';
-import { headline } from '@paldock/domain';
+import { headline, orderByDeps } from '@paldock/domain';
 import type { TimelineUnit } from './team-timeline.js';
 
 /** 关键节点要的记录（都是任务详情已经读出来的，外加交接和派工）。 */
@@ -39,10 +39,12 @@ export function keyNodes(s: KeyNodeSources): KeyNode[] {
   if (s.plan) planNodes(s.plan, coordinator, add);
 
   const single = s.units.length === 1 && !s.units[0]!.subtask?.planId;
+  // 第几步和计划表、右栏计划摘要的编号一致（按依赖排）
+  const stepNo = new Map(orderByDeps(s.plan?.nodes ?? [], (n) => n.node).map(({ item }, i) => [item.node.key, i + 1]));
   s.units.forEach((unit, i) => {
     const subtask = unit.subtask;
     if (!subtask) return;
-    const step = single ? '' : `第 ${i + 1} 步`;
+    const step = single ? '' : `第 ${stepNo.get(unit.node.key) ?? i + 1} 步`;
     const stepName = step || '这一步';
     const nodeKey = unit.node.key;
     const reviews = unit.runs.flatMap((d) => d.reviews);

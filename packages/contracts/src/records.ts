@@ -376,13 +376,13 @@ export interface TaskDetail {
   members?: TaskMemberView[];
   /** 验收依据：当前生效的那版要求（v1 是你的原话，AU-00）；还没记下（计划没确认）时为 null。 */
   requirement: TaskRequirementRecord | null;
+  /** 运行记录的关键节点（AU-02 c 段），从早到晚；对话任务没有。 */
+  keyNodes?: KeyNode[];
   /**
    * 任务群发言流里你说的话和协调助手的回复（AU-02 b 段）。sessionId 是输入框交给的对话：fromChat 时是发起这个任务的对话，否则是项目最近用过的对话（一个都没有为 null）；
    * since：从什么时候起开始记（迁移 046），之前建的任务开工后说的话没有记上。origin：验收依据取自的那几句原话（对话删了就没有）。
    * channel：从哪个外部聊天发起的。对话任务没有。
    */
-  /** 运行记录的关键节点（AU-02 c 段），从早到晚；对话任务没有。 */
-  keyNodes?: KeyNode[];
   talk?: { messages: TaskMessage[]; origin: MessageRecord[]; sessionId: string | null; sessionTitle: string | null; fromChat: boolean; since: string | null; channel: ChannelProvider | null };
 }
 

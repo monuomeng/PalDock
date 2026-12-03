@@ -21,7 +21,8 @@ const approval = (id: string, status: ApprovalRecord['status'], requested: numbe
 function sources(overrides: Partial<KeyNodeSources> = {}): KeyNodeSources {
   const plan = {
     plan: { revision: 1, status: 'confirmed', createdAt: t(1), decidedAt: t(3), decidedVia: 'feishu', autoConfirmAt: null, decisionNote: null },
-    nodes: [{}, {}],
+    // 计划里「验收」排在前面但依赖第一步：按依赖排，tree.cjs 那步是第 1 步
+    nodes: [{ node: { key: 'n2', dependsOn: ['n1'], position: 0 } }, { node: { key: 'n1', dependsOn: [], position: 1 } }],
     preflight: { status: 'issues', issues: [{ path: 'tools/tree.cjs', problem: 'untracked' }], choice: 'shared', chosenVia: 'feishu', checkedAt: t(2) },
   } as unknown as PlanDetail;
   const first: TimelineUnit = {
@@ -40,7 +41,7 @@ function sources(overrides: Partial<KeyNodeSources> = {}): KeyNodeSources {
     task: { status: 'running', updatedAt: t(30) } as TaskRecord,
     requirements: [{ version: 1, createdAt: t(1) } as TaskRequirementRecord],
     plan,
-    units: [first, second],
+    units: [second, first],
     members,
     nameOf: (role) => ({ developer: '开发助手', reviewer: '审阅助手', tester: '测试助手', coordinator: '协调助手' })[role] ?? role,
     handoffOf: (runId) => (runId === 'r1' ? ({ runId, summary: '脚本能运行，但这一轮结束时进程被一起结束', notes: null, goalMet: false, submittedAt: t(9) } as RunHandoffRecord) : undefined),
@@ -50,7 +51,7 @@ function sources(overrides: Partial<KeyNodeSources> = {}): KeyNodeSources {
 }
 
 describe('运行记录的关键节点（AU-02 c 段）', () => {
-  it('一路走过来的要紧几件事，从早到晚：验收依据、计划和预检、每步开始结束、审阅结论、审批、你的决定；谁做的认成员', () => {
+  it('一路走过来的要紧几件事，从早到晚：验收依据、计划和预检、每步开始结束、审阅结论、审批、你的决定；谁做的认成员；第几步按依赖排', () => {
     const nodes = keyNodes(sources());
     expect(nodes.map((n) => `${n.who.name}｜${n.text}${n.why ? `｜${n.why}` : ''}${n.tone ? '｜!' : ''}`)).toEqual([
       'PalDock｜记下验收依据 v1：你的原话',
@@ -74,7 +75,7 @@ describe('运行记录的关键节点（AU-02 c 段）', () => {
 
   it('你退回重做：审阅记录里那一行就够了，紧跟着的派工不重复；接受并关闭和任务结束各一行', () => {
     const base = sources();
-    const unit = base.units[0]!;
+    const unit = base.units[1]!;
     unit.runs[0]!.reviews.push({ id: 'rev2', runId: 'r1', decision: 'rework', note: '补测试', reviewerRunId: null, commitSha: null, requirementMet: null, decidedAt: t(14) });
     const closed = { ...unit, subtask: { ...unit.subtask!, status: 'succeeded', outcome: 'unmet', updatedAt: t(25) } } as TimelineUnit;
     const nodes = keyNodes({ ...base, units: [closed], task: { status: 'succeeded', updatedAt: t(26) } as TaskRecord });
