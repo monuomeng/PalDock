@@ -1,0 +1,297 @@
+import type { ApprovalRecord, MessageRecord, PlanNodeView, TaskDetail, TaskMessage, TimelineEntry } from '@paldock/contracts';
+import { call } from '../api.js';
+import { autoCode, h, richBlocks, type Child } from '../dom.js';
+import { CHANNEL_NAME, nodeLabel, PLAN_LABEL, shortTime, statusClass, isUnmetClosed, time } from '../format.js';
+import { chatLink, taskLink } from '../router.js';
+import { approvalView, type Act } from './approval-card.js';
+import { nodeDecisions, planView } from './plan-view.js';
+import { reasonView } from './reason.js';
+
+/**
+ * 任务群中栏（AU-02 b 段，v2.1 稿）：标题和标签、描述、验收依据卡片（点开看全文）、发言流、底部输入框。
+ * 发言流按时间排：让协调助手提出这个任务的原话、任务群里说的话和协调助手的回答、团队动态（派单、请示、交付、审阅……）、
+ * 审批卡、等你确认的计划、等你决定的步骤。你说的在右边，成员和 PalDock 在左边。
+ */
+export function taskGroupMain(detail: TaskDetail, act: Act, refresh: () => void, parts: { status: HTMLElement; headActions: HTMLElement | null; banner: HTMLElement | null; decide: HTMLElement | null }): HTMLElement {
+  const dialog = requirementDialog(detail);
+  return h(
+    'section',
+    { class: 'tg-main', 'aria-labelledby': 'task-title' },
+    head(detail, parts.status, parts.headActions, dialog),
+    parts.banner,
+    streamView(detail, act, parts.decide),
+    composer(detail, refresh),
+    dialog,
+  );
+}
+
+const REQUIREMENT_SOURCE = { message: '对话里你说的话', task_form: '建任务时填写', none: '没有找到你的原话，按任务目标验收' } as const;
+
+function head(detail: TaskDetail, status: HTMLElement, headActions: HTMLElement | null, dialog: HTMLDialogElement | null): HTMLElement {
+  const { task, workspace, talk } = detail;
+  const desc = h('span', { class: 'clamp1' }, task.goal);
+  const more = h('button', { type: 'button', class: 'link', 'aria-expanded': 'false' }, '展开');
+  more.addEventListener('click', () => {
+    const open = desc.classList.toggle('open');
+    more.textContent = open ? '收起' : '展开';
+    more.setAttribute('aria-expanded', String(open));
+  });
+  return h(
+    'header',
+    { class: 'tg-head' },
+    h('div', { class: 'tg-title-row' }, h('h2', { id: 'task-title', class: 'tg-title' }, task.title), headActions),
+    h(
+      'div',
+      { class: 'tags' },
+      h('span', { class: 'tag' }, workspace.name),
+      talk?.sessionId ? h('a', { class: 'tag quiet', href: chatLink({ sessionId: talk.sessionId }), title: '去发起这个任务的对话' }, `对话「${talk.sessionTitle ?? '对话'}」`) : null,
+      talk?.channel ? h('span', { class: 'tag quiet' }, `来自${CHANNEL_NAME[talk.channel]}`) : null,
+      status,
+      h('span', { class: 'hint' }, [task.workspaceMode === 'current' ? '共享当前分支' : task.workspaceMode === 'worktree' ? '独立工作树' : '', `开始于 ${time(task.createdAt)}`].filter(Boolean).join(' · ')),
+      task.continuedFromTaskId ? h('a', { class: 'hint', href: taskLink(task.continuedFromTaskId) }, '接续自上一个任务') : null,
+    ),
+    h('p', { class: 'desc' }, desc, more),
+    requirementCard(detail, dialog),
+  );
+}
+
+/** 验收依据卡片：前三行，点开看全文（AU-00：审阅和测试以它为准）。还没有改过的任务只有全文。 */
+function requirementCard({ requirement }: TaskDetail, dialog: HTMLDialogElement | null): HTMLElement {
+  if (!requirement || !dialog) return h('p', { class: 'req-card empty hint' }, '还没有验收依据：计划确认时记下你的原话，审阅和测试以它为准。');
+  return h(
+    'section',
+    { class: 'req-card', 'aria-label': '验收依据' },
+    h(
+      'div',
+      { class: 'req-head' },
+      h('strong', {}, `验收依据 v${requirement.version}`),
+      h('span', { class: 'hint' }, `${REQUIREMENT_SOURCE[requirement.source]} · ${requirement.body.length.toLocaleString()} 字`),
+      h('button', { type: 'button', class: 'link', 'data-action': 'requirement-open', onclick: () => dialog.showModal() }, '查看全文 →'),
+    ),
+    h('p', { class: 'clamp3' }, requirement.body),
+  );
+}
+
+function requirementDialog({ requirement }: TaskDetail): HTMLDialogElement | null {
+  if (!requirement) return null;
+  const dialog = h(
+    'dialog',
+    { class: 'req-dialog', 'aria-labelledby': 'req-dialog-title' },
+    h(
+      'div',
+      { class: 'd-head' },
+      h('strong', { id: 'req-dialog-title' }, `验收依据 v${requirement.version}`),
+      h('span', { class: 'hint' }, `${REQUIREMENT_SOURCE[requirement.source]} · ${time(requirement.createdAt)} · 审阅和测试以它为准`),
+      h('button', { type: 'button', class: 'icon-button', 'aria-label': '关闭', onclick: () => dialog.close() }, '×'),
+    ),
+    h('pre', { class: 'd-body' }, requirement.body),
+    h('p', { class: 'hint d-foot' }, '最多保留 8000 字，超出的截断并在末尾写明。'),
+  );
+  return dialog;
+}
+
+interface Item {
+  at: string;
+  el: HTMLElement;
+}
+
+function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null): HTMLElement {
+  const { task, talk, plan } = detail;
+  const approvals = approvalsOf(detail);
+  const carded = new Set(approvals.map(({ approval }) => approval.id));
+  const items: Item[] = [
+    ...(talk?.origin ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, false) })),
+    ...(talk?.messages ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, true) })),
+    ...entriesOf(detail, carded),
+    ...approvals.map(({ approval, who, step }) => ({ at: approval.requestedAt, el: approvalCard(approval, who, step, act) })),
+    ...(plan ? [planItem(detail, act)] : []),
+    ...(plan?.nodes ?? []).flatMap((view, i) => decideItem(view, i, act)),
+  ];
+  // 046 之前建的任务：开工后你在对话里说的话没有记到任务上（排在建任务那一刻，原话之后）
+  if (talk?.since && task.createdAt < talk.since) {
+    const href = talk.sessionId ? chatLink({ sessionId: talk.sessionId }) : chatLink({ workspaceId: task.workspaceId });
+    items.push({ at: task.createdAt, el: sysLine('开工后你在对话里说的话没有记到任务上，', h('a', { href }, '去对话里看')) });
+  }
+  // 同一时刻的按放进来的顺序（sort 是稳定的）
+  items.sort((a, b) => a.at.localeCompare(b.at));
+  const stream = h(
+    'div',
+    { class: 'tg-stream', 'data-task': task.id, 'aria-label': '任务群发言' },
+    items.length === 0 && !decide ? h('p', { class: 'empty' }, '还没有发言。派工、请示、交付、验收和要你决定的事都会出现在这里。') : null,
+    ...items.map((i) => i.el),
+    decide ? h('div', { class: 's-card decide' }, decide) : null,
+  );
+  // 打开时停在最新；本来就在底部的重绘后跟到最新，往上翻着的留在原处（scroll-anchor.ts）；点审批进来的由 main.ts 滚到那张卡
+  const old = document.querySelector<HTMLElement>(`.tg-stream[data-task="${CSS.escape(task.id)}"]`);
+  if (location.hash.includes('approval=')) return stream;
+  if (!old || old.scrollHeight - old.scrollTop - old.clientHeight <= 80) requestAnimationFrame(() => document.querySelector('.tg-stream')?.scrollTo({ top: Number.MAX_SAFE_INTEGER }));
+  return stream;
+}
+
+/** PalDock 说的一行（居中、灰色）。 */
+function sysLine(...children: Child[]): HTMLElement {
+  return h('p', { class: 'sys-line' }, ...children);
+}
+
+/** 成员头像：名字的第一个字；你、PalDock 和各个助手各一个颜色。 */
+function avatar(name: string): HTMLElement {
+  const tone = name === '你' ? 'you' : String([...name].reduce((n, c) => n + c.charCodeAt(0), 0) % 5);
+  return h('span', { class: `avatar av-${tone}`, 'aria-hidden': 'true' }, [...name][0] ?? '?');
+}
+
+function speech(who: string, mine: boolean, meta: Child[], body: Child[], at: string, extra: Child = null): HTMLElement {
+  return h(
+    'article',
+    { class: mine ? 'msg mine' : 'msg' },
+    avatar(who),
+    h('div', { class: 'msg-body' }, h('div', { class: 'msg-meta' }, mine ? null : h('strong', {}, who), ...meta, h('span', { class: 'hint', title: time(at) }, shortTime(at))), h('div', { class: 'bubble' }, ...body), extra),
+  );
+}
+
+function messageView(m: MessageRecord | TaskMessage, recorded: boolean): HTMLElement {
+  if (m.role === 'system') return sysLine(...autoCode(m.body), ` · ${shortTime(m.createdAt)}`);
+  const mine = m.role === 'user';
+  const meta: Child[] = [
+    m.channel ? h('span', { class: 'from-tag' }, `来自${CHANNEL_NAME[m.channel]}`) : null,
+    // 让协调助手提出这个任务的那几句：在对话里说的，标一下
+    !recorded ? h('span', { class: 'kind' }, '在对话里说的') : null,
+  ];
+  const elsewhere =
+    'replyElsewhere' in m && m.replyElsewhere ? h('p', { class: 'hint' }, '协调助手在对话里一起回复了，', h('a', { href: chatLink({ sessionId: m.sessionId }) }, '去看')) : null;
+  return speech(mine ? '你' : '协调助手', mine, meta, mine ? [m.body] : richBlocks(m.body), m.createdAt, elsewhere);
+}
+
+const KIND_LABEL: Record<TimelineEntry['kind'], string> = {
+  dispatch: '派单',
+  request: '申请',
+  decision: '决定',
+  route: '转交',
+  auto: '放行',
+  delivery: '交付',
+  review: '审阅',
+  gate: '验收',
+  stop: '停止',
+  ask: '请示',
+  reply: '回复',
+};
+
+/**
+ * 团队动态里的各条（派单、请示、交付……）。已经作为审批卡出现的申请不再说一遍；
+ * 带审批编号的那条记成 timeline-编号，「待我处理」点进来能定位（main.ts）。
+ */
+function entriesOf(detail: TaskDetail, carded: ReadonlySet<string>): Item[] {
+  const entries = (detail.timeline ?? detail.plan?.timeline)?.entries ?? [];
+  const named = new Set<string>();
+  return entries
+    .filter((e) => !(e.kind === 'request' && e.ref && carded.has(e.ref)))
+    .map((e) => {
+      const el = entryView(e);
+      if (e.ref && (e.kind === 'request' || e.kind === 'decision' || e.kind === 'route') && !named.has(e.ref)) {
+        named.add(e.ref);
+        el.id = `timeline-${e.ref}`;
+      }
+      return { at: e.at, el };
+    });
+}
+
+/** 一条团队动态：谁说的、对谁、原话。PalDock 自动放行的写成一行。 */
+function entryView(e: TimelineEntry): HTMLElement {
+  if (e.from === 'PalDock') return sysLine(...autoCode(e.text.split('\n')[0] ?? ''), ` · ${shortTime(e.at)}`);
+  const mine = e.from === '你';
+  const kind = h('span', { class: 'kind' }, `${KIND_LABEL[e.kind]}${e.to ? ` → ${e.to}` : ''}`);
+  const [first = '', ...rest] = e.text.split('\n');
+  const body: Child[] = [first, ...(rest.length ? [h('details', { class: 'fold' }, h('summary', {}, '展开'), h('div', {}, ...rest.map((l) => h('p', {}, l))))] : [])];
+  return speech(e.from, mine, [kind], body, e.at);
+}
+
+/** 各次执行里的审批，带上是谁、哪一步提的。 */
+function approvalsOf({ subtask, runs, plan, members }: TaskDetail): { approval: ApprovalRecord; who: string; step: string }[] {
+  if (subtask) {
+    const who = members?.find((m) => m.steps.length > 0 || m.role === subtask.role)?.name ?? '助手';
+    return runs.flatMap((r) => r.approvals.map((approval) => ({ approval, who, step: `第 ${r.run.attempt} 次运行` })));
+  }
+  return (plan?.nodes ?? []).flatMap((n, i) => n.runs.flatMap((r) => r.approvals.map((approval) => ({ approval, who: n.roleName, step: `第 ${i + 1} 步` }))));
+}
+
+function approvalCard(approval: ApprovalRecord, who: string, step: string, act: Act): HTMLElement {
+  const card = approvalView(approval, act);
+  card.classList.add('s-card');
+  return speech(who, false, [h('span', { class: 'kind' }, `审批 · ${step}`)], [card], approval.requestedAt);
+}
+
+/** 计划：等你确认时整张计划卡（可以改每一步、确认或退回）；确认过、退回、被取代的收成一行，每一步在右栏。 */
+function planItem({ plan }: TaskDetail, act: Act): Item {
+  const { plan: record, nodes, actions } = plan!;
+  if (actions.confirm) return { at: record.createdAt, el: h('div', { class: 's-card plan-card' }, planView(plan!, act)) };
+  const by = record.decidedVia === 'feishu' ? '（在飞书上）' : record.decidedVia === 'telegram' ? '（在 Telegram 上）' : '';
+  return { at: record.decidedAt ?? record.createdAt, el: sysLine(`计划第 ${record.revision} 版 · ${nodes.length} 步 · ${PLAN_LABEL[record.status]}${by} · ${time(record.decidedAt ?? record.createdAt)}`) };
+}
+
+/** 交给你、等你决定的一步：状态、原因和能做的决定；放在它最后一次变化的时刻。 */
+function decideItem(view: PlanNodeView, index: number, act: Act): Item[] {
+  const buttons = nodeDecisions(view, act);
+  const { subtask } = view;
+  if (!subtask || buttons.length === 0) return [];
+  return [
+    {
+      at: subtask.updatedAt,
+      el: h(
+        'section',
+        { class: 's-card decide', 'aria-label': `第 ${index + 1} 步等你决定`, 'data-e2e': 'decide-card' },
+        h('div', { class: 's-card-head' }, h('span', { class: statusClass(subtask.status, isUnmetClosed(subtask)) }, nodeLabel(subtask)), h('span', { class: 'hint' }, `第 ${index + 1} 步 · ${view.roleName}`), h('strong', {}, view.node.title)),
+        subtask.statusReason ? h('div', { class: 'why' }, reasonView(subtask.statusReason)) : null,
+        h('div', { class: 'actions' }, ...buttons),
+      ),
+    },
+  ];
+}
+
+/** 发出去的话交给了哪个对话：发完后在输入框下面说一句（按任务记着，重绘后还在）；那个对话有新消息时任务页跟着重画。 */
+export const sentTo = new Map<string, { sessionId: string }>();
+
+function composer({ task, talk }: TaskDetail, refresh: () => void): HTMLElement {
+  const error = h('p', { class: 'error', role: 'alert' });
+  const input = h('textarea', {
+    id: 'task-say',
+    rows: 3,
+    'data-keep': `task-say-${task.id}`,
+    placeholder: '在群里说点什么…（Enter 发送，Shift+Enter 换行）',
+  }) as HTMLTextAreaElement;
+  const send = async () => {
+    const text = input.value.trim();
+    if (!text) return input.focus();
+    error.textContent = '';
+    try {
+      const { sessionId } = await call('task.say', { taskId: task.id, text, idempotencyKey: `say-${crypto.randomUUID()}` });
+      sentTo.set(task.id, { sessionId });
+      input.value = '';
+    } catch (e) {
+      error.textContent = (e as Error).message;
+      return;
+    }
+    refresh();
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      void send();
+    }
+  });
+  const sent = sentTo.get(task.id);
+  const where = talk?.sessionId
+    ? ['你说的话交给协调助手，它在', h('a', { href: chatLink({ sessionId: talk.sessionId }) }, `对话「${talk.sessionTitle ?? '对话'}」`), '里回答，也会出现在这里。']
+    : ['这个任务不是从对话里发起的：你说的话交给项目最近用过的对话里的协调助手。'];
+  return h(
+    'footer',
+    { class: 'tg-composer' },
+    h('label', { for: 'task-say', class: 'visually-hidden' }, '在任务群里说'),
+    input,
+    error,
+    h(
+      'div',
+      { class: 'composer-foot' },
+      h('span', { class: 'hint', role: 'status' }, ...(sent ? ['已交给', h('a', { href: chatLink({ sessionId: sent.sessionId }) }, '这个对话'), '里的协调助手。'] : where)),
+      h('button', { type: 'button', class: 'primary', 'data-action': 'task-say', onclick: () => void send() }, '发送'),
+    ),
+  );
+}

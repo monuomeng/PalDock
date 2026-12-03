@@ -41,7 +41,7 @@ export const PREFLIGHT_PROBLEM: Record<PreflightProblem, string> = {
 export const VIA_LABEL: Record<string, string> = { desktop: '在桌面上', feishu: '在飞书上', telegram: '在 Telegram 上' };
 
 /** 任务改用了共享当前分支（AU-00），和把项目切成共享时的提醒一样。 */
-export const SHARED_OVERRIDE = '这个任务用共享当前分支（项目默认是独立 worktree）：助手会直接在你的项目目录里改文件。';
+export const SHARED_OVERRIDE = '这个任务用共享当前分支（项目默认是独立工作树）：助手会直接在你的项目目录里改文件。';
 
 /** 任务里交给你的节点数（AU-00）：未达成的、卡住的。 */
 export type TaskWaiting = { unmet: number; stuck: number };
@@ -76,6 +76,13 @@ export const APPROVAL_LABEL: Record<ApprovalStatus, string> = {
   expired: '已过期（自动拒绝）',
   cancelled: '已取消',
 };
+
+/** 外部聊天在界面上的名字（「来自飞书」）。 */
+export const CHANNEL_NAME = { feishu: '飞书', telegram: 'Telegram' } as const;
+
+/** 执行器在界面上的名字（不显示内部代号）。 */
+export const EXECUTOR_LABEL: Record<string, string> = { codex: 'Codex', claude: 'Claude Code' };
+export const executorText = (runtime: string, model?: string | null) => `${EXECUTOR_LABEL[runtime] ?? runtime}${model ? ` · ${model}` : ''}`;
 
 export const RISK_LABEL: Record<RiskLevel, string> = { low: '低风险', medium: '中风险', high: '高风险' };
 

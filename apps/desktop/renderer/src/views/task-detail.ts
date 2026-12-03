@@ -1,18 +1,17 @@
-import type { ApprovalRecord, PlanDetail, PlanNodeView, RunDetail, SubtaskRecord, TaskDetail, TaskRecord } from '@paldock/contracts';
+import type { RunDetail, SubtaskRecord, TaskDetail, TaskRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { codeBlock, h, mark, maskSecrets, richBlocks, type Child } from '../dom.js';
-import { APPROVAL_LABEL, CHECK_LABEL, RISK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, isUnmetClosed, outsideWritesText, checkCommandText, duration, time, taskLabel, statusClass, waitingText } from '../format.js';
+import { CHECK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, isUnmetClosed, outsideWritesText, checkCommandText, duration, executorText, time, taskLabel, statusClass, waitingText } from '../format.js';
 import { liveText } from '../live-output.js';
-import { approvalView } from './approval-card.js';
 import { planView, type Act } from './plan-view.js';
-import { singleTimelineView, timelineView } from './timeline.js';
 import { reasonView } from './reason.js';
-import { continueLink, navigate, taskLink } from '../router.js';
+import { sentTo, taskGroupMain } from './task-group.js';
+import { continueLink, navigate } from '../router.js';
 
 
 /**
- * 任务详情：目标与 worktree、按时间列出的各次 Run（执行器、原生会话、状态、用时）、
- * 当前 Run 的流式输出、审批卡片、证据，以及取消 / 继续 / 结束 / 恢复 / 基于此任务继续操作。
+ * 任务页右边（AU-02 方向 C）：中间是任务群（标题、描述、验收依据、发言流、输入框，见 task-group.ts），右栏是计划和运行记录（c 段换成成员、计划、关键节点）。
+ * 等你处理的审批和决定都作为卡片出现在发言流里；取消、基于此任务继续在标题旁。
  */
 export async function taskDetailView(taskId: string, focusRunId: string | undefined, refresh: () => void): Promise<RenderedDetail> {
   const detail = await call('task.get', { taskId });
@@ -26,77 +25,45 @@ export async function taskDetailView(taskId: string, focusRunId: string | undefi
     }
     refresh();
   };
-  const { task, subtask, workspace } = detail;
-  if (!subtask) return planTaskView(detail, error, act);
-  const focus = focusRunId ?? detail.runs.at(-1)?.run.id;
-
-  const element = h(
-    'article',
-    { class: 'task-detail', 'aria-labelledby': 'task-title' },
-    h('h2', { id: 'task-title' }, task.title),
-    h(
-      'dl',
-      { class: 'facts' },
-      ...fact('状态', h('span', { class: `status status-${subtask.status}`, 'data-e2e': 'task-status' }, SUBTASK_LABEL[subtask.status])),
-      ...fact('项目', workspace.rootPath),
-      ...fact('分支', subtask.branch ?? '（尚未创建）'),
-      ...fact('worktree', subtask.worktreePath ?? '（尚未创建）'),
-      ...fact('检查命令', checkCommandText(task)),
-      ...(task.continuedFromTaskId ? fact('接续自', h('a', { href: taskLink(task.continuedFromTaskId) }, '上一个任务')) : []),
-      ...(subtask.reworkCount > 0 ? fact('继续次数', subtask.reworkCount) : []),
-    ),
-    h('details', {}, h('summary', {}, '目标'), h('pre', { class: 'goal' }, task.goal)),
-    requirementView(detail),
-    stopBanner(detail),
-    error,
-    actions(detail, subtask, act),
-    singleTimelineView(detail),
-    h('h3', {}, `执行记录（${detail.runs.length} 次）`),
-    ...[...detail.runs].reverse().map((run) => runView(run, run.run.id === focus, act)),
-  );
-  return { element, ids: scopeOf(detail, subtask) };
+  const { task, subtask, plan } = detail;
+  const status = subtask
+    ? h('span', { class: `status status-${subtask.status}`, 'data-e2e': 'task-status' }, SUBTASK_LABEL[subtask.status])
+    : planTaskStatus(task.status, plan?.nodes.flatMap((n) => (n.subtask ? [n.subtask] : [])) ?? []);
+  const main = taskGroupMain(detail, act, refresh, {
+    status,
+    headActions: headActions(detail, act),
+    banner: h('div', { class: 'tg-banners' }, error, stopBanner(detail)),
+    decide: subtask ? decidePanel(detail, subtask, act) : null,
+  });
+  const side = subtask ? singleSide(detail, subtask, focusRunId ?? detail.runs.at(-1)?.run.id) : planSide(detail, act);
+  const element = h('article', { class: 'task-detail task-group' }, main, side);
+  // 任务群里的话落在哪个对话：那里有新消息（协调助手的回答）时跟着重画
+  const talk = [detail.talk?.sessionId, sentTo.get(task.id)?.sessionId].filter((id): id is string => !!id);
+  return { element, ids: new Set([...(subtask ? scopeOf(detail, subtask) : planScope(detail)), ...talk]) };
 }
 
-const REQUIREMENT_SOURCE = { message: '对话里你说的话', task_form: '建任务时填写', none: '没有找到你的原话，按任务目标验收' } as const;
-
-/** 验收依据（AU-00）：审阅和测试对照的就是这段；最多保留 8000 字，超出的截断并在末尾写明。 */
-function requirementView({ requirement }: TaskDetail): HTMLElement | null {
-  if (!requirement) return null;
+/** 右栏（单个子任务）：在哪干活、检查命令，和各次执行记录（新的在上）。待批的审批在发言流里。 */
+function singleSide(detail: TaskDetail, subtask: SubtaskRecord, focus: string | undefined): HTMLElement {
   return h(
-    'details',
-    {},
-    h('summary', {}, `验收依据 v${requirement.version}（${REQUIREMENT_SOURCE[requirement.source]}）`),
-    h('pre', { class: 'goal' }, requirement.body),
-    h('p', { class: 'hint' }, '审阅和测试以这段为准；子任务目标只是执行说明。最多保留 8000 字，超出的截断并在末尾写明。'),
+    'aside',
+    { class: 'tg-side', 'aria-label': '运行记录' },
+    h('dl', { class: 'facts small' }, ...fact('分支', subtask.branch ?? '（尚未创建）'), ...fact('工作目录', subtask.worktreePath ?? '（尚未创建）'), ...fact('检查命令', checkCommandText(detail.task))),
+    h('h3', {}, `运行记录（${detail.runs.length} 次）`),
+    ...[...detail.runs].reverse().map((run) => runView(run, run.run.id === focus)),
   );
 }
 
 /**
- * 按计划拆分的任务：计划节点、依赖和各节点状态；计划待确认时可以确认或退回，确认后逐个验收待命中的节点。
- * 只列节点，不画图；各节点的执行记录随 P3-08。
+ * 右栏（按计划拆分）：合并说明、每一步和它的执行记录。等你决定的按钮和待批的审批在发言流里，这里不重复；
+ * 计划等你确认时整张计划卡在发言流里。
  */
-function planTaskView(detail: TaskDetail, error: HTMLElement, act: Act): RenderedDetail {
-  const { task, workspace, plan } = detail;
-  const cancel = detail.actions.cancel
-    ? h('div', { class: 'actions' }, h('button', { type: 'button', class: 'danger', onclick: act(() => call('task.cancel', { taskId: task.id })) }, '取消任务'))
-    : null;
-  const element = h(
-    'article',
-    { class: 'task-detail', 'aria-labelledby': 'task-title' },
-    h('h2', { id: 'task-title' }, task.title),
-    h(
-      'dl',
-      { class: 'facts' },
-      ...fact('状态', planTaskStatus(task.status, plan?.nodes.flatMap((n) => (n.subtask ? [n.subtask] : [])) ?? [])),
-      ...fact('项目', workspace.rootPath),
-      ...(task.integrationBranch ? fact('集成分支', task.integrationBranch) : []),
-      ...(task.integrationWorktree ? fact('集成 worktree', task.integrationWorktree) : []),
-    ),
-    h('details', {}, h('summary', {}, '目标'), h('pre', { class: 'goal' }, task.goal)),
-    requirementView(detail),
-    stopBanner(detail),
-    error,
-    // 全部节点通过：合进你自己的分支由你用 git 做，PalDock 不碰它
+function planSide(detail: TaskDetail, act: Act): HTMLElement {
+  const { task, plan } = detail;
+  return h(
+    'aside',
+    { class: 'tg-side', 'aria-label': '计划和运行记录' },
+    task.integrationBranch ? h('dl', { class: 'facts small' }, ...fact('集成分支', task.integrationBranch), ...(task.integrationWorktree ? fact('集成工作目录', task.integrationWorktree) : [])) : null,
+    // 全部步骤通过：合进你自己的分支由你用 git 做，PalDock 不碰它
     // 当前工作区方式：没有集成分支，改动就在你的工作区里，提交由你在对话里指挥
     task.status === 'succeeded' && !task.integrationBranch && plan
       ? h('section', { class: 'panel review', 'aria-label': '改动在你的工作区里' }, h('p', {}, h('strong', {}, '改动在你的工作区里，还没提交：'), '在 IDE 里看 diff；要提交、推送时在对话里告诉协调助手。'))
@@ -105,17 +72,16 @@ function planTaskView(detail: TaskDetail, error: HTMLElement, act: Act): Rendere
       ? h(
           'section',
           { class: 'panel review', 'aria-label': '待合并' },
-          h('p', {}, h('strong', {}, '待合并：'), `全部子任务已合进集成分支 ${task.integrationBranch}。请用 git 把它合进你自己的分支（PalDock 不推送、不改你的分支）。`),
+          h('p', {}, h('strong', {}, '待合并：'), `全部步骤已合进集成分支 ${task.integrationBranch}。请用 git 把它合进你自己的分支（PalDock 不推送、不改你的分支）。`),
         )
       : null,
-    plan ? timelineView(plan) : null,
-    plan ? planView(plan, act) : null,
-    cancel,
+    !plan ? null : plan.actions.confirm ? h('p', { class: 'hint' }, '计划等你确认：在左边的发言里看每一步、确认或退回。') : planView(plan, act, { inGroup: true }),
   );
-  // 节点的 Run 也算：叫停后的退出核实（run.exit_checked）要刷新「正在停止 / 待核实」
-  // 节点的执行和审批都算：审批结果回来（approval.outcome，聚合是审批本身）时跟着重画
-  const ids = new Set([task.id, ...(plan ? [plan.plan.id, ...plan.nodes.flatMap((n) => (n.subtask ? [n.subtask.id, ...n.runs.flatMap((r) => [r.run.id, ...r.approvals.map((a) => a.id)])] : []))] : [])]);
-  return { element, ids };
+}
+
+/** 节点的 Run 也算：叫停后的退出核实（run.exit_checked）要刷新「正在停止 / 待核实」；节点的执行和审批结果回来时跟着重画。 */
+function planScope({ task, plan }: TaskDetail): Set<string> {
+  return new Set([task.id, ...(plan ? [plan.plan.id, ...plan.nodes.flatMap((n) => (n.subtask ? [n.subtask.id, ...n.runs.flatMap((r) => [r.run.id, ...r.approvals.map((a) => a.id)])] : []))] : [])]);
 }
 
 /** 按计划拆分的任务的状态：有节点交给你时写在等你什么，有关掉的未达成节点时不写「已完成」（AU-00）。 */
@@ -163,16 +129,17 @@ function fact(label: string, value: Child): [HTMLElement, HTMLElement] {
   return [h('dt', {}, label), h('dd', {}, value)];
 }
 
-/** 按钮只按服务端给出的可用操作显示，规则不在界面里重复。 */
-function actions({ task, actions: allowed }: TaskDetail, subtask: SubtaskRecord, act: Act): HTMLElement | null {
-  const cancel = allowed.cancel
-    ? h('button', { type: 'button', class: 'danger', onclick: act(() => call('task.cancel', { taskId: task.id })) }, '取消任务')
-    : null;
-  if (allowed.review) return reviewActions(subtask, act, cancel);
-  if (allowed.continueFrom) {
-    return h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', onclick: () => navigate(continueLink(task.id)) }, '基于此任务继续'));
-  }
-  if (!allowed.restart) return cancel && h('div', { class: 'actions' }, cancel);
+/** 标题旁的操作：取消任务、基于此任务继续。按钮只按服务端给出的可用操作显示，规则不在界面里重复。 */
+function headActions({ task, actions: allowed }: TaskDetail, act: Act): HTMLElement | null {
+  const cancel = allowed.cancel ? h('button', { type: 'button', class: 'danger', onclick: act(() => call('task.cancel', { taskId: task.id })) }, '取消任务') : null;
+  const next = allowed.continueFrom ? h('button', { type: 'button', class: 'primary', onclick: () => navigate(continueLink(task.id)) }, '基于此任务继续') : null;
+  return cancel || next ? h('div', { class: 'actions tg-head-actions' }, next, cancel) : null;
+}
+
+/** 单个子任务等你决定的事（发言流最后一张卡）：待命中时继续 / 结束，阻塞时恢复 / 重新开始 / 放弃。 */
+function decidePanel({ actions: allowed }: TaskDetail, subtask: SubtaskRecord, act: Act): HTMLElement | null {
+  if (allowed.review) return reviewActions(subtask, act);
+  if (!allowed.restart) return null;
   const recover = (action: 'resume' | 'restart' | 'abandon') =>
     act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action }));
   return h(
@@ -197,7 +164,7 @@ function actions({ task, actions: allowed }: TaskDetail, subtask: SubtaskRecord,
 }
 
 /** 待命中：写下一步指令继续（同一 worktree、同一执行器会话），或结束任务（提交到任务分支）。 */
-function reviewActions(subtask: SubtaskRecord, act: Act, cancel: HTMLElement | null): HTMLElement {
+function reviewActions(subtask: SubtaskRecord, act: Act): HTMLElement {
   const note = h('textarea', { id: 'review-note', rows: 3, 'data-keep': `review-${subtask.id}`, placeholder: '继续时必填：下一步要做什么' });
   // 指令只随「继续」发出；「结束任务」不带它，避免写了指令却点错按钮被当成备注
   const decide = (decision: 'accept' | 'rework') =>
@@ -221,12 +188,11 @@ function reviewActions(subtask: SubtaskRecord, act: Act, cancel: HTMLElement | n
       { class: 'actions' },
       h('button', { type: 'button', class: 'primary', 'data-action': 'continue', onclick: decide('rework') }, '继续'),
       h('button', { type: 'button', 'data-action': 'finish', onclick: decide('accept') }, '结束任务'),
-      cancel,
     ),
   );
 }
 
-function runView({ run, result, reviews, approvals, messages, binding }: RunDetail, open: boolean, act: Act): HTMLElement {
+function runView({ run, result, reviews, messages, binding }: RunDetail, open: boolean): HTMLElement {
   const output = messages.map((m) => m.body).join('') + liveText(run.id);
   return h(
     'details',
@@ -242,7 +208,6 @@ function runView({ run, result, reviews, approvals, messages, binding }: RunDeta
     bindingText(binding) ? h('p', { class: 'hint binding' }, `在哪干活：${bindingText(binding)}`) : null,
     ...outsideWritesText(result?.outsideWrites, binding).map((l) => h('p', { class: l.warn ? 'warning' : 'hint' }, l.text)),
     run.status === 'unconfirmed' ? h('p', { class: 'warning', role: 'status' }, '与执行器的连接断开，正在核对这一轮的结果，暂不判定成功或失败。') : null,
-    ...approvals.map((a) => approvalView(a, act)),
     h('h4', {}, '输出'),
     // 执行输出：统一代码块，框内滚动；流式输出按 data-live-run 继续往里追加
     mark(codeBlock(output || '（暂无输出）', { scroll: true, live: run.id, empty: output === '' }), 'run-output'),
@@ -253,10 +218,8 @@ function runView({ run, result, reviews, approvals, messages, binding }: RunDeta
 
 function runFacts(run: RunDetail['run']): HTMLElement[] {
   return [
-    ...fact('执行器', run.model ? `${run.runtime}（${run.model}）` : run.runtime),
-    ...fact('原生会话', run.nativeThreadId ?? '—'),
-    ...fact('turn', run.nativeTurnId ?? '—'),
-    ...(run.resumesRunId ? fact('续做自', run.resumesRunId) : []),
+    ...fact('执行器', executorText(run.runtime, run.model)),
+    ...(run.resumesRunId ? fact('续做自', '上一次的会话，接着做') : []),
     ...(run.failureReason ? fact('原因', reasonView(run.failureReason)) : []),
   ];
 }

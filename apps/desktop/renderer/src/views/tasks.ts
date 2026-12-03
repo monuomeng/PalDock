@@ -1,7 +1,7 @@
 import type { SubtaskStatus, TaskSummary } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
-import { RUN_LABEL, shortTime, taskLabel } from '../format.js';
+import { CHANNEL_NAME, RUN_LABEL, shortTime, taskLabel } from '../format.js';
 import { navigate, taskLink } from '../router.js';
 
 type Filter = 'all' | 'waiting' | 'active' | 'done';
@@ -125,12 +125,12 @@ const WHO_VERB: Record<Exclude<Filter, 'all'>, string> = { waiting: '等你', ac
 
 /** 一行（v2.1 稿）：标题最多两行；状态标签另起一行；下面一行时间和谁在做。 */
 function taskRow(summary: TaskSummary, current: boolean): HTMLElement {
-  const { task, subtaskStatus, latestRunStatus, lastActivityAt, unmetClosed, waitingUnmet, waitingStuck, activeAgent } = summary;
+  const { task, subtaskStatus, latestRunStatus, lastActivityAt, unmetClosed, waitingUnmet, waitingStuck, activeAgent, originChannel } = summary;
   const group = groupOf(summary);
   // 有「未达成、已由你关闭」的节点：中性色，不是绿色的已完成，也不再要你处理（AU-00）
   const closed = group === 'done' && subtaskStatus === 'succeeded' && unmetClosed > 0;
   const who = activeAgent && WHO_VERB[group] ? `${activeAgent}${WHO_VERB[group]}` : latestRunStatus ? `最近执行${RUN_LABEL[latestRunStatus]}` : '';
-  const meta = [shortTime(lastActivityAt), who, task.originConversationId ? '外部渠道发起' : ''].filter(Boolean).join(' · ');
+  const meta = [shortTime(lastActivityAt), who, originChannel ? `来自${CHANNEL_NAME[originChannel]}` : ''].filter(Boolean).join(' · ');
   return h(
     'a',
     { class: 'task-link', href: taskLink(task.id), 'aria-current': current ? 'page' : undefined, 'data-e2e': 'task-row', 'data-task-id': task.id },

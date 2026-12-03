@@ -109,7 +109,7 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   z.object({ type: z.literal('approval.outcome'), payload: z.object({ outcome: z.enum(['succeeded', 'failed', 'unreported']) }) }),
   z.object({
     type: z.literal('message.created'),
-    payload: z.object({ sessionId: Id, runId: Id.nullable(), role: MessageRole, channel: ChannelProvider.nullable().optional() }),
+    payload: z.object({ sessionId: Id, runId: Id.nullable(), role: MessageRole, channel: ChannelProvider.nullable().optional(), taskId: Id.optional() }),
   }),
   /** Run 结束后收集到证据；聚合 ID 为 runId。 */
   z.object({ type: z.literal('run.result_collected'), payload: z.object({ checkStatus: CheckStatus }) }),

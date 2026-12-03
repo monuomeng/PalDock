@@ -1,7 +1,7 @@
 import type { PlanDetail, PlanNodeView, PlanPreflightRecord, PlanRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, scrollTable } from '../dom.js';
-import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, PREFLIGHT_PROBLEM, RUN_LABEL, SHARED_OVERRIDE, VIA_LABEL, bindingText, isUnmetClosed, nodeLabel, statusClass, outsideWritesText, duration, time } from '../format.js';
+import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, PREFLIGHT_PROBLEM, RUN_LABEL, SHARED_OVERRIDE, VIA_LABEL, bindingText, isUnmetClosed, nodeLabel, statusClass, outsideWritesText, duration, executorText, time } from '../format.js';
 import { approvalOutcomeText } from '../shared-approval-content.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
@@ -62,7 +62,10 @@ function preflightPanel(plan: PlanRecord, preflight: PlanPreflightRecord | null,
  * 一版计划：节点、依赖、状态，待确认时的确认 / 退回（可带意见）、简单计划的自动确认与撤回。
  * 任务详情页和对话页的计划卡片共用；对话页（inChat）不在卡片里改节点，给「在任务页修改」的链接。
  */
-export function planView({ plan, nodes, actions: allowed, confirmedRevision, preflight, canShare, sharedOverride }: PlanDetail, act: Act, options: { inChat?: boolean } = {}): HTMLElement {
+/**
+ * options.inChat：对话页的计划卡片；options.inGroup：任务群右栏（AU-02 b 段）——等你决定的按钮和待批的审批已经作为卡片出现在发言流里，这里不再放一份。
+ */
+export function planView({ plan, nodes, actions: allowed, confirmedRevision, preflight, canShare, sharedOverride }: PlanDetail, act: Act, options: { inChat?: boolean; inGroup?: boolean } = {}): HTMLElement {
   const waitingChoice = preflight?.status === 'issues' && !preflight.choice;
   const noteId = `plan-note-${plan.id}`;
   const note = h('textarea', { id: noteId, rows: 2, 'data-keep': `plan-${plan.id}`, placeholder: '可选：给协调助手的意见（确认或退回都会交给它）' }) as HTMLTextAreaElement;
@@ -133,8 +136,8 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision, pre
       h(
         'table',
         { class: 'tasks plan-nodes' },
-        h('thead', {}, h('tr', {}, h('th', {}, '节点'), h('th', {}, '角色 / 执行器'), h('th', {}, '依赖'), h('th', {}, '状态'), h('th', {}, ''))),
-        h('tbody', {}, ...orderByDeps(nodes).flatMap(({ view, depth }) => [nodeRow(view, titles, act, depth, allowed.edit && !options.inChat ? plan : null), runsRow(view, act)])),
+        h('thead', {}, h('tr', {}, h('th', {}, '步骤'), h('th', {}, '谁做'), h('th', {}, '等哪一步'), h('th', {}, '状态'), h('th', {}, ''))),
+        h('tbody', {}, ...orderByDeps(nodes).flatMap(({ view, depth }) => [nodeRow(view, titles, act, depth, allowed.edit && !options.inChat ? plan : null, !options.inGroup), runsRow(view, act, !options.inGroup)])),
       ),
     ),
   );
@@ -157,9 +160,9 @@ function orderByDeps(nodes: PlanNodeView[]): { view: PlanNodeView; depth: number
 }
 
 /** 节点的各次 Run：工作 / 审阅、执行器、状态、用时、检查结果。 */
-function runsRow({ node, runs }: PlanNodeView, act: Act): HTMLElement {
-  // 等待审批的那次 Run：直接显示审批内容和「允许一次 / 拒绝」，不用再找别的页面
-  const pending = runs.flatMap((r) => r.approvals.filter((a) => a.status === 'pending'));
+function runsRow({ node, runs }: PlanNodeView, act: Act, withPending: boolean): HTMLElement {
+  // 等待审批的那次 Run：直接显示审批内容和「允许一次 / 拒绝」，不用再找别的页面（任务群里审批卡在发言流里）
+  const pending = withPending ? runs.flatMap((r) => r.approvals.filter((a) => a.status === 'pending')) : [];
   return h(
     'tr',
     { class: 'node-runs' },
@@ -181,7 +184,7 @@ function runsRow({ node, runs }: PlanNodeView, act: Act): HTMLElement {
                 h(
                   'p',
                   { class: 'hint' },
-                  `第 ${run.attempt} 次 · ${run.purpose === 'review' ? '审阅' : '工作'} · ${run.runtime}${run.model ? `（${run.model}）` : ''} · `,
+                  `第 ${run.attempt} 次 · ${run.purpose === 'review' ? '审阅' : '工作'} · ${executorText(run.runtime, run.model)} · `,
                   h('span', { class: `status status-${run.status}` }, RUN_LABEL[run.status]),
                   ` · ${time(run.startedAt)} · 用时 ${duration(run.startedAt, run.endedAt)}`,
                   result ? ` · 检查 ${CHECK_LABEL[result.checkStatus]}` : '',
@@ -220,8 +223,8 @@ function editControls(view: PlanNodeView, plan: PlanDetail['plan'], act: Act): H
   const executor = h(
     'select',
     { 'aria-label': `${node.title} 的执行器` },
-    h('option', { value: '', selected: node.executor === null }, `按角色设置（${view.executor}）`),
-    ...(['codex', 'claude'] as const).map((e) => h('option', { value: e, selected: node.executor === e }, e)),
+    h('option', { value: '', selected: node.executor === null }, `按助手设置（${executorText(view.executor)}）`),
+    ...(['codex', 'claude'] as const).map((e) => h('option', { value: e, selected: node.executor === e }, executorText(e))),
   ) as HTMLSelectElement;
   executor.addEventListener('change', () => void edit({ kind: 'executor', nodeKey: node.key, executor: (executor.value || null) as 'codex' | 'claude' | null })());
   const exe = h('input', { type: 'text', value: node.checkCommand?.executable ?? '', placeholder: '检查命令，例如 pnpm', 'aria-label': `${node.title} 的检查命令` }) as HTMLInputElement;
@@ -237,23 +240,25 @@ function editControls(view: PlanNodeView, plan: PlanDetail['plan'], act: Act): H
   ];
 }
 
-/** 节点的一行：目标、路径、检查命令、依赖、状态与闸门（检查结果、越界文件、审阅结论），以及人工通过 / 退回 / 重新开始。 */
-function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, depth: number, editable: PlanDetail['plan'] | null): HTMLElement {
-  const { node, subtask, actions: allowed, gate, merge } = view;
-  const deps = node.dependsOn.map((k) => titles.get(k) ?? k).join('、') || '—';
-  const status = h('span', { class: subtask ? statusClass(subtask.status, isUnmetClosed(subtask)) : undefined, 'data-e2e': 'node-status' }, subtask ? nodeLabel(subtask) : '未开始');
+/**
+ * 交给你的这一步能做的决定：通过 / 退回（带理由），合并失败时交回重做 / 重试合并，放弃这一步，重新开始。
+ * 计划表和任务群发言流里「等你决定」的卡片共用（AU-02 b 段）。
+ */
+export function nodeDecisions(view: PlanNodeView, act: Act): HTMLElement[] {
+  const { node, subtask, actions: allowed, merge } = view;
+  if (!subtask || !allowed) return [];
   const decide = (decision: 'accept' | 'rework', note?: string) =>
-    act(() => call('review.decide', { subtaskId: subtask!.id, expectedVersion: subtask!.version, decision, ...(note ? { note } : {}) }));
-  const note = h('input', { type: 'text', 'data-keep': `rework-${subtask?.id ?? node.key}`, placeholder: '退回理由', 'aria-label': `${node.title} 的退回理由` }) as HTMLInputElement;
+    act(() => call('review.decide', { subtaskId: subtask.id, expectedVersion: subtask.version, decision, ...(note ? { note } : {}) }));
+  const note = h('input', { type: 'text', 'data-keep': `rework-${subtask.id}`, placeholder: '退回理由', 'aria-label': `${node.title} 的退回理由` }) as HTMLInputElement;
   // 合进集成分支失败（冲突或集成检查没过）：交回开发助手在集成分支最新提交上重做，或你自己改好后重试合并
-  const mergeFailed = subtask && allowed?.review && merge && (merge.phase === 'conflict' || merge.phase === 'check_failed');
+  const mergeFailed = allowed.review && merge && (merge.phase === 'conflict' || merge.phase === 'check_failed');
   const review = mergeFailed
     ? [
         h('button', { type: 'button', class: 'primary', onclick: act(() => call('merge.redo', { subtaskId: subtask.id, expectedVersion: subtask.version })) }, '交回开发助手重做'),
         h('button', { type: 'button', onclick: decide('accept') }, '我已处理，重试合并'),
-        h('div', { class: 'hint' }, `节点 worktree：${subtask.worktreePath ?? '—'}`),
+        h('div', { class: 'hint' }, `这一步的工作目录：${subtask.worktreePath ?? '—'}`),
       ]
-    : subtask && allowed?.review
+    : allowed.review
       ? [
           h('button', { type: 'button', class: 'primary', onclick: decide('accept') }, '通过'),
           note,
@@ -261,14 +266,16 @@ function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, dept
         ]
       : [];
   // 交给你的节点也可以放弃（AU-00）：按失败处理，下游随之阻塞
-  const abandon =
-    subtask && allowed?.abandon && subtask.status === 'review'
-      ? h('button', { type: 'button', class: 'danger', onclick: act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action: 'abandon' })) }, '放弃这一步')
-      : null;
-  const restart =
-    subtask && allowed?.restart
-      ? h('button', { type: 'button', onclick: act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action: 'restart' })) }, '重新开始')
-      : null;
+  const abandon = allowed.abandon && subtask.status === 'review' ? h('button', { type: 'button', class: 'danger', onclick: act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action: 'abandon' })) }, '放弃这一步') : null;
+  const restart = allowed.restart ? h('button', { type: 'button', onclick: act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action: 'restart' })) }, '重新开始') : null;
+  return [...review, ...(abandon ? [abandon] : []), ...(restart ? [restart] : [])];
+}
+
+/** 节点的一行：目标、路径、检查命令、依赖、状态与闸门（检查结果、越界文件、审阅结论），以及人工通过 / 退回 / 重新开始（withDecisions）。 */
+function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, depth: number, editable: PlanDetail['plan'] | null, withDecisions: boolean): HTMLElement {
+  const { node, subtask, gate, merge } = view;
+  const deps = node.dependsOn.map((k) => titles.get(k) ?? k).join('、') || '—';
+  const status = h('span', { class: subtask ? statusClass(subtask.status, isUnmetClosed(subtask)) : undefined, 'data-e2e': 'node-status' }, subtask ? nodeLabel(subtask) : '未开始');
   return h(
     'tr',
     { id: `plan-node-${node.key}`, 'data-e2e': 'plan-node', 'data-node-key': node.key },
@@ -282,7 +289,7 @@ function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, dept
       node.paths.length ? h('div', { class: 'hint' }, `路径：${node.paths.join('，')}`) : null,
       node.checkCommand ? h('div', { class: 'hint' }, `检查：${[node.checkCommand.executable, ...node.checkCommand.args].join(' ')}`) : null,
     ),
-    h('td', { class: 'mid' }, node.role, h('div', { class: 'hint' }, `执行器：${view.executor}${node.executor ? '（已指定）' : ''}`), view.gaps?.length ? h('div', { class: 'hint gaps' }, `注意：${view.gaps.join('；')}`) : null, ...(editable ? editControls(view, editable, act) : [])),
+    h('td', { class: 'mid' }, view.roleName, h('div', { class: 'hint' }, `${executorText(view.executor)}${node.executor ? '（这一步单独指定）' : ''}`), view.gaps?.length ? h('div', { class: 'hint gaps' }, `注意：${view.gaps.join('；')}`) : null, ...(editable ? editControls(view, editable, act) : [])),
     h('td', { class: 'mid' }, deps),
     h(
       'td',
@@ -292,7 +299,7 @@ function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, dept
       gate ? gateView(gate) : null,
       merge?.phase === 'done' && merge.candidateSha ? h('div', { class: 'hint' }, `已合进集成分支：${merge.candidateSha.slice(0, 10)}`) : null,
     ),
-    h('td', {}, ...review, abandon, restart),
+    h('td', {}, ...(withDecisions ? nodeDecisions(view, act) : [])),
   );
 }
 

@@ -1,7 +1,7 @@
 import type { CleanupRecord, ConversationDetail, GitOpRecord, MessageRecord, PlanDetail, QuestionRecord, WakeRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, richBlocks } from '../dom.js';
-import { noticeRef, time } from '../format.js';
+import { CHANNEL_NAME, noticeRef, time } from '../format.js';
 import { chatLink } from '../router.js';
 import { liveText } from '../live-output.js';
 import { receiptStatus } from '../shared-receipt-status.js';
@@ -14,7 +14,6 @@ import { pickAndAddProject } from './add-project.js';
 import { pausedBanner } from './paused.js';
 import { planView, type Act } from './plan-view.js';
 
-const CHANNEL_NAME = { feishu: '飞书', telegram: 'Telegram' } as const;
 const WAKE_LABEL: Record<WakeRecord['status'], string> = { pending: '排队', running: '进行中', done: '完成', failed: '失败', dropped: '已跳过' };
 const TRIGGER_LABEL: Record<WakeRecord['trigger'], string> = { user_message: '你的消息', task_event: '任务事件' };
 

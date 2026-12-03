@@ -21,11 +21,12 @@ const moreSessions = [
   session('s6', 'w1', '旧的打包讨论', 2000, { archivedAt: at(300) }),
   session('s7', 'w1', '飞书 · 飞书用户 …9e563a', 2500),
 ];
+const ROLE_NAME = { developer: '开发助手', tester: '测试助手', reviewer: '审阅助手', coordinator: '协调助手' };
 const msg = (id, role, body, min, channel = null) => ({ id, sessionId: 's1', runId: null, role, body, channel, createdAt: at(min) });
 const node = (position, title, role, status) => ({
   node: { planId: 'p1', position, key: `n${position}`, role, title, goal: title, paths: [], dependsOn: position > 1 ? ['n1'] : [], checkCommand: null, executor: null },
   subtask: { id: `sub${position}`, taskId: 'task1', role, goal: title, status, statusReason: null, reworkCount: 0, worktreePath: null, branch: null, baseCommit: null, version: 1, createdAt: at(14), updatedAt: at(5) },
-  actions: null, gate: null, merge: null, executor: role === 'developer' ? 'claude' : 'codex', runs: [],
+  actions: null, gate: null, merge: null, executor: role === 'developer' ? 'claude' : 'codex', roleName: ROLE_NAME[role] ?? role, runs: [],
 });
 const plan = {
   plan: { id: 'p1', taskId: 'task1', revision: 1, status: 'confirmed', proposedByRunId: null, decisionNote: null, version: 2, createdAt: at(14), decidedAt: at(13), escalatedAt: null, decidedVia: 'desktop', autoConfirmAt: null },
@@ -154,7 +155,7 @@ const task = (id, title, status, min, origin = null) => ({ id, workspaceId: 'w1'
 const taskList = [
   { task: task('task1', '界面改版', 'waiting_approval', 14), subtaskStatus: 'waiting_approval', latestRunStatus: 'waiting_approval', lastActivityAt: at(4) },
   { task: task('task2', '托盘与生命周期', 'queued', 10), subtaskStatus: 'queued', latestRunStatus: null, lastActivityAt: at(10) },
-  { task: task('task3', '打包 0.3.8', 'succeeded', 60, 'c1'), subtaskStatus: 'succeeded', latestRunStatus: 'succeeded', lastActivityAt: at(49) },
+  { task: task('task3', '打包 0.3.8', 'succeeded', 60, 'c1'), subtaskStatus: 'succeeded', latestRunStatus: 'succeeded', lastActivityAt: at(49), originChannel: 'feishu' },
   // AU-00：有节点未达成、等你决定的任务；你接受了未达成的节点后结束的任务
   { task: task('task-au00', '让 tree.cjs 一直运行', 'review', 20), subtaskStatus: 'review', latestRunStatus: 'succeeded', lastActivityAt: at(6), unmetClosed: 0, waitingUnmet: 1, waitingStuck: 1 },
   { task: task('task-closed', '整理 tree.cjs 的运行说明', 'succeeded', 90), subtaskStatus: 'succeeded', latestRunStatus: 'succeeded', lastActivityAt: at(80), unmetClosed: 1 },
@@ -164,12 +165,14 @@ const outcomeNode = (position, title, status, gateStage, outcome, statusReason) 
   const n = node(position, title, 'developer', status);
   return { ...n, node: { ...n.node, planId: 'p-au00', dependsOn: [] }, subtask: { ...n.subtask, id: `sub-au00-${position}`, taskId: 'task-au00', gateStage, outcome, statusReason } };
 };
+// AU-02 b 段：任务群里要你决定的两步（未达成、卡住）带上能做的决定
+const decidable = { cancel: false, review: true, continueFrom: false, resume: false, restart: true, abandon: true };
 const au00Plan = {
   ...plan,
   plan: { ...plan.plan, id: 'p-au00', taskId: 'task-au00' },
   nodes: [
-    outcomeNode(1, '用 node 运行 tools/tree.cjs 并让它一直运行', 'review', 'human', 'unmet', '开发助手说这一步的目标没有达成：工作树里没有 tools/tree.cjs（没有提交进仓库），进程起不来。'),
-    outcomeNode(2, '把运行结果截图发给你', 'review', 'human', 'stuck', '这一轮助手没有明确说目标达成没有，不能算完成\n\n细节：没有通过交接工具报告结果'),
+    { ...outcomeNode(1, '用 node 运行 tools/tree.cjs 并让它一直运行', 'review', 'human', 'unmet', '开发助手说这一步的目标没有达成：脚本能运行，但这一轮结束时进程被一起结束，活不过任务结束。'), actions: decidable },
+    { ...outcomeNode(2, '把运行结果截图发给你', 'review', 'human', 'stuck', '这一轮助手没有明确说目标达成没有，不能算完成\n\n细节：没有通过交接工具报告结果'), actions: decidable },
     outcomeNode(3, '整理一份运行说明', 'succeeded', null, 'unmet', '你接受了：说明里缺「一直运行」的部分'),
     // 原因两层（原因文案第一、四部分）：第一句给人看，执行器的英文原文收在「展开看细节」里
     outcomeNode(4, '补一条红绿各一次的截图对比用例', 'blocked', null, null, 'Claude Code 这一轮没做完：额度或调用频率到上限了\n\n细节：5-hour limit reached ∙ resets 3pm (America/Los_Angeles) · /upgrade to increase your usage limit. API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit. Please try again later."}}'),
@@ -195,11 +198,43 @@ const requirementBody = [
   '',
   `补充的长日志（模拟超长原话）：${'运行日志 '.repeat(900)}`.slice(0, 7800) + '…（后面截断）',
 ].join('\n');
+// 第 4 步第 2 次运行要起常驻进程、等你审批（审批卡在发言流里，命令很长）
+const keepAlive = {
+  ...launch, id: 'appr_keep', runId: 'r-au00-4', requestedAt: at(3), groupId: 'g-au00', fingerprint: null, purpose: null,
+  summary: '运行：Start-Process node tools/tree.cjs（任务结束后还在）',
+  detail: "Start-Process -FilePath node -ArgumentList 'tools/tree.cjs','--watch','--depth','3' -WorkingDirectory 'D:\\PalDock' -WindowStyle Hidden -RedirectStandardOutput 'D:\\PalDock\\.paldock\\logs\\tree.log'",
+};
+au00Plan.nodes[3].runs = [{ run: { ...plan.nodes[1].runs[0].run, id: 'r-au00-4', subtaskId: 'sub-au00-4', attempt: 2, runtime: 'codex', status: 'waiting_approval', startedAt: at(4) }, result: null, reviews: [], approvals: [keepAlive], messages: [] }];
+au00Plan.timeline = {
+  states: [],
+  entries: [
+    entry(19, 'dispatch', '协调助手', '开发助手', '做什么：用 node 运行 tools/tree.cjs 并让它一直运行。在项目根目录跑，任务结束后进程还要在；交回目录树截图（至少到第三层）和日志位置。', 'n1', 'sub-au00-1'),
+    entry(18, 'auto', 'PalDock', '开发助手', '按授权直接放行 6 次（改项目文件、运行构建和测试），没有问你', 'n1', 'r1'),
+    entry(15, 'delivery', '开发助手', '协调助手', '交付：未达成。脚本能运行，但这一轮结束时进程被一起结束\n跑过的命令：node --version；node tools/tree.cjs --depth 3 > .paldock/logs/tree-1009.log；Get-Process node', 'n1', 'r1'),
+    entry(14, 'dispatch', '协调助手', '审阅助手', '做什么：对照你的原话审第 1 步的交付', 'n2', 'sub-au00-2'),
+    entry(13, 'review', '审阅助手', '协调助手', '审阅结束，但没写达成没有', 'n2', 'r-rev'),
+    entry(5, 'dispatch', '协调助手', '开发助手', '做什么：补一条红绿各一次的截图对比用例（第 2 次）。这次用 Start-Process 起一个和任务分开的进程', 'n4', 'sub-au00-4'),
+  ],
+};
+const au00Messages = [
+  { ...msg(11, 'user', longOriginal, 21), sessionId: 's1' },
+  { ...msg(12, 'user', '脚本在 tools 目录里，我还没提交。', 21), sessionId: 's1' },
+  { ...msg(13, 'user', '先别改别的文件，只跑起来。', 20), sessionId: 's1' },
+];
 const au00Detail = {
   task: { ...task('task-au00', '让 tree.cjs 一直运行', 'review', 20), workspaceMode: 'current' },
   workspace: workspaces[0], subtask: null, runs: [], actions: { cancel: true, review: false, continueFrom: false, restart: false, resume: false, abandon: false },
   plan: au00Plan,
   requirement: { id: 1, taskId: 'task-au00', subtaskId: null, version: 1, kind: 'original', status: 'active', source: 'message', body: requirementBody, sourceMessageIds: [11, 12, 13], createdAt: at(19) },
+  talk: {
+    origin: au00Messages,
+    messages: [
+      { ...msg(21, 'user', '要一直运行，关了任务也得在。', 12, 'feishu'), taskId: 'task-au00', replyElsewhere: false },
+      { ...msg(22, 'assistant', '记下了：「一直运行」按「关掉任务以后进程还在」来验收。等第 1 步重新开始时，我让开发助手用和任务分开的进程来跑。', 11), taskId: 'task-au00', replyElsewhere: false },
+      { ...msg(23, 'user', '日志也要，写清楚在哪。', 9), taskId: 'task-au00', replyElsewhere: true },
+    ],
+    sessionId: 's1', sessionTitle: 'P4 开发', since: at(30), channel: null,
+  },
 };
 const taskDetail = { task: taskList[0].task, workspace: workspaces[0], subtask: null, runs: [], actions: { cancel: true, review: false, continueFrom: false, restart: false, resume: false, abandon: false }, plan };
 // 自动处理记录、项目（角色表）、待我处理、设置 → 助手：2026-11-30 表格竖排字问题的复现数据（原因长、类别和状态短）

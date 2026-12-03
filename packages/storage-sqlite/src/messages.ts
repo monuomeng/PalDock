@@ -75,7 +75,7 @@ export class MessageStore {
     this.db.run(`UPDATE sessions SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL`, sessionId);
     return insertWithEvent<MessageRecord>(this.db, this.events, SQL.insert, params, () => ({
       type: 'message.created',
-      payload: channel ? { sessionId, runId, role, channel } : { sessionId, runId, role },
+      payload: { sessionId, runId, role, ...(channel ? { channel } : {}), ...(taskId ? { taskId } : {}) },
     }));
   }
 

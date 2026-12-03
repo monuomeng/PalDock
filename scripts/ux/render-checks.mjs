@@ -7,6 +7,7 @@
 //      d. 停在对话底部时来了新消息，仍跟到底部。
 //   3. 切页取数据期间来的事件，画好后按新页面的范围补画一次。
 //   4. 外壳（AU-02 方向 C）：免打扰在图标栏最下面、点一下结束；任务列表收起、展开、重新打开还记得。
+//   5. 任务群中栏（AU-02 b 段）：标签、发言流左右、审批和决定卡片、验收依据全文、输入框、老任务说明、窄窗口。
 // 用法：pnpm build 之后 `node scripts/ux/render-checks.mjs`；有失败时退出码 1。
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
 import { createRequire } from 'node:module';
@@ -246,6 +247,110 @@ check(
   JSON.stringify(receiptLine),
 );
 
+// ---- 任务群中栏（AU-02 b 段，v2.1 稿）----
+await go('#/task/task-au00');
+await page.waitForSelector('.tg-stream .msg');
+await page.waitForTimeout(300);
+const group = await page.evaluate(() => {
+  const main = document.querySelector('.tg-main');
+  const text = (sel) => [...main.querySelectorAll(sel)].map((e) => e.textContent);
+  const stream = main.querySelector('.tg-stream');
+  return {
+    tags: text('.tags > *'),
+    mine: [...stream.querySelectorAll('.msg.mine .bubble')].map((b) => b.textContent.slice(0, 12)),
+    others: [...stream.querySelectorAll('.msg:not(.mine) .msg-meta strong')].map((b) => b.textContent),
+    feishu: text('.msg.mine .from-tag').includes('来自飞书'),
+    elsewhere: [...stream.querySelectorAll('.msg.mine')].some((m) => m.textContent.includes('协调助手在对话里一起回复了') && m.querySelector('a[href*="session=s1"]')),
+    approvals: stream.querySelectorAll('[data-e2e="approval"][data-status="pending"] [data-action="allow-once"]').length,
+    decide: stream.querySelectorAll('[data-e2e="decide-card"]').length,
+    decideButtons: [...stream.querySelectorAll('[data-e2e="decide-card"]')].map((c) => [...c.querySelectorAll('button')].map((b) => b.textContent).join('/')),
+    sideApprovals: document.querySelectorAll('.tg-side [data-e2e="approval"]').length,
+    sideDecisions: [...document.querySelectorAll('.tg-side button')].filter((b) => /通过|放弃这一步|重新开始/.test(b.textContent)).length,
+    stuckAtBottom: Math.abs(stream.scrollHeight - stream.scrollTop - stream.clientHeight) < 4,
+    hint: main.querySelector('.composer-foot .hint').textContent,
+  };
+});
+check('任务群标签：项目、发起的对话、状态', group.tags[0] === 'PalDock' && group.tags[1] === '对话「P4 开发」' && group.tags.some((t) => t.startsWith('等你决定')), JSON.stringify(group.tags));
+check('发言流：你说的在右边（原话三句 + 任务群里两句），成员在左边', group.mine.length === 5 && group.others.includes('协调助手') && group.others.includes('开发助手') && group.others.includes('审阅助手'), JSON.stringify({ mine: group.mine, others: group.others }));
+check('发言流：飞书来的标「来自飞书」，回复在对话里的给链接', group.feishu && group.elsewhere);
+check('审批卡和等你决定的卡在发言流里，右栏不重复', group.approvals === 1 && group.decide === 2 && group.decideButtons.every((b) => b.includes('通过') && b.includes('放弃这一步')) && group.sideApprovals === 0 && group.sideDecisions === 0, JSON.stringify(group));
+check('打开任务群停在最新一条；输入框下说明话交给哪个对话', group.stuckAtBottom && group.hint.includes('对话「P4 开发」'), JSON.stringify({ bottom: group.stuckAtBottom, hint: group.hint }));
+
+// 任务页上不出现内部代号（角色代号、执行器代号、worktree、节点）
+const words = await page.evaluate(() => {
+  const text = document.querySelector('.task-group').innerText;
+  return ['developer', 'tester', 'reviewer', 'coordinator', 'claude', 'codex', 'worktree', '节点', '执行器：'].filter((w) => text.includes(w));
+});
+check('任务页上没有内部代号', words.length === 0, words.join(','));
+
+// 验收依据：卡片只放三行，点开看全文，Esc 关上
+const req = await page.evaluate(async () => {
+  const card = document.querySelector('.req-card .clamp3');
+  const line = parseFloat(getComputedStyle(card).lineHeight);
+  const lines = Math.round(card.getBoundingClientRect().height / line);
+  document.querySelector('[data-action="requirement-open"]').click();
+  const dialog = document.querySelector('dialog.req-dialog');
+  const full = dialog.querySelector('.d-body').textContent === window.paldock.__f['task.get:task-au00'].requirement.body;
+  return { lines, open: dialog.open, full, scrolls: dialog.querySelector('.d-body').scrollHeight > dialog.querySelector('.d-body').clientHeight };
+});
+await page.keyboard.press('Escape');
+const reqClosed = await page.$eval('dialog.req-dialog', (d) => !d.open);
+check('验收依据卡片三行，点开是全文（框内滚动），Esc 关上', req.lines === 3 && req.open && req.full && req.scrolls && reqClosed, JSON.stringify({ ...req, reqClosed }));
+
+// 输入框：发给 task.say（带任务），发完说交给了哪个对话；结束了的任务照样能发
+const said = await page.evaluate(async () => {
+  const bridge = window.paldock;
+  const original = bridge.request;
+  const calls = [];
+  bridge.__f['task.say'] = { sessionId: 's2' };
+  bridge.request = (name, args) => (calls.push([name, args]), original(name, args));
+  const input = document.getElementById('task-say');
+  input.value = '日志也要，写清楚在哪';
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  for (let i = 0; i < 50 && !document.querySelector('.composer-foot a[href*="session=s2"]'); i++) await new Promise((r) => setTimeout(r, 50));
+  bridge.request = original;
+  const say = calls.find(([n]) => n === 'task.say')?.[1];
+  return { taskId: say?.taskId, text: say?.text, cleared: document.getElementById('task-say').value === '', where: document.querySelector('.composer-foot .hint').textContent };
+});
+check('输入框发给协调助手：带上任务、原话不加前缀，发完说交给了哪个对话', said.taskId === 'task-au00' && said.text === '日志也要，写清楚在哪' && said.cleared && said.where.includes('已交给'), JSON.stringify(said));
+const ended = await page.evaluate(async () => {
+  const f = window.paldock.__f['task.get:task-au00'];
+  const saved = f.task;
+  f.task = { ...saved, status: 'cancelled' };
+  location.hash = '#/task/task-au00?r=ended';
+  await new Promise((r) => setTimeout(r, 600));
+  const ok = !document.getElementById('task-say').disabled && !!document.querySelector('[data-action="task-say"]');
+  f.task = saved;
+  return ok;
+});
+check('结束了的任务输入框照样能用', ended);
+
+// 046 之前建的任务：原话后面说明开工后的话没记到任务上，给去对话的链接
+const oldNote = await page.evaluate(async () => {
+  const f = window.paldock.__f['task.get:task-au00'];
+  const saved = f.talk.since;
+  f.talk.since = new Date(Date.parse(f.task.createdAt) + 60_000).toISOString();
+  location.hash = '#/task/task-au00?r=old';
+  await new Promise((r) => setTimeout(r, 600));
+  const lines = [...document.querySelectorAll('.tg-stream > *')];
+  const at = lines.findIndex((e) => e.textContent.includes('没有记到任务上'));
+  const note = lines[at];
+  f.talk.since = saved;
+  return { at, afterOrigin: at === 3, link: !!note?.querySelector('a[href*="session=s1"]') };
+});
+check('老任务说明开工后的话没记到任务上，排在原话之后，带去对话的链接', oldNote.afterOrigin && oldNote.link, JSON.stringify(oldNote));
+
+// 1100 宽：中间至少 400，发言流不横向滚动
+await page.setViewportSize({ width: 1100, height: 800 });
+await go('#/task/task-au00?r=narrow');
+await page.waitForTimeout(600);
+const narrow = await page.evaluate(() => {
+  const s = document.querySelector('.tg-stream');
+  return { mid: Math.round(document.querySelector('.tg-main').getBoundingClientRect().width), overflow: s.scrollWidth - s.clientWidth };
+});
+await page.setViewportSize({ width: 1280, height: 800 });
+check('1100 宽：中间够宽，发言流不横向滚动', narrow.mid >= 400 && narrow.overflow <= 0, JSON.stringify(narrow));
+
 server.close();
 
 // ---- 长内容只排版看得见的部分 ----
@@ -293,12 +398,13 @@ await page.evaluate(() => { const m = document.querySelector('.messages'); m.scr
 await page.waitForTimeout(800);
 const chatShift = await anchorShift('.messages', () => window.__previewEvent({ type: 'plan.proposed', aggregateId: 'p-big', payload: { taskId: 'task1' } }));
 check('对话往上翻到中间时事件重绘，正看着的那条不动', chatShift.same && Math.abs(chatShift.shift) <= 4, JSON.stringify(chatShift));
+// 任务群（AU-02 b 段）：发言流自己滚动
 await go('#/task/task1');
-await page.waitForSelector('.timeline-entries li', { state: 'attached' });
+await page.waitForSelector('.tg-stream .msg', { state: 'attached' });
 await page.waitForTimeout(800);
-await page.evaluate(() => { const m = document.querySelector('#content'); m.scrollTop = m.scrollHeight / 2; });
+await page.evaluate(() => { const m = document.querySelector('.tg-stream'); m.scrollTop = m.scrollHeight / 2; });
 await page.waitForTimeout(800);
-const taskShift = await anchorShift('#content', () => window.__previewEvent({ type: 'task.status_changed', aggregateId: 'task1', payload: {} }));
+const taskShift = await anchorShift('.tg-stream', () => window.__previewEvent({ type: 'task.status_changed', aggregateId: 'task1', payload: {} }));
 check('任务详情翻到中间时事件重绘，正看着的那条不动', taskShift.same && Math.abs(taskShift.shift) <= 4, JSON.stringify(taskShift));
 
 // c. 从对话底部一路往上翻，每次 400 像素：正看着的那条每次都应正好下移 400（到顶前），不乱跳

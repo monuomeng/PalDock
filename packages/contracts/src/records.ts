@@ -324,6 +324,8 @@ export interface TaskSummary {
   waitingStuck: number;
   /** 谁在做（AU-02 任务列表行）：还没结束的步骤里最近动过的那个助手的名字；都结束了为空。 */
   activeAgent: string | null;
+  /** 从哪个外部聊天发起的（飞书 / Telegram）；桌面上发起的为空。 */
+  originChannel: ChannelProvider | null;
 }
 
 export interface RunDetail {
@@ -376,9 +378,10 @@ export interface TaskDetail {
   requirement: TaskRequirementRecord | null;
   /**
    * 任务群发言流里你说的话和协调助手的回复（AU-02 b 段）。sessionId 是发起这个任务的对话（没有为 null，输入框交给项目最近活跃的对话）；
-   * since：从什么时候起开始记（迁移 046），之前建的任务开工后说的话没有记上。对话任务没有。
+   * since：从什么时候起开始记（迁移 046），之前建的任务开工后说的话没有记上。origin：验收依据取自的那几句原话（对话删了就没有）。
+   * channel：从哪个外部聊天发起的。对话任务没有。
    */
-  talk?: { messages: TaskMessage[]; sessionId: string | null; since: string | null };
+  talk?: { messages: TaskMessage[]; origin: MessageRecord[]; sessionId: string | null; sessionTitle: string | null; since: string | null; channel: ChannelProvider | null };
 }
 
 /** 助手角色的设置（agent_profiles）；执行器可按项目覆盖。 */

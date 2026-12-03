@@ -156,6 +156,8 @@ export interface PlanNodeView {
   merge: MergeOpRecord | null;
   /** 这个节点实际会用的执行器（节点上指定的，否则按角色设置）。 */
   executor: string;
+  /** 负责这一步的助手在界面上的名字（agent_profiles.display_name），不显示角色代号。 */
+  roleName: string;
   /** 这个执行器在这台电脑上挡不住或只能按命令文本拦的限制（P4-14：派单前告诉你）。 */
   gaps?: string[];
   /** 这个节点的各次 Run（工作与审阅），按 attempt 升序；不含输出正文。 */
