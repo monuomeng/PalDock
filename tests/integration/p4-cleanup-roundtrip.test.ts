@@ -265,7 +265,7 @@ describe('P4-17 工作树清理·往返校验（能恢复到清理前）', () =>
     const record = await propose();
     const done = await cleanup.decide(record.id, record.version, [{ path: itemAt(record, wt).path, action: 'backup_remove' }]);
     expect(resultAt(done, wt).state).toBe('skipped');
-    expect(resultAt(done, wt).note).toMatch(/^备份期间工作树又有变化（.*src\/b\.js.*），已保留，请重新预览$/);
+    expect(resultAt(done, wt).note).toMatch(/^备份期间工作目录又有变化（.*src\/b\.js.*），已保留，请重新预览$/);
     expect(readFileSync(join(wt, 'src', 'b.js'), 'utf8')).toBe('复制中途被改了\n');
     expect(readFileSync(join(wt, 'src', 'a.js'), 'utf8')).toBe('export const a = 100;\n');
     expect(registered(repo)).toContain(norm(wt));
@@ -281,7 +281,7 @@ describe('P4-17 工作树清理·往返校验（能恢复到清理前）', () =>
     put(join(wt, 'src', 'a.js'), 'export const a = 7;\n');
     const record = await propose();
     const done = await cleanup.decide(record.id, record.version, [{ path: itemAt(record, wt).path, action: 'backup_remove' }]);
-    expect(resultAt(done, wt)).toMatchObject({ state: 'skipped', note: '备份期间工作树又有变化（确认后新增未提交文件 late.txt），已保留，请重新预览' });
+    expect(resultAt(done, wt)).toMatchObject({ state: 'skipped', note: '备份期间工作目录又有变化（确认后新增未提交文件 late.txt），已保留，请重新预览' });
     expect(readFileSync(join(wt, 'late.txt'), 'utf8')).toBe('备份完才写的\n');
     expect(registered(repo)).toContain(norm(wt));
   });
@@ -297,7 +297,7 @@ describe('P4-17 工作树清理·往返校验（能恢复到清理前）', () =>
     const record = await propose();
     const done = await cleanup.decide(record.id, record.version, [{ path: itemAt(record, wt).path, action: 'backup_remove' }]);
     expect(resultAt(done, wt).state).toBe('skipped');
-    expect(resultAt(done, wt).note).toMatch(/^备份期间工作树又有变化（确认后又改了 src\/a\.js 的内容），已保留，请重新预览$/);
+    expect(resultAt(done, wt).note).toMatch(/^备份期间工作目录又有变化（确认后又改了 src\/a\.js 的内容），已保留，请重新预览$/);
     expect(readFileSync(join(wt, 'src', 'a.js'), 'utf8')).toBe('隔离后才改的\n');
     expect(readdirSync(root!).some((n) => n.includes('.paldock-removing-'))).toBe(false);
     expect(registered(repo)).toContain(norm(wt));

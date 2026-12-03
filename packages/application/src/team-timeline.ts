@@ -30,7 +30,7 @@ const DENY_TEXT: Record<string, string> = {
   'deny:git_write': '拦下改仓库状态的 git 命令（提交、推送、合并要你在对话里指挥）',
   'deny:readonly': '拦下写文件：这个角色只读',
   // 2026-12-02 第 2 组实测：被拒的那一步团队动态里看不到，只看到「没有文件改动」的交付
-  'deny:protected_path': '拒绝了：要动同仓库的主工作区、其他工作树或 git 管理数据，只能经你确认后由 PalDock 处理',
+  'deny:protected_path': '拒绝了：要动同仓库的主工作区、其他工作目录或 git 管理数据，只能经你确认后由 PalDock 处理',
 };
 /** 日常放行：宿主按授权直接放行的改项目文件、跑命令和测试、读项目文件，只计数（可带审批严格度后缀）；联网、装依赖等其余放行逐条列。 */
 const ROUTINE = /^allow:(?:write_in_worktree|run_command_in_worktree|run_tests|read|read_own_output|grant:(?:read|write|run_commands))(?::[a-z_]+)?$/;
@@ -144,7 +144,7 @@ function hostEntries(audit: readonly AuditEntry[], worker: string, runId: string
   if (routine.length > 0) out.push({ at: routine[0]!.at, kind: 'auto', from: HOST, to: worker, text: `按授权直接放行 ${routine.length} 次（改项目文件、运行构建和测试），没有问你`, ref: runId });
   for (const e of audit) {
     if (e.result.endsWith(':exception')) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${worker}申请${e.target ?? ''}；产物和范围与上次批准一致，由 PalDock 放行`, ref: runId });
-    else if (e.result === 'allow:grant:inventory_worktrees') out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `只读盘点已登记的工作树，直接放行：${e.target ?? ''}`, ref: runId });
+    else if (e.result === 'allow:grant:inventory_worktrees') out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `只读盘点已登记的工作目录，直接放行：${e.target ?? ''}`, ref: runId });
     else if (e.result.startsWith('allow:') && !ROUTINE.test(e.result)) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `按授权放行（${e.result.slice('allow:'.length)}）：${e.target ?? ''}`, ref: runId });
     else if (DENY_TEXT[e.result]) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${DENY_TEXT[e.result]}：${e.target ?? ''}`, ref: runId });
     else if (e.result === 'deny:cancelled') out.push({ at: e.at, kind: 'stop', from: HOST, to: worker, text: `任务已叫停，拒绝了新的请求：${e.target ?? ''}`, ref: runId });

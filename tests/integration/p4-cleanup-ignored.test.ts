@@ -102,12 +102,12 @@ describe('P4-17 被忽略文件的保护', () => {
       expect(it.category, name).toBe('keep');
       expect(it.protectedIgnored, name).toEqual([{ path, reason: '环境变量文件，可能含密钥' }]);
       expect(it.protectedIgnoredTotal, name).toBe(1);
-      expect(it.reasons[0], name).toBe(`有 1 个被忽略的文件不能确定能否重建（例如 ${path}：环境变量文件，可能含密钥），保留整个工作树`);
+      expect(it.reasons[0], name).toBe(`有 1 个被忽略的文件不能确定能否重建（例如 ${path}：环境变量文件，可能含密钥），保留整个工作目录`);
     }
     expect(byName(scan.items, 'log-only')).toMatchObject({ category: 'keep', protectedIgnored: [{ path: 'debug.log', reason: '无法判断用途，不能确定能否重建' }] });
     const build = byName(scan.items, 'build-only');
     expect(build).toMatchObject({ category: 'clean', protectedIgnored: [], protectedIgnoredTotal: 0 });
-    expect(build.reasons).toContain('只有 3 个可以重建的被忽略文件（依赖目录、构建产物、缓存），删工作树时一并删掉');
+    expect(build.reasons).toContain('只有 3 个可以重建的被忽略文件（依赖目录、构建产物、缓存），删工作目录时一并删掉');
   });
 
   it('回归 b：预览时只有构建产物，确认后新增被忽略的 .env（根目录 / config/ 里 / node_modules 里），执行跳过并写明原因，文件原样保住', async () => {
@@ -143,7 +143,7 @@ describe('P4-17 被忽略文件的保护', () => {
       expect(git(repo, 'branch', '--list', name).trim(), name).not.toBe('');
     }
     // 其余照常
-    expect(result('stays-clean')).toMatchObject({ state: 'done', note: '删了工作树和分支 stays-clean' });
+    expect(result('stays-clean')).toMatchObject({ state: 'done', note: '删了工作目录和分支 stays-clean' });
     expect(existsSync(dir('stays-clean'))).toBe(false);
   });
 });

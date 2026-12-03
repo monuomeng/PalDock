@@ -309,7 +309,7 @@ describe('P4-17 工作树清理·复核后的安全修正', () => {
 
     const record = await propose();
     expect(itemAt(record, early).category).toBe('keep');
-    expect(itemAt(record, early).reasons[0]).toBe(`${STAGED_KEEP_REASON}（README.md），保留整个工作树`);
+    expect(itemAt(record, early).reasons[0]).toBe(`${STAGED_KEEP_REASON}（README.md），保留整个工作目录`);
     expect(itemAt(record, late).category).toBe('dirty');
     // 绕过界面直接调用清理服务，两项都传「备份后删」：
     // 盘点时就有暂存改动的那项按保留执行；预览后才 git add 的，宿主执行前查暂存区，也强制保留
@@ -318,7 +318,7 @@ describe('P4-17 工作树清理·复核后的安全修正', () => {
       [early, 'backup_remove'],
       [late, 'backup_remove'],
     ]);
-    expect(resultAt(done, early)).toMatchObject({ action: 'keep', state: 'kept', note: `${STAGED_KEEP_REASON}（README.md），保留整个工作树` });
+    expect(resultAt(done, early)).toMatchObject({ action: 'keep', state: 'kept', note: `${STAGED_KEEP_REASON}（README.md），保留整个工作目录` });
     expect(resultAt(done, late)).toMatchObject({ state: 'kept', note: `${STAGED_KEEP_REASON}（README.md），已保留` });
     for (const wt of [early, late]) expect(existsSync(join(wt, 'README.md')), wt).toBe(true);
     expect(git(early, 'diff', '--cached')).toContain('版本 A');
@@ -383,7 +383,7 @@ describe('P4-17 工作树清理·复核后的安全修正', () => {
     for (const name of ['det-keep', 'det-go', 'det-taken']) {
       const item = itemAt(record, at(name));
       expect(item, name).toMatchObject({ category: 'commits', branch: null, uniqueCommits: 1 });
-      expect(item.reasons[0], name).toMatch(/没有分支指向它们：默认保留；选「只删工作树」会先建恢复分支/);
+      expect(item.reasons[0], name).toMatch(/没有分支指向它们：默认保留；选「只删工作目录」会先建恢复分支/);
     }
     // 恢复分支名先被占了，指向 main
     git(repo, 'branch', rescueBranchName(at('det-taken'), shas.get('det-taken')!), 'main');
@@ -399,12 +399,12 @@ describe('P4-17 工作树清理·复核后的安全修正', () => {
     // 选了清理：恢复分支指向那个提交，工作树删了
     const rescue = rescueBranchName(at('det-go'), shas.get('det-go')!);
     expect(rescue).toBe(`paldock/rescue/det-go-${shas.get('det-go')!.slice(0, 7)}`);
-    expect(resultAt(done, at('det-go'))).toMatchObject({ state: 'done', note: `删了工作树，独有提交留在恢复分支 ${rescue}` });
+    expect(resultAt(done, at('det-go'))).toMatchObject({ state: 'done', note: `删了工作目录，独有提交留在恢复分支 ${rescue}` });
     expect(branchAt(repo, rescue)).toBe(shas.get('det-go'));
     expect(existsSync(at('det-go'))).toBe(false);
     // 恢复分支建不成：跳过，工作树和提交都在
     expect(resultAt(done, at('det-taken')).state).toBe('skipped');
-    expect(resultAt(done, at('det-taken')).note).toMatch(/^恢复分支没建成（.*已经存在，指向别的提交.*），已保留工作树$/);
+    expect(resultAt(done, at('det-taken')).note).toMatch(/^恢复分支没建成（.*已经存在，指向别的提交.*），已保留工作目录$/);
     expect(existsSync(at('det-taken'))).toBe(true);
   });
 
@@ -452,8 +452,8 @@ describe('P4-17 工作树清理·复核后的安全修正', () => {
       write(join(normal, 'src', 'ok.js'), 'export const ok = 1;\n');
 
       const record = await propose();
-      expect(itemAt(record, dot)).toMatchObject({ category: 'keep', reasons: ['含 Windows 无法安全读取的文件名（notes.），保留整个工作树'] });
-      expect(itemAt(record, space)).toMatchObject({ category: 'keep', reasons: ['含 Windows 无法安全读取的文件名（dist/cache ），保留整个工作树'] });
+      expect(itemAt(record, dot)).toMatchObject({ category: 'keep', reasons: ['含 Windows 无法安全读取的文件名（notes.），保留整个工作目录'] });
+      expect(itemAt(record, space)).toMatchObject({ category: 'keep', reasons: ['含 Windows 无法安全读取的文件名（dist/cache ），保留整个工作目录'] });
       expect(itemAt(record, late).category).toBe('clean');
       expect(itemAt(record, normal).category).toBe('dirty');
 

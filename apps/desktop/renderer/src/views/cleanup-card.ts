@@ -11,9 +11,9 @@ import type { Act } from './approval-card.js';
  */
 const CATEGORY: Record<CleanupCategory, { label: string; hint: string }> = {
   dirty: { label: '含未提交改动', hint: '默认保留；可以选「备份后删」：未提交的文件先复制到 PalDock 数据目录' },
-  commits: { label: '有独有提交', hint: '分支一定保留；可以选只删工作树' },
-  clean: { label: '可直接删', hint: '默认删工作树和分支（git branch -d，没合进去的分支不会删）' },
-  keep: { label: '必须保留', hint: '主工作树、还没结束的任务在用的、你上次选了保留的' },
+  commits: { label: '有独有提交', hint: '分支一定保留；可以选只删工作目录' },
+  clean: { label: '可直接删', hint: '默认删工作目录和分支（git branch -d，没合进去的分支不会删）' },
+  keep: { label: '必须保留', hint: '项目目录本身、还没结束的任务在用的、你上次选了保留的' },
 };
 const ORDER: CleanupCategory[] = ['dirty', 'commits', 'clean', 'keep'];
 /** 第一个是默认处置。 */
@@ -24,9 +24,9 @@ const CHOICES: Record<CleanupCategory, CleanupAction[]> = {
   keep: ['keep'],
 };
 const ACTION_LABEL: Record<CleanupAction, string> = {
-  remove: '删工作树和分支',
-  remove_keep_branch: '只删工作树，留分支',
-  backup_remove: '备份未提交的文件后删工作树，留分支',
+  remove: '删工作目录和分支',
+  remove_keep_branch: '只删工作目录，留分支',
+  backup_remove: '备份未提交的文件后删工作目录，留分支',
   keep: '保留',
 };
 const STATUS_LABEL: Record<CleanupRecord['status'], string> = { proposed: '待你确认', running: '正在清理', done: '已完成', cancelled: '已取消' };
@@ -51,7 +51,7 @@ function groupsView(scan: CleanupScan, pending: boolean, selects: Map<string, HT
 
 /** 只读盘点的结果（项目页「盘点」）：四类和依据，没有处置。 */
 export function scanView(scan: CleanupScan): HTMLElement {
-  return h('section', { class: 'cleanup-card', 'aria-label': '工作树盘点' }, h('p', { class: 'hint' }, `盘点于 ${time(scan.scannedAt)}，只读，没有改动任何东西。`), ...groupsView(scan, false, new Map(), []));
+  return h('section', { class: 'cleanup-card', 'aria-label': '工作目录盘点' }, h('p', { class: 'hint' }, `盘点于 ${time(scan.scannedAt)}，只读，没有改动任何东西。`), ...groupsView(scan, false, new Map(), []));
 }
 
 export function cleanupCard(record: CleanupRecord, act: Act): HTMLElement {
@@ -62,14 +62,14 @@ export function cleanupCard(record: CleanupRecord, act: Act): HTMLElement {
     act(async () => {
       const actions = [...selects.entries()].map(([path, el]) => ({ path, action: el.value as CleanupAction }));
       const backups = actions.filter((a) => a.action === 'backup_remove').length;
-      if (decision === 'confirm' && backups > 0 && !window.confirm(`有 ${backups} 个工作树会先备份未提交的文件再删掉（分支保留）。确定吗？`)) return;
+      if (decision === 'confirm' && backups > 0 && !window.confirm(`有 ${backups} 个工作目录会先备份未提交的文件再删掉（分支保留）。确定吗？`)) return;
       await call('cleanup.decide', { cleanupId: record.id, expectedVersion: record.version, decision, ...(decision === 'confirm' ? { actions } : {}) });
     });
   const counts = (state: CleanupResult['state']) => record.results.filter((r) => r.state === state).length;
   return h(
     'section',
-    { class: 'cleanup-card', 'aria-label': '工作树清理' },
-    h('p', {}, h('strong', {}, '工作树清理 · '), h('span', { class: `status cleanup-${record.status}` }, STATUS_LABEL[record.status]), h('span', { class: 'hint' }, ` 盘点于 ${time(record.scan.scannedAt)}`)),
+    { class: 'cleanup-card', 'aria-label': '工作目录清理' },
+    h('p', {}, h('strong', {}, '工作目录清理 · '), h('span', { class: `status cleanup-${record.status}` }, STATUS_LABEL[record.status]), h('span', { class: 'hint' }, ` 盘点于 ${time(record.scan.scannedAt)}`)),
     pending ? h('p', { class: 'hint' }, '盘点只读，没有改动任何东西。确认后由 PalDock 逐项执行；执行前哪个目录有了变化，就跳过那一项并告诉你原因。') : null,
     record.status === 'done'
       ? h('p', {}, `处理了 ${counts('done')} 项，保留 ${counts('kept')} 项${counts('skipped') ? `，跳过 ${counts('skipped')} 项（执行前内容变了）` : ''}${counts('failed') ? `，${counts('failed')} 项出错` : ''}。`)

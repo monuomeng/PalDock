@@ -131,7 +131,7 @@ describe('P4-17 工作树清理·确认与执行', () => {
     for (const name of ['clean-a', 'clean-b', 'clean-c', 'old-commits']) expect(existsSync(dir(name)), name).toBe(true);
 
     // 其余照常：干净的删了工作树和分支；只有被忽略文件的一起删；唯一一份先备份再删、分支留着；保留的不动
-    expect(result(done, 'clean-d')).toMatchObject({ state: 'done', note: '删了工作树和分支 clean-d' });
+    expect(result(done, 'clean-d')).toMatchObject({ state: 'done', note: '删了工作目录和分支 clean-d' });
     expect(result(done, 'old-ignored').state).toBe('done');
     expect(existsSync(dir('clean-d'))).toBe(false);
     expect(existsSync(dir('old-ignored'))).toBe(false);
@@ -152,7 +152,7 @@ describe('P4-17 工作树清理·确认与执行', () => {
 
     // 对话里的结果摘要（外部渠道转发同一条）写着跳过的原因
     const summary = s.coordinator.recentMessages(session.sessionId, 5).at(-1)!.body;
-    expect(summary).toMatch(/^工作树清理完成：处理了 3 项，保留 \d+ 项，跳过 4 项（执行前内容变了）。/);
+    expect(summary).toMatch(/^工作目录清理完成：处理了 3 项，保留 \d+ 项，跳过 4 项（执行前内容变了）。/);
     expect(summary).toContain('clean-a：已跳过，确认后新增未提交文件 src/x.ts，为保护你的改动已跳过，可以重新扫描');
     // 重新扫描：变了的目录按现状重新分类（clean-a 现在含未提交改动，src/x.ts 是唯一一份）
     const rescan = await cleanup.scan(workspaceId);

@@ -24,7 +24,7 @@ const LEVEL_LABEL: Record<RemoteApprovalLevel, string> = {
   L1: 'L1：外部渠道可审批低、中风险',
   L2: 'L2：外部渠道可审批全部（含高风险）',
 };
-const DIRECT_WARNING = '「直接在项目目录里改」会改你当前的分支和工作区（不建 worktree、不走集成分支合并），同一时刻只允许一个写入者。确定开启吗？';
+const DIRECT_WARNING = '「直接在项目目录里改」会改你当前的分支和工作区（不建独立工作目录、不走集成分支合并），同一时刻只允许一个写入者。确定开启吗？';
 
 function select<T extends string>(label: string, options: Record<T, string>, current: T, onPick: (value: T) => void): HTMLSelectElement {
   const el = h('select', { 'aria-label': label }, ...(Object.keys(options) as T[]).map((value) => h('option', { value, selected: value === current }, options[value]))) as HTMLSelectElement;
@@ -263,8 +263,8 @@ function prepareSection(workspace: WorkspaceRecord, act: Act): HTMLElement {
   return h(
     'div',
     {},
-    h('h3', {}, 'worktree 准备命令'),
-    h('p', { class: 'hint' }, '新建的 worktree 跑检查命令前先执行一次（例如 pnpm，参数 install）。以你的账户权限运行，可以联网。留空表示不需要。'),
+    h('h3', {}, '独立工作目录的准备命令'),
+    h('p', { class: 'hint' }, '新建的独立工作目录跑检查命令前先执行一次（例如 pnpm，参数 install）。以你的账户权限运行，可以联网。留空表示不需要。'),
     exe,
     args,
     h('div', { class: 'actions' }, h('button', { type: 'button', onclick: () => void save() }, '保存')),
@@ -317,8 +317,8 @@ function worktreeSection(workspace: WorkspaceRecord, cleanups: CleanupRecord[], 
   return h(
     'div',
     {},
-    h('h3', {}, '工作树'),
-    h('p', { class: 'hint' }, '盘点只读：分成可直接删、含未提交改动、有独有提交、必须保留四类，每项写明依据。清理要你确认；执行前哪个目录有了变化，就跳过那一项并告诉你原因。清理不新建工作树。'),
+    h('h3', {}, '独立工作目录'),
+    h('p', { class: 'hint' }, '盘点只读：分成可直接删、含未提交改动、有独有提交、必须保留四类，每项写明依据。清理要你确认；执行前哪个目录有了变化，就跳过那一项并告诉你原因。清理不新建工作目录。'),
     h(
       'div',
       { class: 'actions' },

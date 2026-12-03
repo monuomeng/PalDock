@@ -118,13 +118,13 @@ export function classify(input: {
       category: 'commits',
       reasons: [
         input.branch
-          ? `分支 ${input.branch} 上有 ${input.uniqueCommits} 个提交在别的分支和远端都找不到：只能删工作树、留分支`
-          : `分离的 HEAD 上有 ${input.uniqueCommits} 个提交在别的分支和远端都找不到，也没有分支指向它们：默认保留；选「只删工作树」会先建恢复分支 paldock/rescue/…并核实指向这个提交，再删工作树`,
+          ? `分支 ${input.branch} 上有 ${input.uniqueCommits} 个提交在别的分支和远端都找不到：只能删工作目录、留分支`
+          : `分离的 HEAD 上有 ${input.uniqueCommits} 个提交在别的分支和远端都找不到，也没有分支指向它们：默认保留；选「只删工作目录」会先建恢复分支 paldock/rescue/…并核实指向这个提交，再删工作目录`,
       ],
     };
   }
   reasons.push('没有未提交的改动，也没有 stash');
-  if (input.ignored > 0) reasons.push(`只有 ${input.ignored} 个可以重建的被忽略文件（依赖目录、构建产物、缓存），删工作树时一并删掉`);
+  if (input.ignored > 0) reasons.push(`只有 ${input.ignored} 个可以重建的被忽略文件（依赖目录、构建产物、缓存），删工作目录时一并删掉`);
   reasons.push(input.branch ? `分支 ${input.branch} 的提交在别的分支或远端都能找到` : '分离的 HEAD 的提交在别的分支或远端都能找到');
   return { category: 'clean', reasons };
 }
@@ -250,7 +250,7 @@ export function reviewIgnored(expanded: IgnoredSet): { protect: { path: string; 
   const links = new Set(expanded.links ?? []);
   for (const path of expanded.files) {
     // 被忽略的符号链接 / junction：git worktree remove 会顺着 junction 删到工作树外面（2026-12-01 反例），一律保留
-    const reason = links.has(path) ? '符号链接或 junction，删除时可能删到工作树外面' : ignoredVerdict(path, expanded.roots ? (expanded.roots[path] ?? null) : undefined);
+    const reason = links.has(path) ? '符号链接或 junction，删除时可能删到工作目录外面' : ignoredVerdict(path, expanded.roots ? (expanded.roots[path] ?? null) : undefined);
     if (reason) protect.push({ path, reason });
   }
   if (expanded.truncated) protect.unshift({ path: '（太多，没有逐个看）', reason: `被忽略的文件超过 ${IGNORED_EXPAND_LIMIT} 个，无法逐个判断` });
@@ -498,7 +498,7 @@ export async function scanWorktrees(repo: string, keep: ReadonlyMap<string, stri
         branch: entry.branch,
         head: entry.head,
         category: 'keep',
-        reasons: [`盘点这个工作树时出错（${errorText(error)}），保留整个工作树`],
+        reasons: [`盘点这个工作目录时出错（${errorText(error)}），保留整个工作目录`],
         files: [],
         uniqueCommits: 0,
         stashes: 0,
@@ -516,7 +516,7 @@ export async function scanWorktrees(repo: string, keep: ReadonlyMap<string, stri
     const stashes = stashLinesOf(stashOut, entry.branch);
     const fixedKeep =
       entry === main
-        ? '主工作树（项目目录本身）'
+        ? '项目目录本身'
         : (keepOf(entry.path) ?? (entry.locked ? 'git 里标了锁定（worktree lock）' : null));
     // 被忽略的文件展开逐个看（只读）：有敏感、本地或无法判断用途的，保留整个工作树。
     // 本来就保留的不展开（只能选保留，执行时不比指纹），省得把主工作树的依赖目录走一遍。
@@ -533,13 +533,13 @@ export async function scanWorktrees(repo: string, keep: ReadonlyMap<string, stri
     const keepReason =
       fixedKeep ??
       (unsafeNames.length > 0
-        ? `含 Windows 无法安全读取的文件名（${unsafeNames.slice(0, 5).join('、')}${unsafeNames.length > 5 ? ` 等 ${unsafeNames.length} 个` : ''}），保留整个工作树`
+        ? `含 Windows 无法安全读取的文件名（${unsafeNames.slice(0, 5).join('、')}${unsafeNames.length > 5 ? ` 等 ${unsafeNames.length} 个` : ''}），保留整个工作目录`
         : null) ??
-      (unsupported.length > 0 ? `${unsupportedText(unsupported)}，保留整个工作树` : null) ??
+      (unsupported.length > 0 ? `${unsupportedText(unsupported)}，保留整个工作目录` : null) ??
       (stagedPaths.length > 0
-        ? `${STAGED_KEEP_REASON}（${stagedPaths.slice(0, 5).join('、')}${stagedPaths.length > 5 ? ` 等 ${stagedPaths.length} 个` : ''}），保留整个工作树`
+        ? `${STAGED_KEEP_REASON}（${stagedPaths.slice(0, 5).join('、')}${stagedPaths.length > 5 ? ` 等 ${stagedPaths.length} 个` : ''}），保留整个工作目录`
         : null) ??
-      (first ? `有 ${review.total} 个被忽略的文件不能确定能否重建（例如 ${first.path}：${first.reason}），保留整个工作树` : null);
+      (first ? `有 ${review.total} 个被忽略的文件不能确定能否重建（例如 ${first.path}：${first.reason}），保留整个工作目录` : null);
     const files = keepReason || missing ? [] : await Promise.all(parsed.changed.map((f) => fileInfo(repo, entry, f, states, refs, state?.contents.get(f.path) ?? null)));
     // 目录不在了也要数（分离 HEAD 时这条登记可能是独有提交唯一的引用）
     const uniqueCommits = keepReason ? 0 : await uniqueCommitCount(repo, entry, refs);
@@ -592,7 +592,7 @@ async function fileInfo(
     const there = join(other.entry.path, file.path);
     if (!existsSync(there)) continue;
     const otherBlob = await readGit(other.entry.path, ['hash-object', '--', file.path]).then((b) => b.trim(), () => null);
-    if (otherBlob === blob) return { path: file.path, state: file.state, size, unique: false, foundIn: `工作树 ${other.entry.path}`, digest };
+    if (otherBlob === blob) return { path: file.path, state: file.state, size, unique: false, foundIn: `工作目录 ${other.entry.path}`, digest };
   }
   for (const ref of refs) {
     const inRef = await readGit(repo, ['rev-parse', '--verify', '--quiet', `${ref}:${file.path}`]).then((b) => b.trim(), () => null);
@@ -656,7 +656,7 @@ export function applyBackup(dir: string, target: string): void {
   const base = resolve(target);
   const inside = (rel: string) => {
     const to = resolve(base, rel);
-    if (isAbsolute(rel) || /^[A-Za-z]:/.test(rel) || rel.split(/[\\/]/).includes('..') || !to.startsWith(base + sep)) throw new Error(`清单里的路径不在工作树里：${rel}`);
+    if (isAbsolute(rel) || /^[A-Za-z]:/.test(rel) || rel.split(/[\\/]/).includes('..') || !to.startsWith(base + sep)) throw new Error(`清单里的路径不在工作目录里：${rel}`);
     return to;
   };
   // 动目标目录之前先把整份清单校验完：路径都在目标里、状态认得、每个要放回的文件都在 payload 里且哈希对得上。
@@ -700,7 +700,7 @@ export async function verifyBackup(dir: string, worktree: string): Promise<void>
   const kind = (state: CleanupFile['state']) => (state === 'untracked' ? 'added' : state);
   const expected = now.changed.map((f) => `${f.path}\0${kind(f.state)}`).sort();
   const recorded = manifest.entries.map((e) => `${e.path}\0${e.state}`).sort();
-  if (expected.join('\n') !== recorded.join('\n')) throw new Error('备份清单和工作树此刻的改动对不上');
+  if (expected.join('\n') !== recorded.join('\n')) throw new Error('备份清单和工作目录此刻的改动对不上');
   for (const entry of manifest.entries) {
     const inPayload = join(dir, BACKUP_PAYLOAD, entry.path);
     if (entry.state === 'deleted') {
@@ -747,7 +747,7 @@ async function describeChange(item: CleanupItem): Promise<string> {
   if (head !== item.head) parts.push(`确认后 HEAD 变了（${item.head?.slice(0, 7) ?? '无'} → ${head?.slice(0, 7) ?? '无'}）`);
   // 被忽略的文件只说变了，不显示内容
   if (parts.length === 0 && item.ignoredDigest !== undefined && now.ignored !== item.ignoredDigest) parts.push('确认后被忽略的文件有变化');
-  return parts.length > 0 ? parts.join('；') : '确认后工作树里的文件有变化';
+  return parts.length > 0 ? parts.join('；') : '确认后工作目录里的文件有变化';
 }
 
 /**
@@ -763,7 +763,7 @@ export class WorktreeCleanupService {
     const keep = new Map<string, string>();
     for (const { task } of store.tasks.listTasksOfWorkspace(workspaceId, 500)) {
       if (taskMachine.isTerminal(task.status)) continue;
-      if (task.integrationWorktree) keep.set(task.integrationWorktree, `还没结束的任务「${task.title}」的集成工作树`);
+      if (task.integrationWorktree) keep.set(task.integrationWorktree, `还没结束的任务「${task.title}」的集成工作目录`);
       for (const s of store.tasks.listSubtasks(task.id)) if (s.worktreePath) keep.set(s.worktreePath, `还没结束的任务「${task.title}」正在用`);
     }
     for (const record of store.cleanups.ofWorkspace(workspaceId, 10)) {
@@ -877,7 +877,7 @@ export class WorktreeCleanupService {
       try {
         rescued = await this.rescue(repo, item);
       } catch (error) {
-        return { state: 'skipped', note: `恢复分支没建成（${errorText(error)}），已保留工作树` };
+        return { state: 'skipped', note: `恢复分支没建成（${errorText(error)}），已保留工作目录` };
       }
     }
     const kept = item.branch ? `，分支 ${item.branch} 保留` : rescued ? `，独有提交留在恢复分支 ${rescued}` : '';
@@ -885,7 +885,7 @@ export class WorktreeCleanupService {
       const dir = join(this.deps.dataRoot, 'cleanup-backups', id, backupDirName(index, item.path));
       // 备份期间别的进程改了工作树：保留并提示重新预览（这次的备份留着，不影响原目录）
       const changedSince = async (path: string) =>
-        (await currentFingerprint(path, item.branch)) !== item.fingerprint ? `备份期间工作树又有变化（${await describeChange({ ...item, path })}），已保留，请重新预览` : null;
+        (await currentFingerprint(path, item.branch)) !== item.fingerprint ? `备份期间工作目录又有变化（${await describeChange({ ...item, path })}），已保留，请重新预览` : null;
       try {
         await this.backup(item, dir);
       } catch (error) {
@@ -922,16 +922,16 @@ export class WorktreeCleanupService {
       // 核对通过：删隔离区，再只注销这一条登记（不用 worktree remove --force，不跑仓库级 prune）
       rmSync(quarantine, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
       if (existsSync(item.path)) {
-        return { state: 'done', note: `改动已备份到 ${dir}，工作树已删；原路径上又出现了一个新目录（不是这次清理的），没有动它，git 里的登记也留着` };
+        return { state: 'done', note: `改动已备份到 ${dir}，工作目录已删；原路径上又出现了一个新目录（不是这次清理的），没有动它，git 里的登记也留着` };
       }
       await withWorktreeLock(repo, () => git(repo, ['worktree', 'remove', item.path]));
-      return { state: 'done', note: `未提交的 ${item.files.length} 处改动（新增、修改、删除）已备份到 ${dir}（清单 ${BACKUP_MANIFEST}，文件在 ${BACKUP_PAYLOAD}/）；删了工作树${kept}` };
+      return { state: 'done', note: `未提交的 ${item.files.length} 处改动（新增、修改、删除）已备份到 ${dir}（清单 ${BACKUP_MANIFEST}，文件在 ${BACKUP_PAYLOAD}/）；删了工作目录${kept}` };
     }
     // 干净的工作树：不加 --force（有改动 git 会拒绝，等于再兜一层底）；被忽略的文件随目录一起删
     await withWorktreeLock(repo, () => git(repo, ['worktree', 'remove', item.path]));
-    if (action === 'remove_keep_branch' || !item.branch) return { state: 'done', note: `删了工作树${kept}` };
+    if (action === 'remove_keep_branch' || !item.branch) return { state: 'done', note: `删了工作目录${kept}` };
     const branchGone = await git(repo, ['branch', '-d', item.branch]).then(() => true, () => false);
-    return { state: 'done', note: branchGone ? `删了工作树和分支 ${item.branch}` : `删了工作树；分支 ${item.branch} 没删：git 认为它还没合进当前分支（不用 -D）` };
+    return { state: 'done', note: branchGone ? `删了工作目录和分支 ${item.branch}` : `删了工作目录；分支 ${item.branch} 没删：git 认为它还没合进当前分支（不用 -D）` };
   }
 
   /**
@@ -1010,7 +1010,7 @@ export class WorktreeCleanupService {
       .filter((r) => r.state !== 'kept' || record.scan.items.find((i) => i.path === r.path)?.category !== 'keep')
       .map((r) => `- ${basename(r.path)}：${CLEANUP_STATE_LABEL[r.state]}${r.note ? `，${r.note}` : ''}`);
     const count = (s: CleanupResult['state']) => record.results.filter((r) => r.state === s).length;
-    const head = `工作树清理完成：处理了 ${count('done')} 项，保留 ${count('kept')} 项${count('skipped') > 0 ? `，跳过 ${count('skipped')} 项（执行前内容变了）` : ''}${count('failed') > 0 ? `，${count('failed')} 项出错` : ''}。`;
+    const head = `工作目录清理完成：处理了 ${count('done')} 项，保留 ${count('kept')} 项${count('skipped') > 0 ? `，跳过 ${count('skipped')} 项（执行前内容变了）` : ''}${count('failed') > 0 ? `，${count('failed')} 项出错` : ''}。`;
     this.deps.publish(this.deps.store.messages.append(record.sessionId, 'system', [head, ...lines].join('\n'), null, null, 'paldock').events);
   }
 }

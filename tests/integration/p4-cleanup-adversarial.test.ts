@@ -211,7 +211,7 @@ describe('P4-17 工作树清理·对抗性反例', () => {
     write(join(wt, 'README.md'), '# snake\n唯一一份的本地改动\n');
     const record = await propose();
     await cleanup.decide(record.id, record.version, []);
-    expect(existsSync(join(wt, 'README.md')), '被标 assume-unchanged 的改动随工作树一起删了').toBe(true);
+    expect(existsSync(join(wt, 'README.md')), '被标 assume-unchanged 的改动随工作目录一起删了').toBe(true);
     expect(readFileSync(join(wt, 'README.md'), 'utf8')).toBe('# snake\n唯一一份的本地改动\n');
   });
 
@@ -336,7 +336,7 @@ describe('P4-17 工作树清理·对抗性反例', () => {
     const mine = wt.replace(/\//g, '\\'); // 用户界面 / 调用方常见的 Windows 写法
     expect(mine).not.toBe(itemAt(record, wt).path);
     await cleanup.decide(record.id, record.version, [{ path: mine, action: 'keep' }]).catch(() => undefined);
-    expect(existsSync(wt), '明确选了保留，工作树却被删了').toBe(true);
+    expect(existsSync(wt), '明确选了保留，工作目录却被删了').toBe(true);
     expect(branchAt(repo, 'want-keep'), '明确选了保留，分支却被删了').not.toBe('');
   });
 
@@ -364,7 +364,7 @@ describe('P4-17 工作树清理·对抗性反例', () => {
     expect(itemAt(record, wt).missing).toBe(true);
     await cleanup.decide(record.id, record.version, []).catch(() => undefined);
     const stillRegistered = registered(repo).includes(norm(wt));
-    expect(stillRegistered || refsContaining(repo, sha).length > 0, `提交 ${sha.slice(0, 7)} 的唯一引用（工作树登记）被注销了，也没有建恢复分支`).toBe(true);
+    expect(stillRegistered || refsContaining(repo, sha).length > 0, `提交 ${sha.slice(0, 7)} 的唯一引用（工作目录登记）被注销了，也没有建恢复分支`).toBe(true);
   });
 
   it('工作树里的 .git 文件被删（登记显示 prunable）、目录里还有用户文件：不能按「目录已经不在」去删', async () => {
@@ -433,7 +433,7 @@ describe('P4-17 工作树清理·对抗性反例', () => {
     const item = itemAt(record, wt);
     const action: CleanupAction = item.category === 'clean' ? 'remove_keep_branch' : item.category === 'dirty' ? 'backup_remove' : 'keep';
     const done = await decideAll(cleanup, record, [[wt, action]]);
-    expect(existsSync(join(shared, 'precious.txt')), `工作树外面的文件被删了（盘点 ${item.category}，结果 ${resultAt(done, wt).state}：${resultAt(done, wt).note}）`).toBe(true);
+    expect(existsSync(join(shared, 'precious.txt')), `工作目录外面的文件被删了（盘点 ${item.category}，结果 ${resultAt(done, wt).state}：${resultAt(done, wt).note}）`).toBe(true);
   });
 
   it('被忽略的 node_modules 是指向工作树外面的 junction，「含未提交改动」选「备份后删」：不能顺着 junction 删掉外面的文件', async () => {
@@ -447,7 +447,7 @@ describe('P4-17 工作树清理·对抗性反例', () => {
     const item = itemAt(record, wt);
     const action: CleanupAction = item.category === 'dirty' ? 'backup_remove' : item.category === 'clean' ? 'remove_keep_branch' : 'keep';
     const done = await decideAll(cleanup, record, [[wt, action]]);
-    expect(existsSync(join(shared, 'precious.txt')), `工作树外面的文件被删了（盘点 ${item.category}，结果 ${resultAt(done, wt).state}：${resultAt(done, wt).note}）`).toBe(true);
+    expect(existsSync(join(shared, 'precious.txt')), `工作目录外面的文件被删了（盘点 ${item.category}，结果 ${resultAt(done, wt).state}：${resultAt(done, wt).note}）`).toBe(true);
   });
 
   // ---------------------------------------------------------------- 备份过程中的并发改动（经 copyFile 钩子注入）
@@ -476,7 +476,7 @@ describe('P4-17 工作树清理·对抗性反例', () => {
       write(join(wt, 'README.md'), '# snake\n工作区版本 Y\n');
     };
     const done = await decideAll(cleanup, record, [[wt, 'backup_remove']]);
-    expect(existsSync(wt), `备份中途暂存的内容随工作树一起删了（结果 ${resultAt(done, wt).state}：${resultAt(done, wt).note}）`).toBe(true);
+    expect(existsSync(wt), `备份中途暂存的内容随工作目录一起删了（结果 ${resultAt(done, wt).state}：${resultAt(done, wt).note}）`).toBe(true);
     expect(git(wt, 'diff', '--cached')).toContain('暂存版本 X');
   });
 
@@ -494,7 +494,7 @@ describe('P4-17 工作树清理·对抗性反例', () => {
     };
     await decideAll(cleanup, record, [[wt, 'backup_remove']]);
     expect(sha).toMatch(/^[0-9a-f]{40}$/);
-    expect(existsSync(wt) || refsContaining(repo, sha).length > 0, `提交 ${sha.slice(0, 7)} 只有被删工作树的 HEAD 指着，删完没有任何引用`).toBe(true);
+    expect(existsSync(wt) || refsContaining(repo, sha).length > 0, `提交 ${sha.slice(0, 7)} 只有被删工作目录的 HEAD 指着，删完没有任何引用`).toBe(true);
   });
 
   it('对照：备份复制过程中改已复制的文件、新增未跟踪文件，都不能删（应跳过并保住）', async () => {

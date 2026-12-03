@@ -88,7 +88,7 @@ describe('P4-17 工作树清理·只读盘点和四类判定', () => {
     const scan = await scanWorktrees(repo, new Map([[dir('old-active'), '还没结束的任务「贪吃蛇打包」正在用']]));
     expect(scan.items).toHaveLength(7);
     const main = scan.items[0]!;
-    expect(main).toMatchObject({ category: 'keep', reasons: ['主工作树（项目目录本身）'] });
+    expect(main).toMatchObject({ category: 'keep', reasons: ['项目目录本身'] });
 
     expect(byName(scan.items, 'old-clean')).toMatchObject({ category: 'clean', uniqueCommits: 0, files: [], ignoredOnly: false });
     expect(byName(scan.items, 'old-clean').reasons.join('\n')).toMatch(/没有未提交的改动.*\n.*分支 old-clean 的提交在别的分支或远端都能找到/);
@@ -100,7 +100,7 @@ describe('P4-17 工作树清理·只读盘点和四类判定', () => {
     const dirty = byName(scan.items, 'old-dirty');
     expect(dirty.category).toBe('dirty');
     // 同样的内容在主工作树（先找工作树）和 main 分支里都有，不是唯一一份
-    expect(dirty.files).toEqual([{ path: 'README.md', state: 'modified', size: expect.any(Number), unique: false, foundIn: expect.stringMatching(/^工作树 .*snake$/), digest: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
+    expect(dirty.files).toEqual([{ path: 'README.md', state: 'modified', size: expect.any(Number), unique: false, foundIn: expect.stringMatching(/^工作目录 .*snake$/), digest: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
 
     const unique = byName(scan.items, 'old-unique');
     expect(unique.category).toBe('dirty');
@@ -109,7 +109,7 @@ describe('P4-17 工作树清理·只读盘点和四类判定', () => {
 
     const commits = byName(scan.items, 'old-commits');
     expect(commits).toMatchObject({ category: 'commits', uniqueCommits: 1 });
-    expect(commits.reasons[0]).toContain('只能删工作树、留分支');
+    expect(commits.reasons[0]).toContain('只能删工作目录、留分支');
 
     expect(byName(scan.items, 'old-active')).toMatchObject({ category: 'keep', reasons: ['还没结束的任务「贪吃蛇打包」正在用'] });
     // 指纹各不相同、稳定：再扫一次一样

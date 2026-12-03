@@ -105,11 +105,11 @@ const wt = (name, category, reasons, extra = {}) => ({
 const cleanupScan = {
   repo: 'C:/Users/u/AppData/Local/Temp/snake-x/snake', scannedAt: at(6),
   items: [
-    wt('snake', 'keep', ['主工作树（项目目录本身）']),
+    wt('snake', 'keep', ['项目目录本身']),
     wt('old-unique', 'dirty', ['有 1 个未提交的文件在别处找不到（唯一一份）：src/only-here.js'], { files: [{ path: 'src/only-here.js', state: 'untracked', size: 31, unique: true, foundIn: null }] }),
-    wt('old-commits', 'commits', ['分支 old-commits 上有 1 个提交在别的分支和远端都找不到：只能删工作树、留分支'], { uniqueCommits: 1 }),
+    wt('old-commits', 'commits', ['分支 old-commits 上有 1 个提交在别的分支和远端都找不到：只能删工作目录、留分支'], { uniqueCommits: 1 }),
     wt('old-clean', 'clean', ['没有未提交的改动，也没有 stash', '分支 old-clean 的提交在别的分支或远端都能找到']),
-    wt('old-ignored', 'clean', ['没有未提交的改动，也没有 stash', '只有 312 个被忽略的文件（例如依赖目录、构建产物），删工作树时一并删掉', '分支 old-ignored 的提交在别的分支或远端都能找到'], { ignoredOnly: true }),
+    wt('old-ignored', 'clean', ['没有未提交的改动，也没有 stash', '只有 312 个被忽略的文件（例如依赖目录、构建产物），删工作目录时一并删掉', '分支 old-ignored 的提交在别的分支或远端都能找到'], { ignoredOnly: true }),
     wt('data/worktrees/9f7dcc2b819e', 'keep', ['还没结束的任务「贪吃蛇打包」正在用']),
   ],
 };
