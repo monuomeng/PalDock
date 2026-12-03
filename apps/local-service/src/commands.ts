@@ -89,6 +89,7 @@ export function createHandlers(
     'messages.search': ({ query, limit }) => store.messages.search(query, limit),
     'maintenance.backup': () => store.backup(),
     'workspace.list': () => store.tasks.listWorkspaces(),
+    'workspace.stats': () => store.tasks.workspaceStats(),
     'workspace.add': ({ rootPath }) => tasks.addWorkspace(rootPath),
     'workspace.inspect': ({ path }) => tasks.inspectFolder(path),
     'workspace.initialize': ({ path, ...confirmed }) => tasks.initializeProject(path, confirmed),

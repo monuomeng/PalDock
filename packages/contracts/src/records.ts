@@ -39,6 +39,14 @@ export const CheckCommand = z.object({
 });
 export type CheckCommand = z.infer<typeof CheckCommand>;
 
+/** 项目页（AU-19）的数字：任务几个、其中没结束的几个，对话几个（不含归档）。 */
+export interface WorkspaceStats {
+  workspaceId: string;
+  tasks: number;
+  active: number;
+  conversations: number;
+}
+
 export interface WorkspaceRecord {
   id: string;
   name: string;

@@ -2,7 +2,7 @@ import { bridge, call } from '../api.js';
 
 /**
  * 选好文件夹后先看一下（AU-16）：已经是有提交的仓库原样返回；否则把要做的事列出来，你确认后才初始化（初始化的同时登记成项目）。
- * 取消返回 null，文件夹不会有任何改动。新建空项目和完整的添加页面随下一步布局一起做。
+ * 取消返回 null，文件夹不会有任何改动。
  */
 export async function prepareProject(path: string): Promise<{ path: string; registered: boolean } | null> {
   const view = await call('workspace.inspect', { path });
@@ -19,5 +19,13 @@ export async function pickAndAddProject(): Promise<boolean> {
   const ready = picked ? await prepareProject(picked) : null;
   if (!ready) return false;
   if (!ready.registered) await call('workspace.add', { rootPath: ready.path });
+  return true;
+}
+
+/** 新建空项目（AU-19）：选放在哪个文件夹下，PalDock 建好文件夹、初始化 git 并做第一次提交，登记成项目。没选返回 false。 */
+export async function createEmptyProject(name: string): Promise<boolean> {
+  const parent = await bridge().pickProject('parent');
+  if (!parent) return false;
+  await call('workspace.create', { parent, name });
   return true;
 }

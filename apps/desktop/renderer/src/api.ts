@@ -12,7 +12,8 @@ import { perf, perfOn } from './perf.js';
 interface Bridge {
   request(name: string, args: unknown): Promise<RendererResult>;
   status(): Promise<HostStatus | undefined>;
-  pickProject(): Promise<string | undefined>;
+  /** 系统的选文件夹对话框；parent：选新项目放在哪个文件夹下（对话框标题不同）。 */
+  pickProject(purpose?: 'parent'): Promise<string | undefined>;
   onEvent(listener: (event: PersistentEvent) => void): () => void;
   onEphemeral(listener: (event: EphemeralEvent) => void): () => void;
   onStatus(listener: (status: HostStatus) => void): () => void;

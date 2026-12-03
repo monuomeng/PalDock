@@ -8,7 +8,7 @@ import {
   type ConversationRecord,
   type PairingRecord,
 } from './channels.js';
-import { CheckCommand, type AgentOverrideRecord, type AgentSettings, type AttentionItem, type MessageRecord, type TaskDetail, type TaskSummary, type WorkspaceRecord } from './records.js';
+import { CheckCommand, type AgentOverrideRecord, type AgentSettings, type AttentionItem, type MessageRecord, type TaskDetail, type TaskSummary, type WorkspaceRecord, type WorkspaceStats } from './records.js';
 import type { ConversationDetail, MainSessionRecord, SessionOverview } from './conversations.js';
 import type { RunLaunchRecord } from './run-launches.js';
 import type { MemberProfile, TaskMemberView } from './members.js';
@@ -136,6 +136,8 @@ export const CommandArgs = {
   'messages.search': z.object({ query: z.string().min(1).max(200), limit: z.number().int().positive().max(100).default(20) }),
   'maintenance.backup': z.object({}),
   'workspace.list': z.object({}),
+  /** 项目页的数字（AU-19）：每个项目几个任务、几个没结束、几个对话。 */
+  'workspace.stats': z.object({}),
   /** 登记一个项目（git 仓库根目录），不建任务：对话页要先有项目才能和协调助手说话。 */
   'workspace.add': z.object({ rootPath: z.string().min(1).max(1000) }),
   /** 添加项目前先看一下文件夹（AU-16）：只读，不改任何东西。 */
@@ -309,6 +311,7 @@ export interface CommandResults {
   'messages.search': MessageRecord[];
   'maintenance.backup': { path: string };
   'workspace.list': WorkspaceRecord[];
+  'workspace.stats': WorkspaceStats[];
   'workspace.add': WorkspaceRecord;
   'workspace.inspect': ProjectSetupView;
   'workspace.initialize': WorkspaceRecord;

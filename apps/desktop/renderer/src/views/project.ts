@@ -1,11 +1,12 @@
-import type { CleanupRecord, CommandArgsOf, Executor, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord } from '@paldock/contracts';
+import type { CleanupRecord, CommandArgsOf, Executor, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord, WorkspaceStats } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h, scrollTable } from '../dom.js';
 import { EXECUTOR_LABEL } from '../format.js';
-import { navigate, projectLink } from '../router.js';
+import { attentionLink, chatLink, projectLink } from '../router.js';
 import { modelInput, modelLists } from './model-picker.js';
 import { pausedBanner } from './paused.js';
-import { pickAndAddProject } from './add-project.js';
+import { countCards, grouped } from './attention-counts.js';
+import { projectDir, workspaceRow } from './project-dir.js';
 import { cleanupCard, scanView } from './cleanup-card.js';
 
 type Act = (run: () => Promise<unknown>) => () => Promise<void>;
@@ -32,24 +33,61 @@ function select<T extends string>(label: string, options: Record<T, string>, cur
   return el;
 }
 
+/** 右边各块和快捷跳转（AU-19 稿 v2）：本页锚点，点了滚到那一块、标题短暂高亮。 */
+const SECTIONS = [
+  ['assistants', '助手'],
+  ['status', '项目现况'],
+  ['grant', '授权'],
+  ['other', '其他设置'],
+  ['mcp', '外部 MCP'],
+  ['resident', '常驻进程'],
+] as const;
+type SectionId = (typeof SECTIONS)[number][0];
+
+/** 目录一行右边的数字：任务几个，有事等你写「等你 N」，否则有没结束的写「进行中 N」。 */
+function dirBadges(stats: WorkspaceStats | undefined, wait: number): HTMLElement {
+  const tasks = stats?.tasks ?? 0;
+  return h(
+    'span',
+    { class: 'att-counts' },
+    h('span', { class: 'hint' }, `任务 ${tasks}`),
+    wait ? h('span', { class: 'cnt', 'data-e2e': 'cnt-wait' }, `等你 ${wait}`) : stats?.active ? h('span', { class: 'hint' }, `进行中 ${stats.active}`) : null,
+  );
+}
+
 /**
- * 「项目 → 助手」（2026-11-26 已定）：全局设置只当默认值，这里按项目覆盖工作模式（团队 / 单人）、启用的角色、
- * 每个角色的执行器、隔离方式、审批严格度和是否跳过审阅；简单计划自动确认、准备命令、远程审批等级也在这里。
+ * 「项目」（AU-19，稿 项目页v2）：左边项目目录（「添加项目」在目录头上），右边是选中的项目：
+ * 顶上一条快捷跳转（固定），下面依次是助手（角色 / 负责 / 执行器 / 模型，其余每个助手的设置收在下面）、项目现况（点了去对应页面）、
+ * 授权（整个项目只配置一次）、其他设置（准备命令、独立工作目录）、外部 MCP 和常驻进程（都还不能用，没有可点的控件）。
+ * 全局设置只当默认值，这里按项目覆盖。
  */
 export async function projectView(workspaceId: string | undefined, rerender: () => void): Promise<HTMLElement> {
-  const workspaces = await call('workspace.list', {});
+  const [workspaces, stats, items] = await Promise.all([call('workspace.list', {}), call('workspace.stats', {}), call('attention.list', {}).catch(() => [])]);
   const error = h('p', { class: 'error', role: 'alert' });
-  if (workspaces.length === 0) {
-    const pick = async () => {
-      try {
-        if (await pickAndAddProject()) rerender();
-      } catch (e) {
-        error.textContent = (e as Error).message;
-      }
-    };
-    return h('section', {}, h('h2', {}, '项目'), h('p', { class: 'empty' }, '还没有项目。项目就是助手干活的那个文件夹（一个 git 仓库）：它们在里面读代码、改文件、跑测试，每次改动都看得到、能撤回。先选一个项目文件夹。'), error, h('button', { type: 'button', class: 'primary', onclick: () => void pick() }, '选择项目目录…'));
+  const workspace = workspaces.find((w) => w.id === workspaceId) ?? workspaces[0];
+  // 等你几件和待我处理目录同一个算法（同一组审批算一件、通知不算）
+  const cards = grouped(items);
+  const waitOf = (id: string) => countCards(cards.filter(([i]) => i.workspaceId === id)).wait;
+  const statOf = new Map(stats.map((x) => [x.workspaceId, x]));
+  const dir = projectDir(
+    null,
+    workspaces.map((w) => workspaceRow(w, projectLink(w.id), dirBadges(statOf.get(w.id), waitOf(w.id)))),
+    workspace?.id ?? null,
+    rerender,
+    workspaces.length === 0,
+  );
+  if (!workspace) {
+    return h(
+      'div',
+      { class: 'att-page proj-page' },
+      dir,
+      h(
+        'section',
+        { class: 'proj-main', 'aria-labelledby': 'project-title' },
+        h('div', { class: 'att-empty' }, h('h2', { id: 'project-title' }, '还没有项目'), h('p', { class: 'hint' }, '项目就是助手干活的那个文件夹（一个 git 仓库）：它们在里面读代码、改文件、跑测试，每次改动都看得到、能撤回。在左边的项目目录里添加一个。')),
+      ),
+    );
   }
-  const workspace = workspaces.find((w) => w.id === workspaceId) ?? workspaces[0]!;
   const models = modelLists();
   const [view, cleanups] = await Promise.all([call('project.assistants', { workspaceId: workspace.id }), call('cleanup.list', { workspaceId: workspace.id }).catch(() => [])]);
   const act: Act = (run) => async () => {
@@ -62,27 +100,94 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
       rerender();
     }
   };
-  const picker = select('项目', Object.fromEntries(workspaces.map((w) => [w.id, w.name])) as Record<string, string>, workspace.id, (id) => navigate(projectLink(id)));
-  return h(
+  const block = (id: SectionId, title: string, hint: string | null, ...body: (HTMLElement | null)[]) =>
+    h('section', { class: 's-card proj-sec', id: `proj-${id}`, 'aria-labelledby': `proj-${id}-title` }, h('div', { class: 'proj-sec-head' }, h('h3', { id: `proj-${id}-title` }, title), hint ? h('span', { class: 'hint' }, hint) : null), ...body);
+  const main = h(
     'section',
-    { 'aria-labelledby': 'project-title' },
-    h('h2', { id: 'project-title' }, '项目'),
-    h('div', { class: 'row wrap' }, picker, h('span', { class: 'hint' }, workspace.rootPath)),
+    { class: 'proj-main', 'aria-labelledby': 'project-title' },
+    jumpBar(workspace),
     error,
     pausedBanner(view.workspace, act),
-    grantSection(view, act),
-    workspaceModeSection(view.workspace, act),
-    modeSection(view, act),
-    view.settings.mode === 'team' ? rolesSection(view, act) : null,
-    models,
-    autoSection(view, act),
-    prepareSection(view.workspace, act),
-    remoteSection(view.workspace, act),
-    worktreeSection(view.workspace, cleanups, act),
+    block('assistants', `助手 ${view.roles.filter((r) => r.setting.enabled).length}`, '这个项目里有哪些助手、各用哪个执行器和模型；没单独设置的跟全局走', assistantsTable(view, act), models, view.settings.mode === 'team' ? rolesSection(view, act) : null),
+    block('status', '项目现况', '只看这个项目；点了去对应的页面', statusLinks(workspace, statOf.get(workspace.id), waitOf(workspace.id))),
+    block('grant', '授权', '对整个项目生效：开发、测试、审阅用 Codex 还是 Claude Code 都遵守', grantSection(view, act)),
+    block('other', '其他设置', null, prepareSection(view.workspace, act), worktreeSection(view.workspace, cleanups, act)),
+    block('mcp', '外部 MCP', null, reserved('还不能用。以后在这里按项目开外部 MCP 服务，再选给哪些助手用；默认哪个助手都不给。')),
+    block('resident', '常驻进程', null, reserved('还不能用（托管常驻进程做完后在这里出现）。')),
+  );
+  return h('div', { class: 'att-page proj-page' }, dir, main);
+}
+
+/** 顶上一条：项目名和路径，后面是本页各块的快捷跳转（不改地址，地址是页面路由）。 */
+function jumpBar(workspace: WorkspaceRecord): HTMLElement {
+  const jump = (id: SectionId) => () => {
+    const target = document.getElementById(`proj-${id}`);
+    if (!target) return;
+    target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    const title = document.getElementById(`proj-${id}-title`);
+    title?.classList.add('flash');
+    setTimeout(() => title?.classList.remove('flash'), 1500);
+  };
+  return h(
+    'header',
+    { class: 'proj-jump' },
+    h('div', { class: 'proj-id' }, h('h2', { id: 'project-title' }, workspace.name), h('span', { class: 'dir-path' }, workspace.rootPath)),
+    h('nav', { class: 'chips', 'aria-label': '跳到本页的一块' }, ...SECTIONS.map(([id, label]) => h('button', { type: 'button', class: 'chip', 'data-e2e': 'proj-jump', 'data-target': id, onclick: jump(id) }, label))),
   );
 }
 
-function modeSection(view: ProjectAssistantsView, act: Act): HTMLElement {
+/** 预留的格子：只有一句话，没有任何可点的控件。 */
+const reserved = (text: string) => h('p', { class: 'hint reserved', 'data-e2e': 'reserved' }, text);
+
+/** 项目现况：对话、任务、等你处理，点了去对应页面；常驻进程还不能用，不给链接。 */
+function statusLinks(workspace: WorkspaceRecord, stats: WorkspaceStats | undefined, wait: number): HTMLElement {
+  const link = (href: string, label: string, n: number, extra = '') => h('a', { class: `stat-link${extra}`, href, 'data-e2e': 'proj-stat' }, label, h('strong', {}, String(n)), ' ›');
+  return h(
+    'div',
+    { class: 'stat-links' },
+    link(chatLink({ workspaceId: workspace.id }), '对话 ', stats?.conversations ?? 0),
+    link('#/tasks', '任务 ', stats?.tasks ?? 0),
+    link(attentionLink(workspace.id), '等你处理 ', wait, wait ? ' waiting' : ''),
+    h('span', { class: 'stat-link off', title: '还不能用' }, '常驻进程 ', h('span', { class: 'hint' }, '还不能用')),
+  );
+}
+
+/** 助手表：角色 / 负责 / 执行器 / 模型；项目单独设置过的在「负责」下面写一句（全局是什么）。 */
+function assistantsTable(view: ProjectAssistantsView, act: Act): HTMLElement {
+  const { workspace } = view;
+  if (view.settings.mode === 'solo') return h('p', { class: 'hint' }, `单人模式：一个助手全权接管（${EXECUTOR_LABEL[view.soloExecutor]}），不拆计划。在下面「授权」的「团队还是单人」里改。`);
+  return scrollTable(
+    h(
+      'table',
+      { class: 'agents proj-agents' },
+      h('thead', {}, h('tr', {}, h('th', {}, '角色'), h('th', {}, '负责'), h('th', {}, '执行器'), h('th', {}, '模型'))),
+      h(
+        'tbody',
+        {},
+        ...view.roles.map(({ profile, setting, executor, override, model }) =>
+          h(
+            'tr',
+            { class: setting.enabled ? '' : 'disabled', 'data-e2e': 'proj-role' },
+            h('td', { class: 'nowrap' }, h('strong', {}, profile.displayName), setting.enabled ? null : h('div', { class: 'hint' }, '这个项目没启用')),
+            h('td', { class: 'grow' }, profile.description, override ? h('div', { class: 'hint' }, `本项目单独设置（全局是 ${EXECUTOR_LABEL[profile.executor]}）`) : null),
+            h(
+              'td',
+              { class: 'nowrap' },
+              select(`${profile.displayName}的执行器`, { '': `跟随全局（${EXECUTOR_LABEL[profile.executor]}）`, codex: EXECUTOR_LABEL.codex, claude: EXECUTOR_LABEL.claude }, override ?? '', (value) =>
+                void act(() => call('agent.setOverride', { workspaceId: workspace.id, role: profile.role, executor: (value || null) as Executor | null, model: null }))(),
+              ),
+            ),
+            // 模型跟着执行器整组覆盖：改模型时把当前实际的执行器一起写成项目覆盖
+            h('td', { class: 'nowrap' }, modelInput(`${profile.displayName}的模型`, executor, model, (next) => void act(() => call('agent.setOverride', { workspaceId: workspace.id, role: profile.role, executor, model: next }))())),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/** 团队还是单人：下拉框，单人时下面是单人助手的执行器、隔离方式和要不要审阅。 */
+function modeControls(view: ProjectAssistantsView, act: Act): [HTMLSelectElement, HTMLElement | null] {
   const { settings, workspace } = view;
   const setMode = (patch: ModePatch, direct = false) =>
     act(() => call('project.setMode', { workspaceId: workspace.id, expectedVersion: settings.version, ...patch, ...(direct ? { confirmDirect: true } : {}) }))();
@@ -129,7 +234,7 @@ function modeSection(view: ProjectAssistantsView, act: Act): HTMLElement {
           ),
         )
       : null;
-  return h('div', {}, h('h3', {}, '工作模式'), modeSelect, solo);
+  return [modeSelect, solo];
 }
 
 /** 用户在确认框里取消：把下拉框恢复成原来的值。 */
@@ -140,10 +245,10 @@ function rerenderSelect(el: HTMLSelectElement, value: string): void {
 function rolesSection(view: ProjectAssistantsView, act: Act): HTMLElement {
   const { workspace } = view;
   return h(
-    'div',
-    {},
-    h('h3', {}, '角色'),
-    h('p', { class: 'hint' }, '这里只决定谁来做：协调助手只能派单给启用的角色，执行器和模型只影响这个项目，没改过的跟随「设置 → 助手」。换执行器不改变上面的授权范围。'),
+    'details',
+    { class: 'proj-more' },
+    h('summary', {}, '每个助手的更多设置：启用、隔离方式、跳过审阅、能力检查'),
+    h('p', { class: 'hint' }, '协调助手只能派单给启用的角色。换执行器不改变下面的授权范围。'),
     scrollTable(
       h(
         'table',
@@ -151,12 +256,12 @@ function rolesSection(view: ProjectAssistantsView, act: Act): HTMLElement {
         h(
           'thead',
           {},
-          h('tr', {}, h('th', {}, '启用'), h('th', {}, '角色'), h('th', {}, '执行器'), h('th', {}, '模型'), h('th', {}, '隔离方式'), h('th', {}, '跳过审阅'), h('th', {}, '检查')),
+          h('tr', {}, h('th', {}, '启用'), h('th', {}, '角色'), h('th', {}, '隔离方式'), h('th', {}, '跳过审阅'), h('th', {}, '检查')),
         ),
         h(
           'tbody',
           {},
-          ...view.roles.map(({ profile, setting, executor, override, model, skipReview, check, gaps }) => {
+          ...view.roles.map(({ profile, setting, executor, skipReview, check, gaps }) => {
             const setRole = (patch: RolePatch, direct = false) =>
               act(() => call('project.setRole', { workspaceId: workspace.id, role: profile.role, expectedVersion: setting.version, ...patch, ...(direct ? { confirmDirect: true } : {}) }))();
             const enabled = h('input', { type: 'checkbox', checked: setting.enabled, 'aria-label': `启用${profile.displayName}` }) as HTMLInputElement;
@@ -178,22 +283,6 @@ function rolesSection(view: ProjectAssistantsView, act: Act): HTMLElement {
               { class: setting.enabled ? '' : 'disabled' },
               h('td', { class: 'nowrap' }, enabled),
               h('td', { class: 'nowrap', title: profile.description }, profile.displayName),
-              h(
-                'td',
-                { class: 'nowrap' },
-                select(`${profile.displayName}的执行器`, { '': `跟随默认（${EXECUTOR_LABEL[profile.executor]}）`, codex: EXECUTOR_LABEL.codex, claude: EXECUTOR_LABEL.claude }, override ?? '', (value) =>
-                  void act(() => call('agent.setOverride', { workspaceId: workspace.id, role: profile.role, executor: (value || null) as Executor | null, model: null }))(),
-                ),
-                h('div', { class: 'hint' }, `实际：${EXECUTOR_LABEL[executor]}`),
-              ),
-              // 模型跟着执行器整组覆盖：改模型时把当前实际的执行器一起写成项目覆盖
-              h(
-                'td',
-                { class: 'nowrap' },
-                modelInput(`${profile.displayName}的模型`, executor, model, (next) =>
-                  void act(() => call('agent.setOverride', { workspaceId: workspace.id, role: profile.role, executor, model: next }))(),
-                ),
-              ),
               h('td', { class: 'nowrap' }, isolation),
               h('td', { class: 'nowrap' }, skip),
               h('td', { class: `grow isolation ${check.isolation}` }, label, h('div', { class: 'hint' }, check.ok ? check.warnings.join('；') : `不能启动：${check.problems.join('；')}`), gapNote),
@@ -206,33 +295,37 @@ function rolesSection(view: ProjectAssistantsView, act: Act): HTMLElement {
 }
 
 /**
- * 授权（P4-14，2026-11-27 Willem 定）：整个项目只配置一次——助手可以在哪里工作、需要批准时谁来决定。
+ * 授权（P4-14，2026-11-27 Willem 定）：整个项目只配置一次——助手能碰的范围、需要批准时谁来决定、联网、工作方式、
+ * 团队还是单人、简单计划自动确认、手机上能批到哪（AU-19 稿 v2 把原来分散的几块收成一张表）。
  * 协调助手在这个范围内分工，宿主负责执行边界；不用逐个配置开发、测试、审阅。
  */
 function grantSection(view: ProjectAssistantsView, act: Act): HTMLElement {
   const { grant, workspace } = view;
   const setGrant = (patch: GrantPatch, confirmFull = false) =>
     act(() => call('project.setGrant', { workspaceId: workspace.id, expectedVersion: grant.version, ...patch, ...(confirmFull ? { confirmFull: true } : {}) }))();
-  const access = select('助手可以在哪里工作', ACCESS_OPTION, grant.access, (value) => {
+  const access = select('助手能碰的范围', ACCESS_OPTION, grant.access, (value) => {
     if (value === 'full' && !window.confirm(FULL_WARNING)) return rerenderSelect(access, grant.access);
     void setGrant({ access: value }, value === 'full');
   });
-  const mcp = h('input', { type: 'text', value: grant.externalMcp.join(', '), placeholder: '默认关闭；填服务器名，逗号分隔', 'aria-label': '启用的外部 MCP' }) as HTMLInputElement;
-  mcp.addEventListener('change', () => void setGrant({ externalMcp: mcp.value.split(/[,，]/).map((x) => x.trim()).filter(Boolean) }));
+  const [mode, solo] = modeControls(view, act);
+  const row = (label: string, ...control: (HTMLElement | null)[]) => h('div', { class: 'grant-row' }, h('span', { class: 'grant-label' }, label), h('div', { class: 'grant-value' }, ...control));
   return h(
     'div',
     { class: 'grant' },
-    h('h3', {}, '授权'),
     h('p', { class: 'rule' }, view.grantRule),
-    h('label', {}, '助手可以在哪里工作 ', access),
-    h('label', {}, ' 需要批准时 ', select('需要批准时谁来决定', APPROVER_OPTION, grant.approver, (approver) => void setGrant({ approver }))),
-    h('label', {}, ' 联网 ', select('联网', NETWORK_OPTION, grant.network, (network) => void setGrant({ network }))),
-    h('label', {}, ' 外部 MCP ', mcp),
-    h('p', { class: 'hint' }, '对整个项目生效：开发、测试、审阅用 Codex 还是 Claude 都遵守这份授权。某个执行器挡不住的限制写在下面「角色」表里，派单前会再提醒。'),
+    row('助手能碰的范围', access),
+    row('需要批准时', select('需要批准时谁来决定', APPROVER_OPTION, grant.approver, (approver) => void setGrant({ approver }))),
+    row('联网', select('联网', NETWORK_OPTION, grant.network, (network) => void setGrant({ network }))),
+    row('工作方式', workspaceModeSelect(workspace, act)),
+    row('团队还是单人', mode, solo),
+    row('简单计划自动确认', autoToggle(view, act)),
+    row('手机上能批到哪', remoteSelect(workspace, act), h('div', { class: 'hint' }, '审批先在桌面等待；桌面 3 分钟无人处理、或锁屏、空闲时才发到已绑定的单聊。权限类审批始终只能在桌面处理。')),
+    h('p', { class: 'hint' }, '某个执行器在这台电脑上挡不住的限制写在上面「每个助手的更多设置」里，派单前会再提醒。'),
   );
 }
 
-function autoSection({ workspace }: ProjectAssistantsView, act: Act): HTMLElement {
+/** 简单计划自动确认：只有 1 步、不带检查命令的新计划，提出 30 秒后自动确认。 */
+function autoToggle({ workspace }: ProjectAssistantsView, act: Act): HTMLElement {
   const box = h('input', { type: 'checkbox', checked: workspace.autoPolicy.autoConfirmSimplePlans, 'aria-label': '简单计划自动确认' }) as HTMLInputElement;
   box.addEventListener('change', () => {
     void act(() =>
@@ -243,13 +336,7 @@ function autoSection({ workspace }: ProjectAssistantsView, act: Act): HTMLElemen
       }),
     )();
   });
-  return h(
-    'div',
-    {},
-    h('h3', {}, '自动处理'),
-    h('label', { class: 'inline' }, box, ' 简单计划自动确认'),
-    h('p', { class: 'hint' }, '只有 1 步、不带检查命令的新计划，提出 30 秒后自动确认，这段时间里可以在对话里撤回；每次都记进「自动处理记录」。'),
-  );
+  return h('label', { class: 'inline' }, box, ' 只有 1 步、不带检查命令的新计划，提出 30 秒后自动确认（这段时间里可以在对话里撤回，每次都记进「自动处理记录」）');
 }
 
 function prepareSection(workspace: WorkspaceRecord, act: Act): HTMLElement {
@@ -263,7 +350,7 @@ function prepareSection(workspace: WorkspaceRecord, act: Act): HTMLElement {
   return h(
     'div',
     {},
-    h('h3', {}, '独立工作目录的准备命令'),
+    h('h4', {}, '独立工作目录的准备命令'),
     h('p', { class: 'hint' }, '新建的独立工作目录跑检查命令前先执行一次（例如 pnpm，参数 install）。以你的账户权限运行，可以联网。留空表示不需要。'),
     exe,
     args,
@@ -271,32 +358,26 @@ function prepareSection(workspace: WorkspaceRecord, act: Act): HTMLElement {
   );
 }
 
-function remoteSection(workspace: WorkspaceRecord, act: Act): HTMLElement {
-  const level = select('远程审批等级', LEVEL_LABEL, workspace.remoteApprovalLevel, (value) => {
+function remoteSelect(workspace: WorkspaceRecord, act: Act): HTMLSelectElement {
+  const level = select('手机上能批到哪', LEVEL_LABEL, workspace.remoteApprovalLevel, (value) => {
     if (value === 'L2' && !window.confirm(`确定让外部渠道也能批准「${workspace.name}」的高风险操作吗？`)) return rerenderSelect(level, workspace.remoteApprovalLevel);
     void act(() => call('workspace.setRemoteApprovalLevel', { workspaceId: workspace.id, expectedVersion: workspace.version, level: value }))();
   });
-  return h(
-    'div',
-    {},
-    h('h3', {}, '远程审批'),
-    h('p', { class: 'hint' }, '审批先在桌面等待；桌面 3 分钟无人处理、或锁屏、空闲时才发到已绑定的单聊。权限类审批始终只能在桌面处理。'),
-    level,
-  );
+  return level;
 }
 
 /**
  * 工作区方式（2026-11-26 已定）：当前工作区（新项目默认）——所有助手直接改这个目录，你在 IDE 里马上看到改动，
  * 提交、推送由你在对话里指挥；独立工作目录——每个子任务一个 worktree，做完合进任务集成分支，显示「待合并」。
  */
-function workspaceModeSection(workspace: WorkspaceRecord, act: Act): HTMLElement {
+function workspaceModeSelect(workspace: WorkspaceRecord, act: Act): HTMLSelectElement {
   const el = select('工作区方式', { current: '当前工作区：助手直接改这个目录，提交和推送由你指挥', worktree: '独立工作目录：每个子任务一个 worktree，做完合进集成分支' }, workspace.workspaceMode, (mode) => {
     if (mode === 'current' && !window.confirm('改成当前工作区：助手会直接改这个目录（你当前的分支和工作区），同一项目同一时刻只跑一个助手。确定吗？')) {
       return rerenderSelect(el, workspace.workspaceMode);
     }
     void act(() => call('workspace.setMode', { workspaceId: workspace.id, expectedVersion: workspace.version, mode }))();
   });
-  return h('div', {}, h('h3', {}, '工作区'), el);
+  return el;
 }
 
 /**
@@ -317,7 +398,7 @@ function worktreeSection(workspace: WorkspaceRecord, cleanups: CleanupRecord[], 
   return h(
     'div',
     {},
-    h('h3', {}, '独立工作目录'),
+    h('h4', {}, '独立工作目录'),
     h('p', { class: 'hint' }, '盘点只读：分成可直接删、含未提交改动、有独有提交、必须保留四类，每项写明依据。清理要你确认；执行前哪个目录有了变化，就跳过那一项并告诉你原因。清理不新建工作目录。'),
     h(
       'div',

@@ -17,6 +17,7 @@ import {
   type TaskSummary,
   type RemoteApprovalLevel,
   type WorkspaceRecord,
+  type WorkspaceStats,
 } from '@paldock/contracts';
 import { subtaskMachine, taskMachine } from '@paldock/domain';
 import type { Clock } from './clock.js';
@@ -46,6 +47,15 @@ const SQL = {
     RETURNING ${COLUMNS.workspace()}`,
   selectWorkspace: `SELECT ${COLUMNS.workspace()} FROM workspaces WHERE id = ?`,
   // 项目数量很少（每个仓库一行），整表按创建顺序读
+  // 项目页（AU-19）目录和项目现况的数字：每个项目逐个按 tasks_by_workspace（任务、在跑的）和 tasks_conversations（对话）找
+  workspaceStats: `
+    SELECT w.id AS workspaceId,
+           (SELECT count(*) FROM tasks t WHERE t.workspace_id = w.id AND t.kind = 'work') AS tasks,
+           (SELECT count(*) FROM tasks t WHERE t.workspace_id = w.id AND t.kind = 'work'
+               AND t.status IN ('queued', 'running', 'waiting_approval', 'waiting_dependency', 'blocked')) AS active,
+           (SELECT count(*) FROM tasks t JOIN subtasks s ON s.task_id = t.id JOIN sessions ss ON ss.subtask_id = s.id
+             WHERE t.workspace_id = w.id AND t.kind = 'conversation' AND ss.lane = 'chat' AND ss.deleted_at IS NULL AND ss.archived_at IS NULL) AS conversations
+      FROM workspaces w`,
   selectWorkspaces: `SELECT ${COLUMNS.workspace()} FROM workspaces ORDER BY created_at`,
   setPrepareCommand: `
     UPDATE workspaces SET prepare_command = ?, version = version + 1 WHERE id = ? AND version = ?
@@ -198,6 +208,11 @@ export class TaskRepository implements TaskStorePort {
 
   listWorkspaces(): WorkspaceRecord[] {
     return this.db.all<WorkspaceRow>(SQL.selectWorkspaces).map(toWorkspace);
+  }
+
+  /** 每个项目有几个任务（几个还没结束）、几个对话（不含归档）：项目页的目录和项目现况用。 */
+  workspaceStats(): WorkspaceStats[] {
+    return this.db.all<WorkspaceStats>(SQL.workspaceStats);
   }
 
   setWorkspaceMode(id: string, expectedVersion: number, mode: 'current' | 'worktree'): Change<WorkspaceRecord> {

@@ -742,6 +742,66 @@ const narrow = await page.evaluate(() => {
 await page.setViewportSize({ width: 1280, height: 800 });
 check('1100 宽：中间够宽，发言流不横向滚动', narrow.mid >= 400 && narrow.overflow <= 0, JSON.stringify(narrow));
 
+// ---- AU-19 项目页（稿 项目页v2）----
+await page.setViewportSize({ width: 1440, height: 900 });
+await goShown('#/project?ws=w1');
+const proj = await page.evaluate(() => {
+  const dir = [...document.querySelectorAll('.proj-dir [data-e2e="dir-row"]')].map((r) => ({ ws: r.dataset.ws, text: r.querySelector('.att-counts')?.textContent ?? '', current: r.hasAttribute('aria-current') }));
+  const reserved = ['#proj-mcp', '#proj-resident'].map((sel) => document.querySelector(sel)?.querySelectorAll('button, input, select, textarea, a, [tabindex]').length ?? -1);
+  return {
+    dir,
+    jump: [...document.querySelectorAll('[data-e2e="proj-jump"]')].map((b) => b.textContent),
+    heads: [...document.querySelectorAll('.proj-agents thead th')].map((th) => th.textContent),
+    modelSelects: document.querySelectorAll('.proj-agents select.model').length,
+    roles: document.querySelectorAll('[data-e2e="proj-role"]').length,
+    stats: [...document.querySelectorAll('#proj-status a[data-e2e="proj-stat"]')].map((a) => `${a.textContent}|${a.getAttribute('href')}`),
+    residentStat: document.querySelector('#proj-status .stat-link.off')?.tagName,
+    reserved,
+    mcpInput: !!document.querySelector('[aria-label="启用的外部 MCP"]'),
+    grantRows: [...document.querySelectorAll('#proj-grant .grant-label')].map((l) => l.textContent),
+    overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  };
+});
+check(
+  '项目页：目录每个项目写任务数和等你几件（和待我处理同一个数）；顶上快捷跳转；助手表四列、模型是真下拉；项目现况点了去对应页面',
+  proj.dir.find((d) => d.ws === 'w1')?.text === '任务 5等你 6' && proj.dir.find((d) => d.ws === 'w1').current && proj.dir.find((d) => d.ws === 'w2')?.text === '任务 2' &&
+    proj.jump.join() === '助手,项目现况,授权,其他设置,外部 MCP,常驻进程' && proj.heads.join() === '角色,负责,执行器,模型' && proj.roles > 0 && proj.modelSelects === proj.roles &&
+    proj.stats.join() === '对话 3 ›|#/chat?ws=w1,任务 5 ›|#/tasks,等你处理 6 ›|#/attention?ws=w1' && proj.residentStat === 'SPAN' &&
+    proj.grantRows.join() === '助手能碰的范围,需要批准时,联网,工作方式,团队还是单人,简单计划自动确认,手机上能批到哪' && proj.overflow <= 0,
+  JSON.stringify(proj),
+);
+check('项目页：外部 MCP、常驻进程两格写「还不能用」，里面没有任何可点的控件；原来的外部 MCP 输入框拿掉了', proj.reserved.every((n) => n === 0) && !proj.mcpInput, JSON.stringify({ reserved: proj.reserved, mcpInput: proj.mcpInput }));
+// 快捷跳转：点「授权」滚到那一块（停在跳转条下面），标题短暂高亮；地址不变
+await page.click('[data-e2e="proj-jump"][data-target="grant"]');
+await page.waitForTimeout(700);
+const projJumped = await page.evaluate(() => {
+  const bar = document.querySelector('.proj-jump').getBoundingClientRect();
+  const sec = document.getElementById('proj-grant').getBoundingClientRect();
+  return { gap: Math.round(sec.top - bar.bottom), flash: document.getElementById('proj-grant-title').classList.contains('flash'), hash: location.hash, barTop: Math.round(bar.top) };
+});
+check('项目页：点快捷跳转滚到那一块、标题高亮，跳转条一直在顶上，地址不变', projJumped.gap >= 0 && projJumped.gap < 40 && projJumped.flash && projJumped.hash === '#/project?ws=w1', JSON.stringify(projJumped));
+// 添加项目：点开是几种方式（选文件夹、新建空项目），「算了」收起；没有项目时一直摆着、没有「添加项目」按钮
+await page.click('[data-e2e="dir-add"]');
+const addOpen = await page.evaluate(() => ({ pick: !!document.querySelector('[data-e2e="dir-pick"]'), create: !!document.querySelector('[data-e2e="dir-create"]'), name: !!document.querySelector('input[aria-label="新项目的名字"]') }));
+await page.click('.dir-ways button.quiet');
+const addClosed = await page.evaluate(() => !document.querySelector('[data-e2e="dir-pick"]'));
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f.__wsP = f['workspace.list'];
+  f['workspace.list'] = [];
+});
+await goShown('#/project?r=none');
+const noProj = await page.evaluate(() => ({ pick: !!document.querySelector('[data-e2e="dir-pick"]'), create: !!document.querySelector('[data-e2e="dir-create"]'), add: !!document.querySelector('[data-e2e="dir-add"]'), right: document.querySelector('.proj-main')?.textContent ?? '' }));
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['workspace.list'] = f.__wsP;
+});
+check(
+  '项目目录「添加项目」点开是选文件夹和新建空项目，能收起；没有项目时这几种方式一直摆在目录里',
+  addOpen.pick && addOpen.create && addOpen.name && addClosed && noProj.pick && noProj.create && !noProj.add && noProj.right.includes('还没有项目'),
+  JSON.stringify({ addOpen, addClosed, noProj }),
+);
+
 server.close();
 
 // ---- 长内容只排版看得见的部分 ----

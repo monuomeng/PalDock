@@ -171,7 +171,8 @@ const outcomeNode = (position, title, status, gateStage, outcome, statusReason) 
   return { ...n, node: { ...n.node, planId: 'p-au00', dependsOn: position === 4 ? ['n3'] : [] }, subtask: { ...n.subtask, id: `sub-au00-${position}`, taskId: 'task-au00', gateStage, outcome, statusReason } };
 };
 // AU-02 b 段：任务群里要你决定的两步（未达成、卡住）带上能做的决定
-const decidable = { cancel: false, review: true, continueFrom: false, resume: false, restart: true, abandon: true };
+// 交给你决定的步骤（review、关口在你）：和 actionsOf 一样，没有「重新开始」（只有阻塞的步骤才有）
+const decidable = { cancel: false, review: true, continueFrom: false, resume: false, restart: false, abandon: true };
 const au00Plan = {
   ...plan,
   plan: { ...plan.plan, id: 'p-au00', taskId: 'task-au00' },
@@ -349,7 +350,7 @@ const runtimes = [
   { runtime: 'codex', available: true, version: '0.166.0', executable: { path: 'C:\\Users\\willem\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js', source: 'path' }, capabilities: {} },
   { runtime: 'claude', available: false, reason: '没找到 Claude Code：装好后在设置的「助手」里点「重新检测」', capabilities: {} },
 ];
-export const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
+export const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 2, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes },
   'external.list': [], 'external.config': null, 'agent.overrides': [],

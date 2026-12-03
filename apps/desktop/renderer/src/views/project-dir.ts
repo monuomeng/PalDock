@@ -1,6 +1,6 @@
 import type { WorkspaceRecord } from '@paldock/contracts';
 import { h } from '../dom.js';
-import { pickAndAddProject } from './add-project.js';
+import { createEmptyProject, pickAndAddProject } from './add-project.js';
 
 /** 目录里一行要显示的东西：选中时去哪、右边的标记、显示得淡一些（没事的项目）。 */
 export interface DirRow {
@@ -12,20 +12,50 @@ export interface DirRow {
   quiet?: boolean;
 }
 
+/** 点了「添加项目」、还没做完：添加的几种方式开着，新项目名字写了一半留着（事件重绘不丢）。 */
+let adding: { name: string } | null = null;
+
 /**
- * 项目目录（AU-18 待我处理、AU-19 项目页共用）：头上「项目目录 N」和「添加项目」，第一行「全部项目」，下面每个项目一行
+ * 项目目录（AU-18 待我处理、AU-19 项目页共用）：头上「项目目录 N」和「添加项目」，第一行「全部项目」（有的话），下面每个项目一行
  * （名字最多两行，路径一行、过长从左边省略）。选中的一行浮起来；顺序、标记由调用方给。
+ * 「添加项目」点开是三种方式：已有的 git 仓库、普通文件夹（先列出初始化步骤，你确认后才做）、新建空项目（起个名字，选放在哪）。
+ * openAdd：没有项目时一打开就把这几种方式摆出来。
  */
-export function projectDir(all: DirRow | null, rows: readonly DirRow[], selected: string | null, onAdded: () => void): HTMLElement {
+export function projectDir(all: DirRow | null, rows: readonly DirRow[], selected: string | null, onAdded: () => void, openAdd = false): HTMLElement {
   const error = h('p', { class: 'error', role: 'alert' });
-  const add = async () => {
+  const ways = h('div', { class: 'dir-ways' });
+  const run = async (work: () => Promise<boolean>) => {
     error.textContent = '';
     try {
-      if (await pickAndAddProject()) onAdded();
+      if (await work()) {
+        adding = null;
+        onAdded();
+      }
     } catch (e) {
       error.textContent = (e as Error).message;
     }
   };
+  const draw = () => {
+    if (!adding && !openAdd) return ways.replaceChildren();
+    const state = (adding ??= { name: '' });
+    const name = h('input', { type: 'text', 'data-keep': 'new-project-name', placeholder: '新项目的名字', 'aria-label': '新项目的名字', maxlength: 80 }) as HTMLInputElement;
+    name.value = state.name;
+    name.addEventListener('input', () => (state.name = name.value));
+    const create = () => (name.value.trim() ? void run(() => createEmptyProject(name.value.trim())) : name.focus());
+    ways.replaceChildren(
+      h(
+        'ul',
+        { class: 'add-ways' },
+        h('li', {}, h('strong', {}, '已有的 git 仓库'), '：直接加成项目。'),
+        h('li', {}, h('strong', {}, '普通文件夹'), '：先列出要做的初始化步骤（初始化 git、第一次提交、忽略规则），你确认后才做；取消就什么都不动。'),
+      ),
+      h('button', { type: 'button', class: 'primary', 'data-e2e': 'dir-pick', onclick: () => void run(pickAndAddProject) }, '选择文件夹…'),
+      h('p', { class: 'hint' }, h('strong', {}, '新建空项目'), '：起个名字，再选放在哪个文件夹下，PalDock 建好文件夹、初始化 git 并做第一次提交。'),
+      h('div', { class: 'row' }, name, h('button', { type: 'button', 'data-e2e': 'dir-create', onclick: create }, '选位置并新建…')),
+      ...(openAdd ? [] : [h('button', { type: 'button', class: 'quiet', onclick: () => ((adding = null), draw()) }, '算了')]),
+    );
+  };
+  draw();
   const row = (r: DirRow) =>
     h(
       'a',
@@ -37,8 +67,15 @@ export function projectDir(all: DirRow | null, rows: readonly DirRow[], selected
   return h(
     'nav',
     { class: 'proj-dir', 'aria-label': '项目目录' },
-    h('div', { class: 'dir-head' }, h('h2', {}, '项目目录'), h('span', { class: 'hint' }, String(rows.length)), h('button', { type: 'button', class: 'dir-add', 'data-e2e': 'dir-add', onclick: () => void add() }, '＋ 添加项目')),
+    h(
+      'div',
+      { class: 'dir-head' },
+      h('h2', {}, '项目目录'),
+      h('span', { class: 'hint' }, String(rows.length)),
+      openAdd ? null : h('button', { type: 'button', class: 'dir-add', 'data-e2e': 'dir-add', 'aria-expanded': String(!!adding), onclick: () => ((adding = adding ? null : { name: '' }), draw()) }, '＋ 添加项目'),
+    ),
     error,
+    ways,
     h('div', { class: 'dir-scroll' }, all ? row(all) : null, all ? h('hr', { class: 'dir-sep' }) : null, ...rows.map(row)),
   );
 }

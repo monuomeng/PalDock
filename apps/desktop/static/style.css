@@ -104,7 +104,7 @@ body { font: 14px/1.6 var(--font); margin: 0; color: var(--fg); background: var(
 #connection.down { color: var(--danger); font-weight: 600; }
 /* 内容区随窗口铺满（2026-11-30：最大化后右侧留白、滚动条停在内容中间），滚动条贴窗口右边；过宽的表单控件在下面单独限宽 */
 main { padding: 20px 28px 48px; width: 100%; background: var(--bg); flex: 1 1 auto; min-height: 0; overflow-y: auto; }
-main[data-view="chat"], main[data-view="tasks"], main[data-view="task"], main[data-view="attention"] { padding: 0; max-width: none; }
+main[data-view="chat"], main[data-view="tasks"], main[data-view="task"], main[data-view="attention"], main[data-view="project"] { padding: 0; max-width: none; }
 
 h2 { font-size: 18px; margin: 4px 0 12px; }
 h3 { font-size: 15px; margin: 20px 0 8px; }
@@ -509,6 +509,37 @@ dialog.req-dialog::backdrop { background: rgba(20, 24, 30, 0.45); }
 .dir-row.quiet .dir-name { color: var(--muted); font-weight: 500; }
 .dir-path { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .dir-none { font-size: 12px; }
+/* 「添加项目」点开的几种方式（AU-19）：没有项目时一直开着 */
+.dir-ways { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); }
+.dir-ways:empty { display: none; }
+.dir-ways .add-ways { margin: 0; padding-left: 18px; font-size: 13px; }
+.dir-ways .hint { margin: 4px 0 0; font-size: 13px; }
+.dir-ways .row { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: 100%; }
+main .dir-ways .row input { display: block; width: 100%; min-width: 0; }
+
+/* 项目页（AU-19 稿 v2）：目录｜右边；右边顶上一条快捷跳转固定，下面一块一张卡 */
+.proj-main { overflow-y: auto; padding: 0 28px 48px; min-width: 0; }
+.proj-jump { position: sticky; top: 0; z-index: 2; background: var(--bg); display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; padding: 16px 0 12px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+.proj-id { display: flex; flex-direction: column; min-width: 0; max-width: 320px; }
+.proj-id h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
+.proj-sec { max-width: 1100px; margin: 0 0 16px; padding: 16px 20px; scroll-margin-top: 84px; }
+.proj-sec-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 10px; }
+.proj-sec-head h3 { margin: 0; font-size: 16px; border-radius: 6px; }
+.proj-sec h4 { margin: 14px 0 4px; font-size: 14px; }
+.proj-agents td.grow { min-width: 14em; }
+.proj-more { margin-top: 12px; }
+.proj-more > summary { cursor: pointer; color: var(--muted); }
+.stat-links { display: flex; flex-wrap: wrap; gap: 10px; }
+.stat-link { display: inline-flex; align-items: baseline; gap: 4px; padding: 8px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--fg); text-decoration: none; }
+.stat-link:hover { border-color: var(--border-strong); }
+.stat-link.waiting { border-color: var(--warn-border); }
+.stat-link.waiting strong { color: var(--warn-fg); }
+.stat-link.off { background: none; border-style: dashed; color: var(--muted); }
+.grant .rule { margin: 0 0 6px; }
+.grant-row { display: grid; grid-template-columns: 9em minmax(0, 1fr); gap: 4px 16px; padding: 8px 0; border-top: 1px solid var(--border); align-items: baseline; }
+.grant-label { color: var(--muted); }
+.grant-value { min-width: 0; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.reserved { border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); padding: 10px 14px; margin: 0; }
 .att-counts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
 .att-counts .hint { font-size: 12px; }
 .cnt { font-size: 12px; font-weight: 600; border-radius: var(--radius-pill); padding: 0 8px; background: var(--warn-bg); color: var(--warn-fg); }
@@ -625,3 +656,5 @@ fieldset.pet-settings label { font-weight: normal; }
 :is(.tg-panel, .message-plan) .plan-nodes tr:not([data-e2e="plan-node"]) { display: block; border: none; padding: 0 16px; margin: -6px 0 10px; }
 :is(.tg-panel, .message-plan) .plan-nodes tr:not([data-e2e="plan-node"]) td { border-top: none; margin: 0; padding: 0; }
 :is(.tg-panel, .message-plan) .plan-nodes tr:not(:has(td:not(:empty))), :is(.tg-panel, .message-plan) .plan-nodes td:empty { display: none; }
+.grant-value select { width: auto; max-width: min(100%, 32em); }
+.proj-sec :is(input[type="text"], textarea) { max-width: 36em; }

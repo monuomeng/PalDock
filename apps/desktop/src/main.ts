@@ -253,9 +253,11 @@ function registerIpc(): void {
   // 窗口重建（刷新页面）后先拿到当前连接状态
   ipcMain.handle('paldock:status', (event) => (fromOurRenderer(event) ? lastStatus : undefined));
   // 选项目目录只能经主进程的系统对话框；渲染进程拿不到任意路径的读写能力
-  ipcMain.handle('paldock:pickProject', async (event) => {
+  // parent：新建空项目时选它放在哪个文件夹下（AU-19），只换对话框标题，返回的仍是一个文件夹路径
+  ipcMain.handle('paldock:pickProject', async (event, purpose: unknown) => {
     if (!fromMainWindow(event) || !window) return undefined;
-    const picked = await dialog.showOpenDialog(window, { title: '选择项目文件夹（git 仓库或普通文件夹）', properties: ['openDirectory'] });
+    const title = purpose === 'parent' ? '选择新项目放在哪个文件夹下' : '选择项目文件夹（git 仓库或普通文件夹）';
+    const picked = await dialog.showOpenDialog(window, { title, properties: ['openDirectory', ...(purpose === 'parent' ? (['createDirectory'] as const) : [])] });
     return picked.canceled ? undefined : picked.filePaths[0];
   });
   // 桌面外壳自己的设置（生命周期模式），不经本地服务
