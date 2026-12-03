@@ -1,0 +1,43 @@
+import type { RolePromptParts, RolePromptView, StorePort } from '@paldock/contracts';
+import { COORDINATOR_ROLE } from './members.js';
+import { mainInstructions, roleInstructions, withProfile, withRolePrompt } from './prompts.js';
+import { refreshRole } from './session-refresh.js';
+import { roleName } from './task-service.js';
+
+
+/** 这个角色的基础运行约定（不带档案和补充）：协调助手按项目的工作模式，其余按角色。 */
+function baseOf(store: StorePort, workspaceId: string, role: string): string {
+  const project = store.tasks.getWorkspace(workspaceId)!;
+  return role === COORDINATOR_ROLE ? mainInstructions(project, store.projectSettings.get(workspaceId)) : roleInstructions({ name: role, displayName: roleName(store, role) }, project);
+}
+
+/**
+ * 这个项目这个助手开新会话时拿到的说明（AU-20 / AU-21）：基础运行约定 → 使用者档案 → 这个助手的三段。
+ * 协调助手（主对话，团队或单人）和各专业助手都走这里；代批席位不走。
+ */
+export function instructionsFor(store: StorePort, workspaceId: string, role: string, draft?: RolePromptParts): string {
+  const profile = store.userProfile.get()?.body;
+  return withRolePrompt(withProfile(baseOf(store, workspaceId, role), profile), draft ?? store.rolePrompts.get(workspaceId, role));
+}
+
+/** 项目页「编辑提示词」弹框（AU-21）。draft：还没保存的三段，用来预览拼好的全文。 */
+export function rolePromptView(store: StorePort, workspaceId: string, role: string, draft?: RolePromptParts): RolePromptView {
+  return {
+    workspaceId,
+    role,
+    roleName: roleName(store, role),
+    base: baseOf(store, workspaceId, role),
+    profile: store.userProfile.get()?.body ?? null,
+    prompt: store.rolePrompts.get(workspaceId, role),
+    final: instructionsFor(store, workspaceId, role, draft),
+  };
+}
+
+/** 存三段，再让这个项目的这个助手换新会话（AU-20 的同一条路）。 */
+export function saveRolePrompt(store: StorePort, input: RolePromptParts & { workspaceId: string; role: string; expectedVersion: number }): RolePromptView {
+  return store.transaction(() => {
+    store.rolePrompts.set(input);
+    refreshRole(store, input.workspaceId, input.role);
+    return rolePromptView(store, input.workspaceId, input.role);
+  });
+}

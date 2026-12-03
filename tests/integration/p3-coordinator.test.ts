@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ChannelNotifier, claimMismatch, CoordinatorService, McpGateway, PlanService, RunSupervisor, TaskGraphScheduler, refreshPlan, requestRefresh } from '@paldock/application';
+import { ChannelNotifier, claimMismatch, CoordinatorService, McpGateway, PlanService, RunSupervisor, TaskGraphScheduler, refreshPlan, requestRefresh, saveRolePrompt } from '@paldock/application';
 import type { Card, ChannelAddress, MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
 import { P2_DEFAULTS } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -175,6 +175,22 @@ describe('协调助手主会话', () => {
     const first = await nthRun(1);
     expect(first.request.instructions).toContain('你只读');
     expect(first.request.instructions).toMatch(/\n\n使用者档案（[^\n]*\n称呼：Willem$/);
+  });
+
+  it('按项目改协调助手的提示词（AU-21）：存了以后下一句话起新会话，说明末尾是档案再是三段', async () => {
+    await setup();
+    store.userProfile.set('称呼：Willem');
+    say('第一句');
+    const first = await nthRun(1);
+    first.reply('好');
+    await waitIdle();
+    saveRolePrompt(store, { workspaceId: session.workspaceId, role: 'coordinator', duty: '', habits: '拆计划前先问清楚', reporting: '', expectedVersion: 0 });
+    say('第二句');
+    const second = await nthRun(2);
+    expect(second.request.resumeThreadId).toBeUndefined();
+    expect(second.request.instructions).toMatch(/称呼：Willem\n\n这个项目里用户给你的补充（[^\n]*\n做事习惯：\n拆计划前先问清楚$/);
+    second.reply('好');
+    await waitIdle();
   });
 
   it('现在就让助手换新会话（AU-20）：正在跑的一轮不打断；下次唤醒开新会话（带摘要和最近消息、新档案），之后照常续用', async () => {

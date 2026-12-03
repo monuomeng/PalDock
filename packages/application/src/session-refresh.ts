@@ -1,4 +1,5 @@
-import { AgentRole, type RefreshPlan, type StorePort } from '@paldock/contracts';
+import type { RefreshPlan, StorePort } from '@paldock/contracts';
+import { roleName } from './task-service.js';
 
 /**
  * 「现在就让助手换新会话」（AU-20）：使用者档案只在会话开头发一次，要马上用上就让开过会话的助手换新会话。
@@ -20,16 +21,20 @@ export function refreshPlan(store: StorePort): RefreshPlan {
     const roles = entry(session.workspaceId).roles;
     const same = roles.find((r) => r.role === session.role);
     if (same) same.busy ||= session.status === 'busy';
-    else roles.push({ role: session.role, name: nameOf(store, session.role), busy: session.status === 'busy' });
+    else roles.push({ role: session.role, name: roleName(store, session.role), busy: session.status === 'busy' });
   }
   const projects = [...byProject.values()];
   return { projects, sessions: projects.reduce((n, p) => n + p.conversations + p.roles.length, 0) };
 }
 
-const nameOf = (store: StorePort, role: string) => {
-  const parsed = AgentRole.safeParse(role);
-  return (parsed.success && store.agents.getProfile(parsed.data)?.displayName) || role;
-};
+/** 改了这个项目这个助手的提示词（AU-21）：只让它换新会话。协调助手 = 这个项目开过会话的对话。 */
+export function refreshRole(store: StorePort, workspaceId: string, role: string): void {
+  if (role === 'coordinator') {
+    store.coordinator.requestFresh(store.coordinator.startedChatSessions().filter((s) => s.workspaceId === workspaceId).map((s) => s.sessionId));
+    return;
+  }
+  for (const session of store.roleSessions.started()) if (session.workspaceId === workspaceId && session.role === role) store.roleSessions.requestRetire(session.id);
+}
 
 /** 照 refreshPlan 的范围记下换新会话；返回记下的范围。 */
 export function requestRefresh(store: StorePort): RefreshPlan {

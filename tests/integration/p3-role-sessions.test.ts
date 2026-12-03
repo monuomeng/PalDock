@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { McpGateway, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, assignSteps, coordinatorMember, refreshPlan, requestRefresh } from '@paldock/application';
+import { McpGateway, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, assignSteps, coordinatorMember, refreshPlan, requestRefresh, rolePromptView, saveRolePrompt } from '@paldock/application';
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -480,6 +480,34 @@ describe('角色会话复用', () => {
     r3.succeed();
     await idle();
     expect(sessions().map((s) => s.status)).toEqual(['retired', 'idle']);
+  });
+
+  it('按项目改助手提示词（AU-21）：存了以后这个助手下一轮写小结、再下一轮新会话用新的；快照里是新的全文；别的角色不受影响', async () => {
+    await setup({ maxRunsPerTask: 1 });
+    await runPlan([
+      { key: 'r1', role: 'developer' },
+      { key: 'r2', role: 'developer' },
+      { key: 'r3', role: 'developer' },
+    ]);
+    const r1 = await started('r1');
+    const before = r1.request.instructions!;
+    // 三段都空时和没有这个功能一样
+    expect(rolePromptView(store, workspaceId, 'developer').final).toBe(before);
+    const saved = saveRolePrompt(store, { workspaceId, role: 'developer', duty: '只动和目标有关的文件', habits: '', reporting: '先说结果', expectedVersion: 0 });
+    expect(saved.prompt).toMatchObject({ version: 1 });
+    expect(saved.final.startsWith(`${before}\n\n`)).toBe(true);
+    expect(rolePromptView(store, workspaceId, 'tester').final).not.toContain('只动和目标有关的文件');
+    r1.succeed();
+    const r2 = await started('r2');
+    expect(r2.request.resumeThreadId).toBe(r1.threadId);
+    expect(r2.request.prompt).toContain('调用 write_summary');
+    r2.succeed();
+    const r3 = await started('r3');
+    expect(r3.request.resumeThreadId).toBeUndefined();
+    expect(r3.request.instructions).toBe(saved.final);
+    expect(store.launches.get(r3.request.runId)!.segments.find((x) => x.kind === 'role')!.body).toBe(saved.final);
+    r3.succeed();
+    await idle();
   });
 
   it('续用失败（原生会话没了）：换下这个会话，开新会话重试，带角色说明', async () => {

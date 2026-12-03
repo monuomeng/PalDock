@@ -9,7 +9,7 @@ import {
   type PairingRecord,
 } from './channels.js';
 import { CheckCommand, type AgentOverrideRecord, type AgentSettings, type AttentionItem, type MessageRecord, type TaskDetail, type TaskSummary, type WorkspaceRecord, type WorkspaceStats } from './records.js';
-import type { UserProfile } from './storage.js';
+import type { RolePrompt, UserProfile } from './storage.js';
 import type { ConversationDetail, MainSessionRecord, SessionOverview } from './conversations.js';
 import type { RunLaunchRecord } from './run-launches.js';
 import type { MemberProfile, TaskMemberView } from './members.js';
@@ -30,6 +30,21 @@ export interface PromptSettingsView {
   profile: UserProfile | null;
   /** 档案最多几个字（PROFILE_MAX_CHARS；渲染进程只能从这里拿到）。 */
   profileMax: number;
+}
+
+/** 每段最多几个字（AU-21）。 */
+export const ROLE_PROMPT_MAX_CHARS = 2000;
+const RolePromptDraft = z.object({ duty: z.string().max(ROLE_PROMPT_MAX_CHARS), habits: z.string().max(ROLE_PROMPT_MAX_CHARS), reporting: z.string().max(ROLE_PROMPT_MAX_CHARS) });
+
+/** 项目页「编辑提示词」弹框（AU-21）。base：这个助手的基础运行约定（按这个项目填好）；final：最终发给它的全文。 */
+export interface RolePromptView {
+  workspaceId: string;
+  role: string;
+  roleName: string;
+  base: string;
+  profile: string | null;
+  prompt: RolePrompt | null;
+  final: string;
 }
 
 /**
@@ -167,6 +182,10 @@ export const CommandArgs = {
   /** 换新会话前列出会换哪些；确认后 sessions.refresh 记下。 */
   'sessions.refreshPlan': z.object({}),
   'sessions.refresh': z.object({}),
+  /** 项目页「编辑提示词」（AU-21）：draft 给了就按没保存的三段预览全文。 */
+  'rolePrompt.get': z.object({ workspaceId: Id, role: AgentRole, draft: RolePromptDraft.optional() }),
+  /** 存三段（版本对不上抛 conflict），再让这个项目的这个助手换新会话。 */
+  'rolePrompt.set': RolePromptDraft.extend({ workspaceId: Id, role: AgentRole, expectedVersion: z.number().int().min(0) }),
   /** 登记一个项目（git 仓库根目录），不建任务：对话页要先有项目才能和协调助手说话。 */
   'workspace.add': z.object({ rootPath: z.string().min(1).max(1000) }),
   /** 添加项目前先看一下文件夹（AU-16）：只读，不改任何东西。 */
@@ -345,6 +364,8 @@ export interface CommandResults {
   'profile.set': PromptSettingsView;
   'sessions.refreshPlan': RefreshPlan;
   'sessions.refresh': RefreshPlan;
+  'rolePrompt.get': RolePromptView;
+  'rolePrompt.set': RolePromptView;
   'workspace.add': WorkspaceRecord;
   'workspace.inspect': ProjectSetupView;
   'workspace.initialize': WorkspaceRecord;

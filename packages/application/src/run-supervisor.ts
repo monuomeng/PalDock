@@ -107,7 +107,8 @@ function redactRequest(request: RuntimeApprovalRequest): RuntimeApprovalRequest 
 }
 import { operationOf, riskOf } from './risk.js';
 import type { McpGateway } from './mcp-gateway.js';
-import { roleInstructions, roleTurnPrompt, workBrief } from './prompts.js';
+import { roleTurnPrompt, workBrief } from './prompts.js';
+import { instructionsFor } from './role-prompts.js';
 import { RoleSessionPool, type RoleSessionLease } from './role-sessions.js';
 import { nodeOf } from './task-graph-scheduler.js';
 import { coordinatorMember, memberOfDispatch } from './members.js';
@@ -816,14 +817,11 @@ export class RunSupervisor {
       );
     }
     const turn = (fresh: boolean): [Parameters<typeof start>[0], SentParts] => {
-      const project = store.tasks.getWorkspace(live.task.workspaceId)!;
-      const profile = AgentRole.safeParse(live.role);
-      const displayName = (profile.success && store.agents.getProfile(profile.data)?.displayName) || live.role;
       const handoff = fresh ? this.pool.inheritedSummary(live.lease!.session) : null;
       return [
         {
           prompt: roleTurnPrompt({ worktree: live.worktree!, packet: plan.prompt, inheritedSummary: handoff, writeSummary: live.lease!.summaryTurn, ...(brief ? { brief } : {}) }),
-          ...(fresh ? { instructions: roleInstructions({ name: live.role, displayName }, project, store.userProfile.get()?.body) } : { resumeThreadId: live.lease!.session.nativeThreadId! }),
+          ...(fresh ? { instructions: instructionsFor(store, live.task.workspaceId, live.role) } : { resumeThreadId: live.lease!.session.nativeThreadId! }),
         },
         { task: plan.prompt, brief, handoff, resumed: !fresh, wake: plan.wake },
       ];

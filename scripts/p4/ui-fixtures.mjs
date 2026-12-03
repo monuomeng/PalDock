@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { coordinatorInstructions, roleInstructions } from '../../packages/application/dist/prompts.js';
+import { coordinatorInstructions, roleInstructions, withProfile, withRolePrompt } from '../../packages/application/dist/prompts.js';
 
 const root = resolve(fileURLToPath(import.meta.url), '../../../apps/desktop/static');
 const now = Date.parse('2026-11-26T10:20:00Z');
@@ -372,6 +372,14 @@ const promptSettings = {
   profileMax: 4000,
 };
 
+// AU-21 编辑提示词：开发助手，项目 PalDock；三段默认空（真实界面不预填），截图时再填
+const rolePromptBase = roleInstructions({ name: 'developer', displayName: '开发助手' }, { name: 'PalDock', rootPath: 'D:\\PalDock' });
+const rolePrompt = { workspaceId: 'w1', role: 'developer', roleName: '开发助手', base: rolePromptBase, profile: null, prompt: null, final: rolePromptBase };
+export const rolePromptFilled = (profile, parts) => {
+  const prompt = { workspaceId: 'w1', role: 'developer', ...parts, version: 2, updatedAt: '2026-11-30T08:00:00Z' };
+  return { ...rolePrompt, profile, prompt, final: withRolePrompt(withProfile(rolePromptBase, profile), parts) };
+};
+
 // AU-20 换新会话：开发助手正在跑一轮；还没开过会话的项目不列
 const refreshPlan = {
   projects: [
@@ -381,7 +389,7 @@ const refreshPlan = {
   sessions: 6,
 };
 
-export const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
+export const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes },
   'external.list': [], 'external.config': null, 'agent.overrides': [],

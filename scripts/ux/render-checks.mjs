@@ -11,7 +11,7 @@
 // 用法：pnpm build 之后 `node scripts/ux/render-checks.mjs`；有失败时退出码 1。
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
 import { createRequire } from 'node:module';
-import { bigFixtures, previewServer } from '../p4/ui-fixtures.mjs';
+import { bigFixtures, previewServer, rolePromptFilled } from '../p4/ui-fixtures.mjs';
 
 const server = previewServer();
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -768,7 +768,7 @@ const proj = await page.evaluate(() => {
 check(
   '项目页：目录每个项目写任务数和等你几件（和待我处理同一个数）；顶上快捷跳转；助手表四列、模型是真下拉；项目现况点了去对应页面',
   proj.dir.find((d) => d.ws === 'w1')?.text === '任务 5等你 6' && proj.dir.find((d) => d.ws === 'w1').current && proj.dir.find((d) => d.ws === 'w2')?.text === '任务 0' &&
-    proj.jump.join() === '助手,项目现况,授权,其他设置,外部 MCP,常驻进程' && proj.heads.join() === '角色,负责,执行器,模型' && proj.roles > 0 && proj.modelSelects === proj.roles &&
+    proj.jump.join() === '助手,项目现况,授权,其他设置,外部 MCP,常驻进程' && proj.heads.join() === '角色,负责,执行器,模型,提示词' && proj.roles > 0 && proj.modelSelects === proj.roles &&
     proj.stats.join() === '对话 3 ›|#/chat?ws=w1,任务 5 ›|#/tasks?ws=w1,等你处理 6 ›|#/attention?ws=w1' && proj.residentStat === 'SPAN' &&
     proj.grantRows.join() === '助手能碰的范围,需要批准时,联网,工作方式,团队还是单人,简单计划自动确认,手机上能批到哪' && proj.overflow <= 0,
   JSON.stringify(proj),
@@ -857,6 +857,51 @@ check(
   scoped.tag === '项目：博客' && scoped.clear === '#/tasks' && scoped.rows === 0 && scoped.empty === '「博客」还没有任务。' && !unscoped.tag && unscoped.rows > 0,
   JSON.stringify({ scoped, unscoped }),
 );
+
+// ---- AU-21 项目页「编辑提示词」（稿 系统提示词 v1 f / g）----
+await page.setViewportSize({ width: 1440, height: 900 });
+await goShown('#/project?ws=w1');
+const promptButtons = await page.evaluate(() => [...document.querySelectorAll('[data-e2e="proj-role"] [data-e2e="role-prompt-open"]')].length === document.querySelectorAll('[data-e2e="proj-role"]').length);
+await page.click('[data-e2e="role-prompt-open"][data-role="developer"]');
+await page.waitForSelector('dialog[data-e2e="role-prompt"][open]');
+const rp = await page.evaluate(() => {
+  const d = document.querySelector('dialog[data-e2e="role-prompt"]');
+  return {
+    title: d.querySelector('h2').textContent,
+    meta: d.querySelector('.role-prompt-head .hint').textContent,
+    base: d.querySelector('.role-readonly .prompt-text').textContent === window.paldock.__f['rolePrompt.get'].base,
+    inputs: [...d.querySelectorAll('[data-e2e="role-prompt-input"]')].map((t) => `${t.getAttribute('aria-label')}:${t.value}`),
+    save: d.querySelector('[data-e2e="role-prompt-save"]').disabled,
+    finalOpen: d.querySelector('.role-final').open,
+    overflow: d.scrollWidth - d.clientWidth,
+  };
+});
+await page.fill('[data-e2e="role-prompt-input"][data-key="habits"]', '先读测试再动手');
+const rpTyped = await page.evaluate(() => !document.querySelector('[data-e2e="role-prompt-save"]').disabled);
+await page.click('[data-e2e="role-prompt-reset"]');
+const rpReset = await page.evaluate(() => ({ empty: [...document.querySelectorAll('[data-e2e="role-prompt-input"]')].every((t) => t.value === ''), save: document.querySelector('[data-e2e="role-prompt-save"]').disabled }));
+await page.click('[data-e2e="role-prompt-final-toggle"]');
+const rpFinal = await page.evaluate(() => ({ text: document.querySelector('[data-e2e="role-prompt-final"]').textContent === window.paldock.__f['rolePrompt.get'].final, visible: document.querySelector('[data-e2e="role-prompt-final"]').getBoundingClientRect().height > 0, size: document.querySelector('[data-e2e="role-prompt-final-size"]').textContent }));
+await page.keyboard.press('Escape');
+const rpClosed = await page.waitForFunction(() => !document.querySelector('dialog[data-e2e="role-prompt"]'), null, { timeout: 2000 }).then(() => true, () => false);
+check(
+  '编辑提示词：助手表每行都有；弹框左边是这个助手的基础运行约定原文（只读），右边三段默认空；改了才能保存、恢复默认清空；拼好的全文默认收起、点开是服务端拼的全文；没改时 Esc 直接关',
+  promptButtons && rp.title === '开发助手的提示词' && rp.meta === 'PalDock 项目 · 还没改过' && rp.base && rp.inputs.join() === '职责:,做事习惯:,汇报风格:' && rp.save && !rp.finalOpen && rp.overflow <= 0 &&
+    rpTyped && rpReset.empty && rpReset.save && rpFinal.text && rpFinal.visible && rpFinal.size.startsWith('= 基础运行约定 + 使用者档案 + 这个助手的三段 · 约 ') && rpClosed,
+  JSON.stringify({ promptButtons, rp, rpTyped, rpReset, rpFinal, rpClosed }),
+);
+// 改过的：标题写第几版、哪天改的；三段是存着的；全文里档案在前、三段在后
+await page.evaluate((v) => (window.paldock.__f['rolePrompt.get'] = v), rolePromptFilled('称呼：Willem', { duty: '写代码、跑命令', habits: '', reporting: '先说结果' }));
+await page.click('[data-e2e="role-prompt-open"][data-role="developer"]');
+await page.waitForSelector('dialog[data-e2e="role-prompt"][open]');
+const rpFilled = await page.evaluate(() => {
+  const d = document.querySelector('dialog[data-e2e="role-prompt"]');
+  const final = d.querySelector('[data-e2e="role-prompt-final"]').textContent;
+  return { meta: d.querySelector('.role-prompt-head .hint').textContent, inputs: [...d.querySelectorAll('[data-e2e="role-prompt-input"]')].map((t) => t.value), order: final.indexOf('称呼：Willem') < final.indexOf('职责：\n写代码、跑命令') && final.indexOf('称呼：Willem') > 0 };
+});
+await page.keyboard.press('Escape');
+await page.waitForFunction(() => !document.querySelector('dialog[data-e2e="role-prompt"]'), null, { timeout: 2000 }).catch(() => {});
+check('编辑提示词：改过的写第几版、哪天改的，三段是存着的，全文里档案在前、三段在后', rpFilled.meta === 'PalDock 项目 · 第 2 版 · 11/30 改过' && rpFilled.inputs.join('|') === '写代码、跑命令||先说结果' && rpFilled.order, JSON.stringify(rpFilled));
 
 // ---- AU-20 设置里的「系统提示词」页（稿 系统提示词 v1）----
 await page.setViewportSize({ width: 1440, height: 900 });

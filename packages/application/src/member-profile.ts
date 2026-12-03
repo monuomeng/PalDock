@@ -1,7 +1,7 @@
 import { CodedError, type GrantExceptionRecord, type MemberProfile, type ProfileDelivery, type ProfileGap, type ProfilePermissions, type ProfileItem, type RunRecord, type StorePort, type TaskDetail, type TaskGrantScope, type TaskMemberView } from '@paldock/contracts';
 import { enforcementGaps, exceptionHonored, exceptionLines, grantLines, grantRules, redact, SHARED_BRANCH_LINE } from '@paldock/domain';
 import { COORDINATOR_ROLE, memberNodeKey, membersOf, REVIEWER_ROLE } from './members.js';
-import { mainInstructions, roleInstructions } from './prompts.js';
+import { instructionsFor } from './role-prompts.js';
 import { skipsReview, writableRole } from './review-gate.js';
 import type { NameOf } from './team-timeline.js';
 
@@ -98,10 +98,7 @@ function deliveriesOf(store: StorePort, detail: TaskDetail, member: TaskMemberVi
 
 /** 角色现在的默认说明：协调助手按项目的工作模式（单人 / 团队），其余按角色。脱敏后给。 */
 function roleTemplate(store: StorePort, detail: TaskDetail, member: TaskMemberView, nameOf: NameOf): string {
-  const project = detail.workspace;
-  const profile = store.userProfile.get()?.body;
-  if (member.role !== COORDINATOR_ROLE) return redact(roleInstructions({ name: member.role, displayName: nameOf(member.role) }, project, profile));
-  return redact(mainInstructions(project, store.projectSettings.get(project.id), profile));
+  return redact(instructionsFor(store, detail.workspace.id, member.role));
 }
 
 /**

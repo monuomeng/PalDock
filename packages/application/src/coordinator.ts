@@ -19,7 +19,8 @@ import {
 } from '@paldock/contracts';
 import { headline, isResumeFailure, isUnmetClosed, P3_DEFAULTS, runMachine, taskMachine, taskRef, type P3Limits } from '@paldock/domain';
 import { coordinatorMember } from './members.js';
-import { delegateInstructions, delegatePrompt, mainInstructions, soloReviewPrompt, wakePrompt } from './prompts.js';
+import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
+import { instructionsFor } from './role-prompts.js';
 import { allowForTask } from './grant-exceptions.js';
 import { executorOfRole } from './agent-service.js';
 import { dirtyFiles } from './git.js';
@@ -778,7 +779,7 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
       askSummary,
     });
     // 角色说明只在新开会话时给；续用时会话里已经有了
-    const instructions = mainInstructions(project, settings, store.userProfile.get()?.body);
+    const instructions = instructionsFor(store, project.id, 'coordinator');
     // 进度唤醒：这一轮的回复不进主对话，要告诉用户时它调 notify_user。
     // 要你决定的审批（2026-12-02 Willem 签收前核对）：问题卡片（suggest_decision，或 20 秒内没问时宿主自己问）就是给你看的那句话，
     // 这一轮的其余回复（「我会登记这次审批」之类）不再进主对话，同一件事不说两遍

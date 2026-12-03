@@ -1,4 +1,4 @@
-import type { CleanupRecord, CommandArgsOf, Executor, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord, WorkspaceStats } from '@paldock/contracts';
+import type { AgentRole, CleanupRecord, CommandArgsOf, Executor, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord, WorkspaceStats } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h, scrollTable } from '../dom.js';
 import { EXECUTOR_LABEL, ROLE_DUTY } from '../format.js';
@@ -8,6 +8,7 @@ import { pausedBanner } from './paused.js';
 import { countCards, grouped } from './attention-counts.js';
 import { projectDir, workspaceRow } from './project-dir.js';
 import { cleanupCard, scanView } from './cleanup-card.js';
+import { openRolePrompt } from './role-prompt.js';
 
 type Act = (run: () => Promise<unknown>) => () => Promise<void>;
 type ModePatch = Omit<CommandArgsOf<'project.setMode'>, 'workspaceId' | 'expectedVersion' | 'confirmDirect'>;
@@ -153,14 +154,19 @@ function statusLinks(workspace: WorkspaceRecord, stats: WorkspaceStats | undefin
 }
 
 /** 助手表：角色 / 负责 / 执行器 / 模型；项目单独设置过的在「负责」下面写一句（全局是什么）。 */
+/** 「编辑提示词」（AU-21）：打开弹框；存了以后项目页重画。 */
+const editPromptButton = (workspace: WorkspaceRecord, role: AgentRole, act: Act, label = '编辑提示词') =>
+  h('button', { type: 'button', 'data-e2e': 'role-prompt-open', 'data-role': role, onclick: () => void act(() => openRolePrompt(workspace.id, role, workspace.name, () => void act(async () => {})()))() }, label);
+
 function assistantsTable(view: ProjectAssistantsView, act: Act): HTMLElement {
   const { workspace } = view;
-  if (view.settings.mode === 'solo') return h('p', { class: 'hint' }, `单人模式：一个助手全权接管（${EXECUTOR_LABEL[view.soloExecutor]}），不拆计划。在下面「授权」的「团队还是单人」里改。`);
+  if (view.settings.mode === 'solo')
+    return h('p', { class: 'hint' }, `单人模式：一个助手全权接管（${EXECUTOR_LABEL[view.soloExecutor]}），不拆计划。在下面「授权」的「团队还是单人」里改。`, ' ', editPromptButton(workspace, 'coordinator', act, '编辑单人助手的提示词'));
   return scrollTable(
     h(
       'table',
       { class: 'agents proj-agents' },
-      h('thead', {}, h('tr', {}, h('th', {}, '角色'), h('th', {}, '负责'), h('th', {}, '执行器'), h('th', {}, '模型'))),
+      h('thead', {}, h('tr', {}, h('th', {}, '角色'), h('th', {}, '负责'), h('th', {}, '执行器'), h('th', {}, '模型'), h('th', {}, h('span', { class: 'sr-only' }, '提示词')))),
       h(
         'tbody',
         {},
@@ -179,6 +185,7 @@ function assistantsTable(view: ProjectAssistantsView, act: Act): HTMLElement {
             ),
             // 模型跟着执行器整组覆盖：改模型时把当前实际的执行器一起写成项目覆盖
             h('td', { class: 'nowrap' }, modelInput(`${profile.displayName}的模型`, executor, model, (next) => void act(() => call('agent.setOverride', { workspaceId: workspace.id, role: profile.role, executor, model: next }))())),
+            h('td', { class: 'nowrap' }, editPromptButton(workspace, profile.role, act)),
           ),
         ),
       ),

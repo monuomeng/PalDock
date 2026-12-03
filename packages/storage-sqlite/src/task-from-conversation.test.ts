@@ -62,8 +62,8 @@ describe('任务从哪个对话提出（迁移 048）', () => {
     const first = a.propose('第一个');
     b.propose('新一版', first);
     // 退回 047：拿掉这一列和索引（以及后面的迁移），再升级一次
-    store.db.raw.exec(`DROP INDEX tasks_from_conversation; ALTER TABLE tasks DROP COLUMN from_conversation_task_id; DROP TABLE user_profile; ALTER TABLE sessions DROP COLUMN fresh_requested; DELETE FROM schema_migrations WHERE version >= 48;`);
-    expect((await migrate(store.db)).to).toBe(50);
+    store.db.raw.exec(`DROP INDEX tasks_from_conversation; ALTER TABLE tasks DROP COLUMN from_conversation_task_id; DROP TABLE user_profile; ALTER TABLE sessions DROP COLUMN fresh_requested; DROP TABLE role_prompts; DELETE FROM schema_migrations WHERE version >= 48;`);
+    expect((await migrate(store.db)).to).toBe(51);
     expect(fromOf(first)).toBe(a.session.taskId);
     for (const id of [direct, notFromChat, a.session.taskId, b.session.taskId]) expect(fromOf(id)).toBeNull();
   });

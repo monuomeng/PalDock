@@ -150,6 +150,21 @@ export function withProfile(instructions: string, profile?: string | null): stri
   return body ? `${instructions}\n\n${PROFILE_HEADING}\n${body}` : instructions;
 }
 
+export const ROLE_PROMPT_HEADING = '这个项目里用户给你的补充（照着做；和上面的规则冲突时以上面为准）：';
+const ROLE_PROMPT_LABEL = { duty: '职责', habits: '做事习惯', reporting: '汇报风格' } as const;
+
+/**
+ * 按项目、按助手的提示词（AU-21）：拼在基础运行约定和使用者档案后面；三段都空（或没有）时原样返回。
+ * 只拼写了的段，每段一个小标题。代批席位不拼（同使用者档案）。
+ */
+export function withRolePrompt(instructions: string, parts?: Partial<Record<keyof typeof ROLE_PROMPT_LABEL, string>> | null): string {
+  const filled = (Object.keys(ROLE_PROMPT_LABEL) as (keyof typeof ROLE_PROMPT_LABEL)[]).flatMap((key) => {
+    const body = parts?.[key]?.trim();
+    return body ? [`${ROLE_PROMPT_LABEL[key]}：\n${body}`] : [];
+  });
+  return filled.length ? `${instructions}\n\n${ROLE_PROMPT_HEADING}\n${filled.join('\n\n')}` : instructions;
+}
+
 /** 协调助手的角色说明：只在新开原生会话时发一次（RunPlan.instructions），续用时不再重发。 */
 export function coordinatorInstructions(project: { name: string; rootPath: string }, profile?: string | null): string {
   return withProfile(`${COORDINATOR_RULES}\n项目：${project.name}（${project.rootPath}）`, profile);

@@ -581,6 +581,33 @@ export interface UserProfileStorePort {
   set(body: string): UserProfile | null;
 }
 
+/** 按项目、按助手的提示词（AU-21）：用户写的三段，拼在基础运行约定和使用者档案后面；三段都空 = 和没有时逐字相同。 */
+export interface RolePromptParts {
+  duty: string;
+  habits: string;
+  reporting: string;
+}
+
+export interface RolePrompt extends RolePromptParts {
+  workspaceId: string;
+  role: string;
+  /** 每存一次加 1。 */
+  version: number;
+  updatedAt: string;
+}
+
+export interface RolePromptInput extends RolePromptParts {
+  workspaceId: string;
+  role: string;
+  /** 看到的版本；还没有这一行时 0。对不上抛 conflict。 */
+  expectedVersion: number;
+}
+
+export interface RolePromptStorePort {
+  get(workspaceId: string, role: string): RolePrompt | null;
+  set(input: RolePromptInput): RolePrompt;
+}
+
 export interface StorePort {
   tasks: TaskStorePort;
   runs: RunStorePort;
@@ -637,6 +664,8 @@ export interface StorePort {
   receipts: ReceiptStorePort;
   /** 使用者档案（AU-20）。 */
   userProfile: UserProfileStorePort;
+  /** 按项目、按助手的提示词（AU-21）。 */
+  rolePrompts: RolePromptStorePort;
   /** 多个写入合成一个事务（内层用 SAVEPOINT）。 */
   transaction<T>(fn: () => T): T;
   interruptActiveWork(reason: string): RecoveryReport;

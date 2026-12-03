@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { CommandArgs, PROFILE_MAX_CHARS } from '@paldock/contracts';
 import { describe, expect, it } from 'vitest';
-import { PROFILE_HEADING, coordinatorInstructions, delegateInstructions, mainInstructions, roleInstructions } from './prompts.js';
+import { PROFILE_HEADING, ROLE_PROMPT_HEADING, coordinatorInstructions, delegateInstructions, mainInstructions, roleInstructions, withProfile, withRolePrompt } from './prompts.js';
 
 const project = { name: 'PalDock', rootPath: 'D:\\PalDock' };
 const ROLES = [
@@ -52,3 +52,23 @@ describe('使用者档案拼进助手说明（AU-20）', () => {
     expect(all('称呼：Willem')[1]).toBe(all()[1]);
   });
 });
+
+describe('按项目、按助手的三段拼进说明（AU-21）', () => {
+  const BEFORE = 'bdc202b65e51683480fe3e7cf0ef52161d349979ccb6cde5f92802cfacd9d92b';
+  const empty = [undefined, null, { duty: '', habits: '', reporting: '' }, { duty: ' ', habits: '\n', reporting: '\t' }];
+
+  it('三段都空（没有、空串、只有空白）时，每个角色、单人 / 团队拼出的说明和加档案之前逐字相同', () => {
+    for (const parts of empty) {
+      const [coordinator, ...rest] = withProfileAll().map((text) => withRolePrompt(text, parts));
+      expect(digest([coordinator!, delegateInstructions(project), ...rest])).toBe(BEFORE);
+    }
+  });
+
+  it('拼接顺序：基础运行约定 → 使用者档案 → 这个助手的三段；只拼写了的段', () => {
+    const base = roleInstructions({ name: 'developer', displayName: '开发助手' }, project);
+    const text = withRolePrompt(withProfile(base, '称呼：Willem'), { duty: '写代码', habits: '', reporting: '先说结果' });
+    expect(text).toBe(`${base}\n\n${PROFILE_HEADING}\n称呼：Willem\n\n${ROLE_PROMPT_HEADING}\n职责：\n写代码\n\n汇报风格：\n先说结果`);
+    expect(withRolePrompt(base, { duty: '', habits: ' 先读测试 ', reporting: '' })).toBe(`${base}\n\n${ROLE_PROMPT_HEADING}\n做事习惯：\n先读测试`);
+  });
+});
+
