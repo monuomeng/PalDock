@@ -2,11 +2,12 @@
 // 不调模型、不联网，不碰真实数据。取代 scripts/p1/e2e-check.mjs。
 // 用法：先 `pnpm install && pnpm build`，再在仓库根目录运行
 //   node scripts/ux/e2e-smoke.mjs [--out 目录] [--keep]
-// 结果写到 <out>/e2e-smoke.json，关键页面和每个失败的检查各存一张截图（<out>/e2e-*.png）；有失败时退出码 1，临时目录保留。
+// 结果写到 <out>/e2e-smoke.json，关键页面和每个失败的检查各存一张截图（<out>/e2e-*.png）；有失败时退出码 1，临时目录保留，
+// 这次的报告和截图另存到 <out>/failed-<时间>/，后面再跑不会覆盖。
 // 页面元素只认 data-e2e / data-action / data-status 这类标记（见 apps/desktop/renderer/src），不认样式类名。
 // 覆盖：启动连接与隔离、表单建任务到完成、审批（允许 / 拒绝、待我处理、重载后还在）、服务被结束后自动重启并恢复任务、
 // 开工预检卡片出现并能选（AU-00）、未达成节点的显示（AU-00）、关掉再打开后数据还在。后续界面改动把自己的关键路径加进来。
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { alive, harness, makeRepo, request, sleep, stopApp, waitFor } from './harness.mjs';
 
@@ -281,6 +282,13 @@ if (startFailure) {
 }
 if (leftovers.electron || leftovers.service) console.log(`结束后有残留进程：${JSON.stringify(leftovers)}`);
 writeFileSync(join(out, 'e2e-smoke.json'), JSON.stringify(report, null, 2));
+// 有失败时把这次的报告和截图另存一份到带时间的目录，后面再跑不会覆盖（AU-18 监督线程第 3 条）
+if (failed) {
+  const keep = join(out, `failed-${report.checkedAt.replace(/[:.]/g, '-')}`);
+  mkdirSync(keep, { recursive: true });
+  for (const name of readdirSync(out)) if (name === 'e2e-smoke.json' || (name.startsWith('e2e-') && name.endsWith('.png'))) copyFileSync(join(out, name), join(keep, name));
+  console.log(`\n没过的：\n${results.filter((r) => !r.pass).map((r) => `- ${r.name}${r.detail ? `（${r.detail}）` : ''}`).join('\n')}\n这次的报告和截图另存在：${keep}`);
+}
 console.log(`\n${report.passed} passed, ${failed} failed${warnings.length ? `, ${warnings.length} warnings` : ''}${startFailure ? '（应用没起来）' : ''} → ${join(out, 'e2e-smoke.json')}`);
 if (failed === 0 && !argv.includes('--keep')) {
   await sleep(1000);
