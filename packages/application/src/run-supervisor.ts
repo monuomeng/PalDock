@@ -362,7 +362,8 @@ export class RunSupervisor {
         await live.handle?.dispose();
       }),
     );
-    await Promise.allSettled([...this.inflight]);
+    // 等后台步骤做完再让调用方关库；等的时候由事件新起的（例如叫停后的退出核实）也一并等，最多几轮
+    for (let round = 0; round < 5 && this.inflight.size > 0; round++) await Promise.allSettled([...this.inflight]);
     this.live.clear();
   }
 

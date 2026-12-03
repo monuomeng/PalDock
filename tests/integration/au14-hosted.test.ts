@@ -75,6 +75,7 @@ let gateway: McpGateway;
 let workspaceId: string;
 let proposerRunId: string;
 const logs: string[] = [];
+let generations = 0;
 const prompts: string[] = [];
 const events: PersistentEvent[] = [];
 /** 收尾开始后不再把事件交给调度器和闸门（停进程时的事件不能再派出新的 Run）。 */
@@ -107,7 +108,9 @@ async function setup(limits: Partial<typeof LIMITS & { approvalTtlMs: number }> 
     gate.onEvents(batch);
     hosted.onEvents(batch);
   };
-  const log = (message: string) => logs.push(message);
+  // 只收这一个用例的日志：上一个用例收尾后才到的不算到这里（Windows 上列进程慢，曾经串到下一个用例里）
+  const generation = ++generations;
+  const log = (message: string) => void (generation === generations && logs.push(message));
   hosted = new HostedProcessService({ store, publish, log, dataRoot: data, limits: { ...LIMITS, ...limits } });
   gateway = new McpGateway({ store, publish, plans: () => plans, hosted: () => hosted });
   const approve = (token: string) => void gateway.call(gateway.authenticate(token)!, 'submit_review', { decision: 'accept', requirementMet: true, reason: '看过了' });
@@ -149,7 +152,8 @@ afterEach(async () => {
   await supervisor?.stop();
   // 测试起的进程一律停掉（事件不再往下传）
   for (const p of store?.processes.active() ?? []) if (p.status === 'running' || p.status === 'starting') await hosted.stopProcess(p, 'user');
-  expect(logs.filter((l) => / failed/.test(l) && !/finished: failed/.test(l))).toEqual([]);
+  const failed = logs.filter((l) => / failed/.test(l) && !/finished: failed/.test(l));
+  // 先收尾再断言：一个用例没过不连累后面的（状态都复位）
   store?.close();
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   closing = false;
@@ -160,6 +164,7 @@ afterEach(async () => {
   events.length = 0;
   onWork = () => {};
   reviewHold = Promise.resolve();
+  expect(failed).toEqual([]);
 }, 60_000);
 
 async function until<T>(read: () => T, ok: (value: T) => boolean, what: string, ms = 30_000): Promise<T> {
