@@ -14,13 +14,14 @@ const argv = process.argv.slice(2);
 const at = argv.indexOf('--out');
 const out = resolve(at >= 0 && argv[at + 1] ? argv[at + 1] : 'e2e-results');
 mkdirSync(out, { recursive: true });
-const { work, dataRoot, ports, launch, connectPage, closeMainWindow } = harness({ prefix: 'pd-e2e-' });
+const { work, dataRoot, ports, launch, connectPage, closeMainWindow, warnings } = harness({ prefix: 'pd-e2e-' });
 const repo = join(work, 'demo repo');
 
 const results = [];
 let firstOutput = '';
 let page = null;
 let shots = 0;
+// 截图超时不算失败，记进报告的 warnings（harness.mjs）
 const screenshot = async (name) => page?.screenshot(join(out, `e2e-${name}.png`)).catch(() => {});
 
 /** 记一项检查；没过时先截图。 */
@@ -266,6 +267,7 @@ const report = {
   failed,
   ...(startFailure ? { startFailure } : {}),
   results,
+  warnings,
   leftovers,
   appOutputTail: app.output.split('\n').slice(-60),
   // 关掉之前那次的完整输出（含本地服务日志）：查「关窗后锁没清」这类问题用
@@ -279,7 +281,7 @@ if (startFailure) {
 }
 if (leftovers.electron || leftovers.service) console.log(`结束后有残留进程：${JSON.stringify(leftovers)}`);
 writeFileSync(join(out, 'e2e-smoke.json'), JSON.stringify(report, null, 2));
-console.log(`\n${report.passed} passed, ${failed} failed${startFailure ? '（应用没起来）' : ''} → ${join(out, 'e2e-smoke.json')}`);
+console.log(`\n${report.passed} passed, ${failed} failed${warnings.length ? `, ${warnings.length} warnings` : ''}${startFailure ? '（应用没起来）' : ''} → ${join(out, 'e2e-smoke.json')}`);
 if (failed === 0 && !argv.includes('--keep')) {
   await sleep(1000);
   rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });

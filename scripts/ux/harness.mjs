@@ -4,7 +4,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
 export const root = resolve(import.meta.dirname, '..', '..');
 const appDir = join(root, 'apps', 'desktop');
@@ -58,9 +58,14 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
     return child;
   }
 
+  /** 截图超时这类不算失败、但报告里要看得见的事（哪张图、当时窗口什么状态）；脚本自己决定写进报告。 */
+  const warnings = [];
+
   /**
    * 连上主窗口（不是桌宠）的调试端口：evaluate 执行表达式，send 发原始 CDP 命令，screenshot 存 PNG。
    * 最多等 timeoutMs（默认 90 秒，连上即走）：新构建在 Windows 上第一次启动可能要过一遍安全扫描，慢得多。
+   * 每个命令都有超时（send 默认 30 秒，evaluate 120 秒）：一个命令不返回不会把整次检查挂住，超时抛出带方法名的错误。
+   * 截图超时不算失败：记进 warnings（带页面可见状态和窗口状态，判断是不是被最小化了），返回 false。
    */
   async function connectPage({ timeoutMs = 90_000 } = {}) {
     const deadline = Date.now() + timeoutMs;
@@ -76,23 +81,43 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
           // 页面关了（关窗口、重载）时连接断开：还在等的命令一律失败，不挂住
           const closed = new Promise((_, fail) => ws.addEventListener('close', () => fail(new Error('调试连接已断开'))));
           closed.catch(() => {});
-          const send = (method, params) =>
+          const send = (method, params, timeout = 30_000) =>
             new Promise((done, fail) => {
               closed.catch(fail);
               const my = ++id;
-              ws.addEventListener('message', function on(e) {
+              const on = (e) => {
                 const m = JSON.parse(e.data);
                 if (m.id !== my) return;
+                clearTimeout(timer);
                 ws.removeEventListener('message', on);
                 done(m.result);
-              });
+              };
+              const timer = setTimeout(() => {
+                ws.removeEventListener('message', on);
+                fail(new Error(`CDP ${method} ${Math.round(timeout / 1000)} 秒没返回`));
+              }, timeout);
+              ws.addEventListener('message', on);
               ws.send(JSON.stringify({ id: my, method, params }));
             });
           const evaluate = async (expression) =>
-            (await send('Runtime.evaluate', { expression: `(async () => (${expression}))()`, awaitPromise: true, returnByValue: true }))?.result?.value;
+            (await send('Runtime.evaluate', { expression: `(async () => (${expression}))()`, awaitPromise: true, returnByValue: true }, 120_000))?.result?.value;
+          /** 当时页面看不看得见、窗口是不是最小化：各自 5 秒拿不到就写拿不到。 */
+          const windowState = async () => {
+            const visibility = await send('Runtime.evaluate', { expression: 'document.visibilityState', returnByValue: true }, 5_000).then((r) => r?.result?.value, (e) => `拿不到（${e.message}）`);
+            const windowState = await mainWindowState();
+            return { visibility, windowState };
+          };
           const screenshot = async (path) => {
-            const shot = await send('Page.captureScreenshot', { format: 'png' });
-            if (shot?.data) writeFileSync(path, Buffer.from(shot.data, 'base64'));
+            try {
+              const shot = await send('Page.captureScreenshot', { format: 'png' });
+              if (shot?.data) writeFileSync(path, Buffer.from(shot.data, 'base64'));
+              return true;
+            } catch (error) {
+              const warning = { kind: 'screenshot', path, error: error.message, ...(await windowState()) };
+              warnings.push(warning);
+              console.log(`WARN  截图没拿到：${basename(path)}（${warning.error}；页面 ${warning.visibility}，窗口 ${warning.windowState}）`);
+              return false;
+            }
           };
           return { evaluate, send, screenshot };
         }
@@ -104,28 +129,48 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
   }
 
   /**
-   * 像用户点关闭按钮那样关主窗口：在主进程里调 BrowserWindow.close()，会走 'close' 事件。
-   * 渲染页里的 window.close() 在 Linux 上不触发 'close' 事件，验不到产品的关窗逻辑。
+   * 在 Electron 主进程里对主窗口（不是桌宠）执行一段代码（body 里用 main 指主窗口），返回结果；5 秒没回就算失败。
+   * Electron 没有实现 Browser.getWindowForTarget 这类浏览器级命令，窗口状态只能从主进程问。
    */
-  async function closeMainWindow() {
+  async function mainWindowEval(body) {
     const { inspect } = ports();
     if (!inspect) throw new Error('输出里没有主进程调试端口（Debugger listening on）');
     const target = (await (await fetch(`http://127.0.0.1:${inspect}/json/list`)).json())[0];
     const ws = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise((r, j) => (ws.addEventListener('open', r), ws.addEventListener('error', j)));
-    const expression = `(() => {
-      const { BrowserWindow } = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron');
-      const main = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('pet'));
-      setTimeout(() => main?.close(), 50);
-      return !!main;
-    })()`;
-    const found = await new Promise((done) => {
-      ws.addEventListener('message', (e) => done(JSON.parse(e.data).result?.result?.value === true));
-      ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
-    });
-    ws.close();
-    return found;
+    try {
+      await new Promise((r, j) => (ws.addEventListener('open', r), ws.addEventListener('error', j)));
+      const expression = `(() => {
+        const { BrowserWindow } = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron');
+        const main = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('pet'));
+        ${body}
+      })()`;
+      return await new Promise((done, fail) => {
+        const timer = setTimeout(() => fail(new Error('主进程 5 秒没回')), 5_000);
+        ws.addEventListener('message', (e) => {
+          clearTimeout(timer);
+          done(JSON.parse(e.data).result?.result?.value);
+        });
+        ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
+      });
+    } finally {
+      ws.close();
+    }
   }
+
+  /**
+   * 像用户点关闭按钮那样关主窗口：在主进程里调 BrowserWindow.close()，会走 'close' 事件。
+   * 渲染页里的 window.close() 在 Linux 上不触发 'close' 事件，验不到产品的关窗逻辑。
+   */
+  async function closeMainWindow() {
+    return (await mainWindowEval('setTimeout(() => main?.close(), 50); return !!main;')) === true;
+  }
+
+  /** 主窗口此刻的状态：最小化、可见、在前台（截图超时时记下，判断是不是窗口被收起来了）。 */
+  const mainWindowState = () =>
+    mainWindowEval('return main ? { minimized: main.isMinimized(), visible: main.isVisible(), focused: main.isFocused() } : null;').then(
+      (state) => (state ? JSON.stringify(state) : '没有主窗口'),
+      (error) => `拿不到（${error.message}）`,
+    );
 
   /** 最近一次带调试端口启动的 Electron 实际用的端口；还没写出来时是 undefined。 */
   function ports() {
@@ -135,7 +180,7 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
     return { devtools, inspect };
   }
 
-  return { work, dataRoot: data, env, ports, launch, connectPage, closeMainWindow };
+  return { work, dataRoot: data, env, ports, launch, connectPage, closeMainWindow, mainWindowEval, warnings };
 }
 
 /** 进程还在不在。 */

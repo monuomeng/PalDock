@@ -77,7 +77,7 @@ const quiet = { timeouts: 0, streak: 0, fixedWait: false, leftovers: {} };
 const skipped = [];
 const PAGES = ['chat', 'tasks', 'attention', 'new', 'project', 'auto', 'settings'];
 
-const { work, dataRoot, env, launch, connectPage } = harness({
+const { work, dataRoot, env, launch, connectPage, warnings } = harness({
   prefix: 'pd-au01-',
   dataRoot: flag('data') ? resolve(opt('data')) : undefined,
   // 本地服务每 5 秒记一次事件循环最长阻塞（见 apps/local-service/src/service.ts watchEventLoop）
@@ -721,6 +721,8 @@ try {
     paintCheck,
     quiet,
     skipped,
+    // CDP 命令超时这类（harness.mjs）：不算失败，报告里看得见
+    warnings,
   };
   const summary = summarize(result);
   mkdirSync(out, { recursive: true });
