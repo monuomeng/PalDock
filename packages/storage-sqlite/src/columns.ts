@@ -2,7 +2,7 @@ import type { AutoPolicy, CheckCommand, RunResultRecord, TaskRecord, WorkspaceRe
 
 /**
  * 每张表的 RETURNING / SELECT 列只定义一次，插入、更新和查询返回同一形状（contracts 的记录类型）。
- * `alias` 用于联表查询时加表前缀。
+ * `alias` 用于联表查询时加表前缀（只对普通列有效；runs 的 purpose 是表达式，不带前缀用）。
  */
 const cols = (list: string) => (alias = '') =>
   list
@@ -35,7 +35,8 @@ export const COLUMNS = {
   session: cols(`id, kind, subtask_id AS subtaskId, role`),
   run: cols(
     `id, subtask_id AS subtaskId, session_id AS sessionId, attempt, runtime, model, native_thread_id AS nativeThreadId,
-     native_turn_id AS nativeTurnId, resumes_run_id AS resumesRunId, role_session_id AS roleSessionId, status, failure_reason AS failureReason, purpose,
+     native_turn_id AS nativeTurnId, resumes_run_id AS resumesRunId, role_session_id AS roleSessionId, status, failure_reason AS failureReason,
+     CASE kickoff WHEN 1 THEN 'kickoff' ELSE purpose END AS purpose,
      exit_state AS exitState, exit_note AS exitNote, pid, root_started_at AS rootStartedAt, exit_tracked AS exitTracked, member_id AS memberId,
      version, started_at AS startedAt, ended_at AS endedAt`,
   ),

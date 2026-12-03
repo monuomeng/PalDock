@@ -90,7 +90,7 @@ function emptyState(selected: WorkspaceRecord | null): HTMLElement {
   );
 }
 
-const RECOVERY_LABEL: Record<RecoveryKind, string> = { run: '执行', queued: '排队', review: '审阅', merge: '合并', wake: '协调助手', notice: '通知', schedule: '调度', stop: '叫停' };
+const RECOVERY_LABEL: Record<RecoveryKind, string> = { run: '执行', queued: '排队', review: '审阅', merge: '合并', wake: '协调助手', notice: '通知', schedule: '调度', stop: '叫停', kickoff: '开工会' };
 
 /** 这次启动时恢复了什么（P3 的计划节点、审阅、合并、唤醒）；单子任务的恢复仍在下面的条目里由你选。 */
 function recoveryPanel(items: RecoveryItem[]): HTMLElement {

@@ -96,4 +96,23 @@ describe('开工会（AU-13）', () => {
     expect(record).toMatchObject({ kickoff: false, mode: 'team', version: 1 });
     expect(store.projectSettings.set(ws.id, 1, { mode: 'solo' }).record).toMatchObject({ kickoff: false, mode: 'solo' });
   });
+
+  it('开工会那一轮的 Run（迁移 054）：读出来是 kickoff、尝试次数往负数走，不算最近一次工作 Run；之后第一次工作 Run 仍是第 1 次', () => {
+    const { byKey } = confirmed();
+    const a = byKey('a');
+    const session = store.tasks.getSessionOfSubtask(a.id)!;
+    const first = store.runs.createRun({ subtaskId: a.id, sessionId: session.id, runtime: 'claude', purpose: 'kickoff' }).record;
+    const again = store.runs.createRun({ subtaskId: a.id, sessionId: session.id, runtime: 'claude', purpose: 'kickoff' }).record;
+    expect([first.purpose, first.attempt, again.attempt]).toEqual(['kickoff', -1, -2]);
+    expect(store.runs.latestRun(a.id)).toBeUndefined();
+    const work = store.runs.createRun({ subtaskId: a.id, sessionId: session.id, runtime: 'claude' }).record;
+    const review = store.runs.createRun({ subtaskId: a.id, sessionId: session.id, runtime: 'claude', purpose: 'review' }).record;
+    expect([work.purpose, work.attempt, review.purpose, review.attempt]).toEqual(['work', 1, 'review', 2]);
+    expect(store.runs.latestRun(a.id)!.id).toBe(work.id);
+    // 库里 purpose 仍是 review（008 的 CHECK 不改），标记只能配负的尝试次数
+    expect(store.db.raw.prepare('SELECT purpose, kickoff FROM runs WHERE id = ?').get(first.id)).toEqual({ purpose: 'review', kickoff: 1 });
+    expect(() => store.db.raw.prepare('UPDATE runs SET kickoff = 1 WHERE id = ?').run(work.id)).toThrow(/CHECK/);
+    // 两种取尝试次数的子查询都走 (subtask_id, attempt) 唯一索引
+    for (const op of ['>', '<']) expect(queryPlan(`SELECT max(attempt) FROM runs WHERE subtask_id = ? AND attempt ${op} 0`, a.id)).toMatch(/sqlite_autoindex_runs_2/);
+  });
 });

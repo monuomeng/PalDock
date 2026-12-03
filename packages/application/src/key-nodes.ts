@@ -56,7 +56,10 @@ export function keyNodes(s: KeyNodeSources): KeyNode[] {
       const { run } = detail;
       const who = runWho(detail, s.members, s.nameOf, unit.node.role, nodeKey);
       const base = { runId: run.id, nodeKey };
-      if (run.purpose === 'review') {
+      if (run.purpose === 'kickoff') {
+        // 开工会那一轮（AU-13）：只读看计划、交问题，不算开始干活
+        add({ ...base, at: run.startedAt, who, kind: 'step', text: '开工会：看计划，提问题' });
+      } else if (run.purpose === 'review') {
         add({ ...base, at: run.startedAt, who, kind: 'review', text: `开始审${step || '交付'}` });
         const review = byReviewer.get(run.id);
         if (review) add({ ...base, at: review.decidedAt, who, kind: 'review', text: `审阅结论 · ${review.decision === 'accept' ? '通过' : '退回'}`, why: review.requirementMet === false ? '对照你的原话没做到' : clip(review.note), tone: review.decision === 'accept' ? null : 'decide' });

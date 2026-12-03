@@ -12,6 +12,8 @@ export interface SchedulerDeps {
   supervisor: { enqueue(subtaskId: string, plan: RunPlan): void };
   publish(events: PersistentEvent[]): void;
   log(message: string): void;
+  /** 开工会（AU-13）：开过会的节点开工时带上回答和开工说明，续用会上那个会话。延后取（开工会依赖调度器）。 */
+  kickoff?: () => { workContext(subtask: SubtaskRecord): { block: string; threadId: string | undefined } | undefined } | undefined;
 }
 
 /** 计划节点（按子任务所属的计划和节点键找）。 */
@@ -101,20 +103,22 @@ export class TaskGraphScheduler {
     return released;
   }
 
-  /** 把已排队的计划子任务交给监管器（首次 Run 的提示词带节点目标与上游交接）。 */
+  /** 把已排队的计划子任务交给监管器（首次 Run 的提示词带节点目标与上游交接）。开工会还挂着的节点先不派（AU-13）。 */
   dispatch(subtaskId: string): void {
     const { store } = this.deps;
     const subtask = store.tasks.getSubtask(subtaskId);
-    if (subtask?.status !== 'queued') return;
-    this.deps.supervisor.enqueue(subtaskId, { prompt: this.promptFor(subtask) });
+    if (subtask?.status !== 'queued' || store.kickoffs.holding(subtask.taskId, subtask.id)) return;
+    const thread = this.deps.kickoff?.()?.workContext(subtask)?.threadId;
+    this.deps.supervisor.enqueue(subtaskId, { prompt: this.promptFor(subtask), ...(thread ? { threadId: thread } : {}) });
   }
 
   promptFor(subtask: SubtaskRecord): string {
     const { store } = this.deps;
     const task = store.tasks.getTask(subtask.taskId)!;
     const node = nodeOf(store, subtask) ?? { title: nodeTitle(store, subtask), goal: subtask.goal, paths: [] };
-    // 测试助手按你的原话验（AU-00）
+    // 测试助手按你的原话验（AU-00）；开过会的节点，会上的回答和开工说明跟在验收依据后面（AU-13）
     const basis = subtask.role === 'tester' ? basisOf(store, task, subtask.id) : undefined;
-    return planNodePrompt(task, node, upstreamOf(store, subtask), basis);
+    const kickoff = this.deps.kickoff?.()?.workContext(subtask)?.block || undefined;
+    return planNodePrompt(task, node, upstreamOf(store, subtask), basis, kickoff);
   }
 }

@@ -35,6 +35,11 @@ const SQL = {
     SELECT ${COLS} FROM kickoffs k
      WHERE k.task_id = ? AND k.status IN (${OPEN}) AND EXISTS (SELECT 1 FROM json_each(k.held) WHERE value = ?)
      LIMIT 1`,
+  // 同上，不管状态，取最近的
+  heldBy: `
+    SELECT ${COLS} FROM kickoffs k
+     WHERE k.task_id = ? AND EXISTS (SELECT 1 FROM json_each(k.held) WHERE value = ?)
+     ORDER BY k.created_at DESC, k.rowid DESC LIMIT 1`,
   // 主键前缀
   members: `SELECT ${MEMBER_COLS} FROM kickoff_members WHERE kickoff_id = ? ORDER BY rowid`,
   member: `SELECT ${MEMBER_COLS} FROM kickoff_members WHERE kickoff_id = ? AND role = ?`,
@@ -90,6 +95,11 @@ export class KickoffRepository implements KickoffStorePort {
     return row && toRecord(row);
   }
 
+  heldBy(taskId: string, subtaskId: string): KickoffRecord | undefined {
+    const row = this.db.get<Row>(SQL.heldBy, taskId, subtaskId);
+    return row && toRecord(row);
+  }
+
   members(kickoffId: string): KickoffMemberRecord[] {
     return this.db.all<KickoffMemberRecord>(SQL.members, kickoffId);
   }
@@ -121,7 +131,7 @@ export class KickoffRepository implements KickoffStorePort {
     this.db.run(SQL.answer, questionId, patch.answer, patch.answeredBy, patch.askUser ? 1 : 0, patch.later ? 1 : 0);
   }
 
-  setStatus(id: string, expectedVersion: number, status: KickoffStatus, patch: { brief?: string | null; noticeId?: number | null; note?: string | null } = {}): Change<KickoffRecord> {
+  setStatus(id: string, expectedVersion: number, status: KickoffStatus, patch: { brief?: string; noticeId?: number; note?: string } = {}): Change<KickoffRecord> {
     return this.db.transaction(() => {
       const changed = this.db.run(SQL.setStatus, id, expectedVersion, status, patch.brief ?? null, patch.noticeId ?? null, patch.note ?? null, this.clock.iso());
       if (changed === 0) throw new CodedError('conflict', '开工会已经变了，请刷新');

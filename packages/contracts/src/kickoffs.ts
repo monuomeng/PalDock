@@ -81,6 +81,8 @@ export interface KickoffStorePort {
   open(): KickoffRecord[];
   /** 把这个子任务挂起的、还开着的开工会（派单前查）。 */
   holding(taskId: string, subtaskId: string): KickoffRecord | undefined;
+  /** 挂起过这个子任务的最近一次开工会（不管开着没有；开工时取回答和开工说明）。 */
+  heldBy(taskId: string, subtaskId: string): KickoffRecord | undefined;
   members(kickoffId: string): KickoffMemberRecord[];
   memberOfRun(runId: string): KickoffMemberRecord | undefined;
   /** 改成员这一轮的状态（起了 Run 时带 runId）；事件挂在开工会上。 */
@@ -89,6 +91,6 @@ export interface KickoffStorePort {
   questions(kickoffId: string): KickoffQuestionRecord[];
   /** 记一条回答（协调助手答的、或标了问用户 / 以后也适用；你答的）。 */
   answer(questionId: number, patch: { answer: string | null; answeredBy: 'coordinator' | 'user' | null; askUser: boolean; later: boolean }): void;
-  /** 改开工会状态（带版本，先到者为准）；同时可写开工说明、问你的那张问题、给你看的一句。 */
-  setStatus(id: string, expectedVersion: number, status: KickoffStatus, patch?: { brief?: string | null; noticeId?: number | null; note?: string | null }): Change<KickoffRecord>;
+  /** 改开工会状态（带版本，先到者为准）；同时可写开工说明、问你的那张问题、给你看的一句。只能写上，不给的不改（写上了就不再清掉）。 */
+  setStatus(id: string, expectedVersion: number, status: KickoffStatus, patch?: { brief?: string; noticeId?: number; note?: string }): Change<KickoffRecord>;
 }

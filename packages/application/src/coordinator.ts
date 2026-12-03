@@ -46,6 +46,8 @@ export { PROGRESS_WAKE_MARK };
 
 /** 请示转给你时问题的关联键前缀（user_notices.ask_native_id = 'req:' + 请示编号）。 */
 const REQUEST_ASK = 'req:';
+/** 开工会问你的那张编号问题（和 kickoff.ts 的 KICKOFF_ASK 相同；这里不引用它，免得循环依赖）。 */
+const KICKOFF_ASK = 'kickoff:';
 
 export interface CoordinatorDeps {
   store: StorePort;
@@ -71,6 +73,8 @@ export interface CoordinatorDeps {
   intercept?: (sessionId: string, text: string, source: string | null, by: string, taskId: string | null) => { handled: false } | { handled: true; note: string };
   /** 对话里正在问用户的问题（0.3.8）：唤醒时附上，用户的话可能是在回答它。 */
   questionContext?: (sessionId: string, triggerMessageId: number | null) => string | undefined;
+  /** 开工会（AU-13）：作答那次唤醒展开全部问题；你答了开工会那张编号问题时交给它。延后取（开工会依赖调度器）。 */
+  kickoff?: () => { wakeDetail(summary: string): string | undefined; replyFromUser(kickoffId: string, text: string, messageId: number | null): boolean } | undefined;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -403,6 +407,11 @@ export class CoordinatorService {
       const change = this.store.agentRequests.answer(request.id, text, null);
       if (change) this.deps.publish(change.events);
       return change !== undefined;
+    }
+    // 开工会那张问题：你的回答记成要求的新一版，然后开工（开工会已经不在等你时算没送达）
+    if (notice.askNativeId.startsWith(KICKOFF_ASK)) {
+      const answered = this.store.coordinator.getNotice(notice.id)?.answerMessageId ?? null;
+      return this.deps.kickoff?.()?.replyFromUser(notice.askNativeId.slice(KICKOFF_ASK.length), text, answered) ?? false;
     }
     return notice.runId ? (this.deps.supervisor.answerQuestion?.(notice.runId, notice.askNativeId, text) ?? false) : false;
   }
@@ -771,9 +780,11 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
     const boardChanged = !threadId || this.lastBoard.get(session.sessionId) !== boardText;
     this.lastBoard.set(session.sessionId, boardText);
     const question = this.deps.questionContext?.(session.sessionId, wake.messageId);
+    // 开工会作答的唤醒：摘要只有一行，这里按库里的问题展开（AU-13）
+    const summaryText = this.deps.kickoff?.()?.wakeDetail(wake.summary) ?? wake.summary;
     const prompt = wakePrompt({
       project,
-      wake: { trigger: wake.trigger, summary: question ? `${wake.summary}\n\n${question}` : wake.summary },
+      wake: { trigger: wake.trigger, summary: question ? `${summaryText}\n\n${question}` : summaryText },
       board: boardChanged ? board : null,
       ...(threadId ? {} : { fresh: this.freshContext(session.sessionId, wake) }),
       askSummary,

@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -147,6 +147,7 @@ export class LocalService {
   private integration!: IntegrationService;
   private coordinator!: CoordinatorService;
   private plans!: PlanService;
+  private kickoff!: KickoffService;
   private approvals!: ApprovalConversation;
   private delivery!: DeliveryService;
   private stopper!: StopService;
@@ -186,6 +187,7 @@ export class LocalService {
         service.approvals.onEvents(events);
         service.delivery?.onEvents(events);
         service.stopper?.onEvents(events);
+        service.kickoff?.onEvents(events);
         revokeOnTaskEnd(store, events);
       };
       // 计划用例依赖调度器，调度器依赖带这个网关的监管器：propose_plan 的后端延后取
@@ -202,7 +204,18 @@ export class LocalService {
       gitOps.recoverUnfinished();
       // 工作树清理（P4-17）：盘点只读，确认后由宿主执行
       const cleanup = new WorktreeCleanupService({ store, dataRoot, publish, log });
-      service.mcp = new McpGateway({ store, publish, plans: () => plans, coordinator: () => service.coordinator, gitOps: () => gitOps, cleanup: () => cleanup, approvals: () => service.approvals, delivery: () => service.delivery, stop: () => service.stopper });
+      service.mcp = new McpGateway({
+        store,
+        publish,
+        plans: () => plans,
+        coordinator: () => service.coordinator,
+        gitOps: () => gitOps,
+        cleanup: () => cleanup,
+        approvals: () => service.approvals,
+        delivery: () => service.delivery,
+        stop: () => service.stopper,
+        kickoff: () => service.kickoff,
+      });
       service.supervisor = new RunSupervisor({
         store,
         runtimes,
@@ -226,7 +239,7 @@ export class LocalService {
         coordinatorApprovals: true,
         ...(options.limits ? { limits: options.limits } : {}),
       });
-      service.scheduler = new TaskGraphScheduler({ store, supervisor: service.supervisor, publish, log });
+      service.scheduler = new TaskGraphScheduler({ store, supervisor: service.supervisor, publish, log, kickoff: () => service.kickoff });
       const limits = options.limits ? { limits: options.limits } : {};
       const integration = new IntegrationService({ store, supervisor: service.supervisor, dataRoot, publish, log, ...limits });
       service.integration = integration;
@@ -237,6 +250,7 @@ export class LocalService {
         publish,
         log,
         questionContext: (sessionId, messageId) => service.approvals.openQuestionContext(sessionId, messageId),
+        kickoff: () => service.kickoff,
         // 宿主先处理的话：结束任务（P4-12）、文字确认计划（2026-11-27 实测）；都不是就交给协调助手
         // 任务群里说的话只认停止这一个任务（AU-02 b 段）
         intercept: (sessionId, text, source, by, taskId) => {
@@ -256,8 +270,18 @@ export class LocalService {
         poke: (sessionId) => service.coordinator.poke(sessionId),
         ...(options.approvalLimits ? { limits: options.approvalLimits } : {}),
       });
-      service.gate = new ReviewGate({ store, supervisor: service.supervisor, publish, log, integration, ...limits });
-      plans = new PlanService({ store, scheduler: service.scheduler, integration, supervisor: service.supervisor, publish, log });
+      service.gate = new ReviewGate({ store, supervisor: service.supervisor, publish, log, integration, kickoff: () => service.kickoff, ...limits });
+      // 开工会（AU-13）：确认计划后、派单前；叫醒协调助手作答、问你都在提出任务的那个对话里
+      service.kickoff = new KickoffService({
+        store,
+        supervisor: service.supervisor,
+        scheduler: service.scheduler,
+        sessionOfTask: (taskId) => service.coordinator.sessionOfTask(taskId),
+        poke: (sessionId) => service.coordinator.poke(sessionId),
+        publish,
+        log,
+      });
+      plans = new PlanService({ store, scheduler: service.scheduler, integration, supervisor: service.supervisor, kickoff: service.kickoff, publish, log });
       service.plans = plans;
       const tasks = new TaskService({ store, supervisor: service.supervisor, scheduler: service.scheduler, integration, dataRoot, publish });
       // 停止任务（P4-12）：对话里的「结束这个任务」和协调助手的 cancel_task 落到同一个宿主取消
@@ -305,6 +329,7 @@ export class LocalService {
         integration,
         coordinator: service.coordinator,
         stops: service.stopper,
+        kickoff: service.kickoff,
         publish,
         log,
       });
@@ -488,6 +513,8 @@ export class LocalService {
     this.coordinator.stop();
     this.approvals.stop();
     this.plans.stop();
+    // 退出时被中断的开工会那一轮不算失败：下次启动接着问（先停开工会再停执行器）
+    this.kickoff.stop();
     await this.supervisor.stop();
     await this.integration.idle();
     this.broadcast(this.store.interruptActiveWork('应用退出').events);

@@ -239,6 +239,50 @@ export const MCP_TOOLS = {
       })
       .strict(),
   },
+  kickoff_questions: {
+    roles: SPECIALISTS,
+    description:
+      '只在开工会那一轮能用（PalDock 会在提示里写明「这是开工会」）：动手之前看完计划和用户的原话，把要先问清的事交上来——改哪里、边界、怎么算完成、怎么验。' +
+      '没有疑问就交一个空列表，明确表示「没有疑问」。每一轮只交一次；这一轮只读，交完就结束，不要开始干活。',
+    args: z
+      .object({
+        questions: z.array(z.string().trim().min(1).max(1000)).max(10).describe('要问的问题，一条一个；没有疑问交空列表'),
+      })
+      .strict(),
+  },
+  answer_kickoff: {
+    roles: COORDINATOR,
+    description:
+      '开工会上成员交了问题后，PalDock 会把问题和编号给你：逐条作答，并写「开工说明」。能答的直接答；要用户拿主意的（取舍、偏好、范围）标 askUser，PalDock 合成一张编号问题一次问用户，用户答完才开工。' +
+      '开工说明标明是你写的，原样发给每个成员，只作参考；验收按用户的原话和他的回答，不按开工说明。只答一次。',
+    args: z
+      .object({
+        kickoffId: z.string().trim().min(1).max(64).describe('开工会编号（PalDock 给的）'),
+        brief: z
+          .object({
+            what: z.string().trim().min(1).max(2000).describe('做什么'),
+            how: z.string().trim().min(1).max(2000).describe('怎么做'),
+            result: z.string().trim().min(1).max(2000).describe('结果是什么样'),
+            acceptance: z.string().trim().min(1).max(2000).describe('验收什么'),
+          })
+          .strict()
+          .describe('开工说明'),
+        answers: z
+          .array(
+            z
+              .object({
+                questionId: z.number().int().positive().describe('问题编号'),
+                answer: z.string().trim().max(2000).optional().describe('你的回答；标了 askUser 时写你的建议（会一起给用户看）'),
+                askUser: z.boolean().default(false).describe('true：要用户决定，合进一张编号问题问他'),
+                later: z.boolean().default(false).describe('true：这条决定以后的任务也适用（只记标记，记忆功能做好后才能存）'),
+              })
+              .strict(),
+          )
+          .max(100)
+          .describe('每条问题一项；没写到的问题算你没作答，开工时写明'),
+      })
+      .strict(),
+  },
 } as const;
 
 export type McpToolName = keyof typeof MCP_TOOLS;

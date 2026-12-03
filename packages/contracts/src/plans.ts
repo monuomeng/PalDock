@@ -105,7 +105,7 @@ export const GateStage = z.enum(GATE_STAGES);
 export type GateStage = z.infer<typeof GateStage>;
 
 /** 重启恢复的类别。 */
-export const RECOVERY_KINDS = ['run', 'queued', 'review', 'merge', 'wake', 'notice', 'schedule', 'stop'] as const;
+export const RECOVERY_KINDS = ['run', 'queued', 'review', 'merge', 'wake', 'notice', 'schedule', 'stop', 'kickoff'] as const;
 export const RecoveryKind = z.enum(RECOVERY_KINDS);
 export type RecoveryKind = z.infer<typeof RecoveryKind>;
 

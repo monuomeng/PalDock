@@ -1,0 +1,452 @@
+/**
+ * AU-13 开工会（离线）：确认计划后、派工前，每个有节点的角色只读问一轮；协调助手作答，要你拿主意的合成一张问题；
+ * 你答完（或没有要问你的）才派工。执行器是模拟的：开工会那一轮按测试给的行为交问题、不交、失败或一直不结束，
+ * 干活的那一轮由测试决定何时结束；审阅 Run 自动交「通过」。
+ */
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  CoordinatorService,
+  IntegrationService,
+  KickoffService,
+  McpGateway,
+  PlanService,
+  RecoveryService,
+  ReviewGate,
+  RunSupervisor,
+  TaskGraphScheduler,
+  TaskService,
+} from '@paldock/application';
+import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalDecision, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
+import { openStore, type Store } from '@paldock/storage-sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+import { reportGoalMet } from './fake-handoff.js';
+
+/** 开工会那一轮的行为：交这些问题（空列表 = 没有疑问）、不交就结束、失败、要一次权限、一直不结束。 */
+type Behavior = { ask: string[] } | 'silent' | 'fail' | 'approval' | 'hang';
+
+interface FakeRun {
+  request: RunStartRequest;
+  title: string;
+  kickoff: boolean;
+  ended: boolean;
+  decisions: RuntimeApprovalDecision[];
+  /** 开工会那一轮试着交交接时 PalDock 的回答。 */
+  refused?: string;
+  succeed(files?: Record<string, string>): void;
+}
+
+const runs: FakeRun[] = [];
+/** 按角色（提示里写的名字）定开工会那一轮怎么做；没写的按「没有疑问」。 */
+let behavior: Record<string, Behavior> = {};
+
+class FakeRuntime implements RuntimeAdapter {
+  readonly name = 'claude';
+  constructor(private readonly reviewer: (token: string) => void) {}
+
+  async discover() {
+    const capabilities = { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false };
+    return { runtime: this.name, available: true, capabilities };
+  }
+
+  async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
+    const kickoff = request.prompt.includes('这是开工会');
+    const review = /请审阅子任务「(.+?)」/.exec(request.prompt)?.[1];
+    const role = /你（(.+?)）要做的节点/.exec(request.prompt)?.[1] ?? '';
+    const title = kickoff ? `开工会:${role}` : review ? `审阅:${review}` : (/你负责的子任务：(.+)/.exec(request.prompt)?.[1] ?? '?');
+    let started!: () => void;
+    const ready = new Promise<void>((r) => (started = r));
+    const run: FakeRun = {
+      request,
+      title,
+      kickoff,
+      ended: false,
+      decisions: [],
+      succeed: (files = {}) => {
+        if (run.ended) return;
+        run.ended = true;
+        for (const [path, content] of Object.entries(files)) writeFileSync(join(request.cwd, path), content);
+        if (!kickoff) reportGoalMet(gateway, request);
+        void ready.then(() => onEvent({ type: 'completed', finalMessage: `${title} 完成` }));
+      },
+    };
+    runs.push(run);
+    // 续用会话时沿用原来的线程，不续用时按这次 Run 新开
+    const thread = request.resumeThreadId ?? `thr_${request.runId}`;
+    setImmediate(() => {
+      onEvent({ type: 'thread', threadId: thread });
+      onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
+      started();
+      if (review) {
+        this.reviewer(request.mcpServer!.env.PALDOCK_MCP_TOKEN!);
+        return run.succeed();
+      }
+      if (!kickoff) return;
+      const what = behavior[role] ?? { ask: [] };
+      const caller = gateway.authenticate(request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
+      if (what === 'hang') return;
+      if (what === 'fail') {
+        run.ended = true;
+        return onEvent({ type: 'failed', message: '模拟：执行器出错' });
+      }
+      if (what === 'approval') {
+        onEvent({ type: 'approval_request', request: { nativeRequestId: 'w1', kind: 'file_change', summary: '写 a.txt', paths: [join(request.cwd, 'a.txt')] } });
+        return run.succeed();
+      }
+      if (what !== 'silent') {
+        try {
+          gateway.call(caller, 'kickoff_questions', { questions: what.ask });
+        } catch {
+          // 开工会已经停了（叫停）：执行器照样结束这一轮
+        }
+        try {
+          gateway.call(caller, 'submit_result', { summary: '顺手做了', goalMet: true });
+        } catch (error) {
+          run.refused = (error as Error).message;
+        }
+      }
+      run.succeed();
+    });
+    return {
+      cancel: async () => {
+        if (run.ended) return;
+        run.ended = true;
+        void ready.then(() => onEvent({ type: 'interrupted' }));
+      },
+      respondApproval: (_id: string, decision: RuntimeApprovalDecision) => void run.decisions.push(decision),
+      dispose: async () => {},
+    };
+  }
+
+  async checkTurn() {
+    return { status: 'not_found' as const };
+  }
+}
+
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'core.longpaths=true', '-C', cwd, ...args], { encoding: 'utf8' }).trim();
+
+let root: string;
+let store: Store;
+let supervisor: RunSupervisor;
+let scheduler: TaskGraphScheduler;
+let gate: ReviewGate;
+let plans: PlanService;
+let tasks: TaskService;
+let kickoffs: KickoffService;
+let coordinator: CoordinatorService;
+let gateway: McpGateway;
+let workspaceId: string;
+let main: MainSessionRecord;
+let proposerRunId: string;
+const logs: string[] = [];
+
+async function setup(options: { roundTimeoutMs?: number; db?: string } = {}) {
+  root ??= mkdtempSync(join(tmpdir(), 'paldock-au13-'));
+  const repo = join(root, 'repo');
+  if (!options.db) {
+    mkdirSync(repo);
+    mkdirSync(join(root, 'data'));
+    git(repo, 'init', '-q', '-b', 'main');
+    git(repo, 'config', 'core.autocrlf', 'false');
+    writeFileSync(join(repo, 'README.md'), '# demo\n');
+    git(repo, 'add', '-A');
+    git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
+  }
+  store = await openStore(options.db ?? join(root, 'data'));
+  const publish = (batch: PersistentEvent[]) => {
+    scheduler.onEvents(batch);
+    gate.onEvents(batch);
+    kickoffs.onEvents(batch);
+  };
+  const log = (message: string) => logs.push(message);
+  gateway = new McpGateway({ store, publish, plans: () => plans, kickoff: () => kickoffs });
+  const approve = (token: string) => void gateway.call(gateway.authenticate(token)!, 'submit_review', { decision: 'accept', requirementMet: true, reason: '看过了' });
+  supervisor = new RunSupervisor({
+    store,
+    runtimes: { claude: new FakeRuntime(approve) },
+    mcp: { gateway, server: (token) => ({ name: 'paldock', command: 'node', args: [], env: { PALDOCK_MCP_TOKEN: token } }) },
+    dataRoot: join(root, 'data'),
+    publish,
+    publishEphemeral: () => {},
+    log,
+  });
+  scheduler = new TaskGraphScheduler({ store, supervisor, publish, log, kickoff: () => kickoffs });
+  gate = new ReviewGate({ store, supervisor, publish, log, integration: new IntegrationService({ store, supervisor, dataRoot: join(root, 'data'), publish, log }), kickoff: () => kickoffs });
+  workspaceId = store.tasks.ensureWorkspace('repo', repo).id;
+  main = store.coordinator.mainSessions(workspaceId)[0] ?? store.coordinator.createMainSession(workspaceId, '对话').record;
+  coordinator = new CoordinatorService({ store, supervisor, publish, log, kickoff: () => kickoffs });
+  kickoffs = new KickoffService({
+    store,
+    supervisor,
+    scheduler,
+    sessionOfTask: () => main.sessionId,
+    poke: () => {},
+    publish,
+    log,
+    ...(options.roundTimeoutMs ? { roundTimeoutMs: options.roundTimeoutMs } : {}),
+  });
+  plans = new PlanService({ store, scheduler, supervisor, kickoff: kickoffs, publish });
+  tasks = new TaskService({ store, supervisor, scheduler, dataRoot: join(root, 'data'), publish });
+  if (!options.db) {
+    const coord = store.tasks.createTask({ workspaceId, title: 'c', goal: 'g', role: 'coordinator', checkCommand: null, checkConfirmed: false, idempotencyKey: 'c' }).record;
+    proposerRunId = store.runs.createRun({ subtaskId: coord.subtask.id, sessionId: coord.session.id, runtime: 'claude' }).record.id;
+  }
+}
+
+afterEach(async () => {
+  kickoffs?.stop();
+  await supervisor?.stop();
+  expect(logs.filter((l) => / failed/.test(l) && !/finished: failed/.test(l))).toEqual([]);
+  store?.close();
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  root = undefined as unknown as string;
+  logs.length = 0;
+  runs.length = 0;
+  behavior = {};
+});
+
+type NodeArg = { key: string; role?: string; dependsOn?: string[]; goal?: string };
+const nodesOf = (list: NodeArg[]) => list.map((n) => ({ role: 'developer', title: n.key, goal: n.goal ?? `做 ${n.key}`, paths: [], dependsOn: n.dependsOn ?? [], ...n }));
+const propose = async (list: NodeArg[], taskId?: string) => (await plans.propose(proposerRunId, { title: '记住我', goal: '加记住我', nodes: nodesOf(list), ...(taskId ? { taskId } : {}) })).plan;
+const confirm = async (list: NodeArg[], taskId?: string) => {
+  const plan = await propose(list, taskId);
+  await plans.confirm(plan.id, store.plans.getPlan(plan.id)!.version);
+  return plan;
+};
+const TWO_ROLES: NodeArg[] = [{ key: 'dev' }, { key: 'test', role: 'tester', dependsOn: ['dev'] }];
+
+async function until<T>(read: () => T, ok: (value: T) => boolean, what: string): Promise<T> {
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    const value = read();
+    if (ok(value)) return value;
+    if (Date.now() > deadline) throw new Error(`等待超时：${what}（当前 ${JSON.stringify(value)}；日志 ${logs.join(' / ')}）`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+const node = (taskId: string, key: string): SubtaskRecord => store.tasks.listSubtasks(taskId).find((s) => s.nodeKey === key)!;
+const started = (title: string, count = 1) => until(() => runs.filter((r) => r.title === title)[count - 1], (r) => r !== undefined, `${title} 第 ${count} 次`).then((r) => r!);
+const kickoffOf = (taskId: string) => store.kickoffs.latestOfTask(taskId)!;
+const statusOf = (taskId: string, status: string) => until(() => kickoffOf(taskId)?.status, (s) => s === status, `开工会 ${status}`);
+/** 主对话里的协调助手调用 answer_kickoff。 */
+function coordinatorCall(tool: 'answer_kickoff', args: unknown) {
+  const run = store.runs.createRun({ subtaskId: main.subtaskId, sessionId: main.sessionId, runtime: 'claude' }).record;
+  return gateway.call(gateway.authenticate(gateway.issue(run.id, 'coordinator', 60_000))!, tool, args) as { status: string; question?: string };
+}
+/** 改项目设置（带当前版本）。 */
+const settings = (patch: Parameters<Store['projectSettings']['set']>[2]) => store.projectSettings.set(workspaceId, store.projectSettings.get(workspaceId).version, patch);
+const BRIEF = { what: '加记住我', how: '改登录表单', result: '勾选后 30 天免登录', acceptance: '勾选、重开浏览器仍登录' };
+
+describe('AU-13 开工会', () => {
+  it('开发提问 → 协调助手答 → 开工：节点开会时不动、不占尝试次数；开工用同一个会话，回答和开工说明发给成员', async () => {
+    await setup();
+    behavior = { 开发助手: { ask: ['记住几天？'] } };
+    const plan = await confirm(TWO_ROLES);
+    const taskId = plan.taskId;
+    const devKickoff = await started('开工会:开发助手');
+    await started('开工会:测试助手');
+    // 宿主按只读起这一轮；节点状态不因开会变化，Run 记成开工会、尝试次数为负
+    expect(devKickoff.request.readOnly).toBe(true);
+    await statusOf(taskId, 'answering');
+    expect(node(taskId, 'dev').status).toBe('queued');
+    const kickoffRun = store.runs.getRun(devKickoff.request.runId)!;
+    expect([kickoffRun.purpose, kickoffRun.attempt]).toEqual(['kickoff', -1]);
+    expect(store.runs.latestRun(node(taskId, 'dev').id)).toBeUndefined();
+    expect(runs.some((r) => r.title === 'dev')).toBe(false);
+    // 开工会那一轮的交接、请示不收
+    expect(devKickoff.refused).toMatch(/开工会那一轮/);
+    expect(store.runs.getHandoff(devKickoff.request.runId)).toBeUndefined();
+
+    const kickoff = kickoffOf(taskId);
+    const [q] = store.kickoffs.questions(kickoff.id);
+    expect(store.kickoffs.members(kickoff.id).map((m) => [m.role, m.status])).toEqual([
+      ['developer', 'asked'],
+      ['tester', 'clear'],
+    ]);
+    // 作答的唤醒只有一行，开始时展开全文
+    const wake = store.coordinator.nextPendingWake(main.sessionId)!;
+    expect(wake.summary).toMatch(/^【进度.*】开工会 kick_/);
+    expect(kickoffs.wakeDetail(wake.summary)).toContain(`${q!.id}. 开发助手：记住几天？`);
+
+    expect(coordinatorCall('answer_kickoff', { kickoffId: kickoff.id, brief: BRIEF, answers: [{ questionId: q!.id, answer: '30 天' }] }).status).toBe('started');
+    const dev = await started('dev');
+    // 续用开工会那一轮的原生会话；回答和开工说明都在任务包里
+    expect(dev.request.resumeThreadId).toBe(`thr_${devKickoff.request.runId}`);
+    expect(dev.request.prompt).toContain('问：记住几天？\n  答（协调助手）：30 天');
+    expect(dev.request.prompt).toContain('开工说明（协调助手写的，只作参考');
+    expect(store.runs.getRun(dev.request.runId)!.attempt).toBe(1);
+    // 运行快照里记下授权的变化：开工会那一轮没有授权快照，干活那一轮有
+    expect(store.launches.get(devKickoff.request.runId)!.segments.find((s) => s.kind === 'grant')!.note).toMatch(/没有授权快照/);
+    expect(store.grants.ofRun(dev.request.runId)).toBeDefined();
+    dev.succeed({ 'dev.txt': 'x' });
+    const tester = await started('test');
+    // 测试的任务包：验收依据在前（按它判），开工说明在后
+    expect(tester.request.prompt.indexOf('验收依据')).toBeLessThan(tester.request.prompt.indexOf('开工说明'));
+    expect(tester.request.prompt).not.toContain('记住几天');
+  });
+
+  it('协调助手那一轮结束了还没作答：不卡住，按原计划开工并写明', async () => {
+    await setup();
+    behavior = { 开发助手: { ask: ['记住几天？'] } };
+    const plan = await confirm(TWO_ROLES);
+    await statusOf(plan.taskId, 'answering');
+    const wake = store.coordinator.nextPendingWake(main.sessionId)!;
+    kickoffs.onEvents([...store.coordinator.setWake(wake.id, 'running').events, ...store.coordinator.setWake(wake.id, 'done').events]);
+    await statusOf(plan.taskId, 'started');
+    expect(kickoffOf(plan.taskId).note).toMatch(/协调助手这一轮没有作答，按原计划开工/);
+    const dev = await started('dev');
+    expect(dev.request.prompt).toContain('问：记住几天？\n  答：没有作答');
+  });
+
+  it('涉及你的取舍 → 一张编号问题问你 → 你答完才开工；回答记成要求的新一版，审阅看得到；同一张再答算已结束', async () => {
+    await setup();
+    behavior = { 开发助手: { ask: ['记住几天？', 'cookie 还是本地存储？'] } };
+    const plan = await confirm([{ key: 'dev' }, { key: 'doc', role: 'docs' }]);
+    await statusOf(plan.taskId, 'answering');
+    const kickoff = kickoffOf(plan.taskId);
+    const [days, where] = store.kickoffs.questions(kickoff.id);
+    const result = coordinatorCall('answer_kickoff', {
+      kickoffId: kickoff.id,
+      brief: BRIEF,
+      answers: [
+        { questionId: days!.id, askUser: true, answer: '建议 30 天', later: true },
+        { questionId: where!.id, answer: 'cookie' },
+      ],
+    });
+    expect(result.status).toBe('waiting_user');
+    const waiting = kickoffOf(plan.taskId);
+    expect(waiting.noticeId).not.toBeNull();
+    const notice = store.coordinator.getNotice(waiting.noticeId!)!;
+    expect(notice.body).toContain('1. 记住几天？（开发助手问的）\n   协调助手的建议：建议 30 天');
+    expect(notice.askNativeId).toBe(`kickoff:${kickoff.id}`);
+    // 等你时不派工，也不替你答
+    await new Promise((r) => setTimeout(r, 50));
+    expect(runs.some((r) => r.title === 'dev')).toBe(false);
+
+    expect(coordinator.replyToQuestion(notice.id, '7 天就行', null, 'k1').status).toBe('delivered');
+    expect(kickoffOf(plan.taskId).status).toBe('started');
+    const requirement = store.requirements.current(plan.taskId)!;
+    expect(requirement).toMatchObject({ kind: 'kickoff', version: 2 });
+    expect(requirement.body).toContain('你的回答：\n7 天就行');
+    expect(store.kickoffs.questions(kickoff.id).map((q) => [q.answer, q.answeredBy, q.later])).toEqual([
+      ['7 天就行', 'user', true],
+      ['cookie', 'coordinator', false],
+    ]);
+    // 问题已答：另一处再答一次是「已结束」，不会再开工一次
+    expect(coordinator.replyToQuestion(notice.id, '还是 30 天', 'feishu', 'k2').status).toBe('closed');
+    const dev = await started('dev');
+    expect(dev.request.prompt).toContain('答（用户）：7 天就行');
+    const doc = await started('doc');
+    // 文档助手没问这条，但你的回答所有成员都收到
+    expect(doc.request.prompt).toContain('答（用户）：7 天就行');
+    dev.succeed({ 'dev.txt': 'x' });
+    const review = await started('审阅:dev');
+    expect(review.request.prompt).toContain('7 天就行');
+    expect(review.request.prompt.indexOf('验收依据')).toBeLessThan(review.request.prompt.indexOf('开工说明'));
+  });
+
+  it('简单计划、单人模式、关掉「开工前先开会」都不开会，直接派', async () => {
+    await setup();
+    const simple = await confirm([{ key: 'one' }]);
+    (await started('one')).succeed({ 'one.txt': '1' });
+    expect(store.kickoffs.latestOfTask(simple.taskId)).toBeUndefined();
+
+    settings({ kickoff: false });
+    const off = await confirm(TWO_ROLES);
+    await started('dev');
+    expect(store.kickoffs.latestOfTask(off.taskId)).toBeUndefined();
+    expect(runs.some((r) => r.kickoff)).toBe(false);
+
+    // 单人模式不拆计划；即使有计划（切模式前提的）确认时也不开会
+    settings({ kickoff: true });
+    const pending = await propose(TWO_ROLES);
+    settings({ mode: 'solo' });
+    await plans.confirm(pending.id, store.plans.getPlan(pending.id)!.version);
+    expect(store.kickoffs.latestOfTask(pending.taskId)).toBeUndefined();
+  });
+
+  it('成员没交 / 失败 / 超时：不卡住开工，开工会上写明谁没问上；开会那一轮要的权限一律拒绝', async () => {
+    await setup({ roundTimeoutMs: 300 });
+    behavior = { 开发助手: 'silent', 测试助手: 'fail', 文档助手: 'hang', 调研助手: 'approval' };
+    const plan = await confirm([{ key: 'dev' }, { key: 'test', role: 'tester' }, { key: 'doc', role: 'docs' }, { key: 'res', role: 'researcher' }]);
+    await statusOf(plan.taskId, 'started');
+    const kickoff = kickoffOf(plan.taskId);
+    expect(store.kickoffs.members(kickoff.id).map((m) => [m.role, m.status])).toEqual([
+      ['developer', 'silent'],
+      ['tester', 'failed'],
+      ['docs', 'timeout'],
+      ['researcher', 'silent'],
+    ]);
+    expect(kickoff.note).toMatch(/测试助手没问上（Claude Code 这一轮没做完：它报错了）/);
+    expect(kickoff.note).toMatch(/文档助手没问上（.*没交问题，已停掉这一轮）/);
+    const researcher = runs.find((r) => r.title === '开工会:调研助手')!;
+    expect(researcher.decisions).toEqual(['deny']);
+    expect(store.runs.runDetails(node(plan.taskId, 'res').id, { messages: false }).flatMap((d) => d.approvals)).toEqual([]);
+    // 超时被停掉的那一轮不动节点：照样开工
+    for (const key of ['dev', 'test', 'doc', 'res']) await started(key);
+    expect(node(plan.taskId, 'doc').status).toBe('running');
+  });
+
+  it('开会时叫停：开工会停掉、节点取消，不派工', async () => {
+    await setup();
+    behavior = { 开发助手: 'hang' };
+    const plan = await confirm(TWO_ROLES);
+    await started('开工会:开发助手');
+    tasks.cancelTask(plan.taskId);
+    await until(() => store.tasks.getTask(plan.taskId)!.status, (s) => s === 'cancelled', '任务取消');
+    await statusOf(plan.taskId, 'stopped');
+    expect(store.tasks.listSubtasks(plan.taskId).map((s) => s.status)).toEqual(['cancelled', 'cancelled']);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(runs.filter((r) => !r.kickoff)).toEqual([]);
+    // 叫停后不能再出新一版计划（plan_id 唯一，同一版也不会再开一次）
+    await expect(propose(TWO_ROLES, plan.taskId)).rejects.toThrow(/已经叫停/);
+  });
+
+  it('运行中的新一版计划只给新加或改了的节点开会，已在跑的不受影响', async () => {
+    await setup();
+    const first = await confirm([{ key: 'a' }, { key: 'b', role: 'tester' }]);
+    const taskId = first.taskId;
+    await statusOf(taskId, 'started');
+    const a = await started('a');
+    await started('b');
+    const before = store.kickoffs.latestOfTask(taskId)!.id;
+    // 第 2 版：a、b 不变，新加 c（文档）
+    behavior = { 文档助手: { ask: ['写在哪？'] } };
+    await confirm([{ key: 'a' }, { key: 'b', role: 'tester' }, { key: 'c', role: 'docs' }], taskId);
+    await statusOf(taskId, 'answering');
+    const second = kickoffOf(taskId);
+    expect(second.id).not.toBe(before);
+    expect(second.held).toEqual([node(taskId, 'c').id]);
+    expect(store.kickoffs.members(second.id).map((m) => m.role)).toEqual(['docs']);
+    expect(a.ended).toBe(false);
+    expect(node(taskId, 'c').status).toBe('queued');
+  });
+
+  it('重启后开工会接着走：交过问题的不再问，没交的重新问一轮；挂着的节点回到排队、不派', async () => {
+    await setup();
+    behavior = { 开发助手: { ask: ['记住几天？'] }, 测试助手: 'hang' };
+    const plan = await confirm(TWO_ROLES);
+    await until(() => store.kickoffs.members(kickoffOf(plan.taskId).id).find((m) => m.role === 'developer')!.status, (s) => s === 'asked', '开发交了问题');
+    await started('开工会:测试助手');
+    // 模拟重启：执行器停掉，存储层把没结束的 Run 中断
+    kickoffs.stop();
+    await supervisor.stop();
+    const report = store.interruptActiveWork('服务重启');
+    const db = join(root, 'data');
+    store.close();
+    runs.length = 0;
+    behavior = { 测试助手: { ask: [] } };
+    await setup({ db });
+    const recovery = new RecoveryService({ store, supervisor, scheduler, gate, kickoff: kickoffs, publish: (e) => kickoffs.onEvents(e), log: (m) => logs.push(m) });
+    await recovery.recover(report);
+    expect(recovery.report().map((i) => [i.kind, i.outcome])).toContainEqual(['kickoff', '开工会接着开']);
+    await statusOf(plan.taskId, 'answering');
+    // 开发没再被问，测试重新问了一轮
+    expect(runs.filter((r) => r.kickoff).map((r) => r.title)).toEqual(['开工会:测试助手']);
+    expect(store.kickoffs.questions(kickoffOf(plan.taskId).id)).toHaveLength(1);
+    expect(node(plan.taskId, 'dev').status).toBe('queued');
+    expect(runs.some((r) => r.title === 'dev')).toBe(false);
+  });
+});

@@ -20,6 +20,7 @@ import type { ApprovalConversation } from './approval-conversation.js';
 import type { GitOpsService } from './git-ops.js';
 import type { WorktreeCleanupService } from './worktree-cleanup.js';
 import type { StopService } from './stop-service.js';
+import type { KickoffService } from './kickoff.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
 
 /** 令牌对应的调用者：只认服务签发时记下的 Run 和角色，不信模型自报身份。 */
@@ -45,6 +46,8 @@ export interface McpGatewayDeps {
   stop?: () => StopService | undefined;
   /** 主会话：请求计数、notify_user、write_summary 的后端；同样延后取。 */
   coordinator?: () => CoordinatorService | undefined;
+  /** 开工会（AU-13）：kickoff_questions、answer_kickoff。 */
+  kickoff?: () => KickoffService | undefined;
   now?: () => number;
 }
 
@@ -53,6 +56,9 @@ interface Grant extends McpCaller {
 }
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
+
+/** 开工会那一轮能用的工具：读任务、看项目里的任务、交问题。 */
+const KICKOFF_ROUND_TOOLS: ReadonlySet<string> = new Set(['get_task', 'get_status', 'kickoff_questions']);
 
 /**
  * MCP 桥的服务端：给每次 Run 签发一次性令牌，按令牌对应的角色列出、校验、执行工具，每次调用都写审计。
@@ -146,7 +152,15 @@ export class McpGateway {
   }
 
   private run<N extends McpToolName>(caller: McpCaller, tool: N, args: McpToolArgs<N>): unknown {
+    // 开工会那一轮只读、只交问题（AU-13）：交接、请示、审阅结论这些都不收
+    if (this.deps.store.runs.getRun(caller.runId)?.purpose === 'kickoff' && !KICKOFF_ROUND_TOOLS.has(tool)) {
+      throw new CodedError('bad_request', '这是开工会那一轮：只看计划、用 kickoff_questions 交问题，不要开始干活');
+    }
     switch (tool) {
+      case 'kickoff_questions':
+        return this.kickoffService().submitQuestions(caller.runId, (args as McpToolArgs<'kickoff_questions'>).questions);
+      case 'answer_kickoff':
+        return this.kickoffService().answer(caller.runId, args as McpToolArgs<'answer_kickoff'>);
       case 'get_task':
         return this.getTask(caller);
       case 'submit_result': {
@@ -363,6 +377,12 @@ export class McpGateway {
   private approvalConversation(): ApprovalConversation {
     const service = this.deps.approvals?.();
     if (!service) throw new CodedError('unavailable', '审批对话功能未启用');
+    return service;
+  }
+
+  private kickoffService(): KickoffService {
+    const service = this.deps.kickoff?.();
+    if (!service) throw new CodedError('unavailable', '开工会功能未启用');
     return service;
   }
 

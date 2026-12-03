@@ -1,4 +1,4 @@
-import { CodedError, type McpToolArgs, type PersistentEvent, type PlanNodeEdit, type PlanPreflightRecord, type PlanRecord, type PreflightChoice, type StorePort, type TaskRecord } from '@paldock/contracts';
+import { CodedError, type McpToolArgs, type PersistentEvent, type PlanNodeEdit, type PlanPreflightRecord, type PlanRecord, type PreflightChoice, type StorePort, type SubtaskRecord, type TaskRecord } from '@paldock/contracts';
 import { isSimplePlan, P3_DEFAULTS, preflightLines, validatePlan } from '@paldock/domain';
 import { checkPlan } from './preflight.js';
 import { canShareTask, modeOf, worksInProject, type TaskModeSource } from './project-policy.js';
@@ -15,6 +15,8 @@ export interface PlanServiceDeps {
   integration?: IntegrationService;
   /** 运行中改计划时中断被作废节点的 Run；缺省时（测试）不中断。 */
   supervisor?: { cancel(subtaskId: string): boolean };
+  /** 开工会（AU-13）：确认后、派单前开；缺省时（测试）不开。 */
+  kickoff?: { begin(plan: PlanRecord, created: readonly SubtaskRecord[], wasDraft: boolean): boolean };
   publish(events: PersistentEvent[]): void;
   log?: (message: string) => void;
   now?: () => number;
@@ -245,6 +247,8 @@ export class PlanService {
     recordPlanRequirement(store, task);
     this.deps.publish(events);
     for (const id of record.cancelled) this.deps.supervisor?.cancel(id);
+    // 开工会（AU-13）：这版新加或改了的节点先挂起，开完会才派（派单时调度器按挂起跳过）
+    this.deps.kickoff?.begin(store.plans.getPlan(planId)!, record.created, task.status === 'draft');
     for (const subtask of record.created) if (subtask.status === 'queued') this.deps.scheduler.dispatch(subtask.id);
     if (task.status !== 'draft') {
       this.deps.scheduler.advance(task.id);

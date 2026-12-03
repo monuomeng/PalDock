@@ -23,6 +23,8 @@ export interface ReviewGateDeps {
   /** 通过后合进任务集成分支，合并成功才算子任务成功（没有集成分支的任务由它直接记成功）。 */
   integration: { merge(subtaskId: string): Promise<void> };
   limits?: { maxAutoReworks?: number };
+  /** 开工会（AU-13）的开工说明：跟在验收依据后面，只作参考。延后取。 */
+  kickoff?: () => { reviewBlock(subtask: SubtaskRecord): string | undefined } | undefined;
 }
 
 const REVIEWER: AgentRole = 'reviewer';
@@ -147,7 +149,8 @@ export class ReviewGate {
     const prompt = reviewPrompt(
       node,
       { commitSha: result.commitSha, baseCommit: subtask.baseCommit ?? 'HEAD', diffStat: result.diffStat, handoff: handoffOf(store, work.id) },
-      basisOf(store, task, subtask.id),
+      // 验收依据在前、按它判；开工说明在后只作参考（AU-13）
+      [basisOf(store, task, subtask.id), this.deps.kickoff?.()?.reviewBlock(subtask)].filter(Boolean).join('\n\n'),
     );
     this.deps.supervisor.enqueue(subtask.id, { prompt, review: { sessionId: session.id, role: REVIEWER } });
   }

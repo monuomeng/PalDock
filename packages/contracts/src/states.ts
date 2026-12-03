@@ -39,7 +39,8 @@ export const RUN_STATUSES = [
 export const RunStatus = z.enum(RUN_STATUSES);
 export type RunStatus = z.infer<typeof RunStatus>;
 
-export const RUN_PURPOSES = ['work', 'review'] as const;
+/** work 工作；review 审阅；kickoff 开工会那一轮（AU-13，只读、交问题）。 */
+export const RUN_PURPOSES = ['work', 'review', 'kickoff'] as const;
 export const RunPurpose = z.enum(RUN_PURPOSES);
 export type RunPurpose = z.infer<typeof RunPurpose>;
 

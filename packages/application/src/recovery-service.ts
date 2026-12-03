@@ -26,6 +26,8 @@ export interface RecoveryDeps {
   coordinator?: CoordinatorService;
   /** 重启前叫停的任务收拾完后，在提出它的对话里如实说一句（StopService.reportAfterRestart）。 */
   stops?: { reportAfterRestart(taskId: string, runIds: string[]): void };
+  /** 开工会（AU-13）：还开着的接着走（交过问题的不再问）。 */
+  kickoff?: { resume(): number };
   /** 列进程（重启后核实叫停时追踪到的进程，测试替换）；缺省用 platform 的实现。重启后只核实、不补杀。 */
   processes?: ProcessOps;
   publish(events: PersistentEvent[]): void;
@@ -83,8 +85,12 @@ export class RecoveryService {
     for (const { id, from } of report.blockedSubtasks) {
       const subtask = store.tasks.getSubtask(id);
       if (from !== 'queued' || handled.has(id) || !subtask?.planId || subtask.status !== 'blocked') continue;
-      this.attempt(`requeue ${id}`, () => this.requeue(subtask, '排队中被重启打断，重新排队'));
+      // 开工会还挂着的节点（AU-13）：回到排队，不派，开完会再派
+      if (store.kickoffs.holding(subtask.taskId, id)) this.attempt(`rehold ${id}`, () => this.rehold(subtask));
+      else this.attempt(`requeue ${id}`, () => this.requeue(subtask, '排队中被重启打断，重新排队'));
     }
+    const kickoffs = this.attempt('kickoffs', () => this.deps.kickoff?.resume() ?? 0) ?? 0;
+    if (kickoffs > 0) this.record('kickoff', 'kickoffs', '开工会接着开', `${kickoffs} 次开工会还没开完：交过问题的不再问，没交的重新问一轮`);
     this.attempt('reviews', () => this.restartReviews());
     // 在重新审阅之后：重走判定时派出的审阅不会再被上面重派一次
     this.attempt('gates', () => this.redoGates());
@@ -183,6 +189,13 @@ export class RecoveryService {
     const prompt = resume ? resumePrompt(subtask.goal) : this.deps.scheduler.promptFor(store.tasks.getSubtask(subtask.id)!);
     this.deps.supervisor.enqueue(subtask.id, { prompt, ...(resume ?? {}), origin: 'restart' });
     this.record('queued', subtask.id, outcome);
+  }
+
+  /** 开工会挂着的节点：阻塞 → 排队，等开工会开完由它派。 */
+  private rehold(subtask: SubtaskRecord): void {
+    const { store } = this.deps;
+    this.deps.publish(store.transaction(() => [...store.tasks.transitionSubtask(subtask.id, subtask.version, 'queued').events, ...settleTask(store, subtask.taskId)]));
+    this.record('queued', subtask.id, '开工会还没开完，回到排队等开工');
   }
 
   /** 审阅中的节点（审阅 Run 已被中断）：新的独立会话重新审。 */

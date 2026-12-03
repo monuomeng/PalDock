@@ -45,10 +45,13 @@ export function planNodePrompt(
   node: { title: string; goal: string; paths: readonly string[] },
   upstream: readonly UpstreamHandoff[],
   basis?: string,
+  kickoff?: string,
 ): string {
   const parts = [`你负责的子任务：${node.title}\n${node.goal}`];
   // 测试按你的原话验（AU-00）：和节点目标并列
   if (basis) parts.push(basis);
+  // 开工会上的回答和开工说明（AU-13）：在验收依据后面，只作参考
+  if (kickoff) parts.push(kickoff);
   if (node.paths.length > 0) parts.push(`相关路径：\n${node.paths.map((p) => `- ${p}`).join('\n')}`);
   if (upstream.length > 0) {
     const lines = upstream.map(
@@ -311,4 +314,62 @@ export function soloReviewPrompt(cwd: string): string {
     '你只读：不要修改、提交或删除任何文件。',
     '最后用一段话给出结论：通过，或者列出需要改的地方和原因。',
   ].join('\n');
+}
+
+// ---- 开工会（AU-13）：只追加，上面的说明一字不改 ----
+
+/** 开工会上成员这一轮看的：你的节点、整份计划、用户的原话；只读，只交问题。 */
+export function kickoffPrompt(input: {
+  role: string;
+  nodes: readonly { title: string; goal: string; paths: readonly string[] }[];
+  plan: readonly { title: string; role: string }[];
+  requirement: string;
+  taskGoal: string;
+}): string {
+  const mine = input.nodes.map((n) => `- ${n.title}：${n.goal}${n.paths.length > 0 ? `\n  相关路径：${n.paths.join('、')}` : ''}`);
+  return [
+    '这是开工会：用户已经确认了计划，你的节点开工之前，先把要问清的事问清楚。这一轮只读，不要改文件、不要开始干活。',
+    `你（${input.role}）要做的节点：\n${mine.join('\n')}`,
+    `整份计划：\n${input.plan.map((n) => `- ${n.title}（${n.role}）`).join('\n')}`,
+    input.requirement,
+    `整个任务的目标（协调助手写的，背景）：\n${input.taskGoal}`,
+    '看完（可以读代码）后调用 kickoff_questions 交问题：改哪里、边界、怎么算完成、怎么验，一条一个；没有疑问就交空列表。' +
+      '协调助手会逐条作答，要用户拿主意的会合起来问用户；答完 PalDock 才派工，回答会在开工时发给你。交完这一轮就结束。',
+  ].join('\n\n');
+}
+
+/** 叫醒协调助手作答：全部问题带编号。 */
+export function kickoffAnswerPrompt(input: {
+  kickoffId: string;
+  task: { ref: string; title: string };
+  questions: readonly { id: number; who: string; body: string }[];
+  missing: readonly string[];
+}): string {
+  const lines = input.questions.map((q) => `${q.id}. ${q.who}：${q.body}`);
+  return [
+    `开工会 ${input.kickoffId}（任务 #${input.task.ref}「${input.task.title}」）：成员交了下面这些问题。`,
+    lines.join('\n'),
+    ...(input.missing.length > 0 ? [`没问上的：${input.missing.join('；')}。`] : []),
+    `请调用 answer_kickoff（kickoffId=${input.kickoffId}）一次作答：写开工说明（做什么、怎么做、结果、验收），逐条回答；` +
+      '要用户拿主意的标 askUser，PalDock 会合成一张编号问题一次问他，你不要再用 notify_user 问同一件事。你这一轮的回复不会发给用户。',
+  ].join('\n\n');
+}
+
+/** 开工说明（协调助手写的四栏）原样排成一段。 */
+export function kickoffBriefText(brief: { what: string; how: string; result: string; acceptance: string }): string {
+  return `做什么：${brief.what}\n怎么做：${brief.how}\n结果：${brief.result}\n验收：${brief.acceptance}`;
+}
+
+/**
+ * 开工时发给成员的：这个角色在开工会上问的和得到的回答，加上开工说明（标明是协调助手写的，只作参考）。
+ * 测试和审阅的任务包里验收依据在前（按它判），这一段跟在后面。
+ */
+export function kickoffWorkBlock(input: { answers: readonly { body: string; answer: string | null; by: string | null }[]; brief: string | null }): string {
+  const parts: string[] = [];
+  if (input.answers.length > 0) {
+    const lines = input.answers.map((a) => `- 问：${a.body}\n  答${a.by ? `（${a.by}）` : ''}：${a.answer ?? '没有作答，按你最稳妥的理解做，并在交接里写明'}`);
+    parts.push(`你在开工会上问的和得到的回答：\n${lines.join('\n')}`);
+  }
+  if (input.brief) parts.push(`开工说明（协调助手写的，只作参考；和用户的原话或回答不一致时，以用户的为准）：\n${input.brief}`);
+  return parts.join('\n\n');
 }

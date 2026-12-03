@@ -42,7 +42,7 @@ describe('MCP 网关', () => {
     const token = gateway.issue(run.id, 'developer', 60_000);
     const caller = gateway.authenticate(token)!;
     expect(caller).toEqual({ runId: run.id, role: 'developer' });
-    expect(gateway.list(caller).map((t) => t.name)).toEqual(['get_task', 'submit_result', 'ask_coordinator', 'get_reply', 'write_summary']);
+    expect(gateway.list(caller).map((t) => t.name)).toEqual(['get_task', 'submit_result', 'ask_coordinator', 'get_reply', 'write_summary', 'kickoff_questions']);
     expect(gateway.call(caller, 'get_task', {})).toMatchObject({ goal: '实现记住我', role: { name: 'developer', displayName: '开发助手' }, checkCommand: null });
 
     expect(gateway.authenticate(createToken())).toBeUndefined();
@@ -73,7 +73,7 @@ describe('MCP 网关', () => {
   it('协调助手只看到协调工具；交接记录每次 Run 只收一份', async () => {
     const { run, gateway } = await seedRun();
     const coordinator = gateway.authenticate(gateway.issue(run.id, 'coordinator', 60_000))!;
-    expect(gateway.list(coordinator).map((t) => t.name)).toEqual(['answer_request', 'notify_user', 'decide_approval', 'suggest_decision', 'resolve_approvals', 'write_summary', 'get_status', 'propose_plan', 'propose_commit', 'propose_push', 'propose_merge', 'propose_cleanup', 'cancel_task', 'set_focus']);
+    expect(gateway.list(coordinator).map((t) => t.name)).toEqual(['answer_request', 'notify_user', 'decide_approval', 'suggest_decision', 'resolve_approvals', 'write_summary', 'get_status', 'propose_plan', 'propose_commit', 'propose_push', 'propose_merge', 'propose_cleanup', 'cancel_task', 'set_focus', 'answer_kickoff']);
     expect(gateway.call(coordinator, 'get_status', {})).toEqual([expect.objectContaining({ title: '加记住我' })]);
     // 只看调用方所在的项目：别的项目的任务不给
     const other = store.tasks.ensureWorkspace('other', 'D:/other');
@@ -133,7 +133,7 @@ describe('MCP 桥端到端（模拟 Claude）', () => {
     expect(JSON.parse(final)).toEqual({
       server: 'paldock',
       allowed: 'mcp__paldock',
-      tools: ['get_task', 'submit_result', 'ask_coordinator', 'get_reply', 'write_summary'],
+      tools: ['get_task', 'submit_result', 'ask_coordinator', 'get_reply', 'write_summary', 'kickoff_questions'],
       goal: '[mock:mcp] 加一个功能',
       submitted: true,
       resubmitDenied: true,

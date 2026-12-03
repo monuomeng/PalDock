@@ -33,10 +33,14 @@ import type { EventLog } from './event-log.js';
 import { applyTransition, insertWithEvent, newId, statusChanged, type TransitionSpec } from './writes.js';
 
 const SQL = {
-  // 每次 Run 是独立尝试，attempt 在子任务内递增（走 UNIQUE (subtask_id, attempt) 索引）；旧 Run 及其证据保留
+  // 每次 Run 是独立尝试，attempt 在子任务内递增（走 UNIQUE (subtask_id, attempt) 索引）；旧 Run 及其证据保留。
+  // 开工会的 Run（迁移 054）：purpose 存 review、记标记，attempt 往负数递减，不占节点的尝试次数
   insertRun: `
-    INSERT INTO runs (id, subtask_id, session_id, attempt, runtime, native_thread_id, resumes_run_id, status, started_at, purpose, model, member_id)
-    VALUES (?1, ?2, ?3, (SELECT coalesce(max(attempt), 0) + 1 FROM runs WHERE subtask_id = ?2), ?4, ?5, ?6, 'starting', ?7, ?8, ?9, ?10)
+    INSERT INTO runs (id, subtask_id, session_id, attempt, runtime, native_thread_id, resumes_run_id, status, started_at, purpose, model, member_id, kickoff)
+    VALUES (?1, ?2, ?3,
+            CASE ?11 WHEN 1 THEN (SELECT coalesce(min(attempt), 0) - 1 FROM runs WHERE subtask_id = ?2 AND attempt < 0)
+                     ELSE (SELECT coalesce(max(attempt), 0) + 1 FROM runs WHERE subtask_id = ?2 AND attempt > 0) END,
+            ?4, ?5, ?6, 'starting', ?7, ?8, ?9, ?10, ?11)
     RETURNING ${COLUMNS.run()}`,
   selectRun: `SELECT ${COLUMNS.run()} FROM runs WHERE id = ?`,
   selectRunsOfSubtask: `SELECT ${COLUMNS.run()} FROM runs WHERE subtask_id = ? ORDER BY attempt`,
@@ -181,9 +185,10 @@ export class RunRepository implements RunStorePort {
       input.nativeThreadId ?? null,
       input.resumesRunId ?? null,
       this.clock.iso(),
-      input.purpose ?? 'work',
+      input.purpose === 'kickoff' ? 'review' : (input.purpose ?? 'work'),
       input.model ?? null,
       input.memberId ?? null,
+      input.purpose === 'kickoff' ? 1 : 0,
     ];
     return insertWithEvent<RunRecord>(this.db, this.events, SQL.insertRun, params, (run) => ({
       type: 'run.created',
