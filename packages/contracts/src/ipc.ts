@@ -21,10 +21,15 @@ import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView
 import { AgentModel, AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
 import type { ExternalClientRecord } from './external.js';
 
+/** 使用者档案的长度上限（每个新会话都带上）。按 UTF-16 码元算，汉字一个算一个。 */
+export const PROFILE_MAX_CHARS = 4000;
+
 /** 设置里「系统提示词」页（AU-20）：三段基础运行约定的原文（项目名和目录用占位），加使用者档案。 */
 export interface PromptSettingsView {
   base: { coordinator: string; specialist: string; reviewer: string };
   profile: UserProfile | null;
+  /** 档案最多几个字（PROFILE_MAX_CHARS；渲染进程只能从这里拿到）。 */
+  profileMax: number;
 }
 
 /**
@@ -158,7 +163,7 @@ export const CommandArgs = {
   /** 设置里「系统提示词」页（AU-20）。 */
   'prompts.get': z.object({}),
   /** 存使用者档案；空白 = 恢复为空。 */
-  'profile.set': z.object({ body: z.string().max(20_000) }),
+  'profile.set': z.object({ body: z.string().max(PROFILE_MAX_CHARS, `使用者档案最多 ${PROFILE_MAX_CHARS} 字`) }),
   /** 换新会话前列出会换哪些；确认后 sessions.refresh 记下。 */
   'sessions.refreshPlan': z.object({}),
   'sessions.refresh': z.object({}),

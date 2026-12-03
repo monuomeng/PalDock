@@ -18,8 +18,8 @@ let draft: string | null = null;
 const opened = new Set<string>();
 let saved = false;
 
-const SUGGESTED_MAX = 2000;
-const count = (text: string) => [...text].length;
+/** 按 UTF-16 码元数，和服务端的上限一个算法（汉字一个算一个）。 */
+const count = (text: string) => text.length;
 const fmt = (n: number) => n.toLocaleString('en-US');
 
 /**
@@ -35,6 +35,7 @@ function promptsMain(view: PromptSettingsView, rerender: () => void): HTMLElemen
   const savedBody = view.profile?.body ?? '';
   const body = draft ?? savedBody;
   const dirty = draft !== null && draft !== savedBody;
+  const over = (text: string) => count(text) > view.profileMax;
   const error = h('p', { class: 'error', role: 'alert' });
   const save = async () => {
     error.textContent = '';
@@ -49,9 +50,9 @@ function promptsMain(view: PromptSettingsView, rerender: () => void): HTMLElemen
   };
   const undo = () => ((draft = null), (saved = false), rerender());
   const undoButton = h('button', { type: 'button', 'data-e2e': 'prompts-undo', disabled: !dirty, onclick: undo }, '撤销') as HTMLButtonElement;
-  const saveButton = h('button', { type: 'button', class: 'primary', 'data-e2e': 'prompts-save', disabled: !dirty, onclick: () => void save() }, '保存') as HTMLButtonElement;
+  const saveButton = h('button', { type: 'button', class: 'primary', 'data-e2e': 'prompts-save', disabled: !dirty || over(body), onclick: () => void save() }, '保存') as HTMLButtonElement;
   // 打字时只让撤销 / 保存跟着亮灭，不重绘整页（光标不跳）
-  const onDirty = (changed: boolean) => ((undoButton.disabled = !changed), (saveButton.disabled = !changed));
+  const onDirty = (text: string) => ((undoButton.disabled = text === savedBody), (saveButton.disabled = text === savedBody || over(text)));
   const total = count(view.base.coordinator) + (body.trim() ? count(body.trim()) : 0);
   return h(
     'section',
@@ -71,11 +72,11 @@ function promptsMain(view: PromptSettingsView, rerender: () => void): HTMLElemen
       saved && !dirty ? h('p', { class: 'hint', role: 'status', 'data-e2e': 'prompts-saved' }, '保存了。') : null,
     ),
     baseBlock(view),
-    profileBlock(body, savedBody, onDirty, rerender),
+    profileBlock(body, savedBody, view.profileMax, onDirty, rerender),
     reservedBlock('桌宠', '只给桌宠', '桌宠叫什么、说话的口吻、什么时候主动冒泡提醒你。'),
     reservedBlock('记忆使用约定', '所有助手', '什么时候查记忆、什么能记、记之前要不要先问你。等记忆功能做好再有（个人事务那一轮）。'),
     reservedBlock('工作区文件清单', '所有助手', '开工时给助手看的项目文件清单，PalDock 自动生成。和记忆一起做。'),
-    h('p', { class: 'hint prompts-foot' }, '每个助手最终拿到的 = 基础运行约定（它那一段）+ 使用者档案。'),
+    h('p', { class: 'hint prompts-foot' }, '协调助手、单人助手、各专业助手最终拿到的 = 基础运行约定（它那一段）+ 使用者档案；代批席位只拿基础运行约定。'),
   );
 }
 
@@ -113,15 +114,15 @@ function baseBlock(view: PromptSettingsView): HTMLElement {
   );
 }
 
-function profileBlock(body: string, savedBody: string, onDirty: (changed: boolean) => void, rerender: () => void): HTMLElement {
+function profileBlock(body: string, savedBody: string, max: number, onDirty: (text: string) => void, rerender: () => void): HTMLElement {
   const input = h('textarea', { class: 'prompt-edit', 'aria-label': '使用者档案', 'data-e2e': 'profile-input', rows: 12, placeholder: '例如：称呼、用什么语言回复、几点以后别打扰、做事和汇报的习惯。空着就是没有档案。' }) as HTMLTextAreaElement;
   input.value = body;
   const size = h('span', { 'data-e2e': 'profile-size' });
   const note = h('span', { class: 'warn-text', 'data-e2e': 'profile-dirty' });
   const show = () => {
     const n = count(input.value);
-    size.textContent = `${fmt(n)} 字 · 建议 ${fmt(SUGGESTED_MAX)} 字以内（每个助手每次开会话都带上）`;
-    size.classList.toggle('warn-text', n > SUGGESTED_MAX);
+    size.textContent = n > max ? `${fmt(n)} / ${fmt(max)} 字，超了 ${fmt(n - max)} 字，删短才能保存` : `${fmt(n)} / ${fmt(max)} 字（每个助手每次开新会话都带上）`;
+    size.classList.toggle('warn-text', n > max);
     note.textContent = input.value !== savedBody ? '改了，还没保存' : '';
   };
   show();
@@ -129,15 +130,16 @@ function profileBlock(body: string, savedBody: string, onDirty: (changed: boolea
     draft = input.value;
     saved = false;
     show();
-    onDirty(draft !== savedBody);
+    onDirty(draft);
   });
   const clear = h('button', { type: 'button', class: 'link', 'data-e2e': 'profile-clear', disabled: !body, onclick: () => ((draft = ''), rerender()) }, '恢复为空');
   return blockRow(
     'profile',
     '使用者档案',
     [tag('可编辑', false)],
-    '所有项目的所有助手，排在基础运行约定后面',
+    '所有项目的协调助手、单人助手和各专业助手，排在基础运行约定后面；代批席位不带',
     '你是谁、怎么称呼、几点别打扰、做事和汇报的习惯。改一次，所有助手都用上。',
+    h('p', { class: 'hint prompt-secret', 'data-e2e': 'profile-secret' }, '档案会原样发给 Codex 和 Claude Code，不要写密码、密钥这类内容。'),
     input,
     h('div', { class: 'prompt-edit-foot' }, size, note, clear),
   );

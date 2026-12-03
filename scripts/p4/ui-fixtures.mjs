@@ -369,6 +369,7 @@ const promptSettings = {
     reviewer: roleInstructions({ name: 'reviewer', displayName: '审阅助手' }, SAMPLE_PROJECT),
   },
   profile: null,
+  profileMax: 4000,
 };
 
 export const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },

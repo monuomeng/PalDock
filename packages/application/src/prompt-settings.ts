@@ -1,4 +1,4 @@
-import type { PromptSettingsView, StorePort } from '@paldock/contracts';
+import { PROFILE_MAX_CHARS, type PromptSettingsView, type StorePort } from '@paldock/contracts';
 import { coordinatorInstructions, roleInstructions } from './prompts.js';
 
 /** 设置页上原文里的项目名和目录：真正发给助手时按项目填。 */
@@ -16,5 +16,6 @@ export function promptSettingsView(store: StorePort): PromptSettingsView {
       reviewer: roleInstructions({ name: 'reviewer', displayName: '审阅助手' }, SAMPLE_PROJECT),
     },
     profile: store.userProfile.get(),
+    profileMax: PROFILE_MAX_CHARS,
   };
 }

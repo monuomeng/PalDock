@@ -898,15 +898,24 @@ const typed = await page.evaluate(() => ({
   save: document.querySelector('[data-e2e="prompts-save"]').disabled,
   dirty: document.querySelector('[data-e2e="profile-dirty"]').textContent,
   size: document.querySelector('[data-e2e="profile-size"]').textContent,
+  secret: document.querySelector('[data-e2e="profile-secret"]')?.textContent === '档案会原样发给 Codex 和 Claude Code，不要写密码、密钥这类内容。',
 }));
 await goShown('#/tasks');
 await goShown('#/settings/prompts');
 const back = await page.evaluate(() => ({ value: document.querySelector('[data-e2e="profile-input"]').value, open: [...document.querySelectorAll('details[open]')].map((d) => d.dataset.key ?? d.closest('[data-key]')?.dataset.key) }));
+// 超过 4000 字：写明超了多少、保存不能点
+await page.evaluate(() => {
+  const t = document.querySelector('[data-e2e="profile-input"]');
+  t.value = '字'.repeat(4003);
+  t.dispatchEvent(new Event('input'));
+});
+const tooLong = await page.evaluate(() => ({ size: document.querySelector('[data-e2e="profile-size"]').textContent, save: document.querySelector('[data-e2e="prompts-save"]').disabled, undo: document.querySelector('[data-e2e="prompts-undo"]').disabled }));
+check('系统提示词页：档案超过 4000 字写明超了多少，保存不能点、撤销能点', tooLong.size === '4,003 / 4,000 字，超了 3 字，删短才能保存' && tooLong.save && !tooLong.undo, JSON.stringify(tooLong));
 await page.click('[data-e2e="prompts-undo"]');
 const undone = await page.waitForFunction(() => document.querySelector('[data-e2e="profile-input"]')?.value === '' && document.querySelector('[data-e2e="prompts-save"]').disabled, null, { timeout: 3000 }).then(() => true, () => false);
 check(
   '系统提示词页：改档案时光标不跳、撤销和保存亮起、写「改了，还没保存」；切走再回来草稿和展开的块都还在；撤销回到原来',
-  typed.focus === 'profile-input' && !typed.undo && !typed.save && typed.dirty === '改了，还没保存' && typed.size.startsWith('9 字 · 建议 2,000 字以内') &&
+  typed.focus === 'profile-input' && !typed.undo && !typed.save && typed.dirty === '改了，还没保存' && typed.size === '9 / 4,000 字（每个助手每次开新会话都带上）' && typed.secret &&
     back.value === '称呼：Willem' && back.open.includes('profile') && back.open.includes('base') && undone,
   JSON.stringify({ typed, back, undone }),
 );

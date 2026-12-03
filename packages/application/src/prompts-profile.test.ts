@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { CommandArgs, PROFILE_MAX_CHARS } from '@paldock/contracts';
 import { describe, expect, it } from 'vitest';
 import { PROFILE_HEADING, coordinatorInstructions, delegateInstructions, mainInstructions, roleInstructions } from './prompts.js';
 
@@ -11,14 +12,18 @@ const ROLES = [
   ['researcher', '调研助手'],
 ] as const;
 
-/** 每个角色、团队和单人（三种改法）、代批席位拼出的说明，按固定顺序。 */
-const all = (profile?: string | null) => [
+/** 拼档案的几处：协调助手、单人（三种改法）和团队的主对话、各专业助手和审阅，按固定顺序。 */
+const withProfileAll = (profile?: string | null) => [
   coordinatorInstructions(project, profile),
-  delegateInstructions(project, profile),
   ...(['direct', 'worktree', 'readonly'] as const).map((soloIsolation) => mainInstructions(project, { mode: 'solo', soloIsolation }, profile)),
   mainInstructions(project, { mode: 'team', soloIsolation: 'worktree' }, profile),
   ...ROLES.map(([name, displayName]) => roleInstructions({ name, displayName }, project, profile)),
 ];
+/** 加档案之前的 11 份说明（代批席位排第二）。 */
+const all = (profile?: string | null) => {
+  const [coordinator, ...rest] = withProfileAll(profile);
+  return [coordinator!, delegateInstructions(project), ...rest];
+};
 const digest = (parts: string[]) => createHash('sha256').update(parts.join('\u0000')).digest('hex');
 
 describe('使用者档案拼进助手说明（AU-20）', () => {
@@ -29,9 +34,21 @@ describe('使用者档案拼进助手说明（AU-20）', () => {
     for (const profile of [undefined, null, '', '  \n\t']) expect(digest(all(profile))).toBe(BEFORE);
   });
 
-  it('档案非空时四处都只在末尾多一段档案，前面原文一字不改', () => {
+  it('档案非空时协调助手、单人、专业助手和审阅的说明都只在末尾多一段档案，前面原文一字不改', () => {
     const body = '称呼：Willem\n汇报：三行以内';
-    const plain = all();
-    all(`\n${body}\n`).forEach((text, i) => expect(text).toBe(`${plain[i]}\n\n${PROFILE_HEADING}\n${body}`));
+    const plain = withProfileAll();
+    withProfileAll(`\n${body}\n`).forEach((text, i) => expect(text).toBe(`${plain[i]}\n\n${PROFILE_HEADING}\n${body}`));
+    expect(digest(all(body))).not.toBe(BEFORE);
+  });
+
+  it('档案最多 4000 字，服务端拒绝超出的', () => {
+    expect(PROFILE_MAX_CHARS).toBe(4000);
+    expect(CommandArgs['profile.set'].safeParse({ body: '字'.repeat(4000) }).success).toBe(true);
+    expect(CommandArgs['profile.set'].safeParse({ body: '字'.repeat(4001) }).success).toBe(false);
+  });
+
+  it('代批席位不拼档案：它只判断审批放不放行，有没有档案说明都一样', () => {
+    expect(delegateInstructions(project)).not.toContain('使用者档案');
+    expect(all('称呼：Willem')[1]).toBe(all()[1]);
   });
 });

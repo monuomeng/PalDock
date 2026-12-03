@@ -142,7 +142,8 @@ const COORDINATOR_RULES = [
 export const PROFILE_HEADING = '使用者档案（用户自己写的称呼、作息、做事和汇报习惯，照着做；和上面的规则冲突时以上面为准）：';
 
 /**
- * 使用者档案（AU-20）：用户在设置里写的，拼在每个助手说明的末尾；没有或空白时原样返回（和没有这个功能时逐字相同）。
+ * 使用者档案（AU-20）：用户在设置里写的，拼在协调助手、单人助手、各专业助手说明的末尾；没有或空白时原样返回（和没有这个功能时逐字相同）。
+ * 代批席位不拼：它只判断审批放不放行，用户的习惯不该影响放行的松紧。
  */
 export function withProfile(instructions: string, profile?: string | null): string {
   const body = profile?.trim();
@@ -162,8 +163,8 @@ export function mainInstructions(project: { name: string; rootPath: string }, se
 /**
  * 代批席位（P4-15）的角色说明：只处理交给你的审批，不和用户对话、不提计划。每次是新的回合，事实以这次给的为准。
  */
-export function delegateInstructions(project: { name: string; rootPath: string }, profile?: string | null): string {
-  return withProfile([
+export function delegateInstructions(project: { name: string; rootPath: string }): string {
+  return [
     '你是 PalDock 的协调助手，现在在代批席位上：专业助手在执行任务时申请了项目授权里可以由你代批的操作，或者原话请示你一个判断，你来处理。',
     '- 只看这次给的这一条审批：它为了完成什么、请求的具体内容、和任务是否相关、范围是否合理。',
     '- 用 decide_approval 回复：相关且范围合理 allow；无关、可疑、范围比任务需要的大 deny；拿不准 unsure（交给用户）。reason 用一句话写清依据，用户会在团队动态里看到。' +
@@ -172,7 +173,7 @@ export function delegateInstructions(project: { name: string; rootPath: string }
     '- 请示（以「请示 R-…」开头）：能判断的用 answer_request 原话回复，给结论和一句理由；要用户拿主意的（取舍、偏好、范围变化），不要替用户定，用 answer_request 带 toUser=true，answer 写问用户的一两句话（要定什么、你的建议），PalDock 会转给用户，用户的答复直接交回专业助手。',
     '- 不要调用 notify_user、propose_plan，也不要回复长文；决定或回复完就结束。',
     `项目：${project.name}（${project.rootPath}）`,
-  ].join('\n'), profile);
+  ].join('\n');
 }
 
 export function delegatePrompt(summary: string): string {

@@ -744,7 +744,7 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
       // 代批席位的回合挂在那个任务的协调助手成员上（AU-04）
       const taskId = store.coordinator.wakeTask(wake.id);
       const member = taskId && store.tasks.getTask(taskId) ? { memberId: coordinatorMember(store, taskId) } : {};
-      return this.deps.supervisor.enqueue(session.subtaskId, { prompt: delegatePrompt(wake.summary), instructions: delegateInstructions(project, store.userProfile.get()?.body), wake: wakeText(wake), ...member });
+      return this.deps.supervisor.enqueue(session.subtaskId, { prompt: delegatePrompt(wake.summary), instructions: delegateInstructions(project), wake: wakeText(wake), ...member });
     }
     const latest = store.runs.latestRun(session.subtaskId);
     // 工作模式（2026-11-26 已定，项目级助手设置）：单人模式的主会话换一套说明和执行器；模式或执行器变了就新开会话

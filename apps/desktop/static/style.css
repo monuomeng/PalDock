@@ -694,3 +694,4 @@ main[data-view="settings"] { padding: 0; max-width: none; }
 .prompt-reserved-text { margin: 0; }
 .prompts-foot { max-width: 1100px; margin-top: 16px; }
 @media (max-width: 1180px) { .prompt-block { grid-template-columns: minmax(0, 1fr); } }
+.prompt-secret { margin: 0 0 8px; }
