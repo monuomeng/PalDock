@@ -56,7 +56,7 @@ import { originSession, recentSessions } from './landing-session.js';
 import { recordFormRequirement } from './requirements.js';
 import { canShareTask, modeOf, sharedOverride } from './project-policy.js';
 import { addRolesForTask, rolesToAdd } from './role-roster.js';
-import { personalRefusal } from './personal-space.js';
+import { PERSONAL_SETTINGS_FIXED, personalRefusal } from './personal-space.js';
 
 export interface CreateTaskInput {
   /** 新任务的项目目录；接续任务时不填，项目取自来源任务。 */
@@ -222,6 +222,7 @@ export class TaskService {
 
   /** 工作区方式（只在桌面有入口）：当前工作区 / 独立 worktree。 */
   setWorkspaceMode(workspaceId: string, expectedVersion: number, mode: 'current' | 'worktree'): void {
+    if (this.store.tasks.getWorkspace(workspaceId)?.kind === 'personal') throw new CodedError('bad_request', PERSONAL_SETTINGS_FIXED);
     this.publish(this.store.tasks.setWorkspaceMode(workspaceId, expectedVersion, mode).events);
   }
 

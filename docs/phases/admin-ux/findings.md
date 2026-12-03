@@ -498,3 +498,14 @@ start_service 的命令和检查命令按命令行分类：`cmd /c`、`powershel
 - 改法：服务停止（RunSupervisor.stop）时不再等列进程，直接放手，并且当场结束这些执行器的进程树，等它们退出；停止过程中也不再记留下的进程。
 - 加了用例：列进程卡住时停服务，1 秒内停完，执行器已结束，不记留下的进程。
 - 判断条件没改，没有放宽、跳过任何用例。
+
+## 2026-12-03 AU-14 设备结果（Willem 的 Windows 电脑，f7d8946，监督线程 16:34Z 转来）
+
+- install、build 退出码 0。`au14-device.mjs` 连跑 3 次，都是 13/13、退出码 0，没用 `--no-cmd`：
+  - run1（74.7 秒）：A 起来 11146 ms、停止 3594 ms、端口应答「ok -」（经 cmd /c）；B 跑 34 秒、叫醒 9 ms；C 1005 ms 后结束，说明里列的是 electron.exe（PID 25948）。
+  - run2（71.1 秒）：A 11134 / 3484 / ok -；B 34 / 9；C 2011，electron.exe（PID 40816）。
+  - run3（70.0 秒）：A 11133 / 3524 / ok -；B 34 / 8；C 1009，electron.exe（PID 66756）。
+- A 停止后核实为已停止、端口释放、包装和命令两个进程都不在；B 退出码 0、达成、job-done.txt 在、节点上 2 次 Run。
+- 进程树用例（au14-hosted、au14-leftover、p4-stop-tree、claude-adapter、codex-adapter）5 个文件 81 条全过，258.43 秒。残留核对：匹配进程 0 个，%TEMP% 下 pd-au14-* 0 个。
+- 在 Windows 真机上算验过：detached 不留窗口进程；cmd 那一层算进进程树并整棵停掉；ELECTRON_RUN_AS_NODE 没传给命令；长任务跑完叫醒一次；这一轮留下的进程被记下并结束（只列了 electron.exe，没有 conhost 和执行器自己）。
+- 还没验、不写成已验证：退出对话框和防睡眠（`--manual`，要他在场）；飞书批启动和 /stop（装上 G2 包之后）；电脑真的重启后的合并说明；macOS 上的进程组。

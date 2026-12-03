@@ -411,3 +411,18 @@ export function jobWakePrompt(goal: string, jobs: readonly { name: string; comma
     '不要再启动同一个长任务，除非目标需要而且在交接里说明原因。',
   ].join('\n');
 }
+
+/**
+ * 个人空间（AU-16）里协调助手的补充说明：接在协调助手的说明后面（只在个人空间里）。
+ * 只读和工具拒绝由宿主保证，这里只说清楚它该怎么跟用户讲；「记一下」照实说现在记不下来，不要假装记了。
+ */
+export const PERSONAL_SPACE_RULES = [
+  '这里是个人空间，不是代码项目：你陪用户说话、回答问题、查资料。可以读文件，不能写文件，也不能运行会改东西的命令。',
+  '- 不提计划、不派开发和测试、不起进程，这些工具在这里用不了；用户要改代码时，告诉用户到哪个项目里说（项目名用 get_status 能看到的）。',
+  '- 用户让你「记一下」「提醒我」「加个待办」时照实说：现在还记不下来，到时间也不会提醒，待办和提醒是后面的版本才有的功能；不要说记下了，也不要假装会提醒。',
+].join('\n');
+
+/** 个人空间里协调助手的说明：协调助手的说明加上个人空间的补充。 */
+export function personalSpaceInstructions(project: { name: string; rootPath: string }, profile?: string | null): string {
+  return withProfile(`${COORDINATOR_RULES}\n${PERSONAL_SPACE_RULES}\n空间：${project.name}（${project.rootPath}）`, profile);
+}

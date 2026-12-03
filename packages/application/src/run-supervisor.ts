@@ -117,9 +117,16 @@ import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type Proce
 import { HOST_SOURCE } from './stop-service.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
+import { isPersonalSpace } from './personal-space.js';
 
 /** 单人模式里这一轮启动的进程随这一轮结束被结束时，宿主在对话里说的一句（AU-14，监督线程选 B）。 */
 export const SOLO_LEFTOVER_HINT = '这一轮启动的进程随这一轮结束被结束了；要一直运行，请在项目设置里改用团队模式，由 PalDock 托管';
+
+/** 只读的请求：只读工具（带读路径），或每一句都只读的命令（AU-16 个人空间用）。 */
+function readsOnly(request: RuntimeApprovalRequest): boolean {
+  if (request.readPaths?.length) return true;
+  return request.kind === 'command' && readOnlyCheck(request.command ?? '').kind === 'readonly';
+}
 
 /**
  * 这一轮结束时还活着的进程里，哪些是执行器启动、将随它被结束的（AU-14）。排除：根进程；MCP 桥和它的子进程；
@@ -1009,6 +1016,8 @@ export class RunSupervisor {
     const workspace = this.deps.store.tasks.getWorkspace(live.task.workspaceId)!;
     // 开工会那一轮只读：用节点已有的工作目录；还没有就看项目目录，不提前建 worktree（有上游的节点要等上游合进来才从集成分支建）
     if (live.kickoff) return live.subtask.worktreePath ?? workspace.rootPath;
+    // 个人空间（AU-16）：不是 git 仓库，工作目录就是它的文件夹，不建 worktree、不拍快照
+    if (workspace.kind === 'personal') return workspace.rootPath;
     // 在项目目录里干活（当前工作区方式的计划节点与审阅、直接写入者、单人主会话）：工作目录就是项目根目录，不建 worktree，
     // 也不把它记成 worktree（记成 worktree 会被当成 PalDock 的目录清理）；记下开始前已有的改动，交付时不算进去
     const soloWorktree = live.task.kind === 'conversation' && this.deps.store.projectSettings.get(live.task.workspaceId).soloIsolation === 'worktree';
@@ -1298,6 +1307,11 @@ export class RunSupervisor {
     // 开工会那一轮只读、只交问题：执行器要的权限一律拒绝，不转给你
     if (live.kickoff) {
       this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'deny:kickoff');
+      return this.reply(live, request.nativeRequestId, 'deny');
+    }
+    // 个人空间（AU-16）只读由宿主保证：改文件、不是纯只读的命令、扩展权限一律拒绝，不转给你；读文件照现有规则往下走
+    if (isPersonalSpace(this.deps.store, live.task.workspaceId) && !readsOnly(request)) {
+      this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'deny:personal_readonly');
       return this.reply(live, request.nativeRequestId, 'deny');
     }
     if (this.branchMoved(live)) return this.reply(live, request.nativeRequestId, 'deny');

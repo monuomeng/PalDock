@@ -19,6 +19,7 @@ import { hasRolePrompt } from './prompts.js';
 import { lockReason } from './role-roster.js';
 import { roleName } from './task-service.js';
 import { checkCapability, deriveScope, enforcementGaps, projectGrantRule } from '@paldock/domain';
+import { isPersonalSpace, PERSONAL_SETTINGS_FIXED } from './personal-space.js';
 
 export interface AgentServiceDeps {
   store: StorePort;
@@ -119,6 +120,7 @@ export class AgentService {
   setProjectMode(workspaceId: string, expectedVersion: number, patch: ProjectSettingsPatch, confirmDirect?: boolean): void {
     const { store } = this.deps;
     if (!store.tasks.getWorkspace(workspaceId)) throw new CodedError('not_found', '项目不存在');
+    if (isPersonalSpace(store, workspaceId)) throw new CodedError('bad_request', PERSONAL_SETTINGS_FIXED);
     const current = store.projectSettings.get(workspaceId);
     // 切到单人模式时，如果它默认就是直接在项目目录里改，同样要确认
     const nextIsolation = patch.soloIsolation ?? (patch.mode === 'solo' && current.mode !== 'solo' ? current.soloIsolation : undefined);
@@ -131,6 +133,7 @@ export class AgentService {
     const { store } = this.deps;
     if (!store.tasks.getWorkspace(workspaceId)) throw new CodedError('not_found', '项目不存在');
     if (role === 'coordinator') throw new CodedError('bad_request', '协调助手在团队模式下总是启用；单人设置在工作模式里改');
+    if (isPersonalSpace(store, workspaceId)) throw new CodedError('bad_request', PERSONAL_SETTINGS_FIXED);
     const current = store.projectSettings.role(workspaceId, role);
     // 撤掉前核对（AU-22）：审阅助手一直在；还有步骤排队或在跑的做完才能撤
     const locked = patch.enabled === false && lockReason(current, store.projectSettings.activeSteps(workspaceId)[role] ?? 0);

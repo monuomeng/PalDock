@@ -1,6 +1,6 @@
 import { CodedError, type RolePromptParts, type RolePromptView, type StorePort } from '@paldock/contracts';
 import { COORDINATOR_ROLE } from './members.js';
-import { mainInstructions, roleInstructions, withProfile, withRolePrompt } from './prompts.js';
+import { mainInstructions, personalSpaceInstructions, roleInstructions, withProfile, withRolePrompt } from './prompts.js';
 import { refreshRole } from './session-refresh.js';
 import { roleName } from './task-service.js';
 
@@ -9,6 +9,8 @@ import { roleName } from './task-service.js';
 function baseOf(store: StorePort, workspaceId: string, role: string): string {
   const project = store.tasks.getWorkspace(workspaceId);
   if (!project) throw new CodedError('not_found', '项目不存在');
+  // 个人空间（AU-16）：只有协调助手，说明另加个人空间的补充；没有单人模式
+  if (project.kind === 'personal') return personalSpaceInstructions(project);
   return role === COORDINATOR_ROLE ? mainInstructions(project, store.projectSettings.get(workspaceId)) : roleInstructions({ name: role, displayName: roleName(store, role) }, project);
 }
 

@@ -14,6 +14,9 @@ export function ensurePersonalSpace(store: StorePort, dataRoot: string): Workspa
   return store.tasks.ensurePersonalSpace(dir);
 }
 
+/** 个人空间的设置是固定的：只有协调助手（能改它用哪个执行器和模型），没有单人模式、其他助手和工作方式。 */
+export const PERSONAL_SETTINGS_FIXED = '个人空间只有协调助手，不能切单人模式、加别的助手或改工作方式；可以改协调助手用哪个执行器和模型';
+
 export const isPersonalSpace = (store: StorePort, workspaceId: string): boolean => store.tasks.getWorkspace(workspaceId)?.kind === 'personal';
 
 /** 个人空间里不能用的编排工具：派工、计划、提交 / 推送 / 合并、清理工作树、托管进程。 */

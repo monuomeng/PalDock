@@ -8,17 +8,28 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+  AgentService,
   CoordinatorService,
   ensurePersonalSpace,
   isSensitiveFor,
   McpGateway,
   PERSONAL_BLOCKED_TOOLS,
+  PERSONAL_SETTINGS_FIXED,
+  PERSONAL_SPACE_RULES,
   PlanService,
   RunSupervisor,
   TaskGraphScheduler,
   TaskService,
 } from '@paldock/application';
-import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
+import type {
+  MainSessionRecord,
+  PersistentEvent,
+  RunStartRequest,
+  RuntimeAdapter,
+  RuntimeApprovalDecision,
+  RuntimeApprovalRequest,
+  RuntimeEvent,
+} from '@paldock/contracts';
 import { Database, MIGRATIONS, migrate, openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -28,6 +39,8 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, 
 interface FakeRun {
   request: RunStartRequest;
   call(tool: string, args?: unknown): unknown;
+  /** 向宿主要一次权限，等宿主（或你）答复。 */
+  ask(what: Omit<RuntimeApprovalRequest, 'nativeRequestId'>): Promise<RuntimeApprovalDecision>;
   reply(text: string): void;
 }
 class FakeRuntime implements RuntimeAdapter {
@@ -46,15 +59,25 @@ class FakeRuntime implements RuntimeAdapter {
         done();
       }),
     );
+    const decisions = new Map<string, (decision: RuntimeApprovalDecision) => void>();
     this.runs.push({
       request,
+      ask: (what) =>
+        started.then(
+          () =>
+            new Promise((resolve) => {
+              const id = `perm_${decisions.size}`;
+              decisions.set(id, resolve);
+              onEvent({ type: 'approval_request', request: { ...what, nativeRequestId: id } });
+            }),
+        ),
       call: (tool, args = {}) => {
         const gateway = this.gateway();
         return gateway.call(gateway.authenticate(request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!, tool, args);
       },
       reply: (text) => void started.then(() => onEvent({ type: 'completed', finalMessage: text })),
     });
-    return { cancel: async () => {}, respondApproval: () => {}, dispose: async () => {} };
+    return { cancel: async () => {}, respondApproval: (id: string, decision: RuntimeApprovalDecision) => decisions.get(id)?.(decision), dispose: async () => {} };
   }
   async checkTurn() {
     return { status: 'not_found' as const };
@@ -134,6 +157,8 @@ afterEach(async () => {
   logs.length = 0;
 });
 
+const audit = () => store.db.all<{ result: string }>(`SELECT result FROM audit_log WHERE action = 'approval.auto' ORDER BY id`).map((r) => r.result);
+const approvals = () => store.db.all<{ status: string; sensitive: number }>(`SELECT status, sensitive FROM approvals ORDER BY requested_at`);
 const personal = () => store.tasks.listWorkspaces().filter((w) => w.kind === 'personal');
 
 async function until<T>(read: () => T, ok: (value: T) => boolean, what: string, timeoutMs = 10_000): Promise<T> {
@@ -216,6 +241,65 @@ describe('个人空间（AU-16 后半）', () => {
     const again = await until(() => runtime.runs.find((r, i) => i >= 2 && r.request.mcpServer), (r) => r !== undefined, '协调助手第二轮');
     expect(() => again!.call('propose_plan', { title: 't', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: 'a', goal: 'a' }] })).toThrow('要动代码请到项目「snake」里说');
     again!.reply('好的');
+  });
+
+  it('只读由宿主保证：改文件、会改东西的命令、扩展权限当场拒绝不转给你；读个人空间里的文件直接放行；读上一级的库、日志、备份按敏感问你', async () => {
+    makeRoot();
+    await boot();
+    const [space] = personal();
+    const [session] = coordinator.sessions(space!.id) as MainSessionRecord[];
+    coordinator.send(session!.sessionId, '看看我的笔记', 'say-1');
+    const run = await until(() => runtime.runs[0], (r) => r !== undefined, '协调助手开始');
+    // 这一轮在个人空间目录里只读地跑，说明里带个人空间的规矩
+    expect(run.request).toMatchObject({ cwd: space!.rootPath, readOnly: true });
+    expect(run.request.instructions).toContain(PERSONAL_SPACE_RULES);
+
+    const denied = [
+      { kind: 'file_change' as const, summary: '写 notes.txt', paths: [join(space!.rootPath, 'notes.txt')] },
+      { kind: 'command' as const, summary: '写文件', command: 'echo hi > notes.txt', cwd: space!.rootPath },
+      { kind: 'command' as const, summary: '装依赖', command: 'npm install left-pad', cwd: space!.rootPath },
+      { kind: 'permissions' as const, summary: '要网络' },
+    ];
+    for (const what of denied) expect(await run.ask(what)).toBe('deny');
+    expect(audit().filter((r) => r === 'deny:personal_readonly')).toHaveLength(denied.length);
+    expect(approvals()).toEqual([]);
+
+    // 读个人空间里的文件：宿主放行
+    writeFileSync(join(space!.rootPath, 'notes.txt'), '买牛奶\n');
+    expect(await run.ask({ kind: 'command', summary: '读笔记', readPaths: [join(space!.rootPath, 'notes.txt')] })).toBe('allow_once');
+
+    // 绕到上一级读库、日志、备份：按敏感问你，不因为工作目录在数据目录里就放行
+    const outside = [resolve(space!.rootPath, '..', 'paldock.db'), join(dataRoot, 'logs', 'service.log'), join(dataRoot, 'backups', 'paldock-v57.db')];
+    for (const [i, path] of outside.entries()) {
+      void run.ask({ kind: 'command', summary: `读 ${path}`, readPaths: [path] });
+      await until(approvals, (rows) => rows.length === i + 1, '敏感读进审批');
+    }
+    // 命令里写绝对路径读库：同样按敏感问你；带 .. 的命令判不出是只读，当场拒绝
+    void run.ask({ kind: 'command', summary: '读库', command: `cat "${join(dataRoot, 'paldock.db')}"`, cwd: space!.rootPath });
+    const rows = await until(approvals, (r) => r.length === outside.length + 1, '命令读库进审批');
+    expect(await run.ask({ kind: 'command', summary: '读库', command: 'cat ../paldock.db', cwd: space!.rootPath })).toBe('deny');
+    expect(rows.map((r) => [r.status, r.sensitive])).toEqual(rows.map(() => ['pending', 1]));
+    expect(logs.filter((l) => / failed|失败/.test(l))).toEqual([]);
+  });
+
+  it('个人空间的设置固定：不能切单人模式、加别的助手、改工作方式；加了项目之后个人空间照常可用', async () => {
+    makeRoot();
+    await boot();
+    const [space] = personal();
+    const agents = new AgentService({ store, runtimes: {}, publish: () => {} });
+    expect(() => agents.setProjectMode(space!.id, 0, { mode: 'solo' })).toThrow(PERSONAL_SETTINGS_FIXED);
+    expect(() => agents.setProjectRole(space!.id, 'developer', 0, { enabled: true })).toThrow(PERSONAL_SETTINGS_FIXED);
+    expect(() => tasks.setWorkspaceMode(space!.id, space!.version, 'current')).toThrow(PERSONAL_SETTINGS_FIXED);
+
+    const repo = makeRepo('snake');
+    await tasks.addWorkspace(repo);
+    const [session] = coordinator.sessions(space!.id) as MainSessionRecord[];
+    coordinator.send(session!.sessionId, '在吗', 'say-1');
+    const run = await until(() => runtime.runs[0], (r) => r !== undefined, '协调助手开始');
+    expect(run.request.cwd).toBe(space!.rootPath);
+    run.reply('在');
+    await until(() => store.coordinator.recentMessages(session!.sessionId, 5).map((m) => m.body), (b) => b.includes('在'), '回复进对话');
+    expect(personal()).toEqual([space]);
   });
 
   it('敏感路径：个人空间这个目录放出来，上一级（库、日志、备份）照旧敏感，绕上去的也一样', () => {

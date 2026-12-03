@@ -25,6 +25,8 @@ export interface RunPolicy {
  */
 export function runPolicy(store: StorePort, task: TaskModeSource, role: string, mode: 'work' | 'review' | 'conversation'): RunPolicy {
   const { workspaceId } = task;
+  // 个人空间（AU-16）：只有协调助手，一律只读（不看单人模式的设置）
+  if (store.tasks.getWorkspace(workspaceId)?.kind === 'personal') return { isolation: 'readonly', approval: 'all' };
   if (mode === 'conversation') {
     const settings = store.projectSettings.get(workspaceId);
     return settings.mode === 'solo' ? { isolation: settings.soloIsolation, approval: settings.soloApproval } : { isolation: 'readonly', approval: 'all' };
