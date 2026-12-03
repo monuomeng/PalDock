@@ -170,7 +170,7 @@ function chat() {
       return speech({ who: c.who === 'you' ? 'you' : 'coord', time: c.time, kind: 'say', text: c.text });
     })
     .join('');
-  const sessions = ['让 tree.cjs 一直运行', '飞书回执卡', 'AU-01 实测结果', '打包 0.3.8'].map((s, i) => `<a class="task-row ${i === 0 ? 'sel' : ''}"><span class="task-title">${s}</span><span class="muted small">${['10:12', '09:40', '昨天', '11/26'][i]}</span></a>`).join('');
+  const sessions = ['让 tree.cjs 一直运行', '飞书回执卡', '切页卡顿实测', '打包 0.3.8'].map((s, i) => `<a class="task-row ${i === 0 ? 'sel' : ''}"><span class="task-title">${s}</span><span class="muted small">${['10:12', '09:40', '昨天', '11/26'][i]}</span></a>`).join('');
   return `<div class="chat-layout"><section class="list"><div class="list-head"><h2>对话</h2><button class="btn">新对话</button></div>${sessions}</section>
     <section class="detail chat-main"><div class="stream">${items}</div>${inputBar().replace('在群里说点什么，@ 成员直接找它…', '跟协调助手说要做什么…').replace('不 @ 任何人：交给协调助手', '正在回复 Q2「先提交还是改用共享当前分支」 · <a class="link">取消</a>')}</section></div>`;
 }

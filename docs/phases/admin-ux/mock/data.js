@@ -12,7 +12,7 @@ const para = (n) =>
 const longRequirement = Array.from({ length: 74 }, (_, i) => `${i + 1}. ${para(i)}`).join('\n\n');
 
 window.MOCK = {
-  project: { name: 'PalDock', path: 'D:\\PalDock', branch: 'claude/admin-ux' },
+  project: { name: 'PalDock', path: 'D:\\PalDock', branch: 'feature/receipt-card' },
   projects: [
     { name: 'PalDock', path: 'D:\\PalDock', tasks: 5 },
     { name: '个人空间', path: '不是代码项目，桌宠聊天和待办落在这里', tasks: 2, personal: true },
@@ -29,7 +29,7 @@ window.MOCK = {
       current: true,
     },
     { id: 't2', title: '飞书回执卡原地更新：排队、处理中、已回复三种状态，Telegram 用编辑消息', state: 'approval', label: '等你审批', meta: '12 分钟前 · 来自飞书' },
-    { id: 't3', title: '把 AU-01 实测结果写进 findings.md，并按「项目页 / 设置页等模型列表」拆出修复项', state: 'running', label: '进行中', meta: '18 分钟前 · 测试助手在跑' },
+    { id: 't3', title: '把切换页面卡顿的实测结果写进测试记录，并按「项目页 / 设置页等模型列表」拆出修复项', state: 'running', label: '进行中', meta: '18 分钟前 · 测试助手在跑' },
     { id: 't4', title: '整理 tree.cjs 的运行说明', state: 'closed', label: '未达成，已由你关闭', meta: '昨天 22:41' },
     { id: 't5', title: '打包 0.3.8 并在干净的 Windows 虚拟机上装一遍', state: 'done', label: '已完成', meta: '11/26 · 外部渠道发起' },
   ],
@@ -48,7 +48,7 @@ window.MOCK = {
       who: 'devA',
       time: '10:09',
       kind: 'handoff',
-      text: '目标没有达成：tools/tree.cjs 能运行，输出了目录树（截图已附），但这一轮结束时 PalDock 会结束整个进程树，node 进程活不过任务结束。要「一直运行」需要宿主托管进程（AU-14 的 start_service），我这边做不到。',
+      text: '目标没有达成：tools/tree.cjs 能运行，输出了目录树（截图已附），但这一轮结束时 PalDock 会结束整个进程树，node 进程活不过任务结束。要「一直运行」需要 PalDock 替它托管进程（「常驻进程」，还没做好），我这边做不到。',
       fold: { title: '运行了 3 条命令 · 改动 0 个文件', body: '$ node --version\nv22.11.0\n$ node tools/tree.cjs --depth 3 > .paldock/logs/tree-20261202-1009.log\n$ Get-Process node | Select-Object Id,StartTime,Path\n   Id StartTime            Path\n 18244 2026/12/2 10:09:12 C:\\Program Files\\nodejs\\node.exe' },
     },
     { who: 'rev', time: '10:11', kind: 'review', text: '没法判通过：交接里写了没达成，截图只有前两层（要求至少到第三层），也没有日志位置。卡在「一直运行」这一条，需要你决定：是接受「跑一次截图」，还是等托管进程做完再重做。' },
@@ -77,7 +77,7 @@ window.MOCK = {
       deps: '第 1 步',
       status: '卡住',
       tone: 'decide',
-      reason: '审阅助手这一轮没有说明目标达成没有（没有用 submit_result 交接，或没填 goalMet），不能算完成；越出交付范围：tools/tree.cjs。',
+      reason: '审阅助手这一轮没有说明目标达成没有（交接里没写结论），不能算完成；越出交付范围：tools/tree.cjs。',
       commit: '—',
       check: '—',
     },
@@ -98,13 +98,13 @@ window.MOCK = {
   attention: [
     {
       kind: '审批',
-      title: '推送 claude/admin-ux 到 origin（GitHub）',
+      title: '推送 feature/receipt-card 到 origin（GitHub）',
       from: '开发助手 · 飞书回执卡原地更新',
       background: '回执卡的三种状态做完了，本地测试 814 个都过了。要推到远端让 CI 在 Windows 和 macOS 上跑。',
-      change: '推送分支 claude/admin-ux（3 个提交：a713a17..72e4a14）到 github.com/monuomeng/PalDock。不推 master，不强推。',
+      change: '推送分支 feature/receipt-card（3 个提交：a713a17..72e4a14）到 github.com/monuomeng/PalDock。不推 master，不强推。',
       impact: '远端分支会更新，CI 会在两个平台上各跑一次（约 7 分钟）。推送后不能撤回，但不影响 master。',
       why: '推送到远端按项目授权要你批。建议允许：只推这个分支，改动已过本地测试。',
-      cmd: 'git -c push.negotiate=true push -q origin claude/admin-ux',
+      cmd: 'git -c push.negotiate=true push -q origin feature/receipt-card',
       buttons: ['允许推送', '拒绝'],
     },
     {
