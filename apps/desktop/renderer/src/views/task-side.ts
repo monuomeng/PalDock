@@ -310,7 +310,7 @@ function profileBody(p: MemberProfile, taskId: string): Child[] {
   const item = <T>(i: { value: T } | { missing: string }, show: (v: T) => Child): Child => ('value' in i ? show(i.value) : h('span', { class: 'hint' }, i.missing));
   row('在这个任务里', p.member.duty || '—');
   row('在做什么', p.work);
-  row('执行器', item(p.runtime, (r) => `${executorText(r.runtime, r.modelConfigured)}${r.modelReported ? `（实际：${r.modelReported}）` : ''}`));
+  row('这一轮实际用的执行器', item(p.runtime, (r) => `${executorText(r.runtime, r.modelConfigured)}${r.modelReported ? `（实际：${r.modelReported}）` : ''}`));
   row('在哪里干活', item(p.workplace, (w) => [w.cwd ?? '—', w.branch ? ` · 分支 ${w.branch}` : ''].join('')));
   row('按哪版要求', item(p.requirementVersion, (v) => (v === null ? '这一轮没有任务要求' : `验收依据 v${v}`)));
   row('交给谁', p.deliversTo.length ? p.deliversTo.map((d) => `${d.name}（${d.why}）`).join('；') : '—');

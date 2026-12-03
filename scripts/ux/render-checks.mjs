@@ -391,11 +391,11 @@ const panel = await page.evaluate(() => {
   const p = document.querySelector('.tg-panel').getBoundingClientRect();
   const main = document.querySelector('.tg-main').getBoundingClientRect();
   const status = document.querySelector('.tg-panel [data-e2e="plan-node"] td:nth-child(4)').getBoundingClientRect();
-  return { covers: p.left <= main.left && p.right >= main.right - 2, statusWidth: Math.round(status.width), rowWidth: Math.round(document.querySelector('.tg-panel [data-e2e="plan-node"]').getBoundingClientRect().width), profileGone: !document.querySelector('.tg-side .profile') };
+  return { covers: p.left <= main.left && p.right >= main.right - 2, statusWidth: Math.round(status.width), rowWidth: Math.round(document.querySelector('.tg-panel [data-e2e="plan-node"]').getBoundingClientRect().width), profileGone: !document.querySelector('.tg-side .profile'), deps: [...document.querySelectorAll('.tg-panel [data-e2e="plan-node"] td:nth-child(3)')].map((td) => td.textContent) };
 });
 await page.click('.tg-panel [data-action="close-panel"]');
 const closed = await page.waitForSelector('.tg-panel', { state: 'detached', timeout: 3000 }).then(() => true, () => false);
-check('点计划：宽面板盖住中间栏，每一步的状态和原因占整行；关掉回到任务群', panel.covers && panel.statusWidth > panel.rowWidth * 0.8 && panel.profileGone && closed, JSON.stringify(panel));
+check('点计划：宽面板盖住中间栏，每一步的状态和原因占整行，等哪一步写「要等第 N 步」、没有就不写；关掉回到任务群', panel.covers && panel.statusWidth > panel.rowWidth * 0.8 && panel.profileGone && closed && panel.deps.join('/') === '///要等第 3 步', JSON.stringify(panel));
 
 // 带审批定位的链接（桌宠、待我处理）：只定位到审批卡，不打开执行记录盖住它；执行记录开着时点计划，换成计划面板
 await go('#/task/task-au00?run=r-au00-4&approval=appr_keep');

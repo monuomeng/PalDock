@@ -120,6 +120,13 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision, pre
       )
     : null;
   const titles = new Map(nodes.map((n) => [n.node.key, n.node.title]));
+  const order = orderByDeps(nodes);
+  const stepNo = new Map(order.map(({ view }, i) => [view.node.key, i + 1]));
+  // 等哪一步：表里写标题，没有写「—」；任务群的计划面板里每步一块，写「要等第 N 步」，没有依赖就不写
+  const deps = (node: PlanNodeView['node']) =>
+    options.inGroup
+      ? node.dependsOn.length ? `要等第 ${node.dependsOn.map((k) => stepNo.get(k) ?? k).join('、')} 步` : ''
+      : node.dependsOn.map((k) => titles.get(k) ?? k).join('、') || '—';
   return h(
     'section',
     { class: 'plan', 'aria-label': '计划' },
@@ -136,7 +143,7 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision, pre
         'table',
         { class: 'tasks plan-nodes' },
         h('thead', {}, h('tr', {}, h('th', {}, '步骤'), h('th', {}, '谁做'), h('th', {}, '等哪一步'), h('th', {}, '状态'), h('th', {}, ''))),
-        h('tbody', {}, ...orderByDeps(nodes).flatMap(({ view, depth }) => [nodeRow(view, titles, act, depth, allowed.edit && !options.inChat ? plan : null, options.inGroup), runsRow(view, act, options.inGroup)])),
+        h('tbody', {}, ...order.flatMap(({ view, depth }) => [nodeRow(view, deps, act, depth, allowed.edit && !options.inChat ? plan : null, options.inGroup), runsRow(view, act, options.inGroup)])),
       ),
     ),
   );
@@ -260,9 +267,8 @@ export function nodeDecisions(view: PlanNodeView, act: Act): HTMLElement[] {
 }
 
 /** 节点的一行：目标、路径、检查命令、依赖、状态与闸门（检查结果、越界文件、审阅结论），以及人工通过 / 退回 / 重新开始（任务群里在发言流，不在这里）。 */
-function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, depth: number, editable: PlanDetail['plan'] | null, inGroup = false): HTMLElement {
+function nodeRow(view: PlanNodeView, depsOf: (node: PlanNodeView['node']) => string, act: Act, depth: number, editable: PlanDetail['plan'] | null, inGroup = false): HTMLElement {
   const { node, subtask, gate, merge } = view;
-  const deps = node.dependsOn.map((k) => titles.get(k) ?? k).join('、') || '—';
   const status = h('span', { class: subtask ? statusClass(subtask.status, isUnmetClosed(subtask)) : undefined, 'data-e2e': 'node-status' }, subtask ? nodeLabel(subtask) : '未开始');
   return h(
     'tr',
@@ -277,8 +283,8 @@ function nodeRow(view: PlanNodeView, titles: Map<string, string>, act: Act, dept
       node.paths.length ? h('div', { class: 'hint' }, `路径：${node.paths.join('，')}`) : null,
       node.checkCommand ? h('div', { class: 'hint' }, `检查：${[node.checkCommand.executable, ...node.checkCommand.args].join(' ')}`) : null,
     ),
-    h('td', { class: 'mid' }, view.roleName, h('div', { class: 'hint' }, `${executorText(view.executor)}${node.executor ? '（这一步单独指定）' : ''}`), view.gaps?.length ? h('div', { class: 'hint gaps' }, `注意：${view.gaps.join('；')}`) : null, ...(editable ? editControls(view, editable, act) : [])),
-    h('td', { class: 'mid' }, deps),
+    h('td', { class: 'mid' }, view.roleName, h('div', { class: 'hint' }, `派工用 ${executorText(view.executor)}${node.executor ? '（这一步单独指定）' : ''}`), view.gaps?.length ? h('div', { class: 'hint gaps' }, `注意：${view.gaps.join('；')}`) : null, ...(editable ? editControls(view, editable, act) : [])),
+    h('td', { class: 'mid' }, depsOf(node)),
     h(
       'td',
       { class: 'mid node-status' },

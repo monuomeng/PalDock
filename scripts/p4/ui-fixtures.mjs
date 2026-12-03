@@ -163,7 +163,7 @@ const taskList = [
 // AU-00：节点「未达成，等你决定」「卡住，等你处理」「未达成，已由你关闭」；任务改用了共享当前分支；验收依据 v1（含截断）
 const outcomeNode = (position, title, status, gateStage, outcome, statusReason) => {
   const n = node(position, title, 'developer', status);
-  return { ...n, node: { ...n.node, planId: 'p-au00', dependsOn: [] }, subtask: { ...n.subtask, id: `sub-au00-${position}`, taskId: 'task-au00', gateStage, outcome, statusReason } };
+  return { ...n, node: { ...n.node, planId: 'p-au00', dependsOn: position === 4 ? ['n3'] : [] }, subtask: { ...n.subtask, id: `sub-au00-${position}`, taskId: 'task-au00', gateStage, outcome, statusReason } };
 };
 // AU-02 b 段：任务群里要你决定的两步（未达成、卡住）带上能做的决定
 const decidable = { cancel: false, review: true, continueFrom: false, resume: false, restart: true, abandon: true };
