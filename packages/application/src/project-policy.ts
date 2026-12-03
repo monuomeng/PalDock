@@ -6,10 +6,10 @@ export function modeOf(store: StorePort, task: TaskModeSource): 'current' | 'wor
   return task.workspaceMode ?? store.tasks.getWorkspace(task.workspaceId)?.workspaceMode ?? 'worktree';
 }
 
-/** 开工预检里能不能选「这个任务改用共享当前分支」：节点还没开工（任务是草稿），而且现在用独立 worktree。 */
+/** 开工预检里能不能选「这个任务改用共享当前分支」：节点还没开工（任务是草稿），而且现在用独立工作目录。 */
 export const canShareTask = (store: StorePort, task: TaskModeSource & Pick<TaskRecord, 'status'>) => task.status === 'draft' && modeOf(store, task) !== 'current';
 
-/** 这个任务改用了共享当前分支，而项目默认是独立 worktree（卡片和任务详情上要写明）。 */
+/** 这个任务改用了共享当前分支，而项目默认是独立工作目录（卡片和任务详情上要写明）。 */
 export const sharedOverride = (store: StorePort, task: TaskModeSource) => task.workspaceMode === 'current' && store.tasks.getWorkspace(task.workspaceId)?.workspaceMode !== 'current';
 
 /** 一次 Run 在项目里的写入方式与审批严格度（2026-11-26 已定，项目级助手设置）。 */

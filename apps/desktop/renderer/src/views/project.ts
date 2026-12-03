@@ -13,7 +13,7 @@ type ModePatch = Omit<CommandArgsOf<'project.setMode'>, 'workspaceId' | 'expecte
 type RolePatch = Omit<CommandArgsOf<'project.setRole'>, 'workspaceId' | 'role' | 'expectedVersion' | 'confirmDirect'>;
 type GrantPatch = Omit<CommandArgsOf<'project.setGrant'>, 'workspaceId' | 'expectedVersion' | 'confirmFull'>;
 
-const ISOLATION_OPTION: Record<RoleIsolation, string> = { worktree: '独立 worktree', direct: '直接在项目目录里改', readonly: '只读' };
+const ISOLATION_OPTION: Record<RoleIsolation, string> = { worktree: '独立工作目录', direct: '直接在项目目录里改', readonly: '只读' };
 const ACCESS_OPTION = { project: '当前项目', readonly: '只读', full: '完全访问' } as const;
 const APPROVER_OPTION = { coordinator: '协调助手代批', me: '我来批' } as const;
 const NETWORK_OPTION = { delegated: '联网安装依赖可由协调助手按任务代批', off: '联网一律问我' } as const;
@@ -287,10 +287,10 @@ function remoteSection(workspace: WorkspaceRecord, act: Act): HTMLElement {
 
 /**
  * 工作区方式（2026-11-26 已定）：当前工作区（新项目默认）——所有助手直接改这个目录，你在 IDE 里马上看到改动，
- * 提交、推送由你在对话里指挥；独立 worktree——每个子任务一个 worktree，做完合进任务集成分支，显示「待合并」。
+ * 提交、推送由你在对话里指挥；独立工作目录——每个子任务一个 worktree，做完合进任务集成分支，显示「待合并」。
  */
 function workspaceModeSection(workspace: WorkspaceRecord, act: Act): HTMLElement {
-  const el = select('工作区方式', { current: '当前工作区：助手直接改这个目录，提交和推送由你指挥', worktree: '独立 worktree：每个子任务一个 worktree，做完合进集成分支' }, workspace.workspaceMode, (mode) => {
+  const el = select('工作区方式', { current: '当前工作区：助手直接改这个目录，提交和推送由你指挥', worktree: '独立工作目录：每个子任务一个 worktree，做完合进集成分支' }, workspace.workspaceMode, (mode) => {
     if (mode === 'current' && !window.confirm('改成当前工作区：助手会直接改这个目录（你当前的分支和工作区），同一项目同一时刻只跑一个助手。确定吗？')) {
       return rerenderSelect(el, workspace.workspaceMode);
     }

@@ -167,7 +167,8 @@ async function setup(options: { hostFallbackMs?: number } = {}) {
     publish,
     log,
     questionContext: (s, m) => conversation.openQuestionContext(s, m),
-    intercept: (s, t, source, by) => {
+    intercept: (s, t, source, by, taskId) => {
+      if (taskId) return stopper.interceptTask(s, taskId, t, by);
       const stop = stopper.intercept(s, t, source, by);
       return stop.handled ? stop : planConfirm.intercept(s, t, source, by);
     },
@@ -506,6 +507,26 @@ describe('停止任务', () => {
     expect(first.dev.ended).toBe(false);
     // 两句话都没有唤醒协调助手
     expect(runtime.runs.filter(isCoordinatorRun)).toHaveLength(2);
+  });
+
+  it('任务群里说「停止」：两个任务在跑也不问结束哪个，只停这一个；回执记到这个任务上；「确认」这类别的口令照常交给协调助手；结束了的任务再说只回一句', async () => {
+    await setup();
+    const first = await startDeveloper(1, '开发贪吃蛇');
+    const second = await startDeveloper(2, '打包贪吃蛇');
+    const coordinatorRuns = runtime.runs.filter(isCoordinatorRun).length;
+    coordinator.sayAboutTask(second.taskId, '停止', 'tg-stop-1');
+    await until(() => taskStatus(second.taskId), (s) => s === 'cancelled', '第二个任务取消');
+    expect(taskStatus(first.taskId)).toBe('running');
+    expect(hostSays().some((b) => b.includes('你要结束哪个任务'))).toBe(false);
+    const receipt = store.db.get<{ body: string }>(`SELECT body FROM messages WHERE task_id = ? AND role = 'system' ORDER BY id DESC LIMIT 1`, second.taskId);
+    expect(receipt?.body).toMatch(/打包贪吃蛇/);
+    expect(runtime.runs.filter(isCoordinatorRun)).toHaveLength(coordinatorRuns);
+    coordinator.sayAboutTask(second.taskId, '停止这个任务', 'tg-stop-2');
+    expect(hostSays().at(-1)).toBe('「打包贪吃蛇」已经结束了，没有要停的。');
+    // 「确认」不拦：交给协调助手
+    coordinator.sayAboutTask(first.taskId, '确认', 'tg-confirm');
+    await until(() => runtime.runs.filter(isCoordinatorRun).length, (n) => n === coordinatorRuns + 1, '「确认」交给协调助手');
+    expect(taskStatus(first.taskId)).toBe('running');
   });
 
   it('2026-11-27：还没有开始的任务时说「结束这个任务」：PalDock 直接说没有要停的，收掉协调助手还没答的问题，不唤醒协调助手', async () => {

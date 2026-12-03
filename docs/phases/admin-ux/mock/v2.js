@@ -46,7 +46,7 @@ const DECISION = (choice, card) => ({ type: 'decision', choice, card });
 const TIMELINE = [
   { who: 'coord', text: '整理出要求 v1：你的原话', at: '10:02', ref: 0, detail: { type: 'req', text: 'v1 就是你 10:02 说的话（7,4xx 字），审阅和测试按它验收。', link: '看全文' } },
   { who: 'coord', text: '提出计划第 1 版：3 步', at: '10:02', ref: 1, detail: { type: 'note', text: '开发助手运行并保持运行 → 审阅助手审交付 → 测试助手验收。', link: '看计划详情' } },
-  { who: 'coord', text: '开工预检：tools/tree.cjs 没提交进仓库', at: '10:02', ref: 1, detail: { type: 'note', text: '独立工作树里拿不到这个文件，问你怎么办。' } },
+  { who: 'coord', text: '开工预检：tools/tree.cjs 没提交进仓库', at: '10:02', ref: 1, detail: { type: 'note', text: '独立工作目录里拿不到这个文件，问你怎么办。' } },
   { who: 'you', text: '确认计划，预检选了「改用共享当前分支」', at: '10:03', ref: 2, detail: DECISION('这个任务改用共享当前分支（在飞书上选的）', '计划第 1 版的开工预检卡（10:02）') },
   { who: 'devA', text: '开始第 1 步', at: '10:03', ref: 3 },
   { who: 'coord', text: '整理出要求 v2：并进你补的两句', at: '10:07', ref: 6, detail: { type: 'req', text: '改了 3 处：「一直运行」改成关掉任务后进程还在；加了「关掉任务 10 分钟后还在」和「日志位置写清楚」两条。', link: '看改动' } },
@@ -62,7 +62,7 @@ const CMD = "Start-Process -FilePath node -ArgumentList 'tools/tree.cjs','--watc
 const old = (i) => M.stream[i];
 const STREAM = [
   old(0),
-  { ...old(1), text: '我拆成 3 步：开发助手运行脚本并让它一直运行；审阅助手对照你的原话审交付；测试助手按你的原话验收截图和进程。开工前预检发现 tools/tree.cjs 没有提交进仓库，独立工作树里拿不到。' },
+  { ...old(1), text: '我拆成 3 步：开发助手运行脚本并让它一直运行；审阅助手对照你的原话审交付；测试助手按你的原话验收截图和进程。开工前预检发现 tools/tree.cjs 没有提交进仓库，独立工作目录里拿不到。' },
   old(2),
   old(3),
   { who: 'you', time: '10:05', text: '要一直运行，关了任务也得在。（来自飞书）' },

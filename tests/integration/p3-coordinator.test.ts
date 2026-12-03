@@ -673,13 +673,14 @@ describe('AU-02 b 段：任务群里说的话（迁移 046）', () => {
       ['assistant', '收到', false],
     ]);
     expect(() => coordinator.deleteSession(b.sessionId)).toThrow(/还有进行中或等你确认的任务/);
-    // 任务群里说「停止」只交给协调助手，不按对话里的口令去停（可能停到别的任务），也不拿来给对话起名
-    const intercepted: string[] = [];
-    (coordinator as unknown as { deps: { intercept: (s: string, text: string) => undefined } }).deps.intercept = (_s, text) => void intercepted.push(text);
+    // 任务群里的话带着任务交给宿主先认（只认停止这一个任务，见 p4-stop-task），也不拿来给对话起名
+    const intercepted: [string, string | null][] = [];
+    (coordinator as unknown as { deps: { intercept: (s: string, text: string, source: string | null, by: string, taskId: string | null) => undefined } }).deps.intercept = (_s, text, _source, _by, taskId) =>
+      void intercepted.push([text, taskId]);
     coordinator.sayAboutTask(task.id, '停止', 'tg-stop');
     await answerIn(b.sessionId, 2, '要停哪个？');
-    expect(intercepted).toEqual([]);
-    expect(store.tasks.getTask(task.id)?.stopRequestedAt).toBeNull();
+    expect(intercepted).toEqual([['停止', task.id]]);
+    expect(store.coordinator.getMainSession(b.sessionId)?.title).toBe('B');
 
     store.tasks.transitionTask(task.id, store.tasks.getTask(task.id)!.version, 'cancelled');
     expect(coordinator.sayAboutTask(task.id, '结束了也还能说', 'tg-3').sessionId).toBe(b.sessionId);

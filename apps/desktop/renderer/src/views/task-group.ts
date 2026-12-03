@@ -1,7 +1,7 @@
 import type { ApprovalRecord, MessageRecord, PlanDetail, PlanNodeView, RunDetail, TaskDetail, TaskMessage, TimelineEntry } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, richBlocks, type Child } from '../dom.js';
-import { CHANNEL_NAME, nodeLabel, PLAN_LABEL, shortTime, statusClass, isUnmetClosed, time, VIA_LABEL } from '../format.js';
+import { CHANNEL_NAME, nodeLabel, PLAN_LABEL, streamTime, statusClass, isUnmetClosed, time, VIA_LABEL } from '../format.js';
 import { atBottom } from '../scroll-anchor.js';
 import { chatLink, taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
@@ -48,7 +48,7 @@ function head(detail: TaskDetail, status: HTMLElement, headActions: HTMLElement 
       talk?.fromChat && talk.sessionId ? h('a', { class: 'tag quiet', href: chatLink({ sessionId: talk.sessionId }), title: '去发起这个任务的对话' }, `对话「${talk.sessionTitle ?? '对话'}」`) : null,
       talk?.channel ? h('span', { class: 'tag quiet' }, `来自${CHANNEL_NAME[talk.channel]}`) : null,
       status,
-      h('span', { class: 'hint' }, [task.workspaceMode === 'current' ? '共享当前分支' : task.workspaceMode === 'worktree' ? '独立工作树' : '', `开始于 ${time(task.createdAt)}`].filter(Boolean).join(' · ')),
+      h('span', { class: 'hint' }, [task.workspaceMode === 'current' ? '共享当前分支' : task.workspaceMode === 'worktree' ? '独立工作目录' : '', `开始于 ${time(task.createdAt)}`].filter(Boolean).join(' · ')),
       task.continuedFromTaskId ? h('a', { class: 'hint', href: taskLink(task.continuedFromTaskId) }, '接续自上一个任务') : null,
     ),
     h('p', { class: 'desc' }, desc, more),
@@ -146,7 +146,7 @@ function speech(who: string, mine: boolean, meta: Child[], body: Child[], at: st
     'article',
     { class: mine ? 'msg mine' : 'msg' },
     avatar(who),
-    h('div', { class: 'msg-body' }, h('div', { class: 'msg-meta' }, mine ? null : h('strong', {}, who), ...meta, h('span', { class: 'hint', title: time(at) }, shortTime(at))), h('div', { class: 'bubble' }, ...body), extra),
+    h('div', { class: 'msg-body' }, h('div', { class: 'msg-meta' }, mine ? null : h('strong', {}, who), ...meta, h('span', { class: 'hint', title: time(at) }, streamTime(at))), h('div', { class: 'bubble' }, ...body), extra),
   );
 }
 
@@ -155,7 +155,7 @@ function messageView(m: MessageRecord | TaskMessage, recorded: boolean): HTMLEle
     // 专业助手问你的编号问题：任务群的输入框交给协调助手，答问题要在对话里点「回复这个问题」
     const ref = /^Q(\d+)\s/.exec(m.body);
     const reply = ref ? [' · ', h('a', { href: chatLink({ sessionId: m.sessionId, reply: Number(ref[1]) }) }, '去对话里回复')] : [];
-    return sysLine(...autoCode(m.body), ` · ${shortTime(m.createdAt)}`, ...reply);
+    return sysLine(...autoCode(m.body), ` · ${streamTime(m.createdAt)}`, ...reply);
   }
   const mine = m.role === 'user';
   const meta: Child[] = [
@@ -204,7 +204,7 @@ function entriesOf(detail: TaskDetail, carded: ReadonlySet<string>): Item[] {
 
 /** 一条团队动态：谁说的、对谁、原话。PalDock 自动放行的写成一行。 */
 function entryView(e: TimelineEntry): HTMLElement {
-  if (e.from === 'PalDock') return sysLine(...autoCode(e.text.split('\n')[0] ?? ''), ` · ${shortTime(e.at)}`);
+  if (e.from === 'PalDock') return sysLine(...autoCode(e.text.split('\n')[0] ?? ''), ` · ${streamTime(e.at)}`);
   const mine = e.from === '你';
   const kind = h('span', { class: 'kind' }, `${KIND_LABEL[e.kind]}${e.to ? ` → ${e.to}` : ''}`);
   const [first = '', ...rest] = e.text.split('\n');
@@ -224,8 +224,7 @@ function approvalsOf({ subtask, runs, plan, members }: TaskDetail, stepNo: Reado
 }
 
 function approvalCard(approval: ApprovalRecord, who: string, step: string, act: Act): HTMLElement {
-  const card = approvalView(approval, act);
-  card.classList.add('s-card');
+  const card = approvalView(approval, act, { card: true });
   return speech(who, false, [h('span', { class: 'kind' }, `审批 · ${step}`)], [card], approval.requestedAt);
 }
 

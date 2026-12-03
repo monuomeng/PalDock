@@ -177,7 +177,7 @@ try {
   // 协调助手和开发助手用模拟 Claude（它能调 MCP 工具：提计划、交接「没达成」）；tools/tree.cjs 只在项目里、没提交
   const ws = (await value('workspace.list', {})).find((w) => w.rootPath === repo);
   for (const role of ['coordinator', 'developer']) await value('agent.setOverride', { workspaceId: ws.id, role, executor: 'claude' });
-  // 新项目默认共享当前分支（不查预检）；改成独立工作树才会查
+  // 新项目默认共享当前分支（不查预检）；改成独立工作目录才会查
   await value('workspace.setMode', { workspaceId: ws.id, expectedVersion: ws.version, mode: 'worktree' });
   mkdirSync(join(repo, 'tools'), { recursive: true });
   writeFileSync(join(repo, 'tools', 'tree.cjs'), "console.log('tree');\n");

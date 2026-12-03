@@ -1,7 +1,7 @@
 import type { PreflightIssue } from '@paldock/contracts';
 
 /**
- * 开工预检（管理端改版 AU-00）：独立工作树里只有已提交的内容。你的原话、任务目标和节点里提到的路径，
+ * 开工预检（管理端改版 AU-00）：独立工作目录里只有已提交的内容。你的原话、任务目标和节点里提到的路径，
  * 如果没被 git 跟踪、被忽略或有没提交的改动，工作树里就没有或是旧的（tree.cjs 案例）。
  * 只认 git status 里真的列出来的路径，不猜语义；这里是纯函数，跑 git 在应用层。
  */
@@ -91,13 +91,13 @@ export function preflightIssues(entries: readonly { xy: string; path: string }[]
 const PROBLEM_TEXT: Record<PreflightIssue['problem'], string> = {
   untracked: '没有提交进仓库',
   ignored: '被 .gitignore 忽略',
-  uncommitted: '有还没提交的改动（工作树里是旧内容）',
+  uncommitted: '有还没提交的改动（工作目录里是旧内容）',
 };
 
-/** 问题清单的说明行：哪些路径、为什么独立工作树里拿不到。选项由卡片按钮给出。 */
+/** 问题清单的说明行：哪些路径、为什么独立工作目录里拿不到。选项由卡片按钮给出。 */
 export function preflightLines(issues: readonly PreflightIssue[]): string[] {
   return [
-    '开工预检：这个任务用独立工作树（只有已提交的内容），下面这些提到的文件在工作树里没有或是旧的：',
+    '开工预检：这个任务用独立工作目录（只有已提交的内容），下面这些提到的文件在工作目录里没有或是旧的：',
     ...issues.map((i) => `· ${i.path}：${PROBLEM_TEXT[i.problem]}`),
   ];
 }

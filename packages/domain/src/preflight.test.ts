@@ -75,6 +75,6 @@ describe('开工预检（AU-00）', () => {
   });
 
   it('说明行写清楚为什么拿不到', () => {
-    expect(preflightLines([{ path: 'tools/tree.cjs', problem: 'untracked' }]).join('\n')).toMatch(/独立工作树（只有已提交的内容）[\s\S]*· tools\/tree\.cjs：没有提交进仓库/);
+    expect(preflightLines([{ path: 'tools/tree.cjs', problem: 'untracked' }]).join('\n')).toMatch(/独立工作目录（只有已提交的内容）[\s\S]*· tools\/tree\.cjs：没有提交进仓库/);
   });
 });

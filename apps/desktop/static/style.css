@@ -16,6 +16,9 @@
   --warn-bg: #fdf0dc;
   --warn-fg: #a14a07;
   --warn-border: #e9b26a;
+  --term-bg: #1f2328;
+  --term-fg: #e6edf3;
+  --term-muted: #9aa4af;
   --ok: #166534;
   --ok-bg: #dcfce7;
   /* 图标栏两种主题下都是深色，用自己的一组颜色 */
@@ -54,6 +57,9 @@
     --warn-bg: #3a2a14;
     --warn-fg: #f2a54a;
     --warn-border: #8a5a1c;
+    --term-bg: #0d1117;
+    --term-fg: #e6edf3;
+    --term-muted: #8b949e;
     --ok: #4ade80;
     --ok-bg: #14301f;
     --rail: #0f1113;
@@ -348,6 +354,16 @@ button.link { background: none; border: none; min-height: 0; padding: 0; color: 
 .s-card.decide { border-color: var(--warn-border); margin-left: 46px; }
 .s-card.decide > .panel { margin: 0; border: none; padding: 0; background: none; }
 .s-card.plan-card { max-width: none; }
+/* 任务群里的审批卡（稿 v2.1）：白底细边，标签 + 一句话，命令是深色块，按钮在下面 */
+section.approval.s-card { width: 720px; max-width: 100%; margin: 0; padding: 12px 16px; border: 1px solid var(--warn-border); border-left-width: 1px; background: var(--bg); }
+section.approval.s-card.decided { border-color: var(--border); }
+.tg-stream .bubble:has(> .approval.s-card) { border: none; padding: 0; background: none; width: auto; }
+.approval.s-card .approval-title { overflow-wrap: anywhere; }
+.approval.s-card .code-block { border: none; background: var(--term-bg); }
+.approval.s-card .code-block .code-tools { color: var(--term-muted); }
+.approval.s-card .code-block pre.code-text { color: var(--term-fg); padding-top: 4px; }
+.approval.s-card .code-block .code-copy { color: var(--term-fg); }
+.approval.s-card .code-block .code-copy:hover { background: rgba(255, 255, 255, 0.12); }
 .s-card-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .why { border-left: 3px solid var(--warn-border); padding: 2px 0 2px 10px; margin: 10px 0 0; }
 .tg-composer { border-top: 1px solid var(--border); background: var(--bg); padding: 10px 20px 12px; }

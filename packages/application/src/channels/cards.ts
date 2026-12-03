@@ -298,7 +298,7 @@ export function coordinatorReplyCard(body: string): Card {
 }
 
 /** 任务改用了共享当前分支（AU-00）：计划卡片和任务详情上都写，和把项目切成共享时的提醒一样。 */
-export const SHARED_OVERRIDE = '这个任务用共享当前分支（项目默认是独立工作树）：助手会直接在你的项目目录里改文件。';
+export const SHARED_OVERRIDE = '这个任务用共享当前分支（项目默认是独立工作目录）：助手会直接在你的项目目录里改文件。';
 
 export type PlanCardNode = { title: string; role: string; executor: string; dependsOn: string[]; check: string | null };
 

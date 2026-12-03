@@ -238,7 +238,9 @@ export class LocalService {
         log,
         questionContext: (sessionId, messageId) => service.approvals.openQuestionContext(sessionId, messageId),
         // 宿主先处理的话：结束任务（P4-12）、文字确认计划（2026-11-27 实测）；都不是就交给协调助手
-        intercept: (sessionId, text, source, by) => {
+        // 任务群里说的话只认停止这一个任务（AU-02 b 段）
+        intercept: (sessionId, text, source, by, taskId) => {
+          if (taskId) return service.stopper.interceptTask(sessionId, taskId, text, by);
           const stop = service.stopper.intercept(sessionId, text, source, by);
           return stop.handled ? stop : planConfirm.intercept(sessionId, text, source, by);
         },

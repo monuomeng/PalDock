@@ -34,7 +34,7 @@ function preflightChoiceLine(preflight: PlanPreflightRecord | null): HTMLElement
 /** 计划待确认时的开工预检：还在查；查出问题等你选（问题和选项都在这张计划卡片上，「放弃」就是下面的「退回」）。 */
 function preflightPanel(plan: PlanRecord, preflight: PlanPreflightRecord | null, canShare: boolean, note: HTMLTextAreaElement, act: Act): HTMLElement | null {
   if (!preflight || preflight.choice) return preflightChoiceLine(preflight);
-  if (preflight.status === 'pending') return h('p', { class: 'hint' }, '正在做开工预检：看提到的文件在独立工作树里拿不拿得到……');
+  if (preflight.status === 'pending') return h('p', { class: 'hint' }, '正在做开工预检：看提到的文件在独立工作目录里拿不拿得到……');
   if (preflight.status !== 'issues') return null;
   // 照常开工 / 改用共享也会确认计划：下面写的意见一起交给协调助手
   const choose = (action: 'recheck' | 'ignore' | 'shared') =>
@@ -45,7 +45,7 @@ function preflightPanel(plan: PlanRecord, preflight: PlanPreflightRecord | null,
   return h(
     'section',
     { class: 'panel warning', 'aria-label': '开工预检', 'data-e2e': 'preflight' },
-    h('p', {}, h('strong', {}, '开工前要你选：'), '这个任务用独立工作树（只有已提交的内容），下面这些提到的文件在工作树里没有或是旧的。'),
+    h('p', {}, h('strong', {}, '开工前要你选：'), '这个任务用独立工作目录（只有已提交的内容），下面这些提到的文件在工作目录里没有或是旧的。'),
     h('ul', {}, ...preflight.issues.map((i) => h('li', {}, h('code', {}, i.path), `：${PREFLIGHT_PROBLEM[i.problem]}`))),
     h(
       'div',

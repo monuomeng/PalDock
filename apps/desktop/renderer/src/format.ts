@@ -30,18 +30,18 @@ export function nodeLabel(subtask: Pick<SubtaskRecord, 'status' | 'gateStage' | 
   return `${SUBTASK_LABEL[subtask.status]}${subtask.gateStage ? `（${GATE_LABEL[subtask.gateStage]}）` : ''}`;
 }
 
-/** 开工预检（AU-00）：提到的文件为什么在独立工作树里拿不到。 */
+/** 开工预检（AU-00）：提到的文件为什么在独立工作目录里拿不到。 */
 export const PREFLIGHT_PROBLEM: Record<PreflightProblem, string> = {
   untracked: '没有提交进仓库',
   ignored: '被 .gitignore 忽略',
-  uncommitted: '有还没提交的改动（工作树里是旧内容）',
+  uncommitted: '有还没提交的改动（工作目录里是旧内容）',
 };
 
 /** 在哪一端做的决定。 */
 export const VIA_LABEL: Record<string, string> = { desktop: '在桌面上', feishu: '在飞书上', telegram: '在 Telegram 上' };
 
 /** 任务改用了共享当前分支（AU-00），和把项目切成共享时的提醒一样。 */
-export const SHARED_OVERRIDE = '这个任务用共享当前分支（项目默认是独立工作树）：助手会直接在你的项目目录里改文件。';
+export const SHARED_OVERRIDE = '这个任务用共享当前分支（项目默认是独立工作目录）：助手会直接在你的项目目录里改文件。';
 
 /** 任务里交给你的节点数（AU-00）：未达成的、卡住的。 */
 export type TaskWaiting = { unmet: number; stuck: number };
@@ -124,6 +124,12 @@ export function shortTime(iso: string): string {
   return d.toDateString() === new Date().toDateString() ? clockFormat.format(d) : dayFormat.format(d);
 }
 
+/** 发言流里的时间：今天的只写时分，更早的写月日和时分（看得出先后）。 */
+export function streamTime(iso: string): string {
+  const d = new Date(iso);
+  return d.toDateString() === new Date().toDateString() ? clockFormat.format(d) : `${dayFormat.format(d)} ${clockFormat.format(d)}`;
+}
+
 export function duration(fromIso: string, toIso: string | null): string {
   const ms = (toIso ? new Date(toIso).getTime() : Date.now()) - new Date(fromIso).getTime();
   const s = Math.max(0, Math.round(ms / 1000));
@@ -152,7 +158,7 @@ export function focusText(view: Pick<FocusView, 'until' | 'mode' | 'exceptions'>
  */
 export function bindingText(binding: RunBinding | undefined): string | null {
   if (!binding) return null;
-  const mode = binding.workspaceMode === 'current' ? '共享当前工作区' : '独立 worktree';
+  const mode = binding.workspaceMode === 'current' ? '共享当前工作区' : '独立工作目录';
   const branch = binding.branch ? `分支 ${binding.branch}` : '分离 HEAD 或分支未知';
   const head = binding.head ? ` · 开工时 ${binding.head.slice(0, 7)}` : '';
   return `${mode} · ${binding.cwd} · ${branch}${head}`;

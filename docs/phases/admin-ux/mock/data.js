@@ -41,7 +41,7 @@ window.MOCK = {
   ],
   stream: [
     { who: 'you', name: '你', time: '10:02', kind: 'say', text: '用 node 运行 tools/tree.cjs，让它一直运行，并把打印出来的目录树截图发给我。tools/tree.cjs 我昨天写的，还没提交。' },
-    { who: 'coord', time: '10:02', kind: 'plan', text: '我拆成 3 步：开发助手运行脚本并保持运行；测试助手按你的原话验收；审阅助手对照原话审交付。开工前预检发现 tools/tree.cjs 没有提交进仓库，独立工作树里拿不到。' },
+    { who: 'coord', time: '10:02', kind: 'plan', text: '我拆成 3 步：开发助手运行脚本并保持运行；测试助手按你的原话验收；审阅助手对照原话审交付。开工前预检发现 tools/tree.cjs 没有提交进仓库，独立工作目录里拿不到。' },
     { who: 'paldock', time: '10:03', kind: 'system', text: '开工预检：你选了「这个任务改用共享当前分支」（在飞书上）。助手会直接在 D:\\PalDock 里改文件。' },
     { who: 'coord', time: '10:03', kind: 'dispatch', to: '开发助手', text: '派给开发助手：在项目根目录用 node 运行 tools/tree.cjs，让它在任务结束后仍然运行；把目录树截图和日志位置交回来。' },
     {
@@ -119,8 +119,8 @@ window.MOCK = {
       kind: '开工预检',
       title: '用 tools/gen-fixtures.mjs 生成 2000 条回归样例',
       from: '协调助手 · 计划第 1 版',
-      background: '这个任务用独立工作树（只有已提交的内容），下面这些提到的文件在工作树里没有或是旧的：',
-      list: ['tools/gen-fixtures.mjs：没有提交进仓库', 'fixtures/大模型回归/样例模板（中文）.json：被 .gitignore 忽略', 'packages/runner/src/config.ts：有还没提交的改动（工作树里是旧内容）'],
+      background: '这个任务用独立工作目录（只有已提交的内容），下面这些提到的文件在工作目录里没有或是旧的：',
+      list: ['tools/gen-fixtures.mjs：没有提交进仓库', 'fixtures/大模型回归/样例模板（中文）.json：被 .gitignore 忽略', 'packages/runner/src/config.ts：有还没提交的改动（工作目录里是旧内容）'],
       buttons: ['提交后重新检查', '不需要这些文件，照常开工', '这个任务改用共享当前分支'],
     },
   ],

@@ -128,6 +128,21 @@ export class StopService {
   }
 
   /**
+   * 任务群里说的话（AU-02 b 段）：任务是确定的，「停止」「结束这个任务」直接停这一个，不按对话找、不问结束哪个。
+   * 别的口令（「确认」之类）不拦，交给协调助手。回执写进交给的对话并记到这个任务上，任务群里看得到。
+   */
+  interceptTask(sessionId: string, taskId: string, text: string, by: string): Handled {
+    if (!isStopIntent(text.trim())) return { handled: false };
+    const task = this.deps.store.tasks.getTask(taskId);
+    if (!task || taskMachine.isTerminal(task.status)) {
+      this.say(sessionId, `「${task?.title ?? '这个任务'}」已经结束了，没有要停的。`, taskId);
+      return { handled: true, note: '宿主：任务已结束，没有要停的' };
+    }
+    this.stop(sessionId, [taskId], by, false, taskId);
+    return { handled: true, note: '宿主：结束任务（任务群里说的）' };
+  }
+
+  /**
    * 协调助手的 cancel_task：只能结束它所在项目里的任务。这一轮是外部 MCP 客户端的消息触发的（调用方身份随唤醒带来），
    * 只能结束这个会话自己提出的任务。
    */
@@ -194,7 +209,7 @@ export class StopService {
   }
 
   /** 取消并在对话里如实说明；全部已停时返回 true。 */
-  private stop(sessionId: string, taskIds: string[], by: string, strict = false): boolean {
+  private stop(sessionId: string, taskIds: string[], by: string, strict = false, taskId: string | null = null): boolean {
     const lines: string[] = [];
     let allStopped = true;
     for (const taskId of taskIds) {
@@ -233,7 +248,7 @@ export class StopService {
       lines.push(line);
       if (entry.originSessionId) this.say(entry.originSessionId, line);
     }
-    if (lines.length > 0) this.say(sessionId, lines.join('\n'));
+    if (lines.length > 0) this.say(sessionId, lines.join('\n'), taskId);
     return allStopped;
   }
 
@@ -351,7 +366,8 @@ export class StopService {
     return picked.every((id) => id !== undefined) ? (picked as string[]) : undefined;
   }
 
-  private say(sessionId: string, text: string): void {
-    this.deps.publish(this.deps.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE).events);
+  /** taskId：在任务群里说的，回执也记到那个任务上。 */
+  private say(sessionId: string, text: string, taskId: string | null = null): void {
+    this.deps.publish(this.deps.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE, null, taskId).events);
   }
 }

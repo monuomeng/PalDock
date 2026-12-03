@@ -164,7 +164,7 @@ function chat() {
   const items = M.chat
     .map((c) => {
       if (c.who === 'plan')
-        return `<div class="plan-card card"><div class="card-head"><b>计划第 1 版 · 3 步</b>${pill('decide', '开工前要你选')}</div><p>这个任务用独立工作树（只有已提交的内容），下面这个提到的文件在工作树里没有：</p><ul><li><code>tools/tree.cjs</code>：没有提交进仓库</li></ul>
+        return `<div class="plan-card card"><div class="card-head"><b>计划第 1 版 · 3 步</b>${pill('decide', '开工前要你选')}</div><p>这个任务用独立工作目录（只有已提交的内容），下面这个提到的文件在工作树里没有：</p><ul><li><code>tools/tree.cjs</code>：没有提交进仓库</li></ul>
           <div class="actions"><button class="btn primary">提交后重新检查</button><button class="btn">不需要这个文件，照常开工</button><button class="btn">这个任务改用共享当前分支</button></div><a class="link small">在任务群里看 →</a></div>`;
       if (c.who === 'receipt') return `<div class="receipt"><span class="spinner"></span>${esc(c.text)}<a class="link small">叫停</a></div>`;
       return speech({ who: c.who === 'you' ? 'you' : 'coord', time: c.time, kind: 'say', text: c.text });
@@ -185,7 +185,7 @@ function modelSelect(r, open) {
 
 function project() {
   const head = `<div class="card proj-card"><div class="card-head"><b>${esc(M.project.name)}</b><span class="muted mono">${esc(M.project.path)}</span><span class="spacer"></span><button class="btn">添加项目 ▾</button></div>
-    <dl class="kv"><dt>工作方式</dt><dd>独立工作树（每个任务一份，只有已提交的内容）<a class="link small">改成共享当前分支</a></dd><dt>谁替你批</dt><dd>协调助手可以批项目内的编辑和只读命令；推送、合并、清理工作树会问你</dd><dt>其他项目</dt><dd>${M.projects.slice(1).map((p) => `<span class="proj-chip">${esc(p.name)}</span>`).join('')}</dd></dl></div>`;
+    <dl class="kv"><dt>工作方式</dt><dd>独立工作目录（每个任务一份，只有已提交的内容）<a class="link small">改成共享当前分支</a></dd><dt>谁替你批</dt><dd>协调助手可以批项目内的编辑和只读命令；推送、合并、清理工作树会问你</dd><dt>其他项目</dt><dd>${M.projects.slice(1).map((p) => `<span class="proj-chip">${esc(p.name)}</span>`).join('')}</dd></dl></div>`;
   const rows = M.roles
     .map((r, i) => {
       const modelCell = empty
@@ -248,7 +248,7 @@ function newTask() {
     <label>要做什么</label><div class="textarea">${esc(M.requirement.body.slice(0, 900))}…</div><p class="muted small">这段原话会作为验收依据 v1：测试和审阅按它验收，不按协调助手改写过的目标。</p>
     <fieldset><legend>检查命令（可选）</legend><div class="row2"><div><label>可执行文件</label><div class="input">pnpm</div></div><div><label>参数（每行一个）</label><div class="input">--filter<br>@paldock/desktop<br>test</div></div></div>
     <label class="check"><span class="box">✓</span>我已确认上面的检查命令：它以你的账户权限运行、可以联网，不经过执行器的沙箱和审批。</label></fieldset>
-    <p class="notice small">开工预检会先查：你提到的 <code>tools/tree.cjs</code> 没有提交进仓库，独立工作树里拿不到。创建后会先问你怎么办。</p>
+    <p class="notice small">开工预检会先查：你提到的 <code>tools/tree.cjs</code> 没有提交进仓库，独立工作目录里拿不到。创建后会先问你怎么办。</p>
     <div class="actions"><button class="btn primary" type="button">创建并开始</button><button class="btn quiet" type="button">返回</button></div></form>`;
 }
 

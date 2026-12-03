@@ -11,15 +11,17 @@ export type Act = (action: () => Promise<unknown>) => () => Promise<void>;
  * 一条审批：请求内容（长命令可展开）、目录、风险、过期时间，待处理时「允许一次 / 拒绝」（带版本，先到者为准）。
  * 任务详情（单子任务的各次 Run、计划节点的执行记录）和「待我处理」共用，所以哪里都能直接处理。
  */
-export function approvalView(approval: ApprovalRecord, act: Act): HTMLElement {
+export function approvalView(approval: ApprovalRecord, act: Act, options: { card?: boolean } = {}): HTMLElement {
   const pending = approval.status === 'pending';
+  const { card = false } = options;
   const decide = (decision: 'allow_once' | 'deny', scope: 'once' | 'task' = 'once') =>
     act(() => call('approval.decide', { approvalId: approval.id, expectedVersion: approval.version, decision, ...(scope === 'task' ? { scope } : {}) }));
   const raw = [approval.detail, approval.cwd ? `目录：${approval.cwd}` : null].filter(Boolean).join('\n');
   // 带授权说明的（P4-15）：第一屏只放为了什么、为什么问你、和上次有何不同、影响；命令和路径收进详情。
   // 命令和路径用统一代码块（2026-11-30）：独立框、换行、超过 8 行收起、可复制
+  // 任务群里的审批卡（稿 v2.1）：标签 + 一句话，命令用深色块直接摆出来，不收进详情
   const detail = raw
-    ? approval.purpose
+    ? approval.purpose && !card
       ? h('details', {}, h('summary', {}, '命令和路径'), codeBlock(raw))
       : codeBlock(raw, { label: '命令和路径' })
     : null;
@@ -33,8 +35,16 @@ export function approvalView(approval: ApprovalRecord, act: Act): HTMLElement {
   const now = outcome ? h('p', { class: 'hint' }, `结果：${outcome}`) : null;
   return h(
     'section',
-    { class: `approval risk-${approval.riskLevel} ${pending ? 'pending' : 'decided'}`, 'aria-label': `审批：${approval.summary}`, id: `approval-${approval.id}`, 'data-e2e': 'approval', 'data-status': approval.status },
-    h('p', {}, h('strong', {}, pending ? '等待审批：' : `${APPROVAL_LABEL[approval.status]}：`), ...autoCode(approval.summary), ` （${RISK_LABEL[approval.riskLevel]}）`),
+    { class: `approval risk-${approval.riskLevel} ${pending ? 'pending' : 'decided'}${card ? ' s-card' : ''}`, 'aria-label': `审批：${approval.summary}`, id: `approval-${approval.id}`, 'data-e2e': 'approval', 'data-status': approval.status },
+    card
+      ? h(
+          'div',
+          { class: 's-card-head' },
+          h('span', { class: `pill ${pending ? 'waiting' : ''}` }, pending ? '等你审批' : APPROVAL_LABEL[approval.status]),
+          h('b', { class: 'approval-title' }, approval.summary),
+          h('span', { class: 'hint' }, RISK_LABEL[approval.riskLevel]),
+        )
+      : h('p', {}, h('strong', {}, pending ? '等待审批：' : `${APPROVAL_LABEL[approval.status]}：`), ...autoCode(approval.summary), ` （${RISK_LABEL[approval.riskLevel]}）`),
     purpose,
     reason,
     routed,

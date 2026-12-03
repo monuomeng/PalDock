@@ -203,7 +203,7 @@ export interface TimelineNodeState {
   delivery?: 'not_delivered' | 'waiting_you' | 'failed';
 }
 
-/** 开工预检（AU-00）：独立工作树里拿不到的路径。untracked 没提交；ignored 被忽略（能重建的不算）；uncommitted 有没提交的改动。 */
+/** 开工预检（AU-00）：独立工作目录里拿不到的路径。untracked 没提交；ignored 被忽略（能重建的不算）；uncommitted 有没提交的改动。 */
 export type PreflightProblem = 'untracked' | 'ignored' | 'uncommitted';
 
 export interface PreflightIssue {
@@ -233,9 +233,9 @@ export interface PlanDetail {
   nodes: PlanNodeView[];
   /** 开工预检（AU-00）；还没查过的旧计划为 null。 */
   preflight: PlanPreflightRecord | null;
-  /** 预检有问题时能不能选「这个任务改用共享当前分支」：节点还没开工、项目用独立 worktree。 */
+  /** 预检有问题时能不能选「这个任务改用共享当前分支」：节点还没开工、项目用独立工作目录。 */
   canShare: boolean;
-  /** 这个任务改用了共享当前分支，而项目默认是独立 worktree。 */
+  /** 这个任务改用了共享当前分支，而项目默认是独立工作目录。 */
   sharedOverride: boolean;
   /** 团队动态（P4-16）：确认后的计划才有，按时间顺序。 */
   timeline?: { entries: TimelineEntry[]; states: TimelineNodeState[] };
