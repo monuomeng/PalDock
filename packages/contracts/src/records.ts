@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { GrantOp } from './grants.js';
 import type { TaskRequirementRecord } from './requirements.js';
 import type { KickoffStatus, KickoffView } from './kickoffs.js';
+import type { HostedProcessView } from './hosted.js';
 import type { TaskMemberView } from './members.js';
 import type { MergeOpRecord, PlanPreflightRecord } from './plans.js';
 import type {
@@ -417,6 +418,8 @@ export interface TaskDetail {
   talk?: { messages: TaskMessage[]; origin: MessageRecord[]; sessionId: string | null; sessionTitle: string | null; fromChat: boolean; since: string | null; channel: ChannelProvider | null };
   /** 最近一次开工会（AU-13）：成员、问题和回答；没开过的为 null。只有按计划做的任务有。 */
   kickoff?: KickoffView | null;
+  /** 这个任务起过的托管进程（AU-14 进程卡），从早到晚；对话任务没有。 */
+  processes?: HostedProcessView[];
 }
 
 /**

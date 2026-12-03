@@ -27,6 +27,7 @@ import {
   type MemberProfile,
   type KeyNode,
   type KickoffView,
+  type HostedProcessView,
   type TaskMemberView,
   type TaskRecord,
   type TaskSummary,
@@ -46,6 +47,7 @@ import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { requireSubtask, settleTask } from './transitions.js';
 import { allowForTask } from './grant-exceptions.js';
 import { keyNodes } from './key-nodes.js';
+import { hostedView } from './hosted-processes.js';
 import { teamTimeline, type DeliveryState, type TimelineSources, type TimelineUnit } from './team-timeline.js';
 import { memberProfile } from './member-profile.js';
 import { usageReport } from './usage-report.js';
@@ -270,7 +272,7 @@ export class TaskService {
       if (task.kind === 'conversation') return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null, requirement };
       const group = this.group(task.id, [unit], sources);
       const keyNodes = this.keyNodes(task, null, [unit], group.members ?? [], sources);
-      return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null, requirement, ...group, keyNodes, talk: this.talk(task, requirement) };
+      return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null, requirement, ...group, keyNodes, talk: this.talk(task, requirement), processes: this.processes(task) };
     }
     const plan = this.store.plans.latestPlan(task.id);
     if (!plan) throw new CodedError('not_found', '任务不存在');
@@ -278,7 +280,12 @@ export class TaskService {
     const detail = this.planDetail(task, plan, sources);
     const keyNodes = this.keyNodes(task, detail, detail.nodes, detail.members ?? [], sources);
     const kickoff = this.kickoffView(task.id, sources.nameOf);
-    return { task, workspace, subtask: null, runs: [], actions: { ...none, cancel: !taskMachine.isTerminal(task.status) }, plan: detail, requirement, keyNodes, talk: this.talk(task, requirement), kickoff };
+    return { task, workspace, subtask: null, runs: [], actions: { ...none, cancel: !taskMachine.isTerminal(task.status) }, plan: detail, requirement, keyNodes, talk: this.talk(task, requirement), kickoff, processes: this.processes(task) };
+  }
+
+  /** 任务起过的托管进程（进程卡，AU-14）。 */
+  private processes(task: TaskRecord): HostedProcessView[] {
+    return this.store.processes.ofTask(task.id).map((p) => hostedView(p, task.title));
   }
 
   /** 最近一次开工会（AU-13），带上成员名。 */

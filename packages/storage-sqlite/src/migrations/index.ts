@@ -58,6 +58,7 @@ import { kickoffsSchema } from './053-kickoffs.js';
 import { kickoffRunsSchema } from './054-kickoff-runs.js';
 import { hostedProcessesSchema } from './055-hosted-processes.js';
 import { hostedQuitReportSchema } from './056-hosted-quit-report.js';
+import { hostedLogWarnedSchema } from './057-hosted-log-warned.js';
 
 export interface Migration {
   version: number;
@@ -123,6 +124,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 54, name: 'kickoff_runs', sql: kickoffRunsSchema },
   { version: 55, name: 'hosted_processes', sql: hostedProcessesSchema },
   { version: 56, name: 'hosted_quit_report', sql: hostedQuitReportSchema },
+  { version: 57, name: 'hosted_log_warned', sql: hostedLogWarnedSchema },
 ];
 
 export interface MigrateResult {

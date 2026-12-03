@@ -316,6 +316,7 @@ export class LocalService {
         log,
         delivery: () => service.delivery,
         stop: () => service.stopper,
+        hosted: () => service.hosted,
         supervisor: service.supervisor,
         ...(options.channels?.limits ? { limits: options.channels.limits } : {}),
       });
@@ -346,7 +347,7 @@ export class LocalService {
       // 外部客户端用 PalDock 自己的可执行文件（Electron 以 Node 模式）运行对外服务，不要求另装 Node
       const launch = { command: process.execPath, args: [externalBridgePath()], env: { ...nodeRuntimeEnv(process.execPath), PALDOCK_DATA_ROOT: dataRoot } };
       service.external = new ExternalMcpService({ store, coordinator: service.coordinator, tasks, launch: () => launch });
-      service.handlers = createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, cleanup, {
+      service.handlers = createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, cleanup, service.hosted, {
         version: SERVICE_VERSION,
         startedAt: new Date().toISOString(),
         interruptedRuns,

@@ -152,7 +152,7 @@ try {
   const keys = await page.evaluate(`Object.keys(window.paldock).sort().join(',')`);
   await check(
     'preload 只暴露白名单方法',
-    keys === 'debugCrashService,desktopSettings,importAvatar,onEphemeral,onEvent,onNavigate,onStatus,pet,pickProject,removeAvatar,request,setLifecycle,setPet,status',
+    keys === 'debugCrashService,desktopSettings,importAvatar,onEphemeral,onEvent,onNavigate,onStatus,pet,pickProject,removeAvatar,request,setKeepAwake,setLifecycle,setPet,status',
     keys,
   );
   await check('未登记的命令被拒绝', (await page.evaluate(`window.paldock.request('fs.deleteAll',{}).then((r) => r.ok ? 'allowed' : 'rejected', () => 'rejected')`)) === 'rejected');

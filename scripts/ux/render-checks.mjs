@@ -339,6 +339,44 @@ const ended = await page.evaluate(async () => {
 });
 check('结束了的任务输入框照样能用', ended);
 
+// 托管进程卡（AU-14）：挂在发起它的成员发言下；在运行、没确认停掉的能点停止（再停一次），停止发 process.stop；
+// 已退出、已停止的没有按钮；长任务写「费用不在用量页里」，在跑时标「等长任务结束」；项目页「常驻进程」带任务链接；设置里防睡眠开关
+await goShown('#/task/task-proc');
+const procs = await page.evaluate(async () => {
+  const bridge = window.paldock;
+  const original = bridge.request;
+  const calls = [];
+  bridge.request = (name, args) => (calls.push([name, args]), original(name, args));
+  const card = (id) => document.querySelector(`[data-process="${id}"]`);
+  const button = (id) => card(id)?.querySelector('[data-action="process-stop"]')?.textContent ?? null;
+  const shown = { web: button('hp-web'), api: button('hp-api'), stuck: button('hp-stuck'), late: button('hp-late') };
+  card('hp-web').querySelector('[data-action="process-stop"]').click();
+  await new Promise((r) => setTimeout(r, 200));
+  bridge.request = original;
+  return {
+    shown,
+    inSpeech: !!card('hp-web').closest('.msg'),
+    stop: calls.find(([n]) => n === 'process.stop')?.[1]?.processId,
+    cost: card('hp-job').textContent.includes('不在用量页里') && !card('hp-web').textContent.includes('不在用量页里'),
+    waiting: card('hp-job').textContent.includes('等长任务结束') && !card('hp-late').textContent.includes('等长任务结束'),
+    exitCode: card('hp-api').textContent.includes('退出码 1'),
+  };
+});
+check('进程卡：成员发言下；能停的才有按钮，停止发 process.stop；长任务写费用和等它结束；退出码', procs.inSpeech && procs.shown.web === '停止' && procs.shown.stuck === '再停一次' && procs.shown.api === null && procs.shown.late === null && procs.stop === 'hp-web' && procs.cost && procs.waiting && procs.exitCode, JSON.stringify(procs));
+await goShown('#/project?ws=w1');
+const resident = await page.evaluate(() => ({ cards: document.querySelectorAll('#proj-resident .process-card').length, links: document.querySelectorAll('#proj-resident a[href*="task-proc"]').length, reserved: !!document.querySelector('#proj-resident [data-e2e="reserved"]') }));
+check('项目页「常驻进程」列出还在占名额的，带任务链接，不再是预留格子', resident.cards === 3 && resident.links === 3 && !resident.reserved, JSON.stringify(resident));
+await goShown('#/settings');
+const awake = await page.evaluate(async () => {
+  const box = document.querySelector('input[name="keep-awake"]');
+  const seen = [];
+  window.paldock.setKeepAwake = async (on) => void seen.push(on);
+  box.click();
+  await new Promise((r) => setTimeout(r, 200));
+  return { checked: !box.checked ? 'was-on' : 'was-off', seen };
+});
+check('设置里「长任务运行时不让电脑自动睡眠」默认开，点了关掉', awake.checked === 'was-on' && awake.seen[0] === false, JSON.stringify(awake));
+
 // 046 之前建的任务：原话后面说明开工后的话没记到任务上，给去对话的链接
 const oldNote = await page.evaluate(async () => {
   const f = window.paldock.__f['task.get:task-au00'];
@@ -753,7 +791,8 @@ await page.setViewportSize({ width: 1440, height: 900 });
 await goShown('#/project?ws=w1');
 const proj = await page.evaluate(() => {
   const dir = [...document.querySelectorAll('.proj-dir [data-e2e="dir-row"]')].map((r) => ({ ws: r.dataset.ws, text: r.querySelector('.att-counts')?.textContent ?? '', current: r.hasAttribute('aria-current') }));
-  const reserved = ['#proj-mcp', '#proj-resident'].map((sel) => document.querySelector(sel)?.querySelectorAll('button, input, select, textarea, a, [tabindex]').length ?? -1);
+  // 常驻进程 AU-14 起做好了（列表和停止按钮），只剩外部 MCP 是预留格子
+  const reserved = ['#proj-mcp'].map((sel) => document.querySelector(sel)?.querySelectorAll('button, input, select, textarea, a, [tabindex]').length ?? -1);
   return {
     dir,
     jump: [...document.querySelectorAll('[data-e2e="proj-jump"]')].map((b) => b.textContent),
@@ -761,7 +800,7 @@ const proj = await page.evaluate(() => {
     modelSelects: document.querySelectorAll('.proj-agents select.model').length,
     roles: document.querySelectorAll('[data-e2e="proj-role"]').length,
     stats: [...document.querySelectorAll('#proj-status a[data-e2e="proj-stat"]')].map((a) => `${a.textContent}|${a.getAttribute('href')}`),
-    residentStat: document.querySelector('#proj-status .stat-link.off')?.tagName,
+    residentStat: document.querySelector('#proj-status .stat-link.off')?.tagName ?? null,
     reserved,
     mcpInput: !!document.querySelector('[aria-label="启用的外部 MCP"]'),
     grantRows: [...document.querySelectorAll('#proj-grant .grant-label')].map((l) => l.textContent),
@@ -772,10 +811,10 @@ const proj = await page.evaluate(() => {
   };
 });
 check(
-  '项目页：目录每个项目写任务数和等你几件（和待我处理同一个数）；顶上快捷跳转；助手表四列、模型是真下拉；项目现况点了去对应页面',
+  '项目页：目录每个项目写任务数和等你几件（和待我处理同一个数）；顶上快捷跳转；助手表四列、模型是真下拉；项目现况点了去对应页面（常驻进程跳到本页那一块）',
   proj.dir.find((d) => d.ws === 'w1')?.text === '任务 5等你 6' && proj.dir.find((d) => d.ws === 'w1').current && proj.dir.find((d) => d.ws === 'w2')?.text === '任务 0' &&
     proj.jump.join() === '助手,项目现况,授权,其他设置,外部 MCP,常驻进程' && proj.heads.join() === '角色,负责,执行器,模型,提示词' && proj.roles > 0 && proj.modelSelects === proj.roles &&
-    proj.stats.join() === '对话 3 ›|#/chat?ws=w1,任务 5 ›|#/tasks?ws=w1,等你处理 6 ›|#/attention?ws=w1' && proj.residentStat === 'SPAN' &&
+    proj.stats.join() === '对话 3 ›|#/chat?ws=w1,任务 5 ›|#/tasks?ws=w1,等你处理 6 ›|#/attention?ws=w1,常驻进程 3 ›|#proj-resident' && proj.residentStat === null &&
     proj.grantRows.join() === '助手能碰的范围,需要批准时,联网,工作方式,团队还是单人,简单计划自动确认,手机上能批到哪' && proj.overflow <= 0,
   JSON.stringify(proj),
 );
@@ -801,7 +840,7 @@ check(
   grantOpen.selects === 1 && grantOpen.before === '' && grantOpen.after.startsWith('改了以后') && grantOpen.save && grantClosed.selects === 0 && grantClosed.now.length > 0,
   JSON.stringify({ grantOpen, grantClosed }),
 );
-check('项目页：外部 MCP、常驻进程两格写「还不能用」，里面没有任何可点的控件；原来的外部 MCP 输入框拿掉了', proj.reserved.every((n) => n === 0) && !proj.mcpInput, JSON.stringify({ reserved: proj.reserved, mcpInput: proj.mcpInput }));
+check('项目页：外部 MCP 一格写「还不能用」，里面没有任何可点的控件；原来的外部 MCP 输入框拿掉了', proj.reserved.every((n) => n === 0) && !proj.mcpInput, JSON.stringify({ reserved: proj.reserved, mcpInput: proj.mcpInput }));
 // 快捷跳转：点「授权」滚到那一块（停在跳转条下面），标题短暂高亮；地址不变
 await page.click('[data-e2e="proj-jump"][data-target="grant"]');
 await page.waitForTimeout(700);

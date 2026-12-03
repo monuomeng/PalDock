@@ -472,7 +472,48 @@ const refreshPlan = {
   sessions: 6,
 };
 
-export const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'task.get:task-kick': kickWaitingDetail, 'task.get:task-kick2': kickStartedDetail, 'task.get:task-kick3': kickAskingDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
+// AU-14 托管进程：进程卡的几种状态（在运行、已退出带退出码、停止中没能确认、长任务等结束 / 超时、日志过大），
+// 任务群里挂在发起它的成员发言下；项目页「常驻进程」列表是还占着名额的那几个。运行时长按打开预览的时刻算。
+const live = (min) => new Date(Date.now() - min * 60_000).toISOString();
+const proc = (id, kind, name, status, patch = {}) => ({
+  id, kind, workspaceId: 'w1', taskId: 'task-proc', subtaskId: 'sub-proc', runId: 'r-proc', role: 'developer', name,
+  purpose: kind === 'job' ? '拿 3000 条样例跑一遍，汇报通过率和失败样例' : '给你在浏览器里看效果',
+  command: kind === 'job' ? { executable: 'node', args: ['scripts/regression.mjs', '--cases', 'cases/all.jsonl'] } : { executable: 'npm', args: ['run', 'dev'] },
+  cwd: 'D:\\projects\\demo\\demo01\\packages\\desktop-shell', readyCheck: kind === 'service' ? { port: 5173 } : null,
+  resultCheck: kind === 'job' ? { file: 'out/regression.json' } : null, maxMinutes: kind === 'job' ? 180 : null, fingerprint: id, approvalId: null, replaces: null,
+  status, outcome: null, outcomeText: null, pid: 4242, processStartedAt: live(95), childPid: 4250, childStartedAt: live(95), wrapperGone: false,
+  logPath: `D:\\software\\PalDockCache\\logs\\hosted\\${id}.log`, exitCode: null, launchedAt: live(95), readyAt: null, endedAt: null, stopReason: null,
+  notifiedAt: null, reportedAt: null, wokeAt: null, logWarnedAt: null, version: 3, createdAt: at(18), updatedAt: at(1),
+  taskTitle: '跑回归测试并让网页一直运行', logBytes: 48_000, recentOutput: '', ...patch,
+});
+const viteOut = '  VITE v5.4.2  ready in 812 ms\n\n  ➜  Local:   http://localhost:5173/\n  ➜  Network: use --host to expose\n12:01:44 [vite] page reload src/App.tsx';
+const procs = {
+  web: proc('hp-web', 'service', '网页预览', 'running', { outcome: 'met', outcomeText: '存活满 10 秒，就绪检查通过', readyAt: live(94), recentOutput: viteOut, createdAt: at(18) }),
+  api: proc('hp-api', 'service', '接口服务', 'exited', {
+    command: { executable: 'node', args: ['server/index.js'] }, readyCheck: { port: 8080 }, outcome: 'unmet', exitCode: 1, launchedAt: at(16), endedAt: at(15), createdAt: at(17),
+    outcomeText: '启动后就退出了，退出码 1。最后几行输出：\nError: listen EADDRINUSE: address already in use :::8080', recentOutput: 'server starting on :8080\nError: listen EADDRINUSE: address already in use :::8080\n    at Server.setupListenHandle [as _listen2] (node:net:1872:16)',
+  }),
+  stuck: proc('hp-stuck', 'service', '文档站', 'stopping', { command: { executable: 'python', args: ['-m', 'http.server', '8000'] }, readyCheck: { port: 8000 }, outcome: 'met', stopReason: 'user', endedAt: at(2), outcomeText: '没能确认停掉：进程 4250 补杀后还在', createdAt: at(14), recentOutput: 'Serving HTTP on :: port 8000 (http://[::]:8000/) ...' }),
+  job: proc('hp-job', 'job', '回归测试', 'running', { recentOutput: '[1840/3000] 通过 1702，失败 138\n[1841/3000] case-1841 通过\n[1842/3000] case-1842 失败：期望 "已完成"，实际 "进行中"', logBytes: 312 * 1024 * 1024, logWarnedAt: at(3), createdAt: at(12) }),
+  late: proc('hp-late', 'job', '性能基准', 'stopped', { maxMinutes: 60, outcome: 'unmet', stopReason: 'timeout', launchedAt: at(75), endedAt: at(15), createdAt: at(11), command: { executable: 'node', args: ['bench/run.mjs'] }, resultCheck: null, outcomeText: '超过最长运行时间 1 小时，PalDock 停掉了它，没有跑完', recentOutput: 'bench: warming up\nbench: round 41/100' }),
+};
+const sys = (id, body, min) => ({ ...msg(id, 'system', body, min), taskId: 'task-proc', replyElsewhere: false });
+const procDetail = {
+  ...au00Detail,
+  task: { ...au00Detail.task, id: 'task-proc', title: '跑回归测试并让网页一直运行' },
+  processes: Object.values(procs),
+  talk: {
+    ...au00Detail.talk,
+    origin: [],
+    messages: [
+      sys(31, '常驻进程「网页预览」已启动并保持运行（任务「跑回归测试并让网页一直运行」启动的），目录 D:\\projects\\demo\\demo01\\packages\\desktop-shell。PalDock 核实过：存活满 10 秒、就绪检查通过。要停：桌面项目页「常驻进程」里点「停止」，或在飞书 / Telegram 单聊里发「/stop 网页预览」。', 17.5),
+      sys(32, '常驻进程「接口服务」启动后就退出了，退出码 1（任务「跑回归测试并让网页一直运行」启动的）。PalDock 不会自动重启它，要用时让助手再启动。\n最后几行输出：\nError: listen EADDRINUSE: address already in use :::8080', 15),
+      sys(33, '长任务「回归测试」的输出日志已经 312 MB（任务「跑回归测试并让网页一直运行」启动的），还在涨。PalDock 不会停它、也不截断日志；不需要了就停掉。要停：桌面项目页「常驻进程」里点「停止」，或在飞书 / Telegram 单聊里发「/stop 回归测试」。', 3),
+      sys(34, '任务「跑回归测试并让网页一直运行」结束了，它启动的这些进程还在运行：\n- 「网页预览」（常驻进程，目录 D:\\projects\\demo\\demo01\\packages\\desktop-shell）：要停：桌面项目页「常驻进程」里点「停止」，或在飞书 / Telegram 单聊里发「/stop 网页预览」', 1),
+    ],
+  },
+};
+export const fixtures = { 'task.get': taskDetail, 'task.get:task-proc': procDetail, 'process.list:w1': [procs.web, procs.stuck, procs.job], 'process.list': [], 'process.stop': procs.web, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'task.get:task-kick': kickWaitingDetail, 'task.get:task-kick2': kickStartedDetail, 'task.get:task-kick3': kickAskingDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes },
   'external.list': [], 'external.config': null, 'agent.overrides': [],
@@ -532,8 +573,8 @@ export function previewServer(data = fixtures) {
   __f: ${JSON.stringify(data)},
   request: async (name, args) => { if ((localStorage.getItem('preview.hold') ?? '').split(',').includes(name)) return new Promise(() => {}); const f = window.paldock.__f; const key = name + ':' + (args?.taskId ?? args?.executor ?? args?.workspaceId ?? ''); const hit = key in f ? key : name; const reply = hit in f ? { ok: true, value: f[hit] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; const delay = (localStorage.getItem('preview.delay') ?? '').split(',').map((x) => x.split(':')).find(([n]) => n === name); if (delay) await new Promise((r) => setTimeout(r, Number(delay[1]))); return reply; },
   status: async () => ({ state: 'connected', interruptedRuns: 0 }),
-  pickProject: async () => undefined, onEvent: (fn) => ((window.__previewEvent = fn), () => {}), onEphemeral: () => () => {}, onStatus: () => () => {}, onNavigate: () => () => {}, debugCrashService: async () => {},
-  desktopSettings: async () => ({ lifecycle: 'tray', packaged: true, shortcut: 'CommandOrControl+Alt+Space', avatars: [{ id: 'a1b2c3d4e5f6', name: '小橘', author: '某画师', license: 'CC-BY-4.0', poses: {} }], pet: { enabled: true, size: 'm', opacity: 1, alwaysOnTop: true, reducedMotion: 'system', avatar: 'a1b2c3d4e5f6', positions: {} } }),
+  pickProject: async () => undefined, onEvent: (fn) => ((window.__previewEvent = fn), () => {}), onEphemeral: () => () => {}, onStatus: () => () => {}, onNavigate: () => () => {}, debugCrashService: async () => {}, setKeepAwake: async () => {},
+  desktopSettings: async () => ({ lifecycle: 'tray', packaged: true, keepAwakeForJobs: true, shortcut: 'CommandOrControl+Alt+Space', avatars: [{ id: 'a1b2c3d4e5f6', name: '小橘', author: '某画师', license: 'CC-BY-4.0', poses: {} }], pet: { enabled: true, size: 'm', opacity: 1, alwaysOnTop: true, reducedMotion: 'system', avatar: 'a1b2c3d4e5f6', positions: {} } }),
 };`;
   const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
   const server = createServer(async (req, res) => {

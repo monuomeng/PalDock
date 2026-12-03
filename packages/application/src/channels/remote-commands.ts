@@ -15,6 +15,7 @@ import {
 } from '@paldock/contracts';
 import { canApproveRemotely, canConfirmPlanRemotely, parseFocusDuration, taskIdPrefix, type P2Limits } from '@paldock/domain';
 import type { DeliveryService } from '../delivery.js';
+import type { HostedProcessService } from '../hosted-processes.js';
 import type { CoordinatorService } from '../coordinator.js';
 import type { PlanService } from '../plan-service.js';
 import { isStopIntent, type StopService } from '../stop-service.js';
@@ -61,6 +62,8 @@ export interface RemoteCommandsDeps {
   delivery?: () => DeliveryService | undefined;
   /** 停止任务（P4-21）：/cancel 确认后走 StopService（收尾清单发回原对话）；缺省时直接取消。 */
   stop?: () => StopService | undefined;
+  /** 托管进程（AU-14）：/stop 名字 停掉一个在运行的进程。 */
+  hosted?: () => HostedProcessService | undefined;
   /** 交给协调助手的一句话回一张原地更新的回执（AU-15）；缺省时照旧回「收到，已交给协调助手」。 */
   receipts?: ReceiptService;
   publish(events: PersistentEvent[]): void;
@@ -76,7 +79,7 @@ const refOf = (arg: string) => arg.replace(/^#/, '').toLowerCase().split('/').at
 /** 群里只能看状态和建任务；继续、结束、取消、审批只在单聊（计划 P2-08、P2-10）。 */
 // 回执提醒的「继续等」群里也能点；「叫停」只在单聊
 const GROUP_ACTIONS = new Set<ChannelActionRecord['kind']>(['create_task', 'dismiss', 'switch_session', 'forward_to_coordinator', 'reply_question', 'receipt_wait']);
-const DM_ONLY_COMMANDS = new Set(['cancel', 'continue', 'done', 'dnd']);
+const DM_ONLY_COMMANDS = new Set(['cancel', 'continue', 'done', 'dnd', 'stop']);
 
 /** 「正在回复」按人记：会话 + 绑定的账号。 */
 const replyKey = (ctx: InboundContext) => `${ctx.conversation.id}|${ctx.account.id}`;
@@ -282,6 +285,8 @@ export class RemoteCommands implements InboundHandler {
         return this.sessionsList(ctx, arg);
       case 'switch':
         return this.switchSession(ctx, arg);
+      case 'stop':
+        return this.stopProcess(ctx, arg);
       default:
         return this.say(ctx, notice('不认识这个命令', '发送 /help 查看可用命令。'));
     }
@@ -294,6 +299,33 @@ export class RemoteCommands implements InboundHandler {
   private groupScope(ctx: InboundContext): WorkspaceRecord | null | undefined {
     if (ctx.conversation.kind !== 'group') return undefined;
     return this.defaultWorkspace(ctx.conversation) ?? null;
+  }
+
+  /**
+   * /stop 名字（AU-14）：停掉一个托管的进程（在运行、启动中、没确认停掉的），按进程树核实后回结果；
+   * 不带名字或找不到时列出在运行的。重名的不猜，请到电脑上的项目页停。
+   */
+  private async stopProcess(ctx: InboundContext, arg: string): Promise<InboundOutcome> {
+    const hosted = this.deps.hosted?.();
+    if (!hosted) return this.say(ctx, warning('停不了', '这里没有接上 PalDock 的进程管理，请到电脑上的项目页停。'));
+    const live = this.deps.store.processes.active().filter((p) => p.status !== 'asking');
+    const name = arg.replace(/^[「"']|[」"']$/g, '').trim();
+    const hits = live.filter((p) => p.name === name);
+    const listed = () => live.map((p) => `- 「${p.name}」（${p.kind === 'job' ? '长任务' : '常驻进程'}，项目 ${this.deps.store.tasks.getWorkspace(p.workspaceId)?.name ?? '?'}）`).join('\n');
+    if (hits.length !== 1) {
+      if (live.length === 0) return this.say(ctx, notice('现在没有在运行的进程', 'PalDock 托管的常驻进程和长任务都不在运行。'));
+      const head = !name ? '在运行的进程' : hits.length > 1 ? `有 ${hits.length} 个叫「${name}」的进程` : `没有叫「${name}」的在运行`;
+      const how = hits.length > 1 ? '重名的请到电脑上的项目页「常驻进程」里停。' : '发 /stop 名字 停掉其中一个。';
+      return this.say(ctx, notice(head, listed(), how));
+    }
+    this.say(ctx, notice(`正在停「${name}」…`, '按进程树结束并核实，停完再告诉你。'));
+    try {
+      const after = await hosted.stopByUser(hits[0]!.id);
+      if (after.status === 'stopped') return this.say(ctx, notice(`已停止「${name}」`, '按进程树核实过已经退出。'));
+      return this.say(ctx, warning(`「${name}」没能确认停掉`, `${after.outcomeText ?? ''}。可以再发一次 /stop ${name}，或到电脑上的项目页看。`));
+    } catch (error) {
+      return this.say(ctx, warning('没有停', errorText(error)));
+    }
   }
 
   private visibleWorkspaces(ctx: InboundContext): WorkspaceRecord[] {

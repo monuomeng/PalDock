@@ -369,6 +369,12 @@ function lifecycleSection(desktop: DesktopView, act: Act): HTMLElement {
       ),
     ),
     desktop.packaged ? null : h('p', { class: 'hint' }, '开发版不写开机启动项，装好的版本才生效。'),
+    h(
+      'label',
+      { class: 'choice' },
+      h('input', { type: 'checkbox', name: 'keep-awake', checked: desktop.keepAwakeForJobs, onchange: (e: Event) => void act(() => bridge().setKeepAwake((e.target as HTMLInputElement).checked))() }),
+      h('span', {}, h('strong', {}, '长任务运行时不让电脑自动睡眠'), h('span', { class: 'hint' }, '助手交给 PalDock 跑的长任务（例如几个小时的回归测试）在跑时，电脑不会因为没人操作而睡眠；关屏不受影响。合上盖子、手动睡眠照常。')),
+    ),
   );
 }
 

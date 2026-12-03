@@ -99,8 +99,8 @@ function onJobs(running: number): void {
 }
 
 /** 设置页的桌面外壳部分；和渲染进程 api.ts 的 DesktopView 同形。 */
-function desktopView(): { lifecycle: LifecycleMode; packaged: boolean; pet: PetSettings; avatars: AvatarInfo[]; shortcut: string } {
-  return { lifecycle: settings.lifecycle, packaged: app.isPackaged, pet: settings.pet, avatars: listAvatars(avatarsDir()), shortcut: PET_SHORTCUT };
+function desktopView(): { lifecycle: LifecycleMode; packaged: boolean; keepAwakeForJobs: boolean; pet: PetSettings; avatars: AvatarInfo[]; shortcut: string } {
+  return { lifecycle: settings.lifecycle, packaged: app.isPackaged, keepAwakeForJobs: settings.keepAwakeForJobs, pet: settings.pet, avatars: listAvatars(avatarsDir()), shortcut: PET_SHORTCUT };
 }
 
 function summonPet(): void {
@@ -300,6 +300,13 @@ function registerIpc(): void {
     if (!fromMainWindow(event) || typeof id !== 'string') throw new Error('不允许的请求');
     removeAvatar(avatarsDir(), id);
     updatePet(settings.pet.avatar === id ? { avatar: null } : {});
+  });
+  ipcMain.handle('paldock:desktop:setKeepAwake', (event, on: unknown) => {
+    if (!fromMainWindow(event) || typeof on !== 'boolean') throw new Error('不允许的请求');
+    settings = { ...settings, keepAwakeForJobs: on };
+    saveDesktopSettings(settingsPath(), settings);
+    // 马上套用：有长任务在跑时开了就阻止睡眠，关了就放开
+    onJobs(runningJobs);
   });
   ipcMain.handle('paldock:desktop:setLifecycle', (event, mode: unknown) => {
     if (!fromMainWindow(event) || !LIFECYCLE_MODES.includes(mode as LifecycleMode)) throw new Error('不允许的请求');

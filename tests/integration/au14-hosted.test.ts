@@ -8,10 +8,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HostedProcessService, IntegrationService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, RunSupervisor, StopService, TaskGraphScheduler, TaskService, type McpCaller, type ProcessOps } from '@paldock/application';
+import { HostedProcessService, IntegrationService, RemoteCommands, type InboundContext, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, RunSupervisor, StopService, TaskGraphScheduler, TaskService, type McpCaller, type ProcessOps } from '@paldock/application';
 import type { ProcessList } from '@paldock/platform';
 import type { HostedPatch, HostedProcessRecord, HostedStatus, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
-import { canApproveRemotely } from '@paldock/domain';
+import { canApproveRemotely, P2_DEFAULTS } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { reportGoalMet, withoutHandoff } from './fake-handoff.js';
@@ -99,7 +99,7 @@ const humanReason = (subtaskId: string) => events.flatMap((e) => (e.type === 'ga
 
 const LIMITS = { aliveMs: 1_000, readyTimeoutMs: 3_000, readyPollMs: 100, watchMs: 100, minuteMs: 600 };
 
-async function setup(limits: Partial<typeof LIMITS & { approvalTtlMs: number }> = {}) {
+async function setup(limits: Partial<typeof LIMITS & { approvalTtlMs: number; logWarnBytes: number }> = {}) {
   root = mkdtempSync(join(tmpdir(), 'paldock-au14-'));
   repo = join(root, 'repo');
   mkdirSync(repo);
@@ -260,6 +260,51 @@ describe('AU-14 托管常驻进程', { timeout: 60_000 }, () => {
     expect(store.processes.get(running.id)!.status).toBe('running');
     const res = await fetch(`http://127.0.0.1:${port}/`);
     expect(await res.text()).toBe('ok');
+    // 第 4 个提交：核实达成后说一次「已启动并保持运行」，带在哪停；任务完成时点名还在运行的进程和在哪停
+    const started = said().filter((m) => m.body.startsWith('常驻进程「演示网页」已启动并保持运行'));
+    expect(started).toHaveLength(1);
+    expect(started[0]!.body).toContain('/stop 演示网页');
+    const named = await until(() => said().filter((m) => m.body.startsWith('任务「')), (list) => list.length === 1, '任务结束点名');
+    expect(named[0]!.body).toMatch(/结束了，它启动的这些进程还在运行：\n- 「演示网页」（常驻进程，目录 .+）：要停：桌面项目页「常驻进程」里点「停止」，或在飞书 \/ Telegram 单聊里发「\/stop 演示网页」/);
+    expect(named[0]!.taskId).toBe(taskId);
+    // 任务详情带进程卡要的：日志大小、最近输出
+    const card = tasks.getTask(taskId).processes!.find((p) => p.id === running.id)!;
+    expect([card.status, card.taskTitle !== null, card.logBytes! > 0, card.recentOutput.length > 0]).toEqual(['running', true, true, true]);
+  });
+
+  it('你停一个进程（桌面和飞书 / Telegram 的 /stop）：按进程树核实后「已停止」；已经不在的停不了；重名不猜；日志过大提醒一次', async () => {
+    await setup({ logWarnBytes: 1 });
+    const port = await freePort();
+    onWork = startService({ name: '演示网页', command: node('server.js', String(port)), purpose: '让用户能打开网页', readyPort: port });
+    const { taskId } = await runTask();
+    approve(await one(taskId, 'asking'));
+    const running = await one(taskId, 'running');
+    // 日志超过提醒的大小：说一次，记下时间，不停、不截断
+    await until(() => store.processes.get(running.id)!.logWarnedAt, (v) => v !== null, '日志提醒');
+    await new Promise((r) => setTimeout(r, 400));
+    const warned = said().filter((m) => m.body.includes('的输出日志已经'));
+    expect(warned).toHaveLength(1);
+    expect(warned[0]!.body).toContain('PalDock 不会停它、也不截断日志');
+    expect(store.processes.get(running.id)!.status).toBe('running');
+
+    const replies: { title: string; lines: string[] }[] = [];
+    const commands = new RemoteCommands({ store, tasks, publish: () => {}, reply: (_c, card) => void replies.push(card as never), now: () => new Date(), limits: P2_DEFAULTS, hosted: () => hosted });
+    const ctx = (kind: 'dm' | 'group') => ({ eventId: `e-${Math.random()}`, account: {}, conversation: { id: 'c1', kind, provider: 'feishu', defaultWorkspaceId: workspaceId } }) as unknown as InboundContext;
+    // 群里不能停；不带名字列出在运行的；名字不对也列出来
+    await commands.text(ctx('group'), '/stop 演示网页');
+    await commands.text(ctx('dm'), '/stop');
+    await commands.text(ctx('dm'), '/stop 不存在');
+    expect(replies.map((r) => r.title)).toEqual(['群里不能做这个操作', '在运行的进程', '没有叫「不存在」的在运行']);
+    expect(replies[1]!.lines.join('\n')).toContain('- 「演示网页」（常驻进程，项目 repo）');
+    await commands.text(ctx('dm'), '/stop 「演示网页」');
+    expect(replies.slice(3).map((r) => r.title)).toEqual(['正在停「演示网页」…', '已停止「演示网页」']);
+    const stopped = store.processes.get(running.id)!;
+    expect([stopped.status, stopped.stopReason, stopped.outcome]).toEqual(['stopped', 'user', 'met']);
+    for (const pid of [running.pid!, running.childPid!]) expect(alive(pid)).toBe(false);
+    // 已经停了的再停：桌面上说清楚，不抛到界面外
+    await expect(hosted.stopByUser(running.id)).rejects.toThrow('「演示网页」已经不在运行了');
+    await commands.text(ctx('dm'), '/stop 演示网页');
+    expect(replies.at(-1)!.title).toBe('现在没有在运行的进程');
   });
 
   it('启动即退出：未达成，带退出码和最后几行输出；闸门按「未达成」交给你，不看助手自报的达成', async () => {
@@ -559,6 +604,8 @@ describe('AU-14 长任务', { timeout: 60_000 }, () => {
     expect(subtask().statusReason).toBe('等长任务结束：「回归测试」');
     approve(asking);
     const running = await one(taskId, 'running');
+    // 开始运行时说一次：最长多久、费用不在用量页里、在哪停
+    expect(said().filter((m) => m.body.startsWith('长任务「回归测试」开始运行')).map((m) => m.body)).toEqual([expect.stringMatching(/最长 30 分钟.*不在用量页里.*\/stop 回归测试/s)]);
     // 等待期间：没有在跑的执行，执行器只被叫过一次（不占会话、不花额度）
     expect([activeRuns(taskId), prompts.length, subtask().status]).toEqual([0, 1, 'waiting_dependency']);
     const done = await one(taskId, 'exited');

@@ -19,7 +19,7 @@ const COLS = `id, kind, workspace_id AS workspaceId, task_id AS taskId, subtask_
   replaces, status, outcome, outcome_text AS outcomeText, pid, process_started_at AS processStartedAt, child_pid AS childPid,
   child_started_at AS childStartedAt, wrapper_gone AS wrapperGone, log_path AS logPath, exit_code AS exitCode, launched_at AS launchedAt,
   ready_at AS readyAt, ended_at AS endedAt, stop_reason AS stopReason, notified_at AS notifiedAt, reported_at AS reportedAt,
-  woke_at AS wokeAt, version, created_at AS createdAt, updated_at AS updatedAt`;
+  woke_at AS wokeAt, log_warned_at AS logWarnedAt, version, created_at AS createdAt, updated_at AS updatedAt`;
 const ACTIVE = HOSTED_ACTIVE.map((s) => `'${s}'`).join(', ');
 
 type Row = Omit<HostedProcessRecord, 'command' | 'readyCheck' | 'resultCheck' | 'wrapperGone'> & {
@@ -48,6 +48,7 @@ const PATCH_COLUMNS: Record<keyof HostedPatch, string> = {
   notifiedAt: 'notified_at',
   reportedAt: 'reported_at',
   wokeAt: 'woke_at',
+  logWarnedAt: 'log_warned_at',
 };
 
 const SQL = {

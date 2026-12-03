@@ -23,6 +23,8 @@ interface Bridge {
   /** 桌面外壳的设置（P4-01）：生命周期模式；packaged 为假时不写开机启动项（开发版）。 */
   desktopSettings(): Promise<DesktopView | undefined>;
   setLifecycle(mode: LifecycleMode): Promise<void>;
+  /** 长任务运行时不让电脑自动睡眠（AU-14，默认开）。 */
+  setKeepAwake(on: boolean): Promise<void>;
   /** 桌宠设置与形象包（P4-05）。 */
   setPet(change: Partial<PetSettings>): Promise<void>;
   importAvatar(): Promise<{ avatar: AvatarInfo } | { error: string } | null>;
@@ -96,6 +98,7 @@ export interface PetView {
 export interface DesktopView {
   lifecycle: LifecycleMode;
   packaged: boolean;
+  keepAwakeForJobs: boolean;
   pet: PetSettings;
   avatars: AvatarInfo[];
   shortcut: string;

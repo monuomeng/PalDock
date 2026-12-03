@@ -8,6 +8,7 @@ import { approvalView, type Act } from './approval-card.js';
 import { nodeDecisions, orderByDeps, planView } from './plan-view.js';
 import { kickoffCard } from './kickoff-card.js';
 import { reasonView } from './reason.js';
+import { processCard } from './process-card.js';
 
 /**
  * 任务群中栏（AU-02 b 段，v2.1 稿）：标题和标签、描述、验收依据卡片（点开看全文）、发言流、底部输入框。
@@ -102,6 +103,7 @@ function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null, re
   const stepNo = new Map(orderByDeps(plan?.nodes ?? []).map(({ view }, i) => [view.node.key, i + 1]));
   const approvals = approvalsOf(detail, stepNo);
   const carded = new Set(approvals.map(({ approval }) => approval.id));
+  const members = new Map((detail.members ?? []).map((m) => [m.role, m.name]));
   const items: Item[] = [
     ...(talk?.origin ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, false) })),
     ...(talk?.messages ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, true) })),
@@ -111,6 +113,8 @@ function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null, re
     // 开工会（AU-13）放在开的那一刻：派发前的事，后面才是派单
     ...(detail.kickoff ? [{ at: detail.kickoff.kickoff.createdAt, el: kickoffCard(detail.kickoff, refresh) }] : []),
     ...(plan?.nodes ?? []).flatMap((view) => decideItem(view, stepNo.get(view.node.key) ?? 0, act)),
+    // 托管进程卡（AU-14）：挂在发起它的成员发言下（它调 start_service / start_job 的那一刻）
+    ...(detail.processes ?? []).map((p) => ({ at: p.createdAt, el: speech(members.get(p.role) ?? '助手', false, [h('span', { class: 'kind' }, p.kind === 'job' ? '长任务' : '常驻进程')], [processCard(p, act)], p.createdAt) })),
   ];
   // 046 之前建的任务：开工后你在对话里说的话没有记到任务上（排在建任务那一刻，原话之后）
   if (talk?.since && task.createdAt < talk.since) {

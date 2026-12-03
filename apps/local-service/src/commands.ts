@@ -1,9 +1,9 @@
-import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, IntegrationService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService } from '@paldock/application';
+import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService } from '@paldock/application';
 import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contracts';
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
 import { settingsPreview } from '@paldock/domain';
-import { promptSettingsView, refreshPlan, requestRefresh, rolePromptView, saveRolePrompt } from '@paldock/application';
+import { hostedView, promptSettingsView, refreshPlan, requestRefresh, rolePromptView, saveRolePrompt } from '@paldock/application';
 
 /** 处理函数的返回类型由 contracts 的 CommandResults 约束；写入产生的事件由用例层直接广播。 */
 export type Handlers = {
@@ -20,7 +20,7 @@ export function createHandlers(
   integration: IntegrationService,
   coordinator: CoordinatorService,
   recovery: RecoveryService,
-  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, info: ServiceInfo): Handlers {
+  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, info: ServiceInfo): Handlers {
   return {
     'service.status': () => info,
     'recovery.report': () => recovery.report(),
@@ -38,6 +38,14 @@ export function createHandlers(
     'task.members': ({ taskId }) => tasks.members(taskId),
     'task.renameMember': ({ memberId, name }) => tasks.renameMember(memberId, name),
     'task.say': ({ taskId, text, idempotencyKey }) => coordinator.sayAboutTask(taskId, text, idempotencyKey),
+    'process.list': (query) => {
+      const rows = 'taskId' in query ? store.processes.ofTask(query.taskId) : store.processes.activeOfWorkspace(query.workspaceId);
+      return rows.map((p) => hostedView(p, store.tasks.getTask(p.taskId)?.title ?? null));
+    },
+    'process.stop': async ({ processId }) => {
+      const record = await hosted.stopByUser(processId);
+      return hostedView(record, store.tasks.getTask(record.taskId)?.title ?? null);
+    },
     'member.profile': ({ taskId, memberId, runId }) => tasks.memberProfile(taskId, memberId, runId),
     'usage.report': (query) => tasks.usageReport(query),
     'chat.sessions': ({ workspaceId }) => coordinator.sessions(workspaceId),

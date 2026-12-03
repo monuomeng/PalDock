@@ -25,6 +25,8 @@ contextBridge.exposeInMainWorld('paldock', {
   debugCrashService: () => ipcRenderer.invoke('paldock:debug:crash'),
   desktopSettings: () => ipcRenderer.invoke('paldock:desktop:get'),
   setLifecycle: (mode: string) => ipcRenderer.invoke('paldock:desktop:setLifecycle', mode),
+  // 长任务运行时不让电脑自动睡眠（AU-14）
+  setKeepAwake: (on: boolean) => ipcRenderer.invoke('paldock:desktop:setKeepAwake', on),
   // 桌宠设置与形象包（P4-05）
   setPet: (change: unknown) => ipcRenderer.invoke('paldock:desktop:setPet', change),
   importAvatar: () => ipcRenderer.invoke('paldock:desktop:importAvatar'),

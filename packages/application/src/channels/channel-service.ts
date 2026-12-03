@@ -16,6 +16,7 @@ import {
 import { P2_DEFAULTS, type DesktopPresence, type P2Limits } from '@paldock/domain';
 import type { CoordinatorService } from '../coordinator.js';
 import type { DeliveryService } from '../delivery.js';
+import type { HostedProcessService } from '../hosted-processes.js';
 import type { PlanService } from '../plan-service.js';
 import type { StopService } from '../stop-service.js';
 import type { TaskService } from '../task-service.js';
@@ -75,6 +76,8 @@ export interface ChannelServiceDeps {
   delivery?: () => DeliveryService | undefined;
   /** 停止任务（P4-21）：/cancel 确认后和对话里叫停走同一个操作。 */
   stop?: () => StopService | undefined;
+  /** 托管进程（AU-14）：/stop 名字。 */
+  hosted?: () => HostedProcessService | undefined;
   /** 回执卡片看执行器进度（AU-15）；缺省时照旧回「收到，已交给协调助手」。 */
   supervisor?: ReceiptSupervisor;
 }
@@ -126,6 +129,7 @@ export class ChannelService {
       ...(deps.approvals ? { approvals: deps.approvals } : {}),
       ...(deps.delivery ? { delivery: deps.delivery } : {}),
       ...(deps.stop ? { stop: deps.stop } : {}),
+      ...(deps.hosted ? { hosted: deps.hosted } : {}),
       ...(this.receipts ? { receipts: this.receipts } : {}),
       reply: send,
     });

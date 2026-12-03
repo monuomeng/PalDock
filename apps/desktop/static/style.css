@@ -747,3 +747,23 @@ dialog.confirm.role-prompt-dialog { width: min(1120px, calc(100vw - 32px)); max-
 .role-prompt-foot p { margin: 0; flex: 1 1 24em; }
 .role-prompt-foot .actions { margin: 0; }
 @media (max-width: 900px) { .role-prompt-body { grid-template-columns: minmax(0, 1fr); } }
+/* 托管进程卡（AU-14，views/process-card.ts）：状态着色，没能确认停掉、退出的用红色，等你批准和日志过大用橙色 */
+.process-card { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px; background: var(--bg); }
+.process-card.tone-bad { border-left: 3px solid var(--danger); }
+.process-card.tone-warn { border-left: 3px solid var(--warn-border); }
+.process-card.tone-ok { border-left: 3px solid var(--ok); }
+.process-card p { margin: 4px 0; overflow-wrap: anywhere; }
+.process-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.process-head > button { margin-left: auto; }
+.process-name { overflow-wrap: anywhere; }
+.process-status.tone-ok { color: var(--ok); }
+.process-status.tone-bad, .process-outcome.tone-bad { color: var(--danger); }
+.process-status.tone-warn, .process-outcome.tone-warn { color: var(--warn-fg); }
+.process-status.tone-quiet { color: var(--muted); }
+.process-outcome.tone-warn { background: var(--warn-bg); border-radius: 6px; padding: 2px 8px; }
+.process-cmd code { overflow-wrap: anywhere; }
+.process-output > summary { cursor: pointer; color: var(--muted); font-size: 0.9em; }
+.process-output .code-block pre.code-text { max-height: 16em; overflow: auto; }
+.warn-tag { color: var(--warn-fg); background: var(--warn-bg); border-radius: 6px; padding: 0 6px; font-size: 12px; }
+.process-list { display: grid; gap: 8px; }
+.bubble .process-card { min-width: min(560px, 100%); }

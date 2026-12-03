@@ -74,9 +74,21 @@ export interface HostedProcessRecord {
   reportedAt: string | null;
   /** 长任务结束后叫醒过发起的成员。 */
   wokeAt: string | null;
+  /** 日志超过提醒的大小后提醒过你（只提醒一次，不停、不截断）。 */
+  logWarnedAt: string | null;
   version: number;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 界面上的一条托管进程（进程卡、项目页「常驻进程」列表）。 */
+export interface HostedProcessView extends HostedProcessRecord {
+  /** 发起它的任务的标题（任务不在了为 null）。 */
+  taskTitle: string | null;
+  /** 日志文件现在多大（字节）；没有日志或已清理为 null。 */
+  logBytes: number | null;
+  /** 日志最后一段（界面只取最近一段）。 */
+  recentOutput: string;
 }
 
 export interface NewHostedProcess {
@@ -118,6 +130,7 @@ export type HostedPatch = Partial<
     | 'notifiedAt'
     | 'reportedAt'
     | 'wokeAt'
+    | 'logWarnedAt'
   >
 >;
 

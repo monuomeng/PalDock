@@ -1,4 +1,4 @@
-import type { AgentRole, CleanupRecord, CommandArgsOf, Executor, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord, WorkspaceStats } from '@paldock/contracts';
+import type { AgentRole, CleanupRecord, CommandArgsOf, Executor, HostedProcessView, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord, WorkspaceStats } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h, scrollTable } from '../dom.js';
 import { EXECUTOR_LABEL, ROLE_DUTY, roleSourceText } from '../format.js';
@@ -8,6 +8,7 @@ import { pausedBanner } from './paused.js';
 import { countCards, grouped } from './attention-counts.js';
 import { projectDir, workspaceRow } from './project-dir.js';
 import { cleanupCard, scanView } from './cleanup-card.js';
+import { processCard } from './process-card.js';
 import { openRolePrompt } from './role-prompt.js';
 
 type Act = (run: () => Promise<unknown>) => () => Promise<void>;
@@ -59,7 +60,7 @@ function dirBadges(stats: WorkspaceStats | undefined, wait: number): HTMLElement
 /**
  * 「项目」（AU-19，稿 项目页v2）：左边项目目录（「添加项目」在目录头上），右边是选中的项目：
  * 顶上一条快捷跳转（固定），下面依次是助手（角色 / 负责 / 执行器 / 模型，其余每个助手的设置收在下面）、项目现况（点了去对应页面）、
- * 授权（整个项目只配置一次）、其他设置（准备命令、独立工作目录）、外部 MCP 和常驻进程（都还不能用，没有可点的控件）。
+ * 授权（整个项目只配置一次）、其他设置（准备命令、独立工作目录）、外部 MCP（还不能用，没有可点的控件）、常驻进程（AU-14）。
  * 全局设置只当默认值，这里按项目覆盖。
  */
 export async function projectView(workspaceId: string | undefined, rerender: () => void): Promise<HTMLElement> {
@@ -90,7 +91,11 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     );
   }
   const models = modelLists();
-  const [view, cleanups] = await Promise.all([call('project.assistants', { workspaceId: workspace.id }), call('cleanup.list', { workspaceId: workspace.id }).catch(() => [])]);
+  const [view, cleanups, processes] = await Promise.all([
+    call('project.assistants', { workspaceId: workspace.id }),
+    call('cleanup.list', { workspaceId: workspace.id }).catch(() => []),
+    call('process.list', { workspaceId: workspace.id }).catch(() => []),
+  ]);
   const act: Act = (run) => async () => {
     error.textContent = '';
     try {
@@ -110,11 +115,11 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     error,
     pausedBanner(view.workspace, act),
     block('assistants', assistantsHead(view), '这个项目里有哪些助手、各用哪个执行器和模型；没单独设置的跟全局走', assistantsTable(view, act), models, view.settings.mode === 'team' ? rolesSection(view, act) : null),
-    block('status', '项目现况', '只看这个项目；点了去对应的页面', statusLinks(workspace, statOf.get(workspace.id), waitOf(workspace.id))),
+    block('status', '项目现况', '只看这个项目；点了去对应的页面', statusLinks(workspace, statOf.get(workspace.id), waitOf(workspace.id), processes.length)),
     block('grant', '授权', '对整个项目生效：开发、测试、审阅用 Codex 还是 Claude Code 都遵守', grantSection(view, act)),
     block('other', '其他设置', null, view.settings.mode === 'team' ? kickoffSection(view, act) : null, prepareSection(view.workspace, act), worktreeSection(view.workspace, cleanups, act)),
     block('mcp', '外部 MCP', null, reserved('还不能用。以后在这里按项目开外部 MCP 服务，再选给哪些助手用；默认哪个助手都不给。')),
-    block('resident', '常驻进程', null, reserved('还不能用（托管常驻进程做完后在这里出现）。')),
+    block('resident', '常驻进程', '助手交给 PalDock 启动、一直留着的进程和在跑的长任务；任务结束后也在这里，不自动重启', residentList(processes, act)),
   );
   return h('div', { class: 'att-page proj-page' }, dir, main);
 }
@@ -140,8 +145,14 @@ function jumpBar(workspace: WorkspaceRecord): HTMLElement {
 /** 预留的格子：只有一句话，没有任何可点的控件。 */
 const reserved = (text: string) => h('p', { class: 'hint reserved', 'data-e2e': 'reserved' }, text);
 
-/** 项目现况：对话、任务、等你处理，点了去对应页面；常驻进程还不能用，不给链接。 */
-function statusLinks(workspace: WorkspaceRecord, stats: WorkspaceStats | undefined, wait: number): HTMLElement {
+/** 常驻进程（AU-14）：还在运行、启动中、没确认停掉、等你批准的，每个一张进程卡（带任务链接和停止）。 */
+function residentList(processes: readonly HostedProcessView[], act: Act): HTMLElement {
+  if (processes.length === 0) return h('p', { class: 'hint' }, '现在没有在运行的。助手要启动一直留着的进程（网页、接口服务）或跑很久的脚本时交给 PalDock 启动，批了以后出现在这里。');
+  return h('div', { class: 'process-list' }, ...processes.map((p) => processCard(p, act, { compact: true })));
+}
+
+/** 项目现况：对话、任务、等你处理、常驻进程，点了去对应页面（常驻进程跳到本页那一块）。 */
+function statusLinks(workspace: WorkspaceRecord, stats: WorkspaceStats | undefined, wait: number, resident: number): HTMLElement {
   const link = (href: string, label: string, n: number, extra = '') => h('a', { class: `stat-link${extra}`, href, 'data-e2e': 'proj-stat' }, label, h('strong', {}, String(n)), ' ›');
   return h(
     'div',
@@ -149,7 +160,7 @@ function statusLinks(workspace: WorkspaceRecord, stats: WorkspaceStats | undefin
     link(chatLink({ workspaceId: workspace.id }), '对话 ', stats?.conversations ?? 0),
     link(tasksLink(workspace.id), '任务 ', stats?.tasks ?? 0),
     link(attentionLink(workspace.id), '等你处理 ', wait, wait ? ' waiting' : ''),
-    h('span', { class: 'stat-link off', title: '还不能用' }, '常驻进程 ', h('span', { class: 'hint' }, '还不能用')),
+    h('a', { class: 'stat-link', href: '#proj-resident', 'data-e2e': 'proj-stat', onclick: (e: Event) => (e.preventDefault(), document.getElementById('proj-resident')?.scrollIntoView({ block: 'start', behavior: 'smooth' })) }, '常驻进程 ', h('strong', {}, String(resident)), ' ›'),
   );
 }
 

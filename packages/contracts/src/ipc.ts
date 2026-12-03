@@ -20,6 +20,7 @@ import type { AutoDecisionRecord, RecoveryItem } from './plans.js';
 import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView, type ProjectSetupView, type SettingsPreview } from './project-settings.js';
 import { AgentModel, AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
 import type { ExternalClientRecord } from './external.js';
+import type { HostedProcessView } from './hosted.js';
 
 /** 使用者档案的长度上限（每个新会话都带上）。按 UTF-16 码元算，汉字一个算一个。 */
 export const PROFILE_MAX_CHARS = 4000;
@@ -101,6 +102,10 @@ export const CommandArgs = {
   'task.renameMember': z.object({ memberId: Id, name: z.string().trim().max(40).nullable() }),
   // 任务群输入框（AU-02 b 段）：服务端自己找发起这个任务的对话，界面不传对话
   'task.say': z.object({ taskId: Id, text: z.string().trim().min(1).max(8000), idempotencyKey: z.string().min(8).max(100) }),
+  /** 托管进程（AU-14）：给 taskId 列这个任务起过的（进程卡），给 workspaceId 列项目里还占着名额的（项目页「常驻进程」）。 */
+  'process.list': z.union([z.object({ taskId: Id }), z.object({ workspaceId: Id })]),
+  /** 你停一个托管进程（在运行、启动中、没确认停掉的都能停），按进程树核实。 */
+  'process.stop': z.object({ processId: Id }),
   /** 成员资料（AU-05）：点成员不带 runId（现在的资料）；点历史发言带那条发言的 runId（那次 Run 的资料）。 */
   'member.profile': z.object({ taskId: Id, memberId: Id, runId: Id.nullish() }),
   /** 用量（AU-11）：[from, to) 内开始的 Run，按 by 拆分；model 给了就只看这个模型（null = 执行器默认且没回报模型的）。 */
@@ -330,6 +335,8 @@ export interface CommandResults {
   'task.members': TaskMemberView[];
   'task.renameMember': void;
   'task.say': { sessionId: string };
+  'process.list': HostedProcessView[];
+  'process.stop': HostedProcessView;
   'member.profile': MemberProfile;
   'usage.report': UsageReport;
   'merge.redo': void;

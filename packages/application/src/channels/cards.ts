@@ -100,6 +100,7 @@ export function helpCard(group: boolean): Card {
     '/cancel #编号 取消任务；不带编号的命令都指当前任务',
     '/sessions [页码] 列出会话，/switch <编号> 切换这里连着的会话',
     '/dnd 2h 免打扰两小时（/dnd 2h 项目名：这个项目里卡住了照样告诉你）；/dnd off 结束；/dnd 查看',
+    '/stop 名字 停掉 PalDock 托管的一个常驻进程或长任务；不带名字列出在运行的',
   ]);
 }
 

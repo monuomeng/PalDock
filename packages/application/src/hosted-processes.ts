@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { homedir, uptime } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
@@ -10,6 +10,7 @@ import {
   type CheckCommand,
   type HostedKind,
   type HostedProcessRecord,
+  type HostedProcessView,
   type HostedStatus,
   type PersistentEvent,
   type ReadyCheck,
@@ -49,9 +50,11 @@ export interface HostedLimits {
   aliveCheckMs: number;
   /** 长任务最长运行时间的一分钟有多长（测试里调小）。 */
   minuteMs: number;
+  /** 日志超过多大提醒你一次（不停、不截断；默认 200 MB）。 */
+  logWarnBytes: number;
 }
 
-const DEFAULT_LIMITS: HostedLimits = { aliveMs: 10_000, readyTimeoutMs: 60_000, readyPollMs: 1_000, watchMs: 5_000, approvalTtlMs: 30 * 60 * 1000, aliveCheckMs: 30_000, minuteMs: 60_000 };
+const DEFAULT_LIMITS: HostedLimits = { aliveMs: 10_000, readyTimeoutMs: 60_000, readyPollMs: 1_000, watchMs: 5_000, approvalTtlMs: 30 * 60 * 1000, aliveCheckMs: 30_000, minuteMs: 60_000, logWarnBytes: 200 * 1024 * 1024 };
 
 export interface HostedDeps {
   store: StorePort;
@@ -116,6 +119,25 @@ export const commandLine = (command: CheckCommand): string => [command.executabl
 /** 有专门卡片的操作：不能借「启动进程」绕过去。 */
 const GIT_CHANNELS: ReadonlySet<OperationKind> = new Set(['push_remote', 'merge_branch', 'rewrite_git_history']);
 const RISK_ORDER: readonly RiskLevel[] = ['low', 'medium', 'high'];
+
+/** 在哪停（启动通知、任务结束时点名还在运行的进程用）。 */
+export const stopHint = (name: string): string => `要停：桌面项目页「常驻进程」里点「停止」，或在飞书 / Telegram 单聊里发「/stop ${name}」`;
+
+const KIND_TEXT: Record<HostedKind, string> = { service: '常驻进程', job: '长任务' };
+
+/** 给界面看的一条托管进程：记录加日志大小和最近一段输出（界面只取最近一段）。 */
+export function hostedView(record: HostedProcessRecord, taskTitle: string | null): HostedProcessView {
+  let logBytes: number | null = null;
+  try {
+    logBytes = record.logPath ? statSync(record.logPath).size : null;
+  } catch {
+    // 日志还没写或已按保留期清掉
+  }
+  const recent = record.logPath && logBytes ? tailLog(record.logPath, VIEW_TAIL_LINES) : '';
+  return { ...record, taskTitle, logBytes, recentOutput: recent };
+}
+
+const VIEW_TAIL_LINES = 30;
 
 const DENIED_TEXT: Record<string, string> = {
   denied: '启动没有被批准',
@@ -196,6 +218,8 @@ export class HostedProcessService {
 
   private onEvent(event: PersistentEvent): void {
     if (event.type === 'approval.decided') return this.onDecided(event.aggregateId);
+    // 任务完成或失败（规则 1）：它启动的进程留着；还在运行的点名、写清在哪停（取消的下面一并停了）
+    if (event.type === 'task.status_changed' && (event.payload.to === 'succeeded' || event.payload.to === 'failed')) this.nameStillRunning(event.aggregateId);
     // 叫停（规则 2）：它启动的进程一并停，按进程树核实；正常完成、失败的留着（规则 1），在项目页还能停
     const cancelled = event.type === 'task.stop_requested' || (event.type === 'task.status_changed' && event.payload.to === 'cancelled');
     // 任务叫停或结束：还在等审批的一并撤销，之后不能再被批了启动
@@ -344,7 +368,8 @@ export class HostedProcessService {
       riskLevel: policy.risk,
       // 渠道卡片只显示摘要：写清是常驻进程还是长任务（带最长时间）
       summary: job ? `启动长任务：${record.name}（最长 ${minutesText(record.maxMinutes!)}）` : `启动并保持运行：${record.name}`,
-      detail: `${line}\n目录：${record.cwd}${checkLine}${job ? `\n最长运行：${minutesText(record.maxMinutes!)}` : ''}`,
+      // 目录不写在这里：审批卡的原文一节会接上 cwd（写了会出现两遍）
+      detail: `${line}${checkLine}${job ? `\n最长运行：${minutesText(record.maxMinutes!)}` : ''}`,
       cwd: record.cwd,
       nativeRequestId: `${HOSTED_REQUEST}${record.id}`,
       ttlMs: this.limits.approvalTtlMs,
@@ -364,7 +389,7 @@ export class HostedProcessService {
         impact:
           (job
             ? `${OP_TEXT.start_process}：程序在沙箱外运行，能读写这台电脑上你能访问的文件；跑的时候${who}这一轮已经结束，不占会话、不花模型额度，跑完 PalDock 叫醒${who}看结果。脚本自己调用大模型的费用 PalDock 记不到，不在用量页里。`
-            : `${OP_TEXT.start_process}：程序在沙箱外运行，能读写这台电脑上你能访问的文件；任务结束后还在运行，可以在任务群或项目页停掉。`) +
+            : `${OP_TEXT.start_process}：程序在沙箱外运行，能读写这台电脑上你能访问的文件；任务结束后还在运行，可以在任务群、项目页停掉，或在飞书 / Telegram 单聊里发「/stop ${record.name}」。`) +
           (inWorktree ? `它在这个任务的独立工作目录里运行：${job ? '' : '任务合并后这个目录还在、跑的仍是这里的代码；'}有它在用时清理工作树会保留这个目录。` : ''),
         askWhy: replaces ? '同一条命令已经在运行，替换要你确认。' : `启动${job ? '长任务' : '常驻进程'}按规则要你决定（第一次）。`,
       },
@@ -427,6 +452,9 @@ export class HostedProcessService {
     // 长任务起来就算在跑（跑完再判）；常驻进程存活满 aliveMs 后核实
     this.deps.publish(this.store.processes.update(record.id, record.version, record.kind === 'job' ? 'running' : 'starting', { pid, logPath, launchedAt }).events);
     this.background(this.identify(record.id), `identify ${record.id}`);
+    if (record.kind === 'job') {
+      this.say(this.sessionOf(record), `长任务「${record.name}」开始运行${this.taskText(record)}，最长 ${minutesText(record.maxMinutes!)}；跑完、超时被停时叫醒发起的成员看结果。脚本自己调用大模型的费用 PalDock 记不到，不在用量页里。${stopHint(record.name)}。`, record.taskId);
+    }
     if (record.kind === 'service') this.later(() => this.background(this.verify(record.id), `verify ${record.id}`), this.limits.aliveMs);
     // 长任务不再核实；命令的 PID 是包装起了它之后才写的，过一会儿再记一次身份
     else this.later(() => this.background(this.identify(record.id), `identify ${record.id}`), this.limits.aliveMs);
@@ -474,6 +502,7 @@ export class HostedProcessService {
     if (now.status !== 'starting' || this.stopping) return;
     const seconds = Math.round(this.limits.aliveMs / 1000);
     this.finish(now, 'running', 'met', record.readyCheck ? `存活满 ${seconds} 秒，就绪检查通过` : `存活满 ${seconds} 秒`, { readyAt: nowIso() });
+    this.say(this.sessionOf(now), `常驻进程「${now.name}」已启动并保持运行${this.taskText(now)}，目录 ${now.cwd}。PalDock 核实过：存活满 ${seconds} 秒${now.readyCheck ? '、就绪检查通过' : ''}。${stopHint(now.name)}。`, now.taskId);
   }
 
   /** 包装写了退出码，或包装和命令都已不在（按身份核实）：返回退出码和给人看的原因。 */
@@ -512,6 +541,7 @@ export class HostedProcessService {
   private watch(): void {
     for (const record of this.store.processes.active()) {
       if (record.status !== 'running' || !record.logPath) continue;
+      this.warnLog(record);
       const exit = readHostedExit(record.logPath);
       if (record.kind === 'service') {
         if (exit) this.exited(record, exit.code, `自己退出了，退出码 ${codeText(exit)}`);
@@ -574,6 +604,42 @@ export class HostedProcessService {
     const body = `常驻进程「${record.name}」${text}${this.taskText(record)}。PalDock 不会自动重启它，要用时让助手再启动。${tail ? `\n最后几行输出：\n${tail}` : ''}`;
     this.say(this.sessionOf(record), body, record.taskId);
     this.store.processes.mark(record.id, { notifiedAt: nowIso() });
+  }
+
+  /** 日志超过 logWarnBytes 时提醒你一次（不停、不截断）。 */
+  private warnLog(record: HostedProcessRecord): void {
+    if (record.logWarnedAt || !record.logPath) return;
+    let size: number;
+    try {
+      size = statSync(record.logPath).size;
+    } catch {
+      return;
+    }
+    if (size < this.limits.logWarnBytes) return;
+    const mb = Math.round(size / 1024 / 1024);
+    this.say(this.sessionOf(record), `${KIND_TEXT[record.kind]}「${record.name}」的输出日志已经 ${mb} MB${this.taskText(record)}，还在涨。PalDock 不会停它、也不截断日志；不需要了就停掉。${stopHint(record.name)}。`, record.taskId);
+    this.store.processes.mark(record.id, { logWarnedAt: nowIso() });
+  }
+
+  /** 任务完成或失败时还在运行的进程：在发起任务的对话里点名一次，写清在哪停。 */
+  private nameStillRunning(taskId: string): void {
+    const live = this.store.processes.ofTask(taskId).filter((p) => p.status === 'starting' || p.status === 'running' || p.status === 'stopping');
+    if (live.length === 0) return;
+    const task = this.store.tasks.getTask(taskId);
+    const lines = live.map((p) => `- 「${p.name}」（${KIND_TEXT[p.kind]}，目录 ${p.cwd}）：${stopHint(p.name)}`);
+    this.say(this.sessionOf(live[0]!), `任务「${task?.title ?? taskId}」结束了，它启动的这些进程还在运行：\n${lines.join('\n')}`, taskId);
+  }
+
+  /**
+   * 你在桌面或飞书 / Telegram 上停一个进程：在运行、启动中、没确认停掉的都能停（再停一次）；按进程树核实。
+   * 返回停后的记录；停不掉的留在「停止中」，写着原因。
+   */
+  async stopByUser(id: string): Promise<HostedProcessRecord> {
+    const record = this.store.processes.get(id);
+    if (!record) throw new CodedError('not_found', '这个进程的记录不在了');
+    if (record.status !== 'starting' && record.status !== 'running' && record.status !== 'stopping') throw new CodedError('conflict', `「${record.name}」已经不在运行了`);
+    await this.stopProcess(record, 'user');
+    return this.store.processes.get(id)!;
   }
 
   /** 启动时列一次「上次退出 PalDock 时停掉了这些」（规则 4），按发起任务的对话分组；不自动拉起。 */
