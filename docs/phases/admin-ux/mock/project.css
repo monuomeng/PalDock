@@ -11,6 +11,9 @@
 .dir { border-right: 1px solid var(--border); padding: 14px 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0; background: var(--canvas); }
 .dir-head { display: flex; align-items: baseline; gap: 8px; }
 .dir-head h2 { margin: 0; font-size: 1.05em; }
+.dir-head { align-items: center; }
+.dir-ways { display: flex; flex-direction: column; gap: 8px; }
+.dir-ways p { margin: 4px 0 0; }
 .dir-search { border: 1px solid var(--border); border-radius: 999px; padding: 4px 14px; background: var(--bg); font-size: 0.92em; }
 .dir-scroll { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 2px; margin: 0 -4px; padding: 0 4px; }
 .dir-row { display: flex; flex-direction: column; gap: 1px; padding: 8px 10px; border-radius: 10px; color: inherit; text-decoration: none; min-width: 0; }
@@ -19,15 +22,22 @@
 .dir-path { font-size: 0.8em; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .dir-desc { font-size: 0.8em; color: var(--muted); line-height: 1.4; }
 .dir-mark { font-size: 0.78em; font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: 6px; padding: 0 6px; margin-right: 6px; }
-.dir-add { align-self: stretch; }
 
 /* 右边 */
 .proj-main { overflow: auto; padding: 14px 20px 24px; min-width: 0; }
-.jumps { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; padding: 10px 16px; }
+.proj-main { scroll-padding-top: 76px; }
+.jumps { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; padding: 10px 16px; position: sticky; top: 0; z-index: 4; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06); }
 .j-title { display: flex; flex-direction: column; min-width: 0; max-width: 380px; }
 .j-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .j-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .j-links { display: flex; gap: 6px; flex-wrap: wrap; }
+.jump.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.flash-head { background: var(--accent-soft); border-radius: 8px; margin: -4px -8px 6px; padding: 4px 8px; }
+.go { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 12px; padding: 6px 14px; color: var(--fg); text-decoration: none; background: var(--panel); white-space: nowrap; }
+.go svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
+.go b { font-weight: 600; }
+.go.hot { border-color: var(--decide); }
+.go.hot b { color: var(--decide); }
 .jump { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 999px; padding: 3px 12px; color: var(--fg); text-decoration: none; background: var(--bg); white-space: nowrap; }
 .jump svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
 .jump b { color: var(--muted); font-weight: 600; }
@@ -60,3 +70,17 @@
 .att-top { display: flex; gap: 12px; align-items: baseline; margin-bottom: 10px; }
 .att-top h1 { font-size: 1.15em; margin: 0; }
 .proj-tag { color: var(--fg); font-weight: 600; }
+
+/* 每一格属于哪一类：这一轮做 / 排在页面之后 / 预留还不能用（预留的整格虚线框、控件灰掉） */
+.scope { font-size: 0.76em; font-weight: 600; border-radius: 6px; padding: 0 8px; white-space: nowrap; }
+.scope-now { color: var(--accent); background: var(--accent-soft); }
+.scope-later { color: #7c3aed; background: rgba(124, 58, 237, 0.1); }
+.scope-reserved { color: var(--muted); background: var(--panel); border: 1px dashed var(--muted); }
+.card.reserved { border-style: dashed; border-color: var(--muted); }
+.card.reserved table, .card.reserved .btn { opacity: 0.6; }
+.dir-scope { margin-top: -4px; }
+.legend { margin: 6px 0 0; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.mcp-mark { font-size: 0.8em; color: var(--muted); border: 1px dashed var(--muted); border-radius: 6px; padding: 0 6px; margin-right: 6px; text-decoration: none; }
+.role-chip { display: inline-block; font-size: 0.84em; border: 1px solid var(--border); border-radius: 999px; padding: 0 8px; margin: 0 4px 2px 0; color: var(--muted); }
+.role-chip.on { border-color: var(--accent); color: var(--accent); }
+.pj .kv { grid-template-columns: 8.5em 1fr; }

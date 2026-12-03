@@ -30,7 +30,7 @@ function directory() {
   const rows = sorted
     .map((p) => `<a class="dir-row ${counts(p).wait ? '' : 'quiet'}"><span class="dir-name">${p.personal ? '<span class="dir-mark">个人</span>' : ''}${esc(p.name)}</span><span class="${p.personal ? 'dir-desc' : 'dir-path mono'}">${esc(p.path)}</span>${badges(counts(p))}</a>`)
     .join('');
-  return `<section class="dir"><div class="dir-head"><h2>项目目录</h2><span class="muted small">${PROJECTS.length}</span></div><div class="dir-scroll">${all}<div class="dir-sep"></div>${rows}</div></section>`;
+  return `<section class="dir"><div class="dir-head"><h2>项目目录</h2><span class="muted small">${PROJECTS.length}</span><span class="spacer"></span><button class="btn small-btn">＋ 添加项目</button></div><div class="dir-scroll">${all}<div class="dir-sep"></div>${rows}</div></section>`;
 }
 
 // 右边：照 C 原稿的待我处理卡片，「全部项目」时每张卡带项目名

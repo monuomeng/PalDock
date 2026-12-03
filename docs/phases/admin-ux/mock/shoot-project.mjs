@@ -17,6 +17,7 @@ const SHOTS = [
   ['项目页v2-e-没有项目', 1440, 'none'],
   ['项目页v2-f-项目很多', 1440, 'many'],
   ['项目页v2-g-1100宽', 1100, 'long'],
+  ['项目页v2-h-点了快捷跳转滚到中段', 1440, 'long&jump=grant'],
 ].map(([name, width, state]) => [name, width, state, 'project.html']).concat([
   ['待我处理v2-a-长内容', 1440, 'long', 'attention.html'],
   ['待我处理v2-b-空', 1440, 'empty', 'attention.html'],
