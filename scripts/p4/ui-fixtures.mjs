@@ -493,7 +493,7 @@ const procs = {
     command: { executable: 'node', args: ['server/index.js'] }, readyCheck: { port: 8080 }, outcome: 'unmet', exitCode: 1, launchedAt: at(16), endedAt: at(15), createdAt: at(17),
     outcomeText: '启动后就退出了，退出码 1。最后几行输出：\nError: listen EADDRINUSE: address already in use :::8080', recentOutput: 'server starting on :8080\nError: listen EADDRINUSE: address already in use :::8080\n    at Server.setupListenHandle [as _listen2] (node:net:1872:16)',
   }),
-  stuck: proc('hp-stuck', 'service', '文档站', 'stopping', { command: { executable: 'python', args: ['-m', 'http.server', '8000'] }, readyCheck: { port: 8000 }, outcome: 'met', stopReason: 'user', endedAt: at(2), outcomeText: '没能确认停掉：进程 4250 补杀后还在', createdAt: at(14), recentOutput: 'Serving HTTP on :: port 8000 (http://[::]:8000/) ...' }),
+  stuck: proc('hp-stuck', 'service', '文档站', 'stopping', { command: { executable: 'python', args: ['-m', 'http.server', '8000'] }, readyCheck: { port: 8000 }, outcome: 'met', stopReason: 'user', endedAt: at(2), outcomeText: '没能确认停掉：又结束了 1 次，python.exe（PID 4250）还在运行', createdAt: at(14), recentOutput: 'Serving HTTP on :: port 8000 (http://[::]:8000/) ...' }),
   job: proc('hp-job', 'job', '回归测试', 'running', { recentOutput: '[1840/3000] 通过 1702，失败 138\n[1841/3000] case-1841 通过\n[1842/3000] case-1842 失败：期望 "已完成"，实际 "进行中"', logBytes: 312 * 1024 * 1024, logWarnedAt: at(3), createdAt: at(12) }),
   late: proc('hp-late', 'job', '性能基准', 'stopped', { maxMinutes: 60, outcome: 'unmet', stopReason: 'timeout', launchedAt: at(75), endedAt: at(15), createdAt: at(11), command: { executable: 'node', args: ['bench/run.mjs'] }, resultCheck: null, outcomeText: '超过最长运行时间 1 小时，PalDock 停掉了它，没有跑完', recentOutput: 'bench: warming up\nbench: round 41/100' }),
 };

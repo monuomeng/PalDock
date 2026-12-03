@@ -250,7 +250,7 @@ describe('叫停后核实整棵进程树（P4-21 补强）：执行器 A → 包
     const run = await until(() => service.store.runs.getRun(runId)!, (r) => r.exitState === 'exited' || r.exitState === 'unverified', '核实结束');
     expect(run.exitState).toBe('unverified');
     expect(run.exitNote).toContain(`（PID ${c.pid}）`);
-    expect(run.exitNote).toMatch(/已补杀 2 轮/);
+    expect(run.exitNote).toMatch(/又结束了 2 次/);
     expect(await reachable(c.port)).toBe(true);
     expect(service.store.tasks.getTask(taskId)!.status).toBe('cancelled');
   }, 120_000);

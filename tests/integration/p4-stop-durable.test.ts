@@ -308,7 +308,7 @@ describe('停止意图持久化（P4-21）', () => {
     expect(hostSays().at(-1)).toMatch(/^「贪吃蛇」停止已请求，不会再续做；有 1 个执行的退出状态待核实/);
     expect(hostSays().some((m) => m.startsWith('已停止'))).toBe(false);
     // 补杀了也还在：列出它，保持待核实
-    expect(s().store.runs.getRun(dev.request.runId)).toMatchObject({ exitState: 'unverified', exitNote: expect.stringMatching(/还在：claude\.exe（PID \d+）；已补杀 2 轮/) });
+    expect(s().store.runs.getRun(dev.request.runId)).toMatchObject({ exitState: 'unverified', exitNote: expect.stringMatching(/又结束了 2 次，claude\.exe（PID \d+）还在运行/) });
     expect(s().store.tasks.getTask(taskId)!.status).toBe('cancelled');
   });
 
@@ -332,7 +332,7 @@ describe('停止意图持久化（P4-21）', () => {
     expect(runtime.runs.length).toBe(before);
     expect(s().store.tasks.listSubtasks(taskId).map((x) => x.status)).toEqual(['cancelled', 'cancelled']);
     expect(s().store.tasks.getTask(taskId)!.status).toBe('cancelled');
-    expect(s().store.runs.getRun(dev.request.runId)).toMatchObject({ status: 'cancelled', exitState: 'unverified', exitNote: expect.stringMatching(/还在：claude\.exe/) });
+    expect(s().store.runs.getRun(dev.request.runId)).toMatchObject({ status: 'cancelled', exitState: 'unverified', exitNote: expect.stringMatching(/claude\.exe（PID \d+）还在运行/) });
     const said = hostSays().at(-1)!;
     expect(said).toMatch(/^PalDock 重启过。「贪吃蛇」重启前已经叫停，没有续做。/);
     expect(said).toContain('退出状态待核实');

@@ -111,6 +111,16 @@ export function gitOpStatusText(op: Pick<GitOpRecord, 'kind' | 'status' | 'resul
   }
 }
 
+/** 外部聊天卡片里「原文」一节（命令原文、检查命令、目录）最多显示多少字，超出截短。 */
+export const REMOTE_RAW_MAX = 600;
+/** 命令被截短时外部渠道上不能批准（AU-14 审，监督线程替 Willem 定）：只能拒绝，要批到电脑上看完整命令。 */
+export const COMMAND_CLIPPED_TEXT = '命令较长，完整内容在电脑上；这里只能拒绝，要批请到电脑上看完整命令。';
+
+/** 命令类审批在外部卡片上会被截短（看不到完整命令和检查命令）：这时外部渠道只能拒绝。 */
+export function commandClippedForRemote(a: ApprovalRecord): boolean {
+  return a.kind === 'command' && (approvalView(a, 'external').raw?.trim().length ?? 0) > REMOTE_RAW_MAX;
+}
+
 /** 给谁看：桌面（全部）、外部聊天卡片、系统通知（锁屏时另由桌面只写一句，不露正文）。 */
 export type ApprovalAudience = 'desktop' | 'external' | 'notification';
 

@@ -360,9 +360,11 @@ const procs = await page.evaluate(async () => {
     cost: card('hp-job').textContent.includes('不在用量页里') && !card('hp-web').textContent.includes('不在用量页里'),
     waiting: card('hp-job').textContent.includes('等长任务结束') && !card('hp-late').textContent.includes('等长任务结束'),
     exitCode: card('hp-api').textContent.includes('退出码 1'),
+    // 没确认停掉的说他看得懂的话，不说「补杀」
+    stuckText: card('hp-stuck').textContent.includes('还在运行') && !document.getElementById('content').textContent.includes('补杀'),
   };
 });
-check('进程卡：成员发言下；能停的才有按钮，停止发 process.stop；长任务写费用和等它结束；退出码', procs.inSpeech && procs.shown.web === '停止' && procs.shown.stuck === '再停一次' && procs.shown.api === null && procs.shown.late === null && procs.stop === 'hp-web' && procs.cost && procs.waiting && procs.exitCode, JSON.stringify(procs));
+check('进程卡：成员发言下；能停的才有按钮，停止发 process.stop；长任务写费用和等它结束；退出码；没停掉的说「还在运行」', procs.inSpeech && procs.shown.web === '停止' && procs.shown.stuck === '再停一次' && procs.shown.api === null && procs.shown.late === null && procs.stop === 'hp-web' && procs.cost && procs.waiting && procs.exitCode && procs.stuckText, JSON.stringify(procs));
 await goShown('#/project?ws=w1');
 const resident = await page.evaluate(() => ({ cards: document.querySelectorAll('#proj-resident .process-card').length, links: document.querySelectorAll('#proj-resident a[href*="task-proc"]').length, reserved: !!document.querySelector('#proj-resident [data-e2e="reserved"]') }));
 check('项目页「常驻进程」列出还在占名额的，带任务链接，不再是预留格子', resident.cards === 3 && resident.links === 3 && !resident.reserved, JSON.stringify(resident));

@@ -13,7 +13,7 @@ import {
   type TaskRecord,
   type WorkspaceRecord,
 } from '@paldock/contracts';
-import { canApproveRemotely, canConfirmPlanRemotely, parseFocusDuration, taskIdPrefix, type P2Limits } from '@paldock/domain';
+import { canApproveRemotely, canConfirmPlanRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, parseFocusDuration, taskIdPrefix, type P2Limits } from '@paldock/domain';
 import type { DeliveryService } from '../delivery.js';
 import type { HostedProcessService } from '../hosted-processes.js';
 import type { CoordinatorService } from '../coordinator.js';
@@ -691,6 +691,7 @@ export class RemoteCommands implements InboundHandler {
     if (approve && (context.approval.sensitive || context.approval.grantOp === 'read_sensitive')) {
       throw new CodedError('bad_request', '这个审批涉及敏感路径，这里只能拒绝；请到电脑上看清楚再批');
     }
+    if (approve && commandClippedForRemote(context.approval)) throw new CodedError('bad_request', COMMAND_CLIPPED_TEXT);
     if (approve && !canApproveRemotely(context.remoteApprovalLevel, context.approval)) {
       const need = context.approval.riskLevel === 'high' ? 'L2' : 'L1 或 L2';
       throw new CodedError('bad_request', `这个项目的远程审批等级是 ${context.remoteApprovalLevel}，这个审批在这里只能拒绝；请到电脑上批，或把远程审批等级调到 ${need}`);

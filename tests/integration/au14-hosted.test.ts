@@ -8,10 +8,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HostedProcessService, IntegrationService, RemoteCommands, type InboundContext, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, RunSupervisor, StopService, TaskGraphScheduler, TaskService, type McpCaller, type ProcessOps } from '@paldock/application';
+import { ChannelNotifier, HostedProcessService, IntegrationService, RemoteCommands, type InboundContext, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, RunSupervisor, StopService, TaskGraphScheduler, TaskService, type McpCaller, type ProcessOps } from '@paldock/application';
 import type { ProcessList } from '@paldock/platform';
-import type { HostedPatch, HostedProcessRecord, HostedStatus, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
-import { canApproveRemotely, P2_DEFAULTS } from '@paldock/domain';
+import type { Card, HostedPatch, HostedProcessRecord, HostedStatus, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
+import { canApproveRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, P2_DEFAULTS } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { reportGoalMet, withoutHandoff } from './fake-handoff.js';
@@ -479,6 +479,51 @@ describe('AU-14 托管常驻进程', { timeout: 60_000 }, () => {
     expect(canApproveRemotely('L1', { ...approval, riskLevel: 'medium', sensitive: 0 })).toBe(true);
   });
 
+  it('命令较长、渠道卡片上会被截短：飞书 / Telegram 只给「拒绝」，写明完整内容在电脑上；点旧的批准按钮也批不了；过期时间写本地时间（AU-14 审）', async () => {
+    await setup();
+    const long = 'x'.repeat(700);
+    onWork = startService({ name: '长命令', command: node('idle.js', long), purpose: '演示' });
+    const { taskId } = await runTask();
+    const asking = await one(taskId, 'asking');
+    const approval = store.runs.getApproval(asking.approvalId!)!;
+    expect(commandClippedForRemote(approval)).toBe(true);
+    const ws = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setRemoteApprovalLevel(ws.id, ws.version, 'L2');
+    const dm = { provider: 'telegram' as const, account: 'bot', tenant: '', chatId: 'c1', threadKey: '', kind: 'dm' as const };
+    const account = store.channels.upsertAccount(dm, 'u1', '我');
+    if (account.status !== 'active') store.channels.setAccountStatus(account.id, account.version, 'active');
+    const conversation = store.channels.upsertConversation(dm, account.id, '我');
+    const sent: Card[] = [];
+    new ChannelNotifier({
+      store,
+      publish: () => {},
+      send: (_c, card) => sent.push(card),
+      presence: () => ({ uiRunning: false, locked: false, idle: false }),
+      attached: () => true,
+      now: () => new Date(Date.now() + 5_000),
+      limits: P2_DEFAULTS,
+    }).escalate();
+    const card = sent.find((c) => c.title === '电脑上有一个审批等你处理')!;
+    expect(card.buttons.map((b) => b.label)).toEqual(['拒绝']);
+    const text = card.lines.join('\n');
+    expect(text).toContain(COMMAND_CLIPPED_TEXT);
+    expect(text).toContain('…');
+    // 过期时间：本地时间，写法和桌面一致；不再写 UTC 或 ISO
+    expect(text).toContain(`过期时间：${new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(approval.expiresAt))}`);
+    expect(text).not.toMatch(/UTC|\d{4}-\d{2}-\d{2}T/);
+
+    // 旧卡片上的「批准本次」按钮（或别处拿到的批准令牌）：拒绝执行，审批还在等
+    const replies: { title: string; lines: string[] }[] = [];
+    const commands = new RemoteCommands({ store, tasks, publish: () => {}, reply: (_c, c) => void replies.push(c as never), now: () => new Date(), limits: P2_DEFAULTS, hosted: () => hosted });
+    const token = store.channels.createAction({ conversationId: conversation.id, kind: 'approve', targetId: approval.id, targetVersion: approval.version, ttlMs: 60_000 }).token;
+    const ctx = { eventId: 'e-approve', account: {}, conversation: { id: conversation.id, kind: 'dm', provider: 'telegram', defaultWorkspaceId: workspaceId } } as unknown as InboundContext;
+    await commands.action(ctx, token);
+    expect(replies.at(-1)).toMatchObject({ title: '没有完成', lines: [COMMAND_CLIPPED_TEXT] });
+    expect(store.runs.getApproval(approval.id)!.status).toBe('pending');
+    // 命令不长的照常能批
+    expect(commandClippedForRemote({ ...approval, detail: 'node idle.js' })).toBe(false);
+  });
+
   it('工作树清理：有托管进程在用的工作目录保留，写明原因', async () => {
     await setup();
     onWork = startService({ name: '演示网页', command: node('idle.js'), purpose: '演示' });
@@ -845,7 +890,7 @@ describe('AU-14 重启后按身份核实（构造的进程表）', { timeout: 60
 
   it('卡在「停止中」（上次没能确认停掉）：核实到都不在了记「已停止」；还在的留着，不补杀', async () => {
     await setup();
-    const patch = { stopReason: 'user', endedAt: '2026-12-03T10:05:00.000Z', outcomeText: '没能确认停掉：还在：node.exe（PID 4200）' };
+    const patch = { stopReason: 'user', endedAt: '2026-12-03T10:05:00.000Z', outcomeText: '没能确认停掉：node.exe（PID 4200）还在运行' };
     const gone = await restart(seeded('stopping', patch), { ok: true, processes: [] });
     expect([gone.status, gone.outcomeText]).toEqual(['stopped', '之后核实已经停掉了']);
     const still = await restart(seeded('stopping', patch), { ok: true, processes: [CHILD] });

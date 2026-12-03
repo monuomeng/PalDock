@@ -16,7 +16,11 @@ import type {
   SessionOverview,
 } from '@paldock/contracts';
 import { noticeRef } from '@paldock/contracts';
-import { approvalView, headline, plainFromMarkdown, taskRef, waitingText } from '@paldock/domain';
+import { approvalView, headline, plainFromMarkdown, REMOTE_RAW_MAX, taskRef, waitingText } from '@paldock/domain';
+
+/** 卡片里的时间：这台电脑的本地时间，写法和桌面一致（桌面 format.ts 的 time，月/日 时:分:秒）。 */
+const localTimeFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+export const localTime = (iso: string): string => localTimeFormat.format(new Date(iso));
 
 /**
  * 发到外部渠道的卡片文案。内容一律当纯文本（适配器不解析标记）；任务目标、执行器回复等都会截断，
@@ -347,7 +351,7 @@ export function noticeCard(notice: NoticeRecord, replyToken?: string): Card {
   return card(question ? `协调助手的问题 · ${ref}` : `协调助手 · ${ref}`, question ? 'warning' : 'info', lines, buttons);
 }
 
-export function approvalCard(c: EscalationCandidate, buttons: { approve: string; deny: string } | undefined, why: string | null): Card {
+export function approvalCard(c: EscalationCandidate, buttons: { approve?: string; deny: string } | undefined, why: string | null): Card {
   const { approval } = c;
   // 三段的精简版（AU-06）：先按渠道裁剪（敏感路径只写「需到桌面确认」），再生成
   const view = approvalView(approval, 'external');
@@ -358,10 +362,10 @@ export function approvalCard(c: EscalationCandidate, buttons: { approve: string;
   if (approval.routedAt) lines.push(`协调助手转给你：${clip(view.askWhy ?? '它没有给出决定', 200)}`);
   else if (view.askWhy) lines.push(`为什么要你决定：${clip(view.askWhy, 200)}`);
   if (view.suggestion) lines.push(`建议：${clip(view.suggestion, 200)}`);
-  if (view.raw) lines.push(clip(view.raw, 600));
-  lines.push(`过期时间：${approval.expiresAt.replace('T', ' ').slice(0, 16)}（UTC）`);
+  if (view.raw) lines.push(clip(view.raw, REMOTE_RAW_MAX));
+  lines.push(`过期时间：${localTime(approval.expiresAt)}`);
   if (why) lines.push(why);
-  const actions = buttons ? [button('批准本次', buttons.approve, 'primary'), button('拒绝', buttons.deny, 'danger')] : [];
+  const actions = buttons ? [...(buttons.approve ? [button('批准本次', buttons.approve, 'primary')] : []), button('拒绝', buttons.deny, 'danger')] : [];
   return card('电脑上有一个审批等你处理', approval.riskLevel === 'high' ? 'danger' : 'warning', lines, actions);
 }
 
@@ -372,7 +376,7 @@ export function approvalGroupCard(cs: readonly EscalationCandidate[]): Card {
     `项目：${first.workspaceName}`,
     `任务：#${taskRef(first.taskId)} ${clip(first.taskTitle, 60)}`,
     ...cs.map((c, i) => `${i + 1}. ${RISK_LABEL[c.approval.riskLevel]}：${clip(approvalView(c.approval, 'external').change, 160)}`),
-    `共 ${cs.length} 项，请到电脑上一起或逐项处理（各项独立过期，最早 ${cs.map((c) => c.approval.expiresAt).sort()[0]!.replace('T', ' ').slice(0, 16)} UTC）。`,
+    `共 ${cs.length} 项，请到电脑上一起或逐项处理（各项独立过期，最早 ${localTime(cs.map((c) => c.approval.expiresAt).sort()[0]!)}）。`,
   ];
   return card(`电脑上有 ${cs.length} 个审批等你处理`, cs.some((c) => c.approval.riskLevel === 'high') ? 'danger' : 'warning', lines, []);
 }

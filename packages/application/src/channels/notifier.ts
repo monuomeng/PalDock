@@ -13,7 +13,7 @@ import type {
   SubtaskStatus,
   TaskRecord,
 } from '@paldock/contracts';
-import { addsText, runtimeLabel, canApproveRemotely, canConfirmPlanRemotely, preflightLines, shouldEscalateApproval, subtaskMachine, type DesktopPresence, type P2Limits } from '@paldock/domain';
+import { addsText, runtimeLabel, canApproveRemotely, canConfirmPlanRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, preflightLines, shouldEscalateApproval, subtaskMachine, type DesktopPresence, type P2Limits } from '@paldock/domain';
 import { approvalCard, approvalDecidedCard, approvalGroupCard, approvalGroupDecidedCard, coordinatorReplyCard, hostReplyCard, noticeCard, planCard, planDecidedCard, planPreflightCard, SHARED_OVERRIDE, taskProgressCard, type PlanCardNode } from './cards.js';
 import { P1_DEFAULTS } from '@paldock/domain';
 import type { ApprovalConversation } from '../approval-conversation.js';
@@ -378,18 +378,22 @@ export class ChannelNotifier {
     const { approval } = c;
     const remote = canApproveRemotely(c.remoteApprovalLevel, approval);
     const ttlMs = Math.max(0, Date.parse(approval.expiresAt) - nowMs);
+    // 命令被截短（看不到完整命令）：只给「拒绝」，写明完整内容在电脑上（AU-14 审）
+    const clipped = remote && commandClippedForRemote(approval);
     // 拒绝总是允许；不能远程批准时只发提醒，不放按钮（避免只有「拒绝」一个按钮引起误会）
     const buttons = remote
       ? {
-          approve: this.action(conversation, 'approve', approval.id, approval.version, ttlMs),
+          ...(clipped ? {} : { approve: this.action(conversation, 'approve', approval.id, approval.version, ttlMs) }),
           deny: this.action(conversation, 'deny', approval.id, approval.version, ttlMs),
         }
       : undefined;
-    const why = remote
-      ? null
-      : approval.sensitive || approval.grantOp === 'read_sensitive'
-        ? '涉及敏感路径（凭据、密钥之类），这里看不到对象，只能拒绝；请到电脑上看清楚再批。'
-        : `这个项目的远程审批等级是 ${c.remoteApprovalLevel}，${approval.riskLevel === 'high' ? '高风险（含权限扩展、敏感路径的读取）' : '这类'}审批在这里只能拒绝；请到电脑上批，或把项目的远程审批等级调到 ${approval.riskLevel === 'high' ? 'L2' : 'L1 或 L2'}。`;
+    const why = clipped
+      ? COMMAND_CLIPPED_TEXT
+      : remote
+        ? null
+        : approval.sensitive || approval.grantOp === 'read_sensitive'
+          ? '涉及敏感路径（凭据、密钥之类），这里看不到对象，只能拒绝；请到电脑上看清楚再批。'
+          : `这个项目的远程审批等级是 ${c.remoteApprovalLevel}，${approval.riskLevel === 'high' ? '高风险（含权限扩展、敏感路径的读取）' : '这类'}审批在这里只能拒绝；请到电脑上批，或把项目的远程审批等级调到 ${approval.riskLevel === 'high' ? 'L2' : 'L1 或 L2'}。`;
     this.deps.send(conversation, approvalCard(c, buttons, why), approvalSubject(approval.id));
   }
 

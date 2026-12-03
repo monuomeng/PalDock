@@ -12,7 +12,7 @@ import {
   type QuestionRecord,
   type StorePort,
 } from '@paldock/contracts';
-import { canApproveRemotely, isPlainConfirmation, notAConsent, P1_DEFAULTS } from '@paldock/domain';
+import { canApproveRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, isPlainConfirmation, notAConsent, P1_DEFAULTS } from '@paldock/domain';
 import type { GitOpsService } from './git-ops.js';
 import { nodeTitle } from './task-graph-scheduler.js';
 import { errorText } from './util.js';
@@ -506,7 +506,9 @@ export class ApprovalConversation {
     if (via === 'desktop') return undefined;
     if (item.sensitive) return '这项需要到电脑上确认';
     const level = this.store.tasks.getWorkspace(workspaceId)?.remoteApprovalLevel ?? 'L0';
-    const riskLevel = item.kind === 'gitop' ? (item.highImpact ? 'high' : 'medium') : (this.store.runs.getApproval(item.ref)?.riskLevel ?? 'high');
+    const approval = item.kind === 'approval' ? this.store.runs.getApproval(item.ref) : undefined;
+    if (approval && commandClippedForRemote(approval)) return COMMAND_CLIPPED_TEXT;
+    const riskLevel = item.kind === 'gitop' ? (item.highImpact ? 'high' : 'medium') : (approval?.riskLevel ?? 'high');
     if (canApproveRemotely(level, { riskLevel, kind: 'command' })) return undefined;
     return `这个项目的远程审批等级是 ${level}，这项在这里只能拒绝；请到电脑上批，或把远程审批等级调到 ${riskLevel === 'high' ? 'L2' : 'L1 或 L2'}`;
   }

@@ -118,9 +118,11 @@ export function verdictOf(tree: RunExitTree, alive: readonly { pid: number; name
   const gaps = [...new Map(tree.gaps.map((g) => [g.detail, g])).values()];
   if (alive !== null && alive.length === 0 && gaps.length === 0) return { state: 'exited', note: undefined, tracked };
   const parts: string[] = [];
-  if (alive === null) parts.push('最后一次没能列出进程');
-  else if (alive.length > 0) parts.push(`还在：${describe(alive)}`);
+  // 说他看得懂的话（AU-14 审）：「又结束了 2 次，python.exe（PID 4250）还在运行」，不说「补杀」
+  const again = rounds > 0 ? `又结束了 ${rounds} 次` : '';
+  if (alive === null) parts.push([again, '最后一次没能列出进程'].filter(Boolean).join('，'));
+  else if (alive.length > 0) parts.push([again, `${describe(alive)}还在运行`].filter(Boolean).join('，'));
+  else if (again) parts.push(again);
   if (gaps.length > 0) parts.push(`采集不完整：${gaps.map((g) => g.detail).join('；')}`);
-  if (rounds > 0) parts.push(`已补杀 ${rounds} 轮`);
   return { state: 'unverified', note: parts.join('；'), tracked };
 }
