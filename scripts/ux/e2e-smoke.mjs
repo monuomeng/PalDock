@@ -44,6 +44,20 @@ const currentTaskId = `decodeURIComponent(location.hash.split('/')[2]?.split('?'
 const createTask = (goal, key) => page.evaluate(`${request('task.create', { rootPath: repo, goal, idempotencyKey: key })}.then((r) => r.ok ? r.value.task.id : 'error: ' + r.message)`);
 const value = (name, args) => page.evaluate(`${request(name, args)}.then((r) => r.ok ? r.value : { error: r.message })`);
 
+/**
+ * 切到某个地址，等到页面真的换成它：切页取数据期间旧页面还留着、上面的按钮也还能点，切完直接找元素可能找到（点到）旧页面上的。
+ * 主窗口画好新页面后在 #content 上记下这次的地址（data-shown）。
+ */
+async function open(hash) {
+  await page.evaluate(goto(hash));
+  return waitFor(page.evaluate, `${q('#content')}.dataset.shown === location.hash`);
+}
+/** 去任务页并等到真的是这个任务（地址、发言流都是它的），再找页面上的元素。 */
+async function openTask(taskId) {
+  await open(`#/task/${taskId}`);
+  return waitFor(page.evaluate, `${currentTaskId} === ${JSON.stringify(taskId)} && !!${q(`.tg-stream[data-task="${taskId}"]`)}`);
+}
+
 /** 打开右栏「执行记录 N 次」的宽面板（各次执行的输出、改动、检查）：等按钮出现再点，等面板里有执行记录。 */
 async function openRuns(taskId) {
   // 先等这个任务的页面换上来，免得点到上一个任务页上的按钮
@@ -54,7 +68,7 @@ async function openRuns(taskId) {
 
 /** 新建任务表单：项目路径由脚本填（真实使用时由系统对话框选择）。 */
 async function createViaForm(goal) {
-  await page.evaluate(goto('#/new'));
+  await open('#/new');
   await waitFor(page.evaluate, `!!${q('form.new-task')}`);
   return page.evaluate(`(() => {
     const form = ${q('form.new-task')};
@@ -128,7 +142,7 @@ try {
   const a = await createTask('[mock:command] 审批 A', 'e2e-a-0001');
   const b = await createTask('[mock:command] 审批 B', 'e2e-b-0001');
   const c = await createTask('普通任务 C', 'e2e-c-0001');
-  await page.evaluate(goto('#/attention'));
+  await open('#/attention');
   const kinds = await waitFor(
     page.evaluate,
     `(() => { const k = [...document.querySelectorAll('[data-e2e="attention-item"]')].map((e) => e.dataset.kind).sort().join(','); return k === 'approval,approval,review' ? k : false; })()`,
@@ -136,22 +150,22 @@ try {
   await check('「待我处理」列出两个审批和一个待命中', kinds, kinds ?? (await page.evaluate(`[...document.querySelectorAll('[data-e2e="attention-item"]')].map((e) => e.dataset.kind).join(',')`)));
   await screenshot('attention');
   await page.evaluate(`[...document.querySelectorAll('[data-e2e="attention-item"][data-kind="approval"] .attention-item')].find((x) => x.textContent.includes('审批 A'))?.click()`);
-  await check('点开审批直达 A 的详情', await waitFor(page.evaluate, `${currentTaskId} === ${JSON.stringify(a)} && !!${q('[data-e2e="approval"][data-status="pending"]')}`));
+  await check('点开审批直达 A 的详情', await waitFor(page.evaluate, `${currentTaskId} === ${JSON.stringify(a)} && ${q('#content')}.dataset.shown === location.hash && !!${q('[data-e2e="approval"][data-status="pending"]')}`));
   await screenshot('approval');
-  await page.evaluate(goto('#/attention'));
+  await open('#/attention');
   await check('点开后只记已读，待办仍在', await waitFor(page.evaluate, `!!${q('[data-e2e="attention-item"][data-kind="approval"][data-read="true"]')}`));
 
   await page.send('Page.reload', { ignoreCache: true });
   await sleep(1500);
   await reconnect();
-  await page.evaluate(goto('#/attention'));
+  await open('#/attention');
   await check('窗口重载后审批仍在', await waitFor(page.evaluate, `document.querySelectorAll('[data-e2e="attention-item"][data-kind="approval"]').length === 2`));
 
-  await page.evaluate(goto(`#/task/${a}`));
+  await openTask(a);
   await waitFor(page.evaluate, `!!${q('[data-e2e="approval"][data-status="pending"]')}`);
   await page.evaluate(click('[data-e2e="approval"][data-status="pending"] [data-action="deny"]'));
   await check('拒绝 A 后 A 进入待命中', await waitFor(page.evaluate, `${taskStatus} === '待命中' && !!${q('[data-e2e="approval"][data-status="denied"]')}`), await page.evaluate(taskStatus));
-  await page.evaluate(goto(`#/task/${b}`));
+  await openTask(b);
   await waitFor(page.evaluate, `!!${q('[data-e2e="approval"][data-status="pending"]')}`);
   await page.evaluate(click('[data-e2e="approval"][data-status="pending"] [data-action="allow-once"]'));
   await check(
@@ -159,11 +173,11 @@ try {
     await waitFor(page.evaluate, `${taskStatus} === '待命中' && !!${q('[data-e2e="approval"][data-status="approved"]')}`),
     await page.evaluate(taskStatus),
   );
-  await page.evaluate(goto('#/attention'));
+  await open('#/attention');
   await check('处理完的审批从「待我处理」移除', await waitFor(page.evaluate, `!${q('[data-e2e="attention-item"][data-kind="approval"]')}`));
 
   // ---- 继续 C：旧证据保留，新一轮成为当前这一轮 ----
-  await page.evaluate(goto(`#/task/${c}`));
+  await openTask(c);
   await waitFor(page.evaluate, `!!${q('#review-note')}`);
   await page.evaluate(`(${q('#review-note')}.value = '补测试', true)`);
   await page.evaluate(click('[data-action="continue"]'));
@@ -172,7 +186,7 @@ try {
 
   // ---- 服务被结束：进行中的执行被中断，自动重启后显示阻塞原因，可以恢复 ----
   const crash = await createTask('[mock:slow] 崩溃中的任务', 'e2e-crash-1');
-  await page.evaluate(goto(`#/task/${crash}`));
+  await openTask(crash);
   await openRuns(crash);
   await waitFor(page.evaluate, `!!${q('[data-e2e="run"][data-status="running"]')}`);
   await page.evaluate(`window.paldock.debugCrashService()`);
@@ -197,14 +211,14 @@ try {
   writeFileSync(join(repo, 'tools', 'tree.cjs'), "console.log('tree');\n");
   const sessionId = (await value('chat.sessions', { workspaceId: ws.id }))[0]?.sessionId;
   await value('chat.send', { sessionId, text: '[mock:propose-plan] 用 tools/tree.cjs 生成项目目录树', idempotencyKey: 'e2e-plan-0001' });
-  await page.evaluate(goto(`#/chat?session=${encodeURIComponent(sessionId)}`));
+  await open(`#/chat?session=${encodeURIComponent(sessionId)}`);
   const preflight = await waitFor(page.evaluate, `${text('[data-e2e="preflight"]')} || false`, 30_000);
   await check('开工预检卡片出现，列出没提交的 tools/tree.cjs', preflight && preflight.includes('tools/tree.cjs'), preflight);
   await screenshot('preflight');
   await page.evaluate(click('[data-e2e="preflight"] [data-action="preflight-ignore"]'));
   await check('选「照常开工」后预检卡片消失', await waitFor(page.evaluate, `!${q('[data-e2e="preflight"]')}`));
   const planTask = (await value('task.list', {})).find((t) => t.task.title === '生成目录树')?.task.id;
-  await page.evaluate(goto(`#/task/${planTask}`));
+  await openTask(planTask);
   // 对话页的计划卡片里也有同样标记的节点：先等任务详情真的换上来（有任务状态），否则可能在对话页上就对上了
   await check(
     '没达成的节点显示「未达成，等你决定」',
@@ -214,7 +228,7 @@ try {
   const status = await page.evaluate(taskStatus);
   await check('任务状态写着等你决定', status.includes('等你决定：1 个未达成'), status);
   await screenshot('unmet');
-  await page.evaluate(goto('#/tasks'));
+  await open('#/tasks');
   await check(
     '任务列表里这一行也写着等你决定',
     await waitFor(page.evaluate, `${text(`[data-e2e="task-row"][data-task-id="${planTask}"] [data-e2e="task-row-status"]`)}.includes('等你决定：1 个未达成')`),
@@ -244,7 +258,7 @@ try {
 
   app = launch();
   await check('重新打开后连上本地服务', await reconnect());
-  await page.evaluate(goto('#/tasks'));
+  await open('#/tasks');
   await check('重新打开后任务列表仍在', await waitFor(page.evaluate, `document.querySelectorAll('[data-e2e="task-row"]').length === ${before}`), `应有 ${before} 个`);
   await screenshot('tasks');
   await closeMainWindow();

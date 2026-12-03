@@ -24,6 +24,11 @@ const check = (name, pass, detail = '') => {
   console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
 };
 const go = (hash) => page.evaluate((h) => (location.hash = h), hash);
+/** 切页并等到页面真的换成这个地址（#content 的 data-shown）：前后两页有同样的元素时，直接等元素会等到还留着的旧页面。 */
+const goShown = async (hash) => {
+  await go(hash);
+  await page.waitForFunction(() => document.getElementById('content')?.dataset.shown === location.hash, null, { timeout: 5000 });
+};
 const skeletonShown = () => page.waitForSelector('#content .skeleton', { timeout: 2000 }).then(() => true, () => false);
 
 await page.goto(`${server.url}#/chat?session=s1`);
@@ -111,7 +116,7 @@ await page.evaluate(() => localStorage.removeItem('preview.delay'));
 
 // 审批结果回来（AU-06 approval.outcome，聚合是审批本身）：主对话的计划卡片和任务详情都跟着重画，写出结果
 const outcomeRedrawn = async (hash, fixture) => {
-  await go(hash);
+  await goShown(hash);
   // 任务页上审批卡在发言流里（id approval-…），主对话的计划卡片里是 plan-approval-…
   await page.waitForSelector('#content :is([id^="plan-approval-appr_snake2"], #approval-appr_snake2)', { state: 'attached', timeout: 5000 });
   await page.evaluate((key) => {
@@ -179,7 +184,7 @@ const chrome = await page.evaluate(() => {
 });
 // 预览数据里有一条「执行器断线」：顶上只出这一条细横幅，「已连接」不占地方，连接状态看栏底小圆点
 check('没有页头：连上了只在栏底亮绿点；执行器断线时顶上才出一条细横幅', chrome.warn && chrome.barHeight > 0 && chrome.barHeight <= 30 && chrome.connText === 'none' && chrome.dot.includes('ok'), JSON.stringify(chrome));
-await go('#/task/task1');
+await goShown('#/task/task1');
 await page.waitForSelector('[data-e2e="list-collapse"]');
 const mainWidth = () => page.$eval('.split-main', (el) => Math.round(el.getBoundingClientRect().width));
 const wide = await mainWidth();
@@ -342,7 +347,7 @@ const oldNote = await page.evaluate(async () => {
 check('老任务说明开工后的话没记到任务上，排在原话之后，带去对话的链接', oldNote.afterOrigin && oldNote.link, JSON.stringify(oldNote));
 
 // ---- 任务群右栏（AU-02 c 段，v2.1 稿）：成员、计划摘要、运行记录（关键节点）----
-await go('#/task/task-au00?r=side');
+await goShown('#/task/task-au00?r=side');
 await page.waitForSelector('.tg-side .tl');
 await page.waitForTimeout(300);
 const side = await page.evaluate(() => {
@@ -398,11 +403,11 @@ const closed = await page.waitForSelector('.tg-panel', { state: 'detached', time
 check('点计划：宽面板盖住中间栏，每一步的状态和原因占整行，等哪一步写「要等第 N 步」、没有就不写；关掉回到任务群', panel.covers && panel.statusWidth > panel.rowWidth * 0.8 && panel.profileGone && closed && panel.deps.join('/') === '///要等第 3 步', JSON.stringify(panel));
 
 // 带审批定位的链接（桌宠、待我处理）：只定位到审批卡，不打开执行记录盖住它；执行记录开着时点计划，换成计划面板
-await go('#/task/task-au00?run=r-au00-4&approval=appr_keep');
+await goShown('#/task/task-au00?run=r-au00-4&approval=appr_keep');
 await page.waitForSelector('#approval-appr_keep');
 await page.waitForTimeout(300);
 const located = await page.evaluate(() => !document.querySelector('.tg-panel'));
-await go('#/task/task-au00?run=r-au00-4');
+await goShown('#/task/task-au00?run=r-au00-4');
 await page.waitForSelector('.tg-panel [data-e2e="run"]');
 await page.click('.tg-side [data-action="open-plan"]');
 const swapped = await page.waitForSelector('.tg-panel .plan-nodes', { timeout: 3000 }).then(() => true, () => false);
@@ -410,7 +415,7 @@ check('审批链接不被执行记录盖住；执行记录开着时点计划换�
 await page.click('.tg-panel [data-action="close-panel"]');
 
 // 单个任务：右栏「执行记录 N 次」打开宽面板，里面是各次执行的完整记录
-await go('#/task/task3');
+await goShown('#/task/task3');
 await page.waitForSelector('.tg-side');
 const single = await page.evaluate(() => ({ link: !!document.querySelector('.tg-side [data-action="open-runs"]'), plan: !!document.querySelector('.tg-side .r-plan') }));
 if (single.link) await page.click('.tg-side [data-action="open-runs"]');
@@ -451,7 +456,7 @@ const folded = await page.evaluate(() => ({
   first: document.querySelector('.chat-sessions .mini-task')?.classList.contains('waiting'),
   count: document.querySelector('.chat-sessions .mini-count')?.textContent,
 }));
-await go('#/chat?session=s1&r=au17b');
+await goShown('#/chat?session=s1&r=au17b');
 await page.waitForSelector('[data-e2e="chat-expand"]');
 const kept = await page.evaluate(() => !!document.querySelector('[data-e2e="chat-side-expand"]'));
 check('对话列表和右栏都能收起，中间变宽；收起的列表等你的在前；重开还收着', /^56px .* 56px$/.test(folded.cols) && folded.first && folded.count === '6' && kept, JSON.stringify({ ...folded, kept }));
@@ -518,7 +523,7 @@ const lightPlan = async (patch) => {
     });
     f['chat.get'] = c;
   }, patch);
-  await go(`#/chat?session=s1&r=light${Object.keys(patch).join('')}${Math.random()}`);
+  await goShown(`#/chat?session=s1&r=light${Object.keys(patch).join('')}${Math.random()}`);
   await page.waitForSelector('[data-e2e="plan-light"]');
   return page.evaluate(() => {
     const card = document.querySelector('[data-e2e="plan-light"]');
@@ -643,7 +648,7 @@ check('选中一个项目只剩它的卡片、卡片上不再写项目名；地�
 const emptyProject = await page.evaluate(() => document.querySelector('.att-empty')?.textContent ?? '');
 check('没事的项目：右边写清楚这里会出现什么', emptyProject.includes('没有要你处理的事') && emptyProject.includes('等你确认的计划'), emptyProject);
 // 等你确认的计划：一张卡，写第几版、几步、哪个对话提的；这里不确认，按钮去对话
-await go('#/attention?r=plan');
+await goShown('#/attention?r=plan');
 await page.waitForSelector('[data-e2e="attention-item"][data-kind="plan"]');
 const planCard = await page.evaluate(() => {
   const li = document.querySelector('[data-e2e="attention-item"][data-kind="plan"]');
@@ -688,7 +693,7 @@ await page.evaluate(() => {
 
 // 1100 宽：中间至少 400，发言流不横向滚动
 await page.setViewportSize({ width: 1100, height: 800 });
-await go('#/task/task-au00?r=narrow');
+await goShown('#/task/task-au00?r=narrow');
 await page.waitForTimeout(600);
 const narrow = await page.evaluate(() => {
   const s = document.querySelector('.tg-stream');

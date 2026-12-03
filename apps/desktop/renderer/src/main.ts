@@ -204,6 +204,8 @@ async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Pr
       if (anchor) restoreAnchor(main, anchor);
       displaced = undefined;
       renderedHash = location.hash;
+      // 页面真的换成了这个地址（不是切页取数据期间还留着的旧页面）：测试脚本按它等
+      main.dataset.shown = renderedHash;
     }
     if (seq === renderSeq && route.view === 'task' && route.approvalId) locateOnce(route.approvalId);
     if (perfOn) {
