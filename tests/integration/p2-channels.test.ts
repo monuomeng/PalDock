@@ -345,6 +345,9 @@ describe('外部建任务与结果回发', () => {
     adapter.say('wang', '/use 1');
     const moved = await cardTitled('默认项目：repo', used);
     expect(moved.lines.join('\n')).toMatch(/之后的话进「repo」的对话「.+」/);
+    // 和 /switch 一样记审计
+    const db = (service as unknown as { store: Store }).store.db;
+    expect(db.all<{ result: string }>(`SELECT result FROM audit_log WHERE action = 'channel.switch'`).map((r) => r.result)).toEqual(['ok:use:dm']);
     const next = adapter.cards().length;
     adapter.say('wang', '看看 README');
     expect((await cardTitled(/^已收到，/, next)).lines.at(-1)).toBe('项目：repo。直接建任务请发 /new 内容');

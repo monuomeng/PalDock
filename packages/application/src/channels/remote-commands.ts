@@ -459,9 +459,14 @@ export class RemoteCommands implements InboundHandler {
     const coordinator = this.deps.coordinator;
     const bound = change.record.mainSessionId ? this.deps.store.coordinator.getMainSession(change.record.mainSessionId) : undefined;
     if (!group && coordinator && bound && bound.workspaceId !== chosen.id) {
+      const { store } = this.deps;
       const sessionId = coordinator.attachExternal(change.record, chosen.id);
-      const title = this.deps.store.coordinator.getMainSession(sessionId)?.title ?? '';
-      return this.say(ctx, notice(`默认项目：${chosen.name}`, `之后的话进「${chosen.name}」的对话「${title}」；直接发一句话即可在这个项目里新建任务。`));
+      // 和 /switch 一样：记审计；原来的对话里还有问题在等你回答时提一句
+      store.audit.append(`channel:${ctx.account.id}`, 'channel.switch', sessionId, `ok:use:${conversation.kind}`);
+      const title = store.coordinator.getMainSession(sessionId)?.title ?? '';
+      const lines = [`之后的话进「${chosen.name}」的对话「${title}」；直接发一句话即可在这个项目里新建任务。`];
+      if (store.questions.openOf(bound.sessionId)) lines.push(`原来的对话「${bound.title}」里还有一个问题在等你回答，要回答请先 /switch 回去，或到电脑上处理。`);
+      return this.say(ctx, notice(`默认项目：${chosen.name}`, ...lines));
     }
     return this.say(ctx, notice(`默认项目：${chosen.name}`, '直接发一句话即可在这个项目里新建任务。'));
   }
