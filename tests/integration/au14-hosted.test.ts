@@ -14,10 +14,12 @@ import type { HostedPatch, HostedProcessRecord, HostedStatus, PersistentEvent, R
 import { canApproveRemotely } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
-import { reportGoalMet } from './fake-handoff.js';
+import { reportGoalMet, withoutHandoff } from './fake-handoff.js';
 
 /** 干活那一轮里助手做的事（拿到自己的 MCP 身份）；返回后这一轮按「达成」交接并结束。 */
-let onWork: (caller: McpCaller, request: RunStartRequest) => void = () => {};
+/** 这一轮向宿主要一次权限（读文件之类），等到宿主的答复。 */
+type Ask = (what: { kind: 'permissions' | 'command'; summary: string; readPaths?: string[]; command?: string }) => Promise<string>;
+let onWork: (caller: McpCaller, request: RunStartRequest, ask: Ask) => void | Promise<void> = () => {};
 const results: unknown[] = [];
 /** 审阅那一轮等它放行才交结论（让任务在测试里先不结束）。 */
 let reviewHold: Promise<void> = Promise.resolve();
@@ -34,6 +36,13 @@ class FakeRuntime implements RuntimeAdapter {
 
   async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
     const review = /请审阅子任务/.test(request.prompt);
+    const decisions = new Map<string, (decision: string) => void>();
+    const ask: Ask = (what) =>
+      new Promise((resolve) => {
+        const id = `perm_${decisions.size}`;
+        decisions.set(id, resolve);
+        onEvent({ type: 'approval_request', request: { ...what, nativeRequestId: id } });
+      });
     setImmediate(async () => {
       onEvent({ type: 'thread', threadId: `thr_${request.runId}` });
       onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
@@ -46,7 +55,7 @@ class FakeRuntime implements RuntimeAdapter {
         prompts.push(request.prompt);
         resumed.push(request.resumeThreadId);
         try {
-          onWork(gateway.authenticate(token)!, request);
+          await onWork(gateway.authenticate(token)!, request, ask);
         } catch (error) {
           errors.push((error as Error).message);
         }
@@ -54,7 +63,7 @@ class FakeRuntime implements RuntimeAdapter {
       }
       onEvent({ type: 'completed', finalMessage: '完成' });
     });
-    return { cancel: async () => {}, respondApproval: () => {}, dispose: async () => {} };
+    return { cancel: async () => {}, respondApproval: (id: string, decision: string) => decisions.get(id)?.(decision), dispose: async () => {} };
   }
 
   async checkTurn() {
@@ -564,6 +573,49 @@ describe('AU-14 长任务', { timeout: 60_000 }, () => {
     await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
     expect(store.processes.get(running.id)!.wokeAt).not.toBeNull();
     expect(prompts).toHaveLength(2);
+  });
+
+  it('发起的那一轮没交接就结束：一样转去等长任务，不当成「没交接」交给你；结束后照常叫醒', async () => {
+    await setup();
+    const start = startJobOnce({ name: '回归测试', command: node('job.js', '0', '300'), purpose: '跑一遍样例', maxMinutes: 30 });
+    onWork = (caller, request) => {
+      if (prompts.length === 1) withoutHandoff(request.runId);
+      start(caller);
+    };
+    const { taskId, subtask } = await runTask('跑回归测试并汇报通过率');
+    await until(subtask, (s) => s.status === 'waiting_dependency', '等长任务');
+    expect([subtask().gateStage, subtask().statusReason]).toEqual([null, '等长任务结束：「回归测试」']);
+    approve(await one(taskId, 'asking'));
+    await one(taskId, 'exited');
+    await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
+    expect(prompts).toHaveLength(2);
+  });
+
+  it('叫醒那一轮：提示里直接带输出末尾；读这个长任务的日志文件由宿主放行，同目录别的文件、整个日志目录照常算敏感', async () => {
+    await setup();
+    const answers: string[] = [];
+    const start = startJobOnce({ name: '回归测试', command: node('job.js', '0', '300'), purpose: '跑一遍样例', maxMinutes: 30 });
+    onWork = async (caller, _request, ask) => {
+      start(caller);
+      if (prompts.length !== 2) return;
+      const log = store.processes.ofSubtask(store.runs.getRun(caller.runId)!.subtaskId)[0]!.logPath!;
+      const dir = join(log, '..');
+      answers.push(await ask({ kind: 'permissions', summary: `读取（Read）：${log}`, readPaths: [log] }));
+      answers.push(await ask({ kind: 'command', summary: 'tail', command: `tail -n 50 "${log}"` }));
+      void ask({ kind: 'permissions', summary: `读取（Read）：${dir}`, readPaths: [dir] }).then((a) => answers.push(a));
+      void ask({ kind: 'permissions', summary: '读取（Read）：别的日志', readPaths: [join(dir, 'other.log')] }).then((a) => answers.push(a));
+    };
+    const { taskId } = await runTask('跑回归测试并汇报通过率');
+    approve(await one(taskId, 'asking'));
+    await one(taskId, 'exited');
+    await until(() => prompts.length, (n) => n === 2, '叫醒成员');
+    expect(prompts[1]).toContain('输出末尾：\n    通过 9/10');
+    await until(() => answers.length, (n) => n === 2, '两次读日志');
+    expect(answers).toEqual(['allow_once', 'allow_once']);
+    const asked = await until(() => store.db.all<{ sensitive: number }>(`SELECT sensitive FROM approvals WHERE summary LIKE '读取%'`), (rows) => rows.length === 2, '目录和别的文件要问你');
+    expect(asked.map((r) => r.sensitive)).toEqual([1, 1]);
+    expect(store.db.all<{ result: string }>(`SELECT result FROM audit_log WHERE result = 'allow:read_job_log'`)).toHaveLength(2);
+    await tasks.cancelTask(taskId, 'desktop');
   });
 
   it('退出码不是 0：叫醒成员后按宿主的结论算未达成（成员自报达成也不算）', async () => {

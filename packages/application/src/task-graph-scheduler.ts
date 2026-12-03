@@ -1,10 +1,14 @@
 import type { HostedProcessRecord, PersistentEvent, PlanNodeRecord, StorePort, SubtaskRecord } from '@paldock/contracts';
 import { graphStep, taskMachine } from '@paldock/domain';
+import { tailLog } from '@paldock/platform';
 import { jobWakePrompt, planNodePrompt, type UpstreamHandoff } from './prompts.js';
 import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
 import { settleTask } from './transitions.js';
 import { MicroBatch } from './util.js';
+
+/** 叫醒时提示里带的长任务输出末尾行数。 */
+const WAKE_TAIL_LINES = 30;
 
 export interface SchedulerDeps {
   store: StorePort;
@@ -127,6 +131,8 @@ export class TaskGraphScheduler {
         done: j.outcome === 'met',
         outcome: j.outcomeText ?? '',
         logPath: j.logPath,
+        // 没达成的结论里已经带了最后几行；完成的把输出末尾直接放进提示，多数情况不用再去读日志
+        ...(j.outcome === 'met' && j.logPath ? { tail: tailLog(j.logPath, WAKE_TAIL_LINES) } : {}),
         resultFile: j.resultCheck && 'file' in j.resultCheck ? j.resultCheck.file : null,
       })),
     );

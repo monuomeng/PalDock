@@ -315,7 +315,6 @@ describe('协调助手主会话', () => {
     expect(woke.request.prompt).toContain('任务事件（不是用户的消息）');
     expect(woke.request.prompt).toMatch(/计划第 1 版被用户退回，意见：先别做/);
     expect(store.launches.get(woke.request.runId)!.segments.find((x) => x.kind === 'wake')!.body).toMatch(/^任务事件：.*计划第 1 版被用户退回，意见：先别做/);
-    const startedAt = Date.now();
     woke.reply('我改一下计划');
     await waitIdle();
 
@@ -332,7 +331,9 @@ describe('协调助手主会话', () => {
     // 这里不等「空闲」：你的消息处理完时间隔可能已经过了（Windows 上起 git 慢），任务事件唤醒紧接着就开始，中间没有空闲的一刻
     const third = await nthRun(4);
     expect(wakes().find((w) => w.trigger === 'user_message' && w.runId === answered.request.runId)).toMatchObject({ status: 'done' });
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1950);
+    // 量产品保证的东西：间隔从上一次任务事件唤醒记下的开始时间起算，两次唤醒记录的开始时间之差不小于配置（不拿测试自己的墙上时间加余量）
+    const startOf = (runId: string) => Date.parse(wakes().find((w) => w.runId === runId)!.startedAt!);
+    expect(startOf(third.request.runId) - startOf(woke.request.runId)).toBeGreaterThanOrEqual(2000);
     expect(third.request.prompt).toContain('计划第 2 版被用户退回');
     third.reply('好');
     await waitIdle();

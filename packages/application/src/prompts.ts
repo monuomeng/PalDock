@@ -393,10 +393,11 @@ export function hostedReviewBlock(items: readonly { name: string; command: strin
 }
 
 /** 长任务结束后叫醒发起的成员（AU-14）：交给它退出码、输出末尾和结果文件位置，由它读结果、按原来的目标交接。 */
-export function jobWakePrompt(goal: string, jobs: readonly { name: string; command: string; done: boolean; outcome: string; logPath: string | null; resultFile: string | null }[]): string {
+export function jobWakePrompt(goal: string, jobs: readonly { name: string; command: string; done: boolean; outcome: string; logPath: string | null; resultFile: string | null; tail?: string }[]): string {
   const items = jobs.map((j) =>
     [
       `- 「${j.name}」（${j.command}）：${j.done ? '完成' : '没完成'}。${j.outcome}`,
+      j.tail ? `  输出末尾：\n${j.tail.replace(/^/gm, '    ')}` : '',
       j.logPath ? `  完整输出在 ${j.logPath}` : '',
       j.resultFile ? `  结果文件：${j.resultFile}` : '',
     ]

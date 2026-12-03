@@ -1305,6 +1305,11 @@ export class RunSupervisor {
       }
       // 读 git 凭据（.git/config、.git-credentials，2026-11-30 Willem 定）：远端地址可能带令牌，一律问你，不当成盘点或项目内命令放行
       if (request.kind === 'command' && SENSITIVE_GIT.test(request.command ?? '')) return this.askApproval(live, request, 'sensitive');
+      // 叫醒看长任务结果的那一轮：只读这个子任务长任务的日志文件（在数据目录里，整个数据目录算敏感），只放行这几个文件本身（AU-14）
+      if (this.readsOnlyJobLogs(live, request)) {
+        this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:read_job_log');
+        return this.reply(live, request.nativeRequestId, 'allow_once');
+      }
       // 只读工具要读允许范围之外的路径：按分层处理（2026-11-26 已定），不走下面的通用放行规则
       if (request.readPaths?.length) {
         // 读本仓库已登记的工作树（任务授权的读范围）：和只读盘点一样由宿主放行（P4-18 实测：清理旧工作树前要先看里面的文件）
@@ -1458,6 +1463,15 @@ export class RunSupervisor {
         ? commandWords(request.command ?? '', cwd, homedir(), resolve)
         : (request.kind === 'file_change' ? (request.paths ?? []) : [...(request.fileSystem?.read ?? []), ...(request.fileSystem?.write ?? [])]).map((p) => resolve(cwd, p));
     return paths.some((p) => this.sensitive(p));
+  }
+
+  /** 这次读的只有本子任务长任务的日志文件（逐个文件比对，同一文件的不同写法都认；目录、别的日志都不算）。 */
+  private readsOnlyJobLogs(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+    const paths = request.readPaths?.length ? request.readPaths : request.kind === 'command' ? readOnlyPaths(request.command ?? '') : null;
+    if (!paths?.length) return false;
+    const logs = this.deps.store.processes.ofSubtask(live.subtask.id).flatMap((p) => (p.kind === 'job' && p.logPath ? [p.logPath] : []));
+    const cwd = request.cwd ?? live.worktree ?? '';
+    return paths.every((p) => logs.some((log) => isInsideReal(log, resolve(cwd, p))));
   }
 
   /** 敏感路径（家目录下的凭据、PalDock 数据目录等），见 isSensitiveFor。 */
