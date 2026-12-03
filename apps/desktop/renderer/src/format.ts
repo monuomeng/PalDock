@@ -79,6 +79,8 @@ export const APPROVAL_LABEL: Record<ApprovalStatus, string> = {
 
 /** 外部聊天在界面上的名字（「来自飞书」）。 */
 export const CHANNEL_NAME = { feishu: '飞书', telegram: 'Telegram' } as const;
+/** 「来自飞书」「来自 Telegram」：中文和英文之间留一个空格，各处都用这一个。 */
+export const fromChannel = (channel: keyof typeof CHANNEL_NAME) => `来自${/^[A-Za-z]/.test(CHANNEL_NAME[channel]) ? ' ' : ''}${CHANNEL_NAME[channel]}`;
 
 /** 执行器在界面上的名字（不显示内部代号）。 */
 export const EXECUTOR_LABEL: Record<Executor, string> = { codex: 'Codex', claude: 'Claude Code' };

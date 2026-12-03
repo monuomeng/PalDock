@@ -1,7 +1,7 @@
 import type { MainSessionRecord, SessionOverview, WorkspaceRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
-import { CHANNEL_NAME, shortTime } from '../format.js';
+import { fromChannel, shortTime } from '../format.js';
 import { chatLink, navigate } from '../router.js';
 import { collapseButton, persistedFlag } from './collapse.js';
 
@@ -162,7 +162,7 @@ function sessionRow(row: SessionOverview, ctx: Ctx): HTMLElement {
       'span',
       { class: 'session-meta' },
       h('span', { class: 'hint' }, shortTime(row.last?.at ?? session.createdAt)),
-      channel ? h('span', { class: 'from-tag' }, `来自${CHANNEL_NAME[channel]}`) : null,
+      channel ? h('span', { class: 'from-tag' }, fromChannel(channel)) : null,
       row.waiting ? h('span', { class: 'wait-dot', title: '有事等你', 'aria-label': '有事等你' }) : row.unread > 0 ? h('span', { class: 'dot', 'aria-label': `${row.unread} 条未读` }) : null,
     ),
   );

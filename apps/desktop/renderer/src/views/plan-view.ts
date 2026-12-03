@@ -20,7 +20,7 @@ function autoConfirmView(plan: PlanRecord, act: Act): HTMLElement | null {
   return h(
     'p',
     { class: 'hint' },
-    `简单计划（只有 1 个节点、不带检查命令）：${time(plan.autoConfirmAt)} 自动确认。`,
+    `简单计划（只有 1 步、不带检查命令）：${time(plan.autoConfirmAt)} 自动确认。`,
     h('button', { type: 'button', onclick: act(() => call('plan.withdrawAuto', { planId: plan.id, expectedVersion: plan.version })) }, '撤回自动确认'),
   );
 }
@@ -78,8 +78,8 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision, pre
           {},
           h('strong', {}, '计划待确认：'),
           running
-            ? `正在执行的是第 ${confirmedRevision} 版。确认这一版后，没变的节点沿用原结论，改了的节点（和它的下游）重新执行，删掉的节点取消。`
-            : '确认后按下面的节点建子任务并开始派单；没有依赖的先开始。确认前可以改每个节点的执行器和检查命令，或删掉节点。',
+            ? `正在执行的是第 ${confirmedRevision} 版。确认这一版后，没变的步骤沿用原结论，改了的步骤（和它后面要等它的）重新执行，删掉的步骤取消。`
+            : '确认后按下面的步骤开始派工；不用等别的步骤的先开始。确认前可以改每一步的执行器和检查命令，或删掉某一步。',
         ),
         h('p', { class: 'hint' }, '检查命令以你的账户权限运行、可以联网；确认计划即确认这些命令。'),
         preflightPanel(plan, preflight, canShare, note, act),
@@ -230,7 +230,7 @@ function editControls(view: PlanNodeView, plan: PlanDetail['plan'], act: Act): H
   return [
     h('div', {}, executor),
     h('div', {}, exe, args, h('button', { type: 'button', onclick: () => void saveCheck() }, '保存检查命令')),
-    h('button', { type: 'button', class: 'danger', onclick: edit({ kind: 'remove', nodeKey: node.key }) }, '删掉这个节点'),
+    h('button', { type: 'button', class: 'danger', onclick: edit({ kind: 'remove', nodeKey: node.key }) }, '删掉这一步'),
   ];
 }
 

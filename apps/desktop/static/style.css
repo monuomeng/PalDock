@@ -194,6 +194,7 @@ code { font: 0.92em/1.4 var(--mono); padding: 0 4px; border: 1px solid var(--bor
 .tag { font-size: 13px; padding: 1px 10px; border-radius: var(--radius-pill); background: var(--accent-soft); color: var(--accent); }
 .chat-empty { margin: auto; max-width: 520px; text-align: center; }
 .chat-noproj { padding: 20px 28px; max-width: 60em; }
+.chat-noproj .add-ways { margin: 0 0 16px; padding-left: 1.2em; line-height: 1.8; }
 .chat-sessions, .chat-side { background: var(--sidebar); padding: 16px 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
 .chat-sessions { border-right: 1px solid var(--border); }
 .chat-side { border-left: 1px solid var(--border); padding: 16px; }

@@ -1,7 +1,7 @@
 import type { CleanupRecord, ConversationDetail, GitOpRecord, MessageRecord, PlanDetail, QuestionRecord, TaskSummary } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, richBlocks } from '../dom.js';
-import { CHANNEL_NAME, noticeRef, PLAN_LABEL, streamTime, time } from '../format.js';
+import { fromChannel, noticeRef, PLAN_LABEL, streamTime, time } from '../format.js';
 import { chatLink, taskLink } from '../router.js';
 import { liveText } from '../live-output.js';
 import { atBottom } from '../scroll-anchor.js';
@@ -47,7 +47,20 @@ export async function chatView(route: { workspaceId: string | undefined; session
       refresh();
     };
     return {
-      element: h('article', { class: 'chat-noproj' }, h('h2', {}, '对话'), h('p', { class: 'empty' }, '还没有项目。对话挂在项目下：项目就是助手干活的那个文件夹（一个 git 仓库），它们在里面读代码、改文件、跑测试。先选一个项目文件夹。'), error, h('button', { type: 'button', class: 'primary', onclick: () => void pick() }, '选择项目目录…')),
+      element: h(
+        'article',
+        { class: 'chat-noproj' },
+        h('h2', {}, '对话'),
+        h('p', { class: 'empty' }, '还没有项目。对话挂在项目下：项目就是助手干活的那个文件夹（一个 git 仓库），它们在里面读代码、改文件、跑测试。先选一个项目文件夹。'),
+        h(
+          'ul',
+          { class: 'add-ways' },
+          h('li', {}, h('strong', {}, '已有的 git 仓库'), '：直接加成项目。'),
+          h('li', {}, h('strong', {}, '普通文件夹'), '：PalDock 先列出要做的初始化步骤（初始化 git、第一次提交、忽略规则），你确认后才做；取消就什么都不动。'),
+        ),
+        error,
+        h('button', { type: 'button', class: 'primary', 'data-e2e': 'chat-add-project', onclick: () => void pick() }, '选择项目目录…'),
+      ),
       sessionId: null,
       ids: new Set(),
     };
@@ -165,7 +178,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
   const own = detail.tasks ?? [];
   const titles = new Map(own.map((t) => [t.task.id, t.task.title]));
   const { origin } = detail;
-  const meta = [own.length ? `${own.length} 个任务` : '', origin ? `开始于 ${streamTime(origin.at)}` : '', origin ? (origin.channel ? `来自${CHANNEL_NAME[origin.channel]}` : '在桌面发起') : ''].filter(Boolean).join(' · ');
+  const meta = [own.length ? `${own.length} 个任务` : '', origin ? `开始于 ${streamTime(origin.at)}` : '', origin ? (origin.channel ? fromChannel(origin.channel) : '在桌面发起') : ''].filter(Boolean).join(' · ');
   // 还在问、但那句话不在这次读出的消息里（对话很长）：钉在发言流最后，按钮照样能点
   const shown = new Set(detail.messages.map((m) => m.id));
   const pinned = detail.questions.filter((q) => q.status === 'open' && (q.messageId === null || !shown.has(q.messageId)));
@@ -299,7 +312,7 @@ function messageView(m: MessageRecord): HTMLElement {
   }
   if (m.role === 'system') return sysLine(...autoCode(m.body), ` · ${time(m.createdAt)}`);
   const mine = m.role === 'user';
-  const from = m.channel ? `来自${CHANNEL_NAME[m.channel]}` : m.source && mine ? `来自 ${m.source}` : '';
+  const from = m.channel ? fromChannel(m.channel) : m.source && mine ? `来自 ${m.source}` : '';
   // 你的话原样显示；协调助手写的认粗体、行内代码和 ``` 代码段
   return speech(mine ? '你' : '协调助手', mine, [from ? h('span', { class: 'from-tag' }, from) : null], mine ? [m.body] : richBlocks(m.body), m.createdAt);
 }

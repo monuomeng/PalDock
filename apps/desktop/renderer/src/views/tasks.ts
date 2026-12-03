@@ -1,7 +1,7 @@
 import type { SubtaskStatus, TaskSummary } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
-import { CHANNEL_NAME, RUN_LABEL, shortTime, taskLabel } from '../format.js';
+import { fromChannel, RUN_LABEL, shortTime, taskLabel } from '../format.js';
 import { navigate, taskLink } from '../router.js';
 import { collapseButton, persistedFlag } from './collapse.js';
 
@@ -113,7 +113,7 @@ export function taskRow(summary: TaskSummary, current: boolean): HTMLElement {
   // 有「未达成、已由你关闭」的节点：中性色，不是绿色的已完成，也不再要你处理（AU-00）
   const closed = group === 'done' && subtaskStatus === 'succeeded' && unmetClosed > 0;
   const who = activeAgent && WHO_VERB[group] ? `${activeAgent}${WHO_VERB[group]}` : latestRunStatus ? `最近执行${RUN_LABEL[latestRunStatus]}` : '';
-  const meta = [shortTime(lastActivityAt), who, originChannel ? `来自${CHANNEL_NAME[originChannel]}` : ''].filter(Boolean).join(' · ');
+  const meta = [shortTime(lastActivityAt), who, originChannel ? fromChannel(originChannel) : ''].filter(Boolean).join(' · ');
   return h(
     'a',
     { class: 'task-link', href: taskLink(task.id), 'aria-current': current ? 'page' : undefined, 'data-e2e': 'task-row', 'data-task-id': task.id },

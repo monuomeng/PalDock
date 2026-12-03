@@ -248,7 +248,7 @@ function autoSection({ workspace }: ProjectAssistantsView, act: Act): HTMLElemen
     {},
     h('h3', {}, '自动处理'),
     h('label', { class: 'inline' }, box, ' 简单计划自动确认'),
-    h('p', { class: 'hint' }, '只有 1 个节点、不带检查命令的新计划，提出 30 秒后自动确认，这段时间里可以在对话里撤回；每次都记进「自动处理记录」。'),
+    h('p', { class: 'hint' }, '只有 1 步、不带检查命令的新计划，提出 30 秒后自动确认，这段时间里可以在对话里撤回；每次都记进「自动处理记录」。'),
   );
 }
 

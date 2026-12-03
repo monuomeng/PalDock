@@ -52,6 +52,16 @@ const SQL = {
       JOIN subtasks s ON s.task_id = t.id
       JOIN sessions ss ON ss.subtask_id = s.id
      WHERE w.id = ? AND ss.kind = 'main' AND ss.lane = 'chat' AND ss.deleted_at IS NULL`,
+  // 有待批审批的任务是哪些对话提出的（AU-17「等你」）：待批审批走 approvals_pending，其余按主键和 048 的来源列
+  sessionsWithPendingApprovals: `
+    SELECT DISTINCT ss.id
+      FROM approvals a
+      JOIN runs r ON r.id = a.run_id
+      JOIN subtasks s ON s.id = r.subtask_id
+      JOIN tasks w ON w.id = s.task_id
+      JOIN subtasks cs ON cs.task_id = w.from_conversation_task_id
+      JOIN sessions ss ON ss.subtask_id = cs.id
+     WHERE a.status = 'pending' AND ss.kind = 'main' AND ss.lane = 'chat' AND ss.deleted_at IS NULL`,
   // 会话名就是对话任务的标题；auto 只在还是默认名时生效（自动命名只发生一次，你改过就不再动）
   renameTask: `
     UPDATE tasks SET title = ?2, updated_at = ?3
@@ -327,6 +337,10 @@ export class CoordinatorRepository implements CoordinatorStorePort {
       const record = this.db.all<WakeRecord>(SQL.requeueRunning, note);
       return { record, events: record.map((w) => this.wakeEvent(w)) };
     });
+  }
+
+  sessionsWithPendingApprovals(): string[] {
+    return this.db.all<{ id: string }>(SQL.sessionsWithPendingApprovals).map((r) => r.id);
   }
 
   firstUserMessage(sessionId: string): MessageRecord | undefined {

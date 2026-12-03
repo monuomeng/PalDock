@@ -68,7 +68,24 @@ describe('任务从哪个对话提出（迁移 048）', () => {
     for (const id of [direct, notFromChat, a.session.taskId, b.session.taskId]) expect(fromOf(id)).toBeNull();
   });
 
+  it('对话提出的任务有待批审批：这个对话算「等你」；批掉或对话删了就不算', () => {
+    const { conversation } = seed();
+    const a = conversation('对话 A');
+    const b = conversation('对话 B');
+    const first = a.propose('第一个');
+    const plan = store.plans.latestPlan(first)!;
+    const sub = store.plans.confirm(plan.id, plan.version).record.created[0]!;
+    const run = store.runs.createRun({ subtaskId: sub.id, sessionId: null, runtime: 'claude' }).record.id;
+    expect(store.coordinator.sessionsWithPendingApprovals()).toEqual([]);
+    const approval = store.runs.requestApproval({ runId: run, kind: 'command', riskLevel: 'medium', summary: 'pnpm install', detail: null, cwd: null, nativeRequestId: 'r1', ttlMs: 60_000 }).record;
+    expect(store.coordinator.sessionsWithPendingApprovals()).toEqual([a.session.sessionId]);
+    expect(store.coordinator.sessionsWithPendingApprovals()).not.toContain(b.session.sessionId);
+    store.runs.decideApproval(approval.id, approval.version, 'approved', 'desktop');
+    expect(store.coordinator.sessionsWithPendingApprovals()).toEqual([]);
+  });
+
   it('右栏和发起对话的查询走索引', () => {
+    expect(queryPlan(`SELECT DISTINCT ss.id FROM approvals a JOIN runs r ON r.id = a.run_id JOIN subtasks s ON s.id = r.subtask_id JOIN tasks w ON w.id = s.task_id JOIN subtasks cs ON cs.task_id = w.from_conversation_task_id JOIN sessions ss ON ss.subtask_id = cs.id WHERE a.status = 'pending' AND ss.kind = 'main' AND ss.lane = 'chat' AND ss.deleted_at IS NULL`)).toContain('USING INDEX approvals_pending');
     expect(queryPlan('SELECT id FROM tasks t WHERE t.from_conversation_task_id = ? ORDER BY t.created_at DESC', 'x')).toContain('USING INDEX tasks_from_conversation');
   });
 });

@@ -1,7 +1,7 @@
 import type { ApprovalRecord, MessageRecord, PlanDetail, PlanNodeView, RunDetail, TaskDetail, TaskMessage, TimelineEntry } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, richBlocks, type Child } from '../dom.js';
-import { CHANNEL_NAME, nodeLabel, PLAN_LABEL, streamTime, statusClass, isUnmetClosed, time, VIA_LABEL } from '../format.js';
+import { fromChannel, nodeLabel, PLAN_LABEL, streamTime, statusClass, isUnmetClosed, time, VIA_LABEL } from '../format.js';
 import { atBottom } from '../scroll-anchor.js';
 import { chatLink, taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
@@ -46,7 +46,7 @@ function head(detail: TaskDetail, status: HTMLElement, headActions: HTMLElement 
       { class: 'tags' },
       h('span', { class: 'tag' }, workspace.name),
       talk?.fromChat && talk.sessionId ? h('a', { class: 'tag quiet', href: chatLink({ sessionId: talk.sessionId }), title: '去发起这个任务的对话' }, `对话「${talk.sessionTitle ?? '对话'}」`) : null,
-      talk?.channel ? h('span', { class: 'tag quiet' }, `来自${CHANNEL_NAME[talk.channel]}`) : null,
+      talk?.channel ? h('span', { class: 'tag quiet' }, fromChannel(talk.channel)) : null,
       status,
       h('span', { class: 'hint' }, [task.workspaceMode === 'current' ? '共享当前分支' : task.workspaceMode === 'worktree' ? '独立工作目录' : '', `开始于 ${time(task.createdAt)}`].filter(Boolean).join(' · ')),
       task.continuedFromTaskId ? h('a', { class: 'hint', href: taskLink(task.continuedFromTaskId) }, '接续自上一个任务') : null,
@@ -161,7 +161,7 @@ function messageView(m: MessageRecord | TaskMessage, recorded: boolean): HTMLEle
   }
   const mine = m.role === 'user';
   const meta: Child[] = [
-    m.channel ? h('span', { class: 'from-tag' }, `来自${CHANNEL_NAME[m.channel]}`) : null,
+    m.channel ? h('span', { class: 'from-tag' }, fromChannel(m.channel)) : null,
     // 让协调助手提出这个任务的那几句：在对话里说的，标一下
     !recorded ? h('span', { class: 'kind' }, '在对话里说的') : null,
   ];

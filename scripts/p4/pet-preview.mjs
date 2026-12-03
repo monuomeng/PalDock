@@ -53,7 +53,7 @@ const STATES = {
       { session: { sessionId: 's1', title: 'P4 开发' }, workspaceName: 'PalDock', waiting: true, thinking: false, unread: 0, last: { body: '测试助手想读项目外的两张图做截图对比，建议放行。', at: '2026-11-26T10:00:00Z' } },
       { session: { sessionId: 's2', title: '路线图' }, workspaceName: 'PalDock', waiting: false, thinking: false, unread: 0, last: null },
     ],
-    detail: { session: { sessionId: 's1', title: 'P4 开发' }, messages: [{ role: 'assistant', body: '好，我拆成两个节点：开发助手改样式，测试助手跑截图对比。' }] },
+    detail: { session: { sessionId: 's1', title: 'P4 开发' }, messages: [{ role: 'assistant', body: '好，我拆成两步：开发助手改样式，测试助手跑截图对比。' }] },
     click: true,
     pose: 'waiting',
   },

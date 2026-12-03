@@ -439,7 +439,7 @@ const cv = await page.evaluate(() => {
     overflow: stream.scrollWidth - stream.clientWidth,
   };
 });
-check('对话左栏只列当前项目的对话；切项目是真下拉，写别的项目几个对话在等你；来自 Telegram、等你的点', !cv.rows.includes('文章排版') && cv.options.length === 2 && cv.others === '别的项目还有 1 个对话在等你' && cv.telegram.includes('来自Telegram') && cv.waitDot, JSON.stringify(cv));
+check('对话左栏只列当前项目的对话；切项目是真下拉，写别的项目几个对话在等你；来自 Telegram、等你的点', !cv.rows.includes('文章排版') && cv.options.length === 2 && cv.others === '别的项目还有 1 个对话在等你' && cv.telegram.join() === '来自 Telegram,来自飞书' && cv.waitDot, JSON.stringify(cv));
 check('对话右栏：这个对话提出的任务，点了进任务群；顶上写几个任务、开始时间、从哪发起', cv.tasks.join() === '#/task/task-au00,#/task/task1,#/task/task3' && /3 个任务 · 开始于 .* · 在桌面发起/.test(cv.head), JSON.stringify(cv));
 check('对话发言流：气泡、确认过的计划收成一行带「在任务群里看」、等你确认的计划整张卡、审批卡在流里；不横向滚动', cv.bubbles > 3 && cv.collapsedPlans >= 4 && cv.pendingPlan && cv.approvalCard && cv.overflow <= 0, JSON.stringify(cv));
 
@@ -483,6 +483,24 @@ check('项目里还没有对话：中间和右栏都写接下来会怎样', empt
 await page.evaluate(() => {
   const f = window.paldock.__f;
   f['chat.get'] = f.__chat;
+});
+
+// 还没有项目：说清楚两种文件夹怎么加（git 仓库直接加；普通文件夹先列初始化步骤，你确认才做），页面留边距
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f.__ws = f['workspace.list'];
+  f['workspace.list'] = [];
+});
+await go('#/chat?r=noproj');
+await page.waitForSelector('[data-e2e="chat-add-project"]');
+const noProject = await page.evaluate(() => {
+  const a = document.querySelector('.chat-noproj');
+  return { ways: [...a.querySelectorAll('.add-ways li')].map((li) => li.textContent), left: Math.round(a.querySelector('h2').getBoundingClientRect().left - document.querySelector('main').getBoundingClientRect().left) };
+});
+check('还没有项目：写清 git 仓库直接加、普通文件夹先列初始化步骤你确认才做；不贴边', noProject.ways.length === 2 && noProject.ways[0].includes('直接加') && noProject.ways[1].includes('你确认后才做') && noProject.left >= 16, JSON.stringify(noProject));
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['workspace.list'] = f.__ws;
 });
 
 // 1100 宽：中间至少 400，发言流不横向滚动

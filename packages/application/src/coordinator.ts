@@ -138,7 +138,8 @@ export class CoordinatorService {
    */
   overview(includeArchived = false): SessionOverview[] {
     const { coordinator, tasks, questions } = this.store;
-    const waiting = new Set(questions.allOpen().map((q) => q.sessionId));
+    // 等你：有没答的问题，或者这个对话提出的任务有待批的审批
+    const waiting = new Set([...questions.allOpen().map((q) => q.sessionId), ...coordinator.sessionsWithPendingApprovals()]);
     return tasks.listWorkspaces().flatMap((workspace) =>
       this.ordered(coordinator.mainSessions(workspace.id))
         .filter((session) => includeArchived || !session.archivedAt)

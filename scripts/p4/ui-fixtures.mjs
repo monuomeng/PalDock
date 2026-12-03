@@ -129,7 +129,7 @@ const detail = {
   session: sessions[0],
   messages: [
     msg(1, 'user', '先做界面改版，对话页、任务页都要重新排一下。', 16),
-    msg(2, 'assistant', '好，我拆成两个节点：开发助手改样式和组件，测试助手跑一遍截图对比。计划如下。', 14),
+    msg(2, 'assistant', '好，我拆成两步：开发助手改样式和组件，测试助手跑一遍截图对比。计划如下。', 14),
     msg(3, 'user', '可以，开始吧', 13, 'feishu'),
     msg(4, 'assistant', '测试助手想读项目外的两张图做截图对比，建议都放行。你点右侧按钮或者直接回复都行。', 4),
     // 统一代码块（2026-11-30）：协调助手消息里的 ``` 代码段和行内代码
@@ -162,7 +162,7 @@ const taskList = [
 ];
 // AU-17：这个对话提出的任务（右栏，新的在前）；左栏一个对话来自 Telegram，别的项目有一个对话在等你
 detail.tasks = [taskList[3], taskList[0], taskList[2]];
-overview[2].channel = 'telegram';
+for (const row of overview) row.channel = { s2: 'telegram', s3: 'feishu' }[row.session.sessionId] ?? null;
 detail.origin = { at: detail.messages[0].createdAt, channel: null };
 overview[3].waiting = true;
 // AU-00：节点「未达成，等你决定」「卡住，等你处理」「未达成，已由你关闭」；任务改用了共享当前分支；验收依据 v1（含截断）
@@ -305,7 +305,7 @@ const autoList = [
   // 实测里的长路径：不能把原因列撑出横向滚动
   { id: 5, workspaceId: 'w1', taskId: 'task1', planId: 'p1', subtaskId: null, kind: 'wake_dropped', reason: '今天的自动唤醒已达 20 次，跳过：cd "D:/software/PalDockCache/worktrees/57c4b163f146-cleanup" && cat "D:/software/PalDockCache/worktrees/66d584dfb87c-dev/snake/__init__.py" > _cleanup_backup/66d584dfb87c-dev-uncommitted/snake/__init__.py', createdAt: at(7) },
   { id: 3, workspaceId: 'w2', taskId: 'task3', planId: null, subtaskId: 'sub1', kind: 'review_passed', reason: '改动只涉及文档，检查通过。', createdAt: at(60) },
-  { id: 4, workspaceId: 'w1', taskId: 'task2', planId: 'p2', subtaskId: null, kind: 'plan_auto_confirmed', reason: '只有 1 个节点、不带检查命令，30 秒内没有撤回，自动确认。', createdAt: at(120) },
+  { id: 4, workspaceId: 'w1', taskId: 'task2', planId: 'p2', subtaskId: null, kind: 'plan_auto_confirmed', reason: '只有 1 步、不带检查命令，30 秒内没有撤回，自动确认。', createdAt: at(120) },
 ];
 const profile = (role, displayName, executor) => ({ role, displayName, description: `${displayName}的职责说明`, promptVersion: 1, executor, model: null, fallbackExecutor: null, workspaceAccess: 'write', deliveryScope: [], maxRunMinutes: 30, maxConcurrency: 1, version: 1, updatedAt: at(600) });
 // 开发助手选过模型（render-checks：选过之后下拉里仍能看到全部模型）

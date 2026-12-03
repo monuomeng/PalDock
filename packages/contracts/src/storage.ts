@@ -304,6 +304,8 @@ export interface CoordinatorStorePort {
   requeueRunningWakes(note: string): Change<WakeRecord[]>;
   /** 你在这个对话里说的第一句（对话从什么时候、从哪个外部聊天开始，AU-17）。 */
   firstUserMessage(sessionId: string): MessageRecord | undefined;
+  /** 有待批审批的任务是从哪些对话提出的（会话 id）。 */
+  sessionsWithPendingApprovals(): string[];
   recentMessages(sessionId: string, limit: number): MessageRecord[];
   addNotice(input: { sessionId: string; runId: string | null; kind: NoticeKind; body: string; askNativeId?: string | null }): Change<NoticeRecord>;
   /** 这次执行问你、还没答的问题（执行器结束时一并关掉）。 */
