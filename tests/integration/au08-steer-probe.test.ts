@@ -77,7 +77,8 @@ describe('AU-08 插话实测脚本（模拟执行器）', () => {
       replay: true,
       checkMapping: true,
       budget: budget(plannedClaudeRuns(cases, 1, true, true)),
-      graceMs: 200,
+      // 等第二轮开始的时间：200 毫秒在 Windows CI 上不够（a8fbe32，L4 的第二轮还没开始就收了）；判断条件不变
+      graceMs: 1500,
       mock: true,
     });
     expect(nonFactLeaves(report.steer)).toEqual([]);
