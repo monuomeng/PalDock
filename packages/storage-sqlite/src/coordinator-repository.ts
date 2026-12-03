@@ -110,6 +110,8 @@ const SQL = {
     RETURNING ${COLUMNS.wake()}`,
   // messages_by_session 倒序取最近 N 条
   recentMessages: `SELECT ${COLUMNS.message()} FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
+  // 对话从哪开始（AU-17）：你说的第一句，走 messages_by_session 从头找
+  firstUserMessage: `SELECT ${COLUMNS.message()} FROM messages WHERE session_id = ? AND role = 'user' ORDER BY id LIMIT 1`,
   insertNotice: `
     INSERT INTO user_notices (session_id, run_id, kind, body, created_at, ask_native_id) VALUES (?, ?, ?, ?, ?, ?)
     RETURNING ${COLUMNS.notice()}`,
@@ -325,6 +327,10 @@ export class CoordinatorRepository implements CoordinatorStorePort {
       const record = this.db.all<WakeRecord>(SQL.requeueRunning, note);
       return { record, events: record.map((w) => this.wakeEvent(w)) };
     });
+  }
+
+  firstUserMessage(sessionId: string): MessageRecord | undefined {
+    return this.db.get<MessageRecord>(SQL.firstUserMessage, sessionId);
   }
 
   recentMessages(sessionId: string, limit: number): MessageRecord[] {

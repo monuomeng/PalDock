@@ -1,22 +1,24 @@
-import type { CleanupRecord, ConversationDetail, GitOpRecord, MessageRecord, PlanDetail, QuestionRecord, WakeRecord } from '@paldock/contracts';
+import type { CleanupRecord, ConversationDetail, GitOpRecord, MessageRecord, PlanDetail, QuestionRecord, TaskSummary } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, richBlocks } from '../dom.js';
-import { CHANNEL_NAME, noticeRef, time } from '../format.js';
-import { chatLink } from '../router.js';
+import { CHANNEL_NAME, noticeRef, PLAN_LABEL, streamTime, time } from '../format.js';
+import { chatLink, taskLink } from '../router.js';
 import { liveText } from '../live-output.js';
 import { atBottom } from '../scroll-anchor.js';
 import { receiptStatus } from '../shared-receipt-status.js';
 import { gitCard } from './git-card.js';
 import { cleanupCard } from './cleanup-card.js';
 import { questionView } from './question-card.js';
-import { sessionList } from './session-list.js';
-import { sideTasksView } from './side-tasks.js';
+import { listCollapsed, sessionList } from './session-list.js';
+import { approvalCard, speech, sysLine } from './task-group.js';
+import { taskRow } from './tasks.js';
 import { pickAndAddProject } from './add-project.js';
 import { pausedBanner } from './paused.js';
-import { planView, type Act } from './plan-view.js';
+import { nodeDecisions, orderByDeps, planView, type Act } from './plan-view.js';
+import { collapseButton, persistedFlag } from './collapse.js';
 
-const WAKE_LABEL: Record<WakeRecord['status'], string> = { pending: '排队', running: '进行中', done: '完成', failed: '失败', dropped: '已跳过' };
-const TRIGGER_LABEL: Record<WakeRecord['trigger'], string> = { user_message: '你的消息', task_event: '任务事件' };
+/** 右栏「这个对话里的任务」收起（AU-17）：记在本机（collapse.ts）；没设过时窗口窄于 1280 默认收起。 */
+const sideCollapsed = persistedFlag('chat.sideCollapsed', () => window.innerWidth < 1280);
 
 export interface RenderedChat {
   element: HTMLElement;
@@ -45,7 +47,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
       refresh();
     };
     return {
-      element: h('article', {}, h('h2', {}, '对话'), h('p', { class: 'empty' }, '还没有项目。对话挂在项目下：项目就是助手干活的那个文件夹（一个 git 仓库），它们在里面读代码、改文件、跑测试。先选一个项目文件夹。'), error, h('button', { type: 'button', class: 'primary', onclick: () => void pick() }, '选择项目目录…')),
+      element: h('article', { class: 'chat-noproj' }, h('h2', {}, '对话'), h('p', { class: 'empty' }, '还没有项目。对话挂在项目下：项目就是助手干活的那个文件夹（一个 git 仓库），它们在里面读代码、改文件、跑测试。先选一个项目文件夹。'), error, h('button', { type: 'button', class: 'primary', onclick: () => void pick() }, '选择项目目录…')),
       sessionId: null,
       ids: new Set(),
     };
@@ -157,14 +159,20 @@ export async function chatView(route: { workspaceId: string | undefined; session
   };
   const running = detail.wakes.find((w) => w.status === 'running');
   const questionOf = (messageId: number) => detail.questions.find((q) => q.messageId === messageId);
-  const asking = detail.questions.find((q) => q.status === 'open');
   const live = running?.runId ? liveText(running.runId) : '';
   const workspace = workspaces.find((w) => w.id === session.workspaceId);
 
+  const own = detail.tasks ?? [];
+  const titles = new Map(own.map((t) => [t.task.id, t.task.title]));
+  const { origin } = detail;
+  const meta = [own.length ? `${own.length} 个任务` : '', origin ? `开始于 ${streamTime(origin.at)}` : '', origin ? (origin.channel ? `来自${CHANNEL_NAME[origin.channel]}` : '在桌面发起') : ''].filter(Boolean).join(' · ');
+  // 还在问、但那句话不在这次读出的消息里（对话很长）：钉在发言流最后，按钮照样能点
+  const shown = new Set(detail.messages.map((m) => m.id));
+  const pinned = detail.questions.filter((q) => q.status === 'open' && (q.messageId === null || !shown.has(q.messageId)));
   const element = h(
     'article',
-    { class: 'chat', 'aria-labelledby': 'chat-title' },
-    sessionList(overview, session, refresh),
+    { class: `chat${listCollapsed.get() ? ' list-collapsed' : ''}${sideCollapsed.get() ? ' side-collapsed' : ''}`, 'aria-labelledby': 'chat-title' },
+    sessionList(overview, session, workspaces, refresh),
     h(
       'section',
       { class: 'chat-main', 'aria-label': '消息' },
@@ -172,29 +180,41 @@ export async function chatView(route: { workspaceId: string | undefined; session
         'header',
         { class: 'chat-head' },
         h('h2', { id: 'chat-title' }, session.title),
-        h('span', { class: 'hint' }, workspace?.name ?? ''),
+        h('div', { class: 'tags' }, workspace ? h('span', { class: 'tag' }, workspace.name) : null, meta ? h('span', { class: 'hint' }, meta) : null),
       ),
       pausedBanner(workspace, act),
       error,
       h(
         'div',
-        { class: 'messages', 'data-session': session.sessionId },
-        detail.messages.length === 0 && detail.plans.length === 0 && detail.gitOps.length === 0 ? h('p', { class: 'empty' }, '还没有消息。说说你想做什么，例如：给登录页加「记住我」并补测试。') : null,
-        ...timeline(detail).map((item) =>
-          'plan' in item
-            ? h('div', { class: 'message message-plan' }, planView(item, act, { inChat: true }))
-            : 'request' in item
-              ? h('div', { class: 'message message-plan' }, gitCard(item, act))
-              : 'scan' in item
-                ? h('div', { class: 'message message-plan' }, cleanupCard(item, act))
-                : questionOf(item.id)
-                  ? questionMessage(item, questionOf(item.id)!, act, detail.gitOps)
-                  : withReply(messageView(item), item, openQuestions, startReply),
-        ),
+        { class: 'messages tg-stream', 'data-session': session.sessionId },
+        detail.messages.length === 0 && detail.plans.length === 0 && detail.gitOps.length === 0
+          ? h('div', { class: 'empty chat-empty' }, h('p', {}, h('strong', {}, '跟协调助手说要做什么')), h('p', { class: 'hint' }, '它会先问清楚，再拆成任务、派给开发、测试、审阅这些助手。计划、审批和要你决定的事都作为卡片出现在对话里；每个任务另有自己的任务群。'))
+          : null,
+        ...[
+          ...timeline(detail).map((item) => ({
+            // 确认过、退回的计划收成一行，排在决定的那一刻（和任务群一样）
+            at: 'plan' in item && !item.actions.confirm ? (item.plan.decidedAt ?? item.plan.createdAt) : atOf(item),
+            el:
+              'plan' in item
+                ? planItem(item, act, titles)
+                : 'request' in item
+                  ? h('div', { class: 's-card message message-plan' }, gitCard(item, act))
+                  : 'scan' in item
+                    ? h('div', { class: 's-card message message-plan' }, cleanupCard(item, act))
+                    : questionOf(item.id)
+                      ? questionMessage(item, questionOf(item.id)!, act, detail.gitOps)
+                      : withReply(messageView(item), item, openQuestions, startReply),
+          })),
+          ...approvalItems(detail.plans, titles, act),
+        ]
+          // 同一时刻的按放进来的顺序（sort 是稳定的）
+          .sort((a, b) => a.at.localeCompare(b.at))
+          .map((i) => i.el),
+        ...pinned.map((q) => questionCard(q, act, detail.gitOps)),
         live || detail.receipt
           ? h(
               'div',
-              { class: 'message message-assistant live' },
+              { class: 'message live' },
               statusLine(detail.receipt),
               // 有 Run 就留好输出框：之后流式到的片段直接接上（还没有输出时不占地方，见 data-empty）
               running?.runId ? h('pre', { 'data-live-run': running.runId, ...(live ? {} : { 'data-empty': true }) }, live) : null,
@@ -211,7 +231,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
         h('button', { type: 'button', class: 'primary', onclick: () => void send() }, '发送'),
       ),
     ),
-    sidePanel(detail, asking, act),
+    sidePanel(own),
   );
   // 打开时停在最新的消息；本来就在底部的重绘后跟到最新。你在往上翻时，由整页重绘按你正看着的那条留在原处（scroll-anchor.ts）
   const old = document.querySelector<HTMLElement>(`.messages[data-session="${CSS.escape(session.sessionId)}"]`);
@@ -229,9 +249,31 @@ export async function chatView(route: { workspaceId: string | undefined; session
 }
 
 /** 消息和计划卡片按时间排在一起：计划卡片出现在协调助手提出它的那一刻。 */
-function timeline({ messages, plans, gitOps, cleanups }: ConversationDetail): (MessageRecord | PlanDetail | GitOpRecord | CleanupRecord)[] {
-  const at = (item: MessageRecord | PlanDetail | GitOpRecord | CleanupRecord) => ('plan' in item ? item.plan.createdAt : item.createdAt);
-  return [...messages, ...plans, ...gitOps, ...(cleanups ?? [])].sort((a, b) => at(a).localeCompare(at(b)));
+type StreamItem = MessageRecord | PlanDetail | GitOpRecord | CleanupRecord;
+const atOf = (item: StreamItem) => ('plan' in item ? item.plan.createdAt : item.createdAt);
+function timeline({ messages, plans, gitOps, cleanups }: ConversationDetail): StreamItem[] {
+  return [...messages, ...plans, ...gitOps, ...(cleanups ?? [])];
+}
+
+/** 这个对话里开工了的任务的审批：和任务群一样，一张卡说的是哪个任务第几步、谁要做什么（卡在计划确认后收成一行，审批另起）。 */
+function approvalItems(plans: readonly PlanDetail[], titles: ReadonlyMap<string, string>, act: Act): { at: string; el: HTMLElement }[] {
+  const seen = new Set<string>();
+  return plans
+    .filter((p) => !p.actions.confirm)
+    .flatMap((p) => {
+      const stepNo = new Map(orderByDeps(p.nodes).map(({ view }, i) => [view.node.key, i + 1]));
+      const title = titles.get(p.plan.taskId);
+      return p.nodes.flatMap((n) =>
+        n.runs.flatMap((r) =>
+          r.approvals.flatMap((a) => {
+            if (seen.has(a.id)) return [];
+            seen.add(a.id);
+            const who = r.run.purpose === 'review' ? '审阅助手' : n.roleName;
+            return [{ at: a.requestedAt, el: approvalCard(a, who, `${title ? `${title} · ` : ''}第 ${stepNo.get(n.node.key)} 步`, act) }];
+          }),
+        ),
+      );
+    });
 }
 
 /** 每个对话正在回复哪个问题（点「回复这个问题」后设置，发出或取消后清掉）。 */
@@ -255,53 +297,60 @@ function messageView(m: MessageRecord): HTMLElement {
   if (m.source === 'mismatch') {
     return h('details', { class: 'message message-mismatch' }, h('summary', { class: 'hint' }, `协调助手原话（与记录不符） · ${time(m.createdAt)}`), h('pre', {}, ...richBlocks(m.body)));
   }
-  return h(
-    'div',
-    { class: `message message-${m.role}` },
-    h('span', { class: 'hint' }, `${m.role === 'user' ? '你' : m.role === 'system' ? 'PalDock' : '协调助手'}${m.channel ? `（来自${CHANNEL_NAME[m.channel]}）` : m.source && m.role === 'user' ? `（来自 ${m.source}）` : ''} · ${time(m.createdAt)}`),
-    // 你的话原样显示；协调助手和 PalDock 写的认粗体和行内代码
-    // 协调助手消息里的 ``` 代码段显示成统一代码块，行内代码保持行内（2026-11-30）
-    h('pre', {}, ...(m.role === 'user' ? [m.body] : richBlocks(m.body))),
+  if (m.role === 'system') return sysLine(...autoCode(m.body), ` · ${time(m.createdAt)}`);
+  const mine = m.role === 'user';
+  const from = m.channel ? `来自${CHANNEL_NAME[m.channel]}` : m.source && mine ? `来自 ${m.source}` : '';
+  // 你的话原样显示；协调助手写的认粗体、行内代码和 ``` 代码段
+  return speech(mine ? '你' : '协调助手', mine, [from ? h('span', { class: 'from-tag' }, from) : null], mine ? [m.body] : richBlocks(m.body), m.createdAt);
+}
+
+/** 计划：等你确认时整张卡；确认过、退回、被取代的收成一行，带「在任务群里看」。 */
+function planItem(detail: PlanDetail, act: Act, titles: ReadonlyMap<string, string>): HTMLElement {
+  const { plan, nodes, actions } = detail;
+  if (actions.confirm) return h('div', { class: 's-card plan-card message message-plan' }, planView(detail, act, { inChat: true }));
+  const title = titles.get(plan.taskId) ?? nodes[0]?.node.title ?? '';
+  // 有一步交给你决定（未达成、卡住、合并冲突）：这一行写出来，决定在任务群里做
+  const waiting = nodes.some((n) => nodeDecisions(n, act).length > 0);
+  return sysLine(
+    `计划第 ${plan.revision} 版${title ? `「${title}」` : ''} · ${nodes.length} 步 · ${PLAN_LABEL[plan.status]} · ${streamTime(plan.decidedAt ?? plan.createdAt)} · `,
+    waiting ? h('span', { class: 'warn' }, '有一步等你决定 · ') : null,
+    h('a', { href: taskLink(plan.taskId) }, '在任务群里看'),
   );
 }
 
-/** 左栏：全部项目的会话，按项目分组，标出在等你和未读；可以按名字筛选、新建会话。 */
-/** 右栏：正在问你的问题（固定可见），以及这个对话里提出的任务。 */
-function sidePanel(detail: ConversationDetail, asking: QuestionRecord | undefined, act: Act): HTMLElement {
+/** 右栏：这个对话提出的任务（AU-17），每个一行，点了进任务群；可以收起。 */
+function sidePanel(tasks: readonly TaskSummary[]): HTMLElement {
+  const toggle = (collapse: boolean) =>
+    collapseButton({
+      collapse,
+      label: collapse ? '收起这一栏' : '展开这个对话里的任务',
+      arrow: '»',
+      e2e: collapse ? 'chat-side-collapse' : 'chat-side-expand',
+      onclick: (button) => {
+        sideCollapsed.set(collapse);
+        const side = button.closest('aside')!;
+        side.parentElement?.classList.toggle('side-collapsed', collapse);
+        side.replaceWith(sidePanel(tasks));
+      },
+    });
+  if (sideCollapsed.get()) return h('aside', { class: 'chat-side', 'aria-label': '这个对话里的任务（已收起）' }, toggle(false), h('span', { class: 'mini-count', title: `${tasks.length} 个任务` }, String(tasks.length)));
   return h(
     'aside',
-    { class: 'chat-side', 'aria-label': '正在问你与任务' },
-    h('h2', {}, '正在问你'),
-    asking
-      ? h('section', { class: 'asking', 'aria-label': '等你决定的问题' }, h('span', { class: 'kind-line' }, asking.author === 'host' ? 'PalDock 代问' : '协调助手'), h('p', {}, ...autoCode(asking.text)), questionView(asking, act, detail.gitOps))
-      : h('p', { class: 'empty' }, '现在没有要你决定的事。'),
-    h('h2', {}, '这个对话的任务'),
-    sideTasksView(detail.plans),
-    h(
-      'details',
-      {},
-      h('summary', {}, `最近的唤醒（${detail.wakes.length}）`),
-      ...detail.wakes.map((w) => h('p', { class: 'hint' }, `${time(w.createdAt)} · ${TRIGGER_LABEL[w.trigger]} · ${WAKE_LABEL[w.status]} · 请求 ${w.requests} 次 · ${w.summary.slice(0, 120)}${w.note ? `（${w.note}）` : ''}`)),
-      detail.summary ? h('p', { class: 'hint' }, `滚动摘要第 ${detail.summary.version} 版：${detail.summary.body.slice(0, 300)}`) : null,
-    ),
-    detail.notices.length > 0
-      ? h(
-          'details',
-          {},
-          h('summary', {}, `通知（${detail.notices.length}）`),
-          ...detail.notices.map((n) =>
-            h('p', {}, h('strong', {}, `${noticeRef(n.id)}${n.kind === 'question' ? ' · 问题' : ''}：`), ...richBlocks(n.body), h('span', { class: 'hint' }, ` ${time(n.createdAt)}${n.escalatedAt ? ' · 已发到手机' : ''}${n.answeredAt ? ' · 已答' : ''}`)),
-          ),
-        )
-      : null,
+    { class: 'chat-side', 'aria-label': '这个对话里的任务' },
+    h('div', { class: 'section-head' }, h('h2', {}, `这个对话里的任务 ${tasks.length}`), toggle(true)),
+    tasks.length === 0 ? h('p', { class: 'empty' }, '协调助手在这个对话里提出的任务会列在这里，点一行进那个任务的任务群。') : h('div', { class: 'session-group' }, ...tasks.map((t) => taskRow(t, false))),
   );
 }
 
-/** 问题那条消息：还在问时按钮在右栏，这里只提示；结束后显示结果。 */
+/** 问题那条消息：按钮就挂在问题下面（还在问时点按钮或直接回复，结束后显示结果）。 */
 function questionMessage(m: MessageRecord, q: QuestionRecord, act: Act, gitOps: readonly GitOpRecord[]): HTMLElement {
-  const view = messageView(m);
-  view.append(q.status === 'open' ? h('span', { class: 'question-note' }, '等你决定 · 在右侧点按钮，或直接回复') : questionView(q, act, gitOps));
-  return view;
+  // PalDock 代问的（单人模式的审批）存成系统消息：也画成一条发言，按钮才有地方放
+  return speech(q.author === 'host' ? 'PalDock' : '协调助手', false, [], richBlocks(m.body), m.createdAt, questionView(q, act, gitOps));
+}
+
+/** 还在问、那句话不在这次读出的消息里：单独一张，问题原文加按钮。 */
+function questionCard(q: QuestionRecord, act: Act, gitOps: readonly GitOpRecord[]): HTMLElement {
+  return h('section', { class: 's-card decide', 'aria-label': '还在等你回答的问题' }, h('p', {}, ...autoCode(q.text)), questionView(q, act, gitOps));
 }
 
 /** 「处理中」那一行（AU-15）：和飞书 / Telegram 回执同一句状态，每秒按本地时间重算「已用多久」；离开页面就停。 */

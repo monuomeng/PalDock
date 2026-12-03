@@ -417,6 +417,74 @@ if (single.link) await page.click('.tg-side [data-action="open-runs"]');
 const runsPanel = single.link && (await page.waitForSelector('.tg-panel [data-e2e="run"]', { timeout: 3000 }).then(() => true, () => false));
 check('单个任务：没有计划摘要；「执行记录」打开宽面板看各次执行', !single.plan && single.link && runsPanel, JSON.stringify({ ...single, runsPanel }));
 
+// ---- 对话页（AU-17，对话 v2 稿）----
+await page.evaluate(() => ['chat.listCollapsed', 'chat.sideCollapsed'].forEach((k) => localStorage.removeItem(k)));
+await go('#/chat?session=s1&r=au17');
+await page.waitForSelector('.chat-side .task-link');
+const cv = await page.evaluate(() => {
+  const list = document.querySelector('.chat-sessions');
+  const stream = document.querySelector('.messages');
+  return {
+    rows: [...list.querySelectorAll('.session-row .name')].map((n) => n.textContent),
+    options: [...list.querySelectorAll('select.project-switch option')].map((o) => o.textContent),
+    others: list.querySelector('.project-switch-wrap .hint')?.textContent,
+    telegram: [...list.querySelectorAll('.from-tag')].map((t) => t.textContent),
+    waitDot: !!list.querySelector('[aria-current] .wait-dot'),
+    tasks: [...document.querySelectorAll('.chat-side .task-link')].map((a) => a.getAttribute('href')),
+    head: document.querySelector('.chat-head .tags')?.textContent,
+    collapsedPlans: [...stream.querySelectorAll('.sys-line a')].filter((a) => a.textContent === '在任务群里看').length,
+    pendingPlan: !!stream.querySelector('.message-plan .plan-nodes'),
+    approvalCard: !!stream.querySelector('#approval-appr_snake2'),
+    bubbles: stream.querySelectorAll('.msg').length,
+    overflow: stream.scrollWidth - stream.clientWidth,
+  };
+});
+check('对话左栏只列当前项目的对话；切项目是真下拉，写别的项目几个对话在等你；来自 Telegram、等你的点', !cv.rows.includes('文章排版') && cv.options.length === 2 && cv.others === '别的项目还有 1 个对话在等你' && cv.telegram.includes('来自Telegram') && cv.waitDot, JSON.stringify(cv));
+check('对话右栏：这个对话提出的任务，点了进任务群；顶上写几个任务、开始时间、从哪发起', cv.tasks.join() === '#/task/task-au00,#/task/task1,#/task/task3' && /3 个任务 · 开始于 .* · 在桌面发起/.test(cv.head), JSON.stringify(cv));
+check('对话发言流：气泡、确认过的计划收成一行带「在任务群里看」、等你确认的计划整张卡、审批卡在流里；不横向滚动', cv.bubbles > 3 && cv.collapsedPlans >= 4 && cv.pendingPlan && cv.approvalCard && cv.overflow <= 0, JSON.stringify(cv));
+
+// 收起左栏和右栏：中间变宽；记在本机，重开还在；收起的左栏等你的排最前
+await page.click('[data-e2e="chat-collapse"]');
+await page.click('[data-e2e="chat-side-collapse"]');
+const folded = await page.evaluate(() => ({
+  cols: getComputedStyle(document.querySelector('.chat')).gridTemplateColumns,
+  first: document.querySelector('.chat-sessions .mini-task')?.classList.contains('waiting'),
+  count: document.querySelector('.chat-sessions .mini-count')?.textContent,
+}));
+await go('#/chat?session=s1&r=au17b');
+await page.waitForSelector('[data-e2e="chat-expand"]');
+const kept = await page.evaluate(() => !!document.querySelector('[data-e2e="chat-side-expand"]'));
+check('对话列表和右栏都能收起，中间变宽；收起的列表等你的在前；重开还收着', /^56px .* 56px$/.test(folded.cols) && folded.first && folded.count === '6' && kept, JSON.stringify({ ...folded, kept }));
+await page.click('[data-e2e="chat-expand"]');
+await page.click('[data-e2e="chat-side-expand"]');
+
+// 1100 宽：没设过时右栏默认收起，中间不窄于 600
+await page.evaluate(() => ['chat.listCollapsed', 'chat.sideCollapsed'].forEach((k) => localStorage.removeItem(k)));
+await page.setViewportSize({ width: 1100, height: 800 });
+await page.reload();
+await page.waitForSelector('.chat-main');
+const narrowChat = await page.evaluate(() => ({ side: !!document.querySelector('[data-e2e="chat-side-expand"]'), mid: Math.round(document.querySelector('.chat-main').getBoundingClientRect().width), overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth }));
+check('对话页 1100 宽：右栏默认收起，中间够宽，整页不横向滚动', narrowChat.side && narrowChat.mid >= 600 && narrowChat.overflow <= 0, JSON.stringify(narrowChat));
+await page.evaluate(() => localStorage.removeItem('chat.sideCollapsed'));
+await page.setViewportSize({ width: 1440, height: 900 });
+await page.reload();
+await page.waitForSelector('.chat-main');
+
+// 项目里还没有对话（只有自动建的空对话）：中间说跟协调助手说要做什么，右栏说任务会列在这里
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f.__chat = f['chat.get'];
+  f['chat.get'] = { ...f.__chat, messages: [], plans: [], gitOps: [], cleanups: [], questions: [], tasks: [] };
+});
+await go('#/chat?session=s1&r=empty');
+await page.waitForSelector('.chat-empty');
+const emptyChat = await page.evaluate(() => ({ mid: document.querySelector('.chat-empty').textContent, side: document.querySelector('.chat-side .empty')?.textContent }));
+check('项目里还没有对话：中间和右栏都写接下来会怎样', emptyChat.mid.includes('跟协调助手说要做什么') && (emptyChat.side ?? '').includes('会列在这里'), JSON.stringify(emptyChat));
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['chat.get'] = f.__chat;
+});
+
 // 1100 宽：中间至少 400，发言流不横向滚动
 await page.setViewportSize({ width: 1100, height: 800 });
 await go('#/task/task-au00?r=narrow');
@@ -469,7 +537,7 @@ const anchorShift = async (container, fire) => {
 
 // b. 往上翻到中间时来了事件重绘：对话、任务详情各一次
 await go('#/chat?session=s1');
-await page.waitForSelector('.messages .message', { state: 'attached' });
+await page.waitForSelector('.messages .msg', { state: 'attached' });
 await page.waitForTimeout(800);
 await page.evaluate(() => { const m = document.querySelector('.messages'); m.scrollTop = m.scrollHeight / 2; });
 await page.waitForTimeout(800);
@@ -488,7 +556,7 @@ check('任务详情翻到中间时事件重绘，正看着的那条不动', task
 await go('#/attention');
 await page.waitForSelector('[data-e2e="attention-item"]', { state: 'attached' });
 await go('#/chat?session=s1');
-await page.waitForSelector('.messages .message', { state: 'attached' });
+await page.waitForSelector('.messages .msg', { state: 'attached' });
 await page.waitForTimeout(800);
 const jumps = await page.evaluate(async () => {
   const box = document.querySelector('.messages');

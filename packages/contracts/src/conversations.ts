@@ -4,6 +4,7 @@ import type { PlanDetail } from './plans.js';
 import type { GitOpRecord } from './git-ops.js';
 import type { QuestionRecord } from './questions.js';
 import type { CleanupRecord } from './worktree-cleanup.js';
+import type { ChannelProvider } from './channels.js';
 
 /**
  * 协调助手主会话（P3-07）：每个项目一个或多个，消息持久化；唤醒循环把你的消息和任务事件变成一次次 Run。
@@ -60,6 +61,8 @@ export interface SessionOverview {
   unread: number;
   /** 最后一条消息（截断）和时间；没有消息时为 null。 */
   last: { body: string; at: string } | null;
+  /** 对话是从哪个外部聊天开始的（你说的第一句来自哪里，对话页左栏的「来自飞书」）；在桌面开始的为 null，旧版本没有。 */
+  channel?: ChannelProvider | null;
   /** 这个对话里还在等你答的编号问题（Q 编号和问题前 120 个字；桌宠气泡的问题行用，2026-12-01）。 */
   asks?: { id: number; text: string }[];
 }
@@ -126,6 +129,8 @@ export interface ConversationDetail {
   questions: QuestionRecord[];
   /** 这个对话里提出的工作树清理卡片（P4-17，按时间升序）；旧版本没有。 */
   cleanups?: CleanupRecord[];
+  /** 你在这个对话里说的第一句的时间和来源（AU-17 顶上「开始于 … · 来自飞书」）；还没说过话为 null，旧版本没有。 */
+  origin?: { at: string; channel: ChannelProvider | null } | null;
   /** 这个对话提出的任务（AU-17 右栏，迁移 048），新的在前；旧版本没有。 */
   tasks?: TaskSummary[];
   /** 正在处理的那次唤醒的回执输入（AU-15）：页面用 domain 的 receiptStatus 按秒算出「处理中」那一行写的一句；没有在处理的为 null，旧版本没有。 */

@@ -116,11 +116,11 @@ const cleanupScan = {
 const cleanupDone = {
   id: 'clean_1', workspaceId: 'w1', sessionId: 's1', runId: null, status: 'done', scan: cleanupScan, version: 2, createdAt: at(6), decidedAt: at(5),
   results: [
-    { path: cleanupScan.items[0].path, action: 'keep', state: 'kept', note: '主工作树（项目目录本身）' },
-    { path: cleanupScan.items[1].path, action: 'backup_remove', state: 'done', note: '未提交的 1 个文件已备份到 D:/software/PalDockCache/cleanup-backups/clean_1/old-unique；删了工作树，分支 old-unique 保留' },
+    { path: cleanupScan.items[0].path, action: 'keep', state: 'kept', note: '项目目录本身' },
+    { path: cleanupScan.items[1].path, action: 'backup_remove', state: 'done', note: '未提交的 1 个文件已备份到 D:/software/PalDockCache/cleanup-backups/clean_1/old-unique；删了工作目录，分支 old-unique 保留' },
     { path: cleanupScan.items[2].path, action: 'keep', state: 'kept', note: '按你的选择保留' },
     { path: cleanupScan.items[3].path, action: 'remove', state: 'skipped', note: '确认后新增未提交文件 src/x.ts，为保护你的改动已跳过，可以重新扫描' },
-    { path: cleanupScan.items[4].path, action: 'remove', state: 'done', note: '删了工作树和分支 old-ignored' },
+    { path: cleanupScan.items[4].path, action: 'remove', state: 'done', note: '删了工作目录和分支 old-ignored' },
     { path: cleanupScan.items[5].path, action: 'keep', state: 'kept', note: '还没结束的任务「贪吃蛇打包」正在用' },
   ],
 };
@@ -160,6 +160,11 @@ const taskList = [
   { task: task('task-au00', '让 tree.cjs 一直运行', 'review', 20), subtaskStatus: 'review', latestRunStatus: 'succeeded', lastActivityAt: at(6), unmetClosed: 0, waitingUnmet: 1, waitingStuck: 1 },
   { task: task('task-closed', '整理 tree.cjs 的运行说明', 'succeeded', 90), subtaskStatus: 'succeeded', latestRunStatus: 'succeeded', lastActivityAt: at(80), unmetClosed: 1 },
 ];
+// AU-17：这个对话提出的任务（右栏，新的在前）；左栏一个对话来自 Telegram，别的项目有一个对话在等你
+detail.tasks = [taskList[3], taskList[0], taskList[2]];
+overview[2].channel = 'telegram';
+detail.origin = { at: detail.messages[0].createdAt, channel: null };
+overview[3].waiting = true;
 // AU-00：节点「未达成，等你决定」「卡住，等你处理」「未达成，已由你关闭」；任务改用了共享当前分支；验收依据 v1（含截断）
 const outcomeNode = (position, title, status, gateStage, outcome, statusReason) => {
   const n = node(position, title, 'developer', status);

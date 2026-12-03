@@ -133,7 +133,7 @@ function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null): H
 }
 
 /** PalDock 说的一行（居中、灰色）。 */
-function sysLine(...children: Child[]): HTMLElement {
+export function sysLine(...children: Child[]): HTMLElement {
   return h('p', { class: 'sys-line' }, ...children);
 }
 
@@ -143,7 +143,7 @@ export function avatar(name: string): HTMLElement {
   return h('span', { class: `avatar av-${tone}`, 'aria-hidden': 'true' }, [...name][0] ?? '?');
 }
 
-function speech(who: string, mine: boolean, meta: Child[], body: Child[], at: string, extra: Child = null): HTMLElement {
+export function speech(who: string, mine: boolean, meta: Child[], body: Child[], at: string, extra: Child = null): HTMLElement {
   return h(
     'article',
     { class: mine ? 'msg mine' : 'msg' },
@@ -225,7 +225,7 @@ function approvalsOf({ subtask, runs, plan, members }: TaskDetail, stepNo: Reado
   return (plan?.nodes ?? []).flatMap((n) => n.runs.flatMap((r) => r.approvals.map((approval) => ({ approval, who: who(r.run, n.roleName), step: `第 ${stepNo.get(n.node.key)} 步` }))));
 }
 
-function approvalCard(approval: ApprovalRecord, who: string, step: string, act: Act): HTMLElement {
+export function approvalCard(approval: ApprovalRecord, who: string, step: string, act: Act): HTMLElement {
   const card = approvalView(approval, act, { card: true });
   return speech(who, false, [h('span', { class: 'kind' }, `审批 · ${step}`)], [card], approval.requestedAt);
 }

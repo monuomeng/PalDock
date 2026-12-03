@@ -302,6 +302,8 @@ export interface CoordinatorStorePort {
   pendingWakesBefore(wake: Pick<WakeRecord, 'id' | 'sessionId'>): Pick<WakeRecord, 'trigger' | 'summary'>[];
   /** 服务重启：正在跑的唤醒放回队列（对应的 Run 已中断），开始时间保留，频率计数照旧。 */
   requeueRunningWakes(note: string): Change<WakeRecord[]>;
+  /** 你在这个对话里说的第一句（对话从什么时候、从哪个外部聊天开始，AU-17）。 */
+  firstUserMessage(sessionId: string): MessageRecord | undefined;
   recentMessages(sessionId: string, limit: number): MessageRecord[];
   addNotice(input: { sessionId: string; runId: string | null; kind: NoticeKind; body: string; askNativeId?: string | null }): Change<NoticeRecord>;
   /** 这次执行问你、还没答的问题（执行器结束时一并关掉）。 */

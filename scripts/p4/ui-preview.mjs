@@ -49,9 +49,8 @@ for (const width of widths) {
   await page.goto(`${url}#/attention`, 600);
   await page.run(`document.querySelectorAll('.approval details').forEach((d) => d.setAttribute('open', ''))`);
   await page.screenshot(join(out, `attention-code${suffix}.png`));
-  // 对话页右栏：展开「已结束」看取消、完成的任务
+  // 对话页右栏：这个对话里的任务（AU-17）
   await page.goto(`${url}#/chat`, 500);
-  await page.run(`document.querySelector('details.ended-tasks')?.setAttribute('open', '')`);
   await page.screenshot(join(out, `chat-ended${suffix}.png`));
   // 会话管理（2026-11-30）：「⋯」菜单、行内改名、已归档、删除确认框（文件名以 sessions- 开头）
   await page.goto(`${url}#/chat?session=s1`, 500);

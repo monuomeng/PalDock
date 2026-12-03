@@ -122,9 +122,9 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision, pre
   const titles = new Map(nodes.map((n) => [n.node.key, n.node.title]));
   const order = orderByDeps(nodes);
   const stepNo = new Map(order.map(({ view }, i) => [view.node.key, i + 1]));
-  // 等哪一步：表里写标题，没有写「—」；任务群的计划面板里每步一块，写「要等第 N 步」，没有依赖就不写
+  // 等哪一步：表里写标题，没有写「—」；任务群的计划面板和对话里的计划卡每步一块，写「要等第 N 步」，没有依赖就不写
   const deps = (node: PlanNodeView['node']) =>
-    options.inGroup
+    options.inGroup || options.inChat
       ? node.dependsOn.length ? `要等第 ${node.dependsOn.map((k) => stepNo.get(k) ?? k).join('、')} 步` : ''
       : node.dependsOn.map((k) => titles.get(k) ?? k).join('、') || '—';
   return h(
@@ -136,7 +136,6 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision, pre
     isAutoConfirmed(plan) ? h('p', { class: 'hint' }, `简单计划，已自动确认（${time(plan.decidedAt)}）`) : null,
     sharedOverride ? h('p', { class: 'hint warning' }, SHARED_OVERRIDE) : null,
     allowed.confirm ? null : preflightChoiceLine(preflight),
-    options.inChat && !allowed.confirm ? h('p', {}, h('a', { href: taskLink(plan.taskId) }, '查看任务')) : null,
     decide,
     scrollTable(
       h(
