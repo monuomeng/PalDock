@@ -45,7 +45,7 @@ describe('AU-12 只读核对脚本', () => {
 
     const result = inspect(data, { UsageRepository, latestMigration });
     expect(snapshot(data)).toEqual(before);
-    expect(result).toMatchObject({ dbVersion: latestMigration, upToDate: true, counts: { projects: 1, tasks: 1, runs: 2 } });
+    expect(result).toMatchObject({ maybeRunning: false, dbVersion: latestMigration, upToDate: true, counts: { projects: 1, tasks: 1, runs: 2 } });
     expect(result.usage).toMatchObject({ projects: 1, mismatched: 0 });
     expect(result.usage.rows[0]).toMatchObject({ project: '项目1', same: true, page: { runs: 2, inputTokens: 1200, costRuns: 1 } });
     const text = JSON.stringify(result);
@@ -75,6 +75,24 @@ describe('AU-12 只读核对脚本', () => {
     const result = inspect(data, { UsageRepository, latestMigration });
     expect(snapshot(data)).toEqual(before);
     expect(result.counts).toMatchObject({ projects: 2 });
+    // 原目录里有 -wal / -shm：结果里写明 PalDock 可能开着
+    expect(result.maybeRunning).toBe(true);
+  });
+
+  it('原目录里只剩前几次留下的 -shm 和 0 字节的 -wal：照样只拷不开、目录不变，结果写明 PalDock 可能开着', async () => {
+    const data = temp();
+    const store = await openStore(data);
+    store.tasks.ensureWorkspace('a', join(data, 'repo-a'));
+    store.close();
+    // 只读连接打开过一次留下的样子：0 字节的 -wal 和 -shm
+    const peek = new DatabaseSync(join(data, 'paldock.db'), { readOnly: true });
+    peek.prepare('SELECT count(*) FROM workspaces').get();
+    peek.close();
+    expect(readdirSync(data).filter((f) => f.startsWith('paldock.db')).sort()).toEqual(['paldock.db', 'paldock.db-shm', 'paldock.db-wal']);
+    const before = snapshot(data);
+    const result = inspect(data, { UsageRepository, latestMigration });
+    expect(snapshot(data)).toEqual(before);
+    expect(result).toMatchObject({ maybeRunning: true, counts: { projects: 1 } });
   });
 
   it('旧版本的库（恢复演练回到 35）：照样读出版本和行数，不做用量比对；备份按文件名给出升级前的版本', async () => {

@@ -19,18 +19,19 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 /**
  * 把数据目录里的库拷到 dir 下打开，原目录只读文件、不打开库（直接开原库，哪怕只读，也会在原目录建出 -shm / -wal 或改 -shm）。
  * 只拷库和留着的 -wal（-shm 是共享内存索引，打开的一方自己重建）；拷完 quick_check，不过就报错（PalDock 正在写时可能拷到一半）。
- * 调用方用完关掉、删掉 dir。
+ * 调用方用完关掉、删掉 dir。返回打开的拷贝，和拷的时候原目录有没有 -wal 或 -shm（有就说明 PalDock 可能开着，快照不一定精确）。
  */
 export function openCopy(dataRoot, dir) {
   const file = join(dataRoot, 'paldock.db');
   if (!existsSync(file)) throw new Error('数据目录里没有 paldock.db');
+  const sidecars = existsSync(`${file}-wal`) || existsSync(`${file}-shm`);
   for (const suffix of ['', '-wal']) if (existsSync(file + suffix)) copyFileSync(file + suffix, join(dir, `paldock.db${suffix}`));
   const db = new DatabaseSync(join(dir, 'paldock.db'));
   if (Object.values(db.prepare('PRAGMA quick_check').get())[0] !== 'ok') {
     db.close();
     throw new Error('拷出来的库校验不过（PalDock 可能正在写）：退出 PalDock 后再跑');
   }
-  return db;
+  return { db, sidecars };
 }
 
 /** 用量比对的指标（用量页合计那几格）。 */
@@ -44,7 +45,8 @@ export function inspect(dataRoot, { appDir = null, days = 30, now = new Date(), 
   const work = mkdtempSync(join(tmpdir(), 'pd-au12-check-'));
   let db;
   try {
-    db = openCopy(dataRoot, work);
+    const copy = openCopy(dataRoot, work);
+    db = copy.db;
     const one = (sql, ...args) => db.prepare(sql).get(...args);
     const dbVersion = one('SELECT max(version) AS v FROM schema_migrations')?.v ?? 0;
     const tables = Object.fromEntries(
@@ -69,7 +71,7 @@ export function inspect(dataRoot, { appDir = null, days = 30, now = new Date(), 
     };
     // 用量比对只在库已是当前版本时做（旧库没有用量那几列）
     const usage = UsageRepository && (latestMigration === null || dbVersion === latestMigration) ? compareUsage(db, UsageRepository, numberOf, days, now) : null;
-    return { dbVersion, latestMigration, upToDate: latestMigration === null ? null : dbVersion === latestMigration, counts, tables, backups: backupsOf(dataRoot), app: appDir ? appVersion(appDir) : null, usage };
+    return { maybeRunning: copy.sidecars, dbVersion, latestMigration, upToDate: latestMigration === null ? null : dbVersion === latestMigration, counts, tables, backups: backupsOf(dataRoot), app: appDir ? appVersion(appDir) : null, usage };
   } finally {
     db?.close();
     rmSync(work, { recursive: true, force: true });

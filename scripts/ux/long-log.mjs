@@ -325,7 +325,7 @@ async function prepareCopy(source) {
   mkdirSync(dataRoot, { recursive: true });
   if (existsSync(join(source, 'artifacts'))) cpSync(join(source, 'artifacts'), join(dataRoot, 'artifacts'), { recursive: true });
   // 原目录只拷文件、不打开库（只读连接也会在原目录建 -shm / -wal）；拷过来的那份合并掉 -wal，副本目录里只剩一个库文件
-  const copy = openCopy(source, dataRoot);
+  const { db: copy, sidecars } = openCopy(source, dataRoot);
   copy.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   copy.close();
   // 各表行数（只记数字）：迁移前、迁移后各记一次，AU-12 用来核对升级没丢数据
@@ -365,7 +365,7 @@ async function prepareCopy(source) {
   db.close();
   return {
     tables: migrated.tables,
-    upgrade: { before, after: migrated },
+    upgrade: { before, after: migrated, maybeRunning: sidecars },
     chat: chat && { hash: `#/chat?session=${encodeURIComponent(chat.id)}`, count: chat.n },
     task: task && { hash: `#/task/${encodeURIComponent(task.id)}`, count: task.n },
   };
@@ -665,6 +665,10 @@ function markdown(result, summary) {
     ...(result.upgrade
       ? [
           `### 数据副本各表行数（迁移前第 ${result.upgrade.before.version} 版 → 迁移后第 ${result.upgrade.after.version} 版）`,
+          '',
+          result.upgrade.maybeRunning
+            ? '拷的时候原目录里有 paldock.db-wal 或 -shm：PalDock 可能开着，这份快照不一定精确（要准就在 PalDock 退出后再跑一次）。'
+            : '拷的时候原目录里没有 -wal / -shm：PalDock 没开着，快照是精确的。',
           '',
           '| 表 | 迁移前 | 迁移后 |',
           '|---|---|---|',
