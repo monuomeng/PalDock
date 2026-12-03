@@ -6,11 +6,8 @@ const jumpTo = P.get('jump'); // 演示点了快捷跳转：滚到那一块、�
 document.documentElement.dataset.theme = P.get('theme') ?? 'light';
 const M = window.MOCK;
 
-// ---- 数据 ----
-const PALDOCK = { name: 'PalDock', path: 'D:\\PalDock', meta: '任务 5 · 等你 2', counts: { chat: 3, tasks: 5, attention: 2, services: 2 } };
-const PERSONAL = { name: '个人空间', path: '不是代码项目：桌宠聊天和待办落在这里', meta: '任务 2', personal: true, counts: { chat: 6, tasks: 2, attention: 0, services: 0 } };
-const REGRESS = { name: 'yunxiao-regression-测试集（2026 Q4 大模型回归）', path: 'D:\\work\\clients\\某客户\\yunxiao-regression-2026q4\\packages\\runner', meta: '任务 1 · 进行中 1', counts: { chat: 1, tasks: 1, attention: 0, services: 1 } };
-const FRESH = { name: 'invoice-ocr', path: 'D:\\work\\invoice-ocr', meta: '刚添加 · 还没有任务', counts: { chat: 0, tasks: 0, attention: 0, services: 0 } };
+// ---- 数据（项目目录和对话页共用，在 shell.js） ----
+const { paldock: PALDOCK, personal: PERSONAL, regress: REGRESS, fresh: FRESH } = PROJ;
 const MANY_EXTRA = [
   ['客户门户（新版，Next.js 15 + 多租户权限改造，含 SSO 对接和审计日志）', 'D:\\work\\clients\\某客户\\portal-v2\\apps\\web-portal-multi-tenant'],
   ['data-pipeline', 'D:\\work\\data-pipeline'],
@@ -127,15 +124,6 @@ function services() {
   return `<section class="card" id="services">${head('services', `常驻进程 ${list.length}`, '任务结束后还在运行的程序；PalDock 退出时会先停掉并核实')}${list
     .map((s) => `<div class="svc"><div><b>${esc(s.name)}</b> ${pill('run', s.state)}<span class="muted small">${s.since}</span></div><code class="svc-cmd">${esc(s.cmd)}</code><span class="muted small">目录 ${esc(s.dir)} · 来自 ${esc(s.task)}</span><div class="actions"><button class="btn">看输出</button><button class="btn quiet">停止</button></div></div>`)
     .join('')}</section>`;
-}
-
-// ---- 没有项目：添加项目的三种方式放在目录里，右边只说明 ----
-function addWays() {
-  return `<div class="dir-ways"><p class="muted small">还没有项目。选一种方式添加：</p><button class="way"><b>选已有的 git 仓库</b><span class="muted">直接用</span></button><button class="way"><b>选一个普通文件夹</b><span class="muted">PalDock 先说明要做什么（初始化 git、第一次提交、忽略规则），你确认再做</span></button><button class="way"><b>新建空项目</b><span class="muted">起名、选位置，PalDock 建好</span></button></div>`;
-}
-function noProject() {
-  return `<div class="empty-box wide"><p class="big"><b>先在左边添加一个项目</b></p>
-    <p class="muted">项目就是助手们干活的地方：一个代码仓库，或者一个普通文件夹。添加以后才能对话、派任务。只想和桌宠聊天，用「个人空间」，不用选目录。</p></div>`;
 }
 
 // ---- 编辑提示词：PalDock 固定的规则（只读）+ 你可以改的那段 ----

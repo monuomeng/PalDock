@@ -103,34 +103,6 @@ function head() {
     <div class="req card"><div class="req-head"><b>验收依据 v${M.requirement.version}</b><span class="muted small">${M.requirement.source} · ${M.requirement.chars.toLocaleString()} 字</span><a class="link">查看全文和改动 →</a></div><p class="clamp3">${esc(M.requirement.body)}</p></div></header>`;
 }
 
-const KIND = { plan: '提计划', dispatch: '派工', handoff: '交接', review: '审阅' };
-function speech(s) {
-  if (s.card) return s.card === 'approval' ? approvalCard(s) : decideCard(s);
-  if (s.who === 'paldock') return `<div class="sys-line">${esc(s.text)} · ${s.time}</div>`;
-  const mine = s.who === 'you';
-  const m = mine ? { name: '你', avatar: '你' } : member(s.who);
-  const tag = KIND[s.kind] ? `<span class="kind">${KIND[s.kind]}${s.to ? ` → ${esc(s.to)}` : ''}</span>` : '';
-  const fold = s.fold ? `<details class="fold"><summary>${esc(s.fold.title)}</summary><pre class="code">${esc(s.fold.body)}</pre></details>` : '';
-  return `<article class="msg ${mine ? 'mine' : ''}">${avatar(s.who, m.avatar)}<div class="msg-body"><div class="msg-meta">${mine ? '' : `<b>${m.name}</b>`}${tag}<span class="muted time">${s.time}</span></div><div class="bubble">${esc(s.text)}${fold}</div></div></article>`;
-}
-
-// 审批窗口：上面文字、中间命令（深色代码块）、下面按钮；发起的成员头像在左边
-function approvalCard(s) {
-  const m = member(s.who);
-  return `<article class="msg">${avatar(s.who, m.avatar)}<div class="msg-body"><div class="msg-meta"><b>${m.name}</b><span class="kind">审批 · ${s.step}</span><span class="muted time">${s.time}</span></div>
-    <section class="s-card approval"><div class="s-card-head">${pill('decide', '等你审批')}<b>${esc(s.title)}</b></div><p>${esc(s.text)}</p>
-    <pre class="term">${esc(s.cmd)}</pre><div class="actions">${s.buttons.map((b, i) => `<button class="btn ${i === 0 ? 'primary' : ''}">${b}</button>`).join('')}<span class="muted small spacer-left">在桌面和飞书上都能批，先批的算</span></div></section></div></article>`;
-}
-
-// 等你决定：PalDock 发出的卡片，占发言流整宽；做过决定的收成一行结论，按钮去掉
-function decideCard(s) {
-  const foot = s.done
-    ? `<p class="done-line">✓ ${esc(s.done)}</p>`
-    : `<div class="actions">${s.buttons.map((b, i) => `<button class="btn ${i === 0 ? 'primary' : i === s.buttons.length - 1 ? 'quiet' : ''}">${b}</button>`).join('')}</div>`;
-  return `<section class="s-card decide ${s.done ? 'settled' : ''}"><div class="s-card-head">${s.done ? pill('muted', `${s.badge} · 已决定`) : pill('decide', `${s.badge}，等你决定`)}<span class="muted small">${s.step}</span><b>${esc(s.title)}</b>${s.time ? `<span class="muted small time">${s.time}</span>` : ''}</div>
-    ${s.done ? '' : `<p>${esc(s.text)}</p><p class="why">${esc(s.why)}</p>`}${foot}</section>`;
-}
-
 function composer() {
   return `<footer class="g2-composer"><div class="g2-input"><span class="muted">在群里说点什么…（Enter 发送，Shift+Enter 换行）</span></div>
     <div class="composer-foot"><span class="muted small">现在：你说的话交给协调助手，由它转给成员。@ 成员直接送到它那里，第二步做。</span><span class="spacer"></span><button class="btn primary">发送</button></div></footer>`;
