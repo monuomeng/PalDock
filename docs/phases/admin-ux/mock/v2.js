@@ -1,5 +1,5 @@
 // 任务群界面稿 v2：按 Willem 2026-12-03 的标注改的方向 C。四栏：图标栏｜任务列表（可收起）｜中间群聊｜右栏（成员、计划、运行记录）。
-// 只是静态稿，不连本地服务。长内容沿用 data.js；这一版的发言流、计划和运行记录写在下面（和 data.js 的旧稿互不影响）。
+// 只是静态稿，不连本地服务。图标栏、pill、头像这些共用件在 shell.js。长内容沿用 data.js；这一版的发言流、计划和运行记录写在下面（和 data.js 的旧稿互不影响）。
 const P = new URLSearchParams(location.search);
 const empty = P.get('state') === 'empty';
 const collapsed = P.get('collapsed') === '1';
@@ -8,7 +8,6 @@ const modal = P.get('modal'); // req：验收依据弹框；plan：计划详情
 const openRun = P.has('run') ? Number(P.get('run')) : -1; // 运行记录展开第几条（从 0 数）
 document.documentElement.dataset.theme = P.get('theme') ?? 'light';
 const M = window.MOCK;
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 // ---- 这一版的数据：第 1 步未达成后你选了重新开始，第二次运行要起常驻进程，等你审批；第 2 步还卡着 ----
 const MEMBERS = [
@@ -79,27 +78,7 @@ const STREAM = [
   { card: 'approval', who: 'devA', step: '第 1 步', title: '开发助手要运行一条命令', text: '在后台启动 node 进程运行 tools/tree.cjs，任务结束后它还在；输出写到 .paldock\\logs\\tree.log。以后你可以在项目页的「常驻进程」里停掉它。', cmd: CMD, buttons: ['允许', '拒绝'], time: '10:16' },
 ];
 
-// ---- 图标栏 ----
-const ICONS = {
-  chat: '<path d="M4 5h16v11H9l-5 4z"/>',
-  tasks: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
-  attention: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20h4"/>',
-  new: '<path d="M12 5v14M5 12h14"/>',
-  project: '<path d="M3 7h7l2 2h9v10H3z"/>',
-  moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
-  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>',
-};
-const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>`;
-function nav() {
-  const items = [['chat', '对话'], ['tasks', '任务'], ['attention', '待我处理'], ['new', '新建任务'], ['project', '项目'], ['settings', '设置']]
-    .map(([k, label]) => `<a class="nav-item" ${k === 'tasks' ? 'aria-current="page"' : ''}>${icon(k)}<span>${label}</span>${k === 'attention' && !empty ? '<b class="badge">2</b>' : ''}</a>`)
-    .join('');
-  return `<aside class="nav g2-nav"><div class="brand"><span class="logo">P</span></div><nav>${items}</nav><div class="dnd" title="免打扰到 18:00，「PalDock」的审批除外；点一下结束">${icon('moon')}<span>免打扰</span><span>到 18:00</span></div><div class="nav-foot"><span class="dot ok"></span></div></aside>`;
-}
-
-const pill = (tone, text) => `<span class="pill tone-${tone}">${tone === 'decide' ? '<i class="dot"></i>' : ''}${esc(text)}</span>`;
 const TONE = { decide: 'decide', approval: 'decide', running: 'run', done: 'muted', closed: 'muted' };
-const avatar = (id, text) => `<span class="avatar av-${id}">${text}</span>`;
 
 // ---- 任务列表（可收起） ----
 function taskList() {
@@ -222,7 +201,7 @@ function profile(m) {
 }
 
 document.title = '任务群 v2.1';
-document.body.innerHTML = `<div class="g2 ${collapsed ? 'collapsed' : ''}">${nav()}${taskList()}${middle()}${right()}${modal === 'plan' ? planPanel() : ''}</div>${modal === 'req' ? reqModal() : ''}`;
+document.body.innerHTML = `<div class="g2 ${collapsed ? 'collapsed' : ''}">${nav('tasks', empty ? 0 : 2)}${taskList()}${middle()}${right()}${modal === 'plan' ? planPanel() : ''}</div>${modal === 'req' ? reqModal() : ''}`;
 const stream = document.getElementById('stream');
 const timeline = document.getElementById('timeline');
 // 运行记录打开时停在最新一条；点开一条：就地展开，聊天跳到当时那一句并闪一下

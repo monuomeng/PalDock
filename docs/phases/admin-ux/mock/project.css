@@ -1,0 +1,62 @@
+/* 项目页 v2（方向 C，按 Willem 标注）：图标栏｜项目目录｜右边。配色、按钮、表格、下拉沿用 mock.css，图标栏和弹框沿用 v2.css。 */
+.pj { display: grid; grid-template-columns: 78px 288px minmax(0, 1fr); height: 100vh; }
+@media (max-width: 1240px) {
+  .pj { grid-template-columns: 78px 240px minmax(0, 1fr); }
+  .roles .select { min-width: 132px; }
+  .roles td.muted { min-width: 150px; }
+  .model-cell { min-width: 0; }
+}
+
+/* 项目目录 */
+.dir { border-right: 1px solid var(--border); padding: 14px 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0; background: var(--canvas); }
+.dir-head { display: flex; align-items: baseline; gap: 8px; }
+.dir-head h2 { margin: 0; font-size: 1.05em; }
+.dir-search { border: 1px solid var(--border); border-radius: 999px; padding: 4px 14px; background: var(--bg); font-size: 0.92em; }
+.dir-scroll { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 2px; margin: 0 -4px; padding: 0 4px; }
+.dir-row { display: flex; flex-direction: column; gap: 1px; padding: 8px 10px; border-radius: 10px; color: inherit; text-decoration: none; min-width: 0; }
+.dir-row.sel { background: var(--bg); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08); }
+.dir-name { font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.4; }
+.dir-path { font-size: 0.8em; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.dir-desc { font-size: 0.8em; color: var(--muted); line-height: 1.4; }
+.dir-mark { font-size: 0.78em; font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: 6px; padding: 0 6px; margin-right: 6px; }
+.dir-add { align-self: stretch; }
+
+/* 右边 */
+.proj-main { overflow: auto; padding: 14px 20px 24px; min-width: 0; }
+.jumps { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; padding: 10px 16px; }
+.j-title { display: flex; flex-direction: column; min-width: 0; max-width: 380px; }
+.j-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.j-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.j-links { display: flex; gap: 6px; flex-wrap: wrap; }
+.jump { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 999px; padding: 3px 12px; color: var(--fg); text-decoration: none; background: var(--bg); white-space: nowrap; }
+.jump svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
+.jump b { color: var(--muted); font-weight: 600; }
+.jump.hot { border-color: var(--decide); }
+.jump.hot b { color: var(--decide); }
+.hint { margin: 0 0 8px; color: var(--muted); }
+.notice-line { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 8px; background: var(--decide-bg); border-radius: 10px; padding: 8px 12px; }
+.added { display: inline-block; font-size: 0.82em; color: var(--decide); background: var(--decide-bg); border-radius: 6px; padding: 0 8px; margin-top: 2px; }
+.roles tr.new-row td { background: color-mix(in srgb, var(--decide-bg) 45%, transparent); }
+.roles td .btn + .btn { margin-left: 4px; }
+.kv dd .link { margin-left: 10px; }
+
+/* 编辑提示词 */
+.dialog.wide { width: min(980px, calc(100vw - 80px)); }
+.prompt-body { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pr-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.pr-head { display: flex; gap: 8px; align-items: center; }
+.pr-sec p { margin: 0; }
+.ro { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; color: var(--muted); font-size: 0.92em; white-space: pre-wrap; }
+.editable { max-height: none; min-height: 300px; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); font-size: 0.95em; }
+.d-foot { display: flex; gap: 10px; align-items: center; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+@media (max-width: 1100px) { .prompt-body { grid-template-columns: 1fr; } }
+
+/* 待我处理 v2：目录里每个项目的「等你 / 卡住」，没事的项目淡一点 */
+.att-counts { display: flex; gap: 6px; margin-top: 2px; }
+.cnt { font-size: 0.8em; font-weight: 600; border-radius: 999px; padding: 0 8px; background: var(--decide-bg); color: var(--decide); }
+.cnt.stuck { background: var(--decide); color: #fff; }
+.dir-row.quiet .dir-name { color: var(--muted); font-weight: 500; }
+.dir-sep { border-top: 1px solid var(--border); margin: 4px 6px; }
+.att-top { display: flex; gap: 12px; align-items: baseline; margin-bottom: 10px; }
+.att-top h1 { font-size: 1.15em; margin: 0; }
+.proj-tag { color: var(--fg); font-weight: 600; }
