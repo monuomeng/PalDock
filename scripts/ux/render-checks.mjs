@@ -270,6 +270,8 @@ const group = await page.evaluate(() => {
     approvals: stream.querySelectorAll('[data-e2e="approval"][data-status="pending"] [data-action="allow-once"]').length,
     decide: stream.querySelectorAll('[data-e2e="decide-card"]').length,
     decideButtons: [...stream.querySelectorAll('[data-e2e="decide-card"]')].map((c) => [...c.querySelectorAll('button')].map((b) => b.textContent).join('/')),
+    // 未达成的卡上实心的不是接受类按钮（P4-08：失败不能被顺手放行）；卡住的仍是「通过」实心；退回理由框默认收起
+    decidePrimary: [...stream.querySelectorAll('[data-e2e="decide-card"]')].map((c) => ({ unmet: c.textContent.includes('未达成'), primary: [...c.querySelectorAll('button.primary')].map((b) => b.textContent).join('/'), accept: c.querySelector('[data-e2e="accept"]')?.textContent, input: !!c.querySelector('input') })),
     sideApprovals: document.querySelectorAll('.tg-side [data-e2e="approval"]').length,
     sideDecisions: [...document.querySelectorAll('.tg-side button')].filter((b) => /通过|放弃这一步|重新开始/.test(b.textContent)).length,
     stuckAtBottom: Math.abs(stream.scrollHeight - stream.scrollTop - stream.clientHeight) < 4,
@@ -279,7 +281,13 @@ const group = await page.evaluate(() => {
 check('任务群标签：项目、发起的对话、状态', group.tags[0] === 'PalDock' && group.tags[1] === '对话「P4 开发」' && group.tags.some((t) => t.startsWith('等你决定')), JSON.stringify(group.tags));
 check('发言流：你说的在右边（原话三句 + 任务群里两句），成员在左边', group.mine.length === 5 && group.others.includes('协调助手') && group.others.includes('开发助手') && group.others.includes('审阅助手'), JSON.stringify({ mine: group.mine, others: group.others }));
 check('发言流：飞书来的标「来自飞书」，回复在对话里的给链接', group.feishu && group.elsewhere);
-check('审批卡和等你决定的卡在发言流里，右栏不重复', group.approvals === 1 && group.decide === 2 && group.decideButtons.every((b) => b.includes('通过') && b.includes('放弃这一步')) && group.sideApprovals === 0 && group.sideDecisions === 0, JSON.stringify(group));
+check('审批卡和等你决定的卡在发言流里，右栏不重复', group.approvals === 1 && group.decide === 2 && group.decideButtons.every((b) => b.includes('放弃这一步')) && group.sideApprovals === 0 && group.sideDecisions === 0, JSON.stringify(group));
+check(
+  '等你决定的卡：未达成时接受写「接受并关闭」、不是实心，实心的是「重新开始」或没有；卡住的「通过」实心；退回理由框默认收起',
+  group.decidePrimary.length === 2 && group.decidePrimary.every((d) => !d.input) && group.decidePrimary.some((d) => d.unmet) &&
+    group.decidePrimary.every((d) => (d.unmet ? d.accept === '接受并关闭' && !/通过|接受/.test(d.primary) && (d.primary === '' || d.primary === '重新开始') : d.accept === '通过' && d.primary === '通过')),
+  JSON.stringify(group.decidePrimary),
+);
 check('打开任务群停在最新一条；输入框下说明话交给哪个对话', group.stuckAtBottom && group.hint.includes('对话「P4 开发」'), JSON.stringify({ bottom: group.stuckAtBottom, hint: group.hint }));
 
 // 任务页上不出现内部代号（角色代号、执行器代号、worktree、节点）

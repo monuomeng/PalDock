@@ -5,7 +5,7 @@ import { ATTENTION_LABEL, time } from '../format.js';
 import { attentionLink, chatLink, navigate, taskLink } from '../router.js';
 import { revealAndFlash } from '../scroll-anchor.js';
 import { approvalGroupView, approvalView, type Act } from './approval-card.js';
-import { countCards, dirOrder, filterCounts, filterOf, FILTER_LABEL, grouped, type AttentionFilter, type DirCounts } from './attention-counts.js';
+import { cardOrder, countCards, dirOrder, filterCounts, filterOf, FILTER_LABEL, grouped, type AttentionFilter, type DirCounts } from './attention-counts.js';
 import { nodeDecisions, preflightPanel } from './plan-view.js';
 import { reasonView } from './reason.js';
 import { projectDir, workspaceRow } from './project-dir.js';
@@ -40,7 +40,7 @@ export async function attentionView(route: { workspaceId: string | undefined; fi
       error.textContent = (e as Error).message;
     }
   };
-  const cards = grouped(items);
+  const cards = grouped(items).sort(cardOrder);
   const selected = workspaces.find((w) => w.id === route.workspaceId) ?? null;
   const inProject = selected ? cards.filter(([i]) => i.workspaceId === selected.id) : cards;
   const filters = filterCounts(inProject);

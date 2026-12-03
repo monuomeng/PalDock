@@ -1,6 +1,6 @@
 import type { ApprovalRecord, AttentionItem } from '@paldock/contracts';
 import { describe, expect, it } from 'vitest';
-import { countCards, dirOrder, filterCounts, filterOf, grouped } from './attention-counts.js';
+import { cardOrder, countCards, dirOrder, filterCounts, filterOf, grouped } from './attention-counts.js';
 
 const item = (kind: AttentionItem['kind'], extra: Partial<AttentionItem> = {}): AttentionItem => ({ kind, itemId: `${kind}-${Math.random()}`, taskId: 't', runId: null, title: kind, reason: null, since: '2026-12-03T00:00:00Z', read: false, workspaceId: 'w1', stuck: false, subtaskId: null, ...extra });
 const approval = (id: string, groupId: string | null) => ({ id, groupId }) as ApprovalRecord;
@@ -42,5 +42,19 @@ describe('待我处理目录的数字（AU-18）', () => {
     expect(filterOf(item('plan', { plan: plan({ status: 'issues', choice: 'ignore' }) }))).toBe('plan');
     const cards = grouped([item('approval', { approval: approval('a1', 'g') }), item('approval', { approval: approval('a2', 'g') }), item('blocked', { stuck: true }), item('review', { stuck: true }), item('notice')]);
     expect(filterCounts(cards)).toEqual([['approval', 1], ['stuck', 2], ['notice', 1]]);
+  });
+
+  it('卡片顺序：审批最前（先过期的在前），其余等你的按等的时间从新到旧，通知最后', () => {
+    const at = (h: number) => `2026-12-03T${String(h).padStart(2, '0')}:00:00Z`;
+    const appr = (id: string, expiresAt: string) => item('approval', { itemId: id, since: at(1), approval: { id, groupId: null, expiresAt } as ApprovalRecord });
+    const items = [
+      item('notice', { itemId: 'n', since: at(9) }),
+      item('blocked', { itemId: 'old', since: at(2) }),
+      appr('late', at(12)),
+      item('plan', { itemId: 'new', since: at(8) }),
+      appr('soon', at(10)),
+      item('review', { itemId: 'mid', since: at(5) }),
+    ];
+    expect(grouped(items).sort(cardOrder).map(([i]) => i.itemId)).toEqual(['soon', 'late', 'new', 'mid', 'old', 'n']);
   });
 });

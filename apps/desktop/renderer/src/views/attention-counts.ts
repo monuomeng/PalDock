@@ -77,3 +77,14 @@ export function filterCounts(cards: readonly [AttentionItem, ApprovalRecord[]][]
   for (const [item] of cards) n.set(filterOf(item), (n.get(filterOf(item)) ?? 0) + 1);
   return FILTER_ORDER.filter((f) => n.has(f)).map((f) => [f, n.get(f)!]);
 }
+
+/**
+ * 右边卡片的顺序：等你的在前、通知在最后；等你的里面审批最前（会过期，先过期的在前），其余按等的时间从新到旧。
+ * 同一组审批按代表这一组的那条排。
+ */
+export function cardOrder([a]: readonly [AttentionItem, readonly ApprovalRecord[]], [b]: readonly [AttentionItem, readonly ApprovalRecord[]]): number {
+  const rank = (i: AttentionItem) => (i.kind === 'notice' ? 2 : i.kind === 'approval' ? 0 : 1);
+  if (rank(a) !== rank(b)) return rank(a) - rank(b);
+  if (a.kind === 'approval' && a.approval && b.approval) return a.approval.expiresAt.localeCompare(b.approval.expiresAt);
+  return b.since.localeCompare(a.since);
+}

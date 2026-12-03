@@ -235,35 +235,67 @@ function editControls(view: PlanNodeView, plan: PlanDetail['plan'], act: Act): H
   ];
 }
 
+/** 点了「退回」、还没发出去的步骤：理由框开着，写了一半的字留着（事件重绘不丢）。 */
+const reworking = new Map<string, string>();
+
+/** 「退回」默认只是一个按钮，点了才展开理由框（和计划卡的「改一下」同一种做法）；理由必填，发出去就退回重做。 */
+function reworkControl(subtaskId: string, title: string, send: (note: string) => Promise<void>, act: Act): HTMLElement {
+  const box = h('span', { class: 'rework' });
+  const draw = (): void => {
+    const draft = reworking.get(subtaskId);
+    if (draft === undefined) {
+      box.replaceChildren(h('button', { type: 'button', 'data-e2e': 'rework', onclick: () => (reworking.set(subtaskId, ''), draw(), box.querySelector('input')?.focus()) }, '退回'));
+      return;
+    }
+    const input = h('input', { type: 'text', 'data-keep': `rework-${subtaskId}`, placeholder: '退回理由（交给助手照着重做）', 'aria-label': `${title} 的退回理由` }) as HTMLInputElement;
+    input.value = draft;
+    input.addEventListener('input', () => reworking.set(subtaskId, input.value));
+    const go = act(async () => {
+      await send(input.value.trim());
+      reworking.delete(subtaskId);
+    });
+    box.replaceChildren(
+      input,
+      h('button', { type: 'button', 'data-e2e': 'rework-send', onclick: () => void (input.value.trim() ? go() : input.focus()) }, '退回重做'),
+      h('button', { type: 'button', onclick: () => (reworking.delete(subtaskId), draw()) }, '算了'),
+    );
+  };
+  draw();
+  return box;
+}
+
 /**
  * 交给你的这一步能做的决定：通过 / 退回（带理由），合并失败时交回重做 / 重试合并，放弃这一步，重新开始。
- * 计划表和任务群发言流里「等你决定」的卡片共用（AU-02 b 段）。
+ * 计划表、任务群发言流里「等你决定」的卡片和待我处理的卡片共用（AU-02 b 段、AU-18）。
+ * 结论是未达成时不把放行做成最顺手的一下（P4-08 没过验收就是失败被放行）：接受写「接受并关闭」、不做实心；
+ * 有「重新开始」时它是实心的主按钮，没有就不放主按钮。
  */
 export function nodeDecisions(view: Pick<PlanNodeView, 'subtask' | 'actions' | 'merge'> & { node: { title: string } }, act: Act): HTMLElement[] {
   const { node, subtask, actions: allowed, merge } = view;
   if (!subtask || !allowed) return [];
-  const decide = (decision: 'accept' | 'rework', note?: string) =>
-    act(() => call('review.decide', { subtaskId: subtask.id, expectedVersion: subtask.version, decision, ...(note ? { note } : {}) }));
-  const note = h('input', { type: 'text', 'data-keep': `rework-${subtask.id}`, placeholder: '退回理由', 'aria-label': `${node.title} 的退回理由` }) as HTMLInputElement;
+  const unmet = subtask.outcome === 'unmet';
+  const decide = (decision: 'accept' | 'rework', note?: string) => call('review.decide', { subtaskId: subtask.id, expectedVersion: subtask.version, decision, ...(note ? { note } : {}) });
   // 合进集成分支失败（冲突或集成检查没过）：交回开发助手在集成分支最新提交上重做，或你自己改好后重试合并
   const mergeFailed = allowed.review && merge && (merge.phase === 'conflict' || merge.phase === 'check_failed');
+  const restart = allowed.restart
+    ? h('button', { type: 'button', class: unmet ? 'primary' : undefined, 'data-e2e': 'restart', onclick: act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action: 'restart' })) }, '重新开始')
+    : null;
   const review = mergeFailed
     ? [
         h('button', { type: 'button', class: 'primary', onclick: act(() => call('merge.redo', { subtaskId: subtask.id, expectedVersion: subtask.version })) }, '交回开发助手重做'),
-        h('button', { type: 'button', onclick: decide('accept') }, '我已处理，重试合并'),
+        h('button', { type: 'button', onclick: act(() => decide('accept')) }, '我已处理，重试合并'),
         h('div', { class: 'hint' }, `这一步的工作目录：${subtask.worktreePath ?? '—'}`),
       ]
     : allowed.review
       ? [
-          h('button', { type: 'button', class: 'primary', onclick: decide('accept') }, '通过'),
-          note,
-          h('button', { type: 'button', onclick: () => void (note.value.trim() ? decide('rework', note.value.trim())() : (note.focus(), undefined)) }, '退回'),
+          h('button', { type: 'button', class: unmet ? undefined : 'primary', 'data-e2e': 'accept', onclick: act(() => decide('accept')) }, unmet ? '接受并关闭' : '通过'),
+          reworkControl(subtask.id, node.title, async (note) => void (await decide('rework', note)), act),
         ]
       : [];
   // 交给你的节点也可以放弃（AU-00）：按失败处理，下游随之阻塞
   const abandon = allowed.abandon && subtask.status === 'review' ? h('button', { type: 'button', class: 'danger', onclick: act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action: 'abandon' })) }, '放弃这一步') : null;
-  const restart = allowed.restart ? h('button', { type: 'button', onclick: act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action: 'restart' })) }, '重新开始') : null;
-  return [...review, ...(abandon ? [abandon] : []), ...(restart ? [restart] : [])];
+  // 未达成时「重新开始」排最前（主按钮）
+  return [...(unmet && restart ? [restart] : []), ...review, ...(abandon ? [abandon] : []), ...(!unmet && restart ? [restart] : [])];
 }
 
 /** 节点的一行：目标、路径、检查命令、依赖、状态与闸门（检查结果、越界文件、审阅结论），以及人工通过 / 退回 / 重新开始（任务群里在发言流，不在这里）。 */

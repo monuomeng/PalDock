@@ -480,12 +480,15 @@ dialog.req-dialog::backdrop { background: rgba(20, 24, 30, 0.45); }
 .att-card > .why, .att-card > .att-body, .att-card > p { margin: 10px 0 0; }
 .att-card > .panel { margin: 10px 0 0; padding: 0; border: none; background: none; }
 .att-card > .actions, .att-card .approval .actions { margin: 12px 0 0; }
-.att-card .actions input[type="text"] { flex: 0 1 280px; min-width: 0; }
 .att-tag { font-size: 12px; font-weight: 600; border-radius: var(--radius-pill); padding: 0 8px; white-space: nowrap; background: var(--warn-bg); color: var(--warn-fg); }
 .att-tag.tag-approval, .att-tag.tag-unconfirmed { color: var(--danger); }
 .att-tag.tag-notice, .att-tag.tag-review { background: var(--panel); color: var(--muted); }
 .att-filters { margin: 0 0 14px; }
 .att-filters .chip { display: inline-flex; align-items: center; text-decoration: none; color: var(--fg); border: 1px solid var(--border); background: var(--bg); }
+.att-filters .chip[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
+/* 「退回」点开后的理由框和两个按钮，和别的按钮在同一行里换行 */
+.rework { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.rework input[type="text"] { width: 280px; max-width: 100%; }
 .att-page { display: grid; grid-template-columns: 288px minmax(0, 1fr); height: 100%; min-height: 520px; }
 .att-main { overflow-y: auto; padding: 20px 28px 48px; min-width: 0; }
 .att-top { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
