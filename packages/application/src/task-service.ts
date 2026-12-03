@@ -26,6 +26,7 @@ import {
   type TaskDetail,
   type MemberProfile,
   type KeyNode,
+  type KickoffView,
   type TaskMemberView,
   type TaskRecord,
   type TaskSummary,
@@ -276,7 +277,16 @@ export class TaskService {
     const none = { cancel: false, review: false, continueFrom: false, resume: false, restart: false, abandon: false };
     const detail = this.planDetail(task, plan, sources);
     const keyNodes = this.keyNodes(task, detail, detail.nodes, detail.members ?? [], sources);
-    return { task, workspace, subtask: null, runs: [], actions: { ...none, cancel: !taskMachine.isTerminal(task.status) }, plan: detail, requirement, keyNodes, talk: this.talk(task, requirement) };
+    const kickoff = this.kickoffView(task.id, sources.nameOf);
+    return { task, workspace, subtask: null, runs: [], actions: { ...none, cancel: !taskMachine.isTerminal(task.status) }, plan: detail, requirement, keyNodes, talk: this.talk(task, requirement), kickoff };
+  }
+
+  /** 最近一次开工会（AU-13），带上成员名。 */
+  private kickoffView(taskId: string, nameOf: (role: string) => string): KickoffView | null {
+    const kickoff = this.store.kickoffs.latestOfTask(taskId);
+    if (!kickoff) return null;
+    const named = <T extends { role: string }>(rows: T[]) => rows.map((r) => ({ ...r, name: nameOf(r.role) }));
+    return { kickoff, members: named(this.store.kickoffs.members(kickoff.id)), questions: named(this.store.kickoffs.questions(kickoff.id)) };
   }
 
   /** 运行记录的关键节点（AU-02 c 段）。 */

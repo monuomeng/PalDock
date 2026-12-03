@@ -293,6 +293,69 @@ const au00Detail = {
     sessionId: 's1', sessionTitle: 'P4 开发', fromChat: true, since: at(30), channel: null,
   },
 };
+// AU-13 开工会：确认计划后先不派，开发、测试各看一遍计划提问题；协调助手答了能答的，拿不准的两条合成一张问你（task-kick），
+// 另一个任务已经答完开工（task-kick2：带开工说明和一句说明，测试助手那一轮超时没交）
+const kickNode = (position, title, role, taskId) => {
+  const n = node(position, title, role, 'queued');
+  return { ...n, node: { ...n.node, planId: `p-${taskId}` }, subtask: { ...n.subtask, id: `sub-${taskId}-${position}`, taskId } };
+};
+const kickPlan = (taskId) => ({
+  ...plan,
+  plan: { ...plan.plan, id: `p-${taskId}`, taskId, createdAt: at(12), decidedAt: at(11) },
+  nodes: [kickNode(1, '给导出加 CSV 格式，表头用中文', 'developer', taskId), kickNode(2, '用 2000 行的样例表核对导出结果', 'tester', taskId)],
+  taskStatus: 'queued',
+  timeline: undefined,
+});
+const kickMembers = [
+  member('m-kc', 'coordinator', '协调助手', 'idle', '没有等它处理的事', '拆分任务、派工、回答请示'),
+  member('m-kd', 'developer', '开发助手', 'queued', '还没开始', '第 1 步：给导出加 CSV 格式，表头用中文'),
+  member('m-kt', 'tester', '测试助手', 'queued', '还没开始', '第 2 步：用 2000 行的样例表核对导出结果'),
+];
+const kickQ = (id, role, body, extra = {}) => ({ id, kickoffId: 'kick_1', role, name: ROLE_NAME[role], body, answer: null, answeredBy: null, askUser: false, later: false, createdAt: at(9), ...extra });
+const kickMember = (role, status, extra = {}) => ({ kickoffId: 'kick_1', role, name: ROLE_NAME[role], subtaskId: `sub-task-kick-${role === 'developer' ? 1 : 2}`, runId: `r-kick-${role}`, status, reason: null, updatedAt: at(9), ...extra });
+const kickoffWaiting = {
+  kickoff: { id: 'kick_1', taskId: 'task-kick', planId: 'p-task-kick', status: 'waiting_user', held: ['sub-task-kick-1', 'sub-task-kick-2'], brief: null, noticeId: 57, note: null, version: 4, createdAt: at(10), updatedAt: at(3) },
+  members: [kickMember('developer', 'asked'), kickMember('tester', 'asked')],
+  questions: [
+    kickQ(1, 'developer', '导出文件的编码用 UTF-8 还是带 BOM 的 UTF-8？Excel 直接双击打开不带 BOM 的会乱码，但有些下游脚本读到 BOM 会把第一列表头读错。', { askUser: true, answer: '带 BOM：你说过 Excel 打开不能乱码；下游脚本要读的话我再让开发助手加一个不带 BOM 的选项。' }),
+    kickQ(2, 'developer', '日期列按什么格式写：2026-12-03 还是 2026/12/03 10:20？', { answer: '按 2026-12-03 写，和现在页面上的显示一致；要带时间的列另写一列。', answeredBy: 'coordinator' }),
+    kickQ(3, 'tester', '2000 行的样例表放在哪？仓库里只找到 fixtures/export-small.csv（20 行）。', { answer: '用 tools/gen-fixtures.mjs 生成，参数 --rows 2000，生成到临时目录，不提交。', answeredBy: 'coordinator', later: true }),
+    kickQ(4, 'tester', '导出的列顺序要和页面上的表格一致，还是按数据库字段顺序？两边现在不一样（页面上把「负责人」放在第二列）。', { askUser: true }),
+  ],
+};
+const kickoffStarted = {
+  kickoff: { ...kickoffWaiting.kickoff, id: 'kick_2', taskId: 'task-kick2', planId: 'p-task-kick2', status: 'started', noticeId: null, note: '测试助手没问上（10 分钟没交问题，已停掉这一轮）', brief: '做什么：给导出加 CSV 格式，表头用中文。\n怎么做：沿用现有的导出管道，新加一个格式；日期写成 2026-12-03。\n结果：导出菜单多一项「CSV」，文件用带 BOM 的 UTF-8。\n验收：2000 行样例表导出后用 Excel 打开不乱码，列顺序和页面一致。', updatedAt: at(6) },
+  members: [kickMember('developer', 'asked', { kickoffId: 'kick_2' }), kickMember('tester', 'timeout', { kickoffId: 'kick_2', reason: '10 分钟没交问题，已停掉这一轮' })],
+  questions: [kickQ(1, 'developer', '导出文件的编码用 UTF-8 还是带 BOM 的 UTF-8？', { kickoffId: 'kick_2', askUser: true, answer: '1. 带 BOM，Excel 要能直接打开。\n2. 列顺序和页面一致。', answeredBy: 'user' }), kickQ(3, 'developer', '列顺序按页面还是按数据库字段？', { kickoffId: 'kick_2', askUser: true, answer: '1. 带 BOM，Excel 要能直接打开。\n2. 列顺序和页面一致。', answeredBy: 'user' }), kickQ(2, 'developer', '日期列按什么格式写？', { kickoffId: 'kick_2', answer: '按 2026-12-03 写。', answeredBy: 'coordinator' })],
+};
+const kickDetail = (taskId, title, kickoff) => ({
+  task: task(taskId, title, 'queued', 12),
+  workspace: workspaces[0], subtask: null, runs: [], actions: { cancel: true, review: false, continueFrom: false, restart: false, resume: false, abandon: false },
+  plan: { ...kickPlan(taskId), members: kickMembers },
+  members: kickMembers,
+  requirement: { id: 2, taskId, subtaskId: null, version: 1, kind: 'original', status: 'active', source: 'message', body: '导出加一个 CSV 格式，表头用中文，Excel 打开不能乱码。', sourceMessageIds: [31], createdAt: at(12) },
+  kickoff,
+  talk: { origin: [], messages: [], sessionId: 's1', sessionTitle: 'P4 开发', fromChat: true, since: at(30), channel: null },
+});
+/** 开工会等你答的任务行和「待我处理」那一条：不放进默认列表（别的检查按条数比），要看时加进去（render-checks、截图脚本）。 */
+export const kickoffExtras = {
+  row: { task: task('task-kick', '导出加 CSV 格式', 'queued', 12), subtaskStatus: 'queued', latestRunStatus: null, lastActivityAt: at(3), kickoff: 'waiting_user' },
+  attention: { kind: 'kickoff', itemId: 'kick_1', taskId: 'task-kick', runId: null, title: '导出加 CSV 格式', reason: '开工前成员有 2 个问题要你答，答完才开工', since: at(3), read: false, workspaceId: 'w1', stuck: false, subtaskId: null },
+};
+const kickWaitingDetail = kickDetail('task-kick', '导出加 CSV 格式', kickoffWaiting);
+// 成员还在问：开发助手在看计划，测试助手交了一条
+const kickoffAsking = {
+  kickoff: { ...kickoffWaiting.kickoff, id: 'kick_3', taskId: 'task-kick3', planId: 'p-task-kick3', status: 'asking', noticeId: null, updatedAt: at(1) },
+  members: [kickMember('developer', 'running', { kickoffId: 'kick_3' }), kickMember('tester', 'asked', { kickoffId: 'kick_3' })],
+  questions: [kickQ(1, 'tester', '2000 行的样例表放在哪？仓库里只找到 fixtures/export-small.csv（20 行）。', { kickoffId: 'kick_3' })],
+};
+const kickAskingDetail = kickDetail('task-kick3', '导出 CSV 加上合计行', kickoffAsking);
+const kickStartedMembers = [
+  kickMembers[0],
+  { ...kickMembers[1], status: 'working', statusText: '在做第 1 步' },
+  kickMembers[2],
+];
+const kickStartedDetail = { ...kickDetail('task-kick2', '导出 CSV 加上筛选条件', kickoffStarted), members: kickStartedMembers };
 // 单个任务（没有计划）：右栏没有计划摘要，执行记录在宽面板里
 const singleRun = plan.nodes[1].runs[0];
 const singleDetail = {
@@ -343,7 +406,7 @@ const ROSTER = {
 };
 const projectView = {
   workspace: { ...workspaces[0], autoPolicy: { skipReviewRoles: ['tester'] } },
-  settings: { workspaceId: 'w1', mode: 'team', soloExecutor: null, soloIsolation: 'worktree', soloApproval: 'worktree_auto', soloReview: false, version: 1 },
+  settings: { workspaceId: 'w1', mode: 'team', soloExecutor: null, soloIsolation: 'worktree', soloApproval: 'worktree_auto', soloReview: false, kickoff: true, version: 1 },
   grant: { workspaceId: 'w1', access: 'project', approver: 'coordinator', network: 'delegated', externalMcp: [], version: 1 },
   grantRule: '助手只在当前项目里读写；需要批准时先由协调助手代批，推送、合并和项目外写入问你。',
   soloExecutor: 'codex',
@@ -409,7 +472,7 @@ const refreshPlan = {
   sessions: 6,
 };
 
-export const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
+export const fixtures = { 'task.get': taskDetail, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'task.get:task-kick': kickWaitingDetail, 'task.get:task-kick2': kickStartedDetail, 'task.get:task-kick3': kickAskingDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes },
   'external.list': [], 'external.config': null, 'agent.overrides': [],

@@ -84,6 +84,8 @@ const SQL = {
   markDeleted: `UPDATE sessions SET deleted_at = ?2, pinned_at = NULL, archived_at = NULL WHERE id = ?1`,
   isDeleted: `SELECT 1 AS yes FROM sessions WHERE id = ? AND deleted_at IS NOT NULL`,
   getWake: `SELECT ${COLUMNS.wake()} FROM wakes WHERE id = ?`,
+  // 唯一索引（dedupe_key）
+  wakeByKey: `SELECT ${COLUMNS.wake()} FROM wakes WHERE dedupe_key = ?`,
   // 同一会话里编号更小的待处理唤醒（按会话的索引）
   pendingWakesBefore: `SELECT trigger, summary FROM wakes WHERE session_id = ? AND status = 'pending' AND id < ? ORDER BY id`,
   insertWake: `
@@ -336,6 +338,10 @@ export class CoordinatorRepository implements CoordinatorStorePort {
 
   doneWakes(sessionId: string): number {
     return this.db.get<{ n: number }>(SQL.doneWakes, sessionId)!.n;
+  }
+
+  wakeByKey(dedupeKey: string): WakeRecord | undefined {
+    return this.db.get<WakeRecord>(SQL.wakeByKey, dedupeKey);
   }
 
   getWake(id: number): WakeRecord | undefined {

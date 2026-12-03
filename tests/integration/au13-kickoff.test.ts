@@ -381,12 +381,68 @@ describe('AU-13 开工会', () => {
     ]);
     expect(kickoff.note).toMatch(/测试助手没问上（Claude Code 这一轮没做完：它报错了）/);
     expect(kickoff.note).toMatch(/文档助手没问上（.*没交问题，已停掉这一轮）/);
+    // 成功结束但没调工具的：按没有疑问处理，但和「没有疑问」分开写明（执行器可能把问题写在了回复里）
+    expect(kickoff.note).toMatch(/开发助手没交问题就结束了（按没有疑问处理）/);
+    expect(kickoff.note).toMatch(/调研助手没交问题就结束了/);
     const researcher = runs.find((r) => r.title === '开工会:调研助手')!;
     expect(researcher.decisions).toEqual(['deny']);
     expect(store.runs.runDetails(node(plan.taskId, 'res').id, { messages: false }).flatMap((d) => d.approvals)).toEqual([]);
     // 超时被停掉的那一轮不动节点：照样开工
     for (const key of ['dev', 'test', 'doc', 'res']) await started(key);
     expect(node(plan.taskId, 'doc').status).toBe('running');
+  });
+
+  it('超时从这一轮的 Run 建出来起算：同一角色在别的任务上占着位子时，排队的时间不算', async () => {
+    await setup({ roundTimeoutMs: 300 });
+    // 开发助手只有一个位子；先关掉开会，让它在另一个任务上干着活占着
+    store.db.raw.exec(`UPDATE agent_profiles SET max_concurrency = 1 WHERE role = 'developer'`);
+    settings({ kickoff: false });
+    const busy = await confirm([{ key: 'busy' }]);
+    const working = await started('busy');
+    settings({ kickoff: true });
+    behavior = { 开发助手: { ask: ['记住几天？'] } };
+    // 一步的计划算简单计划不开会：带上测试那一步
+    const plan = await confirm(TWO_ROLES);
+    const member = () => store.kickoffs.members(kickoffOf(plan.taskId).id).find((m) => m.role === 'developer')!;
+    // 排了超过超时的时间，还没起 Run：不算超时
+    await new Promise((r) => setTimeout(r, 700));
+    expect(member()).toMatchObject({ status: 'running', runId: null });
+    expect(runs.some((r) => r.title === '开工会:开发助手')).toBe(false);
+    // 位子空出来后这一轮才开始，照常交问题
+    working.succeed();
+    await until(() => member().status, (s) => s === 'asked', '开发交了问题');
+    expect(busy.taskId).not.toBe(plan.taskId);
+  });
+
+  it('重启时停在等协调助手作答：作答的唤醒还在就等它，结束了（消息没来得及处理）就按原计划开工并写明', async () => {
+    await setup();
+    behavior = { 开发助手: { ask: ['记住几天？'] } };
+    const plan = await confirm(TWO_ROLES);
+    await statusOf(plan.taskId, 'answering');
+    const id = kickoffOf(plan.taskId).id;
+    const restart = async () => {
+      kickoffs.stop();
+      await supervisor.stop();
+      const report = store.interruptActiveWork('服务重启');
+      const db = join(root, 'data');
+      store.close();
+      runs.length = 0;
+      await setup({ db });
+      await new RecoveryService({ store, supervisor, scheduler, gate, kickoff: kickoffs, publish: (e) => kickoffs.onEvents(e), log: (m) => logs.push(m) }).recover(report);
+    };
+    // 唤醒还在排队：重启后接着等协调助手作答，节点不派
+    await restart();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(kickoffOf(plan.taskId).status).toBe('answering');
+    expect(node(plan.taskId, 'dev').status).toBe('queued');
+    // 唤醒结束了，但开工会还没收到（停服前没来得及处理）：重启后按原计划开工，写明协调助手没作答
+    const wake = store.coordinator.wakeByKey(`kickoff:${id}`)!;
+    store.coordinator.setWake(wake.id, 'running');
+    store.coordinator.setWake(wake.id, 'done');
+    await restart();
+    await statusOf(plan.taskId, 'started');
+    expect(kickoffOf(plan.taskId).note).toMatch(/协调助手这一轮没有作答，按原计划开工/);
+    await started('dev');
   });
 
   it('开会时叫停：开工会停掉、节点取消，不派工', async () => {

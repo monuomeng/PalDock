@@ -278,6 +278,8 @@ export const CommandArgs = {
     soloIsolation: RoleIsolation.optional(),
     soloApproval: ApprovalStrictness.optional(),
     soloReview: z.boolean().optional(),
+    /** 开工前先开会（AU-13）。 */
+    kickoff: z.boolean().optional(),
     confirmDirect: z.boolean().optional(),
   }),
   /** 设置首页的改动即预览（AU-07）：按还没保存的选项说出实际效果；免打扰按现在的。只读。 */

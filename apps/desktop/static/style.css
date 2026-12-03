@@ -375,6 +375,23 @@ section.approval.s-card.decided { border-color: var(--border); }
 .approval.s-card .code-block .code-copy { color: var(--term-fg); }
 .approval.s-card .code-block .code-copy:hover { background: rgba(255, 255, 255, 0.12); }
 .s-card-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+/* 开工会卡（AU-13）：成员一行一个、问题编号列出，回答缩进在问题下面；等你回答时黄边、卡上直接答 */
+.s-card.kickoff { display: flex; flex-direction: column; gap: 8px; margin-left: 46px; }
+.s-card.kickoff.waiting { border-color: var(--warn-border); }
+.s-card.kickoff .s-card-head .time { margin-left: auto; }
+.s-card.kickoff p { margin: 0; }
+.kickoff-members { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; }
+.kickoff-members strong { margin-right: 6px; font-weight: 600; }
+.kickoff-questions { margin: 0; padding-left: 1.6em; display: flex; flex-direction: column; gap: 8px; }
+.kickoff-questions li { line-height: 1.5; overflow-wrap: anywhere; }
+.kickoff-questions li[data-ask-user="true"]::marker { color: var(--warn-fg); font-weight: 600; }
+.kickoff-answer { margin-top: 2px !important; padding-left: 10px; border-left: 2px solid var(--border); }
+.kickoff-answer .kind { margin-right: 6px; }
+.kickoff-brief { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; overflow-wrap: anywhere; }
+.kickoff-recorded { border-left: 3px solid var(--accent); padding: 2px 0 2px 10px; overflow-wrap: anywhere; }
+.kickoff-recorded strong { display: block; font-size: 13px; margin-bottom: 2px; }
+.kickoff-reply textarea { width: 100%; max-width: none; min-height: 64px; resize: vertical; }
+.kickoff-reply .actions { margin-top: 6px; }
 /* 对话里等你确认的计划（稿 a3）：一张轻卡，每步一行「谁 + 做什么」，依赖写在行尾 */
 .plan-light { border-color: var(--warn-border); display: flex; flex-direction: column; gap: 8px; }
 .plan-light .s-card-head .time { margin-left: auto; }

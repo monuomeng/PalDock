@@ -6,7 +6,7 @@ import type { Database } from './database.js';
  * 「等你」的口径（AU-17 对话左栏、AU-18 待我处理共用这一处）：
  * - 步骤 s 在等你：阻塞；或在交付关口等你（审阅关口到了你这里，AU-00 的未达成、卡住；单子任务交付后等你验收）。
  *   计划里的步骤刚交付、还没进审阅（关口为空）和助手审阅中都不算。
- * - 任务 w 在等你：有这样的步骤、执行状态待确认的 Run、待批的审批，或等你确认的计划。协调助手的通知不算。
+ * - 任务 w 在等你：有这样的步骤、执行状态待确认的 Run、待批的审批，等你确认的计划，或开工会等你答（AU-13；成员在问、等协调助手作答时不算）。协调助手的通知不算。
  * 每一项都从任务出发按索引找：subtasks_by_task、runs_by_subtask、approvals_by_run、plans 的 (task_id, revision) 唯一索引。
  */
 const STEP_NEEDS_YOU = (s: string) => `(${s}.status = 'blocked' OR (${s}.status = 'review' AND (${s}.gate_stage = 'human' OR (${s}.gate_stage IS NULL AND ${s}.plan_id IS NULL))))`;
@@ -15,7 +15,8 @@ const TASK_NEEDS_YOU = (w: string) => `(
   EXISTS (SELECT 1 FROM subtasks s WHERE s.task_id = ${w}.id AND ${STEP_NEEDS_YOU('s')})
   OR EXISTS (SELECT 1 FROM subtasks s JOIN runs r ON r.subtask_id = s.id WHERE s.task_id = ${w}.id AND r.status = 'unconfirmed')
   OR EXISTS (SELECT 1 FROM subtasks s JOIN runs r ON r.subtask_id = s.id JOIN approvals a ON a.run_id = r.id WHERE s.task_id = ${w}.id AND a.status = 'pending')
-  OR EXISTS (SELECT 1 FROM plans p WHERE p.task_id = ${w}.id AND p.status = 'proposed'))`;
+  OR EXISTS (SELECT 1 FROM plans p WHERE p.task_id = ${w}.id AND p.status = 'proposed')
+  OR EXISTS (SELECT 1 FROM kickoffs k WHERE k.task_id = ${w}.id AND k.status = 'waiting_user'))`;
 
 const SQL = {
   // 在等你的对话：有没答的提问，或这个对话提出的任务（迁移 048 的来源列）有上面那几类事。对话不多，逐个对话按索引查
@@ -34,6 +35,13 @@ const SQL = {
       SELECT kind, item_id, task_id, run_id, title, reason, since FROM attention_items
       UNION ALL
       SELECT 'plan', p.id, p.task_id, NULL, t.title, NULL, p.created_at FROM plans p JOIN tasks t ON t.id = p.task_id WHERE p.status = 'proposed'
+      UNION ALL
+      -- 开工会等你答（AU-13）：重复写一遍部分索引的条件，才走得上 kickoffs_open；原因写几个问题等你答
+      SELECT 'kickoff', k.id, k.task_id, NULL, t.title,
+             '开工前成员有 ' || (SELECT count(*) FROM kickoff_questions q WHERE q.kickoff_id = k.id AND q.ask_user = 1) || ' 个问题要你答，答完才开工',
+             k.updated_at
+        FROM kickoffs k JOIN tasks t ON t.id = k.task_id
+       WHERE k.status IN ('asking', 'answering', 'waiting_user') AND k.status = 'waiting_user'
     )
     SELECT i.kind, i.item_id AS itemId, i.task_id AS taskId, i.run_id AS runId, i.title, i.reason, i.since, r.item_id IS NOT NULL AS read,
            t.workspace_id AS workspaceId, coalesce(${STEP_STUCK('u')}, 0) AS stuck,

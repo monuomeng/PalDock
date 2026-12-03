@@ -115,6 +115,7 @@ const GO_LABEL: Record<AttentionFilter, string> = {
   review: '去任务页验收',
   preflight: '去对话里看计划',
   plan: '去对话里确认',
+  kickoff: '去任务页回答',
   unconfirmed: '去任务页确认',
   notice: '去对话里看',
 };

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { GrantOp } from './grants.js';
 import type { TaskRequirementRecord } from './requirements.js';
+import type { KickoffStatus, KickoffView } from './kickoffs.js';
 import type { TaskMemberView } from './members.js';
 import type { MergeOpRecord, PlanPreflightRecord } from './plans.js';
 import type {
@@ -354,6 +355,8 @@ export interface TaskSummary {
   activeAgent: string | null;
   /** 从哪个外部聊天发起的（飞书 / Telegram）；桌面上发起的为空。 */
   originChannel: ChannelProvider | null;
+  /** 还开着的开工会（AU-13）在哪一步：成员在问、等协调助手作答、等你答；没有开着的为 null。 */
+  kickoff: KickoffStatus | null;
 }
 
 export interface RunDetail {
@@ -412,6 +415,8 @@ export interface TaskDetail {
    * channel：从哪个外部聊天发起的。对话任务没有。
    */
   talk?: { messages: TaskMessage[]; origin: MessageRecord[]; sessionId: string | null; sessionTitle: string | null; fromChat: boolean; since: string | null; channel: ChannelProvider | null };
+  /** 最近一次开工会（AU-13）：成员、问题和回答；没开过的为 null。只有按计划做的任务有。 */
+  kickoff?: KickoffView | null;
 }
 
 /**

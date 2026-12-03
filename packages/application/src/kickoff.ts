@@ -25,6 +25,8 @@ import { PROGRESS_WAKE_MARK } from './wake-marks.js';
 
 /** 你答开工会那张编号问题时，问题的关联键（user_notices.ask_native_id = 'kickoff:' + 开工会编号）。 */
 export const KICKOFF_ASK = 'kickoff:';
+/** 协调助手作答的那次唤醒的去重键（每次开工会一次）。 */
+const answerWakeKey = (kickoffId: string) => `kickoff:${kickoffId}`;
 
 /** 成员那一轮多久没交问题就停掉（2026-12-03 定：10 分钟，不卡住开工）。 */
 const ROUND_TIMEOUT_MS = 10 * 60 * 1000;
@@ -99,6 +101,10 @@ export class KickoffService {
         this.stopKickoff(kickoff);
         continue;
       }
+      if (kickoff.status === 'answering') {
+        this.resumeAnswering(kickoff);
+        continue;
+      }
       if (kickoff.status !== 'asking') continue;
       const waiting = this.store.kickoffs.members(kickoff.id).filter((m) => !done(m.status));
       for (const member of waiting) this.startRound(kickoff, member);
@@ -165,7 +171,6 @@ export class KickoffService {
       memberId: memberOfDispatch(store, task.id, subtask, false),
       wake: '开工会：只读看计划和用户的原话，交问题',
     });
-    this.arm(kickoff.id, member.role, member.subtaskId);
   }
 
   private arm(kickoffId: string, role: string, subtaskId: string): void {
@@ -205,7 +210,10 @@ export class KickoffService {
   private linkRun(runId: string): void {
     const run = this.store.runs.getRun(runId);
     const found = run && this.memberOfRun(run);
-    if (found && found.member.runId !== runId) this.publish(this.store.kickoffs.setMember(found.kickoff.id, found.member.role, 'running', { runId }).events);
+    if (!found || found.member.runId === runId) return;
+    this.publish(this.store.kickoffs.setMember(found.kickoff.id, found.member.role, 'running', { runId }).events);
+    // 从这一轮的 Run 建出来起算超时：同一角色在别的任务上占着位子时，排队的时间不算
+    if (found.member.status === 'running') this.arm(found.kickoff.id, found.member.role, found.member.subtaskId);
   }
 
   /** 那一轮结束了还没交：成功结束算没交（按没有疑问处理），失败、被停照实记；然后看收齐没有。挂在这个节点上的派工此时才能放出去。 */
@@ -261,16 +269,23 @@ export class KickoffService {
     const summary = `开工会 ${kickoff.id}（任务 #${taskRef(task.id)}「${task.title}」）：成员交了 ${questions.length} 条问题，等你用 answer_kickoff 作答`;
     const events = this.store.transaction(() => {
       const moved = this.store.kickoffs.setStatus(kickoff.id, kickoff.version, 'answering', missing.length > 0 ? { note: missing.join('；') } : {});
-      const wake = this.store.coordinator.addWake({ sessionId, trigger: 'task_event', dedupeKey: `kickoff:${kickoff.id}`, summary: `${PROGRESS_WAKE_MARK}${summary}` });
+      const wake = this.store.coordinator.addWake({ sessionId, trigger: 'task_event', dedupeKey: answerWakeKey(kickoff.id), summary: `${PROGRESS_WAKE_MARK}${summary}` });
       return [...moved.events, ...(wake?.events ?? [])];
     });
     this.publish(events);
     this.deps.poke(sessionId);
   }
 
-  /** 没问上的成员（失败、被停、超时），开工会卡和开工时写明。没交就结束的不算，按没有疑问处理。 */
+  /**
+   * 开工会卡和开工时写明的：没问上的成员（失败、被停、超时），和没交问题就结束的（按没有疑问处理，但执行器可能把问题写在了回复里没调工具）。
+   */
   private missing(members: readonly KickoffMemberRecord[]): string[] {
-    return members.filter((m) => m.status === 'failed' || m.status === 'stopped' || m.status === 'timeout').map((m) => `${roleName(this.store, m.role)}没问上（${m.reason ? headline(m.reason) : m.status}）`);
+    const why: Partial<Record<KickoffMemberStatus, string>> = { failed: '这一轮没做成', stopped: '这一轮被叫停', timeout: '超时没交' };
+    return members.flatMap((m) => {
+      const name = roleName(this.store, m.role);
+      if (m.status === 'silent') return [`${name}没交问题就结束了（按没有疑问处理）`];
+      return why[m.status] ? [`${name}没问上（${m.reason ? headline(m.reason) : why[m.status]}）`] : [];
+    });
   }
 
   // ---- 协调助手作答 ----
@@ -294,21 +309,24 @@ export class KickoffService {
     const skipped = [...questions.keys()].filter((id) => !answered.has(id));
     const note = lines(kickoff.note, skipped.length > 0 ? [`协调助手没答第 ${skipped.join('、')} 条`] : []);
     store.transaction(() => {
+      // 问你的那几条：协调助手给的建议也记下（answeredBy 为空，界面上写「协调助手的建议」），你答了以后换成你的回答
       for (const a of args.answers) {
-        const answer = a.askUser ? null : (a.answer ?? null);
-        store.kickoffs.answer(a.questionId, { answer, answeredBy: answer ? 'coordinator' : null, askUser: a.askUser, later: a.later });
+        const answer = a.answer ?? null;
+        store.kickoffs.answer(a.questionId, { answer, answeredBy: answer && !a.askUser ? 'coordinator' : null, askUser: a.askUser, later: a.later });
       }
     });
     if (ask.length === 0) {
       this.start(kickoff, { brief, ...(note ? { note } : {}) });
       return { status: 'started', next: '已开工：PalDock 把回答和开工说明发给成员。这一轮不用再告诉用户' };
     }
-    const items = ask.map((a, i) => {
-      const q = questions.get(a.questionId)!;
-      return `${i + 1}. ${q.body}（${roleName(store, q.role)}问的）${a.answer ? `\n   协调助手的建议：${a.answer}` : ''}`;
-    });
     const sessionId = this.deps.sessionOfTask(kickoff.taskId) ?? session.sessionId;
-    const body = `开工会要你拿主意（任务「${task.title}」），答完就开工：\n${items.join('\n')}`;
+    const body = kickoffAskBody(
+      task.title,
+      ask.map((a) => {
+        const q = questions.get(a.questionId)!;
+        return { body: q.body, who: roleName(store, q.role), advice: a.answer ?? null };
+      }),
+    );
     const { ref, events } = store.transaction(() => {
       const notice = store.coordinator.addNotice({ sessionId, runId: null, kind: 'question', body, askNativeId: `${KICKOFF_ASK}${kickoff.id}` });
       const ref = noticeRef(notice.record.id);
@@ -334,6 +352,17 @@ export class KickoffService {
       missing: this.missing(members),
     });
     return `${PROGRESS_WAKE_MARK}${prompt}`;
+  }
+
+  /**
+   * 重启时停在等协调助手作答：作答那次唤醒还在（被重启打断的由协调助手重新放回队列）就等它跑；
+   * 已经结束了（结束的消息没来得及处理）或找不到，按原计划开工并写明，不让挂起的节点一直挂着。
+   */
+  private resumeAnswering(kickoff: KickoffRecord): void {
+    const wake = this.store.coordinator.wakeByKey(answerWakeKey(kickoff.id));
+    if (wake && (wake.status === 'pending' || wake.status === 'running')) return;
+    if (wake) return this.wakeEnded(wake.id);
+    this.start(kickoff, { note: lines(kickoff.note, ['重启后找不到协调助手作答的那次唤醒，按原计划开工']) });
   }
 
   /** 协调助手那一轮结束了还没作答：不卡住，按原计划开工并写明。 */
@@ -419,6 +448,12 @@ export class KickoffService {
   private publish(events: PersistentEvent[]): void {
     if (events.length > 0) this.deps.publish(events);
   }
+}
+
+/** 开工会问你的那张编号问题的正文（桌面对话、飞书、Telegram 是同一张）。 */
+export function kickoffAskBody(taskTitle: string, items: readonly { body: string; who: string; advice: string | null }[]): string {
+  const lines = items.map((q, i) => `${i + 1}. ${q.body}（${q.who}问的）${q.advice ? `\n   协调助手的建议：${q.advice}` : ''}`);
+  return `开工会要你拿主意（任务「${taskTitle}」），答完就开工：\n${lines.join('\n')}`;
 }
 
 const isOpen = (k: KickoffRecord) => k.status === 'asking' || k.status === 'answering' || k.status === 'waiting_user';

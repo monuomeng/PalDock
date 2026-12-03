@@ -64,7 +64,7 @@ export const MessageRole = z.enum(['user', 'assistant', 'system']);
 export type MessageRole = z.infer<typeof MessageRole>;
 
 /** 「待我处理」的条目类型，与 attention_items 视图的 kind 列一致。 */
-export const AttentionKind = z.enum(['approval', 'blocked', 'review', 'unconfirmed_run', 'notice', 'plan']);
+export const AttentionKind = z.enum(['approval', 'blocked', 'review', 'unconfirmed_run', 'notice', 'plan', 'kickoff']);
 export type AttentionKind = z.infer<typeof AttentionKind>;
 
 /**

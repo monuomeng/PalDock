@@ -82,7 +82,31 @@ describe('开工会（AU-13）', () => {
     expect(store.kickoffs.latestOfTask(plan.taskId)?.id).toBe(record.id);
   });
 
+  it('任务列表和「待我处理」：开工会还开着时任务行带上在哪一步；等你答时「待我处理」多一条，写几个问题要你答，成员在问、协调助手作答时不算', () => {
+    const { plan, created, byKey } = confirmed();
+    const { record } = store.kickoffs.create({ taskId: plan.taskId, planId: plan.id, held: created.map((s) => s.id), members: [{ role: 'developer', subtaskId: byKey('a').id }] });
+    const row = () => store.tasks.listTasks(10).find((t) => t.task.id === plan.taskId)!;
+    const kickoffItems = () => store.attention.list().filter((i) => i.kind === 'kickoff');
+    expect(row().kickoff).toBe('asking');
+    expect(kickoffItems()).toEqual([]);
+    const [q1, q2] = store.kickoffs.addQuestions(record.id, 'developer', ['记住几天？', '旧 cookie 要兼容吗？']);
+    store.kickoffs.answer(q1!.id, { answer: null, answeredBy: null, askUser: true, later: false });
+    store.kickoffs.answer(q2!.id, { answer: '不用', answeredBy: 'coordinator', askUser: false, later: false });
+    const answering = store.kickoffs.setStatus(record.id, 1, 'answering').record;
+    expect(row().kickoff).toBe('answering');
+    expect(kickoffItems()).toEqual([]);
+    const waiting = store.kickoffs.setStatus(record.id, answering.version, 'waiting_user', { noticeId: 3 }).record;
+    expect(row().kickoff).toBe('waiting_user');
+    expect(kickoffItems()).toEqual([expect.objectContaining({ itemId: record.id, taskId: plan.taskId, reason: '开工前成员有 1 个问题要你答，答完才开工' })]);
+    store.kickoffs.setStatus(record.id, waiting.version, 'started');
+    expect(row().kickoff).toBeNull();
+    expect(kickoffItems()).toEqual([]);
+  });
+
   it('查询走索引', () => {
+    expect(queryPlan(`SELECT k.status FROM kickoffs k WHERE k.task_id = ? AND k.status IN ('asking', 'answering', 'waiting_user') ORDER BY k.created_at DESC LIMIT 1`, 't')).toMatch(/kickoffs_by_task/);
+    expect(queryPlan(`SELECT k.id FROM kickoffs k JOIN tasks t ON t.id = k.task_id WHERE k.status IN ('asking', 'answering', 'waiting_user') AND k.status = 'waiting_user'`)).toMatch(/kickoffs_open/);
+    expect(queryPlan(`SELECT id FROM wakes WHERE dedupe_key = ?`, 'kickoff:k')).toMatch(/INDEX/);
     expect(queryPlan(`SELECT id FROM kickoffs WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, 't')).toMatch(/kickoffs_by_task/);
     expect(queryPlan(`SELECT id FROM kickoffs WHERE status IN ('asking', 'answering', 'waiting_user') ORDER BY created_at`)).toMatch(/kickoffs_open/);
     expect(queryPlan(`SELECT role FROM kickoff_members WHERE run_id = ?`, 'r')).toMatch(/kickoff_members_by_run/);

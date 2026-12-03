@@ -249,6 +249,7 @@ const LIST_EVENTS = new Set<PersistentEvent['type']>([
   'review.decided',
   'notice.created',
   'notice.read',
+  'kickoff.changed',
 ]);
 
 /** 设置页关心的事件：渠道设置、配对、账号、群白名单、项目远程审批等级。 */
@@ -283,6 +284,8 @@ function isRelevant(event: PersistentEvent): boolean {
     (event.type === 'run.created' && detailScope.has(event.payload.subtaskId)) ||
     (event.type === 'approval.requested' && detailScope.has(event.payload.runId)) ||
     (event.type === 'plan.proposed' && detailScope.has(event.payload.taskId)) ||
+    // 开工会（AU-13）：每次变化都带任务 ID
+    (event.type === 'kickoff.changed' && detailScope.has(event.payload.taskId)) ||
     // 任务群（AU-02 b 段）：记到这个任务上的话
     (event.type === 'message.created' && detailScope.has(event.payload.taskId ?? ''))
   );

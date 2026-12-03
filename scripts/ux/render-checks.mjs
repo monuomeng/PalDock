@@ -11,7 +11,7 @@
 // 用法：pnpm build 之后 `node scripts/ux/render-checks.mjs`；有失败时退出码 1。
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
 import { createRequire } from 'node:module';
-import { at, bigFixtures, previewServer, rolePromptFilled } from '../p4/ui-fixtures.mjs';
+import { at, bigFixtures, kickoffExtras, previewServer, rolePromptFilled } from '../p4/ui-fixtures.mjs';
 
 const server = previewServer();
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -1072,6 +1072,113 @@ await goShown('#/settings');
 const classic = await page.evaluate(() => ({ title: document.getElementById('settings-title')?.textContent, nav: document.querySelector('[data-e2e="settings-nav"][aria-current]')?.textContent, channels: [...document.querySelectorAll('.set-main h3')].some((x) => x.textContent === '外部渠道') }));
 await page.setViewportSize({ width: 1440, height: 900 });
 check('系统提示词页 1100 宽不横向滚动；常用设置在左边分页的第一项，原来的内容都在', promptsNarrow <= 0 && classic.title === '常用设置' && classic.nav === '常用设置' && classic.channels, JSON.stringify({ promptsNarrow, classic }));
+
+// ---- AU-13 开工会：任务群里的开工会卡、任务状态、任务列表、待我处理、项目页开关 ----
+await page.setViewportSize({ width: 1280, height: 800 });
+await goShown('#/task/task-kick');
+const kickWait = await page.evaluate(() => {
+  const card = document.querySelector('[data-e2e="kickoff-card"]');
+  return {
+    status: card?.dataset.status,
+    head: card?.querySelector('.s-card-head .status')?.textContent,
+    taskStatus: document.querySelector('[data-e2e="task-status"]')?.textContent,
+    askUser: card?.querySelectorAll('li[data-ask-user="true"]').length,
+    answers: [...(card?.querySelectorAll('.kickoff-answer') ?? [])].map((a) => a.textContent),
+    members: [...(card?.querySelectorAll('.kickoff-members li') ?? [])].map((li) => li.textContent),
+    reply: !!card?.querySelector('[data-e2e="kickoff-reply"]'),
+  };
+});
+check(
+  '开工会等你答：卡上写「等你回答」、问你的两条标出来、协调助手答的写明是它答的、「以后也适用」写明还存不了；任务状态写「开工会等你答」；卡上能直接答',
+  kickWait.status === 'waiting_user' && kickWait.head === '开工会 · 等你回答' && kickWait.taskStatus === '开工会等你答' && kickWait.askUser === 2 &&
+    kickWait.answers.filter((a) => a === '等你答').length === 2 && kickWait.answers.some((a) => a.startsWith('协调助手答') && a.includes('记忆功能做好后才能存')) &&
+    kickWait.answers.some((a) => a.startsWith('协调助手的建议带 BOM')) &&
+    kickWait.members.join() === '开发助手提了 2 个问题,测试助手提了 2 个问题' && kickWait.reply,
+  JSON.stringify(kickWait),
+);
+// 卡上答：走「回复这张编号问题」（chat.reply 带开工会那张问题的编号），答完清空输入框
+await page.evaluate(() => {
+  window.__replies = [];
+  const request = window.paldock.request;
+  window.paldock.request = async (name, args) => (name === 'chat.reply' ? (window.__replies.push(args), { ok: true, value: { status: 'delivered', noticeId: args.noticeId } }) : request(name, args));
+});
+await page.fill('[data-e2e="kickoff-reply"]', '1. 带 BOM。2. 和页面一致。');
+await page.click('[data-e2e="kickoff-send"]');
+await page.waitForFunction(() => window.__replies.length === 1);
+const replied = await page.evaluate(() => ({ args: window.__replies[0], left: document.querySelector('[data-e2e="kickoff-reply"]')?.value }));
+check('卡上答开工会：回复的是开工会那张编号问题，答完输入框清空', replied.args.noticeId === 57 && replied.args.text === '1. 带 BOM。2. 和页面一致。' && replied.left === '', JSON.stringify(replied));
+// 开工会变了（kickoff.changed 带任务 ID）：任务页跟着重画
+await page.evaluate(() => {
+  const k = window.paldock.__f['task.get:task-kick'].kickoff.kickoff;
+  k.status = 'started';
+  window.__previewEvent({ type: 'kickoff.changed', aggregateId: k.id, payload: { taskId: 'task-kick', status: 'started' } });
+});
+await page.waitForFunction(() => document.querySelector('[data-e2e="kickoff-card"]')?.dataset.status === 'started', null, { timeout: 3000 }).catch(() => {});
+const kickRedraw = await page.evaluate(() => ({ status: document.querySelector('[data-e2e="kickoff-card"]')?.dataset.status, reply: !!document.querySelector('[data-e2e="kickoff-reply"]'), taskStatus: document.querySelector('[data-e2e="task-status"]')?.textContent }));
+await page.evaluate(() => (window.paldock.__f['task.get:task-kick'].kickoff.kickoff.status = 'waiting_user'));
+check('开工会变了任务页跟着重画：开工后不再有回答框，任务状态回到步骤的状态', kickRedraw.status === 'started' && !kickRedraw.reply && kickRedraw.taskStatus === '排队中', JSON.stringify(kickRedraw));
+
+await goShown('#/task/task-kick2');
+const kickStarted = await page.evaluate(() => {
+  const card = document.querySelector('[data-e2e="kickoff-card"]');
+  return {
+    head: card?.querySelector('.s-card-head .status')?.textContent,
+    brief: card?.querySelectorAll('.kickoff-brief p').length,
+    note: card?.textContent.includes('测试助手没问上'),
+    timeout: card?.textContent.includes('超时没交'),
+    pointers: [...(card?.querySelectorAll('.kickoff-answer') ?? [])].filter((a) => a.textContent === '你答了，见下面「记下的回答」').length,
+    recorded: [...(card?.querySelectorAll('[data-e2e="kickoff-recorded"]') ?? [])].map((r) => r.textContent),
+  };
+});
+check(
+  '已开工的开工会：开工说明一栏一行、谁没问上写明原因；你的回答原样显示一次（「记下的回答」），问题下面只指过去',
+  kickStarted.head === '开工会 · 已开工' && kickStarted.brief === 4 && kickStarted.note && kickStarted.timeout && kickStarted.pointers === 2 &&
+    kickStarted.recorded.length === 1 && kickStarted.recorded[0] === '记下的回答（原样记进验收依据的新一版）1. 带 BOM，Excel 要能直接打开。2. 列顺序和页面一致。',
+  JSON.stringify(kickStarted),
+);
+await goShown('#/task/task-kick3');
+const kickAsking = await page.evaluate(() => {
+  const card = document.querySelector('[data-e2e="kickoff-card"]');
+  return { head: card?.querySelector('.s-card-head .status')?.textContent, members: [...(card?.querySelectorAll('.kickoff-members li') ?? [])].map((li) => li.textContent), answers: card?.querySelectorAll('.kickoff-answer').length, taskStatus: document.querySelector('[data-e2e="task-status"]')?.textContent };
+});
+check('成员在问：写谁在看计划、谁交了几个问题，问题下面先不写回答；任务状态写「开工会中」', kickAsking.head === '开工会 · 成员在看计划、提问题' && kickAsking.members.join() === '开发助手在看计划,测试助手提了 1 个问题' && kickAsking.answers === 0 && kickAsking.taskStatus === '开工会中', JSON.stringify(kickAsking));
+await page.setViewportSize({ width: 1100, height: 800 });
+await goShown('#/task/task-kick');
+const kickNarrow = await page.evaluate(() => document.querySelector('.tg-stream').scrollWidth - document.querySelector('.tg-stream').clientWidth);
+await page.setViewportSize({ width: 1280, height: 800 });
+check('开工会卡 1100 宽不横向滚动', kickNarrow <= 0, String(kickNarrow));
+
+// 任务列表和待我处理：开工会等你答算「等你」，卡片去任务页回答；成员在问、协调助手作答时不算
+await page.evaluate((extra) => {
+  window.paldock.__f['task.list'] = [...window.paldock.__f['task.list'], extra.row];
+  window.paldock.__f['attention.list'] = [...window.paldock.__f['attention.list'], extra.attention];
+}, kickoffExtras);
+await goShown('#/tasks');
+await page.click('.chips button:nth-child(2)');
+await page.waitForFunction(() => document.querySelector('.chips button[aria-pressed="true"]')?.textContent.startsWith('等你'));
+const kickRow = await page.evaluate(() => [...document.querySelectorAll('[data-e2e="task-row"]')].find((r) => r.dataset.taskId === 'task-kick')?.querySelector('[data-e2e="task-row-status"]')?.textContent);
+await page.click('.chips button:nth-child(1)');
+check('任务列表：开工会等你答的任务在「等你」里，状态写「开工会等你答」', kickRow === '开工会等你答', String(kickRow));
+await goShown('#/attention');
+const kickCard = await page.evaluate(() => {
+  const c = document.querySelector('[data-e2e="attention-item"][data-kind="kickoff"]');
+  return { tag: c?.querySelector('.att-tag')?.textContent, why: c?.querySelector('.why')?.textContent, go: c?.querySelector('[data-e2e="att-go"]')?.textContent };
+});
+await page.click('[data-e2e="attention-item"][data-kind="kickoff"] [data-e2e="att-go"]');
+await page.waitForFunction(() => location.hash.startsWith('#/task/task-kick'), null, { timeout: 3000 }).catch(() => {});
+const kickGo = await page.evaluate(() => location.hash);
+await page.evaluate((extra) => {
+  window.paldock.__f['task.list'] = window.paldock.__f['task.list'].filter((r) => r !== extra.row && r.task.id !== extra.row.task.id);
+  window.paldock.__f['attention.list'] = window.paldock.__f['attention.list'].filter((i) => i.kind !== 'kickoff');
+}, kickoffExtras);
+check('待我处理：开工会等你答一张卡，写几个问题要你答，按钮去任务页回答', kickCard.tag === '开工会等你答' && kickCard.why === '开工前成员有 2 个问题要你答，答完才开工' && kickCard.go === '去任务页回答' && kickGo.startsWith('#/task/task-kick'), JSON.stringify({ kickCard, kickGo }));
+
+await goShown('#/project');
+const kickSwitch = await page.evaluate(() => {
+  const row = document.querySelector('#proj-other .grant-row[data-key="kickoff"]');
+  return { label: row?.querySelector('.grant-label')?.textContent, value: row?.querySelector('.grant-value')?.textContent ?? '' };
+});
+check('项目页其他设置：「开工前先开会」默认开，写明每个角色要多花一轮用量', kickSwitch.label === '开工前先开会' && kickSwitch.value.startsWith('开：') && kickSwitch.value.includes('每个角色要多花一轮用量'), JSON.stringify(kickSwitch));
 
 server.close();
 

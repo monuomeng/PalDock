@@ -307,6 +307,8 @@ export interface CoordinatorStorePort {
   doneWakes(sessionId: string): number;
   listWakes(sessionId: string, limit: number): WakeRecord[];
   getWake(id: number): WakeRecord | undefined;
+  /** 按去重键找唤醒（开工会作答那次：重启后看它还在不在跑）。 */
+  wakeByKey(dedupeKey: string): WakeRecord | undefined;
   /** 同一会话里编号比这次小、还在待处理的唤醒（回执算排在第几个，AU-15；哪些真的会先跑由用例层按调度规则筛）。 */
   pendingWakesBefore(wake: Pick<WakeRecord, 'id' | 'sessionId'>): Pick<WakeRecord, 'trigger' | 'summary'>[];
   /** 服务重启：正在跑的唤醒放回队列（对应的 Run 已中断），开始时间保留，频率计数照旧。 */

@@ -43,13 +43,14 @@ export const dirOrder = (a: DirCounts, b: DirCounts) => b.wait - a.wait || Numbe
 
 
 /** 右边顶上的筛选（AU-18 稿 v2-a）：按你要做的事分，只列有的类别。 */
-export type AttentionFilter = 'approval' | 'stuck' | 'review' | 'preflight' | 'plan' | 'unconfirmed' | 'notice';
+export type AttentionFilter = 'approval' | 'stuck' | 'review' | 'preflight' | 'plan' | 'kickoff' | 'unconfirmed' | 'notice';
 export const FILTER_LABEL: Record<AttentionFilter, string> = {
   approval: '审批',
   stuck: '未达成和卡住',
   review: '待命中',
   preflight: '开工预检',
   plan: '计划待确认',
+  kickoff: '开工会等你答',
   unconfirmed: '执行状态待确认',
   notice: '通知',
 };

@@ -1,7 +1,7 @@
 import type { PlanDetail, PlanNodeView, PlanPreflightRecord, PlanRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, scrollTable } from '../dom.js';
-import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, PREFLIGHT_PROBLEM, RUN_LABEL, SHARED_OVERRIDE, VIA_LABEL, bindingText, isUnmetClosed, nodeLabel, statusClass, outsideWritesText, duration, executorText, time } from '../format.js';
+import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, PREFLIGHT_PROBLEM, RUN_LABEL, SHARED_OVERRIDE, VIA_LABEL, bindingText, isUnmetClosed, nodeLabel, statusClass, outsideWritesText, duration, executorText, runNoText, time } from '../format.js';
 import { approvalOutcomeText } from '../shared-approval-content.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
@@ -186,7 +186,7 @@ function runsRow({ node, runs }: PlanNodeView, act: Act, inGroup = false): HTMLE
                 h(
                   'p',
                   { class: 'hint' },
-                  `第 ${run.attempt} 次 · ${run.purpose === 'review' ? '审阅' : '工作'} · ${executorText(run.runtime, run.model)} · `,
+                  `${runNoText(run)}${run.purpose === 'kickoff' ? '' : ` · ${run.purpose === 'review' ? '审阅' : '工作'}`} · ${executorText(run.runtime, run.model)} · `,
                   h('span', { class: `status status-${run.status}` }, RUN_LABEL[run.status]),
                   ` · ${time(run.startedAt)} · 用时 ${duration(run.startedAt, run.endedAt)}`,
                   result ? ` · 检查 ${CHECK_LABEL[result.checkStatus]}` : '',

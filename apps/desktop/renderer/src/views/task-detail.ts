@@ -1,7 +1,7 @@
-import type { RunDetail, SubtaskRecord, TaskDetail, TaskRecord } from '@paldock/contracts';
+import type { KickoffStatus, RunDetail, SubtaskRecord, TaskDetail, TaskRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { codeBlock, h, mark, maskSecrets, richBlocks, type Child } from '../dom.js';
-import { CHECK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, isUnmetClosed, outsideWritesText, checkCommandText, duration, executorText, time, taskLabel, statusClass, waitingText } from '../format.js';
+import { CHECK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, isUnmetClosed, outsideWritesText, checkCommandText, duration, executorText, kickoffTaskLabel, runNoText, time, taskLabel, statusClass, waitingText } from '../format.js';
 import { liveText } from '../live-output.js';
 import type { Act } from './plan-view.js';
 import { groupSide } from './task-side.js';
@@ -29,7 +29,7 @@ export async function taskDetailView(taskId: string, focusRunId: string | undefi
   const { task, subtask, plan } = detail;
   const status = subtask
     ? h('span', { class: `status status-${subtask.status}`, 'data-e2e': 'task-status' }, SUBTASK_LABEL[subtask.status])
-    : planTaskStatus(task.status, plan?.nodes.flatMap((n) => (n.subtask ? [n.subtask] : [])) ?? []);
+    : planTaskStatus(task.status, plan?.nodes.flatMap((n) => (n.subtask ? [n.subtask] : [])) ?? [], detail.kickoff?.kickoff.status);
   const main = taskGroupMain(detail, act, refresh, {
     status,
     headActions: headActions(detail, act),
@@ -79,13 +79,14 @@ function planScope({ task, plan }: TaskDetail): Set<string> {
   return new Set([task.id, ...(plan ? [plan.plan.id, ...plan.nodes.flatMap((n) => (n.subtask ? [n.subtask.id, ...n.runs.flatMap((r) => [r.run.id, ...r.approvals.map((a) => a.id)])] : []))] : [])]);
 }
 
-/** 按计划拆分的任务的状态：有节点交给你时写在等你什么，有关掉的未达成节点时不写「已完成」（AU-00）。 */
-function planTaskStatus(status: TaskRecord['status'], subtasks: SubtaskRecord[]): HTMLElement {
+/** 按计划拆分的任务的状态：有节点交给你时写在等你什么，有关掉的未达成节点时不写「已完成」（AU-00）；开工会还开着时写在开工会里（AU-13）。 */
+function planTaskStatus(status: TaskRecord['status'], subtasks: SubtaskRecord[], kickoff: KickoffStatus | undefined): HTMLElement {
   const human = subtasks.filter((s) => s.status === 'review' && s.gateStage === 'human');
   const waiting = { unmet: human.filter((s) => s.outcome === 'unmet').length, stuck: human.filter((s) => s.outcome !== 'unmet').length };
   const closed = subtasks.filter(isUnmetClosed).length;
-  const label = taskLabel(status, closed, waiting);
-  const cls = waitingText(waiting.unmet, waiting.stuck) ? 'status status-review' : statusClass(status, status === 'succeeded' && closed > 0);
+  const opening = kickoffTaskLabel(kickoff, waiting);
+  const label = opening ?? taskLabel(status, closed, waiting);
+  const cls = waitingText(waiting.unmet, waiting.stuck) || kickoff === 'waiting_user' ? 'status status-review' : opening ? 'status status-running' : statusClass(status, status === 'succeeded' && closed > 0);
   return h('span', { class: cls, 'data-e2e': 'task-status' }, label);
 }
 
@@ -195,7 +196,7 @@ function runView({ run, result, reviews, messages, binding }: RunDetail, open: b
     h(
       'summary',
       {},
-      `第 ${run.attempt} 次 · `,
+      `${runNoText(run)} · `,
       h('span', { class: `status status-${run.status}` }, RUN_LABEL[run.status]),
       ` · ${time(run.startedAt)} · 用时 ${duration(run.startedAt, run.endedAt)}`,
     ),

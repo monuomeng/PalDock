@@ -112,7 +112,7 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     block('assistants', assistantsHead(view), '这个项目里有哪些助手、各用哪个执行器和模型；没单独设置的跟全局走', assistantsTable(view, act), models, view.settings.mode === 'team' ? rolesSection(view, act) : null),
     block('status', '项目现况', '只看这个项目；点了去对应的页面', statusLinks(workspace, statOf.get(workspace.id), waitOf(workspace.id))),
     block('grant', '授权', '对整个项目生效：开发、测试、审阅用 Codex 还是 Claude Code 都遵守', grantSection(view, act)),
-    block('other', '其他设置', null, prepareSection(view.workspace, act), worktreeSection(view.workspace, cleanups, act)),
+    block('other', '其他设置', null, view.settings.mode === 'team' ? kickoffSection(view, act) : null, prepareSection(view.workspace, act), worktreeSection(view.workspace, cleanups, act)),
     block('mcp', '外部 MCP', null, reserved('还不能用。以后在这里按项目开外部 MCP 服务，再选给哪些助手用；默认哪个助手都不给。')),
     block('resident', '常驻进程', null, reserved('还不能用（托管常驻进程做完后在这里出现）。')),
   );
@@ -409,6 +409,30 @@ function grantSection(view: ProjectAssistantsView, act: Act): HTMLElement {
       save: (level) => call('workspace.setRemoteApprovalLevel', { workspaceId: workspace.id, expectedVersion: workspace.version, level }),
     }),
     h('p', { class: 'hint' }, '审批先在桌面等待；桌面 3 分钟无人处理、或锁屏、空闲时才发到已绑定的单聊，权限类审批始终只能在桌面处理。某个执行器在这台电脑上挡不住的限制写在上面「每个助手的更多设置」里，派单前会再提醒。'),
+  );
+}
+
+const KICKOFF_OPTION = {
+  on: '开：确认计划后先不派，每个干活的助手先看计划提问题，协调助手作答，拿不准的合成一张问你一次；每个角色要多花一轮用量',
+  off: '关：确认计划就派',
+} as const;
+
+/** 开工前先开会（AU-13，默认开）：只在团队模式下有；简单计划不开。 */
+function kickoffSection({ workspace, settings }: ProjectAssistantsView, act: Act): HTMLElement {
+  return h(
+    'div',
+    { class: 'grant' },
+    choiceRow(
+      workspace.id,
+      {
+        key: 'kickoff',
+        label: '开工前先开会',
+        options: KICKOFF_OPTION,
+        current: settings.kickoff ? 'on' : 'off',
+        save: (v) => call('project.setMode', { workspaceId: workspace.id, expectedVersion: settings.version, kickoff: v === 'on' }),
+      },
+      act,
+    ),
   );
 }
 

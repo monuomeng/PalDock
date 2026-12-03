@@ -1,7 +1,7 @@
 import type { KeyNode, LaunchSegmentKind, MemberProfile, PlanDetail, RunDetail, TaskDetail, TaskMemberView } from '@paldock/contracts';
 import { call } from '../api.js';
 import { codeBlock, h, type Child } from '../dom.js';
-import { executorText, nodeLabel, PLAN_LABEL, RUN_LABEL, streamTime, time } from '../format.js';
+import { executorText, nodeLabel, runNoText, PLAN_LABEL, RUN_LABEL, streamTime, time } from '../format.js';
 import { navigate, taskLink } from '../router.js';
 import { atBottom, revealAndFlash } from '../scroll-anchor.js';
 import { orderByDeps, planView, type Act } from './plan-view.js';
@@ -317,7 +317,7 @@ function profileBody(p: MemberProfile, taskId: string): Child[] {
   const permissions = 'value' in p.permissions ? p.permissions.value.lines : [];
   return [
     p.note ? h('p', { class: 'hint' }, p.note) : null,
-    p.run ? h('p', { class: 'hint' }, `看的是：第 ${p.run.attempt} 次${PURPOSE[p.run.purpose] ?? ''} · ${RUN_LABEL[p.run.status]} · ${time(p.run.startedAt)}`) : null,
+    p.run ? h('p', { class: 'hint' }, `看的是：${runNoText(p.run)}${PURPOSE[p.run.purpose] ?? ''} · ${RUN_LABEL[p.run.status]} · ${time(p.run.startedAt)}`) : null,
     h('dl', { class: 'p-kv' }, ...kv),
     permissions.length ? h('div', { class: 'p-sec' }, h('span', { class: 'sec-label' }, '能做什么'), h('ul', {}, ...permissions.map((l) => h('li', {}, l)))) : null,
     'value' in p.segments

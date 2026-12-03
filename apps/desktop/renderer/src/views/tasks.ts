@@ -1,7 +1,7 @@
 import type { SubtaskStatus, TaskSummary } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
-import { fromChannel, RUN_LABEL, shortTime, taskLabel } from '../format.js';
+import { fromChannel, kickoffTaskLabel, RUN_LABEL, shortTime, taskLabel } from '../format.js';
 import { navigate, taskLink, tasksLink } from '../router.js';
 import { collapseButton, persistedFlag } from './collapse.js';
 
@@ -56,8 +56,8 @@ export async function tasksView(selected?: { taskId: string; detail: HTMLElement
   );
 }
 
-/** 筛选分组：有节点交给你的算「等你」（AU-00）。 */
-const groupOf = (t: TaskSummary): Exclude<Filter, 'all'> => (t.waitingUnmet + t.waitingStuck > 0 ? 'waiting' : GROUP[t.subtaskStatus]);
+/** 筛选分组：有节点交给你的、开工会等你答的算「等你」（AU-00、AU-13）。 */
+const groupOf = (t: TaskSummary): Exclude<Filter, 'all'> => (t.waitingUnmet + t.waitingStuck > 0 || t.kickoff === 'waiting_user' ? 'waiting' : GROUP[t.subtaskStatus]);
 
 function taskList(tasks: TaskSummary[], selectedId: string | undefined): HTMLElement {
   const count = (f: Filter) => (f === 'all' ? tasks.length : tasks.filter((t) => groupOf(t) === f).length);
@@ -113,17 +113,18 @@ const WHO_VERB: Record<Exclude<Filter, 'all'>, string> = { waiting: '等你', ac
 
 /** 一行（v2.1 稿）：标题最多两行；状态标签另起一行；下面一行时间和谁在做。 */
 export function taskRow(summary: TaskSummary, current: boolean, workspaceId?: string): HTMLElement {
-  const { task, subtaskStatus, latestRunStatus, lastActivityAt, unmetClosed, waitingUnmet, waitingStuck, activeAgent, originChannel } = summary;
+  const { task, subtaskStatus, latestRunStatus, lastActivityAt, unmetClosed, waitingUnmet, waitingStuck, activeAgent, originChannel, kickoff } = summary;
   const group = groupOf(summary);
   // 有「未达成、已由你关闭」的节点：中性色，不是绿色的已完成，也不再要你处理（AU-00）
   const closed = group === 'done' && subtaskStatus === 'succeeded' && unmetClosed > 0;
+  const waiting = { unmet: waitingUnmet, stuck: waitingStuck };
   const who = activeAgent && WHO_VERB[group] ? `${activeAgent}${WHO_VERB[group]}` : latestRunStatus ? `最近执行${RUN_LABEL[latestRunStatus]}` : '';
   const meta = [shortTime(lastActivityAt), who, originChannel ? fromChannel(originChannel) : ''].filter(Boolean).join(' · ');
   return h(
     'a',
     { class: 'task-link', href: taskLink(task.id, undefined, undefined, workspaceId), 'aria-current': current ? 'page' : undefined, 'data-e2e': 'task-row', 'data-task-id': task.id },
     h('span', { class: 'name' }, task.title),
-    h('span', { class: closed ? 'pill' : PILL[group], 'data-e2e': 'task-row-status' }, taskLabel(subtaskStatus, unmetClosed, { unmet: waitingUnmet, stuck: waitingStuck })),
+    h('span', { class: closed ? 'pill' : PILL[group], 'data-e2e': 'task-row-status' }, kickoffTaskLabel(kickoff, waiting) ?? taskLabel(subtaskStatus, unmetClosed, waiting)),
     h('span', { class: 'preview' }, meta),
   );
 }

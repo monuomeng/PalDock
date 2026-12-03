@@ -1,4 +1,4 @@
-import type { AgentRole, ApprovalStatus, AttentionKind, CheckStatus, Executor, FocusView, GateStage, PlanStatus, PreflightProblem, ProjectRoleSetting, RiskLevel, RunBinding, RunStatus, SubtaskRecord, SubtaskStatus, TaskRecord } from '@paldock/contracts';
+import type { AgentRole, ApprovalStatus, AttentionKind, CheckStatus, Executor, FocusView, GateStage, KickoffStatus, PlanStatus, PreflightProblem, ProjectRoleSetting, RiskLevel, RunBinding, RunStatus, SubtaskRecord, SubtaskStatus, TaskRecord } from '@paldock/contracts';
 import { waitingText } from './shared-waiting-text.js';
 
 /** 状态与类别的中文名。颜色不是唯一提示：界面上同时显示文字。 */
@@ -53,6 +53,15 @@ export { waitingText };
 export const taskLabel = (status: SubtaskStatus, unmetClosed: number, waiting: TaskWaiting = { unmet: 0, stuck: 0 }): string =>
   waitingText(waiting.unmet, waiting.stuck) ?? (status === 'succeeded' && unmetClosed > 0 ? UNMET_CLOSED : SUBTASK_LABEL[status]);
 
+/** 还开着的开工会（AU-13）：任务状态写在开工会里；有节点交给你时先写那个（taskLabel）。 */
+export const kickoffTaskLabel = (kickoff: KickoffStatus | null | undefined, waiting: TaskWaiting): string | null =>
+  !kickoff || waitingText(waiting.unmet, waiting.stuck) ? null : kickoff === 'waiting_user' ? '开工会等你答' : kickoff === 'asking' || kickoff === 'answering' ? '开工会中' : null;
+
+/** 开工会那一轮（AU-13）：库里按负数记次数（-1、-2……），界面上不写负数。 */
+const kickoffRunText = (attempt: number) => `开工会${attempt < -1 ? `第 ${-attempt} 轮` : ''}`;
+/** 第几次执行：开工会那一轮写「开工会」，别的写「第 N 次」。 */
+export const runNoText = (run: { purpose: string; attempt: number }) => (run.purpose === 'kickoff' ? kickoffRunText(run.attempt) : `第 ${run.attempt} 次`);
+
 /** 状态文字的样式：「未达成，已由你关闭」用中性色（不是绿色的做成了，也不再要你处理）。 */
 export const statusClass = (status: SubtaskStatus, closed: boolean): string => `status ${closed ? 'status-closed' : `status-${status}`}`;
 
@@ -95,6 +104,7 @@ export const ATTENTION_LABEL: Record<AttentionKind, string> = {
   unconfirmed_run: '执行状态待确认',
   notice: '协调助手',
   plan: '计划待确认',
+  kickoff: '开工会等你答',
 };
 
 export const CHECK_LABEL: Record<CheckStatus, string> = {

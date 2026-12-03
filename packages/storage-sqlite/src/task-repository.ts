@@ -37,7 +37,8 @@ const SUMMARY_COLUMNS = `${COLUMNS.task('t.')}, coalesce(s.status, t.status) AS 
        (SELECT count(*) FROM subtasks u WHERE u.task_id = t.id AND u.status = 'review' AND u.gate_stage = 'human' AND u.outcome IS NOT 'unmet') AS waitingStuck,
        (SELECT p.display_name FROM subtasks u JOIN agent_profiles p ON p.role = u.role
          WHERE u.task_id = t.id AND u.status NOT IN ('succeeded', 'failed', 'cancelled') ORDER BY u.updated_at DESC LIMIT 1) AS activeAgent,
-       (SELECT c.provider FROM external_conversations c WHERE c.id = t.origin_conversation_id) AS originChannel`;
+       (SELECT c.provider FROM external_conversations c WHERE c.id = t.origin_conversation_id) AS originChannel,
+       (SELECT k.status FROM kickoffs k WHERE k.task_id = t.id AND k.status IN ('asking', 'answering', 'waiting_user') ORDER BY k.created_at DESC LIMIT 1) AS kickoff`;
 
 const SQL = {
   // 按项目路径找到或创建；DO UPDATE 让 RETURNING 在已存在时也返回该行
@@ -379,7 +380,7 @@ export class TaskRepository implements TaskStorePort {
   private summaries(sql: string, ...params: (string | number)[]): TaskSummary[] {
     return this.db
       .all<TaskRow & Omit<TaskSummary, 'task'>>(sql, ...params)
-      .map(({ subtaskStatus, latestRunStatus, lastActivityAt, unmetClosed, waitingUnmet, waitingStuck, activeAgent, originChannel, ...task }) => ({
+      .map(({ subtaskStatus, latestRunStatus, lastActivityAt, unmetClosed, waitingUnmet, waitingStuck, activeAgent, originChannel, kickoff, ...task }) => ({
         task: toTask(task),
         subtaskStatus,
         latestRunStatus,
@@ -389,6 +390,7 @@ export class TaskRepository implements TaskStorePort {
         waitingStuck,
         activeAgent,
         originChannel,
+        kickoff,
       }));
   }
 

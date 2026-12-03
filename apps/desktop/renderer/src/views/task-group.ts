@@ -1,11 +1,12 @@
 import type { ApprovalRecord, MessageRecord, PlanDetail, PlanNodeView, RunDetail, TaskDetail, TaskMessage, TimelineEntry } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, richBlocks, type Child } from '../dom.js';
-import { fromChannel, nodeLabel, PLAN_LABEL, streamTime, statusClass, isUnmetClosed, time, VIA_LABEL } from '../format.js';
+import { fromChannel, nodeLabel, runNoText, PLAN_LABEL, streamTime, statusClass, isUnmetClosed, time, VIA_LABEL } from '../format.js';
 import { atBottom } from '../scroll-anchor.js';
 import { chatLink, taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
 import { nodeDecisions, orderByDeps, planView } from './plan-view.js';
+import { kickoffCard } from './kickoff-card.js';
 import { reasonView } from './reason.js';
 
 /**
@@ -20,7 +21,7 @@ export function taskGroupMain(detail: TaskDetail, act: Act, refresh: () => void,
     { class: 'tg-main', 'aria-labelledby': 'task-title' },
     head(detail, parts.status, parts.headActions, dialog),
     parts.banner,
-    streamView(detail, act, parts.decide),
+    streamView(detail, act, parts.decide, refresh),
     composer(detail, refresh),
     dialog,
   );
@@ -96,7 +97,7 @@ interface Item {
   el: HTMLElement;
 }
 
-function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null): HTMLElement {
+function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null, refresh: () => void): HTMLElement {
   const { task, talk, plan } = detail;
   const stepNo = new Map(orderByDeps(plan?.nodes ?? []).map(({ view }, i) => [view.node.key, i + 1]));
   const approvals = approvalsOf(detail, stepNo);
@@ -107,6 +108,8 @@ function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null): H
     ...entriesOf(detail, carded),
     ...approvals.map(({ approval, who, step }) => ({ at: approval.requestedAt, el: approvalCard(approval, who, step, act) })),
     ...(plan ? [planItem(plan, act)] : []),
+    // 开工会（AU-13）放在开的那一刻：派发前的事，后面才是派单
+    ...(detail.kickoff ? [{ at: detail.kickoff.kickoff.createdAt, el: kickoffCard(detail.kickoff, refresh) }] : []),
     ...(plan?.nodes ?? []).flatMap((view) => decideItem(view, stepNo.get(view.node.key) ?? 0, act)),
   ];
   // 046 之前建的任务：开工后你在对话里说的话没有记到任务上（排在建任务那一刻，原话之后）
@@ -220,7 +223,7 @@ function approvalsOf({ subtask, runs, plan, members }: TaskDetail, stepNo: Reado
   const who = (run: RunDetail['run'], worker: string) => (run.purpose === 'review' ? reviewer : worker);
   if (subtask) {
     const worker = members?.find((m) => m.role === subtask.role)?.name ?? '助手';
-    return runs.flatMap((r) => r.approvals.map((approval) => ({ approval, who: who(r.run, worker), step: `第 ${r.run.attempt} 次运行` })));
+    return runs.flatMap((r) => r.approvals.map((approval) => ({ approval, who: who(r.run, worker), step: `${runNoText(r.run)}运行` })));
   }
   return (plan?.nodes ?? []).flatMap((n) => n.runs.flatMap((r) => r.approvals.map((approval) => ({ approval, who: who(r.run, n.roleName), step: `第 ${stepNo.get(n.node.key)} 步` }))));
 }
