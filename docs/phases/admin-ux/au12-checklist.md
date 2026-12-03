@@ -33,18 +33,20 @@
 3. **设备上**（`D:\PalDock-verify`，取那个提交，工作树干净）：
    - `pnpm install --frozen-lockfile`，然后 `pnpm build`。
    - 冒烟跑 3 次：`node scripts/ux/e2e-smoke.mjs --out <临时目录>`，Windows 上每次都要 40/40（其他平台 41/41）。以前有过 1/6 的失败记录，3 次里有一次不过就不打包，把那次的证据交回来。
-   - 进程树那组单独跑：`pnpm vitest run tests/integration/p4-stop-tree.test.ts tests/integration/p4-cleanup-*.test.ts`（现在共 7 个文件），全过。
+   - 进程树那组单独跑：`pnpm vitest run tests/integration/p4-stop-tree.test.ts tests/integration/p4-cleanup-*.test.ts tests/integration/au14-hosted.test.ts tests/integration/au14-leftover.test.ts`（共 9 个文件），全过。
 4. **在他数据的拷贝上验升级 35 → 58**：全自动，只出数字；不截图，不人工打开他的任务和审批页面。
-   1. 先读一遍原库：`node scripts/ux/au12-check.mjs --data D:\software\PalDockCache --out <临时目录>\before.json`。只读连接，记下数据库版本（应是 35）和各表行数。
-   2. 再跑 `node scripts/ux/long-log.mjs --from-copy D:\software\PalDockCache`：
-      - 用在线备份拷到 `%TEMP%\pd-au01-*`，原目录只读；
-      - 在拷贝上迁移到当前版本，隔离后启动、量页面；
+   1. 跑 `node scripts/ux/long-log.mjs --from-copy D:\software\PalDockCache`：
+      - 原目录只拷文件、不打开库，拷到 `%TEMP%\pd-au01-*`；
+      - 拷过来后做 quick_check，不过就停（PalDock 正在写时可能拷到一半）；
+      - 在拷贝上记迁移前的行数，迁移到当前版本，再记迁移后的行数，隔离后启动、量页面；
       - 跑完自己删掉拷贝。
-   3. 行数核对：long-log 结果里「数据副本各表行数」（迁移后）对 before.json 的各表行数。
-      - 升级前就有的表，行数一样；
+   2. 行数核对：long-log 结果里「数据副本各表行数（迁移前第 N 版 → 迁移后第 58 版）」那张表。
+      - 迁移前应是第 35 版；
+      - 升级前就有的表，迁移前后行数一样；
       - 新加的表只多不少；
       - 不一样的写明是哪张表、差几行。
-   4. 回报只有数字：before.json、long-log 结果里的行数和耗时，再加一句拷贝已删（long-log 删不掉时会打出路径，照实报）。
+   3. 回报只有数字：long-log 结果里的版本、行数和耗时，再加一句拷贝已删（long-log 删不掉时会打出路径，照实报）。
+   4. `au12-check.mjs` 在原目录上跑不跑，由监督线程定（见 0.6）。定之前，before.json 不在原目录上跑，行数只用上面拷贝里迁移前后的数。
 5. 以上都过了才打包。
 
 ### 0.3 打包和记录
@@ -106,7 +108,11 @@
 
 - 命令：`node scripts/ux/au12-check.mjs --data D:\software\PalDockCache --app D:\software\PalDock [--days 30] [--out 结果.json]`
   - 在仓库里 `pnpm build` 之后运行，用量页那段 SQL 取构建产物里的同一份。
-- 只读：数据库用只读连接打开，不写、不建表、不跑迁移；app.asar 只读文件头。
+- 原目录只读文件、不打开库：
+  - 只把 `paldock.db` 和留着的 `-wal` 按文件拷到临时目录，读的是那份拷贝，读完删掉；不写、不建表、不跑迁移。
+  - 为什么不直接只读打开：实测 WAL 库即使用只读连接打开，库干净关闭（没有 -wal）时会在原目录建出 `paldock.db-shm` 和 `paldock.db-wal`；留着 -wal 时会改 `-shm` 的修改时间。long-log `--from-copy` 原来用只读连接做在线备份，也会这样，已改成同样拷文件。
+  - 拷过来做 quick_check，不过就报错退出。PalDock 开着时库在变，拷出来的不一定是一致的快照；要准就在 PalDock 退出后跑。
+  - app.asar 只读文件头。
 - 只输出数字：
   - 数据库版本，以及是不是代码里最后一个迁移；
   - 项目、个人空间、任务、对话、审批、运行的条数和各表行数；
@@ -115,10 +121,12 @@
   - 用量页近 N 天按项目的合计（运行、输入、输出、缓存命中、有金额的次数），和单独写的直接 SQL 逐项比对，给出不一致的项目数。有不一致时退出码是 1。
 - 库不是当前版本时（比如恢复演练回到 35）照样出版本和行数，不做用量比对。
 - 不输出任何对话、任务、日志、提示词的正文，也不输出项目名和路径：项目按加入先后写「项目1、项目2…」。
-- 用例：`tests/scripts/au12-check.test.ts`，核对三件事：
-  - 文件内容不变；
+- 用例：`tests/scripts/au12-check.test.ts`，核对这几件事：
+  - 数据目录跑前跑后完全一样（每个文件的名字、大小、修改时间、内容），「库干净关闭、没有 -wal」和「留着 -wal」各一条；
+  - 留着 -wal 时 -wal 里的数据读得到；
   - 结果里没有项目名、路径、任务标题；
   - 35 版的库和升级后的备份都认得。
+- 本地用一个 35 版的库跑过一次 long-log `--from-copy`：原目录跑前跑后完全一样，结果里迁移前第 35 版、迁移后第 58 版。
 
 ## 1. P4 签收三组（原 p4-signoff-steps，在 ux.3 上重做）
 
