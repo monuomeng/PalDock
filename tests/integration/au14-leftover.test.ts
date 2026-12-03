@@ -33,7 +33,11 @@ const TABLE: ProcessInfo[] = [
 class FakeProcesses implements ProcessOps {
   fail = false;
   dev = true;
+  /** 列进程卡住（Windows 上 PowerShell 慢的时候）：只有根进程身份那一次照常回。 */
+  stuck = false;
+  private calls = 0;
   list(): Promise<ProcessList> {
+    if (this.stuck && this.calls++ > 0) return new Promise<never>(() => {});
     if (this.fail) return Promise.resolve({ ok: false, reason: 'list_failed', detail: '测试里列不出' });
     return Promise.resolve({ ok: true, processes: TABLE.filter((p) => this.dev || p.pid !== 1004) });
   }
@@ -49,6 +53,7 @@ class FakeProcesses implements ProcessOps {
 class FakeRuntime implements RuntimeAdapter {
   readonly name = 'claude';
   readonly exits: Promise<void>[] = [];
+  disposed = 0;
   constructor(private readonly gateway: () => McpGateway) {}
   async discover() {
     const capabilities = { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false };
@@ -63,10 +68,11 @@ class FakeRuntime implements RuntimeAdapter {
       // 等宿主记下根进程身份再结束（真实执行器一轮总要跑一会儿）
       setTimeout(() => {
         onEvent({ type: 'completed', finalMessage: '做完了' });
-        this.exits.push(request.beforeExit?.() ?? Promise.resolve());
+        // 和真实执行器一样：等 beforeExit 返回再结束进程树
+        this.exits.push((request.beforeExit?.() ?? Promise.resolve()).finally(() => void this.disposed++));
       }, 50);
     });
-    return { pid: ROOT, cancel: async () => {}, respondApproval: () => {}, dispose: async () => {} };
+    return { pid: ROOT, cancel: async () => {}, respondApproval: () => {}, dispose: async () => void this.disposed++ };
   }
   async checkTurn() {
     return { status: 'not_found' as const };
@@ -190,5 +196,21 @@ describe('这一轮结束时还活着的进程（AU-14 第 5 个提交）', () =
     expect(store.runs.getLeftover(run.id)).toBeNull();
     expect(noticesOf(run.id)).toEqual([]);
     expect(run.status).toBe('succeeded');
+  });
+  it('服务停止时不等列进程：放手并直接结束执行器进程树（Windows 上列进程慢，不然进程还占着工作目录）', async () => {
+    await setup('solo');
+    processes.stuck = true;
+    coordinator.send(session.sessionId, '看一下', 'say-stuck');
+    const deadline = Date.now() + 10_000;
+    while (runtime.exits.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+    expect(runtime.exits).toHaveLength(1);
+    const startedAt = Date.now();
+    coordinator.stop();
+    await supervisor.stop();
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(runtime.disposed).toBeGreaterThanOrEqual(1);
+    await runtime.exits[0];
+    const run = store.runs.getRun(events.find((e) => e.type === 'run.created')!.aggregateId)!;
+    expect(store.runs.getLeftover(run.id)).toBeNull();
   });
 });

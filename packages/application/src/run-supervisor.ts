@@ -376,6 +376,10 @@ export class RunSupervisor {
     for (const timer of this.routeTimers) clearTimeout(timer);
     this.routeTimers.clear();
     this.queue.length = 0;
+    // 已经结束、正在记这一轮留下的进程的：不等了，直接结束它们的进程树（不然进程还占着工作目录）
+    const leaving = [...this.leaving.values()];
+    for (const l of leaving) l.abort();
+    await Promise.all(leaving.map((l) => l.handle.dispose()));
     await Promise.all(
       [...this.live.values()].map(async (live) => {
         live.guard?.stop();
@@ -1663,6 +1667,9 @@ export class RunSupervisor {
     queueMicrotask(() => this.dequeue());
   }
 
+  /** 这一轮已结束、正在记留下的进程的 Run（AU-14）：服务停止时放手并直接结束执行器进程树。 */
+  private readonly leaving = new Map<string, { abort: () => void; handle: RuntimeRun }>();
+
   private get processes(): ProcessOps {
     return this.deps.processes ?? realProcessOps;
   }
@@ -1685,17 +1692,23 @@ export class RunSupervisor {
   private async recordLeftover(live: LiveRun): Promise<void> {
     const bridges = new Set(this.deps.mcp?.gateway.takeBridges(live.run.id) ?? []);
     const pid = live.handle?.pid ?? null;
-    if (pid === null) return;
+    const handle = live.handle;
+    if (pid === null || !handle || this.stopping) return;
     const ms = this.limits.exitSnapshotMs;
     const work = (async () => {
       const startedAt = await (live.rootIdentity ?? Promise.resolve(null));
       return firstSnapshot(this.processes, { pid, startedAt }, ms);
     })();
     let timer: NodeJS.Timeout | undefined;
-    const tree = await Promise.race([work, new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), ms)))])
+    // 服务要停时不等列进程：放手让执行器马上结束进程树（stop() 里也直接结束它）
+    const cut = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), ms);
+      this.leaving.set(live.run.id, { abort: () => resolve(null), handle });
+    });
+    const tree = await Promise.race([work, cut])
       .catch((error) => (this.deps.log(`leftover ${live.run.id} failed: ${errorText(error)}`), null))
-      .finally(() => clearTimeout(timer));
-    if (!tree) return;
+      .finally(() => (clearTimeout(timer), this.leaving.delete(live.run.id)));
+    if (!tree || this.stopping) return;
     const left = leftoverOf(tree.members, pid, bridges);
     if (left.length === 0) return;
     const { store } = this.deps;
