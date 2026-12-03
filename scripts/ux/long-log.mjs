@@ -525,6 +525,12 @@ function summarize(result) {
   };
 }
 
+/** 每页每次切过去的内容耗时（上屏或只换了内容），从小到大。 */
+const rawByPage = (switches) => {
+  const rows = {};
+  for (const sw of switches) if (typeof sw.contentMs === 'number') (rows[sw.to] ??= []).push(sw.contentMs);
+  return Object.entries(rows).map(([to, ms]) => [to, ms.sort((a, b) => a - b).map((x) => x.toFixed(0))]);
+};
 /** 条目计数 → 表格行（按次数从多到少）。 */
 const coldCell = (r) => (r.timedOut ? '超时' : `${r.contentMs.toFixed(0)}${r.painted === false ? '（只换了内容）' : ''}`);
 const countTable = (counts) =>
@@ -563,6 +569,10 @@ function markdown(result, summary) {
       return `| ${row.to} | ${fmt(row.highlight)} | ${fmtContent(row)} | ${busy ? fmt(busy.highlight) : '—'} | ${busy ? fmtContent(busy) : '—'} | ${row.timedOut} / ${busy?.timedOut ?? 0}（由事件重画画出 ${row.byEvent} / ${busy?.byEvent ?? 0} 次） |`;
     }),
     ...summary.busyPages.filter((b) => !summary.idlePages.some((r) => r.to === b.to)).map((b) => `| ${b.to} | — | — | ${fmt(b.highlight)} | ${fmtContent(b)} | — / ${b.timedOut} |`),
+    '',
+    '每页每次的内容耗时（从小到大，判断 p95 是一次抖动还是一直慢；样本少时 p95 就是最大值）：',
+    '',
+    ...[['空闲', result.idle.switches], ['跑任务时', result.busy.switches]].flatMap(([when, list]) => rawByPage(list).map(([to, ms]) => `- ${when} · ${to}：${ms.join('、')}`)),
     '',
     '### 长日志任务跑着时停在某页',
     '',

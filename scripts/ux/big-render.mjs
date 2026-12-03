@@ -65,6 +65,8 @@ const stats = (values) => {
 };
 const fmt = (s) => (s ? `${s.p50.toFixed(0)} / ${s.max.toFixed(0)}（${s.n}）` : '超时');
 
+/** 第一次切进去：总耗时（拼页面 / 换进页面 / 其余是样式、布局和画出来）。第一次带着这页代码和样式第一次跑的开销，单列。 */
+const firstCell = (e) => (e ? `${e.ms.toFixed(0)}（拼 ${e.build.toFixed(0)} / 换 ${e.swap.toFixed(0)}）` : '超时');
 const rows = [];
 for (const target of PAGES) {
   const view = target.hash.startsWith('#/task/') ? 'task' : target.hash.slice(2).split('?')[0];
@@ -82,8 +84,8 @@ for (const target of PAGES) {
     redraw.push(await nextRender('event', view, t1));
   }
   const nodes = await page.evaluate(() => document.querySelector('#content').getElementsByTagName('*').length);
-  rows.push({ what: target.what, nodes, enter: stats(enter.map((e) => e?.ms)), enterBuild: stats(enter.map((e) => e?.build)), redraw: stats(redraw.map((e) => e?.ms)), redrawBuild: stats(redraw.map((e) => e?.build)) });
-  console.log(`${target.what}：切进去 ${fmt(rows.at(-1).enter)}，事件重绘 ${fmt(rows.at(-1).redraw)}，DOM ${nodes}`);
+  rows.push({ what: target.what, nodes, first: enter[0], enter: stats(enter.slice(1).map((e) => e?.ms)), enterBuild: stats(enter.slice(1).map((e) => e?.build)), redraw: stats(redraw.map((e) => e?.ms)), redrawBuild: stats(redraw.map((e) => e?.build)) });
+  console.log(`${target.what}：第一次切进去 ${firstCell(enter[0])}，之后 ${fmt(rows.at(-1).enter)}，事件重绘 ${fmt(rows.at(-1).redraw)}，DOM ${nodes}`);
 }
 await browser.close();
 server.close();
@@ -94,9 +96,9 @@ const md = [
   '',
   '渲染进程这一侧（示例数据，不含数据库和 IPC）；p50 / 最大（次数），毫秒；「其中拼页面」是取数据和拼 DOM，其余是换进页面和画出来。',
   '',
-  '| 页面 | DOM 节点数 | 切进去 | 其中拼页面 | 事件重绘 | 其中拼页面 |',
-  '|---|---|---|---|---|---|',
-  ...rows.map((r) => `| ${r.what} | ${r.nodes} | ${fmt(r.enter)} | ${fmt(r.enterBuild)} | ${fmt(r.redraw)} | ${fmt(r.redrawBuild)} |`),
+  '| 页面 | DOM 节点数 | 第一次切进去（拼 / 换） | 之后切进去 | 其中拼页面 | 事件重绘 | 其中拼页面 |',
+  '|---|---|---|---|---|---|---|',
+  ...rows.map((r) => `| ${r.what} | ${r.nodes} | ${firstCell(r.first)} | ${fmt(r.enter)} | ${fmt(r.enterBuild)} | ${fmt(r.redraw)} | ${fmt(r.redrawBuild)} |`),
   '',
   over.length ? `**超过 100 毫秒：${over.map((r) => r.what).join('、')}**，按 decisions.md 回头讨论增量渲染或只画可见部分。` : '都没超过 100 毫秒。',
   '',
