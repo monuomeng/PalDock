@@ -86,6 +86,7 @@ describe('托管进程（AU-14）', () => {
     expect(queryPlan(`SELECT ${cols} FROM hosted_processes WHERE run_id = ? ORDER BY created_at, rowid`, 'r')).toMatch(/hosted_by_run/);
     expect(queryPlan(`SELECT ${cols} FROM hosted_processes WHERE approval_id = ?`, 'a')).toMatch(/hosted_by_approval/);
     expect(queryPlan(`SELECT ${cols} FROM hosted_processes WHERE subtask_id = ?`, 's')).toMatch(/hosted_by_subtask/);
+    expect(queryPlan(`SELECT ${cols} FROM hosted_processes WHERE subtask_id = ? AND kind = 'job' AND woke_at IS NULL ORDER BY created_at, rowid`, 's')).toMatch(/hosted_by_subtask/);
     expect(queryPlan(`SELECT ${cols} FROM hosted_processes WHERE workspace_id = ? AND status IN ('asking', 'starting', 'running', 'stopping') ORDER BY created_at, rowid`, 'w')).toMatch(/hosted_active/);
     expect(queryPlan(`SELECT ${cols} FROM hosted_processes WHERE status IN ('asking', 'starting', 'running', 'stopping') ORDER BY created_at, rowid`)).toMatch(/hosted_active/);
     expect(queryPlan(`SELECT ${cols} FROM hosted_processes WHERE stop_reason = 'quit' AND reported_at IS NULL ORDER BY created_at`)).toMatch(/hosted_quit_unreported/);

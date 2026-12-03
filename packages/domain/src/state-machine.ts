@@ -52,7 +52,8 @@ export const subtaskMachine = defineMachine<SubtaskStatus>('subtask', {
   waiting_dependency: ['queued', 'blocked', 'cancelled'],
   // blocked → failed：服务重启后被中断、用户选择放弃；blocked → waiting_dependency：阻塞它的上游恢复了
   blocked: ['queued', 'waiting_dependency', 'failed', 'cancelled'],
-  review: ['succeeded', 'failed', 'queued', 'cancelled'],
+  // review → waiting_dependency：这一轮起了长任务（AU-14），交付先不判，等它跑完再叫醒成员（waiting_dependency → queued）
+  review: ['succeeded', 'failed', 'queued', 'waiting_dependency', 'cancelled'],
   succeeded: [],
   failed: ['queued'],
   cancelled: [],

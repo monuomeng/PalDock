@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { homedir, uptime } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
@@ -8,6 +8,7 @@ import {
   HOSTED_PENDING,
   type ApprovalRecord,
   type CheckCommand,
+  type HostedKind,
   type HostedProcessRecord,
   type HostedStatus,
   type PersistentEvent,
@@ -46,9 +47,11 @@ export interface HostedLimits {
   approvalTtlMs: number;
   /** 多久按身份核实一次在运行和没确认停掉的进程（列进程在 Windows 上要起一次 PowerShell，所以比查退出码隔得久）。 */
   aliveCheckMs: number;
+  /** 长任务最长运行时间的一分钟有多长（测试里调小）。 */
+  minuteMs: number;
 }
 
-const DEFAULT_LIMITS: HostedLimits = { aliveMs: 10_000, readyTimeoutMs: 60_000, readyPollMs: 1_000, watchMs: 5_000, approvalTtlMs: 30 * 60 * 1000, aliveCheckMs: 30_000 };
+const DEFAULT_LIMITS: HostedLimits = { aliveMs: 10_000, readyTimeoutMs: 60_000, readyPollMs: 1_000, watchMs: 5_000, approvalTtlMs: 30 * 60 * 1000, aliveCheckMs: 30_000, minuteMs: 60_000 };
 
 export interface HostedDeps {
   store: StorePort;
@@ -75,20 +78,35 @@ export interface StartServiceInput {
   readyCommand?: CheckCommand | undefined;
 }
 
+/** start_job 的参数（见 contracts/mcp.ts）。 */
+export interface StartJobInput {
+  name: string;
+  command: CheckCommand;
+  cwd?: string | undefined;
+  purpose: string;
+  maxMinutes: number;
+  resultFile?: string | undefined;
+  resultCommand?: CheckCommand | undefined;
+}
+
+type ResultCheck = NonNullable<HostedProcessRecord['resultCheck']>;
+type StartResult = { processId: string; status: HostedStatus; next: string };
+
 /** 闸门看的：这一轮起的常驻进程核实完没有、达成没有。 */
 export type HostedGate = { pending: true } | { pending: false; unmet?: string };
 
 /**
  * 闸门的判断（AU-14：对照宿主的核实结果，不看助手自己报的）：还在等审批或在核实的先不判；
- * 被拒、过期、撤销、启动即退出、就绪检查没过的，带原因算未达成。
+ * 被拒、过期、撤销、启动即退出、就绪检查没过的，带原因算未达成。传入这一轮起的常驻进程和这个节点起的长任务。
  */
 export function hostedGate(processes: readonly HostedProcessRecord[]): HostedGate {
-  // 同一条命令同一个目录在这一轮里起过几次（修好后重起、替换）：只看最后一次
+  // 同一条命令同一个目录起过几次（修好后重起、替换）：只看最后一次
   const latest = new Map<string, HostedProcessRecord>();
-  for (const p of processes) if (p.kind === 'service') latest.set(p.fingerprint, p);
-  const services = [...latest.values()];
-  if (services.some((p) => (HOSTED_PENDING as readonly HostedStatus[]).includes(p.status))) return { pending: true };
-  const unmet = services.filter((p) => p.outcome === 'unmet').map((p) => `「${p.name}」${p.outcomeText ?? '没有达成'}`);
+  for (const p of processes) latest.set(p.fingerprint, p);
+  const items = [...latest.values()];
+  // 常驻进程等审批和核实；长任务等到有结论（跑完、超时被停、被拒）
+  if (items.some((p) => (p.kind === 'job' ? p.outcome === null : (HOSTED_PENDING as readonly HostedStatus[]).includes(p.status)))) return { pending: true };
+  const unmet = items.filter((p) => p.outcome === 'unmet').map((p) => `「${p.name}」${p.outcomeText ?? '没有达成'}`);
   return unmet.length > 0 ? { pending: false, unmet: unmet.join('；') } : { pending: false };
 }
 
@@ -120,6 +138,8 @@ export class HostedProcessService {
   /** 正在停的进程：同一个只停一次（叫停任务和退出 PalDock 可能同时来）。 */
   private readonly stops = new Map<string, Promise<boolean>>();
   private checking = false;
+  /** 正在判结论的长任务（结果检查要跑一会儿，定时查退出码时不重复判）。 */
+  private readonly concluding = new Set<string>();
   private lastCheck = 0;
 
   constructor(private readonly deps: HostedDeps) {
@@ -149,6 +169,11 @@ export class HostedProcessService {
     if (this.watcher) clearInterval(this.watcher);
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
+  }
+
+  /** 在跑的长任务数（退出前问你、阻止睡眠用）。 */
+  runningJobs(): number {
+    return this.store.processes.active().filter((p) => p.kind === 'job' && (p.status === 'starting' || p.status === 'running')).length;
   }
 
   /**
@@ -184,39 +209,67 @@ export class HostedProcessService {
   }
 
   /**
-   * start_service：校验、记一条「要启动」，然后按授权走：本任务里批过同范围（命令加目录）的直接启动；
+   * start_service：校验、记一条「要启动」，然后按授权走：本任务里批过同范围（命令加目录加检查）的直接启动；
    * 其余问你（同一命令同一目录已经在运行的，问的是「要不要替换」）。立即返回，不等审批和核实。
    */
-  startService(runId: string, input: StartServiceInput): { processId: string; status: HostedStatus; next: string } {
+  startService(runId: string, input: StartServiceInput): StartResult {
+    return this.request(runId, input, 'service', (cwd) => {
+      const readyCommand = input.readyCommand && this.normalize(input.readyCommand, cwd);
+      const readyCheck: ReadyCheck | null = input.readyPort ? { port: input.readyPort } : readyCommand ? { command: readyCommand } : null;
+      return { readyCheck, resultCheck: null, maxMinutes: null, checkCommands: readyCommand ? [readyCommand] : [] };
+    });
+  }
+
+  /**
+   * start_job（长任务）：和 start_service 一样记一条、过审批；批了由宿主启动，跑到结束为止。
+   * 发起的那一轮交接后节点等长任务结束（不占会话、不花额度），结束后由调度器叫醒同一个成员一次（见 TaskGraphScheduler）。
+   */
+  startJob(runId: string, input: StartJobInput): StartResult {
+    return this.request(runId, input, 'job', (cwd) => {
+      const resultCommand = input.resultCommand && this.normalize(input.resultCommand, cwd);
+      const resultCheck: ResultCheck | null = input.resultFile ? { file: input.resultFile } : resultCommand ? { command: resultCommand } : null;
+      return { readyCheck: null, resultCheck, maxMinutes: input.maxMinutes, checkCommands: resultCommand ? [resultCommand] : [] };
+    });
+  }
+
+  private request(
+    runId: string,
+    input: { name: string; command: CheckCommand; cwd?: string | undefined; purpose: string },
+    kind: HostedKind,
+    checks: (cwd: string) => { readyCheck: ReadyCheck | null; resultCheck: ResultCheck | null; maxMinutes: number | null; checkCommands: CheckCommand[] },
+  ): StartResult {
     const { store } = this;
     const run = store.runs.getRun(runId);
     const subtask = run && store.tasks.getSubtask(run.subtaskId);
     const task = subtask && store.tasks.getTask(subtask.taskId);
-    if (!run || !subtask || !task || run.purpose !== 'work') throw new CodedError('bad_request', '只有专业助手干活的那一轮能启动常驻进程');
+    if (!run || !subtask || !task || run.purpose !== 'work') throw new CodedError('bad_request', '只有专业助手干活的那一轮能启动常驻进程或长任务');
     if (taskMachine.isTerminal(task.status) || task.stopRequestedAt) throw new CodedError('bad_request', '任务已经结束或正在停止，不能再启动进程');
     if (store.grants.ofRun(runId)?.scope.writeDirs.length === 0) throw new CodedError('bad_request', '这一轮是只读的，不能启动进程');
+    // 长任务结束后要叫醒成员接着做：只有计划里的节点有这条路
+    if (kind === 'job' && !subtask.planId) throw new CodedError('bad_request', '只有计划里的步骤能启动长任务');
     const workspace = store.tasks.getWorkspace(task.workspaceId)!;
     const base = store.launches.get(runId)?.cwd ?? subtask.worktreePath ?? workspace.rootPath;
     const cwd = input.cwd ? resolve(base, input.cwd) : base;
     if (!isInsideReal(base, cwd) && !isInsideReal(workspace.rootPath, cwd)) throw new CodedError('bad_request', `工作目录必须在这一轮的工作目录或项目里：${cwd}`);
     const command = this.normalize(input.command, cwd);
-    const readyCommand = input.readyCommand && this.normalize(input.readyCommand, cwd);
-    const readyCheck: ReadyCheck | null = input.readyPort ? { port: input.readyPort } : readyCommand ? { command: readyCommand } : null;
+    const { readyCheck, resultCheck, maxMinutes, checkCommands } = checks(cwd);
     // 命令和检查命令都过命令策略：有专门通道的、碰保护路径的当场拒绝；风险取最严的
-    const policy = this.policy([command, ...(readyCommand ? [readyCommand] : [])], cwd, base);
-    // 指纹含就绪检查：检查命令也是宿主在沙箱外反复跑的，换了就要重新问
-    const fingerprint = scopeFingerprint({ target: JSON.stringify({ command: commandLine(command), ready: readyCheck }), dirs: [cwd] });
+    const policy = this.policy([command, ...checkCommands], cwd, base);
+    // 指纹含就绪 / 结果检查：检查命令也是宿主在沙箱外跑的，换了就要重新问
+    const target = kind === 'service' ? { command: commandLine(command), ready: readyCheck } : { kind, command: commandLine(command), result: resultCheck, maxMinutes };
+    const fingerprint = scopeFingerprint({ target: JSON.stringify(target), dirs: [cwd] });
 
     const active = store.processes.activeOfWorkspace(task.workspaceId);
     const waiting = active.find((p) => p.fingerprint === fingerprint && p.status === 'asking');
     if (waiting) throw new CodedError('bad_request', `同一条命令已经在等用户批准（${waiting.name}），不要重复启动`);
     const same = active.find((p) => p.fingerprint === fingerprint && (p.status === 'running' || p.status === 'starting'));
+    if (same && kind === 'job') throw new CodedError('bad_request', `同一个长任务已经在跑（${same.name}），不要重复启动；它结束后 PalDock 会叫醒发起它的成员`);
     const limit = store.processes.limitOf(task.workspaceId);
     if (!same && active.length >= limit) {
       throw new CodedError('bad_request', `这个项目已经有 ${active.length} 个托管进程（上限 ${limit} 个），先停掉不用的再启动；如实报告没达成`);
     }
     const created = store.processes.create({
-      kind: 'service',
+      kind,
       workspaceId: task.workspaceId,
       taskId: task.id,
       subtaskId: subtask.id,
@@ -227,6 +280,8 @@ export class HostedProcessService {
       command,
       cwd,
       readyCheck,
+      resultCheck,
+      maxMinutes,
       fingerprint,
       replaces: same?.id ?? null,
     });
@@ -237,10 +292,10 @@ export class HostedProcessService {
     if (exception) {
       store.audit.append(`run:${runId}`, 'approval.auto', commandLine(command).slice(0, 200), 'allow:grant:start_process:exception');
       this.launch(record);
-      return { processId: record.id, status: 'starting', next: STARTED_NEXT };
+      return { processId: record.id, status: this.store.processes.get(record.id)!.status, next: NEXT[kind].started };
     }
     this.ask(record, task.title, same, policy, base !== workspace.rootPath);
-    return { processId: record.id, status: 'asking', next: ASKING_NEXT };
+    return { processId: record.id, status: 'asking', next: NEXT[kind].asking };
   }
 
   /** 相对路径的可执行文件按工作目录解析（./server.sh、tools/run.cmd）；其余照 PATH 找。 */
@@ -281,28 +336,37 @@ export class HostedProcessService {
     const line = commandLine(record.command);
     const { sensitive } = policy;
     const who = this.whoOf(record.role);
+    const job = record.kind === 'job';
+    const checkLine = record.readyCheck ? `\n就绪检查：${readyText(record.readyCheck)}` : record.resultCheck ? `\n结果检查：${resultText(record.resultCheck)}` : '';
     const change = store.runs.requestApproval({
       runId: record.runId,
       kind: 'command',
       riskLevel: policy.risk,
-      summary: `启动并保持运行：${record.name}`,
-      detail: `${line}\n目录：${record.cwd}${record.readyCheck ? `\n就绪检查：${readyText(record.readyCheck)}` : ''}`,
+      // 渠道卡片只显示摘要：写清是常驻进程还是长任务（带最长时间）
+      summary: job ? `启动长任务：${record.name}（最长 ${minutesText(record.maxMinutes!)}）` : `启动并保持运行：${record.name}`,
+      detail: `${line}\n目录：${record.cwd}${checkLine}${job ? `\n最长运行：${minutesText(record.maxMinutes!)}` : ''}`,
       cwd: record.cwd,
       nativeRequestId: `${HOSTED_REQUEST}${record.id}`,
       ttlMs: this.limits.approvalTtlMs,
       sensitive,
       grantOp: 'start_process',
       fingerprint: record.fingerprint,
-      purpose: `为了：${goal}。${who}要 PalDock 启动一个一直留着的进程「${record.name}」：${record.purpose}`,
+      purpose: job
+        ? `为了：${goal}。${who}要 PalDock 启动一个长任务「${record.name}」：${record.purpose}`
+        : `为了：${goal}。${who}要 PalDock 启动一个一直留着的进程「${record.name}」：${record.purpose}`,
       content: {
         background: `为了：${goal}。\n${who}说：${record.purpose}`,
-        change: replaces
-          ? `${who}要重启一直留着的进程「${record.name}」：先停掉正在运行的同一条命令，再启动一份新的。命令：${line}`
-          : `${who}要 PalDock 启动一个一直留着的进程「${record.name}」（任务结束后还在运行，直到你停掉）。命令：${line}`,
+        change: job
+          ? `${who}要 PalDock 启动一个长任务「${record.name}」：跑完就结束，最长 ${minutesText(record.maxMinutes!)}，到时还没结束会被停掉、记未达成。命令：${line}`
+          : replaces
+            ? `${who}要重启一直留着的进程「${record.name}」：先停掉正在运行的同一条命令，再启动一份新的。命令：${line}`
+            : `${who}要 PalDock 启动一个一直留着的进程「${record.name}」（任务结束后还在运行，直到你停掉）。命令：${line}`,
         impact:
-          `${OP_TEXT.start_process}：程序在沙箱外运行，能读写这台电脑上你能访问的文件；任务结束后还在运行，可以在任务群或项目页停掉。` +
-          (inWorktree ? '它在这个任务的独立工作目录里运行：任务合并后这个目录还在、跑的仍是这里的代码；有它在用时清理工作树会保留这个目录。' : ''),
-        askWhy: replaces ? '同一条命令已经在运行，替换要你确认。' : '启动常驻进程按规则要你决定（第一次）。',
+          (job
+            ? `${OP_TEXT.start_process}：程序在沙箱外运行，能读写这台电脑上你能访问的文件；跑的时候${who}这一轮已经结束，不占会话、不花模型额度，跑完 PalDock 叫醒${who}看结果。脚本自己调用大模型的费用 PalDock 记不到，不在用量页里。`
+            : `${OP_TEXT.start_process}：程序在沙箱外运行，能读写这台电脑上你能访问的文件；任务结束后还在运行，可以在任务群或项目页停掉。`) +
+          (inWorktree ? `它在这个任务的独立工作目录里运行：${job ? '' : '任务合并后这个目录还在、跑的仍是这里的代码；'}有它在用时清理工作树会保留这个目录。` : ''),
+        askWhy: replaces ? '同一条命令已经在运行，替换要你确认。' : `启动${job ? '长任务' : '常驻进程'}按规则要你决定（第一次）。`,
       },
     });
     const asked = store.processes.update(record.id, record.version, 'asking', { approvalId: change.record.id });
@@ -360,16 +424,20 @@ export class HostedProcessService {
     } catch (error) {
       return this.finish(record, 'exited', 'unmet', `没有启动起来：${(error as Error).message}`, { logPath, launchedAt }, approval);
     }
-    this.deps.publish(this.store.processes.update(record.id, record.version, 'starting', { pid, logPath, launchedAt }).events);
+    // 长任务起来就算在跑（跑完再判）；常驻进程存活满 aliveMs 后核实
+    this.deps.publish(this.store.processes.update(record.id, record.version, record.kind === 'job' ? 'running' : 'starting', { pid, logPath, launchedAt }).events);
     this.background(this.identify(record.id), `identify ${record.id}`);
-    this.later(() => this.background(this.verify(record.id), `verify ${record.id}`), this.limits.aliveMs);
+    if (record.kind === 'service') this.later(() => this.background(this.verify(record.id), `verify ${record.id}`), this.limits.aliveMs);
+    // 长任务不再核实；命令的 PID 是包装起了它之后才写的，过一会儿再记一次身份
+    else this.later(() => this.background(this.identify(record.id), `identify ${record.id}`), this.limits.aliveMs);
   }
 
   /** 记下包装和命令的身份（PID + 创建时间）：列一次进程表；命令的 PID 由包装写进 `<日志>.pid`。 */
   private async identify(id: string): Promise<void> {
     const record = this.store.processes.get(id);
     if (!record?.pid || !record.logPath) return;
-    const startedAt = await rootStartedAt(this.ops, record.pid);
+    // 再记一次时（长任务）已经记下的包装身份不动
+    const startedAt = record.processStartedAt ?? (await rootStartedAt(this.ops, record.pid));
     const childPid = readHostedChildPid(record.logPath);
     const list = childPid ? await this.ops.list() : undefined;
     const child = childPid && list?.ok ? list.processes.find((p) => p.pid === childPid) : undefined;
@@ -428,7 +496,7 @@ export class HostedProcessService {
   /** 记结论；批准过的启动审批一并记实际结果（AU-06：决定和结果分两层）。 */
   private finish(
     record: HostedProcessRecord,
-    status: 'running' | 'exited',
+    status: 'running' | 'exited' | 'stopped' | 'stopping',
     outcome: 'met' | 'unmet',
     text: string,
     patch: Parameters<StorePort['processes']['update']>[3] = {},
@@ -445,7 +513,11 @@ export class HostedProcessService {
     for (const record of this.store.processes.active()) {
       if (record.status !== 'running' || !record.logPath) continue;
       const exit = readHostedExit(record.logPath);
-      if (exit) this.exited(record, exit.code, `自己退出了，退出码 ${codeText(exit)}`);
+      if (record.kind === 'service') {
+        if (exit) this.exited(record, exit.code, `自己退出了，退出码 ${codeText(exit)}`);
+      } else if (exit) this.background(this.conclude(record, exit), `conclude ${record.id}`);
+      // 长任务到了最长运行时间还没结束：停掉，记未达成
+      else if (Date.now() > Date.parse(record.launchedAt!) + record.maxMinutes! * this.limits.minuteMs) this.background(this.stopProcess(record, 'timeout'), `timeout ${record.id}`);
     }
     if (Date.now() - this.lastCheck >= this.limits.aliveCheckMs) this.background(this.checkAlive(), 'alive check');
   }
@@ -475,13 +547,15 @@ export class HostedProcessService {
         }
         const exit = record.logPath ? readHostedExit(record.logPath) : undefined;
         if (record.status === 'running' && record.launchedAt && Date.parse(record.launchedAt) < boot) {
-          this.exited(record, exit?.code ?? null, '电脑重启或关机后不在了', false);
+          if (record.kind === 'job') this.finish(record, 'exited', 'unmet', '电脑重启或关机后不在了，没有跑完', { exitCode: exit?.code ?? null, endedAt: nowIso() });
+          else this.exited(record, exit?.code ?? null, '电脑重启或关机后不在了', false);
           rebooted.push(record);
-        } else if (record.status === 'running') this.exited(record, exit?.code ?? null, exit ? `自己退出了，退出码 ${codeText(exit)}` : '已经不在了，退出码没记到（启动包装也不在了）');
+        } else if (record.status === 'running' && record.kind === 'job') this.background(this.conclude(record, exit), `conclude ${record.id}`);
+        else if (record.status === 'running') this.exited(record, exit?.code ?? null, exit ? `自己退出了，退出码 ${codeText(exit)}` : '已经不在了，退出码没记到（启动包装也不在了）');
         else this.deps.publish(this.store.processes.update(record.id, record.version, 'stopped', { endedAt: nowIso(), ...(exit ? { exitCode: exit.code } : {}), outcomeText: '之后核实已经停掉了' }).events);
       }
       for (const [sessionId, list] of this.bySession(rebooted)) {
-        this.say(sessionId, `电脑重启或关机后，这些常驻进程不在了，PalDock 不会自动重新启动（要用时让助手再启动）：\n${list.map((p) => `- 「${p.name}」${this.taskText(p)}`).join('\n')}`);
+        this.say(sessionId, `电脑重启或关机后，这些托管的进程不在了，PalDock 不会自动重新启动（要用时让助手再启动）：\n${list.map((p) => `- 「${p.name}」${this.taskText(p)}`).join('\n')}`);
       }
       for (const p of rebooted) this.store.processes.mark(p.id, { notifiedAt: nowIso() });
     } finally {
@@ -569,14 +643,38 @@ export class HostedProcessService {
     const current = this.store.processes.get(record.id)!;
     const exit = record.logPath ? readHostedExit(record.logPath) : undefined;
     const stopped = verdict.state === 'exited';
-    this.deps.publish(
-      this.store.processes.update(current.id, current.version, stopped ? 'stopped' : 'stopping', {
-        endedAt: nowIso(),
-        ...(exit ? { exitCode: exit.code } : {}),
-        ...(stopped ? {} : { outcomeText: `没能确认停掉${verdict.note ? `：${verdict.note}` : ''}` }),
-      }).events,
-    );
+    const stuck = stopped ? undefined : `没能确认停掉${verdict.note ? `：${verdict.note}` : ''}`;
+    // 长任务被停掉就是没跑完：记未达成（超时、你停的、叫停、退出 PalDock），停不掉的也一样
+    const job = record.kind === 'job' ? `${jobStopText(record, reason)}${stuck ? `；${stuck}` : ''}` : undefined;
+    const patch = { endedAt: nowIso(), ...(exit ? { exitCode: exit.code } : {}) };
+    if (job) this.finish(current, stopped ? 'stopped' : 'stopping', 'unmet', job, patch);
+    else this.deps.publish(this.store.processes.update(current.id, current.version, stopped ? 'stopped' : 'stopping', { ...patch, ...(stuck ? { outcomeText: stuck } : {}) }).events);
     return stopped;
+  }
+
+  /**
+   * 长任务结束了（包装写了退出码，或包装和命令都不在了）：退出码为 0 且结果检查通过才算完成；
+   * 非 0、包装不在了记不到退出码的都是未达成，带退出码和最后一段输出。结论由调度器交给发起的成员（叫醒一次）。
+   */
+  private async conclude(record: HostedProcessRecord, exit: HostedExit | undefined): Promise<void> {
+    if (this.concluding.has(record.id)) return;
+    this.concluding.add(record.id);
+    try {
+      const tail = record.logPath ? tailLog(record.logPath, TAIL_LINES) : '';
+      const output = tail ? `。最后几行输出：\n${tail}` : '';
+      let outcome: 'met' | 'unmet' = 'unmet';
+      let text: string;
+      if (!exit) text = `${record.wrapperGone ? '启动包装中途不在了' : '启动包装和命令都不在了'}，退出码没记到，不能算完成${output}`;
+      else if (exit.code !== 0) text = `退出码 ${codeText(exit)}，没有跑完${output}`;
+      else if (!record.resultCheck) [outcome, text] = ['met', '跑完了，退出码 0'];
+      else if (await resultPassed(record.resultCheck, record.cwd)) [outcome, text] = ['met', `跑完了，退出码 0，结果检查通过（${resultText(record.resultCheck)}）`];
+      else text = `退出码 0，但结果检查没通过（${resultText(record.resultCheck)}）${output}`;
+      const current = this.store.processes.get(record.id)!;
+      if (current.status !== 'running' || this.stopping) return;
+      this.finish(current, 'exited', outcome, text, { exitCode: exit?.code ?? null, endedAt: nowIso() });
+    } finally {
+      this.concluding.delete(record.id);
+    }
   }
 
   /** 不等结果的异步步骤：出错只记日志（版本冲突说明别处已经改了它），不让服务崩掉。 */
@@ -593,8 +691,17 @@ export class HostedProcessService {
   }
 }
 
-const STARTED_NEXT = 'PalDock 已按本任务里批过的同一范围启动它，正在核实（存活满 10 秒、就绪检查通过才算达成）。这一轮照常交接，达成与否以 PalDock 的核实为准，不要自己再启动一份。';
-const ASKING_NEXT = '已提交给用户批准；批了由 PalDock 启动并核实（存活满 10 秒、就绪检查通过才算达成）。这一轮照常交接，达成与否以 PalDock 的核实为准，不要自己再启动一份。';
+const JOB_WAIT = '这一轮到此结束：照常交接（submit_result 可以不调），不要等它、不要轮询日志；它跑完、超时被停或没被批准时，PalDock 会叫醒你一次，交给你退出码、输出末尾和结果文件位置。';
+const NEXT: Record<HostedKind, { started: string; asking: string }> = {
+  service: {
+    started: 'PalDock 已按本任务里批过的同一范围启动它，正在核实（存活满 10 秒、就绪检查通过才算达成）。这一轮照常交接，达成与否以 PalDock 的核实为准，不要自己再启动一份。',
+    asking: '已提交给用户批准；批了由 PalDock 启动并核实（存活满 10 秒、就绪检查通过才算达成）。这一轮照常交接，达成与否以 PalDock 的核实为准，不要自己再启动一份。',
+  },
+  job: {
+    started: `PalDock 已按本任务里批过的同一范围启动它（退出码为 0 且结果检查通过才算完成）。${JOB_WAIT}`,
+    asking: `已提交给用户批准；批了由 PalDock 启动（退出码为 0 且结果检查通过才算完成）。${JOB_WAIT}`,
+  },
+};
 
 const nowIso = () => new Date().toISOString();
 
@@ -607,6 +714,28 @@ function aliveOf(record: HostedProcessRecord, processes: readonly ProcessInfo[])
   const child = record.childPid !== null && record.childStartedAt !== null && !!findSame({ pid: record.childPid, startedAt: record.childStartedAt }, processes);
   return { wrapper, child };
 }
+
+/** 结果检查：文件存在（相对工作目录），或检查命令退出码为 0（最多 5 分钟）。 */
+async function resultPassed(check: ResultCheck, cwd: string): Promise<boolean> {
+  if ('file' in check) return existsSync(resolve(cwd, check.file));
+  return (await runCheck(check.command, { cwd, timeoutMs: 5 * 60_000, maxOutputBytes: 16 * 1024 })).status === 'passed';
+}
+
+const JOB_STOP: Record<string, string> = {
+  user: '你停掉了它，没有跑完',
+  task_cancelled: '任务叫停，一并停掉了，没有跑完',
+  quit: '退出 PalDock 时停掉了，没有跑完',
+};
+
+function jobStopText(record: HostedProcessRecord, reason: string): string {
+  return reason === 'timeout' ? `超过最长运行时间 ${minutesText(record.maxMinutes!)}，PalDock 停掉了它，没有跑完` : (JOB_STOP[reason] ?? '被停掉了，没有跑完');
+}
+
+function resultText(check: ResultCheck): string {
+  return 'file' in check ? `跑完后文件 ${check.file} 存在` : `跑完后 ${commandLine(check.command)} 退出码为 0`;
+}
+
+const minutesText = (minutes: number): string => (minutes % 60 === 0 ? `${minutes / 60} 小时` : minutes > 60 ? `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟` : `${minutes} 分钟`);
 
 function readyText(check: ReadyCheck): string {
   return 'port' in check ? `本机端口 ${check.port} 能连上` : `${commandLine(check.command)} 退出码为 0`;

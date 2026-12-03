@@ -54,7 +54,7 @@ onParentMessage(async (raw) => {
   }
   if (message.type === 'init' && !service) {
     try {
-      service = await LocalService.start({ ...message, log });
+      service = await LocalService.start({ ...message, log, onJobs: (running) => post({ type: 'jobs', running }) });
       if (presence) service.setPresence(presence);
       post({ type: 'ready', interruptedRuns: service.interruptedRuns });
     } catch (error) {

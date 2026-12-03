@@ -131,6 +131,10 @@ export interface HostedProcessStorePort {
   byApproval(approvalId: string): HostedProcessRecord | undefined;
   ofRun(runId: string): HostedProcessRecord[];
   ofTask(taskId: string): HostedProcessRecord[];
+  /** 节点起过的（闸门看这个节点的长任务）。 */
+  ofSubtask(subtaskId: string): HostedProcessRecord[];
+  /** 节点还在等的长任务（还没叫醒过发起的成员）：节点等它们都有了结论再叫醒一次。 */
+  jobsWaiting(subtaskId: string): HostedProcessRecord[];
   /** 项目里占着名额的（asking / starting / running / stopping）。 */
   activeOfWorkspace(workspaceId: string): HostedProcessRecord[];
   /** 全部占着名额的（重启核实、定时查退出）。 */

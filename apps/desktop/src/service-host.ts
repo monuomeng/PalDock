@@ -27,6 +27,8 @@ export class ServiceHost {
   constructor(
     private readonly dataRoot: string,
     private readonly onStatus: (status: HostStatus) => void,
+    /** 在跑的长任务数变了（AU-14）。服务退出时归零。 */
+    private readonly onJobs: (running: number) => void = () => {},
   ) {}
 
   start(): void {
@@ -47,6 +49,8 @@ export class ServiceHost {
       if (!message.success) return;
       if (message.data.type === 'ready') {
         this.onStatus({ state: 'ready', ipcPath, token, interruptedRuns: message.data.interruptedRuns });
+      } else if (message.data.type === 'jobs') {
+        this.onJobs(message.data.running);
       } else {
         this.onStatus({ state: 'stopped', reason: 'fatal', message: message.data.message });
       }
@@ -56,6 +60,7 @@ export class ServiceHost {
 
   private onExit(code: number): void {
     this.child = undefined;
+    this.onJobs(0);
     const decision = this.policy.onExit(code, Date.now(), this.stopping);
     if (this.stopping) return;
     if (decision.action === 'stop') return this.onStatus({ state: 'stopped', reason: decision.reason });

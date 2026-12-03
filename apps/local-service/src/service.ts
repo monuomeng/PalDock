@@ -57,6 +57,8 @@ export interface ServiceOptions {
   approvalLimits?: ConstructorParameters<typeof ApprovalConversation>[0]['limits'];
   /** 托管进程的核实时长（测试里调小）。 */
   hostedLimits?: ConstructorParameters<typeof HostedProcessService>[0]['limits'];
+  /** 在跑的长任务数变了（AU-14）：主进程据此在退出前问你、阻止睡眠。 */
+  onJobs?: (running: number) => void;
   /** 外部渠道的适配器工厂、凭据库与默认值；缺省为飞书/Telegram 适配器与系统凭据库（测试注入假的）。 */
   channels?: { createAdapter?: AdapterFactory; credentials?: CredentialPort; limits?: Partial<P2Limits> };
 }
@@ -193,6 +195,7 @@ export class LocalService {
         service.kickoff?.onEvents(events);
         service.hosted?.onEvents(events);
         revokeOnTaskEnd(store, events);
+        if (events.some((e) => e.type === 'process.changed' && e.payload.kind === 'job')) service.reportJobs(options.onJobs);
       };
       // 计划用例依赖调度器，调度器依赖带这个网关的监管器：propose_plan 的后端延后取
       let plans: PlanService | undefined;
@@ -356,6 +359,7 @@ export class LocalService {
       // 重启前排定的简单计划自动确认重新排上（过了点的马上确认）
       plans.start();
       service.hosted.start();
+      service.reportJobs(options.onJobs);
       service.server = await listenIpc(ipcPath, (socket) => service.accept(socket));
       // 对外 MCP 服务（试验）据此找到本机 IPC 端点；管道名不是秘密，连上后仍要外部客户端令牌
       service.endpointFile = join(dataRoot, EXTERNAL_ENDPOINT_FILE);
@@ -506,6 +510,16 @@ export class LocalService {
   private broadcastEphemeral(event: EphemeralEvent): void {
     const text = serializeFrame({ kind: 'ephemeral', event } satisfies ServerFrame);
     for (const client of this.clients) client.write(text);
+  }
+
+  private runningJobs = 0;
+
+  /** 在跑的长任务数有变化时告诉主进程。 */
+  reportJobs(onJobs: ((running: number) => void) | undefined): void {
+    const running = this.hosted.runningJobs();
+    if (running === this.runningJobs) return;
+    this.runningJobs = running;
+    onJobs?.(running);
   }
 
   /** 桌面状态由 Electron 主进程经控制通道送来。 */

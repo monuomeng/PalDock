@@ -49,7 +49,7 @@ export interface McpGatewayDeps {
   coordinator?: () => CoordinatorService | undefined;
   /** 开工会（AU-13）：kickoff_questions、answer_kickoff。 */
   kickoff?: () => KickoffService | undefined;
-  /** 托管进程（AU-14）：start_service。 */
+  /** 托管进程（AU-14）：start_service、start_job。 */
   hosted?: () => HostedProcessService | undefined;
   now?: () => number;
 }
@@ -164,11 +164,10 @@ export class McpGateway {
         return this.kickoffService().submitQuestions(caller.runId, (args as McpToolArgs<'kickoff_questions'>).questions);
       case 'answer_kickoff':
         return this.kickoffService().answer(caller.runId, args as McpToolArgs<'answer_kickoff'>);
-      case 'start_service': {
-        const service = this.deps.hosted?.();
-        if (!service) throw new CodedError('unavailable', '托管进程功能未启用');
-        return service.startService(caller.runId, args as McpToolArgs<'start_service'>);
-      }
+      case 'start_service':
+        return this.hosted().startService(caller.runId, args as McpToolArgs<'start_service'>);
+      case 'start_job':
+        return this.hosted().startJob(caller.runId, args as McpToolArgs<'start_job'>);
       case 'get_task':
         return this.getTask(caller);
       case 'submit_result': {
@@ -419,6 +418,12 @@ export class McpGateway {
     const { record, events } = store.runs.addReview(work.id, decision, reason, { runId: review.id, commitSha, requirementMet });
     this.deps.publish(events);
     return { reviewId: record.id, decision, commitSha, next: '结论已记下；这次审阅结束后 PalDock 会据此放行或退回' };
+  }
+
+  private hosted(): HostedProcessService {
+    const service = this.deps.hosted?.();
+    if (!service) throw new CodedError('unavailable', '托管进程功能未启用');
+    return service;
   }
 
   private getTask(caller: McpCaller) {

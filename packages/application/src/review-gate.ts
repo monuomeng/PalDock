@@ -2,7 +2,7 @@ import type { AutoDecisionKind, PersistentEvent, RunRecord, RunResultRecord, Sto
 import { AgentRole } from '@paldock/contracts';
 import { HOSTED_PENDING, type HostedProcessRecord } from '@paldock/contracts';
 import { gateAfterReview, gateAfterWork, P1_DEFAULTS, REASON, runMachine } from '@paldock/domain';
-import { commandLine, hostedGate } from './hosted-processes.js';
+import { commandLine, hostedGate, type HostedGate } from './hosted-processes.js';
 import { hostedReviewBlock, reviewPrompt, reviewReworkPrompt } from './prompts.js';
 import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
@@ -80,9 +80,10 @@ export class ReviewGate {
     const subtask = run && this.freshDelivery(run);
     const result = subtask && store.runs.getResult(runId);
     if (!subtask || !result) return;
+    // 这一轮起了长任务、还没叫醒过成员（AU-14）：交付先不判，节点等长任务结束；结束后调度器叫醒成员一次，那一轮再判
+    if (store.processes.jobsWaiting(subtask.id).length > 0) return this.holdForJobs(subtask);
     // 这一轮要宿主启动的常驻进程还在等审批或在核实（AU-14）：先不判，核实完由 process.changed 再进来
-    const hosted = hostedGate(store.processes.ofRun(runId));
-    if (hosted.pending) return;
+    if (this.hostedOf(runId).pending) return;
     const role = AgentRole.safeParse(subtask.role);
     const task = store.tasks.getTask(subtask.taskId)!;
     const writable = writableRole(store, task.workspaceId, subtask.role);
@@ -128,7 +129,7 @@ export class ReviewGate {
     const result = work && store.runs.getResult(work.id);
     if (result?.commitSha && store.merges.latestOf(subtask.id)?.sourceSha === result.commitSha) return undefined;
     // 这一轮要宿主启动的常驻进程还在等审批或核实（AU-14，启动审批重启后还在）：不算丢了，核实完闸门照常接着判
-    if (work && result && hostedGate(store.processes.ofRun(work.id)).pending) return 'gated';
+    if (work && result && this.hostedOf(work.id).pending) return 'gated';
     if (work && result) this.afterWork(work.id);
     const now = store.tasks.getSubtask(subtaskId)!;
     if (now.status !== 'review' || now.gateStage !== null || (result?.commitSha && store.merges.latestOf(now.id)?.sourceSha === result.commitSha)) return 'gated';
@@ -201,11 +202,26 @@ export class ReviewGate {
    */
   private goalReport(runId: string | undefined): { goalUnmet?: string; goalMissing?: boolean; hostUnmet?: string } {
     if (runId === undefined) return { goalMissing: true };
-    const hosted = hostedGate(this.deps.store.processes.ofRun(runId));
+    const hosted = this.hostedOf(runId);
     const host = !hosted.pending && hosted.unmet ? { hostUnmet: hosted.unmet.slice(0, 600) } : {};
     const handoff = this.deps.store.runs.getHandoff(runId);
     if (handoff?.goalMet === false) return { ...host, goalUnmet: handoff.summary.slice(0, 400) };
     return handoff?.goalMet === true ? host : { ...host, goalMissing: true };
+  }
+
+  /** 闸门对照的托管进程（AU-14）：这一轮起的常驻进程，加这个节点起的长任务（长任务的结论在叫醒后的那一轮判）。 */
+  private hostedOf(runId: string): HostedGate {
+    const { store } = this.deps;
+    const run = store.runs.getRun(runId);
+    const jobs = run ? store.processes.ofSubtask(run.subtaskId).filter((p) => p.kind === 'job') : [];
+    return hostedGate([...store.processes.ofRun(runId).filter((p) => p.kind === 'service'), ...jobs]);
+  }
+
+  /** 等长任务结束（AU-14）：交付后节点转等待，不占会话、不花额度；任务状态照常推导。 */
+  private holdForJobs(subtask: SubtaskRecord): void {
+    const { store } = this.deps;
+    const names = store.processes.jobsWaiting(subtask.id).map((j) => `「${j.name}」`).join('、');
+    this.deps.publish(store.transaction(() => [...store.tasks.transitionSubtask(subtask.id, subtask.version, 'waiting_dependency', `等长任务结束：${names}`).events, ...settleTask(store, subtask.taskId)]));
   }
 
   /** 最近一次工作 Run 有没有产出（改动或交接说明）。 */

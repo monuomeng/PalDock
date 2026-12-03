@@ -391,3 +391,22 @@ export function hostedReviewBlock(items: readonly { name: string; command: strin
     '这些进程由 PalDock 持有，任务结束后还在运行，不受「那一轮启动的进程会被结束」的限制；核实没达成的 PalDock 已经按未达成处理。',
   ].join('\n');
 }
+
+/** 长任务结束后叫醒发起的成员（AU-14）：交给它退出码、输出末尾和结果文件位置，由它读结果、按原来的目标交接。 */
+export function jobWakePrompt(goal: string, jobs: readonly { name: string; command: string; done: boolean; outcome: string; logPath: string | null; resultFile: string | null }[]): string {
+  const items = jobs.map((j) =>
+    [
+      `- 「${j.name}」（${j.command}）：${j.done ? '完成' : '没完成'}。${j.outcome}`,
+      j.logPath ? `  完整输出在 ${j.logPath}` : '',
+      j.resultFile ? `  结果文件：${j.resultFile}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  );
+  return [
+    `你之前交给 PalDock 的长任务结束了，这一轮接着做原来的目标：${goal}`,
+    ...items,
+    '读结果（日志、结果文件），按原来的目标汇报：通过多少、失败的样例和原因。然后用 submit_result 交接，goalMet 按结果如实填；长任务没完成就是没达成，写清楚卡在哪。',
+    '不要再启动同一个长任务，除非目标需要而且在交接里说明原因。',
+  ].join('\n');
+}

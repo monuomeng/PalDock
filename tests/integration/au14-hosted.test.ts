@@ -44,6 +44,7 @@ class FakeRuntime implements RuntimeAdapter {
       }
       else {
         prompts.push(request.prompt);
+        resumed.push(request.resumeThreadId);
         try {
           onWork(gateway.authenticate(token)!, request);
         } catch (error) {
@@ -79,13 +80,15 @@ let proposerRunId: string;
 const logs: string[] = [];
 let generations = 0;
 const prompts: string[] = [];
+/** 每一轮工作 Run 续用的会话（叫醒成员时应续用发起长任务那一轮的）。 */
+const resumed: (string | undefined)[] = [];
 const events: PersistentEvent[] = [];
 /** 收尾开始后不再把事件交给调度器和闸门（停进程时的事件不能再派出新的 Run）。 */
 let closing = false;
 /** 交给你时闸门写的原因。 */
 const humanReason = (subtaskId: string) => events.flatMap((e) => (e.type === 'gate.decided' && e.aggregateId === subtaskId && e.payload.outcome === 'human' ? [e.payload] : [])).at(-1);
 
-const LIMITS = { aliveMs: 1_000, readyTimeoutMs: 3_000, readyPollMs: 100, watchMs: 100 };
+const LIMITS = { aliveMs: 1_000, readyTimeoutMs: 3_000, readyPollMs: 100, watchMs: 100, minuteMs: 600 };
 
 async function setup(limits: Partial<typeof LIMITS & { approvalTtlMs: number }> = {}) {
   root = mkdtempSync(join(tmpdir(), 'paldock-au14-'));
@@ -98,6 +101,8 @@ async function setup(limits: Partial<typeof LIMITS & { approvalTtlMs: number }> 
   writeFileSync(join(repo, 'server.js'), "require('node:http').createServer((q, s) => s.end('ok')).listen(Number(process.argv[2]), '127.0.0.1');\nconsole.log('listening');\n");
   writeFileSync(join(repo, 'crash.js'), "console.log('boom: 缺少配置');\nprocess.exit(3);\n");
   writeFileSync(join(repo, 'idle.js'), 'setInterval(() => {}, 1000);\n');
+  // 模拟的长任务：等一会儿写结果文件，按参数的退出码退出
+  writeFileSync(join(repo, 'job.js'), "setTimeout(() => { require('node:fs').writeFileSync('result.json', '{\"pass\":9}'); console.log('通过 9/10'); process.exit(Number(process.argv[2] ?? 0)); }, Number(process.argv[3] ?? 800));\n");
   // 跑着，直到测试放下 exit-now 这个文件才以退出码 7 退出（不靠计时：Windows 上核实要列进程，慢）
   writeFileSync(join(repo, 'late.js'), "console.log('跑了一会儿');\nsetInterval(() => require('node:fs').existsSync('exit-now') && process.exit(7), 100);\n");
   git(repo, 'add', '-A');
@@ -171,6 +176,7 @@ afterEach(async () => {
   results.length = 0;
   errors.length = 0;
   prompts.length = 0;
+  resumed.length = 0;
   events.length = 0;
   onWork = () => {};
   reviewHold = Promise.resolve();
@@ -515,18 +521,144 @@ describe('AU-14 托管常驻进程', { timeout: 60_000 }, () => {
   });
 });
 
+/** 长任务（第 3 个提交）：等待期间不占会话、不花额度；超时停掉记未达成；结束后叫醒成员一次，那一轮按宿主的结论判。 */
+describe('AU-14 长任务', { timeout: 60_000 }, () => {
+  /** 只有第一轮（发起的那一轮）调 start_job；叫醒后的那一轮只交接。 */
+  const startJobOnce = (args: Record<string, unknown>) => {
+    let done = false;
+    return (caller: McpCaller) => {
+      if (done) return;
+      done = true;
+      results.push(gateway.call(caller, 'start_job', args));
+    };
+  };
+  const activeRuns = (taskId: string) =>
+    store.db.get<{ n: number }>(`SELECT count(*) AS n FROM runs r JOIN subtasks s ON s.id = r.subtask_id WHERE s.task_id = ? AND r.status IN ('starting', 'running', 'waiting_approval')`, taskId)!.n;
+
+  it('跑完、退出码 0、结果文件在：等待期间节点等长任务、没有在跑的执行；结束后叫醒同一个成员（续用会话）一次，任务完成', async () => {
+    await setup();
+    onWork = startJobOnce({ name: '回归测试', command: node('job.js', '0', '1500'), purpose: '跑一遍样例', maxMinutes: 30, resultFile: 'result.json' });
+    const { taskId, subtask } = await runTask('跑回归测试并汇报通过率');
+    const asking = await one(taskId, 'asking');
+    expect(results[0]).toMatchObject({ status: 'asking', next: expect.stringContaining('这一轮到此结束') });
+    const approval = store.runs.getApproval(asking.approvalId!)!;
+    expect(approval.summary).toBe('启动长任务：回归测试（最长 30 分钟）');
+    expect(approval.impact).toContain('不占会话、不花模型额度');
+    expect(approval.impact).toContain('费用');
+    // 发起的那一轮结束后节点转去等长任务，交付先不判
+    await until(subtask, (s) => s.status === 'waiting_dependency', '等长任务');
+    expect(subtask().statusReason).toBe('等长任务结束：「回归测试」');
+    approve(asking);
+    const running = await one(taskId, 'running');
+    // 等待期间：没有在跑的执行，执行器只被叫过一次（不占会话、不花额度）
+    expect([activeRuns(taskId), prompts.length, subtask().status]).toEqual([0, 1, 'waiting_dependency']);
+    const done = await one(taskId, 'exited');
+    expect([done.outcome, done.exitCode, done.outcomeText]).toEqual(['met', 0, '跑完了，退出码 0，结果检查通过（跑完后文件 result.json 存在）']);
+    // 叫醒一次：续用发起那一轮的会话，交给它结论、日志和结果文件
+    await until(() => prompts.length, (n) => n === 2, '叫醒成员');
+    expect(prompts[1]).toContain('你之前交给 PalDock 的长任务结束了');
+    expect(prompts[1]).toContain('「回归测试」');
+    expect(prompts[1]).toContain('完成。跑完了，退出码 0');
+    expect(prompts[1]).toContain(`完整输出在 ${running.logPath}`);
+    expect(resumed[1]).toBe(`thr_${running.runId}`);
+    await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
+    expect(store.processes.get(running.id)!.wokeAt).not.toBeNull();
+    expect(prompts).toHaveLength(2);
+  });
+
+  it('退出码不是 0：叫醒成员后按宿主的结论算未达成（成员自报达成也不算）', async () => {
+    await setup();
+    onWork = startJobOnce({ name: '回归测试', command: node('job.js', '2', '300'), purpose: '跑一遍样例', maxMinutes: 30 });
+    const { taskId, subtask } = await runTask('跑回归测试并汇报通过率');
+    approve(await one(taskId, 'asking'));
+    const done = await one(taskId, 'exited');
+    expect([done.outcome, done.exitCode]).toEqual(['unmet', 2]);
+    expect(done.outcomeText).toMatch(/^退出码 2，没有跑完。最后几行输出：\n通过 9\/10/);
+    const gated = await until(subtask, (s) => s.gateStage === 'human', '交给你');
+    expect(humanReason(gated.id)).toMatchObject({ kind: 'unmet', reason: expect.stringContaining('「回归测试」退出码 2，没有跑完') });
+  });
+
+  it('超过最长运行时间：停掉、记未达成，叫醒成员后节点是「未达成」而不是卡住', async () => {
+    await setup();
+    onWork = startJobOnce({ name: '回归测试', command: node('idle.js'), purpose: '跑一遍样例', maxMinutes: 1 });
+    const { taskId, subtask } = await runTask('跑回归测试并汇报通过率');
+    approve(await one(taskId, 'asking'));
+    const running = await one(taskId, 'running');
+    const stopped = await one(taskId, 'stopped');
+    expect([stopped.stopReason, stopped.outcome, stopped.outcomeText]).toEqual(['timeout', 'unmet', '超过最长运行时间 1 分钟，PalDock 停掉了它，没有跑完']);
+    for (const pid of [running.pid!, running.childPid!]) expect(alive(pid)).toBe(false);
+    const gated = await until(subtask, (s) => s.gateStage === 'human', '交给你');
+    expect(humanReason(gated.id)).toMatchObject({ kind: 'unmet', reason: expect.stringContaining('超过最长运行时间') });
+    expect(prompts[1]).toContain('没完成。超过最长运行时间');
+  });
+
+  it('运行中 PalDock 重启：接上输出、按身份核实还在跑，等到结束照常叫醒成员', async () => {
+    await setup();
+    onWork = startJobOnce({ name: '回归测试', command: node('job.js', '0', '2500'), purpose: '跑一遍样例', maxMinutes: 30, resultFile: 'result.json' });
+    const { taskId } = await runTask('跑回归测试并汇报通过率');
+    approve(await one(taskId, 'asking'));
+    const running = await until(() => processesOf(taskId)[0], (p) => p?.status === 'running' && p.childStartedAt !== null, '在跑、身份记下');
+    // 模拟 PalDock 异常退出：宿主服务直接没了（不停进程），再起一个新的
+    hosted.stop();
+    const publish = (batch: PersistentEvent[]) => {
+      if (closing) return;
+      events.push(...batch);
+      gate.onEvents(batch);
+      scheduler.onEvents(batch);
+      hosted.onEvents(batch);
+    };
+    hosted = new HostedProcessService({ store, publish, log: (m) => logs.push(m), dataRoot: join(root, 'data'), limits: LIMITS });
+    hosted.start();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(store.processes.get(running.id)!.status).toBe('running');
+    const done = await one(taskId, 'exited');
+    expect(done.outcome).toBe('met');
+    await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
+  });
+
+  it('叫停任务：在跑的长任务一并停，记未达成，不再叫醒成员', async () => {
+    await setup();
+    onWork = startJobOnce({ name: '回归测试', command: node('idle.js'), purpose: '跑一遍样例', maxMinutes: 30 });
+    const { taskId } = await runTask('跑回归测试并汇报通过率');
+    approve(await one(taskId, 'asking'));
+    await one(taskId, 'running');
+    stopper.stopTask(taskId, 'desktop');
+    const stopped = await one(taskId, 'stopped');
+    expect([stopped.stopReason, stopped.outcomeText]).toEqual(['task_cancelled', '任务叫停，一并停掉了，没有跑完']);
+    await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'cancelled', '任务取消');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(prompts).toHaveLength(1);
+  });
+
+  it('同一个长任务在跑时再启动直接拒；只有计划里的步骤能启动', async () => {
+    await setup();
+    let release!: () => void;
+    reviewHold = new Promise((r) => (release = r));
+    const args = { name: '回归测试', command: node('idle.js'), purpose: '跑一遍样例', maxMinutes: 30 };
+    onWork = startJobOnce(args);
+    const { taskId } = await runTask('跑回归测试并汇报通过率');
+    approve(await one(taskId, 'asking'), 'task');
+    const running = await one(taskId, 'running');
+    const caller = gateway.authenticate(gateway.issue(store.runs.latestRun(running.subtaskId)!.id, 'developer', 60_000))!;
+    expect(() => gateway.call(caller, 'start_job', args)).toThrow(/同一个长任务已经在跑/);
+    release();
+  });
+});
+
 /** 构造的进程表（规则 5）：PalDock 不在时进程怎么样了由表决定；补杀一律不应发生。 */
 describe('AU-14 重启后按身份核实（构造的进程表）', { timeout: 60_000 }, () => {
   const WRAPPER = { pid: 4100, ppid: 1, name: 'node.exe', startedAt: '2026-12-03T10:00:00.000Z' };
   const CHILD = { pid: 4200, ppid: 4100, name: 'node.exe', startedAt: '2026-12-03T10:00:01.000Z' };
 
   /** 一条已经在运行的记录（PalDock 异常退出前的样子），可按需改成停止中。 */
-  function seeded(status: HostedStatus = 'running', patch: HostedPatch = {}): HostedProcessRecord {
+  function seeded(status: HostedStatus = 'running', patch: HostedPatch = {}, kind: 'service' | 'job' = 'service'): HostedProcessRecord {
     const created = store.tasks.createTask({ workspaceId, title: '网页', goal: '启动网页', role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: `k${Math.random()}` }).record;
     const run = store.runs.createRun({ subtaskId: created.subtask.id, sessionId: created.session.id, runtime: 'claude' }).record;
     const logPath = join(root, `${run.id}.log`);
-    const record = store.processes.create({ kind: 'service', workspaceId, taskId: created.task.id, subtaskId: created.subtask.id, runId: run.id, role: 'developer', name: '演示网页', purpose: '演示', command: node('idle.js'), cwd: repo, readyCheck: null, fingerprint: 'fp', replaces: null }).record;
-    const identity = { pid: WRAPPER.pid, processStartedAt: WRAPPER.startedAt, childPid: CHILD.pid, childStartedAt: CHILD.startedAt, logPath, launchedAt: WRAPPER.startedAt };
+    const record = store.processes.create({ kind, maxMinutes: kind === 'job' ? 600 : null, workspaceId, taskId: created.task.id, subtaskId: created.subtask.id, runId: run.id, role: 'developer', name: '演示网页', purpose: '演示', command: node('idle.js'), cwd: repo, readyCheck: null, fingerprint: 'fp', replaces: null }).record;
+    // 长任务按启动时间算最长运行时间：记成刚启动，免得核实时先超时
+    const launchedAt = kind === 'job' ? new Date().toISOString() : WRAPPER.startedAt;
+    const identity = { pid: WRAPPER.pid, processStartedAt: WRAPPER.startedAt, childPid: CHILD.pid, childStartedAt: CHILD.startedAt, logPath, launchedAt };
     const started = store.processes.update(record.id, record.version, 'starting', identity).record;
     const ran = store.processes.update(started.id, started.version, 'running', { outcome: 'met', outcomeText: '存活满 10 秒' }).record;
     return status === 'running' ? ran : store.processes.update(ran.id, ran.version, status, patch).record;
@@ -591,8 +723,19 @@ describe('AU-14 重启后按身份核实（构造的进程表）', { timeout: 60
       expect([p.status, p.outcomeText, p.notifiedAt !== null]).toEqual(['exited', '电脑重启或关机后不在了', true]);
     }
     expect(said().map((m) => m.body)).toEqual([
-      '电脑重启或关机后，这些常驻进程不在了，PalDock 不会自动重新启动（要用时让助手再启动）：\n- 「演示网页」（任务「网页」启动的）\n- 「演示网页」（任务「网页」启动的）',
+      '电脑重启或关机后，这些托管的进程不在了，PalDock 不会自动重新启动（要用时让助手再启动）：\n- 「演示网页」（任务「网页」启动的）\n- 「演示网页」（任务「网页」启动的）',
     ]);
+  });
+
+  it('长任务只剩命令、包装没了：仍在跑；之后命令也不在了，记不到退出码，不算完成', async () => {
+    await setup();
+    const job = seeded('running', {}, 'job');
+    const gone = await restart(job, { ok: true, processes: [CHILD] });
+    expect([gone.status, gone.wrapperGone]).toEqual(['running', true]);
+    const after = await restart(job, { ok: true, processes: [] });
+    expect([after.status, after.outcome, after.outcomeText]).toEqual(['exited', 'unmet', '启动包装中途不在了，退出码没记到，不能算完成']);
+    // 长任务不按「自己退出了」提醒（由调度器叫醒成员）
+    expect(said()).toEqual([]);
   });
 
   it('列不出进程：什么都不改，下次再核实', async () => {

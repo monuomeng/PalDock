@@ -60,6 +60,9 @@ const SQL = {
   byApproval: `SELECT ${COLS} FROM hosted_processes WHERE approval_id = ?`,
   // 走 hosted_by_run
   ofRun: `SELECT ${COLS} FROM hosted_processes WHERE run_id = ? ORDER BY created_at, rowid`,
+  // 走 hosted_by_subtask
+  ofSubtask: `SELECT ${COLS} FROM hosted_processes WHERE subtask_id = ? ORDER BY created_at, rowid`,
+  jobsWaiting: `SELECT ${COLS} FROM hosted_processes WHERE subtask_id = ? AND kind = 'job' AND woke_at IS NULL ORDER BY created_at, rowid`,
   // 走 hosted_by_task
   ofTask: `SELECT ${COLS} FROM hosted_processes WHERE task_id = ? ORDER BY created_at, rowid`,
   // 走 hosted_active（条件和部分索引的一样写）
@@ -150,6 +153,14 @@ export class HostedRepository implements HostedProcessStorePort {
 
   ofRun(runId: string): HostedProcessRecord[] {
     return this.db.all<Row>(SQL.ofRun, runId).map(toRecord);
+  }
+
+  ofSubtask(subtaskId: string): HostedProcessRecord[] {
+    return this.db.all<Row>(SQL.ofSubtask, subtaskId).map(toRecord);
+  }
+
+  jobsWaiting(subtaskId: string): HostedProcessRecord[] {
+    return this.db.all<Row>(SQL.jobsWaiting, subtaskId).map(toRecord);
   }
 
   ofTask(taskId: string): HostedProcessRecord[] {

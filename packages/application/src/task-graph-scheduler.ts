@@ -1,6 +1,6 @@
-import type { PersistentEvent, PlanNodeRecord, StorePort, SubtaskRecord } from '@paldock/contracts';
+import type { HostedProcessRecord, PersistentEvent, PlanNodeRecord, StorePort, SubtaskRecord } from '@paldock/contracts';
 import { graphStep, taskMachine } from '@paldock/domain';
-import { planNodePrompt, type UpstreamHandoff } from './prompts.js';
+import { jobWakePrompt, planNodePrompt, type UpstreamHandoff } from './prompts.js';
 import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
 import { settleTask } from './transitions.js';
@@ -73,34 +73,64 @@ export class TaskGraphScheduler {
 
   onEvents(events: readonly PersistentEvent[]): void {
     for (const event of events) {
+      // 长任务有了结论（AU-14）：等它的节点叫醒成员
+      if (event.type === 'process.changed' && event.payload.kind === 'job' && event.payload.outcome !== null) this.batch.add(event.payload.taskId);
       if (event.type !== 'subtask.status_changed') continue;
       const subtask = this.deps.store.tasks.getSubtask(event.aggregateId);
       if (subtask?.planId) this.batch.add(subtask.taskId);
     }
   }
 
-  /** 推进一个任务图一步（graphStep 一次给出链式变化）；返回新排队的子任务。 */
+  /**
+   * 推进一个任务图一步（graphStep 一次给出链式变化）；返回新排队的子任务。
+   * 等长任务的节点（AU-14）不按依赖放行：它的长任务都有了结论才放回排队，并叫醒同一个成员一次（续用原来的会话）。
+   */
   advance(taskId: string): string[] {
     const { store } = this.deps;
     const task = store.tasks.getTask(taskId);
     // 叫停的任务（P4-21）：停止中也不再放行下游，迟到的交付不推进调度
     if (!task || task.status === 'draft' || task.stopRequestedAt || taskMachine.isTerminal(task.status)) return [];
     const graph = store.plans.graph(taskId);
-    const changes = graphStep(graph);
-    if (changes.length === 0) return [];
+    const waiting = new Map(graph.filter((n) => n.status === 'waiting_dependency').map((n) => [n.id, store.processes.jobsWaiting(n.id)] as const).filter(([, jobs]) => jobs.length > 0));
+    const changes = graphStep(graph).filter((c) => !waiting.has(c.id));
+    const woken = [...waiting].filter(([, jobs]) => jobs.every((j) => j.outcome !== null));
+    if (changes.length === 0 && woken.length === 0) return [];
     const versions = new Map(graph.map((n) => [n.id, n.version]));
     const events = store.transaction(() => {
-      const out = changes.flatMap((c) => {
+      const out = [...changes, ...woken.map(([id, jobs]) => ({ id, to: 'queued' as const, reason: `长任务${jobs.map((j) => `「${j.name}」`).join('、')}结束了，叫醒成员看结果` }))].flatMap((c) => {
         const change = store.tasks.transitionSubtask(c.id, versions.get(c.id)!, c.to, c.reason);
         versions.set(c.id, change.record.version);
         return change.events;
       });
+      const at = new Date().toISOString();
+      for (const [, jobs] of woken) for (const j of jobs) store.processes.mark(j.id, { wokeAt: at });
       return [...out, ...settleTask(store, taskId)];
     });
     this.deps.publish(events);
     const released = [...new Set(changes.filter((c) => c.to === 'queued').map((c) => c.id))];
     for (const id of released) this.dispatch(id);
-    return released;
+    for (const [id, jobs] of woken) this.wake(id, jobs);
+    return [...released, ...woken.map(([id]) => id)];
+  }
+
+  /** 叫醒发起长任务的成员：续用它上一轮的会话，交给它每条长任务的结论、日志和结果文件位置。 */
+  private wake(subtaskId: string, jobs: readonly HostedProcessRecord[]): void {
+    const { store } = this.deps;
+    const subtask = store.tasks.getSubtask(subtaskId);
+    if (subtask?.status !== 'queued') return;
+    const thread = store.runs.latestRun(subtaskId)?.nativeThreadId;
+    const prompt = jobWakePrompt(
+      subtask.goal,
+      jobs.map((j) => ({
+        name: j.name,
+        command: [j.command.executable, ...j.command.args].join(' '),
+        done: j.outcome === 'met',
+        outcome: j.outcomeText ?? '',
+        logPath: j.logPath,
+        resultFile: j.resultCheck && 'file' in j.resultCheck ? j.resultCheck.file : null,
+      })),
+    );
+    this.deps.supervisor.enqueue(subtaskId, { prompt, ...(thread ? { threadId: thread } : {}) });
   }
 
   /** 把已排队的计划子任务交给监管器（首次 Run 的提示词带节点目标与上游交接）。开工会还挂着的节点先不派（AU-13）。 */

@@ -1,13 +1,13 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Notification, powerMonitor, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Notification, powerMonitor, powerSaveBlocker, type IpcMainInvokeEvent } from 'electron';
 import { COMMAND_NAMES, ErrorCode, type CommandName, type EphemeralEvent, type FocusView, type PersistentEvent, type RendererResult } from '@paldock/contracts';
 import { P2_DEFAULTS } from '@paldock/domain';
 import { IpcClient } from '@paldock/platform';
 import { APP_ORIGIN, registerAppScheme, serveRenderer } from './app-protocol.js';
 import { defaultDataRoot, installDirOf, rejectDataRoot } from './data-root.js';
-import { LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWindowClose, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
+import { jobQuitDialog, LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWindowClose, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
 import { interruptLink, notificationOf, shouldNotify, type InterruptEvent } from './notifications.js';
 import { startPowerDiagnostics } from './power-diagnostics.js';
 import { watchPresence } from './presence.js';
@@ -83,6 +83,20 @@ function petView(): Omit<PetView, 'clickThrough' | 'fullscreen'> {
 
 /** 现在是否锁屏；变了就推给桌宠（锁屏时气泡整个不露正文）。 */
 let locked = false;
+
+/** 在跑的长任务数（AU-14，服务告诉的）：退出前问你；设置开着时不让电脑自动睡眠。 */
+let runningJobs = 0;
+let awakeBlocker: number | undefined;
+
+function onJobs(running: number): void {
+  runningJobs = running;
+  const want = running > 0 && settings.keepAwakeForJobs;
+  if (want && awakeBlocker === undefined) awakeBlocker = powerSaveBlocker.start('prevent-app-suspension');
+  if (!want && awakeBlocker !== undefined) {
+    powerSaveBlocker.stop(awakeBlocker);
+    awakeBlocker = undefined;
+  }
+}
 
 /** 设置页的桌面外壳部分；和渲染进程 api.ts 的 DesktopView 同形。 */
 function desktopView(): { lifecycle: LifecycleMode; packaged: boolean; pet: PetSettings; avatars: AvatarInfo[]; shortcut: string } {
@@ -372,7 +386,7 @@ async function boot(): Promise<void> {
   // 被别的程序占了就算了，设置页照样写着；用托盘和主窗口也能做同样的事
   if (!globalShortcut.register(PET_SHORTCUT, summonPet)) console.warn(`快捷键 ${PET_SHORTCUT} 注册失败`);
   if (!startsHidden(process.argv, settings.lifecycle)) createWindow();
-  host = new ServiceHost(dataRoot, (status) => void onHostStatus(status).catch(() => {}));
+  host = new ServiceHost(dataRoot, (status) => void onHostStatus(status).catch(() => {}), onJobs);
   host.start();
   watchPresence(powerMonitor, P2_DEFAULTS.idleThresholdSeconds, (presence) => {
     // 先让桌宠收起正文，再让服务按新状态投递（锁屏后的打断不会赶在桌宠知道锁屏之前）
@@ -393,6 +407,14 @@ async function boot(): Promise<void> {
     if (stopped) return;
     event.preventDefault();
     if (stopping) return;
+    // 有长任务在跑（AU-14）：先问「等它跑完 / 现在停掉」；选等就不退出，留在托盘
+    const ask = jobQuitDialog(runningJobs);
+    if (ask && dialog.showMessageBoxSync(ask) === 0) {
+      quitting = false;
+      // 随界面退出模式下窗口已经关了：重新打开，不留一个看不见的进程
+      if (!window || window.isDestroyed()) createWindow();
+      return;
+    }
     stopping = true;
     tray?.destroy();
     pet?.destroy();

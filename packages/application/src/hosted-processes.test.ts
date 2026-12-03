@@ -11,8 +11,12 @@ describe('闸门看的托管进程结论（AU-14）', () => {
     expect(hostedGate([p({ status: 'starting', outcome: null }), p({ fingerprint: 'b', outcome: 'unmet' })])).toEqual({ pending: true });
     expect(hostedGate([p({ status: 'exited', outcome: 'unmet', outcomeText: '启动后就退出了，退出码 1' })])).toEqual({ pending: false, unmet: '「网页」启动后就退出了，退出码 1' });
     expect(hostedGate([p({ status: 'denied', outcome: 'unmet', outcomeText: '启动的审批过期了' }), p({ fingerprint: 'b', name: '接口' })])).toEqual({ pending: false, unmet: '「网页」启动的审批过期了' });
-    // 长任务不在这里判（第 3 个提交）
-    expect(hostedGate([p({ kind: 'job', status: 'running', outcome: null })])).toEqual({ pending: false });
+    // 长任务等到有结论：在跑的先不判，没跑完的带原因算未达成
+    expect(hostedGate([p({ kind: 'job', status: 'running', outcome: null })])).toEqual({ pending: true });
+    expect(hostedGate([p({ kind: 'job', name: '回归测试', status: 'stopped', outcome: 'unmet', outcomeText: '超过最长运行时间 2 小时，PalDock 停掉了它，没有跑完' })])).toEqual({
+      pending: false,
+      unmet: '「回归测试」超过最长运行时间 2 小时，PalDock 停掉了它，没有跑完',
+    });
   });
 
   it('同一条命令在这一轮里起过几次（修好后重起）：只看最后一次', () => {

@@ -18,6 +18,8 @@ const DesktopSettings = z.object({
   closeHintShown: z.boolean().catch(false),
   /** 桌宠（P4-03）。 */
   pet: PetSettings.catch(() => PetSettings.parse({})),
+  /** 长任务运行时不让电脑自动睡眠（AU-14，默认开）。 */
+  keepAwakeForJobs: z.boolean().catch(true),
 });
 export type DesktopSettings = z.infer<typeof DesktopSettings>;
 
@@ -34,6 +36,22 @@ export function loadDesktopSettings(path: string): DesktopSettings {
 
 export function saveDesktopSettings(path: string, settings: DesktopSettings): void {
   writeFileSync(path, JSON.stringify(settings, null, 2));
+}
+
+/**
+ * 退出时有长任务在跑（AU-14）：先问你「等它跑完 / 现在停掉」，不默默停。返回对话框内容；没有在跑的不问。
+ * 按钮 0 是「等它跑完」（不退出），也是按 Esc 时的选择。
+ */
+export function jobQuitDialog(running: number): { title: string; message: string; detail: string; buttons: [string, string]; defaultId: 0; cancelId: 0 } | undefined {
+  if (running === 0) return undefined;
+  return {
+    title: 'PalDock',
+    message: `还有 ${running} 个长任务在跑`,
+    detail: '现在退出会停掉它们，没跑完的记为未达成；下次打开 PalDock 不会自动重新启动。等它跑完再退出的话，PalDock 先留在托盘里。',
+    buttons: ['等它跑完', '现在停掉并退出'],
+    defaultId: 0,
+    cancelId: 0,
+  };
 }
 
 export const BACKGROUND_ARG = '--background';

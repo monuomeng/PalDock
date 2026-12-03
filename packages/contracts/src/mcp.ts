@@ -304,6 +304,25 @@ export const MCP_TOOLS = {
       .strict()
       .refine((a) => !(a.readyPort && a.readyCommand), 'readyPort 和 readyCommand 只能填一个'),
   },
+  start_job: {
+    roles: WORKERS,
+    description:
+      '要跑很久、跑完就结束的脚本（几个小时的回归测试、批量处理）时用：交给 PalDock 启动并持有，不要在你这一轮里自己跑或等它。' +
+      '第一次要用户批准；PalDock 启动后，这一轮就到此结束：照常交接（submit_result 可以不调），不要等它、不要轮询日志。' +
+      '跑完（或超时被停、被拒）后 PalDock 叫醒你一次，交给你退出码、输出末尾和结果文件位置，那时再读结果并交接。退出码为 0 且结果检查通过才算完成。命令是可执行文件加参数，不经 shell。',
+    args: z
+      .object({
+        name: z.string().trim().min(1).max(60).describe('给人看的名字，例如「回归测试」'),
+        command: CheckCommand.describe('要运行的命令：可执行文件加参数数组，例如 {"executable":"node","args":["eval.js"]}'),
+        cwd: z.string().trim().min(1).max(1000).optional().describe('工作目录，缺省为这一轮的工作目录；必须在这一轮的工作目录或项目里'),
+        purpose: z.string().trim().min(1).max(500).describe('跑它是为了什么（会写在给用户的审批里）'),
+        maxMinutes: z.number().int().min(1).max(1440).describe('最长运行多少分钟，到时还没结束 PalDock 会停掉它并记未达成'),
+        resultFile: z.string().trim().min(1).max(1000).optional().describe('结果检查：跑完后这个文件存在才算（相对工作目录）'),
+        resultCommand: CheckCommand.optional().describe('结果检查：跑完后这条命令退出码为 0 才算（和 resultFile 二选一）'),
+      })
+      .strict()
+      .refine((a) => !(a.resultFile && a.resultCommand), 'resultFile 和 resultCommand 只能填一个'),
+  },
 } as const;
 
 export type McpToolName = keyof typeof MCP_TOOLS;
