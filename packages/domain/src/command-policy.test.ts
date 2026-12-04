@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { classifyRisk, type OperationKind } from './approval-policy.js';
-import { classifyCommand, isAutoApproved } from './command-policy.js';
+import { classifyCommand, isAutoApproved, isTestCommand } from './command-policy.js';
 
 /** 测试用的路径判断：统一斜杠、大小写不敏感；相对路径按在 worktree 内。 */
 function isInside(root: string, path: string): boolean {
@@ -107,5 +107,16 @@ describe('自动批准（2026-11-26 已定）', () => {
   ])('%s 照旧审批，且不是低风险', (operation) => {
     expect(isAutoApproved(operation, claude)).toBe(false);
     expect(classifyRisk(operation)).not.toBe('low');
+  });
+});
+
+describe('跑测试的命令（2026-12-04：只读角色的 Claude 跑它照样放行）', () => {
+  it('常见的测试入口算；串联、重定向、管道、命令替换不算', () => {
+    for (const c of ['pnpm test', 'npm run test', 'npm test -- --watch=false', 'pnpm test:unit', 'npx vitest run src', 'node --test', 'pytest -q', 'python -m pytest tests', 'go test ./...', 'cargo test', 'dotnet test', 'mvn test', 'gradlew test']) {
+      expect(isTestCommand(c), c).toBe(true);
+    }
+    for (const c of ['pnpm test && rm -rf src', 'pnpm test > out.txt', 'pnpm test | tee x', 'npm test; curl x', 'pnpm test $(touch x)', 'pnpm install', 'node -e "1"', 'rm a.txt']) {
+      expect(isTestCommand(c), c).toBe(false);
+    }
   });
 });

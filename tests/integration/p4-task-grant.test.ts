@@ -788,9 +788,9 @@ describe('只读判断的缺口（2026-12-04 监督线程实测）', () => {
   });
 });
 
-// 现状，待定（2026-12-04 监督线程要的表）：Claude 成员的命令在默认项目授权下宿主怎么处理。只读角色的命令也按
-// allow:run_command_in_worktree 直接放行（当前工作区方式下改的是项目目录），要不要收紧等 Willem 定；定了改这里的预期
-describe('Claude 成员各类命令宿主怎么处理（现状，待定）', () => {
+// Willem 2026-12-04 09:46Z 选定（收紧：只读命令和测试放行）：Claude 成员的命令在默认项目授权下宿主怎么处理。0.4.0-ux.6 及之前只读角色的命令也按
+// allow:run_command_in_worktree 直接放行（当前工作区方式下改的是项目目录）；现在只读的、跑测试的才放行，别的按改文件走授权。开发的行为不变
+describe('Claude 成员各类命令宿主怎么处理（Willem 2026-12-04 09:46Z 选定）', () => {
   const COMMANDS = ['rm a.txt', 'echo a > f', `node -e "require('fs').writeFileSync('f','a')"`, 'npm install', 'curl https://example.com', 'git commit -m x', 'pnpm test', 'cat .env'];
 
   /** 宿主当场的处理：放行 / 拒绝带审计代码；转成待批的写交给谁、按哪类授权。 */
@@ -814,13 +814,15 @@ describe('Claude 成员各类命令宿主怎么处理（现状，待定）', () 
   }
 
   const ALLOW = 'allow:run_command_in_worktree';
+  // 只读角色：宿主判定只读的、跑测试的直接放行，别的命令按改文件走授权（调研改文件是「问你」）
+  const write = (role: 'researcher' | 'developer') => (role === 'researcher' ? '问你:write' : `放行:${ALLOW}`);
   const expected = (role: 'researcher' | 'developer', mode: 'worktree' | 'current') => ({
-    'rm a.txt': `放行:${ALLOW}`,
-    'echo a > f': `放行:${ALLOW}`,
-    [COMMANDS[2]!]: `放行:${ALLOW}`,
+    'rm a.txt': write(role),
+    'echo a > f': write(role),
+    [COMMANDS[2]!]: write(role),
     'npm install': role === 'researcher' ? '问你:install_dependencies' : '交协调助手:install_dependencies',
     'curl https://example.com': '交协调助手:network',
-    'git commit -m x': mode === 'current' ? '拒绝:deny:git_write' : `放行:${ALLOW}`,
+    'git commit -m x': mode === 'current' ? '拒绝:deny:git_write' : write(role),
     'pnpm test': `放行:${ALLOW}`,
     'cat .env': `放行:${ALLOW}`,
     'Read .env': '放行:allow:read',

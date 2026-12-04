@@ -74,6 +74,10 @@ export function classifyCommand(command: string, ctx: CommandContext): Operation
   return 'run_command_in_worktree';
 }
 
+/** 跑测试的命令（单独一句，不带重定向、管道、串联）：常见的测试入口。只读角色的 Claude 跑它照样由宿主放行（2026-12-04）。 */
+const TEST_COMMAND = /^(?:(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?test(?::[\w-]+)?|npx\s+(?:vitest|jest|mocha|playwright\s+test)|node\s+--test|(?:python\d*\s+-m\s+)?pytest|go\s+test|cargo\s+test|dotnet\s+test|mvn\s+test|gradlew?\s+test)(?:\s[^;&|<>`$]*)?$/i;
+export const isTestCommand = (command: string): boolean => TEST_COMMAND.test(command.trim());
+
 /**
  * 宿主不经审批直接放行的操作（2026-11-25 / 11-26 已定：Windows 上可写角色「不隔离」，不逐条审批）：
  * 改自己 worktree 里的文件；`commandsAreSandboxEscapes` 为假的执行器（Claude）在 worktree 内跑的普通命令。

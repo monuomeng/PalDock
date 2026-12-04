@@ -55,7 +55,7 @@ import {
   routeByGrant,
   scopeBrief,
   scopeFingerprint,
-  isAutoApproved, isGitWrite, outOfScope, P1_DEFAULTS,
+  isAutoApproved, isGitWrite, isTestCommand, outOfScope, P1_DEFAULTS,
   commandWords,
   protectedWriteHit,
   readOnlyCheck,
@@ -123,6 +123,12 @@ import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { coordinatorReadOnly } from './coordinator-readonly.js';
+
+/**
+ * 只读角色（调研、审阅）的 Claude 命令里，不是宿主判定只读、也不是跑测试的那些怎么处理（Willem 2026-12-04 09:46Z 选定「按授权走」，默认生效，不跟评估开关）：
+ * grant = 按项目授权走（命令当改文件算；能代批的交协调助手，否则问你；审阅没有任务授权，一律问你）；ask_user = 一律问你。
+ */
+const READONLY_ROLE_OTHER_COMMANDS: 'grant' | 'ask_user' = 'grant';
 
 /** 单人模式里这一轮启动的进程随这一轮结束被结束时，宿主在对话里说的一句（AU-14，监督线程选 B）。 */
 export const SOLO_LEFTOVER_HINT = '这一轮启动的进程随这一轮结束被结束了；要一直运行，请在项目设置里改用团队模式，由 PalDock 托管';
@@ -1415,9 +1421,14 @@ export class RunSupervisor {
         return this.askApproval(live, request, route);
       }
       // 每一句都只读、但有变量展开不出来：判断不了读的是哪里，不当成项目内命令直接放行，按授权交协调助手（2026-11-30 Willem 定）
-      const uncertain = request.kind === 'command' && readOnlyCheck(request.command ?? '').kind === 'uncertain';
+      const check = request.kind === 'command' ? readOnlyCheck(request.command ?? '').kind : null;
+      const uncertain = check === 'uncertain';
+      // 只读角色（调研、审阅）的 Claude 命令：宿主判定只读的、跑测试的才直接放行；别的命令可能写文件，
+      // 按改文件走授权（能代批的交协调助手，否则问你；审阅没有任务授权，一律问你）（Willem 2026-12-04 09:46Z 选定）
+      const readonlyWrites = live.policy.isolation === 'readonly' && live.run.runtime === 'claude' && request.kind === 'command' && check !== 'readonly' && !isTestCommand(request.command ?? '');
       const auto =
         !uncertain &&
+        !readonlyWrites &&
         (live.policy.approval === 'high_only'
           ? riskOf(request, live.worktree) !== 'high'
           : live.policy.approval === 'worktree_auto' && isAutoApproved(operation, { commandsAreSandboxEscapes: live.run.runtime !== 'claude' }));
@@ -1425,7 +1436,8 @@ export class RunSupervisor {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), `allow:${operation}${live.policy.approval === 'worktree_auto' ? '' : `:${live.policy.approval}`}`);
         return this.reply(live, request.nativeRequestId, 'allow_once');
       }
-      if (live.grant) return this.routeByGrant(live, request, operation);
+      if (readonlyWrites && READONLY_ROLE_OTHER_COMMANDS === 'ask_user') return this.askApproval(live, request, undefined);
+      if (live.grant) return this.routeByGrant(live, request, readonlyWrites && operation === 'run_command_in_worktree' ? 'write_in_worktree' : operation);
     }
     // 协调助手那一轮自己查项目（评估中，research-task-analysis.md 2.5）：确定只读、只碰项目目录里不敏感的路径，宿主放行并记审计
     if (this.coordinatorReadsProject(live, request)) {

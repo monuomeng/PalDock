@@ -575,9 +575,9 @@ describe('AU-00：完成判定', () => {
   });
 });
 
-// 现状，待定（2026-12-04 监督线程要的表）：审阅 Run 没有任务授权，命令要么按 allow:run_command_in_worktree 直接放行、要么问你，
-// 不会交协调助手；只读的审阅助手的命令也能写文件。要不要收紧等 Willem 定；定了改这里的预期
-describe('Claude 审阅助手各类命令宿主怎么处理（现状，待定）', () => {
+// Willem 2026-12-04 09:46Z 选定（收紧：只读命令和测试放行）：审阅 Run 没有任务授权，命令要么直接放行、要么问你，不会交协调助手。
+// 0.4.0-ux.6 及之前只读的审阅助手的命令也能写文件；现在只读的、跑测试的才放行，别的问你
+describe('Claude 审阅助手各类命令宿主怎么处理（Willem 2026-12-04 09:46Z 选定）', () => {
   const COMMANDS = ['rm a.txt', 'echo a > f', `node -e "require('fs').writeFileSync('f','a')"`, 'npm install', 'curl https://example.com', 'git commit -m x', 'pnpm test', 'cat .env'];
   const total = () => store.db.get<{ n: number }>(`SELECT count(*) AS n FROM approvals`)!.n;
   const audit = () => store.db.all<{ result: string }>(`SELECT result FROM audit_log WHERE action = 'approval.auto' ORDER BY id`).map((r) => r.result);
@@ -621,12 +621,12 @@ describe('Claude 审阅助手各类命令宿主怎么处理（现状，待定）
       for (const c of COMMANDS) got[c] = await handling(run, { kind: 'command', summary: `运行：${c}`, command: c, cwd });
       got['Read .env'] = await handling(run, { kind: 'permissions', summary: `读取（Read）：${join(cwd, '.env')}`, readPaths: [join(cwd, '.env')] });
       expect(got).toEqual({
-        'rm a.txt': `放行:${ALLOW}`,
-        'echo a > f': `放行:${ALLOW}`,
-        [COMMANDS[2]!]: `放行:${ALLOW}`,
+        'rm a.txt': '问你:null',
+        'echo a > f': '问你:null',
+        [COMMANDS[2]!]: '问你:null',
         'npm install': '问你:null',
         'curl https://example.com': '问你:null',
-        'git commit -m x': mode === 'current' ? '拒绝:deny:git_write' : `放行:${ALLOW}`,
+        'git commit -m x': mode === 'current' ? '拒绝:deny:git_write' : '问你:null',
         'pnpm test': `放行:${ALLOW}`,
         'cat .env': `放行:${ALLOW}`,
         'Read .env': '放行:allow:read',
