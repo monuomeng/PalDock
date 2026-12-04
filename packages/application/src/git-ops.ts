@@ -13,9 +13,10 @@ import {
   type RunStatus,
   type RunWriteRecord,
   type StorePort,
+  type TaskSnapshot,
 } from '@paldock/contracts';
 import { classifyHunk, GIT_DOING, hunkFromPatch, INDEX_PAUSE, isIndexPause, joinHunks, revertKeptText, type DiffHunk } from '@paldock/domain';
-import { attributeHunks, LITERAL } from './attribution.js';
+import { attributeHunks, LITERAL, type AttributedHunk } from './attribution.js';
 import { branchAndHead, git, gitInput, withWorktreeLock, indexTree, snapshotTree, treeChangedFiles } from './git.js';
 import { errorText } from './util.js';
 import { landingSession } from './landing-session.js';
@@ -225,46 +226,20 @@ export class GitOpsService {
     ctx: GitContext,
     scope: CommitScope,
   ): Promise<{ head: string; dirty: number; touched: boolean; items: CommitHunk[]; staged: string[]; committed: string[]; earlier: string[] }> {
-    const { store } = this.deps;
     const { head } = await branchAndHead(ctx.repo);
     const scratch = this.scratch();
     const nowTree = await snapshotTree(ctx.repo, scratch);
     const dirty = new Set(await treeChangedFiles(ctx.repo, head, nowTree));
     const none = { head, dirty: dirty.size, touched: false, items: [], staged: [], committed: [], earlier: [...dirty] };
     if (dirty.size === 0) return none;
-    const all = store.git.snapshotsOfWorkspace(ctx.workspaceId, SCOPE_LIMIT);
+    const all = this.deps.store.git.snapshotsOfWorkspace(ctx.workspaceId, SCOPE_LIMIT);
     const inScope = (taskId: string) => scope.kind === 'project' || scope.taskIds.includes(taskId);
-    let first = -1;
-    const files = new Set<string>();
-    // 范围内的 Run 改过、现在和 HEAD 一样、而且 HEAD 在那之后动过的文件：已经提交了（撤回卡片记个数）
-    const settled = new Map<string, string>();
-    for (const [i, s] of all.entries()) {
-      if (!inScope(s.taskId)) continue;
-      const end = s.endTree ?? all[i + 1]?.startTree ?? nowTree;
-      const touched = await treeChangedFiles(ctx.repo, s.startTree, end);
-      for (const f of touched) if (!dirty.has(f) && !settled.has(f)) settled.set(f, s.head);
-      const changed = touched.filter((f) => dirty.has(f));
-      if (changed.length === 0) continue;
-      if (first < 0) first = i;
-      for (const f of changed) files.add(f);
-    }
-    const since = new Map<string, Set<string>>();
-    const committed: string[] = [];
-    for (const [f, from] of settled) {
-      if (from === head) continue;
-      let changed = since.get(from);
-      if (!changed) since.set(from, (changed = new Set(await treeChangedFiles(ctx.repo, from, head))));
-      if (changed.has(f)) committed.push(f);
-    }
+    const { first, files, settled } = await scanScope(ctx.repo, all, inScope, dirty, nowTree);
+    const committed = await committedSince(ctx.repo, settled, head);
     if (first < 0) return { ...none, committed };
     // 从范围内第一次相关的 Run 起，项目里所有的 Run 都进快照链（别的任务的改动才能认成别的任务的）
     const chain = all.slice(first);
-    const writes = new Map<string, RunWriteRecord[]>();
-    for (const w of store.git.writesOfRuns(chain.map((s) => s.runId))) {
-      const list = writes.get(w.runId);
-      if (list) list.push(w);
-      else writes.set(w.runId, [w]);
-    }
+    const writes = this.writesByRun(chain.map((s) => s.runId));
     const scopedRuns = new Set(chain.filter((s) => inScope(s.taskId)).map((s) => s.runId));
     const attributed = await attributeHunks(
       ctx.repo,
@@ -275,28 +250,20 @@ export class GitOpsService {
       [...files],
     );
     const staged = nul(await git(ctx.repo, ['diff', '--cached', '--no-renames', '--name-only', '-z']));
-    const stagedSet = new Set(staged);
-    const scoped = (id: string) => scopedRuns.has(id);
     const earlier = new Set([...dirty].filter((f) => !files.has(f)));
-    const items: CommitHunk[] = attributed.flatMap(({ hunk, owners, lineless, fileRuns }) => {
-      const base = { id: hunk.id, path: hunk.path, patch: hunk.header + hunk.body, stagedByUser: stagedSet.has(hunk.path) };
-      if (lineless) {
-        if (!fileRuns.some(scoped)) earlier.add(hunk.path);
-        return fileRuns.some(scoped) ? [{ ...base, evidenced: false, note: '没有可以逐行核对的内容（二进制、改权限等），默认不勾' }] : [];
-      }
-      const { show, evidenced } = classifyHunk(owners, scoped);
-      if (!show) {
-        earlier.add(hunk.path);
-        return [];
-      }
-      const note = evidenced
-        ? '助手写的（和它的写入记录逐行核对上了）'
-        : owners.some((o) => o.kind === 'other' || !scoped(o.runId))
-          ? '和不属于这次的改动挨在一起（你在别的时候改的或别的任务的），默认不勾'
-          : '这次任务期间发生、但核对不上助手的写入（你同时改的、命令写的或证据对不上），默认不勾';
-      return [{ ...base, evidenced, note }];
-    });
+    const items = hunkItems(attributed, (id) => scopedRuns.has(id), new Set(staged), earlier);
     return { head, dirty: dirty.size, touched: true, items, staged, committed, earlier: [...earlier] };
+  }
+
+  /** 这些 Run 的写入记录，按 Run 分组。 */
+  private writesByRun(runIds: string[]): Map<string, RunWriteRecord[]> {
+    const writes = new Map<string, RunWriteRecord[]>();
+    for (const w of this.deps.store.git.writesOfRuns(runIds)) {
+      const list = writes.get(w.runId);
+      if (list) list.push(w);
+      else writes.set(w.runId, [w]);
+    }
+    return writes;
   }
 
   // ---- 推送 ----
@@ -679,6 +646,68 @@ async function commitList(repo: string, range: readonly string[]): Promise<{ com
 }
 
 /** `-z` 输出 → 各项（NUL 分隔，去掉空项）。 */
+/**
+ * 逐个快照看范围内的 Run：first 是第一个改过现在还脏的文件的快照下标（没有是 -1），files 是这些文件；
+ * settled 是范围内的 Run 改过、现在和 HEAD 一样的文件，记着改它的那次 Run 开始时的 HEAD。
+ */
+async function scanScope(
+  repo: string,
+  all: readonly TaskSnapshot[],
+  inScope: (taskId: string) => boolean,
+  dirty: ReadonlySet<string>,
+  nowTree: string,
+): Promise<{ first: number; files: Set<string>; settled: Map<string, string> }> {
+  let first = -1;
+  const files = new Set<string>();
+  const settled = new Map<string, string>();
+  for (const [i, s] of all.entries()) {
+    if (!inScope(s.taskId)) continue;
+    const end = s.endTree ?? all[i + 1]?.startTree ?? nowTree;
+    const touched = await treeChangedFiles(repo, s.startTree, end);
+    for (const f of touched) if (!dirty.has(f) && !settled.has(f)) settled.set(f, s.head);
+    const changed = touched.filter((f) => dirty.has(f));
+    if (changed.length === 0) continue;
+    if (first < 0) first = i;
+    for (const f of changed) files.add(f);
+  }
+  return { first, files, settled };
+}
+
+/** settled 里从那时的 HEAD 到现在的 HEAD 动过的文件：已经提交了（撤回卡片记个数）。同一个起点只算一次差异。 */
+async function committedSince(repo: string, settled: ReadonlyMap<string, string>, head: string): Promise<string[]> {
+  const since = new Map<string, Set<string>>();
+  const committed: string[] = [];
+  for (const [f, from] of settled) {
+    if (from === head) continue;
+    let changed = since.get(from);
+    if (!changed) since.set(from, (changed = new Set(await treeChangedFiles(repo, from, head))));
+    if (changed.has(f)) committed.push(f);
+  }
+  return committed;
+}
+
+/** 归属好的块变成卡片上的项；不列出的块所在的文件记进 earlier。 */
+function hunkItems(attributed: readonly AttributedHunk[], scoped: (runId: string) => boolean, staged: ReadonlySet<string>, earlier: Set<string>): CommitHunk[] {
+  return attributed.flatMap(({ hunk, owners, lineless, fileRuns }) => {
+    const base = { id: hunk.id, path: hunk.path, patch: hunk.header + hunk.body, stagedByUser: staged.has(hunk.path) };
+    if (lineless) {
+      if (!fileRuns.some(scoped)) earlier.add(hunk.path);
+      return fileRuns.some(scoped) ? [{ ...base, evidenced: false, note: '没有可以逐行核对的内容（二进制、改权限等），默认不勾' }] : [];
+    }
+    const { show, evidenced } = classifyHunk(owners, scoped);
+    if (!show) {
+      earlier.add(hunk.path);
+      return [];
+    }
+    const note = evidenced
+      ? '助手写的（和它的写入记录逐行核对上了）'
+      : owners.some((o) => o.kind === 'other' || !scoped(o.runId))
+        ? '和不属于这次的改动挨在一起（你在别的时候改的或别的任务的），默认不勾'
+        : '这次任务期间发生、但核对不上助手的写入（你同时改的、命令写的或证据对不上），默认不勾';
+    return [{ ...base, evidenced, note }];
+  });
+}
+
 function nul(out: string): string[] {
   return out.split('\0').filter((x) => x !== '');
 }
