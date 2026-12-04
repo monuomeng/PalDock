@@ -19,10 +19,33 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 page.on('pageerror', (e) => console.error('页面错误', e.message));
 const results = [];
+// 每条检查的超时（2026-12-04 一次跑到「对话从底部往上翻到顶」停住 8 分钟没有输出）：两条检查之间超过这么久，
+// 按正在跑的那条（stage 标过的用它的名字，否则写「某条之后的那条」）记失败并退出 1，不挂住
+const CHECK_TIMEOUT_MS = 120_000;
+let lastPassed = '（第一条）';
+let stageName = null;
+let watchdog;
+const arm = () => {
+  clearTimeout(watchdog);
+  watchdog = setTimeout(() => {
+    console.log(`FAIL  ${stageName ?? `「${lastPassed}」之后的那条`}  (超过 ${CHECK_TIMEOUT_MS / 1000} 秒没有结果，按超时记失败)`);
+    process.exit(1);
+  }, CHECK_TIMEOUT_MS);
+  watchdog.unref?.();
+};
+/** 标出接下来要跑的那条（跑得久的循环先标，超时时报它的名字）。 */
+const stage = (name) => {
+  stageName = name;
+  arm();
+};
 const check = (name, pass, detail = '') => {
   results.push({ name, pass });
   console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
+  lastPassed = name;
+  stageName = null;
+  arm();
 };
+arm();
 const go = (hash) => page.evaluate((h) => (location.hash = h), hash);
 /** 切页并等到页面真的换成这个地址（#content 的 data-shown）：前后两页有同样的元素时，直接等元素会等到还留着的旧页面。 */
 const goShown = async (hash) => {
@@ -1542,12 +1565,19 @@ await page.waitForSelector('[data-e2e="attention-item"]', { state: 'attached' })
 await go('#/chat?session=s1');
 await page.waitForSelector('.messages .msg', { state: 'attached' });
 await page.waitForTimeout(800);
+stage('对话从底部往上翻到顶，正看着的内容不乱跳');
 const jumps = await page.evaluate(async () => {
   const box = document.querySelector('.messages');
-  const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  // 等两帧；页面不在前台时浏览器可能不再出帧，最多等 500 毫秒（排版由下面量位置时同步算）
+  const frame = () =>
+    new Promise((r) => {
+      const t = setTimeout(r, 500);
+      requestAnimationFrame(() => requestAnimationFrame(() => (clearTimeout(t), r())));
+    });
   const found = [];
   let steps = 0;
-  while (box.scrollTop > 0 && steps < 2000) {
+  let stalled = 0;
+  while (box.scrollTop > 0 && steps < 2000 && stalled < 3) {
     const rect = box.getBoundingClientRect();
     // 正看着的那条：跨过视口三分之一高那条线的消息（点在两条消息的空隙里时也找得到）
     const y = rect.top + rect.height / 3;
@@ -1560,11 +1590,14 @@ const jumps = await page.evaluate(async () => {
     const moved = el.getBoundingClientRect().top - t0;
     // 到顶时滚不满 400：按实际滚了多少算（scrollTop 可能被滚动锚定改过，只在滚满时比）
     if (s0 >= 400 && Math.abs(moved - 400) > 40) found.push({ step: steps, moved: Math.round(moved) });
+    // 往上滚了，正看着的那条却没往下移（内容没动）：连着 3 次就停下，记为失败，不空转。
+    // 不看 scrollTop：上面的消息排版后变高，滚动锚定会把 scrollTop 往回加，那仍是在前进
+    stalled = moved < 1 ? stalled + 1 : 0;
     steps++;
   }
-  return { steps, found: found.slice(0, 5), count: found.length };
+  return { steps, found: found.slice(0, 5), count: found.length, stalled: stalled >= 3, top: box.scrollTop === 0 };
 });
-check('对话从底部往上翻到顶，正看着的内容不乱跳', jumps.count === 0, JSON.stringify(jumps));
+check('对话从底部往上翻到顶，正看着的内容不乱跳', jumps.count === 0 && !jumps.stalled && jumps.top, JSON.stringify(jumps));
 
 // d. 停在对话底部时来了新消息（事件重绘）：仍然跟到底部，新消息看得见
 const follow = await page.evaluate(async () => {
