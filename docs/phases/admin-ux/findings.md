@@ -579,3 +579,9 @@ start_service 的命令和检查命令按命令行分类：`cmd /c`、`powershel
 
 - 映射探针换成两条固定命令：`node pd-map-ok.cjs` 退出码 0，`node pd-map-fail.cjs` 退出码 3。探针记录命令是否对得上、实际退出码、是否和预期一致、文件有没有写出来。
 - Claude 适配器现状写进用例：命令失败却没标 is_error 时，界面显示「执行完了，没有报错」。这是现在的行为，不是想要的行为，留给 AU-09/10 处理。
+
+## 本地服务里没接住的 promise 拒绝：原来只警告不退出，32e9276 误改成了退出（监督线程审 32e9276，已改回）
+
+- 问题：32e9276 给 unhandledRejection 也挂了「记堆栈后按出错退出」。监督线程问原来在装好的包里是什么行为。
+- 实跑（2026-12-04，云端 Linux，Electron 45.2.3，和打包用的同一版本）：主进程用 `utilityProcess.fork` 起一个子进程，子进程里 `Promise.reject(new Error('boom'))` 不接。子进程只打出 `UnhandledPromiseRejectionWarning`，提示要 `--unhandled-rejections=strict` 才会退出，2 秒后照常运行，退出码 0（是脚本自己退的）。也就是说，Electron 的 utilityProcess 默认是警告模式，跟普通 Node 15 以上默认抛错退出不一样。这个默认值是 Electron 自己的设置，不分平台，但 Windows 和 mac 上没有单独实跑。
+- 改法：unhandledRejection 只把堆栈写进日志，不退出，行为和 ux.3 一致。uncaughtException 照旧记堆栈后退出（原来也是崩）。理由：服务里只要有一处次要的拒绝没接住，改成退出就会变成反复重启、撞上 5 分钟 5 次的上限，比一条日志糟得多。

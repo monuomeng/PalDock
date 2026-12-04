@@ -33,13 +33,15 @@ const log = (message: string) => {
   toFile?.(message);
 };
 
-/** 没接住的异常和 promise 拒绝：把堆栈写进日志，再按出错退出（不吞掉继续跑，宿主照常按重启策略处理）。 */
-function fatal(kind: string, error: unknown): never {
-  log(`${kind}: ${error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error)}`);
+const stack = (error: unknown) => (error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error));
+// 没接住的异常：堆栈写进日志，再按出错退出（原来也是崩，宿主照常按重启策略处理）
+process.on('uncaughtException', (error) => {
+  log(`uncaughtException: ${stack(error)}`);
   process.exit(ServiceExitCode.error);
-}
-process.on('uncaughtException', (error) => fatal('uncaughtException', error));
-process.on('unhandledRejection', (reason) => fatal('unhandledRejection', reason));
+});
+// 没接住的 promise 拒绝：只记堆栈，不退出。utilityProcess 里原来就只打一行警告接着跑（Electron 45.2.3 实跑确认，
+// docs/phases/admin-ux/findings.md），这里改成退出会让一处次要的拒绝变成反复重启、撞上重启上限
+process.on('unhandledRejection', (reason) => log(`unhandledRejection: ${stack(reason)}`));
 
 let service: LocalService | undefined;
 // 服务启动完成前收到的桌面状态先记下，启动后补上
