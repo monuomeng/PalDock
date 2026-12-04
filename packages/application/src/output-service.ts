@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { CodedError, MAX_OUTPUT_BYTES, OUTPUT_EXTENSIONS, type McpToolArgs, type PersistentEvent, type SavedOutputRecord, type StorePort } from '@paldock/contracts';
 import { P1_DEFAULTS, scopeFingerprint, taskMachine } from '@paldock/domain';
-import { isInsideReal } from '@paldock/platform';
+import { isInsideReal, relativeReal } from '@paldock/platform';
 import { isSensitiveFor } from './sensitive-path.js';
 import { HOST_SOURCE } from './stop-service.js';
 
@@ -32,9 +32,17 @@ export const outputDirOf = (dataRoot: string, taskId: string): string => join(da
 
 const sizeText = (bytes: number) => (bytes < 1024 ? `${bytes} 字节` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
-/** 文件名只能是名字：不带目录、不是 . / ..、没有 Windows 不允许的字符，扩展名是文本类。 */
+/** 给助手看的说明文件：别的工具会自动读，协调助手不能借 PalDock 的手写（不分大小写）。 */
+const INSTRUCTION_FILES = new Set(['agents.md', 'claude.md', 'gemini.md', 'skill.md', 'copilot-instructions.md']);
+
+/** 以「.」开头的一段：.git、.claude、.codex、.vscode、.github、.husky、.mcp.json 之类，多半是工具配置，一律不写。 */
+const dotted = (segments: readonly string[]): string | undefined => segments.find((part) => part.startsWith('.'));
+
+/** 文件名只能是名字：不带目录、不以「.」开头、不是给助手看的说明文件、没有 Windows 不允许的字符，扩展名是文本类。 */
 function checkName(name: string): void {
   if (name === '.' || name === '..' || /[\\/:*?"<>|\x00-\x1f]/.test(name)) throw new CodedError('bad_request', `文件名不能带目录或特殊字符：${name}`);
+  if (name.startsWith('.')) throw new CodedError('bad_request', `不能存以「.」开头的文件（多半是工具配置）：${name}`);
+  if (INSTRUCTION_FILES.has(name.toLowerCase())) throw new CodedError('bad_request', `${name} 是给助手看的说明文件，不能由协调助手写`);
   const ext = extname(name).toLowerCase();
   if (!(OUTPUT_EXTENSIONS as readonly string[]).includes(ext)) throw new CodedError('bad_request', `只能存文本类文件（${OUTPUT_EXTENSIONS.join(' ')}），不能存「${ext || '没有扩展名'}」`);
 }
@@ -42,7 +50,8 @@ function checkName(name: string): void {
 /**
  * 宿主代存文件（save_output，research-task-analysis.md 2.3.1）。协调助手只读，内容交给宿主：
  * - 只新建不覆盖：同名已存在时加后缀（结论-2.md），用 wx 打开，抢不到就换下一个；
- * - 不写目录存进任务的输出目录，直接存；写进项目且项目不是「只读」的，直接存；
+ * - 不写目录存进任务的输出目录，直接存；写进项目且项目不是「只读」的，除 .json 外直接存；
+ * - 以「.」开头的目录或文件、给助手看的说明文件（AGENTS.md 之类）一律拒绝；
  * - 写到项目外、或「只读」项目里，先问你（本任务里批过同一目录的直接存）；敏感路径直接拒绝；
  * - 等批的内容暂放在输出目录的 .pending 里，批了才写到目标位置，没批就删掉；
  * - 存好、没存成都在发起的对话里由 PalDock 写一句（「已存：路径（大小）」），不靠协调助手自己说。
@@ -61,15 +70,18 @@ export class OutputService {
     if (bytes > MAX_OUTPUT_BYTES) throw new CodedError('bad_request', `内容有 ${sizeText(bytes)}，超过 2 MB；拆成几个文件存`);
     const workspace = store.tasks.getWorkspace(task.workspaceId)!;
     const dir = args.dir ? (isAbsolute(args.dir) ? resolve(args.dir) : resolve(workspace.rootPath, args.dir)) : outputDirOf(this.deps.dataRoot, task.id);
-    // 点名的目录：敏感位置（凭据、PalDock 自己的数据）和 git 管理目录直接拒绝；默认的输出目录是 PalDock 自己建的
-    if (args.dir && (isSensitiveFor(this.deps.dataRoot, dir) || dir.split(/[\\/]/).includes('.git'))) throw new CodedError('bad_request', `不能存到这个位置：${dir}`);
+    const inProject = isInsideReal(workspace.rootPath, dir);
+    // 点名的目录：敏感位置（凭据、PalDock 自己的数据）和任何一段以「.」开头的直接拒绝；默认的输出目录是 PalDock 自己建的。
+    // 项目里按相对项目根目录的真实路径看（项目本身放在点开头的目录下也能存，经链接指进 .claude 之类的也拦得住）
+    const segments = inProject ? (relativeReal(workspace.rootPath, dir) ?? '').split(/[\\/]/) : dir.split(/[\\/]/);
+    if (args.dir && (isSensitiveFor(this.deps.dataRoot, dir) || dotted(segments))) throw new CodedError('bad_request', `不能存到这个位置：${dir}`);
     const sha256 = createHash('sha256').update(args.content).digest('hex');
     const created = store.outputs.create({ workspaceId: task.workspaceId, taskId: task.id, runId, name: args.name, dir, bytes, sha256 });
     this.deps.publish(created.events);
     const record = created.record;
 
-    const inProject = isInsideReal(workspace.rootPath, dir);
-    const ask = args.dir !== undefined && (!inProject || store.grants.project(task.workspaceId).access === 'readonly');
+    // 项目里的 .json 一律先问：配置类文件太多，列不全
+    const ask = args.dir !== undefined && (!inProject || store.grants.project(task.workspaceId).access === 'readonly' || extname(args.name).toLowerCase() === '.json');
     const op = inProject ? 'write' : 'write_outside';
     const fingerprint = scopeFingerprint({ target: 'save_output', dirs: [dir] });
     // 本任务里批过「同一目录不再问」的直接存
@@ -84,7 +96,7 @@ export class OutputService {
     const pending = this.pendingPath(record);
     mkdirSync(join(pending, '..'), { recursive: true });
     writeFileSync(pending, args.content, 'utf8');
-    this.ask(record, task.title, op, fingerprint);
+    this.ask(record, args.content, task.title, op, fingerprint);
     return { outputId: record.id, status: 'asking', next: '要用户批准才能存到这个目录；批了 PalDock 会存好并在对话里写「已存」，你这一轮可以先回复用户、不用等' };
   }
 
@@ -124,9 +136,10 @@ export class OutputService {
     return join(outputDirOf(this.deps.dataRoot, record.taskId), '.pending', record.id);
   }
 
-  private ask(record: SavedOutputRecord, goal: string, op: 'write' | 'write_outside', fingerprint: string): void {
+  private ask(record: SavedOutputRecord, content: string, goal: string, op: 'write' | 'write_outside', fingerprint: string): void {
     const { store } = this.deps;
-    const where = op === 'write' ? '这个项目设成了只读' : '这个目录在项目外';
+    const where = op === 'write_outside' ? '这个目录在项目外' : store.grants.project(record.workspaceId).access === 'readonly' ? '这个项目设成了只读' : '项目里的 .json 多半是配置';
+    const digest = `${sizeText(record.bytes)}，sha256 ${record.sha256.slice(0, 8)}`;
     // 审批和记录上的审批 ID 一起落库：不会留下找不到记录、批了也没人处理的审批
     const { change, asked } = store.transaction(() => {
       const change = store.runs.requestApproval({
@@ -134,7 +147,8 @@ export class OutputService {
         kind: 'file_change',
         riskLevel: 'medium',
         summary: `存文件：${record.name}（${sizeText(record.bytes)}）`,
-        detail: `${join(record.dir, record.name)}\n只新建，同名已存在时加后缀，不覆盖。`,
+        // 要写的全文放进详情：卡上展开能看、能复制；批的就是暂存的那一份，写出前按 sha256 核对
+        detail: `${join(record.dir, record.name)}（${digest}）\n只新建，同名已存在时加后缀，不覆盖。\n\n${content}`,
         cwd: record.dir,
         nativeRequestId: `${OUTPUT_REQUEST}${record.id}`,
         ttlMs: this.deps.approvalTtlMs ?? P1_DEFAULTS.approvalTtlMs,
@@ -143,7 +157,7 @@ export class OutputService {
         purpose: `为了：${goal}。协调助手要 PalDock 把「${record.name}」存到 ${record.dir}`,
         content: {
           background: `为了：${goal}。`,
-          change: `协调助手要 PalDock 新建文件 ${join(record.dir, record.name)}（${sizeText(record.bytes)}）。只新建，同名已存在时加后缀，不改、不删已有文件。`,
+          change: `协调助手要 PalDock 新建文件 ${join(record.dir, record.name)}（${digest}）。只新建，同名已存在时加后缀，不改、不删已有文件。全文在下面的详情里。`,
           impact: '协调助手本身只读，文件由 PalDock 写；批了之后对话里会写明实际存到的路径。',
           askWhy: `${where}，写进去要你同意。`,
         },
@@ -172,6 +186,12 @@ export class OutputService {
       content = readFileSync(pending, 'utf8');
     } catch {
       this.fail(record, '暂存的内容找不到了（可能被清理），请让协调助手重新存一次', approvalId);
+      return;
+    }
+    // 批的是卡上那一份：暂存文件被改过就不写
+    if (createHash('sha256').update(content).digest('hex') !== record.sha256) {
+      rmSync(pending, { force: true });
+      this.fail(record, '暂存的内容和你批的那份不一致（被改过），没有写出；请让协调助手重新存一次', approvalId);
       return;
     }
     const saved = this.write(record, content);

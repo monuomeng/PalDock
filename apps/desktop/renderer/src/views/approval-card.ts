@@ -20,11 +20,9 @@ export function approvalView(approval: ApprovalRecord, act: Act, options: { card
   // 带授权说明的（P4-15）：第一屏只放为了什么、为什么问你、和上次有何不同、影响；命令和路径收进详情。
   // 命令和路径用统一代码块（2026-11-30）：独立框、换行、超过 8 行收起、可复制
   // 任务群里的审批卡（稿 v2.1）：标签 + 一句话，命令用深色块直接摆出来，不收进详情
-  const detail = raw
-    ? approval.purpose && !card
-      ? h('details', {}, h('summary', {}, '命令和路径'), codeBlock(raw))
-      : codeBlock(raw, { label: '命令和路径' })
-    : null;
+  // 改文件的（含 PalDock 代存文件，详情里是要写的全文）叫「路径和内容」
+  const label = approval.kind === 'file_change' ? '路径和内容' : '命令和路径';
+  const detail = raw ? (approval.purpose && !card ? h('details', {}, h('summary', {}, label), codeBlock(raw)) : codeBlock(raw, { label })) : null;
   const purpose = approval.purpose ? h('div', { class: 'approval-purpose' }, ...approval.purpose.split('\n').map((line) => h('p', {}, line))) : null;
   // 执行器自己说的理由、协调助手转给你的原因、谁按什么决定的（P4-19）
   const reason = approval.reason ? h('p', { class: 'hint' }, '执行器说：', ...autoCode(approval.reason)) : null;

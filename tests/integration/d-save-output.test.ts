@@ -2,7 +2,7 @@
  * 宿主代存文件（save_output，research-task-analysis.md 2.3.1）：协调助手只读，结论和查询交给宿主存。
  * 只新建不覆盖；不写目录存进任务的输出目录；项目外要你批，批了才写、写完在对话里说「已存」；敏感位置直接拒绝。
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { allowForTask, McpGateway, OutputService, outputDirOf, setCoordinatorEval } from '@paldock/application';
@@ -73,6 +73,44 @@ describe('save_output 宿主代存', () => {
     expect(() => save({ name: '库.md', content: 'x', dir: dataRoot })).toThrow(/不能存到这个位置/);
     expect(() => save({ name: 'x.md', content: 'x', dir: join(repo, '.git') })).toThrow(/不能存到这个位置/);
     expect(store.outputs.ofTask(main.taskId)).toEqual([]);
+  });
+
+  it('会被别的工具自动读的位置一律拒绝：任何一段以「.」开头的目录或文件名、给助手看的说明文件（不分大小写）、经链接指进去的也算', () => {
+    for (const dir of ['.claude', 'docs/.github/workflows', join(repo, '.vscode'), join(root, '.config', 'x')]) expect(() => save({ name: 'a.md', content: 'x', dir }), dir).toThrow(/不能存到这个位置/);
+    expect(() => save({ name: '.mcp.json', content: '{}' })).toThrow(/以「.」开头/);
+    for (const name of ['AGENTS.md', 'claude.md', 'Gemini.md', 'SKILL.md', 'copilot-instructions.md']) expect(() => save({ name, content: 'x', dir: 'docs' }), name).toThrow(/给助手看的说明文件/);
+    mkdirSync(join(repo, '.claude'));
+    symlinkSync(join(repo, '.claude'), join(repo, '看着正常'), 'junction');
+    expect(() => save({ name: 'a.md', content: 'x', dir: '看着正常/commands' })).toThrow(/不能存到这个位置/);
+    expect(store.outputs.ofTask(main.taskId)).toEqual([]);
+  });
+
+  it('还不存在的目录按最近存在的上级目录的真实路径判断敏感：经项目里的链接指进 PalDock 数据目录的新目录也拒绝', () => {
+    symlinkSync(dataRoot, join(repo, '数据'), 'junction');
+    expect(() => save({ name: 'a.md', content: 'x', dir: '数据/还没有的目录' })).toThrow(/不能存到这个位置/);
+    expect(existsSync(join(dataRoot, '还没有的目录'))).toBe(false);
+  });
+
+  it('项目里的 .json 先问；审批卡的详情里有全文、字节数和 sha256 前 8 位', () => {
+    const asked = save({ name: 'stats.json', content: '{"n":1}\n', dir: 'docs' });
+    expect(asked.status).toBe('asking');
+    const approval = approvalOf(asked.outputId);
+    expect(approval).toMatchObject({ grantOp: 'write', kind: 'file_change' });
+    const sha8 = store.outputs.get(asked.outputId)!.sha256.slice(0, 8);
+    expect(approval.detail).toContain(`（8 字节，sha256 ${sha8}）`);
+    expect(approval.detail!.endsWith('\n\n{"n":1}\n')).toBe(true);
+    expect(approval.askWhy).toContain('.json');
+  });
+
+  it('批的就是卡上那一份：暂存文件被改过，按 sha256 不一致拒绝写出，审批结果记失败', () => {
+    const asked = save({ name: '结论.md', content: '# 结论\n', dir: outside });
+    writeFileSync(join(outputDirOf(dataRoot, main.taskId), '.pending', asked.outputId), '# 被换掉了\n');
+    decide(asked.outputId, 'approved');
+    expect(store.outputs.get(asked.outputId)).toMatchObject({ status: 'failed', path: null });
+    expect(store.outputs.get(asked.outputId)!.reason).toContain('不一致');
+    expect(existsSync(join(outside, '结论.md'))).toBe(false);
+    expect(approvalOf(asked.outputId).outcome).toBe('failed');
+    expect(existsSync(join(outputDirOf(dataRoot, main.taskId), '.pending', asked.outputId))).toBe(false);
   });
 
   it('写进项目（项目不是只读）：直接存，相对路径按项目根目录算', () => {
