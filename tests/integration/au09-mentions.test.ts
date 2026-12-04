@@ -1,13 +1,14 @@
 /**
- * 群里 @ 成员（AU-09 第 3 条 3a）：投递记录先落盘再发；成员这一步正在跑就插话，回执落到三态和说明行；
+ * 群里 @ 成员（AU-09 第 3 条 3a、3b）：投递记录先落盘再发；成员这一步正在跑就插话，回执落到三态和说明行；
  * 送达未知不自动重发，「再发一次」新开一行、「不发了」记未送达；没有在跑的 Run 先排着，Run 开好了再投；叫停的任务里排着的都记未投递。
+ * 3b：这一步没有在跑时开一轮只读的答复轮（续用原来的会话），最后的回复署名记进任务群、不推外部渠道；还没开工的开工时带上。
  * 离线，模拟执行器（插话的回执由测试代它给），真实 git 仓库。
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CoordinatorService, MentionService, RunSupervisor, TaskService } from '@paldock/application';
+import { ChannelNotifier, CoordinatorService, McpGateway, MentionService, RunSupervisor, setCoordinatorEval, TaskService } from '@paldock/application';
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SteerAck, TurnCheck } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -26,6 +27,10 @@ class FakeRuntime implements RuntimeAdapter {
   hold = false;
   /** 插话时顺带发的回报（Codex 同一轮采纳时先报 handled）。 */
   onSteer: ((run: FakeRun, id: string) => void) | undefined;
+  /** 不回原生会话编号（模拟续不上的会话）。 */
+  noThread = false;
+  /** 设了就等它放行才开好（模拟执行器还在启动）。 */
+  gate: Promise<void> | undefined;
   constructor(readonly name: string) {}
   async discover() {
     const capabilities = { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false };
@@ -34,7 +39,8 @@ class FakeRuntime implements RuntimeAdapter {
   async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
     const run: FakeRun = { request, emit: onEvent, steered: [] };
     this.runs.push(run);
-    onEvent({ type: 'thread', threadId: `thr_${request.runId}` });
+    await this.gate;
+    if (!this.noThread) onEvent({ type: 'thread', threadId: request.resumeThreadId ?? `thr_${request.runId}` });
     onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
     return {
       respondApproval: () => {},
@@ -64,7 +70,7 @@ let mentions: MentionService;
 let tasks: TaskService;
 const logs: string[] = [];
 
-async function setup(name: 'claude' | 'codex') {
+async function setup(name: 'claude' | 'codex', limits: { maxConcurrentRuns?: number } = {}, replyTimeoutMs?: number) {
   root = mkdtempSync(join(tmpdir(), 'paldock-mention-'));
   repo = join(root, 'repo');
   mkdirSync(repo);
@@ -88,9 +94,13 @@ async function setup(name: 'claude' | 'codex') {
     publishEphemeral: () => {},
     log,
     onSteerStatus: (runId, id, status) => mentions.onSteerStatus(runId, id, status),
+    startNotes: (run) => mentions.startNotes(run),
+    onReplyFinished: (runId, text) => mentions.onReplyFinished(runId, text),
+    onRunReleased: (subtaskId) => mentions.onRunReleased(subtaskId),
+    limits,
   });
   coordinator = new CoordinatorService({ store, supervisor, publish, log });
-  mentions = new MentionService({ store, supervisor, publish, poke: (s) => coordinator.poke(s), log });
+  mentions = new MentionService({ store, supervisor, publish, poke: (s) => coordinator.poke(s), log, ...(replyTimeoutMs ? { replyTimeoutMs } : {}) });
   tasks = new TaskService({ store, supervisor, dataRoot: join(root, 'data'), publish } as ConstructorParameters<typeof TaskService>[0]);
 }
 
@@ -99,6 +109,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  setCoordinatorEval(false);
   coordinator?.stop();
   await supervisor?.stop();
   store?.close();
@@ -213,16 +224,20 @@ describe('Claude 成员：追加', () => {
 });
 
 describe('排队、叫停、拒绝', () => {
-  it('成员这一步没有在跑的 Run：先排着；任务叫停后排着的记未投递，之后再 @ 直接拒绝', async () => {
+  it('执行器还在启动：先排着，说明行写刚开始；任务叫停后排着的记未投递，之后再 @ 直接拒绝', async () => {
     await setup('claude');
-    const { taskId, subtaskId, member, run } = await running();
-    run.emit({ type: 'completed', finalMessage: '做完了' });
-    await until(() => supervisor.liveRunOf(subtaskId), (r) => r === undefined, '这一轮结束');
+    let open!: () => void;
+    runtime.gate = new Promise((r) => (open = r));
+    const detail = await tasks.createTask({ rootPath: repo, goal: '给 README 加一行', idempotencyKey: 'starting' } as Parameters<TaskService['createTask']>[0]);
+    const taskId = detail.task.id;
+    const run = await until(() => runtime.runs[0], Boolean, 'Run 开始');
+    const member = store.members.get(store.runs.getRun(run.request.runId)!.memberId!)!;
     const m = say(taskId, member.id, '还有一处');
-    expect(get(m.id)).toMatchObject({ status: 'queued', targetRunId: null });
+    expect(get(m.id)).toMatchObject({ status: 'queued', targetRunId: null, reason: '它这一轮刚开始，准备好就交给它' });
     mentions.onEvents(store.transaction(() => store.tasks.requestStop(taskId, 'desktop')));
     expect(get(m.id)).toMatchObject({ status: 'undelivered', reason: '任务已叫停' });
     expect(() => say(taskId, member.id, '再说一句')).toThrow(/任务已叫停/);
+    open();
   });
 
   it('成员和任务对不上、@ 协调助手、引用的消息不存在：各有原因', async () => {
@@ -250,7 +265,15 @@ describe('重启后核对停在发送中的（AU-09 第 4 条）', () => {
   function restarted(checks: Record<string, TurnCheck['status']>) {
     const asked: string[] = [];
     const adapter = { checkTurn: async (_thread: string, id: string) => (asked.push(id), { status: checks[id] ?? 'not_found' }) as TurnCheck };
-    const fake = { liveRunOf: () => undefined, steer: async () => 'not_sent' as const, adapter: () => adapter as unknown as RuntimeAdapter };
+    const fake = {
+      liveRunOf: () => undefined,
+      queuedPurpose: () => undefined,
+      enqueue: () => {},
+      replyThread: () => undefined,
+      cancel: () => false,
+      steer: async () => 'not_sent' as const,
+      adapter: () => adapter as unknown as RuntimeAdapter,
+    };
     return { asked, service: new MentionService({ store, supervisor: fake, publish: () => {}, poke: () => {}, log: (m) => logs.push(m) }) };
   }
 
@@ -279,5 +302,216 @@ describe('重启后核对停在发送中的（AU-09 第 4 条）', () => {
     await service.recoverSending();
     expect(asked).toEqual([]);
     expect(get(m.id)).toMatchObject({ status: 'unknown', reason: expect.stringContaining('不会自动重发') });
+  });
+});
+
+describe('答复轮（AU-09 3b）', () => {
+  /** 单步任务跑完一轮（进待验收），返回任务、成员、那次 Run。 */
+  async function finished(name: 'claude' | 'codex' = 'claude') {
+    await setup(name);
+    const first = await running();
+    first.run.emit({ type: 'completed', finalMessage: '做完了' });
+    await until(() => supervisor.liveRunOf(first.subtaskId), (r) => r === undefined, '这一轮结束');
+    return first;
+  }
+  const status = (subtaskId: string) => store.tasks.getSubtask(subtaskId)!.status;
+
+  it('这一步没有在跑：续用原来的会话开一轮只读答复；最后的回复署成员名记进任务群，@ 记处理了并挂上这条消息；不动节点、不占尝试次数', async () => {
+    const { taskId, subtaskId, member, run } = await finished();
+    const before = status(subtaskId);
+    const m = say(taskId, member.id, '为什么改了 README');
+    const reply = await until(() => runtime.runs[1], Boolean, '答复轮开始');
+    expect(reply.request).toMatchObject({ resumeThreadId: `thr_${run.request.runId}`, readOnly: true });
+    expect(reply.request.prompt).toContain('这是答复轮');
+    expect(reply.request.prompt).toContain('为什么改了 README');
+    expect(reply.request.prompt).toContain('署你的名记进任务群');
+    expect(store.runs.getRun(reply.request.runId)).toMatchObject({ purpose: 'reply', memberId: member.id });
+    expect(store.runs.getRun(reply.request.runId)!.attempt).toBeLessThan(0);
+    await until(() => get(m.id).status, (s) => s === 'delivered', '开起来记已读到');
+    expect(get(m.id)).toMatchObject({ via: 'turn_start', stage: 'read', targetRunId: reply.request.runId, reason: '新开了一轮答复（续用它原来的会话）' });
+
+    await until(() => [...supervisor['live'].values()].some((l: { run: { id: string }; handle?: unknown }) => l.run.id === reply.request.runId && l.handle), Boolean, '执行器开好');
+    reply.emit({ type: 'completed', finalMessage: '因为任务要求加一行说明。' });
+    await until(() => get(m.id).stage, (s) => s === 'handled', '答复了');
+    const answer = store.messages.get(get(m.id).replyMessageId!)!;
+    expect(answer).toMatchObject({ role: 'assistant', body: '因为任务要求加一行说明。', speaker: `member:${member.id}`, taskId, runId: reply.request.runId });
+    expect(get(m.id)).toMatchObject({ status: 'delivered', adoptedRunId: reply.request.runId });
+    expect(status(subtaskId)).toBe(before);
+    expect(store.runs.latestRun(subtaskId)!.id).toBe(run.request.runId);
+    // 不唤醒协调助手：只有 @ 那一条进度唤醒
+    expect(store.db.all(`SELECT id FROM wakes`)).toHaveLength(1);
+  });
+
+  it('答复轮开着时再 @：插进这一轮，不另开；回复为空记送达未知，不写空消息', async () => {
+    const { taskId, member } = await finished();
+    const a = say(taskId, member.id, '一');
+    const reply = await until(() => runtime.runs[1], Boolean, '答复轮开始');
+    await until(() => supervisor.liveRunOf(get(a.id).subtaskId)?.ready, Boolean, '答复轮开好');
+    const b = say(taskId, member.id, '二');
+    await until(() => get(b.id).stage, (s) => s === 'handed', '插进答复轮');
+    expect(reply.steered.map((x) => x.id)).toEqual([b.id]);
+    expect(reply.steered[0]!.text).toContain('署你的名记进任务群');
+    expect(runtime.runs.filter((r) => store.runs.getRun(r.request.runId)!.purpose === 'reply')).toHaveLength(1);
+    const messages = store.messages.ofTask(taskId).length;
+    await until(() => [...supervisor['live'].values()].some((l: { run: { id: string }; handle?: unknown }) => l.run.id === reply.request.runId && l.handle), Boolean, '执行器开好');
+    reply.emit({ type: 'completed', finalMessage: '  ' });
+    await until(() => get(a.id).status, (s) => s === 'unknown', '空回复');
+    expect(get(a.id).reason).toContain('没有回复');
+    expect(get(b.id)).toMatchObject({ status: 'unknown' });
+    expect(store.messages.ofTask(taskId)).toHaveLength(messages);
+  });
+
+  it('答复轮失败记送达未知；叫停后被停掉的记未送达', async () => {
+    const { taskId, subtaskId, member } = await finished();
+    const a = say(taskId, member.id, '一');
+    const reply = await until(() => runtime.runs[1], Boolean, '答复轮开始');
+    await until(() => get(a.id).status, (s) => s === 'delivered', '开起来');
+    reply.emit({ type: 'failed', reason: 'boom' } as RuntimeEvent);
+    await until(() => get(a.id).status, (s) => s === 'unknown', '失败');
+    expect(get(a.id).reason).toContain('没正常结束');
+    await until(() => supervisor.liveRunOf(subtaskId), (r) => r === undefined, '答复轮让出');
+
+    const b = say(taskId, member.id, '二');
+    const second = await until(() => runtime.runs[2], Boolean, '第二轮答复');
+    await until(() => get(b.id).status, (s) => s === 'delivered', '开起来');
+    mentions.onEvents(store.transaction(() => store.tasks.requestStop(taskId, 'desktop')));
+    supervisor.cancel(subtaskId);
+    await until(() => get(b.id).status, (s) => s === 'undelivered', '叫停');
+    expect(get(b.id).reason).toBe('任务已叫停');
+    expect(second.request.readOnly).toBe(true);
+  });
+
+  it('成员的答复不推外部渠道；协调助手的回复照常推（对照）', async () => {
+    const { taskId, member } = await finished();
+    const m = say(taskId, member.id, '一');
+    const reply = await until(() => runtime.runs[1], Boolean, '答复轮开始');
+    await until(() => get(m.id).status, (s) => s === 'delivered', '开起来');
+    await until(() => [...supervisor['live'].values()].some((l: { run: { id: string }; handle?: unknown }) => l.run.id === reply.request.runId && l.handle), Boolean, '执行器开好');
+    reply.emit({ type: 'completed', finalMessage: '好的' });
+    await until(() => get(m.id).replyMessageId, (id) => id !== null, '答复了');
+    const answer = store.messages.get(get(m.id).replyMessageId!)!;
+    const coordinatorSaid = store.messages.append(answer.sessionId, 'assistant', '协调助手的话', null, null, null, 'coordinator', taskId).record;
+    // 外部渠道换成一个总能送到的群聊
+    const channels = { conversationOfMainSession: () => ({ kind: 'group', groupAllowed: true }), voidActions: () => {}, clearCurrentTask: () => {} };
+    const fakeStore = Object.create(store) as Store;
+    Object.defineProperty(fakeStore, 'channels', { value: channels });
+    const sent: unknown[] = [];
+    const notifier = new ChannelNotifier({ store: fakeStore, send: (...args: unknown[]) => void sent.push(args), log: () => {} } as unknown as ConstructorParameters<typeof ChannelNotifier>[0]);
+    const created = (id: number) => ({ type: 'message.created', aggregateId: String(id), payload: { sessionId: answer.sessionId, role: 'assistant', taskId } }) as unknown as PersistentEvent;
+    notifier.onEvents([created(answer.id)]);
+    expect(sent).toEqual([]);
+    notifier.onEvents([created(coordinatorSaid.id)]);
+    expect(sent).toHaveLength(1);
+  });
+});
+
+describe('答复轮的几种开法、审阅时等审完、reply_in_group（AU-09 3b）', () => {
+  it('原来的会话续不上：新开一轮，说明行写明', async () => {
+    await setup('claude');
+    runtime.noThread = true;
+    const { taskId, subtaskId, member, run } = await running();
+    run.emit({ type: 'completed', finalMessage: '做完了' });
+    await until(() => supervisor.liveRunOf(subtaskId), (r) => r === undefined, '这一轮结束');
+    const m = say(taskId, member.id, '在吗');
+    const reply = await until(() => runtime.runs[1], Boolean, '答复轮开始');
+    expect(reply.request.resumeThreadId).toBeUndefined();
+    await until(() => get(m.id).status, (s) => s === 'delivered', '开起来');
+    expect(get(m.id).reason).toBe('新开一轮（原来的会话续不上）');
+  });
+
+  it('答复轮到时没答完：停掉这一轮，不动节点，没答的记送达未知并写明超时', async () => {
+    await setup('claude', {}, 300);
+    const { taskId, subtaskId, member, run } = await running();
+    run.emit({ type: 'completed', finalMessage: '做完了' });
+    await until(() => supervisor.liveRunOf(subtaskId), (r) => r === undefined, '这一轮结束');
+    const before = store.tasks.getSubtask(subtaskId)!.status;
+    const m = say(taskId, member.id, '在吗');
+    await until(() => get(m.id).status, (s) => s === 'unknown', '超时');
+    expect(get(m.id).reason).toContain('没答完，已停掉');
+    expect(store.tasks.getSubtask(subtaskId)!.status).toBe(before);
+  });
+
+  it('这一步在审阅：说明行写审完后开一轮答复；审阅让出后开答复轮', async () => {
+    await setup('claude');
+    const { taskId, subtaskId, member, run } = await running();
+    run.emit({ type: 'completed', finalMessage: '做完了' });
+    await until(() => supervisor.liveRunOf(subtaskId), (r) => r === undefined, '这一轮结束');
+    const session = store.tasks.getSessionOfSubtask(subtaskId)!;
+    supervisor.enqueue(subtaskId, { prompt: '审一下', review: { sessionId: session.id, role: 'reviewer' } });
+    const review = await until(() => runtime.runs[1], Boolean, '审阅开始');
+    const m = say(taskId, member.id, '审完告诉我');
+    expect(get(m.id)).toMatchObject({ status: 'queued', reason: '这一步在审阅，审完后开一轮答复' });
+    expect(review.steered).toEqual([]);
+    await until(() => [...supervisor['live'].values()].some((l: { run: { id: string }; handle?: unknown }) => l.run.id === review.request.runId && l.handle), Boolean, '执行器开好');
+    review.emit({ type: 'completed', finalMessage: '通过' });
+    const reply = await until(() => runtime.runs.find((r) => store.runs.getRun(r.request.runId)!.purpose === 'reply'), Boolean, '答复轮开始');
+    expect(reply.request.prompt).toContain('审完告诉我');
+  });
+
+  it('reply_in_group（评估开关开着）：插话那句话改成用它答；答复对应最早一条没答的 @，一条只答一次；没有等答复的 @ 拒绝；超过 4000 字拒绝并说上限；答复轮只能用读任务和它', async () => {
+    setCoordinatorEval(true);
+    await setup('codex');
+    const { taskId, member, run } = await running();
+    const gateway = new McpGateway({ store, publish: () => {}, mentions: () => mentions });
+    gateway.issue(run.request.runId, 'developer', 60_000);
+    const caller = { runId: run.request.runId, role: 'developer' as const };
+    expect(() => gateway.call(caller, 'reply_in_group', { text: '你好' })).toThrow(/没有等你答复的 @/);
+    const a = say(taskId, member.id, '一');
+    const b = say(taskId, member.id, '二');
+    await until(() => [get(a.id).status, get(b.id).status], (s) => s.every((x) => x === 'delivered'), '都交到了');
+    expect(run.steered[0]!.text).toContain('用 reply_in_group 在任务群里答复用户');
+    expect(() => gateway.call(caller, 'reply_in_group', { text: 'x'.repeat(4001) })).toThrow(/最多 4000 字/);
+    const first = gateway.call(caller, 'reply_in_group', { text: '答一' }) as { messageId: number; mentionId: string };
+    expect(first.mentionId).toBe(a.id);
+    expect(get(a.id)).toMatchObject({ stage: 'handled', replyMessageId: first.messageId });
+    expect(store.messages.get(first.messageId)).toMatchObject({ body: '答一', speaker: `member:${member.id}`, taskId });
+    expect((gateway.call(caller, 'reply_in_group', { text: '答二' }) as { mentionId: string }).mentionId).toBe(b.id);
+    expect(() => gateway.call(caller, 'reply_in_group', { text: '再说一句' })).toThrow(/没有等你答复的 @/);
+
+    // 答复轮里只能读任务、答复
+    run.emit({ type: 'completed', finalMessage: '做完了' });
+    await until(() => supervisor.liveRunOf(get(a.id).subtaskId), (r) => r === undefined, '这一轮结束');
+    say(taskId, member.id, '三');
+    const reply = await until(() => runtime.runs.find((r) => store.runs.getRun(r.request.runId)!.purpose === 'reply'), Boolean, '答复轮开始');
+    gateway.issue(reply.request.runId, 'developer', 60_000);
+    const replyCaller = { runId: reply.request.runId, role: 'developer' as const };
+    expect(() => gateway.call(replyCaller, 'submit_result', { summary: 'x', goalMet: true })).toThrow(/这是答复轮/);
+  });
+
+  it('评估开关关着：插话那句话是在这一轮的回复里答复，工具没有 reply_in_group', async () => {
+    await setup('codex');
+    const { taskId, member, run } = await running();
+    const m = say(taskId, member.id, '一');
+    await until(() => get(m.id).status, (s) => s === 'delivered', '交到了');
+    expect(run.steered[0]!.text).toContain('在这一轮的回复里答复用户（会出现在执行记录里）');
+    expect(run.steered[0]!.text).toContain('不要因为这句话自己改这一步的要求');
+    const gateway = new McpGateway({ store, publish: () => {}, mentions: () => mentions });
+    gateway.issue(run.request.runId, 'developer', 60_000);
+    expect(() => gateway.call({ runId: run.request.runId, role: 'developer' }, 'reply_in_group', { text: '你好' })).toThrow(/没有工具 reply_in_group/);
+  });
+});
+
+describe('开工时带上（AU-09 3b）', () => {
+  it('@ 的成员这一步排在并发上限后面：说明行写排着，开工时带在这一轮的开头，开起来记已读到，这一轮做完记处理了', async () => {
+    await setup('claude', { maxConcurrentRuns: 1 });
+    const first = await running();
+    const detail = await tasks.createTask({ rootPath: repo, goal: '再加一行', idempotencyKey: 'second' } as Parameters<TaskService['createTask']>[0]);
+    const subtaskId = detail.subtask!.id;
+    await until(() => supervisor.queuedPurpose(subtaskId), (p) => p === 'work', '排在后面');
+    const member = store.members.ofTask(detail.task.id).find((x) => x.role === 'developer')!;
+    const m = say(detail.task.id, member.id, '顺便改一下标题');
+    expect(get(m.id)).toMatchObject({ status: 'queued', reason: '这一步排着，开工时会带上' });
+
+    first.run.emit({ type: 'completed', finalMessage: '做完了' });
+    const run = await until(() => runtime.runs[1], Boolean, '第二个任务开工');
+    expect(run.request.prompt).toContain('开工前用户在任务群里 @ 了你');
+    expect(run.request.prompt).toContain('顺便改一下标题');
+    expect(run.request.prompt).toContain('在这一轮的回复里答复用户（会出现在执行记录里）');
+    await until(() => get(m.id).status, (s) => s === 'delivered', '开起来');
+    expect(get(m.id)).toMatchObject({ via: 'turn_start', stage: 'read', targetRunId: run.request.runId, adoptedRunId: run.request.runId, reason: '开工时带上了' });
+    expect(run.steered).toEqual([]);
+    run.emit({ type: 'completed', finalMessage: '做完了' });
+    await until(() => get(m.id).stage, (s) => s === 'handled', '这一轮做完');
+    expect(get(m.id).replyMessageId).toBeNull();
   });
 });

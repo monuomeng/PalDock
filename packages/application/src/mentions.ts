@@ -1,15 +1,22 @@
 import { createHash } from 'node:crypto';
-import { CodedError, type MentionRecord, type PersistentEvent, type RuntimeAdapter, type StorePort, type SteerAck, type SubtaskRecord, type TurnCheck } from '@paldock/contracts';
-import { taskRef, textHead } from '@paldock/domain';
+import { AgentRole, CodedError, type MentionRecord, type PersistentEvent, type RunRecord, type RuntimeAdapter, type StorePort, type SteerAck, type SubtaskRecord, type TurnCheck } from '@paldock/contracts';
+import { runMachine, taskRef, textHead } from '@paldock/domain';
+import { coordinatorEvalOn } from './coordinator-eval.js';
+import { capText, FRAME_CAPS } from './frame-caps.js';
 import { landingSession, originSession } from './landing-session.js';
 import { COORDINATOR_ROLE, memberName, memberNodeKey } from './members.js';
 import { roleName } from './task-service.js';
 import { errorText } from './util.js';
+import type { LiveRunInfo, RunPlan } from './run-supervisor.js';
 import { PROGRESS_WAKE_MARK } from './wake-marks.js';
 
 /** 投递服务用到的监管器能力（RunSupervisor 的一部分，测试里可以换）。 */
 export interface MentionSupervisor {
-  liveRunOf(subtaskId: string): { runId: string; memberId: string | null; runtime: string; ready: boolean } | undefined;
+  liveRunOf(subtaskId: string): LiveRunInfo | undefined;
+  queuedPurpose(subtaskId: string): RunRecord['purpose'] | undefined;
+  enqueue(subtaskId: string, plan: RunPlan): void;
+  replyThread(subtaskId: string): string | undefined;
+  cancel(subtaskId: string): boolean;
   steer(subtaskId: string, runId: string, mentionId: string, text: string): Promise<SteerAck>;
   adapter(runtime: string): RuntimeAdapter | undefined;
 }
@@ -21,7 +28,11 @@ export interface MentionDeps {
   /** 协调助手那边排了唤醒，尽快处理。 */
   poke(sessionId: string): void;
   log(message: string): void;
+  /** 答复轮最长多久（缺省 10 分钟），到了停掉、没答的记送达未知。 */
+  replyTimeoutMs?: number;
 }
+
+const REPLY_TIMEOUT_MS = 10 * 60_000;
 
 /** 插话交出去以后执行器怎么回的 → 投递记录的下一步。ended、not_sent 什么都没发出去，放回排队等下一次。 */
 const AFTER_ACK: Record<SteerAck, Parameters<StorePort['mentions']['update']>[1] | 'requeue'> = {
@@ -33,14 +44,38 @@ const AFTER_ACK: Record<SteerAck, Parameters<StorePort['mentions']['update']>[1]
 };
 
 const STOPPED = '任务已叫停';
+/** 排着时写在说明行上的原因（AU-09 3b）。 */
+const WAIT = {
+  queued: '这一步排着，开工时会带上',
+  notStarted: '这一步还没开工，开工时会带上',
+  review: '这一步在审阅，审完后开一轮答复',
+  kickoff: '开工会这一轮结束后再交给它',
+  starting: '它这一轮刚开始，准备好就交给它',
+  busy: '这一步有别的 Run 在跑，跑完再交给它',
+} as const;
+/** 还会自己开工的步骤：@ 排着，开工时带上。 */
+const WILL_START: ReadonlySet<string> = new Set(['draft', 'queued', 'waiting_dependency', 'blocked']);
+const STARTED = { resumed: '新开了一轮答复（续用它原来的会话）', handoff: '新开一轮，带上之前的交接', fresh: '新开一轮（原来的会话续不上）' } as const;
+const NO_REPLY = '答复轮结束时没有回复，PalDock 不会自动重发';
+const REPLY_FAILED = '答复轮没正常结束，没拿到答复，PalDock 不会自动重发';
+const NOT_STARTED_RUN = '这一轮没开起来，没能确认交到没有，PalDock 不会自动重发';
 const RESTART_UNKNOWN = 'PalDock 重启时这条还在发送中，没能确认送到没有，PalDock 不会自动重发';
 
 /**
  * 群里 @ 成员（AU-09）：你的原话记进任务群（发起对话里那一条，记上任务），投递记录先落盘再发；
  * 被 @ 的成员这一步正在跑就插话（Codex 同一轮 turn/steer，Claude 追加），协调助手收一条进度唤醒（不进主对话）。
- * 这一步没有在跑的 Run 时先排着（答复轮、开工时带上随 AU-10 做）。送达未知不自动重发，由你点「再发一次」或「不发了」。
+ * 这一步没有在跑的 Run 时（3b）：排着要开工、还没开工的，开工时带在这一轮的开头；在审阅的等审完；
+ * 其余开一轮只读的答复轮（续用它原来的会话，续不上就新开带上交接），最后的回复署名记进任务群，不唤醒协调助手、不推外部渠道。
+ * 送达未知不自动重发，由你点「再发一次」或「不发了」。
  */
 export class MentionService {
+  /** 开工时带上 @ 的 Run 怎么开的：续用原来的会话、新开带上交接（角色会话池）、新开（说明行用；只在内存里，重启后由 recoverSending 收尾）。 */
+  private readonly started = new Map<string, 'resumed' | 'handoff' | 'fresh'>();
+  /** 答复轮的计时（按 Run）：到时停掉，不让它一直占着这一步。 */
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** 到时被停掉的答复轮（结束时说明行写超时）。 */
+  private readonly expired = new Set<string>();
+
   constructor(private readonly deps: MentionDeps) {}
 
   private get store() {
@@ -71,7 +106,7 @@ export class MentionService {
     const { record, events } = store.transaction(() => {
       const message = store.messages.append(session.sessionId, 'user', `@${name} ${input.text}`, null, null, null, null, task.id);
       const added = store.mentions.add({ id, taskId: task.id, subtaskId: subtask.id, memberId: member.id, body: input.text, messageId: message.record.id, quotedMessageId: quoted?.id ?? null })!;
-      const summary = `${PROGRESS_WAKE_MARK}任务 #${taskRef(task.id)}「${task.title}」：用户在任务群里 @了${name}：「${input.text.slice(0, 300)}」。PalDock 直接交给它，由它自己在群里答复；你只用来更新进度，不要转述。`;
+      const summary = `${PROGRESS_WAKE_MARK}任务 #${taskRef(task.id)}「${task.title}」：用户在任务群里 @了${name}：「${input.text.slice(0, 300)}」。PalDock 直接交给它，由它自己答复（在任务群或它那一轮的执行记录里）；你只用来更新进度，不要转述。`;
       const wake = store.coordinator.addWake({ sessionId: session.sessionId, trigger: 'task_event', dedupeKey: `mention:${id}`, summary });
       return { record: added.record, events: [...message.events, ...added.events, ...(wake?.events ?? [])] };
     });
@@ -117,7 +152,8 @@ export class MentionService {
     for (const event of events) {
       try {
         if (event.type === 'task.stop_requested') this.undeliverStopped(event.aggregateId);
-        else if (event.type === 'run.status_changed' && event.payload.to === 'running') this.deliverQueuedOfRun(event.aggregateId);
+        else if (event.type === 'run.status_changed' && event.payload.to === 'running') this.onRunning(event.aggregateId);
+        else if (event.type === 'run.status_changed' && runMachine.isTerminal(event.payload.to)) this.onRunEnded(event.aggregateId);
       } catch (error) {
         this.deps.log(`mention event ${event.type} failed: ${errorText(error)}`);
       }
@@ -129,24 +165,75 @@ export class MentionService {
     const mention = this.store.mentions.get(id);
     if (mention?.status !== 'queued') return;
     if (this.store.tasks.getTask(mention.taskId)?.stopRequestedAt) return void this.settle(id, { status: 'undelivered', reason: STOPPED });
-    const live = this.deps.supervisor.liveRunOf(mention.subtaskId);
-    if (!live?.ready || live.memberId !== mention.memberId) return;
+    const subtask = this.store.tasks.getSubtask(mention.subtaskId);
+    if (!subtask || subtask.status === 'cancelled') return void this.settle(id, { status: 'undelivered', reason: '这一步已取消' });
+    const { supervisor } = this.deps;
+    const live = supervisor.liveRunOf(subtask.id);
+    if (!live) {
+      const queued = supervisor.queuedPurpose(subtask.id);
+      if (queued) return this.wait(mention, queued === 'review' ? WAIT.review : queued === 'kickoff' ? WAIT.kickoff : WAIT.queued);
+      if (WILL_START.has(subtask.status)) return this.wait(mention, WAIT.notStarted);
+      return this.startReply(mention, subtask);
+    }
+    // 它自己这一步的 Run（干活或答复轮）开好了就插话；别的 Run 在跑时等它跑完
+    const own = live.memberId === mention.memberId && (live.purpose === 'work' || live.purpose === 'reply');
+    if (!own) return this.wait(mention, live.purpose === 'review' ? WAIT.review : live.purpose === 'kickoff' ? WAIT.kickoff : WAIT.busy);
+    if (!live.ready) return this.wait(mention, WAIT.starting);
     const sending = this.store.mentions.markSending(id, live.runId, live.runtime === 'codex' ? 'steer' : 'append');
     if (!sending) return;
     this.deps.publish(sending.events);
     let ack: SteerAck;
     try {
-      ack = await this.deps.supervisor.steer(mention.subtaskId, live.runId, id, this.steerText(mention));
+      ack = await supervisor.steer(mention.subtaskId, live.runId, id, this.steerText(mention, live.purpose));
     } catch (error) {
       this.deps.log(`mention ${id} steer failed: ${errorText(error)}`);
       ack = 'unknown';
     }
     const next = AFTER_ACK[ack];
-    if (next === 'requeue') return void this.settle(id, { status: 'queued', targetRunId: null, via: null });
+    if (next === 'requeue') return void this.settle(id, { status: 'queued', targetRunId: null, via: null, reason: null });
     // 已经由执行器的回报记成已送达（带说明行）的不往回改；Claude 刚写进 stdin 记「已交给执行器」
     const current = this.store.mentions.get(id)!;
     if (current.status !== 'sending') return;
-    this.settle(id, ack === 'handed' ? { status: 'delivered', stage: 'handed' } : next);
+    this.settle(id, ack === 'handed' ? { status: 'delivered', stage: 'handed', reason: null } : next);
+  }
+
+  /**
+   * Run 建好、起执行器之前（RunSupervisor.startNotes）：这一步排着的、给这个成员的 @ 带在这一轮的开头，记成发送中、指向这次 Run。
+   * 只给干活和答复轮；审阅、开工会不带。
+   */
+  startNotes(run: RunRecord): string | undefined {
+    if (run.purpose !== 'work' && run.purpose !== 'reply') return undefined;
+    const notes: string[] = [];
+    for (const m of this.store.mentions.open()) {
+      if (m.status !== 'queued' || m.subtaskId !== run.subtaskId || (run.memberId !== null && m.memberId !== run.memberId)) continue;
+      const sending = this.store.mentions.markSending(m.id, run.id, 'turn_start');
+      if (!sending) continue;
+      this.deps.publish(sending.events);
+      notes.push(this.mentionBlock(m));
+    }
+    if (notes.length === 0) return undefined;
+    const own = run.nativeThreadId !== null && run.nativeThreadId === this.deps.supervisor.replyThread(run.subtaskId);
+    this.started.set(run.id, own ? 'resumed' : run.roleSessionId !== null ? 'handoff' : 'fresh');
+    const head = run.purpose === 'reply' ? '' : '开工前用户在任务群里 @ 了你：\n\n';
+    return `${head}${notes.join('\n\n')}\n\n${this.tail(run.purpose)}`;
+  }
+
+  /**
+   * 答复轮正常结束（RunSupervisor.onReplyFinished）：最后的回复署名记进任务群（正文按帧上限截，全文在执行记录里），
+   * 这一轮交到的、还没答复的 @ 记「这一轮处理了」并挂上这条消息；回复为空的记送达未知。都已经用 reply_in_group 答过的不再记一条。
+   */
+  onReplyFinished(runId: string, finalMessage: string | null): void {
+    const run = this.store.runs.getRun(runId);
+    const open = this.store.mentions.ofRun(runId).filter((m) => m.status === 'delivered' && m.replyMessageId === null);
+    this.started.delete(runId);
+    if (!run || open.length === 0) return;
+    const text = finalMessage?.trim();
+    if (!text) {
+      for (const m of open) this.settle(m.id, { status: 'unknown', reason: NO_REPLY });
+      return;
+    }
+    const message = this.postReply(open[0]!, run, text);
+    for (const m of open) this.settle(m.id, { stage: 'handled', adoptedRunId: runId, replyMessageId: message });
   }
 
   /**
@@ -171,10 +258,125 @@ export class MentionService {
     }
   }
 
-  private deliverQueuedOfRun(runId: string): void {
+  /**
+   * reply_in_group（评估开关后，监督线程 10:27Z 第 4–6 条）：只在这次 Run 有交到了、还没答的 @ 时能用，
+   * 答复对应最早那一条，记「这一轮处理了」并挂上这条消息；不唤醒协调助手、不推外部渠道。
+   */
+  replyInGroup(runId: string, text: string): { messageId: number; mentionId: string } {
+    const run = this.store.runs.getRun(runId);
+    const target = this.store.mentions
+      .ofRun(runId)
+      .filter((m) => m.status === 'delivered' && m.replyMessageId === null)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+    if (!run || !target) throw new CodedError('bad_request', '这一轮没有等你答复的 @：reply_in_group 只用来答复用户在任务群里 @ 你的话，不用来闲聊或汇报进度');
+    const messageId = this.postReply(target, run, text);
+    this.settle(target.id, { stage: 'handled', adoptedRunId: runId, replyMessageId: messageId });
+    return { messageId, mentionId: target.id };
+  }
+
+  /** Run 开起来了：开工时带上的记已读到（说明行写怎么带上的），排着的插话投出去。 */
+  private onRunning(runId: string): void {
     const run = this.store.runs.getRun(runId);
     if (!run) return;
-    for (const m of this.store.mentions.open()) if (m.status === 'queued' && m.subtaskId === run.subtaskId) void this.deliver(m.id);
+    for (const m of this.store.mentions.ofRun(runId)) {
+      if (m.status !== 'sending' || m.via !== 'turn_start') continue;
+      this.settle(m.id, { status: 'delivered', stage: 'read', adoptedRunId: runId, reason: this.startedReason(run) });
+    }
+    if (run.purpose === 'reply' && !this.timers.has(runId)) this.arm(run);
+    this.deliverQueuedOf(run.subtaskId);
+  }
+
+  /**
+   * Run 结束了：开工时带上、还没开起来的记送达未知；干活那一轮正常做完的记「这一轮处理了」；
+   * 答复轮没正常结束的，交到了还没答的记送达未知（叫停的记未送达）。排着的 @ 等 Run 让出这一步再走（onRunReleased）。
+   */
+  private onRunEnded(runId: string): void {
+    const run = this.store.runs.getRun(runId);
+    if (!run) return;
+    const stopped = !!this.store.tasks.getTask(this.store.tasks.getSubtask(run.subtaskId)?.taskId ?? '')?.stopRequestedAt;
+    const timedOut = this.expired.delete(runId);
+    clearTimeout(this.timers.get(runId));
+    this.timers.delete(runId);
+    for (const m of this.store.mentions.ofRun(runId)) {
+      if (m.via === 'turn_start' && m.status === 'sending') this.settle(m.id, stopped ? { status: 'undelivered', reason: STOPPED } : { status: 'unknown', reason: NOT_STARTED_RUN });
+      else if (m.status !== 'delivered' || m.replyMessageId !== null) continue;
+      else if (run.purpose === 'reply' && run.status !== 'succeeded') this.settle(m.id, stopped ? { status: 'undelivered', reason: STOPPED } : { status: 'unknown', reason: timedOut ? this.timeoutReason() : REPLY_FAILED });
+      else if (run.purpose === 'work' && run.status === 'succeeded' && m.via === 'turn_start') this.settle(m.id, { stage: 'handled' });
+    }
+    if (run.purpose !== 'reply' || run.status !== 'succeeded') this.started.delete(runId);
+  }
+
+  /** 答复轮开起来后计时：到时还在跑就停掉（只停这一轮，不动节点）。 */
+  private arm(run: RunRecord): void {
+    const timer = setTimeout(() => {
+      this.timers.delete(run.id);
+      if (this.deps.supervisor.liveRunOf(run.subtaskId)?.runId !== run.id) return;
+      this.expired.add(run.id);
+      this.deps.supervisor.cancel(run.subtaskId);
+    }, this.deps.replyTimeoutMs ?? REPLY_TIMEOUT_MS);
+    timer.unref?.();
+    this.timers.set(run.id, timer);
+  }
+
+  private timeoutReason(): string {
+    const minutes = Math.max(1, Math.round((this.deps.replyTimeoutMs ?? REPLY_TIMEOUT_MS) / 60_000));
+    return `答复轮 ${minutes} 分钟没答完，已停掉，PalDock 不会自动重发`;
+  }
+
+  /** 这一步的 Run 让出来了（RunSupervisor.onRunReleased）：排着的 @ 再走一次，该开答复轮的开。 */
+  onRunReleased(subtaskId: string): void {
+    try {
+      this.deliverQueuedOf(subtaskId);
+    } catch (error) {
+      this.deps.log(`mention redeliver ${subtaskId} failed: ${errorText(error)}`);
+    }
+  }
+
+  private deliverQueuedOf(subtaskId: string): void {
+    for (const m of this.store.mentions.open()) if (m.status === 'queued' && m.subtaskId === subtaskId) void this.deliver(m.id);
+  }
+
+  /** 接着排，说明行写为什么（原因没变不再写一次）。 */
+  private wait(mention: MentionRecord, reason: string): void {
+    if (mention.reason !== reason) this.settle(mention.id, { reason });
+  }
+
+  /**
+   * 开一轮答复（3b）：续用这一步最近一次干活的会话（执行器没换时），续不上就按角色会话池新开、带上之前的交接；
+   * 只读，不改节点状态、不占尝试次数。排着的 @ 在这一轮开头一起带上（startNotes）。
+   */
+  private startReply(mention: MentionRecord, subtask: SubtaskRecord): void {
+    const { store, supervisor } = this.deps;
+    const session = store.tasks.getSessionOfSubtask(subtask.id);
+    const role = AgentRole.safeParse(subtask.role);
+    if (!session || !role.success) return void this.settle(mention.id, { status: 'undelivered', reason: '找不到这一步的会话，开不了答复轮' });
+    const threadId = supervisor.replyThread(subtask.id);
+    supervisor.enqueue(subtask.id, {
+      prompt: REPLY_PROMPT,
+      review: { sessionId: session.id, role: role.data },
+      reply: true,
+      ...(threadId ? { threadId } : {}),
+      memberId: mention.memberId,
+      wake: '答复轮：用户在任务群里 @ 了它，这一步没有在跑',
+    });
+    // 并发满了排在后面：写明排着
+    if (store.mentions.get(mention.id)?.status === 'queued' && supervisor.queuedPurpose(subtask.id)) this.wait(mention, WAIT.queued);
+  }
+
+  private startedReason(run: RunRecord): string {
+    if (run.purpose !== 'reply') return '开工时带上了';
+    return STARTED[this.started.get(run.id) ?? 'resumed'];
+  }
+
+  /** 答复轮的回复记进任务群：署名这个成员（speaker member:成员编号），挂在任务上，不唤醒协调助手、不推外部渠道。 */
+  private postReply(mention: MentionRecord, run: RunRecord, text: string): number {
+    const { store } = this;
+    const task = store.tasks.getTask(mention.taskId)!;
+    const session = originSession(store, task.id) ?? landingSession(store, task.workspaceId, this.deps.publish);
+    const body = capText(text, FRAME_CAPS.message, '在执行记录里');
+    const message = store.messages.append(session.sessionId, 'assistant', body, run.id, null, null, memberSpeaker(mention.memberId), task.id);
+    this.deps.publish(message.events);
+    return message.record.id;
   }
 
   private undeliverStopped(taskId: string): void {
@@ -187,11 +389,26 @@ export class MentionService {
     return updated.record;
   }
 
-  /** 插进执行器的那句话：你的原话，引用的消息附在后面。 */
-  private steerText(mention: MentionRecord): string {
+  /** 插进执行器的那句话：你的原话（引用的消息附在后面），再加怎么答复。 */
+  private steerText(mention: MentionRecord, purpose: RunRecord['purpose']): string {
+    return `${this.mentionBlock(mention)}\n\n${this.tail(purpose)}`;
+  }
+
+  private mentionBlock(mention: MentionRecord): string {
     const quoted = mention.quotedMessageId == null ? null : this.store.messages.get(mention.quotedMessageId);
     const quote = quoted ? `\n\n用户引用了这条消息：\n${textHead(quoted.body, Number.MAX_SAFE_INTEGER, 6000).text}` : '';
-    return `用户在任务群里 @你 说：\n${mention.body}${quote}\n\n请在群里直接答复用户；如果这改变了你这一步的要求，按新的要求做。`;
+    return `用户在任务群里 @你 说：\n${mention.body}${quote}`;
+  }
+
+  /**
+   * 怎么答复（监督线程 10:16Z 第 2 条、10:27Z 第 7 条）：答复轮的最后回复就是群里的答复；干活那一轮里，
+   * 评估开关开着用 reply_in_group 答，关着在这一轮的回复里答（会出现在执行记录里）。都不自己改这一步的要求。
+   */
+  private tail(purpose: RunRecord['purpose']): string {
+    const keep = '不要因为这句话自己改这一步的要求：要改的话说清楚你理解的改动，由协调助手安排。';
+    if (purpose === 'reply') return `你这一轮最后的回复会署你的名记进任务群，直接写给用户。${keep}`;
+    if (coordinatorEvalOn()) return `用 reply_in_group 在任务群里答复用户（一条 @ 答一次），答完接着做你这一步。${keep}`;
+    return `在这一轮的回复里答复用户（会出现在执行记录里），答完接着做你这一步。${keep}`;
   }
 
   /** 成员现在负责的步骤：有正在跑的 Run 的那一步，否则还没做完的第一步，都没有就最后一步。 */
@@ -211,3 +428,13 @@ export class MentionService {
     return memberName(member, sameRole, (role) => roleName(this.store, role));
   }
 }
+
+/** 任务群里成员发言的 speaker（答复轮的回复、reply_in_group）。 */
+export const memberSpeaker = (memberId: string): string => `member:${memberId}`;
+
+/** 答复轮的开头：只读、不改文件，最后的回复就是给用户的答复。用户的原话由 startNotes 接在后面。 */
+const REPLY_PROMPT = [
+  '这是答复轮：用户在任务群里 @ 了你，你这一步现在没有在跑，PalDock 开这一轮让你答复。',
+  '这一轮只读：可以看文件、跑只读的命令，不能改文件，也不要开始干活或返工。',
+  '答复要直接、具体；不知道的说不知道，需要先查的说清楚查了什么。',
+].join('\n');

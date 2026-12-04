@@ -25,6 +25,7 @@ import type { StopService } from './stop-service.js';
 import type { KickoffService } from './kickoff.js';
 import type { HostedProcessService } from './hosted-processes.js';
 import type { OutputService } from './output-service.js';
+import type { MentionService } from './mentions.js';
 import type { UserActionService } from './user-actions.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
@@ -61,6 +62,8 @@ export interface McpGatewayDeps {
   outputs?: () => OutputService | undefined;
   /** 「需要你做」卡片（E1）：request_user_action。 */
   userActions?: () => UserActionService | undefined;
+  /** 群里 @ 成员的答复（AU-09 3b）：reply_in_group。 */
+  mentions?: () => MentionService | undefined;
   now?: () => number;
 }
 
@@ -72,6 +75,8 @@ const hash = (token: string) => createHash('sha256').update(token).digest('hex')
 
 /** 开工会那一轮能用的工具：读任务、看项目里的任务、交问题。 */
 const KICKOFF_ROUND_TOOLS: ReadonlySet<string> = new Set(['get_task', 'get_status', 'kickoff_questions']);
+/** 答复轮能用的工具（AU-09 3b）：读任务、看项目里的任务、在任务群里答复。 */
+const REPLY_ROUND_TOOLS: ReadonlySet<string> = new Set(['get_task', 'get_status', 'reply_in_group']);
 
 /**
  * MCP 桥的服务端：给每次 Run 签发一次性令牌，按令牌对应的角色列出、校验、执行工具，每次调用都写审计。
@@ -199,9 +204,12 @@ export class McpGateway {
 
   private run<N extends McpToolName>(caller: McpCaller, tool: N, args: McpToolArgs<N>): unknown {
     // 开工会那一轮只读、只交问题（AU-13）：交接、请示、审阅结论这些都不收
-    if (this.deps.store.runs.getRun(caller.runId)?.purpose === 'kickoff' && !KICKOFF_ROUND_TOOLS.has(tool)) {
+    const purpose = this.deps.store.runs.getRun(caller.runId)?.purpose;
+    if (purpose === 'kickoff' && !KICKOFF_ROUND_TOOLS.has(tool)) {
       throw new CodedError('bad_request', '这是开工会那一轮：只看计划、用 kickoff_questions 交问题，不要开始干活');
     }
+    // 答复轮只答复（AU-09 3b）：交接、请示、审阅结论这些都不收
+    if (purpose === 'reply' && !REPLY_ROUND_TOOLS.has(tool)) throw new CodedError('bad_request', '这是答复轮：只答复用户，不交接、不请示、不开始干活');
     // 个人空间只用来说话、查东西（AU-16）：只有项目里才能做的事当场拒绝，指个去处
     if (PERSONAL_BLOCKED_TOOLS.has(tool) && this.inPersonalSpace(caller)) throw personalRefusal(this.deps.store);
     switch (tool) {
@@ -209,6 +217,8 @@ export class McpGateway {
         return this.kickoffService().submitQuestions(caller.runId, (args as McpToolArgs<'kickoff_questions'>).questions);
       case 'answer_kickoff':
         return this.kickoffService().answer(caller.runId, args as McpToolArgs<'answer_kickoff'>);
+      case 'reply_in_group':
+        return this.mentions().replyInGroup(caller.runId, (args as McpToolArgs<'reply_in_group'>).text);
       case 'save_output':
         return this.outputs().save(caller.runId, args as McpToolArgs<'save_output'>);
       case 'request_user_action':
@@ -483,6 +493,12 @@ export class McpGateway {
   private userActions(): UserActionService {
     const service = this.deps.userActions?.();
     if (!service) throw new CodedError('unavailable', '「需要你做」卡片功能未启用');
+    return service;
+  }
+
+  private mentions(): MentionService {
+    const service = this.deps.mentions?.();
+    if (!service) throw new CodedError('unavailable', '任务群答复功能未启用');
     return service;
   }
 

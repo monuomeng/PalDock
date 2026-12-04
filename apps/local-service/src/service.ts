@@ -242,6 +242,7 @@ export class LocalService {
         hosted: () => service.hosted,
         outputs: () => service.outputs,
         userActions: () => service.userActions,
+        mentions: () => service.mentions,
       });
       service.supervisor = new RunSupervisor({
         store,
@@ -265,6 +266,9 @@ export class LocalService {
         gitOps: () => gitOps,
         coordinatorApprovals: true,
         onSteerStatus: (runId, mentionId, status) => service.mentions.onSteerStatus(runId, mentionId, status),
+        startNotes: (run) => service.mentions?.startNotes(run),
+        onReplyFinished: (runId, finalMessage) => service.mentions?.onReplyFinished(runId, finalMessage),
+        onRunReleased: (subtaskId) => service.mentions?.onRunReleased(subtaskId),
         ...(options.limits ? { limits: options.limits } : {}),
       });
       service.scheduler = new TaskGraphScheduler({ store, supervisor: service.supervisor, publish, log, kickoff: () => service.kickoff });

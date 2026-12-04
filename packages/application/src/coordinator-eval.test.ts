@@ -28,6 +28,14 @@ describe('评估开关（research-task-analysis.md 2.5）', () => {
     expect(mcpToolsFor('coordinator').map((t) => t.name)).not.toContain('save_output');
   });
 
+  it('关着：六个角色的工具表和 92c7aef 逐字节相同（reply_in_group 不列出）；开着专业助手多一个 reply_in_group', () => {
+    const roles = ['coordinator', 'developer', 'tester', 'reviewer', 'docs', 'researcher'] as const;
+    const table = (on: boolean) => JSON.stringify(roles.map((r) => [r, mcpToolsFor(r, on)]));
+    expect(sha(table(false))).toBe('db6d5c7b92b4cccaca23780c1579bdf8daadb461d3f50c1de215ac22acea037f');
+    expect(mcpToolsFor('developer', true).map((t) => t.name)).toContain('reply_in_group');
+    expect(mcpToolsFor('coordinator', true).map((t) => t.name)).not.toContain('reply_in_group');
+  });
+
   it('开着：协调助手按「改不改文件」分、提到 save_output，规则末尾加一条 request_user_action，其余各条不变；单人助手的说明不变；工具列出 save_output 和 request_user_action', () => {
     const off = texts();
     setCoordinatorEval(true);

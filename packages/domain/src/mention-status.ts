@@ -7,17 +7,23 @@ import type { MentionRecord } from '@paldock/contracts';
 export function mentionText(m: Pick<MentionRecord, 'status' | 'stage' | 'via' | 'reason'>): string {
   switch (m.status) {
     case 'queued':
-      return '已排队：它这一步现在没有在跑，开工时会带上';
+      // 3b：排着的原因（这一步排着 / 还没开工 / 在审阅 / 刚开始）
+      return `已排队：${m.reason ?? '它这一步现在没有在跑，开工时会带上'}`;
     case 'sending':
-      return '发送中';
+      return m.via === 'turn_start' ? '发送中：开工时带上' : '发送中';
     case 'delivered':
-      if (m.stage === 'handled') return '已送达 · 在这一轮处理了';
-      if (m.stage === 'read') return '已送达 · 已读到';
-      // Codex 同一轮采纳，交出去就是这一轮会看到；Claude 只是写进去了，还没回显（监督线程 2026-12-04 定的说法）
-      return m.via === 'steer' ? '已送达 · 这一轮会看到' : '已送达 · 已交给执行器（还没读到）';
+      // 开工时带上、开答复轮的，后面写怎么带上的
+      return m.reason ? `${delivered(m)} · ${m.reason}` : delivered(m);
     case 'unknown':
       return `送达未知：${m.reason ?? '发出后没拿到回执'}`;
     case 'undelivered':
       return `未送达：${m.reason ?? '没有投出去'}`;
   }
+}
+
+function delivered(m: Pick<MentionRecord, 'stage' | 'via'>): string {
+  if (m.stage === 'handled') return '已送达 · 在这一轮处理了';
+  if (m.stage === 'read') return '已送达 · 已读到';
+  // Codex 同一轮采纳，交出去就是这一轮会看到；Claude 只是写进去了，还没回显（监督线程 2026-12-04 定的说法）
+  return m.via === 'steer' ? '已送达 · 这一轮会看到' : '已送达 · 已交给执行器（还没读到）';
 }

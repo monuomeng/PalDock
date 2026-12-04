@@ -191,6 +191,25 @@ export interface SupervisorDeps {
   processes?: ProcessOps;
   /** 执行器回报插话走到哪一步（AU-09）：交给投递服务记到 mentions 上。 */
   onSteerStatus?: (runId: string, mentionId: string, status: 'read' | 'handled' | 'unknown') => void;
+  /**
+   * 开工时要带上的话（AU-09 3b：排着的 @ 在这一轮的开头交给它）：Run 建好、起执行器之前问一次，返回的文字接在这一轮的说明后面。
+   * 投递服务在这里把那几条记成「发送中」并指向这次 Run。
+   */
+  startNotes?: (run: RunRecord) => string | undefined;
+  /** 答复轮正常结束：最后的回复交给投递服务，记进任务群（AU-09 3b）。 */
+  onReplyFinished?: (runId: string, finalMessage: string | null) => void;
+  /** 这一步的 Run 让出来了（收尾做完、不在跑了）：投递服务把这一步排着的 @ 再走一次。 */
+  onRunReleased?: (subtaskId: string) => void;
+}
+
+/** 这一步正在跑的 Run（AU-09 投递时选插话方式）。 */
+export interface LiveRunInfo {
+  runId: string;
+  memberId: string | null;
+  runtime: string;
+  purpose: RunRecord['purpose'];
+  /** 执行器开好了、没在停。 */
+  ready: boolean;
 }
 
 /** 一次 Run 的提示词与原生会话：续做或退回重做时沿用 thread，重新开始时不带。 */
@@ -210,6 +229,11 @@ export interface RunPlan {
    * 不改节点状态、不记派工、不占尝试次数，工作目录是节点已有的工作目录（还没有就用项目目录，不提前建 worktree）。
    */
   kickoff?: true;
+  /**
+   * 答复轮（AU-09 3b，和 review 一起给，role 是成员的角色）：成员这一步没有在跑、也不会自己开工时，续用它的角色会话起一轮只读的答复。
+   * 只读由宿主定（命令按只读角色的规则，改文件一律拒绝），不改节点状态、不记派工、不占尝试次数；工作目录同开工会。
+   */
+  reply?: true;
   /** 谁派的（P4-19 派工记录）；缺省按场景推断：审阅和计划节点的返工是闸门，计划节点是协调助手，其余是你。 */
   origin?: DispatchOrigin;
   /** 协调助手的进度唤醒（P4-19）：这一轮的回复不写进主对话，要告诉你时它调 notify_user。 */
@@ -237,6 +261,8 @@ interface LiveRun {
   mode: 'work' | 'review' | 'conversation';
   /** 开工会那一轮（mode 是 review，见 RunPlan.kickoff）。 */
   kickoff: boolean;
+  /** 答复轮（mode 是 review，见 RunPlan.reply）。 */
+  reply: boolean;
   /** 这次 Run 有过流式输出（没有时把最终回复记成一条消息）。 */
   spoke: boolean;
   /** 最近一条宿主事件（AU-15 回执卡片写「最近在：…」用，只在内存里）。 */
@@ -437,18 +463,25 @@ export class RunSupervisor {
     const subtask = this.deps.store.tasks.getSubtask(subtaskId);
     if (!subtask) return this.deps.log(`subtask ${subtaskId} 不存在`);
     if (this.stopRequested(subtask.taskId)) return this.refuseStopped(subtaskId);
-    if (this.live.has(subtaskId) || this.queue.some((q) => q.subtaskId === subtaskId)) return;
-    // 开工会那一轮不是派工（派工记录只给干活和审阅）
-    const dispatch = plan.kickoff ? undefined : this.recordDispatch(subtask, plan);
+    // 答复轮给正式的 Run 让路（AU-09 3b）：排着还没起的答复轮换掉（排着的 @ 由正式的 Run 开工时带上），
+    // 正在跑的答复轮跑完再起正式的；其余情况同一子任务已在执行或排队的再次入队忽略
+    const queued = this.queue.findIndex((q) => q.subtaskId === subtaskId);
+    if (queued >= 0 && (plan.reply || !this.queue[queued]!.plan.reply)) return;
+    if (queued >= 0) this.queue.splice(queued, 1);
+    const live = this.live.get(subtaskId);
+    if (live && (plan.reply || !live.reply)) return;
+    // 开工会、答复轮不是派工（派工记录只给干活和审阅）
+    const dispatch = plan.kickoff || plan.reply ? undefined : this.recordDispatch(subtask, plan);
     // Run 建出来就挂派工的成员（AU-04）
     const dispatched = dispatch ? { ...plan, dispatchId: dispatch.id, ...(dispatch.memberId ? { memberId: dispatch.memberId } : {}) } : plan;
-    if (this.hasRoom(subtask.taskId, subtaskId, dispatched)) this.background(this.launch(subtaskId, dispatched));
+    if (!live && this.hasRoom(subtask.taskId, subtaskId, dispatched)) this.background(this.launch(subtaskId, dispatched));
     else this.queue.push({ subtaskId, taskId: subtask.taskId, plan: dispatched });
   }
 
   /** 全局、所在任务的并发，以及（用角色会话的 Run）这个角色的会话池都还有名额。 */
   private hasRoom(taskId: string, subtaskId: string, plan: RunPlan): boolean {
-    if (this.live.size >= this.limits.maxConcurrentRuns) return false;
+    // 同一子任务同时只有一次 Run（排在答复轮后面的正式 Run 等它跑完）
+    if (this.live.size >= this.limits.maxConcurrentRuns || this.live.has(subtaskId)) return false;
     let ofTask = 0;
     for (const live of this.live.values()) if (live.subtask.taskId === taskId) ofTask++;
     if (ofTask >= this.limits.maxRunsPerTask) return false;
@@ -469,8 +502,8 @@ export class RunSupervisor {
     const { store } = this.deps;
     const subtask = store.tasks.getSubtask(subtaskId);
     const task = subtask && store.tasks.getTask(subtask.taskId);
-    // 开工会那一轮只读，不占项目目录
-    if (!subtask || !task || plan.kickoff) return undefined;
+    // 开工会、答复轮只读，不占项目目录
+    if (!subtask || !task || plan.kickoff || plan.reply) return undefined;
     return this.occupiesProject(task, subtask, plan.review?.role ?? subtask.role, this.modeOf(task, plan)) ? task.workspaceId : undefined;
   }
 
@@ -484,9 +517,23 @@ export class RunSupervisor {
     return worksInProject(this.deps.store, task, role) || this.policyOf(task, subtask, role, mode).isolation === 'direct';
   }
 
-  /** 计划节点上指定的执行器：干活和开工会那一轮按它（开工会用的就是之后干活的那个会话），审阅不按。 */
+  /** 计划节点上指定的执行器：干活、开工会、答复轮按它（用的都是干活的那个会话），审阅不按。 */
   private nodeExecutor(subtask: SubtaskRecord, plan: RunPlan): Executor | null | undefined {
-    return plan.review && !plan.kickoff ? null : nodeOf(this.deps.store, subtask)?.executor;
+    return plan.review && !plan.kickoff && !plan.reply ? null : nodeOf(this.deps.store, subtask)?.executor;
+  }
+
+  /**
+   * 答复轮能续用的原生会话（AU-09 3b）：这一步最近一次工作 Run 的会话，并且答复轮会用的执行器和它是同一个；
+   * 续不上（没有、执行器换了）返回 undefined，答复轮按角色会话池新开，带上之前的交接。
+   */
+  replyThread(subtaskId: string): string | undefined {
+    const { store } = this.deps;
+    const subtask = store.tasks.getSubtask(subtaskId);
+    const task = subtask && store.tasks.getTask(subtask.taskId);
+    const work = subtask && store.runs.latestRun(subtask.id);
+    if (!subtask || !task || !work?.nativeThreadId) return undefined;
+    const plan: RunPlan = { prompt: '', review: { sessionId: '', role: subtask.role as AgentRole }, reply: true };
+    return this.executorOf(subtask.role, task, 'review', this.nodeExecutor(subtask, plan)).name === work.runtime ? work.nativeThreadId : undefined;
   }
 
   private modeOf(task: TaskRecord, plan: RunPlan): LiveRun['mode'] {
@@ -511,8 +558,8 @@ export class RunSupervisor {
     const { store } = this.deps;
     const subtask = store.tasks.getSubtask(subtaskId);
     const task = subtask && store.tasks.getTask(subtask.taskId);
-    // 审阅（含单人模式改完后的审阅）都用审阅助手的角色会话；工作 Run 只有计划节点用
-    if (!subtask || !task || (!plan.review && (task.kind === 'conversation' || !subtask.planId))) return undefined;
+    // 审阅（含单人模式改完后的审阅）都用审阅助手的角色会话；工作 Run 和答复轮（续用干活的会话）只有计划节点用
+    if (!subtask || !task || ((!plan.review || plan.reply) && (task.kind === 'conversation' || !subtask.planId))) return undefined;
     const role = plan.review?.role ?? subtask.role;
     const executor = this.executorOf(role, task, this.modeOf(task, plan), this.nodeExecutor(subtask, plan));
     const parsed = AgentRole.safeParse(role);
@@ -597,9 +644,15 @@ export class RunSupervisor {
   }
 
   /** 这一步正在跑的 Run：哪个成员的、哪个执行器、执行器开好了没有（AU-09 投递时选插话方式）。 */
-  liveRunOf(subtaskId: string): { runId: string; memberId: string | null; runtime: string; ready: boolean } | undefined {
+  liveRunOf(subtaskId: string): LiveRunInfo | undefined {
     const live = this.live.get(subtaskId);
-    return live && { runId: live.run.id, memberId: live.run.memberId, runtime: live.run.runtime, ready: live.handle !== undefined && !live.cancelRequested };
+    return live && { runId: live.run.id, memberId: live.run.memberId, runtime: live.run.runtime, purpose: live.run.purpose, ready: live.handle !== undefined && !live.cancelRequested };
+  }
+
+  /** 这一步排在并发上限后面的那次 Run 是干什么的（AU-09 投递时写「排着」还是「在审阅」）；没排着为 undefined。 */
+  queuedPurpose(subtaskId: string): RunRecord['purpose'] | undefined {
+    const plan = this.queue.find((q) => q.subtaskId === subtaskId)?.plan;
+    return plan && (plan.kickoff ? 'kickoff' : plan.reply ? 'reply' : plan.review ? 'review' : 'work');
   }
 
   /** 往这一步正在跑的 Run 里插一句（AU-09）；Run 已经不是 runId 了、还没拿到句柄、执行器不支持时什么都不发。 */
@@ -850,7 +903,7 @@ export class RunSupervisor {
         model: executor.model,
         ...(plan.threadId ? { nativeThreadId: plan.threadId } : {}),
         ...(plan.resumesRunId ? { resumesRunId: plan.resumesRunId } : {}),
-        ...(plan.review ? { purpose: plan.kickoff ? ('kickoff' as const) : ('review' as const) } : {}),
+        ...(plan.review ? { purpose: plan.kickoff ? ('kickoff' as const) : plan.reply ? ('reply' as const) : ('review' as const) } : {}),
         ...(plan.memberId ? { memberId: plan.memberId } : {}),
       });
       if (plan.dispatchId) store.dispatches.attachRun(plan.dispatchId, run.record.id);
@@ -866,6 +919,9 @@ export class RunSupervisor {
       return tracked;
     });
 
+    // 排着的 @ 在这一轮的开头交给它（AU-09 3b）
+    const notes = this.deps.startNotes?.(live.run);
+    if (notes) plan = { ...plan, prompt: `${plan.prompt}\n\n${notes}` };
     try {
       const runtime = await this.readyRuntime(executor);
       live.worktree = await this.ensureWorktree(live);
@@ -1047,8 +1103,9 @@ export class RunSupervisor {
       subtask,
       task,
       role,
-      mode: run.purpose === 'review' || run.purpose === 'kickoff' ? 'review' : task.kind === 'conversation' ? 'conversation' : 'work',
+      mode: run.purpose === 'review' || run.purpose === 'kickoff' || run.purpose === 'reply' ? 'review' : task.kind === 'conversation' ? 'conversation' : 'work',
       kickoff: run.purpose === 'kickoff',
+      reply: run.purpose === 'reply',
       spoke: false,
       worktree: subtask.worktreePath ?? undefined,
       handle: undefined,
@@ -1066,9 +1123,10 @@ export class RunSupervisor {
       approvalGroup: undefined,
       writeRequests: new Map(),
     };
-    // 开工会那一轮：只读由宿主定（执行器按只读起），不按角色的隔离方式，也不占项目目录
-    live.policy = live.kickoff ? { ...this.policyOf(task, subtask, role, live.mode), isolation: 'readonly' } : this.policyOf(task, subtask, role, live.mode);
-    live.inProject = !live.kickoff && this.occupiesProject(task, subtask, role, live.mode);
+    // 开工会、答复轮：只读由宿主定（执行器按只读起），不按角色的隔离方式，也不占项目目录
+    const side = live.kickoff || live.reply;
+    live.policy = side ? { ...this.policyOf(task, subtask, role, live.mode), isolation: 'readonly' } : this.policyOf(task, subtask, role, live.mode);
+    live.inProject = !side && this.occupiesProject(task, subtask, role, live.mode);
     this.live.set(subtask.id, live);
     return live;
   }
@@ -1080,7 +1138,7 @@ export class RunSupervisor {
   private async ensureWorktree(live: LiveRun): Promise<string> {
     const workspace = this.deps.store.tasks.getWorkspace(live.task.workspaceId)!;
     // 开工会那一轮只读：用节点已有的工作目录；还没有就看项目目录，不提前建 worktree（有上游的节点要等上游合进来才从集成分支建）
-    if (live.kickoff) return live.subtask.worktreePath ?? workspace.rootPath;
+    if (live.kickoff || live.reply) return live.subtask.worktreePath ?? workspace.rootPath;
     // 个人空间（AU-16）：不是 git 仓库，工作目录就是它的文件夹，不建 worktree、不拍快照
     if (workspace.kind === 'personal') return workspace.rootPath;
     // 在项目目录里干活（当前工作区方式的计划节点与审阅、直接写入者、单人主会话）：工作目录就是项目根目录，不建 worktree，
@@ -1769,6 +1827,7 @@ export class RunSupervisor {
       live.lease = undefined;
     }
     if (this.live.get(live.subtask.id) === live) this.live.delete(live.subtask.id);
+    this.deps.onRunReleased?.(live.subtask.id);
     queueMicrotask(() => this.dequeue());
   }
 
@@ -1909,7 +1968,8 @@ export class RunSupervisor {
     this.flushOutput(live);
     // 审阅 Run 失败或被中断时子任务仍停在 review，由闸门交给人，只有取消任务才连带取消子任务；主会话的 Run 从不改子任务。
     // 开工会那一轮超时被停掉不动节点，只有叫停任务才连带取消
-    const touchSubtask = live.mode === 'work' || (live.mode === 'review' && subtaskStatus === 'cancelled' && (!live.kickoff || this.stopRequested(live.task.id)));
+    // 答复轮同开工会：被停掉不动节点
+    const touchSubtask = live.mode === 'work' || (live.mode === 'review' && subtaskStatus === 'cancelled' && ((!live.kickoff && !live.reply) || this.stopRequested(live.task.id)));
     this.publish(
       store.transaction(() => [
         ...this.closeApprovals(live, true),
@@ -1949,6 +2009,8 @@ export class RunSupervisor {
       if (live.task.kind === 'conversation' && finalMessage && live.run.sessionId) {
         this.publish(store.messages.append(live.run.sessionId, 'assistant', `审阅助手：${finalMessage}`, live.run.id, null, null, 'reviewer').events);
       }
+      // 答复轮：最后的回复交给投递服务记进任务群
+      if (live.reply) this.deps.onReplyFinished?.(live.run.id, finalMessage);
       return this.release(live);
     }
     // 主会话：回复就是消息（流式输出已在上面合并；执行器只给了最终回复时补记一条），唤醒循环按 Run 结束的事件收尾

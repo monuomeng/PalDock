@@ -176,6 +176,8 @@ export class ChannelNotifier {
     if (!conversation || !message || !this.reachable(conversation)) return;
     // 宿主的消息只转发写给你的那些（停止任务的说明等，source 为 paldock）；协调助手和记录不符的原话不转发（宿主那句已经发了）
     if ((message.role === 'system' && message.source !== HOST_SOURCE) || message.source === MISMATCH_SOURCE) return;
+    // 成员在任务群里的答复（AU-09 3b）这一批不往外部渠道推（监督线程 10:27Z 第 3 条）
+    if (message.speaker?.startsWith('member:')) return;
     // 「Qn 测试助手请示…」这类问题消息：问题卡片已经发过去了（onNoticeCreated），不再发一条一样的
     const asked = message.role === 'system' ? /^Q(\d+) /.exec(message.body) : null;
     if (asked && this.deps.store.coordinator.getNotice(Number(asked[1]))?.sessionId === sessionId) return;

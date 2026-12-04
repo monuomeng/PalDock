@@ -5,6 +5,9 @@ import { CheckCommand } from './records.js';
 import { MAX_OUTPUT_BYTES } from './outputs.js';
 import type { AgentRole } from './states.js';
 
+/** reply_in_group 一条答复的字数上限（监督线程 10:27Z 第 5 条：超了拒绝并说上限，不悄悄截）。 */
+export const MAX_GROUP_REPLY = 4000;
+
 const SPECIALISTS: readonly AgentRole[] = ['developer', 'tester', 'reviewer', 'docs', 'researcher'];
 const COORDINATOR: readonly AgentRole[] = ['coordinator'];
 const REVIEWER: readonly AgentRole[] = ['reviewer'];
@@ -359,6 +362,13 @@ export const MCP_TOOLS = {
       '完整的查询或命令放进 content，不要截断（太长 PalDock 会另存成文件，卡上写文件名）。发完这一轮就结束，等他回复；他回了 PalDock 会叫醒你并带上卡片原文。',
     args: UserActionArgs,
   },
+  reply_in_group: {
+    roles: SPECIALISTS,
+    description:
+      '用户在任务群里 @ 了你、要你答复时用：这句答复署你的名记进任务群，对应最早一条还没答的 @（一条 @ 只答一次）。' +
+      '这一轮没有等你答复的 @ 时会被拒绝；不要用它闲聊或汇报进度，交接照常用 submit_result。',
+    args: z.object({ text: z.string().trim().min(1).max(MAX_GROUP_REPLY, `答复最多 ${MAX_GROUP_REPLY} 字，请只写要紧的`).describe('给用户的答复，直接写给他') }).strict(),
+  },
 } as const;
 
 export type McpToolName = keyof typeof MCP_TOOLS;
@@ -370,7 +380,7 @@ export const isMcpTool = (name: string): name is McpToolName => Object.hasOwn(MC
  * 还在评估的协调助手工具（research-task-analysis.md 2.5）：工具说明也算提示词，和协调助手规则的改动跟同一个开关。
  * 开关关着（默认）时不列出，被调用也按没有这个工具拒绝；评估过了再去掉。
  */
-export const EVAL_TOOLS: ReadonlySet<McpToolName> = new Set(['save_output', 'request_user_action']);
+export const EVAL_TOOLS: ReadonlySet<McpToolName> = new Set(['save_output', 'request_user_action', 'reply_in_group']);
 
 /** 开关状态下这个工具存在吗。 */
 export const mcpToolEnabled = (name: McpToolName, evalOn: boolean): boolean => evalOn || !EVAL_TOOLS.has(name);
