@@ -212,6 +212,8 @@ export class CoordinatorService {
     if (open) throw new CodedError('conflict', '这个会话里还有进行中或等你确认的任务，先停止这些任务，或改为归档');
     if (coordinator.runningWake(sessionId) || coordinator.nextPendingWake(sessionId) || this.deps.supervisor.isActive(session.subtaskId)) throw new CodedError('conflict', '协调助手正在处理这个会话，等它处理完再删，或改为归档');
     if (questions.ofSession(sessionId, 20).some((q) => q.status === 'open')) throw new CodedError('conflict', '这个会话里还有问题在等你回答，先回答，或改为归档');
+    // 存文件的审批（save_output）挂在对话这个任务上：删了对话就没处写「已存」了
+    if (this.store.outputs.ofTask(session.taskId).some((o) => o.status === 'asking')) throw new CodedError('conflict', '这个会话里还有存文件的审批在等你，先批准或拒绝，或改为归档');
     // 协调助手各回合的快照里有对话里的原话：随对话一起删（AU-03）
     const deleted = this.store.transaction(() => (this.store.launches.deleteForSubtask(session.subtaskId), coordinator.deleteMainSession(sessionId)));
     this.deps.publish(deleted.events);

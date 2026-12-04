@@ -16,6 +16,8 @@ const SQL = {
   byApproval: `SELECT ${COLS} FROM saved_outputs WHERE approval_id = ?`,
   // 走 saved_outputs_by_task
   ofTask: `SELECT ${COLS} FROM saved_outputs WHERE task_id = ? ORDER BY created_at, rowid`,
+  // 走 saved_outputs_asking（条件逐字一致）
+  asking: `SELECT ${COLS} FROM saved_outputs WHERE status = 'asking' ORDER BY created_at`,
   // 补丁里没给的列保持原值
   update: `
     UPDATE saved_outputs SET status = ?, path = COALESCE(?, path), reason = COALESCE(?, reason), approval_id = COALESCE(?, approval_id),
@@ -57,6 +59,10 @@ export class OutputRepository implements SavedOutputStorePort {
 
   ofTask(taskId: string): SavedOutputRecord[] {
     return this.db.all<SavedOutputRecord>(SQL.ofTask, taskId);
+  }
+
+  asking(): SavedOutputRecord[] {
+    return this.db.all<SavedOutputRecord>(SQL.asking);
   }
 
   private changed(record: SavedOutputRecord) {

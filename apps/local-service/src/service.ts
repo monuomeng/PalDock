@@ -379,6 +379,7 @@ export class LocalService {
       // 重启前排定的简单计划自动确认重新排上（过了点的马上确认）
       plans.start();
       service.hosted.start();
+      service.outputs.recover();
       service.reportJobs(options.onJobs);
       service.server = await listenIpc(ipcPath, (socket) => service.accept(socket));
       // 对外 MCP 服务（试验）据此找到本机 IPC 端点；管道名不是秘密，连上后仍要外部客户端令牌

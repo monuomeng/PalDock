@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { CodedError, MAX_OUTPUT_BYTES, OUTPUT_EXTENSIONS, type McpToolArgs, type PersistentEvent, type SavedOutputRecord, type StorePort } from '@paldock/contracts';
-import { P1_DEFAULTS, scopeFingerprint } from '@paldock/domain';
+import { P1_DEFAULTS, scopeFingerprint, taskMachine } from '@paldock/domain';
 import { isInsideReal } from '@paldock/platform';
 import { isSensitiveFor } from './sensitive-path.js';
 import { HOST_SOURCE } from './stop-service.js';
@@ -89,7 +89,35 @@ export class OutputService {
   }
 
   onEvents(events: readonly PersistentEvent[]): void {
-    for (const event of events) if (event.type === 'approval.decided') this.onDecided(event.aggregateId);
+    for (const event of events) {
+      if (event.type === 'approval.decided') this.onDecided(event.aggregateId);
+      // 任务叫停或结束：还在等批的一并撤销（撤销又回到 onDecided 记没存成），之后不能再被批了写出去
+      else if (event.type === 'task.stop_requested' || (event.type === 'task.status_changed' && taskMachine.isTerminal(event.payload.to))) this.cancelAsking(event.aggregateId);
+    }
+  }
+
+  /**
+   * 启动时收尾停在 asking 的：审批已有结论的（批了还没写 PalDock 就退出了）照结论办；
+   * 没有挂上审批的（直接存或暂存到一半退出）记没存成。还在等批的不动，过期由审批到期统一处理。
+   */
+  recover(): void {
+    for (const record of this.deps.store.outputs.asking()) {
+      const approval = record.approvalId ? this.deps.store.runs.getApproval(record.approvalId) : undefined;
+      if (approval?.status === 'pending') continue;
+      if (approval) this.onDecided(approval.id);
+      else {
+        rmSync(this.pendingPath(record), { force: true });
+        this.fail(record, 'PalDock 在存的时候退出了，请让协调助手重新存一次');
+      }
+    }
+  }
+
+  private cancelAsking(taskId: string): void {
+    const { store } = this.deps;
+    for (const record of store.outputs.ofTask(taskId)) {
+      const approval = record.status === 'asking' && record.approvalId ? store.runs.getApproval(record.approvalId) : undefined;
+      if (approval?.status === 'pending') this.deps.publish(store.runs.decideApproval(approval.id, approval.version, 'cancelled', 'policy').events);
+    }
   }
 
   private pendingPath(record: SavedOutputRecord): string {
@@ -99,26 +127,29 @@ export class OutputService {
   private ask(record: SavedOutputRecord, goal: string, op: 'write' | 'write_outside', fingerprint: string): void {
     const { store } = this.deps;
     const where = op === 'write' ? '这个项目设成了只读' : '这个目录在项目外';
-    const change = store.runs.requestApproval({
-      runId: record.runId,
-      kind: 'file_change',
-      riskLevel: 'medium',
-      summary: `存文件：${record.name}（${sizeText(record.bytes)}）`,
-      detail: `${join(record.dir, record.name)}\n只新建，同名已存在时加后缀，不覆盖。`,
-      cwd: record.dir,
-      nativeRequestId: `${OUTPUT_REQUEST}${record.id}`,
-      ttlMs: this.deps.approvalTtlMs ?? P1_DEFAULTS.approvalTtlMs,
-      grantOp: op,
-      fingerprint,
-      purpose: `为了：${goal}。协调助手要 PalDock 把「${record.name}」存到 ${record.dir}`,
-      content: {
-        background: `为了：${goal}。`,
-        change: `协调助手要 PalDock 新建文件 ${join(record.dir, record.name)}（${sizeText(record.bytes)}）。只新建，同名已存在时加后缀，不改、不删已有文件。`,
-        impact: '协调助手本身只读，文件由 PalDock 写；批了之后对话里会写明实际存到的路径。',
-        askWhy: `${where}，写进去要你同意。`,
-      },
+    // 审批和记录上的审批 ID 一起落库：不会留下找不到记录、批了也没人处理的审批
+    const { change, asked } = store.transaction(() => {
+      const change = store.runs.requestApproval({
+        runId: record.runId,
+        kind: 'file_change',
+        riskLevel: 'medium',
+        summary: `存文件：${record.name}（${sizeText(record.bytes)}）`,
+        detail: `${join(record.dir, record.name)}\n只新建，同名已存在时加后缀，不覆盖。`,
+        cwd: record.dir,
+        nativeRequestId: `${OUTPUT_REQUEST}${record.id}`,
+        ttlMs: this.deps.approvalTtlMs ?? P1_DEFAULTS.approvalTtlMs,
+        grantOp: op,
+        fingerprint,
+        purpose: `为了：${goal}。协调助手要 PalDock 把「${record.name}」存到 ${record.dir}`,
+        content: {
+          background: `为了：${goal}。`,
+          change: `协调助手要 PalDock 新建文件 ${join(record.dir, record.name)}（${sizeText(record.bytes)}）。只新建，同名已存在时加后缀，不改、不删已有文件。`,
+          impact: '协调助手本身只读，文件由 PalDock 写；批了之后对话里会写明实际存到的路径。',
+          askWhy: `${where}，写进去要你同意。`,
+        },
+      });
+      return { change, asked: store.outputs.update(record.id, record.version, 'asking', { approvalId: change.record.id }) };
     });
-    const asked = store.outputs.update(record.id, record.version, 'asking', { approvalId: change.record.id });
     this.deps.publish([...change.events, ...asked.events]);
   }
 

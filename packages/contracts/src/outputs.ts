@@ -53,4 +53,6 @@ export interface SavedOutputStorePort {
   update(id: string, expectedVersion: number, status: OutputStatus, patch?: { path?: string; reason?: string; approvalId?: string }): Change<SavedOutputRecord>;
   /** 这个任务存过的文件，按时间。 */
   ofTask(taskId: string): SavedOutputRecord[];
+  /** 还停在 asking 的（启动时收尾用）。 */
+  asking(): SavedOutputRecord[];
 }

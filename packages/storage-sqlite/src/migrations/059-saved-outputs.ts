@@ -27,4 +27,6 @@ CREATE TABLE saved_outputs (
 CREATE INDEX saved_outputs_by_task ON saved_outputs (task_id, created_at);
 -- 审批有了结论时按审批找回
 CREATE UNIQUE INDEX saved_outputs_by_approval ON saved_outputs (approval_id) WHERE approval_id IS NOT NULL;
+-- 启动时收尾还停在 asking 的（等批，或存到一半 PalDock 退出了）
+CREATE INDEX saved_outputs_asking ON saved_outputs (created_at) WHERE status = 'asking';
 `;

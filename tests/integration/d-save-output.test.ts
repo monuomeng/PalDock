@@ -47,7 +47,8 @@ afterEach(() => {
 const save = (args: { name: string; content: string; dir?: string }) => gateway.call(gateway.authenticate(gateway.issue(runId, 'coordinator', 60_000))!, 'save_output', args) as { outputId: string; status: string; path?: string; next: string };
 const hostSaid = () => store.messages.ofRun(runId).filter((m) => m.source === 'paldock').map((m) => m.body);
 const approvalOf = (outputId: string) => store.runs.getApproval(store.outputs.get(outputId)!.approvalId!)!;
-const decide = (outputId: string, status: 'approved' | 'denied') => {
+const decide = (outputId: string, status: 'approved' | 'denied') => decideAs(outputId, status);
+const decideAs = (outputId: string, status: 'approved' | 'denied' | 'expired') => {
   const approval = approvalOf(outputId);
   outputs.onEvents(store.runs.decideApproval(approval.id, approval.version, status, 'desktop').events);
 };
@@ -113,6 +114,33 @@ describe('save_output 宿主代存', () => {
     decide(asked.outputId, 'approved');
     expect(save({ name: 'b.md', content: 'b', dir: outside }).status).toBe('saved');
     expect(save({ name: 'c.md', content: 'c', dir: join(root, '别的目录') }).status).toBe('asking');
+  });
+
+  it('审批的收尾：过期记没存成；任务叫停时还在等的撤销；不会被关掉的只有还没到期的', () => {
+    const expiring = save({ name: '过期.md', content: 'x', dir: outside });
+    decideAs(expiring.outputId, 'expired');
+    expect(store.outputs.get(expiring.outputId)).toMatchObject({ status: 'denied', reason: '审批过期了' });
+
+    const stopped = save({ name: '叫停.md', content: 'x', dir: outside });
+    outputs.onEvents([{ type: 'task.stop_requested', aggregateId: main.taskId } as unknown as PersistentEvent]);
+    expect(approvalOf(stopped.outputId).status).toBe('cancelled');
+    expect(store.outputs.get(stopped.outputId)).toMatchObject({ status: 'denied', reason: '审批被撤销了' });
+    expect(hostSaid()).toEqual(['没有存「过期.md」：审批过期了。', '没有存「叫停.md」：审批被撤销了。']);
+    expect(existsSync(outside)).toBe(false);
+  });
+
+  it('启动时收尾：批了还没写 PalDock 就退出的照批准写出去；存到一半退出、没挂上审批的记没存成；还在等批的不动', () => {
+    const approved = save({ name: '批了.md', content: 'ok', dir: outside });
+    const approval = approvalOf(approved.outputId);
+    store.runs.decideApproval(approval.id, approval.version, 'approved', 'desktop'); // 事件没送到 OutputService
+    const waiting = save({ name: '还在等.md', content: 'x', dir: outside });
+    const half = store.outputs.create({ workspaceId: main.workspaceId, taskId: main.taskId, runId, name: '一半.md', dir: outputDirOf(dataRoot, main.taskId), bytes: 1, sha256: 'x' }).record;
+
+    outputs.recover();
+    expect(store.outputs.get(approved.outputId)).toMatchObject({ status: 'saved', path: join(outside, '批了.md') });
+    expect(store.outputs.get(half.id)).toMatchObject({ status: 'failed', reason: 'PalDock 在存的时候退出了，请让协调助手重新存一次' });
+    expect(store.outputs.get(waiting.outputId)!.status).toBe('asking');
+    expect(approvalOf(waiting.outputId).status).toBe('pending');
   });
 
   it('开关关着（默认）：协调助手的工具里没有 save_output，调用按没有这个工具拒绝，什么也不写', () => {
