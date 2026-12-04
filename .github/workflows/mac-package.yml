@@ -74,7 +74,7 @@ jobs:
           cat mac-out/signing.txt
 
       # 在 runner 上起打包好的应用跑一次端到端冒烟（临时数据目录、模拟执行器、不联网不调模型）。
-      # 打包版里没有开发构建才有的「让服务崩一次」调试入口，那几项预计不过：只记录结果，不判这一步失败。
+      # 「服务被结束」那一段从外面按锁文件里的 pid 结束服务（0183bdc），打包版也能走；这一步仍只记录结果，不判失败。
       - name: 打包版端到端冒烟（只记录）
         env:
           PALDOCK_APP_EXECUTABLE: ${{ github.workspace }}/release/desktop/mac-arm64/PalDock.app/Contents/MacOS/PalDock

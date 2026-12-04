@@ -253,6 +253,8 @@ async function onHostStatus(status: HostStatus): Promise<void> {
   await client.connect(status.ipcPath, status.token);
   if (generation !== statusGeneration) return;
   connected = true;
+  // 连上和重连成功各记一行：文件在就说明日志在工作，排查时有时间线（监督线程 2026-12-04）
+  desktopLog(`ipc connected (service ready, ${status.interruptedRuns} interrupted runs)`);
   publishStatus({ state: 'connected', interruptedRuns: status.interruptedRuns, dataRoot });
   refreshTray();
 }
@@ -277,6 +279,7 @@ async function reconnect(): Promise<void> {
     }
     if (generation !== statusGeneration) return;
     connected = true;
+    desktopLog(`ipc reconnected (attempt ${attempt + 1})`);
     // 服务没重启（换代了会在上面返回），没有因为重启而中断的运行：0。渲染端不用这个数（只看 state），不会清掉别的提示
     publishStatus({ state: 'connected', interruptedRuns: 0, dataRoot });
     refreshTray();

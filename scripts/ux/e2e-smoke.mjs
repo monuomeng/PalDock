@@ -371,6 +371,11 @@ try {
   // 服务的输出落盘（2026-12-04 他电脑上出问题时装好的版本里没有任何记录）：每次启动记一行，中途服务被结束过所以至少两次
   const { files: serviceLogs, starts } = serviceStarts();
   await check('服务日志落在数据目录的 logs 下，每次启动都记了', starts.length >= 2, `${serviceLogs.join(' ')}，启动 ${starts.length} 次`);
+  // 主进程每次连上（服务就绪、重连成功）记一行：中途服务被结束过，所以至少连上两次
+  const logDir = join(dataRoot, 'logs');
+  const desktopLogs = existsSync(logDir) ? readdirSync(logDir).filter((name) => /^desktop-\d{4}-\d{2}-\d{2}\.log$/.test(name)) : [];
+  const connects = desktopLogs.map((name) => readFileSync(join(logDir, name), 'utf8')).join('').match(/ ipc (connected|reconnected) /g)?.length ?? 0;
+  await check('主进程的连接日志落在 logs 下，每次连上都记了', connects >= 2, `${desktopLogs.join(' ')}，连上 ${connects} 次`);
 
   app = launch();
   await check('重新打开后连上本地服务', await reconnect());

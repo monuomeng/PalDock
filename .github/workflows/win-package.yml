@@ -1,0 +1,87 @@
+name: Windows 打包版冒烟
+
+# 只在推到 claude/admin-ux、且提交说明里带 [win-pack] 时运行（监督线程 2026-12-04：打包版冒烟不在他的电脑上跑）。
+# 打出未安装的 win-unpacked，在 runner 上用 PALDOCK_APP_EXECUTABLE 起打包好的应用跑端到端冒烟；结果和日志作为 artifact 上传。
+# 不用任何证书，不建 Release，不打 tag。
+on:
+  push:
+    branches: [claude/admin-ux]
+
+permissions:
+  contents: read
+
+jobs:
+  win-package:
+    if: contains(github.event.head_commit.message, '[win-pack]')
+    runs-on: windows-latest
+    timeout-minutes: 40
+    # 显式写 bash：GitHub 这时才加 -o pipefail，`… | tee 日志` 里打包失败这一步才会失败
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: mkdir -p win-out
+
+      # 同 mac：runner 上没有 node_modules/electron/dist，清掉 electronDist 让 electron-builder 自己下载 Electron
+      - name: 打 win-unpacked（不装）
+        working-directory: apps/desktop
+        run: pnpm exec electron-builder --win dir --x64 --publish never -c.electronDist= 2>&1 | tee ../../win-out/build.log
+
+      # 冒烟最后会把「关窗后」设成退出，打包版里这会调 setLoginItemSettings 改当前账号的开机启动项。
+      # 前后各记一份启动项，冒烟后把多出来的删掉、少了的不补（runner 上本来没有 PalDock 的），结果写进 win-out/login-items.txt
+      - name: 记下冒烟前的开机启动项
+        shell: pwsh
+        run: |
+          $keys = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+          $before = foreach ($k in $keys) { if (Test-Path $k) { foreach ($p in (Get-Item $k).Property) { "$k|$p" } } }
+          $before | Set-Content win-out/login-before.txt
+          "== 冒烟前" | Set-Content win-out/login-items.txt
+          $before | Add-Content win-out/login-items.txt
+
+      - name: 打包版端到端冒烟
+        id: smoke
+        env:
+          PALDOCK_APP_EXECUTABLE: ${{ github.workspace }}\release\desktop\win-unpacked\PalDock.exe
+        run: |
+          set +e
+          node scripts/ux/e2e-smoke.mjs --out win-out/smoke > win-out/smoke.log 2>&1
+          code=$?
+          echo "smoke exit $code" | tee -a win-out/smoke.log
+          sleep 5
+          echo "== 冒烟结束 5 秒后还在的 PalDock 进程" > win-out/leftover.txt
+          tasklist //FI "IMAGENAME eq PalDock.exe" >> win-out/leftover.txt 2>&1
+          cat win-out/leftover.txt
+          tail -n 60 win-out/smoke.log
+          exit $code
+
+      - name: 还原开机启动项
+        if: always()
+        shell: pwsh
+        run: |
+          $keys = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+          $before = if (Test-Path win-out/login-before.txt) { Get-Content win-out/login-before.txt } else { @() }
+          $after = foreach ($k in $keys) { if (Test-Path $k) { foreach ($p in (Get-Item $k).Property) { "$k|$p" } } }
+          "== 冒烟后" | Add-Content win-out/login-items.txt
+          $after | Add-Content win-out/login-items.txt
+          foreach ($item in $after | Where-Object { $before -notcontains $_ }) {
+            $k, $p = $item -split '\|', 2
+            Remove-ItemProperty -Path $k -Name $p
+            "删掉冒烟加的：$item" | Add-Content win-out/login-items.txt
+          }
+          Get-Content win-out/login-items.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PalDock-win-smoke-${{ github.sha }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: win-out/
