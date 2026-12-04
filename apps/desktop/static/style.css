@@ -711,7 +711,6 @@ fieldset.pet-settings input[type="range"] { margin-inline: 0; }
 fieldset.pet-settings .row > label:has(> input[type="checkbox"]) { padding-bottom: 6px; }
 
 /* 设置页的表单框（2026-12-04 Willem 截图说挤）：框不跟着宽窗口拉满；对外接口「生成新令牌」各项等距，按钮和上面的下拉框、框和下面的折叠行都留开 */
-.set-main fieldset { max-width: 1100px; }
 fieldset.ext-new { display: flex; flex-direction: column; gap: 14px; padding: 12px 20px 18px; margin-top: 20px; }
 fieldset.ext-new label { margin-top: 0; }
 fieldset.ext-new label > :is(input, select) { margin-top: 6px; }
@@ -928,7 +927,7 @@ table.usage-rows td .tag { margin-left: 6px; }
 .sh-op .pill { justify-self: start; }
 .pill.run { background: var(--accent-soft); color: var(--accent); }
 #ops > .sh-field { max-width: 420px; }
-.sh-block .channel, .sh-block fieldset { max-width: none; }
+.sh-block .channel { max-width: none; }
 @media (max-width: 1100px) {
   .sh-op { grid-template-columns: minmax(140px, 1fr) auto; }
   .sh-op-why { grid-column: 1 / -1; }
