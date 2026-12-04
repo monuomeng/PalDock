@@ -1,0 +1,72 @@
+/* 设置首页 v1（AU-07）：沿用系统提示词稿的三栏（图标栏｜设置目录｜右边），右边一块一张卡。 */
+.sh-top { flex-wrap: wrap; row-gap: 8px; }
+.sh-anchors { display: flex; flex-wrap: wrap; gap: 4px 14px; flex-basis: 100%; }
+.sh-anchors a { color: var(--muted); text-decoration: none; font-size: 0.92em; }
+.sh-anchors a.on { color: var(--accent); font-weight: 600; }
+.sh-block { max-width: 980px; margin: 16px 0; padding: 16px 20px; }
+.sh-block.reserved { opacity: 0.7; }
+.sh-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-bottom: 10px; }
+.sh-head h2 { margin: 0; font-size: 1.08em; }
+
+.sh-proj { border-top: 1px solid var(--border); padding: 12px 0; }
+.sh-proj-head { display: flex; gap: 12px; align-items: center; }
+.sh-proj-name { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; min-width: 0; }
+.sh-proj-name b { overflow-wrap: anywhere; }
+.sh-proj-head .btn { margin-left: auto; flex: none; }
+.sh-path { overflow-wrap: anywhere; margin-top: 2px; }
+.sh-summary { margin-top: 4px; }
+.sh-proj.open .sh-summary { display: none; }
+.sh-editor { margin-top: 10px; }
+
+.sh-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px 18px; margin: 6px 0 12px; }
+.sh-fields.two { grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); }
+.sh-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sh-label { font-weight: 600; font-size: 0.92em; }
+.sh-field select { font: inherit; width: 100%; min-width: 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--fg); }
+.sh-field.changed select { border-color: var(--decide); box-shadow: 0 0 0 1px var(--decide); }
+.sh-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip { border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; font-size: 0.9em; max-width: 100%; overflow-wrap: anywhere; }
+.chip.on { border-color: var(--accent); background: var(--accent-soft); }
+.sh-chips select.sh-add { width: auto; }
+
+.sh-preview { background: var(--panel); border-radius: 12px; padding: 10px 14px; margin: 8px 0; }
+.sh-preview.pending { border: 1px dashed var(--decide); }
+.sh-preview ul { margin: 6px 0 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 4px; }
+.sh-preview li.diff { color: var(--decide); font-weight: 600; }
+.sh-preview li.diff::marker { content: '● '; }
+.saved-line { color: var(--ok, #166534); font-size: 0.9em; }
+.tone-ok { color: var(--ok, #166534); }
+.tone-decide { color: var(--decide); }
+
+.sh-presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.sh-preset { display: flex; gap: 8px; align-items: flex-start; border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; cursor: pointer; }
+.sh-preset > span { display: flex; flex-direction: column; gap: 2px; }
+.sh-preset.on { border-color: var(--accent); background: var(--accent-soft); }
+
+.sh-exe { border-top: 1px solid var(--border); padding: 12px 0; }
+.sh-exe-head { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; }
+.sh-kv { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; padding: 3px 0; }
+.sh-kv > span:last-child { overflow-wrap: anywhere; }
+.sh-exe .sh-field { max-width: 360px; margin-top: 8px; }
+.spinner { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+
+.sh-ops { display: flex; flex-direction: column; margin: 10px 0; }
+.sh-op { display: grid; grid-template-columns: minmax(160px, 260px) auto minmax(0, 1fr); gap: 4px 12px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--border); }
+.sh-op .pill { justify-self: start; }
+#ops > .sh-field { max-width: 420px; }
+.sh-empty { padding: 8px 0; }
+.sh-more { max-width: 980px; }
+.pill.tone-ok { background: color-mix(in srgb, var(--ok, #166534) 14%, transparent); color: var(--ok, #166534); }
+.pill.tone-run { background: var(--accent-soft); color: var(--accent); }
+
+@media (max-width: 1100px) {
+  .sp { grid-template-columns: 78px 150px minmax(0, 1fr); }
+  .sp-main { padding: 0 18px 24px; }
+  .sh-op { grid-template-columns: minmax(140px, 1fr) auto; }
+  .sh-op-why { grid-column: 1 / -1; }
+  .sh-fields.two { grid-template-columns: minmax(0, 1fr); }
+}
+:root[data-theme="dark"] { --ok: #4ade80; }
+.sh-roles { border-top: 1px solid var(--border); padding-top: 12px; }
+.sh-role { display: grid; grid-template-columns: 96px minmax(0, 1fr) minmax(0, 1fr); gap: 10px; align-items: center; padding: 4px 0; }
+.sh-role .sh-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
