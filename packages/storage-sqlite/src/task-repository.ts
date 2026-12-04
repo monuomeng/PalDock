@@ -112,6 +112,9 @@ const SQL = {
     UPDATE subtasks SET worktree_path = ?, branch = ?, base_commit = ?, version = version + 1
      WHERE id = ? AND worktree_path IS NULL
     RETURNING ${COLUMNS.subtask()}`,
+  setWorktreeBase: `
+    UPDATE subtasks SET base_commit = ?, version = version + 1 WHERE id = ? AND worktree_path IS NOT NULL
+    RETURNING ${COLUMNS.subtask()}`,
   insertSession: `
     INSERT INTO sessions (id, kind, subtask_id, role, created_at) VALUES (?, 'agent', ?, ?, ?)
     RETURNING ${COLUMNS.session()}`,
@@ -413,6 +416,10 @@ export class TaskRepository implements TaskStorePort {
   /** worktree 只设置一次；之后各次 Run 共用。 */
   setWorktree(subtaskId: string, worktreePath: string, branch: string, baseCommit: string): SubtaskRecord | undefined {
     return this.db.get<SubtaskRecord>(SQL.setWorktree, worktreePath, branch, baseCommit, subtaskId);
+  }
+
+  setWorktreeBase(subtaskId: string, baseCommit: string): SubtaskRecord | undefined {
+    return this.db.get<SubtaskRecord>(SQL.setWorktreeBase, baseCommit, subtaskId);
   }
 
   setGateStage(subtaskId: string, expectedVersion: number, stage: GateStage, decision: GateDecision): Change<SubtaskRecord> {

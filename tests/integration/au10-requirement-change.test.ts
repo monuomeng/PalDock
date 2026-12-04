@@ -349,6 +349,58 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
   });
 });
 
+describe('AU-10 写入角色做完后被改要求（真实 git 仓库）', { timeout: 60_000 }, () => {
+  const D: Node = { key: 'a', role: 'developer', dependsOn: [] };
+  const T: Node = { key: 'b', role: 'tester', dependsOn: ['a'] };
+  const C: Node = { key: 'c', role: 'researcher', dependsOn: [] };
+  const integrationFile = (taskId: string, path: string) => {
+    const task = store.tasks.getTask(taskId)!;
+    return git(task.integrationWorktree ?? join(root, 'repo'), 'show', `${task.integrationBranch}:${path}`);
+  };
+
+  const WAYS = { kept: '在原工作目录', dir: '工作目录被清理了就检出原分支重建，', branch: '工作目录和分支都被清理了就从集成分支重建，' } as const;
+  for (const cleaned of ['kept', 'dir', 'branch'] as const) {
+    it(`开发做完、合进集成分支后被 @ 改要求：回到待做，${WAYS[cleaned]}续做、再提交，第二次合并成功；下游验收作废后重验通过`, async () => {
+      await setup();
+      onTurn = (t) => {
+        if (t.node === 'c' && t.purpose === 'work') return 'hold';
+        if (t.node === 'a' && t.purpose === 'work' && !turnOf('a', 'work', 1)) return { 'report.txt': '按月统计\n' };
+        return undefined;
+      };
+      const { taskId, node, memberOf } = await runPlan([D, T, C]);
+      const c = await until(() => turnOf('c', 'work'), Boolean, 'c 开工');
+      await until(() => node('b')().status, (s) => s === 'succeeded', 'a 合并、b 验过');
+      expect(integrationFile(taskId, 'report.txt')).toBe('按月统计');
+      const first = turnOf('a', 'work')!;
+      if (cleaned !== 'kept') {
+        git(join(root, 'repo'), 'worktree', 'remove', '--force', first.request.cwd);
+        expect(existsSync(first.request.cwd)).toBe(false);
+      }
+      if (cleaned === 'branch') git(join(root, 'repo'), 'branch', '-D', node('a')().branch!);
+      onTurn = (t) => {
+        if (t.node === 'a' && t.purpose === 'reply') gateway.call(t.caller, 'record_requirement_change', {});
+        if (t.node === 'a' && t.purpose === 'work') {
+          // 之前的改动保留，在它上面接着改
+          expect(readFileSync(join(t.request.cwd, 'report.txt'), 'utf8')).toBe('按月统计\n');
+          return { 'report.txt': '按月统计\n另按周统计\n' };
+        }
+        return undefined;
+      };
+      const m = say(taskId, memberOf('a'), '另外按周也出一份');
+      await until(() => mention(m.id).judgement, (j) => j === 'change', '登记了改要求');
+      expect(hostLines(taskId).some((x) => x.includes('之前的改动保留，在它上面按新要求接着改'))).toBe(true);
+      const redo = await until(() => turnOf('a', 'work', 1), Boolean, 'a 重做');
+      expect(redo.request.cwd).toBe(first.request.cwd);
+      await until(() => node('a')().status, (s) => s === 'succeeded', 'a 第二次合并');
+      expect(integrationFile(taskId, 'report.txt')).toBe('按月统计\n另按周统计');
+      await until(() => turnOf('b', 'work', 1), Boolean, 'b 重验');
+      await until(() => node('b')().status, (s) => s === 'succeeded', 'b 重验通过');
+      c.finish();
+      await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
+    });
+  }
+});
+
 describe('AU-10 评估开关关着', { timeout: 30_000 }, () => {
   it('@ 不记判定，下游照旧放行；专业助手没有 record_requirement_change', async () => {
     await setup(false);

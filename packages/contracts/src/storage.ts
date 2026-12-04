@@ -201,6 +201,8 @@ export interface TaskStorePort {
   /** ID 以 prefix 开头的任务（主键范围查询），最多 limit 个。 */
   findTasksByIdPrefix(prefix: string, limit: number): TaskRecord[];
   setWorktree(subtaskId: string, worktreePath: string, branch: string, baseCommit: string): SubtaskRecord | undefined;
+  /** 工作目录被清理、分支也没了时重建：分支从新的起点建，起点跟着改（AU-10 重开）。 */
+  setWorktreeBase(subtaskId: string, baseCommit: string): SubtaskRecord | undefined;
   /** 设置 review 内的闸门阶段，带版本（先到者为准），记 gate.decided 事件；只在子任务处于 review 时有效。 */
   setGateStage(subtaskId: string, expectedVersion: number, stage: GateStage, decision: GateDecision): Change<SubtaskRecord>;
   /** 只记闸门结论（通过后直接成功、退回重做时，状态由 transitionSubtask 改）。 */

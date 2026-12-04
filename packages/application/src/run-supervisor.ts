@@ -1155,7 +1155,10 @@ export class RunSupervisor {
       if (live.mode === 'review') return soloWorktree && live.subtask.worktreePath ? live.subtask.worktreePath : workspace.rootPath;
       return soloWorktree ? this.soloWorktree(live, workspace.rootPath) : workspace.rootPath;
     }
-    if (live.subtask.worktreePath) return live.subtask.worktreePath;
+    if (live.subtask.worktreePath) {
+      if (!existsSync(live.subtask.worktreePath)) await this.rebuildWorktree(live, workspace.rootPath);
+      return live.subtask.worktreePath;
+    }
     const key = taskKey(live.task.id).slice(0, 12);
     // 运行中改计划时被替换的节点会建同名的新子任务：第 2 版起建的子任务带上版本号，不落进旧子任务的 worktree 和分支
     const revision = live.subtask.planId ? (this.deps.store.plans.getPlan(live.subtask.planId)?.revision ?? 1) : 1;
@@ -1169,6 +1172,22 @@ export class RunSupervisor {
     const updated = this.deps.store.tasks.setWorktree(live.subtask.id, path, branch, start);
     if (updated) live.subtask = updated;
     return path;
+  }
+
+  /**
+   * 记下的工作目录被清理了（做完的步骤被改要求重开时常见，AU-10）：在原位置重建。分支还在就检出它，之前的提交都在；
+   * 分支也删了就从现在的起点（集成分支，已含这一步合并过的改动）新建，起点跟着改，交付时只算这次的改动。
+   */
+  private async rebuildWorktree(live: LiveRun, repo: string): Promise<void> {
+    const { worktreePath, branch } = live.subtask;
+    if (!worktreePath || !branch) return;
+    const kept = await branchCommit(repo, branch).then(() => true, () => false);
+    const base = await this.worktreeBase(live.task, repo);
+    mkdirSync(join(this.deps.dataRoot, 'worktrees'), { recursive: true });
+    await addWorktree(repo, worktreePath, branch, base);
+    if (kept) return;
+    const updated = this.deps.store.tasks.setWorktreeBase(live.subtask.id, base);
+    if (updated) live.subtask = updated;
   }
 
   /**
