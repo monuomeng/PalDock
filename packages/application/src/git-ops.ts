@@ -40,6 +40,8 @@ type GitContext = { workspaceId: string; repo: string; sessionId: string | null;
 const SCOPE_LIMIT = 500;
 /** 还在项目目录里写的 Run（还不确定退出了的也算）。 */
 const WRITING = new Set<RunStatus>(['starting', 'running', 'waiting_approval', 'unconfirmed']);
+/** 撤回留底在哪（不写绝对路径）：卡片结果和工具结果都用这句。 */
+const revertKeptWhere = (opId: string) => `留底在数据目录的 reverted 文件夹，文件名 ${opId}.patch，保留 7 天（在项目目录里 git apply 它就能恢复）。`;
 /** 撤回留底的保留期：同工具输出，7 天。 */
 const REVERT_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -506,30 +508,28 @@ export class GitOpsService {
       const args = ['apply', '-R', '--whitespace=nowarn'];
       const fits = await git(repo, [...args, '--check', patchFile], 60_000, LITERAL).then(() => true, () => false);
       if (!fits) return { status: 'stale' as const, detail: `提出之后这些文件又被改过，勾选的块对不上了，什么都没撤：${paths.join('、')}。请重新让助手提出` };
-      let kept: string;
       try {
-        kept = this.keepReverted(op.id, patch);
+        this.keepReverted(op.id, patch);
       } catch (error) {
         return { status: 'failed' as const, detail: `撤回的内容没能先留一份（${errorText(error, 200)}），什么都没撤` };
       }
       await git(repo, [...args, patchFile], 60_000, LITERAL);
       return {
         status: 'done' as const,
-        detail: `已在工作区撤回 ${selected.length} 个改动块（${paths.length} 个文件），暂存区没动。撤回的内容留了一份，7 天内可以恢复：${kept}（在项目目录里 git apply 这个文件）`,
+        // 不写绝对路径（含系统用户名，结果会经协调助手转到外部渠道）：桌面和工具结果同一句
+        detail: `已在工作区撤回 ${selected.length} 个改动块（${paths.length} 个文件），暂存区没动。${revertKeptWhere(op.id)}`,
       };
     } finally {
       rmSync(patchFile, { force: true });
     }
   }
 
-  /** 撤回前留底：数据目录 reverted/卡片编号.patch，存之前顺手清一次过期的。返回文件路径。 */
-  private keepReverted(opId: string, patch: string): string {
+  /** 撤回前留底：数据目录 reverted/卡片编号.patch，存之前顺手清一次过期的。 */
+  private keepReverted(opId: string, patch: string): void {
     const dir = join(this.deps.dataRoot, 'reverted');
     mkdirSync(dir, { recursive: true });
     this.pruneReverted();
-    const file = join(dir, `${opId}.patch`);
-    writeFileSync(file, patch);
-    return file;
+    writeFileSync(join(dir, `${opId}.patch`), patch);
   }
 
   /**

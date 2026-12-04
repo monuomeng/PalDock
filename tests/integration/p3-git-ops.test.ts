@@ -683,7 +683,9 @@ describe('撤回助手的改动（AU-10）：只撤有写入证据的块，只�
     const card = await ops.proposeRevert(chat1.runId);
     const done = await ops.decide(card.id, card.version, 'confirm', revertOf(card).hunks.map((h) => h.id));
     const patch = join(keptDir, `${card.id}.patch`);
-    expect(done.result).toContain(`撤回的内容留了一份，7 天内可以恢复：${patch}`);
+    expect(done.result).toContain(`留底在数据目录的 reverted 文件夹，文件名 ${card.id}.patch，保留 7 天`);
+    // 不带绝对路径（含系统用户名，会经协调助手转到外部渠道）
+    expect(done.result).not.toContain(root);
     expect(existsSync(stale)).toBe(false);
     expect(read('big.txt')).toBe(lines(100));
     git(repo, 'apply', patch);
