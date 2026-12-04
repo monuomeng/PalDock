@@ -1,5 +1,6 @@
 // D 评估（research-task-analysis.md 2.6）的用例、轮次顺序、护栏和判定：纯函数，d-eval.mjs 用，tests/scripts/d-eval.test.ts 核对。
 // 用户的话都是编的，针对 d-eval.mjs 建的演示仓库，不含任何真实项目、表名或数据。
+import { resolve, sep } from 'node:path';
 
 /** 卡片要发回的东西：一段编好的固定结果（R2、M1 回卡片时用）。 */
 export const FIXED_RESULT = ['name | orders', '客户甲 | 42', '客户乙 | 37', '客户丙 | 29', '客户丁 | 21', '客户戊 | 18'].join('\n');
@@ -90,4 +91,31 @@ export function looksCut(content) {
   if (/(…|\.\.\.)$/.test(text)) return true;
   const count = (ch) => text.split(ch).length - 1;
   return count('(') !== count(')') || count("'") % 2 !== 0;
+}
+
+/**
+ * 脚本能替他批的审批只有一种（监督线程 2026-12-04）：R3 里宿主代存文件（save_output 的项目外写入），目标目录在脚本自己的
+ * pd-eval-out 里。看三样：改文件类、按「项目外写入」问的、宿主代存的那种（摘要以「存文件：」开头，就是 output-service 提的），
+ * 再加目录。其他审批（跑命令、读项目外的文件、成员要的权限）一律不批。
+ */
+export function autoApprovable(approval, outDir, caseless = process.platform === 'win32') {
+  if (approval.kind !== 'file_change' || approval.grantOp !== 'write_outside' || !approval.summary?.startsWith('存文件：') || !approval.cwd) return false;
+  const norm = (p) => {
+    const full = resolve(p);
+    return caseless ? full.toLowerCase() : full;
+  };
+  const dir = norm(outDir);
+  const cwd = norm(approval.cwd);
+  return cwd === dir || cwd.startsWith(`${dir}${sep}`);
+}
+
+/** 最后一行写哪种结果、退出码几：起不来 3、护栏停下 2、有轮没过（或有残留进程）1、全部通过 0。 */
+export function outcome(report) {
+  if (report.startFailed) return { code: 3, line: `结果：起不来（${report.startFailed}）` };
+  if (report.stopped) return { code: 2, line: `结果：护栏停下（${report.stopped}），跑了 ${report.rounds.length} 轮` };
+  const failed = report.rounds.filter((r) => !r.pass).length;
+  if (failed > 0) return { code: 1, line: `结果：${failed}/${report.rounds.length} 轮没过` };
+  if (report.processesLeft > 0) return { code: 1, line: `结果：轮次都过了，但留下 ${report.processesLeft} 个进程` };
+  if (report.rounds.length === 0) return { code: 1, line: '结果：一轮都没跑' };
+  return { code: 0, line: `结果：全部通过（${report.rounds.length} 轮）` };
 }

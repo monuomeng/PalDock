@@ -1,6 +1,7 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { CASES, DEFAULT_LIMITS, gate, inputOf, looksCut, schedule, verdict } from '../../scripts/ux/d-eval-plan.mjs';
+import { autoApprovable, CASES, DEFAULT_LIMITS, gate, inputOf, looksCut, outcome, schedule, verdict } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -62,5 +63,32 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     expect(looksCut('SELECT name FROM customers WHERE id IN (1, 2…')).toBe(true);
     expect(looksCut("SELECT 'abc FROM t;")).toBe(true);
     expect(looksCut(null)).toBe(true);
+  });
+
+  it('只替他批一种审批：宿主代存、项目外写入、目录在 pd-eval-out 里；跑命令、读文件、别的目录、成员要的都不批', () => {
+    const out = join('/tmp', 'pd-deval-x', 'pd-eval-out');
+    const save = { kind: 'file_change', grantOp: 'write_outside', summary: '存文件：测试文件统计.md（1 KB）', cwd: out };
+    expect(autoApprovable(save, out, false)).toBe(true);
+    expect(autoApprovable({ ...save, cwd: join(out, 'sub') }, out, false)).toBe(true);
+    expect(autoApprovable({ ...save, cwd: `${out}-other` }, out, false)).toBe(false);
+    expect(autoApprovable({ ...save, cwd: join('/tmp', 'elsewhere') }, out, false)).toBe(false);
+    expect(autoApprovable({ ...save, cwd: join(out, '..', '..', 'x') }, out, false)).toBe(false);
+    expect(autoApprovable({ ...save, kind: 'command' }, out, false)).toBe(false);
+    expect(autoApprovable({ ...save, grantOp: 'write' }, out, false)).toBe(false);
+    expect(autoApprovable({ ...save, summary: '改文件：a.md' }, out, false)).toBe(false);
+    expect(autoApprovable({ ...save, cwd: null }, out, false)).toBe(false);
+    // Windows 上路径不分大小写
+    expect(autoApprovable({ ...save, cwd: out.toUpperCase() }, out, true)).toBe(true);
+    expect(autoApprovable({ ...save, cwd: out.toUpperCase() }, out, false)).toBe(false);
+  });
+
+  it('退出码和最后一行：起不来 3、护栏停下 2、有轮没过或留下进程 1、全部通过 0', () => {
+    const pass = { pass: true };
+    expect(outcome({ startFailed: '本地服务 60 秒没连上', rounds: [] })).toEqual({ code: 3, line: '结果：起不来（本地服务 60 秒没连上）' });
+    expect(outcome({ stopped: '累计输入 323 超过 300', rounds: [pass, pass] }).code).toBe(2);
+    expect(outcome({ rounds: [pass, { pass: false }] })).toEqual({ code: 1, line: '结果：1/2 轮没过' });
+    expect(outcome({ rounds: [pass], processesLeft: 2 }).code).toBe(1);
+    expect(outcome({ rounds: [] }).code).toBe(1);
+    expect(outcome({ rounds: [pass, pass], processesLeft: 0 })).toEqual({ code: 0, line: '结果：全部通过（2 轮）' });
   });
 });
