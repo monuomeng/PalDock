@@ -78,14 +78,14 @@ export class EventLog {
   page(afterSeq: number, limit: number): { events: PersistentEventT[]; lastSeq: number; rows: number } {
     const rows = this.db.all<EventRow>(SELECT_SINCE, afterSeq, limit);
     const events = rows.flatMap((r) => {
-      const parsed = PersistentEvent.safeParse({
-        schemaVersion: r.schema_version,
-        seq: r.seq,
-        aggregateId: r.aggregate_id,
-        occurredAt: r.occurred_at,
-        type: r.type,
-        payload: JSON.parse(r.payload),
-      });
+      let payload: unknown;
+      try {
+        payload = JSON.parse(r.payload);
+      } catch {
+        this.reportInvalid(invalidText(r.type, r.seq, [{ path: ['payload'], code: 'json_parse' }]));
+        return [];
+      }
+      const parsed = PersistentEvent.safeParse({ schemaVersion: r.schema_version, seq: r.seq, aggregateId: r.aggregate_id, occurredAt: r.occurred_at, type: r.type, payload });
       if (parsed.success) return [parsed.data];
       this.reportInvalid(invalidText(r.type, r.seq, parsed.error.issues));
       return [];

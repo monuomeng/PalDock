@@ -169,6 +169,21 @@ describe('任务状态与事件', () => {
     expect(problems).toEqual([`run.created #${event.seq} payload.attempt:custom`]);
   });
 
+  // 载荷不是 JSON 的行进不了库（events.payload 有 CHECK json_valid），page() 里的 JSON.parse 仍按坏行处理，只是写不出这样的用例
+  it('读库时过不了契约的行跳过并报出来，前后的事件照常读；补发按读到的最后一行往下翻', () => {
+    const problems: string[] = [];
+    store.events.reportInvalid = (problem) => problems.push(problem);
+    const raw = (type: string, payload: string) =>
+      store.db.get<{ seq: number }>(`INSERT INTO events (aggregate_id, type, payload, schema_version, occurred_at) VALUES ('x', ?, ?, 1, '2026-12-04T00:00:00.000Z') RETURNING seq`, type, payload)!.seq;
+    const start = store.events.headSeq();
+    const good1 = raw('task.member_renamed', '{"memberId":"m1"}');
+    const narrow = raw('run.created', '{"subtaskId":"s","runtime":"codex","attempt":0}');
+    const good2 = raw('task.member_renamed', '{"memberId":"m2"}');
+    expect(store.events.since(start, 10).map((e) => e.seq)).toEqual([good1, good2]);
+    expect(store.events.page(start, 2)).toMatchObject({ events: [{ seq: good1 }], lastSeq: narrow, rows: 2 });
+    expect(problems).toEqual([`run.created #${narrow} payload.attempt:custom`, `run.created #${narrow} payload.attempt:custom`]);
+  });
+
   it('版本不符返回 conflict，且不写入事件', () => {
     const { task } = seedTask();
     store.tasks.transitionTask(task.id, 0, 'running');
