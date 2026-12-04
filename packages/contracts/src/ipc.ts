@@ -141,6 +141,8 @@ export const CommandArgs = {
   'chat.send': z.object({ sessionId: Id, text: z.string().trim().min(1).max(8000), idempotencyKey: z.string().min(8).max(100) }),
   /** 明确回复一个待答问题（问题卡片上的「回复这个问题」，2026-12-01 Willem 定）；普通输入走 chat.send，一律交给协调助手。 */
   'chat.reply': z.object({ noticeId: z.number().int().positive(), text: z.string().trim().min(1).max(8000), idempotencyKey: z.string().min(8).max(100) }),
+  /** 「需要你做」卡片上的「我发回来了」（declined false）和「不做了」（declined true，text 是原因）（E1）。 */
+  'userAction.answer': z.object({ actionId: Id, expectedVersion: Version, text: z.string().trim().min(1).max(8000), declined: z.boolean(), idempotencyKey: z.string().min(8).max(100) }),
   /** 会话里的通知在桌面看过了：不再外发。 */
   'notice.ack': z.object({ sessionId: Id }),
   /** 确认协调助手提出的计划：按节点建子任务并开始派单；带意见时交给协调助手。 */
@@ -353,6 +355,7 @@ export interface CommandResults {
   'chat.newSession': MainSessionRecord;
   'chat.get': ConversationDetail;
   'chat.send': void;
+  'userAction.answer': void;
   'chat.reply': { status: 'delivered'; noticeId: number } | { status: 'undelivered' | 'closed'; noticeId: number; text: string };
   'notice.ack': void;
   'plan.confirm': void;

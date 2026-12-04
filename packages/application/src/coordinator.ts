@@ -21,6 +21,7 @@ import { headline, isResumeFailure, isUnmetClosed, P3_DEFAULTS, runMachine, task
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
+import { bindReply } from './user-actions.js';
 import { allowForTask } from './grant-exceptions.js';
 import { agentOfRole, executorOfRole } from './agent-service.js';
 import { dirtyFiles } from './git.js';
@@ -78,6 +79,9 @@ export interface CoordinatorDeps {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** 处理过的「需要你做」卡片在对话详情里只带内容的前这么多字。 */
+const CLOSED_ACTION_PREVIEW = 2000;
+const clipText = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n……（后面略）` : text);
 /** 运行快照里「这次为什么被唤醒」（AU-03）：触发方式 + 唤醒摘要。 */
 const wakeText = (wake: WakeRecord) => `${wake.trigger === 'user_message' ? '你的消息' : '任务事件'}：${wake.summary}`;
 const CHANNEL_NAME: Record<ChannelProvider, string> = { feishu: '飞书', telegram: 'Telegram' };
@@ -265,6 +269,8 @@ export class CoordinatorService {
       receipt: running && supervisor.progress ? receiptInput(this.store, { progress: (id) => supervisor.progress!(id) }, running) : null,
       summary: coordinator.latestSummary(sessionId) ?? null,
       questions: this.store.questions.ofSession(sessionId, 20),
+      // 处理过的卡片只带内容开头：一帧有上限，在等的最多 5 张、每张最多 64 KB
+      userActions: this.store.userActions.ofSession(sessionId, 20).map((a) => (a.status === 'open' || !a.content ? a : { ...a, content: clipText(a.content, CLOSED_ACTION_PREVIEW) })),
       coordinator: this.coordinatorAgent(session.workspaceId),
       runAgents: this.runAgents(messages),
     };
@@ -296,6 +302,17 @@ export class CoordinatorService {
   }
 
   /**
+   * 「需要你做」卡片上的「我发回来了」「不做了」（E1）：作为你的话进这个对话，绑定这张卡片，唤醒协调助手。
+   * 不做了的写成「不做「标题」：原因」。同一幂等键重复提交只算一次。
+   */
+  answerAction(actionId: string, expectedVersion: number, text: string, declined: boolean, idempotencyKey: string): void {
+    const action = this.store.userActions.get(actionId);
+    if (!action) throw new CodedError('not_found', '这张卡片不存在');
+    const body = declined ? `不做「${action.title}」：${text}` : text;
+    this.ingest(action.sessionId, body, `act:${idempotencyKey}`, declined ? text : body, null, null, null, { actionId, expectedVersion, declined });
+  }
+
+  /**
    * 任务群输入框里的一句话（AU-02 b 段）：交给发起这个任务的对话里的协调助手；没有发起对话（新建任务页直接建的）就交给项目最近活跃的对话。
    * 库里存原话并记上任务；「关于任务「标题」」只加在给协调助手的唤醒文字里。返回落在哪个对话。
    */
@@ -308,14 +325,26 @@ export class CoordinatorService {
   }
 
   /** 一句用户的话进主会话：消息和唤醒同一事务，去重键已有时什么都不写。taskId：说的是哪个任务（只记在消息上，正文是原话）。 */
-  private ingest(sessionId: string, text: string, dedupeKey: string, summary: string, channel: ChannelProvider | null, source: string | null = null, taskId: string | null = null): { messageId: number; wakeId: number; handled: boolean } | undefined {
+  private ingest(
+    sessionId: string,
+    text: string,
+    dedupeKey: string,
+    summary: string,
+    channel: ChannelProvider | null,
+    source: string | null = null,
+    taskId: string | null = null,
+    pick?: Parameters<typeof bindReply>[4],
+  ): { messageId: number; wakeId: number; handled: boolean } | undefined {
     this.session(sessionId);
     const added = this.store.transaction(() => {
-      const wake = this.store.coordinator.addWake({ sessionId, trigger: 'user_message', dedupeKey, summary });
+      // 对话里有在等你的「需要你做」卡片（E1）：唤醒带上卡片原文，只有一张或你指明了哪张时这句就是它的回复；任务群里说的话不算
+      const bound = taskId ? undefined : bindReply(this.store, sessionId, text, summary, pick);
+      const wake = this.store.coordinator.addWake({ sessionId, trigger: 'user_message', dedupeKey, summary: bound?.summary ?? summary });
       if (!wake) return undefined;
       const message = this.store.messages.append(sessionId, 'user', text, null, channel, source, null, taskId);
       this.store.coordinator.setWakeMessage(wake.record.id, message.record.id);
-      return { ids: { messageId: message.record.id, wakeId: wake.record.id }, events: [...message.events, ...wake.events] };
+      const closed = bound?.close?.(message.record.id) ?? [];
+      return { ids: { messageId: message.record.id, wakeId: wake.record.id }, events: [...message.events, ...wake.events, ...closed] };
     });
     if (added) {
       this.deps.publish(added.events);

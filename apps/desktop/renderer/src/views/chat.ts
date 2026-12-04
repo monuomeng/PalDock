@@ -1,4 +1,4 @@
-import type { CleanupRecord, ConversationDetail, GitOpRecord, MessageRecord, PlanDetail, QuestionRecord, TaskSummary } from '@paldock/contracts';
+import type { CleanupRecord, ConversationDetail, GitOpRecord, MessageRecord, PlanDetail, QuestionRecord, TaskSummary, UserActionRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, richBlocks } from '../dom.js';
 import { agentText, fromChannel, noticeRef, PLAN_LABEL, streamTime, time } from '../format.js';
@@ -8,6 +8,7 @@ import { atBottom } from '../scroll-anchor.js';
 import { receiptStatus } from '../shared-receipt-status.js';
 import { gitCard } from './git-card.js';
 import { cleanupCard } from './cleanup-card.js';
+import { userActionCard } from './user-action-card.js';
 import { questionView } from './question-card.js';
 import { listCollapsed, sessionList } from './session-list.js';
 import { approvalCard, speech, sysLine } from './task-group.js';
@@ -227,6 +228,8 @@ export async function chatView(route: { workspaceId: string | undefined; session
                   ? h('div', { class: 's-card message message-plan' }, gitCard(item, act))
                   : 'scan' in item
                     ? h('div', { class: 's-card message message-plan' }, cleanupCard(item, act))
+                    : 'sendBack' in item
+                      ? h('div', { class: 'message message-plan' }, userActionCard(item, act))
                     : questionOf(item.id)
                       ? questionMessage(item, questionOf(item.id)!, act, detail.gitOps)
                       : withReply(messageView(item, detail.runAgents), item, openQuestions, startReply),
@@ -267,6 +270,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
     // 计划卡片和团队动态里的审批：结果回来（approval.outcome）时跟着重画
     ...detail.plans.flatMap((p) => p.nodes.flatMap((n) => n.runs.flatMap((r) => r.approvals.map((a) => a.id)))),
     ...detail.gitOps.map((op) => op.id),
+    ...(detail.userActions ?? []).map((a) => a.id),
     ...detail.questions.map((q) => q.id),
     ...detail.questions.flatMap((q) => q.items.map((i) => i.ref)),
     session.workspaceId,
@@ -275,10 +279,10 @@ export async function chatView(route: { workspaceId: string | undefined; session
 }
 
 /** 消息和计划卡片按时间排在一起：计划卡片出现在协调助手提出它的那一刻。 */
-type StreamItem = MessageRecord | PlanDetail | GitOpRecord | CleanupRecord;
+type StreamItem = MessageRecord | PlanDetail | GitOpRecord | CleanupRecord | UserActionRecord;
 const atOf = (item: StreamItem) => ('plan' in item ? item.plan.createdAt : item.createdAt);
-function timeline({ messages, plans, gitOps, cleanups }: ConversationDetail): StreamItem[] {
-  return [...messages, ...plans, ...gitOps, ...(cleanups ?? [])];
+function timeline({ messages, plans, gitOps, cleanups, userActions }: ConversationDetail): StreamItem[] {
+  return [...messages, ...plans, ...gitOps, ...(cleanups ?? []), ...(userActions ?? [])];
 }
 
 /** 这个对话里开工了的任务的审批：和任务群一样，一张卡说的是哪个任务第几步、谁要做什么（卡在计划确认后收成一行，审批另起）。 */

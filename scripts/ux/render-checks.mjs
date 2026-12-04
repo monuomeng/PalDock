@@ -561,6 +561,25 @@ await page.waitForSelector('.chat-side .task-link');
 check('对话右栏：这个对话提出的任务，点了进任务群；顶上写几个任务、开始时间、从哪发起', cv.tasks.join() === '#/task/task-au00,#/task/task1,#/task/task3' && /3 个任务 · 开始于 .* · 在桌面发起/.test(cv.head), JSON.stringify(cv));
 check('对话发言流：气泡、确认过的计划收成一行带「在任务群里看」、等你确认的计划整张卡、审批卡在流里；不横向滚动', cv.bubbles > 3 && cv.collapsedPlans >= 4 && cv.pendingPlan && cv.approvalCard && cv.overflow <= 0, JSON.stringify(cv));
 
+// 「需要你做」卡片（E1）：标题、步骤、内容是可复制的代码块（超过 8 行收起）、做完发回什么；等你的有两个按钮，点「我发回来了」出输入框；处理过的写结果
+const action = await page.evaluate(() => {
+  const open = document.querySelector('[data-e2e="user-action"][data-status="open"]');
+  const done = document.querySelector('[data-e2e="user-action"][data-status="answered"]');
+  open?.querySelector('[data-e2e="action-answer"]')?.click();
+  return {
+    title: open?.querySelector('.s-card-head b')?.textContent,
+    steps: open?.querySelectorAll('.action-steps li').length,
+    copy: !!open?.querySelector('.code-copy'),
+    folded: open?.querySelector('.code-toggle')?.textContent ?? null,
+    sendBack: open?.textContent?.includes('做完发回：把结果表粘贴回来'),
+    buttons: [...(open?.querySelectorAll(':scope > .actions button') ?? [])].map((b) => b.textContent),
+    textarea: !!open?.querySelector('[data-e2e="action-text"]'),
+    done: done?.textContent?.includes('你发回来了：16.2'),
+    doneButtons: done?.querySelectorAll('button[data-e2e="action-answer"]').length,
+  };
+});
+check('「需要你做」卡片：标题、步骤、可复制的代码块（长的收起）、做完发回什么；「我发回来了」「不做了」，点了出输入框；处理过的写「你发回来了：…」不再有按钮', action.title === '需要你做：在测试库跑一段查询，把结果发回来' && action.steps === 3 && action.copy && action.folded === '展开（共 9 行）' && action.sendBack && action.buttons.join() === '我发回来了,不做了' && action.textarea && action.done && action.doneButtons === 0, JSON.stringify(action));
+
 // 收起左栏和右栏：中间变宽；记在本机，重开还在；收起的左栏等你的排最前
 await page.click('[data-e2e="chat-collapse"]');
 await page.click('[data-e2e="chat-side-collapse"]');

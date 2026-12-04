@@ -4,6 +4,7 @@ import type { PlanDetail } from './plans.js';
 import type { GitOpRecord } from './git-ops.js';
 import type { QuestionRecord } from './questions.js';
 import type { CleanupRecord } from './worktree-cleanup.js';
+import type { UserActionRecord } from './user-actions.js';
 import type { ChannelProvider } from './channels.js';
 
 /**
@@ -129,6 +130,8 @@ export interface ConversationDetail {
   questions: QuestionRecord[];
   /** 这个对话里提出的工作树清理卡片（P4-17，按时间升序）；旧版本没有。 */
   cleanups?: CleanupRecord[];
+  /** 这个对话里的「需要你做」卡片（E1，按时间升序）；旧版本没有。 */
+  userActions?: UserActionRecord[];
   /** 你在这个对话里说的第一句的时间和来源（AU-17 顶上「开始于 … · 来自飞书」）；还没说过话为 null，旧版本没有。 */
   origin?: { at: string; channel: ChannelProvider | null } | null;
   /** 这个对话提出的任务（AU-17 右栏，迁移 048），新的在前；旧版本没有。 */

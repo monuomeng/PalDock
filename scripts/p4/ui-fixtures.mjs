@@ -158,6 +158,11 @@ const detail = {
   ],
   notices: [], wakes: [{ id: 1, sessionId: 's1', trigger: 'user_message', summary: '你的消息', status: 'done', runId: 'r1', requests: 3, note: null, createdAt: at(16), startedAt: at(16), endedAt: at(14) }],
   summary: null, cleanups: [cleanupDone], plans: [...sidePlans.slice(0, 3), plan, sidePlans[3]], gitOps: [], questions: [question],
+  // 「需要你做」卡片（E1，内容是编的）：一张在等你（查询超过 8 行，默认收起），一张你已经发回来了
+  userActions: [
+    { id: 'act-open', workspaceId: 'w1', taskId: 'conv1', sessionId: 's1', runId: 'r1', subtaskId: null, source: 'coordinator', title: '在测试库跑一段查询，把结果发回来', steps: ['连上测试库（只读账号就行）', '跑下面的查询', '把结果表粘贴回来'], content: ['SELECT page, count(*) AS views', '  FROM page_views', ' WHERE day >= DATE \'2026-11-01\'', '   AND day <  DATE \'2026-12-01\'', '   AND client = \'desktop\'', '   AND duration_ms > 500', ' GROUP BY page', ' ORDER BY views DESC', ' LIMIT 20;'].join(String.fromCharCode(10)), contentPath: null, contentBytes: 220, sendBack: '把结果表粘贴回来，或导出成 CSV 拖进对话', status: 'open', reply: null, replyMessageId: null, version: 1, createdAt: at(7), closedAt: null },
+    { id: 'act-done', workspaceId: 'w1', taskId: 'conv1', sessionId: 's1', runId: 'r1', subtaskId: null, source: 'coordinator', title: '告诉我测试库的版本', steps: ['跑 SELECT version();'], content: 'SELECT version();', contentPath: null, contentBytes: 17, sendBack: '版本号', status: 'answered', reply: '16.2', replyMessageId: 9, version: 2, createdAt: at(9), closedAt: at(8) },
+  ],
 };
 const overview = [
   { session: sessions[0], workspaceName: 'PalDock', waiting: true, unread: 0, last: { body: '测试助手想读项目外的两张图做截图对比…', at: at(4) } },

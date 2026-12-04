@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -159,6 +159,7 @@ export class LocalService {
   private kickoff!: KickoffService;
   private hosted!: HostedProcessService;
   private outputs!: OutputService;
+  private userActions!: UserActionService;
   private approvals!: ApprovalConversation;
   private delivery!: DeliveryService;
   private stopper!: StopService;
@@ -237,6 +238,7 @@ export class LocalService {
         kickoff: () => service.kickoff,
         hosted: () => service.hosted,
         outputs: () => service.outputs,
+        userActions: () => service.userActions,
       });
       service.supervisor = new RunSupervisor({
         store,
@@ -307,6 +309,7 @@ export class LocalService {
       service.hosted = new HostedProcessService({ store, publish, log, dataRoot, ...(options.hostedLimits ? { limits: options.hostedLimits } : {}) });
       // 宿主代存文件（save_output）：协调助手只读，内容交给宿主存
       service.outputs = new OutputService({ store, publish, log, dataRoot });
+      service.userActions = new UserActionService({ store, publish, outputs: () => service.outputs });
       plans = new PlanService({ store, scheduler: service.scheduler, integration, supervisor: service.supervisor, kickoff: service.kickoff, publish, log });
       service.plans = plans;
       const tasks = new TaskService({ store, supervisor: service.supervisor, scheduler: service.scheduler, integration, dataRoot, publish });

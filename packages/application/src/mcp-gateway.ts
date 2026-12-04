@@ -24,6 +24,7 @@ import type { StopService } from './stop-service.js';
 import type { KickoffService } from './kickoff.js';
 import type { HostedProcessService } from './hosted-processes.js';
 import type { OutputService } from './output-service.js';
+import type { UserActionService } from './user-actions.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { isPersonalSpace, personalRefusal, PERSONAL_BLOCKED_TOOLS } from './personal-space.js';
@@ -57,6 +58,8 @@ export interface McpGatewayDeps {
   hosted?: () => HostedProcessService | undefined;
   /** 宿主代存文件：save_output。 */
   outputs?: () => OutputService | undefined;
+  /** 「需要你做」卡片（E1）：request_user_action。 */
+  userActions?: () => UserActionService | undefined;
   now?: () => number;
 }
 
@@ -205,6 +208,8 @@ export class McpGateway {
         return this.kickoffService().answer(caller.runId, args as McpToolArgs<'answer_kickoff'>);
       case 'save_output':
         return this.outputs().save(caller.runId, args as McpToolArgs<'save_output'>);
+      case 'request_user_action':
+        return this.userActions().request(caller.runId, args as McpToolArgs<'request_user_action'>);
       case 'start_service':
         return this.hosted().startService(caller.runId, args as McpToolArgs<'start_service'>);
       case 'start_job':
@@ -464,6 +469,12 @@ export class McpGateway {
   private outputs(): OutputService {
     const service = this.deps.outputs?.();
     if (!service) throw new CodedError('unavailable', '代存文件功能未启用');
+    return service;
+  }
+
+  private userActions(): UserActionService {
+    const service = this.deps.userActions?.();
+    if (!service) throw new CodedError('unavailable', '「需要你做」卡片功能未启用');
     return service;
   }
 

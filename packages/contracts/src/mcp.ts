@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { McpToolDefinition } from './ipc.js';
 import { MAX_PLAN_NODES, PlanNodeInput } from './plans.js';
 import { CheckCommand } from './records.js';
+import { MAX_OUTPUT_BYTES } from './outputs.js';
 import type { AgentRole } from './states.js';
 
 const SPECIALISTS: readonly AgentRole[] = ['developer', 'tester', 'reviewer', 'docs', 'researcher'];
@@ -337,6 +338,21 @@ export const MCP_TOOLS = {
       })
       .strict(),
   },
+  request_user_action: {
+    roles: COORDINATOR,
+    description:
+      '只有用户能做的事（在他那边跑查询或命令、提供文件或数据、登录某个系统）时用：PalDock 在对话里出一张「需要你做」卡片，写清做什么、做完把什么发回来。' +
+      '完整的查询或命令放进 content，不要截断（太长 PalDock 会另存成文件，卡上写文件名）。发完这一轮就结束，等他回复；他回了 PalDock 会叫醒你并带上卡片原文。',
+    args: z
+      .object({
+        title: z.string().trim().min(1).max(80).describe('一句话：要他做什么，例如「在你那边跑一段查询，把结果发回来」'),
+        steps: z.array(z.string().trim().min(1).max(500)).min(1).max(12).describe('步骤，一步一条'),
+        content: z.string().min(1).max(MAX_OUTPUT_BYTES).optional().describe('完整的查询或命令，原样给他'),
+        contentName: z.string().trim().min(1).max(120).optional().describe('内容太长另存成文件时用的文件名，例如「订单统计.sql」；不写按 .txt 存'),
+        sendBack: z.string().trim().min(1).max(500).describe('做完把什么发回来，例如「把结果表粘贴回来，或导出成 CSV 拖进对话」'),
+      })
+      .strict(),
+  },
 } as const;
 
 export type McpToolName = keyof typeof MCP_TOOLS;
@@ -348,7 +364,7 @@ export const isMcpTool = (name: string): name is McpToolName => Object.hasOwn(MC
  * 还在评估的协调助手工具（research-task-analysis.md 2.5）：工具说明也算提示词，和协调助手规则的改动跟同一个开关。
  * 开关关着（默认）时不列出，被调用也按没有这个工具拒绝；评估过了再去掉。
  */
-export const EVAL_TOOLS: ReadonlySet<McpToolName> = new Set(['save_output']);
+export const EVAL_TOOLS: ReadonlySet<McpToolName> = new Set(['save_output', 'request_user_action']);
 
 /** 开关状态下这个工具存在吗。 */
 export const mcpToolEnabled = (name: McpToolName, evalOn: boolean): boolean => evalOn || !EVAL_TOOLS.has(name);

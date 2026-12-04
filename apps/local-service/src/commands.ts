@@ -76,6 +76,7 @@ export function createHandlers(
       return { ...detail, origin: first ? { at: first.createdAt, channel: first.channel } : null, plans: tasks.sessionPlans(id), gitOps: store.git.opsOfSession(id, 20), cleanups: store.cleanups.ofSession(id, 10), tasks: own };
     },
     'chat.send': ({ sessionId, text, idempotencyKey }) => void coordinator.send(sessionId, text, idempotencyKey),
+    'userAction.answer': ({ actionId, expectedVersion, text, declined, idempotencyKey }) => coordinator.answerAction(actionId, expectedVersion, text, declined, idempotencyKey),
     'chat.reply': ({ noticeId, text, idempotencyKey }) => {
       const r = coordinator.replyToQuestion(noticeId, text, null, `desktop:${idempotencyKey}`);
       return r.status === 'delivered' ? r : { status: r.status, noticeId: r.noticeId, text: r.text };

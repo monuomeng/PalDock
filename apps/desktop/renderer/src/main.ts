@@ -295,6 +295,7 @@ function isRelevant(event: PersistentEvent): boolean {
       event.type === 'plan.proposed' ||
       (event.type === 'git.proposed' && event.payload.sessionId === chatSession) ||
       (event.type === 'cleanup.changed' && event.payload.sessionId === chatSession) ||
+      (event.type === 'user_action.changed' && event.payload.sessionId === chatSession) ||
       ((event.type === 'question.created' || event.type === 'question.closed') && event.payload.sessionId === chatSession) ||
       detailScope.has(event.aggregateId)
     );

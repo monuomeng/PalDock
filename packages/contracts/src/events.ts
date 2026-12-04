@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AutoDecisionKind, PlanStatus, RecoveryKind } from './plans.js';
 import { NoticeKind, WakeStatus, WakeTrigger } from './conversations.js';
 import { OUTPUT_STATUSES } from './outputs.js';
+import { USER_ACTION_STATUSES } from './user-actions.js';
 import { ChannelAccountStatus, ChannelProvider, ChannelState, InboundRejection } from './channels.js';
 import {
   ApprovalChannel,
@@ -100,6 +101,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   }),
   /** 宿主代存的文件（save_output）要你批、存好了、没存成；聚合 ID 为这条记录的 ID。 */
   z.object({ type: z.literal('output.changed'), payload: z.object({ taskId: Id, runId: Id, status: z.enum(OUTPUT_STATUSES) }) }),
+  /** 「需要你做」卡片出了、你回了、不做了、作废了（E1）；聚合 ID 为卡片 ID。 */
+  z.object({ type: z.literal('user_action.changed'), payload: z.object({ sessionId: Id, taskId: Id, status: z.enum(USER_ACTION_STATUSES) }) }),
   /** 计划被确认、退回或被新一版取代；聚合 ID 为 planId。 */
   z.object({ type: z.literal('plan.status_changed'), payload: transition(PlanStatus) }),
   z.object({
