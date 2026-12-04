@@ -186,7 +186,7 @@ describe('coordinatorReadOnly', () => {
       'git branch -f main HEAD~3', 'git branch --force main HEAD~3', 'git branch newname', 'git branch -u origin/x', 'git branch --unset-upstream', 'git branch --edit-description',
       'cat .npmrc', 'cat .pypirc', 'cat .docker/config.json', 'cat secrets.json', 'cat config/credentials.yml', 'cat .aws/credentials', 'cat .ssh/config',
       'cat .git/FETCH_HEAD', 'cat .git/modules/x/config', 'cat .git/worktrees/x/config.worktree', 'cat app.jks', 'cat .yarnrc.yml',
-      'echo "%OS:a=b%"', 'git log --format="%h %s" -3',
+      'echo "%OS:a=b%"', 'git log --format="%h%d" -3',
       'git remote -v', 'git remote get-url origin', 'git remote show origin', 'git ls-remote --get-url', 'git remote --verbose',
       'tail -f log.txt', 'tail -n 5 -F log.txt', 'Get-Content log.txt -Wait', 'cat',
     ];
@@ -196,7 +196,7 @@ describe('coordinatorReadOnly', () => {
       'git show-ref', 'git for-each-ref', 'git branch -a', 'git branch -vv', 'git branch --list', 'git branch', 'git branch --contains HEAD~1', 'git branch --sort=-committerdate',
       'git diff --name-only HEAD~1', 'echo x', 'stat README.md', 'head -c 100 README.md', 'wc -l README.md', 'cat README.md | head', 'gci | Select-Object Name', 'gci | Sort-Object Length',
       'cat README.md | Select-String x', 'Get-Location', 'Get-ChildItem -Recurse', 'Get-Item README.md', 'Resolve-Path README.md', 'type README.md',
-      'cat .git/packed-refs', 'cat .git/logs/HEAD', 'cat 说明.md', 'tail -n 5 README.md',
+      'cat .git/packed-refs', 'cat .git/logs/HEAD', 'cat 说明.md', 'tail -n 5 README.md', 'git log --format="%h %s" -10', 'git log | cat', 'cat packages/x/credentials.ts', 'cat .docker/Dockerfile',
     ];
     for (const c of normal) expect(check(c), c).toBe(true);
   });

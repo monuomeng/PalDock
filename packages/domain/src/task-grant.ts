@@ -147,7 +147,10 @@ const PLAIN_OPTION = /^-[A-Za-z0-9-]*$/;
 const SPECIAL_DOLLAR = /\$(?![A-Za-z_{])/;
 /** 只读判断放过的 PowerShell 自动变量；出现在参数里就判断不了参数是什么。 */
 const AUTO_VAR = /\$\{?(?:null|true|false|_|PSItem|LASTEXITCODE|\?)\b/i;
-/** 会一直等下去的读法（第四轮探测：答复轮会一直卡到超时）：tail -f / -F / --follow、Get-Content -Wait、不带参数的 cat / type / Get-Content。 */
+/**
+ * 会一直等下去的读法（第四轮探测：答复轮会一直卡到超时）：tail -f / -F / --follow、Get-Content -Wait、
+ * 一句开头不带参数的 cat / type / Get-Content（接在管道后面的 git log | cat 是读管道，不算）。
+ */
 const WAITS = /^tail\b.*\s(?:-[A-Za-z0-9]*[fF][A-Za-z0-9]*|--follow\S*)(?=\s|$)|^(?:Get-Content|gc|cat|type)\b.*\s-Wait\b|^(?:Get-Content|gc|cat|type)\s*$/i;
 /** 能拼进路径里的写法（第三轮探测：gc .e$null""nv 读到 .env）：$null、$true 这类自动变量，或 $ 紧跟在词里的字符后面。 */
 const SPLICED_VAR = /\$\{?(?:null|true|false|_|PSItem)\b|[\w.-]\$/i;
@@ -238,7 +241,10 @@ export function readOnlyCheck(command: string): ReadOnlyCheck {
   const values = (list: string) => [...list.matchAll(STRING)].flatMap((m) => expand(m[1] ?? m[2] ?? ''));
   /** bash 的循环列表：空格分开的词，可以带引号、可以用变量。 */
   const words = (list: string) => [...list.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].flatMap((m) => expand(m[1] ?? m[2] ?? m[3] ?? ''));
-  for (const raw of text.split(/\s*(?:&&|\|\||;|\||\{|\}|\n)\s*/)) {
+  // 分隔符也留下（单数下标）：判断一句是不是接在管道后面
+  const pieces = text.split(/\s*(&&|\|\||;|\||\{|\}|\n)\s*/);
+  for (let i = 0; i < pieces.length; i += 2) {
+    const raw = pieces[i]!;
     // bash 的 do / done / then：去掉关键字后按普通命令看
     const part = raw.trim().replace(/^(?:do|then|else)\s+/, '');
     if (!part || /^(?:do|done|then|fi|else)$/.test(part)) continue;
@@ -274,7 +280,10 @@ export function readOnlyCheck(command: string): ReadOnlyCheck {
     // 判断是不是只读命令时不看引号里的内容（echo "=== $w" 里的等号不是赋值）
     const bare = part.replace(/"[^"]*"|'[^']*'/g, '""');
     // 第三轮探测：参数位置的 ( 是 PowerShell 表达式（Get-Content ('.e'+'nv')），$ 拼在词里（.e$null""nv）：都判断不了读的是哪里
-    if (bare.includes('(') || SPLICED_VAR.test(part) || WAITS.test(bare)) return { kind: 'no' };
+    if (bare.includes('(') || SPLICED_VAR.test(part) || WAITS.test(bare)) {
+      // 管道后面的 cat：只有那句没有参数时才放过（tail -f、-Wait 在哪都算）
+      if (!(pieces[i - 1] === '|' && /^(?:Get-Content|gc|cat|type)\s*$/i.test(bare))) return { kind: 'no' };
+    }
     if (!READONLY_GIT.test(bare) && !READONLY_SHELL.test(bare)) return { kind: 'no' };
     if (READONLY_GIT.test(bare) && unsafeGit(part, expand)) return { kind: 'no' };
     // 用到没定义的变量（$LASTEXITCODE 这类自动变量除外）就判断不了碰的是哪里

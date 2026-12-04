@@ -983,3 +983,27 @@ au09「reply_in_group（评估开关开着）…」报 expected men_9c18… to b
   - readOnlyCheck、classifyCommand 只变了 `git log | cat`，变成不算只读；
   - 答复轮和协调助手新增要问的有 `git log --format="%h %s" -10`、`git log | cat`；
   - `cat 说明.md` 从问变成放行。
+
+收尾（监督线程 12:15Z）：
+- 成对的 `%` 只拦中间没有空白的（`/%[^%\s]+%/`），所以 `git log --format="%h %s"` 放行，`%h%d` 照样问。
+- 不带参数的 cat、type、gc 只有在一句开头时才算「会一直等」。接在管道后面的（`git log | cat`）是读管道，照旧算只读。
+- 敏感文件名收窄：
+  - 名字是 credentials、secrets、secret 的文件，只认没有扩展名，或扩展名是 json、yml、yaml、toml、ini、txt、xml、properties、env、cfg、conf、csv 的。源码不算，比如本仓库的 packages/platform/src/credentials.ts。
+  - `.docker` 不再整段算敏感，只认 `.docker/config.json`。
+
+### 四轮之后的现状
+
+coordinatorReadOnly（答复轮、协调助手）由四道判断组成，依次是：
+1. 字符白名单（plainChars）；
+2. 只读句式（readOnlyCheck、说不准的问、SENSITIVE_GIT）；
+3. 路径范围（commandWords 的每个词都在范围里，不在 Windows 上时不认盘符路径）；
+4. 敏感名（isSensitivePath）。
+
+任何一道不过就问用户。
+
+已知局限（都没改）：
+- `git log -p`、`git show` 会打印历史里曾经提交过的敏感文件内容。按路径判断看不出来。
+- `ls -R`、`Get-ChildItem -Recurse` 会列出项目里敏感文件的名字，但不读内容。
+- Codex 的只读沙箱不拦读：Codex 自己在沙箱里读文件，不来审批，这几道判断管不到。
+- 仓库自己 `.git/config` 里如果有 fsmonitor、pager 这类配置，`git status` 这种只读命令也会跑它。这是仓库内容问题，命令文本里看不出来。
+- `git ls-files --exclude-from=<文件>` 会读参数里的文件。参数值当路径取，所以项目外和敏感的会问，但项目里任意文件能被读到（只影响列出结果）。

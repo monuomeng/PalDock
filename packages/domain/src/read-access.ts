@@ -45,13 +45,17 @@ const SENSITIVE_UNDER_HOME = [
 
 /** 不论在哪都算敏感：仓库的 .git/config（远端地址可能带令牌）、.git/credentials（credential.helper store --file 常用的位置）、.git-credentials、.netrc。 */
 // 第四轮探测（监督线程 12:05Z）：.git 下任何一层的 config、config.worktree、credentials、FETCH_HEAD（子模块、工作树的配置，FETCH_HEAD 带远端地址）；
-// 路径里有一段是 .aws、.ssh、.docker、.gnupg、.kube、.azure 的，不看是不是在家目录下（项目里的 .ssh/config 也算）
+// 路径里有一段是 .aws、.ssh、.gnupg、.kube、.azure 的，不看是不是在家目录下（项目里的 .ssh/config 也算）；.docker 只认 .docker/config.json（项目里常有 .docker/ 放 Dockerfile）
 const SENSITIVE_ANYWHERE =
-  /(?:^|\/)\.git\/(?:.*\/)?(?:config|config\.worktree|credentials|fetch_head)$|(?:^|\/)(?:\.git-credentials|[._]netrc)$|(?:^|\/)\.(?:aws|ssh|docker|gnupg|kube|azure)\//;
+  /(?:^|\/)\.git\/(?:.*\/)?(?:config|config\.worktree|credentials|fetch_head)$|(?:^|\/)(?:\.git-credentials|[._]netrc)$|(?:^|\/)\.(?:aws|ssh|gnupg|kube|azure)\/|(?:^|\/)\.docker\/config\.json$/;
 
 const SENSITIVE_NAME = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain))$/;
-/** 第四轮探测：包管理器、数据库、容器的凭据文件，名字（不含扩展名）是 credentials、secrets、secret 的文件，Java 密钥库。不分大小写。 */
-const SENSITIVE_FILE = /^(?:\.npmrc|\.yarnrc(?:\.yml)?|\.pypirc|\.pgpass|\.htpasswd|\.dockercfg|(?:credentials|secrets?)(?:\.[^.]+)?|.*\.(?:jks|keystore))$/i;
+/**
+ * 第四轮探测：包管理器、数据库、容器的凭据文件，Java 密钥库，名字是 credentials、secrets、secret 的数据文件
+ * （没有扩展名，或是 json、yml、toml、ini、env 这类配置格式；源码 credentials.ts 不算）。不分大小写。
+ */
+const SENSITIVE_FILE =
+  /^(?:\.npmrc|\.yarnrc(?:\.yml)?|\.pypirc|\.pgpass|\.htpasswd|\.dockercfg|(?:credentials|secrets?)(?:\.(?:json|ya?ml|toml|ini|txt|xml|properties|env|cfg|conf|csv))?|.*\.(?:jks|keystore))$/i;
 /** 文件名看起来像密钥（.env*、*.pem、*.key、私钥文件、.npmrc、secrets.json……），不看位置。 */
 export const isSensitiveName = (name: string): boolean => SENSITIVE_NAME.test(name) || SENSITIVE_FILE.test(name);
 
