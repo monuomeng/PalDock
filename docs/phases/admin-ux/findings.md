@@ -1105,6 +1105,7 @@ render-checks 新增 1 条（按钮只对正在干活的成员出、空说明不
 - 「恢复」原来只认被中断的 Run。打断停下的那一轮记的是取消，所以阻塞后点不了恢复。现在干活的 Run 记了取消、这一步阻塞的，也能续用原会话。调用方只对阻塞的步骤用。
 - 55581b9 的 CI（run 47345550108，第 1 次）：Windows 全过。macOS 没执行：GitHub 没分配到 runner（runner 容量不够，排队 15 分钟后被取消，一个步骤都没跑），没重跑。macOS 上的验证由下一次推送补上。
 - 同样没分到 macOS runner 的还有 b8f70de、3aa8f37、7842100（7842100 是第 4 次；Windows 过）。都没重跑，macOS 由下一次推送补上：7842100 之后的 73c9cf2、4461ec8 两个平台都过。
+- 103625b 的 CI（run 47401344745，第 1 次）：Windows 全过。macOS 第 5 次没分到 runner（注解同上：`The job was not acquired by Runner of type hosted even after multiple attempts`，排队 15 分钟后被 GitHub 取消，一个步骤都没跑），整次运行因此记为失败。没重跑。macOS 上的验证由紧接着的 6608a29 补上（run 47401603697，第 1 次，两个平台都过；它只比 103625b 多一处文档改动）。
 
 ## AU-10：下游正在跑时上游被改要求重开（2026-12-04，d-eval --au10 的模拟执行器跑出来的）
 
