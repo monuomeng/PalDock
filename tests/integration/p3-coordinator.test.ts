@@ -722,6 +722,22 @@ describe('AU-09 第 5 条：事件游标（迁移 062），重启后补唤醒、
     expect(store.coordinator.eventsAfterWakeCursor(500).filter((e) => e.type === 'subtask.status_changed')).toEqual([]);
   });
 
+  it('后提交的一批先到、游标越过了前一条没处理的事件：重启时往回多看一段，补上一次', async () => {
+    const work = await dispatched();
+    const onEvents = coordinator.onEvents;
+    coordinator.onEvents = () => {};
+    work.fail('编译不过');
+    await blocked();
+    coordinator.onEvents = onEvents;
+    say('后来又说了一句'); // 这一批的事件号更大，处理完游标就越过了阻塞那条
+    expect(store.coordinator.eventsAfterWakeCursor(500).some((e) => e.type === 'subtask.status_changed')).toBe(false);
+    expect(blockWakes()).toEqual([]);
+    restartCoordinator();
+    expect(blockWakes()).toHaveLength(1);
+    restartCoordinator();
+    expect(blockWakes()).toHaveLength(1);
+  });
+
   it('生成唤醒和推进游标是一个事务：推进游标时出错，这一批的唤醒也没留下，重启后补上一次', async () => {
     const work = await dispatched();
     const advance = store.coordinator.advanceWakeCursor;

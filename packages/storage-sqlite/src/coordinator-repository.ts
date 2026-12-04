@@ -283,9 +283,10 @@ export class CoordinatorRepository implements CoordinatorStorePort {
     });
   }
 
-  /** 游标之后、还没按它生成过唤醒的事件（按事件号，最多 limit 条）。 */
-  eventsAfterWakeCursor(limit: number): PersistentEvent[] {
-    return this.events.since(this.db.get<{ seq: number }>(`SELECT seq FROM event_wake_cursor WHERE id = 1`)?.seq ?? 0, limit);
+  /** 游标之后（往回多看 lookback 条）的事件，按事件号，最多 limit 条。 */
+  eventsAfterWakeCursor(limit: number, lookback = 0): PersistentEvent[] {
+    const cursor = this.db.get<{ seq: number }>(`SELECT seq FROM event_wake_cursor WHERE id = 1`)?.seq ?? 0;
+    return this.events.since(Math.max(0, cursor - lookback), limit);
   }
 
   advanceWakeCursor(seq: number): void {

@@ -86,6 +86,8 @@ export interface CoordinatorDeps {
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** 启动时按事件游标补唤醒，每次取多少条事件。 */
 const REPLAY_PAGE = 500;
+/** 启动补唤醒时从游标往回多看多少条事件。 */
+const REPLAY_LOOKBACK = 200;
 /** 处理过的「需要你做」卡片在对话详情里只带内容的前这么多字。 */
 const CLOSED_ACTION_PREVIEW = 2000;
 /** 卡片上的回复只显示第一行开头；全文是 replyMessageId 那条消息。 */
@@ -593,7 +595,8 @@ export class CoordinatorService {
    */
   private replayUnwokenEvents(): void {
     this.replayed = true;
-    for (let events = this.store.coordinator.eventsAfterWakeCursor(REPLAY_PAGE); events.length > 0; ) {
+    // 往回多看一段：提交和广播之间如果隔了 await，后提交的一批可能先到、把游标推过了前一批（去重键挡重复）
+    for (let events = this.store.coordinator.eventsAfterWakeCursor(REPLAY_PAGE, REPLAY_LOOKBACK); events.length > 0; ) {
       if (!this.wakeFromEvents(events)) return;
       events = this.store.coordinator.eventsAfterWakeCursor(REPLAY_PAGE);
     }
