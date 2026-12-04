@@ -44,6 +44,10 @@ const client = new IpcClient(
     sendToMain('paldock:ephemeral', event);
     if (event.type === 'delivery.interrupt') notify(event);
   },
+  {
+    onDisconnect: () => void reconnect(),
+    onInvalidFrame: (problem) => console.error(`[ipc] 跳过一帧过不了契约的：${problem}`),
+  },
 );
 let connected = false;
 let dataRoot: string | undefined;
@@ -228,9 +232,13 @@ function publishStatus(status: unknown): void {
   broadcast('paldock:status', status);
 }
 
+/** 最近一次服务就绪时的连接信息：服务还在、连接断了时按它重连（令牌和管道名只留在主进程）。 */
+let lastReady: Extract<HostStatus, { state: 'ready' }> | undefined;
+
 async function onHostStatus(status: HostStatus): Promise<void> {
   const generation = ++statusGeneration;
   connected = false;
+  lastReady = status.state === 'ready' ? status : undefined;
   // 令牌和管道名只留在主进程
   publishStatus(status.state === 'ready' ? { state: 'ready' } : status);
   if (status.state !== 'ready') return;
@@ -241,6 +249,32 @@ async function onHostStatus(status: HostStatus): Promise<void> {
   connected = true;
   publishStatus({ state: 'connected', interruptedRuns: status.interruptedRuns, dataRoot });
   refreshTray();
+}
+
+/**
+ * 服务还在、连接断了（2026-12-04：以前只在服务重新就绪时才连，服务没重启就一直断着）：退避着重连，带上收到的最后一个序号补发。
+ * 服务本身退出了会有新的状态（重启中、就绪）进来，换了一代就停下，交给 onHostStatus。
+ */
+async function reconnect(): Promise<void> {
+  const generation = statusGeneration;
+  if (!lastReady) return;
+  connected = false;
+  publishStatus({ state: 'reconnecting' });
+  for (let attempt = 0; ; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(5000, 300 * 2 ** attempt)));
+    const target = lastReady;
+    if (generation !== statusGeneration || !target) return;
+    try {
+      await client.connect(target.ipcPath, target.token);
+    } catch {
+      continue;
+    }
+    if (generation !== statusGeneration) return;
+    connected = true;
+    publishStatus({ state: 'connected', interruptedRuns: 0, dataRoot });
+    refreshTray();
+    return;
+  }
 }
 
 function fromOurRenderer(event: IpcMainInvokeEvent): boolean {

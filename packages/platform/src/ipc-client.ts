@@ -21,11 +21,18 @@ export class IpcClient {
   private socket: Socket | undefined;
   private readonly pending = new PendingRequests();
   private lastSeq: number | undefined;
+  private closing = false;
 
   constructor(
     private readonly onEvent: (event: PersistentEvent) => void,
     /** 临时事件（流式输出片段），断线期间的不补发。 */
     private readonly onEphemeral: (event: EphemeralEvent) => void = () => {},
+    private readonly hooks: {
+      /** 握手完成后连接断了（服务退出、或服务还在但连接没了）：调用方决定要不要重连。 */
+      onDisconnect?: () => void;
+      /** 收到过不了契约的帧：跳过这一帧、不断开连接，只报帧的种类、事件类型、序号和字段路径（不带值）。 */
+      onInvalidFrame?: (problem: string) => void;
+    } = {},
   ) {}
 
   /** 握手完成且补发结束后 resolve；握手前连接被关闭（令牌错误、超时、版本不符）则 reject。 */
@@ -45,12 +52,18 @@ export class IpcClient {
       socket.on('close', () => {
         if (!welcomed) reject(new Error('IPC 握手未完成即断开'));
         this.pending.rejectAll(new Error('IPC 连接已断开'));
+        // 自己 close() 的不算；换了新连接后旧连接的关闭也不算
+        if (welcomed && this.socket === socket && !this.closing) this.hooks.onDisconnect?.();
       });
       readFrames(
         socket,
         (raw) => {
           const parsed = ServerFrame.safeParse(raw);
-          if (!parsed.success) return socket.destroy();
+          if (!parsed.success) {
+            // 2026-12-04：开工会那一轮的 run.created 过不了契约，以前这里直接断开连接，之后整个界面都是「IPC 未连接」
+            if (welcomed) return this.skipInvalid(raw, parsed.error.issues);
+            return socket.destroy();
+          }
           const frame = parsed.data;
           if (frame.kind === 'welcome') {
             this.lastSeq ??= frame.headSeq;
@@ -66,7 +79,8 @@ export class IpcClient {
             else this.pending.reject(frame.id, new CodedError(frame.error.code, frame.error.message));
           }
         },
-        () => socket.destroy(),
+        // 握手前坏帧就断开；握手后一行解析不了或超长只跳过这一行（超长的那个请求由服务端改回错误结果，见 local-service 的 send）
+        (error) => (welcomed ? this.hooks.onInvalidFrame?.(`frame ${error.kind}`) : socket.destroy()),
       );
     });
   }
@@ -78,9 +92,27 @@ export class IpcClient {
   }
 
   /** 等连接真正关闭后再返回，之后不会再收到任何事件。 */
-  close(): Promise<void> {
+  async close(): Promise<void> {
     const socket = this.socket;
-    if (!socket || socket.destroyed) return Promise.resolve();
-    return new Promise((resolve) => socket.destroy().once('close', () => resolve()));
+    if (!socket || socket.destroyed) return;
+    this.closing = true;
+    try {
+      await new Promise<void>((resolve) => socket.destroy().once('close', () => resolve()));
+    } finally {
+      this.closing = false;
+    }
+  }
+
+  /**
+   * 跳过一帧过不了契约的：事件照样往前记序号（重连补发不会再发它），结果帧让对应的请求失败，临时事件直接丢。
+   * 报的内容只有帧的种类、事件类型、序号和字段路径、错误码。
+   */
+  private skipInvalid(raw: unknown, issues: readonly { path: readonly PropertyKey[]; code: string }[]): void {
+    const frame = (raw ?? {}) as { kind?: unknown; id?: unknown; event?: { type?: unknown; seq?: unknown } };
+    const seq = typeof frame.event?.seq === 'number' ? frame.event.seq : undefined;
+    if (frame.kind === 'event' && seq !== undefined) this.lastSeq = Math.max(this.lastSeq ?? 0, seq);
+    if (frame.kind === 'result' && typeof frame.id === 'string') this.pending.reject(frame.id, new CodedError('internal', '服务返回的结果格式不对'));
+    const what = [String(frame.kind), typeof frame.event?.type === 'string' ? frame.event.type : '', seq === undefined ? '' : `#${seq}`].filter(Boolean).join(' ');
+    this.hooks.onInvalidFrame?.(`${what} ${issues.map((i) => `${i.path.map(String).join('.')}:${i.code}`).join(', ')}`);
   }
 }

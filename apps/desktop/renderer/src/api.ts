@@ -109,6 +109,8 @@ export type HostStatus =
   | { state: 'starting' | 'ready' }
   | { state: 'connected'; interruptedRuns: number; dataRoot?: string }
   | { state: 'restarting'; inMs: number }
+  /** 服务还在、和它的连接断了，主进程在重连（重连上会补发断开期间的事件）。 */
+  | { state: 'reconnecting' }
   | { state: 'stopped'; reason: string; message?: string };
 
 declare global {

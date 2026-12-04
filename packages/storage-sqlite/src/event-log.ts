@@ -69,18 +69,28 @@ export class EventLog {
     return this.db.get<{ seq: number }>(SELECT_HEAD)!.seq;
   }
 
-  /** 断线续拉：读库时再按契约校验一次，旧版本或损坏的行会在这里暴露。 */
+  /** 断线续拉：读库时再按契约校验一次，过不了的行（旧版本或损坏）跳过并报 reportInvalid，不让调用方抛错。 */
   since(afterSeq: number, limit: number): PersistentEventT[] {
-    return this.db.all<EventRow>(SELECT_SINCE, afterSeq, limit).map((r) =>
-      PersistentEvent.parse({
+    return this.page(afterSeq, limit).events;
+  }
+
+  /** 读一页：events 是过得了契约的，lastSeq 是这一页读到的最后一行（含跳过的），rows 是读到几行；补发按它往下翻。 */
+  page(afterSeq: number, limit: number): { events: PersistentEventT[]; lastSeq: number; rows: number } {
+    const rows = this.db.all<EventRow>(SELECT_SINCE, afterSeq, limit);
+    const events = rows.flatMap((r) => {
+      const parsed = PersistentEvent.safeParse({
         schemaVersion: r.schema_version,
         seq: r.seq,
         aggregateId: r.aggregate_id,
         occurredAt: r.occurred_at,
         type: r.type,
         payload: JSON.parse(r.payload),
-      }),
-    );
+      });
+      if (parsed.success) return [parsed.data];
+      this.reportInvalid(invalidText(r.type, r.seq, parsed.error.issues));
+      return [];
+    });
+    return { events, lastSeq: rows.at(-1)?.seq ?? afterSeq, rows: rows.length };
   }
 }
 

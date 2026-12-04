@@ -36,6 +36,8 @@ function statusText(status: HostStatus): string {
       return '已连接';
     case 'restarting':
       return `本地服务已退出，${Math.round(status.inMs / 1000)} 秒后重启`;
+    case 'reconnecting':
+      return '和本地服务的连接断了，正在重连…（后台的任务不受影响）';
     case 'stopped':
       return `本地服务已停止（${status.message ?? status.reason}），请重启应用`;
   }

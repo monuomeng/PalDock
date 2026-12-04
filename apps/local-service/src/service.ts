@@ -7,12 +7,13 @@ import {
   ClientFrame,
   CodedError,
   CommandArgs,
+  EphemeralEvent,
   EXTERNAL_ENDPOINT_FILE,
+  MAX_FRAME_BYTES,
   SCHEMA_VERSION,
   type ExternalClientRecord,
   type ExternalEndpoint,
   type CommandName,
-  type EphemeralEvent,
   type ErrorCode,
   type PersistentEvent,
   type RuntimeAdapter,
@@ -173,6 +174,8 @@ export class LocalService {
     if (!lock.acquired) throw new DataRootLockedError(lock.holderPid);
     try {
       const store = await openStore(dataRoot);
+      // 过不了契约的事件（入库时、补发读库时）：只记类型、序号、字段路径，不带值
+      store.events.reportInvalid = (problem) => log(`event not sendable: ${problem}`);
       // 个人空间（AU-16）：第一次启动就有，之后每次启动确认一遍
       const personal = ensurePersonalSpace(store, dataRoot);
       // 启动时没有任何执行器连接：未结束的 Run 一律中断，由用户在「待我处理」里选择恢复、重新开始或放弃
@@ -389,7 +392,13 @@ export class LocalService {
     /** 对外 MCP 服务的连接（试验）：只能列出、调用对外工具。 */
     let external: ExternalClientRecord | undefined;
     const helloTimer = setTimeout(() => socket.destroy(), HELLO_TIMEOUT_MS);
-    const send = (frame: ServerFrame) => writeFrame(socket, frame);
+    const send = (frame: ServerFrame) => {
+      const text = serializeFrame(frame);
+      if (Buffer.byteLength(text) <= MAX_FRAME_BYTES) return void socket.write(text);
+      // 超过一帧的上限：桌面会把它当坏行丢掉，请求就一直等着。结果改成错误回去，其他帧不发，都记日志（只记种类和大小）
+      this.log(`ipc frame too large: ${frame.kind} ${Buffer.byteLength(text)} bytes`);
+      if (frame.kind === 'result') writeFrame(socket, { kind: 'result', id: frame.id, ok: false, error: { code: 'internal', message: '结果太大，发不过来' } });
+    };
     const drop = (reason: string) => {
       this.log(`ipc client dropped: ${reason}`);
       socket.destroy();
@@ -499,24 +508,34 @@ export class LocalService {
   }
 
   /** 按批读取并一次写出整批，减少系统调用。 */
+  /** 补发：过不了契约的行在 page() 里跳过并记日志（以前读到就抛错，抛在连接回调里会让服务退出）。 */
   private replay(socket: Socket, afterSeq: number): void {
     for (let seq = afterSeq; ; ) {
-      const batch = this.store.events.since(seq, REPLAY_BATCH);
-      if (batch.length > 0) socket.write(eventFrames(batch));
-      if (batch.length < REPLAY_BATCH) return;
-      seq = batch.at(-1)!.seq;
+      const { events, lastSeq, rows } = this.store.events.page(seq, REPLAY_BATCH);
+      if (events.length > 0) socket.write(eventFrames(events));
+      if (rows < REPLAY_BATCH) return;
+      seq = lastSeq;
     }
   }
 
   /** 每批事件只序列化一次，再写给所有客户端。 */
   private broadcast(events: PersistentEvent[]): void {
-    if (events.length === 0) return;
-    const text = eventFrames(events);
+    // 入库时过不了契约的不发（EventLog.unsendable，已记日志）：桌面收到会当坏帧
+    const sendable = events.filter((e) => !this.store.events.unsendable.has(e.seq));
+    if (sendable.length === 0) return;
+    const text = eventFrames(sendable);
     for (const client of this.clients) client.write(text);
   }
 
   /** 临时事件（流式输出片段）只发给当前在线的客户端，不入库、不重放。 */
   private broadcastEphemeral(event: EphemeralEvent): void {
+    // 和持久事件一样：过不了契约的不发（桌面会当坏帧），记日志；测试里直接抛错（PALDOCK_STRICT_EVENTS）
+    const checked = EphemeralEvent.safeParse(event);
+    if (!checked.success) {
+      const problem = `ephemeral ${event.type} ${checked.error.issues.map((i) => `${i.path.map(String).join('.')}:${i.code}`).join(', ')}`;
+      if (process.env.PALDOCK_STRICT_EVENTS === '1') throw new Error(`临时事件过不了契约：${problem}`);
+      return this.log(`event not sendable: ${problem}`);
+    }
     const text = serializeFrame({ kind: 'ephemeral', event } satisfies ServerFrame);
     for (const client of this.clients) client.write(text);
   }
