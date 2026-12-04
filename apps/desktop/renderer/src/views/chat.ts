@@ -351,7 +351,10 @@ function messageView(m: MessageRecord, runAgents: ConversationDetail['runAgents'
   // 你的话原样显示；协调助手写的认粗体、行内代码和 ``` 代码段
   // 时间上悬停写这条用的执行器和模型（取自那次运行的记录；中途换过执行器时和顶上写的不一样）
   const agent = m.runId ? runAgents[m.runId] : undefined;
-  return speech(mine ? '你' : '协调助手', mine, [from ? h('span', { class: 'from-tag' }, from) : null], mine ? [m.body] : richBlocks(m.body), m.createdAt, null, agent ? `用 ${agentText(agent.executor, agent.model)}` : undefined);
+  // 成员在任务群里的答复（AU-09 3b）：对话里没有成员名单，写「任务成员」，去任务群里看是谁
+  const member = m.speaker?.startsWith('member:') && m.taskId;
+  const meta = [from ? h('span', { class: 'from-tag' }, from) : null, member ? h('a', { class: 'from-tag', href: taskLink(m.taskId!) }, '在任务群里答复的') : null];
+  return speech(mine ? '你' : member ? '任务成员' : '协调助手', mine, meta, mine ? [m.body] : richBlocks(m.body), m.createdAt, null, agent ? `用 ${agentText(agent.executor, agent.model)}` : undefined);
 }
 
 /** 计划：等你确认时整张卡；确认过、退回、被取代的收成一行，带「在任务群里看」。 */

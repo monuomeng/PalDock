@@ -384,10 +384,14 @@ const mentions = await page.evaluate(async () => {
   const text = (id) => line(id)?.textContent ?? '';
   const buttons = (id) => [...(line(id)?.querySelectorAll('button') ?? [])].map((b) => b.dataset.action);
   const shown = {
-    queued: text('men-q').includes('已排队') && text('men-q').includes('开工时会带上'),
-    handed: text('men-h') === '已送达 · 已交给执行器（还没读到）',
+    queued: text('men-q').includes('已排队') && text('men-q').includes('这一步在审阅，审完后开一轮答复'),
+    handed: text('men-h').startsWith('已送达 · 已交给执行器（还没读到）'),
     read: text('men-r').includes('已送达 · 已读到'),
-    handled: text('men-d').includes('已送达 · 在这一轮处理了'),
+    handled: text('men-d').includes('已送达 · 在这一轮处理了 · 新开了一轮答复（续用它原来的会话）'),
+    // 3b：送到了、没在群里答的给「去执行记录看」（指向那次 Run）；答复记进群里的不给
+    runLink: line('men-r')?.querySelector('[data-action="mention-run"]')?.getAttribute('href')?.includes('run=r1') && !line('men-d')?.querySelector('[data-action="mention-run"]'),
+    // 成员的答复署成员的名字，不写协调助手
+    memberReply: [...document.querySelectorAll('.tg-stream .msg')].some((el) => el.querySelector('.msg-meta strong')?.textContent === '开发助手' && el.textContent.includes('tasklist 能看到 tree-runner')),
     // 重发过的那条只显示最后一次，标第几次发
     unknown: !line('men-u1') && text('men-u2').startsWith('送达未知') && text('men-u2').includes('第 2 次发'),
     unknownButtons: buttons('men-u2').join(),
@@ -408,8 +412,8 @@ const mentions = await page.evaluate(async () => {
   return { ...shown, resend: calls.find(([n]) => n === 'mention.resend')?.[1]?.mentionId, drop: calls.find(([n]) => n === 'mention.drop')?.[1]?.mentionId };
 });
 check(
-  '@ 成员的投递状态：排队、已交给还没读到、已读到、处理了；送达未知带「再发一次」「不发了」（发 mention.resend / drop）；未送达写原因，叫停的不能重发',
-  mentions.queued && mentions.handed && mentions.read && mentions.handled && mentions.unknown && mentions.unknownButtons === 'mention-resend,mention-drop' && mentions.stopped && mentions.stoppedButtons === 0 && mentions.rejected && mentions.rejectedButtons === 'mention-resend' && mentions.inSpeech && mentions.resend === 'men-u2' && mentions.drop === 'men-u2',
+  '@ 成员的投递状态：排队（写原因）、已交给还没读到、已读到、处理了（写怎么带上的）；没在群里答的给「去执行记录看」；成员的答复署成员名；送达未知带「再发一次」「不发了」（发 mention.resend / drop）；未送达写原因，叫停的不能重发',
+  mentions.queued && mentions.handed && mentions.read && mentions.handled && mentions.runLink && mentions.memberReply && mentions.unknown && mentions.unknownButtons === 'mention-resend,mention-drop' && mentions.stopped && mentions.stoppedButtons === 0 && mentions.rejected && mentions.rejectedButtons === 'mention-resend' && mentions.inSpeech && mentions.resend === 'men-u2' && mentions.drop === 'men-u2',
   JSON.stringify(mentions),
 );
 await goShown('#/task/task-mention?r=send');

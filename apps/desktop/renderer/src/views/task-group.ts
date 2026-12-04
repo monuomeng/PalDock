@@ -105,9 +105,10 @@ function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null, re
   const approvals = approvalsOf(detail, stepNo);
   const carded = new Set(approvals.map(({ approval }) => approval.id));
   const members = new Map((detail.members ?? []).map((m) => [m.role, m.name]));
+  const memberNames = new Map((detail.members ?? []).map((m) => [m.id, m.name]));
   const items: Item[] = [
     ...(talk?.origin ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, false, null, quoteOf(task.id, m, refresh)) })),
-    ...(talk?.messages ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, true, mentionLine(talk?.mentions ?? [], m.id, refresh), quoteOf(task.id, m, refresh)) })),
+    ...(talk?.messages ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, true, mentionLine(talk?.mentions ?? [], m.id, refresh), quoteOf(task.id, m, refresh), speakerOf(m, memberNames)) })),
     ...entriesOf(detail, carded),
     ...approvals.map(({ approval, who, step }) => ({ at: approval.requestedAt, el: approvalCard(approval, who, step, act) })),
     ...(plan ? [planItem(plan, act)] : []),
@@ -188,12 +189,14 @@ function mentionLine(mentions: readonly MentionRecord[], messageId: number, refr
   const resend = h('button', { type: 'button', class: 'link', 'data-action': 'mention-resend', onclick: run(() => call('mention.resend', { mentionId: last.id, idempotencyKey: `resend-${crypto.randomUUID()}` })) }, '再发一次');
   const drop = h('button', { type: 'button', class: 'link', 'data-action': 'mention-drop', onclick: run(() => call('mention.drop', { mentionId: last.id })) }, '不发了');
   const buttons = last.status === 'unknown' ? [resend, drop] : last.status === 'undelivered' && last.reason !== '任务已叫停' ? [resend] : [];
+  // 送到了、没在群里答（它在那一轮的回复里答的）：去执行记录看
+  const record = last.status === 'delivered' && last.replyMessageId === null && last.targetRunId ? h('a', { href: taskLink(last.taskId, last.targetRunId), 'data-action': 'mention-run' }, '去执行记录看') : null;
   return h(
     'p',
     { class: `hint mention-state ${last.status}`, 'data-mention': last.id, role: 'status' },
     mentionText(last),
     tries.length > 1 ? `（第 ${tries.length} 次发）` : null,
-    ...buttons.flatMap((b) => [' · ', b]),
+    ...[...(record ? [record] : []), ...buttons].flatMap((b) => [' · ', b]),
     error,
   );
 }
@@ -207,7 +210,11 @@ const quoteOf = (taskId: string, m: MessageRecord | TaskMessage, refresh: () => 
   document.getElementById('task-say')?.focus();
 };
 
-function messageView(m: MessageRecord | TaskMessage, recorded: boolean, mention: HTMLElement | null = null, quote?: () => void): HTMLElement {
+/** 成员在任务群里的答复（AU-09 3b，speaker 是 member:成员编号）署成员的名字。 */
+const speakerOf = (m: MessageRecord, names: ReadonlyMap<string, string>): string | undefined =>
+  m.speaker?.startsWith('member:') ? (names.get(m.speaker.slice('member:'.length)) ?? '成员') : undefined;
+
+function messageView(m: MessageRecord | TaskMessage, recorded: boolean, mention: HTMLElement | null = null, quote?: () => void, who?: string): HTMLElement {
   if (m.role === 'system') {
     // 专业助手问你的编号问题：任务群的输入框交给协调助手，答问题要在对话里点「回复这个问题」
     const ref = /^Q(\d+)\s/.exec(m.body);
@@ -223,7 +230,7 @@ function messageView(m: MessageRecord | TaskMessage, recorded: boolean, mention:
   ];
   const elsewhere =
     'replyElsewhere' in m && m.replyElsewhere ? h('p', { class: 'hint' }, '协调助手在对话里一起回复了，', h('a', { href: chatLink({ sessionId: m.sessionId }) }, '去看')) : null;
-  return speech(mine ? '你' : '协调助手', mine, meta, mine ? [m.body] : richBlocks(m.body), m.createdAt, mention ?? elsewhere);
+  return speech(mine ? '你' : (who ?? '协调助手'), mine, meta, mine ? [m.body] : richBlocks(m.body), m.createdAt, mention ?? elsewhere);
 }
 
 /** 团队动态各条的种类。 */

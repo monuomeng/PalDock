@@ -317,10 +317,11 @@ const mention = (id, messageId, memberId, status, min, more = {}) => ({
   createdAt: at(min), sentAt: null, updatedAt: at(min), ...more,
 });
 const mentionRecords = [
-  mention('men-q', 31, 'm-test', 'queued', 8.5),
+  mention('men-q', 31, 'm-test', 'queued', 8.5, { reason: '这一步在审阅，审完后开一轮答复' }),
   mention('men-h', 32, 'm-dev', 'delivered', 8, { stage: 'handed', via: 'append', targetRunId: 'r1' }),
   mention('men-r', 33, 'm-dev', 'delivered', 7.5, { stage: 'read', via: 'append', targetRunId: 'r1' }),
-  mention('men-d', 34, 'm-dev', 'delivered', 7, { stage: 'handled', via: 'append', targetRunId: 'r1', adoptedRunId: 'r1' }),
+  // 答复轮（3b）：开工时带上、答复记进任务群（消息 39，署开发助手）
+  mention('men-d', 34, 'm-dev', 'delivered', 7, { stage: 'handled', via: 'turn_start', targetRunId: 'r2', adoptedRunId: 'r2', reason: '新开了一轮答复（续用它原来的会话）', replyMessageId: 39 }),
   mention('men-u1', 35, 'm-rev', 'unknown', 6.5, { via: 'append', targetRunId: 'r1', reason: '发出后没拿到回执，PalDock 不会自动重发' }),
   mention('men-u2', 35, 'm-rev', 'unknown', 6.4, { via: 'append', targetRunId: 'r1', resendOf: 'men-u1', reason: '它这一轮结束时还没处理到这条消息，PalDock 不会自动重发' }),
   mention('men-s', 36, 'm-dev', 'undelivered', 6, { reason: '任务已叫停' }),
@@ -350,7 +351,10 @@ const mentionDetail = {
   task: { ...au00Detail.task, id: 'task-mention', title: '群里 @ 成员' },
   talk: {
     ...au00Detail.talk,
-    messages: mentionMessages.map(([id, body, min]) => ({ ...msg(id, 'user', body, min), taskId: 'task-mention', replyElsewhere: false })),
+    messages: [
+      ...mentionMessages.map(([id, body, min]) => ({ ...msg(id, 'user', body, min), taskId: 'task-mention', replyElsewhere: false })),
+      { ...msg(39, 'assistant', '不用重启电脑：进程和任务分开起，关掉任务后用 tasklist 能看到 tree-runner 还在。', 6.8), runId: 'r2', speaker: 'member:m-dev', taskId: 'task-mention', replyElsewhere: false },
+    ],
     mentions: mentionRecords,
   },
 };
