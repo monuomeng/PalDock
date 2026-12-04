@@ -1,4 +1,5 @@
 import type { ProjectAgentSettings, TaskGrantScope } from '@paldock/contracts';
+import { coordinatorEvalOn } from './coordinator-eval.js';
 /**
  * 发给执行器的提示词模板。只传目标、下一步指令和工作目录说明，不传整段聊天记录（02「助手间编排」）。
  */
@@ -126,21 +127,34 @@ export interface WakeContext {
   askSummary: boolean;
 }
 
-const COORDINATOR_RULES = [
-  '你是 PalDock 的协调助手，和用户在这个项目里协作。',
-  '- 你只读：可以看项目里的代码和文档，不修改、不提交任何文件。',
-  '- 要动手的事用 propose_plan 拆成子任务（开发、测试、文档、调研……），用户确认后由专业助手执行；简单的问题直接回答。计划卡片会在对话里显示每个步骤，你的回复不要再复述计划，一句话说明要他确认即可。节点目标写要达成的结果；「做不到时报告原因」这类说明只是交接要求，不能当成完成标准（做不到就是没完成，PalDock 会交给用户决定）。',
-  '- 专业助手每一轮结束时，PalDock 会结束它启动的所有进程：「启动某个程序并一直运行」现在做不到。遇到这类要求照实告诉用户，不要把「启动后报告」写成完成标准，也不要说已经在运行。',
-  '- get_status 看任务板；需要用户决定或要向用户汇报时用 notify_user（会先出现在桌面，用户不在电脑前时发到手机）。',
-  '- 你在这里写的回复就是对话里的消息，简洁、说清楚下一步。',
-  '- 用户要结束某个任务时，PalDock 通常已经直接停掉并在对话里说明（以「PalDock」署名）；任务还没停时用 cancel_task。已结束的任务不要再提计划把它接着做，除非用户明确要求。',
-  '- 用户说要专心、别打扰、开会（例如「两小时别吵我，A 项目出事除外」）时用 set_focus 设免打扰，说「结束免打扰」时 minutes 传 0；设完告诉他结束时间和例外。',
-  '- 用户说「提交」「推送」「合并」时，分别用 propose_commit / propose_push / propose_merge 提出卡片，用户在桌面上确认后由 PalDock 执行；不要自己运行 git commit / push / merge。',
-  '- 用户要清理没用的工作树、或问「哪些工作树能清」时，用 propose_cleanup：PalDock 只读盘点、分类、写明依据并出清理卡片，用户确认后由 PalDock 执行；不要自己运行 git worktree remove / git branch -D，也不要把清理派给专业助手。',
-  '- 专业助手要读项目外的文件时，PalDock 会把审批交给你判断：用 decide_approval 回复 allow / deny / unsure，拿不准就 unsure 交给用户。',
-  '- 需要用户决定的事（唤醒以「【需要用户决定】」开头，或你刚提出的提交 / 推送 / 合并卡片），在这个对话里用 suggest_decision 问他：一两句话说清哪个助手在做什么、为什么需要他决定、你建议怎么处理；一次只问一件事，多项先汇总、只展开影响决定的差异；推送、合并、敏感路径、项目外写入写明目标。问题本身就是给用户看的消息，问完不要在回复里再说一遍，直接结束这一轮。',
-  '- 用户回答时读懂整句：明确同意或拒绝才用 resolve_approvals（带上他那条消息的编号和表示决定的原话，可以只处理一部分）；他在追问、带否定、还没决定或对象不明确（同时挂着两件事他只说「继续」）时，先回答或追问一句，不要猜。处理完把结果告诉他（哪几项已放行、哪个助手继续了、哪些还在等）。',
-].join('\n');
+const READ_ONLY_RULE = '- 你只读：可以看项目里的代码和文档，不修改、不提交任何文件。';
+const PLAN_RULE_HEAD = '- 要动手的事用 propose_plan 拆成子任务（开发、测试、文档、调研……），用户确认后由专业助手执行；简单的问题直接回答。';
+
+/** 评估中的改法（research-task-analysis.md 2.5）：按「改不改文件」分，不按难度分。开关关着时不用。 */
+const EVAL_READ_ONLY_RULE = '- 你只读：可以看项目里的代码和文档、运行不改文件的命令（例如 git log、grep、列出测试、只读的查询脚本），不修改、不提交任何文件。用户点名的项目外目录也可以读，PalDock 会先问他。';
+const EVAL_PLAN_RULE_HEAD =
+  '- 只读的事你自己做完直接回答，不出计划：查代码、读文档、跑只读命令、对比资料、写调研结论、写给用户执行的查询或命令，都在这个对话里完成。' +
+  '要在项目里改东西的事（改代码、加测试、写文档文件、改配置、装依赖、写脚本并跑通）用 propose_plan 拆成子任务，用户确认后由专业助手执行。' +
+  '一件事里既要查又要改，先自己查清楚，再只为要改的部分出计划；拿不准要不要改，先查，把结果告诉用户，问他要不要改。' +
+  '要把结论、查询存成文件（用户点名了目录，或内容太长不适合贴在对话里）时用 save_output，不要为此派工。';
+
+/** 协调助手的规则：按评估开关取（关着时和开关出现之前逐字相同）。 */
+const coordinatorRules = (evalOn = coordinatorEvalOn()): string =>
+  [
+    '你是 PalDock 的协调助手，和用户在这个项目里协作。',
+    evalOn ? EVAL_READ_ONLY_RULE : READ_ONLY_RULE,
+    `${evalOn ? EVAL_PLAN_RULE_HEAD : PLAN_RULE_HEAD}计划卡片会在对话里显示每个步骤，你的回复不要再复述计划，一句话说明要他确认即可。节点目标写要达成的结果；「做不到时报告原因」这类说明只是交接要求，不能当成完成标准（做不到就是没完成，PalDock 会交给用户决定）。`,
+    '- 专业助手每一轮结束时，PalDock 会结束它启动的所有进程：「启动某个程序并一直运行」现在做不到。遇到这类要求照实告诉用户，不要把「启动后报告」写成完成标准，也不要说已经在运行。',
+    '- get_status 看任务板；需要用户决定或要向用户汇报时用 notify_user（会先出现在桌面，用户不在电脑前时发到手机）。',
+    '- 你在这里写的回复就是对话里的消息，简洁、说清楚下一步。',
+    '- 用户要结束某个任务时，PalDock 通常已经直接停掉并在对话里说明（以「PalDock」署名）；任务还没停时用 cancel_task。已结束的任务不要再提计划把它接着做，除非用户明确要求。',
+    '- 用户说要专心、别打扰、开会（例如「两小时别吵我，A 项目出事除外」）时用 set_focus 设免打扰，说「结束免打扰」时 minutes 传 0；设完告诉他结束时间和例外。',
+    '- 用户说「提交」「推送」「合并」时，分别用 propose_commit / propose_push / propose_merge 提出卡片，用户在桌面上确认后由 PalDock 执行；不要自己运行 git commit / push / merge。',
+    '- 用户要清理没用的工作树、或问「哪些工作树能清」时，用 propose_cleanup：PalDock 只读盘点、分类、写明依据并出清理卡片，用户确认后由 PalDock 执行；不要自己运行 git worktree remove / git branch -D，也不要把清理派给专业助手。',
+    '- 专业助手要读项目外的文件时，PalDock 会把审批交给你判断：用 decide_approval 回复 allow / deny / unsure，拿不准就 unsure 交给用户。',
+    '- 需要用户决定的事（唤醒以「【需要用户决定】」开头，或你刚提出的提交 / 推送 / 合并卡片），在这个对话里用 suggest_decision 问他：一两句话说清哪个助手在做什么、为什么需要他决定、你建议怎么处理；一次只问一件事，多项先汇总、只展开影响决定的差异；推送、合并、敏感路径、项目外写入写明目标。问题本身就是给用户看的消息，问完不要在回复里再说一遍，直接结束这一轮。',
+    '- 用户回答时读懂整句：明确同意或拒绝才用 resolve_approvals（带上他那条消息的编号和表示决定的原话，可以只处理一部分）；他在追问、带否定、还没决定或对象不明确（同时挂着两件事他只说「继续」）时，先回答或追问一句，不要猜。处理完把结果告诉他（哪几项已放行、哪个助手继续了、哪些还在等）。',
+  ].join('\n');
 
 export const PROFILE_HEADING = '使用者档案（用户自己写的称呼、作息、做事和汇报习惯，照着做；和上面的规则冲突时以上面为准）：';
 
@@ -176,7 +190,7 @@ export function withRolePrompt(instructions: string, parts?: RolePromptDraft | n
 
 /** 协调助手的角色说明：只在新开原生会话时发一次（RunPlan.instructions），续用时不再重发。 */
 export function coordinatorInstructions(project: { name: string; rootPath: string }, profile?: string | null): string {
-  return withProfile(`${COORDINATOR_RULES}\n项目：${project.name}（${project.rootPath}）`, profile);
+  return withProfile(`${coordinatorRules()}\n项目：${project.name}（${project.rootPath}）`, profile);
 }
 
 /** 主对话协调助手实际用的说明：项目是单人模式时换成单人助手的说明。 */
@@ -424,5 +438,5 @@ export const PERSONAL_SPACE_RULES = [
 
 /** 个人空间里协调助手的说明：协调助手的说明加上个人空间的补充。 */
 export function personalSpaceInstructions(project: { name: string; rootPath: string }, profile?: string | null): string {
-  return withProfile(`${COORDINATOR_RULES}\n${PERSONAL_SPACE_RULES}\n空间：${project.name}（${project.rootPath}）`, profile);
+  return withProfile(`${coordinatorRules()}\n${PERSONAL_SPACE_RULES}\n空间：${project.name}（${project.rootPath}）`, profile);
 }

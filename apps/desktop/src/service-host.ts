@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { utilityProcess, type UtilityProcess } from 'electron';
+import { app, utilityProcess, type UtilityProcess } from 'electron';
 import { ServiceToParent, type ParentToService } from '@paldock/contracts';
 import { createIpcPath, createToken } from '@paldock/platform';
 import type { Presence } from './presence.js';
@@ -12,6 +12,9 @@ export type HostStatus =
   | { state: 'stopped'; reason: Extract<RestartDecision, { action: 'stop' }>['reason'] | 'fatal'; message?: string };
 
 const SERVICE_ENTRY = fileURLToPath(import.meta.resolve('@paldock/local-service'));
+
+/** 评估中的协调助手改动（research-task-analysis.md 2.5）：只在没打包的开发构建里认这个环境变量，装好的 PalDock 一直是关的。 */
+const coordinatorEval = (): boolean => !app.isPackaged && process.env.PALDOCK_COORDINATOR_EVAL === '1';
 
 /**
  * 在 utilityProcess 中启动并看护本地服务。每次启动生成新的管道名和令牌，
@@ -40,7 +43,7 @@ export class ServiceHost {
     const child = utilityProcess.fork(SERVICE_ENTRY, [], { serviceName: 'PalDock Local Service', stdio: 'inherit' });
     this.child = child;
     child.on('spawn', () => {
-      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token });
+      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token, coordinatorEval: coordinatorEval() });
       // 服务重启后补发当前桌面状态
       if (this.presence) this.post({ type: 'presence', ...this.presence });
     });

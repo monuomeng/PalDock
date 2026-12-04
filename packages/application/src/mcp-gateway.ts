@@ -4,6 +4,7 @@ import {
   CodedError,
   isMcpTool,
   MCP_TOOLS,
+  mcpToolEnabled,
   mcpToolsFor,
   type McpToolArgs,
   type McpToolDefinition,
@@ -24,6 +25,7 @@ import type { KickoffService } from './kickoff.js';
 import type { HostedProcessService } from './hosted-processes.js';
 import type { OutputService } from './output-service.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
+import { coordinatorEvalOn } from './coordinator-eval.js';
 import { isPersonalSpace, personalRefusal, PERSONAL_BLOCKED_TOOLS } from './personal-space.js';
 
 /** 令牌对应的调用者：只认服务签发时记下的 Run 和角色，不信模型自报身份。 */
@@ -134,7 +136,7 @@ export class McpGateway {
   }
 
   list(caller: McpCaller): McpToolDefinition[] {
-    const tools = mcpToolsFor(caller.role);
+    const tools = mcpToolsFor(caller.role, coordinatorEvalOn());
     // 个人空间（AU-16）：派工、计划、进程这些工具不列出来
     return this.inPersonalSpace(caller) ? tools.filter((t) => !PERSONAL_BLOCKED_TOOLS.has(t.name)) : tools;
   }
@@ -156,7 +158,7 @@ export class McpGateway {
       throw new CodedError(code, message);
     };
     if (!this.stillValid(caller)) return deny('unauthorized', 'revoked', '这次 Run 已结束，令牌已作废');
-    if (!isMcpTool(tool)) return deny('bad_request', 'unknown_tool', `没有工具 ${tool}`);
+    if (!isMcpTool(tool) || !mcpToolEnabled(tool, coordinatorEvalOn())) return deny('bad_request', 'unknown_tool', `没有工具 ${tool}`);
     const spec = MCP_TOOLS[tool];
     if (!(spec.roles as readonly string[]).includes(caller.role)) return deny('unauthorized', 'role', `${caller.role} 不能调用 ${tool}`);
     const args = spec.args.safeParse(rawArgs ?? {});

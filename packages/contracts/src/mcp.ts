@@ -344,9 +344,18 @@ export type McpToolArgs<N extends McpToolName> = z.output<(typeof MCP_TOOLS)[N][
 
 export const isMcpTool = (name: string): name is McpToolName => Object.hasOwn(MCP_TOOLS, name);
 
+/**
+ * 还在评估的协调助手工具（research-task-analysis.md 2.5）：工具说明也算提示词，和协调助手规则的改动跟同一个开关。
+ * 开关关着（默认）时不列出，被调用也按没有这个工具拒绝；评估过了再去掉。
+ */
+export const EVAL_TOOLS: ReadonlySet<McpToolName> = new Set(['save_output']);
+
+/** 开关状态下这个工具存在吗。 */
+export const mcpToolEnabled = (name: McpToolName, evalOn: boolean): boolean => evalOn || !EVAL_TOOLS.has(name);
+
 /** 某个角色能看到的工具（MCP tools/list）。 */
-export function mcpToolsFor(role: AgentRole): McpToolDefinition[] {
+export function mcpToolsFor(role: AgentRole, evalOn = false): McpToolDefinition[] {
   return Object.entries(MCP_TOOLS)
-    .filter(([, tool]) => tool.roles.includes(role))
+    .filter(([name, tool]) => tool.roles.includes(role) && mcpToolEnabled(name as McpToolName, evalOn))
     .map(([name, tool]) => ({ name, description: tool.description, inputSchema: z.toJSONSchema(tool.args, { io: 'input' }) as Record<string, unknown> }));
 }

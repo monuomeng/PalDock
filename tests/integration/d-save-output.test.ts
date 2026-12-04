@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { allowForTask, McpGateway, OutputService, outputDirOf } from '@paldock/application';
+import { allowForTask, McpGateway, OutputService, outputDirOf, setCoordinatorEval } from '@paldock/application';
 import type { MainSessionRecord, PersistentEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -21,6 +21,8 @@ let outputs: OutputService;
 let runId: string;
 
 beforeEach(async () => {
+  // save_output 还在评估（research-task-analysis.md 2.5），跟开关走；关着时的样子见最后一条
+  setCoordinatorEval(true);
   root = mkdtempSync(join(tmpdir(), 'pd-save-output-'));
   dataRoot = join(root, 'data');
   repo = join(root, 'repo');
@@ -37,6 +39,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  setCoordinatorEval(false);
   store.close();
   rmSync(root, { recursive: true, force: true });
 });
@@ -110,5 +113,14 @@ describe('save_output 宿主代存', () => {
     decide(asked.outputId, 'approved');
     expect(save({ name: 'b.md', content: 'b', dir: outside }).status).toBe('saved');
     expect(save({ name: 'c.md', content: 'c', dir: join(root, '别的目录') }).status).toBe('asking');
+  });
+
+  it('开关关着（默认）：协调助手的工具里没有 save_output，调用按没有这个工具拒绝，什么也不写', () => {
+    setCoordinatorEval(false);
+    const caller = gateway.authenticate(gateway.issue(runId, 'coordinator', 60_000))!;
+    expect(gateway.list(caller).map((t) => t.name)).not.toContain('save_output');
+    expect(() => gateway.call(caller, 'save_output', { name: 'a.md', content: 'a' })).toThrow('没有工具 save_output');
+    expect(store.db.all<{ action: string; result: string }>('SELECT action, result FROM audit_log ORDER BY id').at(-1)).toEqual({ action: 'mcp.save_output', result: 'denied:unknown_tool' });
+    expect(store.outputs.ofTask(main.taskId)).toEqual([]);
   });
 });

@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, HostedProcessService, OutputService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -44,6 +44,8 @@ export interface ServiceOptions {
   dataRoot: string;
   ipcPath: string;
   token: string;
+  /** 评估中的协调助手改动（research-task-analysis.md 2.5），缺省关；桌面主进程只在开发构建里传 true。 */
+  coordinatorEval?: boolean | undefined;
   log?: (message: string) => void;
   /**
    * 只用这一个执行器（测试、离线模拟）；缺省时 Codex 与 Claude 都接入，各角色按设置选用。
@@ -171,6 +173,8 @@ export class LocalService {
 
   static async start(options: ServiceOptions): Promise<LocalService> {
     const { dataRoot, ipcPath, token, log = () => {} } = options;
+    setCoordinatorEval(options.coordinatorEval === true);
+    if (options.coordinatorEval) log('coordinator eval: on');
     const lock = acquirePidLock(dataRoot);
     if (!lock.acquired) throw new DataRootLockedError(lock.holderPid);
     try {

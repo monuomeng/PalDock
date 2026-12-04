@@ -1,0 +1,44 @@
+import { createHash } from 'node:crypto';
+import { mcpToolsFor } from '@paldock/contracts';
+import { afterEach, describe, expect, it } from 'vitest';
+import { setCoordinatorEval } from './coordinator-eval.js';
+import { coordinatorInstructions, mainInstructions, personalSpaceInstructions } from './prompts.js';
+
+const project = { name: 'demo', rootPath: '/repo/demo' };
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+const texts = () => ({
+  coordinator: coordinatorInstructions(project),
+  direct: mainInstructions(project, { mode: 'solo', soloIsolation: 'direct' }),
+  worktree: mainInstructions(project, { mode: 'solo', soloIsolation: 'worktree' }),
+  readonly: mainInstructions(project, { mode: 'solo', soloIsolation: 'readonly' }),
+  personal: personalSpaceInstructions(project),
+});
+
+afterEach(() => setCoordinatorEval(false));
+
+describe('评估开关（research-task-analysis.md 2.5）', () => {
+  it('关着（默认）：协调助手、单人助手、个人空间的说明和开关出现之前逐字相同（0.4.0-ux.5 的哈希），工具里没有 save_output', () => {
+    expect(Object.fromEntries(Object.entries(texts()).map(([k, v]) => [k, sha(v)]))).toEqual({
+      coordinator: 'a2a816c23a19a19ebfa793f98a9585547a7a11c0b47597cf59d0823280dacecb',
+      direct: 'f8ab9c3d012eb4baf7534ae584ee23ab54c3ecab3d13e61a221a79d6d39ef266',
+      worktree: 'd81fb5ed5fd039c83c2531c0ffa46c7f7c4dec02b6f5c835819a165be65efda5',
+      readonly: '1eb454a596007b0e2c24af98f426b0b6d22510253c453d50ada1959f4f7850cb',
+      personal: 'b94315a2339aac57236589e9db1dfc2fc2441af577721f4b342538c9f6223596',
+    });
+    expect(mcpToolsFor('coordinator').map((t) => t.name)).not.toContain('save_output');
+  });
+
+  it('开着：协调助手按「改不改文件」分、提到 save_output，其余各条不变；单人助手的说明不变；工具列出 save_output', () => {
+    const off = texts();
+    setCoordinatorEval(true);
+    const on = texts();
+    expect(on.coordinator).toContain('只读的事你自己做完直接回答，不出计划');
+    expect(on.coordinator).toContain('save_output');
+    expect(on.coordinator).not.toContain('简单的问题直接回答');
+    // 只换了第 1、2 条的开头，其余行一字不差
+    const diff = (a: string, b: string) => a.split('\n').filter((line, i) => line !== b.split('\n')[i]).length;
+    expect(diff(on.coordinator, off.coordinator)).toBe(2);
+    expect([on.direct, on.worktree, on.readonly]).toEqual([off.direct, off.worktree, off.readonly]);
+    expect(mcpToolsFor('coordinator', true).map((t) => t.name)).toContain('save_output');
+  });
+});
