@@ -100,7 +100,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   z.object({ type: z.literal('plan.status_changed'), payload: transition(PlanStatus) }),
   z.object({
     type: z.literal('run.created'),
-    payload: z.object({ subtaskId: Id, runtime: z.string().min(1), attempt: z.number().int().positive() }),
+    // 节点自己的尝试从 1 往上数；开工会那一轮（迁移 054）从 -1 往下数，不占节点的尝试次数。没有 0
+    payload: z.object({ subtaskId: Id, runtime: z.string().min(1), attempt: z.number().int().refine((n) => n !== 0, '尝试次数不能是 0') }),
   }),
   z.object({ type: z.literal('run.status_changed'), payload: transition(RunStatus) }),
   /** 叫停的 Run 退出核实了（P4-21）：exited 进程树已退出；unverified 等不到、杀不掉或重启后查不实。 */

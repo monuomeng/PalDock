@@ -11,6 +11,7 @@ import { McpGateway, PlanService, RunSupervisor, TaskGraphScheduler, TaskService
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent, SubtaskRecord, TaskDetail } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { expectSendableEvents } from './sendable-events.js';
 
 /** 一次模拟 Run：测试调用 succeed / fail 结束它；取消时报告 interrupted。 */
 interface FakeRun {
@@ -142,6 +143,7 @@ afterEach(async () => {
   // 调度推进和执行器事件都不应该出错（版本冲突、非法迁移会记在日志里）
   expect(logs.filter((l) => /failed|不存在|没有会话/.test(l) && !/finished: failed/.test(l))).toEqual([]);
   await supervisor?.stop();
+  expectSendableEvents(store);
   store?.close();
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   logs.length = 0;

@@ -13,6 +13,7 @@ import type { Card, ChannelAddress, MainSessionRecord, PersistentEvent, RunStart
 import { P2_DEFAULTS } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { expectSendableEvents } from './sendable-events.js';
 
 interface FakeRun {
   request: RunStartRequest;
@@ -143,6 +144,7 @@ afterEach(async () => {
   coordinator?.stop();
   await supervisor?.stop();
   expect(logs.filter((l) => / failed/.test(l) && !/finished: failed/.test(l))).toEqual([]);
+  expectSendableEvents(store);
   store?.close();
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   logs.length = 0;

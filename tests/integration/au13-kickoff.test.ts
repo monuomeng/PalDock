@@ -23,6 +23,7 @@ import {
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalDecision, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { expectSendableEvents } from './sendable-events.js';
 import { reportGoalMet } from './fake-handoff.js';
 
 /** 开工会那一轮的行为：交这些问题（空列表 = 没有疑问）、不交就结束、失败、要一次权限、一直不结束。 */
@@ -222,6 +223,7 @@ afterEach(async () => {
   await supervisor?.stop();
   expect(lost, '令牌在用例结束前就失效的 Run').toEqual([]);
   expect(logs.filter((l) => / failed/.test(l) && !/finished: failed/.test(l))).toEqual([]);
+  expectSendableEvents(store);
   store?.close();
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   root = undefined as unknown as string;

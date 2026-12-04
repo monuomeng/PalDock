@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { APPROVAL_STATUSES, RUN_STATUSES, SUBTASK_STATUSES, TASK_STATUSES, type SubtaskStatus } from '@paldock/contracts';
 import { DomainError, runMachine, taskIdPrefix, taskKey } from '@paldock/domain';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { Clock } from './clock.js';
 import { Database } from './database.js';
+import { EventLog } from './event-log.js';
 import { MIGRATIONS, migrate } from './migrations/index.js';
 import { ACTIVE_RUN_STATUSES, openStore, type Store } from './index.js';
 
@@ -145,6 +147,26 @@ describe('任务状态与事件', () => {
     expect(change.record).toMatchObject({ id: task.id, status: 'running', version: 1 });
     expect(change.events[0]).toMatchObject({ type: 'task.status_changed', payload: { from: 'queued', to: 'running' } });
     expect(store.events.since(change.events[0]!.seq - 1, 10)).toEqual(change.events);
+  });
+
+  it('开工会那一轮的 Run 尝试次数是负数，run.created 照样过得了契约（2026-12-04：过不了时桌面会断开连接）', () => {
+    const { sub, session } = seedTask();
+    const kickoff = store.runs.createRun({ subtaskId: sub.id, sessionId: session.id, runtime: 'mock', purpose: 'kickoff' });
+    expect(kickoff.record.attempt).toBe(-1);
+    expect(kickoff.events[0]).toMatchObject({ type: 'run.created', payload: { attempt: -1 } });
+    expect(store.events.since(kickoff.events[0]!.seq - 1, 10)).toEqual(kickoff.events);
+    expect(store.events.unsendable.size).toBe(0);
+  });
+
+  it('入库时过不了契约：测试里直接抛错；产品里照样入库、记下序号不广播，只报类型、序号、字段路径和错误码', () => {
+    const bad = { type: 'run.created', payload: { subtaskId: 'sub_x', runtime: 'mock', attempt: 0 } } as never;
+    expect(() => store.transaction(() => store.events.append('run_x', bad))).toThrow(/run\.created #\d+ payload\.attempt:custom/);
+    const loose = new EventLog(store.db, new Clock(now), false);
+    const problems: string[] = [];
+    loose.reportInvalid = (problem) => problems.push(problem);
+    const event = store.transaction(() => loose.append('run_x', bad));
+    expect(loose.unsendable.has(event.seq)).toBe(true);
+    expect(problems).toEqual([`run.created #${event.seq} payload.attempt:custom`]);
   });
 
   it('版本不符返回 conflict，且不写入事件', () => {

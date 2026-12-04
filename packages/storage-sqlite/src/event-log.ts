@@ -36,15 +36,33 @@ interface EventRow {
  * 返回的完整事件直接用于广播，不再回查。
  */
 export class EventLog {
+  /**
+   * 入库时过不了契约的事件序号。桌面收帧按同一份契约校验，过不了会断开连接（2026-12-04：开工会那一轮的 run.created），
+   * 所以这些事件照样入库（状态已经变了，丢事件比界面少一条更糟），但不广播、补发时跳过。
+   */
+  readonly unsendable = new Set<number>();
+  /** 过不了契约时记一笔（本地服务接到日志）：只有事件类型、序号、字段路径和错误码，不带字段的值。 */
+  reportInvalid: (problem: string) => void = () => {};
+
   constructor(
     private readonly db: Database,
     private readonly clock: Clock,
+    /** 测试里打开（PALDOCK_STRICT_EVENTS=1，vitest.config 设）：过不了契约直接抛错，用例当场失败。 */
+    private readonly strict = process.env.PALDOCK_STRICT_EVENTS === '1',
   ) {}
 
   append(aggregateId: string, body: PersistentEventBody): PersistentEventT {
     const occurredAt = this.clock.iso();
     const row = this.db.get<{ seq: number }>(INSERT, aggregateId, body.type, JSON.stringify(body.payload), SCHEMA_VERSION, occurredAt)!;
-    return { schemaVersion: SCHEMA_VERSION, seq: row.seq, aggregateId, occurredAt, ...body };
+    const event: PersistentEventT = { schemaVersion: SCHEMA_VERSION, seq: row.seq, aggregateId, occurredAt, ...body };
+    const checked = PersistentEvent.safeParse(event);
+    if (!checked.success) {
+      const problem = invalidText(body.type, row.seq, checked.error.issues);
+      if (this.strict) throw new Error(`事件过不了契约：${problem}`);
+      this.unsendable.add(row.seq);
+      this.reportInvalid(problem);
+    }
+    return event;
   }
 
   headSeq(): number {
@@ -64,4 +82,9 @@ export class EventLog {
       }),
     );
   }
+}
+
+/** 过不了契约的说明：事件类型、序号、每个问题的字段路径和错误码（不带值）。 */
+export function invalidText(type: string, seq: number, issues: readonly { path: readonly PropertyKey[]; code: string }[]): string {
+  return `${type} #${seq} ${issues.map((i) => `${i.path.map(String).join('.')}:${i.code}`).join(', ')}`;
 }

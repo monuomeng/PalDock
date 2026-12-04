@@ -8,6 +8,7 @@ import { ASK_WAKE_MARK, CoordinatorService, ReceiptService, receiptSubject, type
 import { RECEIPT_LIMITS, withDetail } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectSendableEvents } from './sendable-events.js';
 
 let clock = new Date('2026-12-02T08:00:00.000Z');
 const now = () => clock;
@@ -47,6 +48,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   coordinator.stop();
+  expectSendableEvents(store);
   store.close();
 });
 

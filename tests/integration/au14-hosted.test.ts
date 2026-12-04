@@ -14,6 +14,7 @@ import type { Card, HostedPatch, HostedProcessRecord, HostedStatus, PersistentEv
 import { canApproveRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, P2_DEFAULTS } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { expectSendableEvents } from './sendable-events.js';
 import { reportGoalMet, withoutHandoff } from './fake-handoff.js';
 
 /** 干活那一轮里助手做的事（拿到自己的 MCP 身份）；返回后这一轮按「达成」交接并结束。 */
@@ -178,6 +179,7 @@ afterEach(async () => {
   await Promise.all([hosted?.shutdown(), supervisor?.stop()]);
   const failed = logs.filter((l) => / failed/.test(l) && !/finished: failed/.test(l));
   // 先收尾再断言：一个用例没过不连累后面的（状态都复位）
+  expectSendableEvents(store);
   store?.close();
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   closing = false;

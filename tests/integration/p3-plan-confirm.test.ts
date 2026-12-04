@@ -10,6 +10,7 @@ import { IntegrationService, McpGateway, PlanConfirmIntent, PlanService, preflig
 import { CodedError, type PersistentEvent, type RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type SubtaskRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expectSendableEvents } from './sendable-events.js';
 import { reportGoalMet } from './fake-handoff.js';
 
 interface FakeRun {
@@ -132,6 +133,7 @@ async function setup() {
 afterEach(async () => {
   await supervisor?.stop();
   expect(logs.filter((l) => / failed/.test(l) && !/finished: failed/.test(l))).toEqual([]);
+  expectSendableEvents(store);
   store?.close();
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   logs.length = 0;

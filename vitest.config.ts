@@ -47,6 +47,8 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    // 事件入库时过不了契约就抛错（packages/storage-sqlite/src/event-log.ts）：测试里当场失败，产品里只记日志不广播
+    env: { PALDOCK_STRICT_EVENTS: '1' },
     testTimeout: 20_000,
     projects: [
       {

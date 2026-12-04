@@ -11,6 +11,7 @@ import { IntegrationService, McpGateway, PlanService, ReviewGate, RunSupervisor,
 import type { CheckCommand, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { expectSendableEvents } from './sendable-events.js';
 import { reportGoalMet, withoutHandoff } from './fake-handoff.js';
 import { GOAL_MISSING } from '@paldock/domain';
 
@@ -146,6 +147,7 @@ async function setup(maxAutoReworks = 2) {
 afterEach(async () => {
   expect(logs.filter((l) => /failed/.test(l) && !/finished: failed/.test(l))).toEqual([]);
   await supervisor?.stop();
+  expectSendableEvents(store);
   store?.close();
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   logs.length = 0;
