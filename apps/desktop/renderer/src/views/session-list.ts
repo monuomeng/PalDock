@@ -1,7 +1,7 @@
 import type { MainSessionRecord, SessionOverview, WorkspaceRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
-import { fromChannel, shortTime } from '../format.js';
+import { CHANNEL_NAME, fromChannel, shortTime } from '../format.js';
 import { chatLink, navigate } from '../router.js';
 import { collapseButton, persistedFlag, persistedSet } from './collapse.js';
 
@@ -55,11 +55,14 @@ export const listCollapsed = persistedFlag('chat.listCollapsed', () => false);
 
 /** 折叠了的项目分组（2026-12-04 Willem：左栏按项目分组、默认全部展开）；记在本机。 */
 const collapsedGroups = persistedSet('chat.collapsedGroups');
+/** 每组先显示几条；点过「再显示」的组这次打开里一直全显示。 */
+const GROUP_SHOWN = 10;
+const shownAll = new Set<string>();
 
 /**
  * 对话页左栏（AU-17 定稿，2026-12-04 Willem：要像 Claude 那样，不要项目下拉）：每个项目一组，顺序同项目页，默认全部展开；
  * 点组名只折叠 / 展开，点对话才切到那个项目；折叠着的组写几个对话在等你。搜索跨所有项目，搜索时不管折叠。
- * 每行标题最多两行，下面一行时间、「来自飞书」、有事等你的橙点。可以收起整栏（只放当前项目的数字，等你的排最前）。
+ * 每条对话一行：标题单行省略，右边来源、时间、有事等你的橙点；对话多的组先显示最近 10 条。可以收起整栏（只放当前项目的数字，等你的排最前）。
  */
 export function sessionList(all: SessionOverview[], current: MainSessionRecord, workspaces: readonly WorkspaceRecord[], refresh: () => void): HTMLElement {
   // 菜单挂在 body 上：页面重绘（换会话、来了事件）时收掉上一个
@@ -148,13 +151,18 @@ function projectGroup(w: WorkspaceRecord, rows: readonly SessionOverview[], ctx:
   });
   const items = rows.map((row) => sessionRow(row, ctx));
   const empty = rows.length === 0 ? h('p', { class: 'empty' }, '还没有对话') : null;
-  const body = h('div', { class: 'group-body' }, ...items, empty);
+  // 对话多的组先显示最近 GROUP_SHOWN 条（当前对话排得更后时显示到它），其余点「再显示 N 条」；搜索时不受限
+  const limit = Math.max(GROUP_SHOWN, rows.findIndex((r) => r.session.sessionId === ctx.current.sessionId) + 1);
+  const more = h('button', { type: 'button', class: 'link group-more', onclick: () => (shownAll.add(w.id), changed()) }, `再显示 ${rows.length - limit} 条`);
+  const body = h('div', { class: 'group-body' }, ...items, empty, rows.length > limit ? more : null);
   const add = h('button', { type: 'button', class: 'group-new', title: '在这个项目里新建对话', 'aria-label': `在「${w.name}」里新建对话`, onclick: create }, '+');
   const el = h('section', { class: 'session-group', 'data-ws': w.id, 'data-e2e': 'chat-group' }, h('div', { class: 'group-head' }, head, add), body);
   const show = (q: string) => {
     const collapsed = q === '' && collapsedGroups.has(w.id);
+    const all = q !== '' || shownAll.has(w.id);
     let hits = 0;
-    for (const item of items) hits += Number(!(item.hidden = q !== '' && !item.dataset.name!.includes(q)));
+    items.forEach((item, i) => (hits += Number(!(item.hidden = q !== '' ? !item.dataset.name!.includes(q) : !all && i >= limit))));
+    more.hidden = all;
     el.hidden = q !== '' && hits === 0;
     el.classList.toggle('collapsed', collapsed);
     body.hidden = collapsed;
@@ -170,15 +178,16 @@ function sessionRow(row: SessionOverview, ctx: Ctx): HTMLElement {
   const isCurrent = session.sessionId === ctx.current.sessionId;
   const name = h('span', { class: 'name' }, session.pinnedAt ? h('span', { class: 'star', 'aria-label': '已置顶' }, '★ ') : null, session.title);
   const { channel } = row;
+  // 一行（2026-12-04 Willem：默认全部展示，要一屏看得到几个项目）：标题单行省略，右边灰色小字是来源和时间，再是等你 / 未读的点
   const link = h(
     'a',
-    { class: 'session-link', href: chatLink({ sessionId: session.sessionId }), 'aria-current': isCurrent ? 'page' : undefined },
+    { class: 'session-link', href: chatLink({ sessionId: session.sessionId }), title: session.title, 'aria-current': isCurrent ? 'page' : undefined },
     name,
     h(
       'span',
       { class: 'session-meta' },
+      channel ? h('span', { class: 'from-tag', title: fromChannel(channel) }, CHANNEL_NAME[channel]) : null,
       h('span', { class: 'hint' }, shortTime(row.last?.at ?? session.createdAt)),
-      channel ? h('span', { class: 'from-tag' }, fromChannel(channel)) : null,
       row.waiting ? h('span', { class: 'wait-dot', title: '有事等你', 'aria-label': '有事等你' }) : row.unread > 0 ? h('span', { class: 'dot', 'aria-label': `${row.unread} 条未读` }) : null,
     ),
   );
