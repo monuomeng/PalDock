@@ -290,6 +290,14 @@ describe('Codex 中途插话（AU-09 第 2 条）', () => {
     await run.dispose();
   });
 
+  it('这一轮还没开始（等不到 turn/started）：什么都没发，记没发出去，不是送达未知', async () => {
+    const slow = new CodexAdapter({ configuredPath: MOCK_APP_SERVER_PATH, extraEnv: { MOCK_CODEX_HOME: home, MOCK_CODEX_START_DELAY_MS: '3000' }, cancelWaitMs: 200, interruptWaitMs: 2_000, requestTimeoutMs: 10_000 });
+    const { events, run } = await runToEnd('[mock:steer-text]', { codex: slow });
+    expect(await run.steer!('steer_1', '换个做法')).toBe('not_sent');
+    expect(ofType(events, 'steer_status')).toEqual([]);
+    await run.dispose();
+  });
+
   it('别的错误码是执行器明确拒绝', async () => {
     const { ack, statuses } = await steerDuring('[mock:steer-text]', adapter({ MOCK_CODEX_STEER_ERROR: '-32602' }));
     expect(ack).toBe('rejected');

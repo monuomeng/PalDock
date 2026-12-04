@@ -181,9 +181,10 @@ export interface RuntimeRun {
 
 /**
  * 插话交出去的结果（AU-09）：handed = 执行器收下了（Codex turn/steer 返回；Claude 写进了 stdin，读没读到看之后的 steer_status）；
- * ended = 这一轮已经结束、没交出去（宿主另开一轮）；rejected = 执行器明确拒绝（未送达）；unknown = 发出去了但没拿到答复（送达未知，不自动重发）。
+ * ended = 这一轮已经结束、没交出去（宿主另开一轮）；not_sent = 这一轮还没开始好、什么都没发出去（宿主排队重投）；
+ * rejected = 执行器明确拒绝（未送达）；unknown = 发出去了但没拿到答复（送达未知，不自动重发）。
  */
-export type SteerAck = 'handed' | 'ended' | 'rejected' | 'unknown';
+export type SteerAck = 'handed' | 'ended' | 'not_sent' | 'rejected' | 'unknown';
 
 /** 核对某个 turn 的结果：只认这个 turn，不拿同一 thread 里别的 turn 顶替。 */
 export type TurnCheck =

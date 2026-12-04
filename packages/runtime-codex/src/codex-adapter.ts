@@ -244,12 +244,13 @@ class CodexRun implements RuntimeRun {
   /**
    * 插话（AU-09）：这一轮进行中用 turn/steer 交给同一轮（返回即这一轮会处理，记 handled）。
    * 报 -32600（没有进行中的 turn）时先确认这一轮确实结束了才说 ended，宿主再另开一轮，不在还有活动回合时并发开；
-   * 确认不了、超时、断开都算送达未知。其他错误码是执行器明确拒绝。
+   * 确认不了、超时、断开都算送达未知。其他错误码是执行器明确拒绝。等不到 turn/started 时什么都没发，记没发出去。
    */
   async steer(id: string, text: string): Promise<SteerAck> {
     if (!this.started && !this.finished) await this.waitFor(this.startedWaiters, this.options.cancelWaitMs);
     if (this.finished) return 'ended';
-    if (!this.rpc || !this.threadId || !this.turnId || !this.started) return 'unknown';
+    // 还没开始好：什么都没发出去，是没发，不是送达未知
+    if (!this.rpc || !this.threadId || !this.turnId || !this.started) return 'not_sent';
     try {
       await this.rpc.request('turn/steer', { threadId: this.threadId, expectedTurnId: this.turnId, input: [{ type: 'text', text, text_elements: [] }] }, this.options.requestTimeoutMs);
     } catch (error) {
