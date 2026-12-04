@@ -256,8 +256,40 @@ describe('参数用引号、转义、变量、通配符写出来的（2026-12-04
       'git diff *',
       'git ls-files *.ts',
     ]) expect(readOnlyCheck(c), c).toEqual({ kind: 'no' });
-    // 变量展开不出来：判断不了，照旧 uncertain（不由宿主放行）
-    expect(readOnlyCheck('git diff --output$IFS=x').kind).toBe('uncertain');
+    // 参数名里有 $：白名单不认（之前按变量展开不出来判成 uncertain）
+    expect(readOnlyCheck('git diff --output$IFS=x').kind).toBe('no');
+  });
+
+  it('白名单（2026-12-04 监督线程定）：参数名只许字母、数字和 -；$ 后面不是变量名的、续行、参数里的自动变量都不算只读', () => {
+    for (const c of [
+      // 监督线程在 f467eee 上实测（bash 里真的写出了文件）
+      'git diff --out$@put=x',
+      'git diff --out$!put=x',
+      'git diff --out\\\nput=x',
+      // 同类
+      'git diff --out$*put=x',
+      'git diff --out$#put=x',
+      'git diff --out$?put=x',
+      'git diff --out$$put=x',
+      'git diff --out$0put=x',
+      'git diff --out$-put=x',
+      'git diff --out~put=x',
+      'git diff --out`\nput=x',
+      'git log --format=$null',
+      'git log --format=$_',
+      // 代价：短参数直接连着带引号的值
+      `git log -S'foo bar'`,
+      'git log -G"re"',
+    ]) expect(readOnlyCheck(c), c).toEqual({ kind: 'no' });
+    for (const c of [
+      'git log --author="a b" -3',
+      'git log --since="2 weeks ago"',
+      'git log --pretty=format:"%h %an"',
+      'git status --porcelain=v1',
+      'git rev-parse --abbrev-ref HEAD',
+      `$b='C:/T'; foreach ($w in 'a','b') { git -C "$b/$w" status }`,
+      'B=/c/T; for w in a b; do git -C $B/$w status; done',
+    ]) expect(readOnlyCheck(c).kind, c).toBe('readonly');
   });
 
   it('参数值里的引号、-- 之后的路径、Windows 路径的反斜杠照旧', () => {

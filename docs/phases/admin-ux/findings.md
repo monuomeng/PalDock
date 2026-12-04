@@ -732,3 +732,22 @@ chat.get 最坏情况估算（按中文 3 字节一个字算，各项都取上�
 - git ls-files --exclude-from=/etc/passwd：判成只读。= 后面的路径不算进碰到的路径，项目外的文件会被当成忽略规则读进去，内容不会打印出来。
 - 环境里本来就导出了 GIT_EXTERNAL_DIFF、GIT_PAGER 这类变量时，前一句 bash 赋值（X=…; git diff）会改掉导出的值。当前只读判断认 bash 赋值。
 - 仓库自己 .git/config 里配的 core.fsmonitor、diff.external。
+
+**第三轮（f467eee 之后又绕过三种：--out$@put=x、--out$!put=x、--out\ 换行 put=x）**：改成白名单（监督线程定）。
+
+git 那一句里：
+
+- 原文以 - 开头的词，参数名（到 = 或词尾）只能是字母、数字和 -；参数里不能带 PowerShell 自动变量（$null、$_ 等）。
+- 原文不以 - 开头、展开或还原后以 - 开头的词，不算只读。
+- -- 之前有不加引号的通配符，不算只读。
+- 出现 $ 后面不是变量名的写法（$@ $* $! $# $? $- $$ $0…、$' $"），不算只读。
+
+整条命令里有续行（行尾的 \ 或 `）也不算只读。UNSAFE_GIT 留作第二道。
+
+**被这次改成不算只读的常用写法**：
+
+- 短参数直接连着带引号的值：git log -S'foo bar'、git log -G"re"。分开写的 -S 'foo bar' 照旧算只读。
+- 参数名里带 $ 的：git diff --output$IFS=x，原来是 uncertain，现在是 no。
+- 带 $'…' 写法的 git 命令。
+
+照旧算只读的：--format='%h %s'、--author="a b"、--since="2 weeks ago"、--pretty=format:"%h %an"、-- *.ts、-- src\a.ts、PowerShell 和 bash 的 -C "$b/$w" 循环。

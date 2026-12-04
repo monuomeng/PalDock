@@ -136,22 +136,33 @@ const unshell = (word: string) =>
     .replace(/\$'((?:[^'\\]|\\.)*)'|\$"([^"]*)"|"([^"]*)"|'([^']*)'|\\(.)/g, (_, c?: string, d?: string, q?: string, sq?: string, esc?: string) => (c !== undefined ? ansiC(c) : (d ?? q ?? sq ?? esc ?? '')))
     .replace(/\^/g, '');
 
+/** git 参数名（到 = 或词尾）只许字母、数字和 -（白名单，2026-12-04 监督线程定：黑名单加还原补了三轮还在漏）。 */
+const PLAIN_OPTION = /^-[A-Za-z0-9-]*$/;
+/** $ 后面不是变量名（$@ $* $! $# $? $- $$ $0…、$' $"）：特殊参数、引号写法，判断不了展开成什么。 */
+const SPECIAL_DOLLAR = /\$(?![A-Za-z_{])/;
+/** 只读判断放过的 PowerShell 自动变量；出现在参数里就判断不了参数是什么。 */
+const AUTO_VAR = /\$\{?(?:null|true|false|_|PSItem|LASTEXITCODE|\?)\b/i;
+
 /**
- * git 命令有没有藏着会跑别的程序、写文件的参数（2026-12-04 监督线程实测 --out$'p'ut=x、--out\put=x、cmd 的 --out^put=x 都绕过了只认原文的判断）：
- * 每个词先展开已知变量、按 shell 规则还原，再判断：
- * - 参数名（= 前面）是还原出来的（原文不是这样写的，例如 --ou"tp"ut、$'\x2d\x2d…'、\--output、变量里的 --output）→ 不算只读；
- * - 单独的 -- 之前有不加引号的通配符（--outp?t=x、git diff *：目录里有叫 --output=x 的文件就会展开成参数）→ 不算只读；
- * - 还原后带 UNSAFE_GIT 里的参数 → 不算只读。
- * 参数值里的引号（--format='%h %s'）、不以 - 开头的词（Windows 路径 src\a.ts）不受影响。
+ * git 那一句有没有藏着会跑别的程序、写文件的参数（2026-12-04 监督线程实测 --out$'p'ut、--out\put、--out$@put、--out$!put、续行都绕过过）。
+ * 按白名单判，任何一条不满足都不算只读：
+ * - 原文以 - 开头的词（单独的 -- 之前），参数名（到 = 或词尾）只能是字母、数字和 -；参数值（= 后面）照旧宽松，但不能带 PowerShell 自动变量；
+ * - 原文不以 - 开头、但展开变量或按 shell 规则还原后以 - 开头的词，不算只读（变量里的 --output、$'\x2d…'）；
+ * - 单独的 -- 之前有不加引号的通配符（git diff *：目录里有叫 --output=x 的文件就会展开成参数）；
+ * - 出现 $ 后面不是变量名的写法（$@ $! $' 之类）。
+ * 第二道：还原后带 UNSAFE_GIT 里的参数。参数值里的引号（--format='%h %s'）、-- 之后的路径、Windows 路径的反斜杠不受影响。
  */
 function unsafeGit(part: string, expand: (s: string) => string[]): boolean {
-  const words = (part.match(SHELL_WORD) ?? []).flatMap((raw) => expand(raw).map((value) => ({ raw, word: unshell(value) })));
-  // 单独的 -- 之后都是路径，git 不再当参数
-  const end = words.findIndex((w) => w.raw === '--');
-  const options = end < 0 ? words : words.slice(0, end);
-  // 不加引号的 * ? [：目录里有叫 --output=x 的文件时，shell 会把 --outp?t=x、* 展开成它
-  const disguised = options.some(({ raw, word }) => /[*?[]/.test(raw.replace(/"[^"]*"|'[^']*'/g, '')) || (word.startsWith('-') && !raw.startsWith(word.split('=')[0]!)));
-  return disguised || UNSAFE_GIT.test(words.map((w) => w.word).join(' '));
+  if (SPECIAL_DOLLAR.test(part)) return true;
+  const raws: string[] = part.match(SHELL_WORD) ?? [];
+  const end = raws.indexOf('--');
+  const options = end < 0 ? raws : raws.slice(0, end);
+  const bad = options.some((raw) => {
+    if (raw.startsWith('-')) return !PLAIN_OPTION.test(raw.split('=')[0]!) || AUTO_VAR.test(raw);
+    // 不加引号的 * ? [，以及展开、还原后变成参数的
+    return /[*?[]/.test(raw.replace(/"[^"]*"|'[^']*'/g, '')) || expand(raw).some((value) => unshell(value).startsWith('-'));
+  });
+  return bad || UNSAFE_GIT.test(raws.flatMap((raw) => expand(raw).map(unshell)).join(' '));
 }
 
 /** 只读的 shell / PowerShell 命令（看文件、列目录、格式化输出）。 */
@@ -187,7 +198,8 @@ const msys = (path: string) => path.replace(/^\/([A-Za-z])(?=\/|$)/, (_, drive: 
 export function readOnlyCheck(command: string): ReadOnlyCheck {
   const wrapped = command.match(WRAPPER);
   const text = (wrapped ? (wrapped[1] ?? wrapped[2] ?? wrapped[3] ?? '') : command).trim();
-  if (!text || HIDDEN_ACTION.test(text) || PARENT.test(text) || ENV_VAR.test(text)) return { kind: 'no' };
+  // 续行（行尾的 \ 或 `）：下一行接在这一句后面，按行拆开就看错了（2026-12-04 实测 git diff --out\⏎put=x）
+  if (!text || HIDDEN_ACTION.test(text) || PARENT.test(text) || ENV_VAR.test(text) || /[\\`][ \t]*\r?\n/.test(text)) return { kind: 'no' };
   const vars = new Map<string, string[]>();
   const unresolved = new Set<string>();
   const expand = (s: string): string[] => {
