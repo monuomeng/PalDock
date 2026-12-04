@@ -6,7 +6,7 @@ import { approvalOutcomeText } from '../shared-approval-content.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
 import { orderByDeps as orderSteps } from '../shared-plan-order.js';
-import { addsText } from '../shared-role-adds.js';
+import { addsText, OLD_REVIEWER_PLAN, REDO_REVIEWER_NOTE } from '../shared-role-adds.js';
 import { headline } from '../shared-reason-text.js';
 import { reasonView } from './reason.js';
 
@@ -18,6 +18,18 @@ export const addsNote = (adds: PlanDetail['adds']) => {
   const text = addsText(adds);
   return text ? h('p', { class: `hint${adds.some((a) => a.removedByYou) ? ' warning' : ''}`, 'data-e2e': 'plan-adds' }, text) : null;
 };
+/** 老计划里有审阅助手当执行者的步骤（现在不允许）：这一版不能确认。 */
+export const hasReviewerNode = (nodes: readonly PlanNodeView[]): boolean => nodes.some((n) => n.node.role === 'reviewer');
+
+/** 上面那种计划：写清怎么办，给「退回重出」（带一句话的退回，会唤醒协调助手出新一版）。 */
+export function reviewerRedo(plan: PlanRecord, act: Act): HTMLElement {
+  return h(
+    'p',
+    { class: 'warning', 'data-e2e': 'plan-reviewer-node' },
+    `${OLD_REVIEWER_PLAN}。`,
+    h('button', { type: 'button', 'data-e2e': 'plan-redo', onclick: act(() => call('plan.reject', { planId: plan.id, expectedVersion: plan.version, note: REDO_REVIEWER_NOTE })) }, '退回重出'),
+  );
+}
 const isAutoConfirmed = (plan: PlanRecord) => plan.status === 'confirmed' && plan.decidedVia === null && plan.autoConfirmAt !== null;
 
 /** 简单计划排定了自动确认：显示时间和「撤回」（撤回后留在待确认，等你确认）。 */
@@ -73,6 +85,7 @@ export function preflightPanel(plan: Pick<PlanRecord, 'id' | 'version'>, preflig
  */
 export function planView({ plan, nodes, actions: allowed, confirmedRevision, preflight, canShare, sharedOverride, adds }: PlanDetail, act: Act, options: { inChat?: boolean; inGroup?: boolean } = {}): HTMLElement {
   const waitingChoice = preflight?.status === 'issues' && !preflight.choice;
+  const oldReviewer = hasReviewerNode(nodes);
   const noteId = `plan-note-${plan.id}`;
   const note = h('textarea', { id: noteId, rows: 2, 'data-keep': `plan-${plan.id}`, placeholder: '可选：给协调助手的意见（确认或退回都会交给它）' }) as HTMLTextAreaElement;
   const running = confirmedRevision !== null && confirmedRevision !== plan.revision;
@@ -91,12 +104,13 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision, pre
         h('p', { class: 'hint' }, '检查命令以你的账户权限运行、可以联网；确认计划即确认这些命令。'),
         preflightPanel(plan, preflight, canShare, note, act),
         autoConfirmView(plan, act),
+        oldReviewer ? reviewerRedo(plan, act) : null,
         h('label', { for: noteId }, '意见'),
         note,
         h(
           'div',
           { class: 'actions' },
-          waitingChoice
+          waitingChoice || oldReviewer
             ? null
             : h(
                 'button',

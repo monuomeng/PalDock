@@ -3,7 +3,7 @@ import { call } from '../api.js';
 import { h } from '../dom.js';
 import { streamTime, time } from '../format.js';
 import { taskLink } from '../router.js';
-import { addsNote, orderByDeps, type Act } from './plan-view.js';
+import { addsNote, hasReviewerNode, orderByDeps, reviewerRedo, type Act } from './plan-view.js';
 
 /** 点了「改一下」、还没发出去的计划：意见框开着，写了一半的字留着（事件重绘不丢）。 */
 const editing = new Map<string, string>();
@@ -67,6 +67,7 @@ export function chatPlanCard(detail: PlanDetail, title: string, act: Act): HTMLE
     steps,
     addsNote(detail.adds),
     readOnlyNote(detail, act),
+    hasReviewerNode(nodes) ? reviewerRedo(plan, act) : null,
     safety,
     auto,
     decideRow(detail, running, act),
@@ -89,7 +90,7 @@ function readOnlyNote({ plan, readOnlyPlan }: PlanDetail, act: Act): HTMLElement
 }
 
 /** 按钮一行，加上点了「改一下」后的意见框、点了「不做了」后的再确认。 */
-function decideRow({ plan }: PlanDetail, running: number | null, act: Act): HTMLElement {
+function decideRow({ plan, nodes }: PlanDetail, running: number | null, act: Act): HTMLElement {
   const row = h('div', { class: 'plan-decide' });
   const draw = () => row.replaceChildren(...parts());
   const parts = (): HTMLElement[] => {
@@ -120,7 +121,8 @@ function decideRow({ plan }: PlanDetail, running: number | null, act: Act): HTML
       running !== null
         ? h('button', { type: 'button', onclick: act(() => call('plan.reject', { planId: plan.id, expectedVersion: plan.version })) }, `不换，按第 ${running} 版继续`)
         : h('button', { type: 'button', 'data-e2e': 'plan-quit', onclick: () => (quitting.add(plan.id), draw()) }, '不做了');
-    return [h('div', { class: 'actions' }, confirm, h('button', { type: 'button', 'data-e2e': 'plan-edit', onclick: () => (editing.set(plan.id, ''), draw(), row.querySelector('textarea')?.focus()) }, '改一下'), third)];
+    // 老计划里有审阅助手当执行者的步骤：不能确认，上面给了「退回重出」
+    return [h('div', { class: 'actions' }, hasReviewerNode(nodes) ? null : confirm, h('button', { type: 'button', 'data-e2e': 'plan-edit', onclick: () => (editing.set(plan.id, ''), draw(), row.querySelector('textarea')?.focus()) }, '改一下'), third)];
   };
   draw();
   return row;

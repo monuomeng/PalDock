@@ -634,6 +634,7 @@ const lightPlan = async (patch) => {
       if (patch.running) next.confirmedRevision = 1, next.plan = { ...next.plan, revision: 2 };
       if (patch.removed) next.adds = next.adds.map((a) => ({ ...a, removedByYou: true }));
       if (patch.readonly) next.readOnlyPlan = true;
+      if (patch.reviewer) next.nodes = next.nodes.map((n, i) => (i === 1 ? { ...n, node: { ...n.node, role: 'reviewer' }, roleName: '审阅助手' } : n));
       return next;
     });
     f['chat.get'] = c;
@@ -654,6 +655,7 @@ const lightPlan = async (patch) => {
       adds: card.querySelector('[data-e2e="plan-adds"]')?.textContent ?? null,
       addsWarn: !!card.querySelector('[data-e2e="plan-adds"].warning'),
       readonly: card.querySelector('[data-e2e="plan-readonly"]')?.textContent ?? null,
+      reviewerNode: card.querySelector('[data-e2e="plan-reviewer-node"]')?.textContent ?? null,
     };
   });
 };
@@ -696,6 +698,15 @@ check(
   '不改任何文件的计划（2026-12-04 只读调研）：卡上写可以让协调助手直接查、不会自动开始；「改成直接查」是带这句话的退回',
   readonlyPlan.readonly?.includes('不会改任何文件') && readonlyPlan.readonly.includes('不会自动开始') && askDirectly.note.startsWith('这份计划不会改任何文件，不用派给助手'),
   JSON.stringify({ readonlyPlan: readonlyPlan.readonly, askDirectly }),
+);
+const oldReviewer = await lightPlan({ reviewer: 1 });
+await page.click('[data-e2e="plan-redo"]');
+await page.waitForFunction(() => window.__sent.some(([n, a]) => n === 'plan.reject' && a.note?.includes('审阅由 PalDock')));
+const redo = await page.evaluate(() => window.__sent.findLast(([n]) => n === 'plan.reject')[1]);
+check(
+  '还在等确认的老计划里有审阅助手当执行者：卡上写清现在不支持、请协调助手重出，没有「确认」，「退回重出」是带说明的退回',
+  oldReviewer.reviewerNode?.startsWith('这份计划里有审阅助手当执行者的步骤，现在不支持，请让协调助手重新出一份') && oldReviewer.buttons.join() === '改一下,不做了' && redo.note.includes('不要把它排成步骤') && simple.reviewerNode === null,
+  JSON.stringify({ oldReviewer: oldReviewer.reviewerNode, buttons: oldReviewer.buttons, redo }),
 );
 const revision = await lightPlan({ running: 1 });
 check('在跑的任务提新一版：按钮是「确认，换成这一版」「改一下」「不换，按第 1 版继续」', revision.buttons.join() === '确认，换成这一版,改一下,不换，按第 1 版继续', JSON.stringify(revision.buttons));

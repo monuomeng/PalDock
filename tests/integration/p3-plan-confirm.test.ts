@@ -370,6 +370,17 @@ describe('P3 计划确认与自动处理记录', () => {
       expect(tasks.getTask(research.taskId).plan!.readOnlyPlan).toBe(false);
     });
 
+    it('2026-12-04 以前提的、还在等确认的计划里有审阅助手当执行者：提不出来了，老数据照常显示，确认时说清怎么办', async () => {
+      await setup();
+      await expect(propose([{ key: 'r', role: 'reviewer' }])).rejects.toThrow(/审阅由 PalDock 在交付后自动安排/);
+      const draft = await propose([{ key: 'a' }]);
+      // 老数据：直接写库，绕过提出时的校验
+      const old = store.plans.propose({ workspaceId, title: '老计划', goal: '老计划', nodes: nodesOf([{ key: 'a' }, { key: 'r', role: 'reviewer', dependsOn: ['a'] }]), proposedByRunId: proposerRunId, taskId: draft.taskId }).record;
+      expect(tasks.getTask(old.taskId).plan!.nodes.map((n) => n.node.role)).toEqual(['developer', 'reviewer']);
+      await expect(plans.confirm(old.id, version(old.id))).rejects.toThrow('这份计划里有审阅助手当执行者的步骤，现在不支持，请让协调助手重新出一份');
+      expect(store.plans.getPlan(old.id)!.status).toBe('proposed');
+    });
+
     it('项目关掉「简单计划自动确认」后不自动确认', async () => {
       await setup();
       quick(30);

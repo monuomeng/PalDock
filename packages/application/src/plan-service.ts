@@ -1,5 +1,5 @@
 import { CodedError, type McpToolArgs, type PersistentEvent, type PlanNodeEdit, type PlanPreflightRecord, type PlanRecord, type PreflightChoice, type StorePort, type SubtaskRecord, type TaskRecord } from '@paldock/contracts';
-import { isSimplePlan, P3_DEFAULTS, preflightLines, validatePlan } from '@paldock/domain';
+import { isSimplePlan, OLD_REVIEWER_PLAN, P3_DEFAULTS, preflightLines, validatePlan } from '@paldock/domain';
 import { checkPlan } from './preflight.js';
 import { canShareTask, modeOf, worksInProject, type TaskModeSource } from './project-policy.js';
 import type { IntegrationService } from './integration.js';
@@ -230,6 +230,8 @@ export class PlanService {
     const plan = store.plans.getPlan(planId);
     if (!plan) throw new CodedError('not_found', '计划不存在');
     if (plan.version !== expectedVersion || plan.status !== 'proposed') throw new CodedError('conflict', '计划已被修改或已处理，请刷新');
+    // 老计划（2026-12-04 以前提的）里审阅助手当执行者：说清怎么办，不只报「计划不合法」
+    if (store.plans.nodes(planId).some((n) => n.role === 'reviewer')) throw new CodedError('bad_request', OLD_REVIEWER_PLAN);
     validatePlan(store.plans.nodes(planId), this.specialistRoles());
     const task = store.tasks.getTask(plan.taskId)!;
     if (task.stopRequestedAt) throw new CodedError('conflict', '这个任务已经叫停，计划不能再确认');
