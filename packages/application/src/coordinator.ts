@@ -15,6 +15,7 @@ import {
   type PersistentEvent,
   type StorePort,
   type TaskRecord,
+  type UserActionRecord,
   type WakeRecord,
 } from '@paldock/contracts';
 import { headline, isResumeFailure, isUnmetClosed, P3_DEFAULTS, runMachine, taskMachine, taskRef, type P3Limits } from '@paldock/domain';
@@ -22,6 +23,7 @@ import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
 import { bindReply } from './user-actions.js';
+import { capText, FRAME_CAPS } from './frame-caps.js';
 import { allowForTask } from './grant-exceptions.js';
 import { agentOfRole, executorOfRole } from './agent-service.js';
 import { dirtyFiles } from './git.js';
@@ -81,7 +83,17 @@ export interface CoordinatorDeps {
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** 处理过的「需要你做」卡片在对话详情里只带内容的前这么多字。 */
 const CLOSED_ACTION_PREVIEW = 2000;
+/** 卡片上的回复只显示第一行开头；全文是 replyMessageId 那条消息。 */
+const ACTION_REPLY_PREVIEW = 200;
 const clipText = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n……（后面略）` : text);
+/**
+ * 对话页一帧里的「需要你做」卡片：在等的最多 5 张，内容最多 400 行 / 64 KB（更长的存成文件），转义后也封在 64 KB；
+ * 处理过的（最多 20 张）只带内容开头，回复只带开头（全文就是那条消息，不再重复一份）。
+ */
+const actionForFrame = (a: UserActionRecord): UserActionRecord =>
+  a.status === 'open'
+    ? { ...a, content: a.content && capText(a.content, FRAME_CAPS.detail, '在数据库里') }
+    : { ...a, content: a.content && clipText(a.content, CLOSED_ACTION_PREVIEW), reply: a.reply && clipText(a.reply, ACTION_REPLY_PREVIEW) };
 /** 运行快照里「这次为什么被唤醒」（AU-03）：触发方式 + 唤醒摘要。 */
 const wakeText = (wake: WakeRecord) => `${wake.trigger === 'user_message' ? '你的消息' : '任务事件'}：${wake.summary}`;
 const CHANNEL_NAME: Record<ChannelProvider, string> = { feishu: '飞书', telegram: 'Telegram' };
@@ -263,14 +275,14 @@ export class CoordinatorService {
     const messages = coordinator.recentMessages(sessionId, limit);
     return {
       session,
+      // 原样给：chat.get 拼好整帧后用 fitConversation 按一帧的上限封顶
       messages,
       notices: coordinator.notices(sessionId, 20),
       wakes,
       receipt: running && supervisor.progress ? receiptInput(this.store, { progress: (id) => supervisor.progress!(id) }, running) : null,
       summary: coordinator.latestSummary(sessionId) ?? null,
       questions: this.store.questions.ofSession(sessionId, 20),
-      // 处理过的卡片只带内容开头：一帧有上限，在等的最多 5 张、每张最多 64 KB
-      userActions: this.store.userActions.ofSession(sessionId, 20).map((a) => (a.status === 'open' || !a.content ? a : { ...a, content: clipText(a.content, CLOSED_ACTION_PREVIEW) })),
+      userActions: this.store.userActions.ofSession(sessionId, 20).map(actionForFrame),
       coordinator: this.coordinatorAgent(session.workspaceId),
       runAgents: this.runAgents(messages),
     };

@@ -1,9 +1,9 @@
-import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService } from '@paldock/application';
+import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, OutputService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService } from '@paldock/application';
 import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contracts';
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
 import { settingsPreview } from '@paldock/domain';
-import { hostedView, promptSettingsView, refreshPlan, requestRefresh, rolePromptView, saveRolePrompt } from '@paldock/application';
+import { fitConversation, hostedView, promptSettingsView, refreshPlan, requestRefresh, rolePromptView, saveRolePrompt } from '@paldock/application';
 
 /** 处理函数的返回类型由 contracts 的 CommandResults 约束；写入产生的事件由用例层直接广播。 */
 export type Handlers = {
@@ -20,7 +20,7 @@ export function createHandlers(
   integration: IntegrationService,
   coordinator: CoordinatorService,
   recovery: RecoveryService,
-  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, info: ServiceInfo): Handlers {
+  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, info: ServiceInfo): Handlers {
   return {
     'service.status': () => info,
     'recovery.report': () => recovery.report(),
@@ -31,6 +31,7 @@ export function createHandlers(
     // 桌面按钮叫停（P4-21）：和对话里叫停同一个操作，收尾清单发到提出任务的对话
     'task.cancel': ({ taskId }) => void stopper.stopTask(taskId, 'desktop'),
     'approval.decide': ({ approvalId, expectedVersion, decision, scope }) => tasks.decideApproval(approvalId, expectedVersion, decision, 'desktop', scope ?? 'once'),
+    'output.text': ({ approvalId, offset }) => outputs.textOf(approvalId, offset),
     'review.decide': ({ subtaskId, expectedVersion, decision, note }) => tasks.decideReview(subtaskId, expectedVersion, decision, note),
     'run.recover': ({ subtaskId, expectedVersion, action }) => tasks.recover(subtaskId, expectedVersion, action),
     'run.checkOutput': ({ runId }) => tasks.checkOutput(runId),
@@ -73,7 +74,8 @@ export function createHandlers(
       const detail = coordinator.detail(id, limit);
       const own = store.tasks.tasksFromConversation(detail.session.taskId, 50);
       const first = store.coordinator.firstUserMessage(id);
-      return { ...detail, origin: first ? { at: first.createdAt, channel: first.channel } : null, plans: tasks.sessionPlans(id), gitOps: store.git.opsOfSession(id, 20), cleanups: store.cleanups.ofSession(id, 10), tasks: own };
+      // 一帧上限 1 MiB：长消息只带开头，别的部分放完后剩下的字节给最近的消息
+      return fitConversation({ ...detail, origin: first ? { at: first.createdAt, channel: first.channel } : null, plans: tasks.sessionPlans(id), gitOps: store.git.opsOfSession(id, 20), cleanups: store.cleanups.ofSession(id, 10), tasks: own });
     },
     'chat.send': ({ sessionId, text, idempotencyKey }) => void coordinator.send(sessionId, text, idempotencyKey),
     'userAction.answer': ({ actionId, expectedVersion, text, declined, idempotencyKey }) => coordinator.answerAction(actionId, expectedVersion, text, declined, idempotencyKey),

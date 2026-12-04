@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { CodedError, MAX_OUTPUT_BYTES, OUTPUT_EXTENSIONS, type McpToolArgs, type PersistentEvent, type SavedOutputRecord, type StorePort } from '@paldock/contracts';
-import { P1_DEFAULTS, scopeFingerprint, taskMachine } from '@paldock/domain';
+import { P1_DEFAULTS, scopeFingerprint, taskMachine, textHead } from '@paldock/domain';
 import { isInsideReal, relativeReal } from '@paldock/platform';
 import { isSensitiveFor } from './sensitive-path.js';
 import { HOST_SOURCE } from './stop-service.js';
@@ -19,6 +19,13 @@ export interface OutputServiceDeps {
 const OUTPUT_REQUEST = 'host:output:';
 /** 同名文件已存在时最多试到第几个后缀。 */
 const MAX_SUFFIX = 99;
+/** 审批详情里只放内容的开头（详情随「待我处理」、任务详情、对话一起回给界面，一帧上限 1 MiB）；全文用 textOf 分段取。 */
+const PREVIEW_LINES = 200;
+const PREVIEW_BYTES = 64 * 1024;
+/** textOf 一段最多多少字：最坏每个字转义成 6 字节也在一帧以内。 */
+const TEXT_CHUNK_CHARS = 100_000;
+/** 审批详情里内容被截了时写的那句；桌面审批卡据此出「看全文」（apps/desktop/renderer/src/views/approval-card.ts）。 */
+export const PREVIEW_NOTE = (bytes: number, lines: number) => `共 ${bytes} 字节，下面是前 ${lines} 行；全文点「看全文」。`;
 
 export interface SaveResult {
   outputId: string;
@@ -100,6 +107,27 @@ export class OutputService {
     return { outputId: record.id, status: 'asking', next: '要用户批准才能存到这个目录；批了 PalDock 会存好并在对话里写「已存」，你这一轮可以先回复用户、不用等' };
   }
 
+  /**
+   * 审批卡上「看全文」：按审批取要写的内容，一段最多 TEXT_CHUNK_CHARS 字，next 是下一段的起点（取完为 null）。
+   * 等批时读暂存的那一份，存好后读写出的文件；内容和记下的 sha256 对不上就不给（被改过）。
+   */
+  textOf(approvalId: string, offset: number): { text: string; next: number | null; total: number } {
+    const record = this.deps.store.outputs.byApproval(approvalId);
+    if (!record) throw new CodedError('not_found', '这条审批不是存文件的');
+    const file = record.status === 'asking' ? this.pendingPath(record) : record.status === 'saved' ? record.path : null;
+    const gone = () => new CodedError('not_found', '内容已经不在了（没存成，或暂存的被清理了）');
+    if (!file) throw gone();
+    let content: string;
+    try {
+      content = readFileSync(file, 'utf8');
+    } catch {
+      throw gone();
+    }
+    if (createHash('sha256').update(content).digest('hex') !== record.sha256) throw new CodedError('conflict', '内容和当时要存的那份不一致（被改过），不显示');
+    const end = Math.min(content.length, offset + TEXT_CHUNK_CHARS);
+    return { text: content.slice(offset, end), next: end < content.length ? end : null, total: content.length };
+  }
+
   onEvents(events: readonly PersistentEvent[]): void {
     for (const event of events) {
       if (event.type === 'approval.decided') this.onDecided(event.aggregateId);
@@ -140,6 +168,7 @@ export class OutputService {
     const { store } = this.deps;
     const where = op === 'write_outside' ? '这个目录在项目外' : store.grants.project(record.workspaceId).access === 'readonly' ? '这个项目设成了只读' : '项目里的 .json 多半是配置';
     const digest = `${sizeText(record.bytes)}，sha256 ${record.sha256.slice(0, 8)}`;
+    const preview = textHead(content, PREVIEW_LINES, PREVIEW_BYTES);
     // 审批和记录上的审批 ID 一起落库：不会留下找不到记录、批了也没人处理的审批
     const { change, asked } = store.transaction(() => {
       const change = store.runs.requestApproval({
@@ -147,8 +176,8 @@ export class OutputService {
         kind: 'file_change',
         riskLevel: 'medium',
         summary: `存文件：${record.name}（${sizeText(record.bytes)}）`,
-        // 要写的全文放进详情：卡上展开能看、能复制；批的就是暂存的那一份，写出前按 sha256 核对
-        detail: `${join(record.dir, record.name)}（${digest}）\n只新建，同名已存在时加后缀，不覆盖。\n\n${content}`,
+        // 详情里放内容（长的只放开头，全文在桌面上分段取）：卡上展开能看、能复制；批的就是暂存的那一份，写出前按 sha256 核对
+        detail: `${join(record.dir, record.name)}（${digest}）\n只新建，同名已存在时加后缀，不覆盖。${preview.clipped ? `\n${PREVIEW_NOTE(record.bytes, preview.lines)}` : ''}\n\n${preview.text}`,
         cwd: record.dir,
         nativeRequestId: `${OUTPUT_REQUEST}${record.id}`,
         ttlMs: this.deps.approvalTtlMs ?? P1_DEFAULTS.approvalTtlMs,
@@ -157,7 +186,8 @@ export class OutputService {
         purpose: `为了：${goal}。协调助手要 PalDock 把「${record.name}」存到 ${record.dir}`,
         content: {
           background: `为了：${goal}。`,
-          change: `协调助手要 PalDock 新建文件 ${join(record.dir, record.name)}（${digest}）。只新建，同名已存在时加后缀，不改、不删已有文件。全文在下面的详情里。`,
+          // 渠道卡片上这一句只留前 200 字、详情只留前 600 字（文件名、路径、大小、sha256 前 8 位、开头几行）：「全文请在桌面上看」紧跟在路径后面
+          change: `协调助手要 PalDock 新建文件 ${join(record.dir, record.name)}（${digest}），全文请在桌面上看。只新建，同名已存在时加后缀，不改、不删已有文件。`,
           impact: '协调助手本身只读，文件由 PalDock 写；批了之后对话里会写明实际存到的路径。',
           askWhy: `${where}，写进去要你同意。`,
         },

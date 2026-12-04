@@ -90,6 +90,8 @@ export const CommandArgs = {
   'task.get': z.object({ taskId: Id }),
   'task.cancel': z.object({ taskId: Id }),
   'approval.decide': z.object({ approvalId: Id, expectedVersion: Version, decision: ApprovalDecision, scope: z.enum(['once', 'task']).optional() }),
+  /** 存文件审批卡上「看全文」：按审批分段取要写的内容（一段一帧，next 为下一段起点，取完为 null）。 */
+  'output.text': z.object({ approvalId: Id, offset: z.number().int().nonnegative() }),
   'review.decide': z
     .object({ subtaskId: Id, expectedVersion: Version, decision: ReviewDecision, note: z.string().trim().max(2000).optional() })
     .refine((v) => v.decision === 'accept' || (v.note?.length ?? 0) > 0, { message: '继续时需要写下一步要做什么' }),
@@ -330,6 +332,7 @@ export interface CommandResults {
   'task.get': TaskDetail;
   'task.cancel': void;
   'approval.decide': void;
+  'output.text': { text: string; next: number | null; total: number };
   'review.decide': void;
   'run.recover': void;
   'run.checkOutput': string;

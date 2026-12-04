@@ -58,6 +58,7 @@ import { recordFormRequirement } from './requirements.js';
 import { canShareTask, modeOf, sharedOverride } from './project-policy.js';
 import { addRolesForTask, rolesToAdd, writesNothing } from './role-roster.js';
 import { PERSONAL_SETTINGS_FIXED, personalRefusal } from './personal-space.js';
+import { capRunDetail } from './frame-caps.js';
 
 export interface CreateTaskInput {
   /** 新任务的项目目录；接续任务时不填，项目取自来源任务。 */
@@ -350,8 +351,9 @@ export class TaskService {
    * 每次执行实际在哪干活（P4-20）：授权记录里的工作方式和目录、开工快照里的分支和 HEAD；
    * 写到工作目录以外的能不能核实，按这个执行器在这个平台上的能力表（事前挡不住、也看不到的就是「无法核实」）。
    */
-  private withBinding(details: RunDetail[]): RunDetail[] {
-    return details.map((detail) => {
+  private withBinding(raw: RunDetail[]): RunDetail[] {
+    // 回给界面的长文封顶（一帧上限 1 MiB）
+    return raw.map(capRunDetail).map((detail) => {
       const grant = this.store.grants.ofRun(detail.run.id);
       if (!grant) return detail;
       const snapshot = this.store.git.snapshot(detail.run.id);

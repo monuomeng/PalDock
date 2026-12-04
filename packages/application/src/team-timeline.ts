@@ -1,5 +1,6 @@
 import type { AgentRequestRecord, ApprovalRecord, AuditEntry, DispatchRecord, PlanNodeView, RunDetail, RunHandoffRecord, RunReviewRecord, TimelineEntry, TimelineNodeState } from '@paldock/contracts';
 import { approvalStatusText, headline, WAITING_EARLIER } from '@paldock/domain';
+import { capText, FRAME_CAPS } from './frame-caps.js';
 
 /**
  * 团队动态的一个节点：计划节点，或单子任务的任务（P4-19，当成只有一个节点）。只用到这几项。
@@ -259,10 +260,11 @@ function statSummary(stat: string): string {
  */
 const PROSE_LINES = 400;
 
-/** 大输出只给前 n 行，其余说一句还有多少行。 */
+/** 大输出只给前 n 行，其余说一句还有多少行；行很长时再按字节封顶（一帧上限 1 MiB）。 */
 function clipLines(text: string, n: number): string[] {
   const all = text.trimEnd().split('\n');
-  return all.length <= n ? all : [...all.slice(0, n), `……还有 ${all.length - n} 行，全文在这一步的执行记录里`];
+  const lines = all.length <= n ? all : [...all.slice(0, n), `……还有 ${all.length - n} 行，全文在这一步的执行记录里`];
+  return capText(lines.join('\n'), FRAME_CAPS.prose, '在这一步的执行记录里').split('\n');
 }
 
 function firstLine(text: string): string {
