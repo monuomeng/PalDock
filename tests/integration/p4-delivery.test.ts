@@ -116,6 +116,25 @@ describe('提醒投递与免打扰', () => {
     expect(phone.at(-1)!.card.title).toBe('免打扰结束');
   });
 
+  it('「所有项目」这一档（AU-07）：哪个项目的阻塞都打断一次并写明原因；任务完成照样压住；预览用的 draft 不写库', async () => {
+    const { delivery, interrupts, a, b, task, move } = await setup();
+    expect(delivery.draft({ minutes: 60, mode: 'exceptions', exceptions: [{ kind: 'all' }] }).exceptions).toEqual([{ kind: 'all', id: '', label: '所有项目' }]);
+    expect(delivery.view().active).toBe(false);
+    delivery.set({ minutes: 60, mode: 'exceptions', exceptions: [{ kind: 'all' }] });
+    const done = task(a.id, 'A 的重构');
+    move(done.subtask.id, 'queued', 'running', 'review', 'succeeded');
+    expect(interrupts).toHaveLength(0);
+    for (const [ws, title] of [[a.id, 'A 的测试'], [b.id, 'B 的测试']] as const) move(task(ws, title).subtask.id, 'queued', 'running', 'failed');
+    expect(interrupts.map((i) => i.why)).toEqual(['你设了免打扰，所有项目除外', '你设了免打扰，所有项目除外']);
+  });
+
+  it('托盘、桌宠、/dnd 开的免打扰（没有例外）行为不变：阻塞也压住', async () => {
+    const { delivery, interrupts, a, task, move } = await setup();
+    delivery.set({ minutes: 60, mode: 'exceptions', exceptions: [] });
+    move(task(a.id, 'A 的测试').subtask.id, 'queued', 'running', 'failed');
+    expect(interrupts).toHaveLength(0);
+  });
+
   it('免打扰中途延长：之前压住的事仍进摘要；下一次免打扰不把上次的例外打断算进来', async () => {
     const { delivery, a, b, task, move, advance } = await setup();
     delivery.set({ minutes: 120, mode: 'exceptions', exceptions: [{ kind: 'workspace', id: a.id }] });

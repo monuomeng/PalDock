@@ -63,13 +63,14 @@ describe('设置首页的改动即预览（AU-07）', () => {
     }
   });
 
-  it('什么还会打扰我：没开、带例外、完全静音、已过期四种，说法和 mayInterrupt 的判断一致', () => {
+  it('什么还会打扰我：没开、带例外、完全静音、已过期、没选例外、所有项目，说法和 mayInterrupt 的判断一致', () => {
     const until = '2026-12-02T12:00:00Z';
     const states: (FocusState | undefined)[] = [
       undefined,
       { mode: 'exceptions', until, exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], setAt: '' },
       { mode: 'silent', until, exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], setAt: '' },
       { mode: 'exceptions', until: '2026-12-02T09:00:00Z', exceptions: [], setAt: '' },
+      { mode: 'exceptions', until, exceptions: [], setAt: '' },
     ];
     for (const focus of states) {
       const { disturb } = settingsPreview({ grant: combos[0]!, remoteApprovalLevel: 'L0', focus, nowMs: NOW });
@@ -79,7 +80,16 @@ describe('设置首页的改动即预览（AU-07）', () => {
       const exceptionBlocker = mayInterrupt(focus, { class: 'blocker', workspaceId: 'w1', taskId: null }, NOW).interrupt;
       expect(text.includes('项目「PalDock」里阻塞的事项仍然立即提醒你'), JSON.stringify(focus)).toBe(!decides && exceptionBlocker);
       if (focus?.mode === 'silent') expect(text).toContain('例外也不打断');
+      // 没点名例外的带例外免打扰（托盘、桌宠、/dnd 开的）照旧压住阻塞，写明等于完全静音
+      if (focus?.mode === 'exceptions' && focus.exceptions.length === 0 && Date.parse(focus.until) > NOW) {
+        expect(mayInterrupt(focus, { class: 'blocker', workspaceId: 'w1', taskId: null }, NOW).interrupt).toBe(false);
+        expect(text).toContain('等于完全静音');
+      }
     }
+    // 「所有项目」（AU-07）：哪个项目卡住都提醒，写成一句
+    const all: FocusState = { mode: 'exceptions', until, exceptions: [{ kind: 'all', id: '', label: '所有项目' }], setAt: '' };
+    expect(mayInterrupt(all, { class: 'blocker', workspaceId: 'w9', taskId: null }, NOW).interrupt).toBe(true);
+    expect(settingsPreview({ grant: combos[0]!, remoteApprovalLevel: 'L0', focus: all, nowMs: NOW }).disturb.join('\n')).toContain('例外：所有项目里阻塞的事项仍然立即提醒你');
   });
 
   it('共享当前分支的项目写明助手自己跑的推送会被拒绝；只读角色、单独的审批严格度有一句提醒；结束时间隔天写「明天」', () => {

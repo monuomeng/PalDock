@@ -4,9 +4,12 @@ import type { Change } from './storage.js';
  * 免打扰与提醒投递（P4-09 / P4-02）。规则见 docs/phases/p4-desktop-pet/plan.md「打扰与审批的统一规则」，纯规则在 @paldock/domain 的 focus.ts。
  */
 
-/** 免打扰的例外：设免打扰时点名的项目或任务，只有它们里的阻塞能打断你。 */
+/**
+ * 免打扰的例外：设免打扰时点名的项目或任务，只有它们里的阻塞能打断你。
+ * all：所有项目里的阻塞（AU-07 设置首页「安静工作」新增的一档，id 为空），只是存在例外列表里，不加存储。
+ */
 export interface FocusException {
-  kind: 'workspace' | 'task';
+  kind: 'workspace' | 'task' | 'all';
   id: string;
   /** 给人看的名字（项目名、任务标题）。 */
   label: string;

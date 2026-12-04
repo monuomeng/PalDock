@@ -1,4 +1,4 @@
-import type { Card, DeliveryRecord, EphemeralEvent, FocusException, FocusMode, FocusView, MatterClass, PersistentEvent, StorePort } from '@paldock/contracts';
+import type { Card, DeliveryRecord, EphemeralEvent, FocusException, FocusMode, FocusState, FocusView, MatterClass, PersistentEvent, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
 import { approvalView, focusActive, interruptsLeft, MAX_FOCUS_MS, mayInterrupt, taskRef, type DesktopPresence } from '@paldock/domain';
 import { staleUserActions } from './user-actions.js';
@@ -29,7 +29,7 @@ export interface DeliveryDeps {
 export interface FocusInput {
   minutes: number;
   mode: FocusMode;
-  exceptions: { kind: FocusException['kind']; id: string }[];
+  exceptions: ({ kind: 'all' } | { kind: 'workspace' | 'task'; id: string })[];
 }
 
 interface MatterInput {
@@ -106,12 +106,16 @@ export class DeliveryService {
   }
 
   set(input: FocusInput): FocusView {
+    this.deps.publish(this.store.focus.set(this.draft(input)).events);
+    return this.view();
+  }
+
+  /** 按选项算出的免打扰（不保存）：设置首页的预览（AU-07）和 set 共用，保证预览说的就是保存后的。 */
+  draft(input: FocusInput): Omit<FocusState, 'setAt'> {
     const ms = input.minutes * 60_000;
     if (!(ms > 0 && ms <= MAX_FOCUS_MS)) throw new CodedError('bad_request', '免打扰最长 24 小时');
-    const exceptions = input.mode === 'silent' ? [] : input.exceptions.map((e) => this.exception(e.kind, e.id));
-    const until = new Date(this.now().getTime() + ms).toISOString();
-    this.deps.publish(this.store.focus.set({ mode: input.mode, until, exceptions }).events);
-    return this.view();
+    const exceptions = input.mode === 'silent' ? [] : input.exceptions.map((e) => this.exception(e));
+    return { mode: input.mode, until: new Date(this.now().getTime() + ms).toISOString(), exceptions };
   }
 
   /** 手动结束或到点：清掉免打扰，给一份摘要（桌面一条、不在电脑前时也发到单聊）。 */
@@ -132,7 +136,9 @@ export class DeliveryService {
     this.store.focus.acknowledge(matterKey);
   }
 
-  private exception(kind: FocusException['kind'], id: string): FocusException {
+  private exception(input: FocusInput['exceptions'][number]): FocusException {
+    if (input.kind === 'all') return { kind: 'all', id: '', label: '所有项目' };
+    const { kind, id } = input;
     if (kind === 'workspace') {
       const w = this.store.tasks.getWorkspace(id);
       if (!w) throw new CodedError('not_found', '项目不存在');

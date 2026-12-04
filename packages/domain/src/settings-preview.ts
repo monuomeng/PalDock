@@ -94,6 +94,9 @@ function remoteSentence(level: RemoteApprovalLevel): string {
   return `${head}；碰到敏感路径（凭据、密钥之类）的一律到电脑上批。`;
 }
 
+/** 带例外的免打扰却没点名任何例外（托盘、桌宠、/dnd 开的就是这样）：效果和完全静音一样。 */
+export const NO_EXCEPTION_LINE = '没有选例外：等于完全静音，什么都不打断。';
+
 /** 三类事项（要你决定、结果与进度、阻塞）在例外内外此刻会不会打断你：按 mayInterrupt 试出来。 */
 function disturbSentences(focus: FocusState | undefined, nowMs: number, clock: (iso: string) => string): string[] {
   if (!focusActive(focus, nowMs)) {
@@ -104,5 +107,6 @@ function disturbSentences(focus: FocusState | undefined, nowMs: number, clock: (
   const through = focus.exceptions.filter((e) => mayInterrupt(focus, { class: 'blocker', workspaceId: e.kind === 'workspace' ? e.id : '', taskId: e.kind === 'task' ? e.id : null }, nowMs).interrupt);
   if (through.length > 0) lines.push(`例外：${through.map((e) => e.label).join('、')}里阻塞的事项仍然立即提醒你（要你决定的事、进度不打断）。`);
   else if (focus.mode === 'silent') lines.push('完全静音：例外也不打断。');
+  else lines.push(NO_EXCEPTION_LINE);
   return lines;
 }

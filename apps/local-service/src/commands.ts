@@ -63,11 +63,12 @@ export function createHandlers(
     'chat.archive': ({ sessionId, archived }) => coordinator.archiveSession(sessionId, archived),
     'chat.delete': ({ sessionId }) => coordinator.deleteSession(sessionId),
     'focus.get': () => delivery.view(),
-    'settings.preview': ({ workspaceId, remoteApprovalLevel, ...grant }) =>
+    'settings.preview': ({ workspaceId, remoteApprovalLevel, focus, ...grant }) =>
       settingsPreview({
         grant,
         remoteApprovalLevel,
-        focus: store.focus.current(),
+        // 还没保存的免打扰选择按 focus.set 同一套算（不写库）；null 是「正常提醒」
+        focus: focus === undefined ? store.focus.current() : focus ? { ...delivery.draft(focus), setAt: new Date().toISOString() } : undefined,
         nowMs: Date.now(),
         workspaceMode: workspaceId ? store.tasks.getWorkspace(workspaceId)?.workspaceMode : undefined,
         clock: (iso) => new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),

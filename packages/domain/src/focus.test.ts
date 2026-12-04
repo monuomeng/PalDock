@@ -28,6 +28,15 @@ describe('免打扰（P4-09）', () => {
     expect(mayInterrupt(state, { class: 'blocker', workspaceId: 'A', taskId: 't1' }, now).interrupt).toBe(false);
   });
 
+  it('「所有项目」（AU-07）：任何项目里的阻塞都能打断，要你决定的和结果照样压住；没有例外时等于完全静音', () => {
+    const all: FocusState = { ...focus(), exceptions: [{ kind: 'all', id: '', label: '所有项目' }] };
+    expect(mayInterrupt(all, { class: 'blocker', workspaceId: 'B', taskId: 't2' }, now)).toEqual({ interrupt: true, why: '你设了免打扰，所有项目除外' });
+    expect(mayInterrupt(all, { class: 'decision', workspaceId: 'B', taskId: 't2' }, now).interrupt).toBe(false);
+    expect(mayInterrupt(all, { class: 'result', workspaceId: 'B', taskId: 't2' }, now).interrupt).toBe(false);
+    const none: FocusState = { ...focus(), exceptions: [] };
+    expect(mayInterrupt(none, { class: 'blocker', workspaceId: 'A', taskId: 't1' }, now).interrupt).toBe(false);
+  });
+
   it('完全静音：例外也不打断', () => {
     expect(mayInterrupt(focus('silent'), { class: 'blocker', workspaceId: 'A', taskId: 't1' }, now).interrupt).toBe(false);
   });

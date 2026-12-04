@@ -62,6 +62,13 @@ export interface RefreshPlan {
 export const MAX_FRAME_BYTES = 1024 * 1024;
 
 const Id = z.string().min(1).max(200);
+/** 免打扰的一个例外：点名项目或任务，或「所有项目」（AU-07，不带 id）。 */
+const FocusExceptionInput = z.union([z.object({ kind: z.literal('all') }), z.object({ kind: z.enum(['workspace', 'task']), id: Id })]);
+const FocusInputSchema = z.object({
+  minutes: z.number().int().min(1).max(24 * 60),
+  mode: z.enum(['exceptions', 'silent']),
+  exceptions: z.array(FocusExceptionInput).max(10).default([]),
+});
 const Version = z.number().int().nonnegative();
 
 /** 命令名 → 参数 schema。新增命令只在这里登记，服务端和客户端共用。 */
@@ -150,11 +157,7 @@ export const CommandArgs = {
   'chat.delete': z.object({ sessionId: Id }),
   /** 免打扰（P4-09）：查看、设置（分钟数、档位、例外的项目或任务）、结束；「我知道了」让一个事项静默。 */
   'focus.get': z.object({}),
-  'focus.set': z.object({
-    minutes: z.number().int().min(1).max(24 * 60),
-    mode: z.enum(['exceptions', 'silent']),
-    exceptions: z.array(z.object({ kind: z.enum(['workspace', 'task']), id: Id })).max(10).default([]),
-  }),
+  'focus.set': FocusInputSchema,
   'focus.end': z.object({}),
   'delivery.acknowledge': z.object({ matterKey: z.string().min(1).max(200) }),
   'chat.newSession': z.object({ workspaceId: Id, title: z.string().trim().min(1).max(60).optional() }),
@@ -321,6 +324,8 @@ export const CommandArgs = {
     approver: z.enum(['me', 'coordinator']),
     network: z.enum(['off', 'delegated']),
     remoteApprovalLevel: RemoteApprovalLevel,
+    /** 还没保存的免打扰选择：不给 = 按现在的，null = 关掉（正常提醒）。 */
+    focus: FocusInputSchema.nullable().optional(),
   }),
   /** 项目授权（P4-14）：只在桌面有入口；改成「完全访问」要带确认。 */
   'project.setGrant': z.object({

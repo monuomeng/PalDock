@@ -19,7 +19,7 @@ export const focusActive = (state: FocusState | undefined, nowMs: number): state
 /** 命中的例外（没有命中返回 undefined）。 */
 export function matchedException(state: FocusState, matter: Matter): FocusException | undefined {
   if (state.mode === 'silent' || matter.class !== 'blocker') return undefined;
-  return state.exceptions.find((e) => (e.kind === 'workspace' ? e.id === matter.workspaceId : e.id === matter.taskId));
+  return state.exceptions.find((e) => (e.kind === 'all' ? true : e.kind === 'workspace' ? e.id === matter.workspaceId : e.id === matter.taskId));
 }
 
 export type InterruptDecision = { interrupt: true; why: string | null } | { interrupt: false; held: boolean };
@@ -27,7 +27,7 @@ export type InterruptDecision = { interrupt: true; why: string | null } | { inte
 /**
  * 这个事项此刻能不能主动打断你（不管走哪个出口）。
  * - 没开免打扰：要你决定的和阻塞可以打断；结果与进度由调用方按「对话页在不在前台」决定，这里只说可以；
- * - 免打扰（带例外）：只有点名的例外里的阻塞能打断，写明原因；
+ * - 免打扰（带例外）：只有点名的例外（或「所有项目」）里的阻塞能打断，写明原因；没有例外时等于完全静音；
  * - 完全静音：都不打断。
  * held 表示这件事被免打扰压住了，要进结束摘要。
  */

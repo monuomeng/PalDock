@@ -140,7 +140,7 @@ export function focusCard(view: FocusView): Card {
   if (!view.active || !view.until) return card('免打扰已关闭', 'info', view.lastSummary ? view.lastSummary.split('\n') : ['现在没有设免打扰。发送 /dnd 2h 开始。']);
   const until = new Date(view.until).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
   const lines = [`到 ${until} 结束。期间要你决定的事和任务完成都留在原对话里，不另外提醒；审批照常到期。`];
-  lines.push(view.mode === 'silent' ? '完全静音：例外也不打断。' : view.exceptions.length ? `${view.exceptions.map((e) => e.label).join('、')} 里卡住了会告诉你一次。` : '没有设例外。');
+  lines.push(view.mode === 'silent' ? '完全静音：例外也不打断。' : view.exceptions.length ? `${view.exceptions.map((e) => e.label).join('、')} 里卡住了会告诉你一次。` : '没有设例外：等于完全静音。');
   lines.push('发送 /dnd off 提前结束。');
   return card('免打扰中', 'info', lines);
 }
