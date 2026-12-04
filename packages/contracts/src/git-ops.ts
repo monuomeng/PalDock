@@ -33,8 +33,8 @@ export interface RunWriteRecord {
 /** 带所属任务的快照（提交卡片按任务 / 对话筛选候选改动）。 */
 export type TaskSnapshot = RunSnapshotRecord & { taskId: string };
 
-/** index：这一轮里暂存区变了（0.3.7），由你选择保留或恢复。 */
-export type GitOpKind = 'commit' | 'push' | 'merge' | 'index';
+/** index：这一轮里暂存区变了（0.3.7），由你选择保留或恢复。revert：撤回助手的改动（AU-10，只撤有写入证据的块）。 */
+export type GitOpKind = 'commit' | 'push' | 'merge' | 'index' | 'revert';
 export type GitOpStatus = 'proposed' | 'done' | 'failed' | 'cancelled' | 'stale';
 
 /**
@@ -80,6 +80,16 @@ export type GitOpRequest =
       totalCommits: number;
     }
   | { kind: 'merge'; source: string; target: string; sourceSha: string; targetSha: string; commits: string[]; totalCommits: number; fastForward: boolean }
+  | {
+      kind: 'revert';
+      /** 提出时的 HEAD：确认时变了就作废。 */
+      head: string;
+      scope: CommitScope;
+      /** 只有第 2 类（每一行都和助手的写入记录核对上），默认全勾。 */
+      hunks: CommitHunk[];
+      /** 范围内另有几块不是助手写的或归属不明（第 1、3 类），不列、不撤。 */
+      untouched: number;
+    }
   | {
       kind: 'index';
       runId: string;

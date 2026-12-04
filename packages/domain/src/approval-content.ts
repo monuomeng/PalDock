@@ -92,7 +92,7 @@ export function approvalOutcomeText(a: Pick<ApprovalRecord, 'outcome' | 'outcome
 /** 敏感路径审批的结果在外部只写到哪一层，细节（可能带路径）到桌面看。 */
 const TRIMMED_OUTCOME: Record<string, string> = { pending: '等待执行', succeeded: '执行成功（详情需到桌面查看）', failed: '执行失败（原因需到桌面查看）', unreported: '执行器没有回报结果' };
 
-export const GIT_DOING: Record<GitOpRecord['kind'], string> = { commit: '提交', push: '推送', merge: '合并', index: '恢复暂存区' };
+export const GIT_DOING: Record<GitOpRecord['kind'], string> = { commit: '提交', push: '推送', merge: '合并', index: '恢复暂存区', revert: '撤回' };
 
 /** Git 卡片现在的状态（同样两层）：确认后先「已批准，正在推送」，结束后「已推送」或「已批准，推送失败：原因」。 */
 export function gitOpStatusText(op: Pick<GitOpRecord, 'kind' | 'status' | 'result' | 'confirmedAt'>): string {

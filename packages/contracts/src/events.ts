@@ -65,7 +65,7 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
     payload: z.object({ skipReviewRoles: z.array(AgentRole), autoConfirmSimplePlans: z.boolean().optional() }),
   }),
   /** 提交 / 推送 / 合并卡片提出、结束；聚合 ID 为卡片 ID。 */
-  z.object({ type: z.literal('git.proposed'), payload: z.object({ kind: z.enum(['commit', 'push', 'merge', 'index']), workspaceId: Id, sessionId: Id.nullable() }) }),
+  z.object({ type: z.literal('git.proposed'), payload: z.object({ kind: z.enum(['commit', 'push', 'merge', 'index', 'revert']), workspaceId: Id, sessionId: Id.nullable() }) }),
   // 协调助手在对话里问你的问题（0.3.8）
   z.object({ type: z.literal('question.created'), payload: z.object({ sessionId: Id, author: z.enum(['coordinator', 'host']) }) }),
   z.object({ type: z.literal('question.closed'), payload: z.object({ sessionId: Id, status: z.enum(['replaced', 'done', 'void']) }) }),

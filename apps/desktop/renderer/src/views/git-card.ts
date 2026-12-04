@@ -5,7 +5,7 @@ import { time } from '../format.js';
 import type { Act } from './approval-card.js';
 
 const STATUS_LABEL: Record<GitOpRecord['status'], string> = { proposed: '待你确认', done: '已完成', failed: '没成功', cancelled: '已取消', stale: '已作废' };
-const KIND_LABEL: Record<GitOpRecord['kind'], string> = { commit: '提交', push: '推送', merge: '合并', index: '暂存区' };
+const KIND_LABEL: Record<GitOpRecord['kind'], string> = { commit: '提交', push: '推送', merge: '合并', index: '暂存区', revert: '撤回助手的改动' };
 
 /**
  * 提交 / 推送 / 合并卡片（默认在当前仓库协作，2026-11-26 已定）：助手只提出，你在这里确认后才由 PalDock 执行。
@@ -21,18 +21,32 @@ export function gitCard(op: GitOpRecord, act: Act): HTMLElement {
   // 0.3.7 之前的卡片格式不同（升级时都已结束或作废）：只显示状态和结果
   const legacy = (request.kind === 'commit' && !request.scope) || (request.kind === 'push' && !request.targets) || (request.kind === 'merge' && !request.sourceSha);
   if (legacy) return h('section', { class: 'panel git-card', 'aria-label': `${KIND_LABEL[op.kind]}卡片` }, header, result);
-  if (request.kind === 'commit') {
+  if (request.kind === 'commit' || request.kind === 'revert') {
+    const commit = request.kind === 'commit';
+    const verb = commit ? '提交' : '撤回';
     const boxes = request.hunks.map((hunk) => {
-      const box = h('input', { type: 'checkbox', checked: hunk.evidenced, disabled: !pending, 'aria-label': `提交 ${hunk.path} 的这一块` }) as HTMLInputElement;
+      const box = h('input', { type: 'checkbox', checked: hunk.evidenced, disabled: !pending, 'aria-label': `${verb} ${hunk.path} 的这一块` }) as HTMLInputElement;
       return { hunk, box };
     });
+    const facts = commit
+      ? [
+          h('p', {}, `范围：${request.scope.label} · 分支 ${request.branch}（HEAD ${request.head.slice(0, 10)}）· 提交说明：${request.message}`),
+          h('p', { class: 'hint' }, '只列这个范围内的改动块；每一行都和助手的写入记录核对上的块默认勾选，其余默认不勾。要看整个项目的改动，请在对话里明确说。'),
+          request.staged.length > 0 ? h('p', { class: 'hint' }, `你已暂存的文件（提交后仍保持暂存）：${request.staged.join('、')}`) : null,
+        ]
+      : [
+          h('p', {}, `范围：${request.scope.label}（HEAD ${request.head.slice(0, 10)}）`),
+          h(
+            'p',
+            { class: 'hint' },
+            `只列每一行都和助手的写入记录核对上的改动块；确认后只在工作区里撤掉勾选的块，暂存区不动。${request.untouched > 0 ? `另有 ${request.untouched} 块是你改的或归属不明，不撤。` : ''}提出之后文件又被改过的话，这张卡片作废、什么都不改。`,
+          ),
+        ];
     return h(
       'section',
-      { class: 'panel git-card', 'aria-label': '提交卡片' },
+      { class: 'panel git-card', 'aria-label': `${KIND_LABEL[op.kind]}卡片` },
       header,
-      h('p', {}, `范围：${request.scope.label} · 分支 ${request.branch}（HEAD ${request.head.slice(0, 10)}）· 提交说明：${request.message}`),
-      h('p', { class: 'hint' }, '只列这个范围内的改动块；每一行都和助手的写入记录核对上的块默认勾选，其余默认不勾。要看整个项目的改动，请在对话里明确说。'),
-      request.staged.length > 0 ? h('p', { class: 'hint' }, `你已暂存的文件（提交后仍保持暂存）：${request.staged.join('、')}`) : null,
+      ...facts,
       h(
         'div',
         {},
@@ -60,7 +74,7 @@ export function gitCard(op: GitOpRecord, act: Act): HTMLElement {
             h(
               'button',
               { type: 'button', class: 'primary', onclick: () => void decide('confirm', boxes.filter((b) => b.box.checked).map((b) => b.hunk.id))() },
-              '提交勾选的改动',
+              `${verb}勾选的改动`,
             ),
             h('button', { type: 'button', onclick: decide('cancel') }, '取消'),
           )

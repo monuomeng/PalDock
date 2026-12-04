@@ -210,6 +210,17 @@ export const MCP_TOOLS = {
       })
       .strict(),
   },
+  propose_revert: {
+    roles: COORDINATOR,
+    description:
+      '用户说「撤回助手的改动」时用：提出一张撤回卡片，只列这个对话发起的任务（或 taskId 指定的那个任务）里每一行都和助手的写入记录核对上的改动块，默认全勾；' +
+      '用户自己改的、归属不明的块不列、不撤，暂存区不动。用户确认后由 PalDock 只在工作区里撤掉勾选的块。只在「当前工作区」方式的项目里可用。不要自己运行 git checkout、git restore 或改文件来撤回。',
+    args: z
+      .object({
+        taskId: z.string().min(1).max(100).optional().describe('只撤回这个任务的改动（必须是这个对话发起的任务）'),
+      })
+      .strict(),
+  },
   propose_push: {
     roles: COORDINATOR,
     description:
@@ -387,7 +398,7 @@ export const isMcpTool = (name: string): name is McpToolName => Object.hasOwn(MC
  * 还在评估的协调助手工具（research-task-analysis.md 2.5）：工具说明也算提示词，和协调助手规则的改动跟同一个开关。
  * 开关关着（默认）时不列出，被调用也按没有这个工具拒绝；评估过了再去掉。
  */
-export const EVAL_TOOLS: ReadonlySet<McpToolName> = new Set(['save_output', 'request_user_action', 'reply_in_group', 'record_requirement_change']);
+export const EVAL_TOOLS: ReadonlySet<McpToolName> = new Set(['save_output', 'request_user_action', 'reply_in_group', 'record_requirement_change', 'propose_revert']);
 
 /** 开关状态下这个工具存在吗。 */
 export const mcpToolEnabled = (name: McpToolName, evalOn: boolean): boolean => evalOn || !EVAL_TOOLS.has(name);

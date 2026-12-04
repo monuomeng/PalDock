@@ -503,6 +503,60 @@ describe('暂存区卡片：保留或恢复', () => {
   });
 });
 
+describe('撤回助手的改动（AU-10）：只撤有写入证据的块，只改工作区', () => {
+  const revertOf = (card: GitOpRecord) => {
+    if (card.request.kind !== 'revert') throw new Error('不是撤回卡片');
+    return card.request;
+  };
+
+  it('你和助手改同一个文件的不同块、你另外暂存了一处：卡片只列助手的块；撤回后你的块和暂存区都在', async () => {
+    await setup({ 'big.txt': lines(100) });
+    // 你先暂存了第 10 行
+    write('big.txt', lines(100, { 10: 'line 10 (你暂存的)' }));
+    git(repo, 'add', 'big.txt');
+    const task = planTask(chat1, '改第 50、80 行');
+    await assistantRun(task, (w) => {
+      w.replace('big.txt', 'line 80\n', 'line 80 (助手)\n');
+      // 同一轮里你在第 30 行也改了一处（没有写入记录）
+      write('big.txt', read('big.txt').replace('line 30\n', 'line 30 (你)\n'));
+    });
+    const cachedBefore = git(repo, 'diff', '--cached');
+    const card = await ops.proposeRevert(chat1.runId);
+    const request = revertOf(card);
+    expect(request.hunks.map((h) => [firstChange(h.patch), h.evidenced])).toEqual([['-line 80', true]]);
+    expect(request.untouched).toBe(1);
+    expect(gitOpStatusText(card)).toBe('等你确认');
+    const done = await ops.decide(card.id, card.version, 'confirm', request.hunks.map((h) => h.id));
+    expect(done.status).toBe('done');
+    expect(gitOpStatusText(done)).toContain('已撤回');
+    expect(read('big.txt')).toBe(lines(100, { 10: 'line 10 (你暂存的)', 30: 'line 30 (你)' }));
+    expect(git(repo, 'diff', '--cached')).toBe(cachedBefore);
+    expect(git(repo, 'rev-list', '--count', 'HEAD')).toBe('1');
+  });
+
+  it('提出之后助手改过的那几行你又改了：卡片作废，什么都不撤', async () => {
+    await setup({ 'big.txt': lines(100) });
+    const task = planTask(chat1, '改第 80 行');
+    await assistantRun(task, (w) => w.replace('big.txt', 'line 80\n', 'line 80 (助手)\n'));
+    const card = await ops.proposeRevert(chat1.runId);
+    write('big.txt', read('big.txt').replace('line 80 (助手)\n', 'line 80 (你又改了)\n'));
+    const done = await ops.decide(card.id, card.version, 'confirm', revertOf(card).hunks.map((h) => h.id));
+    expect(done.status).toBe('stale');
+    expect(done.result).toContain('什么都没撤');
+    expect(read('big.txt')).toBe(lines(100, { 80: 'line 80 (你又改了)' }));
+  });
+
+  it('只有你改的、没有助手写的块：不出卡片；独立 worktree 的项目也不出', async () => {
+    await setup({ 'big.txt': lines(100) });
+    const task = planTask(chat1, '没写');
+    await assistantRun(task, () => write('big.txt', read('big.txt').replace('line 5\n', 'line 5 (你)\n')));
+    await expect(ops.proposeRevert(chat1.runId)).rejects.toThrow(/没有能核对到是助手写的改动块/);
+    const ws = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setWorkspaceMode(ws.id, ws.version, 'worktree');
+    await expect(ops.proposeRevert(chat2.runId)).rejects.toThrow(/独立 worktree/);
+  });
+});
+
 describe('AU-00：项目用独立 worktree、这个任务改用共享当前分支', () => {
   it('这个对话里有改用共享的任务：提交、推送卡片照常；别的对话（没有这样的任务）仍然说项目用独立 worktree', async () => {
     await setup();

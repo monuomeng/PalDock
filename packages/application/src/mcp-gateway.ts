@@ -284,9 +284,10 @@ export class McpGateway {
       }
       case 'propose_commit':
       case 'propose_push':
-      case 'propose_merge': {
+      case 'propose_merge':
+      case 'propose_revert': {
         const gitOps = this.deps.gitOps?.();
-        if (!gitOps) throw new CodedError('unavailable', '提交 / 推送 / 合并功能未启用');
+        if (!gitOps) throw new CodedError('unavailable', '提交 / 推送 / 合并 / 撤回功能未启用');
         const card =
           tool === 'propose_commit'
             ? gitOps.proposeCommit(caller.runId, (args as McpToolArgs<'propose_commit'>).message, {
@@ -295,7 +296,9 @@ export class McpGateway {
               })
             : tool === 'propose_push'
               ? gitOps.proposePush(caller.runId, (args as McpToolArgs<'propose_push'>).remote, (args as McpToolArgs<'propose_push'>).branch)
-              : gitOps.proposeMerge(caller.runId, (args as McpToolArgs<'propose_merge'>).source, (args as McpToolArgs<'propose_merge'>).target);
+              : tool === 'propose_revert'
+                ? gitOps.proposeRevert(caller.runId, (args as McpToolArgs<'propose_revert'>).taskId ? { taskId: (args as McpToolArgs<'propose_revert'>).taskId! } : {})
+                : gitOps.proposeMerge(caller.runId, (args as McpToolArgs<'propose_merge'>).source, (args as McpToolArgs<'propose_merge'>).target);
         return card.then((op) => ({ cardId: op.id, kind: op.kind, next: '卡片已交给用户在桌面上确认；确认前不会执行' }));
       }
       case 'propose_cleanup': {

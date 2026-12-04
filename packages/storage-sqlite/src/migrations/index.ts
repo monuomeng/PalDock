@@ -66,6 +66,7 @@ import { userActionsSchema } from './061-user-actions.js';
 import { eventWakeCursorSchema } from './062-event-wake-cursor.js';
 import { mentionsSchema } from './063-mentions.js';
 import { replyRunsSchema } from './064-reply-runs.js';
+import { gitRevertSchema } from './065-git-revert.js';
 
 export interface Migration {
   version: number;
@@ -139,6 +140,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 62, name: 'event_wake_cursor', sql: eventWakeCursorSchema },
   { version: 63, name: 'mentions', sql: mentionsSchema },
   { version: 64, name: 'reply_runs', sql: replyRunsSchema },
+  { version: 65, name: 'git_revert', sql: gitRevertSchema },
 ];
 
 export interface MigrateResult {

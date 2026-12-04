@@ -493,6 +493,7 @@ export class ApprovalConversation {
     if (!gitOps || !op) return `${item.label}：卡片不存在`;
     if (op.status !== 'proposed') return `${item.label}：已经处理过了`;
     if (op.request.kind === 'commit' && decision === 'confirm' && (!hunkIds || hunkIds.length === 0)) return `${item.label}：没有指定要提交的块，没有提交`;
+    if (op.request.kind === 'revert' && decision === 'confirm' && (!hunkIds || hunkIds.length === 0)) return `${item.label}：没有指定要撤回的块，没有撤回`;
     try {
       const done = await gitOps.decide(op.id, op.version, decision === 'confirm' ? 'confirm' : 'cancel', hunkIds ?? []);
       return `${item.label}：${done.result ?? done.status}`;
@@ -627,6 +628,10 @@ export class ApprovalConversation {
         hunkIds,
         cardHunkIds: r.hunks.map((h) => h.id),
       };
+    }
+    if (r.kind === 'revert') {
+      const hunkIds = r.hunks.filter((h) => h.evidenced).map((h) => h.id);
+      return { ...base, label: `撤回助手的改动（${r.scope.label}，${hunkIds.length} 个块，只改工作区）`, target: null, highImpact: false, hunkIds, cardHunkIds: r.hunks.map((h) => h.id) };
     }
     return { ...base, label: '暂存区卡片', target: null, highImpact: false };
   }

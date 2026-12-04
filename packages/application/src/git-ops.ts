@@ -101,16 +101,38 @@ export class GitOpsService {
   }
 
   /**
-   * 拟提交：范围内的 Run 改过、现在相对 HEAD 还有改动的文件；逐块、逐行看归属（见 attributeHunks）：
+   * 拟提交：范围内的 Run 改过、现在相对 HEAD 还有改动的文件；逐块、逐行看归属（见 scopedHunks）：
    * 只列有范围内 Run 期间改动的块（别的任务、你在 Run 之外改的块不列）；每一行都是范围内助手自己的改动才默认勾选。
-   * 不按时间截断：已经提交的块在 HEAD 里，自然不在差异里；提交了任务 B 之后，任务 A 还没提交的块照样在。
    */
   async proposeCommit(runId: string, message: string, options: { taskId?: string; wholeProject?: boolean } = {}): Promise<GitOpRecord> {
     const ctx = this.contextOf(runId);
-    const { store } = this.deps;
     const scope = this.scopeOf(ctx, options.taskId, options.wholeProject ?? false);
-    const { branch, head } = await branchAndHead(ctx.repo);
+    const { branch } = await branchAndHead(ctx.repo);
     if (!branch) throw new CodedError('bad_request', '当前是分离 HEAD，请先切到一个分支再提交');
+    const { head, items, staged } = await this.scopedHunks(ctx, scope);
+    return this.propose(ctx, runId, { kind: 'commit', message, branch, head, scope, hunks: items, staged });
+  }
+
+  /**
+   * 撤回助手的改动（AU-10）：范围同提交卡片，只列第 2 类，也就是每一行都和范围内助手的写入记录核对上的块，默认全勾；
+   * 你自己改的、和别的改动挨在一起的、归属不明的（第 1、3 类）只记个数，不列、不撤。
+   */
+  async proposeRevert(runId: string, options: { taskId?: string } = {}): Promise<GitOpRecord> {
+    const ctx = this.contextOf(runId);
+    const scope = this.scopeOf(ctx, options.taskId, false);
+    const { head, items } = await this.scopedHunks(ctx, scope);
+    const hunks = items.filter((h) => h.evidenced);
+    if (hunks.length === 0) throw new CodedError('bad_request', `${scope.label}现在没有能核对到是助手写的改动块（你改的、归属不明的不撤）`);
+    return this.propose(ctx, runId, { kind: 'revert', head, scope, hunks, untouched: items.length - hunks.length });
+  }
+
+  /**
+   * 范围内还没提交的改动块和归属：范围内的 Run 改过、现在相对 HEAD 还有改动的文件，逐块、逐行看（见 attributeHunks）。
+   * 不按时间截断：已经提交的块在 HEAD 里，自然不在差异里；提交了任务 B 之后，任务 A 还没提交的块照样在。
+   */
+  private async scopedHunks(ctx: GitContext, scope: CommitScope): Promise<{ head: string; items: CommitHunk[]; staged: string[] }> {
+    const { store } = this.deps;
+    const { head } = await branchAndHead(ctx.repo);
     const scratch = this.scratch();
     const nowTree = await snapshotTree(ctx.repo, scratch);
     const dirty = new Set(await treeChangedFiles(ctx.repo, head, nowTree));
@@ -163,7 +185,7 @@ export class GitOpsService {
       return [{ ...base, evidenced, note }];
     });
     if (items.length === 0) throw new CodedError('bad_request', `${scope.label}的改动现在相对 HEAD 已经没有了`);
-    return this.propose(ctx, runId, { kind: 'commit', message, branch, head, scope, hunks: items, staged });
+    return { head, items, staged };
   }
 
   // ---- 推送 ----
@@ -258,7 +280,9 @@ export class GitOpsService {
             ? await this.push(repo, request)
             : request.kind === 'merge'
               ? await this.merge(repo, request)
-              : await this.restoreIndex(repo, request);
+              : request.kind === 'revert'
+                ? await this.revert(repo, request, hunkIds)
+                : await this.restoreIndex(repo, request);
       if (request.kind === 'commit' && result.status === 'done') this.deps.indexChanged?.(op.workspaceId);
       const finished = this.finish(confirmed.record, result.status, result.detail);
       return request.kind === 'index' && result.status === 'done' ? this.resumeAfterIndex(finished) : finished;
@@ -343,6 +367,30 @@ export class GitOpsService {
       return { status: 'done' as const, detail: `已提交 ${commit.slice(0, 10)} 到 ${branch}（${selected.length} 个改动块，${paths.length} 个文件）` };
     } finally {
       for (const f of [patchFile, stagedFile, commitIndex, keepIndex]) rmSync(f, { force: true });
+    }
+  }
+
+  /**
+   * 撤回勾选的块（AU-10）：只在工作区里反向打上这些块（git apply -R，不带 --index、--cached），暂存区不动。
+   * HEAD 变了、或有一块打不上（提出之后文件又被改过）就整张作废，什么都不改。
+   */
+  private async revert(repo: string, request: Extract<GitOpRequest, { kind: 'revert' }>, hunkIds: readonly string[]) {
+    const { head } = await branchAndHead(repo);
+    if (head !== request.head) return { status: 'stale' as const, detail: `HEAD 变了（卡片：${request.head.slice(0, 10)}，现在：${head.slice(0, 10)}），这张卡片作废，请重新让助手提出` };
+    const chosen = new Set(hunkIds);
+    const selected: DiffHunk[] = request.hunks.filter((h) => chosen.has(h.id)).map((h) => hunkFromPatch(h.id, h.path, h.patch));
+    if (selected.length === 0) return { status: 'cancelled' as const, detail: '没有勾选任何改动块' };
+    const paths = [...new Set(selected.map((h) => h.path))];
+    const patchFile = join(this.scratch(), `revert-${randomUUID()}.patch`);
+    try {
+      writeFileSync(patchFile, joinHunks(selected));
+      const args = ['apply', '-R', '--whitespace=nowarn'];
+      const fits = await git(repo, [...args, '--check', patchFile], 60_000, LITERAL).then(() => true, () => false);
+      if (!fits) return { status: 'stale' as const, detail: `提出之后这些文件又被改过，勾选的块对不上了，什么都没撤：${paths.join('、')}。请重新让助手提出` };
+      await git(repo, [...args, patchFile], 60_000, LITERAL);
+      return { status: 'done' as const, detail: `已在工作区撤回 ${selected.length} 个改动块（${paths.length} 个文件），暂存区没动` };
+    } finally {
+      rmSync(patchFile, { force: true });
     }
   }
 
