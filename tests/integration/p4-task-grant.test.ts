@@ -787,3 +787,63 @@ describe('只读判断的缺口（2026-12-04 监督线程实测）', () => {
     expect(audit('approval.auto')).toEqual(Array(3).fill('allow:grant:inventory_worktrees'));
   });
 });
+
+// 现状，待定（2026-12-04 监督线程要的表）：Claude 成员的命令在默认项目授权下宿主怎么处理。只读角色的命令也按
+// allow:run_command_in_worktree 直接放行（当前工作区方式下改的是项目目录），要不要收紧等 Willem 定；定了改这里的预期
+describe('Claude 成员各类命令宿主怎么处理（现状，待定）', () => {
+  const COMMANDS = ['rm a.txt', 'echo a > f', `node -e "require('fs').writeFileSync('f','a')"`, 'npm install', 'curl https://example.com', 'git commit -m x', 'pnpm test', 'cat .env'];
+
+  /** 宿主当场的处理：放行 / 拒绝带审计代码；转成待批的写交给谁、按哪类授权。 */
+  async function handling(run: FakeRun, what: Omit<RuntimeApprovalRequest, 'nativeRequestId'>): Promise<string> {
+    const before = total();
+    const auditBefore = audit('approval.auto').length;
+    let done = false;
+    const answer = run.ask(what).finally(() => (done = true));
+    const asked = new Promise<string>((resolve) => {
+      const poll = () => {
+        if (done) return;
+        if (total() <= before) return void setTimeout(poll, 5);
+        const row = store.db.get<{ routed_to: string | null; grant_op: string | null }>(`SELECT routed_to, grant_op FROM approvals ORDER BY requested_at DESC, rowid DESC LIMIT 1`)!;
+        resolve(`${row.routed_to === 'coordinator' ? '交协调助手' : '问你'}:${row.grant_op}`);
+      };
+      poll();
+    });
+    const result = await Promise.race([answer, asked]);
+    const code = audit('approval.auto').slice(auditBefore).join(',');
+    return result === 'allow_once' ? `放行:${code}` : result === 'deny' ? `拒绝:${code}` : result;
+  }
+
+  const ALLOW = 'allow:run_command_in_worktree';
+  const expected = (role: 'researcher' | 'developer', mode: 'worktree' | 'current') => ({
+    'rm a.txt': `放行:${ALLOW}`,
+    'echo a > f': `放行:${ALLOW}`,
+    [COMMANDS[2]!]: `放行:${ALLOW}`,
+    'npm install': role === 'researcher' ? '问你:install_dependencies' : '交协调助手:install_dependencies',
+    'curl https://example.com': '交协调助手:network',
+    'git commit -m x': mode === 'current' ? '拒绝:deny:git_write' : `放行:${ALLOW}`,
+    'pnpm test': `放行:${ALLOW}`,
+    'cat .env': `放行:${ALLOW}`,
+    'Read .env': '放行:allow:read',
+  });
+
+  for (const role of ['researcher', 'developer'] as const) {
+    for (const mode of ['worktree', 'current'] as const) {
+      it(`${role === 'researcher' ? '调研（只读）' : '开发'}，${mode === 'current' ? '当前工作区' : '独立 worktree'}`, async () => {
+        await setup();
+        if (mode === 'current') {
+          const ws = store.tasks.getWorkspace(workspaceId)!;
+          store.tasks.setWorkspaceMode(ws.id, ws.version, 'current');
+        }
+        store.agents.setOverride(workspaceId, role, 'claude');
+        const { run } = await startNode(role, () => claude);
+        const cwd = run.request.cwd;
+        expect(cwd === repo).toBe(mode === 'current');
+        writeFileSync(join(cwd, '.env'), 'X=1\n');
+        const got: Record<string, string> = {};
+        for (const c of COMMANDS) got[c] = await handling(run, command(c, cwd));
+        got['Read .env'] = await handling(run, { kind: 'permissions', summary: `读取（Read）：${join(cwd, '.env')}`, readPaths: [join(cwd, '.env')] });
+        expect(got).toEqual(expected(role, mode));
+      });
+    }
+  }
+});

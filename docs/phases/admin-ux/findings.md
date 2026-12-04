@@ -751,3 +751,13 @@ git 那一句里：
 - 带 $'…' 写法的 git 命令。
 
 照旧算只读的：--format='%h %s'、--author="a b"、--since="2 weeks ago"、--pretty=format:"%h %an"、-- *.ts、-- src\a.ts、PowerShell 和 bash 的 -C "$b/$w" 循环。
+
+**Claude 成员各类命令宿主怎么处理（现状，待定；用例在 p4-task-grant「Claude 成员各类命令…」和 p3-review-gate「Claude 审阅助手…」）**：
+
+- 只读角色（调研、审阅）和开发一样：rm、echo >、node -e 写文件、pnpm test、cat .env 都按 allow:run_command_in_worktree 直接放行。当前工作区方式下改的就是项目目录。这和 plan 里「只读角色不能写·Claude 已实测」对不上，监督线程已经出卡片问 Willem。
+- git commit：独立 worktree 放行，当前工作区拒绝（deny:git_write）。
+- npm install：调研问你，开发交协调助手，审阅问你。
+- curl：调研、开发都交协调助手，审阅问你。审阅 Run 没有任务授权，grant_op 为空，凡是要问的一律问你，不交协调助手。
+- Read 项目里的 .env：宿主收到了就放行（allow:read）。
+
+**敏感路径只管项目外和 git 凭据，项目目录里的文件助手都能读**（Read、cat 都放行，Codex 在沙箱里本来就能读）。这是现行规则，不改（监督线程 2026-12-04）。另外，Claude 默认权限模式下读工作目录里的文件一般不来要权限，宿主看不到，要在设备上核对。

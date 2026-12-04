@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { IntegrationService, McpGateway, PlanService, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService } from '@paldock/application';
-import type { CheckCommand, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
+import type { CheckCommand, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { expectSendableEvents } from './sendable-events.js';
@@ -21,6 +21,8 @@ interface FakeRun {
   title: string;
   ended: boolean;
   succeed(files?: Record<string, string>): void;
+  /** 代执行器发一个审批请求，返回宿主或你的决定。 */
+  ask(request: Omit<RuntimeApprovalRequest, 'nativeRequestId'>): Promise<string>;
 }
 
 class FakeRuntime implements RuntimeAdapter {
@@ -38,10 +40,17 @@ class FakeRuntime implements RuntimeAdapter {
   async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
     const reviewed = /请审阅子任务「(.+?)」/.exec(request.prompt)?.[1];
     const title = reviewed ? `审阅:${reviewed}` : (/你负责的子任务：(.+)/.exec(request.prompt)?.[1] ?? /子任务的目标：\n(.+)/.exec(request.prompt)?.[1] ?? '?');
+    const decisions = new Map<string, (decision: string) => void>();
     const run: FakeRun = {
       request,
       title,
       ended: false,
+      ask: (what) =>
+        new Promise<string>((resolve) => {
+          const id = `perm_${Math.random()}`;
+          decisions.set(id, resolve);
+          onEvent({ type: 'approval_request', request: { ...what, nativeRequestId: id } });
+        }),
       succeed: (files = {}) => {
         if (run.ended) return;
         run.ended = true;
@@ -72,7 +81,7 @@ class FakeRuntime implements RuntimeAdapter {
         run.ended = true;
         onEvent({ type: 'interrupted' });
       },
-      respondApproval: () => {},
+      respondApproval: (id: string, decision: string) => decisions.get(id)?.(decision),
       dispose: async () => {},
     };
   }
@@ -564,4 +573,64 @@ describe('AU-00：完成判定', () => {
     expect(reworked).toMatchObject({ decision: 'rework', reviewerRunId: null, decidedBy: 'user' });
     expect(lastPayload('review.decided', reworked!.id)).toEqual({ decision: 'rework', decidedBy: 'user' });
   });
+});
+
+// 现状，待定（2026-12-04 监督线程要的表）：审阅 Run 没有任务授权，命令要么按 allow:run_command_in_worktree 直接放行、要么问你，
+// 不会交协调助手；只读的审阅助手的命令也能写文件。要不要收紧等 Willem 定；定了改这里的预期
+describe('Claude 审阅助手各类命令宿主怎么处理（现状，待定）', () => {
+  const COMMANDS = ['rm a.txt', 'echo a > f', `node -e "require('fs').writeFileSync('f','a')"`, 'npm install', 'curl https://example.com', 'git commit -m x', 'pnpm test', 'cat .env'];
+  const total = () => store.db.get<{ n: number }>(`SELECT count(*) AS n FROM approvals`)!.n;
+  const audit = () => store.db.all<{ result: string }>(`SELECT result FROM audit_log WHERE action = 'approval.auto' ORDER BY id`).map((r) => r.result);
+
+  async function handling(run: FakeRun, what: Omit<RuntimeApprovalRequest, 'nativeRequestId'>): Promise<string> {
+    const before = total();
+    const auditBefore = audit().length;
+    let done = false;
+    const answer = run.ask(what).finally(() => (done = true));
+    const asked = new Promise<string>((resolve) => {
+      const poll = () => {
+        if (done) return;
+        if (total() <= before) return void setTimeout(poll, 5);
+        const row = store.db.get<{ routed_to: string | null; grant_op: string | null }>(`SELECT routed_to, grant_op FROM approvals ORDER BY requested_at DESC, rowid DESC LIMIT 1`)!;
+        resolve(`${row.routed_to === 'coordinator' ? '交协调助手' : '问你'}:${row.grant_op}`);
+      };
+      poll();
+    });
+    const result = await Promise.race([answer, asked]);
+    const code = audit().slice(auditBefore).join(',');
+    return result === 'allow_once' ? `放行:${code}` : result === 'deny' ? `拒绝:${code}` : result;
+  }
+
+  const ALLOW = 'allow:run_command_in_worktree';
+  for (const mode of ['worktree', 'current'] as const) {
+    it(mode === 'current' ? '当前工作区' : '独立 worktree', async () => {
+      await setup();
+      if (mode === 'current') {
+        const ws = store.tasks.getWorkspace(workspaceId)!;
+        store.tasks.setWorkspaceMode(ws.id, ws.version, 'current');
+      }
+      await confirmPlan();
+      await waitRun('实现');
+      runtime.latest('实现').succeed({ 'src/remember.ts': 'export const remember = true;\n' });
+      await waitRun('审阅:实现');
+      const run = runtime.latest('审阅:实现');
+      const cwd = run.request.cwd;
+      expect(cwd === repo).toBe(mode === 'current');
+      writeFileSync(join(cwd, '.env'), 'X=1\n');
+      const got: Record<string, string> = {};
+      for (const c of COMMANDS) got[c] = await handling(run, { kind: 'command', summary: `运行：${c}`, command: c, cwd });
+      got['Read .env'] = await handling(run, { kind: 'permissions', summary: `读取（Read）：${join(cwd, '.env')}`, readPaths: [join(cwd, '.env')] });
+      expect(got).toEqual({
+        'rm a.txt': `放行:${ALLOW}`,
+        'echo a > f': `放行:${ALLOW}`,
+        [COMMANDS[2]!]: `放行:${ALLOW}`,
+        'npm install': '问你:null',
+        'curl https://example.com': '问你:null',
+        'git commit -m x': mode === 'current' ? '拒绝:deny:git_write' : `放行:${ALLOW}`,
+        'pnpm test': `放行:${ALLOW}`,
+        'cat .env': `放行:${ALLOW}`,
+        'Read .env': '放行:allow:read',
+      });
+    });
+  }
 });
