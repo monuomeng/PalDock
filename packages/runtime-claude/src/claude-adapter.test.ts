@@ -292,7 +292,8 @@ describe('Claude 中途插话（AU-09 第 1 条：有没处理到的插话时不
     // 两个 result 的用量都写下来（AU-11）：第二个是只算第二轮还是累计的待设备核对，计数仍按第二个
     const notes = ofType(events, 'notice');
     expect(notes).toEqual([expect.objectContaining({ code: 'usage_two_results' })]);
-    expect(notes[0]!.detail).toMatch(/^这次 Run 有两个 result（插话后）：第一个 输入 \d+、输出 \d+、缓存读 \d+、缓存写 \d+、\$0\.011；第二个 .*用量按第二个记/);
+    expect(notes[0]!.detail).toMatch(/^你中途插了话，这次运行里执行器报了两次用量：第一次 输入 \d+、输出 \d+、缓存读 \d+、缓存写 \d+、\$0\.011；第二次 .*用量页按第二次算/);
+    expect(notes[0]!.detail).not.toMatch(/result|Run/);
   });
 
   it('第一个 result 时还没回显（命令跑着读不进来）：照样等，回显、处理后才结束', async () => {
