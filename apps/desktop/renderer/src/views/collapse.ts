@@ -32,3 +32,26 @@ export function collapseButton(o: { collapse: boolean; label: string; title?: st
   button.addEventListener('click', () => o.onclick(button));
   return button;
 }
+
+/** 一组可以各自收起的东西（对话页左栏的项目分组）：记收起的那些 ID，存法同 persistedFlag。 */
+export function persistedSet(key: string): { has: (id: string) => boolean; set: (id: string, on: boolean) => void } {
+  let ids: Set<string>;
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
+    ids = new Set(Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : []);
+  } catch {
+    ids = new Set();
+  }
+  return {
+    has: (id) => ids.has(id),
+    set: (id, on) => {
+      if (on) ids.add(id);
+      else ids.delete(id);
+      try {
+        localStorage.setItem(key, JSON.stringify([...ids]));
+      } catch {
+        // 存不下只影响下次打开
+      }
+    },
+  };
+}

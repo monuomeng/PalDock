@@ -11,7 +11,7 @@
 // 用法：pnpm build 之后 `node scripts/ux/render-checks.mjs`；有失败时退出码 1。
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
 import { createRequire } from 'node:module';
-import { at, bigFixtures, kickoffExtras, noProjectFixtures, previewServer, rolePromptFilled } from '../p4/ui-fixtures.mjs';
+import { at, bigFixtures, groupedChatFixtures, kickoffExtras, noProjectFixtures, previewServer, rolePromptFilled } from '../p4/ui-fixtures.mjs';
 
 const server = previewServer();
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -493,8 +493,8 @@ const cv = await page.evaluate(() => {
   const stream = document.querySelector('.messages');
   return {
     rows: [...list.querySelectorAll('.session-row .name')].map((n) => n.textContent),
-    options: [...list.querySelectorAll('select.project-switch option')].map((o) => o.textContent),
-    others: list.querySelector('.project-switch-wrap .hint')?.textContent,
+    groups: [...list.querySelectorAll('[data-e2e="chat-group"]')].map((g) => `${g.querySelector('.group-name').textContent}:${g.querySelector('.group-toggle').getAttribute('aria-expanded')}`),
+    select: !!list.querySelector('select'),
     telegram: [...list.querySelectorAll('.from-tag')].map((t) => t.textContent),
     waitDot: !!list.querySelector('[aria-current] .wait-dot'),
     tasks: [...document.querySelectorAll('.chat-side .task-link')].map((a) => a.getAttribute('href')),
@@ -506,7 +506,7 @@ const cv = await page.evaluate(() => {
     overflow: stream.scrollWidth - stream.clientWidth,
   };
 });
-check('对话左栏只列当前项目的对话；切项目是真下拉（两个项目和个人空间），写别的项目几个对话在等你；来自 Telegram、等你的点', !cv.rows.includes('文章排版') && cv.options.join() === 'PalDock（1 个对话等你）,博客（1 个对话等你）,个人空间' && cv.others === '别的项目还有 1 个对话在等你' && cv.telegram.join() === '来自 Telegram,来自飞书' && cv.waitDot, JSON.stringify(cv));
+check('对话左栏按项目分组（两个项目和个人空间，顺序同项目页），默认全部展开，别的项目的对话也列着；没有下拉；来自 Telegram、等你的点', cv.rows.includes('文章排版') && cv.groups.join() === 'PalDock:true,博客:true,个人空间:true' && !cv.select && cv.telegram.join() === '来自 Telegram,来自飞书' && cv.waitDot, JSON.stringify(cv));
 check('对话右栏：这个对话提出的任务，点了进任务群；顶上写几个任务、开始时间、从哪发起', cv.tasks.join() === '#/task/task-au00,#/task/task1,#/task/task3' && /3 个任务 · 开始于 .* · 在桌面发起/.test(cv.head), JSON.stringify(cv));
 check('对话发言流：气泡、确认过的计划收成一行带「在任务群里看」、等你确认的计划整张卡、审批卡在流里；不横向滚动', cv.bubbles > 3 && cv.collapsedPlans >= 4 && cv.pendingPlan && cv.approvalCard && cv.overflow <= 0, JSON.stringify(cv));
 
@@ -1297,6 +1297,47 @@ check('用量页按成员：没记成员的两行（对话里的回合、当时�
 check('用量页：筛选和范围记在地址里；切到自定义先填上刚才看的那 7 天', /model=-/.test(customHash) && /from=\d{4}-\d{2}-\d{2}/.test(customHash) && /to=\d{4}-\d{2}-\d{2}/.test(customHash) && /by=task/.test(customHash), customHash);
 
 server.close();
+
+// 对话页左栏按项目分组（2026-12-04 Willem：要像 Claude 那样，不要下拉）：三个项目加个人空间，一个 15 个对话、一个没有、一个有等你的
+const grouped = previewServer(groupedChatFixtures());
+const groupState = () =>
+  page.evaluate(() =>
+    [...document.querySelectorAll('[data-e2e="chat-group"]')].map((g) => ({
+      ws: g.dataset.ws,
+      open: g.querySelector('.group-toggle').getAttribute('aria-expanded'),
+      shown: !g.hidden,
+      rows: [...g.querySelectorAll('.group-body:not([hidden]) .session-row:not([hidden]) .name')].length,
+      waiting: g.querySelector('.group-waiting:not([hidden])')?.textContent ?? null,
+      empty: g.querySelector('.empty')?.textContent ?? null,
+    })),
+  );
+await page.goto(`${grouped.url}#/chat?session=s1`);
+await page.evaluate(() => localStorage.clear());
+await page.reload();
+await page.waitForSelector('[data-e2e="chat-group"]');
+const g0 = await groupState();
+check('分组默认全部展开，顺序同项目页；没有对话的项目也有一组，写「还没有对话」', g0.map((g) => `${g.ws}:${g.open}:${g.rows}`).join() === 'w1:true:15,w2:true:0,w3:true:2,wp:true:1' && g0[1].empty === '还没有对话', JSON.stringify(g0));
+await page.click('[data-e2e="chat-group"][data-ws="w3"] .group-toggle');
+await page.reload();
+await page.waitForSelector('[data-e2e="chat-group"]');
+const g1 = await groupState();
+check('点组名折叠，重开后还折叠着；折叠着的组写几个在等你；当前对话没变', g1[2].open === 'false' && g1[2].rows === 0 && g1[2].waiting === '1 个在等你' && g1[0].open === 'true' && (await page.evaluate(() => location.hash)) === '#/chat?session=s1', JSON.stringify(g1[2]));
+await page.fill('input[data-keep="chat-filter"]', '账');
+const g2 = await groupState();
+await page.fill('input[data-keep="chat-filter"]', '');
+const g3 = await groupState();
+check('搜索跨所有项目、不管折叠：命中的组展开，没命中的组不显示；清掉搜索词回到原来的折叠', g2.filter((g) => g.shown).map((g) => `${g.ws}:${g.rows}`).join() === 'w3:1' && g3[2].open === 'false' && g3.every((g) => g.shown), JSON.stringify({ g2, g3 }));
+const longName = await page.evaluate(() => {
+  const name = document.querySelector('[data-e2e="chat-group"][data-ws="w3"] .group-name');
+  const list = document.querySelector('.chat-sessions');
+  return { cut: name.scrollWidth > name.clientWidth, title: name.closest('button').title, overflow: list.scrollWidth - list.clientWidth };
+});
+check('项目名长了省略号截断、悬停看全名；左栏不横向滚动', longName.cut && longName.title.startsWith('家庭账本') && longName.overflow <= 0, JSON.stringify(longName));
+await page.click('[data-e2e="chat-group"][data-ws="wp"] .session-link');
+await page.waitForFunction(() => document.querySelector('.chat-head .tag')?.textContent === '个人空间', null, { timeout: 5000 }).catch(() => {});
+const switched = await page.evaluate(() => ({ hash: location.hash, tag: document.querySelector('.chat-head .tag')?.textContent, current: document.querySelector('[aria-current="page"]')?.closest('[data-e2e="chat-group"]')?.dataset.ws }));
+check('点别的项目里的对话就切到那个项目的那个对话', switched.hash === '#/chat?session=sp' && switched.tag === '个人空间' && switched.current === 'wp', JSON.stringify(switched));
+grouped.close();
 
 // 一个项目都没有：对话页落在个人空间的对话里，顶上说清楚、给「添加项目」；项目页选中个人空间，添加项目的几种方式摆出来
 const bare = previewServer(noProjectFixtures());

@@ -188,8 +188,6 @@ code { font: 0.92em/1.4 var(--mono); padding: 0 4px; border: 1px solid var(--bor
 .chat-sessions .section-head, .chat-side .section-head { flex-wrap: nowrap; }
 .chat-sessions .list-new { margin-left: auto; min-height: 30px; padding: 2px 12px; font-size: 13px; }
 .chat-side .section-head h2 { margin-right: auto; }
-.project-switch-wrap { display: flex; flex-direction: column; gap: 4px; }
-.project-switch { width: 100%; }
 .session-meta { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin-top: 2px; }
 .session-meta .hint { font-size: 12px; }
 .wait-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn-fg); margin-left: auto; }
@@ -204,7 +202,22 @@ code { font: 0.92em/1.4 var(--mono); padding: 0 4px; border: 1px solid var(--bor
 .chat-side { border-left: 1px solid var(--border); padding: 16px; }
 .chat-sessions h2, .chat-side h2 { font-size: 15px; margin: 0; }
 .session-group { display: flex; flex-direction: column; gap: 2px; }
-.session-group > .group-name { font-size: 12px; color: var(--muted); font-weight: 500; padding: 0 8px 2px; }
+/* 左栏按项目分组（2026-12-04）：组名吸顶，点了折叠；右边「+」悬停或聚焦时出现；折叠着写几个在等你 */
+.session-groups { display: flex; flex-direction: column; gap: 10px; }
+.session-group[hidden], .session-group .group-body[hidden], .group-waiting[hidden] { display: none; }
+.session-group .group-body { display: flex; flex-direction: column; gap: 2px; }
+.group-head { position: sticky; top: -16px; z-index: 1; display: flex; align-items: center; gap: 4px; background: var(--sidebar); padding: 2px 0; }
+.group-toggle { flex: 1; min-width: 0; min-height: 28px; display: flex; align-items: center; gap: 6px; padding: 2px 8px; border: none; border-radius: 6px; background: none; color: var(--muted); font-size: 12px; font-weight: 600; text-align: left; }
+.group-toggle:hover { background: var(--panel); color: var(--fg); }
+.group-toggle .arrow { flex: none; width: 12px; font-size: 14px; line-height: 1; }
+.group-toggle .arrow::before { content: '▾'; display: inline-block; transition: transform 0.12s; }
+.session-group.collapsed .group-toggle .arrow::before { transform: rotate(-90deg); }
+.group-toggle .group-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-waiting { margin-left: auto; flex: none; color: var(--warn-fg); font-weight: 500; }
+.group-new { flex: none; min-height: 0; width: 26px; height: 26px; padding: 0; border: none; border-radius: 6px; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; opacity: 0; }
+.group-head:hover .group-new, .group-new:focus-visible { opacity: 1; }
+.group-new:hover { background: var(--border); color: var(--fg); }
+.session-group .empty { margin: 0; padding: 4px 10px; font-size: 13px; color: var(--muted); }
 .session-link { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding: 8px 10px; border-radius: var(--radius); color: var(--fg); text-decoration: none; }
 .session-link:hover { background: var(--panel); }
 /* 任务列表的一行（v2.1 稿）：标题最多两行，状态另起一行，下面时间和谁在做 */

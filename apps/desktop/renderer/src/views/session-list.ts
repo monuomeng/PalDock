@@ -3,10 +3,10 @@ import { call } from '../api.js';
 import { h } from '../dom.js';
 import { fromChannel, shortTime } from '../format.js';
 import { chatLink, navigate } from '../router.js';
-import { collapseButton, persistedFlag } from './collapse.js';
+import { collapseButton, persistedFlag, persistedSet } from './collapse.js';
 
 /**
- * 对话页左栏（2026-11-30 会话管理，仿 Claude 侧边栏；AU-17 改成只列当前项目、顶上切项目）：置顶的在前、其余按最近活跃；
+ * 对话页左栏（2026-11-30 会话管理，仿 Claude 侧边栏；2026-12-04 改成按项目分组）：每组里置顶的在前、其余按最近活跃；
  * 每行悬停出现「⋯」（右键同一个菜单）：置顶、重命名、归档、删除。归档的收在底部「已归档」里，删除先弹应用内确认。
  */
 
@@ -53,18 +53,21 @@ interface Ctx {
 /** 对话列表收起（AU-17，对话 v2 稿）：收起后中间变宽；记在本机（collapse.ts）。对话页按它给整页加类名。 */
 export const listCollapsed = persistedFlag('chat.listCollapsed', () => false);
 
+/** 折叠了的项目分组（2026-12-04 Willem：左栏按项目分组、默认全部展开）；记在本机。 */
+const collapsedGroups = persistedSet('chat.collapsedGroups');
+
 /**
- * 对话页左栏（AU-17，对话 v2 稿）：顶上切项目（写「别的项目还有几个对话在等你」），下面只列这个项目的对话；
- * 每行标题最多两行，下面一行时间、「来自飞书」、有事等你的橙点。「新对话」在列表头，可以收起（只放数字，等你的排最前）。
+ * 对话页左栏（AU-17 定稿，2026-12-04 Willem：要像 Claude 那样，不要项目下拉）：每个项目一组，顺序同项目页，默认全部展开；
+ * 点组名只折叠 / 展开，点对话才切到那个项目；折叠着的组写几个对话在等你。搜索跨所有项目，搜索时不管折叠。
+ * 每行标题最多两行，下面一行时间、「来自飞书」、有事等你的橙点。可以收起整栏（只放当前项目的数字，等你的排最前）。
  */
 export function sessionList(all: SessionOverview[], current: MainSessionRecord, workspaces: readonly WorkspaceRecord[], refresh: () => void): HTMLElement {
   // 菜单挂在 body 上：页面重绘（换会话、来了事件）时收掉上一个
   document.querySelector('.session-menu')?.remove();
   const error = h('p', { class: 'error', role: 'alert' });
   const ctx: Ctx = { current, refresh, fail: (message) => (error.textContent = message) };
-  const mine = all.filter((r) => r.session.workspaceId === current.workspaceId);
-  const live = orderSessions(mine.filter((r) => !r.session.archivedAt));
-  const archived = mine.filter((r) => r.session.archivedAt);
+  const live = all.filter((r) => !r.session.archivedAt);
+  const archived = all.filter((r) => r.session.archivedAt);
   const toggle = (collapse: boolean) =>
     collapseButton({
       collapse,
@@ -80,12 +83,13 @@ export function sessionList(all: SessionOverview[], current: MainSessionRecord, 
       },
     });
   if (listCollapsed.get()) {
-    const waitingFirst = [...live.filter((r) => r.waiting), ...live.filter((r) => !r.waiting)];
+    const mine = orderSessions(live.filter((r) => r.session.workspaceId === current.workspaceId));
+    const waitingFirst = [...mine.filter((r) => r.waiting), ...mine.filter((r) => !r.waiting)];
     return h(
       'nav',
       { class: 'chat-sessions', 'aria-label': '对话列表（已收起）' },
       toggle(false),
-      h('span', { class: 'mini-count', title: `${live.length} 个对话` }, String(live.length)),
+      h('span', { class: 'mini-count', title: `${mine.length} 个对话` }, String(mine.length)),
       h(
         'div',
         { class: 'mini-dots' },
@@ -95,26 +99,26 @@ export function sessionList(all: SessionOverview[], current: MainSessionRecord, 
       ),
     );
   }
-  // 按名字筛这个项目的对话（重绘后保留筛选词，data-keep）
-  const filter = h('input', { type: 'search', placeholder: '搜索对话', 'aria-label': '搜索对话', 'data-keep': 'chat-filter' }) as HTMLInputElement;
+  const create = async (workspaceId: string) => {
+    const created = await call('chat.newSession', { workspaceId });
+    navigate(chatLink({ sessionId: created.sessionId }));
+  };
+  const groups = workspaces.map((w) => projectGroup(w, orderSessions(live.filter((r) => r.session.workspaceId === w.id)), ctx, () => void create(w.id), () => apply()));
+  // 按名字筛所有项目的对话（重绘后保留筛选词，data-keep）：搜索时分组全展开、没命中的组不显示
+  const filter = h('input', { type: 'search', placeholder: '搜索对话', 'aria-label': '搜索所有项目的对话', 'data-keep': 'chat-filter' }) as HTMLInputElement;
   const apply = () => {
     const q = filter.value.trim().toLowerCase();
-    for (const row of document.querySelectorAll<HTMLElement>('.chat-sessions .session-row')) row.hidden = q !== '' && !row.dataset.name!.includes(q);
+    for (const group of groups) group.show(q);
   };
   filter.addEventListener('input', apply);
   queueMicrotask(apply);
-  const create = async () => {
-    const created = await call('chat.newSession', { workspaceId: current.workspaceId });
-    navigate(chatLink({ sessionId: created.sessionId }));
-  };
   return h(
     'nav',
     { class: 'chat-sessions', 'aria-label': '对话列表' },
-    h('div', { class: 'section-head' }, h('h2', {}, '对话'), h('button', { type: 'button', class: 'list-new', onclick: () => void create() }, '新对话'), toggle(true)),
-    projectSwitch(all, current, workspaces),
+    h('div', { class: 'section-head' }, h('h2', {}, '对话'), h('button', { type: 'button', class: 'list-new', title: '在当前对话所在的项目里新建', onclick: () => void create(current.workspaceId) }, '新对话'), toggle(true)),
     live.length > 0 ? filter : null,
     error,
-    live.length === 0 ? h('p', { class: 'empty' }, '这个项目还没有对话。在旁边的输入框里说要做什么，就开始第一个对话。') : h('div', { class: 'session-group' }, ...live.map((row) => sessionRow(row, ctx))),
+    h('div', { class: 'session-groups' }, ...groups.map((g) => g.el)),
     archived.length > 0
       ? h(
           'details',
@@ -124,7 +128,7 @@ export function sessionList(all: SessionOverview[], current: MainSessionRecord, 
             h(
               'div',
               { class: 'archived-row' },
-              h('a', { href: chatLink({ sessionId: row.session.sessionId }), class: 'name' }, row.session.title),
+              h('a', { href: chatLink({ sessionId: row.session.sessionId }), class: 'name', title: row.workspaceName }, row.session.title),
               h('button', { type: 'button', class: 'link', onclick: () => void run(ctx, () => call('chat.archive', { sessionId: row.session.sessionId, archived: false })) }, '取消归档'),
             ),
           ),
@@ -133,20 +137,32 @@ export function sessionList(all: SessionOverview[], current: MainSessionRecord, 
   );
 }
 
-/** 切项目：真下拉，每个项目写几个对话在等你；下面一行写别的项目还有几个对话在等你。 */
-function projectSwitch(all: readonly SessionOverview[], current: MainSessionRecord, workspaces: readonly WorkspaceRecord[]): HTMLElement {
-  const waitingIn = (workspaceId: string) => all.filter((r) => r.session.workspaceId === workspaceId && r.waiting && !r.session.archivedAt).length;
-  const select = h(
-    'select',
-    { class: 'project-switch', 'aria-label': '切换项目', 'data-e2e': 'chat-project' },
-    ...workspaces.map((w) => {
-      const n = waitingIn(w.id);
-      return h('option', { value: w.id, selected: w.id === current.workspaceId }, n ? `${w.name}（${n} 个对话等你）` : w.name);
-    }),
-  ) as HTMLSelectElement;
-  select.addEventListener('change', () => navigate(chatLink({ workspaceId: select.value })));
-  const others = workspaces.filter((w) => w.id !== current.workspaceId).reduce((n, w) => n + waitingIn(w.id), 0);
-  return h('div', { class: 'project-switch-wrap' }, select, others ? h('span', { class: 'hint' }, `别的项目还有 ${others} 个对话在等你`) : null);
+/** 一个项目的分组：组名是折叠按钮（aria-expanded），右边「+」在这个项目里新建对话。show(q) 按搜索词和折叠状态显示。 */
+function projectGroup(w: WorkspaceRecord, rows: readonly SessionOverview[], ctx: Ctx, create: () => void, changed: () => void): { el: HTMLElement; show: (q: string) => void } {
+  const waiting = rows.filter((r) => r.waiting).length;
+  const count = h('span', { class: 'group-waiting' }, `${waiting} 个在等你`);
+  const head = h('button', { type: 'button', class: 'group-toggle', title: w.name, 'data-e2e': 'chat-group-toggle' }, h('span', { class: 'arrow', 'aria-hidden': 'true' }), h('span', { class: 'group-name' }, w.name), count) as HTMLButtonElement;
+  head.addEventListener('click', () => {
+    collapsedGroups.set(w.id, !collapsedGroups.has(w.id));
+    changed();
+  });
+  const items = rows.map((row) => sessionRow(row, ctx));
+  const empty = rows.length === 0 ? h('p', { class: 'empty' }, '还没有对话') : null;
+  const body = h('div', { class: 'group-body' }, ...items, empty);
+  const add = h('button', { type: 'button', class: 'group-new', title: '在这个项目里新建对话', 'aria-label': `在「${w.name}」里新建对话`, onclick: create }, '+');
+  const el = h('section', { class: 'session-group', 'data-ws': w.id, 'data-e2e': 'chat-group' }, h('div', { class: 'group-head' }, head, add), body);
+  const show = (q: string) => {
+    const collapsed = q === '' && collapsedGroups.has(w.id);
+    let hits = 0;
+    for (const item of items) hits += Number(!(item.hidden = q !== '' && !item.dataset.name!.includes(q)));
+    el.hidden = q !== '' && hits === 0;
+    el.classList.toggle('collapsed', collapsed);
+    body.hidden = collapsed;
+    count.hidden = !collapsed || waiting === 0;
+    head.setAttribute('aria-expanded', String(!collapsed));
+  };
+  show('');
+  return { el, show };
 }
 
 function sessionRow(row: SessionOverview, ctx: Ctx): HTMLElement {

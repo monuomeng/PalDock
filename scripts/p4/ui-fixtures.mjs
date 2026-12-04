@@ -604,7 +604,7 @@ export function bigFixtures(scale = 1) {
 
 /**
  * 起一个本机预览服务：页面是 apps/desktop/static，preload 桥换成按 fixtures 回答的假桥。
- * 按参数区分的示例数据写成「命令:任务 ID」「命令:执行器」（AU-00 起）或「命令:项目 ID」（AU-19），没有时用命令名那份；
+ * 按参数区分的示例数据写成「命令:任务 ID」「命令:执行器」（AU-00 起）、「命令:项目 ID」（AU-19）或「命令:会话 ID」，没有时用命令名那份；
  * localStorage「preview.hold」里列出的命令一直不回（AU-01② 截「正在读取」和切页骨架）；「preview.delay」写成「命令:毫秒,…」，
  * 这些命令晚这么久才回（量骨架和输入保留；回的是请求那一刻的数据，和真实服务一样）；
  * 页面订阅的持久事件回调存在 window.__previewEvent，测量脚本用它模拟事件触发的重绘。
@@ -612,7 +612,7 @@ export function bigFixtures(scale = 1) {
 export function previewServer(data = fixtures) {
   const stub = `window.paldock = {
   __f: ${JSON.stringify(data)},
-  request: async (name, args) => { if ((localStorage.getItem('preview.hold') ?? '').split(',').includes(name)) return new Promise(() => {}); const f = window.paldock.__f; const key = name + ':' + (args?.taskId ?? args?.executor ?? args?.workspaceId ?? args?.by ?? ''); const hit = key in f ? key : name; const reply = hit in f ? { ok: true, value: f[hit] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; const delay = (localStorage.getItem('preview.delay') ?? '').split(',').map((x) => x.split(':')).find(([n]) => n === name); if (delay) await new Promise((r) => setTimeout(r, Number(delay[1]))); return reply; },
+  request: async (name, args) => { if ((localStorage.getItem('preview.hold') ?? '').split(',').includes(name)) return new Promise(() => {}); const f = window.paldock.__f; const key = name + ':' + (args?.taskId ?? args?.executor ?? args?.workspaceId ?? args?.by ?? args?.sessionId ?? ''); const hit = key in f ? key : name; const reply = hit in f ? { ok: true, value: f[hit] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; const delay = (localStorage.getItem('preview.delay') ?? '').split(',').map((x) => x.split(':')).find(([n]) => n === name); if (delay) await new Promise((r) => setTimeout(r, Number(delay[1]))); return reply; },
   status: async () => ({ state: 'connected', interruptedRuns: 0 }),
   pickProject: async () => undefined, onEvent: (fn) => ((window.__previewEvent = fn), () => {}), onEphemeral: () => () => {}, onStatus: () => () => {}, onNavigate: () => () => {}, debugCrashService: async () => {}, setKeepAwake: async () => {},
   desktopSettings: async () => ({ lifecycle: 'tray', packaged: true, keepAwakeForJobs: true, shortcut: 'CommandOrControl+Alt+Space', avatars: [{ id: 'a1b2c3d4e5f6', name: '小橘', author: '某画师', license: 'CC-BY-4.0', poses: {} }], pet: { enabled: true, size: 'm', opacity: 1, alwaysOnTop: true, reducedMotion: 'system', avatar: 'a1b2c3d4e5f6', positions: {} } }),
@@ -645,5 +645,26 @@ export function noProjectFixtures() {
   f['chat.overview'] = [{ session: space, workspaceName: '个人空间', waiting: false, unread: 0, last: null }];
   f['attention.list'] = [];
   f['task.list'] = [];
+  return f;
+}
+
+/**
+ * 对话页左栏按项目分组（2026-12-04）：三个项目加个人空间。PalDock 13 个对话（多到要滚动），博客一个都没有，
+ * 家庭账本两个、其中一个在等你（截图时把它折叠起来），个人空间一个。项目名都是编的。
+ */
+export function groupedChatFixtures() {
+  const f = structuredClone(fixtures);
+  const ledger = ws('w3', '家庭账本（一个名字很长、左栏放不下要省略的项目）');
+  f['workspace.list'] = [workspaces[0], workspaces[1], ledger, personal];
+  const titles = ['周报整理', '依赖升级', '打包脚本', '桌宠动画', '日志落盘', '断线重连', '图标替换', '设置页文案', '性能测量'];
+  const extra = titles.map((title, i) => ({ session: session(`sx${i}`, 'w1', title, 300 + i * 90), workspaceName: 'PalDock', waiting: false, unread: 0, last: { body: title, at: at(300 + i * 90) }, channel: null }));
+  const w1 = overview.filter((r) => r.session.workspaceId === 'w1').map((r) => ({ ...r, waiting: r.session.sessionId === 's1' }));
+  const ledgerRows = [
+    { session: session('l1', 'w3', '三月的账对不上', 45), workspaceName: ledger.name, waiting: true, unread: 0, last: { body: '有两笔要你确认', at: at(12) }, channel: 'feishu' },
+    { session: session('l2', 'w3', '导出表格', 2400), workspaceName: ledger.name, waiting: false, unread: 0, last: null, channel: null },
+  ];
+  const space = { session: session('sp', 'wp', '周末去哪', 70), workspaceName: '个人空间', waiting: false, unread: 0, last: { body: '好的', at: at(60) }, channel: null };
+  f['chat.overview'] = [...w1, ...extra, ...ledgerRows, space];
+  f['chat.get:sp'] = { ...f['chat.get'], session: space.session, messages: [], notices: [], wakes: [], plans: [], cleanups: [], questions: [], tasks: [] };
   return f;
 }
