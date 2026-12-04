@@ -393,6 +393,8 @@ button.link { background: none; border: none; min-height: 0; padding: 0; color: 
 /* 超过 20 条时前面的跳过绘制；不许被列压扁（压成 0 高以后永远不进视口，也就永远不画） */
 .tg-stream > * { flex-shrink: 0; }
 .tg-stream > *:not(:nth-last-child(-n + 20)) { content-visibility: auto; contain-intrinsic-block-size: auto 80px; }
+/* 看历史时来了新消息（AU-01）：贴在发言流底部，点了才到底 */
+.tg-stream > .new-messages { position: sticky; bottom: 4px; align-self: center; z-index: 2; padding: 6px 14px; border: 1px solid var(--accent); border-radius: 999px; background: var(--accent); color: var(--on-accent); box-shadow: var(--raised-shadow); cursor: pointer; }
 .msg { display: flex; gap: 10px; align-items: flex-start; max-width: 860px; }
 .msg-body { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
 .msg.mine { align-self: flex-end; flex-direction: row-reverse; }

@@ -4,6 +4,7 @@ import { call } from '../api.js';
 import { autoCode, h, revealButton, richBlocks, type Child } from '../dom.js';
 import { fromChannel, runNoText, PLAN_LABEL, streamTime, time, VIA_LABEL } from '../format.js';
 import { atBottom } from '../scroll-anchor.js';
+import { newMessagesHint } from '../new-messages.js';
 import { chatLink, taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
 import { orderByDeps, planView } from './plan-view.js';
@@ -136,6 +137,8 @@ function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null, re
   );
   // 打开时停在最新；本来就在底部的重绘后跟到最新，往上翻着的留在原处（scroll-anchor.ts）；点审批进来的由 main.ts 滚到那张卡
   const old = document.querySelector<HTMLElement>(`.tg-stream[data-task="${CSS.escape(task.id)}"]`);
+  // 往上翻着时来了新发言：不跳，底部出「有 N 条新消息」（AU-01）
+  newMessagesHint(stream, `task:${task.id}`, old);
   if (location.hash.includes('approval=')) return stream;
   if (!old || atBottom(old)) requestAnimationFrame(() => document.querySelector('.tg-stream')?.scrollTo({ top: Number.MAX_SAFE_INTEGER }));
   return stream;

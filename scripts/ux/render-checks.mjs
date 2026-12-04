@@ -5,6 +5,7 @@
 //      a. 从「待我处理」点开很远的那条审批，要滚到并闪一下；b. 往上翻到中间时来了事件重绘，正看着的那条不动；
 //      c. 从底部一路往上翻（中间夹着 8000 字的长消息），正看着的内容每次移动的距离等于滚动的距离，不乱跳；
 //      d. 停在对话底部时来了新消息，仍跟到底部。
+//      e. 往上翻着时来了新消息：不跳，底部出「有 N 条新消息」，点了或翻到底才收起（对话、任务群）。
 //   3. 切页取数据期间来的事件，画好后按新页面的范围补画一次。
 //   4. 外壳（AU-02 方向 C）：免打扰在图标栏最下面、点一下结束；任务列表收起、展开、重新打开还记得。
 //   5. 任务群中栏（AU-02 b 段）：标签、发言流左右、审批和决定卡片、验收依据全文、输入框、老任务说明、窄窗口。
@@ -1935,6 +1936,51 @@ const follow = await page.evaluate(async () => {
   return { gap: Math.round(b.scrollHeight - b.scrollTop - b.clientHeight), last: b.lastElementChild?.textContent.includes('新来的一条') };
 });
 check('停在对话底部时来了新消息，仍跟到底部', follow.last && follow.gap <= 2, JSON.stringify(follow));
+
+// e. 往上翻着时来了新消息（AU-01）：不跳，底部出「有 N 条新消息」；对话里点它到底，任务群里自己翻到底也收起
+const hintAfterNew = async (sel, add) => {
+  await page.evaluate(async (sel) => {
+    const b = document.querySelector(sel);
+    b.scrollTop = b.scrollHeight / 2;
+    await new Promise((r) => setTimeout(r, 300));
+  }, sel);
+  await page.evaluate(add);
+  await page.waitForTimeout(800);
+  return page.evaluate((sel) => {
+    const b = document.querySelector(sel);
+    const hint = b.querySelector(':scope > [data-e2e="new-messages"]');
+    return { gap: Math.round(b.scrollHeight - b.scrollTop - b.clientHeight), text: hint?.textContent ?? null, button: hint?.tagName === 'BUTTON' };
+  }, sel);
+};
+const chatHint = await hintAfterNew('.messages', () => {
+  const chat = window.paldock.__f['chat.get'];
+  chat.messages = [...chat.messages, { ...chat.messages.at(-1), id: chat.messages.length + 1, createdAt: new Date().toISOString(), body: '翻历史时来的一条' }];
+  window.__previewEvent({ type: 'plan.proposed', aggregateId: 'p-big', payload: { taskId: 'task1' } });
+});
+await page.click('[data-e2e="new-messages"]');
+await page.waitForTimeout(500);
+const chatAfter = await page.evaluate(() => {
+  const b = document.querySelector('.messages');
+  return { gap: Math.round(b.scrollHeight - b.scrollTop - b.clientHeight), hint: !!b.querySelector('[data-e2e="new-messages"]') };
+});
+check('对话往上翻着时来了新消息：不跳到底，底部出「有 1 条新消息」，点了才到底并收起', chatHint.text === '有 1 条新消息 ↓' && chatHint.button && chatHint.gap > 200 && chatAfter.gap <= 2 && !chatAfter.hint, JSON.stringify({ chatHint, chatAfter }));
+await go('#/task/task1');
+await page.waitForSelector('.tg-stream .msg', { state: 'attached' });
+await page.waitForTimeout(800);
+const taskHint = await hintAfterNew('.tg-stream', () => {
+  const plan = window.paldock.__f['task.get'].plan;
+  const now = new Date().toISOString();
+  const [x, y] = plan.timeline.entries.filter((e) => e.kind !== 'request');
+  plan.timeline.entries = [...plan.timeline.entries, { ...x, at: now }, { ...y, at: now }];
+  window.__previewEvent({ type: 'task.status_changed', aggregateId: 'task1', payload: {} });
+});
+await page.evaluate(async () => {
+  const b = document.querySelector('.tg-stream');
+  b.scrollTop = b.scrollHeight;
+  await new Promise((r) => setTimeout(r, 400));
+});
+const taskAfter = await page.evaluate(() => !!document.querySelector('.tg-stream [data-e2e="new-messages"]'));
+check('任务群往上翻着时来了新发言：不跳，底部出「有 2 条新消息」；自己翻到底后收起', taskHint.text === '有 2 条新消息 ↓' && taskHint.button && taskHint.gap > 200 && !taskAfter, JSON.stringify({ taskHint, taskAfter }));
 big.close();
 await browser.close();
 process.exit(results.every((r) => r.pass) ? 0 : 1);

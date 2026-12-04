@@ -5,6 +5,7 @@ import { agentText, fromChannel, noticeRef, PLAN_LABEL, streamTime, time } from 
 import { chatLink, navigate, taskLink } from '../router.js';
 import { liveText } from '../live-output.js';
 import { atBottom } from '../scroll-anchor.js';
+import { newMessagesHint } from '../new-messages.js';
 import { receiptStatus } from '../shared-receipt-status.js';
 import { gitCard } from './git-card.js';
 import { cleanupCard } from './cleanup-card.js';
@@ -240,7 +241,11 @@ export async function chatView(route: { workspaceId: string | undefined; session
         ]
           // 同一时刻的按放进来的顺序（sort 是稳定的）
           .sort((a, b) => a.at.localeCompare(b.at))
-          .map((i) => i.el),
+          .map((i) => {
+            // 「有 N 条新消息」按它比（new-messages.ts）
+            i.el.dataset.at = i.at;
+            return i.el;
+          }),
         ...pinned.map((q) => questionCard(q, act, detail.gitOps)),
         live || detail.receipt
           ? h(
@@ -267,6 +272,9 @@ export async function chatView(route: { workspaceId: string | undefined; session
   // 打开时停在最新的消息；本来就在底部的重绘后跟到最新。你在往上翻时，由整页重绘按你正看着的那条留在原处（scroll-anchor.ts）
   const old = document.querySelector<HTMLElement>(`.messages[data-session="${CSS.escape(session.sessionId)}"]`);
   if (!old || atBottom(old)) requestAnimationFrame(() => element.querySelector('.messages')?.scrollTo({ top: Number.MAX_SAFE_INTEGER }));
+  // 往上翻着时来了新消息：不跳，底部出「有 N 条新消息」（AU-01）
+  const messages = element.querySelector<HTMLElement>('.messages');
+  if (messages) newMessagesHint(messages, `chat:${session.sessionId}`, old);
   const ids = new Set([
     ...detail.plans.flatMap((p) => [p.plan.id, p.plan.taskId, ...p.nodes.flatMap((n) => (n.subtask ? [n.subtask.id] : []))]),
     // 计划卡片和团队动态里的审批：结果回来（approval.outcome）时跟着重画
