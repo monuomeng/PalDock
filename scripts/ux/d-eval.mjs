@@ -31,7 +31,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, claudeProjectDir, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, mappingDetail, outcome, schedule, toolNamesOf, verdict, whyLate } from './d-eval-plan.mjs';
+import { autoApprovable, CASES, claudeProjectDir, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, schedule, toolNamesOf, verdict, whyLate } from './d-eval-plan.mjs';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
 
 const argv = process.argv.slice(2);
@@ -398,12 +398,14 @@ function cleanLeftovers() {
   const projects = join(claudeDir, 'projects');
   const ours = claudeProjectDir(basename(h.work));
   const unlinked = [];
-  for (const dir of existsSync(projects) ? readdirSync(projects) : []) {
+  // 名字不像这次的临时目录（例如被改过的工作目录）就不按目录名删，写明没删
+  const skipped = ownsProjectKey(ours) ? null : `临时目录名「${ours}」不像这次评估的（要以 pd-deval- 开头、至少 15 个字符），没有删 Claude 的项目目录`;
+  for (const dir of !skipped && existsSync(projects) ? readdirSync(projects) : []) {
     if (!dir.includes(ours)) continue;
     for (const name of readdirSync(join(projects, dir)).filter((n) => n.endsWith('.jsonl'))) unlinked.push(toolNamesOf(readFileSync(join(projects, dir, name), 'utf8').split('\n'), 'claude'));
     rmSync(join(projects, dir), { recursive: true, force: true });
   }
-  return { claude: { dir: claudeDir, sessions: claude.length, deletedFiles: deleted, unlinkedSessions: unlinked.length, unlinkedTools: unlinked }, codex: { dir: codexSessions, threadsLeft: ids('codex').length } };
+  return { claude: { dir: claudeDir, sessions: claude.length, deletedFiles: deleted, unlinkedSessions: unlinked.length, unlinkedTools: unlinked, ...(skipped ? { unlinkedSkipped: skipped } : {}) }, codex: { dir: codexSessions, threadsLeft: ids('codex').length } };
 }
 
 // ---- 总流程 ----

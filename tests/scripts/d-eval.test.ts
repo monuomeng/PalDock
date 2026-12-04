@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { autoApprovable, CASES, claudeProjectDir, DEFAULT_LIMITS, gate, inputOf, looksCut, mappingDetail, outcome, schedule, toolNamesOf, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
+import { autoApprovable, CASES, claudeProjectDir, DEFAULT_LIMITS, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, schedule, toolNamesOf, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -129,6 +129,9 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
   it('Claude 会话目录名：工作目录里不是字母数字的都换成「-」，只按这次临时目录的名字认', () => {
     expect(claudeProjectDir('C:\\Users\\a\\AppData\\Local\\Temp\\pd-deval-Ab12\\shopdemo')).toBe('C--Users-a-AppData-Local-Temp-pd-deval-Ab12-shopdemo');
     expect(claudeProjectDir('pd-deval-Ab12')).toBe('pd-deval-Ab12');
+    // 删之前的保险：只认这次评估的临时目录名
+    expect(ownsProjectKey('pd-deval-Ab12Cd')).toBe(true);
+    for (const key of ['pd-deval-', 'pd-deval-Ab', 'shopdemo', '', 'x-pd-deval-Ab12Cd', undefined]) expect(ownsProjectKey(key)).toBe(false);
   });
 
   it('映射核对每段：实际退出码、适配器映射的 ok 对不对得上（失败的命令记成 ok 就是 false）；超时的只写超时', () => {
