@@ -286,6 +286,11 @@ export class ReviewGate {
       this.held.set(subtask.id, { kind: decision.stage === 'review' ? 'review' : 'work', runId: decision.runId });
       return;
     }
+    const reopened = this.reopenedUpstream(task, subtask);
+    if (reopened) {
+      const reason = `上游「${reopened}」改了要求、回到待做：这一轮是按它旧的结果做的，结论作废，等它重做完再来一轮`;
+      return this.deps.publish(store.transaction(() => [...store.tasks.transitionSubtask(subtask.id, subtask.version, 'waiting_dependency', reason).events, ...settleTask(store, task.id)]));
+    }
     const stale = this.staleVersion(task, subtask, decision.runId);
     if (stale) {
       const reason = `这次验收是按要求 v${stale.used} 做的，之后要求改成了 v${stale.current}：要按 v${stale.current} 重新验收才能通过`;
@@ -293,6 +298,17 @@ export class ReviewGate {
     }
     this.recordDecision(task, subtask, kind, why);
     this.accept(subtask, decision);
+  }
+
+  /**
+   * 这一轮在跑时，它依赖的步骤被改要求重开了（AU-10，评估开关后）：依赖没全部通过，这一轮的结论是按上游旧结果做的，不能算。
+   * 返回重开的那个上游的标题；都通过了返回 undefined。
+   */
+  private reopenedUpstream(task: TaskRecord, subtask: SubtaskRecord): string | undefined {
+    if (!coordinatorEvalOn()) return undefined;
+    const graph = this.deps.store.plans.graph(task.id);
+    const deps = graph.find((n) => n.id === subtask.id)?.dependsOn ?? [];
+    return graph.find((n) => deps.includes(n.id) && n.status !== 'succeeded')?.title;
   }
 
   /**

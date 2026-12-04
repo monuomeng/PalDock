@@ -306,7 +306,9 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     expect(redo.request.prompt).toContain('改成按周统计');
     expect(redo.request.resumeThreadId).toBe(`thr_${turnOf('a', 'work')!.request.runId}`);
     expect(hostLines(taskId).some((x) => x.includes('回到待做：之前的改动保留，在它上面按新要求接着改'))).toBe(true);
-    // b 按 v1 跑完：不算通过，交给你，原因写明版本
+    // a 重做完（重新通过）之后 b 按 v1 跑完：依赖都通过了，但它是按旧版本做的，不算通过，交给你，原因写明版本
+    //（a 还没重做完时 b 就跑完了的，见下面「测试正在核对时开发被 @ 改要求重开」：结论作废，等 a 重做完再来一轮）
+    await until(() => node('a')().status, (s) => s === 'succeeded', 'a 重做完');
     b.finish();
     await until(() => node('b')().gateStage, (g) => g === 'human', 'b 交给你');
     const decided = store.db.get<{ payload: string }>(`SELECT payload FROM events WHERE aggregate_id = ? AND type = 'gate.decided' ORDER BY seq DESC LIMIT 1`, node('b')().id)!;
@@ -455,6 +457,32 @@ describe('AU-10 写入角色做完后被改要求（真实 git 仓库）', { tim
       await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
     });
   }
+
+  it('测试正在核对时开发被 @ 改要求重开：测试这一轮的结论作废（不算通过），开发重做、第二次合并后测试再来一轮', async () => {
+    await setup();
+    onTurn = (t) => {
+      if (t.node === 'b' && t.purpose === 'work' && !turnOf('b', 'work', 1)) return 'hold';
+      if (t.node === 'a' && t.purpose === 'work' && !turnOf('a', 'work', 1)) return { 'report.txt': '按月统计\n' };
+      return undefined;
+    };
+    const { taskId, node, memberOf } = await runPlan([D, T]);
+    const b = await until(() => turnOf('b', 'work'), Boolean, 'a 合并、b 开工');
+    onTurn = (t) => {
+      if (t.node === 'a' && t.purpose === 'reply') gateway.call(t.caller, 'record_requirement_change', {});
+      if (t.node === 'a' && t.purpose === 'work') return { 'report.txt': '按月统计\n另按周统计\n' };
+      return undefined;
+    };
+    const m = say(taskId, memberOf('a'), '另外按周也出一份');
+    await until(() => mention(m.id).judgement, (j) => j === 'change', '登记了改要求');
+    await until(() => turnOf('a', 'work', 1), Boolean, 'a 重做');
+    b.finish();
+    const reason = await until(() => node('b')().statusReason, (r) => r !== null && r.includes('结论作废'), 'b 这一轮作废');
+    expect(reason).toContain('「步骤 a」');
+    await until(() => node('a')().status, (s) => s === 'succeeded', 'a 第二次合并');
+    await until(() => turnOf('b', 'work', 1), Boolean, 'b 再来一轮');
+    await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
+    expect(integrationFile(taskId, 'report.txt')).toBe('按月统计\n另按周统计');
+  });
 });
 
 describe('AU-10 评估开关关着', { timeout: 30_000 }, () => {
