@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_PROJECT_GRANT, deriveScope, enforcementGaps, grantOpFor, grantPurpose, hasUpload, isWorktreeInventory, launchTarget, readOnlyCheck, readOnlyPaths, projectGrantRule, routeByGrant, scopeFingerprint } from './task-grant.js';
+import { DEFAULT_PROJECT_GRANT, deriveScope, OP_TEXT, scopeBrief, enforcementGaps, grantOpFor, grantPurpose, hasUpload, isWorktreeInventory, launchTarget, readOnlyCheck, readOnlyPaths, projectGrantRule, routeByGrant, scopeFingerprint } from './task-grant.js';
 
 const inside = (root: string, path: string) => path.replaceAll('\\', '/').toLowerCase().startsWith(root.replaceAll('\\', '/').toLowerCase());
 
@@ -48,7 +48,7 @@ describe('任务授权', () => {
   });
 
   it('项目页的一句话规则', () => {
-    expect(projectGrantRule(DEFAULT_PROJECT_GRANT)).toMatch(/^当前项目，由协调助手代批。允许读项目文件、改项目文件、运行构建和测试、只读盘点本仓库已登记的工作树。联网安装依赖.*由协调助手按任务判断。.*推送远端.*时问我。$/);
+    expect(projectGrantRule(DEFAULT_PROJECT_GRANT)).toMatch(/^当前项目，由协调助手代批。允许读项目文件、改项目文件、运行构建和测试、只读盘点项目里登记的工作目录。联网安装依赖.*由协调助手按任务判断。.*推送远端.*时问我。$/);
     expect(projectGrantRule({ access: 'project', approver: 'me', network: 'off' })).not.toContain('协调助手按任务判断');
   });
 
@@ -302,5 +302,14 @@ describe('参数用引号、转义、变量、通配符写出来的（2026-12-04
       'Get-Content D:\\proj\\a.txt',
       `git -C "D:/p/old" status --short`,
     ]) expect(readOnlyCheck(c).kind, c).toBe('readonly');
+  });
+});
+
+describe('「工作树」改叫「工作目录」（AU-07）', () => {
+  it('界面上的操作名改了（预览、审批卡片、成员资料、项目页那句规则都用它）；发给助手的授权说明不变', () => {
+    expect(OP_TEXT.inventory_worktrees).toBe('只读盘点项目里登记的工作目录');
+    const brief = scopeBrief(deriveScope(DEFAULT_PROJECT_GRANT, { role: 'developer', workspaceMode: 'worktree', cwd: '/w', projectRoot: '/p', verify: null }));
+    expect(brief).toContain('只读盘点本仓库已登记的工作树');
+    expect(brief).not.toContain('工作目录');
   });
 });

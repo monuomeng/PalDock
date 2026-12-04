@@ -485,7 +485,7 @@ export const OP_TEXT: Record<GrantOp, string> = {
   read: '读项目文件',
   write: '改项目文件',
   run_commands: '运行构建和测试',
-  inventory_worktrees: '只读盘点本仓库已登记的工作树',
+  inventory_worktrees: '只读盘点项目里登记的工作目录',
   install_dependencies: '联网安装依赖',
   network: '其他联网',
   delete_in_project: '在项目里大范围删除',
@@ -514,9 +514,15 @@ export function projectGrantRule(project: Pick<ProjectGrant, 'access' | 'approve
   return parts.join('');
 }
 
+/**
+ * 发给助手的说法：界面上统一叫「工作目录」（AU-07），给助手的提示词仍按 git 的说法写「工作树」——
+ * 提示词改动要走评估，这里不跟着界面变。
+ */
+const BRIEF_OP_TEXT: Record<GrantOp, string> = { ...OP_TEXT, inventory_worktrees: '只读盘点本仓库已登记的工作树' };
+
 /** 发给助手的授权说明：它知道什么不用申请、什么会被问。 */
 export function scopeBrief(scope: TaskGrantScope): string {
-  const pick = (tier: GrantTier) => (Object.keys(scope.tiers) as GrantOp[]).filter((op) => scope.tiers[op] === tier).map((op) => OP_TEXT[op]);
+  const pick = (tier: GrantTier) => (Object.keys(scope.tiers) as GrantOp[]).filter((op) => scope.tiers[op] === tier).map((op) => BRIEF_OP_TEXT[op]);
   const lines = [`- 可以直接做：${pick('allowed').join('、')}。`];
   const delegable = pick('delegable');
   if (delegable.length > 0) lines.push(`- 需要时直接去做，由 PalDock 按授权判断（拿不准再问用户）：${delegable.join('、')}。`);
