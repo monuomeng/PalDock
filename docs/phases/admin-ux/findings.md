@@ -550,3 +550,13 @@ start_service 的命令和检查命令按命令行分类：`cmd /c`、`powershel
 - plan 写「开工时再核实一次」。这次**没有核实**：云端不用真实 Claude / Codex 额度，只读了代码（见上面 2026-12-02 那一节：金额来自 Claude CLI 最后那条 result 的 total_cost_usd，Codex 不回报金额）。订阅登录下 CLI 还给不给 total_cost_usd、给的数和实际扣费是什么关系，都没有在真机上看过。
 - 所以页面上的说法保持原样，不加强：合计和表头标「已知费用（执行器估算）」，底下口径写「金额是执行器自己报的估算：Claude Code 按它的价目估，用订阅登录时不等于你实际付的钱；Codex 不回报金额」。「订阅登录时不等于实际付的钱」是按订阅计费方式（按月固定）推出来的，不是对过账单。
 - 留到 AU-12 真实执行器那一轮核对：订阅登录跑一次 Claude Code，看 result 里有没有 total_cost_usd、数是多少；Codex 看一轮 app-server 通知原文里有没有金额。
+
+## 写上手指南时发现的界面缺口（2026-12-04，只记不改）
+
+写 docs/guide/getting-started.md 时逐条对过代码和界面文案，下面几处界面上说不清或做不到，这次没改产品：
+
+- **Codex 接没接上看不全**：设置页「助手」那一行只检查找不找得到、版本够不够（packages/runtime-codex/src/codex-adapter.ts discover），**不检查登录**。没登录也显示「可用 0.166.0」，要等第一次 Run 才报错。Claude Code 会查 `claude auth status`，没登录时写「未登录」。
+- **设置页没有填执行器路径的地方**：只能用环境变量 PALDOCK_CODEX_PATH / PALDOCK_CLAUDE_PATH。设置页来源标签写「设置里的路径」（configured），codex discover.ts 的注释也写「其他包管理器请在设置里填写可执行文件路径」，但界面上没有这一项。
+- **macOS 上很可能找不到 Codex（推断，没在 Mac 上验证）**：Codex 只看 PALDOCK_CODEX_PATH 和 PATH。从访达或程序坞打开的应用拿到的 PATH 很短（/usr/bin:/bin:/usr/sbin:/sbin），Homebrew 和 nvm 装的 codex 都不在里面。Claude 另外会找 ~/.local/bin、~/.claude/local、/opt/homebrew/bin、/usr/local/bin，Codex 没有这样的兜底。上手指南里写了两种绕过办法（在终端里启动，或 launchctl setenv）。
+- **渠道 /help 卡片的说法过时**：单聊 /help 写「直接发一句话：…没有当前任务时新建任务（会先让你确认）」（packages/application/src/channels/cards.ts helpCard），但现在普通消息是交给协调助手，回一张回执卡（remote-commands.ts text → toCoordinator），不再出新建任务确认卡。
+- **设置「运行方式」在 Mac 上的文字**：「开机启动，直接进托盘」的说明写「登录 Windows 后在后台启动」，在 Mac 上也照这样显示。
