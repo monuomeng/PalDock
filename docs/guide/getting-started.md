@@ -1,4 +1,4 @@
-# PalDock 上手指南（试用版 0.4.0-ux.4）
+# PalDock 上手指南（试用版 0.4.0-ux.5）
 
 PalDock 是装在你自己电脑上的助手。它本身不带模型，干活靠你电脑上装好并登录的 **Codex** 或 **Claude Code**（下面叫「执行器」）。你在 PalDock 的窗口里说话，也可以从飞书、Telegram 发消息给它。
 
