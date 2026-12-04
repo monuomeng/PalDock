@@ -56,3 +56,24 @@ describe('readOnlyCheck 去引号后再看一遍', () => {
     expect(readOnlyCheck('git status').kind).toBe('readonly');
   });
 });
+
+describe('第二轮探测（监督线程 11:40Z）', () => {
+  it('特殊变量、$""、^ 转义记说不准，另给去掉它们的读法；git 的 ^ 不算', () => {
+    for (const c of ['cat .e$@nv', 'cat .e"$@"nv', 'cat .e$""nv', 'cat $_', 'cat .e$#nv', 'cat .e$-nv', 'cat .e^nv', 'type .e^^nv']) expect(shellWords(c).uncertain, c).toBe(true);
+    expect(shellWords('cat .e$@nv').words).toContain('.env');
+    expect(shellWords('cat .e$""nv').words).toContain('.env');
+    expect(shellWords('cat .$@./x').words).toContain('../x');
+    expect(shellWords('cat .e^nv').words).toContain('.env');
+    for (const c of ['git show HEAD^', 'git log HEAD^2', 'git diff HEAD^^', 'git log HEAD^@', 'cat $HOME', 'echo $x']) expect(shellWords(c).uncertain, c).toBe(false);
+  });
+
+  it('commandWords：冒号后面每一段都当路径；/e 两种读法都给', () => {
+    const words = (c: string) => commandWords(c, '/repo', '/home/u', posix);
+    expect(words('git show :.env')).toContain('/repo/.env');
+    expect(words('git show :0:.env')).toContain('/repo/.env');
+    expect(words('git show origin/main:.env')).toContain('/repo/.env');
+    // /e：Windows 上按 Git Bash 的盘符（E: 盘根目录），别处按根目录下的 /e；两种都不会跑进工作目录
+    expect(commandWords('cat /e', '/repo', '/home/u', posix, false)).toContain('/e');
+    expect(commandWords('cat /e', 'C:\\repo', 'C:\\u', (base, p) => (/^[A-Za-z]:/.test(p) ? p : `${base}\\${p}`), true)).toContain('E:');
+  });
+});

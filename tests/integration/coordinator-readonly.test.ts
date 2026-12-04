@@ -150,6 +150,21 @@ describe('coordinatorReadOnly', () => {
     for (const c of normal) expect(check(c), c).toBe(true);
   });
 
+  // 第二轮探测（监督线程 11:40Z）：特殊变量、暂存区和带斜杠的 rev、cmd 的 ^、单字母绝对路径
+  it('第二轮：$@ 这类特殊变量、git 暂存区和 origin/main:x、^ 转义、/e 这种单字母绝对路径都不放行；git 的 HEAD^ 照旧放行', () => {
+    mkdirSync(join(root, 'other'), { recursive: true });
+    writeFileSync(join(root, 'other', 'secret'), 's');
+    const leaks = [
+      'cat .e$@nv', 'cat .e$!nv', 'cat .$@./other/secret', 'cat .e"$@"nv', 'cat .e$""nv', 'cat $_', 'cat .e$#nv', 'cat .e$-nv',
+      'cat .e$*nv', 'cat .e$?nv', 'cat .e$$nv', 'cat .e$1nv', "cat .e$''nv",
+      'git show :.env', 'git show :0:.env', 'git show :1:.env', 'git diff :.env', 'git show origin/main:.env', 'git show HEAD:./.env',
+      'cat .e^nv', 'type .e^nv', 'type .e^^nv',
+      'cat /e', 'cat /x', 'ls /a',
+    ];
+    for (const c of leaks) expect(check(c), c).toBe(false);
+    for (const c of ['git show HEAD^', 'git log HEAD^2 --oneline', 'git diff HEAD^^ --stat', 'git show HEAD:README.md', 'git show :README.md']) expect(check(c), c).toBe(true);
+  });
+
   it('Windows 盘符路径、UNC 路径：不在 Windows 上时不会被当成工作目录里的相对路径放行', () => {
     for (const c of ['type C:\\Users\\x\\.aws\\credentials', 'cat D:/secrets.txt', 'type \\\\server\\share\\a.txt']) expect(check(c), c).toBe(false);
   });

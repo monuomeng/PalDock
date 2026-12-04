@@ -53,8 +53,9 @@ export const expandHome = (word: string, home: string): string => word.replace(/
 
 /** git 的 <rev>:<path>（git show HEAD:.env）：冒号后面的也算一个路径（2026-12-04 监督线程实测）。盘符（C:\…）不算。 */
 const withRevPath = (word: string): string[] => {
-  const rev = word.match(/^(?![A-Za-z]:[\\/])[^:\\/]+:(.+)$/);
-  return rev ? [word, rev[1]!] : [word];
+  // 第二轮探测：暂存区（:.env、:0:.env）、带斜杠的 rev（origin/main:.env）也要取到。冒号后面每一段都当路径，不要求 rev 的形状
+  if (/^[A-Za-z]:[\\/]/.test(word) || !word.includes(':')) return [word];
+  return [word, ...word.split(':').slice(1).filter(Boolean)];
 };
 
 /**
@@ -63,10 +64,22 @@ const withRevPath = (word: string): string[] => {
  * 两种切法都取（只会更严）：按引号、等号、逗号切开的片段，和按 shell 规则去引号拼起来的词（反斜杠两种读法，见 shellWords）。
  * 通配符、~- 这类说不准的不在这里判断，调用方另看 shellWords(command).uncertain。
  */
-export function commandWords(command: string, cwd: string, home: string, resolve: (base: string, path: string) => string): string[] {
+export function commandWords(
+  command: string,
+  cwd: string,
+  home: string,
+  resolve: (base: string, path: string) => string,
+  windows: boolean = typeof process !== 'undefined' && process.platform === 'win32',
+): string[] {
   const pieces = command.split(/[\s'"`;|&<>(),=]+/);
   const words = [...pieces, ...shellWords(command).words].filter(isWord).flatMap(withRevPath);
-  return [...new Set(words.map((w) => absoluteOf(expandHome(w, home), cwd, resolve)))];
+  // /e、/c/Users 这类（第二轮探测）：Windows 上按 Git Bash 的盘符读（/e 是 E: 盘根目录）；
+  // 别处按根目录下的路径读，不换成 E:（不在 Windows 上时 E: 会被当成相对路径，跑进工作目录）
+  const toPath = (w: string) => {
+    const word = expandHome(w, home);
+    return windows ? absoluteOf(word, cwd, resolve) : resolve(cwd, stripLong(word.trim()));
+  };
+  return [...new Set(words.map(toPath))];
 }
 
 /**
