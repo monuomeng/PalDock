@@ -55,6 +55,7 @@ export function createHandlers(
     },
     'member.profile': ({ taskId, memberId, runId }) => tasks.memberProfile(taskId, memberId, runId),
     'usage.report': (query) => tasks.usageReport(query),
+    'usage.rework': (range) => tasks.reworkReport(range),
     'chat.sessions': ({ workspaceId }) => coordinator.sessions(workspaceId),
     'chat.overview': ({ includeArchived }) => coordinator.overview(includeArchived ?? false),
     'chat.rename': ({ sessionId, title }) => coordinator.renameSession(sessionId, title),

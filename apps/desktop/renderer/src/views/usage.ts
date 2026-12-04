@@ -1,4 +1,4 @@
-import type { UsageDimension, UsageReport, UsageRow, UsageTotals } from '@paldock/contracts';
+import type { ReworkGroup, ReworkReport, UsageDimension, UsageReport, UsageRow, UsageTotals } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h, scrollTable } from '../dom.js';
 import { chatLink, navigate, taskLink, usageLink, type UsageRoute } from '../router.js';
@@ -61,9 +61,10 @@ export async function usageView(route: UsageRoute): Promise<HTMLElement> {
   const model = route.model === undefined ? undefined : route.model === DEFAULT_MODEL ? null : route.model;
   const query = { from: from.toISOString(), to: to.toISOString() };
   // 模型下拉的选项：同一范围按模型拆一次（不筛模型）
-  const [report, models] = await Promise.all([
+  const [report, models, rework] = await Promise.all([
     call('usage.report', { ...query, by: route.by, ...(model !== undefined ? { model } : {}) }),
     route.by === 'model' && model === undefined ? Promise.resolve(null) : call('usage.report', { ...query, by: 'model' }),
+    call('usage.rework', query),
   ]);
   const modelRows = (models ?? report).rows;
   const go = (patch: Partial<UsageRoute>) => navigate(usageLink({ ...route, ...patch }));
@@ -73,6 +74,7 @@ export async function usageView(route: UsageRoute): Promise<HTMLElement> {
     h('h2', { id: 'usage-title' }, '用量'),
     controls(route, modelRows, go),
     summary(report),
+    reworkCard(rework),
     rowsTable(report),
     h(
       'p',
@@ -139,6 +141,58 @@ function summary(report: UsageReport): HTMLElement {
     h('p', { 'data-e2e': 'usage-cost' }, costSummary(total), total.runs > 0 ? ` token 来自其中 ${total.usageRuns} 次回报了用量的运行。` : ''),
     kickoff ? h('p', { class: 'hint', 'data-e2e': 'usage-kickoff' }, `其中开工会 ${kickoff.runs} 次：输入 ${tokens(kickoff.inputTokens)}、输出 ${tokens(kickoff.outputTokens)}，${costSummary(kickoff)}`) : null,
     reply ? h('p', { class: 'hint', 'data-e2e': 'usage-reply' }, `其中答复轮 ${reply.runs} 次：输入 ${tokens(reply.inputTokens)}、输出 ${tokens(reply.outputTokens)}，${costSummary(reply)}`) : null,
+  );
+}
+
+/** 一组任务少于这么多时只供参考（平均数看不出什么）。 */
+const FEW_TASKS = 5;
+
+/** 合计和平均：「3 次 · 平均 0.6」；没有任务写「—」。 */
+export function perTask(count: number, tasks: number): string {
+  if (tasks === 0) return '—';
+  return `${int.format(count)} 次 · 平均 ${(count / tasks).toFixed(1)}`;
+}
+
+/**
+ * 开工后的来回（AU-13 衡量）：开过开工会和没开的两组，开工后被退回几次（按谁退回分三种）、助手问协调助手几次；
+ * 开过的那组旁边写开工会花了多少，一眼看出花了多少换来少了多少。口径和页面其余部分不同（按任务创建时间），写在卡上。
+ */
+function reworkCard(r: ReworkReport): HTMLElement {
+  const row = (label: string, g: ReworkGroup) =>
+    h(
+      'tr',
+      { 'data-e2e': 'rework-row', 'data-kickoff': String(g.kickoff) },
+      h('td', { class: 'grow' }, label, g.tasks > 0 && g.tasks < FEW_TASKS ? h('span', { class: 'tag quiet', 'data-e2e': 'rework-few' }, '任务太少，仅供参考') : null),
+      h('td', { class: 'nowrap num' }, int.format(g.tasks)),
+      h('td', { class: 'nowrap num' }, perTask(g.reviewerReworks, g.tasks)),
+      h('td', { class: 'nowrap num' }, perTask(g.checkReworks, g.tasks)),
+      h('td', { class: 'nowrap num' }, perTask(g.userReworks, g.tasks)),
+      h('td', { class: 'nowrap num' }, perTask(g.asks, g.tasks)),
+    );
+  const { withKickoff: on, withoutKickoff: off } = r;
+  const unknown = on.unknownReworks + off.unknownReworks;
+  const k = on.kickoffUsage;
+  return h(
+    'section',
+    { class: 's-card usage-rework', 'data-e2e': 'usage-rework', 'aria-labelledby': 'usage-rework-title' },
+    h('h3', { id: 'usage-rework-title' }, '开工后的来回'),
+    on.tasks + off.tasks === 0
+      ? h('p', { class: 'empty' }, '这段时间没有建过两步以上的计划任务。')
+      : scrollTable(
+          h(
+            'table',
+            { class: 'tasks usage-rework-rows' },
+            h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, '任务'), h('th', { class: 'num' }, '审阅退回'), h('th', { class: 'num' }, '检查没过自动退回'), h('th', { class: 'num' }, '你退回'), h('th', { class: 'num' }, '助手问协调助手'))),
+            h('tbody', {}, row('开过开工会', on), row('没开开工会', off)),
+          ),
+        ),
+    k.runs > 0 ? h('p', { class: 'hint', 'data-e2e': 'rework-kickoff-cost' }, `开过的那组，开工会花了 ${k.runs} 次运行：输入 ${tokens(k.inputTokens)}、输出 ${tokens(k.outputTokens)}，${costSummary(k)}`) : null,
+    unknown > 0 ? h('p', { class: 'hint', 'data-e2e': 'rework-unknown' }, `另有 ${unknown} 次退回是改版前的，当时没记是谁退回的，没算进上面三种。`) : null,
+    h(
+      'p',
+      { class: 'hint', 'data-e2e': 'rework-note' },
+      '口径：只比两步以上的计划任务；按任务创建时间落在所选范围里算（页面其余部分按运行开始时间）；助手问协调助手只算开工之后的，开工会里的提问不算；只有一步的任务本来就不开开工会，不放进来。',
+    ),
   );
 }
 

@@ -854,6 +854,9 @@ dialog.confirm.role-prompt-dialog { width: min(1120px, calc(100vw - 32px)); max-
 .usage-summary p { margin: 8px 0 0; }
 .usage-figures { display: flex; flex-wrap: wrap; gap: 12px 32px; }
 .usage-figure { display: flex; flex-direction: column; gap: 2px; }
+.usage-rework { padding: 14px 18px; }
+.usage-rework h3 { margin: 0 0 8px; }
+.usage-rework p { margin: 8px 0 0; }
 .usage-figure strong { font-size: 20px; font-variant-numeric: tabular-nums; }
 table.usage-rows :is(th, td).num { text-align: right; font-variant-numeric: tabular-nums; }
 table.usage-rows td.quiet { color: var(--muted); }

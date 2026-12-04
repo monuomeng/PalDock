@@ -34,6 +34,7 @@ import {
   type TaskSummary,
   type WorkspaceRecord,
   type UsageQuery,
+  type ReworkReport,
   type UsageReport,
   type GraphNode,
 } from '@paldock/contracts';
@@ -54,7 +55,7 @@ import { hostedView } from './hosted-processes.js';
 import { teamTimeline, type DeliveryState, type TimelineSources, type TimelineUnit } from './team-timeline.js';
 import type { LiveStatus } from './members.js';
 import { memberProfile } from './member-profile.js';
-import { usageReport } from './usage-report.js';
+import { reworkReport, usageReport } from './usage-report.js';
 import { membersOf, memberViews, withMembers } from './members.js';
 import { originSession, recentSessions } from './landing-session.js';
 import { recordFormRequirement } from './requirements.js';
@@ -390,6 +391,11 @@ export class TaskService {
   /** 用量（AU-11）：按时间范围、一个维度拆分，可按模型筛选。只读，只走桌面。 */
   usageReport(query: UsageQuery): UsageReport {
     return usageReport(this.store, query, (role) => roleName(this.store, role));
+  }
+
+  /** 开工后的来回（AU-13 衡量）。 */
+  reworkReport(range: { from: string; to: string }): ReworkReport {
+    return reworkReport(this.store, range);
   }
 
   /** 成员资料（AU-05）：不给 runId 是现在的资料，给了是那次 Run 的资料。只走桌面。 */

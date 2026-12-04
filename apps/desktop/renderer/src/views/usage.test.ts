@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { costSummary, costText, rangeOf, tokens } from './usage.js';
+import { costSummary, costText, perTask, rangeOf, tokens } from './usage.js';
 
 const totals = (runs: number, costUsd: number | null, costRuns: number) => ({ runs, usageRuns: runs, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd, costRuns });
 
@@ -27,5 +27,8 @@ describe('用量页（AU-11）', () => {
 
   it('token 上万写「万」', () => {
     expect([tokens(8000), tokens(12_345), tokens(3_812_400)]).toEqual(['8,000', '1.2 万', '381 万']);
+  });
+  it('开工后的来回：合计和平均一起写，没有任务写「—」', () => {
+    expect([perTask(3, 8), perTask(0, 3), perTask(5, 0)]).toEqual(['3 次 · 平均 0.4', '0 次 · 平均 0.0', '—']);
   });
 });

@@ -594,7 +594,14 @@ const usageReport = (by, rows) => ({
   byCategory: { work: usageTotals(58, 3_640_100, 271_300, 8_700_000, 39.9021, 34, 55), kickoff: usageTotals(6, 172_300, 15_600, 420_000, 1.3852, 4, 6) },
   rows,
 });
+// 开工后的来回（AU-13 衡量）：两组都有数，没开的那组有改版前没记是谁的退回
+const reworkGroup = (kickoff, tasks, reviewer, check, user, unknown, asks, usage) => ({ kickoff, tasks, reviewerReworks: reviewer, checkReworks: check, userReworks: user, unknownReworks: unknown, asks, kickoffUsage: usage });
 const usageFixtures = {
+  'usage.rework': {
+    from: '2026-11-20T00:00:00.000Z', to: '2026-11-26T10:20:00.001Z',
+    withKickoff: reworkGroup(true, 8, 3, 2, 1, 0, 4, usageTotals(6, 172_300, 15_600, 420_000, 1.3852, 4, 6)),
+    withoutKickoff: reworkGroup(false, 12, 14, 6, 5, 3, 19, usageTotals(0, 0, 0, 0, null, 0, 0)),
+  },
   'usage.report:project': usageReport('project', [
     usageRow('w1', 'PalDock', usageTotals(51, 3_102_000, 231_000, 7_900_000, 36.512, 31, 49)),
     usageRow('w1', 'PalDock', usageTotals(6, 172_300, 15_600, 420_000, 1.3852, 4, 6), { category: 'kickoff' }),

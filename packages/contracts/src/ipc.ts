@@ -14,7 +14,7 @@ import type { ConversationDetail, MainSessionRecord, SessionOverview } from './c
 import type { RunLaunchRecord } from './run-launches.js';
 import type { MemberProfile, TaskMemberView } from './members.js';
 import type { MentionRecord } from './mentions.js';
-import { UsageDimension, type UsageReport } from './usage.js';
+import { UsageDimension, type ReworkReport, type UsageReport } from './usage.js';
 import type { FocusView } from './focus.js';
 import type { ModelOption } from './runtime.js';
 import type { AutoDecisionRecord, RecoveryItem } from './plans.js';
@@ -132,6 +132,10 @@ export const CommandArgs = {
   /** 用量（AU-11）：[from, to) 内开始的 Run，按 by 拆分；model 给了就只看这个模型（null = 执行器默认且没回报模型的）。 */
   'usage.report': z
     .object({ from: z.iso.datetime(), to: z.iso.datetime(), by: UsageDimension, model: z.string().trim().min(1).max(200).nullable().optional() })
+    .refine((v) => Date.parse(v.from) < Date.parse(v.to), { message: '开始时间要早于结束时间' }),
+  /** 开工后的来回（AU-13 衡量）：[from, to) 内创建的两个节点以上的计划任务，开过开工会和没开的各一组。 */
+  'usage.rework': z
+    .object({ from: z.iso.datetime(), to: z.iso.datetime() })
     .refine((v) => Date.parse(v.from) < Date.parse(v.to), { message: '开始时间要早于结束时间' }),
   /** 合入集成分支冲突的节点交回开发助手：把集成分支最新提交合进节点 worktree（留冲突标记），回原会话处理。 */
   'merge.redo': z.object({ subtaskId: Id, expectedVersion: Version }),
@@ -369,6 +373,7 @@ export interface CommandResults {
   'process.stop': HostedProcessView;
   'member.profile': MemberProfile;
   'usage.report': UsageReport;
+  'usage.rework': ReworkReport;
   'merge.redo': void;
   'chat.sessions': MainSessionRecord[];
   'chat.overview': SessionOverview[];

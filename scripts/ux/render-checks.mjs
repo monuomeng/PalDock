@@ -1720,6 +1720,51 @@ check(
     usage.models.join() === '全部模型,opus,gpt-5.5-codex,执行器默认（没回报具体模型）' && usage.note.includes('订阅登录时不等于') && usage.overflow <= 0 && !usage.internal,
   JSON.stringify(usage),
 );
+// 开工后的来回（AU-13 衡量）：两组、退回三种（你退回单列）、反问；开过的那组旁边写开工会花了多少；口径写明按任务创建时间
+const reworkCard = () =>
+  page.evaluate(() => ({
+    heads: [...document.querySelectorAll('.usage-rework-rows th')].map((t) => t.textContent),
+    rows: [...document.querySelectorAll('[data-e2e="rework-row"]')].map((r) => [...r.children].map((c) => c.textContent)),
+    few: [...document.querySelectorAll('[data-e2e="rework-few"]')].map((t) => t.closest('tr')?.dataset.kickoff),
+    cost: document.querySelector('[data-e2e="rework-kickoff-cost"]')?.textContent ?? null,
+    unknown: document.querySelector('[data-e2e="rework-unknown"]')?.textContent ?? null,
+    note: document.querySelector('[data-e2e="rework-note"]')?.textContent ?? '',
+    overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  }));
+const reworkBoth = await reworkCard();
+check(
+  '开工后的来回：两组都有数时各一行，审阅退回 / 检查没过自动退回 / 你退回三种分开、写合计和平均；开过的那组下面写开工会花了多少；改版前没记是谁的另写一句；口径写按任务创建时间',
+  reworkBoth.heads.join() === ',任务,审阅退回,检查没过自动退回,你退回,助手问协调助手' &&
+    reworkBoth.rows[0].join('|') === '开过开工会|8|3 次 · 平均 0.4|2 次 · 平均 0.3|1 次 · 平均 0.1|4 次 · 平均 0.5' &&
+    reworkBoth.rows[1].join('|') === '没开开工会|12|14 次 · 平均 1.2|6 次 · 平均 0.5|5 次 · 平均 0.4|19 次 · 平均 1.6' &&
+    reworkBoth.few.length === 0 && reworkBoth.cost?.startsWith('开过的那组，开工会花了 6 次运行：输入 17.2 万、输出 1.6 万，已知费用合计 $1.39，覆盖 4/6 次运行') &&
+    reworkBoth.unknown === '另有 3 次退回是改版前的，当时没记是谁退回的，没算进上面三种。' && reworkBoth.note.includes('按任务创建时间') && reworkBoth.note.includes('开工会里的提问不算') && reworkBoth.overflow <= 0,
+  JSON.stringify(reworkBoth),
+);
+const savedRework = await page.evaluate(() => structuredClone(window.paldock.__f['usage.rework']));
+await page.evaluate(() => {
+  const r = window.paldock.__f['usage.rework'];
+  r.withKickoff = { ...r.withKickoff, tasks: 0, reviewerReworks: 0, checkReworks: 0, userReworks: 0, asks: 0, kickoffUsage: { ...r.withKickoff.kickoffUsage, runs: 0 } };
+  r.withoutKickoff = { ...r.withoutKickoff, tasks: 3, reviewerReworks: 2, checkReworks: 0, userReworks: 4, unknownReworks: 0, asks: 1 };
+});
+await goShown('#/usage?by=project');
+await goShown('#/usage?by=task');
+const reworkOne = await reworkCard();
+check(
+  '开工后的来回：只有一组有任务时另一组写「—」、不写开工会花费；任务少于 5 个标「任务太少，仅供参考」；你退回的单列不并进审阅',
+  reworkOne.rows[0].join('|') === '开过开工会|0|—|—|—|—' && reworkOne.rows[1].join('|') === '没开开工会任务太少，仅供参考|3|2 次 · 平均 0.7|0 次 · 平均 0.0|4 次 · 平均 1.3|1 次 · 平均 0.3' &&
+    reworkOne.few.join() === 'false' && reworkOne.cost === null && reworkOne.unknown === null,
+  JSON.stringify(reworkOne),
+);
+await page.evaluate(() => {
+  const r = window.paldock.__f['usage.rework'];
+  r.withoutKickoff = { ...r.withoutKickoff, tasks: 0, reviewerReworks: 0, userReworks: 0, asks: 0 };
+});
+await goShown('#/usage?by=project');
+await goShown('#/usage?by=task');
+const reworkNone = await page.evaluate(() => ({ empty: document.querySelector('[data-e2e="usage-rework"] .empty')?.textContent ?? null, rows: document.querySelectorAll('[data-e2e="rework-row"]').length }));
+check('开工后的来回：两组都没有任务时只写一句，不出空表', reworkNone.empty === '这段时间没有建过两步以上的计划任务。' && reworkNone.rows === 0, JSON.stringify(reworkNone));
+await page.evaluate((v) => (window.paldock.__f['usage.rework'] = v), savedRework);
 await page.selectOption('[data-e2e="usage-model"]', '-');
 await page.waitForFunction(() => location.hash.includes('model=-'));
 await page.click('[data-e2e="usage-range"][data-range="custom"]');

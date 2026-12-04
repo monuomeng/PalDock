@@ -82,6 +82,38 @@ export interface UsageAggregate extends UsageTotals {
   sameRole: number | null;
 }
 
+/**
+ * 开工后的来回（AU-13 衡量）：开过开工会和没开的两组计划任务，各自开工后被退回几次、助手问协调助手几次。
+ * 只算两个节点以上的计划任务，按任务创建时间落在 [from, to) 里算；退回按谁退回分开，改版前没记是谁的单列。
+ */
+export interface ReworkGroup {
+  /** 这一组是不是开过开工会（开工会走到「已开工」）。 */
+  kickoff: boolean;
+  tasks: number;
+  /** 审阅助手退回。 */
+  reviewerReworks: number;
+  /** 检查没过、PalDock 自动退回。 */
+  checkReworks: number;
+  /** 你自己退回。 */
+  userReworks: number;
+  /** 改版前的退回，当时没记是谁。 */
+  unknownReworks: number;
+  /** 助手问协调助手（开工会里的提问不算）。 */
+  asks: number;
+  /** 这组任务的开工会那几轮花了多少（没开的那组都是 0）。 */
+  kickoffUsage: UsageTotals;
+}
+
+export interface ReworkReport {
+  from: string;
+  to: string;
+  /** 开过开工会的、没开的，各一组（没有任务时 tasks 为 0）。 */
+  withKickoff: ReworkGroup;
+  withoutKickoff: ReworkGroup;
+}
+
 export interface UsageStorePort {
   aggregate(query: UsageQuery): UsageAggregate[];
+  /** 开工后的来回：按有没有开过开工会分组，最多两行。 */
+  rework(range: { from: string; to: string }): ReworkGroup[];
 }

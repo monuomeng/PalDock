@@ -1,4 +1,4 @@
-import type { UsageAggregate, UsageDimension, UsageQuery, UsageStorePort } from '@paldock/contracts';
+import type { ReworkGroup, UsageAggregate, UsageDimension, UsageQuery, UsageStorePort } from '@paldock/contracts';
 import type { Database } from './database.js';
 
 const COLUMNS = ['kind', 'taskId', 'sessionId', 'workspaceId', 'taskTitle', 'lane', 'deleted', 'role', 'seq', 'customName', 'sameRole'] as const;
@@ -75,6 +75,62 @@ const sql = (by: UsageDimension, byModel: boolean) => `
    GROUP BY 1, 2, 3
    ORDER BY runs DESC, key, category DESC`;
 
+/**
+ * 开工后的来回（AU-13 衡量）。任务按创建时间走 tasks_by_created；两个节点以上 = 挂在计划上的子任务至少两个（subtasks_by_task）；
+ * 开过开工会 = 有一次走到「已开工」（kickoffs_by_task）。退回从子任务连到 Run 再连验收结论（runs_by_subtask、run_reviews_by_run），
+ * 反问连 agent_requests_by_subtask，开工会用量是这些任务里 kickoff = 1 的 Run。每个任务先各算一行，再按两组加起来。
+ * 选出的任务先落成临时表（MATERIALIZED），后面用 CROSS JOIN 定死从它出发的连接顺序：库小或没统计时规划器会改成扫整张验收结论表。
+ */
+export const REWORK_SQL = `
+  WITH picked AS MATERIALIZED (
+    SELECT t.id, EXISTS (SELECT 1 FROM kickoffs k WHERE k.task_id = t.id AND k.status = 'started') AS kicked
+      FROM tasks t
+     WHERE t.created_at >= ?1 AND t.created_at < ?2 AND t.kind = 'work'
+       AND (SELECT count(*) FROM subtasks s WHERE s.task_id = t.id AND s.plan_id IS NOT NULL) >= 2
+  ),
+  reworks AS (
+    SELECT s.task_id,
+           sum(rv.decided_by = 'reviewer') AS reviewer, sum(rv.decided_by = 'host') AS checks,
+           sum(rv.decided_by = 'user') AS mine, sum(rv.decided_by IS NULL) AS unknown
+      FROM picked p CROSS JOIN subtasks s CROSS JOIN runs r CROSS JOIN run_reviews rv
+     WHERE s.task_id = p.id AND r.subtask_id = s.id AND rv.run_id = r.id AND rv.decision = 'rework'
+     GROUP BY s.task_id
+  ),
+  asks AS (
+    SELECT s.task_id, count(*) AS n FROM picked p CROSS JOIN subtasks s CROSS JOIN agent_requests q WHERE s.task_id = p.id AND q.subtask_id = s.id GROUP BY s.task_id
+  ),
+  kick AS (
+    SELECT s.task_id, ${METRICS}
+      FROM picked p CROSS JOIN subtasks s CROSS JOIN runs r
+     WHERE s.task_id = p.id AND r.subtask_id = s.id AND r.kickoff = 1
+     GROUP BY s.task_id
+  )
+  SELECT p.kicked AS kickoff, count(*) AS tasks,
+         coalesce(sum(w.reviewer), 0) AS reviewerReworks, coalesce(sum(w.checks), 0) AS checkReworks,
+         coalesce(sum(w.mine), 0) AS userReworks, coalesce(sum(w.unknown), 0) AS unknownReworks,
+         coalesce(sum(a.n), 0) AS asks,
+         coalesce(sum(k.runs), 0) AS kRuns, coalesce(sum(k.usageRuns), 0) AS kUsageRuns,
+         coalesce(sum(k.inputTokens), 0) AS kInput, coalesce(sum(k.outputTokens), 0) AS kOutput,
+         coalesce(sum(k.cacheReadTokens), 0) AS kCacheRead, coalesce(sum(k.cacheWriteTokens), 0) AS kCacheWrite,
+         sum(k.costUsd) AS kCost, coalesce(sum(k.costRuns), 0) AS kCostRuns
+    FROM picked p
+    LEFT JOIN reworks w ON w.task_id = p.id
+    LEFT JOIN asks a ON a.task_id = p.id
+    LEFT JOIN kick k ON k.task_id = p.id
+   GROUP BY p.kicked`;
+
+interface ReworkRow extends Omit<ReworkGroup, 'kickoff' | 'kickoffUsage'> {
+  kickoff: number;
+  kRuns: number;
+  kUsageRuns: number;
+  kInput: number;
+  kOutput: number;
+  kCacheRead: number;
+  kCacheWrite: number;
+  kCost: number | null;
+  kCostRuns: number;
+}
+
 /** 用量（AU-11）。 */
 export class UsageRepository implements UsageStorePort {
   constructor(private readonly db: Database) {}
@@ -83,5 +139,13 @@ export class UsageRepository implements UsageStorePort {
     const byModel = query.model !== undefined;
     const args = byModel ? [query.from, query.to, query.model ?? null] : [query.from, query.to];
     return this.db.all<UsageAggregate>(sql(query.by, byModel), ...args);
+  }
+
+  rework(range: { from: string; to: string }): ReworkGroup[] {
+    return this.db.all<ReworkRow>(REWORK_SQL, range.from, range.to).map(({ kickoff, kRuns, kUsageRuns, kInput, kOutput, kCacheRead, kCacheWrite, kCost, kCostRuns, ...counts }) => ({
+      ...counts,
+      kickoff: kickoff === 1,
+      kickoffUsage: { runs: kRuns, usageRuns: kUsageRuns, inputTokens: kInput, outputTokens: kOutput, cacheReadTokens: kCacheRead, cacheWriteTokens: kCacheWrite, costUsd: kCostRuns > 0 ? kCost : null, costRuns: kCostRuns },
+    }));
   }
 }

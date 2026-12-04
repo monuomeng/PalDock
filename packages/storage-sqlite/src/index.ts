@@ -9,6 +9,7 @@ import { MentionRepository } from './mention-repository.js';
 import { LaunchRepository } from './launch-repository.js';
 import { MemberRepository } from './member-repository.js';
 import { UsageRepository } from './usage-repository.js';
+export { REWORK_SQL } from './usage-repository.js';
 import { ReceiptRepository } from './receipt-repository.js';
 import { GrantRepository } from './grant-repository.js';
 import { join } from 'node:path';

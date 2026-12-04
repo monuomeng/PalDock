@@ -1,4 +1,4 @@
-import { USAGE_CATEGORIES, type StorePort, type UsageAggregate, type UsageDimension, type UsageQuery, type UsageReport, type UsageRow, type UsageTotals } from '@paldock/contracts';
+import { USAGE_CATEGORIES, type ReworkGroup, type ReworkReport, type StorePort, type UsageAggregate, type UsageDimension, type UsageQuery, type UsageReport, type UsageRow, type UsageTotals } from '@paldock/contracts';
 import { runtimeLabel } from '@paldock/domain';
 import { memberName } from './members.js';
 import type { NameOf } from './team-timeline.js';
@@ -20,6 +20,15 @@ export function usageReport(store: StorePort, input: UsageQuery, nameOf: NameOf)
     if (of.length > 0) byCategory[category] = totalsOf(of);
   }
   return { ...query, total: totalsOf(groups), byCategory, rows };
+}
+
+/** 开工后的来回（AU-13 衡量）：两组都给，这段时间没有的那组任务数为 0。 */
+export function reworkReport(store: StorePort, input: { from: string; to: string }): ReworkReport {
+  const range = { from: new Date(input.from).toISOString(), to: new Date(input.to).toISOString() };
+  const groups = store.usage.rework(range);
+  const group = (kickoff: boolean): ReworkGroup =>
+    groups.find((g) => g.kickoff === kickoff) ?? { kickoff, tasks: 0, reviewerReworks: 0, checkReworks: 0, userReworks: 0, unknownReworks: 0, asks: 0, kickoffUsage: totalsOf([]) };
+  return { ...range, withKickoff: group(true), withoutKickoff: group(false) };
 }
 
 function totalsOf(groups: readonly UsageAggregate[]): UsageTotals {
