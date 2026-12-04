@@ -3,9 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MAX_FRAME_BYTES, SCHEMA_VERSION, ServerFrame } from '@paldock/contracts';
 import { openStore } from '@paldock/storage-sqlite';
+import { CoordinatorService, TaskService } from '@paldock/application';
+import { createHandlers } from '../../apps/local-service/src/commands.js';
 import { afterEach, describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { checkFrames } from '../../scripts/ux/frame-check.mjs';
+import { checkFrames, measureResults } from '../../scripts/ux/frame-check.mjs';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -36,6 +38,29 @@ describe('事件帧只读核对脚本', () => {
     // 开工会那一轮的 run.created（attempt -1）现在合法
     expect(result.types['run.created'].count).toBe(2);
     expect(JSON.stringify(result)).not.toMatch(/秘密项目名|不该出现的标题|xxxx/);
+    expect(readdirSync(data).sort()).toEqual(before);
+  });
+
+  it('结果帧测量：每个对话的 chat.get、每个任务的 task.get 的字节数，只报最大值、超过 512 KB 的编号；原目录不动', async () => {
+    const data = mkdtempSync(join(tmpdir(), 'paldock-result-measure-'));
+    dirs.push(data);
+    const store = await openStore(data);
+    const ws = store.tasks.ensureWorkspace('秘密项目名', join(data, 'repo'));
+    const small = store.coordinator.createMainSession(ws.id, '小对话').record;
+    const big = store.coordinator.createMainSession(ws.id, '大对话').record;
+    // 大对话：40 条各 20 KB 的消息（每条在一帧里封 32 KB，合计 800 KB 左右）
+    for (let i = 0; i < 40; i++) store.messages.append(big.sessionId, 'assistant', `不该出现的正文${i}\n${'长'.repeat(7000)}`, null, null, null, null, null);
+    store.messages.append(small.sessionId, 'user', '你好', null, null, null, null, null);
+    store.close();
+    const before = readdirSync(data).sort();
+
+    const result = await measureResults(data, { openStore, CoordinatorService, TaskService, createHandlers });
+    const chat = result['chat.get'];
+    expect(chat).toMatchObject({ count: 2, maxId: big.sessionId, failed: [] });
+    expect(chat.over512KB).toEqual([{ id: big.sessionId, bytes: chat.maxBytes }]);
+    expect(chat.maxBytes).toBeLessThan(MAX_FRAME_BYTES);
+    expect(result['task.get']).toMatchObject({ count: 2, failed: [] });
+    expect(JSON.stringify(result)).not.toMatch(/秘密项目名|不该出现的正文|小对话/);
     expect(readdirSync(data).sort()).toEqual(before);
   });
 });

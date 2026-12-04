@@ -8,8 +8,10 @@
  * 每一行事件按服务端实际发的样子组帧（{ kind: 'event', event } 加换行），过一遍桌面收帧用的 ServerFrame 和一帧的上限 MAX_FRAME_BYTES。
  * 只输出：各事件类型的条数和最大字节数；过不了的那几行的类型、序号、字节数、zod 报错的字段路径和错误码。不输出任何字段的值。
  * 命令结果帧桌面不校验内容（value 是 unknown），只可能超长：另外给出消息正文单条最大、单个对话合计最大的字节数（只有数字）。
+ * 结果帧测量（measureResults）：在拷贝上（会升级拷贝的库，原目录不动）用服务同一份命令处理，算每个对话的 chat.get、每个任务的
+ * task.get 的结果帧字节数；只报最大值、超过 512 KB 的个数和对应的编号，取不出来的报编号和错误码。
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -58,6 +60,55 @@ export function checkFrames(dataRoot, { ServerFrame, MAX_FRAME_BYTES }) {
   }
 }
 
+/** 结果帧超过这么多字节的列出编号（离一帧的上限还有一半时就该看看）。 */
+const RESULT_WARN_BYTES = 512 * 1024;
+/** 协调助手的对话（对话任务的主会话，删了的不算）。 */
+const CONVERSATIONS = `SELECT ss.id FROM sessions ss JOIN subtasks s ON s.id = ss.subtask_id JOIN tasks t ON t.id = s.task_id
+  WHERE ss.kind = 'main' AND ss.deleted_at IS NULL AND t.kind = 'conversation' ORDER BY ss.id`;
+
+/**
+ * 结果帧测量：拷贝打开成服务用的库，用同一份命令处理（createHandlers）取 chat.get / task.get，按服务实际发的样子组帧算字节数。
+ * deps：openStore、CoordinatorService、TaskService、createHandlers（命令行取构建产物，用例取源码）。只返回数字和编号。
+ */
+export async function measureResults(dataRoot, { openStore, CoordinatorService, TaskService, createHandlers }) {
+  const work = mkdtempSync(join(tmpdir(), 'pd-result-measure-'));
+  let store;
+  try {
+    openCopy(dataRoot, work).db.close();
+    mkdirSync(join(work, 'backups'), { recursive: true });
+    store = await openStore(work);
+    // 只读这两条命令用不到的服务：任何调用都返回空
+    const none = new Proxy({}, { get: (_, key) => (key === 'then' || key === 'progress' ? undefined : () => undefined) });
+    const quiet = { publish: () => {}, log: () => {} };
+    const coordinator = new CoordinatorService({ store, supervisor: none, ...quiet, now: () => Date.now() });
+    const tasks = new TaskService({ store, supervisor: none, dataRoot: work, publish: quiet.publish });
+    const handlers = createHandlers(store, tasks, none, none, coordinator, none, none, none, none, none, none, none, none, none, none, none, {});
+    const measure = (command, ids, args) => {
+      const stat = { count: 0, maxBytes: 0, maxId: null, over512KB: [], failed: [] };
+      for (const id of ids) {
+        try {
+          const value = handlers[command](args(id));
+          const bytes = Buffer.byteLength(`${JSON.stringify({ kind: 'result', id: 1, ok: true, value: value ?? null })}\n`);
+          stat.count++;
+          if (bytes > stat.maxBytes) Object.assign(stat, { maxBytes: bytes, maxId: id });
+          if (bytes > RESULT_WARN_BYTES) stat.over512KB.push({ id, bytes });
+        } catch (error) {
+          stat.failed.push({ id, code: error?.code ?? 'error' });
+        }
+      }
+      return stat;
+    };
+    const ids = (sql) => store.db.all(sql).map((r) => r.id);
+    return {
+      'chat.get': measure('chat.get', ids(CONVERSATIONS), (id) => ({ sessionId: id, limit: 100 })),
+      'task.get': measure('task.get', ids('SELECT id FROM tasks ORDER BY id'), (id) => ({ taskId: id })),
+    };
+  } finally {
+    store?.close();
+    rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const argv = process.argv.slice(2);
   const opt = (name) => (argv.includes(`--${name}`) ? argv[argv.indexOf(`--${name}`) + 1] : undefined);
@@ -67,9 +118,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exit(2);
   }
   const root = resolve(fileURLToPath(import.meta.url), '../../..');
-  const contracts = await import(pathToFileURL(join(root, 'packages/contracts/dist/index.js')).href);
+  const dist = (path) => import(pathToFileURL(join(root, path)).href);
+  const contracts = await dist('packages/contracts/dist/index.js');
   try {
-    const result = checkFrames(resolve(data), contracts);
+    const { openStore } = await dist('packages/storage-sqlite/dist/index.js');
+    const { CoordinatorService, TaskService } = await dist('packages/application/dist/index.js');
+    const { createHandlers } = await dist('apps/local-service/dist/commands.js');
+    const result = { ...checkFrames(resolve(data), contracts), results: await measureResults(resolve(data), { openStore, CoordinatorService, TaskService, createHandlers }) };
     const text = JSON.stringify(result, null, 2);
     if (opt('out')) writeFileSync(opt('out'), text);
     console.log(text);
