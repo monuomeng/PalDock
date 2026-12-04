@@ -156,6 +156,8 @@ export interface PlanNodeView {
   merge: MergeOpRecord | null;
   /** 这个节点实际会用的执行器（节点上指定的，否则按角色设置）。 */
   executor: string;
+  /** 这个节点会用的模型：null 是执行器的默认模型（节点指定了别的执行器时也是）；旧版本没有。 */
+  model?: string | null;
   /** 负责这一步的助手在界面上的名字（agent_profiles.display_name），不显示角色代号。 */
   roleName: string;
   /** 这个执行器在这台电脑上挡不住或只能按命令文本拦的限制（P4-14：派单前告诉你）。 */

@@ -148,3 +148,14 @@ export function executorOfRole(store: StorePort, workspaceId: string, role: stri
   const parsed = AgentRole.safeParse(role);
   return (parsed.success && store.agents.resolveExecutor(workspaceId, parsed.data)) || role;
 }
+
+/**
+ * 角色在项目里实际会用的执行器和模型（界面写「谁在用什么」，2026-12-04）。override 是计划节点或单人模式指定的执行器；
+ * 模型属于执行器（P4-11，同 RunSupervisor.executorOf）：实际用的执行器就是角色设置的那个时才带设置的模型，否则 null（执行器默认）。
+ */
+export function agentOfRole(store: StorePort, workspaceId: string, role: string, override?: string | null): { executor: string; model: string | null } {
+  const parsed = AgentRole.safeParse(role);
+  const resolved = parsed.success ? store.agents.resolveAgent(workspaceId, parsed.data) : undefined;
+  const executor = override ?? resolved?.executor ?? role;
+  return { executor, model: resolved?.executor === executor ? resolved.model : null };
+}

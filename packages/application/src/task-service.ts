@@ -41,7 +41,7 @@ import { commitStaged } from './git.js';
 import * as setup from './project-setup.js';
 import { continuationPrompt, firstRunPrompt, nextStepPrompt, resumePrompt, titleOf } from './prompts.js';
 import type { RunSupervisor } from './run-supervisor.js';
-import { executorOfRole } from './agent-service.js';
+import { agentOfRole, executorOfRole } from './agent-service.js';
 import type { IntegrationService } from './integration.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { requireSubtask, settleTask } from './transitions.js';
@@ -430,18 +430,18 @@ export class TaskService {
     const grant = this.store.grants.project(task.workspaceId);
     const workspaceMode = modeOf(this.store, task);
     const nodes: PlanNodeView[] = this.store.plans.nodes(plan.id).map((node) => {
-        const executor = node.executor ?? executorOfRole(this.store, task.workspaceId, node.role);
+        const { executor, model } = agentOfRole(this.store, task.workspaceId, node.role, node.executor);
         const subtask = subtasks.get(node.key) ?? null;
         const name = sources.nameOf(node.role);
         const gaps = pending ? enforcementGaps(executor, process.platform, deriveScope(grant, { role: node.role, workspaceMode: workspaceMode, cwd: '', projectRoot: '', verify: null })) : [];
-        if (!subtask) return { node, subtask, actions: null, gate: null, merge: null, executor, roleName: name, gaps, runs: [] };
+        if (!subtask) return { node, subtask, actions: null, gate: null, merge: null, executor, model, roleName: name, gaps, runs: [] };
         // 各次 Run 不带输出正文（详情页每次事件都会重读）；闸门取最近一次工作 Run 的证据和结论
         const runs = this.withBinding(this.store.runs.runDetails(subtask.id, { messages: false }));
         const latest = runs.findLast((r) => r.run.purpose === 'work');
         const gate = latest ? { result: latest.result, reviews: latest.reviews } : null;
         const merge = this.store.merges.latestOf(subtask.id) ?? null;
         const stopping = this.deps.supervisor.isStopping(subtask.id);
-        return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, roleName: name, gaps, runs, ...(stopping ? { stopping } : {}) };
+        return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, model, roleName: name, gaps, runs, ...(stopping ? { stopping } : {}) };
       });
     // 团队动态（P4-16）：确认后才有记录
     const group = nodes.some((n) => n.subtask) ? this.group(task.id, nodes, sources) : {};

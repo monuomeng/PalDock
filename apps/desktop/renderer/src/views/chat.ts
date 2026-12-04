@@ -1,7 +1,7 @@
 import type { CleanupRecord, ConversationDetail, GitOpRecord, MessageRecord, PlanDetail, QuestionRecord, TaskSummary } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, richBlocks } from '../dom.js';
-import { fromChannel, noticeRef, PLAN_LABEL, streamTime, time } from '../format.js';
+import { agentText, fromChannel, noticeRef, PLAN_LABEL, streamTime, time } from '../format.js';
 import { chatLink, navigate, taskLink } from '../router.js';
 import { liveText } from '../live-output.js';
 import { atBottom } from '../scroll-anchor.js';
@@ -196,7 +196,14 @@ export async function chatView(route: { workspaceId: string | undefined; session
         'header',
         { class: 'chat-head' },
         h('h2', { id: 'chat-title' }, session.title),
-        h('div', { class: 'tags' }, workspace ? h('span', { class: 'tag' }, workspace.name) : null, meta ? h('span', { class: 'hint' }, meta) : null),
+        h(
+          'div',
+          { class: 'tags' },
+          workspace ? h('span', { class: 'tag' }, workspace.name) : null,
+          // 谁在回你（2026-12-04：他以为在用 Claude，实际全是 Codex）
+          detail.coordinator ? h('span', { class: 'tag agent-tag', 'data-e2e': 'chat-agent' }, `${detail.coordinator.solo ? '单人助手' : '协调助手'}：${agentText(detail.coordinator.executor, detail.coordinator.model)}`) : null,
+          meta ? h('span', { class: 'hint' }, meta) : null,
+        ),
       ),
       pausedBanner(workspace, act),
       workspace?.kind === 'personal' ? personalBanner(workspaces.some((w) => w.kind === 'project'), error) : null,

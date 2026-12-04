@@ -22,7 +22,7 @@ import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
 import { allowForTask } from './grant-exceptions.js';
-import { executorOfRole } from './agent-service.js';
+import { agentOfRole, executorOfRole } from './agent-service.js';
 import { dirtyFiles } from './git.js';
 import { nodeTitle } from './task-graph-scheduler.js';
 import { errorText, MicroBatch } from './util.js';
@@ -262,7 +262,15 @@ export class CoordinatorService {
       receipt: running && supervisor.progress ? receiptInput(this.store, { progress: (id) => supervisor.progress!(id) }, running) : null,
       summary: coordinator.latestSummary(sessionId) ?? null,
       questions: this.store.questions.ofSession(sessionId, 20),
+      coordinator: this.coordinatorAgent(session.workspaceId),
     };
+  }
+
+  /** 协调助手在这个项目里用的执行器和模型（单人模式用单人设置的执行器），和 wake 时选的一致。 */
+  private coordinatorAgent(workspaceId: string): { executor: string; model: string | null; solo: boolean } {
+    const settings = this.store.projectSettings.get(workspaceId);
+    const solo = settings.mode === 'solo';
+    return { ...agentOfRole(this.store, workspaceId, 'coordinator', solo ? settings.soloExecutor : null), solo };
   }
 
   /** 你在对话里说的话：存为消息，同一事务记一次唤醒；同一幂等键重复提交只算一次。 */

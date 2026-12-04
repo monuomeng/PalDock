@@ -94,6 +94,8 @@ export const fromChannel = (channel: keyof typeof CHANNEL_NAME) => `来自${/^[A
 /** 执行器在界面上的名字（不显示内部代号）。 */
 export const EXECUTOR_LABEL: Record<Executor, string> = { codex: 'Codex', claude: 'Claude Code' };
 export const executorText = (runtime: string, model?: string | null) => `${EXECUTOR_LABEL[runtime as Executor] ?? runtime}${model ? ` · ${model}` : ''}`;
+/** 写「谁在用什么」（2026-12-04）：执行器加模型，跟随执行器默认的写「默认模型」。 */
+export const agentText = (runtime: string, model: string | null | undefined) => executorText(runtime, model || '默认模型');
 
 export const RISK_LABEL: Record<RiskLevel, string> = { low: '低风险', medium: '中风险', high: '高风险' };
 

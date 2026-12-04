@@ -507,6 +507,11 @@ const cv = await page.evaluate(() => {
   };
 });
 check('对话左栏按项目分组（两个项目和个人空间，顺序同项目页），默认全部展开，别的项目的对话也列着；没有下拉；来自 Telegram、等你的点', cv.rows.includes('文章排版') && cv.groups.join() === 'PalDock:true,博客:true,个人空间:true' && !cv.select && cv.telegram.join() === 'Telegram,飞书' && cv.waitDot, JSON.stringify(cv));
+const agents = await page.evaluate(() => ({
+  head: document.querySelector('[data-e2e="chat-agent"]')?.textContent,
+  plan: [...document.querySelectorAll('.messages .plan-nodes .mid .hint')].map((x) => x.textContent).filter((t) => t.startsWith('派工用')),
+}));
+check('看得见谁在用什么：对话顶上写协调助手的执行器和模型，计划卡每一步写执行器和模型，跟随默认写「默认模型」', agents.head === '协调助手：Claude Code · 默认模型' && agents.plan.includes('派工用 Claude Code · demo-large') && agents.plan.includes('派工用 Codex · 默认模型') && agents.plan.every((t) => !/developer|tester|reviewer|coordinator/.test(t)), JSON.stringify(agents));
 check('对话右栏：这个对话提出的任务，点了进任务群；顶上写几个任务、开始时间、从哪发起', cv.tasks.join() === '#/task/task-au00,#/task/task1,#/task/task3' && /3 个任务 · 开始于 .* · 在桌面发起/.test(cv.head), JSON.stringify(cv));
 check('对话发言流：气泡、确认过的计划收成一行带「在任务群里看」、等你确认的计划整张卡、审批卡在流里；不横向滚动', cv.bubbles > 3 && cv.collapsedPlans >= 4 && cv.pendingPlan && cv.approvalCard && cv.overflow <= 0, JSON.stringify(cv));
 

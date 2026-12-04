@@ -135,6 +135,8 @@ export interface ConversationDetail {
   tasks?: TaskSummary[];
   /** 正在处理的那次唤醒的回执输入（AU-15）：页面用 domain 的 receiptStatus 按秒算出「处理中」那一行写的一句；没有在处理的为 null，旧版本没有。 */
   receipt?: ReceiptProgress | null;
+  /** 这个对话的协调助手现在用的执行器和模型（model 为 null 是执行器默认）；solo 是单人模式。旧版本没有。 */
+  coordinator?: { executor: string; model: string | null; solo: boolean };
 }
 
 /**

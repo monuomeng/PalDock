@@ -1,7 +1,7 @@
 import type { PlanDetail, PlanNodeView, PlanPreflightRecord, PlanRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, scrollTable } from '../dom.js';
-import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, PREFLIGHT_PROBLEM, RUN_LABEL, SHARED_OVERRIDE, VIA_LABEL, bindingText, isUnmetClosed, nodeLabel, statusClass, outsideWritesText, duration, executorText, runNoText, time } from '../format.js';
+import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, PREFLIGHT_PROBLEM, RUN_LABEL, SHARED_OVERRIDE, VIA_LABEL, bindingText, isUnmetClosed, nodeLabel, statusClass, outsideWritesText, duration, agentText, executorText, runNoText, time } from '../format.js';
 import { approvalOutcomeText } from '../shared-approval-content.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
@@ -322,7 +322,7 @@ function nodeRow(view: PlanNodeView, depsOf: (node: PlanNodeView['node']) => str
       node.paths.length ? h('div', { class: 'hint' }, `路径：${node.paths.join('，')}`) : null,
       node.checkCommand ? h('div', { class: 'hint' }, `检查：${[node.checkCommand.executable, ...node.checkCommand.args].join(' ')}`) : null,
     ),
-    h('td', { class: 'mid' }, view.roleName, h('div', { class: 'hint' }, `派工用 ${executorText(view.executor)}${node.executor ? '（这一步单独指定）' : ''}`), view.gaps?.length ? h('div', { class: 'hint gaps' }, `注意：${view.gaps.join('；')}`) : null, ...(editable ? editControls(view, editable, act) : [])),
+    h('td', { class: 'mid' }, view.roleName, h('div', { class: 'hint' }, `派工用 ${agentText(view.executor, view.model)}${node.executor ? '（这一步单独指定）' : ''}`), view.gaps?.length ? h('div', { class: 'hint gaps' }, `注意：${view.gaps.join('；')}`) : null, ...(editable ? editControls(view, editable, act) : [])),
     h('td', { class: 'mid' }, depsOf(node)),
     h(
       'td',

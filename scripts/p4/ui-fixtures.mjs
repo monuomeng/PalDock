@@ -29,7 +29,7 @@ const msg = (id, role, body, min, channel = null) => ({ id, sessionId: 's1', run
 const node = (position, title, role, status) => ({
   node: { planId: 'p1', position, key: `n${position}`, role, title, goal: title, paths: [], dependsOn: position > 1 ? ['n1'] : [], checkCommand: null, executor: null },
   subtask: { id: `sub${position}`, taskId: 'task1', role, goal: title, status, statusReason: null, reworkCount: 0, worktreePath: null, branch: null, baseCommit: null, version: 1, createdAt: at(14), updatedAt: at(5) },
-  actions: null, gate: null, merge: null, executor: role === 'developer' ? 'claude' : 'codex', roleName: ROLE_NAME[role] ?? role, runs: [],
+  actions: null, gate: null, merge: null, executor: role === 'developer' ? 'claude' : 'codex', model: role === 'developer' ? 'demo-large' : null, roleName: ROLE_NAME[role] ?? role, runs: [],
 });
 const plan = {
   plan: { id: 'p1', taskId: 'task1', revision: 1, status: 'confirmed', proposedByRunId: null, decisionNote: null, version: 2, createdAt: at(14), decidedAt: at(13), escalatedAt: null, decidedVia: 'desktop', autoConfirmAt: null },
@@ -62,7 +62,7 @@ const preflight = (planId, extra = {}) => ({ planId, status: 'issues', issues: p
 const newPlan = (() => {
   const p = { ...sidePlan('task-new', '补贪吃蛇的说明截图', 'proposed', 'draft', [null, null], 2), preflight: preflight('p-task-new'), canShare: true, sharedOverride: false, adds: [{ role: 'tester', name: '测试助手', removedByYou: false }] };
   const [first, second] = p.nodes;
-  const tester = { ...second, node: { ...second.node, role: 'tester', title: '对照说明截图验收' }, executor: 'codex', roleName: ROLE_NAME.tester };
+  const tester = { ...second, node: { ...second.node, role: 'tester', title: '对照说明截图验收' }, executor: 'codex', model: null, roleName: ROLE_NAME.tester };
   return { ...p, nodes: [first, tester] };
 })();
 const sidePlans = [
@@ -176,6 +176,8 @@ const taskList = [
 detail.tasks = [taskList[3], taskList[0], taskList[2]];
 for (const row of overview) row.channel = { s2: 'telegram', s3: 'feishu' }[row.session.sessionId] ?? null;
 detail.origin = { at: detail.messages[0].createdAt, channel: null };
+// 谁在回你（2026-12-04）：协调助手用的执行器和模型
+detail.coordinator = { executor: 'claude', model: null, solo: false };
 overview[3].waiting = true;
 // AU-00：节点「未达成，等你决定」「卡住，等你处理」「未达成，已由你关闭」；任务改用了共享当前分支；验收依据 v1（含截断）
 const outcomeNode = (position, title, status, gateStage, outcome, statusReason) => {
