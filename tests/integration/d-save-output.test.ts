@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { allowForTask, McpGateway, OutputService, outputDirOf, setCoordinatorEval } from '@paldock/application';
+import { allowForTask, isSensitiveFor, McpGateway, OutputService, outputDirOf, setCoordinatorEval } from '@paldock/application';
 import type { MainSessionRecord, PersistentEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -89,6 +89,14 @@ describe('save_output 宿主代存', () => {
     symlinkSync(dataRoot, join(repo, '数据'), 'junction');
     expect(() => save({ name: 'a.md', content: 'x', dir: '数据/还没有的目录' })).toThrow(/不能存到这个位置/);
     expect(existsSync(join(dataRoot, '还没有的目录'))).toBe(false);
+  });
+
+  it('数据目录本身是经链接给的（macOS 的 /var 指向 /private/var、Windows 临时目录的 8.3 短名）：照样认得出是数据目录', () => {
+    const viaLink = join(root, '数据目录的另一个写法');
+    symlinkSync(dataRoot, viaLink, 'junction');
+    symlinkSync(dataRoot, join(repo, '数据'), 'junction');
+    expect(isSensitiveFor(viaLink, join(repo, '数据', '还没有的目录'))).toBe(true);
+    expect(isSensitiveFor(viaLink, join(repo, '正常目录'))).toBe(false);
   });
 
   it('项目里的 .json 先问；审批卡的详情里有全文、字节数和 sha256 前 8 位', () => {

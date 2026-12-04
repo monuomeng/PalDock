@@ -17,7 +17,9 @@ export function isSensitiveFor(dataRoot: string, path: string): boolean {
   const home = homedir();
   const real = realOrNearest(path);
   const released = [join(dataRoot, 'worktrees'), personalSpaceDir(dataRoot)];
-  const extra = (p: string) => (released.some((dir) => isInsideReal(dir, p)) ? [] : [dataRoot]);
+  // 数据目录也按原写法和真实路径各算一次（macOS 的 /var 是 /private/var 的链接，Windows 临时目录可能是 8.3 短名）
+  const data = [...new Set([dataRoot, realOrNearest(dataRoot)])];
+  const extra = (p: string) => (released.some((dir) => isInsideReal(dir, p)) ? [] : data);
   return isSensitivePath(path, home, extra(path)) || isSensitivePath(real, home, extra(real));
 }
 
