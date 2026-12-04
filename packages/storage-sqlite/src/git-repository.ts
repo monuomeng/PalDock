@@ -12,6 +12,7 @@ import {
 import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
+import { ACTIVE_RUN_STATUSES } from './recovery.js';
 import { newId } from './writes.js';
 
 const SNAPSHOT = `run_id AS runId, workspace_id AS workspaceId, branch, head, start_tree AS startTree, end_tree AS endTree,
@@ -22,6 +23,12 @@ const OP = `id, workspace_id AS workspaceId, session_id AS sessionId, run_id AS 
   created_at AS createdAt, decided_at AS decidedAt, confirmed_at AS confirmedAt`;
 type OpRow = Omit<GitOpRecord, 'request'> & { request: string };
 const toOp = (row: OpRow): GitOpRecord => ({ ...row, request: JSON.parse(row.request) as GitOpRequest });
+
+/** 从 runs_active 出发（条件和索引逐字一致；CROSS JOIN 定死 runs 在外层），按主键找快照：正在跑的 Run 只有几个，不扫项目的全部快照。 */
+export const WRITING_RUNS_SQL = `
+    SELECT r.id AS id FROM runs r CROSS JOIN run_snapshots n ON n.run_id = r.id
+     WHERE r.status IN (${ACTIVE_RUN_STATUSES.map((s) => `'${s}'`).join(', ')}) AND n.workspace_id = ? AND n.end_tree IS NULL
+     ORDER BY n.created_at, n.rowid`;
 
 const SQL = {
   startSnapshot: `INSERT OR REPLACE INTO run_snapshots (run_id, workspace_id, branch, head, start_tree, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -34,6 +41,7 @@ const SQL = {
         FROM run_snapshots n JOIN runs r ON r.id = n.run_id JOIN subtasks s ON s.id = r.subtask_id
        WHERE n.workspace_id = ? ORDER BY n.created_at DESC, n.rowid DESC LIMIT ?
     ) ORDER BY createdAt, seq`,
+  writingRunIds: WRITING_RUNS_SQL,
   addWrite: `INSERT INTO run_writes (run_id, path, kind, detail, before_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
   insertOp: `
     INSERT INTO git_ops (id, workspace_id, session_id, run_id, kind, status, request, created_at)
@@ -76,6 +84,10 @@ export class GitRepository implements GitStorePort {
 
   snapshotsOfWorkspace(workspaceId: string, limit: number): TaskSnapshot[] {
     return this.db.all<TaskSnapshot>(SQL.snapshotsOfWorkspace, workspaceId, limit);
+  }
+
+  writingRunIds(workspaceId: string): string[] {
+    return this.db.all<{ id: string }>(SQL.writingRunIds, workspaceId).map((r) => r.id);
   }
 
   lastSnapshotOfTask(taskId: string): RunSnapshotRecord | undefined {

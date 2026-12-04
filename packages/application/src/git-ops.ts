@@ -10,7 +10,6 @@ import {
   type PersistentEvent,
   type PushTarget,
   type RevertKept,
-  type RunStatus,
   type RunWriteRecord,
   type StorePort,
   type TaskSnapshot,
@@ -39,8 +38,6 @@ type GitContext = { workspaceId: string; repo: string; sessionId: string | null;
 
 /** 暂存区保护暂停项目时的原因前缀（0.3.7）。 */
 const SCOPE_LIMIT = 500;
-/** 还在项目目录里写的 Run（还不确定退出了的也算）。 */
-const WRITING = new Set<RunStatus>(['starting', 'running', 'waiting_approval', 'unconfirmed']);
 /** 撤回留底在哪（不写绝对路径）：卡片结果和工具结果都用这句。 */
 const revertKeptWhere = (opId: string) => `留底在数据目录的 reverted 文件夹，文件名 ${opId}.patch，保留 7 天（在项目目录里 git apply 它就能恢复）。`;
 /** 撤回留底的保留期：同工具输出，7 天。 */
@@ -194,10 +191,9 @@ export class GitOpsService {
    */
   private writingRun(workspaceId: string, sessionId: string | null): string | undefined {
     const { store } = this.deps;
-    for (const s of store.git.snapshotsOfWorkspace(workspaceId, SCOPE_LIMIT)) {
-      if (s.endTree !== null) continue;
-      const run = store.runs.getRun(s.runId);
-      if (!run || !WRITING.has(run.status)) continue;
+    for (const runId of store.git.writingRunIds(workspaceId)) {
+      const run = store.runs.getRun(runId);
+      if (!run) continue;
       const subtask = store.tasks.getSubtask(run.subtaskId);
       const task = subtask && store.tasks.getTask(subtask.taskId);
       if (task?.kind === 'conversation' && run.sessionId === sessionId) continue;

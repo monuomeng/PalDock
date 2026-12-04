@@ -132,6 +132,8 @@ export interface GitStorePort {
   snapshot(runId: string): RunSnapshotRecord | undefined;
   /** 项目里最近的快照（按时间，最多 limit 个），带所属任务。 */
   snapshotsOfWorkspace(workspaceId: string, limit: number): TaskSnapshot[];
+  /** 项目里快照还没结束、Run 也还没结束的 Run（还不确定退出了的也算；按快照开始的先后），撤回前看有没有谁正在项目目录里写。 */
+  writingRunIds(workspaceId: string): string[];
   /** 同一任务里最近一次 Run 的快照（分支保护：每轮开始前核对分支）。 */
   lastSnapshotOfTask(taskId: string): RunSnapshotRecord | undefined;
   addWrite(input: Omit<RunWriteRecord, 'id' | 'createdAt' | 'beforeHash'> & { beforeHash?: string | null }): void;
