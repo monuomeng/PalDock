@@ -115,7 +115,7 @@ function dispatchEntry(d: DispatchRecord, node: TimelineUnit['node'], nameOf: Na
         : d.kind === 'resume'
           ? `续做：${node.title}（接着上次没做完的）`
           : `退回重做：${node.title}`;
-  return { at: d.dispatchedAt, kind: 'dispatch', from: DISPATCHED_BY[d.origin], to: nameOf(d.role), text: [what, ...clipLines(`交给助手的说明：${d.brief}`, 20)].join('\n'), ref: d.id };
+  return { at: d.dispatchedAt, kind: 'dispatch', from: DISPATCHED_BY[d.origin], to: nameOf(d.role), text: [what, ...clipLines(`交给助手的说明：${d.brief}`, PROSE_LINES)].join('\n'), ref: d.id };
 }
 
 /**
@@ -183,9 +183,9 @@ function deliveryEntries(detail: RunDetail, worker: string, role: string, handof
             `有没有写到工作目录以外：文件工具和命令里写明的路径 PalDock 看得到，${result.outsideWrites?.length ? '已列在上面' : '没发现'}；脚本内部的写入这个执行器在这台机器上挡不住、也看不到，无法核实`,
           ]
         : []),
-      ...(handoff ? clipLines(`交接：${handoff.summary}${handoff.notes ? `\n${handoff.notes}` : ''}`, 20) : []),
+      ...(handoff ? clipLines(`交接：${handoff.summary}${handoff.notes ? `\n${handoff.notes}` : ''}`, PROSE_LINES) : []),
       ...(result.checkOutputRef ? [`检查输出：${result.checkOutputRef}`] : []),
-      ...(result.finalMessage ? clipLines(`最后说明：${result.finalMessage}`, 10) : []),
+      ...(result.finalMessage ? clipLines(`最后说明：${result.finalMessage}`, PROSE_LINES) : []),
     ];
     out.push({ at: result.collectedAt, kind: 'delivery', from: worker, to: COORDINATOR, text: [`交付：${parts.join('，')}`, ...details].join('\n'), ref: run.id });
   }
@@ -245,10 +245,16 @@ function statSummary(stat: string): string {
   return firstLine(last);
 }
 
+/**
+ * 说明、交接、最后说明给全文（2026-12-04：截成前 20 行时交接里的 SQL 只剩半截，点不开也复制不了；页面按 markdown 显示，代码块收起、能复制）。
+ * 只防极端的长文把整个任务详情撑过一帧的上限：超过 PROSE_LINES 行才截，并说全文在哪。
+ */
+const PROSE_LINES = 400;
+
 /** 大输出只给前 n 行，其余说一句还有多少行。 */
 function clipLines(text: string, n: number): string[] {
   const all = text.trimEnd().split('\n');
-  return all.length <= n ? all : [...all.slice(0, n), `……还有 ${all.length - n} 行`];
+  return all.length <= n ? all : [...all.slice(0, n), `……还有 ${all.length - n} 行，全文在这一步的执行记录里`];
 }
 
 function firstLine(text: string): string {

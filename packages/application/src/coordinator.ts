@@ -254,16 +254,28 @@ export class CoordinatorService {
     const wakes = coordinator.listWakes(sessionId, 10);
     const running = wakes.find((w) => w.status === 'running');
     const supervisor = this.deps.supervisor;
+    const messages = coordinator.recentMessages(sessionId, limit);
     return {
       session,
-      messages: coordinator.recentMessages(sessionId, limit),
+      messages,
       notices: coordinator.notices(sessionId, 20),
       wakes,
       receipt: running && supervisor.progress ? receiptInput(this.store, { progress: (id) => supervisor.progress!(id) }, running) : null,
       summary: coordinator.latestSummary(sessionId) ?? null,
       questions: this.store.questions.ofSession(sessionId, 20),
       coordinator: this.coordinatorAgent(session.workspaceId),
+      runAgents: this.runAgents(messages),
     };
+  }
+
+  /** 这些消息各自来自哪次运行、那次用的执行器和模型（页面在消息时间上悬停时显示）。 */
+  private runAgents(messages: readonly { runId: string | null }[]): Record<string, { executor: string; model: string | null }> {
+    const out: Record<string, { executor: string; model: string | null }> = {};
+    for (const runId of new Set(messages.map((m) => m.runId).filter((id): id is string => id !== null))) {
+      const run = this.store.runs.getRun(runId);
+      if (run) out[runId] = { executor: run.runtime, model: run.model };
+    }
+    return out;
   }
 
   /** 协调助手在这个项目里用的执行器和模型（单人模式用单人设置的执行器），和 wake 时选的一致。 */

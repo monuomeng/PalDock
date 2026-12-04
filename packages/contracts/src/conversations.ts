@@ -137,6 +137,8 @@ export interface ConversationDetail {
   receipt?: ReceiptProgress | null;
   /** 这个对话的协调助手现在用的执行器和模型（model 为 null 是执行器默认）；solo 是单人模式。旧版本没有。 */
   coordinator?: { executor: string; model: string | null; solo: boolean };
+  /** 消息是哪次运行写的、那次用的执行器和模型（按 runId；model 为 null 是执行器默认）：中途换过执行器时，早先的回复写的是当时的。旧版本没有。 */
+  runAgents?: Record<string, { executor: string; model: string | null }>;
 }
 
 /**

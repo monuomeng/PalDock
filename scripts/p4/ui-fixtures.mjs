@@ -90,6 +90,8 @@ plan.timeline = {
     entry(13, 'dispatch', '协调助手', '开发助手', '做什么：改样式与组件。对话页、任务页重新排版', 'n1', 'sub1'),
     entry(12, 'auto', 'PalDock', '开发助手', '按授权直接放行 14 次（改项目文件、运行构建和测试），没有问你', 'n1', 'r1'),
     entry(10, 'delivery', '开发助手', '协调助手', '交付：改动 6 files changed, 212 insertions(+), 80 deletions(-)，检查通过', 'n1', 'r1'),
+    // 交付里带 markdown 和长代码块（2026-12-04：以前截成前 20 行、拆成一行一段；内容是编的）
+    entry(9.5, 'delivery', '开发助手', '协调助手', ['交付：交接记录，没有文件改动', '交接：**需要你在测试库跑一条查询**', '```sql', ...Array.from({ length: 30 }, (_, i) => `SELECT ${i + 1} AS step, 'part_${i + 1}' AS name UNION ALL`), 'SELECT 31, \'end\';', '```', '跑完把结果贴回对话。'].join(String.fromCharCode(10)), 'n1', 'r1'),
     entry(9, 'dispatch', '协调助手', '测试助手', '做什么：截图对比。在不可见桌面验收 snake.exe', 'n2', 'sub2'),
     entry(8, 'request', '测试助手', '协调助手', '申请：运行：pnpm install --frozen-lockfile', 'n2', 'appr_dep'),
     entry(8, 'decision', '协调助手', '测试助手', '批准了 appr_dep；依据：验收要装测试依赖', 'n2', 'appr_dep'),
@@ -141,13 +143,15 @@ const detail = {
   session: sessions[0],
   messages: [
     msg(1, 'user', '先做界面改版，对话页、任务页都要重新排一下。', 16),
-    msg(2, 'assistant', '好，我拆成两步：开发助手改样式和组件，测试助手跑一遍截图对比。计划如下。', 14),
+    { ...msg(2, 'assistant', '好，我拆成两步：开发助手改样式和组件，测试助手跑一遍截图对比。计划如下。', 14), runId: 'rc1' },
     msg(3, 'user', '可以，开始吧', 13, 'feishu'),
     msg(4, 'assistant', '测试助手想读项目外的两张图做截图对比，建议都放行。你点右侧按钮或者直接回复都行。', 4),
     // 统一代码块（2026-11-30）：协调助手消息里的 ``` 代码段和行内代码
     // AU-00：协调助手说「完成了」但记录不是：PalDock 按记录说一句，原话折叠、标「与记录不符」
     { ...msg(6, 'system', 'PalDock 核对记录：任务「让 tree.cjs 一直运行」现在是「待验收」，不是已完成。协调助手刚才的说法和记录不符，以这里为准。', 5), source: 'paldock' },
     { ...msg(7, 'assistant', '「让 tree.cjs 一直运行」已经完成了，进程在后台跑着，你可以去看截图。', 5), source: 'mismatch' },
+    // 助手写的 markdown（2026-12-04）：标题、表格、列表、粗体、行内代码、代码块都要渲染出来（内容是编的）
+    msg(8, 'assistant', ['### 调研结论', '', '三个页面里**两个**用的是旧组件：', '', '| 页面 | 组件 | 行数 |', '| --- | --- | ---: |', '| 对话页 | `MessageList` | 412 |', '| 任务页 | `TaskTable` | 1280 |', '| 设置页 | 新组件 | 96 |', '', '下一步：', '1. 先换任务页', '2. 再换对话页', '', '> 设置页不用动。', '', '<img src=x onerror=alert(1)> 这一句里的尖括号按原文显示。', '', '要你在测试库跑一下这条，把结果贴回来：', '```sql', 'SELECT page, count(*) AS views', '  FROM page_views', ' WHERE day >= DATE \'2026-11-01\'', '   AND day <  DATE \'2026-12-01\'', '   AND page IN (\'chat\', \'tasks\', \'settings\')', '   AND user_kind = \'internal\'', '   AND client = \'desktop\'', '   AND version LIKE \'0.4.%\'', '   AND duration_ms > 500', ' GROUP BY page', ' ORDER BY views DESC', ' LIMIT 20;', '```'].join(String.fromCharCode(10)), 2),
     msg(5, 'assistant', ["测试助手跑的是 `node dist/snake.cjs --selftest --report D:/software/PalDockCache/worktrees/66d584dfb87c-dev/report.json`，输出如下：", "```", "$ node dist/snake.cjs --selftest", "selftest: board 20x20 ok", "selftest: snake moves ok", "selftest: food spawns ok", "selftest: collision ok", "selftest: score ok", "selftest: pause ok", "selftest: ui colors ok", "selftest: save ok", "selftest: load ok", "10 passed, 0 failed", "```", "全部通过。"].join(String.fromCharCode(10)), 3),
   ],
   notices: [], wakes: [{ id: 1, sessionId: 's1', trigger: 'user_message', summary: '你的消息', status: 'done', runId: 'r1', requests: 3, note: null, createdAt: at(16), startedAt: at(16), endedAt: at(14) }],
@@ -178,6 +182,8 @@ for (const row of overview) row.channel = { s2: 'telegram', s3: 'feishu' }[row.s
 detail.origin = { at: detail.messages[0].createdAt, channel: null };
 // 谁在回你（2026-12-04）：协调助手用的执行器和模型
 detail.coordinator = { executor: 'claude', model: null, solo: false };
+// 每条回复是哪次运行写的：中途从 Codex 换到了 Claude Code，早先那条是 Codex 写的
+detail.runAgents = { rc1: { executor: 'codex', model: null } };
 overview[3].waiting = true;
 // AU-00：节点「未达成，等你决定」「卡住，等你处理」「未达成，已由你关闭」；任务改用了共享当前分支；验收依据 v1（含截断）
 const outcomeNode = (position, title, status, gateStage, outcome, statusReason) => {

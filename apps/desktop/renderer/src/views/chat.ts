@@ -201,8 +201,8 @@ export async function chatView(route: { workspaceId: string | undefined; session
           { class: 'tags' },
           workspace ? h('span', { class: 'tag' }, workspace.name) : null,
           // 谁在回你（2026-12-04：他以为在用 Claude，实际全是 Codex）
-          detail.coordinator ? h('span', { class: 'tag agent-tag', 'data-e2e': 'chat-agent' }, `${detail.coordinator.solo ? '单人助手' : '协调助手'}：${agentText(detail.coordinator.executor, detail.coordinator.model)}`) : null,
-          meta ? h('span', { class: 'hint' }, meta) : null,
+          detail.coordinator ? agentTag(detail.coordinator) : null,
+          meta ? h('span', { class: 'hint', title: meta }, meta) : null,
         ),
       ),
       pausedBanner(workspace, act),
@@ -229,7 +229,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
                     ? h('div', { class: 's-card message message-plan' }, cleanupCard(item, act))
                     : questionOf(item.id)
                       ? questionMessage(item, questionOf(item.id)!, act, detail.gitOps)
-                      : withReply(messageView(item), item, openQuestions, startReply),
+                      : withReply(messageView(item, detail.runAgents), item, openQuestions, startReply),
           })),
           ...approvalItems(detail.plans, titles, act),
         ]
@@ -318,7 +318,13 @@ function withReply(view: HTMLElement, m: MessageRecord, open: ReadonlyMap<number
   return view;
 }
 
-function messageView(m: MessageRecord): HTMLElement {
+/** 顶上「协调助手：执行器 · 模型」；窄窗口里放不下时省略，悬停看全。 */
+function agentTag(c: NonNullable<ConversationDetail['coordinator']>): HTMLElement {
+  const text = `${c.solo ? '单人助手' : '协调助手'}：${agentText(c.executor, c.model)}`;
+  return h('span', { class: 'tag agent-tag', 'data-e2e': 'chat-agent', title: text }, text);
+}
+
+function messageView(m: MessageRecord, runAgents: ConversationDetail['runAgents'] = {}): HTMLElement {
   // 协调助手和记录不符的说法（AU-00）：折叠在 PalDock 按记录说的那句下面
   if (m.source === 'mismatch') {
     return h('details', { class: 'message message-mismatch' }, h('summary', { class: 'hint' }, `协调助手原话（与记录不符） · ${time(m.createdAt)}`), h('pre', {}, ...richBlocks(m.body)));
@@ -327,7 +333,9 @@ function messageView(m: MessageRecord): HTMLElement {
   const mine = m.role === 'user';
   const from = m.channel ? fromChannel(m.channel) : m.source && mine ? `来自 ${m.source}` : '';
   // 你的话原样显示；协调助手写的认粗体、行内代码和 ``` 代码段
-  return speech(mine ? '你' : '协调助手', mine, [from ? h('span', { class: 'from-tag' }, from) : null], mine ? [m.body] : richBlocks(m.body), m.createdAt);
+  // 时间上悬停写这条用的执行器和模型（取自那次运行的记录；中途换过执行器时和顶上写的不一样）
+  const agent = m.runId ? runAgents[m.runId] : undefined;
+  return speech(mine ? '你' : '协调助手', mine, [from ? h('span', { class: 'from-tag' }, from) : null], mine ? [m.body] : richBlocks(m.body), m.createdAt, null, agent ? `用 ${agentText(agent.executor, agent.model)}` : undefined);
 }
 
 /** 计划：等你确认时整张卡；确认过、退回、被取代的收成一行，带「在任务群里看」。 */

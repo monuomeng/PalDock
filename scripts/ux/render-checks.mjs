@@ -512,6 +512,52 @@ const agents = await page.evaluate(() => ({
   plan: [...document.querySelectorAll('.messages .plan-nodes .mid .hint')].map((x) => x.textContent).filter((t) => t.startsWith('派工用')),
 }));
 check('看得见谁在用什么：对话顶上写协调助手的执行器和模型，计划卡每一步写执行器和模型，跟随默认写「默认模型」', agents.head === '协调助手：Claude Code · 默认模型' && agents.plan.includes('派工用 Claude Code · demo-large') && agents.plan.includes('派工用 Codex · 默认模型') && agents.plan.every((t) => !/developer|tester|reviewer|coordinator/.test(t)), JSON.stringify(agents));
+const md = await page.evaluate(() => {
+  const bubble = [...document.querySelectorAll('.messages .bubble')].find((b) => b.textContent.includes('调研结论'));
+  return {
+    heading: bubble?.querySelector('.md-h')?.textContent,
+    table: [...(bubble?.querySelectorAll('.md-table tr') ?? [])].map((tr) => [...tr.children].map((c) => c.textContent).join('/')),
+    scroll: !!bubble?.querySelector('.table-scroll > .md-table'),
+    list: bubble?.querySelectorAll('.md-list li').length,
+    quote: bubble?.querySelector('.md-quote')?.textContent,
+    bold: bubble?.querySelector('.md-p strong')?.textContent,
+    code: !!bubble?.querySelector('.code-block.collapsed .code-copy'),
+    raw: /###|\*\*|```|\| ---/.test(bubble?.textContent ?? ''),
+    html: bubble?.querySelectorAll('script, iframe, img').length,
+    literal: (bubble?.textContent ?? '').includes('<img src=x onerror=alert(1)>'),
+  };
+});
+check('对话消息按 markdown 显示：标题、表格（横向滚动）、列表、引用、粗体、代码块（收起、能复制），不留记号原文；HTML 按原文显示、不执行', md.heading === '调研结论' && md.table.join() === '页面/组件/行数,对话页/MessageList/412,任务页/TaskTable/1280,设置页/新组件/96' && md.scroll && md.list === 2 && md.quote === '设置页不用动。' && md.bold === '两个' && md.code && !md.raw && md.html === 0 && md.literal, JSON.stringify(md));
+const replyAgent = await page.evaluate(() => [...document.querySelectorAll('.messages .msg')].find((m) => m.textContent.includes('我拆成两步'))?.querySelector('.msg-time')?.title ?? '');
+check('每条回复的时间上悬停写那次用的执行器和模型（中途换过执行器时和顶上不一样）', replyAgent.endsWith('用 Codex · 默认模型'), replyAgent);
+await page.setViewportSize({ width: 900, height: 800 });
+await page.waitForTimeout(200);
+const head900 = await page.evaluate(() => {
+  const tags = document.querySelector('.chat-head .tags');
+  const hint = tags.querySelector('.hint');
+  return { tags: Math.round(tags.getBoundingClientRect().height), cut: hint ? hint.scrollWidth > hint.clientWidth : null, overflow: tags.scrollWidth - tags.clientWidth };
+});
+await page.setViewportSize({ width: 1280, height: 800 });
+check('900 宽时对话顶上的标记只占一行，放不下先省略「几个任务 · 开始于 …」', head900.tags <= 30 && head900.overflow <= 1, JSON.stringify(head900));
+await goShown('#/task/task1');
+await page.waitForSelector('.messages .fold, .tg-stream .fold', { state: 'attached' });
+const handoff = await page.evaluate(() => {
+  const msg = [...document.querySelectorAll('.msg')].find((m) => m.textContent.includes('需要你在测试库跑一条查询'));
+  const fold = msg?.querySelector('details.fold');
+  if (fold) fold.open = true;
+  const block = fold?.querySelector('.code-block');
+  return {
+    found: !!msg,
+    bold: fold?.querySelector('strong')?.textContent,
+    toggle: block?.querySelector('.code-toggle')?.textContent,
+    copy: !!block?.querySelector('.code-copy'),
+    full: (block?.querySelector('pre')?.textContent ?? '').trim().split(String.fromCharCode(10)).length,
+    cut: /还有 \d+ 行/.test(fold?.textContent ?? ''),
+  };
+});
+check('交付记录展开后按 markdown 显示：代码块是全文（31 行），收起、能展开、能复制，不再截成前 20 行', handoff.found && handoff.bold === '需要你在测试库跑一条查询' && handoff.toggle === '展开（共 31 行）' && handoff.copy && handoff.full === 31 && !handoff.cut, JSON.stringify(handoff));
+await goShown('#/chat?session=s1&r=au17');
+await page.waitForSelector('.chat-side .task-link');
 check('对话右栏：这个对话提出的任务，点了进任务群；顶上写几个任务、开始时间、从哪发起', cv.tasks.join() === '#/task/task-au00,#/task/task1,#/task/task3' && /3 个任务 · 开始于 .* · 在桌面发起/.test(cv.head), JSON.stringify(cv));
 check('对话发言流：气泡、确认过的计划收成一行带「在任务群里看」、等你确认的计划整张卡、审批卡在流里；不横向滚动', cv.bubbles > 3 && cv.collapsedPlans >= 4 && cv.pendingPlan && cv.approvalCard && cv.overflow <= 0, JSON.stringify(cv));
 

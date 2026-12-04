@@ -28,17 +28,19 @@ export function field<T extends HTMLInputElement | HTMLTextAreaElement>(root: Pa
 }
 
 /**
- * 协调助手写的 **粗体**、`行内代码` 显示成真的粗体和代码（2026-11-27 实测 Q18 记号原样显示）；只认这两种，其余原样，
- * 仍然只用文本节点和 strong / code 元素，不解析 HTML。规则与 domain 的 richSegments 一致。
+ * 行内记号：**粗体**、`行内代码`、[文字](http 链接)（2026-11-27 实测 Q18 记号原样显示；链接 2026-12-04 加）。
+ * 仍然只用文本节点和 strong / code / span 元素，不解析 HTML。粗体和行内代码的规则与 domain 的 richSegments 一致。
+ * 链接只认 http(s)：窗口里不打开网页（secure-window 拦了跳转和新窗口），写成「文字」加可以复制的地址。
  */
 export function rich(text: string): Child[] {
   const out: Child[] = [];
   let last = 0;
-  for (const m of text.matchAll(/\*\*(`[^`\n]+`|[^*\n]+?)\*\*|`([^`\n]+)`/g)) {
+  for (const m of text.matchAll(/\*\*(`[^`\n]+`|[^*\n]+?)\*\*|`([^`\n]+)`|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g)) {
     if (m.index > last) out.push(text.slice(last, m.index));
     const bold = m[1];
     const code = bold !== undefined ? /^`([^`\n]+)`$/.exec(bold)?.[1] : m[2];
-    if (bold !== undefined && code === undefined) out.push(h('strong', {}, bold));
+    if (m[3] !== undefined) out.push(h('span', { class: 'md-link', title: m[4]! }, m[3], ' ', h('code', {}, m[4]!)));
+    else if (bold !== undefined && code === undefined) out.push(h('strong', {}, bold));
     else out.push(bold !== undefined ? h('strong', {}, h('code', {}, code!)) : h('code', {}, code!));
     last = m.index + m[0].length;
   }
@@ -141,17 +143,60 @@ export function splitFences(text: string): { code: boolean; text: string }[] {
   return out;
 }
 
-/** 协调助手的消息、执行器的最终回复：``` 代码段显示成代码块，其余照 rich（粗体、行内代码）。 */
+/**
+ * 助手写的 markdown（2026-12-04：对话消息、交付记录、任务详情共用这一个）：``` 代码段是代码块（长的收起、能复制），
+ * 标题、表格（窄栏里横向滚动）、列表、引用、段落；段落里照 rich（粗体、行内代码、链接）。
+ * 只建元素和文本节点，不解析也不插入任何 HTML；先遮住凭据再切。认不出的写法原样当文字。
+ */
 export function richBlocks(text: string): Child[] {
-  const parts = splitFences(maskSecrets(text));
-  return parts.flatMap((part, i) => {
-    if (part.code) return [codeBlock(part.text)];
-    // 紧挨着代码块的那个换行由代码块自己占了，去掉免得多空一行
-    let body = part.text;
-    if (parts[i - 1]?.code) body = body.replace(/^\n/, '');
-    if (parts[i + 1]?.code) body = body.replace(/\n$/, '');
-    return rich(body);
-  });
+  return splitFences(maskSecrets(text)).flatMap((part) => (part.code ? [codeBlock(part.text)] : mdBlocks(part.text)));
+}
+
+const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const LIST_ITEM = /^\s*([-*+]|\d+[.)])\s+(.*)$/;
+const cells = (line: string) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+
+/** 代码段以外的部分按行切成块。 */
+function mdBlocks(text: string): HTMLElement[] {
+  const lines = text.split('\n');
+  const out: HTMLElement[] = [];
+  let para: string[] = [];
+  const flush = () => {
+    if (para.length) out.push(h('p', { class: 'md-p' }, ...rich(para.join('\n'))));
+    para = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const heading = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (line.trim() === '') flush();
+    else if (heading) {
+      flush();
+      out.push(h('p', { class: `md-h md-h${Math.min(heading[1]!.length, 3)}` }, ...rich(heading[2]!)));
+    } else if (line.includes('|') && TABLE_RULE.test(lines[i + 1] ?? '') && lines[i + 1]!.includes('-')) {
+      flush();
+      const head = cells(line);
+      const body: string[][] = [];
+      for (i += 2; i < lines.length && lines[i]!.includes('|') && lines[i]!.trim() !== ''; i++) body.push(cells(lines[i]!));
+      i--;
+      const row = (tag: 'th' | 'td', values: string[]) => h('tr', {}, ...head.map((_, c) => h(tag, {}, ...rich(values[c] ?? ''))));
+      out.push(scrollTable(h('table', { class: 'md-table' }, h('thead', {}, row('th', head)), h('tbody', {}, ...body.map((r) => row('td', r))))));
+    } else if (LIST_ITEM.test(line)) {
+      flush();
+      const ordered = /^\s*\d/.test(line);
+      const items: string[] = [];
+      for (; i < lines.length && LIST_ITEM.test(lines[i]!) && /^\s*\d/.test(lines[i]!) === ordered; i++) items.push(LIST_ITEM.exec(lines[i]!)![2]!);
+      i--;
+      out.push(h(ordered ? 'ol' : 'ul', { class: 'md-list' }, ...items.map((item) => h('li', {}, ...rich(item)))));
+    } else if (/^\s*>\s?/.test(line)) {
+      flush();
+      const quoted: string[] = [];
+      for (; i < lines.length && /^\s*>\s?/.test(lines[i]!); i++) quoted.push(lines[i]!.replace(/^\s*>\s?/, ''));
+      i--;
+      out.push(h('blockquote', { class: 'md-quote' }, ...rich(quoted.join('\n'))));
+    } else para.push(line);
+  }
+  flush();
+  return out;
 }
 
 /**

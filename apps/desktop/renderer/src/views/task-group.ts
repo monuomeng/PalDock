@@ -150,12 +150,13 @@ export function avatar(name: string): HTMLElement {
   return h('span', { class: `avatar av-${tone}`, 'aria-hidden': 'true' }, [...name][0] ?? '?');
 }
 
-export function speech(who: string, mine: boolean, meta: Child[], body: Child[], at: string, extra: Child = null): HTMLElement {
+/** note：悬停在时间上时多说的一句（这条用的执行器和模型）。 */
+export function speech(who: string, mine: boolean, meta: Child[], body: Child[], at: string, extra: Child = null, note?: string): HTMLElement {
   return h(
     'article',
     { class: mine ? 'msg mine' : 'msg' },
     avatar(who),
-    h('div', { class: 'msg-body' }, h('div', { class: 'msg-meta' }, mine ? null : h('strong', {}, who), ...meta, h('span', { class: 'hint', title: time(at) }, streamTime(at))), h('div', { class: 'bubble' }, ...body), extra),
+    h('div', { class: 'msg-body' }, h('div', { class: 'msg-meta' }, mine ? null : h('strong', {}, who), ...meta, h('span', { class: 'hint msg-time', title: note ? `${time(at)} · ${note}` : time(at) }, streamTime(at))), h('div', { class: 'bubble' }, ...body), extra),
   );
 }
 
@@ -217,7 +218,8 @@ function entryView(e: TimelineEntry): HTMLElement {
   const mine = e.from === '你';
   const kind = h('span', { class: 'kind' }, `${KIND_LABEL[e.kind]}${e.to ? ` → ${e.to}` : ''}`);
   const [first = '', ...rest] = e.text.split('\n');
-  const body: Child[] = [first, ...(rest.length ? [h('details', { class: 'fold' }, h('summary', {}, '展开'), h('div', {}, ...rest.map((l) => h('p', {}, l))))] : [])];
+  // 展开后的内容按 markdown 显示（2026-12-04：交接里的 SQL 以前按原文拆成一行一段）
+  const body: Child[] = [first, ...(rest.length ? [h('details', { class: 'fold' }, h('summary', {}, '展开'), h('div', { class: 'rich-text' }, ...richBlocks(rest.join('\n'))))] : [])];
   return speech(e.from, mine, [kind], body, e.at);
 }
 
