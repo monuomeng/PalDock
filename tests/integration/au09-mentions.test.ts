@@ -665,6 +665,24 @@ describe('打断并纠偏（AU-09 第 6 条）', () => {
     expect(store.mentions.open().some((x) => x.id === m.id)).toBe(false);
   });
 
+  it('这一轮已经做完、检查命令还在跑时打断：不取消这一步，按普通的 @ 投；检查跑完照常进审阅', async () => {
+    await setup('claude');
+    const check = { executable: process.execPath, args: ['-e', 'setTimeout(() => {}, 1500)'] };
+    const detail = await tasks.createTask({ rootPath: repo, goal: '给 README 加一行', check, checkConfirmed: true, idempotencyKey: `t-${Math.random()}` } as Parameters<TaskService['createTask']>[0]);
+    const subtaskId = detail.subtask!.id;
+    const run = await until(() => runtime.runs[0], Boolean, 'Run 开始');
+    await until(() => supervisor.liveRunOf(subtaskId)?.ready, Boolean, '句柄拿到');
+    const member = store.members.get(store.runs.getRun(run.request.runId)!.memberId!)!;
+    run.emit({ type: 'completed', finalMessage: '做完了' });
+    await until(() => store.runs.getRun(run.request.runId)?.status, (s) => s === 'succeeded', '这一轮做完、在跑检查');
+    expect(supervisor.liveRunOf(subtaskId)).toBeDefined();
+    const m = mentions.mention({ taskId: detail.task.id, memberId: member.id, text: '换个做法', idempotencyKey: `key-${++seq}`, interrupt: true });
+    expect(get(m.id).via).not.toBe('interrupt');
+    await until(() => store.tasks.getSubtask(subtaskId)?.status, (s) => s === 'review' || s === 'cancelled', '取证收尾');
+    expect(store.tasks.getSubtask(subtaskId)!.status).toBe('review');
+    expect(store.runs.getResult(run.request.runId)?.checkStatus).toBe('passed');
+  });
+
   it('打断后马上叫停任务：照叫停处理，不开新一轮，纠偏记未送达', async () => {
     await setup('codex');
     const { taskId, subtaskId, member } = await running();

@@ -701,11 +701,12 @@ export class RunSupervisor {
   /**
    * 打断并纠偏（AU-09 第 6 条）：停这一轮，和叫停同一套（拦审批、中断、看门狗、核实整棵进程树退出），但这一步不取消。
    * 核实退出后这一步回到待做，续用原会话开新一轮（排着的纠偏那句由投递服务带在开头）；核实不了不开新一轮，这一步转阻塞。
-   * 只停干活的那一轮；runId 不是现在在跑的那次、已经在停的返回 false。
+   * 只停干活的那一轮；runId 不是现在在跑的那次、已经在停的、这一轮已经做完在取证的返回 false（按普通的 @ 投，
+   * 不然 cancel 会让取证收尾把这一步记成取消）。
    */
   correct(subtaskId: string, runId: string): boolean {
     const live = this.live.get(subtaskId);
-    if (live?.run.id !== runId || live.mode !== 'work' || live.cancelRequested || this.stopRequested(live.task.id)) return false;
+    if (live?.run.id !== runId || live.mode !== 'work' || live.cancelRequested || runMachine.isTerminal(live.run.status) || this.stopRequested(live.task.id)) return false;
     live.correcting = true;
     return this.cancel(subtaskId);
   }
