@@ -8,7 +8,12 @@ import { basename, join, resolve } from 'node:path';
 
 export const root = resolve(import.meta.dirname, '..', '..');
 const appDir = join(root, 'apps', 'desktop');
-const electron = createRequire(join(appDir, 'package.json'))('electron');
+/**
+ * 起哪个程序：默认是开发用的 Electron 加上 apps/desktop；设了 PALDOCK_APP_EXECUTABLE 时直接起打包好的应用
+ * （例如 PalDock.app/Contents/MacOS/PalDock），不再带 appDir。只给测试脚本用，产品代码不认这个变量。
+ */
+const packaged = process.env.PALDOCK_APP_EXECUTABLE;
+const electron = packaged ?? createRequire(join(appDir, 'package.json'))('electron');
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -50,7 +55,7 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
     const keepAwake = ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-features=CalculateNativeWinOcclusion'];
     // 上一次启动留下的端口文件先删掉，免得读到旧端口
     if (debug) rmSync(join(userData, 'DevToolsActivePort'), { force: true });
-    const args = [appDir, ...keepAwake, ...(debug ? ['--remote-debugging-port=0', '--inspect=0'] : []), ...(process.getuid?.() === 0 ? ['--no-sandbox'] : [])];
+    const args = [...(packaged ? [] : [appDir]), ...keepAwake, ...(debug ? ['--remote-debugging-port=0', '--inspect=0'] : []), ...(process.getuid?.() === 0 ? ['--no-sandbox'] : [])];
     const child = spawn(electron, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     if (debug) current = child;
     child.output = '';
