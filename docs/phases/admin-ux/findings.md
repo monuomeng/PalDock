@@ -1320,3 +1320,22 @@ render-checks 新增 1 条（按钮只对正在干活的成员出、空说明不
 - 「工作树」改「工作目录」只改了那个操作名（预览、审批卡片、成员资料三处）；发给助手的授权说明（BRIEF_OP_TEXT）不动，提示词改动要走评估。其余 30 处列在 worktree-wording.md。
 - 诊断里的备份份数是读 backups 文件夹现数，不存。新的只读命令 project.grants、service.diagnostics。
 - render-checks 162 条（新加 18 条：七种状态两种宽度、版本太低、没有项目、安静工作默认所有项目再收窄、旧免打扰状态、7 个项目），本地全过。
+
+## 自查（b0e7bce..c5cefc2，2026-12-04，监督线程 18:11Z 定）
+
+修了的（每处带用例）：打断时这一轮在跑检查命令（82ffedb）、打断后核实退出抛错（4647261）、打断收尾期间的 @（6292828）、打断时没有原生会话用整份节点提示词（39ded62）、撤回在外部渠道按高风险（e52192d）、撤回结果不带绝对路径（efe2d9c）、答复轮工作目录已清理时改在项目目录里开（fbdf64b）。
+
+### 已知限制（这轮不改）
+
+- 单人模式下撤回和协调助手那一轮可能同时写：writingRun 不算卡片所在对话的协调助手那一轮（它正在提出或转达确认），确认时宿主不拿工作区锁。协调助手提出卡片后通常已经结束这一轮，要真并发得你在它还在写时点确认。提交卡片同样（改版前就是这个判断）。
+- 打断并纠偏的两处文字：打断那句先写进任务群「（打断并纠偏）」再停那一轮，这一轮刚好结束时退成普通的 @，群里的字还写着打断；排着的纠偏那句能点「不发了」，之后新一轮的提示词仍写「先看下面用户的纠偏说明」。只是文字不对，行为没错。
+
+### 留给后面整理
+
+- 执行器状态在页面里又判一遍：settings-home.ts 自己比版本号（versionParts / older）、按字段顺序推「没找到 / 版本太低 / 没登录 / 不可用」，还把 domain 的 RECHECK_HINT 文字替换成「点上面的「测试连接」」；适配器那边已经有 versionAtLeast / meetsMinimum。干净的做法是 RuntimeDiscovery 加 problem: 'missing' | 'unrunnable' | 'version' | 'login'，在适配器里分支的地方填，页面只照着显示，提示文字由各处自己加。
+- 打断并纠偏散在好几处：run-supervisor 的 live.correcting 四处（cancel、finish、取证、release），mentions 十来处 via === 'interrupt'，recovery-service 直接读 mentions.open() 判断有没有排着的纠偏（MentionService.correctionQueued 是同一个判断）。可以收成「停了再排队」一种 cancel 模式，一个字段、收尾处判一次；recovery 调投递服务的方法。
+- 授权选项文字三份：settings-home.ts 的 OPTIONS、project.ts 的 ACCESS_OPTION / APPROVER_OPTION / NETWORK_OPTION、domain task-grant.ts 的 ACCESS_TEXT。改一个词要改三处（「工作树」改名就是这样）。可以放进 domain，走现有的共享复制给页面。
+- diff 解析第三份：git-ops.ts 的 oldRange、changeOf、stagedOverlap 又解析了一遍 hunk 头，domain/git-hunks.ts 已有两处。可以挪进 git-hunks.ts，git-ops 只留跑 git 的部分；stagedOverlap 顺带改成一次 git diff --cached -U0 再按文件切。
+- 数据目录布局写死在各处：backups、logs、reverted、worktrees 的子目录名在 diagnostics、git-ops、storage、desktop main、hosted-processes 各写各的；diagnostics 数备份时是自己猜 storage 写在哪。可以在 platform 加 dataPaths(dataRoot)，storage 暴露备份目录；撤回留底的定时清理也可以收进 GitOpsService 自己。
+- 「等你判定的 @」规则两份：application 的 awaitsUser 和 storage attention.ts 的 MENTION_NEEDS_YOU（SQL），注释说同一口径但没有东西绑住。
+- Claude 适配器里写了给用户看的中文（一次 Run 两个 result 的用量说明，连同用量页按第二次算的规则）：可以改成适配器只报结构化数据，句子在 application 写 Run 记录时拼。
