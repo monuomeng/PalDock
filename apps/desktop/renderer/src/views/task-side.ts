@@ -325,7 +325,11 @@ function profileBody(p: MemberProfile, taskId: string): Child[] {
           'details',
           { class: 'p-sec' },
           h('summary', {}, '它拿到的说明'),
-          ...p.segments.value.map((s) => (s.body === null ? h('p', { class: 'hint' }, `${SEGMENT[s.kind]}：${s.note ?? '这一轮没有下发'}`) : codeBlock(s.body, { label: SEGMENT[s.kind], maxLines: 8 }))),
+          ...p.segments.value.flatMap((s) =>
+            s.body === null
+              ? [h('p', { class: 'hint' }, `${SEGMENT[s.kind]}：${s.note ?? '这一轮没有下发'}`)]
+              : [codeBlock(s.body, { label: SEGMENT[s.kind], maxLines: 8 }), ...(s.note ? [h('p', { class: 'hint' }, s.note)] : [])],
+          ),
         )
       : h('p', { class: 'hint' }, `它拿到的说明：${p.segments.missing}`),
     p.run ? h('a', { class: 'small-btn', href: taskLink(taskId, p.run.id) }, '看这次的完整记录') : null,

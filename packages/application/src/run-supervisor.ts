@@ -344,6 +344,15 @@ interface SentParts {
 }
 
 /**
+ * 快照里「这次为什么被唤醒」只记第一行（触发方式和那件事）：唤醒摘要里可能带卡片原文、整段用户消息，原文在「实际发出的全文」里。
+ */
+function wakeSegment(wake: string | undefined): { kind: 'wake'; body: string | null; note?: string } {
+  if (!wake) return { kind: 'wake', body: null, note: '派工或你直接发起' };
+  const [head = '', ...rest] = wake.trim().split('\n');
+  return rest.length === 0 ? { kind: 'wake', body: head } : { kind: 'wake', body: head, note: '只记第一行，完整的唤醒内容在「实际发出的全文」里' };
+}
+
+/**
  * 执行器监管：启动 Run、把执行器事件写成状态与事件、处理审批与取消、断线后按 turn 核对、
  * Run 结束后收集证据。确定性规则都在这里，模型说「完成」只会让子任务进入待命中（等用户继续或结束）。
  */
@@ -920,7 +929,7 @@ export class RunSupervisor {
         // 角色说明固定在第一段（roleOrigin 按位置取）
         segments: [
           { kind: 'role', ...role },
-          { kind: 'wake', body: parts.wake ?? null, ...(parts.wake ? {} : { note: '派工或你直接发起' }) },
+          wakeSegment(parts.wake),
           { kind: 'background', body: null, note: '无', source: '项目规则 / 上次确认单' },
           { kind: 'task', body: parts.task },
           { kind: 'brief', body: parts.brief ?? null, ...(parts.brief ? {} : { note: '这一轮没有工作方式说明' }) },

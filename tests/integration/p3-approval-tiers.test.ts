@@ -227,7 +227,9 @@ describe('项目外只读的审批分层', () => {
     // 代批席位这一轮的运行快照（AU-03）：看得出为什么被唤醒，角色说明是代批的那份
     const deskRun = await until(() => runtime.runs.find((r) => store.runs.getRun(r.request.runId)?.subtaskId === desk.subtaskId), (r) => r !== undefined, '代批回合');
     const segments = store.launches.get(deskRun!.request.runId)!.segments;
-    expect(segments.find((x) => x.kind === 'wake')!.body).toBe(`任务事件：${wake!.summary}`);
+    // 只记第一行，完整内容在实际发出的全文里
+    expect(segments.find((x) => x.kind === 'wake')).toMatchObject({ body: `任务事件：${wake!.summary.split('\n')[0]}`, note: expect.stringContaining('只记第一行') });
+    expect(segments.find((x) => x.kind === 'sent')!.body).toContain(wake!.summary.split('\n')[1]!);
     expect(segments.find((x) => x.kind === 'role')!.body).toBe(deskRun!.request.instructions);
     expect(segments.find((x) => x.kind === 'sent')!.body).toBe(deskRun!.request.prompt);
     // 代批席位的回合挂在那个任务的协调助手成员上（AU-04）
