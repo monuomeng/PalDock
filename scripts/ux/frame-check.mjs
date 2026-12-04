@@ -10,6 +10,7 @@
  * 命令结果帧桌面不校验内容（value 是 unknown），只可能超长：另外给出消息正文单条最大、单个对话合计最大的字节数（只有数字）。
  * 结果帧测量（measureResults）：在拷贝上（会升级拷贝的库，原目录不动）用服务同一份命令处理，算每个对话的 chat.get、每个任务的
  * task.get 的结果帧字节数；只报最大值、超过 512 KB 的个数和对应的编号，取不出来的报编号和错误码。
+ * 对话量的是界面上打得开的（含归档的、代批席位），删了的只计数；任务量全部（工作任务和对话任务）。scope 里是各自的计数。
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -62,9 +63,17 @@ export function checkFrames(dataRoot, { ServerFrame, MAX_FRAME_BYTES }) {
 
 /** 结果帧超过这么多字节的列出编号（离一帧的上限还有一半时就该看看）。 */
 const RESULT_WARN_BYTES = 512 * 1024;
-/** 协调助手的对话（对话任务的主会话，删了的不算）。 */
+/** 对话任务的主会话（含归档的、代批席位）；删了的打不开（chat.get 按不存在拒绝），只计数不量。 */
 const CONVERSATIONS = `SELECT ss.id FROM sessions ss JOIN subtasks s ON s.id = ss.subtask_id JOIN tasks t ON t.id = s.task_id
   WHERE ss.kind = 'main' AND ss.deleted_at IS NULL AND t.kind = 'conversation' ORDER BY ss.id`;
+/** 量了什么（和 au12-check 的计数对得上）：对话按全部 / 删了 / 归档 / 代批席位分，任务按工作任务 / 对话任务分。 */
+const SCOPE = `SELECT
+  (SELECT count(*) FROM sessions WHERE kind = 'main') AS conversations,
+  (SELECT count(*) FROM sessions WHERE kind = 'main' AND deleted_at IS NOT NULL) AS deleted,
+  (SELECT count(*) FROM sessions WHERE kind = 'main' AND deleted_at IS NULL AND archived_at IS NOT NULL) AS archived,
+  (SELECT count(*) FROM sessions WHERE kind = 'main' AND deleted_at IS NULL AND lane = 'delegate') AS delegate,
+  (SELECT count(*) FROM tasks WHERE kind <> 'conversation') AS workTasks,
+  (SELECT count(*) FROM tasks WHERE kind = 'conversation') AS conversationTasks`;
 
 /**
  * 结果帧测量：拷贝打开成服务用的库，用同一份命令处理（createHandlers）取 chat.get / task.get，按服务实际发的样子组帧算字节数。
@@ -100,6 +109,7 @@ export async function measureResults(dataRoot, { openStore, CoordinatorService, 
     };
     const ids = (sql) => store.db.all(sql).map((r) => r.id);
     return {
+      scope: { ...store.db.get(SCOPE) },
       'chat.get': measure('chat.get', ids(CONVERSATIONS), (id) => ({ sessionId: id, limit: 100 })),
       'task.get': measure('task.get', ids('SELECT id FROM tasks ORDER BY id'), (id) => ({ taskId: id })),
     };

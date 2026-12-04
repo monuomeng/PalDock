@@ -51,15 +51,20 @@ describe('事件帧只读核对脚本', () => {
     // 大对话：40 条各 20 KB 的消息（每条在一帧里封 32 KB，合计 800 KB 左右）
     for (let i = 0; i < 40; i++) store.messages.append(big.sessionId, 'assistant', `不该出现的正文${i}\n${'长'.repeat(7000)}`, null, null, null, null, null);
     store.messages.append(small.sessionId, 'user', '你好', null, null, null, null, null);
+    // 归档的还打得开，要量；删了的打不开，只计数
+    store.coordinator.setSessionArchived(small.sessionId, true);
+    const gone = store.coordinator.createMainSession(ws.id, '删了的').record;
+    store.coordinator.deleteMainSession(gone.sessionId);
     store.close();
     const before = readdirSync(data).sort();
 
     const result = await measureResults(data, { openStore, CoordinatorService, TaskService, createHandlers });
     const chat = result['chat.get'];
-    expect(chat).toMatchObject({ count: 2, maxId: big.sessionId, failed: [] });
+    expect(chat).toMatchObject({ count: 2, maxId: big.sessionId, failed: [] }); // 归档的量了，删了的没量
     expect(chat.over512KB).toEqual([{ id: big.sessionId, bytes: chat.maxBytes }]);
     expect(chat.maxBytes).toBeLessThan(MAX_FRAME_BYTES);
-    expect(result['task.get']).toMatchObject({ count: 2, failed: [] });
+    expect(result['task.get']).toMatchObject({ count: 3, failed: [] });
+    expect(result.scope).toEqual({ conversations: 3, deleted: 1, archived: 1, delegate: 0, workTasks: 0, conversationTasks: 3 });
     expect(JSON.stringify(result)).not.toMatch(/秘密项目名|不该出现的正文|小对话/);
     expect(readdirSync(data).sort()).toEqual(before);
   });
