@@ -17,6 +17,7 @@ import { lockDown, secureWebPreferences } from './secure-window.js';
 import { importAvatar, listAvatars, loadAvatar, removeAvatar, type AvatarInfo } from './avatar.js';
 import { applyPetChange, CRASH_REBUILDS, PetChange, type PetSettings, type PetUpdate, type PetView } from './pet.js';
 import { AppTray, focusMenuItem } from './tray.js';
+import { surfaceRecorder, testSwitches } from './test-switches.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const STATIC_DIR = join(here, '..', 'static');
@@ -138,19 +139,21 @@ function notify(raw: InterruptEvent): void {
   if (!shouldNotify(focused)) return;
   // 点开的地址由这里算好，气泡和系统通知去同一个地方
   if (pet?.visible) return pet.send('paldock:pet:interrupt', { ...event, link: interruptLink(event) });
-  if (!Notification.isSupported()) return;
+  if (tests.hidden || !Notification.isSupported()) return;
   const notification = new Notification(notificationOf(event));
   notification.on('click', () => {
     showWindow(interruptLink(event));
   });
+  surfaced('notification');
   notification.show();
 }
 
 /** 桌宠页面反复崩溃、已自动关掉（P4-22）：发一条系统通知，点开到设置页；不支持通知时只留日志。 */
 function petCrashedOff(): void {
-  if (!Notification.isSupported()) return;
+  if (tests.hidden || !Notification.isSupported()) return;
   const notification = new Notification({ title: 'PalDock 桌宠已关掉', body: `桌宠页面一分钟内崩溃了 ${CRASH_REBUILDS + 1} 次，先关掉了。可以在托盘菜单或设置里重新打开。` });
   notification.on('click', () => showWindow('#/settings'));
+  surfaced('notification');
   notification.show();
 }
 
@@ -176,8 +179,11 @@ function refreshTray(): void {
 function showWindow(hash?: string): void {
   if (!window || window.isDestroyed()) createWindow(hash);
   else if (hash) sendToMain('paldock:navigate', hash);
+  // 测试时什么都不露：窗口在后台照常加载，不显示
+  if (tests.hidden) return;
   if (window!.isMinimized()) window!.restore();
-  if (inactiveForTests) return void window!.showInactive();
+  surfaced('window');
+  if (tests.inactive) return void window!.showInactive();
   window!.show();
   window!.focus();
 }
@@ -363,24 +369,26 @@ function registerIpc(): void {
   }
 }
 
-/**
- * 冒烟和测量脚本在你正用着的电脑上跑时，主窗口出现不抢前台（scripts/ux/harness.mjs 设这个环境变量）；
- * 只在没打包的开发构建里认，装好的 PalDock 不受影响。
- */
-const inactiveForTests = !app.isPackaged && process.env.PALDOCK_TEST_INACTIVE_WINDOW === '1';
+/** 脚本在你正用着的电脑上跑时的开关（主窗口不抢前台、什么都不露），只在没打包的开发构建里认，见 test-switches.ts。 */
+const tests = testSwitches(app.isPackaged, process.env);
+const surfaced = surfaceRecorder(tests.surfaceLog);
 
 function createWindow(hash = ''): void {
+  const web = secureWebPreferences(join(here, 'preload.cjs'));
   window = new BrowserWindow({
-    ...(inactiveForTests ? { show: false } : {}),
+    ...(tests.inactive ? { show: false } : {}),
+    // 不显示时也不进任务栏，页面不降频（脚本经调试端口照常取数据）
+    ...(tests.hidden ? { skipTaskbar: true } : {}),
     width: 1100,
     height: 760,
     minWidth: 720,
     minHeight: 480,
     title: 'PalDock',
-    webPreferences: secureWebPreferences(join(here, 'preload.cjs')),
+    webPreferences: tests.hidden ? { ...web, backgroundThrottling: false } : web,
   });
   lockDown(window);
-  if (inactiveForTests) window.showInactive();
+  if (!tests.hidden) surfaced('window');
+  if (tests.inactive && !tests.hidden) window.showInactive();
   // 托盘常驻时关窗口只是隐藏；第一次提示一句服务还在跑
   window.on('close', (event) => {
     const { action, hint } = onWindowClose(settings, quitting);
@@ -400,6 +408,37 @@ function createWindow(hash = ''): void {
   void window.loadURL(`${RENDERER_URL}${hash}`);
 }
 
+/** 托盘图标、桌宠、召唤桌宠的快捷键（测试时什么都不露的话不建）。 */
+function startSurfaces(): void {
+  surfaced('tray');
+  tray = new AppTray(STATIC_DIR, {
+    open: () => showWindow(),
+    quit: () => app.quit(),
+    mode: () => settings.lifecycle,
+    setMode: setLifecycle,
+    focus: () => focus,
+    setFocus,
+    pet: () => settings.pet.enabled,
+    togglePet: () => updatePet({ enabled: !settings.pet.enabled }),
+    petClickThrough: () => !!pet?.clickThroughOn,
+    togglePetClickThrough: () => pet?.setClickThrough(!pet.clickThroughOn),
+  });
+  surfaced('pet');
+  pet = new PetWindow(PET_URL, join(here, 'preload.cjs'), {
+    settings: () => settings.pet,
+    update: updatePet,
+    open: showWindow,
+    focusItem: () => focusMenuItem(focus, setFocus),
+    view: petView,
+    clickThroughChanged: () => tray?.rebuildMenu(),
+    crashedOff: petCrashedOff,
+  });
+  pet.apply();
+  // 被别的程序占了就算了，设置页照样写着；用托盘和主窗口也能做同样的事
+  surfaced('shortcut');
+  if (!globalShortcut.register(PET_SHORTCUT, summonPet)) console.warn(`快捷键 ${PET_SHORTCUT} 注册失败`);
+}
+
 async function boot(): Promise<void> {
   if (!app.requestSingleInstanceLock()) return app.quit();
   app.on('second-instance', () => showWindow());
@@ -413,30 +452,9 @@ async function boot(): Promise<void> {
   serveRenderer(STATIC_DIR, avatarsDir());
   registerIpc();
   if (process.env.PALDOCK_DIAGNOSTICS === '1') startPowerDiagnostics(dataRoot);
-  tray = new AppTray(STATIC_DIR, {
-    open: () => showWindow(),
-    quit: () => app.quit(),
-    mode: () => settings.lifecycle,
-    setMode: setLifecycle,
-    focus: () => focus,
-    setFocus,
-    pet: () => settings.pet.enabled,
-    togglePet: () => updatePet({ enabled: !settings.pet.enabled }),
-    petClickThrough: () => !!pet?.clickThroughOn,
-    togglePetClickThrough: () => pet?.setClickThrough(!pet.clickThroughOn),
-  });
-  pet = new PetWindow(PET_URL, join(here, 'preload.cjs'), {
-    settings: () => settings.pet,
-    update: updatePet,
-    open: showWindow,
-    focusItem: () => focusMenuItem(focus, setFocus),
-    view: petView,
-    clickThroughChanged: () => tray?.rebuildMenu(),
-    crashedOff: petCrashedOff,
-  });
-  pet.apply();
-  // 被别的程序占了就算了，设置页照样写着；用托盘和主窗口也能做同样的事
-  if (!globalShortcut.register(PET_SHORTCUT, summonPet)) console.warn(`快捷键 ${PET_SHORTCUT} 注册失败`);
+  // 测试时什么都不露（test-switches.ts）：没有托盘、桌宠、快捷键，mac 上也不进程序坞
+  if (tests.hidden) app.dock?.hide();
+  else startSurfaces();
   if (!startsHidden(process.argv, settings.lifecycle)) createWindow();
   host = new ServiceHost(dataRoot, (status) => void onHostStatus(status).catch(() => {}), onJobs);
   host.start();
@@ -460,7 +478,9 @@ async function boot(): Promise<void> {
     event.preventDefault();
     if (stopping) return;
     // 有长任务在跑（AU-14）：先问「等它跑完 / 现在停掉」；选等就不退出，留在托盘
-    const ask = jobQuitDialog(runningJobs);
+    // 测试时不弹框，照常停
+    const ask = tests.hidden ? undefined : jobQuitDialog(runningJobs);
+    if (ask) surfaced('quit-dialog');
     if (ask && dialog.showMessageBoxSync(ask) === 0) {
       quitting = false;
       // 随界面退出模式下窗口已经关了：重新打开，不留一个看不见的进程

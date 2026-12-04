@@ -109,13 +109,14 @@ export function autoApprovable(approval, outDir, caseless = process.platform ===
   return cwd === dir || cwd.startsWith(`${dir}${sep}`);
 }
 
-/** 最后一行写哪种结果、退出码几：起不来 3、护栏停下 2、有轮没过（或有残留进程）1、全部通过 0。 */
+/** 最后一行写哪种结果、退出码几：起不来 3、护栏停下 2、有轮没过（或有残留进程、不该露的露到了桌面上）1、全部通过 0。 */
 export function outcome(report) {
   if (report.startFailed) return { code: 3, line: `结果：起不来（${report.startFailed}）` };
   if (report.stopped) return { code: 2, line: `结果：护栏停下（${report.stopped}），跑了 ${report.rounds.length} 轮` };
   const failed = report.rounds.filter((r) => !r.pass).length;
   if (failed > 0) return { code: 1, line: `结果：${failed}/${report.rounds.length} 轮没过` };
   if (report.processesLeft > 0) return { code: 1, line: `结果：轮次都过了，但留下 ${report.processesLeft} 个进程` };
+  if (report.hidden && report.surfaces?.length > 0) return { code: 1, line: `结果：轮次都过了，但桌面上露出了：${[...new Set(report.surfaces)].join('、')}` };
   if (report.rounds.length === 0) return { code: 1, line: '结果：一轮都没跑' };
   return { code: 0, line: `结果：全部通过（${report.rounds.length} 轮）` };
 }

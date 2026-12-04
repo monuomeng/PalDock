@@ -90,5 +90,9 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     expect(outcome({ rounds: [pass], processesLeft: 2 }).code).toBe(1);
     expect(outcome({ rounds: [] }).code).toBe(1);
     expect(outcome({ rounds: [pass, pass], processesLeft: 0 })).toEqual({ code: 0, line: '结果：全部通过（2 轮）' });
+    // 什么都不露的时候露出了窗口、通知：算没过；--show-window 时窗口本来就会出现
+    expect(outcome({ rounds: [pass], processesLeft: 0, hidden: true, surfaces: ['window', 'notification', 'window'] })).toEqual({ code: 1, line: '结果：轮次都过了，但桌面上露出了：window、notification' });
+    expect(outcome({ rounds: [pass], processesLeft: 0, hidden: false, surfaces: ['window', 'tray'] }).code).toBe(0);
+    expect(outcome({ rounds: [pass], processesLeft: 0, hidden: true, surfaces: [] }).code).toBe(0);
   });
 });

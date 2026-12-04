@@ -18,7 +18,9 @@
 // 按超时算没过，记 approvalsOther。
 // 报告 <out>/d-eval.json 只有布尔值和数字（是否出计划、节点角色、是否出卡片、是否截断、文件是否只新建、token 数），不记回复正文；
 // leftovers 一节只有路径和条数（这次产生的 Claude 会话按会话 ID 删掉，Codex 的删不了，写明留了几条、在哪）；processesLeft 是结束后还在的进程数。
-// 退出码：起不来 3、护栏停下 2、有轮没过或留下进程 1、全部通过 0；最后一行写明是哪种。
+// 桌面上什么都不露（PALDOCK_TEST_HIDDEN=1，只在开发构建里认）：窗口不显示、不弹通知、没有桌宠和托盘图标；--show-window 时照常显示
+// （窗口出现但不抢前台）。真的露出来的动作记在临时目录的 surfaces.log，报告里 surfaces 列出来，不为空算没过。
+// 退出码：起不来 3、护栏停下 2、有轮没过、留下进程或桌面上露出了东西 1、全部通过 0；最后一行写明是哪种。
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -49,12 +51,15 @@ const fakeTag = opt('--fake-tag', null);
 if (real && executors.includes('claude') && !models.claude) console.log('WARN  没给 --claude-model：Claude 用执行器默认的模型');
 mkdirSync(out, { recursive: true });
 
-const h = harness({ prefix: 'pd-deval-', env: { PALDOCK_COORDINATOR_EVAL: '1' } });
+const hidden = !argv.includes('--show-window');
+const h = harness({ prefix: 'pd-deval-', env: { PALDOCK_COORDINATOR_EVAL: '1', ...(hidden ? { PALDOCK_TEST_HIDDEN: '1' } : {}) } });
+const surfaceLog = join(h.work, 'surfaces.log');
+h.env.PALDOCK_TEST_SURFACE_LOG = surfaceLog;
 // 真实执行器：用本机装的 Codex / Claude Code 和它们自己的登录，不用脚手架默认的模拟执行器
 if (real) for (const key of ['PALDOCK_CODEX_PATH', 'PALDOCK_CLAUDE_PATH', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR']) delete h.env[key];
 const repo = join(h.work, 'shopdemo');
 const outDir = join(h.work, 'pd-eval-out');
-const report = { startedAt: new Date().toISOString(), mode: fake ? 'fake' : 'real', platform: process.platform, executors, limits, rounds: [], mapping: null, stopped: null, startFailed: null };
+const report = { startedAt: new Date().toISOString(), mode: fake ? 'fake' : 'real', platform: process.platform, hidden, executors, limits, rounds: [], mapping: null, stopped: null, startFailed: null };
 let page;
 let workspaceId;
 
@@ -341,7 +346,8 @@ const intro = [
   `- 护栏：总时长 ${limits.maxMinutes} 分钟，单轮 ${limits.roundMinutes} 分钟（M1 ${limits.m1Minutes} 分钟），累计输入超过 ${limits.maxInput} 停，M1 之前的轮次超过 ${limits.m1SkipOver} 不跑 M1；失败的那轮不重试`,
   `- 只替你批一种审批：R3 里 PalDock 代存文件到临时目录下的 pd-eval-out；别的审批一律不批，那一轮当场结束`,
   `- 临时目录：${h.work}（数据、演示仓库、存文件的目录都在里面，结束后整个删掉）`,
-  `- 不碰你装的 PalDock 和它的数据：用临时数据目录和临时 userData，另起一个开发版窗口`,
+  `- 不碰你装的 PalDock 和它的数据：用临时数据目录和临时 userData，另起一个开发版`,
+  hidden ? `- 桌面上什么都不露：窗口不显示、不弹通知、没有桌宠和托盘图标；真的露出来的会记进报告的 surfaces，不为空算没过` : `- 窗口会显示（--show-window），出现时不抢前台；会有托盘图标和桌宠`,
   `- 结束后：删掉这次产生的 Claude 会话（按会话 ID）；Codex 的会话删不了，报告里写明几条、在哪`,
   `- 报告：${join(out, 'd-eval.json')}，只有布尔值和数字`,
 ];
@@ -409,6 +415,7 @@ try {
   await stopApp(app);
   await sleep(3000);
   report.processesLeft = tree.filter(alive).length;
+  report.surfaces = existsSync(surfaceLog) ? readFileSync(surfaceLog, 'utf8').split('\n').filter(Boolean) : [];
   try {
     report.leftovers = cleanLeftovers();
   } catch (error) {

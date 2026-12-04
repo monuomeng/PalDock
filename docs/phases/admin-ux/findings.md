@@ -645,3 +645,10 @@ chat.get 最坏情况估算（按中文 3 字节一个字算，各项都取上�
 - 1d11c92 只改了文档，和它无关。失败在 tests/integration/p4-stop-tree.test.ts:237，`alive(c.pid)` 是真：PalDock 已经核实为 exited、追踪的进程数够、C 的端口也连不上了，紧接着按进程号看 C 还「活着」。
 - 用例的 alive 只看进程号（`process.kill(pid, 0)`），PalDock 核实时按身份（进程号加启动时间）。两种可能：Windows 很快把这个进程号给了别的进程（进程号复用），或 C 还在退出的最后一步。日志里没有更多信息，云端复现不了（Linux 上不出现）。
 - 这条用例本地出过一次别的断言失败（上面「补杀失败：C 仍可连上」那条，记次数：1）。这里另记：Windows CI 记次数 1。按规矩不重跑，不放松断言。再出现就把 C 的进程号和启动时间、核实时看到的身份打进断言信息，分清是复用还是没退干净。
+
+## 评估时桌面上什么都不露（Willem 2026-12-04 07:28Z：「十二点的时候我要开会，不要在我桌面端弹出测试」）
+
+- 原来的 PALDOCK_TEST_INACTIVE_WINDOW 只是不抢前台，窗口照样出现；评估里的卡片、计划、审批走 delivery.interrupt 会弹系统通知，新数据目录里桌宠默认开着，托盘也会多一个图标。
+- 加了 PALDOCK_TEST_HIDDEN=1（apps/desktop/src/test-switches.ts，只在没打包的开发构建里认，打包版判断有用例）：主窗口不显示（show:false，所有 show / showInactive 的路径都不走）、不进任务栏（skipTaskbar）、mac 上不进程序坞、页面不降频（backgroundThrottling:false，脚本经调试端口照常取数据）；不建托盘、桌宠，不注册召唤桌宠的快捷键，两处系统通知都不发，退出时有长任务也不弹框。
+- PALDOCK_TEST_SURFACE_LOG=文件：真的露到桌面上的动作（显示窗口、通知、托盘、桌宠、快捷键、退出弹框）每次记一行。d-eval 默认带上 HIDDEN 和这个记录，报告里列 surfaces，不为空算没过（退出码 1）；--show-window 时照常显示。
+- 子进程的控制台窗口：查了全部 spawn / execFile，Windows 上会走到的都带了 windowsHide（Codex app-server、Claude Code、检查命令、git、taskkill、取进程树的 PowerShell、托管进程、全屏检测）；只有 mac 的钥匙串命令没带，mac 上没有控制台窗口。真实 Codex / Claude 自己再起的子进程（它们跑的命令）归执行器管，PalDock 管不到，没核实会不会闪窗口。
