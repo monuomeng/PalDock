@@ -706,7 +706,7 @@ chat.get 最坏情况估算（按中文 3 字节一个字算，各项都取上�
 - `git branch <新名字>` 会建分支，现在仍算只读。
 - 仓库自己的 .git/config 里如果配了 core.fsmonitor、diff.external，`git status`／`git diff` 本身也会跑它。这不是命令写法能拦住的。
 
-**另记一句**：协调助手对话 Run 的自动放行（`allow:coordinator_readonly`）只在审计表里能看到，团队动态里没有。监督线程定先不在对话里显示。
+**另记一句**：协调助手对话 Run 的自动放行（`allow:coordinator_readonly`，Willem 2026-12-04 09:45Z 选定，跟评估开关走）只在审计表里能看到，团队动态里没有。监督线程定先不在对话里显示。
 
 **第二轮（16c2376 之后，监督线程又实测出绕过）**：git diff --out$'p'ut=x、git diff --out\put=x 在 bash 里真的写出了文件；cmd 的 git diff --out^put=x 也判成只读。原因是 UNSAFE_GIT 只去掉引号，然后按原文匹配。
 
