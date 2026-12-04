@@ -434,6 +434,33 @@ check(
   mentionSend.options[0] === '交给协调助手' && !mentionSend.coordinator && mentionSend.sent?.taskId === 'task-mention' && mentionSend.sent?.memberId === 'm-dev' && mentionSend.sent?.text === '日志路径改一下' && !mentionSend.say,
   JSON.stringify(mentionSend),
 );
+// 引用一条消息（plan：@ 时可以引用一条）：点消息上的「引用」，输入框上面出「引用：…」，随 @ 发出 quotedMessageId，发完清掉；× 不引用了
+await goShown('#/task/task-mention?r=quote');
+const quoted = await page.evaluate(async () => {
+  const bridge = window.paldock;
+  const original = bridge.request;
+  const calls = [];
+  bridge.request = (name, args) => (calls.push([name, args]), name === 'task.mention' ? Promise.resolve({ ok: true, value: {} }) : original(name, args));
+  const wait = async (ok) => { for (let i = 0; i < 50 && !ok(); i++) await new Promise((r) => setTimeout(r, 50)); };
+  const msgOf = (id) => [...document.querySelectorAll('.tg-stream .msg')].find((m) => m.querySelector(`[data-mention="${id}"]`));
+  msgOf('men-h').querySelector('[data-action="quote"]').click();
+  await wait(() => document.querySelector('.quote-chip'));
+  const chip = document.querySelector('.quote-chip')?.textContent ?? '';
+  document.querySelector('[data-action="quote-clear"]').click();
+  await wait(() => !document.querySelector('.quote-chip'));
+  const cleared = !document.querySelector('.quote-chip');
+  msgOf('men-h').querySelector('[data-action="quote"]').click();
+  await wait(() => document.querySelector('.quote-chip'));
+  document.getElementById('task-say-to').value = 'm-dev';
+  const input = document.getElementById('task-say');
+  input.value = '按这条改';
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await wait(() => calls.some(([n]) => n === 'task.mention'));
+  await wait(() => !document.querySelector('.quote-chip'));
+  bridge.request = original;
+  return { chip, cleared, quotedMessageId: calls.find(([n]) => n === 'task.mention')?.[1]?.quotedMessageId, gone: !document.querySelector('.quote-chip') };
+});
+check('引用一条消息：输入框上写引用了哪句，随 @ 发出引用的消息编号，发完清掉；× 不引用了', quoted.chip.includes('引用：@开发助手 日志写到') && quoted.cleared && quoted.quotedMessageId === 32 && quoted.gone, JSON.stringify(quoted));
 // 长原话整段显示、不横向撑开；窄窗口下说明行和按钮换行，不溢出；交给谁的下拉不挤掉提示语
 await goShown('#/task/task-mention?r=wide');
 const mentionWide = () =>

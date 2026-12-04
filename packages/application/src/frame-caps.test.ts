@@ -1,6 +1,6 @@
-import type { MessageRecord, PlanDetail, PlanRecord, RunDetail, RunRecord, TaskStatus } from '@paldock/contracts';
+import type { MentionRecord, MessageRecord, PlanDetail, PlanRecord, RunDetail, RunRecord, TaskStatus } from '@paldock/contracts';
 import { describe, expect, it } from 'vitest';
-import { capText, fitConversation, foldPlan, foldRuns, FRAME_CAPS, jsonBytes } from './frame-caps.js';
+import { capText, fitConversation, foldPlan, foldRuns, FRAME_CAPS, jsonBytes, mentionsForFrame } from './frame-caps.js';
 
 const FRAME = 1024 * 1024;
 const message = (id: number, body: string): MessageRecord =>
@@ -80,5 +80,21 @@ describe('对话页计划这部分到上限', () => {
     expect(detail.plans.at(-1)!.folded).toBeUndefined();
     const small = [plan(1, 'succeeded', 1000)];
     expect(fitConversation({ messages: [], plans: small }).plans).toEqual(small);
+  });
+});
+
+describe('@ 投递记录回给界面', () => {
+  it('只回最近 FRAME_CAPS.mentions 条；原话进了任务群的只带开头 200 字，群里那条已经删了的按上限截、写明全文在哪；整帧不到 1 MiB 的一半', () => {
+    const m = (i: number, messageId: number | null): MentionRecord => ({ id: `men_${i}`, body: 'x'.repeat(5000), messageId } as MentionRecord);
+    const list = Array.from({ length: FRAME_CAPS.mentions + 5 }, (_, i) => m(i, i % 2 ? i : null));
+    const out = mentionsForFrame(list);
+    expect(out).toHaveLength(FRAME_CAPS.mentions);
+    expect(out[0]!.id).toBe('men_5');
+    expect(out.find((x) => x.messageId !== null)!.body).toHaveLength(200);
+    const orphan = out.find((x) => x.messageId === null)!.body;
+    expect(orphan).toContain('全文在数据库里');
+    expect(jsonBytes(orphan)).toBeLessThanOrEqual(FRAME_CAPS.mentionBody);
+    const big = mentionsForFrame(Array.from({ length: FRAME_CAPS.mentions }, (_, i) => ({ ...m(i, null), body: '中'.repeat(8000) })));
+    expect(jsonBytes(JSON.stringify(big))).toBeLessThan(512 * 1024);
   });
 });

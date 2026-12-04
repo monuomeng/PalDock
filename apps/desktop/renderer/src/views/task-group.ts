@@ -106,8 +106,8 @@ function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null, re
   const carded = new Set(approvals.map(({ approval }) => approval.id));
   const members = new Map((detail.members ?? []).map((m) => [m.role, m.name]));
   const items: Item[] = [
-    ...(talk?.origin ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, false) })),
-    ...(talk?.messages ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, true, mentionLine(talk?.mentions ?? [], m.id, refresh)) })),
+    ...(talk?.origin ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, false, null, quoteOf(task.id, m, refresh)) })),
+    ...(talk?.messages ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, true, mentionLine(talk?.mentions ?? [], m.id, refresh), quoteOf(task.id, m, refresh)) })),
     ...entriesOf(detail, carded),
     ...approvals.map(({ approval, who, step }) => ({ at: approval.requestedAt, el: approvalCard(approval, who, step, act) })),
     ...(plan ? [planItem(plan, act)] : []),
@@ -198,7 +198,16 @@ function mentionLine(mentions: readonly MentionRecord[], messageId: number, refr
   );
 }
 
-function messageView(m: MessageRecord | TaskMessage, recorded: boolean, mention: HTMLElement | null = null): HTMLElement {
+/** 要引用的那条消息（AU-09：@ 成员时可以引用一条）：按任务记着，重绘后还在，发出去或点 × 后清掉。 */
+const quoting = new Map<string, { id: number; head: string }>();
+
+const quoteOf = (taskId: string, m: MessageRecord | TaskMessage, refresh: () => void) => () => {
+  quoting.set(taskId, { id: m.id, head: m.body.replace(/\s+/g, ' ').slice(0, 60) });
+  refresh();
+  document.getElementById('task-say')?.focus();
+};
+
+function messageView(m: MessageRecord | TaskMessage, recorded: boolean, mention: HTMLElement | null = null, quote?: () => void): HTMLElement {
   if (m.role === 'system') {
     // 专业助手问你的编号问题：任务群的输入框交给协调助手，答问题要在对话里点「回复这个问题」
     const ref = /^Q(\d+)\s/.exec(m.body);
@@ -210,6 +219,7 @@ function messageView(m: MessageRecord | TaskMessage, recorded: boolean, mention:
     m.channel ? h('span', { class: 'from-tag' }, fromChannel(m.channel)) : null,
     // 让协调助手提出这个任务的那几句：在对话里说的，标一下
     !recorded ? h('span', { class: 'kind' }, '在对话里说的') : null,
+    quote ? h('button', { type: 'button', class: 'link msg-quote', 'data-action': 'quote', onclick: quote }, '引用') : null,
   ];
   const elsewhere =
     'replyElsewhere' in m && m.replyElsewhere ? h('p', { class: 'hint' }, '协调助手在对话里一起回复了，', h('a', { href: chatLink({ sessionId: m.sessionId }) }, '去看')) : null;
@@ -292,6 +302,14 @@ function decideItem(view: PlanNodeView, step: number, act: Act): Item[] {
   return card && view.subtask ? [{ at: view.subtask.updatedAt, el: card }] : [];
 }
 
+/** 输入框上面那条「引用：…」：点 × 不引用了；交给协调助手时不带引用，写明。 */
+function quoteChip(taskId: string, refresh: () => void): HTMLElement | null {
+  const q = quoting.get(taskId);
+  if (!q) return null;
+  const clear = h('button', { type: 'button', class: 'link', 'data-action': 'quote-clear', 'aria-label': '不引用了', onclick: () => (quoting.delete(taskId), refresh()) }, '×');
+  return h('p', { class: 'hint quote-chip', 'data-quote': String(q.id) }, h('span', { class: 'quote-head' }, `引用：${q.head}`), ' （只随 @ 成员一起发）', clear);
+}
+
 /** 发出去的话交给了哪个对话：发完后在输入框下面说一句（按任务记着，重绘后还在）。 */
 const sentTo = new Map<string, { sessionId: string }>();
 
@@ -321,8 +339,9 @@ function composer({ task, talk, members }: TaskDetail, refresh: () => void): HTM
     error.textContent = '';
     try {
       if (to.value) {
-        await call('task.mention', { taskId: task.id, memberId: to.value, text, idempotencyKey: `mention-${crypto.randomUUID()}` });
+        await call('task.mention', { taskId: task.id, memberId: to.value, text, quotedMessageId: quoting.get(task.id)?.id ?? null, idempotencyKey: `mention-${crypto.randomUUID()}` });
         sentTo.delete(task.id);
+        quoting.delete(task.id);
       } else {
         const { sessionId } = await call('task.say', { taskId: task.id, text, idempotencyKey: `say-${crypto.randomUUID()}` });
         sentTo.set(task.id, { sessionId });
@@ -351,6 +370,7 @@ function composer({ task, talk, members }: TaskDetail, refresh: () => void): HTM
     'footer',
     { class: 'tg-composer' },
     h('label', { for: 'task-say', class: 'visually-hidden' }, '在任务群里说'),
+    quoteChip(task.id, refresh),
     input,
     error,
     h(

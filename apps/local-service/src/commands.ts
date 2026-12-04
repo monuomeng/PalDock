@@ -3,7 +3,7 @@ import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contrac
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
 import { settingsPreview } from '@paldock/domain';
-import { fitConversation, hostedView, promptSettingsView, refreshPlan, requestRefresh, rolePromptView, saveRolePrompt } from '@paldock/application';
+import { fitConversation, hostedView, mentionsForFrame, promptSettingsView, refreshPlan, requestRefresh, rolePromptView, saveRolePrompt } from '@paldock/application';
 
 /** 处理函数的返回类型由 contracts 的 CommandResults 约束；写入产生的事件由用例层直接广播。 */
 export type Handlers = {
@@ -41,7 +41,7 @@ export function createHandlers(
     'task.renameMember': ({ memberId, name }) => tasks.renameMember(memberId, name),
     'task.say': ({ taskId, text, idempotencyKey }) => coordinator.sayAboutTask(taskId, text, idempotencyKey),
     'task.mention': ({ taskId, memberId, text, quotedMessageId, idempotencyKey }) => mentions.mention({ taskId, memberId, text, quotedMessageId: quotedMessageId ?? null, idempotencyKey }),
-    'task.mentions': ({ taskId }) => store.mentions.ofTask(taskId),
+    'task.mentions': ({ taskId }) => mentionsForFrame(store.mentions.ofTask(taskId)),
     'mention.resend': ({ mentionId, idempotencyKey }) => mentions.resend(mentionId, idempotencyKey),
     'mention.drop': ({ mentionId }) => mentions.drop(mentionId),
     'process.list': (query) => {

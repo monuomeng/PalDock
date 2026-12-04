@@ -1,4 +1,4 @@
-import type { ApprovalRecord, ConversationDetail, MessageRecord, PlanDetail, PlanRecord, RunDetail, TaskStatus } from '@paldock/contracts';
+import type { ApprovalRecord, ConversationDetail, MentionRecord, MessageRecord, PlanDetail, PlanRecord, RunDetail, TaskStatus } from '@paldock/contracts';
 import { taskMachine, textHead, utf8Bytes } from '@paldock/domain';
 
 /**
@@ -14,7 +14,18 @@ export const FRAME_CAPS = {
   detail: 64 * 1024,
   /** 对话页一整帧（chat.get）：别的部分先放，剩下的给消息；离 1 MiB 留出余量。 */
   conversation: 768 * 1024,
+  /** 一个任务回给界面的 @ 投递记录条数（最近的这些）。 */
+  mentions: 200,
+  /** 群里那条消息已经删了的 @ 原话（随对话删掉，记录里留着的那份）：200 条都到上限也不到 1 MiB 的一半。 */
+  mentionBody: 2 * 1024,
 } as const;
+
+/**
+ * @ 投递记录回给界面：最近 FRAME_CAPS.mentions 条。原话进了任务群的只带开头 200 字（群里那条消息就是全文）；
+ * 那条消息已经删了的，按 mentionBody 截，写明全文在数据库里。
+ */
+export const mentionsForFrame = (list: readonly MentionRecord[]): MentionRecord[] =>
+  list.slice(-FRAME_CAPS.mentions).map((m) => ({ ...m, body: m.messageId === null ? capText(m.body, FRAME_CAPS.mentionBody, '在数据库里') : m.body.slice(0, 200) }));
 
 /** 一段文字放进 JSON 帧里占多少字节（控制字符、引号要转义，最多一个字符变 6 字节）。 */
 export const jsonBytes = (text: string): number => utf8Bytes(JSON.stringify(text));
