@@ -22,6 +22,9 @@
 //   [mock:mcp]             启动 --mcp-config 给的 MCP 服务器，列出工具、调用 get_task / submit_result，再越权调用 get_status，
 //                          把结果（JSON）作为最后一条回复
 //   [mock:unmet]           （开发助手）调 submit_result 交接「目标没达成」（goalMet: false），不改文件（端到端冒烟用）
+//   [mock:propose-team]   （协调助手）提一版两步、两个助手的计划（开发写改动 → 文档写说明），会开开工会（端到端冒烟用）
+//   开工会（AU-13）：提示词里有「这是开工会：」时交一个问题；有「请调用 answer_kickoff」时逐条作答，第一条标 askUser 问你
+//                          （这两条先于其他指令判断：提示词里带着你的原话，原话里的指令不是给这一轮的）
 //   [mock:propose-plan]    （协调助手）调 propose_plan 提一版计划：一个开发节点，目标带 [mock:unmet]、路径是 tools/tree.cjs
 //                          （端到端冒烟用：项目里这个文件没提交时会触发开工预检）。[mock:unmet] 先判断，
 //                          所以开发助手的提示词里带着你的原话也不会再提计划
@@ -154,7 +157,17 @@ async function runTurn(text, cwd) {
   // 子代理的输出带 parent_tool_use_id，宿主不应转发
   send({ type: 'stream_event', session_id: sessionId, parent_tool_use_id: 'toolu_sub', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '子代理' } } });
   delta('正在处理。');
-  if (text.includes('[mock:model]')) {
+  const answerKickoff = /请调用 answer_kickoff（kickoffId=([^）]+)）/.exec(text);
+  if (text.includes('这是开工会：')) {
+    const submitted = await withMcp((call) => call('kickoff_questions', { questions: ['改动放在哪个目录？'] }));
+    final = submitted?.isError ? `交问题失败：${JSON.stringify(submitted)}` : '交了一个问题。';
+  } else if (answerKickoff) {
+    const ids = [...text.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]));
+    const brief = { what: '写一个改动，再写说明', how: '先改代码再写文档', result: '改动和说明都在', acceptance: '看得到改动和说明' };
+    const answers = ids.map((questionId, i) => (i === 0 ? { questionId, answer: '建议放在 docs/', askUser: true } : { questionId, answer: '按计划来' }));
+    const answered = await withMcp((call) => call('answer_kickoff', { kickoffId: answerKickoff[1], brief, answers }));
+    final = answered?.isError ? `作答失败：${JSON.stringify(answered)}` : '答完了。';
+  } else if (text.includes('[mock:model]')) {
     // 报告启动参数里的 --model（P4-11）
     const at = args.indexOf('--model');
     final = `model=${at >= 0 ? args[at + 1] : 'default'}`;
@@ -225,6 +238,18 @@ async function runTurn(text, cwd) {
     const secs = Number(/\[mock:plan-job secs=(\d+)\]/.exec(text)?.[1] ?? 30);
     const proposed = await withMcp((call) =>
       call('propose_plan', { title: '跑一个长任务', goal: '跑一个睡一会儿就退出的脚本，看结果', nodes: [{ key: 'job', role: 'developer', title: '跑长任务', goal: `[mock:start-job secs=${secs}] 跑一个长任务` }] }),
+    );
+    final = proposed?.isError ? `提计划失败：${JSON.stringify(proposed)}` : '我提了一版计划，请看计划卡片。';
+  } else if (text.includes('[mock:propose-team]')) {
+    const proposed = await withMcp((call) =>
+      call('propose_plan', {
+        title: '写改动和说明',
+        goal: '写一个改动，再写一份说明',
+        nodes: [
+          { key: 'dev', role: 'developer', title: '写改动', goal: '写一个改动' },
+          { key: 'doc', role: 'docs', title: '写说明', goal: '给这个改动写一份说明', dependsOn: ['dev'] },
+        ],
+      }),
     );
     final = proposed?.isError ? `提计划失败：${JSON.stringify(proposed)}` : '我提了一版计划，请看计划卡片。';
   } else if (text.includes('[mock:propose-plan]')) {

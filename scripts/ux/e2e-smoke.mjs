@@ -286,6 +286,33 @@ try {
     await waitFor(page.evaluate, `${text(`[data-e2e="task-row"][data-task-id="${planTask}"] [data-e2e="task-row-status"]`)}.includes('等你决定：1 个未达成')`),
   );
 
+  // ---- AU-13 开工会：两步、两个助手的计划，点「确认，开工」→ 成员交问题 → 协调助手作答、问你 → 你答 → 派工 ----
+  // 2026-12-04 他电脑上点开工后整页「IPC 未连接」：开工会那一轮的 run.created 过不了契约，主进程断开后不再重连。
+  // 这一段全程记下连接状态的每一次变化，并查主进程和服务的输出里没有跳过坏帧、没有发不出去的事件
+  await page.evaluate(`(window.__e2eStates = [], window.paldock.onStatus((s) => window.__e2eStates.push(s.state)), true)`);
+  const outputBefore = app.output.length;
+  await value('chat.send', { sessionId, text: '[mock:propose-team] 写一个改动，再写一份说明', idempotencyKey: 'e2e-team-0001' });
+  await open(`#/chat?session=${encodeURIComponent(sessionId)}`);
+  const teamTask = await waitFor(page.evaluate, `${request('task.list', {})}.then((r) => (r.ok && r.value.find((t) => t.task.title === '写改动和说明')?.task.id) || false)`, 30_000);
+  await check('两个助手的计划提出来了', !!teamTask);
+  // 对话里可能还有前面那版计划的卡片：点最后一个「确认」
+  const confirmLast = `(() => { const el = [...document.querySelectorAll('[data-action="plan-confirm"]')].at(-1); if (!el || el.disabled) return false; el.click(); return true; })()`;
+  await check('点「确认，开工」', await waitFor(page.evaluate, confirmLast, 30_000));
+  // 开工会卡片在任务群里（task-group.ts）
+  await openTask(teamTask);
+  const kickoffSel = '[data-e2e="kickoff-card"][data-status="waiting_user"]';
+  await check('开工会：成员交了问题、协调助手作答，第一条问你', await waitFor(page.evaluate, `!!${q(`${kickoffSel} [data-e2e="kickoff-reply"]`)}`, 60_000), await page.evaluate(text('[data-e2e="kickoff-card"]')));
+  await screenshot('kickoff');
+  await page.evaluate(`(() => { const box = ${q(`${kickoffSel} [data-e2e="kickoff-reply"]`)}; box.value = '放在 docs/ 下面'; box.dispatchEvent(new Event('input')); return true; })()`);
+  await page.evaluate(click(`${kickoffSel} [data-e2e="kickoff-send"]`));
+  await check('你答完开工会开工', await waitFor(page.evaluate, `!!${q('[data-e2e="kickoff-card"][data-status="started"]')}`, 30_000), await page.evaluate(`${q('[data-e2e="kickoff-card"]')}?.dataset.status ?? '没有开工会卡片'`));
+  const workStarted = `${request('task.get', { taskId: teamTask })}.then((r) => r.ok && !!r.value.plan?.nodes.find((n) => n.node.key === 'dev')?.runs.some((x) => x.run.purpose === 'work'))`;
+  await check('开工后开发节点派出去了', await waitFor(page.evaluate, workStarted, 30_000));
+  const states = await page.evaluate('window.__e2eStates');
+  await check('开工会全程和本地服务的连接没断', states.every((state) => state === 'connected'), states.join(' → ') || '没有变化');
+  const output = app.output.slice(outputBefore);
+  await check('主进程没有跳过坏帧，服务没有发不出去的事件', !/\[ipc\] 跳过|event not sendable|ipc frame too large/.test(output));
+
   // ---- 用量（AU-11）：前面跑过的几轮都算进来，按任务能点回任务 ----
   // AU-12：设置页「关于」的版本就是 apps/desktop/package.json 的版本（版本号只写在那一处），数据库是当前版本
   await page.evaluate(`location.hash = '#/settings'`);
