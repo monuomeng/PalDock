@@ -72,7 +72,8 @@ class FakeRuntime implements RuntimeAdapter {
       cancel: async () => {
         if (run.ended) return;
         run.ended = true;
-        onEvent({ type: 'interrupted' });
+        // 叫停时执行器已经回报的用量（2026-12-04 真实评估：叫停的几轮输入记成 0）
+        onEvent({ type: 'interrupted', usage: { inputTokens: 7, outputTokens: 1, cacheReadTokens: 300, cacheWriteTokens: 0 } });
       },
       respondApproval: () => {},
       dispose: async () => {},
@@ -170,6 +171,16 @@ const waitIdle = () => until(() => store.coordinator.runningWake(session.session
 const node = { key: 'dev', role: 'developer', title: '实现', goal: '实现记住我' };
 
 describe('协调助手主会话', () => {
+  it('叫停协调助手这一轮：执行器回报的用量照样记下（不再记成 0）', async () => {
+    await setup();
+    say('你好');
+    const first = await nthRun(1);
+    const subtaskId = store.runs.getRun(first.request.runId)!.subtaskId;
+    expect(supervisor.cancel(subtaskId)).toBe(true);
+    await until(() => store.runs.getRun(first.request.runId)!.status, (s) => s === 'cancelled', '这一轮叫停');
+    expect(store.runs.getUsage(first.request.runId)).toMatchObject({ inputTokens: 7, outputTokens: 1, cacheReadTokens: 300 });
+  });
+
   it('使用者档案（AU-20）：新开会话的说明末尾带上档案，前面原文不变', async () => {
     await setup();
     store.userProfile.set('称呼：Willem');

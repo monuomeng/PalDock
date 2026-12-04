@@ -135,7 +135,8 @@ export type RuntimeEvent =
   | { type: 'completed'; finalMessage: string | null; usage?: RuntimeUsage }
   /** kind：报错类别，适配器给（不给时应用层按原文猜）。 */
   | { type: 'failed'; message: string; kind?: RuntimeErrorKind; usage?: RuntimeUsage }
-  | { type: 'interrupted' }
+  /** 叫停时执行器已经回报的用量（Claude 中断后的 result、Codex 中断前的计数）也带上，不然被叫停的 Run 不算用量。 */
+  | { type: 'interrupted'; usage?: RuntimeUsage }
   /** 与执行器的连接意外断开：结果未知，交给应用层核对。 */
   | { type: 'disconnected'; message: string; kind?: RuntimeErrorKind }
   /** 执行器要问你（Claude 的 AskUserQuestion）：不是审批，转到原对话当作待答问题，答了再交回（2026-11-27 实测）。 */

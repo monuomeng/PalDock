@@ -263,7 +263,8 @@ class CodexRun implements RuntimeRun {
   /** 执行器不响应时直接结束进程树，按「已中断」上报。 */
   private async forceStop(): Promise<void> {
     if (this.finished) return;
-    this.finish({ type: 'interrupted' });
+    const usage = this.usage.usage();
+    this.finish({ type: 'interrupted', ...(usage ? { usage } : {}) });
     await this.dispose();
   }
 

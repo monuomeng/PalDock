@@ -129,7 +129,7 @@ export function resultEvent(result: ClaudeMessage, interruptRequested: boolean):
   if (result.subtype === 'success' && result.is_error !== true) {
     return { type: 'completed', finalMessage: str(result.result) ?? null, ...withUsage };
   }
-  if (interruptRequested && result.subtype === 'error_during_execution') return { type: 'interrupted' };
+  if (interruptRequested && result.subtype === 'error_during_execution') return { type: 'interrupted', ...withUsage };
   const errors = Array.isArray(result.errors) ? result.errors.filter((e): e is string => typeof e === 'string') : [];
   const message = str(result.result) ?? (errors.length > 0 ? errors.join('；') : `Claude Code 以 ${result.subtype ?? '未知状态'} 结束`);
   return { type: 'failed', message: clip(message, 2000), ...withUsage };

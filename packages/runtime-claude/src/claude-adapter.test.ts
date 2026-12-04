@@ -195,11 +195,11 @@ describe('Claude 适配器（模拟 CLI）', () => {
     expect(unknown.events.at(-1)).toMatchObject({ finalMessage: '未知请求被拒绝。' });
   });
 
-  it('取消：发中断，以 error_during_execution 结束时报「已中断」', async () => {
+  it('取消：发中断，以 error_during_execution 结束时报「已中断」，带上那条 result 里的用量', async () => {
     const { events, finished, run: handle } = await runToEnd('[mock:slow]');
     await handle.cancel();
     await finished;
-    expect(events.at(-1)).toEqual({ type: 'interrupted' });
+    expect(events.at(-1)).toMatchObject({ type: 'interrupted', usage: { inputTokens: expect.any(Number) } });
   });
 
   it('取消：执行器不理会中断时，超时后结束进程树并报「已中断」', async () => {
@@ -272,6 +272,8 @@ describe('Claude 事件映射', () => {
     const result = { type: 'result', subtype: 'error_during_execution', is_error: false };
     expect(resultEvent(result, true)).toEqual({ type: 'interrupted' });
     expect(resultEvent(result, false)).toMatchObject({ type: 'failed' });
+    // 被叫停的 Run 也算用量（2026-12-04 真实评估：叫停的几轮输入记成 0）
+    expect(resultEvent({ ...result, usage: { input_tokens: 5, output_tokens: 2, cache_read_input_tokens: 100 } }, true)).toEqual({ type: 'interrupted', usage: expect.objectContaining({ inputTokens: 5, outputTokens: 2, cacheReadTokens: 100 }) });
   });
 
   it('核对：还在调工具算进行中；有中断标记算已中断；下一句用户消息之后的回复不算', () => {

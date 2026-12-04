@@ -1294,6 +1294,7 @@ export class RunSupervisor {
         if (event.usage) store.runs.recordUsage(live.run.id, { ...event.usage, costUsd: event.usage.costUsd ?? null });
         return this.finishFailed(live, REASON.runFailed(live.run.runtime, event.kind ?? runtimeErrorKind(event.message), event.message));
       case 'interrupted':
+        if (event.usage) store.runs.recordUsage(live.run.id, { ...event.usage, costUsd: event.usage.costUsd ?? null });
         return this.finishInterrupted(live, REASON.interrupted);
       case 'disconnected':
         return this.background(this.reconcile(live, event.message));

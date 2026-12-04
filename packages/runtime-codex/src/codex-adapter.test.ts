@@ -258,6 +258,12 @@ describe('协议映射', () => {
     expect(toTurnCheck({ id: 't', status: 'failed', error: null })).toEqual({ status: 'failed', message: 'Codex 没有给出原因' });
   });
 
+  it('中断的 turn 也带上已经回报的用量（被叫停的 Run 不再记成 0）', () => {
+    const usage = { inputTokens: 10, outputTokens: 2, cacheReadTokens: 50, cacheWriteTokens: 0 };
+    expect(finalTurnEvent({ id: 't', status: 'interrupted' }, null, usage)).toEqual({ type: 'interrupted', usage });
+    expect(finalTurnEvent({ id: 't', status: 'interrupted' }, null)).toEqual({ type: 'interrupted' });
+  });
+
   it('fileChange 带 grantRoot 时一并列入路径', () => {
     const request = toApprovalRequest('item/fileChange/requestApproval', { itemId: 'x', grantRoot: 'C:/' }, '7', new Map());
     expect(request).toMatchObject({ kind: 'file_change', paths: ['C:/'], summary: '修改 1 个文件' });

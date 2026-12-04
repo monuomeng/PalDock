@@ -182,7 +182,7 @@ export function finalTurnEvent(turn: CodexTurn, lastAgentMessage: string | null,
     case 'failed':
       return { type: 'failed', message: check.message, ...(check.kind ? { kind: check.kind } : {}), ...withUsage };
     case 'interrupted':
-      return { type: 'interrupted' };
+      return { type: 'interrupted', ...withUsage };
     default:
       return { type: 'disconnected', message: `turn 以未知状态结束：${turn.status}` };
   }
