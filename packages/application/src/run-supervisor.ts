@@ -1499,6 +1499,15 @@ export class RunSupervisor {
       // 每一句都只读、但有变量展开不出来：判断不了读的是哪里，不当成项目内命令直接放行，按授权交协调助手（2026-11-30 Willem 定）
       const check = request.kind === 'command' ? readOnlyCheck(request.command ?? '').kind : null;
       const uncertain = check === 'uncertain';
+      // 答复轮的只读由宿主定（监督线程 11:02Z），不看角色的审批严格度、不走授权、不交协调助手：
+      // 宿主判定只读的、跑测试的命令放行，别的命令和其他种类的权限请求一律问你（改文件上面已拒）
+      if (live.reply) {
+        if (request.kind === 'command' && (check === 'readonly' || isTestCommand(request.command ?? ''))) {
+          this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:reply_readonly');
+          return this.reply(live, request.nativeRequestId, 'allow_once');
+        }
+        return this.askApproval(live, request, undefined);
+      }
       // 只读角色（调研、审阅）的 Claude 命令：宿主判定只读的、跑测试的才直接放行；别的命令可能写文件，
       // 按改文件走授权（能代批的交协调助手，否则问你；审阅没有任务授权，一律问你）（Willem 2026-12-04 09:46Z 选定）
       const readonlyWrites = live.policy.isolation === 'readonly' && live.run.runtime === 'claude' && request.kind === 'command' && check !== 'readonly' && !isTestCommand(request.command ?? '');

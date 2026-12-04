@@ -861,3 +861,62 @@ describe('Claude 成员各类命令宿主怎么处理（Willem 2026-12-04 09:46Z
     expect(await handling(run, command('pnpm test -- --reporter=dot', cwd))).toBe(`放行:${ALLOW}`);
   });
 });
+
+// 监督线程 2026-12-04 11:02Z：答复轮（AU-09 3b）的只读由宿主定，不看角色的审批严格度、不走任务授权、不交协调助手
+describe('答复轮里的权限请求宿主怎么处理（AU-09 3b）', () => {
+  async function handling(run: FakeRun, what: Omit<RuntimeApprovalRequest, 'nativeRequestId'>): Promise<string> {
+    const before = total();
+    const auditBefore = audit('approval.auto').length;
+    let done = false;
+    const answer = run.ask(what).finally(() => (done = true));
+    const asked = new Promise<string>((resolve) => {
+      const poll = () => {
+        if (done) return;
+        if (total() <= before) return void setTimeout(poll, 5);
+        const row = store.db.get<{ routed_to: string | null }>(`SELECT routed_to FROM approvals ORDER BY requested_at DESC, rowid DESC LIMIT 1`)!;
+        resolve(row.routed_to === 'coordinator' ? '交协调助手' : '问你');
+      };
+      poll();
+    });
+    const result = await Promise.race([answer, asked]);
+    const code = audit('approval.auto').slice(auditBefore).join(',');
+    return result === 'allow_once' ? `放行:${code}` : result === 'deny' ? `拒绝:${code}` : result;
+  }
+
+  for (const executor of ['claude', 'codex'] as const) {
+    for (const approval of ['worktree_auto', 'high_only'] as const) {
+      it(`${executor}，审批严格度 ${approval}：只读命令和跑测试放行，别的命令和扩展权限问你，改文件拒绝`, async () => {
+        await setup();
+        store.agents.setOverride(workspaceId, 'developer', executor);
+        store.projectSettings.setRole(workspaceId, 'developer', store.projectSettings.role(workspaceId, 'developer').version, { approval });
+        const adapter = () => (executor === 'claude' ? claude : codex);
+        const { run } = await startNode('developer', adapter);
+        const subtaskId = store.runs.getRun(run.request.runId)!.subtaskId;
+        run.succeed();
+        await until(() => supervisor.liveRunOf(subtaskId), (r) => r === undefined, '这一轮结束');
+        const session = store.tasks.getSessionOfSubtask(subtaskId)!;
+        supervisor.enqueue(subtaskId, { prompt: '答复一下', review: { sessionId: session.id, role: 'developer' }, reply: true });
+        const reply = await until(() => adapter().runs[1], (r) => r !== undefined, '答复轮开始');
+        await until(() => supervisor.liveRunOf(subtaskId)?.ready, Boolean, '答复轮开好');
+        expect(reply.request.readOnly).toBe(true);
+        const cwd = reply.request.cwd;
+        const got = {
+          rm: await handling(reply, command('rm a.txt', cwd)),
+          redirect: await handling(reply, command('echo a > f', cwd)),
+          status: await handling(reply, command('git status', cwd)),
+          test: await handling(reply, command('pnpm test', cwd)),
+          edit: await handling(reply, { kind: 'file_change', summary: '改 README', paths: [join(cwd, 'README.md')] }),
+          network: await handling(reply, { kind: 'permissions', summary: '联网', network: true } as Omit<RuntimeApprovalRequest, 'nativeRequestId'>),
+        };
+        expect(got).toEqual({
+          rm: '问你',
+          redirect: '问你',
+          status: '放行:allow:reply_readonly',
+          test: '放行:allow:reply_readonly',
+          edit: '拒绝:deny:readonly',
+          network: '问你',
+        });
+      });
+    }
+  }
+});
