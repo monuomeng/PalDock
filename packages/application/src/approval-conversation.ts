@@ -632,11 +632,12 @@ export class ApprovalConversation {
     if (r.kind === 'revert') {
       const hunkIds = r.hunks.filter((h) => h.evidenced).map((h) => h.id);
       const kept = r.kept ? revertKeptText(r.kept) : '';
+      // 撤回会丢掉工作区里的改动、删掉助手新建的文件：和推送、合并一样算高影响（外部渠道要 L2，问题里写明撤谁的改动）
       return {
         ...base,
         label: `撤回助手的改动（${r.scope.label}，${hunkIds.length} 个块，只撤工作区里还没暂存的${kept ? `；${kept.slice(0, -1)}` : ''}）`,
-        target: null,
-        highImpact: false,
+        target: r.scope.label,
+        highImpact: true,
         hunkIds,
         cardHunkIds: r.hunks.map((h) => h.id),
       };

@@ -450,6 +450,29 @@ describe('外部会话', () => {
     return { sent, notifier, conversationId: conv.id };
   }
 
+  it('撤回卡片在外部渠道按高风险：L1 只能取消、提示到电脑上确认，L2 能确认', async () => {
+    await setup();
+    say('把助手的改动撤回');
+    const t1 = await coordinatorTurn(1);
+    const hunk = { id: '0:0', path: 'a.txt', patch: 'diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-a\n+b\n', evidenced: true, note: '', stagedByUser: false };
+    const { record: card } = store.git.proposeOp({
+      workspaceId,
+      sessionId: main.sessionId,
+      runId: null,
+      request: { kind: 'revert', head: 'abc', scope: { kind: 'task', label: '任务「加功能」', taskIds: [] }, hunks: [hunk], kept: { staged: 0, committed: 0, unattributed: 0 } },
+    });
+    const { questionId } = tools(t1).call('suggest_decision', { text: '撤回任务「加功能」的改动？', items: [{ ref: card.id, decision: 'confirm', hunkIds: ['0:0'] }] }) as { questionId: string };
+    t1.succeed('');
+    const item = store.questions.get(questionId)!.items[0]!;
+    await external('L1');
+    expect(conversation.remoteRefusal(item, 'telegram', workspaceId)).toMatch(/只能拒绝；请到电脑上批，或把远程审批等级调到 L2/);
+    await expect(conversation.decideByButton(questionId, store.questions.get(questionId)!.version, 'accept', undefined, 'telegram')).rejects.toThrow(/到电脑上批/);
+    const ws = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setRemoteApprovalLevel(ws.id, ws.version, 'L2');
+    expect(conversation.remoteRefusal(item, 'telegram', workspaceId)).toBeUndefined();
+    expect(gitCalls).toEqual([]);
+  });
+
   it('从 Telegram 发起的对话：问题只发一张卡片回原会话，不再另外外发审批卡；敏感路径只说要到电脑上确认，不写路径', async () => {
     await setup();
     const { sent, notifier } = await external('L2');
@@ -595,7 +618,9 @@ describe('提交块限定在卡片和问题范围内（0.3.9）', () => {
       runId: null,
       request: { kind: 'revert', head: 'abc', scope: { kind: 'session', label: '这个对话发起的任务', taskIds: [] }, hunks: [hunk('0:0'), hunk('1:0')], kept: { staged: 1, committed: 0, unattributed: 0 } },
     });
-    const { questionId } = tools(t1).call('suggest_decision', { text: '撤回这两块？', items: [{ ref: card.id, decision: 'confirm', hunkIds: ['0:0', '1:0'] }] }) as { questionId: string };
+    // 撤回算高影响：问题里要写明撤谁的改动
+    expect(() => tools(t1).call('suggest_decision', { text: '撤回这两块？', items: [{ ref: card.id, decision: 'confirm', hunkIds: ['0:0', '1:0'] }] })).toThrow(/问题里要写明目标：这个对话发起的任务/);
+    const { questionId } = tools(t1).call('suggest_decision', { text: '撤回这个对话发起的任务的这两块？', items: [{ ref: card.id, decision: 'confirm', hunkIds: ['0:0', '1:0'] }] }) as { questionId: string };
     expect(store.questions.get(questionId)!.items[0]!.label).toBe('撤回助手的改动（这个对话发起的任务，2 个块，只撤工作区里还没暂存的；不撤：1 块已暂存）');
     t1.succeed('');
     const msg = say('可以，但只撤第一块');
