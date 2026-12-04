@@ -1,4 +1,4 @@
-import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, OutputService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService } from '@paldock/application';
+import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, MentionService, OutputService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService } from '@paldock/application';
 import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contracts';
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
@@ -20,7 +20,7 @@ export function createHandlers(
   integration: IntegrationService,
   coordinator: CoordinatorService,
   recovery: RecoveryService,
-  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, info: ServiceInfo): Handlers {
+  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, info: ServiceInfo): Handlers {
   return {
     'service.status': () => info,
     'recovery.report': () => recovery.report(),
@@ -40,6 +40,10 @@ export function createHandlers(
     'task.members': ({ taskId }) => tasks.members(taskId),
     'task.renameMember': ({ memberId, name }) => tasks.renameMember(memberId, name),
     'task.say': ({ taskId, text, idempotencyKey }) => coordinator.sayAboutTask(taskId, text, idempotencyKey),
+    'task.mention': ({ taskId, memberId, text, quotedMessageId, idempotencyKey }) => mentions.mention({ taskId, memberId, text, quotedMessageId: quotedMessageId ?? null, idempotencyKey }),
+    'task.mentions': ({ taskId }) => store.mentions.ofTask(taskId),
+    'mention.resend': ({ mentionId, idempotencyKey }) => mentions.resend(mentionId, idempotencyKey),
+    'mention.drop': ({ mentionId }) => mentions.drop(mentionId),
     'process.list': (query) => {
       const rows = 'taskId' in query ? store.processes.ofTask(query.taskId) : store.processes.activeOfWorkspace(query.workspaceId);
       return rows.map((p) => hostedView(p, store.tasks.getTask(p.taskId)?.title ?? null));

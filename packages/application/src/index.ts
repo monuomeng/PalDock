@@ -41,6 +41,7 @@ export * from './output-service.js';
 export * from './coordinator-eval.js';
 export * from './coordinator-readonly.js';
 export * from './user-actions.js';
+export * from './mentions.js';
 export * from './frame-caps.js';
 export * from './node-decisions.js';
 export * from './personal-space.js';

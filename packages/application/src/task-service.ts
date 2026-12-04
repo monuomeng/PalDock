@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
   type DecidedBy,
+  type MentionRecord,
   type AttentionItem,
   type ProjectSetupView,
   AgentRole,
@@ -323,7 +324,7 @@ export class TaskService {
     const channel = task.originConversationId ? (channels.getConversation(task.originConversationId)?.provider ?? null) : null;
     const from = originSession(this.store, task.id);
     const target = from ?? recentSessions(this.store, task.workspaceId)[0];
-    return { messages: messages.ofTask(task.id), origin, sessionId: target?.sessionId ?? null, sessionTitle: target?.title ?? null, fromChat: from !== undefined, since: messages.taskTrackingSince(), channel };
+    return { messages: messages.ofTask(task.id), origin, sessionId: target?.sessionId ?? null, sessionTitle: target?.title ?? null, fromChat: from !== undefined, since: messages.taskTrackingSince(), channel, mentions: this.store.mentions.ofTask(task.id).map(mentionForFrame) };
   }
 
   /** 最新一版计划的节点；确认后带上物化出的子任务和各自允许的操作（逐个验收、恢复）。 */
@@ -722,6 +723,9 @@ export class TaskService {
 }
 
 /** 角色的显示名（团队动态里的「开发助手」「测试助手」）。 */
+/** 投递记录回给界面时：原话就在任务群那条消息里，这里只留开头（消息被删了的留全文，一条不超过 8000 字）。 */
+const mentionForFrame = (m: MentionRecord): MentionRecord => (m.messageId === null ? m : { ...m, body: m.body.slice(0, 200) });
+
 export function roleName(store: StorePort, role: string): string {
   const parsed = AgentRole.safeParse(role);
   return (parsed.success && store.agents.getProfile(parsed.data)?.displayName) || role;

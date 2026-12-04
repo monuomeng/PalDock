@@ -29,6 +29,7 @@ import type {
   RuntimeWrite,
   RuntimeEvent,
   RuntimeRun,
+  SteerAck,
   StorePort,
   SubtaskRecord,
   SubtaskStatus,
@@ -188,6 +189,8 @@ export interface SupervisorDeps {
   askUser?: (input: { runId: string; nativeRequestId: string; text: string }) => boolean;
   /** 列进程、结束单个进程（P4-21 补强，测试替换成构造的进程表）；缺省用 platform 的实现。 */
   processes?: ProcessOps;
+  /** 执行器回报插话走到哪一步（AU-09）：交给投递服务记到 mentions 上。 */
+  onSteerStatus?: (runId: string, mentionId: string, status: 'read' | 'handled' | 'unknown') => void;
 }
 
 /** 一次 Run 的提示词与原生会话：续做或退回重做时沿用 thread，重新开始时不带。 */
@@ -591,6 +594,19 @@ export class RunSupervisor {
   /** 子任务正在跑的那次 Run（排队中的还没有 Run）。 */
   liveRunId(subtaskId: string): string | undefined {
     return this.live.get(subtaskId)?.run.id;
+  }
+
+  /** 这一步正在跑的 Run：哪个成员的、哪个执行器、执行器开好了没有（AU-09 投递时选插话方式）。 */
+  liveRunOf(subtaskId: string): { runId: string; memberId: string | null; runtime: string; ready: boolean } | undefined {
+    const live = this.live.get(subtaskId);
+    return live && { runId: live.run.id, memberId: live.run.memberId, runtime: live.run.runtime, ready: live.handle !== undefined && !live.cancelRequested };
+  }
+
+  /** 往这一步正在跑的 Run 里插一句（AU-09）；Run 已经不是 runId 了、还没拿到句柄、执行器不支持时什么都不发。 */
+  steer(subtaskId: string, runId: string, mentionId: string, text: string): Promise<SteerAck> {
+    const live = this.live.get(subtaskId);
+    if (live?.run.id !== runId || !live.handle?.steer || live.cancelRequested) return Promise.resolve('not_sent');
+    return live.handle.steer(mentionId, text);
   }
 
   /** 取消正在执行或排队的 Run；不在这里的返回 false，由调用方直接改状态。 */
@@ -1325,6 +1341,8 @@ export class RunSupervisor {
         return this.publish(this.settleResult(live, event.nativeRequestId, event.ok, event.detail));
       case 'user_question':
         return this.onUserQuestion(live, event.nativeRequestId, event.questions);
+      case 'steer_status':
+        return this.deps.onSteerStatus?.(live.run.id, event.id, event.status);
       case 'approval_withdrawn':
         return this.onApprovalWithdrawn(live, event.nativeRequestId);
       case 'notice':

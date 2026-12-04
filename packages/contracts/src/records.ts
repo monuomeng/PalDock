@@ -4,6 +4,7 @@ import type { TaskRequirementRecord } from './requirements.js';
 import type { KickoffStatus, KickoffView } from './kickoffs.js';
 import type { HostedProcessView } from './hosted.js';
 import type { TaskMemberView } from './members.js';
+import type { MentionRecord } from './mentions.js';
 import type { MergeOpRecord, PlanPreflightRecord } from './plans.js';
 import type {
   DecidedBy,
@@ -438,7 +439,17 @@ export interface TaskDetail {
    * since：从什么时候起开始记（迁移 046），之前建的任务开工后说的话没有记上。origin：验收依据取自的那几句原话（对话删了就没有）。
    * channel：从哪个外部聊天发起的。对话任务没有。
    */
-  talk?: { messages: TaskMessage[]; origin: MessageRecord[]; sessionId: string | null; sessionTitle: string | null; fromChat: boolean; since: string | null; channel: ChannelProvider | null };
+  talk?: {
+    messages: TaskMessage[];
+    origin: MessageRecord[];
+    sessionId: string | null;
+    sessionTitle: string | null;
+    fromChat: boolean;
+    since: string | null;
+    channel: ChannelProvider | null;
+    /** 群里 @ 成员的投递记录（AU-09），按时间；「再发一次」的和原来那条同一个 messageId。 */
+    mentions?: MentionRecord[];
+  };
   /** 最近一次开工会（AU-13）：成员、问题和回答；没开过的为 null。只有按计划做的任务有。 */
   kickoff?: KickoffView | null;
   /** 这个任务起过的托管进程（AU-14 进程卡），从早到晚；对话任务没有。 */

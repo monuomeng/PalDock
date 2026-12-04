@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -160,6 +160,7 @@ export class LocalService {
   private hosted!: HostedProcessService;
   private outputs!: OutputService;
   private userActions!: UserActionService;
+  private mentions!: MentionService;
   private approvals!: ApprovalConversation;
   private delivery!: DeliveryService;
   private stopper!: StopService;
@@ -209,6 +210,7 @@ export class LocalService {
         service.hosted?.onEvents(events);
         service.outputs?.onEvents(events);
         service.userActions?.onEvents(events);
+        service.mentions?.onEvents(events);
         revokeOnTaskEnd(store, events);
         if (events.some((e) => e.type === 'process.changed' && e.payload.kind === 'job')) service.reportJobs(options.onJobs);
       };
@@ -262,6 +264,7 @@ export class LocalService {
         log,
         gitOps: () => gitOps,
         coordinatorApprovals: true,
+        onSteerStatus: (runId, mentionId, status) => service.mentions.onSteerStatus(runId, mentionId, status),
         ...(options.limits ? { limits: options.limits } : {}),
       });
       service.scheduler = new TaskGraphScheduler({ store, supervisor: service.supervisor, publish, log, kickoff: () => service.kickoff });
@@ -312,6 +315,7 @@ export class LocalService {
       // 宿主代存文件（save_output）：协调助手只读，内容交给宿主存
       service.outputs = new OutputService({ store, publish, log, dataRoot });
       service.userActions = new UserActionService({ store, publish, outputs: () => service.outputs, enqueue: (subtaskId, plan) => service.supervisor.enqueue(subtaskId, plan) });
+      service.mentions = new MentionService({ store, supervisor: service.supervisor, publish, poke: (sessionId) => service.coordinator.poke(sessionId), log });
       plans = new PlanService({ store, scheduler: service.scheduler, integration, supervisor: service.supervisor, kickoff: service.kickoff, publish, log });
       service.plans = plans;
       const tasks = new TaskService({ store, supervisor: service.supervisor, scheduler: service.scheduler, integration, dataRoot, publish });
@@ -368,7 +372,7 @@ export class LocalService {
       // 外部客户端用 PalDock 自己的可执行文件（Electron 以 Node 模式）运行对外服务，不要求另装 Node
       const launch = { command: process.execPath, args: [externalBridgePath()], env: { ...nodeRuntimeEnv(process.execPath), PALDOCK_DATA_ROOT: dataRoot } };
       service.external = new ExternalMcpService({ store, coordinator: service.coordinator, tasks, launch: () => launch });
-      service.handlers = createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, cleanup, service.hosted, service.outputs, {
+      service.handlers = createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, cleanup, service.hosted, service.outputs, service.mentions, {
         version: SERVICE_VERSION,
         dbVersion: store.migration.to,
         startedAt: new Date().toISOString(),

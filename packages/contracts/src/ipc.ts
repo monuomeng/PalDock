@@ -13,6 +13,7 @@ import type { RolePrompt, UserProfile } from './storage.js';
 import type { ConversationDetail, MainSessionRecord, SessionOverview } from './conversations.js';
 import type { RunLaunchRecord } from './run-launches.js';
 import type { MemberProfile, TaskMemberView } from './members.js';
+import type { MentionRecord } from './mentions.js';
 import { UsageDimension, type UsageReport } from './usage.js';
 import type { FocusView } from './focus.js';
 import type { ModelOption } from './runtime.js';
@@ -106,6 +107,18 @@ export const CommandArgs = {
   'task.renameMember': z.object({ memberId: Id, name: z.string().trim().max(40).nullable() }),
   // 任务群输入框（AU-02 b 段）：服务端自己找发起这个任务的对话，界面不传对话
   'task.say': z.object({ taskId: Id, text: z.string().trim().min(1).max(8000), idempotencyKey: z.string().min(8).max(100) }),
+  /** 任务群里 @ 一个成员（AU-09）：原话直接交给它；长度和 task.say 同一个上限（8000 字，不超过一帧里一条消息的上限）。 */
+  'task.mention': z.object({
+    taskId: Id,
+    memberId: Id,
+    text: z.string().trim().min(1).max(8000),
+    quotedMessageId: z.number().int().positive().nullable().optional(),
+    idempotencyKey: z.string().min(8).max(100),
+  }),
+  'task.mentions': z.object({ taskId: Id }),
+  /** 送达未知、未送达的「再发一次」（新开一行）、「不发了」。 */
+  'mention.resend': z.object({ mentionId: Id, idempotencyKey: z.string().min(8).max(100) }),
+  'mention.drop': z.object({ mentionId: Id }),
   /** 托管进程（AU-14）：给 taskId 列这个任务起过的（进程卡），给 workspaceId 列项目里还占着名额的（项目页「常驻进程」）。 */
   'process.list': z.union([z.object({ taskId: Id }), z.object({ workspaceId: Id })]),
   /** 你停一个托管进程（在运行、启动中、没确认停掉的都能停），按进程树核实。 */
@@ -343,6 +356,10 @@ export interface CommandResults {
   'task.members': TaskMemberView[];
   'task.renameMember': void;
   'task.say': { sessionId: string };
+  'task.mention': MentionRecord;
+  'task.mentions': MentionRecord[];
+  'mention.resend': MentionRecord;
+  'mention.drop': MentionRecord;
   'process.list': HostedProcessView[];
   'process.stop': HostedProcessView;
   'member.profile': MemberProfile;
