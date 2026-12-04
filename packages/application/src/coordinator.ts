@@ -349,6 +349,8 @@ export class CoordinatorService {
   ): { messageId: number; wakeId: number; handled: boolean } | undefined {
     this.session(sessionId);
     const added = this.store.transaction(() => {
+      // 同一幂等键重发：这句已经进过对话，什么都不写（先于绑卡片：卡片已被第一次关掉，再绑会报「已经处理过」）
+      if (this.store.coordinator.wakeByKey(dedupeKey)) return undefined;
       // 对话里有在等你的「需要你做」卡片（E1）：唤醒带上卡片原文，只有一张或你指明了哪张时这句就是它的回复；任务群里说的话不算
       const bound = taskId ? undefined : bindReply(this.store, sessionId, text, summary, pick);
       const wake = this.store.coordinator.addWake({ sessionId, trigger: 'user_message', dedupeKey, summary: bound?.summary ?? summary });

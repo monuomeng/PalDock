@@ -88,6 +88,17 @@ describe('「需要你做」卡片：协调助手发', () => {
     expect(() => coordinator.answerAction(b, card(b).version, '再交一次', false, 'k-again')).toThrow(/已经处理过/);
   });
 
+  it('同一幂等键提交两次只算一次、不报错（网络重发）', () => {
+    const { actionId } = ask({ title: '查订单' });
+    const version = card(actionId).version;
+    const messages = () => coordinator.detail(main.sessionId, 50).messages.filter((m) => m.role === 'user').length;
+    coordinator.answerAction(actionId, version, '一共 42 行', false, 'k-twice');
+    const after = { messages: messages(), wake: lastWake().id };
+    expect(() => coordinator.answerAction(actionId, version, '一共 42 行', false, 'k-twice')).not.toThrow();
+    expect({ messages: messages(), wake: lastWake().id }).toEqual(after);
+    expect(card(actionId)).toMatchObject({ status: 'answered', reply: '一共 42 行' });
+  });
+
   it('不做了：写原因，对话里是「不做「标题」：原因」，唤醒说明是不做', () => {
     const { actionId } = ask({ title: '导出报表' });
     coordinator.answerAction(actionId, card(actionId).version, '没有权限', true, 'k-decline');
