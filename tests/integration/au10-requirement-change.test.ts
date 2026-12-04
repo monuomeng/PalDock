@@ -29,6 +29,8 @@ interface Turn {
 /** 每一轮怎么做：返回 'hold' 就一直跑着，等用例调 finish；返回文件就先写进这一轮的工作目录再结束；否则按达成交接后结束。 */
 let onTurn: (turn: Turn) => 'hold' | Record<string, string> | void = () => {};
 const turns: Turn[] = [];
+/** onTurn 里的断言失败了：这一轮按失败结束，until 立刻抛出它，不干等到超时。 */
+let turnError: unknown;
 
 class FakeRuntime implements RuntimeAdapter {
   readonly name = 'claude';
@@ -66,7 +68,13 @@ class FakeRuntime implements RuntimeAdapter {
         gateway.call(caller, 'submit_review', { decision: 'accept', requirementMet: true, reason: '看过了' });
         return turn.finish();
       }
-      const what = onTurn(turn);
+      let what: ReturnType<typeof onTurn>;
+      try {
+        what = onTurn(turn);
+      } catch (error) {
+        turnError ??= error;
+        return turn.fail();
+      }
       if (what === 'hold') return;
       for (const [path, content] of Object.entries(what ?? {})) writeFileSync(join(request.cwd, path), content);
       turn.finish(run.purpose === 'reply' ? '答复了' : '完成');
@@ -92,6 +100,7 @@ let root: string;
 let store: Store;
 let supervisor: RunSupervisor;
 let gateway: McpGateway;
+let gate: ReviewGate;
 let plans: PlanService;
 let mentions: MentionService;
 let proposerRunId: string;
@@ -105,6 +114,8 @@ async function setup(evalOn = true) {
   const repo = join(root, 'repo');
   mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');
+  // 换行不随机器的全局设置变（Windows 上 core.autocrlf=true 会把重建的工作目录检出成 CRLF）；工作目录共用这份配置
+  git(repo, 'config', 'core.autocrlf', 'false');
   writeFileSync(join(repo, 'README.md'), '# demo\n');
   git(repo, 'add', '-A');
   git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
@@ -113,7 +124,6 @@ async function setup(evalOn = true) {
   setCoordinatorEval(evalOn);
   store = await openStore(data);
   let scheduler: TaskGraphScheduler;
-  let gate: ReviewGate;
   const publish = (batch: PersistentEvent[]) => {
     if (closing) return;
     scheduler.onEvents(batch);
@@ -168,11 +178,13 @@ afterEach(async () => {
   closing = false;
   turns.length = 0;
   onTurn = () => {};
+  turnError = undefined;
 });
 
 async function until<T>(read: () => T, ok: (value: T) => boolean, what: string, ms = 15_000): Promise<T> {
   const deadline = Date.now() + ms;
   for (;;) {
+    if (turnError) throw turnError;
     const value = read();
     if (ok(value)) return value;
     if (Date.now() > deadline) throw new Error(`等待超时：${what}（当前 ${JSON.stringify(value)}）`);
@@ -233,8 +245,7 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     await until(() => mention(m.id).status, (s) => s === 'delivered', '送达');
     store.mentions.update(m.id, { status: 'unknown', reason: '模拟没拿到回执' });
     a.finish();
-    await until(() => store.runs.latestRun(node('a')().id)?.status, (s) => s === 'succeeded', 'a 这一轮结束');
-    await new Promise((r) => setTimeout(r, 200));
+    await until(() => gate.isHeld(node('a')().id), Boolean, 'a 的验收等判定');
     expect(node('a')().status).toBe('review');
     expect(node('b')().status).toBe('waiting_dependency');
     expect(turnOf('b', 'work')).toBeUndefined();

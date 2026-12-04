@@ -66,6 +66,11 @@ export class ReviewGate {
     );
   }
 
+  /** 判了通过、但它或它的上游还有 @ 等判定，先扣着没放行（只读）。 */
+  isHeld(subtaskId: string): boolean {
+    return this.held.has(subtaskId);
+  }
+
   onEvents(events: readonly PersistentEvent[]): void {
     for (const event of events) {
       if (event.type === 'run.result_collected') this.batch.add({ kind: 'work', runId: event.aggregateId });
