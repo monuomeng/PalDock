@@ -18,7 +18,7 @@ import { coordinatorEvalOn } from './coordinator-eval.js';
 import { capText, FRAME_CAPS } from './frame-caps.js';
 import { landingSession, originSession } from './landing-session.js';
 import { COORDINATOR_ROLE, memberName, memberNodeKey } from './members.js';
-import { dependentsOf } from './requirement-change.js';
+import { appendChange, dependentsOf, MAX_CHANGE_WORDS } from './requirement-change.js';
 import { HOST_SOURCE } from './stop-service.js';
 import { nodeTitle } from './task-graph-scheduler.js';
 import { settleTask } from './transitions.js';
@@ -305,6 +305,7 @@ export class MentionService {
   recordChange(runId: string): { version: number; mentionId: string; note: string } {
     const target = this.store.mentions.ofRun(runId).find((m) => m.status === 'delivered' && m.judgement === 'pending');
     if (!target) throw new CodedError('bad_request', '这一轮没有等判定的 @：record_requirement_change 只用来登记用户在任务群里 @ 你时改的要求');
+    assertChangeable(target);
     // 登记的这一轮算看过新版本（只认当前版本验收时，它自己的结论不算按旧版本做的）
     this.settle(target.id, { adoptedRunId: runId });
     const { version, note } = this.applyChange(target, 'assistant');
@@ -336,10 +337,12 @@ export class MentionService {
     const subtask = store.tasks.getSubtask(mention.subtaskId)!;
     const name = this.nameOf(mention.memberId);
     const title = nodeTitle(store, subtask);
+    assertChangeable(mention);
     let redo = false;
     const result = store.transaction(() => {
       const previous = store.requirements.current(task.id, subtask.id);
-      const body = clipBody(`${previous?.body ?? task.goal}\n\n你在任务群里 @${name}（「${title}」这一步）改的要求：\n${mention.body}`);
+      const addition = `你在任务群里 @${name}（「${title}」这一步）改的要求：\n${mention.body}`;
+      const body = appendChange({ body: previous?.body ?? task.goal, version: previous?.version ?? null }, addition);
       const ids = [...(previous?.sourceMessageIds ?? []), ...(mention.messageId === null ? [] : [mention.messageId])];
       const requirement = store.requirements.add({ taskId: task.id, kind: 'change', source: 'message', body, sourceMessageIds: ids });
       const judged = store.mentions.judge(mention.id, 'change', by)!;
@@ -389,7 +392,7 @@ export class MentionService {
     const old = from === null ? '旧版本' : `v${from}`;
     for (const node of voided) events.push(...store.tasks.reopenSubtask(node.id, node.version, 'waiting_dependency', `按 ${old} 做的验收作废：要求改成了 v${to}`).events);
     if (events.length > 0) events.push(...settleTask(store, task.id));
-    const parts = [redo ? '；这一步已经做完，回到待做、按新要求重做' : '', voided.length > 0 ? `；${voided.map((n) => `「${n.title}」`).join('、')}按 ${old} 做的验收作废，等它重做完再验` : ''];
+    const parts = [redo ? '；这一步已经做完，回到待做：之前的改动保留，在它上面按新要求接着改' : '', voided.length > 0 ? `；${voided.map((n) => `「${n.title}」`).join('、')}按 ${old} 做的验收作废，等它重做完再验` : ''];
     return { redo, note: parts.join(''), events };
   }
 
@@ -584,9 +587,11 @@ export class MentionService {
 /** 任务群里成员发言的 speaker（答复轮的回复、reply_in_group）。 */
 export const memberSpeaker = (memberId: string): string => `member:${memberId}`;
 
-/** 要求原文最长保留多少字（同 requirements.ts），超了截掉后面。 */
-const MAX_REQUIREMENT = 8000;
-const clipBody = (text: string) => (text.length > MAX_REQUIREMENT ? `${text.slice(0, MAX_REQUIREMENT)}…（后面截断）` : text);
+/** 你那句原话要完整进新一版要求：超过上限的不登记，说上限（不悄悄截）。 */
+function assertChangeable(mention: MentionRecord): void {
+  if (mention.body.length <= MAX_CHANGE_WORDS) return;
+  throw new CodedError('bad_request', `这句话有 ${mention.body.length} 字，超过 ${MAX_CHANGE_WORDS} 字，不能整句记成要求：请用户把要改的地方精简后重新 @`);
+}
 
 /** 做完的步骤因为改要求回到待做（AU-10）：续用它原来的会话，按新版本接着改。 */
 const redoPrompt = (version: number, words: string) =>

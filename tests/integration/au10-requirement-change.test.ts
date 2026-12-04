@@ -5,7 +5,7 @@
  * 离线，模拟执行器（每一轮做什么由用例决定），真实 git 仓库。
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { IntegrationService, McpGateway, MentionService, PlanService, ReviewGate, RunSupervisor, setCoordinatorEval, TaskGraphScheduler, type McpCaller } from '@paldock/application';
@@ -26,8 +26,8 @@ interface Turn {
   fail(): void;
 }
 
-/** 每一轮怎么做：返回 'hold' 就一直跑着，等用例调 finish；否则按达成交接后结束。 */
-let onTurn: (turn: Turn) => 'hold' | void = () => {};
+/** 每一轮怎么做：返回 'hold' 就一直跑着，等用例调 finish；返回文件就先写进这一轮的工作目录再结束；否则按达成交接后结束。 */
+let onTurn: (turn: Turn) => 'hold' | Record<string, string> | void = () => {};
 const turns: Turn[] = [];
 
 class FakeRuntime implements RuntimeAdapter {
@@ -66,7 +66,10 @@ class FakeRuntime implements RuntimeAdapter {
         gateway.call(caller, 'submit_review', { decision: 'accept', requirementMet: true, reason: '看过了' });
         return turn.finish();
       }
-      if (onTurn(turn) !== 'hold') turn.finish(run.purpose === 'reply' ? '答复了' : '完成');
+      const what = onTurn(turn);
+      if (what === 'hold') return;
+      for (const [path, content] of Object.entries(what ?? {})) writeFileSync(join(request.cwd, path), content);
+      turn.finish(run.purpose === 'reply' ? '答复了' : '完成');
     });
     return {
       cancel: async () => end({ type: 'interrupted' }),
@@ -92,6 +95,7 @@ let gateway: McpGateway;
 let plans: PlanService;
 let mentions: MentionService;
 let proposerRunId: string;
+let integration: IntegrationService | undefined;
 let closing = false;
 
 async function setup(evalOn = true) {
@@ -131,8 +135,9 @@ async function setup(evalOn = true) {
   });
   mentions = new MentionService({ store, supervisor, publish, poke: () => {}, log });
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
-  gate = new ReviewGate({ store, supervisor, publish, log, integration: new IntegrationService({ store, supervisor, dataRoot: data, publish, log }) });
-  plans = new PlanService({ store, scheduler, supervisor, publish });
+  integration = new IntegrationService({ store, supervisor, dataRoot: data, publish, log });
+  gate = new ReviewGate({ store, supervisor, publish, log, integration });
+  plans = new PlanService({ store, scheduler, integration, supervisor, publish });
   const workspaceId = store.tasks.ensureWorkspace('repo', repo).id;
   store.coordinator.createMainSession(workspaceId, '默认会话');
   const coord = store.tasks.createTask({ workspaceId, title: 'c', goal: 'g', role: 'coordinator', checkCommand: null, checkConfirmed: false, idempotencyKey: 'c' }).record;
@@ -143,6 +148,7 @@ afterEach(async () => {
   setCoordinatorEval(false);
   closing = true;
   await supervisor?.stop();
+  await integration?.idle();
   store?.close();
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   closing = false;
@@ -160,8 +166,8 @@ async function until<T>(read: () => T, ok: (value: T) => boolean, what: string, 
   }
 }
 
-/** 只读的两种角色：交付直接通过，不走审阅和合并。 */
-type Node = { key: string; role: 'researcher' | 'tester'; dependsOn: string[] };
+/** 只读的两种角色交付直接通过，不走审阅和合并；developer 是写入角色，走审阅、合进任务集成分支。 */
+type Node = { key: string; role: 'researcher' | 'tester' | 'developer'; dependsOn: string[] };
 const A: Node = { key: 'a', role: 'researcher', dependsOn: [] };
 const B: Node = { key: 'b', role: 'tester', dependsOn: ['a'] };
 
@@ -271,7 +277,7 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     expect(redo.request.prompt).toContain(`v${v2}`);
     expect(redo.request.prompt).toContain('改成按周统计');
     expect(redo.request.resumeThreadId).toBe(`thr_${turnOf('a', 'work')!.request.runId}`);
-    expect(hostLines(taskId).some((x) => x.includes('回到待做、按新要求重做'))).toBe(true);
+    expect(hostLines(taskId).some((x) => x.includes('回到待做：之前的改动保留，在它上面按新要求接着改'))).toBe(true);
     // b 按 v1 跑完：不算通过，交给你，原因写明版本
     b.finish();
     await until(() => node('b')().gateStage, (g) => g === 'human', 'b 交给你');
@@ -324,6 +330,12 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
     const m = say(taskId, memberOf('a'), '要导出成 CSV');
     await until(() => mention(m.id).status, (s) => s === 'delivered', '送达');
+    // 原话超过上限的不登记，说上限（不悄悄截）
+    const long = say(taskId, memberOf('a'), '长'.repeat(4001));
+    await until(() => mention(long.id).status, (s) => s === 'delivered', '送达');
+    expect(() => mentions.judge(long.id, 'change')).toThrow(/超过 4000 字/);
+    expect(mention(long.id).judgement).toBe('pending');
+    mentions.judge(long.id, 'question');
     mentions.judge(m.id, 'change');
     expect(mention(m.id)).toMatchObject({ judgement: 'change', judgedBy: 'user' });
     expect(store.requirements.current(taskId)!.body).toContain('要导出成 CSV');

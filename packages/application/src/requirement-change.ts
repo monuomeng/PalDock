@@ -55,3 +55,22 @@ export function upstreamOf(graph: readonly GraphNode[], subtaskId: string): Set<
   }
   return found;
 }
+
+/** 一版要求最长多少字（同 requirements.ts 的原话上限）。 */
+export const MAX_REQUIREMENT = 8000;
+/** 改要求时你那句原话最长多少字：超了不登记（新一版里你这句要完整保留，上一版至少还要留一半地方）。 */
+export const MAX_CHANGE_WORDS = 4000;
+
+/**
+ * 新一版要求的内容：上一版 + 这次改的（addition，含你的原话，完整保留）。超过上限时截上一版的中段，
+ * 头尾留着，中间写明省略了、全文见上一版。
+ */
+export function appendChange(previous: { body: string; version: number | null }, addition: string): string {
+  const whole = `${previous.body}\n\n${addition}`;
+  if (whole.length <= MAX_REQUIREMENT) return whole;
+  const marker = `\n…（中间省略，全文见 ${previous.version === null ? '上一版' : `v${previous.version}`}）…\n`;
+  const room = Math.max(0, MAX_REQUIREMENT - addition.length - marker.length - 2);
+  const head = Math.ceil(room / 2);
+  const kept = `${previous.body.slice(0, head)}${marker}${previous.body.slice(previous.body.length - (room - head))}`;
+  return `${kept}\n\n${addition}`;
+}
