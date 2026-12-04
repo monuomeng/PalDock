@@ -56,6 +56,8 @@ import { createInterface } from 'node:readline';
 import { evalTurn, isEvalTurn } from '../../../scripts/ux/d-eval-mock.mjs';
 
 const args = process.argv.slice(2);
+// MOCK_ARGV_LOG：每次被启动时把参数记一行（AU-07 用例据此证明「测试连接」只跑了 --version 和 auth status、没发提示词）
+if (process.env.MOCK_ARGV_LOG) appendFileSync(process.env.MOCK_ARGV_LOG, `${JSON.stringify(args)}\n`);
 if (args.includes('--version')) {
   process.stdout.write('2.1.325-mock (Claude Code)\n');
   process.exit(0);

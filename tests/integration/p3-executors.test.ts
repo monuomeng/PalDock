@@ -3,7 +3,7 @@
  * 改默认执行器、按项目覆盖都生效；能力检查不通过时不启动执行器，子任务阻塞并写明原因。
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LocalService } from '@paldock/local-service';
@@ -134,6 +134,18 @@ describe('P3 按角色选执行器', () => {
     const blocked = await settled((await create('做不了')).task.id);
     expect(blocked.subtask.status).toBe('blocked');
     expect(blocked.subtask.statusReason).toBe('开发助手不能用 Claude Code：Claude Code 未登录，请先在终端运行 claude 登录。处理好后在设置的「助手」里点「重新检测」');
+  });
+
+  it('测试连接（AU-07）：只重新检测这一个执行器，只跑 --version 和登录状态命令；测完的时间和用了多久留在内存里，设置页读得到', async () => {
+    const log = join(root, 'argv.log');
+    await startService({ MOCK_ARGV_LOG: log, MOCK_CLAUDE_LOGGED_OUT: '1' });
+    await call('agent.settings', {});
+    writeFileSync(log, '');
+    const test = await call('agent.testConnection', { executor: 'claude' });
+    expect(test.discovery).toMatchObject({ runtime: 'claude', available: false, loggedIn: false, minimumVersion: '2.1.325', executable: { path: MOCK_CLAUDE_PATH } });
+    expect(test.ms).toBeGreaterThanOrEqual(0);
+    expect(readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[])).toEqual([['--version'], ['auth', 'status']]);
+    expect(((await call('agent.settings', {})) as AgentSettings).tests.claude).toEqual(test);
   });
 
   it('检测结果有缓存（AU-01②）：缓存里说不可用时，启动前重新检测一次，这时可用就照常启动', async () => {

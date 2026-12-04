@@ -50,8 +50,10 @@ const threadsDir = join(home, 'mock-threads');
 mkdirSync(threadsDir, { recursive: true });
 const startDelayMs = Number(process.env.MOCK_CODEX_START_DELAY_MS ?? 0);
 
+// MOCK_ARGV_LOG：每次被启动时把参数记一行（AU-07 用例据此证明「测试连接」只跑了 --version、没起 app-server）
+if (process.env.MOCK_ARGV_LOG) appendFileSync(process.env.MOCK_ARGV_LOG, `${JSON.stringify(process.argv.slice(2))}\n`);
 if (process.argv.includes('--version')) {
-  process.stdout.write('codex-cli 0.166.0-mock\n');
+  process.stdout.write(`codex-cli ${process.env.MOCK_CODEX_VERSION ?? '0.166.0-mock'}\n`);
   process.exit(0);
 }
 

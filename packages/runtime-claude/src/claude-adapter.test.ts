@@ -89,6 +89,16 @@ describe('Claude 适配器（模拟 CLI）', () => {
     expect(await new ClaudeAdapter({ configuredPath: join(cwd, 'missing.exe') }).discover()).toMatchObject({ available: false });
   });
 
+  it('发现（AU-07「测试连接」走的就是它）：只跑 --version 和 auth status，没发提示词；程序、登录、最低版本分开报', async () => {
+    const log = join(cwd, 'argv.log');
+    const ok = await adapter({ MOCK_ARGV_LOG: log }).discover();
+    expect(ok).toMatchObject({ available: true, loggedIn: true, minimumVersion: '2.1.325', executable: { path: MOCK_CLAUDE_PATH, source: 'configured' } });
+    const out = await adapter({ MOCK_ARGV_LOG: log, MOCK_CLAUDE_LOGGED_OUT: '1' }).discover();
+    expect(out).toMatchObject({ available: false, loggedIn: false, version: '2.1.325-mock', executable: { path: MOCK_CLAUDE_PATH } });
+    const calls = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
+    expect(calls).toEqual([['--version'], ['auth', 'status'], ['--version'], ['auth', 'status']]);
+  });
+
   it('正常流程：thread、turn、只转发主会话的流式输出、完成并带用量', async () => {
     const { events, finished } = await runToEnd('做一点改动');
     await finished;

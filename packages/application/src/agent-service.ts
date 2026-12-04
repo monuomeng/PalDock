@@ -4,6 +4,7 @@ import {
   EXECUTORS,
   type AgentOverrideRecord,
   type AgentSettings,
+  type ConnectionTest,
   type Executor,
   type ModelOption,
   type PersistentEvent,
@@ -29,6 +30,9 @@ export interface AgentServiceDeps {
 
 /** 设置页「助手」：角色的执行器、按项目的覆盖，以及每个角色当前执行器的能力检查。 */
 export class AgentService {
+  /** 每个执行器最近一次「测试连接」：只在内存里（AU-07，不存库）。 */
+  private readonly tests = new Map<string, ConnectionTest>();
+
   constructor(private readonly deps: AgentServiceDeps) {}
 
   /** 设置页「助手」：执行器检测有缓存（AU-01②），refresh 即「重新检测」（刚装好或登录后）；两个执行器并行检查。 */
@@ -40,7 +44,22 @@ export class AgentService {
     const agents = this.deps.store.agents
       .listProfiles()
       .map((profile) => ({ profile, check: checkCapability(profile.workspaceAccess, profile.executor, discovered.get(profile.executor)) }));
-    return { agents, runtimes };
+    return { agents, runtimes, tests: Object.fromEntries(this.tests) };
+  }
+
+  /**
+   * 「测试连接」（AU-07）：清掉这个执行器的检测缓存再检测一次。检测只跑程序自己的 --version 和登录状态命令，
+   * 不起会话、不发模型请求；模型列表的缓存不动。
+   */
+  async testConnection(executor: Executor): Promise<ConnectionTest> {
+    const adapter = this.deps.runtimes[executor];
+    if (!adapter) throw new CodedError('not_found', '没有这个执行器');
+    adapter.refreshDiscovery?.();
+    const started = performance.now();
+    const discovery = await adapter.discover();
+    const test = { discovery, testedAt: new Date().toISOString(), ms: Math.round(performance.now() - started) };
+    this.tests.set(executor, test);
+    return test;
   }
 
   setExecutor(role: AgentRole, expectedVersion: number, executor: Executor, model: string | null = null): void {

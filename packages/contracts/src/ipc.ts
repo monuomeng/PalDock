@@ -8,7 +8,7 @@ import {
   type ConversationRecord,
   type PairingRecord,
 } from './channels.js';
-import { CheckCommand, type AgentOverrideRecord, type AgentSettings, type AttentionItem, type MessageRecord, type RunDetail, type TaskDetail, type TaskSummary, type WorkspaceRecord, type WorkspaceStats } from './records.js';
+import { CheckCommand, type AgentOverrideRecord, type AgentSettings, type AttentionItem, type ConnectionTest, type MessageRecord, type RunDetail, type TaskDetail, type TaskSummary, type WorkspaceRecord, type WorkspaceStats } from './records.js';
 import type { RolePrompt, UserProfile } from './storage.js';
 import type { ConversationDetail, MainSessionRecord, SessionOverview } from './conversations.js';
 import type { RunLaunchRecord } from './run-launches.js';
@@ -296,6 +296,8 @@ export const CommandArgs = {
   'channel.setGroupAllowed': z.object({ conversationId: Id, expectedVersion: Version, allowed: z.boolean() }),
   /** refresh：「重新检测」，清掉执行器检测的缓存（AU-01②）。 */
   'agent.settings': z.object({ refresh: z.boolean().optional() }),
+  /** 设置首页「测试连接」（AU-07）：重新检测一个执行器，只查程序、登录、版本；不发模型请求、不花额度。 */
+  'agent.testConnection': z.object({ executor: Executor }),
   'agent.setExecutor': z.object({ role: AgentRole, expectedVersion: Version, executor: Executor, model: AgentModel.nullable().default(null) }),
   /** 执行器里可选的模型（P4-11）：Codex 问 app-server（model/list），Claude 是 CLI 认的别名；都可以手填。 */
   /** refresh：「重新读取」，清掉这个执行器的模型列表缓存（AU-01②）。 */
@@ -443,6 +445,7 @@ export interface CommandResults {
   'channel.groups': ConversationRecord[];
   'channel.setGroupAllowed': void;
   'agent.settings': AgentSettings;
+  'agent.testConnection': ConnectionTest;
   'agent.setExecutor': void;
   'agent.models': ModelOption[];
   'agent.overrides': AgentOverrideRecord[];

@@ -58,13 +58,15 @@ export class CodexAdapter implements RuntimeAdapter {
   async discover(): Promise<RuntimeDiscovery> {
     const cmd = resolveCodexCommand(this.configuredPath);
     if (!cmd) return { runtime: this.name, available: false, reason: '没找到 Codex', capabilities: CAPABILITIES };
+    // 只跑 --version，不发模型请求、不花额度。登录现在不查（loggedIn 不给 = 没查），查法待设备核对
+    const found = { runtime: this.name, executable: { path: cmd.prefixArgs[0] ?? cmd.command, source: cmd.source }, minimumVersion: MIN_CODEX_VERSION, capabilities: CAPABILITIES };
     const version = await codexVersion(cmd, this.options.extraEnv);
-    if (!version) return { runtime: this.name, available: false, reason: '无法运行 codex --version', capabilities: CAPABILITIES };
+    if (!version) return { ...found, available: false, reason: '无法运行 codex --version' };
     if (!meetsMinimum(version)) {
       const reason = `Codex ${version} 版本过低，需要 ${MIN_CODEX_VERSION} 或更高，请升级（npm i -g @openai/codex）`;
-      return { runtime: this.name, available: false, version, reason, capabilities: CAPABILITIES };
+      return { ...found, available: false, version, reason };
     }
-    return { runtime: this.name, available: true, version, capabilities: CAPABILITIES };
+    return { ...found, available: true, version };
   }
 
   /** 每个适配器只检查一次版本；不满足时不缓存，升级后下一次 Run 重新检查。 */

@@ -24,8 +24,12 @@ export interface RuntimeDiscovery {
   version?: string;
   /** 不可用时的原因，例如未安装、未登录。 */
   reason?: string;
-  /** 找到的可执行文件及来源（例如 PATH、桌面版自带），设置页据此提示。 */
+  /** 找到的可执行文件及来源（例如 PATH、桌面版自带），设置页据此提示；找到了但版本或登录不行时也给。 */
   executable?: { path: string; source: string };
+  /** 登录状态（AU-07「测试连接」）：查了才有；没有这个字段 = 没查（Codex 现在不查，版本不够时也不再查）。 */
+  loggedIn?: boolean;
+  /** PalDock 要求的最低版本（低于它拒绝启动）。 */
+  minimumVersion?: string;
   capabilities: RuntimeCapabilities;
 }
 
@@ -209,6 +213,8 @@ export interface RuntimeAdapter {
   listModels?(): Promise<ModelOption[]>;
   /** 清掉检测和模型列表的缓存（「重新检测」「重新读取」，AU-01②）；没有缓存的适配器不实现。 */
   refresh?(): void;
+  /** 只清掉检测的缓存（设置首页「测试连接」，AU-07）：不动模型列表，免得多起一次执行器进程。 */
+  refreshDiscovery?(): void;
 }
 
 export interface ModelOption {

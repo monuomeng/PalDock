@@ -524,6 +524,15 @@ export interface CapabilityCheck {
 export interface AgentSettings {
   agents: { profile: AgentProfileRecord; check: CapabilityCheck }[];
   runtimes: RuntimeDiscovery[];
+  /** 这次开着 PalDock 时每个执行器最近一次「测试连接」（按执行器名）；只在内存里，重开就没了。 */
+  tests: Record<string, ConnectionTest>;
+}
+
+/** 一次「测试连接」（AU-07）：检测结果、测完的时间、用了多久。 */
+export interface ConnectionTest {
+  discovery: RuntimeDiscovery;
+  testedAt: string;
+  ms: number;
 }
 
 /** 专业助手经 MCP 桥提交的交接记录（每次 Run 一份）。 */

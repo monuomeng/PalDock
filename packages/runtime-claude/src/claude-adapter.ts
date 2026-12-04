@@ -103,12 +103,15 @@ export class ClaudeAdapter implements RuntimeAdapter {
     });
     const cmd = resolveClaudeCommand(this.configuredPath);
     if (!cmd) return unavailable('没找到 Claude Code');
+    // 只跑 --version 和 auth status 两条，不发模型请求、不花额度（设置首页「测试连接」也走这里）
+    const found = { executable: { path: cmd.prefixArgs[0] ?? cmd.command, source: cmd.source }, minimumVersion: MIN_CLAUDE_VERSION };
     const env = commandEnv(cmd, this.options.extraEnv);
     const version = await claudeVersion(cmd, env);
-    if (!version) return unavailable('无法运行 claude --version');
-    if (!meetsMinimum(version)) return unavailable(`Claude Code ${version} 版本过低，需要 ${MIN_CLAUDE_VERSION} 或更高，请升级`, version);
-    if ((await claudeLoggedIn(cmd, env)) === false) return unavailable('Claude Code 未登录，请先在终端运行 claude 登录', version);
-    return { runtime: this.name, available: true, version, executable: { path: cmd.prefixArgs[0] ?? cmd.command, source: cmd.source }, capabilities: CAPABILITIES };
+    if (!version) return { ...unavailable('无法运行 claude --version'), ...found };
+    if (!meetsMinimum(version)) return { ...unavailable(`Claude Code ${version} 版本过低，需要 ${MIN_CLAUDE_VERSION} 或更高，请升级`, version), ...found };
+    const loggedIn = await claudeLoggedIn(cmd, env);
+    if (loggedIn === false) return { ...unavailable('Claude Code 未登录，请先在终端运行 claude 登录', version), ...found, loggedIn };
+    return { runtime: this.name, available: true, version, ...found, ...(loggedIn ? { loggedIn } : {}), capabilities: CAPABILITIES };
   }
 
   /** 每个适配器只检查一次；不满足时不缓存，升级或登录后下一次 Run 重新检查。 */

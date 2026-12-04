@@ -96,6 +96,10 @@ export class CachedRuntime implements RuntimeAdapter {
     this.models.clear();
   }
 
+  refreshDiscovery(): void {
+    this.discovery.clear();
+  }
+
   /** 服务启动时预先读一遍，第一次打开页面不用等。 */
   prefetch(): void {
     void this.discover().catch(() => {});

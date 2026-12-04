@@ -155,6 +155,7 @@ export function createHandlers(
     'channel.groups': () => channels.listGroups(),
     'channel.setGroupAllowed': ({ conversationId, expectedVersion, allowed }) => channels.setGroupAllowed(conversationId, expectedVersion, allowed),
     'agent.settings': ({ refresh }) => agents.settings(refresh),
+    'agent.testConnection': ({ executor }) => agents.testConnection(executor),
     'agent.setExecutor': ({ role, expectedVersion, executor, model }) => agents.setExecutor(role, expectedVersion, executor, model),
     'agent.models': ({ executor, refresh }) => agents.models(executor, refresh),
     'agent.overrides': ({ workspaceId }) => agents.overrides(workspaceId),
