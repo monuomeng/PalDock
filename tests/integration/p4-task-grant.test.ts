@@ -195,12 +195,18 @@ describe('任务代批（P4-15）', () => {
     expect(grant.scope.readDirs.some((d) => d.endsWith('old-review'))).toBe(true);
     const old = join(root, 'old-review');
     const cwd = run.request.cwd;
-    expect(await run.ask(command('git worktree list --porcelain', cwd))).toBe('allow_once');
-    expect(await run.ask(command(`git -C "${old}" status --short && git -C "${old}" log -1 --oneline`, cwd))).toBe('allow_once');
+    // 2026-12-04 监督线程本地全量偶发一次第二句得到 deny、单跑不出：答案不对时把这次 Run 的宿主审计和日志一起报出来，下次能看出是哪条规则
+    const allowed = async (request: Parameters<FakeRun['ask']>[0]) => {
+      const decision = await run.ask(request);
+      const trail = store.db.all<{ action: string; target: string | null; result: string }>(`SELECT action, target, result FROM audit_log WHERE actor = ? ORDER BY id`, `run:${run.request.runId}`);
+      expect(decision, `审计：${JSON.stringify(trail)}；Run：${JSON.stringify(store.runs.getRun(run.request.runId))}；日志：${logs.join(' / ')}`).toBe('allow_once');
+    };
+    await allowed(command('git worktree list --porcelain', cwd));
+    await allowed(command(`git -C "${old}" status --short && git -C "${old}" log -1 --oneline`, cwd));
     // P4-18 实测 Claude 的写法：PowerShell 变量 + 循环，和用 Read 看旧工作树里的文件
     const loop = `$b='${root.replaceAll('\\', '/')}'; foreach ($w in 'old-review') { "=== $w"; git -C "$b/$w" status --porcelain=v1; Get-ChildItem "$b/$w" | Select-Object Name }`;
-    expect(await run.ask(command(loop, cwd))).toBe('allow_once');
-    expect(await run.ask({ kind: 'command', summary: '读取（Read）', readPaths: [join(old, 'README.md')], cwd })).toBe('allow_once');
+    await allowed(command(loop, cwd));
+    await allowed({ kind: 'command', summary: '读取（Read）', readPaths: [join(old, 'README.md')], cwd });
     expect(total()).toBe(0);
     void run.ask(command(`git -C "${join(root, 'elsewhere')}" status`, cwd));
     await until(pending, (p) => p.length === 1, '没登记的目录要问');
