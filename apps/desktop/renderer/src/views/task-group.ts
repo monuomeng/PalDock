@@ -345,15 +345,20 @@ function composer({ task, talk, members }: TaskDetail, refresh: () => void): HTM
   }) as HTMLTextAreaElement;
   // 发送中不再发：连按两次 Enter 不会说两遍
   let sending = false;
-  const send = async () => {
+  // interrupt：打断并纠偏（AU-09 第 6 条），停它正在干活的这一轮，这句话就是纠偏说明
+  const send = async (interrupt = false) => {
     const text = input.value.trim();
+    if (interrupt && !text) {
+      error.textContent = '打断要写纠偏说明：告诉它哪里不对、接下来怎么做';
+      return input.focus();
+    }
     if (!text) return input.focus();
     if (sending) return;
     sending = true;
     error.textContent = '';
     try {
       if (to.value) {
-        await call('task.mention', { taskId: task.id, memberId: to.value, text, quotedMessageId: quoting.get(task.id)?.id ?? null, idempotencyKey: `mention-${crypto.randomUUID()}` });
+        await call('task.mention', { taskId: task.id, memberId: to.value, text, quotedMessageId: quoting.get(task.id)?.id ?? null, idempotencyKey: `mention-${crypto.randomUUID()}`, ...(interrupt ? { interrupt: true } : {}) });
         sentTo.delete(task.id);
         quoting.delete(task.id);
       } else {
@@ -375,6 +380,14 @@ function composer({ task, talk, members }: TaskDetail, refresh: () => void): HTM
       void send();
     }
   });
+  // 选中的成员正在干活时才给「打断并纠偏」
+  const working = new Set(targets.filter((m) => m.status === 'working').map((m) => m.id));
+  const interrupt = h(
+    'button',
+    { type: 'button', 'data-action': 'task-interrupt', title: '停它这一轮，确认停下后按你写的纠偏在原会话里接着做', hidden: !working.has(to.value), onclick: () => void send(true) },
+    '打断并纠偏',
+  ) as HTMLButtonElement;
+  to.addEventListener('change', () => (interrupt.hidden = !working.has(to.value)));
   const sent = sentTo.get(task.id);
   const target = talk?.sessionId ? h('a', { href: chatLink({ sessionId: talk.sessionId }) }, `对话「${talk.sessionTitle ?? '对话'}」`) : '项目最近用过的对话';
   const where = talk?.fromChat
@@ -392,6 +405,7 @@ function composer({ task, talk, members }: TaskDetail, refresh: () => void): HTM
       { class: 'composer-foot' },
       targets.length > 0 ? to : null,
       h('span', { class: 'hint', role: 'status' }, ...(sent ? ['已交给', h('a', { href: chatLink({ sessionId: sent.sessionId }) }, '这个对话'), '里的协调助手。'] : where)),
+      interrupt,
       h('button', { type: 'button', class: 'primary', 'data-action': 'task-say', onclick: () => void send() }, '发送'),
     ),
   );

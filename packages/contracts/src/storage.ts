@@ -218,6 +218,8 @@ export interface TaskStorePort {
   transitionSubtask(id: string, expectedVersion: number, to: SubtaskStatus, reason?: string, by?: DecidedBy): Change<SubtaskRecord>;
   /** 改要求时重开做完的节点（AU-10）：只许 succeeded → queued / waiting_dependency，带版本。 */
   reopenSubtask(id: string, expectedVersion: number, to: 'queued' | 'waiting_dependency', reason: string): Change<SubtaskRecord>;
+  /** 打断并纠偏后回到待做（AU-09 第 6 条）：只许 running → queued，带版本，不计返工。 */
+  requeueSubtask(id: string, expectedVersion: number, reason: string): Change<SubtaskRecord>;
   /** 审阅中的计划节点（重启恢复重新发起审阅用）。 */
   /** 计划步骤交付了、还没过闸门（重启恢复重走判定）。 */
   deliveredBeforeGate(): SubtaskRecord[];

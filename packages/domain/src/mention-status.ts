@@ -10,7 +10,7 @@ export function mentionText(m: Pick<MentionRecord, 'status' | 'stage' | 'via' | 
       // 3b：排着的原因（这一步排着 / 还没开工 / 在审阅 / 刚开始）
       return `已排队：${m.reason ?? '它这一步现在没有在跑，开工时会带上'}`;
     case 'sending':
-      return m.via === 'turn_start' ? '发送中：开工时带上' : '发送中';
+      return m.via === 'turn_start' ? '发送中：开工时带上' : m.via === 'interrupt' ? '发送中：打断后新开一轮时带上' : '发送中';
     case 'delivered':
       // 开工时带上、开答复轮的，后面写怎么带上的
       return m.reason ? `${delivered(m)} · ${m.reason}` : delivered(m);

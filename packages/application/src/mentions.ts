@@ -33,6 +33,7 @@ export interface MentionSupervisor {
   enqueue(subtaskId: string, plan: RunPlan): void;
   replyThread(subtaskId: string): string | undefined;
   cancel(subtaskId: string): boolean;
+  correct(subtaskId: string, runId: string): boolean;
   steer(subtaskId: string, runId: string, mentionId: string, text: string): Promise<SteerAck>;
   adapter(runtime: string): RuntimeAdapter | undefined;
 }
@@ -68,13 +69,17 @@ const WAIT = {
   kickoff: '开工会这一轮结束后再交给它',
   starting: '它这一轮刚开始，准备好就交给它',
   busy: '这一步有别的 Run 在跑，跑完再交给它',
+  interrupting: '正在打断它这一轮，核实执行器退出后续用原会话开新一轮，带上这句',
 } as const;
+/** 开工时带在这一轮开头的两种：排着的 @、打断并纠偏的那句（AU-09 第 6 条）。 */
+const AT_START: ReadonlySet<string | null> = new Set(['turn_start', 'interrupt']);
 /** 还会自己开工的步骤：@ 排着，开工时带上。卡住的要等你处理才会再开工，不算（开答复轮，监督线程 11:02Z）。 */
 const WILL_START: ReadonlySet<string> = new Set(['draft', 'queued', 'waiting_dependency']);
 const STARTED = { resumed: '新开了一轮答复（续用它原来的会话）', handoff: '新开一轮，带上之前的交接', fresh: '新开一轮（原来的会话续不上）' } as const;
 const NO_REPLY = '答复轮结束时没有回复，PalDock 不会自动重发';
 const REPLY_FAILED = '答复轮没正常结束，没拿到答复，PalDock 不会自动重发';
 const NOT_STARTED_RUN = '这一轮没开起来，没能确认交到没有，PalDock 不会自动重发';
+const CORRECTION_NOT_SENT = '这一步转阻塞了（打断后没能核实上一轮已经退出），纠偏没有发出；处理好这一步后再 @ 它';
 const RESTART_UNKNOWN = 'PalDock 重启时这条还在发送中，没能确认送到没有，PalDock 不会自动重发';
 
 /**
@@ -99,7 +104,7 @@ export class MentionService {
   }
 
   /** 你在任务群里 @ 一个成员说一句（可以引用一条消息）。同一幂等键再提交返回原来那条。 */
-  mention(input: { taskId: string; memberId: string; text: string; quotedMessageId?: number | null; idempotencyKey: string }): MentionRecord {
+  mention(input: { taskId: string; memberId: string; text: string; quotedMessageId?: number | null; idempotencyKey: string; interrupt?: boolean }): MentionRecord {
     const { store } = this;
     const task = store.tasks.getTask(input.taskId);
     if (!task || task.kind !== 'work') throw new CodedError('not_found', '找不到这个任务');
@@ -117,11 +122,18 @@ export class MentionService {
 
     const subtask = this.subtaskOf(task.id, member.id);
     if (!subtask) throw new CodedError('conflict', '这个成员现在没有负责的步骤');
+    // 打断并纠偏（AU-09 第 6 条）：只停它自己这一步正在干活的那一轮；纠偏说明必填
+    const live = input.interrupt ? this.deps.supervisor.liveRunOf(subtask.id) : undefined;
+    if (input.interrupt && !input.text.trim()) throw new CodedError('bad_request', '打断要写纠偏说明：告诉它哪里不对、接下来怎么做');
+    if (input.interrupt && (live?.purpose !== 'work' || live.memberId !== member.id)) throw new CodedError('conflict', '它这一步现在没有在干活，不用打断，直接 @ 它就行');
     const session = originSession(store, task.id) ?? landingSession(store, task.workspaceId, this.deps.publish);
     const name = this.nameOf(member.id);
     const { record, events } = store.transaction(() => {
-      const message = store.messages.append(session.sessionId, 'user', `@${name} ${input.text}`, null, null, null, null, task.id);
+      const message = store.messages.append(session.sessionId, 'user', `@${name} ${live ? '（打断并纠偏）' : ''}${input.text}`, null, null, null, null, task.id);
       const added = store.mentions.add({ id, taskId: task.id, subtaskId: subtask.id, memberId: member.id, body: input.text, messageId: message.record.id, quotedMessageId: quoted?.id ?? null })!;
+      // 打断的那句先记下是纠偏、指向要停的那一轮（停之前落盘），由开新一轮时带上，不往这一轮里插
+      const interrupting = live && store.mentions.update(id, { via: 'interrupt', targetRunId: live.runId, reason: WAIT.interrupting });
+      if (interrupting) added.events.push(...interrupting.events);
       // 评估开关开着（AU-10）：先记「待判定」，依赖这一步的测试、审阅开工和判通过前等它判定完
       const judged = coordinatorEvalOn() ? store.mentions.judge(id, 'pending', null) : undefined;
       const summary = `${PROGRESS_WAKE_MARK}任务 #${taskRef(task.id)}「${task.title}」：用户在任务群里 @了${name}：「${input.text.slice(0, 300)}」。PalDock 直接交给它，由它自己答复（在任务群或它那一轮的执行记录里）；你只用来更新进度，不要转述。`;
@@ -130,8 +142,10 @@ export class MentionService {
     });
     this.deps.publish(events);
     this.deps.poke(session.sessionId);
+    // 这一轮刚好结束了、停不了：按普通的 @ 投（开工时带上或开答复轮）
+    if (live && !this.deps.supervisor.correct(subtask.id, live.runId)) this.settle(id, { via: null, targetRunId: null, reason: null });
     void this.deliver(id);
-    return record;
+    return store.mentions.get(id) ?? record;
   }
 
   /** 送达未知、未送达（不是因为叫停）的，你点「再发一次」：新开一行指向原来那条，照常投递。 */
@@ -177,6 +191,7 @@ export class MentionService {
     for (const event of events) {
       try {
         if (event.type === 'task.stop_requested') this.undeliverStopped(event.aggregateId);
+        else if (event.type === 'subtask.status_changed' && event.payload.to === 'blocked') this.undeliverCorrection(event.aggregateId);
         else if (event.type === 'run.status_changed' && event.payload.to === 'running') this.onRunning(event.aggregateId);
         else if (event.type === 'run.status_changed' && runMachine.isTerminal(event.payload.to)) this.onRunEnded(event.aggregateId);
       } catch (error) {
@@ -190,6 +205,8 @@ export class MentionService {
     const mention = this.store.mentions.get(id);
     if (mention?.status !== 'queued') return;
     if (this.store.tasks.getTask(mention.taskId)?.stopRequestedAt) return void this.settle(id, { status: 'undelivered', reason: STOPPED });
+    // 打断并纠偏的那句不往哪一轮里插：等打断的那一轮核实退出后，开新一轮时带在开头（startNotes）
+    if (mention.via === 'interrupt') return;
     const subtask = this.store.tasks.getSubtask(mention.subtaskId);
     if (!subtask || subtask.status === 'cancelled') return void this.settle(id, { status: 'undelivered', reason: '这一步已取消' });
     const { supervisor } = this.deps;
@@ -229,17 +246,19 @@ export class MentionService {
   startNotes(run: RunRecord): string | undefined {
     if (run.purpose !== 'work' && run.purpose !== 'reply') return undefined;
     const notes: string[] = [];
+    let corrected = false;
     for (const m of this.store.mentions.open()) {
       if (m.status !== 'queued' || m.subtaskId !== run.subtaskId || (run.memberId !== null && m.memberId !== run.memberId)) continue;
-      const sending = this.store.mentions.markSending(m.id, run.id, 'turn_start');
+      const sending = this.store.mentions.markSending(m.id, run.id, m.via === 'interrupt' ? 'interrupt' : 'turn_start');
       if (!sending) continue;
       this.deps.publish(sending.events);
+      corrected ||= m.via === 'interrupt';
       notes.push(this.mentionBlock(m));
     }
     if (notes.length === 0) return undefined;
     const own = run.nativeThreadId !== null && run.nativeThreadId === this.deps.supervisor.replyThread(run.subtaskId);
     this.started.set(run.id, own ? 'resumed' : run.roleSessionId !== null ? 'handoff' : 'fresh');
-    const head = run.purpose === 'reply' ? '' : '开工前用户在任务群里 @ 了你：\n\n';
+    const head = run.purpose === 'reply' ? '' : corrected ? '用户的纠偏说明：\n\n' : '开工前用户在任务群里 @ 了你：\n\n';
     return `${head}${notes.join('\n\n')}\n\n${this.tail(run.purpose)}`;
   }
 
@@ -421,8 +440,8 @@ export class MentionService {
     const run = this.store.runs.getRun(runId);
     if (!run) return;
     for (const m of this.store.mentions.ofRun(runId)) {
-      if (m.status !== 'sending' || m.via !== 'turn_start') continue;
-      this.settle(m.id, { status: 'delivered', stage: 'read', adoptedRunId: runId, reason: this.startedReason(run) });
+      if (m.status !== 'sending' || !AT_START.has(m.via)) continue;
+      this.settle(m.id, { status: 'delivered', stage: 'read', adoptedRunId: runId, reason: this.startedReason(run, m) });
     }
     if (run.purpose === 'reply' && !this.timers.has(runId)) this.arm(run);
     this.deliverQueuedOf(run.subtaskId);
@@ -440,10 +459,10 @@ export class MentionService {
     clearTimeout(this.timers.get(runId));
     this.timers.delete(runId);
     for (const m of this.store.mentions.ofRun(runId)) {
-      if (m.via === 'turn_start' && m.status === 'sending') this.settle(m.id, stopped ? { status: 'undelivered', reason: STOPPED } : { status: 'unknown', reason: NOT_STARTED_RUN });
+      if (AT_START.has(m.via) && m.status === 'sending') this.settle(m.id, stopped ? { status: 'undelivered', reason: STOPPED } : { status: 'unknown', reason: NOT_STARTED_RUN });
       else if (m.status !== 'delivered' || m.replyMessageId !== null) continue;
       else if (run.purpose === 'reply' && run.status !== 'succeeded') this.settle(m.id, stopped ? { status: 'undelivered', reason: STOPPED } : { status: 'unknown', reason: timedOut ? this.timeoutReason() : REPLY_FAILED });
-      else if (run.purpose === 'work' && run.status === 'succeeded' && m.via === 'turn_start') this.settle(m.id, { stage: 'handled' });
+      else if (run.purpose === 'work' && run.status === 'succeeded' && AT_START.has(m.via)) this.settle(m.id, { stage: 'handled' });
     }
     // 这一轮正常结束、交到了、它没登记改要求的（AU-10）：记为追问，放行下游。没正常结束、送达未知的留着等你判定
     if (run.status === 'succeeded' && (run.purpose === 'work' || run.purpose === 'reply')) {
@@ -478,6 +497,11 @@ export class MentionService {
     }
   }
 
+  /** 打断后核实不了退出、这一步转阻塞（AU-09 第 6 条）：没发出去的纠偏记未送达，不开新一轮，由你处理这一步。 */
+  private undeliverCorrection(subtaskId: string): void {
+    for (const m of this.store.mentions.open()) if (m.status === 'queued' && m.via === 'interrupt' && m.subtaskId === subtaskId) this.settle(m.id, { status: 'undelivered', reason: CORRECTION_NOT_SENT });
+  }
+
   private deliverQueuedOf(subtaskId: string): void {
     for (const m of this.store.mentions.open()) if (m.status === 'queued' && m.subtaskId === subtaskId) void this.deliver(m.id);
   }
@@ -509,7 +533,8 @@ export class MentionService {
     if (store.mentions.get(mention.id)?.status === 'queued' && supervisor.queuedPurpose(subtask.id)) this.wait(mention, WAIT.queued);
   }
 
-  private startedReason(run: RunRecord): string {
+  private startedReason(run: RunRecord, mention: MentionRecord): string {
+    if (mention.via === 'interrupt') return '打断了上一轮，续用原会话新开一轮，带上了这句';
     if (run.purpose !== 'reply') return '开工时带上了';
     return STARTED[this.started.get(run.id) ?? 'resumed'];
   }

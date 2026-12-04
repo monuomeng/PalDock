@@ -77,6 +77,23 @@ export const subtaskReopenMachine = defineMachine<SubtaskStatus>('subtask', {
 });
 
 /**
+ * 打断并纠偏（AU-09 第 6 条）：这一轮停下、核实执行器退出后，这一步回到待做、续用原会话开新一轮。只认 running → queued，
+ * 单独一张表、单独的写入口，subtaskMachine 里 running 照旧不能直接回 queued。
+ */
+export const subtaskCorrectionMachine = defineMachine<SubtaskStatus>('subtask', {
+  draft: [],
+  queued: [],
+  running: ['queued'],
+  waiting_approval: [],
+  waiting_dependency: [],
+  blocked: [],
+  review: [],
+  succeeded: [],
+  failed: [],
+  cancelled: [],
+});
+
+/**
  * `unconfirmed` 只能在重新查到原生会话状态后离开，不猜测结果。
  * `interrupted → running` 表示按原生会话 ID 恢复成功。
  */

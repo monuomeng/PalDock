@@ -444,6 +444,50 @@ check(
   mentionSend.options[0] === '交给协调助手' && !mentionSend.coordinator && mentionSend.sent?.taskId === 'task-mention' && mentionSend.sent?.memberId === 'm-dev' && mentionSend.sent?.text === '日志路径改一下' && !mentionSend.say,
   JSON.stringify(mentionSend),
 );
+// 打断并纠偏（AU-09 第 6 条）：选中正在干活的成员才出按钮；纠偏说明必填，空着不发；发出去带 interrupt
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f.__mention0 = f['task.get:task-mention'];
+  const t = structuredClone(f.__mention0);
+  t.members = t.members.map((m) => (m.id === 'm-dev' ? { ...m, status: 'working' } : m));
+  f['task.get:task-mention'] = t;
+});
+await goShown('#/task/task-mention?r=interrupt');
+const interrupting = await page.evaluate(async () => {
+  const bridge = window.paldock;
+  const original = bridge.request;
+  const calls = [];
+  bridge.request = (name, args) => (calls.push([name, args]), name === 'task.mention' ? Promise.resolve({ ok: true, value: {} }) : original(name, args));
+  const to = document.getElementById('task-say-to');
+  const button = document.querySelector('[data-action="task-interrupt"]');
+  const hiddenForCoordinator = button.hidden;
+  to.value = 'm-dev';
+  to.dispatchEvent(new Event('change'));
+  const shownForWorking = !button.hidden;
+  to.value = 'm-test';
+  to.dispatchEvent(new Event('change'));
+  const hiddenForIdle = button.hidden;
+  to.value = 'm-dev';
+  to.dispatchEvent(new Event('change'));
+  button.click();
+  await new Promise((r) => setTimeout(r, 100));
+  const blank = { error: document.querySelector('.tg-composer .error').textContent, sent: calls.length };
+  document.getElementById('task-say').value = '先别改 README，改 docs/usage.md';
+  button.click();
+  for (let i = 0; i < 50 && !calls.some(([n]) => n === 'task.mention'); i++) await new Promise((r) => setTimeout(r, 50));
+  bridge.request = original;
+  const sent = calls.find(([n]) => n === 'task.mention')?.[1];
+  return { hiddenForCoordinator, shownForWorking, hiddenForIdle, blank, sent: sent && { memberId: sent.memberId, text: sent.text, interrupt: sent.interrupt } };
+});
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['task.get:task-mention'] = f.__mention0;
+});
+check(
+  '打断并纠偏：只有选中正在干活的成员才出按钮；纠偏说明空着不发、写明要写；发出的 task.mention 带 interrupt',
+  interrupting.hiddenForCoordinator && interrupting.shownForWorking && interrupting.hiddenForIdle && interrupting.blank.sent === 0 && interrupting.blank.error.includes('纠偏说明') && interrupting.sent?.memberId === 'm-dev' && interrupting.sent?.interrupt === true && interrupting.sent?.text === '先别改 README，改 docs/usage.md',
+  JSON.stringify(interrupting),
+);
 // 引用一条消息（plan：@ 时可以引用一条）：点消息上的「引用」，输入框上面出「引用：…」，随 @ 发出 quotedMessageId，发完清掉；× 不引用了
 await goShown('#/task/task-mention?r=quote');
 const quoted = await page.evaluate(async () => {

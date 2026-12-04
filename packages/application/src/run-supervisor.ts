@@ -282,6 +282,8 @@ interface LiveRun {
   output: string;
   flushTimer: NodeJS.Timeout | undefined;
   cancelRequested: boolean;
+  /** 打断并纠偏（AU-09 第 6 条）：和叫停一样停这一轮、核实退出，但不取消这一步；核实退出后续用原会话开新一轮。 */
+  correcting?: true;
   /** 执行器根进程的创建时间（启动后马上采集，身份 = PID + 创建时间）。 */
   rootIdentity?: Promise<string | null>;
   /** 叫停时、发中断前拍的第一份进程快照（P4-21 补强）。 */
@@ -349,6 +351,12 @@ interface PoolSlot {
 
 const TERMINAL_EVENTS = new Set<RuntimeEvent['type']>(['completed', 'failed', 'interrupted', 'disconnected']);
 const CANCELLED = '用户取消';
+/** 打断并纠偏（AU-09 第 6 条）的几句原因。 */
+const CORRECTING = '你打断了这一轮，要按你的纠偏接着做';
+const CORRECTED = '打断后接着做：续用原会话，按你的纠偏说明';
+const correctionUnverified = (note: string | null) => `打断后没能核实上一轮的执行器已经退出${note ? `（${note}）` : ''}，没有开新一轮，免得两轮同时改同一个目录。确认它停了再点恢复或重新开始`;
+/** 打断后新开的那一轮的提示词；你的纠偏原话由投递服务带在后面（startNotes）。 */
+const CORRECTION_PROMPT = '用户打断了你上一轮，工作目录里已经做的改动都还在。先看下面用户的纠偏说明，在原来的基础上按它接着做这一步；做完照常用 submit_result 交接，并写明按纠偏改了什么。';
 
 /** 两段话说的是不是同一件事：去掉空白、标点和 Markdown 记号后，一段包含另一段，或字符二元组重合 80% 以上。 */
 export function nearlySame(a: string, b: string): boolean {
@@ -690,6 +698,32 @@ export class RunSupervisor {
     }, this.limits.stopWatchdogMs);
     watchdog.unref();
     return true;
+  }
+
+  /**
+   * 打断并纠偏（AU-09 第 6 条）：停这一轮，和叫停同一套（拦审批、中断、看门狗、核实整棵进程树退出），但这一步不取消。
+   * 核实退出后这一步回到待做，续用原会话开新一轮（排着的纠偏那句由投递服务带在开头）；核实不了不开新一轮，这一步转阻塞。
+   * 只停干活的那一轮；runId 不是现在在跑的那次、已经在停的返回 false。
+   */
+  correct(subtaskId: string, runId: string): boolean {
+    const live = this.live.get(subtaskId);
+    if (live?.run.id !== runId || live.mode !== 'work' || live.cancelRequested || this.stopRequested(live.task.id)) return false;
+    live.correcting = true;
+    return this.cancel(subtaskId);
+  }
+
+  /** 打断的那一轮核实完退出：退出了就回到待做、续用原会话开新一轮；核实不了转阻塞，不开新一轮。叫停了的不管。 */
+  private afterCorrection(live: LiveRun): void {
+    const { store } = this.deps;
+    const run = store.runs.getRun(live.run.id);
+    const subtask = store.tasks.getSubtask(live.subtask.id);
+    if (!run || subtask?.status !== 'running' || this.stopRequested(subtask.taskId) || this.live.has(subtask.id)) return;
+    if (run.exitState !== 'exited') {
+      this.publish(store.transaction(() => [...moveSubtask(store, subtask.id, 'blocked', correctionUnverified(run.exitNote)).events, ...settleTask(store, subtask.taskId)]));
+      return;
+    }
+    this.publish(store.transaction(() => [...store.tasks.requeueSubtask(subtask.id, subtask.version, CORRECTED).events, ...settleTask(store, subtask.taskId)]));
+    this.enqueue(subtask.id, { prompt: CORRECTION_PROMPT, ...(run.nativeThreadId ? { threadId: run.nativeThreadId } : {}), resumesRunId: run.id, origin: 'you' });
   }
 
   /**
@@ -1851,7 +1885,7 @@ export class RunSupervisor {
     // 这次执行问你、还没答的问题一并关掉（答复已经交不回去了）
     this.publish(this.deps.store.coordinator.closeAsksOfRun(live.run.id));
     live.guard?.stop();
-    if (live.cancelRequested) this.background(this.checkExit(live));
+    if (live.cancelRequested) this.background(this.checkExit(live).then(() => live.correcting && this.afterCorrection(live)));
     // 没取证的 Run（单人主会话、审阅、失败的）也记下结束快照，提交时据此找「这次的改动」
     if (live.snapshot && !live.snapshot.ended && live.worktree) {
       this.background(this.endSnapshot(live, live.worktree).then(() => undefined).catch((error) => this.deps.log(`end snapshot ${live.run.id} failed: ${errorText(error)}`)));
@@ -2005,7 +2039,10 @@ export class RunSupervisor {
     // 审阅 Run 失败或被中断时子任务仍停在 review，由闸门交给人，只有取消任务才连带取消子任务；主会话的 Run 从不改子任务。
     // 开工会那一轮超时被停掉不动节点，只有叫停任务才连带取消
     // 答复轮同开工会：被停掉不动节点
-    const touchSubtask = live.mode === 'work' || (live.mode === 'review' && subtaskStatus === 'cancelled' && ((!live.kickoff && !live.reply) || this.stopRequested(live.task.id)));
+    // 打断并纠偏：这一轮记取消，这一步不动（停在执行中），核实退出后再回到待做续做
+    const correcting = live.correcting && subtaskStatus === 'cancelled' && !this.stopRequested(live.task.id);
+    if (correcting) reason = CORRECTING;
+    const touchSubtask = !correcting && (live.mode === 'work' || (live.mode === 'review' && subtaskStatus === 'cancelled' && ((!live.kickoff && !live.reply) || this.stopRequested(live.task.id))));
     this.publish(
       store.transaction(() => [
         ...this.closeApprovals(live, true),
@@ -2054,6 +2091,8 @@ export class RunSupervisor {
       if (!live.spoke && !live.quiet && finalMessage && live.run.sessionId && !this.repeatsNotice(live.run.sessionId, live.run.id, finalMessage)) this.appendReply(live, live.run.sessionId, finalMessage);
       return this.release(live);
     }
+    // 打断并纠偏时这一轮刚好做完了：不取证、不进待命中，核实退出后照样按纠偏续做（改动都在工作目录里）
+    if (live.correcting && !this.stopRequested(live.task.id)) return this.release(live);
     const result = await this.collectEvidence(live, finalMessage).catch((error) => ({
       ...this.resultBase(live, finalMessage, REASON.evidenceFailed(errorText(error))),
       checkStatus: 'error' as const,

@@ -27,6 +27,8 @@ class FakeRuntime implements RuntimeAdapter {
   hold = false;
   /** 插话时顺带发的回报（Codex 同一轮采纳时先报 handled）。 */
   onSteer: ((run: FakeRun, id: string) => void) | undefined;
+  /** 设了就等它放行才退出（dispose 不返回，模拟打断后核实不了退出）。 */
+  disposeGate: Promise<void> | undefined;
   /** 不回原生会话编号（模拟续不上的会话）。 */
   noThread = false;
   /** 设了就等它放行才开好（模拟执行器还在启动）。 */
@@ -52,7 +54,7 @@ class FakeRuntime implements RuntimeAdapter {
     return {
       respondApproval: () => {},
       cancel: async () => onEvent({ type: 'interrupted' }),
-      dispose: async () => {},
+      dispose: async () => this.disposeGate,
       steer: async (id: string, text: string) => {
         run.steered.push({ id, text });
         this.onSteer?.(run, id);
@@ -77,7 +79,7 @@ let mentions: MentionService;
 let tasks: TaskService;
 const logs: string[] = [];
 
-async function setup(name: 'claude' | 'codex', limits: { maxConcurrentRuns?: number } = {}, replyTimeoutMs?: number) {
+async function setup(name: 'claude' | 'codex', limits: { maxConcurrentRuns?: number; exitWaitMs?: number } = {}, replyTimeoutMs?: number) {
   root = mkdtempSync(join(tmpdir(), 'paldock-mention-'));
   repo = join(root, 'repo');
   mkdirSync(repo);
@@ -284,6 +286,7 @@ describe('重启后核对停在发送中的（AU-09 第 4 条）', () => {
       enqueue: () => {},
       replyThread: () => undefined,
       cancel: () => false,
+      correct: () => false,
       steer: async () => 'not_sent' as const,
       adapter: () => adapter as unknown as RuntimeAdapter,
     };
@@ -573,5 +576,67 @@ describe('开工时带上（AU-09 3b）', () => {
     run.emit({ type: 'completed', finalMessage: '做完了' });
     await until(() => get(m.id).stage, (s) => s === 'handled', '这一轮做完');
     expect(get(m.id).replyMessageId).toBeNull();
+  });
+});
+
+describe('打断并纠偏（AU-09 第 6 条）', () => {
+  for (const name of ['claude', 'codex'] as const) {
+    it(`${name}：停这一轮、核实退出，这一步不取消；续用原会话开新一轮，纠偏原话带在开头，不往旧的那一轮里插`, async () => {
+      await setup(name);
+      const { taskId, subtaskId, member, run } = await running();
+      const m = mentions.mention({ taskId, memberId: member.id, text: '不要动 README，改 docs/usage.md', idempotencyKey: `key-${++seq}`, interrupt: true });
+      expect(store.messages.get(get(m.id).messageId!)!.body).toMatch(/^@\S+ （打断并纠偏）不要动 README，改 docs\/usage\.md$/);
+      // @ 也会叫醒协调助手（同一个模拟执行器），按子任务找
+      const next = await until(() => runtime.runs.find((r) => r !== run && store.runs.getRun(r.request.runId)?.subtaskId === subtaskId), Boolean, '新开一轮');
+      const first = store.runs.getRun(run.request.runId)!;
+      expect(first).toMatchObject({ status: 'cancelled', exitState: 'exited' });
+      expect(run.steered).toEqual([]);
+      expect(next.request.resumeThreadId).toBe(`thr_${run.request.runId}`);
+      expect(next.request.prompt).toContain('用户打断了你上一轮');
+      expect(next.request.prompt).toContain('用户的纠偏说明：');
+      expect(next.request.prompt).toContain('不要动 README，改 docs/usage.md');
+      expect(store.runs.getRun(next.request.runId)).toMatchObject({ resumesRunId: run.request.runId });
+      await until(() => get(m.id).status, (s) => s === 'delivered', '送达');
+      expect(get(m.id)).toMatchObject({ via: 'interrupt', targetRunId: next.request.runId, adoptedRunId: next.request.runId, reason: '打断了上一轮，续用原会话新开一轮，带上了这句' });
+      expect(store.tasks.getSubtask(subtaskId)).toMatchObject({ status: 'running', reworkCount: 0 });
+      next.emit({ type: 'completed', finalMessage: '改好了' });
+      await until(() => store.tasks.getSubtask(subtaskId)?.status, (s) => s === 'review', '交付');
+      expect(get(m.id).stage).toBe('handled');
+    });
+  }
+
+  it('纠偏说明必填；它这一步没在干活时不用打断', async () => {
+    await setup('claude');
+    const { taskId, subtaskId, member, run } = await running();
+    expect(() => mentions.mention({ taskId, memberId: member.id, text: '  ', idempotencyKey: 'blank-1', interrupt: true })).toThrow(/要写纠偏说明/);
+    run.emit({ type: 'completed', finalMessage: '做完了' });
+    await until(() => store.tasks.getSubtask(subtaskId)?.status, (s) => s === 'review', '交付');
+    expect(() => mentions.mention({ taskId, memberId: member.id, text: '换个做法', idempotencyKey: 'idle-1', interrupt: true })).toThrow(/没有在干活/);
+  });
+
+  it('打断后核实不了退出：不开新一轮，这一步转阻塞写明原因，纠偏记未送达', async () => {
+    await setup('claude', { exitWaitMs: 50 });
+    let exit!: () => void;
+    runtime.disposeGate = new Promise((resolve) => (exit = resolve));
+    const { taskId, subtaskId, member, run } = await running();
+    const m = mentions.mention({ taskId, memberId: member.id, text: '先停一下，换成只读检查', idempotencyKey: `key-${++seq}`, interrupt: true });
+    await until(() => store.tasks.getSubtask(subtaskId)?.status, (s) => s === 'blocked', '转阻塞');
+    expect(store.tasks.getSubtask(subtaskId)!.statusReason).toContain('没能核实上一轮的执行器已经退出');
+    expect(store.runs.getRun(run.request.runId)!.exitState).toBe('unverified');
+    expect(get(m.id)).toMatchObject({ status: 'undelivered', reason: expect.stringContaining('纠偏没有发出') });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(runtime.runs.filter((r) => store.runs.getRun(r.request.runId)?.subtaskId === subtaskId)).toHaveLength(1);
+    exit();
+  });
+
+  it('打断后马上叫停任务：照叫停处理，不开新一轮，纠偏记未送达', async () => {
+    await setup('codex');
+    const { taskId, subtaskId, member } = await running();
+    const m = mentions.mention({ taskId, memberId: member.id, text: '换成按周', idempotencyKey: `key-${++seq}`, interrupt: true });
+    tasks.cancelTask(taskId);
+    await until(() => store.tasks.getSubtask(subtaskId)?.status, (s) => s === 'cancelled', '取消');
+    await until(() => get(m.id).status, (s) => s === 'undelivered', '未送达');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(runtime.runs.filter((r) => store.runs.getRun(r.request.runId)?.subtaskId === subtaskId)).toHaveLength(1);
   });
 });

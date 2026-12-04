@@ -114,6 +114,8 @@ export const CommandArgs = {
     text: z.string().trim().min(1).max(8000),
     quotedMessageId: z.number().int().positive().nullable().optional(),
     idempotencyKey: z.string().min(8).max(100),
+    /** 打断并纠偏（AU-09 第 6 条）：停它正在跑的这一轮，核实退出后在原会话续做，这句话就是纠偏说明（必填）。 */
+    interrupt: z.boolean().optional(),
   }),
   'task.mentions': z.object({ taskId: Id }),
   /** 送达未知、未送达的「再发一次」（新开一行）、「不发了」。 */

@@ -40,7 +40,7 @@ export function createHandlers(
     'task.members': ({ taskId }) => tasks.members(taskId),
     'task.renameMember': ({ memberId, name }) => tasks.renameMember(memberId, name),
     'task.say': ({ taskId, text, idempotencyKey }) => coordinator.sayAboutTask(taskId, text, idempotencyKey),
-    'task.mention': ({ taskId, memberId, text, quotedMessageId, idempotencyKey }) => mentions.mention({ taskId, memberId, text, quotedMessageId: quotedMessageId ?? null, idempotencyKey }),
+    'task.mention': ({ taskId, memberId, text, quotedMessageId, idempotencyKey, interrupt }) => mentions.mention({ taskId, memberId, text, quotedMessageId: quotedMessageId ?? null, idempotencyKey, interrupt: interrupt === true }),
     'task.mentions': ({ taskId }) => mentionsForFrame(store.mentions.ofTask(taskId)),
     'mention.resend': ({ mentionId, idempotencyKey }) => mentions.resend(mentionId, idempotencyKey),
     'mention.drop': ({ mentionId }) => mentions.drop(mentionId),
