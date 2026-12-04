@@ -273,7 +273,7 @@ describe('Claude 中途插话（AU-09 第 1 条：有没处理到的插话时不
   async function steerDuring(prompt: string, claude = steerAdapter(), text = '改成只改 Telegram ZEBRA-17') {
     const { events, finished, run } = await runToEnd(prompt, { claude });
     while (!events.some((e) => e.type === 'output_delta')) await new Promise((r) => setTimeout(r, 10));
-    expect(run.steer?.('steer_1', text)).toBe(true);
+    expect(await run.steer?.('steer_1', text)).toBe('handed');
     await finished;
     const results = events.filter((e) => ['completed', 'failed', 'interrupted', 'disconnected'].includes(e.type));
     return { events, results, statuses: ofType(events, 'steer_status').map((e) => `${e.id}:${e.status}`), run };
@@ -303,7 +303,7 @@ describe('Claude 中途插话（AU-09 第 1 条：有没处理到的插话时不
     expect(Date.now() - started).toBeGreaterThanOrEqual(400);
     expect(statuses).toEqual(['steer_1:unknown']);
     expect(results).toEqual([expect.objectContaining({ type: 'completed', finalMessage: '模拟执行完成：已写入 mock-change.txt。' })]);
-    expect(run.steer?.('steer_2', '再说一句')).toBe(false);
+    expect(await run.steer?.('steer_2', '再说一句')).toBe('ended');
   });
 
   it('首条提示词的回显不算插话；没有插话时第一个 result 就结束', async () => {
@@ -316,7 +316,7 @@ describe('Claude 中途插话（AU-09 第 1 条：有没处理到的插话时不
   it('压着第一个 result 时叫停：按中断结束，插话记送达未知', async () => {
     const { events, finished, run } = await runToEnd('[mock:steer-drop]', { claude: steerAdapter(30_000) });
     while (!events.some((e) => e.type === 'output_delta')) await new Promise((r) => setTimeout(r, 10));
-    run.steer?.('steer_1', '换个做法');
+    await run.steer?.('steer_1', '换个做法');
     while (!events.some((e) => e.type === 'output_delta' && e.text === '完成。')) await new Promise((r) => setTimeout(r, 10));
     await new Promise((r) => setTimeout(r, 100));
     await run.cancel();

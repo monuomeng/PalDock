@@ -261,6 +261,42 @@ describe('Codex 适配器（模拟 app-server）', () => {
   });
 });
 
+describe('Codex 中途插话（AU-09 第 2 条）', () => {
+  /** 出第一段字以后插一句话；返回插话的结果和这次 Run 的事件。 */
+  async function steerDuring(prompt: string, codex = adapter()) {
+    const { events, finished, run } = await runToEnd(prompt, { codex });
+    while (!events.some((e) => e.type === 'output_delta')) await new Promise((r) => setTimeout(r, 10));
+    const ack = await run.steer!('steer_1', '只改 Telegram ZEBRA-17');
+    await finished;
+    return { ack, events, run, statuses: ofType(events, 'steer_status').map((e) => `${e.id}:${e.status}`) };
+  }
+
+  it('这一轮进行中：turn/steer 交给同一轮，记处理了；这一轮结束后再插话说已结束', async () => {
+    const { ack, events, run, statuses } = await steerDuring('[mock:steer-text]');
+    expect(ack).toBe('handed');
+    expect(statuses).toEqual(['steer_1:handled']);
+    expect(events.at(-1)).toMatchObject({ type: 'completed', finalMessage: expect.stringContaining('ZEBRA-17') });
+    expect(await run.steer!('steer_2', '再说一句')).toBe('ended');
+  });
+
+  it('报 -32600：等到这一轮确实结束才说已结束（宿主另开一轮）；等不到算送达未知', async () => {
+    const ended = await steerDuring('[mock:steer-text]', adapter({ MOCK_CODEX_STEER_ERROR: '-32600' }));
+    expect(ended.ack).toBe('ended');
+    expect(ended.statuses).toEqual([]);
+    const busy = new CodexAdapter({ configuredPath: MOCK_APP_SERVER_PATH, extraEnv: { MOCK_CODEX_HOME: home, MOCK_CODEX_STEER_ERROR: '-32600' }, cancelWaitMs: 2_000, interruptWaitMs: 300, requestTimeoutMs: 10_000 });
+    const { events, run } = await runToEnd('[mock:slow]', { codex: busy });
+    while (!events.some((e) => e.type === 'output_delta')) await new Promise((r) => setTimeout(r, 10));
+    expect(await run.steer!('steer_1', '换个做法')).toBe('unknown');
+    await run.dispose();
+  });
+
+  it('别的错误码是执行器明确拒绝', async () => {
+    const { ack, statuses } = await steerDuring('[mock:steer-text]', adapter({ MOCK_CODEX_STEER_ERROR: '-32602' }));
+    expect(ack).toBe('rejected');
+    expect(statuses).toEqual([]);
+  });
+});
+
 describe('协议映射', () => {
   it('失败的 turn 按 codexErrorInfo 给出报错类别：字符串和单键对象都认，认不出的不给', () => {
     expect(errorKindOfTurn('usageLimitExceeded')).toBe('quota');

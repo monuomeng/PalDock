@@ -8,6 +8,7 @@ import type {
   RuntimeEvent,
   RuntimeRun,
   RuntimeWrite,
+  SteerAck,
   TurnCheck,
 } from '@paldock/contracts';
 import { codexVersion, commandEnv, meetsMinimum, MIN_CODEX_VERSION, resolveCodexCommand } from './discover.js';
@@ -158,6 +159,9 @@ function mcpConfig(server: McpServerSpec | undefined) {
 type Opener = (handlers: RpcHandlers) => Promise<JsonRpcStdioClient>;
 
 /** 一次 Run 的状态：thread / turn 身份、挂起的审批、取消请求。 */
+/** turn/steer、turn/interrupt 在没有进行中的 turn 时报的错误码（AU-08 实测）。 */
+const NO_ACTIVE_TURN = -32600;
+
 class CodexRun implements RuntimeRun {
   private rpc: JsonRpcStdioClient | undefined;
   private threadId: string | undefined;
@@ -235,6 +239,26 @@ class CodexRun implements RuntimeRun {
     // 中断要等 turn/started：turn/start 返回时 turn 不一定已开始（P0-01 实测会报 no active turn）
     if (!this.started && !(await this.waitFor(this.startedWaiters, this.options.cancelWaitMs))) return this.forceStop();
     await this.interrupt();
+  }
+
+  /**
+   * 插话（AU-09）：这一轮进行中用 turn/steer 交给同一轮（返回即这一轮会处理，记 handled）。
+   * 报 -32600（没有进行中的 turn）时先确认这一轮确实结束了才说 ended，宿主再另开一轮，不在还有活动回合时并发开；
+   * 确认不了、超时、断开都算送达未知。其他错误码是执行器明确拒绝。
+   */
+  async steer(id: string, text: string): Promise<SteerAck> {
+    if (!this.started && !this.finished) await this.waitFor(this.startedWaiters, this.options.cancelWaitMs);
+    if (this.finished) return 'ended';
+    if (!this.rpc || !this.threadId || !this.turnId || !this.started) return 'unknown';
+    try {
+      await this.rpc.request('turn/steer', { threadId: this.threadId, expectedTurnId: this.turnId, input: [{ type: 'text', text, text_elements: [] }] }, this.options.requestTimeoutMs);
+    } catch (error) {
+      if (!(error instanceof RpcError)) return 'unknown';
+      if (error.code !== NO_ACTIVE_TURN) return 'rejected';
+      return this.finished || (await this.waitFor(this.completedWaiters, this.options.interruptWaitMs)) ? 'ended' : 'unknown';
+    }
+    this.emit({ type: 'steer_status', id, status: 'handled' });
+    return 'handed';
   }
 
   respondApproval(nativeRequestId: string, decision: RuntimeApprovalDecision): void {

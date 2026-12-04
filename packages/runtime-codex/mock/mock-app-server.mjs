@@ -37,6 +37,7 @@
 // 协调助手的唤醒提示词只看这次的消息或事件里的指令，后面的摘要、最近的对话、任务板、历史片段里的不算：
 // 任务板会列出别的任务的目标，里面的指令不是给协调助手的（不然长日志任务会让协调助手也刷一遍日志）。
 // MOCK_CODEX_START_DELAY_MS：turn/start 响应后延迟多久才发 turn/started（测试「开始前取消」）。
+// MOCK_CODEX_STEER_ERROR：turn/steer 一律报这个错误码（AU-09：-32600 撞上回合刚结束、别的码是明确拒绝），这一轮照常跑完。
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -339,6 +340,8 @@ const handlers = {
     return { turn };
   },
   'turn/steer': ({ threadId, input, expectedTurnId }) => {
+    const forced = Number(process.env.MOCK_CODEX_STEER_ERROR ?? 0);
+    if (forced) throw Object.assign(new Error('mock steer error'), { code: forced });
     const ctl = active.get(expectedTurnId);
     if (!ctl?.started || !loadThread(threadId)?.turns.some((t) => t.id === expectedTurnId)) throw Object.assign(new Error('no active turn to steer'), { code: -32600 });
     ctl.steered.push(input.map((part) => part.text ?? '').join('\n'));

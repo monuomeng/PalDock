@@ -12,6 +12,7 @@ import type {
   RuntimeDiscovery,
   RuntimeEvent,
   RuntimeRun,
+  SteerAck,
   ToolActivityKind,
   TurnCheck,
 } from '@paldock/contracts';
@@ -267,11 +268,11 @@ class ClaudeRun implements RuntimeRun {
     reply(answer);
   }
 
-  steer(id: string, text: string): boolean {
-    if (this.finished || !this.child || this.child.stdin.destroyed || !this.child.stdin.writable) return false;
+  async steer(id: string, text: string): Promise<SteerAck> {
+    if (this.finished || !this.child || this.child.stdin.destroyed || !this.child.stdin.writable) return 'ended';
     this.steers.set(id, { text, status: 'written' });
     this.write({ type: 'user', uuid: id, session_id: '', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text }] } });
-    return true;
+    return 'handed';
   }
 
   async dispose(): Promise<void> {

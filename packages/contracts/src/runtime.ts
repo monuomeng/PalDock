@@ -175,9 +175,15 @@ export interface RuntimeRun {
   readonly pid?: number | undefined;
   /** 交回你对 user_question 的答复；answer 为 null 表示问不到你（执行器按最稳妥的理解继续）。 */
   answerQuestion?(nativeRequestId: string, answer: string | null): void;
-  /** 这一轮进行中追加一条你的话（AU-09）；id 是宿主的投递编号。返回 false 表示没能交给执行器（这次 Run 已结束、管道已关）。 */
-  steer?(id: string, text: string): boolean;
+  /** 这一轮进行中追加一条你的话（AU-09）；id 是宿主的投递编号。 */
+  steer?(id: string, text: string): Promise<SteerAck>;
 }
+
+/**
+ * 插话交出去的结果（AU-09）：handed = 执行器收下了（Codex turn/steer 返回；Claude 写进了 stdin，读没读到看之后的 steer_status）；
+ * ended = 这一轮已经结束、没交出去（宿主另开一轮）；rejected = 执行器明确拒绝（未送达）；unknown = 发出去了但没拿到答复（送达未知，不自动重发）。
+ */
+export type SteerAck = 'handed' | 'ended' | 'rejected' | 'unknown';
 
 /** 核对某个 turn 的结果：只认这个 turn，不拿同一 thread 里别的 turn 顶替。 */
 export type TurnCheck =
