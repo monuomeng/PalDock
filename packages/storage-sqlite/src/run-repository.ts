@@ -121,6 +121,9 @@ const SQL = {
     SELECT ${COLUMNS.approval('x.')} FROM runs r JOIN approvals x ON x.run_id = r.id WHERE r.subtask_id = ? ORDER BY x.requested_at`,
   messagesOfSubtask: `
     SELECT ${COLUMNS.message('x.')} FROM runs r JOIN messages x ON x.run_id = r.id WHERE r.subtask_id = ? ORDER BY x.id`,
+  // 一次 Run 的：分别走 approvals_by_run、messages_by_run
+  approvalsOfRun: `SELECT ${COLUMNS.approval()} FROM approvals WHERE run_id = ? ORDER BY requested_at`,
+  messagesOfRun: `SELECT ${COLUMNS.message()} FROM messages WHERE run_id = ? ORDER BY id`,
   // 用量只写一次：input_tokens 为空才写
   setUsage: `
     UPDATE runs SET input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, cost_usd = ?
@@ -495,5 +498,17 @@ export class RunRepository implements RunStorePort {
       approvals: approvals.get(run.id) ?? [],
       messages: messages.get(run.id) ?? [],
     }));
+  }
+
+  runDetail(runId: string): RunDetail | undefined {
+    const run = this.getRun(runId);
+    if (!run) return undefined;
+    return {
+      run,
+      result: this.getResult(runId) ?? null,
+      reviews: this.reviewsOfRun(runId),
+      approvals: this.db.all<ApprovalRecord>(SQL.approvalsOfRun, runId),
+      messages: this.db.all<MessageRecord>(SQL.messagesOfRun, runId),
+    };
   }
 }

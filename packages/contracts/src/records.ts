@@ -389,6 +389,8 @@ export interface RunDetail {
   messages: MessageRecord[];
   /** 这次执行绑定在哪份代码上（P4-20）：仓库目录、分支、开工时 HEAD、工作方式；没有授权记录的老 Run 为空。 */
   binding?: RunBinding;
+  /** 较早的执行折成一行（任务详情只带最近 20 次的全部内容）：最后说明、审阅、审批、输出为空，点开再按 runId 取（run.get）。 */
+  folded?: true;
 }
 
 /** 一次执行实际在哪干活（P4-20）。writeCheck：写到工作目录以外的能不能核实（按执行器能力表）。 */

@@ -1,6 +1,6 @@
-import type { MessageRecord } from '@paldock/contracts';
+import type { MessageRecord, PlanDetail, PlanRecord, RunDetail, RunRecord, TaskStatus } from '@paldock/contracts';
 import { describe, expect, it } from 'vitest';
-import { capText, fitConversation, FRAME_CAPS, jsonBytes } from './frame-caps.js';
+import { capText, fitConversation, foldPlan, foldRuns, FRAME_CAPS, jsonBytes } from './frame-caps.js';
 
 const FRAME = 1024 * 1024;
 const message = (id: number, body: string): MessageRecord =>
@@ -28,5 +28,57 @@ describe('一帧里的长文封顶', () => {
     const detail = fitConversation({ messages: [message(1, '早'), message(2, '新'.repeat(50_000))], rest: '数'.repeat(256_000) });
     expect(detail.messages.map((m) => m.id)).toEqual([2]);
     expect(jsonBytes(detail.messages[0]!.body)).toBeLessThanOrEqual(FRAME_CAPS.message);
+  });
+});
+
+const run = (id: string, startedAt: string, endedAt: string | null = startedAt): RunDetail => ({
+  run: { id, startedAt, endedAt, status: endedAt ? 'succeeded' : 'running' } as RunRecord,
+  result: { finalMessage: '最后说明', diffStat: Array.from({ length: 10 }, (_, i) => `f${i}.ts | 1 +`).join('\n') } as RunDetail['result'],
+  reviews: [],
+  approvals: [],
+  messages: [message(1, '输出')],
+});
+
+describe('较早的执行折起', () => {
+  it('跨节点按开始时间留最近 keep 次；没结束的、有审批在等的不折；折起的去掉说明和输出、改动留头 6 行', () => {
+    const t = (n: number) => `2026-12-04T00:00:${String(n).padStart(2, '0')}.000Z`;
+    const a = [run('a1', t(1)), run('a2', t(4))];
+    const b = [run('b1', t(2), null), run('b2', t(3)), run('b3', t(5))];
+    b[1]!.approvals = [{ id: 'ap', status: 'pending' } as RunDetail['approvals'][number]];
+    const [fa, fb] = foldRuns([a, b], 2);
+    expect(fa!.map((d) => !!d.folded)).toEqual([true, false]);
+    expect(fb!.map((d) => !!d.folded)).toEqual([false, false, false]);
+    expect(fa![0]).toMatchObject({ messages: [], reviews: [], approvals: [], result: { finalMessage: null } });
+    expect(fa![0]!.result!.diffStat!.split('\n')).toHaveLength(6);
+    // 一共不超过 keep 次：原样
+    expect(foldRuns([a], 2)[0]!.some((d) => d.folded)).toBe(false);
+  });
+});
+
+const plan = (i: number, status: TaskStatus, bytes: number, confirm = false): PlanDetail => ({
+  ...foldPlan({ id: `plan_${i}`, revision: 1, createdAt: `2026-12-04T00:00:0${i}.000Z` } as PlanRecord, 1, status),
+  folded: undefined,
+  actions: { confirm, reject: confirm, edit: confirm },
+  nodes: [{ node: { key: 'k', title: '数'.repeat(bytes / 3) } } as unknown as PlanDetail['nodes'][number]],
+});
+
+describe('对话页计划这部分到上限', () => {
+  it('计划超过一帧的一半：先折已结束任务的、从早的开始，等你确认的不折；整帧在 1 MiB 内，最新的消息在', () => {
+    const plans = [plan(1, 'running', 150_000), plan(2, 'succeeded', 150_000), plan(3, 'cancelled', 150_000), plan(4, 'running', 150_000, true)];
+    const detail = fitConversation({ messages: [message(1, '早'), message(2, '新')], plans });
+    expect(detail.plans.map((p) => !!p.folded)).toEqual([false, true, true, false]);
+    expect(detail.plans[1]!.folded).toEqual({ steps: 1 });
+    expect(jsonBytes(JSON.stringify(detail))).toBeLessThan(FRAME);
+    expect(detail.messages.map((m) => m.id)).toEqual([1, 2]);
+  });
+
+  it('都是进行中的也照样折到放得下；放得下的不动', () => {
+    const plans = Array.from({ length: 5 }, (_, i) => plan(i + 1, 'running', 200_000));
+    const detail = fitConversation({ messages: [message(1, '新')], plans });
+    expect(jsonBytes(JSON.stringify(detail))).toBeLessThan(FRAME);
+    expect(detail.plans.filter((p) => p.folded)).toHaveLength(4);
+    expect(detail.plans.at(-1)!.folded).toBeUndefined();
+    const small = [plan(1, 'succeeded', 1000)];
+    expect(fitConversation({ messages: [], plans: small }).plans).toEqual(small);
   });
 });

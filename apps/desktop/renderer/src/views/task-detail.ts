@@ -188,7 +188,43 @@ function reviewActions(subtask: SubtaskRecord, act: Act): HTMLElement {
   );
 }
 
-function runView({ run, result, reviews, messages, binding }: RunDetail, open: boolean): HTMLElement {
+function runView(detail: RunDetail, open: boolean): HTMLElement {
+  return detail.folded ? foldedRunView(detail, open) : fullRunView(detail, open);
+}
+
+/** 较早的一次（任务详情只带最近 20 次的全部内容）：先只有概要，点开时取这一次的输出和证据，换成完整的一块。 */
+function foldedRunView({ run, binding }: RunDetail, open: boolean): HTMLElement {
+  const note = h('p', { class: 'hint', 'data-e2e': 'run-folded' }, '较早的一次：输出和证据点开时载入。');
+  const el = h(
+    'details',
+    { class: `run run-${run.status}`, id: `run-${run.id}`, 'data-e2e': 'run', 'data-status': run.status, 'data-folded': '' },
+    h('summary', {}, `${runNoText(run)} · `, h('span', { class: `status status-${run.status}` }, RUN_LABEL[run.status]), ` · ${time(run.startedAt)} · 用时 ${duration(run.startedAt, run.endedAt)}`),
+    h('dl', { class: 'facts small' }, ...runFacts(run)),
+    bindingText(binding) ? h('p', { class: 'hint binding' }, `在哪干活：${bindingText(binding)}`) : null,
+    note,
+  );
+  let loading = false;
+  const load = () => {
+    if (loading) return;
+    loading = true;
+    call('run.get', { runId: run.id }).then(
+      (full) => el.replaceWith(fullRunView(full, true)),
+      (e: Error) => {
+        loading = false;
+        note.textContent = `没载入：${e.message}`;
+      },
+    );
+  };
+  el.addEventListener('toggle', () => el.open && load());
+  // 从关键节点「看完整记录」点过来的就是这一次：直接载入
+  if (open) {
+    el.open = true;
+    load();
+  }
+  return el;
+}
+
+function fullRunView({ run, result, reviews, messages, binding }: RunDetail, open: boolean): HTMLElement {
   const output = messages.map((m) => m.body).join('') + liveText(run.id);
   return h(
     'details',

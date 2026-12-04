@@ -193,7 +193,7 @@ function runsRow({ node, runs }: PlanNodeView, act: Act, inGroup = false): HTMLE
             {},
             h('summary', {}, `「${node.title}」的执行记录（${runs.length} 次）`),
             // 每次执行一块，团队动态里的「派单 / 批准 / 停止 / 交付」点过来就落在这里（P4-16）
-            ...runs.map(({ run, result, approvals, binding }) =>
+            ...runs.map(({ run, result, approvals, binding, folded }) =>
               h(
                 'div',
                 { class: 'plan-run', id: `plan-run-${run.id}` },
@@ -210,6 +210,8 @@ function runsRow({ node, runs }: PlanNodeView, act: Act, inGroup = false): HTMLE
                 bindingText(binding) ? h('p', { class: 'hint binding' }, `在哪干活：${bindingText(binding)}`) : null,
                 result ? h('p', { class: 'hint' }, `交付：${result.diffStat ? result.diffStat.split('\n')[0] : '没有文件改动'}${result.commitSha ? ` · 提交 ${result.commitSha.slice(0, 10)}` : ''}`) : null,
                 ...outsideWritesText(result?.outsideWrites, binding).map((l) => h('p', { class: l.warn ? 'warning' : 'hint' }, l.text)),
+                // 较早的一次只带概要（任务详情只带最近 20 次的全部内容）
+                folded ? h('p', { class: 'hint' }, '较早的一次：审批记录和输出在执行记录里点开看。') : null,
                 approvals.length === 0
                   ? null
                   : h(

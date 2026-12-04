@@ -352,7 +352,7 @@ function planItem(detail: PlanDetail, act: Act, titles: ReadonlyMap<string, stri
   // 有一步交给你决定（未达成、卡住、合并冲突）：这一行写出来，决定在任务群里做
   const waiting = nodes.some((n) => nodeDecisions(n, act).length > 0);
   return sysLine(
-    `计划第 ${plan.revision} 版${title ? `「${title}」` : ''} · ${nodes.length} 步 · ${PLAN_LABEL[plan.status]} · ${streamTime(plan.decidedAt ?? plan.createdAt)} · `,
+    `计划第 ${plan.revision} 版${title ? `「${title}」` : ''} · ${detail.folded?.steps ?? nodes.length} 步 · ${PLAN_LABEL[plan.status]} · ${streamTime(plan.decidedAt ?? plan.createdAt)} · `,
     waiting ? h('span', { class: 'warn' }, '有一步等你决定 · ') : null,
     h('a', { href: taskLink(plan.taskId) }, '在任务群里看'),
   );

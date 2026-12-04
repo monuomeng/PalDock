@@ -507,6 +507,14 @@ if (single.link) await page.click('.tg-side [data-action="open-runs"]');
 const runsPanel = single.link && (await page.waitForSelector('.tg-panel [data-e2e="run"]', { timeout: 3000 }).then(() => true, () => false));
 check('单个任务：没有计划摘要；「执行记录」打开宽面板看各次执行', !single.plan && single.link && runsPanel, JSON.stringify({ ...single, runsPanel }));
 
+// 较早的一次折起（分页，2026-12-04）：面板里只有概要；点开载入后换成完整的一块；从关键节点点过来的直接载入
+const foldedBefore = await page.evaluate(() => ({ folded: !!document.querySelector('.tg-panel #run-r-single-0[data-folded]'), hint: !!document.querySelector('.tg-panel #run-r-single-0 [data-e2e="run-folded"]') }));
+if (foldedBefore.folded) await page.click('.tg-panel #run-r-single-0 > summary');
+const loaded = await page.waitForSelector('.tg-panel #run-r-single-0:not([data-folded]) [data-e2e="run-output"]', { timeout: 3000 }).then(() => true, () => false);
+await goShown('#/task/task3?run=r-single-0');
+const direct = await page.waitForSelector('.tg-panel #run-r-single-0[open]:not([data-folded]) [data-e2e="run-output"]', { timeout: 3000 }).then(() => true, () => false);
+check('较早的一次折起：只有概要，点开载入完整记录；从关键节点点过来的直接载入', foldedBefore.folded && foldedBefore.hint && loaded && direct, JSON.stringify({ ...foldedBefore, loaded, direct }));
+
 // ---- 对话页（AU-17，对话 v2 稿）----
 await page.evaluate(() => ['chat.listCollapsed', 'chat.sideCollapsed'].forEach((k) => localStorage.removeItem(k)));
 await go('#/chat?session=s1&r=au17');

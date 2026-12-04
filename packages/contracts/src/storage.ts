@@ -444,6 +444,8 @@ export interface RunStorePort {
   autoReworkCount(subtaskId: string): number;
   /** messages: false 时不读输出正文（列表、计划详情用）。 */
   runDetails(subtaskId: string, options?: { messages?: boolean }): RunDetail[];
+  /** 一次 Run 及其证据和输出（任务详情里点开折起的那次）。 */
+  runDetail(runId: string): RunDetail | undefined;
   /** 不改变状态、只需让用户知道的情况（未识别的请求、恢复失败、输出截断）。 */
   addNotice(runId: string, code: RunNoticeCode, detail: string): PersistentEvent;
   /** Run 结束时记下用量（只写一次）；执行器不报告时不调用。 */

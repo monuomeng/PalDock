@@ -58,7 +58,7 @@ import { recordFormRequirement } from './requirements.js';
 import { canShareTask, modeOf, sharedOverride } from './project-policy.js';
 import { addRolesForTask, rolesToAdd, writesNothing } from './role-roster.js';
 import { PERSONAL_SETTINGS_FIXED, personalRefusal } from './personal-space.js';
-import { capRunDetail } from './frame-caps.js';
+import { capRunDetail, foldPlan, foldRuns } from './frame-caps.js';
 
 export interface CreateTaskInput {
   /** 新任务的项目目录；接续任务时不填，项目取自来源任务。 */
@@ -274,19 +274,23 @@ export class TaskService {
       // 单子任务也有团队动态（P4-19）：当成只有一个节点
       const stopping = this.deps.supervisor.isStopping(subtask.id);
       const unit = { node: { key: subtask.id, role: subtask.role, title: task.title, goal: task.goal }, subtask, runs, ...(stopping ? { stopping } : {}) };
+      const actions = actionsOf(subtask, runs.at(-1)?.run);
       // 协调助手主会话的对话任务不是派出去的活，没有团队动态
-      if (task.kind === 'conversation') return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null, requirement };
+      if (task.kind === 'conversation') return { task, workspace, subtask, runs: foldRuns([runs])[0]!, actions, plan: null, requirement };
       const group = this.group(task.id, [unit], sources);
       const keyNodes = this.keyNodes(task, null, [unit], group.members ?? [], sources);
-      return { task, workspace, subtask, runs, actions: actionsOf(subtask, runs.at(-1)?.run), plan: null, requirement, ...group, keyNodes, talk: this.talk(task, requirement), processes: this.processes(task) };
+      // 团队动态、关键节点按全部执行算好了，回给界面时较早的折起
+      return { task, workspace, subtask, runs: foldRuns([runs])[0]!, actions, plan: null, requirement, ...group, keyNodes, talk: this.talk(task, requirement), processes: this.processes(task) };
     }
-    const plan = this.store.plans.latestPlan(task.id);
-    if (!plan) throw new CodedError('not_found', '任务不存在');
+    const latest = this.store.plans.latestPlan(task.id);
+    if (!latest) throw new CodedError('not_found', '任务不存在');
     const none = { cancel: false, review: false, continueFrom: false, resume: false, restart: false, abandon: false };
-    const detail = this.planDetail(task, plan, sources);
+    const detail = this.planDetail(task, latest, sources);
     const keyNodes = this.keyNodes(task, detail, detail.nodes, detail.members ?? [], sources);
     const kickoff = this.kickoffView(task.id, sources.nameOf);
-    return { task, workspace, subtask: null, runs: [], actions: { ...none, cancel: !taskMachine.isTerminal(task.status) }, plan: detail, requirement, keyNodes, talk: this.talk(task, requirement), kickoff, processes: this.processes(task) };
+    const folded = foldRuns(detail.nodes.map((n) => n.runs));
+    const plan = { ...detail, nodes: detail.nodes.map((n, i) => ({ ...n, runs: folded[i]! })) };
+    return { task, workspace, subtask: null, runs: [], actions: { ...none, cancel: !taskMachine.isTerminal(task.status) }, plan, requirement, keyNodes, talk: this.talk(task, requirement), kickoff, processes: this.processes(task) };
   }
 
   /** 任务起过的托管进程（进程卡，AU-14）。 */
@@ -506,7 +510,21 @@ export class TaskService {
 
   /** 会话里协调助手提出的计划，每一版一张卡片（对话页在消息流里显示，可以直接确认）。 */
   sessionPlans(sessionId: string, limit = 10): PlanDetail[] {
-    return this.store.plans.plansOfSession(sessionId, limit).map((plan) => this.planDetail(this.store.tasks.getTask(plan.taskId)!, plan));
+    const plans = this.store.plans.plansOfSession(sessionId, limit);
+    // 同一任务只有最新一版带节点和团队动态（各版的节点共用同样的子任务，带一次就够）；被取代的那几版折成一行
+    const newest = new Map(plans.map((p) => [p.taskId, p.id]));
+    const sources = this.timelineSources();
+    return plans.map((plan) => {
+      const task = this.store.tasks.getTask(plan.taskId)!;
+      return newest.get(plan.taskId) === plan.id ? this.planDetail(task, plan, sources) : foldPlan(plan, this.store.plans.nodes(plan.id).length, task.status);
+    });
+  }
+
+  /** 任务详情里折起的那次执行：点开时取全部内容，和 task.get 一样封顶、带上在哪干活。 */
+  getRun(runId: string): RunDetail {
+    const detail = this.store.runs.runDetail(runId);
+    if (!detail) throw new CodedError('not_found', '这次执行不存在');
+    return this.withBinding([detail])[0]!;
   }
 
   /**

@@ -35,6 +35,7 @@ export function createHandlers(
     'review.decide': ({ subtaskId, expectedVersion, decision, note }) => tasks.decideReview(subtaskId, expectedVersion, decision, note),
     'run.recover': ({ subtaskId, expectedVersion, action }) => tasks.recover(subtaskId, expectedVersion, action),
     'run.checkOutput': ({ runId }) => tasks.checkOutput(runId),
+    'run.get': ({ runId }) => tasks.getRun(runId),
     'run.launch': ({ runId }) => store.launches.get(runId) ?? null,
     'task.members': ({ taskId }) => tasks.members(taskId),
     'task.renameMember': ({ memberId, name }) => tasks.renameMember(memberId, name),

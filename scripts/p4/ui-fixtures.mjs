@@ -375,11 +375,16 @@ const kickStartedMembers = [
 const kickStartedDetail = { ...kickDetail('task-kick2', '导出 CSV 加上筛选条件', kickoffStarted), members: kickStartedMembers };
 // 单个任务（没有计划）：右栏没有计划摘要，执行记录在宽面板里
 const singleRun = plan.nodes[1].runs[0];
+const singleRun0 = { ...singleRun, run: { ...singleRun.run, id: 'r-single-0', subtaskId: 'sub-single', attempt: 1, status: 'failed', startedAt: at(70), endedAt: at(66) } };
 const singleDetail = {
   task: taskList.find((t) => t.task.id === 'task3').task,
   workspace: workspaces[0],
   subtask: { ...au00Plan.nodes[0].subtask, id: 'sub-single', taskId: 'task3', planId: null, nodeKey: null, status: 'succeeded', gateStage: null, outcome: null, statusReason: null, branch: 'paldock/single', worktreePath: 'D:\\software\\PalDockCache\\worktrees\\single' },
-  runs: [{ ...singleRun, run: { ...singleRun.run, id: 'r-single-1', subtaskId: 'sub-single', attempt: 1, status: 'succeeded', startedAt: at(58), endedAt: at(55) } }],
+  // 第 0 次是折起的较早一次（任务详情只带最近 20 次的全部内容），点开时按 runId 取（run.get）
+  runs: [
+    { run: singleRun0.run, binding: singleRun.binding, result: null, reviews: [], approvals: [], messages: [], folded: true },
+    { ...singleRun, run: { ...singleRun.run, id: 'r-single-1', subtaskId: 'sub-single', attempt: 2, status: 'succeeded', startedAt: at(58), endedAt: at(55) } },
+  ],
   actions: { cancel: false, review: false, continueFrom: true, restart: false, resume: false, abandon: false },
   plan: null,
   requirement: null,
@@ -566,7 +571,7 @@ const usageFixtures = {
     usageRow(null, '执行器默认（没回报具体模型）', usageTotals(6, 212_400, 16_900, 220_000, null, 0, 3), { workspaceId: null }),
   ]),
 };
-export const fixtures = { 'task.get': taskDetail, 'task.get:task-proc': procDetail, 'process.list:w1': [procs.web, procs.stuck, procs.job], 'process.list': [], 'process.stop': procs.web, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'task.get:task-kick': kickWaitingDetail, 'task.get:task-kick2': kickStartedDetail, 'task.get:task-kick3': kickAskingDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, ...usageFixtures, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
+export const fixtures = { 'task.get': taskDetail, 'task.get:task-proc': procDetail, 'process.list:w1': [procs.web, procs.stuck, procs.job], 'process.list': [], 'process.stop': procs.web, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'run.get': singleRun0, 'task.get:task-kick': kickWaitingDetail, 'task.get:task-kick2': kickStartedDetail, 'task.get:task-kick3': kickAskingDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, ...usageFixtures, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes },
   'external.list': [], 'agent.overrides': [],

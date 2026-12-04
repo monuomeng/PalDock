@@ -1,5 +1,5 @@
-import type { ApprovalRecord, ConversationDetail, MessageRecord, RunDetail } from '@paldock/contracts';
-import { textHead, utf8Bytes } from '@paldock/domain';
+import type { ApprovalRecord, ConversationDetail, MessageRecord, PlanDetail, PlanRecord, RunDetail, TaskStatus } from '@paldock/contracts';
+import { taskMachine, textHead, utf8Bytes } from '@paldock/domain';
 
 /**
  * 随一帧结果回给界面的长文封顶（一帧上限 1 MiB，超了整页变成错误）：库里存全文，只在回给界面时截。
@@ -43,6 +43,35 @@ export function capRunDetail(d: RunDetail): RunDetail {
   };
 }
 
+/** 任务详情（task.get）里带全部内容的执行次数：整个任务最近这么多次，更早的折成一行。 */
+export const FULL_RUNS = 20;
+
+/** 折成一行：留 Run 本身、在哪干活、检查结论和改动的头几行；最后说明、审阅、审批、输出点开再取（run.get）。 */
+function foldRun({ run, result, binding }: RunDetail): RunDetail {
+  const diffStat = result?.diffStat ? result.diffStat.split('\n').slice(0, 6).join('\n') : null;
+  return { run, ...(binding ? { binding } : {}), result: result && { ...result, finalMessage: null, diffStat }, reviews: [], approvals: [], messages: [], folded: true };
+}
+
+/**
+ * 一个任务的各次执行（单子任务一组，计划每个节点一组）：按开始时间最近 keep 次带全，更早的折起。
+ * 还没结束的、有审批在等的不折（界面要就地显示）。
+ */
+export function foldRuns(groups: readonly RunDetail[][], keep = FULL_RUNS): RunDetail[][] {
+  const all = groups.flat();
+  if (all.length <= keep) return groups.map((g) => [...g]);
+  // 同一时刻开始的按列表里的先后（每组按第几次排好了）
+  const byRecent = all.map((d, i) => ({ d, i })).sort((a, b) => b.d.run.startedAt.localeCompare(a.d.run.startedAt) || b.i - a.i);
+  const recent = new Set(byRecent.slice(0, keep).map(({ d }) => d.run.id));
+  const full = (d: RunDetail) => recent.has(d.run.id) || !d.run.endedAt || d.approvals.some((a) => a.status === 'pending');
+  return groups.map((g) => g.map((d) => (full(d) ? d : foldRun(d))));
+}
+
+/** 折起的一版计划：只留计划本身和几步；节点、各次执行、团队动态在任务群里看。 */
+export function foldPlan(plan: PlanRecord, steps: number, taskStatus: TaskStatus): PlanDetail {
+  const actions = { confirm: false, reject: false, edit: false };
+  return { plan, nodes: [], preflight: null, canShare: false, sharedOverride: false, adds: [], readOnlyPlan: false, actions, confirmedRevision: null, taskStatus, folded: { steps } };
+}
+
 /**
  * 对话里的消息：每条封顶，再从新到旧放进 budget 字节（按 JSON 算，含每条的其他字段）；放不下的更早的消息这一帧不带（对话页显示最近的那些）。
  * 最新的一条总会带上。
@@ -60,8 +89,31 @@ export function fitMessages(messages: readonly MessageRecord[], budget: number):
   return kept.reverse();
 }
 
-/** 对话页一整帧：计划、卡片、问题这些先放（各自条数和长度有上限），剩下的字节给消息。 */
-export function fitConversation<T extends Pick<ConversationDetail, 'messages'>>(detail: T): T {
-  const rest = utf8Bytes(JSON.stringify({ ...detail, messages: [] }));
-  return { ...detail, messages: fitMessages(detail.messages, FRAME_CAPS.conversation - rest) };
+/**
+ * 对话页一整帧：计划、卡片、问题这些先放（各自条数和长度有上限），剩下的字节给消息。
+ * 计划这部分超过一半（每版都带着各次执行和团队动态）时，从已结束任务的、较早的开始折起，直到放得下；等你确认的不折。
+ */
+export function fitConversation<T extends Pick<ConversationDetail, 'messages'> & { plans?: PlanDetail[] }>(detail: T): T {
+  const fitted = detail.plans ? { ...detail, plans: fitPlans(detail.plans, FRAME_CAPS.conversation / 2) } : detail;
+  const rest = utf8Bytes(JSON.stringify({ ...fitted, messages: [] }));
+  return { ...fitted, messages: fitMessages(detail.messages, FRAME_CAPS.conversation - rest) };
+}
+
+function fitPlans(plans: readonly PlanDetail[], budget: number): PlanDetail[] {
+  const out = [...plans];
+  const size = (p: PlanDetail) => utf8Bytes(JSON.stringify(p));
+  let used = out.reduce((n, p) => n + size(p), 0);
+  if (used <= budget) return out;
+  // 先折已结束任务的，再折别的；同一类里从早到晚
+  const order = out
+    .map((p, i) => ({ p, i }))
+    .filter(({ p }) => !p.folded && !p.actions.confirm)
+    .sort((a, b) => Number(!taskMachine.isTerminal(a.p.taskStatus)) - Number(!taskMachine.isTerminal(b.p.taskStatus)) || a.i - b.i);
+  for (const { p, i } of order) {
+    if (used <= budget) break;
+    const folded = foldPlan(p.plan, p.nodes.length, p.taskStatus);
+    used += size(folded) - size(p);
+    out[i] = folded;
+  }
+  return out;
 }

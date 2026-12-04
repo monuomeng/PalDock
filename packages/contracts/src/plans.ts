@@ -262,6 +262,8 @@ export interface PlanDetail {
   confirmedRevision: number | null;
   /** 任务的真实状态：计划确认后一直是「已确认」，取消、完成、失败要看任务本身（2026-11-30 对话页右栏误显示）。 */
   taskStatus: TaskStatus;
+  /** 折起的一版（对话页里同一任务被新一版取代的、或一帧放不下的较早的）：nodes 为空，steps 是这一版几步；整版在任务群里看。 */
+  folded?: { steps: number };
 }
 
 /** 调度器读的任务图：子任务及其依赖（子任务 ID）。 */

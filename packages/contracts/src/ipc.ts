@@ -8,7 +8,7 @@ import {
   type ConversationRecord,
   type PairingRecord,
 } from './channels.js';
-import { CheckCommand, type AgentOverrideRecord, type AgentSettings, type AttentionItem, type MessageRecord, type TaskDetail, type TaskSummary, type WorkspaceRecord, type WorkspaceStats } from './records.js';
+import { CheckCommand, type AgentOverrideRecord, type AgentSettings, type AttentionItem, type MessageRecord, type RunDetail, type TaskDetail, type TaskSummary, type WorkspaceRecord, type WorkspaceStats } from './records.js';
 import type { RolePrompt, UserProfile } from './storage.js';
 import type { ConversationDetail, MainSessionRecord, SessionOverview } from './conversations.js';
 import type { RunLaunchRecord } from './run-launches.js';
@@ -98,6 +98,8 @@ export const CommandArgs = {
   /** 服务重启后被中断的子任务：恢复（续做同一 thread）、重新开始（新 thread）或放弃。 */
   'run.recover': z.object({ subtaskId: Id, expectedVersion: Version, action: z.enum(['resume', 'restart', 'abandon']) }),
   'run.checkOutput': z.object({ runId: Id }),
+  /** 任务详情里折起的较早一次执行：点开时取它的全部内容（封顶同 task.get）。 */
+  'run.get': z.object({ runId: Id }),
   /** 运行快照（AU-03）：这次 Run 开工时实际下发的内容、模型、目录；改版前的 Run 为 null。 */
   'run.launch': z.object({ runId: Id }),
   'task.members': z.object({ taskId: Id }),
@@ -336,6 +338,7 @@ export interface CommandResults {
   'review.decide': void;
   'run.recover': void;
   'run.checkOutput': string;
+  'run.get': RunDetail;
   'run.launch': RunLaunchRecord | null;
   'task.members': TaskMemberView[];
   'task.renameMember': void;
