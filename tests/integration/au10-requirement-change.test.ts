@@ -178,7 +178,10 @@ afterEach(async () => {
   closing = false;
   turns.length = 0;
   onTurn = () => {};
+  // 后面没再调 until 的用例：onTurn 里的断言失败也要算这条没过
+  const error = turnError;
   turnError = undefined;
+  if (error) throw error;
 });
 
 async function until<T>(read: () => T, ok: (value: T) => boolean, what: string, ms = 15_000): Promise<T> {
