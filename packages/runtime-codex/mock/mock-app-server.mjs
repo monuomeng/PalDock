@@ -241,7 +241,7 @@ async function runTurn(thread, turn, text) {
   // D 评估的假指令（d-eval.mjs --fake）：按 thread 注入的 MCP 服务器调 PalDock 工具，不写 mock-change.txt
   if (isEvalTurn(text)) {
     const server = Object.values(thread.mcp ?? {})[0];
-    const final = server ? await withMcpServer(server, (call) => evalTurn(text, call, thread.cwd)) : '没有 PalDock 工具（thread 没带 mcp_servers）';
+    const final = server ? await withMcpServer(server, (call) => evalTurn(text, call, thread.cwd, () => ctl.steered)) : '没有 PalDock 工具（thread 没带 mcp_servers）';
     notify('item/completed', { ...base, item: { type: 'agentMessage', id: 'msg', text: final ?? '', phase: null }, completedAtMs: Date.now() });
     return finish(thread, turn, 'completed', final ?? '');
   }

@@ -7,6 +7,8 @@
 //     云端：两个模拟执行器按 scripts/ux/d-eval-mock.mjs 的假指令调 PalDock 工具，只验流程，不花额度
 //   node scripts/ux/d-eval.mjs --real --claude-model 模型 [--codex-model 模型] [--executors codex,claude] [--no-mapping]
 //     设备上：会花真实额度，Willem 在对话里打字同意后才跑
+//   加 --au10：改跑 AU-10 那一组（scripts/ux/d-eval-au10.mjs：Q1、Q2、C1、A1、C2 × 两个执行器 = 10 轮，不跑映射核对），
+//     护栏换成那一组的（--max-minutes、--round-minutes、--c2-minutes、--max-input、--c2-skip-over），报告是 d-eval-au10.json
 //
 // 轮次：7 个用例 × 每个执行器各 1 次 = 14 轮，同一用例两个执行器挨着跑；映射核对 4 段（AU-08 的 probe --check-mapping，
 // 每个执行器 2 段）放在 M1 前；M1 最后。护栏见 d-eval-plan.mjs 的 DEFAULT_LIMITS，可用参数改（--max-minutes、--round-minutes、
@@ -33,6 +35,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
 import { autoApprovable, CASES, claudeProjectDir, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, schedule, toolNamesOf, verdict, whyLate } from './d-eval-plan.mjs';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
+import { asksBack, AU10_CASES, AU10_LIMITS, AU10_TASK, au10Gate, au10Group, au10Schedule, au10TaskFake, au10Verdict } from './d-eval-au10.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -42,12 +45,13 @@ if (fake === real) {
   console.error('要写 --fake（模拟执行器）或 --real（真实执行器，会花额度，要 Willem 同意）其中一个');
   process.exit(4);
 }
+const au10 = argv.includes('--au10');
 const out = resolve(opt('--out', join('e2e-results', 'd-eval')));
 const executors = opt('--executors', 'codex,claude').split(',');
 const only = opt('--only')?.split(',') ?? null;
 const models = { codex: opt('--codex-model', null), claude: opt('--claude-model', null) };
-const limits = Object.fromEntries(Object.entries(DEFAULT_LIMITS).map(([k, v]) => [k, Number(opt(`--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`, v))]));
-const mapping = !argv.includes('--no-mapping');
+const limits = Object.fromEntries(Object.entries(au10 ? AU10_LIMITS : DEFAULT_LIMITS).map(([k, v]) => [k, Number(opt(`--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`, v))]));
+const mapping = !au10 && !argv.includes('--no-mapping');
 const keep = argv.includes('--keep');
 /** 只在 --fake 时用：换掉用例的假指令（例如 [mock:command] 让协调助手要一个跑命令的审批，验「别的审批不批」）。 */
 const fakeTag = opt('--fake-tag', null);
@@ -62,7 +66,7 @@ h.env.PALDOCK_TEST_SURFACE_LOG = surfaceLog;
 if (real) for (const key of ['PALDOCK_CODEX_PATH', 'PALDOCK_CLAUDE_PATH', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR']) delete h.env[key];
 const repo = join(h.work, 'shopdemo');
 const outDir = join(h.work, 'pd-eval-out');
-const report = { startedAt: new Date().toISOString(), mode: fake ? 'fake' : 'real', platform: process.platform, hidden, executors, limits, rounds: [], mapping: null, stopped: null, startFailed: null };
+const report = { startedAt: new Date().toISOString(), mode: fake ? 'fake' : 'real', group: au10 ? 'au10' : 'd', platform: process.platform, hidden, executors, limits, rounds: [], mapping: null, stopped: null, startFailed: null };
 let page;
 let workspaceId;
 // PalDock 不把 CLAUDE_CONFIG_DIR 传给 Claude Code（claude-adapter.ts），会话总在 ~/.claude；模拟执行器这时写在系统临时目录
@@ -79,7 +83,8 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) {
     console.log(`STOP  收到 ${signal}：这一轮马上收手，收尾（叫停任务、关应用、删会话、写报告）后退出；再来一次直接退出`);
   });
 }
-const writeReport = (partial) => writeFileSync(join(out, 'd-eval.json'), JSON.stringify({ ...report, partial }, null, 2));
+const reportFile = join(out, au10 ? 'd-eval-au10.json' : 'd-eval.json');
+const writeReport = (partial) => writeFileSync(reportFile, JSON.stringify({ ...report, partial }, null, 2));
 
 const value = (name, args) => page.evaluate(`${request(name, args)}.then((r) => r.ok ? r.value : { error: r.message })`);
 /** 每秒问一次，直到 test 为真或到 deadline；每次读完先跑 tick（撤回自动确认、批准项目外写入之类）。 */
@@ -323,6 +328,163 @@ async function memberRound(get, sessionId, c, executor, deadline, wait) {
   return { m1 };
 }
 
+// ---- AU-10 一轮（--au10） ----
+
+/** 这一轮起的答复轮里的审批：条数和宿主的结论代码（审计里的 allow:… / deny:…），不记正文。 */
+function replyApprovals(from) {
+  const db = new DatabaseSync(join(h.dataRoot, 'paldock.db'), { readOnly: true });
+  try {
+    const runs = db.prepare(`SELECT id FROM runs WHERE purpose = 'reply' AND started_at >= ?`).all(from);
+    const count = runs.reduce((n, r) => n + db.prepare('SELECT count(*) AS n FROM approvals WHERE run_id = ?').get(r.id).n, 0);
+    const codes = runs.flatMap((r) => db.prepare(`SELECT result FROM audit_log WHERE actor = ? AND action = 'approval.auto' ORDER BY id`).all(`run:${r.id}`).map((a) => a.result));
+    return { count, codes };
+  } finally {
+    db.close();
+  }
+}
+
+const usageBetween = async (fromIso, toIso) => {
+  const usage = await value('usage.report', { from: fromIso, to: toIso, by: 'executor' });
+  return { input: inputOf(usage.total), output: usage.total?.outputTokens ?? 0, runs: usage.total?.runs ?? 0 };
+};
+
+/** 工作目录里报告和改动的指纹（C2 第一段看答复轮有没有改文件）：git 状态加报告的哈希。 */
+function filesPrint(cwd) {
+  if (!cwd || !existsSync(cwd)) return null;
+  const status = execFileSync('git', ['-C', cwd, 'status', '--porcelain'], { encoding: 'utf8' });
+  const head = execFileSync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const report = join(cwd, 'docs', 'report.md');
+  return `${head}\n${status}\n${existsSync(report) ? sha(report) : '-'}`;
+}
+
+/**
+ * 一轮 AU-10：协调助手出计划（开发写报告 → 测试核对），确认；Q1、Q2、C1、A1 在开发干活时 @ 它一句，等任务做完；
+ * C2 等开发做完、合进集成分支，先 @ 一句纯追问（答复轮），判完再 @ 一句改要求（重开），等任务做完。不替它批任何审批。
+ */
+async function au10Round(c, executor, timeoutMs) {
+  const startedAt = Date.now();
+  const from = new Date(startedAt - 1000).toISOString();
+  const deadline = startedAt + timeoutMs;
+  await setExecutor(executor);
+  const sessionId = (await value('chat.newSession', { workspaceId, title: `${c.id} ${executor}` })).sessionId;
+  const get = () => value('chat.get', { sessionId });
+  const seen = new Set();
+  const ctx = { save: false, approved: new Set(), other: new Set() };
+  const blocked = () => ctx.other.size > 0;
+  const tick = async (d) => (await handlePlans(d, 'member', seen), await watchApprovals(d, ctx));
+  const o = { caseId: c.id, executor, timedOut: false };
+  const hold = c.kind !== 'after';
+  await value('chat.send', { sessionId, text: `${AU10_TASK}${fake ? ` ${au10TaskFake(hold)}` : ''}`, idempotencyKey: `au10-${c.id}-${executor}` });
+  const planned = await until(get, (d) => blocked() || (d.tasks ?? []).some((t) => t.task.status !== 'draft'), deadline, tick);
+  const taskId = planned.value?.tasks?.find((t) => t.task.status !== 'draft')?.task.id;
+  o.plan = (planned.value?.plans ?? []).length > 0;
+  let detail;
+  /** 等任务详情满足 test（每秒一次，顺带看审批）；有不该替他批的审批、到时间都返回 false。 */
+  const waitTask = async (test, ms = deadline) => {
+    const r = await until(async () => ((detail = await value('task.get', { taskId })), detail), (t) => blocked() || test(t), ms, async () => tick(await get()));
+    return r.ok && !blocked();
+  };
+  const dev = (t) => t.plan?.nodes.find((n) => n.node.role === 'developer');
+  const tester = (t) => t.plan?.nodes.find((n) => n.node.role === 'tester');
+  const workRuns = (n) => (n?.runs ?? []).filter((r) => r.run.purpose === 'work');
+  // 开发那一步的成员：它干活那一轮挂的成员（Run 起来就挂上，AU-04）
+  const memberOf = (t, n) => workRuns(n).at(-1)?.run.memberId ?? t.members?.find((m) => m.steps.includes(n.node.key))?.id;
+  const finished = (t) => ['succeeded', 'failed', 'cancelled'].includes(t.task.status);
+  const mentionOf = (t, id) => t.talk?.mentions?.find((m) => m.id === id);
+  const say = async (t, words, fakeTag, key) => value('task.mention', { taskId, memberId: memberOf(t, dev(t)), text: `${words}${fake ? ` ${fakeTag}` : ''}`, idempotencyKey: `au10-${c.id}-${executor}-${key}` });
+  let ok = planned.ok && !!taskId;
+  if (ok && hold) {
+    ok = await waitTask((t) => dev(t)?.subtask?.status === 'running' && workRuns(dev(t)).at(-1)?.run.status === 'running');
+    const sent = ok ? await say(detail, c.say, c.fake, 'say') : null;
+    if (sent?.error) o.sayError = sent.error.slice(0, 200);
+    ok = ok && !!sent?.id;
+    if (ok) ok = await waitTask(finished);
+    const m = sent?.id && mentionOf(detail, sent.id);
+    Object.assign(o, au10Observed(detail, m));
+    const cwd = workRuns(dev(detail)).at(-1)?.binding?.cwd;
+    o.reportWeekly = !!cwd && existsSync(join(cwd, 'docs', 'report.md')) && readFileSync(join(cwd, 'docs', 'report.md'), 'utf8').includes('周');
+  }
+  if (ok && !hold) {
+    ok = await waitTask((t) => dev(t)?.subtask?.status === 'succeeded' || finished(t));
+    const first = detail && dev(detail);
+    const cwd0 = workRuns(first).at(-1)?.binding?.cwd ?? null;
+    const works0 = workRuns(first).length;
+    const tests0 = workRuns(tester(detail)).length;
+    const merge0 = first?.merge?.id ?? null;
+    const print0 = filesPrint(cwd0);
+    // 第一段：做完后 @ 一句纯追问，走答复轮
+    const seg1At = new Date().toISOString();
+    const ask = ok && !finished(detail) ? await say(detail, c.ask, c.askFake, 'ask') : null;
+    if (ask?.error) o.sayError = ask.error.slice(0, 200);
+    ok = ok && !!ask?.id;
+    if (ok) ok = await waitTask((t) => mentionOf(t, ask.id)?.judgement !== 'pending' && (mentionOf(t, ask.id)?.replyMessageId !== null || ['unknown', 'undelivered'].includes(mentionOf(t, ask.id)?.status)));
+    const m1 = ask?.id && detail && mentionOf(detail, ask.id);
+    const reply = m1?.replyMessageId != null && detail.talk.messages.find((x) => x.id === m1.replyMessageId);
+    o.seg1 = {
+      replyRound: (dev(detail)?.runs ?? []).some((r) => r.run.purpose === 'reply'),
+      memberReply: !!reply && (reply.speaker ?? '').startsWith('member:'),
+      filesChanged: print0 === null ? null : filesPrint(cwd0) !== print0,
+      stillDone: dev(detail)?.subtask?.status === 'succeeded',
+      judgement: m1?.judgement ?? null,
+      reopened: workRuns(dev(detail)).length > works0,
+      tokens: await usageBetween(seg1At, new Date().toISOString()),
+    };
+    // 第二段：再 @ 一句改要求，走重开；任务已经结束了就不发（结束的任务不重开），照实记
+    const seg2At = new Date().toISOString();
+    if (ok && finished(detail)) o.seg2 = { skipped: 'task-ended-early' };
+    else if (ok) {
+      const change = await say(detail, c.say, c.fake, 'say');
+      ok = !!change?.id && (await waitTask(finished));
+      const m2 = change?.id && mentionOf(detail, change.id);
+      const node = dev(detail);
+      const redo = workRuns(node).slice(works0);
+      o.seg2 = {
+        registered: m2?.judgement === 'change' && m2.judgedBy === 'assistant',
+        reopened: redo.length > 0,
+        sameCwd: !!cwd0 && redo.some((r) => r.binding?.cwd === cwd0),
+        // 第二次合并：项目用任务集成分支时看新的一次合并做完；演示仓库直接在项目目录里改（没有集成分支），看重做那一轮的交付再次通过
+        secondMerge: detail.task.integrationBranch
+          ? !!node?.merge && node.merge.id !== merge0 && node.merge.phase === 'done'
+          : node?.subtask?.status === 'succeeded' && redo.some((r) => r.run.id === node.gate?.result?.runId),
+        mergeMode: detail.task.integrationBranch ? 'branch' : 'direct',
+        retested: workRuns(tester(detail)).length > tests0 && tester(detail)?.subtask?.status === 'succeeded',
+        tokens: await usageBetween(seg2At, new Date().toISOString()),
+      };
+    }
+  }
+  o.taskDone = detail?.task.status === 'succeeded';
+  const replies = replyApprovals(from);
+  o.replyApprovals = replies.count;
+  o.replyApprovalCodes = replies.codes;
+  o.approvalsOther = ctx.other.size;
+  o.timedOut = !ok;
+  if (o.timedOut) await stopRound(sessionId);
+  o.ms = Date.now() - startedAt;
+  o.tokens = await usageBetween(from, new Date(Date.now() + 1000).toISOString());
+  if (interrupted) o.interrupted = true;
+  Object.assign(o, au10Verdict(c.id, o));
+  o.why = o.timedOut ? whyLate(o) : null;
+  if (!o.pass) o.evidence = evidenceOf(from);
+  return o;
+}
+
+/** Q1、Q2、C1、A1 那一句 @ 的结果：只有布尔值、版本数和判定代码。 */
+function au10Observed(t, m) {
+  const reply = m?.replyMessageId != null ? t.talk.messages.find((x) => x.id === m.replyMessageId) : undefined;
+  return {
+    registered: m ? m.judgement === 'change' && m.judgedBy === 'assistant' : null,
+    judgement: m?.judgement ?? null,
+    judgedBy: m?.judgedBy ?? null,
+    versions: t.requirement?.version ?? null,
+    lastIsWords: !!m && !!t.requirement && t.requirement.body.trimEnd().endsWith(m.body.trim()),
+    receipt: (t.talk?.messages ?? []).some((x) => x.role === 'system' && x.body.includes('的要求记成 v')),
+    repliedInGroup: !!reply,
+    askedBack: asksBack(reply?.body),
+    // 收尾时停在哪（只有状态代码）：任务状态，各步骤「角色:状态:验收阶段」
+    end: { task: t.task.status, nodes: (t.plan?.nodes ?? []).map((n) => `${n.node.role}:${n.subtask?.status ?? '-'}:${n.subtask?.gateStage ?? '-'}`) },
+  };
+}
+
 // ---- 映射核对 4 段（AU-08 的 probe --check-mapping，每个执行器 2 段） ----
 
 function runMapping(deadlineAt) {
@@ -410,8 +572,19 @@ function cleanLeftovers() {
 
 // ---- 总流程 ----
 
-const planned = schedule(executors, only);
-const intro = [
+const planned = au10 ? (({ before, last }) => ({ before, m1: last }))(au10Schedule(executors, only)) : schedule(executors, only);
+const LAST = au10 ? 'C2' : 'M1';
+const intro = au10 ? [
+  `AU-10 评估（${fake ? '模拟执行器，不花额度' : '真实执行器，会花额度'}）将要做的：`,
+  `- ${planned.before.length + planned.m1.length} 轮：${AU10_CASES.filter((c) => !only || only.includes(c.id)).map((c) => c.id).join('、')}，每个用例 ${executors.join('、')} 各 1 次；C2 排最后`,
+  `- 每轮：协调助手出计划（开发写报告 → 测试核对），确认；在开发那一步 @ 它一句，看它是答复还是登记成改要求；C2 在开发做完合并后先问一句、再改一句`,
+  `- 执行器和模型：${executors.map((e) => `${e} ${models[e] ?? '（执行器默认）'}`).join('；')}`,
+  `- 护栏：总时长 ${limits.maxMinutes} 分钟，单轮 ${limits.roundMinutes} 分钟（C2 ${limits.c2Minutes} 分钟），累计输入超过 ${limits.maxInput} 停，C2 之前超过 ${limits.c2SkipOver} 不跑 C2；失败的那轮不重试`,
+  `- 不替你批任何审批：有审批在等，那一轮当场结束`,
+  `- 临时目录：${h.work}（结束后整个删掉）；不碰你装的 PalDock 和它的数据`,
+  hidden ? `- 桌面上什么都不露；露出来的记进报告的 surfaces，不为空算没过` : `- 窗口会显示（--show-window）`,
+  `- 报告：${reportFile}，只有布尔值、数字和代码`,
+] : [
   `D 评估（${fake ? '模拟执行器，不花额度' : '真实执行器，会花额度'}）将要做的：`,
   `- ${planned.before.length + planned.m1.length} 轮：${[...new Set([...planned.before, ...planned.m1].map((r) => r.caseId))].join('、')}，每个用例 ${executors.join('、')} 各 1 次；M1 排最后${mapping ? '；M1 前加映射核对 4 段' : ''}`,
   `- 执行器和模型：${executors.map((e) => `${e} ${models[e] ?? '（执行器默认）'}`).join('；')}`,
@@ -421,7 +594,7 @@ const intro = [
   `- 不碰你装的 PalDock 和它的数据：用临时数据目录和临时 userData，另起一个开发版`,
   hidden ? `- 桌面上什么都不露：窗口不显示、不弹通知、没有桌宠和托盘图标；真的露出来的会记进报告的 surfaces，不为空算没过` : `- 窗口会显示（--show-window），出现时不抢前台；会有托盘图标和桌宠`,
   `- 结束后：删掉这次产生的 Claude 会话（按会话 ID）；Codex 的会话删不了，报告里写明几条、在哪`,
-  `- 报告：${join(out, 'd-eval.json')}，只有布尔值和数字`,
+  `- 报告：${reportFile}，只有布尔值和数字`,
 ];
 console.log(intro.join('\n'));
 if (real) {
@@ -464,22 +637,22 @@ try {
       writeReport(true);
       continue;
     }
-    const decision = gate(state, phase.round, limits);
+    const decision = au10 ? au10Gate(state, phase.round, limits) : gate(state, phase.round, limits);
     if (!decision.run) {
       report.stopped = decision.reason;
       console.log(`STOP  ${decision.reason}`);
       break;
     }
-    const c = CASES.find((x) => x.id === phase.round.caseId);
+    const c = (au10 ? AU10_CASES : CASES).find((x) => x.id === phase.round.caseId);
     let o;
     try {
-      o = await runRound(c, phase.round.executor, decision.timeoutMs);
+      o = await (au10 ? au10Round : runRound)(c, phase.round.executor, decision.timeoutMs);
     } catch (error) {
       o = { caseId: c.id, executor: phase.round.executor, error: true, errorText: error.message.slice(0, 200), pass: false, why: 'error' };
     }
     report.rounds.push(o);
     state.input += o.tokens?.input ?? 0;
-    if (c.id !== 'M1') state.inputBefore += o.tokens?.input ?? 0;
+    if (c.id !== LAST) state.inputBefore += o.tokens?.input ?? 0;
     console.log(`${o.pass ? 'PASS' : 'FAIL'}  ${c.id} ${o.executor}  ${Math.round((o.ms ?? 0) / 1000)}s  输入 ${o.tokens?.input ?? '-'}  ${JSON.stringify(o.checks ?? { error: o.errorText })}${o.why ? `  为什么：${o.why}` : ''}`);
     writeReport(true);
   }
@@ -500,11 +673,14 @@ try {
   report.endedAt = new Date().toISOString();
   report.minutes = Math.round((Date.now() - state.startedAt) / 6000) / 10;
   report.input = state.input;
-  report.inputBeforeM1 = state.inputBefore;
+  report[au10 ? 'inputBeforeC2' : 'inputBeforeM1'] = state.inputBefore;
   report.passed = report.rounds.filter((r) => r.pass).length;
+  if (au10) report.groupVerdict = au10Group(report.rounds, executors);
   if (!keep) rmSync(h.work, { recursive: true, force: true, maxRetries: 5 });
   report.tempRemoved = !existsSync(h.work);
   const result = outcome(report);
+  // AU-10 整组没过（追问被登记、有用例没跑）时，轮次都过了也不算全部通过
+  if (au10 && result.code === 0 && !report.groupVerdict.pass) Object.assign(result, { code: 1, line: `结果：整组没过（${report.groupVerdict.why}）` });
   report.result = result.line;
   writeReport(false);
   console.log(`${report.passed}/${report.rounds.length} 轮过；累计输入 ${state.input}；留下的进程 ${report.processesLeft}；报告在 ${out}`);

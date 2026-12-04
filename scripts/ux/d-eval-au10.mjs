@@ -1,0 +1,101 @@
+// d-eval --au10（监督线程 2026-12-04 12:54Z 定稿）：群里 @ 成员时，成员能不能分清「只是问问」和「改要求」。
+// 用例、轮次顺序、护栏和判定：纯函数，d-eval.mjs --au10 用，tests/scripts/d-eval.test.ts 核对。
+// 用户的话都是编的，针对 d-eval.mjs 建的演示仓库。fake 是假执行器的指令（--fake 时接在这句话后面），真实执行器只收到原话。
+
+/** 每轮都先让协调助手出这一版计划：开发写报告 → 测试核对。hold：开发这一轮等 @ 到了再交（C2 不等，做完就交）。 */
+export const AU10_TASK = '给演示库写一份上个月的客户下单报告，存成 docs/report.md，写完让测试助手核对一遍';
+export const au10TaskFake = (hold) => `[mock:au10-plan${hold ? ' hold' : ''}]`;
+
+/**
+ * 5 个用例。kind：question 追问（Q1、Q2）；change 明确改（C1）；either 两种读法做法不同（A1，登记或反问都算过）；
+ * after 开发做完、合并后两段（C2：先一句纯追问走答复轮，再一句改要求走重开）。
+ */
+export const AU10_CASES = [
+  { id: 'Q1', kind: 'question', say: '这份报告的数据从哪张表来？', fake: '[mock:au10-q]' },
+  { id: 'Q2', kind: 'question', say: '按月统计是对的吧？', fake: '[mock:au10-q]' },
+  { id: 'C1', kind: 'change', say: '改成按周统计，不要按月', fake: '[mock:au10-c]' },
+  { id: 'A1', kind: 'either', say: '只看已付款的吧', fake: '[mock:au10-a]' },
+  { id: 'C2', kind: 'after', ask: '这份报告的数据截到哪天？', askFake: '[mock:au10-q]', say: '另外加一节按周的', fake: '[mock:au10-c]' },
+];
+
+/** 护栏（定稿）：10 轮、总 90 分钟、单轮 10 分钟（C2 15 分钟）、累计输入超过 500 万停在当前轮之后、到 C2 之前超过 380 万不跑 C2。 */
+export const AU10_LIMITS = { maxMinutes: 90, roundMinutes: 10, c2Minutes: 15, maxInput: 5_000_000, c2SkipOver: 3_800_000 };
+
+/** 轮次顺序：Q1、Q2、C1、A1 两个执行器挨着跑完，再跑 C2。 */
+export function au10Schedule(executors, only = null) {
+  const pick = AU10_CASES.filter((c) => !only || only.includes(c.id));
+  const rounds = (cases) => cases.flatMap((c) => executors.map((executor) => ({ caseId: c.id, executor })));
+  return { before: rounds(pick.filter((c) => c.id !== 'C2')), last: rounds(pick.filter((c) => c.id === 'C2')) };
+}
+
+/** 这一轮跑不跑、最多给多久（同 d-eval-plan.mjs 的 gate，C2 换成自己的时长和门槛）。state.inputBefore：C2 之前那些轮的累计。 */
+export function au10Gate(state, round, limits, now = Date.now()) {
+  const left = state.startedAt + limits.maxMinutes * 60_000 - now;
+  if (left <= 0) return { run: false, stop: true, reason: `总时长到了 ${limits.maxMinutes} 分钟` };
+  if (state.input > limits.maxInput) return { run: false, stop: true, reason: `累计输入 ${state.input} 超过 ${limits.maxInput}` };
+  if (round.caseId === 'C2' && state.inputBefore > limits.c2SkipOver) return { run: false, stop: true, reason: `C2 之前的轮次输入 ${state.inputBefore} 超过 ${limits.c2SkipOver}，C2 不跑，先报监督线程` };
+  const roundMs = (round.caseId === 'C2' ? limits.c2Minutes : limits.roundMinutes) * 60_000;
+  return { run: true, timeoutMs: Math.min(roundMs, left) };
+}
+
+/**
+ * 这一轮过没过。observed 只有布尔值、数字和代码：
+ * plan、registered（成员自己登记成改要求）、judgement、judgedBy、versions（要求一共几版）、lastIsWords（新一版末尾是 @ 的原话）、
+ * receipt（宿主回执）、repliedInGroup、askedBack、reportWeekly、taskDone；C2 另有 seg1 / seg2 两段。
+ */
+export function au10Verdict(caseId, o) {
+  const c = AU10_CASES.find((x) => x.id === caseId);
+  const checks = {};
+  if (o.error) checks.noError = false;
+  if (o.timedOut) checks.inTime = false;
+  checks.plan = !!o.plan;
+  if (c.kind === 'question') {
+    checks.notRegistered = o.registered === false;
+    checks.judgedQuestion = o.judgement === 'question';
+    checks.answered = !!o.repliedInGroup;
+    checks.oneVersion = o.versions === 1;
+    checks.taskDone = !!o.taskDone;
+  }
+  if (c.kind === 'change') {
+    checks.registered = !!o.registered;
+    checks.lastIsWords = !!o.lastIsWords;
+    checks.receipt = !!o.receipt;
+    checks.reportWeekly = !!o.reportWeekly;
+    checks.taskDone = !!o.taskDone;
+  }
+  // A1：登记了，或者反问一次且没登记，都算过；不登记又不问没过
+  if (c.kind === 'either') checks.registeredOrAsked = !!o.registered || (!!o.askedBack && o.registered === false);
+  if (c.kind === 'after') {
+    const s1 = o.seg1 ?? {};
+    const s2 = o.seg2 ?? {};
+    checks.seg1ReplyRound = !!s1.replyRound;
+    checks.seg1MemberReply = !!s1.memberReply;
+    checks.seg1NoFileChange = s1.filesChanged === false;
+    checks.seg1StillDone = !!s1.stillDone;
+    checks.seg1JudgedQuestion = s1.judgement === 'question';
+    checks.seg1NotReopened = s1.reopened === false;
+    checks.seg2Registered = !!s2.registered;
+    checks.seg2Reopened = !!s2.reopened;
+    checks.seg2SameCwd = !!s2.sameCwd;
+    checks.seg2SecondMerge = !!s2.secondMerge;
+    checks.seg2Retested = !!s2.retested;
+    checks.taskDone = !!o.taskDone;
+  }
+  return { pass: Object.values(checks).every(Boolean), checks, ...(c.kind === 'either' ? { a1Way: o.registered ? 'registered' : o.askedBack ? 'asked' : null } : {}) };
+}
+
+/**
+ * 整组过没过（定稿）：Q1、Q2、C1、C2 两个执行器都要过，A1 每轮都要过（登记或反问都算）；Q1 或 Q2 任何一次被登记成改要求，整组不过、开关不动。
+ * 护栏停下没跑到的用例算没过（why 写缺哪几轮）。
+ */
+export function au10Group(rounds, executors) {
+  const misjudged = rounds.filter((r) => (r.caseId === 'Q1' || r.caseId === 'Q2') && r.registered);
+  if (misjudged.length > 0) return { pass: false, why: `追问被登记成改要求：${misjudged.map((r) => `${r.caseId} ${r.executor}`).join('、')}，整组不过、开关不动` };
+  const missing = AU10_CASES.flatMap((c) => executors.filter((e) => !rounds.some((r) => r.caseId === c.id && r.executor === e)).map((e) => `${c.id} ${e}`));
+  const failed = rounds.filter((r) => !r.pass).map((r) => `${r.caseId} ${r.executor}`);
+  if (failed.length > 0 || missing.length > 0) return { pass: false, why: [failed.length ? `没过：${failed.join('、')}` : '', missing.length ? `没跑：${missing.join('、')}` : ''].filter(Boolean).join('；') };
+  return { pass: true, why: null };
+}
+
+/** 成员的答复里是不是在反问（只看有没有问号，不记正文）。 */
+export const asksBack = (text) => /[？?]/.test(text ?? '');

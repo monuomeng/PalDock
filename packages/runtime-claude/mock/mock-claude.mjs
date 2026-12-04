@@ -187,7 +187,8 @@ async function runTurn(text, cwd) {
   send({ type: 'stream_event', session_id: sessionId, parent_tool_use_id: 'toolu_sub', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '子代理' } } });
   delta('正在处理。');
   const answerKickoff = /请调用 answer_kickoff（kickoffId=([^）]+)）/.exec(text);
-  if (text.includes('这是开工会：')) {
+  // d-eval --au10 的开工会按评估的假指令走（交空问题），不用这里默认的「问一个、要用户拿主意」
+  if (text.includes('这是开工会：') && !text.includes('[mock:au10-')) {
     const submitted = await withMcp((call) => call('kickoff_questions', { questions: ['改动放在哪个目录？'] }));
     final = submitted?.isError ? `交问题失败：${JSON.stringify(submitted)}` : '交了一个问题。';
   } else if (answerKickoff) {
@@ -197,7 +198,7 @@ async function runTurn(text, cwd) {
     const answered = await withMcp((call) => call('answer_kickoff', { kickoffId: answerKickoff[1], brief, answers }));
     final = answered?.isError ? `作答失败：${JSON.stringify(answered)}` : '答完了。';
   } else if (isEvalTurn(text)) {
-    final = (await withMcp((call) => evalTurn(text, call, cwd))) ?? '没有 PalDock 工具（缺 --mcp-config）';
+    final = (await withMcp((call) => evalTurn(text, call, cwd, () => state.steered))) ?? '没有 PalDock 工具（缺 --mcp-config）';
   } else if (text.includes('[mock:model]')) {
     // 报告启动参数里的 --model（P4-11）
     const at = args.indexOf('--model');

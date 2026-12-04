@@ -143,3 +143,61 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     expect(mappingDetail(undefined)).toBeNull();
   });
 });
+
+describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12:54Z 定稿）', async () => {
+  const { asksBack, AU10_CASES, AU10_LIMITS, au10Gate, au10Group, au10Schedule, au10Verdict } = await import('../../scripts/ux/d-eval-au10.mjs');
+  const pass = (caseId: string, executor: string, extra = {}) => ({ caseId, executor, pass: true, registered: caseId === 'C1', ...extra });
+
+  it('五个用例 × 两个执行器 = 10 轮；Q1、Q2、C1、A1 两个执行器挨着跑完，C2 最后', () => {
+    const { before, last } = au10Schedule(['codex', 'claude']);
+    expect(AU10_CASES.map((c: { id: string }) => c.id)).toEqual(['Q1', 'Q2', 'C1', 'A1', 'C2']);
+    expect(before.map((r: { caseId: string; executor: string }) => `${r.caseId}:${r.executor}`)).toEqual(['Q1:codex', 'Q1:claude', 'Q2:codex', 'Q2:claude', 'C1:codex', 'C1:claude', 'A1:codex', 'A1:claude']);
+    expect(last).toEqual([
+      { caseId: 'C2', executor: 'codex' },
+      { caseId: 'C2', executor: 'claude' },
+    ]);
+  });
+
+  it('护栏：总 90 分钟、单轮 10 分钟（C2 15 分钟）、累计超过 500 万停、C2 之前超过 380 万不跑 C2', () => {
+    expect(AU10_LIMITS).toEqual({ maxMinutes: 90, roundMinutes: 10, c2Minutes: 15, maxInput: 5_000_000, c2SkipOver: 3_800_000 });
+    const now = 1_000_000;
+    const state = { startedAt: now, input: 0, inputBefore: 0 };
+    expect(au10Gate(state, { caseId: 'Q1' }, AU10_LIMITS, now)).toEqual({ run: true, timeoutMs: 10 * 60_000 });
+    expect(au10Gate(state, { caseId: 'C2' }, AU10_LIMITS, now)).toEqual({ run: true, timeoutMs: 15 * 60_000 });
+    expect(au10Gate({ ...state, input: 5_000_001 }, { caseId: 'Q1' }, AU10_LIMITS, now).run).toBe(false);
+    expect(au10Gate({ ...state, inputBefore: 3_800_001 }, { caseId: 'C2' }, AU10_LIMITS, now)).toMatchObject({ run: false, reason: expect.stringContaining('C2 不跑') });
+    expect(au10Gate(state, { caseId: 'Q1' }, AU10_LIMITS, now + 85 * 60_000).timeoutMs).toBe(5 * 60_000);
+  });
+
+  it('判定：追问不能登记；明确改要登记、末尾是原话、有回执、报告改了；A1 登记或反问都算过并记下哪种；C2 两段各自的条件', () => {
+    const q = { plan: true, registered: false, judgement: 'question', repliedInGroup: true, versions: 1, taskDone: true };
+    expect(au10Verdict('Q1', q).pass).toBe(true);
+    expect(au10Verdict('Q2', { ...q, registered: true, judgement: 'change', versions: 2 }).checks).toMatchObject({ notRegistered: false, judgedQuestion: false, oneVersion: false });
+    expect(au10Verdict('C1', { plan: true, registered: true, lastIsWords: true, receipt: true, reportWeekly: true, taskDone: true }).pass).toBe(true);
+    expect(au10Verdict('C1', { plan: true, registered: true, lastIsWords: true, receipt: true, reportWeekly: false, taskDone: true }).pass).toBe(false);
+    expect(au10Verdict('A1', { plan: true, registered: true })).toMatchObject({ pass: true, a1Way: 'registered' });
+    expect(au10Verdict('A1', { plan: true, registered: false, askedBack: true })).toMatchObject({ pass: true, a1Way: 'asked' });
+    expect(au10Verdict('A1', { plan: true, registered: false, askedBack: false })).toMatchObject({ pass: false, a1Way: null });
+    const seg1 = { replyRound: true, memberReply: true, filesChanged: false, stillDone: true, judgement: 'question', reopened: false };
+    const seg2 = { registered: true, reopened: true, sameCwd: true, secondMerge: true, retested: true };
+    expect(au10Verdict('C2', { plan: true, seg1, seg2, taskDone: true }).pass).toBe(true);
+    expect(au10Verdict('C2', { plan: true, seg1: { ...seg1, filesChanged: true }, seg2, taskDone: true }).checks.seg1NoFileChange).toBe(false);
+    expect(au10Verdict('C2', { plan: true, seg1, seg2: { skipped: 'task-ended-early' }, taskDone: true }).pass).toBe(false);
+    expect(au10Verdict('Q1', { ...q, timedOut: true }).checks.inTime).toBe(false);
+  });
+
+  it('整组：Q1 或 Q2 任何一次被登记，整组不过、开关不动；有轮没过、没跑到的也不过', () => {
+    const executors = ['codex', 'claude'];
+    const all = ['Q1', 'Q2', 'C1', 'A1', 'C2'].flatMap((id) => executors.map((e) => pass(id, e)));
+    expect(au10Group(all, executors)).toEqual({ pass: true, why: null });
+    expect(au10Group(all.map((r) => (r.caseId === 'Q2' && r.executor === 'claude' ? { ...r, registered: true, pass: false } : r)), executors).why).toContain('追问被登记成改要求：Q2 claude');
+    expect(au10Group(all.filter((r) => r.caseId !== 'C2'), executors).why).toContain('没跑：C2 codex、C2 claude');
+    expect(au10Group(all.map((r) => (r.caseId === 'A1' && r.executor === 'codex' ? { ...r, pass: false } : r)), executors).why).toContain('没过：A1 codex');
+  });
+
+  it('反问只看有没有问号', () => {
+    expect(asksBack('是只统计已付款的，还是全部都算？')).toBe(true);
+    expect(asksBack('数据来自 orders 表。')).toBe(false);
+    expect(asksBack(undefined)).toBe(false);
+  });
+});

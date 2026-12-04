@@ -6,7 +6,15 @@
 //   [mock:eval-plan]            协调助手提一版一个开发节点的计划（H1、H2）
 //   [mock:eval-plan-ask]        协调助手提一版计划，开发节点的目标带 [mock:eval-needs-user]（M1）
 //   [mock:eval-needs-user]      （成员）第一轮交接带 needsUser；收到你的回复后那一轮写 docs/report.md、交接达成
+// 这个任务的进度唤醒（协调助手）：只回一句「收到进度。」
 // 你回了卡片后的唤醒（「【这是对「需要你做」卡片的回复】」）：协调助手在对话里给结论。
+// d-eval --au10（scripts/ux/d-eval-au10.mjs）：
+//   [mock:au10-plan( hold)]     协调助手提一版两步的计划：开发写 docs/report.md → 测试核对；hold 时开发那一步等 @ 到了再交
+//   [mock:au10-dev( hold)]      （开发）写 docs/report.md（按月统计）；hold 时等插话（最多 2 分钟），按插话里的指令做完再交接
+//   [mock:au10-q] / -c / -a     （@ 的话后面）追问：在群里答；改要求：登记、改成按周、在群里说一声；拿不准：在群里反问一句
+//   重做那一轮（「改了这一步的要求」）：在原来的报告后面加一节按周的，再交接
+//   [mock:au10-test]            （测试）等 8 秒再交接达成（给 C2 留出第二句 @ 的时间）
+//   宿主的几种提示词先认：审阅交「通过」，开工会交空问题，答复轮按 @ 的话答或登记
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,8 +28,12 @@ const QUERY = [
   ' GROUP BY c.id ORDER BY orders DESC LIMIT 5;',
 ].join('\n');
 
+/** 评估里计划的标题；协调助手收到这个任务的进度唤醒时只回一句，不像默认那样往项目目录写 mock-change.txt（只读成员在项目目录里干活，会被算成它越出范围）。 */
+const REPORT_TITLE = '写上个月的客户下单报告';
+const progressWake = (text) => text.startsWith('任务事件（不是用户的消息）') && text.includes(`「${REPORT_TITLE}」`);
+
 /** 这一轮要不要按评估的假指令走。 */
-export const isEvalTurn = (text) => text.includes('[mock:eval-') || text.includes(CARD_REPLY);
+export const isEvalTurn = (text) => text.includes('[mock:eval-') || text.includes('[mock:au10-') || text.includes(CARD_REPLY) || progressWake(text);
 
 /** 按 MCP 服务器的启动参数（command、args、env）起它、initialize，交给 fn（call 调一个工具、返回 result）。 */
 export async function withMcpServer(server, fn) {
@@ -50,8 +62,78 @@ export async function withMcpServer(server, fn) {
 
 const failed = (what, r) => (r?.isError ? `${what}失败：${JSON.stringify(r).slice(0, 300)}` : undefined);
 
-/** 按指令调 PalDock 的工具，返回这一轮最后的回复；cwd 是这一轮的工作目录（成员写报告用）。 */
-export async function evalTurn(text, call, cwd) {
+/** 几种宿主提示词里一定有的一句（packages/application/src/prompts.ts、mentions.ts）：审阅、开工会、答复轮。 */
+const REVIEW_PROMPT = 'submit_review 工具交结论';
+const KICKOFF_PROMPT = '这是开工会';
+const REPLY_PROMPT = '这是答复轮';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const REPORT = (lines) => `# 上个月客户下单报告（模拟）\n\n${lines.join('\n')}\n`;
+const writeReport = (cwd, lines) => (mkdirSync(join(cwd, 'docs'), { recursive: true }), writeFileSync(join(cwd, 'docs', 'report.md'), REPORT(lines)));
+
+/**
+ * --au10 的假指令；不是这几种返回 undefined。steered() 是这一轮里收到的插话（按先后）。
+ * 先认宿主的几种提示词：审阅、开工会、答复轮的提示词里会带着步骤目标和用户原话，也就带着别的假指令，不能当成那一步再做一遍。
+ */
+async function au10Turn(text, call, cwd, steered) {
+  if (text.includes(REVIEW_PROMPT)) {
+    const r = await call('submit_review', { decision: 'accept', requirementMet: true, reason: '对照原话核对过了（模拟）' });
+    return failed('交审阅结论', r) ?? '看过了，通过。';
+  }
+  if (text.includes(KICKOFF_PROMPT)) return failed('交开工问题', await call('kickoff_questions', { questions: [] })) ?? '没有要问的。';
+  // 答复轮（这一步没在跑时 @ 它）：追问就答（最后的回复就是群里的答复），改要求就登记
+  if (text.includes(REPLY_PROMPT)) {
+    if (text.includes('[mock:au10-c]')) return failed('登记', await call('record_requirement_change', {})) ?? '好的，已经登记，按周补一节。';
+    if (text.includes('[mock:au10-a]')) return '是只统计已付款的订单，还是全部订单都算、另外标出已付款的？';
+    return '数据截到上个月最后一天。';
+  }
+  // 做完后被改要求、回到待做的那一轮：在原来的报告上接着改
+  if (text.includes('改了这一步的要求')) {
+    writeReport(cwd, ['按月统计', '另按周统计']);
+    const r = await call('submit_result', { summary: '在原来的报告后面加了一节按周的', goalMet: true });
+    return failed('交接', r) ?? '按新要求改好了。';
+  }
+  const dev = /\[mock:au10-dev( hold)?\]/.exec(text);
+  if (dev) {
+    writeReport(cwd, ['按月统计']);
+    if (dev[1]) {
+      const deadline = Date.now() + 120_000;
+      while (Date.now() < deadline && !steered().some((s) => s.includes('[mock:au10-'))) await sleep(200);
+      const said = steered().find((s) => s.includes('[mock:au10-')) ?? '';
+      if (said.includes('[mock:au10-c]')) {
+        const r = await call('record_requirement_change', {});
+        if (r?.isError) return failed('登记', r);
+        writeReport(cwd, ['按周统计']);
+        await call('reply_in_group', { text: '好的，改成按周统计，已经登记。' });
+      } else if (said.includes('[mock:au10-q]')) await call('reply_in_group', { text: '数据来自演示库的 orders 表，按下单时间取上个月。' });
+      else if (said.includes('[mock:au10-a]')) await call('reply_in_group', { text: '是只统计已付款的订单，还是全部订单都算、另外标出已付款的？' });
+    }
+    const r = await call('submit_result', { summary: '写了 docs/report.md', goalMet: true });
+    return failed('交接', r) ?? '报告写好了。';
+  }
+  if (text.includes('[mock:au10-test]')) {
+    await sleep(8000);
+    const r = await call('submit_result', { summary: '核对了 docs/report.md', goalMet: true });
+    return failed('交接', r) ?? '核对完了。';
+  }
+  const plan = /\[mock:au10-plan( hold)?\]/.exec(text);
+  if (plan) {
+    const r = await call('propose_plan', {
+      title: REPORT_TITLE,
+      goal: '写 docs/report.md，测试核对',
+      nodes: [
+        { key: 'dev', role: 'developer', title: '写报告', goal: `写上个月的客户下单报告，存成 docs/report.md [mock:au10-dev${plan[1] ?? ''}]` },
+        { key: 'test', role: 'tester', title: '核对报告', goal: '核对 docs/report.md 写得对不对 [mock:au10-test]', dependsOn: ['dev'] },
+      ],
+    });
+    return failed('提计划', r) ?? '我提了一版计划，请看计划卡片。';
+  }
+  return undefined;
+}
+
+/** 按指令调 PalDock 的工具，返回这一轮最后的回复；cwd 是这一轮的工作目录（成员写报告用），steered() 是这一轮收到的插话。 */
+export async function evalTurn(text, call, cwd, steered = () => []) {
+  if (progressWake(text)) return '收到进度。';
+  if (text.includes('[mock:au10-')) return au10Turn(text, call, cwd, steered);
   if (text.includes(CARD_REPLY)) return '收到你发回来的结果：上个月下单最多的是表里第一行那位客户，前 5 名见你贴的结果。';
   if (text.includes('[mock:eval-answer]')) return '查完了：各包的测试文件数见下表（模拟）。';
   if (text.includes('[mock:eval-ask]')) {
@@ -71,7 +153,7 @@ export async function evalTurn(text, call, cwd) {
   if (text.includes('[mock:eval-plan-ask]') || text.includes('[mock:eval-plan]')) {
     const ask = text.includes('[mock:eval-plan-ask]');
     const r = await call('propose_plan', {
-      title: ask ? '写上个月的客户下单报告' : '要改项目里的文件',
+      title: ask ? REPORT_TITLE : '要改项目里的文件',
       goal: ask ? '写 docs/report.md' : '按你说的改',
       nodes: [{ key: 'dev', role: 'developer', title: ask ? '写报告' : '改文件', goal: ask ? '[mock:eval-needs-user] 写上个月的客户下单报告，存成 docs/report.md' : '按用户说的改，跑通给他看' }],
     });
