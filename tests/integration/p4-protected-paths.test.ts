@@ -267,7 +267,8 @@ describe('禁止写路径的判定（纯函数）', () => {
     expect(reason).not.toContain('[object Object]');
     // P4-08 F2：全局参数剥离后按子命令判断；git config 的只读形态算只读，写形态照样拦
     expect(protectedWriteHit(command('git --no-optional-locks -C C:/w/sib rev-parse --git-common-dir'), ctx)).toBeNull();
-    expect(protectedWriteHit(command('git --git-dir=C:/w/repo/.git --work-tree C:/w/sib status --short'), ctx)).toBeNull();
+    // 2026-12-04 监督线程定：--git-dir / --work-tree 不再算只读（项目外的路径不算进碰到的路径），提到 .git 就按受保护位置拦
+    expect(protectedWriteHit(command('git --git-dir=C:/w/repo/.git --work-tree C:/w/sib status --short'), ctx)).toContain('C:/w/repo/.git');
     expect(protectedWriteHit(command('git config --file C:/w/repo/.git/config --get-regexp ^remote'), ctx)).toBeNull();
     expect(protectedWriteHit(command('git -C C:/w/sib config --list'), ctx)).toBeNull();
     expect(protectedWriteHit(command('git config --file C:/w/repo/.git/config user.name x'), ctx)).toMatch(/受保护的位置/);

@@ -737,3 +737,53 @@ describe('同一份代码（P4-20）', () => {
     expect(git(repo, 'status', '--porcelain')).toContain('notes.md');
   });
 });
+
+describe('只读判断的缺口（2026-12-04 监督线程实测）', () => {
+  /** 发一条命令审批：宿主当场回了就是它的决定，转成待批（问你或协调助手）就是 'ask'。 */
+  async function decision(run: FakeRun, cmd: string, cwd: string): Promise<string> {
+    const before = total();
+    let done = false;
+    const answer = run.ask(command(cmd, cwd)).finally(() => (done = true));
+    const asked = new Promise<string>((resolve) => {
+      const poll = () => {
+        if (done) return;
+        if (total() > before && pending().length > 0) resolve('ask');
+        else setTimeout(poll, 5);
+      };
+      poll();
+    });
+    return Promise.race([answer, asked]);
+  }
+
+  const RISKY = [
+    `git -c core.fsmonitor='touch pwned' status`,
+    `git -c diff.external='touch pwned2' diff`,
+    'git diff --output=pwned3',
+    'git --git-dir=/other/.git log',
+    'git --work-tree=/other status',
+    'git show HEAD:.env',
+    'git log -p -- .env',
+    'cat .env',
+  ];
+
+  // 改之前 Codex 越沙箱来审批的这几条里 7 条按「只读盘点」由宿主放行（审计 allow:grant:inventory_worktrees），只有 cat .env 问了。
+  // Claude 不走这里：worktree 里的普通命令按 allow:run_command_in_worktree 放行，见 findings.md「只读判断的缺口」
+  it('只读角色（调研，Codex 越沙箱）：会跑别的程序、写文件、读项目外或凭据的 git 写法，宿主不按只读盘点放行', async () => {
+    await setup();
+    store.agents.setOverride(workspaceId, 'researcher', 'codex');
+    const { run } = await startNode('researcher', () => codex);
+    const results: Record<string, string> = {};
+    for (const c of RISKY) results[c] = await decision(run, c, run.request.cwd);
+    const allowed = audit('approval.auto').filter((r) => r.startsWith('allow:'));
+    expect({ results, allowed }).toEqual({ results: Object.fromEntries(RISKY.map((c) => [c, 'ask'])), allowed: [] });
+  });
+
+  it('只读盘点照旧放行：git -C 登记目录、--no-pager、git branch -vv', async () => {
+    await setup();
+    store.agents.setOverride(workspaceId, 'researcher', 'codex');
+    const { run } = await startNode('researcher', () => codex);
+    const old = join(root, 'old-review');
+    for (const c of [`git -C "${old}" status --short`, 'git --no-pager log -1 --oneline', 'git branch -vv']) expect(await decision(run, c, run.request.cwd), c).toBe('allow_once');
+    expect(audit('approval.auto')).toEqual(Array(3).fill('allow:grant:inventory_worktrees'));
+  });
+});

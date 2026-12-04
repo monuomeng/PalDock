@@ -668,3 +668,42 @@ chat.get 最坏情况估算（按中文 3 字节一个字算，各项都取上�
 - M1 codex：现场没留下报告，只能推。用例只在「计划里那一步出卡片」时回一次；协调助手如果没提计划、自己先出「需要你做」卡片要数据（演示仓库里没有数据，按新规则这也说得通），脚本不回它，也不认这种情况，就空等到 10 分钟。改成：没有计划、协调助手先出了卡片时记 coordinatorCardFirst、当场结束（为什么写 m1-coordinator-card），不替它回、判定不改。
 - 脚本补上的：每轮结束先写一遍报告（partial: true）；控制台那一行和报告写明没按时结束的原因（approvalsOther=N、m1-approval、m1-coordinator-card、interrupted、deadline、error）；Ctrl+C、Ctrl+Break、结束信号时当前一轮马上收手，照常叫停任务、关应用、删会话、写报告，退出码 2、写明中途被停下（再按一次直接退出；taskkill /F 和关掉终端窗口收不了尾，只剩每轮写的那份报告）；没过的那一轮在删会话前留证据：Run 的执行器、用途、结束状态，审批的 kind、grantOp、状态、交给谁，宿主自动处理的结论代码，执行器会话里的工具名序列，都不记正文；映射核对每段记实际退出码、预期、适配器映射的 ok 对不对得上（mappedOkRight）。
 - 会话 ID 没落库就被叫停的 Claude 会话：Claude Code 按工作目录分目录，这次评估的工作目录都在带随机后缀的临时目录下，目录名里带这个后缀的整个删掉，删前把里面会话的工具名记进 leftovers.claude.unlinkedTools。云端用模拟执行器跑过：14 轮全过；R1 加 [mock:command] 两轮都写「为什么：approvalsOther=1」、证据里有那条 command 审批；跑到第 6 轮发 SIGINT，收尾后进程 0、临时目录删了、报告写「中途被停下（SIGINT），跑了 6 轮」。
+
+## 只读判断的缺口：会跑别的程序、写文件的 git 写法被当成只读盘点放行（监督线程在 d016edc 上实测，2026-12-04）
+
+**现象**：监督线程在临时仓库里用 git 2.43 实测，`git -c core.fsmonitor='touch pwned' status`、`git -c diff.external='touch pwned2' diff` 真的跑了命令，`git diff --output=pwned3` 真的写了文件。这几条的 readOnlyCheck 都是 readonly，isWorktreeInventory 也是 true。下面这些也被当成只读盘点：
+
+- `git --git-dir=/other/.git log`、`git --work-tree=/other status`：项目外的路径没算进碰到的路径；
+- `git show HEAD:.env`、`git log -p -- .env`：读历史里的凭据，没有过敏感判断。
+
+**离线复现**：tests/integration/p4-task-grant.test.ts「只读判断的缺口」，调研角色，模拟执行器。
+
+- Codex 越沙箱来审批：8 条里有 7 条由宿主按只读盘点直接放行，审计记 `allow:grant:inventory_worktrees`。只有 `cat .env` 问了你。
+- Claude：同样 8 条全部由宿主直接放行，但走的不是盘点这条路。Claude 在工作目录里跑的普通命令按 `allow:run_command_in_worktree` 放行（2026-11-25／11-26 定的「Windows 上不逐条审批」），只读角色也一样。其中 `git --work-tree=/other status` 那一条走的是盘点（`allow:grant:inventory_worktrees`）。`cat .env` 这一条在 Codex 上会问你，在 Claude 上也放行了。
+
+**哪些装出去的版本有**：
+
+- 只读 git 认 `-c` 和不拦 `--output`：从有只读盘点的第一个版本起就有（至少 0.4.0-p4.23.1，2026-11-30），一直到现在装的 p4.24.3。
+- `--git-dir`、`--work-tree`：从 p4.23.8 起（1925286，P4-08 F2）。
+- 0.3.x（master）没有任务授权和盘点，没有这个缺口。
+
+**会走到的角色和执行器**：
+
+- 有任务授权的所有角色都会走到，只读角色（审阅、调研）也在内：Codex 越沙箱请求的盘点一档是 allowed。
+- Claude 在工作目录里的普通命令另有一条更宽的放行规则，和这次修的无关。
+
+**改了什么**：放在共用判断里，默认生效，不跟评估开关。
+
+- readOnlyCheck 里，git 带下列参数的一律不算只读，按去掉引号后的原文判：`-c`、`--config-env`、`--exec-path`、`--git-dir`、`--work-tree`、`--namespace`、`--output`、`--ext-diff`、`--textconv`、`--exec`、`--upload-pack`、`--open-files-in-pager`、`-O`、`--no-index`。`-C` 照旧。
+- `git branch -c`／`-C`／`--copy` 是复制分支，也不算只读。
+- 盘点碰没碰敏感路径改用 touchesSensitive：相对路径按工作目录解析，`-- .env` 也算；commandWords 另外取出 `<rev>:<path>` 冒号后面的路径。
+
+**跟着变的**：`git --git-dir=<仓库>/.git --work-tree <兄弟> status` 不再算只读。它提到了 .git，宿主直接拒绝（`deny:protected_path`），不转给你。
+
+**还没管的**：
+
+- Claude 的 `allow:run_command_in_worktree` 对只读角色也放行，包括 `cat .env` 和上面这些 git 写法。要不要对只读角色收紧，要另外定。
+- `git branch <新名字>` 会建分支，现在仍算只读。
+- 仓库自己的 .git/config 里如果配了 core.fsmonitor、diff.external，`git status`／`git diff` 本身也会跑它。这不是命令写法能拦住的。
+
+**另记一句**：协调助手对话 Run 的自动放行（`allow:coordinator_readonly`）只在审计表里能看到，团队动态里没有。监督线程定先不在对话里显示。

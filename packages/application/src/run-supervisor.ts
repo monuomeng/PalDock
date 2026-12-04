@@ -1419,8 +1419,8 @@ export class RunSupervisor {
     let op = grantOpFor(operation, request, { sandboxEscape: live.run.runtime !== 'claude', worktrees: scope.readDirs, isInside: isInsideReal });
     const outsideRead = op === 'read_outside' ? (readOnlyPaths(request.command ?? '') ?? []).filter((p) => !scope.readDirs.some((root) => isInsideReal(root, p))) : [];
     if (outsideRead.some((p) => this.sensitive(p))) op = 'read_sensitive';
-    // 盘点也一样：碰到敏感路径（例如别的工作树的 .git/config）只能你批
-    if (op === 'inventory_worktrees' && (readOnlyPaths(request.command ?? '') ?? []).some((p) => this.sensitive(p))) op = 'read_sensitive';
+    // 盘点也一样：碰到敏感路径（例如别的工作树的 .git/config）只能你批；相对路径、git 的 HEAD:.env、-- .env 也算（2026-12-04）
+    if (op === 'inventory_worktrees' && this.touchesSensitive(live, request)) op = 'read_sensitive';
     const command = request.command ?? request.summary;
     const target = op === 'launch_outside_sandbox' ? launchTarget(command) : request.kind === 'file_change' ? (request.paths ?? []).join('\n') : command;
     const upload = request.kind === 'command' && hasUpload(command);

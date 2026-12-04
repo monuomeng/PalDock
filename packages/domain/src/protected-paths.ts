@@ -50,12 +50,18 @@ export function commandPaths(command: string, cwd: string, resolve: (base: strin
 /** 命令里的主目录写法（~、$HOME、%USERPROFILE%、$env:USERPROFILE）换成 home。 */
 export const expandHome = (word: string, home: string): string => word.replace(/^(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|\$env:USERPROFILE)(?=$|[\\/])/i, () => home);
 
+/** git 的 <rev>:<path>（git show HEAD:.env）：冒号后面的也算一个路径（2026-12-04 监督线程实测）。盘符（C:\…）不算。 */
+const withRevPath = (word: string): string[] => {
+  const rev = word.match(/^(?![A-Za-z]:[\\/])[^:\\/]+:(.+)$/);
+  return rev ? [word, rev[1]!] : [word];
+};
+
 /**
  * 命令里所有可能是路径的词（不要求带斜杠：`cat .env` 里的 .env 也算），主目录写法展开后按 cwd 解析、去重。
- * 用来判断命令碰没碰敏感路径（AU-06）：引号里的说明文字也会被当成路径，宁可多问。
+ * 用来判断命令碰没碰敏感路径（AU-06）：引号里的说明文字也会被当成路径，宁可多问。git 的 <rev>:<path> 另外取出冒号后面的路径。
  */
 export function commandWords(command: string, cwd: string, home: string, resolve: (base: string, path: string) => string): string[] {
-  const words = command.split(/[\s'"`;|&<>(),=]+/).filter(isWord);
+  const words = command.split(/[\s'"`;|&<>(),=]+/).filter(isWord).flatMap(withRevPath);
   return [...new Set(words.map((w) => absoluteOf(expandHome(w, home), cwd, resolve)))];
 }
 

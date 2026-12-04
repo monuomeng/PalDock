@@ -95,8 +95,8 @@ const QUOTED_OR_WORD = `(?:"[^"]+"|'[^']+'|\\S+)`;
 const READONLY_GIT = new RegExp(
   [
     '^git(?:\\.exe)?',
-    // 全局参数先认掉再看子命令（2026-12-01 P4-08 F2：Claude 盘点时常带 --no-optional-locks）
-    `(?:\\s+-[Cc]\\s+${QUOTED_OR_WORD}|\\s+--(?:git-dir|work-tree|namespace)(?:=|\\s+)${QUOTED_OR_WORD}|\\s+(?:--no-pager|--no-optional-locks|--no-replace-objects|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|-P|--paginate))*`,
+    // 全局参数先认掉再看子命令（2026-12-01 P4-08 F2：Claude 盘点时常带 --no-optional-locks）；-c、--git-dir 这类见 UNSAFE_GIT
+    `(?:\\s+-C\\s+${QUOTED_OR_WORD}|\\s+(?:--no-pager|--no-optional-locks|--no-replace-objects|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|-P|--paginate))*`,
     '\\s+(?:',
     [
       'worktree\\s+list',
@@ -108,7 +108,7 @@ const READONLY_GIT = new RegExp(
       'for-each-ref',
       'ls-files',
       'stash\\s+list',
-      'branch(?![^\\n]*\\s-(?:[dDmM]|-delete|-move)\\b)',
+      'branch(?![^\\n]*\\s-(?:[dDmMcC]|-delete|-move|-copy)\\b)',
       // git config 只读形态：带 --get / --get-all / --get-regexp / --get-urlmatch / --list / -l，且没有写参数（含 --file / --local / --global）
       'config(?=[^;|&<>`]*\\s(?:--get(?:-all|-regexp|-urlmatch)?|--list|-l)\\b)(?![^;|&<>`]*\\s(?:--unset(?:-all)?|--add|--replace-all|--rename-section|--remove-section|-e|--edit)\\b)',
     ].join('|'),
@@ -116,6 +116,12 @@ const READONLY_GIT = new RegExp(
   ].join(''),
   'i',
 );
+/**
+ * 只读子命令里也会执行别的程序、写文件或换掉仓库位置的 git 参数（2026-12-04 监督线程实测：-c core.fsmonitor=… status、
+ * -c diff.external=… diff 真的跑了命令，diff --output 写了文件；--git-dir、--work-tree 让项目外的路径不算进碰到的路径）。
+ * 带这些的不算只读。区分大小写：-C 换目录照旧认（目录在不在登记范围里另外判断）。按去掉引号后的原文判（'--output=x' 也认）。
+ */
+const UNSAFE_GIT = /(?:^|\s)(?:-c|--config-env|--exec-path|--git-dir|--work-tree|--namespace|--output|--ext-diff|--textconv|--exec|--upload-pack|--open-files-in-pager|-O|--no-index)(?=[\s=]|$)|(?:^|\s)-[cO]\S/;
 /** 只读的 shell / PowerShell 命令（看文件、列目录、格式化输出）。 */
 const READONLY_SHELL = /^(?:Get-Item|Get-ChildItem|Get-Content|Get-Location|Test-Path|Resolve-Path|Select-Object|Select-String|Format-List|Format-Table|Measure-Object|Sort-Object|Out-String|Write-Output|Write-Host|echo|ls|dir|cat|type|gci|gi|gc|pwd|head|tail|wc|stat)(?:\s[^=]*)?$/i;
 /** 这些写法可能藏着别的动作（子表达式、调用运算符、重定向、转义、执行字符串），一律不算只读。 */
@@ -206,6 +212,7 @@ export function readOnlyCheck(command: string): ReadOnlyCheck {
     // 判断是不是只读命令时不看引号里的内容（echo "=== $w" 里的等号不是赋值）
     const bare = part.replace(/"[^"]*"|'[^']*'/g, '""');
     if (!READONLY_GIT.test(bare) && !READONLY_SHELL.test(bare)) return { kind: 'no' };
+    if (READONLY_GIT.test(bare) && UNSAFE_GIT.test(part.replace(/["']/g, ''))) return { kind: 'no' };
     // 用到没定义的变量（$LASTEXITCODE 这类自动变量除外）就判断不了碰的是哪里
     for (const m of part.matchAll(/\$\{?(\w+)\}?/g)) {
       if (!vars.has(m[1]!.toLowerCase()) && !/^(?:LASTEXITCODE|true|false|null|_|PSItem|\?)$/i.test(m[1]!)) unresolved.add(m[1]!);

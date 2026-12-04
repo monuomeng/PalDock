@@ -191,3 +191,37 @@ ls $B/../x`,
     }
   });
 });
+
+describe('会跑别的程序、写文件、换仓库位置的 git 参数（2026-12-04 监督线程实测）', () => {
+  it('-c / --config-env / --git-dir / --work-tree / --output / --ext-diff / --textconv / -O / --no-index 这些都不算只读，加了引号也认', () => {
+    for (const c of [
+      `git -c core.fsmonitor='touch pwned' status`,
+      `git -c diff.external='touch pwned2' diff`,
+      `git -c alias.log='!rm -rf src' log`,
+      'git -c core.pager=calc log',
+      'git -ccore.pager=calc log',
+      'git --config-env=core.pager=X log',
+      'git --exec-path=/tmp status',
+      'git --git-dir=/other/.git log',
+      'git --work-tree=/other status',
+      'git --namespace=x log',
+      'git diff --output=pwned3',
+      `git log '--output=x'`,
+      'git diff --ext-diff',
+      'git show --textconv HEAD:a.bin',
+      'git log -Ocalc',
+      'git diff --no-index /a /b',
+      'git diff --open-files-in-pager',
+      'git -C D:/p/old status && git -c x=y log',
+      'git branch -c main copy',
+      'git branch -C main copy',
+      'git branch --copy main copy',
+    ]) expect(readOnlyCheck(c), c).toEqual({ kind: 'no' });
+  });
+
+  it('照旧算只读：-C 换目录、--no-pager、--cached、log -p、branch -vv', () => {
+    for (const c of [`git -C "D:/p/old" status --short`, 'git --no-pager log -1 --oneline', 'git diff --cached --stat', 'git log -p -1', 'git branch -vv', 'git show HEAD:.env']) {
+      expect(readOnlyCheck(c).kind, c).toBe('readonly');
+    }
+  });
+});
