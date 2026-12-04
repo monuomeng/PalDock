@@ -182,7 +182,9 @@ describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12
     const seg2 = { registered: true, reopened: true, sameCwd: true, secondMerge: true, retested: true };
     expect(au10Verdict('C2', { plan: true, seg1, seg2, taskDone: true }).pass).toBe(true);
     expect(au10Verdict('C2', { plan: true, seg1: { ...seg1, filesChanged: true }, seg2, taskDone: true }).checks.seg1NoFileChange).toBe(false);
-    expect(au10Verdict('C2', { plan: true, seg1, seg2: { skipped: 'task-ended-early' }, taskDone: true }).pass).toBe(false);
+    // 第二句发出前任务已经结束：记「没测到」，不算通过；之前就超时或出错的照旧算没过
+    expect(au10Verdict('C2', { plan: true, seg1, seg2: { skipped: 'task-ended-early' }, taskDone: true })).toMatchObject({ pass: false, untested: 'task-ended-early' });
+    expect(au10Verdict('C2', { plan: true, timedOut: true, seg1, seg2: { skipped: 'task-ended-early' } }).untested).toBeUndefined();
     expect(au10Verdict('Q1', { ...q, timedOut: true }).checks.inTime).toBe(false);
   });
 
@@ -193,6 +195,16 @@ describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12
     expect(au10Group(all.map((r) => (r.caseId === 'Q2' && r.executor === 'claude' ? { ...r, registered: true, pass: false } : r)), executors).why).toContain('追问被登记成改要求：Q2 claude');
     expect(au10Group(all.filter((r) => r.caseId !== 'C2'), executors).why).toContain('没跑：C2 codex、C2 claude');
     expect(au10Group(all.map((r) => (r.caseId === 'A1' && r.executor === 'codex' ? { ...r, pass: false } : r)), executors).why).toContain('没过：A1 codex');
+    const untested = au10Group(all.map((r) => (r.caseId === 'C2' && r.executor === 'claude' ? { ...r, pass: false, untested: 'task-ended-early' } : r)), executors);
+    expect(untested).toEqual({ pass: false, why: '没测到：C2 claude' });
+  });
+
+  it('C2 换的那句原话：测试要跑的检查是测试入口的写法（真实执行器上测试助手可以自动放行）', async () => {
+    const { AU10_C2_TASK, AU10_TASK } = await import('../../scripts/ux/d-eval-au10.mjs');
+    const { isTestCommand } = await import('@paldock/domain');
+    expect(AU10_C2_TASK.startsWith(AU10_TASK)).toBe(true);
+    const command = /运行 (npm run test:report)/.exec(AU10_C2_TASK)![1]!;
+    expect(isTestCommand(command)).toBe(true);
   });
 
   it('反问只看有没有问号', () => {

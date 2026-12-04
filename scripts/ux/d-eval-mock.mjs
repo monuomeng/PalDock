@@ -10,7 +10,8 @@
 // 你回了卡片后的唤醒（「【这是对「需要你做」卡片的回复】」）：协调助手在对话里给结论。
 // d-eval --au10（scripts/ux/d-eval-au10.mjs）：
 //   [mock:au10-plan( hold)]     协调助手提一版两步的计划：开发写 docs/report.md → 测试核对；hold 时开发那一步等 @ 到了再交
-//   [mock:au10-dev( hold)]      （开发）写 docs/report.md（按月统计）；hold 时等插话（最多 2 分钟），按插话里的指令做完再交接
+//   [mock:au10-dev( hold)]      （开发）写 docs/report.md（按月统计）；hold 时等插话（最多 2 分钟），按插话里的指令做完再交接；
+//                               不 hold（C2）时多做 4 秒再交接
 //   [mock:au10-q] / -c / -a     （@ 的话后面）追问：在群里答；改要求：登记、改成按周、在群里说一声；拿不准：在群里反问一句
 //   重做那一轮（「改了这一步的要求」）：在原来的报告后面加一节按周的，再交接
 //   [mock:au10-test]            （测试）等 8 秒再交接达成（给 C2 留出第二句 @ 的时间）
@@ -95,6 +96,8 @@ async function au10Turn(text, call, cwd, steered) {
   const dev = /\[mock:au10-dev( hold)?\]/.exec(text);
   if (dev) {
     writeReport(cwd, ['按月统计']);
+    // C2（不 hold）：多做 4 秒，让 d-eval 先挂上「开发通过」的事件监听，走事件触发发第一句那条路
+    if (!dev[1]) await sleep(4000);
     if (dev[1]) {
       const deadline = Date.now() + 120_000;
       while (Date.now() < deadline && !steered().some((s) => s.includes('[mock:au10-'))) await sleep(200);

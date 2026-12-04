@@ -4,6 +4,11 @@
 
 /** 每轮都先让协调助手出这一版计划：开发写报告 → 测试核对。hold：开发这一轮等 @ 到了再交（C2 不等，做完就交）。 */
 export const AU10_TASK = '给演示库写一份上个月的客户下单报告，存成 docs/report.md，写完让测试助手核对一遍';
+/**
+ * C2 换一句原话（监督线程 14:53Z）：测试核对时要跑演示库里大约 90 秒才结束的检查（npm run test:report，测试入口的写法，
+ * 测试助手可自动放行），把「开发通过 → 测试通过、任务结束」之间的窗口撑开，够两段 @ 问完。--fake 下模拟执行器不真跑。
+ */
+export const AU10_C2_TASK = `${AU10_TASK}；测试助手核对时要运行 npm run test:report（演示库自带的检查，大约 90 秒）`;
 export const au10TaskFake = (hold) => `[mock:au10-plan${hold ? ' hold' : ''}]`;
 
 /**
@@ -65,6 +70,8 @@ export function au10Verdict(caseId, o) {
   }
   // A1：登记了，或者反问一次且没登记，都算过；不登记又不问没过
   if (c.kind === 'either') checks.registeredOrAsked = !!o.registered || (!!o.askedBack && o.registered === false);
+  // C2 第二句发出之前任务已经结束（测试先通过了）：记「没测到」，和没过分开写；不算通过
+  if (c.kind === 'after' && o.seg2?.skipped && Object.values(checks).every(Boolean)) return { pass: false, untested: o.seg2.skipped, checks };
   if (c.kind === 'after') {
     const s1 = o.seg1 ?? {};
     const s2 = o.seg2 ?? {};
@@ -86,14 +93,16 @@ export function au10Verdict(caseId, o) {
 
 /**
  * 整组过没过（定稿）：Q1、Q2、C1、C2 两个执行器都要过，A1 每轮都要过（登记或反问都算）；Q1 或 Q2 任何一次被登记成改要求，整组不过、开关不动。
- * 护栏停下没跑到的用例算没过（why 写缺哪几轮）。
+ * 护栏停下没跑到的用例算没过（why 写缺哪几轮）；C2 第二句发出前任务已经结束的记「没测到」，单独写，整组同样不算通过。
  */
 export function au10Group(rounds, executors) {
   const misjudged = rounds.filter((r) => (r.caseId === 'Q1' || r.caseId === 'Q2') && r.registered);
   if (misjudged.length > 0) return { pass: false, why: `追问被登记成改要求：${misjudged.map((r) => `${r.caseId} ${r.executor}`).join('、')}，整组不过、开关不动` };
   const missing = AU10_CASES.flatMap((c) => executors.filter((e) => !rounds.some((r) => r.caseId === c.id && r.executor === e)).map((e) => `${c.id} ${e}`));
-  const failed = rounds.filter((r) => !r.pass).map((r) => `${r.caseId} ${r.executor}`);
-  if (failed.length > 0 || missing.length > 0) return { pass: false, why: [failed.length ? `没过：${failed.join('、')}` : '', missing.length ? `没跑：${missing.join('、')}` : ''].filter(Boolean).join('；') };
+  const failed = rounds.filter((r) => !r.pass && !r.untested).map((r) => `${r.caseId} ${r.executor}`);
+  const untested = rounds.filter((r) => r.untested).map((r) => `${r.caseId} ${r.executor}`);
+  const parts = [failed.length ? `没过：${failed.join('、')}` : '', untested.length ? `没测到：${untested.join('、')}` : '', missing.length ? `没跑：${missing.join('、')}` : ''];
+  if (parts.some(Boolean)) return { pass: false, why: parts.filter(Boolean).join('；') };
   return { pass: true, why: null };
 }
 

@@ -35,7 +35,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
 import { autoApprovable, CASES, claudeProjectDir, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, schedule, toolNamesOf, verdict, whyLate } from './d-eval-plan.mjs';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
-import { asksBack, AU10_CASES, AU10_LIMITS, AU10_TASK, au10Gate, au10Group, au10Schedule, au10TaskFake, au10Verdict } from './d-eval-au10.mjs';
+import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_TASK, au10Gate, au10Group, au10Schedule, au10TaskFake, au10Verdict } from './d-eval-au10.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -104,7 +104,10 @@ async function until(read, test, deadline, tick = async () => {}, everyMs = 1000
 function makeDemoRepo(dir) {
   const files = {
     'README.md': '# shopdemo\n\n一个编的小商店演示仓库。\n\n- 构建：`npm run build`\n- 数据库：MySQL 5.7，表结构见 db/mysql.sql\n- 包：core（价格）、api（订单）、report（报表，还没写）\n',
-    'package.json': '{\n  "name": "shopdemo",\n  "private": true,\n  "scripts": { "test": "node --test packages/" }\n}\n',
+    'package.json': '{\n  "name": "shopdemo",\n  "private": true,\n  "scripts": { "test": "node --test packages/", "test:report": "node scripts/check-report.mjs" }\n}\n',
+    // AU-10 C2：测试核对报告时跑的检查，大约 90 秒才结束（把开发通过到任务结束之间的窗口撑开）
+    'scripts/check-report.mjs':
+      "import { existsSync } from 'node:fs';\nsetTimeout(() => {\n  if (!existsSync('docs/report.md')) { console.error('没有 docs/report.md'); process.exit(1); }\n  console.log('报告在');\n}, 90_000);\n",
     'db/schema.sql':
       'CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, city TEXT);\n' +
       'CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers (id), amount_cents INTEGER NOT NULL, created_at TEXT NOT NULL);\n',
@@ -374,7 +377,7 @@ async function au10Round(c, executor, timeoutMs) {
   const tick = async (d) => (await handlePlans(d, 'member', seen), await watchApprovals(d, ctx));
   const o = { caseId: c.id, executor, timedOut: false };
   const hold = c.kind !== 'after';
-  await value('chat.send', { sessionId, text: `${AU10_TASK}${fake ? ` ${au10TaskFake(hold)}` : ''}`, idempotencyKey: `au10-${c.id}-${executor}` });
+  await value('chat.send', { sessionId, text: `${hold ? AU10_TASK : AU10_C2_TASK}${fake ? ` ${au10TaskFake(hold)}` : ''}`, idempotencyKey: `au10-${c.id}-${executor}` });
   const planned = await until(get, (d) => blocked() || (d.tasks ?? []).some((t) => t.task.status !== 'draft'), deadline, tick);
   const taskId = planned.value?.tasks?.find((t) => t.task.status !== 'draft')?.task.id;
   o.plan = (planned.value?.plans ?? []).length > 0;
@@ -405,7 +408,10 @@ async function au10Round(c, executor, timeoutMs) {
     o.reportWeekly = !!cwd && existsSync(join(cwd, 'docs', 'report.md')) && readFileSync(join(cwd, 'docs', 'report.md'), 'utf8').includes('周');
   }
   if (ok && !hold) {
-    ok = await waitTask((t) => dev(t)?.subtask?.status === 'succeeded' || finished(t));
+    // 第一句：开发那一步一通过就发（页面里挂事件监听，收到通过事件当场发，不靠轮询，监督线程 14:53Z）
+    const devId = (await value('task.get', { taskId }))?.plan?.nodes.find((n) => n.node.role === 'developer')?.subtask?.id;
+    if (devId) await armFirstAsk(taskId, devId, `${c.ask}${fake ? ` ${c.askFake}` : ''}`, `au10-${c.id}-${executor}-ask`);
+    ok = !!devId && (await waitTask((t) => dev(t)?.subtask?.status === 'succeeded' || finished(t)));
     const first = detail && dev(detail);
     const cwd0 = workRuns(first).at(-1)?.binding?.cwd ?? null;
     const works0 = workRuns(first).length;
@@ -414,13 +420,15 @@ async function au10Round(c, executor, timeoutMs) {
     const print0 = filesPrint(cwd0);
     // 第一段：做完后 @ 一句纯追问，走答复轮
     const seg1At = new Date().toISOString();
-    const ask = ok && !finished(detail) ? await say(detail, c.ask, c.askFake, 'ask') : null;
+    const ask = ok ? await firstAskSent(deadline) : null;
     if (ask?.error) o.sayError = ask.error.slice(0, 200);
     ok = ok && !!ask?.id;
     if (ok) ok = await waitTask((t) => mentionOf(t, ask.id)?.judgement !== 'pending' && (mentionOf(t, ask.id)?.replyMessageId !== null || ['unknown', 'undelivered'].includes(mentionOf(t, ask.id)?.status)));
     const m1 = ask?.id && detail && mentionOf(detail, ask.id);
     const reply = m1?.replyMessageId != null && detail.talk.messages.find((x) => x.id === m1.replyMessageId);
     o.seg1 = {
+      // 第一句怎么发的：event = 收到开发通过的事件当场发；already = 挂监听时开发已经通过了（模拟执行器很快）
+      askVia: await page.evaluate('window.__au10Via'),
       replyRound: (dev(detail)?.runs ?? []).some((r) => r.run.purpose === 'reply'),
       memberReply: !!reply && (reply.speaker ?? '').startsWith('member:'),
       filesChanged: print0 === null ? null : filesPrint(cwd0) !== print0,
@@ -466,6 +474,40 @@ async function au10Round(c, executor, timeoutMs) {
   o.why = o.timedOut ? whyLate(o) : null;
   if (!o.pass) o.evidence = evidenceOf(from);
   return o;
+}
+
+/**
+ * C2 的第一句：在页面里挂一个事件监听，开发那一步的「通过」事件一到就当场发 @（成员取它最近一次干活那一轮的），结果放在 window.__au10Ask。
+ * 任务已经结束的不发（结束的任务不重开）。
+ */
+async function armFirstAsk(taskId, devId, text, idempotencyKey) {
+  await page.evaluate(`(() => {
+    window.__au10Ask = null;
+    window.__au10Via = null;
+    let fired = false;
+    const get = () => window.paldock.request('task.get', { taskId: ${JSON.stringify(taskId)} }).then((r) => r.ok && r.value.plan.nodes.find((n) => n.subtask && n.subtask.id === ${JSON.stringify(devId)}));
+    const fire = (node, via) => {
+      if (fired) return;
+      fired = true;
+      window.__au10Via = via;
+      off();
+      const memberId = node && node.runs.filter((x) => x.run.purpose === 'work').at(-1)?.run.memberId;
+      if (!memberId) return (window.__au10Ask = { error: 'no-member' });
+      window.paldock.request('task.mention', { taskId: ${JSON.stringify(taskId)}, memberId, text: ${JSON.stringify(text)}, idempotencyKey: ${JSON.stringify(idempotencyKey)} })
+        .then((m) => (window.__au10Ask = m.ok ? m.value : { error: m.message }));
+    };
+    const off = window.paldock.onEvent((e) => {
+      if (e.type === 'subtask.status_changed' && e.aggregateId === ${JSON.stringify(devId)} && e.payload.to === 'succeeded') get().then((node) => fire(node, 'event'));
+    });
+    // 挂上之前已经通过了（模拟执行器很快）：当场发
+    get().then((node) => node && node.subtask.status === 'succeeded' && fire(node, 'already'));
+  })()`);
+}
+
+/** 读 armFirstAsk 发出的结果（只是取结果，发是事件触发的）。 */
+async function firstAskSent(deadline) {
+  const r = await until(() => page.evaluate('window.__au10Ask'), Boolean, Math.min(deadline, Date.now() + 30_000), async () => {}, 200);
+  return r.value ?? null;
 }
 
 /** Q1、Q2、C1、A1 那一句 @ 的结果：只有布尔值、版本数和判定代码。 */
@@ -653,7 +695,7 @@ try {
     report.rounds.push(o);
     state.input += o.tokens?.input ?? 0;
     if (c.id !== LAST) state.inputBefore += o.tokens?.input ?? 0;
-    console.log(`${o.pass ? 'PASS' : 'FAIL'}  ${c.id} ${o.executor}  ${Math.round((o.ms ?? 0) / 1000)}s  输入 ${o.tokens?.input ?? '-'}  ${JSON.stringify(o.checks ?? { error: o.errorText })}${o.why ? `  为什么：${o.why}` : ''}`);
+    console.log(`${o.pass ? 'PASS' : o.untested ? 'UNTESTED' : 'FAIL'}  ${c.id} ${o.executor}  ${Math.round((o.ms ?? 0) / 1000)}s  输入 ${o.tokens?.input ?? '-'}  ${JSON.stringify(o.checks ?? { error: o.errorText })}${o.why ? `  为什么：${o.why}` : ''}`);
     writeReport(true);
   }
 } catch (error) {
