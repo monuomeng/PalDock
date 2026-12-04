@@ -171,7 +171,7 @@ function deliveryEntries(detail: RunDetail, worker: string, role: string, handof
       check,
       result.outOfScope?.length ? `越出交付范围 ${result.outOfScope.length} 个文件` : null,
       result.outsideWrites?.length ? `实际还写到了工作目录以外 ${result.outsideWrites.length} 处` : null,
-      !changed && !handoff && !check ? '没有交接记录也没有检查结论，完成缺少证据' : null,
+      !changed && !handoff && !check ? '这一轮没有交接记录，看不到结论' : null,
     ].filter(Boolean);
     const details = [
       ...(result.diffStat ? clipLines(result.diffStat, 30) : []),

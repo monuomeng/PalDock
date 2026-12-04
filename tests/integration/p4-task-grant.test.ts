@@ -300,7 +300,7 @@ describe('任务代批（P4-15）', () => {
     other.run.succeed();
     await until(() => store.runs.getResult(other.run.request.runId), (r) => r !== undefined, '结果');
     const bare = tasks.getTask(other.taskId).plan!.timeline!.entries.find((e) => e.kind === 'delivery')!;
-    expect(bare.text).toContain('完成缺少证据');
+    expect(bare.text).toContain('这一轮没有交接记录，看不到结论');
   });
 
   it('重复投递「完成」：只有一条交付记录、一份结果', async () => {
