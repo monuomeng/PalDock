@@ -1,4 +1,5 @@
-import type { ApprovalRecord, MessageRecord, PlanDetail, PlanNodeView, RunDetail, TaskDetail, TaskMessage, TimelineEntry } from '@paldock/contracts';
+import type { ApprovalRecord, MentionRecord, MessageRecord, PlanDetail, PlanNodeView, RunDetail, TaskDetail, TaskMessage, TimelineEntry } from '@paldock/contracts';
+import { mentionText } from '../shared-mention-status.js';
 import { call } from '../api.js';
 import { autoCode, h, revealButton, richBlocks, type Child } from '../dom.js';
 import { fromChannel, runNoText, PLAN_LABEL, streamTime, time, VIA_LABEL } from '../format.js';
@@ -106,7 +107,7 @@ function streamView(detail: TaskDetail, act: Act, decide: HTMLElement | null, re
   const members = new Map((detail.members ?? []).map((m) => [m.role, m.name]));
   const items: Item[] = [
     ...(talk?.origin ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, false) })),
-    ...(talk?.messages ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, true) })),
+    ...(talk?.messages ?? []).map((m) => ({ at: m.createdAt, el: messageView(m, true, mentionLine(talk?.mentions ?? [], m.id, refresh)) })),
     ...entriesOf(detail, carded),
     ...approvals.map(({ approval, who, step }) => ({ at: approval.requestedAt, el: approvalCard(approval, who, step, act) })),
     ...(plan ? [planItem(plan, act)] : []),
@@ -166,7 +167,38 @@ export function speech(who: string, mine: boolean, meta: Child[], body: Child[],
   );
 }
 
-function messageView(m: MessageRecord | TaskMessage, recorded: boolean): HTMLElement {
+/**
+ * 群里 @ 成员那句话现在投到哪了（AU-09）：和回执同一组词。同一句「再发一次」过的看最新那次，写明第几次发；
+ * 送达未知给「再发一次」「不发了」，未送达（不是叫停的）给「再发一次」。
+ */
+function mentionLine(mentions: readonly MentionRecord[], messageId: number, refresh: () => void): HTMLElement | null {
+  const tries = mentions.filter((m) => m.messageId === messageId);
+  const last = tries.at(-1);
+  if (!last) return null;
+  const error = h('span', { class: 'error', role: 'alert' });
+  const run = (action: () => Promise<unknown>) => async (e: Event) => {
+    (e.currentTarget as HTMLButtonElement).disabled = true;
+    try {
+      await action();
+      refresh();
+    } catch (err) {
+      error.textContent = (err as Error).message;
+    }
+  };
+  const resend = h('button', { type: 'button', class: 'link', 'data-action': 'mention-resend', onclick: run(() => call('mention.resend', { mentionId: last.id, idempotencyKey: `resend-${crypto.randomUUID()}` })) }, '再发一次');
+  const drop = h('button', { type: 'button', class: 'link', 'data-action': 'mention-drop', onclick: run(() => call('mention.drop', { mentionId: last.id })) }, '不发了');
+  const buttons = last.status === 'unknown' ? [resend, drop] : last.status === 'undelivered' && last.reason !== '任务已叫停' ? [resend] : [];
+  return h(
+    'p',
+    { class: `hint mention-state ${last.status}`, 'data-mention': last.id, role: 'status' },
+    mentionText(last),
+    tries.length > 1 ? `（第 ${tries.length} 次发）` : null,
+    ...buttons.flatMap((b) => [' · ', b]),
+    error,
+  );
+}
+
+function messageView(m: MessageRecord | TaskMessage, recorded: boolean, mention: HTMLElement | null = null): HTMLElement {
   if (m.role === 'system') {
     // 专业助手问你的编号问题：任务群的输入框交给协调助手，答问题要在对话里点「回复这个问题」
     const ref = /^Q(\d+)\s/.exec(m.body);
@@ -181,7 +213,7 @@ function messageView(m: MessageRecord | TaskMessage, recorded: boolean): HTMLEle
   ];
   const elsewhere =
     'replyElsewhere' in m && m.replyElsewhere ? h('p', { class: 'hint' }, '协调助手在对话里一起回复了，', h('a', { href: chatLink({ sessionId: m.sessionId }) }, '去看')) : null;
-  return speech(mine ? '你' : '协调助手', mine, meta, mine ? [m.body] : richBlocks(m.body), m.createdAt, elsewhere);
+  return speech(mine ? '你' : '协调助手', mine, meta, mine ? [m.body] : richBlocks(m.body), m.createdAt, mention ?? elsewhere);
 }
 
 /** 团队动态各条的种类。 */
@@ -263,8 +295,16 @@ function decideItem(view: PlanNodeView, step: number, act: Act): Item[] {
 /** 发出去的话交给了哪个对话：发完后在输入框下面说一句（按任务记着，重绘后还在）。 */
 const sentTo = new Map<string, { sessionId: string }>();
 
-function composer({ task, talk }: TaskDetail, refresh: () => void): HTMLElement {
+function composer({ task, talk, members }: TaskDetail, refresh: () => void): HTMLElement {
   const error = h('p', { class: 'error', role: 'alert' });
+  // @ 谁（AU-09）：不选交给协调助手；选了成员，原话直接交给它。推断出来的旧成员没有记录，不能 @
+  const targets = (members ?? []).filter((m) => m.role !== 'coordinator' && !m.id.startsWith('inferred:'));
+  const to = h(
+    'select',
+    { id: 'task-say-to', 'aria-label': '交给谁' },
+    h('option', { value: '' }, '交给协调助手'),
+    ...targets.map((m) => h('option', { value: m.id }, `@${m.name}`)),
+  ) as HTMLSelectElement;
   const input = h('textarea', {
     id: 'task-say',
     rows: 3,
@@ -280,8 +320,13 @@ function composer({ task, talk }: TaskDetail, refresh: () => void): HTMLElement 
     sending = true;
     error.textContent = '';
     try {
-      const { sessionId } = await call('task.say', { taskId: task.id, text, idempotencyKey: `say-${crypto.randomUUID()}` });
-      sentTo.set(task.id, { sessionId });
+      if (to.value) {
+        await call('task.mention', { taskId: task.id, memberId: to.value, text, idempotencyKey: `mention-${crypto.randomUUID()}` });
+        sentTo.delete(task.id);
+      } else {
+        const { sessionId } = await call('task.say', { taskId: task.id, text, idempotencyKey: `say-${crypto.randomUUID()}` });
+        sentTo.set(task.id, { sessionId });
+      }
       input.value = '';
     } catch (e) {
       error.textContent = (e as Error).message;
@@ -311,6 +356,7 @@ function composer({ task, talk }: TaskDetail, refresh: () => void): HTMLElement 
     h(
       'div',
       { class: 'composer-foot' },
+      targets.length > 0 ? to : null,
       h('span', { class: 'hint', role: 'status' }, ...(sent ? ['已交给', h('a', { href: chatLink({ sessionId: sent.sessionId }) }, '这个对话'), '里的协调助手。'] : where)),
       h('button', { type: 'button', class: 'primary', 'data-action': 'task-say', onclick: () => void send() }, '发送'),
     ),

@@ -299,6 +299,34 @@ const au00Profile = {
   ] },
   permissions: { value: { workspaceMode: 'current', readDirs: ['D:\\PalDock'], writeDirs: ['D:\\PalDock'], network: 'ask', rules: [], lines: ['改项目里的文件、运行构建和测试：直接做', '起常驻进程、推送、联网：问你'], limits: [], exceptions: [] } },
 };
+// 群里 @ 成员（AU-09）：排队、已交给执行器、已读到、这一轮处理了、送达未知（重发过一次）、未送达（叫停、执行器拒绝）、长原话
+const longMention = `@测试助手 ${'截图要包含任务栏和进程列表，进程名要能看清，分辨率不低于 1920×1080，'.repeat(12)}最后把截图放在任务输出目录里。`;
+const mentionMessages = [
+  [31, '@测试助手 先别跑，等第 2 步', 8.5],
+  [32, '@开发助手 日志写到 logs/tree.log', 8],
+  [33, '@开发助手 进程名改成 tree-runner', 7.5],
+  [34, '@开发助手 不用重启电脑验证', 7],
+  [35, '@审阅助手 重点看进程会不会被一起结束', 6.5],
+  [36, '@开发助手 换成 pm2 也行', 6],
+  [37, '@审阅助手 这条按旧要求审', 5.5],
+  [38, longMention, 5],
+];
+const mention = (id, messageId, memberId, status, min, more = {}) => ({
+  id, taskId: 'task-mention', subtaskId: 'sub1', memberId, body: '', messageId, quotedMessageId: null, status, stage: null, via: null,
+  targetRunId: null, adoptedRunId: null, resendOf: null, judgement: null, judgedBy: null, judgedAt: null, reason: null,
+  createdAt: at(min), sentAt: null, updatedAt: at(min), ...more,
+});
+const mentionRecords = [
+  mention('men-q', 31, 'm-test', 'queued', 8.5),
+  mention('men-h', 32, 'm-dev', 'delivered', 8, { stage: 'handed', via: 'append', targetRunId: 'r1' }),
+  mention('men-r', 33, 'm-dev', 'delivered', 7.5, { stage: 'read', via: 'append', targetRunId: 'r1' }),
+  mention('men-d', 34, 'm-dev', 'delivered', 7, { stage: 'handled', via: 'append', targetRunId: 'r1', adoptedRunId: 'r1' }),
+  mention('men-u1', 35, 'm-rev', 'unknown', 6.5, { via: 'append', targetRunId: 'r1', reason: '发出后没拿到回执，PalDock 不会自动重发' }),
+  mention('men-u2', 35, 'm-rev', 'unknown', 6.4, { via: 'append', targetRunId: 'r1', resendOf: 'men-u1', reason: '它这一轮结束时还没处理到这条消息，PalDock 不会自动重发' }),
+  mention('men-s', 36, 'm-dev', 'undelivered', 6, { reason: '任务已叫停' }),
+  mention('men-x', 37, 'm-rev', 'undelivered', 5.5, { via: 'steer', targetRunId: 'r1', reason: '执行器拒绝了这条消息' }),
+  mention('men-long', 38, 'm-test', 'delivered', 5, { via: 'steer', targetRunId: 'r1' }),
+];
 const au00Detail = {
   task: { ...task('task-au00', '让 tree.cjs 一直运行', 'review', 20), workspaceMode: 'current' },
   workspace: workspaces[0], subtask: null, runs: [], actions: { cancel: true, review: false, continueFrom: false, restart: false, resume: false, abandon: false },
@@ -314,6 +342,16 @@ const au00Detail = {
       { ...msg(23, 'user', '日志也要，写清楚在哪。', 9), taskId: 'task-au00', replyElsewhere: true },
     ],
     sessionId: 's1', sessionTitle: 'P4 开发', fromChat: true, since: at(30), channel: null,
+  },
+};
+// 群里 @ 成员（AU-09）：单独一个任务（成员同 task-au00），各种投递状态各一条，最后一条是长原话
+const mentionDetail = {
+  ...au00Detail,
+  task: { ...au00Detail.task, id: 'task-mention', title: '群里 @ 成员' },
+  talk: {
+    ...au00Detail.talk,
+    messages: mentionMessages.map(([id, body, min]) => ({ ...msg(id, 'user', body, min), taskId: 'task-mention', replyElsewhere: false })),
+    mentions: mentionRecords,
   },
 };
 // AU-13 开工会：确认计划后先不派，开发、测试各看一遍计划提问题；协调助手答了能答的，拿不准的两条合成一张问你（task-kick），
@@ -577,7 +615,7 @@ const usageFixtures = {
     usageRow(null, '执行器默认（没回报具体模型）', usageTotals(6, 212_400, 16_900, 220_000, null, 0, 3), { workspaceId: null }),
   ]),
 };
-export const fixtures = { 'task.get': taskDetail, 'task.get:task-proc': procDetail, 'process.list:w1': [procs.web, procs.stuck, procs.job], 'process.list': [], 'process.stop': procs.web, 'task.get:task-au00': au00Detail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'run.get': singleRun0, 'task.get:task-kick': kickWaitingDetail, 'task.get:task-kick2': kickStartedDetail, 'task.get:task-kick3': kickAskingDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, ...usageFixtures, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
+export const fixtures = { 'task.get': taskDetail, 'task.get:task-proc': procDetail, 'process.list:w1': [procs.web, procs.stuck, procs.job], 'process.list': [], 'process.stop': procs.web, 'task.get:task-au00': au00Detail, 'task.get:task-mention': mentionDetail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'run.get': singleRun0, 'task.get:task-kick': kickWaitingDetail, 'task.get:task-kick2': kickStartedDetail, 'task.get:task-kick3': kickAskingDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, ...usageFixtures, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes },
   'external.list': [], 'agent.overrides': [],

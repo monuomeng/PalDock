@@ -376,6 +376,89 @@ const ended = await page.evaluate(async () => {
 });
 check('结束了的任务输入框照样能用', ended);
 
+// 群里 @ 成员（AU-09）：原话下面一行写投递到哪一步，用词和回执一样；送达未知能「再发一次」「不发了」，未送达写原因
+await goShown('#/task/task-mention');
+const mentions = await page.evaluate(async () => {
+  const bridge = window.paldock;
+  const line = (id) => document.querySelector(`[data-mention="${id}"]`);
+  const text = (id) => line(id)?.textContent ?? '';
+  const buttons = (id) => [...(line(id)?.querySelectorAll('button') ?? [])].map((b) => b.dataset.action);
+  const shown = {
+    queued: text('men-q').includes('已排队') && text('men-q').includes('开工时会带上'),
+    handed: text('men-h') === '已送达 · 已交给执行器（还没读到）',
+    read: text('men-r').includes('已送达 · 已读到'),
+    handled: text('men-d').includes('已送达 · 在这一轮处理了'),
+    // 重发过的那条只显示最后一次，标第几次发
+    unknown: !line('men-u1') && text('men-u2').startsWith('送达未知') && text('men-u2').includes('第 2 次发'),
+    unknownButtons: buttons('men-u2').join(),
+    stopped: text('men-s').includes('未送达') && text('men-s').includes('任务已叫停'),
+    stoppedButtons: buttons('men-s').length,
+    rejected: text('men-x').includes('执行器拒绝了这条消息'),
+    rejectedButtons: buttons('men-x').join(),
+    inSpeech: !!line('men-q')?.closest('.msg'),
+  };
+  const calls = [];
+  const original = bridge.request;
+  bridge.request = (name, args) => (calls.push([name, args]), name.startsWith('mention.') ? Promise.resolve({ ok: true, value: {} }) : original(name, args));
+  line('men-u2').querySelector('[data-action="mention-resend"]').click();
+  await new Promise((r) => setTimeout(r, 100));
+  line('men-u2').querySelector('[data-action="mention-drop"]').click();
+  await new Promise((r) => setTimeout(r, 100));
+  bridge.request = original;
+  return { ...shown, resend: calls.find(([n]) => n === 'mention.resend')?.[1]?.mentionId, drop: calls.find(([n]) => n === 'mention.drop')?.[1]?.mentionId };
+});
+check(
+  '@ 成员的投递状态：排队、已交给还没读到、已读到、处理了；送达未知带「再发一次」「不发了」（发 mention.resend / drop）；未送达写原因，叫停的不能重发',
+  mentions.queued && mentions.handed && mentions.read && mentions.handled && mentions.unknown && mentions.unknownButtons === 'mention-resend,mention-drop' && mentions.stopped && mentions.stoppedButtons === 0 && mentions.rejected && mentions.rejectedButtons === 'mention-resend' && mentions.inSpeech && mentions.resend === 'men-u2' && mentions.drop === 'men-u2',
+  JSON.stringify(mentions),
+);
+await goShown('#/task/task-mention?r=send');
+const mentionSend = await page.evaluate(async () => {
+  const bridge = window.paldock;
+  const original = bridge.request;
+  const calls = [];
+  bridge.request = (name, args) => (calls.push([name, args]), name === 'task.mention' ? Promise.resolve({ ok: true, value: {} }) : original(name, args));
+  const to = document.getElementById('task-say-to');
+  const options = [...to.options].map((o) => o.textContent);
+  to.value = 'm-dev';
+  const input = document.getElementById('task-say');
+  input.value = '日志路径改一下';
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  for (let i = 0; i < 50 && !calls.some(([n]) => n === 'task.mention'); i++) await new Promise((r) => setTimeout(r, 50));
+  bridge.request = original;
+  const sent = calls.find(([n]) => n === 'task.mention')?.[1];
+  return { options, coordinator: options.some((o) => o.includes('协调助手') && o.startsWith('@')), sent: sent && { taskId: sent.taskId, memberId: sent.memberId, text: sent.text }, say: calls.some(([n]) => n === 'task.say') };
+});
+check(
+  '输入框选了成员就发 task.mention（任务、成员、原话），不走 task.say；下拉里没有 @协调助手',
+  mentionSend.options[0] === '交给协调助手' && !mentionSend.coordinator && mentionSend.sent?.taskId === 'task-mention' && mentionSend.sent?.memberId === 'm-dev' && mentionSend.sent?.text === '日志路径改一下' && !mentionSend.say,
+  JSON.stringify(mentionSend),
+);
+// 长原话整段显示、不横向撑开；窄窗口下说明行和按钮换行，不溢出；交给谁的下拉不挤掉提示语
+await goShown('#/task/task-mention?r=wide');
+const mentionWide = () =>
+  page.evaluate(() => {
+    const stream = document.querySelector('.tg-stream');
+    const long = document.querySelector('[data-mention="men-long"]')?.closest('.msg');
+    const unknown = document.querySelector('[data-mention="men-u2"]');
+    const hint = document.querySelector('.composer-foot .hint').getBoundingClientRect();
+    return {
+      full: long?.textContent.includes('最后把截图放在任务输出目录里') ?? false,
+      overflow: stream.scrollWidth - stream.clientWidth,
+      page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      lineFits: unknown.getBoundingClientRect().right <= stream.getBoundingClientRect().right + 1,
+      hintWidth: Math.round(hint.width),
+      composer: Math.round(document.querySelector('.tg-composer').getBoundingClientRect().height),
+    };
+  });
+const wideMention = await mentionWide();
+await page.setViewportSize({ width: 900, height: 800 });
+await page.waitForTimeout(300);
+const narrowMention = await mentionWide();
+await page.setViewportSize({ width: 1280, height: 800 });
+check('长 @ 原话整段显示、不横向撑开；下拉不挤掉输入框下的提示语', wideMention.full && wideMention.overflow <= 1 && wideMention.page <= 1 && wideMention.lineFits && wideMention.hintWidth >= 150 && wideMention.composer < 250, JSON.stringify(wideMention));
+check('900 宽时 @ 的说明行和按钮不溢出', narrowMention.overflow <= 1 && narrowMention.page <= 1 && narrowMention.lineFits && narrowMention.hintWidth >= 80, JSON.stringify(narrowMention));
+
 // 托管进程卡（AU-14）：挂在发起它的成员发言下；在运行、没确认停掉的能点停止（再停一次），停止发 process.stop；
 // 已退出、已停止的没有按钮；长任务写「费用不在用量页里」，在跑时标「等长任务结束」；项目页「常驻进程」带任务链接；设置里防睡眠开关
 await goShown('#/task/task-proc');

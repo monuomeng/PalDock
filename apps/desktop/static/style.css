@@ -390,6 +390,8 @@ button.link { background: none; border: none; min-height: 0; padding: 0; color: 
 .tg-banners:not(:has(> .error:not(:empty), > section)) { display: none; }
 .tg-banners { padding: 6px 20px 0; }
 .tg-stream { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; background: var(--canvas); }
+/* 超过 20 条时前面的跳过绘制；不许被列压扁（压成 0 高以后永远不进视口，也就永远不画） */
+.tg-stream > * { flex-shrink: 0; }
 .tg-stream > *:not(:nth-last-child(-n + 20)) { content-visibility: auto; contain-intrinsic-block-size: auto 80px; }
 .msg { display: flex; gap: 10px; align-items: flex-start; max-width: 860px; }
 .msg-body { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
@@ -460,6 +462,11 @@ button.quiet { border-color: transparent; color: var(--muted); }
 main .tg-composer textarea { width: 100%; max-width: none; min-height: 72px; resize: vertical; }
 .composer-foot { display: flex; gap: 12px; align-items: center; margin-top: 8px; }
 .composer-foot .hint { flex: 1; min-width: 0; }
+/* 交给谁：按内容宽、最多 12em，提示语占剩下的（用 id 压过页面里 select 的整行宽和 44em 上限） */
+#task-say-to { width: auto; max-width: 12em; flex: none; }
+/* 群里 @ 成员那句话投到哪了（AU-09）：送达未知、未送达醒目一点，长原因换行不撑宽 */
+.mention-state { margin: 4px 0 0; overflow-wrap: anywhere; }
+.mention-state.unknown, .mention-state.undelivered { color: var(--warn-fg); }
 /* 右栏（c 段，稿 v2.1）：成员、计划摘要、运行记录（关键节点，自己滚动）；资料面板盖住右栏，计划和执行记录是盖住左边的宽面板 */
 .task-group { position: relative; --side-w: 340px; }
 /* 运行记录自己滚动；窗口太矮、上面几块放不下时整栏能滚（不裁掉最新那条）；资料面板盖住右栏时整栏不滚 */
