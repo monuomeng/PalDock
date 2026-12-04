@@ -658,3 +658,13 @@ chat.get 最坏情况估算（按中文 3 字节一个字算，各项都取上�
 - 加了 PALDOCK_TEST_HIDDEN=1（apps/desktop/src/test-switches.ts，只在没打包的开发构建里认，打包版判断有用例）：主窗口不显示（show:false，所有 show / showInactive 的路径都不走）、不进任务栏（skipTaskbar）、mac 上不进程序坞、页面不降频（backgroundThrottling:false，脚本经调试端口照常取数据）；不建托盘、桌宠，不注册召唤桌宠的快捷键，两处系统通知都不发，退出时有长任务也不弹框。
 - PALDOCK_TEST_SURFACE_LOG=文件：真的露到桌面上的动作（显示窗口、通知、托盘、桌宠、快捷键、退出弹框）每次记一行。d-eval 默认带上 HIDDEN 和这个记录，报告里列 surfaces，不为空算没过（退出码 1）；--show-window 时照常显示。
 - 子进程的控制台窗口：查了全部 spawn / execFile，Windows 上会走到的都带了 windowsHide（Codex app-server、Claude Code、检查命令、git、taskkill、取进程树的 PowerShell、托管进程、全屏检测）；只有 mac 的钥匙串命令没带，mac 上没有控制台窗口。真实 Codex / Claude 自己再起的子进程（它们跑的命令）归执行器管，PalDock 管不到，没核实会不会闪窗口。
+
+## 第一次真实 D 评估没过的几轮（监督线程在设备上跑 2d06a63，07:28Z 起，07:55Z 按 Willem 的要求停掉，2026-12-04）
+
+- 现场：R3 claude、H2 claude 都是 11 秒结束、输入 0、inTime:false；M1 codex 跑满 10 分钟没有计划。会话记录在清理时已按 ID 删掉，那两轮当时做了什么没有直接证据，下面是按代码和云端复现推的。
+- R3、H2 的 Claude：协调助手按只读起（approval 'all'），Claude Code 来要的 Bash 权限，PalDock 一条都不自动放行，全部做成审批交给你，连 `git log --oneline -3` 这种只读命令也一样（云端用模拟执行器核过：三条命令都是 pending、没交给协调助手代批、审计里没有自动结论）。卡片在对话里，只有你能批。Codex 的协调助手在只读沙箱里跑，读和跑不写文件的命令都在沙箱里，不来要审批，所以 Codex 那几轮过了。评估脚本对不是 R3 代存的审批一律不批、当场结束，所以 11 秒就停。最可能的是 R3 里 Claude 想用命令统计或写文件、H2 里想跑测试，哪条命令没有证据。Claude Code 自己会不会先放行只读命令（不来问 PalDock），没实测。
+- 这和新规则第 1 条「可以运行不改文件的命令」对不上：Claude 的协调助手按现在的宿主规则，每条命令都要你批。怎么改要监督线程定（见报告）。
+- 输入 0：被叫停的 Run 不记用量。Claude 中断后那条 result 里其实有用量，Codex 中断前也回报过计数，适配器报「已中断」时没带上。已改（6f46da5）：叫停的 Run 照样记用量。之前的护栏累计也因此少算了叫停的那几轮。
+- M1 codex：现场没留下报告，只能推。用例只在「计划里那一步出卡片」时回一次；协调助手如果没提计划、自己先出「需要你做」卡片要数据（演示仓库里没有数据，按新规则这也说得通），脚本不回它，也不认这种情况，就空等到 10 分钟。改成：没有计划、协调助手先出了卡片时记 coordinatorCardFirst、当场结束（为什么写 m1-coordinator-card），不替它回、判定不改。
+- 脚本补上的：每轮结束先写一遍报告（partial: true）；控制台那一行和报告写明没按时结束的原因（approvalsOther=N、m1-approval、m1-coordinator-card、interrupted、deadline、error）；Ctrl+C、Ctrl+Break、结束信号时当前一轮马上收手，照常叫停任务、关应用、删会话、写报告，退出码 2、写明中途被停下（再按一次直接退出；taskkill /F 和关掉终端窗口收不了尾，只剩每轮写的那份报告）；没过的那一轮在删会话前留证据：Run 的执行器、用途、结束状态，审批的 kind、grantOp、状态、交给谁，宿主自动处理的结论代码，执行器会话里的工具名序列，都不记正文；映射核对每段记实际退出码、预期、适配器映射的 ok 对不对得上（mappedOkRight）。
+- 会话 ID 没落库就被叫停的 Claude 会话：Claude Code 按工作目录分目录，这次评估的工作目录都在带随机后缀的临时目录下，目录名里带这个后缀的整个删掉，删前把里面会话的工具名记进 leftovers.claude.unlinkedTools。云端用模拟执行器跑过：14 轮全过；R1 加 [mock:command] 两轮都写「为什么：approvalsOther=1」、证据里有那条 command 审批；跑到第 6 轮发 SIGINT，收尾后进程 0、临时目录删了、报告写「中途被停下（SIGINT），跑了 6 轮」。

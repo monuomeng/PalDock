@@ -109,9 +109,10 @@ export function autoApprovable(approval, outDir, caseless = process.platform ===
   return cwd === dir || cwd.startsWith(`${dir}${sep}`);
 }
 
-/** 最后一行写哪种结果、退出码几：起不来 3、护栏停下 2、有轮没过（或有残留进程、不该露的露到了桌面上）1、全部通过 0。 */
+/** 最后一行写哪种结果、退出码几：起不来 3、护栏停下或中途被停下（Ctrl+C）2、有轮没过（或有残留进程、不该露的露到了桌面上）1、全部通过 0。 */
 export function outcome(report) {
   if (report.startFailed) return { code: 3, line: `结果：起不来（${report.startFailed}）` };
+  if (report.interrupted) return { code: 2, line: `结果：中途被停下（${report.interrupted}），跑了 ${report.rounds.length} 轮` };
   if (report.stopped) return { code: 2, line: `结果：护栏停下（${report.stopped}），跑了 ${report.rounds.length} 轮` };
   const failed = report.rounds.filter((r) => !r.pass).length;
   if (failed > 0) return { code: 1, line: `结果：${failed}/${report.rounds.length} 轮没过` };
@@ -119,4 +120,62 @@ export function outcome(report) {
   if (report.hidden && report.surfaces?.length > 0) return { code: 1, line: `结果：轮次都过了，但桌面上露出了：${[...new Set(report.surfaces)].join('、')}` };
   if (report.rounds.length === 0) return { code: 1, line: '结果：一轮都没跑' };
   return { code: 0, line: `结果：全部通过（${report.rounds.length} 轮）` };
+}
+
+/** 没在时限里结束的那一轮是为什么（控制台和报告里写）：出错、有不该替他批的审批、M1 成员要审批、M1 协调助手没提计划先出卡片、中途被停、到时间了。按时结束的为 null。 */
+export function whyLate(o) {
+  if (o.error) return 'error';
+  if (!o.timedOut) return null;
+  if ((o.approvalsOther ?? 0) > 0) return `approvalsOther=${o.approvalsOther}`;
+  if (o.m1?.approvalAsked) return 'm1-approval';
+  if (o.m1?.coordinatorCardFirst) return 'm1-coordinator-card';
+  return o.interrupted ? 'interrupted' : 'deadline';
+}
+
+/**
+ * 执行器会话记录里的工具名（按先后，只要名字，不要参数和输出），没过的那一轮在删会话前记进报告。
+ * Claude：每行一条，assistant 消息 content 里的 tool_use；Codex：rollout 里 response_item 的 function_call / custom_tool_call / local_shell_call。
+ * 认不出的行跳过。
+ */
+export function toolNamesOf(lines, runtime) {
+  const names = [];
+  for (const line of lines) {
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (runtime === 'claude') {
+      const content = entry?.message?.content;
+      if (Array.isArray(content)) for (const b of content) if (b?.type === 'tool_use' && typeof b.name === 'string') names.push(b.name);
+    } else if (entry?.type === 'response_item') {
+      const p = entry.payload ?? {};
+      if ((p.type === 'function_call' || p.type === 'custom_tool_call') && typeof p.name === 'string') names.push(p.name);
+      else if (p.type === 'local_shell_call') names.push('local_shell');
+    }
+  }
+  return names;
+}
+
+/** Claude Code 按工作目录给会话分的目录名：路径里不是字母数字的字符都换成「-」。 */
+export const claudeProjectDir = (path) => path.replace(/[^A-Za-z0-9]/g, '-');
+
+/** 映射核对每段只留布尔值和数字：实际退出码、预期、对不对得上，适配器映射成的 ok 和预期（退出码 0 才算 ok）对不对得上。 */
+export function mappingDetail(segment) {
+  if (!segment) return null;
+  if (segment.timedOut || segment.failed) return { timedOut: !!segment.timedOut, failed: !!segment.failed, errorCode: segment.errorCode ?? null };
+  const exitCode = segment.exitCode ?? segment.commandExitCode ?? null;
+  const mappedOk = segment.mappedOk ?? null;
+  return {
+    expectedExitCode: segment.expectedExitCode ?? null,
+    exitCode,
+    exitCodeAsExpected: segment.exitCodeAsExpected ?? null,
+    mappedOk,
+    mappedOkRight: mappedOk === null ? null : mappedOk === (segment.expectedExitCode === 0),
+    mappedExitCode: segment.mappedExitCode ?? null,
+    rawIsError: segment.rawIsError ?? null,
+    contentExitCode: segment.contentExitCode ?? null,
+    commandMatched: segment.commandMatched ?? null,
+  };
 }

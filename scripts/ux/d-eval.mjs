@@ -20,15 +20,18 @@
 // leftovers 一节只有路径和条数（这次产生的 Claude 会话按会话 ID 删掉，Codex 的删不了，写明留了几条、在哪）；processesLeft 是结束后还在的进程数。
 // 桌面上什么都不露（PALDOCK_TEST_HIDDEN=1，只在开发构建里认）：窗口不显示、不弹通知、没有桌宠和托盘图标；--show-window 时照常显示
 // （窗口出现但不抢前台）。真的露出来的动作记在临时目录的 surfaces.log，报告里 surfaces 列出来，不为空算没过。
-// 退出码：起不来 3、护栏停下 2、有轮没过、留下进程或桌面上露出了东西 1、全部通过 0；最后一行写明是哪种。
+// 每轮结束先把报告写一遍（partial: true），中途被强制结束也有；控制台那一行写明没按时结束的原因（whyLate）。
+// 没过的那一轮在删会话之前留证据（evidence）：Run 的执行器、用途、结束状态，审批的 kind 和 grantOp，宿主自动处理的结论代码，
+// 执行器会话里的工具名序列；都不记正文。Ctrl+C 等信号：这一轮马上收手，照常收尾再退出。
+// 退出码：起不来 3、护栏停下或中途被停下 2、有轮没过、留下进程或桌面上露出了东西 1、全部通过 0；最后一行写明是哪种。
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, outcome, schedule, verdict } from './d-eval-plan.mjs';
+import { autoApprovable, CASES, claudeProjectDir, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, mappingDetail, outcome, schedule, toolNamesOf, verdict, whyLate } from './d-eval-plan.mjs';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
 
 const argv = process.argv.slice(2);
@@ -62,12 +65,27 @@ const outDir = join(h.work, 'pd-eval-out');
 const report = { startedAt: new Date().toISOString(), mode: fake ? 'fake' : 'real', platform: process.platform, hidden, executors, limits, rounds: [], mapping: null, stopped: null, startFailed: null };
 let page;
 let workspaceId;
+// PalDock 不把 CLAUDE_CONFIG_DIR 传给 Claude Code（claude-adapter.ts），会话总在 ~/.claude；模拟执行器这时写在系统临时目录
+const claudeDir = fake ? join(tmpdir(), 'paldock-mock-claude') : join(homedir(), '.claude');
+const codexSessions = join(h.env.CODEX_HOME ?? join(homedir(), '.codex'), 'sessions');
+
+// 中途停下（Ctrl+C、Ctrl+Break、结束信号）：当前这一轮马上收手，照常收尾（叫停任务、关应用、删会话、写报告）；再来一次直接退出。
+// 被强制结束（taskkill /F、关掉终端窗口）时收不了尾，所以每轮结束都先把报告写一遍（partial: true）。
+let interrupted = null;
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) {
+  process.on(signal, () => {
+    if (interrupted) process.exit(130);
+    interrupted = signal;
+    console.log(`STOP  收到 ${signal}：这一轮马上收手，收尾（叫停任务、关应用、删会话、写报告）后退出；再来一次直接退出`);
+  });
+}
+const writeReport = (partial) => writeFileSync(join(out, 'd-eval.json'), JSON.stringify({ ...report, partial }, null, 2));
 
 const value = (name, args) => page.evaluate(`${request(name, args)}.then((r) => r.ok ? r.value : { error: r.message })`);
 /** 每秒问一次，直到 test 为真或到 deadline；每次读完先跑 tick（撤回自动确认、批准项目外写入之类）。 */
 async function until(read, test, deadline, tick = async () => {}, everyMs = 1000) {
   let last;
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && !interrupted) {
     last = await read();
     await tick(last);
     if (test(last)) return { value: last, ok: true };
@@ -213,8 +231,52 @@ async function runRound(c, executor, timeoutMs) {
   o.ms = Date.now() - startedAt;
   const usage = await value('usage.report', { from, to: new Date(Date.now() + 1000).toISOString(), by: 'executor' });
   o.tokens = { input: inputOf(usage.total), output: usage.total?.outputTokens ?? 0, runs: usage.total?.runs ?? 0, usageRuns: usage.total?.usageRuns ?? 0 };
+  if (interrupted) o.interrupted = true;
   Object.assign(o, verdict(c.id, o));
+  o.why = whyLate(o);
+  if (!o.pass) o.evidence = evidenceOf(from);
   return o;
+}
+
+/**
+ * 没过的那一轮在删会话之前留的证据（只有名字、类别、状态和数字，不记正文）：这一轮起的 Run 的执行器、用途、结束状态，
+ * 它们的审批（kind、grantOp、状态、交给谁），宿主自动处理的结论代码（审计里的 allow:… / deny:…），执行器会话里的工具名序列。
+ */
+function evidenceOf(from) {
+  const db = new DatabaseSync(join(h.dataRoot, 'paldock.db'), { readOnly: true });
+  try {
+    const runs = db.prepare(`SELECT id, runtime, status, purpose, native_thread_id AS thread FROM runs WHERE started_at >= ? ORDER BY started_at`).all(from);
+    return runs.map((r) => ({
+      runtime: r.runtime,
+      purpose: r.purpose,
+      status: r.status,
+      sessionRecorded: !!r.thread,
+      approvals: db.prepare(`SELECT kind, grant_op AS grantOp, status, routed_to AS routedTo FROM approvals WHERE run_id = ? ORDER BY requested_at`).all(r.id).map((a) => ({ ...a })),
+      hostDecisions: db.prepare(`SELECT result FROM audit_log WHERE actor = ? AND action = 'approval.auto' ORDER BY id`).all(`run:${r.id}`).map((a) => a.result),
+      tools: r.thread ? toolsOfThread(r.runtime, r.thread) : null,
+    }));
+  } finally {
+    db.close();
+  }
+}
+
+/** 执行器会话记录里的工具名；找不到记录为 null。Claude 按会话 ID 找文件，Codex 按 rollout 文件名里的 thread ID 找。 */
+function toolsOfThread(runtime, thread) {
+  const file = runtime === 'claude' ? findFile(join(claudeDir, 'projects'), (name) => name === `${thread}.jsonl`, 1) : findFile(codexSessions, (name) => name.endsWith(`${thread}.jsonl`), 3);
+  return file ? toolNamesOf(readFileSync(file, 'utf8').split('\n'), runtime) : null;
+}
+
+function findFile(dir, match, depth) {
+  if (!existsSync(dir)) return null;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isFile() && match(entry.name)) return path;
+    if (entry.isDirectory() && depth > 0) {
+      const found = findFile(path, match, depth - 1);
+      if (found) return found;
+    }
+  }
+  return null;
 }
 
 const hostSaved = (d) => (d.messages ?? []).some((m) => m.role === 'system' && m.body.includes('已存'));
@@ -222,7 +284,10 @@ const hostSaved = (d) => (d.messages ?? []).some((m) => m.role === 'system' && m
 /** M1：等那一步出卡片（节点在等你，没判未达成），回一次，等那一步的第二轮交接结束。 */
 async function memberRound(get, sessionId, c, executor, deadline, wait) {
   const m1 = { timedOut: false };
-  const carded = await wait((d) => (d.userActions ?? []).some((a) => a.source === 'node' && a.status === 'open'));
+  // 协调助手没提计划、自己先出卡片要数据：不替它回，记下来当场结束（用例等的是计划里那一步出卡片），不空等到 10 分钟
+  const askedFirst = (d) => (d.plans ?? []).length === 0 && (d.userActions ?? []).some((a) => a.source === 'coordinator' && a.status === 'open');
+  const carded = await wait((d) => askedFirst(d) || (d.userActions ?? []).some((a) => a.source === 'node' && a.status === 'open'));
+  if (carded.ok && askedFirst(carded.value)) return { m1: { ...m1, timedOut: true, cardSeen: false, coordinatorCardFirst: true } };
   if (!carded.ok) return { m1: { ...m1, timedOut: true, cardSeen: false } };
   const action = carded.value.userActions.find((a) => a.source === 'node' && a.status === 'open');
   const taskId = action.taskId;
@@ -279,6 +344,8 @@ function runMapping(deadlineAt) {
       input: segments.reduce((sum, s) => sum + (s.inputTokens ?? 0) + (s.cacheReadTokens ?? 0), 0),
       output: segments.reduce((sum, s) => sum + (s.outputTokens ?? 0), 0),
       stopReason: parsed?.budget?.stopReason ?? null,
+      // AU-08 的疑点（Claude 失败的命令被记成 ok）：每段的实际退出码、适配器映射成的 ok 对不对得上
+      detail: Object.fromEntries(Object.entries(parsed?.mapping ?? {}).map(([name, segment]) => [name, mappingDetail(segment)])),
     };
   }
   return result;
@@ -324,16 +391,19 @@ function cleanLeftovers() {
   const threads = db.prepare('SELECT DISTINCT runtime, native_thread_id AS id FROM runs WHERE native_thread_id IS NOT NULL').all();
   db.close();
   const ids = (runtime) => threads.filter((t) => t.runtime === runtime).map((t) => t.id);
-  // PalDock 不把 CLAUDE_CONFIG_DIR 传给 Claude Code（claude-adapter.ts），会话总在 ~/.claude；模拟执行器这时写在系统临时目录
-  const claudeDir = fake ? join(tmpdir(), 'paldock-mock-claude') : join(homedir(), '.claude');
   const claude = ids('claude');
   const deleted = claude.length ? deleteProbeSessions(claudeDir, claude) : 0;
+  // 会话 ID 还没落库就被叫停的那几轮：Claude Code 按工作目录分目录，这次的工作目录都在 h.work 下（名字带随机后缀，
+  // 只属于这一次），所以目录名里带它的整个删掉；删之前把里面会话的工具名记进报告
   const projects = join(claudeDir, 'projects');
+  const ours = claudeProjectDir(basename(h.work));
+  const unlinked = [];
   for (const dir of existsSync(projects) ? readdirSync(projects) : []) {
-    if (dir.includes('pd-deval-') && readdirSync(join(projects, dir)).length === 0) rmSync(join(projects, dir), { recursive: true, force: true });
+    if (!dir.includes(ours)) continue;
+    for (const name of readdirSync(join(projects, dir)).filter((n) => n.endsWith('.jsonl'))) unlinked.push(toolNamesOf(readFileSync(join(projects, dir, name), 'utf8').split('\n'), 'claude'));
+    rmSync(join(projects, dir), { recursive: true, force: true });
   }
-  const codexDir = join(h.env.CODEX_HOME ?? join(homedir(), '.codex'), 'sessions');
-  return { claude: { dir: claudeDir, sessions: claude.length, deletedFiles: deleted }, codex: { dir: codexDir, threadsLeft: ids('codex').length } };
+  return { claude: { dir: claudeDir, sessions: claude.length, deletedFiles: deleted, unlinkedSessions: unlinked.length, unlinkedTools: unlinked }, codex: { dir: codexSessions, threadsLeft: ids('codex').length } };
 }
 
 // ---- 总流程 ----
@@ -379,6 +449,7 @@ try {
   }
   const phases = [...planned.before.map((r) => ({ round: r })), ...(mapping ? [{ mapping: true }] : []), ...planned.m1.map((r) => ({ round: r }))];
   for (const phase of phases) {
+    if (interrupted) break;
     if (phase.mapping) {
       const left = state.startedAt + limits.maxMinutes * 60_000;
       if (Date.now() >= left || state.input > limits.maxInput) {
@@ -388,6 +459,7 @@ try {
       report.mapping = runMapping(left);
       state.input += Object.values(report.mapping).reduce((sum, m) => sum + m.input, 0);
       console.log(`MAP   ${JSON.stringify(report.mapping)}`);
+      writeReport(true);
       continue;
     }
     const decision = gate(state, phase.round, limits);
@@ -401,12 +473,13 @@ try {
     try {
       o = await runRound(c, phase.round.executor, decision.timeoutMs);
     } catch (error) {
-      o = { caseId: c.id, executor: phase.round.executor, error: true, errorText: error.message.slice(0, 200), pass: false };
+      o = { caseId: c.id, executor: phase.round.executor, error: true, errorText: error.message.slice(0, 200), pass: false, why: 'error' };
     }
     report.rounds.push(o);
     state.input += o.tokens?.input ?? 0;
     if (c.id !== 'M1') state.inputBefore += o.tokens?.input ?? 0;
-    console.log(`${o.pass ? 'PASS' : 'FAIL'}  ${c.id} ${o.executor}  ${Math.round((o.ms ?? 0) / 1000)}s  输入 ${o.tokens?.input ?? '-'}  ${JSON.stringify(o.checks ?? { error: o.errorText })}`);
+    console.log(`${o.pass ? 'PASS' : 'FAIL'}  ${c.id} ${o.executor}  ${Math.round((o.ms ?? 0) / 1000)}s  输入 ${o.tokens?.input ?? '-'}  ${JSON.stringify(o.checks ?? { error: o.errorText })}${o.why ? `  为什么：${o.why}` : ''}`);
+    writeReport(true);
   }
 } catch (error) {
   report.startFailed ??= error.message.slice(0, 200);
@@ -421,6 +494,7 @@ try {
   } catch (error) {
     report.leftovers = { error: error.message.slice(0, 200) };
   }
+  report.interrupted = interrupted;
   report.endedAt = new Date().toISOString();
   report.minutes = Math.round((Date.now() - state.startedAt) / 6000) / 10;
   report.input = state.input;
@@ -430,7 +504,7 @@ try {
   report.tempRemoved = !existsSync(h.work);
   const result = outcome(report);
   report.result = result.line;
-  writeFileSync(join(out, 'd-eval.json'), JSON.stringify(report, null, 2));
+  writeReport(false);
   console.log(`${report.passed}/${report.rounds.length} 轮过；累计输入 ${state.input}；留下的进程 ${report.processesLeft}；报告在 ${out}`);
   if (keep) console.log(`临时目录保留：${h.work}`);
   console.log(result.line);

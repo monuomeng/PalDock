@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { autoApprovable, CASES, DEFAULT_LIMITS, gate, inputOf, looksCut, outcome, schedule, verdict } from '../../scripts/ux/d-eval-plan.mjs';
+import { autoApprovable, CASES, claudeProjectDir, DEFAULT_LIMITS, gate, inputOf, looksCut, mappingDetail, outcome, schedule, toolNamesOf, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -94,5 +94,49 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     expect(outcome({ rounds: [pass], processesLeft: 0, hidden: true, surfaces: ['window', 'notification', 'window'] })).toEqual({ code: 1, line: '结果：轮次都过了，但桌面上露出了：window、notification' });
     expect(outcome({ rounds: [pass], processesLeft: 0, hidden: false, surfaces: ['window', 'tray'] }).code).toBe(0);
     expect(outcome({ rounds: [pass], processesLeft: 0, hidden: true, surfaces: [] }).code).toBe(0);
+    // 中途被停下（Ctrl+C）：退出码 2，写明是哪个信号、跑了几轮
+    expect(outcome({ interrupted: 'SIGINT', rounds: [pass, { pass: false }] })).toEqual({ code: 2, line: '结果：中途被停下（SIGINT），跑了 2 轮' });
+  });
+
+  it('没按时结束的原因：出错、不该批的审批、M1 成员要审批、M1 协调助手先出卡片、中途被停、到时间了', () => {
+    expect(whyLate({ timedOut: false })).toBeNull();
+    expect(whyLate({ error: true })).toBe('error');
+    expect(whyLate({ timedOut: true, approvalsOther: 1 })).toBe('approvalsOther=1');
+    expect(whyLate({ timedOut: true, approvalsOther: 0, m1: { approvalAsked: true } })).toBe('m1-approval');
+    expect(whyLate({ timedOut: true, approvalsOther: 0, m1: { coordinatorCardFirst: true } })).toBe('m1-coordinator-card');
+    expect(whyLate({ timedOut: true, approvalsOther: 0, interrupted: true })).toBe('interrupted');
+    expect(whyLate({ timedOut: true, approvalsOther: 0 })).toBe('deadline');
+  });
+
+  it('证据里的工具名：Claude 取 tool_use，Codex 取 rollout 里的调用；认不出的行跳过，不带参数', () => {
+    const claude = [
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: '看看' }, { type: 'tool_use', name: 'Glob', input: { pattern: '**/*.test.js' } }] } }),
+      '不是 JSON',
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'node --test' } }] } }),
+      JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } }),
+    ];
+    expect(toolNamesOf(claude, 'claude')).toEqual(['Glob', 'Bash']);
+    const codex = [
+      JSON.stringify({ type: 'session_meta', payload: { cwd: 'D:/x' } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'shell', arguments: '{"command":["ls"]}' } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch' } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'local_shell_call' } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'message' } }),
+    ];
+    expect(toolNamesOf(codex, 'codex')).toEqual(['shell', 'apply_patch', 'local_shell']);
+  });
+
+  it('Claude 会话目录名：工作目录里不是字母数字的都换成「-」，只按这次临时目录的名字认', () => {
+    expect(claudeProjectDir('C:\\Users\\a\\AppData\\Local\\Temp\\pd-deval-Ab12\\shopdemo')).toBe('C--Users-a-AppData-Local-Temp-pd-deval-Ab12-shopdemo');
+    expect(claudeProjectDir('pd-deval-Ab12')).toBe('pd-deval-Ab12');
+  });
+
+  it('映射核对每段：实际退出码、适配器映射的 ok 对不对得上（失败的命令记成 ok 就是 false）；超时的只写超时', () => {
+    expect(mappingDetail({ expectedExitCode: 3, exitCode: 3, exitCodeAsExpected: true, mappedOk: true, mappedExitCode: null, rawIsError: false, contentExitCode: 3, commandMatched: true, inputTokens: 9 })).toEqual({
+      expectedExitCode: 3, exitCode: 3, exitCodeAsExpected: true, mappedOk: true, mappedOkRight: false, mappedExitCode: null, rawIsError: false, contentExitCode: 3, commandMatched: true,
+    });
+    expect(mappingDetail({ expectedExitCode: 0, commandExitCode: 0, exitCodeAsExpected: true, mappedOk: true, commandMatched: true })).toMatchObject({ exitCode: 0, mappedOkRight: true });
+    expect(mappingDetail({ ms: 1, timedOut: true })).toEqual({ timedOut: true, failed: false, errorCode: null });
+    expect(mappingDetail(undefined)).toBeNull();
   });
 });
