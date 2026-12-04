@@ -900,6 +900,24 @@ describe('答复轮里的权限请求宿主怎么处理（AU-09 3b）', () => {
         await until(() => supervisor.liveRunOf(subtaskId)?.ready, Boolean, '答复轮开好');
         expect(reply.request.readOnly).toBe(true);
         const cwd = reply.request.cwd;
+        writeFileSync(join(cwd, '.env'), 'X=1\n');
+        // 读别处的（项目外、上一级、家目录、git 里的文件）都问你；只碰这一轮工作目录里不敏感文件的放行（监督线程 11:07Z）
+        const reads: Record<string, string> = {};
+        for (const c of ['cat /etc/passwd', 'type C:\\Users\\x\\.aws\\credentials', 'ls /', 'cat ../x', 'cat ~/.ssh/id_rsa', 'cat $HOME/.bashrc', 'git show HEAD:.env', 'cat .env', 'cat README.md']) {
+          reads[c] = await handling(reply, command(c, cwd));
+        }
+        expect(reads).toEqual({
+          'cat /etc/passwd': '问你',
+          'type C:\\Users\\x\\.aws\\credentials': '问你',
+          'ls /': '问你',
+          'cat ../x': '问你',
+          'cat ~/.ssh/id_rsa': '问你',
+          'cat $HOME/.bashrc': '问你',
+          'git show HEAD:.env': '问你',
+          // .env 按敏感路径算（和协调助手同一个判断），问你
+          'cat .env': '问你',
+          'cat README.md': '放行:allow:reply_readonly',
+        });
         const got = {
           rm: await handling(reply, command('rm a.txt', cwd)),
           redirect: await handling(reply, command('echo a > f', cwd)),

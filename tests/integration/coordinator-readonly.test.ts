@@ -95,7 +95,7 @@ afterEach(() => {
 
 describe('coordinatorReadOnly', () => {
   beforeEach(makeRepo);
-  const check = (command: string, cwd = repo) => coordinatorReadOnly(command, { cwd, root: repo, sensitive: (p) => isSensitiveFor(dataRoot, p) });
+  const check = (command: string, cwd = repo) => coordinatorReadOnly(command, { cwd, roots: [repo], sensitive: (p) => isSensitiveFor(dataRoot, p) });
 
   it('确定只读、只碰项目里的路径才放行', () => {
     for (const c of ALLOWED) expect(check(c), c).toBe(true);
@@ -115,6 +115,21 @@ describe('coordinatorReadOnly', () => {
     expect(check(`cat ${join(root, 'outside.txt')}`)).toBe(false);
     expect(check('ls', root)).toBe(false);
     expect(check('git log --oneline -3', join(repo, 'src'))).toBe(true);
+  });
+
+  it('范围可以是几个目录（答复轮：这一轮的工作目录和项目目录）：在任一个里都算，都不在不算', () => {
+    const other = join(root, 'wt');
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, 'a.txt'), 'a');
+    const two = (command: string, cwd: string) => coordinatorReadOnly(command, { cwd, roots: [other, repo], sensitive: (p) => isSensitiveFor(dataRoot, p) });
+    expect(two('cat a.txt', other)).toBe(true);
+    expect(two(`cat ${join(repo, 'README.md')}`, other)).toBe(true);
+    expect(two(`cat ${join(root, 'outside.txt')}`, other)).toBe(false);
+    expect(check(`cat ${join(other, 'a.txt')}`)).toBe(false);
+  });
+
+  it('Windows 盘符路径、UNC 路径：不在 Windows 上时不会被当成工作目录里的相对路径放行', () => {
+    for (const c of ['type C:\\Users\\x\\.aws\\credentials', 'cat D:/secrets.txt', 'type \\\\server\\share\\a.txt']) expect(check(c), c).toBe(false);
   });
 });
 

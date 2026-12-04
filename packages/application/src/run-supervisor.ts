@@ -1499,10 +1499,11 @@ export class RunSupervisor {
       // 每一句都只读、但有变量展开不出来：判断不了读的是哪里，不当成项目内命令直接放行，按授权交协调助手（2026-11-30 Willem 定）
       const check = request.kind === 'command' ? readOnlyCheck(request.command ?? '').kind : null;
       const uncertain = check === 'uncertain';
-      // 答复轮的只读由宿主定（监督线程 11:02Z），不看角色的审批严格度、不走授权、不交协调助手：
-      // 宿主判定只读的、跑测试的命令放行，别的命令和其他种类的权限请求一律问你（改文件上面已拒）
+      // 答复轮的只读由宿主定（监督线程 11:02Z、11:07Z），不看角色的审批严格度、不走授权、不交协调助手：
+      // 只读命令按协调助手那条判断放行（只碰这一轮的工作目录和项目目录里不敏感的路径），跑测试的放行；
+      // 别的命令、读别处的、说不准的和其他种类的权限请求一律问你（改文件上面已拒）
       if (live.reply) {
-        if (request.kind === 'command' && (check === 'readonly' || isTestCommand(request.command ?? ''))) {
+        if (request.kind === 'command' && (this.replyReadsOnly(live, request.command ?? '', request.cwd ?? own) || isTestCommand(request.command ?? ''))) {
           this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:reply_readonly');
           return this.reply(live, request.nativeRequestId, 'allow_once');
         }
@@ -1532,12 +1533,19 @@ export class RunSupervisor {
     this.askApproval(live, request, request.readPaths?.length ? 'user' : undefined);
   }
 
+  /** 答复轮的命令只读、只碰这一轮的工作目录和项目目录里不敏感的路径（别的已登记工作树不算）。 */
+  private replyReadsOnly(live: LiveRun, command: string, cwd: string): boolean {
+    const root = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath;
+    const roots = [live.worktree!, ...(root ? [root] : [])];
+    return coordinatorReadOnly(command, { cwd, roots, sensitive: (p) => this.sensitive(p) });
+  }
+
   /** 评估开关开着、协调助手的对话 Run（没有任务授权、不是个人空间）要跑的命令，按 coordinatorReadOnly 判断能不能直接放行。 */
   private coordinatorReadsProject(live: LiveRun, request: RuntimeApprovalRequest): boolean {
     if (!coordinatorEvalOn() || live.mode !== 'conversation' || live.grant || request.kind !== 'command' || !request.command) return false;
     if (isPersonalSpace(this.deps.store, live.task.workspaceId)) return false;
     const root = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath;
-    return !!root && coordinatorReadOnly(request.command, { cwd: request.cwd ?? root, root, sensitive: (p) => this.sensitive(p) });
+    return !!root && coordinatorReadOnly(request.command, { cwd: request.cwd ?? root, roots: [root], sensitive: (p) => this.sensitive(p) });
   }
 
   /**
