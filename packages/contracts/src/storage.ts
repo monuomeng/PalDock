@@ -293,6 +293,10 @@ export interface CoordinatorStorePort {
   deleteMainSession(sessionId: string): Change<{ sessionId: string; workspaceId: string }>;
   /** 同一去重键只记一次；已有时返回 undefined。 */
   addWake(input: NewWake): Change<WakeRecord> | undefined;
+  /** 事件游标（迁移 062）：游标之后、还没按它生成过唤醒的事件，按事件号。 */
+  eventsAfterWakeCursor(limit: number): PersistentEvent[];
+  /** 推进事件游标（只往前，和这一批生成的唤醒同一事务）。 */
+  advanceWakeCursor(seq: number): void;
   /** 记下触发这次唤醒的用户消息（和消息、唤醒同一事务）。 */
   setWakeMessage(wakeId: number, messageId: number): void;
   newerUserMessage(sessionId: string, afterId: number): MessageRecord | undefined;

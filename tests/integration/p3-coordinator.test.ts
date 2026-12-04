@@ -103,6 +103,8 @@ let gateway: McpGateway;
 let session: MainSessionRecord;
 const events: PersistentEvent[] = [];
 const logs: string[] = [];
+/** 模拟服务重启：同一个库，换一个新的协调助手服务并 start()。 */
+let restartCoordinator: () => void;
 
 async function setup(limits: ConstructorParameters<typeof CoordinatorService>[0]['limits'] = {}, withCodex = false) {
   root = mkdtempSync(join(tmpdir(), 'paldock-p3-coord-'));
@@ -136,6 +138,11 @@ async function setup(limits: ConstructorParameters<typeof CoordinatorService>[0]
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   plans = new PlanService({ store, scheduler, publish });
   coordinator = new CoordinatorService({ store, supervisor, publish, log, limits });
+  restartCoordinator = () => {
+    coordinator.stop();
+    coordinator = new CoordinatorService({ store, supervisor, publish, log, limits });
+    coordinator.start();
+  };
   coordinator.start();
   const workspaceId = store.tasks.ensureWorkspace('repo', repo).id;
   [session] = coordinator.sessions(workspaceId);
@@ -681,6 +688,57 @@ describe('会话管理（2026-11-30，仿 Claude 侧边栏）', () => {
     const [landing] = coordinator.sessions(workspaceId);
     expect(landing!.sessionId).not.toBe(nextSessionId);
     expect(landing!.archivedAt).toBeNull();
+  });
+});
+
+describe('AU-09 第 5 条：事件游标（迁移 062），重启后补唤醒、只补一次', () => {
+  /** 提计划、确认，开发那一步开始跑；返回它。 */
+  async function dispatched() {
+    await setup();
+    say('开始');
+    const first = await nthRun(1);
+    const { planId } = (await first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [node] })) as { planId: string };
+    first.reply('计划已提');
+    await waitIdle();
+    await plans.confirm(planId, store.plans.getPlan(planId)!.version);
+    return nthRun(2);
+  }
+  const blocked = () => until(() => events.some((e) => e.type === 'subtask.status_changed' && e.payload.to === 'blocked'), Boolean, '节点阻塞');
+  const blockWakes = () => wakes().filter((w) => w.trigger === 'task_event' && w.summary.includes('阻塞'));
+
+  it('事件已提交、这一批还没生成唤醒就退出：重启后补上，再重启也不重复', async () => {
+    const work = await dispatched();
+    const onEvents = coordinator.onEvents;
+    coordinator.onEvents = () => {}; // 这一批事件提交了，协调助手还没来得及处理进程就没了
+    work.fail('编译不过');
+    await blocked();
+    expect(blockWakes()).toEqual([]);
+    coordinator.onEvents = onEvents;
+    restartCoordinator();
+    expect(blockWakes()).toHaveLength(1);
+    await until(() => runtime.runs.length, (n) => n === 3, '补上的唤醒开工');
+    restartCoordinator();
+    expect(blockWakes()).toHaveLength(1);
+    expect(store.coordinator.eventsAfterWakeCursor(500).filter((e) => e.type === 'subtask.status_changed')).toEqual([]);
+  });
+
+  it('生成唤醒和推进游标是一个事务：推进游标时出错，这一批的唤醒也没留下，重启后补上一次', async () => {
+    const work = await dispatched();
+    const advance = store.coordinator.advanceWakeCursor;
+    store.coordinator.advanceWakeCursor = () => {
+      throw new Error('写游标时出错（故障注入）');
+    };
+    work.fail('编译不过');
+    await blocked();
+    expect(blockWakes()).toEqual([]);
+    expect(store.coordinator.eventsAfterWakeCursor(500).some((e) => e.type === 'subtask.status_changed' && e.payload.to === 'blocked')).toBe(true);
+    expect(logs.filter((l) => l.includes('wake batch failed'))).not.toEqual([]);
+    logs.length = 0;
+    store.coordinator.advanceWakeCursor = advance;
+    restartCoordinator();
+    expect(blockWakes()).toHaveLength(1);
+    restartCoordinator();
+    expect(blockWakes()).toHaveLength(1);
   });
 });
 

@@ -283,6 +283,15 @@ export class CoordinatorRepository implements CoordinatorStorePort {
     });
   }
 
+  /** 游标之后、还没按它生成过唤醒的事件（按事件号，最多 limit 条）。 */
+  eventsAfterWakeCursor(limit: number): PersistentEvent[] {
+    return this.events.since(this.db.get<{ seq: number }>(`SELECT seq FROM event_wake_cursor WHERE id = 1`)?.seq ?? 0, limit);
+  }
+
+  advanceWakeCursor(seq: number): void {
+    this.db.run(`UPDATE event_wake_cursor SET seq = MAX(seq, ?) WHERE id = 1`, seq);
+  }
+
   setWakeMessage(wakeId: number, messageId: number): void {
     this.db.run(`UPDATE wakes SET message_id = ? WHERE id = ?`, messageId, wakeId);
   }

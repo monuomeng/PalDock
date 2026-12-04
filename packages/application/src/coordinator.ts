@@ -84,6 +84,8 @@ export interface CoordinatorDeps {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** 启动时按事件游标补唤醒，每次取多少条事件。 */
+const REPLAY_PAGE = 500;
 /** 处理过的「需要你做」卡片在对话详情里只带内容的前这么多字。 */
 const CLOSED_ACTION_PREVIEW = 2000;
 /** 卡片上的回复只显示第一行开头；全文是 replyMessageId 那条消息。 */
@@ -117,6 +119,8 @@ export class CoordinatorService {
   private readonly batch: MicroBatch<string>;
   /** 当天已就「自动唤醒达到上限」通知过的会话（不重复通知）。 */
   private readonly capNoticeDay = new Map<string, number>();
+  /** 这次服务起来以后按事件游标补过唤醒没有（AU-09 第 5 条）。 */
+  private replayed = false;
 
   constructor(private readonly deps: CoordinatorDeps) {
     this.limits = { ...P3_DEFAULTS, ...deps.limits };
@@ -135,6 +139,7 @@ export class CoordinatorService {
   start(): WakeRecord[] {
     const { record, events } = this.store.coordinator.requeueRunningWakes('服务重启，重新处理');
     this.deps.publish(events);
+    this.replayUnwokenEvents();
     for (const sessionId of this.store.coordinator.sessionsWithPendingWakes()) this.schedule(sessionId);
     return record;
   }
@@ -572,14 +577,72 @@ export class CoordinatorService {
   onEvents(events: readonly PersistentEvent[]): void {
     for (const event of events) {
       try {
-        this.onEvent(event);
+        this.onRunEvent(event);
       } catch (error) {
         this.deps.log(`coordinator event ${event.type} failed: ${errorText(error)}`);
       }
     }
+    // 服务起来后第一批事件之前先补上次没处理的（游标只往前推，先处理新的一批会把旧的跳过去）；补的时候这一批也在里面
+    if (this.replayed) this.wakeFromEvents(events);
+    else this.replayUnwokenEvents();
   }
 
-  private onEvent(event: PersistentEvent): void {
+  /**
+   * 启动时：上次事件已提交、还没按它生成唤醒就退出了的那几批，按事件游标补上（AU-09 第 5 条）。
+   * 只重放生成唤醒这一步（taskEvent 只读库、建代批席位，都是幂等的）；Run 结束那一支不重放，没跑完的唤醒由 requeueRunningWakes 放回。
+   */
+  private replayUnwokenEvents(): void {
+    this.replayed = true;
+    for (let events = this.store.coordinator.eventsAfterWakeCursor(REPLAY_PAGE); events.length > 0; ) {
+      if (!this.wakeFromEvents(events)) return;
+      events = this.store.coordinator.eventsAfterWakeCursor(REPLAY_PAGE);
+    }
+  }
+
+  /**
+   * 一批事件生成的唤醒和推进事件游标放在同一个事务里：只剩「事件已提交、这一批还没处理」一种崩溃时点，启动时补；
+   * 唤醒的去重键 evt:事件号:task:任务 是第二道。单个事件出错只丢它自己的唤醒（和以前一样记日志），不挡这一批。
+   * 事务提交以后才广播、推进会话。返回这一批有没有处理成（事务本身失败时游标没动）。
+   */
+  private wakeFromEvents(events: readonly PersistentEvent[]): boolean {
+    if (events.length === 0) return true;
+    const sessions = new Set<string>();
+    let published: PersistentEvent[];
+    try {
+      published = this.store.transaction(() => {
+        const out: PersistentEvent[] = [];
+        for (const event of events) {
+          try {
+            this.store.transaction(() => this.wakeFor(event, out, sessions));
+          } catch (error) {
+            this.deps.log(`coordinator event ${event.type} failed: ${errorText(error)}`);
+          }
+        }
+        this.store.coordinator.advanceWakeCursor(Math.max(...events.map((e) => e.seq)));
+        return out;
+      });
+    } catch (error) {
+      this.deps.log(`coordinator wake batch failed: ${errorText(error)}`);
+      return false;
+    }
+    this.deps.publish(published);
+    for (const sessionId of sessions) this.schedule(sessionId);
+    return true;
+  }
+
+  /** 一个任务事件要唤醒协调助手的，记一条唤醒（同一事务里），要广播的事件放进 out。 */
+  private wakeFor(event: PersistentEvent, out: PersistentEvent[], sessions: Set<string>): void {
+    const found = this.taskEvent(event, out);
+    // 叫停的任务（P4-21）：之后的事件（迟到的交付、阻塞、审批结果）都不再唤醒协调助手
+    if (!found || this.store.tasks.getTask(found.taskId)?.stopRequestedAt) return;
+    const wake = this.store.coordinator.addWake({ sessionId: found.sessionId, trigger: 'task_event', dedupeKey: `evt:${event.seq}:task:${found.taskId}`, summary: found.summary });
+    if (!wake) return;
+    out.push(...wake.events);
+    sessions.add(found.sessionId);
+  }
+
+  /** 对话回合（协调助手自己的 Run）开始、结束：挂到唤醒上、收尾。 */
+  private onRunEvent(event: PersistentEvent): void {
     const { store } = this;
     if (event.type === 'run.created' || (event.type === 'run.status_changed' && runMachine.isTerminal(event.payload.to))) {
       const run = store.runs.getRun(event.aggregateId);
@@ -604,14 +667,6 @@ export class CoordinatorService {
       }
       return this.schedule(session.sessionId);
     }
-    const found = this.taskEvent(event);
-    if (!found) return;
-    // 叫停的任务（P4-21）：之后的事件（迟到的交付、阻塞、审批结果）都不再唤醒协调助手
-    if (store.tasks.getTask(found.taskId)?.stopRequestedAt) return;
-    const wake = store.coordinator.addWake({ sessionId: found.sessionId, trigger: 'task_event', dedupeKey: `evt:${event.seq}:task:${found.taskId}`, summary: found.summary });
-    if (!wake) return;
-    this.deps.publish(wake.events);
-    this.schedule(found.sessionId);
   }
 
   /** 某次执行属于哪个工作任务；对话回合（协调助手）不算。 */
@@ -631,7 +686,7 @@ export class CoordinatorService {
   }
 
   /** 要唤醒协调助手的任务事件，以及一行摘要；其余事件返回 undefined。 */
-  private taskEvent(event: PersistentEvent): { sessionId: string; summary: string; taskId: string } | undefined {
+  private taskEvent(event: PersistentEvent, out: PersistentEvent[]): { sessionId: string; summary: string; taskId: string } | undefined {
     const { store } = this;
     const at = (taskId: string, summary: string) => {
       const sessionId = this.sessionOfTask(taskId);
@@ -650,7 +705,7 @@ export class CoordinatorService {
         const task = subtask && store.tasks.getTask(subtask.taskId);
         if (!subtask || !task) return undefined;
         const desk = store.coordinator.delegateSession(task.workspaceId);
-        this.deps.publish(desk.events);
+        out.push(...desk.events);
         const who = subtask.planId ? `节点「${nodeTitle(store, subtask)}」的${subtask.role}` : `任务「${task.title}」的助手`;
         const what = approval.purpose ? `\n${approval.purpose}` : '';
         const kind = approval.access === 'read' ? '只读、不含 shell' : '项目授权里这类操作可以由你代批';
@@ -671,7 +726,7 @@ export class CoordinatorService {
         const task = subtask && store.tasks.getTask(subtask.taskId);
         if (!request || request.status !== 'open' || !subtask || !task) return undefined;
         const desk = store.coordinator.delegateSession(task.workspaceId);
-        this.deps.publish(desk.events);
+        out.push(...desk.events);
         const who = subtask.planId ? `节点「${nodeTitle(store, subtask)}」的${request.fromRole}` : `任务「${task.title}」的${request.fromRole}`;
         return {
           sessionId: desk.record.sessionId,
