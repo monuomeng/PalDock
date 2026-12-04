@@ -134,6 +134,8 @@ const timeFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-
 export const time = (iso: string | null | undefined) => (iso ? timeFormat.format(new Date(iso)) : '—');
 
 const clockFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' });
+/** 只写时分（14:05）。 */
+export const clockTime = (iso: string) => clockFormat.format(new Date(iso));
 const dayFormat = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric' });
 
 /** 列表里的短时间：今天的只写时分，更早的只写月日。 */

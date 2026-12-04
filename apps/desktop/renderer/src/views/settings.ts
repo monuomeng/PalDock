@@ -16,7 +16,7 @@ import { field, h, revealButton, scrollTable, type Child } from '../dom.js';
 import { shortTime, time } from '../format.js';
 import { projectLink, settingsLink } from '../router.js';
 import { modelLists } from './model-picker.js';
-import { approveBlock, disturbBlock, executorBlock, opsBlock } from './settings-home.js';
+import { approveBlock, block, disturbBlock, executorBlock, kv, opsBlock, type Act } from './settings-home.js';
 
 const PROVIDER_LABEL: Record<ChannelProvider, string> = { feishu: '飞书', telegram: 'Telegram' };
 
@@ -82,8 +82,6 @@ export async function settingsView(rerender: () => void, advanced = false): Prom
   return h('div', { class: 'att-page set-page' }, settingsNav('main'), main);
 }
 
-type Act = (run: () => Promise<unknown>) => () => Promise<void>;
-
 /** 普通档：谁替我批、什么事还会打扰我、执行器。模型列表不等（AU-01②）：先发出去，读到后自己填进页面。 */
 async function normalBlocks(act: Act, rerender: () => void): Promise<HTMLElement[]> {
   const models = modelLists();
@@ -120,13 +118,11 @@ async function advancedBlocks(act: Act, rerender: () => void): Promise<HTMLEleme
     call('service.diagnostics', {}).catch(() => null),
   ]);
   const desktop = await bridge().desktopSettings();
-  const block = (id: string, title: string, hint: string, ...body: Child[]) =>
-    h('section', { class: 'sh-block', id }, h('div', { class: 'sh-head' }, h('h3', {}, title), hint ? h('span', { class: 'hint' }, hint) : null), ...body);
   const projects = workspaces.filter((w) => w.kind === 'project');
   return [
     opsBlock(workspaces, grants, rerender),
     block(
-      'channels',
+      { id: 'channels' },
       '外部渠道',
       '凭据保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串），不会显示或写入日志。',
       ...overview.map((item) => channelForm(item, act)),
@@ -134,10 +130,10 @@ async function advancedBlocks(act: Act, rerender: () => void): Promise<HTMLEleme
       accountSection(accounts, act),
       groupSection(groups, act),
     ),
-    block('pet', '桌宠和启动', '', desktop ? lifecycleSection(desktop, act) : null, desktop ? petSection(desktop, act) : h('p', { class: 'empty' }, '读不到这台电脑上的设置。')),
-    block('external', '对外接口', '', externalSection(externalClients, workspaces, sessions, externalConfig, act, rerender)),
+    block({ id: 'pet' }, '桌宠和启动', '', desktop ? lifecycleSection(desktop, act) : null, desktop ? petSection(desktop, act) : h('p', { class: 'empty' }, '读不到这台电脑上的设置。')),
+    block({ id: 'external' }, '对外接口', '', externalSection(externalClients, workspaces, sessions, externalConfig, act, rerender)),
     block(
-      'mcp',
+      { id: 'mcp' },
       '外部 MCP',
       '给助手接别的工具；按项目在项目页「外部 MCP」里设',
       ...(projects.length === 0
@@ -148,7 +144,7 @@ async function advancedBlocks(act: Act, rerender: () => void): Promise<HTMLEleme
           })),
     ),
     block(
-      'prepare',
+      { id: 'prepare' },
       '独立工作目录的准备命令',
       '按项目设，在项目页「其他设置」里改',
       ...(projects.length === 0
@@ -158,7 +154,7 @@ async function advancedBlocks(act: Act, rerender: () => void): Promise<HTMLEleme
           )),
     ),
     block(
-      'diag',
+      { id: 'diag' },
       '诊断',
       '出了问题时给我看的东西',
       ...(diag
@@ -169,16 +165,13 @@ async function advancedBlocks(act: Act, rerender: () => void): Promise<HTMLEleme
         : [h('p', { class: 'empty' }, '读不到。')]),
       ...(status ? [kv('本地服务', `在运行 · ${shortTime(status.startedAt)} 启动 · ${status.interruptedRuns > 0 ? `启动时发现 ${status.interruptedRuns} 个被打断的运行` : '没有被打断的运行'}`)] : []),
     ),
-    status ? aboutSection(status) : block('about', '关于', '读不到版本。'),
+    status ? aboutSection(status) : block({ id: 'about' }, '关于', '读不到版本。'),
   ];
 }
 
-/** 一行：左边名字，右边内容（窄栏只放名字，长内容在右边换行）。 */
-const kv = (key: string, ...value: Child[]) => h('div', { class: 'sh-kv' }, h('span', { class: 'hint' }, key), h('span', {}, ...value));
-
 /** 关于：装的是哪一版、数据库升到第几版（验收时对安装包和升级用）。 */
 const aboutSection = (status: CommandResultOf<'service.status'>) =>
-  h('section', { class: 'sh-block about', id: 'about' }, h('div', { class: 'sh-head' }, h('h3', {}, '关于'), h('span', { 'data-e2e': 'about-version' }, `PalDock ${status.version} · 数据库第 ${status.dbVersion} 版`)));
+  block({ id: 'about', class: 'about' }, '关于', h('span', { 'data-e2e': 'about-version' }, `PalDock ${status.version} · 数据库第 ${status.dbVersion} 版`));
 
 function channelForm({ settings, status, appId, recentlyRecovered }: ChannelOverview, act: Act): HTMLElement {
   const { provider } = settings;

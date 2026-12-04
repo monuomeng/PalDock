@@ -1,7 +1,7 @@
 import type { AgentSettings, Executor, FocusView, ProjectGrant, RemoteApprovalLevel, RuntimeDiscovery, SessionOverview, SettingsPreview, WorkspaceRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h, type Child } from '../dom.js';
-import { EXECUTOR_LABEL, shortTime } from '../format.js';
+import { clockTime as clock, EXECUTOR_LABEL } from '../format.js';
 import { projectLink } from '../router.js';
 import { modelInput } from './model-picker.js';
 
@@ -58,11 +58,19 @@ const savedAt = new Map<string, { at: string; lines: string[] }>();
 let openId: string | null = null;
 let showAll = false;
 
-const clock = (iso: string) => new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 const choiceOf = (w: WorkspaceRecord, g: ProjectGrant): Choice => ({ access: g.access, approver: g.approver, network: g.network, remote: w.remoteApprovalLevel });
 const changedFields = (a: Choice, b: Choice) => FIELDS.filter((f) => a[f] !== b[f]);
 const previewOf = (c: Choice, workspaceId?: string) =>
   call('settings.preview', { ...(workspaceId ? { workspaceId } : {}), access: c.access, approver: c.approver, network: c.network, remoteApprovalLevel: c.remote });
+
+/** 一块卡片：标题一行（标题，右边一句提示；提示可以是现成的元素），下面是内容。attrs 里的 class 加在 sh-block 后面。 */
+export function block(attrs: Record<string, string>, title: string, hint: Child, ...body: Child[]): HTMLElement {
+  const head = h('div', { class: 'sh-head' }, h('h3', {}, title), typeof hint === 'string' ? (hint ? h('span', { class: 'hint' }, hint) : null) : hint);
+  return h('section', { ...attrs, class: attrs.class ? `sh-block ${attrs.class}` : 'sh-block' }, head, ...body);
+}
+
+/** 一行：左边名字，右边内容（窄栏只放名字，长内容在右边换行）。 */
+export const kv = (key: string, ...value: Child[]) => h('div', { class: 'sh-kv' }, h('span', { class: 'hint' }, key), h('span', {}, ...value));
 
 /** 真下拉，下面一行写说明或「改了：原来是…」（说明不塞进窄栏）。 */
 function pick(label: string, options: Record<string, string>, current: string, below: Child, changed: boolean, onPick: (value: string) => void, extra: Record<string, string> = {}): HTMLElement {
@@ -121,12 +129,9 @@ export function approveBlock(workspaces: WorkspaceRecord[], grants: ProjectGrant
     workspaces.filter((w) => w.kind === 'project'),
     sessions,
   );
-  const head = h('div', { class: 'sh-head' }, h('h3', {}, '谁替我批'), h('span', { class: 'hint' }, '按项目选：助手能动哪些文件、要批准时谁来批、在手机上能批到哪一级'));
+  const approve = (...body: Child[]) => block({ id: 'approve', 'data-e2e': 'settings-approve' }, '谁替我批', '按项目选：助手能动哪些文件、要批准时谁来批、在手机上能批到哪一级', ...body);
   if (projects.length === 0) {
-    return h(
-      'section',
-      { class: 'sh-block', id: 'approve', 'data-e2e': 'settings-approve' },
-      head,
+    return approve(
       h('p', {}, h('strong', {}, '还没有项目')),
       h('p', { class: 'hint' }, '项目就是助手们干活的地方。添加以后，在这里给每个项目选谁替你批。个人空间只读不改，不用设：它读敏感文件时一律问你。'),
       h('button', { type: 'button', class: 'primary', 'data-e2e': 'settings-add-project', onclick: () => (location.hash = projectLink()) }, '添加项目'),
@@ -137,10 +142,7 @@ export function approveBlock(workspaces: WorkspaceRecord[], grants: ProjectGrant
   const hidden = showAll || overflow.some((w) => w.id === openId) ? [] : overflow;
   const shown = projects.filter((w) => !hidden.includes(w));
   const rows = shown.map((w) => projectRow(w, grants.find((g) => g.workspaceId === w.id), rerender));
-  return h(
-    'section',
-    { class: 'sh-block', id: 'approve', 'data-e2e': 'settings-approve' },
-    head,
+  return approve(
     ...rows,
     hidden.length > 0
       ? h('button', { type: 'button', class: 'link sh-more-projects', 'data-e2e': 'settings-more-projects', onclick: () => ((showAll = true), rerender()) }, `还有 ${hidden.length} 个项目`)
@@ -345,10 +347,10 @@ export function disturbBlock(focus: FocusView, workspaces: WorkspaceRecord[], re
         )
       : null;
   const status = focus.active && focus.until ? `现在：免打扰到 ${clock(focus.until)}${focus.mode === 'silent' ? '，完全静音' : focus.exceptions.length ? `，${focus.exceptions.map((e) => e.label).join('、')}除外` : '，没有例外（等于完全静音）'}` : '现在：正常提醒';
-  return h(
-    'section',
-    { class: 'sh-block', id: 'disturb', 'data-e2e': 'settings-disturb' },
-    h('div', { class: 'sh-head' }, h('h3', {}, '什么事还会打扰我'), h('span', { class: 'hint', 'data-e2e': 'settings-focus-now' }, status)),
+  return block(
+    { id: 'disturb', 'data-e2e': 'settings-disturb' },
+    '什么事还会打扰我',
+    h('span', { class: 'hint', 'data-e2e': 'settings-focus-now' }, status),
     h(
       'div',
       { class: 'sh-presets', role: 'radiogroup', 'aria-label': '什么事还会打扰我' },
@@ -524,10 +526,10 @@ export function executorBlock(settings: AgentSettings, models: HTMLElement, act:
       notes.length > 0 ? h('span', { class: `sh-role-note ${check.ok ? 'hint' : 'warn-text'}` }, notes.join('；')) : null,
     );
   });
-  return h(
-    'section',
-    { class: 'sh-block', id: 'executors', 'data-e2e': 'settings-executors' },
-    h('div', { class: 'sh-head' }, h('h3', {}, '执行器'), h('span', { class: 'hint' }, '「测试连接」只查程序在不在、登没登录、版本够不够；不发模型请求，不花额度')),
+  return block(
+    { id: 'executors', 'data-e2e': 'settings-executors' },
+    '执行器',
+    '「测试连接」只查程序在不在、登没登录、版本够不够；不发模型请求，不花额度',
     ...cards,
     h(
       'div',
@@ -552,8 +554,8 @@ const ROUTE: Record<'allow' | 'coordinator' | 'user' | 'fixed', [string, string]
 
 export function opsBlock(workspaces: WorkspaceRecord[], grants: ProjectGrant[], rerender: () => void): HTMLElement {
   const projects = workspaces.filter((w) => w.kind === 'project' && grants.some((g) => g.workspaceId === w.id));
-  const head = h('div', { class: 'sh-head' }, h('h3', {}, '每类操作现在怎么走'), h('span', { class: 'hint' }, '由「谁替我批」的选择算出来，这里只看不改'));
-  if (projects.length === 0) return h('section', { class: 'sh-block', id: 'ops' }, head, h('p', { class: 'empty' }, '还没有项目。'));
+  const ops = (...body: Child[]) => block({ id: 'ops' }, '每类操作现在怎么走', '由「谁替我批」的选择算出来，这里只看不改', ...body);
+  if (projects.length === 0) return ops(h('p', { class: 'empty' }, '还没有项目。'));
   const w = projects.find((p) => p.id === opsWorkspace) ?? projects[0]!;
   const list = h('div', { class: 'sh-ops', 'data-e2e': 'settings-ops' }, h('p', { class: 'hint' }, '正在算…'));
   void previewOf(choiceOf(w, grants.find((g) => g.workspaceId === w.id)!), w.id)
@@ -567,10 +569,7 @@ export function opsBlock(workspaces: WorkspaceRecord[], grants: ProjectGrant[], 
       list.dataset.loaded = '1';
     })
     .catch((e: Error) => list.replaceChildren(h('p', { class: 'error' }, e.message)));
-  return h(
-    'section',
-    { class: 'sh-block', id: 'ops' },
-    head,
+  return ops(
     pick('看哪个项目', Object.fromEntries(projects.map((p) => [p.id, p.name])), w.id, null, false, (v) => ((opsWorkspace = v), rerender())),
     list,
     h('p', { class: 'hint' }, '以上按开发助手说；审阅、调研助手只读，改文件一律问你；在项目页给某个助手单独设了审批严格度的，以那里为准。'),
