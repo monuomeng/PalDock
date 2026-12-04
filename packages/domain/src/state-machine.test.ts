@@ -79,3 +79,14 @@ describe('approval policy', () => {
     }
   });
 });
+
+describe('改要求时重开做完的节点（AU-10）', () => {
+  it('只认 succeeded → queued / waiting_dependency；subtaskMachine 里 succeeded 仍是终态', async () => {
+    const { subtaskReopenMachine } = await import('./state-machine.js');
+    expect(subtaskReopenMachine.canTransition('succeeded', 'queued')).toBe(true);
+    expect(subtaskReopenMachine.canTransition('succeeded', 'waiting_dependency')).toBe(true);
+    expect(subtaskReopenMachine.canTransition('succeeded', 'running')).toBe(false);
+    expect(subtaskReopenMachine.canTransition('failed', 'queued')).toBe(false);
+    expect(subtaskMachine.isTerminal('succeeded')).toBe(true);
+  });
+});

@@ -119,6 +119,8 @@ export const CommandArgs = {
   /** 送达未知、未送达的「再发一次」（新开一行）、「不发了」。 */
   'mention.resend': z.object({ mentionId: Id, idempotencyKey: z.string().min(8).max(100) }),
   'mention.drop': z.object({ mentionId: Id }),
+  /** 你替成员判定（AU-10）：只是问问 / 按改要求处理；已判为改要求的点「只是问问」是更正。 */
+  'mention.judge': z.object({ mentionId: Id, judgement: z.enum(['question', 'change']) }),
   /** 托管进程（AU-14）：给 taskId 列这个任务起过的（进程卡），给 workspaceId 列项目里还占着名额的（项目页「常驻进程」）。 */
   'process.list': z.union([z.object({ taskId: Id }), z.object({ workspaceId: Id })]),
   /** 你停一个托管进程（在运行、启动中、没确认停掉的都能停），按进程树核实。 */
@@ -360,6 +362,7 @@ export interface CommandResults {
   'task.mentions': MentionRecord[];
   'mention.resend': MentionRecord;
   'mention.drop': MentionRecord;
+  'mention.judge': MentionRecord;
   'process.list': HostedProcessView[];
   'process.stop': HostedProcessView;
   'member.profile': MemberProfile;

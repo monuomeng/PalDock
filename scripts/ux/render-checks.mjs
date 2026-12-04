@@ -400,6 +400,9 @@ const mentions = await page.evaluate(async () => {
     rejected: text('men-x').includes('执行器拒绝了这条消息'),
     rejectedButtons: buttons('men-x').join(),
     inSpeech: !!line('men-q')?.closest('.msg'),
+    // AU-10：等判定的写明下游在等，给「只是问问」「按改要求处理」；它判为改要求的写明，给「其实只是问问」
+    pending: text('men-r').includes('等判定：是问问还是改要求') && buttons('men-r').join() === 'mention-judge-question,mention-judge-change',
+    changed: text('men-h').includes('它判为改要求') && buttons('men-h').join() === 'mention-judge-question',
   };
   const calls = [];
   const original = bridge.request;
@@ -408,12 +411,15 @@ const mentions = await page.evaluate(async () => {
   await new Promise((r) => setTimeout(r, 100));
   line('men-u2').querySelector('[data-action="mention-drop"]').click();
   await new Promise((r) => setTimeout(r, 100));
+  line('men-r').querySelector('[data-action="mention-judge-change"]').click();
+  await new Promise((r) => setTimeout(r, 100));
   bridge.request = original;
-  return { ...shown, resend: calls.find(([n]) => n === 'mention.resend')?.[1]?.mentionId, drop: calls.find(([n]) => n === 'mention.drop')?.[1]?.mentionId };
+  const judged = calls.find(([n]) => n === 'mention.judge')?.[1];
+  return { ...shown, resend: calls.find(([n]) => n === 'mention.resend')?.[1]?.mentionId, drop: calls.find(([n]) => n === 'mention.drop')?.[1]?.mentionId, judge: judged && `${judged.mentionId}:${judged.judgement}` };
 });
 check(
-  '@ 成员的投递状态：排队（写原因）、已交给还没读到、已读到、处理了（写怎么带上的）；没在群里答的给「去执行记录看」；成员的答复署成员名；送达未知带「再发一次」「不发了」（发 mention.resend / drop）；未送达写原因，叫停的不能重发',
-  mentions.queued && mentions.handed && mentions.read && mentions.handled && mentions.runLink && mentions.memberReply && mentions.unknown && mentions.unknownButtons === 'mention-resend,mention-drop' && mentions.stopped && mentions.stoppedButtons === 0 && mentions.rejected && mentions.rejectedButtons === 'mention-resend' && mentions.inSpeech && mentions.resend === 'men-u2' && mentions.drop === 'men-u2',
+  '@ 成员的投递状态：排队（写原因）、已交给还没读到、已读到、处理了（写怎么带上的）；没在群里答的给「去执行记录看」；成员的答复署成员名；送达未知带「再发一次」「不发了」（发 mention.resend / drop）；未送达写原因，叫停的不能重发；等判定的可以替它判、判为改要求的可以更正（发 mention.judge）',
+  mentions.queued && mentions.handed && mentions.read && mentions.handled && mentions.runLink && mentions.memberReply && mentions.unknown && mentions.unknownButtons === 'mention-resend,mention-drop' && mentions.stopped && mentions.stoppedButtons === 0 && mentions.rejected && mentions.rejectedButtons === 'mention-resend' && mentions.inSpeech && mentions.resend === 'men-u2' && mentions.drop === 'men-u2' && mentions.pending && mentions.changed && mentions.judge === 'men-r:change',
   JSON.stringify(mentions),
 );
 await goShown('#/task/task-mention?r=send');

@@ -369,6 +369,13 @@ export const MCP_TOOLS = {
       '这一轮没有等你答复的 @ 时会被拒绝；不要用它闲聊或汇报进度，交接照常用 submit_result。',
     args: z.object({ text: z.string().trim().min(1).max(MAX_GROUP_REPLY, `答复最多 ${MAX_GROUP_REPLY} 字，请只写要紧的`).describe('给用户的答复，直接写给他') }).strict(),
   },
+  record_requirement_change: {
+    roles: SPECIALISTS,
+    description:
+      '用户在任务群里 @ 你说的话是在改这一步的要求（不只是问问）时用：PalDock 把用户的原话记成要求的新版本（不用你转述），之后的测试和审阅按新版本验收；' +
+      '这一步已经做完的会回到待做、按新要求重做。对应最早一条还没判定的 @；只是问问的不要调用，正常答复就行。分不清是问还是改、而且两种理解做法不同时，先追问一句。',
+    args: z.object({}).strict(),
+  },
 } as const;
 
 export type McpToolName = keyof typeof MCP_TOOLS;
@@ -380,7 +387,7 @@ export const isMcpTool = (name: string): name is McpToolName => Object.hasOwn(MC
  * 还在评估的协调助手工具（research-task-analysis.md 2.5）：工具说明也算提示词，和协调助手规则的改动跟同一个开关。
  * 开关关着（默认）时不列出，被调用也按没有这个工具拒绝；评估过了再去掉。
  */
-export const EVAL_TOOLS: ReadonlySet<McpToolName> = new Set(['save_output', 'request_user_action', 'reply_in_group']);
+export const EVAL_TOOLS: ReadonlySet<McpToolName> = new Set(['save_output', 'request_user_action', 'reply_in_group', 'record_requirement_change']);
 
 /** 开关状态下这个工具存在吗。 */
 export const mcpToolEnabled = (name: McpToolName, evalOn: boolean): boolean => evalOn || !EVAL_TOOLS.has(name);

@@ -1,10 +1,27 @@
 import { createHash } from 'node:crypto';
-import { AgentRole, CodedError, type MentionRecord, type PersistentEvent, type RunRecord, type RuntimeAdapter, type StorePort, type SteerAck, type SubtaskRecord, type TurnCheck } from '@paldock/contracts';
-import { runMachine, taskRef, textHead } from '@paldock/domain';
+import {
+  AgentRole,
+  CodedError,
+  type MentionJudgedBy,
+  type MentionRecord,
+  type PersistentEvent,
+  type RunRecord,
+  type RuntimeAdapter,
+  type StorePort,
+  type SteerAck,
+  type SubtaskRecord,
+  type TaskRecord,
+  type TurnCheck,
+} from '@paldock/contracts';
+import { runMachine, taskMachine, taskRef, textHead } from '@paldock/domain';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { capText, FRAME_CAPS } from './frame-caps.js';
 import { landingSession, originSession } from './landing-session.js';
 import { COORDINATOR_ROLE, memberName, memberNodeKey } from './members.js';
+import { dependentsOf } from './requirement-change.js';
+import { HOST_SOURCE } from './stop-service.js';
+import { nodeTitle } from './task-graph-scheduler.js';
+import { settleTask } from './transitions.js';
 import { roleName } from './task-service.js';
 import { errorText } from './util.js';
 import type { LiveRunInfo, RunPlan } from './run-supervisor.js';
@@ -106,9 +123,11 @@ export class MentionService {
     const { record, events } = store.transaction(() => {
       const message = store.messages.append(session.sessionId, 'user', `@${name} ${input.text}`, null, null, null, null, task.id);
       const added = store.mentions.add({ id, taskId: task.id, subtaskId: subtask.id, memberId: member.id, body: input.text, messageId: message.record.id, quotedMessageId: quoted?.id ?? null })!;
+      // 评估开关开着（AU-10）：先记「待判定」，依赖这一步的测试、审阅开工和判通过前等它判定完
+      const judged = coordinatorEvalOn() ? store.mentions.judge(id, 'pending', null) : undefined;
       const summary = `${PROGRESS_WAKE_MARK}任务 #${taskRef(task.id)}「${task.title}」：用户在任务群里 @了${name}：「${input.text.slice(0, 300)}」。PalDock 直接交给它，由它自己答复（在任务群或它那一轮的执行记录里）；你只用来更新进度，不要转述。`;
       const wake = store.coordinator.addWake({ sessionId: session.sessionId, trigger: 'task_event', dedupeKey: `mention:${id}`, summary });
-      return { record: added.record, events: [...message.events, ...added.events, ...(wake?.events ?? [])] };
+      return { record: judged?.record ?? added.record, events: [...message.events, ...added.events, ...(judged?.events ?? []), ...(wake?.events ?? [])] };
     });
     this.deps.publish(events);
     this.deps.poke(session.sessionId);
@@ -126,6 +145,11 @@ export class MentionService {
     const added = this.store.mentions.add({ ...original, id: resendId, resendOf: id });
     if (!added) return this.store.mentions.get(resendId)!;
     this.deps.publish(added.events);
+    // 还在等判定的（AU-10）：判定跟着新发的那条走，原来那条不再挡下游
+    if (original.judgement === 'pending') {
+      this.judgeAs(id, null, null);
+      added.record = this.judgeAs(resendId, 'pending', null);
+    }
     void this.deliver(resendId);
     return added.record;
   }
@@ -135,6 +159,8 @@ export class MentionService {
     const mention = this.store.mentions.get(id);
     if (!mention) throw new CodedError('not_found', '找不到这条消息');
     if (mention.status !== 'unknown' && mention.status !== 'queued') throw new CodedError('conflict', '这条消息已经送达或已经放弃');
+    // 没送到就不用判定是不是改要求（AU-10）：不再挡下游
+    if (mention.judgement === 'pending') this.judgeAs(id, null, null);
     return this.settle(id, { status: 'undelivered', reason: '你选了不发了' });
   }
 
@@ -272,6 +298,122 @@ export class MentionService {
     return { messageId, mentionId: target.id };
   }
 
+  /**
+   * record_requirement_change（评估开关后，AU-10）：被 @ 的成员判断这句话是在改这一步的要求时调用。
+   * 对应这次 Run 交到了、最早一条还在等判定的 @；版本只由用户的原话生成，成员不转述。
+   */
+  recordChange(runId: string): { version: number; mentionId: string; note: string } {
+    const target = this.store.mentions.ofRun(runId).find((m) => m.status === 'delivered' && m.judgement === 'pending');
+    if (!target) throw new CodedError('bad_request', '这一轮没有等判定的 @：record_requirement_change 只用来登记用户在任务群里 @ 你时改的要求');
+    // 登记的这一轮算看过新版本（只认当前版本验收时，它自己的结论不算按旧版本做的）
+    this.settle(target.id, { adoptedRunId: runId });
+    const { version, note } = this.applyChange(target, 'assistant');
+    return { version, mentionId: target.id, note };
+  }
+
+  /**
+   * 你在任务群里替成员判定（AU-10）：它这一轮没正常结束、或消息送达未知时判定不了，只有你能点「只是问问」「按改要求处理」。
+   * 已经判为改要求的再点「只是问问」：追加一条更正（内容回到改之前那一版），之前各轮看到的版本照旧，不改历史。
+   */
+  judge(id: string, judgement: 'question' | 'change'): MentionRecord {
+    const mention = this.store.mentions.get(id);
+    if (!mention) throw new CodedError('not_found', '找不到这条消息');
+    if (mention.judgement === judgement) return mention;
+    if (mention.judgement === null) throw new CodedError('conflict', '这条消息不用判定是不是改要求');
+    if (judgement === 'change') return this.applyChange(mention, 'user').mention;
+    if (mention.judgement === 'pending') return this.judgeAs(id, 'question', 'user');
+    return this.correct(mention);
+  }
+
+  /**
+   * 判为改要求：要求追加一版（上一版的内容 + 你这句原话，整个任务的，测试和审阅都按它验收），记判定，任务群里宿主回执一句，
+   * 叫协调助手更新进度。这一步已经做完的回到待做、按新要求重做；依赖它、已经通过的节点验收作废，等它重做完再验。
+   * 整个任务已经结束的不重开。
+   */
+  private applyChange(mention: MentionRecord, by: MentionJudgedBy): { version: number; note: string; mention: MentionRecord } {
+    const { store } = this;
+    const task = store.tasks.getTask(mention.taskId)!;
+    const subtask = store.tasks.getSubtask(mention.subtaskId)!;
+    const name = this.nameOf(mention.memberId);
+    const title = nodeTitle(store, subtask);
+    let redo = false;
+    const result = store.transaction(() => {
+      const previous = store.requirements.current(task.id, subtask.id);
+      const body = clipBody(`${previous?.body ?? task.goal}\n\n你在任务群里 @${name}（「${title}」这一步）改的要求：\n${mention.body}`);
+      const ids = [...(previous?.sourceMessageIds ?? []), ...(mention.messageId === null ? [] : [mention.messageId])];
+      const requirement = store.requirements.add({ taskId: task.id, kind: 'change', source: 'message', body, sourceMessageIds: ids });
+      const judged = store.mentions.judge(mention.id, 'change', by)!;
+      const reopened = this.reopen(task, subtask, previous?.version ?? null, requirement.version);
+      redo = reopened.redo;
+      const note = `已把「${title}」的要求记成 v${requirement.version}（按你在群里 @${name} 说的原话），之后的测试和审阅按 v${requirement.version} 验收${reopened.note}。`;
+      const events = [...judged.events, ...reopened.events, ...this.hostSays(task, note), ...this.wakeCoordinator(task, mention, `判为改要求，PalDock 记成要求 v${requirement.version}${reopened.note}`)];
+      return { version: requirement.version, note, mention: judged.record, events };
+    });
+    this.deps.publish(result.events);
+    if (redo) {
+      const thread = store.runs.latestRun(subtask.id)?.nativeThreadId;
+      this.deps.supervisor.enqueue(subtask.id, { prompt: redoPrompt(result.version, mention.body), ...(thread ? { threadId: thread } : {}) });
+    }
+    return result;
+  }
+
+  /** 「只是问问」更正一条已经判为改要求的：追加一版，内容回到改之前那一版。 */
+  private correct(mention: MentionRecord): MentionRecord {
+    const { store } = this;
+    const task = store.tasks.getTask(mention.taskId)!;
+    const all = store.requirements.list(task.id).filter((r) => r.status === 'active' && (r.subtaskId === null || r.subtaskId === mention.subtaskId));
+    const change = all.findLast((r) => r.kind === 'change' && mention.messageId !== null && r.sourceMessageIds.at(-1) === mention.messageId);
+    const before = change && all.filter((r) => r.version < change.version).at(-1);
+    const result = store.transaction(() => {
+      const judged = store.mentions.judge(mention.id, 'question', 'user')!;
+      if (!change || !before) return { mention: judged.record, events: judged.events };
+      const requirement = store.requirements.add({ taskId: task.id, kind: 'correction', source: before.source, body: before.body, sourceMessageIds: before.sourceMessageIds });
+      const note = `已按你说的「只是问问」更正：要求回到 v${before.version} 的内容，记成 v${requirement.version}。之前各轮按 v${change.version} 做的照旧记着；已经回到待做的步骤不自动撤回，要停的话直接说。`;
+      return { mention: judged.record, events: [...judged.events, ...this.hostSays(task, note)] };
+    });
+    this.deps.publish(result.events);
+    return result.mention;
+  }
+
+  /**
+   * 改要求后重开做完的节点（在 applyChange 的事务里）：被 @ 的这一步做完了就回到待做（事务提交后派它重做），
+   * 依赖它、已经通过的节点回到等依赖（验收作废，写明是按哪一版做的）。任务已经结束的不动，回执里说明。
+   */
+  private reopen(task: TaskRecord, subtask: SubtaskRecord, from: number | null, to: number): { redo: boolean; note: string; events: PersistentEvent[] } {
+    const { store } = this;
+    if (taskMachine.isTerminal(task.status)) return { redo: false, note: '；这个任务已经结束，不重开，要按新要求做请基于这个任务新建', events: [] };
+    const events: PersistentEvent[] = [];
+    const redo = subtask.status === 'succeeded';
+    if (redo) events.push(...store.tasks.reopenSubtask(subtask.id, subtask.version, 'queued', `要求改成了 v${to}，按新要求重做`).events);
+    const voided = subtask.planId ? dependentsOf(store.plans.graph(task.id), subtask.id).filter((n) => n.status === 'succeeded') : [];
+    const old = from === null ? '旧版本' : `v${from}`;
+    for (const node of voided) events.push(...store.tasks.reopenSubtask(node.id, node.version, 'waiting_dependency', `按 ${old} 做的验收作废：要求改成了 v${to}`).events);
+    if (events.length > 0) events.push(...settleTask(store, task.id));
+    const parts = [redo ? '；这一步已经做完，回到待做、按新要求重做' : '', voided.length > 0 ? `；${voided.map((n) => `「${n.title}」`).join('、')}按 ${old} 做的验收作废，等它重做完再验` : ''];
+    return { redo, note: parts.join(''), events };
+  }
+
+  /** 宿主在任务群里说一句（发起对话里，记上任务）。 */
+  private hostSays(task: TaskRecord, text: string): PersistentEvent[] {
+    const session = originSession(this.store, task.id) ?? landingSession(this.store, task.workspaceId, this.deps.publish);
+    return this.store.messages.append(session.sessionId, 'system', text, null, null, HOST_SOURCE, undefined, task.id).events;
+  }
+
+  /** 协调助手收一条进度唤醒（不进主对话），之后对这一步的派工按新版本说。 */
+  private wakeCoordinator(task: TaskRecord, mention: MentionRecord, what: string): PersistentEvent[] {
+    const session = originSession(this.store, task.id) ?? landingSession(this.store, task.workspaceId, this.deps.publish);
+    const summary = `${PROGRESS_WAKE_MARK}任务 #${taskRef(task.id)}「${task.title}」：用户在任务群里 @${this.nameOf(mention.memberId)} 的话「${mention.body.slice(0, 300)}」${what}。之后对这一步的派工说明写明「在用户这次调整之后」，不要自己改要求。`;
+    const wake = this.store.coordinator.addWake({ sessionId: session.sessionId, trigger: 'task_event', dedupeKey: `mention-change:${mention.id}`, summary });
+    if (wake) queueMicrotask(() => this.deps.poke(session.sessionId));
+    return wake?.events ?? [];
+  }
+
+  private judgeAs(id: string, judgement: MentionRecord['judgement'], by: MentionJudgedBy | null): MentionRecord {
+    const judged = this.store.mentions.judge(id, judgement, by)!;
+    this.deps.publish(judged.events);
+    return judged.record;
+  }
+
   /** Run 开起来了：开工时带上的记已读到（说明行写怎么带上的），排着的插话投出去。 */
   private onRunning(runId: string): void {
     const run = this.store.runs.getRun(runId);
@@ -300,6 +442,10 @@ export class MentionService {
       else if (m.status !== 'delivered' || m.replyMessageId !== null) continue;
       else if (run.purpose === 'reply' && run.status !== 'succeeded') this.settle(m.id, stopped ? { status: 'undelivered', reason: STOPPED } : { status: 'unknown', reason: timedOut ? this.timeoutReason() : REPLY_FAILED });
       else if (run.purpose === 'work' && run.status === 'succeeded' && m.via === 'turn_start') this.settle(m.id, { stage: 'handled' });
+    }
+    // 这一轮正常结束、交到了、它没登记改要求的（AU-10）：记为追问，放行下游。没正常结束、送达未知的留着等你判定
+    if (run.status === 'succeeded' && (run.purpose === 'work' || run.purpose === 'reply')) {
+      for (const m of this.store.mentions.ofRun(runId)) if (m.status === 'delivered' && m.judgement === 'pending') this.judgeAs(m.id, 'question', 'host');
     }
     if (run.purpose !== 'reply' || run.status !== 'succeeded') this.started.delete(runId);
   }
@@ -400,12 +546,20 @@ export class MentionService {
 
   /**
    * 怎么答复（监督线程 10:16Z 第 2 条、10:27Z 第 7 条）：答复轮的最后回复就是群里的答复；干活那一轮里，
-   * 评估开关开着用 reply_in_group 答，关着在这一轮的回复里答（会出现在执行记录里）。都不自己改这一步的要求。
+   * 评估开关开着用 reply_in_group 答，关着在这一轮的回复里答（会出现在执行记录里）。
+   * 开关开着时改要求由它判断、用 record_requirement_change 登记（AU-10）；关着时不自己改，由协调助手安排。
    */
   private tail(purpose: RunRecord['purpose']): string {
+    if (coordinatorEvalOn()) {
+      // AU-10：改要求由它自己判断、用 record_requirement_change 登记，版本由 PalDock 按用户原话生成
+      const judge =
+        '先判断这句话是只是问问，还是在改这一步的要求：改要求就调用 record_requirement_change 登记（PalDock 按用户的原话记成新版本，你不用转述）；' +
+        '两种理解做法不同、上下文又确实分不清时，先追问一句。';
+      if (purpose === 'reply') return `${judge}你这一轮最后的回复会署你的名记进任务群，直接写给用户。这一轮只读，登记了改要求的，PalDock 会安排按新要求重做。`;
+      return `${judge}用 reply_in_group 在任务群里答复用户（一条 @ 答一次）；登记了改要求的按新要求接着做，否则答完接着做你这一步。`;
+    }
     const keep = '不要因为这句话自己改这一步的要求：要改的话说清楚你理解的改动，由协调助手安排。';
     if (purpose === 'reply') return `你这一轮最后的回复会署你的名记进任务群，直接写给用户。${keep}`;
-    if (coordinatorEvalOn()) return `用 reply_in_group 在任务群里答复用户（一条 @ 答一次），答完接着做你这一步。${keep}`;
     return `在这一轮的回复里答复用户（会出现在执行记录里），答完接着做你这一步。${keep}`;
   }
 
@@ -429,6 +583,18 @@ export class MentionService {
 
 /** 任务群里成员发言的 speaker（答复轮的回复、reply_in_group）。 */
 export const memberSpeaker = (memberId: string): string => `member:${memberId}`;
+
+/** 要求原文最长保留多少字（同 requirements.ts），超了截掉后面。 */
+const MAX_REQUIREMENT = 8000;
+const clipBody = (text: string) => (text.length > MAX_REQUIREMENT ? `${text.slice(0, MAX_REQUIREMENT)}…（后面截断）` : text);
+
+/** 做完的步骤因为改要求回到待做（AU-10）：续用它原来的会话，按新版本接着改。 */
+const redoPrompt = (version: number, words: string) =>
+  [
+    `用户在任务群里改了这一步的要求，PalDock 记成了 v${version}。用户的原话：`,
+    words,
+    '这一步之前已经做完。在原来的基础上按新要求接着做，做完照常用 submit_result 交接，并写明这次改了什么。',
+  ].join('\n\n');
 
 /** 答复轮的开头：只读、不改文件，最后的回复就是给用户的答复。用户的原话由 startNotes 接在后面。 */
 const REPLY_PROMPT = [

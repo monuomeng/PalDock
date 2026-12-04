@@ -1,4 +1,4 @@
-import type { Change, MentionRecord, MentionStorePort, MentionUpdate, MentionVia, NewMention } from '@paldock/contracts';
+import type { Change, MentionJudgedBy, MentionJudgement, MentionRecord, MentionStorePort, MentionUpdate, MentionVia, NewMention } from '@paldock/contracts';
 import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
@@ -21,6 +21,10 @@ const SQL = {
   sending: `
     UPDATE mentions SET status = 'sending', target_run_id = ?, via = ?, sent_at = ?, updated_at = ?
      WHERE id = ? AND status = 'queued' RETURNING ${COLS}`,
+  judge: `
+    UPDATE mentions SET judgement = ?, judged_by = ?, judged_at = ?, updated_at = ? WHERE id = ? RETURNING ${COLS}`,
+  // 走 mentions_judging（条件逐字一致）
+  judging: `SELECT ${COLS} FROM mentions WHERE subtask_id = ? AND judgement = 'pending' ORDER BY created_at, rowid`,
   update: `
     UPDATE mentions SET status = ?, stage = ?, via = ?, target_run_id = ?, adopted_run_id = ?, reason = ?, reply_message_id = ?, updated_at = ?
      WHERE id = ? RETURNING ${COLS}`,
@@ -86,6 +90,18 @@ export class MentionRepository implements MentionStorePort {
       const record = this.db.get<MentionRecord>(SQL.update, next.status, next.stage, next.via, next.targetRunId, next.adoptedRunId, next.reason, next.replyMessageId, this.clock.iso(), id)!;
       return { record, events: [this.changed(record)] };
     });
+  }
+
+  judge(id: string, judgement: MentionJudgement | null, by: MentionJudgedBy | null): Change<MentionRecord> | undefined {
+    return this.db.transaction(() => {
+      const at = this.clock.iso();
+      const record = this.db.get<MentionRecord>(SQL.judge, judgement, by, by === null ? null : at, at, id);
+      return record && { record, events: [this.changed(record)] };
+    });
+  }
+
+  judging(subtaskId: string): MentionRecord[] {
+    return this.db.all<MentionRecord>(SQL.judging, subtaskId);
   }
 
   private changed(record: MentionRecord) {

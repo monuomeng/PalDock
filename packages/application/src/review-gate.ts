@@ -5,6 +5,8 @@ import { checkFailedText, gateAfterReview, gateAfterWork, P1_DEFAULTS, REASON, r
 import { commandLine, hostedGate, type HostedGate } from './hosted-processes.js';
 import { outputTail, readCheckOutput } from './check-output.js';
 import { checkReworkPrompt, hostedReviewBlock, reviewPrompt, reviewReworkPrompt } from './prompts.js';
+import { coordinatorEvalOn } from './coordinator-eval.js';
+import { upstreamOf, waitingFor } from './requirement-change.js';
 import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
 import { handoffOf, nodeOf } from './task-graph-scheduler.js';
@@ -48,6 +50,11 @@ const produced = (result: RunResultRecord | undefined, handoff: string | undefin
 export class ReviewGate {
   private readonly batch: MicroBatch<{ kind: 'work' | 'review'; runId: string }>;
   private readonly maxAutoReworks: number;
+  /**
+   * 判了通过、但它或它的上游有 @ 还在等判定（AU-10）的节点：按节点记下是哪一次判定，判定完（mention.changed）重走一次。
+   * 只在内存里：重启后交付还没过闸门的由 redoGate 重走，审阅中的由 restartReview 重审，同样会再等一次。
+   */
+  private readonly held = new Map<string, { kind: 'work' | 'review'; runId: string }>();
 
   constructor(private readonly deps: ReviewGateDeps) {
     this.maxAutoReworks = deps.limits?.maxAutoReworks ?? P1_DEFAULTS.maxAutoReworks;
@@ -64,6 +71,7 @@ export class ReviewGate {
       if (event.type === 'run.result_collected') this.batch.add({ kind: 'work', runId: event.aggregateId });
       // 这一轮起的常驻进程核实完了（AU-14）：之前先没判的交付接着判；还没交付的 afterWork 里会跳过
       else if (event.type === 'process.changed' && !(HOSTED_PENDING as readonly string[]).includes(event.payload.status)) this.batch.add({ kind: 'work', runId: event.payload.runId });
+      else if (event.type === 'mention.changed') this.releaseHeld(event.payload.taskId);
       else if (event.type === 'run.status_changed' && runMachine.isTerminal(event.payload.to)) {
         const run = this.deps.store.runs.getRun(event.aggregateId);
         if (run?.purpose === 'review') this.batch.add({ kind: 'review', runId: run.id });
@@ -112,13 +120,12 @@ export class ReviewGate {
       case 'human':
         return this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'check', outcome: 'human', runId, reason: decision.reason, kind: decision.kind }).events);
       case 'passed':
-        this.recordDecision(task, subtask, 'skip_review', `${REASON.readOnly}，直接通过`);
-        return this.accept(subtask, { stage: 'check', runId, reason: REASON.readOnly });
+        return this.pass(task, subtask, { stage: 'check', runId, reason: REASON.readOnly }, 'skip_review', `${REASON.readOnly}，直接通过`);
       case 'review': {
         // 项目设置里勾了这个角色跳过审阅：范围和检查都过了，直接合并，记一条
         if (role.success && skipsReview(store, task.workspaceId, role.data)) {
-          this.recordDecision(task, subtask, 'skip_review', `项目设置跳过「${store.agents.getProfile(role.data)?.displayName ?? role.data}」的审阅；交付在范围内、检查通过`);
-          return this.accept(subtask, { stage: 'check', runId, reason: '按项目设置跳过审阅' });
+          const why = `项目设置跳过「${store.agents.getProfile(role.data)?.displayName ?? role.data}」的审阅；交付在范围内、检查通过`;
+          return this.pass(task, subtask, { stage: 'check', runId, reason: '按项目设置跳过审阅' }, 'skip_review', why);
         }
         const { record, events } = store.tasks.setGateStage(subtask.id, subtask.version, 'review', { stage: 'check', outcome: 'passed', runId });
         this.deps.publish(events);
@@ -195,8 +202,7 @@ export class ReviewGate {
     const task = store.tasks.getTask(subtask.taskId)!;
     switch (decision.outcome) {
       case 'passed':
-        this.recordDecision(task, subtask, 'review_passed', `审阅助手通过${verdict?.note ? `：${verdict.note}` : ''}`);
-        return this.accept(subtask, { stage: 'review', runId: review.id });
+        return this.pass(task, subtask, { stage: 'review', runId: review.id }, 'review_passed', `审阅助手通过${verdict?.note ? `：${verdict.note}` : ''}`);
       case 'human':
         return this.deps.publish(
           store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'review', outcome: 'human', runId: review.id, reason: decision.reason, kind: decision.kind }).events,
@@ -263,6 +269,59 @@ export class ReviewGate {
     this.deps.publish(
       this.deps.store.autoDecisions.record({ workspaceId: task.workspaceId, taskId: task.id, planId: subtask.planId, subtaskId: subtask.id, kind, reason }).events,
     );
+  }
+
+  /**
+   * 判了通过（AU-10 两道之后才算）：它自己或它的上游有 @ 还在等判定的，先不判，判定完再走一次；
+   * 做出这个结论的那次 Run 用的要求版本不是当前版本的，不算通过，交给你（协调助手安排按新版本重跑）。
+   */
+  private pass(task: TaskRecord, subtask: SubtaskRecord, decision: { stage: 'check' | 'review'; runId: string; reason?: string }, kind: AutoDecisionKind, why: string): void {
+    const { store } = this.deps;
+    if (waitingFor(store, task.id, subtask.id, { withOwn: true })) {
+      this.held.set(subtask.id, { kind: decision.stage === 'review' ? 'review' : 'work', runId: decision.runId });
+      return;
+    }
+    const stale = this.staleVersion(task, subtask, decision.runId);
+    if (stale) {
+      const reason = `这次验收是按要求 v${stale.used} 做的，之后要求改成了 v${stale.current}：要按 v${stale.current} 重新验收才能通过`;
+      return this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { ...decision, outcome: 'human', reason, kind: 'stuck' }).events);
+    }
+    this.recordDecision(task, subtask, kind, why);
+    this.accept(subtask, decision);
+  }
+
+  /**
+   * 只认当前版本（AU-10，评估开关后）：这次 Run 开工之后要求又改过、而且改的是这一步或它的上游，返回两个版本号。
+   * 不算的：改的是别的分支上的步骤；是这次 Run 自己登记的改动（它看过新版本）；开工时没记版本（改版前的 Run）。
+   */
+  private staleVersion(task: TaskRecord, subtask: SubtaskRecord, runId: string): { used: number; current: number } | undefined {
+    const { store } = this.deps;
+    if (!coordinatorEvalOn()) return undefined;
+    const used = store.launches.get(runId)?.requirementVersion ?? null;
+    const current = store.requirements.current(task.id, subtask.id)?.version;
+    if (used === null || current === undefined || used >= current) return undefined;
+    const mentions = store.mentions.ofTask(task.id);
+    const upstream = upstreamOf(store.plans.graph(task.id), subtask.id);
+    const unseen = store.requirements.list(task.id).filter((r) => {
+      if (r.version <= used || r.status !== 'active' || (r.subtaskId !== null && r.subtaskId !== subtask.id)) return false;
+      if (r.kind !== 'change') return true;
+      const mention = mentions.find((m) => m.judgement === 'change' && m.messageId !== null && m.messageId === r.sourceMessageIds.at(-1));
+      if (!mention) return true;
+      return upstream.has(mention.subtaskId) && !(mention.adoptedRunId === runId && mention.judgedBy === 'assistant');
+    });
+    return unseen.length > 0 ? { used, current } : undefined;
+  }
+
+  /** @ 判定完了：这个任务里先没判的节点，不再等的重走一次（freshDelivery、gateStage 保证只处理还没判的那次）。 */
+  private releaseHeld(taskId: string): void {
+    const { store } = this.deps;
+    for (const [subtaskId, held] of this.held) {
+      const subtask = store.tasks.getSubtask(subtaskId);
+      if (!subtask || subtask.taskId !== taskId) continue;
+      if (waitingFor(store, taskId, subtaskId, { withOwn: true })) continue;
+      this.held.delete(subtaskId);
+      this.batch.add(held);
+    }
   }
 
   /** 通过：合进任务集成分支，合并成功子任务才成功（放行下游由调度器按事件做）。 */

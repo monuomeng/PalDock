@@ -44,6 +44,7 @@ export function createHandlers(
     'task.mentions': ({ taskId }) => mentionsForFrame(store.mentions.ofTask(taskId)),
     'mention.resend': ({ mentionId, idempotencyKey }) => mentions.resend(mentionId, idempotencyKey),
     'mention.drop': ({ mentionId }) => mentions.drop(mentionId),
+    'mention.judge': ({ mentionId, judgement }) => mentions.judge(mentionId, judgement),
     'process.list': (query) => {
       const rows = 'taskId' in query ? store.processes.ofTask(query.taskId) : store.processes.activeOfWorkspace(query.workspaceId);
       return rows.map((p) => hostedView(p, store.tasks.getTask(p.taskId)?.title ?? null));

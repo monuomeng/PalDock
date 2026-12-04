@@ -69,4 +69,8 @@ export interface MentionStorePort {
   /** 发送前先落盘：状态改成发送中，记下目标 Run 和投递方式；只在还排着时生效，返回 undefined 表示已经不在排队了。 */
   markSending(id: string, targetRunId: string, via: MentionVia): Change<MentionRecord> | undefined;
   update(id: string, change: MentionUpdate): Change<MentionRecord> | undefined;
+  /** 记追问还是改要求（AU-10）：pending 和 null（不用判定了）不记判定人和时间；by 为 null 时只能是这两种。 */
+  judge(id: string, judgement: MentionJudgement | null, by: MentionJudgedBy | null): Change<MentionRecord> | undefined;
+  /** 这一步还在等判定的 @（AU-10，下游开工、判通过前看），按加入顺序。 */
+  judging(subtaskId: string): MentionRecord[];
 }

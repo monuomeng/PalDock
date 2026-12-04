@@ -214,6 +214,8 @@ export interface TaskStorePort {
   transitionTask(id: string, expectedVersion: number, to: TaskStatus, reason?: string): Change<TaskRecord>;
   /** by：谁做的决定（3.8），只在你放弃这一步时带。 */
   transitionSubtask(id: string, expectedVersion: number, to: SubtaskStatus, reason?: string, by?: DecidedBy): Change<SubtaskRecord>;
+  /** 改要求时重开做完的节点（AU-10）：只许 succeeded → queued / waiting_dependency，带版本。 */
+  reopenSubtask(id: string, expectedVersion: number, to: 'queued' | 'waiting_dependency', reason: string): Change<SubtaskRecord>;
   /** 审阅中的计划节点（重启恢复重新发起审阅用）。 */
   /** 计划步骤交付了、还没过闸门（重启恢复重走判定）。 */
   deliveredBeforeGate(): SubtaskRecord[];

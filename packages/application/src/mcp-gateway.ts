@@ -62,7 +62,7 @@ export interface McpGatewayDeps {
   outputs?: () => OutputService | undefined;
   /** 「需要你做」卡片（E1）：request_user_action。 */
   userActions?: () => UserActionService | undefined;
-  /** 群里 @ 成员的答复（AU-09 3b）：reply_in_group。 */
+  /** 群里 @ 成员的答复和改要求（AU-09 3b、AU-10）：reply_in_group、record_requirement_change。 */
   mentions?: () => MentionService | undefined;
   now?: () => number;
 }
@@ -75,8 +75,8 @@ const hash = (token: string) => createHash('sha256').update(token).digest('hex')
 
 /** 开工会那一轮能用的工具：读任务、看项目里的任务、交问题。 */
 const KICKOFF_ROUND_TOOLS: ReadonlySet<string> = new Set(['get_task', 'get_status', 'kickoff_questions']);
-/** 答复轮能用的工具（AU-09 3b）：读任务、看项目里的任务、在任务群里答复。 */
-const REPLY_ROUND_TOOLS: ReadonlySet<string> = new Set(['get_task', 'get_status', 'reply_in_group']);
+/** 答复轮能用的工具（AU-09 3b）：读任务、看项目里的任务、在任务群里答复、登记改要求（AU-10）。 */
+const REPLY_ROUND_TOOLS: ReadonlySet<string> = new Set(['get_task', 'get_status', 'reply_in_group', 'record_requirement_change']);
 
 /**
  * MCP 桥的服务端：给每次 Run 签发一次性令牌，按令牌对应的角色列出、校验、执行工具，每次调用都写审计。
@@ -219,6 +219,8 @@ export class McpGateway {
         return this.kickoffService().answer(caller.runId, args as McpToolArgs<'answer_kickoff'>);
       case 'reply_in_group':
         return this.mentions().replyInGroup(caller.runId, (args as McpToolArgs<'reply_in_group'>).text);
+      case 'record_requirement_change':
+        return this.mentions().recordChange(caller.runId);
       case 'save_output':
         return this.outputs().save(caller.runId, args as McpToolArgs<'save_output'>);
       case 'request_user_action':

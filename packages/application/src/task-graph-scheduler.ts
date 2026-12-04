@@ -2,6 +2,7 @@ import type { HostedProcessRecord, PersistentEvent, PlanNodeRecord, StorePort, S
 import { graphStep, taskMachine } from '@paldock/domain';
 import { tailLog } from '@paldock/platform';
 import { jobWakePrompt, planNodePrompt, type UpstreamHandoff } from './prompts.js';
+import { waitingFor } from './requirement-change.js';
 import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
 import { settleTask } from './transitions.js';
@@ -79,6 +80,8 @@ export class TaskGraphScheduler {
     for (const event of events) {
       // 长任务有了结论（AU-14）：等它的节点叫醒成员
       if (event.type === 'process.changed' && event.payload.kind === 'job' && event.payload.outcome !== null) this.batch.add(event.payload.taskId);
+      // @ 判定完了（AU-10）：等它的下游可以放行了
+      if (event.type === 'mention.changed') this.batch.add(event.payload.taskId);
       if (event.type !== 'subtask.status_changed') continue;
       const subtask = this.deps.store.tasks.getSubtask(event.aggregateId);
       if (subtask?.planId) this.batch.add(subtask.taskId);
@@ -98,7 +101,9 @@ export class TaskGraphScheduler {
     const waiting = new Map(graph.filter((n) => n.status === 'waiting_dependency').map((n) => [n.id, store.processes.jobsWaiting(n.id)] as const).filter(([, jobs]) => jobs.length > 0));
     // 等你做事的节点（E1）：卡片还开着就不按依赖放行；你回了由 UserActionService 放回排队
     const asking = new Set(graph.filter((n) => n.status === 'waiting_dependency' && store.userActions.openOfSubtask(n.id).length > 0).map((n) => n.id));
-    const changes = graphStep(graph).filter((c) => !waiting.has(c.id) && !asking.has(c.id));
+    // 上游有 @ 还在等判定（AU-10）：依赖它的先不放行，判定完（mention.changed）再推进
+    const judging = (id: string) => waitingFor(store, taskId, id, { graph }) !== undefined;
+    const changes = graphStep(graph).filter((c) => !waiting.has(c.id) && !asking.has(c.id) && !(c.to === 'queued' && judging(c.id)));
     const woken = [...waiting].filter(([, jobs]) => jobs.every((j) => j.outcome !== null));
     if (changes.length === 0 && woken.length === 0) return [];
     const versions = new Map(graph.map((n) => [n.id, n.version]));

@@ -21,6 +21,13 @@ export function mentionText(m: Pick<MentionRecord, 'status' | 'stage' | 'via' | 
   }
 }
 
+/** 追问还是改要求（AU-10）那一句：等判定、判为改要求写谁判的；判为追问、不用判定的不写。 */
+export function judgementText(m: Pick<MentionRecord, 'judgement' | 'judgedBy'>): string | null {
+  if (m.judgement === 'pending') return '等判定：是问问还是改要求，依赖这一步的步骤先等着';
+  if (m.judgement !== 'change') return null;
+  return m.judgedBy === 'user' ? '你判为改要求' : '它判为改要求，已按你的原话记成新版本';
+}
+
 function delivered(m: Pick<MentionRecord, 'stage' | 'via'>): string {
   if (m.stage === 'handled') return '已送达 · 在这一轮处理了';
   if (m.stage === 'read') return '已送达 · 已读到';

@@ -318,8 +318,9 @@ const mention = (id, messageId, memberId, status, min, more = {}) => ({
 });
 const mentionRecords = [
   mention('men-q', 31, 'm-test', 'queued', 8.5, { reason: '这一步在审阅，审完后开一轮答复' }),
-  mention('men-h', 32, 'm-dev', 'delivered', 8, { stage: 'handed', via: 'append', targetRunId: 'r1' }),
-  mention('men-r', 33, 'm-dev', 'delivered', 7.5, { stage: 'read', via: 'append', targetRunId: 'r1' }),
+  // AU-10：一条它判为改要求，一条还在等判定（你可以替它判）
+  mention('men-h', 32, 'm-dev', 'delivered', 8, { stage: 'handed', via: 'append', targetRunId: 'r1', judgement: 'change', judgedBy: 'assistant', judgedAt: at(7.9) }),
+  mention('men-r', 33, 'm-dev', 'delivered', 7.5, { stage: 'read', via: 'append', targetRunId: 'r1', judgement: 'pending' }),
   // 答复轮（3b）：开工时带上、答复记进任务群（消息 39，署开发助手）
   mention('men-d', 34, 'm-dev', 'delivered', 7, { stage: 'handled', via: 'turn_start', targetRunId: 'r2', adoptedRunId: 'r2', reason: '新开了一轮答复（续用它原来的会话）', replyMessageId: 39 }),
   mention('men-u1', 35, 'm-rev', 'unknown', 6.5, { via: 'append', targetRunId: 'r1', reason: '发出后没拿到回执，PalDock 不会自动重发' }),

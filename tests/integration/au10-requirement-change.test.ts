@@ -1,0 +1,357 @@
+/**
+ * AU-10 改要求的宿主部分（评估开关后）：群里 @ 先记「待判定」，依赖它的步骤开工、判通过前等它判定完；
+ * 被 @ 的成员用 record_requirement_change 登记，PalDock 按用户的原话追加一版要求；验收只认当前版本；
+ * 做完的步骤回到待做、依赖它的验收作废；你可以替它判定、把判错的更正回来。开关关着时 @ 不记判定，没有这个工具。
+ * 离线，模拟执行器（每一轮做什么由用例决定），真实 git 仓库。
+ */
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { IntegrationService, McpGateway, MentionService, PlanService, ReviewGate, RunSupervisor, setCoordinatorEval, TaskGraphScheduler, type McpCaller } from '@paldock/application';
+import { mcpToolsFor } from '@paldock/contracts';
+import type { PersistentEvent, RunRecord, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
+import { openStore, type Store } from '@paldock/storage-sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+import { reportGoalMet } from './fake-handoff.js';
+
+interface Turn {
+  request: RunStartRequest;
+  caller: McpCaller;
+  purpose: RunRecord['purpose'];
+  node: string | null;
+  steered: string[];
+  /** 这一轮结束（completed）；用例拿着它就是让这一轮一直跑着。 */
+  finish(finalMessage?: string): void;
+  fail(): void;
+}
+
+/** 每一轮怎么做：返回 'hold' 就一直跑着，等用例调 finish；否则按达成交接后结束。 */
+let onTurn: (turn: Turn) => 'hold' | void = () => {};
+const turns: Turn[] = [];
+
+class FakeRuntime implements RuntimeAdapter {
+  readonly name = 'claude';
+  async discover() {
+    return { runtime: this.name, available: true, capabilities: { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false } };
+  }
+  async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
+    const run = store.runs.getRun(request.runId)!;
+    const steered: string[] = [];
+    let done = false;
+    const end = (event: RuntimeEvent) => {
+      if (done) return;
+      done = true;
+      onEvent(event);
+    };
+    setImmediate(() => {
+      onEvent({ type: 'thread', threadId: request.resumeThreadId ?? `thr_${request.runId}` });
+      onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
+      const caller = gateway.authenticate(request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
+      const subtask = store.tasks.getSubtask(run.subtaskId);
+      const turn: Turn = {
+        request,
+        caller,
+        purpose: run.purpose,
+        node: subtask?.nodeKey ?? null,
+        steered,
+        finish: (finalMessage = '完成') => {
+          if (run.purpose === 'work') reportGoalMet(gateway, request);
+          end({ type: 'completed', finalMessage });
+        },
+        fail: () => end({ type: 'failed', message: 'boom' }),
+      };
+      turns.push(turn);
+      if (run.purpose === 'review') {
+        gateway.call(caller, 'submit_review', { decision: 'accept', requirementMet: true, reason: '看过了' });
+        return turn.finish();
+      }
+      if (onTurn(turn) !== 'hold') turn.finish(run.purpose === 'reply' ? '答复了' : '完成');
+    });
+    return {
+      cancel: async () => end({ type: 'interrupted' }),
+      respondApproval: () => {},
+      dispose: async () => {},
+      steer: async (_id: string, text: string) => {
+        steered.push(text);
+        return 'handed' as const;
+      },
+    };
+  }
+  async checkTurn() {
+    return { status: 'not_found' as const };
+  }
+}
+
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+
+let root: string;
+let store: Store;
+let supervisor: RunSupervisor;
+let gateway: McpGateway;
+let plans: PlanService;
+let mentions: MentionService;
+let proposerRunId: string;
+let closing = false;
+
+async function setup(evalOn = true) {
+  root = mkdtempSync(join(tmpdir(), 'paldock-au10-'));
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'README.md'), '# demo\n');
+  git(repo, 'add', '-A');
+  git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
+  const data = join(root, 'data');
+  mkdirSync(data);
+  setCoordinatorEval(evalOn);
+  store = await openStore(data);
+  let scheduler: TaskGraphScheduler;
+  let gate: ReviewGate;
+  const publish = (batch: PersistentEvent[]) => {
+    if (closing) return;
+    scheduler.onEvents(batch);
+    gate.onEvents(batch);
+    mentions.onEvents(batch);
+  };
+  const log = () => {};
+  gateway = new McpGateway({ store, publish, plans: () => plans, mentions: () => mentions });
+  supervisor = new RunSupervisor({
+    store,
+    runtimes: { claude: new FakeRuntime() },
+    mcp: { gateway, server: (token) => ({ name: 'paldock', command: 'node', args: [], env: { PALDOCK_MCP_TOKEN: token } }) },
+    dataRoot: data,
+    publish,
+    publishEphemeral: () => {},
+    log,
+    onSteerStatus: (runId, id, status) => mentions.onSteerStatus(runId, id, status),
+    startNotes: (run) => mentions.startNotes(run),
+    onReplyFinished: (runId, text) => mentions.onReplyFinished(runId, text),
+    onRunReleased: (subtaskId) => mentions.onRunReleased(subtaskId),
+  });
+  mentions = new MentionService({ store, supervisor, publish, poke: () => {}, log });
+  scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
+  gate = new ReviewGate({ store, supervisor, publish, log, integration: new IntegrationService({ store, supervisor, dataRoot: data, publish, log }) });
+  plans = new PlanService({ store, scheduler, supervisor, publish });
+  const workspaceId = store.tasks.ensureWorkspace('repo', repo).id;
+  store.coordinator.createMainSession(workspaceId, '默认会话');
+  const coord = store.tasks.createTask({ workspaceId, title: 'c', goal: 'g', role: 'coordinator', checkCommand: null, checkConfirmed: false, idempotencyKey: 'c' }).record;
+  proposerRunId = store.runs.createRun({ subtaskId: coord.subtask.id, sessionId: coord.session.id, runtime: 'claude' }).record.id;
+}
+
+afterEach(async () => {
+  setCoordinatorEval(false);
+  closing = true;
+  await supervisor?.stop();
+  store?.close();
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  closing = false;
+  turns.length = 0;
+  onTurn = () => {};
+});
+
+async function until<T>(read: () => T, ok: (value: T) => boolean, what: string, ms = 15_000): Promise<T> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = read();
+    if (ok(value)) return value;
+    if (Date.now() > deadline) throw new Error(`等待超时：${what}（当前 ${JSON.stringify(value)}）`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+/** 只读的两种角色：交付直接通过，不走审阅和合并。 */
+type Node = { key: string; role: 'researcher' | 'tester'; dependsOn: string[] };
+const A: Node = { key: 'a', role: 'researcher', dependsOn: [] };
+const B: Node = { key: 'b', role: 'tester', dependsOn: ['a'] };
+
+async function runPlan(nodes: Node[]) {
+  const workspaceId = store.tasks.listWorkspaces()[0]!.id;
+  store.projectSettings.setRole(workspaceId, 'tester', store.projectSettings.role(workspaceId, 'tester').version, { isolation: 'readonly' });
+  const goal = '统计上个月的订单';
+  const { plan } = await plans.propose(proposerRunId, {
+    title: '订单',
+    goal,
+    nodes: nodes.map((n) => ({ key: n.key, role: n.role, title: `步骤 ${n.key}`, goal: `${goal}（${n.key}）`, paths: [], dependsOn: n.dependsOn })),
+  });
+  await plans.confirm(plan.id, store.plans.getPlan(plan.id)!.version);
+  const taskId = plan.taskId;
+  const node = (key: string) => (): SubtaskRecord => store.tasks.listSubtasks(taskId).find((s) => s.nodeKey === key)!;
+  const memberOf = (key: string) => store.members.steps(taskId).find((s) => s.nodeKey === key)!.memberId!;
+  return { taskId, node, memberOf };
+}
+
+let seq = 0;
+const say = (taskId: string, memberId: string, text: string) => mentions.mention({ taskId, memberId, text, idempotencyKey: `k-${++seq}` });
+const mention = (id: string) => store.mentions.get(id)!;
+const turnOf = (node: string, purpose: RunRecord['purpose'], n = 0) => turns.filter((t) => t.node === node && t.purpose === purpose)[n];
+const hostLines = (taskId: string) => store.messages.ofTask(taskId).filter((m) => m.role === 'system').map((m) => m.body);
+
+describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
+  it('@ 先记待判定；这一轮正常结束、没登记改要求的记为追问，判通过放行下游，任务完成', async () => {
+    await setup();
+    onTurn = (t) => (t.node === 'a' && t.purpose === 'work' ? 'hold' : undefined);
+    const { taskId, node, memberOf } = await runPlan([A, B]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const m = say(taskId, memberOf('a'), '顺便问一下，数据从哪个库取？');
+    expect(m.judgement).toBe('pending');
+    await until(() => mention(m.id).status, (s) => s === 'delivered', '送达');
+    expect(a.steered[0]).toContain('record_requirement_change');
+    a.finish();
+    await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
+    expect(mention(m.id)).toMatchObject({ judgement: 'question', judgedBy: 'host', judgedAt: expect.any(String) });
+    expect(store.requirements.list(taskId).map((r) => r.kind)).toEqual(['original']);
+    expect(node('b')().status).toBe('succeeded');
+  });
+
+  it('判定不了（送达未知）：它自己的验收和依赖它的下游都等着；你点「只是问问」后放行', async () => {
+    await setup();
+    onTurn = (t) => (t.node === 'a' && t.purpose === 'work' ? 'hold' : undefined);
+    const { taskId, node, memberOf } = await runPlan([A, B]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const m = say(taskId, memberOf('a'), '这里的口径要按自然月');
+    await until(() => mention(m.id).status, (s) => s === 'delivered', '送达');
+    store.mentions.update(m.id, { status: 'unknown', reason: '模拟没拿到回执' });
+    a.finish();
+    await until(() => store.runs.latestRun(node('a')().id)?.status, (s) => s === 'succeeded', 'a 这一轮结束');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(node('a')().status).toBe('review');
+    expect(node('b')().status).toBe('waiting_dependency');
+    expect(turnOf('b', 'work')).toBeUndefined();
+    expect(mention(m.id).judgement).toBe('pending');
+    mentions.judge(m.id, 'question');
+    expect(mention(m.id)).toMatchObject({ judgement: 'question', judgedBy: 'user' });
+    await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
+  });
+
+  it('在跑的这一轮登记改要求：按原话追加一版（带上一版内容），宿主回执一句；它自己这一轮的结论照样算；下游按新版本开工和验收', async () => {
+    await setup();
+    let registered: unknown;
+    onTurn = (t) => (t.node === 'a' && t.purpose === 'work' ? 'hold' : undefined);
+    const { taskId, node, memberOf } = await runPlan([A, B]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const v1 = store.requirements.current(taskId)!;
+    const m = say(taskId, memberOf('a'), '只统计已付款的订单');
+    await until(() => mention(m.id).status, (s) => s === 'delivered', '送达');
+    registered = gateway.call(a.caller, 'record_requirement_change', {});
+    expect(registered).toMatchObject({ version: v1.version + 1, mentionId: m.id });
+    const v2 = store.requirements.current(taskId)!;
+    expect(v2).toMatchObject({ kind: 'change', version: v1.version + 1, sourceMessageIds: [...v1.sourceMessageIds, m.messageId] });
+    expect(v2.body.startsWith(v1.body)).toBe(true);
+    expect(v2.body).toContain('只统计已付款的订单');
+    expect(mention(m.id)).toMatchObject({ judgement: 'change', judgedBy: 'assistant', adoptedRunId: a.request.runId });
+    expect(hostLines(taskId).some((b) => b.includes(`要求记成 v${v2.version}`))).toBe(true);
+    // 一条 @ 只登记一次
+    expect(() => gateway.call(a.caller, 'record_requirement_change', {})).toThrow(/没有等判定的 @/);
+    a.finish();
+    await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
+    const b = turnOf('b', 'work')!;
+    expect(b.request.prompt).toContain(`v${v2.version}`);
+    expect(store.launches.get(b.request.runId)?.requirementVersion).toBe(v2.version);
+  });
+
+  it('只认当前版本：下游按旧版本在跑时上游改了要求，它的通过不算，交给你；做完的上游回到待做、续用会话按新要求重做', async () => {
+    await setup();
+    onTurn = (t) => (t.node === 'b' && t.purpose === 'work' && !turnOf('b', 'work', 1) ? 'hold' : undefined);
+    const { taskId, node, memberOf } = await runPlan([A, B]);
+    const b = await until(() => turnOf('b', 'work'), Boolean, 'b 开工');
+    expect(node('a')().status).toBe('succeeded');
+    const v1 = store.requirements.current(taskId)!.version;
+    // a 做完了：@ 它开一轮答复，答复轮里登记改要求
+    onTurn = (t) => {
+      if (t.node === 'a' && t.purpose === 'reply') gateway.call(t.caller, 'record_requirement_change', {});
+      return t.node === 'b' && t.purpose === 'work' && t !== b ? undefined : undefined;
+    };
+    const m = say(taskId, memberOf('a'), '改成按周统计');
+    await until(() => mention(m.id).judgement, (j) => j === 'change', '登记了改要求');
+    const v2 = store.requirements.current(taskId)!.version;
+    expect(v2).toBe(v1 + 1);
+    // a 回到待做、按新要求重做（续用它原来的会话）
+    const redo = await until(() => turnOf('a', 'work', 1), Boolean, 'a 重做');
+    expect(redo.request.prompt).toContain(`v${v2}`);
+    expect(redo.request.prompt).toContain('改成按周统计');
+    expect(redo.request.resumeThreadId).toBe(`thr_${turnOf('a', 'work')!.request.runId}`);
+    expect(hostLines(taskId).some((x) => x.includes('回到待做、按新要求重做'))).toBe(true);
+    // b 按 v1 跑完：不算通过，交给你，原因写明版本
+    b.finish();
+    await until(() => node('b')().gateStage, (g) => g === 'human', 'b 交给你');
+    const decided = store.db.get<{ payload: string }>(`SELECT payload FROM events WHERE aggregate_id = ? AND type = 'gate.decided' ORDER BY seq DESC LIMIT 1`, node('b')().id)!;
+    expect(JSON.parse(decided.payload).reason).toContain(`按要求 v${v1} 做的，之后要求改成了 v${v2}`);
+  });
+
+  it('上游和下游都做完了（任务还没结束）：上游回到待做，下游的验收作废回到等依赖，重做完再验', async () => {
+    await setup();
+    const C: Node = { key: 'c', role: 'researcher', dependsOn: [] };
+    onTurn = (t) => (t.node === 'c' && t.purpose === 'work' ? 'hold' : undefined);
+    const { taskId, node, memberOf } = await runPlan([A, B, C]);
+    const c = await until(() => turnOf('c', 'work'), Boolean, 'c 开工');
+    await until(() => node('b')().status, (s) => s === 'succeeded', 'a、b 做完');
+    onTurn = (t) => {
+      if (t.node === 'a' && t.purpose === 'reply') gateway.call(t.caller, 'record_requirement_change', {});
+    };
+    const m = say(taskId, memberOf('a'), '再加上退款单');
+    await until(() => mention(m.id).judgement, (j) => j === 'change', '登记了改要求');
+    const reason = await until(() => node('b')().statusReason, (r) => r !== null && r.includes('验收作废'), 'b 作废');
+    expect(reason).toMatch(/^按 v\d+ 做的验收作废：要求改成了 v\d+$/);
+    await until(() => turnOf('b', 'work', 1), Boolean, 'a 重做完 b 再验');
+    c.finish();
+    await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
+    expect(hostLines(taskId).some((x) => x.includes('「步骤 b」按 v'))).toBe(true);
+  });
+
+  it('你说「只是问问」更正一条判为改要求的：追加一版回到改之前的内容，历史不改', async () => {
+    await setup();
+    onTurn = (t) => (t.node === 'a' && t.purpose === 'work' ? 'hold' : undefined);
+    const { taskId, memberOf } = await runPlan([A, B]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const v1 = store.requirements.current(taskId)!;
+    const m = say(taskId, memberOf('a'), '只统计华东区');
+    await until(() => mention(m.id).status, (s) => s === 'delivered', '送达');
+    gateway.call(a.caller, 'record_requirement_change', {});
+    mentions.judge(m.id, 'question');
+    const list = store.requirements.list(taskId);
+    expect(list.map((r) => r.kind)).toEqual(['original', 'change', 'correction']);
+    expect(list[2]).toMatchObject({ body: v1.body, sourceMessageIds: v1.sourceMessageIds });
+    expect(mention(m.id)).toMatchObject({ judgement: 'question', judgedBy: 'user' });
+    expect(hostLines(taskId).some((x) => x.includes(`要求回到 v${v1.version} 的内容`))).toBe(true);
+    a.finish();
+  });
+
+  it('你替它判为改要求（它这一轮失败了）：一样追加一版；「不发了」的不再挡下游', async () => {
+    await setup();
+    onTurn = (t) => (t.node === 'a' && t.purpose === 'work' ? 'hold' : undefined);
+    const { taskId, memberOf } = await runPlan([A, B]);
+    await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const m = say(taskId, memberOf('a'), '要导出成 CSV');
+    await until(() => mention(m.id).status, (s) => s === 'delivered', '送达');
+    mentions.judge(m.id, 'change');
+    expect(mention(m.id)).toMatchObject({ judgement: 'change', judgedBy: 'user' });
+    expect(store.requirements.current(taskId)!.body).toContain('要导出成 CSV');
+    // 「不发了」：送达未知的放弃后不再等判定
+    const n = say(taskId, memberOf('a'), '再问一句');
+    await until(() => mention(n.id).status, (s) => s === 'delivered', '送达');
+    store.mentions.update(n.id, { status: 'unknown' });
+    mentions.drop(n.id);
+    expect(mention(n.id)).toMatchObject({ status: 'undelivered', judgement: null });
+    turnOf('a', 'work')!.finish();
+  });
+});
+
+describe('AU-10 评估开关关着', { timeout: 30_000 }, () => {
+  it('@ 不记判定，下游照旧放行；专业助手没有 record_requirement_change', async () => {
+    await setup(false);
+    expect(mcpToolsFor('developer', false).map((t) => t.name)).not.toContain('record_requirement_change');
+    expect(mcpToolsFor('developer', true).map((t) => t.name)).toContain('record_requirement_change');
+    onTurn = (t) => (t.node === 'a' && t.purpose === 'work' ? 'hold' : undefined);
+    const { taskId, memberOf } = await runPlan([A, B]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const m = say(taskId, memberOf('a'), '只统计已付款的订单');
+    expect(m.judgement).toBeNull();
+    await until(() => mention(m.id).status, (s) => s === 'delivered', '送达');
+    expect(a.steered[0]).toContain('不要因为这句话自己改这一步的要求');
+    expect(() => gateway.call(a.caller, 'record_requirement_change', {})).toThrow(/没有工具 record_requirement_change/);
+    a.finish();
+    await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
+    expect(mention(m.id).judgement).toBeNull();
+  });
+});

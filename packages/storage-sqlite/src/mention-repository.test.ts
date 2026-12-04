@@ -24,7 +24,7 @@ function fixture() {
   const message = store.messages.append(main.sessionId, 'user', '@开发 只改 Telegram', null, null, null, null, record.task.id).record.id;
   const add = (id: string, extra: { resendOf?: string } = {}) =>
     store.mentions.add({ id, taskId: record.task.id, subtaskId: record.subtask.id, memberId: member.id, body: '只改 Telegram', messageId: message, quotedMessageId: null, ...extra });
-  return { task: record.task.id, run, main, message, add };
+  return { task: record.task.id, subtask: record.subtask.id, run, main, message, add };
 }
 
 describe('mentions（迁移 063，AU-09）', () => {
@@ -73,6 +73,20 @@ describe('mentions（迁移 063，AU-09）', () => {
     }
     expect(store.mentions.ofTask(f.task).map((m) => m.id)).toEqual(['men_z', 'men_a']);
     expect(store.mentions.ofRun(f.run).map((m) => m.id)).toEqual(['men_z', 'men_a']);
+  });
+
+  it('追问还是改要求（AU-10）：待判定不记判定人；判定记谁、什么时候；还在等判定的按加入顺序列出；清掉后不再列出', () => {
+    const f = fixture();
+    f.add('men_1');
+    f.add('men_2');
+    expect(store.mentions.judge('men_1', 'pending', null)?.record).toMatchObject({ judgement: 'pending', judgedBy: null, judgedAt: null });
+    store.mentions.judge('men_2', 'pending', null);
+    expect(store.mentions.judging(f.subtask).map((m) => m.id)).toEqual(['men_1', 'men_2']);
+    expect(store.mentions.judge('men_1', 'change', 'assistant')?.record).toMatchObject({ judgement: 'change', judgedBy: 'assistant', judgedAt: expect.any(String) });
+    store.mentions.judge('men_2', null, null);
+    expect(store.mentions.judging(f.subtask)).toEqual([]);
+    expect(() => store.mentions.judge('men_2', 'pending', 'host')).toThrow(/CHECK/);
+    expect(store.mentions.judge('men_x', 'question', 'user')).toBeUndefined();
   });
 
   it('查询走索引', () => {

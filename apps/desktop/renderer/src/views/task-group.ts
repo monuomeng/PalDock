@@ -1,5 +1,5 @@
 import type { ApprovalRecord, MentionRecord, MessageRecord, PlanDetail, PlanNodeView, RunDetail, TaskDetail, TaskMessage, TimelineEntry } from '@paldock/contracts';
-import { mentionText } from '../shared-mention-status.js';
+import { judgementText, mentionText } from '../shared-mention-status.js';
 import { call } from '../api.js';
 import { autoCode, h, revealButton, richBlocks, type Child } from '../dom.js';
 import { fromChannel, runNoText, PLAN_LABEL, streamTime, time, VIA_LABEL } from '../format.js';
@@ -189,6 +189,12 @@ function mentionLine(mentions: readonly MentionRecord[], messageId: number, refr
   const resend = h('button', { type: 'button', class: 'link', 'data-action': 'mention-resend', onclick: run(() => call('mention.resend', { mentionId: last.id, idempotencyKey: `resend-${crypto.randomUUID()}` })) }, '再发一次');
   const drop = h('button', { type: 'button', class: 'link', 'data-action': 'mention-drop', onclick: run(() => call('mention.drop', { mentionId: last.id })) }, '不发了');
   const buttons = last.status === 'unknown' ? [resend, drop] : last.status === 'undelivered' && last.reason !== '任务已叫停' ? [resend] : [];
+  // 追问还是改要求（AU-10）：投出去了还在等判定的，你可以替它判；判为改要求的可以更正成只是问问
+  const judge = (judgement: 'question' | 'change', label: string) =>
+    h('button', { type: 'button', class: 'link', 'data-action': `mention-judge-${judgement}`, onclick: run(() => call('mention.judge', { mentionId: last.id, judgement })) }, label);
+  const sent = last.status !== 'queued' && last.status !== 'sending';
+  const judging = last.judgement === 'pending' && sent ? [judge('question', '只是问问'), judge('change', '按改要求处理')] : last.judgement === 'change' ? [judge('question', '其实只是问问')] : [];
+  const verdict = judgementText(last);
   // 送到了、没在群里答（它在那一轮的回复里答的）：去执行记录看
   const record = last.status === 'delivered' && last.replyMessageId === null && last.targetRunId ? h('a', { href: taskLink(last.taskId, last.targetRunId), 'data-action': 'mention-run' }, '去执行记录看') : null;
   return h(
@@ -197,6 +203,7 @@ function mentionLine(mentions: readonly MentionRecord[], messageId: number, refr
     mentionText(last),
     tries.length > 1 ? `（第 ${tries.length} 次发）` : null,
     ...[...(record ? [record] : []), ...buttons].flatMap((b) => [' · ', b]),
+    verdict ? h('span', { class: 'mention-judgement', 'data-judgement': last.judgement ?? '' }, h('br'), verdict, ...judging.flatMap((b) => [' · ', b])) : null,
     error,
   );
 }

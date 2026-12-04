@@ -60,6 +60,23 @@ export const subtaskMachine = defineMachine<SubtaskStatus>('subtask', {
 });
 
 /**
+ * 改要求时重开做完的节点（AU-10）：只认 succeeded → queued（被 @ 的那一步回到待做）和 succeeded → waiting_dependency
+ * （依赖它的验收结论作废、等它重做）。单独一张表、单独的写入口，subtaskMachine 里 succeeded 仍是终态。
+ */
+export const subtaskReopenMachine = defineMachine<SubtaskStatus>('subtask', {
+  draft: [],
+  queued: [],
+  running: [],
+  waiting_approval: [],
+  waiting_dependency: [],
+  blocked: [],
+  review: [],
+  succeeded: ['queued', 'waiting_dependency'],
+  failed: [],
+  cancelled: [],
+});
+
+/**
  * `unconfirmed` 只能在重新查到原生会话状态后离开，不猜测结果。
  * `interrupted → running` 表示按原生会话 ID 恢复成功。
  */

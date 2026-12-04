@@ -21,7 +21,7 @@ import {
   type WorkspaceRecord,
   type WorkspaceStats,
 } from '@paldock/contracts';
-import { subtaskMachine, taskMachine } from '@paldock/domain';
+import { subtaskMachine, subtaskReopenMachine, taskMachine } from '@paldock/domain';
 import type { Clock } from './clock.js';
 import { COLUMNS, toTask, toWorkspace, type TaskRow, type WorkspaceRow } from './columns.js';
 import type { Database } from './database.js';
@@ -191,6 +191,9 @@ const TRANSITIONS = {
       RETURNING ${COLUMNS.subtask()}`,
   },
 } satisfies { task: TransitionSpec<TaskStatus>; subtask: TransitionSpec<SubtaskStatus> };
+
+/** 改要求时重开做完的节点（AU-10）：同一条更新语句，换成只认 succeeded → queued / waiting_dependency 的那张表。 */
+const REOPEN: TransitionSpec<SubtaskStatus> = { ...TRANSITIONS.subtask, machine: subtaskReopenMachine };
 
 /**
  * 项目、任务、子任务与助手会话的写入口。每个写方法一个事务，状态表与事件同时提交；
@@ -449,6 +452,13 @@ export class TaskRepository implements TaskStorePort {
       event: { type: 'task.status_changed', payload: statusChanged(from, to, reason) },
     }));
     return { record: toTask(change.record), events: change.events };
+  }
+
+  reopenSubtask(id: string, expectedVersion: number, to: 'queued' | 'waiting_dependency', reason: string): Change<SubtaskRecord> {
+    return applyTransition(this.db, this.events, REOPEN, id, expectedVersion, to, (from) => ({
+      params: { at: this.clock.iso(), reason, rework: 0 },
+      event: { type: 'subtask.status_changed', payload: statusChanged(from, to, reason) },
+    }));
   }
 
   /** 原因随状态一起更新（缺省清空）；从 review 退回重做（→ queued）时累计次数，不设上限。 */

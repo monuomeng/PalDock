@@ -26,3 +26,14 @@ describe('mentionText（AU-09）', () => {
     expect(mentionText(m('delivered', { via: 'turn_start', stage: 'handled', reason: '新开一轮，带上之前的交接' }))).toBe('已送达 · 在这一轮处理了 · 新开一轮，带上之前的交接');
   });
 });
+
+describe('追问还是改要求那一句（AU-10）', () => {
+  it('等判定写明下游在等；判为改要求写谁判的；追问和不用判定的不写', async () => {
+    const { judgementText } = await import('./mention-status.js');
+    expect(judgementText({ judgement: 'pending', judgedBy: null })).toContain('依赖这一步的步骤先等着');
+    expect(judgementText({ judgement: 'change', judgedBy: 'assistant' })).toContain('它判为改要求');
+    expect(judgementText({ judgement: 'change', judgedBy: 'user' })).toBe('你判为改要求');
+    expect(judgementText({ judgement: 'question', judgedBy: 'host' })).toBeNull();
+    expect(judgementText({ judgement: null, judgedBy: null })).toBeNull();
+  });
+});
