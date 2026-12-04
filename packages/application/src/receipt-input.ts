@@ -21,7 +21,14 @@ export function receiptInput(store: StorePort, supervisor: ReceiptSupervisor, wa
   const subtaskId = store.coordinator.getMainSession(wake.sessionId)?.subtaskId;
   const progress = subtaskId ? supervisor.progress(subtaskId) : undefined;
   if (progress?.state !== 'running') return { ...base, waiting: progress?.state === 'queued' ? 'busy' : 'starting' };
-  return { ...base, startedMs: progress.startedMs, last: progress.last };
+  return { ...base, startedMs: progress.startedMs, last: progress.last, behind: wakesBehind(store, wake.sessionId) };
+}
+
+/** 在处理时排在后面的：你的消息、任务动态各几条。 */
+function wakesBehind(store: StorePort, sessionId: string): { user: number; other: number } {
+  const pending = store.coordinator.pendingWakes(sessionId);
+  const user = pending.filter((w) => w.trigger === 'user_message').length;
+  return { user, other: pending.length - user };
 }
 
 /** 真的会排在它前面的：正在跑的那次，加编号更小、调度时不会被它越过的待处理唤醒（受频率限制的任务事件会让你的消息先跑）。 */

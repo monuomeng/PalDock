@@ -70,7 +70,15 @@ export function receiptStatus(input: ReceiptInput): ReceiptStatus {
     return { stage: queued ? 'queued' : 'starting', text: `${text} · 已等 ${elapsedText(nowMs - input.receivedMs)}`, reason: late ? WAIT_REASON[wait] : null, stalled };
   }
   const used = elapsedText(nowMs - input.startedMs);
+  const queue = behindText(input.behind);
   // 一分钟以内只说开始了；之后带上最近在做什么
-  if (nowMs - input.startedMs < 60_000 || !input.last) return { stage: 'working', text: `协调助手已开始处理 · 已用 ${used}`, reason: null, stalled };
-  return { stage: 'working', text: `还在处理 · 已用 ${used} · 最近在：${ACTIVITY_TEXT[input.last.kind]}`, reason: null, stalled };
+  if (nowMs - input.startedMs < 60_000 || !input.last) return { stage: 'working', text: `协调助手已开始处理 · 已用 ${used}${queue}`, reason: null, stalled };
+  return { stage: 'working', text: `还在处理 · 已用 ${used} · 最近在：${ACTIVITY_TEXT[input.last.kind]}${queue}`, reason: null, stalled };
+}
+
+/** 「 · 后面还有 3 条在等：你的消息 1 条、任务动态 2 条」；没有在等的为空（长调研时你能看出自己的话在排队，research-task-analysis.md 2.4.1）。 */
+function behindText(behind: ReceiptProgress['behind']): string {
+  if (!behind || behind.user + behind.other === 0) return '';
+  const parts = [behind.user ? `你的消息 ${behind.user} 条` : '', behind.other ? `任务动态 ${behind.other} 条` : ''].filter(Boolean);
+  return ` · 后面还有 ${behind.user + behind.other} 条在等：${parts.join('、')}`;
 }

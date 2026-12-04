@@ -743,8 +743,25 @@ PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和
           return message ? this.startWake(session, message) : undefined;
         }
       }
-      return this.startWake(session, wake);
+      return this.startWake(session, this.mergeProgress(wake));
     }
+  }
+
+  /**
+   * 进度唤醒出队时合并同一任务的（research-task-analysis.md 2.4.1）：协调助手长时间忙别的，同一任务攒下好几条进度时，
+   * 只处理一次、用最新的那条，后面那几条记成合并掉了，摘要里写一共几条。交给你、收工这些不是进度唤醒，不合并。
+   */
+  private mergeProgress(wake: WakeRecord): WakeRecord {
+    if (!wake.summary.startsWith(PROGRESS_WAKE_MARK)) return wake;
+    const { coordinator } = this.store;
+    const taskId = coordinator.wakeTask(wake.id);
+    if (!taskId) return wake;
+    const later = coordinator.pendingWakes(wake.sessionId).filter((w) => w.id > wake.id && w.summary.startsWith(PROGRESS_WAKE_MARK) && coordinator.wakeTask(w.id) === taskId);
+    if (later.length === 0) return wake;
+    const note = `合并到唤醒 #${wake.id}（同一任务的进度，只处理最新的一条）`;
+    this.deps.publish(later.flatMap((w) => coordinator.setWake(w.id, 'dropped', { note }).events));
+    const latest = later.at(-1)!.summary.slice(PROGRESS_WAKE_MARK.length);
+    return { ...wake, summary: `${PROGRESS_WAKE_MARK}（这段时间同一任务共有 ${later.length + 1} 条进度，这是最新的一条）${latest}` };
   }
 
   /** 任务事件唤醒能不能现在跑：可以返回 'go'，今天已满返回 'drop'（并通知你一次），太快返回要等的毫秒数。 */

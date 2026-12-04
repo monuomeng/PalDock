@@ -159,4 +159,6 @@ export interface ReceiptProgress {
   last: { atMs: number; kind: 'reply' | 'command' | 'file' | 'approval' | 'tool' } | null;
   /** 没做成时的原因。 */
   failure: string | null;
+  /** 在处理时，同一对话里排在后面等着的：你的消息几条、任务动态几条（research-task-analysis.md 2.4.1）。 */
+  behind?: { user: number; other: number };
 }

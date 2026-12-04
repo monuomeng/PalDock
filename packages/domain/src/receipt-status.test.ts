@@ -31,6 +31,13 @@ describe('等待时的状态句（AU-15）', () => {
     expect(at(125_000, started).text).toBe('协调助手已开始处理 · 已用 2 分钟');
   });
 
+  it('处理时同一对话里有在排队的：写后面还有几条、各是什么；没有在等的不写（长调研时看得出自己的话在排队）', () => {
+    const started = { wake: 'running' as const, startedMs: T0 + 5_000, last: { atMs: T0 + 120_000, kind: 'command' as const } };
+    expect(at(125_000, { ...started, behind: { user: 1, other: 2 } }).text).toBe('还在处理 · 已用 2 分钟 · 最近在：运行命令 · 后面还有 3 条在等：你的消息 1 条、任务动态 2 条');
+    expect(at(30_000, { ...started, behind: { user: 0, other: 1 } }).text).toBe('协调助手已开始处理 · 已用 25 秒 · 后面还有 1 条在等：任务动态 1 条');
+    expect(at(125_000, { ...started, behind: { user: 0, other: 0 } }).text).toBe('还在处理 · 已用 2 分钟 · 最近在：运行命令');
+  });
+
   it('10 分钟没有任何新动静算可能卡住了：从收到、开始、最近一条事件里最晚的算起', () => {
     const started = { wake: 'running' as const, startedMs: T0 };
     expect(at(RECEIPT_LIMITS.stalledMs - 1, started).stalled).toBe(false);

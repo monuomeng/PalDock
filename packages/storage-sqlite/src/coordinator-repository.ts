@@ -88,6 +88,8 @@ const SQL = {
   wakeByKey: `SELECT ${COLUMNS.wake()} FROM wakes WHERE dedupe_key = ?`,
   // 同一会话里编号更小的待处理唤醒（按会话的索引）
   pendingWakesBefore: `SELECT trigger, summary FROM wakes WHERE session_id = ? AND status = 'pending' AND id < ? ORDER BY id`,
+  // 按会话走索引（wakes_by_session 或 wakes_pending，规划器按排序选）
+  pendingWakes: `SELECT id, trigger, summary FROM wakes WHERE session_id = ? AND status = 'pending' ORDER BY id`,
   insertWake: `
     INSERT INTO wakes (session_id, trigger, dedupe_key, summary, created_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (dedupe_key) DO NOTHING
@@ -346,6 +348,10 @@ export class CoordinatorRepository implements CoordinatorStorePort {
 
   getWake(id: number): WakeRecord | undefined {
     return this.db.get<WakeRecord>(SQL.getWake, id);
+  }
+
+  pendingWakes(sessionId: string): Pick<WakeRecord, 'id' | 'trigger' | 'summary'>[] {
+    return this.db.all<Pick<WakeRecord, 'id' | 'trigger' | 'summary'>>(SQL.pendingWakes, sessionId);
   }
 
   pendingWakesBefore(wake: Pick<WakeRecord, 'id' | 'sessionId'>): Pick<WakeRecord, 'trigger' | 'summary'>[] {

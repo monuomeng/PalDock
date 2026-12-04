@@ -312,5 +312,36 @@ describe('AU-15 回执卡片', () => {
     expect(plan("DELETE FROM outbox WHERE target = 'c' AND subject = 's' AND id < 9")).toContain('outbox_by_subject');
     expect(plan("SELECT status FROM outbox WHERE target = 'c' AND subject = 's' ORDER BY id DESC LIMIT 1")).toContain('outbox_by_subject');
     expect(plan("SELECT trigger, summary FROM wakes WHERE session_id = 's' AND status = 'pending' AND id < 3 ORDER BY id")).toMatch(/USING (COVERING )?INDEX wakes_/);
+    expect(plan("SELECT id, trigger, summary FROM wakes WHERE session_id = 's' AND status = 'pending' ORDER BY id")).toMatch(/USING (COVERING )?INDEX wakes_/);
+  });
+});
+
+describe('协调助手长时间处理时（research-task-analysis.md 2.4.1）', () => {
+  const PROGRESS = '【进度：这一轮的回复不会发给用户】';
+  const progressWake = (seq: number, text: string, taskId = 'task_x') => store.coordinator.addWake({ sessionId: session.sessionId, trigger: 'task_event', dedupeKey: `evt:${seq}:task:${taskId}`, summary: `${PROGRESS}任务「演示」：${text}` })!.record;
+
+  it('处理中那一行写后面还有几条在等：你的消息、任务动态分开数', () => {
+    const running = wakeOf('在查的那件事');
+    startRun(running.id);
+    wakeOf('又问了一句');
+    progressWake(1, '第一步做完了');
+    progressWake(2, '第二步做完了');
+    expect(coordinator.detail(session.sessionId, 20).receipt).toMatchObject({ behind: { user: 1, other: 2 } });
+  });
+
+  it('同一任务攒下的进度唤醒出队时只处理一次、用最新那条，摘要写一共几条；别的任务和你的消息照常排队', async () => {
+    const first = progressWake(1, '第一步做完了');
+    progressWake(2, '第一步被退回重做');
+    const other = progressWake(3, '别的任务开始了', 'task_y');
+    progressWake(4, '第一步重做完了');
+    const mine = wakeOf('你那边怎么样了');
+    coordinator.poke(session.sessionId);
+    await vi.waitFor(() => expect(supervisor.enqueue).toHaveBeenCalledTimes(1));
+    const prompt = (supervisor.enqueue.mock.calls[0]![1] as { prompt: string }).prompt;
+    expect(prompt).toContain('（这段时间同一任务共有 3 条进度，这是最新的一条）任务「演示」：第一步重做完了');
+    expect(prompt).not.toContain('第一步被退回重做');
+    expect(store.coordinator.getWake(first.id)!.status).toBe('running');
+    expect(store.coordinator.pendingWakes(session.sessionId).map((w) => w.id)).toEqual([other.id, mine.id]);
+    expect(store.coordinator.listWakes(session.sessionId, 10).filter((w) => w.status === 'dropped').map((w) => w.note)).toEqual([`合并到唤醒 #${first.id}（同一任务的进度，只处理最新的一条）`, `合并到唤醒 #${first.id}（同一任务的进度，只处理最新的一条）`]);
   });
 });

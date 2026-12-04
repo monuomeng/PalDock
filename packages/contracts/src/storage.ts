@@ -316,6 +316,8 @@ export interface CoordinatorStorePort {
   wakeByKey(dedupeKey: string): WakeRecord | undefined;
   /** 同一会话里编号比这次小、还在待处理的唤醒（回执算排在第几个，AU-15；哪些真的会先跑由用例层按调度规则筛）。 */
   pendingWakesBefore(wake: Pick<WakeRecord, 'id' | 'sessionId'>): Pick<WakeRecord, 'trigger' | 'summary'>[];
+  /** 这个会话里所有待处理的唤醒，按编号（排队提示、合并进度唤醒用）。 */
+  pendingWakes(sessionId: string): Pick<WakeRecord, 'id' | 'trigger' | 'summary'>[];
   /** 服务重启：正在跑的唤醒放回队列（对应的 Run 已中断），开始时间保留，频率计数照旧。 */
   requeueRunningWakes(note: string): Change<WakeRecord[]>;
   /** 你在这个对话里说的第一句（对话从什么时候、从哪个外部聊天开始，AU-17）。 */
