@@ -106,6 +106,7 @@ async function setup(name: 'claude' | 'codex', limits: { maxConcurrentRuns?: num
     startNotes: (run) => mentions.startNotes(run),
     onReplyFinished: (runId, text) => mentions.onReplyFinished(runId, text),
     onRunReleased: (subtaskId) => mentions.onRunReleased(subtaskId),
+    fullPrompt: (subtask) => `整份节点提示词：${subtask.goal}`,
     limits,
   });
   coordinator = new CoordinatorService({ store, supervisor, publish, log });
@@ -666,6 +667,19 @@ describe('打断并纠偏（AU-09 第 6 条）', () => {
     expect(reply.request.prompt).toContain('现在改到哪了');
     expect(reply.request.prompt).not.toContain('改 docs/usage.md');
     expect(get(fix.id)).toMatchObject({ status: 'queued', via: 'interrupt', reason: '这一步转阻塞了，还没开新一轮：你点「恢复」或「重新开始」时带上这句' });
+  });
+
+  it('打断时还没有原生会话（续不上）：新一轮用整份节点提示词，不用「接着做」那句，纠偏原话照旧带在开头', async () => {
+    await setup('claude');
+    runtime.noThread = true;
+    const { taskId, subtaskId, member, run } = await running();
+    mentions.mention({ taskId, memberId: member.id, text: '改 docs/usage.md', idempotencyKey: `key-${++seq}`, interrupt: true });
+    const next = await until(() => runtime.runs.find((r) => r !== run && store.runs.getRun(r.request.runId)?.purpose === 'work' && store.runs.getRun(r.request.runId)?.subtaskId === subtaskId), Boolean, '新开一轮');
+    expect(next.request.resumeThreadId).toBeUndefined();
+    expect(next.request.prompt).toContain('整份节点提示词：给 README 加一行');
+    expect(next.request.prompt).not.toContain('用户打断了你上一轮');
+    expect(next.request.prompt).toContain('用户的纠偏说明：');
+    expect(next.request.prompt).toContain('改 docs/usage.md');
   });
 
   it('打断后核实退出时出错（记退出状态抛出）：照样收尾，按核实不了转阻塞，不停在执行中', async () => {

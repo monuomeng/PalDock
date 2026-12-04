@@ -250,6 +250,8 @@ export class LocalService {
       service.supervisor = new RunSupervisor({
         store,
         runtimes,
+        // 调度器在监管器之后建：用的时候再取
+        fullPrompt: (subtask) => service.scheduler.promptFor(subtask),
         mcp: {
           gateway: service.mcp,
           // 令牌经环境变量交给桥：只对这次 Run、这个角色的工具有效，Run 结束即作废（与服务令牌不同，从不进环境变量）

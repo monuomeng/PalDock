@@ -200,6 +200,8 @@ export interface SupervisorDeps {
   onReplyFinished?: (runId: string, finalMessage: string | null) => void;
   /** 这一步的 Run 让出来了（收尾做完、不在跑了）：投递服务把这一步排着的 @ 再走一次。 */
   onRunReleased?: (subtaskId: string) => void;
+  /** 这一步从头开工的整份提示词（调度器的 promptFor）：打断时还没有原生会话、续不上时用；缺省时只有纠偏说明（测试）。 */
+  fullPrompt?: (subtask: SubtaskRecord) => string;
 }
 
 /** 这一步正在跑的 Run（AU-09 投递时选插话方式）。 */
@@ -722,7 +724,9 @@ export class RunSupervisor {
       return;
     }
     this.publish(store.transaction(() => [...store.tasks.requeueSubtask(subtask.id, subtask.version, CORRECTED).events, ...settleTask(store, subtask.taskId)]));
-    this.enqueue(subtask.id, { prompt: CORRECTION_PROMPT, ...(run.nativeThreadId ? { threadId: run.nativeThreadId } : {}), resumesRunId: run.id, origin: 'you' });
+    // 没有原生会话（执行器还在启动时就被打断）：新会话不知道这一步要做什么，用整份节点提示词（和重启时没有会话一样），纠偏那句照旧由投递带在开头
+    const resume = run.nativeThreadId ? { prompt: CORRECTION_PROMPT, threadId: run.nativeThreadId } : { prompt: this.deps.fullPrompt?.(subtask) ?? CORRECTION_PROMPT };
+    this.enqueue(subtask.id, { ...resume, resumesRunId: run.id, origin: 'you' });
   }
 
   /**
