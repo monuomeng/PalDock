@@ -12,7 +12,7 @@ import { userActionCard } from './user-action-card.js';
 import { decideCard } from './decide-card.js';
 import { questionView } from './question-card.js';
 import { listCollapsed, sessionList } from './session-list.js';
-import { approvalCard, speech, sysLine } from './task-group.js';
+import { approvalCard, speech, sysLine, sysText } from './task-group.js';
 import { taskRow } from './tasks.js';
 import { pickAndAddProject } from './add-project.js';
 import { pausedBanner } from './paused.js';
@@ -345,7 +345,7 @@ function messageView(m: MessageRecord, runAgents: ConversationDetail['runAgents'
   if (m.source === 'mismatch') {
     return h('details', { class: 'message message-mismatch' }, h('summary', { class: 'hint' }, `协调助手原话（与记录不符） · ${time(m.createdAt)}`), h('pre', {}, ...richBlocks(m.body)));
   }
-  if (m.role === 'system') return sysLine(...autoCode(m.body), ` · ${time(m.createdAt)}`);
+  if (m.role === 'system') return sysLine(...sysText(m.body), ` · ${time(m.createdAt)}`);
   const mine = m.role === 'user';
   const from = m.channel ? fromChannel(m.channel) : m.source && mine ? `来自 ${m.source}` : '';
   // 你的话原样显示；协调助手写的认粗体、行内代码和 ``` 代码段

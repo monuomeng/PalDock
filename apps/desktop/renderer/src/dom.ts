@@ -39,13 +39,27 @@ export function rich(text: string): Child[] {
     if (m.index > last) out.push(text.slice(last, m.index));
     const bold = m[1];
     const code = bold !== undefined ? /^`([^`\n]+)`$/.exec(bold)?.[1] : m[2];
-    if (m[3] !== undefined) out.push(h('span', { class: 'md-link', title: m[4]! }, m[3], ' ', h('code', {}, m[4]!)));
+    if (m[3] !== undefined) out.push(webLink(m[3], m[4]!));
     else if (bold !== undefined && code === undefined) out.push(h('strong', {}, bold));
     else out.push(bold !== undefined ? h('strong', {}, h('code', {}, code!)) : h('code', {}, code!));
     last = m.index + m[0].length;
   }
   if (last < text.length) out.push(text.slice(last));
   return out;
+}
+
+/** 网页链接（3.6）：https 的点了经主进程打开（打开前问一次、显示完整地址）；别的只显示文字和地址。 */
+function webLink(text: string, url: string): HTMLElement {
+  const label = [text, ' ', h('code', {}, url)];
+  if (!url.startsWith('https://')) return h('span', { class: 'md-link', title: url }, ...label);
+  return h('button', { type: 'button', class: 'link md-link', title: `在浏览器里打开 ${url}`, 'data-e2e': 'web-link', onclick: () => void window.paldock.openUrl(url).catch(() => {}) }, ...label);
+}
+
+/** 「在文件夹中显示」（3.6）：主进程只放行任务输出目录和项目目录里的；打不开时按钮上写原因。 */
+export function revealButton(path: string): HTMLElement {
+  const button = h('button', { type: 'button', class: 'link', title: path, 'data-e2e': 'reveal' }, '在文件夹中显示');
+  button.addEventListener('click', () => void window.paldock.reveal(path).catch((error: Error) => (button.textContent = `打不开：${error.message.replace(/^.*Error: /, '')}`)));
+  return button;
 }
 
 /** 端到端冒烟（scripts/ux/e2e-smoke.mjs）认的稳定标记：不随样式类名改动。 */

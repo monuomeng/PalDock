@@ -1,6 +1,6 @@
 import type { UserActionRecord } from '@paldock/contracts';
 import { call } from '../api.js';
-import { codeBlock, h } from '../dom.js';
+import { codeBlock, h, revealButton } from '../dom.js';
 import { time } from '../format.js';
 import type { Act } from './approval-card.js';
 
@@ -14,7 +14,7 @@ const STATUS: Record<UserActionRecord['status'], string> = { open: '等你', ans
 export function userActionCard(action: UserActionRecord, act: Act): HTMLElement {
   const open = action.status === 'open';
   const content = action.contentPath
-    ? h('p', { class: 'hint', 'data-e2e': 'action-file' }, `内容太长，另存成了文件：${action.contentPath}（${sizeText(action.contentBytes)}）`)
+    ? h('p', { class: 'hint', 'data-e2e': 'action-file' }, `内容太长，另存成了文件：${action.contentPath}（${sizeText(action.contentBytes)}） `, revealButton(action.contentPath))
     : action.content
       ? codeBlock(action.content, { label: '内容' })
       : null;

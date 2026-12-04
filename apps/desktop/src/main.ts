@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Notification, powerMonitor, powerSaveBlocker, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Notification, powerMonitor, powerSaveBlocker, shell, type IpcMainInvokeEvent } from 'electron';
 import { COMMAND_NAMES, ErrorCode, type CommandName, type EphemeralEvent, type FocusView, type PersistentEvent, type RendererResult } from '@paldock/contracts';
 import { P2_DEFAULTS } from '@paldock/domain';
 import { dailyLog, IpcClient, NOT_SENT } from '@paldock/platform';
@@ -18,6 +18,7 @@ import { importAvatar, listAvatars, loadAvatar, removeAvatar, type AvatarInfo } 
 import { applyPetChange, CRASH_REBUILDS, PetChange, type PetSettings, type PetUpdate, type PetView } from './pet.js';
 import { AppTray, focusMenuItem } from './tray.js';
 import { surfaceRecorder, testSwitches } from './test-switches.js';
+import { httpsUrl, revealable } from './links.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const STATIC_DIR = join(here, '..', 'static');
@@ -361,6 +362,21 @@ function registerIpc(): void {
   ipcMain.handle('paldock:desktop:setLifecycle', (event, mode: unknown) => {
     if (!fromMainWindow(event) || !LIFECYCLE_MODES.includes(mode as LifecycleMode)) throw new Error('不允许的请求');
     setLifecycle(mode as LifecycleMode);
+  });
+  // 页面里的链接（3.6）：网址只放 https，打开前问一次、显示完整地址；本地只放任务输出目录和项目目录下的
+  ipcMain.handle('paldock:open:url', async (event, raw: unknown) => {
+    const url = httpsUrl(raw);
+    if (!fromMainWindow(event) || !window || !url) throw new Error('不允许的请求');
+    const { response } = await dialog.showMessageBox(window, { type: 'question', buttons: ['打开', '取消'], defaultId: 0, cancelId: 1, message: '在浏览器里打开这个网址？', detail: url });
+    if (response === 0) await shell.openExternal(url);
+    return response === 0;
+  });
+  ipcMain.handle('paldock:open:reveal', async (event, raw: unknown) => {
+    if (!fromMainWindow(event) || !dataRoot) throw new Error('不允许的请求');
+    const projects = connected ? (await client.request('workspace.list', {})).map((w) => w.rootPath) : [];
+    const path = revealable(raw, [join(dataRoot, 'artifacts', 'outputs'), ...projects]);
+    if (!path) throw new Error('只能打开任务输出目录和项目目录里的位置');
+    shell.showItemInFolder(path);
   });
   if (!app.isPackaged) {
     ipcMain.handle('paldock:debug:crash', (event) => {

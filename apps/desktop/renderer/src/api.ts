@@ -25,6 +25,10 @@ interface Bridge {
   setLifecycle(mode: LifecycleMode): Promise<void>;
   /** 长任务运行时不让电脑自动睡眠（AU-14，默认开）。 */
   setKeepAwake(on: boolean): Promise<void>;
+  /** 在浏览器里打开 https 网址（主进程先问一次）；打开了返回 true。 */
+  openUrl(url: string): Promise<boolean>;
+  /** 在文件夹中显示（只放行任务输出目录和项目目录里的）。 */
+  reveal(path: string): Promise<void>;
   /** 桌宠设置与形象包（P4-05）。 */
   setPet(change: Partial<PetSettings>): Promise<void>;
   importAvatar(): Promise<{ avatar: AvatarInfo } | { error: string } | null>;

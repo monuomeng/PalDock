@@ -27,6 +27,9 @@ contextBridge.exposeInMainWorld('paldock', {
   setLifecycle: (mode: string) => ipcRenderer.invoke('paldock:desktop:setLifecycle', mode),
   // 长任务运行时不让电脑自动睡眠（AU-14）
   setKeepAwake: (on: boolean) => ipcRenderer.invoke('paldock:desktop:setKeepAwake', on),
+  // 页面里的链接（3.6）：主进程校验后打开网址（先问一次）、在文件夹中显示
+  openUrl: (url: string) => ipcRenderer.invoke('paldock:open:url', url),
+  reveal: (path: string) => ipcRenderer.invoke('paldock:open:reveal', path),
   // 桌宠设置与形象包（P4-05）
   setPet: (change: unknown) => ipcRenderer.invoke('paldock:desktop:setPet', change),
   importAvatar: () => ipcRenderer.invoke('paldock:desktop:importAvatar'),

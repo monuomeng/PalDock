@@ -611,6 +611,24 @@ const action = await page.evaluate(() => {
 });
 check('「需要你做」卡片：标题、步骤、可复制的代码块（长的收起）、做完发回什么；「我发回来了」「不做了」，点了出输入框；处理过的写「你发回来了：…」不再有按钮', action.title === '需要你做：在测试库跑一段查询，把结果发回来' && action.steps === 3 && action.copy && action.folded === '展开（共 9 行）' && action.sendBack && action.buttons.join() === '我发回来了,不做了' && action.textarea && action.done && action.doneButtons === 0, JSON.stringify(action));
 
+// 链接（3.6）：https 链接点了经主进程打开（预览里记下来），http 的只显示文字；「已存：…」和另存的长内容后面有「在文件夹中显示」
+const links = await page.evaluate(async () => {
+  window.__opened = [];
+  const main = document.querySelector('.chat-main');
+  const web = [...main.querySelectorAll('[data-e2e="web-link"]')];
+  web[0]?.click();
+  const reveals = [...main.querySelectorAll('[data-e2e="reveal"]')];
+  reveals.forEach((b) => b.click());
+  await new Promise((r) => setTimeout(r, 50));
+  return {
+    web: web.map((a) => a.textContent),
+    plain: [...main.querySelectorAll('span.md-link')].map((a) => a.textContent),
+    reveals: reveals.map((b) => b.closest('[data-e2e="user-action"]') ? 'action' : 'saved'),
+    opened: window.__opened,
+  };
+});
+check('链接：https 的点了交给主进程打开，http 的只显示；「已存」那句和另存的长内容各有「在文件夹中显示」，点了把路径交给主进程', links.web.length === 1 && links.web[0].includes('https://example.com/design/admin-ux') && links.plain.length === 1 && links.reveals.sort().join() === 'action,saved' && links.opened.some(([k, v]) => k === 'url' && v === 'https://example.com/design/admin-ux') && links.opened.some(([k, v]) => k === 'reveal' && v.endsWith('调研结论.md')) && links.opened.some(([k, v]) => k === 'reveal' && v.endsWith('对账查询.sql')), JSON.stringify(links));
+
 // 交给你决定的一步（3.7）：对话里和任务群同一张卡片，标题写要你决定什么、带任务名和原因，不再是带 Q 编号的系统消息
 const chatDecide = await page.evaluate(() =>
   [...document.querySelectorAll('.chat-main [data-e2e="decide-card"]')].map((c) => ({

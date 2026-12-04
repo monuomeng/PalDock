@@ -1,6 +1,6 @@
 import type { ApprovalRecord, MessageRecord, PlanDetail, PlanNodeView, RunDetail, TaskDetail, TaskMessage, TimelineEntry } from '@paldock/contracts';
 import { call } from '../api.js';
-import { autoCode, h, richBlocks, type Child } from '../dom.js';
+import { autoCode, h, revealButton, richBlocks, type Child } from '../dom.js';
 import { fromChannel, runNoText, PLAN_LABEL, streamTime, time, VIA_LABEL } from '../format.js';
 import { atBottom } from '../scroll-anchor.js';
 import { chatLink, taskLink } from '../router.js';
@@ -144,6 +144,12 @@ export function sysLine(...children: Child[]): HTMLElement {
   return h('p', { class: 'sys-line' }, ...children);
 }
 
+/** PalDock 写的一句话：命令和路径切成行内代码；「已存：路径（大小）」后面给「在文件夹中显示」（3.6）。 */
+export function sysText(body: string): Child[] {
+  const saved = /^已存：(.+)（[^（）]+）$/.exec(body);
+  return saved ? [...autoCode(body), ' ', revealButton(saved[1]!)] : autoCode(body);
+}
+
 /** 成员头像：名字的第一个字；你、PalDock 和各个助手各一个颜色。 */
 export function avatar(name: string): HTMLElement {
   const tone = name === '你' ? 'you' : String([...name].reduce((n, c) => n + c.charCodeAt(0), 0) % 5);
@@ -165,7 +171,7 @@ function messageView(m: MessageRecord | TaskMessage, recorded: boolean): HTMLEle
     // 专业助手问你的编号问题：任务群的输入框交给协调助手，答问题要在对话里点「回复这个问题」
     const ref = /^Q(\d+)\s/.exec(m.body);
     const reply = ref ? [' · ', h('a', { href: chatLink({ sessionId: m.sessionId, reply: Number(ref[1]) }) }, '去对话里回复')] : [];
-    return sysLine(...autoCode(m.body), ` · ${streamTime(m.createdAt)}`, ...reply);
+    return sysLine(...sysText(m.body), ` · ${streamTime(m.createdAt)}`, ...reply);
   }
   const mine = m.role === 'user';
   const meta: Child[] = [
