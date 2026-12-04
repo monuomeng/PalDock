@@ -28,17 +28,21 @@ describe('评估开关（research-task-analysis.md 2.5）', () => {
     expect(mcpToolsFor('coordinator').map((t) => t.name)).not.toContain('save_output');
   });
 
-  it('开着：协调助手按「改不改文件」分、提到 save_output，其余各条不变；单人助手的说明不变；工具列出 save_output', () => {
+  it('开着：协调助手按「改不改文件」分、提到 save_output，规则末尾加一条 request_user_action，其余各条不变；单人助手的说明不变；工具列出 save_output 和 request_user_action', () => {
     const off = texts();
     setCoordinatorEval(true);
     const on = texts();
     expect(on.coordinator).toContain('只读的事你自己做完直接回答，不出计划');
     expect(on.coordinator).toContain('save_output');
     expect(on.coordinator).not.toContain('简单的问题直接回答');
-    // 只换了第 1、2 条的开头，其余行一字不差
+    // 规则末尾（项目那一行之前）多一条 E1；去掉它，只换了第 1、2 条的开头，其余行一字不差
+    const added = on.coordinator.split('\n').filter((line) => line.includes('request_user_action'));
+    expect(added).toEqual(['- 只有用户能做的事（在他那边跑查询或命令、提供文件或数据、登录某个系统）用 request_user_action 出一张「需要你做」卡片：写清做什么、做完把什么发回来；完整的查询或命令放进 content，不要截断。发完这一轮就结束，等他回复。']);
+    expect(on.coordinator.split('\n').at(-2)).toBe(added[0]);
     const diff = (a: string, b: string) => a.split('\n').filter((line, i) => line !== b.split('\n')[i]).length;
-    expect(diff(on.coordinator, off.coordinator)).toBe(2);
+    expect(diff(on.coordinator.replace(`${added[0]}\n`, ''), off.coordinator)).toBe(2);
+    expect(off.coordinator).not.toContain('request_user_action');
     expect([on.direct, on.worktree, on.readonly]).toEqual([off.direct, off.worktree, off.readonly]);
-    expect(mcpToolsFor('coordinator', true).map((t) => t.name)).toContain('save_output');
+    expect(mcpToolsFor('coordinator', true).map((t) => t.name)).toEqual(expect.arrayContaining(['save_output', 'request_user_action']));
   });
 });
