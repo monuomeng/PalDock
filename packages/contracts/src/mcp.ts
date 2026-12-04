@@ -375,9 +375,22 @@ export const EVAL_TOOLS: ReadonlySet<McpToolName> = new Set(['save_output', 'req
 /** 开关状态下这个工具存在吗。 */
 export const mcpToolEnabled = (name: McpToolName, evalOn: boolean): boolean => evalOn || !EVAL_TOOLS.has(name);
 
+/**
+ * 还在评估的参数（同一个开关）：参数的说明专业助手在工具列表里看得到，也是提示词。
+ * 开关关着时不列出，带了按未知字段拒绝（参数都是 strict）。
+ */
+const EVAL_FIELDS: Partial<Record<McpToolName, Record<string, true>>> = { submit_result: { needsUser: true } };
+
+/** 开关状态下这个工具的参数。 */
+export function mcpToolArgs(name: McpToolName, evalOn: boolean): z.ZodType {
+  const args: z.ZodType = MCP_TOOLS[name].args;
+  const gated = EVAL_FIELDS[name];
+  return evalOn || !gated ? args : (args as z.ZodObject).omit(gated);
+}
+
 /** 某个角色能看到的工具（MCP tools/list）。 */
 export function mcpToolsFor(role: AgentRole, evalOn = false): McpToolDefinition[] {
   return Object.entries(MCP_TOOLS)
     .filter(([name, tool]) => tool.roles.includes(role) && mcpToolEnabled(name as McpToolName, evalOn))
-    .map(([name, tool]) => ({ name, description: tool.description, inputSchema: z.toJSONSchema(tool.args, { io: 'input' }) as Record<string, unknown> }));
+    .map(([name, tool]) => ({ name, description: tool.description, inputSchema: z.toJSONSchema(mcpToolArgs(name as McpToolName, evalOn), { io: 'input' }) as Record<string, unknown> }));
 }

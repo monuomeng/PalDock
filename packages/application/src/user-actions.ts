@@ -1,4 +1,4 @@
-import { CodedError, USER_ACTION_INLINE_BYTES, USER_ACTION_INLINE_LINES, type McpToolArgs, type NewUserAction, type PersistentEvent, type StorePort, type UserActionRecord } from '@paldock/contracts';
+import { CodedError, USER_ACTION_INLINE_BYTES, USER_ACTION_INLINE_LINES, type ChannelProvider, type Change, type McpToolArgs, type NewUserAction, type PersistentEvent, type StorePort, type UserActionRecord } from '@paldock/contracts';
 import { taskMachine } from '@paldock/domain';
 import { landingSession, originSession } from './landing-session.js';
 import { userReplyPrompt } from './prompts.js';
@@ -39,47 +39,74 @@ export class UserActionService {
     const run = store.runs.getRun(runId);
     const session = run?.sessionId ? store.coordinator.getMainSession(run.sessionId) : undefined;
     if (!run || !session) throw new CodedError('bad_request', '只有对话里的协调助手能发「需要你做」卡片');
-    const record = this.create(runId, { workspaceId: session.workspaceId, taskId: session.taskId, sessionId: session.sessionId, subtaskId: null, source: 'coordinator' }, args);
+    const where = { workspaceId: session.workspaceId, taskId: session.taskId, sessionId: session.sessionId, subtaskId: null, source: 'coordinator' as const };
+    this.checkRoom(where.sessionId, `这个对话里已经有 ${MAX_OPEN_ACTIONS} 张卡片在等用户，先等他回，或在回复里问他还要不要做`);
+    const { record, events } = this.insert(runId, where, args, this.content(runId, args));
+    this.deps.publish(events);
     return { actionId: record.id, next: '卡片已经出在对话里了。这一轮到此结束，不要再说一遍卡片内容；他回复后 PalDock 会叫醒你，唤醒里带着这张卡片。' };
   }
 
   /**
    * 计划节点的成员交接时带了 needsUser（3.2）：卡片出在任务的发起对话里（没有发起对话的落到项目最近活跃的对话），节点等你。
-   * 闸门见到这张卡片不判未达成、不判卡住（ReviewGate.afterWork）；你回了由 answerNode 开新一轮。
+   * 卡片和交接（handoff，submit_result 记交接）在同一个事务里写：交接没写成就不留卡片。返回交接，事件里加上卡片的，由调用方在事务后一起发。
+   * 太长的内容先另存（文件不在事务里）。闸门见到这张卡片不判未达成、不判卡住（ReviewGate.afterWork）；你回了由 answerNode 开新一轮。
    */
-  requestFromNode(runId: string, args: McpToolArgs<'request_user_action'>): UserActionRecord {
+  requestFromNode<T>(runId: string, args: McpToolArgs<'request_user_action'>, handoff: () => Change<T>): Change<T> {
     const { store } = this.deps;
     const run = store.runs.getRun(runId);
     const subtask = run && store.tasks.getSubtask(run.subtaskId);
     const task = subtask && store.tasks.getTask(subtask.taskId);
     if (!run || !subtask?.planId || !task) throw new CodedError('bad_request', '只有计划里的步骤能在交接时要用户做事');
     const session = originSession(store, task.id) ?? landingSession(store, task.workspaceId, this.deps.publish);
-    return this.create(runId, { workspaceId: task.workspaceId, taskId: task.id, sessionId: session.sessionId, subtaskId: subtask.id, source: 'node' }, args);
+    const where = { workspaceId: task.workspaceId, taskId: task.id, sessionId: session.sessionId, subtaskId: subtask.id, source: 'node' as const };
+    // 成员没法「在回复里问他」：这一步先按没达成交接
+    this.checkRoom(where.sessionId, `对话里已经有 ${MAX_OPEN_ACTIONS} 张卡片在等用户，这次出不了卡片。这一步先用 submit_result 交接，goalMet 填 false，写清楚缺什么、要用户提供什么`);
+    const content = this.content(runId, args);
+    return store.transaction(() => {
+      const card = this.insert(runId, where, args, content);
+      const done = handoff();
+      return { record: done.record, events: [...card.events, ...done.events] };
+    });
   }
 
   /**
-   * 节点的卡片你回了（卡片上「我发回来了」「不做了」）：你的话进发起对话（不唤醒协调助手），卡片关掉，
-   * 节点放回排队、续用同一个会话开新一轮，带上卡片和你的原话。不记审阅结论，不算返工。
-   * 同一张卡片同样的话重发（网络重发）：已经这样关了就当处理过。
+   * 节点的卡片你回了（卡片上「我发回来了」「不做了」，或对话里只有这一张在等时打的字）：你的话进对话，
+   * 记一次已办完的唤醒（只为同一幂等键重发只算一次，协调助手不跑），卡片关掉；节点放回排队、续用同一个会话开新一轮，
+   * 带上卡片和你的原话。不记审阅结论，不算返工。返回消息和唤醒编号；重发的返回 undefined。
    */
-  answerNode(action: UserActionRecord, expectedVersion: number, text: string, declined: boolean): void {
+  answerNode(
+    action: UserActionRecord,
+    expectedVersion: number,
+    text: string,
+    declined: boolean,
+    via: { dedupeKey: string; channel: ChannelProvider | null; source: string | null },
+  ): { messageId: number; wakeId: number } | undefined {
     const { store } = this.deps;
-    const status = declined ? 'declined' : 'answered';
-    if (action.status === status && action.reply === text) return;
     const subtask = action.subtaskId ? store.tasks.getSubtask(action.subtaskId) : undefined;
     if (!subtask) throw new CodedError('not_found', '等这张卡片的步骤不在了');
-    const events = store.transaction(() => {
-      const message = store.messages.append(action.sessionId, 'user', declined ? `不做「${action.title}」：${text}` : text, null, null, null, null, action.taskId);
-      const closed = store.userActions.close(action.id, expectedVersion, status, text, message.record.id);
+    const done = store.transaction(() => {
+      const wake = store.coordinator.addWake({ sessionId: action.sessionId, trigger: 'user_message', dedupeKey: via.dedupeKey, summary: `对计划里那一步的卡片「${action.title}」的回复，已交回那一步` });
+      if (!wake) return undefined;
+      const message = store.messages.append(action.sessionId, 'user', declined ? `不做「${action.title}」：${text}` : text, null, via.channel, via.source, null, action.taskId);
+      store.coordinator.setWakeMessage(wake.record.id, message.record.id);
+      const finished = store.coordinator.setWake(wake.record.id, 'done', { note: '交回计划里的那一步' });
+      const closed = store.userActions.close(action.id, expectedVersion, declined ? 'declined' : 'answered', text, message.record.id);
       // 步骤还在等你（没被叫停、没被别处改过）才放回排队
       const resume = subtask.status === 'waiting_dependency' && store.userActions.openOfSubtask(subtask.id).length === 0;
       const moved = resume ? store.tasks.transitionSubtask(subtask.id, subtask.version, 'queued', declined ? `你不做「${action.title}」` : `你发回来了「${action.title}」`).events : [];
-      return { all: [...message.events, ...closed.events, ...moved, ...(resume ? settleTask(store, subtask.taskId) : [])], resume };
+      return {
+        ids: { messageId: message.record.id, wakeId: wake.record.id },
+        events: [...message.events, ...wake.events, ...finished.events, ...closed.events, ...moved, ...(resume ? settleTask(store, subtask.taskId) : [])],
+        resume,
+      };
     });
-    this.deps.publish(events.all);
-    if (!events.resume) return;
-    const thread = store.runs.latestRun(subtask.id)?.nativeThreadId;
-    this.deps.enqueue?.(subtask.id, { prompt: userReplyPrompt(subtask.goal, action, text, declined), ...(thread ? { threadId: thread } : {}) });
+    if (!done) return undefined;
+    this.deps.publish(done.events);
+    if (done.resume) {
+      const thread = store.runs.latestRun(subtask.id)?.nativeThreadId;
+      this.deps.enqueue?.(subtask.id, { prompt: userReplyPrompt(subtask.goal, action, text, declined), ...(thread ? { threadId: thread } : {}) });
+    }
+    return done.ids;
   }
 
   /** 任务叫停或结束：节点在等你的卡片作废（等的那一方已经不在了）。 */
@@ -95,28 +122,20 @@ export class UserActionService {
     if (open.length > 0) this.deps.publish(store.transaction(() => open.flatMap((a) => store.userActions.close(a.id, a.version, 'void', null, null).events)));
   }
 
-  private create(runId: string, where: Pick<NewUserAction, 'workspaceId' | 'taskId' | 'sessionId' | 'subtaskId' | 'source'>, args: McpToolArgs<'request_user_action'>): UserActionRecord {
-    const { store } = this.deps;
-    if (store.userActions.openOfSession(where.sessionId).length >= MAX_OPEN_ACTIONS) {
-      throw new CodedError('bad_request', `这个对话里已经有 ${MAX_OPEN_ACTIONS} 张卡片在等用户，先等他回，或在回复里问他还要不要做`);
-    }
+  private checkRoom(sessionId: string, full: string): void {
+    if (this.deps.store.userActions.openOfSession(sessionId).length >= MAX_OPEN_ACTIONS) throw new CodedError('bad_request', full);
+  }
+
+  /** 卡片上摆的内容：太长的另存到任务的输出目录（和 save_output 同一个地方、同样的规则），卡上写文件名和大小。 */
+  private content(runId: string, args: McpToolArgs<'request_user_action'>): Pick<NewUserAction, 'content' | 'contentPath' | 'contentBytes'> {
     const content = args.content ?? null;
     const bytes = content ? Buffer.byteLength(content, 'utf8') : 0;
-    // 太长的另存到任务的输出目录（和 save_output 同一个地方、同样的规则），卡上写文件名和大小
     const long = content !== null && (bytes > USER_ACTION_INLINE_BYTES || lineCount(content) > USER_ACTION_INLINE_LINES);
-    const contentPath = long ? this.saveLong(runId, args.contentName ?? '需要你做.txt', content) : null;
-    const { record, events } = store.userActions.create({
-      ...where,
-      runId,
-      title: args.title,
-      steps: args.steps,
-      content: long ? null : content,
-      contentPath,
-      contentBytes: bytes,
-      sendBack: args.sendBack,
-    });
-    this.deps.publish(events);
-    return record;
+    return long ? { content: null, contentPath: this.saveLong(runId, args.contentName ?? '需要你做.txt', content), contentBytes: bytes } : { content, contentPath: null, contentBytes: bytes };
+  }
+
+  private insert(runId: string, where: Pick<NewUserAction, 'workspaceId' | 'taskId' | 'sessionId' | 'subtaskId' | 'source'>, args: McpToolArgs<'request_user_action'>, content: Pick<NewUserAction, 'content' | 'contentPath' | 'contentBytes'>) {
+    return this.deps.store.userActions.create({ ...where, ...content, runId, title: args.title, steps: args.steps, sendBack: args.sendBack });
   }
 
   private saveLong(runId: string, name: string, content: string): string {
@@ -128,10 +147,18 @@ export class UserActionService {
   }
 }
 
+/** 这句话是哪张卡片的回复：指明了的（卡片上的按钮）那张；没指明时对话里只有一张在等（不分来源）就是它。 */
+export function cardFor(store: StorePort, sessionId: string, pick?: { actionId: string }): UserActionRecord | undefined {
+  const open = store.userActions.openOfSession(sessionId);
+  const chosen = pick ? open.find((a) => a.id === pick.actionId) : open.length === 1 ? open[0] : undefined;
+  if (pick && !chosen) throw new CodedError('conflict', '这张卡片已经处理过了，请刷新');
+  return chosen;
+}
+
 /**
  * 你在对话里说了一句话：这个对话里有在等你的卡片时，给协调助手的唤醒加上卡片原文。
- * 指明了卡片（卡片上的按钮），或者只有一张在等：这句就是那张的回复，卡片记成你发回来了（或不做了）。
- * 有两张以上又没指明：不替你关，唤醒里列出来，协调助手按内容判断，判断不了问一句。
+ * 这句是协调助手那张卡片的回复（cardFor）：卡片记成你发回来了（或不做了）。节点的卡片不走这里（CoordinatorService 交回那一步）。
+ * 有两张以上又没指明：不替你关，唤醒里列出来，协调助手按内容判断，判断不了问一句；节点的卡片写明要他在卡片上点。
  */
 export function bindReply(
   store: StorePort,
@@ -140,9 +167,7 @@ export function bindReply(
   summary: string,
   pick?: { actionId: string; expectedVersion: number; declined: boolean },
 ): { summary: string; close?: (messageId: number) => PersistentEvent[] } {
-  const open = store.userActions.openOfSession(sessionId).filter((a) => a.source === 'coordinator');
-  const chosen = pick ? open.find((a) => a.id === pick.actionId) : open.length === 1 ? open[0] : undefined;
-  if (pick && !chosen) throw new CodedError('conflict', '这张卡片已经处理过了，请刷新');
+  const chosen = cardFor(store, sessionId, pick);
   if (chosen) {
     const declined = pick?.declined ?? false;
     const head = declined ? '【用户不做「需要你做」卡片上的事】' : '【这是对「需要你做」卡片的回复】';
@@ -151,7 +176,9 @@ export function bindReply(
       close: (messageId) => store.userActions.close(chosen.id, pick?.expectedVersion ?? chosen.version, declined ? 'declined' : 'answered', text, messageId).events,
     };
   }
+  const open = store.userActions.openOfSession(sessionId);
   if (open.length === 0) return { summary };
-  const list = open.map((a) => `「${a.title}」`).join('');
-  return { summary: `${summary}\n\n（这个对话里有 ${open.length} 张「需要你做」卡片在等他：${list}。按内容判断他回的是哪张；判断不了就问他一句。）` };
+  const list = open.map((a) => `「${a.title}」${a.source === 'node' ? '（计划里的一步在等）' : ''}`).join('');
+  const nodes = open.some((a) => a.source === 'node') ? '计划里的一步在等的卡片，他要在卡片上点「我发回来了」才交得回去，回复里提醒他一句；' : '';
+  return { summary: `${summary}\n\n（这个对话里有 ${open.length} 张「需要你做」卡片在等他：${list}。${nodes}按内容判断他回的是哪张；判断不了就问他一句。）` };
 }

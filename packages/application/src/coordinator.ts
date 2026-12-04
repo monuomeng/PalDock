@@ -22,7 +22,7 @@ import { headline, isResumeFailure, isUnmetClosed, P3_DEFAULTS, runMachine, task
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
-import { bindReply, type UserActionService } from './user-actions.js';
+import { bindReply, cardFor, type UserActionService } from './user-actions.js';
 import { capText, FRAME_CAPS } from './frame-caps.js';
 import { allowForTask } from './grant-exceptions.js';
 import { agentOfRole, executorOfRole } from './agent-service.js';
@@ -30,7 +30,7 @@ import { dirtyFiles } from './git.js';
 import { nodeTitle } from './task-graph-scheduler.js';
 import { errorText, MicroBatch } from './util.js';
 import { ASK_WAKE_MARK } from './approval-conversation.js';
-import { HOST_SOURCE } from './stop-service.js';
+import { HOST_SOURCE, isStopIntent } from './stop-service.js';
 import { createSession, landingSession, originSession, recentSessions } from './landing-session.js';
 
 /**
@@ -322,12 +322,6 @@ export class CoordinatorService {
   answerAction(actionId: string, expectedVersion: number, text: string, declined: boolean, idempotencyKey: string): void {
     const action = this.store.userActions.get(actionId);
     if (!action) throw new CodedError('not_found', '这张卡片不存在');
-    // 节点在等的卡片：回复交回那个步骤开新一轮，不唤醒协调助手
-    if (action.source === 'node') {
-      const actions = this.deps.userActions?.();
-      if (!actions) throw new CodedError('internal', '「需要你做」卡片的功能没启动');
-      return actions.answerNode(action, expectedVersion, text, declined);
-    }
     const body = declined ? `不做「${action.title}」：${text}` : text;
     this.ingest(action.sessionId, body, `act:${idempotencyKey}`, declined ? text : body, null, null, null, { actionId, expectedVersion, declined });
   }
@@ -356,8 +350,19 @@ export class CoordinatorService {
     pick?: Parameters<typeof bindReply>[4],
   ): { messageId: number; wakeId: number; handled: boolean } | undefined {
     this.session(sessionId);
+    // 同一幂等键重发：这句已经进过对话，什么都不写（先于绑卡片：卡片已被第一次关掉，再绑会报「已经处理过」）
+    if (this.store.coordinator.wakeByKey(dedupeKey)) return void this.schedule(sessionId);
+    // 这句是计划里某一步在等的卡片的回复（指明了，或对话里只有这一张在等）：交回那一步，不唤醒协调助手。
+    // 打字说「停止」之类的不算回复，照常交给宿主叫停
+    const card = taskId || (!pick && isStopIntent(text)) ? undefined : cardFor(this.store, sessionId, pick);
+    if (card?.source === 'node') {
+      const actions = this.deps.userActions?.();
+      if (!actions) throw new CodedError('internal', '「需要你做」卡片的功能没启动');
+      // 卡片上「不做了」时 text 是「不做「标题」：原因」、summary 是原因；交回那一步的是你的原话
+      const ids = actions.answerNode(card, pick?.expectedVersion ?? card.version, pick ? summary : text, pick?.declined ?? false, { dedupeKey, channel, source });
+      return ids && { ...ids, handled: true };
+    }
     const added = this.store.transaction(() => {
-      // 同一幂等键重发：这句已经进过对话，什么都不写（先于绑卡片：卡片已被第一次关掉，再绑会报「已经处理过」）
       if (this.store.coordinator.wakeByKey(dedupeKey)) return undefined;
       // 对话里有在等你的「需要你做」卡片（E1）：唤醒带上卡片原文，只有一张或你指明了哪张时这句就是它的回复；任务群里说的话不算
       const bound = taskId ? undefined : bindReply(this.store, sessionId, text, summary, pick);

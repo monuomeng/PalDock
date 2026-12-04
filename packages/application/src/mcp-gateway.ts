@@ -4,6 +4,7 @@ import {
   CodedError,
   isMcpTool,
   MCP_TOOLS,
+  mcpToolArgs,
   mcpToolEnabled,
   mcpToolsFor,
   type McpToolArgs,
@@ -161,10 +162,12 @@ export class McpGateway {
       throw new CodedError(code, message);
     };
     if (!this.stillValid(caller)) return deny('unauthorized', 'revoked', '这次 Run 已结束，令牌已作废');
-    if (!isMcpTool(tool) || !mcpToolEnabled(tool, coordinatorEvalOn())) return deny('bad_request', 'unknown_tool', `没有工具 ${tool}`);
+    const evalOn = coordinatorEvalOn();
+    if (!isMcpTool(tool) || !mcpToolEnabled(tool, evalOn)) return deny('bad_request', 'unknown_tool', `没有工具 ${tool}`);
     const spec = MCP_TOOLS[tool];
     if (!(spec.roles as readonly string[]).includes(caller.role)) return deny('unauthorized', 'role', `${caller.role} 不能调用 ${tool}`);
-    const args = spec.args.safeParse(rawArgs ?? {});
+    // 还在评估的参数（submit_result.needsUser）开关关着时不认：按未知字段拒绝
+    const args = mcpToolArgs(tool, evalOn).safeParse(rawArgs ?? {});
     if (!args.success) return deny('bad_request', 'invalid_args', args.error.issues[0]?.message ?? '参数错误');
     try {
       // 主会话里协调助手的每次调用都计数：到软上限在结果里提醒收尾，超过硬上限这里就抛错
@@ -219,13 +222,10 @@ export class McpGateway {
       case 'submit_result': {
         if (this.reviewRun(caller)) throw new CodedError('bad_request', '审阅请用 submit_review 交结论');
         const { summary, notes, goalMet, needsUser } = args as McpToolArgs<'submit_result'>;
-        // 要用户做事（E1）：先出卡片（对话里卡片太多时整次提交不算，助手可以改了再交），节点交接后等你，闸门不判
-        if (needsUser) {
-          if (this.deps.store.runs.getHandoff(caller.runId)) throw new CodedError('conflict', '这次 Run 已经提交过交接记录');
-          this.userActions().requestFromNode(caller.runId, needsUser);
-        }
         // 目标达成没有（2026-12-02 飞书复测：脚本缺失、进程没起来，如实报告了就被当成完成）：闸门据此判定，没达成交给用户
-        const { record, events } = this.deps.store.runs.submitHandoff(caller.runId, summary, notes ?? null, goalMet);
+        const handoff = () => this.deps.store.runs.submitHandoff(caller.runId, summary, notes ?? null, goalMet);
+        // 要用户做事（E1，评估开关开着才有这个参数）：卡片和交接同一个事务，节点交接后等你，闸门不判
+        const { record, events } = needsUser ? this.userActions().requestFromNode(caller.runId, needsUser, handoff) : handoff();
         this.deps.publish(events);
         const next = needsUser
           ? '「需要你做」卡片已经出在对话里，这一步等用户。这一轮到此结束；他回了 PalDock 会开新一轮，带上他的回复'
