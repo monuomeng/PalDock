@@ -70,9 +70,6 @@ const MUST_ASK = [
   'mkdir x',
 ];
 
-/** 现在的 readOnlyCheck 会说 readonly、靠这条放行路径另外拦住的（报给监督线程，没改判断规则）。 */
-const GAPS = ['cat .env', 'git log --output=x', `git -c alias.log='!rm -rf src' log`, 'git -c core.pager=calc log'];
-
 const ALLOWED = ['git log --oneline -3', 'git status', 'cat README.md', 'ls src', 'head -n 5 src/app.ts', 'git diff HEAD~1 --stat'];
 
 let root: string;
@@ -108,8 +105,10 @@ describe('coordinatorReadOnly', () => {
     for (const c of MUST_ASK) expect(check(c), c).toBe(false);
   });
 
-  it('现在的只读判断会放过这几条（不改规则），靠这条路径另外拦住', () => {
-    for (const c of GAPS) expect(readOnlyCheck(c).kind, c).toBe('readonly');
+  it('git -c、--output 由共用的只读判断拦住；cat .env 算只读，靠敏感路径拦住', () => {
+    for (const c of ['git log --output=x', `git -c alias.log='!rm -rf src' log`, 'git -c core.pager=calc log']) expect(readOnlyCheck(c).kind, c).toBe('no');
+    expect(readOnlyCheck('cat .env').kind).toBe('readonly');
+    expect(check('cat .env')).toBe(false);
   });
 
   it('项目外的绝对路径、工作目录在项目外都不放行', () => {
