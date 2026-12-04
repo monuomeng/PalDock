@@ -1,5 +1,6 @@
 import type { Enforcement, GrantAccess, GrantException, GrantOp, GrantTier, ProjectGrant, TaskGrantScope } from '@paldock/contracts';
 import type { OperationKind } from './approval-policy.js';
+import { shellWords } from './shell-words.js';
 
 /**
  * 项目授权与任务授权（P4-14，2026-11-27 Willem 定）。
@@ -173,6 +174,8 @@ const HIDDEN_ACTION = /[`>]|\$\(|@\(|(?:^|[^&])&(?!&)|\b(?:iex|Invoke-|Start-Pro
 const WRAPPER = /^\s*(?:"[^"]+\.exe"|'[^']+\.exe'|\S+\.exe)\s+(?:-NoProfile\s+|-NonInteractive\s+)*-Command\s+(?:"([\s\S]*)"|'([\s\S]*)'|([\s\S]*))$/i;
 const STRING = /"([^"]*)"|'([^']*)'/g;
 const ABSOLUTE = /^(?:[A-Za-z]:)?[\\/]/;
+/** 能通配到 .. 的一段（.* .? .[.] 之类）。 */
+const DOT_GLOB = /(?:^|[\\/])\.[*?[]/;
 const PARENT = /(?:^|[\s'"=\\/])\.\.(?:[\\/]|$|[\s'"])/;
 
 /** 只读判断的结果：readonly 带碰到的绝对路径；uncertain 是每一句都只读、但有变量展开不出来（交协调助手）；no 不是只读。 */
@@ -200,6 +203,11 @@ export function readOnlyCheck(command: string): ReadOnlyCheck {
   const text = (wrapped ? (wrapped[1] ?? wrapped[2] ?? wrapped[3] ?? '') : command).trim();
   // 续行（行尾的 \ 或 `）：下一行接在这一句后面，按行拆开就看错了（2026-12-04 实测 git diff --out\⏎put=x）
   if (!text || HIDDEN_ACTION.test(text) || PARENT.test(text) || ENV_VAR.test(text) || /[\\`][ \t]*\r?\n/.test(text)) return { kind: 'no' };
+  // 按 shell 规则去引号拼起来再看一遍（2026-12-04 监督线程探测：.''./other 是 ../other，/e""tc 是 /etc）：
+  // 跳出上级、家目录和 ~- 这类写法、能通配到 .. 的一段都不算只读；拼出来的绝对路径最后并进碰到的路径
+  const dequoted = shellWords(text).words;
+  const plain = dequoted.join(' ');
+  if (PARENT.test(plain) || ENV_VAR.test(plain) || dequoted.some((w) => w.startsWith('~') || DOT_GLOB.test(w))) return { kind: 'no' };
   const vars = new Map<string, string[]>();
   const unresolved = new Set<string>();
   const expand = (s: string): string[] => {
@@ -264,6 +272,8 @@ export function readOnlyCheck(command: string): ReadOnlyCheck {
     literals(part);
   }
   if (unresolved.size > 0) return { kind: 'uncertain', reason: `变量 ${[...unresolved].map((v) => `$${v}`).join('、')} 展开不出来，判断不了读的是哪里` };
+  // PowerShell 的逗号是数组分隔（"a","b" 拼起来是 a,b），按逗号拆开再取
+  for (const w of dequoted.flatMap((x) => x.split(','))) if (!w.includes('$') && ABSOLUTE.test(w) && !paths.includes(msys(w))) paths.push(msys(w));
   return { kind: 'readonly', paths };
 }
 

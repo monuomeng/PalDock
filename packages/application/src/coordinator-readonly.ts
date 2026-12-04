@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
-import { commandWords, readOnlyCheck } from '@paldock/domain';
+import { commandWords, readOnlyCheck, shellWords } from '@paldock/domain';
 import { isInsideReal } from '@paldock/platform';
 import { SENSITIVE_GIT } from './sensitive-path.js';
 
@@ -15,6 +15,8 @@ const WINDOWS_PATH = /(^|[\s'"=(])([A-Za-z]:[\\/]|\\\\)/;
  */
 export function coordinatorReadOnly(command: string, ctx: { cwd: string; roots: readonly string[]; sensitive: (path: string) => boolean }): boolean {
   if (readOnlyCheck(command).kind !== 'readonly' || SENSITIVE_GIT.test(command)) return false;
+  // 通配符、~- 这类真实 shell 会读到哪里说不准的：问（2026-12-04 监督线程探测）
+  if (shellWords(command).uncertain) return false;
   // 不在 Windows 上时 C:\… 会被当成相对路径解析到工作目录里：一律不放行（用例和真实命令可能跨平台）
   if (process.platform !== 'win32' && WINDOWS_PATH.test(command)) return false;
   const inside = (p: string) => ctx.roots.some((root) => isInsideReal(root, p));

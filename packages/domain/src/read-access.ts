@@ -43,8 +43,8 @@ const SENSITIVE_UNDER_HOME = [
   '.config/google-chrome',
 ];
 
-/** 不论在哪都算敏感：仓库的 .git/config（远端地址可能带令牌）、.git-credentials、.netrc。 */
-const SENSITIVE_ANYWHERE = /(?:^|\/)\.git\/config$|(?:^|\/)(?:\.git-credentials|[._]netrc)$/;
+/** 不论在哪都算敏感：仓库的 .git/config（远端地址可能带令牌）、.git/credentials（credential.helper store --file 常用的位置）、.git-credentials、.netrc。 */
+const SENSITIVE_ANYWHERE = /(?:^|\/)\.git\/(?:config|credentials)$|(?:^|\/)(?:\.git-credentials|[._]netrc)$/;
 
 const SENSITIVE_NAME = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain))$/;
 /** 文件名看起来像密钥（.env*、*.pem、*.key、私钥文件……），不看位置。 */

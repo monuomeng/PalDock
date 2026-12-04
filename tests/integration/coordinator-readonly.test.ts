@@ -128,6 +128,28 @@ describe('coordinatorReadOnly', () => {
     expect(check(`cat ${join(other, 'a.txt')}`)).toBe(false);
   });
 
+  // 监督线程 2026-12-04 11:15Z 的探测（readonly-probes-2026-12-04.md）：引号拼接、反斜杠、通配符、~- 都不能绕过
+  it('引号拼接、反斜杠转义、通配符、~- 这类写法都不放行；原来就问的照旧问；正常命令照旧放行', () => {
+    mkdirSync(join(root, 'other'));
+    writeFileSync(join(root, 'other', 'secret'), 's');
+    const bypass = [
+      'cat /e""tc/passwd', "cat /e''tc/passwd", "cat .''./other/secret", 'cat .e""nv', "cat .e''nv", 'cat .e\\nv',
+      'cat .en*', 'cat .e[n]v', 'cat *', 'cat src/*', 'cat ?EADME.md', 'cat ~-/x',
+      'git show HEAD:.e""nv', "git show HEAD:.e''nv", 'git show HEAD:.e\\nv', "git -C .''./other log",
+      'cat ..[/]other/secret',
+    ];
+    const asked = [
+      'cat /etc/passwd', 'ls /', 'cat ../other/secret', 'cat src/../../other/secret', "cat '/etc'/passwd", 'cat "/etc"/passwd', 'cat /et"c"/passwd',
+      "cat $'/etc/passwd'", 'cat /etc/passw[d]', 'cat /{etc,x}/passwd', 'cat ..""/other/secret', "cat '..'/other/secret", 'cat ".env"', 'cat ./.env',
+      'cat src/../.env', 'cat README.md .env', 'cat ~/.bashrc', 'cat ~root/.ssh/id_rsa', 'cat $HOME/x', 'cat ${PWD}/../x', 'cat <(cat /etc/passwd)',
+      'cat $(echo /etc/passwd)', 'cat < /etc/passwd', 'git -C /etc status', 'git -C ../other status', 'git show HEAD:./.env', 'git diff HEAD -- .env',
+      'git log -p -- .env', 'cat .git/credentials', 'cat .git-credentials',
+    ];
+    const normal = ['cat README.md', 'cat ./README.md', 'git status', 'git log --oneline -5', 'git diff', 'ls', 'ls src', 'git show HEAD:README.md', 'cat .git/HEAD'];
+    for (const c of [...bypass, ...asked]) expect(check(c), c).toBe(false);
+    for (const c of normal) expect(check(c), c).toBe(true);
+  });
+
   it('Windows 盘符路径、UNC 路径：不在 Windows 上时不会被当成工作目录里的相对路径放行', () => {
     for (const c of ['type C:\\Users\\x\\.aws\\credentials', 'cat D:/secrets.txt', 'type \\\\server\\share\\a.txt']) expect(check(c), c).toBe(false);
   });

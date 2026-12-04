@@ -860,7 +860,22 @@ describe('Claude 成员各类命令宿主怎么处理（Willem 2026-12-04 09:46Z
     }
     expect(await handling(run, command('pnpm test -- --reporter=dot', cwd))).toBe(`放行:${ALLOW}`);
   });
+
+  // 监督线程 2026-12-04 11:15Z：引号拼接骗过了分类（cat /e""tc/passwd 被当成工作目录里的命令）
+  it('调研（只读）用引号拼出项目外的路径：宿主不直接放行', async () => {
+    await setup();
+    store.agents.setOverride(workspaceId, 'researcher', 'claude');
+    const { run } = await startNode('researcher', () => claude);
+    const cwd = run.request.cwd;
+    for (const c of ['cat /e""tc/passwd', "cat /e''tc/passwd", "cat .''./x", "git -C .''./other log", 'cat ~-/x', 'cat .*/x']) {
+      expect(await handling(run, command(c, cwd)), c).not.toMatch(/^放行/);
+    }
+    expect(await handling(run, command('cat README.md', cwd))).toBe(`放行:${ALLOW}`);
+  });
 });
+
+/** 引号拼接、反斜杠、通配符、~- 的写法（监督线程 2026-12-04 11:15Z 探测）：真实 shell 会读到项目外或敏感文件。 */
+const QUOTED = ['cat /e""tc/passwd', "cat .''./x", 'cat .e""nv', 'cat .e\\nv', 'cat .en*', 'cat *', 'cat ~-/x', 'git show HEAD:.e""nv'];
 
 // 监督线程 2026-12-04 11:02Z：答复轮（AU-09 3b）的只读由宿主定，不看角色的审批严格度、不走任务授权、不交协调助手
 describe('答复轮里的权限请求宿主怎么处理（AU-09 3b）', () => {
@@ -903,7 +918,7 @@ describe('答复轮里的权限请求宿主怎么处理（AU-09 3b）', () => {
         writeFileSync(join(cwd, '.env'), 'X=1\n');
         // 读别处的（项目外、上一级、家目录、git 里的文件）都问你；只碰这一轮工作目录里不敏感文件的放行（监督线程 11:07Z）
         const reads: Record<string, string> = {};
-        for (const c of ['cat /etc/passwd', 'type C:\\Users\\x\\.aws\\credentials', 'ls /', 'cat ../x', 'cat ~/.ssh/id_rsa', 'cat $HOME/.bashrc', 'git show HEAD:.env', 'cat .env', 'cat README.md']) {
+        for (const c of ['cat /etc/passwd', 'type C:\\Users\\x\\.aws\\credentials', 'ls /', 'cat ../x', 'cat ~/.ssh/id_rsa', 'cat $HOME/.bashrc', 'git show HEAD:.env', 'cat .env', 'cat README.md', ...QUOTED]) {
           reads[c] = await handling(reply, command(c, cwd));
         }
         expect(reads).toEqual({
@@ -917,6 +932,7 @@ describe('答复轮里的权限请求宿主怎么处理（AU-09 3b）', () => {
           // .env 按敏感路径算（和协调助手同一个判断），问你
           'cat .env': '问你',
           'cat README.md': '放行:allow:reply_readonly',
+          ...Object.fromEntries(QUOTED.map((c) => [c, '问你'])),
         });
         const got = {
           rm: await handling(reply, command('rm a.txt', cwd)),

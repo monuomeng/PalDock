@@ -1,3 +1,4 @@
+import { shellWords } from './shell-words.js';
 import { readOnlyCheck } from './task-grant.js';
 
 /**
@@ -59,9 +60,12 @@ const withRevPath = (word: string): string[] => {
 /**
  * 命令里所有可能是路径的词（不要求带斜杠：`cat .env` 里的 .env 也算），主目录写法展开后按 cwd 解析、去重。
  * 用来判断命令碰没碰敏感路径（AU-06）：引号里的说明文字也会被当成路径，宁可多问。git 的 <rev>:<path> 另外取出冒号后面的路径。
+ * 两种切法都取（只会更严）：按引号、等号、逗号切开的片段，和按 shell 规则去引号拼起来的词（反斜杠两种读法，见 shellWords）。
+ * 通配符、~- 这类说不准的不在这里判断，调用方另看 shellWords(command).uncertain。
  */
 export function commandWords(command: string, cwd: string, home: string, resolve: (base: string, path: string) => string): string[] {
-  const words = command.split(/[\s'"`;|&<>(),=]+/).filter(isWord).flatMap(withRevPath);
+  const pieces = command.split(/[\s'"`;|&<>(),=]+/);
+  const words = [...pieces, ...shellWords(command).words].filter(isWord).flatMap(withRevPath);
   return [...new Set(words.map((w) => absoluteOf(expandHome(w, home), cwd, resolve)))];
 }
 

@@ -1,4 +1,5 @@
 import type { OperationKind } from './approval-policy.js';
+import { shellWords } from './shell-words.js';
 
 /**
  * 执行器要运行的命令 → 操作类型（纯函数，只看命令文本和工作目录，不采信执行器给的理由）。
@@ -56,10 +57,20 @@ const ENV_LOCATION = /(?:^|[\s'"`=])~(?:[\/]|$|[\s'"`])|\$HOME\b|\$\{HOME\}|\$en
 /** 开头的可执行文件路径（执行器常把命令包成 `C:\…\powershell.exe -Command …`），不算操作对象。 */
 const LEADING_PROGRAM = /^\s*(?:"[^"]+\.exe"|'[^']+\.exe'|\S+\.exe)(?=\s|$)/i;
 
-/** 命令是否涉及 worktree 以外的位置：出现 worktree 外的绝对路径、家目录或环境变量路径，或用 .. 跳出（真实 Codex 实测：越界写文件的路径以参数形式出现）。 */
+/** 能通配到 .. 的一段（.* .? .[.] 之类）。 */
+const DOT_GLOB = /(?:^|[\\/])\.[*?[]/;
+
+/**
+ * 命令是否涉及 worktree 以外的位置：出现 worktree 外的绝对路径、家目录或环境变量路径，或用 .. 跳出（真实 Codex 实测：越界写文件的路径以参数形式出现）。
+ * 原文看一遍，按 shell 规则去引号拼起来的词（cat /e""tc/passwd → /etc/passwd，反斜杠两种读法）再看一遍；
+ * 词以 ~ 开头（~- ~+ ~user 也算），或有一段能通配到 ..，也算外面（2026-12-04 监督线程探测）。
+ */
 function touchesOutside(command: string, ctx: CommandContext): boolean {
   const args = command.replace(LEADING_PROGRAM, '');
-  return PARENT_ESCAPE.test(args) || ENV_LOCATION.test(args) || (args.match(ABSOLUTE_PATHS) ?? []).some((path) => !ctx.isInside(ctx.worktree, path));
+  const outside = (text: string) => PARENT_ESCAPE.test(text) || ENV_LOCATION.test(text) || (text.match(ABSOLUTE_PATHS) ?? []).some((path) => !ctx.isInside(ctx.worktree, path));
+  if (outside(args)) return true;
+  const { words } = shellWords(args);
+  return words.some((w) => w.startsWith('~') || DOT_GLOB.test(w)) || outside(words.join(' '));
 }
 
 export function classifyCommand(command: string, ctx: CommandContext): OperationKind {
