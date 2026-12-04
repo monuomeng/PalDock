@@ -15,6 +15,10 @@ jobs:
     if: contains(github.event.head_commit.message, '[mac-pack]')
     runs-on: macos-latest
     timeout-minutes: 40
+    # 显式写 bash：GitHub 这时才加 -o pipefail，`… | tee 日志` 里打包失败这一步才会失败（9eefca8 那次 arm64 没打出来，这一步却显示成功）
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v6
@@ -22,20 +26,22 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      # 和 CI 不同：这里要下载 Electron（打包用 node_modules/electron/dist，也是 runner 本机架构 arm64 的那份）
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: mkdir -p mac-out
 
+      # electronDist 在 package.json 里指向本机装好的 Electron（Windows 打包机离线用）；pnpm 默认不跑 electron 的安装脚本，
+      # runner 上没有 node_modules/electron/dist，两种架构都清掉 electronDist，让 electron-builder 自己下载对应架构的 Electron
       - name: 打 arm64 dmg
         working-directory: apps/desktop
         run: >-
           pnpm exec electron-builder --mac dmg --arm64 --publish never
           -c.mac.identity=-
+          -c.electronDist=
           '-c.dmg.artifactName=PalDock-${version}-${arch}.${ext}'
           2>&1 | tee ../../mac-out/build-arm64.log
 
-      # x64 尽量打：electronDist 指向的是 arm64 的 Electron，x64 要清掉它让 electron-builder 自己下载 x64 版；失败不挡 arm64
+      # x64 尽量打：失败不挡 arm64
       - name: 打 x64 dmg（尽量）
         id: x64
         continue-on-error: true
@@ -48,17 +54,19 @@ jobs:
           2>&1 | tee ../../mac-out/build-x64.log
 
       - name: 签名和 Gatekeeper 检查（只记录，不判失败）
+        if: always()
         run: |
           set +e
-          app=release/desktop/mac-arm64/PalDock.app
           {
             echo "== sw_vers"; sw_vers
             echo "== uname -m"; uname -m
-            echo "== codesign -dv --verbose=4"; codesign -dv --verbose=4 "$app" 2>&1 || true
-            echo "== codesign --verify --deep --strict"; codesign --verify --deep --strict --verbose=2 "$app" 2>&1; echo "exit $?"
-            echo "== spctl -a -vv (execute)"; spctl -a -vv -t exec "$app" 2>&1; echo "exit $?"
+            for app in release/desktop/mac-arm64/PalDock.app release/desktop/mac/PalDock.app; do
+              echo "== codesign -dv --verbose=4 $app"; codesign -dv --verbose=4 "$app" 2>&1
+              echo "== codesign --verify --deep --strict $app"; codesign --verify --deep --strict --verbose=2 "$app" 2>&1; echo "exit $?"
+              echo "== spctl -a -vv -t exec $app"; spctl -a -vv -t exec "$app" 2>&1; echo "exit $?"
+            done
             for dmg in release/desktop/*.dmg; do
-              echo "== spctl dmg $dmg"; spctl -a -vv -t open --context context:primary-signature "$dmg" 2>&1; echo "exit $?"
+              echo "== spctl -t open $dmg"; spctl -a -vv -t open --context context:primary-signature "$dmg" 2>&1; echo "exit $?"
               echo "== size"; ls -l "$dmg"
             done
             echo "== x64 step: ${{ steps.x64.outcome }}"
@@ -76,8 +84,9 @@ jobs:
           echo "smoke exit $?" | tee -a mac-out/smoke.log
           sleep 5
           echo "== 冒烟结束 5 秒后还在的 PalDock 进程" | tee mac-out/leftover.txt
-          pgrep -fl 'PalDock.app' | tee -a mac-out/leftover.txt
-          echo "pgrep exit $? (1 = 没有残留)" | tee -a mac-out/leftover.txt
+          pgrep -fl 'PalDock.app' >> mac-out/leftover.txt
+          echo "pgrep exit $? (1 = 没有残留)" >> mac-out/leftover.txt
+          cat mac-out/leftover.txt
           tail -n 60 mac-out/smoke.log
 
       - uses: actions/upload-artifact@v4
