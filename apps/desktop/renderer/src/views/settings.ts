@@ -9,6 +9,8 @@ import type {
   PairingRecord,
   CommandResultOf,
   WorkspaceRecord,
+  ProjectGrant,
+  ServiceDiagnostics,
 } from '@paldock/contracts';
 import { settingsNav } from './prompts.js';
 import { bridge, call, type DesktopView, type LifecycleMode, type PetSettings } from '../api.js';
@@ -132,41 +134,47 @@ async function advancedBlocks(act: Act, rerender: () => void): Promise<HTMLEleme
     ),
     block({ id: 'pet' }, '桌宠和启动', '', desktop ? lifecycleSection(desktop, act) : null, desktop ? petSection(desktop, act) : h('p', { class: 'empty' }, '读不到这台电脑上的设置。')),
     block({ id: 'external' }, '对外接口', '', externalSection(externalClients, workspaces, sessions, externalConfig, act, rerender)),
-    block(
-      { id: 'mcp' },
-      '外部 MCP',
-      '给助手接别的工具；按项目在项目页「外部 MCP」里设',
-      ...(projects.length === 0
-        ? [h('p', { class: 'empty' }, '还没有项目。')]
-        : projects.map((w) => {
-            const n = grants.find((g) => g.workspaceId === w.id)?.externalMcp.length ?? 0;
-            return kv(w.name, n > 0 ? `接了 ${n} 个 · ` : '没接 · ', h('a', { href: projectLink(w.id) }, '去项目页'));
-          })),
-    ),
-    block(
-      { id: 'prepare' },
-      '独立工作目录的准备命令',
-      '按项目设，在项目页「其他设置」里改',
-      ...(projects.length === 0
-        ? [h('p', { class: 'empty' }, '还没有项目。')]
-        : projects.map((w) =>
-            kv(w.name, w.prepareCommand ? h('code', {}, [w.prepareCommand.executable, ...w.prepareCommand.args].join(' ')) : '没设', ' · ', h('a', { href: projectLink(w.id) }, w.prepareCommand ? '去改' : '去设')),
-          )),
-    ),
-    block(
-      { id: 'diag' },
-      '诊断',
-      '出了问题时给我看的东西',
-      ...(diag
-        ? [
-            kv('日志', diag.logDir, ` · 保留 ${diag.logRetentionDays} 天 · `, revealButton(diag.logDir)),
-            kv('数据目录', diag.dataRoot, status ? ` · 数据库第 ${status.dbVersion} 版` : '', ` · 升级前和手动的备份 ${diag.backups} 份`, ...(diag.backups > 0 ? [' · ', revealButton(diag.backupDir)] : [])),
-          ]
-        : [h('p', { class: 'empty' }, '读不到。')]),
-      ...(status ? [kv('本地服务', `在运行 · ${shortTime(status.startedAt)} 启动 · ${status.interruptedRuns > 0 ? `启动时发现 ${status.interruptedRuns} 个被打断的运行` : '没有被打断的运行'}`)] : []),
-    ),
+    mcpBlock(projects, grants),
+    prepareBlock(projects),
+    diagBlock(diag, status),
     status ? aboutSection(status) : block({ id: 'about' }, '关于', '读不到版本。'),
   ];
+}
+
+/** 每个项目一行；没有项目时一句「还没有项目」。 */
+const perProject = (projects: WorkspaceRecord[], row: (w: WorkspaceRecord) => HTMLElement): HTMLElement[] =>
+  projects.length === 0 ? [h('p', { class: 'empty' }, '还没有项目。')] : projects.map(row);
+
+const mcpBlock = (projects: WorkspaceRecord[], grants: ProjectGrant[]) =>
+  block(
+    { id: 'mcp' },
+    '外部 MCP',
+    '给助手接别的工具；按项目在项目页「外部 MCP」里设',
+    ...perProject(projects, (w) => {
+      const n = grants.find((g) => g.workspaceId === w.id)?.externalMcp.length ?? 0;
+      return kv(w.name, n > 0 ? `接了 ${n} 个 · ` : '没接 · ', h('a', { href: projectLink(w.id) }, '去项目页'));
+    }),
+  );
+
+const prepareBlock = (projects: WorkspaceRecord[]) =>
+  block(
+    { id: 'prepare' },
+    '独立工作目录的准备命令',
+    '按项目设，在项目页「其他设置」里改',
+    ...perProject(projects, (w) =>
+      kv(w.name, w.prepareCommand ? h('code', {}, [w.prepareCommand.executable, ...w.prepareCommand.args].join(' ')) : '没设', ' · ', h('a', { href: projectLink(w.id) }, w.prepareCommand ? '去改' : '去设')),
+    ),
+  );
+
+function diagBlock(diag: ServiceDiagnostics | null, status: CommandResultOf<'service.status'> | null): HTMLElement {
+  const rows = diag
+    ? [
+        kv('日志', diag.logDir, ` · 保留 ${diag.logRetentionDays} 天 · `, revealButton(diag.logDir)),
+        kv('数据目录', diag.dataRoot, status ? ` · 数据库第 ${status.dbVersion} 版` : '', ` · 升级前和手动的备份 ${diag.backups} 份`, ...(diag.backups > 0 ? [' · ', revealButton(diag.backupDir)] : [])),
+      ]
+    : [h('p', { class: 'empty' }, '读不到。')];
+  const service = status ? kv('本地服务', `在运行 · ${shortTime(status.startedAt)} 启动 · ${status.interruptedRuns > 0 ? `启动时发现 ${status.interruptedRuns} 个被打断的运行` : '没有被打断的运行'}`) : null;
+  return block({ id: 'diag' }, '诊断', '出了问题时给我看的东西', ...rows, service);
 }
 
 /** 关于：装的是哪一版、数据库升到第几版（验收时对安装包和升级用）。 */

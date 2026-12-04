@@ -187,30 +187,15 @@ function projectEditor(w: WorkspaceRecord, grant: ProjectGrant, saved: Choice, r
     savedAt.delete(w.id);
     rerender();
   };
-  const onPick = (field: Field) => async (value: string) => {
-    const warn =
-      field === 'access' && value === 'full' && saved.access !== 'full'
-        ? { title: `确定给「${w.name}」开「完全访问」吗？`, body: FULL_WARNING, yes: '选上「完全访问」' }
-        : field === 'remote' && value === 'L2' && saved.remote !== 'L2'
-          ? { title: `确定让飞书 / Telegram 也能批准「${w.name}」的高风险操作吗？`, body: '高风险的包括推送、合并、改写提交历史这类改了就难撤回的操作。凭据、密钥这类敏感路径仍然只能在电脑上批。', yes: '选上「全部都能在外面批」' }
-          : null;
+  const onPick = async (field: Field, value: string) => {
+    const warn = confirmOf(field, value, saved, w.name);
     if (warn && !(await confirmPick(warn.title, warn.body, warn.yes))) return rerender();
     set(field, value);
   };
   const save = async () => {
     error.textContent = '';
     try {
-      const grantPatch = Object.fromEntries((['access', 'approver', 'network'] as const).filter((f) => draft[f] !== saved[f]).map((f) => [f, draft[f]]));
-      const notes = await previewOf(draft, w.id).then((p) => p.saved);
-      const lines: string[] = [];
-      if (Object.keys(grantPatch).length > 0) {
-        await call('project.setGrant', { workspaceId: w.id, expectedVersion: grant.version, ...grantPatch, ...(draft.access === 'full' && saved.access !== 'full' ? { confirmFull: true } : {}) });
-        lines.push(notes.grant);
-      }
-      if (draft.remote !== saved.remote) {
-        await call('workspace.setRemoteApprovalLevel', { workspaceId: w.id, expectedVersion: w.version, level: draft.remote });
-        lines.push(notes.remote);
-      }
+      const lines = await saveChoice(w, grant, saved, draft);
       drafts.delete(w.id);
       savedAt.set(w.id, { at: new Date().toISOString(), lines });
       rerender();
@@ -219,12 +204,6 @@ function projectEditor(w: WorkspaceRecord, grant: ProjectGrant, saved: Choice, r
     }
   };
   const done = savedAt.get(w.id);
-  const foot =
-    changed.length > 0
-      ? h('span', { class: 'sh-dirty', 'data-e2e': 'settings-dirty' }, `改了 ${changed.length} 处，还没保存`)
-      : done
-        ? h('span', { class: 'sh-saved', role: 'status', 'data-e2e': 'settings-saved' }, `✓ 已保存 · ${clock(done.at)} · ${done.lines.join('')}`)
-        : h('span', { class: 'hint' }, '项目页的「授权」是同一份设置，哪边改都一样。');
   return h(
     'div',
     { class: 'sh-editor' },
@@ -238,7 +217,7 @@ function projectEditor(w: WorkspaceRecord, grant: ProjectGrant, saved: Choice, r
           draft[f],
           changed.includes(f) ? `改了：原来是「${OPTIONS[f].options[saved[f]]}」` : OPTIONS[f].note,
           changed.includes(f),
-          (v) => void onPick(f)(v),
+          (v) => void onPick(f, v),
           { 'data-field': f },
         ),
       ),
@@ -254,12 +233,47 @@ function projectEditor(w: WorkspaceRecord, grant: ProjectGrant, saved: Choice, r
     h(
       'div',
       { class: 'sh-foot' },
-      foot,
+      editorFoot(changed.length, done),
       h('span', { class: 'sh-spacer' }),
       h('button', { type: 'button', 'data-e2e': 'settings-undo', disabled: changed.length === 0, onclick: () => (drafts.delete(w.id), rerender()) }, '还原'),
       h('button', { type: 'button', class: 'primary', 'data-e2e': 'settings-save', disabled: changed.length === 0, onclick: () => void save() }, '保存'),
     ),
   );
+}
+
+/** 放宽到这两档先弹确认框（用项目页那句原话）；点了只是选上，还要保存。 */
+function confirmOf(field: Field, value: string, saved: Choice, name: string): { title: string; body: string; yes: string } | null {
+  if (field === 'access' && value === 'full' && saved.access !== 'full') return { title: `确定给「${name}」开「完全访问」吗？`, body: FULL_WARNING, yes: '选上「完全访问」' };
+  if (field === 'remote' && value === 'L2' && saved.remote !== 'L2') {
+    return {
+      title: `确定让飞书 / Telegram 也能批准「${name}」的高风险操作吗？`,
+      body: '高风险的包括推送、合并、改写提交历史这类改了就难撤回的操作。凭据、密钥这类敏感路径仍然只能在电脑上批。',
+      yes: '选上「全部都能在外面批」',
+    };
+  }
+  return null;
+}
+
+/** 保存一个项目的选择：授权三项走 project.setGrant，外部渠道等级走 workspace.setRemoteApprovalLevel；返回保存后那几句（settings.preview 的 saved）。 */
+async function saveChoice(w: WorkspaceRecord, grant: ProjectGrant, saved: Choice, draft: Choice): Promise<string[]> {
+  const grantPatch = Object.fromEntries((['access', 'approver', 'network'] as const).filter((f) => draft[f] !== saved[f]).map((f) => [f, draft[f]]));
+  const notes = await previewOf(draft, w.id).then((p) => p.saved);
+  const lines: string[] = [];
+  if (Object.keys(grantPatch).length > 0) {
+    await call('project.setGrant', { workspaceId: w.id, expectedVersion: grant.version, ...grantPatch, ...(draft.access === 'full' && saved.access !== 'full' ? { confirmFull: true } : {}) });
+    lines.push(notes.grant);
+  }
+  if (draft.remote !== saved.remote) {
+    await call('workspace.setRemoteApprovalLevel', { workspaceId: w.id, expectedVersion: w.version, level: draft.remote });
+    lines.push(notes.remote);
+  }
+  return lines;
+}
+
+function editorFoot(changed: number, done: { at: string; lines: string[] } | undefined): HTMLElement {
+  if (changed > 0) return h('span', { class: 'sh-dirty', 'data-e2e': 'settings-dirty' }, `改了 ${changed} 处，还没保存`);
+  if (done) return h('span', { class: 'sh-saved', role: 'status', 'data-e2e': 'settings-saved' }, `✓ 已保存 · ${clock(done.at)} · ${done.lines.join('')}`);
+  return h('span', { class: 'hint' }, '项目页的「授权」是同一份设置，哪边改都一样。');
 }
 
 // ---- 什么事还会打扰我 ----
@@ -285,7 +299,12 @@ const PRESETS: [Preset, string, string][] = [
 ];
 
 /** 没保存的免打扰选择；minutes 为 null 表示时长照现在的（还剩多久就多久）。 */
-let focusDraft: { preset: Preset; minutes: number | null; exceptions: ExceptionPick[] } | null = null;
+interface FocusDraft {
+  preset: Preset;
+  minutes: number | null;
+  exceptions: ExceptionPick[];
+}
+let focusDraft: FocusDraft | null = null;
 let focusSavedAt: string | null = null;
 
 const presetOf = (f: FocusView): Preset => (!f.active ? 'normal' : f.mode === 'silent' ? 'silent' : 'quiet');
@@ -299,7 +318,7 @@ export function disturbBlock(focus: FocusView, workspaces: WorkspaceRecord[], re
   const picks = draft ? draft.exceptions : picksOf(focus);
   const remaining = focus.active && focus.until ? Math.max(1, Math.ceil((Date.parse(focus.until) - Date.now()) / 60_000)) : null;
   const error = h('p', { class: 'error', role: 'alert' });
-  const change = (next: Partial<NonNullable<typeof focusDraft>>) => {
+  const change = (next: Partial<FocusDraft>) => {
     focusDraft = { preset, minutes: draft?.minutes ?? (remaining && preset !== 'normal' ? null : 60), exceptions: picks, ...next };
     if (focusDraft.preset === 'normal' && current === 'normal') focusDraft = null;
     focusSavedAt = null;
@@ -309,15 +328,11 @@ export function disturbBlock(focus: FocusView, workspaces: WorkspaceRecord[], re
     if (p === current && p !== 'normal') return ((focusDraft = null), rerender());
     change({ preset: p, minutes: current === 'normal' || p !== current ? 60 : null, exceptions: p === 'quiet' ? (current === 'quiet' ? picksOf(focus) : [...QUIET_DEFAULT]) : [] });
   };
-  const focusArgs = (d: NonNullable<typeof focusDraft>) =>
-    d.preset === 'normal' ? null : { minutes: d.minutes ?? remaining ?? 60, mode: d.preset === 'silent' ? ('silent' as const) : ('exceptions' as const), exceptions: d.preset === 'silent' ? [] : d.exceptions };
-  const preview = (args: ReturnType<typeof focusArgs> | undefined) =>
-    call('settings.preview', { access: 'project', approver: 'coordinator', network: 'delegated', remoteApprovalLevel: 'L0', ...(args === undefined ? {} : { focus: args }) });
   const save = async () => {
     if (!draft) return;
     error.textContent = '';
     try {
-      const args = focusArgs(draft);
+      const args = focusArgs(draft, remaining);
       await (args ? call('focus.set', args) : call('focus.end', {}));
       focusDraft = null;
       focusSavedAt = new Date().toISOString();
@@ -329,44 +344,26 @@ export function disturbBlock(focus: FocusView, workspaces: WorkspaceRecord[], re
   const projects = workspaces.filter((w) => w.kind === 'project');
   const labelOf = (e: ExceptionPick) =>
     e.kind === 'all' ? '所有项目里卡住的事' : (projects.find((w) => w.id === e.id)?.name ?? focus.exceptions.find((x) => x.kind === e.kind && x.id === e.id)?.label ?? '（已删除）');
+  // 照现在的时长（还剩多久就多久）：正在免打扰时才有这一项
+  const keep = remaining && current !== 'normal' ? focus.until! : null;
   const quietFields =
-    preset === 'quiet' || preset === 'silent'
-      ? h(
+    preset === 'normal'
+      ? null
+      : h(
           'div',
           { class: 'sh-fields two' },
-          pick(
-            '多久',
-            { ...(remaining && current !== 'normal' ? { keep: `照现在的（到 ${clock(focus.until!)}）` } : {}), ...Object.fromEntries(DURATIONS.map(([m, t]) => [String(m), t])) },
-            draft?.minutes == null && remaining && current !== 'normal' ? 'keep' : String(draft?.minutes ?? 60),
-            null,
-            false,
-            (v) => change({ minutes: v === 'keep' ? null : Number(v) }),
-            { 'data-e2e': 'settings-focus-minutes' },
-          ),
+          durationPick(keep, draft?.minutes, (minutes) => change({ minutes })),
           preset === 'quiet' ? exceptionsField(picks, projects, labelOf, (exceptions) => change({ exceptions })) : null,
-        )
-      : null;
-  const status = focus.active && focus.until ? `现在：免打扰到 ${clock(focus.until)}${focus.mode === 'silent' ? '，完全静音' : focus.exceptions.length ? `，${focus.exceptions.map((e) => e.label).join('、')}除外` : '，没有例外（等于完全静音）'}` : '现在：正常提醒';
+        );
   return block(
     { id: 'disturb', 'data-e2e': 'settings-disturb' },
     '什么事还会打扰我',
-    h('span', { class: 'hint', 'data-e2e': 'settings-focus-now' }, status),
-    h(
-      'div',
-      { class: 'sh-presets', role: 'radiogroup', 'aria-label': '什么事还会打扰我' },
-      ...PRESETS.map(([p, title, text]) =>
-        h(
-          'label',
-          { class: `sh-preset${p === preset ? ' on' : ''}`, 'data-e2e': 'settings-preset', 'data-preset': p },
-          h('input', { type: 'radio', name: 'sh-focus', value: p, checked: p === preset, onchange: () => choosePreset(p) }),
-          h('span', {}, h('strong', {}, title), h('span', { class: 'hint' }, text)),
-        ),
-      ),
-    ),
+    h('span', { class: 'hint', 'data-e2e': 'settings-focus-now' }, focusStatus(focus)),
+    presetGroup(preset, choosePreset),
     quietFields,
     previewBox(
-      preview(draft ? focusArgs(draft) : undefined),
-      draft ? preview(undefined) : null,
+      focusPreview(draft ? focusArgs(draft, remaining) : undefined),
+      draft ? focusPreview(undefined) : null,
       draft ? '改了以后这段时间会这样（点「保存」才生效）' : preset === 'normal' ? '现在是这样' : '这段时间会这样',
       (p) => p.disturb,
       'settings-disturb-preview',
@@ -375,17 +372,63 @@ export function disturbBlock(focus: FocusView, workspaces: WorkspaceRecord[], re
     h(
       'div',
       { class: 'sh-foot' },
-      draft
-        ? h('span', { class: 'sh-dirty' }, '改了，还没保存')
-        : focusSavedAt
-          ? h('span', { class: 'sh-saved', role: 'status' }, `✓ 已保存 · ${clock(focusSavedAt)} · 马上生效`)
-          : h('span', { class: 'hint' }, '也可以在图标栏最下面的免打扰、桌宠右键、飞书发 /dnd 里开关；那几处开的不带例外，等于完全静音。'),
+      focusFoot(!!draft),
       h('span', { class: 'sh-spacer' }),
       h('button', { type: 'button', disabled: !draft, onclick: () => ((focusDraft = null), rerender()) }, '还原'),
       h('button', { type: 'button', class: 'primary', 'data-e2e': 'settings-focus-save', disabled: !draft, onclick: () => void save() }, '保存'),
     ),
     h('p', { class: 'hint' }, '「卡住」指任务的某一步停下来了（失败、阻塞），要你处理才能往下走；要你决定的事（审批、计划）在免打扰时先攒着，审批照常按时过期。'),
   );
+}
+
+/** 这个选择要发的 focus.set 参数；正常提醒是 null（发 focus.end）。时长照现在的取还剩多久。 */
+function focusArgs(d: FocusDraft, remaining: number | null) {
+  if (d.preset === 'normal') return null;
+  return { minutes: d.minutes ?? remaining ?? 60, mode: d.preset === 'silent' ? ('silent' as const) : ('exceptions' as const), exceptions: d.preset === 'silent' ? [] : d.exceptions };
+}
+
+/** 「这段时间会这样」：settings.preview 的 disturb 两句。不带 focus 是现在的，带了是这个选择的（授权几项只是凑参数，用不到）。 */
+const focusPreview = (args: ReturnType<typeof focusArgs> | undefined) =>
+  call('settings.preview', { access: 'project', approver: 'coordinator', network: 'delegated', remoteApprovalLevel: 'L0', ...(args === undefined ? {} : { focus: args }) });
+
+function focusStatus(focus: FocusView): string {
+  if (!focus.active || !focus.until) return '现在：正常提醒';
+  const how = focus.mode === 'silent' ? '，完全静音' : focus.exceptions.length ? `，${focus.exceptions.map((e) => e.label).join('、')}除外` : '，没有例外（等于完全静音）';
+  return `现在：免打扰到 ${clock(focus.until)}${how}`;
+}
+
+function presetGroup(preset: Preset, choose: (p: Preset) => void): HTMLElement {
+  return h(
+    'div',
+    { class: 'sh-presets', role: 'radiogroup', 'aria-label': '什么事还会打扰我' },
+    ...PRESETS.map(([p, title, text]) =>
+      h(
+        'label',
+        { class: `sh-preset${p === preset ? ' on' : ''}`, 'data-e2e': 'settings-preset', 'data-preset': p },
+        h('input', { type: 'radio', name: 'sh-focus', value: p, checked: p === preset, onchange: () => choose(p) }),
+        h('span', {}, h('strong', {}, title), h('span', { class: 'hint' }, text)),
+      ),
+    ),
+  );
+}
+
+/** 多久：keep 是正在免打扰时的结束时间（多一项「照现在的」）；minutes 为 null 表示选的是照现在的。 */
+function durationPick(keep: string | null, minutes: number | null | undefined, onPick: (minutes: number | null) => void): HTMLElement {
+  return pick(
+    '多久',
+    { ...(keep ? { keep: `照现在的（到 ${clock(keep)}）` } : {}), ...Object.fromEntries(DURATIONS.map(([m, t]) => [String(m), t])) },
+    minutes == null && keep ? 'keep' : String(minutes ?? 60),
+    null,
+    false,
+    (v) => onPick(v === 'keep' ? null : Number(v)),
+    { 'data-e2e': 'settings-focus-minutes' },
+  );
+}
+
+function focusFoot(dirty: boolean): HTMLElement {
+  if (dirty) return h('span', { class: 'sh-dirty' }, '改了，还没保存');
+  if (focusSavedAt) return h('span', { class: 'sh-saved', role: 'status' }, `✓ 已保存 · ${clock(focusSavedAt)} · 马上生效`);
+  return h('span', { class: 'hint' }, '也可以在图标栏最下面的免打扰、桌宠右键、飞书发 /dnd 里开关；那几处开的不带例外，等于完全静音。');
 }
 
 /** 「安静工作」的例外：默认所有项目；可以收窄到点名的项目。都去掉时写明等于完全静音。 */
