@@ -35,7 +35,7 @@ export function openCopy(dataRoot, dir) {
 }
 
 /** 用量比对的指标（用量页合计那几格）。 */
-const METRICS = ['runs', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'costRuns'];
+const METRICS = ['runs', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'costRuns'];
 
 /**
  * 核对一个数据目录。UsageRepository 是用量页用的那份查询（命令行取构建产物，用例取源码）。
@@ -94,7 +94,8 @@ function compareUsage(db, UsageRepository, numberOf, days, now) {
     db
       .prepare(
         `SELECT t.workspace_id AS key, count(*) AS runs, coalesce(sum(r.input_tokens), 0) AS inputTokens, coalesce(sum(r.output_tokens), 0) AS outputTokens,
-                coalesce(sum(r.cache_read_tokens), 0) AS cacheReadTokens, count(r.cost_usd) AS costRuns
+                coalesce(sum(r.cache_read_tokens), 0) AS cacheReadTokens,
+                coalesce(sum(r.cache_write_tokens), 0) AS cacheWriteTokens, count(r.cost_usd) AS costRuns
            FROM runs r JOIN subtasks s ON s.id = r.subtask_id JOIN tasks t ON t.id = s.task_id
           WHERE r.started_at >= ? AND r.started_at < ? GROUP BY t.workspace_id`,
       )

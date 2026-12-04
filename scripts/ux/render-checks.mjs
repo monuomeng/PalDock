@@ -1706,6 +1706,9 @@ const usage = await page.evaluate(() => ({
   rows: [...document.querySelectorAll('[data-e2e="usage-row"]')].map((r) => ({ category: r.dataset.category, href: r.querySelector('[data-e2e="usage-link"]')?.getAttribute('href') ?? null, cost: r.lastElementChild?.textContent })),
   models: [...document.querySelectorAll('[data-e2e="usage-model"] option')].map((o) => o.textContent),
   note: document.querySelector('[data-e2e="usage-note"]')?.textContent ?? '',
+  figures: [...document.querySelectorAll('.usage-figure')].map((f) => f.firstElementChild?.textContent),
+  heads: [...document.querySelectorAll('.usage-rows th')].map((t) => t.textContent),
+  cacheWrite: document.querySelector('[data-e2e="usage-row"] td:nth-child(6)')?.textContent ?? '',
   overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
   internal: /tester|claude|codex_|kickoff/.test(document.querySelector('.usage-page')?.textContent ?? ''),
 }));
@@ -1725,6 +1728,11 @@ await goShown('#/usage?by=member');
 const memberRows = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-e2e="usage-row"]')].map((r) => [r.querySelector('td')?.textContent ?? '', !!r.querySelector('[data-e2e="usage-link"]')])));
 const costHead = await page.evaluate(() => [...document.querySelectorAll('.usage-rows th')].at(-1)?.textContent);
 check('用量页按成员：没记成员的两行（对话里的回合、当时未记录成员）不是链接；费用的表头写「执行器估算」', memberRows['对话里的回合'] === false && memberRows['当时未记录成员'] === false && Object.values(memberRows).filter(Boolean).length === 2 && costHead === '已知费用（执行器估算）', JSON.stringify({ memberRows, costHead }));
+check(
+  '用量页：缓存写入和缓存命中分开列（合计一格、表里一列），口径写明单列',
+  usage.figures.includes('缓存写入') && usage.heads.join() === '任务,运行,输入,输出,缓存命中,缓存写入,已知费用（执行器估算）' && usage.cacheWrite === '48.8 万' && usage.note.includes('缓存写入单列'),
+  JSON.stringify({ figures: usage.figures, heads: usage.heads, cacheWrite: usage.cacheWrite }),
+);
 check('用量页：筛选和范围记在地址里；切到自定义先填上刚才看的那 7 天', /model=-/.test(customHash) && /from=\d{4}-\d{2}-\d{2}/.test(customHash) && /to=\d{4}-\d{2}-\d{2}/.test(customHash) && /by=task/.test(customHash), customHash);
 
 server.close();

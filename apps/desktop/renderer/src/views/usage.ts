@@ -77,7 +77,7 @@ export async function usageView(route: UsageRoute): Promise<HTMLElement> {
     h(
       'p',
       { class: 'hint usage-note', 'data-e2e': 'usage-note' },
-      '口径：按运行开始的时间算。token 只合计回报了用量的运行；输入不含缓存命中，缓存命中单列。金额是执行器自己报的估算：Claude Code 按它的价目估，用订阅登录时不等于你实际付的钱；Codex 不回报金额，标「未上报」。缺金额的不算成 0。',
+      '口径：按运行开始的时间算。token 只合计回报了用量的运行；输入不含缓存，缓存命中（读）和缓存写入单列。金额是执行器自己报的估算：Claude Code 按它的价目估，用订阅登录时不等于你实际付的钱；Codex 不回报金额，标「未上报」。缺金额的不算成 0。',
     ),
   );
 }
@@ -133,6 +133,7 @@ function summary(report: UsageReport): HTMLElement {
       figure('输入', tokens(total.inputTokens)),
       figure('输出', tokens(total.outputTokens)),
       figure('缓存命中', tokens(total.cacheReadTokens)),
+      figure('缓存写入', tokens(total.cacheWriteTokens)),
       figure('已知费用（执行器估算）', total.costUsd === null ? '未上报' : usd(total.costUsd)),
     ),
     h('p', { 'data-e2e': 'usage-cost' }, costSummary(total), total.runs > 0 ? ` token 来自其中 ${total.usageRuns} 次回报了用量的运行。` : ''),
@@ -155,7 +156,7 @@ function rowsTable(report: UsageReport): HTMLElement {
       h(
         'table',
         { class: 'tasks usage-rows' },
-        h('thead', {}, h('tr', {}, h('th', {}, BY_LABEL[report.by]), h('th', { class: 'num' }, '运行'), h('th', { class: 'num' }, '输入'), h('th', { class: 'num' }, '输出'), h('th', { class: 'num' }, '缓存命中'), h('th', { class: 'num' }, '已知费用（执行器估算）'))),
+        h('thead', {}, h('tr', {}, h('th', {}, BY_LABEL[report.by]), h('th', { class: 'num' }, '运行'), h('th', { class: 'num' }, '输入'), h('th', { class: 'num' }, '输出'), h('th', { class: 'num' }, '缓存命中'), h('th', { class: 'num' }, '缓存写入'), h('th', { class: 'num' }, '已知费用（执行器估算）'))),
         h(
           'tbody',
           {},
@@ -168,6 +169,7 @@ function rowsTable(report: UsageReport): HTMLElement {
               h('td', { class: 'nowrap num' }, tokens(r.inputTokens)),
               h('td', { class: 'nowrap num' }, tokens(r.outputTokens)),
               h('td', { class: 'nowrap num' }, tokens(r.cacheReadTokens)),
+              h('td', { class: 'nowrap num' }, tokens(r.cacheWriteTokens)),
               h('td', { class: `nowrap num${r.costUsd === null ? ' quiet' : ''}` }, costText(r)),
             ),
           ),

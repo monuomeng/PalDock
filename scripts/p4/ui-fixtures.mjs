@@ -586,7 +586,7 @@ const procDetail = {
 };
 // 用量（AU-11）：近 7 天，Claude 有金额、Codex 没有；有开工会；按项目 / 任务 / 成员 / 模型各一份。
 // 和真实报表一样：按成员时没记成员的两行（对话里的回合、当时未记录成员）没有 taskId、sessionId，不能点
-const usageTotals = (runs, input, output, cache, cost, costRuns, usageRuns = runs) => ({ runs, usageRuns, inputTokens: input, outputTokens: output, cacheReadTokens: cache, cacheWriteTokens: 0, costUsd: cost, costRuns });
+const usageTotals = (runs, input, output, cache, cost, costRuns, usageRuns = runs) => ({ runs, usageRuns, inputTokens: input, outputTokens: output, cacheReadTokens: cache, cacheWriteTokens: Math.round(cache / 8), costUsd: cost, costRuns });
 const usageRow = (key, label, totals, extra = {}) => ({ key, label, kind: null, taskId: null, sessionId: null, workspaceId: 'w1', category: 'work', ...totals, ...extra });
 const usageReport = (by, rows) => ({
   from: '2026-11-20T00:00:00.000Z', to: '2026-11-26T10:20:00.001Z', by,
