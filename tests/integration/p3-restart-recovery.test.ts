@@ -11,6 +11,7 @@ import {
   CoordinatorService,
   IntegrationService,
   McpGateway,
+  MentionService,
   PlanService,
   RecoveryService,
   ReviewGate,
@@ -95,6 +96,7 @@ interface Service {
   coordinator: CoordinatorService;
   integration: IntegrationService;
   gateway: McpGateway;
+  mentions: MentionService;
   recovered: RecoveryItem[];
 }
 
@@ -129,8 +131,10 @@ async function boot(options: { restart: boolean; limits?: { maxRunsPerTask?: num
   let gate!: ReviewGate;
   let coordinator!: CoordinatorService;
   let plans!: PlanService;
+  let mentions!: MentionService;
   const publish = (batch: PersistentEvent[]) => {
     scheduler.onEvents(batch);
+    mentions?.onEvents(batch);
     // gateOff：模拟进程在交付之后、闸门判定之前结束（判定是事件触发的微批，这里让它收不到）
     if (!options.gateOff) gate.onEvents(batch);
     coordinator.onEvents(batch);
@@ -146,8 +150,11 @@ async function boot(options: { restart: boolean; limits?: { maxRunsPerTask?: num
     publish,
     publishEphemeral: () => {},
     log,
+    startNotes: (run) => mentions.startNotes(run),
+    onRunReleased: (subtaskId) => mentions.onRunReleased(subtaskId),
     ...(options.limits ? { limits: options.limits } : {}),
   });
+  mentions = new MentionService({ store, supervisor, publish, poke: () => {}, log });
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   const pause = options.restart ? undefined : pauseAt;
   const integration = new IntegrationService({
@@ -164,7 +171,8 @@ async function boot(options: { restart: boolean; limits?: { maxRunsPerTask?: num
   const tasks = new TaskService({ store, supervisor, scheduler, integration, dataRoot, publish });
   const recovery = new RecoveryService({ store, supervisor, scheduler, gate, integration, coordinator, publish, log });
   const recovered = report ? await recovery.recover(report) : (coordinator.start(), []);
-  live = { store, supervisor, plans, tasks, coordinator, integration, gateway, recovered };
+  if (report) await mentions.recoverSending();
+  live = { store, supervisor, plans, tasks, coordinator, integration, gateway, mentions, recovered };
   return live;
 }
 
@@ -203,14 +211,14 @@ async function until<T>(read: () => T, ok: (value: T) => boolean, what: string):
 }
 
 /** 提出并确认一份计划（协调助手的 Run 只是提出者，不需要在跑）。 */
-async function confirmPlan(service: Service, nodes: { key: string; dependsOn?: string[]; check?: { executable: string; args: string[] } }[]): Promise<string> {
+async function confirmPlan(service: Service, nodes: { key: string; role?: string; dependsOn?: string[]; check?: { executable: string; args: string[] } }[]): Promise<string> {
   const ws = service.store.tasks.ensureWorkspace('repo', repo);
   const coord = service.store.tasks.createTask({ workspaceId: ws.id, title: 'c', goal: 'g', role: 'coordinator', checkCommand: null, checkConfirmed: false, idempotencyKey: `c-${Math.random()}` }).record;
   const proposer = service.store.runs.createRun({ subtaskId: coord.subtask.id, sessionId: coord.session.id, runtime: 'claude' }).record;
   const { plan } = await service.plans.propose(proposer.id, {
     title: '记住我',
     goal: '加记住我',
-    nodes: nodes.map((n) => ({ key: n.key, role: 'developer', title: n.key, goal: `做 ${n.key}`, paths: [], dependsOn: n.dependsOn ?? [], ...(n.check ? { check: n.check } : {}) })),
+    nodes: nodes.map((n) => ({ key: n.key, role: n.role ?? 'developer', title: n.key, goal: `做 ${n.key}`, paths: [], dependsOn: n.dependsOn ?? [], ...(n.check ? { check: n.check } : {}) })),
   });
   await service.plans.confirm(plan.id, service.store.plans.getPlan(plan.id)!.version);
   return plan.taskId;
@@ -451,5 +459,30 @@ describe('P3 重启恢复', () => {
     again.succeed();
     await until(() => s.store.coordinator.listWakes(session!.sessionId, 5)[0]?.status, (st) => st === 'done', '唤醒完成');
     expect(s.store.coordinator.listWakes(session!.sessionId, 5)).toHaveLength(1); // 同一条唤醒，不重复
+  });
+
+  it('群里 @ 一个还没开工的步骤、排着时被杀（AU-12）：重启后它开工时带上这句，只带一次；同一条重发仍是那一条', async () => {
+    prepareRepo();
+    let s = await boot({ restart: false });
+    const taskId = await confirmPlan(s, [{ key: 'a' }, { key: 'b', role: 'tester', dependsOn: ['a'] }]);
+    const a = await started('a');
+    await until(() => s.store.runs.latestRun(node(s, taskId, 'a').id)?.nativeTurnId, (t) => !!t, 'turn 记下');
+    const memberId = s.store.members.steps(taskId).find((x) => x.nodeKey === 'b')!.memberId!;
+    const m = s.mentions.mention({ taskId, memberId, text: '输出改成 CSV', idempotencyKey: 'k1' });
+    expect(m.status).toBe('queued');
+    await kill(s);
+
+    s = await boot({ restart: true });
+    expect(s.mentions.mention({ taskId, memberId, text: '输出改成 CSV', idempotencyKey: 'k1' }).id).toBe(m.id);
+    const a2 = await until(() => runtime.runs.find((r) => r.request.resumeThreadId === `thr_${a.request.runId}`), (r) => r !== undefined, 'a 续做');
+    a2!.succeed({ 'a.txt': 'a\n' });
+    const b = await started('b');
+    expect(b.request.prompt.split('输出改成 CSV')).toHaveLength(2);
+    await until(() => s.store.mentions.get(m.id)?.status, (st) => st === 'delivered', '@ 送达');
+    expect(s.store.mentions.get(m.id)).toMatchObject({ adoptedRunId: b.request.runId });
+    b.succeed({ 'b.txt': 'b\n' });
+    await until(() => node(s, taskId, 'b').status, (st) => st !== 'running', 'b 交了');
+    expect(runtime.of('b')).toHaveLength(1);
+    expect(s.store.mentions.ofTask(taskId)).toHaveLength(1);
   });
 });
