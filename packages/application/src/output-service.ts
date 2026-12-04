@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { CodedError, MAX_OUTPUT_BYTES, OUTPUT_EXTENSIONS, type McpToolArgs, type PersistentEvent, type SavedOutputRecord, type StorePort } from '@paldock/contracts';
-import { P1_DEFAULTS, scopeFingerprint, taskMachine, textHead } from '@paldock/domain';
+import { P1_DEFAULTS, scopeFingerprint, sizeText, taskMachine, textHead } from '@paldock/domain';
 import { isInsideReal, relativeReal } from '@paldock/platform';
 import { isSensitiveFor } from './sensitive-path.js';
 import { HOST_SOURCE } from './stop-service.js';
@@ -36,8 +36,6 @@ export interface SaveResult {
 
 /** 一个任务的输出目录：数据目录下 artifacts/outputs/<任务 ID>/；对话也是一种任务。 */
 export const outputDirOf = (dataRoot: string, taskId: string): string => join(dataRoot, 'artifacts', 'outputs', taskId);
-
-const sizeText = (bytes: number) => (bytes < 1024 ? `${bytes} 字节` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
 /** 给助手看的说明文件：别的工具会自动读，协调助手不能借 PalDock 的手写（不分大小写）。 */
 const INSTRUCTION_FILES = new Set(['agents.md', 'claude.md', 'gemini.md', 'skill.md', 'copilot-instructions.md']);

@@ -16,6 +16,8 @@ const SQL = {
   // 走 user_actions_open（条件逐字一致）
   openOfSession: `SELECT ${COLS} FROM user_actions WHERE session_id = ? AND status = 'open' ORDER BY created_at`,
   // 在等的卡片不多：扫 user_actions_open 部分索引（条件逐字一致）再按节点筛
+  // 外发提醒时扫一遍在等的：走 user_actions_open 部分索引（条件逐字一致）
+  allOpen: `SELECT ${COLS} FROM user_actions WHERE status = 'open' ORDER BY created_at`,
   openOfSubtask: `SELECT ${COLS} FROM user_actions WHERE status = 'open' AND subtask_id = ? ORDER BY created_at`,
   // 走 user_actions_by_session：取最近的 limit 张，再按时间正序
   ofSession: `SELECT * FROM (SELECT ${COLS} FROM user_actions WHERE session_id = ? ORDER BY created_at DESC LIMIT ?) ORDER BY createdAt`,
@@ -70,6 +72,10 @@ export class UserActionRepository implements UserActionStorePort {
 
   openOfSubtask(subtaskId: string): UserActionRecord[] {
     return this.db.all<Row>(SQL.openOfSubtask, subtaskId).map(toRecord);
+  }
+
+  allOpen(): UserActionRecord[] {
+    return this.db.all<Row>(SQL.allOpen).map(toRecord);
   }
 
   ofSession(sessionId: string, limit: number): UserActionRecord[] {

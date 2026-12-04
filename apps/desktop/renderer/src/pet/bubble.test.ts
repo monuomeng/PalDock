@@ -183,6 +183,12 @@ describe('主动聊天和主动提醒分开（P4-22）', () => {
     ]);
   });
 
+  it('「需要你做」卡片（E1 3.3.1）：打断写「需要你做：标题」，点了打开那个对话并定位到卡片；锁屏只有一句', () => {
+    const action = { ...interrupt, matterKey: 'action:act_1', title: '需要你做', body: '在你那边跑一段查询', why: null, link: '#/chat?session=s1&action=act_1' };
+    expect(bubbleLines({ ...base, interrupt: action }, String)[0]).toEqual({ kind: 'interrupt', text: '需要你做：在你那边跑一段查询', link: '#/chat?session=s1&action=act_1' });
+    expect(bubbleLines({ ...base, interrupt: { ...action, sensitive: true } }, String)).toEqual([{ kind: 'interrupt', text: LOCKED_TEXT, link: '#/chat?session=s1&action=act_1' }]);
+  });
+
   it('草稿按会话放：切过去取那个会话的，切回来还在；发出去清掉', () => {
     const drafts = new Drafts();
     expect(drafts.switch('', '', 'a')).toBe('');

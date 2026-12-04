@@ -14,9 +14,10 @@ import type {
   NoticeRecord,
   FocusView,
   SessionOverview,
+  UserActionRecord,
 } from '@paldock/contracts';
 import { noticeRef } from '@paldock/contracts';
-import { approvalView, headline, plainFromMarkdown, REMOTE_RAW_MAX, taskRef, waitingText } from '@paldock/domain';
+import { approvalView, headline, plainFromMarkdown, REMOTE_RAW_MAX, sizeText, taskRef, waitingText } from '@paldock/domain';
 
 /** 卡片里的时间：这台电脑的本地时间，写法和桌面一致（桌面 format.ts 的 time，月/日 时:分:秒）。 */
 const localTimeFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -432,4 +433,29 @@ export function questionClosedCard(q: QuestionRecord): Card {
   const voided = q.result?.startsWith('已撤销') ? '已撤销' : q.result?.startsWith('已过期') ? '已过期' : '已在别处处理';
   const how = q.status === 'replaced' ? '已被新的问题取代' : q.status === 'void' ? voided : '已处理';
   return card(`问题${how}`, 'info', [text, ...(q.result ? [clip(q.result, 300)] : [])]);
+}
+
+/** 卡片上的内容在渠道里最多摆多少（行、字）：再多就只写大小，全文在桌面上看。 */
+const ACTION_INLINE_LINES = 20;
+const ACTION_INLINE_CHARS = 1500;
+
+/**
+ * 「需要你做」卡片发到飞书 / Telegram（E1 3.3.1）：标题、步骤、做完发回什么；内容长的（另存了的）只写文件名和大小，写明全文在桌面上看。
+ * here：卡片就出在这个聊天连着的对话里，做完直接在这里回；否则是桌面对话的卡片升级到单聊，回复要到电脑上的那个对话里。
+ */
+export function userActionCard(action: UserActionRecord, here: boolean): Card {
+  const lines = action.steps.map((step, i) => `${i + 1}. ${clip(step, 300)}`);
+  const content = action.content;
+  if (action.contentPath) lines.push('', `内容另存为 ${action.contentPath.split(/[\\/]/).pop()}（${sizeText(action.contentBytes)}），全文在桌面上看。`);
+  else if (content && content.length <= ACTION_INLINE_CHARS && content.split('\n').length <= ACTION_INLINE_LINES) lines.push('', content);
+  else if (content) lines.push('', `内容 ${content.split('\n').length} 行（${sizeText(action.contentBytes)}），全文在桌面上看。`);
+  lines.push('', `做完发回：${clip(action.sendBack, 300)}`, here ? '做完直接在这里回复；不做了也在这里说一声。' : '做完到电脑上 PalDock 的那个对话里回复（卡片上也能点「我发回来了」）。');
+  return card(`需要你做 · ${clip(action.title, 40)}`, 'warning', lines);
+}
+
+const ACTION_CLOSED_TEXT = { answered: '你发回来了', declined: '你不做了', void: '已作废（等它的那一步已经不在了）' } as const;
+
+export function userActionClosedCard(action: UserActionRecord): Card {
+  const text = action.status === 'open' ? '' : ACTION_CLOSED_TEXT[action.status];
+  return card(`需要你做 · ${clip(action.title, 40)}`, 'info', [`已处理：${text}`]);
 }

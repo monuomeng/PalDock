@@ -8,6 +8,8 @@ describe('系统通知（P4-02）', () => {
     expect(interruptLink({ sessionId: 's 1', taskId: 't1' })).toBe('#/chat?session=s%201');
     expect(interruptLink({ sessionId: null, taskId: 't1' })).toBe('#/task/t1');
     expect(interruptLink({ sessionId: null, taskId: null })).toBe('#/attention');
+    // 「需要你做」卡片：打开那个对话并定位到卡片
+    expect(interruptLink({ sessionId: 's1', taskId: 't1', matterKey: 'action:act_1' })).toBe('#/chat?session=s1&action=act_1');
   });
 
   it('带「为什么现在提醒」；锁屏时只写概要', () => {

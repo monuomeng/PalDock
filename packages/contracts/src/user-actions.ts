@@ -55,6 +55,8 @@ export interface UserActionStorePort {
   openOfSession(sessionId: string): UserActionRecord[];
   /** 这个节点在等你的卡片（节点交的 needsUser），按时间。 */
   openOfSubtask(subtaskId: string): UserActionRecord[];
+  /** 所有还在等你的卡片，按时间（不多：一个对话最多几张）。 */
+  allOpen(): UserActionRecord[];
   /** 这个对话里的卡片（最近的 limit 张），按时间。 */
   ofSession(sessionId: string, limit: number): UserActionRecord[];
   /** 结束一张卡片（带版本，先到者为准）。 */

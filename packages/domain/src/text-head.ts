@@ -12,3 +12,6 @@ export function textHead(text: string, maxLines: number, maxBytes: number): { te
 
 /** UTF-8 字节数（页面和服务都能用，不依赖 Buffer）。 */
 export const utf8Bytes = (text: string): number => new TextEncoder().encode(text).length;
+
+/** 给人看的大小：字节、KB、MB（文件另存、渠道卡片上写「全文在桌面上看」时用）。 */
+export const sizeText = (bytes: number): string => (bytes < 1024 ? `${bytes} 字节` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);

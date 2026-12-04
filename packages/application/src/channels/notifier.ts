@@ -17,7 +17,7 @@ import { addsText, runtimeLabel, canApproveRemotely, canConfirmPlanRemotely, COM
 import { approvalCard, approvalDecidedCard, approvalGroupCard, approvalGroupDecidedCard, coordinatorReplyCard, hostReplyCard, noticeCard, planCard, planDecidedCard, planPreflightCard, SHARED_OVERRIDE, taskProgressCard, type PlanCardNode } from './cards.js';
 import { P1_DEFAULTS } from '@paldock/domain';
 import type { ApprovalConversation } from '../approval-conversation.js';
-import { questionCard, questionClosedCard } from './cards.js';
+import { questionCard, questionClosedCard, userActionCard, userActionClosedCard } from './cards.js';
 import { HOST_SOURCE } from '../stop-service.js';
 import { MISMATCH_SOURCE } from '../claim-check.js';
 import { PREFLIGHT_CHOICES } from '../plan-service.js';
@@ -60,6 +60,8 @@ const approvalSubject = (approvalId: string) => `approval:${approvalId}`;
 const groupSubject = (groupId: string) => `approval-group:${groupId}`;
 /** 协调助手的问题：一条消息，处理后更新它。 */
 const questionSubject = (questionId: string) => `question:${questionId}`;
+/** 「需要你做」卡片：每个聊天一条，卡片关了更新它。 */
+const actionSubject = (actionId: string) => `action:${actionId}`;
 
 /**
  * 业务事件 → 外部渠道：
@@ -90,6 +92,7 @@ export class ChannelNotifier {
       else if (event.type === 'question.created') this.onQuestionCreated(event.aggregateId);
       else if (event.type === 'question.closed') this.onQuestionClosed(event.aggregateId);
       else if (event.type === 'notice.created') this.onNoticeCreated(Number(event.payload.noticeId));
+      else if (event.type === 'user_action.changed') this.onUserAction(event.aggregateId);
       // 计划提出后马上看一次（连着外部聊天的会话不等扫描）；放到这次调用之后，等自动确认的时间也定下来
       else if (event.type === 'plan.proposed') queueMicrotask(() => this.escalate());
     }
@@ -191,7 +194,12 @@ export class ChannelNotifier {
   /** 提出这个计划的主会话连着的外部聊天（可以发的）；桌面会话没连时 undefined。 */
   private linkedConversation(plan: { proposedByRunId: string | null }): ConversationRecord | undefined {
     const run = plan.proposedByRunId ? this.deps.store.runs.getRun(plan.proposedByRunId) : undefined;
-    const conversation = run?.sessionId ? this.channels.conversationOfMainSession(run.sessionId) : undefined;
+    return run?.sessionId ? this.linkedOf(run.sessionId) : undefined;
+  }
+
+  /** 这个主会话连着的外部聊天（可以发的）；桌面会话没连时 undefined。 */
+  private linkedOf(sessionId: string): ConversationRecord | undefined {
+    const conversation = this.channels.conversationOfMainSession(sessionId);
     return conversation && this.reachable(conversation) && this.deps.attached(conversation.provider) ? conversation : undefined;
   }
 
@@ -333,6 +341,7 @@ export class ChannelNotifier {
     this.escalateNotices(targets, providers, presence, nowMs);
     this.escalatePlans(targets, providers, presence, nowMs);
     this.escalateQuestions(targets, presence, nowMs);
+    this.escalateActions(targets, presence, nowMs);
     // 同一组的审批合在一起发一条；组还在收（第一条到达后不到 approvalGroupMs）时先不发，免得拆成几条
     const groupMs = this.deps.approvalGroupMs ?? P1_DEFAULTS.approvalGroupMs;
     const groups = new Map<string, EscalationCandidate[]>();
@@ -445,6 +454,43 @@ export class ChannelNotifier {
     }
     const bound = this.channels.conversationOfMainSession(q.sessionId);
     if (bound && bound.kind !== 'dm' && this.deps.store.outbox.hasSubject(bound.id, subject)) this.deps.send(bound, questionClosedCard(q), subject);
+  }
+
+  // ---- 「需要你做」卡片（E1 3.3.1） ----
+
+  /** 这个聊天里这张卡片发过（或正排队要发、发了没成功）：同一张卡片只提醒一次，发送失败也不再重发。 */
+  private actionTried(conversation: ConversationRecord, subject: string): boolean {
+    return this.deps.store.outbox.subjectStatus(conversation.id, subject) !== undefined || this.deps.store.outbox.hasSubject(conversation.id, subject);
+  }
+
+  /**
+   * 卡片出在连着飞书 / Telegram 的对话里：当场发到那个聊天，做完在那里回（和协调助手的回复一样，不看桌面有没有人）。
+   * 卡片关了（发回来了、不做了、作废）：更新收到过的那条。桌面对话的卡片按升级规则发到单聊（escalateActions）。
+   */
+  private onUserAction(actionId: string): void {
+    const action = this.deps.store.userActions.get(actionId);
+    if (!action) return;
+    const subject = actionSubject(action.id);
+    if (action.status !== 'open') {
+      const bound = this.channels.conversationOfMainSession(action.sessionId);
+      const received = [...this.channels.activeDirectConversations(), ...(bound && bound.kind !== 'dm' ? [bound] : [])];
+      for (const conversation of received) if (this.deps.store.outbox.hasSubject(conversation.id, subject)) this.deps.send(conversation, userActionClosedCard(action), subject);
+      return;
+    }
+    const linked = this.linkedOf(action.sessionId);
+    if (linked && !this.actionTried(linked, subject)) this.deps.send(linked, userActionCard(action, true), subject);
+  }
+
+  /** 桌面对话里的卡片：你不在电脑前（锁屏、空闲、或几分钟没处理）时发一条到已绑定的单聊；同一张卡片只发一次。 */
+  private escalateActions(targets: ConversationRecord[], presence: DesktopPresence, nowMs: number): void {
+    for (const action of this.deps.store.userActions.allOpen()) {
+      // 连着外部聊天的对话：卡片已经当场发到那个聊天
+      if (this.channels.conversationOfMainSession(action.sessionId)) continue;
+      if (!shouldEscalateApproval(Date.parse(action.createdAt), nowMs, presence, this.limits.escalationWaitMs)) continue;
+      const subject = actionSubject(action.id);
+      if (targets.some((c) => this.actionTried(c, subject))) continue;
+      for (const conversation of targets) this.deps.send(conversation, userActionCard(action, false), subject);
+    }
   }
 
   /** 外部会话里问题的投递结果：送达记 sent；失败记 failed（之后这些审批照常按规则提醒，桌面一直可以处理）。 */

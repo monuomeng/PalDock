@@ -5,9 +5,10 @@ export type InterruptEvent = Extract<EphemeralEvent, { type: 'delivery.interrupt
 /** 锁屏时系统通知只写这一句，不露正文（P4-02）。 */
 export const LOCKED_BODY = 'PalDock 有一件事需要你';
 
-/** 点开通知去哪：发起它的对话 → 任务详情 → 「待我处理」。 */
-export function interruptLink(event: Pick<InterruptEvent, 'sessionId' | 'taskId'>): string {
-  if (event.sessionId) return `#/chat?session=${encodeURIComponent(event.sessionId)}`;
+/** 点开通知去哪：发起它的对话（「需要你做」卡片带上卡片，打开后定位到它）→ 任务详情 → 「待我处理」。 */
+export function interruptLink(event: Pick<InterruptEvent, 'sessionId' | 'taskId'> & Partial<Pick<InterruptEvent, 'matterKey'>>): string {
+  const action = event.matterKey?.startsWith('action:') ? event.matterKey.slice('action:'.length) : null;
+  if (event.sessionId) return `#/chat?session=${encodeURIComponent(event.sessionId)}${action ? `&action=${encodeURIComponent(action)}` : ''}`;
   if (event.taskId) return `#/task/${encodeURIComponent(event.taskId)}`;
   return '#/attention';
 }

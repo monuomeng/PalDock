@@ -153,6 +153,15 @@ export class DeliveryService {
       }
       case 'question.closed':
         return store.focus.resolve(`question:${event.aggregateId}`);
+      case 'user_action.changed': {
+        // 「需要你做」卡片（E1 3.3.1）：和问题一样打断一次，免打扰照旧；卡片关了这一条就解决了
+        const key = `action:${event.aggregateId}`;
+        if (event.payload.status !== 'open') return store.focus.resolve(key);
+        const action = store.userActions.get(event.aggregateId);
+        // 连着外部聊天的对话：卡片由渠道发到那个聊天，那一条就是那次提醒
+        if (!action || store.channels.conversationOfMainSession(action.sessionId)) return;
+        return this.consider({ key, class: 'decision', workspaceId: action.workspaceId, taskId: action.taskId, sessionId: action.sessionId, title: '需要你做', body: clip(action.title) });
+      }
       case 'plan.proposed': {
         const plan = store.plans.getPlan(event.aggregateId);
         const task = plan && this.desktopTask(plan.taskId);
