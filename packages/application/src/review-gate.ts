@@ -9,7 +9,7 @@ import { coordinatorEvalOn } from './coordinator-eval.js';
 import { upstreamOf, waitingFor } from './requirement-change.js';
 import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
-import { handoffOf, nodeOf } from './task-graph-scheduler.js';
+import { handoffOf, nodeOf, nodeTitle } from './task-graph-scheduler.js';
 import { roleName } from './task-service.js';
 import { settleTask } from './transitions.js';
 import { MicroBatch } from './util.js';
@@ -286,7 +286,11 @@ export class ReviewGate {
       this.held.set(subtask.id, { kind: decision.stage === 'review' ? 'review' : 'work', runId: decision.runId });
       return;
     }
-    const reopened = this.reopenedUpstream(task, subtask);
+    // 上游在这一步干活那一轮开工之后被改要求重开（还没重做完，或已经重做完、这一步自己的要求没变）：结论作废，回到等依赖，
+    // 上游通过后自动再来一轮。看干活那一轮（审阅那一轮开得晚，版本可能已经是新的），不看谁先跑完
+    const work = store.runs.latestRun(subtask.id)?.id ?? decision.runId;
+    const upstream = this.staleVersion(task, subtask, work);
+    const reopened = this.reopenedUpstream(task, subtask) ?? (upstream?.upstreamOnly ? upstream.upstream : undefined);
     if (reopened) {
       const reason = `上游「${reopened}」改了要求、回到待做：这一轮是按它旧的结果做的，结论作废，等它重做完再来一轮`;
       return this.deps.publish(store.transaction(() => [...store.tasks.transitionSubtask(subtask.id, subtask.version, 'waiting_dependency', reason).events, ...settleTask(store, task.id)]));
@@ -315,7 +319,7 @@ export class ReviewGate {
    * 只认当前版本（AU-10，评估开关后）：这次 Run 开工之后要求又改过、而且改的是这一步或它的上游，返回两个版本号。
    * 不算的：改的是别的分支上的步骤；是这次 Run 自己登记的改动（它看过新版本）；开工时没记版本（改版前的 Run）。
    */
-  private staleVersion(task: TaskRecord, subtask: SubtaskRecord, runId: string): { used: number; current: number } | undefined {
+  private staleVersion(task: TaskRecord, subtask: SubtaskRecord, runId: string): { used: number; current: number; upstreamOnly: boolean; upstream: string } | undefined {
     const { store } = this.deps;
     if (!coordinatorEvalOn()) return undefined;
     const used = store.launches.get(runId)?.requirementVersion ?? null;
@@ -323,14 +327,21 @@ export class ReviewGate {
     if (used === null || current === undefined || used >= current) return undefined;
     const mentions = store.mentions.ofTask(task.id);
     const upstream = upstreamOf(store.plans.graph(task.id), subtask.id);
+    const mentionOf = (r: { kind: string; sourceMessageIds: readonly number[] }) =>
+      r.kind === 'change' ? mentions.find((m) => m.judgement === 'change' && m.messageId !== null && m.messageId === r.sourceMessageIds.at(-1)) : undefined;
     const unseen = store.requirements.list(task.id).filter((r) => {
       if (r.version <= used || r.status !== 'active' || (r.subtaskId !== null && r.subtaskId !== subtask.id)) return false;
       if (r.kind !== 'change') return true;
-      const mention = mentions.find((m) => m.judgement === 'change' && m.messageId !== null && m.messageId === r.sourceMessageIds.at(-1));
+      const mention = mentionOf(r);
       if (!mention) return true;
       return upstream.has(mention.subtaskId) && !(mention.adoptedRunId === runId && mention.judgedBy === 'assistant');
     });
-    return unseen.length > 0 ? { used, current } : undefined;
+    if (unseen.length === 0) return undefined;
+    // 没看到的都是 @ 上游改的（这一步自己的要求没变）：上游已经按新要求重做过，这一轮作废重来就行，不用交给你
+    const ups = unseen.map((r) => mentionOf(r)?.subtaskId).filter((id) => id !== undefined && id !== subtask.id);
+    const upstreamOnly = ups.length === unseen.length;
+    const first = ups[0] && store.tasks.getSubtask(ups[0]);
+    return { used, current, upstreamOnly, upstream: first ? nodeTitle(store, first) : '' };
   }
 
   /** @ 判定完了：这个任务里先没判的节点，不再等的重走一次（freshDelivery、gateStage 保证只处理还没判的那次）。 */

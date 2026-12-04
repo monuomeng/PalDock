@@ -284,35 +284,24 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     expect(store.launches.get(b.request.runId)?.requirementVersion).toBe(v2.version);
   });
 
-  it('只认当前版本：下游按旧版本在跑时上游改了要求，它的通过不算，交给你；做完的上游回到待做、续用会话按新要求重做', async () => {
+  it('只认当前版本：这一步自己的要求在这一轮跑着时被改了、这一轮没看到（你替它判为改要求）：它的通过不算，交给你，原因写明版本', async () => {
     await setup();
     onTurn = (t) => (t.node === 'b' && t.purpose === 'work' && !turnOf('b', 'work', 1) ? 'hold' : undefined);
     const { taskId, node, memberOf } = await runPlan([A, B]);
     const b = await until(() => turnOf('b', 'work'), Boolean, 'b 开工');
-    expect(node('a')().status).toBe('succeeded');
     const v1 = store.requirements.current(taskId)!.version;
-    // a 做完了：@ 它开一轮答复，答复轮里登记改要求
-    onTurn = (t) => {
-      if (t.node === 'a' && t.purpose === 'reply') gateway.call(t.caller, 'record_requirement_change', {});
-      return t.node === 'b' && t.purpose === 'work' && t !== b ? undefined : undefined;
-    };
-    const m = say(taskId, memberOf('a'), '改成按周统计');
-    await until(() => mention(m.id).judgement, (j) => j === 'change', '登记了改要求');
+    const m = say(taskId, memberOf('b'), '核对时按周统计');
+    await until(() => mention(m.id).status, (s) => s === 'delivered', '送达');
+    // 它这一轮没登记；你替它判为改要求
+    mentions.judge(m.id, 'change');
     const v2 = store.requirements.current(taskId)!.version;
     expect(v2).toBe(v1 + 1);
-    // a 回到待做、按新要求重做（续用它原来的会话）
-    const redo = await until(() => turnOf('a', 'work', 1), Boolean, 'a 重做');
-    expect(redo.request.prompt).toContain(`v${v2}`);
-    expect(redo.request.prompt).toContain('改成按周统计');
-    expect(redo.request.resumeThreadId).toBe(`thr_${turnOf('a', 'work')!.request.runId}`);
-    expect(hostLines(taskId).some((x) => x.includes('回到待做：之前的改动保留，在它上面按新要求接着改'))).toBe(true);
-    // a 重做完（重新通过）之后 b 按 v1 跑完：依赖都通过了，但它是按旧版本做的，不算通过，交给你，原因写明版本
-    //（a 还没重做完时 b 就跑完了的，见下面「测试正在核对时开发被 @ 改要求重开」：结论作废，等 a 重做完再来一轮）
-    await until(() => node('a')().status, (s) => s === 'succeeded', 'a 重做完');
     b.finish();
     await until(() => node('b')().gateStage, (g) => g === 'human', 'b 交给你');
+    expect(node('b')().status).toBe('review');
     const decided = store.db.get<{ payload: string }>(`SELECT payload FROM events WHERE aggregate_id = ? AND type = 'gate.decided' ORDER BY seq DESC LIMIT 1`, node('b')().id)!;
     expect(JSON.parse(decided.payload).reason).toContain(`按要求 v${v1} 做的，之后要求改成了 v${v2}`);
+    expect(turnOf('b', 'work', 1)).toBeUndefined();
   });
 
   it('上游和下游都做完了（任务还没结束）：上游回到待做，下游的验收作废回到等依赖，重做完再验', async () => {
@@ -458,7 +447,9 @@ describe('AU-10 写入角色做完后被改要求（真实 git 仓库）', { tim
     });
   }
 
-  it('测试正在核对时开发被 @ 改要求重开：测试这一轮的结论作废（不算通过），开发重做、第二次合并后测试再来一轮', async () => {
+  const WHEN = { before: '开发还没重做完测试就交了', after: '开发重做完（重新通过）之后测试才交' } as const;
+  for (const when of ['before', 'after'] as const) {
+  it(`测试正在核对时开发被 @ 改要求重开，${WHEN[when]}：测试这一轮的结论作废（不算通过、不交给你），开发第二次合并后测试再来一轮`, async () => {
     await setup();
     onTurn = (t) => {
       if (t.node === 'b' && t.purpose === 'work' && !turnOf('b', 'work', 1)) return 'hold';
@@ -475,14 +466,19 @@ describe('AU-10 写入角色做完后被改要求（真实 git 仓库）', { tim
     const m = say(taskId, memberOf('a'), '另外按周也出一份');
     await until(() => mention(m.id).judgement, (j) => j === 'change', '登记了改要求');
     await until(() => turnOf('a', 'work', 1), Boolean, 'a 重做');
+    if (when === 'after') await until(() => node('a')().status, (s) => s === 'succeeded', 'a 第二次合并');
     b.finish();
-    const reason = await until(() => node('b')().statusReason, (r) => r !== null && r.includes('结论作废'), 'b 这一轮作废');
+    // 作废后上游已通过的会马上再来一轮，说明行很快就被盖掉：看状态变化的事件
+    const voided = () => store.db.all<{ payload: string }>(`SELECT payload FROM events WHERE aggregate_id = ? AND type = 'subtask.status_changed' ORDER BY seq`, node('b')().id).map((e) => JSON.parse(e.payload) as { to: string; reason?: string });
+    const reason = (await until(() => voided().find((e) => e.to === 'waiting_dependency' && e.reason?.includes('结论作废')), Boolean, 'b 这一轮作废'))!.reason!;
     expect(reason).toContain('「步骤 a」');
+    expect(node('b')().gateStage).not.toBe('human');
     await until(() => node('a')().status, (s) => s === 'succeeded', 'a 第二次合并');
     await until(() => turnOf('b', 'work', 1), Boolean, 'b 再来一轮');
     await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
     expect(integrationFile(taskId, 'report.txt')).toBe('按月统计\n另按周统计');
   });
+  }
 });
 
 describe('AU-10 评估开关关着', { timeout: 30_000 }, () => {
