@@ -33,6 +33,12 @@ const processTests = ['tests/integration/p4-stop-tree.test.ts', 'tests/integrati
  * 不调大超时：单独一组排在最后，没有别的文件和它抢。
  */
 const gitSerialTests = ['tests/integration/p3-git-ops.test.ts'];
+/**
+ * 只在 CI 上把单条用例和钩子的默认超时放大到 2 倍（2026-12-04 监督线程定）：c11216c、b8f70de 两次在 Windows 上超时，
+ * 对过同一批提交的整套时长，是 GitHub 的机器那晚慢了（setup-node 都从 7 秒变成 22 秒），本地容器的全量时长没变。
+ * 本地不变；用例里自己写了超时的不受影响，也不改任何用例。
+ */
+const ciScale = process.env.CI ? 2 : 1;
 
 export default defineConfig({
   resolve: {
@@ -49,7 +55,8 @@ export default defineConfig({
     environment: 'node',
     // 事件入库时过不了契约就抛错（packages/storage-sqlite/src/event-log.ts）：测试里当场失败，产品里只记日志不广播
     env: { PALDOCK_STRICT_EVENTS: '1' },
-    testTimeout: 20_000,
+    testTimeout: 20_000 * ciScale,
+    hookTimeout: 10_000 * ciScale,
     projects: [
       {
         extends: true,
