@@ -2,7 +2,7 @@ import type { CleanupRecord, ConversationDetail, GitOpRecord, MessageRecord, Pla
 import { call } from '../api.js';
 import { autoCode, h, richBlocks } from '../dom.js';
 import { fromChannel, noticeRef, PLAN_LABEL, streamTime, time } from '../format.js';
-import { chatLink, taskLink } from '../router.js';
+import { chatLink, navigate, taskLink } from '../router.js';
 import { liveText } from '../live-output.js';
 import { atBottom } from '../scroll-anchor.js';
 import { receiptStatus } from '../shared-receipt-status.js';
@@ -39,13 +39,14 @@ export async function chatView(route: { workspaceId: string | undefined; session
   if (workspaces.length === 0) {
     const pick = async () => {
       try {
-        if (!(await pickAndAddProject())) return;
+        const added = await pickAndAddProject();
+        if (!added) return;
+        // 加好后进新项目的对话（2026-12-04：以前留在原处，接着做的事落到了别的地方）
+        navigate(chatLink({ workspaceId: added.id }));
       } catch (e) {
         // 出错时不重绘：重绘会换掉这个提示
         error.textContent = (e as Error).message;
-        return;
       }
-      refresh();
     };
     return {
       element: h(
@@ -198,7 +199,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
         h('div', { class: 'tags' }, workspace ? h('span', { class: 'tag' }, workspace.name) : null, meta ? h('span', { class: 'hint' }, meta) : null),
       ),
       pausedBanner(workspace, act),
-      workspace?.kind === 'personal' ? personalBanner(workspaces.some((w) => w.kind === 'project'), error, refresh) : null,
+      workspace?.kind === 'personal' ? personalBanner(workspaces.some((w) => w.kind === 'project'), error) : null,
       error,
       h(
         'div',
@@ -396,10 +397,11 @@ function statusLine(receipt: ConversationDetail['receipt']): HTMLElement {
 /**
  * 个人空间的对话顶上一条（AU-16）：这里只聊天、查东西，不改代码；还没有项目时给「添加项目」，有项目时说去项目里。
  */
-function personalBanner(hasProjects: boolean, error: HTMLElement, refresh: () => void): HTMLElement {
+function personalBanner(hasProjects: boolean, error: HTMLElement): HTMLElement {
   const pick = async () => {
     try {
-      if (await pickAndAddProject()) refresh();
+      const added = await pickAndAddProject();
+      if (added) navigate(chatLink({ workspaceId: added.id }));
     } catch (e) {
       error.textContent = (e as Error).message;
     }

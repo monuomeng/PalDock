@@ -11,7 +11,7 @@
 // 用法：pnpm build 之后 `node scripts/ux/render-checks.mjs`；有失败时退出码 1。
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
 import { createRequire } from 'node:module';
-import { at, bigFixtures, groupedChatFixtures, kickoffExtras, noProjectFixtures, previewServer, rolePromptFilled } from '../p4/ui-fixtures.mjs';
+import { addProjectFixtures, at, bigFixtures, groupedChatFixtures, kickoffExtras, noProjectFixtures, previewServer, rolePromptFilled } from '../p4/ui-fixtures.mjs';
 
 const server = previewServer();
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -1338,6 +1338,25 @@ await page.waitForFunction(() => document.querySelector('.chat-head .tag')?.text
 const switched = await page.evaluate(() => ({ hash: location.hash, tag: document.querySelector('.chat-head .tag')?.textContent, current: document.querySelector('[aria-current="page"]')?.closest('[data-e2e="chat-group"]')?.dataset.ws }));
 check('点别的项目里的对话就切到那个项目的那个对话', switched.hash === '#/chat?session=sp' && switched.tag === '个人空间' && switched.current === 'wp', JSON.stringify(switched));
 grouped.close();
+
+// 添加项目后选中新项目（2026-12-04 缺陷 A：以前留在原来选中的项目上，紧接着改助手的执行器就改到了别的项目）
+const adder = previewServer(addProjectFixtures());
+await page.goto(`${adder.url}#/project?ws=w1`);
+await page.evaluate(() => localStorage.setItem('preview.pick', 'D:\\新加的项目'));
+await page.waitForSelector('[data-e2e="dir-add"]');
+await page.click('[data-e2e="dir-add"]');
+await page.click('[data-e2e="dir-pick"]');
+await page.waitForFunction(() => location.hash === '#/project?ws=w9', null, { timeout: 5000 }).catch(() => {});
+await page.waitForFunction(() => document.getElementById('project-title')?.textContent === '新加的项目', null, { timeout: 5000 }).catch(() => {});
+const addedState = await page.evaluate(() => ({
+  hash: location.hash,
+  title: document.getElementById('project-title')?.textContent,
+  selected: document.querySelector('.proj-dir [aria-current="page"]')?.dataset.ws,
+  assistants: document.querySelector('#proj-assistants .proj-sec-head .hint')?.textContent ?? '',
+}));
+check('添加项目后选中新项目，助手那一块写着是哪个项目', addedState.hash === '#/project?ws=w9' && addedState.title === '新加的项目' && addedState.selected === 'w9' && addedState.assistants.startsWith('「新加的项目」'), JSON.stringify(addedState));
+await page.evaluate(() => localStorage.removeItem('preview.pick'));
+adder.close();
 
 // 一个项目都没有：对话页落在个人空间的对话里，顶上说清楚、给「添加项目」；项目页选中个人空间，添加项目的几种方式摆出来
 const bare = previewServer(noProjectFixtures());

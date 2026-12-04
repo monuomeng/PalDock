@@ -605,7 +605,7 @@ export function bigFixtures(scale = 1) {
 /**
  * 起一个本机预览服务：页面是 apps/desktop/static，preload 桥换成按 fixtures 回答的假桥。
  * 按参数区分的示例数据写成「命令:任务 ID」「命令:执行器」（AU-00 起）、「命令:项目 ID」（AU-19）或「命令:会话 ID」，没有时用命令名那份；
- * localStorage「preview.hold」里列出的命令一直不回（AU-01② 截「正在读取」和切页骨架）；「preview.delay」写成「命令:毫秒,…」，
+ * localStorage「preview.pick」是选文件夹对话框选中的路径（不设就是取消）；「preview.hold」里列出的命令一直不回（AU-01② 截「正在读取」和切页骨架）；「preview.delay」写成「命令:毫秒,…」，
  * 这些命令晚这么久才回（量骨架和输入保留；回的是请求那一刻的数据，和真实服务一样）；
  * 页面订阅的持久事件回调存在 window.__previewEvent，测量脚本用它模拟事件触发的重绘。
  */
@@ -614,7 +614,7 @@ export function previewServer(data = fixtures) {
   __f: ${JSON.stringify(data)},
   request: async (name, args) => { if ((localStorage.getItem('preview.hold') ?? '').split(',').includes(name)) return new Promise(() => {}); const f = window.paldock.__f; const key = name + ':' + (args?.taskId ?? args?.executor ?? args?.workspaceId ?? args?.by ?? args?.sessionId ?? ''); const hit = key in f ? key : name; const reply = hit in f ? { ok: true, value: f[hit] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; const delay = (localStorage.getItem('preview.delay') ?? '').split(',').map((x) => x.split(':')).find(([n]) => n === name); if (delay) await new Promise((r) => setTimeout(r, Number(delay[1]))); return reply; },
   status: async () => ({ state: 'connected', interruptedRuns: 0 }),
-  pickProject: async () => undefined, onEvent: (fn) => ((window.__previewEvent = fn), () => {}), onEphemeral: () => () => {}, onStatus: () => () => {}, onNavigate: () => () => {}, debugCrashService: async () => {}, setKeepAwake: async () => {},
+  pickProject: async () => localStorage.getItem('preview.pick') ?? undefined, onEvent: (fn) => ((window.__previewEvent = fn), () => {}), onEphemeral: () => () => {}, onStatus: () => () => {}, onNavigate: () => () => {}, debugCrashService: async () => {}, setKeepAwake: async () => {},
   desktopSettings: async () => ({ lifecycle: 'tray', packaged: true, keepAwakeForJobs: true, shortcut: 'CommandOrControl+Alt+Space', avatars: [{ id: 'a1b2c3d4e5f6', name: '小橘', author: '某画师', license: 'CC-BY-4.0', poses: {} }], pet: { enabled: true, size: 'm', opacity: 1, alwaysOnTop: true, reducedMotion: 'system', avatar: 'a1b2c3d4e5f6', positions: {} } }),
 };`;
   const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
@@ -666,5 +666,15 @@ export function groupedChatFixtures() {
   const space = { session: session('sp', 'wp', '周末去哪', 70), workspaceName: '个人空间', waiting: false, unread: 0, last: { body: '好的', at: at(60) }, channel: null };
   f['chat.overview'] = [...w1, ...extra, ...ledgerRows, space];
   f['chat.get:sp'] = { ...f['chat.get'], session: space.session, messages: [], notices: [], wakes: [], plans: [], cleanups: [], questions: [], tasks: [] };
+  return f;
+}
+
+/** 添加项目（2026-12-04 缺陷 A）：选中的文件夹已经是仓库，加好后是 w9；目录里已经列着它（模拟加好后的列表）。 */
+export function addProjectFixtures() {
+  const f = structuredClone(fixtures);
+  const added = ws('w9', '新加的项目');
+  f['workspace.inspect'] = { state: 'repo', path: added.rootPath };
+  f['workspace.add'] = added;
+  f['workspace.list'] = [...workspaces, added];
   return f;
 }

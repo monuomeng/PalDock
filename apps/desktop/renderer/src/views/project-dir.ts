@@ -25,18 +25,18 @@ let created: string | null = null;
  * 「添加项目」点开是三种方式：已有的 git 仓库、普通文件夹（先列出初始化步骤，你确认后才做）、新建空项目（起个名字，选放在哪）。
  * openAdd：没有项目时一打开就把这几种方式摆出来。
  */
-export function projectDir(all: DirRow | null, rows: readonly DirRow[], selected: string | null, onAdded: () => void, openAdd = false): HTMLElement {
+export function projectDir(all: DirRow | null, rows: readonly DirRow[], selected: string | null, onAdded: (workspace: WorkspaceRecord) => void, openAdd = false): HTMLElement {
   const error = h('p', { class: 'error', role: 'alert' });
   const ways = h('div', { class: 'dir-ways' });
-  // 做成了返回 true，新建空项目返回建在了哪
-  const run = async (work: () => Promise<boolean | string | null>) => {
+  // 做成了返回加好的项目；新建空项目另外记下建在了哪
+  const run = async (work: () => Promise<WorkspaceRecord | null>, fresh = false) => {
     error.textContent = '';
     try {
       const done = await work();
       if (done) {
         adding = null;
-        created = typeof done === 'string' ? done : null;
-        onAdded();
+        created = fresh ? done.rootPath : null;
+        onAdded(done);
       }
     } catch (e) {
       error.textContent = (e as Error).message;
@@ -48,7 +48,7 @@ export function projectDir(all: DirRow | null, rows: readonly DirRow[], selected
     const name = h('input', { type: 'text', 'data-keep': 'new-project-name', placeholder: '新项目的名字', 'aria-label': '新项目的名字', maxlength: 80 }) as HTMLInputElement;
     name.value = state.name;
     name.addEventListener('input', () => (state.name = name.value));
-    const create = () => (name.value.trim() ? void run(() => createEmptyProject(name.value.trim())) : name.focus());
+    const create = () => (name.value.trim() ? void run(() => createEmptyProject(name.value.trim()), true) : name.focus());
     ways.replaceChildren(
       h(
         'ul',

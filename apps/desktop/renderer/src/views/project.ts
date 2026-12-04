@@ -2,7 +2,7 @@ import type { AgentRole, CleanupRecord, CommandArgsOf, Executor, HostedProcessVi
 import { call } from '../api.js';
 import { h, scrollTable } from '../dom.js';
 import { EXECUTOR_LABEL, ROLE_DUTY, roleSourceText } from '../format.js';
-import { attentionLink, chatLink, projectLink, tasksLink } from '../router.js';
+import { attentionLink, chatLink, navigate, projectLink, tasksLink } from '../router.js';
 import { modelInput, modelLists } from './model-picker.js';
 import { pausedBanner } from './paused.js';
 import { countCards, grouped } from './attention-counts.js';
@@ -85,7 +85,8 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     // 个人空间不派任务，不写「任务 0」
     ordered.map((w) => workspaceRow(w, projectLink(w.id), w.kind === 'personal' ? null : dirBadges(statOf.get(w.id), waitOf(w.id)))),
     workspace?.id ?? null,
-    rerender,
+    // 加好后选中新项目（2026-12-04：以前留在原来选中的项目上，紧接着改助手设置就改到了别的项目）
+    (added) => navigate(projectLink(added.id)),
     projects.length === 0,
   );
   if (!workspace) {
@@ -114,7 +115,7 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     jumpBar(workspace, SECTIONS),
     error,
     pausedBanner(view.workspace, act),
-    block('assistants', assistantsHead(view), '这个项目里有哪些助手、各用哪个执行器和模型；没单独设置的跟全局走', assistantsTable(view, act), models, view.settings.mode === 'team' ? rolesSection(view, act) : null),
+    block('assistants', assistantsHead(view), `「${workspace.name}」里有哪些助手、各用哪个执行器和模型；没单独设置的跟全局走`, assistantsTable(view, act), models, view.settings.mode === 'team' ? rolesSection(view, act) : null),
     block('status', '项目现况', '只看这个项目；点了去对应的页面', statusLinks(workspace, statOf.get(workspace.id), waitOf(workspace.id), processes.length)),
     block('grant', '授权', '对整个项目生效：开发、测试、审阅用 Codex 还是 Claude Code 都遵守', grantSection(view, act)),
     block('other', '其他设置', null, view.settings.mode === 'team' ? kickoffSection(view, act) : null, prepareSection(view.workspace, act), worktreeSection(view.workspace, cleanups, act)),
