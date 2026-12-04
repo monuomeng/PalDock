@@ -16,7 +16,7 @@ import {
 import { headline, isSimplePlan, runMachine, taskMachine, taskRef } from '@paldock/domain';
 import { memberOfDispatch, REVIEWER_ROLE } from './members.js';
 import { kickoffAnswerPrompt, kickoffBriefText, kickoffPrompt, kickoffWorkBlock } from './prompts.js';
-import { basisOf } from './requirements.js';
+import { basisOf, MAX_REQUIREMENT } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
 import { HOST_SOURCE } from './stop-service.js';
 import { nodeOf, nodeTitle } from './task-graph-scheduler.js';
@@ -34,8 +34,6 @@ const ROUND_TIMEOUT_MS = 10 * 60 * 1000;
 /** 唤醒协调助手作答时摘要的开头（唤醒结束时据此找回开工会）。 */
 const WAKE_HEAD = /^开工会 (kick_[0-9a-zA-Z_-]+)/;
 
-/** 要求正文最长保留多少字（和原话同一上限）。 */
-const MAX_BODY = 8000;
 
 export interface KickoffDeps {
   store: StorePort;
@@ -396,7 +394,7 @@ export class KickoffService {
         taskId: task.id,
         kind: 'kickoff',
         source: 'message',
-        body: body.length > MAX_BODY ? `${body.slice(0, MAX_BODY)}…（后面截断）` : body,
+        body: body.length > MAX_REQUIREMENT ? `${body.slice(0, MAX_REQUIREMENT)}…（后面截断）` : body,
         sourceMessageIds: [...(current?.sourceMessageIds ?? []), ...(messageId ? [messageId] : [])],
       });
     });

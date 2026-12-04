@@ -1,6 +1,7 @@
 import type { GraphNode, MentionRecord, StorePort } from '@paldock/contracts';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { memberName } from './members.js';
+import { MAX_REQUIREMENT } from './requirements.js';
 import { roleName } from './task-service.js';
 
 /**
@@ -81,8 +82,7 @@ export function upstreamOf(graph: readonly GraphNode[], subtaskId: string): Set<
   return found;
 }
 
-/** 一版要求最长多少字（同 requirements.ts 的原话上限）。 */
-export const MAX_REQUIREMENT = 8000;
+export { MAX_REQUIREMENT };
 /** 改要求时你那句原话最长多少字：超了不登记（新一版里你这句要完整保留，上一版至少还要留一半地方）。 */
 export const MAX_CHANGE_WORDS = 4000;
 

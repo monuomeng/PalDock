@@ -5,10 +5,10 @@ import type { StorePort, TaskRecord, TaskRequirementRecord } from '@paldock/cont
  * 原话在两个时刻记下：建任务时填写的目标（桌面表单、/new）；按计划做的任务在计划第一次确认时，从对话里取。
  */
 
-/** 原话最长保留多少字（太长的截断，提示里写明）。 */
-const MAX_BODY = 8000;
+/** 原话、一版要求最长保留多少字（太长的截断，提示里写明）；开工会和改要求用同一个上限。 */
+export const MAX_REQUIREMENT = 8000;
 
-const clip = (text: string) => (text.length > MAX_BODY ? `${text.slice(0, MAX_BODY)}…（后面截断）` : text);
+const clip = (text: string) => (text.length > MAX_REQUIREMENT ? `${text.slice(0, MAX_REQUIREMENT)}…（后面截断）` : text);
 
 /** 建任务时填写的目标就是原话。 */
 export function recordFormRequirement(store: StorePort, task: TaskRecord): TaskRequirementRecord {
