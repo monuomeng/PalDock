@@ -119,9 +119,41 @@ const READONLY_GIT = new RegExp(
 /**
  * 只读子命令里也会执行别的程序、写文件或换掉仓库位置的 git 参数（2026-12-04 监督线程实测：-c core.fsmonitor=… status、
  * -c diff.external=… diff 真的跑了命令，diff --output 写了文件；--git-dir、--work-tree 让项目外的路径不算进碰到的路径）。
- * 带这些的不算只读。区分大小写：-C 换目录照旧认（目录在不在登记范围里另外判断）。按去掉引号后的原文判（'--output=x' 也认）。
+ * 带这些的不算只读。区分大小写：-C 换目录照旧认（目录在不在登记范围里另外判断）。按 shell 规则还原后的词判（见 unsafeGit）。
  */
 const UNSAFE_GIT = /(?:^|\s)(?:-c|--config-env|--exec-path|--git-dir|--work-tree|--namespace|--output|--ext-diff|--textconv|--exec|--upload-pack|--open-files-in-pager|-O|--no-index)(?=[\s=]|$)|(?:^|\s)-[cO]\S/;
+/** 一个 shell 词（引号、$'…'、$"…"、反斜杠转义连在一起的算一个词）。 */
+const SHELL_WORD = /(?:\$'(?:[^'\\]|\\.)*'|\$"[^"]*"|"[^"]*"|'[^']*'|\\.|[^\s"'\\])+/g;
+const C_ESCAPES: Readonly<Record<string, string>> = { n: '\n', t: '\t', r: '\r', e: '\x1b', a: '\x07', b: '\b', f: '\f', v: '\v' };
+/** bash 的 $'…' 里的转义：\xHH、\NNN、\uHHHH、\n 这类。 */
+const ansiC = (body: string) =>
+  body.replace(/\\x([0-9a-fA-F]{1,2})|\\([0-7]{1,3})|\\u([0-9a-fA-F]{1,4})|\\(.)/g, (_, hex?: string, oct?: string, uni?: string, ch?: string) =>
+    hex ? String.fromCharCode(parseInt(hex, 16)) : oct ? String.fromCharCode(parseInt(oct, 8)) : uni ? String.fromCharCode(parseInt(uni, 16)) : (C_ESCAPES[ch!] ?? ch!),
+  );
+/** 按 shell 规则还原一个词：$'…'（按转义解码）和 $"…" 去壳、去引号、去反斜杠转义、去 cmd 的 ^。 */
+const unshell = (word: string) =>
+  word
+    .replace(/\$'((?:[^'\\]|\\.)*)'|\$"([^"]*)"|"([^"]*)"|'([^']*)'|\\(.)/g, (_, c?: string, d?: string, q?: string, sq?: string, esc?: string) => (c !== undefined ? ansiC(c) : (d ?? q ?? sq ?? esc ?? '')))
+    .replace(/\^/g, '');
+
+/**
+ * git 命令有没有藏着会跑别的程序、写文件的参数（2026-12-04 监督线程实测 --out$'p'ut=x、--out\put=x、cmd 的 --out^put=x 都绕过了只认原文的判断）：
+ * 每个词先展开已知变量、按 shell 规则还原，再判断：
+ * - 参数名（= 前面）是还原出来的（原文不是这样写的，例如 --ou"tp"ut、$'\x2d\x2d…'、\--output、变量里的 --output）→ 不算只读；
+ * - 单独的 -- 之前有不加引号的通配符（--outp?t=x、git diff *：目录里有叫 --output=x 的文件就会展开成参数）→ 不算只读；
+ * - 还原后带 UNSAFE_GIT 里的参数 → 不算只读。
+ * 参数值里的引号（--format='%h %s'）、不以 - 开头的词（Windows 路径 src\a.ts）不受影响。
+ */
+function unsafeGit(part: string, expand: (s: string) => string[]): boolean {
+  const words = (part.match(SHELL_WORD) ?? []).flatMap((raw) => expand(raw).map((value) => ({ raw, word: unshell(value) })));
+  // 单独的 -- 之后都是路径，git 不再当参数
+  const end = words.findIndex((w) => w.raw === '--');
+  const options = end < 0 ? words : words.slice(0, end);
+  // 不加引号的 * ? [：目录里有叫 --output=x 的文件时，shell 会把 --outp?t=x、* 展开成它
+  const disguised = options.some(({ raw, word }) => /[*?[]/.test(raw.replace(/"[^"]*"|'[^']*'/g, '')) || (word.startsWith('-') && !raw.startsWith(word.split('=')[0]!)));
+  return disguised || UNSAFE_GIT.test(words.map((w) => w.word).join(' '));
+}
+
 /** 只读的 shell / PowerShell 命令（看文件、列目录、格式化输出）。 */
 const READONLY_SHELL = /^(?:Get-Item|Get-ChildItem|Get-Content|Get-Location|Test-Path|Resolve-Path|Select-Object|Select-String|Format-List|Format-Table|Measure-Object|Sort-Object|Out-String|Write-Output|Write-Host|echo|ls|dir|cat|type|gci|gi|gc|pwd|head|tail|wc|stat)(?:\s[^=]*)?$/i;
 /** 这些写法可能藏着别的动作（子表达式、调用运算符、重定向、转义、执行字符串），一律不算只读。 */
@@ -212,7 +244,7 @@ export function readOnlyCheck(command: string): ReadOnlyCheck {
     // 判断是不是只读命令时不看引号里的内容（echo "=== $w" 里的等号不是赋值）
     const bare = part.replace(/"[^"]*"|'[^']*'/g, '""');
     if (!READONLY_GIT.test(bare) && !READONLY_SHELL.test(bare)) return { kind: 'no' };
-    if (READONLY_GIT.test(bare) && UNSAFE_GIT.test(part.replace(/["']/g, ''))) return { kind: 'no' };
+    if (READONLY_GIT.test(bare) && unsafeGit(part, expand)) return { kind: 'no' };
     // 用到没定义的变量（$LASTEXITCODE 这类自动变量除外）就判断不了碰的是哪里
     for (const m of part.matchAll(/\$\{?(\w+)\}?/g)) {
       if (!vars.has(m[1]!.toLowerCase()) && !/^(?:LASTEXITCODE|true|false|null|_|PSItem|\?)$/i.test(m[1]!)) unresolved.add(m[1]!);

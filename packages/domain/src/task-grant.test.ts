@@ -225,3 +225,50 @@ describe('会跑别的程序、写文件、换仓库位置的 git 参数（2026-
     }
   });
 });
+
+describe('参数用引号、转义、变量、通配符写出来的（2026-12-04 监督线程实测 16c2376 还能绕过）', () => {
+  it('按 shell 规则还原后才是危险参数，或参数名本身是还原出来的：都不算只读', () => {
+    for (const c of [
+      // 监督线程实测（bash + git 2.43 真的写出了文件；cmd 那条只做了判断）
+      `git diff --out$'p'ut=x`,
+      'git diff --out\\put=x',
+      'git diff --out^put=x',
+      'git \\--output=x',
+      'git diff --ou"tp"ut=x',
+      `git diff $'\\x2d\\x2doutput=x'`,
+      `$'\\x2d\\x2doutput=x'`,
+      // 自己试的
+      'git diff --out""put=x',
+      `git diff --output'='x`,
+      'git diff --output\\=x',
+      `git diff --output$'\\x3d'x`,
+      'git diff "--output"=x',
+      `git -c'' status`,
+      'git "-c" x=y status',
+      `git diff --ex't'-diff`,
+      'O=--output=x; git diff $O',
+      `$o='--output=x'; git diff $o`,
+      'for o in --output=x; do git diff $o; done',
+      'git diff --out${X}put=x',
+      'git diff --{output,x}=y',
+      'git diff --outp?t=x',
+      'git diff --outp*t=x',
+      'git diff *',
+      'git ls-files *.ts',
+    ]) expect(readOnlyCheck(c), c).toEqual({ kind: 'no' });
+    // 变量展开不出来：判断不了，照旧 uncertain（不由宿主放行）
+    expect(readOnlyCheck('git diff --output$IFS=x').kind).toBe('uncertain');
+  });
+
+  it('参数值里的引号、-- 之后的路径、Windows 路径的反斜杠照旧', () => {
+    for (const c of [
+      'git log --format="%h %s" -3',
+      `git for-each-ref --format='%(refname:short)'`,
+      'git log -- src\\a.ts',
+      'git log -- *.ts',
+      `git ls-files '*.ts'`,
+      'Get-Content D:\\proj\\a.txt',
+      `git -C "D:/p/old" status --short`,
+    ]) expect(readOnlyCheck(c).kind, c).toBe('readonly');
+  });
+});

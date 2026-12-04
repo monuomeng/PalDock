@@ -707,3 +707,28 @@ chat.get 最坏情况估算（按中文 3 字节一个字算，各项都取上�
 - 仓库自己的 .git/config 里如果配了 core.fsmonitor、diff.external，`git status`／`git diff` 本身也会跑它。这不是命令写法能拦住的。
 
 **另记一句**：协调助手对话 Run 的自动放行（`allow:coordinator_readonly`）只在审计表里能看到，团队动态里没有。监督线程定先不在对话里显示。
+
+**第二轮（16c2376 之后，监督线程又实测出绕过）**：git diff --out$'p'ut=x、git diff --out\put=x 在 bash 里真的写出了文件；cmd 的 git diff --out^put=x 也判成只读。原因是 UNSAFE_GIT 只去掉引号，然后按原文匹配。
+
+补法：git 命令里的每个词先展开已知变量，再按 shell 规则还原：$'…'（按转义解码）和 $"…" 去壳、去引号、去反斜杠转义、去 ^。下面三种情况都不算只读：
+
+- 参数名（= 前面那段）是还原出来的，原文不是这么写的；
+- 单独的 -- 之前有不加引号的 * ? [；
+- 还原后带危险参数。
+
+参数值里的引号（--format='%h %s'）、-- 之后的路径、Windows 路径里的反斜杠不受影响。
+
+试过、能拦住的：上面三条，以及
+
+- 另一类写法：\--output=x、--ou"tp"ut=x、$'\x2d\x2doutput=x'、--out""put=x、--output'='x、--output\=x、--output$'\x3d'x、"--output"=x、git -c'' status、git "-c" x=y status、--ex't'-diff；
+- 走变量：O=--output=x; git diff $O、PowerShell 的 $o='--output=x'; git diff $o、for 循环变量、--out${X}put=x；
+- 展开类：花括号展开 --{output,x}=y、通配符 --outp?t=x 和 git diff *（目录里有叫 --output=x 的文件时会被展开成参数）。
+
+缩写长参数也试了：git 2.43 的 diff 不认 --outp=x 这类缩写，报错，不写文件。
+
+拦不住或没拦的：
+
+- git diff --output$IFS=x：变量展开不出来，判成 uncertain，按项目外读取交协调助手，宿主不直接放行。
+- git ls-files --exclude-from=/etc/passwd：判成只读。= 后面的路径不算进碰到的路径，项目外的文件会被当成忽略规则读进去，内容不会打印出来。
+- 环境里本来就导出了 GIT_EXTERNAL_DIFF、GIT_PAGER 这类变量时，前一句 bash 赋值（X=…; git diff）会改掉导出的值。当前只读判断认 bash 赋值。
+- 仓库自己 .git/config 里配的 core.fsmonitor、diff.external。
