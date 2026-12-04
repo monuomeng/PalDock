@@ -72,7 +72,7 @@ const WAIT = {
   interrupting: '正在打断它这一轮，核实执行器退出后续用原会话开新一轮，带上这句',
 } as const;
 /** 这一步转到这几种状态时，排着的纠偏那句要改说明行或记未送达（holdCorrection）。 */
-const HOLDS_CORRECTION: ReadonlySet<string> = new Set(['blocked', 'failed', 'cancelled']);
+const HOLDS_CORRECTION: ReadonlySet<string> = new Set(['queued', 'blocked', 'failed', 'cancelled']);
 /** 开工时带在这一轮开头的两种：排着的 @、打断并纠偏的那句（AU-09 第 6 条）。 */
 const AT_START: ReadonlySet<string | null> = new Set(['turn_start', 'interrupt']);
 /** 还会自己开工的步骤：@ 排着，开工时带上。卡住的要等你处理才会再开工，不算（开答复轮，监督线程 11:02Z）。 */
@@ -82,6 +82,7 @@ const NO_REPLY = '答复轮结束时没有回复，PalDock 不会自动重发';
 const REPLY_FAILED = '答复轮没正常结束，没拿到答复，PalDock 不会自动重发';
 const NOT_STARTED_RUN = '这一轮没开起来，没能确认交到没有，PalDock 不会自动重发';
 const CORRECTION_HELD = '这一步转阻塞了，还没开新一轮：你点「恢复」或「重新开始」时带上这句';
+const CORRECTION_QUEUED = '上一轮已经停下，这一步排队开新一轮（续用原会话），开工时带上这句';
 const CORRECTION_DROPPED = '这一步已经结束（放弃或取消），纠偏没有发出';
 const RESTART_UNKNOWN = 'PalDock 重启时这条还在发送中，没能确认送到没有，PalDock 不会自动重发';
 
@@ -503,14 +504,16 @@ export class MentionService {
   }
 
   /**
-   * 打断并纠偏那句还排着、这一步却不会再自己开新一轮了（AU-09 第 6 条）：转阻塞（打断后核实不了退出，或打断收尾时重启被转成阻塞）
-   * 的接着排，说明行改成等你恢复或重新开始时带上（开新一轮时 startNotes 带在开头，只带一次）；放弃、取消了的记未送达。
+   * 打断并纠偏那句还排着时这一步的状态变了（AU-09 第 6 条）：重新排队的（纠偏后放回待做、重启后续用原会话重新排队）说明行写开工时带上；
+   * 转阻塞（打断后核实不了退出，或打断收尾时重启被转成阻塞）的接着排，说明行改成等你恢复或重新开始时带上
+   * （开新一轮时 startNotes 带在开头，只带一次）；放弃、取消了的记未送达。
    */
   private holdCorrection(subtaskId: string): void {
     const status = this.store.tasks.getSubtask(subtaskId)?.status;
     for (const m of this.store.mentions.open()) {
       if (m.status !== 'queued' || m.via !== 'interrupt' || m.subtaskId !== subtaskId) continue;
-      if (status === 'blocked') this.wait(m, CORRECTION_HELD);
+      if (status === 'queued') this.wait(m, CORRECTION_QUEUED);
+      else if (status === 'blocked') this.wait(m, CORRECTION_HELD);
       else if (status === 'failed' || status === 'cancelled') this.settle(m.id, { status: 'undelivered', reason: CORRECTION_DROPPED });
     }
   }

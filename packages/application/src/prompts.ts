@@ -469,3 +469,6 @@ export const PERSONAL_SPACE_RULES = [
 export function personalSpaceInstructions(project: { name: string; rootPath: string }, profile?: string | null): string {
   return withProfile(`${coordinatorRules()}\n${PERSONAL_SPACE_RULES}\n空间：${project.name}（${project.rootPath}）`, profile);
 }
+
+/** 打断并纠偏后新开的那一轮的提示词（AU-09 第 6 条）；你的纠偏原话由投递服务带在后面（startNotes）。 */
+export const CORRECTION_PROMPT = '用户打断了你上一轮，工作目录里已经做的改动都还在。先看下面用户的纠偏说明，在原来的基础上按它接着做这一步；做完照常用 submit_result 交接，并写明按纠偏改了什么。';

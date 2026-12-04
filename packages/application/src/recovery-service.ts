@@ -5,7 +5,7 @@ import type { ProcessList } from '@paldock/platform';
 import { realProcessOps, verdictAfterRestart, type ProcessOps } from './exit-check.js';
 import type { CoordinatorService } from './coordinator.js';
 import type { IntegrationService } from './integration.js';
-import { resumePrompt } from './prompts.js';
+import { CORRECTION_PROMPT, resumePrompt } from './prompts.js';
 import type { ReviewGate } from './review-gate.js';
 import type { RunPlan } from './run-supervisor.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
@@ -87,7 +87,7 @@ export class RecoveryService {
       if (from !== 'queued' || handled.has(id) || !subtask?.planId || subtask.status !== 'blocked') continue;
       // 开工会还挂着的节点（AU-13）：回到排队，不派，开完会再派
       if (store.kickoffs.holding(subtask.taskId, id)) this.attempt(`rehold ${id}`, () => this.rehold(subtask));
-      else this.attempt(`requeue ${id}`, () => this.requeue(subtask, '排队中被重启打断，重新排队'));
+      else this.attempt(`requeue ${id}`, () => this.requeueQueued(subtask));
     }
     const kickoffs = this.attempt('kickoffs', () => this.deps.kickoff?.resume() ?? 0) ?? 0;
     if (kickoffs > 0) this.record('kickoff', 'kickoffs', '开工会接着开', `${kickoffs} 次开工会还没开完：交过问题的不再问，没交的重新问一轮`);
@@ -181,12 +181,27 @@ export class RecoveryService {
   }
 
   /** 阻塞 → 排队，交给监管器：有原生会话就续做，否则按节点的提示词重新开始。 */
-  private requeue(subtask: SubtaskRecord, outcome: string, resume?: { threadId: string; resumesRunId: string }): void {
+  /**
+   * 排队中被重启打断的节点重新排队。打断并纠偏之后、新一轮还没起来时重启的（AU-09 第 6 条：上一轮干活的 Run 记了取消、
+   * 纠偏那句还排着）：续用被打断那一轮的会话，提示词同纠偏后新开的那一轮，纠偏原话照样在开工时带上；其余用新会话重派。
+   */
+  private requeueQueued(subtask: SubtaskRecord): void {
+    const { store } = this.deps;
+    const latest = store.runs.latestRun(subtask.id);
+    const correcting = store.mentions.open().some((m) => m.subtaskId === subtask.id && m.via === 'interrupt' && m.status === 'queued');
+    if (correcting && latest?.status === 'cancelled' && latest.nativeThreadId) {
+      const resume = { threadId: latest.nativeThreadId, resumesRunId: latest.id };
+      return this.requeue(subtask, '打断并纠偏后还没开新一轮就被重启打断：续用被打断那一轮的会话，重新排队', resume, CORRECTION_PROMPT);
+    }
+    this.requeue(subtask, '排队中被重启打断，重新排队');
+  }
+
+  private requeue(subtask: SubtaskRecord, outcome: string, resume?: { threadId: string; resumesRunId: string }, resumeWith?: string): void {
     const { store } = this.deps;
     this.deps.publish(
       store.transaction(() => [...store.tasks.transitionSubtask(subtask.id, subtask.version, 'queued').events, ...settleTask(store, subtask.taskId)]),
     );
-    const prompt = resume ? resumePrompt(subtask.goal) : this.deps.scheduler.promptFor(store.tasks.getSubtask(subtask.id)!);
+    const prompt = resume ? (resumeWith ?? resumePrompt(subtask.goal)) : this.deps.scheduler.promptFor(store.tasks.getSubtask(subtask.id)!);
     this.deps.supervisor.enqueue(subtask.id, { prompt, ...(resume ?? {}), origin: 'restart' });
     this.record('queued', subtask.id, outcome);
   }

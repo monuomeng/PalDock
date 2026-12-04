@@ -282,6 +282,33 @@ describe('P3 重启恢复', () => {
     await until(() => s.store.tasks.getTask(taskId)!.status, (st) => st === 'succeeded', '任务成功');
   });
 
+  it('打断并纠偏后、新一轮还没起来时被杀（AU-09 第 6 条）：续用被打断那一轮的会话重新排队，提示词同纠偏后的新一轮', async () => {
+    prepareRepo();
+    let s = await boot({ restart: false });
+    const taskId = await confirmPlan(s, [{ key: 'a' }]);
+    const a = await started('a');
+    await until(() => s.store.runs.latestRun(node(s, taskId, 'a').id)?.nativeThreadId, (t) => !!t, '会话记下');
+    await kill(s);
+    // 被杀时的样子：这一轮已停（记取消）、核实退出后这一步放回了待做，纠偏那句还排着（新一轮还没起来）
+    const db = await openStore(dataRoot);
+    const run = db.runs.getRun(a.request.runId)!;
+    db.runs.transitionRun(run.id, run.version, 'cancelled', '打断并纠偏：停下这一轮');
+    const sub = db.tasks.getSubtask(run.subtaskId)!;
+    db.tasks.requeueSubtask(sub.id, sub.version, '打断并纠偏：核实退出后续用原会话开新一轮');
+    const m = db.mentions.add({ id: 'men_correct', taskId, subtaskId: sub.id, memberId: run.memberId!, body: '先别动 README', messageId: null, quotedMessageId: null })!.record;
+    db.mentions.update(m.id, { via: 'interrupt', targetRunId: run.id });
+    db.close();
+
+    s = await boot({ restart: true });
+    expect(outcomes(s)).toContain('queued:打断并纠偏后还没开新一轮就被重启打断：续用被打断那一轮的会话，重新排队');
+    const next = (await until(() => runtime.runs.find((r) => r.request.resumeThreadId === `thr_${a.request.runId}`), (r) => r !== undefined, 'a 续用原会话'))!;
+    expect(next.request.resumeThreadId).toBe(`thr_${a.request.runId}`);
+    expect(next.request.prompt).toContain('用户打断了你上一轮');
+    expect(s.store.runs.getRun(next.request.runId)).toMatchObject({ resumesRunId: a.request.runId });
+    next.succeed({ 'a.txt': 'a\n' });
+    await until(() => s.store.tasks.getTask(taskId)!.status, (st) => st === 'succeeded', '任务成功');
+  });
+
   it('审阅中被杀：用新的独立会话重新审阅', async () => {
     prepareRepo();
     runtime.autoReview = false;

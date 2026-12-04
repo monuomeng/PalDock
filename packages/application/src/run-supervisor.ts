@@ -109,7 +109,7 @@ function redactRequest(request: RuntimeApprovalRequest): RuntimeApprovalRequest 
 }
 import { operationOf, riskOf } from './risk.js';
 import type { McpGateway } from './mcp-gateway.js';
-import { HOSTED_HINT, roleTurnPrompt, workBrief } from './prompts.js';
+import { CORRECTION_PROMPT, HOSTED_HINT, roleTurnPrompt, workBrief } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
 import { RoleSessionPool, type RoleSessionLease } from './role-sessions.js';
 import { nodeOf } from './task-graph-scheduler.js';
@@ -355,8 +355,6 @@ const CANCELLED = '用户取消';
 const CORRECTING = '你打断了这一轮，要按你的纠偏接着做';
 const CORRECTED = '打断后接着做：续用原会话，按你的纠偏说明';
 const correctionUnverified = (note: string | null) => `打断后没能核实上一轮的执行器已经退出${note ? `（${note}）` : ''}，没有开新一轮，免得两轮同时改同一个目录。确认它停了再点恢复或重新开始`;
-/** 打断后新开的那一轮的提示词；你的纠偏原话由投递服务带在后面（startNotes）。 */
-const CORRECTION_PROMPT = '用户打断了你上一轮，工作目录里已经做的改动都还在。先看下面用户的纠偏说明，在原来的基础上按它接着做这一步；做完照常用 submit_result 交接，并写明按纠偏改了什么。';
 
 /** 两段话说的是不是同一件事：去掉空白、标点和 Markdown 记号后，一段包含另一段，或字符二元组重合 80% 以上。 */
 export function nearlySame(a: string, b: string): boolean {
