@@ -154,6 +154,67 @@ describe('「需要你做」卡片的提醒：桌面对话', () => {
   });
 });
 
+describe('「需要你做」卡片等了 24 小时还没回：再提醒一次，只一次', () => {
+  it('桌面对话：再打断一次、发过第一条的单聊再发一条提醒；之后不再提醒；关了两条都更新', () => {
+    const a = card();
+    away();
+    notifier.escalate();
+    expect(sent.map((s) => s.subject)).toEqual([`action:${a.id}`]);
+    nowMs += 23 * 3600_000;
+    delivery.tick();
+    notifier.escalate();
+    expect(interrupts).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+    nowMs += 3600_000;
+    for (let i = 0; i < 3; i++) delivery.tick(), notifier.escalate();
+    expect(interrupts.map((e) => e.matterKey)).toEqual([`action:${a.id}`, `action-24h:${a.id}`]);
+    expect(interrupts[1]).toMatchObject({ title: '还在等你做（已经 24 小时）', body: '在你那边跑一段查询' });
+    expect(sent.map((s) => s.subject)).toEqual([`action:${a.id}`, `action-24h:${a.id}`]);
+    expect(sent[1]!.card.title).toBe('还在等你做（已经 24 小时） · 在你那边跑一段查询');
+    close(a);
+    expect(sent.slice(2).map((s) => [s.subject, s.card.lines[0]])).toEqual([
+      [`action:${a.id}`, '已处理：你发回来了'],
+      [`action-24h:${a.id}`, '已处理：你发回来了'],
+    ]);
+    nowMs += 48 * 3600_000;
+    delivery.tick();
+    notifier.escalate();
+    expect(interrupts).toHaveLength(2);
+    expect(sent).toHaveLength(4);
+  });
+
+  it('一直没发过第一条（一直在电脑前）：到 24 小时只发第一条，不一次连发两条', () => {
+    const a = card();
+    nowMs += 25 * 3600_000;
+    away();
+    notifier.escalate();
+    expect(sent.map((s) => s.subject)).toEqual([`action:${a.id}`]);
+  });
+
+  it('免打扰期间到了 24 小时：不打断，留到摘要；结束后不再补打断', () => {
+    card();
+    nowMs += 24 * 3600_000;
+    delivery.set({ minutes: 60, mode: 'silent', exceptions: [] });
+    delivery.tick();
+    expect(interrupts).toHaveLength(1);
+    nowMs += 61 * 60_000;
+    delivery.tick();
+    expect(interrupts.at(-1)!.title).toBe('免打扰结束');
+    delivery.tick();
+    expect(interrupts.filter((e) => e.matterKey.startsWith('action-24h:'))).toHaveLength(0);
+  });
+
+  it('连着外部聊天的对话：在那个聊天里再提醒一次，桌面不弹', () => {
+    store.channels.setMainSession(dm.id, main.sessionId);
+    const a = card();
+    nowMs += 24 * 3600_000;
+    for (let i = 0; i < 2; i++) delivery.tick(), notifier.escalate();
+    expect(interrupts).toHaveLength(0);
+    expect(sent.map((s) => s.subject)).toEqual([`action:${a.id}`, `action-24h:${a.id}`]);
+    expect([sent[1]!.card.title, ...sent[1]!.card.lines].join('\n')).toContain('做完直接在这里回复');
+  });
+});
+
 describe('「需要你做」卡片的提醒：连着外部聊天的对话', () => {
   it('卡片当场发到那个聊天（做完在那里回），桌面不另弹，升级也不再发；关了更新那一条', () => {
     store.channels.setMainSession(dm.id, main.sessionId);

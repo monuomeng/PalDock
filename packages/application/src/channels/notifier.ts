@@ -24,6 +24,7 @@ import { PREFLIGHT_CHOICES } from '../plan-service.js';
 import { canShareTask, sharedOverride } from '../project-policy.js';
 import { QUESTION_REPLY_TTL_MS } from './cards.js';
 import { rolesToAdd } from '../role-roster.js';
+import { staleUserActions } from '../user-actions.js';
 import { roleName } from '../task-service.js';
 
 type PlanCandidate = ReturnType<StorePort['channels']['planEscalationCandidates']>[number];
@@ -62,6 +63,8 @@ const groupSubject = (groupId: string) => `approval-group:${groupId}`;
 const questionSubject = (questionId: string) => `question:${questionId}`;
 /** 「需要你做」卡片：每个聊天一条，卡片关了更新它。 */
 const actionSubject = (actionId: string) => `action:${actionId}`;
+/** 卡片等了 24 小时的那次提醒：另一条，只发一次。 */
+const remindSubject = (actionId: string) => `action-24h:${actionId}`;
 
 /**
  * 业务事件 → 外部渠道：
@@ -324,6 +327,8 @@ export class ChannelNotifier {
 
   /** 定时调用：把满足升级条件的待审批发到所有已绑定的单聊；没有可发的单聊时不标记，绑定后再升级。 */
   escalate(): void {
+    // 连着外部聊天的卡片不看单聊有没有、免打扰（和协调助手的回复一样当场转过去）
+    this.remindLinkedActions(this.deps.now().getTime());
     // 先看有没有可发的单聊（便宜的查询），没有时不做联表扫描
     const targets = this.escalationTargets();
     if (targets.length === 0) return;
@@ -474,22 +479,39 @@ export class ChannelNotifier {
     if (action.status !== 'open') {
       const bound = this.channels.conversationOfMainSession(action.sessionId);
       const received = [...this.channels.activeDirectConversations(), ...(bound && bound.kind !== 'dm' ? [bound] : [])];
-      for (const conversation of received) if (this.deps.store.outbox.hasSubject(conversation.id, subject)) this.deps.send(conversation, userActionClosedCard(action), subject);
+      const closed = userActionClosedCard(action);
+      for (const conversation of received) {
+        for (const s of [subject, remindSubject(action.id)]) if (this.deps.store.outbox.hasSubject(conversation.id, s)) this.deps.send(conversation, closed, s);
+      }
       return;
     }
     const linked = this.linkedOf(action.sessionId);
     if (linked && !this.actionTried(linked, subject)) this.deps.send(linked, userActionCard(action, true), subject);
   }
 
-  /** 桌面对话里的卡片：你不在电脑前（锁屏、空闲、或几分钟没处理）时发一条到已绑定的单聊；同一张卡片只发一次。 */
+  /**
+   * 桌面对话里的卡片：你不在电脑前（锁屏、空闲、或几分钟没处理）时发一条到已绑定的单聊；同一张卡片只发一次。
+   * 发过之后等了 24 小时还没回：再发一条提醒，也只一次（还没发过第一条的先发第一条，不一次连发两条）。
+   */
   private escalateActions(targets: ConversationRecord[], presence: DesktopPresence, nowMs: number): void {
+    const stale = new Set(staleUserActions(this.deps.store, nowMs).map((a) => a.id));
     for (const action of this.deps.store.userActions.allOpen()) {
-      // 连着外部聊天的对话：卡片已经当场发到那个聊天
+      // 连着外部聊天的对话：卡片已经当场发到那个聊天（24 小时的提醒见 remindLinkedActions）
       if (this.channels.conversationOfMainSession(action.sessionId)) continue;
       if (!shouldEscalateApproval(Date.parse(action.createdAt), nowMs, presence, this.limits.escalationWaitMs)) continue;
-      const subject = actionSubject(action.id);
-      if (targets.some((c) => this.actionTried(c, subject))) continue;
-      for (const conversation of targets) this.deps.send(conversation, userActionCard(action, false), subject);
+      const first = actionSubject(action.id);
+      const tried = (subject: string) => targets.some((c) => this.actionTried(c, subject));
+      const [subject, reminder] = !tried(first) ? [first, false] : stale.has(action.id) && !tried(remindSubject(action.id)) ? [remindSubject(action.id), true] : [];
+      if (subject) for (const conversation of targets) this.deps.send(conversation, userActionCard(action, false, reminder), subject);
+    }
+  }
+
+  /** 连着外部聊天的对话里，卡片等了 24 小时还没回：在那个聊天里再提醒一次（和当场发卡片一样，不看桌面有没有人）。 */
+  private remindLinkedActions(nowMs: number): void {
+    for (const action of staleUserActions(this.deps.store, nowMs)) {
+      const linked = this.linkedOf(action.sessionId);
+      const subject = remindSubject(action.id);
+      if (linked && !this.actionTried(linked, subject)) this.deps.send(linked, userActionCard(action, true, true), subject);
     }
   }
 

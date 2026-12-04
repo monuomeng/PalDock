@@ -442,15 +442,17 @@ const ACTION_INLINE_CHARS = 1500;
 /**
  * 「需要你做」卡片发到飞书 / Telegram（E1 3.3.1）：标题、步骤、做完发回什么；内容长的（另存了的）只写文件名和大小，写明全文在桌面上看。
  * here：卡片就出在这个聊天连着的对话里，做完直接在这里回；否则是桌面对话的卡片升级到单聊，回复要到电脑上的那个对话里。
+ * reminder：等了 24 小时还没回的那次提醒。
  */
-export function userActionCard(action: UserActionRecord, here: boolean): Card {
+export function userActionCard(action: UserActionRecord, here: boolean, reminder = false): Card {
   const lines = action.steps.map((step, i) => `${i + 1}. ${clip(step, 300)}`);
   const content = action.content;
   if (action.contentPath) lines.push('', `内容另存为 ${action.contentPath.split(/[\\/]/).pop()}（${sizeText(action.contentBytes)}），全文在桌面上看。`);
   else if (content && content.length <= ACTION_INLINE_CHARS && content.split('\n').length <= ACTION_INLINE_LINES) lines.push('', content);
   else if (content) lines.push('', `内容 ${content.split('\n').length} 行（${sizeText(action.contentBytes)}），全文在桌面上看。`);
   lines.push('', `做完发回：${clip(action.sendBack, 300)}`, here ? '做完直接在这里回复；不做了也在这里说一声。' : '做完到电脑上 PalDock 的那个对话里回复（卡片上也能点「我发回来了」）。');
-  return card(`需要你做 · ${clip(action.title, 40)}`, 'warning', lines);
+  // 等了 24 小时的那次提醒（只一次）：标题写明
+  return card(`${reminder ? '还在等你做（已经 24 小时）' : '需要你做'} · ${clip(action.title, 40)}`, 'warning', lines);
 }
 
 const ACTION_CLOSED_TEXT = { answered: '你发回来了', declined: '你不做了', void: '已作废（等它的那一步已经不在了）' } as const;

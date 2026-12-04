@@ -1,6 +1,7 @@
 import type { Card, DeliveryRecord, EphemeralEvent, FocusException, FocusMode, FocusView, MatterClass, PersistentEvent, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
 import { approvalView, focusActive, interruptsLeft, MAX_FOCUS_MS, mayInterrupt, taskRef, type DesktopPresence } from '@paldock/domain';
+import { staleUserActions } from './user-actions.js';
 
 /**
  * 提醒投递与免打扰（P4-02 / P4-09，规则见 docs/phases/p4-desktop-pet/plan.md「打扰与审批的统一规则」）。
@@ -70,6 +71,20 @@ export class DeliveryService {
   tick(): void {
     const state = this.store.focus.current();
     if (state && !focusActive(state, this.now().getTime())) this.end();
+    try {
+      this.remindStale();
+    } catch (error) {
+      this.deps.log(`delivery remind failed: ${(error as Error).message}`);
+    }
+  }
+
+  /** 「需要你做」卡片等了 24 小时还没回：再打断一次，只一次（免打扰照旧）。连着外部聊天的由渠道在那个聊天里提醒。 */
+  private remindStale(): void {
+    for (const action of staleUserActions(this.store, this.now().getTime())) {
+      const key = `action-24h:${action.id}`;
+      if (this.store.focus.delivery(key) || this.store.channels.conversationOfMainSession(action.sessionId)) continue;
+      this.consider({ key, class: 'decision', workspaceId: action.workspaceId, taskId: action.taskId, sessionId: action.sessionId, title: '还在等你做（已经 24 小时）', body: clip(action.title) });
+    }
   }
 
   /** 免打扰在生效：要你决定的事不升级到单聊。 */
@@ -156,7 +171,7 @@ export class DeliveryService {
       case 'user_action.changed': {
         // 「需要你做」卡片（E1 3.3.1）：和问题一样打断一次，免打扰照旧；卡片关了这一条就解决了
         const key = `action:${event.aggregateId}`;
-        if (event.payload.status !== 'open') return store.focus.resolve(key);
+        if (event.payload.status !== 'open') return store.focus.resolve(key), store.focus.resolve(`action-24h:${event.aggregateId}`);
         const action = store.userActions.get(event.aggregateId);
         // 连着外部聊天的对话：卡片由渠道发到那个聊天，那一条就是那次提醒
         if (!action || store.channels.conversationOfMainSession(action.sessionId)) return;

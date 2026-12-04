@@ -15,6 +15,9 @@ export type UserActionSource = (typeof USER_ACTION_SOURCES)[number];
 export const USER_ACTION_INLINE_LINES = 400;
 export const USER_ACTION_INLINE_BYTES = 64 * 1024;
 
+/** 卡片等了这么久还没回：再提醒一次，只一次（不自动失败）。 */
+export const USER_ACTION_REMIND_MS = 24 * 60 * 60 * 1000;
+
 export interface UserActionRecord {
   id: string;
   workspaceId: string;

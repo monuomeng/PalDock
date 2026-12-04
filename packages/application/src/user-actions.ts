@@ -1,4 +1,4 @@
-import { CodedError, USER_ACTION_INLINE_BYTES, USER_ACTION_INLINE_LINES, type ChannelProvider, type Change, type McpToolArgs, type NewUserAction, type PersistentEvent, type StorePort, type UserActionRecord } from '@paldock/contracts';
+import { CodedError, USER_ACTION_INLINE_BYTES, USER_ACTION_INLINE_LINES, USER_ACTION_REMIND_MS, type ChannelProvider, type Change, type McpToolArgs, type NewUserAction, type PersistentEvent, type StorePort, type UserActionRecord } from '@paldock/contracts';
 import { taskMachine } from '@paldock/domain';
 import { landingSession, originSession } from './landing-session.js';
 import { userReplyPrompt } from './prompts.js';
@@ -182,3 +182,6 @@ export function bindReply(
   const nodes = open.some((a) => a.source === 'node') ? '计划里的一步在等的卡片，他要在卡片上点「我发回来了」才交得回去，回复里提醒他一句；' : '';
   return { summary: `${summary}\n\n（这个对话里有 ${open.length} 张「需要你做」卡片在等他：${list}。${nodes}按内容判断他回的是哪张；判断不了就问他一句。）` };
 }
+
+/** 等了 24 小时还没回的卡片（再提醒一次用）。 */
+export const staleUserActions = (store: StorePort, nowMs: number): UserActionRecord[] => store.userActions.allOpen().filter((a) => Date.parse(a.createdAt) <= nowMs - USER_ACTION_REMIND_MS);
