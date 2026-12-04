@@ -60,6 +60,7 @@ import { hostedProcessesSchema } from './055-hosted-processes.js';
 import { hostedQuitReportSchema } from './056-hosted-quit-report.js';
 import { hostedLogWarnedSchema } from './057-hosted-log-warned.js';
 import { personalSpaceSchema } from './058-personal-space.js';
+import { savedOutputsSchema } from './059-saved-outputs.js';
 
 export interface Migration {
   version: number;
@@ -127,6 +128,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 56, name: 'hosted_quit_report', sql: hostedQuitReportSchema },
   { version: 57, name: 'hosted_log_warned', sql: hostedLogWarnedSchema },
   { version: 58, name: 'personal_space', sql: personalSpaceSchema },
+  { version: 59, name: 'saved_outputs', sql: savedOutputsSchema },
 ];
 
 export interface MigrateResult {

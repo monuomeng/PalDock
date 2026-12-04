@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, HostedProcessService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, HostedProcessService, OutputService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -156,6 +156,7 @@ export class LocalService {
   private plans!: PlanService;
   private kickoff!: KickoffService;
   private hosted!: HostedProcessService;
+  private outputs!: OutputService;
   private approvals!: ApprovalConversation;
   private delivery!: DeliveryService;
   private stopper!: StopService;
@@ -201,6 +202,7 @@ export class LocalService {
         service.stopper?.onEvents(events);
         service.kickoff?.onEvents(events);
         service.hosted?.onEvents(events);
+        service.outputs?.onEvents(events);
         revokeOnTaskEnd(store, events);
         if (events.some((e) => e.type === 'process.changed' && e.payload.kind === 'job')) service.reportJobs(options.onJobs);
       };
@@ -230,6 +232,7 @@ export class LocalService {
         stop: () => service.stopper,
         kickoff: () => service.kickoff,
         hosted: () => service.hosted,
+        outputs: () => service.outputs,
       });
       service.supervisor = new RunSupervisor({
         store,
@@ -298,6 +301,8 @@ export class LocalService {
       });
       // 托管常驻进程（AU-14）：start_service 记一条、过审批，批了由宿主启动并核实
       service.hosted = new HostedProcessService({ store, publish, log, dataRoot, ...(options.hostedLimits ? { limits: options.hostedLimits } : {}) });
+      // 宿主代存文件（save_output）：协调助手只读，内容交给宿主存
+      service.outputs = new OutputService({ store, publish, log, dataRoot });
       plans = new PlanService({ store, scheduler: service.scheduler, integration, supervisor: service.supervisor, kickoff: service.kickoff, publish, log });
       service.plans = plans;
       const tasks = new TaskService({ store, supervisor: service.supervisor, scheduler: service.scheduler, integration, dataRoot, publish });

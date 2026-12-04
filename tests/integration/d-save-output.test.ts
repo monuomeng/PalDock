@@ -1,0 +1,114 @@
+/**
+ * 宿主代存文件（save_output，research-task-analysis.md 2.3.1）：协调助手只读，结论和查询交给宿主存。
+ * 只新建不覆盖；不写目录存进任务的输出目录；项目外要你批，批了才写、写完在对话里说「已存」；敏感位置直接拒绝。
+ */
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { allowForTask, McpGateway, OutputService, outputDirOf } from '@paldock/application';
+import type { MainSessionRecord, PersistentEvent } from '@paldock/contracts';
+import { openStore, type Store } from '@paldock/storage-sqlite';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+let root: string;
+let dataRoot: string;
+let repo: string;
+let outside: string;
+let store: Store;
+let main: MainSessionRecord;
+let gateway: McpGateway;
+let outputs: OutputService;
+let runId: string;
+
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), 'pd-save-output-'));
+  dataRoot = join(root, 'data');
+  repo = join(root, 'repo');
+  outside = join(root, '点名的目录');
+  mkdirSync(dataRoot);
+  mkdirSync(repo);
+  store = await openStore(dataRoot);
+  const workspaceId = store.tasks.ensureWorkspace('repo', repo).id;
+  main = store.coordinator.createMainSession(workspaceId, '会话 1').record;
+  const publish = (events: PersistentEvent[]) => outputs.onEvents(events);
+  outputs = new OutputService({ store, publish, log: () => {}, dataRoot });
+  gateway = new McpGateway({ store, publish, outputs: () => outputs });
+  runId = store.runs.createRun({ subtaskId: main.subtaskId, sessionId: main.sessionId, runtime: 'claude' }).record.id;
+});
+
+afterEach(() => {
+  store.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+const save = (args: { name: string; content: string; dir?: string }) => gateway.call(gateway.authenticate(gateway.issue(runId, 'coordinator', 60_000))!, 'save_output', args) as { outputId: string; status: string; path?: string; next: string };
+const hostSaid = () => store.messages.ofRun(runId).filter((m) => m.source === 'paldock').map((m) => m.body);
+const approvalOf = (outputId: string) => store.runs.getApproval(store.outputs.get(outputId)!.approvalId!)!;
+const decide = (outputId: string, status: 'approved' | 'denied') => {
+  const approval = approvalOf(outputId);
+  outputs.onEvents(store.runs.decideApproval(approval.id, approval.version, status, 'desktop').events);
+};
+
+describe('save_output 宿主代存', () => {
+  it('不写目录：存进任务的输出目录，对话里 PalDock 写「已存」；同名再存加后缀，不覆盖', () => {
+    const first = save({ name: '订单统计.sql', content: 'SELECT 1;\n' });
+    const dir = outputDirOf(dataRoot, main.taskId);
+    expect(first).toMatchObject({ status: 'saved', path: join(dir, '订单统计.sql') });
+    const second = save({ name: '订单统计.sql', content: 'SELECT 2;\n' });
+    expect(second.path).toBe(join(dir, '订单统计-2.sql'));
+    expect(readFileSync(first.path!, 'utf8')).toBe('SELECT 1;\n');
+    expect(readFileSync(second.path!, 'utf8')).toBe('SELECT 2;\n');
+    expect(hostSaid()).toEqual([`已存：${first.path}（10 字节）`, `已存：${second.path}（10 字节）`]);
+    expect(store.outputs.ofTask(main.taskId).map((o) => o.status)).toEqual(['saved', 'saved']);
+  });
+
+  it('文件名带目录、不是文本类、超过 2 MB、点名的是敏感位置：都拒绝，什么也不写', () => {
+    expect(() => save({ name: '../逃出去.md', content: 'x' })).toThrow(/不能带目录/);
+    expect(() => save({ name: 'tool.exe', content: 'x' })).toThrow(/只能存文本类文件/);
+    expect(() => save({ name: '大.txt', content: 'x'.repeat(2 * 1024 * 1024 + 1) })).toThrow(/超过 2 MB/);
+    expect(() => save({ name: '库.md', content: 'x', dir: dataRoot })).toThrow(/不能存到这个位置/);
+    expect(() => save({ name: 'x.md', content: 'x', dir: join(repo, '.git') })).toThrow(/不能存到这个位置/);
+    expect(store.outputs.ofTask(main.taskId)).toEqual([]);
+  });
+
+  it('写进项目（项目不是只读）：直接存，相对路径按项目根目录算', () => {
+    const saved = save({ name: '结论.md', content: '# 结论\n', dir: 'docs/out' });
+    expect(saved).toMatchObject({ status: 'saved', path: join(repo, 'docs', 'out', '结论.md') });
+    expect(store.outputs.get(saved.outputId)!.approvalId).toBeNull();
+  });
+
+  it('项目外：先问你（Run 结束也不撤销），批之前不写；批了才写、审批记成功、暂存的内容删掉', () => {
+    const asked = save({ name: '结论.md', content: '# 结论\n', dir: outside });
+    expect(asked.status).toBe('asking');
+    expect(existsSync(outside)).toBe(false);
+    expect(approvalOf(asked.outputId)).toMatchObject({ status: 'pending', grantOp: 'write_outside', kind: 'file_change' });
+    store.runs.cancelPendingApprovals(runId);
+    expect(approvalOf(asked.outputId).status).toBe('pending');
+
+    decide(asked.outputId, 'approved');
+    const record = store.outputs.get(asked.outputId)!;
+    expect(record).toMatchObject({ status: 'saved', path: join(outside, '结论.md') });
+    expect(readFileSync(record.path!, 'utf8')).toBe('# 结论\n');
+    expect(approvalOf(asked.outputId).outcome).toBe('succeeded');
+    expect(hostSaid()).toEqual([`已存：${record.path}（9 字节）`]);
+    expect(existsSync(join(outputDirOf(dataRoot, main.taskId), '.pending', asked.outputId))).toBe(false);
+  });
+
+  it('项目外被拒：不写，暂存的内容删掉，对话里写没存成和原因', () => {
+    const asked = save({ name: '结论.md', content: '# 结论\n', dir: outside });
+    decide(asked.outputId, 'denied');
+    expect(store.outputs.get(asked.outputId)).toMatchObject({ status: 'denied', reason: '你没有同意', path: null });
+    expect(existsSync(join(outside, '结论.md'))).toBe(false);
+    expect(existsSync(join(outputDirOf(dataRoot, main.taskId), '.pending', asked.outputId))).toBe(false);
+    expect(hostSaid()).toEqual(['没有存「结论.md」：你没有同意。']);
+  });
+
+  it('批的时候选了「这个对话里同一目录不再问」：之后存到同一目录直接存，换个目录照样问', () => {
+    const asked = save({ name: 'a.md', content: 'a', dir: outside });
+    const approval = approvalOf(asked.outputId);
+    expect(allowForTask(store, approval, 'you')).toBe(true);
+    decide(asked.outputId, 'approved');
+    expect(save({ name: 'b.md', content: 'b', dir: outside }).status).toBe('saved');
+    expect(save({ name: 'c.md', content: 'c', dir: join(root, '别的目录') }).status).toBe('asking');
+  });
+});

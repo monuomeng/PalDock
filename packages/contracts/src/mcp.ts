@@ -323,6 +323,20 @@ export const MCP_TOOLS = {
       .strict()
       .refine((a) => !(a.resultFile && a.resultCommand), 'resultFile 和 resultCommand 只能填一个'),
   },
+  save_output: {
+    roles: COORDINATOR,
+    description:
+      '把调研结论、给用户执行的查询或命令存成文件时用（用户点名了目录，或内容太长不适合贴在对话里）：内容交给 PalDock 存，你本身仍然只读，也不用为此派工。' +
+      'PalDock 只新建不覆盖（同名已存在会自动加后缀，返回实际路径）；不写 dir 存进这个任务的输出目录；写到项目外或「只读」项目里要用户批准，批了 PalDock 再存并在对话里写「已存」。' +
+      '只能存文本类文件（.md .txt .sql .csv .tsv .json .log），最多 2 MB。',
+    args: z
+      .object({
+        name: z.string().trim().min(1).max(120).describe('文件名，不带目录，例如「订单统计.sql」'),
+        content: z.string().min(1).describe('文件内容，原样写入'),
+        dir: z.string().trim().min(1).max(1000).optional().describe('要存进的目录：用户点名的绝对路径，或相对项目根目录；不写存进任务的输出目录'),
+      })
+      .strict(),
+  },
 } as const;
 
 export type McpToolName = keyof typeof MCP_TOOLS;

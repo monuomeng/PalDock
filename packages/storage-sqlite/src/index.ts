@@ -3,6 +3,7 @@ import { DispatchRepository } from './dispatch-repository.js';
 import { RequirementRepository } from './requirement-repository.js';
 import { KickoffRepository } from './kickoff-repository.js';
 import { HostedRepository } from './hosted-repository.js';
+import { OutputRepository } from './output-repository.js';
 import { LaunchRepository } from './launch-repository.js';
 import { MemberRepository } from './member-repository.js';
 import { UsageRepository } from './usage-repository.js';
@@ -88,6 +89,7 @@ export interface Store extends StorePort {
   requirements: RequirementRepository;
   kickoffs: KickoffRepository;
   processes: HostedRepository;
+  outputs: OutputRepository;
   launches: LaunchRepository;
   members: MemberRepository;
   receipts: ReceiptRepository;
@@ -142,6 +144,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     requirements: new RequirementRepository(db, clock),
     kickoffs: new KickoffRepository(db, events, clock),
     processes: new HostedRepository(db, events, clock),
+    outputs: new OutputRepository(db, events, clock),
     launches: new LaunchRepository(db, clock),
     members: new MemberRepository(db, events, clock),
     receipts: new ReceiptRepository(db, clock),

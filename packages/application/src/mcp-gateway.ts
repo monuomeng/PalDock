@@ -22,6 +22,7 @@ import type { WorktreeCleanupService } from './worktree-cleanup.js';
 import type { StopService } from './stop-service.js';
 import type { KickoffService } from './kickoff.js';
 import type { HostedProcessService } from './hosted-processes.js';
+import type { OutputService } from './output-service.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
 import { isPersonalSpace, personalRefusal, PERSONAL_BLOCKED_TOOLS } from './personal-space.js';
 
@@ -52,6 +53,8 @@ export interface McpGatewayDeps {
   kickoff?: () => KickoffService | undefined;
   /** 托管进程（AU-14）：start_service、start_job。 */
   hosted?: () => HostedProcessService | undefined;
+  /** 宿主代存文件：save_output。 */
+  outputs?: () => OutputService | undefined;
   now?: () => number;
 }
 
@@ -198,6 +201,8 @@ export class McpGateway {
         return this.kickoffService().submitQuestions(caller.runId, (args as McpToolArgs<'kickoff_questions'>).questions);
       case 'answer_kickoff':
         return this.kickoffService().answer(caller.runId, args as McpToolArgs<'answer_kickoff'>);
+      case 'save_output':
+        return this.outputs().save(caller.runId, args as McpToolArgs<'save_output'>);
       case 'start_service':
         return this.hosted().startService(caller.runId, args as McpToolArgs<'start_service'>);
       case 'start_job':
@@ -452,6 +457,12 @@ export class McpGateway {
     const { record, events } = store.runs.addReview(work.id, decision, reason, { runId: review.id, commitSha, requirementMet });
     this.deps.publish(events);
     return { reviewId: record.id, decision, commitSha, next: '结论已记下；这次审阅结束后 PalDock 会据此放行或退回' };
+  }
+
+  private outputs(): OutputService {
+    const service = this.deps.outputs?.();
+    if (!service) throw new CodedError('unavailable', '代存文件功能未启用');
+    return service;
   }
 
   private hosted(): HostedProcessService {

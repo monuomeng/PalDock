@@ -25,6 +25,7 @@ import type { DispatchStorePort } from './dispatches.js';
 import type { RequirementStorePort } from './requirements.js';
 import type { KickoffStorePort } from './kickoffs.js';
 import type { HostedProcessStorePort } from './hosted.js';
+import type { SavedOutputStorePort } from './outputs.js';
 import type { RunLaunchStorePort } from './run-launches.js';
 import type { MemberStorePort } from './members.js';
 import type { UsageStorePort } from './usage.js';
@@ -668,6 +669,8 @@ export interface StorePort {
   kickoffs: KickoffStorePort;
   /** 托管进程（AU-14）。 */
   processes: HostedProcessStorePort;
+  /** 宿主代存的文件（save_output）。 */
+  outputs: SavedOutputStorePort;
   /** 运行快照（AU-03）。 */
   launches: RunLaunchStorePort;
   /** 任务群成员（AU-04）。 */

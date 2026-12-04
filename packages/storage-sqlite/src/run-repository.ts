@@ -93,7 +93,7 @@ const SQL = {
   // Run 结束时一次取消它全部挂起的审批（走 approvals_by_run）
   cancelPendingOfRun: `
     UPDATE approvals SET status = 'cancelled', version = version + 1, decided_at = ?, decided_via = 'policy'
-     WHERE run_id = ? AND status = 'pending' AND grant_op IS NOT 'start_process'
+     WHERE run_id = ? AND status = 'pending' AND grant_op IS NOT 'start_process' AND native_request_id NOT LIKE 'host:%'
     RETURNING ${COLUMNS.approval()}`,
   insertResult: `
     INSERT INTO run_results (run_id, final_message, diff_stat, check_status, check_exit_code, check_duration_ms, check_output_ref,
