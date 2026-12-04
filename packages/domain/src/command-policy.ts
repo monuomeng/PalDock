@@ -74,9 +74,62 @@ export function classifyCommand(command: string, ctx: CommandContext): Operation
   return 'run_command_in_worktree';
 }
 
-/** 跑测试的命令（单独一句，不带重定向、管道、串联）：常见的测试入口。只读角色的 Claude 跑它照样由宿主放行（2026-12-04）。 */
-const TEST_COMMAND = /^(?:(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?test(?::[\w-]+)?|npx\s+(?:vitest|jest|mocha|playwright\s+test)|node\s+--test|(?:python\d*\s+-m\s+)?pytest|go\s+test|cargo\s+test|dotnet\s+test|mvn\s+test|gradlew?\s+test)(?:\s[^;&|<>`$]*)?$/i;
-export const isTestCommand = (command: string): boolean => TEST_COMMAND.test(command.trim());
+/**
+ * 跑测试的命令（2026-12-04，只读角色的 Claude 跑它照样由宿主放行）：白名单，和只读判断同一个思路。
+ * 常见测试入口开头，后面的参数只许普通词，不碰项目外的路径，不带能换掉要跑的东西、能往别处写、开端口的参数。
+ * 不算的结果只是按授权走或问用户，多问几次可以接受。
+ */
+const TEST_ENTRY =
+  /^(?:(?:pnpm|npm|yarn)[ \t]+(?:run[ \t]+)?test(?::[\w-]+)?|npx[ \t]+(?:vitest|jest|mocha|playwright[ \t]+test)|(?<node>node)[ \t]+--test|(?:python\d*[ \t]+-m[ \t]+)?pytest|(?<go>go)[ \t]+test|cargo[ \t]+test|(?<dotnet>dotnet)[ \t]+test|(?<build>mvn|gradlew?)[ \t]+test)(?=[ \t]|$)/i;
+/** 普通词：字母、数字和 _ . / : = @ , + -（引号、括号、反斜杠、花括号、通配符、$、%、^、~、! 都不算）。 */
+const PLAIN_WORD = /^[\w./:=@,+-]+$/;
+/** 能换掉要跑的东西（代码、配置、工作目录、环境）、往别处写、联网或开端口的参数名：去掉开头的横线后按片段认，大小写不敏感。 */
+const RISKY_OPTION = new RegExp(
+  [
+    'exec', 'eval', 'print', 'require', 'import', 'loader', 'preload', 'config', 'prefix', 'cwd', 'dir', 'root', 'init', 'home',
+    '(?:^|[-_.])out', 'xml', 'html', 'junit', 'report(?!ers?$)', 'basetemp', 'prof', 'snapshot', 'update', 'write', 'export', 'redirect',
+    'shell', 'script', 'node-?options?', 'option', 'plugin', 'package', 'pyargs', 'adapter', 'global(?!s$)', 'cache', 'tmp', 'temp\\b',
+    'log', 'file', 'env', 'dest', 'diag', 'debug', 'flags', 'tool', 'define', 'install', 'scan', 'inspect', 'settings', 'ini\\b',
+    '(?:^|[-_.])(?:ui|api|open|port|host|watchman)(?:$|[-_.])',
+  ].join('|'),
+  'i',
+);
+/** 单横线的短参数（也认连写的值）：-e -p -r -c -C -D -o -O -u -I -Z；dotnet 另加 -s -l -d -a（runsettings、logger、diag、adapter）。 */
+const RISKY_SHORT = /^[ecprCDoOuIZ]/;
+const DOTNET_SHORT = /^[sldaecprCDoOuIZ]/;
+/** go test 只认这些参数（单横线、双横线一样，可以带 =值）；-exec、-toolexec、-vettool、-o、-c、-ldflags、-mod 这些都不在里面。 */
+const GO_FLAGS = new Set(['run', 'race', 'count', 'cover', 'cpu', 'parallel', 'timeout', 'short', 'bench', 'benchtime', 'failfast', 'json', 'list', 'skip', 'v']);
+/** mvn、gradle 后面多写的词是别的目标或任务（install、deploy、publish、clean），只认这几个参数。 */
+const BUILD_ARG = /^(?:-[qBi]|--(?:quiet|batch-mode|info|stacktrace|continue|offline|rerun-tasks)|--tests=[\w.]+)$/;
+
+type TestRunner = 'node' | 'go' | 'dotnet' | 'build' | 'other';
+
+function riskyTestArg(arg: string, runner: TestRunner): boolean {
+  if (!PLAIN_WORD.test(arg) || arg.startsWith('@')) return true; // @ 开头在 PowerShell 里是展开变量
+  // 项目外的路径：绝对路径（含盘符、file:/// 这类）、有一段是 ..（go 的 ./... 不算）；~ 不是普通词，上面已经不算
+  const pieces = arg.split(/[=,@+]/);
+  if (pieces.some((p) => /^(?:\/|[a-z]:)|:\//i.test(p) || p.split(/[/:]/).includes('..'))) return true;
+  if (runner === 'build') return !BUILD_ARG.test(arg);
+  const [head = ''] = arg.split('=');
+  // 不带横线的词里有 = 的（mocha -n require=x、dotnet 的 -- RunConfiguration.ResultsDirectory=x）：= 前面按参数名认
+  if (!arg.startsWith('-')) return arg.includes('=') && RISKY_OPTION.test(head);
+  if (arg === '--') return false;
+  const name = head.replace(/^--?/, '');
+  if (runner === 'go') return !GO_FLAGS.has(name);
+  if (runner === 'node' && name === 'run') return true; // node --run 跑的是 package.json 里的别的脚本
+  if (RISKY_OPTION.test(name)) return true;
+  return !arg.startsWith('--') && (runner === 'dotnet' ? DOTNET_SHORT : RISKY_SHORT).test(name);
+}
+
+export function isTestCommand(command: string): boolean {
+  if (/[\r\n]/.test(command)) return false; // 第二行就是另一条命令
+  const text = command.trim();
+  const entry = TEST_ENTRY.exec(text);
+  if (!entry) return false;
+  const g = entry.groups ?? {};
+  const runner: TestRunner = g.node ? 'node' : g.go ? 'go' : g.dotnet ? 'dotnet' : g.build ? 'build' : 'other';
+  return text.slice(entry[0].length).split(/[ \t]+/).filter(Boolean).every((a) => !riskyTestArg(a, runner));
+}
 
 /**
  * 宿主不经审批直接放行的操作（2026-11-25 / 11-26 已定：Windows 上可写角色「不隔离」，不逐条审批）：

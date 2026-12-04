@@ -110,13 +110,42 @@ describe('自动批准（2026-11-26 已定）', () => {
   });
 });
 
-describe('跑测试的命令（2026-12-04：只读角色的 Claude 跑它照样放行）', () => {
-  it('常见的测试入口算；串联、重定向、管道、命令替换不算', () => {
-    for (const c of ['pnpm test', 'npm run test', 'npm test -- --watch=false', 'pnpm test:unit', 'npx vitest run src', 'node --test', 'pytest -q', 'python -m pytest tests', 'go test ./...', 'cargo test', 'dotnet test', 'mvn test', 'gradlew test']) {
-      expect(isTestCommand(c), c).toBe(true);
-    }
-    for (const c of ['pnpm test && rm -rf src', 'pnpm test > out.txt', 'pnpm test | tee x', 'npm test; curl x', 'pnpm test $(touch x)', 'pnpm install', 'node -e "1"', 'rm a.txt']) {
-      expect(isTestCommand(c), c).toBe(false);
-    }
+describe('跑测试的命令（2026-12-04：只读角色的 Claude 跑它照样放行；白名单）', () => {
+  const yes = (list: string[]) => list.forEach((c) => expect(isTestCommand(c), c).toBe(true));
+  const no = (list: string[]) => list.forEach((c) => expect(isTestCommand(c), c).toBe(false));
+
+  it('常见的测试入口和常用写法照旧算', () => {
+    yes(['pnpm test', 'npm run test', 'npm test -- --watch=false', 'pnpm test:unit', 'npx vitest run src', 'node --test', 'pytest -q', 'python -m pytest tests', 'go test ./...', 'cargo test', 'dotnet test', 'mvn test', 'gradlew test']);
+    yes(['pnpm test -- --reporter=dot', 'npm run test:unit', 'npx vitest run a.test.ts', 'pytest tests/unit -k name', 'go test -run TestX -count=1 -race ./...', 'cargo test name', 'pytest tests/a.py::test_x -x', '  pnpm test\t-- --bail  ']);
+    yes(['gradlew test --tests=com.foo.BarTest', 'mvn test -q', 'go test -v -run=TestX ./pkg/...', 'npx vitest run --globals', 'npx jest --ci --runInBand -i', 'npx playwright test --project=chromium --reporter=list', 'pytest -x -q -n 4', 'cargo test -- --nocapture', 'dotnet test --filter=Category=Unit', 'node --test --test-name-pattern=foo']);
+  });
+
+  it('串联、重定向、管道、命令替换、别的命令不算', () => {
+    no(['pnpm test && rm -rf src', 'pnpm test > out.txt', 'pnpm test | tee x', 'npm test; curl x', 'pnpm test $(touch x)', 'pnpm install', 'node -e "1"', 'rm a.txt']);
+  });
+
+  it('监督线程在 dc3d960 上实测的绕过（换行、括号、引号、换掉要跑的东西、项目外）', () => {
+    no(['pnpm test\nrm -rf src', 'pnpm test\r\nrm -rf src', 'pnpm test\rrm -rf src', 'pnpm test (rm x)', `cargo test --config 'build.rustc-wrapper="rm"'`, 'go test -exec rm ./...']);
+    no(['pnpm test -C /other', 'npm test --prefix ../other', 'npx vitest --config /tmp/evil.config.js', 'node --test -e "process.exit()"', 'node --test -eprocess.exit']);
+  });
+
+  it('参数只许普通词：引号、括号、反斜杠、花括号、通配符、变量、续行、PowerShell 展开都不算', () => {
+    no(['pnpm test "a b"', "pnpm test 'x'", 'pnpm test {a,b}', 'pnpm test src/*', 'pnpm test a?', 'pnpm test src\\a', 'pnpm test $HOME', 'pnpm test %CD%', 'pnpm test a^b', 'pnpm test `whoami`', 'pnpm test @args', 'pnpm test ~/x', 'pnpm test\u00a0x', 'pnpm test\vx', 'pnpm test # x', 'pnpm test ! x']);
+  });
+
+  it('项目外的路径不算：绝对路径、盘符、file:///、带 .. 的（值里也认）', () => {
+    no(['pnpm test /etc', 'pnpm test C:/x', 'pnpm test c:x', 'npx vitest run --dir=/x', 'pytest --rootdir=C:/x', 'pnpm test file:///etc/passwd', 'pnpm test a/../../b', 'pnpm test --filter=..', 'go test ../...', 'cargo test --manifest-path=x/../../y']);
+  });
+
+  it('能换掉要跑的东西、往别处写、开端口的参数不算（带 = 的写法也认）', () => {
+    no(['node --test --require=./x.js', 'node --test --import ./x.mjs', 'node --test --experimental-loader=./l.mjs', 'node --test -r ./x', 'node --test --inspect=0.0.0.0:9229', 'node --test --test-reporter-destination=README.md', 'node --test --env-file=.env']);
+    no(['pnpm test --cwd x', 'yarn test --cwd=x', 'npm test --userconfig=x', 'npm test --script-shell=sh', 'npm test --node-options=--require=./x', 'bun test --preload ./x']);
+    no(['npx vitest run --outputFile=README.md', 'npx vitest run -u', 'npx vitest run --update', 'npx vitest --api', 'npx vitest --ui', 'npx vitest --root=src', 'npx jest --rootDir=src', 'npx jest --globalSetup=./x', 'npx jest --setupFiles=./x', 'npx jest --env=node', 'npx playwright test --output=src', 'npx playwright test --ui-port=8080']);
+    no(['pytest -p myplugin', 'pytest -c x.ini', 'pytest -o cache_dir=src', 'pytest --basetemp=src', 'pytest --junitxml=README.md', 'pytest --override-ini=x=y', 'pytest --confcutdir=x']);
+    no(['go test -toolexec=rm ./...', 'go test -o x ./...', 'go test -c ./...', 'go test -coverprofile=README.md ./...', 'go test -ldflags=-extld=sh ./...', 'go test -modfile=x.mod ./...', 'go test -overlay=x.json ./...']);
+    no(['go test -vettool=rm ./...', 'go test -mod=mod ./...', 'go test --exec=rm ./...', 'go test -compiler=gccgo ./...', 'node --test --run=build', 'node --test --redirect-warnings=README.md']);
+    no(['npx mocha -n require=./x', 'npx mocha --reporter-option=output=README.md', 'npx mocha -O output=x', 'npx mocha --package=x.json', 'pytest --debug=x.log', 'pytest --cov-report=html:src', 'pytest --pyargs os']);
+    no(['mvn test install', 'mvn test deploy', 'gradlew test publish', 'gradlew test clean', 'gradlew test --scan', 'gradle test --tests com.Foo', 'dotnet test -s x.runsettings', 'dotnet test -e DOTNET_STARTUP_HOOKS=x.dll', 'dotnet test -- RunConfiguration.ResultsDirectory=x', 'bun test']);
+    no(['cargo test -Zunstable-options', 'cargo test --target-dir=x', 'dotnet test --logger=trx', 'dotnet test --results-directory=x', 'dotnet test --diag=x', 'dotnet test --settings=x', 'mvn test -Dexec=x', 'mvn test -DskipTests', 'gradlew test --init-script=x', 'gradlew test -Ix', 'gradlew test -p x']);
   });
 });

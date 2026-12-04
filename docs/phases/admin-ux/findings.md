@@ -807,4 +807,25 @@ git 那一句里：
 
 **Willem 的选择**：「收紧：只读命令和测试放行」。宿主判定只读的命令（用现在白名单那一版的只读判断）和跑测试的命令（domain 的 isTestCommand：常见测试入口，单独一句，不带串联、重定向、管道、命令替换）直接放行；其余命令当改文件按授权走：调研按任务授权（能代批的交协调助手，否则问他；默认授权里调研改文件是「问你」），审阅没有任务授权，一律问他。由 run-supervisor 里的 READONLY_ROLE_OTHER_COMMANDS 一处决定，定为「按授权走」。
 
+**跑测试的判断改成白名单（监督线程在 dc3d960 上实测出洞，2026-12-04）**：原来的 isTestCommand 只排除了 ; & | < > ` $，换行后的第二行、括号、引号、-exec、--config、--prefix、项目外的路径都能过。现在：
+
+- 整条命令里有换行、回车就不算。
+- 入口后面的参数只许普通词（字母、数字和 _ . / : = @ , + -，用空格或制表符分开），@ 开头的不算（PowerShell 展开变量）。
+- 参数和 = 后面的值里有绝对路径（含盘符、file:///）、有一段是 .. 的不算；go 的 ./... 照旧算。
+- 能换掉要跑的东西、往别处写、联网或开端口的参数名不算，按片段认，带 = 的写法也认。例如 exec、eval、require、import、loader、config、prefix、cwd、dir、root、init、out*、report（reporter 除外）、update、snapshot、log、file、env、debug、inspect、tool、flags、install、scan，以及单横线的 -e -p -r -c -C -D -o -O -u -I -Z。
+- 不带横线、但有 = 的词，= 前面也按参数名认，例如 mocha -n require=x、dotnet 的 RunConfiguration.ResultsDirectory=x。
+- 分执行器的规则：
+  - go test 只认 run、race、count、cover、cpu、parallel、timeout、short、bench、benchtime、failfast、json、list、skip、v，单横线、双横线一样；-vettool、-mod、-compiler 也就不算了。
+  - mvn、gradle 后面多写的词是别的目标（install、deploy、publish、clean），只认 -q -B -i --quiet --batch-mode --info --stacktrace --continue --offline --rerun-tasks --tests=类名。
+  - dotnet 另外不认 -s -l -d -a。
+  - node --test 不认 --run。
+  - bun test 不再算。
+- 用例：监督线程列的每一条，再加自己试出来的约 60 条，都在 command-policy.test「跑测试的命令」里；集成用例是调研助手用 Claude 发「pnpm test 换行 rm -rf src」等，宿主转成问你。
+
+**照旧算测试、拦不住的（已知，按「跑测试本来就跑项目代码」接受）**：
+
+- 加载项目里的文件的参数：--reporter=./x.js、jest --testRunner=./x、vitest --workspace=./x；pnpm test:任意名字跑的是项目里那个脚本。
+- 测试本身、测试脚本里写的东西，以及 go、cargo 跑测试时默认会下载依赖（联网）。
+- 参数名是名单。执行器以后新加的、名字里没有这些片段的参数，照样算普通参数。go、mvn、gradle 是白名单，不受这个影响。
+
 **受影响的版本**：0.4.0-ux.6 及之前的包（含已发出去的 ux.6 mac 包）是旧行为，只读助手用 Claude 时命令直接放行；这之后的版本是新行为。上手指南 2.3 按这个区别写。

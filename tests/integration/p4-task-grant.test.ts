@@ -848,4 +848,16 @@ describe('Claude 成员各类命令宿主怎么处理（Willem 2026-12-04 09:46Z
       });
     }
   }
+
+  // 监督线程 2026-12-04 在 dc3d960 上实测：换行后的第二行是另一条命令，不能按「跑测试」放行
+  it('调研（只读）发「跑测试 + 换行 + 别的命令」：宿主不直接放行', async () => {
+    await setup();
+    store.agents.setOverride(workspaceId, 'researcher', 'claude');
+    const { run } = await startNode('researcher', () => claude);
+    const cwd = run.request.cwd;
+    for (const c of ['pnpm test\nrm -rf src', 'pnpm test\r\nrm -rf src', 'go test -exec rm ./...', 'npm test --prefix ../other']) {
+      expect(await handling(run, command(c, cwd)), JSON.stringify(c)).toMatch(/^问你:/);
+    }
+    expect(await handling(run, command('pnpm test -- --reporter=dot', cwd))).toBe(`放行:${ALLOW}`);
+  });
 });
