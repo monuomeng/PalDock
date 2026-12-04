@@ -26,6 +26,14 @@ if (stale.length) {
   for (const name of stale) renameSync(join(out, name), join(out, 'previous', name));
 }
 const { work, dataRoot, ports, launch, connectPage, closeMainWindow, mainWindowState, warnings } = harness({ prefix: 'pd-e2e-' });
+
+/** 数据目录 logs 下的服务日志，和其中每次启动记下的 pid。 */
+function serviceStarts() {
+  const logDir = join(dataRoot, 'logs');
+  const files = existsSync(logDir) ? readdirSync(logDir).filter((name) => /^service-\d{4}-\d{2}-\d{2}\.log$/.test(name)).sort() : [];
+  const text = files.map((name) => readFileSync(join(logDir, name), 'utf8')).join('');
+  return { files, starts: [...text.matchAll(/ starting \(pid (\d+)\)/g)].map((m) => Number(m[1])) };
+}
 const repo = join(work, 'demo repo');
 
 const results = [];
@@ -241,7 +249,8 @@ try {
   await openTask(crash);
   await openRuns(crash);
   await waitFor(page.evaluate, `!!${q('[data-e2e="run"][data-status="running"]')}`);
-  await page.evaluate(`window.paldock.debugCrashService()`);
+  // 从外面结束服务进程（锁文件里的 pid）：装好的包里没有 debugCrashService（2026-12-04 对 mac 包跑冒烟时这一段因此全没过）
+  process.kill(lockPid());
   await check('服务被结束后显示断开', await waitFor(page.evaluate, `!(${connected})`, 5000));
   // 断开期间切到任务列表：页面写清是连接断了、正在重连（2026-12-04 以前整页只剩「IPC 未连接」），连上后自己重画
   await page.evaluate(`location.hash = '#/tasks'`);
@@ -360,10 +369,8 @@ try {
   const left = readdirSync(dataRoot);
   await check('正常退出后 PID 锁与套接字已清理', !left.includes('paldock.lock') && !left.includes('paldock.sock'), left.join(' '));
   // 服务的输出落盘（2026-12-04 他电脑上出问题时装好的版本里没有任何记录）：每次启动记一行，中途服务被结束过所以至少两次
-  const logDir = join(dataRoot, 'logs');
-  const serviceLogs = existsSync(logDir) ? readdirSync(logDir).filter((name) => /^service-\d{4}-\d{2}-\d{2}\.log$/.test(name)) : [];
-  const starts = serviceLogs.map((name) => readFileSync(join(logDir, name), 'utf8')).join('').match(/ starting \(pid \d+\)/g)?.length ?? 0;
-  await check('服务日志落在数据目录的 logs 下，每次启动都记了', starts >= 2, `${serviceLogs.join(' ')}，启动 ${starts} 次`);
+  const { files: serviceLogs, starts } = serviceStarts();
+  await check('服务日志落在数据目录的 logs 下，每次启动都记了', starts.length >= 2, `${serviceLogs.join(' ')}，启动 ${starts.length} 次`);
 
   app = launch();
   await check('重新打开后连上本地服务', await reconnect());
