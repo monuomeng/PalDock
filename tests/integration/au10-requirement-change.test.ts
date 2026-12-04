@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DeliveryService, IntegrationService, McpGateway, MentionService, PlanService, ReviewGate, RunSupervisor, setCoordinatorEval, TaskGraphScheduler, type McpCaller } from '@paldock/application';
+import { DeliveryService, IntegrationService, McpGateway, MentionService, PlanService, ReviewGate, RunSupervisor, setCoordinatorEval, TaskGraphScheduler, TaskService, type McpCaller } from '@paldock/application';
 import { mcpToolsFor } from '@paldock/contracts';
 import type { EphemeralEvent, PersistentEvent, RunRecord, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -388,6 +388,10 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     a.fail();
     const items = await until(() => store.attention.list({ judging: true }).filter((i) => i.kind === 'judgement'), (x) => x.length === 1, '进待我处理');
     expect(items[0]).toMatchObject({ itemId: m.id, taskId, subtaskId: node('a')().id });
+    // 任务详情：它自己和依赖它的下游都标着等这句判定
+    const view = new TaskService({ store, supervisor, dataRoot: join(root, 'data'), publish: () => {} } as ConstructorParameters<typeof TaskService>[0]);
+    const judgingIn = () => Object.fromEntries(view.getTask(taskId).plan!.nodes.map((n) => [n.node.key, n.judging?.mentionId]));
+    expect(judgingIn()).toEqual({ a: m.id, b: m.id });
     const reminded = interrupts.filter((e) => e.matterKey === `judge:${m.id}`);
     expect(reminded).toHaveLength(1);
     expect(reminded[0]!.body).toMatch(/等你判定 @.+ 的那句是问问还是改要求/);
@@ -401,6 +405,7 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     setCoordinatorEval(true);
     mentions.judge(m.id, 'question');
     expect(store.attention.list({ judging: true }).some((i) => i.kind === 'judgement')).toBe(false);
+    expect(judgingIn()).toEqual({ a: undefined, b: undefined });
     expect(store.focus.delivery(`judge:${m.id}`)?.resolvedAt).toEqual(expect.any(String));
   });
 

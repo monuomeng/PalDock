@@ -82,9 +82,11 @@ describe('mentions（迁移 063，AU-09）', () => {
     expect(store.mentions.judge('men_1', 'pending', null)?.record).toMatchObject({ judgement: 'pending', judgedBy: null, judgedAt: null });
     store.mentions.judge('men_2', 'pending', null);
     expect(store.mentions.judging(f.subtask).map((m) => m.id)).toEqual(['men_1', 'men_2']);
+    expect(store.mentions.judgingOfTask(f.task).map((m) => m.id)).toEqual(['men_1', 'men_2']);
     expect(store.mentions.judge('men_1', 'change', 'assistant')?.record).toMatchObject({ judgement: 'change', judgedBy: 'assistant', judgedAt: expect.any(String) });
     store.mentions.judge('men_2', null, null);
     expect(store.mentions.judging(f.subtask)).toEqual([]);
+    expect(store.mentions.judgingOfTask(f.task)).toEqual([]);
     expect(() => store.mentions.judge('men_2', 'pending', 'host')).toThrow(/CHECK/);
     expect(store.mentions.judge('men_x', 'question', 'user')).toBeUndefined();
   });
@@ -94,5 +96,6 @@ describe('mentions（迁移 063，AU-09）', () => {
     expect(queryPlan(`SELECT id FROM mentions WHERE status IN ('queued', 'sending') ORDER BY created_at, rowid`)).toContain('mentions_open');
     expect(queryPlan(`SELECT id FROM mentions WHERE target_run_id = 'r' ORDER BY created_at, rowid`)).toContain('mentions_by_run');
     expect(queryPlan(`SELECT id FROM mentions WHERE subtask_id = 's' AND judgement = 'pending'`)).toContain('mentions_judging');
+    expect(queryPlan(`SELECT id FROM mentions WHERE task_id = 't' AND judgement = 'pending' ORDER BY created_at, rowid`)).toContain('mentions_by_task');
   });
 });

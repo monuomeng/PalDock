@@ -25,6 +25,8 @@ const SQL = {
     UPDATE mentions SET judgement = ?, judged_by = ?, judged_at = ?, updated_at = ? WHERE id = ? RETURNING ${COLS}`,
   // 走 mentions_judging（条件逐字一致）
   judging: `SELECT ${COLS} FROM mentions WHERE subtask_id = ? AND judgement = 'pending' ORDER BY created_at, rowid`,
+  // 走 mentions_by_task，判定条件逐行过滤（一个任务的 @ 不多）
+  judgingOfTask: `SELECT ${COLS} FROM mentions WHERE task_id = ? AND judgement = 'pending' ORDER BY created_at, rowid`,
   update: `
     UPDATE mentions SET status = ?, stage = ?, via = ?, target_run_id = ?, adopted_run_id = ?, reason = ?, reply_message_id = ?, updated_at = ?
      WHERE id = ? RETURNING ${COLS}`,
@@ -102,6 +104,10 @@ export class MentionRepository implements MentionStorePort {
 
   judging(subtaskId: string): MentionRecord[] {
     return this.db.all<MentionRecord>(SQL.judging, subtaskId);
+  }
+
+  judgingOfTask(taskId: string): MentionRecord[] {
+    return this.db.all<MentionRecord>(SQL.judgingOfTask, taskId);
   }
 
   private changed(record: MentionRecord) {

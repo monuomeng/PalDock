@@ -73,4 +73,6 @@ export interface MentionStorePort {
   judge(id: string, judgement: MentionJudgement | null, by: MentionJudgedBy | null): Change<MentionRecord> | undefined;
   /** 这一步还在等判定的 @（AU-10，下游开工、判通过前看），按加入顺序。 */
   judging(subtaskId: string): MentionRecord[];
+  /** 同一任务里各步还在等判定的 @，按加入顺序（任务详情一次查完再按步分组）。 */
+  judgingOfTask(taskId: string): MentionRecord[];
 }

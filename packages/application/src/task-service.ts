@@ -37,6 +37,7 @@ import {
   type ReworkReport,
   type UsageReport,
   type GraphNode,
+  type MentionRecord,
 } from '@paldock/contracts';
 import { deriveScope, enforcementGaps, subtaskMachine, taskMachine, waitingForText, workState } from '@paldock/domain';
 import { isInside } from '@paldock/platform';
@@ -453,11 +454,22 @@ export class TaskService {
     };
   }
 
-  /** 这一步在等你判定的 @：它自己的，或它直接依赖的上游的（和调度器、闸门等的是同一批）。 */
-  private judgingOf(graph: readonly GraphNode[], subtaskId: string): PlanNodeView['judging'] {
+  /** 这个任务里待判定的 @，按步分组（各组内按加入顺序）。 */
+  private judgingByStep(taskId: string): Map<string, MentionRecord[]> {
+    const byStep = new Map<string, MentionRecord[]>();
+    for (const m of this.store.mentions.judgingOfTask(taskId)) {
+      const list = byStep.get(m.subtaskId);
+      if (list) list.push(m);
+      else byStep.set(m.subtaskId, [m]);
+    }
+    return byStep;
+  }
+
+  /** 这一步在等你判定的 @：它自己的，或它直接依赖的上游的（和调度器、闸门等的是同一批）。byStep 是这个任务里待判定的 @ 按步分组。 */
+  private judgingOf(graph: readonly GraphNode[], byStep: ReadonlyMap<string, MentionRecord[]>, subtaskId: string): PlanNodeView['judging'] {
     const deps = graph.find((n) => n.id === subtaskId)?.dependsOn ?? [];
     for (const id of [subtaskId, ...deps]) {
-      const mention = this.store.mentions.judging(id).find((m) => awaitsUser(this.store, m));
+      const mention = byStep.get(id)?.find((m) => awaitsUser(this.store, m));
       if (mention) return { mentionId: mention.id, text: judgingReason(this.store, mention) };
     }
     return undefined;
@@ -476,6 +488,8 @@ export class TaskService {
     const workspaceMode = modeOf(this.store, task);
     // 等你判定的 @（AU-10）只在评估开关开着时有
     const graph = coordinatorEvalOn() && !pending ? this.store.plans.graph(task.id) : undefined;
+    // 一次按任务查完再按步分组，不每个节点各查一次
+    const byStep = graph && this.judgingByStep(task.id);
     const nodes: PlanNodeView[] = this.store.plans.nodes(plan.id).map((node) => {
         const { executor, model } = agentOfRole(this.store, task.workspaceId, node.role, node.executor);
         const subtask = subtasks.get(node.key) ?? null;
@@ -491,7 +505,7 @@ export class TaskService {
         // 在等你做事（E1）：只看等待中的节点，免得每个节点都去查
         const card = subtask.status === 'waiting_dependency' ? this.store.userActions.openOfSubtask(subtask.id)[0] : undefined;
         const asking = card && { actionId: card.id, title: card.title, sessionId: card.sessionId };
-        const judging = graph && this.judgingOf(graph, subtask.id);
+        const judging = graph && byStep && this.judgingOf(graph, byStep, subtask.id);
         return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, model, roleName: name, gaps, runs, ...(stopping ? { stopping } : {}), ...(asking ? { asking } : {}), ...(judging ? { judging } : {}) };
       });
     // 团队动态（P4-16）：确认后才有记录
