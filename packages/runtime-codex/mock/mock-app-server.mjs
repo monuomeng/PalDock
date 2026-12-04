@@ -27,6 +27,7 @@
 //   [mock:withdraw]        请求审批后自己收回（serverRequest/resolved），然后完成
 //   [mock:early-approval]  在 turn/start 响应之前就发出命令审批（批准才写 early.txt）
 //   [mock:steer-text]      （AU-08）慢慢出字约 1 秒，给插话留时间
+//   [mock:eval-…]          （D 评估）按 thread 注入的 MCP 服务器，照 scripts/ux/d-eval-mock.mjs 的假指令调 PalDock 工具（d-eval.mjs --fake 用）
 //   [mock:steer-command]   （AU-08）先报一条命令开始，约 0.8 秒后报命令完成（退出码 0，输出 done）
 // AU-08 插话：turn/steer 按真实协议（threadId、input、expectedTurnId，返回 turnId）把消息记到进行中的 turn 上；
 //   没有进行中的 turn 或 expectedTurnId 对不上时报错 -32600。turn 进行中再发 turn/start 也报错。
@@ -41,6 +42,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { evalTurn, isEvalTurn, withMcpServer } from '../../../scripts/ux/d-eval-mock.mjs';
 
 const home = process.env.MOCK_CODEX_HOME ?? process.env.CODEX_HOME ?? join(process.cwd(), '.mock-codex');
 const threadsDir = join(home, 'mock-threads');
@@ -232,6 +234,13 @@ async function runTurn(thread, turn, text) {
   if (ctl.interrupted) return finish(thread, turn, 'interrupted');
   if (text.includes('[mock:fail]')) return finish(thread, turn, 'failed', null, { message: '模拟失败' });
 
+  // D 评估的假指令（d-eval.mjs --fake）：按 thread 注入的 MCP 服务器调 PalDock 工具，不写 mock-change.txt
+  if (isEvalTurn(text)) {
+    const server = Object.values(thread.mcp ?? {})[0];
+    const final = server ? await withMcpServer(server, (call) => evalTurn(text, call, thread.cwd)) : '没有 PalDock 工具（thread 没带 mcp_servers）';
+    notify('item/completed', { ...base, item: { type: 'agentMessage', id: 'msg', text: final ?? '', phase: null }, completedAtMs: Date.now() });
+    return finish(thread, turn, 'completed', final ?? '');
+  }
   writeFileSync(join(thread.cwd, 'mock-change.txt'), `turn ${turn.id}\n`);
   for (const part of ['正在', '处理', '。完成。']) await say(part);
   // 报告 thread 上的模型（P4-11）
@@ -274,15 +283,16 @@ const handlers = {
   initialize: () => ({ userAgent: 'mock/0.0.0', codexHome: home, platformOs: process.platform }),
   'account/read': () => ({ account: { type: 'mock' }, requiresOpenaiAuth: false }),
   'model/list': async () => (await modelsOverride()) ?? ({ data: [{ id: 'm1', model: 'gpt-mock', displayName: 'GPT Mock', isDefault: true }, { id: 'm2', model: 'gpt-mock-mini', displayName: 'GPT Mock mini', isDefault: false, hidden: true }] }),
-  'thread/start': ({ cwd, model }) => {
-    const thread = { id: `thr_${randomUUID()}`, cwd, turns: [], model: model ?? null };
+  'thread/start': ({ cwd, model, config }) => {
+    const thread = { id: `thr_${randomUUID()}`, cwd, turns: [], model: model ?? null, mcp: config?.mcp_servers ?? null };
     saveThread(thread);
     return { thread: { id: thread.id, turns: [] }, model: model ?? 'gpt-mock', cwd, sandbox: { type: 'workspaceWrite' }, approvalPolicy: 'on-request' };
   },
-  'thread/resume': ({ threadId, cwd, model }) => {
+  'thread/resume': ({ threadId, cwd, model, config }) => {
     const thread = loadThread(threadId);
     if (!thread) throw Object.assign(new Error(`thread not found: ${threadId}`), { code: -32600 });
-    if (cwd || model) saveThread({ ...thread, ...(cwd ? { cwd } : {}), ...(model ? { model } : {}) });
+    // 续做时宿主重新注入 MCP 服务器（令牌是这一次 Run 的）
+    if (cwd || model || config) saveThread({ ...thread, ...(cwd ? { cwd } : {}), ...(model ? { model } : {}), ...(config?.mcp_servers ? { mcp: config.mcp_servers } : {}) });
     return { thread: { id: thread.id, turns: thread.turns }, model: model ?? thread.model ?? 'gpt-mock' };
   },
   'thread/archive': ({ threadId }) => {

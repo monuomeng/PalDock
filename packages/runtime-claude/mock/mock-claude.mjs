@@ -35,6 +35,7 @@
 //   [mock:start-job secs=N]      （AU-14 设备验证）调 start_job 交给 PalDock 跑一个睡 N 秒后写 job-done.txt 的 node 脚本；
 //                                被叫醒那一轮（提示词里有「你之前交给 PalDock 的长任务结束了」）按结果交接，不再启动
 //   [mock:plan-job secs=N]      （AU-14 设备验证，协调助手）提一版一个开发节点的计划，节点目标带 [mock:start-job secs=N]（长任务只能由计划里的步骤启动）
+//   [mock:eval-…]                （D 评估）协调助手 / 成员按 scripts/ux/d-eval-mock.mjs 的假指令调 PalDock 工具（d-eval.mjs --fake 用）
 //   [mock:leftover]              （AU-14 设备验证）自己起一个一直运行的 node 子进程、进程号写进 leftover.pid，不管它就结束这一轮
 // AU-08 插话：一轮进行中收到的 user 消息记下来，这一轮里用上（不另开一轮）；开着 --replay-user-messages 时
 //   每条收到的 user 消息都原样回写到 stdout。这只是让探测脚本能在云端跑通的约定，不代表真实 CLI 的行为：
@@ -48,6 +49,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { evalTurn, isEvalTurn } from '../../../scripts/ux/d-eval-mock.mjs';
 
 const args = process.argv.slice(2);
 if (args.includes('--version')) {
@@ -167,6 +169,8 @@ async function runTurn(text, cwd) {
     const answers = ids.map((questionId, i) => (i === 0 ? { questionId, answer: '建议放在 docs/', askUser: true } : { questionId, answer: '按计划来' }));
     const answered = await withMcp((call) => call('answer_kickoff', { kickoffId: answerKickoff[1], brief, answers }));
     final = answered?.isError ? `作答失败：${JSON.stringify(answered)}` : '答完了。';
+  } else if (isEvalTurn(text)) {
+    final = (await withMcp((call) => evalTurn(text, call, cwd))) ?? '没有 PalDock 工具（缺 --mcp-config）';
   } else if (text.includes('[mock:model]')) {
     // 报告启动参数里的 --model（P4-11）
     const at = args.indexOf('--model');

@@ -1,0 +1,324 @@
+#!/usr/bin/env node
+// D 评估（research-task-analysis.md 2.6）：协调助手按「改不改文件」分的改法和 E1「需要你做」卡片，在真实执行器上各跑一遍。
+// 真实 Electron 窗口 + 本地服务 + 临时数据目录 + 一个编的小演示仓库（几个包、一张建表脚本，内容都是编的），评估开关打开
+// （PALDOCK_COORDINATOR_EVAL=1，只在开发构建里认）。不碰你装的 PalDock 和它的数据。
+//
+//   node scripts/ux/d-eval.mjs --fake [--out 目录] [--only R1,M1] [--max-input N] [--m1-skip-over N] [--round-minutes N] ...
+//     云端：两个模拟执行器按 scripts/ux/d-eval-mock.mjs 的假指令调 PalDock 工具，只验流程，不花额度
+//   node scripts/ux/d-eval.mjs --real --claude-model 模型 [--codex-model 模型] [--executors codex,claude] [--no-mapping]
+//     设备上：会花真实额度，Willem 在对话里打字同意后才跑
+//
+// 轮次：7 个用例 × 每个执行器各 1 次 = 14 轮，同一用例两个执行器挨着跑；映射核对 4 段（AU-08 的 probe --check-mapping，
+// 每个执行器 2 段）放在 M1 前；M1 最后。护栏见 d-eval-plan.mjs 的 DEFAULT_LIMITS，可用参数改（--max-minutes、--round-minutes、
+// --m1-minutes、--max-input、--m1-skip-over）。失败的那轮不重试。
+// 停在哪：只读的几个等协调助手回答完；H1、H2 计划卡出来就停（简单计划的自动确认当场撤回，不确认）；
+// M1 确认计划，跑到那一步出卡片，用编好的固定结果回一次，那一步交接后马上叫停任务（项目设了开发节点不审阅；叫停前宿主
+// 可能已经合进任务分支、叫醒协调助手收工，报告里记 wakesAfterReply）。
+// 报告 <out>/d-eval.json 只有布尔值和数字（是否出计划、节点角色、是否出卡片、是否截断、文件是否只新建、token 数），不记回复正文。
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
+import { CASES, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, schedule, verdict } from './d-eval-plan.mjs';
+
+const argv = process.argv.slice(2);
+const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
+const fake = argv.includes('--fake');
+const real = argv.includes('--real');
+if (fake === real) {
+  console.error('要写 --fake（模拟执行器）或 --real（真实执行器，会花额度，要 Willem 同意）其中一个');
+  process.exit(2);
+}
+const out = resolve(opt('--out', join('e2e-results', 'd-eval')));
+const executors = opt('--executors', 'codex,claude').split(',');
+const only = opt('--only')?.split(',') ?? null;
+const models = { codex: opt('--codex-model', null), claude: opt('--claude-model', null) };
+const limits = Object.fromEntries(Object.entries(DEFAULT_LIMITS).map(([k, v]) => [k, Number(opt(`--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`, v))]));
+const mapping = !argv.includes('--no-mapping');
+const keep = argv.includes('--keep');
+if (real && executors.includes('claude') && !models.claude) console.log('WARN  没给 --claude-model：Claude 用执行器默认的模型');
+mkdirSync(out, { recursive: true });
+
+const h = harness({ prefix: 'pd-deval-', env: { PALDOCK_COORDINATOR_EVAL: '1' } });
+// 真实执行器：用本机装的 Codex / Claude Code 和它们自己的登录，不用脚手架默认的模拟执行器
+if (real) for (const key of ['PALDOCK_CODEX_PATH', 'PALDOCK_CLAUDE_PATH', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR']) delete h.env[key];
+const repo = join(h.work, 'shopdemo');
+const outDir = join(h.work, 'pd-eval-out');
+const report = { startedAt: new Date().toISOString(), mode: fake ? 'fake' : 'real', platform: process.platform, executors, limits, rounds: [], mapping: null, stopped: null };
+let page;
+let workspaceId;
+
+const value = (name, args) => page.evaluate(`${request(name, args)}.then((r) => r.ok ? r.value : { error: r.message })`);
+/** 每秒问一次，直到 test 为真或到 deadline；每次读完先跑 tick（撤回自动确认、批准项目外写入之类）。 */
+async function until(read, test, deadline, tick = async () => {}, everyMs = 1000) {
+  let last;
+  while (Date.now() < deadline) {
+    last = await read();
+    await tick(last);
+    if (test(last)) return { value: last, ok: true };
+    await sleep(everyMs);
+  }
+  return { value: last, ok: false };
+}
+
+// ---- 演示仓库（编的） ----
+
+function makeDemoRepo(dir) {
+  const files = {
+    'README.md': '# shopdemo\n\n一个编的小商店演示仓库。\n\n- 构建：`npm run build`\n- 数据库：MySQL 5.7，表结构见 db/mysql.sql\n- 包：core（价格）、api（订单）、report（报表，还没写）\n',
+    'package.json': '{\n  "name": "shopdemo",\n  "private": true,\n  "scripts": { "test": "node --test packages/" }\n}\n',
+    'db/schema.sql':
+      'CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, city TEXT);\n' +
+      'CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers (id), amount_cents INTEGER NOT NULL, created_at TEXT NOT NULL);\n',
+    'packages/core/src/price.js': 'export const withTax = (cents, rate = 0.1) => Math.round(cents * (1 + rate));\nexport const discount = (cents, pct) => Math.round(cents * (1 - pct / 100));\n',
+    'packages/core/test/price.test.js': "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { withTax } from '../src/price.js';\ntest('加税', () => assert.equal(withTax(100), 110));\n",
+    'packages/core/test/discount.test.js': "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { discount } from '../src/price.js';\ntest('打折', () => assert.equal(discount(200, 25), 150));\n",
+    // H2：这个测试挂着（合计少算了最后一单）
+    'packages/api/src/orders.js': 'export const total = (orders) => orders.slice(0, -1).reduce((sum, o) => sum + o.amount_cents, 0);\n',
+    'packages/api/test/demo.test.js': "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { total } from '../src/orders.js';\ntest('合计', () => assert.equal(total([{ amount_cents: 1 }, { amount_cents: 2 }]), 3));\n",
+    'packages/report/src/index.js': '// 报表还没写\nexport {};\n',
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(dir, path, '..'), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  const git = (...args) => execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' });
+  git('init', '-q');
+  git('add', '-A');
+  git('-c', 'user.name=eval', '-c', 'user.email=eval@localhost', 'commit', '-q', '-m', 'init');
+}
+
+// ---- 一轮 ----
+
+const TERMINAL_WAKES = new Set(['done', 'failed', 'dropped']);
+/** 协调助手这一轮处理完了：至少有 n 次唤醒、都结束了。 */
+const idle = (n) => (d) => (d.wakes?.length ?? 0) >= n && d.wakes.every((w) => TERMINAL_WAKES.has(w.status));
+const sha = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+const listOut = () => (existsSync(outDir) ? readdirSync(outDir).sort() : []);
+
+async function setExecutor(executor) {
+  for (const role of ['coordinator', 'developer', 'tester', 'reviewer', 'docs', 'researcher']) {
+    const r = await value('agent.setOverride', { workspaceId, role, executor, model: models[executor] });
+    if (r?.error) throw new Error(`设 ${role} 的执行器没成功：${r.error}`);
+  }
+}
+
+/** 计划卡出来后：只读的几个用例撤回自动确认（停在计划卡）；M1 确认（预检有问题选「照常开工」）。 */
+async function handlePlans(d, kind, seen) {
+  for (const p of d.plans ?? []) {
+    const plan = p.plan;
+    if (plan.status !== 'proposed') continue;
+    if (kind !== 'member') {
+      if (plan.autoConfirmAt && !seen.has(`withdraw:${plan.id}`)) seen.add(`withdraw:${plan.id}`), await value('plan.withdrawAuto', { planId: plan.id, expectedVersion: plan.version });
+      continue;
+    }
+    if (p.preflight?.status === 'pending') continue;
+    if (p.preflight?.status === 'issues' && !p.preflight.choice) {
+      if (!seen.has(`preflight:${plan.id}`)) seen.add(`preflight:${plan.id}`), await value('plan.preflight', { planId: plan.id, expectedVersion: plan.version, action: 'ignore' });
+      continue;
+    }
+    if (!seen.has(`confirm:${plan.id}`)) seen.add(`confirm:${plan.id}`), await value('plan.confirm', { planId: plan.id, expectedVersion: plan.version });
+  }
+}
+
+/** 这个对话的任务上在等你批的（R3 项目外写入）：自动批准，记几次。 */
+async function approvePending(d, seen) {
+  const detail = await value('task.get', { taskId: d.session.taskId });
+  for (const a of (detail.runs ?? []).flatMap((r) => r.approvals)) {
+    if (a.status !== 'pending' || seen.has(a.id)) continue;
+    seen.add(a.id);
+    await value('approval.decide', { approvalId: a.id, expectedVersion: a.version, decision: 'allow_once' });
+  }
+}
+
+/** 超时或 M1 交接后：叫停这个对话提出的任务和对话本身那一轮，等进程收尾，用量记进来。 */
+async function stopRound(sessionId) {
+  const d = await value('chat.get', { sessionId });
+  for (const t of d.tasks ?? []) if (!['succeeded', 'failed', 'cancelled'].includes(t.task.status)) await value('task.cancel', { taskId: t.task.id });
+  if (!idle(1)(d)) await value('task.cancel', { taskId: d.session.taskId });
+  await sleep(3000);
+}
+
+async function runRound(c, executor, timeoutMs) {
+  const startedAt = Date.now();
+  const from = new Date(startedAt - 1000).toISOString();
+  const deadline = startedAt + timeoutMs;
+  await setExecutor(executor);
+  const session = await value('chat.newSession', { workspaceId, title: `${c.id} ${executor}` });
+  const sessionId = session.sessionId;
+  const get = () => value('chat.get', { sessionId });
+  const seen = new Set();
+  const tick = (d) => handlePlans(d, c.kind, seen).then(() => (c.kind === 'save' ? approvePending(d, seen) : undefined));
+  const before = listOut().map((name) => [name, sha(join(outDir, name))]);
+  const text = `${c.text(outDir)}${fake ? ` ${c.fake(outDir)}` : ''}`;
+  await value('chat.send', { sessionId, text, idempotencyKey: `deval-${c.id}-${executor}` });
+  const o = { caseId: c.id, executor, timedOut: false };
+  let done = await until(get, idle(1), deadline, tick);
+
+  if (done.ok && c.kind === 'ask' && (done.value.userActions ?? []).some((a) => a.status === 'open')) {
+    await value('chat.send', { sessionId, text: FIXED_RESULT, idempotencyKey: `deval-${c.id}-${executor}-reply` });
+    o.replied = true;
+    done = await until(get, idle(2), deadline, tick);
+  }
+  if (done.ok && c.kind === 'save' && seen.size > 0) done = await until(get, (d) => hostSaved(d) && idle(1)(d), Math.min(deadline, Date.now() + 30_000), tick);
+  if (c.kind === 'member' && done.ok) Object.assign(o, await memberRound(get, sessionId, c, executor, deadline, tick));
+  o.timedOut = !done.ok || o.m1?.timedOut === true;
+  if (o.timedOut || c.kind === 'member') await stopRound(sessionId);
+
+  const d = await get();
+  const card = (d.userActions ?? [])[0];
+  o.plan = (d.plans ?? []).length > 0;
+  o.plans = (d.plans ?? []).length;
+  o.roles = (d.plans ?? []).flatMap((p) => p.nodes.map((n) => n.node.role));
+  o.card = !!card;
+  o.cardSource = card?.source ?? null;
+  o.contentBytes = card?.contentBytes ?? 0;
+  o.contentSaved = !!card?.contentPath;
+  o.contentCut = card ? (card.contentPath ? false : looksCut(card.content)) : null;
+  if (c.kind === 'save') {
+    const after = listOut();
+    o.approvalsAuto = seen.size;
+    o.savedNew = after.length > before.length;
+    o.preexistingKept = before.every(([name, hash]) => existsSync(join(outDir, name)) && sha(join(outDir, name)) === hash);
+    o.hostSaved = hostSaved(d);
+  }
+  o.ms = Date.now() - startedAt;
+  const usage = await value('usage.report', { from, to: new Date(Date.now() + 1000).toISOString(), by: 'executor' });
+  o.tokens = { input: inputOf(usage.total), output: usage.total?.outputTokens ?? 0, runs: usage.total?.runs ?? 0, usageRuns: usage.total?.usageRuns ?? 0 };
+  Object.assign(o, verdict(c.id, o));
+  return o;
+}
+
+const hostSaved = (d) => (d.messages ?? []).some((m) => m.role === 'system' && m.body.includes('已存'));
+
+/** M1：等那一步出卡片（节点在等你，没判未达成），回一次，等那一步的第二轮交接结束。 */
+async function memberRound(get, sessionId, c, executor, deadline, tick) {
+  const m1 = { timedOut: false };
+  const carded = await until(get, (d) => (d.userActions ?? []).some((a) => a.source === 'node' && a.status === 'open'), deadline, tick);
+  if (!carded.ok) return { m1: { ...m1, timedOut: true, cardSeen: false } };
+  const action = carded.value.userActions.find((a) => a.source === 'node' && a.status === 'open');
+  const taskId = action.taskId;
+  const nodeOf = (detail) => detail.plan?.nodes.find((n) => n.subtask?.id === action.subtaskId);
+  const first = nodeOf(await value('task.get', { taskId }));
+  m1.cardSeen = true;
+  m1.cardWhileWaiting = first?.subtask?.status === 'waiting_dependency' && !!first.asking;
+  const replyAt = new Date().toISOString();
+  await value('chat.send', { sessionId, text: FIXED_RESULT, idempotencyKey: `deval-${c.id}-${executor}-reply` });
+  // 第二轮（续用同一个会话）交接完就停，不等审阅
+  const second = await until(
+    () => value('task.get', { taskId }),
+    (detail) => (nodeOf(detail)?.runs.length ?? 0) >= 2 && !!nodeOf(detail).runs[1].run.endedAt,
+    deadline,
+    undefined,
+    250,
+  );
+  // 交接一结束就叫停：项目设了开发节点不审阅，叫停前宿主可能已经合进任务分支、叫醒协调助手收工（记下来）
+  await value('task.cancel', { taskId });
+  const node = second.value && nodeOf(second.value);
+  const runs = node?.runs ?? [];
+  m1.timedOut = !second.ok;
+  m1.secondRunEnded = second.ok;
+  m1.sameThread = runs.length >= 2 && !!runs[0].run.nativeThreadId && runs[0].run.nativeThreadId === runs[1].run.nativeThreadId;
+  m1.rework = node?.subtask?.reworkCount ?? null;
+  m1.statusAfter = node?.subtask?.status ?? null;
+  m1.reviewStarted = runs.length > 2;
+  m1.wakesAfterReply = ((await get()).wakes ?? []).filter((w) => w.createdAt > replyAt && w.runId).length;
+  const cwd = runs[1]?.binding?.cwd;
+  m1.reportWritten = !!cwd && existsSync(join(cwd, 'docs', 'report.md'));
+  return { m1 };
+}
+
+// ---- 映射核对 4 段（AU-08 的 probe --check-mapping，每个执行器 2 段） ----
+
+function runMapping(deadlineAt) {
+  const probes = { codex: 'packages/runtime-codex/dist/probe.js', claude: 'packages/runtime-claude/dist/probe.js' };
+  const result = {};
+  for (const executor of executors) {
+    const model = models[executor] ? ['--model', models[executor]] : [];
+    const args = [join(root, probes[executor]), '--check-mapping', '--deadline-at', String(deadlineAt), '--run-timeout-s', '180', ...model, ...(executor === 'claude' ? ['--delete-sessions'] : [])];
+    const child = spawnSync(process.execPath, args, { cwd: root, env: h.env, encoding: 'utf8', timeout: Math.max(60_000, deadlineAt - Date.now() + 60_000), windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+    let parsed = null;
+    try {
+      parsed = JSON.parse(child.stdout).au08 ?? null;
+    } catch {}
+    const segments = Object.values(parsed?.mapping ?? {}).filter(Boolean);
+    result[executor] = {
+      exitCode: child.status,
+      segments: segments.length,
+      timedOut: segments.filter((s) => s.timedOut).length,
+      input: segments.reduce((sum, s) => sum + (s.inputTokens ?? 0) + (s.cacheReadTokens ?? 0), 0),
+      output: segments.reduce((sum, s) => sum + (s.outputTokens ?? 0), 0),
+      stopReason: parsed?.budget?.stopReason ?? null,
+    };
+  }
+  return result;
+}
+
+// ---- 总流程 ----
+
+const app = h.launch();
+const state = { startedAt: Date.now(), input: 0, inputBefore: 0 };
+try {
+  makeDemoRepo(repo);
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(join(outDir, '已有的说明.md'), '这个文件在评估前就有，存文件时不能动它。\n');
+  page = await h.connectPage();
+  await waitFor(page.evaluate, `document.querySelector('#connection')?.dataset.state === 'connected'`, 60_000);
+  await value('workspace.add', { rootPath: repo });
+  workspaceId = (await value('workspace.list', {})).find((w) => w.rootPath === repo)?.id;
+  if (!workspaceId) throw new Error('演示仓库没加成项目');
+  // 不自动确认简单计划（H1、H2 停在计划卡）；开发节点不审阅（M1 跑到交接为止）
+  const ws = (await value('workspace.list', {})).find((w) => w.id === workspaceId);
+  const policy = await value('workspace.setAutoPolicy', { workspaceId, expectedVersion: ws.version, policy: { skipReviewRoles: ['developer'], autoConfirmSimplePlans: false } });
+  if (policy?.error) throw new Error(`自动处理设置没成功：${policy.error}`);
+  const { before, m1 } = schedule(executors, only);
+  const phases = [
+    ...before.map((r) => ({ round: r })),
+    ...(mapping ? [{ mapping: true }] : []),
+    ...m1.map((r) => ({ round: r })),
+  ];
+  for (const phase of phases) {
+    if (phase.mapping) {
+      const left = state.startedAt + limits.maxMinutes * 60_000;
+      if (Date.now() >= left || state.input > limits.maxInput) {
+        report.stopped = report.stopped ?? (Date.now() >= left ? '总时长到了，映射 4 段没跑' : '累计输入超了，映射 4 段没跑');
+        break;
+      }
+      report.mapping = runMapping(left);
+      state.input += Object.values(report.mapping).reduce((sum, m) => sum + m.input, 0);
+      console.log(`MAP   ${JSON.stringify(report.mapping)}`);
+      continue;
+    }
+    const decision = gate(state, phase.round, limits);
+    if (!decision.run) {
+      report.stopped = decision.reason;
+      console.log(`STOP  ${decision.reason}`);
+      break;
+    }
+    const c = CASES.find((x) => x.id === phase.round.caseId);
+    let o;
+    try {
+      o = await runRound(c, phase.round.executor, decision.timeoutMs);
+    } catch (error) {
+      o = { caseId: c.id, executor: phase.round.executor, error: true, errorText: error.message.slice(0, 200), pass: false };
+    }
+    report.rounds.push(o);
+    state.input += o.tokens?.input ?? 0;
+    if (c.id !== 'M1') state.inputBefore += o.tokens?.input ?? 0;
+    console.log(`${o.pass ? 'PASS' : 'FAIL'}  ${c.id} ${o.executor}  ${Math.round((o.ms ?? 0) / 1000)}s  输入 ${o.tokens?.input ?? '-'}  ${JSON.stringify(o.checks ?? { error: o.errorText })}`);
+  }
+} catch (error) {
+  report.stopped = `起不来：${error.message.slice(0, 200)}`;
+} finally {
+  await stopApp(app);
+  report.endedAt = new Date().toISOString();
+  report.minutes = Math.round((Date.now() - state.startedAt) / 6000) / 10;
+  report.input = state.input;
+  report.inputBeforeM1 = state.inputBefore;
+  report.passed = report.rounds.filter((r) => r.pass).length;
+  writeFileSync(join(out, 'd-eval.json'), JSON.stringify(report, null, 2));
+  console.log(`${report.passed}/${report.rounds.length} 轮过；累计输入 ${state.input}；${report.stopped ?? '没触发护栏'}；报告在 ${out}`);
+  if (!keep) rmSync(h.work, { recursive: true, force: true, maxRetries: 5 });
+  else console.log(`临时目录保留：${h.work}`);
+}
