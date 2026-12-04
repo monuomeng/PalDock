@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { classifyCommand } from './command-policy.js';
 import { commandWords } from './protected-paths.js';
-import { shellWords } from './shell-words.js';
+import { optionValue, shellWords, touchesProvider } from './shell-words.js';
 
 const posix = (base: string, path: string) => (path.startsWith('/') ? path : `${base}/${path}`).replace(/\/\.\//g, '/');
 
@@ -75,5 +75,42 @@ describe('第二轮探测（监督线程 11:40Z）', () => {
     // /e：Windows 上按 Git Bash 的盘符（E: 盘根目录），别处按根目录下的 /e；两种都不会跑进工作目录
     expect(commandWords('cat /e', '/repo', '/home/u', posix, false)).toContain('/e');
     expect(commandWords('cat /e', 'C:\\repo', 'C:\\u', (base, p) => (/^[A-Za-z]:/.test(p) ? p : `${base}\\${p}`), true)).toContain('E:');
+  });
+});
+
+describe('第三轮探测（监督线程 11:50Z）', () => {
+  const isInside = (root: string, path: string) => !path.startsWith('/') || path === root || path.startsWith(`${root}/`);
+  const of = (c: string) => classifyCommand(c, { worktree: '/repo', isInside });
+
+  it('^ 全去掉的读法；-参数:值 的值；PowerShell 驱动器（git 的句子不算）', () => {
+    expect(shellWords('type .env^').words).toContain('.env');
+    expect(optionValue('-Path:.env')).toBe('.env');
+    expect(optionValue('--output=x')).toBe('x');
+    expect(optionValue('-l')).toBeNull();
+    for (const c of ['Get-ChildItem Env:', 'gci env:', 'ls HKCU:\\Software', 'Get-ChildItem -Path:Cert:\\', 'git status; dir env:']) expect(touchesProvider(c), c).toBe(true);
+    for (const c of ['git show HEAD:README.md', 'git show main:a.ts', 'cat C:\\x', 'type .env:', 'curl https://x/y']) expect(touchesProvider(c), c).toBe(false);
+  });
+
+  it('commandWords 取 -参数:值 的值、去掉 ^ 的读法', () => {
+    const words = (c: string) => commandWords(c, '/repo', '/home/u', posix);
+    expect(words('Get-Content -Path:.env')).toContain('/repo/.env');
+    expect(words('type .env^')).toContain('/repo/.env');
+  });
+
+  it('classifyCommand：驱动器、-参数:值 的项目外路径算工作目录外', () => {
+    for (const c of ['Get-ChildItem Env:', 'gci env:', 'Get-ChildItem -Path:/etc/ssh', 'Get-Content -Path:~/x']) expect(of(c), c).toBe('write_outside_worktree');
+    for (const c of ['git show main:README.md', 'Get-Content -Path:src/a.ts']) expect(of(c), c).not.toBe('write_outside_worktree');
+  });
+
+  it('readOnlyCheck：驱动器、参数位置的 (、拼在词里的 $ 都不算只读；-参数:值 的绝对路径并进碰到的路径', async () => {
+    const { readOnlyCheck } = await import('./task-grant.js');
+    const no = [
+      'Get-ChildItem Env:', 'dir env:', 'Get-Content (Get-PSReadLineOption).HistorySavePath', "Get-Content ('.e'+'nv')", "gc (-join('.e','nv'))",
+      'gc .e$null""nv', 'gc .e$true', 'cat a$x',
+    ];
+    for (const c of no) expect(readOnlyCheck(c).kind, c).toBe('no');
+    const check = readOnlyCheck('Get-ChildItem -Path:/etc/ssh');
+    expect(check.kind === 'readonly' && check.paths).toContain('/etc/ssh');
+    for (const c of ["git for-each-ref --format='%(refname:short)'", 'git log --format="(%h) %s"', `$b='C:/T'; foreach ($w in 'a','b') { git -C "$b/$w" status }`]) expect(readOnlyCheck(c).kind, c).toBe('readonly');
   });
 });

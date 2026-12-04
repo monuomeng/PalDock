@@ -23,5 +23,10 @@ export function isSensitiveFor(dataRoot: string, path: string): boolean {
   return isSensitivePath(path, home, extra(path)) || isSensitivePath(real, home, extra(real));
 }
 
-/** 命令里读 git 凭据：仓库配置（远端地址可能带令牌）、.git/credentials、.git-credentials。 */
-export const SENSITIVE_GIT = /(?:^|[\s'"=\\/])\.git[\\/](?:config|credentials)\b|\.git-credentials\b/i;
+/**
+ * 命令里读 git 凭据：仓库配置（远端地址可能带令牌）、.git/credentials、.git-credentials；
+ * 以及所有 git config（读的也算，第三轮探测：git config --list、--get remote.origin.url 会打印远端地址和凭据配置）。
+ * git 和 config 之间只认全局参数（-C 目录、-c x=y、--no-pager 这类），免得提交说明里的 config 字样被认成。
+ */
+export const SENSITIVE_GIT =
+  /(?:^|[\s'"=\\/])\.git[\\/](?:config|credentials)\b|\.git-credentials\b|(?:^|[\s;|&'"(\\/])git(?:\.exe)?(?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S)+|-{1,2}[\w-]+(?:=\S*)?))*\s+config\b/i;

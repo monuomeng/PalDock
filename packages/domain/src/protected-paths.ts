@@ -1,4 +1,4 @@
-import { shellWords } from './shell-words.js';
+import { optionValue, shellWords } from './shell-words.js';
 import { readOnlyCheck } from './task-grant.js';
 
 /**
@@ -72,7 +72,9 @@ export function commandWords(
   windows: boolean = typeof process !== 'undefined' && process.platform === 'win32',
 ): string[] {
   const pieces = command.split(/[\s'"`;|&<>(),=]+/);
-  const words = [...pieces, ...shellWords(command).words].filter(isWord).flatMap(withRevPath);
+  // -参数:值、--参数=值 的值也当路径（第三轮探测：Get-Content -Path:.env）
+  const all = [...pieces, ...shellWords(command).words];
+  const words = [...all, ...all.map((w) => optionValue(w) ?? '')].filter(isWord).flatMap(withRevPath);
   // /e、/c/Users 这类（第二轮探测）：Windows 上按 Git Bash 的盘符读（/e 是 E: 盘根目录）；
   // 别处按根目录下的路径读，不换成 E:（不在 Windows 上时 E: 会被当成相对路径，跑进工作目录）
   const toPath = (w: string) => {

@@ -7,14 +7,46 @@ import { SENSITIVE_GIT } from './sensitive-path.js';
 /** 命令里像 Windows 盘符路径（C:\、D:/）或 UNC 路径（\\server）的词。 */
 const WINDOWS_PATH = /(^|[\s'"=(])([A-Za-z]:[\\/]|\\\\)/;
 
+/** 引号外允许的字符：字母、数字和 _ . / \ : @ = + , -；引号里另允许空格和 %。 */
+const BARE_CHAR = /[A-Za-z0-9_./\\:@=+,-]/;
+const QUOTED_CHAR = /[A-Za-z0-9_./\\:@=+,\- %]/;
+
+/**
+ * 命令只用了白名单里的字符（第三轮探测，监督线程定：黑名单补了三轮还在漏，这里多问一次的代价很小）：
+ * 引号外只许 BARE_CHAR、空白、分句的 | || && ;，词首的 ~/（照旧展开后判断），以及 git 的 rev 后缀 HEAD~1、HEAD^、HEAD^2
+ * （~ ^ 前面是字母数字，后面是数字、~ ^ :、空白或结尾；判断敏感时 ^ 另外全去掉再看，见 shellWords）；
+ * 引号里只许 QUOTED_CHAR，并且 % 不能凑成 %名字%。
+ * $ ^ ( ) # ! * ? [ ] { } < > 反引号、单个 & 都不放行。
+ */
+function plainChars(command: string): boolean {
+  if (/%[A-Za-z_]\w*%/.test(command)) return false;
+  let quote: string | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]!;
+    if (quote) {
+      if (c === quote) quote = null;
+      else if (!QUOTED_CHAR.test(c)) return false;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === '&') {
+      if (command[i + 1] !== '&') return false;
+      i++;
+    } else if ((c === '~' || c === '^') && /[A-Za-z0-9~^]/.test(command[i - 1] ?? '')) {
+      if (!/^[0-9~^:\s]?$/.test(command[i + 1] ?? '')) return false;
+    } else if (c === '~') {
+      if (!/^\s?$/.test(command[i - 1] ?? '') || !/^[\\/\s]?$/.test(command[i + 1] ?? '')) return false;
+    } else if (!BARE_CHAR.test(c) && !/[\s|;]/.test(c)) return false;
+  }
+  return quote === null;
+}
+
 /**
  * 只读的命令能不能由宿主直接放行：协调助手那一轮（没有任务授权的只读对话 Run，评估开关打开时才用）和答复轮（AU-09 3b）共用。
- * 每一句都确定只读（readOnlyCheck 说 readonly，说不准的照样问；git -c、--output 这类它已经不算只读），不碰 git 凭据，
+ * 只用白名单里的字符（plainChars），每一句都确定只读（readOnlyCheck 说 readonly，说不准的照样问；git -c、--output 这类它已经不算只读），不碰 git 凭据，
  * 命令里每个像路径的词按工作目录解析后（真实路径）都在范围里、都不敏感。工作目录本身也要在范围里。
  * 范围：协调助手是项目目录；答复轮是这一轮的工作目录和项目目录。
  */
 export function coordinatorReadOnly(command: string, ctx: { cwd: string; roots: readonly string[]; sensitive: (path: string) => boolean }): boolean {
-  if (readOnlyCheck(command).kind !== 'readonly' || SENSITIVE_GIT.test(command)) return false;
+  if (!plainChars(command) || readOnlyCheck(command).kind !== 'readonly' || SENSITIVE_GIT.test(command)) return false;
   // 通配符、~- 这类真实 shell 会读到哪里说不准的：问（2026-12-04 监督线程探测）
   if (shellWords(command).uncertain) return false;
   // 不在 Windows 上时 C:\… 会被当成相对路径解析到工作目录里：一律不放行（用例和真实命令可能跨平台）

@@ -935,3 +935,23 @@ git 那一句里：
 - 用例覆盖了文件里那张表，并另加 `$*` `$?` `$$` `$1` `$''`；`git show HEAD^`、`git show :README.md` 这类照旧放行。
 
 常用命令有没有新增「问」：在 42de264 和这次上比了 50 条常用的只读、盘点命令，比的是 readOnlyCheck、classifyCommand、说不准三项，一条都没变。commandWords 只有一条变了：非 Windows 上的 `git -C /c/p/wt log`，以前被换成 C:/p/wt 当成相对路径放行，现在按 /c/p/wt 判断，算项目外。这本来就该问。
+
+### 第三轮探测（监督线程 11:50Z）：答复轮和协调助手改白名单
+
+逐个补了三轮还在漏，这次按文件里的 5 条做结构性的改动：
+- coordinatorReadOnly（答复轮、协调助手）先看字符白名单（plainChars）。引号外只许字母、数字、`_ . / \ : @ = + , -`、空白，分句的 `| || && ;`，以及词首的 `~/`。引号里另许空格和 `%`，但不能凑成 `%名字%`。`$ ^ ( ) # ! * ? [ ] { } < >`、反引号、单个 `&` 一律不放行。
+  - 例外一条：git 的 rev 后缀 `HEAD~1`、`HEAD^`、`HEAD^2`、`HEAD^^` 照旧放行。条件是 `~ ^` 前面是字母数字，后面是数字、`~ ^ :`、空白或结尾。`.e^nv` 不符合；`.env^` 符合，但第 5 条会拦住它。
+- 不是 git 的句子里，以两个以上字母加冒号开头的词（含参数值）算项目外：`Env:`、`HKCU:`、`Cert:`。readOnlyCheck 不算只读，classifyCommand 算工作目录外。git 的句子不看，因为 `main:x` 是 rev 写法。
+- `-参数:值`、`-参数=值`、`--参数=值` 的值当路径取：commandWords、classifyCommand 和 readOnlyCheck 碰到的绝对路径都算。
+- 所有 `git config`，读的也算，都按 git 凭据处理：
+  - SENSITIVE_GIT 加了一条，git 和 config 之间只认全局参数，所以提交说明里的 config 字样不算。宿主（run-supervisor）和答复轮、协调助手都先看它，命中就标敏感问用户。
+  - readOnlyCheck 没有去掉 config 的只读形态。试过去掉，但禁止写路径的判断靠它区分读写：去掉后读兄弟工作树的 .git/config 会被宿主直接拒，不再转给用户标敏感，这和 P4-08 F2 定的不符（p4-protected-paths 有 3 个用例会挂）。所以「问用户」由 SENSITIVE_GIT 负责，结果一样。
+  - 影响：可写角色跑 `git config user.name x` 也会问用户。以前只有读 .git/config 才问。
+- shellWords 再给一种 `^` 全去掉的读法，`type .env^` 能取到 .env。
+- readOnlyCheck 另加两条，都判为不算只读：
+  - 参数位置（引号外）出现 `(`；
+  - `$null`、`$true`、`$false`、`$_`、`$PSItem` 出现在过滤脚本块以外，或 `$` 紧跟在词里的字母、数字、`. - _` 后面（`.e$null""nv`、`a$x`）。
+
+和 d912c47 比，50 条常用命令外加 7 条（`| head`、`&&`、`-TotalCount`、`%x09`、`--stat HEAD~1`、`git config --get user.name`、`git log --grep config`）：readOnlyCheck、classifyCommand、说不准三项一条都没变。答复轮和协调助手新增要问的有两条：
+- `git log -1 --format=%H`：`%` 不在引号里；
+- `git config --get user.name`：按 git 凭据。

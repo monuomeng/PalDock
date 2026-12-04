@@ -5,7 +5,8 @@
  * - 说不准真实 shell 会读到什么的，记 uncertain：不在引号里的通配符（* ? [ ] { }）、~ 开头但不是 ~ 或 ~/（~- ~+ ~user）、
  *   $'…'（ANSI-C 引号）、反引号、没闭合的引号；
  *   单引号外 $ 后面不是变量名（$@ $* $# $? $- $$ $! $0-9 $_ $"" $''，第二轮探测）；cmd 的转义 ^（git 的 HEAD^、HEAD^2、@{u}^{} 这类除外）。
- * - 特殊变量和 ^ 另外给一种读法：$@ 这类按空串去掉、^x 按 x，免得 .e$@nv、.e^nv 藏住 .env。
+ * - 特殊变量和 ^ 另外给一种读法：$@ 这类按空串去掉、^x 按 x，免得 .e$@nv、.e^nv 藏住 .env；
+ *   再给一种 ^ 全去掉的读法（第三轮探测：cmd 里行尾的 ^ 被吃掉，type .env^ 读的是 .env）。
  * 普通变量（$HOME、$x）原样留在词里，由调用方按环境变量处理（只读判断已经不算只读）。
  */
 export interface ShellWords {
@@ -93,5 +94,23 @@ export function shellWords(command: string): ShellWords {
   const windows = split(command, false);
   const fromBash = bash.words.filter((w) => !windows.words.some((x) => WINDOWS_ABSOLUTE.test(x) && x.replace(/\\/g, '') === w && x !== w));
   const words = [...fromBash, ...windows.words];
-  return { words: [...new Set([...words, ...words.map(bare)])], uncertain: bash.uncertain || windows.uncertain };
+  return { words: [...new Set([...words, ...words.map(bare), ...words.map((w) => w.replace(/\^/g, ''))])], uncertain: bash.uncertain || windows.uncertain };
+}
+
+/** -参数:值、-参数=值、--参数=值 的值（第三轮探测：PowerShell 的 Get-Content -Path:.env）；不是这种写法返回 null。 */
+export const optionValue = (word: string): string | null => word.match(/^--?[A-Za-z][\w-]*[:=](.+)$/)?.[1] ?? null;
+
+/** 两个以上字母加冒号开头：PowerShell 的驱动器（Env:、HKCU:、Cert:、Variable:），网址除外。 */
+const PROVIDER = /^[A-Za-z]{2,}:(?!\/\/)/;
+
+/**
+ * 不是 git 的那几句里有没有 PowerShell 驱动器写法的词（含参数值）：Get-ChildItem Env: 打印全部环境变量，算项目外（第三轮探测）。
+ * git 那几句不看：HEAD:x、main:x 是 rev 写法。
+ */
+export function touchesProvider(command: string): boolean {
+  return command.split(/[;|&\n]/).some((segment) => {
+    const { words } = shellWords(segment);
+    if (/^git(?:\.exe)?$/i.test(words[0] ?? '')) return false;
+    return words.some((w) => PROVIDER.test(w) || PROVIDER.test(optionValue(w) ?? ''));
+  });
 }

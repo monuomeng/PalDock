@@ -165,6 +165,21 @@ describe('coordinatorReadOnly', () => {
     for (const c of ['git show HEAD^', 'git log HEAD^2 --oneline', 'git diff HEAD^^ --stat', 'git show HEAD:README.md', 'git show :README.md']) expect(check(c), c).toBe(true);
   });
 
+  // 第三轮探测（监督线程 11:50Z）：改白名单字符、PowerShell 驱动器、-参数:值、git config、去掉 ^ 再看
+  it('第三轮：git config、Env:、括号表达式、$null 拼接、-Path:.env、行尾 ^ 都不放行；白名单外的字符一律不放行；git 的 HEAD~1、HEAD^ 照旧放行', () => {
+    const leaks = [
+      'git config --list', 'git config -l', 'git config --show-origin -l', 'git config --get remote.origin.url', 'git -C . config -l',
+      'Get-ChildItem Env:', 'gci env:', 'dir env:', 'ls env:', 'Get-ChildItem -Path:HKCU:\\Software',
+      'Get-Content (Get-PSReadLineOption).HistorySavePath', "Get-Content ('.e'+'nv')", "gc ('.e' + 'nv')", "Get-Content -Path ('.e'+'nv')", "gc (-join('.e','nv'))",
+      'gc .e$null""nv', 'Get-Content -Path:.env', 'Get-Content -Path=.env', 'type .env^', 'type .env^ ',
+      // 白名单外的字符
+      'cat .env#x', 'echo hi > x', 'cat a & cat b', 'cat "a$b"', 'cat "a(b)"', 'echo "%PATH%"', 'cat x!', "cat '.e'nv*",
+    ];
+    for (const c of leaks) expect(check(c), c).toBe(false);
+    const normal = ['git show HEAD~1', 'git diff HEAD~1 --stat', 'git show HEAD~2:src/a.ts', 'git show HEAD^', 'git log --format="%h %s" -3', 'git log --oneline | head -5', 'git status && git diff', 'pwd'];
+    for (const c of normal) expect(check(c), c).toBe(true);
+  });
+
   it('Windows 盘符路径、UNC 路径：不在 Windows 上时不会被当成工作目录里的相对路径放行', () => {
     for (const c of ['type C:\\Users\\x\\.aws\\credentials', 'cat D:/secrets.txt', 'type \\\\server\\share\\a.txt']) expect(check(c), c).toBe(false);
   });

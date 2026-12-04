@@ -1,6 +1,6 @@
 import type { Enforcement, GrantAccess, GrantException, GrantOp, GrantTier, ProjectGrant, TaskGrantScope } from '@paldock/contracts';
 import type { OperationKind } from './approval-policy.js';
-import { shellWords } from './shell-words.js';
+import { optionValue, shellWords, touchesProvider } from './shell-words.js';
 
 /**
  * 项目授权与任务授权（P4-14，2026-11-27 Willem 定）。
@@ -110,7 +110,8 @@ const READONLY_GIT = new RegExp(
       'ls-files',
       'stash\\s+list',
       'branch(?![^\\n]*\\s-(?:[dDmMcC]|-delete|-move|-copy)\\b)',
-      // git config 只读形态：带 --get / --get-all / --get-regexp / --get-urlmatch / --list / -l，且没有写参数（含 --file / --local / --global）
+      // git config 只读形态：带 --get / --get-all / --get-regexp / --get-urlmatch / --list / -l，且没有写参数（含 --file / --local / --global）。
+      // 它确实只读（禁止写路径的判断靠这个不直接拒）；第三轮探测定的「所有 git config 都问用户」由宿主的 SENSITIVE_GIT 管
       'config(?=[^;|&<>`]*\\s(?:--get(?:-all|-regexp|-urlmatch)?|--list|-l)\\b)(?![^;|&<>`]*\\s(?:--unset(?:-all)?|--add|--replace-all|--rename-section|--remove-section|-e|--edit)\\b)',
     ].join('|'),
     ')\\b[^;|&<>`]*$',
@@ -143,6 +144,8 @@ const PLAIN_OPTION = /^-[A-Za-z0-9-]*$/;
 const SPECIAL_DOLLAR = /\$(?![A-Za-z_{])/;
 /** 只读判断放过的 PowerShell 自动变量；出现在参数里就判断不了参数是什么。 */
 const AUTO_VAR = /\$\{?(?:null|true|false|_|PSItem|LASTEXITCODE|\?)\b/i;
+/** 能拼进路径里的写法（第三轮探测：gc .e$null""nv 读到 .env）：$null、$true 这类自动变量，或 $ 紧跟在词里的字符后面。 */
+const SPLICED_VAR = /\$\{?(?:null|true|false|_|PSItem)\b|[\w.-]\$/i;
 
 /**
  * git 那一句有没有藏着会跑别的程序、写文件的参数（2026-12-04 监督线程实测 --out$'p'ut、--out\put、--out$@put、--out$!put、续行都绕过过）。
@@ -208,6 +211,8 @@ export function readOnlyCheck(command: string): ReadOnlyCheck {
   const dequoted = shellWords(text).words;
   const plain = dequoted.join(' ');
   if (PARENT.test(plain) || ENV_VAR.test(plain) || dequoted.some((w) => w.startsWith('~') || DOT_GLOB.test(w))) return { kind: 'no' };
+  // 第三轮探测：Env:、HKCU: 这类 PowerShell 驱动器（不是 git 的句子里）算项目外，不算只读
+  if (touchesProvider(text)) return { kind: 'no' };
   const vars = new Map<string, string[]>();
   const unresolved = new Set<string>();
   const expand = (s: string): string[] => {
@@ -263,6 +268,8 @@ export function readOnlyCheck(command: string): ReadOnlyCheck {
     if (PIPELINE_FILTER.test(part) || PIPELINE_EXPRESSION.test(part)) continue;
     // 判断是不是只读命令时不看引号里的内容（echo "=== $w" 里的等号不是赋值）
     const bare = part.replace(/"[^"]*"|'[^']*'/g, '""');
+    // 第三轮探测：参数位置的 ( 是 PowerShell 表达式（Get-Content ('.e'+'nv')），$ 拼在词里（.e$null""nv）：都判断不了读的是哪里
+    if (bare.includes('(') || SPLICED_VAR.test(part)) return { kind: 'no' };
     if (!READONLY_GIT.test(bare) && !READONLY_SHELL.test(bare)) return { kind: 'no' };
     if (READONLY_GIT.test(bare) && unsafeGit(part, expand)) return { kind: 'no' };
     // 用到没定义的变量（$LASTEXITCODE 这类自动变量除外）就判断不了碰的是哪里
@@ -273,7 +280,7 @@ export function readOnlyCheck(command: string): ReadOnlyCheck {
   }
   if (unresolved.size > 0) return { kind: 'uncertain', reason: `变量 ${[...unresolved].map((v) => `$${v}`).join('、')} 展开不出来，判断不了读的是哪里` };
   // PowerShell 的逗号是数组分隔（"a","b" 拼起来是 a,b），按逗号拆开再取
-  for (const w of dequoted.flatMap((x) => x.split(','))) if (!w.includes('$') && ABSOLUTE.test(w) && !paths.includes(msys(w))) paths.push(msys(w));
+  for (const w of dequoted.flatMap((x) => [x, optionValue(x) ?? '']).flatMap((x) => x.split(','))) if (!w.includes('$') && ABSOLUTE.test(w) && !paths.includes(msys(w))) paths.push(msys(w));
   return { kind: 'readonly', paths };
 }
 
