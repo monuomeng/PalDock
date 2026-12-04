@@ -28,25 +28,28 @@ export function countNewer(ats: readonly (string | undefined)[], since: string):
  * key 区分不同的流（任务群用任务编号，对话用会话编号）。
  */
 export function newMessagesHint(stream: HTMLElement, key: string, old: HTMLElement | null): void {
+  /** 看到最新了：记下看到哪条，收起提示。 */
+  const seen = () => {
+    seenUpTo.set(key, latestAt(stream));
+    stream.querySelector(':scope > .new-messages')?.remove();
+  };
   const following = !old || atBottom(old);
   if (following) seenUpTo.set(key, latestAt(stream));
   else {
     const since = seenUpTo.get(key) ?? latestAt(old);
     const count = countNewer([...stream.children].map((el) => (el as HTMLElement).dataset.at), since);
-    if (count > 0) stream.append(pill(stream, key, count));
+    if (count > 0) stream.append(pill(stream, count, seen));
   }
   stream.addEventListener(
     'scroll',
     () => {
-      if (!atBottom(stream)) return;
-      seenUpTo.set(key, latestAt(stream));
-      stream.querySelector(':scope > .new-messages')?.remove();
+      if (atBottom(stream)) seen();
     },
     { passive: true },
   );
 }
 
-function pill(stream: HTMLElement, key: string, count: number): HTMLElement {
+function pill(stream: HTMLElement, count: number, seen: () => void): HTMLElement {
   return h(
     'button',
     {
@@ -55,8 +58,7 @@ function pill(stream: HTMLElement, key: string, count: number): HTMLElement {
       'data-e2e': 'new-messages',
       'aria-live': 'polite',
       onclick: () => {
-        seenUpTo.set(key, latestAt(stream));
-        stream.querySelector(':scope > .new-messages')?.remove();
+        seen();
         stream.scrollTo({ top: Number.MAX_SAFE_INTEGER });
       },
     },
