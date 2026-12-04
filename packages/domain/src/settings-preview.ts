@@ -84,8 +84,9 @@ export function settingsPreview(input: SettingsPreviewInput): SettingsPreview {
     '以上按开发助手说；审阅、调研助手只读，改文件一律问你；在项目页给某个角色单独设了审批严格度的，以那里为准。',
   ];
   return {
-    rules: rules.map(({ op, route, reason }) => ({ op, route, reason })),
+    rules: rules.map(({ op, route, reason, fixed }) => ({ op, route, reason, name: OP_TEXT[op], fixed })),
     approve,
+    saved: { grant: SAVED_GRANT_NOTE, remote: SAVED_REMOTE_NOTE },
     remote: remoteSentence(input.remoteApprovalLevel),
     disturb: disturbSentences(input.focus, input.nowMs, input.clock ?? ((iso) => `${iso.slice(11, 16)} UTC`)),
   };

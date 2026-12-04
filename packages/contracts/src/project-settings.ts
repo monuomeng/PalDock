@@ -131,8 +131,20 @@ export interface ProjectSetupView {
  * rules：每类操作实际怎么走（allow 助手直接做 / coordinator 协调助手判断 / user 问你）和原因。
  */
 export interface SettingsPreview {
-  rules: GrantRuleView[];
+  /** name：操作的说法；fixed：规则定的总是问你（项目设置改不了）。 */
+  rules: (GrantRuleView & { name: string; fixed: boolean })[];
   approve: string[];
   remote: string;
   disturb: string[];
+  /** 保存后写在底部的话（和实际行为对齐，见 domain SAVED_GRANT_NOTE / SAVED_REMOTE_NOTE）。 */
+  saved: { grant: string; remote: string };
+}
+
+/** 设置首页「高级 → 诊断」（AU-07）：数据目录、日志目录、升级前和手动的备份有几份。只读，读文件夹不存库。 */
+export interface ServiceDiagnostics {
+  dataRoot: string;
+  logDir: string;
+  logRetentionDays: number;
+  backups: number;
+  backupDir: string;
 }

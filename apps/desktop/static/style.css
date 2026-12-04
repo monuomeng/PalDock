@@ -706,6 +706,8 @@ fieldset.pet-settings { display: flex; flex-direction: column; gap: 14px; paddin
 /* 一行里有「标题在上、控件在下」的，也有单个勾选框：按底边对齐，勾选框和下拉框、滑块落在同一条线上 */
 fieldset.pet-settings .row { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: flex-end; }
 fieldset.pet-settings label { font-weight: normal; margin-top: 0; }
+/* 滑块默认左右各有 2px 外边距，撑出标签 2px（设置首页 AU-07 量出来的） */
+fieldset.pet-settings input[type="range"] { margin-inline: 0; }
 fieldset.pet-settings .row > label:has(> input[type="checkbox"]) { padding-bottom: 6px; }
 
 /* 设置页的表单框（2026-12-04 Willem 截图说挤）：框不跟着宽窗口拉满；对外接口「生成新令牌」各项等距，按钮和上面的下拉框、框和下面的折叠行都留开 */
@@ -862,3 +864,73 @@ table.usage-rows :is(th, td).num { text-align: right; font-variant-numeric: tabu
 table.usage-rows td.quiet { color: var(--muted); }
 table.usage-rows td .tag { margin-left: 6px; }
 .usage-note { margin-top: 12px; }
+
+/* 设置首页（AU-07，稿 docs/phases/admin-ux/mock/settings-home.*）：普通 / 高级两档，一块一张卡；说明和「改了：原来是…」写在控件下面一行，不塞进窄栏 */
+.sh-main { padding-top: 16px; }
+.sh-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; max-width: 1100px; margin-bottom: 4px; }
+.sh-top h2 { margin: 0; font-size: 17px; }
+.seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); overflow: hidden; }
+.seg-item { padding: 3px 14px; color: var(--fg); text-decoration: none; font-size: 13px; }
+.seg-item.on { background: var(--accent); color: var(--on-accent); }
+.sh-anchors { display: flex; flex-wrap: wrap; gap: 4px 14px; flex-basis: 100%; font-size: 13px; }
+.sh-anchors a { color: var(--muted); text-decoration: none; }
+.sh-anchors a:hover { color: var(--accent); }
+.sh-block { max-width: 1100px; margin: 14px 0; padding: 14px 20px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); scroll-margin-top: 12px; }
+.sh-head { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; margin-bottom: 8px; }
+.sh-head h3 { margin: 0; font-size: 15px; }
+.sh-small { font-size: 13px; }
+.sh-more { max-width: 1100px; }
+.sh-proj { border-top: 1px solid var(--border); padding: 10px 0; }
+.sh-proj-head { display: flex; gap: 12px; align-items: center; }
+.sh-proj-name { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; min-width: 0; }
+.sh-proj-name strong { overflow-wrap: anywhere; }
+.sh-edit { margin-left: auto; flex: none; min-height: 28px; padding: 2px 14px; }
+.sh-path { overflow-wrap: anywhere; margin-top: 2px; }
+.sh-summary { margin-top: 2px; overflow-wrap: anywhere; }
+.sh-proj.open .sh-summary { display: none; }
+.sh-more-projects { margin: 8px 0; }
+.sh-editor { margin-top: 10px; }
+.sh-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px 18px; margin: 6px 0 12px; }
+.sh-fields.two { grid-template-columns: minmax(160px, 240px) minmax(0, 1fr); }
+.sh-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin: 0; font-weight: normal; }
+.sh-label { font-weight: 600; font-size: 13px; }
+.sh-field.changed select { border-color: var(--warn-border); box-shadow: 0 0 0 1px var(--warn-border); }
+.sh-dirty { color: var(--warn-fg); font-size: 13px; }
+.sh-saved { color: var(--ok); font-size: 13px; }
+.sh-preview { background: var(--panel); border: 1px solid transparent; border-radius: var(--radius); padding: 10px 14px; margin: 8px 0; }
+.sh-preview.pending { border: 1px dashed var(--warn-border); }
+.sh-preview ul { margin: 6px 0 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 4px; }
+.sh-preview li.diff { color: var(--warn-fg); font-weight: 600; }
+.sh-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.sh-spacer { flex: 1; }
+.sh-presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.sh-preset { display: flex; gap: 8px; align-items: flex-start; border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; margin: 0; cursor: pointer; font-weight: normal; }
+.sh-preset input { width: auto; margin-top: 4px; }
+.sh-preset > span { display: flex; flex-direction: column; gap: 2px; }
+.sh-preset.on { border-color: var(--accent); background: var(--accent-soft); }
+.sh-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sh-chips .chip { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; border: 1px solid var(--accent); background: var(--accent-soft); max-width: 100%; overflow-wrap: anywhere; }
+.sh-chips .chip-x { min-height: 0; padding: 0 4px; border: none; background: none; color: var(--muted); }
+.sh-chips select.sh-add { width: auto; max-width: 100%; }
+.sh-exe { border-top: 1px solid var(--border); padding: 10px 0; }
+.sh-exe-head { display: flex; gap: 10px; align-items: center; margin-bottom: 4px; }
+.sh-kv { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; padding: 3px 0; }
+.sh-kv > span:last-child { overflow-wrap: anywhere; }
+.sh-spinner { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; margin-right: 6px; vertical-align: -1px; animation: sh-spin 0.8s linear infinite; }
+@keyframes sh-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .sh-spinner { animation: none; } }
+.sh-roles { border-top: 1px solid var(--border); padding-top: 10px; }
+.sh-role { display: grid; grid-template-columns: 96px minmax(0, 1fr) minmax(0, 1fr); gap: 4px 10px; align-items: center; padding: 4px 0; }
+.sh-role .model-pick, .sh-role .model-pick select.model, .sh-role .model-pick input.model { width: 100%; }
+.sh-role-note { grid-column: 2 / -1; font-size: 13px; }
+.sh-ops { display: flex; flex-direction: column; margin: 10px 0; }
+.sh-op { display: grid; grid-template-columns: minmax(160px, 260px) 96px minmax(0, 1fr); gap: 4px 12px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--border); }
+.sh-op .pill { justify-self: start; }
+.pill.run { background: var(--accent-soft); color: var(--accent); }
+#ops > .sh-field { max-width: 420px; }
+.sh-block .channel, .sh-block fieldset { max-width: none; }
+@media (max-width: 1100px) {
+  .sh-op { grid-template-columns: minmax(140px, 1fr) auto; }
+  .sh-op-why { grid-column: 1 / -1; }
+  .sh-fields.two { grid-template-columns: minmax(0, 1fr); }
+}

@@ -1,8 +1,4 @@
 import type {
-  AgentOverrideRecord,
-  AgentSettings,
-  Executor,
-  Isolation,
   ChannelAccountRecord,
   ChannelOverview,
   ChannelProvider,
@@ -11,15 +7,16 @@ import type {
   ExternalClientRecord,
   SessionOverview,
   PairingRecord,
-  RemoteApprovalLevel,
   CommandResultOf,
   WorkspaceRecord,
 } from '@paldock/contracts';
 import { settingsNav } from './prompts.js';
 import { bridge, call, type DesktopView, type LifecycleMode, type PetSettings } from '../api.js';
-import { field, h, scrollTable } from '../dom.js';
-import { EXECUTOR_LABEL, time } from '../format.js';
-import { modelInput, modelLists } from './model-picker.js';
+import { field, h, revealButton, scrollTable, type Child } from '../dom.js';
+import { shortTime, time } from '../format.js';
+import { projectLink, settingsLink } from '../router.js';
+import { modelLists } from './model-picker.js';
+import { approveBlock, disturbBlock, executorBlock, opsBlock } from './settings-home.js';
 
 const PROVIDER_LABEL: Record<ChannelProvider, string> = { feishu: '飞书', telegram: 'Telegram' };
 
@@ -31,35 +28,29 @@ const STATE_LABEL: Record<ChannelState, string> = {
   error: '出错',
 };
 
-const LEVEL_LABEL: Record<RemoteApprovalLevel, string> = {
-  L0: 'L0：只在桌面审批',
-  L1: 'L1：外部渠道可审批低、中风险',
-  L2: 'L2：外部渠道可审批全部（含高风险）',
-};
+/** 本页锚点（AU-07）：点了滚到那一块。 */
+const NORMAL_ANCHORS = [
+  ['approve', '谁替我批'],
+  ['disturb', '什么事还会打扰我'],
+  ['executors', '执行器'],
+] as const;
+const ADVANCED_ANCHORS = [
+  ['ops', '每类操作'],
+  ['channels', '外部渠道'],
+  ['pet', '桌宠和启动'],
+  ['external', '对外接口'],
+  ['mcp', '外部 MCP'],
+  ['prepare', '准备命令'],
+  ['diag', '诊断'],
+  ['about', '关于'],
+] as const;
 
 /**
- * 设置页：外部渠道（凭据、代理、启停、状态）、待确认的配对、已绑定账号、群聊白名单、各项目的远程审批等级。
+ * 常用设置（AU-07 设置首页 v1）：普通档只有「谁替我批」「什么事还会打扰我」「执行器」；
+ * 高级档是每类操作怎么走（只读）、外部渠道（凭据、配对、已绑定账号、群聊白名单）、桌宠和启动、对外接口、外部 MCP、准备命令、诊断、关于。
  * 凭据只写不读：输入框留空表示不修改，保存后立即清空。
  */
-export async function settingsView(rerender: () => void): Promise<HTMLElement> {
-  // 模型列表不等（AU-01②）：先发出去，读到后自己填进页面
-  const models = modelLists();
-  const [overview, pairings, accounts, groups, workspaces, agents, externalClients] = await Promise.all([
-    call('channel.overview', {}),
-    call('channel.pairings', {}),
-    call('channel.accounts', {}),
-    call('channel.groups', {}),
-    call('workspace.list', {}),
-    call('agent.settings', {}),
-    call('external.list', {}),
-  ]);
-  const [sessions, externalConfig, status] = await Promise.all([
-    call('chat.overview', {}).catch(() => [] as SessionOverview[]),
-    call('external.config', {}).catch(() => null),
-    call('service.status', {}).catch(() => null),
-  ]);
-  const desktop = await bridge().desktopSettings();
-  const overrides = await Promise.all(workspaces.map((w) => call('agent.overrides', { workspaceId: w.id })));
+export async function settingsView(rerender: () => void, advanced = false): Promise<HTMLElement> {
   const error = h('p', { class: 'error', role: 'alert' });
   /** 执行一个修改，失败时显示原因；成功后重绘（拒绝配对等操作不产生事件）。 */
   const act = (run: () => Promise<unknown>) => async () => {
@@ -71,123 +62,123 @@ export async function settingsView(rerender: () => void): Promise<HTMLElement> {
       error.textContent = (e as Error).message;
     }
   };
-
+  const blocks = advanced ? await advancedBlocks(act, rerender) : await normalBlocks(act, rerender);
+  const anchors = advanced ? ADVANCED_ANCHORS : NORMAL_ANCHORS;
+  const tier = (on: boolean, label: string) =>
+    h('a', { class: `seg-item${on === advanced ? ' on' : ''}`, href: settingsLink('main', on), 'data-e2e': 'settings-tier', 'aria-current': on === advanced ? 'page' : undefined }, label);
   const main = h(
     'section',
-    { class: 'set-main set-classic', 'aria-labelledby': 'settings-title' },
-    h('h2', { id: 'settings-title' }, '常用设置'),
+    { class: 'set-main sh-main', 'aria-labelledby': 'settings-title' },
+    h(
+      'div',
+      { class: 'sh-top' },
+      h('h2', { id: 'settings-title' }, '常用设置'),
+      h('nav', { class: 'seg', 'aria-label': '普通还是高级' }, tier(false, '普通'), tier(true, '高级')),
+      h('nav', { class: 'sh-anchors', 'aria-label': '这一页的几块' }, ...anchors.map(([id, label]) => h('a', { href: `#${id}`, onclick: (e: Event) => (e.preventDefault(), document.getElementById(id)?.scrollIntoView({ block: 'start' })) }, label))),
+    ),
     error,
-    desktop ? lifecycleSection(desktop, act) : null,
-    desktop ? petSection(desktop, act) : null,
-    agentSection(agents, models, workspaces, overrides, act),
-    h('h3', {}, '外部渠道'),
-    h('p', { class: 'hint' }, '凭据保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串），不会显示或写入日志。'),
-    ...overview.map((item) => channelForm(item, act)),
-    pairingSection(pairings, act),
-    accountSection(accounts, act),
-    groupSection(groups, act),
-    externalSection(externalClients, workspaces, sessions, externalConfig, act, rerender),
-    status ? aboutSection(status) : null,
+    ...blocks,
   );
   return h('div', { class: 'att-page set-page' }, settingsNav('main'), main);
 }
 
 type Act = (run: () => Promise<unknown>) => () => Promise<void>;
 
+/** 普通档：谁替我批、什么事还会打扰我、执行器。模型列表不等（AU-01②）：先发出去，读到后自己填进页面。 */
+async function normalBlocks(act: Act, rerender: () => void): Promise<HTMLElement[]> {
+  const models = modelLists();
+  const [workspaces, grants, sessions, focus, agents] = await Promise.all([
+    call('workspace.list', {}),
+    call('project.grants', {}),
+    call('chat.overview', {}).catch(() => [] as SessionOverview[]),
+    call('focus.get', {}),
+    call('agent.settings', {}),
+  ]);
+  return [
+    approveBlock(workspaces, grants, sessions, rerender),
+    disturbBlock(focus, workspaces, rerender),
+    executorBlock(agents, models, act, rerender),
+    h('p', { class: 'hint sh-more' }, '外部渠道、桌宠和启动、对外接口、诊断这些在', h('a', { href: settingsLink('main', true) }, '「高级」'), '里。'),
+  ];
+}
+
+/** 高级档：原来设置页上的各节原样搬进来，加只读的「每类操作现在怎么走」、准备命令、外部 MCP 和诊断。 */
+async function advancedBlocks(act: Act, rerender: () => void): Promise<HTMLElement[]> {
+  const [overview, pairings, accounts, groups, workspaces, grants, externalClients] = await Promise.all([
+    call('channel.overview', {}),
+    call('channel.pairings', {}),
+    call('channel.accounts', {}),
+    call('channel.groups', {}),
+    call('workspace.list', {}),
+    call('project.grants', {}),
+    call('external.list', {}),
+  ]);
+  const [sessions, externalConfig, status, diag] = await Promise.all([
+    call('chat.overview', {}).catch(() => [] as SessionOverview[]),
+    call('external.config', {}).catch(() => null),
+    call('service.status', {}).catch(() => null),
+    call('service.diagnostics', {}).catch(() => null),
+  ]);
+  const desktop = await bridge().desktopSettings();
+  const block = (id: string, title: string, hint: string, ...body: Child[]) =>
+    h('section', { class: 'sh-block', id }, h('div', { class: 'sh-head' }, h('h3', {}, title), hint ? h('span', { class: 'hint' }, hint) : null), ...body);
+  const projects = workspaces.filter((w) => w.kind === 'project');
+  return [
+    opsBlock(workspaces, grants, rerender),
+    block(
+      'channels',
+      '外部渠道',
+      '凭据保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串），不会显示或写入日志。',
+      ...overview.map((item) => channelForm(item, act)),
+      pairingSection(pairings, act),
+      accountSection(accounts, act),
+      groupSection(groups, act),
+    ),
+    block('pet', '桌宠和启动', '', desktop ? lifecycleSection(desktop, act) : null, desktop ? petSection(desktop, act) : h('p', { class: 'empty' }, '读不到这台电脑上的设置。')),
+    block('external', '对外接口', '', externalSection(externalClients, workspaces, sessions, externalConfig, act, rerender)),
+    block(
+      'mcp',
+      '外部 MCP',
+      '给助手接别的工具；按项目在项目页「外部 MCP」里设',
+      ...(projects.length === 0
+        ? [h('p', { class: 'empty' }, '还没有项目。')]
+        : projects.map((w) => {
+            const n = grants.find((g) => g.workspaceId === w.id)?.externalMcp.length ?? 0;
+            return kv(w.name, n > 0 ? `接了 ${n} 个 · ` : '没接 · ', h('a', { href: projectLink(w.id) }, '去项目页'));
+          })),
+    ),
+    block(
+      'prepare',
+      '独立工作目录的准备命令',
+      '按项目设，在项目页「其他设置」里改',
+      ...(projects.length === 0
+        ? [h('p', { class: 'empty' }, '还没有项目。')]
+        : projects.map((w) =>
+            kv(w.name, w.prepareCommand ? h('code', {}, [w.prepareCommand.executable, ...w.prepareCommand.args].join(' ')) : '没设', ' · ', h('a', { href: projectLink(w.id) }, w.prepareCommand ? '去改' : '去设')),
+          )),
+    ),
+    block(
+      'diag',
+      '诊断',
+      '出了问题时给我看的东西',
+      ...(diag
+        ? [
+            kv('日志', diag.logDir, ` · 保留 ${diag.logRetentionDays} 天 · `, revealButton(diag.logDir)),
+            kv('数据目录', diag.dataRoot, status ? ` · 数据库第 ${status.dbVersion} 版` : '', ` · 升级前和手动的备份 ${diag.backups} 份`, ...(diag.backups > 0 ? [' · ', revealButton(diag.backupDir)] : [])),
+          ]
+        : [h('p', { class: 'empty' }, '读不到。')]),
+      ...(status ? [kv('本地服务', `在运行 · ${shortTime(status.startedAt)} 启动 · ${status.interruptedRuns > 0 ? `启动时发现 ${status.interruptedRuns} 个被打断的运行` : '没有被打断的运行'}`)] : []),
+    ),
+    status ? aboutSection(status) : block('about', '关于', '读不到版本。'),
+  ];
+}
+
+/** 一行：左边名字，右边内容（窄栏只放名字，长内容在右边换行）。 */
+const kv = (key: string, ...value: Child[]) => h('div', { class: 'sh-kv' }, h('span', { class: 'hint' }, key), h('span', {}, ...value));
+
 /** 关于：装的是哪一版、数据库升到第几版（验收时对安装包和升级用）。 */
 const aboutSection = (status: CommandResultOf<'service.status'>) =>
-  h('div', { class: 'about' }, h('h3', {}, '关于'), h('p', { 'data-e2e': 'about-version' }, `PalDock ${status.version} · 数据库第 ${status.dbVersion} 版`));
-
-const ISOLATION_LABEL: Record<Isolation, string> = { read_only: '只读', isolated: '隔离', not_isolated: '不隔离', unverified: '未验证' };
-const SOURCE_LABEL: Record<string, string> = {
-  configured: '设置里的路径',
-  path: 'PATH',
-  'npm-shim': 'npm 全局安装',
-  standalone: '独立安装',
-  'desktop-bundled': 'Claude 桌面版自带',
-};
-
-const executorSelect = (label: string, current: Executor | '', withDefault: boolean, onPick: (value: Executor | null) => void) => {
-  const select = h(
-    'select',
-    { 'aria-label': label },
-    ...(withDefault ? [h('option', { value: '', selected: current === '' }, '跟随默认')] : []),
-    ...(['claude', 'codex'] as const).map((e) => h('option', { value: e, selected: e === current }, EXECUTOR_LABEL[e])),
-  );
-  select.addEventListener('change', () => onPick((select.value || null) as Executor | null));
-  return select;
-};
-
-/** 能力检查的原因里写的是「在设置的「助手」里点」（给别的页面和外部渠道看）；人已经在这一页上，改成指向这一页的按钮。 */
-const here = (problem: string) => problem.replace('在设置的「助手」里点「重新检测」', '点上面的「重新检测」');
-
-/**
- * 助手：每个角色的默认执行器、能力检查（隔离程度、不能启动的原因），各执行器是否可用，以及按项目覆盖执行器。
- * 「不隔离」是 Windows 实测的结论：可写角色获批的命令能写到 worktree 以外，交付范围只在验收时核对。
- */
-function agentSection({ agents, runtimes }: AgentSettings, models: HTMLElement, workspaces: WorkspaceRecord[], overrides: AgentOverrideRecord[][], act: Act): HTMLElement {
-  return h(
-    'div',
-    {},
-    h('h3', {}, '助手'),
-    h(
-      'dl',
-      { class: 'facts' },
-      ...runtimes.flatMap((d) => [
-        h('dt', {}, EXECUTOR_LABEL[d.runtime as Executor] ?? d.runtime),
-        h(
-          'dd',
-          { title: d.executable?.path ?? '' },
-          d.available
-            ? `可用 ${d.version ?? ''}${d.executable ? `（${SOURCE_LABEL[d.executable.source] ?? d.executable.source}）` : ''}`
-            : `${d.reason ?? '不可用，原因未知'}。${d.reason?.startsWith('没找到') ? '装好' : '处理好'}后点下面的「重新检测」`,
-        ),
-      ]),
-    ),
-    // 检测结果有缓存（AU-01②）：刚装好、登录或升级执行器后点这里
-    h('p', {}, h('button', { type: 'button', onclick: act(() => call('agent.settings', { refresh: true })) }, '重新检测')),
-    scrollTable(
-      h(
-        'table',
-        { class: 'agents' },
-        h('thead', {}, h('tr', {}, h('th', {}, '角色'), h('th', {}, '执行器'), h('th', {}, '模型'), h('th', {}, '隔离'), h('th', {}, '检查'))),
-        h(
-          'tbody',
-          {},
-          ...agents.map(({ profile, check }) =>
-            h(
-              'tr',
-              {},
-              h('td', { class: 'nowrap', title: profile.description }, profile.displayName),
-              h(
-                'td',
-                { class: 'nowrap' },
-                executorSelect(`${profile.displayName}的执行器`, profile.executor, false, (executor) =>
-                  void act(() => call('agent.setExecutor', { role: profile.role, expectedVersion: profile.version, executor: executor!, model: null }))(),
-                ),
-              ),
-              h(
-                'td',
-                { class: 'nowrap' },
-                modelInput(
-                  `${profile.displayName}的模型`,
-                  profile.executor,
-                  profile.model,
-                  (model) => void act(() => call('agent.setExecutor', { role: profile.role, expectedVersion: profile.version, executor: profile.executor, model }))(),
-                  runtimes.find((d) => d.runtime === profile.executor)?.available === false,
-                ),
-              ),
-              h('td', { class: `nowrap isolation ${check.isolation}` }, ISOLATION_LABEL[check.isolation]),
-              h('td', { class: 'grow' }, check.ok ? [...check.warnings].join('；') || '通过' : `不能启动：${check.problems.map(here).join('；')}`),
-            ),
-          ),
-        ),
-      ),
-    ),
-    models,
-    h('p', { class: 'hint' }, '模型选「执行器默认」就用执行器自己的默认；换执行器时模型会清空。这里是默认值。每个项目用哪种工作模式、启用哪些角色、每个角色的执行器、隔离方式和审批严格度，在「项目」页里按项目设置。'),
-  );
-}
+  h('section', { class: 'sh-block about', id: 'about' }, h('div', { class: 'sh-head' }, h('h3', {}, '关于'), h('span', { 'data-e2e': 'about-version' }, `PalDock ${status.version} · 数据库第 ${status.dbVersion} 版`)));
 
 function channelForm({ settings, status, appId, recentlyRecovered }: ChannelOverview, act: Act): HTMLElement {
   const { provider } = settings;
@@ -261,7 +252,7 @@ function pairingSection(pairings: PairingRecord[], act: Act): HTMLElement {
   return h(
     'div',
     {},
-    h('h3', {}, '待确认的配对'),
+    h('h4', {}, '待确认的配对'),
     h('p', { class: 'hint' }, '在外部渠道私聊机器人会收到配对码；核对配对码与对方一致后再确认。确认后该账号可以给 PalDock 发任务。'),
     pairings.length === 0
       ? h('p', { class: 'empty' }, '没有待确认的配对。')
@@ -293,7 +284,7 @@ function accountSection(accounts: ChannelAccountRecord[], act: Act): HTMLElement
   return h(
     'div',
     {},
-    h('h3', {}, '已绑定的账号'),
+    h('h4', {}, '已绑定的账号'),
     known.length === 0
       ? h('p', { class: 'empty' }, '还没有绑定账号。')
       : scrollTable(
@@ -331,7 +322,7 @@ function groupSection(groups: ConversationRecord[], act: Act): HTMLElement {
   return h(
     'div',
     {},
-    h('h3', {}, '群聊白名单'),
+    h('h4', {}, '群聊白名单'),
     h('p', { class: 'hint' }, '机器人被拉进群后，群在这里出现；只有勾选的群里、@机器人的消息才会处理，且发起人必须是已绑定账号。'),
     groups.length === 0
       ? h('p', { class: 'empty' }, '机器人还没有收到过群消息。')
@@ -507,7 +498,6 @@ function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceR
   return h(
     'div',
     {},
-    h('h3', {}, '对外接口'),
     h(
       'p',
       { class: 'hint' },

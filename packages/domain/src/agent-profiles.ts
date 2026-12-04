@@ -89,7 +89,7 @@ export function enforcementOf(executor: Executor, platform: NodeJS.Platform = pr
 }
 
 /** 执行器不可用时附在原因后面的一句（设置页自己的那一行另有说法）。 */
-export const RECHECK_HINT = '处理好后在设置的「助手」里点「重新检测」';
+export const RECHECK_HINT = '处理好后在设置的「执行器」里点「测试连接」';
 
 /**
  * 角色能不能用这个执行器：执行器必须可用，并报告宿主审批、取消、恢复；

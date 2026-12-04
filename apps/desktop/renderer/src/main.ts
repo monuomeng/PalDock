@@ -157,7 +157,7 @@ async function buildView(route: Route): Promise<BuiltView> {
     case 'new':
       return plain(newTaskView(route.fromTaskId));
     case 'settings':
-      return plain(route.page === 'prompts' ? promptsView(scheduleRender) : settingsView(scheduleRender));
+      return plain(route.page === 'prompts' ? promptsView(scheduleRender) : settingsView(scheduleRender, route.advanced));
     case 'project':
       return plain(projectView(route.workspaceId, scheduleRender));
     case 'task': {
@@ -305,7 +305,8 @@ function isRelevant(event: PersistentEvent): boolean {
   }
   if (event.type === 'message.created' && route.view !== 'task') return false;
   // 系统提示词页不跟事件重绘：正在改的使用者档案不能被打断
-  if (route.view === 'settings') return route.page === 'main' && isSettingsEvent(event);
+  // 设置首页（AU-07）还要跟着免打扰、项目授权、助手的执行器变（别处改的，比如托盘开了免打扰）
+  if (route.view === 'settings') return route.page === 'main' && (isSettingsEvent(event) || event.type === 'focus.changed' || event.type === 'project.settings_changed' || event.type === 'agent.profile_changed');
   if (route.view === 'project') return isSettingsEvent(event) || event.type === 'cleanup.changed' || event.type === 'process.changed' || event.type === 'project.settings_changed' || event.type === 'workspace.agent_override_changed' || event.type === 'agent.profile_changed' || event.type === 'workspace.mode_changed';
   if (route.view === 'auto') return event.type === 'auto.decided';
   // 用量页不跟事件重绘：看着的数字不跳，切范围或重新打开时取最新的

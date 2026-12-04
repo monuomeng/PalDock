@@ -133,7 +133,7 @@ describe('P3 按角色选执行器', () => {
     expect(settings.agents.find((a) => a.profile.role === 'developer')!.check).toMatchObject({ ok: false, problems: [expect.stringContaining('未登录')] });
     const blocked = await settled((await create('做不了')).task.id);
     expect(blocked.subtask.status).toBe('blocked');
-    expect(blocked.subtask.statusReason).toBe('开发助手不能用 Claude Code：Claude Code 未登录，请先在终端运行 claude 登录。处理好后在设置的「助手」里点「重新检测」');
+    expect(blocked.subtask.statusReason).toBe('开发助手不能用 Claude Code：Claude Code 未登录，请先在终端运行 claude 登录。处理好后在设置的「执行器」里点「测试连接」');
   });
 
   it('测试连接（AU-07）：只重新检测这一个执行器，只跑 --version 和登录状态命令；测完的时间和用了多久留在内存里，设置页读得到', async () => {
@@ -165,7 +165,7 @@ describe('P3 按角色选执行器', () => {
     await call('agent.settings', {});
     const blocked = await settled((await create('还是没装')).task.id);
     expect(blocked.subtask.status).toBe('blocked');
-    expect(blocked.subtask.statusReason).toMatch(/没找到 Claude Code。处理好后在设置的「助手」里点「重新检测」/);
+    expect(blocked.subtask.statusReason).toMatch(/没找到 Claude Code。处理好后在设置的「执行器」里点「测试连接」/);
     expect(calls.discover).toBe(2);
   });
 });

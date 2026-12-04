@@ -12,7 +12,7 @@
 // 用法：pnpm build 之后 `node scripts/ux/render-checks.mjs`；有失败时退出码 1。
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
 import { createRequire } from 'node:module';
-import { addProjectFixtures, at, bigFixtures, groupedChatFixtures, kickoffExtras, noProjectFixtures, previewServer, rolePromptFilled } from '../p4/ui-fixtures.mjs';
+import { addProjectFixtures, at, bigFixtures, fixtures, groupedChatFixtures, kickoffExtras, manyProjectsFixtures, noProjectFixtures, previewServer, rolePromptFilled, versionLowFixtures } from '../p4/ui-fixtures.mjs';
 
 const server = previewServer();
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -156,9 +156,9 @@ check('审批结果回来：主对话的计划卡片重画出结果', await outc
 check('审批结果回来：任务详情重画出结果', await outcomeRedrawn(`#/task/${taskId}`, 'task.get'));
 
 // 模型选择（Willem 2026-12-02 06:29Z）：选过一个模型后再打开，下拉里仍是全部模型，不只剩选过的那个；还有「执行器默认」和手填入口
-await go('#/settings');
-await page.waitForSelector('.model-lists[data-loaded]', { timeout: 5000 });
-// AU-12：设置页最后写着装的是哪一版、数据库第几版
+// AU-12：设置页（高级档，AU-07 起）最后写着装的是哪一版、数据库第几版
+await goShown('#/settings?tier=advanced');
+await page.waitForSelector('[data-e2e="about-version"]', { timeout: 5000 });
 const about = await page.$eval('[data-e2e="about-version"]', (e) => e.textContent).catch(() => null);
 // 2026-12-04 Willem 截图：生成新令牌表单太挤。「生成」和上面的下拉框、表单框和下面的折叠行之间都要留开（≥ 8px）
 const tokenForm = await page.evaluate(() => {
@@ -172,6 +172,8 @@ const tokenForm = await page.evaluate(() => {
 });
 check('设置页生成新令牌：按钮和下拉框、表单框和下面的折叠行都留开', !!tokenForm && tokenForm.aboveButton >= 8 && tokenForm.belowForm >= 8, JSON.stringify(tokenForm));
 check('设置页「关于」写着版本和数据库版本', about === 'PalDock 0.4.0-ux.3 · 数据库第 58 版', about);
+await goShown('#/settings');
+await page.waitForSelector('.model-lists[data-loaded]', { timeout: 5000 });
 const modelPick = 'select[aria-label="开发助手的模型"]';
 const modelOptions = () => page.$$eval(`${modelPick} option`, (os) => os.map((o) => o.value));
 const chosen = await page.$eval(modelPick, (s) => s.value);
@@ -570,7 +572,7 @@ check('进程卡：成员发言下；能停的才有按钮，停止发 process.s
 await goShown('#/project?ws=w1');
 const resident = await page.evaluate(() => ({ cards: document.querySelectorAll('#proj-resident .process-card').length, links: document.querySelectorAll('#proj-resident a[href*="task-proc"]').length, reserved: !!document.querySelector('#proj-resident [data-e2e="reserved"]') }));
 check('项目页「常驻进程」列出还在占名额的，带任务链接，不再是预留格子', resident.cards === 3 && resident.links === 3 && !resident.reserved, JSON.stringify(resident));
-await goShown('#/settings');
+await goShown('#/settings?tier=advanced');
 const awake = await page.evaluate(async () => {
   const box = document.querySelector('input[name="keep-awake"]');
   const seen = [];
@@ -1555,10 +1557,10 @@ check(
 // 1100 宽：块的说明换到下一行，不横向滚动；常用设置还是原来那些
 await page.setViewportSize({ width: 1100, height: 800 });
 const promptsNarrow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth + (document.querySelector('.set-main').scrollWidth - document.querySelector('.set-main').clientWidth));
-await goShown('#/settings');
+await goShown('#/settings?tier=advanced');
 const classic = await page.evaluate(() => ({ title: document.getElementById('settings-title')?.textContent, nav: document.querySelector('[data-e2e="settings-nav"][aria-current]')?.textContent, channels: [...document.querySelectorAll('.set-main h3')].some((x) => x.textContent === '外部渠道') }));
 await page.setViewportSize({ width: 1440, height: 900 });
-check('系统提示词页 1100 宽不横向滚动；常用设置在左边分页的第一项，原来的内容都在', promptsNarrow <= 0 && classic.title === '常用设置' && classic.nav === '常用设置' && classic.channels, JSON.stringify({ promptsNarrow, classic }));
+check('系统提示词页 1100 宽不横向滚动；常用设置在左边分页的第一项，原来的内容都在（高级档）', promptsNarrow <= 0 && classic.title === '常用设置' && classic.nav === '常用设置' && classic.channels, JSON.stringify({ promptsNarrow, classic }));
 
 // ---- AU-13 开工会：任务群里的开工会卡、任务状态、任务列表、待我处理、项目页开关 ----
 await page.setViewportSize({ width: 1280, height: 800 });
@@ -1784,6 +1786,222 @@ check('用量页：筛选和范围记在地址里；切到自定义先填上刚�
 server.close();
 
 // 对话页左栏按项目分组（2026-12-04 Willem：要像 Claude 那样，不要下拉）：三个项目加个人空间，一个 15 个对话、一个没有、一个有等你的
+// ---- 设置首页（AU-07，稿 设置首页 v1）：改前、预览中、已保存、要确认的一项、测试连接、高级档、没有项目，1280 和 1024 两个宽度 ----
+// 每个状态都量：页面和右栏不横向滚动、每块卡片里没有东西撑出框
+stage('设置首页');
+const homeServer = previewServer(structuredClone(fixtures));
+const sp = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+sp.on('pageerror', (e) => console.error('页面错误', e.message));
+const homeFit = () =>
+  sp.evaluate(() => {
+    const main = document.querySelector('.set-main');
+    const over = [...document.querySelectorAll('.sh-block, .sh-block *')].filter((el) => !['SELECT', 'TEXTAREA', 'INPUT', 'OPTION'].includes(el.tagName) && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX === 'visible' && el.clientWidth > 0).length;
+    return { page: document.documentElement.scrollWidth - document.documentElement.clientWidth, main: main.scrollWidth - main.clientWidth, over };
+  });
+const fits = (f) => f.page <= 0 && f.main <= 0 && f.over === 0;
+/** 记下页面发出去的命令（名字和参数）。 */
+const recordCalls = () =>
+  sp.evaluate(() => {
+    const bridge = window.paldock;
+    window.__calls = [];
+    if (!bridge.__original) bridge.__original = bridge.request;
+    bridge.request = (name, args) => (window.__calls.push([name, args]), bridge.__original(name, args));
+  });
+// 每个状态从新打开的页面开始（没保存的选择、展开着的项目存在页面里，只换地址不会清）
+const homeAt = async (url, hash) => {
+  await sp.goto(`${url}${hash}`);
+  await sp.reload();
+  await sp.waitForSelector(hash.includes('advanced') ? '[data-e2e="settings-ops"][data-loaded]' : '[data-e2e="settings-disturb-preview"][data-loaded]', { timeout: 5000 });
+};
+const editorOf = '[data-e2e="settings-project"][data-ws="w1"]';
+const previewLoaded = () => sp.waitForSelector(`${editorOf} [data-e2e="settings-approve-preview"][data-loaded]`, { timeout: 5000 });
+for (const width of [1280, 1024]) {
+  await sp.setViewportSize({ width, height: 800 });
+  // a 改前：项目都收成一行；第一屏就看到「什么事还会打扰我」和那句「安静工作，但紧急事项仍提醒我」
+  await homeAt(homeServer.url, '#/settings');
+  const before = await sp.evaluate(() => {
+    const disturb = document.getElementById('disturb').getBoundingClientRect();
+    const quiet = document.querySelector('[data-e2e="settings-preset"][data-preset="quiet"]');
+    return {
+      editors: document.querySelectorAll('.sh-editor').length,
+      rows: document.querySelectorAll('[data-e2e="settings-project"]').length,
+      disturbTop: Math.round(disturb.top),
+      quiet: quiet?.textContent.startsWith('安静工作，但紧急事项仍提醒我'),
+      quietTop: Math.round(quiet.getBoundingClientRect().bottom),
+      blocks: [...document.querySelectorAll('.sh-block h3')].map((x) => x.textContent).join('|'),
+      internal: /\b(developer|reviewer|coordinator|L[012]|settings\.preview|focus\.set)\b/.test(document.querySelector('.set-main').innerText),
+    };
+  });
+  const fitBefore = await homeFit();
+  check(
+    `设置首页 ${width}：改前，项目都收成一行；普通档只有三块；「安静工作，但紧急事项仍提醒我」在第一屏；不出现内部名；不挤`,
+    before.editors === 0 && before.rows === 2 && before.quiet && before.quietTop <= 800 && before.blocks === '谁替我批|什么事还会打扰我|执行器' && !before.internal && fits(fitBefore),
+    JSON.stringify({ before, fitBefore }),
+  );
+  // b 预览中：改三项，下拉框描边、下面写原来是什么，预览框虚线、变了的句子标出来，底部「改了 3 处」
+  await sp.click(`${editorOf} [data-e2e="settings-project-edit"]`);
+  await previewLoaded();
+  await sp.selectOption(`${editorOf} select[data-field="approver"]`, 'me');
+  await sp.selectOption(`${editorOf} select[data-field="network"]`, 'off');
+  await sp.selectOption(`${editorOf} select[data-field="remote"]`, 'L0');
+  await previewLoaded();
+  const preview = await sp.evaluate((sel) => {
+    const row = document.querySelector(sel);
+    return {
+      changed: row.querySelectorAll('.sh-field.changed').length,
+      note: row.querySelector('.sh-field.changed .sh-dirty')?.textContent,
+      pending: row.querySelector('.sh-preview')?.classList.contains('pending'),
+      diff: [...row.querySelectorAll('.sh-preview li.diff')].map((li) => li.textContent),
+      dirty: row.querySelector('[data-e2e="settings-dirty"]')?.textContent,
+      save: !row.querySelector('[data-e2e="settings-save"]').disabled,
+    };
+  }, editorOf);
+  const fitPreview = await homeFit();
+  check(
+    `设置首页 ${width}：预览中，改了的下拉框写原来是什么，预览框标出变了的句子（联网改成问你、外面只发提醒），底部「改了 3 处，还没保存」；不挤`,
+    preview.changed === 3 && preview.note === '改了：原来是「协调助手代批」' && preview.pending && preview.diff.some((t) => t.startsWith('按你的设置会问你：联网安装依赖')) && preview.diff.some((t) => t.startsWith('在飞书 / Telegram 上只发提醒')) && preview.dirty === '改了 3 处，还没保存' && preview.save && fits(fitPreview),
+    JSON.stringify({ preview, fitPreview }),
+  );
+  // c 已保存：走现有命令（项目授权一次、外部渠道等级一次），底部写保存后那两句
+  await recordCalls();
+  await sp.click(`${editorOf} [data-e2e="settings-save"]`);
+  await sp.waitForSelector(`${editorOf} [data-e2e="settings-saved"]`, { timeout: 5000 });
+  // 只看改东西的命令（读的那些按名字排除）
+  const saved = await sp.evaluate((sel) => ({ calls: window.__calls.filter(([n]) => !/\.(list|get|overview|grants|settings|preview|models|stats|status|report|config|pairings|accounts|groups)$/.test(n)), line: document.querySelector(`${sel} [data-e2e="settings-saved"]`).textContent }), editorOf);
+  const grantCall = saved.calls.find(([n]) => n === 'project.setGrant')?.[1];
+  const levelCall = saved.calls.find(([n]) => n === 'workspace.setRemoteApprovalLevel')?.[1];
+  check(
+    `设置首页 ${width}：已保存，只走现有的两个命令；底部写正在跑的那一步按开始时的做完、外面的等级马上按新的`,
+    grantCall?.approver === 'me' && grantCall?.network === 'off' && grantCall?.access === undefined && levelCall?.level === 'L0' && saved.calls.length === 2 &&
+      saved.line.includes('正在跑的那一步按它开始时的设置做完，之后开始的步骤按新的走') && saved.line.includes('已经发出去的审批也在点的时候按新的判断'),
+    JSON.stringify(saved),
+  );
+  // d 要确认的一项：选「完全访问」先弹确认框；「不改」就还是原来的，确认了才选上（还要保存）
+  await sp.selectOption(`${editorOf} select[data-field="access"]`, 'full');
+  await sp.waitForSelector('dialog[data-e2e="settings-confirm"][open]', { timeout: 3000 });
+  const dialogText = await sp.$eval('dialog[data-e2e="settings-confirm"]', (d) => d.textContent);
+  const fitConfirm = await homeFit();
+  await sp.click('dialog[data-e2e="settings-confirm"] button:not(.primary)');
+  await sp.waitForTimeout(200);
+  const kept = await sp.$eval(`${editorOf} select[data-field="access"]`, (s) => s.value);
+  await sp.selectOption(`${editorOf} select[data-field="access"]`, 'full');
+  await sp.click('[data-e2e="settings-confirm-yes"]');
+  await sp.waitForSelector(`${editorOf} [data-e2e="settings-dirty"]`, { timeout: 3000 });
+  const confirmed = await sp.evaluate((sel) => ({ value: document.querySelector(`${sel} select[data-field="access"]`).value, dirty: document.querySelector(`${sel} [data-e2e="settings-dirty"]`).textContent }), editorOf);
+  check(
+    `设置首页 ${width}：选「完全访问」先弹确认框，用项目页那句原话；「不改」还是当前项目，确认了才选上、还要保存`,
+    dialogText.includes('确定给「PalDock」开「完全访问」吗？') && dialogText.includes('「完全访问」放宽的是执行器本身的访问边界') && dialogText.includes('还要在下面点「保存」才生效') && kept === 'project' && confirmed.value === 'full' && confirmed.dirty === '改了 1 处，还没保存' && fits(fitConfirm),
+    JSON.stringify({ kept, confirmed, fitConfirm }),
+  );
+  await sp.click(`${editorOf} [data-e2e="settings-undo"]`);
+  // e 测试连接：点了发 agent.testConnection；正常、没登录两张卡，测完写时间、几秒、没花额度
+  await recordCalls();
+  await sp.evaluate(() => (window.paldock.__f['agent.settings'].tests = { codex: window.paldock.__f['agent.testConnection:codex'] }));
+  await sp.click('[data-e2e="test-connection"][data-executor="codex"]');
+  await sp.waitForFunction(() => document.querySelector('[data-e2e="settings-executor"][data-executor="codex"] [data-e2e="test-done"]')?.textContent.includes('用了'), null, { timeout: 5000 });
+  const exe = await sp.evaluate(() => {
+    const card = (r) => document.querySelector(`[data-e2e="settings-executor"][data-executor="${r}"]`);
+    return {
+      calls: window.__calls.filter(([n]) => n === 'agent.testConnection').map(([, a]) => a.executor),
+      codex: card('codex').dataset.status,
+      codexText: card('codex').innerText,
+      claude: card('claude').dataset.status,
+      claudeText: card('claude').innerText,
+    };
+  });
+  await sp.evaluate(() => document.getElementById('executors').scrollIntoView());
+  const fitTesting = await homeFit();
+  check(
+    `设置首页 ${width}：测试连接只发 agent.testConnection；Codex 正常（登录写「没查」、版本够用、测完用了几秒没花额度），Claude Code 没登录写怎么办和哪些助手开不了工；不挤`,
+    exe.calls.join() === 'codex' && exe.codex === '正常' && exe.codexText.includes('没查（Codex 的登录状态现在不查') && exe.codexText.includes('0.171.0，够用（至少要 0.166.0）') && exe.codexText.includes('用了 1.2 秒 · 没发模型请求，没花额度') &&
+      exe.claude === '没登录' && exe.claudeText.includes('没登录。怎么办：打开终端运行一次 claude') && exe.claudeText.includes('开发助手、文档助手现在开不了工') && fits(fitTesting),
+    JSON.stringify({ exe, fitTesting }),
+  );
+  // f 高级档：每类操作怎么走（只读）、外部渠道、桌宠和启动、对外接口、外部 MCP、准备命令、诊断、关于
+  await homeAt(homeServer.url, '#/settings?tier=advanced');
+  const adv = await sp.evaluate(() => ({
+    ops: document.querySelectorAll('[data-e2e="settings-ops"] .sh-op').length,
+    fixed: [...document.querySelectorAll('[data-e2e="settings-ops"] .sh-op')].filter((r) => r.textContent.includes('总是问你')).length,
+    worktree: document.querySelector('[data-op="inventory_worktrees"]')?.firstChild.textContent,
+    blocks: [...document.querySelectorAll('.sh-block > .sh-head h3')].map((x) => x.textContent).join('|'),
+    selects: [...document.querySelectorAll('#ops select, .sh-block select')].every((s) => s.tagName === 'SELECT'),
+    diag: document.getElementById('diag')?.innerText,
+  }));
+  const fitAdv = await homeFit();
+  check(
+    `设置首页 ${width}：高级档，每类操作怎么走只读（16 类，规则定的 7 类写「总是问你」，工作树改叫工作目录），其余各块都在；不挤`,
+    adv.ops === 16 && adv.fixed === 7 && adv.worktree === '只读盘点项目里登记的工作目录' && adv.blocks === '每类操作现在怎么走|外部渠道|桌宠和启动|对外接口|外部 MCP|独立工作目录的准备命令|诊断|关于' &&
+      adv.diag.includes('保留 14 天') && adv.diag.includes('备份 2 份') && fits(fitAdv),
+    JSON.stringify({ adv, fitAdv }),
+  );
+}
+// 「版本太低」：Codex 低于最低版本，写至少要哪一版、怎么更新
+const lowServer = previewServer(versionLowFixtures());
+await sp.setViewportSize({ width: 1280, height: 800 });
+await homeAt(lowServer.url, '#/settings');
+const low = await sp.$eval('[data-e2e="settings-executor"][data-executor="codex"]', (c) => ({ status: c.dataset.status, text: c.innerText }));
+check('设置首页：Codex 版本太低，写至少要 0.166.0、更新后再测；登录写「没查」', low.status === '版本太低' && low.text.includes('0.152.0，太低：至少要 0.166.0') && low.text.includes('更新 Codex') && low.text.includes('没查（版本不对'), JSON.stringify(low));
+lowServer.close();
+// g 没有项目：谁替我批写「还没有项目」给添加项目；免打扰正常提醒；两个执行器都没找到
+const emptyServer = previewServer(noProjectFixtures());
+for (const width of [1280, 1024]) {
+  await sp.setViewportSize({ width, height: 800 });
+  await homeAt(emptyServer.url, '#/settings');
+  const empty = await sp.evaluate(() => ({
+    approve: document.getElementById('approve').innerText,
+    add: !!document.querySelector('[data-e2e="settings-add-project"]'),
+    preset: document.querySelector('[data-e2e="settings-preset"].on')?.dataset.preset,
+    exe: [...document.querySelectorAll('[data-e2e="settings-executor"]')].map((c) => c.dataset.status).join(),
+  }));
+  const fitEmpty = await homeFit();
+  check(`设置首页 ${width}：没有项目，写「还没有项目」给添加项目、说明个人空间不用设；正常提醒；两个执行器都没找到；不挤`, empty.approve.includes('还没有项目') && empty.approve.includes('个人空间只读不改，不用设') && empty.add && empty.preset === 'normal' && empty.exe === '没找到,没找到' && fits(fitEmpty), JSON.stringify({ empty, fitEmpty }));
+}
+// 正常提醒时选「安静工作」：默认是所有项目里卡住的事；收窄到点名的项目；预览跟着变，保存发 focus.set
+await sp.setViewportSize({ width: 1280, height: 800 });
+await homeAt(homeServer.url, '#/settings');
+await sp.evaluate(() => {
+  window.paldock.__f['focus.get'] = { active: false, mode: null, until: null, exceptions: [], lastSummary: null };
+  window.__previewEvent({ type: 'focus.changed', aggregateId: 'focus', payload: { active: false, until: null } });
+});
+await sp.waitForSelector('[data-e2e="settings-preset"][data-preset="normal"].on', { timeout: 3000 });
+await sp.click('[data-e2e="settings-preset"][data-preset="quiet"]');
+await sp.waitForSelector('[data-e2e="settings-disturb-preview"].pending[data-loaded]', { timeout: 3000 });
+const quietAll = await sp.evaluate(() => ({ chips: [...document.querySelectorAll('[data-e2e="settings-focus-chip"]')].map((c) => c.textContent).join('|'), preview: document.querySelector('[data-e2e="settings-disturb-preview"]').innerText }));
+await sp.selectOption('[data-e2e="settings-focus-add"]', 'w2');
+await sp.waitForSelector('[data-e2e="settings-disturb-preview"].pending[data-loaded]', { timeout: 3000 });
+const quietOne = await sp.evaluate(() => ({ chips: [...document.querySelectorAll('[data-e2e="settings-focus-chip"]')].map((c) => c.textContent).join('|'), preview: document.querySelector('[data-e2e="settings-disturb-preview"]').innerText }));
+await recordCalls();
+await sp.click('[data-e2e="settings-focus-save"]');
+await sp.waitForTimeout(300);
+const focusSet = await sp.evaluate(() => window.__calls.find(([n]) => n === 'focus.set')?.[1]);
+check(
+  '设置首页：正常提醒时选「安静工作」默认是所有项目里卡住的事，预览写所有项目仍立即提醒；可以收窄到点名的项目；保存发 focus.set',
+  quietAll.chips === '所有项目里卡住的事' && quietAll.preview.includes('例外：所有项目里阻塞的事项仍然立即提醒你') && quietOne.chips === '博客×' && quietOne.preview.includes('例外：项目「博客」里阻塞的事项') &&
+    focusSet?.mode === 'exceptions' && JSON.stringify(focusSet.exceptions) === '[{"kind":"workspace","id":"w2"}]' && focusSet.minutes === 60,
+  JSON.stringify({ quietAll, quietOne, focusSet }),
+);
+// 托盘、桌宠、/dnd 开的免打扰（没有例外）：照旧，写明等于完全静音
+await sp.evaluate(() => {
+  const f = window.paldock.__f;
+  f['focus.get'] = { active: true, mode: 'exceptions', until: new Date(Date.now() + 90 * 60_000).toISOString(), exceptions: [], lastSummary: null };
+  window.__previewEvent({ type: 'focus.changed', aggregateId: 'focus', payload: { active: true, until: null } });
+});
+await sp.waitForFunction(() => document.querySelector('[data-e2e="settings-focus-now"]')?.textContent.includes('等于完全静音'), null, { timeout: 3000 }).catch(() => {});
+const oldFocus = await sp.evaluate(() => ({ now: document.querySelector('[data-e2e="settings-focus-now"]').textContent, warn: document.getElementById('disturb').innerText.includes('没选：等于完全静音') }));
+check('设置首页：没带例外的免打扰照旧显示，写明等于完全静音', oldFocus.now.includes('没有例外（等于完全静音）') && oldFocus.warn, JSON.stringify(oldFocus));
+// 项目多于 5 个：先列最近活跃的 5 个，其余收在「还有 N 个项目」里
+const manyServer = previewServer(manyProjectsFixtures());
+await homeAt(manyServer.url, '#/settings');
+const many = await sp.evaluate(() => ({ rows: [...document.querySelectorAll('[data-e2e="settings-project"]')].map((r) => r.dataset.ws), more: document.querySelector('[data-e2e="settings-more-projects"]')?.textContent }));
+await sp.click('[data-e2e="settings-more-projects"]');
+await sp.waitForTimeout(300);
+const manyAll = await sp.$$eval('[data-e2e="settings-project"]', (rs) => rs.length);
+check('设置首页：7 个项目先列最近活跃的 5 个（有对话的排前面），其余收在「还有 2 个项目」里，点开全列', many.rows.length === 5 && many.rows[0] === 'w1' && many.more === '还有 2 个项目' && manyAll === 7, JSON.stringify({ many, manyAll }));
+manyServer.close();
+emptyServer.close();
+homeServer.close();
+await sp.close();
+
 const grouped = previewServer(groupedChatFixtures());
 const groupState = () =>
   page.evaluate(() =>

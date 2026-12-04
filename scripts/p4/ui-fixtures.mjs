@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { coordinatorInstructions, roleInstructions, withProfile, withRolePrompt } from '../../packages/application/dist/prompts.js';
+import { settingsPreview } from '../../packages/domain/dist/settings-preview.js';
 
 const root = resolve(fileURLToPath(import.meta.url), '../../../apps/desktop/static');
 const now = Date.parse('2026-11-26T10:20:00Z');
@@ -509,10 +510,10 @@ const accounts = [
   { id: 'acc1', provider: 'feishu', displayName: '王某某（飞书单聊）', status: 'active', version: 1 },
   { id: 'acc2', provider: 'telegram', displayName: 'willem_bot_test', status: 'revoked', version: 2 },
 ];
-// AU-01②：执行器检测，一个可用、一个没找到（设置页「助手」一节，下面有「重新检测」）
+// AU-01②：执行器检测，一个可用、一个没找到（AU-07 起设置首页按 withSettingsHome 换成结构化的检测结果）
 const runtimes = [
   { runtime: 'codex', available: true, version: '0.166.0', executable: { path: 'C:\\Users\\willem\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js', source: 'path' }, capabilities: {} },
-  { runtime: 'claude', available: false, reason: '没找到 Claude Code：装好后在设置的「助手」里点「重新检测」', capabilities: {} },
+  { runtime: 'claude', available: false, reason: '没找到 Claude Code', capabilities: {} },
 ];
 // AU-20：系统提示词页的原文用真实的生成函数（和服务端 promptSettingsView 同一组），档案默认空（真实界面不预填）
 const SAMPLE_PROJECT = { name: '〈项目名〉', rootPath: '〈项目目录〉' };
@@ -636,6 +637,74 @@ export const fixtures = { 'task.get': taskDetail, 'task.get:task-proc': procDeta
   'service.status': { version: '0.4.0-ux.3', dbVersion: 58, startedAt: '2026-11-26T08:00:00Z', interruptedRuns: 0, runtime: 'claude, codex' },
   // AU-01②：Claude 读到了，Codex 没读到（页面上显示「没读到 Codex 的模型列表」和「重新读取」）
   'agent.models:claude': [{ id: 'opus', label: 'Opus（最新）', isDefault: false }, { id: 'sonnet', label: 'Sonnet（最新）', isDefault: false }], 'agent.models:codex': [] };
+/** 和页面的预览桥一样把参数排好键序，拼成「命令#参数」（previewServer 先认它）。 */
+const exactKey = (name, args) => `${name}#${JSON.stringify(args, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v))}`;
+const zhClock = (iso) => new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+withSettingsHome(fixtures);
+
+/**
+ * 设置首页（AU-07）要的示例数据：项目授权、诊断、执行器检测（Codex 正常、Claude Code 没登录）、测试连接的结果，
+ * 以及「保存后会这样」——用产品里的 settingsPreview 按页面会发的每一组参数算好（预览桥按全部参数取）。
+ * 免打扰改成这次打开时起 90 分钟后结束（页面按真实时间算还剩多久）。
+ */
+export function withSettingsHome(f, { versionLow = false } = {}) {
+  const projects = f['workspace.list'].filter((w) => w.kind === 'project');
+  const nowMs = Date.now();
+  const until = new Date(Math.ceil((nowMs + 90 * 60_000) / 60_000) * 60_000).toISOString();
+  if (f['focus.get']?.active) f['focus.get'] = { ...f['focus.get'], until };
+  const grant = (w, i) => ({ workspaceId: w.id, access: i % 3 === 1 ? 'readonly' : 'project', approver: i % 2 === 1 ? 'me' : 'coordinator', network: i === 0 ? 'delegated' : 'off', externalMcp: i === 0 ? ['figma'] : [], version: 3 });
+  f['project.grants'] = projects.map(grant);
+  f['service.status'] = { ...f['service.status'], dataRoot: 'D:\\PalDockData' };
+  f['service.diagnostics'] = { dataRoot: 'D:\\PalDockData', logDir: 'D:\\PalDockData\\logs', logRetentionDays: 14, backups: 2, backupDir: 'D:\\PalDockData\\backups' };
+  const codex = versionLow
+    ? { runtime: 'codex', available: false, version: '0.152.0', minimumVersion: '0.166.0', reason: 'Codex 0.152.0 版本过低，需要 0.166.0 或更高，请升级', executable: { path: 'C:\\Users\\me\\AppData\\Local\\Programs\\Codex\\resources\\codex.exe', source: 'configured' }, capabilities: {} }
+    : { runtime: 'codex', available: true, version: '0.171.0', minimumVersion: '0.166.0', executable: { path: 'C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js', source: 'npm-shim' }, capabilities: {} };
+  const claude = { runtime: 'claude', available: false, version: '2.1.330', minimumVersion: '2.1.325', loggedIn: false, reason: 'Claude Code 未登录，请先在终端运行 claude 登录', executable: { path: 'C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js', source: 'npm-shim' }, capabilities: {} };
+  const runtimes = projects.length === 0 ? [{ runtime: 'codex', available: false, reason: '没找到 Codex', capabilities: {} }, { runtime: 'claude', available: false, reason: '没找到 Claude Code', capabilities: {} }] : [codex, claude];
+  f['agent.settings'] = { ...f['agent.settings'], runtimes, tests: {} };
+  for (const d of runtimes) f[`agent.testConnection:${d.runtime}`] = { discovery: d, testedAt: new Date(nowMs).toISOString(), ms: d.runtime === 'codex' ? 1240 : 830 };
+  for (const name of ['project.setGrant', 'workspace.setRemoteApprovalLevel', 'focus.end']) f[name] = null;
+  f['focus.set'] = f['focus.get'];
+
+  // 「谁替我批」：每个项目四个选择的全部组合（项目多时只算前两个的全部组合，其余只算现在的）
+  const LEVELS = ['L0', 'L1', 'L2'];
+  const combos = ['project', 'readonly', 'full'].flatMap((access) => ['coordinator', 'me'].flatMap((approver) => ['delegated', 'off'].flatMap((network) => LEVELS.map((remoteApprovalLevel) => ({ access, approver, network, remoteApprovalLevel })))));
+  projects.forEach((w, i) => {
+    const g = grant(w, i);
+    const own = { access: g.access, approver: g.approver, network: g.network, remoteApprovalLevel: w.remoteApprovalLevel };
+    for (const c of i < 2 ? combos : [own]) {
+      f[exactKey('settings.preview', { workspaceId: w.id, ...c })] = settingsPreview({ grant: c, remoteApprovalLevel: c.remoteApprovalLevel, focus: undefined, nowMs, workspaceMode: w.workspaceMode, clock: zhClock });
+    }
+  });
+  // 「什么事还会打扰我」：现在的、关掉、各档时长 × 例外的几种选法（服务端用 focus.set 同一份算法，这里照着算）
+  const current = f['focus.get'].active ? { mode: f['focus.get'].mode, until, exceptions: f['focus.get'].exceptions, setAt: '' } : undefined;
+  const base = { access: 'project', approver: 'coordinator', network: 'delegated', remoteApprovalLevel: 'L0' };
+  const disturb = (focusArg, state) => (f[exactKey('settings.preview', focusArg === undefined ? base : { ...base, focus: focusArg })] = settingsPreview({ grant: base, remoteApprovalLevel: 'L0', focus: state, nowMs, clock: zhClock }));
+  disturb(undefined, current);
+  disturb(null, undefined);
+  const label = (e) => (e.kind === 'all' ? '所有项目' : `项目「${projects.find((w) => w.id === e.id)?.name}」`);
+  const ids = projects.slice(0, 2).map((w) => ({ kind: 'workspace', id: w.id }));
+  const sets = [[{ kind: 'all' }], [], ...ids.map((e) => [e]), ids, [...ids].reverse()];
+  for (const minutes of [30, 60, 120, 240, 480, ...Array.from({ length: 8 }, (_, k) => 85 + k)]) {
+    const end = new Date(nowMs + minutes * 60_000).toISOString();
+    for (const exceptions of sets) disturb({ minutes, mode: 'exceptions', exceptions }, { mode: 'exceptions', until: end, exceptions: exceptions.map((e) => ({ ...e, id: e.id ?? '', label: label(e) })), setAt: '' });
+    disturb({ minutes, mode: 'silent', exceptions: [] }, { mode: 'silent', until: end, exceptions: [], setAt: '' });
+  }
+  return f;
+}
+
+/** 设置首页：项目多（7 个，超过 5 个要收起），用来看「还有 N 个项目」。 */
+export function manyProjectsFixtures() {
+  const f = structuredClone(fixtures);
+  const extra = ['家庭账本', '客户回归测试集（2026 Q4，多语言长名字示例项目）', 'invoice-ocr', '博客图床', '旧官网'].map((name, i) => ws(`wm${i}`, name, i === 1 ? 'D:\\work\\clients\\示例客户\\regression-2026q4-multilingual\\packages\\runner\\fixtures-and-reports' : `D:\\work\\${name}`));
+  f['workspace.list'] = [...f['workspace.list'].filter((w) => w.kind === 'project'), ...extra, personal];
+  return withSettingsHome(f);
+}
+
+/** 设置首页：Codex 版本太低（测试连接的第三种结果）。 */
+export function versionLowFixtures() {
+  return withSettingsHome(structuredClone(fixtures), { versionLow: true });
+}
 
 
 /**
@@ -681,6 +750,7 @@ export function bigFixtures(scale = 1) {
 /**
  * 起一个本机预览服务：页面是 apps/desktop/static，preload 桥换成按 fixtures 回答的假桥。
  * 按参数区分的示例数据写成「命令:任务 ID」「命令:执行器」（AU-00 起）、「命令:项目 ID」（AU-19）或「命令:会话 ID」，没有时用命令名那份；
+ * 要按全部参数区分的（设置首页的预览，AU-07）写成「命令#参数 JSON（键按字母排）」，先认它；
  * localStorage「preview.pick」是选文件夹对话框选中的路径（不设就是取消）；「preview.hold」里列出的命令一直不回（AU-01② 截「正在读取」和切页骨架）；「preview.delay」写成「命令:毫秒,…」，
  * 这些命令晚这么久才回（量骨架和输入保留；回的是请求那一刻的数据，和真实服务一样）；
  * 页面订阅的持久事件回调存在 window.__previewEvent，测量脚本用它模拟事件触发的重绘。
@@ -688,7 +758,7 @@ export function bigFixtures(scale = 1) {
 export function previewServer(data = fixtures) {
   const stub = `window.paldock = {
   __f: ${JSON.stringify(data)},
-  request: async (name, args) => { if ((localStorage.getItem('preview.hold') ?? '').split(',').includes(name)) return new Promise(() => {}); const f = window.paldock.__f; const key = name + ':' + (args?.taskId ?? args?.executor ?? args?.workspaceId ?? args?.by ?? args?.sessionId ?? ''); const hit = key in f ? key : name; const reply = hit in f ? { ok: true, value: f[hit] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; const delay = (localStorage.getItem('preview.delay') ?? '').split(',').map((x) => x.split(':')).find(([n]) => n === name); if (delay) await new Promise((r) => setTimeout(r, Number(delay[1]))); return reply; },
+  request: async (name, args) => { if ((localStorage.getItem('preview.hold') ?? '').split(',').includes(name)) return new Promise(() => {}); const f = window.paldock.__f; const exact = name + '#' + JSON.stringify(args ?? {}, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v)); const key = name + ':' + (args?.taskId ?? args?.executor ?? args?.workspaceId ?? args?.by ?? args?.sessionId ?? ''); const hit = exact in f ? exact : key in f ? key : name; const reply = hit in f ? { ok: true, value: f[hit] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; const delay = (localStorage.getItem('preview.delay') ?? '').split(',').map((x) => x.split(':')).find(([n]) => n === name); if (delay) await new Promise((r) => setTimeout(r, Number(delay[1]))); return reply; },
   status: async () => ({ state: 'connected', interruptedRuns: 0 }),
   pickProject: async () => localStorage.getItem('preview.pick') ?? undefined, openUrl: async (url) => { (window.__opened ??= []).push(['url', url]); return true; }, reveal: async (path) => { (window.__opened ??= []).push(['reveal', path]); }, onEvent: (fn) => ((window.__previewEvent = fn), () => {}), onEphemeral: () => () => {}, onStatus: () => () => {}, onNavigate: () => () => {}, debugCrashService: async () => {}, setKeepAwake: async () => {},
   desktopSettings: async () => ({ lifecycle: 'tray', packaged: true, keepAwakeForJobs: true, shortcut: 'CommandOrControl+Alt+Space', avatars: [{ id: 'a1b2c3d4e5f6', name: '小橘', author: '某画师', license: 'CC-BY-4.0', poses: {} }], pet: { enabled: true, size: 'm', opacity: 1, alwaysOnTop: true, reducedMotion: 'system', avatar: 'a1b2c3d4e5f6', positions: {} } }),
@@ -721,7 +791,8 @@ export function noProjectFixtures() {
   f['chat.overview'] = [{ session: space, workspaceName: '个人空间', waiting: false, unread: 0, last: null }];
   f['attention.list'] = [];
   f['task.list'] = [];
-  return f;
+  f['focus.get'] = { active: false, mode: null, until: null, exceptions: [], lastSummary: null };
+  return withSettingsHome(f);
 }
 
 /**

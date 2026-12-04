@@ -385,6 +385,7 @@ export class LocalService {
         startedAt: new Date().toISOString(),
         interruptedRuns,
         runtime: Object.keys(runtimes).join(', '),
+        dataRoot,
       });
       // 一个代码项目都没有时先给个人空间备好对话：桌宠和渠道有地方说话（有项目的老用户不动，桌宠落点不变）
       if (!store.tasks.listWorkspaces().some((w) => w.kind === 'project')) service.coordinator.sessions(personal.id);

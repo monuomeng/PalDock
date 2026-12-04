@@ -332,7 +332,7 @@ try {
 
   // ---- 用量（AU-11）：前面跑过的几轮都算进来，按任务能点回任务 ----
   // AU-12：设置页「关于」的版本就是 apps/desktop/package.json 的版本（版本号只写在那一处），数据库是当前版本
-  await page.evaluate(`location.hash = '#/settings'`);
+  await page.evaluate(`location.hash = '#/settings?tier=advanced'`);
   const version = JSON.parse(readFileSync(join(root, 'apps/desktop/package.json'), 'utf8')).version;
   const { MIGRATIONS } = await import(pathToFileURL(join(root, 'packages/storage-sqlite/dist/index.js')).href);
   const about = `PalDock ${version} · 数据库第 ${MIGRATIONS.at(-1).version} 版`;

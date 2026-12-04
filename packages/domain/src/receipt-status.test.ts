@@ -19,7 +19,7 @@ describe('等待时的状态句（AU-15）', () => {
     expect(at(0)).toMatchObject({ stage: 'starting', text: '已收到，正在启动协调助手 · 已等 0 秒', reason: null });
     expect(at(29_999, { wake: 'running', waiting: 'busy' }).reason).toBeNull();
     expect(at(30_000, { wake: 'running', waiting: 'busy' }).reason).toContain('同时在跑的助手已经满了');
-    expect(at(30_000, { wake: 'running', waiting: 'starting' }).reason).toContain('「设置 → 助手」点「重新检测」');
+    expect(at(30_000, { wake: 'running', waiting: 'starting' }).reason).toContain('「设置 → 执行器」点「测试连接」');
     expect(at(30_000).reason).toContain('执行器还在启动');
   });
 

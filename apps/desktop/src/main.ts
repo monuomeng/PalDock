@@ -363,7 +363,7 @@ function registerIpc(): void {
     if (!fromMainWindow(event) || !LIFECYCLE_MODES.includes(mode as LifecycleMode)) throw new Error('不允许的请求');
     setLifecycle(mode as LifecycleMode);
   });
-  // 页面里的链接（3.6）：网址只放 https，打开前问一次、显示完整地址；本地只放任务输出目录和项目目录下的
+  // 页面里的链接（3.6）：网址只放 https，打开前问一次、显示完整地址；本地只放任务输出目录、日志、备份和项目目录下的
   ipcMain.handle('paldock:open:url', async (event, raw: unknown) => {
     const url = httpsUrl(raw);
     if (!fromMainWindow(event) || !window || !url) throw new Error('不允许的请求');
@@ -374,8 +374,9 @@ function registerIpc(): void {
   ipcMain.handle('paldock:open:reveal', async (event, raw: unknown) => {
     if (!fromMainWindow(event) || !dataRoot) throw new Error('不允许的请求');
     const projects = connected ? (await client.request('workspace.list', {})).map((w) => w.rootPath) : [];
-    const path = revealable(raw, [join(dataRoot, 'artifacts', 'outputs'), ...projects]);
-    if (!path) throw new Error('只能打开任务输出目录和项目目录里的位置');
+    // 设置首页「诊断」（AU-07）还要能打开日志和备份文件夹
+    const path = revealable(raw, [join(dataRoot, 'artifacts', 'outputs'), join(dataRoot, 'logs'), join(dataRoot, 'backups'), ...projects]);
+    if (!path) throw new Error('只能打开任务输出目录、日志、备份和项目目录里的位置');
     shell.showItemInFolder(path);
   });
   if (!app.isPackaged) {

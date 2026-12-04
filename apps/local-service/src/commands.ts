@@ -3,6 +3,7 @@ import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contrac
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
 import { settingsPreview } from '@paldock/domain';
+import { diagnostics } from './diagnostics.js';
 import { fitConversation, hostedView, mentionsForFrame, promptSettingsView, refreshPlan, requestRefresh, rolePromptView, saveRolePrompt } from '@paldock/application';
 
 /** 处理函数的返回类型由 contracts 的 CommandResults 约束；写入产生的事件由用例层直接广播。 */
@@ -23,6 +24,8 @@ export function createHandlers(
   channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, info: ServiceInfo): Handlers {
   return {
     'service.status': () => info,
+    'service.diagnostics': () => diagnostics(info.dataRoot),
+    'project.grants': () => store.tasks.listWorkspaces().filter((w) => w.kind === 'project').map((w) => store.grants.project(w.id)),
     'recovery.report': () => recovery.report(),
     'task.create': ({ rootPath, goal, check, checkConfirmed, idempotencyKey, continuedFromTaskId }) =>
       tasks.createTask({ rootPath, goal, check, checkConfirmed, idempotencyKey, continuedFromTaskId }),

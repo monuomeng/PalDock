@@ -17,7 +17,7 @@ const { url, close: closeServer } = previewServer();
 const browser = await openBrowser();
 const VIEWS = ['chat', 'tasks', 'task/task1', 'task/task-au00', 'attention', 'settings', 'auto', 'project'];
 // 表格在第一屏以下的页面：再滚到表格截一张（文件名加 -table）
-const TABLE_AT = { 'task/task1': '.plan-nodes', 'task/task-au00': '.plan-nodes', settings: 'table.agents', project: 'table.agents' };
+const TABLE_AT = { 'task/task1': '.plan-nodes', 'task/task-au00': '.plan-nodes', settings: '.sh-roles', project: 'table.agents' };
 for (const width of widths) {
   // 只有一个默认宽度时沿用旧文件名，给了宽度列表才加后缀
   const suffix = `${widthArg ? `-${width}` : ''}${dark ? '-dark' : ''}`;
@@ -26,7 +26,7 @@ for (const width of widths) {
     await page.goto(`${url}#/${view}`, 600);
     await page.screenshot(join(out, `${view.replace('/', '-')}${suffix}.png`));
     if (TABLE_AT[view]) {
-      await page.run(`document.querySelector(${JSON.stringify(TABLE_AT[view])})?.closest('.table-scroll, table')?.scrollIntoView({ block: 'start' })`);
+      await page.run(`(() => { const el = document.querySelector(${JSON.stringify(TABLE_AT[view])}); (el?.closest('.table-scroll, table') ?? el)?.scrollIntoView({ block: 'start' }); })()`);
       await page.screenshot(join(out, `${view.replace('/', '-')}-table${suffix}.png`));
     }
   }
@@ -93,13 +93,13 @@ for (const width of widths) {
   await page.run(`document.querySelectorAll('.reason-detail').forEach((d) => d.setAttribute('open', ''))`);
   await page.screenshot(join(out, `reason-open${suffix}.png`));
   // AU-01②（文件名以 au01- 开头）：模型列表还在读（下拉框第一项写「正在读取模型列表…」）；没读到时的说明和「重新读取」；
-  // 执行器检测和「重新检测」；切页等数据超过 100 毫秒出骨架
+  // 执行器卡片和「测试连接」（AU-07 设置首页）；切页等数据超过 100 毫秒出骨架
   // 只改地址里 # 后面的部分不会重新加载页面：设好之后重新加载一次
   const hold = (names) => page.run(`(${names ? `localStorage.setItem('preview.hold', '${names}')` : `localStorage.removeItem('preview.hold')`}, setTimeout(() => location.reload(), 0))`);
   await page.goto(`${url}#/settings`, 300);
   await hold('agent.models');
   await page.run(`new Promise((r) => setTimeout(r, 800))`);
-  await page.run(`document.querySelector('table.agents')?.closest('.table-scroll, table')?.scrollIntoView({ block: 'center' })`);
+  await page.run(`document.querySelector('.sh-roles')?.scrollIntoView({ block: 'center' })`);
   await page.screenshot(join(out, `au01-models-loading${suffix}.png`));
   await hold('project.assistants');
   await page.run(`new Promise((r) => setTimeout(r, 800))`);
@@ -107,7 +107,7 @@ for (const width of widths) {
   await page.screenshot(join(out, `au01-skeleton${suffix}.png`));
   await hold(null);
   await page.run(`new Promise((r) => setTimeout(r, 800))`);
-  await page.run(`document.querySelector('table.agents')?.closest('div')?.previousElementSibling?.scrollIntoView({ block: 'start' }); document.querySelector('.model-lists [role="status"]')?.scrollIntoView({ block: 'center' })`);
+  await page.run(`document.querySelector('.model-lists [role="status"]')?.scrollIntoView({ block: 'center' })`);
   await page.screenshot(join(out, `au01-models-missing${suffix}.png`));
   // 任务详情整页：团队动态和等你决定的审批卡（P4-15 / P4-16）
   await page.goto(`${url}#/task/task1?run=r2&approval=appr_snake2`, 800);

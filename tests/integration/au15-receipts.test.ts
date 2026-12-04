@@ -114,7 +114,7 @@ describe('AU-15 回执卡片', () => {
     advance(RECEIPT_LIMITS.minEditMs);
     receipts.tick();
     expect(sent.at(-1)!.card.title).toBe('已收到，正在启动协调助手 · 已等 45 秒');
-    expect(sent.at(-1)!.card.lines[0]).toContain('「设置 → 助手」点「重新检测」');
+    expect(sent.at(-1)!.card.lines[0]).toContain('「设置 → 执行器」点「测试连接」');
   });
 
   it('10 分钟没有任何新动静：另发一张「可能卡住了」（只一次），叫停停下这一轮，继续等不再动', () => {

@@ -18,7 +18,8 @@ import { UsageDimension, type ReworkReport, type UsageReport } from './usage.js'
 import type { FocusView } from './focus.js';
 import type { ModelOption } from './runtime.js';
 import type { AutoDecisionRecord, RecoveryItem } from './plans.js';
-import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView, type ProjectSetupView, type SettingsPreview } from './project-settings.js';
+import type { ProjectGrant } from './grants.js';
+import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView, type ProjectSetupView, type ServiceDiagnostics, type SettingsPreview } from './project-settings.js';
 import { AgentModel, AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
 import type { ExternalClientRecord } from './external.js';
 import type { HostedProcessView } from './hosted.js';
@@ -74,6 +75,10 @@ const Version = z.number().int().nonnegative();
 /** 命令名 → 参数 schema。新增命令只在这里登记，服务端和客户端共用。 */
 export const CommandArgs = {
   'service.status': z.object({}),
+  /** 设置首页「高级 → 诊断」（AU-07）：数据目录、日志目录、备份几份。只读。 */
+  'service.diagnostics': z.object({}),
+  /** 每个代码项目的授权（设置首页「谁替我批」，AU-07）。只读。 */
+  'project.grants': z.object({}),
   /** 这次启动时恢复了哪些 P3 的中间状态。 */
   'recovery.report': z.object({}),
   'task.create': z
@@ -355,7 +360,9 @@ export type CommandArgsOf<N extends CommandName> = z.input<(typeof CommandArgs)[
 
 /** 各命令的返回值；服务端处理函数与客户端调用共用，返回 void 的命令结果为 null。 */
 export interface CommandResults {
-  'service.status': { version: string; /** 数据库迁移到第几版。 */ dbVersion: number; startedAt: string; interruptedRuns: number; runtime: string };
+  'service.status': { version: string; /** 数据库迁移到第几版。 */ dbVersion: number; startedAt: string; interruptedRuns: number; runtime: string; dataRoot: string };
+  'service.diagnostics': ServiceDiagnostics;
+  'project.grants': ProjectGrant[];
   'recovery.report': RecoveryItem[];
   'task.create': TaskDetail;
   'task.list': TaskSummary[];
