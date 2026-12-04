@@ -1174,8 +1174,9 @@ export class RunSupervisor {
    */
   private async ensureWorktree(live: LiveRun): Promise<string> {
     const workspace = this.deps.store.tasks.getWorkspace(live.task.workspaceId)!;
-    // 开工会那一轮只读：用节点已有的工作目录；还没有就看项目目录，不提前建 worktree（有上游的节点要等上游合进来才从集成分支建）
-    if (live.kickoff || live.reply) return live.subtask.worktreePath ?? workspace.rootPath;
+    // 开工会那一轮、答复轮只读：用节点已有的工作目录；还没有、或者已经被清理掉了就看项目目录，
+    // 不提前建也不重建 worktree（有上游的节点要等上游合进来才从集成分支建；清理掉的等改要求后续做时再重建）
+    if (live.kickoff || live.reply) return live.subtask.worktreePath && existsSync(live.subtask.worktreePath) ? live.subtask.worktreePath : workspace.rootPath;
     // 个人空间（AU-16）：不是 git 仓库，工作目录就是它的文件夹，不建 worktree、不拍快照
     if (workspace.kind === 'personal') return workspace.rootPath;
     // 在项目目录里干活（当前工作区方式的计划节点与审阅、直接写入者、单人主会话）：工作目录就是项目根目录，不建 worktree，

@@ -5,7 +5,7 @@
  * 离线，模拟执行器（插话的回执由测试代它给），真实 git 仓库。
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChannelNotifier, CoordinatorService, McpGateway, MentionService, RunSupervisor, setCoordinatorEval, TaskService } from '@paldock/application';
@@ -449,6 +449,20 @@ describe('答复轮的几种开法、审阅时等审完、reply_in_group（AU-09
     expect(reply.request.prompt).toContain('卡在哪了');
     await until(() => get(m.id).status, (s) => s === 'delivered', '开起来');
     expect(store.tasks.getSubtask(subtaskId)!.status).toBe('blocked');
+  });
+
+  it('这一步的工作目录已经清理掉了：答复轮改在项目目录里开，照常答复，不重建工作目录', async () => {
+    await setup('claude');
+    const { taskId, subtaskId, member, run } = await running();
+    run.emit({ type: 'failed', message: 'boom' });
+    await until(() => supervisor.liveRunOf(subtaskId), (r) => r === undefined, '这一轮结束');
+    const dir = store.tasks.getSubtask(subtaskId)!.worktreePath!;
+    rmSync(dir, { recursive: true, force: true });
+    const m = say(taskId, member.id, '卡在哪了');
+    const reply = await until(() => replyRun(0), Boolean, '答复轮开始');
+    expect(reply.request.cwd).toBe(store.tasks.getWorkspace(store.tasks.getTask(taskId)!.workspaceId)!.rootPath);
+    await until(() => get(m.id).status, (s) => s === 'delivered', '开起来');
+    expect(existsSync(dir)).toBe(false);
   });
 
   it('答复轮到时没答完：停掉这一轮，不动节点，没答的记送达未知并写明超时', async () => {
