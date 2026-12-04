@@ -118,6 +118,8 @@ import { HOST_SOURCE } from './stop-service.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
+import { coordinatorEvalOn } from './coordinator-eval.js';
+import { coordinatorReadOnly } from './coordinator-readonly.js';
 
 /** 单人模式里这一轮启动的进程随这一轮结束被结束时，宿主在对话里说的一句（AU-14，监督线程选 B）。 */
 export const SOLO_LEFTOVER_HINT = '这一轮启动的进程随这一轮结束被结束了；要一直运行，请在项目设置里改用团队模式，由 PalDock 托管';
@@ -1391,7 +1393,20 @@ export class RunSupervisor {
       }
       if (live.grant) return this.routeByGrant(live, request, operation);
     }
+    // 协调助手那一轮自己查项目（评估中，research-task-analysis.md 2.5）：确定只读、只碰项目目录里不敏感的路径，宿主放行并记审计
+    if (this.coordinatorReadsProject(live, request)) {
+      this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'allow:coordinator_readonly');
+      return this.reply(live, request.nativeRequestId, 'allow_once');
+    }
     this.askApproval(live, request, request.readPaths?.length ? 'user' : undefined);
+  }
+
+  /** 评估开关开着、协调助手的对话 Run（没有任务授权、不是个人空间）要跑的命令，按 coordinatorReadOnly 判断能不能直接放行。 */
+  private coordinatorReadsProject(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+    if (!coordinatorEvalOn() || live.mode !== 'conversation' || live.grant || request.kind !== 'command' || !request.command) return false;
+    if (isPersonalSpace(this.deps.store, live.task.workspaceId)) return false;
+    const root = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath;
+    return !!root && coordinatorReadOnly(request.command, { cwd: request.cwd ?? root, root, sensitive: (p) => this.sensitive(p) });
   }
 
   /**

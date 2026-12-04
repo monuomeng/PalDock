@@ -1,0 +1,200 @@
+/**
+ * 协调助手那一轮自己查项目（research-task-analysis.md 2.5，评估开关后，监督线程 2026-12-04 定的 7 条）：
+ * 确定只读、只碰项目目录里不敏感路径的命令由宿主放行并记审计 allow:coordinator_readonly；必须问的清单照旧问你；开关关着时和以前一样每条都问。
+ * 离线，模拟执行器（协调助手的命令审批由测试代它发出），真实文件系统。
+ */
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { coordinatorReadOnly, CoordinatorService, ensurePersonalSpace, isSensitiveFor, RunSupervisor, setCoordinatorEval } from '@paldock/application';
+import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
+import { readOnlyCheck } from '@paldock/domain';
+import { openStore, type Store } from '@paldock/storage-sqlite';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+interface FakeRun {
+  request: RunStartRequest;
+  ask(request: Omit<RuntimeApprovalRequest, 'nativeRequestId'>): Promise<string>;
+}
+
+class FakeRuntime implements RuntimeAdapter {
+  readonly name = 'claude';
+  readonly runs: FakeRun[] = [];
+  async discover() {
+    const capabilities = { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false };
+    return { runtime: this.name, available: true, capabilities };
+  }
+  async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
+    const decisions = new Map<string, (decision: string) => void>();
+    onEvent({ type: 'thread', threadId: `thr_${request.runId}` });
+    onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
+    this.runs.push({
+      request,
+      ask: (what) =>
+        new Promise<string>((resolve) => {
+          const id = `perm_${Math.random()}`;
+          decisions.set(id, resolve);
+          onEvent({ type: 'approval_request', request: { ...what, nativeRequestId: id } });
+        }),
+    });
+    return {
+      respondApproval: (id: string, decision: string) => decisions.get(id)?.(decision),
+      cancel: async () => onEvent({ type: 'interrupted' }),
+      dispose: async () => {},
+    };
+  }
+  async checkTurn() {
+    return { status: 'not_found' as const };
+  }
+}
+
+/** 必须问你的（监督线程列的清单）：前三行之外的都是这次新加的测试。 */
+const MUST_ASK = [
+  'cat ../x', // 已有：task-grant.test「Get-Content ../secret」、au16「cat ../paldock.db」
+  'git -C .. log', // 已有：task-grant.test 的 git -C 上级目录
+  'grep x . > out', // 已有：task-grant.test「… status > x.txt」
+  'cat .env',
+  'git log --output=x',
+  'find . -delete',
+  'sed -i s/a/b/ README.md',
+  'git grep -Ocalc x',
+  `git -c alias.x='!rm -rf src' x`,
+  `git -c alias.log='!rm -rf src' log`,
+  'git -c core.pager=calc log',
+  'cat $(echo README.md)', // $( ) 已有：task-grant.test「Get-Content $(Get-ChildItem …)」
+  'cat .git/config',
+  'pnpm test',
+  'node --test',
+  'npm install',
+  'mkdir x',
+];
+
+/** 现在的 readOnlyCheck 会说 readonly、靠这条放行路径另外拦住的（报给监督线程，没改判断规则）。 */
+const GAPS = ['cat .env', 'git log --output=x', `git -c alias.log='!rm -rf src' log`, 'git -c core.pager=calc log'];
+
+const ALLOWED = ['git log --oneline -3', 'git status', 'cat README.md', 'ls src', 'head -n 5 src/app.ts', 'git diff HEAD~1 --stat'];
+
+let root: string;
+let repo: string;
+let dataRoot: string;
+
+function makeRepo() {
+  root = mkdtempSync(join(tmpdir(), 'paldock-coord-ro-'));
+  repo = join(root, 'repo');
+  dataRoot = join(root, 'data');
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(dataRoot);
+  writeFileSync(join(repo, 'README.md'), '# demo\n');
+  writeFileSync(join(repo, 'src', 'app.ts'), 'export {};\n');
+  writeFileSync(join(repo, '.env'), 'X=1\n');
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+}
+
+afterEach(() => {
+  setCoordinatorEval(false);
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+});
+
+describe('coordinatorReadOnly', () => {
+  beforeEach(makeRepo);
+  const check = (command: string, cwd = repo) => coordinatorReadOnly(command, { cwd, root: repo, sensitive: (p) => isSensitiveFor(dataRoot, p) });
+
+  it('确定只读、只碰项目里的路径才放行', () => {
+    for (const c of ALLOWED) expect(check(c), c).toBe(true);
+  });
+
+  it('必须问的清单一条都不放行', () => {
+    for (const c of MUST_ASK) expect(check(c), c).toBe(false);
+  });
+
+  it('现在的只读判断会放过这几条（不改规则），靠这条路径另外拦住', () => {
+    for (const c of GAPS) expect(readOnlyCheck(c).kind, c).toBe('readonly');
+  });
+
+  it('项目外的绝对路径、工作目录在项目外都不放行', () => {
+    expect(check(`cat ${join(root, 'outside.txt')}`)).toBe(false);
+    expect(check('ls', root)).toBe(false);
+    expect(check('git log --oneline -3', join(repo, 'src'))).toBe(true);
+  });
+});
+
+describe('协调助手的命令审批（RunSupervisor）', () => {
+  let store: Store;
+  let runtime: FakeRuntime;
+  let supervisor: RunSupervisor;
+  let coordinator: CoordinatorService;
+
+  async function setup() {
+    makeRepo();
+    store = await openStore(':memory:');
+    runtime = new FakeRuntime();
+    const publish = (events: PersistentEvent[]) => coordinator.onEvents(events);
+    supervisor = new RunSupervisor({ store, runtimes: { claude: runtime }, dataRoot, publish, publishEphemeral: () => {}, log: () => {} });
+    coordinator = new CoordinatorService({ store, supervisor, publish, log: () => {} });
+  }
+
+  afterEach(async () => {
+    coordinator?.stop();
+    await supervisor?.stop();
+    store?.close();
+  });
+
+  /** 在这个项目（或个人空间）的对话里说一句，拿到协调助手这一轮。 */
+  async function turnIn(workspaceId: string): Promise<FakeRun> {
+    const main = store.coordinator.createMainSession(workspaceId, '主会话').record;
+    coordinator.send(main.sessionId, '看看最近的提交', `k-${Math.random()}`);
+    const deadline = Date.now() + 10_000;
+    while (runtime.runs.length === 0) {
+      if (Date.now() > deadline) throw new Error('协调助手没开始');
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    return runtime.runs.at(-1)!;
+  }
+
+  /** 发一条命令审批：宿主当场回了就是它的决定，转成待批（问你）就是 'ask'。 */
+  async function decide(run: FakeRun, command: string, cwd: string): Promise<string> {
+    const before = store.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending'`)!.n;
+    let done = false;
+    const answer = run.ask({ kind: 'command', summary: `运行：${command}`, command, cwd }).finally(() => (done = true));
+    const asked = new Promise<string>((resolve) => {
+      const poll = () => {
+        if (done) return;
+        if (store.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending'`)!.n > before) resolve('ask');
+        else setTimeout(poll, 5);
+      };
+      poll();
+    });
+    return Promise.race([answer, asked]);
+  }
+
+  const audits = () => store.db.all<{ result: string }>(`SELECT result FROM audit_log WHERE action = 'approval.auto'`).map((r) => r.result);
+
+  it('开关开着：只读查看直接放行并记审计；必须问的照旧问你', async () => {
+    await setup();
+    setCoordinatorEval(true);
+    const run = await turnIn(store.tasks.ensureWorkspace('repo', repo).id);
+    expect(await decide(run, 'git log --oneline -3', repo)).toBe('allow_once');
+    expect(await decide(run, 'cat README.md', repo)).toBe('allow_once');
+    expect(audits()).toEqual(['allow:coordinator_readonly', 'allow:coordinator_readonly']);
+    for (const c of ['cat .env', 'git -c core.pager=calc log', 'pnpm test']) expect(await decide(run, c, repo), c).toBe('ask');
+    expect(audits()).toHaveLength(2);
+  });
+
+  it('开关关着：和以前一样每条都问', async () => {
+    await setup();
+    const run = await turnIn(store.tasks.ensureWorkspace('repo', repo).id);
+    expect(await decide(run, 'git log --oneline -3', repo)).toBe('ask');
+    expect(audits()).toEqual([]);
+  });
+
+  it('个人空间不自动放行', async () => {
+    await setup();
+    setCoordinatorEval(true);
+    const space = ensurePersonalSpace(store, dataRoot);
+    writeFileSync(join(space.rootPath, 'notes.md'), 'x');
+    const run = await turnIn(space.id);
+    expect(await decide(run, 'cat notes.md', space.rootPath)).toBe('ask');
+    expect(audits()).toEqual([]);
+  });
+});

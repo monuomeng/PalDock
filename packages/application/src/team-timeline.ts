@@ -146,6 +146,7 @@ function hostEntries(audit: readonly AuditEntry[], worker: string, runId: string
   for (const e of audit) {
     if (e.result.endsWith(':exception')) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${worker}申请${e.target ?? ''}；产物和范围与上次批准一致，由 PalDock 放行`, ref: runId });
     else if (e.result === 'allow:grant:inventory_worktrees') out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `只读盘点已登记的工作目录，直接放行：${e.target ?? ''}`, ref: runId });
+    else if (e.result === 'allow:coordinator_readonly') out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `只读查看项目，直接放行：${e.target ?? ''}`, ref: runId });
     else if (e.result.startsWith('allow:') && !ROUTINE.test(e.result)) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `按授权放行（${e.result.slice('allow:'.length)}）：${e.target ?? ''}`, ref: runId });
     else if (DENY_TEXT[e.result]) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${DENY_TEXT[e.result]}：${e.target ?? ''}`, ref: runId });
     else if (e.result === 'deny:cancelled') out.push({ at: e.at, kind: 'stop', from: HOST, to: worker, text: `任务已叫停，拒绝了新的请求：${e.target ?? ''}`, ref: runId });

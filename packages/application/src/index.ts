@@ -39,6 +39,7 @@ export * from './kickoff.js';
 export * from './hosted-processes.js';
 export * from './output-service.js';
 export * from './coordinator-eval.js';
+export * from './coordinator-readonly.js';
 export * from './user-actions.js';
 export * from './frame-caps.js';
 export * from './node-decisions.js';
