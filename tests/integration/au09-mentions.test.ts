@@ -630,6 +630,20 @@ describe('打断并纠偏（AU-09 第 6 条）', () => {
     exit();
   });
 
+  it('打断后核实退出时出错（记退出状态抛出）：照样收尾，按核实不了转阻塞，不停在执行中', async () => {
+    await setup('claude');
+    const { taskId, subtaskId, member } = await running();
+    const setExitState = store.runs.setExitState.bind(store.runs);
+    store.runs.setExitState = () => {
+      throw new Error('磁盘写不进去');
+    };
+    const m = mentions.mention({ taskId, memberId: member.id, text: '先停一下', idempotencyKey: `key-${++seq}`, interrupt: true });
+    await until(() => store.tasks.getSubtask(subtaskId)?.status, (s) => s === 'blocked', '转阻塞');
+    store.runs.setExitState = setExitState;
+    expect(store.tasks.getSubtask(subtaskId)!.statusReason).toContain('没能核实上一轮的执行器已经退出');
+    expect(get(m.id)).toMatchObject({ status: 'queued', via: 'interrupt' });
+  });
+
   it('打断收尾时重启：这一步停在阻塞、不自动开新一轮；纠偏不丢，说明行不卡在「正在打断」；点恢复后续用原会话，纠偏只带一次', async () => {
     await setup('claude', { exitWaitMs: 60_000 });
     let exit!: () => void;

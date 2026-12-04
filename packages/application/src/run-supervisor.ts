@@ -1884,7 +1884,8 @@ export class RunSupervisor {
     // 这次执行问你、还没答的问题一并关掉（答复已经交不回去了）
     this.publish(this.deps.store.coordinator.closeAsksOfRun(live.run.id));
     live.guard?.stop();
-    if (live.cancelRequested) this.background(this.checkExit(live).then(() => live.correcting && this.afterCorrection(live)));
+    // 打断并纠偏：核实退出出错（抛出）也要收尾，核实不了按没退出转阻塞，不让这一步停在执行中
+    if (live.cancelRequested) this.background(this.checkExit(live).finally(() => live.correcting && this.afterCorrection(live)));
     // 没取证的 Run（单人主会话、审阅、失败的）也记下结束快照，提交时据此找「这次的改动」
     if (live.snapshot && !live.snapshot.ended && live.worktree) {
       this.background(this.endSnapshot(live, live.worktree).then(() => undefined).catch((error) => this.deps.log(`end snapshot ${live.run.id} failed: ${errorText(error)}`)));
