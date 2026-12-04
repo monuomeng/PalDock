@@ -136,6 +136,17 @@ await go('#/settings');
 await page.waitForSelector('.model-lists[data-loaded]', { timeout: 5000 });
 // AU-12：设置页最后写着装的是哪一版、数据库第几版
 const about = await page.$eval('[data-e2e="about-version"]', (e) => e.textContent).catch(() => null);
+// 2026-12-04 Willem 截图：生成新令牌表单太挤。「生成」和上面的下拉框、表单框和下面的折叠行之间都要留开（≥ 8px）
+const tokenForm = await page.evaluate(() => {
+  const box = (el) => el?.getBoundingClientRect();
+  const form = document.querySelector('fieldset.ext-new');
+  const select = box(form?.querySelector('select'));
+  const button = box(form?.querySelector('.form-actions button'));
+  const details = box(document.querySelector('details.config-template'));
+  const f = box(form);
+  return form && select && button && details ? { aboveButton: Math.round(button.top - select.bottom), belowForm: Math.round(details.top - f.bottom) } : null;
+});
+check('设置页生成新令牌：按钮和下拉框、表单框和下面的折叠行都留开', !!tokenForm && tokenForm.aboveButton >= 8 && tokenForm.belowForm >= 8, JSON.stringify(tokenForm));
 check('设置页「关于」写着版本和数据库版本', about === 'PalDock 0.4.0-ux.3 · 数据库第 58 版', about);
 const modelPick = 'select[aria-label="开发助手的模型"]';
 const modelOptions = () => page.$$eval(`${modelPick} option`, (os) => os.map((o) => o.value));

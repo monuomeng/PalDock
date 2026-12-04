@@ -532,16 +532,18 @@ function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceR
         ),
     h(
       'fieldset',
-      {},
+      { class: 'ext-new' },
       h('legend', {}, '生成新令牌'),
       h('label', {}, '名称 ', name),
-      picks.length === 0 ? h('p', { class: 'empty' }, '还没有项目。') : h('div', {}, ...picks.map(({ w, box }) => h('label', {}, box, ` ${w.name}`))),
+      picks.length === 0
+        ? h('p', { class: 'empty' }, '还没有项目。')
+        : h('div', { role: 'group', 'aria-labelledby': 'ext-projects' }, h('p', { class: 'field-title', id: 'ext-projects' }, '开放的项目'), h('div', { class: 'check-list' }, ...picks.map(({ w, box }) => h('label', {}, box, w.name)))),
       sessions.length > 0 ? h('label', {}, '或者只开放一个会话 ', bound) : null,
-      h('button', { type: 'button', class: 'primary', onclick: () => void create() }, '生成'),
+      h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'primary', onclick: () => void create() }, '生成')),
       result,
     ),
     config
-      ? h('details', {}, h('summary', {}, 'Claude Desktop 配置模板（令牌处要换成你生成的令牌）'), copyBlock('Claude Desktop 配置模板', config))
+      ? h('details', { class: 'config-template' }, h('summary', {}, 'Claude Desktop 配置模板（令牌处要换成你生成的令牌）'), copyBlock('Claude Desktop 配置模板', config))
       : null,
   );
 }

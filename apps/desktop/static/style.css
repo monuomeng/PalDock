@@ -646,9 +646,26 @@ label.choice > span { display: flex; flex-direction: column; }
 
 :is(input, select).model { width: 12em; font: inherit; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); }
 textarea.config { width: 100%; max-width: 640px; font: 12px/1.5 var(--mono, ui-monospace, monospace); padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--canvas); color: var(--fg); }
-fieldset.pet-settings { display: flex; flex-direction: column; gap: 8px; padding: 8px 16px 12px; }
-fieldset.pet-settings .row { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; }
-fieldset.pet-settings label { font-weight: normal; }
+fieldset.pet-settings { display: flex; flex-direction: column; gap: 14px; padding: 8px 16px 14px; }
+/* 一行里有「标题在上、控件在下」的，也有单个勾选框：按底边对齐，勾选框和下拉框、滑块落在同一条线上 */
+fieldset.pet-settings .row { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: flex-end; }
+fieldset.pet-settings label { font-weight: normal; margin-top: 0; }
+fieldset.pet-settings .row > label:has(> input[type="checkbox"]) { padding-bottom: 6px; }
+
+/* 设置页的表单框（2026-12-04 Willem 截图说挤）：框不跟着宽窗口拉满；对外接口「生成新令牌」各项等距，按钮和上面的下拉框、框和下面的折叠行都留开 */
+.set-main fieldset { max-width: 1100px; }
+fieldset.ext-new { display: flex; flex-direction: column; gap: 14px; padding: 12px 20px 18px; margin-top: 20px; }
+fieldset.ext-new label { margin-top: 0; }
+fieldset.ext-new label > :is(input, select) { margin-top: 6px; }
+.field-title { margin: 0 0 6px; font-weight: 600; }
+.check-list { display: flex; flex-wrap: wrap; gap: 6px 24px; }
+.check-list label { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-weight: normal; }
+.check-list input { margin: 0; }
+/* 生成结果还没出来时那一格是空的，不占一份间距 */
+fieldset.ext-new > :empty { display: none; }
+.form-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
+.set-main details.config-template { margin-top: 18px; max-width: 1100px; }
+.set-main details.config-template > summary { cursor: pointer; padding: 6px 0; }
 
 /* 团队动态（P4-16） */
 /* 长列表只排版看得见的部分（AU-01，2026-12-02 定）：屏幕外的条目先按估计高度占位，画过一次后记住实际高度。
