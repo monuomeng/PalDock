@@ -264,10 +264,8 @@ export class MentionService {
    */
   replyInGroup(runId: string, text: string): { messageId: number; mentionId: string } {
     const run = this.store.runs.getRun(runId);
-    const target = this.store.mentions
-      .ofRun(runId)
-      .filter((m) => m.status === 'delivered' && m.replyMessageId === null)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+    // 查询按（created_at, rowid）排，同一毫秒的两条 @ 也按插入顺序（d912c47 的 CI 47328638547 在 macOS 上失败过）
+    const target = this.store.mentions.ofRun(runId).find((m) => m.status === 'delivered' && m.replyMessageId === null);
     if (!run || !target) throw new CodedError('bad_request', '这一轮没有等你答复的 @：reply_in_group 只用来答复用户在任务群里 @ 你的话，不用来闲聊或汇报进度');
     const messageId = this.postReply(target, run, text);
     this.settle(target.id, { stage: 'handled', adoptedRunId: runId, replyMessageId: messageId });

@@ -62,10 +62,23 @@ describe('mentions（迁移 063，AU-09）', () => {
     expect(store.mentions.get('men_1')).toMatchObject({ messageId: null, body: '只改 Telegram', status: 'undelivered' });
   });
 
+  it('同一毫秒的两条按加入顺序排，不按编号（d912c47 的 CI 47328638547：编号是随机的，按编号排时 macOS 上顺序反过来）', () => {
+    const f = fixture();
+    f.add('men_z');
+    f.add('men_a');
+    store.db.run(`UPDATE mentions SET created_at = '2026-12-04T00:00:00.000Z'`);
+    for (const id of ['men_z', 'men_a']) {
+      store.mentions.markSending(id, f.run, 'append');
+      store.mentions.update(id, { status: 'delivered', stage: 'handed' });
+    }
+    expect(store.mentions.ofTask(f.task).map((m) => m.id)).toEqual(['men_z', 'men_a']);
+    expect(store.mentions.ofRun(f.run).map((m) => m.id)).toEqual(['men_z', 'men_a']);
+  });
+
   it('查询走索引', () => {
-    expect(queryPlan(`SELECT id FROM mentions WHERE task_id = 'x' ORDER BY created_at, id`)).toContain('mentions_by_task');
-    expect(queryPlan(`SELECT id FROM mentions WHERE status IN ('queued', 'sending') ORDER BY created_at, id`)).toContain('mentions_open');
-    expect(queryPlan(`SELECT id FROM mentions WHERE target_run_id = 'r' ORDER BY created_at, id`)).toContain('mentions_by_run');
+    expect(queryPlan(`SELECT id FROM mentions WHERE task_id = 'x' ORDER BY created_at, rowid`)).toContain('mentions_by_task');
+    expect(queryPlan(`SELECT id FROM mentions WHERE status IN ('queued', 'sending') ORDER BY created_at, rowid`)).toContain('mentions_open');
+    expect(queryPlan(`SELECT id FROM mentions WHERE target_run_id = 'r' ORDER BY created_at, rowid`)).toContain('mentions_by_run');
     expect(queryPlan(`SELECT id FROM mentions WHERE subtask_id = 's' AND judgement = 'pending'`)).toContain('mentions_judging');
   });
 });

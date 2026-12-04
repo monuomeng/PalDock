@@ -487,6 +487,8 @@ describe('答复轮的几种开法、审阅时等审完、reply_in_group（AU-09
     const a = say(taskId, member.id, '一');
     const b = say(taskId, member.id, '二');
     await until(() => [get(a.id).status, get(b.id).status], (s) => s.every((x) => x === 'delivered'), '都交到了');
+    // 两条 @ 同一毫秒（d912c47 的 CI 47328638547 在 macOS 上就是这样）：照样按说的先后答
+    store.db.run(`UPDATE mentions SET created_at = '2026-12-04T00:00:00.000Z' WHERE id IN ('${a.id}', '${b.id}')`);
     expect(run.steered[0]!.text).toContain('用 reply_in_group 在任务群里答复用户');
     expect(() => gateway.call(caller, 'reply_in_group', { text: 'x'.repeat(4001) })).toThrow(/最多 4000 字/);
     const first = gateway.call(caller, 'reply_in_group', { text: '答一' }) as { messageId: number; mentionId: string };

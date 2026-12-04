@@ -955,3 +955,13 @@ git 那一句里：
 和 d912c47 比，50 条常用命令外加 7 条（`| head`、`&&`、`-TotalCount`、`%x09`、`--stat HEAD~1`、`git config --get user.name`、`git log --grep config`）：readOnlyCheck、classifyCommand、说不准三项一条都没变。答复轮和协调助手新增要问的有两条：
 - `git log -1 --format=%H`：`%` 不在引号里；
 - `git config --get user.name`：按 git 凭据。
+
+## d912c47 的 CI 第 1 次没过（run 47328638547，只有 macOS，没重跑；2026-12-04）
+
+au09「reply_in_group（评估开关开着）…」报 expected men_9c18… to be men_f690…。原因：mentions 的 ofRun、ofTask、open 按 (created_at, id) 排序，而编号是随机的。两条 @ 落在同一毫秒时，按编号排就可能和说话的先后相反。replyInGroup 再按 createdAt 排一次也没用，同一时间时保留的还是查询顺序。
+
+这是产品问题，不只是用例写得不对：真实使用里连发两条 @ 也会答错对象。改成按 (created_at, rowid) 排，也就是加入的先后。三个查询照旧走原来的索引，因为 rowid 本来就在索引里。replyInGroup 和 onReplyFinished 直接用查询顺序。
+
+补的用例：
+- 仓库层：同一毫秒的两条按加入顺序排；
+- au09：reply_in_group 那条把两条 @ 的时间改成同一毫秒。

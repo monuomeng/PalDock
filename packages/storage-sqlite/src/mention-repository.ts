@@ -13,11 +13,11 @@ const SQL = {
     VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?) ON CONFLICT (id) DO NOTHING RETURNING ${COLS}`,
   get: `SELECT ${COLS} FROM mentions WHERE id = ?`,
   // 走 mentions_by_task
-  ofTask: `SELECT ${COLS} FROM mentions WHERE task_id = ? ORDER BY created_at, id`,
+  ofTask: `SELECT ${COLS} FROM mentions WHERE task_id = ? ORDER BY created_at, rowid`,
   // 走 mentions_open（条件逐字一致）
-  open: `SELECT ${COLS} FROM mentions WHERE status IN ('queued', 'sending') ORDER BY created_at, id`,
+  open: `SELECT ${COLS} FROM mentions WHERE status IN ('queued', 'sending') ORDER BY created_at, rowid`,
   // 走 mentions_by_run
-  ofRun: `SELECT ${COLS} FROM mentions WHERE target_run_id = ? ORDER BY created_at, id`,
+  ofRun: `SELECT ${COLS} FROM mentions WHERE target_run_id = ? ORDER BY created_at, rowid`,
   sending: `
     UPDATE mentions SET status = 'sending', target_run_id = ?, via = ?, sent_at = ?, updated_at = ?
      WHERE id = ? AND status = 'queued' RETURNING ${COLS}`,
