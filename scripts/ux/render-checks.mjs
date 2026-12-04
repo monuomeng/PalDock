@@ -831,6 +831,50 @@ for (const ws of ['w1', 'w2', 'w3']) {
 check('选中一个项目只剩它的卡片、卡片上不再写项目名；地址里记着，切页回来还在；每个项目「等你」加「通知」等于它的卡片数', one.cards.length === 6 && sums.every((s) => s.counted === s.cards && s.others === 0 && s.tags === 0), JSON.stringify(sums));
 const emptyProject = await page.evaluate(() => document.querySelector('.att-empty')?.textContent ?? '');
 check('没事的项目：右边写清楚这里会出现什么', emptyProject.includes('没有要你处理的事') && emptyProject.includes('等你确认的计划'), emptyProject);
+// 「需要你做」卡片在待我处理里（E1 3.3.1）：一张一行，写做完发回什么，铃铛数字跟着加；点了到对话里那张卡片并闪一下
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f.__att1 = f['attention.list'];
+  f['attention.list'] = [...f.__att1, { kind: 'user_action', itemId: 'act-open', taskId: 'conv1', runId: 'r1', title: '在测试库跑一段查询，把结果发回来', reason: '做完发回：把结果表粘贴回来，或导出成 CSV 拖进对话', since: new Date().toISOString(), read: false, workspaceId: 'w1', stuck: false, subtaskId: null, sessionId: 's1' }];
+  window.__previewEvent({ type: 'user_action.changed', aggregateId: 'act-open', payload: { sessionId: 's1', taskId: 'conv1', status: 'open' } });
+});
+await goShown('#/attention?type=user_action');
+await page.waitForFunction(() => document.querySelector('[data-e2e="attention-count"]').textContent === '7');
+const actRow = await page.evaluate(() => {
+  const cards = [...document.querySelectorAll('[data-e2e="attention-item"]')];
+  const c = cards.find((x) => x.dataset.kind === 'user_action');
+  return { n: cards.length, tag: c?.querySelector('.att-tag')?.textContent, title: c?.querySelector('.title')?.textContent, why: c?.querySelector('.why')?.textContent, go: c?.querySelector('[data-e2e="att-go"]')?.textContent, chips: [...document.querySelectorAll('[data-e2e="att-filter"]')].map((x) => x.textContent) };
+});
+await page.click('[data-e2e="attention-item"][data-kind="user_action"] [data-e2e="att-go"]');
+await page.waitForFunction(() => location.hash === '#/chat?session=s1&action=act-open' && document.getElementById('action-act-open')?.classList.contains('flash'));
+const actJump = await page.evaluate(() => {
+  const r = document.getElementById('action-act-open').getBoundingClientRect();
+  return { visible: r.top >= 0 && r.top < innerHeight };
+});
+check('「需要你做」在待我处理里一张一行：写做完发回什么，铃铛数字跟着加；点了到对话里那张卡片并闪一下', actRow.n === 1 && actRow.tag === '需要你做' && actRow.title === '在测试库跑一段查询，把结果发回来' && actRow.why?.includes('做完发回：把结果表粘贴回来') && actRow.go === '去对话里看卡片' && actJump.visible, JSON.stringify({ actRow, actJump }));
+// 任务详情：在等你做事的那一步写「等你」，下面一行点了到对话里那张卡片
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['attention.list'] = f.__att1;
+  f.__task0 = f['task.get'];
+  const t = structuredClone(f.__task0);
+  t.plan.nodes[1] = { ...t.plan.nodes[1], asking: { actionId: 'act-open', title: '在测试库跑一段查询，把结果发回来', sessionId: 's1' } };
+  f['task.get'] = t;
+});
+await goShown('#/task/task1');
+const askNode = await page.evaluate(() => {
+  const node = [...document.querySelectorAll('.r-step')][1];
+  const a = node?.querySelector('[data-e2e="node-ask"]');
+  return { status: node?.querySelector('[data-e2e="node-status"]')?.textContent, text: a?.textContent, href: a?.getAttribute('href') };
+});
+await page.click('.r-step [data-e2e="node-ask"]');
+await page.waitForFunction(() => location.hash === '#/chat?session=s1&action=act-open');
+const planOpened = await page.evaluate(() => !!document.querySelector('.tg-panel .plan-nodes'));
+check('任务详情里在等你做事的那一步写「等你」，点「需要你做：…」到对话里那张卡片（不展开计划面板）', askNode.status === '等你' && askNode.text === '需要你做：在测试库跑一段查询，把结果发回来' && askNode.href === '#/chat?session=s1&action=act-open' && !planOpened, JSON.stringify({ askNode, planOpened }));
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['task.get'] = f.__task0;
+});
 // 右边按稿 v2-a：顶上按类别筛选（只列有的类别，选中的记在地址里），每条一张整卡，能做的决定在卡里
 const cardsOf = () =>
   page.evaluate(() => ({

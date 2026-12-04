@@ -166,6 +166,8 @@ export interface PlanNodeView {
   runs: RunDetail[];
   /** 叫停了、执行器还没退出（P4-12）：界面显示「正在停止」。 */
   stopping?: boolean;
+  /** 这一步在等你做事（E1 needsUser）：卡片标题和它所在的对话，界面写「等你」并能点到卡片。 */
+  asking?: { actionId: string; title: string; sessionId: string };
 }
 
 /**

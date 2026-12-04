@@ -2,7 +2,7 @@ import type { KeyNode, LaunchSegmentKind, MemberProfile, PlanDetail, RunDetail, 
 import { call } from '../api.js';
 import { codeBlock, h, type Child } from '../dom.js';
 import { executorText, nodeLabel, runNoText, PLAN_LABEL, RUN_LABEL, streamTime, time } from '../format.js';
-import { navigate, taskLink } from '../router.js';
+import { chatLink, navigate, taskLink } from '../router.js';
 import { atBottom, revealAndFlash } from '../scroll-anchor.js';
 import { orderByDeps, planView, type Act } from './plan-view.js';
 import { avatar } from './task-group.js';
@@ -126,7 +126,18 @@ function planSummary(view: PlanDetail): HTMLElement {
         'span',
         { class: 'r-step-text' },
         h('span', { class: 'r-step-title' }, n.node.title),
-        h('span', { class: 'hint' }, `${n.roleName} · `, h('span', { 'data-e2e': 'node-status', class: n.subtask?.gateStage === 'human' ? 'warn' : '' }, n.subtask ? nodeLabel(n.subtask) : '没开始')),
+        h(
+          'span',
+          { class: 'hint' },
+          `${n.roleName} · `,
+          n.asking
+            ? h('span', { 'data-e2e': 'node-status', class: 'warn' }, '等你')
+            : h('span', { 'data-e2e': 'node-status', class: n.subtask?.gateStage === 'human' ? 'warn' : '' }, n.subtask ? nodeLabel(n.subtask) : '没开始'),
+        ),
+        // 等你做事（E1）：直接到对话里那张卡片（不展开计划面板）
+        n.asking
+          ? h('a', { class: 'r-step-ask', 'data-e2e': 'node-ask', href: chatLink({ sessionId: n.asking.sessionId, action: n.asking.actionId }), onclick: (e: Event) => e.stopPropagation() }, `需要你做：${n.asking.title}`)
+          : null,
       ),
     ),
   );

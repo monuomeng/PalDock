@@ -164,7 +164,7 @@ function stepStatus(unit: Unit, state: TimelineNodeState | undefined): { status:
   const next = state?.next ?? '';
   if (unit.stopping) return { status: 'stopped', statusText: next };
   const pendingApproval = unit.runs.some((r) => r.approvals.some((a) => a.status === 'pending'));
-  if (pendingApproval || (state?.waitingOn && state.waitingOn !== state.owner && unit.subtask?.status === 'running')) {
+  if (pendingApproval || unit.asking || (state?.waitingOn && state.waitingOn !== state.owner && unit.subtask?.status === 'running')) {
     const who = state?.waitingOn ?? '你';
     // 下一步多半已经以等的那一方开头（「你决定…」），不再重复
     return { status: 'waiting', statusText: next.startsWith(who) ? `等${next}` : `等${who}：${next}` };

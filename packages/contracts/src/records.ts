@@ -349,6 +349,8 @@ export interface AttentionItem {
   plan?: { revision: number; version: number; steps: number; sessionId: string | null; conversation: string | null; preflight: PlanPreflightRecord | null; canShare: boolean };
   /** 审批条目带上审批本身，「待我处理」里直接批准或拒绝（P3 计划节点的审批以前只能在详情里找）。 */
   approval?: ApprovalRecord;
+  /** 「需要你做」卡片（E1 3.3.1）出在哪个对话里：点了跳到那张卡片。别的条目没有。 */
+  sessionId?: string;
 }
 
 /** 待我处理卡片上的一步：标题（计划步骤的标题，单子任务用任务标题）、助手名、子任务、允许的操作、最近一次合并。 */

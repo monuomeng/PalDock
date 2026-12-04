@@ -179,10 +179,10 @@ const held: PersistentEvent[] = [];
 let renderSeq = 0;
 /** 已经定位过的地址：之后事件触发的重绘不再滚动。 */
 let located = '';
-function locateOnce(approvalId: string): void {
+function locateOnce(...ids: string[]): void {
   if (located === location.hash) return;
   located = location.hash;
-  const el = document.getElementById(`approval-${approvalId}`) ?? document.getElementById(`timeline-${approvalId}`);
+  const el = ids.map((id) => document.getElementById(id)).find((e) => e);
   if (!el) return;
   el.closest('details')?.setAttribute('open', '');
   revealAndFlash(el);
@@ -234,7 +234,8 @@ async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Pr
       // 页面真的换成了这个地址（不是切页取数据期间还留着的旧页面）：测试脚本按它等
       main.dataset.shown = renderedHash;
     }
-    if (seq === renderSeq && route.view === 'task' && route.approvalId) locateOnce(route.approvalId);
+    if (seq === renderSeq && route.view === 'task' && route.approvalId) locateOnce(`approval-${route.approvalId}`, `timeline-${route.approvalId}`);
+    if (seq === renderSeq && route.view === 'chat' && route.action) locateOnce(`action-${route.action}`);
     if (perfOn) {
       const swapped = performance.now();
       const discarded = seq !== renderSeq;
@@ -276,6 +277,8 @@ const LIST_EVENTS = new Set<PersistentEvent['type']>([
   'notice.created',
   'notice.read',
   'kickoff.changed',
+  // 「需要你做」卡片出现、回了、作废（E1 3.3.1）：待我处理和角标跟着变
+  'user_action.changed',
 ]);
 
 /** 设置页关心的事件：渠道设置、配对、账号、群白名单、项目远程审批等级。 */

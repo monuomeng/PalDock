@@ -32,7 +32,7 @@ export function userActionCard(action: UserActionRecord, act: Act): HTMLElement 
   };
   return h(
     'section',
-    { class: `s-card user-action${open ? ' pending' : ''}`, 'data-e2e': 'user-action', 'data-status': action.status, 'aria-label': `需要你做：${action.title}` },
+    { id: `action-${action.id}`, class: `s-card user-action${open ? ' pending' : ''}`, 'data-e2e': 'user-action', 'data-status': action.status, 'aria-label': `需要你做：${action.title}` },
     h('div', { class: 's-card-head' }, h('span', { class: `pill ${open ? 'waiting' : ''}` }, STATUS[action.status]), h('b', {}, `需要你做：${action.title}`)),
     h('ol', { class: 'action-steps' }, ...action.steps.map((step) => h('li', {}, step))),
     content,

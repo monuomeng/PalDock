@@ -108,9 +108,10 @@ function tagOf(item: AttentionItem, filter: AttentionFilter): string {
   return item.kind === 'review' && item.stuck ? '等你决定' : ATTENTION_LABEL[item.kind];
 }
 
-/** 不在卡上处理的去哪看：通知和计划去对话，其余去任务页。 */
+/** 不在卡上处理的去哪看：通知、计划和「需要你做」去对话，其余去任务页。 */
 const GO_LABEL: Record<AttentionFilter, string> = {
   approval: '去任务页看',
+  user_action: '去对话里看卡片',
   stuck: '去任务页处理',
   review: '去任务页验收',
   preflight: '去对话里看计划',
@@ -127,7 +128,14 @@ const GO_LABEL: Record<AttentionFilter, string> = {
  */
 function card(item: AttentionItem, act: Act, group: readonly ApprovalRecord[] = [], project: string | null = null): HTMLElement {
   const filter = filterOf(item);
-  const target = item.kind === 'notice' ? chatLink({ taskId: item.taskId }) : item.kind === 'plan' ? planLink(item) : taskLink(item.taskId, item.runId, item.approval?.id);
+  const target =
+    item.kind === 'notice'
+      ? chatLink({ taskId: item.taskId })
+      : item.kind === 'plan'
+        ? planLink(item)
+        : item.kind === 'user_action' && item.sessionId
+          ? chatLink({ sessionId: item.sessionId, action: item.itemId })
+          : taskLink(item.taskId, item.runId, item.approval?.id);
   const open = async () => {
     if (!item.read) await call('attention.markRead', { itemKind: item.kind, itemId: item.itemId }).catch(() => {});
     navigate(target);

@@ -107,6 +107,7 @@ export const ATTENTION_LABEL: Record<AttentionKind, string> = {
   notice: '协调助手',
   plan: '计划待确认',
   kickoff: '开工会等你答',
+  user_action: '需要你做',
 };
 
 export const CHECK_LABEL: Record<CheckStatus, string> = {

@@ -444,7 +444,10 @@ export class TaskService {
         const gate = latest ? { result: latest.result, reviews: latest.reviews } : null;
         const merge = this.store.merges.latestOf(subtask.id) ?? null;
         const stopping = this.deps.supervisor.isStopping(subtask.id);
-        return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, model, roleName: name, gaps, runs, ...(stopping ? { stopping } : {}) };
+        // 在等你做事（E1）：只看等待中的节点，免得每个节点都去查
+        const card = subtask.status === 'waiting_dependency' ? this.store.userActions.openOfSubtask(subtask.id)[0] : undefined;
+        const asking = card && { actionId: card.id, title: card.title, sessionId: card.sessionId };
+        return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, model, roleName: name, gaps, runs, ...(stopping ? { stopping } : {}), ...(asking ? { asking } : {}) };
       });
     // 团队动态（P4-16）：确认后才有记录
     const group = nodes.some((n) => n.subtask) ? this.group(task.id, nodes, sources) : {};

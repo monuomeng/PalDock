@@ -5,7 +5,7 @@ import { capText, FRAME_CAPS } from './frame-caps.js';
 /**
  * 团队动态的一个节点：计划节点，或单子任务的任务（P4-19，当成只有一个节点）。只用到这几项。
  */
-export type TimelineUnit = Pick<PlanNodeView, 'subtask' | 'runs' | 'stopping'> & { node: Pick<PlanNodeView['node'], 'key' | 'role' | 'title' | 'goal'> };
+export type TimelineUnit = Pick<PlanNodeView, 'subtask' | 'runs' | 'stopping' | 'asking'> & { node: Pick<PlanNodeView['node'], 'key' | 'role' | 'title' | 'goal'> };
 
 /** 团队动态里的称呼：角色的显示名。 */
 export type NameOf = (role: string) => string;
@@ -223,6 +223,8 @@ function nodeState(view: TimelineUnit, role: string, nameOf: NameOf, deliveryOf:
     const delivery = deliveryOf(pending);
     return { ...base, waitingOn: YOU, next: `${YOU}决定 ${pending.id}：${pending.summary}${delivery.text ? `（${delivery.text}）` : ''}`, delivery: delivery.state };
   }
+  // 交接时要你做事（E1）：等你，卡片在对话里
+  if (view.asking) return { ...base, waitingOn: YOU, next: `${YOU}做：${view.asking.title}` };
   if (asking && subtask!.status === 'running') {
     return asking.escalatedAt
       ? { ...base, waitingOn: YOU, next: `${YOU}回复请示 ${asking.id}：${asking.escalation ?? ''}` }

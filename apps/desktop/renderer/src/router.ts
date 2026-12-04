@@ -1,11 +1,11 @@
 /**
- * 基于 hash 的路由：#/attention[?ws=&type=&focus=unconfirmed]、#/chat[?ws=|session=|task=]、#/tasks[?ws=]、#/new[?from=<taskId>]、#/settings[/prompts]、#/task/<id>?run=<runId>&approval=<approvalId>&ws=<项目>。
+ * 基于 hash 的路由：#/attention[?ws=&type=&focus=unconfirmed]、#/chat[?ws=|session=|task=][&action=<卡片>]、#/tasks[?ws=]、#/new[?from=<taskId>]、#/settings[/prompts]、#/task/<id>?run=<runId>&approval=<approvalId>&ws=<项目>。
  * 重启或刷新后同一个地址仍能定位到同一对象（对象都在服务端持久化）。
  */
 export type Route =
   | { view: 'attention'; workspaceId: string | undefined; filter: string | undefined; focus: string | undefined }
   | { view: 'auto'; workspaceId: string | undefined }
-  | { view: 'chat'; workspaceId: string | undefined; sessionId: string | undefined; taskId: string | undefined; reply?: number | undefined }
+  | { view: 'chat'; workspaceId: string | undefined; sessionId: string | undefined; taskId: string | undefined; reply?: number | undefined; action?: string | undefined }
   | { view: 'tasks'; workspaceId: string | undefined }
   | { view: 'new'; fromTaskId: string | undefined }
   | { view: 'settings'; page: 'main' | 'prompts' }
@@ -42,7 +42,8 @@ export function currentRoute(): Route {
   if (parts[0] === 'chat') {
     const q = new URLSearchParams(query);
     const reply = Number(q.get('reply'));
-    return { view: 'chat', workspaceId: q.get('ws') ?? undefined, sessionId: q.get('session') ?? undefined, taskId: q.get('task') ?? undefined, ...(Number.isInteger(reply) && reply > 0 ? { reply } : {}) };
+    const action = q.get('action');
+    return { view: 'chat', workspaceId: q.get('ws') ?? undefined, sessionId: q.get('session') ?? undefined, taskId: q.get('task') ?? undefined, ...(Number.isInteger(reply) && reply > 0 ? { reply } : {}), ...(action ? { action } : {}) };
   }
   if (parts[0] === 'new') return { view: 'new', fromTaskId: new URLSearchParams(query).get('from') ?? undefined };
   if (parts[0] === 'tasks') return { view: 'tasks', workspaceId: new URLSearchParams(query).get('ws') ?? undefined };
@@ -63,13 +64,15 @@ export function taskLink(taskId: string, runId?: string | null, approvalId?: str
 }
 
 /** 对话页：指定项目（取它的第一个会话）、会话，或对话任务（「待我处理」里的通知）。 */
-export function chatLink(target: { workspaceId?: string; sessionId?: string; taskId?: string; reply?: number } = {}): string {
+export function chatLink(target: { workspaceId?: string; sessionId?: string; taskId?: string; reply?: number; action?: string } = {}): string {
   const q = new URLSearchParams();
   if (target.workspaceId) q.set('ws', target.workspaceId);
   if (target.sessionId) q.set('session', target.sessionId);
   if (target.taskId) q.set('task', target.taskId);
   // 打开时直接进入「正在回复 Qn」（桌宠气泡的问题行，2026-12-01）
   if (target.reply) q.set('reply', String(target.reply));
+  // 打开时滚到这张「需要你做」卡片并闪一下（待我处理、任务详情点进来，E1）
+  if (target.action) q.set('action', target.action);
   const s = q.toString();
   return `#/chat${s ? `?${s}` : ''}`;
 }
