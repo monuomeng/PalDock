@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { CodedError, type MentionRecord, type PersistentEvent, type RuntimeAdapter, type StorePort, type SteerAck, type SubtaskRecord, type TurnCheck } from '@paldock/contracts';
-import { taskRef } from '@paldock/domain';
+import { taskRef, textHead } from '@paldock/domain';
 import { landingSession, originSession } from './landing-session.js';
 import { COORDINATOR_ROLE, memberName, memberNodeKey } from './members.js';
 import { roleName } from './task-service.js';
@@ -57,7 +57,9 @@ export class MentionService {
     if (member.role === COORDINATOR_ROLE) throw new CodedError('bad_request', '协调助手不用 @，直接在任务群里说就会交给它');
     if (task.stopRequestedAt) throw new CodedError('conflict', '任务已叫停，消息不会投递');
     const quoted = input.quotedMessageId == null ? null : store.messages.get(input.quotedMessageId);
-    if (input.quotedMessageId != null && !quoted) throw new CodedError('not_found', '引用的消息不存在');
+    // 只能引用这个任务群里的消息：任务群里说的，或让协调助手提出这个任务的那几句（要求的来源消息）
+    const inTask = quoted && (quoted.taskId === task.id || store.requirements.list(task.id).some((r) => r.sourceMessageIds.includes(quoted.id)));
+    if (input.quotedMessageId != null && !inTask) throw new CodedError('not_found', '引用的消息不在这个任务群里');
     const id = `men_${createHash('sha256').update(`${task.id}:${input.idempotencyKey}`).digest('hex').slice(0, 24)}`;
     const existing = store.mentions.get(id);
     if (existing) return existing;
@@ -188,7 +190,7 @@ export class MentionService {
   /** 插进执行器的那句话：你的原话，引用的消息附在后面。 */
   private steerText(mention: MentionRecord): string {
     const quoted = mention.quotedMessageId == null ? null : this.store.messages.get(mention.quotedMessageId);
-    const quote = quoted ? `\n\n用户引用了这条消息：\n${quoted.body.slice(0, 2000)}` : '';
+    const quote = quoted ? `\n\n用户引用了这条消息：\n${textHead(quoted.body, Number.MAX_SAFE_INTEGER, 6000).text}` : '';
     return `用户在任务群里 @你 说：\n${mention.body}${quote}\n\n请在群里直接答复用户；如果这改变了你这一步的要求，按新的要求做。`;
   }
 

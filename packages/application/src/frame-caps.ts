@@ -25,7 +25,7 @@ export const FRAME_CAPS = {
  * 那条消息已经删了的，按 mentionBody 截，写明全文在数据库里。
  */
 export const mentionsForFrame = (list: readonly MentionRecord[]): MentionRecord[] =>
-  list.slice(-FRAME_CAPS.mentions).map((m) => ({ ...m, body: m.messageId === null ? capText(m.body, FRAME_CAPS.mentionBody, '在数据库里') : m.body.slice(0, 200) }));
+  list.slice(-FRAME_CAPS.mentions).map((m) => ({ ...m, body: m.messageId === null ? capText(m.body, FRAME_CAPS.mentionBody, '在数据库里') : Array.from(m.body).slice(0, 200).join('') }));
 
 /** 一段文字放进 JSON 帧里占多少字节（控制字符、引号要转义，最多一个字符变 6 字节）。 */
 export const jsonBytes = (text: string): number => utf8Bytes(JSON.stringify(text));

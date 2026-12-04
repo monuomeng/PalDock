@@ -91,6 +91,8 @@ describe('@ 投递记录回给界面', () => {
     expect(out).toHaveLength(FRAME_CAPS.mentions);
     expect(out[0]!.id).toBe('men_5');
     expect(out.find((x) => x.messageId !== null)!.body).toHaveLength(200);
+    // 按字符截，不切在代理对中间
+    expect(Array.from(mentionsForFrame([{ ...m(0, 1), body: '😀'.repeat(300) }])[0]!.body)).toEqual(Array(200).fill('😀'));
     const orphan = out.find((x) => x.messageId === null)!.body;
     expect(orphan).toContain('全文在数据库里');
     expect(jsonBytes(orphan)).toBeLessThanOrEqual(FRAME_CAPS.mentionBody);

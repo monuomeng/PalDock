@@ -233,7 +233,15 @@ describe('排队、叫停、拒绝', () => {
     expect(() => say(record.task.id, other.id, '你好')).toThrow(/这个任务里没有这个成员/);
     const coordinatorMember = store.members.ensureRole(first.taskId, 'coordinator');
     expect(() => say(first.taskId, coordinatorMember.id, '你好')).toThrow(/协调助手不用 @/);
-    expect(() => say(first.taskId, first.member.id, '你好', { quotedMessageId: 999_999 })).toThrow(/引用的消息不存在/);
+    expect(() => say(first.taskId, first.member.id, '你好', { quotedMessageId: 999_999 })).toThrow(/引用的消息不在这个任务群里/);
+    // 别的任务群里的消息、和任务无关的对话消息都不能引用（原文会发给成员）
+    const elsewhere = say(first.taskId, first.member.id, '本任务里的一句');
+    const session = store.messages.get(get(elsewhere.id).messageId!)!.sessionId;
+    const foreign = store.messages.append(session, 'user', '别的任务的话', null, null, null, null, record.task.id).record;
+    const loose = store.messages.append(session, 'user', '没挂任务的话').record;
+    for (const id of [foreign.id, loose.id]) expect(() => say(first.taskId, first.member.id, '你好', { quotedMessageId: id }), String(id)).toThrow(/引用的消息不在这个任务群里/);
+    // 本任务群里的可以
+    expect(say(first.taskId, first.member.id, '你好', { quotedMessageId: get(elsewhere.id).messageId! }).quotedMessageId).toBe(get(elsewhere.id).messageId);
   });
 });
 

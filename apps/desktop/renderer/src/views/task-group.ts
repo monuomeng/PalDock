@@ -202,7 +202,7 @@ function mentionLine(mentions: readonly MentionRecord[], messageId: number, refr
 const quoting = new Map<string, { id: number; head: string }>();
 
 const quoteOf = (taskId: string, m: MessageRecord | TaskMessage, refresh: () => void) => () => {
-  quoting.set(taskId, { id: m.id, head: m.body.replace(/\s+/g, ' ').slice(0, 60) });
+  quoting.set(taskId, { id: m.id, head: Array.from(m.body.replace(/\s+/g, ' ')).slice(0, 60).join('') });
   refresh();
   document.getElementById('task-say')?.focus();
 };

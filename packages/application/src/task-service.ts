@@ -722,7 +722,6 @@ export class TaskService {
 }
 
 /** 角色的显示名（团队动态里的「开发助手」「测试助手」）。 */
-/** 投递记录回给界面时：原话就在任务群那条消息里，这里只留开头（消息被删了的留全文，一条不超过 8000 字）。 */
 export function roleName(store: StorePort, role: string): string {
   const parsed = AgentRole.safeParse(role);
   return (parsed.success && store.agents.getProfile(parsed.data)?.displayName) || role;
