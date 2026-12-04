@@ -7,7 +7,9 @@
 //
 // 行为由提示词里的指令决定：
 //   [mock:file-approval]   请求 Write 审批，批准才写 approved.txt
-//   [mock:command]         请求 Bash 审批（pnpm install），批准才写 installed.txt
+//   [mock:command]         请求 Bash 审批（pnpm install），批准才写 installed.txt；[mock:command-fail] 时报退出码 1
+//     加 [mock:run]：请求的是提示词里「运行这条命令：`…`」反引号中的那条，批准后在 cwd 里真的跑（shell），
+//                    按真实退出码报工具结果（AU-08 映射核对）；再加 [mock:command-unflagged]：非零退出也不置 is_error（只在内容里写 Exit code）
 //   [mock:tool]            请求 WebFetch 审批
 //   [mock:unknown-request] 发一个未定义的控制请求
 //   [mock:withdraw]        请求审批后自己收回（control_cancel_request），然后完成
@@ -37,7 +39,7 @@
 // 默认：写入 mock-change.txt，流式输出几段文字后完成。
 // 协调助手的唤醒提示词只看这次的消息或事件里的指令，后面的摘要、最近的对话、任务板、历史片段里的不算：
 // 任务板会列出别的任务的目标，里面的指令不是给协调助手的（不然长日志任务会让协调助手也刷一遍日志）。
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -162,10 +164,15 @@ async function runTurn(text, cwd) {
     if (decision?.behavior === 'allow') writeFileSync(decision.updatedInput.file_path, 'approved\n');
     final = decision?.behavior === 'allow' ? '已写入 approved.txt。' : '写入被拒绝。';
   } else if (text.includes('[mock:command]')) {
-    const decision = await ask('Bash', { command: 'pnpm install', description: '安装依赖' }, 'toolu_mock_cmd');
-    if (decision?.behavior === 'allow') writeFileSync(join(cwd, 'installed.txt'), 'ok\n');
-    // [mock:command-fail]：命令以退出码 1 失败（Claude Code 的 Bash 失败时 is_error 为真，内容里写 Exit code）
-    if (decision?.behavior === 'allow') toolResult('toolu_mock_cmd', text.includes('[mock:command-fail]') ? 'Exit code 1\nERR_PNPM_FETCH_404' : 'done', text.includes('[mock:command-fail]'));
+    const requested = text.includes('[mock:run]') ? /运行这条命令：`([^`]+)`/.exec(text)?.[1] : undefined;
+    const decision = await ask('Bash', requested ? { command: requested } : { command: 'pnpm install', description: '安装依赖' }, 'toolu_mock_cmd');
+    if (decision?.behavior === 'allow') {
+      let code = text.includes('[mock:command-fail]') ? 1 : 0;
+      if (requested) code = spawnSync(requested, { cwd, shell: true, stdio: 'ignore' }).status ?? -1;
+      else writeFileSync(join(cwd, 'installed.txt'), 'ok\n');
+      // Claude Code 的 Bash 失败时 is_error 为真，内容里写 Exit code；[mock:command-unflagged] 模拟 is_error 没置上的形状
+      toolResult('toolu_mock_cmd', code === 0 ? 'done' : `Exit code ${code}\nERR_MOCK`, code !== 0 && !text.includes('[mock:command-unflagged]'));
+    }
     final = decision?.behavior === 'allow' ? '依赖已安装。' : '命令被拒绝。';
   } else if (text.includes('[mock:steer-command]')) {
     const decision = await ask('Bash', { command: `node -e "setTimeout(()=>console.log('done'),15000)"` }, 'toolu_wait');

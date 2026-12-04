@@ -1,7 +1,8 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RuntimeApprovalDecision, RuntimeEvent, RuntimeRun } from '@paldock/contracts';
+import { MAPPING_COMMANDS, mappingPrompt } from '@paldock/platform';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeAdapter } from './claude-adapter.js';
 import { permissionResponse, resultEvent, toApprovalRequest, turnCheckFromTranscript } from './event-mapping.js';
@@ -163,6 +164,22 @@ describe('Claude 适配器（模拟 CLI）', () => {
     await tool.finished;
     expect(ofType(tool.events, 'approval_request')[0]!.request).toMatchObject({ kind: 'permissions', summary: '使用工具 WebFetch' });
     expect(tool.events.at(-1)).toMatchObject({ finalMessage: '联网被拒绝。' });
+  });
+
+  // AU-08 映射核对里 Claude 失败命令被映射成成功的疑点：先把两种形状的现状记下来，映射规则没改（等设备上重跑的证据）
+  it('Bash 非零退出：is_error 为真时映射成失败带退出码；现状：is_error 没置上时映射成「执行完了，没有报错」', async () => {
+    const { file, source, command } = MAPPING_COMMANDS.fails;
+    writeFileSync(join(cwd, file), source);
+    const flagged = await runToEnd(`${mappingPrompt(command)} [mock:command] [mock:run]`, { approve: 'allow_once' });
+    await flagged.finished;
+    expect(existsSync(join(cwd, 'ok.txt'))).toBe(true);
+    expect(ofType(flagged.events, 'approval_request')[0]!.request).toMatchObject({ kind: 'command', command });
+    expect(ofType(flagged.events, 'approval_result')[0]).toMatchObject({ ok: false, detail: '命令退出码 3' });
+    await run?.dispose();
+
+    const unflagged = await runToEnd(`${mappingPrompt(command)} [mock:command] [mock:run] [mock:command-unflagged]`, { approve: 'allow_once' });
+    await unflagged.finished;
+    expect(ofType(unflagged.events, 'approval_result')[0]).toMatchObject({ ok: true, detail: '执行完了，没有报错' });
   });
 
   it('执行器收回审批时上报 approval_withdrawn；未知控制请求回错误并记录', async () => {

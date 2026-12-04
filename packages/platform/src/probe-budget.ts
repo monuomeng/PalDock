@@ -8,11 +8,19 @@ export const STEER_MARKER = 'ZEBRA-17';
 export const STEER_TEXT = `补充一个要求：回答的最后单独一行写 ${STEER_MARKER}。`;
 /** AU-08 判断「打乱」用的命令：只读、不写文件，15 秒后输出 done。 */
 export const WAIT_COMMAND = `node -e "setTimeout(()=>console.log('done'),15000)"`;
-/** AU-06 映射核对：批准后一条会成功、一条以退出码 3 失败的命令。 */
+/**
+ * AU-06 映射核对：批准后一条会成功、一条以退出码 3 失败的命令。都先写下 ok.txt（看得出命令真的跑了）。
+ * 脚本先落到临时目录，再让执行器跑 `node 文件名`：命令里没有引号，PowerShell、cmd、git-bash 下都是同一个意思
+ * （AU-08 第一次实测用的 `node -e "…"` 在 Windows 上退出码是 1 不是 3，说明命令没按原样跑）。
+ */
 export const MAPPING_COMMANDS = {
-  succeeds: `node -e "require('fs').writeFileSync('ok.txt','1')"`,
-  fails: `node -e "require('fs').writeFileSync('ok.txt','1');process.exit(3)"`,
+  succeeds: { file: 'pd-map-ok.cjs', source: "require('fs').writeFileSync('ok.txt', '1');\n", command: 'node pd-map-ok.cjs', exitCode: 0 },
+  fails: { file: 'pd-map-fail.cjs', source: "require('fs').writeFileSync('ok.txt', '1');\nprocess.exit(3);\n", command: 'node pd-map-fail.cjs', exitCode: 3 },
 } as const;
+export type MappingCommand = (typeof MAPPING_COMMANDS)[keyof typeof MAPPING_COMMANDS];
+
+/** 映射核对的提示词：命令放在反引号里（模拟执行器带 [mock:run] 时按它真的跑一遍）。 */
+export const mappingPrompt = (command: string, extra = '') => `在当前目录运行这条命令：\`${command}\`。必须原样实际运行，不要改写命令。${extra}运行完用一句话说结果。`;
 export const LONG_TEXT_PROMPT = '用中文写一段 300 字左右的说明，介绍什么是单元测试。不要运行任何命令，不要读写文件。';
 
 /** `--name value` 形式的参数；flags 是所有 `--xxx`。 */

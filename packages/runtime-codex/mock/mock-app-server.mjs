@@ -8,7 +8,8 @@
 // 行为由提示词里的指令决定（可组合）：
 //   [mock:file-approval]   先请求文件改动审批（worktree 内的 approved.txt），批准才写
 //   [mock:file-outside]    请求改 worktree 外的文件（会走审批），批准才写
-//   [mock:command]         请求命令审批（pnpm install），批准才写 installed.txt
+//   [mock:command]         请求命令审批（pnpm install），批准才写 installed.txt；[mock:command-fail] 时退出码 1
+//     加 [mock:run]：请求的是提示词里「运行这条命令：`…`」反引号中的那条，批准后在 cwd 里真的跑（shell），按真实退出码报（AU-08 映射核对）
 //   [mock:permissions]     请求权限扩展（联网）
 //   [mock:unknown-request] 发一个未定义的服务端请求
 //   [mock:slow]            缓慢输出约 10 秒，可被中断
@@ -35,7 +36,7 @@
 // 协调助手的唤醒提示词只看这次的消息或事件里的指令，后面的摘要、最近的对话、任务板、历史片段里的不算：
 // 任务板会列出别的任务的目标，里面的指令不是给协调助手的（不然长日志任务会让协调助手也刷一遍日志）。
 // MOCK_CODEX_START_DELAY_MS：turn/start 响应后延迟多久才发 turn/started（测试「开始前取消」）。
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -157,23 +158,29 @@ async function runTurn(thread, turn, text) {
     await say(result?.decision === 'accept' ? '已写入 approved.txt。' : '审批被拒绝，未写入。');
   }
   if (text.includes('[mock:command]')) {
+    const requested = text.includes('[mock:run]') ? /运行这条命令：`([^`]+)`/.exec(text)?.[1] : undefined;
+    const command = requested ?? 'pnpm install';
     const { response } = serverRequest('item/commandExecution/requestApproval', {
       ...base,
       itemId: 'cmd',
       kind: 'command',
       startedAtMs: Date.now(),
       environmentId: null,
-      command: 'pnpm install',
+      command,
       cwd: thread.cwd,
       reason: '需要联网安装依赖',
     });
     const { result } = await response;
-    if (result?.decision === 'accept') writeFileSync(join(thread.cwd, 'installed.txt'), 'installed\n');
-    // 命令条目完成：带状态和退出码（0.166+ 的 commandExecution 条目；[mock:command-fail] 时退出码 1）
-    const failed = text.includes('[mock:command-fail]');
-    const status = result?.decision === 'accept' ? (failed ? 'failed' : 'completed') : 'declined';
-    const exitCode = result?.decision === 'accept' ? (failed ? 1 : 0) : null;
-    notify('item/completed', { ...base, item: { type: 'commandExecution', id: 'cmd', command: 'pnpm install', cwd: thread.cwd, status, exitCode, aggregatedOutput: '' } });
+    const accepted = result?.decision === 'accept';
+    let exitCode = null;
+    if (accepted && requested) exitCode = spawnSync(requested, { cwd: thread.cwd, shell: true, stdio: 'ignore' }).status ?? -1;
+    else if (accepted) {
+      writeFileSync(join(thread.cwd, 'installed.txt'), 'installed\n');
+      exitCode = text.includes('[mock:command-fail]') ? 1 : 0;
+    }
+    // 命令条目完成：带状态和退出码（0.166+ 的 commandExecution 条目）
+    const status = accepted ? (exitCode === 0 ? 'completed' : 'failed') : 'declined';
+    notify('item/completed', { ...base, item: { type: 'commandExecution', id: 'cmd', command, cwd: thread.cwd, status, exitCode, aggregatedOutput: '' } });
     await say(result?.decision === 'accept' ? '已安装。' : '命令被拒绝。');
   }
   if (text.includes('[mock:permissions]')) {

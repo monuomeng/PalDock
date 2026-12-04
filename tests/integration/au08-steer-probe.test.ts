@@ -61,8 +61,9 @@ describe('AU-08 插话实测脚本（模拟执行器）', () => {
     expect(one('C4-after')).toMatchObject({ firstTurnDoneBeforeSteer: true, steerAccepted: false, steerErrorCode: -32600 });
     expect(one('C5-start')).toMatchObject({ steerAccepted: false, steerErrorCode: -32600 });
     expect(report.mapping).toMatchObject({
-      succeeds: { modelReported: true, model: 'gpt-mock', approvalMatchedCommand: true, mappedOk: true, commandExitCode: 0 },
-      fails: { mappedOk: false, commandExitCode: 1 },
+      succeeds: { modelReported: true, model: 'gpt-mock', approvalMatchedCommand: true, commandMatched: true, mappedOk: true, commandExitCode: 0, exitCodeAsExpected: true, okFileWritten: true },
+      // 模拟执行器带 [mock:run] 时真的在 shell 里跑 `node pd-map-fail.cjs`：Windows 上是 cmd，mac 上是 sh，退出码都应是 3
+      fails: { commandMatched: true, mappedOk: false, commandExitCode: 3, expectedExitCode: 3, exitCodeAsExpected: true, okFileWritten: true },
     });
     expect(report.budget).toEqual({ runs: 7, maxRuns: 7, stoppedByBudget: false, stoppedByDeadline: false });
   }, 60_000);
@@ -91,8 +92,8 @@ describe('AU-08 插话实测脚本（模拟执行器）', () => {
     expect(one('L3-permission')).toMatchObject({ permissionRequested: true, results: 1 });
     expect(one('L4-after')).toMatchObject({ resultsBeforeSteer: 1, results: 2, markerInFirstResult: false, markerInLaterResult: true });
     expect(report.mapping).toMatchObject({
-      succeeds: { modelReported: true, model: 'claude-mock', bashApprovals: 1, mappedOk: true },
-      fails: { mappedOk: false, mappedExitCode: 1 },
+      succeeds: { modelReported: true, model: 'claude-mock', bashApprovals: 1, commandMatched: true, rawIsError: false, contentExitCode: null, exitCode: 0, exitCodeAsExpected: true, okFileWritten: true, mappedOk: true },
+      fails: { commandMatched: true, rawIsError: true, contentExitCode: 3, exitCode: 3, expectedExitCode: 3, exitCodeAsExpected: true, okFileWritten: true, mappedOk: false, mappedExitCode: 3 },
     });
     expect(report.budget).toMatchObject({ runs: 8, stoppedByBudget: false });
   }, 60_000);

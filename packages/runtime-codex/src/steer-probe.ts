@@ -6,10 +6,10 @@
  * 记录只有布尔值和数字（事件计数、状态、耗时、token 数、错误码），不记回复正文和账号信息；
  * 例外是映射核对里的 model（执行器回报的模型名，就是要核对的值）。
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LONG_TEXT_PROMPT, MAPPING_COMMANDS, ProbeBudget, STEER_MARKER, STEER_TEXT, WAIT_COMMAND, type ProbeOutcome } from '@paldock/platform';
+import { LONG_TEXT_PROMPT, MAPPING_COMMANDS, mappingPrompt, ProbeBudget, STEER_MARKER, STEER_TEXT, WAIT_COMMAND, type ProbeOutcome } from '@paldock/platform';
 import type { CodexCommand } from './discover.js';
 import { commandResult } from './event-mapping.js';
 import { JsonRpcStdioClient, RpcError } from './json-rpc.js';
@@ -32,9 +32,10 @@ const CASES: Record<CodexSteerCase, CaseSpec> = {
   start: { code: 'C5', prompt: LONG_TEXT_PROMPT, approvalPolicy: 'never', mockTag: '[mock:steer-text]' },
 };
 
+// 模拟执行器带 [mock:run] 时按提示词里反引号中的命令真的跑一遍，退出码是真的
 const MAPPING = [
-  { name: 'succeeds', command: MAPPING_COMMANDS.succeeds, mockTag: '[mock:command]' },
-  { name: 'fails', command: MAPPING_COMMANDS.fails, mockTag: '[mock:command] [mock:command-fail]' },
+  { name: 'succeeds', script: MAPPING_COMMANDS.succeeds, mockTag: '[mock:command] [mock:run]' },
+  { name: 'fails', script: MAPPING_COMMANDS.fails, mockTag: '[mock:command] [mock:run]' },
 ] as const;
 
 export interface CodexSteerOptions {
@@ -61,7 +62,7 @@ class Watch {
   readonly turns = new Map<string, TurnState>();
   readonly order: string[] = [];
   readonly approvals: { method: string; itemId: string | undefined; answer: (decision: string) => void }[] = [];
-  readonly commands = new Map<string, { started: boolean; status?: string; exitCode?: number | null; output: string }>();
+  readonly commands = new Map<string, { started: boolean; command?: string; status?: string; exitCode?: number | null; output: string }>();
   firstDeltaAt = 0;
   tokens = { input: 0, cachedInput: 0, output: 0 };
   private readonly checks = new Set<() => void>();
@@ -78,7 +79,7 @@ class Watch {
 
   onNotification(method: string, params: Record<string, unknown>): void {
     const turnId = (params.turnId as string | undefined) ?? (params.turn as { id?: string } | undefined)?.id;
-    const item = params.item as { type?: string; id?: string; text?: string; status?: string; exitCode?: number | null; aggregatedOutput?: string } | undefined;
+    const item = params.item as { type?: string; id?: string; text?: string; command?: string; status?: string; exitCode?: number | null; aggregatedOutput?: string } | undefined;
     if (method === 'turn/started' && turnId) this.turn(turnId);
     if (method === 'turn/completed' && turnId) this.turn(turnId).status = (params.turn as { status?: string }).status;
     if (method === 'item/agentMessage/delta' && turnId) {
@@ -89,7 +90,7 @@ class Watch {
     if ((method === 'item/started' || method === 'item/completed') && item?.type === 'commandExecution' && item.id) {
       const command = this.commands.get(item.id) ?? { started: false, output: '' };
       command.started = true;
-      if (method === 'item/completed') Object.assign(command, { status: item.status, exitCode: item.exitCode, output: item.aggregatedOutput ?? '' });
+      if (method === 'item/completed') Object.assign(command, { command: item.command, status: item.status, exitCode: item.exitCode, output: item.aggregatedOutput ?? '' });
       this.commands.set(item.id, command);
     }
     if (method === 'thread/tokenUsage/updated') {
@@ -167,7 +168,7 @@ async function openThread(options: CodexSteerOptions, watch: Watch, signal: Abor
         ...(options.effort ? { effort: options.effort } : {}),
       })
     ).turn.id;
-  return { rpc, threadId: started.thread.id, model: typeof started.model === 'string' ? started.model : null, turnStart, close };
+  return { rpc, threadId: started.thread.id, model: typeof started.model === 'string' ? started.model : null, turnStart, close, cwd };
 }
 
 /** C1–C5 的一次：在触发点追加，之后等这一轮结束，再等 graceMs 看有没有自动开下一轮。 */
@@ -243,12 +244,16 @@ async function steerOnce(options: CodexSteerOptions, kind: CodexSteerCase, signa
   }
 }
 
-/** 映射核对的一次：批准命令，看执行器回报的模型和命令结果按适配器的规则映射成什么。 */
+/**
+ * 映射核对的一次：先把脚本落进临时目录，批准命令，看执行器回报的模型、命令条目原样的退出码，和按适配器规则映射成什么。
+ * commandMatched 看命令条目里有没有要求的那条命令（Codex 会在外面套一层 shell，所以不比全等）。
+ */
 async function mappingOnce(options: CodexSteerOptions, spec: (typeof MAPPING)[number], signal: AbortSignal) {
   const watch = new Watch();
   const thread = await openThread(options, watch, signal, 'on-request', () => 'accept');
   try {
-    const prompt = `在当前目录运行这条命令：${spec.command}。必须实际运行；被沙箱拦住时申请权限后再运行。运行完用一句话说结果。`;
+    writeFileSync(join(thread.cwd, spec.script.file), spec.script.source);
+    const prompt = mappingPrompt(spec.script.command, '被沙箱拦住时申请权限后再运行。');
     const turnId = await thread.turnStart(options.mock ? `${prompt} ${spec.mockTag}` : prompt);
     await watch.until(() => watch.finished(turnId), 180_000, signal);
     // 适配器的规则：审批请求的 itemId 就是命令条目的 ID，条目完成时按 status / exitCode 映射
@@ -260,7 +265,11 @@ async function mappingOnce(options: CodexSteerOptions, spec: (typeof MAPPING)[nu
       modelReported: thread.model !== null,
       approvalsRequested: watch.approvals.length,
       approvalMatchedCommand: !!command,
+      commandMatched: command?.command?.includes(spec.script.command) ?? false,
       commandExitCode: command?.exitCode ?? null,
+      expectedExitCode: spec.script.exitCode,
+      exitCodeAsExpected: command?.exitCode === spec.script.exitCode,
+      okFileWritten: existsSync(join(thread.cwd, 'ok.txt')),
       mappedReported: mapped !== null,
       mappedOk: mapped?.ok ?? null,
       turnCompleted: watch.turns.get(turnId)?.status === 'completed',

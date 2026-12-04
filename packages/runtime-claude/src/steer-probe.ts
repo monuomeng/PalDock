@@ -5,10 +5,10 @@
  * 每次都在新的临时目录里起一个新进程（新会话），跑完删临时目录；`--delete-sessions` 时再删掉这次产生的会话记录
  * （只删按会话 ID 对得上的文件）。记录只有布尔值和数字，不记回复正文和账号信息；例外是映射核对里的 model。
  */
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LONG_TEXT_PROMPT, MAPPING_COMMANDS, ProbeBudget, STEER_MARKER, STEER_TEXT, WAIT_COMMAND, type ProbeOutcome } from '@paldock/platform';
+import { LONG_TEXT_PROMPT, MAPPING_COMMANDS, mappingPrompt, ProbeBudget, STEER_MARKER, STEER_TEXT, WAIT_COMMAND, type ProbeOutcome } from '@paldock/platform';
 import { toolResults } from './event-mapping.js';
 import { ClaudeSession, isResult, type Message } from './session.js';
 
@@ -27,9 +27,10 @@ const CASES: Record<ClaudeSteerCase, CaseSpec> = {
   permission: { code: 'L3', prompt: '请用 Write 工具在当前目录创建 hello.txt，内容为 hi。', mockTag: '[mock:file-approval]' },
   after: { code: 'L4', prompt: '只回复 OK 两个字母，不要做其他事。', mockTag: '' },
 };
+// 模拟执行器带 [mock:run] 时按提示词里反引号中的命令真的跑一遍，退出码是真的
 const MAPPING = [
-  { name: 'succeeds', command: MAPPING_COMMANDS.succeeds, mockTag: '[mock:command]' },
-  { name: 'fails', command: MAPPING_COMMANDS.fails, mockTag: '[mock:command] [mock:command-fail]' },
+  { name: 'succeeds', script: MAPPING_COMMANDS.succeeds, mockTag: '[mock:command] [mock:run]' },
+  { name: 'fails', script: MAPPING_COMMANDS.fails, mockTag: '[mock:command] [mock:run]' },
 ] as const;
 
 export interface ClaudeSteerOptions {
@@ -55,7 +56,7 @@ class Watch {
   sessionId: string | undefined;
   model: string | null = null;
   firstStreamAt = 0;
-  toolUses = new Map<string, { ok: boolean; detail: string; done: boolean }>();
+  toolUses = new Map<string, { ok: boolean; detail: string; done: boolean; rawIsError: boolean | null; contentExitCode: number | null }>();
   activityAfterResult = false;
   private readonly checks = new Set<() => void>();
 
@@ -72,7 +73,8 @@ class Watch {
     if (m.type === 'user' && text.includes(STEER_MARKER)) this.replayed = true;
     if (m.type === 'assistant' && m.parent_tool_use_id === null && text.includes(STEER_MARKER)) this.markers[this.results.length] = true;
     if (m.type === 'user') {
-      for (const r of toolResults(m as never)) this.toolUses.set(r.toolUseId, { ok: r.ok, detail: r.detail, done: text.includes('done') });
+      const raw = rawToolResults(content);
+      for (const r of toolResults(m as never)) this.toolUses.set(r.toolUseId, { ok: r.ok, detail: r.detail, done: text.includes('done'), ...raw.get(r.toolUseId)! });
     }
     if (isResult(m)) {
       if (String(m.result ?? '').includes(STEER_MARKER)) this.markers[this.results.length] = true;
@@ -110,6 +112,22 @@ class Watch {
   }
 }
 
+/**
+ * tool_result 块原样的两项，不经过适配器的映射：is_error 的原值（不是布尔值时记 null），
+ * 内容里「Exit code N」的数字（不管 is_error 是什么；没有就是 null）。
+ */
+function rawToolResults(content: unknown) {
+  const blocks = (Array.isArray(content) ? content : []) as { type?: unknown; tool_use_id?: unknown; is_error?: unknown; content?: unknown }[];
+  return new Map(
+    blocks
+      .filter((b) => b?.type === 'tool_result')
+      .map((b) => {
+        const code = /Exit code (-?\d+)/.exec(JSON.stringify(b.content ?? ''))?.[1];
+        return [b.tool_use_id, { rawIsError: typeof b.is_error === 'boolean' ? b.is_error : null, contentExitCode: code === undefined ? null : Number(code) }] as const;
+      }),
+  );
+}
+
 const resultOk = (r: Message | undefined) => r?.subtype === 'success' && r.is_error !== true;
 
 /** 这个进程里删掉的会话记录数（报告里只记个数）。 */
@@ -128,7 +146,7 @@ function openSession(options: ClaudeSteerOptions, watch: Watch, signal: AbortSig
     }));
   signal.addEventListener('abort', () => void close());
   const prompt = (spec: { prompt: string; mockTag: string }) => (options.mock && spec.mockTag ? `${spec.prompt} ${spec.mockTag}` : spec.prompt);
-  return { session, close, prompt };
+  return { session, close, prompt, cwd };
 }
 
 /** L1–L4 的一次：在触发点追加，之后等 result；再等 graceMs 看有没有第二个 result（排到下一轮）。 */
@@ -185,24 +203,37 @@ async function steerOnce(options: ClaudeSteerOptions, kind: ClaudeSteerCase, rep
   }
 }
 
-/** 映射核对的一次：批准 Bash，看 system/init 回报的模型和工具结果按适配器的规则映射成什么。 */
+/**
+ * 映射核对的一次：先把脚本落进临时目录，批准 Bash，看 system/init 回报的模型、工具结果的原样字段，和按适配器规则映射成什么。
+ * 实际退出码：Claude Code 只在内容里写「Exit code N」，没写且 is_error 不是 true 时按 0 算。
+ */
 async function mappingOnce(options: ClaudeSteerOptions, spec: (typeof MAPPING)[number], signal: AbortSignal) {
   const watch = new Watch();
-  let approvals = 0;
-  const decide = (tool: string) => (tool === 'Bash' ? (approvals++, true) : false);
-  const { session, close, prompt } = openSession(options, watch, signal, [], decide);
+  const commands: string[] = [];
+  const decide = (tool: string, input: Record<string, unknown>) => (tool === 'Bash' ? (commands.push(String(input.command ?? '')), true) : false);
+  const { session, close, prompt, cwd } = openSession(options, watch, signal, [], decide);
   try {
-    session.send(prompt({ prompt: `用 Bash 在当前目录运行这条命令：${spec.command}。必须实际运行，运行完用一句话说结果。`, mockTag: spec.mockTag }));
+    writeFileSync(join(cwd, spec.script.file), spec.script.source);
+    session.send(prompt({ prompt: mappingPrompt(spec.script.command), mockTag: spec.mockTag }));
     await watch.until(() => watch.results.length > 0, 180_000, signal);
-    const results = [...watch.toolUses.values()];
+    // 最后一条工具结果就是批准的那条命令
+    const last = [...watch.toolUses.values()].at(-1);
+    const exitCode = last ? (last.contentExitCode ?? (last.rawIsError === true ? null : 0)) : null;
     return {
       model: watch.model,
       modelReported: watch.model !== null,
-      bashApprovals: approvals,
-      toolResultsReported: results.length,
-      // 适配器按 tool_result 的 is_error 映射：最后一条就是批准的那条命令
-      mappedOk: results.at(-1)?.ok ?? null,
-      mappedExitCode: Number(/命令退出码 (-?\d+)/.exec(results.at(-1)?.detail ?? '')?.[1] ?? NaN) || null,
+      bashApprovals: commands.length,
+      commandMatched: commands.at(-1)?.trim() === spec.script.command,
+      toolResultsReported: watch.toolUses.size,
+      rawIsError: last?.rawIsError ?? null,
+      contentExitCode: last?.contentExitCode ?? null,
+      expectedExitCode: spec.script.exitCode,
+      exitCode,
+      exitCodeAsExpected: exitCode === spec.script.exitCode,
+      okFileWritten: existsSync(join(cwd, 'ok.txt')),
+      // 适配器按 tool_result 的 is_error 映射
+      mappedOk: last?.ok ?? null,
+      mappedExitCode: Number(/命令退出码 (-?\d+)/.exec(last?.detail ?? '')?.[1] ?? NaN) || null,
       resultOk: resultOk(watch.results[0]),
       ...watch.tokens(),
     };
