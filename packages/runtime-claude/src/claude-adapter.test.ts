@@ -266,6 +266,66 @@ describe('Claude 适配器（模拟 CLI）', () => {
   });
 });
 
+describe('Claude 中途插话（AU-09 第 1 条：有没处理到的插话时不在第一个 result 就结束）', () => {
+  const steerAdapter = (steerGraceMs = 5_000) => new ClaudeAdapter({ configuredPath: MOCK_CLAUDE_PATH, configDir: home, interruptWaitMs: 2_000, requestTimeoutMs: 10_000, steerGraceMs });
+
+  /** 出第一段字以后插一句话，等到终态。 */
+  async function steerDuring(prompt: string, claude = steerAdapter(), text = '改成只改 Telegram ZEBRA-17') {
+    const { events, finished, run } = await runToEnd(prompt, { claude });
+    while (!events.some((e) => e.type === 'output_delta')) await new Promise((r) => setTimeout(r, 10));
+    expect(run.steer?.('steer_1', text)).toBe(true);
+    await finished;
+    const results = events.filter((e) => ['completed', 'failed', 'interrupted', 'disconnected'].includes(e.type));
+    return { events, results, statuses: ofType(events, 'steer_status').map((e) => `${e.id}:${e.status}`), run };
+  }
+
+  it('这一轮里读到并处理了：回显后开始新一段回复，第一个 result 就结束', async () => {
+    const { results, statuses } = await steerDuring('[mock:steer-text]');
+    expect(statuses).toEqual(['steer_1:read', 'steer_1:handled']);
+    expect(results).toEqual([expect.objectContaining({ type: 'completed', finalMessage: expect.stringContaining('ZEBRA-17') })]);
+  });
+
+  it('读到了但第一个 result 没处理（L1）：压下第一个 result，等第二个 result 才结束，最后的回复是处理插话的那段', async () => {
+    const { results, statuses } = await steerDuring('[mock:steer-next]');
+    expect(statuses).toEqual(['steer_1:read', 'steer_1:handled']);
+    expect(results).toEqual([expect.objectContaining({ type: 'completed', finalMessage: '收到插话：改成只改 Telegram ZEBRA-17', usage: expect.any(Object) })]);
+  });
+
+  it('第一个 result 时还没回显（命令跑着读不进来）：照样等，回显、处理后才结束', async () => {
+    const { results, statuses } = await steerDuring('[mock:steer-next echo=late]');
+    expect(statuses).toEqual(['steer_1:read', 'steer_1:handled']);
+    expect(results).toEqual([expect.objectContaining({ type: 'completed', finalMessage: expect.stringContaining('收到插话') })]);
+  });
+
+  it('等不到第二个 result：到时按第一个 result 结束，插话记送达未知，不重发', async () => {
+    const started = Date.now();
+    const { results, statuses, run } = await steerDuring('[mock:steer-drop]', steerAdapter(400));
+    expect(Date.now() - started).toBeGreaterThanOrEqual(400);
+    expect(statuses).toEqual(['steer_1:unknown']);
+    expect(results).toEqual([expect.objectContaining({ type: 'completed', finalMessage: '模拟执行完成：已写入 mock-change.txt。' })]);
+    expect(run.steer?.('steer_2', '再说一句')).toBe(false);
+  });
+
+  it('首条提示词的回显不算插话；没有插话时第一个 result 就结束', async () => {
+    const { events, finished } = await runToEnd('[mock:steer-next]', { claude: steerAdapter() });
+    await finished;
+    expect(ofType(events, 'steer_status')).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ type: 'completed', finalMessage: '模拟执行完成：已写入 mock-change.txt。' });
+  });
+
+  it('压着第一个 result 时叫停：按中断结束，插话记送达未知', async () => {
+    const { events, finished, run } = await runToEnd('[mock:steer-drop]', { claude: steerAdapter(30_000) });
+    while (!events.some((e) => e.type === 'output_delta')) await new Promise((r) => setTimeout(r, 10));
+    run.steer?.('steer_1', '换个做法');
+    while (!events.some((e) => e.type === 'output_delta' && e.text === '完成。')) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 100));
+    await run.cancel();
+    await finished;
+    expect(ofType(events, 'steer_status').map((e) => e.status)).toEqual(['unknown']);
+    expect(events.at(-1)).toMatchObject({ type: 'interrupted' });
+  });
+});
+
 describe('Claude 事件映射', () => {
   it('相对路径按工作目录解析；路径缺失时 paths 为空（风险按目录外）', () => {
     expect(toApprovalRequest('Edit', { file_path: 'src/a.ts' }, 'r1', cwd)).toMatchObject({ kind: 'file_change', paths: [join(cwd, 'src/a.ts')] });

@@ -147,7 +147,12 @@ export type RuntimeEvent =
    */
   | { type: 'tool_activity'; phase: 'start' | 'output' | 'end'; kind: ToolActivityKind }
   /** 执行器要问你（Claude 的 AskUserQuestion）：不是审批，转到原对话当作待答问题，答了再交回（2026-11-27 实测）。 */
-  | { type: 'user_question'; nativeRequestId: string; questions: RuntimeQuestion[] };
+  | { type: 'user_question'; nativeRequestId: string; questions: RuntimeQuestion[] }
+  /**
+   * 中途插话（steer）走到哪一步（AU-09，research-task-analysis.md 4.3、4.4）：read = 执行器读进去了（Claude 的回显），
+   * handled = 读进去之后执行器开始了新的一段回复，这次 Run 会处理它；unknown = Run 结束时还没处理到（送达未知，不自动重发）。
+   */
+  | { type: 'steer_status'; id: string; status: 'read' | 'handled' | 'unknown' };
 
 /** 工具调用的类别：命令、改文件、看文件、PalDock 自己的工具、别的工具（联网搜索、其他 MCP）。 */
 export type ToolActivityKind = 'command' | 'edit' | 'read' | 'paldock' | 'other';
@@ -170,6 +175,8 @@ export interface RuntimeRun {
   readonly pid?: number | undefined;
   /** 交回你对 user_question 的答复；answer 为 null 表示问不到你（执行器按最稳妥的理解继续）。 */
   answerQuestion?(nativeRequestId: string, answer: string | null): void;
+  /** 这一轮进行中追加一条你的话（AU-09）；id 是宿主的投递编号。返回 false 表示没能交给执行器（这次 Run 已结束、管道已关）。 */
+  steer?(id: string, text: string): boolean;
 }
 
 /** 核对某个 turn 的结果：只认这个 turn，不拿同一 thread 里别的 turn 顶替。 */

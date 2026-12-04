@@ -156,6 +156,8 @@ const textOf = (entry: TranscriptEntry) =>
     .filter((b) => b.type === 'text' && typeof b.text === 'string')
     .map((b) => b.text as string)
     .join('');
+/** stream-json 里一条 user 消息的文字（插话回显按原文对时用）。 */
+export const textOfUser = (message: ClaudeMessage) => textOf(message as TranscriptEntry);
 const isInterrupt = (entry: TranscriptEntry) => entry.type === 'user' && textOf(entry).startsWith(INTERRUPT_MARKER);
 /** 用户新发的一句话（不是工具结果、不是中断标记），标志着上一个 turn 已经过去。 */
 const isPrompt = (entry: TranscriptEntry) =>

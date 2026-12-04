@@ -40,6 +40,10 @@
 // AU-08 插话：一轮进行中收到的 user 消息记下来，这一轮里用上（不另开一轮）；开着 --replay-user-messages 时
 //   每条收到的 user 消息都原样回写到 stdout。这只是让探测脚本能在云端跑通的约定，不代表真实 CLI 的行为：
 //   提示词或这一轮里追加的消息里出现 ZEBRA-17 时，最后的回复末尾加一行 ZEBRA-17。
+//   这一轮里用上追加的消息时，最后那段回复前先发一个 message_start（宿主据此认为插话在这次 Run 里处理了）。
+//   [mock:steer-next]      （AU-09）慢慢出字约 1 秒；追加的消息这一轮不用，result 之后另起一轮回复它、再出一个 result（L1 的情形）；
+//                          加 echo=late：回显也压到第一个 result 之后（命令跑着时读不进来的情形）
+//   [mock:steer-drop]      （AU-09）慢慢出字约 1 秒；追加的消息既不回显也不处理，只出一个 result
 // 默认：写入 mock-change.txt，流式输出几段文字后完成。
 // 协调助手的唤醒提示词只看这次的消息或事件里的指令，后面的摘要、最近的对话、任务板、历史片段里的不算：
 // 任务板会列出别的任务的目标，里面的指令不是给协调助手的（不然长日志任务会让协调助手也刷一遍日志）。
@@ -100,7 +104,7 @@ const ask = async (tool_name, input, tool_use_id) => (await controlRequest({ sub
 const toolResult = (tool_use_id, content, is_error) =>
   send({ type: 'user', session_id: sessionId, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id, content, is_error }] } });
 
-const state = { interrupted: false, initialized: false, busy: false, steered: [] };
+const state = { interrupted: false, initialized: false, busy: false, steered: [], steerMode: null, heldEchoes: [] };
 const usage = { input_tokens: 12, output_tokens: 34, cache_read_input_tokens: 5, cache_creation_input_tokens: 6 };
 const modelUsage = {
   'claude-mock-main': { inputTokens: 10, outputTokens: 30, cacheReadInputTokens: 5, cacheCreationInputTokens: 6, costUSD: 0.01 },
@@ -131,9 +135,32 @@ const logLine = (i) =>
     ? `[${String(i).padStart(5, '0')}] FAIL packages/demo/src/module-${i}.test.ts > 长输出 > 断言\n    AssertionError: expected ${'x'.repeat(120)} to equal ${'y'.repeat(120)}\n    at file:///repo/packages/demo/src/module-${i}.test.ts:${i % 300}:17\n`
     : `[${String(i).padStart(5, '0')}] PASS packages/demo/src/module-${i}.test.ts (${(i * 7) % 900} ms)\n`;
 
+const messageStart = () => send({ type: 'stream_event', session_id: sessionId, parent_tool_use_id: null, event: { type: 'message_start', message: { role: 'assistant' } } });
+const echo = (message) => args.includes('--replay-user-messages') && send({ ...message, session_id: sessionId, isReplay: true });
+
+/** [mock:steer-next] / [mock:steer-drop]：这一轮里追加的消息怎么处理（见文件开头）。 */
+function steerModeOf(text) {
+  if (text.includes('[mock:steer-drop]')) return 'drop';
+  if (/\[mock:steer-next echo=late\]/.test(text)) return 'next-late';
+  return text.includes('[mock:steer-next') ? 'next' : null;
+}
+
+/** 第一个 result 之后：补发压下的回显，另起一轮回复这一轮没用上的插话。 */
+async function followUp(pending) {
+  for (const message of state.heldEchoes.splice(0)) echo(message);
+  if (pending.length === 0) return;
+  await sleep(50);
+  messageStart();
+  const final = `收到插话：${pending.join(' / ')}`;
+  reply(final);
+  result({ subtype: 'success', is_error: false, result: final });
+}
+
 async function runTurn(text, cwd) {
   state.interrupted = false;
   state.steered = [];
+  state.steerMode = steerModeOf(text);
+  if (state.steerMode) for (let i = 0; i < 25; i++) delta(`${i} `), await sleep(40);
   if (text.includes('[mock:crash]')) process.exit(1);
   if (text.includes('[mock:slow]') || text.includes('[mock:ignore-interrupt]')) {
     for (let i = 0; i < 100; i++) {
@@ -276,12 +303,18 @@ async function runTurn(text, cwd) {
     writeFileSync(join(cwd, 'mock-change.txt'), 'mock\n');
   }
   if (resumeId) final = `已恢复：${final}`;
-  if ([text, ...state.steered].some((t) => t.includes('ZEBRA-17'))) final += '\nZEBRA-17';
+  const pending = state.steerMode ? state.steered : [];
+  if ([text, ...(state.steerMode ? [] : state.steered)].some((t) => t.includes('ZEBRA-17'))) final += '\nZEBRA-17';
+  if (!state.steerMode && state.steered.length > 0) messageStart();
   state.steered = [];
   delta('完成。');
   reply(final);
   if (text.includes('[mock:crash-after-complete]')) process.exit(1);
   result({ subtype: 'success', is_error: false, result: final });
+  const mode = state.steerMode;
+  state.steerMode = null;
+  if (mode === 'drop') state.heldEchoes = [];
+  else if (mode) await followUp(pending);
 }
 
 /** 像真实 CLI 一样按 --mcp-config 启动 MCP 服务器，走一遍 initialize、tools/list、tools/call。 */
@@ -348,7 +381,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (message.type !== 'user') return;
   const text = (message.message?.content ?? []).map((b) => b.text ?? '').join('');
-  if (args.includes('--replay-user-messages')) send({ ...message, session_id: sessionId, isReplay: true });
+  if (state.busy && (state.steerMode === 'drop' || state.steerMode === 'next-late')) state.heldEchoes.push(message);
+  else echo(message);
   if (state.busy) return void state.steered.push(text);
   if (!state.initialized) {
     state.initialized = true;

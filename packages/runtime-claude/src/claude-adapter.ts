@@ -19,7 +19,7 @@ import { RuntimeError, runtimeErrorKind, type RuntimeErrorKind } from '@paldock/
 import { killProcessTree, readFrames, writeFrame } from '@paldock/platform';
 import { questionResponse, questionsOf } from './ask-user.js';
 import { claudeLoggedIn, claudeVersion, commandEnv, meetsMinimum, MIN_CLAUDE_VERSION, resolveClaudeCommand, type ClaudeCommand } from './discover.js';
-import { isReasoning, permissionResponse, resultEvent, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, type ClaudeMessage } from './event-mapping.js';
+import { isReasoning, permissionResponse, resultEvent, textOfUser, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, type ClaudeMessage } from './event-mapping.js';
 
 const CLAUDE_MODEL_ALIASES = [
   ['opus', 'Opus（最新版）'],
@@ -38,6 +38,8 @@ export interface ClaudeAdapterOptions {
   requestTimeoutMs?: number;
   /** 额外的环境变量（例如测试用的模拟开关），在白名单之上合并。 */
   extraEnv?: Record<string, string>;
+  /** 第一个 result 到达时还有没处理到的插话：最多再等下一个 result 多久（AU-09），到了就结束、插话记送达未知。 */
+  steerGraceMs?: number;
 }
 
 /** 越界写入（写文件工具、Shell）全部经宿主审批；Shell 获批后能写到哪里不受限制，见 P3-00 实测记录。 */
@@ -60,11 +62,16 @@ const CLI_ARGS = [
   '--output-format', 'stream-json',
   '--verbose',
   '--include-partial-messages',
+  // 读进去的 user 消息原样回写到 stdout：插话「已读到」靠它（AU-08 实测，research-task-analysis.md 4.1）
+  '--replay-user-messages',
   '--permission-prompt-tool', 'stdio',
   '--permission-mode', 'default',
   '--strict-mcp-config',
   '--setting-sources', '',
 ];
+
+/** 第一个 result 之后等处理插话的下一个 result 的上限（监督线程 2026-12-04：从第一个 result 到达时起算）。 */
+export const CLAUDE_STEER_GRACE_MS = 120_000;
 
 /** stderr 只留最后一段，启动失败时附在错误信息里。 */
 const STDERR_TAIL = 2000;
@@ -81,7 +88,7 @@ export class ClaudeAdapter implements RuntimeAdapter {
     this.configuredPath = configuredPath;
     this.configDir = configDir ?? join(homedir(), '.claude');
     const extraEnv = { ...options.extraEnv, ...(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}) };
-    this.options = { interruptWaitMs: 10_000, requestTimeoutMs: 60_000, ...options, extraEnv };
+    this.options = { interruptWaitMs: 10_000, requestTimeoutMs: 60_000, steerGraceMs: CLAUDE_STEER_GRACE_MS, ...options, extraEnv };
   }
 
   async discover(): Promise<RuntimeDiscovery> {
@@ -174,6 +181,10 @@ class ClaudeRun implements RuntimeRun {
   /** 已开始、还没结果的工具调用 → 类别（4.7 第 2 条）。 */
   private readonly toolKinds = new Map<string, ToolActivityKind>();
   private readonly completedWaiters: (() => void)[] = [];
+  /** 这次 Run 里交给执行器的插话：投递编号 → 原文和走到哪一步（written 写进了 stdin，read 有回显，handled 回显后开始了新一段回复）。 */
+  private readonly steers = new Map<string, { text: string; status: 'written' | 'read' | 'handled' }>();
+  /** 有没处理到的插话时先压下的 result，等下一个 result 或到时。 */
+  private held: { result: ClaudeMessage; timer: NodeJS.Timeout } | undefined;
 
   constructor(
     private readonly cmd: ClaudeCommand,
@@ -256,8 +267,16 @@ class ClaudeRun implements RuntimeRun {
     reply(answer);
   }
 
+  steer(id: string, text: string): boolean {
+    if (this.finished || !this.child || this.child.stdin.destroyed || !this.child.stdin.writable) return false;
+    this.steers.set(id, { text, status: 'written' });
+    this.write({ type: 'user', uuid: id, session_id: '', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text }] } });
+    return true;
+  }
+
   async dispose(): Promise<void> {
     this.disposing = true;
+    if (this.held) clearTimeout(this.held.timer);
     for (const id of [...this.approvals.keys()]) this.respondApproval(id, 'cancel');
     for (const id of [...this.asks.keys()]) this.answerQuestion(id, null);
     if (!this.child) return;
@@ -285,6 +304,8 @@ class ClaudeRun implements RuntimeRun {
         if (message.parent_tool_use_id == null && event?.type === 'content_block_delta' && event.delta?.type === 'text_delta' && typeof event.delta.text === 'string') {
           this.emit({ type: 'output_delta', text: event.delta.text });
         } else if (isReasoning(event)) this.emit({ type: 'reasoning' });
+        // 读进插话之后开始了新的一段回复：这次 Run 会处理它（research-task-analysis.md 4.3「回显之后的第一个结果里处理了」）
+        if (message.parent_tool_use_id == null && event?.type === 'message_start') this.advanceSteers('read', 'handled');
         return;
       }
       case 'assistant':
@@ -295,6 +316,7 @@ class ClaudeRun implements RuntimeRun {
         }
         return;
       case 'user':
+        if (message.isReplay === true) return this.onReplay(message);
         for (const r of toolResults(message)) {
           const kind = this.toolKinds.get(r.toolUseId);
           if (kind !== undefined) {
@@ -319,11 +341,55 @@ class ClaudeRun implements RuntimeRun {
       }
       case 'result':
         if (!this.threadId) return;
-        this.finish(resultEvent(message, this.interruptRequested));
-        // 结束进程树之前让宿主记下还活着、将随之被结束的进程（AU-14）
-        void (this.beforeExit?.() ?? Promise.resolve()).catch(() => {}).finally(() => void this.dispose());
-        return;
+        return this.onResult(message);
     }
+  }
+
+  /**
+   * 一轮的 result：还有交出去、没处理到的插话时不结束（AU-09 第 1 条）。执行器读进来以后会再出一个 result，
+   * 等它（最多 steerGraceMs）；用量按最后那个 result 记，和只有一个 result 时同一口径。
+   */
+  private onResult(result: ClaudeMessage): void {
+    const event = resultEvent(result, this.interruptRequested);
+    if (this.held) clearTimeout(this.held.timer);
+    this.held = undefined;
+    if (event.type === 'completed' && [...this.steers.values()].some((s) => s.status !== 'handled')) {
+      this.held = { result, timer: setTimeout(() => this.endTurn(event), this.options.steerGraceMs) };
+      return;
+    }
+    this.endTurn(event);
+  }
+
+  /** 结束这次 Run：没处理到的插话记送达未知，然后结束进程树（之前让宿主记下还活着、将随之被结束的进程，AU-14）。 */
+  private endTurn(event: RuntimeEvent): void {
+    this.held = undefined;
+    this.abandonSteers();
+    this.finish(event);
+    void (this.beforeExit?.() ?? Promise.resolve()).catch(() => {}).finally(() => void this.dispose());
+  }
+
+  /** 回显：按投递编号（uuid）对上插话，对不上时按原文对（真实 CLI 回显带不带 uuid 待设备核对）；首条提示词的回显不管。 */
+  private onReplay(message: ClaudeMessage): void {
+    const uuid = typeof message.uuid === 'string' ? message.uuid : '';
+    const text = textOfUser(message);
+    const id = this.steers.has(uuid) ? uuid : [...this.steers].find(([, s]) => s.status === 'written' && s.text === text)?.[0];
+    const steer = id === undefined ? undefined : this.steers.get(id);
+    if (!id || steer?.status !== 'written') return;
+    steer.status = 'read';
+    this.emit({ type: 'steer_status', id, status: 'read' });
+  }
+
+  private advanceSteers(from: 'read', to: 'handled'): void {
+    for (const [id, steer] of this.steers) {
+      if (steer.status !== from) continue;
+      steer.status = to;
+      this.emit({ type: 'steer_status', id, status: to });
+    }
+  }
+
+  private abandonSteers(): void {
+    for (const [id, steer] of this.steers) if (steer.status !== 'handled') this.emit({ type: 'steer_status', id, status: 'unknown' });
+    this.steers.clear();
   }
 
   private onInit(sessionId: string): void {
@@ -375,12 +441,21 @@ class ClaudeRun implements RuntimeRun {
     if (this.disposing || this.finished) return;
     // 拿到会话之前退出：start() 按启动失败拒绝（例如要恢复的会话不存在），不上报断线
     if (!this.threadId) return this.failStart(`Claude Code 启动失败（${reason}）`, 'exited');
+    // 压着一个 result 时进程没了：这一轮本身已经完成，插话记送达未知
+    if (this.held) {
+      clearTimeout(this.held.timer);
+      this.abandonSteers();
+      return this.finish(resultEvent(this.held.result, false));
+    }
+    this.abandonSteers();
     this.finish({ type: 'disconnected', message: `Claude Code 意外退出（${reason}）`, kind: 'exited' });
   }
 
   /** 执行器不响应中断时直接结束进程树，按「已中断」上报。 */
   private async forceStop(): Promise<void> {
     if (this.finished) return;
+    if (this.held) clearTimeout(this.held.timer);
+    this.abandonSteers();
     this.finish({ type: 'interrupted' });
     await this.dispose();
   }
