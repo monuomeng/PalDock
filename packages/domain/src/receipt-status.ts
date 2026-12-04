@@ -4,11 +4,11 @@
  * 不正常时说原因：30 秒没开始写为什么、你能做什么；10 分钟没有任何新动静算「可能卡住了」。
  * 桌面页面和渠道卡片共用（构建时复制给页面，见 scripts/copy-shared.mjs），所以这个文件只能有编译后消失的 import type。
  */
-import type { ReceiptProgress } from '@paldock/contracts';
+import type { ReceiptProgress, ReceiptWaitingFor } from '@paldock/contracts';
 
 /**
- * 最近一条宿主事件的类别：写回复、运行命令、改文件、等审批、调用 PalDock 工具。
- * 没有「读代码」：执行器自己读文件不报事件（自动放行的命令也不报），宿主核实不了。
+ * 最近一条宿主事件的类别：写回复、运行命令、改文件、等审批、调用 PalDock 工具，
+ * 以及执行器报的推理、看文件、别的工具（4.7 第 2 条：tool_activity、reasoning 事件）。
  */
 export type ReceiptActivity = NonNullable<ReceiptProgress['last']>['kind'];
 
@@ -24,8 +24,10 @@ export interface ReceiptStatus {
   text: string;
   /** 30 秒还没开始时的原因和你能做什么；没有为 null。 */
   reason: string | null;
-  /** 10 分钟没有任何新动静（在等审批的除外）：可能卡住了（只提醒一次由调用方管）。 */
+  /** 10 分钟没有任何新动静（在等人的除外）：可能卡住了（只提醒一次由调用方管）。 */
   stalled: boolean;
+  /** 卡住时说的一句：有命令在跑写「一条命令已经跑了 N 分钟，没有输出」，否则「N 分钟没有新动静」；没卡住为 null。 */
+  stallText: string | null;
 }
 
 export const RECEIPT_LIMITS = { notStartedMs: 30_000, stalledMs: 10 * 60_000, minEditMs: 15_000 } as const;
@@ -36,6 +38,9 @@ const ACTIVITY_TEXT: Record<ReceiptActivity, string> = {
   file: '改文件',
   approval: '等待审批',
   tool: '查看任务和项目',
+  reasoning: '思考',
+  read: '查看文件',
+  other: '调用工具',
 };
 
 /** 「40 秒」「3 分钟」「1 小时 5 分钟」。 */
@@ -52,28 +57,70 @@ const WAIT_REASON: Record<ReceiptWait, string> = {
   starting: '执行器还在启动（第一次启动、网络慢时会久一点）；一直不动的话到电脑上「设置 → 助手」点「重新检测」。',
 };
 
+/** 在等什么（4.7 第 2 条）：「在等你批准 · 已等 3 分钟」「在等你做：在你那边跑一段查询 · 已等 3 分钟」「在等长任务「导出数据」跑完 · 已运行 12 分钟」。 */
+export function waitingForText(w: ReceiptWaitingFor, nowMs: number): string {
+  const since = elapsedText(nowMs - w.sinceMs);
+  switch (w.kind) {
+    case 'approval':
+      return `在等你批准${w.label ? `：${w.label}` : ''} · 已等 ${since}`;
+    case 'question':
+      return `在等你回答${w.label ? ` ${w.label}` : '问题'} · 已等 ${since}`;
+    case 'user_action':
+      return `在等你做${w.label ? `：${w.label}` : '一件事'} · 已等 ${since}`;
+    case 'job':
+      return `在等长任务${w.label ? `「${w.label}」` : ''}跑完 · 已运行 ${since}`;
+  }
+}
+
+/** 正在跑的执行器有没有进展（协调助手的回执和任务群成员的状态共用，4.7 第 2 条）。 */
+export interface WorkProgress {
+  startedMs: number;
+  last: ReceiptProgress['last'];
+  command?: ReceiptProgress['command'];
+  waitingFor?: ReceiptProgress['waitingFor'];
+}
+
+/**
+ * 在跑的这一轮：在等人的不算卡住，写在等什么；最近一次动静（开始、最近一条事件里晚的）过了 10 分钟算卡住，
+ * 有命令在跑写「一条命令已经跑了 N 分钟，没有输出」。
+ */
+export function workState(p: WorkProgress, nowMs: number): { text: string; stalled: boolean; stallText: string | null } {
+  if (p.waitingFor) return { text: waitingForText(p.waitingFor, nowMs), stalled: false, stallText: null };
+  const used = elapsedText(nowMs - p.startedMs);
+  const quietMs = nowMs - Math.max(p.startedMs, p.last?.atMs ?? 0);
+  const stalled = quietMs >= RECEIPT_LIMITS.stalledMs && p.last?.kind !== 'approval';
+  const stallText = stalled ? (p.command ? commandStallText(p.command, nowMs) : `${elapsedText(quietMs)}没有新动静，可能卡住了`) : null;
+  if (stallText) return { text: `还在处理 · 已用 ${used} · ${stallText}`, stalled, stallText };
+  // 一分钟以内只说开始了；之后带上最近在做什么
+  const text = nowMs - p.startedMs < 60_000 || !p.last ? `已开始处理 · 已用 ${used}` : `还在处理 · 已用 ${used} · 最近在：${ACTIVITY_TEXT[p.last.kind]}`;
+  return { text, stalled, stallText };
+}
+
+/** 「一条命令已经跑了 12 分钟，没有输出」；跑的中途有过输出的写「最近 10 分钟没有输出」。 */
+function commandStallText(command: NonNullable<ReceiptProgress['command']>, nowMs: number): string {
+  const ran = `一条命令已经跑了 ${elapsedText(nowMs - command.sinceMs)}`;
+  return command.outputMs === null ? `${ran}，没有输出` : `${ran}，最近 ${elapsedText(nowMs - command.outputMs)}没有输出`;
+}
+
 export function receiptStatus(input: ReceiptInput): ReceiptStatus {
   const { nowMs } = input;
-  if (input.wake === 'done') return { stage: 'replied', text: '已回复', reason: null, stalled: false };
+  if (input.wake === 'done') return { stage: 'replied', text: '已回复', reason: null, stalled: false, stallText: null };
   if (input.wake === 'failed' || input.wake === 'dropped') {
-    return { stage: 'failed', text: `这一轮没做成${input.failure ? `：${input.failure}` : ''}`, reason: null, stalled: false };
+    return { stage: 'failed', text: `这一轮没做成${input.failure ? `：${input.failure}` : ''}`, reason: null, stalled: false, stallText: null };
   }
-  // 最近一次有动静的时间：收到、开始、最近一条宿主事件里最晚的；最近在等审批的是在等人，不算卡住
-  const lastMs = Math.max(input.receivedMs, input.startedMs ?? 0, input.last?.atMs ?? 0);
-  const stalled = nowMs - lastMs >= RECEIPT_LIMITS.stalledMs && input.last?.kind !== 'approval';
   if (input.startedMs === null) {
     // 前面有别的：排队；前面没有了（马上轮到或已交给执行器）：在启动
     const queued = input.wake === 'pending' && input.ahead > 0;
     const wait: ReceiptWait = queued ? 'ahead' : (input.waiting ?? 'starting');
     const late = nowMs - input.receivedMs >= RECEIPT_LIMITS.notStartedMs;
+    const stalled = nowMs - input.receivedMs >= RECEIPT_LIMITS.stalledMs;
     const text = queued ? `已收到，排在第 ${input.ahead + 1} 个` : '已收到，正在启动协调助手';
-    return { stage: queued ? 'queued' : 'starting', text: `${text} · 已等 ${elapsedText(nowMs - input.receivedMs)}`, reason: late ? WAIT_REASON[wait] : null, stalled };
+    const stallText = stalled ? `${elapsedText(nowMs - input.receivedMs)}没有新动静，可能卡住了` : null;
+    return { stage: queued ? 'queued' : 'starting', text: `${text} · 已等 ${elapsedText(nowMs - input.receivedMs)}`, reason: late ? WAIT_REASON[wait] : null, stalled, stallText };
   }
-  const used = elapsedText(nowMs - input.startedMs);
-  const queue = behindText(input.behind);
-  // 一分钟以内只说开始了；之后带上最近在做什么
-  if (nowMs - input.startedMs < 60_000 || !input.last) return { stage: 'working', text: `协调助手已开始处理 · 已用 ${used}${queue}`, reason: null, stalled };
-  return { stage: 'working', text: `还在处理 · 已用 ${used} · 最近在：${ACTIVITY_TEXT[input.last.kind]}${queue}`, reason: null, stalled };
+  const state = workState({ startedMs: input.startedMs, last: input.last, command: input.command ?? null, waitingFor: input.waitingFor ?? null }, nowMs);
+  const text = state.text.startsWith('已开始处理') ? `协调助手${state.text}` : state.text;
+  return { stage: 'working', text: `${text}${behindText(input.behind)}`, reason: null, stalled: state.stalled, stallText: state.stallText };
 }
 
 /** 「 · 后面还有 3 条在等：你的消息 1 条、任务动态 2 条」；没有在等的为空（长调研时你能看出自己的话在排队，research-task-analysis.md 2.4.1）。 */

@@ -147,6 +147,16 @@ export interface ConversationDetail {
 /**
  * 一次唤醒现在的回执输入（AU-15）：宿主能核实的进度，不含现在时间；状态句由 @paldock/domain 的 receiptStatus 算。
  */
+/**
+ * 在等什么（4.7 第 2 条）：批准、回答问题、你那边要做的事（需要你做的卡片）、托管的长任务跑完。
+ * label 是给人看的一句（卡片标题、长任务名）；只说是什么，不贴命令原文。
+ */
+export interface ReceiptWaitingFor {
+  kind: 'approval' | 'question' | 'user_action' | 'job';
+  label: string | null;
+  sinceMs: number;
+}
+
 export interface ReceiptProgress {
   /** 收到这句话的时间（毫秒）。 */
   receivedMs: number;
@@ -159,7 +169,11 @@ export interface ReceiptProgress {
   /** 还没开时卡在哪一步：同时在跑的助手满了、执行器在启动。 */
   waiting: 'busy' | 'starting' | null;
   /** 最近一条宿主事件（类别，不含命令原文）。 */
-  last: { atMs: number; kind: 'reply' | 'command' | 'file' | 'approval' | 'tool' } | null;
+  last: { atMs: number; kind: 'reply' | 'command' | 'file' | 'approval' | 'tool' | 'reasoning' | 'read' | 'other' } | null;
+  /** 正在跑的一条命令（执行器报了开始、还没报结束，4.7 第 2 条）：开始的时间、最近一次有输出的时间；没有为 null，旧版本没有。 */
+  command?: { sinceMs: number; outputMs: number | null } | null;
+  /** 在等人（批准、回答问题）：等的是什么、从什么时候起；这时不算卡住。没有为 null，旧版本没有。 */
+  waitingFor?: ReceiptWaitingFor | null;
   /** 没做成时的原因。 */
   failure: string | null;
   /** 在处理时，同一对话里排在后面等着的：你的消息几条、任务动态几条（research-task-analysis.md 2.4.1）。 */

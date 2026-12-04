@@ -78,10 +78,11 @@ export class ReceiptService {
     const conversation = store.channels.getConversation(receipt.conversationId);
     if (!wake || !conversation) return this.close(receipt.conversationId, wakeId);
     const nowMs = now().getTime();
-    const status = receiptStatus({ ...receiptInput(store, this.deps.supervisor, wake), nowMs });
+    const input = receiptInput(store, this.deps.supervisor, wake);
+    const status = receiptStatus({ ...input, nowMs });
     const final = isFinal(status);
-    // 只对在跑的提醒：排队的叫停停不到它自己
-    if (status.stalled && status.stage === 'working' && store.receipts.markStall(wakeId)) this.stallNotice(conversation, wakeId);
+    // 只对在跑的提醒：排队的叫停停不到它自己；有命令在跑时说是命令跑了多久没输出（4.7 第 2 条）
+    if (status.stalled && status.stage === 'working' && store.receipts.markStall(wakeId)) this.stallNotice(conversation, wakeId, input.command ? status.stallText : null);
     const workspace = store.tasks.getWorkspace(store.coordinator.getMainSession(wake.sessionId)?.workspaceId ?? '');
     const card = receiptCard(status, workspace && { name: workspace.name, personal: workspace.kind === 'personal', hasProjects: store.tasks.listWorkspaces().some((w) => w.kind === 'project') });
     const text = [card.title, ...card.lines].join('\n');
@@ -104,7 +105,7 @@ export class ReceiptService {
   }
 
   /** 「可能卡住了」：另发一张（要提醒到你，不能只改回执），带「叫停」「继续等」；群里叫停不了，只给「继续等」。 */
-  private stallNotice(conversation: ConversationRecord, wakeId: number): void {
+  private stallNotice(conversation: ConversationRecord, wakeId: number, commandText: string | null): void {
     const { store, actionTtlMs } = this.deps;
     const token = (kind: 'receipt_stop' | 'receipt_wait') => store.channels.createAction({ conversationId: conversation.id, kind, targetId: `wake:${wakeId}`, ttlMs: actionTtlMs }).token;
     const dm = conversation.kind === 'dm';
@@ -112,7 +113,7 @@ export class ReceiptService {
     this.deps.send(
       conversation,
       {
-        ...warning('可能卡住了', `协调助手已经 ${minutes} 分钟没有新动静。${dm ? '可以叫停这一轮，也可以继续等。' : '群里只能继续等。'}`),
+        ...warning('可能卡住了', `${commandText ? `协调助手这一轮里${commandText}。` : `协调助手已经 ${minutes} 分钟没有新动静。`}${dm ? '可以叫停这一轮，也可以继续等。' : '群里只能继续等。'}`),
         buttons: [...(dm ? [button('叫停', token('receipt_stop'), 'danger')] : []), button('继续等', token('receipt_wait'))],
       },
       stallSubject(wakeId),

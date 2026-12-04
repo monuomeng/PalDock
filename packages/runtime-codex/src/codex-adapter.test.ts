@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { RuntimeApprovalDecision, RuntimeEvent, RuntimeRun } from '@paldock/contracts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CodexAdapter } from './codex-adapter.js';
-import { approvalResponse, commandResult, errorKindOfTurn, finalTurnEvent, toApprovalRequest, toTurnCheck } from './event-mapping.js';
+import { approvalResponse, commandResult, errorKindOfTurn, finalTurnEvent, itemActivityKind, toApprovalRequest, toTurnCheck } from './event-mapping.js';
 import { MOCK_APP_SERVER_PATH } from './mock-path.js';
 
 let home: string;
@@ -162,6 +162,22 @@ describe('Codex 适配器（模拟 app-server）', () => {
     // 没跑完（超时、启动失败）没有退出码，但状态是 failed：照样记失败；什么都没说的不回报
     expect(commandResult('failed', null)).toEqual({ ok: false, detail: '命令没有跑完（执行器没给退出码）' });
     expect(commandResult('completed', null)).toBeNull();
+  });
+
+  it('4.7 第 2 条：推理、命令开始 / 有输出 / 结束、改文件都报进展事件，不带内容；用量刷新不报', async () => {
+    const steered = await runToEnd('[mock:steer-command]');
+    await steered.finished;
+    const progress = steered.events.filter((e) => e.type === 'reasoning' || e.type === 'tool_activity');
+    expect(progress).toEqual([
+      { type: 'reasoning' },
+      { type: 'tool_activity', phase: 'start', kind: 'command' },
+      { type: 'tool_activity', phase: 'output', kind: 'command' },
+      { type: 'tool_activity', phase: 'end', kind: 'command' },
+    ]);
+    const edited = await runToEnd('[mock:file-approval]', { approve: 'allow_once' });
+    await edited.finished;
+    expect(ofType(edited.events, 'tool_activity').map((e) => `${e.phase}:${e.kind}`)).toContain('start:edit');
+    expect([itemActivityKind({ type: 'mcpToolCall', server: 'paldock' }), itemActivityKind({ type: 'mcpToolCall', server: 'other' }), itemActivityKind({ type: 'webSearch' }), itemActivityKind({ type: 'agentMessage' }), itemActivityKind({ type: 'reasoning' })]).toEqual(['paldock', 'other', 'other', null, null]);
   });
 
   it('权限扩展：你允许一次才授予它请求的权限（只限本 turn），拒绝时授予空权限', async () => {

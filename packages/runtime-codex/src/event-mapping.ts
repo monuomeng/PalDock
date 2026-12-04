@@ -1,4 +1,4 @@
-import type { RuntimeApprovalDecision, RuntimeApprovalRequest, RuntimeErrorKind, RuntimeEvent, RuntimeUsage, TurnCheck } from '@paldock/contracts';
+import type { RuntimeApprovalDecision, RuntimeApprovalRequest, RuntimeErrorKind, RuntimeEvent, RuntimeUsage, ToolActivityKind, TurnCheck } from '@paldock/contracts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -264,3 +264,26 @@ export function commandResult(status: string | undefined, exitCode: number | nul
   if (typeof exitCode !== 'number') return status === 'failed' ? { ok: false, detail: '命令没有跑完（执行器没给退出码）' } : null;
   return exitCode === 0 ? { ok: true, detail: '命令执行完，退出码 0' } : { ok: false, detail: `命令退出码 ${exitCode}` };
 }
+
+/**
+ * 条目类型 → 工具调用的类别（4.7 第 2 条，item/started、item/completed 只用来判断进展）：命令、改文件、MCP 工具（PalDock 自己的单独一类）、
+ * 联网搜索和看图算别的工具；回复、推理、用户消息不是工具调用，返回 null。
+ */
+export function itemActivityKind(item: { type?: string; server?: string }): ToolActivityKind | null {
+  switch (item.type) {
+    case 'commandExecution':
+      return 'command';
+    case 'fileChange':
+      return 'edit';
+    case 'mcpToolCall':
+      return item.server === 'paldock' ? 'paldock' : 'other';
+    case 'webSearch':
+    case 'imageView':
+      return 'other';
+    default:
+      return null;
+  }
+}
+
+/** 推理的增量通知（原文和摘要都算，只看有没有，不取内容）。 */
+export const isReasoningDelta = (method: string): boolean => /^item\/reasoning\/(?:textDelta|summaryTextDelta|summaryPartAdded)$/.test(method);

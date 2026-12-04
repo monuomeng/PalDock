@@ -12,13 +12,14 @@ import type {
   RuntimeDiscovery,
   RuntimeEvent,
   RuntimeRun,
+  ToolActivityKind,
   TurnCheck,
 } from '@paldock/contracts';
 import { RuntimeError, runtimeErrorKind, type RuntimeErrorKind } from '@paldock/contracts';
 import { killProcessTree, readFrames, writeFrame } from '@paldock/platform';
 import { questionResponse, questionsOf } from './ask-user.js';
 import { claudeLoggedIn, claudeVersion, commandEnv, meetsMinimum, MIN_CLAUDE_VERSION, resolveClaudeCommand, type ClaudeCommand } from './discover.js';
-import { permissionResponse, resultEvent, toApprovalRequest, toolResults, turnCheckFromTranscript, type ClaudeMessage } from './event-mapping.js';
+import { isReasoning, permissionResponse, resultEvent, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, type ClaudeMessage } from './event-mapping.js';
 
 const CLAUDE_MODEL_ALIASES = [
   ['opus', 'Opus（最新版）'],
@@ -170,6 +171,8 @@ class ClaudeRun implements RuntimeRun {
   private readonly approvals = new Map<string, (decision: RuntimeApprovalDecision) => void>();
   /** 审批过的工具调用 ID → 审批请求 ID：之后的工具结果据此回报（AU-06）。 */
   private readonly toolUses = new Map<string, string>();
+  /** 已开始、还没结果的工具调用 → 类别（4.7 第 2 条）。 */
+  private readonly toolKinds = new Map<string, ToolActivityKind>();
   private readonly completedWaiters: (() => void)[] = [];
 
   constructor(
@@ -277,16 +280,28 @@ class ClaudeRun implements RuntimeRun {
         }
         return;
       case 'stream_event': {
-        const event = message.event as { type?: string; delta?: { type?: string; text?: unknown } } | undefined;
+        const event = message.event as { type?: string; delta?: { type?: string; text?: unknown }; content_block?: { type?: string } } | undefined;
         // 只转发主会话的文字；子代理的输出带 parent_tool_use_id
         if (message.parent_tool_use_id == null && event?.type === 'content_block_delta' && event.delta?.type === 'text_delta' && typeof event.delta.text === 'string') {
           this.emit({ type: 'output_delta', text: event.delta.text });
-        }
+        } else if (isReasoning(event)) this.emit({ type: 'reasoning' });
         return;
       }
+      case 'assistant':
+        // 工具调用开始（4.7 第 2 条，只用来判断进展）：执行器自己放行的命令、读文件也报
+        for (const tool of toolStarts(message)) {
+          this.toolKinds.set(tool.id, tool.kind);
+          this.emit({ type: 'tool_activity', phase: 'start', kind: tool.kind });
+        }
+        return;
       case 'user':
-        // 批准过的工具执行完了：按 tool_use_id 对回审批，回报成功 / 失败
         for (const r of toolResults(message)) {
+          const kind = this.toolKinds.get(r.toolUseId);
+          if (kind !== undefined) {
+            this.toolKinds.delete(r.toolUseId);
+            this.emit({ type: 'tool_activity', phase: 'end', kind });
+          }
+          // 批准过的工具执行完了：按 tool_use_id 对回审批，回报成功 / 失败
           const nativeRequestId = this.toolUses.get(r.toolUseId);
           if (nativeRequestId === undefined) continue;
           this.toolUses.delete(r.toolUseId);

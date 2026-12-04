@@ -21,7 +21,7 @@ export function receiptInput(store: StorePort, supervisor: ReceiptSupervisor, wa
   const subtaskId = store.coordinator.getMainSession(wake.sessionId)?.subtaskId;
   const progress = subtaskId ? supervisor.progress(subtaskId) : undefined;
   if (progress?.state !== 'running') return { ...base, waiting: progress?.state === 'queued' ? 'busy' : 'starting' };
-  return { ...base, startedMs: progress.startedMs, last: progress.last, behind: wakesBehind(store, wake.sessionId) };
+  return { ...base, startedMs: progress.startedMs, last: progress.last, command: progress.command ?? null, waitingFor: progress.waitingFor ?? null, behind: wakesBehind(store, wake.sessionId) };
 }
 
 /** 在处理时排在后面的：你的消息、任务动态各几条。 */

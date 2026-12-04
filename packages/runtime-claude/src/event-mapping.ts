@@ -1,5 +1,5 @@
 import { isAbsolute, resolve } from 'node:path';
-import type { RuntimeWrite, RuntimeApprovalDecision, RuntimeApprovalRequest, RuntimeEvent, RuntimeUsage, TurnCheck } from '@paldock/contracts';
+import type { RuntimeWrite, RuntimeApprovalDecision, RuntimeApprovalRequest, RuntimeEvent, RuntimeUsage, ToolActivityKind, TurnCheck } from '@paldock/contracts';
 
 /**
  * Claude Code CLI stream-json → PalDock 运行时契约的纯函数映射（Claude Code 2.1.325）。
@@ -208,4 +208,27 @@ export function toolResults(message: ClaudeMessage): ToolResult[] {
     const code = /Exit code (-?\d+)/.exec(text)?.[1];
     return [{ toolUseId: block.tool_use_id, ok: false, detail: code ? `命令退出码 ${code}` : '执行器报告这一步出错了' }];
   });
+}
+
+/** 工具名 → 工具调用的类别（4.7 第 2 条）：Shell 是命令，写文件的是改文件，读文件的是看文件，PalDock 自己的 MCP 工具单独一类。 */
+export function toolActivityKind(name: string): ToolActivityKind {
+  if (SHELL_TOOLS.has(name)) return 'command';
+  if (FILE_TOOLS[name]) return 'edit';
+  if (READ_TOOLS[name]) return 'read';
+  return name.startsWith('mcp__paldock__') ? 'paldock' : 'other';
+}
+
+/** 一条 assistant 消息里的工具调用（tool_use 块）：ID 和类别，子代理的也算（执行器在动）。 */
+export function toolStarts(message: ClaudeMessage): { id: string; kind: ToolActivityKind }[] {
+  if (message.type !== 'assistant') return [];
+  return blocks(message as TranscriptEntry).flatMap((b) => {
+    const block = b as Block & { id?: unknown; name?: unknown };
+    return block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string' ? [{ id: block.id, kind: toolActivityKind(block.name) }] : [];
+  });
+}
+
+/** 流式事件是不是推理：thinking 块开始或它的增量（只看有没有，不取内容）。 */
+export function isReasoning(event: { type?: string; delta?: { type?: string }; content_block?: { type?: string } } | undefined): boolean {
+  if (event?.type === 'content_block_delta') return event.delta?.type === 'thinking_delta';
+  return event?.type === 'content_block_start' && (event.content_block?.type === 'thinking' || event.content_block?.type === 'redacted_thinking');
 }

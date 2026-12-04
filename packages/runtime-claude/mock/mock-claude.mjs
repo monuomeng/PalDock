@@ -182,7 +182,12 @@ async function runTurn(text, cwd) {
     final = decision?.behavior === 'allow' ? '已写入 approved.txt。' : '写入被拒绝。';
   } else if (text.includes('[mock:command]')) {
     const requested = text.includes('[mock:run]') ? /运行这条命令：`([^`]+)`/.exec(text)?.[1] : undefined;
-    const decision = await ask('Bash', requested ? { command: requested } : { command: 'pnpm install', description: '安装依赖' }, 'toolu_mock_cmd');
+    const input = requested ? { command: requested } : { command: 'pnpm install', description: '安装依赖' };
+    // 真实 CLI 先流出推理、再发带 tool_use 的 assistant 消息，然后才来要权限
+    send({ type: 'stream_event', session_id: sessionId, parent_tool_use_id: null, event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } } });
+    send({ type: 'stream_event', session_id: sessionId, parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '想一想' } } });
+    send({ type: 'assistant', session_id: sessionId, parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_mock_cmd', name: 'Bash', input }] } });
+    const decision = await ask('Bash', input, 'toolu_mock_cmd');
     if (decision?.behavior === 'allow') {
       let code = text.includes('[mock:command-fail]') ? 1 : 0;
       if (requested) code = spawnSync(requested, { cwd, shell: true, stdio: 'ignore' }).status ?? -1;

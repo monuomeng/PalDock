@@ -139,8 +139,18 @@ export type RuntimeEvent =
   | { type: 'interrupted'; usage?: RuntimeUsage }
   /** 与执行器的连接意外断开：结果未知，交给应用层核对。 */
   | { type: 'disconnected'; message: string; kind?: RuntimeErrorKind }
+  /** 执行器在推理（Codex 的 reasoning 增量、Claude 的 thinking 块）：只用来判断有没有进展（4.7 第 2 条），不带内容、不落库。 */
+  | { type: 'reasoning' }
+  /**
+   * 执行器自己的工具调用开始、有输出、结束（4.7 第 2 条）：执行器自己放行的命令、读写文件、MCP 工具，宿主原来看不到。
+   * 只用来判断有没有进展、写「最近在做什么」，不带命令原文、不落库。
+   */
+  | { type: 'tool_activity'; phase: 'start' | 'output' | 'end'; kind: ToolActivityKind }
   /** 执行器要问你（Claude 的 AskUserQuestion）：不是审批，转到原对话当作待答问题，答了再交回（2026-11-27 实测）。 */
   | { type: 'user_question'; nativeRequestId: string; questions: RuntimeQuestion[] };
+
+/** 工具调用的类别：命令、改文件、看文件、PalDock 自己的工具、别的工具（联网搜索、其他 MCP）。 */
+export type ToolActivityKind = 'command' | 'edit' | 'read' | 'paldock' | 'other';
 
 export interface RuntimeQuestion {
   question: string;

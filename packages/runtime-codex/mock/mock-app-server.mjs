@@ -28,7 +28,7 @@
 //   [mock:early-approval]  在 turn/start 响应之前就发出命令审批（批准才写 early.txt）
 //   [mock:steer-text]      （AU-08）慢慢出字约 1 秒，给插话留时间
 //   [mock:eval-…]          （D 评估）按 thread 注入的 MCP 服务器，照 scripts/ux/d-eval-mock.mjs 的假指令调 PalDock 工具（d-eval.mjs --fake 用）
-//   [mock:steer-command]   （AU-08）先报一条命令开始，约 0.8 秒后报命令完成（退出码 0，输出 done）
+//   [mock:steer-command]   （AU-08）先报一段推理、一条命令开始，0.4 秒后报命令输出，再 0.4 秒报命令完成（退出码 0，输出 done）
 // AU-08 插话：turn/steer 按真实协议（threadId、input、expectedTurnId，返回 turnId）把消息记到进行中的 turn 上；
 //   没有进行中的 turn 或 expectedTurnId 对不上时报错 -32600。turn 进行中再发 turn/start 也报错。
 //   这只是让探测脚本能在云端跑通的约定，不代表真实 Codex 的行为：
@@ -215,8 +215,11 @@ async function runTurn(thread, turn, text) {
   if (text.includes('[mock:steer-text]')) for (let i = 0; i < 25; i++) await say(`${i} `), await sleep(40);
   if (text.includes('[mock:steer-command]')) {
     const item = { type: 'commandExecution', id: 'wait', command: 'node -e ...', cwd: thread.cwd };
+    notify('item/reasoning/summaryTextDelta', { ...base, itemId: 'r1', delta: '想一想', summaryIndex: 0 });
     notify('item/started', { ...base, item: { ...item, status: 'inProgress' } });
-    await sleep(800);
+    await sleep(400);
+    notify('item/commandExecution/outputDelta', { ...base, itemId: 'wait', delta: 'done\n' });
+    await sleep(400);
     notify('item/completed', { ...base, item: { ...item, status: 'completed', exitCode: 0, aggregatedOutput: 'done\n' } });
     await say('输出了 done。');
   }

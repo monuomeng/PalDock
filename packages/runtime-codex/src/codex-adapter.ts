@@ -12,7 +12,7 @@ import type {
 } from '@paldock/contracts';
 import { codexVersion, commandEnv, meetsMinimum, MIN_CODEX_VERSION, resolveCodexCommand } from './discover.js';
 import { JsonRpcStdioClient, RpcError, type RpcHandlers } from './json-rpc.js';
-import { approvalResponse, CodexUsageMeter, commandResult, finalTurnEvent, toApprovalRequest, toTurnCheck, type CodexTurn } from './event-mapping.js';
+import { approvalResponse, CodexUsageMeter, commandResult, finalTurnEvent, isReasoningDelta, itemActivityKind, toApprovalRequest, toTurnCheck, type CodexTurn } from './event-mapping.js';
 
 export interface CodexAdapterOptions {
   /** 设置里填写的 codex 可执行文件或 .js 入口；为空时在 PATH 上查找。 */
@@ -284,6 +284,10 @@ class CodexRun implements RuntimeRun {
 
   private onNotification(method: string, raw: unknown): void {
     const params = (raw ?? {}) as Record<string, unknown> & { threadId?: string; turnId?: string };
+    if (isReasoningDelta(method)) {
+      if (this.isOurs(params)) this.emit({ type: 'reasoning' });
+      return;
+    }
     switch (method) {
       case 'turn/started': {
         const turn = params.turn as CodexTurn | undefined;
@@ -296,12 +300,18 @@ class CodexRun implements RuntimeRun {
       case 'item/agentMessage/delta':
         if (this.isOurs(params) && typeof params.delta === 'string') this.emit({ type: 'output_delta', text: params.delta });
         return;
+      // 命令有输出（4.7 第 2 条：只用来判断进展，内容不往外带）
+      case 'item/commandExecution/outputDelta':
+        if (this.isOurs(params)) this.emit({ type: 'tool_activity', phase: 'output', kind: 'command' });
+        return;
       case 'item/started':
       case 'item/completed': {
         const item = params.item as
-          | { type?: string; id?: string; text?: string; status?: string; exitCode?: number | null; changes?: { path: string; diff?: string; kind?: { type?: string; move_path?: string | null } }[] }
+          | { type?: string; id?: string; server?: string; text?: string; status?: string; exitCode?: number | null; changes?: { path: string; diff?: string; kind?: { type?: string; move_path?: string | null } }[] }
           | undefined;
         if (!item?.id || params.threadId !== this.threadId) return;
+        const kind = itemActivityKind(item);
+        if (kind) this.emit({ type: 'tool_activity', phase: method === 'item/started' ? 'start' : 'end', kind });
         if (method === 'item/completed' && item.type === 'commandExecution') return this.onCommandDone(item.id, item.status, item.exitCode);
         if (item.type === 'fileChange' && item.changes) this.fileChanges.set(item.id, item.changes.map((c) => c.path));
         // 写完的文件改动：补丁作为写入证据（提交时据此决定哪些改动块默认勾选）
@@ -312,7 +322,7 @@ class CodexRun implements RuntimeRun {
         return;
       }
       case 'thread/tokenUsage/updated':
-        // 本连接只服务这一次 Run，子代理的 thread 也在这上面，一并计入
+        // 本连接只服务这一次 Run，子代理的 thread 也在这上面，一并计入；用量刷新不算进展（4.7 第 2 条），不发事件
         if (typeof params.threadId === 'string') this.usage.update(params.threadId, params.tokenUsage as Parameters<CodexUsageMeter['update']>[1]);
         return;
       case 'serverRequest/resolved': {

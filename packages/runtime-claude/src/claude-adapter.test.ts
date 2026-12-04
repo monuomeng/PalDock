@@ -5,7 +5,7 @@ import type { RuntimeApprovalDecision, RuntimeEvent, RuntimeRun } from '@paldock
 import { MAPPING_COMMANDS, mappingPrompt } from '@paldock/platform';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeAdapter } from './claude-adapter.js';
-import { permissionResponse, resultEvent, toApprovalRequest, turnCheckFromTranscript } from './event-mapping.js';
+import { isReasoning, permissionResponse, resultEvent, toApprovalRequest, toolActivityKind, toolStarts, turnCheckFromTranscript } from './event-mapping.js';
 import { MOCK_CLAUDE_PATH } from './mock-path.js';
 
 let home: string;
@@ -153,6 +153,9 @@ describe('Claude 适配器（模拟 CLI）', () => {
     // 批准过的工具执行完：按 tool_use_id 对回审批（AU-06）
     const id = ofType(command.events, 'approval_request')[0]!.request.nativeRequestId;
     expect(ofType(command.events, 'approval_result')).toEqual([{ type: 'approval_result', nativeRequestId: id, ok: true, detail: '执行完了，没有报错' }]);
+    // 4.7 第 2 条：推理、工具调用开始和结束都报进展事件（不带内容），顺序在审批前后
+    const progress = command.events.filter((e) => e.type === 'reasoning' || e.type === 'tool_activity' || e.type === 'approval_request').map((e) => (e.type === 'tool_activity' ? `${e.phase}:${e.kind}` : e.type));
+    expect(progress).toEqual(['reasoning', 'reasoning', 'start:command', 'approval_request', 'end:command']);
     await run?.dispose();
 
     const failed = await runToEnd('[mock:command] [mock:command-fail]', { approve: 'allow_once' });
@@ -164,6 +167,14 @@ describe('Claude 适配器（模拟 CLI）', () => {
     await tool.finished;
     expect(ofType(tool.events, 'approval_request')[0]!.request).toMatchObject({ kind: 'permissions', summary: '使用工具 WebFetch' });
     expect(tool.events.at(-1)).toMatchObject({ finalMessage: '联网被拒绝。' });
+  });
+
+  it('4.7 第 2 条：工具名归类；thinking 块开始和增量算推理，文字不算', () => {
+    expect(['Bash', 'PowerShell', 'Edit', 'Write', 'Read', 'Grep', 'mcp__paldock__save_output', 'WebSearch', 'Task'].map(toolActivityKind)).toEqual(['command', 'command', 'edit', 'edit', 'read', 'read', 'paldock', 'other', 'other']);
+    expect(isReasoning({ type: 'content_block_delta', delta: { type: 'thinking_delta' } })).toBe(true);
+    expect(isReasoning({ type: 'content_block_start', content_block: { type: 'redacted_thinking' } })).toBe(true);
+    expect(isReasoning({ type: 'content_block_delta', delta: { type: 'text_delta' } })).toBe(false);
+    expect(toolStarts({ type: 'assistant', message: { content: [{ type: 'text', text: 'x' }, { type: 'tool_use', id: 't1', name: 'Read' }] } })).toEqual([{ id: 't1', kind: 'read' }]);
   });
 
   // AU-08 映射核对里 Claude 失败命令被映射成成功的疑点：先把两种形状的现状记下来，映射规则没改（等设备上重跑的证据）

@@ -36,7 +36,7 @@ import {
   type UsageQuery,
   type UsageReport,
 } from '@paldock/contracts';
-import { deriveScope, enforcementGaps, subtaskMachine, taskMachine } from '@paldock/domain';
+import { deriveScope, enforcementGaps, subtaskMachine, taskMachine, waitingForText, workState } from '@paldock/domain';
 import { isInside } from '@paldock/platform';
 import { readCheckOutput } from './check-output.js';
 import { commitStaged } from './git.js';
@@ -51,6 +51,7 @@ import { allowForTask } from './grant-exceptions.js';
 import { keyNodes } from './key-nodes.js';
 import { hostedView } from './hosted-processes.js';
 import { teamTimeline, type DeliveryState, type TimelineSources, type TimelineUnit } from './team-timeline.js';
+import type { LiveStatus } from './members.js';
 import { memberProfile } from './member-profile.js';
 import { usageReport } from './usage-report.js';
 import { membersOf, memberViews, withMembers } from './members.js';
@@ -406,8 +407,23 @@ export class TaskService {
   private group(taskId: string, units: readonly TimelineUnit[], sources = this.timelineSources()): Pick<TaskDetail, 'timeline' | 'members'> {
     const { entries, states } = teamTimeline(units, sources);
     const assigned = new Map(this.store.members.steps(taskId).map((s) => [s.nodeKey, s.memberId]));
-    const members = memberViews(this.store.members.ofTask(taskId), assigned, units, states, { nameOf: sources.nameOf, dispatchesOf: sources.dispatchesOf! });
+    const live = units.map((u) => ({ ...u, live: this.liveStatus(u.subtask) }));
+    const members = memberViews(this.store.members.ofTask(taskId), assigned, live, states, { nameOf: sources.nameOf, dispatchesOf: sources.dispatchesOf! });
     return { timeline: { entries: withMembers(entries, members, units, sources.nameOf), states }, members };
+  }
+
+  /**
+   * 成员这一步现在的进展（4.7 第 2 条，和协调助手的回执同一个判断）：在等托管的长任务跑完、
+   * 或执行器在跑（最近在做什么、在等批准 / 回答、10 分钟没动静、命令跑了多久没输出）；都不是为 undefined。
+   */
+  private liveStatus(subtask: SubtaskRecord | null | undefined): LiveStatus | undefined {
+    if (!subtask) return undefined;
+    const nowMs = Date.now();
+    const job = this.store.processes.ofSubtask(subtask.id).find((p) => p.kind === 'job' && p.outcome === null && p.launchedAt);
+    if (job) return { text: waitingForText({ kind: 'job', label: job.name, sinceMs: Date.parse(job.launchedAt!) }, nowMs), waiting: true };
+    const progress = this.deps.supervisor.progress(subtask.id);
+    if (progress?.state !== 'running') return undefined;
+    return { text: workState(progress, nowMs).text, waiting: !!progress.waitingFor };
   }
 
   /** 团队动态从哪些真实记录拼（P4-16 / P4-19）。助手名、交接、派工在这一批里记住，同一次请求里几处共用只读一次。 */

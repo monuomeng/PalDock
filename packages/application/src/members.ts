@@ -156,7 +156,13 @@ export function memberName(member: Pick<TaskMemberRecord, 'role' | 'seq' | 'cust
   return sameRole > 1 ? `${base} ${LETTERS[member.seq - 1] ?? member.seq}` : base;
 }
 
-type Unit = TimelineUnit & { node: TimelineUnit['node'] & { dependsOn?: readonly string[] } };
+/** 执行器在跑或在等长任务时这一步的进展句（4.7 第 2 条，由任务服务按 RunSupervisor.progress 算好传进来）；waiting 是在等人或等长任务。 */
+export interface LiveStatus {
+  text: string;
+  waiting: boolean;
+}
+
+type Unit = TimelineUnit & { node: TimelineUnit['node'] & { dependsOn?: readonly string[] }; live?: LiveStatus | undefined };
 type Row = Pick<TaskMemberRecord, 'id' | 'role' | 'seq' | 'customName'> & { inferred: boolean };
 
 /** 一步的状态：按团队动态的节点状态（等谁、下一步）和子任务状态。 */
@@ -169,6 +175,8 @@ function stepStatus(unit: Unit, state: TimelineNodeState | undefined): { status:
     // 下一步多半已经以等的那一方开头（「你决定…」），不再重复
     return { status: 'waiting', statusText: next.startsWith(who) ? `等${next}` : `等${who}：${next}` };
   }
+  // 执行器在跑、在等长任务：和协调助手的回执同一句（最近在做什么、在等什么、多久没动静）
+  if (unit.live && (unit.live.waiting || unit.subtask?.status === 'running')) return { status: unit.live.waiting ? 'waiting' : 'working', statusText: unit.live.text };
   switch (unit.subtask?.status) {
     case 'running':
       return { status: 'working', statusText: next };

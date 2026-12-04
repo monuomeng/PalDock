@@ -20,7 +20,9 @@ import type {
   DispatchRecord,
   DispatchOrigin,
   RunStatus,
+  ReceiptWaitingFor,
   RuntimeQuestion,
+  ToolActivityKind,
   RuntimeAdapter,
   RuntimeApprovalDecision,
   RuntimeApprovalRequest,
@@ -66,6 +68,7 @@ import {
   type OperationKind,
   type ReadRoute,
   type ReceiptActivity,
+  type WorkProgress,
 } from '@paldock/domain';
 import { describe, isInsideReal, relativeReal } from '@paldock/platform';
 import { contentDigest } from './attribution.js';
@@ -229,6 +232,10 @@ interface LiveRun {
   spoke: boolean;
   /** 最近一条宿主事件（AU-15 回执卡片写「最近在：…」用，只在内存里）。 */
   activity?: { atMs: number; kind: ReceiptActivity };
+  /** 正在跑的一条命令（执行器报了开始、还没报结束）：开始时间、最近一次有输出的时间（4.7 第 2 条，只在内存里）。 */
+  command?: { sinceMs: number; outputMs: number | null } | undefined;
+  /** 执行器在问你（AskUserQuestion 已转到对话里、还没答）：从什么时候起（4.7 第 2 条）。 */
+  askingSinceMs?: number | undefined;
   /** 执行器开了这一轮（离开 starting）的时间：回执的「已用多久」从这里算，不含启动（AU-15）。 */
   runningAtMs?: number;
   worktree: string | undefined;
@@ -542,19 +549,37 @@ export class RunSupervisor {
    * 子任务现在走到哪一步（AU-15 回执）：排在并发上限后面（queued），执行器在启动（starting），在跑（running，带最近一条宿主事件）；
    * 不在这里为 undefined。
    */
-  progress(subtaskId: string): { state: 'queued' } | { state: 'starting' } | { state: 'running'; startedMs: number; last: NonNullable<LiveRun['activity']> | null } | undefined {
+  progress(subtaskId: string): { state: 'queued' } | { state: 'starting' } | ({ state: 'running' } & WorkProgress) | undefined {
     const live = this.live.get(subtaskId);
     if (!live) return this.queue.some((q) => q.subtaskId === subtaskId) ? { state: 'queued' } : undefined;
     if (live.runningAtMs === undefined) return { state: 'starting' };
-    // 在等审批时最近在做的就是等审批（等的是人，回执不算它卡住）
-    const last = live.run.status === 'waiting_approval' ? { atMs: live.activity?.atMs ?? live.runningAtMs, kind: 'approval' as const } : (live.activity ?? null);
-    return { state: 'running', startedMs: live.runningAtMs, last };
+    // 在等审批时最近在做的就是等审批；在等人（批准、回答问题）的写在等什么，不算卡住（4.7 第 2 条）
+    const approving = live.run.status === 'waiting_approval';
+    const last = approving ? { atMs: live.activity?.atMs ?? live.runningAtMs, kind: 'approval' as const } : (live.activity ?? null);
+    const waitingFor = approving ? this.approvalWait(live) : live.askingSinceMs !== undefined ? { kind: 'question' as const, label: null, sinceMs: live.askingSinceMs } : null;
+    return { state: 'running', startedMs: live.runningAtMs, last, command: live.command ?? null, waitingFor };
+  }
+
+  /** 这次 Run 最早一条还在等的审批：从什么时候等起（只说在等批准，不贴命令原文）。 */
+  private approvalWait(live: LiveRun): ReceiptWaitingFor | null {
+    const pending = [...live.approvals.keys()].flatMap((id) => this.deps.store.runs.getApproval(id) ?? []).filter((a) => a.status === 'pending');
+    const since = pending.reduce((min, a) => Math.min(min, Date.parse(a.requestedAt)), Infinity);
+    return Number.isFinite(since) ? { kind: 'approval', label: null, sinceMs: since } : null;
   }
 
   /** 记一条不经执行器事件的动静（协调助手调用 PalDock 工具，AU-15）。 */
   noteActivity(subtaskId: string, kind: ReceiptActivity): void {
     const live = this.live.get(subtaskId);
     if (live) live.activity = { atMs: Date.now(), kind };
+  }
+
+  /** 命令开始、有输出、结束：记下正在跑的那条命令，回执和成员状态据此说「一条命令已经跑了 N 分钟，没有输出」（4.7 第 2 条）。 */
+  private noteTool(live: LiveRun, phase: 'start' | 'output' | 'end', kind: ToolActivityKind): void {
+    if (kind !== 'command') return;
+    const now = Date.now();
+    if (phase === 'start') live.command = { sinceMs: now, outputMs: null };
+    else if (phase === 'output' && live.command) live.command.outputMs = now;
+    else if (phase === 'end') live.command = undefined;
   }
 
   /** 子任务正在跑的那次 Run（排队中的还没有 Run）。 */
@@ -635,7 +660,8 @@ export class RunSupervisor {
     // 开工会那一轮的问题走 kickoff_questions，由协调助手合起来问你，不单独问
     const asked = !live.kickoff && !live.cancelRequested && !this.stopRequested(live.task.id) && (this.deps.askUser?.({ runId: live.run.id, nativeRequestId, text }) ?? false);
     this.deps.store.audit.append(`run:${live.run.id}`, 'question.ask', questions[0]?.question.slice(0, 200) ?? '', asked ? 'asked' : 'not_asked');
-    if (!asked) live.handle?.answerQuestion?.(nativeRequestId, null);
+    if (asked) live.askingSinceMs ??= Date.now();
+    else live.handle?.answerQuestion?.(nativeRequestId, null);
   }
 
   /** 交回你的答复（答了执行器的提问）。这次执行已经结束的不再转告。 */
@@ -646,6 +672,8 @@ export class RunSupervisor {
     const stored = this.deps.store.runs.getRun(runId);
     if (!stored || runMachine.isTerminal(stored.status) || runMachine.isTerminal(live.run.status)) return false;
     live.handle.answerQuestion(nativeRequestId, answer);
+    live.askingSinceMs = undefined;
+    live.activity = { atMs: Date.now(), kind: 'reply' };
     return true;
   }
 
@@ -664,6 +692,8 @@ export class RunSupervisor {
     const writes = live.writeRequests.get(nativeId);
     live.writeRequests.delete(nativeId);
     if (writes && decision === 'allow_once') this.recordWrites(live, writes);
+    // 没批的命令不会跑：Claude 先报工具调用开始、再来要权限，拒绝后不一定报结束，不能一直算「有命令在跑」（4.7 第 2 条）
+    if (decision !== 'allow_once') live.command = undefined;
     if (live.handle) live.handle.respondApproval(nativeId, decision);
     else live.pendingReplies.push([nativeId, decision]);
   }
@@ -1251,9 +1281,13 @@ export class RunSupervisor {
 
   private handle(live: LiveRun, event: RuntimeEvent): void {
     const { store } = this.deps;
-    const kind = activityOf(event);
+    const kind = activityOf(event, live.activity?.kind);
     if (kind) live.activity = { atMs: Date.now(), kind };
     switch (event.type) {
+      case 'reasoning':
+        return;
+      case 'tool_activity':
+        return this.noteTool(live, event.phase, event.kind);
       case 'thread':
         if (store.runs.recordThread(live.run, event.threadId)) live.run = { ...live.run, nativeThreadId: event.threadId };
         else this.deps.log(`run ${live.run.id} 的 thread 与记录不符`);
@@ -2023,15 +2057,27 @@ export class RunSupervisor {
   }
 }
 
-/** 执行器事件对应的宿主事件类别（AU-15）：写回复、运行命令、改文件、读文件；别的不算动静。 */
-function activityOf(event: RuntimeEvent): ReceiptActivity | undefined {
+/** 工具调用的类别 → 回执写的「最近在做什么」。 */
+const TOOL_ACTIVITY: Record<ToolActivityKind, ReceiptActivity> = { command: 'command', edit: 'file', read: 'read', paldock: 'tool', other: 'other' };
+
+/**
+ * 执行器事件算不算进展、算哪一类（AU-15；4.7 第 2 条加了推理、工具调用、批准过的操作的结果）。
+ * 不算的：会话号、回合号、模型上报、用量、未识别请求、撤回审批。批准过的操作有了结果沿用上一类。
+ */
+function activityOf(event: RuntimeEvent, previous: ReceiptActivity | undefined): ReceiptActivity | undefined {
   switch (event.type) {
     case 'output_delta':
       return 'reply';
+    case 'reasoning':
+      return 'reasoning';
+    case 'tool_activity':
+      return TOOL_ACTIVITY[event.kind];
     case 'file_written':
       return 'file';
     case 'approval_request':
       return event.request.kind === 'command' ? 'command' : event.request.kind === 'file_change' ? 'file' : 'approval';
+    case 'approval_result':
+      return previous ?? 'command';
     case 'user_question':
       return 'approval';
     default:

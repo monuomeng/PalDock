@@ -76,6 +76,17 @@ describe('成员状态和旧任务推断（AU-04）', () => {
     ]);
   });
 
+  it('4.7 第 2 条：执行器在跑时写和回执同一句（最近在做什么、多久没动静）；在等长任务算在等', () => {
+    const states = [state('b', '开发助手', '开发助手执行中')];
+    const running = { ...unit('b', 'running'), live: { text: '还在处理 · 已用 6 分钟 · 最近在：运行命令', waiting: false } };
+    expect(memberViews([], new Map(), [running], states, { nameOf, dispatchesOf: () => [] })[0]).toMatchObject({ status: 'working', statusText: '还在处理 · 已用 6 分钟 · 最近在：运行命令' });
+    const job = { ...unit('b', 'running'), live: { text: '在等长任务「导出数据」跑完 · 已运行 12 分钟', waiting: true } };
+    expect(memberViews([], new Map(), [job], states, { nameOf, dispatchesOf: () => [] })[0]).toMatchObject({ status: 'waiting', statusText: '在等长任务「导出数据」跑完 · 已运行 12 分钟' });
+    // 已经交付在审阅的，不拿执行器的进展盖掉
+    const review = { ...unit('b', 'review'), live: { text: '还在处理', waiting: false } };
+    expect(memberViews([], new Map(), [review], [state('b', '审阅助手', '审阅这次交付')], { nameOf, dispatchesOf: () => [] })[0]).toMatchObject({ statusText: '等审阅：审阅这次交付' });
+  });
+
   it('等审批时是「等谁」；全做完是「完成」，职责写最后一步；团队动态条目按步骤换成成员 ID', () => {
     const pending = { run: { purpose: 'work' }, approvals: [{ status: 'pending' }] };
     const units = [unit('a', 'succeeded'), unit('b', 'running', ['a'], [pending])];

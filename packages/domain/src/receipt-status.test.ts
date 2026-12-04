@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { elapsedText, RECEIPT_LIMITS, receiptStatus, type ReceiptInput } from './receipt-status.js';
+import { elapsedText, RECEIPT_LIMITS, receiptStatus, workState, type ReceiptInput } from './receipt-status.js';
 
 const T0 = Date.parse('2026-12-02T08:00:00Z');
 const base: ReceiptInput = { receivedMs: T0, nowMs: T0, wake: 'pending', ahead: 0, startedMs: null, waiting: null, last: null, failure: null };
@@ -11,7 +11,7 @@ describe('等待时的状态句（AU-15）', () => {
   });
 
   it('前面有别的消息：排在第几个；30 秒后说原因', () => {
-    expect(at(10_000, { ahead: 2 })).toEqual({ stage: 'queued', text: '已收到，排在第 3 个 · 已等 10 秒', reason: null, stalled: false });
+    expect(at(10_000, { ahead: 2 })).toEqual({ stage: 'queued', text: '已收到，排在第 3 个 · 已等 10 秒', reason: null, stalled: false, stallText: null });
     expect(at(RECEIPT_LIMITS.notStartedMs, { ahead: 1 }).reason).toContain('前面还有消息在处理');
   });
 
@@ -48,8 +48,32 @@ describe('等待时的状态句（AU-15）', () => {
     expect(at(RECEIPT_LIMITS.stalledMs * 3, { ...started, last: { atMs: T0, kind: 'approval' } }).stalled).toBe(false);
   });
 
+  it('4.7 第 2 条：推理、看文件、别的工具也写最近在做什么；卡住时说清楚，有命令在跑写命令跑了多久、有没有输出', () => {
+    const started = { wake: 'running' as const, startedMs: T0 };
+    expect(at(125_000, { ...started, last: { atMs: T0 + 120_000, kind: 'reasoning' } }).text).toBe('还在处理 · 已用 2 分钟 · 最近在：思考');
+    expect(at(125_000, { ...started, last: { atMs: T0 + 120_000, kind: 'read' } }).text).toBe('还在处理 · 已用 2 分钟 · 最近在：查看文件');
+    const quiet = at(RECEIPT_LIMITS.stalledMs, started);
+    expect(quiet).toMatchObject({ stalled: true, stallText: '10 分钟没有新动静，可能卡住了', text: '还在处理 · 已用 10 分钟 · 10 分钟没有新动静，可能卡住了' });
+    const cmd = { ...started, last: { atMs: T0 + 60_000, kind: 'command' as const } };
+    expect(at(60_000 + RECEIPT_LIMITS.stalledMs - 1, { ...cmd, command: { sinceMs: T0 + 60_000, outputMs: null } }).stalled).toBe(false);
+    expect(at(13 * 60_000, { ...cmd, command: { sinceMs: T0 + 60_000, outputMs: null } }).stallText).toBe('一条命令已经跑了 12 分钟，没有输出');
+    // 命令有过输出：从最近一次输出算起
+    const output = { ...started, last: { atMs: T0 + 2 * 60_000, kind: 'command' as const }, command: { sinceMs: T0 + 60_000, outputMs: T0 + 2 * 60_000 } };
+    expect(at(11 * 60_000, output).stalled).toBe(false);
+    expect(at(12 * 60_000, output).stallText).toBe('一条命令已经跑了 11 分钟，最近 10 分钟没有输出');
+  });
+
+  it('4.7 第 2 条：在等人、等长任务时不判卡住，写在等什么', () => {
+    const started = { wake: 'running' as const, startedMs: T0 };
+    const waiting = (waitingFor: NonNullable<ReceiptInput['waitingFor']>) => at(RECEIPT_LIMITS.stalledMs * 2, { ...started, waitingFor });
+    expect(waiting({ kind: 'approval', label: null, sinceMs: T0 + 60_000 })).toMatchObject({ stalled: false, stallText: null, text: '在等你批准 · 已等 19 分钟' });
+    expect(waiting({ kind: 'question', label: null, sinceMs: T0 }).text).toBe('在等你回答问题 · 已等 20 分钟');
+    expect(workState({ startedMs: T0, last: null, waitingFor: { kind: 'user_action', label: '在你那边跑一段查询', sinceMs: T0 + 17 * 60_000 } }, T0 + 20 * 60_000).text).toBe('在等你做：在你那边跑一段查询 · 已等 3 分钟');
+    expect(workState({ startedMs: T0, last: null, waitingFor: { kind: 'job', label: '导出数据', sinceMs: T0 + 8 * 60_000 } }, T0 + 20 * 60_000)).toEqual({ text: '在等长任务「导出数据」跑完 · 已运行 12 分钟', stalled: false, stallText: null });
+  });
+
   it('回复到了收成「已回复」；没做成写原因', () => {
-    expect(at(RECEIPT_LIMITS.stalledMs * 2, { wake: 'done' })).toEqual({ stage: 'replied', text: '已回复', reason: null, stalled: false });
+    expect(at(RECEIPT_LIMITS.stalledMs * 2, { wake: 'done' })).toEqual({ stage: 'replied', text: '已回复', reason: null, stalled: false, stallText: null });
     expect(at(0, { wake: 'failed', failure: '执行器退出' })).toMatchObject({ stage: 'failed', text: '这一轮没做成：执行器退出' });
     expect(at(0, { wake: 'dropped' }).text).toBe('这一轮没做成');
   });

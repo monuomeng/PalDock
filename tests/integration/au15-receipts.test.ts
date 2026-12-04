@@ -177,6 +177,30 @@ describe('AU-15 回执卡片', () => {
     expect(sent.at(-1)!.card.title).toBe('还在处理 · 已用 20 分钟 · 最近在：等待审批');
   });
 
+  it('4.7 第 2 条：有命令在跑、10 分钟没有输出，提醒写命令跑了多久；在等你回答问题时不提醒，写在等什么', () => {
+    const receipts = service();
+    const wake = wakeOf('a');
+    receipts.open(conversation, wake.id);
+    store.coordinator.setWake(wake.id, 'running');
+    const startedMs = clock.getTime();
+    progress.set(session.subtaskId, { state: 'running', startedMs, last: { atMs: startedMs + 60_000, kind: 'command' }, command: { sinceMs: startedMs + 60_000, outputMs: null }, waitingFor: null });
+    advance(60_000 + RECEIPT_LIMITS.stalledMs);
+    receipts.tick();
+    expect(sent.at(-1)!.card.title).toBe('还在处理 · 已用 11 分钟 · 一条命令已经跑了 10 分钟，没有输出');
+    expect(stallCards(wake.id)[0]!.lines[0]).toContain('协调助手这一轮里一条命令已经跑了 10 分钟，没有输出。');
+
+    const asking = wakeOf('b');
+    receipts.open(conversation, asking.id);
+    store.coordinator.setWake(wake.id, 'done');
+    store.coordinator.setWake(asking.id, 'running');
+    const askedMs = clock.getTime();
+    progress.set(session.subtaskId, { state: 'running', startedMs: askedMs, last: { atMs: askedMs, kind: 'approval' }, waitingFor: { kind: 'question', label: null, sinceMs: askedMs } });
+    advance(RECEIPT_LIMITS.stalledMs * 2);
+    receipts.tick();
+    expect(stallCards(asking.id)).toEqual([]);
+    expect(titles(`receipt:${asking.id}`).at(-1)).toBe('在等你回答问题 · 已等 20 分钟');
+  });
+
   it('群里：提醒卡片只给「继续等」（叫停只在单聊）', () => {
     const group = store.channels.upsertConversation({ ...dm, chatId: 'oc_group', kind: 'group' }, null, '项目群');
     const receipts = service();
