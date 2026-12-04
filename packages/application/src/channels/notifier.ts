@@ -25,6 +25,9 @@ import { canShareTask, sharedOverride } from '../project-policy.js';
 import { QUESTION_REPLY_TTL_MS } from './cards.js';
 import { rolesToAdd } from '../role-roster.js';
 import { staleUserActions } from '../user-actions.js';
+import { decisionChoices, decisionHead, decisionOf, type NodeDecision } from '../node-decisions.js';
+import { nodeTitle } from '../task-graph-scheduler.js';
+import { decisionCard, decisionClosedCard } from './cards.js';
 import { roleName } from '../task-service.js';
 
 type PlanCandidate = ReturnType<StorePort['channels']['planEscalationCandidates']>[number];
@@ -65,6 +68,8 @@ const questionSubject = (questionId: string) => `question:${questionId}`;
 const actionSubject = (actionId: string) => `action:${actionId}`;
 /** 卡片等了 24 小时的那次提醒：另一条，只发一次。 */
 const remindSubject = (actionId: string) => `action-24h:${actionId}`;
+/** 交给你决定的一步：按交给你的那次交付记（退回重做后又交给你是新的一张）。 */
+const decisionSubject = (subtaskId: string, runId: string) => `decide:${subtaskId}@${runId}`;
 
 /**
  * 业务事件 → 外部渠道：
@@ -96,14 +101,18 @@ export class ChannelNotifier {
       else if (event.type === 'question.closed') this.onQuestionClosed(event.aggregateId);
       else if (event.type === 'notice.created') this.onNoticeCreated(Number(event.payload.noticeId));
       else if (event.type === 'user_action.changed') this.onUserAction(event.aggregateId);
+      else if (event.type === 'gate.decided' && event.payload.outcome === 'human') this.onDecision(event.aggregateId);
       // 计划提出后马上看一次（连着外部聊天的会话不等扫描）；放到这次调用之后，等自动确认的时间也定下来
       else if (event.type === 'plan.proposed') queueMicrotask(() => this.escalate());
     }
   }
 
   private onSubtask(subtaskId: string, from: SubtaskStatus, to: SubtaskStatus): void {
-    // 离开待命后，卡片上的「结束任务」按钮作废
-    if (from === 'review') this.channels.voidActions(subtaskId);
+    // 离开待命后，卡片上的「结束任务」按钮作废；交给你决定的那张卡片写上结果
+    if (from === 'review') {
+      this.channels.voidActions(subtaskId);
+      this.decisionClosed(subtaskId, to);
+    }
     if (!NOTIFY_STATUSES.has(to)) return;
     const { tasks, runs } = this.deps.store;
     const subtask = tasks.getSubtask(subtaskId);
@@ -347,6 +356,7 @@ export class ChannelNotifier {
     this.escalatePlans(targets, providers, presence, nowMs);
     this.escalateQuestions(targets, presence, nowMs);
     this.escalateActions(targets, presence, nowMs);
+    this.escalateDecisions(targets, presence, nowMs);
     // 同一组的审批合在一起发一条；组还在收（第一条到达后不到 approvalGroupMs）时先不发，免得拆成几条
     const groupMs = this.deps.approvalGroupMs ?? P1_DEFAULTS.approvalGroupMs;
     const groups = new Map<string, EscalationCandidate[]>();
@@ -513,6 +523,68 @@ export class ChannelNotifier {
       const subject = remindSubject(action.id);
       if (linked && !this.actionTried(linked, subject)) this.deps.send(linked, userActionCard(action, true, true), subject);
     }
+  }
+
+  // ---- 交给你决定的一步（AU-00 未达成、卡住，3.7） ----
+
+  /** 这一步的卡片按哪次交付记：交给你的那次（之后退回重做又交给你，是新的一张）。 */
+  private decisionKey(subtaskId: string): string | undefined {
+    const run = this.deps.store.runs.latestRun(subtaskId);
+    return run && decisionSubject(subtaskId, run.id);
+  }
+
+  /** 提出这个任务的对话连着飞书 / Telegram：当场发到那个聊天（和「需要你做」一样，不看桌面有没有人）；桌面对话的按升级规则发（escalateDecisions）。 */
+  private onDecision(subtaskId: string): void {
+    const decision = decisionOf(this.deps.store, this.deps.store.tasks.getSubtask(subtaskId));
+    const subject = this.decisionKey(subtaskId);
+    const origin = decision && this.deps.store.coordinator.originSession(decision.subtask.taskId);
+    const linked = origin && this.linkedOf(origin.sessionId);
+    if (decision && subject && linked && !this.actionTried(linked, subject)) this.sendDecision(linked, decision, subject);
+  }
+
+  /** 桌面对话里交给你的一步：你不在电脑前（锁屏、空闲、或几分钟没处理）时发一条到已绑定的单聊，只发一次。 */
+  private escalateDecisions(targets: ConversationRecord[], presence: DesktopPresence, nowMs: number): void {
+    const { store } = this.deps;
+    for (const item of store.attention.list()) {
+      if (item.kind !== 'review' || !item.stuck || !item.subtaskId) continue;
+      const origin = store.coordinator.originSession(item.taskId);
+      if (origin && this.channels.conversationOfMainSession(origin.sessionId)) continue;
+      if (!shouldEscalateApproval(Date.parse(item.since), nowMs, presence, this.limits.escalationWaitMs)) continue;
+      const decision = decisionOf(store, store.tasks.getSubtask(item.subtaskId));
+      const subject = this.decisionKey(item.subtaskId);
+      if (!decision || !subject || targets.some((c) => this.actionTried(c, subject))) continue;
+      for (const conversation of targets) this.sendDecision(conversation, decision, subject);
+    }
+  }
+
+  /** 按钮只发到单聊（群里只通知）；合并没成的要在电脑上处理。按现在能做的出：没达成的「接受、换个做法、放弃」，卡住的「换个做法、放弃」。 */
+  private sendDecision(conversation: ConversationRecord, d: NodeDecision, subject: string): void {
+    const { subtask } = d;
+    const remote = conversation.kind === 'dm' && !d.mergeFailed;
+    const token = (kind: 'accept_review' | 'node_rework' | 'node_abandon') => this.channels.createAction({ conversationId: conversation.id, kind, targetId: subtask.id, targetVersion: subtask.version, ttlMs: QUESTION_REPLY_TTL_MS }).token;
+    const buttons = remote
+      ? [...(d.unmet ? [{ label: '接受', token: token('accept_review'), style: 'primary' as const }] : []), { label: '换个做法', token: token('node_rework'), style: d.unmet ? ('default' as const) : ('primary' as const) }, { label: '放弃', token: token('node_abandon'), style: 'danger' as const }]
+      : [];
+    const where = remote ? null : d.mergeFailed ? '要在电脑上处理（任务群里这一步的卡片）。' : '请到单聊或电脑上处理。';
+    const task = this.deps.store.tasks.getTask(subtask.taskId)?.title ?? null;
+    this.deps.send(conversation, decisionCard(decisionHead(d), task, d.why, decisionChoices(d), buttons, where), subject);
+  }
+
+  /** 这一步离开「等你决定」（在任何一端选了）：收到过卡片的聊天更新成结果。 */
+  private decisionClosed(subtaskId: string, to: SubtaskStatus): void {
+    const { store } = this.deps;
+    const subject = this.decisionKey(subtaskId);
+    const subtask = store.tasks.getSubtask(subtaskId);
+    if (!subject || !subtask?.planId) return;
+    const received = this.channels.activeDirectConversations().filter((c) => store.outbox.hasSubject(c.id, subject));
+    const origin = store.coordinator.originSession(subtask.taskId);
+    const bound = origin && this.channels.conversationOfMainSession(origin.sessionId);
+    if (bound && bound.kind !== 'dm' && store.outbox.hasSubject(bound.id, subject)) received.push(bound);
+    if (received.length === 0) return;
+    const unmet = subtask.outcome === 'unmet';
+    const result = to === 'succeeded' ? (unmet ? '你接受了，记为没达成' : '已通过') : to === 'failed' ? '你放弃了这一步' : to === 'cancelled' ? '任务已停止' : '你选了换个做法，接着做';
+    const head = decisionHead({ unmet, title: nodeTitle(store, subtask) });
+    for (const conversation of received) this.deps.send(conversation, decisionClosedCard(head, result), subject);
   }
 
   /** 外部会话里问题的投递结果：送达记 sent；失败记 failed（之后这些审批照常按规则提醒，桌面一直可以处理）。 */

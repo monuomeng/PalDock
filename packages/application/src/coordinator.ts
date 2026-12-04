@@ -18,11 +18,12 @@ import {
   type UserActionRecord,
   type WakeRecord,
 } from '@paldock/contracts';
-import { headline, isResumeFailure, isUnmetClosed, P3_DEFAULTS, runMachine, taskMachine, taskRef, type P3Limits } from '@paldock/domain';
+import { isResumeFailure, isUnmetClosed, P3_DEFAULTS, runMachine, taskMachine, taskRef, type P3Limits } from '@paldock/domain';
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
 import { bindReply, cardFor, type UserActionService } from './user-actions.js';
+import { decisionChoices, decisionHead, decisionOf, withDecisions } from './node-decisions.js';
 import { capText, FRAME_CAPS } from './frame-caps.js';
 import { allowForTask } from './grant-exceptions.js';
 import { agentOfRole, executorOfRole } from './agent-service.js';
@@ -366,7 +367,9 @@ export class CoordinatorService {
       if (this.store.coordinator.wakeByKey(dedupeKey)) return undefined;
       // 对话里有在等你的「需要你做」卡片（E1）：唤醒带上卡片原文，只有一张或你指明了哪张时这句就是它的回复；任务群里说的话不算
       const bound = taskId ? undefined : bindReply(this.store, sessionId, text, summary, pick);
-      const wake = this.store.coordinator.addWake({ sessionId, trigger: 'user_message', dedupeKey, summary: bound?.summary ?? summary });
+      // 对话里有交给你决定的步骤（AU-00 卡片，3.7）：唤醒里也带上卡片原文
+      const said = bound?.summary ?? summary;
+      const wake = this.store.coordinator.addWake({ sessionId, trigger: 'user_message', dedupeKey, summary: taskId ? said : withDecisions(this.store, sessionId, said) });
       if (!wake) return undefined;
       const message = this.store.messages.append(sessionId, 'user', text, null, channel, source, null, taskId);
       this.store.coordinator.setWakeMessage(wake.record.id, message.record.id);
@@ -694,7 +697,7 @@ export class CoordinatorService {
         const why = event.payload.reason ? `：${event.payload.reason}` : '';
         if (event.payload.outcome === 'human') {
           const unmet = event.payload.kind === 'unmet';
-          return this.handedToUser(at(node.taskId, `节点「${node.title}」${unmet ? '未达成，' : ''}交给用户处理${why}`), node.title, event.payload.reason ?? null, unmet);
+          return this.handedToUser(at(node.taskId, `节点「${node.title}」${unmet ? '未达成，' : ''}交给用户处理${why}`), event.aggregateId);
         }
         // 退回重做（P4-19）：进度唤醒，由协调助手判断要不要说
         if (event.payload.outcome === 'rework') return this.progress(at(node.taskId, `节点「${node.title}」被退回重做${why}`));
@@ -740,24 +743,18 @@ export class CoordinatorService {
    * PalDock 自己在对话里问你（带编号，原因和可选做法原样），可以「回复这个问题」或引用回复，答复交给协调助手；
    * 协调助手这一轮不进主对话，也不要再 notify_user。
    */
-  private handedToUser(found: { sessionId: string; summary: string; taskId: string } | undefined, title: string, reason: string | null, unmet = false) {
+  /**
+   * 交给你决定的一步（AU-00 未达成、卡住）：对话里的卡片由 chat.get 按这一步的状态摆出来（3.7，和「需要你做」同一种样子），
+   * 飞书、Telegram 由 ChannelNotifier 发同一张带按钮的卡片；不再发带 Q 编号的系统消息。协调助手这一轮只更新进度，回复不进主对话。
+   */
+  private handedToUser(found: { sessionId: string; summary: string; taskId: string } | undefined, subtaskId: string) {
     if (!found) return found;
-    // 未达成只有你能关闭（AU-00）：接受、换做法或放弃
-    // 这条问题会升级到飞书 / Telegram：原因只放第一句（细节在桌面任务详情里展开看）
-    const why = reason ? headline(reason) : null;
-    const body = unmet ? `节点「${title}」没有达成，要你决定：接受、换个做法，还是放弃${why ? `。${why}` : ''}` : `节点「${title}」交给你处理${why ? `：${why}` : ''}`;
-    const { ref, events } = this.store.transaction(() => {
-      const notice = this.store.coordinator.addNotice({ sessionId: found.sessionId, runId: null, kind: 'question', body });
-      const ref = noticeRef(notice.record.id);
-      const message = this.store.messages.append(found.sessionId, 'system', `${ref} ${body}
-要怎么办直接回复这个问题，协调助手会接着安排。`, null, null, HOST_SOURCE);
-      return { ref, events: [...notice.events, ...message.events] };
-    });
-    this.deps.publish(events);
+    const decision = decisionOf(this.store, this.store.tasks.getSubtask(subtaskId));
+    const card = decision ? `「${decisionHead(decision)}」（原因${decision.why ? `：${decision.why}` : '在卡片上'}；可选：${decisionChoices(decision)}）` : '一张等他决定的卡片';
     return {
       ...found,
       summary: `${PROGRESS_WAKE_MARK}${found.summary}
-PalDock 已经在对话里把这件事原样问了用户（${ref}，带原因和可选做法）。你这一轮的回复不会发给用户，也不要再用 notify_user 告诉他同一件事；用户回复 ${ref} 时你会被唤醒，再按他的决定安排。`,
+PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一张。你这一轮的回复不会发给用户，也不要再用 notify_user 告诉他同一件事；他在卡片上选了以后，这一步会按他的选择接着走，你会收到进度。`,
     };
   }
 

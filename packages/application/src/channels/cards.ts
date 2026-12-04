@@ -455,6 +455,24 @@ export function userActionCard(action: UserActionRecord, here: boolean, reminder
   return card(`${reminder ? '还在等你做（已经 24 小时）' : '需要你做'} · ${clip(action.title, 40)}`, 'warning', lines);
 }
 
+/**
+ * 交给你决定的一步（AU-00 未达成、卡住，3.7）：和「需要你做」同一种卡片，没有 Q 编号。原因只放第一句（细节在桌面任务群里展开看）。
+ * 没有按钮时（群里、合并没成要在电脑上处理）写明到哪里处理。
+ */
+export function decisionCard(head: string, task: string | null, why: string | null, choices: string, buttons: CardButton[], where: string | null): Card {
+  const lines = [...(task ? [`任务：${clip(task, 60)}`] : []), ...(why ? [`原因：${clip(why, 300)}`] : []), `可以：${choices}`];
+  if (where) lines.push(where);
+  return card(clip(head, 80), 'warning', lines, buttons);
+}
+
+export function decisionClosedCard(head: string, result: string): Card {
+  return card(clip(head, 80), 'info', [`已处理：${result}`]);
+}
+
+export function confirmAbandonCard(title: string, confirm: string, dismiss: string): Card {
+  return card(`放弃「${clip(title, 40)}」？`, 'warning', ['这一步记为失败，后面依赖它的步骤会停下。'], [button('确认放弃', confirm, 'danger'), button('先不放弃', dismiss)]);
+}
+
 const ACTION_CLOSED_TEXT = { answered: '你发回来了', declined: '你不做了', void: '已作废（等它的那一步已经不在了）' } as const;
 
 export function userActionClosedCard(action: UserActionRecord): Card {

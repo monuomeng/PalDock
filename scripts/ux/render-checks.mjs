@@ -611,6 +611,17 @@ const action = await page.evaluate(() => {
 });
 check('「需要你做」卡片：标题、步骤、可复制的代码块（长的收起）、做完发回什么；「我发回来了」「不做了」，点了出输入框；处理过的写「你发回来了：…」不再有按钮', action.title === '需要你做：在测试库跑一段查询，把结果发回来' && action.steps === 3 && action.copy && action.folded === '展开（共 9 行）' && action.sendBack && action.buttons.join() === '我发回来了,不做了' && action.textarea && action.done && action.doneButtons === 0, JSON.stringify(action));
 
+// 交给你决定的一步（3.7）：对话里和任务群同一张卡片，标题写要你决定什么、带任务名和原因，不再是带 Q 编号的系统消息
+const chatDecide = await page.evaluate(() =>
+  [...document.querySelectorAll('.chat-main [data-e2e="decide-card"]')].map((c) => ({
+    head: c.querySelector('.s-card-head span')?.textContent,
+    task: c.querySelector('.s-card-head .hint')?.textContent,
+    why: !!c.querySelector('.why'),
+    buttons: c.querySelectorAll('.actions button').length,
+  })),
+);
+check('对话里交给你决定的两步各一张卡片：「没有达成，要你决定」「卡住了，要你处理」，写任务名和原因、带按钮；没有 Q 编号', chatDecide.length === 2 && chatDecide.map((d) => d.head).join() === '这一步没有达成，要你决定,这一步卡住了，要你处理' && chatDecide.every((d) => d.task === '让 tree.cjs 一直运行' && d.why && d.buttons > 0), JSON.stringify(chatDecide));
+
 // 收起左栏和右栏：中间变宽；记在本机，重开还在；收起的左栏等你的排最前
 await page.click('[data-e2e="chat-collapse"]');
 await page.click('[data-e2e="chat-side-collapse"]');

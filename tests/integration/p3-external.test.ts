@@ -640,7 +640,7 @@ describe('P3 外部消息进主会话', () => {
     await idle();
   });
 
-  it('2026-12-02 飞书复测：节点被 PalDock 拒绝、交给你处理时，PalDock 自己问一次（原因和可选做法原样、带「回复这个问题」），协调助手那一轮不再另说', async () => {
+  it('节点被 PalDock 拒绝、交给你处理时（2026-12-02 飞书复测；3.7 改成卡片）：飞书收到一张没有编号的卡片，原因和能做的决定原样，协调助手那一轮不再另说；点「换个做法」后下一句话交给那一步接着做', async () => {
     adapter.say('wang', '帮我跑 tools/tree.cjs');
     const run = await coordRun(1);
     const { planId } = await run.call('propose_plan', { title: '跑 tree', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '启动脚本', goal: '启动' }] }) as { planId: string };
@@ -652,20 +652,71 @@ describe('P3 外部消息进主会话', () => {
     const before = adapter.sent.length;
     withoutHandoff(dev!.request.runId);
     dev!.succeed('没启动');
-    const card = (await sentTitled(/^协调助手的问题 · Q\d+$/)).card;
+    const sentCard = await sentTitled('这一步卡住了，要你处理：启动脚本');
+    const card = sentCard.card;
     const text = card.lines.join('\n');
-    expect(text).toContain('节点「启动脚本」交给你处理：这一步被 PalDock 拒绝了，没有产出：命令要动受保护的位置 D:\\r\\tools\\tree.cjs');
-    expect(text).toContain('可以把需要的文件提交进仓库后让它重试、把项目改成共享当前分支，或者放弃这一步');
-    expect(card.buttons.map((b) => b.label)).toEqual(['回复这个问题']);
-    // 协调助手这一轮：知道 PalDock 已经问过，它的回复不发到飞书
+    expect(text).toContain('原因：这一步被 PalDock 拒绝了，没有产出：命令要动受保护的位置 D:\\r\\tools\\tree.cjs');
+    expect(text).toContain('可以：换个做法（写下怎么做，接着做）、放弃');
+    expect(text).not.toMatch(/Q\d+/);
+    expect(card.buttons.map((b) => b.label)).toEqual(['换个做法', '放弃']);
+    // 对话里不再有带 Q 编号的系统消息（桌面上是任务群那张卡片，chat.get 按这一步的状态摆）
+    expect(store.coordinator.recentMessages(session(), 20).filter((m) => m.role === 'system' && /^Q\d+ /.test(m.body))).toHaveLength(0);
+    // 协调助手这一轮：知道 PalDock 已经放了卡片，它的回复不发到飞书
     const r2 = await coordRun(2);
-    expect(r2.request.prompt).toContain('PalDock 已经在对话里把这件事原样问了用户');
+    expect(r2.request.prompt).toContain('PalDock 已经在对话里放了「这一步卡住了，要你处理：启动脚本」');
     r2.succeed('我会查看 PalDock 为这次启动请求提供的处理选项。请把 snake 切换为共享当前分支。');
     await idle();
     await new Promise((r) => setTimeout(r, 100));
     const after = adapter.sent.slice(before).map((s) => `${s.card.title}|${s.card.lines.join(' ')}`);
     expect(after.filter((t) => t.includes('我会查看'))).toHaveLength(0);
-    expect(after.filter((t) => t.includes('交给你处理'))).toHaveLength(1);
+    expect(after.filter((t) => t.includes('要你处理：启动脚本'))).toHaveLength(1);
+
+    // 点「换个做法」，下一句话就是新做法：这一步带着它接着做（不交给协调助手），卡片写上结果
+    adapter.click('wang', card.buttons.find((b) => b.label === '换个做法')!.token);
+    await sentTitled('请写「启动脚本」的新做法');
+    adapter.say('wang', '改成把 pids 写在工作树里');
+    const again = await until(() => runtime.runs.find((r) => r !== dev && r.request.prompt.includes('改成把 pids 写在工作树里')), (r) => r !== undefined, '按新做法接着做');
+    expect(store.runs.getRun(again!.request.runId)!.subtaskId).toBe(store.runs.getRun(dev!.request.runId)!.subtaskId);
+    // 同一条消息改成结果（按主题更新，不另发）
+    const closed = await until(() => adapter.edits.findLast((e) => e.ref === sentCard.ref)?.card, (c) => c?.lines[0]?.startsWith('已处理') === true, '卡片更新');
+    expect(closed!.lines).toEqual(['已处理：你选了换个做法，接着做']);
+    again!.succeed('写好了');
+    await idle();
+  });
+
+  it('交给你处理的一步还开着时你说了别的：唤醒里带上卡片原文；点「放弃」先确认一次，确认后这一步记为失败、卡片写上结果', async () => {
+    adapter.say('wang', '帮我跑 tools/list.cjs');
+    const run = await coordRun(1);
+    const { planId } = await run.call('propose_plan', { title: '跑 list', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '列出文件', goal: '列出' }] }) as { planId: string };
+    run.succeed('计划已提出');
+    await idle();
+    await plans.confirm(planId, store.plans.getPlan(planId)!.version);
+    const dev = await until(() => runtime.of('列出文件')[0], (r) => r !== undefined, '开发开始');
+    withoutHandoff(dev!.request.runId);
+    const subtaskId = store.runs.getRun(dev!.request.runId)!.subtaskId;
+    dev!.succeed('没做完');
+    const sentCard = await sentTitled('这一步卡住了，要你处理：列出文件');
+    (await coordRun(2)).succeed('好的');
+    await idle();
+
+    // 你在飞书说了一句别的：协调助手看到卡片原文，知道不能替你选
+    adapter.say('wang', '那个先别管了');
+    const r3 = await coordRun(3);
+    expect(r3.request.prompt).toContain('这个对话里有 1 张卡片在等他决定');
+    expect(r3.request.prompt).toContain('「这一步卡住了，要你处理：列出文件」');
+    expect(r3.request.prompt).toContain('他这句话很可能是在回这张卡片');
+    r3.succeed('要放弃的话请在卡片上点「放弃」。');
+    await idle();
+
+    // 点「放弃」：先确认；点「确认放弃」后这一步失败，原卡片写上结果
+    adapter.click('wang', sentCard.card.buttons.find((b) => b.label === '放弃')!.token);
+    const confirm = (await sentTitled('放弃「列出文件」？')).card;
+    expect(store.tasks.getSubtask(subtaskId)!.status).toBe('review');
+    adapter.click('wang', confirm.buttons.find((b) => b.label === '确认放弃')!.token);
+    await until(() => store.tasks.getSubtask(subtaskId)!.status, (s) => s === 'failed', '这一步放弃');
+    const closed = await until(() => adapter.edits.findLast((e) => e.ref === sentCard.ref)?.card, (c) => c?.lines[0]?.startsWith('已处理') === true, '卡片更新');
+    expect(closed!.lines).toEqual(['已处理：你放弃了这一步']);
+    await idle();
   });
 
   it('2026-12-02 飞书复测 Q43：协调助手这一轮发了编号问题，回复又把同样的话说一遍（还带「我会…」开头）：不再存、不再转发', async () => {

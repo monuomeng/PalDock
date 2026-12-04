@@ -1,13 +1,13 @@
 import type { ApprovalRecord, MessageRecord, PlanDetail, PlanNodeView, RunDetail, TaskDetail, TaskMessage, TimelineEntry } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, richBlocks, type Child } from '../dom.js';
-import { fromChannel, nodeLabel, runNoText, PLAN_LABEL, streamTime, statusClass, isUnmetClosed, time, VIA_LABEL } from '../format.js';
+import { fromChannel, runNoText, PLAN_LABEL, streamTime, time, VIA_LABEL } from '../format.js';
 import { atBottom } from '../scroll-anchor.js';
 import { chatLink, taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
-import { nodeDecisions, orderByDeps, planView } from './plan-view.js';
+import { orderByDeps, planView } from './plan-view.js';
+import { decideCard } from './decide-card.js';
 import { kickoffCard } from './kickoff-card.js';
-import { reasonView } from './reason.js';
 import { processCard } from './process-card.js';
 
 /**
@@ -250,21 +250,8 @@ function planItem(plan: PlanDetail, act: Act): Item {
 
 /** 交给你、等你决定的一步：状态、原因和能做的决定；放在它最后一次变化的时刻。 */
 function decideItem(view: PlanNodeView, step: number, act: Act): Item[] {
-  const buttons = nodeDecisions(view, act);
-  const { subtask } = view;
-  if (!subtask || buttons.length === 0) return [];
-  return [
-    {
-      at: subtask.updatedAt,
-      el: h(
-        'section',
-        { class: 's-card decide', 'aria-label': `第 ${step} 步等你决定`, 'data-e2e': 'decide-card' },
-        h('div', { class: 's-card-head' }, h('span', { class: statusClass(subtask.status, isUnmetClosed(subtask)) }, nodeLabel(subtask)), h('span', { class: 'hint' }, `第 ${step} 步 · ${view.roleName}`), h('strong', {}, view.node.title)),
-        subtask.statusReason ? h('div', { class: 'why' }, reasonView(subtask.statusReason)) : null,
-        h('div', { class: 'actions' }, ...buttons),
-      ),
-    },
-  ];
+  const card = decideCard(view, act, `第 ${step} 步 · ${view.roleName}`);
+  return card && view.subtask ? [{ at: view.subtask.updatedAt, el: card }] : [];
 }
 
 /** 发出去的话交给了哪个对话：发完后在输入框下面说一句（按任务记着，重绘后还在）。 */

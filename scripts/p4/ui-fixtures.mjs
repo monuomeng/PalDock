@@ -249,6 +249,8 @@ au00Plan.timeline = {
     entry(5, 'dispatch', '协调助手', '开发助手', '做什么：补一条红绿各一次的截图对比用例（第 2 次）。这次用 Start-Process 起一个和任务分开的进程', 'n4', 'sub-au00-4'),
   ],
 };
+// 3.7：对话页里交给你决定的两步也出卡片（和任务群同一张），任务「让 tree.cjs 一直运行」由这个对话提出
+detail.plans.push(au00Plan);
 const au00Messages = [
   { ...msg(11, 'user', longOriginal, 21), sessionId: 's1' },
   { ...msg(12, 'user', '脚本在 tools 目录里，我还没提交。', 21), sessionId: 's1' },

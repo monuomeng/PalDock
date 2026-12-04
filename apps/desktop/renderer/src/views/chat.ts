@@ -9,6 +9,7 @@ import { receiptStatus } from '../shared-receipt-status.js';
 import { gitCard } from './git-card.js';
 import { cleanupCard } from './cleanup-card.js';
 import { userActionCard } from './user-action-card.js';
+import { decideCard } from './decide-card.js';
 import { questionView } from './question-card.js';
 import { listCollapsed, sessionList } from './session-list.js';
 import { approvalCard, speech, sysLine } from './task-group.js';
@@ -235,6 +236,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
                       : withReply(messageView(item, detail.runAgents), item, openQuestions, startReply),
           })),
           ...approvalItems(detail.plans, titles, act),
+          ...decideItems(detail.plans, titles, act),
         ]
           // 同一时刻的按放进来的顺序（sort 是稳定的）
           .sort((a, b) => a.at.localeCompare(b.at))
@@ -304,6 +306,16 @@ function approvalItems(plans: readonly PlanDetail[], titles: ReadonlyMap<string,
         ),
       );
     });
+}
+
+/** 交给你决定的步骤（AU-00 未达成、卡住）：和任务群同一张卡片，写成要你决定什么（3.7，不再是带 Q 编号的系统消息）。 */
+function decideItems(plans: readonly PlanDetail[], titles: ReadonlyMap<string, string>, act: Act): { at: string; el: HTMLElement }[] {
+  return plans.flatMap((p) =>
+    p.nodes.flatMap((n) => {
+      const card = n.subtask && decideCard(n, act, titles.get(p.plan.taskId) ?? '', true);
+      return card ? [{ at: n.subtask!.updatedAt, el: h('div', { class: 'message message-plan' }, card) }] : [];
+    }),
+  );
 }
 
 /** 每个对话正在回复哪个问题（点「回复这个问题」后设置，发出或取消后清掉）。 */

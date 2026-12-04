@@ -23,6 +23,7 @@ import { personalSpaceOf } from '../personal-space.js';
 import type { CreateTaskInput, TaskService } from '../task-service.js';
 import {
   clip,
+  confirmAbandonCard,
   confirmCancelCard,
   confirmCreateCard,
   confirmDoneCard,
@@ -46,6 +47,8 @@ import {
 import type { InboundOutcome } from './channel-hub.js';
 import type { InboundContext, InboundHandler } from './inbound-processor.js';
 import { personalWhere, type ReceiptService } from './receipts.js';
+import { decisionOf } from '../node-decisions.js';
+import { nodeTitle } from '../task-graph-scheduler.js';
 
 export interface RemoteCommandsDeps {
   store: StorePort;
@@ -105,6 +108,9 @@ export class RemoteCommands implements InboundHandler {
    */
   private readonly replying = new Map<string, { noticeId: number; untilMs: number }>();
 
+  /** 点了「换个做法」的人（AU-00 卡片，3.7）：下一句话就是新做法，交给那一步接着做。规则同上（按人记、只放内存、用掉或过期就删）。 */
+  private readonly reworking = new Map<string, { subtaskId: string; version: number; untilMs: number }>();
+
   private get limits(): P2Limits {
     return this.deps.limits;
   }
@@ -129,10 +135,25 @@ export class RemoteCommands implements InboundHandler {
     // 发命令、叫停、取消都结束「正在回复」：之后的普通消息不会再被当成答复
     if (trimmed.startsWith('/')) {
       this.replying.delete(replyKey(ctx));
+      this.reworking.delete(replyKey(ctx));
       return this.command(ctx, trimmed);
     }
     // 图片、文件等非文字消息由适配器转成空文本
     if (trimmed.length === 0) return this.say(ctx, notice('暂时只支持文字消息'));
+    const rework = this.pendingRework(ctx);
+    if (rework && /^取消(回复)?[。.!！]?$/.test(trimmed)) {
+      this.reworking.delete(replyKey(ctx));
+      return this.say(ctx, notice('已取消', '这一步还在等你决定；接下来的消息照常交给协调助手。'));
+    }
+    if (rework && !isStopIntent(trimmed)) {
+      this.reworking.delete(replyKey(ctx));
+      try {
+        await this.deps.tasks.decideReview(rework.subtaskId, rework.version, 'rework', trimmed);
+      } catch (error) {
+        return this.say(ctx, warning('没有交给这一步', `${errorText(error)}。这句话没有发出去。`));
+      }
+      return this.say(ctx, notice('已按你说的新做法接着做', clip(trimmed, 200)));
+    }
     if (pending !== undefined && /^取消回复[。.!！]?$/.test(trimmed)) {
       this.replying.delete(replyKey(ctx));
       return this.say(ctx, notice(`已取消回复 ${noticeRef(pending)}`, '接下来的消息照常交给协调助手。'));
@@ -153,6 +174,14 @@ export class RemoteCommands implements InboundHandler {
     }
     if (current && (current.actions.review || current.actions.continueFrom)) return this.instruct(ctx, current, trimmed);
     return this.toCoordinator(ctx, coordinator, trimmed);
+  }
+
+  /** 这个人在这个聊天里点了「换个做法」、还没发新做法的那一步。 */
+  private pendingRework(ctx: InboundContext): { subtaskId: string; version: number } | undefined {
+    const pending = this.reworking.get(replyKey(ctx));
+    if (pending && pending.untilMs > this.deps.now().getTime()) return pending;
+    this.reworking.delete(replyKey(ctx));
+    return undefined;
   }
 
   /** 这个人在这个聊天里正在回复的问题编号（点了「回复这个问题」还没用掉、没过期）。 */
@@ -633,6 +662,31 @@ export class RemoteCommands implements InboundHandler {
         const receipts = this.deps.receipts;
         if (!receipts) throw new CodedError('unavailable', '回执未启用');
         receipts.settleStall(ctx.conversation, wakeId, receipts.onAction(action.kind, wakeId));
+        return;
+      }
+      case 'node_rework': {
+        // 这一步还在等你决定才进入「换个做法」：下一句话就是新做法
+        const subtask = this.deps.store.tasks.getSubtask(action.targetId);
+        if (!decisionOf(this.deps.store, subtask) || subtask!.version !== action.targetVersion) throw new CodedError('conflict', '这一步已经处理过了');
+        const nowMs = this.deps.now().getTime();
+        for (const [key, entry] of this.reworking) if (entry.untilMs <= nowMs) this.reworking.delete(key);
+        this.reworking.set(replyKey(ctx), { subtaskId: subtask!.id, version: subtask!.version, untilMs: nowMs + this.limits.confirmActionTtlMs });
+        this.say(ctx, notice(`请写「${nodeTitle(this.deps.store, subtask!)}」的新做法`, '你的下一句话会交给这一步，在原来的工作目录里接着做；发「取消」改回普通消息。'));
+        return;
+      }
+      case 'node_abandon': {
+        if (action.payload === 'confirmed') {
+          tasks.recover(action.targetId.split('@')[0]!, action.targetVersion!, 'abandon');
+          return;
+        }
+        // 先确认一次：确认卡片以自己为目标，子任务放在目标里（作废原卡片的按钮不影响它）
+        const subtask = this.deps.store.tasks.getSubtask(action.targetId);
+        if (!decisionOf(this.deps.store, subtask) || subtask!.version !== action.targetVersion) throw new CodedError('conflict', '这一步已经处理过了');
+        const proposal = `${subtask!.id}@${newProposalId()}`;
+        const base = { conversationId: ctx.conversation.id, targetId: proposal, ttlMs: this.limits.confirmActionTtlMs };
+        const confirm = this.channels.createAction({ ...base, kind: 'node_abandon', targetVersion: subtask!.version, payload: 'confirmed' });
+        const dismiss = this.channels.createAction({ ...base, kind: 'dismiss', payload: '好的，这一步还在等你决定，可以到电脑上处理。' });
+        this.say(ctx, confirmAbandonCard(nodeTitle(this.deps.store, subtask!), confirm.token, dismiss.token), proposal);
         return;
       }
       case 'reply_question': {

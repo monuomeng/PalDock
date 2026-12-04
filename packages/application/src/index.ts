@@ -41,5 +41,6 @@ export * from './output-service.js';
 export * from './coordinator-eval.js';
 export * from './user-actions.js';
 export * from './frame-caps.js';
+export * from './node-decisions.js';
 export * from './personal-space.js';
 export { isSensitiveFor, personalSpaceDir } from './sensitive-path.js';

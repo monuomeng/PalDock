@@ -164,6 +164,12 @@ export const CHANNEL_ACTION_KINDS = [
   /** 回执卡片上「可能卡住了」提醒的「叫停」「继续等」（AU-15）：目标是 wake:<编号>。 */
   'receipt_stop',
   'receipt_wait',
+  /**
+   * 交给你决定的一步（AU-00 未达成、卡住，3.7）卡片上的按钮，目标是子任务：「接受」走 accept_review；「换个做法」点了这个聊天的
+   * 下一句话就是新做法（带指令的继续）；「放弃」先回一张确认卡片，确认那个按钮 payload 为 confirmed。
+   */
+  'node_rework',
+  'node_abandon',
 ] as const;
 export const ChannelActionKind = z.enum(CHANNEL_ACTION_KINDS);
 export type ChannelActionKind = z.infer<typeof ChannelActionKind>;
