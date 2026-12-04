@@ -114,3 +114,32 @@ describe('第三轮探测（监督线程 11:50Z）', () => {
     for (const c of ["git for-each-ref --format='%(refname:short)'", 'git log --format="(%h) %s"', `$b='C:/T'; foreach ($w in 'a','b') { git -C "$b/$w" status }`]) expect(readOnlyCheck(c).kind, c).toBe('readonly');
   });
 });
+
+describe('第四轮探测（监督线程 12:05Z）', () => {
+  it('readOnlyCheck：git branch 只认列表形态；tail -f、Get-Content -Wait、不带参数的 cat 不算只读', async () => {
+    const { readOnlyCheck } = await import('./task-grant.js');
+    const no = [
+      'git branch -f main HEAD~3', 'git branch --force main HEAD~3', 'git branch newname', 'git branch -u origin/x', 'git branch --unset-upstream', 'git branch --edit-description',
+      'git branch -d x', 'git branch -M x', 'git branch --set-upstream-to=origin/x', 'git branch -a newname',
+      'tail -f log.txt', 'tail --follow=name log.txt', 'tail -5f log.txt', 'Get-Content log.txt -Wait', 'gc -Wait log.txt', 'cat', 'git log | cat',
+    ];
+    for (const c of no) expect(readOnlyCheck(c).kind, c).toBe('no');
+    const yes = [
+      'git branch', 'git branch -a', 'git branch -vv', 'git branch -av', 'git branch --list', 'git branch --show-current', 'git branch -r --no-color',
+      'git branch --contains', 'git branch --contains HEAD~1', 'git branch --merged main', 'git branch --no-merged=origin/main', 'git branch --points-at HEAD',
+      'git branch --sort=-committerdate', 'git branch --format="%(refname:short)"', 'git -C /c/p/wt branch -a', 'tail -n 5 log.txt', 'cat README.md',
+    ];
+    for (const c of yes) expect(readOnlyCheck(c).kind, c).toBe('readonly');
+  });
+
+  it('isSensitivePath：项目里的凭据文件、凭据目录、.git 下任何一层的配置', async () => {
+    const { isSensitivePath } = await import('./read-access.js');
+    const yes = [
+      '/repo/.npmrc', '/repo/.yarnrc', '/repo/.yarnrc.yml', '/repo/.pypirc', '/repo/.pgpass', '/repo/.htpasswd', '/repo/.dockercfg', '/repo/secrets.json', '/repo/config/Credentials.yml',
+      '/repo/secret', '/repo/a/app.jks', '/repo/x.keystore', '/repo/.aws/credentials', '/repo/.ssh/config', '/repo/.docker/config.json', '/repo/.kube/config', '/repo/.gnupg/x', '/repo/.azure/x',
+      '/repo/.git/FETCH_HEAD', '/repo/.git/modules/x/config', '/repo/.git/worktrees/x/config.worktree', '/repo/.git/config', 'C:\\repo\\.git\\modules\\x\\config',
+    ];
+    for (const p of yes) expect(isSensitivePath(p, '/home/u'), p).toBe(true);
+    for (const p of ['/repo/README.md', '/repo/.git/packed-refs', '/repo/.git/logs/HEAD', '/repo/src/config.ts', '/repo/docs/secrets-guide.md', '/repo/config/app.yml']) expect(isSensitivePath(p, '/home/u'), p).toBe(false);
+  });
+});

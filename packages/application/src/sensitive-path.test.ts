@@ -7,6 +7,13 @@ describe('SENSITIVE_GIT（第三轮探测：所有 git config 都按 git 凭据�
       expect(SENSITIVE_GIT.test(c), c).toBe(true);
     }
   });
+  it('第四轮：打印远端地址的 git remote -v / get-url / show、git ls-remote --get-url 也算；只列名字的 git remote 不算', () => {
+    for (const c of ['git remote -v', 'git remote --verbose', 'git remote get-url origin', 'git remote show origin', 'git -C x remote -v', 'git ls-remote --get-url', 'git ls-remote --get-url origin']) {
+      expect(SENSITIVE_GIT.test(c), c).toBe(true);
+    }
+    for (const c of ['git remote', 'git ls-remote origin', 'git commit -m "remote -v"']) expect(SENSITIVE_GIT.test(c), c).toBe(false);
+  });
+
   it('提交说明、搜索词里的 config 字样不算', () => {
     for (const c of ['git commit -m "fix config"', 'git log --grep config', 'git log --grep=config', 'cat config.json', 'git show HEAD:config.ts']) expect(SENSITIVE_GIT.test(c), c).toBe(false);
   });

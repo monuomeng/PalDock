@@ -176,7 +176,28 @@ describe('coordinatorReadOnly', () => {
       'cat .env#x', 'echo hi > x', 'cat a & cat b', 'cat "a$b"', 'cat "a(b)"', 'echo "%PATH%"', 'cat x!', "cat '.e'nv*",
     ];
     for (const c of leaks) expect(check(c), c).toBe(false);
-    const normal = ['git show HEAD~1', 'git diff HEAD~1 --stat', 'git show HEAD~2:src/a.ts', 'git show HEAD^', 'git log --format="%h %s" -3', 'git log --oneline | head -5', 'git status && git diff', 'pwd'];
+    const normal = ['git show HEAD~1', 'git diff HEAD~1 --stat', 'git show HEAD~2:src/a.ts', 'git show HEAD^', 'git log --oneline | head -5', 'git status && git diff', 'pwd'];
+    for (const c of normal) expect(check(c), c).toBe(true);
+  });
+
+  // 第四轮探测（监督线程 12:05Z）：git branch 只认列表形态、项目里的凭据文件、成对的 %、git remote -v、会一直等的命令、中文文件名
+  it('第四轮：git branch 写形态、项目里的凭据文件、成对的 %、打印远端地址、会一直等的都不放行；中文文件名和确认过的常用命令照旧放行', () => {
+    const leaks = [
+      'git branch -f main HEAD~3', 'git branch --force main HEAD~3', 'git branch newname', 'git branch -u origin/x', 'git branch --unset-upstream', 'git branch --edit-description',
+      'cat .npmrc', 'cat .pypirc', 'cat .docker/config.json', 'cat secrets.json', 'cat config/credentials.yml', 'cat .aws/credentials', 'cat .ssh/config',
+      'cat .git/FETCH_HEAD', 'cat .git/modules/x/config', 'cat .git/worktrees/x/config.worktree', 'cat app.jks', 'cat .yarnrc.yml',
+      'echo "%OS:a=b%"', 'git log --format="%h %s" -3',
+      'git remote -v', 'git remote get-url origin', 'git remote show origin', 'git ls-remote --get-url', 'git remote --verbose',
+      'tail -f log.txt', 'tail -n 5 -F log.txt', 'Get-Content log.txt -Wait', 'cat',
+    ];
+    for (const c of leaks) expect(check(c), c).toBe(false);
+    const normal = [
+      'git log --format=oneline', 'git stash list', 'git worktree list', 'git rev-parse HEAD', 'git status --porcelain', 'git ls-files --others', 'git diff --cached',
+      'git show-ref', 'git for-each-ref', 'git branch -a', 'git branch -vv', 'git branch --list', 'git branch', 'git branch --contains HEAD~1', 'git branch --sort=-committerdate',
+      'git diff --name-only HEAD~1', 'echo x', 'stat README.md', 'head -c 100 README.md', 'wc -l README.md', 'cat README.md | head', 'gci | Select-Object Name', 'gci | Sort-Object Length',
+      'cat README.md | Select-String x', 'Get-Location', 'Get-ChildItem -Recurse', 'Get-Item README.md', 'Resolve-Path README.md', 'type README.md',
+      'cat .git/packed-refs', 'cat .git/logs/HEAD', 'cat 说明.md', 'tail -n 5 README.md',
+    ];
     for (const c of normal) expect(check(c), c).toBe(true);
   });
 

@@ -965,3 +965,21 @@ au09「reply_in_group（评估开关开着）…」报 expected men_9c18… to b
 补的用例：
 - 仓库层：同一毫秒的两条按加入顺序排；
 - au09：reply_in_group 那条把两条 @ 的时间改成同一毫秒。
+
+### 第四轮探测（监督线程 12:05Z，212 条）
+
+- A. git branch 只认列表形态。不能带位置参数；选项只许 `-a -r -v -l`（可以连写，如 `-vv`、`-av`）、`--list --all --remotes --verbose --show-current --column --no-column --color --no-color`、`--contains --no-contains --merged --no-merged`（可以带一个 rev）、`--points-at <rev>`、`--sort <值>`、`--format <值>`。`-f`、新建分支、`-u`、`--unset-upstream`、`--edit-description`、`--set-upstream-to` 都不算只读了。现有用例没有受影响的：盘点用的 `git branch -vv`、protectedWriteHit 的 `git branch -vv` 照旧，删除、改名、复制的写法本来就不算只读。
+- B. 敏感路径（domain isSensitivePath，只会多问）加了三类：
+  - 文件名，不看位置，不分大小写：`.npmrc .yarnrc .yarnrc.yml .pypirc .pgpass .htpasswd .dockercfg`，名字（不含扩展名）是 credentials、secrets、secret 的文件，`*.jks`、`*.keystore`。
+  - 路径里有一段是 `.aws .ssh .docker .gnupg .kube .azure` 的。
+  - `.git` 下任何一层的 `config`、`config.worktree`、`credentials`、`FETCH_HEAD`。
+  isSensitiveName 也用于第一次提交前的「像密钥的文件」提醒，这些新文件名会一起被点名。
+- C. 小项：
+  - 成对的 `%` 一律不放行，所以 `git log --format="%h %s"` 也会问。
+  - SENSITIVE_GIT 加了 `git remote -v / --verbose / get-url / show` 和 `git ls-remote … --get-url`，只列名字的 `git remote` 不算。
+  - 白名单的字母数字放宽到 `\p{L}\p{N}`。
+  - `tail -f/-F/--follow`、`Get-Content -Wait`、不带参数的 `cat/type/Get-Content` 都不算只读，`git log | cat` 也就不算了。
+- 和 dc47a30 比，常用命令加上新增的 10 条一共 67 条，结果是：
+  - readOnlyCheck、classifyCommand 只变了 `git log | cat`，变成不算只读；
+  - 答复轮和协调助手新增要问的有 `git log --format="%h %s" -10`、`git log | cat`；
+  - `cat 说明.md` 从问变成放行。

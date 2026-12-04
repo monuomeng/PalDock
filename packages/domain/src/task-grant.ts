@@ -92,6 +92,8 @@ const PIPELINE_EXPRESSION = new RegExp(
 );
 /** 带引号的参数或一个词。 */
 const QUOTED_OR_WORD = `(?:"[^"]+"|'[^']+'|\\S+)`;
+/** git branch 列表形态允许的选项；--contains 这几个可以带一个 rev，--sort、--format 带一个值。 */
+const BRANCH_LIST = `(?:\\s+(?:-[arvl]+|--(?:list|all|remotes|verbose|show-current|column|no-column|color|no-color)|--(?:no-)?(?:contains|merged)(?:=\\S+|\\s+[^\\s-]\\S*)?|--points-at(?:=\\S+|\\s+[^\\s-]\\S*)|--(?:sort|format)(?:=|\\s+)${QUOTED_OR_WORD}))*`;
 /** 只读的 git 子命令（盘点用）；branch 带删除、改名参数的不算。 */
 const READONLY_GIT = new RegExp(
   [
@@ -109,7 +111,8 @@ const READONLY_GIT = new RegExp(
       'for-each-ref',
       'ls-files',
       'stash\\s+list',
-      'branch(?![^\\n]*\\s-(?:[dDmMcC]|-delete|-move|-copy)\\b)',
+      // git branch 只认列表形态（第四轮探测：-f 挪分支、新建分支、-u、--unset-upstream、--edit-description 都曾被当成只读）：没有位置参数，选项只许 BRANCH_LIST
+      `branch(?=${BRANCH_LIST}\\s*$)`,
       // git config 只读形态：带 --get / --get-all / --get-regexp / --get-urlmatch / --list / -l，且没有写参数（含 --file / --local / --global）。
       // 它确实只读（禁止写路径的判断靠这个不直接拒）；第三轮探测定的「所有 git config 都问用户」由宿主的 SENSITIVE_GIT 管
       'config(?=[^;|&<>`]*\\s(?:--get(?:-all|-regexp|-urlmatch)?|--list|-l)\\b)(?![^;|&<>`]*\\s(?:--unset(?:-all)?|--add|--replace-all|--rename-section|--remove-section|-e|--edit)\\b)',
@@ -144,6 +147,8 @@ const PLAIN_OPTION = /^-[A-Za-z0-9-]*$/;
 const SPECIAL_DOLLAR = /\$(?![A-Za-z_{])/;
 /** 只读判断放过的 PowerShell 自动变量；出现在参数里就判断不了参数是什么。 */
 const AUTO_VAR = /\$\{?(?:null|true|false|_|PSItem|LASTEXITCODE|\?)\b/i;
+/** 会一直等下去的读法（第四轮探测：答复轮会一直卡到超时）：tail -f / -F / --follow、Get-Content -Wait、不带参数的 cat / type / Get-Content。 */
+const WAITS = /^tail\b.*\s(?:-[A-Za-z0-9]*[fF][A-Za-z0-9]*|--follow\S*)(?=\s|$)|^(?:Get-Content|gc|cat|type)\b.*\s-Wait\b|^(?:Get-Content|gc|cat|type)\s*$/i;
 /** 能拼进路径里的写法（第三轮探测：gc .e$null""nv 读到 .env）：$null、$true 这类自动变量，或 $ 紧跟在词里的字符后面。 */
 const SPLICED_VAR = /\$\{?(?:null|true|false|_|PSItem)\b|[\w.-]\$/i;
 
@@ -269,7 +274,7 @@ export function readOnlyCheck(command: string): ReadOnlyCheck {
     // 判断是不是只读命令时不看引号里的内容（echo "=== $w" 里的等号不是赋值）
     const bare = part.replace(/"[^"]*"|'[^']*'/g, '""');
     // 第三轮探测：参数位置的 ( 是 PowerShell 表达式（Get-Content ('.e'+'nv')），$ 拼在词里（.e$null""nv）：都判断不了读的是哪里
-    if (bare.includes('(') || SPLICED_VAR.test(part)) return { kind: 'no' };
+    if (bare.includes('(') || SPLICED_VAR.test(part) || WAITS.test(bare)) return { kind: 'no' };
     if (!READONLY_GIT.test(bare) && !READONLY_SHELL.test(bare)) return { kind: 'no' };
     if (READONLY_GIT.test(bare) && unsafeGit(part, expand)) return { kind: 'no' };
     // 用到没定义的变量（$LASTEXITCODE 这类自动变量除外）就判断不了碰的是哪里

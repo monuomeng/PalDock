@@ -7,19 +7,19 @@ import { SENSITIVE_GIT } from './sensitive-path.js';
 /** 命令里像 Windows 盘符路径（C:\、D:/）或 UNC 路径（\\server）的词。 */
 const WINDOWS_PATH = /(^|[\s'"=(])([A-Za-z]:[\\/]|\\\\)/;
 
-/** 引号外允许的字符：字母、数字和 _ . / \ : @ = + , -；引号里另允许空格和 %。 */
-const BARE_CHAR = /[A-Za-z0-9_./\\:@=+,-]/;
-const QUOTED_CHAR = /[A-Za-z0-9_./\\:@=+,\- %]/;
+/** 引号外允许的字符：字母、数字（含中文这类 Unicode 字母数字，第四轮探测）和 _ . / \ : @ = + , -；引号里另允许空格和 %。 */
+const BARE_CHAR = /[\p{L}\p{N}_./\\:@=+,-]/u;
+const QUOTED_CHAR = /[\p{L}\p{N}_./\\:@=+,\- %]/u;
 
 /**
  * 命令只用了白名单里的字符（第三轮探测，监督线程定：黑名单补了三轮还在漏，这里多问一次的代价很小）：
  * 引号外只许 BARE_CHAR、空白、分句的 | || && ;，词首的 ~/（照旧展开后判断），以及 git 的 rev 后缀 HEAD~1、HEAD^、HEAD^2
  * （~ ^ 前面是字母数字，后面是数字、~ ^ :、空白或结尾；判断敏感时 ^ 另外全去掉再看，见 shellWords）；
- * 引号里只许 QUOTED_CHAR，并且 % 不能凑成 %名字%。
+ * 引号里只许 QUOTED_CHAR，并且 % 不能成对出现（cmd 的 %OS:a=b% 这类替换写法，第四轮探测；所以 --format="%h %s" 也问）。
  * $ ^ ( ) # ! * ? [ ] { } < > 反引号、单个 & 都不放行。
  */
 function plainChars(command: string): boolean {
-  if (/%[A-Za-z_]\w*%/.test(command)) return false;
+  if (/%[^%]*%/.test(command)) return false;
   let quote: string | null = null;
   for (let i = 0; i < command.length; i++) {
     const c = command[i]!;
