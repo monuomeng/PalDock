@@ -243,7 +243,13 @@ try {
   await waitFor(page.evaluate, `!!${q('[data-e2e="run"][data-status="running"]')}`);
   await page.evaluate(`window.paldock.debugCrashService()`);
   await check('服务被结束后显示断开', await waitFor(page.evaluate, `!(${connected})`, 5000));
+  // 断开期间切到任务列表：页面写清是连接断了、正在重连（2026-12-04 以前整页只剩「IPC 未连接」），连上后自己重画
+  await page.evaluate(`location.hash = '#/tasks'`);
+  await check('断开期间打开的页面写着连接断了、正在重连', await waitFor(page.evaluate, `${text('[data-e2e="disconnected"]')}.includes('正在重连')`, 5000), await page.evaluate(text('#content')));
   await check('自动重启并重连', await waitFor(page.evaluate, connected, 30_000));
+  await check('重连后这一页自己重画', await waitFor(page.evaluate, `!${q('[data-e2e="disconnected"]')} && ${q('#content')}.dataset.shown === '#/tasks'`, 15_000));
+  await openTask(crash);
+  await openRuns(crash);
   await check('被中断的任务显示阻塞与原因', await waitFor(page.evaluate, `${text('[data-e2e="blocked-panel"]')}.includes('服务重启')`), await page.evaluate(text('[data-e2e="blocked-panel"]')));
   await screenshot('blocked');
   await page.evaluate(click('[data-action="resume"]'));
@@ -353,6 +359,11 @@ try {
   if (exit === 'timeout') app.kill(), await app.exited;
   const left = readdirSync(dataRoot);
   await check('正常退出后 PID 锁与套接字已清理', !left.includes('paldock.lock') && !left.includes('paldock.sock'), left.join(' '));
+  // 服务的输出落盘（2026-12-04 他电脑上出问题时装好的版本里没有任何记录）：每次启动记一行，中途服务被结束过所以至少两次
+  const logDir = join(dataRoot, 'logs');
+  const serviceLogs = existsSync(logDir) ? readdirSync(logDir).filter((name) => /^service-\d{4}-\d{2}-\d{2}\.log$/.test(name)) : [];
+  const starts = serviceLogs.map((name) => readFileSync(join(logDir, name), 'utf8')).join('').match(/ starting \(pid \d+\)/g)?.length ?? 0;
+  await check('服务日志落在数据目录的 logs 下，每次启动都记了', starts >= 2, `${serviceLogs.join(' ')}，启动 ${starts} 次`);
 
   app = launch();
   await check('重新打开后连上本地服务', await reconnect());

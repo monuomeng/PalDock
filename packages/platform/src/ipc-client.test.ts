@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { SCHEMA_VERSION, type PersistentEvent } from '@paldock/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createIpcPath, listenIpc, readFrames, writeFrame } from './ipc.js';
-import { IpcClient } from './ipc-client.js';
+import { IpcClient, NOT_SENT, OUTCOME_UNKNOWN } from './ipc-client.js';
 
 const event = (seq: number, attempt: number) => ({
   schemaVersion: SCHEMA_VERSION,
@@ -81,6 +81,17 @@ describe('IPC 客户端', () => {
     expect(received.map((e) => e.seq)).toEqual([7]);
     expect(problems[0]).toBe('frame too_large');
     await client.close();
+  });
+
+  it('断开时用户看到的话：发出去还没回的写「可能已经生效」，断开后再点的写「没有发出去」', async () => {
+    const path = await fakeService((socket) => setTimeout(() => socket.destroy(), 20));
+    let disconnected!: () => void;
+    const gone = new Promise<void>((resolve) => (disconnected = resolve));
+    const client = new IpcClient(() => {}, undefined, { onDisconnect: () => disconnected() });
+    await client.connect(path, 'token');
+    await expect(client.request('plan.confirm', { planId: 'plan_1', expectedVersion: 0 })).rejects.toMatchObject({ code: 'unavailable', message: OUTCOME_UNKNOWN });
+    await gone;
+    await expect(client.request('task.list', {})).rejects.toMatchObject({ code: 'unavailable', message: NOT_SENT });
   });
 
   it('握手之后服务端断开：通知调用方（主进程据此重连），重连时带上收到的最后一个序号', async () => {

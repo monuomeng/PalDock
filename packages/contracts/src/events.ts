@@ -239,6 +239,8 @@ export const EphemeralEvent = z.discriminatedUnion('type', [
     sensitive: z.boolean(),
   }),
   z.object({ type: z.literal('service.health'), status: z.enum(['ok', 'degraded']) }),
+  /** 有持久事件过不了契约、没有广播（服务记了日志）：桌面据此重查当前页，免得停在旧状态。 */
+  z.object({ type: z.literal('events.skipped'), count: z.number().int().positive() }),
   z.object({
     type: z.literal('channel.status'),
     provider: ChannelProvider,

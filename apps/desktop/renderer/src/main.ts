@@ -21,6 +21,8 @@ import { tasksView } from './views/tasks.js';
 
 const $ = (id: string) => document.getElementById(id)!;
 let connected = false;
+/** 连接断过（重连中、服务重启中）：这时打开的页面写「连接断了」，不写刚启动时的「等待连接」。 */
+let dropped = false;
 /** 任务详情页涉及的聚合 ID；为空表示当前页不是详情页。 */
 let detailScope = new Set<string>();
 /** 对话页当前的会话。 */
@@ -46,6 +48,8 @@ function statusText(status: HostStatus): string {
 /** 连接状态：图标栏底的小圆点（悬停看原因）；没连上时顶上的细横幅写原因，用 aria-live 播报。 */
 function showStatus(status: HostStatus): void {
   connected = status.state === 'connected';
+  if (status.state === 'reconnecting' || status.state === 'restarting') dropped = true;
+  if (connected) dropped = false;
   const banner = $('connection');
   banner.textContent = statusText(status);
   banner.className = connected ? 'ok' : 'down';
@@ -57,6 +61,23 @@ function showStatus(status: HostStatus): void {
     scheduleRender();
     void updateFocus();
   }
+}
+
+/**
+ * 页面取数据失败。连接断了（2026-12-04 以前整页只剩一句「IPC 未连接」）：说清是连接断了、正在重连、
+ * 连上后这一页自动重画（showStatus），后台的事不受影响；其他错误照旧显示原因。
+ */
+function renderError(error: Error & { code?: string }): HTMLElement {
+  return error.code === 'unavailable' ? disconnectedPanel() : h('p', { class: 'error', role: 'alert' }, error.message);
+}
+
+function disconnectedPanel(): HTMLElement {
+  return h(
+    'div',
+    { class: 'panel warning', role: 'alert', 'data-e2e': 'disconnected' },
+    h('p', {}, '和本地服务的连接断了，正在重连。连上后这一页会自动刷新。'),
+    h('p', { class: 'hint' }, '后台在做的任务不受影响。刚才点的操作如果没看到结果，等页面刷新后看状态再决定要不要再点。'),
+  );
 }
 
 /** 上一次看到的免打扰开没开：变了才播报（刚打开窗口时不播）。 */
@@ -184,7 +205,7 @@ async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Pr
   for (const link of document.querySelectorAll<HTMLAnchorElement>('nav a')) {
     link.toggleAttribute('aria-current', link.dataset.view === (route.view === 'task' ? 'tasks' : route.view));
   }
-  if (!connected && route.view !== 'new') return main.replaceChildren(h('p', { class: 'empty' }, '等待本地服务连接…'));
+  if (!connected && route.view !== 'new') return main.replaceChildren(dropped ? disconnectedPanel() : h('p', { class: 'empty' }, '等待本地服务连接…'));
   const waiting =
     cause === 'route'
       ? setTimeout(() => {
@@ -220,7 +241,7 @@ async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Pr
       void nextPaint().then((p) => perf({ kind: 'render', view: route.view, cause, at, build: built - at, swap: swapped - built, paint: p.at - at, painted: p.painted, discarded }));
     }
   } catch (error) {
-    if (seq === renderSeq) main.replaceChildren(h('p', { class: 'error', role: 'alert' }, (error as Error).message));
+    if (seq === renderSeq) main.replaceChildren(renderError(error as Error & { code?: string }));
   }
   // 没有页面在取数据了：最新那次画好之后才到、又被留下的事件（例如慢的旧页面还在取数据时），按现在的页面判断一次再清
   if (building === 0 && held.length > 0) {
@@ -334,6 +355,8 @@ bridge().onEphemeral((event) => {
   if (perfOn) perf({ kind: 'event', type: event.type, at: performance.now() });
   if (event.type === 'run.output_delta') appendLive(event.runId, event.text);
   else if (event.type === 'channel.status' && currentRoute().view === 'settings' && location.hash !== settingsLink('prompts')) scheduleRender();
+  // 有持久事件过不了契约没发过来（服务记了日志）：页面靠事件补画，丢了一条就可能停在旧状态，重查一次
+  else if (event.type === 'events.skipped') scheduleRender();
 });
 void bridge().status().then((status) => status && showStatus(status));
 void renderRoute(currentRoute());

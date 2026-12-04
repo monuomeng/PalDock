@@ -1,4 +1,6 @@
+import { join } from 'node:path';
 import { ParentToService, ServiceExitCode, type ServiceToParent } from '@paldock/contracts';
+import { dailyLog } from '@paldock/platform';
 import { DataRootLockedError, LocalService } from './service.js';
 
 /**
@@ -22,8 +24,22 @@ function onParentMessage(listener: (message: unknown) => void): void {
   else process.on('message', listener);
 }
 
-// 日志只写事件类型与结果，不含令牌、路径以外的用户数据
-const log = (message: string) => console.log(`[local-service] ${message}`);
+// 日志只写事件类型与结果，不含令牌、路径以外的用户数据。
+// 打到输出，收到 init（知道数据目录）后另外落盘到 <数据目录>/logs/service-日期.log，保留 14 天：
+// 装好的版本里服务的输出不落盘，2026-12-04 他电脑上出问题时没有任何记录可查
+let toFile: ((message: string) => void) | undefined;
+const log = (message: string) => {
+  console.log(`[local-service] ${message}`);
+  toFile?.(message);
+};
+
+/** 没接住的异常和 promise 拒绝：把堆栈写进日志，再按出错退出（不吞掉继续跑，宿主照常按重启策略处理）。 */
+function fatal(kind: string, error: unknown): never {
+  log(`${kind}: ${error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error)}`);
+  process.exit(ServiceExitCode.error);
+}
+process.on('uncaughtException', (error) => fatal('uncaughtException', error));
+process.on('unhandledRejection', (reason) => fatal('unhandledRejection', reason));
 
 let service: LocalService | undefined;
 // 服务启动完成前收到的桌面状态先记下，启动后补上
@@ -53,6 +69,8 @@ onParentMessage(async (raw) => {
     process.exit(ServiceExitCode.ok);
   }
   if (message.type === 'init' && !service) {
+    toFile ??= dailyLog(join(message.dataRoot, 'logs'), 'service');
+    log(`starting (pid ${process.pid})`);
     try {
       service = await LocalService.start({ ...message, log, onJobs: (running) => post({ type: 'jobs', running }) });
       if (presence) service.setPresence(presence);

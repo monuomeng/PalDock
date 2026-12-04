@@ -12,6 +12,11 @@ import {
 import { readFrames, writeFrame } from './ipc.js';
 import { PendingRequests } from './pending-requests.js';
 
+/** 连接断了、请求没发出去（桌面直接给用户看）。 */
+export const NOT_SENT = '和本地服务的连接断了，这一步没有发出去。连上后再试一次。';
+/** 请求发出去了、结果没回来连接就断了：服务那边可能已经做了。 */
+export const OUTCOME_UNKNOWN = '和本地服务的连接断了，这一步可能已经生效，也可能没有。连上后页面会自动刷新，先看状态再决定要不要再做一次。';
+
 /**
  * 本机 IPC 客户端（Electron 主进程使用）。同一个实例可在服务重启后用新的管道名和令牌重连：
  * 它记住最后收到的持久事件序号，重连时由服务端先补发断线期间的事件，connect() 返回时已追上。
@@ -51,7 +56,7 @@ export class IpcClient {
       });
       socket.on('close', () => {
         if (!welcomed) reject(new Error('IPC 握手未完成即断开'));
-        this.pending.rejectAll(new Error('IPC 连接已断开'));
+        this.pending.rejectAll(new CodedError('unavailable', OUTCOME_UNKNOWN));
         // 自己 close() 的不算；换了新连接后旧连接的关闭也不算
         if (welcomed && this.socket === socket && !this.closing) this.hooks.onDisconnect?.();
       });
@@ -87,7 +92,7 @@ export class IpcClient {
 
   request<N extends CommandName>(name: N, args: CommandArgsOf<N>): Promise<CommandResultOf<N>> {
     const socket = this.socket;
-    if (!socket || socket.destroyed) return Promise.reject(new CodedError('unavailable', 'IPC 未连接'));
+    if (!socket || socket.destroyed) return Promise.reject(new CodedError('unavailable', NOT_SENT));
     return this.pending.add((id) => writeFrame(socket, { kind: 'command', id, name, args })) as Promise<CommandResultOf<N>>;
   }
 

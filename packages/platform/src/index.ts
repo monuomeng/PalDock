@@ -10,3 +10,4 @@ export * from './paths.js';
 export * from './version.js';
 export * from './probe-budget.js';
 export * from './hosted-launch.js';
+export * from './daily-log.js';

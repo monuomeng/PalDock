@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Notification, powerMonitor, powerSaveBlocker, type IpcMainInvokeEvent } from 'electron';
 import { COMMAND_NAMES, ErrorCode, type CommandName, type EphemeralEvent, type FocusView, type PersistentEvent, type RendererResult } from '@paldock/contracts';
 import { P2_DEFAULTS } from '@paldock/domain';
-import { IpcClient } from '@paldock/platform';
+import { dailyLog, IpcClient, NOT_SENT } from '@paldock/platform';
 import { APP_ORIGIN, registerAppScheme, serveRenderer } from './app-protocol.js';
 import { defaultDataRoot, installDirOf, rejectDataRoot } from './data-root.js';
 import { jobQuitDialog, LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWindowClose, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
@@ -45,12 +45,18 @@ const client = new IpcClient(
     if (event.type === 'delivery.interrupt') notify(event);
   },
   {
-    onDisconnect: () => void reconnect(),
-    onInvalidFrame: (problem) => console.error(`[ipc] 跳过一帧过不了契约的：${problem}`),
+    onDisconnect: () => (desktopLog('ipc disconnected, reconnecting'), void reconnect()),
+    onInvalidFrame: (problem) => desktopLog(`[ipc] 跳过一帧过不了契约的：${problem}`),
   },
 );
 let connected = false;
 let dataRoot: string | undefined;
+/** 主进程这一端的连接日志：打到输出，知道数据目录后另外落盘到 <数据目录>/logs/desktop-日期.log（保留 14 天）。 */
+let desktopFile: ((message: string) => void) | undefined;
+function desktopLog(message: string): void {
+  console.error(message);
+  desktopFile?.(message);
+}
 let tray: AppTray | undefined;
 let pet: PetWindow | undefined;
 /** 托盘菜单「退出」或系统关机：关窗口不再拦成隐藏。 */
@@ -271,6 +277,7 @@ async function reconnect(): Promise<void> {
     }
     if (generation !== statusGeneration) return;
     connected = true;
+    // 服务没重启（换代了会在上面返回），没有因为重启而中断的运行：0。渲染端不用这个数（只看 state），不会清掉别的提示
     publishStatus({ state: 'connected', interruptedRuns: 0, dataRoot });
     refreshTray();
     return;
@@ -289,7 +296,7 @@ function registerIpc(): void {
     if (!fromOurRenderer(event) || typeof name !== 'string' || !RENDERER_COMMANDS.has(name)) {
       throw new Error('不允许的请求');
     }
-    if (!connected) return { ok: false, code: 'unavailable', message: '本地服务未连接' };
+    if (!connected) return { ok: false, code: 'unavailable', message: NOT_SENT };
     // invoke 抛出的错误会丢掉错误码，所以包成结果对象，由 preload 还原
     try {
       return { ok: true, value: await client.request(name as CommandName, args as never) };
@@ -398,6 +405,7 @@ async function boot(): Promise<void> {
   dataRoot = await resolveDataRoot();
   if (!dataRoot) return app.quit();
   mkdirSync(dataRoot, { recursive: true });
+  desktopFile = dailyLog(join(dataRoot, 'logs'), 'desktop');
 
   serveRenderer(STATIC_DIR, avatarsDir());
   registerIpc();

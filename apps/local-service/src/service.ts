@@ -522,6 +522,7 @@ export class LocalService {
   private broadcast(events: PersistentEvent[]): void {
     // 入库时过不了契约的不发（EventLog.unsendable，已记日志）：桌面收到会当坏帧
     const sendable = events.filter((e) => !this.store.events.unsendable.has(e.seq));
+    if (sendable.length < events.length) this.broadcastEphemeral({ type: 'events.skipped', count: events.length - sendable.length });
     if (sendable.length === 0) return;
     const text = eventFrames(sendable);
     for (const client of this.clients) client.write(text);
