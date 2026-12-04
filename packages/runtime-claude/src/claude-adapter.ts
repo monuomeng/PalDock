@@ -494,9 +494,9 @@ interface ControlRequest {
   input?: Record<string, unknown>;
 }
 
-/** 一次 Run 两个 result 的用量说明（运行记录里看）。 */
+/** 一次 Run 两个 result 的用量说明（运行记录里给用户看，不出现内部词）。 */
 function twoResultsNote(first: RuntimeUsage, second: RuntimeUsage): string {
   const one = (u: RuntimeUsage) =>
     `输入 ${u.inputTokens}、输出 ${u.outputTokens}、缓存读 ${u.cacheReadTokens}、缓存写 ${u.cacheWriteTokens}${u.costUsd === undefined ? '' : `、$${u.costUsd}`}`;
-  return `这次 Run 有两个 result（插话后）：第一个 ${one(first)}；第二个 ${one(second)}。用量按第二个记；第二个是只算第二轮还是累计的，待设备核对`;
+  return `你中途插了话，这次运行里执行器报了两次用量：第一次 ${one(first)}；第二次 ${one(second)}。用量页按第二次算；第二次是只算插话之后还是从头累计，还要在你电脑上核对`;
 }
