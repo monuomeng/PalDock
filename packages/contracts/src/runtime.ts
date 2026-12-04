@@ -123,8 +123,11 @@ export type RuntimeEvent =
   | { type: 'approval_request'; request: RuntimeApprovalRequest }
   /** 执行器自己收回了挂起的请求（例如 turn 已结束），对应的审批应取消。 */
   | { type: 'approval_withdrawn'; nativeRequestId: string }
-  /** 执行器发来未识别的请求，适配器已回复错误（等同拒绝），只需记录。 */
-  | { type: 'notice'; code: 'unknown_request'; detail: string }
+  /**
+   * 只需记录的说明：unknown_request 执行器发来未识别的请求，适配器已回复错误（等同拒绝）；
+   * usage_two_results 一次 Run 有两个 result（插话后），两次的用量都写下来（AU-11，计数口径待设备核对）。
+   */
+  | { type: 'notice'; code: 'unknown_request' | 'usage_two_results'; detail: string }
   /** 执行器报告的写入（Codex 的 fileChange 条目）：提交时据此决定哪些改动块默认勾选。 */
   | { type: 'file_written'; writes: RuntimeWrite[] }
   /**

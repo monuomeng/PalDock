@@ -12,6 +12,7 @@ import type {
   RuntimeDiscovery,
   RuntimeEvent,
   RuntimeRun,
+  RuntimeUsage,
   SteerAck,
   ToolActivityKind,
   TurnCheck,
@@ -20,7 +21,7 @@ import { RuntimeError, runtimeErrorKind, type RuntimeErrorKind } from '@paldock/
 import { killProcessTree, readFrames, writeFrame } from '@paldock/platform';
 import { questionResponse, questionsOf } from './ask-user.js';
 import { claudeLoggedIn, claudeVersion, commandEnv, meetsMinimum, MIN_CLAUDE_VERSION, resolveClaudeCommand, type ClaudeCommand } from './discover.js';
-import { isReasoning, permissionResponse, resultEvent, textOfUser, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, type ClaudeMessage } from './event-mapping.js';
+import { isReasoning, permissionResponse, resultEvent, textOfUser, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, usageOf, type ClaudeMessage } from './event-mapping.js';
 
 const CLAUDE_MODEL_ALIASES = [
   ['opus', 'Opus（最新版）'],
@@ -349,10 +350,16 @@ class ClaudeRun implements RuntimeRun {
   /**
    * 一轮的 result：还有交出去、没处理到的插话时不结束（AU-09 第 1 条）。执行器读进来以后会再出一个 result，
    * 等它（最多 steerGraceMs）；用量按最后那个 result 记，和只有一个 result 时同一口径。
+   * 两个 result 都有用量时另记一条说明，写下两次各是多少（第二个是只算第二轮还是累计的，待设备核对，AU-11）。
    */
   private onResult(result: ClaudeMessage): void {
     const event = resultEvent(result, this.interruptRequested);
-    if (this.held) clearTimeout(this.held.timer);
+    if (this.held) {
+      clearTimeout(this.held.timer);
+      const first = usageOf(this.held.result);
+      const second = usageOf(result);
+      if (first && second) this.emit({ type: 'notice', code: 'usage_two_results', detail: twoResultsNote(first, second) });
+    }
     this.held = undefined;
     if (event.type === 'completed' && [...this.steers.values()].some((s) => s.status !== 'handled')) {
       this.held = { result, timer: setTimeout(() => this.endTurn(event), this.options.steerGraceMs) };
@@ -485,4 +492,11 @@ interface ControlRequest {
   tool_use_id?: string;
   tool_name?: string;
   input?: Record<string, unknown>;
+}
+
+/** 一次 Run 两个 result 的用量说明（运行记录里看）。 */
+function twoResultsNote(first: RuntimeUsage, second: RuntimeUsage): string {
+  const one = (u: RuntimeUsage) =>
+    `输入 ${u.inputTokens}、输出 ${u.outputTokens}、缓存读 ${u.cacheReadTokens}、缓存写 ${u.cacheWriteTokens}${u.costUsd === undefined ? '' : `、$${u.costUsd}`}`;
+  return `这次 Run 有两个 result（插话后）：第一个 ${one(first)}；第二个 ${one(second)}。用量按第二个记；第二个是只算第二轮还是累计的，待设备核对`;
 }

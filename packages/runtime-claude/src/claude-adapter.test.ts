@@ -286,9 +286,13 @@ describe('Claude 中途插话（AU-09 第 1 条：有没处理到的插话时不
   });
 
   it('读到了但第一个 result 没处理（L1）：压下第一个 result，等第二个 result 才结束，最后的回复是处理插话的那段', async () => {
-    const { results, statuses } = await steerDuring('[mock:steer-next]');
+    const { results, statuses, events } = await steerDuring('[mock:steer-next]');
     expect(statuses).toEqual(['steer_1:read', 'steer_1:handled']);
     expect(results).toEqual([expect.objectContaining({ type: 'completed', finalMessage: '收到插话：改成只改 Telegram ZEBRA-17', usage: expect.any(Object) })]);
+    // 两个 result 的用量都写下来（AU-11）：第二个是只算第二轮还是累计的待设备核对，计数仍按第二个
+    const notes = ofType(events, 'notice');
+    expect(notes).toEqual([expect.objectContaining({ code: 'usage_two_results' })]);
+    expect(notes[0]!.detail).toMatch(/^这次 Run 有两个 result（插话后）：第一个 输入 \d+、输出 \d+、缓存读 \d+、缓存写 \d+、\$0\.011；第二个 .*用量按第二个记/);
   });
 
   it('第一个 result 时还没回显（命令跑着读不进来）：照样等，回显、处理后才结束', async () => {
