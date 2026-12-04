@@ -630,6 +630,44 @@ describe('打断并纠偏（AU-09 第 6 条）', () => {
     exit();
   });
 
+  it('打断收尾时（这一轮已让出、还在核实退出）又 @ 它：不开答复轮、不插进停着的那一轮；纠偏开的新一轮把两句一起带上', async () => {
+    await setup('claude', { exitWaitMs: 60_000 });
+    let exit!: () => void;
+    runtime.disposeGate = new Promise((resolve) => (exit = resolve));
+    const { taskId, subtaskId, member, run } = await running();
+    const fix = mentions.mention({ taskId, memberId: member.id, text: '改 docs/usage.md', idempotencyKey: `key-${++seq}`, interrupt: true });
+    await until(() => store.runs.getRun(run.request.runId)?.status, (s) => s === 'cancelled', '这一轮记取消');
+    const plain = say(taskId, member.id, '顺便说一下用的是哪个文件');
+    await until(() => get(plain.id).reason, (r) => r === '它这一轮正在按你的打断停下，开新一轮时一起带上', '等打断收尾');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(replyRun(0)).toBeUndefined();
+    expect(run.steered).toEqual([]);
+    runtime.disposeGate = undefined;
+    exit();
+    const next = await until(() => runtime.runs.find((r) => r !== run && store.runs.getRun(r.request.runId)?.purpose === 'work' && store.runs.getRun(r.request.runId)?.subtaskId === subtaskId), Boolean, '纠偏开的新一轮');
+    expect(next.request.prompt).toContain('改 docs/usage.md');
+    expect(next.request.prompt).toContain('顺便说一下用的是哪个文件');
+    expect(get(fix.id)).toMatchObject({ targetRunId: next.request.runId });
+    expect(get(plain.id)).toMatchObject({ targetRunId: next.request.runId });
+    expect(replyRun(0)).toBeUndefined();
+  });
+
+  it('打断后核实不了、转阻塞时有等着的 @：开答复轮答它，纠偏那句不进答复轮、接着排等你恢复', async () => {
+    await setup('claude', { exitWaitMs: 400 });
+    runtime.disposeGate = new Promise(() => {});
+    const { taskId, subtaskId, member, run } = await running();
+    const fix = mentions.mention({ taskId, memberId: member.id, text: '改 docs/usage.md', idempotencyKey: `key-${++seq}`, interrupt: true });
+    await until(() => store.runs.getRun(run.request.runId)?.status, (s) => s === 'cancelled', '这一轮记取消');
+    const plain = say(taskId, member.id, '现在改到哪了');
+    await until(() => get(plain.id).reason, (r) => r === '它这一轮正在按你的打断停下，开新一轮时一起带上', '等打断收尾');
+    runtime.disposeGate = undefined;
+    await until(() => store.tasks.getSubtask(subtaskId)?.status, (s) => s === 'blocked', '转阻塞');
+    const reply = await until(() => replyRun(0), Boolean, '答复轮');
+    expect(reply.request.prompt).toContain('现在改到哪了');
+    expect(reply.request.prompt).not.toContain('改 docs/usage.md');
+    expect(get(fix.id)).toMatchObject({ status: 'queued', via: 'interrupt', reason: '这一步转阻塞了，还没开新一轮：你点「恢复」或「重新开始」时带上这句' });
+  });
+
   it('打断后核实退出时出错（记退出状态抛出）：照样收尾，按核实不了转阻塞，不停在执行中', async () => {
     await setup('claude');
     const { taskId, subtaskId, member } = await running();

@@ -72,6 +72,7 @@ const WAIT = {
   starting: '它这一轮刚开始，准备好就交给它',
   busy: '这一步有别的 Run 在跑，跑完再交给它',
   interrupting: '正在打断它这一轮，核实执行器退出后续用原会话开新一轮，带上这句',
+  correcting: '它这一轮正在按你的打断停下，开新一轮时一起带上',
 } as const;
 /** 这一步转到这几种状态时，排着的纠偏那句要改说明行或记未送达（holdCorrection）。 */
 const HOLDS_CORRECTION: ReadonlySet<string> = new Set(['queued', 'blocked', 'failed', 'cancelled']);
@@ -221,8 +222,12 @@ export class MentionService {
       const queued = supervisor.queuedPurpose(subtask.id);
       if (queued) return this.wait(mention, queued === 'review' ? WAIT.review : queued === 'kickoff' ? WAIT.kickoff : WAIT.queued);
       if (WILL_START.has(subtask.status)) return this.wait(mention, WAIT.notStarted);
+      // 打断的那一轮已经让出、还在核实退出（这一步仍是执行中）：不开答复轮，等纠偏开的新一轮一起带上；转阻塞时 holdCorrection 再投
+      if (subtask.status === 'running' && this.correctionQueued(subtask.id)) return this.wait(mention, WAIT.correcting);
       return this.startReply(mention, subtask);
     }
+    // 正在被打断的那一轮不插：等纠偏开的新一轮一起带上
+    if (live.purpose === 'work' && this.correctionQueued(subtask.id)) return this.wait(mention, WAIT.correcting);
     // 它自己这一步的 Run（干活或答复轮）开好了就插话；别的 Run 在跑时等它跑完
     const own = live.memberId === mention.memberId && (live.purpose === 'work' || live.purpose === 'reply');
     if (!own) return this.wait(mention, live.purpose === 'review' ? WAIT.review : live.purpose === 'kickoff' ? WAIT.kickoff : WAIT.busy);
@@ -255,6 +260,8 @@ export class MentionService {
     let corrected = false;
     for (const m of this.store.mentions.open()) {
       if (m.status !== 'queued' || m.subtaskId !== run.subtaskId || (run.memberId !== null && m.memberId !== run.memberId)) continue;
+      // 纠偏那句只带给干活的新一轮：答复轮只读，带进去等于没做
+      if (m.via === 'interrupt' && run.purpose !== 'work') continue;
       const sending = this.store.mentions.markSending(m.id, run.id, m.via === 'interrupt' ? 'interrupt' : 'turn_start');
       if (!sending) continue;
       this.deps.publish(sending.events);
@@ -530,11 +537,21 @@ export class MentionService {
   private holdCorrection(subtaskId: string): void {
     const status = this.store.tasks.getSubtask(subtaskId)?.status;
     for (const m of this.store.mentions.open()) {
-      if (m.status !== 'queued' || m.via !== 'interrupt' || m.subtaskId !== subtaskId) continue;
+      if (m.status !== 'queued' || m.subtaskId !== subtaskId) continue;
+      // 等打断收尾的普通 @：这一步有了去向就再投一次（排队的开工时带上，阻塞的开答复轮）
+      if (m.via !== 'interrupt') {
+        if (m.reason === WAIT.correcting) void this.deliver(m.id);
+        continue;
+      }
       if (status === 'queued') this.wait(m, CORRECTION_QUEUED);
       else if (status === 'blocked') this.wait(m, CORRECTION_HELD);
       else if (status === 'failed' || status === 'cancelled') this.settle(m.id, { status: 'undelivered', reason: CORRECTION_DROPPED });
     }
+  }
+
+  /** 这一步有排着的纠偏那句（打断还没收尾，或收尾后还没开新一轮）。 */
+  private correctionQueued(subtaskId: string): boolean {
+    return this.store.mentions.open().some((m) => m.status === 'queued' && m.via === 'interrupt' && m.subtaskId === subtaskId);
   }
 
   private deliverQueuedOf(subtaskId: string): void {
