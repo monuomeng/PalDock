@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CoordinatorService, MentionService, RunSupervisor, TaskService } from '@paldock/application';
-import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SteerAck } from '@paldock/contracts';
+import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SteerAck, TurnCheck } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -22,6 +22,8 @@ interface FakeRun {
 class FakeRuntime implements RuntimeAdapter {
   readonly runs: FakeRun[] = [];
   ack: SteerAck = 'handed';
+  /** 插话一直不回（模拟发出去以后 PalDock 退出，记录停在发送中）。 */
+  hold = false;
   /** 插话时顺带发的回报（Codex 同一轮采纳时先报 handled）。 */
   onSteer: ((run: FakeRun, id: string) => void) | undefined;
   constructor(readonly name: string) {}
@@ -41,7 +43,7 @@ class FakeRuntime implements RuntimeAdapter {
       steer: async (id: string, text: string) => {
         run.steered.push({ id, text });
         this.onSteer?.(run, id);
-        return this.ack;
+        return this.hold ? new Promise<SteerAck>(() => {}) : this.ack;
       },
     };
   }
@@ -232,5 +234,42 @@ describe('排队、叫停、拒绝', () => {
     const coordinatorMember = store.members.ensureRole(first.taskId, 'coordinator');
     expect(() => say(first.taskId, coordinatorMember.id, '你好')).toThrow(/协调助手不用 @/);
     expect(() => say(first.taskId, first.member.id, '你好', { quotedMessageId: 999_999 })).toThrow(/引用的消息不存在/);
+  });
+});
+
+describe('重启后核对停在发送中的（AU-09 第 4 条）', () => {
+  /** 换一个只会核对会话记录的监管器，按投递编号回 checkTurn 的结果，模拟重启后的服务。 */
+  function restarted(checks: Record<string, TurnCheck['status']>) {
+    const asked: string[] = [];
+    const adapter = { checkTurn: async (_thread: string, id: string) => (asked.push(id), { status: checks[id] ?? 'not_found' }) as TurnCheck };
+    const fake = { liveRunOf: () => undefined, steer: async () => 'not_sent' as const, adapter: () => adapter as unknown as RuntimeAdapter };
+    return { asked, service: new MentionService({ store, supervisor: fake, publish: () => {}, poke: () => {}, log: (m) => logs.push(m) }) };
+  }
+
+  it('Claude：会话记录里找到了记已读到，后面已经有答复记处理了，没找到记送达未知；都不重发', async () => {
+    await setup('claude');
+    runtime.hold = true;
+    const { taskId, member, run } = await running();
+    const [a, b, c] = ['日志写到 logs', '进程名改一下', '不用重启'].map((t) => say(taskId, member.id, t));
+    await until(() => [a, b, c].map((m) => get(m!.id).status), (s) => s.every((x) => x === 'sending'), '都停在发送中');
+    const { asked, service } = restarted({ [a!.id]: 'completed', [b!.id]: 'in_progress' });
+    await service.recoverSending();
+    expect(asked.sort()).toEqual([a!.id, b!.id, c!.id].sort());
+    expect(get(a!.id)).toMatchObject({ status: 'delivered', stage: 'handled', adoptedRunId: run.request.runId });
+    expect(get(b!.id)).toMatchObject({ status: 'delivered', stage: 'read' });
+    expect(get(c!.id)).toMatchObject({ status: 'unknown', reason: expect.stringContaining('重启时这条还在发送中') });
+    expect(run.steered).toHaveLength(3);
+  });
+
+  it('Codex：没有可查的记录，一律记送达未知，不去核对', async () => {
+    await setup('codex');
+    runtime.hold = true;
+    const { taskId, member } = await running();
+    const m = say(taskId, member.id, '只改 Telegram');
+    await until(() => get(m.id).status, (s) => s === 'sending', '停在发送中');
+    const { asked, service } = restarted({ [m.id]: 'completed' });
+    await service.recoverSending();
+    expect(asked).toEqual([]);
+    expect(get(m.id)).toMatchObject({ status: 'unknown', reason: expect.stringContaining('不会自动重发') });
   });
 });

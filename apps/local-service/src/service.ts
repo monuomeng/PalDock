@@ -383,6 +383,7 @@ export class LocalService {
       if (!store.tasks.listWorkspaces().some((w) => w.kind === 'project')) service.coordinator.sessions(personal.id);
       service.supervisor.start();
       void recovery.recover(recoveryReport).catch((error) => log(`recovery failed: ${(error as Error).message}`));
+      void service.mentions.recoverSending().catch((error) => log(`mention recovery failed: ${(error as Error).message}`));
       service.channels.start();
       service.delivery.start();
       // 重启前排定的简单计划自动确认重新排上（过了点的马上确认）

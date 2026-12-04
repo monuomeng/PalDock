@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { CodedError, type MentionRecord, type PersistentEvent, type StorePort, type SteerAck, type SubtaskRecord } from '@paldock/contracts';
+import { CodedError, type MentionRecord, type PersistentEvent, type RuntimeAdapter, type StorePort, type SteerAck, type SubtaskRecord, type TurnCheck } from '@paldock/contracts';
 import { taskRef } from '@paldock/domain';
 import { landingSession, originSession } from './landing-session.js';
 import { COORDINATOR_ROLE, memberName, memberNodeKey } from './members.js';
@@ -11,6 +11,7 @@ import { PROGRESS_WAKE_MARK } from './wake-marks.js';
 export interface MentionSupervisor {
   liveRunOf(subtaskId: string): { runId: string; memberId: string | null; runtime: string; ready: boolean } | undefined;
   steer(subtaskId: string, runId: string, mentionId: string, text: string): Promise<SteerAck>;
+  adapter(runtime: string): RuntimeAdapter | undefined;
 }
 
 export interface MentionDeps {
@@ -32,6 +33,7 @@ const AFTER_ACK: Record<SteerAck, Parameters<StorePort['mentions']['update']>[1]
 };
 
 const STOPPED = '任务已叫停';
+const RESTART_UNKNOWN = 'PalDock 重启时这条还在发送中，没能确认送到没有，PalDock 不会自动重发';
 
 /**
  * 群里 @ 成员（AU-09）：你的原话记进任务群（发起对话里那一条，记上任务），投递记录先落盘再发；
@@ -143,6 +145,28 @@ export class MentionService {
     const current = this.store.mentions.get(id)!;
     if (current.status !== 'sending') return;
     this.settle(id, ack === 'handed' ? { status: 'delivered', stage: 'handed' } : next);
+  }
+
+  /**
+   * 重启后核对上次停在「发送中」的（AU-09 第 4 条）：Claude 按投递编号（插话的 uuid）在会话记录里找，
+   * 找到了算已读到，后面已经有答复算这一轮处理了；没找到、Codex（没有可查的记录）都记送达未知，不重发。
+   */
+  async recoverSending(): Promise<void> {
+    for (const m of this.store.mentions.open()) {
+      if (m.status !== 'sending') continue;
+      try {
+        const run = m.targetRunId ? this.store.runs.getRun(m.targetRunId) : undefined;
+        const adapter = run?.runtime === 'claude' ? this.deps.supervisor.adapter(run.runtime) : undefined;
+        const check: TurnCheck =
+          adapter && run?.nativeThreadId ? await adapter.checkTurn(run.nativeThreadId, m.id).catch((): TurnCheck => ({ status: 'not_found' })) : { status: 'not_found' };
+        if (this.store.mentions.get(m.id)?.status !== 'sending') continue;
+        if (check.status === 'not_found') this.settle(m.id, { status: 'unknown', reason: RESTART_UNKNOWN });
+        else if (check.status === 'completed') this.settle(m.id, { status: 'delivered', stage: 'handled', adoptedRunId: run!.id });
+        else this.settle(m.id, { status: 'delivered', stage: 'read' });
+      } catch (error) {
+        this.deps.log(`mention ${m.id} recover failed: ${errorText(error)}`);
+      }
+    }
   }
 
   private deliverQueuedOfRun(runId: string): void {
