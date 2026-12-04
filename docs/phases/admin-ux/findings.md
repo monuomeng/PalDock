@@ -560,3 +560,22 @@ start_service 的命令和检查命令按命令行分类：`cmd /c`、`powershel
 - **macOS 上很可能找不到 Codex（推断，没在 Mac 上验证）**：Codex 只看 PALDOCK_CODEX_PATH 和 PATH。从访达或程序坞打开的应用拿到的 PATH 很短（/usr/bin:/bin:/usr/sbin:/sbin），Homebrew 和 nvm 装的 codex 都不在里面。Claude 另外会找 ~/.local/bin、~/.claude/local、/opt/homebrew/bin、/usr/local/bin，Codex 没有这样的兜底。上手指南里写了两种绕过办法（在终端里启动，或 launchctl setenv）。
 - **渠道 /help 卡片的说法过时**：单聊 /help 写「直接发一句话：…没有当前任务时新建任务（会先让你确认）」（packages/application/src/channels/cards.ts helpCard），但现在普通消息是交给协调助手，回一张回执卡（remote-commands.ts text → toCoordinator），不再出新建任务确认卡。
 - **设置「运行方式」在 Mac 上的文字**：「开机启动，直接进托盘」的说明写「登录 Windows 后在后台启动」，在 Mac 上也照这样显示。
+
+## macOS CI 上 ff611bc、9eefca8、7077f96 连续三次失败（run 47254174445、47254737072、47255316496，各第 1 次，不重跑；Windows 都过）
+
+- 现象：三次都挂在 apps/desktop/src/data-root.test.ts 的「数据目录放在安装目录旁边」那几条。
+- 原因：用例按当前平台取默认值，macOS 上的默认数据目录跟 Windows 不一样，用例的期望写成了 Windows 的样子。是用例的问题，不是产品代码。
+- 改法：0aedf04 只改用例，按 win32 和其它平台分别给期望。没有动产品代码，也没有重跑那三次。
+- 这三次当时没有在汇报里主动写（监督线程 2026-12-04 03:24Z 指出）。以后 CI 失败，无论后面的提交是否已经修好，都在汇报里写。
+
+## mac 包（[mac-pack] 工作流，2026-12-04，代码是 IPC 修好以前的 ux.4）
+
+- 第 1 次（run 47255316476 之前那次）：arm64 没打出来。原因是 pnpm 不跑 electron 的 postinstall，electron-builder 找不到 Electron；失败被 `| tee` 盖住了，因为 Actions 只有显式写 `shell: bash` 才带 pipefail。改法：job 默认 `shell: bash`，打包加 `-c.electronDist=` 让 electron-builder 自己下载 Electron。
+- 第 2 次（run 47255316476）：arm64 和 x64 两个 dmg 都打出来了。签名是 ad-hoc（`Signature=adhoc`，flags `adhoc,runtime`，没有 TeamIdentifier），`codesign --verify` 通过。`spctl` 拒绝两个 app（退出码 3），也拒绝两个 dmg（没有可用签名）。也就是说，他双击打开会被 Gatekeeper 拦下，要右键「打开」或在系统设置里放行。系统是 macOS 26.7.2 arm64。
+- 对 arm64 包跑冒烟：24 条过，4 条没过，全在「服务被结束」那一段。原因是冒烟用 `debugCrashService` 结束服务，而这个方法只在没打包的构建里注册（`app.isPackaged` 时是空操作）。服务根本没被结束，所以「显示断开」「阻塞与原因」「恢复后续做」都等不到，后面一条读不到任务 id 抛错，冒烟停在那里，开工会那一段没有跑到。冒烟结束 5 秒后没有残留的 PalDock 进程（pgrep 退出码 1）。
+- 改法：冒烟改为从外面按锁文件里的 pid 结束服务进程，打包版和开发版走同一条路。要等下一次 [mac-pack] 才有打包版冒烟的结果。
+
+## AU-08 插话映射（2167ff7）
+
+- 映射探针换成两条固定命令：`node pd-map-ok.cjs` 退出码 0，`node pd-map-fail.cjs` 退出码 3。探针记录命令是否对得上、实际退出码、是否和预期一致、文件有没有写出来。
+- Claude 适配器现状写进用例：命令失败却没标 is_error 时，界面显示「执行完了，没有报错」。这是现在的行为，不是想要的行为，留给 AU-09/10 处理。
