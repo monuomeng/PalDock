@@ -38,6 +38,7 @@ import {
 } from '@paldock/contracts';
 import { deriveScope, enforcementGaps, subtaskMachine, taskMachine } from '@paldock/domain';
 import { isInside } from '@paldock/platform';
+import { readCheckOutput } from './check-output.js';
 import { commitStaged } from './git.js';
 import * as setup from './project-setup.js';
 import { continuationPrompt, firstRunPrompt, nextStepPrompt, resumePrompt, titleOf } from './prompts.js';
@@ -700,11 +701,7 @@ export class TaskService {
   checkOutput(runId: string): string {
     const result = this.store.runs.getResult(runId);
     if (!result?.checkOutputRef) throw new CodedError('not_found', '这次 Run 没有检查输出');
-    const artifacts = join(this.deps.dataRoot, 'artifacts');
-    const path = resolve(artifacts, result.checkOutputRef);
-    if (!isInside(artifacts, path)) throw new CodedError('bad_request', '产物路径不合法');
-    if (!existsSync(path)) return '（证据文件缺失：可能已被删除，或从不含该文件的备份恢复）';
-    return readFileSync(path, 'utf8');
+    return readCheckOutput(this.deps.dataRoot, result.checkOutputRef) ?? '（证据文件缺失：可能已被删除，或从不含该文件的备份恢复）';
   }
 }
 

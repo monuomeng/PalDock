@@ -435,13 +435,16 @@ export interface RunStorePort {
   saveResult(result: NewRunResult): Change<RunResultRecord>;
   getResult(runId: string): RunResultRecord | undefined;
   /** 用户的验收或退回；审阅助手的结论带 reviewer（交结论的审阅 Run 与被审的 SHA），每次审阅 Run 只收一份。 */
-  addReview(runId: string, decision: ReviewDecision, note: string | null, reviewer?: { runId: string; commitSha: string | null; requirementMet: boolean }): Change<RunReviewRecord>;
+  /** by：PalDock 按检查结果自动退回时写 host（4.7 第 1 条）。 */
+  addReview(runId: string, decision: ReviewDecision, note: string | null, reviewer?: { runId: string; commitSha: string | null; requirementMet: boolean }, by?: 'host'): Change<RunReviewRecord>;
   /** 针对某次工作 Run 的验收与审阅结论，按时间。 */
   reviewsOfRun(runId: string): RunReviewRecord[];
   /** 某次审阅 Run 交的结论。 */
   reviewOf(reviewerRunId: string): RunReviewRecord | undefined;
   /** 子任务被审阅助手退回过几次（自动返工的轮数）。 */
   autoReworkCount(subtaskId: string): number;
+  /** 不是你做的退回（审阅助手、PalDock、协调助手），按先后；到上限时列出每一轮。 */
+  autoReworks(subtaskId: string): { note: string | null; decidedBy: DecidedBy | null }[];
   /** messages: false 时不读输出正文（列表、计划详情用）。 */
   runDetails(subtaskId: string, options?: { messages?: boolean }): RunDetail[];
   /** 一次 Run 及其证据和输出（任务详情里点开折起的那次）。 */

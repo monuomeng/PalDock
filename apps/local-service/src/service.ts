@@ -296,7 +296,7 @@ export class LocalService {
         poke: (sessionId) => service.coordinator.poke(sessionId),
         ...(options.approvalLimits ? { limits: options.approvalLimits } : {}),
       });
-      service.gate = new ReviewGate({ store, supervisor: service.supervisor, publish, log, integration, kickoff: () => service.kickoff, ...limits });
+      service.gate = new ReviewGate({ store, supervisor: service.supervisor, publish, log, integration, kickoff: () => service.kickoff, dataRoot, ...limits });
       // 开工会（AU-13）：确认计划后、派单前；叫醒协调助手作答、问你都在提出任务的那个对话里
       service.kickoff = new KickoffService({
         store,

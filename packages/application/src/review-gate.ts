@@ -1,12 +1,14 @@
 import type { AutoDecisionKind, PersistentEvent, RunRecord, RunResultRecord, StorePort, SubtaskRecord, TaskRecord } from '@paldock/contracts';
 import { AgentRole } from '@paldock/contracts';
 import { HOSTED_PENDING, type HostedProcessRecord } from '@paldock/contracts';
-import { gateAfterReview, gateAfterWork, P1_DEFAULTS, REASON, runMachine } from '@paldock/domain';
+import { checkFailedText, gateAfterReview, gateAfterWork, P1_DEFAULTS, REASON, runMachine } from '@paldock/domain';
 import { commandLine, hostedGate, type HostedGate } from './hosted-processes.js';
-import { hostedReviewBlock, reviewPrompt, reviewReworkPrompt } from './prompts.js';
+import { outputTail, readCheckOutput } from './check-output.js';
+import { checkReworkPrompt, hostedReviewBlock, reviewPrompt, reviewReworkPrompt } from './prompts.js';
 import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
 import { handoffOf, nodeOf } from './task-graph-scheduler.js';
+import { roleName } from './task-service.js';
 import { settleTask } from './transitions.js';
 import { MicroBatch } from './util.js';
 
@@ -25,6 +27,8 @@ export interface ReviewGateDeps {
   /** 通过后合进任务集成分支，合并成功才算子任务成功（没有集成分支的任务由它直接记成功）。 */
   integration: { merge(subtaskId: string): Promise<void> };
   limits?: { maxAutoReworks?: number };
+  /** 数据目录：检查没过自动退回时读检查输出的末尾（4.7 第 1 条）；不给时退回说明里不带输出。 */
+  dataRoot?: string;
   /** 开工会（AU-13）的开工说明：跟在验收依据后面，只作参考。延后取。 */
   kickoff?: () => { reviewBlock(subtask: SubtaskRecord): string | undefined } | undefined;
 }
@@ -98,8 +102,13 @@ export class ReviewGate {
       deniedByHost: this.deniedByHost(subtask.id),
       produced: produced(result, store.runs.getHandoff(runId)?.summary),
       ...this.goalReport(runId),
+      checkExitCode: result.checkExitCode,
+      checkSeconds: result.checkDurationMs === null ? null : Math.round(result.checkDurationMs / 1000),
+      ...this.reworkHistory(subtask.id),
     });
     switch (decision.outcome) {
+      case 'rework':
+        return this.reworkAfterCheck(task, subtask, run!, result, decision.reason);
       case 'human':
         return this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'check', outcome: 'human', runId, reason: decision.reason, kind: decision.kind }).events);
       case 'passed':
@@ -178,8 +187,7 @@ export class ReviewGate {
       verdict,
       failure: review.status === 'succeeded' ? undefined : (review.failureReason ?? review.status),
       // 这次的退回已经记进去了，之前的轮数要减掉它
-      previousReworks: store.runs.autoReworkCount(subtask.id) - (verdict?.decision === 'rework' ? 1 : 0),
-      maxAutoReworks: this.maxAutoReworks,
+      ...this.reworkHistory(subtask.id, verdict?.decision === 'rework'),
       deniedByHost: this.deniedByHost(subtask.id),
       produced: this.workProduced(subtask.id),
       ...this.goalReport(store.runs.latestRun(subtask.id)?.id),
@@ -195,7 +203,7 @@ export class ReviewGate {
         );
       case 'rework':
         this.recordDecision(task, subtask, 'review_rework', `审阅助手自动退回：${decision.reason}`);
-        return this.rework(subtask, review.id, decision.reason);
+        return this.rework(subtask, { stage: 'review', runId: review.id, reason: decision.reason }, `审阅退回：${decision.reason}`, reviewReworkPrompt(subtask.goal, decision.reason));
     }
   }
 
@@ -263,21 +271,45 @@ export class ReviewGate {
     void this.deps.integration.merge(subtask.id);
   }
 
-  /** 退回：回到开发助手同一个会话（最近一次工作 Run 的 thread）按审阅意见接着改。 */
-  private rework(subtask: SubtaskRecord, reviewRunId: string, reason: string): void {
+  /**
+   * 之前已经自动退回了几次、每一轮为什么（检查退回加审阅退回，你点的不算），和上限。
+   * 审阅这一次的退回已经记进去了（current），算「之前」时减掉它。
+   */
+  private reworkHistory(subtaskId: string, current = false): { previousReworks: number; maxAutoReworks: number; rounds: string[] } {
+    const all = this.deps.store.runs.autoReworks(subtaskId);
+    const before = current ? all.slice(0, -1) : all;
+    const rounds = before.map((r) => (r.decidedBy === 'host' ? (r.note ?? checkFailedText(null)) : `审阅退回：${r.note ?? '（没有写理由）'}`));
+    return { previousReworks: before.length, maxAutoReworks: this.maxAutoReworks, rounds };
+  }
+
+  /**
+   * 检查没过、自动退回（4.7 第 1 条）：记一条 PalDock 做的验收结论（和审阅退回合计计数）、一条自动处理记录，
+   * 回到同一成员的会话，退回说明带检查命令、退出码和输出末尾。
+   */
+  private reworkAfterCheck(task: TaskRecord, subtask: SubtaskRecord, work: RunRecord, result: RunResultRecord, reason: string): void {
+    const { store } = this.deps;
+    const n = store.runs.autoReworkCount(subtask.id) + 1;
+    this.deps.publish(store.runs.addReview(work.id, 'rework', reason, undefined, 'host').events);
+    this.recordDecision(task, subtask, 'review_rework', `${reason}，自动退回`);
+    const check = nodeOf(store, subtask)?.checkCommand;
+    const output = result.checkOutputRef && this.deps.dataRoot ? readCheckOutput(this.deps.dataRoot, result.checkOutputRef) : null;
+    const prompt = checkReworkPrompt(subtask.goal, { command: check ? commandLine(check) : null, exitCode: result.checkExitCode, tail: output === null ? null : outputTail(output) });
+    const status = `${reason}，已自动退回给${roleName(store, subtask.role)}，第 ${n} 次（最多 ${this.maxAutoReworks} 次）`;
+    this.rework(subtask, { stage: 'check', runId: work.id, reason }, status, prompt);
+  }
+
+  /** 退回：回到同一成员的会话（最近一次工作 Run 的 thread）接着改。 */
+  private rework(subtask: SubtaskRecord, decision: { stage: 'check' | 'review'; runId: string; reason: string }, status: string, prompt: string): void {
     const { store } = this.deps;
     const work = store.runs.latestRun(subtask.id);
     this.deps.publish(
       store.transaction(() => [
-        store.tasks.gateDecided(subtask.id, { stage: 'review', outcome: 'rework', runId: reviewRunId, reason }),
-        ...store.tasks.transitionSubtask(subtask.id, subtask.version, 'queued', `审阅退回：${reason}`.slice(0, 500)).events,
+        store.tasks.gateDecided(subtask.id, { ...decision, outcome: 'rework' }),
+        ...store.tasks.transitionSubtask(subtask.id, subtask.version, 'queued', status.slice(0, 500)).events,
         ...settleTask(store, subtask.taskId),
       ]),
     );
-    this.deps.supervisor.enqueue(subtask.id, {
-      prompt: reviewReworkPrompt(subtask.goal, reason),
-      ...(work?.nativeThreadId ? { threadId: work.nativeThreadId } : {}),
-    });
+    this.deps.supervisor.enqueue(subtask.id, { prompt, ...(work?.nativeThreadId ? { threadId: work.nativeThreadId } : {}) });
   }
 }
 

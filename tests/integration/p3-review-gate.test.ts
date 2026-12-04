@@ -91,6 +91,8 @@ class FakeRuntime implements RuntimeAdapter {
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'core.longpaths=true', '-C', cwd, ...args], { encoding: 'utf8' });
 const PASS: CheckCommand = { executable: process.execPath, args: ['-e', 'process.exit(0)'] };
 const FAIL: CheckCommand = { executable: process.execPath, args: ['-e', 'process.exit(3)'] };
+/** 工作目录里有 src/fixed 才过；没过时输出一行断言失败（退回说明里要带上它）。 */
+const FIXED: CheckCommand = { executable: process.execPath, args: ['-e', "const ok = require('fs').existsSync('src/fixed'); console.log(ok ? '全部通过' : '断言失败：期望 3，实际 2'); process.exit(ok ? 0 : 1)"] };
 
 let root: string;
 let repo: string;
@@ -138,7 +140,7 @@ async function setup(maxAutoReworks = 2) {
   });
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   // 没有集成分支的任务（这里的计划确认时不建）由它直接记成功
-  gate = new ReviewGate({ store, supervisor, publish, log, integration: new IntegrationService({ store, supervisor, dataRoot: join(root, 'data'), publish, log }), limits: { maxAutoReworks } });
+  gate = new ReviewGate({ store, supervisor, publish, log, integration: new IntegrationService({ store, supervisor, dataRoot: join(root, 'data'), publish, log }), limits: { maxAutoReworks }, dataRoot });
   plans = new PlanService({ store, scheduler, publish });
   tasks = new TaskService({ store, supervisor, scheduler, dataRoot, publish });
   workspaceId = store.tasks.ensureWorkspace('repo', repo).id;
@@ -302,7 +304,7 @@ describe('P3 验收闸门与审阅', () => {
     }
     await until(() => node(taskId, 'dev').gateStage, (s) => s === 'human', '交给人');
     const dev = node(taskId, 'dev');
-    expect(dev).toMatchObject({ status: 'review', statusReason: '审阅助手已自动退回 1 轮，这次仍退回：第 2 次退回' });
+    expect(dev).toMatchObject({ status: 'review', statusReason: '自动退回已经 1 次，这次审阅仍退回：第 2 次退回。第 1 轮：审阅退回：第 1 次退回；第 2 轮：审阅退回：第 2 次退回' });
     expect(tasks.getTask(taskId).plan!.nodes[0]!.actions).toMatchObject({ review: true });
     expect(store.attention.list()).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'review', taskId })]));
     // 待我处理的卡片（AU-18 稿 v2-a）：带上这一步的标题、助手名和能做的决定（和任务群同一套规则）
@@ -384,17 +386,17 @@ describe('P3 验收闸门与审阅', () => {
     await waitRun('写文档');
   });
 
-  it('检查命令失败：交给人；人写理由退回，回到原会话重做', async () => {
+  it('检查命令超时、没能运行：照旧交给人，不自动退回；人写理由退回，回到原会话重做', async () => {
     await setup();
-    const taskId = await confirmPlan(FAIL);
+    const taskId = await confirmPlan({ executable: join(root, '不存在的程序'), args: [] });
     await waitRun('实现');
     const first = runtime.latest('实现');
     first.succeed({ 'src/a.ts': 'a\n' });
     await until(() => node(taskId, 'dev').gateStage, (s) => s === 'human', '交给人');
     const dev = node(taskId, 'dev');
-    expect(dev.statusReason).toBe('检查命令没通过');
-    expect(store.runs.getResult(store.runs.latestRun(dev.id)!.id)).toMatchObject({ checkStatus: 'failed', checkExitCode: 3 });
+    expect(dev.statusReason).toBe('检查命令没能运行');
     expect(runCount('审阅:实现')).toBe(0);
+    expect(store.runs.autoReworkCount(dev.id)).toBe(0);
 
     await tasks.decideReview(dev.id, dev.version, 'rework', '先把测试修好');
     await until(() => runtime.runs.length, (n) => n === 2, '重做开始');
@@ -402,6 +404,65 @@ describe('P3 验收闸门与审阅', () => {
     expect(redo.request.prompt).toContain('先把测试修好');
     expect(redo.request.resumeThreadId).toBe(`thr_${first.request.runId}`);
     expect(node(taskId, 'dev')).toMatchObject({ status: 'running', reworkCount: 1 });
+  });
+});
+
+describe('4.7 第 1 条：检查没过先自动退回，和审阅退回合计最多 2 次', () => {
+  /** 第 n 次做「实现」的 Run（重做的说明里带子任务目标，标题是目标）。 */
+  const devRun = (n: number) => until(() => runtime.runs.filter((r) => r.title === '实现' || r.title === '实现记住我')[n - 1], (r) => r !== undefined, `实现第 ${n} 次`).then((r) => r!);
+
+  it('检查没过：不送审，同一会话收到带检查命令、退出码和输出末尾的退回说明；下一轮过了照常送审；记一条 PalDock 的退回和自动处理记录', async () => {
+    await setup();
+    const taskId = await confirmPlan(FIXED);
+    const first = await devRun(1);
+    first.succeed({ 'src/a.ts': 'a\n' });
+    const second = await devRun(2);
+    expect(runCount('审阅:实现')).toBe(0);
+    expect(second.request.resumeThreadId).toBe(`thr_${first.request.runId}`);
+    expect(second.request.prompt).toContain('检查命令，没有通过（退出码 1）');
+    expect(second.request.prompt).toContain('断言失败：期望 3，实际 2');
+    expect(second.request.prompt).toContain('先修好让检查通过，再交接；交接时如实写 goalMet');
+    const dev = node(taskId, 'dev');
+    // 退回时写的状态原因（下一轮一起来就换成执行中了，从事件里看）
+    expect(events.find((e) => e.type === 'subtask.status_changed' && e.aggregateId === dev.id && e.payload.to === 'queued')?.payload).toMatchObject({ reason: '检查没过（退出码 1），已自动退回给开发助手，第 1 次（最多 2 次）' });
+    expect(gateEvents(dev.id)).toEqual(['check:rework']);
+    expect(store.runs.reviewsOfRun(first.request.runId)).toEqual([expect.objectContaining({ decision: 'rework', decidedBy: 'host', note: '检查没过（退出码 1）' })]);
+    expect(store.autoDecisions.list(workspaceId, 10).map((d) => [d.kind, d.reason])).toContainEqual(['review_rework', '检查没过（退出码 1），自动退回']);
+
+    second.succeed({ 'src/fixed': '1\n' });
+    await waitRun('审阅:实现');
+    expect(gateEvents(dev.id)).toEqual(['check:rework', 'check:passed']);
+  });
+
+  it('检查没过两次、第三次还没过：交给你，原因列出三轮', async () => {
+    await setup();
+    const taskId = await confirmPlan(FIXED);
+    for (let n = 1; n <= 3; n++) (await devRun(n)).succeed({ 'src/a.ts': `${n}\n` });
+    await until(() => node(taskId, 'dev').gateStage, (s) => s === 'human', '交给人');
+    expect(node(taskId, 'dev').statusReason).toBe('自动退回已经 2 次，这次检查仍没过。第 1 轮：检查没过（退出码 1）；第 2 轮：检查没过（退出码 1）；第 3 轮：检查没过（退出码 1）');
+    expect(runCount('审阅:实现')).toBe(0);
+  });
+
+  it('混合：检查退回 1 次 + 审阅退回 1 次，再被审阅退回：交给你；你点「继续」那次不计数', async () => {
+    await setup();
+    const taskId = await confirmPlan(FIXED);
+    (await devRun(1)).succeed({ 'src/a.ts': '1\n' });
+    (await devRun(2)).succeed({ 'src/fixed': '1\n' });
+    await waitRun('审阅:实现');
+    const review1 = runtime.latest('审阅:实现');
+    submitReview(review1, 'rework', '断言写反了');
+    review1.succeed();
+    (await devRun(3)).succeed({ 'src/a.ts': '3\n' });
+    await waitRun('审阅:实现', 2);
+    const review2 = runtime.latest('审阅:实现');
+    submitReview(review2, 'rework', '还是不对');
+    review2.succeed();
+    await until(() => node(taskId, 'dev').gateStage, (s) => s === 'human', '交给人');
+    const dev = node(taskId, 'dev');
+    expect(dev.statusReason).toBe('自动退回已经 2 次，这次审阅仍退回：还是不对。第 1 轮：检查没过（退出码 1）；第 2 轮：审阅退回：断言写反了；第 3 轮：审阅退回：还是不对');
+    // 你点「继续」：不计数（自动的还是 3 次）
+    await tasks.decideReview(dev.id, dev.version, 'rework', '我再说一句');
+    expect(store.runs.autoReworkCount(dev.id)).toBe(3);
   });
 });
 
@@ -490,10 +551,11 @@ describe('AU-00：完成判定', () => {
     expect(store.tasks.getTask(taskId)!.status).not.toBe('succeeded');
 
     await setup();
-    const second = await confirmPlan(FAIL);
+    // 检查命令没能运行（检查没过会先自动退回，4.7 第 1 条）
+    const second = await confirmPlan({ executable: join(root, '不存在的程序'), args: [] });
     await waitRun('实现');
     runtime.latest('实现').succeed({ 'src/a.ts': 'a\n' });
-    await until(() => node(second, 'dev').gateStage, (s) => s === 'human', '检查没过');
+    await until(() => node(second, 'dev').gateStage, (s) => s === 'human', '检查没能运行');
     expect(node(second, 'dev').outcome).toBe('stuck');
     await tasks.decideReview(node(second, 'dev').id, node(second, 'dev').version, 'rework', '修好测试');
     expect(node(second, 'dev').outcome).toBeNull();

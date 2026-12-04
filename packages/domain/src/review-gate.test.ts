@@ -54,6 +54,30 @@ describe('gateAfterWork', () => {
   });
 });
 
+describe('gateAfterWork：检查没过先自动退回（4.7 第 1 条）', () => {
+  const work = { outOfScope: [], checkStatus: 'failed' as const, checkExitCode: 1, writable: true, produced: true, maxAutoReworks: 2 };
+  it('只有检查没过（退出码不是 0）：没用完就退回同一成员，写退出码；用完了交给你，列出每一轮', () => {
+    expect(gateAfterWork({ ...work, previousReworks: 0 })).toEqual({ outcome: 'rework', reason: '检查没过（退出码 1）' });
+    expect(gateAfterWork({ ...work, previousReworks: 1 })).toEqual({ outcome: 'rework', reason: '检查没过（退出码 1）' });
+    expect(gateAfterWork({ ...work, previousReworks: 2, rounds: ['检查没过（退出码 1）', '审阅退回：断言写反了'] })).toEqual({
+      outcome: 'human',
+      kind: 'stuck',
+      reason: '自动退回已经 2 次，这次检查仍没过。第 1 轮：检查没过（退出码 1）；第 2 轮：审阅退回：断言写反了；第 3 轮：检查没过（退出码 1）',
+    });
+  });
+
+  it('超时、没能运行、被中止、准备命令失败、越界、没说目标、说没达成：照旧交给你，不退回；超时写跑了多少秒', () => {
+    expect(gateAfterWork({ ...work, checkStatus: 'timed_out', checkSeconds: 600 })).toEqual({ outcome: 'human', reason: '检查命令超时（跑了 600 秒没结束）', kind: 'stuck' });
+    expect(gateAfterWork({ ...work, checkStatus: 'error' })).toMatchObject({ outcome: 'human', reason: '检查命令没能运行' });
+    expect(gateAfterWork({ ...work, checkStatus: 'cancelled' })).toMatchObject({ outcome: 'human' });
+    expect(gateAfterWork({ ...work, checkStatus: 'error', prepareStatus: 'failed' })).toMatchObject({ outcome: 'human', reason: '准备命令失败' });
+    expect(gateAfterWork({ ...work, outOfScope: ['package.json'] })).toMatchObject({ outcome: 'human', reason: '越出交付范围：package.json；检查命令没通过' });
+    expect(gateAfterWork({ ...work, goalMissing: true })).toMatchObject({ outcome: 'human', reason: `${GOAL_MISSING}；检查命令没通过` });
+    expect(gateAfterWork({ ...work, goalUnmet: '缺脚本' })).toMatchObject({ outcome: 'human', kind: 'unmet' });
+    expect(gateAfterWork({ ...work, deniedByHost: 'X', produced: false })).toMatchObject({ outcome: 'human', kind: 'stuck' });
+  });
+});
+
 describe('gateAfterWork：被 PalDock 拒绝（2026-12-02）', () => {
   const base = { outOfScope: [], checkStatus: 'not_configured' as const, writable: true };
   it('被拒又没有产出：不送审，直接交给人，写明被拒的原因和可选做法', () => {
@@ -87,7 +111,11 @@ describe('gateAfterReview', () => {
   it('自动退回满两轮后第三次交给人', () => {
     expect(gateAfterReview({ ...base, previousReworks: 2, verdict: { decision: 'rework', note: '还是不行' } })).toMatchObject({
       outcome: 'human',
-      reason: '审阅助手已自动退回 2 轮，这次仍退回：还是不行',
+      reason: '自动退回已经 2 次，这次审阅仍退回：还是不行',
+    });
+    // 给了之前每一轮：列出来（4.7 第 1 条）
+    expect(gateAfterReview({ ...base, previousReworks: 2, rounds: ['检查没过（退出码 1）', '审阅退回：断言写反了'], verdict: { decision: 'rework', note: '还是不行' } })).toMatchObject({
+      reason: '自动退回已经 2 次，这次审阅仍退回：还是不行。第 1 轮：检查没过（退出码 1）；第 2 轮：审阅退回：断言写反了；第 3 轮：审阅退回：还是不行',
     });
   });
 

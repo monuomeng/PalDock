@@ -208,6 +208,7 @@ function reviewFrom(review: RunReviewRecord, nameOf: NameOf): string {
 function reviewText(review: RunReviewRecord): string {
   const note = review.note ? firstLine(review.note) : '';
   if (review.decidedBy === 'user') return review.decision === 'accept' ? `你选了通过${note ? `：${note}` : ''}` : `你选了继续：${note || '没写下一步'}`;
+  if (review.decidedBy === 'host') return `${note || '检查没过'}，自动退回`;
   return review.decision === 'accept' ? `通过${note ? `：${note}` : ''}` : `退回：${note || '没写原因'}`;
 }
 

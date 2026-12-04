@@ -105,6 +105,17 @@ export function reviewReworkPrompt(goal: string, reason: string): string {
   return `审阅助手退回了你的交付，意见：\n${reason}\n\n子任务的目标：\n${goal}\n\n${FRAME}`;
 }
 
+/**
+ * 检查没过、PalDock 自动退回（4.7 第 1 条）：检查命令、退出码、输出末尾（宿主跑的、已脱敏，和桌面「查看输出」同一份），
+ * 先修好让检查通过再交接，交接时如实写 goalMet。
+ */
+export function checkReworkPrompt(goal: string, check: { command: string | null; exitCode: number | null; tail: string | null }): string {
+  const head = `PalDock 在你交接后跑了这一步的检查命令，没有通过${check.exitCode === null ? '' : `（退出码 ${check.exitCode}）`}，所以没有送审，退回给你接着改。`;
+  const command = check.command ? `\n\n检查命令：\n${check.command}` : '';
+  const output = check.tail ? `\n\n输出的最后一段：\n\`\`\`\n${check.tail}\n\`\`\`` : '\n\n（检查输出找不到了，可以自己再跑一次检查命令看原因。）';
+  return `${head}${command}${output}\n\n先修好让检查通过，再交接；交接时如实写 goalMet。\n\n子任务的目标：\n${goal}\n\n${FRAME}`;
+}
+
 /** 合入集成分支失败交回重做：工作目录里已经合进集成分支的最新提交，冲突文件带冲突标记。 */
 export function mergeRedoPrompt(goal: string, conflicts: readonly string[], detail: string | null): string {
   const what =

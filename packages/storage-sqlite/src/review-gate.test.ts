@@ -97,6 +97,16 @@ describe('验收闸门的存储', () => {
     store.runs.addReview(work.id, 'rework', '我再说一句', undefined);
     expect(store.runs.autoReworkCount(subtask.id)).toBe(1);
     expect(store.runs.reviewOf('run_none')).toBeUndefined();
+    // PalDock 按检查结果退回的（4.7 第 1 条）也算，记 host；迁移 060 之前没记 decided_by 的审阅退回照旧算，你点的不算
+    store.runs.addReview(work.id, 'rework', '检查没过（退出码 1）', undefined, 'host');
+    const oldReview = store.runs.createRun({ subtaskId: subtask.id, sessionId: reviewerSession.id, runtime: 'codex', purpose: 'review' }).record;
+    store.db.run(`INSERT INTO run_reviews (id, run_id, decision, note, reviewer_run_id, decided_at) VALUES ('rev_old', ?, 'rework', '老的', ?, '2026-11-01T00:00:00.000Z')`, work.id, oldReview.id);
+    store.db.run(`INSERT INTO run_reviews (id, run_id, decision, note, decided_at) VALUES ('rev_old_user', ?, 'rework', '老的你点的', '2026-11-01T00:00:00.000Z')`, work.id);
+    expect(store.runs.autoReworks(subtask.id)).toEqual([
+      { note: '老的', decidedBy: null },
+      { note: '缺测试', decidedBy: 'reviewer' },
+      { note: '检查没过（退出码 1）', decidedBy: 'host' },
+    ]);
   });
 
   it('查询走索引', () => {

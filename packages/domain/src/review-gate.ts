@@ -49,11 +49,18 @@ export type HumanKind = 'unmet' | 'stuck';
 /** 你接受了没达成的节点（AU-00）：节点成功了但仍标「未达成，已由你关闭」，任务不算「已完成」。 */
 export const isUnmetClosed = (subtask: { status: string; outcome: string | null }) => subtask.status === 'succeeded' && subtask.outcome === 'unmet';
 
-export type WorkGateOutcome = { outcome: 'human'; reason: string; kind: HumanKind } | { outcome: 'review' } | { outcome: 'passed' };
+export type WorkGateOutcome = { outcome: 'human'; reason: string; kind: HumanKind } | { outcome: 'review' } | { outcome: 'passed' } | { outcome: 'rework'; reason: string };
+
+/** 检查命令没过的说法（带退出码）。 */
+export const checkFailedText = (exitCode: number | null | undefined) => `检查没过${exitCode === null || exitCode === undefined ? '' : `（退出码 ${exitCode}）`}`;
+
+/** 自动退回到上限交给你时列出每一轮（4.7 第 1 条）：「第 1 轮：检查没过（退出码 1）；第 2 轮：审阅退回：…」。 */
+export const roundsText = (rounds: readonly string[]) => rounds.map((r, i) => `第 ${i + 1} 轮：${r}`).join('；');
 
 /**
- * 工作 Run 交付后的第一道关：越界或检查没通过就交给人；否则可写角色交给审阅助手，只读角色（没有改动可审）直接通过。
- * 未配置检查命令不算失败；准备命令（安装依赖等）失败和检查失败一样交给人。
+ * 工作 Run 交付后的第一道关：越界、准备命令失败、检查超时或没能运行就交给人；只有检查没过（退出码不是 0）时先自动退回给同一成员，
+ * 和审阅打回合计最多 maxAutoReworks 次（4.7 第 1 条，监督线程 2026-12-04 定：超时、没能运行、被中止照旧交给你）；
+ * 否则可写角色交给审阅助手，只读角色（没有改动可审）直接通过。未配置检查命令不算失败。
  */
 /** 被 PalDock 拒绝后可以怎么做（2026-12-02 第 2 组实测：缺的文件没提交进仓库，任务工作树里没有，只能去动主仓库）。 */
 export const DENIED_OPTIONS = '可以把需要的文件提交进仓库后让它重试、把项目改成共享当前分支，或者放弃这一步';
@@ -86,6 +93,14 @@ export function gateAfterWork(input: {
   goalMissing?: boolean;
   /** 宿主核实这一轮经 start_service 起的进程没达成（AU-14），带原因。 */
   hostUnmet?: string | undefined;
+  checkExitCode?: number | null;
+  /** 检查命令跑了多久（秒）：超时时写进原因。 */
+  checkSeconds?: number | null;
+  /** 之前已经自动退回的次数（检查退回加审阅退回，你点的不算）和上限；不给上限就不自动退回。 */
+  previousReworks?: number;
+  maxAutoReworks?: number;
+  /** 之前每一轮自动退回的原因（按先后），到上限时列出来。 */
+  rounds?: readonly string[];
 }): WorkGateOutcome {
   // 如实报告了失败不等于完成：不送审、不算成功，交给人（2026-12-02 飞书复测：脚本缺失也被验收通过、任务记成功）
   const goal = goalGate(input);
@@ -103,7 +118,15 @@ export function gateAfterWork(input: {
   // 准备命令失败时检查命令没有跑，只报准备命令
   const prepare = input.prepareStatus ? CHECK_TEXT[input.prepareStatus] : undefined;
   const check = CHECK_TEXT[input.checkStatus];
+  // 只有检查没过：先退回同一成员重做（自动退回没用完时），不送审
+  if (problems.length === 0 && !prepare && input.checkStatus === 'failed' && input.maxAutoReworks !== undefined) {
+    const reason = checkFailedText(input.checkExitCode);
+    const previous = input.previousReworks ?? 0;
+    if (previous < input.maxAutoReworks) return { outcome: 'rework', reason };
+    return { outcome: 'human', reason: `自动退回已经 ${previous} 次，这次检查仍没过。${roundsText([...(input.rounds ?? []), reason])}`, kind: 'stuck' };
+  }
   if (prepare) problems.push('准备命令失败');
+  else if (input.checkStatus === 'timed_out' && input.checkSeconds) problems.push(`检查命令超时（跑了 ${input.checkSeconds} 秒没结束）`);
   else if (check) problems.push(`检查命令${check}`);
   if (problems.length > 0) return { outcome: 'human', reason: problems.join('；'), kind: 'stuck' };
   return input.writable ? { outcome: 'review' } : { outcome: 'passed' };
@@ -137,6 +160,8 @@ export function gateAfterReview(input: {
   goalMissing?: boolean;
   /** 宿主核实这一轮经 start_service 起的进程没达成（AU-14）：审阅通过也不算。 */
   hostUnmet?: string | undefined;
+  /** 之前每一轮自动退回的原因（按先后），到上限时列出来。 */
+  rounds?: readonly string[];
 }): ReviewGateOutcome {
   const { verdict, failure, previousReworks, maxAutoReworks, deniedByHost, produced } = input;
   if (failure) return { outcome: 'human', reason: `审阅没有完成：${failure}`, kind: 'stuck' };
@@ -158,6 +183,9 @@ export function gateAfterReview(input: {
   if (NEEDS_USER.test(note)) return { outcome: 'human', reason: `审阅助手说这一步要你来定：${note}`, kind: unmetIf(verdict) };
   // 已经退回过一次、这一轮还是什么都没交：不再循环
   if (produced === false && previousReworks >= 1) return { outcome: 'human', reason: `退回重做后这一轮仍然没有产出，不再自动重做：${note}`, kind: 'stuck' };
-  if (previousReworks >= maxAutoReworks) return { outcome: 'human', reason: `审阅助手已自动退回 ${previousReworks} 轮，这次仍退回：${note}`, kind: 'stuck' };
+  if (previousReworks >= maxAutoReworks) {
+    const rounds = input.rounds?.length ? `${roundsText([...input.rounds, `审阅退回：${note}`])}` : '';
+    return { outcome: 'human', reason: `自动退回已经 ${previousReworks} 次，这次审阅仍退回：${note}${rounds ? `。${rounds}` : ''}`, kind: 'stuck' };
+  }
   return { outcome: 'rework', reason: note };
 }

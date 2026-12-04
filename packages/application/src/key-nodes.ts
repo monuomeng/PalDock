@@ -84,6 +84,8 @@ export function keyNodes(s: KeyNodeSources): KeyNode[] {
     }
     for (const r of yours) add({ at: r.decidedAt, who: YOU, kind: 'decision', text: `${stepName}：${r.decision === 'accept' ? '判了通过' : '选了继续'}`, why: clip(r.note), nodeKey });
     for (const r of unknown) add({ at: r.decidedAt, who: UNKNOWN, kind: 'decision', text: `${stepName}：${r.decision === 'accept' ? '判了通过' : '继续做'}`, why: clip(r.note), nodeKey });
+    // 检查没过、PalDock 自动退回（4.7 第 1 条）
+    for (const r of reviews.filter((x) => x.decidedBy === 'host')) add({ at: r.decidedAt, who: HOST, kind: 'review', text: `${stepName}：${r.note ?? '检查没过'}，自动退回`, runId: r.runId, nodeKey });
     // 你派的工：第一次是建任务，你退回重做的那次审阅里已有一行（按先后一一对上），剩下的是「续做」「重新开始」
     let pending = [...yours, ...unknown].filter((r) => r.decision === 'rework').length;
     for (const d of s.dispatchesOf(subtask.id).slice(1).filter((d) => d.origin === 'you')) {

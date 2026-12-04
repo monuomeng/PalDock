@@ -109,9 +109,12 @@ const SQL = {
   // 走 run_reviews_by_run
   selectReviewsOfRun: `SELECT ${COLUMNS.review()} FROM run_reviews WHERE run_id = ? ORDER BY decided_at`,
   selectReviewByReviewer: `SELECT ${COLUMNS.review()} FROM run_reviews WHERE reviewer_run_id = ?`,
-  autoReworkCount: `
-    SELECT count(*) AS n FROM runs r JOIN run_reviews x ON x.run_id = r.id
-     WHERE r.subtask_id = ? AND x.reviewer_run_id IS NOT NULL AND x.decision = 'rework'`,
+  // 不是你做的退回（4.7 第 1 条）：审阅助手、PalDock 按检查结果、协调助手；迁移 060 之前没记 decided_by 的按带不带审阅 Run 认
+  autoReworks: `
+    SELECT x.note, x.decided_by AS decidedBy FROM runs r JOIN run_reviews x ON x.run_id = r.id
+     WHERE r.subtask_id = ? AND x.decision = 'rework'
+       AND (x.decided_by IN ('reviewer', 'host', 'coordinator') OR (x.decided_by IS NULL AND x.reviewer_run_id IS NOT NULL))
+     ORDER BY x.decided_at, x.rowid`,
   // 任务详情：每类数据一条查询，按子任务的各次 Run 联表取，分别走各自按 run_id 的索引
   resultsOfSubtask: `
     SELECT ${COLUMNS.result('x.')} FROM runs r JOIN run_results x ON x.run_id = r.id WHERE r.subtask_id = ?`,
@@ -434,10 +437,11 @@ export class RunRepository implements RunStorePort {
     decision: ReviewDecision,
     note: string | null,
     reviewer?: { runId: string; commitSha: string | null; requirementMet: boolean },
+    by?: 'host',
   ): Change<RunReviewRecord> {
     const met = reviewer ? Number(reviewer.requirementMet) : null;
-    // 带审阅 Run 的是审阅助手交的结论；不带的只有你在桌面或渠道上点的「通过」「继续」
-    const decidedBy: DecidedBy = reviewer ? 'reviewer' : 'user';
+    // 带审阅 Run 的是审阅助手交的结论；PalDock 按检查结果退回的写明 host；其余是你在桌面或渠道上点的「通过」「继续」
+    const decidedBy: DecidedBy = reviewer ? 'reviewer' : (by ?? 'user');
     const params = [newId('rev'), runId, decision, note, reviewer?.runId ?? null, reviewer?.commitSha ?? null, met, decidedBy, this.clock.iso()];
     const { record, events } = insertWithEvent<ReviewRow>(this.db, this.events, SQL.insertReview, params, () => ({ type: 'review.decided', payload: { decision, decidedBy } }));
     return { record: toReview(record), events };
@@ -453,7 +457,11 @@ export class RunRepository implements RunStorePort {
   }
 
   autoReworkCount(subtaskId: string): number {
-    return this.db.get<{ n: number }>(SQL.autoReworkCount, subtaskId)!.n;
+    return this.autoReworks(subtaskId).length;
+  }
+
+  autoReworks(subtaskId: string): { note: string | null; decidedBy: DecidedBy | null }[] {
+    return this.db.all(SQL.autoReworks, subtaskId);
   }
 
   recordUsage(runId: string, u: RunUsageRecord): void {

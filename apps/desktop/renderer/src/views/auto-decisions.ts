@@ -7,7 +7,7 @@ import { autoLink, navigate, taskLink } from '../router.js';
 const KIND_LABEL: Record<AutoDecisionKind, string> = {
   skip_review: '跳过审阅',
   review_passed: '审阅助手放行',
-  review_rework: '审阅助手退回',
+  review_rework: '自动退回',
   wake_dropped: '唤醒被跳过',
   wake_aborted: '唤醒被中断',
   auto_approve: '自动批准',
