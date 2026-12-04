@@ -584,6 +584,28 @@ describe('提交块限定在卡片和问题范围内（0.3.9）', () => {
     expect(gitCalls).toEqual([]);
   });
 
+  it('撤回卡片（AU-10）和提交卡片一样：带条件的回复（「可以，但只撤第一块」）不能直接确认，Git 调用 0', async () => {
+    await setup();
+    say('把助手的改动撤回');
+    const t1 = await coordinatorTurn(1);
+    const hunk = (id: string) => ({ id, path: 'a.txt', patch: `diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-a\n+${id}\n`, evidenced: true, note: '', stagedByUser: false });
+    const { record: card } = store.git.proposeOp({
+      workspaceId,
+      sessionId: main.sessionId,
+      runId: null,
+      request: { kind: 'revert', head: 'abc', scope: { kind: 'session', label: '这个对话发起的任务', taskIds: [] }, hunks: [hunk('0:0'), hunk('1:0')], kept: { staged: 1, committed: 0, unattributed: 0 } },
+    });
+    const { questionId } = tools(t1).call('suggest_decision', { text: '撤回这两块？', items: [{ ref: card.id, decision: 'confirm', hunkIds: ['0:0', '1:0'] }] }) as { questionId: string };
+    expect(store.questions.get(questionId)!.items[0]!.label).toBe('撤回助手的改动（这个对话发起的任务，2 个块，只撤工作区里还没暂存的；不撤：1 块已暂存）');
+    t1.succeed('');
+    const msg = say('可以，但只撤第一块');
+    const t2 = await coordinatorTurn(2);
+    await expect(tools(t2).async('resolve_approvals', { questionId, items: [{ ref: card.id, decision: 'confirm', hunkIds: ['0:0', '1:0'] }], userMessageId: msg, decisionQuote: '可以' })).rejects.toThrow(/不是单纯的确认/);
+    t2.succeed('');
+    expect(gitCalls).toEqual([]);
+    expect(store.git.getOp(card.id)!.status).toBe('proposed');
+  });
+
   it('验收 2：助手先请求越界的第二块被拒、旧问题立即失效（已改选），再用同一条消息请求第一块：Git 调用 0', async () => {
     await setup();
     const { card, questionId, msg, t2 } = await firstBlockQuestion();

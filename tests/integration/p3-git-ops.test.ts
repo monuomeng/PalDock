@@ -5,12 +5,13 @@
  * - 暂存区：变了就暂停，你选保留或恢复；恢复前核对暂存区没被你再动过，只改索引不改工作区。
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { contentDigest, GitOpsService, indexTree, snapshotTree } from '@paldock/application';
 import type { GitOpRecord, PersistentEvent } from '@paldock/contracts';
-import { gitOpStatusText, toLf } from '@paldock/domain';
+import { gitOpStatusText, revertKeptText, toLf } from '@paldock/domain';
+import { codexWrites } from '@paldock/runtime-codex';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -78,6 +79,11 @@ async function assistantRun(task: { subtaskId: string; sessionId: string }, chan
       write(path, read(path).replace(old, next));
       store.git.addWrite({ runId: run.id, path, kind: 'replace', detail: JSON.stringify({ old, new: next }) });
     },
+    remove: (path) => {
+      // Codex 报告的删除（给的是删掉的全文）按适配器的做法记成写入证据
+      for (const w of codexWrites([{ path, diff: read(path), kind: { type: 'delete' } }])) store.git.addWrite({ runId: run.id, path, kind: w.kind, detail: w.detail });
+      rmSync(join(repo, path));
+    },
     content: (path, content) => {
       let before = 'absent';
       try {
@@ -94,6 +100,7 @@ async function assistantRun(task: { subtaskId: string; sessionId: string }, chan
 }
 interface Writer {
   replace(path: string, old: string, next: string): void;
+  remove(path: string): void;
   content(path: string, content: string): void;
 }
 
@@ -524,7 +531,7 @@ describe('撤回助手的改动（AU-10）：只撤有写入证据的块，只�
     const card = await ops.proposeRevert(chat1.runId);
     const request = revertOf(card);
     expect(request.hunks.map((h) => [firstChange(h.patch), h.evidenced])).toEqual([['-line 80', true]]);
-    expect(request.untouched).toBe(1);
+    expect(request.kept).toEqual({ staged: 0, committed: 0, unattributed: 1 });
     expect(gitOpStatusText(card)).toBe('等你确认');
     const done = await ops.decide(card.id, card.version, 'confirm', request.hunks.map((h) => h.id));
     expect(done.status).toBe('done');
@@ -546,14 +553,199 @@ describe('撤回助手的改动（AU-10）：只撤有写入证据的块，只�
     expect(read('big.txt')).toBe(lines(100, { 80: 'line 80 (你又改了)' }));
   });
 
-  it('只有你改的、没有助手写的块：不出卡片；独立 worktree 的项目也不出', async () => {
+  it('只有你改的、没有助手写的块：不出卡片；独立 worktree 的项目也不出，并说明改动在哪个分支上', async () => {
     await setup({ 'big.txt': lines(100) });
     const task = planTask(chat1, '没写');
     await assistantRun(task, () => write('big.txt', read('big.txt').replace('line 5\n', 'line 5 (你)\n')));
-    await expect(ops.proposeRevert(chat1.runId)).rejects.toThrow(/没有能核对到是助手写的改动块/);
+    await expect(ops.proposeRevert(chat1.runId)).rejects.toThrow(/没有能撤回的助手改动块（不撤：1 块是你改的或归属不明/);
     const ws = store.tasks.getWorkspace(workspaceId)!;
     store.tasks.setWorkspaceMode(ws.id, ws.version, 'worktree');
-    await expect(ops.proposeRevert(chat2.runId)).rejects.toThrow(/独立 worktree/);
+    const branch = 'paldock/task-gai-shuo-ming';
+    store.tasks.setIntegration(task.taskId, branch, join(root, 'wt'), git(repo, 'rev-parse', 'HEAD'));
+    await expect(ops.proposeRevert(chat1.runId)).rejects.toThrow(`这个项目用独立 worktree：助手的改动在任务分支 ${branch} 上，不在你的工作区里，不出撤回卡片`);
+    await expect(ops.proposeRevert(chat2.runId)).rejects.toThrow(/独立 worktree：助手的改动在各任务自己的分支上/);
+  });
+
+  it('基线是工作区相对暂存区：助手的块被你暂存了就不撤（记「已暂存」），没暂存的照撤；已经提交的记「已提交」', async () => {
+    await setup({ 'big.txt': lines(100), 'c.txt': 'c\n' });
+    const task = planTask(chat1, '改三处');
+    await assistantRun(task, (w) => {
+      w.replace('big.txt', 'line 20\n', 'line 20 (助手)\n');
+      w.replace('big.txt', 'line 80\n', 'line 80 (助手)\n');
+      w.replace('c.txt', 'c\n', 'c (助手)\n');
+    });
+    // 你暂存了第 20 行那一块（git add -p 的效果），提交了 c.txt
+    git(repo, 'commit', '-q', '-m', '你提交的 c', '--', 'c.txt');
+    const staged = join(root, 'stage-20.txt');
+    writeFileSync(staged, lines(100, { 20: 'line 20 (助手)' }));
+    git(repo, 'update-index', '--cacheinfo', `100644,${git(repo, 'hash-object', '-w', staged)},big.txt`);
+    const cachedBefore = git(repo, 'diff', '--cached');
+    const card = await ops.proposeRevert(chat1.runId);
+    const request = revertOf(card);
+    expect(request.hunks.map((h) => firstChange(h.patch))).toEqual(['-line 80']);
+    expect(request.kept).toEqual({ staged: 1, committed: 1, unattributed: 0 });
+    expect(revertKeptText(request.kept)).toBe('不撤：1 块已暂存，1 个文件已提交。');
+    expect((await ops.decide(card.id, card.version, 'confirm', request.hunks.map((h) => h.id))).status).toBe('done');
+    expect(read('big.txt')).toBe(lines(100, { 20: 'line 20 (助手)' }));
+    expect(git(repo, 'diff', '--cached')).toBe(cachedBefore);
+    expect(read('c.txt')).toBe('c (助手)\n');
+  });
+
+  it('提出之后你把卡片上的块暂存了：确认时作废，什么都不撤', async () => {
+    await setup({ 'big.txt': lines(100) });
+    const task = planTask(chat1, '改第 80 行');
+    await assistantRun(task, (w) => w.replace('big.txt', 'line 80\n', 'line 80 (助手)\n'));
+    const card = await ops.proposeRevert(chat1.runId);
+    git(repo, 'add', 'big.txt');
+    const done = await ops.decide(card.id, card.version, 'confirm', revertOf(card).hunks.map((h) => h.id));
+    expect(done.status).toBe('stale');
+    expect(done.result).toContain('提出之后你暂存了');
+    expect(read('big.txt')).toBe(lines(100, { 80: 'line 80 (助手)' }));
+  });
+
+  it('助手新建的文件（全文核对上、没暂存）单列为删除；助手删掉的文件单列为恢复；二进制不列；撤回后都回到原样', async () => {
+    await setup({ 'a.txt': 'a\n', 'old.txt': '旧的第一行\n旧的第二行\n' });
+    const task = planTask(chat1, '建一个、删一个');
+    await assistantRun(task, (w) => {
+      w.content('新建.txt', '助手新建的\n第二行\n');
+      w.remove('old.txt');
+      // 助手跑命令生成的二进制（没有写入记录）
+      writeFileSync(join(repo, 'out.bin'), Buffer.from([0, 1, 2, 3, 0, 255]));
+    });
+    const card = await ops.proposeRevert(chat1.runId);
+    const request = revertOf(card);
+    expect(request.hunks.map((h) => [h.path, h.change])).toEqual([
+      ['old.txt', 'deleted'],
+      ['新建.txt', 'created'],
+    ]);
+    expect(request.kept.unattributed).toBe(1);
+    expect((await ops.decide(card.id, card.version, 'confirm', request.hunks.map((h) => h.id))).status).toBe('done');
+    expect(read('old.txt')).toBe('旧的第一行\n旧的第二行\n');
+    expect(existsSync(join(repo, '新建.txt'))).toBe(false);
+    expect(existsSync(join(repo, 'out.bin'))).toBe(true);
+    expect(git(repo, 'status', '--porcelain')).toBe('?? out.bin');
+  });
+
+  it('新建的文件里混了你加的一行：整个文件不列（只有全文都核对上才删）', async () => {
+    await setup();
+    const task = planTask(chat1, '建一个');
+    await assistantRun(task, (w) => {
+      w.content('new.txt', '助手的\n');
+      write('new.txt', '助手的\n你加的\n');
+    });
+    await expect(ops.proposeRevert(chat1.runId)).rejects.toThrow(/没有能撤回的助手改动块/);
+    expect(read('new.txt')).toBe('助手的\n你加的\n');
+  });
+
+  it('有助手正在项目目录里干活：不提卡片；提出之后才开始的，确认时作废', async () => {
+    await setup({ 'big.txt': lines(100) });
+    const task = planTask(chat1, '改第 80 行');
+    await assistantRun(task, (w) => w.replace('big.txt', 'line 80\n', 'line 80 (助手)\n'));
+    const card = await ops.proposeRevert(chat1.runId);
+    // 另一个任务的一轮开始了（快照开着、Run 还没结束）
+    const other = planTask(chat2, '别的任务');
+    const live = store.runs.createRun({ subtaskId: other.subtaskId, sessionId: other.sessionId, runtime: 'claude' }).record;
+    store.git.startSnapshot({ runId: live.id, workspaceId, branch: 'feature', head: git(repo, 'rev-parse', 'HEAD'), startTree: await snapshotTree(repo, join(root, 'data', 'tmp')) });
+    const done = await ops.decide(card.id, card.version, 'confirm', revertOf(card).hunks.map((h) => h.id));
+    expect(done.status).toBe('stale');
+    expect(done.result).toBe('节点「别的任务」正在项目目录里干活，这张卡片作废，什么都没撤；等它这一轮结束再让助手重新提出');
+    expect(read('big.txt')).toBe(lines(100, { 80: 'line 80 (助手)' }));
+    await expect(ops.proposeRevert(chat1.runId)).rejects.toThrow('节点「别的任务」正在项目目录里干活');
+  });
+
+  it('提出之后 HEAD 变了：作废，什么都不撤', async () => {
+    await setup({ 'big.txt': lines(100), 'b.txt': 'b\n' });
+    const task = planTask(chat1, '改第 80 行');
+    await assistantRun(task, (w) => w.replace('big.txt', 'line 80\n', 'line 80 (助手)\n'));
+    const card = await ops.proposeRevert(chat1.runId);
+    write('b.txt', 'b2\n');
+    git(repo, 'commit', '-q', '-m', '你提交了别的', '--', 'b.txt');
+    const done = await ops.decide(card.id, card.version, 'confirm', revertOf(card).hunks.map((h) => h.id));
+    expect(done.status).toBe('stale');
+    expect(done.result).toMatch(/^HEAD 变了.*什么都没撤/);
+    expect(read('big.txt')).toBe(lines(100, { 80: 'line 80 (助手)' }));
+  });
+
+  it('撤之前留一份补丁在数据目录：git apply 它能把撤掉的改动原样恢复；7 天前的留底顺手清掉', async () => {
+    await setup({ 'big.txt': lines(100) });
+    const task = planTask(chat1, '改两处');
+    await assistantRun(task, (w) => {
+      w.replace('big.txt', 'line 10\n', 'line 10 (助手)\n');
+      w.replace('big.txt', 'line 80\n', 'line 80 (助手)\n');
+    });
+    const keptDir = join(root, 'data', 'reverted');
+    mkdirSync(keptDir, { recursive: true });
+    const stale = join(keptDir, 'old.patch');
+    writeFileSync(stale, 'x');
+    const eightDays = (Date.now() - 8 * 24 * 3600_000) / 1000;
+    utimesSync(stale, eightDays, eightDays);
+    const before = read('big.txt');
+    const card = await ops.proposeRevert(chat1.runId);
+    const done = await ops.decide(card.id, card.version, 'confirm', revertOf(card).hunks.map((h) => h.id));
+    const patch = join(keptDir, `${card.id}.patch`);
+    expect(done.result).toContain(`撤回的内容留了一份，7 天内可以恢复：${patch}`);
+    expect(existsSync(stale)).toBe(false);
+    expect(read('big.txt')).toBe(lines(100));
+    git(repo, 'apply', patch);
+    expect(read('big.txt')).toBe(before);
+  });
+
+  it('留底存不下：不撤，卡片记失败', async () => {
+    await setup({ 'big.txt': lines(100) });
+    const task = planTask(chat1, '改第 80 行');
+    await assistantRun(task, (w) => w.replace('big.txt', 'line 80\n', 'line 80 (助手)\n'));
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'reverted'), '占住这个名字，目录建不出来');
+    const card = await ops.proposeRevert(chat1.runId);
+    const done = await ops.decide(card.id, card.version, 'confirm', revertOf(card).hunks.map((h) => h.id));
+    expect(done.status).toBe('failed');
+    expect(done.result).toMatch(/^撤回的内容没能先留一份.*什么都没撤$/);
+    expect(read('big.txt')).toBe(lines(100, { 80: 'line 80 (助手)' }));
+  });
+
+  it('Windows 换行（用户目录的 git 配置 core.autocrlf=true，工作区是 CRLF）：apply -R 的检查和执行都过，只动勾选的那几行', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'paldock-crlf-home-'));
+    writeFileSync(join(home, '.gitconfig'), '[core]\n\tautocrlf = true\n');
+    const saved = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      await setup({ 'big.txt': lines(100) });
+      // setup 固定了仓库级 autocrlf=false，这里去掉，让用户目录的 true 生效；再按 CRLF 重新检出
+      git(repo, 'config', '--unset', 'core.autocrlf');
+      expect(git(repo, 'config', 'core.autocrlf')).toBe('true');
+      rmSync(join(repo, 'big.txt'));
+      git(repo, 'checkout', '--', 'big.txt');
+      const crlf = (text: string) => text.replace(/\n/g, '\r\n');
+      expect(read('big.txt')).toBe(crlf(lines(100)));
+      const task = planTask(chat1, '改两处');
+      await assistantRun(task, (w) => {
+        w.replace('big.txt', 'line 10\r\n', 'line 10 (助手)\r\n');
+        w.replace('big.txt', 'line 80\r\n', 'line 80 (助手)\r\n');
+      });
+      // 你在第 50 行也改了一处
+      write('big.txt', read('big.txt').replace('line 50\r\n', 'line 50 (你)\r\n'));
+      const card = await ops.proposeRevert(chat1.runId);
+      const request = revertOf(card);
+      expect(request.hunks.map((h) => firstChange(h.patch))).toEqual(['-line 10', '-line 80']);
+      // 只勾第 80 行那一块
+      const done = await ops.decide(card.id, card.version, 'confirm', [request.hunks[1]!.id]);
+      expect(done.status).toBe('done');
+      expect(read('big.txt')).toBe(crlf(lines(100, { 10: 'line 10 (助手)', 50: 'line 50 (你)' })));
+    } finally {
+      if (saved === undefined) delete process.env.HOME;
+      else process.env.HOME = saved;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('中文带空格的文件名：照常列出、撤回', async () => {
+    await setup({ '需求 说明.txt': lines(20) });
+    const task = planTask(chat1, '改说明');
+    await assistantRun(task, (w) => w.replace('需求 说明.txt', 'line 5\n', 'line 5 (助手)\n'));
+    const card = await ops.proposeRevert(chat1.runId);
+    expect(revertOf(card).hunks.map((h) => h.path)).toEqual(['需求 说明.txt']);
+    expect((await ops.decide(card.id, card.version, 'confirm', revertOf(card).hunks.map((h) => h.id))).status).toBe('done');
+    expect(read('需求 说明.txt')).toBe(lines(20));
   });
 });
 

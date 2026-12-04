@@ -12,7 +12,7 @@ import {
   type QuestionRecord,
   type StorePort,
 } from '@paldock/contracts';
-import { canApproveRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, isPlainConfirmation, notAConsent, P1_DEFAULTS } from '@paldock/domain';
+import { canApproveRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, isPlainConfirmation, notAConsent, P1_DEFAULTS, revertKeptText } from '@paldock/domain';
 import type { GitOpsService } from './git-ops.js';
 import { nodeTitle } from './task-graph-scheduler.js';
 import { errorText } from './util.js';
@@ -631,7 +631,15 @@ export class ApprovalConversation {
     }
     if (r.kind === 'revert') {
       const hunkIds = r.hunks.filter((h) => h.evidenced).map((h) => h.id);
-      return { ...base, label: `撤回助手的改动（${r.scope.label}，${hunkIds.length} 个块，只改工作区）`, target: null, highImpact: false, hunkIds, cardHunkIds: r.hunks.map((h) => h.id) };
+      const kept = r.kept ? revertKeptText(r.kept) : '';
+      return {
+        ...base,
+        label: `撤回助手的改动（${r.scope.label}，${hunkIds.length} 个块，只撤工作区里还没暂存的${kept ? `；${kept.slice(0, -1)}` : ''}）`,
+        target: null,
+        highImpact: false,
+        hunkIds,
+        cardHunkIds: r.hunks.map((h) => h.id),
+      };
     }
     return { ...base, label: '暂存区卡片', target: null, highImpact: false };
   }

@@ -1,4 +1,5 @@
-import type { GitOpRecord } from '@paldock/contracts';
+import type { CommitHunk, GitOpRecord } from '@paldock/contracts';
+import { REVERT_BASELINE, revertKeptText } from '../shared-approval-content.js';
 import { call } from '../api.js';
 import { codeBlock, h } from '../dom.js';
 import { time } from '../format.js';
@@ -36,36 +37,40 @@ export function gitCard(op: GitOpRecord, act: Act): HTMLElement {
         ]
       : [
           h('p', {}, `范围：${request.scope.label}（HEAD ${request.head.slice(0, 10)}）`),
-          h(
-            'p',
-            { class: 'hint' },
-            `只列每一行都和助手的写入记录核对上的改动块；确认后只在工作区里撤掉勾选的块，暂存区不动。${request.untouched > 0 ? `另有 ${request.untouched} 块是你改的或归属不明，不撤。` : ''}提出之后文件又被改过的话，这张卡片作废、什么都不改。`,
-          ),
+          h('p', { class: 'hint' }, `${REVERT_BASELINE}。确认后只在工作区里撤掉勾选的块，暂存区不动；动手前先留一份，7 天内可以恢复。`),
+          request.kept && revertKeptText(request.kept) ? h('p', { class: 'hint' }, revertKeptText(request.kept)) : null,
+          h('p', { class: 'hint' }, '提出之后文件又被改过、被你暂存了，或者有助手正在项目目录里干活，这张卡片作废、什么都不改。'),
+        ];
+    const row = ({ hunk, box }: { hunk: CommitHunk; box: HTMLInputElement }) =>
+      h(
+        'details',
+        {},
+        h(
+          'summary',
+          {},
+          box,
+          ` ${hunk.path}`,
+          h('span', { class: 'hint' }, ` · ${hunk.note}`),
+          hunk.stagedByUser ? h('span', { class: 'hint' }, ' · 这个文件你也暂存过') : null,
+        ),
+        codeBlock(hunk.patch),
+      );
+    // 撤回卡片里整个文件的块单列一组（AU-10）：助手新建的文件撤回 = 删除，助手删掉的文件撤回 = 恢复
+    const groups: [string | null, typeof boxes][] = commit
+      ? [[null, boxes]]
+      : [
+          [null, boxes.filter((b) => !b.hunk.change)],
+          ['删除这个新建的文件', boxes.filter((b) => b.hunk.change === 'created')],
+          ['恢复这个被删掉的文件', boxes.filter((b) => b.hunk.change === 'deleted')],
         ];
     return h(
       'section',
       { class: 'panel git-card', 'aria-label': `${KIND_LABEL[op.kind]}卡片` },
       header,
       ...facts,
-      h(
-        'div',
-        {},
-        ...boxes.map(({ hunk, box }) =>
-          h(
-            'details',
-            {},
-            h(
-              'summary',
-              {},
-              box,
-              ` ${hunk.path}`,
-              h('span', { class: 'hint' }, ` · ${hunk.note}`),
-              hunk.stagedByUser ? h('span', { class: 'hint' }, ' · 这个文件你也暂存过') : null,
-            ),
-            codeBlock(hunk.patch),
-          ),
-        ),
-      ),
+      ...groups
+        .filter(([, list]) => list.length > 0)
+        .map(([title, list]) => h('div', { class: 'git-group' }, title ? h('p', {}, h('strong', {}, title)) : null, ...list.map(row))),
       result,
       pending
         ? h(

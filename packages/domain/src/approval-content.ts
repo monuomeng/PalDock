@@ -1,4 +1,4 @@
-import type { ApprovalContentFields, ApprovalKind, ApprovalRecord, GitOpRecord, RiskLevel } from '@paldock/contracts';
+import type { ApprovalContentFields, ApprovalKind, ApprovalRecord, GitOpRecord, RevertKept, RiskLevel } from '@paldock/contracts';
 
 /**
  * 审批内容结构（AU-06）：一条审批、两处显示（主对话的提醒、任务群里的详情）都从这里取同一份内容；
@@ -93,6 +93,19 @@ export function approvalOutcomeText(a: Pick<ApprovalRecord, 'outcome' | 'outcome
 const TRIMMED_OUTCOME: Record<string, string> = { pending: '等待执行', succeeded: '执行成功（详情需到桌面查看）', failed: '执行失败（原因需到桌面查看）', unreported: '执行器没有回报结果' };
 
 export const GIT_DOING: Record<GitOpRecord['kind'], string> = { commit: '提交', push: '推送', merge: '合并', index: '恢复暂存区', revert: '撤回' };
+
+/** 撤回卡片的基线（AU-10）：桌面卡片和问题里写同一句。 */
+export const REVERT_BASELINE = '基线：工作区相对暂存区。只撤还没暂存的、每一行都和助手的写入记录核对上的改动；你已经暂存或提交的不撤';
+
+/** 撤回卡片上「不撤」的那一句（没有不撤的为空串）。 */
+export function revertKeptText(kept: RevertKept): string {
+  const parts = [
+    kept.staged > 0 ? `${kept.staged} 块已暂存` : null,
+    kept.committed > 0 ? `${kept.committed} 个文件已提交` : null,
+    kept.unattributed > 0 ? `${kept.unattributed} 块是你改的或归属不明（含二进制）` : null,
+  ].filter((p): p is string => p !== null);
+  return parts.length > 0 ? `不撤：${parts.join('，')}。` : '';
+}
 
 /** Git 卡片现在的状态（同样两层）：确认后先「已批准，正在推送」，结束后「已推送」或「已批准，推送失败：原因」。 */
 export function gitOpStatusText(op: Pick<GitOpRecord, 'kind' | 'status' | 'result' | 'confirmedAt'>): string {

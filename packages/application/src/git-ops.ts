@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -9,15 +9,18 @@ import {
   type GitOpRequest,
   type PersistentEvent,
   type PushTarget,
+  type RevertKept,
+  type RunStatus,
   type RunWriteRecord,
   type StorePort,
 } from '@paldock/contracts';
-import { classifyHunk, GIT_DOING, hunkFromPatch, INDEX_PAUSE, isIndexPause, joinHunks, type DiffHunk } from '@paldock/domain';
+import { classifyHunk, GIT_DOING, hunkFromPatch, INDEX_PAUSE, isIndexPause, joinHunks, revertKeptText, type DiffHunk } from '@paldock/domain';
 import { attributeHunks, LITERAL } from './attribution.js';
 import { branchAndHead, git, gitInput, withWorktreeLock, indexTree, snapshotTree, treeChangedFiles } from './git.js';
 import { errorText } from './util.js';
 import { landingSession } from './landing-session.js';
 import { modeOf } from './project-policy.js';
+import { nodeTitle } from './task-graph-scheduler.js';
 
 export interface GitOpsDeps {
   store: StorePort;
@@ -35,6 +38,10 @@ type GitContext = { workspaceId: string; repo: string; sessionId: string | null;
 
 /** 暂存区保护暂停项目时的原因前缀（0.3.7）。 */
 const SCOPE_LIMIT = 500;
+/** 还在项目目录里写的 Run（还不确定退出了的也算）。 */
+const WRITING = new Set<RunStatus>(['starting', 'running', 'waiting_approval', 'unconfirmed']);
+/** 撤回留底的保留期：同工具输出，7 天。 */
+const REVERT_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * 提交、推送、合并分开指挥（默认在当前仓库协作，2026-11-26 已定；0.3.7 收紧）。助手只能提出卡片，你在桌面上确认后才由宿主执行；
@@ -58,7 +65,7 @@ export class GitOpsService {
    * 协调助手这次 Run 所在的项目、主会话、它自己的任务和这个对话发起的任务。要在当前工作区方式下：项目是共享当前分支，
    * 或这个对话发起的任务里有选了「改用共享当前分支」的（AU-00，它的改动在你的分支上，照样由你指挥提交和推送）。
    */
-  private contextOf(runId: string): GitContext {
+  private contextOf(runId: string, inWorktree?: (taskIds: string[]) => string): GitContext {
     const { store } = this.deps;
     const run = store.runs.getRun(runId);
     const subtask = run && store.tasks.getSubtask(run.subtaskId);
@@ -68,7 +75,7 @@ export class GitOpsService {
     // 这个对话发起的任务（加上协调助手自己的）里，在项目目录里干活的：项目用独立 worktree 时只有改用共享当前分支的任务
     const started = new Set([task.id, ...(run.sessionId ? store.plans.plansOfSession(run.sessionId, 200).map((p) => p.taskId) : [])]);
     const tasks = [...started].filter((id) => modeOf(store, store.tasks.getTask(id) ?? task) === 'current');
-    if (tasks.length === 0) throw new CodedError('bad_request', '这个项目用独立 worktree：改动在任务集成分支上，做完显示「待合并」，由用户自己合并');
+    if (tasks.length === 0) throw new CodedError('bad_request', inWorktree?.([...started]) ?? '这个项目用独立 worktree：改动在任务集成分支上，做完显示「待合并」，由用户自己合并');
     if (workspace.pausedReason) throw new CodedError('bad_request', `项目已暂停：${workspace.pausedReason}`);
     return { workspaceId: workspace.id, repo: workspace.rootPath, sessionId: run.sessionId, taskId: task.id, tasks, projectShared: workspace.workspaceMode === 'current' };
   }
@@ -114,23 +121,57 @@ export class GitOpsService {
   }
 
   /**
-   * 撤回助手的改动（AU-10）：范围同提交卡片，只列第 2 类，也就是每一行都和范围内助手的写入记录核对上的块，默认全勾；
-   * 你自己改的、和别的改动挨在一起的、归属不明的（第 1、3 类）只记个数，不列、不撤。
+   * 撤回助手的改动（AU-10）：范围同提交卡片，基线是工作区相对暂存区。只列第 2 类（每一行都和范围内助手的写入记录核对上）、
+   * 而且没有暂存的块，默认全勾；助手新建的文件（全文核对上）单列为「删除这个新建的文件」，助手删掉的文件单列为「恢复」。
+   * 已暂存的、已提交的、你自己改的、归属不明的（第 1、3 类，含二进制）只按原因记个数，不列、不撤。
+   * 有助手正在项目目录里干活时不提（撤回会和它的写入打架）。
    */
   async proposeRevert(runId: string, options: { taskId?: string } = {}): Promise<GitOpRecord> {
-    const ctx = this.contextOf(runId);
+    const ctx = this.contextOf(runId, (taskIds) => this.worktreeRevertText(taskIds));
+    const writing = this.writingRun(ctx.workspaceId, ctx.sessionId);
+    if (writing) throw new CodedError('bad_request', `${writing}正在项目目录里干活，现在撤回会和它的写入打架；等它这一轮结束再提`);
     const scope = this.scopeOf(ctx, options.taskId, false);
-    const { head, items } = await this.scopedHunks(ctx, scope);
-    const hunks = items.filter((h) => h.evidenced);
-    if (hunks.length === 0) throw new CodedError('bad_request', `${scope.label}现在没有能核对到是助手写的改动块（你改的、归属不明的不撤）`);
-    return this.propose(ctx, runId, { kind: 'revert', head, scope, hunks, untouched: items.length - hunks.length });
+    const { head, items, committed } = await this.scopedHunks(ctx, scope);
+    const staged = await stagedOverlap(ctx.repo, items);
+    const evidenced = items.filter((h) => h.evidenced);
+    const hunks = evidenced.filter((h) => !staged.has(h.id)).map((h) => ({ ...h, ...changeOf(h.patch) }));
+    const kept: RevertKept = { staged: evidenced.length - hunks.length, committed: committed.length, unattributed: items.length - evidenced.length };
+    if (hunks.length === 0) {
+      throw new CodedError('bad_request', `${scope.label}现在没有能撤回的助手改动块（${revertKeptText(kept) || '你改的、归属不明的不撤'}）`);
+    }
+    return this.propose(ctx, runId, { kind: 'revert', head, scope, hunks, kept });
+  }
+
+  /** 独立 worktree 的项目不出撤回卡片：说清助手的改动在哪个分支上。 */
+  private worktreeRevertText(taskIds: string[]): string {
+    const branches = taskIds.map((id) => this.deps.store.tasks.getTask(id)?.integrationBranch).filter((b): b is string => !!b);
+    const where = branches.length > 0 ? `在任务分支 ${branches.join('、')} 上` : '在各任务自己的分支上';
+    return `这个项目用独立 worktree：助手的改动${where}，不在你的工作区里，不出撤回卡片；不要这些改动的话不合并那个分支就行`;
+  }
+
+  /**
+   * 正在项目目录里干活的 Run（快照还没结束、Run 还没结束）：返回「节点「X」」之类的说法，没有为 undefined。
+   * 卡片所在对话的协调助手自己不算（它正在提出或替你转达确认）。
+   */
+  private writingRun(workspaceId: string, sessionId: string | null): string | undefined {
+    const { store } = this.deps;
+    for (const s of store.git.snapshotsOfWorkspace(workspaceId, SCOPE_LIMIT)) {
+      if (s.endTree !== null) continue;
+      const run = store.runs.getRun(s.runId);
+      if (!run || !WRITING.has(run.status)) continue;
+      const subtask = store.tasks.getSubtask(run.subtaskId);
+      const task = subtask && store.tasks.getTask(subtask.taskId);
+      if (task?.kind === 'conversation' && run.sessionId === sessionId) continue;
+      return subtask?.planId ? `节点「${nodeTitle(store, subtask)}」` : task?.kind === 'conversation' ? '另一个对话的协调助手' : `任务「${task?.title ?? '?'}」`;
+    }
+    return undefined;
   }
 
   /**
    * 范围内还没提交的改动块和归属：范围内的 Run 改过、现在相对 HEAD 还有改动的文件，逐块、逐行看（见 attributeHunks）。
    * 不按时间截断：已经提交的块在 HEAD 里，自然不在差异里；提交了任务 B 之后，任务 A 还没提交的块照样在。
    */
-  private async scopedHunks(ctx: GitContext, scope: CommitScope): Promise<{ head: string; items: CommitHunk[]; staged: string[] }> {
+  private async scopedHunks(ctx: GitContext, scope: CommitScope): Promise<{ head: string; items: CommitHunk[]; staged: string[]; committed: string[] }> {
     const { store } = this.deps;
     const { head } = await branchAndHead(ctx.repo);
     const scratch = this.scratch();
@@ -141,13 +182,25 @@ export class GitOpsService {
     const inScope = (taskId: string) => scope.kind === 'project' || scope.taskIds.includes(taskId);
     let first = -1;
     const files = new Set<string>();
+    // 范围内的 Run 改过、现在和 HEAD 一样、而且 HEAD 在那之后动过的文件：已经提交了（撤回卡片记个数）
+    const settled = new Map<string, string>();
     for (const [i, s] of all.entries()) {
       if (!inScope(s.taskId)) continue;
       const end = s.endTree ?? all[i + 1]?.startTree ?? nowTree;
-      const changed = (await treeChangedFiles(ctx.repo, s.startTree, end)).filter((f) => dirty.has(f));
+      const touched = await treeChangedFiles(ctx.repo, s.startTree, end);
+      for (const f of touched) if (!dirty.has(f) && !settled.has(f)) settled.set(f, s.head);
+      const changed = touched.filter((f) => dirty.has(f));
       if (changed.length === 0) continue;
       if (first < 0) first = i;
       for (const f of changed) files.add(f);
+    }
+    const since = new Map<string, Set<string>>();
+    const committed: string[] = [];
+    for (const [f, from] of settled) {
+      if (from === head) continue;
+      let changed = since.get(from);
+      if (!changed) since.set(from, (changed = new Set(await treeChangedFiles(ctx.repo, from, head))));
+      if (changed.has(f)) committed.push(f);
     }
     if (first < 0) throw new CodedError('bad_request', `没有找到${scope.label}还没提交的改动`);
     // 从范围内第一次相关的 Run 起，项目里所有的 Run 都进快照链（别的任务的改动才能认成别的任务的）
@@ -185,7 +238,7 @@ export class GitOpsService {
       return [{ ...base, evidenced, note }];
     });
     if (items.length === 0) throw new CodedError('bad_request', `${scope.label}的改动现在相对 HEAD 已经没有了`);
-    return { head, items, staged };
+    return { head, items, staged, committed };
   }
 
   // ---- 推送 ----
@@ -281,7 +334,7 @@ export class GitOpsService {
             : request.kind === 'merge'
               ? await this.merge(repo, request)
               : request.kind === 'revert'
-                ? await this.revert(repo, request, hunkIds)
+                ? await this.revert(op, repo, request, hunkIds)
                 : await this.restoreIndex(repo, request);
       if (request.kind === 'commit' && result.status === 'done') this.deps.indexChanged?.(op.workspaceId);
       const finished = this.finish(confirmed.record, result.status, result.detail);
@@ -372,26 +425,59 @@ export class GitOpsService {
 
   /**
    * 撤回勾选的块（AU-10）：只在工作区里反向打上这些块（git apply -R，不带 --index、--cached），暂存区不动。
-   * HEAD 变了、或有一块打不上（提出之后文件又被改过）就整张作废，什么都不改。
+   * 作废、什么都不改的情况：HEAD 变了；有助手正在项目目录里干活；勾选的块里有提出之后被你暂存的；有一块打不上（提出之后文件又被改过）。
+   * 动手之前先把要撤的内容存成补丁（数据目录，7 天），存不下就不撤；撤完之后 git apply 这个补丁就能恢复。
    */
-  private async revert(repo: string, request: Extract<GitOpRequest, { kind: 'revert' }>, hunkIds: readonly string[]) {
+  private async revert(op: GitOpRecord, repo: string, request: Extract<GitOpRequest, { kind: 'revert' }>, hunkIds: readonly string[]) {
     const { head } = await branchAndHead(repo);
-    if (head !== request.head) return { status: 'stale' as const, detail: `HEAD 变了（卡片：${request.head.slice(0, 10)}，现在：${head.slice(0, 10)}），这张卡片作废，请重新让助手提出` };
+    if (head !== request.head) return { status: 'stale' as const, detail: `HEAD 变了（卡片：${request.head.slice(0, 10)}，现在：${head.slice(0, 10)}），这张卡片作废，什么都没撤，请重新让助手提出` };
+    const writing = this.writingRun(op.workspaceId, op.sessionId);
+    if (writing) return { status: 'stale' as const, detail: `${writing}正在项目目录里干活，这张卡片作废，什么都没撤；等它这一轮结束再让助手重新提出` };
     const chosen = new Set(hunkIds);
-    const selected: DiffHunk[] = request.hunks.filter((h) => chosen.has(h.id)).map((h) => hunkFromPatch(h.id, h.path, h.patch));
-    if (selected.length === 0) return { status: 'cancelled' as const, detail: '没有勾选任何改动块' };
+    const picked = request.hunks.filter((h) => chosen.has(h.id));
+    if (picked.length === 0) return { status: 'cancelled' as const, detail: '没有勾选任何改动块' };
+    const staged = await stagedOverlap(repo, picked);
+    if (staged.size > 0) {
+      const paths = [...new Set(picked.filter((h) => staged.has(h.id)).map((h) => h.path))];
+      return { status: 'stale' as const, detail: `提出之后你暂存了这些文件里的这几块，这张卡片作废，什么都没撤：${paths.join('、')}` };
+    }
+    const selected: DiffHunk[] = picked.map((h) => hunkFromPatch(h.id, h.path, h.patch));
     const paths = [...new Set(selected.map((h) => h.path))];
+    const patch = joinHunks(selected);
     const patchFile = join(this.scratch(), `revert-${randomUUID()}.patch`);
     try {
-      writeFileSync(patchFile, joinHunks(selected));
+      writeFileSync(patchFile, patch);
       const args = ['apply', '-R', '--whitespace=nowarn'];
       const fits = await git(repo, [...args, '--check', patchFile], 60_000, LITERAL).then(() => true, () => false);
       if (!fits) return { status: 'stale' as const, detail: `提出之后这些文件又被改过，勾选的块对不上了，什么都没撤：${paths.join('、')}。请重新让助手提出` };
+      let kept: string;
+      try {
+        kept = this.keepReverted(op.id, patch);
+      } catch (error) {
+        return { status: 'failed' as const, detail: `撤回的内容没能先留一份（${errorText(error, 200)}），什么都没撤` };
+      }
       await git(repo, [...args, patchFile], 60_000, LITERAL);
-      return { status: 'done' as const, detail: `已在工作区撤回 ${selected.length} 个改动块（${paths.length} 个文件），暂存区没动` };
+      return {
+        status: 'done' as const,
+        detail: `已在工作区撤回 ${selected.length} 个改动块（${paths.length} 个文件），暂存区没动。撤回的内容留了一份，7 天内可以恢复：${kept}（在项目目录里 git apply 这个文件）`,
+      };
     } finally {
       rmSync(patchFile, { force: true });
     }
+  }
+
+  /** 撤回前留底：数据目录 reverted/卡片编号.patch，顺手清掉超过 7 天的（同工具输出的保留期）。返回文件路径。 */
+  private keepReverted(opId: string, patch: string): string {
+    const dir = join(this.deps.dataRoot, 'reverted');
+    mkdirSync(dir, { recursive: true });
+    const cutoff = Date.now() - REVERT_KEEP_MS;
+    for (const name of readdirSync(dir)) {
+      const file = join(dir, name);
+      if (statSync(file).mtimeMs < cutoff) rmSync(file, { force: true });
+    }
+    const file = join(dir, `${opId}.patch`);
+    writeFileSync(file, patch);
+    return file;
   }
 
   /** 推送：只推预览时的那个提交；HEAD、推送地址、每个地址上分支的状态任一和预览时不同就作废。不强推（租约只用来核对远端没被别人动过）。 */
@@ -525,4 +611,43 @@ async function commitList(repo: string, range: readonly string[]): Promise<{ com
 /** `-z` 输出 → 各项（NUL 分隔，去掉空项）。 */
 function nul(out: string): string[] {
   return out.split('\0').filter((x) => x !== '');
+}
+
+/** 块头里旧文件一边的行范围 [起, 止]（插入时起止相同）；新建文件为 [0, 0]。 */
+function oldRange(patch: string): [number, number] | undefined {
+  const m = /^@@ -(\d+)(?:,(\d+))? /m.exec(patch);
+  if (!m) return undefined;
+  const start = Number(m[1]);
+  const count = m[2] === undefined ? 1 : Number(m[2]);
+  return [start, start + Math.max(count, 1) - 1];
+}
+
+/**
+ * 基线是工作区相对暂存区（AU-10）：哪些块（HEAD 到工作区的）碰到了你已经暂存的改动（HEAD 到暂存区的块，旧文件一边的行范围有重叠）。
+ * 碰到的整块算已暂存、不撤；没有 @@ 的整文件块（二进制等）只要这个文件有暂存就算。
+ */
+async function stagedOverlap(repo: string, hunks: readonly CommitHunk[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  const paths = [...new Set(hunks.map((h) => h.path))];
+  if (paths.length === 0) return out;
+  const staged = new Set(nul(await git(repo, ['diff', '--cached', '--no-renames', '--name-only', '-z', '--', ...paths], 60_000, LITERAL)));
+  for (const path of staged) {
+    const ranges = (await git(repo, ['diff', '--cached', '--no-color', '--no-renames', '-U0', '--', path], 60_000, LITERAL))
+      .split('\n')
+      .map((l) => (l.startsWith('@@ ') ? oldRange(l) : undefined))
+      .filter((r): r is [number, number] => !!r);
+    for (const h of hunks) {
+      if (h.path !== path) continue;
+      const mine = oldRange(h.patch);
+      if (!mine || ranges.length === 0 || ranges.some(([a, b]) => a <= mine[1] + 1 && mine[0] <= b + 1)) out.add(h.id);
+    }
+  }
+  return out;
+}
+
+/** 整个文件的块：新建（撤回 = 删除）或删掉（撤回 = 恢复）。 */
+function changeOf(patch: string): Pick<CommitHunk, 'change'> {
+  if (/^new file mode /m.test(patch)) return { change: 'created' };
+  if (/^deleted file mode /m.test(patch)) return { change: 'deleted' };
+  return {};
 }

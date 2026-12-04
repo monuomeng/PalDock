@@ -50,6 +50,15 @@ export interface CommitHunk {
   note: string;
   /** 这个文件里你已经暂存了内容。 */
   stagedByUser: boolean;
+  /** 撤回卡片（AU-10）里整个文件的块：created 是助手新建的文件（撤回 = 删除它），deleted 是助手删掉的文件（撤回 = 恢复它）。 */
+  change?: 'created' | 'deleted';
+}
+
+/** 撤回卡片上不撤的部分（AU-10）：staged 已暂存的助手块、unattributed 你改的或归属不明的块（含二进制），committed 已经提交了的文件。 */
+export interface RevertKept {
+  staged: number;
+  committed: number;
+  unattributed: number;
 }
 
 /** 提交卡片的范围（0.3.7）：默认这个对话发起的任务；指定任务时只看这个任务；整个项目只在你明确要求时用。 */
@@ -85,10 +94,10 @@ export type GitOpRequest =
       /** 提出时的 HEAD：确认时变了就作废。 */
       head: string;
       scope: CommitScope;
-      /** 只有第 2 类（每一行都和助手的写入记录核对上），默认全勾。 */
+      /** 只有第 2 类（每一行都和助手的写入记录核对上）、而且还没暂存的块，默认全勾。基线是工作区相对暂存区。 */
       hunks: CommitHunk[];
-      /** 范围内另有几块不是助手写的或归属不明（第 1、3 类），不列、不撤。 */
-      untouched: number;
+      /** 范围内不撤的：已暂存、已提交、不是助手写的或归属不明（第 1、3 类），只记个数。 */
+      kept: RevertKept;
     }
   | {
       kind: 'index';

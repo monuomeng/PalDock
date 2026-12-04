@@ -846,6 +846,49 @@ await page.evaluate(() => {
   f['chat.get'] = f.__chat;
 });
 
+// 撤回助手的改动（AU-10）：卡片写基线和不撤的原因；改动块、删除新建的文件、恢复被删掉的文件分三组；长路径不撑宽
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  const c = structuredClone(f.__chat);
+  const long = 'apps/desktop/renderer/src/views/一个很长很长的目录名/再来一层也很长的目录名/客户月度下单报告 生成脚本.ts';
+  const hunk = (id, path, patch, change) => ({ id, path, patch, evidenced: true, note: '助手写的（和它的写入记录逐行核对上了）', stagedByUser: false, ...(change ? { change } : {}) });
+  c.gitOps = [
+    {
+      id: 'gop-revert', workspaceId: 'w1', sessionId: 's1', runId: null, kind: 'revert', status: 'proposed', result: null, version: 0,
+      createdAt: '2026-12-04T15:00:00.000Z', decidedAt: null, confirmedAt: null,
+      request: {
+        kind: 'revert', head: 'a1b2c3d4e5f6a7b8c9d0', scope: { kind: 'session', label: '这个对话发起的任务', taskIds: [] },
+        hunks: [
+          hunk('0:0', long, `diff --git a/${long} b/${long}\n@@ -80,3 +80,3 @@\n line 79\n-line 80\n+line 80（助手改的）\n line 81\n`),
+          hunk('1:0', 'reports/新建的汇总.md', 'diff --git a/reports/新建的汇总.md b/reports/新建的汇总.md\nnew file mode 100644\n@@ -0,0 +1,2 @@\n+# 汇总\n+第二行\n', 'created'),
+          hunk('2:0', 'docs/旧说明.md', 'diff --git a/docs/旧说明.md b/docs/旧说明.md\ndeleted file mode 100644\n@@ -1,1 +0,0 @@\n-旧的\n', 'deleted'),
+        ],
+        kept: { staged: 2, committed: 1, unattributed: 3 },
+      },
+    },
+  ];
+  f['chat.get'] = c;
+});
+await go('#/chat?session=s1&r=revert');
+await page.waitForSelector('[aria-label="撤回助手的改动卡片"]');
+const revertCard = await page.evaluate(() => {
+  const card = document.querySelector('[aria-label="撤回助手的改动卡片"]');
+  const text = card.textContent;
+  return {
+    groups: [...card.querySelectorAll('.git-group')].map((g) => [g.querySelector('strong')?.textContent ?? '', g.querySelectorAll('details').length]),
+    baseline: text.includes('基线：工作区相对暂存区') && text.includes('7 天内可以恢复'),
+    kept: text.includes('不撤：2 块已暂存，1 个文件已提交，3 块是你改的或归属不明（含二进制）。'),
+    checked: [...card.querySelectorAll('input[type=checkbox]')].every((b) => b.checked),
+    overflow: Math.round(card.scrollWidth - card.clientWidth),
+    page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  };
+});
+check('撤回卡片：写基线和不撤的原因，改动块 / 删除新建的文件 / 恢复被删掉的文件分三组、默认全勾；长路径不撑宽', revertCard.baseline && revertCard.kept && revertCard.checked && JSON.stringify(revertCard.groups) === JSON.stringify([['', 1], ['删除这个新建的文件', 1], ['恢复这个被删掉的文件', 1]]) && revertCard.overflow <= 1 && revertCard.page <= 0, JSON.stringify(revertCard));
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['chat.get'] = f.__chat;
+});
+
 // 还没有项目：说清楚两种文件夹怎么加（git 仓库直接加；普通文件夹先列初始化步骤，你确认才做），页面留边距
 await page.evaluate(() => {
   const f = window.paldock.__f;

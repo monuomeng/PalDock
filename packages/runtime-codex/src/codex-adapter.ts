@@ -430,7 +430,7 @@ class CodexRun implements RuntimeRun {
 
 /**
  * Codex 的 fileChange → 写入证据（事后报告，写之前的内容不知道）：新建文件是全文（以 @@ 开头时是补丁），修改是统一补丁；
- * 删除、改名的没法逐行重放，不记。
+ * 删除给的是删掉的全文，记成删光每一行的补丁（撤回卡片据此恢复它，AU-10；打不上就没有证据）；改名的没法逐行重放，不记。
  */
 export function codexWrites(changes: readonly { path: string; diff?: string; kind?: { type?: string; move_path?: string | null } }[]): RuntimeWrite[] {
   return changes.flatMap((c): RuntimeWrite[] => {
@@ -438,6 +438,15 @@ export function codexWrites(changes: readonly { path: string; diff?: string; kin
     const type = c.kind?.type ?? 'update';
     if (type === 'add') return [{ path: c.path, kind: c.diff.startsWith('@@') ? 'patch' : 'content', detail: c.diff, beforeHash: null }];
     if (type === 'update' && !c.kind?.move_path) return [{ path: c.path, kind: 'patch', detail: c.diff, beforeHash: null }];
+    if (type === 'delete' && c.diff !== '') return [{ path: c.path, kind: 'patch', detail: c.diff.startsWith('@@') ? c.diff : removalPatch(c.diff), beforeHash: null }];
     return [];
   });
+}
+
+/** 删掉的全文 → 删光每一行的统一补丁（LF；没有结尾换行时带 \ No newline 行）。 */
+function removalPatch(content: string): string {
+  const text = content.replace(/\r\n/g, '\n');
+  const lines = text.endsWith('\n') ? text.slice(0, -1).split('\n') : text.split('\n');
+  const tail = text.endsWith('\n') ? '' : '\\ No newline at end of file\n';
+  return `@@ -1,${lines.length} +0,0 @@\n${lines.map((l) => `-${l}\n`).join('')}${tail}`;
 }
