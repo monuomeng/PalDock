@@ -8,6 +8,7 @@ import {
   ApprovalKind,
   CheckStatus,
   ReviewDecision,
+  DecidedBy,
   ApprovalStatus,
   MessageRole,
   RiskLevel,
@@ -46,7 +47,7 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
     type: z.literal('subtask.created'),
     payload: z.object({ taskId: Id, role: z.string().min(1) }),
   }),
-  z.object({ type: z.literal('subtask.status_changed'), payload: transition(SubtaskStatus) }),
+  z.object({ type: z.literal('subtask.status_changed'), payload: transition(SubtaskStatus).extend({ by: DecidedBy.optional() }) }),
   /** 协调助手提出了一版计划；聚合 ID 为 planId。 */
   z.object({
     type: z.literal('plan.proposed'),
@@ -131,7 +132,7 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   /** Run 结束后收集到证据；聚合 ID 为 runId。 */
   z.object({ type: z.literal('run.result_collected'), payload: z.object({ checkStatus: CheckStatus }) }),
   /** 用户验收或退回；聚合 ID 为产生证据的那次 runId。 */
-  z.object({ type: z.literal('review.decided'), payload: z.object({ decision: ReviewDecision }) }),
+  z.object({ type: z.literal('review.decided'), payload: z.object({ decision: ReviewDecision, decidedBy: DecidedBy.optional() }) }),
   /** 计划节点过闸门的结论（检查、审阅、合入集成分支）；聚合 ID 为子任务。outcome：通过、退回重做、交给人。 */
   z.object({
     type: z.literal('gate.decided'),

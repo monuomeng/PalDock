@@ -1,5 +1,6 @@
 import { CodedError } from '@paldock/contracts';
 import type {
+  DecidedBy,
   ApprovalChannel,
   Change,
   NewApproval,
@@ -102,7 +103,7 @@ const SQL = {
     RETURNING ${COLUMNS.result()}`,
   selectResult: `SELECT ${COLUMNS.result()} FROM run_results WHERE run_id = ?`,
   insertReview: `
-    INSERT INTO run_reviews (id, run_id, decision, note, reviewer_run_id, commit_sha, requirement_met, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO run_reviews (id, run_id, decision, note, reviewer_run_id, commit_sha, requirement_met, decided_by, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING ${COLUMNS.review()}`,
   // 走部分唯一索引 run_reviews_by_reviewer（= 隐含 IS NOT NULL）
   // 走 run_reviews_by_run
@@ -432,8 +433,10 @@ export class RunRepository implements RunStorePort {
     reviewer?: { runId: string; commitSha: string | null; requirementMet: boolean },
   ): Change<RunReviewRecord> {
     const met = reviewer ? Number(reviewer.requirementMet) : null;
-    const params = [newId('rev'), runId, decision, note, reviewer?.runId ?? null, reviewer?.commitSha ?? null, met, this.clock.iso()];
-    const { record, events } = insertWithEvent<ReviewRow>(this.db, this.events, SQL.insertReview, params, () => ({ type: 'review.decided', payload: { decision } }));
+    // 带审阅 Run 的是审阅助手交的结论；不带的只有你在桌面或渠道上点的「通过」「继续」
+    const decidedBy: DecidedBy = reviewer ? 'reviewer' : 'user';
+    const params = [newId('rev'), runId, decision, note, reviewer?.runId ?? null, reviewer?.commitSha ?? null, met, decidedBy, this.clock.iso()];
+    const { record, events } = insertWithEvent<ReviewRow>(this.db, this.events, SQL.insertReview, params, () => ({ type: 'review.decided', payload: { decision, decidedBy } }));
     return { record: toReview(record), events };
   }
 

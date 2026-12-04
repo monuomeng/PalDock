@@ -184,6 +184,9 @@ async function until<T>(read: () => T, ok: (value: T) => boolean, what: string):
 }
 
 const node = (taskId: string, key: string): SubtaskRecord => store.tasks.listSubtasks(taskId).find((s) => s.nodeKey === key)!;
+/** 这个聚合最近一条某类事件的载荷。 */
+const lastPayload = (type: string, aggregateId: string): unknown =>
+  JSON.parse(store.db.get<{ payload: string }>('SELECT payload FROM events WHERE type = ? AND aggregate_id = ? ORDER BY seq DESC LIMIT 1', type, aggregateId)!.payload);
 const runCount = (title: string) => runtime.runs.filter((r) => r.title === title).length;
 const waitRun = (title: string, count = 1) => until(() => runCount(title), (n) => n >= count, `${title} 第 ${count} 次开始`);
 const gateEvents = (subtaskId: string) =>
@@ -234,7 +237,7 @@ describe('P3 验收闸门与审阅', () => {
     expect(() => submitReview(review, 'accept')).toThrow(/已经交过/);
     review.succeed();
     await until(() => node(taskId, 'dev').status, (s) => s === 'succeeded', 'dev 通过');
-    expect(store.runs.reviewsOfRun(workRun.id)).toEqual([expect.objectContaining({ decision: 'accept', reviewerRunId: review.request.runId, commitSha: result.commitSha })]);
+    expect(store.runs.reviewsOfRun(workRun.id)).toEqual([expect.objectContaining({ decision: 'accept', reviewerRunId: review.request.runId, commitSha: result.commitSha, decidedBy: 'reviewer' })]);
     expect(gateEvents(dev.id)).toEqual(['check:passed', 'review:passed', 'merge:passed']);
     // 下游放行
     await waitRun('写文档');
@@ -481,6 +484,8 @@ describe('AU-00：完成判定', () => {
     await until(() => node(taskId, 'dev').gateStage, (s) => s === 'human', '交给人');
     tasks.recover(node(taskId, 'dev').id, node(taskId, 'dev').version, 'abandon');
     expect(node(taskId, 'dev')).toMatchObject({ status: 'failed', outcome: 'unmet', statusReason: '未达成，你放弃了这一步' });
+    // 决定来源（3.8）：放弃这一步的状态事件记下是你
+    expect(lastPayload('subtask.status_changed', node(taskId, 'dev').id)).toMatchObject({ to: 'failed', by: 'user' });
     await until(() => node(taskId, 'docs').status, (s) => s === 'blocked', '下游阻塞');
     expect(store.tasks.getTask(taskId)!.status).not.toBe('succeeded');
 
@@ -492,5 +497,9 @@ describe('AU-00：完成判定', () => {
     expect(node(second, 'dev').outcome).toBe('stuck');
     await tasks.decideReview(node(second, 'dev').id, node(second, 'dev').version, 'rework', '修好测试');
     expect(node(second, 'dev').outcome).toBeNull();
+    // 你点的「继续」记成你的决定，事件里也带
+    const reworked = store.runs.reviewsOfRun(store.db.get<{ runId: string }>('SELECT run_id AS runId FROM run_reviews ORDER BY rowid DESC LIMIT 1')!.runId).at(-1);
+    expect(reworked).toMatchObject({ decision: 'rework', reviewerRunId: null, decidedBy: 'user' });
+    expect(lastPayload('review.decided', reworked!.id)).toEqual({ decision: 'rework', decidedBy: 'user' });
   });
 });

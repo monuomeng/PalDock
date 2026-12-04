@@ -1,4 +1,4 @@
-import type { AgentRequestRecord, ApprovalRecord, AuditEntry, DispatchRecord, PlanNodeView, RunDetail, RunHandoffRecord, TimelineEntry, TimelineNodeState } from '@paldock/contracts';
+import type { AgentRequestRecord, ApprovalRecord, AuditEntry, DispatchRecord, PlanNodeView, RunDetail, RunHandoffRecord, RunReviewRecord, TimelineEntry, TimelineNodeState } from '@paldock/contracts';
 import { approvalStatusText, headline, WAITING_EARLIER } from '@paldock/domain';
 
 /**
@@ -190,16 +190,24 @@ function deliveryEntries(detail: RunDetail, worker: string, role: string, handof
     out.push({ at: result.collectedAt, kind: 'delivery', from: worker, to: COORDINATOR, text: [`交付：${parts.join('，')}`, ...details].join('\n'), ref: run.id });
   }
   for (const review of detail.reviews) {
-    out.push({
-      at: review.decidedAt,
-      kind: 'review',
-      from: review.reviewerRunId ? nameOf('reviewer') : YOU,
-      to: role,
-      text: review.decision === 'accept' ? `通过${review.note ? `：${firstLine(review.note)}` : ''}` : `退回：${review.note ? firstLine(review.note) : '没写原因'}`,
-      ref: review.reviewerRunId ?? run.id,
-    });
+    out.push({ at: review.decidedAt, kind: 'review', from: reviewFrom(review, nameOf), to: role, text: reviewText(review), ref: review.reviewerRunId ?? run.id });
   }
   return out;
+}
+
+/** 验收结论是谁做的（3.8）：按记下的来源写；迁移 060 之前的没有来源，不按有没有审阅 Run 去猜。 */
+function reviewFrom(review: RunReviewRecord, nameOf: NameOf): string {
+  if (review.decidedBy === 'reviewer') return nameOf('reviewer');
+  if (review.decidedBy === 'coordinator') return COORDINATOR;
+  if (review.decidedBy === 'host') return HOST;
+  return review.decidedBy === 'user' ? YOU : '来源没有记录';
+}
+
+/** 你的「继续」写成你选了继续，不写「退回」：免得看起来像审阅助手退的。 */
+function reviewText(review: RunReviewRecord): string {
+  const note = review.note ? firstLine(review.note) : '';
+  if (review.decidedBy === 'user') return review.decision === 'accept' ? `你选了通过${note ? `：${note}` : ''}` : `你选了继续：${note || '没写下一步'}`;
+  return review.decision === 'accept' ? `通过${note ? `：${note}` : ''}` : `退回：${note || '没写原因'}`;
 }
 
 function nodeState(view: TimelineUnit, role: string, nameOf: NameOf, deliveryOf: (approval: ApprovalRecord) => DeliveryState, requests: readonly AgentRequestRecord[]): TimelineNodeState {

@@ -1,4 +1,5 @@
 import {
+  type DecidedBy,
   CodedError,
   PERSONAL_SPACE_NAME,
   type AutoPolicy,
@@ -451,10 +452,10 @@ export class TaskRepository implements TaskStorePort {
   }
 
   /** 原因随状态一起更新（缺省清空）；从 review 退回重做（→ queued）时累计次数，不设上限。 */
-  transitionSubtask(id: string, expectedVersion: number, to: SubtaskStatus, reason?: string): Change<SubtaskRecord> {
+  transitionSubtask(id: string, expectedVersion: number, to: SubtaskStatus, reason?: string, by?: DecidedBy): Change<SubtaskRecord> {
     return applyTransition(this.db, this.events, TRANSITIONS.subtask, id, expectedVersion, to, (from) => ({
       params: { at: this.clock.iso(), reason: reason ?? null, rework: Number(from === 'review' && to === 'queued') },
-      event: { type: 'subtask.status_changed', payload: statusChanged(from, to, reason) },
+      event: { type: 'subtask.status_changed', payload: { ...statusChanged(from, to, reason), ...(by ? { by } : {}) } },
     }));
   }
 }

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
+  type DecidedBy,
   type AttentionItem,
   type ProjectSetupView,
   AgentRole,
@@ -553,11 +554,11 @@ export class TaskService {
   }
 
   /** 子任务直接结束（取消或放弃）；被中断的最新 Run 一并结束。 */
-  private cancelEvents(subtask: SubtaskRecord, status: 'cancelled' | 'failed' = 'cancelled', reason = CANCELLED): PersistentEvent[] {
+  private cancelEvents(subtask: SubtaskRecord, status: 'cancelled' | 'failed' = 'cancelled', reason = CANCELLED, by?: DecidedBy): PersistentEvent[] {
     const latest = this.store.runs.latestRun(subtask.id);
     return [
       ...(latest?.status === 'interrupted' ? this.store.runs.transitionRun(latest.id, latest.version, status, reason).events : []),
-      ...this.store.tasks.transitionSubtask(subtask.id, subtask.version, status, reason).events,
+      ...this.store.tasks.transitionSubtask(subtask.id, subtask.version, status, reason, by).events,
     ];
   }
 
@@ -637,7 +638,7 @@ export class TaskService {
     this.assertNotCommitting(subtaskId);
     if (action === 'abandon' && this.store.tasks.getSubtask(subtaskId)?.gateStage === 'human') return this.abandonNode(subtaskId, expectedVersion);
     const subtask = requireSubtask(this.store, subtaskId, 'blocked', expectedVersion);
-    if (action === 'abandon') return this.close(subtask, 'failed', '用户放弃');
+    if (action === 'abandon') return this.close(subtask, 'failed', '用户放弃', 'user');
 
     const plan = action === 'resume' ? resumePlan(this.store.runs.latestRun(subtaskId)) : {};
     if (!plan) throw new CodedError('bad_request', '这次执行无法续做，请选择重新开始或放弃');
@@ -663,13 +664,13 @@ export class TaskService {
     if (this.deps.supervisor.isActive(subtaskId)) throw new CodedError('conflict', '这一步还在运行，请等它结束');
     const reason = subtask.outcome === 'unmet' ? '未达成，你放弃了这一步' : '你放弃了这一步';
     this.publish(
-      this.store.transaction(() => [...this.store.tasks.transitionSubtask(subtaskId, expectedVersion, 'failed', reason).events, ...settleTask(this.store, subtask.taskId, reason)]),
+      this.store.transaction(() => [...this.store.tasks.transitionSubtask(subtaskId, expectedVersion, 'failed', reason, 'user').events, ...settleTask(this.store, subtask.taskId, reason)]),
     );
   }
 
   /** 取消或放弃：被中断的最新 Run、子任务、任务同一事务进入终态。 */
-  private close(subtask: SubtaskRecord, status: 'cancelled' | 'failed', reason: string): void {
-    this.publish(this.store.transaction(() => [...this.cancelEvents(subtask, status, reason), ...settleTask(this.store, subtask.taskId, reason)]));
+  private close(subtask: SubtaskRecord, status: 'cancelled' | 'failed', reason: string, by?: DecidedBy): void {
+    this.publish(this.store.transaction(() => [...this.cancelEvents(subtask, status, reason, by), ...settleTask(this.store, subtask.taskId, reason)]));
   }
 
   /** 读检查命令的脱敏输出；文件被删时如实说明。 */

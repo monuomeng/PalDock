@@ -12,6 +12,7 @@ import type {
   PairingRecord,
   ReceiptStorePort,
 } from './channels.js';
+import type { DecidedBy } from './states.js';
 import type { PersistentEvent, RunNoticeCode } from './events.js';
 import type { MainSessionRecord, NoticeKind, NoticeRecord, SummaryRecord, WakeRecord, WakeStatus, WakeTrigger } from './conversations.js';
 import type { FocusStorePort } from './focus.js';
@@ -209,7 +210,8 @@ export interface TaskStorePort {
   /** 节点改从新的基线继续（合入集成分支最新提交后重做），带版本。 */
   rebaseSubtask(subtaskId: string, expectedVersion: number, baseCommit: string): SubtaskRecord;
   transitionTask(id: string, expectedVersion: number, to: TaskStatus, reason?: string): Change<TaskRecord>;
-  transitionSubtask(id: string, expectedVersion: number, to: SubtaskStatus, reason?: string): Change<SubtaskRecord>;
+  /** by：谁做的决定（3.8），只在你放弃这一步时带。 */
+  transitionSubtask(id: string, expectedVersion: number, to: SubtaskStatus, reason?: string, by?: DecidedBy): Change<SubtaskRecord>;
   /** 审阅中的计划节点（重启恢复重新发起审阅用）。 */
   /** 计划步骤交付了、还没过闸门（重启恢复重走判定）。 */
   deliveredBeforeGate(): SubtaskRecord[];

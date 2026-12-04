@@ -35,7 +35,7 @@ function sources(overrides: Partial<KeyNodeSources> = {}): KeyNodeSources {
     ],
   };
   // 审阅结论挂在被审的工作 Run 上
-  first.runs[0]!.reviews.push({ id: 'rev1', runId: 'r1', decision: 'rework', note: '进程活不过任务结束\n细节……', reviewerRunId: 'rv1', commitSha: null, requirementMet: false, decidedAt: t(11) });
+  first.runs[0]!.reviews.push({ id: 'rev1', runId: 'r1', decision: 'rework', note: '进程活不过任务结束\n细节……', reviewerRunId: 'rv1', commitSha: null, requirementMet: false, decidedBy: 'reviewer', decidedAt: t(11) });
   const second: TimelineUnit = { node: { key: 'n2', role: 'tester', title: '验收', goal: 'g' }, subtask: null, runs: [] };
   return {
     task: { status: 'running', updatedAt: t(30) } as TaskRecord,
@@ -73,15 +73,24 @@ describe('运行记录的关键节点（AU-02 c 段）', () => {
     expect([ask.runId, ask.approvalId, ask.nodeKey, ask.who.memberId]).toEqual(['r2', 'a1', 'n1', 'm-dev']);
   });
 
-  it('你退回重做：审阅记录里那一行就够了，紧跟着的派工不重复；接受并关闭和任务结束各一行', () => {
+  it('你选了继续：审阅记录里那一行就够了，紧跟着的派工不重复；接受并关闭和任务结束各一行', () => {
     const base = sources();
     const unit = base.units[1]!;
-    unit.runs[0]!.reviews.push({ id: 'rev2', runId: 'r1', decision: 'rework', note: '补测试', reviewerRunId: null, commitSha: null, requirementMet: null, decidedAt: t(14) });
+    unit.runs[0]!.reviews.push({ id: 'rev2', runId: 'r1', decision: 'rework', note: '补测试', reviewerRunId: null, commitSha: null, requirementMet: null, decidedBy: 'user', decidedAt: t(14) });
     const closed = { ...unit, subtask: { ...unit.subtask!, status: 'succeeded', outcome: 'unmet', updatedAt: t(25) } } as TimelineUnit;
     const nodes = keyNodes({ ...base, units: [closed], task: { status: 'succeeded', updatedAt: t(26) } as TaskRecord });
     const texts = nodes.map((n) => n.text);
-    expect(texts.filter((x) => x.includes('退回重做') || x.includes('重新开始'))).toEqual(['第 1 步：退回重做']);
+    expect(texts.filter((x) => x.includes('选了继续') || x.includes('重新开始'))).toEqual(['第 1 步：选了继续']);
+    expect(nodes.find((n) => n.text === '第 1 步：选了继续')!.who.name).toBe('你');
     expect(texts.slice(-2)).toEqual(['第 1 步：接受并关闭（未达成）', '任务完成']);
+  });
+
+  it('决定来源没记下的老数据（迁移 060 之前）：写「来源没有记录」，不算成你的，也不算成审阅助手的', () => {
+    const base = sources();
+    const unit = base.units[1]!;
+    unit.runs[0]!.reviews.push({ id: 'rev2', runId: 'r1', decision: 'rework', note: '补测试', reviewerRunId: null, commitSha: null, requirementMet: null, decidedBy: null, decidedAt: t(14) });
+    const node = keyNodes({ ...base, units: [unit] }).find((n) => n.text === '第 1 步：继续做')!;
+    expect(node.who).toMatchObject({ name: '来源没有记录', you: false });
   });
 
   it('单个任务（没有计划）：不写第几步；执行失败写原因并要你处理；没交接的写「没说做到没有」', () => {

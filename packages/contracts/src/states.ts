@@ -87,6 +87,13 @@ export type CheckStatus = z.infer<typeof CheckStatus>;
 export const ReviewDecision = z.enum(['accept', 'rework']);
 export type ReviewDecision = z.infer<typeof ReviewDecision>;
 
+/**
+ * 决定是谁做的（research-task-analysis.md 3.8）：验收结论、放弃这一步。user 你（桌面或渠道）、reviewer 审阅助手、
+ * coordinator 协调助手、host PalDock 按规则。新数据才有，老数据为空，显示时写「来源没有记录」，不猜。
+ */
+export const DecidedBy = z.enum(['user', 'reviewer', 'coordinator', 'host']);
+export type DecidedBy = z.infer<typeof DecidedBy>;
+
 export const SESSION_KINDS = ['main', 'agent'] as const;
 export const SessionKind = z.enum(SESSION_KINDS);
 export type SessionKind = z.infer<typeof SessionKind>;

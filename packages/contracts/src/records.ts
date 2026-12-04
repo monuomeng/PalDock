@@ -6,6 +6,7 @@ import type { HostedProcessView } from './hosted.js';
 import type { TaskMemberView } from './members.js';
 import type { MergeOpRecord, PlanPreflightRecord } from './plans.js';
 import type {
+  DecidedBy,
   AgentRole,
   ApprovalChannel,
   ApprovalKind,
@@ -299,6 +300,8 @@ export interface RunReviewRecord {
   commitSha: string | null;
   /** 审阅助手对照你的原话判的「做到了没有」（AU-00）；用户自己的决定和改版前的审阅为 null。 */
   requirementMet: boolean | null;
+  /** 谁做的这个决定（3.8）；迁移 060 之前的为 null。 */
+  decidedBy: DecidedBy | null;
   decidedAt: string;
 }
 

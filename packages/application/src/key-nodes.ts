@@ -17,6 +17,8 @@ export interface KeyNodeSources {
 
 const HOST = { memberId: null, name: 'PalDock', you: false };
 const YOU = { memberId: null, name: '你', you: true };
+/** 决定来源没有记下的老数据（3.8）。 */
+const UNKNOWN = { memberId: null, name: '来源没有记录', you: false };
 const VIA: Record<string, string> = { feishu: '（在飞书上）', telegram: '（在 Telegram 上）' };
 const TASK_END: Record<string, string> = { succeeded: '任务完成', failed: '任务失败', cancelled: '任务取消了' };
 
@@ -49,8 +51,9 @@ export function keyNodes(s: KeyNodeSources): KeyNode[] {
     const nodeKey = unit.node.key;
     const reviews = unit.runs.flatMap((d) => d.reviews);
     const byReviewer = new Map(reviews.flatMap((r) => (r.reviewerRunId ? [[r.reviewerRunId, r] as const] : [])));
-    // 你自己判的（交给你之后点「通过」「退回」）：审阅记录里没有审阅 Run 的那几条
-    const yours = reviews.filter((r) => r.reviewerRunId === null);
+    // 你自己判的（交给你之后点「通过」「继续」）；迁移 060 之前的没有记来源，单独写「来源没有记录」，不猜
+    const yours = reviews.filter((r) => r.decidedBy === 'user');
+    const unknown = reviews.filter((r) => r.decidedBy === null && r.reviewerRunId === null);
     let works = 0;
     for (const detail of unit.runs) {
       const { run } = detail;
@@ -79,9 +82,10 @@ export function keyNodes(s: KeyNodeSources): KeyNode[] {
         }
       }
     }
-    for (const r of yours) add({ at: r.decidedAt, who: YOU, kind: 'decision', text: `${stepName}：${r.decision === 'accept' ? '判了通过' : '退回重做'}`, why: clip(r.note), nodeKey });
+    for (const r of yours) add({ at: r.decidedAt, who: YOU, kind: 'decision', text: `${stepName}：${r.decision === 'accept' ? '判了通过' : '选了继续'}`, why: clip(r.note), nodeKey });
+    for (const r of unknown) add({ at: r.decidedAt, who: UNKNOWN, kind: 'decision', text: `${stepName}：${r.decision === 'accept' ? '判了通过' : '继续做'}`, why: clip(r.note), nodeKey });
     // 你派的工：第一次是建任务，你退回重做的那次审阅里已有一行（按先后一一对上），剩下的是「续做」「重新开始」
-    let pending = yours.filter((r) => r.decision === 'rework').length;
+    let pending = [...yours, ...unknown].filter((r) => r.decision === 'rework').length;
     for (const d of s.dispatchesOf(subtask.id).slice(1).filter((d) => d.origin === 'you')) {
       if (d.kind === 'rework' && pending > 0) {
         pending -= 1;
