@@ -139,4 +139,25 @@ describe('开工会（AU-13）', () => {
     // 两种取尝试次数的子查询都走 (subtask_id, attempt) 唯一索引
     for (const op of ['>', '<']) expect(queryPlan(`SELECT max(attempt) FROM runs WHERE subtask_id = ? AND attempt ${op} 0`, a.id)).toMatch(/sqlite_autoindex_runs_2/);
   });
+
+  it('答复轮的 Run（迁移 064）：读出来是 reply，和开工会共用负的尝试次数；不算最近一次工作 Run、不占第几次；用量单独一类；不能同时是开工会', () => {
+    const { byKey } = confirmed();
+    const a = byKey('a');
+    const session = store.tasks.getSessionOfSubtask(a.id)!;
+    const work = store.runs.createRun({ subtaskId: a.id, sessionId: session.id, runtime: 'claude' }).record;
+    const reply = store.runs.createRun({ subtaskId: a.id, sessionId: session.id, runtime: 'claude', purpose: 'reply' }).record;
+    const kick = store.runs.createRun({ subtaskId: a.id, sessionId: session.id, runtime: 'claude', purpose: 'kickoff' }).record;
+    const next = store.runs.createRun({ subtaskId: a.id, sessionId: session.id, runtime: 'claude' }).record;
+    expect([work.attempt, reply.purpose, reply.attempt, kick.attempt, next.attempt]).toEqual([1, 'reply', -1, -2, 2]);
+    // 恢复、退回都按最近一次工作 Run 找：答复轮不算
+    expect(store.runs.latestRun(a.id)!.id).toBe(next.id);
+    expect(store.tasks.getSubtask(a.id)!.reworkCount).toBe(0);
+    expect(store.db.raw.prepare('SELECT purpose, kickoff, reply FROM runs WHERE id = ?').get(reply.id)).toEqual({ purpose: 'review', kickoff: 0, reply: 1 });
+    expect(() => store.db.raw.prepare('UPDATE runs SET reply = 1 WHERE id = ?').run(work.id)).toThrow(/CHECK/);
+    expect(() => store.db.raw.prepare('UPDATE runs SET reply = 1 WHERE id = ?').run(kick.id)).toThrow(/CHECK/);
+    // 用量：同一个步骤里答复轮单独一行（分类 reply），干活的两次在 work 那一行
+    for (const r of [work, reply, next]) store.runs.recordUsage(r.id, { inputTokens: 10, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null } as Parameters<typeof store.runs.recordUsage>[1]);
+    const rows = store.usage.aggregate({ from: '2000-01-01T00:00:00Z', to: '2100-01-01T00:00:00Z', by: 'task' });
+    expect(rows.filter((r) => r.key === a.taskId).map((r) => [r.category, r.runs]).sort()).toEqual([['kickoff', 1], ['reply', 1], ['work', 2]]);
+  });
 });

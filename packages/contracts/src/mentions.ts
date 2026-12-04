@@ -28,6 +28,8 @@ export interface MentionRecord {
   judgedBy: MentionJudgedBy | null;
   judgedAt: string | null;
   reason: string | null;
+  /** 成员对这条 @ 的答复记进任务群的那条消息（迁移 064）；还没答复为 null。 */
+  replyMessageId: number | null;
   createdAt: string;
   sentAt: string | null;
   updatedAt: string;
@@ -52,6 +54,7 @@ export interface MentionUpdate {
   targetRunId?: string | null;
   adoptedRunId?: string | null;
   reason?: string | null;
+  replyMessageId?: number | null;
 }
 
 export interface MentionStorePort {

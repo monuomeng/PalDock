@@ -5,7 +5,7 @@ import type { EventLog } from './event-log.js';
 
 const COLS = `id, task_id AS taskId, subtask_id AS subtaskId, member_id AS memberId, body, message_id AS messageId, quoted_message_id AS quotedMessageId,
   status, stage, via, target_run_id AS targetRunId, adopted_run_id AS adoptedRunId, resend_of AS resendOf, judgement, judged_by AS judgedBy,
-  judged_at AS judgedAt, reason, created_at AS createdAt, sent_at AS sentAt, updated_at AS updatedAt`;
+  judged_at AS judgedAt, reason, reply_message_id AS replyMessageId, created_at AS createdAt, sent_at AS sentAt, updated_at AS updatedAt`;
 
 const SQL = {
   insert: `
@@ -22,7 +22,7 @@ const SQL = {
     UPDATE mentions SET status = 'sending', target_run_id = ?, via = ?, sent_at = ?, updated_at = ?
      WHERE id = ? AND status = 'queued' RETURNING ${COLS}`,
   update: `
-    UPDATE mentions SET status = ?, stage = ?, via = ?, target_run_id = ?, adopted_run_id = ?, reason = ?, updated_at = ?
+    UPDATE mentions SET status = ?, stage = ?, via = ?, target_run_id = ?, adopted_run_id = ?, reason = ?, reply_message_id = ?, updated_at = ?
      WHERE id = ? RETURNING ${COLS}`,
 } as const;
 
@@ -83,7 +83,7 @@ export class MentionRepository implements MentionStorePort {
       const current = this.get(id);
       if (!current) return undefined;
       const next = { ...current, ...change };
-      const record = this.db.get<MentionRecord>(SQL.update, next.status, next.stage, next.via, next.targetRunId, next.adoptedRunId, next.reason, this.clock.iso(), id)!;
+      const record = this.db.get<MentionRecord>(SQL.update, next.status, next.stage, next.via, next.targetRunId, next.adoptedRunId, next.reason, next.replyMessageId, this.clock.iso(), id)!;
       return { record, events: [this.changed(record)] };
     });
   }

@@ -49,8 +49,8 @@ const EXTRA: Partial<Record<UsageDimension, Partial<Record<(typeof COLUMNS)[numb
 };
 
 const column = (by: UsageDimension, c: (typeof COLUMNS)[number]) => `${EXTRA[by]?.[c] ?? 'NULL'} AS ${c}`;
-/** 开工会那一轮（AU-13，迁移 054 的标记）单独一类。 */
-const CATEGORY = `CASE r.kickoff WHEN 1 THEN 'kickoff' ELSE 'work' END`;
+/** 开工会那一轮（AU-13，迁移 054 的标记）、答复轮（AU-09 3b，迁移 064）各单独一类。 */
+const CATEGORY = `CASE WHEN r.kickoff = 1 THEN 'kickoff' WHEN r.reply = 1 THEN 'reply' ELSE 'work' END`;
 
 const METRICS = `count(*) AS runs, count(r.input_tokens) AS usageRuns,
   coalesce(sum(r.input_tokens), 0) AS inputTokens, coalesce(sum(r.output_tokens), 0) AS outputTokens,

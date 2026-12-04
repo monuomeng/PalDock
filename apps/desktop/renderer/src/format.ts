@@ -59,8 +59,9 @@ export const kickoffTaskLabel = (kickoff: KickoffStatus | null | undefined, wait
 
 /** 开工会那一轮（AU-13）：库里按负数记次数（-1、-2……），界面上不写负数。 */
 const kickoffRunText = (attempt: number) => `开工会${attempt < -1 ? `第 ${-attempt} 轮` : ''}`;
-/** 第几次执行：开工会那一轮写「开工会」，别的写「第 N 次」。 */
-export const runNoText = (run: { purpose: string; attempt: number }) => (run.purpose === 'kickoff' ? kickoffRunText(run.attempt) : `第 ${run.attempt} 次`);
+/** 第几次执行：开工会那一轮写「开工会」，答复轮写「答复轮」（都不占尝试次数），别的写「第 N 次」。 */
+export const runNoText = (run: { purpose: string; attempt: number }) =>
+  run.purpose === 'kickoff' ? kickoffRunText(run.attempt) : run.purpose === 'reply' ? '答复轮' : `第 ${run.attempt} 次`;
 
 /** 状态文字的样式：「未达成，已由你关闭」用中性色（不是绿色的做成了，也不再要你处理）。 */
 export const statusClass = (status: SubtaskStatus, closed: boolean): string => `status ${closed ? 'status-closed' : `status-${status}`}`;

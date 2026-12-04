@@ -313,7 +313,7 @@ const mentionMessages = [
 ];
 const mention = (id, messageId, memberId, status, min, more = {}) => ({
   id, taskId: 'task-mention', subtaskId: 'sub1', memberId, body: '', messageId, quotedMessageId: null, status, stage: null, via: null,
-  targetRunId: null, adoptedRunId: null, resendOf: null, judgement: null, judgedBy: null, judgedAt: null, reason: null,
+  targetRunId: null, adoptedRunId: null, resendOf: null, judgement: null, judgedBy: null, judgedAt: null, reason: null, replyMessageId: null,
   createdAt: at(min), sentAt: null, updatedAt: at(min), ...more,
 });
 const mentionRecords = [

@@ -122,6 +122,7 @@ function defaultsForCustom(route: UsageRoute): Partial<UsageRoute> {
 function summary(report: UsageReport): HTMLElement {
   const { total, byCategory } = report;
   const kickoff = byCategory.kickoff;
+  const reply = byCategory.reply;
   return h(
     'section',
     { class: 's-card usage-summary', 'data-e2e': 'usage-summary' },
@@ -136,6 +137,7 @@ function summary(report: UsageReport): HTMLElement {
     ),
     h('p', { 'data-e2e': 'usage-cost' }, costSummary(total), total.runs > 0 ? ` token 来自其中 ${total.usageRuns} 次回报了用量的运行。` : ''),
     kickoff ? h('p', { class: 'hint', 'data-e2e': 'usage-kickoff' }, `其中开工会 ${kickoff.runs} 次：输入 ${tokens(kickoff.inputTokens)}、输出 ${tokens(kickoff.outputTokens)}，${costSummary(kickoff)}`) : null,
+    reply ? h('p', { class: 'hint', 'data-e2e': 'usage-reply' }, `其中答复轮 ${reply.runs} 次：输入 ${tokens(reply.inputTokens)}、输出 ${tokens(reply.outputTokens)}，${costSummary(reply)}`) : null,
   );
 }
 
@@ -161,7 +163,7 @@ function rowsTable(report: UsageReport): HTMLElement {
             h(
               'tr',
               { 'data-e2e': 'usage-row', 'data-category': r.category },
-              h('td', { class: 'grow' }, rowLabel(r), r.category === 'kickoff' ? h('span', { class: 'tag quiet' }, '开工会') : null),
+              h('td', { class: 'grow' }, rowLabel(r), r.category === 'kickoff' ? h('span', { class: 'tag quiet' }, '开工会') : r.category === 'reply' ? h('span', { class: 'tag quiet' }, '答复轮') : null),
               h('td', { class: 'nowrap num' }, int.format(r.runs)),
               h('td', { class: 'nowrap num' }, tokens(r.inputTokens)),
               h('td', { class: 'nowrap num' }, tokens(r.outputTokens)),

@@ -200,7 +200,7 @@ function runsRow({ node, runs }: PlanNodeView, act: Act, inGroup = false): HTMLE
                 h(
                   'p',
                   { class: 'hint' },
-                  `${runNoText(run)}${run.purpose === 'kickoff' ? '' : ` · ${run.purpose === 'review' ? '审阅' : '工作'}`} · ${executorText(run.runtime, run.model)} · `,
+                  `${runNoText(run)}${run.purpose === 'kickoff' || run.purpose === 'reply' ? '' : ` · ${run.purpose === 'review' ? '审阅' : '工作'}`} · ${executorText(run.runtime, run.model)} · `,
                   h('span', { class: `status status-${run.status}` }, RUN_LABEL[run.status]),
                   ` · ${time(run.startedAt)} · 用时 ${duration(run.startedAt, run.endedAt)}`,
                   result ? ` · 检查 ${CHECK_LABEL[result.checkStatus]}` : '',

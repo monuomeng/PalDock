@@ -13,7 +13,7 @@ export type UsageDimension = z.infer<typeof UsageDimension>;
 export type UsageRowKind = 'task' | 'conversation';
 
 /** 用量的分类：一般运行（含审阅 Run）；开工会那一轮（AU-13，runs.kickoff）单独记它花了多少。 */
-export const USAGE_CATEGORIES = ['work', 'kickoff'] as const;
+export const USAGE_CATEGORIES = ['work', 'kickoff', 'reply'] as const;
 export type UsageCategory = (typeof USAGE_CATEGORIES)[number];
 
 export interface UsageTotals {
