@@ -638,6 +638,10 @@ export interface RolePromptStorePort {
   set(input: RolePromptInput): RolePrompt;
 }
 
+export interface AttentionOptions {
+  judging?: boolean;
+}
+
 export interface StorePort {
   tasks: TaskStorePort;
   runs: RunStorePort;
@@ -664,9 +668,10 @@ export interface StorePort {
     search(query: string, limit: number): MessageRecord[];
   };
   attention: {
-    list(): AttentionItem[];
+    /** judging：算上等你判定的 @（AU-10，评估开关开着时由调用方传 true）。 */
+    list(options?: AttentionOptions): AttentionItem[];
     /** 在等你的对话（会话 id）：有没答的提问，或它提出的任务有待批审批、卡住、等你决定、执行状态待确认、等确认的计划。 */
-    waitingSessions(): string[];
+    waitingSessions(options?: AttentionOptions): string[];
     markRead(kind: AttentionKind, itemId: string): void;
   };
   channels: ChannelStorePort;

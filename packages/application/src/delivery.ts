@@ -2,6 +2,7 @@ import type { Card, DeliveryRecord, EphemeralEvent, FocusException, FocusMode, F
 import { CodedError } from '@paldock/contracts';
 import { approvalView, focusActive, interruptsLeft, MAX_FOCUS_MS, mayInterrupt, taskRef, type DesktopPresence } from '@paldock/domain';
 import { staleUserActions } from './user-actions.js';
+import { awaitsUser, judgingReason } from './requirement-change.js';
 
 /**
  * 提醒投递与免打扰（P4-02 / P4-09，规则见 docs/phases/p4-desktop-pet/plan.md「打扰与审批的统一规则」）。
@@ -177,6 +178,12 @@ export class DeliveryService {
         if (!action || store.channels.conversationOfMainSession(action.sessionId)) return;
         return this.consider({ key, class: 'decision', workspaceId: action.workspaceId, taskId: action.taskId, sessionId: action.sessionId, title: '需要你做', body: clip(action.title) });
       }
+      case 'mention.changed':
+        return this.judging(event.aggregateId);
+      case 'run.status_changed':
+        // 交到了的 @ 那一轮失败、被叫停：宿主判不了，等你判定
+        if (event.payload.to === 'failed' || event.payload.to === 'cancelled') for (const m of store.mentions.ofRun(event.aggregateId)) this.judging(m.id);
+        return;
       case 'plan.proposed': {
         const plan = store.plans.getPlan(event.aggregateId);
         const task = plan && this.desktopTask(plan.taskId);
@@ -227,6 +234,16 @@ export class DeliveryService {
   private desktopTask(taskId: string) {
     const task = this.store.tasks.getTask(taskId);
     return task && task.kind !== 'conversation' && !task.originConversationId ? task : undefined;
+  }
+
+  /** 等你判定的 @（AU-10）：和「需要你做」卡片同一套，打断一次，免打扰照旧；判了（或不用判了）这一条就解决了。 */
+  private judging(mentionId: string): void {
+    const key = `judge:${mentionId}`;
+    const mention = this.store.mentions.get(mentionId);
+    const task = mention && this.store.tasks.getTask(mention.taskId);
+    if (!mention || !task || !awaitsUser(this.store, mention)) return this.store.focus.resolve(key);
+    const body = `#${taskRef(task.id)}「${clip(task.title, 40)}」${judgingReason(this.store, mention)}`;
+    this.consider({ key, class: 'decision', workspaceId: task.workspaceId, taskId: task.id, sessionId: this.deps.sessionOfTask(task.id) ?? null, title: '等你判定', body });
   }
 
   /** 同一个子任务的重复失败合并成一条，只打断一次。 */

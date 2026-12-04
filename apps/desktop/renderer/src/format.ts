@@ -43,19 +43,19 @@ export const VIA_LABEL: Record<string, string> = { desktop: '在桌面上', feis
 /** 任务改用了共享当前分支（AU-00），和把项目切成共享时的提醒一样。 */
 export const SHARED_OVERRIDE = '这个任务用共享当前分支（项目默认是独立工作目录）：助手会直接在你的项目目录里改文件。';
 
-/** 任务里交给你的节点数（AU-00）：未达成的、卡住的。 */
-export type TaskWaiting = { unmet: number; stuck: number };
+/** 任务里交给你的节点数（AU-00）：未达成的、卡住的；等你判定的 @ 条数（AU-10）。 */
+export type TaskWaiting = { unmet: number; stuck: number; judging?: number };
 export { waitingText };
 
 /**
  * 任务状态：有节点交给你时写在等你什么（不写「待命中」）；成功但有「未达成、已由你关闭」的节点时不写「已完成」。
  */
 export const taskLabel = (status: SubtaskStatus, unmetClosed: number, waiting: TaskWaiting = { unmet: 0, stuck: 0 }): string =>
-  waitingText(waiting.unmet, waiting.stuck) ?? (status === 'succeeded' && unmetClosed > 0 ? UNMET_CLOSED : SUBTASK_LABEL[status]);
+  waitingText(waiting.unmet, waiting.stuck, waiting.judging) ?? (status === 'succeeded' && unmetClosed > 0 ? UNMET_CLOSED : SUBTASK_LABEL[status]);
 
 /** 还开着的开工会（AU-13）：任务状态写在开工会里；有节点交给你时先写那个（taskLabel）。 */
 export const kickoffTaskLabel = (kickoff: KickoffStatus | null | undefined, waiting: TaskWaiting): string | null =>
-  !kickoff || waitingText(waiting.unmet, waiting.stuck) ? null : kickoff === 'waiting_user' ? '开工会等你答' : kickoff === 'asking' || kickoff === 'answering' ? '开工会中' : null;
+  !kickoff || waitingText(waiting.unmet, waiting.stuck, waiting.judging) ? null : kickoff === 'waiting_user' ? '开工会等你答' : kickoff === 'asking' || kickoff === 'answering' ? '开工会中' : null;
 
 /** 开工会那一轮（AU-13）：库里按负数记次数（-1、-2……），界面上不写负数。 */
 const kickoffRunText = (attempt: number) => `开工会${attempt < -1 ? `第 ${-attempt} 轮` : ''}`;
@@ -109,6 +109,7 @@ export const ATTENTION_LABEL: Record<AttentionKind, string> = {
   plan: '计划待确认',
   kickoff: '开工会等你答',
   user_action: '需要你做',
+  judgement: '等你判定',
 };
 
 export const CHECK_LABEL: Record<CheckStatus, string> = {

@@ -1028,6 +1028,33 @@ await page.click('.r-step [data-e2e="node-ask"]');
 await page.waitForFunction(() => location.hash === '#/chat?session=s1&action=act-open');
 const planOpened = await page.evaluate(() => !!document.querySelector('.tg-panel .plan-nodes'));
 check('任务详情里在等你做事的那一步写「等你」，点「需要你做：…」到对话里那张卡片（不展开计划面板）', askNode.status === '等你' && askNode.text === '需要你做：在测试库跑一段查询，把结果发回来' && askNode.href === '#/chat?session=s1&action=act-open' && !planOpened, JSON.stringify({ askNode, planOpened }));
+// 等你判定的 @（AU-10）：节点写「等你」和「等你判定 @谁 的那句…」，任务状态写进「等你决定」；待我处理里一张一行，去任务群判定
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  const t = structuredClone(f.__task0);
+  t.plan.nodes[1] = { ...t.plan.nodes[1], judging: { mentionId: 'men-j', text: '等你判定 @测试 的那句是问问还是改要求' } };
+  f['task.get'] = t;
+  f['attention.list'] = [...f.__att1, { kind: 'judgement', itemId: 'men-j', taskId: 'task1', runId: 'r1', title: '订单统计', reason: '等你判定 @测试 的那句是问问还是改要求', since: new Date().toISOString(), read: false, workspaceId: 'w1', stuck: false, subtaskId: null }];
+});
+await goShown('#/task/task1');
+const judgingNode = await page.evaluate(() => {
+  const node = [...document.querySelectorAll('.r-step')][1];
+  return { status: node?.querySelector('[data-e2e="node-status"]')?.textContent, text: node?.querySelector('[data-e2e="node-judging"]')?.textContent, task: document.querySelector('[data-e2e="task-status"]')?.textContent };
+});
+await goShown('#/attention?type=judgement');
+const judgingCard = await page.evaluate(() => {
+  const c = [...document.querySelectorAll('[data-e2e="attention-item"]')].find((x) => x.dataset.kind === 'judgement');
+  return { tag: c?.querySelector('.att-tag')?.textContent, why: c?.querySelector('.why')?.textContent, go: c?.querySelector('[data-e2e="att-go"]')?.textContent };
+});
+check(
+  '等你判定的 @：节点写「等你」和原因，任务状态写进「等你决定」，待我处理里一张「等你判定」卡、去任务群判定',
+  judgingNode.status === '等你' && judgingNode.text === '等你判定 @测试 的那句是问问还是改要求' && judgingNode.task?.includes('1 条 @ 待判定') && judgingCard.tag === '等你判定' && judgingCard.why?.includes('等你判定 @测试') && judgingCard.go === '去任务群判定',
+  JSON.stringify({ judgingNode, judgingCard }),
+);
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['attention.list'] = f.__att1;
+});
 await page.evaluate(() => {
   const f = window.paldock.__f;
   f['task.get'] = f.__task0;

@@ -35,6 +35,7 @@ import {
   type WorkspaceRecord,
   type UsageQuery,
   type UsageReport,
+  type GraphNode,
 } from '@paldock/contracts';
 import { deriveScope, enforcementGaps, subtaskMachine, taskMachine, waitingForText, workState } from '@paldock/domain';
 import { isInside } from '@paldock/platform';
@@ -61,6 +62,8 @@ import { canShareTask, modeOf, sharedOverride } from './project-policy.js';
 import { addRolesForTask, rolesToAdd, writesNothing } from './role-roster.js';
 import { PERSONAL_SETTINGS_FIXED, personalRefusal } from './personal-space.js';
 import { capRunDetail, foldPlan, foldRuns, mentionsForFrame } from './frame-caps.js';
+import { coordinatorEvalOn } from './coordinator-eval.js';
+import { awaitsUser, judgingReason } from './requirement-change.js';
 
 export interface CreateTaskInput {
   /** 新任务的项目目录；接续任务时不填，项目取自来源任务。 */
@@ -442,6 +445,16 @@ export class TaskService {
     };
   }
 
+  /** 这一步在等你判定的 @：它自己的，或它直接依赖的上游的（和调度器、闸门等的是同一批）。 */
+  private judgingOf(graph: readonly GraphNode[], subtaskId: string): PlanNodeView['judging'] {
+    const deps = graph.find((n) => n.id === subtaskId)?.dependsOn ?? [];
+    for (const id of [subtaskId, ...deps]) {
+      const mention = this.store.mentions.judging(id).find((m) => awaitsUser(this.store, m));
+      if (mention) return { mentionId: mention.id, text: judgingReason(this.store, mention) };
+    }
+    return undefined;
+  }
+
   /** 团队动态要的宿主记录：放行 / 拒绝（approval.auto）和叫停时点（run.stop），按时间。 */
   private runAudit(runId: string) {
     const actor = `run:${runId}`;
@@ -453,6 +466,8 @@ export class TaskService {
     const pending = plan.status === 'proposed' && !taskMachine.isTerminal(task.status);
     const grant = this.store.grants.project(task.workspaceId);
     const workspaceMode = modeOf(this.store, task);
+    // 等你判定的 @（AU-10）只在评估开关开着时有
+    const graph = coordinatorEvalOn() && !pending ? this.store.plans.graph(task.id) : undefined;
     const nodes: PlanNodeView[] = this.store.plans.nodes(plan.id).map((node) => {
         const { executor, model } = agentOfRole(this.store, task.workspaceId, node.role, node.executor);
         const subtask = subtasks.get(node.key) ?? null;
@@ -468,7 +483,8 @@ export class TaskService {
         // 在等你做事（E1）：只看等待中的节点，免得每个节点都去查
         const card = subtask.status === 'waiting_dependency' ? this.store.userActions.openOfSubtask(subtask.id)[0] : undefined;
         const asking = card && { actionId: card.id, title: card.title, sessionId: card.sessionId };
-        return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, model, roleName: name, gaps, runs, ...(stopping ? { stopping } : {}), ...(asking ? { asking } : {}) };
+        const judging = graph && this.judgingOf(graph, subtask.id);
+        return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, model, roleName: name, gaps, runs, ...(stopping ? { stopping } : {}), ...(asking ? { asking } : {}), ...(judging ? { judging } : {}) };
       });
     // 团队动态（P4-16）：确认后才有记录
     const group = nodes.some((n) => n.subtask) ? this.group(task.id, nodes, sources) : {};
@@ -496,12 +512,17 @@ export class TaskService {
 
   /**
    * 待我处理的卡片（AU-18 稿 v2-a）：审批带上审批本身；落在某一步上的条目带上这一步是哪个助手、叫什么、能做的决定
-   * （和任务群「等你决定」卡同一个 actionsOf）；等你确认的计划带上第几版、几步、哪个对话里提的、开工预检。
+   * （和任务群「等你决定」卡同一个 actionsOf）；等你确认的计划带上第几版、几步、哪个对话里提的、开工预检；
+   * 等你判定的 @（AU-10，评估开关开着时才有）写明等你判定 @谁 的那句。
    */
-  attentionCards(items: readonly AttentionItem[]): AttentionItem[] {
+  attentionCards(): AttentionItem[] {
     const { store } = this;
     const { nameOf } = this.timelineSources();
-    return items.map((item) => {
+    return store.attention.list({ judging: coordinatorEvalOn() }).map((item) => {
+      if (item.kind === 'judgement') {
+        const mention = store.mentions.get(item.itemId);
+        if (mention) item = { ...item, reason: judgingReason(store, mention) };
+      }
       if (item.kind === 'plan') {
         const plan = store.plans.getPlan(item.itemId);
         if (!plan) return item;

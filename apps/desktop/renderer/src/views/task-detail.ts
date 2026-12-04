@@ -29,7 +29,7 @@ export async function taskDetailView(taskId: string, focusRunId: string | undefi
   const { task, subtask, plan } = detail;
   const status = subtask
     ? h('span', { class: `status status-${subtask.status}`, 'data-e2e': 'task-status' }, SUBTASK_LABEL[subtask.status])
-    : planTaskStatus(task.status, plan?.nodes.flatMap((n) => (n.subtask ? [n.subtask] : [])) ?? [], detail.kickoff?.kickoff.status);
+    : planTaskStatus(task.status, plan?.nodes.flatMap((n) => (n.subtask ? [n.subtask] : [])) ?? [], detail.kickoff?.kickoff.status, new Set(plan?.nodes.flatMap((n) => (n.judging ? [n.judging.mentionId] : []))).size);
   const main = taskGroupMain(detail, act, refresh, {
     status,
     headActions: headActions(detail, act),
@@ -79,14 +79,17 @@ function planScope({ task, plan }: TaskDetail): Set<string> {
   return new Set([task.id, ...(plan ? [plan.plan.id, ...plan.nodes.flatMap((n) => (n.subtask ? [n.subtask.id, ...n.runs.flatMap((r) => [r.run.id, ...r.approvals.map((a) => a.id)])] : []))] : [])]);
 }
 
-/** 按计划拆分的任务的状态：有节点交给你时写在等你什么，有关掉的未达成节点时不写「已完成」（AU-00）；开工会还开着时写在开工会里（AU-13）。 */
-function planTaskStatus(status: TaskRecord['status'], subtasks: SubtaskRecord[], kickoff: KickoffStatus | undefined): HTMLElement {
+/**
+ * 按计划拆分的任务的状态：有节点交给你时写在等你什么，有关掉的未达成节点时不写「已完成」（AU-00）；开工会还开着时写在开工会里（AU-13）；
+ * 有等你判定的 @ 时也写进「等你决定」（AU-10）。
+ */
+function planTaskStatus(status: TaskRecord['status'], subtasks: SubtaskRecord[], kickoff: KickoffStatus | undefined, judging: number): HTMLElement {
   const human = subtasks.filter((s) => s.status === 'review' && s.gateStage === 'human');
-  const waiting = { unmet: human.filter((s) => s.outcome === 'unmet').length, stuck: human.filter((s) => s.outcome !== 'unmet').length };
+  const waiting = { unmet: human.filter((s) => s.outcome === 'unmet').length, stuck: human.filter((s) => s.outcome !== 'unmet').length, judging };
   const closed = subtasks.filter(isUnmetClosed).length;
   const opening = kickoffTaskLabel(kickoff, waiting);
   const label = opening ?? taskLabel(status, closed, waiting);
-  const cls = waitingText(waiting.unmet, waiting.stuck) || kickoff === 'waiting_user' ? 'status status-review' : opening ? 'status status-running' : statusClass(status, status === 'succeeded' && closed > 0);
+  const cls = waitingText(waiting.unmet, waiting.stuck, judging) || kickoff === 'waiting_user' ? 'status status-review' : opening ? 'status status-running' : statusClass(status, status === 'succeeded' && closed > 0);
   return h('span', { class: cls, 'data-e2e': 'task-status' }, label);
 }
 

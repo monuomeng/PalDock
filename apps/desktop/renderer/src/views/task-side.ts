@@ -130,7 +130,7 @@ function planSummary(view: PlanDetail): HTMLElement {
           'span',
           { class: 'hint' },
           `${n.roleName} · `,
-          n.asking
+          n.asking || n.judging
             ? h('span', { 'data-e2e': 'node-status', class: 'warn' }, '等你')
             : h('span', { 'data-e2e': 'node-status', class: n.subtask?.gateStage === 'human' ? 'warn' : '' }, n.subtask ? nodeLabel(n.subtask) : '没开始'),
         ),
@@ -138,6 +138,8 @@ function planSummary(view: PlanDetail): HTMLElement {
         n.asking
           ? h('a', { class: 'r-step-ask', 'data-e2e': 'node-ask', href: chatLink({ sessionId: n.asking.sessionId, action: n.asking.actionId }), onclick: (e: Event) => e.stopPropagation() }, `需要你做：${n.asking.title}`)
           : null,
+        // 等你判定群里的 @（AU-10）：原因写在步骤下面，判定按钮在任务群那条 @ 上
+        n.judging && !n.asking ? h('span', { class: 'r-step-ask', 'data-e2e': 'node-judging' }, n.judging.text) : null,
       ),
     ),
   );

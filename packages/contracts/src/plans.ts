@@ -168,6 +168,8 @@ export interface PlanNodeView {
   stopping?: boolean;
   /** 这一步在等你做事（E1 needsUser）：卡片标题和它所在的对话，界面写「等你」并能点到卡片。 */
   asking?: { actionId: string; title: string; sessionId: string };
+  /** 这一步在等你判定群里某条 @ 是问问还是改要求（AU-10，评估开关开着时才有）：界面写「等你」和这句原因。 */
+  judging?: { mentionId: string; text: string };
 }
 
 /**

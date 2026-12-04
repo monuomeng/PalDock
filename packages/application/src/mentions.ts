@@ -17,12 +17,11 @@ import { runMachine, taskMachine, taskRef, textHead } from '@paldock/domain';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { capText, FRAME_CAPS } from './frame-caps.js';
 import { landingSession, originSession } from './landing-session.js';
-import { COORDINATOR_ROLE, memberName, memberNodeKey } from './members.js';
-import { appendChange, dependentsOf, MAX_CHANGE_WORDS } from './requirement-change.js';
+import { COORDINATOR_ROLE, memberNodeKey } from './members.js';
+import { appendChange, dependentsOf, MAX_CHANGE_WORDS, memberNameOf } from './requirement-change.js';
 import { HOST_SOURCE } from './stop-service.js';
 import { nodeTitle } from './task-graph-scheduler.js';
 import { settleTask } from './transitions.js';
-import { roleName } from './task-service.js';
 import { errorText } from './util.js';
 import type { LiveRunInfo, RunPlan } from './run-supervisor.js';
 import { PROGRESS_WAKE_MARK } from './wake-marks.js';
@@ -578,9 +577,7 @@ export class MentionService {
   }
 
   private nameOf(memberId: string): string {
-    const member = this.store.members.get(memberId)!;
-    const sameRole = this.store.members.ofTask(member.taskId).filter((m) => m.role === member.role).length;
-    return memberName(member, sameRole, (role) => roleName(this.store, role));
+    return memberNameOf(this.store, memberId);
   }
 }
 

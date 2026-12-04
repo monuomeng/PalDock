@@ -45,6 +45,7 @@ const PROGRESS_HINT = '\n这是团队的进度回报，你这一轮的回复不�
 import type { RunPlan, RunSupervisor } from './run-supervisor.js';
 import { receiptInput } from './receipt-input.js';
 import { gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
+import { coordinatorEvalOn } from './coordinator-eval.js';
 
 export { PROGRESS_WAKE_MARK };
 
@@ -169,7 +170,7 @@ export class CoordinatorService {
    */
   overview(includeArchived = false): SessionOverview[] {
     const { coordinator, tasks, attention } = this.store;
-    const waiting = new Set(attention.waitingSessions());
+    const waiting = new Set(attention.waitingSessions({ judging: coordinatorEvalOn() }));
     return tasks.listWorkspaces().flatMap((workspace) =>
       this.ordered(coordinator.mainSessions(workspace.id))
         .filter((session) => includeArchived || !session.archivedAt)

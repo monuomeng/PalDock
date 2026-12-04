@@ -112,6 +112,7 @@ function tagOf(item: AttentionItem, filter: AttentionFilter): string {
 const GO_LABEL: Record<AttentionFilter, string> = {
   approval: '去任务页看',
   user_action: '去对话里看卡片',
+  judgement: '去任务群判定',
   stuck: '去任务页处理',
   review: '去任务页验收',
   preflight: '去对话里看计划',

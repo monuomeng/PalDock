@@ -1,4 +1,7 @@
 import type { GraphNode, MentionRecord, StorePort } from '@paldock/contracts';
+import { coordinatorEvalOn } from './coordinator-eval.js';
+import { memberName } from './members.js';
+import { roleName } from './task-service.js';
 
 /**
  * 改要求（AU-10）用到的查询：哪条 @ 还在等判定、哪些节点要等它。
@@ -23,6 +26,28 @@ export function waitingFor(store: StorePort, taskId: string, subtaskId: string, 
   }
   return undefined;
 }
+
+/**
+ * 等你判定的 @：宿主判不了的。送达未知，或交到了但那一轮失败、被叫停（正常结束的宿主判为追问）。
+ * 进「待我处理」、任务的「等你」和角标，提醒一次（和 storage 的 MENTION_NEEDS_YOU 同一口径）；评估开关关着时没有。
+ */
+export function awaitsUser(store: StorePort, mention: MentionRecord): boolean {
+  if (!coordinatorEvalOn() || mention.judgement !== 'pending') return false;
+  if (mention.status === 'unknown') return true;
+  if (mention.status !== 'delivered' || !mention.targetRunId) return false;
+  const status = store.runs.getRun(mention.targetRunId)?.status;
+  return status === 'failed' || status === 'cancelled';
+}
+
+/** 任务群成员的名字（同一角色有几个时带字母）。 */
+export function memberNameOf(store: StorePort, memberId: string): string {
+  const member = store.members.get(memberId)!;
+  const sameRole = store.members.ofTask(member.taskId).filter((m) => m.role === member.role).length;
+  return memberName(member, sameRole, (role) => roleName(store, role));
+}
+
+/** 等你判定时写在节点、待我处理卡片和提醒上的那句。 */
+export const judgingReason = (store: StorePort, mention: MentionRecord): string => `等你判定 @${memberNameOf(store, mention.memberId)} 的那句是问问还是改要求`;
 
 /** 依赖这一步的节点（直接和间接的），按图里的顺序。 */
 export function dependentsOf(graph: readonly GraphNode[], subtaskId: string): GraphNode[] {

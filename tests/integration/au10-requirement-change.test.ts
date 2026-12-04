@@ -8,9 +8,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IntegrationService, McpGateway, MentionService, PlanService, ReviewGate, RunSupervisor, setCoordinatorEval, TaskGraphScheduler, type McpCaller } from '@paldock/application';
+import { DeliveryService, IntegrationService, McpGateway, MentionService, PlanService, ReviewGate, RunSupervisor, setCoordinatorEval, TaskGraphScheduler, type McpCaller } from '@paldock/application';
 import { mcpToolsFor } from '@paldock/contracts';
-import type { PersistentEvent, RunRecord, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
+import type { EphemeralEvent, PersistentEvent, RunRecord, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { reportGoalMet } from './fake-handoff.js';
@@ -96,6 +96,8 @@ let plans: PlanService;
 let mentions: MentionService;
 let proposerRunId: string;
 let integration: IntegrationService | undefined;
+let delivery: DeliveryService | undefined;
+let interrupts: Extract<EphemeralEvent, { type: 'delivery.interrupt' }>[] = [];
 let closing = false;
 
 async function setup(evalOn = true) {
@@ -117,6 +119,7 @@ async function setup(evalOn = true) {
     scheduler.onEvents(batch);
     gate.onEvents(batch);
     mentions.onEvents(batch);
+    delivery?.onEvents(batch);
   };
   const log = () => {};
   gateway = new McpGateway({ store, publish, plans: () => plans, mentions: () => mentions });
@@ -135,6 +138,16 @@ async function setup(evalOn = true) {
   });
   mentions = new MentionService({ store, supervisor, publish, poke: () => {}, log });
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
+  interrupts = [];
+  delivery = new DeliveryService({
+    store,
+    publish,
+    publishEphemeral: (e) => e.type === 'delivery.interrupt' && interrupts.push(e),
+    log,
+    presence: () => ({ uiRunning: true, locked: false, idle: false }),
+    sessionOfTask: () => undefined,
+    toPhone: () => false,
+  });
   integration = new IntegrationService({ store, supervisor, dataRoot: data, publish, log });
   gate = new ReviewGate({ store, supervisor, publish, log, integration });
   plans = new PlanService({ store, scheduler, integration, supervisor, publish });
@@ -149,6 +162,7 @@ afterEach(async () => {
   closing = true;
   await supervisor?.stop();
   await integration?.idle();
+  delivery?.stop();
   store?.close();
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   closing = false;
@@ -321,6 +335,34 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     expect(mention(m.id)).toMatchObject({ judgement: 'question', judgedBy: 'user' });
     expect(hostLines(taskId).some((x) => x.includes(`要求回到 v${v1.version} 的内容`))).toBe(true);
     a.finish();
+  });
+
+  it('等你判定的 @（这一轮失败）进待我处理和任务的「等你」，提醒一次；判了就消失；开关关着时不出现', async () => {
+    await setup();
+    onTurn = (t) => (t.node === 'a' && t.purpose === 'work' ? 'hold' : undefined);
+    const { taskId, node, memberOf } = await runPlan([A, B]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const m = say(taskId, memberOf('a'), '口径改成按自然周');
+    await until(() => mention(m.id).status, (s) => s === 'delivered', '送达');
+    // 还在跑：不算等你
+    expect(store.attention.list({ judging: true }).some((i) => i.kind === 'judgement')).toBe(false);
+    a.fail();
+    const items = await until(() => store.attention.list({ judging: true }).filter((i) => i.kind === 'judgement'), (x) => x.length === 1, '进待我处理');
+    expect(items[0]).toMatchObject({ itemId: m.id, taskId, subtaskId: node('a')().id });
+    const reminded = interrupts.filter((e) => e.matterKey === `judge:${m.id}`);
+    expect(reminded).toHaveLength(1);
+    expect(reminded[0]!.body).toMatch(/等你判定 @.+ 的那句是问问还是改要求/);
+    // 同一条再变（比如原因改了）不再提醒
+    store.mentions.update(m.id, { reason: '模拟' });
+    delivery!.onEvents(store.events.since(0, 10_000).filter((e) => e.type === 'mention.changed' && e.aggregateId === m.id));
+    expect(interrupts.filter((e) => e.matterKey === `judge:${m.id}`)).toHaveLength(1);
+    // 开关关着时不出现（数据不动）
+    setCoordinatorEval(false);
+    expect(store.attention.list().some((i) => i.kind === 'judgement')).toBe(false);
+    setCoordinatorEval(true);
+    mentions.judge(m.id, 'question');
+    expect(store.attention.list({ judging: true }).some((i) => i.kind === 'judgement')).toBe(false);
+    expect(store.focus.delivery(`judge:${m.id}`)?.resolvedAt).toEqual(expect.any(String));
   });
 
   it('你替它判为改要求（它这一轮失败了）：一样追加一版；「不发了」的不再挡下游', async () => {

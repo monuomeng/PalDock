@@ -102,7 +102,7 @@ export function createHandlers(
     'plan.withdrawAuto': ({ planId, expectedVersion }) => plans.withdrawAutoConfirm(planId, expectedVersion),
     'plan.preflight': async ({ planId, expectedVersion, action, note }) => void (await plans.resolvePreflight(planId, expectedVersion, action, 'desktop', note)),
     'events.since': ({ afterSeq, limit }) => store.events.since(afterSeq, limit),
-    'attention.list': () => tasks.attentionCards(store.attention.list()),
+    'attention.list': () => tasks.attentionCards(),
     'attention.markRead': ({ itemKind, itemId }) => store.attention.markRead(itemKind, itemId),
     'messages.search': ({ query, limit }) => store.messages.search(query, limit),
     'maintenance.backup': () => store.backup(),
