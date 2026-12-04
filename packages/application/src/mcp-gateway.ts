@@ -218,11 +218,19 @@ export class McpGateway {
         return this.getTask(caller);
       case 'submit_result': {
         if (this.reviewRun(caller)) throw new CodedError('bad_request', '审阅请用 submit_review 交结论');
-        const { summary, notes, goalMet } = args as McpToolArgs<'submit_result'>;
+        const { summary, notes, goalMet, needsUser } = args as McpToolArgs<'submit_result'>;
+        // 要用户做事（E1）：先出卡片（对话里卡片太多时整次提交不算，助手可以改了再交），节点交接后等你，闸门不判
+        if (needsUser) {
+          if (this.deps.store.runs.getHandoff(caller.runId)) throw new CodedError('conflict', '这次 Run 已经提交过交接记录');
+          this.userActions().requestFromNode(caller.runId, needsUser);
+        }
         // 目标达成没有（2026-12-02 飞书复测：脚本缺失、进程没起来，如实报告了就被当成完成）：闸门据此判定，没达成交给用户
         const { record, events } = this.deps.store.runs.submitHandoff(caller.runId, summary, notes ?? null, goalMet);
         this.deps.publish(events);
-        return { handoffId: record.runId, submittedAt: record.submittedAt, next: 'PalDock 会在 Run 结束后核对检查命令和交付范围' };
+        const next = needsUser
+          ? '「需要你做」卡片已经出在对话里，这一步等用户。这一轮到此结束；他回了 PalDock 会开新一轮，带上他的回复'
+          : 'PalDock 会在 Run 结束后核对检查命令和交付范围';
+        return { handoffId: record.runId, submittedAt: record.submittedAt, next };
       }
       case 'get_status': {
         const { limit } = args as McpToolArgs<'get_status'>;

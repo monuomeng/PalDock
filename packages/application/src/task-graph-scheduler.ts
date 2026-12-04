@@ -87,7 +87,7 @@ export class TaskGraphScheduler {
 
   /**
    * 推进一个任务图一步（graphStep 一次给出链式变化）；返回新排队的子任务。
-   * 等长任务的节点（AU-14）不按依赖放行：它的长任务都有了结论才放回排队，并叫醒同一个成员一次（续用原来的会话）。
+   * 等长任务的节点（AU-14）、等你做事的节点（E1）不按依赖放行：它的长任务都有了结论才放回排队，并叫醒同一个成员一次（续用原来的会话）。
    */
   advance(taskId: string): string[] {
     const { store } = this.deps;
@@ -96,7 +96,9 @@ export class TaskGraphScheduler {
     if (!task || task.status === 'draft' || task.stopRequestedAt || taskMachine.isTerminal(task.status)) return [];
     const graph = store.plans.graph(taskId);
     const waiting = new Map(graph.filter((n) => n.status === 'waiting_dependency').map((n) => [n.id, store.processes.jobsWaiting(n.id)] as const).filter(([, jobs]) => jobs.length > 0));
-    const changes = graphStep(graph).filter((c) => !waiting.has(c.id));
+    // 等你做事的节点（E1）：卡片还开着就不按依赖放行；你回了由 UserActionService 放回排队
+    const asking = new Set(graph.filter((n) => n.status === 'waiting_dependency' && store.userActions.openOfSubtask(n.id).length > 0).map((n) => n.id));
+    const changes = graphStep(graph).filter((c) => !waiting.has(c.id) && !asking.has(c.id));
     const woken = [...waiting].filter(([, jobs]) => jobs.every((j) => j.outcome !== null));
     if (changes.length === 0 && woken.length === 0) return [];
     const versions = new Map(graph.map((n) => [n.id, n.version]));

@@ -208,6 +208,7 @@ export class LocalService {
         service.kickoff?.onEvents(events);
         service.hosted?.onEvents(events);
         service.outputs?.onEvents(events);
+        service.userActions?.onEvents(events);
         revokeOnTaskEnd(store, events);
         if (events.some((e) => e.type === 'process.changed' && e.payload.kind === 'job')) service.reportJobs(options.onJobs);
       };
@@ -275,6 +276,7 @@ export class LocalService {
         log,
         questionContext: (sessionId, messageId) => service.approvals.openQuestionContext(sessionId, messageId),
         kickoff: () => service.kickoff,
+        userActions: () => service.userActions,
         // 宿主先处理的话：结束任务（P4-12）、文字确认计划（2026-11-27 实测）；都不是就交给协调助手
         // 任务群里说的话只认停止这一个任务（AU-02 b 段）
         intercept: (sessionId, text, source, by, taskId) => {
@@ -309,7 +311,7 @@ export class LocalService {
       service.hosted = new HostedProcessService({ store, publish, log, dataRoot, ...(options.hostedLimits ? { limits: options.hostedLimits } : {}) });
       // 宿主代存文件（save_output）：协调助手只读，内容交给宿主存
       service.outputs = new OutputService({ store, publish, log, dataRoot });
-      service.userActions = new UserActionService({ store, publish, outputs: () => service.outputs });
+      service.userActions = new UserActionService({ store, publish, outputs: () => service.outputs, enqueue: (subtaskId, plan) => service.supervisor.enqueue(subtaskId, plan) });
       plans = new PlanService({ store, scheduler: service.scheduler, integration, supervisor: service.supervisor, kickoff: service.kickoff, publish, log });
       service.plans = plans;
       const tasks = new TaskService({ store, supervisor: service.supervisor, scheduler: service.scheduler, integration, dataRoot, publish });

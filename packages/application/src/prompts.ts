@@ -427,6 +427,20 @@ export function jobWakePrompt(goal: string, jobs: readonly { name: string; comma
 }
 
 /**
+ * 节点交了 needsUser、用户回了（E1）：续用同一个会话开新一轮，带上卡片和他的原话。不算返工。
+ * 回复是用户的原话，加引号、写明是原话：不能借它冒充 PalDock 的说明。
+ */
+export function userReplyPrompt(goal: string, card: { title: string; sendBack: string }, reply: string, declined: boolean): string {
+  return [
+    `你上一轮请用户做的事（卡片「${card.title}」，要他发回：${card.sendBack}）${declined ? '他不做了' : '他做了，发回来了'}。这一轮接着做原来的目标：${goal}`,
+    declined ? `他不做的原因（原话）：\n「${reply}」` : `他发回来的（原话）：\n「${reply}」`,
+    declined
+      ? '按他不做来处理：能换个办法达成目标就换，做不到就用 submit_result 交接，goalMet 填 false，写清楚缺什么。不要再要他做同一件事。'
+      : '用他发回来的接着做，做完用 submit_result 交接，goalMet 按结果如实填。还缺他那边的东西时可以再交 needsUser，写清楚这次要的和上次有什么不同。',
+  ].join('\n');
+}
+
+/**
  * 个人空间（AU-16）里协调助手的补充说明：接在协调助手的说明后面（只在个人空间里）。
  * 只读和工具拒绝由宿主保证，这里只说清楚它该怎么跟用户讲；「记一下」照实说现在记不下来，不要假装记了。
  */

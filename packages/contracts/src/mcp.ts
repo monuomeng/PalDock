@@ -11,6 +11,17 @@ const REVIEWER: readonly AgentRole[] = ['reviewer'];
 /** 干活的专业助手（审阅只读，不在里面）。 */
 const WORKERS: readonly AgentRole[] = ['developer', 'tester', 'docs', 'researcher'];
 
+/** 「需要你做」卡片的内容（E1）：协调助手的 request_user_action 和节点交接 submit_result.needsUser 共用。 */
+const UserActionArgs = z
+  .object({
+    title: z.string().trim().min(1).max(80).describe('一句话：要他做什么，例如「在你那边跑一段查询，把结果发回来」'),
+    steps: z.array(z.string().trim().min(1).max(500)).min(1).max(12).describe('步骤，一步一条'),
+    content: z.string().min(1).max(MAX_OUTPUT_BYTES).optional().describe('完整的查询或命令，原样给他'),
+    contentName: z.string().trim().min(1).max(120).optional().describe('内容太长另存成文件时用的文件名，例如「订单统计.sql」；不写按 .txt 存'),
+    sendBack: z.string().trim().min(1).max(500).describe('做完把什么发回来，例如「把结果表粘贴回来，或导出成 CSV 拖进对话」'),
+  })
+  .strict();
+
 /**
  * PalDock MCP 桥的工具：名字、哪些角色能用、参数。服务端按调用者令牌对应的角色校验，不信模型自报身份。
  * 这里只放已有后端的工具；跟进、取消、汇总等协调工具随主会话（P3-07）加入。
@@ -32,6 +43,9 @@ export const MCP_TOOLS = {
         goalMet: z
           .boolean()
           .describe('必填：这一步的目标达成了没有。没达成（命令失败、进程没起来、缺文件、被拒绝）填 false：如实报告失败不等于完成，PalDock 会交给用户决定'),
+        needsUser: UserActionArgs.optional().describe(
+          '只有用户能做的事（在他那边跑查询或命令、提供文件或数据、登录某个系统）才能接着做时填：PalDock 出一张「需要你做」卡片，这一步等他；他回了 PalDock 开新一轮、带上他的回复',
+        ),
       })
       .strict(),
   },
@@ -343,15 +357,7 @@ export const MCP_TOOLS = {
     description:
       '只有用户能做的事（在他那边跑查询或命令、提供文件或数据、登录某个系统）时用：PalDock 在对话里出一张「需要你做」卡片，写清做什么、做完把什么发回来。' +
       '完整的查询或命令放进 content，不要截断（太长 PalDock 会另存成文件，卡上写文件名）。发完这一轮就结束，等他回复；他回了 PalDock 会叫醒你并带上卡片原文。',
-    args: z
-      .object({
-        title: z.string().trim().min(1).max(80).describe('一句话：要他做什么，例如「在你那边跑一段查询，把结果发回来」'),
-        steps: z.array(z.string().trim().min(1).max(500)).min(1).max(12).describe('步骤，一步一条'),
-        content: z.string().min(1).max(MAX_OUTPUT_BYTES).optional().describe('完整的查询或命令，原样给他'),
-        contentName: z.string().trim().min(1).max(120).optional().describe('内容太长另存成文件时用的文件名，例如「订单统计.sql」；不写按 .txt 存'),
-        sendBack: z.string().trim().min(1).max(500).describe('做完把什么发回来，例如「把结果表粘贴回来，或导出成 CSV 拖进对话」'),
-      })
-      .strict(),
+    args: UserActionArgs,
   },
 } as const;
 

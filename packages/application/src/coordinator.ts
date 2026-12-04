@@ -22,7 +22,7 @@ import { headline, isResumeFailure, isUnmetClosed, P3_DEFAULTS, runMachine, task
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
-import { bindReply } from './user-actions.js';
+import { bindReply, type UserActionService } from './user-actions.js';
 import { capText, FRAME_CAPS } from './frame-caps.js';
 import { allowForTask } from './grant-exceptions.js';
 import { agentOfRole, executorOfRole } from './agent-service.js';
@@ -78,6 +78,8 @@ export interface CoordinatorDeps {
   questionContext?: (sessionId: string, triggerMessageId: number | null) => string | undefined;
   /** 开工会（AU-13）：作答那次唤醒展开全部问题；你答了开工会那张编号问题时交给它。延后取（开工会依赖调度器）。 */
   kickoff?: () => { wakeDetail(summary: string): string | undefined; replyFromUser(kickoffId: string, text: string, messageId: number | null): boolean } | undefined;
+  /** 「需要你做」卡片（E1）：节点在等的卡片你回了，交回那个步骤。延后取。 */
+  userActions?: () => Pick<UserActionService, 'answerNode'> | undefined;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -320,6 +322,12 @@ export class CoordinatorService {
   answerAction(actionId: string, expectedVersion: number, text: string, declined: boolean, idempotencyKey: string): void {
     const action = this.store.userActions.get(actionId);
     if (!action) throw new CodedError('not_found', '这张卡片不存在');
+    // 节点在等的卡片：回复交回那个步骤开新一轮，不唤醒协调助手
+    if (action.source === 'node') {
+      const actions = this.deps.userActions?.();
+      if (!actions) throw new CodedError('internal', '「需要你做」卡片的功能没启动');
+      return actions.answerNode(action, expectedVersion, text, declined);
+    }
     const body = declined ? `不做「${action.title}」：${text}` : text;
     this.ingest(action.sessionId, body, `act:${idempotencyKey}`, declined ? text : body, null, null, null, { actionId, expectedVersion, declined });
   }

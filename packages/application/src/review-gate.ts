@@ -82,6 +82,9 @@ export class ReviewGate {
     if (!subtask || !result) return;
     // 这一轮起了长任务、还没叫醒过成员（AU-14）：交付先不判，节点等长任务结束；结束后调度器叫醒成员一次，那一轮再判
     if (store.processes.jobsWaiting(subtask.id).length > 0) return this.holdForJobs(subtask);
+    // 交接时要你做事（E1 needsUser）：不判未达成、不判卡住，节点等你；你回了开新一轮（UserActionService.answerNode）
+    const asked = store.userActions.openOfSubtask(subtask.id).filter((a) => a.runId === runId);
+    if (asked.length > 0) return this.holdForUser(subtask, asked.map((a) => `「${a.title}」`).join('、'));
     // 这一轮要宿主启动的常驻进程还在等审批或在核实（AU-14）：先不判，核实完由 process.changed 再进来
     if (this.hostedOf(runId).pending) return;
     const role = AgentRole.safeParse(subtask.role);
@@ -222,6 +225,12 @@ export class ReviewGate {
     const { store } = this.deps;
     const names = store.processes.jobsWaiting(subtask.id).map((j) => `「${j.name}」`).join('、');
     this.deps.publish(store.transaction(() => [...store.tasks.transitionSubtask(subtask.id, subtask.version, 'waiting_dependency', `等长任务结束：${names}`).events, ...settleTask(store, subtask.taskId)]));
+  }
+
+  /** 等你做事（E1）：交付后节点转等待，不占会话；任务里写「等你」。 */
+  private holdForUser(subtask: SubtaskRecord, titles: string): void {
+    const { store } = this.deps;
+    this.deps.publish(store.transaction(() => [...store.tasks.transitionSubtask(subtask.id, subtask.version, 'waiting_dependency', `等你：${titles}`).events, ...settleTask(store, subtask.taskId)]));
   }
 
   /** 最近一次工作 Run 有没有产出（改动或交接说明）。 */

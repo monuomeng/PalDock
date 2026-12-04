@@ -1,4 +1,8 @@
-import { CodedError, USER_ACTION_INLINE_BYTES, USER_ACTION_INLINE_LINES, type McpToolArgs, type PersistentEvent, type StorePort, type UserActionRecord } from '@paldock/contracts';
+import { CodedError, USER_ACTION_INLINE_BYTES, USER_ACTION_INLINE_LINES, type McpToolArgs, type NewUserAction, type PersistentEvent, type StorePort, type UserActionRecord } from '@paldock/contracts';
+import { taskMachine } from '@paldock/domain';
+import { landingSession, originSession } from './landing-session.js';
+import { userReplyPrompt } from './prompts.js';
+import { settleTask } from './transitions.js';
 import type { OutputService } from './output-service.js';
 
 /** 一个对话里最多同时有几张卡片在等你：多了他也顾不过来，也免得对话详情一帧装不下。 */
@@ -9,6 +13,8 @@ const WAKE_CONTENT_CHARS = 2000;
 export interface UserActionDeps {
   store: StorePort;
   publish(events: PersistentEvent[]): void;
+  /** 节点的卡片回了：开新一轮（续用同一个会话）。 */
+  enqueue?: (subtaskId: string, plan: { prompt: string; threadId?: string }) => void;
   /** 太长的内容另存到任务的输出目录。 */
   outputs: () => OutputService | undefined;
 }
@@ -33,7 +39,65 @@ export class UserActionService {
     const run = store.runs.getRun(runId);
     const session = run?.sessionId ? store.coordinator.getMainSession(run.sessionId) : undefined;
     if (!run || !session) throw new CodedError('bad_request', '只有对话里的协调助手能发「需要你做」卡片');
-    if (store.userActions.openOfSession(session.sessionId).length >= MAX_OPEN_ACTIONS) {
+    const record = this.create(runId, { workspaceId: session.workspaceId, taskId: session.taskId, sessionId: session.sessionId, subtaskId: null, source: 'coordinator' }, args);
+    return { actionId: record.id, next: '卡片已经出在对话里了。这一轮到此结束，不要再说一遍卡片内容；他回复后 PalDock 会叫醒你，唤醒里带着这张卡片。' };
+  }
+
+  /**
+   * 计划节点的成员交接时带了 needsUser（3.2）：卡片出在任务的发起对话里（没有发起对话的落到项目最近活跃的对话），节点等你。
+   * 闸门见到这张卡片不判未达成、不判卡住（ReviewGate.afterWork）；你回了由 answerNode 开新一轮。
+   */
+  requestFromNode(runId: string, args: McpToolArgs<'request_user_action'>): UserActionRecord {
+    const { store } = this.deps;
+    const run = store.runs.getRun(runId);
+    const subtask = run && store.tasks.getSubtask(run.subtaskId);
+    const task = subtask && store.tasks.getTask(subtask.taskId);
+    if (!run || !subtask?.planId || !task) throw new CodedError('bad_request', '只有计划里的步骤能在交接时要用户做事');
+    const session = originSession(store, task.id) ?? landingSession(store, task.workspaceId, this.deps.publish);
+    return this.create(runId, { workspaceId: task.workspaceId, taskId: task.id, sessionId: session.sessionId, subtaskId: subtask.id, source: 'node' }, args);
+  }
+
+  /**
+   * 节点的卡片你回了（卡片上「我发回来了」「不做了」）：你的话进发起对话（不唤醒协调助手），卡片关掉，
+   * 节点放回排队、续用同一个会话开新一轮，带上卡片和你的原话。不记审阅结论，不算返工。
+   * 同一张卡片同样的话重发（网络重发）：已经这样关了就当处理过。
+   */
+  answerNode(action: UserActionRecord, expectedVersion: number, text: string, declined: boolean): void {
+    const { store } = this.deps;
+    const status = declined ? 'declined' : 'answered';
+    if (action.status === status && action.reply === text) return;
+    const subtask = action.subtaskId ? store.tasks.getSubtask(action.subtaskId) : undefined;
+    if (!subtask) throw new CodedError('not_found', '等这张卡片的步骤不在了');
+    const events = store.transaction(() => {
+      const message = store.messages.append(action.sessionId, 'user', declined ? `不做「${action.title}」：${text}` : text, null, null, null, null, action.taskId);
+      const closed = store.userActions.close(action.id, expectedVersion, status, text, message.record.id);
+      // 步骤还在等你（没被叫停、没被别处改过）才放回排队
+      const resume = subtask.status === 'waiting_dependency' && store.userActions.openOfSubtask(subtask.id).length === 0;
+      const moved = resume ? store.tasks.transitionSubtask(subtask.id, subtask.version, 'queued', declined ? `你不做「${action.title}」` : `你发回来了「${action.title}」`).events : [];
+      return { all: [...message.events, ...closed.events, ...moved, ...(resume ? settleTask(store, subtask.taskId) : [])], resume };
+    });
+    this.deps.publish(events.all);
+    if (!events.resume) return;
+    const thread = store.runs.latestRun(subtask.id)?.nativeThreadId;
+    this.deps.enqueue?.(subtask.id, { prompt: userReplyPrompt(subtask.goal, action, text, declined), ...(thread ? { threadId: thread } : {}) });
+  }
+
+  /** 任务叫停或结束：节点在等你的卡片作废（等的那一方已经不在了）。 */
+  onEvents(events: readonly PersistentEvent[]): void {
+    for (const event of events) {
+      if (event.type === 'task.stop_requested' || (event.type === 'task.status_changed' && taskMachine.isTerminal(event.payload.to))) this.voidOfTask(event.aggregateId);
+    }
+  }
+
+  private voidOfTask(taskId: string): void {
+    const { store } = this.deps;
+    const open = store.tasks.listSubtasks(taskId).flatMap((s) => store.userActions.openOfSubtask(s.id));
+    if (open.length > 0) this.deps.publish(store.transaction(() => open.flatMap((a) => store.userActions.close(a.id, a.version, 'void', null, null).events)));
+  }
+
+  private create(runId: string, where: Pick<NewUserAction, 'workspaceId' | 'taskId' | 'sessionId' | 'subtaskId' | 'source'>, args: McpToolArgs<'request_user_action'>): UserActionRecord {
+    const { store } = this.deps;
+    if (store.userActions.openOfSession(where.sessionId).length >= MAX_OPEN_ACTIONS) {
       throw new CodedError('bad_request', `这个对话里已经有 ${MAX_OPEN_ACTIONS} 张卡片在等用户，先等他回，或在回复里问他还要不要做`);
     }
     const content = args.content ?? null;
@@ -42,12 +106,8 @@ export class UserActionService {
     const long = content !== null && (bytes > USER_ACTION_INLINE_BYTES || lineCount(content) > USER_ACTION_INLINE_LINES);
     const contentPath = long ? this.saveLong(runId, args.contentName ?? '需要你做.txt', content) : null;
     const { record, events } = store.userActions.create({
-      workspaceId: session.workspaceId,
-      taskId: session.taskId,
-      sessionId: session.sessionId,
+      ...where,
       runId,
-      subtaskId: null,
-      source: 'coordinator',
       title: args.title,
       steps: args.steps,
       content: long ? null : content,
@@ -56,7 +116,7 @@ export class UserActionService {
       sendBack: args.sendBack,
     });
     this.deps.publish(events);
-    return { actionId: record.id, next: '卡片已经出在对话里了。这一轮到此结束，不要再说一遍卡片内容；他回复后 PalDock 会叫醒你，唤醒里带着这张卡片。' };
+    return record;
   }
 
   private saveLong(runId: string, name: string, content: string): string {
