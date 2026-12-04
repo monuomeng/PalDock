@@ -53,8 +53,8 @@ const WAIT = {
   starting: '它这一轮刚开始，准备好就交给它',
   busy: '这一步有别的 Run 在跑，跑完再交给它',
 } as const;
-/** 还会自己开工的步骤：@ 排着，开工时带上。 */
-const WILL_START: ReadonlySet<string> = new Set(['draft', 'queued', 'waiting_dependency', 'blocked']);
+/** 还会自己开工的步骤：@ 排着，开工时带上。卡住的要等你处理才会再开工，不算（开答复轮，监督线程 11:02Z）。 */
+const WILL_START: ReadonlySet<string> = new Set(['draft', 'queued', 'waiting_dependency']);
 const STARTED = { resumed: '新开了一轮答复（续用它原来的会话）', handoff: '新开一轮，带上之前的交接', fresh: '新开一轮（原来的会话续不上）' } as const;
 const NO_REPLY = '答复轮结束时没有回复，PalDock 不会自动重发';
 const REPLY_FAILED = '答复轮没正常结束，没拿到答复，PalDock 不会自动重发';

@@ -366,6 +366,7 @@ describe('答复轮（AU-09 3b）', () => {
     const a = say(taskId, member.id, '一');
     const reply = await until(() => runtime.runs[1], Boolean, '答复轮开始');
     await until(() => get(a.id).status, (s) => s === 'delivered', '开起来');
+    await until(() => [...supervisor['live'].values()].some((l: { run: { id: string }; handle?: unknown }) => l.run.id === reply.request.runId && l.handle), Boolean, '执行器开好');
     reply.emit({ type: 'failed', reason: 'boom' } as RuntimeEvent);
     await until(() => get(a.id).status, (s) => s === 'unknown', '失败');
     expect(get(a.id).reason).toContain('没正常结束');
@@ -374,6 +375,7 @@ describe('答复轮（AU-09 3b）', () => {
     const b = say(taskId, member.id, '二');
     const second = await until(() => runtime.runs[2], Boolean, '第二轮答复');
     await until(() => get(b.id).status, (s) => s === 'delivered', '开起来');
+    await until(() => supervisor.liveRunOf(subtaskId)?.ready, Boolean, '第二轮开好');
     mentions.onEvents(store.transaction(() => store.tasks.requestStop(taskId, 'desktop')));
     supervisor.cancel(subtaskId);
     await until(() => get(b.id).status, (s) => s === 'undelivered', '叫停');
@@ -417,6 +419,19 @@ describe('答复轮的几种开法、审阅时等审完、reply_in_group（AU-09
     expect(reply.request.resumeThreadId).toBeUndefined();
     await until(() => get(m.id).status, (s) => s === 'delivered', '开起来');
     expect(get(m.id).reason).toBe('新开一轮（原来的会话续不上）');
+  });
+
+  it('这一步卡住了（这一轮失败）：不排着等开工，开答复轮', async () => {
+    await setup('claude');
+    const { taskId, subtaskId, member, run } = await running();
+    run.emit({ type: 'failed', reason: 'boom' } as RuntimeEvent);
+    await until(() => supervisor.liveRunOf(subtaskId), (r) => r === undefined, '这一轮结束');
+    expect(store.tasks.getSubtask(subtaskId)!.status).toBe('blocked');
+    const m = say(taskId, member.id, '卡在哪了');
+    const reply = await until(() => runtime.runs.find((r) => store.runs.getRun(r.request.runId)!.purpose === 'reply'), Boolean, '答复轮开始');
+    expect(reply.request.prompt).toContain('卡在哪了');
+    await until(() => get(m.id).status, (s) => s === 'delivered', '开起来');
+    expect(store.tasks.getSubtask(subtaskId)!.status).toBe('blocked');
   });
 
   it('答复轮到时没答完：停掉这一轮，不动节点，没答的记送达未知并写明超时', async () => {
