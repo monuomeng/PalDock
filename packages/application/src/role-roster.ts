@@ -14,6 +14,14 @@ export function rolesToAdd(store: StorePort, workspaceId: string, roles: readonl
   });
 }
 
+/**
+ * 计划里没有一个节点会改文件（各角色在这个项目里都是只读）：这类只读调研协调助手在对话里自己查就行（2026-12-04 Willem 定），
+ * 计划卡片上提示「改成直接查」，也不自动确认。
+ */
+export function writesNothing(store: StorePort, workspaceId: string, roles: readonly string[]): boolean {
+  return roles.every((role) => store.projectSettings.role(workspaceId, role).isolation === 'readonly');
+}
+
 /** 确认计划时调用（在确认的事务里）：加上没启用的角色，来源记这个任务。 */
 export function addRolesForTask(store: StorePort, workspaceId: string, taskId: string, roles: readonly string[]): PersistentEvent[] {
   return [...new Set(roles)].flatMap((role) => store.projectSettings.enableForTask(workspaceId, role, taskId)?.events ?? []);

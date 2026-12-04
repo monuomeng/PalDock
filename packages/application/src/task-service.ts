@@ -55,7 +55,7 @@ import { membersOf, memberViews, withMembers } from './members.js';
 import { originSession, recentSessions } from './landing-session.js';
 import { recordFormRequirement } from './requirements.js';
 import { canShareTask, modeOf, sharedOverride } from './project-policy.js';
-import { addRolesForTask, rolesToAdd } from './role-roster.js';
+import { addRolesForTask, rolesToAdd, writesNothing } from './role-roster.js';
 import { PERSONAL_SETTINGS_FIXED, personalRefusal } from './personal-space.js';
 
 export interface CreateTaskInput {
@@ -451,6 +451,7 @@ export class TaskService {
       ...group,
       preflight: this.store.plans.preflight(plan.id) ?? null,
       adds: pending ? rolesToAdd(this.store, task.workspaceId, nodes.map((n) => n.node.role)) : [],
+      readOnlyPlan: pending && writesNothing(this.store, task.workspaceId, nodes.map((n) => n.node.role)),
       canShare: pending && canShareTask(this.store, task),
       sharedOverride: sharedOverride(this.store, task),
       actions: { confirm: pending, reject: pending, edit: pending },

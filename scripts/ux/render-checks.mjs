@@ -633,6 +633,7 @@ const lightPlan = async (patch) => {
       if (patch.checks) next.nodes = next.nodes.map((n, i) => ({ ...n, node: { ...n.node, checkCommand: i === 0 ? { executable: 'pnpm', args: ['test', '--', 'snake'] } : null } }));
       if (patch.running) next.confirmedRevision = 1, next.plan = { ...next.plan, revision: 2 };
       if (patch.removed) next.adds = next.adds.map((a) => ({ ...a, removedByYou: true }));
+      if (patch.readonly) next.readOnlyPlan = true;
       return next;
     });
     f['chat.get'] = c;
@@ -652,6 +653,7 @@ const lightPlan = async (patch) => {
       link: card.querySelector('.plan-edit-link')?.textContent,
       adds: card.querySelector('[data-e2e="plan-adds"]')?.textContent ?? null,
       addsWarn: !!card.querySelector('[data-e2e="plan-adds"].warning'),
+      readonly: card.querySelector('[data-e2e="plan-readonly"]')?.textContent ?? null,
     };
   });
 };
@@ -664,6 +666,7 @@ check(
 check('计划用到项目里还没有的助手（AU-22）：卡上写「确认后会加上」，第一次加的不标提醒色', simple.adds === '确认后会加上：测试助手。' && !simple.addsWarn, JSON.stringify(simple));
 const readd = await lightPlan({ removed: 1 });
 check('你撤掉过的助手又被用到（AU-22）：卡上写明要你点确认、不会自动开始，标提醒色', readd.adds === '确认后会加上：测试助手。测试助手是你撤掉过的，这份计划要你点确认，不会自动开始。' && readd.addsWarn, JSON.stringify(readd));
+check('会改文件的计划不出「改成直接查」', simple.readonly === null, JSON.stringify(simple));
 const withChecks = await lightPlan({ checks: 1 });
 check('有检查命令：卡上写「确认计划也就确认了这 N 条检查命令」，展开看得到命令原文', withChecks.checks === '确认计划也就确认了这 1 条检查命令（以你的账户权限运行、可以联网）' && withChecks.checkText.includes('pnpm test -- snake'), JSON.stringify(withChecks));
 // 改一下：点了才出意见框，发出去就是退回（带意见）；不做了：再确认一次才取消任务
@@ -685,6 +688,15 @@ const quitAsk = await page.evaluate(() => ({ text: document.querySelector('[data
 await page.click('[data-e2e="plan-quit-confirm"]');
 await page.waitForFunction(() => window.__sent.some(([n]) => n === 'task.cancel'));
 check('「改一下」点了才出意见框，发出去是带意见的退回；「不做了」先问一次，确定后才取消任务', rejected.note === '第二步先不要' && quitAsk.text?.includes('任务会取消') && !quitAsk.sent, JSON.stringify({ rejected, quitAsk }));
+const readonlyPlan = await lightPlan({ readonly: 1 });
+await page.click('[data-e2e="plan-ask-directly"]');
+await page.waitForFunction(() => window.__sent.some(([n, a]) => n === 'plan.reject' && a.note?.includes('直接查')));
+const askDirectly = await page.evaluate(() => window.__sent.findLast(([n]) => n === 'plan.reject')[1]);
+check(
+  '不改任何文件的计划（2026-12-04 只读调研）：卡上写可以让协调助手直接查、不会自动开始；「改成直接查」是带这句话的退回',
+  readonlyPlan.readonly?.includes('不会改任何文件') && readonlyPlan.readonly.includes('不会自动开始') && askDirectly.note.startsWith('这份计划不会改任何文件，不用派给助手'),
+  JSON.stringify({ readonlyPlan: readonlyPlan.readonly, askDirectly }),
+);
 const revision = await lightPlan({ running: 1 });
 check('在跑的任务提新一版：按钮是「确认，换成这一版」「改一下」「不换，按第 1 版继续」', revision.buttons.join() === '确认，换成这一版,改一下,不换，按第 1 版继续', JSON.stringify(revision.buttons));
 await page.evaluate(() => {

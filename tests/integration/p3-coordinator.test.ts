@@ -407,7 +407,7 @@ describe('协调助手主会话', () => {
     await setup();
     say('开始');
     const first = await nthRun(1);
-    const { planId } = await first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [{ ...node, role: 'reviewer' }] }) as { planId: string };
+    const { planId } = await first.call('propose_plan', { title: '记住我', goal: '加记住我', nodes: [{ ...node, role: 'researcher' }] }) as { planId: string };
     first.reply('计划已提');
     await waitIdle();
     await plans.confirm(planId, store.plans.getPlan(planId)!.version, '记得补文档');

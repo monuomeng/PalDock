@@ -66,10 +66,25 @@ export function chatPlanCard(detail: PlanDetail, title: string, act: Act): HTMLE
     running !== null ? h('p', { class: 'hint' }, `正在执行的是第 ${running} 版。换成这一版后，没变的步骤沿用原结论，改了的步骤重新执行，删掉的步骤取消。`) : null,
     steps,
     addsNote(detail.adds),
+    readOnlyNote(detail, act),
     safety,
     auto,
     decideRow(detail, running, act),
     h('p', { class: 'hint' }, '也可以直接在下面的输入框里说要改哪一步，协调助手会提新一版。', h('a', { href: taskLink(plan.taskId), class: 'plan-edit-link' }, '在任务页修改')),
+  );
+}
+
+/** 退回时交给协调助手的话：只读的事它自己在对话里查（2026-12-04 Willem 选「协调助手自己查」）。 */
+export const ASK_DIRECTLY = '这份计划不会改任何文件，不用派给助手：请你在这个对话里直接查，查完把结论告诉我。';
+
+/** 计划里没有一个步骤会改文件：提示可以让协调助手直接查，给一个按钮（就是带上面这句话的退回）。 */
+function readOnlyNote({ plan, readOnlyPlan }: PlanDetail, act: Act): HTMLElement | null {
+  if (!readOnlyPlan) return null;
+  return h(
+    'p',
+    { class: 'hint', 'data-e2e': 'plan-readonly' },
+    '这份计划不会改任何文件，可以直接让协调助手在对话里查，不用派工、开会和验收。不会自动开始。',
+    h('button', { type: 'button', 'data-e2e': 'plan-ask-directly', onclick: act(() => call('plan.reject', { planId: plan.id, expectedVersion: plan.version, note: ASK_DIRECTLY })) }, '改成直接查'),
   );
 }
 

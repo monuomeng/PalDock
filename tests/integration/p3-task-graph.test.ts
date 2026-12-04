@@ -166,7 +166,7 @@ async function propose(title = '加记住我'): Promise<{ taskId: string; planId
   return (await gateway.call(caller, 'propose_plan', {
     title,
     goal: '给登录页加「记住我」',
-    nodes: [node('a', 'developer'), node('b', 'tester', ['a']), node('c', 'docs', ['a']), node('d', 'reviewer', ['b', 'c'])],
+    nodes: [node('a', 'developer'), node('b', 'tester', ['a']), node('c', 'docs', ['a']), node('d', 'researcher', ['b', 'c'])],
   })) as { taskId: string; planId: string };
 }
 

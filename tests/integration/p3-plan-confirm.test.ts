@@ -356,6 +356,20 @@ describe('P3 计划确认与自动处理记录', () => {
       expect(decisions()).toEqual([]);
     });
 
+    it('不改任何文件的计划（只有调研节点）：不自动确认，卡片标出可以改成直接查；有一个会改文件的节点就照常（2026-12-04）', async () => {
+      await setup();
+      quick(30);
+      const research = await propose([{ key: 'r', role: 'researcher' }]);
+      expect(research.autoConfirmAt).toBeNull();
+      expect(tasks.getTask(research.taskId).plan!.readOnlyPlan).toBe(true);
+      const mixed = await propose([{ key: 'r', role: 'researcher' }, { key: 'a', dependsOn: ['r'] }]);
+      expect(tasks.getTask(mixed.taskId).plan!.readOnlyPlan).toBe(false);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(store.plans.getPlan(research.id)!.status).toBe('proposed');
+      await plans.confirm(research.id, version(research.id));
+      expect(tasks.getTask(research.taskId).plan!.readOnlyPlan).toBe(false);
+    });
+
     it('项目关掉「简单计划自动确认」后不自动确认', async () => {
       await setup();
       quick(30);

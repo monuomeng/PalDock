@@ -13,7 +13,7 @@ export const NODE_KEY_PATTERN = /^[a-z][a-z0-9-]{0,23}$/;
 export const PlanNodeInput = z
   .object({
     key: z.string().regex(NODE_KEY_PATTERN, '节点键只能用小写字母、数字和连字符，且以字母开头（最多 24 个字符）').describe('节点键，例如 dev、test'),
-    role: z.string().min(1).max(32).describe('专业助手角色：developer、tester、reviewer、docs、researcher'),
+    role: z.string().min(1).max(32).describe('专业助手角色：developer、tester、docs、researcher（审阅由 PalDock 在交付后自动安排，不能当节点）'),
     title: z.string().trim().min(1).max(80).describe('一句话标题'),
     goal: z.string().trim().min(1).max(4000).describe('这个子任务要做什么、做到什么程度算完成'),
     paths: z.array(z.string().min(1).max(200)).max(20).default([]).describe('相关的文件或目录（项目内相对路径）'),
@@ -252,6 +252,8 @@ export interface PlanDetail {
   members?: TaskMemberView[];
   /** 确认这份计划时会加上的助手（AU-22，这个项目还没启用的）；只在等确认时有。 */
   adds: RoleAddition[];
+  /** 等确认的计划里没有一个节点会改文件（只读调研）：卡片上提示可以改成让协调助手直接查。 */
+  readOnlyPlan: boolean;
   /** edit：计划还在等确认时可以改执行器、检查命令或删节点。 */
   actions: { confirm: boolean; reject: boolean; edit: boolean };
   /** 当前在执行的那一版（这一版是运行中提出的新一版时才和 plan 不同）。 */

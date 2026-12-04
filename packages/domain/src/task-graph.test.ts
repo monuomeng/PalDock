@@ -31,6 +31,10 @@ describe('validatePlan', () => {
     expect(() => validatePlan([node('a', [], { role: 'magician' })], ROLES)).toThrow(/没有角色 magician/);
   });
 
+  it('审阅助手不能当节点执行者，哪怕调用方把它算进了可派的角色', () => {
+    expect(() => validatePlan([node('a'), node('count', ['a'], { role: 'reviewer' })], new Set([...ROLES, 'reviewer']))).toThrow(/count：审阅由 PalDock 在交付后自动安排，不能当节点执行者/);
+  });
+
   it('依赖只能引用本计划内的其他节点，且不能有环', () => {
     expect(() => validatePlan([node('a', ['zzz'])], ROLES)).toThrow(/依赖的节点 zzz 不在计划里/);
     expect(() => validatePlan([node('a', ['a'])], ROLES)).toThrow(/不能依赖自己/);

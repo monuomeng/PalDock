@@ -6,7 +6,7 @@ import type { IntegrationService } from './integration.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { settleTask } from './transitions.js';
 import { recordPlanRequirement } from './requirements.js';
-import { addRolesForTask, rolesToAdd } from './role-roster.js';
+import { addRolesForTask, rolesToAdd, writesNothing } from './role-roster.js';
 
 export interface PlanServiceDeps {
   store: StorePort;
@@ -167,9 +167,13 @@ export class PlanService {
     const workspace = task && store.tasks.getWorkspace(task.workspaceId);
     if (blocking(store.plans.preflight(plan.id))) return false;
     const nodes = store.plans.nodes(plan.id);
+    if (!task || !workspace) return false;
+    const roles = nodes.map((n) => n.role);
     // 你撤掉过的助手要加回来（AU-22）：要你点确认，不自动开始
-    const readds = task ? rolesToAdd(store, task.workspaceId, nodes.map((n) => n.role)).some((a) => a.removedByYou) : false;
-    return !!workspace && workspace.autoPolicy.autoConfirmSimplePlans && plan.status === 'proposed' && !readds && isSimplePlan(nodes, task!.status === 'draft');
+    const readds = rolesToAdd(store, task.workspaceId, roles).some((a) => a.removedByYou);
+    // 不改任何文件的计划：等你选「确认」还是「改成直接查」，不自动开始
+    if (readds || writesNothing(store, task.workspaceId, roles)) return false;
+    return workspace.autoPolicy.autoConfirmSimplePlans && plan.status === 'proposed' && isSimplePlan(nodes, task.status === 'draft');
   }
 
   private arm(planId: string, at: number): void {

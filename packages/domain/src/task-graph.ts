@@ -39,6 +39,9 @@ export function pathProblem(path: string): string | undefined {
  * 计划校验（提议和确认时各做一次）：节点数、节点键、角色、依赖引用、无环、路径。
  * knownRoles 是可以派单的角色（设置里有的，不含协调助手）。不通过时抛 bad_request，列出全部问题。
  */
+/** 计划里用审阅助手当执行者时的说法。 */
+export const REVIEWER_NODE = '审阅由 PalDock 在交付后自动安排，不能当节点执行者，请换成调研、开发等角色';
+
 export function validatePlan(nodes: readonly PlanNodeInput[], knownRoles: ReadonlySet<string>): void {
   const problems: string[] = [];
   if (nodes.length === 0) problems.push('计划至少要有一个子任务');
@@ -48,7 +51,9 @@ export function validatePlan(nodes: readonly PlanNodeInput[], knownRoles: Readon
     if (!NODE_KEY_PATTERN.test(node.key)) problems.push(`节点键不合法：${node.key}`);
     if (keys.has(node.key)) problems.push(`节点键重复：${node.key}`);
     keys.add(node.key);
-    if (!knownRoles.has(node.role)) problems.push(`${node.key}：没有角色 ${node.role}`);
+    // 审阅不能接活（2026-12-04 调研任务：审阅助手当执行者只会交审阅结论，工作 Run 里交不了差）；老计划里已有的照常显示，不迁移
+    if (node.role === 'reviewer') problems.push(`${node.key}：${REVIEWER_NODE}`);
+    else if (!knownRoles.has(node.role)) problems.push(`${node.key}：没有角色 ${node.role}`);
     for (const path of node.paths) {
       const problem = pathProblem(path);
       if (problem) problems.push(`${node.key}：${problem}`);

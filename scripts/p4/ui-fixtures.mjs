@@ -38,6 +38,7 @@ const plan = {
   confirmedRevision: 1,
   taskStatus: 'waiting_approval',
   adds: [],
+  readOnlyPlan: false,
 };
 // 对话页右栏「这个对话的任务」：已完成、已取消（计划仍是「已确认」）、等你确认的计划各一条（2026-11-30 实测已取消的还显示「已确认」）
 const sidePlan = (taskId, title, planStatus, taskStatus, statuses, min) => ({
@@ -50,6 +51,7 @@ const sidePlan = (taskId, title, planStatus, taskStatus, statuses, min) => ({
   confirmedRevision: planStatus === 'proposed' ? null : 1,
   taskStatus,
   adds: [],
+  readOnlyPlan: false,
 });
 // AU-00 开工预检：一次列多个问题，含一条很长的路径；四个选项（重新检查 / 照常开工 / 改用共享 / 退回）
 const preflightIssues = [
