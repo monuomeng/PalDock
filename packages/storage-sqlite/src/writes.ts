@@ -66,7 +66,10 @@ export function applyTransition<S extends string, T>(
   });
 }
 
-/** `*.status_changed` 事件载荷；reason 缺省时不写该字段。 */
+/**
+ * `*.status_changed` 事件载荷；reason 缺省时不写该字段。事件只带摘要：reason 截到契约上限 500 字，
+ * 全文留在行上（执行器的报错原文常比这长，原样写进事件就过不了契约、发不到桌面）。
+ */
 export function statusChanged<S extends string>(from: S, to: S, reason?: string) {
-  return reason === undefined ? { from, to } : { from, to, reason };
+  return reason === undefined ? { from, to } : { from, to, reason: reason.slice(0, 500) };
 }

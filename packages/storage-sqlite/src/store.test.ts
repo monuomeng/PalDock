@@ -149,6 +149,13 @@ describe('任务状态与事件', () => {
     expect(store.events.since(change.events[0]!.seq - 1, 10)).toEqual(change.events);
   });
 
+  it('状态变化的原因很长时（执行器的报错原文）事件里截到 500 字，照样过得了契约', () => {
+    const { task } = seedTask();
+    const change = store.tasks.transitionTask(task.id, 0, 'running', '错'.repeat(2000));
+    expect((change.events[0]!.payload as { reason: string }).reason).toHaveLength(500);
+    expect(store.events.unsendable.size).toBe(0);
+  });
+
   it('开工会那一轮的 Run 尝试次数是负数，run.created 照样过得了契约（2026-12-04：过不了时桌面会断开连接）', () => {
     const { sub, session } = seedTask();
     const kickoff = store.runs.createRun({ subtaskId: sub.id, sessionId: session.id, runtime: 'mock', purpose: 'kickoff' });
