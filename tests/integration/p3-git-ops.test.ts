@@ -688,6 +688,10 @@ describe('撤回助手的改动（AU-10）：只撤有写入证据的块，只�
     expect(read('big.txt')).toBe(lines(100));
     git(repo, 'apply', patch);
     expect(read('big.txt')).toBe(before);
+    // 不撤回也会清：服务启动时和之后每天调一次；7 天之内的留着
+    expect(ops.pruneReverted()).toBe(0);
+    expect(ops.pruneReverted(Date.now() + 8 * 24 * 3600_000)).toBe(1);
+    expect(existsSync(patch)).toBe(false);
   });
 
   it('留底存不下：不撤，卡片记失败', async () => {

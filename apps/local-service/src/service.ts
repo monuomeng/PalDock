@@ -226,6 +226,9 @@ export class LocalService {
       });
       // 上次批准后没执行完的 Git 卡片（执行中途退出）如实记失败（AU-06）
       gitOps.recoverUnfinished();
+      // 撤回留底保留 7 天（AU-10）：启动时清一次，之后每天一次
+      gitOps.pruneReverted();
+      setInterval(() => gitOps.pruneReverted(), 24 * 60 * 60 * 1000).unref();
       // 工作树清理（P4-17）：盘点只读，确认后由宿主执行
       const cleanup = new WorktreeCleanupService({ store, dataRoot, publish, log });
       service.mcp = new McpGateway({

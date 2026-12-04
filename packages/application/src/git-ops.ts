@@ -466,18 +466,32 @@ export class GitOpsService {
     }
   }
 
-  /** 撤回前留底：数据目录 reverted/卡片编号.patch，顺手清掉超过 7 天的（同工具输出的保留期）。返回文件路径。 */
+  /** 撤回前留底：数据目录 reverted/卡片编号.patch，存之前顺手清一次过期的。返回文件路径。 */
   private keepReverted(opId: string, patch: string): string {
     const dir = join(this.deps.dataRoot, 'reverted');
     mkdirSync(dir, { recursive: true });
-    const cutoff = Date.now() - REVERT_KEEP_MS;
-    for (const name of readdirSync(dir)) {
-      const file = join(dir, name);
-      if (statSync(file).mtimeMs < cutoff) rmSync(file, { force: true });
-    }
+    this.pruneReverted();
     const file = join(dir, `${opId}.patch`);
     writeFileSync(file, patch);
     return file;
+  }
+
+  /**
+   * 清掉超过 7 天的撤回留底（同工具输出的保留期）：服务启动时、之后每天一次、每次撤回前各清一次。返回删了几个。
+   * 目录不存在或读不了不算错（留底只是为了能恢复，清理失败不影响别的）。
+   */
+  pruneReverted(now = Date.now()): number {
+    const dir = join(this.deps.dataRoot, 'reverted');
+    let removed = 0;
+    try {
+      for (const name of readdirSync(dir)) {
+        const file = join(dir, name);
+        if (statSync(file).mtimeMs < now - REVERT_KEEP_MS) rmSync(file, { force: true }), removed++;
+      }
+    } catch {
+      // 还没撤回过
+    }
+    return removed;
   }
 
   /** 推送：只推预览时的那个提交；HEAD、推送地址、每个地址上分支的状态任一和预览时不同就作废。不强推（租约只用来核对远端没被别人动过）。 */
