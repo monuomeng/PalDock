@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { CoordinatorService, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, McpGateway, IntegrationService, approvalCard, approvalDecidedCard, revokeOnTaskEnd } from '@paldock/application';
-import { approvalView, canApproveRemotely } from '@paldock/domain';
+import { approvalView, canApproveRemotely, SAVED_GRANT_NOTE, SAVED_REMOTE_NOTE } from '@paldock/domain';
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -387,6 +387,45 @@ describe('任务代批（P4-15）', () => {
     expect(entries.find((e) => e.kind === 'request')).toMatchObject({ from: '测试助手', to: '协调助手', ref: a!.id });
     // 决定和结果分两层（AU-06）：批准了、还没收到结果时写「等待执行」，不写成已完成
     expect(entries.find((e) => e.kind === 'decision')?.text).toBe(`批准了 ${a!.id}；依据：验收要装测试依赖\n现在：协调助手已批准，等待执行`);
+  });
+
+  it('设置首页保存后那两句（AU-07）和实际行为一致：正在跑的一步按开始时的授权做完、下一步按新的；旧授权批的同范围例外作废；外面的审批等级点的时候按现在的', async () => {
+    expect(SAVED_GRANT_NOTE).toBe('正在跑的那一步按它开始时的设置做完，之后开始的步骤按新的走；按旧设置批过的「同范围不再问」一并作废。');
+    expect(SAVED_REMOTE_NOTE).toBe('在飞书 / Telegram 上能批到哪一级马上按新的，已经发出去的审批也在点的时候按新的判断。');
+    await setup();
+    const { run, taskId } = await startNode('tester', () => codex);
+    const cwd = run.request.cwd;
+    // 旧授权（默认：协调助手代批、联网可代批）下批过一次「本任务内同范围」
+    void run.ask(command('pnpm install --frozen-lockfile', cwd));
+    const [a] = await until(pending, (p) => p.length === 1, '交协调助手');
+    expect(a).toMatchObject({ routed_to: 'coordinator', grant_op: 'install_dependencies' });
+    await decide(a!.id, 'task');
+    expect(store.grants.exceptions(taskId)).toHaveLength(1);
+
+    // 保存：我来批、联网一律问我
+    const grant = store.grants.project(workspaceId);
+    publishAll(store.grants.setProject(workspaceId, grant.version, { approver: 'me', network: 'off' }).events);
+    expect(store.grants.exceptions(taskId)).toEqual([]);
+
+    // 正在跑的这一步：还按开始时的快照（联网交协调助手），但旧例外不再放行
+    void run.ask(command('pnpm install --frozen-lockfile', cwd));
+    const [b] = await until(pending, (p) => p.length === 1, '同一步再要联网');
+    expect(b).toMatchObject({ routed_to: 'coordinator', grant_op: 'install_dependencies' });
+
+    // 之后开始的一步：按新的，直接问你
+    codex.runs.length = 0;
+    const next = await startNode('tester', () => codex);
+    void next.run.ask(command('pnpm install --frozen-lockfile', next.run.request.cwd));
+    const asked = await until(pending, (p) => p.length === 2, '下一步要联网');
+    expect(asked[1]).toMatchObject({ routed_to: null, grant_op: 'install_dependencies' });
+
+    // 外面的审批等级：点按钮时读项目现在的等级
+    const ws = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setRemoteApprovalLevel(workspaceId, ws.version, 'L1');
+    expect(store.channels.approvalContext(asked[1]!.id)!.remoteApprovalLevel).toBe('L1');
+    const again = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setRemoteApprovalLevel(workspaceId, again.version, 'L0');
+    expect(store.channels.approvalContext(asked[1]!.id)!.remoteApprovalLevel).toBe('L0');
   });
 
   it('推送、首次沙箱外运行不交给协调助手；任务取消后例外失效', async () => {

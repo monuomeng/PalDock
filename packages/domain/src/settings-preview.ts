@@ -58,6 +58,14 @@ export function grantLines(rules: readonly GrantRule[]): string[] {
   ];
 }
 
+/**
+ * 设置首页保存「谁替我批」后写在底部的话（AU-07）。和实际行为对齐、由 p4-task-grant 的用例守住：
+ * 授权在每一步（Run）开始时记一份快照，正在跑的那一步按快照做完；项目授权一改，按旧授权批过的同范围例外作废；
+ * 外部渠道的审批等级在点按钮时按项目现在的等级判断。
+ */
+export const SAVED_GRANT_NOTE = '正在跑的那一步按它开始时的设置做完，之后开始的步骤按新的走；按旧设置批过的「同范围不再问」一并作废。';
+export const SAVED_REMOTE_NOTE = '在飞书 / Telegram 上能批到哪一级马上按新的，已经发出去的审批也在点的时候按新的判断。';
+
 /** 共享当前分支时多说的一句（这条拒绝不在授权档位里，宿主按命令拦）。 */
 export const SHARED_BRANCH_LINE = '项目用共享当前分支：助手自己运行的提交、推送、合并命令一律拒绝，由你在对话里指挥。';
 
