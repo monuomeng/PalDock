@@ -142,6 +142,42 @@ export class GitOpsService {
     return this.propose(ctx, runId, { kind: 'revert', head, scope, hunks, kept });
   }
 
+  /**
+   * 改要求登记时工作区里的差异（AU-10「三类差异」）：只看这个任务，宿主写进任务群，防止把你的改动算成助手的。
+   * 1. 登记时工作区已有的差异：有改动、但不是这个任务的 Run 期间改的，宿主只核实它们在，不说是谁写的；
+   * 2. 助手所改：每一行都和这个任务助手的写入记录核对上的块；
+   * 3. 归属不明：这个任务期间改的、核对不上的块（脚本写的、你同时改的、二进制等）。
+   * 独立 worktree 的任务改动在它自己的分支上，不在你的工作区里，只说一句。
+   */
+  async requirementDiffs(taskId: string): Promise<string> {
+    const { store } = this.deps;
+    const task = store.tasks.getTask(taskId);
+    const workspace = task && store.tasks.getWorkspace(task.workspaceId);
+    if (!task || !workspace) throw new CodedError('not_found', '任务不存在');
+    if (workspace.kind === 'personal') return '';
+    if (modeOf(store, task) !== 'current') {
+      const where = task.integrationBranch ? `任务分支 ${task.integrationBranch} ` : '任务自己的分支';
+      return `登记改要求时：这个任务的改动在${where}上，不在你的工作区里，PalDock 没动它们；要不要这些改动，看合不合并那个分支。`;
+    }
+    const ctx: GitContext = { workspaceId: workspace.id, repo: workspace.rootPath, sessionId: null, taskId, tasks: [taskId], projectShared: workspace.workspaceMode === 'current' };
+    const found = await this.attribution(ctx, { kind: 'task', label: `任务「${task.title}」`, taskIds: [taskId] });
+    if (found.dirty === 0) return '登记改要求时：项目目录里没有还没提交的改动。';
+    const mine = found.items.filter((h) => h.evidenced);
+    const unclear = found.items.filter((h) => !h.evidenced);
+    const names = (paths: readonly string[]) => {
+      const unique = [...new Set(paths)];
+      return `${unique.slice(0, 5).join('、')}${unique.length > 5 ? ` 等 ${unique.length} 个文件` : ''}`;
+    };
+    const lines = [
+      '登记改要求时，项目目录里还没提交的改动分三类（只看这个任务）：',
+      `1. 登记时工作区已有的差异：${found.earlier.length > 0 ? `${found.earlier.length} 个文件（${names(found.earlier)}），不是这个任务期间改的。PalDock 只能核实它们在，不说是谁写的` : '没有'}。`,
+      `2. 助手所改：${mine.length > 0 ? `${mine.length} 块（${names(mine.map((h) => h.path))}），每一行都和助手的写入记录核对上` : '没有'}。`,
+      `3. 归属不明：${unclear.length > 0 ? `${unclear.length} 块（${names(unclear.map((h) => h.path))}），这个任务期间改的，但核对不上助手的写入（脚本写的、你同时改的、二进制等）` : '没有'}。`,
+      `「先别改」只管之后的操作，这些改动都没动。${mine.length > 0 ? '要撤回第 2 类，跟协调助手说「撤回助手的改动」；第 1、3 类和暂存区不会动。' : ''}`,
+    ];
+    return lines.join('\n');
+  }
+
   /** 独立 worktree 的项目不出撤回卡片：说清助手的改动在哪个分支上。 */
   private worktreeRevertText(taskIds: string[]): string {
     const branches = taskIds.map((id) => this.deps.store.tasks.getTask(id)?.integrationBranch).filter((b): b is string => !!b);
@@ -172,12 +208,28 @@ export class GitOpsService {
    * 不按时间截断：已经提交的块在 HEAD 里，自然不在差异里；提交了任务 B 之后，任务 A 还没提交的块照样在。
    */
   private async scopedHunks(ctx: GitContext, scope: CommitScope): Promise<{ head: string; items: CommitHunk[]; staged: string[]; committed: string[] }> {
+    const found = await this.attribution(ctx, scope);
+    if (found.dirty === 0) throw new CodedError('bad_request', '工作区相对 HEAD 没有改动');
+    if (!found.touched) throw new CodedError('bad_request', `没有找到${scope.label}还没提交的改动`);
+    if (found.items.length === 0) throw new CodedError('bad_request', `${scope.label}的改动现在相对 HEAD 已经没有了`);
+    return found;
+  }
+
+  /**
+   * scopedHunks 的底层，不抛错：dirty 是工作区相对 HEAD 有改动的文件数；touched 表示范围内有 Run 改过其中的文件；
+   * earlier 是有改动、但不是范围内的 Run 期间改的文件（范围内的 Run 没碰过，或者只有不列出的块），改要求登记时算第 1 类（AU-10）。
+   */
+  private async attribution(
+    ctx: GitContext,
+    scope: CommitScope,
+  ): Promise<{ head: string; dirty: number; touched: boolean; items: CommitHunk[]; staged: string[]; committed: string[]; earlier: string[] }> {
     const { store } = this.deps;
     const { head } = await branchAndHead(ctx.repo);
     const scratch = this.scratch();
     const nowTree = await snapshotTree(ctx.repo, scratch);
     const dirty = new Set(await treeChangedFiles(ctx.repo, head, nowTree));
-    if (dirty.size === 0) throw new CodedError('bad_request', '工作区相对 HEAD 没有改动');
+    const none = { head, dirty: dirty.size, touched: false, items: [], staged: [], committed: [], earlier: [...dirty] };
+    if (dirty.size === 0) return none;
     const all = store.git.snapshotsOfWorkspace(ctx.workspaceId, SCOPE_LIMIT);
     const inScope = (taskId: string) => scope.kind === 'project' || scope.taskIds.includes(taskId);
     let first = -1;
@@ -202,7 +254,7 @@ export class GitOpsService {
       if (!changed) since.set(from, (changed = new Set(await treeChangedFiles(ctx.repo, from, head))));
       if (changed.has(f)) committed.push(f);
     }
-    if (first < 0) throw new CodedError('bad_request', `没有找到${scope.label}还没提交的改动`);
+    if (first < 0) return { ...none, committed };
     // 从范围内第一次相关的 Run 起，项目里所有的 Run 都进快照链（别的任务的改动才能认成别的任务的）
     const chain = all.slice(first);
     const writes = new Map<string, RunWriteRecord[]>();
@@ -223,13 +275,18 @@ export class GitOpsService {
     const staged = nul(await git(ctx.repo, ['diff', '--cached', '--no-renames', '--name-only', '-z']));
     const stagedSet = new Set(staged);
     const scoped = (id: string) => scopedRuns.has(id);
+    const earlier = new Set([...dirty].filter((f) => !files.has(f)));
     const items: CommitHunk[] = attributed.flatMap(({ hunk, owners, lineless, fileRuns }) => {
       const base = { id: hunk.id, path: hunk.path, patch: hunk.header + hunk.body, stagedByUser: stagedSet.has(hunk.path) };
       if (lineless) {
+        if (!fileRuns.some(scoped)) earlier.add(hunk.path);
         return fileRuns.some(scoped) ? [{ ...base, evidenced: false, note: '没有可以逐行核对的内容（二进制、改权限等），默认不勾' }] : [];
       }
       const { show, evidenced } = classifyHunk(owners, scoped);
-      if (!show) return [];
+      if (!show) {
+        earlier.add(hunk.path);
+        return [];
+      }
       const note = evidenced
         ? '助手写的（和它的写入记录逐行核对上了）'
         : owners.some((o) => o.kind === 'other' || !scoped(o.runId))
@@ -237,8 +294,7 @@ export class GitOpsService {
           : '这次任务期间发生、但核对不上助手的写入（你同时改的、命令写的或证据对不上），默认不勾';
       return [{ ...base, evidenced, note }];
     });
-    if (items.length === 0) throw new CodedError('bad_request', `${scope.label}的改动现在相对 HEAD 已经没有了`);
-    return { head, items, staged, committed };
+    return { head, dirty: dirty.size, touched: true, items, staged, committed, earlier: [...earlier] };
   }
 
   // ---- 推送 ----

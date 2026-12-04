@@ -322,7 +322,7 @@ export class LocalService {
       // 宿主代存文件（save_output）：协调助手只读，内容交给宿主存
       service.outputs = new OutputService({ store, publish, log, dataRoot });
       service.userActions = new UserActionService({ store, publish, outputs: () => service.outputs, enqueue: (subtaskId, plan) => service.supervisor.enqueue(subtaskId, plan) });
-      service.mentions = new MentionService({ store, supervisor: service.supervisor, publish, poke: (sessionId) => service.coordinator.poke(sessionId), log });
+      service.mentions = new MentionService({ store, supervisor: service.supervisor, publish, poke: (sessionId) => service.coordinator.poke(sessionId), log, requirementDiffs: (taskId) => gitOps.requirementDiffs(taskId) });
       plans = new PlanService({ store, scheduler: service.scheduler, integration, supervisor: service.supervisor, kickoff: service.kickoff, publish, log });
       service.plans = plans;
       const tasks = new TaskService({ store, supervisor: service.supervisor, scheduler: service.scheduler, integration, dataRoot, publish });
@@ -596,6 +596,8 @@ export class LocalService {
     // 托管的进程先停掉并核实（AU-14 规则 4），和结束执行器同时进行
     await Promise.all([this.hosted.shutdown(), this.supervisor.stop()]);
     await this.integration.idle();
+    // 改要求登记后还在算的三类差异（AU-10）：等它写完再关库
+    await Promise.all(this.mentions?.diffsPending ?? []);
     this.broadcast(this.store.interruptActiveWork('应用退出').events);
     for (const socket of this.sockets) socket.end();
     // 外部客户端不一定配合关连接：给一点时间收尾，然后强制断开

@@ -753,6 +753,42 @@ describe('撤回助手的改动（AU-10）：只撤有写入证据的块，只�
   });
 });
 
+describe('改要求登记时的三类差异（AU-10）', () => {
+  it('登记前就有的、助手写的、这个任务期间核对不上的分开列；只看这个任务，别的任务的改动算第 1 类', async () => {
+    await setup({ 'big.txt': lines(100), 'notes.txt': 'n\n', 'other.txt': 'o\n' });
+    // 开工前你已经改了 notes.txt
+    write('notes.txt', 'n\n你开工前改的\n');
+    const other = planTask(chat2, '别的任务');
+    await assistantRun(other, (w) => w.replace('other.txt', 'o\n', 'o\n别的任务的\n'));
+    const task = planTask(chat1, '改第 80 行');
+    await assistantRun(task, (w) => {
+      w.replace('big.txt', 'line 80\n', 'line 80 (助手)\n');
+      // 同一轮里第 20 行也变了，没有写入记录（脚本写的或你同时改的）
+      write('big.txt', read('big.txt').replace('line 20\n', 'line 20 (没有记录)\n'));
+    });
+    const text = await ops.requirementDiffs(task.taskId);
+    expect(text.split('\n')).toEqual([
+      '登记改要求时，项目目录里还没提交的改动分三类（只看这个任务）：',
+      '1. 登记时工作区已有的差异：2 个文件（notes.txt、other.txt），不是这个任务期间改的。PalDock 只能核实它们在，不说是谁写的。',
+      '2. 助手所改：1 块（big.txt），每一行都和助手的写入记录核对上。',
+      '3. 归属不明：1 块（big.txt），这个任务期间改的，但核对不上助手的写入（脚本写的、你同时改的、二进制等）。',
+      '「先别改」只管之后的操作，这些改动都没动。要撤回第 2 类，跟协调助手说「撤回助手的改动」；第 1、3 类和暂存区不会动。',
+    ]);
+    // 只是列出来：文件一个字没动
+    expect(read('big.txt')).toBe(lines(100, { 20: 'line 20 (没有记录)', 80: 'line 80 (助手)' }));
+  });
+
+  it('没有改动时说没有；独立 worktree 的任务说改动在它的分支上', async () => {
+    await setup();
+    const task = planTask(chat1, '还没写');
+    expect(await ops.requirementDiffs(task.taskId)).toBe('登记改要求时：项目目录里没有还没提交的改动。');
+    const ws = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setWorkspaceMode(ws.id, ws.version, 'worktree');
+    store.tasks.setIntegration(task.taskId, 'paldock/task-x', join(root, 'wt'), git(repo, 'rev-parse', 'HEAD'));
+    expect(await ops.requirementDiffs(task.taskId)).toBe('登记改要求时：这个任务的改动在任务分支 paldock/task-x 上，不在你的工作区里，PalDock 没动它们；要不要这些改动，看合不合并那个分支。');
+  });
+});
+
 describe('AU-00：项目用独立 worktree、这个任务改用共享当前分支', () => {
   it('这个对话里有改用共享的任务：提交、推送卡片照常；别的对话（没有这样的任务）仍然说项目用独立 worktree', async () => {
     await setup();

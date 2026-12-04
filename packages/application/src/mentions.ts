@@ -47,6 +47,8 @@ export interface MentionDeps {
   log(message: string): void;
   /** 答复轮最长多久（缺省 10 分钟），到了停掉、没答的记送达未知。 */
   replyTimeoutMs?: number;
+  /** 改要求登记时工作区里的三类差异（AU-10），宿主写进任务群；没给时不写。 */
+  requirementDiffs?(taskId: string): Promise<string>;
 }
 
 const REPLY_TIMEOUT_MS = 10 * 60_000;
@@ -377,12 +379,29 @@ export class MentionService {
       return { version: requirement.version, note, mention: judged.record, events };
     });
     this.deps.publish(result.events);
+    this.postDiffs(task);
     if (redo) {
       const thread = store.runs.latestRun(subtask.id)?.nativeThreadId;
       this.deps.supervisor.enqueue(subtask.id, { prompt: redoPrompt(result.version, mention.body), ...(thread ? { threadId: thread } : {}) });
     }
     return result;
   }
+
+  /** 登记改要求后，把那一刻工作区里的三类差异写进任务群（git 要跑一会儿，不挡登记本身；失败只记日志）。 */
+  private postDiffs(task: TaskRecord): void {
+    const diffs = this.deps.requirementDiffs;
+    if (!diffs) return;
+    const pending: Promise<void> = diffs(task.id)
+      .then((text) => {
+        if (text) this.deps.publish(this.hostSays(task, text));
+      })
+      .catch((error: unknown) => this.deps.log(`requirement diffs for ${task.id} failed: ${errorText(error)}`))
+      .finally(() => this.diffsPending.delete(pending));
+    this.diffsPending.add(pending);
+  }
+
+  /** 改要求登记后还在算的三类差异（测试和退出时等它写完）。 */
+  readonly diffsPending = new Set<Promise<void>>();
 
   /** 「只是问问」更正一条已经判为改要求的：追加一版，内容回到改之前那一版。 */
   private correct(mention: MentionRecord): MentionRecord {

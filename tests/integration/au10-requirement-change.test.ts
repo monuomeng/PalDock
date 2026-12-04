@@ -146,7 +146,7 @@ async function setup(evalOn = true) {
     onReplyFinished: (runId, text) => mentions.onReplyFinished(runId, text),
     onRunReleased: (subtaskId) => mentions.onRunReleased(subtaskId),
   });
-  mentions = new MentionService({ store, supervisor, publish, poke: () => {}, log });
+  mentions = new MentionService({ store, supervisor, publish, poke: () => {}, log, requirementDiffs: (taskId) => diffs(taskId) });
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   interrupts = [];
   delivery = new DeliveryService({
@@ -170,6 +170,8 @@ async function setup(evalOn = true) {
 afterEach(async () => {
   setCoordinatorEval(false);
   closing = true;
+  await Promise.all(mentions?.diffsPending ?? []);
+  diffs = async () => '';
   await supervisor?.stop();
   await integration?.idle();
   delivery?.stop();
@@ -221,6 +223,9 @@ const say = (taskId: string, memberId: string, text: string) => mentions.mention
 const mention = (id: string) => store.mentions.get(id)!;
 const turnOf = (node: string, purpose: RunRecord['purpose'], n = 0) => turns.filter((t) => t.node === node && t.purpose === purpose)[n];
 const hostLines = (taskId: string) => store.messages.ofTask(taskId).filter((m) => m.role === 'system').map((m) => m.body);
+
+/** 改要求登记时的三类差异（真实 git 的算法在 p3-git-ops 里测）：这里只看写不写进任务群、什么时候写。缺省什么都不写。 */
+let diffs: (taskId: string) => Promise<string> = async () => '';
 
 describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
   it('@ 先记待判定；这一轮正常结束、没登记改要求的记为追问，判通过放行下游，任务完成', async () => {
@@ -282,6 +287,35 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     const b = turnOf('b', 'work')!;
     expect(b.request.prompt).toContain(`v${v2.version}`);
     expect(store.launches.get(b.request.runId)?.requirementVersion).toBe(v2.version);
+  });
+
+  it('登记改要求后，宿主把那一刻工作区的三类差异写进任务群（排在回执之后）；算失败只记日志、不挡登记', async () => {
+    await setup();
+    const asked: string[] = [];
+    diffs = async (taskId) => (asked.push(taskId), '登记改要求时，项目目录里还没提交的改动分三类（只看这个任务）：…');
+    onTurn = (t) => (t.node === 'a' && t.purpose === 'work' ? 'hold' : undefined);
+    const { taskId, memberOf } = await runPlan([A, B]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const m = say(taskId, memberOf('a'), '只统计已付款的订单');
+    await until(() => mention(m.id).status, (s) => s === 'delivered', '送达');
+    gateway.call(a.caller, 'record_requirement_change', {});
+    await Promise.all(mentions.diffsPending);
+    expect(asked).toEqual([taskId]);
+    const lines = hostLines(taskId);
+    const receipt = lines.findIndex((b) => b.includes('要求记成 v'));
+    expect(receipt).toBeGreaterThanOrEqual(0);
+    expect(lines.findIndex((b) => b.startsWith('登记改要求时，项目目录里还没提交的改动分三类'))).toBeGreaterThan(receipt);
+    // 第二条 @，这次算差异失败：登记照样成功，任务群里不多写
+    diffs = async () => {
+      throw new Error('git 跑不动');
+    };
+    const m2 = say(taskId, memberOf('a'), '再加上退款的');
+    await until(() => mention(m2.id).status, (s) => s === 'delivered', '第二条送达');
+    expect(gateway.call(a.caller, 'record_requirement_change', {})).toMatchObject({ mentionId: m2.id });
+    await Promise.all(mentions.diffsPending);
+    expect(hostLines(taskId).filter((b) => b.startsWith('登记改要求时'))).toHaveLength(1);
+    a.finish();
+    await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
   });
 
   it('只认当前版本：这一步自己的要求在这一轮跑着时被改了、这一轮没看到（你替它判为改要求）：它的通过不算，交给你，原因写明版本', async () => {
