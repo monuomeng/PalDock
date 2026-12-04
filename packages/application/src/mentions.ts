@@ -71,6 +71,8 @@ const WAIT = {
   busy: '这一步有别的 Run 在跑，跑完再交给它',
   interrupting: '正在打断它这一轮，核实执行器退出后续用原会话开新一轮，带上这句',
 } as const;
+/** 这一步转到这几种状态时，排着的纠偏那句要改说明行或记未送达（holdCorrection）。 */
+const HOLDS_CORRECTION: ReadonlySet<string> = new Set(['blocked', 'failed', 'cancelled']);
 /** 开工时带在这一轮开头的两种：排着的 @、打断并纠偏的那句（AU-09 第 6 条）。 */
 const AT_START: ReadonlySet<string | null> = new Set(['turn_start', 'interrupt']);
 /** 还会自己开工的步骤：@ 排着，开工时带上。卡住的要等你处理才会再开工，不算（开答复轮，监督线程 11:02Z）。 */
@@ -79,7 +81,8 @@ const STARTED = { resumed: '新开了一轮答复（续用它原来的会话）'
 const NO_REPLY = '答复轮结束时没有回复，PalDock 不会自动重发';
 const REPLY_FAILED = '答复轮没正常结束，没拿到答复，PalDock 不会自动重发';
 const NOT_STARTED_RUN = '这一轮没开起来，没能确认交到没有，PalDock 不会自动重发';
-const CORRECTION_NOT_SENT = '这一步转阻塞了（打断后没能核实上一轮已经退出），纠偏没有发出；处理好这一步后再 @ 它';
+const CORRECTION_HELD = '这一步转阻塞了，还没开新一轮：你点「恢复」或「重新开始」时带上这句';
+const CORRECTION_DROPPED = '这一步已经结束（放弃或取消），纠偏没有发出';
 const RESTART_UNKNOWN = 'PalDock 重启时这条还在发送中，没能确认送到没有，PalDock 不会自动重发';
 
 /**
@@ -191,7 +194,7 @@ export class MentionService {
     for (const event of events) {
       try {
         if (event.type === 'task.stop_requested') this.undeliverStopped(event.aggregateId);
-        else if (event.type === 'subtask.status_changed' && event.payload.to === 'blocked') this.undeliverCorrection(event.aggregateId);
+        else if (event.type === 'subtask.status_changed' && HOLDS_CORRECTION.has(event.payload.to)) this.holdCorrection(event.aggregateId);
         else if (event.type === 'run.status_changed' && event.payload.to === 'running') this.onRunning(event.aggregateId);
         else if (event.type === 'run.status_changed' && runMachine.isTerminal(event.payload.to)) this.onRunEnded(event.aggregateId);
       } catch (error) {
@@ -285,6 +288,8 @@ export class MentionService {
    * 找到了算已读到，后面已经有答复算这一轮处理了；没找到、Codex（没有可查的记录）都记送达未知，不重发。
    */
   async recoverSending(): Promise<void> {
+    // 打断收尾时重启（AU-09 第 6 条）：存储层把这一步转成了阻塞，事件没经过这里，纠偏那句的说明行在这里改
+    for (const subtaskId of new Set(this.store.mentions.open().filter((m) => m.via === 'interrupt' && m.status === 'queued').map((m) => m.subtaskId))) this.holdCorrection(subtaskId);
     for (const m of this.store.mentions.open()) {
       if (m.status !== 'sending') continue;
       try {
@@ -497,9 +502,17 @@ export class MentionService {
     }
   }
 
-  /** 打断后核实不了退出、这一步转阻塞（AU-09 第 6 条）：没发出去的纠偏记未送达，不开新一轮，由你处理这一步。 */
-  private undeliverCorrection(subtaskId: string): void {
-    for (const m of this.store.mentions.open()) if (m.status === 'queued' && m.via === 'interrupt' && m.subtaskId === subtaskId) this.settle(m.id, { status: 'undelivered', reason: CORRECTION_NOT_SENT });
+  /**
+   * 打断并纠偏那句还排着、这一步却不会再自己开新一轮了（AU-09 第 6 条）：转阻塞（打断后核实不了退出，或打断收尾时重启被转成阻塞）
+   * 的接着排，说明行改成等你恢复或重新开始时带上（开新一轮时 startNotes 带在开头，只带一次）；放弃、取消了的记未送达。
+   */
+  private holdCorrection(subtaskId: string): void {
+    const status = this.store.tasks.getSubtask(subtaskId)?.status;
+    for (const m of this.store.mentions.open()) {
+      if (m.status !== 'queued' || m.via !== 'interrupt' || m.subtaskId !== subtaskId) continue;
+      if (status === 'blocked') this.wait(m, CORRECTION_HELD);
+      else if (status === 'failed' || status === 'cancelled') this.settle(m.id, { status: 'undelivered', reason: CORRECTION_DROPPED });
+    }
   }
 
   private deliverQueuedOf(subtaskId: string): void {

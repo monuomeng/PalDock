@@ -614,7 +614,7 @@ describe('打断并纠偏（AU-09 第 6 条）', () => {
     expect(() => mentions.mention({ taskId, memberId: member.id, text: '换个做法', idempotencyKey: 'idle-1', interrupt: true })).toThrow(/没有在干活/);
   });
 
-  it('打断后核实不了退出：不开新一轮，这一步转阻塞写明原因，纠偏记未送达', async () => {
+  it('打断后核实不了退出：不开新一轮，这一步转阻塞写明原因；纠偏接着排、说明行写等你恢复时带上', async () => {
     await setup('claude', { exitWaitMs: 50 });
     let exit!: () => void;
     runtime.disposeGate = new Promise((resolve) => (exit = resolve));
@@ -623,10 +623,46 @@ describe('打断并纠偏（AU-09 第 6 条）', () => {
     await until(() => store.tasks.getSubtask(subtaskId)?.status, (s) => s === 'blocked', '转阻塞');
     expect(store.tasks.getSubtask(subtaskId)!.statusReason).toContain('没能核实上一轮的执行器已经退出');
     expect(store.runs.getRun(run.request.runId)!.exitState).toBe('unverified');
-    expect(get(m.id)).toMatchObject({ status: 'undelivered', reason: expect.stringContaining('纠偏没有发出') });
+    await until(() => get(m.id).reason, (r) => r === '这一步转阻塞了，还没开新一轮：你点「恢复」或「重新开始」时带上这句', '说明行改了');
+    expect(get(m.id)).toMatchObject({ status: 'queued', via: 'interrupt' });
     await new Promise((r) => setTimeout(r, 100));
     expect(runtime.runs.filter((r) => store.runs.getRun(r.request.runId)?.subtaskId === subtaskId)).toHaveLength(1);
     exit();
+  });
+
+  it('打断收尾时重启：这一步停在阻塞、不自动开新一轮；纠偏不丢，说明行不卡在「正在打断」；点恢复后续用原会话，纠偏只带一次', async () => {
+    await setup('claude', { exitWaitMs: 60_000 });
+    let exit!: () => void;
+    runtime.disposeGate = new Promise((resolve) => (exit = resolve));
+    const { taskId, subtaskId, member, run } = await running();
+    const words = '先别动 README，改 docs/usage.md';
+    const m = mentions.mention({ taskId, memberId: member.id, text: words, idempotencyKey: `key-${++seq}`, interrupt: true });
+    // 这一轮已记取消、还在核实退出（afterCorrection 还没跑）
+    await until(() => store.runs.getRun(run.request.runId)?.status, (s) => s === 'cancelled', '这一轮记取消');
+    expect(store.tasks.getSubtask(subtaskId)!.status).toBe('running');
+    expect(get(m.id).reason).toBe('正在打断它这一轮，核实执行器退出后续用原会话开新一轮，带上这句');
+    // 模拟重启：存储层收拾中间状态（事件不经过投递服务），再跑启动时的核对；旧的监管器退出核实收尾时这一步已不在执行中
+    store.interruptActiveWork('服务重启');
+    await mentions.recoverSending();
+    exit();
+    await new Promise((r) => setTimeout(r, 150));
+    const blocked = store.tasks.getSubtask(subtaskId)!;
+    expect(blocked.status).toBe('blocked');
+    const ofStep = () => runtime.runs.filter((r) => store.runs.getRun(r.request.runId)?.subtaskId === subtaskId);
+    expect(ofStep()).toHaveLength(1);
+    expect(get(m.id)).toMatchObject({ status: 'queued', via: 'interrupt', reason: '这一步转阻塞了，还没开新一轮：你点「恢复」或「重新开始」时带上这句' });
+    // 你点恢复：续用原会话，纠偏原话带在开头、只带一次
+    runtime.disposeGate = undefined;
+    tasks.recover(subtaskId, blocked.version, 'resume');
+    const next = await until(() => ofStep()[1], Boolean, '恢复开的新一轮');
+    expect(next.request.resumeThreadId).toBe(`thr_${run.request.runId}`);
+    expect(next.request.prompt).toContain('用户的纠偏说明：');
+    expect(next.request.prompt.split(words)).toHaveLength(2);
+    await until(() => get(m.id).status, (s) => s === 'delivered', '送达');
+    expect(get(m.id)).toMatchObject({ via: 'interrupt', adoptedRunId: next.request.runId });
+    next.emit({ type: 'completed', finalMessage: '改好了' });
+    await until(() => store.tasks.getSubtask(subtaskId)?.status, (s) => s === 'review', '交付');
+    expect(store.mentions.open().some((x) => x.id === m.id)).toBe(false);
   });
 
   it('打断后马上叫停任务：照叫停处理，不开新一轮，纠偏记未送达', async () => {

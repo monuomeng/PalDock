@@ -94,7 +94,9 @@ const DEVELOPER = 'developer';
 
 /** 被中断且有原生会话的 Run 才能续做（新 Run 指回它、沿用同一 thread）。 */
 function resumePlan(latest: RunRecord | undefined): { threadId: string; resumesRunId: string } | undefined {
-  return latest?.status === 'interrupted' && latest.nativeThreadId ? { threadId: latest.nativeThreadId, resumesRunId: latest.id } : undefined;
+  // 被中断的；或打断并纠偏时停下的那一轮（干活的 Run 记了取消、这一步却没取消，AU-09 第 6 条）：调用方只对阻塞的这一步用
+  const resumable = latest?.status === 'interrupted' || (latest?.status === 'cancelled' && latest.purpose === 'work');
+  return resumable && latest.nativeThreadId ? { threadId: latest.nativeThreadId, resumesRunId: latest.id } : undefined;
 }
 
 /** 已结束且建过 worktree 的任务，分支上有它的结果，可以基于它新建任务继续。 */
