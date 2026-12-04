@@ -10,7 +10,7 @@
 // 页面元素只认 data-e2e / data-action / data-status 这类标记（见 apps/desktop/renderer/src），不认样式类名。
 // 覆盖：启动连接与隔离、表单建任务到完成、审批（允许 / 拒绝、待我处理、重载后还在）、服务被结束后自动重启并恢复任务、
 // 开工预检卡片出现并能选（AU-00）、未达成节点的显示（AU-00）、没有项目时落在个人空间（AU-16）、用量页点回任务（AU-11）、关掉再打开后数据还在。后续界面改动把自己的关键路径加进来。
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { alive, harness, lastWait, makeRepo, request, root, sleep, stopApp, waitFor } from './harness.mjs';
@@ -270,7 +270,9 @@ try {
 
   // ---- AU-00：开工预检、未达成节点 ----
   // 协调助手和开发助手用模拟 Claude（它能调 MCP 工具：提计划、交接「没达成」）；tools/tree.cjs 只在项目里、没提交
-  const ws = (await value('workspace.list', {})).find((w) => w.rootPath === repo);
+  // 服务存的是规范化后的路径：runner 的临时目录是 8.3 短名（RUNNER~1），服务存的是长名（2026-12-04 [win-pack] 第 1 次这里取不到项目）
+  const canonical = (path) => (process.platform === 'win32' ? realpathSync.native(path).toLowerCase() : realpathSync.native(path));
+  const ws = (await value('workspace.list', {})).find((w) => canonical(w.rootPath) === canonical(repo));
   for (const role of ['coordinator', 'developer']) await value('agent.setOverride', { workspaceId: ws.id, role, executor: 'claude' });
   // 新项目默认共享当前分支（不查预检）；改成独立工作目录才会查
   await value('workspace.setMode', { workspaceId: ws.id, expectedVersion: ws.version, mode: 'worktree' });
