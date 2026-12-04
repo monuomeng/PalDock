@@ -26,6 +26,7 @@ export * from './kickoffs.js';
 export * from './hosted.js';
 export * from './outputs.js';
 export * from './user-actions.js';
+export * from './mentions.js';
 export type * from './run-launches.js';
 export type * from './members.js';
 export * from './usage.js';

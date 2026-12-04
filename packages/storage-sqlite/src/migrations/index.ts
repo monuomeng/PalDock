@@ -64,6 +64,7 @@ import { savedOutputsSchema } from './059-saved-outputs.js';
 import { decidedBySchema } from './060-decided-by.js';
 import { userActionsSchema } from './061-user-actions.js';
 import { eventWakeCursorSchema } from './062-event-wake-cursor.js';
+import { mentionsSchema } from './063-mentions.js';
 
 export interface Migration {
   version: number;
@@ -135,6 +136,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 60, name: 'decided_by', sql: decidedBySchema },
   { version: 61, name: 'user_actions', sql: userActionsSchema },
   { version: 62, name: 'event_wake_cursor', sql: eventWakeCursorSchema },
+  { version: 63, name: 'mentions', sql: mentionsSchema },
 ];
 
 export interface MigrateResult {

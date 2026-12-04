@@ -30,6 +30,7 @@ import type { SavedOutputStorePort } from './outputs.js';
 import type { UserActionStorePort } from './user-actions.js';
 import type { RunLaunchStorePort } from './run-launches.js';
 import type { MemberStorePort } from './members.js';
+import type { MentionStorePort } from './mentions.js';
 import type { UsageStorePort } from './usage.js';
 import type { QuestionStorePort } from './questions.js';
 import type { GitStorePort } from './git-ops.js';
@@ -691,6 +692,8 @@ export interface StorePort {
   launches: RunLaunchStorePort;
   /** 任务群成员（AU-04）。 */
   members: MemberStorePort;
+  /** 群里 @ 成员的投递记录（AU-09）。 */
+  mentions: MentionStorePort;
   usage: UsageStorePort;
   /** 外部渠道的回执卡片（AU-15）。 */
   receipts: ReceiptStorePort;
