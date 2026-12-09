@@ -1340,3 +1340,9 @@ render-checks 新增 1 条（按钮只对正在干活的成员出、空说明不
 - 数据目录布局写死在各处：backups、logs、reverted、worktrees 的子目录名在 diagnostics、git-ops、storage、desktop main、hosted-processes 各写各的；diagnostics 数备份时是自己猜 storage 写在哪。可以在 platform 加 dataPaths(dataRoot)，storage 暴露备份目录；撤回留底的定时清理也可以收进 GitOpsService 自己。
 - 「等你判定的 @」规则两份：application 的 awaitsUser 和 storage attention.ts 的 MENTION_NEEDS_YOU（SQL），注释说同一口径但没有东西绑住。
 - Claude 适配器里写了给用户看的中文（一次 Run 两个 result 的用量说明，连同用量页按第二次算的规则）：可以改成适配器只报结构化数据，句子在 application 写 Run 记录时拼。
+
+## 第 3 组设备核对（真实执行器，2026-12-09）记下的三条（这一版不改产品）
+
+- **S9 撤回卡片没出来的原因**：撤回只按写入证据圈出助手改过的块，写入证据只来自执行器的文件改动事件（Codex 的 fileChange）。Windows 上 Codex 常用命令改文件，命令改的不留证据，所以 propose_revert 拿不到可撤回的块，报 bad_request，卡片出不来。提交卡片同理：只有 Codex 用自己的改文件工具删的文件才默认勾上，命令改的、删的要你自己勾。补法（命令跑完按工作区前后差异补证据）是评估开关之后的产品改动，列进清单，不进 ux.7。
+- **AU-11 一次 Run 两个 result**：设备上核实了：token 数每个 result 只算自己那一轮，费用是累计的。现在按最后一个 result 记，token 少算了第一轮。改法：token 两次相加，费用取最后一个。列进清单，不进 ux.7（运行记录里那条「报了两次用量」的说明里两次的数都在，事后能补算）。
+- **S3 Codex 插话的 -32600**：设备上核实了：回合没开好时插话被接受；回合刚结束、回合号对不上都报 -32600，分不出来。打算的改法：报 -32600 时查一次这一轮是不是还在跑，还在跑就用当前回合号再插一次，只重试一次；不在跑就照现在的走（开新一轮）。只列清单，这一版不改。
