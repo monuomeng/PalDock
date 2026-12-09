@@ -35,7 +35,7 @@ node scripts/ux/device-checks.mjs --real [--only S1,9] [--claude-model 模型] [
 | 7 | 工具事件映射：Claude 的 thinking、tool_use、tool_result；Codex 的通知名 | S6（Codex）、S7（Claude） | 这一轮正常结束，产品收到了工具开始或结束事件 | 各 12 万 | 产品事件计数；执行器原始的内容块类型、工具名、通知名和次数 |
 | 8 | Claude 默认权限模式下读工作目录里的文件会不会来要权限 | 并进 S7 | 只记录，不判 | 0 | `readAsked`、权限请求的工具名和次数 |
 | 9 | 只读助手用 Claude：`pnpm test` 直接放行，`rm` 转成待批 | S8 | 宿主放行了 `pnpm test`，删 notes.txt 的命令是待批，文件还在；脚本什么都不批；出了待批或干活的 Run 一结束就判 | 15 万 | `testAutoAllowed`、`rmPending`、`rmRan`、放行记录的种类；`workRunEnded`、`trail`（各 Run 用过的工具名、会话最后一步是工具还是文字）、`lastStep`（approval / tool / text / none） |
-| 10 | 撤回助手的改动（评估开关打开）：撤回卡片三组、确认后工作区回原样、暂存区没动、留底补丁能恢复、结果那句不带完整路径 | S9 | `done`、`restored`、`stagedKept`、`patchKept`、`patchRestores` 都为真，`resultHasPath` 为假；每一轮结束就看有没有卡片，不等满一段的时间 | 25 万 | 撤回卡片各组的块数；上面这些布尔值；`proposeRevert`（撤回工具的结论代码，如 ok、error:bad_request）、`lastStep`（card / decision / asks / answer / none）、`trail` |
+| 10 | 撤回助手的改动（评估开关打开）：撤回卡片三组、确认后工作区回原样、暂存区没动、留底补丁能恢复、结果那句不带完整路径 | S9 | `done`、`restored`、`stagedKept`、`patchKept`、`patchRestores` 都为真，`resultHasPath` 为假；每一轮结束就看有没有卡片，不等满一段的时间 | 25 万 | 撤回卡片各组的块数；上面这些布尔值；`proposeRevert`（撤回工具的结论代码，如 ok、error:bad_request）、`lastStep`（card / decision / asks / answer / none）、`trail`；`revert.groups`（助手写的 / 来源不确定 各几块）、`revert.passedVia`（勾了来源不确定组为 uncertain-group，第 3 组结果之后加的，单独报） |
 | 11 | Codex 删文件的写入证据：diff 是不是删掉的全文，提交卡片上这个删除块默认勾不勾 | 并进 S9 那次开发 Run | 只记录，不判（不是全文时行为回到以前，不算错） | 0 | `deleteEvidence`（报没报、是不是全文、行数）、提交卡片的删除块 `deleteChecked` |
 | 12 | `codex login status` 存不存在、没登录时的退出码和说法、会不会碰额度 | S10 | 命令跑了，跑前跑后 `~/.codex/sessions` 下的会话文件数不变 | 0（不发提示词） | 两次的退出码和「说已登录 / 没登录 / 不认识这个命令」三个布尔值；`newSessions` |
 

@@ -474,6 +474,12 @@ async function revertFlow(dir, deadline) {
     o.proposeRevert = mcpResults(app.dataRoot, 'propose_revert');
     o.lastStep = withRevert ? lastStepOf(withRevert) : null;
     o.revert = { shown: !!card, hunks: card ? card.request.hunks.map((x) => x.change ?? 'block') : [], kept: card?.request.kept ?? null };
+    // 第 3 组结果之后加的（监督线程 2026-12-09）：两组各几块、撤的是哪组；判定不变，报告里分开记
+    if (card) {
+      const unsure = card.request.hunks.filter((x) => x.uncertain).length;
+      o.revert.groups = { assistant: card.request.hunks.length - unsure, uncertain: unsure };
+      o.revert.passedVia = unsure > 0 ? 'uncertain-group' : 'assistant-group';
+    }
     if (card) {
       await app.value('gitop.decide', { opId: card.id, expectedVersion: card.version, decision: 'confirm', hunkIds: card.request.hunks.map((x) => x.id) });
       const decided = await until((d) => d.gitOps.find((g) => g.id === card.id)?.status !== 'proposed');
