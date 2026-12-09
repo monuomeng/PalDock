@@ -5,7 +5,8 @@
 //
 //   node scripts/ux/d-eval.mjs --fake [--out 目录] [--only R1,M1] [--max-input N] [--m1-skip-over N] [--round-minutes N] [--fake-tag 指令] ...
 //     云端：两个模拟执行器按 scripts/ux/d-eval-mock.mjs 的假指令调 PalDock 工具，只验流程，不花额度
-//   node scripts/ux/d-eval.mjs --real --claude-model 模型 [--codex-model 模型] [--executors codex,claude] [--no-mapping]
+//   node scripts/ux/d-eval.mjs --real --claude-model 模型 [--codex-model 模型] [--executors codex,claude] [--no-mapping] [--only R2:claude,M1,MAP]
+//     --only：用例（每个执行器各一轮）、用例:执行器（只跑这一轮）、MAP 或 MAP:执行器（映射核对）；给了 --only 时没列 MAP 就不跑映射
 //     设备上：会花真实额度，Willem 在对话里打字同意后才跑
 //   加 --au10：改跑 AU-10 那一组（scripts/ux/d-eval-au10.mjs：Q1、Q2、C1、A1、C2 × 两个执行器 = 10 轮，不跑映射核对），
 //     护栏换成那一组的（--max-minutes、--round-minutes、--c2-minutes、--max-input、--c2-skip-over），报告是 d-eval-au10.json
@@ -55,7 +56,7 @@ const executors = opt('--executors', 'codex,claude').split(',');
 const only = opt('--only')?.split(',') ?? null;
 const models = { codex: opt('--codex-model', null), claude: opt('--claude-model', null) };
 const limits = Object.fromEntries(Object.entries(au10 ? AU10_LIMITS : DEFAULT_LIMITS).map(([k, v]) => [k, Number(opt(`--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`, v))]));
-const mapping = !au10 && !argv.includes('--no-mapping');
+const noMapping = au10 || argv.includes('--no-mapping');
 const keep = argv.includes('--keep');
 /** 只在 --fake 时用：换掉用例的假指令（例如 [mock:command] 让协调助手要一个跑命令的审批，验「别的审批不批」）。 */
 const fakeTag = opt('--fake-tag', null);
@@ -582,10 +583,10 @@ function au10Observed(t, m) {
 
 // ---- 映射核对 4 段（AU-08 的 probe --check-mapping，每个执行器 2 段） ----
 
-function runMapping(deadlineAt) {
+function runMapping(deadlineAt, which) {
   const probes = { codex: 'packages/runtime-codex/dist/probe.js', claude: 'packages/runtime-claude/dist/probe.js' };
   const result = {};
-  for (const executor of executors) {
+  for (const executor of which) {
     const model = models[executor] ? ['--model', models[executor]] : [];
     const args = [join(root, probes[executor]), '--check-mapping', '--deadline-at', String(deadlineAt), '--run-timeout-s', '180', ...model, ...(executor === 'claude' ? ['--delete-sessions'] : [])];
     const child = spawnSync(process.execPath, args, { cwd: root, env: h.env, encoding: 'utf8', timeout: Math.max(60_000, deadlineAt - Date.now() + 60_000), windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
@@ -668,6 +669,8 @@ function cleanLeftovers() {
 // ---- 总流程 ----
 
 const planned = au10 ? (({ before, last }) => ({ before, m1: last }))(au10Schedule(executors, only)) : schedule(executors, only);
+// 要跑映射核对的执行器：--no-mapping、--au10 时没有；给了 --only 时只跑列了 MAP（或 MAP:执行器）的
+const mapping = noMapping ? [] : planned.mapping;
 const LAST = au10 ? 'C2' : 'M1';
 const intro = au10 ? [
   `AU-10 评估（${fake ? '模拟执行器，不花额度' : '真实执行器，会花额度'}）将要做的：`,
@@ -681,7 +684,7 @@ const intro = au10 ? [
   `- 报告：${reportFile}，只有布尔值、数字和代码`,
 ] : [
   `D 评估（${fake ? '模拟执行器，不花额度' : '真实执行器，会花额度'}）将要做的：`,
-  `- ${planned.before.length + planned.m1.length} 轮：${[...new Set([...planned.before, ...planned.m1].map((r) => r.caseId))].join('、')}，每个用例 ${executors.join('、')} 各 1 次；M1 排最后${mapping ? '；M1 前加映射核对 4 段' : ''}`,
+  `- ${planned.before.length + planned.m1.length} 轮：${[...new Set([...planned.before, ...planned.m1].map((r) => r.caseId))].join('、')}，${only ? `按 --only 挑的：${[...planned.before, ...planned.m1].map((r) => `${r.caseId}:${r.executor}`).join('、')}` : `每个用例 ${executors.join('、')} 各 1 次`}；M1 排最后${mapping.length ? `；M1 前加映射核对 ${mapping.length * 2} 段（${mapping.join('、')}）` : ''}`,
   `- 执行器和模型：${executors.map((e) => `${e} ${models[e] ?? '（执行器默认）'}`).join('；')}`,
   `- 护栏：总时长 ${limits.maxMinutes} 分钟，单轮 ${limits.roundMinutes} 分钟（M1 ${limits.m1Minutes} 分钟），累计输入超过 ${limits.maxInput} 停，M1 之前的轮次超过 ${limits.m1SkipOver} 不跑 M1；失败的那轮不重试`,
   `- 只替你批一种审批：R3 里 PalDock 代存文件到临时目录下的 pd-eval-out；别的审批一律不批，那一轮当场结束`,
@@ -717,7 +720,7 @@ try {
     report.startFailed = error.message.slice(0, 200);
     throw error;
   }
-  const phases = [...planned.before.map((r) => ({ round: r })), ...(mapping ? [{ mapping: true }] : []), ...planned.m1.map((r) => ({ round: r }))];
+  const phases = [...planned.before.map((r) => ({ round: r })), ...(mapping.length ? [{ mapping: true }] : []), ...planned.m1.map((r) => ({ round: r }))];
   for (const phase of phases) {
     if (interrupted) break;
     if (phase.mapping) {
@@ -726,7 +729,7 @@ try {
         report.stopped = Date.now() >= left ? '总时长到了，映射 4 段没跑' : '累计输入超了，映射 4 段没跑';
         break;
       }
-      report.mapping = runMapping(left);
+      report.mapping = runMapping(left, mapping);
       state.input += Object.values(report.mapping).reduce((sum, m) => sum + m.input, 0);
       console.log(`MAP   ${JSON.stringify(report.mapping)}`);
       writeReport(true);

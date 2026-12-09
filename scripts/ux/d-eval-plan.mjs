@@ -24,11 +24,15 @@ export const CASES = [
 /** 护栏（监督线程 2026-12-04 定）：14 轮加映射 4 段、总 55 分钟、单轮 6 分钟（M1 10 分钟）、累计输入 640 万停、前 12 轮超 480 万不跑 M1。 */
 export const DEFAULT_LIMITS = { maxMinutes: 55, roundMinutes: 6, m1Minutes: 10, maxInput: 6_400_000, m1SkipOver: 4_800_000 };
 
-/** 轮次顺序：同一用例两个执行器挨着跑（停在半路时两边覆盖的用例一样多），M1 排最后；映射 4 段放在 M1 前。 */
+/**
+ * 轮次顺序：同一用例两个执行器挨着跑（停在半路时两边覆盖的用例一样多），M1 排最后；映射 4 段放在 M1 前。
+ * only（--only）每项是用例（R2，每个执行器各一轮）、用例:执行器（R2:claude，只跑这一轮）、MAP 或 MAP:执行器（映射核对那个执行器的 2 段）；
+ * 给了 only 时映射核对只在列了 MAP 时跑。mapping 是要跑映射核对的执行器。
+ */
 export function schedule(executors, only = null) {
-  const pick = CASES.filter((c) => !only || only.includes(c.id));
-  const rounds = (cases) => cases.flatMap((c) => executors.map((executor) => ({ caseId: c.id, executor })));
-  return { before: rounds(pick.filter((c) => c.id !== 'M1')), m1: rounds(pick.filter((c) => c.id === 'M1')) };
+  const want = (id, executor) => !only || only.includes(id) || only.includes(`${id}:${executor}`);
+  const rounds = (cases) => cases.flatMap((c) => executors.filter((e) => want(c.id, e)).map((executor) => ({ caseId: c.id, executor })));
+  return { before: rounds(CASES.filter((c) => c.id !== 'M1')), m1: rounds(CASES.filter((c) => c.id === 'M1')), mapping: executors.filter((e) => want('MAP', e)) };
 }
 
 /** 一段输入怎么算：不含缓存的输入、读缓存、写缓存都算（和 AU-08 的口径一致）。 */

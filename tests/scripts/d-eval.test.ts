@@ -13,6 +13,14 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     expect(ids(before).slice(0, 4)).toEqual(['R1:codex', 'R1:claude', 'R2:codex', 'R2:claude']);
     expect(ids(m1)).toEqual(['M1:codex', 'M1:claude']);
     expect(ids(schedule(['claude'], ['H1', 'M1']).before)).toEqual(['H1:claude']);
+    expect(schedule(['codex', 'claude']).mapping).toEqual(['codex', 'claude']);
+    // 重跑挑的几轮：用例:执行器只跑那一轮；没列 MAP 不跑映射，MAP 或 MAP:执行器只跑列的
+    const rerun = schedule(['codex', 'claude'], ['R2:claude', 'R3:claude', 'H2:claude', 'H3:claude', 'M1', 'MAP']);
+    expect(ids(rerun.before)).toEqual(['R2:claude', 'R3:claude', 'H2:claude', 'H3:claude']);
+    expect(ids(rerun.m1)).toEqual(['M1:codex', 'M1:claude']);
+    expect(rerun.mapping).toEqual(['codex', 'claude']);
+    expect(schedule(['codex', 'claude'], ['R1']).mapping).toEqual([]);
+    expect(schedule(['codex', 'claude'], ['MAP:claude']).mapping).toEqual(['claude']);
   });
 
   it('真实执行器收到的话不带假指令，每个用例都有假指令', () => {
