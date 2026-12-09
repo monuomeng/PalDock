@@ -57,6 +57,11 @@ export interface RunStartRequest {
   /** 这一轮不给执行器用的工具（执行器自己的工具名）；不认的执行器忽略。现在只有评估开关开着时协调助手那一轮用（Claude 不给 PowerShell）。 */
   disallowedTools?: string[];
   /**
+   * 这一轮关掉的执行器功能（执行器自己的功能名）；不认的执行器忽略。现在只有评估开关开着时协调助手那一轮用：
+   * Codex 起 app-server 时加 --disable multi_agent（不让它起自己的子代理，监督线程 2026-12-09）。
+   */
+  disabledFeatures?: string[];
+  /**
    * 这一轮正常结束后、执行器结束自己的进程树之前调一次（AU-14：宿主记下还活着、将随之被结束的进程）。
    * 执行器等它返回再结束进程树；调用方自己限时，出错不影响结束。
    */
@@ -132,8 +137,9 @@ export type RuntimeEvent =
   /**
    * 只需记录的说明：unknown_request 执行器发来未识别的请求，适配器已回复错误（等同拒绝）；
    * usage_two_results 一次 Run 有两个 result（插话后），两次的用量都写下来（AU-11：token 相加、费用取最后一个，设备上核对过）。
+   * feature_not_disabled 要关的执行器功能它不认、起不来，去掉这一项重起了（这一轮那个功能照常开着）。
    */
-  | { type: 'notice'; code: 'unknown_request' | 'usage_two_results'; detail: string }
+  | { type: 'notice'; code: 'unknown_request' | 'usage_two_results' | 'feature_not_disabled'; detail: string }
   /** 执行器报告的写入（Codex 的 fileChange 条目）：提交时据此决定哪些改动块默认勾选。 */
   | { type: 'file_written'; writes: RuntimeWrite[] }
   /**

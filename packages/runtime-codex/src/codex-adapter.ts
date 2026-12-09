@@ -43,6 +43,8 @@ const CAPABILITIES = {
 const THREAD_POLICY = { sandbox: 'workspace-write', approvalPolicy: 'on-request' } as const;
 
 const CLIENT_INFO = { name: 'paldock', title: 'PalDock', version: '0.1.0' };
+/** 起不来时带回的 stderr 末尾（判断是不是不认要关的功能）。 */
+const STDERR_TAIL = 4_000;
 
 /** Codex app-server 适配器：每次 Run 一个 app-server 进程，Run 结束即结束整个进程树。 */
 export class CodexAdapter implements RuntimeAdapter {
@@ -125,7 +127,7 @@ export class CodexAdapter implements RuntimeAdapter {
   /** Codex 自己列出的模型（model/list，P4-11）。 */
   async listModels(): Promise<ModelOption[]> {
     const timeout = this.options.modelListTimeoutMs;
-    const rpc = await this.open({}, timeout);
+    const rpc = await this.open({}, [], timeout);
     try {
       const { data } = await rpc.request<{ data?: { id?: string; model?: string; displayName?: string; isDefault?: boolean; hidden?: boolean }[] }>('model/list', {}, timeout);
       return (data ?? [])
@@ -136,19 +138,29 @@ export class CodexAdapter implements RuntimeAdapter {
     }
   }
 
-  /** 启动 app-server 并完成 initialize 握手。 */
-  private async open(handlers: RpcHandlers, timeoutMs = this.options.requestTimeoutMs): Promise<JsonRpcStdioClient> {
+  /**
+   * 启动 app-server 并完成 initialize 握手。disabled：这个进程关掉的功能（--disable，只对这个进程生效，不碰用户的 config.toml）。
+   * 起不来时错误带上 stderr 的末尾（stderrTail），调用方据此判断是不是不认要关的功能。
+   */
+  private async open(handlers: RpcHandlers, disabled: readonly string[] = [], timeoutMs = this.options.requestTimeoutMs): Promise<JsonRpcStdioClient> {
     const cmd = resolveCodexCommand(this.configuredPath);
     if (!cmd) throw new Error('没找到 Codex');
     const env = commandEnv(cmd, this.options.extraEnv);
-    const rpc = new JsonRpcStdioClient(cmd.command, [...cmd.prefixArgs, 'app-server', '--listen', 'stdio://'], handlers, env);
+    const args = [...cmd.prefixArgs, 'app-server', ...disabled.flatMap((f) => ['--disable', f]), '--listen', 'stdio://'];
+    const rpc = new JsonRpcStdioClient(cmd.command, args, handlers, env);
+    let stderr = '';
+    const onStderr = (chunk: Buffer) => (stderr = (stderr + chunk.toString('utf8')).slice(-STDERR_TAIL));
+    rpc.stderr.on('data', onStderr);
     try {
       await rpc.request('initialize', { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: false } }, timeoutMs);
       rpc.notify('initialized');
       return rpc;
     } catch (error) {
       await rpc.dispose();
-      throw error;
+      throw Object.assign(error instanceof Error ? error : new Error(String(error)), { stderrTail: stderr });
+    } finally {
+      rpc.stderr.off('data', onStderr);
+      rpc.stderr.resume();
     }
   }
 }
@@ -164,7 +176,13 @@ function mcpConfig(server: McpServerSpec | undefined) {
   const { name, command, args, env } = server;
   return { config: { mcp_servers: { [name]: { command, args, env, default_tools_approval_mode: 'approve' } } } };
 }
-type Opener = (handlers: RpcHandlers) => Promise<JsonRpcStdioClient>;
+type Opener = (handlers: RpcHandlers, disabled?: readonly string[]) => Promise<JsonRpcStdioClient>;
+
+/** 起不来的原因像是不认要关的功能：stderr 里提到了这个功能名，或者说功能不认识（真实 CLI 的说法没在设备上见过，按功能名认）。 */
+const unknownFeature = (error: unknown, features: readonly string[]): boolean => {
+  const tail = String((error as { stderrTail?: unknown })?.stderrTail ?? '');
+  return features.some((f) => tail.includes(f)) || /unknown feature/i.test(tail);
+};
 
 /** 一次 Run 的状态：thread / turn 身份、挂起的审批、取消请求。 */
 /** turn/steer、turn/interrupt 在没有进行中的 turn 时报的错误码（AU-08 实测）。 */
@@ -204,11 +222,7 @@ class CodexRun implements RuntimeRun {
 
   async start(request: RunStartRequest): Promise<void> {
     this.beforeExit = request.beforeExit;
-    this.rpc = await this.open({
-      onNotification: (method, params) => this.onNotification(method, params),
-      onServerRequest: (method, params, id) => this.onServerRequest(method, params, String(id)),
-      onExit: () => this.onExit(),
-    });
+    this.rpc = await this.openFor(request.disabledFeatures ?? []);
     const timeout = this.options.requestTimeoutMs;
     try {
       const threadParams = {
@@ -241,6 +255,26 @@ class CodexRun implements RuntimeRun {
     } catch (error) {
       await this.dispose();
       throw error;
+    }
+  }
+
+  /**
+   * 起这次 Run 的 app-server。要关的功能它不认、起不来时去掉这些功能重起一次并记一条说明，不让这一轮因为它起不来
+   * （更高版本的 Codex 改名或去掉了这个功能时）。别的原因起不来照常报错。
+   */
+  private async openFor(disabled: readonly string[]): Promise<JsonRpcStdioClient> {
+    const handlers: RpcHandlers = {
+      onNotification: (method, params) => this.onNotification(method, params),
+      onServerRequest: (method, params, id) => this.onServerRequest(method, params, String(id)),
+      onExit: () => this.onExit(),
+    };
+    try {
+      return await this.open(handlers, disabled);
+    } catch (error) {
+      if (disabled.length === 0 || !unknownFeature(error, disabled)) throw error;
+      const rpc = await this.open(handlers);
+      this.emit({ type: 'notice', code: 'feature_not_disabled', detail: `Codex 不认 ${disabled.join('、')}，这一轮照常开着` });
+      return rpc;
     }
   }
 

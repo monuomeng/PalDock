@@ -1376,3 +1376,11 @@ render-checks 新增 1 条（按钮只对正在干活的成员出、空说明不
 - **成员去项目外面的命令审批**：M1 里成员的命令审批，grantOp 是 write_outside 或 read_outside 的，脚本代他回「拒绝」，模拟他不让去外面找；记 deniedOutside 次数，不再当成 approvalsOther 让这一轮当场结束。拒绝之后流程走不走得下去照原来的判定看。别的审批种类照旧不批，照旧判没过。产品规则不改：命令里出现 ..、~、$HOME 或环境变量就不算只读，判成项目外写入（12 月 4 日探测后定的）。
 - **命令审批的证据**（不记命令原文和路径）新增这几项：clauses 是按 ; && || | 和换行拆开后每一句的第一个词；parent 表示有没有 .. 跳出；home 表示有没有 ~、$HOME 或环境变量；absoluteOutside 表示有没有项目外的绝对路径（Git Bash 的 /d/x 也算）；cwdOutside 表示工作目录在不在项目外。
 - **离线验证**：模拟执行器里，协调助手先出卡片那条路（--fake-tag [mock:eval-ask-first]）现在要的是汇率，开发那一步把汇率写进文件、跑脚本出报告，两个执行器都过。代他拒绝这一条只有单元用例覆盖，模拟执行器没有走到项目外的审批。
+
+## 重跑 B 第二段（--au10，298f5ac）0/10 的原因和改法（2026-12-09，监督线程 07:41Z 定）
+
+- **十轮共用一个演示库和项目**：项目直接在目录里改，Q1 codex 写的 docs/report.md 留在了项目目录里。叫停任务不会撤销文件，上一轮的任务也还在任务板上。后面 9 轮的协调助手看到报告已经有了，就直接回答，没有出计划。改法：主组、--au10 和探针都改成每轮新建一个演示库、加成新项目（报告里 freshProject）。
+- **写报告那一步是文档角色**：设备读回的 Q1 codex end.nodes 是 `docs:succeeded:-`、`tester:succeeded:-`。脚本只认 developer，等不到「开发在跑」，@ 没发出去，一直等到时间到。其实任务已经做完。skipReviewRoles 只跳过了 developer，所以 docs 那一步走了审阅。改法：写报告那一步认 developer 或 docs，两种都不审阅；证据按步骤记角色、状态、返工次数、每个 Run 的「用途:状态」、审阅「结论:谁定的:做到没有」。
+- **探针**：整组真跑前先跑 `--probe`，只跑 Q1，先 Claude 后 Codex，一轮没过就当场停。步骤见 device-checks.md「重跑第 1、2 组之前」。
+- **Codex 子代理**：Codex 的协调助手几轮里用了 spawn_agent / wait_agent。现在开关开着时，协调助手那一轮起 app-server 加 `--disable multi_agent`，只对这个进程生效，PalDock 每次 Run 起一个 app-server 进程。0.166.0 上有这个功能名，设备上 `codex features list` 看过。Codex 不认这个名字、起不来（stderr 里提到这个名字）时，去掉这一项重起一次，并记一条说明 feature_not_disabled。不认时到底怎么报错，真实 CLI 上没见过，是按功能名认的。
+- **没验证的风险（不是这次改的）**：开关关着的现行版本里，Codex 的协调助手和成员都可能起子代理。子代理的审批会不会到宿主、沙箱是不是跟着收紧、用量有没有算进来，都没验证过。已列进 device-checks.md「以后要加的段」。

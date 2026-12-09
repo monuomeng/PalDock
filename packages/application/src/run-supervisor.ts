@@ -1009,8 +1009,9 @@ export class RunSupervisor {
           ...(live.run.model ? { model: live.run.model } : {}),
           ...(request.instructions ? { instructions: request.instructions } : {}),
           ...(live.policy.isolation === 'readonly' ? { readOnly: true } : {}),
-          // 评估开关开着时协调助手那一轮不给 PowerShell：宿主的只读判断只认得 Bash 那种写法（监督线程 2026-12-09 定）
-          ...(this.coordinatorReadOnlyRound(live) ? { disallowedTools: ['PowerShell'] } : {}),
+          // 评估开关开着时协调助手那一轮不给 PowerShell：宿主的只读判断只认得 Bash 那种写法（监督线程 2026-12-09 定）；
+          // Codex 不起自己的子代理（multi_agent）：子代理不走 PalDock 的派工，审批和沙箱都没验证过（重跑 B 第二段之后定）
+          ...(this.coordinatorReadOnlyRound(live) ? { disallowedTools: ['PowerShell'], disabledFeatures: ['multi_agent'] } : {}),
           beforeExit: () => this.recordLeftover(live),
         },
         (event) => this.onEvent(live, event),

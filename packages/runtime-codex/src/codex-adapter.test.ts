@@ -34,14 +34,14 @@ const adapter = (extraEnv: Record<string, string> = {}) =>
 /** 启动一次 Run，收集事件直到出现终态事件；onEvent 可在途中响应（例如批准审批）。 */
 async function runToEnd(
   prompt: string,
-  options: { codex?: CodexAdapter; resumeThreadId?: string; model?: string; approve?: RuntimeApprovalDecision; beforeExit?: (handle: Promise<RuntimeRun>) => Promise<void> } = {},
+  options: { codex?: CodexAdapter; resumeThreadId?: string; model?: string; disabledFeatures?: string[]; approve?: RuntimeApprovalDecision; beforeExit?: (handle: Promise<RuntimeRun>) => Promise<void> } = {},
 ) {
   const events: RuntimeEvent[] = [];
   let done!: () => void;
   const finished = new Promise<void>((resolve) => (done = resolve));
   const terminal = new Set(['completed', 'failed', 'interrupted', 'disconnected']);
   const started = (options.codex ?? adapter()).start(
-    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.model ? { model: options.model } : {}), ...(options.beforeExit ? { beforeExit: () => options.beforeExit!(started) } : {}) },
+    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.model ? { model: options.model } : {}), ...(options.disabledFeatures ? { disabledFeatures: options.disabledFeatures } : {}), ...(options.beforeExit ? { beforeExit: () => options.beforeExit!(started) } : {}) },
     (event) => {
       events.push(event);
       // 事件可能先于 start() 的返回值送达（同一批 I/O 里先处理了审批请求，CI 实测），所以经 started 回复
@@ -86,6 +86,29 @@ describe('Codex 适配器（模拟 app-server）', () => {
     const deadline = Date.now() + 10_000;
     while (alive(run.pid!) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
     expect(alive(run.pid!)).toBe(false);
+  });
+
+  it('要关的功能：app-server 带 --disable，只对这个进程；不给时启动参数和原来一字不差（评估开关下协调助手那一轮用）', async () => {
+    const log = join(home, 'argv.log');
+    const plain = await runToEnd('做一点改动', { codex: adapter({ MOCK_ARGV_LOG: log }) });
+    await plain.finished;
+    const off = await runToEnd('做一点改动', { codex: adapter({ MOCK_ARGV_LOG: log }), disabledFeatures: ['multi_agent'] });
+    await off.finished;
+    expect(off.events.at(-1)?.type).toBe('completed');
+    const launches = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]).filter((a) => a.includes('app-server'));
+    expect(launches.map((a) => a.slice(a.indexOf('app-server')))).toEqual([
+      ['app-server', '--listen', 'stdio://'],
+      ['app-server', '--disable', 'multi_agent', '--listen', 'stdio://'],
+    ]);
+  });
+
+  it('要关的功能它不认、起不来：去掉这一项重起一次，记一条说明，这一轮照常做完', async () => {
+    const log = join(home, 'argv.log');
+    const { events, finished } = await runToEnd('做一点改动', { codex: adapter({ MOCK_ARGV_LOG: log, MOCK_CODEX_UNKNOWN_FEATURE: 'multi_agent' }), disabledFeatures: ['multi_agent'] });
+    await finished;
+    expect(ofType(events, 'notice')).toEqual([{ type: 'notice', code: 'feature_not_disabled', detail: expect.stringContaining('multi_agent') }]);
+    expect(events.at(-1)?.type).toBe('completed');
+    expect(readFileSync(log, 'utf8').trim().split('\n').filter((l) => l.includes('app-server'))).toHaveLength(2);
   });
 
   it('发现：模拟执行器报告版本与能力', async () => {

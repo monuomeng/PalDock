@@ -62,6 +62,12 @@ if (process.argv.includes('login') && process.argv.includes('status')) {
   process.stdout.write(loggedIn ? 'Logged in using ChatGPT\n' : 'Not logged in\n');
   process.exit(loggedIn ? 0 : 1);
 }
+// MOCK_CODEX_UNKNOWN_FEATURE：--disable 了这个功能名就当不认识，报错退出（验适配器去掉这一项重起一次）
+const disabled = process.argv.flatMap((a, i) => (a === '--disable' ? [process.argv[i + 1]] : []));
+if (process.env.MOCK_CODEX_UNKNOWN_FEATURE && disabled.includes(process.env.MOCK_CODEX_UNKNOWN_FEATURE)) {
+  process.stderr.write(`Error: unknown feature \`${process.env.MOCK_CODEX_UNKNOWN_FEATURE}\`\n`);
+  process.exit(2);
+}
 const threadsDir = join(home, 'mock-threads');
 mkdirSync(threadsDir, { recursive: true });
 const startDelayMs = Number(process.env.MOCK_CODEX_START_DELAY_MS ?? 0);

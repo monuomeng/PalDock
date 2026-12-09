@@ -65,6 +65,10 @@ node scripts/ux/device-checks.mjs --real [--only S1,9] [--claude-model 模型] [
 - 第 10 条在飞书上确认撤回：验收第 6.2 步，要 Willem 在飞书上点。
 - 第 4 条不另跑：看第 1 组的报告。
 
+## 以后要加的段（只列清单，还没写）
+
+- Codex 子代理（multi_agent）：开关关着的现行版本里，Codex 的协调助手和成员都可能起它自己的子代理。子代理的审批会不会发到宿主、沙箱是不是跟着收紧、用量有没有算进这一轮，都没验证过（P0-07 只看到过只读的情形）。开关开着时协调助手那一轮已经用 `--disable multi_agent` 关掉了；成员那边要不要关，等这一段量过再定。
+
 ## 相关文件
 
 - `scripts/ux/device-checks.mjs`：入口；`scripts/ux/device-checks-plan.mjs`：段落、护栏、判定（`tests/scripts/device-checks.test.ts`）。
