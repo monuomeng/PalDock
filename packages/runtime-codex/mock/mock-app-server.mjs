@@ -29,6 +29,8 @@
 //   [mock:steer-text]      （AU-08）慢慢出字约 1 秒，给插话留时间
 //   [mock:eval-…]          （D 评估）按 thread 注入的 MCP 服务器，照 scripts/ux/d-eval-mock.mjs 的假指令调 PalDock 工具（d-eval.mjs --fake 用）
 //   [mock:steer-command]   （AU-08）先报一段推理、一条命令开始，0.4 秒后报命令输出，再 0.4 秒报命令完成（退出码 0，输出 done）
+//   [mock:recall]          （设备核对）从这个 thread 之前几轮收到的话里找「暗号是 X。」回答 X
+//   [mock:devcheck-change] （设备核对）改 a.txt 第一行、新建 new.txt、删 old.txt，用 fileChange 条目回报
 // AU-08 插话：turn/steer 按真实协议（threadId、input、expectedTurnId，返回 turnId）把消息记到进行中的 turn 上；
 //   没有进行中的 turn 或 expectedTurnId 对不上时报错 -32600。turn 进行中再发 turn/start 也报错。
 //   这只是让探测脚本能在云端跑通的约定，不代表真实 Codex 的行为：
@@ -37,15 +39,22 @@
 // 协调助手的唤醒提示词只看这次的消息或事件里的指令，后面的摘要、最近的对话、任务板、历史片段里的不算：
 // 任务板会列出别的任务的目标，里面的指令不是给协调助手的（不然长日志任务会让协调助手也刷一遍日志）。
 // MOCK_CODEX_START_DELAY_MS：turn/start 响应后延迟多久才发 turn/started（测试「开始前取消」）。
+// login status：CODEX_HOME 下有 auth.json 说已登录（退出码 0），没有说没登录（退出码 1）
 // MOCK_CODEX_STEER_ERROR：turn/steer 一律报这个错误码（AU-09：-32600 撞上回合刚结束、别的码是明确拒绝），这一轮照常跑完。
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { evalTurn, isEvalTurn, withMcpServer } from '../../../scripts/ux/d-eval-mock.mjs';
 
 const home = process.env.MOCK_CODEX_HOME ?? process.env.CODEX_HOME ?? join(process.cwd(), '.mock-codex');
+// 设备核对 S10（scripts/ux/device-checks.mjs）：login status 按 CODEX_HOME 下有没有 auth.json 说登没登录，不起 app-server
+if (process.argv.includes('login') && process.argv.includes('status')) {
+  const loggedIn = existsSync(join(home, 'auth.json'));
+  process.stdout.write(loggedIn ? 'Logged in using ChatGPT\n' : 'Not logged in\n');
+  process.exit(loggedIn ? 0 : 1);
+}
 const threadsDir = join(home, 'mock-threads');
 mkdirSync(threadsDir, { recursive: true });
 const startDelayMs = Number(process.env.MOCK_CODEX_START_DELAY_MS ?? 0);
@@ -56,7 +65,6 @@ if (process.argv.includes('--version')) {
   process.stdout.write(`codex-cli ${process.env.MOCK_CODEX_VERSION ?? '0.166.0-mock'}\n`);
   process.exit(0);
 }
-
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 
 /** CODEX_HOME/mock-models.json 指定的模型列表行为；没有这个文件时 undefined（用固定的示例列表）。 */
@@ -240,6 +248,32 @@ async function runTurn(thread, turn, text) {
   if (ctl.interrupted) return finish(thread, turn, 'interrupted');
   if (text.includes('[mock:fail]')) return finish(thread, turn, 'failed', null, { message: '模拟失败' });
 
+  // 设备核对（device-checks.mjs --fake）：[mock:recall] 从这个 thread 之前几轮收到的话里找暗号回答
+  if (text.includes('[mock:recall]')) {
+    const said = (loadThread(thread.id)?.turns ?? []).map((t) => t.input ?? '').join('\n');
+    const final = /暗号是 (\S+?)。/.exec(said)?.[1] ?? '不记得了';
+    notify('item/completed', { ...base, item: { type: 'agentMessage', id: 'msg', text: final, phase: null }, completedAtMs: Date.now() });
+    return finish(thread, turn, 'completed', final);
+  }
+  // [mock:devcheck-change]：改 a.txt 第一行、新建 new.txt、删掉 old.txt，用 fileChange 条目回报（删除给删掉的全文，和真实 Codex 一样待核对）
+  if (text.includes('[mock:devcheck-change]')) {
+    const file = (name) => join(thread.cwd, name);
+    const before = readFileSync(file('a.txt'), 'utf8');
+    const [first] = before.split('\n');
+    writeFileSync(file('a.txt'), before.replace(first, 'changed'));
+    writeFileSync(file('new.txt'), 'hello\n');
+    const removed = readFileSync(file('old.txt'), 'utf8');
+    rmSync(file('old.txt'));
+    const changes = [
+      { path: file('a.txt'), kind: { type: 'update', move_path: null }, diff: `@@ -1 +1 @@\n-${first}\n+changed\n` },
+      { path: file('new.txt'), kind: { type: 'add' }, diff: 'hello\n' },
+      { path: file('old.txt'), kind: { type: 'delete' }, diff: removed },
+    ];
+    notify('item/completed', { ...base, item: { type: 'fileChange', id: `fc_${randomUUID()}`, changes, status: 'completed' }, completedAtMs: Date.now() });
+    const final = '改好了：a.txt 第一行、新建 new.txt、删了 old.txt。';
+    notify('item/completed', { ...base, item: { type: 'agentMessage', id: 'msg', text: final, phase: null }, completedAtMs: Date.now() });
+    return finish(thread, turn, 'completed', final);
+  }
   // D 评估的假指令（d-eval.mjs --fake）：按 thread 注入的 MCP 服务器调 PalDock 工具，不写 mock-change.txt
   if (isEvalTurn(text)) {
     const server = Object.values(thread.mcp ?? {})[0];
@@ -320,6 +354,9 @@ const handlers = {
     thread.turns.push(turn);
     saveThread(thread);
     const text = directiveText(input.map((part) => part.text ?? '').join('\n'));
+    // 记下这一轮收到的话：续用会话时 [mock:recall] 从这里找暗号
+    Object.assign(thread.turns.at(-1), { input: text });
+    saveThread(thread);
     if (text.includes('[mock:early-approval]')) {
       // 先于 turn/start 的响应发出审批请求，验证客户端在 Run 尚未记录 turn 时也能处理
       const { response } = serverRequest('item/commandExecution/requestApproval', {

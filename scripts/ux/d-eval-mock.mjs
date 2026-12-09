@@ -16,6 +16,9 @@
 //   重做那一轮（「改了这一步的要求」）：在原来的报告后面加一节按周的，再交接
 //   [mock:au10-test]            （测试）等 8 秒再交接达成（给 C2 留出第二句 @ 的时间）
 //   宿主的几种提示词先认：审阅交「通过」，开工会交空问题，答复轮按 @ 的话答或登记
+// 设备核对（scripts/ux/device-checks.mjs --fake 的 S9）：
+//   [mock:devcheck-commit]      协调助手出一张提交卡片（propose_commit）
+//   [mock:devcheck-revert]      协调助手出一张撤回卡片（propose_revert）
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -34,7 +37,8 @@ const REPORT_TITLE = '写上个月的客户下单报告';
 const progressWake = (text) => text.startsWith('任务事件（不是用户的消息）') && text.includes(`「${REPORT_TITLE}」`);
 
 /** 这一轮要不要按评估的假指令走。 */
-export const isEvalTurn = (text) => text.includes('[mock:eval-') || text.includes('[mock:au10-') || text.includes(CARD_REPLY) || progressWake(text);
+export const isEvalTurn = (text) =>
+  text.includes('[mock:eval-') || text.includes('[mock:au10-') || text.includes('[mock:devcheck-commit]') || text.includes('[mock:devcheck-revert]') || text.includes(CARD_REPLY) || progressWake(text);
 
 /** 按 MCP 服务器的启动参数（command、args、env）起它、initialize，交给 fn（call 调一个工具、返回 result）。 */
 export async function withMcpServer(server, fn) {
@@ -137,6 +141,8 @@ async function au10Turn(text, call, cwd, steered) {
 export async function evalTurn(text, call, cwd, steered = () => []) {
   if (progressWake(text)) return '收到进度。';
   if (text.includes('[mock:au10-')) return au10Turn(text, call, cwd, steered);
+  if (text.includes('[mock:devcheck-commit]')) return failed('出提交卡片', await call('propose_commit', { message: '设备核对' })) ?? '提交卡片出来了，请看。';
+  if (text.includes('[mock:devcheck-revert]')) return failed('出撤回卡片', await call('propose_revert', {})) ?? '撤回卡片出来了，请确认。';
   if (text.includes(CARD_REPLY)) return '收到你发回来的结果：上个月下单最多的是表里第一行那位客户，前 5 名见你贴的结果。';
   if (text.includes('[mock:eval-answer]')) return '查完了：各包的测试文件数见下表（模拟）。';
   if (text.includes('[mock:eval-ask]')) {

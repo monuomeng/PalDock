@@ -36,6 +36,8 @@
 //                                被叫醒那一轮（提示词里有「你之前交给 PalDock 的长任务结束了」）按结果交接，不再启动
 //   [mock:plan-job secs=N]      （AU-14 设备验证，协调助手）提一版一个开发节点的计划，节点目标带 [mock:start-job secs=N]（长任务只能由计划里的步骤启动）
 //   [mock:eval-…]                （D 评估）协调助手 / 成员按 scripts/ux/d-eval-mock.mjs 的假指令调 PalDock 工具（d-eval.mjs --fake 用）
+//   [mock:recall]                （设备核对）续用会话时从会话记录里之前的话找「暗号是 X。」回答 X
+//   [mock:devcheck-readonly]     （设备核对）依次要 pnpm test、rm notes.txt 的 Bash 权限，批准才跑
 //   [mock:leftover]              （AU-14 设备验证）自己起一个一直运行的 node 子进程、进程号写进 leftover.pid，不管它就结束这一轮
 // AU-08 插话：一轮进行中收到的 user 消息记下来，这一轮里用上（不另开一轮）；开着 --replay-user-messages 时
 //   每条收到的 user 消息都原样回写到 stdout。这只是让探测脚本能在云端跑通的约定，不代表真实 CLI 的行为：
@@ -49,7 +51,7 @@
 // 任务板会列出别的任务的目标，里面的指令不是给协调助手的（不然长日志任务会让协调助手也刷一遍日志）。
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -199,6 +201,24 @@ async function runTurn(text, cwd) {
     const answers = ids.map((questionId, i) => (i === 0 ? { questionId, answer: '建议放在 docs/', askUser: true } : { questionId, answer: '按计划来' }));
     const answered = await withMcp((call) => call('answer_kickoff', { kickoffId: answerKickoff[1], brief, answers }));
     final = answered?.isError ? `作答失败：${JSON.stringify(answered)}` : '答完了。';
+  } else if (text.includes('[mock:recall]')) {
+    // 设备核对（device-checks.mjs --fake）：续用会话时从会话记录里之前的话找暗号
+    const said = readFileSync(transcript(sessionId), 'utf8');
+    final = /暗号是 (\S+?)。/.exec(said)?.[1] ?? '不记得了';
+  } else if (text.includes('[mock:devcheck-readonly]')) {
+    // 设备核对：依次要 pnpm test、rm notes.txt 的权限，批准才跑（rm 真的删）
+    for (const command of ['pnpm test', 'rm notes.txt']) {
+      const id = `toolu_${command.split(' ')[0]}`;
+      send({ type: 'assistant', session_id: sessionId, parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } });
+      const decision = await ask('Bash', { command }, id);
+      if (decision?.behavior !== 'allow') {
+        final = `${command} 被拦下了。`;
+        break;
+      }
+      if (command.startsWith('rm')) rmSync(join(cwd, 'notes.txt'), { force: true });
+      toolResult(id, 'ok', false);
+      final = '两条都跑了。';
+    }
   } else if (isEvalTurn(text)) {
     final = (await withMcp((call) => evalTurn(text, call, cwd, () => state.steered))) ?? '没有 PalDock 工具（缺 --mcp-config）';
   } else if (text.includes('[mock:model]')) {
@@ -228,7 +248,8 @@ async function runTurn(text, cwd) {
     final = decision?.behavior === 'allow' ? '依赖已安装。' : '命令被拒绝。';
   } else if (text.includes('[mock:steer-command]')) {
     const decision = await ask('Bash', { command: `node -e "setTimeout(()=>console.log('done'),15000)"` }, 'toolu_wait');
-    if (decision?.behavior === 'allow') await sleep(800), toolResult('toolu_wait', 'done', false);
+    // 命令结果之后停 0.3 秒再出最后的回复：这时追加的消息在这一轮里用上（设备核对 S2 在命令结束后插话）
+    if (decision?.behavior === 'allow') await sleep(800), toolResult('toolu_wait', 'done', false), await sleep(300);
     final = decision?.behavior === 'allow' ? '输出了 done。' : '命令被拒绝。';
   } else if (text.includes('[mock:tool]')) {
     const decision = await ask('WebFetch', { url: 'https://example.com' });

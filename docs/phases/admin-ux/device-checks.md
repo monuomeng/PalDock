@@ -1,0 +1,62 @@
+# 设备核对清单（额度第 3 组）
+
+额度估算第 3 组的 12 条，在 Willem 的电脑上用真实执行器核对。设备读不到云上的共享目录，所以写在仓库里。只在 Willem 打字同意之后跑；一次同意跑一遍，失败的段不重试，要再跑需要再同意一次。
+
+## 怎么跑
+
+```
+node scripts/ux/device-checks.mjs --real [--only S1,9] [--claude-model 模型] [--codex-model 模型]
+```
+
+- 先在仓库根目录 `pnpm install && pnpm build`（S8、S9 起的是开发版 PalDock，要构建好的 dist）。
+- `--only` 写段号（S1…S10）或条目号（1…12），逗号隔开；不写就 10 段全跑。
+- 护栏：合计 40 分钟（`--max-minutes`）、单段 5 分钟（`--segment-minutes`）、累计输入超过 200 万停（`--max-input`）。
+- 每段一个独立临时目录（`%TEMP%\pd-devcheck-*`），结束后整个删掉；`--keep` 才保留。
+- 结束后删掉这次开的会话：Claude 按会话 ID 删 `~/.claude` 下的会话记录，Codex 按 thread ID 删 `~/.codex` 下的 rollout 文件。
+- S8、S9 起隐藏的开发版：临时数据目录、临时 userData、`PALDOCK_TEST_HIDDEN=1`，没有窗口、通知、桌宠和托盘图标；不碰已安装的 PalDock 和它的数据。
+- 报告：`e2e-results/device-checks/device-checks.json`，只有布尔值、数字、名字和代码，不记回复正文、命令原文和路径。每段结束先写一遍（`partial: true`）。
+- 没过的段在报告里留证据（转接记录的计数、审批的种类和状态），不重试。
+- 退出码：起不来 3、护栏停下或被 Ctrl+C 停下 2、有段没过或留下进程 1、全部通过 0；最后一行写明是哪种。
+
+云上用 `--fake`（两个模拟执行器，Linux 上 S8、S9 要套 `xvfb-run -a`）验流程，不花额度。
+
+执行器外面套一层 `scripts/ux/device-tee.mjs`：原样转发，只把每条消息的类型、编号、计数、错误码和摘要记到这一段的临时目录里。
+
+## 逐条
+
+| # | 核什么 | 在哪段跑 | 算过 | 输入上限（估） | 留下什么 |
+|---|---|---|---|---|---|
+| 1 | Claude `--replay-user-messages` 的回显：带不带 isReplay，uuid 是不是宿主给的 | S1、S2 | 插话后看到回显（`echo`），产品的插话状态不是「没处理」 | S1、S2 合计 25 万 | `echo`、`echoIsReplay`、`echoUuidMatches`、`echoMs`；会话记录里有没有这个 uuid（`transcriptHasUuid`） |
+| 2 | 回显之后的 message_start 能不能当「处理了」：长文字中途（S1）、命令结束后（S2） | S1、S2 | 同上；`startAfterEcho` 和间隔只记录，不判 | 同上 | `startAfterEcho`、`echoToStartMs`、产品给的插话状态 |
+| 3 | 一次 Run 两个 result 时第二个的用量是不是累计 | 并进 S1 | 只记录，不判 | 0 | 每个 result 的输入、输出、读缓存、费用、轮数；`secondCumulative` |
+| 4 | 不插话的普通 Claude Run 带 `--replay-user-messages`，结果和用量照常 | 不在这里跑：第 1 组 `d-eval --real` 的 Claude 轮就是这种 Run | 第 1 组 Claude 轮正常结束、有用量 | 0 | 第 1 组的报告 |
+| 5 | Codex 插话的错误码：没开好、刚结束、对不上这一轮 | S3 | 刚结束那次拿到了错误码（`codes.ended`） | 25 万 | `codes.notReady`、`codes.ended`、`codes.mismatch` |
+| 6 | 打断后接着做，上下文还在：Codex 用原会话开新一轮；Claude 结束进程树后 `--resume` | S4（Codex）、S5（Claude） | 打断了、接上了、新一轮答对了第一轮给的随机暗号 | 各 20 万 | `interrupted`、`resumed`、`recalled` |
+| 7 | 工具事件映射：Claude 的 thinking、tool_use、tool_result；Codex 的通知名 | S6（Codex）、S7（Claude） | 这一轮正常结束，产品收到了工具开始或结束事件 | 各 12 万 | 产品事件计数；执行器原始的内容块类型、工具名、通知名和次数 |
+| 8 | Claude 默认权限模式下读工作目录里的文件会不会来要权限 | 并进 S7 | 只记录，不判 | 0 | `readAsked`、权限请求的工具名和次数 |
+| 9 | 只读助手用 Claude：`pnpm test` 直接放行，`rm` 转成待批 | S8 | 宿主放行了 `pnpm test`，`rm` 是待批，文件还在；脚本什么都不批 | 15 万 | `testAutoAllowed`、`rmPending`、`rmRan`、放行记录的种类 |
+| 10 | 撤回助手的改动（评估开关打开）：撤回卡片三组、确认后工作区回原样、暂存区没动、留底补丁能恢复、结果那句不带完整路径 | S9 | `done`、`restored`、`stagedKept`、`patchKept`、`patchRestores` 都为真，`resultHasPath` 为假 | 25 万 | 撤回卡片各组的块数；上面这些布尔值 |
+| 11 | Codex 删文件的写入证据：diff 是不是删掉的全文，提交卡片上这个删除块默认勾不勾 | 并进 S9 那次开发 Run | 只记录，不判（不是全文时行为回到以前，不算错） | 0 | `deleteEvidence`（报没报、是不是全文、行数）、提交卡片的删除块 `deleteChecked` |
+| 12 | `codex login status` 存不存在、没登录时的退出码和说法、会不会碰额度 | S10 | 命令跑了，跑前跑后 `~/.codex/sessions` 下的会话文件数不变 | 0（不发提示词） | 两次的退出码和「说已登录 / 没登录 / 不认识这个命令」三个布尔值；`newSessions` |
+
+### 第 10 条的确认怎么点
+
+不开窗口：脚本通过桌面那条 IPC（`gitop.decide`，和点卡片上的确认按钮是同一个入口）确认撤回卡片，勾全部改动块。飞书上确认要先调到 L2，那是验收第 6.2 步，不在这里跑。
+
+### 第 12 条怎么确认没碰额度
+
+`codex login status` 只读本机的登录文件，不连模型、不开会话。脚本给一条旁证：跑之前和之后数一下 Codex 的会话文件，开过一轮才会多一个，`newSessions` 必须是 0。第二次用一个空的临时 `CODEX_HOME`，看没登录的样子，不动本机的登录。
+
+最直接的证据要 Willem 自己看：跑 S10 前后各打开一次 Codex 的用量 / 限额页面，看数字有没有变。
+
+## 不能写成脚本的
+
+- 第 12 条的限额数字：前后各看一眼，要 Willem 自己看（见上）。
+- 第 10 条在飞书上确认撤回：验收第 6.2 步，要 Willem 在飞书上点。
+- 第 4 条不另跑：看第 1 组的报告。
+
+## 相关文件
+
+- `scripts/ux/device-checks.mjs`：入口；`scripts/ux/device-checks-plan.mjs`：段落、护栏、判定（`tests/scripts/device-checks.test.ts`）。
+- `scripts/ux/device-tee.mjs`：执行器外面那层转接。
+- 模拟执行器里这组用的假指令：`[mock:recall]`、`[mock:devcheck-change]`、`[mock:devcheck-readonly]`、`[mock:devcheck-commit]`、`[mock:devcheck-revert]`。
