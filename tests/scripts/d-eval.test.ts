@@ -135,8 +135,8 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
   });
 
   it('映射核对每段：实际退出码、适配器映射的 ok 对不对得上（失败的命令记成 ok 就是 false）；超时的只写超时', () => {
-    expect(mappingDetail({ expectedExitCode: 3, exitCode: 3, exitCodeAsExpected: true, mappedOk: true, mappedExitCode: null, rawIsError: false, contentExitCode: 3, commandMatched: true, inputTokens: 9 })).toEqual({
-      expectedExitCode: 3, exitCode: 3, exitCodeAsExpected: true, mappedOk: true, mappedOkRight: false, mappedExitCode: null, rawIsError: false, contentExitCode: 3, commandMatched: true,
+    expect(mappingDetail({ expectedExitCode: 3, exitCode: 3, exitCodeAsExpected: true, mappedOk: true, mappedExitCode: null, rawIsError: false, contentExitCode: 3, commandMatched: true, commandTools: ['PowerShell'], inputTokens: 9 })).toEqual({
+      expectedExitCode: 3, exitCode: 3, exitCodeAsExpected: true, mappedOk: true, mappedOkRight: false, mappedExitCode: null, rawIsError: false, contentExitCode: 3, commandMatched: true, commandTools: ['PowerShell'],
     });
     expect(mappingDetail({ expectedExitCode: 0, commandExitCode: 0, exitCodeAsExpected: true, mappedOk: true, commandMatched: true })).toMatchObject({ exitCode: 0, mappedOkRight: true });
     expect(mappingDetail({ ms: 1, timedOut: true })).toEqual({ timedOut: true, failed: false, errorCode: null });

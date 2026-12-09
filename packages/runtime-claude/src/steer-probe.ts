@@ -207,10 +207,19 @@ async function steerOnce(options: ClaudeSteerOptions, kind: ClaudeSteerCase, rep
  * 映射核对的一次：先把脚本落进临时目录，批准 Bash，看 system/init 回报的模型、工具结果的原样字段，和按适配器规则映射成什么。
  * 实际退出码：Claude Code 只在内容里写「Exit code N」，没写且 is_error 不是 true 时按 0 算。
  */
+type ShellCall = { tool: string; command: string };
+
+/** 映射核对的批准：命令行工具（Bash、PowerShell）都批，记下工具名和命令；别的工具不批。 */
+export function approveShell(calls: ShellCall[], tool: string, input: Record<string, unknown>): boolean {
+  if (tool !== 'Bash' && tool !== 'PowerShell') return false;
+  calls.push({ tool, command: String(input.command ?? '') });
+  return true;
+}
+
 async function mappingOnce(options: ClaudeSteerOptions, spec: (typeof MAPPING)[number], signal: AbortSignal) {
   const watch = new Watch();
-  const commands: string[] = [];
-  const decide = (tool: string, input: Record<string, unknown>) => (tool === 'Bash' ? (commands.push(String(input.command ?? '')), true) : false);
+  const commands: ShellCall[] = [];
+  const decide = (tool: string, input: Record<string, unknown>) => approveShell(commands, tool, input);
   const { session, close, prompt, cwd } = openSession(options, watch, signal, [], decide);
   try {
     writeFileSync(join(cwd, spec.script.file), spec.script.source);
@@ -222,8 +231,10 @@ async function mappingOnce(options: ClaudeSteerOptions, spec: (typeof MAPPING)[n
     return {
       model: watch.model,
       modelReported: watch.model !== null,
-      bashApprovals: commands.length,
-      commandMatched: commands.at(-1)?.trim() === spec.script.command,
+      commandApprovals: commands.length,
+      // 批准的命令用的哪个工具（Windows 上可能是 PowerShell）
+      commandTools: commands.map((c) => c.tool),
+      commandMatched: commands.at(-1)?.command.trim() === spec.script.command,
       toolResultsReported: watch.toolUses.size,
       rawIsError: last?.rawIsError ?? null,
       contentExitCode: last?.contentExitCode ?? null,

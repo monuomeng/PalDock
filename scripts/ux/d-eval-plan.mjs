@@ -164,7 +164,7 @@ export const claudeProjectDir = (path) => path.replace(/[^A-Za-z0-9]/g, '-');
 /** 按目录名删 Claude 会话前的保险：只认这次评估临时目录的名字（pd-deval- 加随机后缀，至少 15 个字符），别的一律不删。 */
 export const ownsProjectKey = (key) => typeof key === 'string' && key.startsWith('pd-deval-') && key.length >= 15;
 
-/** 映射核对每段只留布尔值和数字：实际退出码、预期、对不对得上，适配器映射成的 ok 和预期（退出码 0 才算 ok）对不对得上。 */
+/** 映射核对每段只留布尔值、数字和工具名：实际退出码、预期、对不对得上，适配器映射成的 ok 和预期（退出码 0 才算 ok）对不对得上。 */
 export function mappingDetail(segment) {
   if (!segment) return null;
   if (segment.timedOut || segment.failed) return { timedOut: !!segment.timedOut, failed: !!segment.failed, errorCode: segment.errorCode ?? null };
@@ -180,5 +180,7 @@ export function mappingDetail(segment) {
     rawIsError: segment.rawIsError ?? null,
     contentExitCode: segment.contentExitCode ?? null,
     commandMatched: segment.commandMatched ?? null,
+    // Claude 批准的命令用的哪个工具（Bash、PowerShell）；Codex 没有这一项
+    commandTools: segment.commandTools ?? null,
   };
 }

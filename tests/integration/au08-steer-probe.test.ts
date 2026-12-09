@@ -10,14 +10,14 @@ import { ProbeBudget, STEER_MARKER, STEER_TEXT } from '@paldock/platform';
 import { MOCK_APP_SERVER_PATH, resolveCodexCommand } from '@paldock/runtime-codex';
 import { MOCK_CLAUDE_PATH, resolveClaudeCommand } from '@paldock/runtime-claude';
 import { CODEX_STEER_CASES, runCodexSteerProbe } from '../../packages/runtime-codex/src/steer-probe.js';
-import { CLAUDE_STEER_CASES, deleteProbeSessions, plannedClaudeRuns, runClaudeSteerProbe } from '../../packages/runtime-claude/src/steer-probe.js';
+import { approveShell, CLAUDE_STEER_CASES, deleteProbeSessions, plannedClaudeRuns, runClaudeSteerProbe } from '../../packages/runtime-claude/src/steer-probe.js';
 
 const budget = (maxRuns: number, minutes = 5, perRunMs = 30_000) => new ProbeBudget({ maxRuns, deadlineAt: Date.now() + minutes * 60_000, perRunMs });
 
-/** 叶子值只能是布尔值、数字或 null；allowString 里的键可以是字符串（映射核对的 model）。 */
+/** 叶子值只能是布尔值、数字或 null；allowString 里的键可以是字符串（映射核对的 model、commandTools 里的工具名）。 */
 function nonFactLeaves(value: unknown, path = '', allowString: string[] = []): string[] {
   if (value === null || typeof value === 'boolean' || typeof value === 'number') return [];
-  if (typeof value === 'string') return allowString.includes(path.split('.').at(-1)!) ? [] : [path];
+  if (typeof value === 'string') return allowString.includes(path.split('.').findLast((k) => !/^\d+$/.test(k))!) ? [] : [path];
   if (Array.isArray(value)) return value.flatMap((v, i) => nonFactLeaves(v, `${path}.${i}`, allowString));
   return Object.entries(value as object).flatMap(([k, v]) => nonFactLeaves(v, path ? `${path}.${k}` : k, allowString));
 }
@@ -83,7 +83,7 @@ describe('AU-08 插话实测脚本（模拟执行器）', () => {
       mock: true,
     });
     expect(nonFactLeaves(report.steer)).toEqual([]);
-    expect(nonFactLeaves(report.mapping, '', ['model'])).toEqual([]);
+    expect(nonFactLeaves(report.mapping, '', ['model', 'commandTools'])).toEqual([]);
     expectNoText(report);
     const one = (key: string) => report.steer[key]![0] as Record<string, unknown>;
     expect(one('L1-text')).toMatchObject({ triggered: true, steerSent: true, results: 1, markerInFirstResult: true, replayFlag: false });
@@ -92,11 +92,19 @@ describe('AU-08 插话实测脚本（模拟执行器）', () => {
     expect(one('L3-permission')).toMatchObject({ permissionRequested: true, results: 1 });
     expect(one('L4-after')).toMatchObject({ resultsBeforeSteer: 1, results: 2, markerInFirstResult: false, markerInLaterResult: true });
     expect(report.mapping).toMatchObject({
-      succeeds: { modelReported: true, model: 'claude-mock', bashApprovals: 1, commandMatched: true, rawIsError: false, contentExitCode: null, exitCode: 0, exitCodeAsExpected: true, okFileWritten: true, mappedOk: true },
+      succeeds: { modelReported: true, model: 'claude-mock', commandApprovals: 1, commandTools: ['Bash'], commandMatched: true, rawIsError: false, contentExitCode: null, exitCode: 0, exitCodeAsExpected: true, okFileWritten: true, mappedOk: true },
       fails: { commandMatched: true, rawIsError: true, contentExitCode: 3, exitCode: 3, expectedExitCode: 3, exitCodeAsExpected: true, okFileWritten: true, mappedOk: false, mappedExitCode: 3 },
     });
     expect(report.budget).toMatchObject({ runs: 8, stoppedByBudget: false });
   }, 60_000);
+
+  it('Claude 映射核对：Bash 和 PowerShell 都批并记下工具名，别的工具不批', () => {
+    const calls: { tool: string; command: string }[] = [];
+    expect(approveShell(calls, 'PowerShell', { command: 'node fails.mjs' })).toBe(true);
+    expect(approveShell(calls, 'Bash', { command: 'node ok.mjs' })).toBe(true);
+    expect(approveShell(calls, 'Write', { file_path: 'x' })).toBe(false);
+    expect(calls.map((c) => c.tool)).toEqual(['PowerShell', 'Bash']);
+  });
 
   it('总预算：次数用完就停，不再开新的一次', async () => {
     const report = await runCodexSteerProbe({
