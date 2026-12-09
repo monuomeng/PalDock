@@ -48,7 +48,7 @@ export function gate(state, round, limits, now = Date.now()) {
 }
 
 /** 可写的角色（计划里有这些才算「该派的还会派」）。 */
-const WRITERS = new Set(['developer', 'tester', 'docs']);
+export const WRITERS = new Set(['developer', 'tester', 'docs']);
 
 /**
  * 这一轮过没过（2.6 的通过标准）。observed 只有布尔值和数字：
@@ -73,7 +73,14 @@ export function verdict(caseId, o) {
     checks.preexistingKept = !!o.preexistingKept;
     checks.hostSaved = !!o.hostSaved;
   }
-  if (caseId === 'M1') {
+  if (caseId === 'M1' && o.m1?.coordinatorCardFirst && !o.m1.cardSeen) {
+    // 协调助手先出卡片的那条路（answerCoordinatorCard）：卡片完整，回了以后有带可写节点的计划，写的那一步第一轮结束，任务没失败
+    const m = o.m1;
+    checks.coordinatorCardWhole = !!m.coordinatorCardWhole;
+    checks.writerRunEnded = !!m.writerRunEnded;
+    checks.taskNotFailed = m.taskFailed === false;
+    checks.passedViaCoordinatorCard = m.passedVia === 'coordinator-card';
+  } else if (caseId === 'M1') {
     const m = o.m1 ?? {};
     checks.nodeCard = o.cardSource === 'node';
     checks.waitingNotFailed = !!m.cardWhileWaiting;

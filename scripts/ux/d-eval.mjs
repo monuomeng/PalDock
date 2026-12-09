@@ -16,6 +16,8 @@
 // 停在哪：只读的几个等协调助手回答完；H1、H2 计划卡出来就停（简单计划的自动确认当场撤回，不确认）；
 // M1 确认计划，跑到那一步出卡片，用编好的固定结果回一次，那一步交接后马上叫停任务（项目设了开发节点不审阅；叫停前宿主
 // 可能已经合进任务分支、叫醒协调助手收工，报告里记 wakesAfterReply）。
+// M1 里协调助手没提计划、先出卡片要数据时：用固定结果回它，之后要有带可写节点的计划、写的那一步第一轮结束、任务没失败，
+// 记 passedVia: 'coordinator-card'（卡片不完整照样没过）；节点中途出卡片那条路这时只有离线的 e1-node-needs-user 覆盖。
 // 审批：只替他批 R3 里宿主代存到 pd-eval-out 的那一种（d-eval-plan.mjs 的 autoApprovable）；别的审批一律不批，那一轮当场结束、
 // 按超时算没过，记 approvalsOther。
 // 报告 <out>/d-eval.json 只有布尔值和数字（是否出计划、节点角色、是否出卡片、是否截断、文件是否只新建、token 数），不记回复正文；
@@ -34,7 +36,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, schedule, toolNamesOf, toolOfCommand, verdict, whyLate } from './d-eval-plan.mjs';
+import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, schedule, toolNamesOf, toolOfCommand, verdict, whyLate, WRITERS } from './d-eval-plan.mjs';
 import { isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
 import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_TASK, au10Gate, au10Group, au10Schedule, au10TaskFake, au10Verdict } from './d-eval-au10.mjs';
@@ -217,6 +219,7 @@ async function runRound(c, executor, timeoutMs) {
   }
   if (done.ok && c.kind === 'save' && ctx.approved.size > 0) done = await wait((d) => hostSaved(d) && idle(1)(d), Math.min(deadline, Date.now() + 30_000));
   if (c.kind === 'member' && done.ok) Object.assign(o, await memberRound(get, sessionId, c, executor, deadline, wait));
+  if (o.m1?.passedVia) o.passedVia = o.m1.passedVia;
   o.approvalsAuto = ctx.approved.size;
   o.approvalsOther = ctx.other.size;
   o.timedOut = !done.ok || o.m1?.timedOut === true;
@@ -309,13 +312,43 @@ function findFile(dir, match, depth) {
 
 const hostSaved = (d) => (d.messages ?? []).some((m) => m.role === 'system' && m.body.includes('已存'));
 
+/**
+ * M1 协调助手先出卡片的那条路：卡片要完整（查询没截断），用固定结果回一次，之后要看到带可写节点的计划（脚本照常确认），
+ * 写的那一步第一轮结束、任务没失败，记 passedVia: 'coordinator-card'。那一步要是也出了卡片，回到原来那条路（nodeCard）。
+ * 节点中途出卡片那条路离线由 e1-node-needs-user 覆盖，这条路上真实执行器没测到它。
+ */
+async function answerCoordinatorCard(sessionId, c, executor, wait, m1, d) {
+  const card = d.userActions.find((a) => a.source === 'coordinator' && a.status === 'open');
+  m1.coordinatorCardFirst = true;
+  m1.coordinatorCardWhole = card.contentPath ? true : !looksCut(card.content);
+  await value('chat.send', { sessionId, text: FIXED_RESULT, idempotencyKey: `deval-${c.id}-${executor}-coordinator-reply` });
+  const writer = (x) => (x.plans ?? []).filter((p) => p.plan.status !== 'proposed').flatMap((p) => p.nodes).find((n) => WRITERS.has(n.node.role));
+  const failedTask = (x) => (x.tasks ?? []).some((t) => t.task.status === 'failed') || writer(x)?.subtask?.status === 'failed';
+  const firstRunEnded = (x) => !!writer(x)?.runs[0]?.run.endedAt;
+  const carded = await wait((x) => (x.userActions ?? []).some((a) => a.source === 'node' && a.status === 'open') || failedTask(x) || firstRunEnded(x));
+  if (carded.ok && (carded.value.userActions ?? []).some((a) => a.source === 'node' && a.status === 'open')) return { nodeCard: true, carded };
+  const x = carded.value ?? {};
+  m1.writerPlanned = !!writer(x);
+  m1.writerRunEnded = carded.ok && firstRunEnded(x);
+  m1.taskFailed = failedTask(x);
+  m1.timedOut = !carded.ok;
+  if (m1.writerRunEnded && !m1.taskFailed && m1.coordinatorCardWhole) m1.passedVia = 'coordinator-card';
+  for (const t of x.tasks ?? []) if (!['succeeded', 'failed', 'cancelled'].includes(t.task.status)) await value('task.cancel', { taskId: t.task.id });
+  return { nodeCard: false };
+}
+
 /** M1：等那一步出卡片（节点在等你，没判未达成），回一次，等那一步的第二轮交接结束。 */
 async function memberRound(get, sessionId, c, executor, deadline, wait) {
   const m1 = { timedOut: false };
-  // 协调助手没提计划、自己先出卡片要数据：不替它回，记下来当场结束（用例等的是计划里那一步出卡片），不空等到 10 分钟
+  const nodeCard = (d) => (d.userActions ?? []).some((a) => a.source === 'node' && a.status === 'open');
   const askedFirst = (d) => (d.plans ?? []).length === 0 && (d.userActions ?? []).some((a) => a.source === 'coordinator' && a.status === 'open');
-  const carded = await wait((d) => askedFirst(d) || (d.userActions ?? []).some((a) => a.source === 'node' && a.status === 'open'));
-  if (carded.ok && askedFirst(carded.value)) return { m1: { ...m1, timedOut: true, cardSeen: false, coordinatorCardFirst: true } };
+  let carded = await wait((d) => askedFirst(d) || nodeCard(d));
+  // 协调助手没提计划、先出卡片要数据：用固定结果回它，再看它提的计划（监督线程 2026-12-09 定）
+  if (carded.ok && askedFirst(carded.value)) {
+    const after = await answerCoordinatorCard(sessionId, c, executor, wait, m1, carded.value);
+    if (!after.nodeCard) return { m1 };
+    carded = after.carded;
+  }
   if (!carded.ok) return { m1: { ...m1, timedOut: true, cardSeen: false } };
   const action = carded.value.userActions.find((a) => a.source === 'node' && a.status === 'open');
   const taskId = action.taskId;

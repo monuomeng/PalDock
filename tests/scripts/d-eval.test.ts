@@ -56,6 +56,14 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     expect(verdict('M1', m1).pass).toBe(true);
     expect(verdict('M1', { ...m1, m1: { ...m1.m1, rework: 1 } }).checks.noRework).toBe(false);
     expect(verdict('M1', { ...m1, timedOut: true }).pass).toBe(false);
+    // 协调助手先出卡片：卡片完整、回了以后写的那一步第一轮结束、任务没失败才算过；卡片不完整照样没过
+    const first = { plan: true, roles: ['developer'], cardSource: 'coordinator', m1: { coordinatorCardFirst: true, coordinatorCardWhole: true, writerRunEnded: true, taskFailed: false, passedVia: 'coordinator-card' } };
+    expect(verdict('M1', first).pass).toBe(true);
+    expect(verdict('M1', { ...first, m1: { ...first.m1, coordinatorCardWhole: false, passedVia: undefined } }).pass).toBe(false);
+    expect(verdict('M1', { ...first, m1: { ...first.m1, taskFailed: true, passedVia: undefined } }).checks.taskNotFailed).toBe(false);
+    expect(verdict('M1', { ...first, roles: ['researcher'] }).checks.writerNode).toBe(false);
+    // 后来那一步也出了卡片（cardSeen）：照原来那条路判
+    expect(verdict('M1', { ...m1, m1: { ...m1.m1, coordinatorCardFirst: true, cardSeen: true } }).pass).toBe(true);
   });
 
   it('查询像被截断：末尾省略号、括号或引号没配平', () => {
