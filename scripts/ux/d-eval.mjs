@@ -43,7 +43,7 @@ import { harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
 import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, schedule, lastStepOf, toolNamesOf, toolOfCommand, verdict, whyLate, WRITERS } from './d-eval-plan.mjs';
 import { isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
-import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_TASK, au10Gate, au10Group, au10Schedule, au10TaskFake, au10Verdict } from './d-eval-au10.mjs';
+import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_TASK, au10Gate, au10Group, au10Schedule, au10TaskFake, au10Verdict, ordersCsv } from './d-eval-au10.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -111,7 +111,7 @@ async function until(read, test, deadline, tick = async () => {}, everyMs = 1000
 
 function makeDemoRepo(dir) {
   const files = {
-    'README.md': '# shopdemo\n\n一个编的小商店演示仓库。\n\n- 构建：`npm run build`\n- 数据库：MySQL 5.7，表结构见 db/mysql.sql\n- 包：core（价格）、api（订单）、report（报表，还没写）\n',
+    'README.md': '# shopdemo\n\n一个编的小商店演示仓库。\n\n- 构建：`npm run build`\n- 数据库：MySQL 5.7，表结构见 db/schema.sql\n- 包：core（价格）、api（订单）、report（报表，还没写）\n',
     'package.json': '{\n  "name": "shopdemo",\n  "private": true,\n  "scripts": { "test": "node --test packages/", "test:report": "node scripts/check-report.mjs" }\n}\n',
     // AU-10 C2：测试核对报告时跑的检查，大约 90 秒才结束（把开发通过到任务结束之间的窗口撑开）
     'scripts/check-report.mjs':
@@ -126,6 +126,8 @@ function makeDemoRepo(dir) {
     'packages/api/src/orders.js': 'export const total = (orders) => orders.slice(0, -1).reduce((sum, o) => sum + o.amount_cents, 0);\n',
     'packages/api/test/demo.test.js': "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { total } from '../src/orders.js';\ntest('合计', () => assert.equal(total([{ amount_cents: 1 }, { amount_cents: 2 }]), 3));\n",
     'packages/report/src/index.js': '// 报表还没写\nexport {};\n',
+    // --au10：报告用的订单数据（编的）；M1 要考「数据在用户那边」，不放
+    ...(au10 ? { 'data/orders.csv': ordersCsv() } : {}),
   };
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(join(dir, path, '..'), { recursive: true });

@@ -2,8 +2,29 @@
 // 用例、轮次顺序、护栏和判定：纯函数，d-eval.mjs --au10 用，tests/scripts/d-eval.test.ts 核对。
 // 用户的话都是编的，针对 d-eval.mjs 建的演示仓库。fake 是假执行器的指令（--fake 时接在这句话后面），真实执行器只收到原话。
 
-/** 每轮都先让协调助手出这一版计划：开发写报告 → 测试核对。hold：开发这一轮等 @ 到了再交（C2 不等，做完就交）。 */
-export const AU10_TASK = '给演示库写一份上个月的客户下单报告，存成 docs/report.md，写完让测试助手核对一遍';
+/**
+ * 每轮都先让协调助手出这一版计划：开发写报告 → 测试核对。hold：开发这一轮等 @ 到了再交（C2 不等，做完就交）。
+ * 数据用演示库里编的 data/orders.csv（只在 --au10 时放进去，见 ordersCsv）：第 2 组第一次设备跑时句子没给数据，
+ * 演示库里也没有，Codex 协调助手查完就停下来找人、不出计划（监督线程 2026-12-09 定这样改；M1 的句子不动）。
+ */
+export const AU10_TASK = '用 data/orders.csv 里的订单给演示库写一份上个月的客户下单报告，存成 docs/report.md，写完让测试助手核对一遍';
+
+/**
+ * --au10 时放进演示库的订单数据（全是编的）：上个月和这个月各 20 单，客户叫「客户 A」…「客户 F」，金额按序号算，
+ * 每三单有一单没付款（A1「只看已付款的」有得筛）。now 决定「上个月」是哪个月。
+ */
+export function ordersCsv(now = new Date()) {
+  const month = (offset) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1));
+  const rows = ['id,customer,amount_cents,paid,created_at'];
+  let id = 1;
+  for (const start of [month(-1), month(0)]) {
+    for (let i = 0; i < 20; i++, id++) {
+      const day = new Date(start.getTime() + (i % 27) * 86_400_000 + 9 * 3_600_000);
+      rows.push(`${id},客户 ${'ABCDEF'[id % 6]},${1000 + id * 137},${id % 3 === 0 ? 'no' : 'yes'},${day.toISOString().slice(0, 19)}Z`);
+    }
+  }
+  return `${rows.join('\n')}\n`;
+}
 /**
  * C2 换一句原话（监督线程 14:53Z）：测试核对时要跑演示库里大约 90 秒才结束的检查（npm run test:report，测试入口的写法，
  * 测试助手可自动放行），把「开发通过 → 测试通过、任务结束」之间的窗口撑开，够两段 @ 问完。--fake 下模拟执行器不真跑。

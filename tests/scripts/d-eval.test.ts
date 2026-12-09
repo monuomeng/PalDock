@@ -222,7 +222,15 @@ describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12
   });
 
   it('C2 换的那句原话：测试要跑的检查是测试入口的写法（真实执行器上测试助手可以自动放行）', async () => {
-    const { AU10_C2_TASK, AU10_TASK } = await import('../../scripts/ux/d-eval-au10.mjs');
+    const { AU10_C2_TASK, AU10_TASK, ordersCsv } = await import('../../scripts/ux/d-eval-au10.mjs');
+    // 句子点名的数据文件：上个月和这个月各 20 单，有没付款的，客户名一看就是编的
+    expect(AU10_TASK).toContain('data/orders.csv');
+    const lines = ordersCsv(new Date('2026-12-09T03:00:00Z')).trim().split('\n');
+    expect(lines[0]).toBe('id,customer,amount_cents,paid,created_at');
+    expect(lines.filter((l) => l.includes(',2026-11-'))).toHaveLength(20);
+    expect(lines.filter((l) => l.includes(',2026-12-'))).toHaveLength(20);
+    expect(lines.some((l) => l.includes(',no,'))).toBe(true);
+    expect(new Set(lines.slice(1).map((l) => l.split(',')[1]))).toEqual(new Set(['客户 A', '客户 B', '客户 C', '客户 D', '客户 E', '客户 F']));
     const { isTestCommand } = await import('@paldock/domain');
     expect(AU10_C2_TASK.startsWith(AU10_TASK)).toBe(true);
     const command = /运行 (npm run test:report)/.exec(AU10_C2_TASK)![1]!;
