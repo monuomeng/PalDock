@@ -221,6 +221,9 @@ async function runTurn(text, cwd) {
     }
   } else if (isEvalTurn(text)) {
     final = (await withMcp((call) => evalTurn(text, call, cwd, () => state.steered))) ?? '没有 PalDock 工具（缺 --mcp-config）';
+  } else if (text.includes('[mock:args]')) {
+    // 报告完整的启动参数（钉住评估开关关着时参数不变）
+    final = JSON.stringify(args);
   } else if (text.includes('[mock:model]')) {
     // 报告启动参数里的 --model（P4-11）
     const at = args.indexOf('--model');

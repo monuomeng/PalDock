@@ -27,13 +27,13 @@ const adapter = (extraEnv: Record<string, string> = {}) =>
   new ClaudeAdapter({ configuredPath: MOCK_CLAUDE_PATH, configDir: home, extraEnv, interruptWaitMs: 2_000, requestTimeoutMs: 10_000 });
 
 /** 启动一次 Run，收集事件直到出现终态事件；approve 给出时自动回复每个审批。 */
-async function runToEnd(prompt: string, options: { claude?: ClaudeAdapter; resumeThreadId?: string; model?: string; approve?: RuntimeApprovalDecision; beforeExit?: () => Promise<void> } = {}) {
+async function runToEnd(prompt: string, options: { claude?: ClaudeAdapter; resumeThreadId?: string; model?: string; disallowedTools?: string[]; approve?: RuntimeApprovalDecision; beforeExit?: () => Promise<void> } = {}) {
   const events: RuntimeEvent[] = [];
   let done!: () => void;
   const finished = new Promise<void>((resolve) => (done = resolve));
   const terminal = new Set(['completed', 'failed', 'interrupted', 'disconnected']);
   const started = (options.claude ?? adapter()).start(
-    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.model ? { model: options.model } : {}), ...(options.beforeExit ? { beforeExit: options.beforeExit } : {}) },
+    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.model ? { model: options.model } : {}), ...(options.disallowedTools ? { disallowedTools: options.disallowedTools } : {}), ...(options.beforeExit ? { beforeExit: options.beforeExit } : {}) },
     (event) => {
       events.push(event);
       // 事件可能先于 start() 的返回值送达，所以经 started 回复
@@ -130,6 +130,17 @@ describe('Claude 适配器（模拟 CLI）', () => {
     await plain.finished;
     expect(ofType(plain.events, 'completed')[0]!.finalMessage).toBe('model=default');
     expect((await adapter().listModels()).map((m) => m.id)).toEqual(['opus', 'sonnet', 'haiku']);
+  });
+
+  it('启动参数：不给 disallowedTools 时和以前逐字相同；给了才在最后加 --disallowedTools（评估开关开着时协调助手那一轮不给 PowerShell）', async () => {
+    const base = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--replay-user-messages', '--permission-prompt-tool', 'stdio', '--permission-mode', 'default', '--strict-mcp-config', '--setting-sources', ''];
+    const plain = await runToEnd('[mock:args]');
+    await plain.finished;
+    expect(JSON.parse(ofType(plain.events, 'completed')[0]!.finalMessage!)).toEqual(base);
+    await run?.dispose();
+    const coordinator = await runToEnd('[mock:args]', { disallowedTools: ['PowerShell'] });
+    await coordinator.finished;
+    expect(JSON.parse(ofType(coordinator.events, 'completed')[0]!.finalMessage!)).toEqual([...base, '--disallowedTools', 'PowerShell']);
   });
 
   it('turn ID 是宿主发出的用户消息 uuid，写进了会话记录', async () => {

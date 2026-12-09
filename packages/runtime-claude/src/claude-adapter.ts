@@ -208,6 +208,7 @@ class ClaudeRun implements RuntimeRun {
       ...mcpArgs(request.mcpServer),
       ...(request.resumeThreadId ? ['--resume', request.resumeThreadId] : []),
       ...(request.model ? ['--model', request.model] : []),
+      ...(request.disallowedTools?.length ? ['--disallowedTools', ...request.disallowedTools] : []),
     ];
     // posix 下 detached 让子进程成为进程组组长，便于整树结束
     const child = spawn(this.cmd.command, args, {

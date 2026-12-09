@@ -19,6 +19,8 @@ import { expectSendableEvents } from './sendable-events.js';
 let onWork: (caller: McpCaller, round: number) => void = () => {};
 const prompts: string[] = [];
 const resumed: (string | undefined)[] = [];
+/** 每次启动带的 disallowedTools：评估开关开着时成员和审阅也不带（只有协调助手那一轮带）。 */
+const disallowed: (string[] | undefined)[] = [];
 
 class FakeRuntime implements RuntimeAdapter {
   readonly name = 'claude';
@@ -26,6 +28,7 @@ class FakeRuntime implements RuntimeAdapter {
     return { runtime: this.name, available: true, capabilities: { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false } };
   }
   async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
+    disallowed.push(request.disallowedTools);
     setImmediate(() => {
       onEvent({ type: 'thread', threadId: request.resumeThreadId ?? `thr_${request.runId}` });
       const caller = gateway.authenticate(request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
@@ -179,6 +182,8 @@ describe('E1 节点交 needsUser', { timeout: 30_000 }, () => {
     expect(prompts[1]).toContain('他发回来的（原话）：\n「一共 42 笔」');
     expect(resumed[1]).toBe(`thr_${firstRun.id}`);
     expect(store.runs.autoReworkCount(subtask().id)).toBe(0);
+    expect(disallowed.length).toBeGreaterThan(0);
+    expect(disallowed.every((d) => d === undefined)).toBe(true);
     // 同一个键重发：不报错、不再开一轮
     expect(() => coordinator.answerAction(card().id, card().version - 1, '一共 42 笔', false, 'k-node-1')).not.toThrow();
     expect(prompts).toHaveLength(2);

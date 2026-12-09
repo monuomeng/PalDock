@@ -1009,6 +1009,8 @@ export class RunSupervisor {
           ...(live.run.model ? { model: live.run.model } : {}),
           ...(request.instructions ? { instructions: request.instructions } : {}),
           ...(live.policy.isolation === 'readonly' ? { readOnly: true } : {}),
+          // 评估开关开着时协调助手那一轮不给 PowerShell：宿主的只读判断只认得 Bash 那种写法（监督线程 2026-12-09 定）
+          ...(this.coordinatorReadOnlyRound(live) ? { disallowedTools: ['PowerShell'] } : {}),
           beforeExit: () => this.recordLeftover(live),
         },
         (event) => this.onEvent(live, event),
@@ -1597,10 +1599,14 @@ export class RunSupervisor {
     return coordinatorReadOnly(command, { cwd, roots, sensitive: (p) => this.sensitive(p) });
   }
 
+  /** 评估开关开着、协调助手的对话 Run（没有任务授权、不是个人空间）：只读命令可由宿主直接放行，Claude 不给 PowerShell。 */
+  private coordinatorReadOnlyRound(live: LiveRun): boolean {
+    return coordinatorEvalOn() && live.mode === 'conversation' && !live.grant && !isPersonalSpace(this.deps.store, live.task.workspaceId);
+  }
+
   /** 评估开关开着、协调助手的对话 Run（没有任务授权、不是个人空间）要跑的命令，按 coordinatorReadOnly 判断能不能直接放行。 */
   private coordinatorReadsProject(live: LiveRun, request: RuntimeApprovalRequest): boolean {
-    if (!coordinatorEvalOn() || live.mode !== 'conversation' || live.grant || request.kind !== 'command' || !request.command) return false;
-    if (isPersonalSpace(this.deps.store, live.task.workspaceId)) return false;
+    if (request.kind !== 'command' || !request.command || !this.coordinatorReadOnlyRound(live)) return false;
     const root = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath;
     return !!root && coordinatorReadOnly(request.command, { cwd: request.cwd ?? root, roots: [root], sensitive: (p) => this.sensitive(p) });
   }

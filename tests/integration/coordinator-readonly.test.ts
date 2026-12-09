@@ -274,6 +274,8 @@ describe('协调助手的命令审批（RunSupervisor）', () => {
     await setup();
     setCoordinatorEval(true);
     const run = await turnIn(store.tasks.ensureWorkspace('repo', repo).id);
+    // 协调助手这一轮不给 PowerShell（Claude 的 --disallowedTools）
+    expect(run.request.disallowedTools).toEqual(['PowerShell']);
     expect(await decide(run, 'git log --oneline -3', repo)).toBe('allow_once');
     expect(await decide(run, 'cat README.md', repo)).toBe('allow_once');
     expect(audits()).toEqual(['allow:coordinator_readonly', 'allow:coordinator_readonly']);
@@ -284,6 +286,7 @@ describe('协调助手的命令审批（RunSupervisor）', () => {
   it('开关关着：和以前一样每条都问', async () => {
     await setup();
     const run = await turnIn(store.tasks.ensureWorkspace('repo', repo).id);
+    expect(run.request).not.toHaveProperty('disallowedTools');
     expect(await decide(run, 'git log --oneline -3', repo)).toBe('ask');
     expect(audits()).toEqual([]);
   });
@@ -294,6 +297,7 @@ describe('协调助手的命令审批（RunSupervisor）', () => {
     const space = ensurePersonalSpace(store, dataRoot);
     writeFileSync(join(space.rootPath, 'notes.md'), 'x');
     const run = await turnIn(space.id);
+    expect(run.request).not.toHaveProperty('disallowedTools');
     expect(await decide(run, 'cat notes.md', space.rootPath)).toBe('ask');
     expect(audits()).toEqual([]);
   });

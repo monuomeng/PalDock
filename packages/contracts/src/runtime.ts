@@ -54,6 +54,8 @@ export interface RunStartRequest {
   model?: string;
   /** 只读（项目设置的隔离方式为只读）：Codex 用 read-only 沙箱；Claude 的写文件请求由宿主拒绝。 */
   readOnly?: boolean;
+  /** 这一轮不给执行器用的工具（执行器自己的工具名）；不认的执行器忽略。现在只有评估开关开着时协调助手那一轮用（Claude 不给 PowerShell）。 */
+  disallowedTools?: string[];
   /**
    * 这一轮正常结束后、执行器结束自己的进程树之前调一次（AU-14：宿主记下还活着、将随之被结束的进程）。
    * 执行器等它返回再结束进程树；调用方自己限时，出错不影响结束。
