@@ -568,6 +568,13 @@ start_service 的命令和检查命令按命令行分类：`cmd /c`、`powershel
 - 改法：0aedf04 只改用例，按 win32 和其它平台分别给期望。没有动产品代码，也没有重跑那三次。
 - 这三次当时没有在汇报里主动写（监督线程 2026-12-04 03:24Z 指出）。以后 CI 失败，无论后面的提交是否已经修好，都在汇报里写。
 
+## macOS CI 上 d531dd8 挂在 Claude 适配器 beforeExit 用例（2026-12-09，run 48236990977，第 1 次，不重跑；Windows 过）
+
+- 现象：packages/runtime-claude/src/claude-adapter.test.ts「这一轮结束后、结束进程树之前调 beforeExit（AU-14）」报 `ReferenceError: Cannot access 'run' before initialization`（栈：ClaudeRun.onMessage → onResult → endTurn → 用例里的 beforeExit），接着 `expected [] to deeply equal [ true ]`。
+- 原因：用例的问题。beforeExit 回调里用的 `run` 来自 `const { finished, run } = await runToEnd(...)`，要等 start() 返回才赋值。模拟执行器很快，system/init 和 result 在同一批输出里到，start() 的 promise 还没来得及让 await 往下走，result 就已经调了 beforeExit，这时 `run` 还在暂时性死区里。
+- 产品这边看过：result 先于 start() 返回时，宿主的 beforeExit（run-supervisor recordLeftover）因为还没拿到 handle 直接返回，不记残留进程，但适配器在 beforeExit 之后照样结束进程树。所以不会卡住、不会留下孤儿进程，只是这种情况下不记「随这一轮一起结束的进程」。真实执行器收到第一条输入才发 init，result 至少隔一次模型往返，碰不到这个顺序。recordLeftover 是 async 函数，不会同步抛错，不会出现这次用例里「同步抛错导致后面的 dispose 没跑」的情况。
+- 改法：只改用例，不跳过、不加重试、不加等待。runToEnd 把 start() 的 promise 交给 beforeExit，回调里 `await` 它再拿 pid（这时执行器进程还在，因为它要等 beforeExit 返回才结束）。Codex 适配器用例里同一条写法一样，一并改了；其他用例里的 `run` 都是在 await 之后才用，没有这个问题。本机两条一起循环跑 200 次，200 次都过。
+
 ## mac 包（[mac-pack] 工作流，2026-12-04，代码是 IPC 修好以前的 ux.4）
 
 - 第 1 次（run 47255316476 之前那次）：arm64 没打出来。原因是 pnpm 不跑 electron 的 postinstall，electron-builder 找不到 Electron；失败被 `| tee` 盖住了，因为 Actions 只有显式写 `shell: bash` 才带 pipefail。改法：job 默认 `shell: bash`，打包加 `-c.electronDist=` 让 electron-builder 自己下载 Electron。

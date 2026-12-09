@@ -34,14 +34,14 @@ const adapter = (extraEnv: Record<string, string> = {}) =>
 /** 启动一次 Run，收集事件直到出现终态事件；onEvent 可在途中响应（例如批准审批）。 */
 async function runToEnd(
   prompt: string,
-  options: { codex?: CodexAdapter; resumeThreadId?: string; model?: string; approve?: RuntimeApprovalDecision; beforeExit?: () => Promise<void> } = {},
+  options: { codex?: CodexAdapter; resumeThreadId?: string; model?: string; approve?: RuntimeApprovalDecision; beforeExit?: (handle: Promise<RuntimeRun>) => Promise<void> } = {},
 ) {
   const events: RuntimeEvent[] = [];
   let done!: () => void;
   const finished = new Promise<void>((resolve) => (done = resolve));
   const terminal = new Set(['completed', 'failed', 'interrupted', 'disconnected']);
   const started = (options.codex ?? adapter()).start(
-    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.model ? { model: options.model } : {}), ...(options.beforeExit ? { beforeExit: options.beforeExit } : {}) },
+    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.model ? { model: options.model } : {}), ...(options.beforeExit ? { beforeExit: () => options.beforeExit!(started) } : {}) },
     (event) => {
       events.push(event);
       // 事件可能先于 start() 的返回值送达（同一批 I/O 里先处理了审批请求，CI 实测），所以经 started 回复
@@ -71,9 +71,10 @@ describe('Codex 适配器（模拟 app-server）', () => {
     };
     let resolveExit!: () => void;
     const seen: boolean[] = [];
+    // 终态可能先于 start() 返回送达（mock 很快，macOS CI 上出过），所以经 start 的 promise 拿 pid，不用 await 之后才赋值的变量
     const { finished, run } = await runToEnd('做一点改动', {
-      beforeExit: () => {
-        seen.push(alive(run.pid!));
+      beforeExit: async (handle) => {
+        seen.push(alive((await handle).pid!));
         return new Promise<void>((resolve) => (resolveExit = resolve));
       },
     });
