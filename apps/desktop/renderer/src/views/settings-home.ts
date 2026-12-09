@@ -483,24 +483,26 @@ const older = (a: string, b: string) => {
 };
 
 /** 一个执行器现在的状态（卡片右上角）和各行。 */
-function executorRows(d: RuntimeDiscovery, roles: string[]): { status: string; tone: 'ok' | 'waiting'; rows: [string, string, boolean?][] } {
+function executorRows(d: RuntimeDiscovery, roles: string[], tested: RuntimeDiscovery | undefined): { status: string; tone: 'ok' | 'waiting'; rows: [string, string, boolean?][] } {
+  // Codex 的登录只在测试连接时查，检测结果里没有，从最近一次测试结果里补上
+  const loggedIn = d.loggedIn ?? tested?.loggedIn;
   const name = EXECUTOR_LABEL[d.runtime as Executor] ?? d.runtime;
   const low = !!d.version && !!d.minimumVersion && older(d.version, d.minimumVersion);
-  const status = d.available ? '正常' : !d.executable ? '没找到' : low ? '版本太低' : d.loggedIn === false ? '没登录' : '不可用';
+  const status = d.available ? '正常' : !d.executable ? '没找到' : low ? '版本太低' : loggedIn === false ? '没登录' : '不可用';
   const rows: [string, string, boolean?][] = [];
   rows.push(['程序', d.executable ? `${d.executable.path}（${SOURCE_LABEL[d.executable.source] ?? d.executable.source}）` : `没找到 ${name}。装好后点「测试连接」`, !d.executable]);
   if (d.executable) {
     const login =
-      d.loggedIn === true
+      loggedIn === true
         ? '已登录'
-        : d.loggedIn === false
+        : loggedIn === false
           ? `没登录。怎么办：打开终端运行一次 ${d.runtime === 'claude' ? 'claude' : d.runtime}，按提示登录，回来再点「测试连接」`
           : low || !d.version
             ? '没查（版本不对，没往下查）'
-            : d.runtime === 'codex'
-              ? '没查（Codex 的登录状态现在不查，等在你电脑上核对过查法再加）'
+            : d.runtime === 'codex' && !tested
+              ? '没查（Codex 的登录点「测试连接」时才查）'
               : '没查出来（登录状态命令没给结果）';
-    rows.push(['登录', login, d.loggedIn === false]);
+    rows.push(['登录', login, loggedIn === false]);
     rows.push([
       '版本',
       !d.version ? '读不到版本（运行 --version 失败）' : low ? `${d.version}，太低：至少要 ${d.minimumVersion}。更低的版本 PalDock 没测过，不会用它开工` : `${d.version}${d.minimumVersion ? `，够用（至少要 ${d.minimumVersion}）` : ''}`,
@@ -525,8 +527,8 @@ export function executorBlock(settings: AgentSettings, models: HTMLElement, act:
   };
   const cards = settings.runtimes.map((d) => {
     const roles = settings.agents.filter((a) => a.profile.executor === d.runtime).map((a) => a.profile.displayName);
-    const { status, tone, rows } = executorRows(d, roles);
     const done = settings.tests[d.runtime];
+    const { status, tone, rows } = executorRows(d, roles, done?.discovery);
     const busy = testing.has(d.runtime);
     return h(
       'div',

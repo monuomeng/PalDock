@@ -26,7 +26,7 @@ export interface RuntimeDiscovery {
   reason?: string;
   /** 找到的可执行文件及来源（例如 PATH、桌面版自带），设置页据此提示；找到了但版本或登录不行时也给。 */
   executable?: { path: string; source: string };
-  /** 登录状态（AU-07「测试连接」）：查了才有；没有这个字段 = 没查（Codex 现在不查，版本不够时也不再查）。 */
+  /** 登录状态（AU-07「测试连接」）：查出来了才有；没有这个字段 = 没查出来（版本不够时也不再查）。Codex 的只在「测试连接」时查、只报给界面，不影响 available。 */
   loggedIn?: boolean;
   /** PalDock 要求的最低版本（低于它拒绝启动）。 */
   minimumVersion?: string;
@@ -213,6 +213,8 @@ export interface RuntimeAdapter {
   archiveThread?(threadId: string): Promise<void>;
   /** 可选的模型（P4-11）；拿不到时返回空，界面上仍可手填。 */
   listModels?(): Promise<ModelOption[]>;
+  /** 登录状态（AU-07「测试连接」时才查）：discover 不查登录的执行器实现它；查不出来为 undefined。 */
+  checkLogin?(): Promise<boolean | undefined>;
   /** 清掉检测和模型列表的缓存（「重新检测」「重新读取」，AU-01②）；没有缓存的适配器不实现。 */
   refresh?(): void;
   /** 只清掉检测的缓存（设置首页「测试连接」，AU-07）：不动模型列表，免得多起一次执行器进程。 */

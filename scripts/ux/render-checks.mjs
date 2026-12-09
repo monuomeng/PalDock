@@ -1895,6 +1895,8 @@ for (const width of [1280, 1024]) {
   );
   await sp.click(`${editorOf} [data-e2e="settings-undo"]`);
   // e 测试连接：点了发 agent.testConnection；正常、没登录两张卡，测完写时间、几秒、没花额度
+  const untested = await sp.$eval('[data-e2e="settings-executor"][data-executor="codex"]', (c) => c.innerText);
+  check(`设置首页 ${width}：还没点测试连接时 Codex 登录写「点测试连接时才查」`, untested.includes('没查（Codex 的登录点「测试连接」时才查）'), untested);
   await recordCalls();
   await sp.evaluate(() => (window.paldock.__f['agent.settings'].tests = { codex: window.paldock.__f['agent.testConnection:codex'] }));
   await sp.click('[data-e2e="test-connection"][data-executor="codex"]');
@@ -1912,8 +1914,8 @@ for (const width of [1280, 1024]) {
   await sp.evaluate(() => document.getElementById('executors').scrollIntoView());
   const fitTesting = await homeFit();
   check(
-    `设置首页 ${width}：测试连接只发 agent.testConnection；Codex 正常（登录写「没查」、版本够用、测完用了几秒没花额度），Claude Code 没登录写怎么办和哪些助手开不了工；不挤`,
-    exe.calls.join() === 'codex' && exe.codex === '正常' && exe.codexText.includes('没查（Codex 的登录状态现在不查') && exe.codexText.includes('0.171.0，够用（至少要 0.166.0）') && exe.codexText.includes('用了 1.2 秒 · 没发模型请求，没花额度') &&
+    `设置首页 ${width}：测试连接只发 agent.testConnection；Codex 正常（登录写「已登录」、版本够用、测完用了几秒没花额度），Claude Code 没登录写怎么办和哪些助手开不了工；不挤`,
+    exe.calls.join() === 'codex' && exe.codex === '正常' && exe.codexText.includes('已登录') && exe.codexText.includes('0.171.0，够用（至少要 0.166.0）') && exe.codexText.includes('用了 1.2 秒 · 没发模型请求，没花额度') &&
       exe.claude === '没登录' && exe.claudeText.includes('没登录。怎么办：打开终端运行一次 claude') && exe.claudeText.includes('开发助手、文档助手现在开不了工') && fits(fitTesting),
     JSON.stringify({ exe, fitTesting }),
   );

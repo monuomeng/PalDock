@@ -56,6 +56,7 @@ export class CachedRuntime implements RuntimeAdapter {
   private readonly models: Cached<ModelOption[]>;
   readonly archiveThread?: (threadId: string) => Promise<void>;
   readonly listModels?: () => Promise<ModelOption[]>;
+  readonly checkLogin?: () => Promise<boolean | undefined>;
 
   constructor(
     private readonly inner: RuntimeAdapter,
@@ -70,6 +71,7 @@ export class CachedRuntime implements RuntimeAdapter {
       now,
     );
     if (inner.archiveThread) this.archiveThread = inner.archiveThread.bind(inner);
+    if (inner.checkLogin) this.checkLogin = inner.checkLogin.bind(inner);
     if (list) this.listModels = () => this.models.get();
   }
 

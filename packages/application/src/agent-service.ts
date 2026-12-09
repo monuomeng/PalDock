@@ -56,7 +56,10 @@ export class AgentService {
     if (!adapter) throw new CodedError('not_found', '没有这个执行器');
     adapter.refreshDiscovery?.();
     const started = performance.now();
-    const discovery = await adapter.discover();
+    const found = await adapter.discover();
+    // 登录只在这里查（Codex）：版本能用、检测里还没有登录结果时才跑，结果只进这次测试，不进检测缓存
+    const loggedIn = found.available && found.loggedIn === undefined ? await adapter.checkLogin?.() : undefined;
+    const discovery = loggedIn === undefined ? found : { ...found, loggedIn };
     const test = { discovery, testedAt: new Date().toISOString(), ms: Math.round(performance.now() - started) };
     this.tests.set(executor, test);
     return test;

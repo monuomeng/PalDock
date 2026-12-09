@@ -42,7 +42,7 @@ function scriptedClaude(answers: boolean[]) {
   return { claude: new CachedRuntime(scripted), calls };
 }
 
-async function startService(claudeEnv: Record<string, string> = {}, claude?: RuntimeAdapter) {
+async function startService(claudeEnv: Record<string, string> = {}, claude?: RuntimeAdapter, codexEnv: Record<string, string> = {}) {
   const dataRoot = join(root, 'data');
   const ipcPath = createIpcPath(dataRoot);
   const token = createToken();
@@ -51,7 +51,7 @@ async function startService(claudeEnv: Record<string, string> = {}, claude?: Run
     ipcPath,
     token,
     runtimes: {
-      codex: new CodexAdapter({ configuredPath: MOCK_APP_SERVER_PATH, extraEnv: { MOCK_CODEX_HOME: join(root, 'codex-home') } }),
+      codex: new CodexAdapter({ configuredPath: MOCK_APP_SERVER_PATH, extraEnv: { MOCK_CODEX_HOME: join(root, 'codex-home'), ...codexEnv } }),
       claude: claude ?? new ClaudeAdapter({ configuredPath: MOCK_CLAUDE_PATH, configDir: join(root, 'claude-home'), extraEnv: claudeEnv }),
     },
     limits: { confirmIntervalMs: 50, expiryScanMs: 50, outputCheckpointMs: 50 },
@@ -146,6 +146,19 @@ describe('P3 按角色选执行器', () => {
     expect(test.ms).toBeGreaterThanOrEqual(0);
     expect(readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[])).toEqual([['--version'], ['auth', 'status']]);
     expect(((await call('agent.settings', {})) as AgentSettings).tests.claude).toEqual(test);
+  });
+
+  it('测试连接（AU-07）Codex：加载设置只跑 --version，点测试连接才跑 login status；没登录写进这次测试结果、不进检测', async () => {
+    const log = join(root, 'codex-argv.log');
+    await startService({}, undefined, { MOCK_ARGV_LOG: log });
+    const settings = (await call('agent.settings', {})) as AgentSettings;
+    expect(settings.runtimes.find((d) => d.runtime === 'codex')).not.toHaveProperty('loggedIn');
+    expect(readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[])).toEqual([['--version']]);
+    writeFileSync(log, '');
+    const test = await call('agent.testConnection', { executor: 'codex' });
+    expect(test.discovery).toMatchObject({ runtime: 'codex', available: true, loggedIn: false });
+    expect(readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[])).toEqual([['--version'], ['login', 'status']]);
+    expect(((await call('agent.settings', {})) as AgentSettings).runtimes.find((d) => d.runtime === 'codex')).not.toHaveProperty('loggedIn');
   });
 
   it('检测结果有缓存（AU-01②）：缓存里说不可用时，启动前重新检测一次，这时可用就照常启动', async () => {

@@ -11,7 +11,7 @@ import type {
   SteerAck,
   TurnCheck,
 } from '@paldock/contracts';
-import { codexVersion, commandEnv, meetsMinimum, MIN_CODEX_VERSION, resolveCodexCommand } from './discover.js';
+import { codexLoggedIn, codexVersion, commandEnv, meetsMinimum, MIN_CODEX_VERSION, resolveCodexCommand } from './discover.js';
 import { JsonRpcStdioClient, RpcError, type RpcHandlers } from './json-rpc.js';
 import { approvalResponse, CodexUsageMeter, commandResult, finalTurnEvent, isReasoningDelta, itemActivityKind, toApprovalRequest, toTurnCheck, type CodexTurn } from './event-mapping.js';
 
@@ -55,10 +55,16 @@ export class CodexAdapter implements RuntimeAdapter {
     this.options = { cancelWaitMs: 10_000, interruptWaitMs: 10_000, requestTimeoutMs: 60_000, modelListTimeoutMs: 20_000, extraEnv: {}, ...options };
   }
 
+  /** 登录状态：只在「测试连接」时查（AgentService.testConnection），翻页、加载设置、开工前都不跑。 */
+  checkLogin(): Promise<boolean | undefined> {
+    const cmd = resolveCodexCommand(this.configuredPath);
+    return cmd ? codexLoggedIn(cmd, this.options.extraEnv) : Promise.resolve(undefined);
+  }
+
   async discover(): Promise<RuntimeDiscovery> {
     const cmd = resolveCodexCommand(this.configuredPath);
     if (!cmd) return { runtime: this.name, available: false, reason: '没找到 Codex', capabilities: CAPABILITIES };
-    // 只跑 --version，不发模型请求、不花额度。登录现在不查（loggedIn 不给 = 没查），查法待设备核对
+    // 只跑 --version，不起 app-server、不发模型请求、不花额度
     const found = { runtime: this.name, executable: { path: cmd.prefixArgs[0] ?? cmd.command, source: cmd.source }, minimumVersion: MIN_CODEX_VERSION, capabilities: CAPABILITIES };
     const version = await codexVersion(cmd, this.options.extraEnv);
     if (!version) return { ...found, available: false, reason: '无法运行 codex --version' };

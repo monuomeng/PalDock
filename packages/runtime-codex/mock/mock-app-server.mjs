@@ -39,7 +39,7 @@
 // 协调助手的唤醒提示词只看这次的消息或事件里的指令，后面的摘要、最近的对话、任务板、历史片段里的不算：
 // 任务板会列出别的任务的目标，里面的指令不是给协调助手的（不然长日志任务会让协调助手也刷一遍日志）。
 // MOCK_CODEX_START_DELAY_MS：turn/start 响应后延迟多久才发 turn/started（测试「开始前取消」）。
-// login status：CODEX_HOME 下有 auth.json 说已登录（退出码 0），没有说没登录（退出码 1）
+// login status：CODEX_HOME 下有 auth.json 说已登录（退出码 0），没有说没登录（退出码 1）；MOCK_CODEX_LOGIN=unknown 时像不认识这个子命令（退出码 2）
 // MOCK_CODEX_STEER_ERROR：turn/steer 一律报这个错误码（AU-09：-32600 撞上回合刚结束、别的码是明确拒绝），这一轮照常跑完。
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -49,8 +49,14 @@ import { createInterface } from 'node:readline';
 import { evalTurn, isEvalTurn, withMcpServer } from '../../../scripts/ux/d-eval-mock.mjs';
 
 const home = process.env.MOCK_CODEX_HOME ?? process.env.CODEX_HOME ?? join(process.cwd(), '.mock-codex');
-// 设备核对 S10（scripts/ux/device-checks.mjs）：login status 按 CODEX_HOME 下有没有 auth.json 说登没登录，不起 app-server
+// MOCK_ARGV_LOG：每次被启动时把参数记一行（AU-07 用例据此证明「测试连接」只跑了 --version 和 login status、没起 app-server）
+if (process.env.MOCK_ARGV_LOG) appendFileSync(process.env.MOCK_ARGV_LOG, `${JSON.stringify(process.argv.slice(2))}\n`);
+// login status（「测试连接」、设备核对 S10）：按 CODEX_HOME 下有没有 auth.json 说登没登录，不起 app-server
 if (process.argv.includes('login') && process.argv.includes('status')) {
+  if (process.env.MOCK_CODEX_LOGIN === 'unknown') {
+    process.stderr.write("error: unrecognized subcommand 'login'\n");
+    process.exit(2);
+  }
   const loggedIn = existsSync(join(home, 'auth.json'));
   process.stdout.write(loggedIn ? 'Logged in using ChatGPT\n' : 'Not logged in\n');
   process.exit(loggedIn ? 0 : 1);
@@ -59,8 +65,6 @@ const threadsDir = join(home, 'mock-threads');
 mkdirSync(threadsDir, { recursive: true });
 const startDelayMs = Number(process.env.MOCK_CODEX_START_DELAY_MS ?? 0);
 
-// MOCK_ARGV_LOG：每次被启动时把参数记一行（AU-07 用例据此证明「测试连接」只跑了 --version、没起 app-server）
-if (process.env.MOCK_ARGV_LOG) appendFileSync(process.env.MOCK_ARGV_LOG, `${JSON.stringify(process.argv.slice(2))}\n`);
 if (process.argv.includes('--version')) {
   process.stdout.write(`codex-cli ${process.env.MOCK_CODEX_VERSION ?? '0.166.0-mock'}\n`);
   process.exit(0);

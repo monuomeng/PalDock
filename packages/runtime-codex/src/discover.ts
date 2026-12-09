@@ -84,6 +84,22 @@ export async function codexVersion(cmd: CodexCommand, extraEnv: Record<string, s
   }
 }
 
+/**
+ * Codex 的登录状态（AU-07「测试连接」）：跑 codex login status（不经 shell、隐藏窗口、5 秒超时），不起 app-server、
+ * 不发提示词、不花额度（设备核对 S10：已登录退出 0，没登录退出 1 说 Not logged in，前后会话文件数不变）。
+ * 退出 0 为已登录；退出 1 且输出说没登录为没登录；别的（不认这个子命令、超时、别的退出码、跑不起来）为 undefined（界面写「没查出来」）。
+ * 输出只用来判断这一句，不记、不往外传。
+ */
+export async function codexLoggedIn(cmd: CodexCommand, extraEnv: Record<string, string> = {}): Promise<boolean | undefined> {
+  try {
+    await promisify(execFile)(cmd.command, [...cmd.prefixArgs, 'login', 'status'], { env: commandEnv(cmd, extraEnv), encoding: 'utf8', windowsHide: true, timeout: 5_000 });
+    return true;
+  } catch (error) {
+    const { code, stdout = '', stderr = '' } = error as { code?: unknown; stdout?: string; stderr?: string };
+    return code === 1 && /not logged in/i.test(`${stdout}\n${stderr}`) ? false : undefined;
+  }
+}
+
 /** P2 起锁定的最低版本：更低的版本没有测过 app-server 协议，拒绝启动。 */
 export const MIN_CODEX_VERSION = '0.166.0';
 

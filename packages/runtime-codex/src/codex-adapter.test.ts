@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RuntimeApprovalDecision, RuntimeEvent, RuntimeRun } from '@paldock/contracts';
@@ -91,14 +91,27 @@ describe('Codex 适配器（模拟 app-server）', () => {
     expect(await adapter().discover()).toMatchObject({ available: true, version: '0.166.0-mock', capabilities: { cancel: true } });
   });
 
-  it('发现（AU-07「测试连接」走的就是它）：只跑 --version，不起 app-server；登录不查（没有 loggedIn）；版本太低时报出最低版本', async () => {
+  it('发现（翻页、加载设置时走的）：只跑 --version，不查登录、不起 app-server；版本太低时报不可用', async () => {
     const log = join(home, 'argv.log');
-    const ok = await adapter({ MOCK_ARGV_LOG: log }).discover();
-    expect(ok).toMatchObject({ available: true, minimumVersion: '0.166.0', executable: { path: MOCK_APP_SERVER_PATH, source: 'configured' } });
-    expect(ok).not.toHaveProperty('loggedIn');
+    const out = await adapter({ MOCK_ARGV_LOG: log }).discover();
+    expect(out).toMatchObject({ available: true, minimumVersion: '0.166.0', executable: { path: MOCK_APP_SERVER_PATH, source: 'configured' } });
+    expect(out).not.toHaveProperty('loggedIn');
     const old = await adapter({ MOCK_ARGV_LOG: log, MOCK_CODEX_VERSION: '0.152.0' }).discover();
     expect(old).toMatchObject({ available: false, version: '0.152.0', minimumVersion: '0.166.0', reason: expect.stringContaining('版本过低') });
     expect(readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[])).toEqual([['--version'], ['--version']]);
+  });
+
+  it('查登录（只在「测试连接」时跑）：退出 0 = 已登录，退出 1 且说没登录 = 未登录，其余 = 没查出来；只跑 login status', async () => {
+    const log = join(home, 'argv.log');
+    expect(await adapter({ MOCK_ARGV_LOG: log }).checkLogin()).toBe(false);
+    writeFileSync(join(home, 'auth.json'), '{}');
+    try {
+      expect(await adapter({ MOCK_ARGV_LOG: log }).checkLogin()).toBe(true);
+      expect(await adapter({ MOCK_ARGV_LOG: log, MOCK_CODEX_LOGIN: 'unknown' }).checkLogin()).toBeUndefined();
+    } finally {
+      rmSync(join(home, 'auth.json'));
+    }
+    expect(readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[])).toEqual([['login', 'status'], ['login', 'status'], ['login', 'status']]);
   });
 
   it('正常流程：thread、模型回报、turn、流式输出、完成并带最后一条回复', async () => {

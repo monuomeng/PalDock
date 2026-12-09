@@ -662,7 +662,8 @@ export function withSettingsHome(f, { versionLow = false } = {}) {
   const claude = { runtime: 'claude', available: false, version: '2.1.330', minimumVersion: '2.1.325', loggedIn: false, reason: 'Claude Code 未登录，请先在终端运行 claude 登录', executable: { path: 'C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js', source: 'npm-shim' }, capabilities: {} };
   const runtimes = projects.length === 0 ? [{ runtime: 'codex', available: false, reason: '没找到 Codex', capabilities: {} }, { runtime: 'claude', available: false, reason: '没找到 Claude Code', capabilities: {} }] : [codex, claude];
   f['agent.settings'] = { ...f['agent.settings'], runtimes, tests: {} };
-  for (const d of runtimes) f[`agent.testConnection:${d.runtime}`] = { discovery: d, testedAt: new Date(nowMs).toISOString(), ms: d.runtime === 'codex' ? 1240 : 830 };
+  // Codex 的登录只在测试连接时查（设置首页加载时不查），所以只有测试结果里有 loggedIn
+  for (const d of runtimes) f[`agent.testConnection:${d.runtime}`] = { discovery: d.runtime === 'codex' && d.available ? { ...d, loggedIn: true } : d, testedAt: new Date(nowMs).toISOString(), ms: d.runtime === 'codex' ? 1240 : 830 };
   for (const name of ['project.setGrant', 'workspace.setRemoteApprovalLevel', 'focus.end']) f[name] = null;
   f['focus.set'] = f['focus.get'];
 
