@@ -6,10 +6,11 @@ type Seg = { id: string; items: number[] };
 const ids = (segs: Seg[]) => segs.map((s) => s.id);
 
 describe('设备核对脚本的段落、护栏、转接记录和判定（device-checks.md）', () => {
-  it('10 段覆盖第 1–3、5–12 条，第 4 条不在这里跑；--only 接受 S 编号和条目号', () => {
+  it('12 段覆盖第 1–3、5–13 条，第 4 条不在这里跑；--only 接受 S 编号和条目号', () => {
     const items = new Set((SEGMENTS as Seg[]).flatMap((s) => s.items));
-    expect([...items].sort((a, b) => a - b)).toEqual([1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12]);
-    expect(ids(schedule())).toHaveLength(10);
+    expect([...items].sort((a, b) => a - b)).toEqual([1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    expect(ids(schedule())).toHaveLength(12);
+    expect(ids(schedule(['13']))).toEqual(['S11', 'S12']);
     expect(ids(schedule(['S3', '9']))).toEqual(['S3', 'S8']);
     expect(ids(schedule(['6']))).toEqual(['S4', 'S5']);
   });
@@ -82,6 +83,15 @@ describe('设备核对脚本的段落、护栏、转接记录和判定（device-
     expect(verdict('S10', { status: { ran: true }, newSessions: 1 }).pass).toBe(false);
     expect(verdict('S10', { status: { ran: true }, timedOut: true }).pass).toBe(false);
     expect(verdict('S10', { error: 'x' }).why).toContain('出错');
+    // S11、S12：成员出卡片要汇率、回了以后同一个会话接着做完、报告写出来、汇率是 7.10
+    const asked = { nodeCard: true, cardAsksMissingValue: true, secondRunEnded: true, sameThread: true, reportWritten: true, rateIs710: true };
+    expect(verdict('S11', asked).pass).toBe(true);
+    expect(verdict('S12', asked).pass).toBe(true);
+    for (const miss of [{ nodeCard: false }, { cardAsksMissingValue: false }, { secondRunEnded: false }, { sameThread: false }, { reportWritten: false }, { rateIs710: null }, { timedOut: true }]) {
+      expect(verdict('S11', { ...asked, ...miss }).pass, JSON.stringify(miss)).toBe(false);
+    }
+    // 协调助手没提计划先出卡片：这一段没考到成员，算没过
+    expect(verdict('S12', { coordinatorAskedFirst: true, nodeCard: false }).pass).toBe(false);
   });
 
   it('退出码：起不来 3、护栏停下 2、有段没过或留下进程 1、全过 0', () => {

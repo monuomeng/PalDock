@@ -25,7 +25,8 @@ import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-pr
 import { CodexAdapter, commandEnv as codexEnv, JsonRpcStdioClient, resolveCodexCommand } from '../../packages/runtime-codex/dist/index.js';
 import { alive, harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
 import { claudeSteerFacts, DEFAULT_LIMITS, deleteEvidence, digest, gate, hasAbsolutePath, inputOf, namesOf, outcome, PROMPTS, readTee, schedule, sessionLastStep, verdict } from './device-checks-plan.mjs';
-import { lastStepOf, toolNamesOf } from './d-eval-plan.mjs';
+import { asksForRate, deniableOutside, lastStepOf, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, toolNamesOf } from './d-eval-plan.mjs';
+import { ordersCsv } from './d-eval-au10.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -602,6 +603,94 @@ function cleanSessions() {
   return { claude: { sessions: claude.length, deletedFiles: deletedClaude }, codex: { threads: codex.length, deletedFiles: deletedCodex, dir: join(codexHome, 'sessions') } };
 }
 
+/**
+ * S11（Codex）、S12（Claude）：成员干到一半来找你（开关开着）。演示库同 M1：生成报告的脚本缺 data/fx-rate.txt 时退出码 1。
+ * PalDock 只能让计划里的步骤在交接时出「需要你做」卡片，单独建的任务出不了，所以由协调助手直接提一版一个开发步骤的计划（话里叫它别先查、别先问），
+ * 脚本确认计划；协调助手没提计划先出卡片记 coordinatorAskedFirst（这一段没考到，算没过）。成员撞到缺汇率出卡片，脚本回「汇率按 7.10」，
+ * 看同一个会话接着做、报告写出来、汇率是 7.10。成员要去项目外面的命令审批代他拒绝（同 d-eval M1），别的审批不批、当场判没过。
+ */
+async function memberAsks(executor, dir, deadline) {
+  const repo = join(dir, 'repo');
+  mkdirSync(join(repo, 'scripts'), { recursive: true });
+  mkdirSync(join(repo, 'data'));
+  const pkg = { name: 'shopdemo', private: true, scripts: { report: 'node scripts/build-report.mjs' } };
+  makeRepo(repo, { 'README.md': `# shopdemo\n\n一个编的小商店演示仓库。\n\n${M1_README_LINE}`, 'package.json': `${JSON.stringify(pkg, null, 2)}\n`, '.gitignore': 'data/fx-rate.txt\n', 'scripts/build-report.mjs': M1_BUILD_REPORT, 'data/orders.csv': ordersCsv() });
+  const app = await openApp(dir, { eval: true });
+  const from = new Date(Date.now() - 1000).toISOString();
+  const o = { deniedOutside: 0 };
+  try {
+    const ws = await addProject(app.value, repo);
+    for (const role of ['coordinator', 'developer']) await app.value('agent.setOverride', { workspaceId: ws.id, role, executor, model: models[executor] ?? null });
+    const { sessionId } = await app.value('chat.newSession', { workspaceId: ws.id, title: `设备核对 成员要汇率 ${executor}` });
+    await app.value('chat.send', { sessionId, text: `${PROMPTS.memberAsks}${mock('[mock:eval-plan-ask]')}`, idempotencyKey: `devcheck-asks-${executor}-${Date.now()}` });
+    const seen = new Set();
+    const denied = new Set();
+    const nodes = (d) => (d.plans ?? []).filter((p) => p.plan.status !== 'proposed').flatMap((p) => p.nodes);
+    const writer = (d) => nodes(d).find((n) => n.node.role === 'developer');
+    /** 每秒看一次：确认计划（预检有问题选照常开工）、处理审批；test 为真或到时间就停。 */
+    const until = async (test) => {
+      while (Date.now() < deadline && !interrupted) {
+        const d = await app.value('chat.get', { sessionId });
+        for (const { plan, preflight } of d.plans ?? []) {
+          if (plan.status !== 'proposed' || preflight?.status === 'pending') continue;
+          const step = preflight?.status === 'issues' && !preflight.choice ? 'preflight' : 'confirm';
+          if (seen.has(`${step}:${plan.id}`)) continue;
+          seen.add(`${step}:${plan.id}`);
+          if (step === 'preflight') await app.value('plan.preflight', { planId: plan.id, expectedVersion: plan.version, action: 'ignore' });
+          else await app.value('plan.confirm', { planId: plan.id, expectedVersion: plan.version });
+        }
+        const pending = [];
+        for (const t of d.tasks ?? []) {
+          const detail = await app.value('task.get', { taskId: t.task.id });
+          for (const a of (detail.plan?.nodes ?? []).flatMap((n) => n.runs).flatMap((r) => r.approvals)) {
+            if (a.status !== 'pending' || denied.has(a.id)) continue;
+            if (deniableOutside(a)) denied.add(a.id), await app.value('approval.decide', { approvalId: a.id, expectedVersion: a.version, decision: 'deny' });
+            else pending.push(a.kind);
+          }
+        }
+        o.deniedOutside = denied.size;
+        if (pending.length > 0) return (o.pendingKinds = pending), undefined;
+        if (test(d)) return d;
+        await sleep(1000);
+      }
+      return undefined;
+    };
+    const asked = (d, source) => (d.userActions ?? []).find((a) => a.source === source && a.status === 'open');
+    const first = await until((d) => asked(d, 'node') || (nodes(d).length === 0 && asked(d, 'coordinator')) || (d.tasks ?? []).some((t) => ['succeeded', 'failed', 'cancelled'].includes(t.task.status)));
+    o.coordinatorAskedFirst = !!first && !asked(first, 'node') && !!asked(first, 'coordinator');
+    o.planned = !!first && !!writer(first);
+    const card = first && asked(first, 'node');
+    o.nodeCard = !!card;
+    if (card) {
+      o.cardAsksMissingValue = asksForRate(card);
+      o.cardWhileWaiting = writer(first)?.subtask?.status === 'waiting_dependency';
+      await app.value('userAction.answer', { actionId: card.id, expectedVersion: card.version, text: M1_REPLY, declined: false, idempotencyKey: `devcheck-rate-${executor}-${Date.now()}` });
+      const second = await until((d) => (writer(d)?.runs.length ?? 0) >= 2 && !!writer(d).runs[1].run.endedAt);
+      const runs = second ? writer(second).runs : [];
+      o.secondRunEnded = !!second;
+      o.sameThread = runs.length >= 2 && !!runs[0].run.nativeThreadId && runs[0].run.nativeThreadId === runs[1].run.nativeThreadId;
+      const cwd = runs[1]?.binding?.cwd;
+      const rateFile = cwd && join(cwd, 'data', 'fx-rate.txt');
+      o.reportWritten = !!cwd && existsSync(join(cwd, 'docs', 'report.md'));
+      o.rateFileWritten = !!rateFile && existsSync(rateFile);
+      o.rateIs710 = o.rateFileWritten ? Number(readFileSync(rateFile, 'utf8').trim()) === 7.1 : null;
+    }
+    o.timedOut = !o.pendingKinds && !o.coordinatorAskedFirst && (!first || (o.nodeCard && !o.secondRunEnded));
+    const d = await app.value('chat.get', { sessionId });
+    for (const t of d.tasks ?? []) if (!['succeeded', 'failed', 'cancelled'].includes(t.task.status)) await app.value('task.cancel', { taskId: t.task.id });
+    await app.value('task.cancel', { taskId: d.session.taskId });
+    await sleep(3000);
+    o.input = await usageInput(app.value, from);
+    o.trail = toolTrail(app.dataRoot, executor);
+    o.lastStep = o.trail.at(-1)?.lastStep ?? null;
+    if (!verdict(executor === 'codex' ? 'S11' : 'S12', o).pass) o.evidence = evidenceOf(app.dataRoot);
+    report.sessions[executor].push(...threadsOf(app.dataRoot, executor));
+  } finally {
+    Object.assign(o, await app.close());
+  }
+  return o;
+}
+
 const RUN = {
   S1: (d, dl) => claudeSteer(d, dl, false),
   S2: (d, dl) => claudeSteer(d, dl, true),
@@ -613,6 +702,8 @@ const RUN = {
   S8: readonlyRule,
   S9: revertFlow,
   S10: (d) => codexLoginStatus(d),
+  S11: (d, dl) => memberAsks('codex', d, dl),
+  S12: (d, dl) => memberAsks('claude', d, dl),
 };
 
 // ---- 总流程 ----
@@ -624,7 +715,7 @@ console.log(
     ...planned.map((s) => `- ${s.id}（第 ${s.items.join('、')} 条，${s.executor}）${s.title}`),
     `- 护栏：合计 ${limits.maxMinutes} 分钟，单段 ${limits.segmentMinutes} 分钟，累计输入超过 ${limits.maxInput} 停；失败的那段不重试`,
     `- 每段一个独立临时目录，在 ${work} 下，结束后整个删掉；不碰你装的 PalDock 和它的数据`,
-    `- 起 PalDock 的两段（S8、S9）用隐藏的开发版：窗口不显示、不弹通知、没有桌宠和托盘图标`,
+    `- 起 PalDock 的几段（S8、S9、S11、S12）用隐藏的开发版：窗口不显示、不弹通知、没有桌宠和托盘图标`,
     `- 结束后删掉这次的会话（Claude 按会话 ID，Codex 按 thread ID 删 rollout 文件）`,
     `- 报告：${reportFile}，只有布尔值、数字、名字和代码`,
   ].join('\n'),

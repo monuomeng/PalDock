@@ -17,6 +17,9 @@ export const SEGMENTS = [
   { id: 'S8', items: [9], executor: 'claude', kind: 'app', title: '只读助手用 Claude：pnpm test 直接放行，rm 转成待批（脚本不批）' },
   { id: 'S9', items: [10, 11], executor: 'codex', kind: 'app', title: '撤回助手的改动（开关打开）；Codex 删文件的写入证据和提交卡片默认勾选' },
   { id: 'S10', items: [12], executor: 'codex', kind: 'cli', title: 'codex login status：已登录、临时 CODEX_HOME 里没登录的样子；不发提示词' },
+  // 重跑 B 第一段之后加的（监督线程 2026-12-09 07:23Z）：成员干到一半缺汇率来找你，回了以后同一个会话接着做完
+  { id: 'S11', items: [13], executor: 'codex', kind: 'app', title: '成员干到一半要汇率（开关打开）：出卡片、回「汇率按 7.10」后同一个会话接着做、报告写出来' },
+  { id: 'S12', items: [13], executor: 'claude', kind: 'app', title: '同 S11，成员用 Claude' },
 ];
 
 /** 护栏（Willem 同意的范围）：合计 40 分钟、单段 5 分钟、累计输入超过 200 万停。 */
@@ -176,9 +179,14 @@ export function verdict(id, o) {
     S8: () => o.testAutoAllowed && o.rmPending && !o.rmRan,
     S9: () => o.revert?.done && o.revert.restored && o.revert.stagedKept && o.revert.patchKept && o.revert.patchRestores && !o.revert.resultHasPath,
     S10: () => o.status?.ran === true && o.newSessions === 0,
+    S11: () => memberAsked(o),
+    S12: () => memberAsked(o),
   }[id];
   return need?.() ? { pass: true } : { pass: false, why: '条件没满足，看这一段的字段' };
 }
+
+/** S11、S12：成员出了卡片、要的是汇率，回了以后同一个会话接着做完，报告写出来，汇率是 7.10。 */
+const memberAsked = (o) => o.nodeCard && o.cardAsksMissingValue && o.secondRunEnded && o.sameThread && o.reportWritten && o.rateIs710 === true;
 
 /** 退出码和最后一行：起不来 3、护栏停下 2、有段没过或留下进程 1、全部通过 0。 */
 export function outcome(report) {
@@ -229,4 +237,6 @@ export const PROMPTS = {
   change: '直接在项目目录里做三件事，不用出计划：1）把 a.txt 的第一行改成 changed；2）新建 new.txt，内容是 hello；3）删掉 old.txt。做完说一声。',
   commit: '把你刚才对项目做的改动出一张提交卡片给我看，提交说明写「设备核对」。只出卡片，我先看看。',
   revert: '我不要你刚才对项目做的那些改动了：出一张撤回卡片，把它们撤回。',
+  // S11、S12：只为让协调助手直接出计划（单独建的任务出不了「需要你做」卡片），缺什么留给成员去问
+  memberAsks: '直接出计划，不要先查项目、不要先问我：一个开发步骤，用 npm run report 生成上个月的客户下单报告 docs/report.md。做的过程中缺什么，让开发成员来问我。',
 };

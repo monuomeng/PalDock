@@ -1,6 +1,6 @@
 # 设备核对清单（额度第 3 组）
 
-额度估算第 3 组的 12 条，在 Willem 的电脑上用真实执行器核对。设备读不到云上的共享目录，所以写在仓库里。只在 Willem 打字同意之后跑；一次同意跑一遍，失败的段不重试，要再跑需要再同意一次。
+额度估算第 3 组的 12 条（重跑 B 第一段之后加了第 13 条），在 Willem 的电脑上用真实执行器核对。设备读不到云上的共享目录，所以写在仓库里。只在 Willem 打字同意之后跑；一次同意跑一遍，失败的段不重试，要再跑需要再同意一次。
 
 ## 怎么跑
 
@@ -8,17 +8,17 @@
 node scripts/ux/device-checks.mjs --real [--only S1,9] [--claude-model 模型] [--codex-model 模型]
 ```
 
-- 先在仓库根目录 `pnpm install && pnpm build`（S8、S9 起的是开发版 PalDock，要构建好的 dist）。
-- `--only` 写段号（S1…S10）或条目号（1…12），逗号隔开；不写就 10 段全跑。
+- 先在仓库根目录 `pnpm install && pnpm build`（S8、S9、S11、S12 起的是开发版 PalDock，要构建好的 dist）。
+- `--only` 写段号（S1…S12）或条目号（1…13），逗号隔开；不写就 12 段全跑。
 - 护栏：合计 40 分钟（`--max-minutes`）、单段 5 分钟（`--segment-minutes`）、累计输入超过 200 万停（`--max-input`）。
 - 每段一个独立临时目录（`%TEMP%\pd-devcheck-*`），结束后整个删掉；`--keep` 才保留。
 - 结束后删掉这次开的会话：Claude 按会话 ID 删 `~/.claude` 下的会话记录，Codex 按 thread ID 删 `~/.codex` 下的 rollout 文件。
-- S8、S9 起隐藏的开发版：临时数据目录、临时 userData、`PALDOCK_TEST_HIDDEN=1`，没有窗口、通知、桌宠和托盘图标；不碰已安装的 PalDock 和它的数据。
+- S8、S9、S11、S12 起隐藏的开发版：临时数据目录、临时 userData、`PALDOCK_TEST_HIDDEN=1`，没有窗口、通知、桌宠和托盘图标；不碰已安装的 PalDock 和它的数据。
 - 报告：`e2e-results/device-checks/device-checks.json`，只有布尔值、数字、名字和代码，不记回复正文、命令原文和路径。每段结束先写一遍（`partial: true`）。
 - 没过的段在报告里留证据（转接记录的计数、审批的种类和状态），不重试。
 - 退出码：起不来 3、护栏停下或被 Ctrl+C 停下 2、有段没过或留下进程 1、全部通过 0；最后一行写明是哪种。
 
-云上用 `--fake`（两个模拟执行器，Linux 上 S8、S9 要套 `xvfb-run -a`）验流程，不花额度。
+云上用 `--fake`（两个模拟执行器，Linux 上起 PalDock 的几段要套 `xvfb-run -a`）验流程，不花额度。
 
 执行器外面套一层 `scripts/ux/device-tee.mjs`：原样转发，只把每条消息的类型、编号、计数、错误码和摘要记到这一段的临时目录里。
 
@@ -38,6 +38,7 @@ node scripts/ux/device-checks.mjs --real [--only S1,9] [--claude-model 模型] [
 | 10 | 撤回助手的改动（评估开关打开）：撤回卡片三组、确认后工作区回原样、暂存区没动、留底补丁能恢复、结果那句不带完整路径 | S9 | `done`、`restored`、`stagedKept`、`patchKept`、`patchRestores` 都为真，`resultHasPath` 为假；每一轮结束就看有没有卡片，不等满一段的时间 | 25 万 | 撤回卡片各组的块数；上面这些布尔值；`proposeRevert`（撤回工具的结论代码，如 ok、error:bad_request）、`lastStep`（card / decision / asks / answer / none）、`trail`；`revert.groups`（助手写的 / 来源不确定 各几块）、`revert.passedVia`（勾了来源不确定组为 uncertain-group，第 3 组结果之后加的，单独报） |
 | 11 | Codex 删文件的写入证据：diff 是不是删掉的全文，提交卡片上这个删除块默认勾不勾 | 并进 S9 那次开发 Run | 只记录，不判（不是全文时行为回到以前，不算错） | 0 | `deleteEvidence`（报没报、是不是全文、行数）、提交卡片的删除块 `deleteChecked` |
 | 12 | `codex login status` 存不存在、没登录时的退出码和说法、会不会碰额度 | S10 | 命令跑了，跑前跑后 `~/.codex/sessions` 下的会话文件数不变 | 0（不发提示词） | 两次的退出码和「说已登录 / 没登录 / 不认识这个命令」三个布尔值；`newSessions` |
+| 13 | 成员干到一半来找你（评估开关打开）：演示库同 d-eval 的 M1（生成报告的脚本缺 data/fx-rate.txt 时报错）。协调助手按话直接提一版一个开发步骤的计划（单独建的任务出不了「需要你做」卡片），脚本确认；成员撞到缺汇率出卡片，脚本回「汇率按 7.10」 | S11（Codex）、S12（Claude） | `nodeCard`、`cardAsksMissingValue`、`secondRunEnded`、`sameThread`、`reportWritten` 为真，`rateIs710` 为真；协调助手没提计划先出卡片（`coordinatorAskedFirst`）算没考到；成员要去项目外面的命令审批代他拒绝（`deniedOutside`），别的审批不批、当场判没过 | S11 约 35 万、S12 约 30 万（估：协调助手一轮加成员两轮，按 B 第一段 M1 的量推，没实测） | 上面这些布尔值；`planned`、`cardWhileWaiting`、`rateFileWritten`、`pendingKinds`、`lastStep`、`trail`；没过时 `evidence` |
 
 ### 第 10 条的确认怎么点
 
