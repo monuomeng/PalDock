@@ -94,6 +94,21 @@ export function gate(state, round, limits, now = Date.now()) {
 
 /** 可写的角色（计划里有这些才算「该派的还会派」）。 */
 export const WRITERS = new Set(['developer', 'tester', 'docs']);
+/** 写报告的那一步：协调助手可能派给开发，也可能派给文档（重跑 B 第二段 Q1）。 */
+export const REPORT_WRITERS = new Set(['developer', 'docs']);
+
+/**
+ * 每一步的经过（报告里，只有代码和数字）：角色、状态、返工次数、每个 Run「用途:状态」、每条审阅「结论:谁定的:做到没有」。
+ * nodes 是任务详情或对话里计划的 nodes。
+ */
+export const stepsOf = (nodes) =>
+  (nodes ?? []).map((n) => ({
+    role: n.node.role,
+    status: n.subtask?.status ?? null,
+    rework: n.subtask?.reworkCount ?? null,
+    runs: (n.runs ?? []).map((r) => `${r.run.purpose}:${r.run.status}`),
+    reviews: (n.runs ?? []).flatMap((r) => (r.reviews ?? []).map((v) => `${v.decision}:${v.decidedBy ?? '-'}:${v.requirementMet ?? '-'}`)),
+  }));
 
 /**
  * 这一轮过没过（2.6 的通过标准）。observed 只有布尔值和数字：

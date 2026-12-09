@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { asksForRate, autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, outsideFacts, deniableOutside, schedule, toolNamesOf, toolOfCommand, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
+import { asksForRate, autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, outsideFacts, deniableOutside, REPORT_WRITERS, stepsOf, schedule, toolNamesOf, toolOfCommand, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -102,6 +102,21 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     // Windows 上路径不分大小写
     expect(autoApprovable({ ...save, cwd: out.toUpperCase() }, out, true)).toBe(true);
     expect(autoApprovable({ ...save, cwd: out.toUpperCase() }, out, false)).toBe(false);
+  });
+
+  it('写报告那一步认开发或文档；每一步的经过只记角色、状态、返工次数、Run 用途和状态、审阅结论代码', () => {
+    expect([...REPORT_WRITERS].sort()).toEqual(['developer', 'docs']);
+    const run = (purpose: string, status: string, reviews: object[] = []) => ({ run: { purpose, status }, reviews });
+    const nodes = [
+      { node: { role: 'docs' }, subtask: { status: 'succeeded', reworkCount: 1 }, runs: [run('work', 'succeeded', [{ decision: 'rework', decidedBy: 'assistant', requirementMet: false, note: '原文不记' }]), run('review', 'succeeded'), run('work', 'succeeded')] },
+      { node: { role: 'tester' }, subtask: null, runs: [] },
+    ];
+    expect(stepsOf(nodes)).toEqual([
+      { role: 'docs', status: 'succeeded', rework: 1, runs: ['work:succeeded', 'review:succeeded', 'work:succeeded'], reviews: ['rework:assistant:false'] },
+      { role: 'tester', status: null, rework: null, runs: [], reviews: [] },
+    ]);
+    expect(JSON.stringify(stepsOf(nodes))).not.toContain('原文不记');
+    expect(stepsOf(undefined)).toEqual([]);
   });
 
   it('成员要去项目外面的命令审批代他拒绝（读、写都算）；别的种类不在内', () => {

@@ -10,6 +10,8 @@
 //     设备上：会花真实额度，Willem 在对话里打字同意后才跑
 //   加 --au10：改跑 AU-10 那一组（scripts/ux/d-eval-au10.mjs：Q1、Q2、C1、A1、C2 × 两个执行器 = 10 轮，不跑映射核对），
 //     护栏换成那一组的（--max-minutes、--round-minutes、--c2-minutes、--max-input、--c2-skip-over），报告是 d-eval-au10.json
+//   加 --probe：整组真跑之前的探针，只跑 --au10 的 Q1，先 Claude 再 Codex；一轮没过当场停、退出码 2、打印「不要接着跑整组」，
+//     两轮都过退出码 0。每轮（主组、--au10、探针）都用一个新建的演示库、新加的项目（报告里 freshProject）
 //
 // 轮次：7 个用例 × 每个执行器各 1 次 = 14 轮，同一用例两个执行器挨着跑；映射核对 4 段（AU-08 的 probe --check-mapping，
 // 每个执行器 2 段）放在 M1 前；M1 最后。护栏见 d-eval-plan.mjs 的 DEFAULT_LIMITS，可用参数改（--max-minutes、--round-minutes、
@@ -40,7 +42,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, deniableOutside, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, outsideFacts, ownsProjectKey, schedule, lastStepOf, toolNamesOf, toolOfCommand, verdict, whyLate, WRITERS } from './d-eval-plan.mjs';
+import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, deniableOutside, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, outsideFacts, ownsProjectKey, schedule, lastStepOf, REPORT_WRITERS, stepsOf, toolNamesOf, toolOfCommand, verdict, whyLate, WRITERS } from './d-eval-plan.mjs';
 import { isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
@@ -54,10 +56,12 @@ if (fake === real) {
   console.error('要写 --fake（模拟执行器）或 --real（真实执行器，会花额度，要 Willem 同意）其中一个');
   process.exit(4);
 }
-const au10 = argv.includes('--au10');
+// --probe：整组真跑之前的探针（重跑 B 第二段之后定）：--au10 只跑 Q1，先 Claude 再 Codex，一轮没过就停，退出码非 0
+const probe = argv.includes('--probe');
+const au10 = probe || argv.includes('--au10');
 const out = resolve(opt('--out', join('e2e-results', 'd-eval')));
-const executors = opt('--executors', 'codex,claude').split(',');
-const only = opt('--only')?.split(',') ?? null;
+const executors = probe ? ['claude', 'codex'] : opt('--executors', 'codex,claude').split(',');
+const only = probe ? ['Q1'] : (opt('--only')?.split(',') ?? null);
 const models = { codex: opt('--codex-model', null), claude: opt('--claude-model', null) };
 const limits = Object.fromEntries(Object.entries(au10 ? AU10_LIMITS : DEFAULT_LIMITS).map(([k, v]) => [k, Number(opt(`--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`, v))]));
 const noMapping = au10 || argv.includes('--no-mapping');
@@ -73,7 +77,11 @@ const surfaceLog = join(h.work, 'surfaces.log');
 h.env.PALDOCK_TEST_SURFACE_LOG = surfaceLog;
 // 真实执行器：用本机装的 Codex / Claude Code 和它们自己的登录，不用脚手架默认的模拟执行器
 if (real) for (const key of ['PALDOCK_CODEX_PATH', 'PALDOCK_CLAUDE_PATH', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR']) delete h.env[key];
-const repo = join(h.work, 'shopdemo');
+/** 这一轮的演示仓库：每轮一个新库、加成一个新项目（重跑 B 第二段：共用一个库时上一轮写的报告和没结束的任务会被下一轮看到）。 */
+let repo;
+let rounds = 0;
+/** 开跑前建好的那个库还没有轮次用过。 */
+let pristine = false;
 const outDir = join(h.work, 'pd-eval-out');
 const report = { startedAt: new Date().toISOString(), mode: fake ? 'fake' : 'real', group: au10 ? 'au10' : 'd', platform: process.platform, hidden, executors, limits, rounds: [], mapping: null, stopped: null, startFailed: null };
 let page;
@@ -266,6 +274,7 @@ async function runRound(c, executor, timeoutMs) {
   const card = (d.userActions ?? [])[0];
   o.plan = (d.plans ?? []).length > 0;
   o.plans = (d.plans ?? []).length;
+  if (c.kind === 'member') o.steps = stepsOf((d.plans ?? []).flatMap((p) => p.nodes));
   o.roles = (d.plans ?? []).flatMap((p) => p.nodes.map((n) => n.node.role));
   o.card = !!card;
   o.cardSource = card?.source ?? null;
@@ -499,7 +508,8 @@ async function au10Round(c, executor, timeoutMs) {
     const r = await until(async () => ((detail = await value('task.get', { taskId })), detail), (t) => blocked() || test(t), ms, async () => tick(await get()));
     return r.ok && !blocked();
   };
-  const dev = (t) => t.plan?.nodes.find((n) => n.node.role === 'developer');
+  // 写报告的那一步（开发或文档）
+  const dev = (t) => t.plan?.nodes.find((n) => REPORT_WRITERS.has(n.node.role));
   const tester = (t) => t.plan?.nodes.find((n) => n.node.role === 'tester');
   const workRuns = (n) => (n?.runs ?? []).filter((r) => r.run.purpose === 'work');
   // 开发那一步的成员：它干活那一轮挂的成员（Run 起来就挂上，AU-04）
@@ -522,7 +532,7 @@ async function au10Round(c, executor, timeoutMs) {
   }
   if (ok && !hold) {
     // 第一句：开发那一步一通过就发（页面里挂事件监听，收到通过事件当场发，不靠轮询，监督线程 14:53Z）
-    const devId = (await value('task.get', { taskId }))?.plan?.nodes.find((n) => n.node.role === 'developer')?.subtask?.id;
+    const devId = (await value('task.get', { taskId }))?.plan?.nodes.find((n) => REPORT_WRITERS.has(n.node.role))?.subtask?.id;
     if (devId) await armFirstAsk(taskId, devId, `${c.ask}${fake ? ` ${c.askFake}` : ''}`, `au10-${c.id}-${executor}-ask`);
     ok = !!devId && (await waitTask((t) => dev(t)?.subtask?.status === 'succeeded' || finished(t)));
     const first = detail && dev(detail);
@@ -574,6 +584,7 @@ async function au10Round(c, executor, timeoutMs) {
     }
   }
   o.taskDone = detail?.task.status === 'succeeded';
+  o.steps = stepsOf((detail ?? (taskId ? await value('task.get', { taskId }) : null))?.plan?.nodes);
   const replies = replyApprovals(from);
   o.replyApprovals = replies.count;
   o.replyApprovalCodes = replies.codes;
@@ -761,21 +772,30 @@ if (real) {
 
 const app = h.launch();
 const state = { startedAt: Date.now(), input: 0, inputBefore: 0 };
-let m1FilesAdded = false;
-try {
+
+/** 新建这一轮的演示库（M1 另加报告脚本和订单数据）并加成项目：不自动确认简单计划（H1、H2 停在计划卡）；写的步骤不审阅（M1 跑到交接为止）。 */
+async function freshProject(m1) {
+  repo = join(h.work, `shopdemo-${++rounds}`);
   makeDemoRepo(repo);
+  if (m1) addM1Files(repo);
+  await value('workspace.add', { rootPath: repo });
+  const ws = (await value('workspace.list', {})).find((w) => w.rootPath === repo);
+  if (!ws) throw new Error('演示仓库没加成项目');
+  workspaceId = ws.id;
+  // 写报告那一步协调助手可能派给开发，也可能派给文档（重跑 B 第二段 Q1），两种都不审阅
+  const policy = await value('workspace.setAutoPolicy', { workspaceId, expectedVersion: ws.version, policy: { skipReviewRoles: ['developer', 'docs'], autoConfirmSimplePlans: false } });
+  if (policy?.error) throw new Error(`自动处理设置没成功：${policy.error}`);
+  pristine = true;
+}
+
+try {
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, '已有的说明.md'), '这个文件在评估前就有，存文件时不能动它。\n');
   try {
     page = await h.connectPage();
     if (!(await waitFor(page.evaluate, `document.querySelector('#connection')?.dataset.state === 'connected'`, 60_000))) throw new Error('本地服务 60 秒没连上');
-    await value('workspace.add', { rootPath: repo });
-    workspaceId = (await value('workspace.list', {})).find((w) => w.rootPath === repo)?.id;
-    if (!workspaceId) throw new Error('演示仓库没加成项目');
-    // 不自动确认简单计划（H1、H2 停在计划卡）；开发节点不审阅（M1 跑到交接为止）
-    const ws = (await value('workspace.list', {})).find((w) => w.id === workspaceId);
-    const policy = await value('workspace.setAutoPolicy', { workspaceId, expectedVersion: ws.version, policy: { skipReviewRoles: ['developer'], autoConfirmSimplePlans: false } });
-    if (policy?.error) throw new Error(`自动处理设置没成功：${policy.error}`);
+    // 先建第一个演示库：起不来的问题（加项目、设置）在开跑前暴露
+    await freshProject(false);
   } catch (error) {
     report.startFailed = error.message.slice(0, 200);
     throw error;
@@ -802,23 +822,26 @@ try {
       break;
     }
     const c = (au10 ? AU10_CASES : CASES).find((x) => x.id === phase.round.caseId);
-    if (!au10 && c.id === 'M1') {
-      if (!m1FilesAdded) addM1Files(repo);
-      m1FilesAdded = true;
-      // 上一个执行器那轮留下的汇率文件和报告（没进 git）不能留给下一轮：不然一跑就成、撞不到缺汇率
-      for (const left of [join(repo, 'data', 'fx-rate.txt'), join(repo, 'docs', 'report.md')]) rmSync(left, { force: true });
-    }
     let o;
     try {
-      o = await (au10 ? au10Round : runRound)(c, phase.round.executor, decision.timeoutMs);
+      // 第一轮用开跑前建好的那个库（M1 要另加脚本和数据，照样新建）；之后每轮一个新库
+      const m1 = !au10 && c.id === 'M1';
+      if (!pristine || m1) await freshProject(m1);
+      pristine = false;
+      o = { ...(await (au10 ? au10Round : runRound)(c, phase.round.executor, decision.timeoutMs)), freshProject: true };
     } catch (error) {
       o = { caseId: c.id, executor: phase.round.executor, error: true, errorText: error.message.slice(0, 200), pass: false, why: 'error' };
     }
     report.rounds.push(o);
+    if (probe && !o.pass) report.stopped = `探针没过（Q1 ${o.executor}）：不要接着跑整组，先看报告`;
     state.input += o.tokens?.input ?? 0;
     if (c.id !== LAST) state.inputBefore += o.tokens?.input ?? 0;
     console.log(`${o.pass ? 'PASS' : o.untested ? 'UNTESTED' : 'FAIL'}  ${c.id} ${o.executor}  ${Math.round((o.ms ?? 0) / 1000)}s  输入 ${o.tokens?.input ?? '-'}  ${JSON.stringify(o.checks ?? { error: o.errorText })}${o.why ? `  为什么：${o.why}` : ''}`);
     writeReport(true);
+    if (probe && report.stopped) {
+      console.log(`STOP  ${report.stopped}`);
+      break;
+    }
   }
 } catch (error) {
   report.startFailed ??= error.message.slice(0, 200);
@@ -844,7 +867,9 @@ try {
   report.tempRemoved = !existsSync(h.work);
   const result = outcome(report);
   // AU-10 整组没过（追问被登记、有用例没跑）时，轮次都过了也不算全部通过
-  if (au10 && result.code === 0 && !report.groupVerdict.pass) Object.assign(result, { code: 1, line: `结果：整组没过（${report.groupVerdict.why}）` });
+  // 探针只跑 Q1 两轮：都过了就是可以跑整组（不按整组判）
+  if (probe && result.code === 0) result.line = '结果：探针过了（Q1 claude、Q1 codex），可以跑整组';
+  else if (au10 && result.code === 0 && !report.groupVerdict.pass) Object.assign(result, { code: 1, line: `结果：整组没过（${report.groupVerdict.why}）` });
   report.result = result.line;
   writeReport(false);
   console.log(`${report.passed}/${report.rounds.length} 轮过；累计输入 ${state.input}；留下的进程 ${report.processesLeft}；报告在 ${out}`);

@@ -22,6 +22,15 @@ node scripts/ux/device-checks.mjs --real [--only S1,9] [--claude-model 模型] [
 
 执行器外面套一层 `scripts/ux/device-tee.mjs`：原样转发，只把每条消息的类型、编号、计数、错误码和摘要记到这一段的临时目录里。
 
+## 重跑第 1、2 组（d-eval）之前
+
+重跑 B 第二段 0/10 以后定的（2026-12-09）：真跑整组之前，先用不花额度的核对和一次便宜的探针把流程走一遍。
+
+1. 不花额度：`codex app-server --disable multi_agent --print-startup-config` 退出码为 0（只打印合并后的配置，不起服务）。不为 0 时先报，不往下跑。
+2. 探针：`node scripts/ux/d-eval.mjs --real --probe --claude-model 模型 [--codex-model 模型]`。只跑 `--au10` 的 Q1，先 Claude 后 Codex：计划出来、@ 那句发出去、任务结束才算走通。一轮没走通就当场停，退出码 2，打印「不要接着跑整组」，这时先报，不接着跑。估计输入：Claude 那轮 15 到 30 万，Codex 那轮 40 到 80 万（按 B 两段的量推，没实测）。
+3. 探针两轮都过了（退出码 0），再按同意的范围跑整组。
+4. 每一轮都用新建的演示库、新加的项目（报告里 `freshProject`），上一轮写的文件和留下的任务不会被下一轮看到。
+
 ## 逐条
 
 | # | 核什么 | 在哪段跑 | 算过 | 输入上限（估） | 留下什么 |
