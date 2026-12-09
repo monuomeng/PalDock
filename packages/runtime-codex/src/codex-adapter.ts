@@ -169,6 +169,8 @@ type Opener = (handlers: RpcHandlers) => Promise<JsonRpcStdioClient>;
 /** 一次 Run 的状态：thread / turn 身份、挂起的审批、取消请求。 */
 /** turn/steer、turn/interrupt 在没有进行中的 turn 时报的错误码（AU-08 实测）。 */
 const NO_ACTIVE_TURN = -32600;
+/** 报 -32600 后先等这么久看这一轮是不是刚结束（结束通知可能比报错晚一点到），没结束再重发。 */
+const STEER_SETTLE_MS = 300;
 
 class CodexRun implements RuntimeRun {
   private rpc: JsonRpcStdioClient | undefined;
@@ -250,24 +252,34 @@ class CodexRun implements RuntimeRun {
   }
 
   /**
-   * 插话（AU-09）：这一轮进行中用 turn/steer 交给同一轮（返回即这一轮会处理，记 handled）。
-   * 报 -32600（没有进行中的 turn）时先确认这一轮确实结束了才说 ended，宿主再另开一轮，不在还有活动回合时并发开；
-   * 确认不了、超时、断开都算送达未知。其他错误码是执行器明确拒绝。等不到 turn/started 时什么都没发，记没发出去。
+   * 插话（AU-09）：用 turn/steer 交给这一轮（返回即这一轮会处理，记 handled）。
+   * 回合号拿到了、turn/started 还没到时直接发（第 3 组 S3 设备上核对过：没开好时照样收下）；连回合号都等不到时什么都没发，记没发出去。
+   * 报 -32600（回合刚结束和回合号对不上分不出来，S3）：这一轮确实结束了说 ended，宿主再另开一轮；还在跑就用当前回合号重发一次，
+   * 只重发一次，再报 -32600 时等这一轮结束，等不到算送达未知（界面有「再发一次 / 不发了」）。其他错误码是执行器明确拒绝。
    */
   async steer(id: string, text: string): Promise<SteerAck> {
-    if (!this.started && !this.finished) await this.waitFor(this.startedWaiters, this.options.cancelWaitMs);
+    if (!this.turnId && !this.finished) await this.waitFor(this.startedWaiters, this.options.cancelWaitMs);
     if (this.finished) return 'ended';
-    // 还没开始好：什么都没发出去，是没发，不是送达未知
-    if (!this.rpc || !this.threadId || !this.turnId || !this.started) return 'not_sent';
-    try {
-      await this.rpc.request('turn/steer', { threadId: this.threadId, expectedTurnId: this.turnId, input: [{ type: 'text', text, text_elements: [] }] }, this.options.requestTimeoutMs);
-    } catch (error) {
-      if (!(error instanceof RpcError)) return 'unknown';
-      if (error.code !== NO_ACTIVE_TURN) return 'rejected';
-      return this.finished || (await this.waitFor(this.completedWaiters, this.options.interruptWaitMs)) ? 'ended' : 'unknown';
+    if (!this.rpc || !this.threadId || !this.turnId) return 'not_sent';
+    let code = await this.sendSteer(text);
+    if (code === NO_ACTIVE_TURN) {
+      if (this.finished || (await this.waitFor(this.completedWaiters, STEER_SETTLE_MS))) return 'ended';
+      code = await this.sendSteer(text);
+      if (code === NO_ACTIVE_TURN) return this.finished || (await this.waitFor(this.completedWaiters, this.options.interruptWaitMs)) ? 'ended' : 'unknown';
     }
+    if (code !== undefined) return code === 'lost' ? 'unknown' : 'rejected';
     this.emit({ type: 'steer_status', id, status: 'handled' });
     return 'handed';
+  }
+
+  /** 发一次 turn/steer（用当前回合号）：成功为 undefined，RPC 报错为错误码，断开、超时之类为 'lost'。 */
+  private async sendSteer(text: string): Promise<number | 'lost' | undefined> {
+    try {
+      await this.rpc!.request('turn/steer', { threadId: this.threadId, expectedTurnId: this.turnId, input: [{ type: 'text', text, text_elements: [] }] }, this.options.requestTimeoutMs);
+      return undefined;
+    } catch (error) {
+      return error instanceof RpcError ? error.code : 'lost';
+    }
   }
 
   respondApproval(nativeRequestId: string, decision: RuntimeApprovalDecision): void {

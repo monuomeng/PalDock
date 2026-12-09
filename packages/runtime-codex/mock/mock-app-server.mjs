@@ -41,6 +41,7 @@
 // MOCK_CODEX_START_DELAY_MS：turn/start 响应后延迟多久才发 turn/started（测试「开始前取消」）。
 // login status：CODEX_HOME 下有 auth.json 说已登录（退出码 0），没有说没登录（退出码 1）；MOCK_CODEX_LOGIN=unknown 时像不认识这个子命令（退出码 2）
 // MOCK_CODEX_STEER_ERROR：turn/steer 一律报这个错误码（AU-09：-32600 撞上回合刚结束、别的码是明确拒绝），这一轮照常跑完。
+// MOCK_CODEX_STEER_ERROR_ONCE：只有第一次 turn/steer 报这个错误码（还在跑时重发一次的用例）；MOCK_CODEX_STEER_LOG：每次 turn/steer 记一行回合号。
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -131,6 +132,7 @@ function serverRequest(method, params) {
 
 /** 当前进行中的 turn，供 turn/interrupt 使用。 */
 const active = new Map();
+let steerCalls = 0;
 
 /** [mock:long-log lines=3000 rate=50]：按每秒 rate 行持续输出 lines 行像构建 / 测试日志的文字（管理端改版 AU-01 实测用），可被中断。 */
 function longLog(text) {
@@ -383,10 +385,13 @@ const handlers = {
     return { turn };
   },
   'turn/steer': ({ threadId, input, expectedTurnId }) => {
-    const forced = Number(process.env.MOCK_CODEX_STEER_ERROR ?? 0);
+    if (process.env.MOCK_CODEX_STEER_LOG) appendFileSync(process.env.MOCK_CODEX_STEER_LOG, `${expectedTurnId}\n`);
+    steerCalls += 1;
+    const forced = Number(process.env.MOCK_CODEX_STEER_ERROR ?? 0) || (steerCalls === 1 ? Number(process.env.MOCK_CODEX_STEER_ERROR_ONCE ?? 0) : 0);
     if (forced) throw Object.assign(new Error('mock steer error'), { code: forced });
     const ctl = active.get(expectedTurnId);
-    if (!ctl?.started || !loadThread(threadId)?.turns.some((t) => t.id === expectedTurnId)) throw Object.assign(new Error('no active turn to steer'), { code: -32600 });
+    // 和设备上核对的一样（第 3 组 S3）：回合建好、还没开始时插话照样收下；回合结束了、对不上这一轮报 -32600
+    if (!ctl || !loadThread(threadId)?.turns.some((t) => t.id === expectedTurnId)) throw Object.assign(new Error('no active turn to steer'), { code: -32600 });
     ctl.steered.push(input.map((part) => part.text ?? '').join('\n'));
     return { turnId: expectedTurnId };
   },

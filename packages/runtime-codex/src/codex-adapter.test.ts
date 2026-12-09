@@ -302,23 +302,41 @@ describe('Codex 中途插话（AU-09 第 2 条）', () => {
     expect(await run.steer!('steer_2', '再说一句')).toBe('ended');
   });
 
-  it('报 -32600：等到这一轮确实结束才说已结束（宿主另开一轮）；等不到算送达未知', async () => {
+  const steerLines = (log: string) => readFileSync(log, 'utf8').trim().split('\n');
+
+  it('报 -32600、这一轮还在跑：用当前回合号重发一次，收下了就记处理了', async () => {
+    const log = join(home, 'steer.log');
+    const { ack, statuses, events } = await steerDuring('[mock:steer-text]', adapter({ MOCK_CODEX_STEER_ERROR_ONCE: '-32600', MOCK_CODEX_STEER_LOG: log }));
+    expect(ack).toBe('handed');
+    expect(statuses).toEqual(['steer_1:handled']);
+    expect(events.at(-1)).toMatchObject({ type: 'completed', finalMessage: expect.stringContaining('ZEBRA-17') });
+    const lines = steerLines(log);
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toBe(lines[0]);
+  });
+
+  it('报 -32600：这一轮确实结束了说已结束（宿主另开一轮）；还在跑时只重发一次，再报就等结束，等不到算送达未知', async () => {
     const ended = await steerDuring('[mock:steer-text]', adapter({ MOCK_CODEX_STEER_ERROR: '-32600' }));
     expect(ended.ack).toBe('ended');
     expect(ended.statuses).toEqual([]);
-    const busy = new CodexAdapter({ configuredPath: MOCK_APP_SERVER_PATH, extraEnv: { MOCK_CODEX_HOME: home, MOCK_CODEX_STEER_ERROR: '-32600' }, cancelWaitMs: 2_000, interruptWaitMs: 300, requestTimeoutMs: 10_000 });
+    const log = join(home, 'steer-busy.log');
+    const busy = new CodexAdapter({ configuredPath: MOCK_APP_SERVER_PATH, extraEnv: { MOCK_CODEX_HOME: home, MOCK_CODEX_STEER_ERROR: '-32600', MOCK_CODEX_STEER_LOG: log }, cancelWaitMs: 2_000, interruptWaitMs: 300, requestTimeoutMs: 10_000 });
     const { events, run } = await runToEnd('[mock:slow]', { codex: busy });
     while (!events.some((e) => e.type === 'output_delta')) await new Promise((r) => setTimeout(r, 10));
     expect(await run.steer!('steer_1', '换个做法')).toBe('unknown');
+    expect(steerLines(log)).toHaveLength(2);
     await run.dispose();
   });
 
-  it('这一轮还没开始（等不到 turn/started）：什么都没发，记没发出去，不是送达未知', async () => {
-    const slow = new CodexAdapter({ configuredPath: MOCK_APP_SERVER_PATH, extraEnv: { MOCK_CODEX_HOME: home, MOCK_CODEX_START_DELAY_MS: '3000' }, cancelWaitMs: 200, interruptWaitMs: 2_000, requestTimeoutMs: 10_000 });
-    const { events, run } = await runToEnd('[mock:steer-text]', { codex: slow });
-    expect(await run.steer!('steer_1', '换个做法')).toBe('not_sent');
-    expect(ofType(events, 'steer_status')).toEqual([]);
-    await run.dispose();
+  it('回合号拿到了、这一轮还没开始（turn/started 没到）：直接发，执行器收下（设备上核对过）', async () => {
+    const slow = new CodexAdapter({ configuredPath: MOCK_APP_SERVER_PATH, extraEnv: { MOCK_CODEX_HOME: home, MOCK_CODEX_START_DELAY_MS: '1500' }, cancelWaitMs: 200, interruptWaitMs: 2_000, requestTimeoutMs: 10_000 });
+    const { events, run, finished } = await runToEnd('[mock:steer-text]', { codex: slow });
+    while (!events.some((e) => e.type === 'turn')) await new Promise((r) => setTimeout(r, 10));
+    expect(events.some((e) => e.type === 'output_delta')).toBe(false);
+    expect(await run.steer!('steer_1', '只改 Telegram ZEBRA-17')).toBe('handed');
+    expect(ofType(events, 'steer_status').map((e) => e.status)).toEqual(['handled']);
+    await finished;
+    expect(events.at(-1)).toMatchObject({ type: 'completed', finalMessage: expect.stringContaining('ZEBRA-17') });
   });
 
   it('别的错误码是执行器明确拒绝', async () => {
