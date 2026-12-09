@@ -154,6 +154,8 @@ export function gitCard(op: GitOpRecord, act: Act): HTMLElement {
  */
 function revertConfirm(boxes: { hunk: CommitHunk; box: HTMLInputElement }[], go: () => void): { panel: HTMLElement; ask: () => void } {
   const panel = h('div', { class: 'git-confirm', 'data-e2e': 'revert-confirm', hidden: true });
+  // 面板上的数字按出面板时勾的算：之后任何一个勾选框变了就收起，要重新点「撤回勾选的改动」再出
+  for (const { box } of boxes) box.addEventListener('change', () => (panel.hidden = true));
   const ask = () => {
     const checked = boxes.filter((b) => b.box.checked).map((b) => b.hunk);
     const unsure = checked.filter((x) => x.uncertain).length;

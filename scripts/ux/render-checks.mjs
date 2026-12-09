@@ -931,17 +931,30 @@ check(
     JSON.stringify(unsureCard.checked) === JSON.stringify([[true], [false, false]]) && unsureCard.kept && !unsureCard.internal,
   JSON.stringify(unsureCard),
 );
-await page.evaluate(() => document.querySelectorAll('[aria-label="撤回助手的改动卡片"] .git-group input[type=checkbox]').forEach((b) => (b.checked = true)));
+// 先只勾一块来源不确定的（b.txt），点撤回出确认面板；再多勾新建的那个文件：面板收起，重新点撤回时数字是新的
+const unsureBoxes = '[aria-label="撤回助手的改动卡片"] .git-group:nth-of-type(2) input[type=checkbox]';
+const panelNow = () =>
+  page.evaluate(() => {
+    const panel = document.querySelector('[data-e2e="revert-confirm"]');
+    return {
+      shown: !!panel && !panel.hidden,
+      unsure: panel?.querySelector('[data-e2e="revert-confirm-unsure"]')?.textContent ?? '',
+      created: panel?.querySelector('[data-e2e="revert-confirm-created"]')?.textContent ?? '',
+      decided: window.__calls.filter(([n]) => n === 'gitop.decide').length,
+    };
+  });
+await page.locator(unsureBoxes).nth(0).check();
 await page.click('[aria-label="撤回助手的改动卡片"] .actions button.primary');
-const confirmStep = await page.evaluate(() => {
-  const panel = document.querySelector('[data-e2e="revert-confirm"]');
-  return {
-    shown: !!panel && !panel.hidden,
-    unsure: panel?.querySelector('[data-e2e="revert-confirm-unsure"]')?.textContent ?? '',
-    created: panel?.querySelector('[data-e2e="revert-confirm-created"]')?.textContent ?? '',
-    decided: window.__calls.filter(([n]) => n === 'gitop.decide').length,
-  };
-});
+const firstStep = await panelNow();
+await page.locator(unsureBoxes).nth(1).check();
+const afterChange = await panelNow();
+check(
+  '撤回卡片：确认面板出来以后又改了勾选，面板收起（不按旧数字确认）',
+  firstStep.shown && firstStep.unsure.startsWith('其中 1 块来源不确定') && firstStep.created === '' && !afterChange.shown && afterChange.decided === 0,
+  JSON.stringify({ firstStep, afterChange }),
+);
+await page.click('[aria-label="撤回助手的改动卡片"] .actions button.primary');
+const confirmStep = await panelNow();
 await page.click('[data-e2e="revert-confirm-yes"]');
 await page.waitForTimeout(200);
 const decidedWith = await page.evaluate(() => window.__calls.find(([n]) => n === 'gitop.decide')?.[1]?.hunkIds ?? null);
