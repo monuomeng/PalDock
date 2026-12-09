@@ -309,11 +309,19 @@ describe('Claude 中途插话（AU-09 第 1 条：有没处理到的插话时不
   it('读到了但第一个 result 没处理（L1）：压下第一个 result，等第二个 result 才结束，最后的回复是处理插话的那段', async () => {
     const { results, statuses, events } = await steerDuring('[mock:steer-next]');
     expect(statuses).toEqual(['steer_1:read', 'steer_1:handled']);
-    expect(results).toEqual([expect.objectContaining({ type: 'completed', finalMessage: '收到插话：改成只改 Telegram ZEBRA-17', usage: expect.any(Object) })]);
-    // 两个 result 的用量都写下来（AU-11）：第二个是只算第二轮还是累计的待设备核对，计数仍按第二个
+    // 用量（AU-11，形状照设备上 S1 / S2 核对的：第二个 result 的 token 只算那一段、缓存读比第一个少，费用从头累计）：token 相加，费用取第二个
+    expect(results).toEqual([
+      expect.objectContaining({
+        type: 'completed',
+        finalMessage: '收到插话：改成只改 Telegram ZEBRA-17',
+        usage: { inputTokens: 15, outputTokens: 42, cacheReadTokens: 7, cacheWriteTokens: 7, costUsd: 0.016 },
+      }),
+    ]);
     const notes = ofType(events, 'notice');
     expect(notes).toEqual([expect.objectContaining({ code: 'usage_two_results' })]);
-    expect(notes[0]!.detail).toMatch(/^你中途插了话，这次运行里执行器报了两次用量：第一次 输入 \d+、输出 \d+、缓存读 \d+、缓存写 \d+、\$0\.011；第二次 .*用量页按第二次算/);
+    expect(notes[0]!.detail).toBe(
+      '你中途插了话，这次运行里执行器报了两次用量：第一次 输入 12、输出 34、缓存读 5、缓存写 6；第二次 输入 3、输出 8、缓存读 2、缓存写 1。执行器每次只报那一段的数，用量页把两次相加；费用执行器报的是从头累计的，按第二次的 $0.016 算',
+    );
     expect(notes[0]!.detail).not.toMatch(/result|Run/);
   });
 

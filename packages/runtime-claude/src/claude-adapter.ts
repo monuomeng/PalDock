@@ -189,7 +189,7 @@ class ClaudeRun implements RuntimeRun {
   /** 这次 Run 里交给执行器的插话：投递编号 → 原文和走到哪一步（written 写进了 stdin，read 有回显，handled 回显后开始了新一段回复）。 */
   private readonly steers = new Map<string, { text: string; status: 'written' | 'read' | 'handled' }>();
   /** 有没处理到的插话时先压下的 result，等下一个 result 或到时。 */
-  private held: { result: ClaudeMessage; timer: NodeJS.Timeout } | undefined;
+  private held: { event: RuntimeEvent; usage: RuntimeUsage | undefined; timer: NodeJS.Timeout } | undefined;
 
   constructor(
     private readonly cmd: ClaudeCommand,
@@ -353,20 +353,24 @@ class ClaudeRun implements RuntimeRun {
 
   /**
    * 一轮的 result：还有交出去、没处理到的插话时不结束（AU-09 第 1 条）。执行器读进来以后会再出一个 result，
-   * 等它（最多 steerGraceMs）；用量按最后那个 result 记，和只有一个 result 时同一口径。
-   * 两个 result 都有用量时另记一条说明，写下两次各是多少（第二个是只算第二轮还是累计的，待设备核对，AU-11）。
+   * 等它（最多 steerGraceMs）。
+   * 用量（AU-11，设备上核对过）：每个 result 的 token 只算自己那一段，费用是从头累计的，所以 token 相加、费用取最后一个；
+   * 两个 result 都有用量时另记一条说明，写下两次各是多少。
    */
   private onResult(result: ClaudeMessage): void {
-    const event = resultEvent(result, this.interruptRequested);
+    let event = resultEvent(result, this.interruptRequested);
+    let usage = usageOf(result);
     if (this.held) {
       clearTimeout(this.held.timer);
-      const first = usageOf(this.held.result);
-      const second = usageOf(result);
-      if (first && second) this.emit({ type: 'notice', code: 'usage_two_results', detail: twoResultsNote(first, second) });
+      const first = this.held.usage;
+      if (first && usage) this.emit({ type: 'notice', code: 'usage_two_results', detail: twoResultsNote(first, usage) });
+      usage = combineUsage(first, usage);
+      if (usage) event = { ...event, usage } as RuntimeEvent;
     }
     this.held = undefined;
     if (event.type === 'completed' && [...this.steers.values()].some((s) => s.status !== 'handled')) {
-      this.held = { result, timer: setTimeout(() => this.endTurn(event), this.options.steerGraceMs) };
+      const held = event;
+      this.held = { event: held, usage, timer: setTimeout(() => this.endTurn(held), this.options.steerGraceMs) };
       return;
     }
     this.endTurn(event);
@@ -457,7 +461,7 @@ class ClaudeRun implements RuntimeRun {
     if (this.held) {
       clearTimeout(this.held.timer);
       this.abandonSteers();
-      return this.finish(resultEvent(this.held.result, false));
+      return this.finish(this.held.event);
     }
     this.abandonSteers();
     this.finish({ type: 'disconnected', message: `Claude Code 意外退出（${reason}）`, kind: 'exited' });
@@ -498,9 +502,23 @@ interface ControlRequest {
   input?: Record<string, unknown>;
 }
 
+/** 前后两个 result 的用量合起来：token 相加（每次只算自己那一段），费用取后一个（从头累计）；只有一边有时取那一边。 */
+function combineUsage(first: RuntimeUsage | undefined, second: RuntimeUsage | undefined): RuntimeUsage | undefined {
+  if (!first || !second) return second ?? first;
+  const tokens = {
+    inputTokens: first.inputTokens + second.inputTokens,
+    outputTokens: first.outputTokens + second.outputTokens,
+    cacheReadTokens: first.cacheReadTokens + second.cacheReadTokens,
+    cacheWriteTokens: first.cacheWriteTokens + second.cacheWriteTokens,
+  };
+  const costUsd = second.costUsd ?? first.costUsd;
+  return costUsd === undefined ? tokens : { ...tokens, costUsd };
+}
+
 /** 一次 Run 两个 result 的用量说明（运行记录里给用户看，不出现内部词）。 */
 function twoResultsNote(first: RuntimeUsage, second: RuntimeUsage): string {
-  const one = (u: RuntimeUsage) =>
-    `输入 ${u.inputTokens}、输出 ${u.outputTokens}、缓存读 ${u.cacheReadTokens}、缓存写 ${u.cacheWriteTokens}${u.costUsd === undefined ? '' : `、$${u.costUsd}`}`;
-  return `你中途插了话，这次运行里执行器报了两次用量：第一次 ${one(first)}；第二次 ${one(second)}。用量页按第二次算；第二次是只算插话之后还是从头累计，还要在你电脑上核对`;
+  const tokens = (u: RuntimeUsage) => `输入 ${u.inputTokens}、输出 ${u.outputTokens}、缓存读 ${u.cacheReadTokens}、缓存写 ${u.cacheWriteTokens}`;
+  const cost = second.costUsd ?? first.costUsd;
+  const costText = cost === undefined ? '' : `；费用执行器报的是从头累计的，按第二次的 $${cost} 算`;
+  return `你中途插了话，这次运行里执行器报了两次用量：第一次 ${tokens(first)}；第二次 ${tokens(second)}。执行器每次只报那一段的数，用量页把两次相加${costText}`;
 }

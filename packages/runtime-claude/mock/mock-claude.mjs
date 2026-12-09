@@ -114,6 +114,8 @@ const modelUsage = {
   'claude-mock-main': { inputTokens: 10, outputTokens: 30, cacheReadInputTokens: 5, cacheCreationInputTokens: 6, costUSD: 0.01 },
   'claude-mock-sub': { inputTokens: 2, outputTokens: 4, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 },
 };
+// 和设备上核对的一样（AU-11）：插话后的第二个 result，token 只算这一段（缓存读比第一个少），费用是从头累计的
+const SECOND_MODEL_USAGE = { 'claude-mock-main': { inputTokens: 3, outputTokens: 8, cacheReadInputTokens: 2, cacheCreationInputTokens: 1, costUSD: 0.005 } };
 
 function result(fields) {
   send({ type: 'result', session_id: sessionId, duration_ms: 1, num_turns: 1, usage, modelUsage, total_cost_usd: 0.011, ...fields });
@@ -157,7 +159,7 @@ async function followUp(pending) {
   messageStart();
   const final = `收到插话：${pending.join(' / ')}`;
   reply(final);
-  result({ subtype: 'success', is_error: false, result: final });
+  result({ subtype: 'success', is_error: false, result: final, modelUsage: SECOND_MODEL_USAGE, total_cost_usd: 0.016 });
 }
 
 async function runTurn(text, cwd) {
