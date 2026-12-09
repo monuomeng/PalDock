@@ -15,7 +15,7 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { openCopy } from './au12-check.mjs';
@@ -119,7 +119,11 @@ async function main() {
     rmSync(work, { recursive: true, force: true, maxRetries: 5 });
   }
   const text = JSON.stringify(result, null, 2);
-  if (opt('--out')) writeFileSync(resolve(opt('--out')), text);
+  if (opt('--out')) {
+    // 报告的目录不在就建（设备上第一次跑时目录不存在，写报告报 ENOENT，检查本身已经过了）
+    mkdirSync(dirname(resolve(opt('--out'))), { recursive: true });
+    writeFileSync(resolve(opt('--out')), text);
+  }
   console.log(text);
   const { code, line } = outcome(result);
   console.log(line);

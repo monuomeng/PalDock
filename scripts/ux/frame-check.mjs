@@ -86,8 +86,9 @@ export async function measureResults(dataRoot, { openStore, CoordinatorService, 
     openCopy(dataRoot, work).db.close();
     mkdirSync(join(work, 'backups'), { recursive: true });
     store = await openStore(work);
-    // 只读这两条命令用不到的服务：任何调用都返回空
-    const none = new Proxy({}, { get: (_, key) => (key === 'then' || key === 'progress' ? undefined : () => undefined) });
+    // 只读这两条命令用不到的服务：任何调用都返回空。progress 也得是个函数：有成员的任务取进展时会调它（没在跑，返回空），
+    // 以前这里把它留成 undefined，真实数据上有计划的对话、派出去的任务全报 TypeError（2026-12-09 打包前在设备上撞到，产品没事）
+    const none = new Proxy({}, { get: (_, key) => (key === 'then' ? undefined : () => undefined) });
     const quiet = { publish: () => {}, log: () => {} };
     const coordinator = new CoordinatorService({ store, supervisor: none, ...quiet, now: () => Date.now() });
     const tasks = new TaskService({ store, supervisor: none, dataRoot: work, publish: quiet.publish });
@@ -102,7 +103,8 @@ export async function measureResults(dataRoot, { openStore, CoordinatorService, 
           if (bytes > stat.maxBytes) Object.assign(stat, { maxBytes: bytes, maxId: id });
           if (bytes > RESULT_WARN_BYTES) stat.over512KB.push({ id, bytes });
         } catch (error) {
-          stat.failed.push({ id, code: error?.code ?? 'error' });
+          // 没有错误码的（脚本或代码的错）带上错误类型名，好分清是数据打不开还是脚本自己坏了；不带消息正文
+          stat.failed.push({ id, code: error?.code ?? `error:${error?.name ?? 'unknown'}` });
         }
       }
       return stat;
@@ -138,7 +140,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const text = JSON.stringify(result, null, 2);
     if (opt('out')) writeFileSync(opt('out'), text);
     console.log(text);
-    process.exit(result.unsendable > 0 ? 1 : 0);
+    // 取不出来的对话或任务也算没过（以前只看事件，退出码照样是 0）
+    const failed = result.results['chat.get'].failed.length + result.results['task.get'].failed.length;
+    process.exit(result.unsendable > 0 || failed > 0 ? 1 : 0);
   } catch (error) {
     console.error(`失败：${error.message}`);
     process.exit(1);

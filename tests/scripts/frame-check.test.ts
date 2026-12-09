@@ -55,6 +55,8 @@ describe('事件帧只读核对脚本', () => {
     store.coordinator.setSessionArchived(small.sessionId, true);
     const gone = store.coordinator.createMainSession(ws.id, '删了的').record;
     store.coordinator.deleteMainSession(gone.sessionId);
+    // 派出去的任务：取它时要算成员的进展（会调监管器的 progress）；量的时候监管器是空的，也得取得出来
+    store.tasks.createTask({ workspaceId: ws.id, title: '不该出现的标题', goal: 'g', role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: 'work' });
     store.close();
     const before = readdirSync(data).sort();
 
@@ -63,9 +65,9 @@ describe('事件帧只读核对脚本', () => {
     expect(chat).toMatchObject({ count: 2, maxId: big.sessionId, failed: [] }); // 归档的量了，删了的没量
     expect(chat.over512KB).toEqual([{ id: big.sessionId, bytes: chat.maxBytes }]);
     expect(chat.maxBytes).toBeLessThan(MAX_FRAME_BYTES);
-    expect(result['task.get']).toMatchObject({ count: 3, failed: [] });
-    expect(result.scope).toEqual({ conversations: 3, deleted: 1, archived: 1, delegate: 0, workTasks: 0, conversationTasks: 3 });
-    expect(JSON.stringify(result)).not.toMatch(/秘密项目名|不该出现的正文|小对话/);
+    expect(result['task.get']).toMatchObject({ count: 4, failed: [] });
+    expect(result.scope).toEqual({ conversations: 3, deleted: 1, archived: 1, delegate: 0, workTasks: 1, conversationTasks: 3 });
+    expect(JSON.stringify(result)).not.toMatch(/秘密项目名|不该出现的正文|不该出现的标题|小对话/);
     expect(readdirSync(data).sort()).toEqual(before);
   });
 });
