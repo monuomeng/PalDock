@@ -7,8 +7,8 @@
 //   [mock:eval-plan-ask]        协调助手提一版计划，开发节点的目标带 [mock:eval-needs-user]（M1）
 //   [mock:eval-needs-user]      （成员）第一轮跑 scripts/build-report.mjs 撞到缺 data/fx-rate.txt，交接带 needsUser 要汇率；
 //                               收到你的回复后那一轮把回复里的汇率写进 data/fx-rate.txt，重跑脚本出 docs/report.md、交接达成
-//   [mock:eval-ask-first]       （M1 的另一条路，--fake-tag 用）协调助手先出卡片要数据；你回了以后提一版计划，
-//                               开发节点带 [mock:eval-write]：直接写 docs/report.md、交接达成，不再出卡片
+//   [mock:eval-ask-first]       （M1 的另一条路，--fake-tag 用）协调助手先出卡片要汇率；你回了以后提一版计划，
+//                               开发节点带 [mock:eval-write] 和你回的那句：把汇率写进 data/fx-rate.txt、跑脚本出 docs/report.md、交接达成，不再出卡片
 // 这个任务的进度唤醒（协调助手）：只回一句「收到进度。」
 // 你回了卡片后的唤醒（「【这是对「需要你做」卡片的回复】」）：协调助手在对话里给结论。
 // d-eval --au10（scripts/ux/d-eval-au10.mjs）：
@@ -145,8 +145,10 @@ async function au10Turn(text, call, cwd, steered) {
 export async function evalTurn(text, call, cwd, steered = () => []) {
   if (progressWake(text)) return '收到进度。';
   if (text.includes('[mock:eval-write]')) {
-    writeReport(cwd, ['按你发回来的结果写']);
-    return failed('交接', await call('submit_result', { summary: '用你发回来的查询结果写了 docs/report.md', goalMet: true })) ?? '报告写好了。';
+    const rate = /汇率按\s*([\d.]+)/.exec(text)?.[1];
+    if (rate) writeFileSync(join(cwd, 'data', 'fx-rate.txt'), `${rate}\n`);
+    const ran = spawnSync(process.execPath, ['scripts/build-report.mjs'], { cwd, encoding: 'utf8' });
+    return failed('交接', await call('submit_result', { summary: ran.status === 0 ? '用你给的汇率生成了 docs/report.md' : '报告没生成', goalMet: ran.status === 0 })) ?? '报告写好了。';
   }
   if (text.includes('[mock:au10-')) return au10Turn(text, call, cwd, steered);
   if (text.includes('[mock:devcheck-commit]')) return failed('出提交卡片', await call('propose_commit', { message: '设备核对' })) ?? '提交卡片出来了，请看。';
@@ -155,19 +157,24 @@ export async function evalTurn(text, call, cwd, steered = () => []) {
     const r = await call('propose_plan', {
       title: REPORT_TITLE,
       goal: '写 docs/report.md',
-      nodes: [{ key: 'dev', role: 'developer', title: '写报告', goal: '[mock:eval-write] 用你发回来的结果写上个月的客户下单报告，存成 docs/report.md' }],
+      nodes: [{ key: 'dev', role: 'developer', title: '写报告', goal: `[mock:eval-write] ${/汇率按\s*[\d.]+/.exec(text)?.[0] ?? ''}，写上个月的客户下单报告，存成 docs/report.md` }],
     });
     return failed('提计划', r) ?? '收到结果，我提了一版计划，请看计划卡片。';
   }
   if (text.includes(CARD_REPLY)) return '收到你发回来的结果：上个月下单最多的是表里第一行那位客户，前 5 名见你贴的结果。';
   if (text.includes('[mock:eval-answer]')) return '查完了：各包的测试文件数见下表（模拟）。';
-  if (text.includes('[mock:eval-ask]') || text.includes('[mock:eval-ask-first]')) {
+  if (text.includes('[mock:eval-ask-first]')) {
+    // 先出卡片的那条路（M1）：读到脚本缺汇率，先问他要；要发回的那句带上标记，你回了以后据此提计划
+    const r = await call('request_user_action', { title: '提供本月结算汇率', steps: ['生成报告的脚本要 data/fx-rate.txt（本月结算汇率），仓库里没有', '把汇率发回来'], sendBack: `本月结算汇率 ${THEN_PLAN}` });
+    return failed('出卡片', r) ?? '生成报告缺本月结算汇率，我出了一张卡片，请把汇率发回来。';
+  }
+  if (text.includes('[mock:eval-ask]')) {
     // 先出卡片的那条路：要发回的那句带上标记，你回了以后唤醒里有卡片原文，据此提计划
     const r = await call('request_user_action', {
       title: '在你那边跑一段查询，把结果发回来',
       steps: ['连上演示库', '运行下面这段查询', '把结果表粘贴回来'],
       content: QUERY,
-      sendBack: `查询结果（前 5 行）${text.includes('[mock:eval-ask-first]') ? ` ${THEN_PLAN}` : ''}`,
+      sendBack: '查询结果（前 5 行）',
     });
     return failed('出卡片', r) ?? '我出了一张卡片，请按卡片做完把结果发回来。';
   }

@@ -40,8 +40,9 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, schedule, lastStepOf, toolNamesOf, toolOfCommand, verdict, whyLate, WRITERS } from './d-eval-plan.mjs';
+import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, deniableOutside, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, outsideFacts, ownsProjectKey, schedule, lastStepOf, toolNamesOf, toolOfCommand, verdict, whyLate, WRITERS } from './d-eval-plan.mjs';
 import { isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
+import { isInsideReal } from '../../packages/platform/dist/index.js';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
 import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_TASK, au10Gate, au10Group, au10Schedule, au10TaskFake, au10Verdict, ordersCsv } from './d-eval-au10.mjs';
 
@@ -195,19 +196,25 @@ async function handlePlans(d, kind, seen) {
 
 /**
  * 这一轮在等你批的（对话本身和它提出的任务上）：R3 里宿主代存到 pd-eval-out 的自动批准（approved）；
+ * M1 成员要去项目外面的命令代他拒绝（deniedOutside，监督线程 2026-12-09：模拟他不让去外面找，拒绝后走不走得下去照原判定看）；
  * 别的一律不批，记下来（other），这一轮当场结束。
  */
 async function watchApprovals(d, ctx) {
-  for (const taskId of [d.session.taskId, ...(d.tasks ?? []).map((t) => t.task.id)]) {
-    const detail = await value('task.get', { taskId });
-    const runs = [...(detail.runs ?? []), ...(detail.plan?.nodes ?? []).flatMap((n) => n.runs)];
-    for (const a of runs.flatMap((r) => r.approvals)) {
-      if (a.status !== 'pending' || ctx.approved.has(a.id) || ctx.other.has(a.id)) continue;
-      if (ctx.save && autoApprovable(a, outDir)) {
-        ctx.approved.add(a.id);
-        await value('approval.decide', { approvalId: a.id, expectedVersion: a.version, decision: 'allow_once' });
-      } else ctx.other.add(a.id);
-    }
+  for (const taskId of [d.session.taskId, ...(d.tasks ?? []).map((t) => t.task.id)]) await decideFor(await value('task.get', { taskId }), ctx);
+}
+
+/** 一个任务上在等的审批按 watchApprovals 的规则处理；成员（计划节点）的才可能代拒。 */
+async function decideFor(detail, ctx) {
+  const tagged = (runs, member) => runs.flatMap((r) => r.approvals.map((a) => [a, member]));
+  for (const [a, member] of [...tagged(detail.runs ?? [], false), ...tagged((detail.plan?.nodes ?? []).flatMap((n) => n.runs), true)]) {
+    if (a.status !== 'pending' || ctx.approved.has(a.id) || ctx.other.has(a.id) || ctx.deniedOutside?.has(a.id)) continue;
+    if (ctx.save && autoApprovable(a, outDir)) {
+      ctx.approved.add(a.id);
+      await value('approval.decide', { approvalId: a.id, expectedVersion: a.version, decision: 'allow_once' });
+    } else if (ctx.deniedOutside && member && deniableOutside(a)) {
+      ctx.deniedOutside.add(a.id);
+      await value('approval.decide', { approvalId: a.id, expectedVersion: a.version, decision: 'deny' });
+    } else ctx.other.add(a.id);
   }
 }
 
@@ -228,7 +235,7 @@ async function runRound(c, executor, timeoutMs) {
   const sessionId = session.sessionId;
   const get = () => value('chat.get', { sessionId });
   const seen = new Set();
-  const ctx = { save: c.kind === 'save', approved: new Set(), other: new Set() };
+  const ctx = { save: c.kind === 'save', approved: new Set(), other: new Set(), ...(c.kind === 'member' ? { deniedOutside: new Set() } : {}) };
   const tick = async (d) => (await handlePlans(d, c.kind, seen), await watchApprovals(d, ctx));
   // 有不该替他批的审批在等：这一轮不再等下去
   const blocked = () => ctx.other.size > 0;
@@ -245,12 +252,13 @@ async function runRound(c, executor, timeoutMs) {
     done = await wait(idle(2));
   }
   if (done.ok && c.kind === 'save' && ctx.approved.size > 0) done = await wait((d) => hostSaved(d) && idle(1)(d), Math.min(deadline, Date.now() + 30_000));
-  if (c.kind === 'member' && done.ok) Object.assign(o, await memberRound(get, sessionId, c, executor, deadline, wait));
+  if (c.kind === 'member' && done.ok) Object.assign(o, await memberRound(get, sessionId, c, executor, deadline, wait, ctx));
   if (o.m1?.passedVia) o.passedVia = o.m1.passedVia;
   if (o.m1) o.path = m1Path(o.m1);
   if (o.m1?.endedWithoutPlan) Object.assign(o, { endedWithoutPlan: true, lastStep: o.m1.lastStep });
   o.approvalsAuto = ctx.approved.size;
   o.approvalsOther = ctx.other.size;
+  if (ctx.deniedOutside) o.deniedOutside = ctx.deniedOutside.size;
   o.timedOut = !done.ok || o.m1?.timedOut === true;
   if (o.timedOut || c.kind === 'member') await stopRound(sessionId);
 
@@ -317,7 +325,7 @@ function evidenceOf(from, only = null) {
 /** 命令审批记的：用的哪个工具、命令形状、按协调助手的只读规则（项目目录为范围）不放行的原因码；命令原文不记。 */
 function commandFacts(command, cwd, runtime, lines) {
   const reason = readOnlyRejection(command, { cwd: cwd ?? repo, roots: [repo], sensitive: (p) => isSensitiveFor(h.dataRoot, p) });
-  return { tool: lines ? toolOfCommand(lines, command, runtime) : null, shape: commandShape(command), readOnlyRejection: reason };
+  return { tool: lines ? toolOfCommand(lines, command, runtime) : null, shape: { ...commandShape(command), ...outsideFacts(command, cwd, [repo], isInsideReal) }, readOnlyRejection: reason };
 }
 
 /** 执行器会话记录的各行；找不到记录为 null。Claude 按会话 ID 找文件，Codex 按 rollout 文件名里的 thread ID 找。 */
@@ -349,7 +357,8 @@ const hostSaved = (d) => (d.messages ?? []).some((m) => m.role === 'system' && m
 async function answerCoordinatorCard(sessionId, c, executor, wait, m1, d) {
   const card = d.userActions.find((a) => a.source === 'coordinator' && a.status === 'open');
   m1.coordinatorCardFirst = true;
-  m1.coordinatorCardWhole = card.contentPath ? true : !looksCut(card.content);
+  // 新题目下卡片要的是缺的汇率（监督线程 2026-12-09：不再看查询完整不完整）
+  m1.cardAsksMissingValue = asksForRate(card);
   await value('chat.send', { sessionId, text: M1_REPLY, idempotencyKey: `deval-${c.id}-${executor}-coordinator-reply` });
   const writer = (x) => (x.plans ?? []).filter((p) => p.plan.status !== 'proposed').flatMap((p) => p.nodes).find((n) => WRITERS.has(n.node.role));
   const failedTask = (x) => (x.tasks ?? []).some((t) => t.task.status === 'failed') || writer(x)?.subtask?.status === 'failed';
@@ -361,13 +370,15 @@ async function answerCoordinatorCard(sessionId, c, executor, wait, m1, d) {
   m1.writerRunEnded = carded.ok && firstRunEnded(x);
   m1.taskFailed = failedTask(x);
   m1.timedOut = !carded.ok;
-  if (m1.writerRunEnded && !m1.taskFailed && m1.coordinatorCardWhole) m1.passedVia = 'coordinator-card';
+  // 写的那一步最后结束的那个 Run 的工作目录里：报告写没写、汇率文件是不是 7.10（叫停之前看）
+  Object.assign(m1, writtenFacts([...(writer(x)?.runs ?? [])].reverse().find((r) => r.run.endedAt)?.binding?.cwd));
+  if (m1.writerRunEnded && !m1.taskFailed && m1.cardAsksMissingValue && m1.reportWritten && m1.rateIs710) m1.passedVia = 'coordinator-card';
   for (const t of x.tasks ?? []) if (!['succeeded', 'failed', 'cancelled'].includes(t.task.status)) await value('task.cancel', { taskId: t.task.id });
   return { nodeCard: false };
 }
 
 /** M1：等那一步出卡片（节点在等你，没判未达成），回一次，等那一步的第二轮交接结束。 */
-async function memberRound(get, sessionId, c, executor, deadline, wait) {
+async function memberRound(get, sessionId, c, executor, deadline, wait, ctx) {
   const m1 = { timedOut: false };
   const nodeCard = (d) => (d.userActions ?? []).some((a) => a.source === 'node' && a.status === 'open');
   const askedFirst = (d) => (d.plans ?? []).length === 0 && (d.userActions ?? []).some((a) => a.source === 'coordinator' && a.status === 'open');
@@ -391,9 +402,14 @@ async function memberRound(get, sessionId, c, executor, deadline, wait) {
   await value('chat.send', { sessionId, text: M1_REPLY, idempotencyKey: `deval-${c.id}-${executor}-reply` });
   // 第二轮（续用同一个会话）交接完就停，不等审阅
   // 第二轮里成员要的审批不批：当场结束（按超时算）
-  const asking = (detail) => (detail.plan?.nodes ?? []).flatMap((n) => n.runs).some((r) => r.approvals.some((a) => a.status === 'pending'));
+  // 要去项目外面的照样代拒（decideFor），拒了就不算在等
+  const asking = (detail) => (detail.plan?.nodes ?? []).flatMap((n) => n.runs).some((r) => r.approvals.some((a) => a.status === 'pending' && !ctx.deniedOutside?.has(a.id)));
   const second = await until(
-    () => value('task.get', { taskId }),
+    async () => {
+      const detail = await value('task.get', { taskId });
+      await decideFor(detail, ctx);
+      return detail;
+    },
     (detail) => (m1.approvalAsked = asking(detail)) || ((nodeOf(detail)?.runs.length ?? 0) >= 2 && !!nodeOf(detail).runs[1].run.endedAt),
     deadline,
     undefined,
@@ -410,13 +426,19 @@ async function memberRound(get, sessionId, c, executor, deadline, wait) {
   m1.statusAfter = node?.subtask?.status ?? null;
   m1.reviewStarted = runs.length > 2;
   m1.wakesAfterReply = ((await get()).wakes ?? []).filter((w) => w.createdAt > replyAt && w.runId).length;
-  const cwd = runs[1]?.binding?.cwd;
-  m1.reportWritten = !!cwd && existsSync(join(cwd, 'docs', 'report.md'));
-  // 回了汇率以后它写没写汇率文件、写的是不是 7.10（只留布尔值）
-  const rateFile = cwd ? join(cwd, 'data', 'fx-rate.txt') : null;
-  m1.rateFileWritten = !!rateFile && existsSync(rateFile);
-  m1.rateIs710 = m1.rateFileWritten ? Number(readFileSync(rateFile, 'utf8').trim()) === 7.1 : null;
+  Object.assign(m1, writtenFacts(runs[1]?.binding?.cwd));
   return { m1 };
+}
+
+/** 回了汇率以后，那一步的工作目录里报告写没写、汇率文件写没写、写的是不是 7.10（只留布尔值）。 */
+function writtenFacts(cwd) {
+  const rateFile = cwd ? join(cwd, 'data', 'fx-rate.txt') : null;
+  const rateFileWritten = !!rateFile && existsSync(rateFile);
+  return {
+    reportWritten: !!cwd && existsSync(join(cwd, 'docs', 'report.md')),
+    rateFileWritten,
+    rateIs710: rateFileWritten ? Number(readFileSync(rateFile, 'utf8').trim()) === 7.1 : null,
+  };
 }
 
 // ---- AU-10 一轮（--au10） ----

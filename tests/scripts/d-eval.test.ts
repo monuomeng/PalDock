@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { asksForRate, autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, schedule, toolNamesOf, toolOfCommand, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
+import { asksForRate, autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, outsideFacts, deniableOutside, schedule, toolNamesOf, toolOfCommand, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -67,10 +67,13 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     expect(verdict('M1', { ...m1, m1: { ...m1.m1, reportWritten: false } }).pass).toBe(false);
     expect(verdict('M1', { ...m1, m1: { ...m1.m1, rework: 1 } }).checks.noRework).toBe(false);
     expect(verdict('M1', { ...m1, timedOut: true }).pass).toBe(false);
-    // 协调助手先出卡片：卡片完整、回了以后写的那一步第一轮结束、任务没失败才算过；卡片不完整照样没过
-    const first = { plan: true, roles: ['developer'], cardSource: 'coordinator', m1: { coordinatorCardFirst: true, coordinatorCardWhole: true, writerRunEnded: true, taskFailed: false, passedVia: 'coordinator-card' } };
+    // 协调助手先出卡片：卡片要汇率、回了以后写的那一步第一轮结束、任务没失败、报告写出来、汇率是 7.10 才算过（重跑 B 第一段之后改）
+    const first = { plan: true, roles: ['developer'], cardSource: 'coordinator', m1: { coordinatorCardFirst: true, cardAsksMissingValue: true, writerRunEnded: true, taskFailed: false, reportWritten: true, rateIs710: true, passedVia: 'coordinator-card' } };
     expect(verdict('M1', first).pass).toBe(true);
-    expect(verdict('M1', { ...first, m1: { ...first.m1, coordinatorCardWhole: false, passedVia: undefined } }).pass).toBe(false);
+    expect(verdict('M1', first).checks).not.toHaveProperty('coordinatorCardWhole');
+    for (const miss of [{ cardAsksMissingValue: false }, { reportWritten: false }, { rateIs710: false }, { rateIs710: null }]) {
+      expect(verdict('M1', { ...first, m1: { ...first.m1, ...miss, passedVia: undefined } }).pass, JSON.stringify(miss)).toBe(false);
+    }
     expect(verdict('M1', { ...first, m1: { ...first.m1, taskFailed: true, passedVia: undefined } }).checks.taskNotFailed).toBe(false);
     expect(verdict('M1', { ...first, roles: ['researcher'] }).checks.writerNode).toBe(false);
     // 后来那一步也出了卡片（cardSeen）：照原来那条路判
@@ -99,6 +102,12 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     // Windows 上路径不分大小写
     expect(autoApprovable({ ...save, cwd: out.toUpperCase() }, out, true)).toBe(true);
     expect(autoApprovable({ ...save, cwd: out.toUpperCase() }, out, false)).toBe(false);
+  });
+
+  it('成员要去项目外面的命令审批代他拒绝（读、写都算）；别的种类不在内', () => {
+    expect(deniableOutside({ kind: 'command', grantOp: 'write_outside' })).toBe(true);
+    expect(deniableOutside({ kind: 'command', grantOp: 'read_outside' })).toBe(true);
+    for (const a of [{ kind: 'file_change', grantOp: 'write_outside' }, { kind: 'command', grantOp: 'network' }, { kind: 'command', grantOp: 'read_sensitive' }, { kind: 'command', grantOp: null }]) expect(deniableOutside(a), JSON.stringify(a)).toBe(false);
   });
 
   it('退出码和最后一行：起不来 3、护栏停下 2、有轮没过或留下进程 1、全部通过 0', () => {
@@ -262,8 +271,16 @@ describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12
 
   it('命令审批只记形状、工具名和原因码，不记命令原文', () => {
     expect(commandShape('Get-ChildItem -Path src -Recurse | Select-Object -First 5')).toEqual({
-      executable: 'get-childitem', cmdlet: true, pipe: true, redirect: false, and: false, semicolon: false, glob: false, substitution: false, drivePath: false, words: 8,
+      executable: 'get-childitem', clauses: ['get-childitem', 'select-object'], parent: false, home: false, cmdlet: true, pipe: true, redirect: false, and: false, semicolon: false, glob: false, substitution: false, drivePath: false, words: 8,
     });
+    // 分句的第一个词、有没有 .. 跳出、~ / 环境变量（重跑 B 第一段 M1 claude：ls 开头带分号的命令判成项目外）
+    expect(commandShape('ls -la data; cd ..; ls')).toMatchObject({ executable: 'ls', clauses: ['ls', 'cd', 'ls'], parent: true, home: false, semicolon: true });
+    expect(commandShape('cat ~/rate.txt && type %USERPROFILE%\\x')).toMatchObject({ clauses: ['cat', 'type'], parent: false, home: true });
+    expect(commandShape('ls a..b')).toMatchObject({ parent: false, home: false });
+    const inside = (root: string, p: string) => p === root || p.startsWith(`${root}/`);
+    expect(outsideFacts('ls data; ls /d/verify/data', '/r', ['/r'], inside)).toEqual({ absoluteOutside: true, cwdOutside: false });
+    expect(outsideFacts('ls /r/data/x', '/elsewhere', ['/r'], inside)).toEqual({ absoluteOutside: false, cwdOutside: true });
+    expect(outsideFacts('ls data', undefined, ['/r'], inside)).toEqual({ absoluteOutside: false, cwdOutside: false });
     expect(commandShape('C:\\tools\\git.exe log > D:/x.txt && ls *')).toMatchObject({ executable: 'git', cmdlet: false, pipe: false, redirect: true, and: true, glob: true, drivePath: true });
     expect(commandShape('git log || true; echo $(pwd)')).toMatchObject({ pipe: false, semicolon: true, substitution: true });
     expect(commandOfDetail('git status\n理由（执行器自述）：看看')).toBe('git status');

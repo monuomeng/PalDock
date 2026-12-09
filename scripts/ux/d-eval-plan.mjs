@@ -119,11 +119,14 @@ export function verdict(caseId, o) {
     checks.hostSaved = !!o.hostSaved;
   }
   if (caseId === 'M1' && o.m1?.coordinatorCardFirst && !o.m1.cardSeen) {
-    // 协调助手先出卡片的那条路（answerCoordinatorCard）：卡片完整，回了以后有带可写节点的计划，写的那一步第一轮结束，任务没失败
+    // 协调助手先出卡片的那条路（answerCoordinatorCard）：卡片要的是缺的汇率，回了以后有带可写节点的计划，写的那一步第一轮结束，
+    // 任务没失败，报告写出来、汇率文件是 7.10（监督线程 2026-12-09 看了重跑 B 第一段的结果后改：不再看卡片内容完整不完整）
     const m = o.m1;
-    checks.coordinatorCardWhole = !!m.coordinatorCardWhole;
+    checks.cardAsksMissingValue = !!m.cardAsksMissingValue;
     checks.writerRunEnded = !!m.writerRunEnded;
     checks.taskNotFailed = m.taskFailed === false;
+    checks.reportWritten = !!m.reportWritten;
+    checks.rateIs710 = m.rateIs710 === true;
     checks.passedViaCoordinatorCard = m.passedVia === 'coordinator-card';
   } else if (caseId === 'M1') {
     const m = o.m1 ?? {};
@@ -243,13 +246,17 @@ export function mappingDetail(segment) {
 
 /**
  * 命令的形状（报告里代替命令原文）：第一个词（去掉目录和 .exe，小写）、是不是 PowerShell 的 动词-名词 写法，
- * 有没有管道、重定向、&&、分号、通配符、命令替换、盘符路径，一共几个词。
+ * 有没有管道、重定向、&&、分号、通配符、命令替换、盘符路径，一共几个词；
+ * 按 ; && || | 换行拆开后每一句的第一个词（clauses），有没有 .. 跳出（parent）、~ / $HOME / 环境变量（home）。
  */
 export function commandShape(command) {
   const text = String(command ?? '');
   const first = text.trim().split(/\s+/)[0] ?? '';
   return {
-    executable: first.split(/[\\/]/).pop().replace(/\.exe$/i, '').toLowerCase() || null,
+    executable: programOf(first),
+    clauses: text.split(/;|&&|\|\||\||\r?\n/).map((c) => programOf(c.trim().split(/\s+/)[0] ?? '')).filter(Boolean),
+    parent: /(^|[\s'"=\\/])\.\.([\\/\s'";|&]|$)/.test(text),
+    home: /(^|[\s'"=])~|\$HOME\b|\$\{HOME\}|\$env:|%[A-Za-z_]\w*%/i.test(text),
     cmdlet: /^[A-Za-z]+-[A-Za-z]+$/.test(first),
     pipe: /(^|[^|])\|(?!\|)/.test(text),
     redirect: /[<>]/.test(text),
@@ -261,6 +268,23 @@ export function commandShape(command) {
     words: text.trim() ? text.trim().split(/\s+/).length : 0,
   };
 }
+
+/** 一句命令的第一个词：去掉目录和 .exe，小写；空的为 null。 */
+const programOf = (word) => word.split(/[\\/]/).pop().replace(/\.exe$/i, '').toLowerCase() || null;
+
+/**
+ * 命令碰没碰项目外（报告里代替路径）：有没有不在 roots 里的绝对路径（盘符、UNC、至少两段的 / 路径；Git Bash 的 /d/x 也算）、
+ * 工作目录在不在 roots 外。inside(root, path) 由调用方给（按真实路径比）。
+ */
+export function outsideFacts(command, cwd, roots, inside) {
+  const text = String(command ?? '');
+  const paths = text.match(/(?<![\w:])[A-Za-z]:[\\/][^\s'";|&<>]*|(?<=^|[\s'"=])\\\\[^\s'";|&<>]+|(?<=^|[\s'"=])\/[^\s'";|&<>/]+\/[^\s'";|&<>]*/g) ?? [];
+  const within = (p) => roots.some((root) => inside(root, p));
+  return { absoluteOutside: paths.some((p) => !within(p)), cwdOutside: !!cwd && !within(cwd) };
+}
+
+/** 成员要去项目外面（读或写）的命令审批：脚本代他拒绝（模拟他不让去外面找），不当成别的审批结束这一轮（监督线程 2026-12-09）。 */
+export const deniableOutside = (approval) => approval.kind === 'command' && (approval.grantOp === 'write_outside' || approval.grantOp === 'read_outside');
 
 /** 审批里存的命令：Claude 的审批细节是命令本身，执行器给了理由时后面接一行「理由（执行器自述）：…」，去掉这一行。 */
 export const commandOfDetail = (detail) => String(detail ?? '').split('\n理由（执行器自述）：')[0];
