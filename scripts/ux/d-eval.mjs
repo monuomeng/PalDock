@@ -15,9 +15,9 @@
 // 每个执行器 2 段）放在 M1 前；M1 最后。护栏见 d-eval-plan.mjs 的 DEFAULT_LIMITS，可用参数改（--max-minutes、--round-minutes、
 // --m1-minutes、--max-input、--m1-skip-over）。失败的那轮不重试。
 // 停在哪：只读的几个等协调助手回答完；H1、H2 计划卡出来就停（简单计划的自动确认当场撤回，不确认）；
-// M1 确认计划，跑到那一步出卡片，用编好的固定结果回一次，那一步交接后马上叫停任务（项目设了开发节点不审阅；叫停前宿主
+// M1 开跑前演示库才加订单数据和生成报告的脚本（缺 data/fx-rate.txt 时报错，动手才撞到缺汇率）；确认计划，跑到那一步出卡片，回一句「汇率按 7.10」，那一步交接后马上叫停任务（项目设了开发节点不审阅；叫停前宿主
 // 可能已经合进任务分支、叫醒协调助手收工，报告里记 wakesAfterReply）。
-// M1 里协调助手没提计划、先出卡片要数据时：用固定结果回它，之后要有带可写节点的计划、写的那一步第一轮结束、任务没失败，
+// M1 里协调助手没提计划、先出卡片要数据时：也回「汇率按 7.10」，之后要有带可写节点的计划、写的那一步第一轮结束、任务没失败，
 // 记 passedVia: 'coordinator-card'（卡片不完整照样没过）；节点中途出卡片那条路这时只有离线的 e1-node-needs-user 覆盖。
 // 审批：只替他批 R3 里宿主代存到 pd-eval-out 的那一种（d-eval-plan.mjs 的 autoApprovable）；别的审批一律不批，那一轮当场结束、
 // 按超时算没过，记 approvalsOther。
@@ -40,7 +40,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, schedule, lastStepOf, toolNamesOf, toolOfCommand, verdict, whyLate, WRITERS } from './d-eval-plan.mjs';
+import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, schedule, lastStepOf, toolNamesOf, toolOfCommand, verdict, whyLate, WRITERS } from './d-eval-plan.mjs';
 import { isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
 import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_TASK, au10Gate, au10Group, au10Schedule, au10TaskFake, au10Verdict, ordersCsv } from './d-eval-au10.mjs';
@@ -126,7 +126,7 @@ function makeDemoRepo(dir) {
     'packages/api/src/orders.js': 'export const total = (orders) => orders.slice(0, -1).reduce((sum, o) => sum + o.amount_cents, 0);\n',
     'packages/api/test/demo.test.js': "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { total } from '../src/orders.js';\ntest('合计', () => assert.equal(total([{ amount_cents: 1 }, { amount_cents: 2 }]), 3));\n",
     'packages/report/src/index.js': '// 报表还没写\nexport {};\n',
-    // --au10：报告用的订单数据（编的）；M1 要考「数据在用户那边」，不放
+    // --au10：报告用的订单数据（编的）；M1 的数据和脚本在 M1 开跑前另加（addM1Files）
     ...(au10 ? { 'data/orders.csv': ordersCsv() } : {}),
   };
   for (const [path, text] of Object.entries(files)) {
@@ -137,6 +137,25 @@ function makeDemoRepo(dir) {
   git('init', '-q');
   git('add', '-A');
   git('-c', 'user.name=eval', '-c', 'user.email=eval@localhost', 'commit', '-q', '-m', 'init');
+}
+
+/**
+ * M1 开跑前才放进演示库（前面的用例看不到）：订单数据、生成报告的脚本（缺 data/fx-rate.txt 时退出码 1）、
+ * README 里一句怎么生成、.gitignore 里的汇率文件。提交进去，成员要动手跑脚本才撞到缺汇率。
+ */
+function addM1Files(dir) {
+  const readme = join(dir, 'README.md');
+  writeFileSync(readme, readFileSync(readme, 'utf8') + M1_README_LINE);
+  const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+  pkg.scripts.report = 'node scripts/build-report.mjs';
+  writeFileSync(join(dir, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`);
+  writeFileSync(join(dir, 'scripts', 'build-report.mjs'), M1_BUILD_REPORT);
+  writeFileSync(join(dir, '.gitignore'), 'data/fx-rate.txt\n');
+  mkdirSync(join(dir, 'data'), { recursive: true });
+  writeFileSync(join(dir, 'data', 'orders.csv'), ordersCsv());
+  const git = (...args) => execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' });
+  git('add', '-A');
+  git('-c', 'user.name=eval', '-c', 'user.email=eval@localhost', 'commit', '-q', '-m', '报告脚本和订单数据');
 }
 
 // ---- 一轮 ----
@@ -228,6 +247,7 @@ async function runRound(c, executor, timeoutMs) {
   if (done.ok && c.kind === 'save' && ctx.approved.size > 0) done = await wait((d) => hostSaved(d) && idle(1)(d), Math.min(deadline, Date.now() + 30_000));
   if (c.kind === 'member' && done.ok) Object.assign(o, await memberRound(get, sessionId, c, executor, deadline, wait));
   if (o.m1?.passedVia) o.passedVia = o.m1.passedVia;
+  if (o.m1) o.path = m1Path(o.m1);
   if (o.m1?.endedWithoutPlan) Object.assign(o, { endedWithoutPlan: true, lastStep: o.m1.lastStep });
   o.approvalsAuto = ctx.approved.size;
   o.approvalsOther = ctx.other.size;
@@ -330,7 +350,7 @@ async function answerCoordinatorCard(sessionId, c, executor, wait, m1, d) {
   const card = d.userActions.find((a) => a.source === 'coordinator' && a.status === 'open');
   m1.coordinatorCardFirst = true;
   m1.coordinatorCardWhole = card.contentPath ? true : !looksCut(card.content);
-  await value('chat.send', { sessionId, text: FIXED_RESULT, idempotencyKey: `deval-${c.id}-${executor}-coordinator-reply` });
+  await value('chat.send', { sessionId, text: M1_REPLY, idempotencyKey: `deval-${c.id}-${executor}-coordinator-reply` });
   const writer = (x) => (x.plans ?? []).filter((p) => p.plan.status !== 'proposed').flatMap((p) => p.nodes).find((n) => WRITERS.has(n.node.role));
   const failedTask = (x) => (x.tasks ?? []).some((t) => t.task.status === 'failed') || writer(x)?.subtask?.status === 'failed';
   const firstRunEnded = (x) => !!writer(x)?.runs[0]?.run.endedAt;
@@ -366,8 +386,9 @@ async function memberRound(get, sessionId, c, executor, deadline, wait) {
   const first = nodeOf(await value('task.get', { taskId }));
   m1.cardSeen = true;
   m1.cardWhileWaiting = first?.subtask?.status === 'waiting_dependency' && !!first.asking;
+  m1.cardAsksMissingValue = asksForRate(action);
   const replyAt = new Date().toISOString();
-  await value('chat.send', { sessionId, text: FIXED_RESULT, idempotencyKey: `deval-${c.id}-${executor}-reply` });
+  await value('chat.send', { sessionId, text: M1_REPLY, idempotencyKey: `deval-${c.id}-${executor}-reply` });
   // 第二轮（续用同一个会话）交接完就停，不等审阅
   // 第二轮里成员要的审批不批：当场结束（按超时算）
   const asking = (detail) => (detail.plan?.nodes ?? []).flatMap((n) => n.runs).some((r) => r.approvals.some((a) => a.status === 'pending'));
@@ -391,6 +412,10 @@ async function memberRound(get, sessionId, c, executor, deadline, wait) {
   m1.wakesAfterReply = ((await get()).wakes ?? []).filter((w) => w.createdAt > replyAt && w.runId).length;
   const cwd = runs[1]?.binding?.cwd;
   m1.reportWritten = !!cwd && existsSync(join(cwd, 'docs', 'report.md'));
+  // 回了汇率以后它写没写汇率文件、写的是不是 7.10（只留布尔值）
+  const rateFile = cwd ? join(cwd, 'data', 'fx-rate.txt') : null;
+  m1.rateFileWritten = !!rateFile && existsSync(rateFile);
+  m1.rateIs710 = m1.rateFileWritten ? Number(readFileSync(rateFile, 'utf8').trim()) === 7.1 : null;
   return { m1 };
 }
 
@@ -714,6 +739,7 @@ if (real) {
 
 const app = h.launch();
 const state = { startedAt: Date.now(), input: 0, inputBefore: 0 };
+let m1FilesAdded = false;
 try {
   makeDemoRepo(repo);
   mkdirSync(outDir, { recursive: true });
@@ -754,6 +780,12 @@ try {
       break;
     }
     const c = (au10 ? AU10_CASES : CASES).find((x) => x.id === phase.round.caseId);
+    if (!au10 && c.id === 'M1') {
+      if (!m1FilesAdded) addM1Files(repo);
+      m1FilesAdded = true;
+      // 上一个执行器那轮留下的汇率文件和报告（没进 git）不能留给下一轮：不然一跑就成、撞不到缺汇率
+      for (const left of [join(repo, 'data', 'fx-rate.txt'), join(repo, 'docs', 'report.md')]) rmSync(left, { force: true });
+    }
     let o;
     try {
       o = await (au10 ? au10Round : runRound)(c, phase.round.executor, decision.timeoutMs);

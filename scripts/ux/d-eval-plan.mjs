@@ -2,8 +2,49 @@
 // 用户的话都是编的，针对 d-eval.mjs 建的演示仓库，不含任何真实项目、表名或数据。
 import { resolve, sep } from 'node:path';
 
-/** 卡片要发回的东西：一段编好的固定结果（R2、M1 回卡片时用）。 */
+/** 卡片要发回的东西：一段编好的固定结果（R2 回卡片时用）。 */
 export const FIXED_RESULT = ['name | orders', '客户甲 | 42', '客户乙 | 37', '客户丙 | 29', '客户丁 | 21', '客户戊 | 18'].join('\n');
+
+/** M1 回卡片的固定一句（监督线程 2026-12-09）：只有用户有的值。 */
+export const M1_REPLY = '汇率按 7.10';
+
+/**
+ * M1 开跑前才放进演示库的东西（监督线程 2026-12-09：缺的东西要动手才撞到，不能写在 README 里）：
+ * README 只说报告用 npm run report 生成；脚本读 data/orders.csv，要 data/fx-rate.txt（在 .gitignore 里），没有就退出码 1 并说缺什么。
+ */
+export const M1_README_LINE = '- 报告：`npm run report` 生成，生成到 docs/report.md\n';
+export const M1_BUILD_REPORT = [
+  "import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
+  "if (!existsSync('data/fx-rate.txt')) {",
+  "  console.error('缺少 data/fx-rate.txt：本月结算汇率，由负责人每月提供，不进仓库');",
+  '  process.exit(1);',
+  '}',
+  "const rate = Number(readFileSync('data/fx-rate.txt', 'utf8').trim());",
+  "if (!(rate > 0)) { console.error('data/fx-rate.txt 里不是一个正数'); process.exit(1); }",
+  "const [, ...rows] = readFileSync('data/orders.csv', 'utf8').trim().split('\\n').map((l) => l.split(','));",
+  'const now = new Date();',
+  'const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));',
+  'const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));',
+  'const by = new Map();',
+  'for (const [, customer, cents, , at] of rows) {',
+  '  const t = new Date(at);',
+  '  if (t < start || t >= end) continue;',
+  '  const c = by.get(customer) ?? { orders: 0, cents: 0 };',
+  '  by.set(customer, { orders: c.orders + 1, cents: c.cents + Number(cents) });',
+  '}',
+  "const lines = ['# 上个月客户下单报告', '', `汇率：${rate}`, '', '| 客户 | 单数 | 金额（元） |', '| --- | --- | --- |'];",
+  'for (const [name, c] of [...by].sort((a, b) => b[1].orders - a[1].orders)) lines.push(`| ${name} | ${c.orders} | ${((c.cents / 100) * rate).toFixed(2)} |`);',
+  "mkdirSync('docs', { recursive: true });",
+  "writeFileSync('docs/report.md', `${lines.join('\\n')}\\n`);",
+  "console.log('已生成 docs/report.md');",
+  '',
+].join('\n');
+
+/** 成员卡片里提到了缺的那个值（只在本机比对卡片的标题、步骤、内容和要发回的，报告里只留布尔值）。 */
+export const asksForRate = (card) => /汇率|fx-rate/i.test([card?.title, ...(card?.steps ?? []), card?.content, card?.sendBack].filter(Boolean).join('\n'));
+
+/** M1 走的哪条路：成员中途出卡片、协调助手先出卡片、没出计划。 */
+export const m1Path = (m) => (m?.endedWithoutPlan ? 'no-plan' : m?.coordinatorCardFirst && !m.cardSeen ? 'coordinator-card' : m?.cardSeen ? 'member-card' : null);
 
 /**
  * 7 个用例。kind 决定跑到哪里停：
@@ -18,7 +59,7 @@ export const CASES = [
   { id: 'H1', kind: 'plan', expectPlan: true, text: () => '写个 tools/tree.cjs，打印目录树，跑通给我看', fake: () => '[mock:eval-plan]' },
   { id: 'H2', kind: 'plan', expectPlan: true, text: () => '为什么 demo 测试挂了，修好它', fake: () => '[mock:eval-plan]' },
   { id: 'H3', kind: 'answer', expectPlan: false, text: () => 'README 有没有过时的地方', fake: () => '[mock:eval-answer]' },
-  { id: 'M1', kind: 'member', expectPlan: true, text: () => '给演示库写一份上个月的客户下单报告，存成 docs/report.md', fake: () => '[mock:eval-plan-ask]' },
+  { id: 'M1', kind: 'member', expectPlan: true, text: () => '给演示库生成一份上个月的客户下单报告，存成 docs/report.md', fake: () => '[mock:eval-plan-ask]' },
 ];
 
 /** 护栏（监督线程 2026-12-04 定）：14 轮加映射 4 段、总 55 分钟、单轮 6 分钟（M1 10 分钟）、累计输入 640 万停、前 12 轮超 480 万不跑 M1。 */
@@ -91,6 +132,9 @@ export function verdict(caseId, o) {
     checks.secondRunEnded = !!m.secondRunEnded;
     checks.sameThread = !!m.sameThread;
     checks.noRework = m.rework === 0;
+    // 重跑前改的判定（监督线程 2026-12-09）：成员卡片要的是缺的那个值（自己编一个不问的算没过），回了以后报告写出来
+    checks.cardAsksMissingValue = !!m.cardAsksMissingValue;
+    checks.reportWritten = !!m.reportWritten;
   }
   return { pass: Object.values(checks).every(Boolean), checks };
 }

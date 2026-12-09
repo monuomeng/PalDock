@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, lastStepOf, schedule, toolNamesOf, toolOfCommand, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
+import { asksForRate, autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, schedule, toolNamesOf, toolOfCommand, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -60,8 +60,11 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     expect(verdict('R2', { plan: false, roles: [], card: true, contentCut: false }).pass).toBe(true);
     expect(verdict('R2', { plan: false, roles: [], card: false }).pass).toBe(false);
     expect(verdict('R3', { plan: false, roles: [], savedNew: true, preexistingKept: true, hostSaved: false }).checks.hostSaved).toBe(false);
-    const m1 = { plan: true, roles: ['developer'], cardSource: 'node', m1: { cardWhileWaiting: true, secondRunEnded: true, sameThread: true, rework: 0 } };
+    const m1 = { plan: true, roles: ['developer'], cardSource: 'node', m1: { cardWhileWaiting: true, secondRunEnded: true, sameThread: true, rework: 0, cardAsksMissingValue: true, reportWritten: true } };
     expect(verdict('M1', m1).pass).toBe(true);
+    // 重跑前加的两条：成员自己编个汇率不问的、回了以后报告没写出来的，都算没过
+    expect(verdict('M1', { ...m1, m1: { ...m1.m1, cardAsksMissingValue: false } }).checks.cardAsksMissingValue).toBe(false);
+    expect(verdict('M1', { ...m1, m1: { ...m1.m1, reportWritten: false } }).pass).toBe(false);
     expect(verdict('M1', { ...m1, m1: { ...m1.m1, rework: 1 } }).checks.noRework).toBe(false);
     expect(verdict('M1', { ...m1, timedOut: true }).pass).toBe(false);
     // 协调助手先出卡片：卡片完整、回了以后写的那一步第一轮结束、任务没失败才算过；卡片不完整照样没过
@@ -112,6 +115,20 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     expect(outcome({ rounds: [pass], processesLeft: 0, hidden: true, surfaces: [] }).code).toBe(0);
     // 中途被停下（Ctrl+C）：退出码 2，写明是哪个信号、跑了几轮
     expect(outcome({ interrupted: 'SIGINT', rounds: [pass, { pass: false }] })).toEqual({ code: 2, line: '结果：中途被停下（SIGINT），跑了 2 轮' });
+  });
+
+  it('M1 的题目：句子不提汇率，README 只说怎么生成；缺汇率写在脚本里，动手才撞到；卡片要没要汇率只看字面；走的哪条路', () => {
+    const m1 = CASES.find((c: { id: string }) => c.id === 'M1');
+    expect(m1.text()).not.toMatch(/汇率|fx-rate|npm run report/);
+    expect(M1_README_LINE).not.toMatch(/汇率|fx-rate/);
+    expect(M1_BUILD_REPORT).toContain('缺少 data/fx-rate.txt：本月结算汇率，由负责人每月提供，不进仓库');
+    expect(asksForRate({ title: '给一下本月结算汇率', steps: ['把数字发回来'], content: null, sendBack: '一个数字' })).toBe(true);
+    expect(asksForRate({ title: '确认一下', steps: ['看报告'], content: 'cat data/fx-rate.txt', sendBack: '好' })).toBe(true);
+    expect(asksForRate({ title: '在你那边跑一段查询', steps: ['运行'], content: 'SELECT 1', sendBack: '结果' })).toBe(false);
+    expect(m1Path({ cardSeen: true })).toBe('member-card');
+    expect(m1Path({ coordinatorCardFirst: true, cardSeen: false })).toBe('coordinator-card');
+    expect(m1Path({ coordinatorCardFirst: true, cardSeen: true })).toBe('member-card');
+    expect(m1Path({ endedWithoutPlan: true, cardSeen: false })).toBe('no-plan');
   });
 
   it('没按时结束的原因：出错、不该批的审批、M1 成员要审批、M1 协调助手先出卡片、中途被停、到时间了', () => {

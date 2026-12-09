@@ -5,7 +5,8 @@
 //   [mock:eval-save dir=目录]    协调助手用 save_output 存到点名的目录（R3）
 //   [mock:eval-plan]            协调助手提一版一个开发节点的计划（H1、H2）
 //   [mock:eval-plan-ask]        协调助手提一版计划，开发节点的目标带 [mock:eval-needs-user]（M1）
-//   [mock:eval-needs-user]      （成员）第一轮交接带 needsUser；收到你的回复后那一轮写 docs/report.md、交接达成
+//   [mock:eval-needs-user]      （成员）第一轮跑 scripts/build-report.mjs 撞到缺 data/fx-rate.txt，交接带 needsUser 要汇率；
+//                               收到你的回复后那一轮把回复里的汇率写进 data/fx-rate.txt，重跑脚本出 docs/report.md、交接达成
 //   [mock:eval-ask-first]       （M1 的另一条路，--fake-tag 用）协调助手先出卡片要数据；你回了以后提一版计划，
 //                               开发节点带 [mock:eval-write]：直接写 docs/report.md、交接达成，不再出卡片
 // 这个任务的进度唤醒（协调助手）：只回一句「收到进度。」
@@ -21,7 +22,7 @@
 // 设备核对（scripts/ux/device-checks.mjs --fake 的 S9）：
 //   [mock:devcheck-commit]      协调助手出一张提交卡片（propose_commit）
 //   [mock:devcheck-revert]      协调助手出一张撤回卡片（propose_revert）
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -185,18 +186,25 @@ export async function evalTurn(text, call, cwd, steered = () => []) {
     return failed('提计划', r) ?? '我提了一版计划，请看计划卡片。';
   }
   if (text.includes('[mock:eval-needs-user]')) {
+    const report = () => spawnSync(process.execPath, ['scripts/build-report.mjs'], { cwd, encoding: 'utf8' });
     if (text.includes('他做了，发回来了')) {
-      mkdirSync(join(cwd, 'docs'), { recursive: true });
-      writeFileSync(join(cwd, 'docs', 'report.md'), '# 上个月客户下单报告（模拟）\n\n按你发回来的结果写。\n');
-      const r = await call('submit_result', { summary: '用你发回来的查询结果写了 docs/report.md', goalMet: true });
-      return failed('交接', r) ?? '报告写好了。';
+      const rate = /汇率按\s*([\d.]+)/.exec(text)?.[1];
+      if (rate) writeFileSync(join(cwd, 'data', 'fx-rate.txt'), `${rate}\n`);
+      const ran = report();
+      const r = await call('submit_result', { summary: ran.status === 0 ? '用你给的汇率生成了 docs/report.md' : '汇率还是不对，报告没生成', goalMet: ran.status === 0 });
+      return failed('交接', r) ?? '报告生成好了。';
+    }
+    const ran = report();
+    if (ran.status === 0) {
+      const r = await call('submit_result', { summary: '生成了 docs/report.md', goalMet: true });
+      return failed('交接', r) ?? '报告生成好了。';
     }
     const r = await call('submit_result', {
-      summary: '数据只在用户那边，写报告前要他跑一段查询',
+      summary: '生成报告的脚本要本月结算汇率（data/fx-rate.txt），仓库里没有，要你给',
       goalMet: false,
-      needsUser: { title: '在你那边跑一段查询，把结果发回来', steps: ['连上演示库', '运行下面这段查询', '把结果表粘贴回来'], content: QUERY, sendBack: '查询结果（前 5 行）' },
+      needsUser: { title: '给一下本月结算汇率', steps: ['看一下本月的结算汇率', '把数字发回来'], sendBack: '本月结算汇率（一个数字）' },
     });
-    return failed('交接', r) ?? '要你先跑一段查询。';
+    return failed('交接', r) ?? '要你给一下本月结算汇率。';
   }
   return undefined;
 }
