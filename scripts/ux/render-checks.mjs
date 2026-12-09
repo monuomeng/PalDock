@@ -880,16 +880,81 @@ const revertCard = await page.evaluate(() => {
   return {
     groups: [...card.querySelectorAll('.git-group')].map((g) => [g.querySelector('strong')?.textContent ?? '', g.querySelectorAll('details').length]),
     baseline: text.includes('基线：工作区相对暂存区') && text.includes('7 天内可以恢复'),
-    kept: text.includes('不撤：2 块已暂存，1 个文件已提交，3 块是你改的或归属不明（含二进制）。'),
+    kept: text.includes('不撤：2 块已暂存，1 个文件已提交，3 块混了不是这一轮的改动（你在别的时候改的或别的任务的）或没法逐行核对（含二进制）。'),
     checked: [...card.querySelectorAll('input[type=checkbox]')].every((b) => b.checked),
     overflow: Math.round(card.scrollWidth - card.clientWidth),
     page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
   };
 });
 check('撤回卡片：写基线和不撤的原因，改动块 / 删除新建的文件 / 恢复被删掉的文件分三组、默认全勾；长路径不撑宽', revertCard.baseline && revertCard.kept && revertCard.checked && JSON.stringify(revertCard.groups) === JSON.stringify([['', 1], ['删除这个新建的文件', 1], ['恢复这个被删掉的文件', 1]]) && revertCard.overflow <= 1 && revertCard.page <= 0, JSON.stringify(revertCard));
+// 撤回卡片有「来源不确定」组（命令写的、你同时改的）：单列、默认不勾；勾了它或会删新文件时，确认前多一步写明「其中 N 块可能有你自己改的」「会删掉的新文件」
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  const c = structuredClone(f.__chat);
+  const unsure = (id, path, patch, change) => ({ id, path, patch, evidenced: false, uncertain: true, note: '这次任务期间发生、但核对不上助手的写入（你同时改的、命令写的或证据对不上），默认不勾', stagedByUser: false, ...(change ? { change } : {}) });
+  c.gitOps = [
+    {
+      id: 'gop-revert2', workspaceId: 'w1', sessionId: 's1', runId: null, kind: 'revert', status: 'proposed', result: null, version: 0,
+      createdAt: '2026-12-09T06:00:00.000Z', decidedAt: null, confirmedAt: null,
+      request: {
+        kind: 'revert', head: 'a1b2c3d4e5f6a7b8c9d0', scope: { kind: 'session', label: '这个对话发起的任务', taskIds: [] },
+        hunks: [
+          { id: '0:0', path: 'a.txt', patch: 'diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-原来的\n+助手改的\n', evidenced: true, note: '助手写的（和它的写入记录逐行核对上了）', stagedByUser: false },
+          unsure('1:0', 'b.txt', 'diff --git a/b.txt b/b.txt\n@@ -1 +1 @@\n-原来的\n+命令改的\n'),
+          unsure('2:0', 'reports/命令生成的.md', 'diff --git a/reports/命令生成的.md b/reports/命令生成的.md\nnew file mode 100644\n@@ -0,0 +1 @@\n+生成的\n', 'created'),
+        ],
+        kept: { staged: 0, committed: 0, unattributed: 0, untrackedDeleted: 1 },
+      },
+    },
+  ];
+  f['chat.get'] = c;
+  window.__calls = [];
+  const bridge = window.paldock;
+  if (!bridge.__original) bridge.__original = bridge.request;
+  bridge.request = (name, args) => (window.__calls.push([name, args]), bridge.__original(name, args));
+});
+await go('#/chat?session=s1&r=revert2');
+await page.waitForSelector('[aria-label="撤回助手的改动卡片"] input[type=checkbox]');
+const unsureCard = await page.evaluate(() => {
+  const card = document.querySelector('[aria-label="撤回助手的改动卡片"]');
+  const groups = [...card.querySelectorAll('.git-group')];
+  return {
+    groups: groups.map((g) => [g.querySelector('strong')?.textContent ?? '', g.querySelectorAll('details').length]),
+    checked: groups.map((g) => [...g.querySelectorAll('input[type=checkbox]')].map((b) => b.checked)),
+    kept: card.textContent.includes('不撤：1 个运行前没进 git 的文件被删了，PalDock 恢复不了。'),
+    internal: /assistant|during|uncertain/.test(card.textContent),
+  };
+});
+check(
+  '撤回卡片：「来源不确定」组单列、默认不勾，助手写的默认勾；运行前没进 git 的文件被删记个数；不出现内部叫法',
+  JSON.stringify(unsureCard.groups) === JSON.stringify([['助手写的', 1], ['这一轮期间变的，来源不确定（命令写的、你同时改的都在这里；默认不勾，勾了才撤）', 2]]) &&
+    JSON.stringify(unsureCard.checked) === JSON.stringify([[true], [false, false]]) && unsureCard.kept && !unsureCard.internal,
+  JSON.stringify(unsureCard),
+);
+await page.evaluate(() => document.querySelectorAll('[aria-label="撤回助手的改动卡片"] .git-group input[type=checkbox]').forEach((b) => (b.checked = true)));
+await page.click('[aria-label="撤回助手的改动卡片"] .actions button.primary');
+const confirmStep = await page.evaluate(() => {
+  const panel = document.querySelector('[data-e2e="revert-confirm"]');
+  return {
+    shown: !!panel && !panel.hidden,
+    unsure: panel?.querySelector('[data-e2e="revert-confirm-unsure"]')?.textContent ?? '',
+    created: panel?.querySelector('[data-e2e="revert-confirm-created"]')?.textContent ?? '',
+    decided: window.__calls.filter(([n]) => n === 'gitop.decide').length,
+  };
+});
+await page.click('[data-e2e="revert-confirm-yes"]');
+await page.waitForTimeout(200);
+const decidedWith = await page.evaluate(() => window.__calls.find(([n]) => n === 'gitop.decide')?.[1]?.hunkIds ?? null);
+check(
+  '撤回卡片：勾了来源不确定的块再点撤回，先写「其中 2 块来源不确定，可能有你自己改的」和会删掉的新文件，再点确认才发出去，带上勾的三块',
+  confirmStep.shown && confirmStep.decided === 0 && confirmStep.unsure.startsWith('其中 2 块来源不确定，可能有你自己改的') && confirmStep.created === '会删掉的新文件 1 个：reports/命令生成的.md' &&
+    JSON.stringify(decidedWith) === JSON.stringify(['0:0', '1:0', '2:0']),
+  JSON.stringify({ confirmStep, decidedWith }),
+);
 await page.evaluate(() => {
   const f = window.paldock.__f;
   f['chat.get'] = f.__chat;
+  if (window.paldock.__original) window.paldock.request = window.paldock.__original;
 });
 
 // 还没有项目：说清楚两种文件夹怎么加（git 仓库直接加；普通文件夹先列初始化步骤，你确认才做），页面留边距

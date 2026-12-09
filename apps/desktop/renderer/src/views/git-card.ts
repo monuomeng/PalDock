@@ -55,14 +55,19 @@ export function gitCard(op: GitOpRecord, act: Act): HTMLElement {
         ),
         codeBlock(hunk.patch),
       );
-    // 撤回卡片里整个文件的块单列一组（AU-10）：助手新建的文件撤回 = 删除，助手删掉的文件撤回 = 恢复
+    // 撤回卡片里整个文件的块单列一组（AU-10）：助手新建的文件撤回 = 删除，助手删掉的文件撤回 = 恢复；
+    // 这一轮期间变的、来源不确定的再单列一组，默认不勾（可能有你自己改的，只能在这里勾）
+    const sure = boxes.filter((b) => !b.hunk.uncertain);
+    const unsure = boxes.filter((b) => b.hunk.uncertain);
     const groups: [string | null, typeof boxes][] = commit
       ? [[null, boxes]]
       : [
-          [null, boxes.filter((b) => !b.hunk.change)],
-          ['删除这个新建的文件', boxes.filter((b) => b.hunk.change === 'created')],
-          ['恢复这个被删掉的文件', boxes.filter((b) => b.hunk.change === 'deleted')],
+          [unsure.length > 0 ? '助手写的' : null, sure.filter((b) => !b.hunk.change)],
+          ['删除这个新建的文件', sure.filter((b) => b.hunk.change === 'created')],
+          ['恢复这个被删掉的文件', sure.filter((b) => b.hunk.change === 'deleted')],
+          ['这一轮期间变的，来源不确定（命令写的、你同时改的都在这里；默认不勾，勾了才撤）', unsure],
         ];
+    const confirmRevert = revertConfirm(boxes, () => decide('confirm', boxes.filter((b) => b.box.checked).map((b) => b.hunk.id))());
     return h(
       'section',
       { class: 'panel git-card', 'aria-label': `${KIND_LABEL[op.kind]}卡片` },
@@ -78,12 +83,13 @@ export function gitCard(op: GitOpRecord, act: Act): HTMLElement {
             { class: 'actions' },
             h(
               'button',
-              { type: 'button', class: 'primary', onclick: () => void decide('confirm', boxes.filter((b) => b.box.checked).map((b) => b.hunk.id))() },
+              { type: 'button', class: 'primary', onclick: () => (commit ? void decide('confirm', boxes.filter((b) => b.box.checked).map((b) => b.hunk.id))() : confirmRevert.ask()) },
               `${verb}勾选的改动`,
             ),
             h('button', { type: 'button', onclick: decide('cancel') }, '取消'),
           )
         : null,
+      commit ? null : confirmRevert.panel,
     );
   }
   if (request.kind === 'index') {
@@ -140,4 +146,33 @@ export function gitCard(op: GitOpRecord, act: Act): HTMLElement {
         )
       : null,
   );
+}
+
+/**
+ * 撤回前的确认一步：勾了「来源不确定」那组的块，或者会删掉新文件时，先写明「其中 N 块可能有你自己改的」「会删掉的新文件 N 个」（列出相对路径），
+ * 再点一次才撤。两样都没有时直接撤（和以前一样）。
+ */
+function revertConfirm(boxes: { hunk: CommitHunk; box: HTMLInputElement }[], go: () => void): { panel: HTMLElement; ask: () => void } {
+  const panel = h('div', { class: 'git-confirm', 'data-e2e': 'revert-confirm', hidden: true });
+  const ask = () => {
+    const checked = boxes.filter((b) => b.box.checked).map((b) => b.hunk);
+    const unsure = checked.filter((x) => x.uncertain).length;
+    const created = [...new Set(checked.filter((x) => x.change === 'created').map((x) => x.path))];
+    if (unsure === 0 && created.length === 0) return go();
+    const lines = [
+      unsure > 0 ? h('p', { 'data-e2e': 'revert-confirm-unsure' }, `其中 ${unsure} 块来源不确定，可能有你自己改的；撤掉之前会先留一份，7 天内可以恢复。`) : null,
+      created.length > 0 ? h('p', { 'data-e2e': 'revert-confirm-created' }, `会删掉的新文件 ${created.length} 个：${created.join('、')}`) : null,
+    ].filter((x): x is HTMLParagraphElement => x !== null);
+    panel.replaceChildren(
+      ...lines,
+      h(
+        'div',
+        { class: 'actions' },
+        h('button', { type: 'button', class: 'primary', 'data-e2e': 'revert-confirm-yes', onclick: go }, '确认撤回'),
+        h('button', { type: 'button', onclick: () => (panel.hidden = true) }, '再看看'),
+      ),
+    );
+    panel.hidden = false;
+  };
+  return { panel, ask };
 }

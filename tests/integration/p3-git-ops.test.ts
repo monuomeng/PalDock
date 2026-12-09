@@ -510,13 +510,13 @@ describe('暂存区卡片：保留或恢复', () => {
   });
 });
 
-describe('撤回助手的改动（AU-10）：只撤有写入证据的块，只改工作区', () => {
+describe('撤回助手的改动（AU-10）：有写入证据的默认勾，这一轮期间变的单列「来源不确定」，只改工作区', () => {
   const revertOf = (card: GitOpRecord) => {
     if (card.request.kind !== 'revert') throw new Error('不是撤回卡片');
     return card.request;
   };
 
-  it('你和助手改同一个文件的不同块、你另外暂存了一处：卡片只列助手的块；撤回后你的块和暂存区都在', async () => {
+  it('你和助手改同一个文件的不同块、你另外暂存了一处：助手的块默认勾，你同时改的块进「来源不确定」不勾；只撤勾的，你的块和暂存区都在', async () => {
     await setup({ 'big.txt': lines(100) });
     // 你先暂存了第 10 行
     write('big.txt', lines(100, { 10: 'line 10 (你暂存的)' }));
@@ -530,10 +530,13 @@ describe('撤回助手的改动（AU-10）：只撤有写入证据的块，只�
     const cachedBefore = git(repo, 'diff', '--cached');
     const card = await ops.proposeRevert(chat1.runId);
     const request = revertOf(card);
-    expect(request.hunks.map((h) => [firstChange(h.patch), h.evidenced])).toEqual([['-line 80', true]]);
-    expect(request.kept).toEqual({ staged: 0, committed: 0, unattributed: 1 });
+    expect(request.hunks.map((h) => [firstChange(h.patch), h.evidenced, !!h.uncertain])).toEqual([
+      ['-line 30', false, true],
+      ['-line 80', true, false],
+    ]);
+    expect(request.kept).toEqual({ staged: 0, committed: 0, unattributed: 0 });
     expect(gitOpStatusText(card)).toBe('等你确认');
-    const done = await ops.decide(card.id, card.version, 'confirm', request.hunks.map((h) => h.id));
+    const done = await ops.decide(card.id, card.version, 'confirm', request.hunks.filter((h) => h.evidenced).map((h) => h.id));
     expect(done.status).toBe('done');
     expect(gitOpStatusText(done)).toContain('已撤回');
     expect(read('big.txt')).toBe(lines(100, { 10: 'line 10 (你暂存的)', 30: 'line 30 (你)' }));
@@ -553,11 +556,26 @@ describe('撤回助手的改动（AU-10）：只撤有写入证据的块，只�
     expect(read('big.txt')).toBe(lines(100, { 80: 'line 80 (你又改了)' }));
   });
 
-  it('只有你改的、没有助手写的块：不出卡片；独立 worktree 的项目也不出，并说明改动在哪个分支上', async () => {
+  it('这一轮期间变的都没有写入记录（命令写的）：卡片照样出，只有「来源不确定」组；在这一轮之外改的不列，两组都空才报原因', async () => {
+    await setup({ 'big.txt': lines(100), 'notes.txt': 'n\n' });
+    const task = planTask(chat1, '用命令改');
+    await assistantRun(task, () => write('big.txt', read('big.txt').replace('line 5\n', 'line 5 (命令)\n')));
+    const first = await ops.proposeRevert(chat1.runId);
+    expect(revertOf(first).hunks.map((h) => [firstChange(h.patch), h.evidenced, h.uncertain])).toEqual([['-line 5', false, true]]);
+    // 这一轮之外你改的：不列；混在一块里的也不列，只记个数
+    await ops.decide(first.id, first.version, 'cancel');
+    write('notes.txt', 'n (你)\n');
+    expect(revertOf(await ops.proposeRevert(chat1.runId)).hunks.map((h) => h.path)).toEqual(['big.txt']);
+    write('big.txt', read('big.txt').replace('line 6\n', 'line 6 (你，之后)\n'));
+    await expect(ops.proposeRevert(chat1.runId)).rejects.toThrow('这个对话发起的任务现在没有能撤回的改动块：不撤：1 块混了不是这一轮的改动（你在别的时候改的或别的任务的）或没法逐行核对（含二进制）。');
+  });
+
+  it('范围内没有这一轮期间的改动：报能转述的原因；独立 worktree 的项目不出，并说明改动在哪个分支上', async () => {
     await setup({ 'big.txt': lines(100) });
     const task = planTask(chat1, '没写');
-    await assistantRun(task, () => write('big.txt', read('big.txt').replace('line 5\n', 'line 5 (你)\n')));
-    await expect(ops.proposeRevert(chat1.runId)).rejects.toThrow(/没有能撤回的助手改动块（不撤：1 块是你改的或归属不明/);
+    await assistantRun(task, () => {});
+    write('big.txt', read('big.txt').replace('line 5\n', 'line 5 (你)\n'));
+    await expect(ops.proposeRevert(chat1.runId)).rejects.toThrow('这个对话发起的任务没有还留在工作区里、这一轮期间的改动，没有要撤的');
     const ws = store.tasks.getWorkspace(workspaceId)!;
     store.tasks.setWorkspaceMode(ws.id, ws.version, 'worktree');
     const branch = 'paldock/task-gai-shuo-ming';
@@ -626,15 +644,46 @@ describe('撤回助手的改动（AU-10）：只撤有写入证据的块，只�
     expect(git(repo, 'status', '--porcelain')).toBe('?? out.bin');
   });
 
-  it('新建的文件里混了你加的一行：整个文件不列（只有全文都核对上才删）', async () => {
+  it('新建的文件里混了这一轮里你加的一行：不算助手写的，进「来源不确定」组、默认不勾（只有全文都核对上才默认删）', async () => {
     await setup();
     const task = planTask(chat1, '建一个');
     await assistantRun(task, (w) => {
       w.content('new.txt', '助手的\n');
       write('new.txt', '助手的\n你加的\n');
     });
-    await expect(ops.proposeRevert(chat1.runId)).rejects.toThrow(/没有能撤回的助手改动块/);
+    const card = await ops.proposeRevert(chat1.runId);
+    expect(revertOf(card).hunks.map((h) => [h.path, h.change, h.evidenced, h.uncertain])).toEqual([['new.txt', 'created', false, true]]);
     expect(read('new.txt')).toBe('助手的\n你加的\n');
+  });
+
+  it('命令改、建、删的文件（没有写入记录）：都在「来源不确定」组；勾上才撤，留底补丁也覆盖这组、能原样恢复；运行前没进 git 的文件被删只记个数', async () => {
+    await setup({ 'a.txt': '原来的第一行\n第二行\n', 'old.txt': '第一行\n第二行\n' });
+    writeFileSync(join(repo, 'scratch.txt'), '没进 git 的\n');
+    const task = planTask(chat1, '用命令改三处');
+    await assistantRun(task, () => {
+      write('a.txt', 'changed\n第二行\n');
+      write('new.txt', 'hello\n');
+      rmSync(join(repo, 'old.txt'));
+      rmSync(join(repo, 'scratch.txt'));
+    });
+    const after = { a: read('a.txt'), created: read('new.txt') };
+    const card = await ops.proposeRevert(chat1.runId);
+    const request = revertOf(card);
+    expect(request.hunks.map((h) => [h.path, h.change ?? null, h.evidenced, h.uncertain])).toEqual([
+      ['a.txt', null, false, true],
+      ['new.txt', 'created', false, true],
+      ['old.txt', 'deleted', false, true],
+    ]);
+    expect(request.kept).toEqual({ staged: 0, committed: 0, unattributed: 0, untrackedDeleted: 1 });
+    expect(revertKeptText(request.kept)).toBe('不撤：1 个运行前没进 git 的文件被删了，PalDock 恢复不了。');
+    const done = await ops.decide(card.id, card.version, 'confirm', request.hunks.map((h) => h.id));
+    expect(done.status).toBe('done');
+    expect(read('a.txt')).toBe('原来的第一行\n第二行\n');
+    expect(read('old.txt')).toBe('第一行\n第二行\n');
+    expect(existsSync(join(repo, 'new.txt'))).toBe(false);
+    git(repo, 'apply', join(root, 'data', 'reverted', `${card.id}.patch`));
+    expect({ a: read('a.txt'), created: read('new.txt') }).toEqual(after);
+    expect(existsSync(join(repo, 'old.txt'))).toBe(false);
   });
 
   it('有助手正在项目目录里干活：不提卡片；提出之后才开始的，确认时作废', async () => {
@@ -737,6 +786,38 @@ describe('撤回助手的改动（AU-10）：只撤有写入证据的块，只�
       const done = await ops.decide(card.id, card.version, 'confirm', [request.hunks[1]!.id]);
       expect(done.status).toBe('done');
       expect(read('big.txt')).toBe(crlf(lines(100, { 10: 'line 10 (助手)', 50: 'line 50 (你)' })));
+    } finally {
+      if (saved === undefined) delete process.env.HOME;
+      else process.env.HOME = saved;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('Windows 换行下命令改的块（没有写入记录）：进「来源不确定」组，勾上后撤回只动那几行', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'paldock-crlf-home-'));
+    writeFileSync(join(home, '.gitconfig'), '[core]\n\tautocrlf = true\n');
+    const saved = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      await setup({ 'big.txt': lines(100) });
+      git(repo, 'config', '--unset', 'core.autocrlf');
+      rmSync(join(repo, 'big.txt'));
+      git(repo, 'checkout', '--', 'big.txt');
+      const crlf = (text: string) => text.replace(/\n/g, '\r\n');
+      const task = planTask(chat1, '用命令改两处');
+      await assistantRun(task, (w) => {
+        w.replace('big.txt', 'line 10\r\n', 'line 10 (助手)\r\n');
+        write('big.txt', read('big.txt').replace('line 80\r\n', 'line 80 (命令)\r\n'));
+      });
+      const card = await ops.proposeRevert(chat1.runId);
+      const request = revertOf(card);
+      expect(request.hunks.map((h) => [firstChange(h.patch), h.evidenced, !!h.uncertain])).toEqual([
+        ['-line 10', true, false],
+        ['-line 80', false, true],
+      ]);
+      const done = await ops.decide(card.id, card.version, 'confirm', [request.hunks[1]!.id]);
+      expect(done.status).toBe('done');
+      expect(read('big.txt')).toBe(crlf(lines(100, { 10: 'line 10 (助手)' })));
     } finally {
       if (saved === undefined) delete process.env.HOME;
       else process.env.HOME = saved;

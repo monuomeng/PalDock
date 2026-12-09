@@ -95,17 +95,22 @@ const TRIMMED_OUTCOME: Record<string, string> = { pending: '等待执行', succe
 export const GIT_DOING: Record<GitOpRecord['kind'], string> = { commit: '提交', push: '推送', merge: '合并', index: '恢复暂存区', revert: '撤回' };
 
 /** 撤回卡片的基线（AU-10）：桌面卡片和问题里写同一句。 */
-export const REVERT_BASELINE = '基线：工作区相对暂存区。只撤还没暂存的、每一行都和助手的写入记录核对上的改动；你已经暂存或提交的不撤';
+export const REVERT_BASELINE =
+  '基线：工作区相对暂存区。只撤还没暂存的；每一行都和助手的写入记录核对上的默认勾上，这一轮期间变的、来源不确定的单列一组、默认不勾；你已经暂存或提交的不撤';
 
 /** 撤回卡片上「不撤」的那一句（没有不撤的为空串）。 */
 export function revertKeptText(kept: RevertKept): string {
   const parts = [
     kept.staged > 0 ? `${kept.staged} 块已暂存` : null,
     kept.committed > 0 ? `${kept.committed} 个文件已提交` : null,
-    kept.unattributed > 0 ? `${kept.unattributed} 块是你改的或归属不明（含二进制）` : null,
+    kept.unattributed > 0 ? `${kept.unattributed} 块混了不是这一轮的改动（你在别的时候改的或别的任务的）或没法逐行核对（含二进制）` : null,
+    (kept.untrackedDeleted ?? 0) > 0 ? `${kept.untrackedDeleted} 个运行前没进 git 的文件被删了，PalDock 恢复不了` : null,
   ].filter((p): p is string => p !== null);
   return parts.length > 0 ? `不撤：${parts.join('，')}。` : '';
 }
+
+/** 撤回卡片里「来源不确定」那组的块数：外部渠道和用话确认不撤这组，只在桌面上勾。 */
+export const revertUncertainCount = (hunks: readonly { uncertain?: boolean }[]): number => hunks.filter((h) => h.uncertain).length;
 
 /** Git 卡片现在的状态（同样两层）：确认后先「已批准，正在推送」，结束后「已推送」或「已批准，推送失败：原因」。 */
 export function gitOpStatusText(op: Pick<GitOpRecord, 'kind' | 'status' | 'result' | 'confirmedAt'>): string {

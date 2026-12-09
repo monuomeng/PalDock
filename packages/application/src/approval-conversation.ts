@@ -12,7 +12,7 @@ import {
   type QuestionRecord,
   type StorePort,
 } from '@paldock/contracts';
-import { canApproveRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, isPlainConfirmation, notAConsent, P1_DEFAULTS, revertKeptText } from '@paldock/domain';
+import { canApproveRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, isPlainConfirmation, notAConsent, P1_DEFAULTS, revertKeptText, revertUncertainCount } from '@paldock/domain';
 import type { GitOpsService } from './git-ops.js';
 import { nodeTitle } from './task-graph-scheduler.js';
 import { errorText } from './util.js';
@@ -64,6 +64,8 @@ interface Described {
   hunkIds?: string[];
   /** 提交卡片上的全部块（协调助手只能从这里面挑）。 */
   cardHunkIds?: string[];
+  /** 撤回卡片上「来源不确定」那组的块：只能在桌面卡片上勾，协调助手不能挑进问题里。 */
+  deskOnlyHunkIds?: string[];
   who: string;
   /** 为什么要（P4-19）：PalDock 的说明、执行器自己说的理由、协调助手转给你的原因。 */
   why?: string[];
@@ -313,6 +315,8 @@ export class ApprovalConversation {
       const external = !!store.channels.conversationOfMainSession(session.sessionId);
       if (d.highImpact && d.target && !(d.sensitive && external) && !mentions(text, d.target)) throw new CodedError('bad_request', `问题里要写明目标：${d.target}`);
       if (i.hunkIds && !d.cardHunkIds) throw new CodedError('bad_request', `${i.ref} 不是提交卡片，不能指定改动块`);
+      const deskOnly = (i.hunkIds ?? []).filter((h) => d.deskOnlyHunkIds?.includes(h));
+      if (deskOnly.length > 0) throw new CodedError('bad_request', `这些块来源不确定、可能有用户自己改的，只能他在桌面卡片上勾，不能放进问题里：${deskOnly.join('、')}`);
       // 提交块只能是这张卡片上的块（0.3.9）
       const unknown = (i.hunkIds ?? []).filter((h) => !d.cardHunkIds!.includes(h));
       if (unknown.length > 0) throw new CodedError('bad_request', `这些块不在提交卡片 ${i.ref} 上：${unknown.join('、')}`);
@@ -493,7 +497,10 @@ export class ApprovalConversation {
     if (!gitOps || !op) return `${item.label}：卡片不存在`;
     if (op.status !== 'proposed') return `${item.label}：已经处理过了`;
     if (op.request.kind === 'commit' && decision === 'confirm' && (!hunkIds || hunkIds.length === 0)) return `${item.label}：没有指定要提交的块，没有提交`;
-    if (op.request.kind === 'revert' && decision === 'confirm' && (!hunkIds || hunkIds.length === 0)) return `${item.label}：没有指定要撤回的块，没有撤回`;
+    if (op.request.kind === 'revert' && decision === 'confirm' && (!hunkIds || hunkIds.length === 0)) {
+      const uncertain = revertUncertainCount(op.request.hunks);
+      return uncertain > 0 ? `${item.label}：助手写的那组没有块，没有撤回；来源不确定的 ${uncertain} 块要到桌面卡片上勾` : `${item.label}：没有指定要撤回的块，没有撤回`;
+    }
     try {
       const done = await gitOps.decide(op.id, op.version, decision === 'confirm' ? 'confirm' : 'cancel', hunkIds ?? []);
       return `${item.label}：${done.result ?? done.status}`;
@@ -630,16 +637,20 @@ export class ApprovalConversation {
       };
     }
     if (r.kind === 'revert') {
+      // 这里（外部渠道、用话确认）只撤「助手写的」那组；「来源不确定」那组可能有你自己改的，只能在桌面卡片上勾
       const hunkIds = r.hunks.filter((h) => h.evidenced).map((h) => h.id);
       const kept = r.kept ? revertKeptText(r.kept) : '';
+      const uncertain = revertUncertainCount(r.hunks);
+      const desk = uncertain > 0 ? `；还有 ${uncertain} 块来源不确定，要撤请到桌面上勾` : '';
       // 撤回会丢掉工作区里的改动、删掉助手新建的文件：和推送、合并一样算高影响（外部渠道要 L2，问题里写明撤谁的改动）
       return {
         ...base,
-        label: `撤回助手的改动（${r.scope.label}，${hunkIds.length} 个块，只撤工作区里还没暂存的${kept ? `；${kept.slice(0, -1)}` : ''}）`,
+        label: `撤回助手的改动（${r.scope.label}，助手写的 ${hunkIds.length} 个块，只撤工作区里还没暂存的${kept ? `；${kept.slice(0, -1)}` : ''}${desk}）`,
         target: r.scope.label,
         highImpact: true,
         hunkIds,
-        cardHunkIds: r.hunks.map((h) => h.id),
+        cardHunkIds: hunkIds,
+        deskOnlyHunkIds: r.hunks.filter((h) => h.uncertain).map((h) => h.id),
       };
     }
     return { ...base, label: '暂存区卡片', target: null, highImpact: false };

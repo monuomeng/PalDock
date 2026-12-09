@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -117,7 +117,9 @@ export class GitOpsService {
     const { branch } = await branchAndHead(ctx.repo);
     if (!branch) throw new CodedError('bad_request', '当前是分离 HEAD，请先切到一个分支再提交');
     const { head, items, staged } = await this.scopedHunks(ctx, scope);
-    return this.propose(ctx, runId, { kind: 'commit', message, branch, head, scope, hunks: items, staged });
+    // 提交卡片和以前一样：不带撤回用的「来源不确定」标记
+    const hunks = items.map(({ uncertain: _uncertain, ...h }) => h);
+    return this.propose(ctx, runId, { kind: 'commit', message, branch, head, scope, hunks, staged });
   }
 
   /**
@@ -131,15 +133,34 @@ export class GitOpsService {
     const writing = this.writingRun(ctx.workspaceId, ctx.sessionId);
     if (writing) throw new CodedError('bad_request', `${writing}正在项目目录里干活，现在撤回会和它的写入打架；等它这一轮结束再提`);
     const scope = this.scopeOf(ctx, options.taskId, false);
-    const { head, items, committed } = await this.scopedHunks(ctx, scope);
+    const found = await this.attribution(ctx, scope);
+    if (found.items.length === 0) throw new CodedError('bad_request', `${scope.label}没有还留在工作区里、这一轮期间的改动，没有要撤的`);
+    const { head, items, committed } = found;
     const staged = await stagedOverlap(ctx.repo, items);
-    const evidenced = items.filter((h) => h.evidenced);
-    const hunks = evidenced.filter((h) => !staged.has(h.id)).map((h) => ({ ...h, ...changeOf(h.patch) }));
-    const kept: RevertKept = { staged: evidenced.length - hunks.length, committed: committed.length, unattributed: items.length - evidenced.length };
-    if (hunks.length === 0) {
-      throw new CodedError('bad_request', `${scope.label}现在没有能撤回的助手改动块（${revertKeptText(kept) || '你改的、归属不明的不撤'}）`);
-    }
+    // 两组：助手写的（默认勾）、这一轮期间变的来源不确定（默认不勾，只能在桌面上勾）；混了轮次之外改动的、二进制的不列
+    const candidates = items.filter((h) => h.evidenced || h.uncertain);
+    const hunks = candidates.filter((h) => !staged.has(h.id)).map((h) => ({ ...h, ...changeOf(h.patch) }));
+    const untrackedDeleted = await this.untrackedDeleted(ctx.repo, ctx.workspaceId, scope, head);
+    const kept: RevertKept = { staged: candidates.length - hunks.length, committed: committed.length, unattributed: items.length - candidates.length, ...(untrackedDeleted > 0 ? { untrackedDeleted } : {}) };
+    if (hunks.length === 0) throw new CodedError('bad_request', `${scope.label}现在没有能撤回的改动块：${revertKeptText(kept)}`);
     return this.propose(ctx, runId, { kind: 'revert', head, scope, hunks, kept });
+  }
+
+  /** 范围内的 Run 期间删掉、运行前没进 git、现在也不在的文件个数：从 HEAD 到现在的差异里看不到，撤回恢复不了，卡片上只记个数。 */
+  private async untrackedDeleted(repo: string, workspaceId: string, scope: CommitScope, head: string): Promise<number> {
+    const all = this.deps.store.git.snapshotsOfWorkspace(workspaceId, SCOPE_LIMIT);
+    const gone = new Set<string>();
+    for (const [i, s] of all.entries()) {
+      const end = s.endTree ?? all[i + 1]?.startTree;
+      if (!end || !scope.taskIds.includes(s.taskId)) continue;
+      for (const f of nul(await git(repo, ['diff', '--name-only', '-z', '--no-renames', '--diff-filter=D', s.startTree, end], 60_000, LITERAL))) gone.add(f);
+    }
+    let count = 0;
+    for (const f of gone) {
+      const tracked = await git(repo, ['cat-file', '-e', `${head}:${f}`]).then(() => true, () => false);
+      if (!tracked && !existsSync(join(repo, f))) count += 1;
+    }
+    return count;
   }
 
   /**
@@ -695,12 +716,14 @@ function hunkItems(attributed: readonly AttributedHunk[], scoped: (runId: string
       earlier.add(hunk.path);
       return [];
     }
+    const mixed = owners.some((o) => o.kind === 'other' || !scoped(o.runId));
     const note = evidenced
       ? '助手写的（和它的写入记录逐行核对上了）'
-      : owners.some((o) => o.kind === 'other' || !scoped(o.runId))
+      : mixed
         ? '和不属于这次的改动挨在一起（你在别的时候改的或别的任务的），默认不勾'
         : '这次任务期间发生、但核对不上助手的写入（你同时改的、命令写的或证据对不上），默认不勾';
-    return [{ ...base, evidenced, note }];
+    // 每一行都是范围内的 Run 期间变的、但不全核对得上：撤回卡片里单列「这一轮期间变的，来源不确定」（提交卡片不用这个标记）
+    return [{ ...base, evidenced, note, ...(!evidenced && !mixed ? { uncertain: true } : {}) }];
   });
 }
 

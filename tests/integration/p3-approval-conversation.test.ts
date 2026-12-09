@@ -621,7 +621,7 @@ describe('提交块限定在卡片和问题范围内（0.3.9）', () => {
     // 撤回算高影响：问题里要写明撤谁的改动
     expect(() => tools(t1).call('suggest_decision', { text: '撤回这两块？', items: [{ ref: card.id, decision: 'confirm', hunkIds: ['0:0', '1:0'] }] })).toThrow(/问题里要写明目标：这个对话发起的任务/);
     const { questionId } = tools(t1).call('suggest_decision', { text: '撤回这个对话发起的任务的这两块？', items: [{ ref: card.id, decision: 'confirm', hunkIds: ['0:0', '1:0'] }] }) as { questionId: string };
-    expect(store.questions.get(questionId)!.items[0]!.label).toBe('撤回助手的改动（这个对话发起的任务，2 个块，只撤工作区里还没暂存的；不撤：1 块已暂存）');
+    expect(store.questions.get(questionId)!.items[0]!.label).toBe('撤回助手的改动（这个对话发起的任务，助手写的 2 个块，只撤工作区里还没暂存的；不撤：1 块已暂存）');
     t1.succeed('');
     const msg = say('可以，但只撤第一块');
     const t2 = await coordinatorTurn(2);
@@ -629,6 +629,40 @@ describe('提交块限定在卡片和问题范围内（0.3.9）', () => {
     t2.succeed('');
     expect(gitCalls).toEqual([]);
     expect(store.git.getOp(card.id)!.status).toBe('proposed');
+  });
+
+  it('撤回卡片有「来源不确定」组：外部渠道和用话确认只撤助手写的那组，问题里写还有几块要到桌面上勾；协调助手挑不进这组；只有这组时确认什么都不撤', async () => {
+    await setup();
+    say('把助手的改动撤回');
+    const t1 = await coordinatorTurn(1);
+    const hunk = (id: string, uncertain: boolean) => ({ id, path: 'a.txt', patch: `diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-a\n+${id}\n`, evidenced: !uncertain, note: '', stagedByUser: false, ...(uncertain ? { uncertain } : {}) });
+    const scope = { kind: 'session' as const, label: '这个对话发起的任务', taskIds: [] };
+    const kept = { staged: 0, committed: 0, unattributed: 0 };
+    const { record: card } = store.git.proposeOp({ workspaceId, sessionId: main.sessionId, runId: null, request: { kind: 'revert', head: 'abc', scope, hunks: [hunk('0:0', false), hunk('1:0', true)], kept } });
+    expect(() => tools(t1).call('suggest_decision', { text: '撤回这个对话发起的任务的两块？', items: [{ ref: card.id, decision: 'confirm', hunkIds: ['0:0', '1:0'] }] })).toThrow(/来源不确定、可能有用户自己改的，只能他在桌面卡片上勾，不能放进问题里：1:0/);
+    const { questionId } = tools(t1).call('suggest_decision', { text: '撤回这个对话发起的任务里助手写的那块？', items: [{ ref: card.id, decision: 'confirm' }] }) as { questionId: string };
+    const item = store.questions.get(questionId)!.items[0]!;
+    expect(item.label).toBe('撤回助手的改动（这个对话发起的任务，助手写的 1 个块，只撤工作区里还没暂存的；还有 1 块来源不确定，要撤请到桌面上勾）');
+    expect(item.hunkIds).toEqual(['0:0']);
+    t1.succeed('');
+    const ok = say('确认');
+    const t2 = await coordinatorTurn(2);
+    await tools(t2).async('resolve_approvals', { questionId, items: [{ ref: card.id, decision: 'confirm' }], userMessageId: ok, decisionQuote: '确认' });
+    t2.succeed('');
+    expect(gitCalls).toEqual([`${card.id}:confirm:0:0`]);
+    // 只有「来源不确定」组：用话确认什么都不撤，说要到桌面卡片上勾
+    gitCalls.length = 0;
+    say('再撤一次');
+    const t3 = await coordinatorTurn(3);
+    const { record: only } = store.git.proposeOp({ workspaceId, sessionId: main.sessionId, runId: null, request: { kind: 'revert', head: 'abc', scope, hunks: [hunk('1:0', true)], kept } });
+    const q2 = tools(t3).call('suggest_decision', { text: '撤回这个对话发起的任务的改动？', items: [{ ref: only.id, decision: 'confirm' }] }) as { questionId: string };
+    t3.succeed('');
+    const yes = say('确认');
+    const t4 = await coordinatorTurn(4);
+    const out = await tools(t4).async('resolve_approvals', { questionId: q2.questionId, items: [{ ref: only.id, decision: 'confirm' }], userMessageId: yes, decisionQuote: '确认' });
+    t4.succeed('');
+    expect(JSON.stringify(out)).toContain('助手写的那组没有块，没有撤回；来源不确定的 1 块要到桌面卡片上勾');
+    expect(gitCalls).toEqual([]);
   });
 
   it('验收 2：助手先请求越界的第二块被拒、旧问题立即失效（已改选），再用同一条消息请求第一块：Git 调用 0', async () => {

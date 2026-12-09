@@ -52,6 +52,11 @@ export interface CommitHunk {
   stagedByUser: boolean;
   /** 撤回卡片（AU-10）里整个文件的块：created 是助手新建的文件（撤回 = 删除它），deleted 是助手删掉的文件（撤回 = 恢复它）。 */
   change?: 'created' | 'deleted';
+  /**
+   * 撤回卡片里「这一轮期间变的，来源不确定」那组：每一行都是范围内的 Run 期间变的，但不全和助手的写入记录核对得上
+   * （命令写的、你同时改的都在这里）。默认不勾，只能在桌面上勾；外部渠道和用话确认只撤「助手写的」那组。
+   */
+  uncertain?: boolean;
 }
 
 /** 撤回卡片上不撤的部分（AU-10）：staged 已暂存的助手块、unattributed 你改的或归属不明的块（含二进制），committed 已经提交了的文件。 */
@@ -59,6 +64,8 @@ export interface RevertKept {
   staged: number;
   committed: number;
   unattributed: number;
+  /** 运行前没进 git（未跟踪）、这一轮期间被删掉的文件：从 HEAD 到现在的差异里看不到，恢复不了，只记个数。 */
+  untrackedDeleted?: number;
 }
 
 /** 提交卡片的范围（0.3.7）：默认这个对话发起的任务；指定任务时只看这个任务；整个项目只在你明确要求时用。 */
