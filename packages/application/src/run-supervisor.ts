@@ -1584,6 +1584,12 @@ export class RunSupervisor {
       if (readonlyWrites && READONLY_ROLE_OTHER_COMMANDS === 'ask_user') return this.askApproval(live, request, undefined);
       if (live.grant) return this.routeByGrant(live, request, readonlyWrites && operation === 'run_command_in_worktree' ? 'write_in_worktree' : operation);
     }
+    // 协调助手那一轮不跑测试（评估中，监督线程 2026-12-09）：测试会执行项目代码、可能在项目目录里写文件；
+    // 直接拒绝、不出审批卡片，复现写进计划交给成员（提示词里有同一条）。别的非只读命令照旧问你
+    if (this.coordinatorRunsTests(live, request)) {
+      this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'deny:coordinator_test');
+      return this.reply(live, request.nativeRequestId, 'deny');
+    }
     // 协调助手那一轮自己查项目（评估中，research-task-analysis.md 2.5）：确定只读、只碰项目目录里不敏感的路径，宿主放行并记审计
     if (this.coordinatorReadsProject(live, request)) {
       this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'allow:coordinator_readonly');
@@ -1602,6 +1608,11 @@ export class RunSupervisor {
   /** 评估开关开着、协调助手的对话 Run（没有任务授权、不是个人空间）：只读命令可由宿主直接放行，Claude 不给 PowerShell。 */
   private coordinatorReadOnlyRound(live: LiveRun): boolean {
     return coordinatorEvalOn() && live.mode === 'conversation' && !live.grant && !isPersonalSpace(this.deps.store, live.task.workspaceId);
+  }
+
+  /** 协调助手那一轮要跑测试（isTestCommand 认的；路径写反斜杠的也算）。 */
+  private coordinatorRunsTests(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+    return request.kind === 'command' && !!request.command && this.coordinatorReadOnlyRound(live) && isTestCommand(request.command.replace(/\\/g, '/'));
   }
 
   /** 评估开关开着、协调助手的对话 Run（没有任务授权、不是个人空间）要跑的命令，按 coordinatorReadOnly 判断能不能直接放行。 */

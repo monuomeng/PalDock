@@ -1348,6 +1348,7 @@ render-checks 新增 1 条（按钮只对正在干活的成员出、空说明不
 - 数据目录布局写死在各处：backups、logs、reverted、worktrees 的子目录名在 diagnostics、git-ops、storage、desktop main、hosted-processes 各写各的；diagnostics 数备份时是自己猜 storage 写在哪。可以在 platform 加 dataPaths(dataRoot)，storage 暴露备份目录；撤回留底的定时清理也可以收进 GitOpsService 自己。
 - 「等你判定的 @」规则两份：application 的 awaitsUser 和 storage attention.ts 的 MENTION_NEEDS_YOU（SQL），注释说同一口径但没有东西绑住。
 - Claude 适配器里写了给用户看的中文（一次 Run 两个 result 的用量说明，连同用量页按第二次算的规则）：可以改成适配器只报结构化数据，句子在 application 写 Run 记录时拼。
+- isTestCommand 不认路径写反斜杠的测试命令（`node --test packages\api\test\demo.test.js`）：只读角色的 Claude 在 Windows 上这样写会按授权走或问你。协调助手那一轮的「跑测试直接拒绝」已按正斜杠换过再认（2026-12-09）；成员这边这次不动，只记清单。
 
 ## 第 3 组设备核对（真实执行器，2026-12-09）记下的三条（这一版不改产品）
 

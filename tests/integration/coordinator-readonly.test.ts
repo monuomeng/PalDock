@@ -1,6 +1,6 @@
 /**
  * 协调助手那一轮自己查项目（research-task-analysis.md 2.5，评估开关后，监督线程 2026-12-04 定的 7 条）：
- * 确定只读、只碰项目目录里不敏感路径的命令由宿主放行并记审计 allow:coordinator_readonly；必须问的清单照旧问你；开关关着时和以前一样每条都问。
+ * 确定只读、只碰项目目录里不敏感路径的命令由宿主放行并记审计 allow:coordinator_readonly；必须问的清单照旧问你；要跑测试的直接拒绝、记 deny:coordinator_test（监督线程 2026-12-09）；开关关着时和以前一样每条都问。
  * 离线，模拟执行器（协调助手的命令审批由测试代它发出），真实文件系统。
  */
 import { execFileSync } from 'node:child_process';
@@ -281,8 +281,20 @@ describe('协调助手的命令审批（RunSupervisor）', () => {
     expect(await decide(run, 'git log --oneline -3', repo)).toBe('allow_once');
     expect(await decide(run, 'cat README.md', repo)).toBe('allow_once');
     expect(audits()).toEqual(['allow:coordinator_readonly', 'allow:coordinator_readonly']);
-    for (const c of ['cat .env', 'git -c core.pager=calc log', 'pnpm test']) expect(await decide(run, c, repo), c).toBe('ask');
+    for (const c of ['cat .env', 'git -c core.pager=calc log', 'node scripts/build.mjs']) expect(await decide(run, c, repo), c).toBe('ask');
     expect(audits()).toHaveLength(2);
+  });
+
+  it('开关开着：协调助手要跑测试直接拒绝、不出审批（路径写反斜杠的也算），说明里写了不自己跑；别的非只读命令照旧问你', async () => {
+    await setup();
+    setCoordinatorEval(true);
+    const run = await turnIn(store.tasks.ensureWorkspace('repo', repo).id);
+    expect(run.request.instructions).toContain('不自己跑测试或构建');
+    for (const c of ['pnpm test', 'node --test packages/api/test/demo.test.js', 'node --test packages\\api\\test\\demo.test.js', 'npx vitest run src']) expect(await decide(run, c, repo), c).toBe('deny');
+    expect(audits()).toEqual(Array(4).fill('deny:coordinator_test'));
+    // 测试入口带了能换掉要跑的东西的参数：不算测试命令，照旧问你（不扩大拒绝范围，也不放行）
+    for (const c of ['node --test --require ./x.cjs', 'npm run build']) expect(await decide(run, c, repo), c).toBe('ask');
+    expect(audits()).toHaveLength(4);
   });
 
   it('开关关着：和以前一样每条都问', async () => {
@@ -291,6 +303,8 @@ describe('协调助手的命令审批（RunSupervisor）', () => {
     expect(run.request).not.toHaveProperty('disallowedTools');
     expect(run.request.instructions).not.toContain('一条命令只做一件事');
     expect(await decide(run, 'git log --oneline -3', repo)).toBe('ask');
+    expect(await decide(run, 'pnpm test', repo)).toBe('ask');
+    expect(run.request.instructions).not.toContain('不自己跑测试或构建');
     expect(audits()).toEqual([]);
   });
 

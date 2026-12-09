@@ -111,7 +111,8 @@ it('推理、命令开始 / 有输出 / 结束都算进展；记下正在跑的�
 it('在等批准、在等你回答问题：写在等什么；拒绝的命令不再算在跑；答了以后不再等', async () => {
   const run = await turn();
   run.emit({ type: 'tool_activity', phase: 'start', kind: 'command' });
-  const decided = run.ask({ kind: 'command', summary: '运行：pnpm test', command: 'pnpm test', cwd: root });
+  // 协调助手那一轮跑测试由宿主直接拒绝（评估开关开着时，不出审批），这里用一条要问的命令
+  const decided = run.ask({ kind: 'command', summary: '运行：node scripts/build.mjs', command: 'node scripts/build.mjs', cwd: root });
   const deadline = Date.now() + 5_000;
   while (running().waitingFor?.kind !== 'approval') {
     if (Date.now() > deadline) throw new Error(`没在等批准：${JSON.stringify(running())}`);
