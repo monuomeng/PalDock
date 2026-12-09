@@ -1919,6 +1919,22 @@ for (const width of [1280, 1024]) {
       exe.claude === '没登录' && exe.claudeText.includes('没登录。怎么办：打开终端运行一次 claude') && exe.claudeText.includes('开发助手、文档助手现在开不了工') && fits(fitTesting),
     JSON.stringify({ exe, fitTesting }),
   );
+  // e2 测试连接查到 Codex 没登录、但程序能用（只靠环境变量里的 key 也能开工）：右上角不写「正常」，写出两边对不上
+  await sp.evaluate(() => {
+    const f = window.paldock.__f;
+    const test = { ...f['agent.testConnection:codex'], discovery: { ...f['agent.testConnection:codex'].discovery, loggedIn: false } };
+    f['agent.testConnection:codex'] = test;
+    f['agent.settings'].tests = { codex: test };
+  });
+  await sp.click('[data-e2e="test-connection"][data-executor="codex"]');
+  await sp.waitForFunction(() => document.querySelector('[data-e2e="settings-executor"][data-executor="codex"]')?.dataset.status !== '正常', null, { timeout: 5000 }).catch(() => {});
+  const mixed = await sp.$eval('[data-e2e="settings-executor"][data-executor="codex"]', (c) => ({ status: c.dataset.status, text: c.innerText }));
+  const fitMixed = await homeFit();
+  check(
+    `设置首页 ${width}：Codex 能用但测试连接查到没登录，右上角写「能用，但查到没登录」，登录一行写怎么办；不挤`,
+    mixed.status === '能用，但查到没登录' && mixed.text.includes('没登录。怎么办：打开终端运行一次 codex') && !mixed.text.includes('\n正常\n') && fits(fitMixed),
+    JSON.stringify({ mixed, fitMixed }),
+  );
   // f 高级档：每类操作怎么走（只读）、外部渠道、桌宠和启动、对外接口、外部 MCP、准备命令、诊断、关于
   await homeAt(homeServer.url, '#/settings?tier=advanced');
   const adv = await sp.evaluate(() => ({

@@ -488,7 +488,8 @@ function executorRows(d: RuntimeDiscovery, roles: string[], tested: RuntimeDisco
   const loggedIn = d.loggedIn ?? tested?.loggedIn;
   const name = EXECUTOR_LABEL[d.runtime as Executor] ?? d.runtime;
   const low = !!d.version && !!d.minimumVersion && older(d.version, d.minimumVersion);
-  const status = d.available ? '正常' : !d.executable ? '没找到' : low ? '版本太低' : loggedIn === false ? '没登录' : '不可用';
+  // 能用但查到没登录（只靠环境变量里的 key 也能开工）：不写「正常」，两边对不上要看得出来
+  const status = d.available ? (loggedIn === false ? '能用，但查到没登录' : '正常') : !d.executable ? '没找到' : low ? '版本太低' : loggedIn === false ? '没登录' : '不可用';
   const rows: [string, string, boolean?][] = [];
   rows.push(['程序', d.executable ? `${d.executable.path}（${SOURCE_LABEL[d.executable.source] ?? d.executable.source}）` : `没找到 ${name}。装好后点「测试连接」`, !d.executable]);
   if (d.executable) {
@@ -511,7 +512,7 @@ function executorRows(d: RuntimeDiscovery, roles: string[], tested: RuntimeDisco
     if (low) rows.push(['怎么办', d.runtime === 'codex' ? '更新 Codex（命令行版在终端里更新，桌面版自带的跟着桌面版更新），更新后点「测试连接」' : '更新 Claude Code，更新后点「测试连接」']);
   }
   if (!d.available && roles.length > 0) rows.push(['影响', `${roles.join('、')}现在开不了工；已经在跑的不受影响`]);
-  return { status, tone: d.available ? 'ok' : 'waiting', rows };
+  return { status, tone: d.available && loggedIn !== false ? 'ok' : 'waiting', rows };
 }
 
 export function executorBlock(settings: AgentSettings, models: HTMLElement, act: Act, rerender: () => void): HTMLElement {
