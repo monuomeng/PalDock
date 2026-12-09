@@ -1348,6 +1348,8 @@ render-checks 新增 1 条（按钮只对正在干活的成员出、空说明不
 - 数据目录布局写死在各处：backups、logs、reverted、worktrees 的子目录名在 diagnostics、git-ops、storage、desktop main、hosted-processes 各写各的；diagnostics 数备份时是自己猜 storage 写在哪。可以在 platform 加 dataPaths(dataRoot)，storage 暴露备份目录；撤回留底的定时清理也可以收进 GitOpsService 自己。
 - 「等你判定的 @」规则两份：application 的 awaitsUser 和 storage attention.ts 的 MENTION_NEEDS_YOU（SQL），注释说同一口径但没有东西绑住。
 - Claude 适配器里写了给用户看的中文（一次 Run 两个 result 的用量说明，连同用量页按第二次算的规则）：可以改成适配器只报结构化数据，句子在 application 写 Run 记录时拼。
+- unknownFeature 只要 stderr 末尾出现了功能名就重起一次：如果是别的原因起不来、stderr 又恰好提到 multi_agent，会多起一次再报原来的错（监督线程认为可以接受，不改）。
+- d-eval 报告里的 freshProject 现在写死为 true，不是量出来的。以后顺手改成记这一轮演示库目录的序号，或者记「开跑时工作区没有未跟踪文件」。
 - isTestCommand 不认路径写反斜杠的测试命令（`node --test packages\api\test\demo.test.js`）：只读角色的 Claude 在 Windows 上这样写会按授权走或问你。协调助手那一轮的「跑测试直接拒绝」已按正斜杠换过再认（2026-12-09）；成员这边这次不动，只记清单。
 
 ## 第 3 组设备核对（真实执行器，2026-12-09）记下的三条（这一版不改产品）
@@ -1383,4 +1385,5 @@ render-checks 新增 1 条（按钮只对正在干活的成员出、空说明不
 - **写报告那一步是文档角色**：设备读回的 Q1 codex end.nodes 是 `docs:succeeded:-`、`tester:succeeded:-`。脚本只认 developer，等不到「开发在跑」，@ 没发出去，一直等到时间到。其实任务已经做完。skipReviewRoles 只跳过了 developer，所以 docs 那一步走了审阅。改法：写报告那一步认 developer 或 docs，两种都不审阅；证据按步骤记角色、状态、返工次数、每个 Run 的「用途:状态」、审阅「结论:谁定的:做到没有」。
 - **探针**：整组真跑前先跑 `--probe`，只跑 Q1，先 Claude 后 Codex，一轮没过就当场停。步骤见 device-checks.md「重跑第 1、2 组之前」。
 - **Codex 子代理**：Codex 的协调助手几轮里用了 spawn_agent / wait_agent。现在开关开着时，协调助手那一轮起 app-server 加 `--disable multi_agent`，只对这个进程生效，PalDock 每次 Run 起一个 app-server 进程。0.166.0 上有这个功能名，设备上 `codex features list` 看过。Codex 不认这个名字、起不来（stderr 里提到这个名字）时，去掉这一项重起一次，并记一条说明 feature_not_disabled。不认时到底怎么报错，真实 CLI 上没见过，是按功能名认的。
+- **开关关着时也变了的一处**：Codex 适配器起 app-server 时，现在会在握手期间读 stderr 末尾，握手后让 stderr 继续流走（resume）。以前没有人读 stderr。这对所有 Codex Run 都生效，好处是管道不会被写满卡住；功能上没有别的变化（监督线程审 4f72eb4 时指出）。
 - **没验证的风险（不是这次改的）**：开关关着的现行版本里，Codex 的协调助手和成员都可能起子代理。子代理的审批会不会到宿主、沙箱是不是跟着收紧、用量有没有算进来，都没验证过。已列进 device-checks.md「以后要加的段」。
