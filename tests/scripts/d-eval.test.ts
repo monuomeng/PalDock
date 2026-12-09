@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { autoApprovable, CASES, claudeProjectDir, DEFAULT_LIMITS, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, schedule, toolNamesOf, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
+import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, schedule, toolNamesOf, toolOfCommand, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -211,5 +211,18 @@ describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12
     expect(asksBack('是只统计已付款的，还是全部都算？')).toBe(true);
     expect(asksBack('数据来自 orders 表。')).toBe(false);
     expect(asksBack(undefined)).toBe(false);
+  });
+
+  it('命令审批只记形状、工具名和原因码，不记命令原文', () => {
+    expect(commandShape('Get-ChildItem -Path src -Recurse | Select-Object -First 5')).toEqual({
+      executable: 'get-childitem', cmdlet: true, pipe: true, redirect: false, and: false, semicolon: false, glob: false, substitution: false, drivePath: false, words: 8,
+    });
+    expect(commandShape('C:\\tools\\git.exe log > D:/x.txt && ls *')).toMatchObject({ executable: 'git', cmdlet: false, pipe: false, redirect: true, and: true, glob: true, drivePath: true });
+    expect(commandShape('git log || true; echo $(pwd)')).toMatchObject({ pipe: false, semicolon: true, substitution: true });
+    expect(commandOfDetail('git status\n理由（执行器自述）：看看')).toBe('git status');
+    const lines = [JSON.stringify({ message: { content: [{ type: 'tool_use', name: 'PowerShell', input: { command: 'Get-Content a.txt' } }] } }), '坏行'];
+    expect(toolOfCommand(lines, 'Get-Content a.txt', 'claude')).toBe('PowerShell');
+    expect(toolOfCommand(lines, 'ls', 'claude')).toBeNull();
+    expect(toolOfCommand(lines, 'Get-Content a.txt', 'codex')).toBeNull();
   });
 });

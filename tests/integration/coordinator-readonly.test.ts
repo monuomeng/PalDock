@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { coordinatorReadOnly, CoordinatorService, ensurePersonalSpace, isSensitiveFor, RunSupervisor, setCoordinatorEval } from '@paldock/application';
+import { coordinatorReadOnly, CoordinatorService, readOnlyRejection, ensurePersonalSpace, isSensitiveFor, RunSupervisor, setCoordinatorEval } from '@paldock/application';
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
 import { readOnlyCheck } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -203,6 +203,19 @@ describe('coordinatorReadOnly', () => {
 
   it('Windows 盘符路径、UNC 路径：不在 Windows 上时不会被当成工作目录里的相对路径放行', () => {
     for (const c of ['type C:\\Users\\x\\.aws\\credentials', 'cat D:/secrets.txt', 'type \\\\server\\share\\a.txt']) expect(check(c), c).toBe(false);
+  });
+  it('不放行的原因码：和放不放行一致，每类各报对一条（只是记录，不改判断）', () => {
+    const why = (command: string, cwd = repo) => readOnlyRejection(command, { cwd, roots: [repo], sensitive: (p) => isSensitiveFor(dataRoot, p) });
+    for (const c of [...ALLOWED, ...MUST_ASK]) expect(why(c) === null, c).toBe(check(c));
+    expect(why('git log --oneline -3')).toBeNull();
+    expect(why('Get-ChildItem src | Select-Object -First 5 *')).toBe('chars');
+    expect(why('rm notes.txt')).toBe('not_readonly');
+    expect(why('cat .git/config')).toBe('git_sensitive');
+    expect(why('ls src/*')).toBe('chars');
+    expect(why('ls', root)).toBe('cwd_outside');
+    expect(why(`cat ${join(root, 'outside.txt')}`)).toBe('path_outside');
+    expect(why('cat .env')).toBe('path_sensitive');
+    if (process.platform !== 'win32') expect(why('cat D:/secrets.txt')).toBe('windows_path');
   });
 });
 

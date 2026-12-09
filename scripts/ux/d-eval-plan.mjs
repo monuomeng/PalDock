@@ -184,3 +184,45 @@ export function mappingDetail(segment) {
     commandTools: segment.commandTools ?? null,
   };
 }
+
+/**
+ * 命令的形状（报告里代替命令原文）：第一个词（去掉目录和 .exe，小写）、是不是 PowerShell 的 动词-名词 写法，
+ * 有没有管道、重定向、&&、分号、通配符、命令替换、盘符路径，一共几个词。
+ */
+export function commandShape(command) {
+  const text = String(command ?? '');
+  const first = text.trim().split(/\s+/)[0] ?? '';
+  return {
+    executable: first.split(/[\\/]/).pop().replace(/\.exe$/i, '').toLowerCase() || null,
+    cmdlet: /^[A-Za-z]+-[A-Za-z]+$/.test(first),
+    pipe: /(^|[^|])\|(?!\|)/.test(text),
+    redirect: /[<>]/.test(text),
+    and: text.includes('&&'),
+    semicolon: text.includes(';'),
+    glob: /[*?[\]]/.test(text),
+    substitution: /\$\(|`/.test(text),
+    drivePath: /(^|[\s'"=(])[A-Za-z]:[\\/]/.test(text),
+    words: text.trim() ? text.trim().split(/\s+/).length : 0,
+  };
+}
+
+/** 审批里存的命令：Claude 的审批细节是命令本身，执行器给了理由时后面接一行「理由（执行器自述）：…」，去掉这一行。 */
+export const commandOfDetail = (detail) => String(detail ?? '').split('\n理由（执行器自述）：')[0];
+
+/** Claude 会话记录里跑这条命令的工具名（Bash、PowerShell）；找不到为 null。Codex 的记录不按命令对应，也是 null。 */
+export function toolOfCommand(lines, command, runtime) {
+  if (runtime !== 'claude') return null;
+  for (const line of lines) {
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const content = entry?.message?.content;
+    if (!Array.isArray(content)) continue;
+    const use = content.find((b) => b?.type === 'tool_use' && b.input?.command === command);
+    if (use) return use.name;
+  }
+  return null;
+}

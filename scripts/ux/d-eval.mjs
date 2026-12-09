@@ -23,8 +23,9 @@
 // 桌面上什么都不露（PALDOCK_TEST_HIDDEN=1，只在开发构建里认）：窗口不显示、不弹通知、没有桌宠和托盘图标；--show-window 时照常显示
 // （窗口出现但不抢前台）。真的露出来的动作记在临时目录的 surfaces.log，报告里 surfaces 列出来，不为空算没过。
 // 每轮结束先把报告写一遍（partial: true），中途被强制结束也有；控制台那一行写明没按时结束的原因（whyLate）。
-// 没过的那一轮在删会话之前留证据（evidence）：Run 的执行器、用途、结束状态，审批的 kind 和 grantOp，宿主自动处理的结论代码，
-// 执行器会话里的工具名序列；都不记正文。Ctrl+C 等信号：这一轮马上收手，照常收尾再退出。
+// 没过的那一轮在删会话之前留证据（evidence）：Run 的执行器、用途、结束状态，审批的 kind 和 grantOp（命令审批另有工具名、
+// 命令形状和协调助手只读规则的原因码），宿主自动处理的结论代码，执行器会话里的工具名序列；都不记正文。
+// 通过的轮次留同样的一份（trace），审批只留脚本替他批的那几条。Ctrl+C 等信号：这一轮马上收手，照常收尾再退出。
 // 退出码：起不来 3、护栏停下或中途被停下 2、有轮没过、留下进程或桌面上露出了东西 1、全部通过 0；最后一行写明是哪种。
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -33,7 +34,8 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, claudeProjectDir, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, schedule, toolNamesOf, verdict, whyLate } from './d-eval-plan.mjs';
+import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, schedule, toolNamesOf, toolOfCommand, verdict, whyLate } from './d-eval-plan.mjs';
+import { isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
 import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_TASK, au10Gate, au10Group, au10Schedule, au10TaskFake, au10Verdict } from './d-eval-au10.mjs';
 
@@ -242,36 +244,54 @@ async function runRound(c, executor, timeoutMs) {
   if (interrupted) o.interrupted = true;
   Object.assign(o, verdict(c.id, o));
   o.why = whyLate(o);
-  if (!o.pass) o.evidence = evidenceOf(from);
+  // 通过的轮次也留工具名序列和替他批的那几条审批的原因码
+  if (o.pass) o.trace = evidenceOf(from, ctx.approved);
+  else o.evidence = evidenceOf(from);
   return o;
 }
 
 /**
  * 没过的那一轮在删会话之前留的证据（只有名字、类别、状态和数字，不记正文）：这一轮起的 Run 的执行器、用途、结束状态，
- * 它们的审批（kind、grantOp、状态、交给谁），宿主自动处理的结论代码（审计里的 allow:… / deny:…），执行器会话里的工具名序列。
+ * 它们的审批（kind、grantOp、状态、交给谁；命令审批另记工具名、命令形状和宿主为什么没直接放行的原因码），
+ * 宿主自动处理的结论代码（审计里的 allow:… / deny:…），执行器会话里的工具名序列。
+ * 通过的轮次传 only（脚本替他批的审批 ID）：只留这几条审批，其余照旧。
  */
-function evidenceOf(from) {
+function evidenceOf(from, only = null) {
   const db = new DatabaseSync(join(h.dataRoot, 'paldock.db'), { readOnly: true });
   try {
     const runs = db.prepare(`SELECT id, runtime, status, purpose, native_thread_id AS thread FROM runs WHERE started_at >= ? ORDER BY started_at`).all(from);
-    return runs.map((r) => ({
-      runtime: r.runtime,
-      purpose: r.purpose,
-      status: r.status,
-      sessionRecorded: !!r.thread,
-      approvals: db.prepare(`SELECT kind, grant_op AS grantOp, status, routed_to AS routedTo FROM approvals WHERE run_id = ? ORDER BY requested_at`).all(r.id).map((a) => ({ ...a })),
-      hostDecisions: db.prepare(`SELECT result FROM audit_log WHERE actor = ? AND action = 'approval.auto' ORDER BY id`).all(`run:${r.id}`).map((a) => a.result),
-      tools: r.thread ? toolsOfThread(r.runtime, r.thread) : null,
-    }));
+    return runs.map((r) => {
+      const lines = r.thread ? threadLines(r.runtime, r.thread) : null;
+      const approvals = db
+        .prepare(`SELECT id, kind, grant_op AS grantOp, status, routed_to AS routedTo, detail, cwd FROM approvals WHERE run_id = ? ORDER BY requested_at`)
+        .all(r.id)
+        .filter((a) => !only || only.has(a.id))
+        .map(({ id, detail, cwd, ...a }) => (a.kind === 'command' ? { ...a, ...commandFacts(commandOfDetail(detail), cwd, r.runtime, lines) } : { ...a }));
+      return {
+        runtime: r.runtime,
+        purpose: r.purpose,
+        status: r.status,
+        sessionRecorded: !!r.thread,
+        approvals,
+        hostDecisions: db.prepare(`SELECT result FROM audit_log WHERE actor = ? AND action = 'approval.auto' ORDER BY id`).all(`run:${r.id}`).map((a) => a.result),
+        tools: lines ? toolNamesOf(lines, r.runtime) : null,
+      };
+    });
   } finally {
     db.close();
   }
 }
 
-/** 执行器会话记录里的工具名；找不到记录为 null。Claude 按会话 ID 找文件，Codex 按 rollout 文件名里的 thread ID 找。 */
-function toolsOfThread(runtime, thread) {
+/** 命令审批记的：用的哪个工具、命令形状、按协调助手的只读规则（项目目录为范围）不放行的原因码；命令原文不记。 */
+function commandFacts(command, cwd, runtime, lines) {
+  const reason = readOnlyRejection(command, { cwd: cwd ?? repo, roots: [repo], sensitive: (p) => isSensitiveFor(h.dataRoot, p) });
+  return { tool: lines ? toolOfCommand(lines, command, runtime) : null, shape: commandShape(command), readOnlyRejection: reason };
+}
+
+/** 执行器会话记录的各行；找不到记录为 null。Claude 按会话 ID 找文件，Codex 按 rollout 文件名里的 thread ID 找。 */
+function threadLines(runtime, thread) {
   const file = runtime === 'claude' ? findFile(join(claudeDir, 'projects'), (name) => name === `${thread}.jsonl`, 1) : findFile(codexSessions, (name) => name.endsWith(`${thread}.jsonl`), 3);
-  return file ? toolNamesOf(readFileSync(file, 'utf8').split('\n'), runtime) : null;
+  return file ? readFileSync(file, 'utf8').split('\n') : null;
 }
 
 function findFile(dir, match, depth) {

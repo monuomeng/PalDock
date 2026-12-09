@@ -40,19 +40,49 @@ function plainChars(command: string): boolean {
   return quote === null;
 }
 
+/** coordinatorReadOnly 不放行的原因（评估报告里记，不改判断）。按判断的先后，只报第一条。 */
+export type ReadOnlyRejection =
+  /** 用了白名单外的字符（管道之外的 $ * ( ) > 这类） */
+  | 'chars'
+  /** readOnlyCheck 说不是只读或说不准 */
+  | 'not_readonly'
+  /** 碰到 git 凭据 */
+  | 'git_sensitive'
+  /** 通配符、~- 这类 shell 会读到哪里说不准的 */
+  | 'uncertain_words'
+  /** 不在 Windows 上却写了盘符路径 */
+  | 'windows_path'
+  /** 工作目录不在范围里 */
+  | 'cwd_outside'
+  /** 有路径在范围外 */
+  | 'path_outside'
+  /** 有路径敏感 */
+  | 'path_sensitive';
+
 /**
  * 只读的命令能不能由宿主直接放行：协调助手那一轮（没有任务授权的只读对话 Run，评估开关打开时才用）和答复轮（AU-09 3b）共用。
  * 只用白名单里的字符（plainChars），每一句都确定只读（readOnlyCheck 说 readonly，说不准的照样问；git -c、--output 这类它已经不算只读），不碰 git 凭据，
  * 命令里每个像路径的词按工作目录解析后（真实路径）都在范围里、都不敏感。工作目录本身也要在范围里。
  * 范围：协调助手是项目目录；答复轮是这一轮的工作目录和项目目录。
  */
-export function coordinatorReadOnly(command: string, ctx: { cwd: string; roots: readonly string[]; sensitive: (path: string) => boolean }): boolean {
-  if (!plainChars(command) || readOnlyCheck(command).kind !== 'readonly' || SENSITIVE_GIT.test(command)) return false;
+export function coordinatorReadOnly(command: string, ctx: ReadOnlyContext): boolean {
+  return readOnlyRejection(command, ctx) === null;
+}
+
+type ReadOnlyContext = { cwd: string; roots: readonly string[]; sensitive: (path: string) => boolean };
+
+/** coordinatorReadOnly 为什么不放行；放行时为 null。 */
+export function readOnlyRejection(command: string, ctx: ReadOnlyContext): ReadOnlyRejection | null {
+  if (!plainChars(command)) return 'chars';
+  if (readOnlyCheck(command).kind !== 'readonly') return 'not_readonly';
+  if (SENSITIVE_GIT.test(command)) return 'git_sensitive';
   // 通配符、~- 这类真实 shell 会读到哪里说不准的：问（2026-12-04 监督线程探测）
-  if (shellWords(command).uncertain) return false;
+  if (shellWords(command).uncertain) return 'uncertain_words';
   // 不在 Windows 上时 C:\… 会被当成相对路径解析到工作目录里：一律不放行（用例和真实命令可能跨平台）
-  if (process.platform !== 'win32' && WINDOWS_PATH.test(command)) return false;
+  if (process.platform !== 'win32' && WINDOWS_PATH.test(command)) return 'windows_path';
   const inside = (p: string) => ctx.roots.some((root) => isInsideReal(root, p));
-  if (!inside(ctx.cwd)) return false;
-  return commandWords(command, ctx.cwd, homedir(), resolve).every((p) => inside(p) && !ctx.sensitive(p));
+  if (!inside(ctx.cwd)) return 'cwd_outside';
+  const paths = commandWords(command, ctx.cwd, homedir(), resolve);
+  if (!paths.every(inside)) return 'path_outside';
+  return paths.some(ctx.sensitive) ? 'path_sensitive' : null;
 }
