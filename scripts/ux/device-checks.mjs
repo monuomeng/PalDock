@@ -24,7 +24,8 @@ import { ClaudeAdapter, resolveClaudeCommand } from '../../packages/runtime-clau
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
 import { CodexAdapter, commandEnv as codexEnv, JsonRpcStdioClient, resolveCodexCommand } from '../../packages/runtime-codex/dist/index.js';
 import { alive, harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { claudeSteerFacts, DEFAULT_LIMITS, deleteEvidence, digest, gate, hasAbsolutePath, inputOf, namesOf, outcome, PROMPTS, readTee, schedule, verdict } from './device-checks-plan.mjs';
+import { claudeSteerFacts, DEFAULT_LIMITS, deleteEvidence, digest, gate, hasAbsolutePath, inputOf, namesOf, outcome, PROMPTS, readTee, schedule, sessionLastStep, verdict } from './device-checks-plan.mjs';
+import { lastStepOf, toolNamesOf } from './d-eval-plan.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -80,6 +81,8 @@ function adapterFor(executor, dir) {
   return { log, adapter: new CodexAdapter({ configuredPath: tee, extraEnv: env }) };
 }
 
+const ENDED = ['completed', 'failed', 'interrupted', 'disconnected'];
+
 /** 起一次 Run，事件都收进 events；返回句柄和几个等待用的函数。 */
 async function startRun(adapter, executor, cwd, prompt, extra = {}) {
   const events = [];
@@ -90,16 +93,19 @@ async function startRun(adapter, executor, cwd, prompt, extra = {}) {
     if (event.type === 'thread') report.sessions[executor].push(event.threadId);
     if ('usage' in event && event.usage) usage.input += inputOf(event.usage);
     for (const w of [...waiters]) if (w.test(event)) waiters.delete(w), w.done(event);
+    // Run 结束后不会再来事件：还在等的（比如没出现的审批）当场给 undefined，不留计时器
+    if (ENDED.includes(event.type)) for (const w of [...waiters]) waiters.delete(w), w.done(undefined);
   });
   const next = (test, ms) =>
     new Promise((done) => {
       const found = events.find(test);
       if (found) return done(found);
-      const w = { test, done };
+      // 等到了就清掉计时器，不然跑完后进程还要挂到计时器到点
+      const timer = setTimeout(() => waiters.delete(w) && done(undefined), ms);
+      const w = { test, done: (e) => (clearTimeout(timer), done(e)) };
       waiters.add(w);
-      setTimeout(() => waiters.delete(w) && done(undefined), ms);
     });
-  const ended = (ms) => next((e) => ['completed', 'failed', 'interrupted', 'disconnected'].includes(e.type), ms);
+  const ended = (ms) => next((e) => ENDED.includes(e.type), ms);
   return { run, events, next, ended, usage };
 }
 
@@ -170,9 +176,9 @@ async function codexSteerCodes(dir, deadline) {
   const wait = (test) =>
     new Promise((done) => {
       if (notes.some((n) => test(n.method, n.params))) return done(true);
-      const w = { test, done };
+      const timer = setTimeout(() => waiting.delete(w) && done(false), Math.max(1000, deadline - Date.now()));
+      const w = { test, done: (v) => (clearTimeout(timer), done(v)) };
       waiting.add(w);
-      setTimeout(() => waiting.delete(w) && done(false), Math.max(1000, deadline - Date.now()));
     });
   const code = (p) => p.then(() => 'accepted', (e) => e?.code ?? `error:${String(e?.message ?? e).slice(0, 40)}`);
   try {
@@ -337,6 +343,27 @@ const threadsOf = (dataRoot, runtime) => {
   }
 };
 
+/** 这个执行器各 Run 的会话记录里按先后用过的工具名（只要名字）和最后一步的类型；找不到会话记录为 null。 */
+function toolTrail(dataRoot, runtime) {
+  return threadsOf(dataRoot, runtime).map((thread) => {
+    const file = runtime === 'claude' ? findFile(join(claudeDir, 'projects'), (n) => n === `${thread}.jsonl`, 1) : findFile(join(codexHome, 'sessions'), (n) => n.endsWith(`${thread}.jsonl`), 3);
+    const lines = file ? readFileSync(file, 'utf8').split('\n') : null;
+    return lines ? { tools: toolNamesOf(lines, runtime), lastStep: sessionLastStep(lines, runtime) } : null;
+  });
+}
+
+/** 协调助手的工具调用在审计里的结论（ok、error:代码、denied:原因），只要结论代码。 */
+function mcpResults(dataRoot, tool) {
+  const db = new DatabaseSync(join(dataRoot, 'paldock.db'), { readOnly: true });
+  try {
+    return db.prepare(`SELECT result FROM audit_log WHERE action = ? ORDER BY id`).all(`mcp.${tool}`).map((r) => r.result);
+  } finally {
+    db.close();
+  }
+}
+
+const RUN_ENDED = ['succeeded', 'failed', 'cancelled', 'interrupted'];
+
 /** S8：只读助手（开发角色设成只读）用 Claude 跑 pnpm test 和 rm：前者宿主直接放行，后者转成待批；脚本什么都不批。 */
 async function readonlyRule(dir, deadline) {
   const repo = join(dir, 'repo');
@@ -359,12 +386,13 @@ async function readonlyRule(dir, deadline) {
     if (task?.error) throw new Error(`建任务没成功：${task.error}`);
     const taskId = task.task.id;
     const approvalsOf = async () => ((await app.value('task.get', { taskId })).runs ?? []).flatMap((r) => r.approvals);
+    // 出了待批，或者干活的那个 Run 结束了（没出待批就停了），当场判，不等满一段的时间
     let pending = [];
     while (Date.now() < deadline && !interrupted) {
-      pending = (await approvalsOf()).filter((a) => a.status === 'pending');
-      if (pending.length > 0) break;
       const t = await app.value('task.get', { taskId });
-      if (['succeeded', 'failed', 'cancelled'].includes(t.task.status)) break;
+      pending = (t.runs ?? []).flatMap((r) => r.approvals).filter((a) => a.status === 'pending');
+      o.workRunEnded = (t.runs ?? []).some((r) => r.run.purpose === 'work' && RUN_ENDED.includes(r.run.status));
+      if (pending.length > 0 || o.workRunEnded || ['succeeded', 'failed', 'cancelled'].includes(t.task.status)) break;
       await sleep(1000);
     }
     await sleep(2000);
@@ -381,6 +409,8 @@ async function readonlyRule(dir, deadline) {
     await app.value('task.cancel', { taskId });
     await sleep(3000);
     o.input = await usageInput(app.value, from);
+    o.trail = toolTrail(app.dataRoot, 'claude');
+    o.lastStep = o.pendingKinds.length > 0 ? 'approval' : (o.trail.at(-1)?.lastStep ?? null);
     if (!verdict('S8', o).pass) o.evidence = evidenceOf(app.dataRoot);
     report.sessions.claude.push(...threadsOf(app.dataRoot, 'claude'));
   } finally {
@@ -430,15 +460,19 @@ async function revertFlow(dir, deadline) {
     // 第 11 条：Codex 删文件时回报的 diff 是不是删掉的全文（转接不在这里，看写入记录：删光每一行的补丁，行数和摘要对得上）
     o.deleteWrite = deleteWriteOf(app.dataRoot, oldText);
     await say(`${PROMPTS.commit}${mock('[mock:devcheck-commit]')}`, 'commit');
-    const withCommit = await until((d) => (d.gitOps ?? []).some((g) => g.request.kind === 'commit') && idle(2)(d));
-    const commit = withCommit?.gitOps.find((g) => g.request.kind === 'commit');
+    // 这一轮结束就看有没有卡片，没出卡片也不等满一段的时间
+    const withCommit = await until(idle(2));
+    const commit = withCommit?.gitOps?.find((g) => g.request.kind === 'commit');
     const delHunk = commit?.request.hunks.find((h) => h.path === 'old.txt');
     o.commitCard = { shown: !!commit, hunks: commit?.request.hunks.length ?? 0, deleteListed: !!delHunk, deleteChecked: delHunk ? delHunk.evidenced : null };
     if (commit) await app.value('gitop.decide', { opId: commit.id, expectedVersion: commit.version, decision: 'cancel' });
     const beforeRevert = { a: digest(readFileSync(join(repo, 'a.txt'), 'utf8')), created: existsSync(join(repo, 'new.txt')) };
     await say(`${PROMPTS.revert}${mock('[mock:devcheck-revert]')}`, 'revert');
-    const withRevert = await until((d) => (d.gitOps ?? []).some((g) => g.request.kind === 'revert') && idle(3)(d));
-    const card = withRevert?.gitOps.find((g) => g.request.kind === 'revert');
+    const withRevert = await until(idle(3));
+    const card = withRevert?.gitOps?.find((g) => g.request.kind === 'revert');
+    // 撤回工具的结论代码（ok / error:bad_request 之类），这一轮最后一步的类型
+    o.proposeRevert = mcpResults(app.dataRoot, 'propose_revert');
+    o.lastStep = withRevert ? lastStepOf(withRevert) : null;
     o.revert = { shown: !!card, hunks: card ? card.request.hunks.map((x) => x.change ?? 'block') : [], kept: card?.request.kept ?? null };
     if (card) {
       await app.value('gitop.decide', { opId: card.id, expectedVersion: card.version, decision: 'confirm', hunkIds: card.request.hunks.map((x) => x.id) });
@@ -463,6 +497,7 @@ async function revertFlow(dir, deadline) {
     }
     o.input = await usageInput(app.value, from);
     o.timedOut = !card && Date.now() >= deadline;
+    o.trail = toolTrail(app.dataRoot, 'codex');
     if (!verdict('S9', o).pass) o.evidence = evidenceOf(app.dataRoot);
     report.sessions.codex.push(...threadsOf(app.dataRoot, 'codex'));
   } finally {

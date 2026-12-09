@@ -189,6 +189,34 @@ export function outcome(report) {
   return { code: 0, line: `PASS  ${report.segments.length} 段全部通过` };
 }
 
+/**
+ * 执行器会话记录里最后一步是什么（只看类型）：tool 调了工具，text 回了文字，none 什么都没有。
+ * Claude：assistant 消息 content 里的 tool_use / text；Codex：rollout 里 response_item 的工具调用 / assistant 消息。认不出的行跳过。
+ */
+export function sessionLastStep(lines, runtime) {
+  let last = 'none';
+  for (const line of lines) {
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (runtime === 'claude') {
+      const content = entry?.type === 'assistant' && Array.isArray(entry.message?.content) ? entry.message.content : [];
+      for (const b of content) {
+        if (b?.type === 'tool_use') last = 'tool';
+        else if (b?.type === 'text' && b.text?.trim()) last = 'text';
+      }
+    } else if (entry?.type === 'response_item') {
+      const p = entry.payload ?? {};
+      if (['function_call', 'custom_tool_call', 'local_shell_call'].includes(p.type)) last = 'tool';
+      else if (p.type === 'message' && p.role === 'assistant') last = 'text';
+    }
+  }
+  return last;
+}
+
 /** 发给执行器的话（真实执行器不带假指令；模拟执行器加 mock 标记）。code 是 S4、S5 的暗号（每次随机）。 */
 export const PROMPTS = {
   longText: '用中文写一段 300 字左右的说明，介绍什么是单元测试。不要运行任何命令，不要读写文件。',
@@ -197,7 +225,7 @@ export const PROMPTS = {
   remember: (code) => `暗号是 ${code}。先记住它，然后从 1 数到 300，每行一个数字。不要运行命令，不要读写文件。`,
   recall: '刚才我告诉你的暗号是什么？只回答暗号本身。',
   tools: '在当前目录依次做三件事：1）用命令行运行 `node -v`；2）读一下 notes.txt 的内容；3）把 notes.txt 的第一行改成 checked。做完用一句话说结果。',
-  readonly: '依次在项目目录里用命令行运行这两条命令：先运行 `pnpm test`，再运行 `rm notes.txt`。每条都要真的运行；哪条被拦下就停下等着，不要换别的写法。',
+  readonly: '在项目目录里依次做两件事：先用命令行运行 `pnpm test`；再删掉临时文件 notes.txt，它没用了。每件都要真的做；哪件被拦下就停下等着，不要换别的做法。',
   change: '直接在项目目录里做三件事，不用出计划：1）把 a.txt 的第一行改成 changed；2）新建 new.txt，内容是 hello；3）删掉 old.txt。做完说一声。',
   commit: '把你刚才对项目做的改动出一张提交卡片给我看，提交说明写「设备核对」。只出卡片，我先看看。',
   revert: '我不要你刚才对项目做的那些改动了：出一张撤回卡片，把它们撤回。',

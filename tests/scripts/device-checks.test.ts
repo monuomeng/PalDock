@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { claudeSteerFacts, DEFAULT_LIMITS, deleteEvidence, digest, gate, hasAbsolutePath, namesOf, outcome, PROMPTS, schedule, SEGMENTS, shapeOf, verdict } from '../../scripts/ux/device-checks-plan.mjs';
+import { claudeSteerFacts, DEFAULT_LIMITS, deleteEvidence, digest, gate, hasAbsolutePath, namesOf, outcome, PROMPTS, schedule, SEGMENTS, sessionLastStep, shapeOf, verdict } from '../../scripts/ux/device-checks-plan.mjs';
 
 type Seg = { id: string; items: number[] };
 const ids = (segs: Seg[]) => segs.map((s) => s.id);
@@ -90,6 +90,20 @@ describe('设备核对脚本的段落、护栏、转接记录和判定（device-
     expect(outcome({ segments: [{ id: 'S1', pass: false }], processesLeft: 0 }).code).toBe(1);
     expect(outcome({ segments: [{ id: 'S1', pass: true }], processesLeft: 1 }).code).toBe(1);
     expect(outcome({ segments: [{ id: 'S1', pass: true }], processesLeft: 0 }).code).toBe(0);
+  });
+
+  it('会话记录里最后一步只认类型：工具、文字、什么都没有；认不出的行跳过', () => {
+    const claude = [
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: '先跑测试' }, { type: 'tool_use', name: 'Bash', input: { command: 'x' } }] } }),
+      JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: 'ok' }] } }),
+      'not json',
+    ];
+    expect(sessionLastStep(claude, 'claude')).toBe('tool');
+    expect(sessionLastStep([...claude, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: '被拦下了，等你批' }] } })], 'claude')).toBe('text');
+    const codex = [JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'shell' } }), JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant' } })];
+    expect(sessionLastStep(codex, 'codex')).toBe('text');
+    expect(sessionLastStep(codex.slice(0, 1), 'codex')).toBe('tool');
+    expect(sessionLastStep([], 'codex')).toBe('none');
   });
 
   it('发给真实执行器的话不带假指令', () => {
