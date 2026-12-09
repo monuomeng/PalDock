@@ -276,6 +276,8 @@ describe('协调助手的命令审批（RunSupervisor）', () => {
     const run = await turnIn(store.tasks.ensureWorkspace('repo', repo).id);
     // 协调助手这一轮不给 PowerShell（Claude 的 --disallowedTools）
     expect(run.request.disallowedTools).toEqual(['PowerShell']);
+    // 协调助手用 Claude：说明里多一条命令写法（Codex 不加，见 coordinator-eval.test.ts）
+    expect(run.request.instructions).toContain('一条命令只做一件事');
     expect(await decide(run, 'git log --oneline -3', repo)).toBe('allow_once');
     expect(await decide(run, 'cat README.md', repo)).toBe('allow_once');
     expect(audits()).toEqual(['allow:coordinator_readonly', 'allow:coordinator_readonly']);
@@ -287,6 +289,7 @@ describe('协调助手的命令审批（RunSupervisor）', () => {
     await setup();
     const run = await turnIn(store.tasks.ensureWorkspace('repo', repo).id);
     expect(run.request).not.toHaveProperty('disallowedTools');
+    expect(run.request.instructions).not.toContain('一条命令只做一件事');
     expect(await decide(run, 'git log --oneline -3', repo)).toBe('ask');
     expect(audits()).toEqual([]);
   });

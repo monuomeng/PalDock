@@ -152,11 +152,19 @@ const EVAL_PLAN_RULE_HEAD =
 const EVAL_USER_ACTION_RULE =
   '- 只有用户能做的事（在他那边跑查询或命令、提供文件或数据、登录某个系统）用 request_user_action 出一张「需要你做」卡片：写清做什么、做完把什么发回来；完整的查询或命令放进 content，不要截断。发完这一轮就结束，等他回复。';
 
-/** 协调助手的规则：按评估开关取（关着时和开关出现之前逐字相同）。 */
-const coordinatorRules = (evalOn = coordinatorEvalOn()): string =>
+/**
+ * 评估中、协调助手用 Claude 时追加的一条（监督线程 2026-12-09）：宿主只能直接放行 Bash 那种一条只做一件事的只读命令。
+ * Codex 的命令在它自己的只读沙箱里跑、本来就不问，不加。开关关着时不加。
+ */
+const EVAL_CLAUDE_COMMAND_RULE =
+  '- 看项目先用读文件、列目录、搜内容的工具（Read、Glob、Grep）；要跑命令时一条命令只做一件事，不用管道、重定向、通配符和命令替换。这样的只读命令 PalDock 能直接放行，别的写法都要先问用户。';
+
+/** 协调助手的规则：按评估开关取（关着时和开关出现之前逐字相同）；executor 是这个项目协调助手用的执行器。 */
+const coordinatorRules = (evalOn = coordinatorEvalOn(), executor?: string): string =>
   [
     '你是 PalDock 的协调助手，和用户在这个项目里协作。',
     evalOn ? EVAL_READ_ONLY_RULE : READ_ONLY_RULE,
+    ...(evalOn && executor === 'claude' ? [EVAL_CLAUDE_COMMAND_RULE] : []),
     `${evalOn ? EVAL_PLAN_RULE_HEAD : PLAN_RULE_HEAD}计划卡片会在对话里显示每个步骤，你的回复不要再复述计划，一句话说明要他确认即可。节点目标写要达成的结果；「做不到时报告原因」这类说明只是交接要求，不能当成完成标准（做不到就是没完成，PalDock 会交给用户决定）。`,
     '- 专业助手每一轮结束时，PalDock 会结束它启动的所有进程：「启动某个程序并一直运行」现在做不到。遇到这类要求照实告诉用户，不要把「启动后报告」写成完成标准，也不要说已经在运行。',
     '- get_status 看任务板；需要用户决定或要向用户汇报时用 notify_user（会先出现在桌面，用户不在电脑前时发到手机）。',
@@ -203,14 +211,14 @@ export function withRolePrompt(instructions: string, parts?: RolePromptDraft | n
   return filled.length ? `${instructions}\n\n${ROLE_PROMPT_HEADING}\n${filled.join('\n\n')}` : instructions;
 }
 
-/** 协调助手的角色说明：只在新开原生会话时发一次（RunPlan.instructions），续用时不再重发。 */
-export function coordinatorInstructions(project: { name: string; rootPath: string }, profile?: string | null): string {
-  return withProfile(`${coordinatorRules()}\n项目：${project.name}（${project.rootPath}）`, profile);
+/** 协调助手的角色说明：只在新开原生会话时发一次（RunPlan.instructions），续用时不再重发。executor：协调助手用的执行器（不知道时不给）。 */
+export function coordinatorInstructions(project: { name: string; rootPath: string }, profile?: string | null, executor?: string): string {
+  return withProfile(`${coordinatorRules(coordinatorEvalOn(), executor)}\n项目：${project.name}（${project.rootPath}）`, profile);
 }
 
 /** 主对话协调助手实际用的说明：项目是单人模式时换成单人助手的说明。 */
-export function mainInstructions(project: { name: string; rootPath: string }, settings: Pick<ProjectAgentSettings, 'mode' | 'soloIsolation'>, profile?: string | null): string {
-  return settings.mode === 'solo' ? withProfile(soloInstructions(project, settings.soloIsolation), profile) : coordinatorInstructions(project, profile);
+export function mainInstructions(project: { name: string; rootPath: string }, settings: Pick<ProjectAgentSettings, 'mode' | 'soloIsolation'>, profile?: string | null, executor?: string): string {
+  return settings.mode === 'solo' ? withProfile(soloInstructions(project, settings.soloIsolation), profile) : coordinatorInstructions(project, profile, executor);
 }
 
 /**

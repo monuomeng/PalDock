@@ -53,4 +53,22 @@ describe('评估开关（research-task-analysis.md 2.5）', () => {
     expect([on.direct, on.worktree, on.readonly]).toEqual([off.direct, off.worktree, off.readonly]);
     expect(mcpToolsFor('coordinator', true).map((t) => t.name)).toEqual(expect.arrayContaining(['save_output', 'request_user_action']));
   });
+
+  it('协调助手用 Claude 且开关开着：「你只读」那条后面多一条命令写法；Codex 不加；开关关着时用哪个执行器都逐字不变', () => {
+    const off = coordinatorInstructions(project);
+    expect(coordinatorInstructions(project, null, 'claude')).toBe(off);
+    expect(mainInstructions(project, { mode: 'team', soloIsolation: 'direct' }, null, 'claude')).toBe(off);
+    setCoordinatorEval(true);
+    const plain = coordinatorInstructions(project);
+    const codex = coordinatorInstructions(project, null, 'codex');
+    const claude = coordinatorInstructions(project, null, 'claude');
+    expect(codex).toBe(plain);
+    const rule = '- 看项目先用读文件、列目录、搜内容的工具（Read、Glob、Grep）；要跑命令时一条命令只做一件事，不用管道、重定向、通配符和命令替换。这样的只读命令 PalDock 能直接放行，别的写法都要先问用户。';
+    const lines = claude.split('\n');
+    expect(lines[2]).toBe(rule);
+    expect(lines[1]).toContain('你只读');
+    expect(claude.replace(`${rule}\n`, '')).toBe(plain);
+    // 单人模式不是协调助手：不加
+    expect(mainInstructions(project, { mode: 'solo', soloIsolation: 'direct' }, null, 'claude')).not.toContain(rule);
+  });
 });

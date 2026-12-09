@@ -949,7 +949,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
       askSummary,
     });
     // 角色说明只在新开会话时给；续用时会话里已经有了
-    const instructions = instructionsFor(store, project.id, 'coordinator');
+    const instructions = instructionsFor(store, project.id, 'coordinator', undefined, this.coordinatorAgent(project.id).executor);
     // 进度唤醒：这一轮的回复不进主对话，要告诉用户时它调 notify_user。
     // 要你决定的审批（2026-12-02 Willem 签收前核对）：问题卡片（suggest_decision，或 20 秒内没问时宿主自己问）就是给你看的那句话，
     // 这一轮的其余回复（「我会登记这次审批」之类）不再进主对话，同一件事不说两遍
