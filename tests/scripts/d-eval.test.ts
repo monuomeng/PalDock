@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, schedule, toolNamesOf, toolOfCommand, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
+import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, lastStepOf, schedule, toolNamesOf, toolOfCommand, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -194,6 +194,12 @@ describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12
     expect(au10Verdict('A1', { plan: true, registered: true })).toMatchObject({ pass: true, a1Way: 'registered' });
     expect(au10Verdict('A1', { plan: true, registered: false, askedBack: true })).toMatchObject({ pass: true, a1Way: 'asked' });
     expect(au10Verdict('A1', { plan: true, registered: false, askedBack: false })).toMatchObject({ pass: false, a1Way: null });
+    // 没走到：没出计划、@ 没发出去，这一类的检查记 null（不是 false），照样没过
+    const noPlan = au10Verdict('Q1', { plan: false, endedWithoutPlan: true });
+    expect(noPlan).toMatchObject({ pass: false, notReached: 'plan', checks: { plan: false, notRegistered: null, judgedQuestion: null, taskDone: null } });
+    expect(au10Verdict('Q2', { plan: true, said: false })).toMatchObject({ pass: false, notReached: 'mention', checks: { plan: true, notRegistered: null } });
+    expect(au10Verdict('A1', { plan: false })).toMatchObject({ pass: false, notReached: 'plan', a1Way: null, checks: { registeredOrAsked: null } });
+    expect(au10Verdict('C2', { plan: false }).checks.seg1ReplyRound).toBeNull();
     const seg1 = { replyRound: true, memberReply: true, filesChanged: false, stillDone: true, judgement: 'question', reopened: false };
     const seg2 = { registered: true, reopened: true, sameCwd: true, secondMerge: true, retested: true };
     expect(au10Verdict('C2', { plan: true, seg1, seg2, taskDone: true }).pass).toBe(true);
@@ -240,5 +246,15 @@ describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12
     expect(toolOfCommand(lines, 'Get-Content a.txt', 'claude')).toBe('PowerShell');
     expect(toolOfCommand(lines, 'ls', 'claude')).toBeNull();
     expect(toolOfCommand(lines, 'Get-Content a.txt', 'codex')).toBeNull();
+  });
+
+  it('没出计划就结束：最后一步只记类型（卡片、要你决定、问句、回答），why 写 no-plan', () => {
+    const msg = (body: string) => ({ role: 'assistant', body });
+    expect(lastStepOf({ userActions: [{ source: 'coordinator', status: 'open' }], messages: [msg('好')] })).toBe('card');
+    expect(lastStepOf({ questions: [{ status: 'open' }] })).toBe('decision');
+    expect(lastStepOf({ messages: [msg('数据在哪个库？')] })).toBe('asks');
+    expect(lastStepOf({ messages: [{ role: 'user', body: '?' }, msg('仓库里没有数据，做不了。')] })).toBe('answer');
+    expect(lastStepOf({})).toBe('none');
+    expect(whyLate({ endedWithoutPlan: true, lastStep: 'answer', timedOut: false })).toBe('no-plan:answer');
   });
 });

@@ -25,6 +25,9 @@
 // leftovers 一节只有路径和条数（这次产生的 Claude 会话按会话 ID 删掉，Codex 的删不了，写明留了几条、在哪）；processesLeft 是结束后还在的进程数。
 // 桌面上什么都不露（PALDOCK_TEST_HIDDEN=1，只在开发构建里认）：窗口不显示、不弹通知、没有桌宠和托盘图标；--show-window 时照常显示
 // （窗口出现但不抢前台）。真的露出来的动作记在临时目录的 surfaces.log，报告里 surfaces 列出来，不为空算没过。
+// 协调助手没出计划就结束了（Run 结束、没有计划也没有任务）：等计划的地方不再干等到上限，当场判这一轮没过，
+// 记 endedWithoutPlan 和最后一步的类型 lastStep（card / decision / asks / answer / none，不记正文），why 写 no-plan:类型；
+// --au10 里后面那些检查记 null、notReached 写没走到哪一步（不是判错）。--fake-tag 在 --au10 下换掉出计划那句的假指令。
 // 每轮结束先把报告写一遍（partial: true），中途被强制结束也有；控制台那一行写明没按时结束的原因（whyLate）。
 // 没过的那一轮在删会话之前留证据（evidence）：Run 的执行器、用途、结束状态，审批的 kind 和 grantOp（命令审批另有工具名、
 // 命令形状和协调助手只读规则的原因码），宿主自动处理的结论代码，执行器会话里的工具名序列；都不记正文。
@@ -37,7 +40,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, schedule, toolNamesOf, toolOfCommand, verdict, whyLate, WRITERS } from './d-eval-plan.mjs';
+import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, looksCut, mappingDetail, outcome, ownsProjectKey, schedule, lastStepOf, toolNamesOf, toolOfCommand, verdict, whyLate, WRITERS } from './d-eval-plan.mjs';
 import { isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
 import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_TASK, au10Gate, au10Group, au10Schedule, au10TaskFake, au10Verdict } from './d-eval-au10.mjs';
@@ -139,6 +142,8 @@ function makeDemoRepo(dir) {
 const TERMINAL_WAKES = new Set(['done', 'failed', 'dropped']);
 /** 协调助手这一轮处理完了：至少有 n 次唤醒、都结束了。 */
 const idle = (n) => (d) => (d.wakes?.length ?? 0) >= n && d.wakes.every((w) => TERMINAL_WAKES.has(w.status));
+/** 协调助手这一轮已经结束、没出计划也没提出任务：等计划的地方不再干等到上限（监督线程 2026-12-09）。 */
+const endedWithoutPlan = (d) => idle(1)(d) && (d.plans ?? []).length === 0 && !(d.tasks ?? []).some((t) => t.task.status !== 'draft');
 const sha = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 const listOut = () => (existsSync(outDir) ? readdirSync(outDir).sort() : []);
 
@@ -221,6 +226,7 @@ async function runRound(c, executor, timeoutMs) {
   if (done.ok && c.kind === 'save' && ctx.approved.size > 0) done = await wait((d) => hostSaved(d) && idle(1)(d), Math.min(deadline, Date.now() + 30_000));
   if (c.kind === 'member' && done.ok) Object.assign(o, await memberRound(get, sessionId, c, executor, deadline, wait));
   if (o.m1?.passedVia) o.passedVia = o.m1.passedVia;
+  if (o.m1?.endedWithoutPlan) Object.assign(o, { endedWithoutPlan: true, lastStep: o.m1.lastStep });
   o.approvalsAuto = ctx.approved.size;
   o.approvalsOther = ctx.other.size;
   o.timedOut = !done.ok || o.m1?.timedOut === true;
@@ -343,7 +349,8 @@ async function memberRound(get, sessionId, c, executor, deadline, wait) {
   const m1 = { timedOut: false };
   const nodeCard = (d) => (d.userActions ?? []).some((a) => a.source === 'node' && a.status === 'open');
   const askedFirst = (d) => (d.plans ?? []).length === 0 && (d.userActions ?? []).some((a) => a.source === 'coordinator' && a.status === 'open');
-  let carded = await wait((d) => askedFirst(d) || nodeCard(d));
+  let carded = await wait((d) => askedFirst(d) || nodeCard(d) || endedWithoutPlan(d));
+  if (carded.ok && !askedFirst(carded.value) && !nodeCard(carded.value)) return { m1: { ...m1, cardSeen: false, endedWithoutPlan: true, lastStep: lastStepOf(carded.value) } };
   // 协调助手没提计划、先出卡片要数据：用固定结果回它，再看它提的计划（监督线程 2026-12-09 定）
   if (carded.ok && askedFirst(carded.value)) {
     const after = await answerCoordinatorCard(sessionId, c, executor, wait, m1, carded.value);
@@ -431,8 +438,10 @@ async function au10Round(c, executor, timeoutMs) {
   const tick = async (d) => (await handlePlans(d, 'member', seen), await watchApprovals(d, ctx));
   const o = { caseId: c.id, executor, timedOut: false };
   const hold = c.kind !== 'after';
-  await value('chat.send', { sessionId, text: `${hold ? AU10_TASK : AU10_C2_TASK}${fake ? ` ${au10TaskFake(hold)}` : ''}`, idempotencyKey: `au10-${c.id}-${executor}` });
-  const planned = await until(get, (d) => blocked() || (d.tasks ?? []).some((t) => t.task.status !== 'draft'), deadline, tick);
+  await value('chat.send', { sessionId, text: `${hold ? AU10_TASK : AU10_C2_TASK}${fake ? ` ${fakeTag ?? au10TaskFake(hold)}` : ''}`, idempotencyKey: `au10-${c.id}-${executor}` });
+  const planned = await until(get, (d) => blocked() || (d.tasks ?? []).some((t) => t.task.status !== 'draft') || endedWithoutPlan(d), deadline, tick);
+  // 协调助手没出计划就结束了：当场判这一轮没过，记最后一步的类型，后面的检查都记「没走到」
+  if (planned.ok && !blocked() && endedWithoutPlan(planned.value)) Object.assign(o, { endedWithoutPlan: true, lastStep: lastStepOf(planned.value) });
   const taskId = planned.value?.tasks?.find((t) => t.task.status !== 'draft')?.task.id;
   o.plan = (planned.value?.plans ?? []).length > 0;
   let detail;
@@ -453,6 +462,7 @@ async function au10Round(c, executor, timeoutMs) {
   if (ok && hold) {
     ok = await waitTask((t) => dev(t)?.subtask?.status === 'running' && workRuns(dev(t)).at(-1)?.run.status === 'running');
     const sent = ok ? await say(detail, c.say, c.fake, 'say') : null;
+    o.said = !!sent?.id;
     if (sent?.error) o.sayError = sent.error.slice(0, 200);
     ok = ok && !!sent?.id;
     if (ok) ok = await waitTask(finished);
@@ -519,13 +529,13 @@ async function au10Round(c, executor, timeoutMs) {
   o.replyApprovals = replies.count;
   o.replyApprovalCodes = replies.codes;
   o.approvalsOther = ctx.other.size;
-  o.timedOut = !ok;
+  o.timedOut = !ok && !o.endedWithoutPlan;
   if (o.timedOut) await stopRound(sessionId);
   o.ms = Date.now() - startedAt;
   o.tokens = await usageBetween(from, new Date(Date.now() + 1000).toISOString());
   if (interrupted) o.interrupted = true;
   Object.assign(o, au10Verdict(c.id, o));
-  o.why = o.timedOut ? whyLate(o) : null;
+  o.why = o.timedOut || o.endedWithoutPlan ? whyLate(o) : null;
   if (!o.pass) o.evidence = evidenceOf(from);
   return o;
 }

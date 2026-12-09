@@ -44,7 +44,8 @@ export function au10Gate(state, round, limits, now = Date.now()) {
 }
 
 /**
- * 这一轮过没过。observed 只有布尔值、数字和代码：
+ * 这一轮过没过。没出计划、或 @ 那句没发出去（said 为 false）时记 notReached，后面那些检查为 null（没走到，不是判错）。
+ * observed 只有布尔值、数字和代码：
  * plan、registered（成员自己登记成改要求）、judgement、judgedBy、versions（要求一共几版）、lastIsWords（新一版末尾是 @ 的原话）、
  * receipt（宿主回执）、repliedInGroup、askedBack、reportWeekly、taskDone；C2 另有 seg1 / seg2 两段。
  */
@@ -88,7 +89,15 @@ export function au10Verdict(caseId, o) {
     checks.seg2Retested = !!s2.retested;
     checks.taskDone = !!o.taskDone;
   }
-  return { pass: Object.values(checks).every(Boolean), checks, ...(c.kind === 'either' ? { a1Way: o.registered ? 'registered' : o.askedBack ? 'asked' : null } : {}) };
+  // 没走到的（没出计划，或 @ 那句没发出去）：这一类的检查记 null，不写成 false，免得读成「判错了」
+  const notReached = !o.plan ? 'plan' : c.kind !== 'after' && o.said === false ? 'mention' : null;
+  if (notReached) for (const key of Object.keys(checks)) if (!['noError', 'inTime', 'plan'].includes(key)) checks[key] = null;
+  return {
+    pass: Object.values(checks).every(Boolean),
+    checks,
+    ...(notReached ? { notReached } : {}),
+    ...(c.kind === 'either' ? { a1Way: notReached ? null : o.registered ? 'registered' : o.askedBack ? 'asked' : null } : {}),
+  };
 }
 
 /**

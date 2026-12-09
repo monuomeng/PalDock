@@ -133,9 +133,10 @@ export function outcome(report) {
   return { code: 0, line: `结果：全部通过（${report.rounds.length} 轮）` };
 }
 
-/** 没在时限里结束的那一轮是为什么（控制台和报告里写）：出错、有不该替他批的审批、M1 成员要审批、M1 协调助手没提计划先出卡片、中途被停、到时间了。按时结束的为 null。 */
+/** 没在时限里结束（或没出计划就结束）的那一轮是为什么（控制台和报告里写）：出错、没出计划（no-plan:最后一步的类型）、有不该替他批的审批、M1 成员要审批、M1 协调助手没提计划先出卡片、中途被停、到时间了。按时结束的为 null。 */
 export function whyLate(o) {
   if (o.error) return 'error';
+  if (o.endedWithoutPlan) return `no-plan:${o.lastStep}`;
   if (!o.timedOut) return null;
   if ((o.approvalsOther ?? 0) > 0) return `approvalsOther=${o.approvalsOther}`;
   if (o.m1?.approvalAsked) return 'm1-approval';
@@ -236,4 +237,16 @@ export function toolOfCommand(lines, command, runtime) {
     if (use) return use.name;
   }
   return null;
+}
+
+/**
+ * 协调助手这一轮结束、没出计划时，最后一步是哪一类（只看类型，不记正文）：card 出了「需要你做」卡片，decision 出了要你决定的问题，
+ * asks 最后一句回复是问句，answer 其余的回复，none 没回话。
+ */
+export function lastStepOf(d) {
+  if ((d.userActions ?? []).some((a) => a.source === 'coordinator' && a.status === 'open')) return 'card';
+  if ((d.questions ?? []).some((q) => q.status === 'open')) return 'decision';
+  const last = (d.messages ?? []).filter((m) => m.role === 'assistant').at(-1);
+  if (!last) return 'none';
+  return /[？?]\s*$/.test(last.body) ? 'asks' : 'answer';
 }
