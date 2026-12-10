@@ -118,13 +118,19 @@ beforeEach(() => {
   logs.length = 0;
 });
 
-afterEach(async () => {
+/** 收掉这次 setup 起的东西；可重入：收过的不再收（用例中途自己收了再起一次时，afterEach 不会二次关库、盖住真正的失败）。 */
+async function teardown(): Promise<void> {
   setCoordinatorEval(false);
-  coordinator?.stop();
-  await supervisor?.stop();
-  store?.close();
-  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
-});
+  if (!store) return;
+  const [c, sup, st, dir] = [coordinator, supervisor, store, root];
+  store = undefined as unknown as Store;
+  c?.stop();
+  await sup?.stop();
+  st.close();
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+}
+
+afterEach(teardown);
 
 async function until<T>(read: () => T, ok: (v: T) => boolean, what: string): Promise<T> {
   const deadline = Date.now() + 10_000;
@@ -177,33 +183,30 @@ describe('Codex 成员：同一轮插话', () => {
   });
 
   it('评估开关开着：@ 那次不单开一轮协调助手，唤醒记成只记进度；任务群里的消息和关着时一样（对照）', async () => {
-    const sessionsAfter = async (on: boolean) => {
+    const isCoordinatorRun = (r: FakeRun) => store.tasks.getTask(store.tasks.getSubtask(store.runs.getRun(r.request.runId)!.subtaskId)!.taskId)?.kind === 'conversation';
+    const mentionOnce = async (on: boolean) => {
       setCoordinatorEval(on);
       await setup('codex');
       runtime.onSteer = (run, id) => run.emit({ type: 'steer_status', id, status: 'handled' });
       const { taskId, member } = await running();
       const m = say(taskId, member.id, '这份报告的数据从哪张表来？');
       await until(() => get(m.id).status, (s) => s === 'delivered', '送达');
-      await new Promise((r) => setTimeout(r, 100));
-      const wake = store.db.get<{ status: string; note: string | null }>(`SELECT status, note FROM wakes WHERE dedupe_key = ?`, `mention:${m.id}`)!;
-      const coordinatorRuns = runtime.runs.filter((r) => store.tasks.getTask(store.tasks.getSubtask(store.runs.getRun(r.request.runId)!.subtaskId)!.taskId)?.kind === 'conversation');
-      const messages = store.messages.ofTask(taskId).map((x) => `${x.role}:${x.body}`);
-      coordinator.stop();
-      await supervisor.stop();
-      store.close();
-      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
-      setCoordinatorEval(false);
-      return { wake, coordinatorRuns: coordinatorRuns.length, messages };
+      const wake = () => store.db.get<{ sessionId: string; status: string; note: string | null }>(`SELECT session_id AS sessionId, status, note FROM wakes WHERE dedupe_key = ?`, `mention:${m.id}`)!;
+      if (on) {
+        // 唤醒和 @ 在同一个事务里就记成了 dropped。协调助手只从待处理的唤醒开轮（pump 取 nextPendingWake，开轮前先把它改成 running），
+        // 所以这个会话没有待处理、也没有在跑的唤醒时，就不会再为它开轮：查库就够，不用等一段时间看会不会起来
+        expect(wake()).toMatchObject({ status: 'dropped', note: CARRIED_NOTE });
+        expect(store.coordinator.nextPendingWake(wake().sessionId)).toBeUndefined();
+        expect(store.coordinator.runningWake(wake().sessionId)).toBeUndefined();
+      } else await until(() => runtime.runs.filter(isCoordinatorRun).length, (n) => n === 1, '开关关着：协调助手为 @ 开了一轮');
+      const result = { wake: wake().status, coordinatorRuns: runtime.runs.filter(isCoordinatorRun).length, messages: store.messages.ofTask(taskId).map((x) => `${x.role}:${x.body}`) };
+      await teardown();
+      return result;
     };
-    const off = await sessionsAfter(false);
-    const on = await sessionsAfter(true);
-    expect(off.wake.status).not.toBe('dropped');
-    expect(off.coordinatorRuns).toBe(1);
-    expect(on.wake).toEqual({ status: 'dropped', note: CARRIED_NOTE });
-    expect(on.coordinatorRuns).toBe(0);
-    expect(on.messages).toEqual(off.messages);
-    // afterEach 再收一次：这里已经关过了，重新起一个空的
-    await setup('codex');
+    const off = await mentionOnce(false);
+    const on = await mentionOnce(true);
+    expect(off.wake).not.toBe('dropped');
+    expect(on).toEqual({ wake: 'dropped', coordinatorRuns: 0, messages: off.messages });
   });
 
   it('执行器明确拒绝记未送达；没拿到回执记送达未知；这一轮还没开好（not_sent）放回排队，这一步的 Run 开好时再投', async () => {

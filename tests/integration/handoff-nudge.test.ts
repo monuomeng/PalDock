@@ -179,8 +179,9 @@ describe('没交 submit_result 时宿主追问一次', { timeout: 30_000 }, () =
     const [first, second] = runsOf(subtask().id);
     expect(nudges(first!.id)).toHaveLength(1);
     expect(nudges(second!.id)).toEqual([]);
-    await new Promise((r) => setTimeout(r, 200));
-    expect(prompts).toHaveLength(2);
+    // 交给你以后这一步不会再自己开一轮：没有在跑的、也没有排着的（不靠等一段时间看会不会起来）
+    expect(supervisor.liveRunId(subtask().id)).toBeUndefined();
+    expect(supervisor.queuedPurpose(subtask().id)).toBeUndefined();
   });
 
   it('开关开着、共享当前分支：判的是上一轮的交付，上一轮越界的文件照样算越界，不会因为追问那一轮没改东西就漏掉', async () => {
@@ -216,7 +217,9 @@ describe('交给你那次不单开一轮协调助手，只记进度（评估开�
     await until(subtask, handedToYou, '交给你');
     const handed = await until(wakes, (w) => w.some((x) => x.summary.includes('交给用户处理')), '交给你的唤醒');
     expect(handed.find((x) => x.summary.includes('交给用户处理'))).toMatchObject({ status: 'dropped', note: CARRIED_NOTE });
-    await new Promise((r) => setTimeout(r, 200));
+    // 协调助手只从待处理的唤醒开轮：没有待处理、也没有在跑的唤醒，就不会为它开轮（不靠等一段时间看会不会起来）
+    expect(store.coordinator.nextPendingWake(sessionId)).toBeUndefined();
+    expect(store.coordinator.runningWake(sessionId)).toBeUndefined();
     expect(coordinatorPrompts).toEqual([]);
     coordinator.send(sessionId, '那一步怎么了？', 'k-ask');
     await until(() => coordinatorPrompts.length, (n) => n === 1, '协调助手开轮');
