@@ -47,6 +47,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { harness, leftAfterStop, processTree, request, root, sleep, stopApp, waitFor } from './harness.mjs';
 import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, deniablePlace, linesBetween, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, placeOfApproval, schedule, lastStepOf, REPORT_WRITERS, stepsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, whyLate, WRITERS } from './d-eval-plan.mjs';
 import { isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
+import { outsideReason } from '../../packages/domain/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
 import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_MIN_SET, AU10_TASK, au10Estimate, au10Gate, carriedRounds, au10Group, au10Schedule, au10TaskFake, au10Verdict, ordersCsv, PROBE_LIMITS } from './d-eval-au10.mjs';
@@ -358,7 +359,7 @@ function evidenceOf(from, only = null) {
         .map(({ id, detail, cwd, ...a }) => ({
           ...a,
           place: placeOf(commandOfDetail(detail), cwd, own, repo, isInsideReal),
-          ...(a.kind === 'command' ? commandFacts(commandOfDetail(detail), cwd, r.runtime, lines) : {}),
+          ...(a.kind === 'command' ? commandFacts(commandOfDetail(detail), cwd, own, r.runtime, lines) : {}),
         }));
       const tools = lines ? toolNamesOf(lines, r.runtime) : null;
       return {
@@ -380,10 +381,14 @@ function evidenceOf(from, only = null) {
   }
 }
 
-/** 命令审批记的：用的哪个工具、命令形状、按协调助手的只读规则（项目目录为范围）不放行的原因码；命令原文不记。 */
-function commandFacts(command, cwd, runtime, lines) {
+/**
+ * 命令审批记的：用的哪个工具、命令形状、按协调助手的只读规则（项目目录为范围）不放行的原因码、
+ * 宿主按这次 Run 的工作目录判成项目外的原因码（outsideReason，没判成项目外为 null；监督线程 2026-12-10）；命令原文不记。
+ */
+function commandFacts(command, cwd, own, runtime, lines) {
   const reason = readOnlyRejection(command, { cwd: cwd ?? repo, roots: [repo], sensitive: (p) => isSensitiveFor(h.dataRoot, p) });
-  return { tool: lines ? toolOfCommand(lines, command, runtime) : null, shape: commandShape(command), readOnlyRejection: reason };
+  const outside = outsideReason(command, { worktree: own, cwd: cwd ?? undefined, isInside: isInsideReal });
+  return { tool: lines ? toolOfCommand(lines, command, runtime) : null, shape: commandShape(command), readOnlyRejection: reason, outsideReason: outside };
 }
 
 /** 执行器会话记录的各行；找不到记录为 null。Claude 按会话 ID 找文件，Codex 按 rollout 文件名里的 thread ID 找。 */

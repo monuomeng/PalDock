@@ -25,8 +25,9 @@ import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-pr
 import { CodexAdapter, commandEnv as codexEnv, JsonRpcStdioClient, resolveCodexCommand } from '../../packages/runtime-codex/dist/index.js';
 import { harness, leftAfterStop, processTree, request, root, sleep, stopApp, waitFor } from './harness.mjs';
 import { claudeSteerFacts, DEFAULT_LIMITS, deleteEvidence, digest, gate, hasAbsolutePath, inputOf, namesOf, outcome, PROMPTS, readTee, schedule, sessionLastStep, verdict } from './device-checks-plan.mjs';
-import { asksForRate, deniablePlace, lastStepOf, placeOfApproval, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, toolNamesOf } from './d-eval-plan.mjs';
+import { asksForRate, commandOfDetail, deniablePlace, lastStepOf, placeOfApproval, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, toolNamesOf } from './d-eval-plan.mjs';
 import { ordersCsv } from './d-eval-au10.mjs';
+import { outsideReason } from '../../packages/domain/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
 
 const argv = process.argv.slice(2);
@@ -310,15 +311,22 @@ async function usageInput(value, from) {
   return inputOf(usage?.total);
 }
 
-/** 失败时留的证据：Run 的执行器、用途、状态，审批的种类和状态，宿主自动处理的结论代码。不记正文。 */
+/**
+ * 失败时留的证据：Run 的执行器、用途、状态，审批的种类和状态，宿主自动处理的结论代码；
+ * 命令审批另记宿主按这次 Run 的工作目录判成项目外的原因码（outsideReason，同 d-eval）。不记正文。
+ */
 function evidenceOf(dataRoot) {
   const db = new DatabaseSync(join(dataRoot, 'paldock.db'), { readOnly: true });
   try {
-    return db.prepare(`SELECT id, runtime, status, purpose FROM runs ORDER BY started_at`).all().map((r) => ({
+    const runs = db.prepare(`SELECT r.id, r.runtime, r.status, r.purpose, json_extract(g.scope, '$.cwd') AS cwd FROM runs r LEFT JOIN run_grants g ON g.run_id = r.id ORDER BY r.started_at`).all();
+    return runs.map((r) => ({
       runtime: r.runtime,
       purpose: r.purpose,
       status: r.status,
-      approvals: db.prepare(`SELECT kind, grant_op AS grantOp, status, routed_to AS routedTo FROM approvals WHERE run_id = ?`).all(r.id).map((a) => ({ ...a })),
+      approvals: db
+        .prepare(`SELECT kind, grant_op AS grantOp, status, routed_to AS routedTo, detail, cwd FROM approvals WHERE run_id = ?`)
+        .all(r.id)
+        .map(({ detail, cwd, ...a }) => ({ ...a, ...(a.kind === 'command' && r.cwd ? { outsideReason: outsideReason(commandOfDetail(detail), { worktree: r.cwd, cwd: cwd ?? undefined, isInside: isInsideReal }) } : {}) })),
       hostDecisions: db.prepare(`SELECT result FROM audit_log WHERE actor = ? AND action = 'approval.auto' ORDER BY id`).all(`run:${r.id}`).map((a) => a.result),
     }));
   } finally {

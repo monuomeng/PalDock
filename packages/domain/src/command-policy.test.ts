@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { classifyRisk, type OperationKind } from './approval-policy.js';
-import { classifyCommand, isAutoApproved, isTestCommand } from './command-policy.js';
+import { classifyCommand, isAutoApproved, isTestCommand, outsideReason } from './command-policy.js';
 
 /** 测试用的路径判断：统一斜杠、大小写不敏感；相对路径按在 worktree 内。 */
 function isInside(root: string, path: string): boolean {
@@ -81,6 +81,43 @@ describe('命令分类（纯函数，只看命令文本和工作目录）', () =
   it('网址、cmd 的开关不算路径', () => {
     expect(of('node fetch-check.js --url=https://example.com')).toBe('run_command_in_worktree');
     expect(of('cmd /c node --test')).toBe('run_command_in_worktree');
+  });
+});
+
+describe('判成项目外的原因码（证据用，监督线程 2026-12-10；classifyCommand 的结果不变）', () => {
+  const why = (command: string, cwd?: string) => outsideReason(command, { worktree, cwd, isInside });
+
+  it.each<[string, string | null]>([
+    ['ls', null],
+    ['git add -A && git commit -m "加 mul"', null],
+    ['Set-Content -Path C:\\Windows\\x.txt -Value hi', 'absolute_path'],
+    ['cat ../other/secret', 'parent'],
+    ['cd .. && ls', 'parent'],
+    ['cat ~/.ssh/id_rsa', 'env_location'],
+    ['type %USERPROFILE%\\x', 'env_location'],
+    ['Get-Content $env:APPDATA\\x', 'env_location'],
+    ['Get-ChildItem Env:', 'provider'],
+    ['npm run build:report', 'provider'],
+    ['cat ~root/x', 'tilde_word'],
+    ['ls -la .*', 'dot_glob'],
+    ['cat /e""tc/passwd', 'dequoted'],
+    ['Get-ChildItem -Path:/etc/ssh', 'option_value'],
+  ])('%s → %s', (command, expected) => {
+    expect(why(command)).toBe(expected);
+  });
+
+  it('工作目录在外面时是 cwd，先于命令文本', () => {
+    expect(why('cat ../x', 'C:\\Windows')).toBe('cwd');
+  });
+
+  it('和 classifyCommand 对得上：有原因码的，除了更先认的 push、merge、改历史，都判成项目外写入；判成项目外写入的都有原因码', () => {
+    const commands = ['node --test', 'pnpm install', 'git pull', 'rm -rf dist', 'cat ../other/secret', 'type \\\\server\\share\\x', 'echo hi > $HOME/x', `echo hi > "${worktree}-evil\\x"`,
+      'Get-ChildItem Env:', 'cat ~root/x', 'ls -la .*', 'cat /e""tc/passwd', 'Get-ChildItem -Path:/etc/ssh', 'git push ../x', 'echo "Done: ok"'];
+    for (const command of commands) {
+      const kind = of(command);
+      if (kind === 'write_outside_worktree') expect(why(command), command).not.toBeNull();
+      else if (!['push_remote', 'merge_branch', 'rewrite_git_history'].includes(kind)) expect(why(command), command).toBeNull();
+    }
   });
 });
 

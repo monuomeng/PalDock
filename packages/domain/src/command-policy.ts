@@ -61,18 +61,43 @@ const LEADING_PROGRAM = /^\s*(?:"[^"]+\.exe"|'[^']+\.exe'|\S+\.exe)(?=\s|$)/i;
 const DOT_GLOB = /(?:^|[\\/])\.[*?[]/;
 
 /**
- * 命令是否涉及 worktree 以外的位置：出现 worktree 外的绝对路径、家目录或环境变量路径，或用 .. 跳出（真实 Codex 实测：越界写文件的路径以参数形式出现）。
+ * 宿主为什么把命令判成 worktree 以外（证据用，只有代码）：cwd 执行器报的工作目录在外面；absolute_path、parent、env_location
+ * 原文里有外面的绝对路径、.. 跳出、家目录或环境变量；provider PowerShell 驱动器写法的词；tilde_word ~ 开头的词；dot_glob 能通配到 .. 的一段；
+ * dequoted 按 shell 规则去引号拼起来以后才看出来的；option_value -参数:值、--参数=值 的值里才看出来的。
+ */
+export type OutsideReason = 'cwd' | 'absolute_path' | 'parent' | 'env_location' | 'provider' | 'tilde_word' | 'dot_glob' | 'dequoted' | 'option_value';
+
+/** 一段文本里看出的外面：.. 跳出、环境决定的位置、worktree 外的绝对路径（按这个顺序认第一条）。 */
+function pathReason(text: string, ctx: CommandContext): OutsideReason | null {
+  if (PARENT_ESCAPE.test(text)) return 'parent';
+  if (ENV_LOCATION.test(text)) return 'env_location';
+  return (text.match(ABSOLUTE_PATHS) ?? []).some((path) => !ctx.isInside(ctx.worktree, path)) ? 'absolute_path' : null;
+}
+
+/**
+ * 命令是否涉及 worktree 以外的位置，涉及时给出第一条原因：出现 worktree 外的绝对路径、家目录或环境变量路径，或用 .. 跳出（真实 Codex 实测：越界写文件的路径以参数形式出现）。
  * 原文看一遍，按 shell 规则去引号拼起来的词（cat /e""tc/passwd → /etc/passwd，反斜杠两种读法）再看一遍；
  * 词以 ~ 开头（~- ~+ ~user 也算），或有一段能通配到 ..，也算外面（2026-12-04 监督线程探测）。
  * 第三轮探测：-参数:值 的值一起看；不是 git 的句子里 Env:、HKCU: 这类 PowerShell 驱动器也算外面。
  */
-function touchesOutside(command: string, ctx: CommandContext): boolean {
+function touchesOutside(command: string, ctx: CommandContext): OutsideReason | null {
   const args = command.replace(LEADING_PROGRAM, '');
-  const outside = (text: string) => PARENT_ESCAPE.test(text) || ENV_LOCATION.test(text) || (text.match(ABSOLUTE_PATHS) ?? []).some((path) => !ctx.isInside(ctx.worktree, path));
-  if (outside(args) || touchesProvider(args)) return true;
+  const first = pathReason(args, ctx);
+  if (first) return first;
+  if (touchesProvider(args)) return 'provider';
   const { words } = shellWords(args);
-  const values = words.map(optionValue).filter((v): v is string => v !== null);
-  return [...words, ...values].some((w) => w.startsWith('~') || DOT_GLOB.test(w)) || outside([...words, ...values].join(' '));
+  const all = [...words, ...words.map(optionValue).filter((v): v is string => v !== null)];
+  if (all.some((w) => w.startsWith('~'))) return 'tilde_word';
+  if (all.some((w) => DOT_GLOB.test(w))) return 'dot_glob';
+  // 去引号的词连同参数值一起看（和只看词再看全部是同一个结果：词那一段看出来的，带上值照样看得出）
+  if (pathReason(words.join(' '), ctx)) return 'dequoted';
+  return pathReason(all.join(' '), ctx) ? 'option_value' : null;
+}
+
+/** classifyCommand 判成 worktree 以外写入时的原因（同样的判断、同样的先后）；不是因为碰到外面时为 null。 */
+export function outsideReason(command: string, ctx: CommandContext): OutsideReason | null {
+  if (ctx.cwd && !ctx.isInside(ctx.worktree, ctx.cwd)) return 'cwd';
+  return touchesOutside(command, ctx);
 }
 
 export function classifyCommand(command: string, ctx: CommandContext): OperationKind {
