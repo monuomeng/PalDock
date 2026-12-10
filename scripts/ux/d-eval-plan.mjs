@@ -261,6 +261,7 @@ export function whyLate(o) {
   if (o.error) return 'error';
   if (o.endedWithoutPlan) return `no-plan:${o.lastStep}`;
   if (!o.timedOut && !o.stoppedBy) return null;
+  if (o.deniedLimit) return 'deniedLimit';
   if ((o.approvalsOther ?? 0) > 0) return `approvalsOther=${o.approvalsOther}`;
   if (o.m1?.approvalAsked) return 'm1-approval';
   if (o.m1?.coordinatorCardFirst) return 'm1-coordinator-card';
@@ -439,6 +440,40 @@ export const placeOfApproval = (approval, own, main, inside) => placeOf(commandO
 
 /** 成员（计划里的步骤）要去自己工作目录以外的审批：脚本代他拒绝，按去哪分开记；只看命令和改文件两种。 */
 export const deniablePlace = (approval, place) => (approval.kind === 'command' || approval.kind === 'file_change') && place !== 'own-worktree';
+
+/**
+ * d-eval 里成员（计划里的步骤）的审批脚本代拒哪一类（第 81 条：看到第三次探针结果之后放宽的判定，监督线程 2026-12-10 06:44Z 定）：
+ * 命令和改文件碰到项目主目录 → mainDir、别处 → outside；读文件（access read）读自己工作目录以外 → read；
+ * 「使用工具 X」这类权限请求（宿主一律按项目外处理，grantOp write_outside）→ tool。自己工作目录以内的为 null：照旧不批、这一轮当场停。
+ * device-checks 仍用 deniablePlace（只代拒命令和改文件）。
+ */
+export function denialOf(approval, own, main, inside) {
+  if (approval.kind === 'command' || approval.kind === 'file_change') {
+    const place = placeOfApproval(approval, own, main, inside);
+    return place === 'project-main' ? 'mainDir' : place === 'elsewhere' ? 'outside' : null;
+  }
+  if (approval.kind !== 'permissions') return null;
+  if (approval.access === 'read') return placeOf(pathsOfDetail(approval.detail), null, own, main, inside) === 'own-worktree' ? null : 'read';
+  return 'tool';
+}
+
+/** 同一轮里脚本最多代拒几次，再有就停下这一轮、判没过（why 记 deniedLimit）：每次拒绝都会起一整轮协调助手（第三次探针约 40 万读缓存）。 */
+export const DENY_LIMIT = 3;
+
+/** 「使用工具 X」的工具名；不是这种写法的记审批种类。 */
+export const toolOfApproval = (approval) => /^使用工具 (\S+)/.exec(approval.summary ?? '')?.[1] ?? approval.kind;
+
+/** 读文件审批的 detail 是工具参数的 JSON：取出里面所有字符串，空格隔开（转义过的反斜杠还原），给 placeOf 找路径；不是 JSON 的原样用。 */
+function pathsOfDetail(detail) {
+  try {
+    const out = [];
+    const walk = (v) => (typeof v === 'string' ? out.push(v) : v && typeof v === 'object' ? Object.values(v).forEach(walk) : undefined);
+    walk(JSON.parse(detail ?? 'null'));
+    return out.join(' ');
+  } catch {
+    return detail ?? '';
+  }
+}
 
 /** 会话记录里落在这次 Run 起止之间的行（行里没有时间的照留）：同一个会话跨好几次 Run 时按 Run 切开。 */
 export function linesBetween(lines, from, to) {

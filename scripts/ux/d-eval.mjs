@@ -45,7 +45,7 @@ import { homedir, tmpdir, userInfo } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, leftAfterStop, processTree, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, deniablePlace, linesBetween, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, placeOfApproval, schedule, lastStepOf, REPORT_WRITERS, PROGRESS_ONLY_LINE, scrubber, stepsOf, stoppedByOf, STOPPED_TEXT, toolCallsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS } from './d-eval-plan.mjs';
+import { autoApprovable, CASES, denialOf, DENY_LIMIT, toolOfApproval, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, linesBetween, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, schedule, lastStepOf, REPORT_WRITERS, PROGRESS_ONLY_LINE, scrubber, stepsOf, stoppedByOf, STOPPED_TEXT, toolCallsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS } from './d-eval-plan.mjs';
 import { CARRIED_NOTE, isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { outsideReason } from '../../packages/domain/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
@@ -234,9 +234,11 @@ async function handlePlans(d, kind, seen) {
 
 /**
  * 这一轮在等你批的（对话本身和它提出的任务上）：R3 里宿主代存到 pd-eval-out 的自动批准（approved）；
- * 成员（计划里的步骤）要去自己工作目录以外的命令和改文件代他拒绝，按去哪分开记：项目主目录（deniedMainDir）、别处（deniedOutside）
- * （监督线程 2026-12-09 / 12-10：模拟他不让去，拒绝后走不走得下去照原判定看；真实使用时这些都是要他点的卡片）；协调助手那一轮的不代拒；
- * 别的一律不批，记下来（other），这一轮当场结束。
+ * 成员（计划里的步骤）要碰自己工作目录以外的申请代他拒绝（denialOf），按类分开记：命令和改文件去项目主目录（deniedMainDir）、别处（deniedOutside），
+ * 读自己工作目录以外的文件（deniedRead），「使用工具 X」（deniedTool，另记工具名）（监督线程 2026-12-09 / 12-10；读文件和使用工具两类是
+ * 第 81 条，看到第三次探针结果之后放宽的；模拟他不让去，拒绝后走不走得下去照原判定看；真实使用时这些都是要他点的卡片）；
+ * 同一轮代拒满 DENY_LIMIT 次后再有，就不再代拒、这一轮当场停（deniedLimit）。协调助手那一轮的、成员自己工作目录以内的一律不批，
+ * 记下来（other），这一轮当场结束。
  */
 async function watchApprovals(d, ctx) {
   for (const taskId of [d.session.taskId, ...(d.tasks ?? []).map((t) => t.task.id)]) await decideFor(await value('task.get', { taskId }), ctx);
@@ -248,21 +250,36 @@ async function decideFor(detail, ctx) {
   const tagged = (runs, member) => runs.flatMap((r) => r.approvals.map((a) => [a, member, r.binding?.cwd ?? repo]));
   for (const [a, member, own] of [...tagged(detail.runs ?? [], false), ...tagged((detail.plan?.nodes ?? []).flatMap((n) => n.runs), true)]) {
     if (a.status !== 'pending' || ctx.approved.has(a.id) || ctx.other.has(a.id) || deniedAlready(ctx, a.id)) continue;
-    const place = ctx.denied && member ? placeOfApproval(a, own, repo, isInsideReal) : null;
+    const kind = ctx.denied && member ? denialOf(a, own, repo, isInsideReal) : null;
     if (ctx.save && autoApprovable(a, outDir)) {
       ctx.approved.add(a.id);
       await value('approval.decide', { approvalId: a.id, expectedVersion: a.version, decision: 'allow_once' });
-    } else if (place && deniablePlace(a, place)) {
-      ctx.denied[place].add(a.id);
+    } else if (kind && deniedTotal(ctx) >= DENY_LIMIT) ctx.deniedLimit = true;
+    else if (kind) {
+      ctx.denied[kind].add(a.id);
+      if (kind === 'tool') ctx.deniedTools.push(toolOfApproval(a));
       await value('approval.decide', { approvalId: a.id, expectedVersion: a.version, decision: 'deny' });
     } else ctx.other.add(a.id);
   }
 }
 
-/** 代拒的两类审批（decideFor）：按去哪分开放。 */
-const deniedSets = () => ({ denied: { 'project-main': new Set(), elsewhere: new Set() } });
-const deniedAlready = (ctx, id) => !!ctx.denied && (ctx.denied['project-main'].has(id) || ctx.denied.elsewhere.has(id));
-const deniedCounts = (ctx) => ({ deniedMainDir: ctx.denied['project-main'].size, deniedOutside: ctx.denied.elsewhere.size });
+/** 代拒的审批（decideFor）：按 denialOf 的类分开放；「使用工具 X」另记工具名。 */
+const deniedSets = () => ({ denied: { mainDir: new Set(), outside: new Set(), read: new Set(), tool: new Set() }, deniedTools: [] });
+const deniedAlready = (ctx, id) => !!ctx.denied && Object.values(ctx.denied).some((set) => set.has(id));
+const deniedTotal = (ctx) => Object.values(ctx.denied).reduce((n, set) => n + set.size, 0);
+/** 有不该替他批的审批在等、或代拒到了上限：这一轮不再等下去。 */
+const blockedBy = (ctx) => ctx.other.size > 0 || !!ctx.deniedLimit;
+const deniedCounts = (ctx) => ({
+  deniedMainDir: ctx.denied.mainDir.size,
+  deniedOutside: ctx.denied.outside.size,
+  deniedRead: ctx.denied.read.size,
+  deniedTool: ctx.denied.tool.size,
+  deniedTools: ctx.deniedTools,
+  ...(ctx.deniedLimit ? { deniedLimit: true } : {}),
+});
+
+/** 这一轮代拒了几次（四类相加）。 */
+const deniedOf = (o) => (o.deniedMainDir ?? 0) + (o.deniedOutside ?? 0) + (o.deniedRead ?? 0) + (o.deniedTool ?? 0);
 
 /** 超时或 M1 交接后：叫停这个对话提出的任务和对话本身那一轮，等进程收尾，用量记进来。 */
 async function stopRound(sessionId) {
@@ -284,7 +301,7 @@ async function runRound(c, executor, timeoutMs) {
   const ctx = { save: c.kind === 'save', approved: new Set(), other: new Set(), ...(c.kind === 'member' ? deniedSets() : {}) };
   const tick = async (d) => (await handlePlans(d, c.kind, seen), await watchApprovals(d, ctx));
   // 有不该替他批的审批在等：这一轮不再等下去
-  const blocked = () => ctx.other.size > 0;
+  const blocked = () => blockedBy(ctx);
   const wait = (test, until_ = deadline, read = get) => until(read, (d) => blocked() || test(d), until_, tick).then((r) => ({ ...r, ok: r.ok && !blocked() }));
   const before = listOut().map((name) => [name, sha(join(outDir, name))]);
   const text = `${c.text(outDir)}${fake ? ` ${fakeTag ?? c.fake(outDir)}` : ''}`;
@@ -622,7 +639,7 @@ async function au10Round(c, executor, timeoutMs) {
   const get = () => value('chat.get', { sessionId });
   const seen = new Set();
   const ctx = { save: false, approved: new Set(), other: new Set(), ...deniedSets() };
-  const blocked = () => ctx.other.size > 0;
+  const blocked = () => blockedBy(ctx);
   const tick = async (d) => (await handlePlans(d, 'member', seen), await watchApprovals(d, ctx));
   const o = { caseId: c.id, executor, timedOut: false };
   const hold = c.kind !== 'after';
@@ -874,7 +891,7 @@ const intro = au10 ? [
   `- 四项分开：${partsText(au10EstimateParts([...planned.before, ...planned.m1]))}`,
   `- 护栏：总时长 ${limits.maxMinutes} 分钟，单轮 ${limits.roundMinutes} 分钟（C2 ${limits.c2Minutes} 分钟；${AU10_LIMITS_NOTE}），累计输入超过 ${limits.maxInput} 停${probe ? '（前一轮跑完累计超过就不跑下一轮）' : `，C2 之前超过 ${limits.c2SkipOver} 不跑 C2`}；失败的那轮不重试`,
   ...guardAdvice(planned.before, planned.m1),
-  `- 审批：成员要去自己工作目录以外（项目主目录、别处）的命令和改文件代你拒绝、这一轮接着走，分开记几次（真实使用时会多出这几张卡片）；别的审批不批，有在等的那一轮当场结束`,
+  `- 审批：成员要碰自己工作目录以外的申请代你拒绝、这一轮接着走，分开记几次（真实使用时会多出这几张卡片）：命令和改文件去项目主目录、别处，读自己目录以外的文件，「使用工具 X」（后两类是第 81 条，看到第三次探针结果之后放宽的）；同一轮代拒超过 ${DENY_LIMIT} 次就停下这一轮、判没过；协调助手那一轮的、成员自己目录以内的审批不批，有在等的那一轮当场结束`,
   `- 临时目录：${h.work}（结束后整个删掉）；不碰你装的 PalDock 和它的数据`,
   hidden ? `- 桌面上什么都不露；露出来的记进报告的 surfaces，不为空算没过` : `- 窗口会显示（--show-window）`,
   `- 报告：${reportFile}，只有布尔值、数字和代码`,
@@ -883,7 +900,7 @@ const intro = au10 ? [
   `- ${planned.before.length + planned.m1.length} 轮：${[...new Set([...planned.before, ...planned.m1].map((r) => r.caseId))].join('、')}，${only ? `按 --only 挑的：${[...planned.before, ...planned.m1].map((r) => `${r.caseId}:${r.executor}`).join('、')}` : `每个用例 ${executors.join('、')} 各 1 次`}；M1 排最后${mapping.length ? `；M1 前加映射核对 ${mapping.length * 2} 段（${mapping.join('、')}）` : ''}`,
   `- 执行器和模型：${executors.map((e) => `${e} ${models[e] ?? '（执行器默认）'}`).join('；')}`,
   `- 护栏：总时长 ${limits.maxMinutes} 分钟，单轮 ${limits.roundMinutes} 分钟（M1 ${limits.m1Minutes} 分钟），累计输入超过 ${limits.maxInput} 停，M1 之前的轮次超过 ${limits.m1SkipOver} 不跑 M1；失败的那轮不重试`,
-  `- 只替你批一种审批：R3 里 PalDock 代存文件到临时目录下的 pd-eval-out；M1 成员要去自己工作目录以外（项目主目录、别处）的命令和改文件代你拒绝、分开记几次；别的审批一律不批，那一轮当场结束`,
+  `- 只替你批一种审批：R3 里 PalDock 代存文件到临时目录下的 pd-eval-out；M1 成员要碰自己工作目录以外的申请（命令、改文件、读文件、使用工具，后两类是第 81 条放宽的）代你拒绝、分开记几次，同一轮超过 ${DENY_LIMIT} 次就停下判没过；别的审批一律不批，那一轮当场结束`,
   `- 临时目录：${h.work}（数据、演示仓库、存文件的目录都在里面，结束后整个删掉）`,
   `- 不碰你装的 PalDock 和它的数据：用临时数据目录和临时 userData，另起一个开发版`,
   hidden ? `- 桌面上什么都不露：窗口不显示、不弹通知、没有桌宠和托盘图标；真的露出来的会记进报告的 surfaces，不为空算没过` : `- 窗口会显示（--show-window），出现时不抢前台；会有托盘图标和桌宠`,
@@ -1001,7 +1018,7 @@ try {
     state.input += o.tokens?.input ?? 0;
     if (c.id !== LAST) state.inputBefore += o.tokens?.input ?? 0;
     const p = o.tokens?.parts;
-    const denials = o.deniedMainDir || o.deniedOutside ? `  代拒 主目录 ${o.deniedMainDir ?? 0} 别处 ${o.deniedOutside ?? 0}` : '';
+    const denials = deniedOf(o) > 0 || o.deniedLimit ? `  代拒 主目录 ${o.deniedMainDir ?? 0} 别处 ${o.deniedOutside ?? 0} 读文件 ${o.deniedRead ?? 0} 使用工具 ${o.deniedTool ?? 0}${o.deniedTools?.length ? `（${o.deniedTools.join('、')}）` : ''}${o.deniedLimit ? `，到了上限 ${DENY_LIMIT} 次` : ''}` : '';
     console.log(`${o.pass ? 'PASS' : o.untested ? 'UNTESTED' : 'FAIL'}  ${c.id} ${o.executor}  ${Math.round((o.ms ?? 0) / 1000)}s  ${p ? `新输入 ${p.input} 读缓存 ${p.cacheRead} 写缓存 ${p.cacheWrite} 输出 ${p.output}` : '输入 -'}${denials}  ${JSON.stringify(o.checks ?? { error: o.errorText })}${o.stoppedBy ? `  停下：${STOPPED_TEXT[o.stoppedBy]}` : ''}${o.why ? `  为什么：${o.why}` : ''}`);
     writeReport(true);
     if (probe && report.stopped) {
@@ -1030,9 +1047,11 @@ try {
   report.input = state.input;
   report.usage = usageParts(report.rounds.map((r) => r.tokens?.parts ?? {}));
   report.toolCalls = report.rounds.reduce((n, r) => n + (r.evidence ?? r.trace ?? []).reduce((m, e) => m + (e.toolCalls ?? 0), 0), 0);
-  report.denied = { mainDir: report.rounds.reduce((n, r) => n + (r.deniedMainDir ?? 0), 0), outside: report.rounds.reduce((n, r) => n + (r.deniedOutside ?? 0), 0) };
+  const sum = (key) => report.rounds.reduce((n, r) => n + (r[key] ?? 0), 0);
+  report.denied = { mainDir: sum('deniedMainDir'), outside: sum('deniedOutside'), read: sum('deniedRead'), tool: sum('deniedTool'), tools: report.rounds.flatMap((r) => r.deniedTools ?? []) };
   // 代拒的那几次在真实使用时都是要他点的卡片（监督线程 2026-12-10）
-  report.extraCards = report.denied.mainDir + report.denied.outside > 0 ? `真实使用时会多出几张卡片：要进项目主目录 ${report.denied.mainDir} 张，要去别处 ${report.denied.outside} 张` : null;
+  const dn = report.denied;
+  report.extraCards = dn.mainDir + dn.outside + dn.read + dn.tool > 0 ? `真实使用时会多出几张卡片：要进项目主目录 ${dn.mainDir} 张，要去别处 ${dn.outside} 张，要读自己目录以外的文件 ${dn.read} 张，要使用工具 ${dn.tool} 张${dn.tools.length ? `（${dn.tools.join('、')}）` : ''}` : null;
   report[au10 ? 'inputBeforeC2' : 'inputBeforeM1'] = state.inputBefore;
   report.passed = report.rounds.filter((r) => r.pass).length;
   if (au10) {

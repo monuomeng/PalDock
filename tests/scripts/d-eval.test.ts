@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { asksForRate, autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate, stoppedByOf, scrubber, toolCallsOf, PROGRESS_ONLY_LINE } from '../../scripts/ux/d-eval-plan.mjs';
+import { asksForRate, autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate, stoppedByOf, scrubber, toolCallsOf, PROGRESS_ONLY_LINE, denialOf, DENY_LIMIT, toolOfApproval } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -174,6 +174,33 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
       expect(deniablePlace({ kind: 'permission' }, place)).toBe(false);
     }
     expect(deniablePlace({ kind: 'command' }, 'own-worktree')).toBe(false);
+  });
+
+  it('d-eval 代拒哪一类（第 81 条，第三次探针之后放宽）：命令和改文件按去哪分主目录、别处；读自己目录以外的文件；「使用工具 X」一律算；自己目录以内的不代拒', () => {
+    const inside = (root: string, p: string) => p === root || p.startsWith(`${root}/`);
+    const own = '/data/worktrees/t1';
+    const main = '/work/shop';
+    const of = (a: object) => denialOf(a, own, main, inside);
+    expect(of({ kind: 'command', detail: 'cd /work/shop && npm run report', cwd: null })).toBe('mainDir');
+    expect(of({ kind: 'command', detail: 'cat /etc/hostname', cwd: null })).toBe('outside');
+    expect(of({ kind: 'command', detail: 'npm test', cwd: own })).toBeNull();
+    expect(of({ kind: 'file_change', detail: '/data/worktrees/t1/docs/report.md', cwd: null })).toBeNull();
+    // 读文件：detail 是工具参数的 JSON，按里面的路径算；Windows 路径转义过的反斜杠也认
+    expect(of({ kind: 'permissions', access: 'read', detail: JSON.stringify({ file_path: '/tmp/claude/tasks/b1.output' }) })).toBe('read');
+    expect(of({ kind: 'permissions', access: 'read', detail: JSON.stringify({ file_path: '/data/worktrees/t1/README.md' }) })).toBeNull();
+    expect(of({ kind: 'permissions', access: 'read', detail: JSON.stringify({ path: '../other' }) })).toBe('read');
+    expect(denialOf({ kind: 'permissions', access: 'read', detail: JSON.stringify({ file_path: 'C:\\w\\t1\\a.md' }) }, 'C:\\w\\t1', 'C:\\w', (root: string, p: string) => p.startsWith(root))).toBeNull();
+    // 「使用工具 X」：宿主一律按项目外处理（grantOp write_outside），参数里有没有路径都算
+    expect(of({ kind: 'permissions', access: null, summary: '使用工具 Monitor', detail: '{"shell_id":"b1"}' })).toBe('tool');
+    expect(toolOfApproval({ kind: 'permissions', summary: '使用工具 Monitor' })).toBe('Monitor');
+    expect(toolOfApproval({ kind: 'permissions', summary: '别的写法' })).toBe('permissions');
+    expect(of({ kind: 'other' })).toBeNull();
+    expect(DENY_LIMIT).toBe(3);
+  });
+
+  it('代拒到了上限停下的那一轮：为什么记 deniedLimit（先于 approvalsOther）', () => {
+    expect(whyLate({ timedOut: false, stoppedBy: 'approval', deniedLimit: true, approvalsOther: 0 })).toBe('deniedLimit');
+    expect(whyLate({ timedOut: false, stoppedBy: 'approval', approvalsOther: 1 })).toBe('approvalsOther=1');
   });
 
   it('审批碰到的地方按这次 Run 的工作目录算：自己的副本、项目主目录、别处；看不出去哪的算别处', () => {
