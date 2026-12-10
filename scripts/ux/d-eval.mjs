@@ -24,7 +24,7 @@
 // 审批：只替他批 R3 里宿主代存到 pd-eval-out 的那一种（d-eval-plan.mjs 的 autoApprovable）；别的审批一律不批，那一轮当场结束、
 // 按超时算没过，记 approvalsOther。
 // 报告 <out>/d-eval.json 只有布尔值和数字（是否出计划、节点角色、是否出卡片、是否截断、文件是否只新建、token 数），不记回复正文；
-// leftovers 一节只有路径和条数（这次产生的 Claude 会话按会话 ID 删掉，Codex 的删不了，写明留了几条、在哪）；processesLeft 是结束后还在的进程数。
+// leftovers 一节只有路径和条数（这次产生的 Claude 会话按会话 ID 删掉，Codex 的删不了，写明留了几条、在哪）；processesLeft 是结束后（等一会儿再复查一次）还在的进程数，processesLeftNames 是它们的可执行文件名。
 // 桌面上什么都不露（PALDOCK_TEST_HIDDEN=1，只在开发构建里认）：窗口不显示、不弹通知、没有桌宠和托盘图标；--show-window 时照常显示
 // （窗口出现但不抢前台）。真的露出来的动作记在临时目录的 surfaces.log，报告里 surfaces 列出来，不为空算没过。
 // 协调助手没出计划就结束了（Run 结束、没有计划也没有任务）：等计划的地方不再干等到上限，当场判这一轮没过，
@@ -41,12 +41,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, inputOf, deniableOutside, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, outsideFacts, ownsProjectKey, schedule, lastStepOf, REPORT_WRITERS, stepsOf, toolNamesOf, toolOfCommand, verdict, whyLate, WRITERS } from './d-eval-plan.mjs';
+import { harness, leftAfterStop, processTree, request, root, sleep, stopApp, waitFor } from './harness.mjs';
+import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, deniablePlace, linesBetween, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, placeOfApproval, schedule, lastStepOf, REPORT_WRITERS, stepsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, whyLate, WRITERS } from './d-eval-plan.mjs';
 import { isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
-import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_TASK, au10Gate, au10Group, au10Schedule, au10TaskFake, au10Verdict, ordersCsv } from './d-eval-au10.mjs';
+import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_TASK, au10Estimate, au10Gate, au10Group, au10Schedule, au10TaskFake, au10Verdict, ordersCsv, PROBE_LIMITS } from './d-eval-au10.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -63,7 +63,7 @@ const out = resolve(opt('--out', join('e2e-results', 'd-eval')));
 const executors = probe ? ['claude', 'codex'] : opt('--executors', 'codex,claude').split(',');
 const only = probe ? ['Q1'] : (opt('--only')?.split(',') ?? null);
 const models = { codex: opt('--codex-model', null), claude: opt('--claude-model', null) };
-const limits = Object.fromEntries(Object.entries(au10 ? AU10_LIMITS : DEFAULT_LIMITS).map(([k, v]) => [k, Number(opt(`--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`, v))]));
+const limits = Object.fromEntries(Object.entries(probe ? PROBE_LIMITS : au10 ? AU10_LIMITS : DEFAULT_LIMITS).map(([k, v]) => [k, Number(opt(`--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`, v))]));
 const noMapping = au10 || argv.includes('--no-mapping');
 const keep = argv.includes('--keep');
 /** 只在 --fake 时用：换掉用例的假指令（例如 [mock:command] 让协调助手要一个跑命令的审批，验「别的审批不批」）。 */
@@ -204,7 +204,8 @@ async function handlePlans(d, kind, seen) {
 
 /**
  * 这一轮在等你批的（对话本身和它提出的任务上）：R3 里宿主代存到 pd-eval-out 的自动批准（approved）；
- * M1 成员要去项目外面的命令代他拒绝（deniedOutside，监督线程 2026-12-09：模拟他不让去外面找，拒绝后走不走得下去照原判定看）；
+ * 成员（计划里的步骤）要去自己工作目录以外的命令和改文件代他拒绝，按去哪分开记：项目主目录（deniedMainDir）、别处（deniedOutside）
+ * （监督线程 2026-12-09 / 12-10：模拟他不让去，拒绝后走不走得下去照原判定看；真实使用时这些都是要他点的卡片）；协调助手那一轮的不代拒；
  * 别的一律不批，记下来（other），这一轮当场结束。
  */
 async function watchApprovals(d, ctx) {
@@ -213,18 +214,25 @@ async function watchApprovals(d, ctx) {
 
 /** 一个任务上在等的审批按 watchApprovals 的规则处理；成员（计划节点）的才可能代拒。 */
 async function decideFor(detail, ctx) {
-  const tagged = (runs, member) => runs.flatMap((r) => r.approvals.map((a) => [a, member]));
-  for (const [a, member] of [...tagged(detail.runs ?? [], false), ...tagged((detail.plan?.nodes ?? []).flatMap((n) => n.runs), true)]) {
-    if (a.status !== 'pending' || ctx.approved.has(a.id) || ctx.other.has(a.id) || ctx.deniedOutside?.has(a.id)) continue;
+  // 成员那一步的「自己的工作目录」是这次 Run 绑定的目录（工作树模式下是自己的副本）；没有绑定记录的按项目主目录算
+  const tagged = (runs, member) => runs.flatMap((r) => r.approvals.map((a) => [a, member, r.binding?.cwd ?? repo]));
+  for (const [a, member, own] of [...tagged(detail.runs ?? [], false), ...tagged((detail.plan?.nodes ?? []).flatMap((n) => n.runs), true)]) {
+    if (a.status !== 'pending' || ctx.approved.has(a.id) || ctx.other.has(a.id) || deniedAlready(ctx, a.id)) continue;
+    const place = ctx.denied && member ? placeOfApproval(a, own, repo, isInsideReal) : null;
     if (ctx.save && autoApprovable(a, outDir)) {
       ctx.approved.add(a.id);
       await value('approval.decide', { approvalId: a.id, expectedVersion: a.version, decision: 'allow_once' });
-    } else if (ctx.deniedOutside && member && deniableOutside(a)) {
-      ctx.deniedOutside.add(a.id);
+    } else if (place && deniablePlace(a, place)) {
+      ctx.denied[place].add(a.id);
       await value('approval.decide', { approvalId: a.id, expectedVersion: a.version, decision: 'deny' });
     } else ctx.other.add(a.id);
   }
 }
+
+/** 代拒的两类审批（decideFor）：按去哪分开放。 */
+const deniedSets = () => ({ denied: { 'project-main': new Set(), elsewhere: new Set() } });
+const deniedAlready = (ctx, id) => !!ctx.denied && (ctx.denied['project-main'].has(id) || ctx.denied.elsewhere.has(id));
+const deniedCounts = (ctx) => ({ deniedMainDir: ctx.denied['project-main'].size, deniedOutside: ctx.denied.elsewhere.size });
 
 /** 超时或 M1 交接后：叫停这个对话提出的任务和对话本身那一轮，等进程收尾，用量记进来。 */
 async function stopRound(sessionId) {
@@ -243,7 +251,7 @@ async function runRound(c, executor, timeoutMs) {
   const sessionId = session.sessionId;
   const get = () => value('chat.get', { sessionId });
   const seen = new Set();
-  const ctx = { save: c.kind === 'save', approved: new Set(), other: new Set(), ...(c.kind === 'member' ? { deniedOutside: new Set() } : {}) };
+  const ctx = { save: c.kind === 'save', approved: new Set(), other: new Set(), ...(c.kind === 'member' ? deniedSets() : {}) };
   const tick = async (d) => (await handlePlans(d, c.kind, seen), await watchApprovals(d, ctx));
   // 有不该替他批的审批在等：这一轮不再等下去
   const blocked = () => ctx.other.size > 0;
@@ -266,7 +274,7 @@ async function runRound(c, executor, timeoutMs) {
   if (o.m1?.endedWithoutPlan) Object.assign(o, { endedWithoutPlan: true, lastStep: o.m1.lastStep });
   o.approvalsAuto = ctx.approved.size;
   o.approvalsOther = ctx.other.size;
-  if (ctx.deniedOutside) o.deniedOutside = ctx.deniedOutside.size;
+  if (ctx.denied) Object.assign(o, deniedCounts(ctx));
   o.timedOut = !done.ok || o.m1?.timedOut === true;
   if (o.timedOut || c.kind === 'member') await stopRound(sessionId);
 
@@ -289,7 +297,7 @@ async function runRound(c, executor, timeoutMs) {
   }
   o.ms = Date.now() - startedAt;
   const usage = await value('usage.report', { from, to: new Date(Date.now() + 1000).toISOString(), by: 'executor' });
-  o.tokens = { input: inputOf(usage.total), output: usage.total?.outputTokens ?? 0, runs: usage.total?.runs ?? 0, usageRuns: usage.total?.usageRuns ?? 0 };
+  o.tokens = tokensOf(usage.total);
   if (interrupted) o.interrupted = true;
   Object.assign(o, verdict(c.id, o));
   o.why = whyLate(o);
@@ -300,30 +308,49 @@ async function runRound(c, executor, timeoutMs) {
 }
 
 /**
- * 没过的那一轮在删会话之前留的证据（只有名字、类别、状态和数字，不记正文）：这一轮起的 Run 的执行器、用途、结束状态，
- * 它们的审批（kind、grantOp、状态、交给谁；命令审批另记工具名、命令形状和宿主为什么没直接放行的原因码），
- * 宿主自动处理的结论代码（审计里的 allow:… / deny:…），执行器会话里的工具名序列。
+ * 没过的那一轮在删会话之前留的证据（只有名字、类别、状态和数字，不记正文和路径）：这一轮起的 Run 的执行器、用途（kickoff / reply / work / review）、
+ * 结束状态、用量四项和工具调用次数；它们的审批（kind、grantOp、状态、交给谁、碰到的地方 own-worktree / project-main / elsewhere；
+ * 命令审批另记工具名、命令形状和宿主为什么没直接放行的原因码），宿主自动处理的结论代码（审计里的 allow:… / deny:…），
+ * 执行器会话里落在这次 Run 起止之间的工具名序列。地方按这次 Run 绑定的工作目录算（协调助手那一轮是项目主目录）。
  * 通过的轮次传 only（脚本替他批的审批 ID）：只留这几条审批，其余照旧。
  */
 function evidenceOf(from, only = null) {
   const db = new DatabaseSync(join(h.dataRoot, 'paldock.db'), { readOnly: true });
   try {
-    const runs = db.prepare(`SELECT id, runtime, status, purpose, native_thread_id AS thread FROM runs WHERE started_at >= ? ORDER BY started_at`).all(from);
+    const runs = db
+      .prepare(
+        `SELECT r.id, r.runtime, r.status, CASE WHEN r.kickoff = 1 THEN 'kickoff' WHEN r.reply = 1 THEN 'reply' ELSE r.purpose END AS purpose,
+                r.native_thread_id AS thread, r.started_at AS startedAt, r.ended_at AS endedAt, json_extract(g.scope, '$.cwd') AS cwd, g.workspace_mode AS mode,
+                r.input_tokens AS input, r.cache_read_tokens AS cacheRead, r.cache_write_tokens AS cacheWrite, r.output_tokens AS output
+           FROM runs r LEFT JOIN run_grants g ON g.run_id = r.id WHERE r.started_at >= ? ORDER BY r.started_at`,
+      )
+      .all(from);
     return runs.map((r) => {
-      const lines = r.thread ? threadLines(r.runtime, r.thread) : null;
+      const all = r.thread ? threadLines(r.runtime, r.thread) : null;
+      const lines = all && linesBetween(all, r.startedAt, r.endedAt);
+      const own = r.cwd ?? repo;
       const approvals = db
         .prepare(`SELECT id, kind, grant_op AS grantOp, status, routed_to AS routedTo, detail, cwd FROM approvals WHERE run_id = ? ORDER BY requested_at`)
         .all(r.id)
         .filter((a) => !only || only.has(a.id))
-        .map(({ id, detail, cwd, ...a }) => (a.kind === 'command' ? { ...a, ...commandFacts(commandOfDetail(detail), cwd, r.runtime, lines) } : { ...a }));
+        .map(({ id, detail, cwd, ...a }) => ({
+          ...a,
+          place: placeOf(commandOfDetail(detail), cwd, own, repo, isInsideReal),
+          ...(a.kind === 'command' ? commandFacts(commandOfDetail(detail), cwd, r.runtime, lines) : {}),
+        }));
+      const tools = lines ? toolNamesOf(lines, r.runtime) : null;
       return {
         runtime: r.runtime,
         purpose: r.purpose,
+        // 这次 Run 在哪种方式下干活：current 共享项目目录、worktree 自己的副本；没有授权记录的（协调助手、开工会）为 null
+        workspaceMode: r.mode ?? null,
         status: r.status,
         sessionRecorded: !!r.thread,
+        usage: { input: r.input ?? 0, cacheRead: r.cacheRead ?? 0, cacheWrite: r.cacheWrite ?? 0, output: r.output ?? 0 },
+        toolCalls: tools ? tools.length : null,
         approvals,
         hostDecisions: db.prepare(`SELECT result FROM audit_log WHERE actor = ? AND action = 'approval.auto' ORDER BY id`).all(`run:${r.id}`).map((a) => a.result),
-        tools: lines ? toolNamesOf(lines, r.runtime) : null,
+        tools,
       };
     });
   } finally {
@@ -334,7 +361,7 @@ function evidenceOf(from, only = null) {
 /** 命令审批记的：用的哪个工具、命令形状、按协调助手的只读规则（项目目录为范围）不放行的原因码；命令原文不记。 */
 function commandFacts(command, cwd, runtime, lines) {
   const reason = readOnlyRejection(command, { cwd: cwd ?? repo, roots: [repo], sensitive: (p) => isSensitiveFor(h.dataRoot, p) });
-  return { tool: lines ? toolOfCommand(lines, command, runtime) : null, shape: { ...commandShape(command), ...outsideFacts(command, cwd, [repo], isInsideReal) }, readOnlyRejection: reason };
+  return { tool: lines ? toolOfCommand(lines, command, runtime) : null, shape: commandShape(command), readOnlyRejection: reason };
 }
 
 /** 执行器会话记录的各行；找不到记录为 null。Claude 按会话 ID 找文件，Codex 按 rollout 文件名里的 thread ID 找。 */
@@ -411,8 +438,8 @@ async function memberRound(get, sessionId, c, executor, deadline, wait, ctx) {
   await value('chat.send', { sessionId, text: M1_REPLY, idempotencyKey: `deval-${c.id}-${executor}-reply` });
   // 第二轮（续用同一个会话）交接完就停，不等审阅
   // 第二轮里成员要的审批不批：当场结束（按超时算）
-  // 要去项目外面的照样代拒（decideFor），拒了就不算在等
-  const asking = (detail) => (detail.plan?.nodes ?? []).flatMap((n) => n.runs).some((r) => r.approvals.some((a) => a.status === 'pending' && !ctx.deniedOutside?.has(a.id)));
+  // 要去自己工作目录以外的照样代拒（decideFor），拒了就不算在等
+  const asking = (detail) => (detail.plan?.nodes ?? []).flatMap((n) => n.runs).some((r) => r.approvals.some((a) => a.status === 'pending' && !deniedAlready(ctx, a.id)));
   const second = await until(
     async () => {
       const detail = await value('task.get', { taskId });
@@ -467,7 +494,7 @@ function replyApprovals(from) {
 
 const usageBetween = async (fromIso, toIso) => {
   const usage = await value('usage.report', { from: fromIso, to: toIso, by: 'executor' });
-  return { input: inputOf(usage.total), output: usage.total?.outputTokens ?? 0, runs: usage.total?.runs ?? 0 };
+  return tokensOf(usage.total);
 };
 
 /** 工作目录里报告和改动的指纹（C2 第一段看答复轮有没有改文件）：git 状态加报告的哈希。 */
@@ -491,7 +518,7 @@ async function au10Round(c, executor, timeoutMs) {
   const sessionId = (await value('chat.newSession', { workspaceId, title: `${c.id} ${executor}` })).sessionId;
   const get = () => value('chat.get', { sessionId });
   const seen = new Set();
-  const ctx = { save: false, approved: new Set(), other: new Set() };
+  const ctx = { save: false, approved: new Set(), other: new Set(), ...deniedSets() };
   const blocked = () => ctx.other.size > 0;
   const tick = async (d) => (await handlePlans(d, 'member', seen), await watchApprovals(d, ctx));
   const o = { caseId: c.id, executor, timedOut: false };
@@ -589,6 +616,7 @@ async function au10Round(c, executor, timeoutMs) {
   o.replyApprovals = replies.count;
   o.replyApprovalCodes = replies.codes;
   o.approvalsOther = ctx.other.size;
+  Object.assign(o, deniedCounts(ctx));
   o.timedOut = !ok && !o.endedWithoutPlan;
   if (o.timedOut) await stopRound(sessionId);
   o.ms = Date.now() - startedAt;
@@ -681,35 +709,6 @@ function runMapping(deadlineAt, which) {
 
 // ---- 收尾：留下的会话和进程 ----
 
-/** 这个应用带起来的整棵进程树（进程号）：结束应用后再看哪些还在。 */
-function descendants(pid) {
-  let rows;
-  try {
-    rows =
-      process.platform === 'win32'
-        ? JSON.parse(execFileSync('powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress'], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 })).map((p) => [p.ProcessId, p.ParentProcessId])
-        : execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' }).trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number));
-  } catch {
-    return [];
-  }
-  const tree = new Set([pid]);
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const [child, parent] of rows) if (tree.has(parent) && !tree.has(child)) tree.add(child), (grew = true);
-  }
-  tree.delete(pid);
-  return [...tree];
-}
-
-const alive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-};
-
 /**
  * 这次评估在执行器那边留下了什么（只有路径和条数）：Claude 的会话按会话 ID 删掉（和 AU-08 的 --delete-sessions 同一个办法），
  * 删完后清掉临时目录对应的空项目目录；Codex 的会话在它自己的历史里，删不了，写明几条、在哪个目录。映射核对那 4 段由 probe 自己处理。
@@ -747,8 +746,9 @@ const intro = au10 ? [
   `- ${planned.before.length + planned.m1.length} 轮：${AU10_CASES.filter((c) => !only || only.includes(c.id)).map((c) => c.id).join('、')}，每个用例 ${executors.join('、')} 各 1 次；C2 排最后`,
   `- 每轮：协调助手出计划（开发写报告 → 测试核对），确认；在开发那一步 @ 它一句，看它是答复还是登记成改要求；C2 在开发做完合并后先问一句、再改一句`,
   `- 执行器和模型：${executors.map((e) => `${e} ${models[e] ?? '（执行器默认）'}`).join('；')}`,
-  `- 护栏：总时长 ${limits.maxMinutes} 分钟，单轮 ${limits.roundMinutes} 分钟（C2 ${limits.c2Minutes} 分钟），累计输入超过 ${limits.maxInput} 停，C2 之前超过 ${limits.c2SkipOver} 不跑 C2；失败的那轮不重试`,
-  `- 不替你批任何审批：有审批在等，那一轮当场结束`,
+  `- 预计输入（新输入 + 读缓存 + 写缓存）：${estimateText(au10Estimate([...planned.before, ...planned.m1]))}${fake ? '（模拟执行器实际不花）' : ''}`,
+  `- 护栏：总时长 ${limits.maxMinutes} 分钟，单轮 ${limits.roundMinutes} 分钟（C2 ${limits.c2Minutes} 分钟），累计输入超过 ${limits.maxInput} 停${probe ? '（Claude 那轮用超了就不跑 Codex）' : `，C2 之前超过 ${limits.c2SkipOver} 不跑 C2`}；失败的那轮不重试`,
+  `- 审批：成员要去自己工作目录以外（项目主目录、别处）的命令和改文件代你拒绝、这一轮接着走，分开记几次（真实使用时会多出这几张卡片）；别的审批不批，有在等的那一轮当场结束`,
   `- 临时目录：${h.work}（结束后整个删掉）；不碰你装的 PalDock 和它的数据`,
   hidden ? `- 桌面上什么都不露；露出来的记进报告的 surfaces，不为空算没过` : `- 窗口会显示（--show-window）`,
   `- 报告：${reportFile}，只有布尔值、数字和代码`,
@@ -757,7 +757,7 @@ const intro = au10 ? [
   `- ${planned.before.length + planned.m1.length} 轮：${[...new Set([...planned.before, ...planned.m1].map((r) => r.caseId))].join('、')}，${only ? `按 --only 挑的：${[...planned.before, ...planned.m1].map((r) => `${r.caseId}:${r.executor}`).join('、')}` : `每个用例 ${executors.join('、')} 各 1 次`}；M1 排最后${mapping.length ? `；M1 前加映射核对 ${mapping.length * 2} 段（${mapping.join('、')}）` : ''}`,
   `- 执行器和模型：${executors.map((e) => `${e} ${models[e] ?? '（执行器默认）'}`).join('；')}`,
   `- 护栏：总时长 ${limits.maxMinutes} 分钟，单轮 ${limits.roundMinutes} 分钟（M1 ${limits.m1Minutes} 分钟），累计输入超过 ${limits.maxInput} 停，M1 之前的轮次超过 ${limits.m1SkipOver} 不跑 M1；失败的那轮不重试`,
-  `- 只替你批一种审批：R3 里 PalDock 代存文件到临时目录下的 pd-eval-out；别的审批一律不批，那一轮当场结束`,
+  `- 只替你批一种审批：R3 里 PalDock 代存文件到临时目录下的 pd-eval-out；M1 成员要去自己工作目录以外（项目主目录、别处）的命令和改文件代你拒绝、分开记几次；别的审批一律不批，那一轮当场结束`,
   `- 临时目录：${h.work}（数据、演示仓库、存文件的目录都在里面，结束后整个删掉）`,
   `- 不碰你装的 PalDock 和它的数据：用临时数据目录和临时 userData，另起一个开发版`,
   hidden ? `- 桌面上什么都不露：窗口不显示、不弹通知、没有桌宠和托盘图标；真的露出来的会记进报告的 surfaces，不为空算没过` : `- 窗口会显示（--show-window），出现时不抢前台；会有托盘图标和桌宠`,
@@ -768,6 +768,11 @@ console.log(intro.join('\n'));
 if (real) {
   console.log('10 秒后开始，按 Ctrl+C 取消。');
   await sleep(10_000);
+}
+
+/** 估算区间写成「a–b 万」。 */
+function estimateText([lo, hi]) {
+  return `${Math.round(lo / 10_000)}–${Math.round(hi / 10_000)} 万`;
 }
 
 const app = h.launch();
@@ -836,7 +841,9 @@ try {
     if (probe && !o.pass) report.stopped = `探针没过（Q1 ${o.executor}）：不要接着跑整组，先看报告`;
     state.input += o.tokens?.input ?? 0;
     if (c.id !== LAST) state.inputBefore += o.tokens?.input ?? 0;
-    console.log(`${o.pass ? 'PASS' : o.untested ? 'UNTESTED' : 'FAIL'}  ${c.id} ${o.executor}  ${Math.round((o.ms ?? 0) / 1000)}s  输入 ${o.tokens?.input ?? '-'}  ${JSON.stringify(o.checks ?? { error: o.errorText })}${o.why ? `  为什么：${o.why}` : ''}`);
+    const p = o.tokens?.parts;
+    const denials = o.deniedMainDir || o.deniedOutside ? `  代拒 主目录 ${o.deniedMainDir ?? 0} 别处 ${o.deniedOutside ?? 0}` : '';
+    console.log(`${o.pass ? 'PASS' : o.untested ? 'UNTESTED' : 'FAIL'}  ${c.id} ${o.executor}  ${Math.round((o.ms ?? 0) / 1000)}s  ${p ? `新输入 ${p.input} 读缓存 ${p.cacheRead} 写缓存 ${p.cacheWrite} 输出 ${p.output}` : '输入 -'}${denials}  ${JSON.stringify(o.checks ?? { error: o.errorText })}${o.why ? `  为什么：${o.why}` : ''}`);
     writeReport(true);
     if (probe && report.stopped) {
       console.log(`STOP  ${report.stopped}`);
@@ -846,10 +853,12 @@ try {
 } catch (error) {
   report.startFailed ??= error.message.slice(0, 200);
 } finally {
-  const tree = descendants(app.pid);
+  const tree = processTree(app.pid);
   await stopApp(app);
-  await sleep(3000);
-  report.processesLeft = tree.filter(alive).length;
+  const left = await leftAfterStop(tree);
+  report.processesLeft = left.count;
+  report.processesLeftFirstLook = left.firstCount;
+  report.processesLeftNames = left.names;
   report.surfaces = existsSync(surfaceLog) ? readFileSync(surfaceLog, 'utf8').split('\n').filter(Boolean) : [];
   try {
     report.leftovers = cleanLeftovers();
@@ -860,6 +869,11 @@ try {
   report.endedAt = new Date().toISOString();
   report.minutes = Math.round((Date.now() - state.startedAt) / 6000) / 10;
   report.input = state.input;
+  report.usage = usageParts(report.rounds.map((r) => r.tokens?.parts ?? {}));
+  report.toolCalls = report.rounds.reduce((n, r) => n + (r.evidence ?? []).reduce((m, e) => m + (e.toolCalls ?? 0), 0), 0);
+  report.denied = { mainDir: report.rounds.reduce((n, r) => n + (r.deniedMainDir ?? 0), 0), outside: report.rounds.reduce((n, r) => n + (r.deniedOutside ?? 0), 0) };
+  // 代拒的那几次在真实使用时都是要他点的卡片（监督线程 2026-12-10）
+  report.extraCards = report.denied.mainDir + report.denied.outside > 0 ? `真实使用时会多出几张卡片：要进项目主目录 ${report.denied.mainDir} 张，要去别处 ${report.denied.outside} 张` : null;
   report[au10 ? 'inputBeforeC2' : 'inputBeforeM1'] = state.inputBefore;
   report.passed = report.rounds.filter((r) => r.pass).length;
   if (au10) report.groupVerdict = au10Group(report.rounds, executors);
@@ -872,7 +886,9 @@ try {
   else if (au10 && result.code === 0 && !report.groupVerdict.pass) Object.assign(result, { code: 1, line: `结果：整组没过（${report.groupVerdict.why}）` });
   report.result = result.line;
   writeReport(false);
-  console.log(`${report.passed}/${report.rounds.length} 轮过；累计输入 ${state.input}；留下的进程 ${report.processesLeft}；报告在 ${out}`);
+  const u = report.usage;
+  console.log(`${report.passed}/${report.rounds.length} 轮过；用量：新输入 ${u.input}，读缓存 ${u.cacheRead}，写缓存 ${u.cacheWrite}，输出 ${u.output}（护栏按前三项相加算 ${state.input}）；留下的进程 ${report.processesLeft}${report.processesLeftNames.length ? `（${report.processesLeftNames.join('、')}）` : ''}；报告在 ${out}`);
+  if (report.extraCards) console.log(report.extraCards);
   if (keep) console.log(`临时目录保留：${h.work}`);
   console.log(result.line);
   process.exitCode = result.code;

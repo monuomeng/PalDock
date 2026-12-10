@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { asksForRate, autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, outsideFacts, deniableOutside, REPORT_WRITERS, stepsOf, schedule, toolNamesOf, toolOfCommand, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
+import { asksForRate, autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, schedule, toolNamesOf, toolOfCommand, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -119,10 +119,44 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     expect(stepsOf(undefined)).toEqual([]);
   });
 
-  it('成员要去项目外面的命令审批代他拒绝（读、写都算）；别的种类不在内', () => {
-    expect(deniableOutside({ kind: 'command', grantOp: 'write_outside' })).toBe(true);
-    expect(deniableOutside({ kind: 'command', grantOp: 'read_outside' })).toBe(true);
-    for (const a of [{ kind: 'file_change', grantOp: 'write_outside' }, { kind: 'command', grantOp: 'network' }, { kind: 'command', grantOp: 'read_sensitive' }, { kind: 'command', grantOp: null }]) expect(deniableOutside(a), JSON.stringify(a)).toBe(false);
+  it('成员要去自己工作目录以外的命令和改文件代他拒绝（项目主目录、别处两类）；自己目录里的和别的种类不在内', () => {
+    for (const place of ['project-main', 'elsewhere']) {
+      expect(deniablePlace({ kind: 'command' }, place)).toBe(true);
+      expect(deniablePlace({ kind: 'file_change' }, place)).toBe(true);
+      expect(deniablePlace({ kind: 'permission' }, place)).toBe(false);
+    }
+    expect(deniablePlace({ kind: 'command' }, 'own-worktree')).toBe(false);
+  });
+
+  it('审批碰到的地方按这次 Run 的工作目录算：自己的副本、项目主目录、别处；看不出去哪的算别处', () => {
+    const inside = (root: string, p: string) => p === root || p.startsWith(`${root}/`);
+    const own = '/data/worktrees/t1';
+    const main = '/work/shop';
+    // 探针 Q1 claude：成员 cd 到项目主目录再跑
+    expect(placeOf('cd /work/shop && npm run report', own, own, main, inside)).toBe('project-main');
+    expect(placeOf('npm run report', main, own, main, inside)).toBe('project-main');
+    expect(placeOf('npm run report', own, own, main, inside)).toBe('own-worktree');
+    expect(placeOf('cat /work/shop/docs/a.md /etc/hosts', own, own, main, inside)).toBe('elsewhere');
+    expect(placeOf('cat ~/rate.txt', own, own, main, inside)).toBe('elsewhere');
+    expect(placeOf('ls ..', own, own, main, inside)).toBe('elsewhere');
+    expect(placeOf('ls data', undefined, own, main, inside)).toBe('own-worktree');
+    // 协调助手那一轮：自己的目录就是项目主目录
+    expect(placeOf('git status', main, main, main, inside)).toBe('own-worktree');
+    expect(placeOfApproval({ detail: 'cd /work/shop && ls\n理由（执行器自述）：看看', cwd: own }, own, main, inside)).toBe('project-main');
+  });
+
+  it('会话记录按这次 Run 的起止切：之外的行去掉，没有时间的行照留', () => {
+    const at = (t: string, n: string) => JSON.stringify({ timestamp: t, name: n });
+    const lines = [at('2026-12-10T01:00:00Z', 'before'), at('2026-12-10T01:05:00Z', 'in'), '坏行', at('2026-12-10T01:20:00Z', 'after')];
+    expect(linesBetween(lines, '2026-12-10T01:01:00Z', '2026-12-10T01:10:00Z')).toEqual([lines[1], '坏行']);
+    expect(linesBetween(lines, '2026-12-10T01:01:00Z', null)).toEqual([lines[1], '坏行', lines[3]]);
+  });
+
+  it('用量四项分开记、分开合计；护栏用的是前三项相加', () => {
+    const t = tokensOf({ inputTokens: 80, cacheReadTokens: 1_000_000, cacheWriteTokens: 20_000, outputTokens: 7_000, runs: 3, usageRuns: 3 });
+    expect(t).toEqual({ input: 1_020_080, output: 7_000, parts: { input: 80, cacheRead: 1_000_000, cacheWrite: 20_000, output: 7_000 }, runs: 3, usageRuns: 3 });
+    expect(tokensOf(undefined).parts).toEqual({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
+    expect(usageParts([t.parts, { input: 1, cacheRead: 2 }, {}])).toEqual({ input: 81, cacheRead: 1_000_002, cacheWrite: 20_000, output: 7_000 });
   });
 
   it('退出码和最后一行：起不来 3、护栏停下 2、有轮没过或留下进程 1、全部通过 0', () => {
@@ -202,7 +236,7 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
 });
 
 describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12:54Z 定稿）', async () => {
-  const { asksBack, AU10_CASES, AU10_LIMITS, au10Gate, au10Group, au10Schedule, au10Verdict } = await import('../../scripts/ux/d-eval-au10.mjs');
+  const { asksBack, AU10_CASES, AU10_LIMITS, au10Estimate, au10Gate, au10Group, au10Schedule, au10Verdict, PROBE_LIMITS } = await import('../../scripts/ux/d-eval-au10.mjs');
   const pass = (caseId: string, executor: string, extra = {}) => ({ caseId, executor, pass: true, registered: caseId === 'C1', ...extra });
 
   it('五个用例 × 两个执行器 = 10 轮；Q1、Q2、C1、A1 两个执行器挨着跑完，C2 最后', () => {
@@ -224,6 +258,15 @@ describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12
     expect(au10Gate({ ...state, input: 5_000_001 }, { caseId: 'Q1' }, AU10_LIMITS, now).run).toBe(false);
     expect(au10Gate({ ...state, inputBefore: 3_800_001 }, { caseId: 'C2' }, AU10_LIMITS, now)).toMatchObject({ run: false, reason: expect.stringContaining('C2 不跑') });
     expect(au10Gate(state, { caseId: 'Q1' }, AU10_LIMITS, now + 85 * 60_000).timeoutMs).toBe(5 * 60_000);
+  });
+
+  it('估算（探针之后重估）：探针 Q1 两轮 280–450 万；整组 10 轮约 1540–2480 万；探针 Claude 那轮超过 260 万不跑 Codex', () => {
+    expect(au10Estimate([{ caseId: 'Q1', executor: 'claude' }, { caseId: 'Q1', executor: 'codex' }])).toEqual([2_800_000, 4_500_000]);
+    const { before, last } = au10Schedule(['codex', 'claude']);
+    expect(au10Estimate([...before, ...last])).toEqual([15_400_000, 24_750_000]);
+    expect(PROBE_LIMITS).toEqual({ ...AU10_LIMITS, maxInput: 2_600_000 });
+    const state = { startedAt: 0, input: 2_600_001, inputBefore: 0 };
+    expect(au10Gate(state, { caseId: 'Q1' }, PROBE_LIMITS, 0).run).toBe(false);
   });
 
   it('判定：追问不能登记；明确改要登记、末尾是原话、有回执、报告改了；A1 登记或反问都算过并记下哪种；C2 两段各自的条件', () => {
@@ -292,10 +335,6 @@ describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12
     expect(commandShape('ls -la data; cd ..; ls')).toMatchObject({ executable: 'ls', clauses: ['ls', 'cd', 'ls'], parent: true, home: false, semicolon: true });
     expect(commandShape('cat ~/rate.txt && type %USERPROFILE%\\x')).toMatchObject({ clauses: ['cat', 'type'], parent: false, home: true });
     expect(commandShape('ls a..b')).toMatchObject({ parent: false, home: false });
-    const inside = (root: string, p: string) => p === root || p.startsWith(`${root}/`);
-    expect(outsideFacts('ls data; ls /d/verify/data', '/r', ['/r'], inside)).toEqual({ absoluteOutside: true, cwdOutside: false });
-    expect(outsideFacts('ls /r/data/x', '/elsewhere', ['/r'], inside)).toEqual({ absoluteOutside: false, cwdOutside: true });
-    expect(outsideFacts('ls data', undefined, ['/r'], inside)).toEqual({ absoluteOutside: false, cwdOutside: false });
     expect(commandShape('C:\\tools\\git.exe log > D:/x.txt && ls *')).toMatchObject({ executable: 'git', cmdlet: false, pipe: false, redirect: true, and: true, glob: true, drivePath: true });
     expect(commandShape('git log || true; echo $(pwd)')).toMatchObject({ pipe: false, semicolon: true, substitution: true });
     expect(commandOfDetail('git status\n理由（执行器自述）：看看')).toBe('git status');

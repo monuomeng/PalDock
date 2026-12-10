@@ -47,6 +47,24 @@ export const AU10_CASES = [
 /** 护栏（定稿）：10 轮、总 90 分钟、单轮 10 分钟（C2 15 分钟）、累计输入超过 500 万停在当前轮之后、到 C2 之前超过 380 万不跑 C2。 */
 export const AU10_LIMITS = { maxMinutes: 90, roundMinutes: 10, c2Minutes: 15, maxInput: 5_000_000, c2SkipOver: 3_800_000 };
 
+/**
+ * 每轮输入的估算（2026-12-10 探针之后重估，三项相加：新输入 + 读缓存 + 写缓存）：探针 Q1 Claude 一轮 131 万、没跑完。
+ * Claude 每调一次工具就把整段上下文从缓存再读一遍（每次 2–4 万），一轮四五十次；Codex 只算没命中缓存的部分，按探针前的记录估。
+ * C2 有两段（先问再改、重开一次），按 1.5 倍。整组（5 个用例 × 2 个执行器）约 1540–2480 万（探针当天口头估的 1500–2000 万没算 C2 的 1.5 倍），远超 500 万的护栏。
+ */
+export const AU10_ESTIMATE = { claude: [1_800_000, 2_500_000], codex: [1_000_000, 2_000_000] };
+
+/** 一串轮次的输入估算 [下限, 上限]。 */
+export const au10Estimate = (rounds) =>
+  rounds.reduce(([lo, hi], r) => {
+    const [a, b] = AU10_ESTIMATE[r.executor] ?? [0, 0];
+    const k = r.caseId === 'C2' ? 1.5 : 1;
+    return [lo + a * k, hi + b * k];
+  }, [0, 0]);
+
+/** 探针的护栏：Claude 那轮之后累计超过 260 万（估算上限 250 万加一点）就不跑 Codex；最坏合计约 260 万 + Codex 200 万。 */
+export const PROBE_LIMITS = { ...AU10_LIMITS, maxInput: 2_600_000 };
+
 /** 轮次顺序：Q1、Q2、C1、A1 两个执行器挨着跑完，再跑 C2。 */
 export function au10Schedule(executors, only = null) {
   const pick = AU10_CASES.filter((c) => !only || only.includes(c.id));

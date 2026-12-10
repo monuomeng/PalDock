@@ -17,6 +17,7 @@
 //                               不 hold（C2）时多做 4 秒再交接
 //   [mock:au10-q] / -c / -a     （@ 的话后面）追问：在群里答；改要求：登记、改成按周、在群里说一声；拿不准：在群里反问一句
 //   重做那一轮（「改了这一步的要求」）：在原来的报告后面加一节按周的，再交接
+//   [mock:au10-ask-cd]         （和 au10-plan 一起）开发那一步的目标带 [mock:ask-cd 项目主目录]
 //   [mock:au10-test]            （测试）等 8 秒再交接达成（给 C2 留出第二句 @ 的时间）
 //   宿主的几种提示词先认：审阅交「通过」，开工会交空问题，答复轮按 @ 的话答或登记
 // 设备核对（scripts/ux/device-checks.mjs --fake 的 S9）：
@@ -132,7 +133,8 @@ async function au10Turn(text, call, cwd, steered) {
       title: REPORT_TITLE,
       goal: '写 docs/report.md，测试核对',
       nodes: [
-        { key: 'dev', role: 'developer', title: '写报告', goal: `写上个月的客户下单报告，存成 docs/report.md [mock:au10-dev${plan[1] ?? ''}]` },
+        // [mock:au10-ask-cd]：开发那一步先要两条去自己目录以外的命令（Claude 模拟执行器认 [mock:ask-cd 项目主目录]），验 d-eval 的代拒
+        { key: 'dev', role: 'developer', title: '写报告', goal: `写上个月的客户下单报告，存成 docs/report.md [mock:au10-dev${plan[1] ?? ''}]${text.includes('[mock:au10-ask-cd]') ? ` [mock:ask-cd ${cwd}]` : ''}` },
         { key: 'test', role: 'tester', title: '核对报告', goal: '核对 docs/report.md 写得对不对 [mock:au10-test]', dependsOn: ['dev'] },
       ],
     });

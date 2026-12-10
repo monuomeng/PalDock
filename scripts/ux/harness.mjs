@@ -191,6 +191,39 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
 }
 
 /** 进程还在不在。 */
+/** 这个进程带起来的整棵进程树：[{ pid, name }]，name 只有可执行文件名（不带路径和参数）。看不了进程表时为空。 */
+export function processTree(pid) {
+  let rows;
+  try {
+    rows =
+      process.platform === 'win32'
+        ? JSON.parse(execFileSync('powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json -Compress'], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 })).map((p) => [p.ProcessId, p.ParentProcessId, p.Name])
+        : execFileSync('ps', ['-axo', 'pid=,ppid=,comm='], { encoding: 'utf8' }).trim().split('\n').map((line) => line.trim().split(/\s+/)).map(([child, parent, ...name]) => [Number(child), Number(parent), name.join(' ')]);
+  } catch {
+    return [];
+  }
+  const names = new Map(rows.map(([child, , name]) => [child, String(name ?? '').split(/[\\/]/).pop()]));
+  const tree = new Set([pid]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [child, parent] of rows) if (tree.has(parent) && !tree.has(child)) tree.add(child), (grew = true);
+  }
+  tree.delete(pid);
+  return [...tree].map((child) => ({ pid: child, name: names.get(child) || null }));
+}
+
+/**
+ * 应用结束后进程树里还活着的：先等 firstMs 看一次，还有的再等 recheckMs 复查一次（子进程收尾慢的不算留下）。
+ * 返回 { count（复查后）, firstCount（第一次看到的）, names（复查后还在的可执行文件名，去重排序） }。
+ */
+export async function leftAfterStop(tree, firstMs = 3000, recheckMs = 7000) {
+  await sleep(firstMs);
+  const first = tree.filter((p) => alive(p.pid));
+  if (first.length > 0) await sleep(recheckMs);
+  const left = first.filter((p) => alive(p.pid));
+  return { count: left.length, firstCount: first.length, names: [...new Set(left.map((p) => p.name ?? '?'))].sort() };
+}
+
 export function alive(pid) {
   if (!pid) return false;
   try {

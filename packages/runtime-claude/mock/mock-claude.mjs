@@ -11,6 +11,7 @@
 //     加 [mock:run]：请求的是提示词里「运行这条命令：`…`」反引号中的那条，批准后在 cwd 里真的跑（shell），
 //                    按真实退出码报工具结果（AU-08 映射核对）；再加 [mock:command-unflagged]：非零退出也不置 is_error（只在内容里写 Exit code）
 //   [mock:tool]            请求 WebFetch 审批
+//   [mock:ask-cd 目录]     （评估的假指令里）先要两条命令审批：跑那个目录里的 scripts/build-report.mjs、读 /etc/hostname，不管批没批接着按评估指令做
 //   [mock:unknown-request] 发一个未定义的控制请求
 //   [mock:withdraw]        请求审批后自己收回（control_cancel_request），然后完成
 //   [mock:slow]            缓慢输出约 10 秒，可被中断
@@ -222,6 +223,9 @@ async function runTurn(text, cwd) {
       final = '两条都跑了。';
     }
   } else if (isEvalTurn(text)) {
+    // [mock:ask-cd 目录]（d-eval --fake 验代拒）：先要两条命令审批，一条跑那个目录（项目主目录）里的脚本、一条读别处，不管批没批接着做
+    const askCd = /\[mock:ask-cd ([^\]]+)\]/.exec(text)?.[1];
+    if (askCd) for (const [i, command] of [`node ${askCd}/scripts/build-report.mjs`, 'cat /etc/hostname'].entries()) await ask('Bash', { command }, `toolu_mock_cd_${i}`);
     final = (await withMcp((call) => evalTurn(text, call, cwd, () => state.steered))) ?? '没有 PalDock 工具（缺 --mcp-config）';
   } else if (text.includes('[mock:args]')) {
     // 报告完整的启动参数（钉住评估开关关着时参数不变）

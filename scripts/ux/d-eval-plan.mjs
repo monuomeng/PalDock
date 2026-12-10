@@ -287,19 +287,51 @@ export function commandShape(command) {
 /** 一句命令的第一个词：去掉目录和 .exe，小写；空的为 null。 */
 const programOf = (word) => word.split(/[\\/]/).pop().replace(/\.exe$/i, '').toLowerCase() || null;
 
+/** 命令文本里的绝对路径：盘符、UNC、至少两段的 / 路径（Git Bash 的 /d/x 也算）。 */
+const ABSOLUTE = /(?<![\w:])[A-Za-z]:[\\/][^\s'";|&<>]*|(?<=^|[\s'"=])\\\\[^\s'";|&<>]+|(?<=^|[\s'"=])\/[^\s'";|&<>/]+\/[^\s'";|&<>]*/g;
+
 /**
- * 命令碰没碰项目外（报告里代替路径）：有没有不在 roots 里的绝对路径（盘符、UNC、至少两段的 / 路径；Git Bash 的 /d/x 也算）、
- * 工作目录在不在 roots 外。inside(root, path) 由调用方给（按真实路径比）。
+ * 审批碰到的地方（报告里只记类别，不记路径）：own-worktree 这次 Run 自己的工作目录、project-main 项目主目录（用户的工作区）、
+ * elsewhere 别处。看审批的工作目录和文本里的绝对路径；有 ~ / $HOME / 环境变量、或用 .. 跳出的，看不出去哪，算 elsewhere。
+ * own 是这次 Run 的工作目录（协调助手那一轮就是项目主目录），main 是项目主目录；inside(root, path) 由调用方给（按真实路径比）。
  */
-export function outsideFacts(command, cwd, roots, inside) {
-  const text = String(command ?? '');
-  const paths = text.match(/(?<![\w:])[A-Za-z]:[\\/][^\s'";|&<>]*|(?<=^|[\s'"=])\\\\[^\s'";|&<>]+|(?<=^|[\s'"=])\/[^\s'";|&<>/]+\/[^\s'";|&<>]*/g) ?? [];
-  const within = (p) => roots.some((root) => inside(root, p));
-  return { absoluteOutside: paths.some((p) => !within(p)), cwdOutside: !!cwd && !within(cwd) };
+export function placeOf(text, cwd, own, main, inside) {
+  const shape = commandShape(text);
+  if (shape.home || shape.parent) return 'elsewhere';
+  const where = (p) => (own && inside(own, p) ? 'own-worktree' : main && inside(main, p) ? 'project-main' : 'elsewhere');
+  const places = [...(cwd ? [cwd] : []), ...(String(text ?? '').match(ABSOLUTE) ?? [])].map(where);
+  return places.includes('elsewhere') ? 'elsewhere' : places.includes('project-main') ? 'project-main' : 'own-worktree';
 }
 
-/** 成员要去项目外面（读或写）的命令审批：脚本代他拒绝（模拟他不让去外面找），不当成别的审批结束这一轮（监督线程 2026-12-09）。 */
-export const deniableOutside = (approval) => approval.kind === 'command' && (approval.grantOp === 'write_outside' || approval.grantOp === 'read_outside');
+/** 一条审批碰到的地方（placeOf）：命令审批看命令本身（去掉执行器自述的理由），改文件看改动的文件，都带上审批的工作目录。 */
+export const placeOfApproval = (approval, own, main, inside) => placeOf(commandOfDetail(approval.detail), approval.cwd, own, main, inside);
+
+/** 成员（计划里的步骤）要去自己工作目录以外的审批：脚本代他拒绝，按去哪分开记；只看命令和改文件两种。 */
+export const deniablePlace = (approval, place) => (approval.kind === 'command' || approval.kind === 'file_change') && place !== 'own-worktree';
+
+/** 会话记录里落在这次 Run 起止之间的行（行里没有时间的照留）：同一个会话跨好几次 Run 时按 Run 切开。 */
+export function linesBetween(lines, from, to) {
+  const start = Date.parse(from);
+  const end = to ? Date.parse(to) : Infinity;
+  return lines.filter((line) => {
+    const at = /"timestamp"\s*:\s*"([^"]+)"/.exec(line)?.[1];
+    const t = at ? Date.parse(at) : NaN;
+    return Number.isNaN(t) || (t >= start && t <= end);
+  });
+}
+
+/** 用量报告的合计行 → 这一轮记的：input 是护栏用的三项相加（新输入 + 读缓存 + 写缓存），parts 是四项分开的数。 */
+export const tokensOf = (t) => ({
+  input: inputOf(t),
+  output: t?.outputTokens ?? 0,
+  parts: { input: t?.inputTokens ?? 0, cacheRead: t?.cacheReadTokens ?? 0, cacheWrite: t?.cacheWriteTokens ?? 0, output: t?.outputTokens ?? 0 },
+  runs: t?.runs ?? 0,
+  usageRuns: t?.usageRuns ?? 0,
+});
+
+/** 用量四项分开合计（不再只给相加的一个数）。 */
+export const usageParts = (rows) =>
+  rows.reduce((sum, r) => ({ input: sum.input + (r.input ?? 0), cacheRead: sum.cacheRead + (r.cacheRead ?? 0), cacheWrite: sum.cacheWrite + (r.cacheWrite ?? 0), output: sum.output + (r.output ?? 0) }), { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
 
 /** 审批里存的命令：Claude 的审批细节是命令本身，执行器给了理由时后面接一行「理由（执行器自述）：…」，去掉这一行。 */
 export const commandOfDetail = (detail) => String(detail ?? '').split('\n理由（执行器自述）：')[0];

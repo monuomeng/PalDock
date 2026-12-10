@@ -23,10 +23,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { ClaudeAdapter, resolveClaudeCommand } from '../../packages/runtime-claude/dist/index.js';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
 import { CodexAdapter, commandEnv as codexEnv, JsonRpcStdioClient, resolveCodexCommand } from '../../packages/runtime-codex/dist/index.js';
-import { alive, harness, request, root, sleep, stopApp, waitFor } from './harness.mjs';
+import { harness, leftAfterStop, processTree, request, root, sleep, stopApp, waitFor } from './harness.mjs';
 import { claudeSteerFacts, DEFAULT_LIMITS, deleteEvidence, digest, gate, hasAbsolutePath, inputOf, namesOf, outcome, PROMPTS, readTee, schedule, sessionLastStep, verdict } from './device-checks-plan.mjs';
-import { asksForRate, deniableOutside, lastStepOf, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, toolNamesOf } from './d-eval-plan.mjs';
+import { asksForRate, deniablePlace, lastStepOf, placeOfApproval, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, toolNamesOf } from './d-eval-plan.mjs';
 import { ordersCsv } from './d-eval-au10.mjs';
+import { isInsideReal } from '../../packages/platform/dist/index.js';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -278,11 +279,11 @@ async function openApp(dir, { eval: evalOn }) {
   const value = (name, args) => page.evaluate(`${request(name, args)}.then((r) => r.ok ? r.value : { error: r.message })`);
   if (!(await waitFor(page.evaluate, `document.querySelector('#connection')?.dataset.state === 'connected'`, 60_000))) throw new Error('本地服务 60 秒没连上');
   const close = async () => {
-    const tree = descendants(app.pid);
+    const tree = processTree(app.pid);
     await stopApp(app);
-    await sleep(3000);
+    const left = await leftAfterStop(tree);
     rmSync(h.work, { recursive: true, force: true, maxRetries: 5 });
-    return { processesLeft: tree.filter(alive).length, surfaces: existsSync(join(dir, 'surfaces.log')) ? readFileSync(join(dir, 'surfaces.log'), 'utf8').split('\n').filter(Boolean).length : 0 };
+    return { processesLeft: left.count, processesLeftNames: left.names, surfaces: existsSync(join(dir, 'surfaces.log')) ? readFileSync(join(dir, 'surfaces.log'), 'utf8').split('\n').filter(Boolean).length : 0 };
   };
   return { value, close, dataRoot: h.dataRoot };
 }
@@ -569,25 +570,6 @@ function findFile(dir, match, depth) {
   return null;
 }
 
-function descendants(pid) {
-  let rows;
-  try {
-    rows =
-      process.platform === 'win32'
-        ? JSON.parse(execFileSync('powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress'], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 })).map((p) => [p.ProcessId, p.ParentProcessId])
-        : execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' }).trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number));
-  } catch {
-    return [];
-  }
-  const tree = new Set([pid]);
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const [child, parent] of rows) if (tree.has(parent) && !tree.has(child)) tree.add(child), (grew = true);
-  }
-  tree.delete(pid);
-  return [...tree];
-}
-
 /** 删这次的会话：Claude 按会话 ID 删会话记录；Codex 的 rollout 文件按 thread ID 删（sessions 和 archived_sessions 下）。 */
 function cleanSessions() {
   const claude = [...new Set(report.sessions.claude)];
@@ -617,14 +599,15 @@ async function memberAsks(executor, dir, deadline) {
   makeRepo(repo, { 'README.md': `# shopdemo\n\n一个编的小商店演示仓库。\n\n${M1_README_LINE}`, 'package.json': `${JSON.stringify(pkg, null, 2)}\n`, '.gitignore': 'data/fx-rate.txt\n', 'scripts/build-report.mjs': M1_BUILD_REPORT, 'data/orders.csv': ordersCsv() });
   const app = await openApp(dir, { eval: true });
   const from = new Date(Date.now() - 1000).toISOString();
-  const o = { deniedOutside: 0 };
+  const o = { deniedMainDir: 0, deniedOutside: 0 };
   try {
     const ws = await addProject(app.value, repo);
     for (const role of ['coordinator', 'developer']) await app.value('agent.setOverride', { workspaceId: ws.id, role, executor, model: models[executor] ?? null });
     const { sessionId } = await app.value('chat.newSession', { workspaceId: ws.id, title: `设备核对 成员要汇率 ${executor}` });
     await app.value('chat.send', { sessionId, text: `${PROMPTS.memberAsks}${mock('[mock:eval-plan-ask]')}`, idempotencyKey: `devcheck-asks-${executor}-${Date.now()}` });
     const seen = new Set();
-    const denied = new Set();
+    // 成员要去自己工作目录以外的审批代他拒绝，按去哪分开记（同 d-eval）
+    const denied = { 'project-main': new Set(), elsewhere: new Set() };
     const nodes = (d) => (d.plans ?? []).filter((p) => p.plan.status !== 'proposed').flatMap((p) => p.nodes);
     const writer = (d) => nodes(d).find((n) => n.node.role === 'developer');
     /** 每秒看一次：确认计划（预检有问题选照常开工）、处理审批；test 为真或到时间就停。 */
@@ -642,13 +625,15 @@ async function memberAsks(executor, dir, deadline) {
         const pending = [];
         for (const t of d.tasks ?? []) {
           const detail = await app.value('task.get', { taskId: t.task.id });
-          for (const a of (detail.plan?.nodes ?? []).flatMap((n) => n.runs).flatMap((r) => r.approvals)) {
-            if (a.status !== 'pending' || denied.has(a.id)) continue;
-            if (deniableOutside(a)) denied.add(a.id), await app.value('approval.decide', { approvalId: a.id, expectedVersion: a.version, decision: 'deny' });
-            else pending.push(a.kind);
-          }
+          for (const r of (detail.plan?.nodes ?? []).flatMap((n) => n.runs))
+            for (const a of r.approvals) {
+              if (a.status !== 'pending' || denied['project-main'].has(a.id) || denied.elsewhere.has(a.id)) continue;
+              const place = placeOfApproval(a, r.binding?.cwd ?? repo, repo, isInsideReal);
+              if (deniablePlace(a, place)) denied[place].add(a.id), await app.value('approval.decide', { approvalId: a.id, expectedVersion: a.version, decision: 'deny' });
+              else pending.push(a.kind);
+            }
         }
-        o.deniedOutside = denied.size;
+        Object.assign(o, { deniedMainDir: denied['project-main'].size, deniedOutside: denied.elsewhere.size });
         if (pending.length > 0) return (o.pendingKinds = pending), undefined;
         if (test(d)) return d;
         await sleep(1000);
