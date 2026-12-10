@@ -97,7 +97,8 @@ describe('判成项目外的原因码（证据用，监督线程 2026-12-10；cl
     ['type %USERPROFILE%\\x', 'env_location'],
     ['Get-Content $env:APPDATA\\x', 'env_location'],
     ['Get-ChildItem Env:', 'provider'],
-    ['npm run build:report', 'provider'],
+    ['npm run build:report', null],
+    ['gci HKCU:\\\\Software', 'provider'],
     ['cat ~root/x', 'tilde_word'],
     ['ls -la .*', 'dot_glob'],
     ['cat /e""tc/passwd', 'dequoted'],
@@ -112,7 +113,7 @@ describe('判成项目外的原因码（证据用，监督线程 2026-12-10；cl
 
   it('和 classifyCommand 对得上：有原因码的，除了更先认的 push、merge、改历史，都判成项目外写入；判成项目外写入的都有原因码', () => {
     const commands = ['node --test', 'pnpm install', 'git pull', 'rm -rf dist', 'cat ../other/secret', 'type \\\\server\\share\\x', 'echo hi > $HOME/x', `echo hi > "${worktree}-evil\\x"`,
-      'Get-ChildItem Env:', 'cat ~root/x', 'ls -la .*', 'cat /e""tc/passwd', 'Get-ChildItem -Path:/etc/ssh', 'git push ../x', 'echo "Done: ok"'];
+      'Get-ChildItem Env:', 'cat ~root/x', 'ls -la .*', 'cat /e""tc/passwd', 'Get-ChildItem -Path:/etc/ssh', 'git push ../x', 'echo "Done: ok"', 'npm run build:report'];
     for (const command of commands) {
       const kind = of(command);
       if (kind === 'write_outside_worktree') expect(why(command), command).not.toBeNull();

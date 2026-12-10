@@ -1458,3 +1458,21 @@ render-checks 新增 1 条（按钮只对正在干活的成员出、空说明不
 - **会跟着变的**：readOnlyCheck 用的是同一个函数。收窄以后，`grep -n "TODO:" src` 这类命令重新算只读，协调助手那一轮可以自己放行。这是有意的，但也是开关外面的行为变化，要一起告诉 Willem。
 - **做法（定了以后再做）**：单独一个提交，只改 shell-words.ts 的 PROVIDER 和 touchesProvider，单独加一组用例：上面每一条拦截，加误判对照。classifyCommand 和 readOnlyCheck 的其它判断不动。
 - **顺带看到的另一处（不是这次的事，也还没改）**：`cat ${env:USERPROFILE}/x` 这种带花括号的 PowerShell 环境变量写法，ENV_LOCATION 只认 `$env:` 和 `${HOME}`，认不出来。所以 classifyCommand 会判成在工作目录里跑命令，readOnlyCheck 判成「不是只读」。对按授权放行普通命令的成员来说，这可能被直接放行。要不要补，请你定。
+
+## touchesProvider 收窄（已改，2026-12-10，监督线程 02:44Z 定，开关外面的宿主规则）
+
+- **按上一节的方案做了**：只认下面几种写法，git 那一句照旧不看。
+  - 已知驱动器名加冒号，名单在方案的基础上加了模块自带的 AD、IIS、SQLSERVER。
+  - `名字:\`、`名字:/`，网址的 `://` 除外。
+  - `名字::`。
+  - 命令里有 New-PSDrive 或 ndr，整条算项目外。
+- **用例**：shell-words.test.ts 里单独一组。
+  - 第三轮探测的 8 条，还有另比的 11 条，都照样拦住。
+  - 模块驱动器、新建驱动器也拦住。
+  - 误判对照放过了：build:report、test:unit、"Done: x"、"Note: ok"、-Pattern "rate:"、grep "TODO:"。
+  - 漏掉的写法也写成了用例：`gci Proj:`。
+- **会漏掉的两类**：
+  - profile 或模块里事先建好的自定义驱动器，只写名字加冒号、不带斜杠就用。
+  - 同一会话里前一条命令建、后一条才用的驱动器。后一条看不出来，但建的那一条会被拦。
+- **readOnlyCheck 跟着变**：带普通冒号词的只读命令重新算只读，例如 `Select-String -Pattern "rate:" data.txt`、`Get-Content data.txt | Select-String "rate:"`、`echo Done: ok`，协调助手那一轮可以自己放行。
+- **更正上一节的一个例子**：grep、rg 本来就不在只读名单里，所以 `grep "TODO:"` 不会因为这次收窄变成只读。收窄以后它只是不再被判成项目外。

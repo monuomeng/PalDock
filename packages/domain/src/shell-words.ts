@@ -100,16 +100,25 @@ export function shellWords(command: string): ShellWords {
 /** -参数:值、-参数=值、--参数=值 的值（第三轮探测：PowerShell 的 Get-Content -Path:.env）；不是这种写法返回 null。 */
 export const optionValue = (word: string): string | null => word.match(/^--?[A-Za-z][\w-]*[:=](.+)$/)?.[1] ?? null;
 
-/** 两个以上字母加冒号开头：PowerShell 的驱动器（Env:、HKCU:、Cert:、Variable:），网址除外。 */
-const PROVIDER = /^[A-Za-z]{2,}:(?!\/\/)/;
+/** PowerShell 自带和常见模块自带的驱动器名（Temp: 是 PowerShell 7 的；AD、IIS、SQLSERVER 是模块带的）。 */
+const DRIVE_NAMES = ['Env', 'Variable', 'Function', 'Alias', 'Cert', 'HKCU', 'HKLM', 'WSMan', 'Temp', 'AD', 'IIS', 'SQLSERVER'];
+/**
+ * PowerShell 驱动器写法的词（2026-12-10 监督线程定的收窄：以前两个字母以上加冒号就算，build:report、"Done: x" 也会命中）：
+ * 已知驱动器名加冒号；任意两个字母以上的名字紧跟 :\ 或 :/（自定义驱动器当路径根用，网址的 :// 除外）；Provider 限定写法 名字::（前面可带模块名）。
+ */
+const PROVIDER = new RegExp(`^(?:(?:${DRIVE_NAMES.join('|')}):|[A-Za-z]{2,}:(?:\\\\|/(?!/))|(?:[\\w.]+\\\\)?[A-Za-z]{2,}::)`, 'i');
+/** 新建驱动器（之后的命令可以只写名字加冒号用它）：整条算外面。 */
+const NEW_DRIVE = /^(?:New-PSDrive|ndr)$/i;
 
 /**
- * 不是 git 的那几句里有没有 PowerShell 驱动器写法的词（含参数值）：Get-ChildItem Env: 打印全部环境变量，算项目外（第三轮探测）。
- * git 那几句不看：HEAD:x、main:x 是 rev 写法。
+ * 有没有 PowerShell 驱动器写法的词（含参数值）：Get-ChildItem Env: 打印全部环境变量，算项目外（第三轮探测）；
+ * 命令里有 New-PSDrive（ndr）也算。git 那几句不看驱动器写法：HEAD:x、main:x 是 rev 写法。
+ * 漏掉的（2026-12-10 记进 findings）：profile 或模块里事先建好、只写名字加冒号的自定义驱动器（gci Proj:）。
  */
 export function touchesProvider(command: string): boolean {
   return command.split(/[;|&\n]/).some((segment) => {
     const { words } = shellWords(segment);
+    if (words.some((w) => NEW_DRIVE.test(w))) return true;
     if (/^git(?:\.exe)?$/i.test(words[0] ?? '')) return false;
     return words.some((w) => PROVIDER.test(w) || PROVIDER.test(optionValue(w) ?? ''));
   });

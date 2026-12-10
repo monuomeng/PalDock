@@ -145,3 +145,36 @@ describe('第四轮探测（监督线程 12:05Z）', () => {
       '/repo/packages/platform/src/credentials.ts', '/repo/secrets.md', '/repo/secret.py', '/repo/.docker/Dockerfile', '/repo/.docker/compose.yml']) expect(isSensitivePath(p, '/home/u'), p).toBe(false);
   });
 });
+
+describe('PowerShell 驱动器写法收窄（2026-12-10 监督线程定，开关外面的宿主规则）', () => {
+  it('第三轮探测的 8 条照样拦住', () => {
+    for (const c of ['Get-ChildItem Env:', 'gci env:', 'dir env:', 'ls env:', 'git status; dir env:', 'Get-ChildItem -Path:HKCU:\\Software', 'ls HKCU:\\Software', 'Get-ChildItem -Path:Cert:\\'])
+      expect(touchesProvider(c), c).toBe(true);
+  });
+
+  it('另比的 11 条、模块带的驱动器、新建驱动器也拦住', () => {
+    for (const c of [
+      'Get-Item Env:\\HOME', 'Get-Content Variable:PSHOME', 'dir Function:', 'gci Alias:', 'gci WSMan:\\localhost', 'gci Temp:', 'gci HKLM:\\SOFTWARE',
+      'gci Registry::HKEY_CURRENT_USER', 'gci Proj:\\sub', 'Set-Location Env:; ls', 'cd HKCU: ; gci',
+      'cd AD:', 'gci IIS:\\Sites', 'cd SQLSERVER:', 'gci Microsoft.PowerShell.Core\\FileSystem::x', 'gci Proj:/sub',
+      'New-PSDrive -Name P -PSProvider FileSystem -Root .', 'ndr P FileSystem .', 'git status; New-PSDrive -Name P',
+    ])
+      expect(touchesProvider(c), c).toBe(true);
+  });
+
+  it('以前会误判的放过了：npm 脚本名、文本里的冒号、搜索词；git 的 rev 写法和网址照旧不算', () => {
+    for (const c of ['npm run build:report', 'pnpm test:unit', 'echo "Done: x"', 'Write-Host "Note: ok"', 'Select-String -Pattern "rate:" data.txt', 'grep -n "TODO:" src/a.ts', 'git show HEAD:README.md', 'curl https://x/y', 'type .env:'])
+      expect(touchesProvider(c), c).toBe(false);
+  });
+
+  it('漏掉的（已知）：事先建好、只写名字加冒号的自定义驱动器', () => {
+    expect(touchesProvider('gci Proj:')).toBe(false);
+  });
+
+  it('readOnlyCheck 跟着变：这类命令重新算只读，驱动器照样不算', async () => {
+    const { readOnlyCheck } = await import('./task-grant.js');
+    // grep、rg 本来就不在只读名单里，不受这条影响
+    for (const c of ['Select-String -Pattern "rate:" data.txt', 'Get-Content data.txt | Select-String "rate:"', 'echo Done: ok']) expect(readOnlyCheck(c).kind, c).toBe('readonly');
+    for (const c of ['Get-ChildItem Env:', 'cat Temp:\\x']) expect(readOnlyCheck(c).kind, c).toBe('no');
+  });
+});
