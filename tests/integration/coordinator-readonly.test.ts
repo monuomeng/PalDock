@@ -292,11 +292,12 @@ describe('协调助手的命令审批（RunSupervisor）', () => {
     setCoordinatorEval(true);
     const run = await turnIn(store.tasks.ensureWorkspace('repo', repo).id);
     expect(run.request.instructions).toContain('不自己跑测试或构建');
-    for (const c of ['pnpm test', 'node --test packages/api/test/demo.test.js', 'node --test packages\\api\\test\\demo.test.js', 'npx vitest run src']) expect(await decide(run, c, repo), c).toBe('deny');
-    expect(audits()).toEqual(Array(4).fill('deny:coordinator_test'));
+    // 2026-12-10：带 cd、结尾 echo $? 的测试命令也算（cd 到哪都拒，不放行）
+    for (const c of ['pnpm test', 'node --test packages/api/test/demo.test.js', 'node --test packages\\api\\test\\demo.test.js', 'npx vitest run src', `cd "${repo}" && pnpm test; echo EXIT=$?`, 'cd /tmp && pnpm test']) expect(await decide(run, c, repo), c).toBe('deny');
+    expect(audits()).toEqual(Array(6).fill('deny:coordinator_test'));
     // 测试入口带了能换掉要跑的东西的参数：不算测试命令，照旧问你（不扩大拒绝范围，也不放行）
     for (const c of ['node --test --require ./x.cjs', 'npm run build']) expect(await decide(run, c, repo), c).toBe('ask');
-    expect(audits()).toHaveLength(4);
+    expect(audits()).toHaveLength(6);
   });
 
   it('开关关着：和以前一样每条都问', async () => {

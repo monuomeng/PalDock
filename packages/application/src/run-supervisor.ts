@@ -56,7 +56,7 @@ import {
   routeByGrant,
   scopeBrief,
   scopeFingerprint,
-  isAutoApproved, isGitWrite, isTestCommand, outOfScope, P1_DEFAULTS,
+  isAutoApproved, isGitWrite, outOfScope, testCommandOf, P1_DEFAULTS,
   commandWords,
   protectedWriteHit,
   readOnlyCheck,
@@ -133,6 +133,19 @@ const READONLY_ROLE_OTHER_COMMANDS: 'grant' | 'ask_user' = 'grant';
 
 /** 单人模式里这一轮启动的进程随这一轮结束被结束时，宿主在对话里说的一句（AU-14，监督线程选 B）。 */
 export const SOLO_LEFTOVER_HINT = '这一轮启动的进程随这一轮结束被结束了；要一直运行，请在项目设置里改用团队模式，由 PalDock 托管';
+
+/**
+ * 跑测试的命令（testCommandOf），带 cd 的要 cd 到这一轮自己的工作目录 own 之内（按真实路径，相对路径从 base 算）才算
+ * （2026-12-10 第四次探针之后放宽，开关外面的宿主规则：审阅那一轮 `cd 项目目录 && npm run test:report; echo EXIT=$?` 问了你）。
+ */
+function runsTestsIn(command: string, own: string, base: string): boolean {
+  const shape = testCommandOf(command);
+  if (!shape) return false;
+  if (shape.cd === null) return true;
+  // 目录要存在：isInsideReal 对不存在的路径按最近的存在的上级算，目录都不存在时问一下
+  const target = resolve(base, shape.cd);
+  return !!statSync(target, { throwIfNoEntry: false })?.isDirectory() && isInsideReal(own, target);
+}
 
 /** 只读的请求：只读工具（带读路径），或每一句都只读的命令（AU-16 个人空间用）。 */
 function readsOnly(request: RuntimeApprovalRequest): boolean {
@@ -1563,7 +1576,7 @@ export class RunSupervisor {
       // 只读命令按协调助手那条判断放行（只碰这一轮的工作目录和项目目录里不敏感的路径），跑测试的放行；
       // 别的命令、读别处的、说不准的和其他种类的权限请求一律问你（改文件上面已拒）
       if (live.reply) {
-        if (request.kind === 'command' && (this.replyReadsOnly(live, request.command ?? '', request.cwd ?? own) || isTestCommand(request.command ?? ''))) {
+        if (request.kind === 'command' && (this.replyReadsOnly(live, request.command ?? '', request.cwd ?? own) || runsTestsIn(request.command ?? '', own, request.cwd ?? own))) {
           this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:reply_readonly');
           return this.reply(live, request.nativeRequestId, 'allow_once');
         }
@@ -1571,7 +1584,7 @@ export class RunSupervisor {
       }
       // 只读角色（调研、审阅）的 Claude 命令：宿主判定只读的、跑测试的才直接放行；别的命令可能写文件，
       // 按改文件走授权（能代批的交协调助手，否则问你；审阅没有任务授权，一律问你）（Willem 2026-12-04 09:46Z 选定）
-      const readonlyWrites = live.policy.isolation === 'readonly' && live.run.runtime === 'claude' && request.kind === 'command' && check !== 'readonly' && !isTestCommand(request.command ?? '');
+      const readonlyWrites = live.policy.isolation === 'readonly' && live.run.runtime === 'claude' && request.kind === 'command' && check !== 'readonly' && !runsTestsIn(request.command ?? '', own, request.cwd ?? own);
       const auto =
         !uncertain &&
         !readonlyWrites &&
@@ -1611,9 +1624,9 @@ export class RunSupervisor {
     return coordinatorEvalOn() && live.mode === 'conversation' && !live.grant && !isPersonalSpace(this.deps.store, live.task.workspaceId);
   }
 
-  /** 协调助手那一轮要跑测试（isTestCommand 认的；路径写反斜杠的也算）。 */
+  /** 协调助手那一轮要跑测试（testCommandOf 认的，带不带 cd、cd 到哪都算；路径写反斜杠的也算）。 */
   private coordinatorRunsTests(live: LiveRun, request: RuntimeApprovalRequest): boolean {
-    return request.kind === 'command' && !!request.command && this.coordinatorReadOnlyRound(live) && isTestCommand(request.command.replace(/\\/g, '/'));
+    return request.kind === 'command' && !!request.command && this.coordinatorReadOnlyRound(live) && testCommandOf(request.command.replace(/\\/g, '/')) !== null;
   }
 
   /** 评估开关开着、协调助手的对话 Run（没有任务授权、不是个人空间）要跑的命令，按 coordinatorReadOnly 判断能不能直接放行。 */

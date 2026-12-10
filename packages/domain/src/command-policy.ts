@@ -167,8 +167,38 @@ function riskyTestArg(arg: string, runner: TestRunner): boolean {
   return !arg.startsWith('--') && (runner === 'dotnet' ? DOTNET_SHORT : RISKY_SHORT).test(name);
 }
 
+/**
+ * 跑测试的命令前后可以多出的写法（2026-12-10 第四次探针之后放宽，开关外面的宿主规则）：
+ * 开头一个 `cd 目录 &&`：不带引号的目录只许字母（含中文等）、数字和 _ . / : @ + -（反斜杠、花括号这些 shell 会转义或展开的都不算，
+ * Windows 带反斜杠的路径要放在引号里）；带引号的不能有 ~、$、通配符、反引号、% 变量，不能以反斜杠结尾，双引号里另外不能有 !；
+ * 结尾 ` 2>&1`，和 / 或 `; echo 一个词`（词里只有字母数字、_ = : - 和 `$?`，可以带双引号）。别的复合写法照旧不算。
+ */
+const TEST_CD = /^cd[ \t]+(?:"([^"$`~*?[\]%!]*[^"$`~*?[\]%!\\])"|'([^'$`~*?[\]%]*[^'$`~*?[\]%\\])'|([\p{L}\p{N}_./:@+-]+))[ \t]*&&[ \t]*/u;
+const ECHO_WORD = String.raw`(?:[\w=:-]|\$\?)+`;
+const TEST_TAIL = new RegExp(String.raw`(?:[ \t]+2>&1)?(?:[ \t]*;[ \t]*echo[ \t]+(?:"${ECHO_WORD}"|${ECHO_WORD}))?[ \t]*$`);
+
+/**
+ * 跑测试的命令（isTestCommand 的白名单加上 TEST_CD、TEST_TAIL 两种写法）：是的返回 cd 的目录（没有 cd 为 null），不是的返回 null。
+ * cd 的目录在不在这一轮自己的工作目录里由调用方按真实路径判断。
+ */
+export function testCommandOf(command: string): { cd: string | null } | null {
+  if (/[\r\n]/.test(command)) return null; // 第二行就是另一条命令
+  let text = command.trim();
+  const prefix = TEST_CD.exec(text);
+  if (prefix) text = text.slice(prefix[0].length);
+  const cd = prefix ? (prefix[1] ?? prefix[2] ?? prefix[3]!) : null;
+  if (cd?.startsWith('-')) return null; // cd - 回到上一个目录，cd -P 之类是参数
+  const tail = TEST_TAIL.exec(text)!;
+  return isTestEntry(text.slice(0, tail.index)) ? { cd } : null;
+}
+
+/** 跑测试的命令、而且没有 cd（testCommandOf）。 */
 export function isTestCommand(command: string): boolean {
-  if (/[\r\n]/.test(command)) return false; // 第二行就是另一条命令
+  return testCommandOf(command)?.cd === null;
+}
+
+/** 测试入口加普通词参数（12-04 的白名单本体）。 */
+function isTestEntry(command: string): boolean {
   const text = command.trim();
   const entry = TEST_ENTRY.exec(text);
   if (!entry) return false;

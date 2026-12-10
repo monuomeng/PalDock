@@ -906,6 +906,34 @@ describe('Claude 成员各类命令宿主怎么处理（Willem 2026-12-04 09:46Z
     expect(await handling(run, command('pnpm test -- --reporter=dot', cwd))).toBe(`放行:${ALLOW}`);
   });
 
+  // 2026-12-10 第四次探针：审阅那一轮 `cd 项目目录 && npm run test:report; echo EXIT=$?` 问了你。开头一个 cd 到自己工作目录之内、
+  // 结尾 2>&1 / ; echo 带 $? 的一个词，现在也按跑测试放行并记审计；cd 到别处的照旧问你（开关外面的宿主规则）
+  for (const mode of ['worktree', 'current'] as const) {
+    it(`调研（只读，${mode === 'current' ? '当前工作区' : '独立 worktree'}）跑带 cd 的复合测试命令：cd 到自己目录之内放行，cd 到别处照旧问你`, async () => {
+      await setup();
+      if (mode === 'current') {
+        const ws = store.tasks.getWorkspace(workspaceId)!;
+        store.tasks.setWorkspaceMode(ws.id, ws.version, 'current');
+      }
+      store.agents.setOverride(workspaceId, 'researcher', 'claude');
+      const { run } = await startNode('researcher', () => claude);
+      const cwd = run.request.cwd;
+      const elsewhere = mkdtempSync(join(tmpdir(), 'pd-elsewhere-'));
+      try {
+        mkdirSync(join(cwd, 'sub'), { recursive: true });
+        for (const c of [`cd "${cwd}" && npm run test:report; echo EXIT=$?`, `cd ${cwd} && pnpm test 2>&1`, 'npm test 2>&1; echo "exit=$?"', 'cd . && npm test', 'cd sub && npm test']) {
+          expect(await handling(run, command(c, cwd)), c).toBe(`放行:${ALLOW}`);
+        }
+        // 目录不存在的也问（isInsideReal 对不存在的路径按最近的存在的上级算）
+        for (const c of [`cd "${elsewhere}" && npm test; echo EXIT=$?`, 'cd .. && npm test', 'npm test; echo $LASTEXITCODE', `cd "${cwd}" && npm test && rm a.txt`, 'cd missing && npm test']) {
+          expect(await handling(run, command(c, cwd)), c).toMatch(/^问你:/);
+        }
+      } finally {
+        rmSync(elsewhere, { recursive: true, force: true });
+      }
+    });
+  }
+
   // 监督线程 2026-12-04 11:15Z：引号拼接骗过了分类（cat /e""tc/passwd 被当成工作目录里的命令）
   it('调研（只读）用引号拼出项目外的路径：宿主不直接放行', async () => {
     await setup();
@@ -984,6 +1012,9 @@ describe('答复轮里的权限请求宿主怎么处理（AU-09 3b）', () => {
           redirect: await handling(reply, command('echo a > f', cwd)),
           status: await handling(reply, command('git status', cwd)),
           test: await handling(reply, command('pnpm test', cwd)),
+          // 2026-12-10：带 cd 到这一轮工作目录、结尾 echo $? 的也按跑测试放行；cd 到上一级的照旧问你
+          testCd: await handling(reply, command(`cd "${cwd}" && pnpm test; echo EXIT=$?`, cwd)),
+          testUp: await handling(reply, command('cd .. && pnpm test', cwd)),
           edit: await handling(reply, { kind: 'file_change', summary: '改 README', paths: [join(cwd, 'README.md')] }),
           network: await handling(reply, { kind: 'permissions', summary: '联网', network: true } as Omit<RuntimeApprovalRequest, 'nativeRequestId'>),
         };
@@ -992,6 +1023,8 @@ describe('答复轮里的权限请求宿主怎么处理（AU-09 3b）', () => {
           redirect: '问你',
           status: '放行:allow:reply_readonly',
           test: '放行:allow:reply_readonly',
+          testCd: '放行:allow:reply_readonly',
+          testUp: '问你',
           edit: '拒绝:deny:readonly',
           network: '问你',
         });

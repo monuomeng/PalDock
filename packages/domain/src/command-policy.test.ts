@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { classifyRisk, type OperationKind } from './approval-policy.js';
-import { classifyCommand, isAutoApproved, isTestCommand, outsideReason } from './command-policy.js';
+import { classifyCommand, isAutoApproved, isTestCommand, outsideReason, testCommandOf } from './command-policy.js';
 
 /** 测试用的路径判断：统一斜杠、大小写不敏感；相对路径按在 worktree 内。 */
 function isInside(root: string, path: string): boolean {
@@ -185,6 +185,46 @@ describe('跑测试的命令（2026-12-04：只读角色的 Claude 跑它照样�
     no(['npx mocha -n require=./x', 'npx mocha --reporter-option=output=README.md', 'npx mocha -O output=x', 'npx mocha --package=x.json', 'pytest --debug=x.log', 'pytest --cov-report=html:src', 'pytest --pyargs os']);
     no(['mvn test install', 'mvn test deploy', 'gradlew test publish', 'gradlew test clean', 'gradlew test --scan', 'gradle test --tests com.Foo', 'dotnet test -s x.runsettings', 'dotnet test -e DOTNET_STARTUP_HOOKS=x.dll', 'dotnet test -- RunConfiguration.ResultsDirectory=x', 'bun test']);
     no(['cargo test -Zunstable-options', 'cargo test --target-dir=x', 'dotnet test --logger=trx', 'dotnet test --results-directory=x', 'dotnet test --diag=x', 'dotnet test --settings=x', 'mvn test -Dexec=x', 'mvn test -DskipTests', 'gradlew test --init-script=x', 'gradlew test -Ix', 'gradlew test -p x']);
+  });
+});
+
+describe('跑测试的命令前后多出的写法（2026-12-10 第四次探针之后放宽，开关外面的宿主规则）', () => {
+  it('开头一个 cd 目录 &&、结尾 2>&1 和 / 或 ; echo 带 $? 的一个词：算，返回 cd 的目录（在不在自己目录里由调用方判断）', () => {
+    const cases: [string, string | null][] = [
+      ['cd "/w/shop" && npm run test:report; echo EXIT=$?', '/w/shop'],
+      ['cd /w/shop && npm test', '/w/shop'],
+      ["cd 'C:\\w\\shop dir' && pnpm test", 'C:\\w\\shop dir'],
+      ['cd "C:\\w\\shop" && npm test', 'C:\\w\\shop'],
+      ['cd 项目/报表_1.2@x+y-z:a && npm test', '项目/报表_1.2@x+y-z:a'],
+      // 无害、接受（监督线程 2026-12-10）
+      ['npm test; echo $?$?', null],
+      ['npm test; echo -e', null],
+      ['cd packages/api && npx vitest run', 'packages/api'],
+      ['cd .. && npm test', '..'],
+      ['npm test 2>&1', null],
+      ['npm test; echo $?', null],
+      ['npm run test:report; echo "exit=$?"', null],
+      ['npm test 2>&1; echo EXIT_CODE:$?', null],
+      ['  cd x  &&  npm test 2>&1 ;  echo "rc=$?"  ', 'x'],
+      ['npm test; echo done', null],
+    ];
+    for (const [c, cd] of cases) expect(testCommandOf(c), c).toEqual({ cd });
+    // 不带 cd 的才算 isTestCommand；带 cd 的要调用方按目录判断
+    expect(isTestCommand('npm test 2>&1; echo $?')).toBe(true);
+    expect(isTestCommand('cd /w/shop && npm test')).toBe(false);
+  });
+
+  it('别的复合写法照旧不算：管道、重定向到文件、第二条命令、&& 接别的、命令替换、别的变量、换行、cd 带 ~ / 变量 / 通配 / 参数', () => {
+    for (const c of [
+      'npm test; echo $LASTEXITCODE', 'npm test; echo a b', 'npm test; echo $HOME', 'npm test; echo "$(whoami)"', 'npm test; echo `whoami`', 'npm test; echo "a"b', "npm test; echo 'x'",
+      'npm test 2>&1 | tee x', 'npm test > out.txt 2>&1', 'npm test 2>&1 > x', 'npm test 2>&1 2>&1', 'npm test && echo ok', 'npm test; rm x', 'npm test; echo $?; rm x', 'npm test; echo x; echo y', 'npm test; echo x &',
+      'cd ~/x && npm test', 'cd $HOME && npm test', 'cd "$HOME" && npm test', 'cd * && npm test', 'cd a && cd b && npm test', 'cd a; npm test', 'cd - && npm test', 'cd -P a && npm test',
+      // 监督线程 2026-12-10 在 2d219e2 上找到的洞：不带引号的反斜杠（bash 去掉转义后是 ../../outside）、花括号展开（bash 3.2 取第一个）、
+      // 双引号里以反斜杠结尾（\" 是转义引号）；不带引号的只认字母数字和 _ . / : @ + -
+      'cd \\.\\./\\.\\./outside && npm test', 'cd {..,x}/y && npm test', 'cd "a\\" && npm test; echo "x"', "cd 'a\\' && npm test", 'cd #x && npm test', 'cd =ls && npm test', 'cd a\\ b && npm test',
+      'cd C:\\w\\shop && npm test', 'cd a,b && npm test', 'cd a!b && npm test', 'cd "a!b" && npm test', 'cd a^b && npm test',
+      'cd %USERPROFILE% && npm test', 'cd `pwd` && npm test', 'cd $(pwd) && npm test', 'cd (x) && npm test', 'cd a && npm install', 'cd a && npm test\nrm x', 'cd a && pnpm test --prefix ../x', 'cd a &&', 'cd && npm test',
+    ]) expect(testCommandOf(c), JSON.stringify(c)).toBeNull();
   });
 });
 
