@@ -54,6 +54,18 @@ export const AU10_LIMITS = { maxMinutes: 90, roundMinutes: 10, c2Minutes: 15, ma
  */
 export const AU10_ESTIMATE = { claude: [1_800_000, 2_500_000], codex: [1_000_000, 2_000_000] };
 
+/**
+ * 分两次跑缩小的集合时，从同一提交上一次 --au10 报告里带过来的轮次（例如先跑的探针 Q1）：只带集合里的、这一次没跑的，标 carried。
+ * 提交、模式（真实 / 模拟）不同的报告不能带，返回 { error }。
+ */
+export function carriedRounds(earlier, now, cases) {
+  if (earlier.group !== 'au10') return { error: '带过来的报告不是 --au10 那一组的' };
+  if (!earlier.head || earlier.head !== now.head) return { error: `带过来的报告是在别的提交上跑的（${earlier.head ?? '没记提交'}，这次是 ${now.head}）` };
+  if (earlier.mode !== now.mode) return { error: `带过来的报告是${earlier.mode === 'real' ? '真实' : '模拟'}执行器跑的，这次不是` };
+  const ran = new Set(now.rounds.map((r) => `${r.caseId} ${r.executor}`));
+  return { rounds: earlier.rounds.filter((r) => cases.includes(r.caseId) && !ran.has(`${r.caseId} ${r.executor}`)).map((r) => ({ ...r, carried: true })) };
+}
+
 /** 一串轮次的输入估算 [下限, 上限]。 */
 export const au10Estimate = (rounds) =>
   rounds.reduce(([lo, hi], r) => {
@@ -143,15 +155,28 @@ export function au10Verdict(caseId, o) {
  * 整组过没过（定稿）：Q1、Q2、C1、C2 两个执行器都要过，A1 每轮都要过（登记或反问都算）；Q1 或 Q2 任何一次被登记成改要求，整组不过、开关不动。
  * 护栏停下没跑到的用例算没过（why 写缺哪几轮）；C2 第二句发出前任务已经结束的记「没测到」，单独写，整组同样不算通过。
  */
-export function au10Group(rounds, executors) {
+/**
+ * 缩小的判定集合（监督线程 2026-12-10 定，在任何一轮真跑之前定死）：Q1、C2 两个执行器各一轮，这 4 轮都过，--au10 这一组算过。
+ * Q1 管干活中途插一句追问；C2 一轮里有做完后的纯追问（答复轮、不登记、不重开）和改要求（登记、重开、重测、第二次合并）。
+ */
+export const AU10_MIN_SET = { cases: ['Q1', 'C2'], rule: 'Q1、C2 两个执行器各一轮都过 = 这一组过（监督线程 2026-12-10 定）' };
+
+/**
+ * 整组过没过。cases 给了时按缩小的集合判：只看这几个用例跑没跑、过没过，结果里写明用的集合和没跑的用例；
+ * 追问被登记成改要求的照样看所有轮。
+ */
+export function au10Group(rounds, executors, cases = null) {
+  const set = AU10_CASES.filter((c) => !cases || cases.includes(c.id));
+  const scope = cases ? { scope: { reduced: true, cases: set.map((c) => c.id), notRun: AU10_CASES.filter((c) => !set.includes(c)).map((c) => c.id) } } : {};
+  const judged = rounds.filter((r) => set.some((c) => c.id === r.caseId));
   const misjudged = rounds.filter((r) => (r.caseId === 'Q1' || r.caseId === 'Q2') && r.registered);
-  if (misjudged.length > 0) return { pass: false, why: `追问被登记成改要求：${misjudged.map((r) => `${r.caseId} ${r.executor}`).join('、')}，整组不过、开关不动` };
-  const missing = AU10_CASES.flatMap((c) => executors.filter((e) => !rounds.some((r) => r.caseId === c.id && r.executor === e)).map((e) => `${c.id} ${e}`));
-  const failed = rounds.filter((r) => !r.pass && !r.untested).map((r) => `${r.caseId} ${r.executor}`);
-  const untested = rounds.filter((r) => r.untested).map((r) => `${r.caseId} ${r.executor}`);
+  if (misjudged.length > 0) return { pass: false, why: `追问被登记成改要求：${misjudged.map((r) => `${r.caseId} ${r.executor}`).join('、')}，整组不过、开关不动`, ...scope };
+  const missing = set.flatMap((c) => executors.filter((e) => !judged.some((r) => r.caseId === c.id && r.executor === e)).map((e) => `${c.id} ${e}`));
+  const failed = judged.filter((r) => !r.pass && !r.untested).map((r) => `${r.caseId} ${r.executor}`);
+  const untested = judged.filter((r) => r.untested).map((r) => `${r.caseId} ${r.executor}`);
   const parts = [failed.length ? `没过：${failed.join('、')}` : '', untested.length ? `没测到：${untested.join('、')}` : '', missing.length ? `没跑：${missing.join('、')}` : ''];
-  if (parts.some(Boolean)) return { pass: false, why: parts.filter(Boolean).join('；') };
-  return { pass: true, why: null };
+  if (parts.some(Boolean)) return { pass: false, why: parts.filter(Boolean).join('；'), ...scope };
+  return { pass: true, why: null, ...scope };
 }
 
 /** 成员的答复里是不是在反问（只看有没有问号，不记正文）。 */

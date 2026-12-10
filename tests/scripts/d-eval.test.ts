@@ -236,7 +236,7 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
 });
 
 describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12:54Z 定稿）', async () => {
-  const { asksBack, AU10_CASES, AU10_LIMITS, au10Estimate, au10Gate, au10Group, au10Schedule, au10Verdict, PROBE_LIMITS } = await import('../../scripts/ux/d-eval-au10.mjs');
+  const { asksBack, AU10_CASES, AU10_LIMITS, AU10_MIN_SET, au10Estimate, au10Gate, au10Group, au10Schedule, au10Verdict, carriedRounds, PROBE_LIMITS } = await import('../../scripts/ux/d-eval-au10.mjs');
   const pass = (caseId: string, executor: string, extra = {}) => ({ caseId, executor, pass: true, registered: caseId === 'C1', ...extra });
 
   it('五个用例 × 两个执行器 = 10 轮；Q1、Q2、C1、A1 两个执行器挨着跑完，C2 最后', () => {
@@ -303,6 +303,29 @@ describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12
     expect(au10Group(all.map((r) => (r.caseId === 'A1' && r.executor === 'codex' ? { ...r, pass: false } : r)), executors).why).toContain('没过：A1 codex');
     const untested = au10Group(all.map((r) => (r.caseId === 'C2' && r.executor === 'claude' ? { ...r, pass: false, untested: 'task-ended-early' } : r)), executors);
     expect(untested).toEqual({ pass: false, why: '没测到：C2 claude' });
+  });
+
+  it('缩小的集合（Q1、C2 两个执行器各一轮）：这 4 轮都过 = 这一组过，结果里写明集合和没跑的用例；集合里缺一轮、没过一轮都不过', () => {
+    expect(AU10_MIN_SET.cases).toEqual(['Q1', 'C2']);
+    const executors = ['codex', 'claude'];
+    const four = ['Q1', 'C2'].flatMap((c) => executors.map((e) => pass(c, e)));
+    const scope = { reduced: true, cases: ['Q1', 'C2'], notRun: ['Q2', 'C1', 'A1'] };
+    expect(au10Group(four, executors, AU10_MIN_SET.cases)).toEqual({ pass: true, why: null, scope });
+    expect(au10Group(four.slice(1), executors, AU10_MIN_SET.cases)).toMatchObject({ pass: false, why: '没跑：Q1 codex', scope });
+    expect(au10Group(four.map((r) => (r.caseId === 'C2' && r.executor === 'claude' ? { ...r, pass: false } : r)), executors, AU10_MIN_SET.cases).why).toBe('没过：C2 claude');
+    // 集合外多跑了也不影响，但追问被登记照样整组不过
+    expect(au10Group([...four, pass('A1', 'codex', { pass: false })], executors, AU10_MIN_SET.cases).pass).toBe(true);
+    expect(au10Group([...four, pass('Q2', 'codex', { registered: true })], executors, AU10_MIN_SET.cases).why).toContain('追问被登记成改要求：Q2 codex');
+  });
+
+  it('分两次跑：只从同一提交、同一模式的 --au10 报告里带集合内、这次没跑的轮次', () => {
+    const earlier = { group: 'au10', head: 'abc', mode: 'real', rounds: [pass('Q1', 'claude'), pass('Q1', 'codex', { pass: false }), pass('Q2', 'codex')] };
+    const now = { head: 'abc', mode: 'real', rounds: [pass('Q1', 'claude'), pass('C2', 'codex')] };
+    expect(carriedRounds(earlier, now, AU10_MIN_SET.cases)).toEqual({ rounds: [{ ...pass('Q1', 'codex', { pass: false }), carried: true }] });
+    expect(carriedRounds({ ...earlier, head: 'def' }, now, AU10_MIN_SET.cases).error).toContain('别的提交');
+    expect(carriedRounds({ ...earlier, head: undefined }, now, AU10_MIN_SET.cases).error).toContain('没记提交');
+    expect(carriedRounds({ ...earlier, mode: 'fake' }, now, AU10_MIN_SET.cases).error).toContain('模拟');
+    expect(carriedRounds({ ...earlier, group: 'd' }, now, AU10_MIN_SET.cases).error).toContain('不是 --au10');
   });
 
   it('C2 换的那句原话：测试要跑的检查是测试入口的写法（真实执行器上测试助手可以自动放行）', async () => {
