@@ -86,4 +86,11 @@ describe('成员在自己副本里干活的说明（评估开关打开时才有�
     expect(workBrief(scope('worktree'), '（授权）', 'pd/t1', true).split('\n').slice(0, 2)).toEqual(['工作方式：独立 worktree。工作目录是 /data/worktrees/t1（分支 pd/t1），只在这里改。', own]);
     expect(workBrief(scope('current'), '（授权）', null, true)).not.toContain(own);
   });
+
+  it('开关打开：两种工作方式都在工作方式那几行后面加「命令和测试在前台跑完」一句；开关关着没有（第三次探针之后，监督线程 2026-12-10）', () => {
+    const foreground = '命令和测试在前台跑完再看结果，不要放到后台再等输出。';
+    expect(workBrief(scope('worktree'), '（授权）', 'pd/t1', true).split('\n')[2]).toBe(foreground);
+    expect(workBrief(scope('current'), '（授权）', null, true).split('\n')[2]).toBe(foreground);
+    for (const mode of ['worktree', 'current'] as const) expect(workBrief(scope(mode), '（授权）', 'pd/t1', false)).not.toContain(foreground);
+  });
 });

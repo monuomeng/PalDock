@@ -288,6 +288,12 @@ export function titleOf(goal: string): string {
 const EVAL_OWN_COPY_RULE = '这一轮的工作目录是你自己的副本，所有命令都在这里跑；项目主目录是用户自己的工作区，不要 cd 过去、不要用它的绝对路径。';
 
 /**
+ * 成员每一轮的一句（评估开关打开时才有，监督线程决定 2026-12-10 06:44Z）：第三次探针里测试成员把命令放到后台，再轮询 Claude 自己的后台输出文件、
+ * 用 Monitor 等结果，出了「要去别处」和「使用工具 Monitor」两张卡片。两个执行器都给（都是同一份工作说明）。
+ */
+const EVAL_FOREGROUND_RULE = '命令和测试在前台跑完再看结果，不要放到后台再等输出。';
+
+/**
  * 角色会话的说明（2026-11-26 已定，按项目、按角色复用原生会话）：只在新建会话时发一次。
  * 每一轮另给这次子任务的任务包；工作目录每轮可能不同，以任务包里写的为准。
  */
@@ -317,6 +323,7 @@ export function workBrief(scope: TaskGrantScope, brief: string, branch?: string 
           '不要提交、不要还原或覆盖别人留下的改动（git checkout / restore / stash 都不要用）。',
         ]
       : [`工作方式：独立 worktree。工作目录是 ${scope.cwd}${branch ? `（分支 ${branch}）` : ''}，只在这里改。`, ...(evalOn ? [EVAL_OWN_COPY_RULE] : [])];
+  if (evalOn) lines.push(EVAL_FOREGROUND_RULE);
   if (scope.verify?.kind === 'uncommitted') {
     lines.push(
       '你要验证的是上游助手这次留在当前目录里、还没提交的改动（改了哪些文件见下面「上游子任务」）：用 git status、git diff 查看这些文件，测试要跑在这些改动上。' +
