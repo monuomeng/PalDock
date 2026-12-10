@@ -106,6 +106,14 @@ export function reviewReworkPrompt(goal: string, reason: string): string {
 }
 
 /**
+ * 工作轮正常结束却没交 submit_result（评估开关后，监督线程 2026-12-10）：宿主在同一个会话里追这一句，只要它交接。
+ * 只在开关打开时用；开关关着时宿主照旧直接交给你。
+ */
+export const HANDOFF_NUDGE_PROMPT =
+  '你这一轮已经结束，但没有用 submit_result 交接，PalDock 没法判这一步做完没有。请现在调用 submit_result：如实写这一轮做了什么，' +
+  'goalMet 写目标达成没有；没做完或做不到就写 goalMet=false 并说明原因。只交接，不要开始新的工作。';
+
+/**
  * 检查没过、PalDock 自动退回（4.7 第 1 条）：检查命令、退出码、输出末尾（宿主跑的、已脱敏，和桌面「查看输出」同一份），
  * 先修好让检查通过再交接，交接时如实写 goalMet。
  */

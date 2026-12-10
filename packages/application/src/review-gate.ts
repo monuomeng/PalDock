@@ -4,7 +4,7 @@ import { HOSTED_PENDING, type HostedProcessRecord } from '@paldock/contracts';
 import { checkFailedText, gateAfterReview, gateAfterWork, P1_DEFAULTS, REASON, runMachine } from '@paldock/domain';
 import { commandLine, hostedGate, type HostedGate } from './hosted-processes.js';
 import { outputTail, readCheckOutput } from './check-output.js';
-import { checkReworkPrompt, hostedReviewBlock, reviewPrompt, reviewReworkPrompt } from './prompts.js';
+import { checkReworkPrompt, HANDOFF_NUDGE_PROMPT, hostedReviewBlock, reviewPrompt, reviewReworkPrompt } from './prompts.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { upstreamOf, waitingFor } from './requirement-change.js';
 import { basisOf } from './requirements.js';
@@ -36,6 +36,9 @@ export interface ReviewGateDeps {
 }
 
 const REVIEWER: AgentRole = 'reviewer';
+
+/** 没交结论、宿主追问一次（评估开关后）：节点上的说明和自动处理记录。 */
+export const NUDGE_NOTE = '这一轮结束时没有交接（submit_result），PalDock 在同一个会话里追问了一次';
 
 /** 一次交付有没有东西：有改动（改动统计；没改动时提交号就是基线，不算）或交了交接（submit_result；只有最后一句话不算，被拒时它只是在说没做成）。 */
 const produced = (result: RunResultRecord | undefined, handoff: string | undefined): boolean => !!(result?.diffStat?.trim() || handoff?.trim());
@@ -106,22 +109,24 @@ export class ReviewGate {
     if (this.hostedOf(runId).pending) return;
     const role = AgentRole.safeParse(subtask.role);
     const task = store.tasks.getTask(subtask.taskId)!;
+    if (this.nudgeHandoff(task, subtask, run!)) return;
+    const evidence = this.withNudged(run!, result);
     const writable = writableRole(store, task.workspaceId, subtask.role);
     const decision = gateAfterWork({
-      outOfScope: result.outOfScope ?? [],
-      checkStatus: result.checkStatus,
-      prepareStatus: result.prepareStatus,
+      outOfScope: evidence.outOfScope ?? [],
+      checkStatus: evidence.checkStatus,
+      prepareStatus: evidence.prepareStatus,
       writable,
       deniedByHost: this.deniedByHost(subtask.id),
-      produced: produced(result, store.runs.getHandoff(runId)?.summary),
+      produced: produced(evidence, store.runs.getHandoff(runId)?.summary),
       ...this.goalReport(runId),
-      checkExitCode: result.checkExitCode,
-      checkSeconds: result.checkDurationMs === null ? null : Math.round(result.checkDurationMs / 1000),
+      checkExitCode: evidence.checkExitCode,
+      checkSeconds: evidence.checkDurationMs === null ? null : Math.round(evidence.checkDurationMs / 1000),
       ...this.reworkHistory(subtask.id),
     });
     switch (decision.outcome) {
       case 'rework':
-        return this.reworkAfterCheck(task, subtask, run!, result, decision.reason);
+        return this.reworkAfterCheck(task, subtask, run!, evidence, decision.reason);
       case 'human':
         return this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'check', outcome: 'human', runId, reason: decision.reason, kind: decision.kind }).events);
       case 'passed':
@@ -134,7 +139,7 @@ export class ReviewGate {
         }
         const { record, events } = store.tasks.setGateStage(subtask.id, subtask.version, 'review', { stage: 'check', outcome: 'passed', runId });
         this.deps.publish(events);
-        return this.startReview(record, run!, result);
+        return this.startReview(record, run!, evidence);
       }
     }
   }
@@ -250,6 +255,38 @@ export class ReviewGate {
   private holdForUser(subtask: SubtaskRecord, titles: string): void {
     const { store } = this.deps;
     this.deps.publish(store.transaction(() => [...store.tasks.transitionSubtask(subtask.id, subtask.version, 'waiting_dependency', `等你：${titles}`).events, ...settleTask(store, subtask.taskId)]));
+  }
+
+  /**
+   * 工作轮正常结束却没交 submit_result（评估开关后，监督线程 2026-12-10）：在同一个原生会话里追一句让它交，每个工作轮最多一次，
+   * 追问的那一轮不再追。追问那一轮仍然没交，按现在的规矩交给你。记一条审计（handoff.nudge）和一条自动处理记录。
+   * 要你做事、等长任务、等常驻进程核实的交付在前面已经分走了，不会走到这里。
+   */
+  private nudgeHandoff(task: TaskRecord, subtask: SubtaskRecord, run: RunRecord): boolean {
+    const { store } = this.deps;
+    if (!coordinatorEvalOn() || !run.nativeThreadId || store.runs.getHandoff(run.id)) return false;
+    if (this.nudged(run.id) || (run.resumesRunId !== null && this.nudged(run.resumesRunId))) return false;
+    store.audit.append(`run:${run.id}`, 'handoff.nudge', subtask.id, 'sent');
+    this.recordDecision(task, subtask, 'review_rework', NUDGE_NOTE);
+    this.deps.publish(store.transaction(() => [...store.tasks.transitionSubtask(subtask.id, subtask.version, 'queued', NUDGE_NOTE).events, ...settleTask(store, subtask.taskId)]));
+    this.deps.supervisor.enqueue(subtask.id, { prompt: HANDOFF_NUDGE_PROMPT, threadId: run.nativeThreadId, resumesRunId: run.id, origin: 'gate' });
+    return true;
+  }
+
+  private nudged(runId: string): boolean {
+    return this.deps.store.audit.ofActor(`run:${runId}`, 'handoff.nudge', 1).length > 0;
+  }
+
+  /**
+   * 追问那一轮只交接：判的是上一轮的交付。共享当前分支时每一轮按自己开工时的快照比，上一轮的改动不在这一轮里，
+   * 所以越界的文件合在一起，改动统计这一轮没有时用上一轮的。不是追问那一轮的原样返回。
+   */
+  private withNudged(run: RunRecord, result: RunResultRecord): RunResultRecord {
+    if (run.resumesRunId === null || !this.nudged(run.resumesRunId)) return result;
+    const before = this.deps.store.runs.getResult(run.resumesRunId);
+    if (!before) return result;
+    const outOfScope = [...new Set([...(before.outOfScope ?? []), ...(result.outOfScope ?? [])])];
+    return { ...result, outOfScope, diffStat: result.diffStat?.trim() ? result.diffStat : before.diffStat };
   }
 
   /** 最近一次工作 Run 有没有产出（改动或交接说明）。 */
