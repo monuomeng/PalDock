@@ -7,6 +7,7 @@ export * from './task-graph-scheduler.js';
 export * from './review-gate.js';
 export * from './integration.js';
 export * from './coordinator.js';
+export { CARRIED_NOTE } from './wake-marks.js';
 export * from './recovery-service.js';
 export * from './exit-check.js';
 export * from './prompts.js';

@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HANDOFF_NUDGE_PROMPT, IntegrationService, McpGateway, NUDGE_NOTE, PlanService, ReviewGate, RunSupervisor, setCoordinatorEval, TaskGraphScheduler, type McpCaller } from '@paldock/application';
+import { CARRIED_NOTE, CoordinatorService, HANDOFF_NUDGE_PROMPT, IntegrationService, McpGateway, NUDGE_NOTE, PlanService, ReviewGate, RunSupervisor, setCoordinatorEval, TaskGraphScheduler, type McpCaller } from '@paldock/application';
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { REASON } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -18,6 +18,8 @@ import { expectSendableEvents } from './sendable-events.js';
 let onWork: (caller: McpCaller, round: number, cwd: string) => void = () => {};
 const prompts: string[] = [];
 const resumed: (string | undefined)[] = [];
+/** 协调助手每一轮的提示词（交给你、进度这些唤醒开的轮）。 */
+const coordinatorPrompts: string[] = [];
 
 class FakeRuntime implements RuntimeAdapter {
   readonly name = 'claude';
@@ -27,6 +29,11 @@ class FakeRuntime implements RuntimeAdapter {
   async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
     setImmediate(() => {
       onEvent({ type: 'thread', threadId: request.resumeThreadId ?? `thr_${request.runId}` });
+      // 协调助手的对话回合：只记提示词，直接答完
+      if (store.tasks.getTask(store.tasks.getSubtask(store.runs.getRun(request.runId)!.subtaskId)!.taskId)?.kind === 'conversation') {
+        coordinatorPrompts.push(request.prompt);
+        return onEvent({ type: 'completed', finalMessage: '好的' });
+      }
       const caller = gateway.authenticate(request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
       if (/请审阅子任务/.test(request.prompt)) gateway.call(caller, 'submit_review', { decision: 'accept', requirementMet: true, reason: '看过了' });
       else {
@@ -52,6 +59,8 @@ let gateway: McpGateway;
 let plans: PlanService;
 let proposerRunId: string;
 let workspaceId: string;
+let sessionId: string;
+let coordinator: CoordinatorService;
 let closing = false;
 const events: PersistentEvent[] = [];
 
@@ -74,6 +83,7 @@ async function setup(evalOn: boolean, mode: 'current' | 'worktree' = 'worktree')
     events.push(...batch);
     scheduler.onEvents(batch);
     gate.onEvents(batch);
+    coordinator.onEvents(batch);
   };
   const log = () => {};
   gateway = new McpGateway({ store, publish, plans: () => plans });
@@ -89,15 +99,19 @@ async function setup(evalOn: boolean, mode: 'current' | 'worktree' = 'worktree')
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   gate = new ReviewGate({ store, supervisor, publish, log, integration: new IntegrationService({ store, supervisor, dataRoot: data, publish, log }) });
   plans = new PlanService({ store, scheduler, supervisor, publish });
+  coordinator = new CoordinatorService({ store, supervisor, publish, log, now: () => Date.now() });
   const ws = store.tasks.ensureWorkspace('repo', repo);
   workspaceId = mode === 'current' ? store.tasks.setWorkspaceMode(ws.id, ws.version, 'current').record.id : ws.id;
-  const coord = store.tasks.createTask({ workspaceId, title: 'c', goal: 'g', role: 'coordinator', checkCommand: null, checkConfirmed: false, idempotencyKey: 'c' }).record;
-  proposerRunId = store.runs.createRun({ subtaskId: coord.subtask.id, sessionId: coord.session.id, runtime: 'claude' }).record.id;
+  // 计划由这个对话里的协调助手提出：任务的唤醒落回这个对话
+  const main = store.coordinator.createMainSession(workspaceId, '默认会话').record;
+  sessionId = main.sessionId;
+  proposerRunId = store.runs.createRun({ subtaskId: main.subtaskId, sessionId: main.sessionId, runtime: 'claude' }).record.id;
 }
 
 afterEach(async () => {
   setCoordinatorEval(false);
   closing = true;
+  coordinator?.stop();
   await supervisor?.stop();
   expectSendableEvents(store);
   store?.close();
@@ -105,6 +119,7 @@ afterEach(async () => {
   closing = false;
   prompts.length = 0;
   resumed.length = 0;
+  coordinatorPrompts.length = 0;
   events.length = 0;
   onWork = () => {};
 });
@@ -189,5 +204,58 @@ describe('没交 submit_result 时宿主追问一次', { timeout: 30_000 }, () =
     expect(subtask()).toMatchObject({ outcome: 'stuck', statusReason: REASON.goalMissing });
     expect(prompts).toHaveLength(1);
     expect(nudges(runsOf(subtask().id)[0]!.id)).toEqual([]);
+  });
+});
+
+describe('交给你那次不单开一轮协调助手，只记进度（评估开关）', { timeout: 30_000 }, () => {
+  const wakes = () => store.coordinator.listWakes(sessionId, 20).reverse();
+
+  it('开关开着：交给你时记一条只记进度的唤醒、不开轮；你下次在对话里说话时那一轮开头带上它，带过的不再带', async () => {
+    await setup(true);
+    const { subtask } = await runTask();
+    await until(subtask, handedToYou, '交给你');
+    const handed = await until(wakes, (w) => w.some((x) => x.summary.includes('交给用户处理')), '交给你的唤醒');
+    expect(handed.find((x) => x.summary.includes('交给用户处理'))).toMatchObject({ status: 'dropped', note: CARRIED_NOTE });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(coordinatorPrompts).toEqual([]);
+    coordinator.send(sessionId, '那一步怎么了？', 'k-ask');
+    await until(() => coordinatorPrompts.length, (n) => n === 1, '协调助手开轮');
+    expect(coordinatorPrompts[0]).toContain('（这之前还有 1 条进度，只记下了、没有单开一轮）');
+    expect(coordinatorPrompts[0]).toContain('节点「核对报告」交给用户处理');
+    expect(coordinatorPrompts[0]).toContain('那一步怎么了？');
+    const asked = wakes().find((w) => w.trigger === 'user_message')!;
+    expect(wakes().find((x) => x.summary.includes('交给用户处理'))!.note).toBe(`已带给唤醒 #${asked.id}`);
+    await until(() => store.coordinator.getWake(asked.id)?.status, (s) => s === 'done', '这一轮结束');
+    coordinator.send(sessionId, '好的', 'k-ok');
+    await until(() => coordinatorPrompts.length, (n) => n === 2, '第二轮');
+    expect(coordinatorPrompts[1]).not.toContain('只记下了');
+  });
+
+  it('开关开着：步骤通过这类进度唤醒照常开轮，提示里多一句只更新进度、不用读文件核对', async () => {
+    await setup(true);
+    onWork = (caller) => submit(caller);
+    const { plan } = await plans.propose(proposerRunId, {
+      title: '两步',
+      goal: 'g',
+      nodes: [
+        { key: 'a', role: 'researcher', title: '查数', goal: 'g', paths: [], dependsOn: [] },
+        { key: 'b', role: 'researcher', title: '复核', goal: 'g', paths: [], dependsOn: ['a'] },
+      ],
+    });
+    await plans.confirm(plan.id, store.plans.getPlan(plan.id)!.version);
+    await done(plan.taskId);
+    const progress = await until(() => coordinatorPrompts.find((p) => p.includes('交付并通过验收')), Boolean, '进度唤醒');
+    expect(progress).toContain('只更新进度，不用读文件核对。');
+  });
+
+  it('开关关着：交给你那次照旧单开一轮，提示词里没有带进来的进度、也没有那一句', async () => {
+    await setup(false);
+    const { subtask } = await runTask();
+    await until(subtask, handedToYou, '交给你');
+    await until(() => coordinatorPrompts.length, (n) => n === 1, '协调助手开轮');
+    expect(coordinatorPrompts[0]).toContain('交给用户处理');
+    expect(coordinatorPrompts[0]).not.toContain('只记下了');
+    expect(coordinatorPrompts[0]).not.toContain('不用读文件核对');
+    expect(wakes().every((w) => w.note !== CARRIED_NOTE)).toBe(true);
   });
 });

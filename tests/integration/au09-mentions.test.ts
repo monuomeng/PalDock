@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ChannelNotifier, CoordinatorService, McpGateway, MentionService, RunSupervisor, setCoordinatorEval, TaskService } from '@paldock/application';
+import { CARRIED_NOTE, ChannelNotifier, CoordinatorService, McpGateway, MentionService, RunSupervisor, setCoordinatorEval, TaskService } from '@paldock/application';
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SteerAck, TurnCheck } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -174,6 +174,36 @@ describe('Codex 成员：同一轮插话', () => {
     // 同一幂等键再提交返回原来那条，不再发
     expect(mentions.mention({ taskId, memberId: member.id, text: '只改 Telegram', idempotencyKey: `key-${seq}` }).id).toBe(m.id);
     expect(run.steered).toHaveLength(1);
+  });
+
+  it('评估开关开着：@ 那次不单开一轮协调助手，唤醒记成只记进度；任务群里的消息和关着时一样（对照）', async () => {
+    const sessionsAfter = async (on: boolean) => {
+      setCoordinatorEval(on);
+      await setup('codex');
+      runtime.onSteer = (run, id) => run.emit({ type: 'steer_status', id, status: 'handled' });
+      const { taskId, member } = await running();
+      const m = say(taskId, member.id, '这份报告的数据从哪张表来？');
+      await until(() => get(m.id).status, (s) => s === 'delivered', '送达');
+      await new Promise((r) => setTimeout(r, 100));
+      const wake = store.db.get<{ status: string; note: string | null }>(`SELECT status, note FROM wakes WHERE dedupe_key = ?`, `mention:${m.id}`)!;
+      const coordinatorRuns = runtime.runs.filter((r) => store.tasks.getTask(store.tasks.getSubtask(store.runs.getRun(r.request.runId)!.subtaskId)!.taskId)?.kind === 'conversation');
+      const messages = store.messages.ofTask(taskId).map((x) => `${x.role}:${x.body}`);
+      coordinator.stop();
+      await supervisor.stop();
+      store.close();
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+      setCoordinatorEval(false);
+      return { wake, coordinatorRuns: coordinatorRuns.length, messages };
+    };
+    const off = await sessionsAfter(false);
+    const on = await sessionsAfter(true);
+    expect(off.wake.status).not.toBe('dropped');
+    expect(off.coordinatorRuns).toBe(1);
+    expect(on.wake).toEqual({ status: 'dropped', note: CARRIED_NOTE });
+    expect(on.coordinatorRuns).toBe(0);
+    expect(on.messages).toEqual(off.messages);
+    // afterEach 再收一次：这里已经关过了，重新起一个空的
+    await setup('codex');
   });
 
   it('执行器明确拒绝记未送达；没拿到回执记送达未知；这一轮还没开好（not_sent）放回排队，这一步的 Run 开好时再投', async () => {

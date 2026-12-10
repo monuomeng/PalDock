@@ -24,7 +24,7 @@ import { nodeTitle } from './task-graph-scheduler.js';
 import { settleTask } from './transitions.js';
 import { errorText } from './util.js';
 import type { LiveRunInfo, RunPlan } from './run-supervisor.js';
-import { PROGRESS_WAKE_MARK } from './wake-marks.js';
+import { carryWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
 
 /** 投递服务用到的监管器能力（RunSupervisor 的一部分，测试里可以换）。 */
 export interface MentionSupervisor {
@@ -145,7 +145,9 @@ export class MentionService {
       const judged = coordinatorEvalOn() ? store.mentions.judge(id, 'pending', null) : undefined;
       const summary = `${PROGRESS_WAKE_MARK}任务 #${taskRef(task.id)}「${task.title}」：用户在任务群里 @了${name}：「${input.text.slice(0, 300)}」。PalDock 直接交给它，由它自己答复（在任务群或它那一轮的执行记录里）；你只用来更新进度，不要转述。`;
       const wake = store.coordinator.addWake({ sessionId: session.sessionId, trigger: 'task_event', dedupeKey: `mention:${id}`, summary });
-      return { record: judged?.record ?? added.record, events: [...message.events, ...added.events, ...(judged?.events ?? []), ...(wake?.events ?? [])] };
+      // 评估开关开着：这次不单开一轮协调助手，只记进度（判成改要求时另有一次真的唤醒，那一轮会带上它；判成追问就到它下次开轮）
+      const carried = wake && judged ? carryWake(store, wake.record.id) : [];
+      return { record: judged?.record ?? added.record, events: [...message.events, ...added.events, ...(judged?.events ?? []), ...(wake?.events ?? []), ...carried] };
     });
     this.deps.publish(events);
     this.deps.poke(session.sessionId);

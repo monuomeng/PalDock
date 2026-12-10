@@ -1,4 +1,4 @@
-import type { WakeRecord } from '@paldock/contracts';
+import type { PersistentEvent, StorePort, WakeRecord } from '@paldock/contracts';
 import { ASK_WAKE_MARK } from './approval-conversation.js';
 
 /** 进度唤醒（P4-19）的标记：这一轮的回复不发给你。 */
@@ -10,3 +10,11 @@ export const PROGRESS_WAKE_MARK = '【进度：这一轮的回复不会发给用
  */
 export const gatedEventWake = (wake: Pick<WakeRecord, 'trigger' | 'summary'>) =>
   wake.trigger === 'task_event' && !wake.summary.startsWith(ASK_WAKE_MARK) && !wake.summary.startsWith(PROGRESS_WAKE_MARK);
+
+/**
+ * 只记进度、不单开一轮协调助手的唤醒（评估开关后，监督线程 2026-12-10）：交给你处理那次、@ 成员那次。
+ * 记成 dropped 并写这个说明，协调助手下次真的开轮时放在开头带给它（带过以后说明改成带给了哪一次）。
+ */
+export const CARRIED_NOTE = '只记进度：下次协调助手开轮时带上';
+
+export const carryWake = (store: Pick<StorePort, 'coordinator'>, wakeId: number): PersistentEvent[] => store.coordinator.setWake(wakeId, 'dropped', { note: CARRIED_NOTE }).events;

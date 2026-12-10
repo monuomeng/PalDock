@@ -42,9 +42,13 @@ import { createSession, landingSession, originSession, recentSessions } from './
 const isChannelOnlySession = (s: MainSessionRecord) => /^(?:飞书|Telegram) · /.test(s.title);
 
 const PROGRESS_HINT = '\n这是团队的进度回报，你这一轮的回复不会发到对话里，也不会保存。只有需要用户决定、出了问题，或者整个任务收工时，才用 notify_user 告诉用户一句；普通交接不用说。';
+/** 带进来的只记进度唤醒最多往回看几条（会话里最近的唤醒，按编号倒序）。 */
+const CARRY_LOOKBACK = 50;
+/** 评估开关后（监督线程 2026-12-10，第二次探针协调助手每次进度都重读文件）：进度唤醒只更新进度。 */
+const PROGRESS_ONLY = '只更新进度，不用读文件核对。';
 import type { RunPlan, RunSupervisor } from './run-supervisor.js';
 import { receiptInput } from './receipt-input.js';
-import { gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
+import { CARRIED_NOTE, carryWake, gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 
 export { PROGRESS_WAKE_MARK };
@@ -642,6 +646,8 @@ export class CoordinatorService {
     const wake = this.store.coordinator.addWake({ sessionId: found.sessionId, trigger: 'task_event', dedupeKey: `evt:${event.seq}:task:${found.taskId}`, summary: found.summary });
     if (!wake) return;
     out.push(...wake.events);
+    // 只记进度的（评估开关后）：不开轮，下次协调助手真的开轮时带上
+    if (found.carry && coordinatorEvalOn()) return void out.push(...carryWake(this.store, wake.record.id));
     sessions.add(found.sessionId);
   }
 
@@ -690,7 +696,7 @@ export class CoordinatorService {
   }
 
   /** 要唤醒协调助手的任务事件，以及一行摘要；其余事件返回 undefined。 */
-  private taskEvent(event: PersistentEvent, out: PersistentEvent[]): { sessionId: string; summary: string; taskId: string } | undefined {
+  private taskEvent(event: PersistentEvent, out: PersistentEvent[]): { sessionId: string; summary: string; taskId: string; carry?: boolean } | undefined {
     const { store } = this;
     const at = (taskId: string, summary: string) => {
       const sessionId = this.sessionOfTask(taskId);
@@ -812,14 +818,32 @@ export class CoordinatorService {
     const card = decision ? `「${decisionHead(decision)}」（原因${decision.why ? `：${decision.why}` : '在卡片上'}；可选：${decisionChoices(decision)}）` : '一张等他决定的卡片';
     return {
       ...found,
+      carry: true,
       summary: `${PROGRESS_WAKE_MARK}${found.summary}
 PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一张。你这一轮的回复不会发给用户，也不要再用 notify_user 告诉他同一件事；他在卡片上选了以后，这一步会按他的选择接着走，你会收到进度。`,
     };
   }
 
+  /**
+   * 只记进度、没单开一轮的唤醒（评估开关后）：这次开轮时按先后放在开头带上（只取第一行，去掉进度标记），带过的改说明，不会带第二次。
+   * 开关关着时不会有这种唤醒，返回空串。
+   */
+  private carriedInto(sessionId: string, wakeId: number): string {
+    if (!coordinatorEvalOn()) return '';
+    const { coordinator } = this.store;
+    const carried = coordinator
+      .listWakes(sessionId, CARRY_LOOKBACK)
+      .filter((w) => w.status === 'dropped' && w.note === CARRIED_NOTE && w.id < wakeId)
+      .reverse();
+    if (carried.length === 0) return '';
+    this.deps.publish(carried.flatMap((w) => coordinator.setWake(w.id, 'dropped', { note: `已带给唤醒 #${wakeId}` }).events));
+    const lines = carried.map((w) => `- ${w.summary.replace(PROGRESS_WAKE_MARK, '').split('\n', 1)[0]}`);
+    return `（这之前还有 ${carried.length} 条进度，只记下了、没有单开一轮）\n${lines.join('\n')}\n\n`;
+  }
+
   /** 进度唤醒的摘要：带上标记和说明（回复不进主对话）。 */
   private progress(found: { sessionId: string; summary: string; taskId: string } | undefined) {
-    return found && { ...found, summary: `${PROGRESS_WAKE_MARK}${found.summary}${PROGRESS_HINT}` };
+    return found && { ...found, summary: `${PROGRESS_WAKE_MARK}${found.summary}${PROGRESS_HINT}${coordinatorEvalOn() ? PROGRESS_ONLY : ''}` };
   }
 
   // ---- 唤醒循环 ----
@@ -941,9 +965,10 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const question = this.deps.questionContext?.(session.sessionId, wake.messageId);
     // 开工会作答的唤醒：摘要只有一行，这里按库里的问题展开（AU-13）
     const summaryText = this.deps.kickoff?.()?.wakeDetail(wake.summary) ?? wake.summary;
+    const carried = this.carriedInto(session.sessionId, wake.id);
     const prompt = wakePrompt({
       project,
-      wake: { trigger: wake.trigger, summary: question ? `${summaryText}\n\n${question}` : summaryText },
+      wake: { trigger: wake.trigger, summary: `${carried}${question ? `${summaryText}\n\n${question}` : summaryText}` },
       board: boardChanged ? board : null,
       ...(threadId ? {} : { fresh: this.freshContext(session.sessionId, wake) }),
       askSummary,
