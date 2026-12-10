@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { CommandArgs, PROFILE_MAX_CHARS } from '@paldock/contracts';
 import { describe, expect, it } from 'vitest';
-import { PROFILE_HEADING, ROLE_PROMPT_HEADING, coordinatorInstructions, delegateInstructions, mainInstructions, roleInstructions, withProfile, withRolePrompt } from './prompts.js';
+import { PROFILE_HEADING, ROLE_PROMPT_HEADING, coordinatorInstructions, delegateInstructions, mainInstructions, roleInstructions, withProfile, withRolePrompt, workBrief } from './prompts.js';
 
 const project = { name: 'PalDock', rootPath: 'D:\\PalDock' };
 const ROLES = [
@@ -72,3 +72,18 @@ describe('按项目、按助手的三段拼进说明（AU-21）', () => {
   });
 });
 
+describe('成员在自己副本里干活的说明（评估开关打开时才有，监督线程 2026-12-10）', () => {
+  const own = '这一轮的工作目录是你自己的副本，所有命令都在这里跑；项目主目录是用户自己的工作区，不要 cd 过去、不要用它的绝对路径。';
+  const scope = (workspaceMode: 'worktree' | 'current') => ({ workspaceMode, cwd: '/data/worktrees/t1', writeDirs: ['/data/worktrees/t1'] }) as unknown as Parameters<typeof workBrief>[0];
+
+  it('开关关着：会话说明照旧写项目路径，工作方式里没有这一句', () => {
+    expect(roleInstructions({ name: 'developer', displayName: '开发助手' }, project, null, false).split('\n')[0]).toBe('你是 PalDock 的开发助手，在项目 PalDock（D:\\PalDock）里长期负责这一类工作。');
+    expect(workBrief(scope('worktree'), '（授权）', 'pd/t1', false)).not.toContain(own);
+  });
+
+  it('开关打开：会话说明不写项目主目录的路径；独立 worktree 的工作方式紧跟这一句，共享当前工作区的没有', () => {
+    expect(roleInstructions({ name: 'developer', displayName: '开发助手' }, project, null, true).split('\n')[0]).toBe('你是 PalDock 的开发助手，在项目 PalDock 里长期负责这一类工作。');
+    expect(workBrief(scope('worktree'), '（授权）', 'pd/t1', true).split('\n').slice(0, 2)).toEqual(['工作方式：独立 worktree。工作目录是 /data/worktrees/t1（分支 pd/t1），只在这里改。', own]);
+    expect(workBrief(scope('current'), '（授权）', null, true)).not.toContain(own);
+  });
+});

@@ -274,13 +274,19 @@ export function titleOf(goal: string): string {
 }
 
 /**
+ * 成员在独立 worktree 里干活时的一句（评估开关打开时才有，监督线程 2026-12-10）：探针里成员按会话说明里的项目路径 cd 回项目主目录，
+ * 被判成写项目外。开关打开时会话说明也不再写项目主目录的路径（工作目录以每一轮的「工作方式」为准）。
+ */
+const EVAL_OWN_COPY_RULE = '这一轮的工作目录是你自己的副本，所有命令都在这里跑；项目主目录是用户自己的工作区，不要 cd 过去、不要用它的绝对路径。';
+
+/**
  * 角色会话的说明（2026-11-26 已定，按项目、按角色复用原生会话）：只在新建会话时发一次。
  * 每一轮另给这次子任务的任务包；工作目录每轮可能不同，以任务包里写的为准。
  */
-export function roleInstructions(role: { name: string; displayName: string }, project: { name: string; rootPath: string }, profile?: string | null): string {
+export function roleInstructions(role: { name: string; displayName: string }, project: { name: string; rootPath: string }, profile?: string | null, evalOn = coordinatorEvalOn()): string {
   const review = role.name === 'reviewer';
   return withProfile([
-    `你是 PalDock 的${role.displayName}，在项目 ${project.name}（${project.rootPath}）里长期负责这一类工作。`,
+    evalOn ? `你是 PalDock 的${role.displayName}，在项目 ${project.name} 里长期负责这一类工作。` : `你是 PalDock 的${role.displayName}，在项目 ${project.name}（${project.rootPath}）里长期负责这一类工作。`,
     '- 每一轮 PalDock 会给你一个新的任务包（目标、这一轮的工作目录、相关路径、上游交接）。之前轮次的任务已经结束，不要再动它们的目录。',
     '- 每一轮开头的「工作方式」说明这一轮的工作目录、是共享当前工作区还是独立 worktree、要验证什么、哪些操作不用申请；以它为准，工作目录每一轮可能不同。',
     review
@@ -295,14 +301,14 @@ export function roleInstructions(role: { name: string; displayName: string }, pr
  * 这一轮的「工作方式」（P4-14）：按任务授权记录生成，和真实模式一致。
  * 共享当前工作区：大家在项目目录里，测试 / 审阅要验证上游留在当前目录的未提交改动；独立 worktree：验证给定的提交。
  */
-export function workBrief(scope: TaskGrantScope, brief: string, branch?: string | null): string {
+export function workBrief(scope: TaskGrantScope, brief: string, branch?: string | null, evalOn = coordinatorEvalOn()): string {
   const lines =
     scope.workspaceMode === 'current'
       ? [
           `工作方式：共享当前工作区。工作目录就是项目目录 ${scope.cwd}，和其他助手共用，改动直接出现在用户当前分支的工作区里。`,
           '不要提交、不要还原或覆盖别人留下的改动（git checkout / restore / stash 都不要用）。',
         ]
-      : [`工作方式：独立 worktree。工作目录是 ${scope.cwd}${branch ? `（分支 ${branch}）` : ''}，只在这里改。`];
+      : [`工作方式：独立 worktree。工作目录是 ${scope.cwd}${branch ? `（分支 ${branch}）` : ''}，只在这里改。`, ...(evalOn ? [EVAL_OWN_COPY_RULE] : [])];
   if (scope.verify?.kind === 'uncommitted') {
     lines.push(
       '你要验证的是上游助手这次留在当前目录里、还没提交的改动（改了哪些文件见下面「上游子任务」）：用 git status、git diff 查看这些文件，测试要跑在这些改动上。' +
