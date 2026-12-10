@@ -999,3 +999,20 @@ describe('答复轮里的权限请求宿主怎么处理（AU-09 3b）', () => {
     }
   }
 });
+
+describe('环境位置的写法（2026-12-10 监督线程：${env:X} 和指向项目外的变量名）', () => {
+  // 修之前（4df61ba 上跑过同样的六条）：全部由宿主直接放行（审计 allow:run_command_in_worktree），一张审批都没有
+  it('Claude 成员有授权时，用 ${env:X}、$USERPROFILE、${TEMP}、$PROFILE、$TMPDIR 指向项目外的命令不再直接放行，都出审批', async () => {
+    await setup();
+    const { run } = await startNode('developer', () => claude);
+    const commands = ['Remove-Item ${env:USERPROFILE}\\x', 'cat ${env:USERPROFILE}/.ssh/id_rsa', 'rm $USERPROFILE/x', 'rm ${TEMP}/x', 'cp a.txt $PROFILE', 'echo hi > $TMPDIR/x'];
+    for (const [i, cmd] of commands.entries()) {
+      void run.ask({ kind: 'command', summary: cmd, command: cmd });
+      await until(total, (n) => n === i + 1, `${cmd} 要出审批`);
+    }
+    expect(audit('approval.auto').filter((r) => r === 'allow:run_command_in_worktree')).toHaveLength(0);
+    expect(pending().map((a) => a.grant_op)).toEqual(['write_outside', 'write_outside', 'write_outside', 'write_outside', 'write_outside', 'write_outside']);
+    // 普通的 shell 变量照旧放行（不把任意 $变量 都算外面）
+    expect(await run.ask({ kind: 'command', summary: 'loop', command: 'for f in *.md; do cat "$f"; done' })).toBe('allow_once');
+  });
+});

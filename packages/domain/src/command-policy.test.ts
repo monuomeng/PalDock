@@ -187,3 +187,20 @@ describe('跑测试的命令（2026-12-04：只读角色的 Claude 跑它照样�
     no(['cargo test -Zunstable-options', 'cargo test --target-dir=x', 'dotnet test --logger=trx', 'dotnet test --results-directory=x', 'dotnet test --diag=x', 'dotnet test --settings=x', 'mvn test -Dexec=x', 'mvn test -DskipTests', 'gradlew test --init-script=x', 'gradlew test -Ix', 'gradlew test -p x']);
   });
 });
+
+describe('环境位置补缺口（2026-12-10 监督线程定，开关外面的宿主规则）', () => {
+  it('${env:X} 和明确指向项目外的变量名（$名字、${名字}，不分大小写）都算外面，原因码 env_location', () => {
+    for (const c of [
+      'Remove-Item ${env:USERPROFILE}\\x', 'cat ${env:APPDATA}/x', 'rm $USERPROFILE/x', 'rm ${TEMP}/x', 'cp a.txt $PROFILE', 'echo hi > $TMPDIR/x', 'cat $XDG_CONFIG_HOME/x',
+      'cat $PSHOME/x', 'ls $WinDir', 'ls ${ProgramFiles}', 'cat $LOCALAPPDATA/x', 'cat $TMP/x', 'ls $HOMEPATH', 'ls $HOMEDRIVE', 'ls $PROGRAMDATA', 'ls $SystemRoot', 'ls $PUBLIC', 'cd $OLDPWD',
+    ]) {
+      expect(of(c), c).toBe('write_outside_worktree');
+      expect(outsideReason(c, { worktree, isInside }), c).toBe('env_location');
+    }
+  });
+
+  it('普通的 shell 变量和名字只是开头相同的不算', () => {
+    for (const c of ['for f in *.md; do cat "$f"; done', 'echo $TEMPLATE', 'echo $TMP_DIR', 'echo $PROFILE_NAME', 'echo ${name}', 'node build.js $MODE'])
+      expect(of(c), c).toBe('run_command_in_worktree');
+  });
+});

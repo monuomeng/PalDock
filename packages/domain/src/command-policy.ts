@@ -52,8 +52,16 @@ const ABSOLUTE_PATHS = new RegExp(
 );
 /** 用 .. 跳出当前目录。 */
 const PARENT_ESCAPE = /(?:^|[\s'"`=\\/])\.\.(?:[\\/]|$|[\s'"`])/;
-/** 由环境决定的位置（家目录、环境变量），一律当成 worktree 外。 */
-const ENV_LOCATION = /(?:^|[\s'"`=])~(?:[\/]|$|[\s'"`])|\$HOME\b|\$\{HOME\}|\$env:|%[A-Za-z_][A-Za-z0-9_]*%/i;
+/**
+ * 明确指向项目外位置的变量名（2026-12-10 监督线程定）：$名字、${名字} 两种写法都认，不分大小写。
+ * 不把任意 $变量 都算外面（for f in …; do cat "$f" 这类会满屏卡片）。
+ */
+const OUTSIDE_VARS = 'USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|HOMEPATH|HOMEDRIVE|PROGRAMFILES|PROGRAMDATA|SYSTEMROOT|WINDIR|PUBLIC|OLDPWD|PSHOME|PROFILE|XDG_\\w+';
+/** 由环境决定的位置（家目录、PowerShell 的 $env: 和 ${env:}、cmd 的 %变量%、上面那些变量），一律当成 worktree 外。 */
+const ENV_LOCATION = new RegExp(
+  String.raw`(?:^|[\s'"\`=])~(?:[\/]|$|[\s'"\`])|\$HOME\b|\$\{HOME\}|\$env:|\$\{env:|%[A-Za-z_][A-Za-z0-9_]*%|\$(?:${OUTSIDE_VARS})\b|\$\{(?:${OUTSIDE_VARS})\}`,
+  'i',
+);
 /** 开头的可执行文件路径（执行器常把命令包成 `C:\…\powershell.exe -Command …`），不算操作对象。 */
 const LEADING_PROGRAM = /^\s*(?:"[^"]+\.exe"|'[^']+\.exe'|\S+\.exe)(?=\s|$)/i;
 

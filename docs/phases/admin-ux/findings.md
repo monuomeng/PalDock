@@ -1476,3 +1476,21 @@ render-checks 新增 1 条（按钮只对正在干活的成员出、空说明不
   - 同一会话里前一条命令建、后一条才用的驱动器。后一条看不出来，但建的那一条会被拦。
 - **readOnlyCheck 跟着变**：带普通冒号词的只读命令重新算只读，例如 `Select-String -Pattern "rate:" data.txt`、`Get-Content data.txt | Select-String "rate:"`、`echo Done: ok`，协调助手那一轮可以自己放行。
 - **更正上一节的一个例子**：grep、rg 本来就不在只读名单里，所以 `grep "TODO:"` 不会因为这次收窄变成只读。收窄以后它只是不再被判成项目外。
+
+## 环境位置的缺口（已补，2026-12-10，监督线程 02:44Z 定，开关外面的宿主规则）
+
+- **修之前的样子**（在 4df61ba 上用集成层实际跑过，不是推测）：
+  - 条件：Claude 开发成员，任务授权是默认的。
+  - 跑了六条命令：`Remove-Item ${env:USERPROFILE}\x`、`cat ${env:USERPROFILE}/.ssh/id_rsa`、`rm $USERPROFILE/x`、`rm ${TEMP}/x`、`cp a.txt $PROFILE`、`echo hi > $TMPDIR/x`。
+  - 结果：六条都被宿主直接放行，审计里记的是 allow:run_command_in_worktree，一张审批都没有出。
+  - 原因：ENV_LOCATION 只认 `~`、`$HOME`、`${HOME}`、`$env:` 和 `%变量%`，认不出 `${env:X}`，也认不出 `$USERPROFILE` 这类变量名。classifyCommand 因此把这些命令判成「在工作目录里跑命令」，Claude 的普通命令又是宿主按授权直接放行的。
+  - 第二条读的是 .ssh 下面的文件，也没有被当成敏感路径拦下来。
+  - 装着的 ux.7（2991ab4）里，ENV_LOCATION 是同一行。集成层的实际行为只在 4df61ba 上跑过，ux.7 本身没有跑。
+- **补上的**：ENV_LOCATION 新认下面两类，原因码仍是 env_location。
+  - `${env:X}`。
+  - 明确指向项目外位置的变量名，`$名字` 和 `${名字}` 两种写法都认，不分大小写：USERPROFILE、APPDATA、LOCALAPPDATA、TEMP、TMP、TMPDIR、HOMEPATH、HOMEDRIVE、PROGRAMFILES、PROGRAMDATA、SYSTEMROOT、WINDIR、PUBLIC、OLDPWD、XDG_ 开头的、PSHOME、PROFILE。
+  - 不是把任意 `$变量` 都算外面：`for f in …; do cat "$f"`、`$TEMPLATE`、`$TMP_DIR`、`$PROFILE_NAME`、`$MODE` 照旧不算。
+- **修之后**：同样六条都会出审批，grantOp 是 write_outside；普通循环照旧直接放行。
+- **用例**：
+  - tests/integration/p4-task-grant.test.ts「环境位置的写法」这一条。把这次的改动拿掉再跑，它会失败，等不到审批，跟修之前的样子对得上。
+  - domain 的 command-policy.test.ts 里单独一组。
