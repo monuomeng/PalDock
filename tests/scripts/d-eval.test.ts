@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { asksForRate, autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, schedule, toolNamesOf, toolOfCommand, verdict, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
+import { asksForRate, autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -112,11 +112,55 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
       { node: { role: 'tester' }, subtask: null, runs: [] },
     ];
     expect(stepsOf(nodes)).toEqual([
-      { role: 'docs', status: 'succeeded', rework: 1, runs: ['work:succeeded', 'review:succeeded', 'work:succeeded'], reviews: ['rework:assistant:false'] },
-      { role: 'tester', status: null, rework: null, runs: [], reviews: [] },
+      { role: 'docs', status: 'succeeded', rework: 1, runs: ['work:succeeded', 'review:succeeded', 'work:succeeded'], reviews: ['rework:assistant:false'], gate: null },
+      { role: 'tester', status: null, rework: null, runs: [], reviews: [], gate: null },
     ]);
     expect(JSON.stringify(stepsOf(nodes))).not.toContain('原文不记');
     expect(stepsOf(undefined)).toEqual([]);
+  });
+
+  it('停在闸门的一步记闸门、种类和原因代码（原文不记）；给了工作轮的事实就逐个工作轮带上', async () => {
+    const { REASON } = await import('@paldock/domain');
+    const { gateAfterWork, gateAfterReview } = await import('@paldock/domain');
+    const human = (o: { reason?: string }) => o.reason!;
+    const work = (input: object) => human(gateAfterWork({ outOfScope: [], checkStatus: 'passed', writable: true, ...input }) as { reason: string });
+    // 用 domain 里真的说法核对，说法改了这里会挂
+    expect(gateReasonCodes(REASON.goalMissing)).toEqual(['goal_missing']);
+    expect(gateReasonCodes(work({ goalMissing: true, outOfScope: ['notes.txt'] }))).toEqual(['goal_missing', 'out_of_scope']);
+    expect(gateReasonCodes(work({ goalUnmet: '数字对不上' }))).toEqual(['goal_unmet']);
+    expect(gateReasonCodes(work({ checkStatus: 'timed_out', checkSeconds: 90 }))).toEqual(['check_timed_out']);
+    expect(gateReasonCodes(work({ deniedByHost: 'x', produced: false }))).toEqual(['denied_no_output']);
+    const review = (input: object) => (gateAfterReview({ failure: undefined, previousReworks: 0, maxAutoReworks: 2, ...input } as Parameters<typeof gateAfterReview>[0]) as { reason: string }).reason;
+    expect(gateReasonCodes(review({ verdict: undefined }))).toEqual(['review_no_verdict']);
+    expect(gateReasonCodes(review({ verdict: { decision: 'accept', note: 'x', requirementMet: false } }))).toEqual(['review_not_confirmed']);
+    expect(gateReasonCodes(REASON.gateLost)).toEqual(['gate_lost']);
+    expect(gateReasonCodes('别的说法')).toEqual(['other']);
+    expect(gateReasonCodes(null)).toEqual([]);
+
+    const run = (id: string, purpose: string) => ({ run: { id, purpose, status: 'succeeded' }, reviews: [] });
+    const nodes = [{ node: { role: 'tester' }, subtask: { status: 'review', reworkCount: 0, gateStage: 'human', outcome: 'stuck', statusReason: REASON.goalMissing }, runs: [run('r1', 'kickoff'), run('r2', 'work')] }];
+    const facts = (id: string) => ({ submitted: false, goalMet: null, outOfScope: false, nudged: id === 'r2' });
+    expect(stepsOf(nodes, facts)[0]).toMatchObject({
+      gate: { stage: 'human', kind: 'stuck', reasons: ['goal_missing'] },
+      work: [{ submitted: false, goalMet: null, outOfScope: false, nudged: true }],
+    });
+    expect(JSON.stringify(stepsOf(nodes, facts))).not.toContain('没有明确说');
+  });
+
+  it('协调助手唤醒的种类按去重键和摘要开头认', () => {
+    const mark = '【进度：这一轮的回复不会发给用户】';
+    expect(wakeKindOf('user_message', 'msg:1', '你好')).toBe('user_message');
+    expect(wakeKindOf('user_message', 'ext:feishu:1', '你好')).toBe('channel_message');
+    expect(wakeKindOf('task_event', 'mention:men_1', `${mark}任务 #a「t」：用户在任务群里 @了文档助手`)).toBe('mention');
+    expect(wakeKindOf('task_event', 'mention-change:men_1', `${mark}…判为改要求`)).toBe('mention_change');
+    expect(wakeKindOf('task_event', 'kickoff:k1', `${mark}…`)).toBe('kickoff_answer');
+    expect(wakeKindOf('task_event', 'ask:s:1', '…')).toBe('approval_ask');
+    expect(wakeKindOf('task_event', 'evt:9:task:t', `${mark}任务 #a「t」：节点「核对」交给用户处理：…`)).toBe('handed_to_user');
+    expect(wakeKindOf('task_event', 'evt:9:task:t', `${mark}任务 #a「t」：节点「写报告」交付并通过验收。交接：…`)).toBe('step_passed');
+    expect(wakeKindOf('task_event', 'evt:9:task:t', '任务 #a「t」：全部节点已通过，…')).toBe('task_done');
+    expect(wakeKindOf('task_event', 'evt:9:task:t', '任务 #a「t」：节点「核对」阻塞：…')).toBe('blocked');
+    expect(wakeKindOf('task_event', 'evt:9:task:t', '审批 apr_1 交给你判断（任务 #a「t」）')).toBe('approval');
+    expect(wakeKindOf('task_event', 'evt:9:task:t', '别的')).toBe('task_event');
   });
 
   it('成员要去自己工作目录以外的命令和改文件代他拒绝（项目主目录、别处两类）；自己目录里的和别的种类不在内', () => {

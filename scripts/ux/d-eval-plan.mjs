@@ -101,14 +101,73 @@ export const REPORT_WRITERS = new Set(['developer', 'docs']);
  * 每一步的经过（报告里，只有代码和数字）：角色、状态、返工次数、每个 Run「用途:状态」、每条审阅「结论:谁定的:做到没有」。
  * nodes 是任务详情或对话里计划的 nodes。
  */
-export const stepsOf = (nodes) =>
+export const stepsOf = (nodes, workFacts = null) =>
   (nodes ?? []).map((n) => ({
     role: n.node.role,
     status: n.subtask?.status ?? null,
     rework: n.subtask?.reworkCount ?? null,
     runs: (n.runs ?? []).map((r) => `${r.run.purpose}:${r.run.status}`),
     reviews: (n.runs ?? []).flatMap((r) => (r.reviews ?? []).map((v) => `${v.decision}:${v.decidedBy ?? '-'}:${v.requirementMet ?? '-'}`)),
+    // 停在哪道闸门、交给人的种类和原因代码（监督线程 2026-12-10：第二次探针测试那一步停在 review:human，报告里看不出为什么）
+    gate: n.subtask?.gateStage ? { stage: n.subtask.gateStage, kind: n.subtask.outcome ?? null, reasons: gateReasonCodes(n.subtask.statusReason) } : null,
+    ...(workFacts ? { work: (n.runs ?? []).filter((r) => r.run.purpose === 'work').map((r) => workFacts(r.run.id)) } : {}),
   }));
+
+/**
+ * 闸门的原因（subtasks.status_reason，宿主写的固定说法）归成代码，原文不记；几条问题一起交给人时都列出，认不出的记 other。
+ * 说法改了这里要跟着改（tests/scripts/d-eval.test.ts 按 domain 里的原话核对）。
+ */
+const GATE_REASONS = [
+  ['goal_missing', /^这一轮助手没有明确说目标达成没有/],
+  ['goal_unmet', /^开发助手说这一步的目标没有达成/],
+  ['host_unmet', /^PalDock 核实这一轮要它启动的进程没有达成/],
+  ['denied_no_output', /^这一步被 PalDock 拒绝了，没有产出/],
+  ['denied_rework', /^这一步被 PalDock 拒绝了，重做也过不去/],
+  ['out_of_scope', /越出交付范围/],
+  ['prepare_failed', /准备命令失败/],
+  ['check_timed_out', /检查命令超时/],
+  ['check_failed', /检查命令(?:没通过|没能运行|被中止)/],
+  ['rework_cap', /^自动退回已经 \d+ 次/],
+  ['stale_version', /^这次验收是按要求 v\d+ 做的/],
+  ['review_failed', /^审阅没有完成/],
+  ['review_no_verdict', /^审阅助手没有给出结论/],
+  ['review_not_confirmed', /^审阅助手没有确认对照你的原话已经做到/],
+  ['review_needs_user', /^审阅助手说这一步要你来定/],
+  ['no_output_after_rework', /^退回重做后这一轮仍然没有产出/],
+  ['gate_lost', /^PalDock 重启后重新判定这次交付/],
+  ['result_lost', /^这一步交付了，但 PalDock 重启后找不到/],
+];
+
+export function gateReasonCodes(text) {
+  if (!text) return [];
+  const codes = GATE_REASONS.filter(([, re]) => re.test(text)).map(([code]) => code);
+  return codes.length > 0 ? codes : ['other'];
+}
+
+/**
+ * 协调助手每次唤醒是什么引起的（wakes 的去重键和摘要开头，摘要原文不记）：
+ * 你的消息、外部渠道、@ 成员、@ 判成改要求、开工会作答、审批对话、交给你处理、步骤通过、退回重做、阻塞、任务收工、审批、请示、计划。
+ */
+export function wakeKindOf(trigger, dedupeKey, summary) {
+  const key = dedupeKey ?? '';
+  if (key.startsWith('ext:')) return 'channel_message';
+  if (trigger === 'user_message') return 'user_message';
+  for (const [prefix, kind] of [['mention-change:', 'mention_change'], ['mention:', 'mention'], ['kickoff:', 'kickoff_answer'], ['ask:', 'approval_ask']]) if (key.startsWith(prefix)) return kind;
+  const text = summary ?? '';
+  for (const [re, kind] of [
+    [/交给用户处理/, 'handed_to_user'],
+    [/交付并通过验收/, 'step_passed'],
+    [/被退回重做/, 'rework'],
+    [/全部节点/, 'task_done'],
+    [/^审批 \S+ 交给你判断/, 'approval'],
+    [/^请示 /, 'agent_request'],
+    [/计划第 \d+ 版/, 'plan'],
+    [/的审批(?:被拒绝|过期)/, 'approval_result'],
+    [/阻塞/, 'blocked'],
+  ])
+    if (re.test(text)) return kind;
+  return 'task_event';
+}
 
 /**
  * 这一轮过没过（2.6 的通过标准）。observed 只有布尔值和数字：

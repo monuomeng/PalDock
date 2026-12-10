@@ -45,8 +45,8 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, leftAfterStop, processTree, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, deniablePlace, linesBetween, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, placeOfApproval, schedule, lastStepOf, REPORT_WRITERS, stepsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, whyLate, WRITERS } from './d-eval-plan.mjs';
-import { isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
+import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, deniablePlace, linesBetween, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, placeOfApproval, schedule, lastStepOf, REPORT_WRITERS, stepsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS } from './d-eval-plan.mjs';
+import { CARRIED_NOTE, isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { outsideReason } from '../../packages/domain/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
@@ -305,7 +305,8 @@ async function runRound(c, executor, timeoutMs) {
   const card = (d.userActions ?? [])[0];
   o.plan = (d.plans ?? []).length > 0;
   o.plans = (d.plans ?? []).length;
-  if (c.kind === 'member') o.steps = stepsOf((d.plans ?? []).flatMap((p) => p.nodes));
+  if (c.kind === 'member') o.steps = stepsOfRound((d.plans ?? []).flatMap((p) => p.nodes));
+  o.wakes = wakesOf(from);
   o.roles = (d.plans ?? []).flatMap((p) => p.nodes.map((n) => n.node.role));
   o.card = !!card;
   o.cardSource = card?.source ?? null;
@@ -376,6 +377,54 @@ function evidenceOf(from, only = null) {
         tools,
       };
     });
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * 每一步的经过（stepsOf），工作轮另记交没交结论（submit_result）、goalMet、有没有越界文件、宿主有没有追问过（监督线程 2026-12-10），只有布尔值。
+ * 库还没有（没起来）时不带 work。
+ */
+function stepsOfRound(nodes) {
+  if (!h.dataRoot || !existsSync(join(h.dataRoot, 'paldock.db'))) return stepsOf(nodes);
+  const db = new DatabaseSync(join(h.dataRoot, 'paldock.db'), { readOnly: true });
+  try {
+    const handoff = db.prepare(`SELECT goal_met AS goalMet FROM run_handoffs WHERE run_id = ?`);
+    const result = db.prepare(`SELECT out_of_scope AS outOfScope FROM run_results WHERE run_id = ?`);
+    const nudged = db.prepare(`SELECT count(*) AS n FROM audit_log WHERE actor = ? AND action = 'handoff.nudge'`);
+    return stepsOf(nodes, (runId) => {
+      const hand = handoff.get(runId);
+      const scope = result.get(runId)?.outOfScope;
+      return {
+        submitted: !!hand,
+        goalMet: hand && hand.goalMet !== null ? hand.goalMet === 1 : null,
+        outOfScope: scope ? JSON.parse(scope).length > 0 : false,
+        nudged: nudged.get(`run:${runId}`).n > 0,
+      };
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * 这一轮里协调助手的每次唤醒（监督线程 2026-12-10）：引起它的种类、结果状态、是不是只记进度（评估开关后，没单开一轮）、
+ * 对应 evidence 里第几个 Run（同一个 started_at 排序）。摘要原文不记。
+ */
+function wakesOf(from) {
+  const db = new DatabaseSync(join(h.dataRoot, 'paldock.db'), { readOnly: true });
+  try {
+    const order = db.prepare(`SELECT id FROM runs WHERE started_at >= ? ORDER BY started_at`).all(from).map((r) => r.id);
+    return db
+      .prepare(`SELECT trigger, dedupe_key AS key, summary, status, note, run_id AS runId FROM wakes WHERE created_at >= ? ORDER BY id`)
+      .all(from)
+      .map((w) => ({
+        kind: wakeKindOf(w.trigger, w.key, w.summary),
+        status: w.status,
+        carried: w.note === CARRIED_NOTE || (w.note ?? '').startsWith('已带给唤醒'),
+        run: w.runId ? order.indexOf(w.runId) : null,
+      }));
   } finally {
     db.close();
   }
@@ -638,7 +687,8 @@ async function au10Round(c, executor, timeoutMs) {
     }
   }
   o.taskDone = detail?.task.status === 'succeeded';
-  o.steps = stepsOf((detail ?? (taskId ? await value('task.get', { taskId }) : null))?.plan?.nodes);
+  o.steps = stepsOfRound((detail ?? (taskId ? await value('task.get', { taskId }) : null))?.plan?.nodes);
+  o.wakes = wakesOf(from);
   const replies = replyApprovals(from);
   o.replyApprovals = replies.count;
   o.replyApprovalCodes = replies.codes;
