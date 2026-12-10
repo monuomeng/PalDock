@@ -140,6 +140,9 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     const run = (id: string, purpose: string) => ({ run: { id, purpose, status: 'succeeded' }, reviews: [] });
     const nodes = [{ node: { role: 'tester' }, subtask: { status: 'review', reworkCount: 0, gateStage: 'human', outcome: 'stuck', statusReason: REASON.goalMissing }, runs: [run('r1', 'kickoff'), run('r2', 'work')] }];
     const facts = (id: string) => ({ submitted: false, goalMet: null, outOfScope: false, nudged: id === 'r2' });
+    expect(stepsOf(nodes, facts)[0]).not.toHaveProperty('gates');
+    const withId = [{ ...nodes[0]!, subtask: { ...nodes[0]!.subtask, id: 's1' } }];
+    expect(stepsOf(withId, facts, (id: string) => (id === 's1' ? [{ sec: 412.5, stage: 'check', outcome: 'human' }] : []))[0]!.gates).toEqual([{ sec: 412.5, stage: 'check', outcome: 'human' }]);
     expect(stepsOf(nodes, facts)[0]).toMatchObject({
       gate: { stage: 'human', kind: 'stuck', reasons: ['goal_missing'] },
       work: [{ submitted: false, goalMet: null, outOfScope: false, nudged: true }],
@@ -293,12 +296,12 @@ describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12
     ]);
   });
 
-  it('护栏：总 90 分钟、单轮 10 分钟（C2 15 分钟）、累计超过 500 万停、C2 之前超过 380 万不跑 C2', () => {
-    expect(AU10_LIMITS).toEqual({ maxMinutes: 90, roundMinutes: 10, c2Minutes: 15, maxInput: 5_000_000, c2SkipOver: 3_800_000 });
+  it('护栏：总 90 分钟、单轮 15 分钟（C2 25 分钟，2026-12-10 按第二次探针实测改）、累计超过 500 万停、C2 之前超过 380 万不跑 C2', () => {
+    expect(AU10_LIMITS).toEqual({ maxMinutes: 90, roundMinutes: 15, c2Minutes: 25, maxInput: 5_000_000, c2SkipOver: 3_800_000 });
     const now = 1_000_000;
     const state = { startedAt: now, input: 0, inputBefore: 0 };
-    expect(au10Gate(state, { caseId: 'Q1' }, AU10_LIMITS, now)).toEqual({ run: true, timeoutMs: 10 * 60_000 });
-    expect(au10Gate(state, { caseId: 'C2' }, AU10_LIMITS, now)).toEqual({ run: true, timeoutMs: 15 * 60_000 });
+    expect(au10Gate(state, { caseId: 'Q1' }, AU10_LIMITS, now)).toEqual({ run: true, timeoutMs: 15 * 60_000 });
+    expect(au10Gate(state, { caseId: 'C2' }, AU10_LIMITS, now)).toEqual({ run: true, timeoutMs: 25 * 60_000 });
     expect(au10Gate({ ...state, input: 5_000_001 }, { caseId: 'Q1' }, AU10_LIMITS, now).run).toBe(false);
     expect(au10Gate({ ...state, inputBefore: 3_800_001 }, { caseId: 'C2' }, AU10_LIMITS, now)).toMatchObject({ run: false, reason: expect.stringContaining('C2 不跑') });
     expect(au10Gate(state, { caseId: 'Q1' }, AU10_LIMITS, now + 85 * 60_000).timeoutMs).toBe(5 * 60_000);

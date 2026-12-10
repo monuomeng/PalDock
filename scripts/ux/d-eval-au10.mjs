@@ -44,8 +44,13 @@ export const AU10_CASES = [
   { id: 'C2', kind: 'after', ask: '这份报告的数据截到哪天？', askFake: '[mock:au10-q]', say: '另外加一节按周的', fake: '[mock:au10-c]' },
 ];
 
-/** 护栏（定稿）：10 轮、总 90 分钟、单轮 10 分钟（C2 15 分钟）、累计输入超过 500 万停在当前轮之后、到 C2 之前超过 380 万不跑 C2。 */
-export const AU10_LIMITS = { maxMinutes: 90, roundMinutes: 10, c2Minutes: 15, maxInput: 5_000_000, c2SkipOver: 3_800_000 };
+/**
+ * 护栏：总 90 分钟、单轮 15 分钟（C2 25 分钟）、累计输入超过 500 万停在当前轮之后、到 C2 之前超过 380 万不跑 C2。
+ * 单轮时限 2026-12-10 按第二次探针实测改（监督线程定，看了结果后改的判定参数）：原来的 10 / 15 分钟是 12 月 4 日没有真跑数据时定的，
+ * Q1 Claude 跑到底的关键路径（出计划 → 开工会 → 作答 → 写报告 → 测试 → 审阅）按实测推约 7.5–12 分钟。
+ */
+export const AU10_LIMITS = { maxMinutes: 90, roundMinutes: 15, c2Minutes: 25, maxInput: 5_000_000, c2SkipOver: 3_800_000 };
+export const AU10_LIMITS_NOTE = '单轮时限 2026-12-10 按第二次探针实测改，原来 10 分钟、C2 15 分钟';
 
 /**
  * 每轮的估算，四项分开（2026-12-10 第二次探针之后按实测重估，监督线程定）：按一轮 Q1 跑到底算（再加审阅一轮、收工唤醒一两次）。

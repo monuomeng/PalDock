@@ -101,7 +101,7 @@ export const REPORT_WRITERS = new Set(['developer', 'docs']);
  * 每一步的经过（报告里，只有代码和数字）：角色、状态、返工次数、每个 Run「用途:状态」、每条审阅「结论:谁定的:做到没有」。
  * nodes 是任务详情或对话里计划的 nodes。
  */
-export const stepsOf = (nodes, workFacts = null) =>
+export const stepsOf = (nodes, workFacts = null, gatesOf = null) =>
   (nodes ?? []).map((n) => ({
     role: n.node.role,
     status: n.subtask?.status ?? null,
@@ -111,6 +111,8 @@ export const stepsOf = (nodes, workFacts = null) =>
     // 停在哪道闸门、交给人的种类和原因代码（监督线程 2026-12-10：第二次探针测试那一步停在 review:human，报告里看不出为什么）
     gate: n.subtask?.gateStage ? { stage: n.subtask.gateStage, kind: n.subtask.outcome ?? null, reasons: gateReasonCodes(n.subtask.statusReason) } : null,
     ...(workFacts ? { work: (n.runs ?? []).filter((r) => r.run.purpose === 'work').map((r) => workFacts(r.run.id)) } : {}),
+    // 每次到达闸门（gate.decided）相对这一轮开始的秒数和结论代码，按先后（监督线程 2026-12-10：量关键路径）
+    ...(gatesOf && n.subtask?.id ? { gates: gatesOf(n.subtask.id) } : {}),
   }));
 
 /**

@@ -50,7 +50,7 @@ import { CARRIED_NOTE, isSensitiveFor, readOnlyRejection } from '../../packages/
 import { outsideReason } from '../../packages/domain/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
-import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_MIN_SET, AU10_TASK, au10Estimate, au10EstimateParts, au10Gate, carriedRounds, au10Group, au10Schedule, au10TaskFake, au10Verdict, ordersCsv, PROBE_LIMITS, suggestedLimits } from './d-eval-au10.mjs';
+import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_LIMITS_NOTE, AU10_MIN_SET, AU10_TASK, au10Estimate, au10EstimateParts, au10Gate, carriedRounds, au10Group, au10Schedule, au10TaskFake, au10Verdict, ordersCsv, PROBE_LIMITS, suggestedLimits } from './d-eval-au10.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -310,7 +310,7 @@ async function runRound(c, executor, timeoutMs) {
   const card = (d.userActions ?? [])[0];
   o.plan = (d.plans ?? []).length > 0;
   o.plans = (d.plans ?? []).length;
-  if (c.kind === 'member') o.steps = stepsOfRound((d.plans ?? []).flatMap((p) => p.nodes));
+  if (c.kind === 'member') o.steps = stepsOfRound((d.plans ?? []).flatMap((p) => p.nodes), from);
   o.wakes = wakesOf(from);
   o.roles = (d.plans ?? []).flatMap((p) => p.nodes.map((n) => n.node.role));
   o.card = !!card;
@@ -371,6 +371,9 @@ function evidenceOf(from, only = null) {
       return {
         runtime: r.runtime,
         purpose: r.purpose,
+        // 相对这一轮开始的秒数（监督线程 2026-12-10：量关键路径）；还没结束的 endedSec 为 null
+        startedSec: secondsSince(from, r.startedAt),
+        endedSec: r.endedAt ? secondsSince(from, r.endedAt) : null,
         // 这次 Run 在哪种方式下干活：current 共享项目目录、worktree 自己的副本；没有授权记录的（协调助手、开工会）为 null
         workspaceMode: r.mode ?? null,
         status: r.status,
@@ -387,17 +390,26 @@ function evidenceOf(from, only = null) {
   }
 }
 
+/** 从这一轮开始（from）到 at 的秒数，保留一位小数。 */
+const secondsSince = (from, at) => Math.round((Date.parse(at) - Date.parse(from)) / 100) / 10;
+
 /**
- * 每一步的经过（stepsOf），工作轮另记交没交结论（submit_result）、goalMet、有没有越界文件、宿主有没有追问过（监督线程 2026-12-10），只有布尔值。
- * 库还没有（没起来）时不带 work。
+ * 每一步的经过（stepsOf），工作轮另记交没交结论（submit_result）、goalMet、有没有越界文件、宿主有没有追问过（监督线程 2026-12-10），只有布尔值；每次到达闸门的秒数。
+ * 库还没有（没起来）时不带 work、gates。
  */
-function stepsOfRound(nodes) {
+function stepsOfRound(nodes, from) {
   if (!h.dataRoot || !existsSync(join(h.dataRoot, 'paldock.db'))) return stepsOf(nodes);
   const db = new DatabaseSync(join(h.dataRoot, 'paldock.db'), { readOnly: true });
   try {
     const handoff = db.prepare(`SELECT goal_met AS goalMet FROM run_handoffs WHERE run_id = ?`);
     const result = db.prepare(`SELECT out_of_scope AS outOfScope FROM run_results WHERE run_id = ?`);
     const nudged = db.prepare(`SELECT count(*) AS n FROM audit_log WHERE actor = ? AND action = 'handoff.nudge'`);
+    const gates = db.prepare(`SELECT occurred_at AS at, payload FROM events WHERE aggregate_id = ? AND type = 'gate.decided' ORDER BY seq`);
+    const gatesOf = (subtaskId) =>
+      gates.all(subtaskId).map((g) => {
+        const { stage, outcome } = JSON.parse(g.payload);
+        return { sec: secondsSince(from, g.at), stage, outcome };
+      });
     return stepsOf(nodes, (runId) => {
       const hand = handoff.get(runId);
       const scope = result.get(runId)?.outOfScope;
@@ -407,7 +419,7 @@ function stepsOfRound(nodes) {
         outOfScope: scope ? JSON.parse(scope).length > 0 : false,
         nudged: nudged.get(`run:${runId}`).n > 0,
       };
-    });
+    }, gatesOf);
   } finally {
     db.close();
   }
@@ -692,7 +704,7 @@ async function au10Round(c, executor, timeoutMs) {
     }
   }
   o.taskDone = detail?.task.status === 'succeeded';
-  o.steps = stepsOfRound((detail ?? (taskId ? await value('task.get', { taskId }) : null))?.plan?.nodes);
+  o.steps = stepsOfRound((detail ?? (taskId ? await value('task.get', { taskId }) : null))?.plan?.nodes, from);
   o.wakes = wakesOf(from);
   const replies = replyApprovals(from);
   o.replyApprovals = replies.count;
@@ -706,7 +718,9 @@ async function au10Round(c, executor, timeoutMs) {
   if (interrupted) o.interrupted = true;
   Object.assign(o, au10Verdict(c.id, o));
   o.why = o.timedOut || o.endedWithoutPlan ? whyLate(o) : null;
-  if (!o.pass) o.evidence = evidenceOf(from);
+  // 过了的轮次也留一份（trace，同主组）：每个 Run 的起止秒数要用来量关键路径（监督线程 2026-12-10）
+  if (o.pass) o.trace = evidenceOf(from);
+  else o.evidence = evidenceOf(from);
   return o;
 }
 
@@ -831,7 +845,7 @@ const intro = au10 ? [
   `- 执行器和模型：${executors.map((e) => `${e} ${models[e] ?? '（执行器默认）'}`).join('；')}`,
   `- 预计输入（新输入 + 读缓存 + 写缓存）：${estimateText(au10Estimate([...planned.before, ...planned.m1]))}${fake ? '（模拟执行器实际不花）' : ''}`,
   `- 四项分开：${partsText(au10EstimateParts([...planned.before, ...planned.m1]))}`,
-  `- 护栏：总时长 ${limits.maxMinutes} 分钟，单轮 ${limits.roundMinutes} 分钟（C2 ${limits.c2Minutes} 分钟），累计输入超过 ${limits.maxInput} 停${probe ? '（前一轮跑完累计超过就不跑下一轮）' : `，C2 之前超过 ${limits.c2SkipOver} 不跑 C2`}；失败的那轮不重试`,
+  `- 护栏：总时长 ${limits.maxMinutes} 分钟，单轮 ${limits.roundMinutes} 分钟（C2 ${limits.c2Minutes} 分钟；${AU10_LIMITS_NOTE}），累计输入超过 ${limits.maxInput} 停${probe ? '（前一轮跑完累计超过就不跑下一轮）' : `，C2 之前超过 ${limits.c2SkipOver} 不跑 C2`}；失败的那轮不重试`,
   ...guardAdvice(planned.before, planned.m1),
   `- 审批：成员要去自己工作目录以外（项目主目录、别处）的命令和改文件代你拒绝、这一轮接着走，分开记几次（真实使用时会多出这几张卡片）；别的审批不批，有在等的那一轮当场结束`,
   `- 临时目录：${h.work}（结束后整个删掉）；不碰你装的 PalDock 和它的数据`,
@@ -979,7 +993,7 @@ try {
   report.minutes = Math.round((Date.now() - state.startedAt) / 6000) / 10;
   report.input = state.input;
   report.usage = usageParts(report.rounds.map((r) => r.tokens?.parts ?? {}));
-  report.toolCalls = report.rounds.reduce((n, r) => n + (r.evidence ?? []).reduce((m, e) => m + (e.toolCalls ?? 0), 0), 0);
+  report.toolCalls = report.rounds.reduce((n, r) => n + (r.evidence ?? r.trace ?? []).reduce((m, e) => m + (e.toolCalls ?? 0), 0), 0);
   report.denied = { mainDir: report.rounds.reduce((n, r) => n + (r.deniedMainDir ?? 0), 0), outside: report.rounds.reduce((n, r) => n + (r.deniedOutside ?? 0), 0) };
   // 代拒的那几次在真实使用时都是要他点的卡片（监督线程 2026-12-10）
   report.extraCards = report.denied.mainDir + report.denied.outside > 0 ? `真实使用时会多出几张卡片：要进项目主目录 ${report.denied.mainDir} 张，要去别处 ${report.denied.outside} 张` : null;
