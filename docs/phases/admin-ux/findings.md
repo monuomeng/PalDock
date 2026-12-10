@@ -1414,3 +1414,23 @@ render-checks 新增 1 条（按钮只对正在干活的成员出、空说明不
   - 开关关着时逐字不变，pin 测试照旧过。
 - **一处要核对的**：新登记的项目默认是共享当前工作区（task-service register 设 current），这时成员就在项目主目录里干活，cd 回主目录不算出去。模拟执行器里每轮新建的项目都是这样。探针里写报告那一步是在 worktree 里，那是什么把它切成了 worktree，现在还说不清。证据里每个 Run 新记了 workspaceMode，下次就能看出来。如果真实跑的时候也是共享当前工作区，上面那句提示就碰不到（它只在 worktree 方式下出现）。
 - **模拟执行器上看到的**：worktree 方式下，成员跑项目主目录里的脚本，宿主直接按受保护位置拒绝（deny:protected_path），不出卡片，所以模拟里「项目主目录」这一类代拒没有走到（只有单元用例）。探针里那条命令为什么没被受保护位置挡住、而是出了 write_outside 审批，要等下次证据里的 place 和命令形状才能看出来。
+
+## 共享当前工作区时，项目里的命令被判成项目外写入的成因（2026-12-10，监督线程 02:13Z 要的排查，产品没改）
+
+- **Claude 命令审批的工作目录**：Claude 的 can_use_tool 请求不带工作目录，适配器的命令审批也不填 cwd，库里 approvals.cwd 为空。宿主判断时按这次 Run 的工作目录算。所以对 Claude 来说，探针证据里的 cwdOutside 为假什么也说明不了，分不出是哪种工作方式。Codex 的审批带 cwd。
+- **grantOp 是 write_outside 的来路**：
+  - 改文件：有一个路径不在工作目录里，或者一个路径都没有。
+  - 权限扩展（Claude 不是命令、也不是改文件的工具；Codex 的权限申请）。
+  - 命令：classifyCommand 判成项目外写入，并且命令不是只读（只读的是 read_outside，判断不了的也是 read_outside）。命令这一类又分两条：执行器报的工作目录在外面（只有 Codex 会走到），或者 touchesOutside 为真。
+  - 探针那张是命令审批，所以只能是「不是只读、touchesOutside 为真」。
+- **不是独立 worktree 的那种**：成员在 worktree 里时，项目主目录是受保护位置。不是只读的命令只要带着主目录里的绝对路径，宿主就直接拒绝（deny:protected_path），不出审批。带引号、不带引号、cd /d、正斜杠、尾部反斜杠几种写法都试过。探针那张出了审批，绝对路径又都在主目录里，所以那一步多半是共享当前工作区。
+- **路径写法本身都认得**：带不带引号、cd /d、正斜杠、尾部反斜杠、cmd /c、PowerShell 的 Set-Location、git -C、盘符小写（真实路径会统一大小写），都判在项目里。
+- **会判成项目外，但探针证据的绝对路径那一栏能看出来的**（设备那张 absoluteOutside 为假，所以不是这几种）：
+  - 路径里有空格：正则在空格处断开。
+  - Git Bash 的写法，/c/… 和 /tmp/…：在 Windows 上按当前盘的根解析。
+- **只有宿主多看、证据那一栏看不出来的**（剩下的嫌疑）：
+  - 不是 git 的句子里，有两个字母以上加冒号的词，被当成 PowerShell 驱动器，例如 `echo "Done: …"`、`npm run build:report`、`Select-String -Pattern "rate:"`。这条最像误判，日常命令里很常见。
+  - 能通配到 .. 的一段，例如 `ls -la .*`。
+  - %变量%、$env:、~ 开头的词、..：这几种在证据的 home 和 parent 里能看到。
+  - -参数:值、--参数=值 里的值。
+- **复现**：单元用例在 packages/domain/src/command-policy-windows.test.ts（现状，用 path.win32 按大小写不敏感比较）。设备上那张审批的 shape 里还有 clauses、parent、home、glob 这几项，对上就能定是哪一条。
