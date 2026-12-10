@@ -1,7 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { asksForRate, autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate } from '../../scripts/ux/d-eval-plan.mjs';
+import { asksForRate, autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate, stoppedByOf, scrubber, toolCallsOf, PROGRESS_ONLY_LINE } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -244,6 +245,63 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     expect(whyLate({ timedOut: true, approvalsOther: 0, m1: { coordinatorCardFirst: true } })).toBe('m1-coordinator-card');
     expect(whyLate({ timedOut: true, approvalsOther: 0, interrupted: true })).toBe('interrupted');
     expect(whyLate({ timedOut: true, approvalsOther: 0 })).toBe('deadline');
+  });
+
+  it('提前停下的原因（第三次探针后，监督线程 2026-12-10）：按时等到了为 null，被叫停优先，其次有审批在等，最后才是到时限', () => {
+    expect(stoppedByOf({ ok: true, blocked: true, interrupted: true })).toBeNull();
+    expect(stoppedByOf({ ok: false, blocked: true, interrupted: true })).toBe('interrupted');
+    expect(stoppedByOf({ ok: false, blocked: true, interrupted: false })).toBe('approval');
+    expect(stoppedByOf({ ok: false, blocked: false, interrupted: false })).toBe('deadline');
+    // 有审批在等时 timedOut 为 false，原因照旧写得出来
+    expect(whyLate({ timedOut: false, stoppedBy: 'approval', approvalsOther: 1 })).toBe('approvalsOther=1');
+    expect(whyLate({ timedOut: false, stoppedBy: 'interrupted', approvalsOther: 0, interrupted: true })).toBe('interrupted');
+  });
+
+  it('判定不变：脚本按 stoppedBy 不为 null 当 timedOut 传给判定函数，有审批在等照旧没过、照旧记 inTime 为 false', () => {
+    const src = readFileSync(join(__dirname, '../../scripts/ux/d-eval.mjs'), 'utf8');
+    expect(src).toContain('verdict(c.id, { ...o, timedOut: o.stoppedBy !== null })');
+    expect(src).toContain('au10Verdict(c.id, { ...o, timedOut: o.stoppedBy !== null })');
+  });
+
+  it('写进报告的原文先换掉临时目录、用户主目录和用户名（斜杠方向、JSON 里的双反斜杠、大小写都算）；超长截断', () => {
+    const scrub = scrubber({ home: 'C:\\Users\\demo-user', user: 'demo-user', work: 'C:\\Users\\demo-user\\AppData\\Local\\Temp\\pd-deval-Ab12' });
+    expect(scrub('cat C:\\Users\\demo-user\\AppData\\Local\\Temp\\pd-deval-Ab12\\shopdemo-1\\README.md')).toBe('cat <work>\\shopdemo-1\\README.md');
+    expect(scrub('for i in 1 2; do cat c:/users/DEMO-USER/AppData/Local/Temp/claude/tasks/x.output; done')).toBe('for i in 1 2; do cat ~/AppData/Local/Temp/claude/tasks/x.output; done');
+    expect(scrub(JSON.stringify({ file_path: 'C:\\Users\\demo-user\\.claude\\x' }))).toBe('{"file_path":"~\\\\.claude\\\\x"}');
+    // 别的位置的同名目录（例如另一个盘上的用户目录）也换掉用户名
+    expect(scrub('D:/home/demo-user/notes')).toBe('D:/home/<user>/notes');
+    expect(scrub('demo-user 这个词不在路径里')).toBe('demo-user 这个词不在路径里');
+    expect(scrub('x'.repeat(30), 10)).toBe(`${'x'.repeat(10)}…（截断）`);
+    expect(scrub(null)).toBeNull();
+  });
+
+  it('没过的轮次的工具调用明细：Bash 记命令原文和后台标记，只带路径的记路径，别的记参数；Codex 记调用参数', () => {
+    const claude = [
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'npm test', run_in_background: true } }] } }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: '/home/demo/x.output' } }] } }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Monitor', input: { shell_id: 'b1' } }] } }),
+      '不是 JSON',
+    ];
+    expect(toolCallsOf(claude, 'claude', (t: string) => t.replace('/home/demo', '~'))).toEqual([
+      { tool: 'Bash', command: 'npm test', background: true },
+      { tool: 'Read', path: '~/x.output' },
+      { tool: 'Monitor', input: '{"shell_id":"b1"}' },
+    ]);
+    const codex = [
+      JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'shell', arguments: '{"command":["ls"]}' } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', input: '*** Begin Patch' } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'local_shell_call', action: { command: ['git', 'status'] } } }),
+    ];
+    expect(toolCallsOf(codex, 'codex')).toEqual([
+      { tool: 'shell', input: '{"command":["ls"]}' },
+      { tool: 'apply_patch', input: '*** Begin Patch' },
+      { tool: 'local_shell', command: '["git","status"]' },
+    ]);
+  });
+
+  it('「只更新进度」那一句和 coordinator.ts 的 PROGRESS_ONLY 一字不差', () => {
+    const src = readFileSync(join(__dirname, '../../packages/application/src/coordinator.ts'), 'utf8');
+    expect(src).toContain(`const PROGRESS_ONLY = '${PROGRESS_ONLY_LINE}';`);
   });
 
   it('证据里的工具名：Claude 取 tool_use，Codex 取 rollout 里的调用；认不出的行跳过，不带参数', () => {

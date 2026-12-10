@@ -1534,3 +1534,29 @@ render-checks 新增 1 条（按钮只对正在干活的成员出、空说明不
   - 同一批新用例里另有两处同样的固定等待（handoff-nudge：追问那一轮还没交时「不追第二次」、交给你那次「不开轮」，各等 200 毫秒再看没动静）：它们在慢机器上不会挂，但等不够时会空过。改成查确定的状态：这一步没有在跑也没有排着的 Run；会话没有待处理、也没有在跑的唤醒。d-eval 脚本用例是纯函数，没有等待。
 - **核对**：容器里这条用例连跑 200 次全过；au09、handoff-nudge 整个文件过。没有 skip、没有重试、没有加大超时。
 
+## 第三次探针（--probe，3c0075f，2026-12-10）没过；原因没确认，证据随清理丢了
+
+- **记录（确定）**：Q1 Claude 143 秒没过（为什么 approvalsOther=1；当时 timedOut 记成 true），退出码 1，报告停在半截，Codex 那轮没跑。用量：新输入 194，读缓存 2,150,082，写缓存 228,768，输出 32,662；8 个 Run。文档那一步交了、goalMet 为真，在 111.6 秒通过了检查和合并。测试那一步还在跑，干活那轮在等审批，没交结论。唤醒依次是：用户消息、开工答复（处理完）；@（dropped，记下留给下一轮）；step_passed（Run 6，Read×5，约 31 万）；approval_result（Run 7，Read×5、ToolSearch、get_status，约 39 万，被叫停时取消）。审批两条：
+  - 第 1 条：命令，write_outside，地点在别处，outsideReason 是 absolute_path，形状 for/do/break/node/done/cat，带盘符路径、重定向、命令替换。脚本按规则拒了。
+  - 第 2 条：kind permissions，grantOp write_outside，地点在别处。脚本处理不了，这一轮当场停。
+- **证据为什么没了（确定）**：收尾时 `rmSync(临时目录, maxRetries 5)` 报 EPERM 抛出，后面的 surfaces、processesLeft、leftovers、tempRemoved 和结果行都没执行。Windows 在报错之前已经删掉了数据目录、库、日志和演示仓库，只剩 user-data 下 58 个 Chromium 缓存文件（推测是刚退出的 Electron 还占着）。Run 5 的命令原文、第 2 条审批的内容、Run 6/7 读了哪些文件，都拿不到了。
+- **原因（推测）**：测试成员用 Bash 起了一个后台命令，然后去等它的输出。第 1 条是一个反复 cat Claude 自己后台任务输出文件的轮询循环；那个文件在 Claude CLI 的临时目录里，不在项目里。第 2 条是 Monitor（Run 5 的最后一个工具）。
+- **脚本改了什么（只改脚本，判定不变）**：
+  - 完整报告先写好再删临时目录；删不掉时记下来，退出码照旧。
+  - 新增 `stoppedBy`。`timedOut` 的含义变了：只在真到时限时为 true。判定函数没动，脚本照旧把提前停下（不管为什么）当没按时传进去。
+  - 没过的轮次记审批原文、工具调用明细、唤醒摘要，写之前换掉用户名。
+  - 没过时把库复制到报告目录。
+  - 第 2 条这一类审批照旧算处理不了（监督线程定方案甲）。代拒（方案乙）算判定变化，等 Willem 决定要不要再跑之后再说。
+  - device-checks.mjs 每段收尾的 rmSync 也可能遇到同样的 EPERM，这次没动（监督线程只定了 d-eval）。
+
+## 成员用我们没映射的 Claude 工具、或轮询后台输出时会出卡片（2026-12-10，第三次探针之后从代码确认，产品没改）
+
+- **确定**：Claude 的审批映射（runtime-claude/src/event-mapping.ts toApprovalRequest）只区分三类：Bash/PowerShell 是命令；Write/Edit/MultiEdit/NotebookEdit 是改文件；Read/Glob/Grep/LS/NotebookRead 带路径时是读取（permissions 加 readPaths，按读取分层处理，不带 grantOp）。别的工具一律是 kind permissions，摘要写「使用工具 <工具名>」，按 expand_permissions 走任务授权，grantOpOf 归成 write_outside。所以第三次探针的第 2 条一定是这一类，而且不是 Read。
+- **确定**：runtime-claude、domain、application 里没有专门处理后台命令（run_in_background）、Monitor、后台输出的代码。后台命令按普通 Bash 走审批；输出文件放在哪由 Claude CLI 定，不在工作树里，用命令去读它会被判成项目外（absolute_path → write_outside）。
+- **确定**：这些都不看评估开关。成员那一轮也没有 --allowedTools / --disallowedTools 限制（开关开着时只有协调助手那一轮不给 PowerShell），所以开关关着的发布版（ux.8）一样会出「使用工具 X」或「要去别处」的卡片。
+- **推测**：第 2 条的 X 是 Monitor。模型什么时候会这样做（例如测试跑得久一点时）要真跑才知道。
+
+## approval.decided 的「被拒绝」会起一整轮协调助手，不带进度提示（2026-12-10，确定，产品没改）
+
+- coordinator.ts 的 taskEvent 里，approval.decided 是 denied 或 expired、而且不是在对话里问过的，就唤醒协调助手：「节点「X」的审批被拒绝：摘要」。这是普通唤醒，不走 progress()，所以末尾没有「只更新进度」那一句，也不会被记下来留给下一轮。待处理的唤醒会让 pump 起一整轮协调助手（第三次探针的 Run 7，约 39 万）。
+- 开关关着时也一样：这个分支从 P4 起就有，不看开关。开关只管 progress() 末尾那一句和要不要把唤醒记下来留给下一轮。

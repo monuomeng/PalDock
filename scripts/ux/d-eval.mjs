@@ -40,12 +40,12 @@
 // 退出码：起不来 3、护栏停下或中途被停下 2、有轮没过、留下进程或桌面上露出了东西 1、全部通过 0；最后一行写明是哪种。
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, leftAfterStop, processTree, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, deniablePlace, linesBetween, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, placeOfApproval, schedule, lastStepOf, REPORT_WRITERS, stepsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS } from './d-eval-plan.mjs';
+import { autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, deniablePlace, linesBetween, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, placeOfApproval, schedule, lastStepOf, REPORT_WRITERS, PROGRESS_ONLY_LINE, scrubber, stepsOf, stoppedByOf, STOPPED_TEXT, toolCallsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS } from './d-eval-plan.mjs';
 import { CARRIED_NOTE, isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { outsideReason } from '../../packages/domain/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
@@ -91,6 +91,8 @@ mkdirSync(out, { recursive: true });
 const hidden = !argv.includes('--show-window');
 const h = harness({ prefix: 'pd-deval-', env: { PALDOCK_COORDINATOR_EVAL: '1', ...(hidden ? { PALDOCK_TEST_HIDDEN: '1' } : {}) } });
 const surfaceLog = join(h.work, 'surfaces.log');
+/** 没过的轮次写进报告的原文先过这一遍（用户主目录、用户名、临时目录换掉）。 */
+const scrub = scrubber({ home: homedir(), user: userName(), work: h.work });
 h.env.PALDOCK_TEST_SURFACE_LOG = surfaceLog;
 // 真实执行器：用本机装的 Codex / Claude Code 和它们自己的登录，不用脚手架默认的模拟执行器
 if (real) for (const key of ['PALDOCK_CODEX_PATH', 'PALDOCK_CLAUDE_PATH', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR']) delete h.env[key];
@@ -303,8 +305,9 @@ async function runRound(c, executor, timeoutMs) {
   o.approvalsAuto = ctx.approved.size;
   o.approvalsOther = ctx.other.size;
   if (ctx.denied) Object.assign(o, deniedCounts(ctx));
-  o.timedOut = !done.ok || o.m1?.timedOut === true;
-  if (o.timedOut || c.kind === 'member') await stopRound(sessionId);
+  o.stoppedBy = stoppedByOf({ ok: done.ok && o.m1?.timedOut !== true, blocked: blocked() || o.m1?.approvalAsked === true, interrupted: !!interrupted });
+  o.timedOut = o.stoppedBy === 'deadline';
+  if (o.stoppedBy || c.kind === 'member') await stopRound(sessionId);
 
   const d = await get();
   const card = (d.userActions ?? [])[0];
@@ -328,11 +331,12 @@ async function runRound(c, executor, timeoutMs) {
   const usage = await value('usage.report', { from, to: new Date(Date.now() + 1000).toISOString(), by: 'executor' });
   o.tokens = tokensOf(usage.total);
   if (interrupted) o.interrupted = true;
-  Object.assign(o, verdict(c.id, o));
+  // 判定不变：提前停下（不管为什么）照旧算没按时
+  Object.assign(o, verdict(c.id, { ...o, timedOut: o.stoppedBy !== null }));
   o.why = whyLate(o);
-  // 通过的轮次也留工具名序列和替他批的那几条审批的原因码
-  if (o.pass) o.trace = evidenceOf(from, ctx.approved);
-  else o.evidence = evidenceOf(from);
+  // 通过的轮次也留工具名序列和替他批的那几条审批的原因码；没过的另记原文（审批内容、工具参数、唤醒摘要）
+  if (o.pass) o.trace = evidenceOf(from, { only: ctx.approved });
+  else Object.assign(o, { evidence: evidenceOf(from, { detail: true }), wakes: wakesOf(from, true) });
   return o;
 }
 
@@ -342,8 +346,10 @@ async function runRound(c, executor, timeoutMs) {
  * 命令审批另记工具名、命令形状和宿主为什么没直接放行的原因码），宿主自动处理的结论代码（审计里的 allow:… / deny:…），
  * 执行器会话里落在这次 Run 起止之间的工具名序列。地方按这次 Run 绑定的工作目录算（协调助手那一轮是项目主目录）。
  * 通过的轮次传 only（脚本替他批的审批 ID）：只留这几条审批，其余照旧。
+ * 没过的轮次传 detail（第三次探针定不了因、证据随临时目录删掉了，监督线程 2026-12-10）：每条审批另记摘要和内容原文、
+ * 每个 Run 另记工具调用明细（toolCallsOf）和宿主追问交接的次数；原文都先过 scrub（用户主目录、用户名换掉），只有演示仓库里的假数据。
  */
-function evidenceOf(from, only = null) {
+function evidenceOf(from, { only = null, detail: full = false } = {}) {
   const db = new DatabaseSync(join(h.dataRoot, 'paldock.db'), { readOnly: true });
   try {
     const runs = db
@@ -359,11 +365,12 @@ function evidenceOf(from, only = null) {
       const lines = all && linesBetween(all, r.startedAt, r.endedAt);
       const own = r.cwd ?? repo;
       const approvals = db
-        .prepare(`SELECT id, kind, grant_op AS grantOp, status, routed_to AS routedTo, detail, cwd FROM approvals WHERE run_id = ? ORDER BY requested_at`)
+        .prepare(`SELECT id, kind, grant_op AS grantOp, status, routed_to AS routedTo, summary, detail, cwd FROM approvals WHERE run_id = ? ORDER BY requested_at`)
         .all(r.id)
         .filter((a) => !only || only.has(a.id))
-        .map(({ id, detail, cwd, ...a }) => ({
+        .map(({ id, summary, detail, cwd, ...a }) => ({
           ...a,
+          ...(full ? { summary: scrub(summary), detail: scrub(detail) } : {}),
           place: placeOf(commandOfDetail(detail), cwd, own, repo, isInsideReal),
           ...(a.kind === 'command' ? commandFacts(commandOfDetail(detail), cwd, own, r.runtime, lines) : {}),
         }));
@@ -383,6 +390,7 @@ function evidenceOf(from, only = null) {
         approvals,
         hostDecisions: db.prepare(`SELECT result FROM audit_log WHERE actor = ? AND action = 'approval.auto' ORDER BY id`).all(`run:${r.id}`).map((a) => a.result),
         tools,
+        ...(full ? { calls: lines ? toolCallsOf(lines, r.runtime, scrub).slice(-200) : null, nudges: db.prepare(`SELECT count(*) AS n FROM audit_log WHERE actor = ? AND action = 'handoff.nudge'`).get(`run:${r.id}`).n } : {}),
       };
     });
   } finally {
@@ -429,7 +437,8 @@ function stepsOfRound(nodes, from) {
  * 这一轮里协调助手的每次唤醒（监督线程 2026-12-10）：引起它的种类、结果状态、是不是只记进度（评估开关后，没单开一轮）、
  * 对应 evidence 里第几个 Run（同一个 started_at 排序）。摘要原文不记。
  */
-function wakesOf(from) {
+/** 这一轮的唤醒；没过的轮次（detail）另记摘要原文（过 scrub）、末尾有没有「只更新进度」那一句、备注（带给了哪一轮）。 */
+function wakesOf(from, detail = false) {
   const db = new DatabaseSync(join(h.dataRoot, 'paldock.db'), { readOnly: true });
   try {
     const order = db.prepare(`SELECT id FROM runs WHERE started_at >= ? ORDER BY started_at`).all(from).map((r) => r.id);
@@ -441,6 +450,7 @@ function wakesOf(from) {
         status: w.status,
         carried: w.note === CARRIED_NOTE || (w.note ?? '').startsWith('已带给唤醒'),
         run: w.runId ? order.indexOf(w.runId) : null,
+        ...(detail ? { summary: scrub(w.summary), progressOnly: (w.summary ?? '').includes(PROGRESS_ONLY_LINE), note: scrub(w.note) } : {}),
       }));
   } finally {
     db.close();
@@ -711,16 +721,18 @@ async function au10Round(c, executor, timeoutMs) {
   o.replyApprovalCodes = replies.codes;
   o.approvalsOther = ctx.other.size;
   Object.assign(o, deniedCounts(ctx));
-  o.timedOut = !ok && !o.endedWithoutPlan;
-  if (o.timedOut) await stopRound(sessionId);
+  o.stoppedBy = o.endedWithoutPlan ? null : stoppedByOf({ ok, blocked: blocked(), interrupted: !!interrupted });
+  o.timedOut = o.stoppedBy === 'deadline';
+  if (o.stoppedBy) await stopRound(sessionId);
   o.ms = Date.now() - startedAt;
   o.tokens = await usageBetween(from, new Date(Date.now() + 1000).toISOString());
   if (interrupted) o.interrupted = true;
-  Object.assign(o, au10Verdict(c.id, o));
-  o.why = o.timedOut || o.endedWithoutPlan ? whyLate(o) : null;
+  // 判定不变：提前停下（不管为什么）照旧算没按时
+  Object.assign(o, au10Verdict(c.id, { ...o, timedOut: o.stoppedBy !== null }));
+  o.why = o.stoppedBy || o.endedWithoutPlan ? whyLate(o) : null;
   // 过了的轮次也留一份（trace，同主组）：每个 Run 的起止秒数要用来量关键路径（监督线程 2026-12-10）
   if (o.pass) o.trace = evidenceOf(from);
-  else o.evidence = evidenceOf(from);
+  else Object.assign(o, { evidence: evidenceOf(from, { detail: true }), wakes: wakesOf(from, true) });
   return o;
 }
 
@@ -831,6 +843,21 @@ function cleanLeftovers() {
   return { claude: { dir: claudeDir, sessions: claude.length, deletedFiles: deleted, unlinkedSessions: unlinked.length, unlinkedTools: unlinked, ...(skipped ? { unlinkedSkipped: skipped } : {}) }, codex: { dir: codexSessions, threadsLeft: ids('codex').length } };
 }
 
+/**
+ * 库复制到报告目录（连同 -wal、-shm），文件名用报告名和开跑时间，不带用户名；复制不了记错误码。
+ */
+function copyDb() {
+  const db = join(h.dataRoot, 'paldock.db');
+  if (!existsSync(db)) return { file: null, error: 'no-db' };
+  const file = `${basename(reportFile, '.json')}-${report.startedAt.replace(/[:.]/g, '-')}.db`;
+  try {
+    for (const suffix of ['', '-wal', '-shm']) if (existsSync(db + suffix)) copyFileSync(db + suffix, join(out, file + suffix));
+    return { file };
+  } catch (error) {
+    return { file: null, error: error.code ?? error.message.slice(0, 200) };
+  }
+}
+
 // ---- 总流程 ----
 
 const planned = au10 ? (({ before, last }) => ({ before, m1: last }))(au10Schedule(executors, only)) : schedule(executors, only);
@@ -867,6 +894,15 @@ console.log(intro.join('\n'));
 if (real) {
   console.log('10 秒后开始，按 Ctrl+C 取消。');
   await sleep(10_000);
+}
+
+/** 本机用户名（scrub 用）；取不到时为 null。 */
+function userName() {
+  try {
+    return userInfo().username;
+  } catch {
+    return null;
+  }
 }
 
 /** 这次跑的代码是哪个提交（带过来的报告按它核对）；不是 git 仓库时为 null。 */
@@ -966,7 +1002,7 @@ try {
     if (c.id !== LAST) state.inputBefore += o.tokens?.input ?? 0;
     const p = o.tokens?.parts;
     const denials = o.deniedMainDir || o.deniedOutside ? `  代拒 主目录 ${o.deniedMainDir ?? 0} 别处 ${o.deniedOutside ?? 0}` : '';
-    console.log(`${o.pass ? 'PASS' : o.untested ? 'UNTESTED' : 'FAIL'}  ${c.id} ${o.executor}  ${Math.round((o.ms ?? 0) / 1000)}s  ${p ? `新输入 ${p.input} 读缓存 ${p.cacheRead} 写缓存 ${p.cacheWrite} 输出 ${p.output}` : '输入 -'}${denials}  ${JSON.stringify(o.checks ?? { error: o.errorText })}${o.why ? `  为什么：${o.why}` : ''}`);
+    console.log(`${o.pass ? 'PASS' : o.untested ? 'UNTESTED' : 'FAIL'}  ${c.id} ${o.executor}  ${Math.round((o.ms ?? 0) / 1000)}s  ${p ? `新输入 ${p.input} 读缓存 ${p.cacheRead} 写缓存 ${p.cacheWrite} 输出 ${p.output}` : '输入 -'}${denials}  ${JSON.stringify(o.checks ?? { error: o.errorText })}${o.stoppedBy ? `  停下：${STOPPED_TEXT[o.stoppedBy]}` : ''}${o.why ? `  为什么：${o.why}` : ''}`);
     writeReport(true);
     if (probe && report.stopped) {
       console.log(`STOP  ${report.stopped}`);
@@ -1004,8 +1040,8 @@ try {
     if (earlier) report.carried = carried.map((r) => `${r.caseId} ${r.executor}${r.pass ? '' : '（没过）'}`);
     report.groupVerdict = au10Group([...report.rounds, ...carried], executors, minSet ? AU10_MIN_SET.cases : null);
   }
-  if (!keep) rmSync(h.work, { recursive: true, force: true, maxRetries: 5 });
-  report.tempRemoved = !existsSync(h.work);
+  // 有没过的轮次：删临时目录之前把库复制一份到报告目录（应用已经关了，监督线程 2026-12-10）
+  if (report.rounds.some((r) => !r.pass)) report.dbCopy = copyDb();
   const result = outcome(report);
   // AU-10 整组没过（追问被登记、有用例没跑）时，轮次都过了也不算全部通过
   // 探针只跑 Q1 两轮：都过了就是可以跑整组（不按整组判）
@@ -1013,11 +1049,24 @@ try {
   else if (au10 && result.code === 0 && !report.groupVerdict.pass) Object.assign(result, { code: 1, line: `结果：${minSet ? '按缩小的集合（' + AU10_MIN_SET.cases.join('、') + '）' : ''}整组没过（${report.groupVerdict.why}）` });
   else if (minSet && result.code === 0) result.line = `结果：按缩小的集合（${AU10_MIN_SET.cases.join('、')}，两个执行器各一轮）这一组过；没跑的用例：${report.groupVerdict.scope.notRun.join('、')}${report.carried?.length ? `；带过来的：${report.carried.join('、')}` : ''}`;
   report.result = result.line;
+  // 先把完整报告写下来再删临时目录（第三次探针：删的时候报 EPERM，后面的都没执行，报告停在半截）；删不掉照实记，退出码不变
+  report.tempRemoved = null;
+  writeReport(false);
+  if (!keep) {
+    try {
+      rmSync(h.work, { recursive: true, force: true, maxRetries: 5 });
+    } catch (error) {
+      report.tempRemoveError = error.code ?? error.message.slice(0, 200);
+    }
+  }
+  report.tempRemoved = !existsSync(h.work);
   writeReport(false);
   const u = report.usage;
   console.log(`${report.passed}/${report.rounds.length} 轮过；用量：新输入 ${u.input}，读缓存 ${u.cacheRead}，写缓存 ${u.cacheWrite}，输出 ${u.output}（护栏按前三项相加算 ${state.input}）；留下的进程 ${report.processesLeft}${report.processesLeftNames.length ? `（${report.processesLeftNames.join('、')}）` : ''}；报告在 ${out}`);
   if (report.extraCards) console.log(report.extraCards);
   if (keep) console.log(`临时目录保留：${h.work}`);
+  else if (!report.tempRemoved) console.log(`临时目录没删干净（${report.tempRemoveError ?? '删完还在'}）：${h.work}，里面只有演示数据，可以手动删`);
+  if (report.dbCopy?.file) console.log(`有没过的轮次，库复制了一份：${join(out, report.dbCopy.file)}（只有演示数据，看完可以删）`);
   console.log(result.line);
   process.exitCode = result.code;
 }

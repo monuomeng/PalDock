@@ -260,11 +260,80 @@ export function outcome(report) {
 export function whyLate(o) {
   if (o.error) return 'error';
   if (o.endedWithoutPlan) return `no-plan:${o.lastStep}`;
-  if (!o.timedOut) return null;
+  if (!o.timedOut && !o.stoppedBy) return null;
   if ((o.approvalsOther ?? 0) > 0) return `approvalsOther=${o.approvalsOther}`;
   if (o.m1?.approvalAsked) return 'm1-approval';
   if (o.m1?.coordinatorCardFirst) return 'm1-coordinator-card';
   return o.interrupted ? 'interrupted' : 'deadline';
+}
+
+/**
+ * 这一轮为什么提前停下（监督线程 2026-12-10，第三次探针：有审批在等也记成了 timedOut）：interrupted 被叫停、
+ * approval 有不该替他批的审批在等、deadline 真到了时限；按时等到了为 null。timedOut 只在 deadline 时为真；
+ * 判定照旧把提前停下（不管为什么）算没按时（调用方传 timedOut: stoppedBy !== null 给判定函数）。
+ */
+export function stoppedByOf({ ok, blocked, interrupted }) {
+  if (ok) return null;
+  if (interrupted) return 'interrupted';
+  return blocked ? 'approval' : 'deadline';
+}
+
+/** 开关开着时进度回报末尾那一句（coordinator.ts 的 PROGRESS_ONLY；tests/scripts/d-eval.test.ts 核对两边一致）。 */
+export const PROGRESS_ONLY_LINE = '只更新进度，不用读文件核对。';
+
+export const STOPPED_TEXT = { approval: '有审批在等', deadline: '到时限', interrupted: '被叫停' };
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * 没过的轮次写进报告的原文（命令、工具参数、唤醒摘要）落盘前先过一遍（监督线程 2026-12-10）：临时目录换成 <work>、用户主目录换成 ~，
+ * 再把路径里夹在分隔符之间的用户名换成 <user>（JSON 里转义过的双反斜杠也算）；大小写不论（Windows 盘符、目录名大小写会变）。超过 max 截断。
+ */
+export function scrubber({ home, user, work }) {
+  const variants = (p) => [...new Set([p, p.replace(/\\/g, '/'), p.replace(/\//g, '\\'), p.replace(/[\\/]/g, '\\\\')])];
+  const pairs = [...(work ? variants(work).map((v) => [v, '<work>']) : []), ...(home ? variants(home).map((v) => [v, '~']) : [])].map(([from, to]) => [new RegExp(escapeRe(from), 'gi'), to]);
+  const userRe = user && user.length >= 2 ? new RegExp(`(?<=[\\\\/])${escapeRe(user)}(?=[\\\\/"]|$)`, 'gi') : null;
+  return (text, max = 2000) => {
+    if (typeof text !== 'string') return text ?? null;
+    let out = text;
+    for (const [re, to] of pairs) out = out.replace(re, to);
+    if (userRe) out = out.replace(userRe, '<user>');
+    return out.length > max ? `${out.slice(0, max)}…（截断）` : out;
+  };
+}
+
+const PATH_KEYS = ['file_path', 'path', 'notebook_path'];
+
+/**
+ * 执行器会话记录里的工具调用明细（没过的轮次用，toolNamesOf 的带参数版；监督线程 2026-12-10）：Claude 的 Bash / PowerShell 记命令原文和
+ * 后台标记（run_in_background），带路径的工具记路径，别的（Monitor、ToolSearch……）记参数 JSON；Codex 记函数调用的参数。原文都先过 scrub。
+ */
+export function toolCallsOf(lines, runtime, scrub = (t) => t) {
+  const calls = [];
+  for (const line of lines) {
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (runtime === 'claude') {
+      const content = entry?.message?.content;
+      if (Array.isArray(content)) for (const b of content) if (b?.type === 'tool_use' && typeof b.name === 'string') calls.push(claudeCall(b.name, b.input ?? {}, scrub));
+    } else if (entry?.type === 'response_item') {
+      const p = entry.payload ?? {};
+      if (p.type === 'function_call' || p.type === 'custom_tool_call') calls.push({ tool: p.name, input: scrub(typeof (p.arguments ?? p.input) === 'string' ? (p.arguments ?? p.input) : JSON.stringify(p.arguments ?? p.input ?? null)) });
+      else if (p.type === 'local_shell_call') calls.push({ tool: 'local_shell', command: scrub(JSON.stringify(p.action?.command ?? null)) });
+    }
+  }
+  return calls;
+}
+
+function claudeCall(name, input, scrub) {
+  if (name === 'Bash' || name === 'PowerShell') return { tool: name, command: scrub(String(input.command ?? '')), background: input.run_in_background === true };
+  const key = PATH_KEYS.find((k) => typeof input[k] === 'string');
+  if (key && Object.keys(input).length === 1) return { tool: name, path: scrub(input[key]) };
+  return { tool: name, input: scrub(JSON.stringify(input)) };
 }
 
 /**
