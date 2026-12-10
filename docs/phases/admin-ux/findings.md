@@ -1434,3 +1434,27 @@ render-checks 新增 1 条（按钮只对正在干活的成员出、空说明不
   - %变量%、$env:、~ 开头的词、..：这几种在证据的 home 和 parent 里能看到。
   - -参数:值、--参数=值 里的值。
 - **复现**：单元用例在 packages/domain/src/command-policy-windows.test.ts（现状，用 path.win32 按大小写不敏感比较）。设备上那张审批的 shape 里还有 clauses、parent、home、glob 这几项，对上就能定是哪一条。
+
+## touchesProvider 收窄方案（2026-12-10，监督线程 02:28Z 要的，还没改，等定）
+
+- **现在的规则**：不是 git 的句子里，只要有一个词（或者 -参数:值 的值）是「两个字母以上加冒号」开头，就当成 PowerShell 驱动器，算项目外。这条规则有两处在用：
+  - classifyCommand：判成项目外写入，出卡片。
+  - readOnlyCheck：不算只读，协调助手那一轮因此不能自己放行。
+- **误判**：`npm run build:report`、`pnpm test:unit`、`echo "Done: x"`、`Write-Host "Note: ok"`、`Select-String -Pattern "rate:"`、`grep -n "TODO:" src/a.ts` 都会命中。现在装着的版本里也一样，方向是安全的，但卡片会多。
+- **收窄成**：只认下面三种。
+  1. 已知驱动器名加冒号，大小写不敏感：Env、Variable、Function、Alias、Cert、HKCU、HKLM、WSMan、Temp（PowerShell 7 有 Temp:）。
+  2. 任意两个字母以上的名字后面紧跟 `:\` 或 `:/`，网址的 `://` 除外。这是把自定义驱动器当路径根用的写法。
+  3. Provider 限定写法 `名字::`，前面可以带模块名，例如 `Registry::HKEY_CURRENT_USER`、`Microsoft.PowerShell.Core\FileSystem::…`。
+  - 另外：命令里出现 New-PSDrive（别名 ndr），整条算项目外。
+  - git 句子不看，这一条照旧。
+- **为什么不改成「只在 PowerShell 的句子里看」**：宿主分不清一句话由哪个 shell 执行。Claude 在 Windows 上用 Bash 工具时，可以写 `powershell -Command "…"`；Codex 也常经 PowerShell 跑。按 shell 分开判反而会漏。
+- **12-04 第三轮探测里和驱动器有关的几条**（逐条用原型比过，收窄后都还拦得住）：
+  - 认驱动器名拦住的：`Get-ChildItem Env:`、`gci env:`、`dir env:`、`ls env:`、`git status; dir env:`（第二句）、`Get-ChildItem -Path:HKCU:\Software`（参数值）、`ls HKCU:\Software`、`Get-ChildItem -Path:Cert:\`（参数值）。
+  - 原型另外试过、也都拦得住：`Get-Item Env:\HOME`、`Get-Content Variable:PSHOME`、`dir Function:`、`gci Alias:`、`gci WSMan:\localhost`、`gci Temp:`、`gci HKLM:\SOFTWARE`、`gci Registry::HKEY_CURRENT_USER`、`gci Proj:\sub`、`Set-Location Env:; ls`、`cd HKCU: ; gci`。
+  - 第三轮里别的几条（git config、括号表达式、$null 拼接、-Path:.env、行尾 ^）不靠这条规则，不受影响。
+- **收窄后漏掉的**：
+  - 用户 profile 或模块里事先建好的自定义驱动器，用时只写名字加冒号、不带斜杠，例如 `gci Proj:`、`cd AD:`、`cd IIS:`。
+  - 在同一个 PowerShell 会话里，前一条命令用 New-PSDrive 建好、后一条才用的驱动器：后一条看不出来。不过建的那一条本身会因为 New-PSDrive 被拦，它的 -Root 也会按绝对路径和环境变量去判。
+- **会跟着变的**：readOnlyCheck 用的是同一个函数。收窄以后，`grep -n "TODO:" src` 这类命令重新算只读，协调助手那一轮可以自己放行。这是有意的，但也是开关外面的行为变化，要一起告诉 Willem。
+- **做法（定了以后再做）**：单独一个提交，只改 shell-words.ts 的 PROVIDER 和 touchesProvider，单独加一组用例：上面每一条拦截，加误判对照。classifyCommand 和 readOnlyCheck 的其它判断不动。
+- **顺带看到的另一处（不是这次的事，也还没改）**：`cat ${env:USERPROFILE}/x` 这种带花括号的 PowerShell 环境变量写法，ENV_LOCATION 只认 `$env:` 和 `${HOME}`，认不出来。所以 classifyCommand 会判成在工作目录里跑命令，readOnlyCheck 判成「不是只读」。对按授权放行普通命令的成员来说，这可能被直接放行。要不要补，请你定。
