@@ -287,10 +287,11 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * 没过的轮次写进报告的原文（命令、工具参数、唤醒摘要）落盘前先过一遍（监督线程 2026-12-10）：临时目录换成 <work>、用户主目录换成 ~，
- * 再把路径里夹在分隔符之间的用户名换成 <user>（JSON 里转义过的双反斜杠也算）；大小写不论（Windows 盘符、目录名大小写会变）。超过 max 截断。
+ * 再把路径里夹在分隔符之间的用户名换成 <user>（JSON 里转义过的双反斜杠、Claude 项目目录名那种全换成 - 的写法也算）；大小写不论（Windows 盘符、目录名大小写会变）。超过 max 截断。
  */
 export function scrubber({ home, user, work }) {
-  const variants = (p) => [...new Set([p, p.replace(/\\/g, '/'), p.replace(/\//g, '\\'), p.replace(/[\\/]/g, '\\\\')])];
+  // 最后一种是 Claude 给项目目录起名的写法（claudeProjectDir：非字母数字都换成 -），后台输出文件的路径里会带着它
+  const variants = (p) => [...new Set([p, p.replace(/\\/g, '/'), p.replace(/\//g, '\\'), p.replace(/[\\/]/g, '\\\\'), claudeProjectDir(p)])];
   const pairs = [...(work ? variants(work).map((v) => [v, '<work>']) : []), ...(home ? variants(home).map((v) => [v, '~']) : [])].map(([from, to]) => [new RegExp(escapeRe(from), 'gi'), to]);
   const userRe = user && user.length >= 2 ? new RegExp(`(?<=[\\\\/])${escapeRe(user)}(?=[\\\\/"]|$)`, 'gi') : null;
   return (text, max = 2000) => {

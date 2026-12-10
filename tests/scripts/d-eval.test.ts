@@ -268,6 +268,9 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     expect(scrub('cat C:\\Users\\demo-user\\AppData\\Local\\Temp\\pd-deval-Ab12\\shopdemo-1\\README.md')).toBe('cat <work>\\shopdemo-1\\README.md');
     expect(scrub('for i in 1 2; do cat c:/users/DEMO-USER/AppData/Local/Temp/claude/tasks/x.output; done')).toBe('for i in 1 2; do cat ~/AppData/Local/Temp/claude/tasks/x.output; done');
     expect(scrub(JSON.stringify({ file_path: 'C:\\Users\\demo-user\\.claude\\x' }))).toBe('{"file_path":"~\\\\.claude\\\\x"}');
+    // Claude 项目目录名（非字母数字都换成 -）里夹着的临时目录和用户主目录也换掉
+    expect(scrub('cat C:\\Users\\demo-user\\AppData\\Local\\Temp\\claude\\C--Users-demo-user-AppData-Local-Temp-pd-deval-Ab12-shopdemo-1\\tasks\\b1.output')).toBe('cat ~\\AppData\\Local\\Temp\\claude\\<work>-shopdemo-1\\tasks\\b1.output');
+    expect(scrub('ls c:/users/demo-user/.claude/projects/C--Users-demo-user-src-app')).toBe('ls ~/.claude/projects/~-src-app');
     // 别的位置的同名目录（例如另一个盘上的用户目录）也换掉用户名
     expect(scrub('D:/home/demo-user/notes')).toBe('D:/home/<user>/notes');
     expect(scrub('demo-user 这个词不在路径里')).toBe('demo-user 这个词不在路径里');
