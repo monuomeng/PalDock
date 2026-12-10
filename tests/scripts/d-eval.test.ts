@@ -280,7 +280,7 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
 });
 
 describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12:54Z 定稿）', async () => {
-  const { asksBack, AU10_CASES, AU10_LIMITS, AU10_MIN_SET, au10Estimate, au10Gate, au10Group, au10Schedule, au10Verdict, carriedRounds, PROBE_LIMITS } = await import('../../scripts/ux/d-eval-au10.mjs');
+  const { asksBack, AU10_CASES, AU10_LIMITS, AU10_MIN_SET, au10Estimate, au10EstimateParts, au10Gate, au10Group, au10Schedule, au10Verdict, carriedRounds, PROBE_LIMITS, suggestedLimits } = await import('../../scripts/ux/d-eval-au10.mjs');
   const pass = (caseId: string, executor: string, extra = {}) => ({ caseId, executor, pass: true, registered: caseId === 'C1', ...extra });
 
   it('五个用例 × 两个执行器 = 10 轮；Q1、Q2、C1、A1 两个执行器挨着跑完，C2 最后', () => {
@@ -304,13 +304,21 @@ describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12
     expect(au10Gate(state, { caseId: 'Q1' }, AU10_LIMITS, now + 85 * 60_000).timeoutMs).toBe(5 * 60_000);
   });
 
-  it('估算（探针之后重估）：探针 Q1 两轮 280–450 万；整组 10 轮约 1540–2480 万；探针 Claude 那轮超过 260 万不跑 Codex', () => {
-    expect(au10Estimate([{ caseId: 'Q1', executor: 'claude' }, { caseId: 'Q1', executor: 'codex' }])).toEqual([2_800_000, 4_500_000]);
-    const { before, last } = au10Schedule(['codex', 'claude']);
-    expect(au10Estimate([...before, ...last])).toEqual([15_400_000, 24_750_000]);
-    expect(PROBE_LIMITS).toEqual({ ...AU10_LIMITS, maxInput: 2_600_000 });
-    const state = { startedAt: 0, input: 2_600_001, inputBefore: 0 };
-    expect(au10Gate(state, { caseId: 'Q1' }, PROBE_LIMITS, 0).run).toBe(false);
+  it('估算（第二次探针之后按实测重估，四项分开）：Q1 两轮 495–660 万；缩小集合约 1337–1981 万，建议总护栏 2000 万、C2 前门槛 700 万；探针前一轮跑完超过 400 万不跑下一轮', () => {
+    const q1 = [{ caseId: 'Q1', executor: 'claude' }, { caseId: 'Q1', executor: 'codex' }];
+    expect(au10Estimate(q1)).toEqual([4_950_500, 6_602_000]);
+    expect(au10EstimateParts(q1)).toEqual({ input: [450_500, 752_000], cacheRead: [4_200_000, 5_450_000], cacheWrite: [300_000, 400_000], output: [70_000, 105_000] });
+    // C2 按 Q1 的 1.7–2.0 倍
+    expect(au10Estimate([{ caseId: 'C2', executor: 'claude' }])).toEqual([5_100_850, 6_704_000]);
+    const min = au10Schedule(['claude', 'codex'], ['Q1', 'C2']);
+    expect(au10Estimate([...min.before, ...min.last])).toEqual([13_366_350, 19_806_000]);
+    expect(suggestedLimits(min.before, min.last)).toEqual({ maxInput: 20_000_000, c2SkipOver: 7_000_000 });
+    const all = au10Schedule(['codex', 'claude']);
+    expect(suggestedLimits(all.before, all.last)).toEqual({ maxInput: 40_000_000, c2SkipOver: 26_500_000 });
+    expect(suggestedLimits(q1, [])).toEqual({ maxInput: 7_000_000, c2SkipOver: null });
+    expect(PROBE_LIMITS).toEqual({ ...AU10_LIMITS, maxInput: 4_000_000 });
+    expect(au10Gate({ startedAt: 0, input: 4_000_001, inputBefore: 0 }, { caseId: 'Q1' }, PROBE_LIMITS, 0).run).toBe(false);
+    expect(au10Gate({ startedAt: 0, input: 3_900_000, inputBefore: 0 }, { caseId: 'Q1' }, PROBE_LIMITS, 0).run).toBe(true);
   });
 
   it('判定：追问不能登记；明确改要登记、末尾是原话、有回执、报告改了；A1 登记或反问都算过并记下哪种；C2 两段各自的条件', () => {

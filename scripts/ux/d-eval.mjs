@@ -10,8 +10,8 @@
 //     设备上：会花真实额度，Willem 在对话里打字同意后才跑
 //   加 --au10：改跑 AU-10 那一组（scripts/ux/d-eval-au10.mjs：Q1、Q2、C1、A1、C2 × 两个执行器 = 10 轮，不跑映射核对），
 //     护栏换成那一组的（--max-minutes、--round-minutes、--c2-minutes、--max-input、--c2-skip-over），报告是 d-eval-au10.json
-//   加 --probe：整组真跑之前的探针，只跑 --au10 的 Q1，先 Claude 再 Codex；一轮没过当场停、退出码 2、打印「不要接着跑整组」，
-//     两轮都过退出码 0。每轮（主组、--au10、探针）都用一个新建的演示库、新加的项目（报告里 freshProject）
+//   加 --probe：整组真跑之前的探针，只跑 --au10 的 Q1，先 Claude 再 Codex（--executors codex 只跑一个）；一轮没过当场停、退出码 2、
+//     打印「不要接着跑整组」，都过退出码 0；前一轮跑完累计超过 400 万不跑下一轮。每轮（主组、--au10、探针）都用一个新建的演示库、新加的项目（报告里 freshProject）
 //   加 --min-set：AU-10 那一组按缩小的集合判（Q1、C2 两个执行器各一轮都过 = 这一组过，监督线程 2026-12-10 在真跑之前定死），
 //     没给 --only 时只跑这 4 轮；报告的 judgedOn、groupVerdict.scope 写明集合和没跑的用例。分两次跑时加 --carry 先跑的报告
 //     （例如探针的 d-eval-au10.json，要同一提交、同一模式），只带集合里这次没跑的轮次，报告的 carried 列出来
@@ -50,7 +50,7 @@ import { CARRIED_NOTE, isSensitiveFor, readOnlyRejection } from '../../packages/
 import { outsideReason } from '../../packages/domain/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
-import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_MIN_SET, AU10_TASK, au10Estimate, au10Gate, carriedRounds, au10Group, au10Schedule, au10TaskFake, au10Verdict, ordersCsv, PROBE_LIMITS } from './d-eval-au10.mjs';
+import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_MIN_SET, AU10_TASK, au10Estimate, au10EstimateParts, au10Gate, carriedRounds, au10Group, au10Schedule, au10TaskFake, au10Verdict, ordersCsv, PROBE_LIMITS, suggestedLimits } from './d-eval-au10.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -72,7 +72,12 @@ if (carryFile && !minSet) {
   process.exit(4);
 }
 const out = resolve(opt('--out', join('e2e-results', 'd-eval')));
-const executors = probe ? ['claude', 'codex'] : opt('--executors', 'codex,claude').split(',');
+// 探针默认先 Claude 再 Codex；--probe --executors codex 只跑一个执行器那一轮（监督线程 2026-12-10）
+const executors = opt('--executors', probe ? 'claude,codex' : 'codex,claude').split(',');
+if (executors.length === 0 || executors.some((e) => !['claude', 'codex'].includes(e))) {
+  console.error('--executors 只能是 claude、codex，用逗号隔开');
+  process.exit(4);
+}
 const only = probe ? ['Q1'] : (opt('--only')?.split(',') ?? (minSet ? AU10_MIN_SET.cases : null));
 const models = { codex: opt('--codex-model', null), claude: opt('--claude-model', null) };
 const limits = Object.fromEntries(Object.entries(probe ? PROBE_LIMITS : au10 ? AU10_LIMITS : DEFAULT_LIMITS).map(([k, v]) => [k, Number(opt(`--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`, v))]));
@@ -825,7 +830,9 @@ const intro = au10 ? [
   ...(minSet ? [`- 判定按缩小的集合：${AU10_MIN_SET.rule}；Q2、C1、A1 不跑${carryFile ? `；带上 ${basename(carryFile)} 里这次没跑的轮次（同一提交）` : ''}`] : []),
   `- 执行器和模型：${executors.map((e) => `${e} ${models[e] ?? '（执行器默认）'}`).join('；')}`,
   `- 预计输入（新输入 + 读缓存 + 写缓存）：${estimateText(au10Estimate([...planned.before, ...planned.m1]))}${fake ? '（模拟执行器实际不花）' : ''}`,
-  `- 护栏：总时长 ${limits.maxMinutes} 分钟，单轮 ${limits.roundMinutes} 分钟（C2 ${limits.c2Minutes} 分钟），累计输入超过 ${limits.maxInput} 停${probe ? '（Claude 那轮用超了就不跑 Codex）' : `，C2 之前超过 ${limits.c2SkipOver} 不跑 C2`}；失败的那轮不重试`,
+  `- 四项分开：${partsText(au10EstimateParts([...planned.before, ...planned.m1]))}`,
+  `- 护栏：总时长 ${limits.maxMinutes} 分钟，单轮 ${limits.roundMinutes} 分钟（C2 ${limits.c2Minutes} 分钟），累计输入超过 ${limits.maxInput} 停${probe ? '（前一轮跑完累计超过就不跑下一轮）' : `，C2 之前超过 ${limits.c2SkipOver} 不跑 C2`}；失败的那轮不重试`,
+  ...guardAdvice(planned.before, planned.m1),
   `- 审批：成员要去自己工作目录以外（项目主目录、别处）的命令和改文件代你拒绝、这一轮接着走，分开记几次（真实使用时会多出这几张卡片）；别的审批不批，有在等的那一轮当场结束`,
   `- 临时目录：${h.work}（结束后整个删掉）；不碰你装的 PalDock 和它的数据`,
   hidden ? `- 桌面上什么都不露；露出来的记进报告的 surfaces，不为空算没过` : `- 窗口会显示（--show-window）`,
@@ -860,6 +867,21 @@ function headOf() {
 /** 估算区间写成「a–b 万」。 */
 function estimateText([lo, hi]) {
   return `${Math.round(lo / 10_000)}–${Math.round(hi / 10_000)} 万`;
+}
+
+function partsText(parts) {
+  const names = { input: '新输入', cacheRead: '读缓存', cacheWrite: '写缓存', output: '输出' };
+  return Object.entries(parts).map(([part, range]) => `${names[part]} ${estimateText(range)}`).join('，');
+}
+
+/** 按估算上限给的护栏建议（只打印）；现在的护栏比估算上限低时写明会在哪停。探针按前一轮跑完的累计判，不给建议。 */
+function guardAdvice(before, last) {
+  if (probe) return [];
+  const advice = suggestedLimits(before, last);
+  const low = limits.maxInput < advice.maxInput || (advice.c2SkipOver !== null && limits.c2SkipOver < advice.c2SkipOver);
+  return [
+    `- 按估算上限建议的护栏：总护栏 ${advice.maxInput}${advice.c2SkipOver !== null ? `，C2 前门槛 ${advice.c2SkipOver}` : ''}（--max-input${advice.c2SkipOver !== null ? '、--c2-skip-over' : ''} 改）${low ? '；现在的护栏比估算上限低，可能跑不完就停' : ''}`,
+  ];
 }
 
 const app = h.launch();
@@ -973,7 +995,7 @@ try {
   const result = outcome(report);
   // AU-10 整组没过（追问被登记、有用例没跑）时，轮次都过了也不算全部通过
   // 探针只跑 Q1 两轮：都过了就是可以跑整组（不按整组判）
-  if (probe && result.code === 0) result.line = '结果：探针过了（Q1 claude、Q1 codex），可以跑整组';
+  if (probe && result.code === 0) result.line = `结果：探针过了（${executors.map((e) => `Q1 ${e}`).join('、')}），可以接着跑`;
   else if (au10 && result.code === 0 && !report.groupVerdict.pass) Object.assign(result, { code: 1, line: `结果：${minSet ? '按缩小的集合（' + AU10_MIN_SET.cases.join('、') + '）' : ''}整组没过（${report.groupVerdict.why}）` });
   else if (minSet && result.code === 0) result.line = `结果：按缩小的集合（${AU10_MIN_SET.cases.join('、')}，两个执行器各一轮）这一组过；没跑的用例：${report.groupVerdict.scope.notRun.join('、')}${report.carried?.length ? `；带过来的：${report.carried.join('、')}` : ''}`;
   report.result = result.line;

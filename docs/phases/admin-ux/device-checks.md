@@ -27,10 +27,10 @@ node scripts/ux/device-checks.mjs --real [--only S1,9] [--claude-model 模型] [
 重跑 B 第二段 0/10 以后定的（2026-12-09）：真跑整组之前，先用不花额度的核对和一次便宜的探针把流程走一遍。
 
 1. 不花额度：`codex app-server --disable multi_agent --print-startup-config` 退出码为 0（只打印合并后的配置，不起服务）。不为 0 时先报，不往下跑。
-2. 探针：`node scripts/ux/d-eval.mjs --real --probe --claude-model 模型 [--codex-model 模型]`。只跑 `--au10` 的 Q1，先 Claude 后 Codex：计划出来、@ 那句发出去、任务结束才算走通。一轮没走通就当场停，退出码 2，打印「不要接着跑整组」，这时先报，不接着跑。估计输入（12 月 10 日探针之后重估，新输入 + 读缓存 + 写缓存）：Claude 那轮 180 到 250 万，Codex 那轮 100 到 200 万。护栏 260 万：Claude 那轮用完超过就不跑 Codex。
-3. 探针两轮都过了（退出码 0），再按同意的范围跑。整组 10 轮估 1540 到 2480 万。只回答「开关能不能开」时按缩小的集合跑（监督线程 2026-12-10 在真跑之前定死：Q1、C2 两个执行器各一轮都过 = 这一组过）：
-   - 一次跑完：`node scripts/ux/d-eval.mjs --real --min-set --claude-model 模型 [--codex-model 模型]`，4 轮，估 700 到 1125 万，--max-input 要按同意的数给。
-   - 分两次：先跑上面的探针，再在同一提交上跑 `--real --min-set --only C2 --carry 探针的报告/d-eval-au10.json`，两轮 C2 估 420 到 675 万。带过来的报告提交或模式不同时开跑前就停（退出码 4）。
+2. 探针：`node scripts/ux/d-eval.mjs --real --probe --claude-model 模型 [--codex-model 模型]`。只跑 `--au10` 的 Q1，先 Claude 后 Codex；只跑一个执行器时加 `--executors codex`（或 `claude`）。计划出来、@ 那句发出去、任务结束才算走通。一轮没走通就当场停，退出码 2，打印「不要接着跑整组」，这时先报，不接着跑。估计输入（12 月 10 日第二次探针之后按实测重估，新输入 + 读缓存 + 写缓存，四项分开的数开跑前会打印）：Claude 那轮 300 到 335 万，Codex 那轮 195 到 325 万。护栏 400 万：前一轮跑完累计超过就不跑下一轮。
+3. 探针都过了（退出码 0），再按同意的范围跑。整组 10 轮估 2820 到 3960 万（建议总护栏 4000 万、C2 前门槛 2650 万）。只回答「开关能不能开」时按缩小的集合跑（监督线程 2026-12-10 在真跑之前定死：Q1、C2 两个执行器各一轮都过 = 这一组过）：
+   - 一次跑完：`node scripts/ux/d-eval.mjs --real --min-set --claude-model 模型 [--codex-model 模型]`，4 轮，估 1337 到 1981 万；现在的默认护栏（500 万、C2 前 380 万）跑不完，开跑前打印的计划里有按估算给的建议（总护栏 2000 万、C2 前门槛 700 万），`--max-input`、`--c2-skip-over` 要按同意的数给。
+   - 分两次：先跑上面的探针，再在同一提交上跑 `--real --min-set --only C2 --carry 探针的报告/d-eval-au10.json`，两轮 C2 估 842 到 1320 万。带过来的报告提交或模式不同时开跑前就停（退出码 4）。
    - 报告的 `judgedOn`、`groupVerdict.scope` 写明用的集合和没跑的用例（Q2、C1、A1），`carried` 列出带过来的轮次。
 4. 每一轮都用新建的演示库、新加的项目（报告里 `freshProject`），上一轮写的文件和留下的任务不会被下一轮看到。
 
