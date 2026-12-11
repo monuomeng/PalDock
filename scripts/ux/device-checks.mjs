@@ -23,7 +23,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { ClaudeAdapter, resolveClaudeCommand } from '../../packages/runtime-claude/dist/index.js';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
 import { CodexAdapter, commandEnv as codexEnv, JsonRpcStdioClient, resolveCodexCommand } from '../../packages/runtime-codex/dist/index.js';
-import { harness, leftAfterStop, processTree, request, root, sleep, stopApp, waitFor } from './harness.mjs';
+import { harness, leftAfterStop, processTree, removeTemp, request, root, sleep, stopApp, waitFor } from './harness.mjs';
 import { claudeSteerFacts, DEFAULT_LIMITS, deleteEvidence, digest, gate, hasAbsolutePath, inputOf, namesOf, outcome, PROMPTS, readTee, schedule, sessionLastStep, verdict } from './device-checks-plan.mjs';
 import { asksForRate, commandOfDetail, deniablePlace, lastStepOf, placeOfApproval, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, toolNamesOf } from './d-eval-plan.mjs';
 import { ordersCsv } from './d-eval-au10.mjs';
@@ -283,8 +283,8 @@ async function openApp(dir, { eval: evalOn }) {
     const tree = processTree(app.pid);
     await stopApp(app);
     const left = await leftAfterStop(tree);
-    rmSync(h.work, { recursive: true, force: true, maxRetries: 5 });
-    return { processesLeft: left.count, processesLeftNames: left.names, surfaces: existsSync(join(dir, 'surfaces.log')) ? readFileSync(join(dir, 'surfaces.log'), 'utf8').split('\n').filter(Boolean).length : 0 };
+    const removal = removeTemp(h.work);
+    return { processesLeft: left.count, processesLeftNames: left.names, tempRemoved: removal.removed, tempRemoveSeconds: removal.seconds, tempFilesLeft: removal.filesLeft, ...(removal.error ? { tempRemoveError: removal.error } : {}), surfaces: existsSync(join(dir, 'surfaces.log')) ? readFileSync(join(dir, 'surfaces.log'), 'utf8').split('\n').filter(Boolean).length : 0 };
   };
   return { value, close, dataRoot: h.dataRoot };
 }
@@ -757,7 +757,11 @@ try {
   report.input = state.input;
   report.minutes = Math.round((Date.now() - state.startedAt) / 6000) / 10;
   report.endedAt = new Date().toISOString();
-  if (!keep) rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+  // 删不掉不抛（removeTemp），报告照样写完；和 d-eval 一样记用了几秒、还剩几个文件
+  if (!keep) {
+    const removal = removeTemp(work);
+    Object.assign(report, { tempRemoveSeconds: removal.seconds, tempFilesLeft: removal.filesLeft }, removal.error ? { tempRemoveError: removal.error } : {});
+  }
   report.tempRemoved = !existsSync(work);
   const result = outcome(report);
   report.result = result.line;

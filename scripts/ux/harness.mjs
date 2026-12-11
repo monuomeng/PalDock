@@ -1,7 +1,7 @@
 // 真实 Electron 窗口的测试脚手架（scripts/ux 下的实测和端到端冒烟共用）：临时数据目录、离线模拟执行器、
 // 起 Electron、经调试端口连上渲染页。不调模型、不联网，不碰真实数据。
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -238,6 +238,30 @@ export function alive(pid) {
  * 结束应用和它带起来的进程（本地服务、执行器）：Windows 上按进程树结束（只结束 Electron 主进程时子进程不一定跟着退）；
  * 其余平台先 SIGTERM（会正常收尾），10 秒不退再 SIGKILL。
  */
+/**
+ * 收尾删临时目录（2026-12-11 监督线程定，第三、第五次探针 Windows 上都报 EPERM，剩下的是 Electron 的缓存文件，推测是刚退出的子进程还占着）：
+ * 最多重试 10 次、每次多等 500 毫秒（线性，最多约 27 秒）；删不掉不抛，记下来。返回删掉没有、用了几秒、还剩几个文件、错误码。
+ */
+export function removeTemp(dir) {
+  const started = Date.now();
+  let error = null;
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  } catch (e) {
+    error = e.code ?? e.message.slice(0, 200);
+  }
+  const removed = !existsSync(dir);
+  return { removed, seconds: Math.round((Date.now() - started) / 100) / 10, filesLeft: removed ? 0 : countFiles(dir), error };
+}
+
+function countFiles(dir) {
+  try {
+    return readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).length;
+  } catch {
+    return null;
+  }
+}
+
 export async function stopApp(child) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') {

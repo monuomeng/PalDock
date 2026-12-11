@@ -44,7 +44,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync,
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { harness, leftAfterStop, processTree, request, root, sleep, stopApp, waitFor } from './harness.mjs';
+import { harness, leftAfterStop, processTree, removeTemp, request, root, sleep, stopApp, waitFor } from './harness.mjs';
 import { autoApprovable, CASES, denialOf, DENY_LIMIT, toolOfApproval, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, linesBetween, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, schedule, lastStepOf, REPORT_WRITERS, PROGRESS_ONLY_LINE, scrubber, stepsOf, stoppedByOf, STOPPED_TEXT, toolCallsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS } from './d-eval-plan.mjs';
 import { CARRIED_NOTE, isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { outsideReason } from '../../packages/domain/dist/index.js';
@@ -1072,11 +1072,8 @@ try {
   report.tempRemoved = null;
   writeReport(false);
   if (!keep) {
-    try {
-      rmSync(h.work, { recursive: true, force: true, maxRetries: 5 });
-    } catch (error) {
-      report.tempRemoveError = error.code ?? error.message.slice(0, 200);
-    }
+    const removal = removeTemp(h.work);
+    Object.assign(report, { tempRemoveSeconds: removal.seconds, tempFilesLeft: removal.filesLeft }, removal.error ? { tempRemoveError: removal.error } : {});
   }
   report.tempRemoved = !existsSync(h.work);
   writeReport(false);
@@ -1084,7 +1081,7 @@ try {
   console.log(`${report.passed}/${report.rounds.length} 轮过；用量：新输入 ${u.input}，读缓存 ${u.cacheRead}，写缓存 ${u.cacheWrite}，输出 ${u.output}（护栏按前三项相加算 ${state.input}）；留下的进程 ${report.processesLeft}${report.processesLeftNames.length ? `（${report.processesLeftNames.join('、')}）` : ''}；报告在 ${out}`);
   if (report.extraCards) console.log(report.extraCards);
   if (keep) console.log(`临时目录保留：${h.work}`);
-  else if (!report.tempRemoved) console.log(`临时目录没删干净（${report.tempRemoveError ?? '删完还在'}）：${h.work}，里面只有演示数据，可以手动删`);
+  else if (!report.tempRemoved) console.log(`临时目录没删干净（${report.tempRemoveError ?? '删完还在'}，试了 ${report.tempRemoveSeconds} 秒，还剩 ${report.tempFilesLeft ?? '?'} 个文件）：${h.work}，里面只有演示数据，可以手动删`);
   if (report.dbCopy?.file) console.log(`有没过的轮次，库复制了一份：${join(out, report.dbCopy.file)}（只有演示数据，看完可以删）`);
   console.log(result.line);
   process.exitCode = result.code;
