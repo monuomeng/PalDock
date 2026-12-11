@@ -196,6 +196,9 @@ describe('跑测试的命令前后多出的写法（2026-12-10 第四次探针�
       ["cd 'C:\\w\\shop dir' && pnpm test", 'C:\\w\\shop dir'],
       ['cd "C:\\w\\shop" && npm test', 'C:\\w\\shop'],
       ['cd 项目/报表_1.2@x+y-z:a && npm test', '项目/报表_1.2@x+y-z:a'],
+      // 2026-12-11 a9a99c2 的 Windows CI：runner 的临时目录是 8.3 短名 C:\Users\RUNNER~1\…，引号里中间的 ~ 不展开，要认
+      ['cd "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\x" && pnpm test; echo EXIT=$?', 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\x'],
+      ["cd '/tmp/RUNNER~1/x' && npm test", '/tmp/RUNNER~1/x'],
       // 无害、接受（监督线程 2026-12-10）
       ['npm test; echo $?$?', null],
       ['npm test; echo -e', null],
@@ -223,6 +226,8 @@ describe('跑测试的命令前后多出的写法（2026-12-10 第四次探针�
       // 双引号里以反斜杠结尾（\" 是转义引号）；不带引号的只认字母数字和 _ . / : @ + -
       'cd \\.\\./\\.\\./outside && npm test', 'cd {..,x}/y && npm test', 'cd "a\\" && npm test; echo "x"', "cd 'a\\' && npm test", 'cd #x && npm test', 'cd =ls && npm test', 'cd a\\ b && npm test',
       'cd C:\\w\\shop && npm test', 'cd a,b && npm test', 'cd a!b && npm test', 'cd "a!b" && npm test', 'cd a^b && npm test',
+      // 引号里开头的 ~（PowerShell 的 cd 会展开）、不带引号的 ~ 照旧不算
+      'cd "~" && npm test', 'cd "~/x" && npm test', 'cd "~\\x" && npm test', "cd '~/x' && npm test", 'cd C:/Users/RUNNER~1/x && npm test',
       'cd %USERPROFILE% && npm test', 'cd `pwd` && npm test', 'cd $(pwd) && npm test', 'cd (x) && npm test', 'cd a && npm install', 'cd a && npm test\nrm x', 'cd a && pnpm test --prefix ../x', 'cd a &&', 'cd && npm test',
     ]) expect(testCommandOf(c), JSON.stringify(c)).toBeNull();
   });

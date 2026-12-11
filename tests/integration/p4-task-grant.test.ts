@@ -921,9 +921,13 @@ describe('Claude 成员各类命令宿主怎么处理（Willem 2026-12-04 09:46Z
       const elsewhere = mkdtempSync(join(tmpdir(), 'pd-elsewhere-'));
       try {
         mkdirSync(join(cwd, 'sub'), { recursive: true });
-        for (const c of [`cd "${cwd}" && npm run test:report; echo EXIT=$?`, `cd ${cwd} && pnpm test 2>&1`, 'npm test 2>&1; echo "exit=$?"', 'cd . && npm test', 'cd sub && npm test']) {
+        // 带 ~1 段的目录（Windows 8.3 短名的样子，2026-12-11 CI）：真建一个，引号里中间的 ~ 要认
+        mkdirSync(join(cwd, 'RUNNER~1'), { recursive: true });
+        for (const c of [`cd "${cwd}" && npm run test:report; echo EXIT=$?`, 'npm test 2>&1; echo "exit=$?"', 'cd . && npm test', 'cd sub && npm test', `cd "${join(cwd, 'RUNNER~1')}" && npm test`]) {
           expect(await handling(run, command(c, cwd)), c).toBe(`放行:${ALLOW}`);
         }
+        // 不带引号的绝对路径：只认字母数字和 _ . / : @ + -，Windows 的路径带反斜杠（runner 上还有 ~1）按规则不认、问你，别的平台放行
+        expect(await handling(run, command(`cd ${cwd} && pnpm test 2>&1`, cwd))).toMatch(process.platform === 'win32' ? /^问你:/ : new RegExp(`^放行:${ALLOW}$`));
         // 目录不存在的也问（isInsideReal 对不存在的路径按最近的存在的上级算）
         for (const c of [`cd "${elsewhere}" && npm test; echo EXIT=$?`, 'cd .. && npm test', 'npm test; echo $LASTEXITCODE', `cd "${cwd}" && npm test && rm a.txt`, 'cd missing && npm test']) {
           expect(await handling(run, command(c, cwd)), c).toMatch(/^问你:/);
