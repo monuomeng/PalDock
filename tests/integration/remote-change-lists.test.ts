@@ -187,6 +187,7 @@ const LOOKALIKES: [rule: string, hit: string, miss: string][] = [
   ['yarn 自带命令', 'yarn semantic-release', 'yarn test'],
   ['gh api 明写 GET 带字段是读', 'gh api repos/o/r -f a=1', 'gh api -X GET search/code -f q=x'],
   ['serverless offline 是本机', 'serverless deploy', 'serverless offline'],
+  ['gh api 方法写两次取最后一次', 'gh api -X GET -X DELETE /repos/a/b', 'gh api -X DELETE -X GET /repos/a/b'],
 ];
 
 describe('决定 85 重发：监督线程的两批对抗清单', () => {

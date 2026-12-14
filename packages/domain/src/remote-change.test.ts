@@ -54,6 +54,8 @@ const REMOTE_SAMPLES: Record<RemoteChangeKind, readonly string[]> = {
     'gh pr create --fill', 'gh pr merge 1', 'gh pr comment 1 -b hi', 'gh issue create -t x', 'gh issue close 1', 'gh repo create x', 'gh repo delete x --yes',
     'gh workflow run ci.yml', 'gh run rerun 1', 'gh secret set X', 'gh api -X POST repos/o/r/issues', 'gh api repos/o/r/issues -f title=x', 'gh api --method=DELETE x',
     'gh -R o/r pr close 1', 'glab mr create', 'gh gist create a.txt',
+    // 方法写了两次取最后一次
+    'gh api -X GET /repos/a/b -f x=1 -X POST', 'gh api -X GET -X DELETE /repos/a/b', 'gh api --method GET --method=DELETE /repos/a/b', 'glab api -X GET -X POST projects/1/issues',
   ],
 };
 

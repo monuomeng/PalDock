@@ -540,7 +540,8 @@ const forge: Classifier = (program, args) => {
 };
 
 function forgeApi(program: string, args: readonly string[]): RemoteChange | null {
-  const method = args.findIndex((a) => a === '-X' || a === '--method' || a.startsWith('--method=') || /^-X[A-Za-z]/.test(a));
+  // 方法写了几次的，gh 用最后一次（-X GET … -X POST 是 POST）
+  const method = args.findLastIndex((a) => a === '-X' || a === '--method' || a.startsWith('--method=') || /^-X[A-Za-z]/.test(a));
   const value = method < 0 ? 'GET' : /^-X[A-Za-z]/.test(args[method]!) ? args[method]!.slice(2) : args[method]!.includes('=') ? args[method]!.split('=')[1]! : (args[method + 1] ?? '');
   // 明写了 GET / HEAD 的，带字段也是读（字段变成查询参数）；没写方法、带字段的 gh 按 POST 发
   const explicit = method >= 0;
