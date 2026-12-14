@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DeliveryService, IntegrationService, McpGateway, MentionService, PlanService, ReviewGate, RunSupervisor, setCoordinatorEval, TaskGraphScheduler, TaskService, type McpCaller } from '@paldock/application';
+import { DeliveryService, IntegrationService, McpGateway, MentionService, PlanService, RecoveryService, ReviewGate, RunSupervisor, setCoordinatorEval, TaskGraphScheduler, TaskService, type McpCaller } from '@paldock/application';
 import { mcpToolsFor } from '@paldock/contracts';
 import type { EphemeralEvent, PersistentEvent, RunRecord, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -103,6 +103,8 @@ let gateway: McpGateway;
 let gate: ReviewGate;
 let plans: PlanService;
 let mentions: MentionService;
+let scheduler: TaskGraphScheduler;
+let recovery: RecoveryService;
 let proposerRunId: string;
 let integration: IntegrationService | undefined;
 let delivery: DeliveryService | undefined;
@@ -122,8 +124,16 @@ async function setup(evalOn = true) {
   const data = join(root, 'data');
   mkdirSync(data);
   setCoordinatorEval(evalOn);
+  await boot(data);
+  const workspaceId = store.tasks.ensureWorkspace('repo', repo).id;
+  store.coordinator.createMainSession(workspaceId, '默认会话');
+  const coord = store.tasks.createTask({ workspaceId, title: 'c', goal: 'g', role: 'coordinator', checkCommand: null, checkConfirmed: false, idempotencyKey: 'c' }).record;
+  proposerRunId = store.runs.createRun({ subtaskId: coord.subtask.id, sessionId: coord.session.id, runtime: 'claude' }).record.id;
+}
+
+/** 打开数据目录、搭好各个服务（setup 和模拟重启共用）。 */
+async function boot(data: string) {
   store = await openStore(data);
-  let scheduler: TaskGraphScheduler;
   const publish = (batch: PersistentEvent[]) => {
     if (closing) return;
     scheduler.onEvents(batch);
@@ -161,10 +171,23 @@ async function setup(evalOn = true) {
   integration = new IntegrationService({ store, supervisor, dataRoot: data, publish, log });
   gate = new ReviewGate({ store, supervisor, publish, log, integration });
   plans = new PlanService({ store, scheduler, integration, supervisor, publish });
-  const workspaceId = store.tasks.ensureWorkspace('repo', repo).id;
-  store.coordinator.createMainSession(workspaceId, '默认会话');
-  const coord = store.tasks.createTask({ workspaceId, title: 'c', goal: 'g', role: 'coordinator', checkCommand: null, checkConfirmed: false, idempotencyKey: 'c' }).record;
-  proposerRunId = store.runs.createRun({ subtaskId: coord.subtask.id, sessionId: coord.session.id, runtime: 'claude' }).record.id;
+  recovery = new RecoveryService({ store, supervisor, scheduler, gate, integration, publish, log });
+}
+
+/** 模拟服务重启：旧的服务退出（库里的状态不收拾，和崩溃一样），同一个数据目录重新打开，按启动时的顺序收拾中间状态、恢复、核对 @。 */
+async function restart() {
+  closing = true;
+  await Promise.all(mentions.diffsPending);
+  await supervisor.stop();
+  await integration?.idle();
+  delivery?.stop();
+  store.close();
+  closing = false;
+  await boot(join(root, 'data'));
+  const report = store.interruptActiveWork('服务重启');
+  supervisor.start();
+  await recovery.recover(report);
+  await mentions.recoverSending();
 }
 
 afterEach(async () => {
@@ -706,5 +729,152 @@ describe('AU-10 评估开关关着', { timeout: 30_000 }, () => {
     a.finish();
     await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
     expect(mention(m.id).judgement).toBeNull();
+  });
+});
+
+// Codex 2026-12-14 审 b2b38bf 建议的五个场景（监督线程采纳）：离线、模拟执行器，把几件事串在一起看最后的要求和每条判定
+describe('AU-10 场景（评估开关开着）', { timeout: 60_000 }, () => {
+  const C: Node = { key: 'c', role: 'researcher', dependsOn: [] };
+  const holdFirst = (...keys: string[]) => (t: Turn) => (t.purpose === 'work' && t.node !== null && keys.includes(t.node) && !turnOf(t.node, 'work', 1) ? 'hold' : undefined);
+  const delivered = async (...ms: { id: string }[]) => {
+    for (const m of ms) await until(() => mention(m.id).status, (st) => st === 'delivered', `${m.id} 送达`);
+  };
+
+  it('1 连续五条 @，混着追问、改要求、更正：最后的要求只含仍有效的改动，每条的判定对得上', async () => {
+    await setup();
+    onTurn = holdFirst('a');
+    const { taskId, node, memberOf } = await runPlan([A, B]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const v1 = store.requirements.current(taskId)!;
+    const [q1, c1, c2, q2, c3] = ['数据从哪个库取？', '只统计已付款的订单', '再加上退款单', '退款单包括部分退款吗？', '金额保留两位小数'].map((t) => say(taskId, memberOf('a'), t));
+    await delivered(q1!, c1!, c2!, q2!, c3!);
+    for (const m of [c1!, c2!, c3!]) gateway.call(a.caller, 'record_requirement_change', { mentionId: m.id });
+    for (const m of [q1!, q2!]) gateway.call(a.caller, 'reply_in_group', { text: `答：${m.body}`, mentionId: m.id });
+    // 你说 c2 只是问问
+    mentions.judge(c2!.id, 'question');
+    a.finish();
+    // 现状：a 这一轮开工时是 v1，登记过的改动它都看过，但更正是之后才有的一版（不算它看过）：它的通过不算，交给你
+    await until(() => node('a')().gateStage, (g) => g === 'human', 'a 交给你');
+    expect([q1, c1, c2, q2, c3].map((m) => [mention(m!.id).judgement, mention(m!.id).judgedBy])).toEqual([
+      ['question', 'host'],
+      ['change', 'assistant'],
+      ['question', 'user'],
+      ['question', 'host'],
+      ['change', 'assistant'],
+    ]);
+    const final = store.requirements.current(taskId)!;
+    expect(final.kind).toBe('correction');
+    expect(final.sourceMessageIds).toEqual([...v1.sourceMessageIds, c1!.messageId, c3!.messageId]);
+    for (const words of ['只统计已付款的订单', '金额保留两位小数']) expect(final.body).toContain(words);
+    for (const words of ['再加上退款单', '数据从哪个库取', '部分退款']) expect(final.body).not.toContain(words);
+    expect(final.body.indexOf('只统计已付款的订单')).toBeLessThan(final.body.indexOf('金额保留两位小数'));
+    const decided = store.db.get<{ payload: string }>(`SELECT payload FROM events WHERE aggregate_id = ? AND type = 'gate.decided' ORDER BY seq DESC LIMIT 1`, node('a')().id)!;
+    expect(JSON.parse(decided.payload).reason).toContain(`按要求 v${v1.version} 做的，之后要求改成了 v${final.version}`);
+  });
+
+  it('2 两个成员各收到不同的调整：各自登记各自的，回执和要求里各写各的步骤；谁也不因为对方的调整重做或被交给你', async () => {
+    await setup();
+    onTurn = holdFirst('a', 'c');
+    const { taskId, node, memberOf } = await runPlan([A, B, C]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const c = await until(() => turnOf('c', 'work'), Boolean, 'c 开工');
+    const ma = say(taskId, memberOf('a'), '只统计华东区');
+    const mc = say(taskId, memberOf('c'), '只看线上渠道');
+    await delivered(ma, mc);
+    // 一轮只看得到自己的 @：各自不用 mentionId
+    gateway.call(a.caller, 'record_requirement_change', {});
+    gateway.call(c.caller, 'record_requirement_change', {});
+    const [, va, vc] = store.requirements.list(taskId);
+    expect(va!.body).toContain('（「步骤 a」这一步）改的要求：\n只统计华东区');
+    expect(vc!.body).toContain('（「步骤 c」这一步）改的要求：\n只看线上渠道');
+    expect(hostLines(taskId).filter((x) => x.startsWith('已把「步骤 a」的要求记成') || x.startsWith('已把「步骤 c」的要求记成'))).toHaveLength(2);
+    // 现状：要求是整个任务的一份，两段都在，各自标着是哪一步的
+    expect(store.requirements.current(taskId, node('a')().id)!.version).toBe(vc!.version);
+    a.finish();
+    c.finish();
+    await until(() => store.tasks.getTask(taskId)?.status, (st) => st === 'succeeded', '任务完成');
+    // 谁都没被对方的调整重开、也没交给你
+    expect([turnOf('a', 'work', 1), turnOf('c', 'work', 1)]).toEqual([undefined, undefined]);
+    expect([node('a')().gateStage, node('c')().gateStage]).not.toContain('human');
+  });
+
+  it('3 改历史要求时保留后面的决定：两个成员先后登记，更正前一个，新一版只撤它、保留后一个成员的改动', async () => {
+    await setup();
+    onTurn = holdFirst('a', 'c');
+    const { taskId, memberOf } = await runPlan([A, B, C]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const c = await until(() => turnOf('c', 'work'), Boolean, 'c 开工');
+    const v1 = store.requirements.current(taskId)!;
+    const ma = say(taskId, memberOf('a'), '只统计华东区');
+    await delivered(ma);
+    gateway.call(a.caller, 'record_requirement_change', {});
+    const mc = say(taskId, memberOf('c'), '只看线上渠道');
+    await delivered(mc);
+    gateway.call(c.caller, 'record_requirement_change', {});
+    const [, va, vc] = store.requirements.list(taskId);
+    mentions.judge(ma.id, 'question');
+    const now = store.requirements.current(taskId)!;
+    expect(now).toMatchObject({ kind: 'correction', version: vc!.version + 1, body: `${v1.body}\n\n${vc!.body.slice(va!.body.length + 2)}`, sourceMessageIds: [...v1.sourceMessageIds, mc.messageId] });
+    expect(mention(mc.id).judgement).toBe('change');
+    a.finish();
+    c.finish();
+  });
+
+  it('4 成员正在跑时调整范围，然后重启服务：待判定、已登记的版本、送达状态都接得上', async () => {
+    await setup();
+    onTurn = holdFirst('a');
+    const { taskId, node, memberOf } = await runPlan([A, B]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const asked = say(taskId, memberOf('a'), '数据从哪个库取？');
+    const changed = say(taskId, memberOf('a'), '只统计华东区');
+    await delivered(asked, changed);
+    gateway.call(a.caller, 'record_requirement_change', { mentionId: changed.id });
+    const v2 = store.requirements.current(taskId)!;
+    const before = [asked, changed].map((m) => ({ ...mention(m.id) }));
+    await restart();
+    // 库里记的都在：送达、判定、版本
+    expect([asked, changed].map((m) => mention(m.id))).toEqual(before);
+    expect(mention(asked.id)).toMatchObject({ status: 'delivered', judgement: 'pending' });
+    expect(mention(changed.id)).toMatchObject({ status: 'delivered', judgement: 'change' });
+    expect(store.requirements.current(taskId)).toEqual(v2);
+    // 重启打断了那一轮，追问没人判（它这一轮不是正常结束）：它自己的验收和下游都等着，你判了才放行
+    const redo = await until(() => turnOf('a', 'work', 1), Boolean, '恢复后 a 再来一轮');
+    expect(store.launches.get(redo.request.runId)?.requirementVersion).toBe(v2.version);
+    await until(() => gate.isHeld(node('a')().id), Boolean, 'a 的验收等判定');
+    expect(turnOf('b', 'work')).toBeUndefined();
+    mentions.judge(asked.id, 'question');
+    await until(() => store.tasks.getTask(taskId)?.status, (st) => st === 'succeeded', '任务完成');
+    expect(store.launches.get(turnOf('b', 'work')!.request.runId)?.requirementVersion).toBe(v2.version);
+  });
+
+  it('5 协调助手重新规划之后，用户在群里直接下的要求还在：新一版计划确认后要求版本不回退，新节点按它开工', async () => {
+    await setup();
+    onTurn = holdFirst('a');
+    const { taskId, node, memberOf } = await runPlan([A, B]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const m = say(taskId, memberOf('a'), '只统计华东区');
+    await delivered(m);
+    gateway.call(a.caller, 'record_requirement_change', {});
+    const v2 = store.requirements.current(taskId)!;
+    // 协调助手给这个任务提新一版计划：a 不变、b 改目标、加 d
+    const goal = '统计上个月的订单';
+    const nodes = [
+      { key: 'a', role: 'researcher' as const, title: '步骤 a', goal: `${goal}（a）`, paths: [], dependsOn: [] },
+      { key: 'b', role: 'tester' as const, title: '步骤 b', goal: `${goal}（b，核对两遍）`, paths: [], dependsOn: ['a'] },
+      { key: 'd', role: 'researcher' as const, title: '步骤 d', goal: `${goal}（d）`, paths: [], dependsOn: ['a'] },
+    ];
+    const { plan } = await plans.propose(proposerRunId, { taskId, title: '订单', goal, nodes });
+    await plans.confirm(plan.id, store.plans.getPlan(plan.id)!.version);
+    expect(store.requirements.current(taskId)).toEqual(v2);
+    expect(mention(m.id).judgement).toBe('change');
+    a.finish();
+    await until(() => store.tasks.getTask(taskId)?.status, (st) => st === 'succeeded', '任务完成');
+    for (const key of ['b', 'd']) {
+      const run = turns.filter((t) => t.purpose === 'work' && store.runs.getRun(t.request.runId)?.subtaskId === node(key)().id)[0]!;
+      expect(store.launches.get(run.request.runId)?.requirementVersion).toBe(v2.version);
+      // 验收依据只给测试和审阅看（调研的 d 不带这一段）
+      if (key === 'b') expect(run.request.prompt).toContain(`验收依据（用户的原话，v${v2.version}）：`);
+      if (key === 'b') expect(run.request.prompt).toContain('只统计华东区');
+    }
   });
 });
