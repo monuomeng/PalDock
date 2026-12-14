@@ -43,6 +43,7 @@ export * from './coordinator-eval.js';
 export * from './coordinator-readonly.js';
 export * from './user-actions.js';
 export * from './mentions.js';
+export * from './requirement-review.js';
 export * from './frame-caps.js';
 export * from './node-decisions.js';
 export * from './personal-space.js';

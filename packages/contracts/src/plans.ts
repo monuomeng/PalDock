@@ -170,6 +170,11 @@ export interface PlanNodeView {
   asking?: { actionId: string; title: string; sessionId: string };
   /** 这一步在等你判定群里某条 @ 是问问还是改要求（AU-10，评估开关开着时才有）：界面写「等你」和这句原因。 */
   judging?: { mentionId: string; text: string };
+  /**
+   * 要求更正后的复核（决定 86，评估开关开着时才有）：marked 是「要求已变化，待复核」，否则是判过仍有效；
+   * text 写在步骤下面；canRecheck 时显示「重新核对」（你点的不受自动上限，判过仍有效的也能推翻）。
+   */
+  requirementReview?: { marked: boolean; text: string; canRecheck: boolean };
 }
 
 /**

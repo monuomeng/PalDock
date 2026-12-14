@@ -65,7 +65,7 @@ import { addRolesForTask, rolesToAdd, writesNothing } from './role-roster.js';
 import { PERSONAL_SETTINGS_FIXED, personalRefusal } from './personal-space.js';
 import { capRunDetail, foldPlan, foldRuns, mentionsForFrame } from './frame-caps.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
-import { awaitsUser, judgingReason } from './requirement-change.js';
+import { awaitsUser, judgingReason, marksOf, requirementCheckOf, requirementReviewNotes, type RequirementMark } from './requirement-change.js';
 
 export interface CreateTaskInput {
   /** 新任务的项目目录；接续任务时不填，项目取自来源任务。 */
@@ -317,7 +317,17 @@ export class TaskService {
 
   /** 运行记录的关键节点（AU-02 c 段）。 */
   private keyNodes(task: TaskRecord, plan: PlanDetail | null, units: readonly TimelineUnit[], members: TaskMemberView[], sources: TimelineSources): KeyNode[] {
-    return keyNodes({ task, requirements: this.store.requirements.list(task.id), plan, units, members, nameOf: sources.nameOf, handoffOf: sources.handoffOf!, dispatchesOf: sources.dispatchesOf! });
+    return keyNodes({
+      task,
+      requirements: this.store.requirements.list(task.id),
+      plan,
+      units,
+      members,
+      nameOf: sources.nameOf,
+      handoffOf: sources.handoffOf!,
+      dispatchesOf: sources.dispatchesOf!,
+      requirementReviews: requirementReviewNotes(this.store, task.id),
+    });
   }
 
   /**
@@ -466,6 +476,14 @@ export class TaskService {
   }
 
   /** 这一步在等你判定的 @：它自己的，或它直接依赖的上游的（和调度器、闸门等的是同一批）。byStep 是这个任务里待判定的 @ 按步分组。 */
+  /** 通过了的一步在要求更正后的复核状态（决定 86）：待复核，或协调助手判过仍有效（你可以推翻）。 */
+  private requirementReviewOf(subtask: SubtaskRecord, marks: ReadonlyMap<string, RequirementMark>): PlanNodeView['requirementReview'] {
+    const mark = marks.get(subtask.id);
+    if (mark) return { marked: true, text: `要求改过（v${mark.used} → v${mark.current}），待复核：协调助手判要不要按现在的要求重新核对`, canRecheck: true };
+    const check = requirementCheckOf(this.store, subtask.id);
+    return check.verdict === 'still_valid' && check.version !== null ? { marked: false, text: `要求改过，协调助手判旧验收在 v${check.version} 下仍有效`, canRecheck: true } : undefined;
+  }
+
   private judgingOf(graph: readonly GraphNode[], byStep: ReadonlyMap<string, MentionRecord[]>, subtaskId: string): PlanNodeView['judging'] {
     const deps = graph.find((n) => n.id === subtaskId)?.dependsOn ?? [];
     for (const id of [subtaskId, ...deps]) {
@@ -490,6 +508,8 @@ export class TaskService {
     const graph = coordinatorEvalOn() && !pending ? this.store.plans.graph(task.id) : undefined;
     // 一次按任务查完再按步分组，不每个节点各查一次
     const byStep = graph && this.judgingByStep(task.id);
+    // 要求更正后待复核的步骤（决定 86）：也只在评估开关开着时算
+    const marks = graph && new Map(marksOf(this.store, task.id).map((m) => [m.subtask.id, m]));
     const nodes: PlanNodeView[] = this.store.plans.nodes(plan.id).map((node) => {
         const { executor, model } = agentOfRole(this.store, task.workspaceId, node.role, node.executor);
         const subtask = subtasks.get(node.key) ?? null;
@@ -506,7 +526,23 @@ export class TaskService {
         const card = subtask.status === 'waiting_dependency' ? this.store.userActions.openOfSubtask(subtask.id)[0] : undefined;
         const asking = card && { actionId: card.id, title: card.title, sessionId: card.sessionId };
         const judging = graph && byStep && this.judgingOf(graph, byStep, subtask.id);
-        return { node, subtask, actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)), gate, merge, executor, model, roleName: name, gaps, runs, ...(stopping ? { stopping } : {}), ...(asking ? { asking } : {}), ...(judging ? { judging } : {}) };
+        const requirementReview = marks && subtask.status === 'succeeded' ? this.requirementReviewOf(subtask, marks) : undefined;
+        return {
+          node,
+          subtask,
+          actions: actionsOf(subtask, latest?.run, this.deps.supervisor.isActive(subtask.id)),
+          gate,
+          merge,
+          executor,
+          model,
+          roleName: name,
+          gaps,
+          runs,
+          ...(stopping ? { stopping } : {}),
+          ...(asking ? { asking } : {}),
+          ...(judging ? { judging } : {}),
+          ...(requirementReview ? { requirementReview } : {}),
+        };
       });
     // 团队动态（P4-16）：确认后才有记录
     const group = nodes.some((n) => n.subtask) ? this.group(task.id, nodes, sources) : {};

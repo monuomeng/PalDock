@@ -140,6 +140,8 @@ function planSummary(view: PlanDetail): HTMLElement {
           : null,
         // 等你判定群里的 @（AU-10）：原因写在步骤下面，判定按钮在任务群那条 @ 上
         n.judging && !n.asking ? h('span', { class: 'r-step-ask', 'data-e2e': 'node-judging' }, n.judging.text) : null,
+        // 要求更正后按旧要求验收的（决定 86）：说明和「重新核对」在计划面板里
+        n.requirementReview?.marked ? h('span', { class: 'r-step-ask', 'data-e2e': 'node-requirement-review' }, '要求已变化，待复核') : null,
       ),
     ),
   );

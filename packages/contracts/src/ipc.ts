@@ -151,6 +151,8 @@ export const CommandArgs = {
     .refine((v) => Date.parse(v.from) < Date.parse(v.to), { message: '开始时间要早于结束时间' }),
   /** 合入集成分支冲突的节点交回开发助手：把集成分支最新提交合进节点 worktree（留冲突标记），回原会话处理。 */
   'merge.redo': z.object({ subtaskId: Id, expectedVersion: Version }),
+  /** 要求更正后，已通过的这一步按现在的要求重新核对（决定 86，评估开关后）：先跑检查命令，再由审阅助手重审同一次交付。 */
+  'requirement.recheck': z.object({ subtaskId: Id, expectedVersion: Version }),
   /** 项目的协调助手主会话；还没有时建一个默认的。 */
   'chat.sessions': z.object({ workspaceId: Id }),
   /** includeArchived：对话页要列出「已归档」；Ctrl+K、桌宠等不列。 */
@@ -389,6 +391,7 @@ export interface CommandResults {
   'usage.report': UsageReport;
   'usage.rework': ReworkReport;
   'merge.redo': void;
+  'requirement.recheck': void;
   'chat.sessions': MainSessionRecord[];
   'chat.overview': SessionOverview[];
   'chat.rename': MainSessionRecord;

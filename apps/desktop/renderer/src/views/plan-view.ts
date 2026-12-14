@@ -347,9 +347,19 @@ function nodeRow(view: PlanNodeView, depsOf: (node: PlanNodeView['node']) => str
       subtask?.statusReason ? h('div', { class: 'hint' }, reasonView(subtask.statusReason)) : null,
       gate ? gateView(gate) : null,
       merge?.phase === 'done' && merge.candidateSha ? h('div', { class: 'hint' }, `已合进集成分支：${merge.candidateSha.slice(0, 10)}`) : null,
+      requirementReviewView(view, act),
     ),
     h('td', {}, ...(inGroup ? [] : nodeDecisions(view, act))),
   );
+}
+
+/** 要求更正后的复核（决定 86）：待复核或判过仍有效的说明，和「重新核对」（你点的不受自动上限）。 */
+function requirementReviewView({ requirementReview: review, subtask }: PlanNodeView, act: Act): HTMLElement | null {
+  if (!review || !subtask) return null;
+  const recheck = review.canRecheck
+    ? h('button', { type: 'button', 'data-e2e': 'requirement-recheck', onclick: act(() => call('requirement.recheck', { subtaskId: subtask.id, expectedVersion: subtask.version })) }, '重新核对')
+    : null;
+  return h('div', { class: review.marked ? 'hint warn' : 'hint', 'data-e2e': 'node-requirement-review' }, review.text, recheck ? ' ' : null, recheck);
 }
 
 /** 最近一次交付的闸门：提交、检查、越界文件，以及审阅助手和你的结论。 */

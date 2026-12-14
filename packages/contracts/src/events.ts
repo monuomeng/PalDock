@@ -4,6 +4,7 @@ import { NoticeKind, WakeStatus, WakeTrigger } from './conversations.js';
 import { OUTPUT_STATUSES } from './outputs.js';
 import { USER_ACTION_STATUSES } from './user-actions.js';
 import { MENTION_STATUSES } from './mentions.js';
+import { REQUIREMENT_REVIEW_STEPS } from './records.js';
 import { ChannelAccountStatus, ChannelProvider, ChannelState, InboundRejection } from './channels.js';
 import {
   ApprovalChannel,
@@ -106,6 +107,18 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   z.object({ type: z.literal('user_action.changed'), payload: z.object({ sessionId: Id, taskId: Id, status: z.enum(USER_ACTION_STATUSES) }) }),
   // 群里 @ 成员的投递走到下一步（AU-09）：聚合 ID 是投递编号
   z.object({ type: z.literal('mention.changed'), payload: z.object({ taskId: Id, status: z.enum(MENTION_STATUSES) }) }),
+  // 改要求后已完成步骤的复核走到下一步（决定 86，评估开关后）：聚合 ID 是子任务。step：marked 标了待复核、still_valid 判仍有效、
+  // reverify 开始重新核对、over_cap 超出自动复核上限并进卡片、to_user 交给你、reverified 重新核对通过、failed 重新核对没过
+  z.object({
+    type: z.literal('requirement.reviewed'),
+    payload: z.object({
+      taskId: Id,
+      step: z.enum(REQUIREMENT_REVIEW_STEPS),
+      by: z.enum(['host', 'coordinator', 'user']),
+      version: z.number().int().positive(),
+      reason: Reason,
+    }),
+  }),
   /** 计划被确认、退回或被新一版取代；聚合 ID 为 planId。 */
   z.object({ type: z.literal('plan.status_changed'), payload: transition(PlanStatus) }),
   z.object({

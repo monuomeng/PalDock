@@ -1,5 +1,6 @@
 import { CodedError, type Change, type GateDecision, type PersistentEvent, type StorePort, type SubtaskRecord, type SubtaskStatus } from '@paldock/contracts';
 import { taskMachine, taskPath, taskStatusOf } from '@paldock/domain';
+import { marksOf } from './requirement-change.js';
 
 /**
  * 内部状态推进：按当前版本迁移（本地服务是唯一写者，同步执行，不会与自己冲突），已在目标状态时不写。
@@ -15,7 +16,10 @@ export function settleTask(store: StorePort, taskId: string, reason?: string): P
   let task = store.tasks.getTask(taskId);
   if (!task) throw new CodedError('not_found', `任务不存在：${taskId}`);
   if (taskMachine.isTerminal(task.status)) return [];
-  const steps = taskPath(task.status, taskStatusOf(task.status, store.tasks.listSubtasks(taskId).map((s) => s.status))) ?? [];
+  const derived = taskStatusOf(task.status, store.tasks.listSubtasks(taskId).map((s) => s.status));
+  // 还有要求变了、没判完的步骤（决定 86，评估开关后）：不算完成，否则就是沿用旧验收
+  const target = derived === 'succeeded' && marksOf(store, taskId).length > 0 ? 'running' : derived;
+  const steps = taskPath(task.status, target) ?? [];
   const events: PersistentEvent[] = [];
   steps.forEach((to, i) => {
     const change = store.tasks.transitionTask(task!.id, task!.version, to, i === steps.length - 1 ? reason : undefined);

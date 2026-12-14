@@ -500,6 +500,22 @@ describe('迁移与备份', () => {
     db.close();
   });
 
+  // 决定 86：066 只加两列（ADD COLUMN），老数据不动、都是空；评估开关关着时不读不写（application 层测）
+  it('065 的库升级到 066：先备份，子任务多两列，原有行是空的；结论只认三种', async () => {
+    const db = Database.open(join(dir, 'paldock.db'));
+    await migrate(db, { now, migrations: MIGRATIONS.filter((m) => m.version <= 65) });
+    db.run(`INSERT INTO workspaces (id, name, root_path, created_at) VALUES ('w', 'n', 'D:/p', 't')`);
+    db.run(`INSERT INTO tasks (id, workspace_id, title, status, created_at, updated_at) VALUES ('t', 'w', '旧任务', 'running', 't', 't')`);
+    db.run(`INSERT INTO subtasks (id, task_id, role, goal, status, created_at, updated_at) VALUES ('s', 't', 'researcher', 'g', 'succeeded', 't', 't')`);
+    const result = await migrate(db, { backupDir: join(dir, 'backups'), now });
+    expect(result).toMatchObject({ from: 65, to: 66 });
+    expect(result.backupPath).toBeDefined();
+    expect(db.get(`SELECT status, requirement_checked_version AS v, requirement_check_verdict AS verdict FROM subtasks`)).toEqual({ status: 'succeeded', v: null, verdict: null });
+    db.run(`UPDATE subtasks SET requirement_checked_version = 3, requirement_check_verdict = 'still_valid'`);
+    expect(() => db.run(`UPDATE subtasks SET requirement_check_verdict = 'maybe'`)).toThrow(/CHECK/);
+    db.close();
+  });
+
   it('已有数据时，迁移前先备份；迁移失败整体回滚', async () => {
     const db = Database.open(join(dir, 'paldock.db'));
     await migrate(db, { now });

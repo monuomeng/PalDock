@@ -29,7 +29,13 @@ export async function taskDetailView(taskId: string, focusRunId: string | undefi
   const { task, subtask, plan } = detail;
   const status = subtask
     ? h('span', { class: `status status-${subtask.status}`, 'data-e2e': 'task-status' }, SUBTASK_LABEL[subtask.status])
-    : planTaskStatus(task.status, plan?.nodes.flatMap((n) => (n.subtask ? [n.subtask] : [])) ?? [], detail.kickoff?.kickoff.status, new Set(plan?.nodes.flatMap((n) => (n.judging ? [n.judging.mentionId] : []))).size);
+    : planTaskStatus(
+        task.status,
+        plan?.nodes.flatMap((n) => (n.subtask ? [n.subtask] : [])) ?? [],
+        detail.kickoff?.kickoff.status,
+        new Set(plan?.nodes.flatMap((n) => (n.judging ? [n.judging.mentionId] : []))).size,
+        plan?.nodes.filter((n) => n.requirementReview?.marked).length ?? 0,
+      );
   const main = taskGroupMain(detail, act, refresh, {
     status,
     headActions: headActions(detail, act),
@@ -81,16 +87,16 @@ function planScope({ task, plan }: TaskDetail): Set<string> {
 
 /**
  * 按计划拆分的任务的状态：有节点交给你时写在等你什么，有关掉的未达成节点时不写「已完成」（AU-00）；开工会还开着时写在开工会里（AU-13）；
- * 有等你判定的 @ 时也写进「等你决定」（AU-10）。
+ * 有等你判定的 @ 时也写进「等你决定」（AU-10）；进行中、有要求更正后待复核的步骤时后面加「N 步待复核」（决定 86，等协调助手判，不是等你）。
  */
-function planTaskStatus(status: TaskRecord['status'], subtasks: SubtaskRecord[], kickoff: KickoffStatus | undefined, judging: number): HTMLElement {
+function planTaskStatus(status: TaskRecord['status'], subtasks: SubtaskRecord[], kickoff: KickoffStatus | undefined, judging: number, reviewing: number): HTMLElement {
   const human = subtasks.filter((s) => s.status === 'review' && s.gateStage === 'human');
   const waiting = { unmet: human.filter((s) => s.outcome === 'unmet').length, stuck: human.filter((s) => s.outcome !== 'unmet').length, judging };
   const closed = subtasks.filter(isUnmetClosed).length;
   const opening = kickoffTaskLabel(kickoff, waiting);
   const label = opening ?? taskLabel(status, closed, waiting);
   const cls = waitingText(waiting.unmet, waiting.stuck, judging) || kickoff === 'waiting_user' ? 'status status-review' : opening ? 'status status-running' : statusClass(status, status === 'succeeded' && closed > 0);
-  return h('span', { class: cls, 'data-e2e': 'task-status' }, label);
+  return h('span', { class: cls, 'data-e2e': 'task-status' }, status === 'running' && reviewing > 0 ? `${label} · ${reviewing} 步待复核` : label);
 }
 
 export interface RenderedDetail {

@@ -1,12 +1,12 @@
-import type { AutoDecisionKind, MentionRecord, PersistentEvent, RunRecord, RunResultRecord, StorePort, SubtaskRecord, TaskRecord, TaskRequirementRecord } from '@paldock/contracts';
-import { AgentRole } from '@paldock/contracts';
+import type { AutoDecisionKind, PersistentEvent, RunRecord, RunResultRecord, StorePort, SubtaskRecord, TaskRecord } from '@paldock/contracts';
+import { AgentRole, CodedError } from '@paldock/contracts';
 import { HOSTED_PENDING, type HostedProcessRecord } from '@paldock/contracts';
 import { checkFailedText, gateAfterReview, gateAfterWork, P1_DEFAULTS, REASON, runMachine } from '@paldock/domain';
 import { commandLine, hostedGate, type HostedGate } from './hosted-processes.js';
 import { outputTail, readCheckOutput } from './check-output.js';
 import { checkReworkPrompt, HANDOFF_NUDGE_PROMPT, hostedReviewBlock, reviewPrompt, reviewReworkPrompt } from './prompts.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
-import { upstreamOf, waitingFor } from './requirement-change.js';
+import { unseenSince, waitingFor } from './requirement-change.js';
 import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
 import { handoffOf, nodeOf, nodeTitle } from './task-graph-scheduler.js';
@@ -33,7 +33,14 @@ export interface ReviewGateDeps {
   dataRoot?: string;
   /** 开工会（AU-13）的开工说明：跟在验收依据后面，只作参考。延后取。 */
   kickoff?: () => { reviewBlock(subtask: SubtaskRecord): string | undefined } | undefined;
+  /** 更正后重新核对（决定 86）：先跑这一步的检查命令，没过返回原因；没有检查命令或通过返回 undefined。 */
+  recheck?: (subtask: SubtaskRecord) => Promise<string | undefined>;
+  /** 复核没过、交给你时记时间线（决定 86，RequirementReviewService.note；开始重新核对由发起的一方记，它知道是谁定的）。 */
+  noteReview?: (subtask: SubtaskRecord, step: 'failed' | 'to_user', reason: string) => void;
 }
+
+/** 重新核对没过（决定 86）：不回滚、不自动返工，交给你；下游照常继续。 */
+export const REVERIFY_FAILED = (why: string) => `按现在的要求重新核对没通过（${why}）：不回滚、不自动返工，交给你决定；下游照常继续`;
 
 const REVIEWER: AgentRole = 'reviewer';
 
@@ -218,6 +225,8 @@ export class ReviewGate {
           store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'review', outcome: 'human', runId: review.id, reason: decision.reason, kind: decision.kind }).events,
         );
       case 'rework':
+        // 更正后重新核对的退回（决定 86）：不自动返工，交给你
+        if (this.reverifying(subtask.id)) return this.reverifyFailed(subtask, review.id, decision.reason);
         this.recordDecision(task, subtask, 'review_rework', `审阅助手自动退回：${decision.reason}`);
         return this.rework(subtask, { stage: 'review', runId: review.id, reason: decision.reason }, `审阅退回：${decision.reason}`, reviewReworkPrompt(subtask.goal, decision.reason));
     }
@@ -333,7 +342,8 @@ export class ReviewGate {
       return this.deps.publish(store.transaction(() => [...store.tasks.transitionSubtask(subtask.id, subtask.version, 'waiting_dependency', reason).events, ...settleTask(store, task.id)]));
     }
     const stale = this.staleVersion(task, subtask, decision.runId);
-    if (stale) {
+    // 只差了更正（决定 86，替换 6c6b618 交给你的做法）：照常通过，通过后打「待复核」标记，交协调助手判
+    if (stale && !stale.onlyCorrections) {
       const reason = `这次验收是按要求 v${stale.used} 做的，之后要求改成了 v${stale.current}：要按 v${stale.current} 重新验收才能通过`;
       return this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { ...decision, outcome: 'human', reason, kind: 'stuck' }).events);
     }
@@ -349,7 +359,8 @@ export class ReviewGate {
     if (!coordinatorEvalOn()) return undefined;
     const graph = this.deps.store.plans.graph(task.id);
     const deps = graph.find((n) => n.id === subtask.id)?.dependsOn ?? [];
-    return graph.find((n) => deps.includes(n.id) && n.status !== 'succeeded')?.title;
+    // 上游为更正在复核（重新核对或交给你，决定 86）：没有重做，这一步的结论照常算
+    return graph.find((n) => deps.includes(n.id) && n.status !== 'succeeded' && !this.reverifying(n.id))?.title;
   }
 
   /**
@@ -358,48 +369,64 @@ export class ReviewGate {
    * 更正（监督线程 2026-12-14 定，和改要求用同一个范围）：更正那一版按被撤的那条 @ 是哪一步的算，被撤的改动那一版也按它的 @ 算（不看判定，
    * 不套用「自己登记的」豁免）；在这一步和上游之外的不算。被撤的是哪条看不出来（前一版和它的来源消息差不出、找不到 @）时照旧算没看过。
    */
-  private staleVersion(task: TaskRecord, subtask: SubtaskRecord, runId: string): { used: number; current: number; upstreamOnly: boolean; upstream: string } | undefined {
+  private staleVersion(task: TaskRecord, subtask: SubtaskRecord, runId: string): ({ used: number; current: number } & NonNullable<ReturnType<typeof unseenSince>>) | undefined {
     const { store } = this.deps;
     if (!coordinatorEvalOn()) return undefined;
     const used = store.launches.get(runId)?.requirementVersion ?? null;
     const current = store.requirements.current(task.id, subtask.id)?.version;
     if (used === null || current === undefined || used >= current) return undefined;
-    const mentions = store.mentions.ofTask(task.id);
-    const upstream = upstreamOf(store.plans.graph(task.id), subtask.id);
-    const all = store.requirements.list(task.id);
-    // 同一条消息可能有好几行 @（重发的只有新发的那行带判定）：有判为改要求的取它，否则取任意一行（只看是哪一步的）
-    const rowOf = (messageId: number | undefined) => {
-      const rows = messageId === undefined ? [] : mentions.filter((m) => m.messageId === messageId);
-      return rows.find((m) => m.judgement === 'change') ?? rows[0];
-    };
-    const mentionOf = (r: { kind: string; sourceMessageIds: readonly number[] }) => {
-      const m = r.kind === 'change' ? rowOf(r.sourceMessageIds.at(-1)) : undefined;
-      return m?.judgement === 'change' ? m : undefined;
-    };
-    /** 更正那一版撤掉的 @：前一版的来源消息里有、它自己没有的那些；差不出、或有一条找不到 @ 时返回 undefined（照旧算没看过）。 */
-    const withdrawnBy = (r: TaskRequirementRecord) => {
-      const previous = all.filter((x) => x.version < r.version).at(-1);
-      const gone = (previous?.sourceMessageIds ?? []).filter((id) => !r.sourceMessageIds.includes(id)).map(rowOf);
-      return gone.length > 0 && gone.every((m) => m !== undefined) ? (gone as MentionRecord[]) : undefined;
-    };
-    const unseen = all.filter((r) => {
-      if (r.version <= used || r.status !== 'active' || (r.subtaskId !== null && r.subtaskId !== subtask.id)) return false;
-      if (r.kind === 'correction') {
-        const withdrawn = withdrawnBy(r);
-        return !withdrawn || withdrawn.some((m) => upstream.has(m.subtaskId));
-      }
-      if (r.kind !== 'change') return true;
-      const mention = rowOf(r.sourceMessageIds.at(-1));
-      if (!mention) return true;
-      if (mention.judgement !== 'change') return upstream.has(mention.subtaskId);
-      return upstream.has(mention.subtaskId) && !(mention.adoptedRunId === runId && mention.judgedBy === 'assistant');
+    const found = unseenSince(store, task.id, subtask.id, used, runId);
+    return found && { used, current, ...found };
+  }
+
+  /**
+   * 更正后重新核对（决定 86，评估开关后）：已通过的这一步回到审阅，同一次交付按现在的要求重验，不重做。
+   * 顺序和正常交付一样：先跑检查命令，没过直接交给你；通过（或没有检查命令）再起审阅助手（新会话）。审过照常合并（已合过的同一提交不再合）。
+   */
+  async reverify(subtask: SubtaskRecord, reason: string): Promise<void> {
+    const { store } = this.deps;
+    const work = store.runs.latestRun(subtask.id);
+    const result = work && store.runs.getResult(work.id);
+    if (!work || !result) throw new CodedError('conflict', '这一步找不到上次的交付，没法重新核对');
+    const reopened = store.transaction(() => {
+      const moved = store.tasks.reopenSubtask(subtask.id, subtask.version, 'review', reason.slice(0, 500));
+      const staged = store.tasks.setGateStage(moved.record.id, moved.record.version, 'review', { stage: 'check', outcome: 'passed', runId: work.id, reason: '按现在的要求重新核对' });
+      store.audit.append(`subtask:${subtask.id}`, 'requirement.reverify', work.id, 'started');
+      return { record: staged.record, events: [...moved.events, ...staged.events, ...settleTask(store, subtask.taskId)] };
     });
-    if (unseen.length === 0) return undefined;
-    // 没看到的都是 @ 上游改的（这一步自己的要求没变）：上游已经按新要求重做过，这一轮作废重来就行，不用交给你
-    const ups = unseen.map((r) => mentionOf(r)?.subtaskId).filter((id) => id !== undefined && id !== subtask.id);
-    const upstreamOnly = ups.length === unseen.length;
-    const first = ups[0] && store.tasks.getSubtask(ups[0]);
-    return { used, current, upstreamOnly, upstream: first ? nodeTitle(store, first) : '' };
+    this.deps.publish(reopened.events);
+    const failed = await this.deps.recheck?.(reopened.record);
+    const now = store.tasks.getSubtask(subtask.id);
+    if (now?.status !== 'review' || now.gateStage !== 'review') return;
+    if (failed) return this.reverifyFailed(now, work.id, failed);
+    this.startReview(now, work, result);
+  }
+
+  /** 交给你决定（决定 86：拿不准、协调助手这一轮没给结论）：已通过的这一步回到审阅、交给人，用节点决定卡片。 */
+  handToUser(subtask: SubtaskRecord, reason: string): void {
+    const { store } = this.deps;
+    const runId = store.runs.latestRun(subtask.id)?.id ?? subtask.id;
+    const changed = store.transaction(() => {
+      const moved = store.tasks.reopenSubtask(subtask.id, subtask.version, 'review', reason.slice(0, 500));
+      store.audit.append(`subtask:${subtask.id}`, 'requirement.reverify', runId, 'to_user');
+      const human = store.tasks.setGateStage(moved.record.id, moved.record.version, 'human', { stage: 'review', outcome: 'human', runId, reason, kind: 'stuck' });
+      return { record: human.record, events: [...moved.events, ...human.events, ...settleTask(store, subtask.taskId)] };
+    });
+    this.deps.publish(changed.events);
+    this.deps.noteReview?.(changed.record, 'to_user', reason);
+  }
+
+  /** 这一步在为更正复核（决定 86，重新核对或交给你）：审的、等你判的是已经通过过的同一次交付，没有重做。 */
+  reverifying(subtaskId: string): boolean {
+    if (!coordinatorEvalOn()) return false;
+    const work = this.deps.store.runs.latestRun(subtaskId)?.id;
+    return !!work && this.deps.store.audit.ofActor(`subtask:${subtaskId}`, 'requirement.reverify').some((e) => e.target === work);
+  }
+
+  private reverifyFailed(subtask: SubtaskRecord, runId: string, why: string): void {
+    const reason = REVERIFY_FAILED(why);
+    this.deps.publish(this.deps.store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'review', outcome: 'human', runId, reason, kind: 'unmet' }).events);
+    this.deps.noteReview?.(subtask, 'failed', reason);
   }
 
   /** @ 判定完了：这个任务里先没判的节点，不再等的重走一次（freshDelivery、gateStage 保证只处理还没判的那次）。 */

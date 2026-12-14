@@ -1,4 +1,4 @@
-import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, MentionService, OutputService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService } from '@paldock/application';
+import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, MentionService, OutputService, RequirementReviewService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService } from '@paldock/application';
 import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contracts';
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
@@ -21,7 +21,7 @@ export function createHandlers(
   integration: IntegrationService,
   coordinator: CoordinatorService,
   recovery: RecoveryService,
-  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, info: ServiceInfo): Handlers {
+  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, info: ServiceInfo): Handlers {
   return {
     'service.status': () => info,
     'service.diagnostics': () => diagnostics(info.dataRoot),
@@ -99,6 +99,7 @@ export function createHandlers(
       if (channels.attended()) coordinator.ack(sessionId);
     },
     'merge.redo': ({ subtaskId, expectedVersion }) => integration.redo(subtaskId, expectedVersion),
+    'requirement.recheck': ({ subtaskId, expectedVersion }) => requirementReview.recheck(subtaskId, expectedVersion),
     'plan.confirm': ({ planId, expectedVersion, note }) => plans.confirm(planId, expectedVersion, note),
     'plan.editNode': ({ planId, expectedVersion, edit }) => plans.editNode(planId, expectedVersion, edit),
     'workspace.setAutoPolicy': ({ workspaceId, expectedVersion, policy }) => tasks.setAutoPolicy(workspaceId, expectedVersion, { skipReviewRoles: policy.skipReviewRoles, ...(policy.autoConfirmSimplePlans === undefined ? {} : { autoConfirmSimplePlans: policy.autoConfirmSimplePlans }) }),

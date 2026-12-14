@@ -1,4 +1,4 @@
-import type { DispatchRecord, KeyNode, PlanDetail, RunDetail, RunHandoffRecord, TaskMemberView, TaskRecord, TaskRequirementRecord } from '@paldock/contracts';
+import type { DispatchRecord, KeyNode, PlanDetail, RequirementReviewNote, RunDetail, RunHandoffRecord, TaskMemberView, TaskRecord, TaskRequirementRecord } from '@paldock/contracts';
 import { headline, orderByDeps } from '@paldock/domain';
 import type { TimelineUnit } from './team-timeline.js';
 
@@ -13,6 +13,8 @@ export interface KeyNodeSources {
   nameOf: (role: string) => string;
   handoffOf: (runId: string) => RunHandoffRecord | undefined;
   dispatchesOf: (subtaskId: string) => DispatchRecord[];
+  /** 要求更正后的复核记录（决定 86，评估开关开着时才有）。 */
+  requirementReviews?: readonly RequirementReviewNote[];
 }
 
 const HOST = { memberId: null, name: 'PalDock', you: false };
@@ -21,6 +23,16 @@ const YOU = { memberId: null, name: '你', you: true };
 const UNKNOWN = { memberId: null, name: '来源没有记录', you: false };
 const VIA: Record<string, string> = { feishu: '（在飞书上）', telegram: '（在 Telegram 上）' };
 const TASK_END: Record<string, string> = { succeeded: '任务完成', failed: '任务失败', cancelled: '任务取消了' };
+/** 复核的每一步怎么写（决定 86）；要你处理的标 decide。 */
+const REVIEW_STEP: Record<RequirementReviewNote['step'], { text: string; decide?: true }> = {
+  marked: { text: '要求已变化，待复核' },
+  still_valid: { text: '判旧验收仍有效' },
+  reverify: { text: '按现在的要求重新核对' },
+  over_cap: { text: '要不要重新核对，等你在卡片上定', decide: true },
+  to_user: { text: '复核交给你决定', decide: true },
+  reverified: { text: '重新核对通过' },
+  failed: { text: '重新核对没通过', decide: true },
+};
 
 type Who = KeyNode['who'];
 type NewNode = Pick<KeyNode, 'at' | 'who' | 'kind' | 'text'> & Partial<KeyNode>;
@@ -96,6 +108,12 @@ export function keyNodes(s: KeyNodeSources): KeyNode[] {
       add({ at: d.dispatchedAt, who: YOU, kind: 'decision', text: `${stepName}：${d.kind === 'resume' ? '续做' : '重新开始'}`, runId: d.runId, nodeKey });
     }
     if (subtask.status === 'succeeded' && subtask.outcome === 'unmet') add({ at: subtask.updatedAt, who: YOU, kind: 'decision', text: `${stepName}：接受并关闭（未达成）`, nodeKey });
+    // 要求更正后的复核（决定 86）：理由原样（仍有效的理由要给你看全，不截）
+    for (const n of s.requirementReviews?.filter((x) => x.subtaskId === subtask.id) ?? []) {
+      const who = n.by === 'user' ? YOU : n.by === 'coordinator' ? coordinator : HOST;
+      const step = REVIEW_STEP[n.step];
+      add({ at: n.at, who, kind: 'decision', text: `${stepName}：${step.text}（要求 v${n.version}）`, why: n.step === 'still_valid' ? n.reason : clip(n.reason), tone: step.decide ? 'decide' : null, nodeKey });
+    }
   });
 
   if (TASK_END[s.task.status]) add({ at: s.task.updatedAt, who: HOST, kind: 'end', text: TASK_END[s.task.status]! });

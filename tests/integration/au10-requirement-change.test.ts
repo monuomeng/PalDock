@@ -8,9 +8,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DeliveryService, IntegrationService, McpGateway, MentionService, PlanService, RecoveryService, ReviewGate, RunSupervisor, setCoordinatorEval, TaskGraphScheduler, TaskService, type McpCaller } from '@paldock/application';
+import { DeliveryService, IntegrationService, McpGateway, MentionService, PlanService, RecoveryService, RequirementReviewService, ReviewGate, RunSupervisor, setCoordinatorEval, TaskGraphScheduler, TaskService, type McpCaller } from '@paldock/application';
 import { mcpToolsFor } from '@paldock/contracts';
-import type { EphemeralEvent, PersistentEvent, RunRecord, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
+import type { CheckCommand, EphemeralEvent, MainSessionRecord, PersistentEvent, RequirementVerdict, RunRecord, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { reportGoalMet } from './fake-handoff.js';
@@ -26,9 +26,11 @@ interface Turn {
   fail(): void;
 }
 
-/** 每一轮怎么做：返回 'hold' 就一直跑着，等用例调 finish；返回文件就先写进这一轮的工作目录再结束；否则按达成交接后结束。 */
+/** 每一轮怎么做：返回 'hold' 就一直跑着，等用例调 finish；返回文件就先写进这一轮的工作目录再结束；否则按达成交接后结束（审阅轮交 reviewDecision 的结论）。 */
 let onTurn: (turn: Turn) => 'hold' | Record<string, string> | void = () => {};
 const turns: Turn[] = [];
+/** 审阅这一轮交什么结论；缺省都通过。 */
+let reviewDecision: (turn: Turn) => 'accept' | 'rework' = () => 'accept';
 /** onTurn 里的断言失败了：这一轮按失败结束，until 立刻抛出它，不干等到超时。 */
 let turnError: unknown;
 
@@ -64,10 +66,6 @@ class FakeRuntime implements RuntimeAdapter {
         fail: () => end({ type: 'failed', message: 'boom' }),
       };
       turns.push(turn);
-      if (run.purpose === 'review') {
-        gateway.call(caller, 'submit_review', { decision: 'accept', requirementMet: true, reason: '看过了' });
-        return turn.finish();
-      }
       let what: ReturnType<typeof onTurn>;
       try {
         what = onTurn(turn);
@@ -76,6 +74,11 @@ class FakeRuntime implements RuntimeAdapter {
         return turn.fail();
       }
       if (what === 'hold') return;
+      if (run.purpose === 'review') {
+        const decision = reviewDecision(turn);
+        gateway.call(caller, 'submit_review', decision === 'accept' ? { decision, requirementMet: true, reason: '看过了' } : { decision, requirementMet: false, reason: '按现在的要求没做到' });
+        return turn.finish();
+      }
       for (const [path, content] of Object.entries(what ?? {})) writeFileSync(join(request.cwd, path), content);
       turn.finish(run.purpose === 'reply' ? '答复了' : '完成');
     });
@@ -106,8 +109,10 @@ let mentions: MentionService;
 let scheduler: TaskGraphScheduler;
 let recovery: RecoveryService;
 let proposerRunId: string;
+let main: MainSessionRecord;
 let integration: IntegrationService | undefined;
 let delivery: DeliveryService | undefined;
+let review: RequirementReviewService;
 let interrupts: Extract<EphemeralEvent, { type: 'delivery.interrupt' }>[] = [];
 let closing = false;
 
@@ -126,7 +131,7 @@ async function setup(evalOn = true) {
   setCoordinatorEval(evalOn);
   await boot(data);
   const workspaceId = store.tasks.ensureWorkspace('repo', repo).id;
-  store.coordinator.createMainSession(workspaceId, '默认会话');
+  main = store.coordinator.createMainSession(workspaceId, '默认会话').record;
   const coord = store.tasks.createTask({ workspaceId, title: 'c', goal: 'g', role: 'coordinator', checkCommand: null, checkConfirmed: false, idempotencyKey: 'c' }).record;
   proposerRunId = store.runs.createRun({ subtaskId: coord.subtask.id, sessionId: coord.session.id, runtime: 'claude' }).record.id;
 }
@@ -140,9 +145,10 @@ async function boot(data: string) {
     gate.onEvents(batch);
     mentions.onEvents(batch);
     delivery?.onEvents(batch);
+    review.onEvents(batch);
   };
   const log = () => {};
-  gateway = new McpGateway({ store, publish, plans: () => plans, mentions: () => mentions });
+  gateway = new McpGateway({ store, publish, plans: () => plans, mentions: () => mentions, requirementReview: () => review });
   supervisor = new RunSupervisor({
     store,
     runtimes: { claude: new FakeRuntime() },
@@ -156,7 +162,7 @@ async function boot(data: string) {
     onReplyFinished: (runId, text) => mentions.onReplyFinished(runId, text),
     onRunReleased: (subtaskId) => mentions.onRunReleased(subtaskId),
   });
-  mentions = new MentionService({ store, supervisor, publish, poke: () => {}, log, requirementDiffs: (taskId) => diffs(taskId) });
+  mentions = new MentionService({ store, supervisor, publish, poke: () => {}, log, requirementDiffs: (taskId) => diffs(taskId), requirementReview: () => review });
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   interrupts = [];
   delivery = new DeliveryService({
@@ -169,7 +175,16 @@ async function boot(data: string) {
     toPhone: () => false,
   });
   integration = new IntegrationService({ store, supervisor, dataRoot: data, publish, log });
-  gate = new ReviewGate({ store, supervisor, publish, log, integration });
+  gate = new ReviewGate({
+    store,
+    supervisor,
+    publish,
+    log,
+    integration,
+    recheck: (subtask) => integration!.recheck(subtask),
+    noteReview: (subtask, step, reason) => review.note(subtask, step, reason),
+  });
+  review = new RequirementReviewService({ store, publish, gate: () => gate, poke: () => {}, log });
   plans = new PlanService({ store, scheduler, integration, supervisor, publish });
   recovery = new RecoveryService({ store, supervisor, scheduler, gate, integration, publish, log });
 }
@@ -203,6 +218,7 @@ afterEach(async () => {
   closing = false;
   turns.length = 0;
   onTurn = () => {};
+  reviewDecision = () => 'accept';
   // 后面没再调 until 的用例：onTurn 里的断言失败也要算这条没过
   const error = turnError;
   turnError = undefined;
@@ -225,7 +241,7 @@ type Node = { key: string; role: 'researcher' | 'tester' | 'developer'; dependsO
 const A: Node = { key: 'a', role: 'researcher', dependsOn: [] };
 const B: Node = { key: 'b', role: 'tester', dependsOn: ['a'] };
 
-async function runPlan(nodes: Node[]) {
+async function runPlan(nodes: Node[], checks: Record<string, CheckCommand> = {}) {
   const workspaceId = store.tasks.listWorkspaces()[0]!.id;
   store.projectSettings.setRole(workspaceId, 'tester', store.projectSettings.role(workspaceId, 'tester').version, { isolation: 'readonly' });
   const goal = '统计上个月的订单';
@@ -234,6 +250,7 @@ async function runPlan(nodes: Node[]) {
     goal,
     nodes: nodes.map((n) => ({ key: n.key, role: n.role, title: `步骤 ${n.key}`, goal: `${goal}（${n.key}）`, paths: [], dependsOn: n.dependsOn })),
   });
+  for (const [nodeKey, check] of Object.entries(checks)) plans.editNode(plan.id, store.plans.getPlan(plan.id)!.version, { kind: 'check', nodeKey, check });
   await plans.confirm(plan.id, store.plans.getPlan(plan.id)!.version);
   const taskId = plan.taskId;
   const node = (key: string) => (): SubtaskRecord => store.tasks.listSubtasks(taskId).find((s) => s.nodeKey === key)!;
@@ -246,6 +263,14 @@ const say = (taskId: string, memberId: string, text: string) => mentions.mention
 const mention = (id: string) => store.mentions.get(id)!;
 const turnOf = (node: string, purpose: RunRecord['purpose'], n = 0) => turns.filter((t) => t.node === node && t.purpose === purpose)[n];
 const hostLines = (taskId: string) => store.messages.ofTask(taskId).filter((m) => m.role === 'system').map((m) => m.body);
+
+/** 决定 86：待复核的步骤（按计划顺序）、协调助手在主对话里交结论、复核唤醒、时间线。 */
+const markedKeys = (taskId: string) => review.marks(taskId).map((m) => m.subtask.nodeKey);
+const coordinatorRun = () => store.runs.createRun({ subtaskId: main.subtaskId, sessionId: main.sessionId, runtime: 'claude' }).record.id;
+const judgeStep = (ref: string, verdict: RequirementVerdict, reason: string) => review.judge(coordinatorRun(), { ref, verdict, reason });
+const reviewWakes = (taskId: string) =>
+  store.db.all<{ id: number; key: string; summary: string }>(`SELECT id, dedupe_key AS key, summary FROM wakes WHERE dedupe_key LIKE ? ORDER BY id`, `requirement-review:${taskId}:%`);
+const notesOf = (taskId: string, step?: string) => review.notes(taskId).filter((n) => !step || n.step === step);
 
 /** 改要求登记时的三类差异（真实 git 的算法在 p3-git-ops 里测）：这里只看写不写进任务群、什么时候写。缺省什么都不写。 */
 let diffs: (taskId: string) => Promise<string> = async () => '';
@@ -541,8 +566,9 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     a.finish();
   });
 
-  // 监督线程要原样告诉 Willem 的：更正不重开、不作废已经通过的步骤；更正和改要求用同一个范围算「没看过」（监督线程 2026-12-14 定）
-  it('更正之后：按被撤那一版做完、已经通过的步骤不重验；和被撤那一步无关的步骤（开工时版本比那次改动还早）更正之后才交，直接通过、不交给你', async () => {
+  // 监督线程要原样告诉 Willem 的：更正不重开、不作废已经通过的步骤；更正和改要求用同一个范围算「没看过」（监督线程 2026-12-14 定）。
+  // 决定 86：按被撤那一版验收通过的步骤标「要求已变化，待复核」，协调助手判完之前任务不算完成
+  it('更正之后：按被撤那一版做完、已经通过的步骤不重做，标待复核、任务不算完成，协调助手判仍有效后完成；和被撤那一步无关的步骤（开工时版本比那次改动还早）更正之后才交，直接通过、不标', async () => {
     await setup();
     const C: Node = { key: 'c', role: 'researcher', dependsOn: [] };
     onTurn = (t) => (t.purpose === 'work' && (t.node === 'c' || (t.node === 'a' && !turnOf('a', 'work', 1))) ? 'hold' : undefined);
@@ -562,14 +588,20 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     await new Promise((r) => setTimeout(r, 300));
     expect([node('a')().status, node('b')().status]).toEqual(['succeeded', 'succeeded']);
     expect([turnOf('a', 'work', 1), turnOf('b', 'work', 1)]).toEqual([undefined, undefined]);
-    // c 开工时是 v1（比 a 的改动还早），改动和更正它都没看过；但被撤的是 a 的、a 不是 c 的上游：直接通过
+    expect(markedKeys(taskId)).toEqual(['a', 'b']);
+    expect(hostLines(taskId).at(-1)).toContain('「步骤 a」、「步骤 b」是按旧要求验收的，标成「要求已变化，待复核」');
+    // c 开工时是 v1（比 a 的改动还早），改动和更正它都没看过；但被撤的是 a 的、a 不是 c 的上游：直接通过，不标
     c.finish();
     await until(() => node('c')().status, (st) => st === 'succeeded', 'c 通过');
     expect(node('c')().gateStage).not.toBe('human');
+    expect(markedKeys(taskId)).toEqual(['a', 'b']);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(store.tasks.getTask(taskId)?.status).toBe('running');
+    for (const key of ['a', 'b']) judgeStep(node(key)().id, 'still_valid', `只统计华东区那句撤了，「步骤 ${key}」本来就按全国统计`);
     await until(() => store.tasks.getTask(taskId)?.status, (st) => st === 'succeeded', '任务完成');
   });
 
-  it('更正上游的改动时下游正在跑：这一轮的通过不算、交给你（不是作废重来：上游没有重做），原因写两个版本号', async () => {
+  it('更正上游的改动时下游正在跑：这一轮照常通过、不交给你（替换以前交给你的做法），通过后标待复核、唤醒协调助手一次；判仍有效后任务完成', async () => {
     await setup();
     onTurn = (t) => (t.purpose === 'work' && ((t.node === 'a' && !turnOf('a', 'work', 1)) || t.node === 'b') ? 'hold' : undefined);
     const { taskId, node, memberOf } = await runPlan([A, B]);
@@ -582,11 +614,18 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     const b = await until(() => turnOf('b', 'work'), Boolean, 'b 按 v2 开工');
     expect(store.launches.get(b.request.runId)?.requirementVersion).toBe(v2);
     mentions.judge(m.id, 'question');
+    // 更正时 a 已经通过、b 还没交：只标 a
+    expect(markedKeys(taskId)).toEqual(['a']);
     b.finish();
-    await until(() => node('b')().gateStage, (g) => g === 'human', 'b 交给你');
-    const decided = store.db.get<{ payload: string }>(`SELECT payload FROM events WHERE aggregate_id = ? AND type = 'gate.decided' ORDER BY seq DESC LIMIT 1`, node('b')().id)!;
-    expect(JSON.parse(decided.payload).reason).toContain(`按要求 v${v2} 做的，之后要求改成了 v${v2 + 1}`);
+    await until(() => node('b')().status, (st) => st === 'succeeded', 'b 照常通过');
+    expect(node('b')().gateStage).not.toBe('human');
     expect(turnOf('b', 'work', 1)).toBeUndefined();
+    expect(markedKeys(taskId)).toEqual(['a', 'b']);
+    await until(() => reviewWakes(taskId).map((w) => w.key), (keys) => keys.includes(`requirement-review:${taskId}:v${v2 + 1}:${node('b')().id}`), 'b 的复核唤醒');
+    expect(notesOf(taskId, 'marked').map((n) => n.reason)).toContain(`这一轮是按 v${v2} 开工的，之后要求更正过，通过后待复核`);
+    judgeStep(node('a')().id, 'still_valid', '仍有效');
+    judgeStep(node('b')().id, 'still_valid', '仍有效');
+    await until(() => store.tasks.getTask(taskId)?.status, (st) => st === 'succeeded', '任务完成');
   });
 
   it('等你判定的 @（这一轮失败）进待我处理和任务的「等你」，提醒一次；判了就消失；开关关着时不出现', async () => {
@@ -903,5 +942,236 @@ describe('AU-10 场景（评估开关开着）', { timeout: 60_000 }, () => {
       if (key === 'b') expect(run.request.prompt).toContain(`验收依据（用户的原话，v${v2.version}）：`);
       if (key === 'b') expect(run.request.prompt).toContain('只统计华东区');
     }
+  });
+});
+
+// 决定 86（监督线程 2026-12-14 定，全部在评估开关后面）：更正以后，按旧要求验收通过的步骤标「要求已变化，待复核」，协调助手逐步给结论
+describe('决定 86 更正后已通过的步骤怎么复核（评估开关开着）', { timeout: 60_000 }, () => {
+  const chain = (...keys: string[]): Node[] => keys.map((key, i) => ({ key, role: 'researcher', dependsOn: i === 0 ? [] : [keys[i - 1]!] }));
+  /** 和别的步骤无关、一直跑着的一步：让任务在复核期间不结束；用例最后调 z.finish()。 */
+  const Z: Node = { key: 'z', role: 'researcher', dependsOn: [] };
+  /** 步骤 a 的成员登记了一句改要求（v2），这些步骤都按 v2 通过以后（z 还在跑），你把那句更正成「只是问问」（v3）：这些步骤都待复核。 */
+  async function correctedAfterPass(nodes: Node[] = [A, B], checks: Record<string, CheckCommand> = {}) {
+    onTurn = (t) => (t.purpose === 'work' && (t.node === 'z' || (t.node === 'a' && !turnOf('a', 'work', 1))) ? 'hold' : undefined);
+    const plan = await runPlan([...nodes, Z], checks);
+    const z = await until(() => turnOf('z', 'work'), Boolean, 'z 开工');
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const m = say(plan.taskId, plan.memberOf('a'), '只统计华东区');
+    await until(() => mention(m.id).status, (st) => st === 'delivered', '送达');
+    gateway.call(a.caller, 'record_requirement_change', {});
+    a.finish();
+    await until(() => nodes.map((n) => plan.node(n.key)().status), (all) => all.every((st) => st === 'succeeded'), '都按 v2 通过');
+    mentions.judge(m.id, 'question');
+    onTurn = () => {};
+    return { ...plan, m, z, current: store.requirements.current(plan.taskId)!.version };
+  }
+  const id = (node: () => SubtaskRecord) => node().id;
+  const doneWake = (wakeId: number) => store.coordinator.setWake(wakeId, 'done').record;
+  const openCards = () => store.userActions.openOfSession(main.sessionId);
+  /** 你在主对话里回了卡片：卡片记成回了，返回那一轮协调助手的唤醒（带这条消息）。 */
+  const answerCard = (text: string) => {
+    const card = openCards()[0]!;
+    const message = store.messages.append(main.sessionId, 'user', text).record;
+    store.userActions.close(card.id, card.version, 'answered', text, message.id);
+    const wake = store.coordinator.addWake({ sessionId: main.sessionId, trigger: 'user_message', dedupeKey: `msg:${message.id}`, summary: text })!.record;
+    store.coordinator.setWakeMessage(wake.id, message.id);
+    return doneWake(wake.id);
+  };
+
+  it('更正后两步待复核：回执说清楚，唤醒协调助手一次（摘要列出步骤编号和三种结论），任务不算完成；仍有效的理由原样进时间线、记在两列上，同一步不能再判', async () => {
+    await setup();
+    const { taskId, node, current, z } = await correctedAfterPass();
+    expect(markedKeys(taskId)).toEqual(['a', 'b']);
+    expect(hostLines(taskId).at(-1)).toContain('协调助手会判要不要按现在的要求重新核对；判完之前任务不算完成。');
+    const wakes = reviewWakes(taskId);
+    expect(wakes.map((w) => w.key)).toEqual([`requirement-review:${taskId}:v${current}`]);
+    expect(wakes[0]!.summary).toContain(`步骤编号 ${id(node('a'))}`);
+    expect(wakes[0]!.summary).toMatch(/still_valid.+reverify.+unsure/s);
+    expect(notesOf(taskId, 'marked').map((n) => [n.subtaskId, n.by, n.version])).toEqual([
+      [id(node('a')), 'host', current],
+      [id(node('b')), 'host', current],
+    ]);
+    expect(store.events.since(0, 10_000).filter((e) => e.type === 'requirement.reviewed')).toHaveLength(2);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(store.tasks.getTask(taskId)?.status).toBe('running');
+    // 桌面：步骤上写待复核、能点「重新核对」；关键节点里有标记
+    const view = new TaskService({ store, supervisor, dataRoot: join(root, 'data'), publish: () => {} } as ConstructorParameters<typeof TaskService>[0]);
+    const reviewIn = () => Object.fromEntries(view.getTask(taskId).plan!.nodes.map((n) => [n.node.key, n.requirementReview]));
+    expect(reviewIn()).toMatchObject({ a: { marked: true, canRecheck: true }, b: { marked: true, canRecheck: true }, z: undefined });
+    expect(reviewIn().a?.text).toContain(`→ v${current}），待复核`);
+
+    const why = '撤掉的只是「只统计华东区」，步骤 a 本来就按全国统计，结果不受影响';
+    expect(judgeStep(id(node('a')), 'still_valid', why).next).toContain('仍有效');
+    expect(notesOf(taskId, 'still_valid')).toEqual([expect.objectContaining({ subtaskId: id(node('a')), by: 'coordinator', version: current, reason: why })]);
+    expect(store.tasks.requirementCheck(id(node('a')))).toEqual({ version: current, verdict: 'still_valid' });
+    expect(markedKeys(taskId)).toEqual(['b']);
+    expect(reviewIn().a).toEqual({ marked: false, canRecheck: true, text: `要求改过，协调助手判旧验收在 v${current} 下仍有效` });
+    const keyed = view.getTask(taskId).keyNodes!.filter((k) => k.nodeKey === 'a' && k.text.includes('要求'));
+    expect(keyed.map((k) => [k.text, k.who.name, k.why])).toEqual([
+      ['第 1 步：要求已变化，待复核（要求 v' + current + '）', 'PalDock', expect.stringContaining('待复核')],
+      ['第 1 步：判旧验收仍有效（要求 v' + current + '）', expect.any(String), why],
+    ]);
+    expect(() => judgeStep(id(node('a')), 'reverify', '再看看')).toThrow(/没有待复核的标记/);
+    // 不是协调助手主对话里的 Run 不能判
+    expect(() => review.judge(proposerRunId, { ref: id(node('b')), verdict: 'still_valid', reason: 'x' })).toThrow(/只有协调助手/);
+    judgeStep(id(node('b')), 'still_valid', '同上');
+    z.finish();
+    await until(() => store.tasks.getTask(taskId)?.status, (st) => st === 'succeeded', '任务完成');
+    expect([turnOf('a', 'work', 1), turnOf('b', 'work', 1), turnOf('a', 'review')]).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('要重新核对：先跑检查命令，再由审阅助手重审同一次交付（不重做）；通过后记「重新核对通过」；你在桌面上也能推翻「仍有效」再核对', async () => {
+    await setup();
+    const pass: CheckCommand = { executable: process.execPath, args: ['-e', 'process.exit(0)'] };
+    const { taskId, node, current, z } = await correctedAfterPass([A, B], { a: pass });
+    expect(judgeStep(id(node('a')), 'reverify', '华东区那句撤了，口径可能变了').next).toContain('开始按');
+    await until(() => turnOf('a', 'review'), Boolean, 'a 重审');
+    await until(() => notesOf(taskId, 'reverified').length, (n) => n === 1, 'a 重新核对通过');
+    expect(node('a')().status).toBe('succeeded');
+    expect(turnOf('a', 'work', 1)).toBeUndefined();
+    expect(store.tasks.requirementCheck(id(node('a')))).toEqual({ version: current, verdict: 'reverify' });
+    expect(notesOf(taskId).filter((n) => n.subtaskId === id(node('a'))).map((n) => [n.step, n.by])).toEqual([
+      ['marked', 'host'],
+      ['reverify', 'coordinator'],
+      ['reverified', 'host'],
+    ]);
+    // b 判仍有效，你又点了「重新核对」：不受自动上限，记成你点的
+    judgeStep(id(node('b')), 'still_valid', '只是汇总');
+    expect(review.canRecheck(node('b')())).toBe(true);
+    expect(review.canRecheck(node('a')())).toBe(false);
+    await review.recheck(id(node('b')), node('b')().version);
+    await until(() => notesOf(taskId, 'reverified').length, (n) => n === 2, 'b 重新核对通过');
+    expect(notesOf(taskId, 'reverify').at(-1)).toMatchObject({ subtaskId: id(node('b')), by: 'user' });
+    z.finish();
+    await until(() => store.tasks.getTask(taskId)?.status, (st) => st === 'succeeded', '任务完成');
+  });
+
+  it('重新核对没过（审阅退回）：不回滚、不自动返工，交给你；下游照常；你看过点通过记成你通过的', async () => {
+    await setup();
+    const { taskId, node } = await correctedAfterPass();
+    reviewDecision = () => 'rework';
+    judgeStep(id(node('a')), 'reverify', '要按现在的要求再看');
+    await until(() => node('a')().gateStage, (g) => g === 'human', 'a 交给你');
+    expect(node('a')()).toMatchObject({ status: 'review', statusReason: expect.stringContaining('按现在的要求重新核对') });
+    expect(notesOf(taskId, 'failed')[0]?.reason).toContain('不回滚、不自动返工，交给你决定；下游照常继续');
+    expect(turnOf('a', 'work', 1)).toBeUndefined();
+    expect(node('b')().status).toBe('succeeded');
+    expect(store.tasks.getTask(taskId)?.status).toBe('running');
+  });
+
+  it('重新核对时检查命令没过：不起审阅，直接交给你', async () => {
+    await setup();
+    // 工作目录里有 FAIL 文件时检查失败：第一次交付时没有，更正以后在这一步干活的目录里放一个
+    const check: CheckCommand = { executable: process.execPath, args: ['-e', "process.exit(require('fs').existsSync('FAIL') ? 1 : 0)"] };
+    const { taskId, node } = await correctedAfterPass([A, B], { a: check });
+    writeFileSync(join(turnOf('a', 'work')!.request.cwd, 'FAIL'), '');
+    judgeStep(id(node('a')), 'reverify', '再跑一遍检查');
+    await until(() => node('a')().gateStage, (g) => g === 'human', 'a 交给你');
+    expect(notesOf(taskId, 'failed')[0]?.reason).toContain('检查命令没通过');
+    expect(turnOf('a', 'review')).toBeUndefined();
+  });
+
+  it('拿不准：交给你（节点决定卡片），原因带两个版本号；这一轮结束还没给结论的也交给你，不再唤醒', async () => {
+    await setup();
+    const { taskId, node, current } = await correctedAfterPass();
+    const used = review.marks(taskId)[0]!.used;
+    judgeStep(id(node('a')), 'unsure', '看不出口径变没变');
+    expect(node('a')()).toMatchObject({ status: 'review', gateStage: 'human' });
+    expect(notesOf(taskId, 'to_user')[0]?.reason).toContain(`要求改过（v${used} → v${current}），协调助手拿不准旧验收还算不算数：看不出口径变没变`);
+    expect(store.tasks.requirementCheck(id(node('a'))).verdict).toBe('unsure');
+    // b 没给结论，这一轮就结束了
+    review.roundEnded(doneWake(reviewWakes(taskId)[0]!.id));
+    expect(node('b')()).toMatchObject({ status: 'review', gateStage: 'human' });
+    expect(notesOf(taskId, 'to_user').at(-1)?.reason).toContain('协调助手这一轮没对这一步给结论');
+    expect(reviewWakes(taskId)).toHaveLength(1);
+    expect(markedKeys(taskId)).toEqual([]);
+  });
+
+  it('一次更正超过 3 步要核对：前 3 步自动核对，其余合成一张卡片（后来的并进去、旧的作废）；你回了以后的结论记成你定的；没说到的再问一次，问过两次交给你', async () => {
+    await setup();
+    const nodes = chain('a', 'b', 'c', 'd', 'e');
+    const { taskId, node } = await correctedAfterPass(nodes);
+    expect(markedKeys(taskId)).toEqual(['a', 'b', 'c', 'd', 'e']);
+    for (const key of ['a', 'b', 'c']) judgeStep(id(node(key)), 'reverify', `核对 ${key}`);
+    expect(judgeStep(id(node('d')), 'reverify', 'd 的口径可能变了').next).toContain('并进了给用户的卡片');
+    expect(openCards()).toHaveLength(1);
+    judgeStep(id(node('e')), 'reverify', 'e 也要看');
+    const [card] = openCards();
+    expect(openCards()).toHaveLength(1);
+    expect(card).toMatchObject({ source: 'coordinator', steps: ['「步骤 d」：d 的口径可能变了', '「步骤 e」：e 也要看'] });
+    expect(turnOf('d', 'review')).toBeUndefined();
+    await until(() => notesOf(taskId, 'reverified').length, (n) => n === 3, '前 3 步核对通过');
+    expect(markedKeys(taskId)).toEqual(['d', 'e']);
+    // 上游在重新核对时下游的重审照常算，不回到待做重做
+    expect(nodes.map((n) => turnOf(n.key, 'work', 1))).toEqual(nodes.map(() => undefined));
+
+    // 你回了，只说到 d：协调助手交的 d 的结论记成你定的；e 这一轮结束还没判，再问一次
+    const first = answerCard('d 算数');
+    judgeStep(id(node('d')), 'still_valid', '用户说 d 算数');
+    expect(notesOf(taskId, 'still_valid').at(-1)).toMatchObject({ subtaskId: id(node('d')), by: 'user', reason: '你在卡片上回：「d 算数」。用户说 d 算数' });
+    review.roundEnded(first);
+    expect(openCards()).toEqual([expect.objectContaining({ steps: ['「步骤 e」：上次回复里没说到这一步'] })]);
+    expect(node('e')().status).toBe('succeeded');
+    // 第二次还没说到：交给你
+    review.roundEnded(answerCard('先这样'));
+    expect(node('e')()).toMatchObject({ status: 'review', gateStage: 'human' });
+    expect(openCards()).toEqual([]);
+    expect(markedKeys(taskId)).toEqual([]);
+  });
+
+  it('任务已经结束才更正：只标记、写回执，不唤醒、不复核，任务状态不变', async () => {
+    await setup();
+    onTurn = (t) => (t.node === 'a' && t.purpose === 'work' ? 'hold' : undefined);
+    const { taskId, node, memberOf } = await runPlan([A, B]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const m = say(taskId, memberOf('a'), '只统计华东区');
+    await until(() => mention(m.id).status, (st) => st === 'delivered', '送达');
+    gateway.call(a.caller, 'record_requirement_change', {});
+    a.finish();
+    await until(() => store.tasks.getTask(taskId)?.status, (st) => st === 'succeeded', '任务完成');
+    mentions.judge(m.id, 'question');
+    expect(markedKeys(taskId)).toEqual(['a', 'b']);
+    expect(hostLines(taskId).at(-1)).toContain('任务已经结束，不复核');
+    expect(reviewWakes(taskId)).toEqual([]);
+    expect(notesOf(taskId, 'marked')).toHaveLength(2);
+    expect(store.tasks.getTask(taskId)?.status).toBe('succeeded');
+    expect(node('a')().status).toBe('succeeded');
+  });
+
+  it('重启：待复核的标记和唤醒还在，任务仍不算完成；重新核对的审阅中途重启，重审同一次交付后记「重新核对通过」', async () => {
+    await setup();
+    const { taskId, node } = await correctedAfterPass();
+    await restart();
+    expect(markedKeys(taskId)).toEqual(['a', 'b']);
+    expect(reviewWakes(taskId)).toHaveLength(1);
+    expect(store.tasks.getTask(taskId)?.status).toBe('running');
+    onTurn = (t) => (t.node === 'a' && t.purpose === 'review' && !turnOf('a', 'review', 1) ? 'hold' : undefined);
+    judgeStep(id(node('a')), 'reverify', '再看看');
+    await until(() => turnOf('a', 'review'), Boolean, 'a 重审开始');
+    await restart();
+    await until(() => turnOf('a', 'review', 1), Boolean, 'a 重启后重审');
+    await until(() => notesOf(taskId, 'reverified').length, (n) => n === 1, 'a 重新核对通过');
+    expect(turnOf('a', 'work', 1)).toBeUndefined();
+    expect(markedKeys(taskId)).toEqual(['b']);
+  });
+});
+
+describe('决定 86 评估开关关着', { timeout: 30_000 }, () => {
+  it('协调助手没有 review_requirement_change，判不了；没有标记；新加的两列一直是空的', async () => {
+    await setup(false);
+    expect(mcpToolsFor('coordinator', false).map((t) => t.name)).not.toContain('review_requirement_change');
+    expect(mcpToolsFor('coordinator', true).map((t) => t.name)).toContain('review_requirement_change');
+    const { taskId, node } = await runPlan([A, B]);
+    await until(() => store.tasks.getTask(taskId)?.status, (st) => st === 'succeeded', '任务完成');
+    expect(review.marks(taskId)).toEqual([]);
+    expect(review.notes(taskId)).toEqual([]);
+    expect(review.canRecheck(node('a')())).toBe(false);
+    const view = new TaskService({ store, supervisor, dataRoot: join(root, 'data'), publish: () => {} } as ConstructorParameters<typeof TaskService>[0]);
+    expect(view.getTask(taskId).plan!.nodes.every((n) => n.requirementReview === undefined)).toBe(true);
+    expect(() => judgeStep(node('a')().id, 'still_valid', 'x')).toThrow(/没有这个工具/);
+    await expect(review.recheck(node('a')().id, node('a')().version)).rejects.toThrow(/还没开放/);
+    const columns = store.db.all<{ v: number | null; verdict: string | null }>(`SELECT requirement_checked_version AS v, requirement_check_verdict AS verdict FROM subtasks`);
+    expect(columns.length).toBeGreaterThan(0);
+    expect(columns.every((c) => c.v === null && c.verdict === null)).toBe(true);
   });
 });

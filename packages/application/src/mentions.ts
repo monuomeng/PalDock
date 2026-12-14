@@ -50,6 +50,8 @@ export interface MentionDeps {
   replyTimeoutMs?: number;
   /** 改要求登记时工作区里的三类差异（AU-10），宿主写进任务群；没给时不写。 */
   requirementDiffs?(taskId: string): Promise<string>;
+  /** 更正后已完成步骤的复核（决定 86，评估开关后）：标记、回执里加一句、唤醒协调助手。 */
+  requirementReview?: () => { onCorrected(task: TaskRecord, withdrawn: string): { note: string; events: PersistentEvent[] } } | undefined;
 }
 
 const REPLY_TIMEOUT_MS = 10 * 60_000;
@@ -461,7 +463,10 @@ export class MentionService {
       const note =
         `已按你说的「只是问问」更正：撤掉了 @${this.nameOf(mention.memberId)} 的「${clipWords(mention.body)}」（v${change.version} 加的这一句），` +
         `现在的要求是 v${requirement.version}：v${rebuilt.base.version} 的内容${kept}${lost}。之前各轮按 v${change.version} 做的照旧记着；已经回到待做的步骤不自动撤回，要停的话直接说。`;
-      return { mention: judged.record, events: [...judged.events, ...this.hostSays(task, note)] };
+      // 按旧要求验收通过的步骤待复核（决定 86，评估开关后；关着时回执一字不变）
+      const review = coordinatorEvalOn() ? this.deps.requirementReview?.()?.onCorrected(task, clipWords(mention.body)) : undefined;
+      const said = review?.note ? `${note}${review.note}` : note;
+      return { mention: judged.record, events: [...judged.events, ...(review?.events ?? []), ...this.hostSays(task, said)] };
     });
     this.deps.publish(result.events);
     return result.mention;

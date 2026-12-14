@@ -397,6 +397,20 @@ export const MCP_TOOLS = {
       '这一步已经做完的会回到待做、按新要求重做。这一轮有多于一条还没判定的 @ 时，用 mentionId 指明登记的是哪一条；只是问问的不要调用，正常答复就行。分不清是问还是改、而且两种理解做法不同时，先追问一句。',
     args: z.object({ mentionId: MENTION_ID.optional() }).strict(),
   },
+  review_requirement_change: {
+    roles: COORDINATOR,
+    description:
+      '用户更正了要求（撤掉了之前登记的一条改动）以后，PalDock 唤醒你、列出要求已经变了的已完成步骤时用，每一步交一个结论：' +
+      'still_valid 旧验收在现在的要求下仍然有效（reason 写清为什么，原样进时间线给用户看）；reverify 要按现在的要求重新核对（审阅助手重审同一次交付，不重做；每次更正最多自动核对 3 步，其余 PalDock 合成一张卡片问用户）；' +
+      'unsure 拿不准，交给用户决定。不要自己改代码或派工重做。',
+    args: z
+      .object({
+        ref: z.string().trim().min(1).max(100).describe('步骤编号（唤醒里每一步后面带着）'),
+        verdict: z.enum(['still_valid', 'reverify', 'unsure']).describe('still_valid 仍有效 / reverify 重新核对 / unsure 拿不准、交给用户'),
+        reason: z.string().trim().min(1).max(1000).describe('理由，一两句，给用户看'),
+      })
+      .strict(),
+  },
 } as const;
 
 export type McpToolName = keyof typeof MCP_TOOLS;
@@ -408,7 +422,7 @@ export const isMcpTool = (name: string): name is McpToolName => Object.hasOwn(MC
  * 还在评估的协调助手工具（research-task-analysis.md 2.5）：工具说明也算提示词，和协调助手规则的改动跟同一个开关。
  * 开关关着（默认）时不列出，被调用也按没有这个工具拒绝；评估过了再去掉。
  */
-export const EVAL_TOOLS: ReadonlySet<McpToolName> = new Set(['save_output', 'request_user_action', 'reply_in_group', 'record_requirement_change', 'propose_revert']);
+export const EVAL_TOOLS: ReadonlySet<McpToolName> = new Set(['save_output', 'request_user_action', 'reply_in_group', 'record_requirement_change', 'propose_revert', 'review_requirement_change']);
 
 /** 开关状态下这个工具存在吗。 */
 export const mcpToolEnabled = (name: McpToolName, evalOn: boolean): boolean => evalOn || !EVAL_TOOLS.has(name);

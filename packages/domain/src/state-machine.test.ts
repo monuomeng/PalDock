@@ -89,4 +89,10 @@ describe('改要求时重开做完的节点（AU-10）', () => {
     expect(subtaskReopenMachine.canTransition('failed', 'queued')).toBe(false);
     expect(subtaskMachine.isTerminal('succeeded')).toBe(true);
   });
+
+  it('更正后重新核对（决定 86）：succeeded → review 只在重开表里，subtaskMachine 不认', async () => {
+    const { subtaskReopenMachine } = await import('./state-machine.js');
+    expect(subtaskReopenMachine.canTransition('succeeded', 'review')).toBe(true);
+    expect(subtaskMachine.canTransition('succeeded', 'review')).toBe(false);
+  });
 });

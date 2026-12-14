@@ -60,8 +60,8 @@ export const subtaskMachine = defineMachine<SubtaskStatus>('subtask', {
 });
 
 /**
- * 改要求时重开做完的节点（AU-10）：只认 succeeded → queued（被 @ 的那一步回到待做）和 succeeded → waiting_dependency
- * （依赖它的验收结论作废、等它重做）。单独一张表、单独的写入口，subtaskMachine 里 succeeded 仍是终态。
+ * 改要求时重开做完的节点（AU-10）：只认 succeeded → queued（被 @ 的那一步回到待做）、succeeded → waiting_dependency
+ * （依赖它的验收结论作废、等它重做）和 succeeded → review（更正后重新核对同一次交付，决定 86）。单独一张表、单独的写入口，subtaskMachine 里 succeeded 仍是终态。
  */
 export const subtaskReopenMachine = defineMachine<SubtaskStatus>('subtask', {
   draft: [],
@@ -71,7 +71,8 @@ export const subtaskReopenMachine = defineMachine<SubtaskStatus>('subtask', {
   waiting_dependency: [],
   blocked: [],
   review: [],
-  succeeded: ['queued', 'waiting_dependency'],
+  // review：改要求后重新核对同一次交付（决定 86，评估开关后），不重做
+  succeeded: ['queued', 'waiting_dependency', 'review'],
   failed: [],
   cancelled: [],
 });

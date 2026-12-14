@@ -18,6 +18,7 @@ import {
   type TaskStorePort,
   type TaskSummary,
   type RemoteApprovalLevel,
+  type RequirementCheck,
   type WorkspaceRecord,
   type WorkspaceStats,
 } from '@paldock/contracts';
@@ -67,6 +68,9 @@ const SQL = {
     UPDATE workspaces SET prepare_command = ?, version = version + 1 WHERE id = ? AND version = ?
     RETURNING ${COLUMNS.workspace()}`,
   markPrepared: `UPDATE subtasks SET prepared_at = ? WHERE id = ? AND prepared_at IS NULL`,
+  // 改要求后的复核结论（迁移 066，决定 86）：只按主键读写，开关关着时不调用
+  requirementCheck: `SELECT requirement_checked_version AS version, requirement_check_verdict AS verdict FROM subtasks WHERE id = ?`,
+  setRequirementCheck: `UPDATE subtasks SET requirement_checked_version = ?, requirement_check_verdict = ? WHERE id = ?`,
   // 停止意图只写一次（P4-21）：先到的时刻和来源为准，不改版本号（不和正在进行的状态变化抢版本）
   requestStop: `
     UPDATE tasks SET stop_requested_at = ?1, stop_requested_by = ?2, stop_session_id = ?4, updated_at = ?1
@@ -302,6 +306,18 @@ export class TaskRepository implements TaskStorePort {
     this.db.run(SQL.markPrepared, this.clock.iso(), subtaskId);
   }
 
+  requirementCheck(subtaskId: string): RequirementCheck {
+    return this.db.get<RequirementCheck>(SQL.requirementCheck, subtaskId) ?? { version: null, verdict: null };
+  }
+
+  setRequirementCheck(subtaskId: string, check: RequirementCheck): void {
+    this.db.run(SQL.setRequirementCheck, check.version, check.verdict, subtaskId);
+  }
+
+  requirementReviewed(subtaskId: string, payload: Extract<PersistentEvent, { type: 'requirement.reviewed' }>['payload']): PersistentEvent {
+    return this.events.append(subtaskId, { type: 'requirement.reviewed', payload });
+  }
+
   requestStop(taskId: string, by: string, sessionId: string | null = null): PersistentEvent[] {
     const source = by.slice(0, 100);
     if (this.db.run(SQL.requestStop, this.clock.iso(), source, taskId, sessionId) === 0) return [];
@@ -462,7 +478,7 @@ export class TaskRepository implements TaskStorePort {
     return { record: toTask(change.record), events: change.events };
   }
 
-  reopenSubtask(id: string, expectedVersion: number, to: 'queued' | 'waiting_dependency', reason: string): Change<SubtaskRecord> {
+  reopenSubtask(id: string, expectedVersion: number, to: 'queued' | 'waiting_dependency' | 'review', reason: string): Change<SubtaskRecord> {
     return applyTransition(this.db, this.events, REOPEN, id, expectedVersion, to, (from) => ({
       params: { at: this.clock.iso(), reason, rework: 0 },
       event: { type: 'subtask.status_changed', payload: statusChanged(from, to, reason) },

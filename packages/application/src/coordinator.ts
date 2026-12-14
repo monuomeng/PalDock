@@ -101,6 +101,8 @@ export interface CoordinatorDeps {
   kickoff?: () => { wakeDetail(summary: string): string | undefined; replyFromUser(kickoffId: string, text: string, messageId: number | null): boolean } | undefined;
   /** 「需要你做」卡片（E1）：节点在等的卡片你回了，交回那个步骤。延后取。 */
   userActions?: () => Pick<UserActionService, 'answerNode'> | undefined;
+  /** 一次唤醒的那一轮结束了（决定 86：复核唤醒里还没判的步骤交给你）。 */
+  roundEnded?: (wake: WakeRecord) => void;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -1063,6 +1065,8 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
   /** 唤醒的 Run 结束：成功记 done；原生会话续不上时放回队列（下次新开）；其余记 failed。 */
   private wakeEnded(wake: WakeRecord, status: string, reason: string | null): void {
     const { coordinator } = this.store;
+    // 续不上原生会话、放回队列重试的不算这一轮结束
+    if (!isResumeFailure(reason)) this.deps.roundEnded?.(wake);
     if (status === 'succeeded') return this.deps.publish(coordinator.setWake(wake.id, 'done').events);
     if (isResumeFailure(reason)) return this.deps.publish(coordinator.setWake(wake.id, 'pending', { note: '原生会话续不上，新开会话重试' }).events);
     this.deps.publish(coordinator.setWake(wake.id, 'failed', { note: reason ?? status }).events);

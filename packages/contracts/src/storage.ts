@@ -40,6 +40,7 @@ import type {
   AgentOverrideRecord,
   AgentProfileRecord,
   RunUsageRecord,
+  RequirementCheck,
   RunHandoffRecord,
   ApprovalContentFields,
   ApprovalOutcome,
@@ -181,6 +182,11 @@ export interface TaskStorePort {
   setPaused(id: string, reason: string | null): Change<WorkspaceRecord>;
   /** 节点 worktree 已跑过准备命令（之后各次 Run 共用）。 */
   markPrepared(subtaskId: string): void;
+  /** 改要求后的复核结论（决定 86，评估开关后；开关关着时不调用）：这一步按哪一版核对过、最近一次的结论。 */
+  requirementCheck(subtaskId: string): RequirementCheck;
+  setRequirementCheck(subtaskId: string, check: RequirementCheck): void;
+  /** 复核走到下一步的事件（决定 86），聚合 ID 是子任务。 */
+  requirementReviewed(subtaskId: string, payload: Extract<PersistentEvent, { type: 'requirement.reviewed' }>['payload']): PersistentEvent;
   /** 写下停止意图（P4-21），只写一次：已写过的返回空（不改时刻和来源）。不改版本号。 */
   requestStop(taskId: string, by: string, sessionId?: string | null): PersistentEvent[];
   /** 叫停过、还要收拾的任务（P4-21）：还没结束，或有等核实退出的 Run。恢复时据此不续做、补核实退出。 */
@@ -217,7 +223,7 @@ export interface TaskStorePort {
   /** by：谁做的决定（3.8），只在你放弃这一步时带。 */
   transitionSubtask(id: string, expectedVersion: number, to: SubtaskStatus, reason?: string, by?: DecidedBy): Change<SubtaskRecord>;
   /** 改要求时重开做完的节点（AU-10）：只许 succeeded → queued / waiting_dependency，带版本。 */
-  reopenSubtask(id: string, expectedVersion: number, to: 'queued' | 'waiting_dependency', reason: string): Change<SubtaskRecord>;
+  reopenSubtask(id: string, expectedVersion: number, to: 'queued' | 'waiting_dependency' | 'review', reason: string): Change<SubtaskRecord>;
   /** 打断并纠偏后回到待做（AU-09 第 6 条）：只许 running → queued，带版本，不计返工。 */
   requeueSubtask(id: string, expectedVersion: number, reason: string): Change<SubtaskRecord>;
   /** 审阅中的计划节点（重启恢复重新发起审阅用）。 */

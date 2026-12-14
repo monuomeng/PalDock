@@ -544,3 +544,26 @@ export interface RunHandoffRecord {
   goalMet: boolean | null;
   submittedAt: string;
 }
+
+/**
+ * 改要求后已完成步骤的复核（决定 86，评估开关后）：still_valid 协调助手（或你）判旧验收仍有效，reverify 要重新核对，unsure 拿不准、交给你。
+ * version 是这一步按要求的哪一版核对过（判仍有效、重新核对通过时写当时的版本）；没核对过为 null。
+ */
+export const REQUIREMENT_VERDICTS = ['still_valid', 'reverify', 'unsure'] as const;
+export type RequirementVerdict = (typeof REQUIREMENT_VERDICTS)[number];
+export interface RequirementCheck {
+  version: number | null;
+  verdict: RequirementVerdict | null;
+}
+/** 复核走到哪一步（时间线和事件用）。 */
+export const REQUIREMENT_REVIEW_STEPS = ['marked', 'still_valid', 'reverify', 'over_cap', 'to_user', 'reverified', 'failed'] as const;
+export type RequirementReviewStep = (typeof REQUIREMENT_REVIEW_STEPS)[number];
+/** 时间线上的一条复核记录（决定 86）：谁（PalDock、协调助手、你）在哪一版要求下走了哪一步，理由原样。 */
+export interface RequirementReviewNote {
+  at: string;
+  subtaskId: string;
+  step: RequirementReviewStep;
+  by: 'host' | 'coordinator' | 'user';
+  version: number;
+  reason: string;
+}

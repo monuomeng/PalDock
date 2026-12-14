@@ -26,6 +26,7 @@ import type { KickoffService } from './kickoff.js';
 import type { HostedProcessService } from './hosted-processes.js';
 import type { OutputService } from './output-service.js';
 import type { MentionService } from './mentions.js';
+import type { RequirementReviewService } from './requirement-review.js';
 import type { UserActionService } from './user-actions.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
@@ -64,6 +65,8 @@ export interface McpGatewayDeps {
   userActions?: () => UserActionService | undefined;
   /** 群里 @ 成员的答复和改要求（AU-09 3b、AU-10）：reply_in_group、record_requirement_change。 */
   mentions?: () => MentionService | undefined;
+  /** 更正后已完成步骤的复核（决定 86）：review_requirement_change。 */
+  requirementReview?: () => RequirementReviewService | undefined;
   now?: () => number;
 }
 
@@ -224,6 +227,11 @@ export class McpGateway {
       }
       case 'record_requirement_change':
         return this.mentions().recordChange(caller.runId, (args as McpToolArgs<'record_requirement_change'>).mentionId);
+      case 'review_requirement_change': {
+        const service = this.deps.requirementReview?.();
+        if (!service) throw new CodedError('unavailable', '复核功能未启用');
+        return service.judge(caller.runId, args as McpToolArgs<'review_requirement_change'>);
+      }
       case 'save_output':
         return this.outputs().save(caller.runId, args as McpToolArgs<'save_output'>);
       case 'request_user_action':

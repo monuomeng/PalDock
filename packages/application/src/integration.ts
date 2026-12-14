@@ -3,10 +3,11 @@ import { join, resolve } from 'node:path';
 import { CodedError, type CheckCommand, type GateDecision, type PersistentEvent, type StorePort, type SubtaskRecord, type TaskRecord } from '@paldock/contracts';
 import { P1_DEFAULTS, REASON, taskKey } from '@paldock/domain';
 import { runCheck } from './check-runner.js';
+import { coordinatorEvalOn } from './coordinator-eval.js';
 import { addWorktree, branchCommit, git, headCommit, mergeInto, mergeNoCommit, removeWorktree, withWorktreeLock } from './git.js';
 import { mergeRedoPrompt } from './prompts.js';
 import type { RunPlan } from './run-supervisor.js';
-import { nodeTitle } from './task-graph-scheduler.js';
+import { nodeOf, nodeTitle } from './task-graph-scheduler.js';
 import { requireSubtask, settleTask, succeedSubtask } from './transitions.js';
 import { errorText } from './util.js';
 
@@ -185,6 +186,9 @@ export class IntegrationService {
     const head = subtask.worktreePath ? await headCommit(subtask.worktreePath) : reviewed;
     const source = typeof from === 'object' ? from.sha : from === 'head' ? head : reviewed;
     if (!source) return this.handOver(subtask.id, { stage: 'merge', outcome: 'human', runId, reason: REASON.deliveryMissing });
+    // 更正后重新核对过的同一次交付（决定 86，评估开关后）：这个提交已经合进去了，不再合
+    const merged = store.merges.latestOf(subtask.id);
+    if (coordinatorEvalOn() && merged?.phase === 'done' && merged.sourceSha === source) return this.succeed(subtask, { stage: 'merge', outcome: 'passed', runId, reason: '这次交付已经合进集成分支，重新核对后不再合' });
     if (from === 'reviewed' && head && head !== source) {
       const reason = `节点分支在验收之后又有新提交（验收的是 ${source.slice(0, 10)}，现在是 ${head.slice(0, 10)}），没有自动合并；确认后在桌面上「重试合并」`;
       return this.handOver(subtask.id, { stage: 'merge', outcome: 'human', runId, reason });
@@ -256,6 +260,36 @@ export class IntegrationService {
       if (outcome.status !== 'passed') return `${failure}：${commandText(command)}（${outcome.exitCode === null ? outcome.status : `退出码 ${outcome.exitCode}`}）`;
     }
     return undefined;
+  }
+
+  /**
+   * 更正后重新核对前先跑这一步的检查命令（决定 86，评估开关后）：节点工作目录还在就在那里跑；清理掉了的在验收过的那个提交上建临时 worktree
+   * （先跑项目的准备命令），跑完删掉；在项目目录里直接改的跑在项目目录。没过返回原因，没有检查命令或通过返回 undefined。
+   */
+  async recheck(subtask: SubtaskRecord): Promise<string | undefined> {
+    const { store } = this.deps;
+    const command = nodeOf(store, subtask)?.checkCommand;
+    const task = store.tasks.getTask(subtask.taskId);
+    if (!command || !task) return undefined;
+    const repo = store.tasks.getWorkspace(task.workspaceId)!.rootPath;
+    const work = store.runs.latestRun(subtask.id);
+    const sha = work ? store.runs.getResult(work.id)?.commitSha : null;
+    const kept = subtask.worktreePath && existsSync(subtask.worktreePath) ? subtask.worktreePath : null;
+    const temp = !kept && sha ? join(this.deps.dataRoot, 'merges', `recheck-${subtask.id}`) : null;
+    if (temp) {
+      mkdirSync(join(this.deps.dataRoot, 'merges'), { recursive: true });
+      await withWorktreeLock(repo, () => git(repo, ['worktree', 'add', '--detach', temp, sha!]));
+    }
+    try {
+      const prepare = temp ? store.tasks.getWorkspace(task.workspaceId)?.prepareCommand : null;
+      for (const { step, failure } of [...(prepare ? [{ step: prepare, failure: '准备命令失败' }] : []), { step: command, failure: '检查命令没通过' }]) {
+        const outcome = await runCheck(step, { cwd: kept ?? temp ?? repo, timeoutMs: this.limits.checkTimeoutMs, maxOutputBytes: this.limits.checkOutputMaxBytes });
+        if (outcome.status !== 'passed') return `${failure}：${commandText(step)}（${outcome.exitCode === null ? outcome.status : `退出码 ${outcome.exitCode}`}）`;
+      }
+      return undefined;
+    } finally {
+      if (temp) await removeWorktree(repo, temp).catch((error) => this.deps.log(`remove ${temp} failed: ${errorText(error)}`));
+    }
   }
 
   private handOver(subtaskId: string, decision: GateDecision): void {
