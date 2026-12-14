@@ -11,6 +11,7 @@ import {
   type SteerAck,
   type SubtaskRecord,
   type TaskRecord,
+  type TaskRequirementRecord,
   type TurnCheck,
 } from '@paldock/contracts';
 import { runMachine, taskMachine, taskRef, textHead } from '@paldock/domain';
@@ -321,13 +322,18 @@ export class MentionService {
 
   /**
    * reply_in_group（评估开关后，监督线程 10:27Z 第 4–6 条）：只在这次 Run 有交到了、还没答的 @ 时能用，
-   * 答复对应最早那一条，记「这一轮处理了」并挂上这条消息；不唤醒协调助手、不推外部渠道。
+   * 记「这一轮处理了」并挂上这条消息；不唤醒协调助手、不推外部渠道。答复不改判定（同一句话可能先回一句再登记改要求）。
+   * 指哪一条（Codex 2026-12-14 审 b2b38bf P1：连续两条 @ 时默认取最早一条，把追问答成了第一条）：只有一条没答的可以不给 mentionId，多于一条必须给。
    */
-  replyInGroup(runId: string, text: string): { messageId: number; mentionId: string } {
+  replyInGroup(runId: string, text: string, mentionId?: string): { messageId: number; mentionId: string } {
     const run = this.store.runs.getRun(runId);
-    // 查询按（created_at, rowid）排，同一毫秒的两条 @ 也按插入顺序（d912c47 的 CI 47328638547 在 macOS 上失败过）
-    const target = this.store.mentions.ofRun(runId).find((m) => m.status === 'delivered' && m.replyMessageId === null);
-    if (!run || !target) throw new CodedError('bad_request', '这一轮没有等你答复的 @：reply_in_group 只用来答复用户在任务群里 @ 你的话，不用来闲聊或汇报进度');
+    const target = this.pickMention(runId, mentionId, {
+      tool: 'reply_in_group',
+      open: (m) => m.replyMessageId === null,
+      none: '这一轮没有等你答复的 @：reply_in_group 只用来答复用户在任务群里 @ 你的话，不用来闲聊或汇报进度',
+      done: '这条 @ 已经答过了（一条只答一次）',
+    });
+    if (!run) throw new CodedError('bad_request', '找不到这一轮');
     const messageId = this.postReply(target, run, text);
     this.settle(target.id, { stage: 'handled', adoptedRunId: runId, replyMessageId: messageId });
     return { messageId, mentionId: target.id };
@@ -335,16 +341,40 @@ export class MentionService {
 
   /**
    * record_requirement_change（评估开关后，AU-10）：被 @ 的成员判断这句话是在改这一步的要求时调用。
-   * 对应这次 Run 交到了、最早一条还在等判定的 @；版本只由用户的原话生成，成员不转述。
+   * 对应这次 Run 交到了、还在等判定的 @：只有一条可以不给 mentionId，多于一条必须给；版本只由用户的原话生成，成员不转述。
    */
-  recordChange(runId: string): { version: number; mentionId: string; note: string } {
-    const target = this.store.mentions.ofRun(runId).find((m) => m.status === 'delivered' && m.judgement === 'pending');
-    if (!target) throw new CodedError('bad_request', '这一轮没有等判定的 @：record_requirement_change 只用来登记用户在任务群里 @ 你时改的要求');
+  recordChange(runId: string, mentionId?: string): { version: number; mentionId: string; note: string } {
+    const target = this.pickMention(runId, mentionId, {
+      tool: 'record_requirement_change',
+      open: (m) => m.judgement === 'pending',
+      none: '这一轮没有等判定的 @：record_requirement_change 只用来登记用户在任务群里 @ 你时改的要求',
+      done: '这条 @ 已经判定过了（一条只登记一次）',
+    });
     assertChangeable(target);
     // 登记的这一轮算看过新版本（只认当前版本验收时，它自己的结论不算按旧版本做的）
     this.settle(target.id, { adoptedRunId: runId });
     const { version, note } = this.applyChange(target, 'assistant');
     return { version, mentionId: target.id, note };
+  }
+
+  /**
+   * 成员的工具指的是哪条 @：只认这次 Run 交到了、已送达的。给了 mentionId 的必须是其中一条、而且还能处理（open）；
+   * 没给的只在能处理的只有一条时取它，多于一条报错并列出各条的编号和开头几个字，不再默认取最早一条。
+   */
+  private pickMention(runId: string, mentionId: string | undefined, rule: { tool: string; open: (m: MentionRecord) => boolean; none: string; done: string }): MentionRecord {
+    // 查询按（created_at, rowid）排，同一毫秒的两条 @ 也按插入顺序（d912c47 的 CI 47328638547 在 macOS 上失败过）
+    const delivered = this.store.mentions.ofRun(runId).filter((m) => m.status === 'delivered');
+    if (mentionId !== undefined) {
+      const target = delivered.find((m) => m.id === mentionId);
+      if (!target) throw new CodedError('bad_request', `${mentionId} 不是这一轮交给你、已经送达的 @：mentionId 只能填这一轮收到的 @ 后面带的编号`);
+      if (!rule.open(target)) throw new CodedError('bad_request', rule.done);
+      return target;
+    }
+    const open = delivered.filter(rule.open);
+    if (open.length === 0) throw new CodedError('bad_request', rule.none);
+    if (open.length === 1) return open[0]!;
+    const list = open.map((m) => `${m.id}「${m.body.slice(0, 12)}${m.body.length > 12 ? '…' : ''}」`).join('、');
+    throw new CodedError('bad_request', `这一轮有 ${open.length} 条 @ 可以对应：${list}。请用 mentionId 指明是哪一条，再调用 ${rule.tool}`);
   }
 
   /**
@@ -376,7 +406,7 @@ export class MentionService {
     let redo = false;
     const result = store.transaction(() => {
       const previous = store.requirements.current(task.id, subtask.id);
-      const addition = `你在任务群里 @${name}（「${title}」这一步）改的要求：\n${mention.body}`;
+      const addition = changeAddition(name, title, mention.body);
       const body = appendChange({ body: previous?.body ?? task.goal, version: previous?.version ?? null }, addition);
       const ids = [...(previous?.sourceMessageIds ?? []), ...(mention.messageId === null ? [] : [mention.messageId])];
       const requirement = store.requirements.add({ taskId: task.id, kind: 'change', source: 'message', body, sourceMessageIds: ids });
@@ -412,22 +442,71 @@ export class MentionService {
   /** 改要求登记后还在算的三类差异（测试和退出时等它写完）。 */
   readonly diffsPending = new Set<Promise<void>>();
 
-  /** 「只是问问」更正一条已经判为改要求的：追加一版，内容回到改之前那一版。 */
+  /**
+   * 「只是问问」更正一条已经判为改要求的：只撤掉这一条，追加一版 = 最初的要求（原话或开工确认单）+ 仍然有效的各条改动（按原来的先后）。
+   * 历史版本不改（Codex 2026-12-14 审 b2b38bf P1：以前回到这一条之前那一版，后面登记的改动一起没了）。更正最后一条时和以前一样。
+   */
   private correct(mention: MentionRecord): MentionRecord {
     const { store } = this;
     const task = store.tasks.getTask(mention.taskId)!;
     const all = store.requirements.list(task.id).filter((r) => r.status === 'active' && (r.subtaskId === null || r.subtaskId === mention.subtaskId));
     const change = all.findLast((r) => r.kind === 'change' && mention.messageId !== null && r.sourceMessageIds.at(-1) === mention.messageId);
-    const before = change && all.filter((r) => r.version < change.version).at(-1);
     const result = store.transaction(() => {
       const judged = store.mentions.judge(mention.id, 'question', 'user')!;
-      if (!change || !before) return { mention: judged.record, events: judged.events };
-      const requirement = store.requirements.add({ taskId: task.id, kind: 'correction', source: before.source, body: before.body, sourceMessageIds: before.sourceMessageIds });
-      const note = `已按你说的「只是问问」更正：要求回到 v${before.version} 的内容，记成 v${requirement.version}。之前各轮按 v${change.version} 做的照旧记着；已经回到待做的步骤不自动撤回，要停的话直接说。`;
+      const rebuilt = change && this.withoutChange(task.id, all, change);
+      if (!change || !rebuilt) return { mention: judged.record, events: judged.events };
+      const requirement = store.requirements.add({ taskId: task.id, kind: 'correction', source: rebuilt.base.source, body: rebuilt.body, sourceMessageIds: rebuilt.sourceMessageIds });
+      const kept = rebuilt.kept.length > 0 ? `，加上仍然有效的 ${rebuilt.kept.length} 条调整（${versions(rebuilt.kept)} 加的）` : '';
+      const lost = rebuilt.skipped.length > 0 ? `；有 ${rebuilt.skipped.length} 条取不出原文，没有带上，见 ${versions(rebuilt.skipped)}` : '';
+      const note =
+        `已按你说的「只是问问」更正：撤掉了 @${this.nameOf(mention.memberId)} 的「${clipWords(mention.body)}」（v${change.version} 加的这一句），` +
+        `现在的要求是 v${requirement.version}：v${rebuilt.base.version} 的内容${kept}${lost}。之前各轮按 v${change.version} 做的照旧记着；已经回到待做的步骤不自动撤回，要停的话直接说。`;
       return { mention: judged.record, events: [...judged.events, ...this.hostSays(task, note)] };
     });
     this.deps.publish(result.events);
     return result.mention;
+  }
+
+  /**
+   * 撤掉 change 之后的要求（在更正的事务里、判定已改成追问之后调用）：从 change 之前最后一版原话或开工确认单（base）起，
+   * 按版本先后接上仍然有效的改动——同一条消息的 @ 有任何一行现在判为改要求的（重发的几行消息相同，只有新发的那行带判定；
+   * 同一条消息登记过多次的只取最后一次），一行都找不到的照旧保留。
+   * 每条改动加的那段从它自己那一版取（那一版 = 上一版 + 空行 + 这段）；取不出来（上一版太长被省略过）时按 @ 的原话重写一遍；
+   * 既取不出、又找不到 @ 的接不上，列进 skipped（回执里写明）。没有 base 返回 undefined。
+   */
+  private withoutChange(taskId: string, all: readonly TaskRequirementRecord[], change: TaskRequirementRecord) {
+    const base = all.filter((r) => r.version < change.version && (r.kind === 'original' || r.kind === 'kickoff')).at(-1);
+    if (!base) return undefined;
+    const mentions = this.store.mentions.ofTask(taskId);
+    const rowsOf = (r: TaskRequirementRecord) => mentions.filter((m) => m.messageId !== null && m.messageId === r.sourceMessageIds.at(-1));
+    const mentionOf = (r: TaskRequirementRecord) => rowsOf(r).find((m) => m.judgement === 'change') ?? rowsOf(r).at(-1);
+    const changes = all.filter((r) => r.kind === 'change' && r.version > base.version);
+    const live = changes.filter((r, i) => {
+      const rows = rowsOf(r);
+      const latest = changes.findLastIndex((x) => x.sourceMessageIds.at(-1) === r.sourceMessageIds.at(-1)) === i;
+      return latest && (rows.length === 0 || rows.some((m) => m.judgement === 'change'));
+    });
+    let body = base.body;
+    let version = base.version;
+    const sourceMessageIds = [...base.sourceMessageIds];
+    const kept: number[] = [];
+    const skipped: number[] = [];
+    for (const r of live) {
+      const previous = all.filter((x) => x.version < r.version).at(-1);
+      const head = previous ? `${previous.body}\n\n` : null;
+      const m = mentionOf(r);
+      const subtask = m && this.store.tasks.getSubtask(m.subtaskId);
+      const addition = head && r.body.startsWith(head) ? r.body.slice(head.length) : m && subtask ? changeAddition(this.nameOf(m.memberId), nodeTitle(this.store, subtask), m.body) : null;
+      if (addition === null) {
+        skipped.push(r.version);
+        continue;
+      }
+      body = appendChange({ body, version }, addition);
+      version = r.version;
+      kept.push(r.version);
+      sourceMessageIds.push(...r.sourceMessageIds.slice(-1));
+    }
+    return { base, body, sourceMessageIds, kept, skipped };
   }
 
   /**
@@ -622,7 +701,9 @@ export class MentionService {
   private mentionBlock(mention: MentionRecord): string {
     const quoted = mention.quotedMessageId == null ? null : this.store.messages.get(mention.quotedMessageId);
     const quote = quoted ? `\n\n用户引用了这条消息：\n${textHead(quoted.body, Number.MAX_SAFE_INTEGER, 6000).text}` : '';
-    return `用户在任务群里 @你 说：\n${mention.body}${quote}`;
+    // 评估开关开着时带上编号：同一轮收到好几条时，reply_in_group、record_requirement_change 用它指明是哪一条（Codex 2026-12-14 审 b2b38bf P1）
+    const id = coordinatorEvalOn() ? MENTION_ID_LINE(mention.id) : '';
+    return `用户在任务群里 @你 说${id}：\n${mention.body}${quote}`;
   }
 
   /**
@@ -660,8 +741,20 @@ export class MentionService {
   }
 }
 
+/** 交给成员的 @ 带的编号（评估开关后，钉住）：reply_in_group、record_requirement_change 的 mentionId 填它。 */
+export const MENTION_ID_LINE = (id: string): string => `（编号 ${id}，答复或登记时用 mentionId 指明）`;
+
 /** 任务群里成员发言的 speaker（答复轮的回复、reply_in_group）。 */
 export const memberSpeaker = (memberId: string): string => `member:${memberId}`;
+
+/** 改要求那一版在上一版后面加的一段（applyChange 写、更正重建时也按它重写）。 */
+const changeAddition = (name: string, title: string, words: string) => `你在任务群里 @${name}（「${title}」这一步）改的要求：\n${words}`;
+
+/** 回执里列的版本号：v3、v5。 */
+const versions = (list: readonly number[]) => list.map((v) => `v${v}`).join('、');
+
+/** 回执里引用原话的开头几个字。 */
+const clipWords = (words: string) => (words.length > 20 ? `${words.slice(0, 20)}…` : words);
 
 /** 你那句原话要完整进新一版要求：超过上限的不登记，说上限（不悄悄截）。 */
 function assertChangeable(mention: MentionRecord): void {

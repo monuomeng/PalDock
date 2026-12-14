@@ -5,6 +5,9 @@ import { CheckCommand } from './records.js';
 import { MAX_OUTPUT_BYTES } from './outputs.js';
 import type { AgentRole } from './states.js';
 
+/** reply_in_group、record_requirement_change 指哪条 @：交给成员的 @ 后面带的编号（Codex 2026-12-14 审 b2b38bf P1）。 */
+const MENTION_ID = z.string().trim().min(1).max(64).describe('这一轮有多条 @ 时必填：那条 @ 后面带的编号（men_ 开头）');
+
 /** reply_in_group 一条答复的字数上限（监督线程 10:27Z 第 5 条：超了拒绝并说上限，不悄悄截）。 */
 export const MAX_GROUP_REPLY = 4000;
 
@@ -378,16 +381,21 @@ export const MCP_TOOLS = {
   reply_in_group: {
     roles: SPECIALISTS,
     description:
-      '用户在任务群里 @ 了你、要你答复时用：这句答复署你的名记进任务群，对应最早一条还没答的 @（一条 @ 只答一次）。' +
+      '用户在任务群里 @ 了你、要你答复时用：这句答复署你的名记进任务群（一条 @ 只答一次）。这一轮有多于一条还没答的 @ 时，用 mentionId 指明答的是哪一条（每条 @ 后面带着编号）。' +
       '这一轮没有等你答复的 @ 时会被拒绝；不要用它闲聊或汇报进度，交接照常用 submit_result。',
-    args: z.object({ text: z.string().trim().min(1).max(MAX_GROUP_REPLY, `答复最多 ${MAX_GROUP_REPLY} 字，请只写要紧的`).describe('给用户的答复，直接写给他') }).strict(),
+    args: z
+      .object({
+        text: z.string().trim().min(1).max(MAX_GROUP_REPLY, `答复最多 ${MAX_GROUP_REPLY} 字，请只写要紧的`).describe('给用户的答复，直接写给他'),
+        mentionId: MENTION_ID.optional(),
+      })
+      .strict(),
   },
   record_requirement_change: {
     roles: SPECIALISTS,
     description:
       '用户在任务群里 @ 你说的话是在改这一步的要求（不只是问问）时用：PalDock 把用户的原话记成要求的新版本（不用你转述），之后的测试和审阅按新版本验收；' +
-      '这一步已经做完的会回到待做、按新要求重做。对应最早一条还没判定的 @；只是问问的不要调用，正常答复就行。分不清是问还是改、而且两种理解做法不同时，先追问一句。',
-    args: z.object({}).strict(),
+      '这一步已经做完的会回到待做、按新要求重做。这一轮有多于一条还没判定的 @ 时，用 mentionId 指明登记的是哪一条；只是问问的不要调用，正常答复就行。分不清是问还是改、而且两种理解做法不同时，先追问一句。',
+    args: z.object({ mentionId: MENTION_ID.optional() }).strict(),
   },
 } as const;
 

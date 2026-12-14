@@ -527,7 +527,7 @@ describe('答复轮的几种开法、审阅时等审完、reply_in_group（AU-09
     expect(reply.request.prompt).toContain('审完告诉我');
   });
 
-  it('reply_in_group（评估开关开着）：插话那句话改成用它答；答复对应最早一条没答的 @，一条只答一次；没有等答复的 @ 拒绝；超过 4000 字拒绝并说上限；答复轮只能用读任务和它', async () => {
+  it('reply_in_group（评估开关开着）：插话那句话改成用它答、带编号；两条没答时要用 mentionId 指明（Codex 2026-12-14 审 b2b38bf P1），只剩一条可以不指；一条只答一次；没有等答复的 @ 拒绝；超过 4000 字拒绝并说上限；答复轮只能用读任务和它', async () => {
     setCoordinatorEval(true);
     await setup('codex');
     const { taskId, member, run } = await running();
@@ -538,11 +538,14 @@ describe('答复轮的几种开法、审阅时等审完、reply_in_group（AU-09
     const a = say(taskId, member.id, '一');
     const b = say(taskId, member.id, '二');
     await until(() => [get(a.id).status, get(b.id).status], (s) => s.every((x) => x === 'delivered'), '都交到了');
-    // 两条 @ 同一毫秒（d912c47 的 CI 47328638547 在 macOS 上就是这样）：照样按说的先后答
+    // 两条 @ 同一毫秒（d912c47 的 CI 47328638547 在 macOS 上就是这样）：报错里照样按说的先后列
     store.db.run(`UPDATE mentions SET created_at = '2026-12-04T00:00:00.000Z' WHERE id IN ('${a.id}', '${b.id}')`);
+    expect(() => gateway.call(caller, 'reply_in_group', { text: '答' })).toThrow(new RegExp(`${a.id}「一」、${b.id}「二」`));
     expect(run.steered[0]!.text).toContain('用 reply_in_group 在任务群里答复用户');
     expect(() => gateway.call(caller, 'reply_in_group', { text: 'x'.repeat(4001) })).toThrow(/最多 4000 字/);
-    const first = gateway.call(caller, 'reply_in_group', { text: '答一' }) as { messageId: number; mentionId: string };
+    expect(() => gateway.call(caller, 'reply_in_group', { text: '答一' })).toThrow(/有 2 条 @ 可以对应/);
+    expect(run.steered[0]!.text).toContain(`（编号 ${a.id}，答复或登记时用 mentionId 指明）`);
+    const first = gateway.call(caller, 'reply_in_group', { text: '答一', mentionId: a.id }) as { messageId: number; mentionId: string };
     expect(first.mentionId).toBe(a.id);
     expect(get(a.id)).toMatchObject({ stage: 'handled', replyMessageId: first.messageId });
     expect(store.messages.get(first.messageId)).toMatchObject({ body: '答一', speaker: `member:${member.id}`, taskId });
@@ -566,6 +569,7 @@ describe('答复轮的几种开法、审阅时等审完、reply_in_group（AU-09
     await until(() => get(m.id).status, (s) => s === 'delivered', '交到了');
     expect(run.steered[0]!.text).toContain('在这一轮的回复里答复用户（会出现在执行记录里）');
     expect(run.steered[0]!.text).toContain('不要因为这句话自己改这一步的要求');
+    expect(run.steered[0]!.text).not.toContain('（编号 ');
     const gateway = new McpGateway({ store, publish: () => {}, mentions: () => mentions });
     gateway.issue(run.request.runId, 'developer', 60_000);
     expect(() => gateway.call({ runId: run.request.runId, role: 'developer' }, 'reply_in_group', { text: '你好' })).toThrow(/没有工具 reply_in_group/);

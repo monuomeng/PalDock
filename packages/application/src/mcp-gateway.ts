@@ -218,9 +218,12 @@ export class McpGateway {
       case 'answer_kickoff':
         return this.kickoffService().answer(caller.runId, args as McpToolArgs<'answer_kickoff'>);
       case 'reply_in_group':
-        return this.mentions().replyInGroup(caller.runId, (args as McpToolArgs<'reply_in_group'>).text);
+      {
+        const { text, mentionId } = args as McpToolArgs<'reply_in_group'>;
+        return this.mentions().replyInGroup(caller.runId, text, mentionId);
+      }
       case 'record_requirement_change':
-        return this.mentions().recordChange(caller.runId);
+        return this.mentions().recordChange(caller.runId, (args as McpToolArgs<'record_requirement_change'>).mentionId);
       case 'save_output':
         return this.outputs().save(caller.runId, args as McpToolArgs<'save_output'>);
       case 'request_user_action':

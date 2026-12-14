@@ -289,6 +289,56 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     expect(store.launches.get(b.request.runId)?.requirementVersion).toBe(v2.version);
   });
 
+  // Codex 2026-12-14 审 b2b38bf P1：连续两条 @ 时两个工具都默认取最早一条，追问被登记成了要求、真正的改动没登记
+  it('连续两条 @：交给成员的每条带编号；多于一条时答复、登记都要用 mentionId 指明，各对各；答复不改判定；指别的轮的、不存在的、处理过的都报错', async () => {
+    await setup();
+    const C: Node = { key: 'c', role: 'researcher', dependsOn: [] };
+    onTurn = (t) => (t.purpose === 'work' && (t.node === 'a' || t.node === 'c') ? 'hold' : undefined);
+    const { taskId, memberOf } = await runPlan([A, B, C]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const c = await until(() => turnOf('c', 'work'), Boolean, 'c 开工');
+    const v1 = store.requirements.current(taskId)!;
+    const m1 = say(taskId, memberOf('a'), '为什么改桌面端？');
+    const m2 = say(taskId, memberOf('a'), '只修 Telegram。');
+    const other = say(taskId, memberOf('c'), '这一步也只看 Telegram');
+    for (const m of [m1, m2, other]) await until(() => mention(m.id).status, (st) => st === 'delivered', `${m.body} 送达`);
+    // 编号钉住：交给成员的那句话里每条带着自己的编号
+    expect(a.steered[0]).toContain(`用户在任务群里 @你 说（编号 ${m1.id}，答复或登记时用 mentionId 指明）：\n为什么改桌面端？`);
+    expect(a.steered[1]).toContain(`用户在任务群里 @你 说（编号 ${m2.id}，答复或登记时用 mentionId 指明）：\n只修 Telegram。`);
+    // 不指明：报错并列出两条的编号和开头几个字，不默认取最早一条
+    for (const [tool, args] of [['reply_in_group', { text: '因为…' }], ['record_requirement_change', {}]] as const) {
+      const listed = new RegExp(`有 2 条 @ 可以对应：${m1.id}「为什么改桌面端？」、${m2.id}「只修 Telegram。」。请用 mentionId 指明是哪一条，再调用 ${tool}`);
+      expect(() => gateway.call(a.caller, tool, args)).toThrow(listed);
+    }
+    expect(mention(m1.id)).toMatchObject({ judgement: 'pending', replyMessageId: null });
+    // 答复 m1：只记答复，判定照旧等着（同一句话可能先回一句再登记）
+    expect(gateway.call(a.caller, 'reply_in_group', { text: '桌面端没改，只是顺手看了一下', mentionId: m1.id })).toMatchObject({ mentionId: m1.id });
+    expect(mention(m1.id)).toMatchObject({ judgement: 'pending', replyMessageId: expect.any(Number) });
+    expect(() => gateway.call(a.caller, 'reply_in_group', { text: '再答一次', mentionId: m1.id })).toThrow(/已经答过了/);
+    // 登记 m2：新一版只多出 m2 的原话
+    expect(gateway.call(a.caller, 'record_requirement_change', { mentionId: m2.id })).toMatchObject({ version: v1.version + 1, mentionId: m2.id });
+    const v2 = store.requirements.current(taskId)!;
+    expect(v2.body).toContain('只修 Telegram。');
+    expect(v2.body).not.toContain('为什么改桌面端');
+    expect(v2.sourceMessageIds).toEqual([...v1.sourceMessageIds, m2.messageId]);
+    expect(mention(m2.id)).toMatchObject({ judgement: 'change', judgedBy: 'assistant' });
+    expect(() => gateway.call(a.caller, 'record_requirement_change', { mentionId: m2.id })).toThrow(/已经判定过了/);
+    // 指别的轮（c 那一轮的）、不存在的：报错，什么都不动
+    for (const id of [other.id, 'men_nope']) {
+      expect(() => gateway.call(a.caller, 'record_requirement_change', { mentionId: id })).toThrow(new RegExp(`${id} 不是这一轮交给你、已经送达的 @`));
+      expect(() => gateway.call(a.caller, 'reply_in_group', { text: 'x', mentionId: id })).toThrow(/不是这一轮交给你/);
+    }
+    expect(mention(other.id)).toMatchObject({ judgement: 'pending', replyMessageId: null });
+    // 只剩一条能对应时照旧可以不给：m2 还没答，答复落到 m2
+    expect(gateway.call(a.caller, 'reply_in_group', { text: '好，只修 Telegram' })).toMatchObject({ mentionId: m2.id });
+    // 这一轮正常结束：没登记的 m1 由宿主记为追问
+    a.finish();
+    await until(() => mention(m1.id).judgement, (j) => j === 'question', 'm1 记为追问');
+    expect(mention(m1.id).judgedBy).toBe('host');
+    expect(store.requirements.list(taskId).filter((r) => r.kind === 'change')).toHaveLength(1);
+    c.finish();
+  });
+
   it('登记改要求后，宿主把那一刻工作区的三类差异写进任务群（排在回执之后）；算失败只记日志、不挡登记', async () => {
     await setup();
     const asked: string[] = [];
@@ -372,8 +422,128 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     expect(list.map((r) => r.kind)).toEqual(['original', 'change', 'correction']);
     expect(list[2]).toMatchObject({ body: v1.body, sourceMessageIds: v1.sourceMessageIds });
     expect(mention(m.id)).toMatchObject({ judgement: 'question', judgedBy: 'user' });
-    expect(hostLines(taskId).some((x) => x.includes(`要求回到 v${v1.version} 的内容`))).toBe(true);
+    expect(hostLines(taskId).some((x) => x.includes(`撤掉了 @调研助手 的「只统计华东区」（v${list[1]!.version} 加的这一句），现在的要求是 v${list[2]!.version}：v${v1.version} 的内容。`))).toBe(true);
     a.finish();
+  });
+
+  // Codex 2026-12-14 审 b2b38bf P1：更正中间一条时以前回到它之前那一版，后面登记的改动一起没了
+  it('更正中间一条：只撤那一条，后面仍有效的改动保留（按原来的先后），历史不改；回执说清撤了哪句、现在是 v 几；再判回改要求、再更正也对得上', async () => {
+    await setup();
+    onTurn = (t) => (t.node === 'a' && t.purpose === 'work' ? 'hold' : undefined);
+    const { taskId, memberOf } = await runPlan([A, B]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const v1 = store.requirements.current(taskId)!;
+    const m1 = say(taskId, memberOf('a'), '为什么改桌面端？');
+    const m2 = say(taskId, memberOf('a'), '只修 Telegram');
+    for (const m of [m1, m2]) await until(() => mention(m.id).status, (st) => st === 'delivered', '送达');
+    gateway.call(a.caller, 'record_requirement_change', { mentionId: m1.id });
+    gateway.call(a.caller, 'record_requirement_change', { mentionId: m2.id });
+    const [, v2, v3] = store.requirements.list(taskId);
+    const added = (r: { body: string }, prev: { body: string }) => r.body.slice(prev.body.length + 2);
+    const m1Part = added(v2!, v1);
+    const m2Part = added(v3!, v2!);
+    expect(m2Part).toContain('只修 Telegram');
+    const history = store.requirements.list(taskId).map((r) => ({ ...r }));
+
+    mentions.judge(m1.id, 'question');
+    const v4 = store.requirements.current(taskId)!;
+    expect(v4).toMatchObject({ kind: 'correction', version: v3!.version + 1, body: `${v1.body}\n\n${m2Part}`, sourceMessageIds: [...v1.sourceMessageIds, m2.messageId] });
+    expect(v4.body).not.toContain('为什么改桌面端');
+    expect(store.requirements.list(taskId).slice(0, 3)).toEqual(history);
+    expect(hostLines(taskId).at(-1)).toBe(
+      `已按你说的「只是问问」更正：撤掉了 @调研助手 的「为什么改桌面端？」（v${v2!.version} 加的这一句），现在的要求是 v${v4.version}：v${v1.version} 的内容，加上仍然有效的 1 条调整（v${v3!.version} 加的）。之前各轮按 v${v2!.version} 做的照旧记着；已经回到待做的步骤不自动撤回，要停的话直接说。`,
+    );
+    // 再更正剩下的那条（现在是最后一条）：和以前一样回到原话
+    mentions.judge(m2.id, 'question');
+    expect(store.requirements.current(taskId)).toMatchObject({ kind: 'correction', body: v1.body, sourceMessageIds: v1.sourceMessageIds });
+    // 两条都判回改要求（各追加一版），再更正 m1：只剩 m2 最后一次登记的那段
+    mentions.judge(m1.id, 'change');
+    mentions.judge(m2.id, 'change');
+    expect(store.requirements.current(taskId)!.body).toBe(`${v1.body}\n\n${m1Part}\n\n${m2Part}`);
+    mentions.judge(m1.id, 'question');
+    expect(store.requirements.current(taskId)).toMatchObject({ kind: 'correction', body: `${v1.body}\n\n${m2Part}`, sourceMessageIds: [...v1.sourceMessageIds, m2.messageId] });
+    expect(store.requirements.list(taskId).map((r) => r.kind)).toEqual(['original', 'change', 'change', 'correction', 'correction', 'change', 'change', 'correction']);
+    a.finish();
+  });
+
+  // 监督线程审 ec90f16：重发的两行 @ 消息相同、只有新发的那行带判定；以前按消息取第一行（旧的那行，判定已清空），这条改动被当成失效
+  it('重发过的 @ 登记的改动：更正别的一条时照旧保留；再更正它自己只撤它', async () => {
+    await setup();
+    onTurn = (t) => (t.node === 'a' && t.purpose === 'work' ? 'hold' : undefined);
+    const { taskId, memberOf } = await runPlan([A, B]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const v1 = store.requirements.current(taskId)!;
+    const x = say(taskId, memberOf('a'), '导出成 CSV');
+    await until(() => mention(x.id).status, (st) => st === 'delivered', '送达');
+    store.mentions.update(x.id, { status: 'unknown' });
+    const y = mentions.resend(x.id, 'r1');
+    await until(() => mention(y.id).status, (st) => st === 'delivered', '重发的送达');
+    expect(y.messageId).toBe(x.messageId);
+    gateway.call(a.caller, 'record_requirement_change', { mentionId: y.id });
+    const v2 = store.requirements.current(taskId)!;
+    const m2 = say(taskId, memberOf('a'), '只修 Telegram');
+    await until(() => mention(m2.id).status, (st) => st === 'delivered', '送达');
+    gateway.call(a.caller, 'record_requirement_change', { mentionId: m2.id });
+    mentions.judge(m2.id, 'question');
+    const v4 = store.requirements.current(taskId)!;
+    expect(v4).toMatchObject({ kind: 'correction', body: v2.body, sourceMessageIds: [...v1.sourceMessageIds, y.messageId] });
+    expect(v4.sourceMessageIds).toHaveLength(v1.sourceMessageIds.length + 1);
+    expect(hostLines(taskId).at(-1)).toContain(`现在的要求是 v${v4.version}：v${v1.version} 的内容，加上仍然有效的 1 条调整（v${v2.version} 加的）。`);
+    // 再更正重发的那条自己：只撤它，回到原话
+    mentions.judge(y.id, 'question');
+    expect(store.requirements.current(taskId)).toMatchObject({ kind: 'correction', body: v1.body, sourceMessageIds: v1.sourceMessageIds });
+    expect(hostLines(taskId).at(-1)).toContain(`撤掉了 @调研助手 的「导出成 CSV」（v${v2.version} 加的这一句），现在的要求是 v${v4.version + 1}：v${v1.version} 的内容。`);
+    a.finish();
+  });
+
+  it('更正时有一版改动既取不出原文、又找不到对应的 @：不悄悄丢，回执里写明没带上、见哪一版；「仍然有效的 N 条」只数接上去的', async () => {
+    await setup();
+    onTurn = (t) => (t.node === 'a' && t.purpose === 'work' ? 'hold' : undefined);
+    const { taskId, memberOf } = await runPlan([A, B]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const v1 = store.requirements.current(taskId)!;
+    const m1 = say(taskId, memberOf('a'), '只统计华东区');
+    await until(() => mention(m1.id).status, (st) => st === 'delivered', '送达');
+    gateway.call(a.caller, 'record_requirement_change', {});
+    // 直接改库造一版：不是在上一版后面接的、最后那条消息也没有对应的 @
+    const orphan = store.requirements.add({ taskId, kind: 'change', source: 'message', body: '另起炉灶的一版', sourceMessageIds: [...v1.sourceMessageIds, 987_654] });
+    const m2 = say(taskId, memberOf('a'), '只修 Telegram');
+    await until(() => mention(m2.id).status, (st) => st === 'delivered', '送达');
+    gateway.call(a.caller, 'record_requirement_change', {});
+    const v4 = store.requirements.current(taskId)!;
+    mentions.judge(m1.id, 'question');
+    const now = store.requirements.current(taskId)!;
+    expect(now).toMatchObject({ kind: 'correction', body: `${v1.body}\n\n${v4.body.slice(orphan.body.length + 2)}`, sourceMessageIds: [...v1.sourceMessageIds, m2.messageId] });
+    expect(hostLines(taskId).at(-1)).toContain(`现在的要求是 v${now.version}：v${v1.version} 的内容，加上仍然有效的 1 条调整（v${v4.version} 加的）；有 1 条取不出原文，没有带上，见 v${orphan.version}。`);
+    a.finish();
+  });
+
+  // 监督线程要原样告诉 Willem 的现状：更正不重开、不作废已经通过的步骤；更正之后才交的那一轮按「只认当前版本」交给你
+  it('更正之后（现状）：按被撤那一版做完、已经通过的步骤不重验；开工时版本更早、更正之后才交的那一轮交给你，原因写明版本', async () => {
+    await setup();
+    const C: Node = { key: 'c', role: 'researcher', dependsOn: [] };
+    onTurn = (t) => (t.purpose === 'work' && (t.node === 'c' || (t.node === 'a' && !turnOf('a', 'work', 1))) ? 'hold' : undefined);
+    const { taskId, node, memberOf } = await runPlan([A, B, C]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const c = await until(() => turnOf('c', 'work'), Boolean, 'c 开工');
+    const m = say(taskId, memberOf('a'), '只统计华东区');
+    await until(() => mention(m.id).status, (st) => st === 'delivered', '送达');
+    gateway.call(a.caller, 'record_requirement_change', {});
+    const v2 = store.requirements.current(taskId)!.version;
+    a.finish();
+    await until(() => node('b')().status, (st) => st === 'succeeded', 'b 按 v2 做完、通过');
+    expect(store.launches.get(turnOf('b', 'work')!.request.runId)?.requirementVersion).toBe(v2);
+    mentions.judge(m.id, 'question');
+    const v3 = store.requirements.current(taskId)!.version;
+    expect(v3).toBe(v2 + 1);
+    await new Promise((r) => setTimeout(r, 300));
+    expect([node('a')().status, node('b')().status]).toEqual(['succeeded', 'succeeded']);
+    expect([turnOf('a', 'work', 1), turnOf('b', 'work', 1)]).toEqual([undefined, undefined]);
+    // c 开工时是 v1，更正之后才交：按「只认当前版本」不算通过，交给你
+    c.finish();
+    await until(() => node('c')().gateStage, (g) => g === 'human', 'c 交给你');
+    const decided = store.db.get<{ payload: string }>(`SELECT payload FROM events WHERE aggregate_id = ? AND type = 'gate.decided' ORDER BY seq DESC LIMIT 1`, node('c')().id)!;
+    expect(JSON.parse(decided.payload).reason).toContain(`之后要求改成了 v${v3}`);
   });
 
   it('等你判定的 @（这一轮失败）进待我处理和任务的「等你」，提醒一次；判了就消失；开关关着时不出现', async () => {
