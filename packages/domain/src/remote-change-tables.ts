@@ -12,7 +12,8 @@ export type RemoteChangeKind =
   | 'credentials'
   | 'upload'
   | 'forge_write'
-  | 'send_message';
+  | 'send_message'
+  | 'remote_database';
 
 /** 包装或转交：跳过它（和它的选项）以后，后面的词才是要运行的程序。 */
 export interface Pass {
@@ -260,6 +261,31 @@ export const REMOTE_TRANSFER = new Set(['scp', 'sftp', 'ftp', 'tftp', 'lftp', 'r
 /** 直接连网络端口的工具：带了主机（或端口）就算往外发。 */
 export const SOCKET_TOOLS = new Set(['nc', 'ncat', 'netcat']);
 export const SOCKET_VALUES = ['-p', '-s', '-w', '-i', '-e', '-c', '-x', '-X', '-q', '-g', '-G', '-O', '-T', '-V'];
+/**
+ * 数据库客户端（决定 85，Willem 2026-12-14 12:14Z「连非本机的也问你」）：host 是写主机的选项（-h 可以粘连：-hdb.example.com），
+ * values 是别的带值选项（跳过它们的值，免得把值当成连接串）。连接串和命令前的赋值见 DB_URL、DB_ENV。
+ */
+export const DB_CLIENTS: Record<string, { host: readonly string[]; values: readonly string[] }> = {
+  psql: { host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-c', '--command', '-f', '--file', '-o', '--output', '-v', '--set', '--variable', '-P', '--pset'] },
+  pg_dump: { host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-f', '--file', '-F', '--format', '-n', '--schema', '-t', '--table', '-j', '--jobs'] },
+  pg_dumpall: { host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-f', '--file', '-l', '--database'] },
+  pg_restore: { host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-f', '--file', '-F', '--format', '-n', '--schema', '-t', '--table', '-j', '--jobs'] },
+  mysql: { host: ['-h', '--host'], values: ['-u', '--user', '-P', '--port', '-e', '--execute', '-D', '--database', '-S', '--socket'] },
+  mariadb: { host: ['-h', '--host'], values: ['-u', '--user', '-P', '--port', '-e', '--execute', '-D', '--database', '-S', '--socket'] },
+  mysqldump: { host: ['-h', '--host'], values: ['-u', '--user', '-P', '--port', '-r', '--result-file', '-S', '--socket'] },
+  mysqladmin: { host: ['-h', '--host'], values: ['-u', '--user', '-P', '--port', '-S', '--socket'] },
+  mongosh: { host: ['--host', '--uri'], values: ['-u', '--username', '-p', '--password', '--port', '--eval', '-f', '--file', '--authenticationDatabase'] },
+  mongo: { host: ['--host', '--uri'], values: ['-u', '--username', '-p', '--password', '--port', '--eval', '--authenticationDatabase'] },
+  mongodump: { host: ['-h', '--host', '--uri'], values: ['-u', '--username', '-p', '--password', '--port', '-d', '--db', '-c', '--collection', '-o', '--out', '--authenticationDatabase'] },
+  mongorestore: { host: ['-h', '--host', '--uri'], values: ['-u', '--username', '-p', '--password', '--port', '-d', '--db', '-c', '--collection', '--authenticationDatabase', '--dir'] },
+  'redis-cli': { host: ['-h', '-u'], values: ['-p', '-a', '-n', '--user', '--pass', '-s', '-r', '-i'] },
+  sqlcmd: { host: ['-S'], values: ['-U', '-P', '-d', '-Q', '-q', '-i', '-o', '-v'] },
+};
+/** 数据库连接串（在客户端的参数里、prisma 的 --url、命令前的赋值里）。 */
+export const DB_URL = /^(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|sqlserver):\/\//i;
+/** 命令前写库地址的赋值（PGHOST=db.example.com psql、DATABASE_URL=… prisma …）。 */
+export const DB_ENV = /^(PGHOST|PGHOSTADDR|MYSQL_HOST|MYSQL_TCP_HOST|DATABASE_URL|DB_URL|DB_HOST|REDIS_URL|REDIS_HOST|MONGODB_URI|MONGO_URL|MONGO_URI|SQLCMDSERVER)=(.*)$/s;
+
 /** Invoke-Command 带值的参数（其余位置参数是机器名：Invoke-Command server01 { … }）。 */
 export const INVOKE_COMMAND_VALUES = ['-scriptblock', '-filepath', '-argumentlist', '-inputobject', '-credential', '-port', '-authentication', '-configurationname', '-applicationname', '-jobname', '-throttlelimit', '-sessionoption'];
 /** 带收件人就算发邮件的。 */

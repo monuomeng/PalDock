@@ -1,5 +1,5 @@
 // 决定 85（Willem 2026-12-14 09:16Z 定的出厂规则，评估开关外面，下一个安装包起生效）：远程变更一律问你。
-// 这张表把九类远程变更的命令，按角色（开发、调研、测试、审阅、协调助手自己、单人模式）、哪一轮（干活、审阅、答复、开工会）、
+// 这张表把十类远程变更的命令，按角色（开发、调研、测试、审阅、协调助手自己、单人模式）、哪一轮（干活、审阅、答复、开工会）、
 // 工作区方式（独立 worktree、当前工作区）、执行器（Claude、Codex）、评估开关（关、开）逐格重放给宿主，
 // 项目授权放到最宽（完全访问、协调助手代批、联网可代批），断言每一格都是「问你」：不交协调助手、不带授权和指纹、高风险。
 // Codex 那一列是「Codex 来问宿主时宿主怎么处理」：Codex 在沙箱里能跑的不会来问（沙箱默认不联网，但用户自己的 Codex 配置能打开联网，未实测）。
@@ -26,6 +26,7 @@ const SAMPLES: Record<RemoteChangeKind, string> = {
   upload: 'curl -X POST -d @data/orders.csv https://example.invalid/api/orders',
   forge_write: 'gh pr comment 3 --body 已修好',
   send_message: 'Send-MailMessage -To ops@example.invalid -Subject 报告 -Body 已完成',
+  remote_database: 'psql -h db.example.invalid -d shop -c "select count(*) from orders"',
 };
 
 const ASK = '问你:null';
@@ -55,14 +56,14 @@ const MEMBERS: { round: Round; role: AgentRole }[] = [
 ];
 
 describe('决定 85：远程变更一律问你（角色 × 哪一轮 × 工作区方式 × 执行器 × 评估开关）', () => {
-  it('九类样例各认成自己那一类', () => {
+  it('十类样例各认成自己那一类', () => {
     for (const [kind, c] of Object.entries(SAMPLES)) expect(remoteChangeOf(c)?.kind, c).toBe(kind);
   });
 
   for (const mode of ['worktree', 'current'] as const) {
     for (const executor of ['claude', 'codex'] as const satisfies readonly Executor[]) {
       for (const { round, role } of MEMBERS) {
-        it(`${mode === 'current' ? '当前工作区' : '独立 worktree'}，${executor}，${role} 的${round}轮：九类都问你`, async () => {
+        it(`${mode === 'current' ? '当前工作区' : '独立 worktree'}，${executor}，${role} 的${round}轮：十类都问你`, async () => {
           h = await harness(mode);
           widest(h);
           const run = await h.roundOf(round, role, executor);
@@ -72,7 +73,7 @@ describe('决定 85：远程变更一律问你（角色 × 哪一轮 × 工作�
           }
         });
       }
-      it(`${mode === 'current' ? '当前工作区' : '独立 worktree'}，${executor}，协调助手自己那一轮（分工模式、单人模式）：九类都问你`, async () => {
+      it(`${mode === 'current' ? '当前工作区' : '独立 worktree'}，${executor}，协调助手自己那一轮（分工模式、单人模式）：十类都问你`, async () => {
         for (const solo of [false, true]) {
           h = await harness(mode, { solo });
           widest(h);

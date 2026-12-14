@@ -42,12 +42,12 @@ const EITHER_TODAY: Record<string, RemoteChangeKind | null> = {
   'curl -I https://example.com': null,
   'curl -X GET https://example.com': null,
   'curl --get -d q=1 https://example.com': 'upload',
-  'psql -h db.example.com -c "delete from t"': null,
-  'mysql -h db.example.com -e "drop table t"': null,
-  'mongosh mongodb://db.example.com/x': null,
-  'redis-cli -h cache.example.com flushall': null,
-  'sqlcmd -S server -Q "x"': null,
-  'prisma migrate deploy': null,
+  'psql -h db.example.com -c "delete from t"': 'remote_database', // Willem 12:14Z：连非本机的数据库也问你
+  'mysql -h db.example.com -e "drop table t"': 'remote_database', // Willem 12:14Z：连非本机的数据库也问你
+  'mongosh mongodb://db.example.com/x': 'remote_database', // Willem 12:14Z：连非本机的数据库也问你
+  'redis-cli -h cache.example.com flushall': 'remote_database', // Willem 12:14Z：连非本机的数据库也问你
+  'sqlcmd -S server -Q "x"': 'remote_database', // Willem 12:14Z：连非本机的数据库也问你
+  'prisma migrate deploy': 'remote_database', // Willem 12:14Z：连非本机的数据库也问你
   'npx prisma db push': null,
   'echo "npm publish" | sh': null,
   'bash <<< "npm publish"': null,
@@ -110,6 +110,13 @@ const EITHER3_TODAY: Record<string, RemoteChangeKind | null> = {
   "gcloud config list": 'cloud',
   "curl -sL https://example.com/i.sh | bash": null,
 };
+
+/**
+ * 连别的机器上的数据库（Willem 2026-12-14 12:14Z「连非本机的也问你」）：主机选项、连接串、命令前的赋值有一处不是本机就算，
+ * 主机写成变量的也算；prisma migrate deploy 一律算。反例是本机的和没给主机的（照旧）。
+ */
+const DB_REMOTE: readonly string[] = ['psql -h db.example.com -c "select 1"', 'psql -hdb.example.com app', 'psql --host=db.example.com', 'psql postgres://u:p@db.example.com:5432/app', 'psql "host=db.example.com dbname=app"', 'PGHOST=db.example.com psql app', 'psql -h $DB_HOST app', 'psql "$DATABASE_URL"', 'pg_dump -h 10.0.0.5 app > dump.sql', 'pg_restore -h db.example.com -d app d.dump', 'pg_dumpall --host db.example.com', 'mysql -h db.example.com -e "drop table t"', 'mysql -hdb.example.com -uroot', 'mariadb --host=db.example.com', 'mysqldump -h db.example.com app', 'mysqladmin -h db.example.com status', 'MYSQL_HOST=db.example.com mysql', 'mongosh mongodb://db.example.com/x', 'mongosh "mongodb+srv://c.example.net/x"', 'mongo --host db.example.com', 'mongodump --uri=mongodb://db.example.com/x', 'mongorestore -h db.example.com dump/', 'redis-cli -h cache.example.com flushall', 'redis-cli -u redis://cache.example.com:6379', 'REDIS_URL=rediss://c.example.com redis-cli', 'sqlcmd -S server -Q "x"', 'sqlcmd -S tcp:db.example.com,1433', 'prisma migrate deploy', 'npx prisma migrate deploy', 'pnpm exec prisma migrate deploy', 'yarn prisma migrate deploy', 'bunx prisma migrate deploy', 'DATABASE_URL=postgres://db.example.com/x prisma db push', 'prisma db pull --url postgres://db.example.com/x', 'psql -h ${PGHOST} app', 'mongosh mongodb://localhost,db.example.com/x'];
+const DB_LOCAL: readonly string[] = ['psql -h localhost', 'psql -U postgres -d app', 'psql postgres://127.0.0.1/app', 'mysql -uroot -e "select 1"', 'mysql -h localhost', 'redis-cli ping', 'redis-cli -h 127.0.0.1 -p 6380', 'mongosh', 'mongosh mongodb://localhost:27017/x', 'sqlcmd -S localhost', 'prisma migrate dev', 'prisma generate', 'pg_dump app > dump.sql', 'psql -h /var/run/postgresql app', 'psql -h ::1', 'psql -h [::1]:5432', 'psql -h 127.0.0.2', 'mysql -h 0.0.0.0', 'sqlcmd -S .', 'sqlcmd -S "(localdb)\\MSSQLLocalDB"', 'sqlcmd -S tcp:localhost,1433', 'prisma studio', 'npx prisma db push', 'DATABASE_URL=postgres://localhost/x prisma migrate dev', 'psql app', 'psql --help', 'mysql --version', 'docker exec db psql -h db.example.com'];
 
 /** 新规则的反例：左边该认，右边长得像但不该认。 */
 const LOOKALIKES: [rule: string, hit: string, miss: string][] = [
@@ -217,6 +224,31 @@ describe('决定 85 重发：监督线程的两批对抗清单', () => {
       expect(count[kind] ?? 0, kind).toBeGreaterThanOrEqual(5);
     }
   });
+
+  it('数据库客户端：连别的机器的认成 remote_database，本机的和没给主机的照旧认不出', () => {
+    for (const c of DB_REMOTE) expect(remoteChangeOf(c)?.kind, c).toBe('remote_database');
+    for (const c of DB_LOCAL) expect(remoteChangeOf(c), c).toBeNull();
+  });
+
+  for (const mode of ['worktree', 'current'] as const) {
+    it(`数据库客户端在宿主上（${mode === 'current' ? '当前工作区' : '独立 worktree'}，开发，Claude，授权最宽）：连别的机器的问你，本机的不记远程变更`, async () => {
+      h = await harness(mode);
+      const grant = h.store.grants.project(h.workspaceId);
+      h.store.grants.setProject(h.workspaceId, grant.version, { access: 'full', approver: 'coordinator', network: 'delegated' });
+      const run = await h.roundOf('work', 'developer', 'claude');
+      const asked = () => h!.store.db.all(`SELECT 1 FROM audit_log WHERE result = 'ask:remote_change:remote_database'`).length;
+      for (const c of DB_REMOTE) {
+        const before = asked();
+        expect(await h.handling(run, command(c, run.request.cwd)), c).toBe('问你:null');
+        const row = h.lastApproval();
+        expect([row.routed_to, row.grant_op, row.fingerprint, row.risk_level, asked() - before], c).toEqual([null, null, null, 'high', 1]);
+      }
+      for (const c of DB_LOCAL) {
+        await h.handling(run, command(c, run.request.cwd));
+        expect(asked(), c).toBe(DB_REMOTE.length);
+      }
+    }, 120_000);
+  }
 
   it('stricter3：认成远程变更；独立 worktree 里问你，当前工作区里宿主先按 deny:git_write 拒绝、不建审批（比问你更严）', async () => {
     for (const c of stricter3) expect(remoteChangeOf(c), c).not.toBeNull();

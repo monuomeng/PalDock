@@ -94,8 +94,8 @@ const UNRECOGNIZED: readonly string[] = [
   // 单字母主机名和盘符分不开（rsync -a d/ h:/x 和 C:/x 一样），按本地路径算
   'rsync -a d/ h:/x',
   // 决定 85 重发时监督线程定为认不出、写进指南的（D 类）；半个词的花括号不展开
-  'echo "npm publish" | sh', 'bash <<< "npm publish"', `node -e "require('child_process').execSync('npm publish')"`, 'psql -h db.example.com -c "x"',
-  'docker run --rm amazon/aws-cli s3 ls', 'export DOCKER_HOST=ssh://h', 'gpg --import k.asc', 'setx TOKEN x', 'n{p,}m publish',
+  'echo "npm publish" | sh', 'bash <<< "npm publish"', `node -e "require('child_process').execSync('npm publish')"`,
+  'docker run --rm amazon/aws-cli s3 ls', 'export PGHOST=db.example.com', 'docker exec db psql -h db.example.com', 'docker compose exec db psql -h db.example.com', 'knex migrate:latest', 'npx sequelize db:migrate', 'typeorm migration:run', 'alembic upgrade head', 'flyway migrate', 'rails db:migrate', 'export DOCKER_HOST=ssh://h', 'gpg --import k.asc', 'setx TOKEN x', 'n{p,}m publish',
 ];
 
 describe('远程变更（决定 85，出厂规则）', () => {

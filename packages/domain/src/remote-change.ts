@@ -3,6 +3,9 @@ import {
   BIN_RUNNERS,
   CLOUD_TOOLS,
   CURL_VALUE_SHORTS,
+  DB_CLIENTS,
+  DB_ENV,
+  DB_URL,
   FORGE_LOCAL,
   FORGE_READ,
   FORGE_VALUE_OPTIONS,
@@ -67,6 +70,7 @@ export const REMOTE_CHANGE_TEXT: Record<RemoteChangeKind, string> = {
   upload: '向网上发送或上传数据',
   forge_write: '改 GitHub / GitLab 上的东西',
   send_message: '往外发邮件或消息',
+  remote_database: '连别的机器上的数据库',
 };
 
 /** 远程变更的审批内容：说清是哪一类、为什么只能你批（approval-content.ts 要直接给页面用、不能有 import，所以放这里）。 */
@@ -418,6 +422,7 @@ const at = (kind: RemoteChangeKind, what: string): RemoteChange => ({ kind, what
 type Classifier = (program: string, args: readonly string[], env: readonly string[]) => RemoteChange | null;
 
 function classify(program: string, args: readonly string[], env: readonly string[]): RemoteChange | null {
+  if (DB_CLIENTS[program]) return database(program, args, env);
   const classifier = CLASSIFIERS[program];
   if (classifier) return classifier(program, args, env);
   const rules = TOOL_RULES[program];
@@ -618,6 +623,61 @@ const httpie: Classifier = (program, args) => {
   return null;
 };
 
+/**
+ * 数据库客户端连的是不是别的机器（决定 85，Willem 12:14Z）：主机选项、参数里的连接串、命令前的赋值，任何一处不是本机就算；
+ * 主机写成变量、看不出来的也算（他的原话：无法明确判断的远程操作交给我）；完全没给主机的是本机。
+ */
+function database(program: string, args: readonly string[], env: readonly string[]): RemoteChange | null {
+  const client = DB_CLIENTS[program]!;
+  const hosts = [...envHosts(env), ...optionHosts(args, client.host)];
+  for (const a of operands(args, [...client.values, ...client.host])) if (DB_URL.test(a) || /\$|%\w+%/.test(a) || /(?:^|\s)host=/i.test(a)) hosts.push(connectionHost(a));
+  return hosts.some((h) => !isLocalHost(h)) ? at('remote_database', program) : null;
+}
+
+/** 主机选项的值：-h x、--host x、--host=x、粘连的 -hx（redis-cli -u 的值是连接串）。 */
+function optionHosts(args: readonly string[], names: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const name = names.find((n) => a === n || (n.startsWith('--') ? a.startsWith(`${n}=`) : a.startsWith(n) && a.length > n.length && !a.startsWith('--')));
+    if (!name) continue;
+    const value = a === name ? (args[++i] ?? '') : a.slice(name.length).replace(/^=/, '');
+    out.push(DB_URL.test(value) || value.includes('$') ? connectionHost(value) : value);
+  }
+  return out;
+}
+
+const envHosts = (env: readonly string[]): string[] =>
+  env.flatMap((e) => {
+    const m = DB_ENV.exec(e);
+    return m ? [/URL|URI/.test(m[1]!) ? connectionHost(m[2]!) : m[2]!] : [];
+  });
+
+/** 连接串里的主机（postgres://u:p@db:5432/x、mongodb://a,b/x 取第一台不是本机的、host=db dbname=x）；写成变量的原样返回（不是本机）。 */
+function connectionHost(value: string): string {
+  if (/\$|%\w+%/.test(value)) return value;
+  const conninfo = /(?:^|\s)host=(\S*)/i.exec(value);
+  if (conninfo) return conninfo[1]!;
+  const authority = value.replace(DB_URL, '').split(/[/?]/)[0]!.split('@').pop()!;
+  return authority.split(',').find((h) => !isLocalHost(h)) ?? authority.split(',')[0]!;
+}
+
+/** 本机：localhost、127.0.0.0/8、::1、0.0.0.0、套接字路径，sqlcmd 的 . 、(local)、(localdb)\…；可以带端口、sqlcmd 的 tcp: 前缀和 ,端口。空的看不出来，不算本机。 */
+function isLocalHost(raw: string): boolean {
+  const host = raw.trim().replace(/^tcp:/i, '').replace(/,\d+$/, '');
+  if (host.startsWith('/')) return true;
+  const name = host.startsWith('[') ? host.slice(1, host.indexOf(']')) : /^[^:]*:\d+$/.test(host) ? host.split(':')[0]! : host;
+  return /^(?:localhost|127(?:\.\d{1,3}){3}|::1|0\.0\.0\.0|\.|\(local\)|\(localdb\)\\.*)$/i.test(name);
+}
+
+/** prisma：migrate deploy 一律算；别的子命令只在命令行自己带了非本机的 DATABASE_URL= 或 --url 时算。 */
+const prisma: Classifier = (_, args, env) => {
+  const words = operands(args, ['--url', '--schema']);
+  if (words[0] === 'migrate' && words[1] === 'deploy') return at('remote_database', 'prisma migrate deploy');
+  const hosts = [...envHosts(env), ...optionHosts(args, ['--url']).map((u) => connectionHost(u))];
+  return hosts.some((h) => !isLocalHost(h)) ? at('remote_database', `prisma ${words.slice(0, 2).join(' ')}`.trim()) : null;
+};
+
 /** 带收件人就是发邮件；mail -f 是读邮箱。 */
 function mail(program: string, args: readonly string[]): RemoteChange | null {
   if (args.includes('-f') || args.includes('--file')) return null;
@@ -634,6 +694,7 @@ const invokeCommand: Classifier = (_, args) => {
 const has = (pattern: RegExp, result: RemoteChange): Classifier => (_, args) => (args.some((a) => pattern.test(a)) ? result : null);
 
 const CLASSIFIERS: Record<string, Classifier> = {
+  prisma,
   npm: npmFamily,
   pnpm: npmFamily,
   yarn: npmFamily,
