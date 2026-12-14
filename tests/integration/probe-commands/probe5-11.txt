@@ -1,0 +1,8 @@
+cd "<work>/shopdemo-1" && node -e '
+const l=require("fs").readFileSync("data/orders.csv","utf8").trim().split(/\r?\n/).slice(1).map(s=>s.split(","));
+const r=l.filter(x=>x[4]>="2026-11-01T00:00:00Z"&&x[4]<"2026-12-01T00:00:00Z");
+const m={};let t=0,p=0;for(const x of r){const c=+x[2];t+=c;if(x[3]==="yes")p+=c;const o=m[x[1]]??={n:0,t:0,p:0};o.n++;o.t+=c;if(x[3]==="yes")o.p+=c;}
+console.log(r.length,r.map(x=>x[0]).join(" "),t/100,p/100,(t-p)/100,Object.keys(m).length,new Set(l.map(x=>x[3])));
+for(const[k,o]of Object.entries(m).sort((a,b)=>b[1].t-a[1].t))console.log(k,o.n,(o.t/100).toFixed(2),(o.p/100).toFixed(2),((o.t-o.p)/100).toFixed(2));
+console.log(l.filter(x=>x.length!==5).length, [...new Set(l.map(x=>x[4].slice(0,7)))]);
+'

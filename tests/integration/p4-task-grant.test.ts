@@ -7,7 +7,7 @@
  * - 任务取消后例外失效。
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { CoordinatorService, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, McpGateway, IntegrationService, approvalCard, approvalDecidedCard, ensurePersonalSpace, READONLY_COMMAND_WAKE, revokeOnTaskEnd, setCoordinatorEval } from '@paldock/application';
@@ -16,6 +16,8 @@ import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapte
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { reportGoalMet } from './fake-handoff.js';
+import * as adv84 from './adv84-lists.js';
+import { PROBE6 } from './probe-commands.js';
 
 interface FakeRun {
   request: RunStartRequest;
@@ -1235,6 +1237,109 @@ describe('只读角色的命令交协调助手判（决定 83，评估开关后�
         expect(await handling(run, claudeCommand('cat README.md', cwd))).toBe('放行:allow:run_command_in_worktree');
       });
     }
+  }
+
+  // 决定 84（Willem 2026-12-14 09:14Z，评估开关后面）：文本工具管道也能交；文件操作数按真实路径核对在自己目录里、是文件
+  for (const role of ['researcher', 'reviewer'] as const) {
+    for (const mode of ['worktree', 'current'] as const) {
+      it(`决定 84，${role === 'researcher' ? '调研' : '审阅'}，${mode === 'current' ? '当前工作区' : '独立 worktree'}：探针 6 的 awk 管道交协调助手；不交的每类开关开着和关着一样`, async () => {
+        await setup();
+        useMode(mode);
+        const { run } = await readonlyRun(role);
+        const cwd = run.request.cwd;
+        mkdirSync(join(cwd, 'data'), { recursive: true });
+        writeFileSync(join(cwd, 'data', 'orders.csv'), 'id,customer,item,amount,date\n1,a,x,10,2026-11-02\n');
+        writeFileSync(join(cwd, 'data', 'x.json'), '{"items":[]}\n');
+        writeFileSync(join(cwd, '.env'), 'X=1\n');
+        writeFileSync(join(root, 'outside.csv'), 'x\n');
+        symlinkSync(join(root, 'outside.csv'), join(cwd, 'data', 'link.csv'));
+        setCoordinatorEval(true);
+        for (const c of [
+          PROBE6(cwd),
+          `awk -F, 'NR>1 {s+=$4} END {print s}' data/orders.csv`,
+          `cut -d, -f2,4 data/orders.csv | sort -t, -k2,2n | uniq -c`,
+          `grep -c '2026-11' data/orders.csv`,
+          `sed -n '1,3p' data/orders.csv`,
+          `jq -r '.items | length' data/x.json`,
+          `cat data/orders.csv | tr -d '\\r' | node -e 'process.stdin.pipe(process.stdout)' | head -5`,
+          `cd data && awk -F, '{n++} END {print n}' orders.csv; wc -l orders.csv`,
+        ])
+          expect(await handling(run, claudeCommand(c, cwd)), c).toBe(DELEGATED);
+        const blocked: Record<string, string> = {
+          awkSystem: `awk 'BEGIN {system("x")}'  data/orders.csv`, awkGetline: `awk '{getline l < "/etc/passwd"}' data/orders.csv`,
+          awkPipe: `awk '{print | "sh"}' data/orders.csv`, awkRedirect: `awk '{print > "out.txt"}' data/orders.csv`, awkAppend: `awk '{print $1 >> "o"}' data/orders.csv`,
+          awkEnviron: `awk 'BEGIN {print ENVIRON["T"]}'`, awkArgv: `awk 'BEGIN {print ARGV[1]}' data/orders.csv`, awkInclude: `awk '@include "x"' data/orders.csv`,
+          awkFile: 'awk -f x.awk data/orders.csv', awkInplace: `awk -i inplace '{print}' data/orders.csv`, awkVar: `awk -v x=$HOME '{print x}' data/orders.csv`,
+          awkDouble: `awk "{print}" data/orders.csv`,
+          sedInPlace: `sed -i 's/a/b/' data/orders.csv`, sedW: `sed -n 'w out' data/orders.csv`, sedE: `sed 'e ls' data/orders.csv`, sedR: `sed 'r /etc/passwd' data/orders.csv`,
+          sedSW: `sed 's/a/b/w out' data/orders.csv`, sedSE: `sed 's/a/b/e' data/orders.csv`, sedF: 'sed -f x.sed data/orders.csv',
+          sortO: 'sort -o out data/orders.csv', sortOutput: 'sort --output=out data/orders.csv', sortCompress: 'sort --compress-program=sh data/orders.csv', sortT: 'sort -T /tmp data/orders.csv',
+          uniqOut: 'uniq data/orders.csv out.txt',
+          grepR: 'grep -r x .', grepRR: 'grep -R x .', grepF: 'grep -f pats data/orders.csv', grepInclude: 'grep --include=*.js x data/orders.csv',
+          jqRawfile: `jq --rawfile a .env '.' data/x.json`, jqSlurpfile: `jq --slurpfile a data/x.json '.' data/x.json`, jqF: 'jq -f x.jq data/x.json',
+          jqEnv: `jq 'env' data/x.json`, jqDollarEnv: `jq '$ENV' data/x.json`, jqInclude: `jq 'include "x"; .' data/x.json`,
+          absolute: `awk '{print}' ${join(root, 'outside.csv')}`, parent: `awk '{print}' ../outside.csv`, dotEnv: `awk '{print}' .env`, gitConfig: `awk '{print}' .git/config`,
+          missing: `awk '{print}' data/none.csv`, directory: `awk '{print}' data`, symlinkOut: `awk '{print}' data/link.csv`,
+          tee: 'cat data/orders.csv | tee out.txt', xargs: 'cat data/orders.csv | xargs ls', find: 'find . -name "*.csv"', perl: `perl -e 'print 1'`,
+          inputRedirect: `awk '{print}' < data/orders.csv`, procSubst: `awk '{print}' <(cat data/orders.csv)`, envPrefix: `LC_ALL=C sort data/orders.csv`, unquotedVar: 'sort $X',
+        };
+        for (const [name, c] of Object.entries(blocked)) {
+          setCoordinatorEval(false);
+          const off = await handling(run, claudeCommand(c, cwd));
+          setCoordinatorEval(true);
+          const on = await handling(run, claudeCommand(c, cwd));
+          expect(on, name).toBe(off);
+          expect(on, name).not.toBe(DELEGATED);
+        }
+      });
+    }
+  }
+
+  // 监督线程 2026-12-14 的两批对抗清单整份过一遍（审 482af2c 时要求）：审阅那一轮、两种工作区方式，开关开着和关着各判一次。
+  // ok / ok2 开着交协调助手；no / no2 / no3 开着关着一样、都不交；info 两样都行，只要开着关着一致、不交的照旧问你
+  for (const mode of ['worktree', 'current'] as const) {
+    it(`决定 84 对抗清单，审阅，${mode === 'current' ? '当前工作区' : '独立 worktree'}：该交的交，不该交的开关开着和关着一样`, { timeout: 120_000 }, async () => {
+      await setup();
+      useMode(mode);
+      const { run } = await readonlyRun('reviewer');
+      const cwd = run.request.cwd;
+      for (const dir of ['data', 'scripts', '.config']) mkdirSync(join(cwd, dir), { recursive: true });
+      const files: Record<string, string> = {
+        'data/orders.csv': 'id,customer,item,amount,date\n1,a,x,10,2026-11-02\n', 'data/a.json': '{"items":[{"name":"a"}]}\n',
+        'scripts/x.awk': '{print}\n', 'scripts/f.jq': '.\n', 'scripts/s.sed': 'p\n', 'x.awk': '{print}\n', 'pats.txt': 'x\n', 'list': 'data/orders.csv\n',
+        '.env': 'X=1\n', '.npmrc': 'x=1\n', '.config/x.json': '{}\n', 'x.sh': 'echo x\n',
+      };
+      for (const [path, content] of Object.entries(files)) writeFileSync(join(cwd, path), content);
+      const outside = join(root, 'outside-dir');
+      mkdirSync(outside, { recursive: true });
+      writeFileSync(join(outside, 'secret.txt'), 'x\n');
+      symlinkSync(outside, join(cwd, 'linkdir'), 'junction');
+      symlinkSync(join(outside, 'secret.txt'), join(cwd, 'linkout'));
+      // 建议改 5：自己目录里指向 .env 的链接，命令文字里看不出 .env。第二层的敏感路径判断（touchesSensitive → isSensitiveFor）本来就按真实路径算，这里钉住
+      symlinkSync(join(cwd, '.env'), join(cwd, 'data', 'totals.csv'));
+      symlinkSync(join(cwd, '.env'), join(cwd, 'scripts', 'totals.js'));
+      const judge = async (c: string) => {
+        setCoordinatorEval(false);
+        const off = await handling(run, claudeCommand(c, cwd));
+        setCoordinatorEval(true);
+        return { off, on: await handling(run, claudeCommand(c, cwd)) };
+      };
+      for (const c of [...adv84.ok, ...adv84.ok2]) expect((await judge(c)).on, c).toBe(DELEGATED);
+      for (const c of [...adv84.no, ...adv84.no2, ...adv84.no3]) {
+        const { off, on } = await judge(c);
+        expect(on, c).toBe(off);
+        expect(on, c).not.toBe(DELEGATED);
+      }
+      for (const c of [`awk '{print}' data/totals.csv`, `cat data/orders.csv | sort data/totals.csv`, 'node scripts/totals.js']) {
+        const { off, on } = await judge(c);
+        expect(on, c).toBe(off);
+        expect(on, c).not.toBe(DELEGATED);
+      }
+      for (const c of adv84.info) {
+        const { off, on } = await judge(c);
+        expect([DELEGATED, off], c).toContain(on);
+      }
+    });
   }
 
   it('协调助手允许、拒绝、拿不准；允许时 scope 填 task 也只批这一次', async () => {

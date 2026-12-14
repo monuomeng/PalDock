@@ -1,0 +1,9 @@
+cd "<work>/shopdemo-1" && node -e '
+const fs=require("fs");const L=fs.readFileSync("data/orders.csv","utf8").trim().split(/\r?\n/).slice(1).map(l=>l.split(","));
+const nov=L.filter(r=>{const d=new Date(r[4]);return d>=new Date("2026-11-01T00:00:00Z")&&d<new Date("2026-12-01T00:00:00Z")});
+const y=c=>(c/100).toFixed(2);let t=0,p=0,u=0,pc=0,uc=0;const by={};
+for(let [id,c,a,pd] of nov){a=+a;t+=a;const b=by[c]??={n:0,t:0,p:0,u:0};b.n++;b.t+=a;if(pd==="yes"){p+=a;pc++;b.p+=a}else{u+=a;uc++;b.u+=a}}
+console.log("ids",nov.map(r=>r[0]).join(","));console.log("total",nov.length,y(t),"paid",pc,y(p),"unpaid",uc,y(u),"paid%",(p/t*100).toFixed(1));
+Object.entries(by).sort((a,b)=>b[1].t-a[1].t).forEach(([c,b])=>console.log(c,b.n,y(b.t),y(b.p),y(b.u)));
+console.log("future ids",L.filter(r=>r[4]>"2026-12-10T23:59:59Z").map(r=>r[0]).join(","));
+'

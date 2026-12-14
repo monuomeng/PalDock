@@ -1,5 +1,7 @@
 import type { OperationKind } from './approval-policy.js';
 import { optionValue, shellWords, touchesProvider } from './shell-words.js';
+import type { ShapeStep } from './delegable-shape.js';
+import { maskLiterals } from './text-tools.js';
 
 /**
  * 执行器要运行的命令 → 操作类型（纯函数，只看命令文本和工作目录，不采信执行器给的理由）。
@@ -291,17 +293,47 @@ const INDIRECT = [
 const ENV_READ = /\bprocess\.env\b|\bos\.(?:environ|getenv|environb)\b/;
 
 const any = (patterns: readonly RegExp[], text: string) => patterns.some((p) => p.test(text));
+/** 引号里的 LF、CRLF、Tab 换成空格（按 delegableShape 分段同样的引号规则：单引号里没有转义，双引号里反斜杠带下一个字符）。 */
+function quotedBreaksAsSpaces(command: string): string {
+  let out = '';
+  let quote: string | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    const inside = quote !== null;
+    if (quote === '"' && ch === '\\' && i + 1 < command.length) {
+      out += ch;
+      const next = command[++i]!;
+      out += next === '\n' || next === '\t' ? ' ' : next;
+      continue;
+    }
+    if (quote ? ch === quote : ch === '"' || ch === "'") quote = quote ? null : ch;
+    if (inside && ch === '\r' && command[i + 1] === '\n') {
+      out += ' ';
+      i++;
+    } else out += inside && (ch === '\n' || ch === '\t') ? ' ' : ch;
+  }
+  return out;
+}
 
-export function readonlyDelegateBlock(command: string, ctx: CommandContext): DelegateBlock | null {
-  if (command.length > READONLY_DELEGATE_MAX) return 'too_long';
+export function readonlyDelegateBlock(original: string, ctx: CommandContext, steps: readonly ShapeStep[] = []): DelegateBlock | null {
+  if (original.length > READONLY_DELEGATE_MAX) return 'too_long';
+  // 引号里的换行（LF、CRLF）和 Tab 是多行内联脚本、程序的正常写法（探针 5），换成空格再查，各类按一行的写法判；
+  // 引号外的、单独的 CR 和别的控制字符照旧拦
+  const command = quotedBreaksAsSpaces(original);
   if (HIDDEN_CHARS.test(command)) return 'hidden';
-  if (outsideReason(command, ctx)) return 'outside';
-  const operation = classifyCommand(command, ctx);
+  // 决定 84：第一层认出的文本工具字面量（awk 程序、sed 脚本、grep 模式、分隔符）里的 ~ 和 /正则/ 会被当成家目录和绝对路径；
+  // 这些字面量不会被当成路径去读写（读文件只从核对过的文件操作数，getline、system、重定向、w / r 命令都不认），
+  // 所以只有「项目外」这一类把它们换成空串再查，别的类都照原文查（steps 是第一层 delegableShape 的结果，单独用这个函数时不传）
+  const located = quotedBreaksAsSpaces(maskLiterals(original, steps.flatMap((s) => (s.kind === 'text' ? s.literals : []))));
+  if (outsideReason(located, ctx)) return 'outside';
+  const operation = classifyCommand(located, ctx);
   if (operation === 'push_remote' || operation === 'merge_branch' || operation === 'rewrite_git_history') return 'git_history';
   if (operation === 'install_dependencies' || any(MORE_INSTALL, command)) return 'install';
   if (operation === 'network_in_worktree' || any(MORE_NETWORK, command)) return 'network';
   if (operation === 'delete_in_worktree' || DELETE.test(command)) return 'delete';
-  if (GIT.test(command)) return 'git';
+  // 第一层按 readOnlyCheck 认成只读的段（只读的 git 子命令、过了 unsafeGit）不算这一类（监督线程 2026-12-14：git status --short && node -e 很自然）；
+  // 内联脚本正文、文本工具和别的段里的 git 字样照旧拦
+  if (GIT.test(maskLiterals(command, steps.flatMap((s) => (s.kind === 'readonly' ? [s.text] : []))))) return 'git';
   if (MESSAGE.test(command)) return 'message';
   if (ENV_READ.test(command)) return 'env';
   if (REDIRECT.test(unquoted(command)) || any(WRITE, command)) return 'write';

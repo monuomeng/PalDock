@@ -1,0 +1,8 @@
+cd "<work>/shopdemo-1" && node -e "
+const rows=require('fs').readFileSync('data/orders.csv','utf8').trim().split(/\r?\n/).slice(1).map(l=>l.split(','));
+const nov=rows.filter(r=>r[4]>='2026-11-01T00:00:00Z'&&r[4]<'2026-12-01T00:00:00Z');
+const t={n:0,s:0,pn:0,ps:0,un:0,us:0},c={};
+for(const r of nov){const cu=r[1],a=+r[2],p=r[3];t.n++;t.s+=a;const k=c[cu]??={n:0,s:0,p:0,u:0,pn:0,un:0};k.n++;k.s+=a;if(p==='yes'){t.pn++;t.ps+=a;k.p+=a;k.pn++}else{t.un++;t.us+=a;k.u+=a;k.un++}}
+console.log(nov.map(r=>r[0]).join(' '),JSON.stringify(t));
+for(const[k,v]of Object.entries(c).sort((a,b)=>b[1].s-a[1].s))console.log(k,JSON.stringify(v));
+"

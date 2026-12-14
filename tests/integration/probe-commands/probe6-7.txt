@@ -1,0 +1,12 @@
+cd "<work>/shopdemo-1" && node -e '
+const fs=require("fs");const L=fs.readFileSync("data/orders.csv","utf8").trim().split(/\r?\n/);const h=L.shift().split(",");
+const rows=L.map(l=>{const v=l.split(",");return Object.fromEntries(h.map((k,i)=>[k,v[i]]))});
+const nov=rows.filter(r=>r.created_at.startsWith("2026-11"));
+console.log("all rows",rows.length,"nov",nov.length,"nov ids",nov.map(r=>r.id).join(" "));
+console.log("dates range",nov.map(r=>r.created_at).sort()[0],nov.map(r=>r.created_at).sort().at(-1));
+const y=c=>(c/100).toFixed(2);let T=0,P=0,U=0,pn=0,un=0;const m={};
+for(const r of nov){const a=+r.amount_cents;if(!Number.isInteger(a))throw r;T+=a;const c=m[r.customer]??={n:0,t:0,p:0,u:0,pn:0,un:0};c.n++;c.t+=a;if(r.paid==="yes"){P+=a;pn++;c.p+=a;c.pn++}else if(r.paid==="no"){U+=a;un++;c.u+=a;c.un++}else throw r}
+console.log("orders",nov.length,"total",y(T),"paid",y(P),pn,"unpaid",y(U),un,"customers",Object.keys(m).length);
+Object.entries(m).sort((a,b)=>b[1].t-a[1].t||a[0].localeCompare(b[0])).forEach(([k,c])=>console.log(k,c.n,y(c.t),y(c.p),y(c.u),"paidN",c.pn,"unpaidN",c.un));
+const all=rows.reduce((s,r)=>s+ +r.amount_cents,0);console.log("if all rows total",y(all),"dec total",y(all-T));
+'

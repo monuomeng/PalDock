@@ -1,0 +1,7 @@
+cd "<work>/shopdemo-1" && git status --short && node -e "
+const rows=require('fs').readFileSync('data/orders.csv','utf8').trim().split(/\r?\n/).slice(1).map(l=>l.split(','));
+const nov=rows.filter(r=>r[4]>='2026-11-01T00:00:00Z'&&r[4]<'2026-12-01T00:00:00Z');
+const m={};let t=0,p=0;
+for(const r of nov){const c=r[1],a=+r[2],pd=r[3];t+=a;if(pd==='yes')p+=a;m[c]=m[c]||{n:0,t:0,p:0};m[c].n++;m[c].t+=a;if(pd==='yes')m[c].p+=a;}
+console.log(nov.length,nov.map(r=>r[0]).join(' '),t,p,t-p,Object.keys(m).length);
+Object.entries(m).sort((x,y)=>y[1].t-x[1].t).forEach(([c,v])=>console.log(c,v.n,v.t,v.p,v.t-v.p));"

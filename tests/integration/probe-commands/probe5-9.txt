@@ -1,0 +1,14 @@
+cd "<work>/shopdemo-1"; node -e "
+const fs=require('fs');const L=fs.readFileSync('data/orders.csv','utf8').trim().split(/\r?\n/);const h=L.shift().split(',');
+const rows=L.map(l=>{const v=l.split(',');if(v.length!==5)throw 'bad '+l;return Object.fromEntries(h.map((k,i)=>[k,v[i]]))});
+const s=Date.parse('2026-11-01T00:00:00Z'),e=Date.parse('2026-12-01T00:00:00Z');
+const paidVals=new Set(rows.map(r=>r.paid));console.log('rows',rows.length,'paid values',[...paidVals]);
+const nov=rows.filter(r=>{const t=Date.parse(r.created_at);return t>=s&&t<e});
+console.log('nov ids',nov.map(r=>r.id).join(','));
+const f=c=>(c/100).toFixed(2);const by={};let T=0,P=0,U=0;
+for(const r of nov){const c=+r.amount_cents;if(!Number.isInteger(c))throw 'nonint';const b=by[r.customer]??={n:0,t:0,p:0,u:0};b.n++;b.t+=c;T+=c;if(r.paid==='yes'){b.p+=c;P+=c}else{b.u+=c;U+=c}}
+console.log('count',nov.length,'total',f(T),'paid',f(P),'unpaid',f(U),'customers',Object.keys(by).length);
+for(const [k,b] of Object.entries(by).sort((a,b)=>b[1].t-a[1].t))console.log(k,b.n,f(b.t),f(b.p),f(b.u));
+console.log('A+D unpaid',f(by['客户 A'].u+by['客户 D'].u),'paid ratio',(P/T*100).toFixed(1)+'%');
+console.log('future-dated (>2026-12-10T23:59:59Z):',rows.filter(r=>Date.parse(r.created_at)>Date.parse('2026-12-10T23:59:59Z')).map(r=>r.id).join(','));
+"

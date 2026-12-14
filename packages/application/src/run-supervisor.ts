@@ -150,16 +150,21 @@ function runsTestsIn(command: string, own: string, base: string): boolean {
 
 /**
  * 决定 83 的形状（delegableShape）在自己的目录 own 里成立：从 base 起按顺序走，cd 的目录要真实存在、在 own 之内（之后从它算），
- * 脚本文件要真实存在、在 own 之内；有一步不成立返回 false（问你）。
+ * 脚本文件、文本工具的文件操作数（决定 84）要真实存在、是文件、真实路径在 own 之内（符号链接指到外面的不算）；有一步不成立返回 false（问你）。
  */
 function shapeInOwnDir(steps: ShapeStep[], own: string, base: string): boolean {
   let dir = base;
+  const fileInside = (path: string) => {
+    const target = resolve(dir, path);
+    return !!statSync(target, { throwIfNoEntry: false })?.isFile() && isInsideReal(own, target);
+  };
   for (const step of steps) {
-    if (step.kind !== 'cd' && step.kind !== 'script') continue;
-    const target = resolve(dir, step.kind === 'cd' ? step.dir : step.path);
-    const stat = statSync(target, { throwIfNoEntry: false });
-    if (!(step.kind === 'cd' ? stat?.isDirectory() : stat?.isFile()) || !isInsideReal(own, target)) return false;
-    if (step.kind === 'cd') dir = target;
+    if (step.kind === 'script' && !fileInside(step.path)) return false;
+    if (step.kind === 'text' && !step.files.every(fileInside)) return false;
+    if (step.kind !== 'cd') continue;
+    const target = resolve(dir, step.dir);
+    if (!statSync(target, { throwIfNoEntry: false })?.isDirectory() || !isInsideReal(own, target)) return false;
+    dir = target;
   }
   return true;
 }
@@ -1657,7 +1662,9 @@ export class RunSupervisor {
       }
       if (readonlyWrites && READONLY_ROLE_OTHER_COMMANDS === 'ask_user') return this.askApproval(live, request, undefined);
       // 决定 83（评估开关后面）：这类命令里宿主排除不了的，交协调助手判；调研（有授权）和审阅（没有授权）一样走这里
-      const delegated = readonlyWrites && operation === 'run_command_in_worktree' && check === 'no' ? this.readonlyCommandAsk(live, request) : null;
+      // 决定 84：awk 的 ~ 和 /正则/ 让整条命令按词看像碰项目外（write_outside_worktree），这种也进来，由 readonlyCommandAsk 的第二层去掉认出的字面量再判项目外
+      const delegable = operation === 'run_command_in_worktree' || operation === 'write_outside_worktree';
+      const delegated = readonlyWrites && delegable && check === 'no' ? this.readonlyCommandAsk(live, request) : null;
       if (delegated) return this.askApproval(live, request, undefined, delegated);
       if (live.grant) return this.routeByGrant(live, request, readonlyWrites && operation === 'run_command_in_worktree' ? 'write_in_worktree' : operation);
     }
@@ -1704,7 +1711,7 @@ export class RunSupervisor {
     const steps = delegableShape(request.command);
     if (!steps || !shapeInOwnDir(steps, live.worktree!, request.cwd ?? live.worktree!)) return null;
     // 第二层：整条命令再过 readonlyDelegateBlock 和敏感路径
-    const block = readonlyDelegateBlock(request.command, { worktree: live.worktree!, cwd: request.cwd, isInside: isInsideReal });
+    const block = readonlyDelegateBlock(request.command, { worktree: live.worktree!, cwd: request.cwd, isInside: isInsideReal }, steps);
     if (block || this.touchesSensitive(live, request)) return null;
     return { op: 'run_commands', fingerprint: null, purpose: READONLY_COMMAND_PURPOSE(this.whoOf(live)), toCoordinator: true };
   }

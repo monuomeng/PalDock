@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { CommandArgs, PROFILE_MAX_CHARS } from '@paldock/contracts';
 import { describe, expect, it } from 'vitest';
-import { PROFILE_HEADING, ROLE_PROMPT_HEADING, coordinatorInstructions, delegateInstructions, mainInstructions, roleInstructions, withProfile, withRolePrompt, workBrief } from './prompts.js';
+import { EVAL_READONLY_CHECK_RULE, PROFILE_HEADING, ROLE_PROMPT_HEADING, coordinatorInstructions, delegateInstructions, mainInstructions, reviewPrompt, roleInstructions, withProfile, withRolePrompt, workBrief } from './prompts.js';
 
 const project = { name: 'PalDock', rootPath: 'D:\\PalDock' };
 const ROLES = [
@@ -92,5 +92,27 @@ describe('成员在自己副本里干活的说明（评估开关打开时才有�
     expect(workBrief(scope('worktree'), '（授权）', 'pd/t1', true).split('\n')[2]).toBe(foreground);
     expect(workBrief(scope('current'), '（授权）', null, true).split('\n')[2]).toBe(foreground);
     for (const mode of ['worktree', 'current'] as const) expect(workBrief(scope(mode), '（授权）', 'pd/t1', false)).not.toContain(foreground);
+  });
+});
+
+describe('只读的一轮核对时怎么跑命令（决定 84，评估开关打开时才有）', () => {
+  const rule =
+    '核对时先读文件、跑项目里现成的测试命令；要自己重算数字时，用一条只读的一行命令：node -e、python -c，或 awk、sort、uniq、cut、grep 这类，文件写相对路径，不要重定向到文件，不要用变量和 $( )。';
+  const scope = (writeDirs: string[]) => ({ workspaceMode: 'worktree', cwd: '/data/worktrees/t1', writeDirs }) as unknown as Parameters<typeof workBrief>[0];
+  const subject = { commitSha: null, baseCommit: 'HEAD', diffStat: null, handoff: null };
+  const node = { title: '核对报表', goal: '核对', paths: [] };
+
+  it('固定文字；审阅提示词紧跟「你是只读的审阅助手」那句，只读的工作方式紧跟「你只读」那句；可写的一轮没有', () => {
+    expect(EVAL_READONLY_CHECK_RULE).toBe(rule);
+    const review = reviewPrompt(node, subject, '验收依据', true).split('\n');
+    expect(review[review.indexOf('你是只读的审阅助手：不要修改、提交或删除任何文件。') + 1]).toBe(rule);
+    const brief = workBrief(scope([]), '（授权）', 'pd/t1', true).split('\n');
+    expect(brief[brief.indexOf('你只读：不修改、不提交、不删除任何文件。') + 1]).toBe(rule);
+    expect(workBrief(scope(['/data/worktrees/t1']), '（授权）', 'pd/t1', true)).not.toContain(rule);
+  });
+
+  it('开关关着：审阅提示词、工作方式都没有这一句', () => {
+    expect(reviewPrompt(node, subject, '验收依据', false)).not.toContain(rule);
+    expect(workBrief(scope([]), '（授权）', 'pd/t1', false)).not.toContain(rule);
   });
 });

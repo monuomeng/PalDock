@@ -77,7 +77,7 @@ export interface ReviewSubject {
  * 审阅 Run 的提示词：独立会话，只读。目标和验收标准来自计划节点，不带开发助手的对话。
  * 结论只能经 submit_review 交，说「通过」不算。
  */
-export function reviewPrompt(node: { title: string; goal: string; paths: readonly string[] }, subject: ReviewSubject, basis: string): string {
+export function reviewPrompt(node: { title: string; goal: string; paths: readonly string[] }, subject: ReviewSubject, basis: string, evalOn = coordinatorEvalOn()): string {
   const parts = [
     `请审阅子任务「${node.title}」的交付。子任务的目标（执行说明）：\n${node.goal}`,
     basis,
@@ -91,6 +91,7 @@ export function reviewPrompt(node: { title: string; goal: string; paths: readonl
   parts.push(
     [
       '你是只读的审阅助手：不要修改、提交或删除任何文件。',
+      ...(evalOn ? [EVAL_READONLY_CHECK_RULE] : []),
       '看完后必须调用 PalDock 的 submit_review 工具交结论：对照「验收依据」里用户的原话，做到了就 accept；否则 rework，并写清楚要改什么。',
       'requirementMet 必填：对照用户的原话做到了填 true，没做到填 false；reason 逐条写原话里的要求做到了什么、没做到什么。',
       '目标没有达成时不能 accept，哪怕交接把失败原因写得很准确（例如进程没起来、命令报错、缺文件）——如实报告失败不等于完成。重做也解决不了的（缺文件、要权限、要改配置、要用户取舍）用 blocked，写清楚卡在哪、用户可以怎么选。',
@@ -295,6 +296,13 @@ const EVAL_OWN_COPY_RULE = '这一轮的工作目录是你自己的副本，所�
 const EVAL_FOREGROUND_RULE = '命令和测试在前台跑完再看结果，不要放到后台再等输出。';
 
 /**
+ * 只读的一轮（审阅提示词、只读角色的「工作方式」）核对时怎么跑命令（评估开关打开时才有，决定 84，Willem 2026-12-14 09:14Z「放宽写法并加一句提示」）：
+ * 第五、六次探针都停在审阅助手自己写的核对命令上；这几种写法宿主认得、能交协调助手判，别的写法照旧问用户。
+ */
+export const EVAL_READONLY_CHECK_RULE =
+  '核对时先读文件、跑项目里现成的测试命令；要自己重算数字时，用一条只读的一行命令：node -e、python -c，或 awk、sort、uniq、cut、grep 这类，文件写相对路径，不要重定向到文件，不要用变量和 $( )。';
+
+/**
  * 角色会话的说明（2026-11-26 已定，按项目、按角色复用原生会话）：只在新建会话时发一次。
  * 每一轮另给这次子任务的任务包；工作目录每轮可能不同，以任务包里写的为准。
  */
@@ -332,7 +340,7 @@ export function workBrief(scope: TaskGrantScope, brief: string, branch?: string 
     );
   }
   if (scope.verify?.kind === 'commit') lines.push(`你要验证的是提交 ${scope.verify.sha}（上游的交付已经在里面）。`);
-  if (scope.writeDirs.length === 0) lines.push('你只读：不修改、不提交、不删除任何文件。');
+  if (scope.writeDirs.length === 0) lines.push('你只读：不修改、不提交、不删除任何文件。', ...(evalOn ? [EVAL_READONLY_CHECK_RULE] : []));
   lines.push('这一轮的授权：', brief);
   return lines.join('\n');
 }
