@@ -170,7 +170,8 @@ export class RequirementReviewService {
     const task = subtask && store.tasks.getTask(subtask.taskId);
     if (!subtask?.planId || !task) return;
     const current = store.requirements.current(task.id, subtask.id)?.version;
-    if (current !== undefined && this.gate().reverifying(subtask.id)) {
+    if (current !== undefined && this.gate().reverifyOpen(subtask.id)) {
+      this.gate().closeReverify(subtask.id);
       // 重新核对过了：审阅助手通过的记 PalDock，没过交给你、你点了通过的记你
       const work = store.runs.latestRun(subtask.id);
       const byUser = work ? store.runs.reviewsOfRun(work.id).findLast((r) => r.decision === 'accept')?.decidedBy === 'user' : false;
@@ -274,7 +275,8 @@ export class RequirementReviewService {
   /** 这一步在已经回了的卡片上、回了之后还没判：你的原话。 */
   private answeredCard(taskId: string, subtaskId: string): string | undefined {
     const last = this.cardsOf(taskId).filter((c) => c.steps.some((s) => s.subtaskId === subtaskId)).at(-1)?.action;
-    return last && (last.status === 'answered' || last.status === 'declined') ? (last.reply ?? '') : undefined;
+    // 「不做」不算你定的（监督线程审 fe0232b 第 3 条）：按协调助手记，照样受自动上限
+    return last?.status === 'answered' ? (last.reply ?? '') : undefined;
   }
 
   private asked(taskId: string, subtaskId: string): number {

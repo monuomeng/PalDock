@@ -278,6 +278,12 @@ export class IntegrationService {
     const temp = !kept && sha ? join(this.deps.dataRoot, 'merges', `recheck-${subtask.id}`) : null;
     if (temp) {
       mkdirSync(join(this.deps.dataRoot, 'merges'), { recursive: true });
+      // 上次没删掉的残留（中途重启、删除失败）先清掉，不然建不出来
+      if (existsSync(temp)) {
+        await removeWorktree(repo, temp).catch((error) => this.deps.log(`remove leftover ${temp} failed: ${errorText(error)}`));
+        rmSync(temp, { recursive: true, force: true, maxRetries: 5 });
+        await withWorktreeLock(repo, () => git(repo, ['worktree', 'prune']));
+      }
       await withWorktreeLock(repo, () => git(repo, ['worktree', 'add', '--detach', temp, sha!]));
     }
     try {

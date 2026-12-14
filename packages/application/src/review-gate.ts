@@ -12,7 +12,7 @@ import type { RunPlan } from './run-supervisor.js';
 import { handoffOf, nodeOf, nodeTitle } from './task-graph-scheduler.js';
 import { roleName } from './task-service.js';
 import { settleTask } from './transitions.js';
-import { MicroBatch } from './util.js';
+import { errorText, MicroBatch } from './util.js';
 
 /** 按项目设置的隔离方式，这个角色会不会改东西（只读角色没有改动要审，交付直接通过）。 */
 export const writableRole = (store: StorePort, workspaceId: string, role: string): boolean => store.projectSettings.role(workspaceId, role).isolation !== 'readonly';
@@ -395,7 +395,8 @@ export class ReviewGate {
       return { record: staged.record, events: [...moved.events, ...staged.events, ...settleTask(store, subtask.taskId)] };
     });
     this.deps.publish(reopened.events);
-    const failed = await this.deps.recheck?.(reopened.record);
+    // 检查命令没能跑起来（临时 worktree 建不出、git 出错）也交给你，不让这一步停在审阅中
+    const failed = await this.deps.recheck?.(reopened.record).catch((error: unknown) => `检查没能跑起来：${errorText(error)}`);
     const now = store.tasks.getSubtask(subtask.id);
     if (now?.status !== 'review' || now.gateStage !== 'review') return;
     if (failed) return this.reverifyFailed(now, work.id, failed);
@@ -416,11 +417,26 @@ export class ReviewGate {
     this.deps.noteReview?.(changed.record, 'to_user', reason);
   }
 
-  /** 这一步在为更正复核（决定 86，重新核对或交给你）：审的、等你判的是已经通过过的同一次交付，没有重做。 */
+  /**
+   * 这一步此刻正在为更正复核（决定 86，重新核对或交给你）：在审阅中，审的、等你判的是已经通过过的同一次交付，没有重做。
+   * 放弃了（失败）、又被改要求回到待做的都不算（监督线程审 fe0232b 第 1 条）。
+   */
   reverifying(subtaskId: string): boolean {
+    return this.deps.store.tasks.getSubtask(subtaskId)?.status === 'review' && this.reverifyOpen(subtaskId);
+  }
+
+  /** 为更正开始的复核还没收尾：最近一次工作 Run 上最后一条复核记录不是「收尾」（通过时 closeReverify 记）。 */
+  reverifyOpen(subtaskId: string): boolean {
     if (!coordinatorEvalOn()) return false;
     const work = this.deps.store.runs.latestRun(subtaskId)?.id;
-    return !!work && this.deps.store.audit.ofActor(`subtask:${subtaskId}`, 'requirement.reverify').some((e) => e.target === work);
+    const last = work ? this.deps.store.audit.ofActor(`subtask:${subtaskId}`, 'requirement.reverify').filter((e) => e.target === work).at(-1) : undefined;
+    return last !== undefined && last.result !== 'done';
+  }
+
+  /** 复核通过了：收尾，之后这一步不再算在复核中。 */
+  closeReverify(subtaskId: string): void {
+    const work = this.deps.store.runs.latestRun(subtaskId)?.id;
+    if (work) this.deps.store.audit.append(`subtask:${subtaskId}`, 'requirement.reverify', work, 'done');
   }
 
   private reverifyFailed(subtask: SubtaskRecord, runId: string, why: string): void {

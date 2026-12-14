@@ -29,6 +29,8 @@ interface Turn {
 /** 每一轮怎么做：返回 'hold' 就一直跑着，等用例调 finish；返回文件就先写进这一轮的工作目录再结束；否则按达成交接后结束（审阅轮交 reviewDecision 的结论）。 */
 let onTurn: (turn: Turn) => 'hold' | Record<string, string> | void = () => {};
 const turns: Turn[] = [];
+/** 重新核对前的检查命令换成这个（决定 86 用例：模拟检查命令起不来）；缺省用 IntegrationService.recheck。 */
+let recheckHook: ((subtask: SubtaskRecord) => Promise<string | undefined>) | undefined;
 /** 审阅这一轮交什么结论；缺省都通过。 */
 let reviewDecision: (turn: Turn) => 'accept' | 'rework' = () => 'accept';
 /** onTurn 里的断言失败了：这一轮按失败结束，until 立刻抛出它，不干等到超时。 */
@@ -113,6 +115,8 @@ let main: MainSessionRecord;
 let integration: IntegrationService | undefined;
 let delivery: DeliveryService | undefined;
 let review: RequirementReviewService;
+/** 这一次启动的事件分发（用例里另建的 TaskService 也走它）。 */
+let publishAll: (batch: PersistentEvent[]) => void;
 let interrupts: Extract<EphemeralEvent, { type: 'delivery.interrupt' }>[] = [];
 let closing = false;
 
@@ -147,6 +151,7 @@ async function boot(data: string) {
     delivery?.onEvents(batch);
     review.onEvents(batch);
   };
+  publishAll = publish;
   const log = () => {};
   gateway = new McpGateway({ store, publish, plans: () => plans, mentions: () => mentions, requirementReview: () => review });
   supervisor = new RunSupervisor({
@@ -181,7 +186,7 @@ async function boot(data: string) {
     publish,
     log,
     integration,
-    recheck: (subtask) => integration!.recheck(subtask),
+    recheck: (subtask) => (recheckHook ?? ((x) => integration!.recheck(x)))(subtask),
     noteReview: (subtask, step, reason) => review.note(subtask, step, reason),
   });
   review = new RequirementReviewService({ store, publish, gate: () => gate, poke: () => {}, log });
@@ -219,6 +224,7 @@ afterEach(async () => {
   turns.length = 0;
   onTurn = () => {};
   reviewDecision = () => 'accept';
+  recheckHook = undefined;
   // 后面没再调 until 的用例：onTurn 里的断言失败也要算这条没过
   const error = turnError;
   turnError = undefined;
@@ -738,6 +744,21 @@ describe('AU-10 写入角色做完后被改要求（真实 git 仓库）', { tim
     });
   }
 
+  // 决定 86（监督线程审 fe0232b 第 2 条）：重新核对的临时 worktree 上次没删掉，先清掉再建
+  it('重新核对的检查命令：工作目录清理了就在验收过的提交上建临时 worktree 跑；上次的残留先清掉', async () => {
+    await setup();
+    onTurn = (t) => (t.node === 'a' && t.purpose === 'work' ? { 'report.txt': '按月统计\n' } : undefined);
+    const check: CheckCommand = { executable: process.execPath, args: ['-e', "process.exit(require('fs').existsSync('report.txt') ? 0 : 1)"] };
+    const { taskId, node } = await runPlan([D], { a: check });
+    await until(() => store.tasks.getTask(taskId)?.status, (st) => st === 'succeeded', '任务完成');
+    git(join(root, 'repo'), 'worktree', 'remove', '--force', turnOf('a', 'work')!.request.cwd);
+    const leftover = join(root, 'data', 'merges', `recheck-${node('a')().id}`);
+    mkdirSync(leftover, { recursive: true });
+    writeFileSync(join(leftover, 'junk'), 'x');
+    expect(await integration!.recheck(node('a')())).toBeUndefined();
+    expect(existsSync(leftover)).toBe(false);
+  });
+
   const WHEN = { before: '开发还没重做完测试就交了', after: '开发重做完（重新通过）之后测试才交' } as const;
   for (const when of ['before', 'after'] as const) {
   it(`测试正在核对时开发被 @ 改要求重开，${WHEN[when]}：测试这一轮的结论作废（不算通过、不交给你），开发第二次合并后测试再来一轮`, async () => {
@@ -1117,6 +1138,75 @@ describe('决定 86 更正后已通过的步骤怎么复核（评估开关开着
     expect(node('e')()).toMatchObject({ status: 'review', gateStage: 'human' });
     expect(openCards()).toEqual([]);
     expect(markedKeys(taskId)).toEqual([]);
+  });
+
+  // 监督线程审 fe0232b 第 1 条：上游只有「此刻正在复核」才不让下游的结论作废
+  it('上游交给你后你放弃了：下游重新核对审过也不算通过（上游已经失败）', async () => {
+    await setup();
+    const { taskId, node } = await correctedAfterPass();
+    judgeStep(id(node('a')), 'unsure', '拿不准');
+    const view = new TaskService({ store, supervisor, dataRoot: join(root, 'data'), publish: publishAll } as ConstructorParameters<typeof TaskService>[0]);
+    view.recover(id(node('a')), node('a')().version, 'abandon');
+    expect(node('a')().status).toBe('failed');
+    expect(gate.reverifying(id(node('a')))).toBe(false);
+    judgeStep(id(node('b')), 'reverify', '再看看');
+    await until(() => turnOf('b', 'review'), Boolean, 'b 重审');
+    await until(() => node('b')().status, (st) => st !== 'review', 'b 审完');
+    expect(node('b')().status).not.toBe('succeeded');
+    expect(notesOf(taskId, 'reverified')).toEqual([]);
+  });
+
+  it('上游重新核对通过后又被改要求回到待做：下游这时审过的结论照旧作废（6c6b618 那条不被绕过）', async () => {
+    await setup();
+    const { taskId, node, memberOf } = await correctedAfterPass();
+    judgeStep(id(node('a')), 'reverify', '先核对 a');
+    await until(() => notesOf(taskId, 'reverified').length, (n) => n === 1, 'a 重新核对通过');
+    expect(gate.reverifying(id(node('a')))).toBe(false);
+    // b 的重审先停着；a 被登记一条改要求、回到待做，新一轮停着
+    onTurn = (t) => {
+      if (t.node === 'b' && t.purpose === 'review') return 'hold';
+      if (t.node === 'a' && t.purpose === 'reply') gateway.call(t.caller, 'record_requirement_change', {});
+      if (t.node === 'a' && t.purpose === 'work') return 'hold';
+      return undefined;
+    };
+    judgeStep(id(node('b')), 'reverify', '再看看 b');
+    const review = await until(() => turnOf('b', 'review'), Boolean, 'b 重审开始');
+    const m = say(taskId, memberOf('a'), '另外按周也出一份');
+    await until(() => mention(m.id).judgement, (j) => j === 'change', '登记了改要求');
+    await until(() => node('a')().status, (st) => st !== 'succeeded', 'a 回到待做');
+    gateway.call(review.caller, 'submit_review', { decision: 'accept', requirementMet: true, reason: '看过了' });
+    review.finish();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(node('b')().status).not.toBe('succeeded');
+    expect(notesOf(taskId, 'reverified').map((n) => n.subtaskId)).toEqual([id(node('a'))]);
+  });
+
+  // 监督线程审 fe0232b 第 2 条
+  it('重新核对时检查命令没能跑起来（抛错）：交给你，不停在审阅中', async () => {
+    await setup();
+    const { taskId, node } = await correctedAfterPass();
+    recheckHook = async () => {
+      throw new Error('worktree add failed');
+    };
+    judgeStep(id(node('a')), 'reverify', '再跑一遍');
+    await until(() => node('a')().gateStage, (g) => g === 'human', 'a 交给你');
+    expect(notesOf(taskId, 'failed')[0]?.reason).toContain('检查没能跑起来：worktree add failed');
+    expect(turnOf('a', 'review')).toBeUndefined();
+  });
+
+  // 监督线程审 fe0232b 第 3 条
+  it('超出上限的卡片你选了不做：之后协调助手交的结论按它自己的记，照样受 3 步上限', async () => {
+    await setup();
+    const { taskId, node } = await correctedAfterPass(chain('a', 'b', 'c', 'd'));
+    for (const key of ['a', 'b', 'c']) judgeStep(id(node(key)), 'reverify', `核对 ${key}`);
+    judgeStep(id(node('d')), 'reverify', 'd 也要看');
+    const card = openCards()[0]!;
+    store.userActions.close(card.id, card.version, 'declined', '先不管', null);
+    expect(judgeStep(id(node('d')), 'reverify', '还是要看').next).toContain('并进了给用户的卡片');
+    expect(notesOf(taskId, 'over_cap').at(-1)).toMatchObject({ subtaskId: id(node('d')), by: 'coordinator', reason: '还是要看' });
+    expect(turnOf('d', 'review')).toBeUndefined();
+    judgeStep(id(node('d')), 'still_valid', '算了');
+    expect(notesOf(taskId, 'still_valid').at(-1)).toMatchObject({ by: 'coordinator', reason: '算了' });
   });
 
   it('任务已经结束才更正：只标记、写回执，不唤醒、不复核，任务状态不变', async () => {
