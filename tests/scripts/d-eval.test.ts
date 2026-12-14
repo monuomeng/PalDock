@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { asksForRate, autoApprovable, CASES, deskDecisionOf, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate, stoppedByOf, scrubber, toolCallsOf, PROGRESS_ONLY_LINE, denialOf, DENY_LIMIT, toolOfApproval } from '../../scripts/ux/d-eval-plan.mjs';
+import { asksForRate, autoApprovable, CASES, deskDecisionOf, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate, stoppedByOf, scrubber, toolCallsOf, toolResultsOf, linesOfRun, PROGRESS_ONLY_LINE, denialOf, DENY_LIMIT, toolOfApproval } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -227,6 +227,27 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     expect(linesBetween(lines, '2026-12-10T01:01:00Z', null)).toEqual([lines[1], '坏行', lines[3]]);
   });
 
+  it('Claude 的会话行按回合归到 Run：回合从用户的话开始，开始时间落在 Run 起止之间的整个回合都算；找不到回合按时间切', () => {
+    const user = (t: string, content: unknown) => JSON.stringify({ type: 'user', timestamp: t, message: { role: 'user', content } });
+    const use = (t: string, id: string) => JSON.stringify({ type: 'assistant', timestamp: t, message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: id } }] } });
+    const lines = [
+      user('2026-12-10T01:00:00Z', '这是开工会'),
+      use('2026-12-10T01:00:10Z', 'k1'),
+      user('2026-12-10T01:00:20Z', [{ type: 'tool_result', tool_use_id: 'k1', content: '', is_error: false }]),
+      user('2026-12-10T01:00:30Z', [{ type: 'text', text: '[Request interrupted by user]' }]),
+      // 开工会那一轮的 Run 01:00:40 就结束了，回合里晚到的一行照样归它
+      use('2026-12-10T01:00:50Z', 'k2'),
+      user('2026-12-10T01:01:00Z', [{ type: 'text', text: '你负责的子任务：写报告' }]),
+      use('2026-12-10T01:01:10Z', 'w1'),
+    ];
+    const kickoff = linesOfRun(lines, 'claude', '2026-12-10T00:59:59Z', '2026-12-10T01:00:40Z');
+    expect(kickoff.by).toBe('turn');
+    expect(toolCallsOf(kickoff.lines, 'claude').map((c: { command: string }) => c.command)).toEqual(['k1', 'k2']);
+    expect(toolCallsOf(linesOfRun(lines, 'claude', '2026-12-10T01:00:45Z', null).lines, 'claude').map((c: { command: string }) => c.command)).toEqual(['w1']);
+    expect(linesOfRun([use('2026-12-10T01:00:10Z', 'x')], 'claude', '2026-12-10T01:00:00Z', null).by).toBe('time');
+    expect(linesOfRun(lines, 'codex', '2026-12-10T00:59:59Z', '2026-12-10T01:00:40Z')).toEqual({ lines: lines.slice(0, 4), by: 'time' });
+  });
+
   it('用量四项分开记、分开合计；护栏用的是前三项相加', () => {
     const t = tokensOf({ inputTokens: 80, cacheReadTokens: 1_000_000, cacheWriteTokens: 20_000, outputTokens: 7_000, runs: 3, usageRuns: 3 });
     expect(t).toEqual({ input: 1_020_080, output: 7_000, parts: { input: 80, cacheRead: 1_000_000, cacheWrite: 20_000, output: 7_000 }, runs: 3, usageRuns: 3 });
@@ -307,25 +328,31 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
 
   it('没过的轮次的工具调用明细：Bash 记命令原文和后台标记，只带路径的记路径，别的记参数；Codex 记调用参数', () => {
     const claude = [
-      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'npm test', run_in_background: true } }] } }),
-      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: '/home/demo/x.output' } }] } }),
-      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Monitor', input: { shell_id: 'b1' } }] } }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test', run_in_background: true } }] } }),
+      JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: '输出', is_error: false }] } }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't2', name: 'Read', input: { file_path: '/home/demo/x.output' } }] } }),
+      JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't2', content: '拒绝', is_error: true }] } }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't3', name: 'Monitor', input: { shell_id: 'b1' } }] } }),
       '不是 JSON',
     ];
     expect(toolCallsOf(claude, 'claude', (t: string) => t.replace('/home/demo', '~'))).toEqual([
-      { tool: 'Bash', command: 'npm test', background: true },
-      { tool: 'Read', path: '~/x.output' },
-      { tool: 'Monitor', input: '{"shell_id":"b1"}' },
+      { tool: 'Bash', command: 'npm test', background: true, result: 'ok' },
+      { tool: 'Read', path: '~/x.output', result: 'error' },
+      { tool: 'Monitor', input: '{"shell_id":"b1"}', result: 'none' },
     ]);
+    // 不记返回内容
+    expect(JSON.stringify(toolCallsOf(claude, 'claude'))).not.toContain('输出');
+    expect(toolResultsOf(claude, 'claude')).toEqual({ ok: 1, error: 1, returned: 0, none: 1 });
     const codex = [
-      JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'shell', arguments: '{"command":["ls"]}' } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'shell', call_id: 'c1', arguments: '{"command":["ls"]}' } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: 'x' } }),
       JSON.stringify({ type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', input: '*** Begin Patch' } }),
       JSON.stringify({ type: 'response_item', payload: { type: 'local_shell_call', action: { command: ['git', 'status'] } } }),
     ];
     expect(toolCallsOf(codex, 'codex')).toEqual([
-      { tool: 'shell', input: '{"command":["ls"]}' },
-      { tool: 'apply_patch', input: '*** Begin Patch' },
-      { tool: 'local_shell', command: '["git","status"]' },
+      { tool: 'shell', input: '{"command":["ls"]}', result: 'returned' },
+      { tool: 'apply_patch', input: '*** Begin Patch', result: 'none' },
+      { tool: 'local_shell', command: '["git","status"]', result: 'none' },
     ]);
   });
 

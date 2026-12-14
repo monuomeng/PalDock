@@ -50,7 +50,7 @@ import { homedir, tmpdir, userInfo } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, leftAfterStop, processTree, removeTemp, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, denialOf, deskDecisionOf, DENY_LIMIT, toolOfApproval, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, linesBetween, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, schedule, lastStepOf, REPORT_WRITERS, PROGRESS_ONLY_LINE, scrubber, stepsOf, stoppedByOf, STOPPED_TEXT, toolCallsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS } from './d-eval-plan.mjs';
+import { autoApprovable, CASES, denialOf, deskDecisionOf, DENY_LIMIT, toolOfApproval, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, linesOfRun, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, schedule, lastStepOf, REPORT_WRITERS, PROGRESS_ONLY_LINE, scrubber, stepsOf, stoppedByOf, STOPPED_TEXT, toolCallsOf, toolResultsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS } from './d-eval-plan.mjs';
 import { CARRIED_NOTE, isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { outsideReason } from '../../packages/domain/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
@@ -375,7 +375,7 @@ async function runRound(c, executor, timeoutMs) {
  * 没过的那一轮在删会话之前留的证据（只有名字、类别、状态和数字，不记正文和路径）：这一轮起的 Run 的执行器、用途（kickoff / reply / work / review）、
  * 结束状态、用量四项和工具调用次数；它们的审批（kind、grantOp、状态、交给谁、碰到的地方 own-worktree / project-main / elsewhere；
  * 命令审批另记工具名、命令形状和宿主为什么没直接放行的原因码），宿主自动处理的结论代码（审计里的 allow:… / deny:…），
- * 执行器会话里落在这次 Run 起止之间的工具名序列。地方按这次 Run 绑定的工作目录算（协调助手那一轮是项目主目录）。
+ * 执行器会话里这次 Run 的工具名序列（Claude 按回合归、找不到回合按起止时间，linesBy 记是哪种）和工具调用有没有结果的合计（toolResults）。地方按这次 Run 绑定的工作目录算（协调助手那一轮是项目主目录）。
  * 通过的轮次传 only（脚本替他批的审批 ID）：只留这几条审批，其余照旧。
  * 没过的轮次传 detail（第三次探针定不了因、证据随临时目录删掉了，监督线程 2026-12-10）：每条审批另记摘要和内容原文、
  * 每个 Run 另记工具调用明细（toolCallsOf）和宿主追问交接的次数；原文都先过 scrub（用户主目录、用户名换掉），只有演示仓库里的假数据。
@@ -393,7 +393,8 @@ function evidenceOf(from, { only = null, detail: full = false } = {}) {
       .all(from);
     return runs.map((r) => {
       const all = r.thread ? threadLines(r.runtime, r.thread) : null;
-      const lines = all && linesBetween(all, r.startedAt, r.endedAt);
+      const cut = all && linesOfRun(all, r.runtime, r.startedAt, r.endedAt);
+      const lines = cut?.lines ?? null;
       const own = r.cwd ?? repo;
       const approvals = db
         .prepare(`SELECT id, kind, grant_op AS grantOp, status, routed_to AS routedTo, summary, detail, cwd FROM approvals WHERE run_id = ? ORDER BY requested_at`)
@@ -418,6 +419,9 @@ function evidenceOf(from, { only = null, detail: full = false } = {}) {
         sessionRecorded: !!r.thread,
         usage: { input: r.input ?? 0, cacheRead: r.cacheRead ?? 0, cacheWrite: r.cacheWrite ?? 0, output: r.output ?? 0 },
         toolCalls: tools ? tools.length : null,
+        // 工具调用有没有结果（ok / error / returned / none，只记数字）；会话行按回合还是按时间归到这一轮（turn / time）
+        toolResults: lines ? toolResultsOf(lines, r.runtime) : null,
+        linesBy: cut?.by ?? null,
         approvals,
         hostDecisions: db.prepare(`SELECT result FROM audit_log WHERE actor = ? AND action = 'approval.auto' ORDER BY id`).all(`run:${r.id}`).map((a) => a.result),
         tools,

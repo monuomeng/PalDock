@@ -14,6 +14,7 @@
 //   [mock:ask-cd 目录]     （评估的假指令里）先要两条命令审批：跑那个目录里的 scripts/build-report.mjs、读 /etc/hostname，不管批没批接着按评估指令做
 //   [mock:ask-read] / [mock:ask-tool]（评估的假指令里）先要读 /etc/hostname（Read）/ 用 Monitor 的权限（ask-tool 写几次要几次），不管批没批接着按评估指令做
 //   [mock:review-inline 结果]（评估的假指令里，决定 83）审阅那一轮先要跑 node -e "console.log('[mock:desk 结果]')"，不管批没批接着交结论
+//   [mock:review-awk 结果]（评估的假指令里，决定 84）审阅那一轮先要跑 cat docs/report.md | awk '{n++} END {print n, "[mock:desk 结果]"}' | sort，不管批没批接着交结论
 //   [mock:unknown-request] 发一个未定义的控制请求
 //   [mock:withdraw]        请求审批后自己收回（control_cancel_request），然后完成
 //   [mock:slow]            缓慢输出约 10 秒，可被中断
@@ -233,6 +234,9 @@ async function runTurn(text, cwd) {
     // [mock:review-inline 结果]（决定 83）：审阅那一轮先要跑一段内联脚本（不在只读白名单里），不管批没批接着交审阅结论
     const inline = /\[mock:review-inline (\w+)\]/.exec(text)?.[1];
     if (inline && text.includes('submit_review 工具交结论')) await ask('Bash', { command: `node -e "console.log('[mock:desk ${inline}]')"` }, 'toolu_mock_inline');
+    // [mock:review-awk 结果]（决定 84）：审阅那一轮先要跑一条文本工具管道（awk 不在只读白名单里），不管批没批接着交审阅结论
+    const awk = /\[mock:review-awk (\w+)\]/.exec(text)?.[1];
+    if (awk && text.includes('submit_review 工具交结论')) await ask('Bash', { command: `cat docs/report.md | awk '{n++} END {print n, "[mock:desk ${awk}]"}' | sort` }, 'toolu_mock_awk');
     final = (await withMcp((call) => evalTurn(text, call, cwd, () => state.steered))) ?? '没有 PalDock 工具（缺 --mcp-config）';
   } else if (text.includes('[mock:args]')) {
     // 报告完整的启动参数（钉住评估开关关着时参数不变）

@@ -309,26 +309,55 @@ const PATH_KEYS = ['file_path', 'path', 'notebook_path'];
 /**
  * 执行器会话记录里的工具调用明细（没过的轮次用，toolNamesOf 的带参数版；监督线程 2026-12-10）：Claude 的 Bash / PowerShell 记命令原文和
  * 后台标记（run_in_background），带路径的工具记路径，别的（Monitor、ToolSearch……）记参数 JSON；Codex 记函数调用的参数。原文都先过 scrub。
+ * 每条另记 result（监督线程 2026-12-14：「宿主没有记录」的命令是执行了还是被拒看不出）：Claude 按 tool_use 的 id 找 tool_result，
+ * ok / error（is_error 为真）/ none（没有结果）；Codex 按 call_id 找 function_call_output，有是 returned、没有是 none（Codex 的输出不带 is_error）。
+ * 不记返回内容。
  */
 export function toolCallsOf(lines, runtime, scrub = (t) => t) {
+  const results = toolResultIndex(lines, runtime);
   const calls = [];
-  for (const line of lines) {
-    let entry;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue;
-    }
+  for (const entry of entriesOf(lines)) {
     if (runtime === 'claude') {
       const content = entry?.message?.content;
-      if (Array.isArray(content)) for (const b of content) if (b?.type === 'tool_use' && typeof b.name === 'string') calls.push(claudeCall(b.name, b.input ?? {}, scrub));
+      if (Array.isArray(content)) for (const b of content) if (b?.type === 'tool_use' && typeof b.name === 'string') calls.push({ ...claudeCall(b.name, b.input ?? {}, scrub), result: results.get(b.id) ?? 'none' });
     } else if (entry?.type === 'response_item') {
       const p = entry.payload ?? {};
-      if (p.type === 'function_call' || p.type === 'custom_tool_call') calls.push({ tool: p.name, input: scrub(typeof (p.arguments ?? p.input) === 'string' ? (p.arguments ?? p.input) : JSON.stringify(p.arguments ?? p.input ?? null)) });
-      else if (p.type === 'local_shell_call') calls.push({ tool: 'local_shell', command: scrub(JSON.stringify(p.action?.command ?? null)) });
+      const result = results.get(p.call_id) ?? 'none';
+      if (p.type === 'function_call' || p.type === 'custom_tool_call') calls.push({ tool: p.name, input: scrub(typeof (p.arguments ?? p.input) === 'string' ? (p.arguments ?? p.input) : JSON.stringify(p.arguments ?? p.input ?? null)), result });
+      else if (p.type === 'local_shell_call') calls.push({ tool: 'local_shell', command: scrub(JSON.stringify(p.action?.command ?? null)), result });
     }
   }
   return calls;
+}
+
+/** 工具调用有没有结果的合计（每一轮都记，只有数字）：{ ok, error, returned, none }。 */
+export function toolResultsOf(lines, runtime) {
+  const counts = { ok: 0, error: 0, returned: 0, none: 0 };
+  for (const call of toolCallsOf(lines, runtime)) counts[call.result]++;
+  return counts;
+}
+
+/** 能解析的行。 */
+function entriesOf(lines) {
+  return lines.flatMap((line) => {
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** 工具调用 id → 结果：Claude 是 tool_result 块（is_error 为真记 error），Codex 是 function_call_output / custom_tool_call_output。 */
+function toolResultIndex(lines, runtime) {
+  const out = new Map();
+  for (const entry of entriesOf(lines)) {
+    if (runtime === 'claude') {
+      const content = entry?.message?.content;
+      if (Array.isArray(content)) for (const b of content) if (b?.type === 'tool_result' && b.tool_use_id) out.set(b.tool_use_id, b.is_error === true ? 'error' : 'ok');
+    } else if (entry?.type === 'response_item' && /_output$/.test(entry.payload?.type ?? '') && entry.payload.call_id) out.set(entry.payload.call_id, 'returned');
+  }
+  return out;
 }
 
 function claudeCall(name, input, scrub) {
@@ -484,6 +513,36 @@ export function linesBetween(lines, from, to) {
     const t = at ? Date.parse(at) : NaN;
     return Number.isNaN(t) || (t >= start && t <= end);
   });
+}
+
+/**
+ * 这次 Run 的会话行（监督线程 2026-12-14：同一个会话的开工会轮和干活轮按时间切可能切错）：Claude 按回合切，回合从一条用户的话
+ * （内容是文字、不是 tool_result，也不是「[Request interrupted by user]」）开始，到下一条用户的话之前；取开始时间落在 Run 起止之间的回合，
+ * by 为 'turn'。找不到回合的开头（Codex，或会话记录里没有用户的话）照旧按时间切（linesBetween），by 为 'time'。
+ */
+export function linesOfRun(lines, runtime, from, to) {
+  if (runtime !== 'claude') return { lines: linesBetween(lines, from, to), by: 'time' };
+  const turns = [];
+  for (const line of lines) {
+    let entry = null;
+    try {
+      entry = JSON.parse(line);
+    } catch {}
+    if (entry && isUserPrompt(entry)) turns.push({ at: entry.timestamp ?? null, lines: [] });
+    turns.at(-1)?.lines.push(line);
+  }
+  if (turns.length === 0) return { lines: linesBetween(lines, from, to), by: 'time' };
+  const start = Date.parse(from);
+  const end = to ? Date.parse(to) : Infinity;
+  const inRun = (at) => at !== null && Date.parse(at) >= start && Date.parse(at) <= end;
+  return { lines: turns.filter((t) => inRun(t.at)).flatMap((t) => t.lines), by: 'turn' };
+}
+
+function isUserPrompt(entry) {
+  if (entry.type !== 'user' || entry.message?.role !== 'user') return false;
+  const content = entry.message.content;
+  if (typeof content === 'string') return true;
+  return Array.isArray(content) && content.length > 0 && content.every((b) => b?.type === 'text') && !content.some((b) => b.text === '[Request interrupted by user]');
 }
 
 /** 用量报告的合计行 → 这一轮记的：input 是护栏用的三项相加（新输入 + 读缓存 + 写缓存），parts 是四项分开的数。 */
