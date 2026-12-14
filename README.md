@@ -11,7 +11,7 @@
 - [文档目录](docs/README.md)：目录结构与每轮开发写哪些文档
 - [项目演进总表](docs/roadmap.md)：一期 / 二期、各阶段与工作项状态
 - 各阶段：[P0 技术验证](docs/phases/p0-technical-validation/README.md)、[P1 本地最小产品](docs/phases/p1-local-mvp/README.md)、[P2 外部渠道](docs/phases/p2-external-channels/README.md)、[P3 多助手协作](docs/phases/p3-multi-assistant/README.md)
-- 产品与设计：[产品范围与验收](docs/design/01-product.md)、[架构、模块与数据](docs/design/02-architecture.md)、[桌宠统筹与助手会话设计](docs/design/03-assistant-orchestration.md)、[安全、隐私与测试](docs/design/04-security-quality.md)、[Codex 与 Claude 协作开发规范](docs/design/05-ai-collaboration.md)、[外部项目调研与授权](docs/design/06-references.md)
+- 产品与设计：[产品范围与验收](docs/design/01-product.md)、[架构、模块与数据](docs/design/02-architecture.md)、[桌宠统筹与助手会话设计](docs/design/03-assistant-orchestration.md)、[安全、隐私与测试](docs/design/04-security-quality.md)、[Codex 与 Claude 协作开发规范](docs/design/05-ai-collaboration.md)、[外部项目调研与授权](docs/design/06-references.md)、[权限矩阵](docs/design/07-permission-matrix.md)
 - 架构决策记录：[ADR 0001 初始架构](docs/adr/0001-initial-architecture.md)、[ADR 0002 进程拓扑、任务板编排与多平台边界](docs/adr/0002-process-topology-and-task-board.md)
 - 操作指南：[配置飞书自建应用](docs/ops/feishu-app.md)、[申请 Telegram 测试 bot](docs/ops/telegram-bot.md)、[数据、备份与卸载](docs/ops/backup-and-uninstall.md)
 
