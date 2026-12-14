@@ -30,6 +30,7 @@ import {
   SOCKET_VALUES,
   TOOL_RULES,
   WEB_REQUEST_PARAMS,
+  YARN_FOREACH_VALUES,
   type Pass,
   type RemoteChangeKind,
   type ToolRule,
@@ -370,8 +371,11 @@ function runAt(words: readonly string[], i: number, env: readonly string[], dept
 /** yarn / pnpm / bun 不认识的子命令、run 后面的名字，可能是项目装的程序（yarn vercel --prod、bun run vercel）：当程序再认。 */
 function binOf(program: string, args: readonly string[], depth: number, env: readonly string[]): RemoteChange | null {
   if (!BIN_RUNNERS.has(program)) return null;
-  const at = firstOperand(args, 0, NPM_VALUE_OPTIONS);
-  const target = args[at] === 'run' ? firstOperand(args, at + 1, NPM_VALUE_OPTIONS) : at;
+  let at = firstOperand(args, 0, NPM_VALUE_OPTIONS);
+  // yarn workspace <名字> …、yarn workspaces foreach [选项] …：后面照样是 yarn 的子命令或项目里的程序
+  if (args[at] === 'workspace') at = firstOperand(args, at + 2, NPM_VALUE_OPTIONS);
+  else if (args[at] === 'workspaces' && args[at + 1] === 'foreach') at = firstOperand(args, at + 2, YARN_FOREACH_VALUES);
+  const target = args[at] === 'run' || args[at] === 'exec' ? firstOperand(args, at + 1, NPM_VALUE_OPTIONS) : at;
   return args[target] ? ofWords(args.slice(target), depth + 1, env) : null;
 }
 
@@ -631,20 +635,38 @@ const httpie: Classifier = (program, args) => {
  * 数据库客户端连的是不是别的机器（决定 85，Willem 12:14Z）：主机选项、选项里粘着的连接串、命令前的赋值，psql 族和 mongosh / mongo 还有位置参数，
  * 任何一处不是本机就算；主机写成变量、看不出来的也算（他的原话：无法明确判断的远程操作交给我）；完全没给主机的是本机。
  */
-function database(program: string, args: readonly string[], env: readonly string[]): RemoteChange | null {
+function database(program: string, words: readonly string[], env: readonly string[]): RemoteChange | null {
   const client = DB_CLIENTS[program]!;
-  const hosts = [...envHosts(env), ...optionHosts(args, client.host), ...inlineHosts(args, [...client.host, ...client.values])];
-  if (client.positional) for (const a of operands(args, [...client.values, ...client.host])) hosts.push(...positionalHosts(program, a));
+  const args = withoutRedirects(words);
+  const connection = client.connection ?? [];
+  const named = [...client.host, ...connection, ...client.values];
+  const hosts = [...envHosts(env), ...optionHosts(args, client.host), ...connectionOptionHosts(args, connection), ...inlineHosts(args, named)];
+  if (client.positional) for (const a of operands(args, named)) hosts.push(...positionalHosts(program, a));
   return hosts.some((h) => !isLocalHost(h)) ? at('remote_database', program) : null;
 }
 
+/** 重定向和它的目标不是参数（pg_dump app > $OUT 的 $OUT）。 */
+function withoutRedirects(args: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const redirect = REDIRECT.exec(args[i]!);
+    if (!redirect) out.push(args[i]!);
+    else if (!redirect[1]) i++;
+  }
+  return out;
+}
+
 const VARIABLE = /\$|%\w+%/;
-const CONNINFO_HOST = /(?:^|[\s?&])host(?:addr)?=/i;
+const CONNINFO_HOST = /(?:^|[\s?&])host(?:addr)?\s*=/i;
 const isConnection = (value: string): boolean => DB_URL.test(value) || CONNINFO_HOST.test(value);
 
 /** 主机选项的值：-h x、--host x、--host=x、粘连的 -hx；值是连接串的（redis-cli -u、mongo --uri）取里面的主机。 */
 const optionHosts = (args: readonly string[], names: readonly string[]): string[] =>
   optionValues(args, names).flatMap((value) => (isConnection(value) || VARIABLE.test(value) ? connectionHosts(value) : [value]));
+
+/** 值可以是连接串的选项（psql -d）：连接串和变量看主机，普通的值是库名。 */
+const connectionOptionHosts = (args: readonly string[], names: readonly string[]): string[] =>
+  optionValues(args, names).flatMap((value) => (isConnection(value) || VARIABLE.test(value) ? connectionHosts(value) : []));
 
 function optionValues(args: readonly string[], names: readonly string[]): string[] {
   const out: string[] = [];
@@ -691,10 +713,12 @@ function urlHosts(value: string): string[] {
  */
 function connectionHosts(value: string): string[] {
   if (VARIABLE.test(value)) return [value];
-  const params = [...value.matchAll(/(?:^|[\s?&])host(?:addr)?=['"]?([^\s&'"]*)/gi)].flatMap((m) => decoded(m[1]!).split(','));
+  const params = [...value.matchAll(/(?:^|[\s?&])host(?:addr)?\s*=\s*['"]?([^\s&'"]*)/gi)].flatMap((m) => decoded(m[1]!).split(','));
   if (!DB_URL.test(value)) return params;
-  const authority = value.replace(DB_URL, '').split(/[/?]/)[0]!.split('@').pop()!;
-  return [...authority.split(','), ...params];
+  // 主机段到 / ? 或 ;（sqlserver://host:1433;database=x）为止；postgres 主机段空着是本机默认（postgresql:///app），由 ?host= 决定
+  const authority = value.replace(DB_URL, '').split(/[/?;]/)[0]!.split('@').pop()!;
+  const hosts = authority === '' && /^postgres/i.test(value) ? [] : authority.split(',');
+  return [...hosts, ...params];
 }
 
 const decoded = (value: string): string => {

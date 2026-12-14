@@ -171,12 +171,19 @@ const DB_REMOTE: readonly string[] = ['psql -h db.example.com -c "select 1"', 'p
   'psql --dbname=postgres://app@db.example.com/app', 'pg_dump --dbname=postgres://app@db.example.com/app', 'pg_restore --dbname=postgres://app@db.example.com/app app.dump',
   'psql "hostaddr=10.0.0.5 dbname=app"', 'psql "postgresql://localhost/app?host=db.example.com"', 'psql "postgresql://localhost/app?hostaddr=10.0.0.5"',
   'mongosh db.example.com:27017/app', 'mongosh db.example.com/app', 'mongosh 192.168.1.5:27017', 'mongosh db.example.com', 'mongo db.example.com:27017/app',
-  'psql $DB_NAME', 'psql -d $DB', 'pg_dump $DB', 'mongosh $DB'];
+  'psql $DB_NAME', 'psql -d $DB', 'pg_dump $DB', 'mongosh $DB',
+  // 86 包前面补的
+  'yarn workspace api prisma migrate deploy', 'yarn workspace api run prisma migrate deploy', 'yarn workspace api exec prisma migrate deploy',
+  'psql "host = db.example.com dbname=app"', 'pg_restore -d $DB x.dump', 'psql -h ""'];
 const DB_LOCAL: readonly string[] = ['psql -h localhost', 'psql -U postgres -d app', 'psql postgres://127.0.0.1/app', 'mysql -uroot -e "select 1"', 'mysql -h localhost', 'redis-cli ping', 'redis-cli -h 127.0.0.1 -p 6380', 'mongosh', 'mongosh mongodb://localhost:27017/x', 'sqlcmd -S localhost', 'prisma migrate dev', 'prisma generate', 'pg_dump app > dump.sql', 'psql -h /var/run/postgresql app', 'psql -h ::1', 'psql -h [::1]:5432', 'psql -h 127.0.0.2', 'mysql -h 0.0.0.0', 'sqlcmd -S .', 'sqlcmd -S "(localdb)\\MSSQLLocalDB"', 'sqlcmd -S tcp:localhost,1433', 'prisma studio', 'npx prisma db push', 'DATABASE_URL=postgres://localhost/x prisma migrate dev', 'psql app', 'psql --help', 'mysql --version', 'docker exec db psql -h db.example.com',
   // 第二轮（监督线程 E、F、G）
   'mongosh app', 'mongosh localhost/app', 'mongosh localhost:27017/app', 'mongosh script.js', 'mongosh app scripts/seed.js',
   'DATABASE_URL=file:./dev.db prisma db push', 'DATABASE_URL="file:./dev.db" prisma migrate dev', 'DATABASE_URL=sqlite:///tmp/x.db prisma db push', 'DATABASE_URL=file:./dev.db npx prisma db push',
-  'redis-cli get $KEY', 'redis-cli set k "$v"', 'redis-cli keys "user:%id%"', 'mysql -uroot "$DB" < schema.sql', 'mysql -uroot $DB_NAME -e "select 1"', 'mysqldump $DB > dump.sql'];
+  'redis-cli get $KEY', 'redis-cli set k "$v"', 'redis-cli keys "user:%id%"', 'mysql -uroot "$DB" < schema.sql', 'mysql -uroot $DB_NAME -e "select 1"', 'mysqldump $DB > dump.sql',
+  // 86 包前面补的
+  'yarn workspace web build', 'yarn workspace web test', 'psql postgresql:///app', 'psql postgres:///app -c "select 1"', 'psql "postgresql:///app?host=/var/run/postgresql"', 'psql postgres://app@/app',
+  'pg_dump app > $OUT', 'pg_dump app > "$BACKUP_DIR/dump.sql"', 'psql app < $FILE', 'pg_restore -d app $DUMP', 'pg_restore -d app "$1"',
+  'DATABASE_URL="sqlserver://localhost:1433;database=app;user=sa" npx prisma db push'];
 
 /** 新规则的反例：左边该认，右边长得像但不该认。 */
 const LOOKALIKES: [rule: string, hit: string, miss: string][] = [
@@ -270,6 +277,16 @@ const LOOKALIKES: [rule: string, hit: string, miss: string][] = [
   ['redis-cli 位置参数里的变量不看', 'REDIS_HOST=$H redis-cli get k', 'redis-cli get $KEY'],
   ['mysqldump 位置参数里的变量不看', 'mysqldump -h db.example.com $DB', 'mysqldump $DB > dump.sql'],
   ['psql 位置参数里的变量还问', 'psql $DB_NAME', 'psql app'],
+  // 决定 86 包前面补的（监督线程推 bfe049e 时列的 6 条）
+  ['yarn workspace 后面跟项目里的程序', 'yarn workspace web vercel --prod', 'yarn workspace web build'],
+  ['yarn workspace run / exec', 'yarn workspace api exec prisma migrate deploy', 'yarn workspace api run test'],
+  ['yarn workspaces foreach', 'yarn workspaces foreach -A run vercel deploy', 'yarn workspaces foreach -A run build'],
+  ['conninfo 等号两边有空格', 'psql "host = db.example.com dbname=app"', 'psql "host = localhost dbname=app"'],
+  ['postgres 主机段空着由 ?host= 决定', 'psql "postgresql:///app?host=db.example.com"', 'psql "postgresql:///app?host=/var/run/postgresql"'],
+  ['postgres 主机段空着是本机', 'psql postgres://db.example.com/app', 'psql postgresql:///app'],
+  ['重定向目标不是参数', 'pg_dump $DB > dump.sql', 'pg_dump app > $OUT'],
+  ['pg_restore 的 -d 看连接串', 'pg_restore -d $DB x.dump', 'pg_restore -d app $DUMP'],
+  ['sqlserver 连接串主机段到分号为止', 'DATABASE_URL="sqlserver://db.example.com:1433;database=app" npx prisma db push', 'DATABASE_URL="sqlserver://localhost:1433;database=app;user=sa" npx prisma db push'],
 ];
 
 describe('决定 85 重发：监督线程的两批对抗清单', () => {

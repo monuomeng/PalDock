@@ -103,6 +103,8 @@ export const PASSES: Record<string, Pass> = {
 
 /** 包管理器不认识的子命令、run 后面的名字，都可能是项目装的程序（yarn vercel --prod、pnpm run wrangler deploy）：当程序再认一遍。 */
 export const BIN_RUNNERS = new Set(['yarn', 'yarnpkg', 'pnpm', 'bun']);
+/** yarn workspaces foreach 带值的选项。 */
+export const YARN_FOREACH_VALUES = ['--include', '--exclude', '--from', '-j', '--jobs'];
 
 /** 跑包里的程序：后面的第一个包名当程序（npx vercel、pnpm dlx vercel）。 */
 export const RUNNERS = new Set(['npx', 'bunx', 'uvx', 'pnpx']);
@@ -264,13 +266,15 @@ export const SOCKET_VALUES = ['-p', '-s', '-w', '-i', '-e', '-c', '-x', '-X', '-
 /**
  * 数据库客户端（决定 85，Willem 2026-12-14 12:14Z「连非本机的也问你」）：host 是写主机的选项（-h 可以粘连：-hdb.example.com），
  * values 是别的带值选项（跳过它们的值，免得把值当成连接串）。连接串和命令前的赋值见 DB_URL、DB_ENV。
- * positional：位置参数可以是连接串或地址（psql 族、mongosh / mongo），位置参数里的连接串和变量才看；别的客户端位置参数是库名、键、命令，只看主机选项和赋值。
+ * connection 是值可以是连接串的选项（psql 族的 -d / --dbname），值里的连接串和变量看。
+ * positional：位置参数可以是连接串或地址（psql、pg_dump、pg_dumpall、mongosh / mongo），位置参数里的连接串和变量才看；
+ * 别的客户端位置参数是库名、键、命令、文件（pg_restore 的位置参数是备份文件），只看主机选项、连接串选项和赋值。
  */
-export const DB_CLIENTS: Record<string, { host: readonly string[]; values: readonly string[]; positional?: true }> = {
-  psql: { positional: true, host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-c', '--command', '-f', '--file', '-o', '--output', '-v', '--set', '--variable', '-P', '--pset'] },
-  pg_dump: { positional: true, host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-f', '--file', '-F', '--format', '-n', '--schema', '-t', '--table', '-j', '--jobs'] },
-  pg_dumpall: { positional: true, host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-f', '--file', '-l', '--database'] },
-  pg_restore: { positional: true, host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-f', '--file', '-F', '--format', '-n', '--schema', '-t', '--table', '-j', '--jobs'] },
+export const DB_CLIENTS: Record<string, { host: readonly string[]; values: readonly string[]; connection?: readonly string[]; positional?: true }> = {
+  psql: { positional: true, connection: ['-d', '--dbname'], host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-c', '--command', '-f', '--file', '-o', '--output', '-v', '--set', '--variable', '-P', '--pset'] },
+  pg_dump: { positional: true, connection: ['-d', '--dbname'], host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-f', '--file', '-F', '--format', '-n', '--schema', '-t', '--table', '-j', '--jobs'] },
+  pg_dumpall: { positional: true, connection: ['-d', '--dbname'], host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-f', '--file', '-l', '--database'] },
+  pg_restore: { connection: ['-d', '--dbname'], host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-f', '--file', '-F', '--format', '-n', '--schema', '-t', '--table', '-j', '--jobs'] },
   mysql: { host: ['-h', '--host'], values: ['-u', '--user', '-P', '--port', '-e', '--execute', '-D', '--database', '-S', '--socket'] },
   mariadb: { host: ['-h', '--host'], values: ['-u', '--user', '-P', '--port', '-e', '--execute', '-D', '--database', '-S', '--socket'] },
   mysqldump: { host: ['-h', '--host'], values: ['-u', '--user', '-P', '--port', '-r', '--result-file', '-S', '--socket'] },
