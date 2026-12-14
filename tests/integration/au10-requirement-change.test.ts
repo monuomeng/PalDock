@@ -541,8 +541,8 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     a.finish();
   });
 
-  // 监督线程要原样告诉 Willem 的现状：更正不重开、不作废已经通过的步骤；更正之后才交的那一轮按「只认当前版本」交给你
-  it('更正之后（现状）：按被撤那一版做完、已经通过的步骤不重验；开工时版本更早、更正之后才交的那一轮交给你，原因写明版本', async () => {
+  // 监督线程要原样告诉 Willem 的：更正不重开、不作废已经通过的步骤；更正和改要求用同一个范围算「没看过」（监督线程 2026-12-14 定）
+  it('更正之后：按被撤那一版做完、已经通过的步骤不重验；和被撤那一步无关的步骤（开工时版本比那次改动还早）更正之后才交，直接通过、不交给你', async () => {
     await setup();
     const C: Node = { key: 'c', role: 'researcher', dependsOn: [] };
     onTurn = (t) => (t.purpose === 'work' && (t.node === 'c' || (t.node === 'a' && !turnOf('a', 'work', 1))) ? 'hold' : undefined);
@@ -562,11 +562,31 @@ describe('AU-10 改要求（评估开关开着）', { timeout: 30_000 }, () => {
     await new Promise((r) => setTimeout(r, 300));
     expect([node('a')().status, node('b')().status]).toEqual(['succeeded', 'succeeded']);
     expect([turnOf('a', 'work', 1), turnOf('b', 'work', 1)]).toEqual([undefined, undefined]);
-    // c 开工时是 v1，更正之后才交：按「只认当前版本」不算通过，交给你
+    // c 开工时是 v1（比 a 的改动还早），改动和更正它都没看过；但被撤的是 a 的、a 不是 c 的上游：直接通过
     c.finish();
-    await until(() => node('c')().gateStage, (g) => g === 'human', 'c 交给你');
-    const decided = store.db.get<{ payload: string }>(`SELECT payload FROM events WHERE aggregate_id = ? AND type = 'gate.decided' ORDER BY seq DESC LIMIT 1`, node('c')().id)!;
-    expect(JSON.parse(decided.payload).reason).toContain(`之后要求改成了 v${v3}`);
+    await until(() => node('c')().status, (st) => st === 'succeeded', 'c 通过');
+    expect(node('c')().gateStage).not.toBe('human');
+    await until(() => store.tasks.getTask(taskId)?.status, (st) => st === 'succeeded', '任务完成');
+  });
+
+  it('更正上游的改动时下游正在跑：这一轮的通过不算、交给你（不是作废重来：上游没有重做），原因写两个版本号', async () => {
+    await setup();
+    onTurn = (t) => (t.purpose === 'work' && ((t.node === 'a' && !turnOf('a', 'work', 1)) || t.node === 'b') ? 'hold' : undefined);
+    const { taskId, node, memberOf } = await runPlan([A, B]);
+    const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
+    const m = say(taskId, memberOf('a'), '只统计华东区');
+    await until(() => mention(m.id).status, (st) => st === 'delivered', '送达');
+    gateway.call(a.caller, 'record_requirement_change', {});
+    const v2 = store.requirements.current(taskId)!.version;
+    a.finish();
+    const b = await until(() => turnOf('b', 'work'), Boolean, 'b 按 v2 开工');
+    expect(store.launches.get(b.request.runId)?.requirementVersion).toBe(v2);
+    mentions.judge(m.id, 'question');
+    b.finish();
+    await until(() => node('b')().gateStage, (g) => g === 'human', 'b 交给你');
+    const decided = store.db.get<{ payload: string }>(`SELECT payload FROM events WHERE aggregate_id = ? AND type = 'gate.decided' ORDER BY seq DESC LIMIT 1`, node('b')().id)!;
+    expect(JSON.parse(decided.payload).reason).toContain(`按要求 v${v2} 做的，之后要求改成了 v${v2 + 1}`);
+    expect(turnOf('b', 'work', 1)).toBeUndefined();
   });
 
   it('等你判定的 @（这一轮失败）进待我处理和任务的「等你」，提醒一次；判了就消失；开关关着时不出现', async () => {
@@ -798,10 +818,10 @@ describe('AU-10 场景（评估开关开着）', { timeout: 60_000 }, () => {
     expect([node('a')().gateStage, node('c')().gateStage]).not.toContain('human');
   });
 
-  it('3 改历史要求时保留后面的决定：两个成员先后登记，更正前一个，新一版只撤它、保留后一个成员的改动', async () => {
+  it('3 改历史要求时保留后面的决定：两个成员先后登记，更正前一个，新一版只撤它、保留后一个成员的改动；之后 c 交付直接通过，a 交付交给你', async () => {
     await setup();
     onTurn = holdFirst('a', 'c');
-    const { taskId, memberOf } = await runPlan([A, B, C]);
+    const { taskId, node, memberOf } = await runPlan([A, B, C]);
     const a = await until(() => turnOf('a', 'work'), Boolean, 'a 开工');
     const c = await until(() => turnOf('c', 'work'), Boolean, 'c 开工');
     const v1 = store.requirements.current(taskId)!;
@@ -816,8 +836,15 @@ describe('AU-10 场景（评估开关开着）', { timeout: 60_000 }, () => {
     const now = store.requirements.current(taskId)!;
     expect(now).toMatchObject({ kind: 'correction', version: vc!.version + 1, body: `${v1.body}\n\n${vc!.body.slice(va!.body.length + 2)}`, sourceMessageIds: [...v1.sourceMessageIds, mc.messageId] });
     expect(mention(mc.id).judgement).toBe('change');
-    a.finish();
+    // 接着做完（监督线程 2026-12-14 定：更正和改要求用同一个范围）：c 自己登记的改动还在、被撤的是 a 的，c 交付直接通过；
+    // a 开工时是 v1，被撤的正是它自己这一步的：交给你，原因写两个版本号
     c.finish();
+    await until(() => node('c')().status, (st) => st === 'succeeded', 'c 通过');
+    expect(node('c')().gateStage).not.toBe('human');
+    a.finish();
+    await until(() => node('a')().gateStage, (g) => g === 'human', 'a 交给你');
+    const decided = store.db.get<{ payload: string }>(`SELECT payload FROM events WHERE aggregate_id = ? AND type = 'gate.decided' ORDER BY seq DESC LIMIT 1`, node('a')().id)!;
+    expect(JSON.parse(decided.payload).reason).toContain(`按要求 v${v1.version} 做的，之后要求改成了 v${now.version}`);
   });
 
   it('4 成员正在跑时调整范围，然后重启服务：待判定、已登记的版本、送达状态都接得上', async () => {

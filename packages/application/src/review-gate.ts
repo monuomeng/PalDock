@@ -1,4 +1,4 @@
-import type { AutoDecisionKind, PersistentEvent, RunRecord, RunResultRecord, StorePort, SubtaskRecord, TaskRecord } from '@paldock/contracts';
+import type { AutoDecisionKind, MentionRecord, PersistentEvent, RunRecord, RunResultRecord, StorePort, SubtaskRecord, TaskRecord, TaskRequirementRecord } from '@paldock/contracts';
 import { AgentRole } from '@paldock/contracts';
 import { HOSTED_PENDING, type HostedProcessRecord } from '@paldock/contracts';
 import { checkFailedText, gateAfterReview, gateAfterWork, P1_DEFAULTS, REASON, runMachine } from '@paldock/domain';
@@ -355,6 +355,8 @@ export class ReviewGate {
   /**
    * 只认当前版本（AU-10，评估开关后）：这次 Run 开工之后要求又改过、而且改的是这一步或它的上游，返回两个版本号。
    * 不算的：改的是别的分支上的步骤；是这次 Run 自己登记的改动（它看过新版本）；开工时没记版本（改版前的 Run）。
+   * 更正（监督线程 2026-12-14 定，和改要求用同一个范围）：更正那一版按被撤的那条 @ 是哪一步的算，被撤的改动那一版也按它的 @ 算（不看判定，
+   * 不套用「自己登记的」豁免）；在这一步和上游之外的不算。被撤的是哪条看不出来（前一版和它的来源消息差不出、找不到 @）时照旧算没看过。
    */
   private staleVersion(task: TaskRecord, subtask: SubtaskRecord, runId: string): { used: number; current: number; upstreamOnly: boolean; upstream: string } | undefined {
     const { store } = this.deps;
@@ -364,13 +366,32 @@ export class ReviewGate {
     if (used === null || current === undefined || used >= current) return undefined;
     const mentions = store.mentions.ofTask(task.id);
     const upstream = upstreamOf(store.plans.graph(task.id), subtask.id);
-    const mentionOf = (r: { kind: string; sourceMessageIds: readonly number[] }) =>
-      r.kind === 'change' ? mentions.find((m) => m.judgement === 'change' && m.messageId !== null && m.messageId === r.sourceMessageIds.at(-1)) : undefined;
-    const unseen = store.requirements.list(task.id).filter((r) => {
+    const all = store.requirements.list(task.id);
+    // 同一条消息可能有好几行 @（重发的只有新发的那行带判定）：有判为改要求的取它，否则取任意一行（只看是哪一步的）
+    const rowOf = (messageId: number | undefined) => {
+      const rows = messageId === undefined ? [] : mentions.filter((m) => m.messageId === messageId);
+      return rows.find((m) => m.judgement === 'change') ?? rows[0];
+    };
+    const mentionOf = (r: { kind: string; sourceMessageIds: readonly number[] }) => {
+      const m = r.kind === 'change' ? rowOf(r.sourceMessageIds.at(-1)) : undefined;
+      return m?.judgement === 'change' ? m : undefined;
+    };
+    /** 更正那一版撤掉的 @：前一版的来源消息里有、它自己没有的那些；差不出、或有一条找不到 @ 时返回 undefined（照旧算没看过）。 */
+    const withdrawnBy = (r: TaskRequirementRecord) => {
+      const previous = all.filter((x) => x.version < r.version).at(-1);
+      const gone = (previous?.sourceMessageIds ?? []).filter((id) => !r.sourceMessageIds.includes(id)).map(rowOf);
+      return gone.length > 0 && gone.every((m) => m !== undefined) ? (gone as MentionRecord[]) : undefined;
+    };
+    const unseen = all.filter((r) => {
       if (r.version <= used || r.status !== 'active' || (r.subtaskId !== null && r.subtaskId !== subtask.id)) return false;
+      if (r.kind === 'correction') {
+        const withdrawn = withdrawnBy(r);
+        return !withdrawn || withdrawn.some((m) => upstream.has(m.subtaskId));
+      }
       if (r.kind !== 'change') return true;
-      const mention = mentionOf(r);
+      const mention = rowOf(r.sourceMessageIds.at(-1));
       if (!mention) return true;
+      if (mention.judgement !== 'change') return upstream.has(mention.subtaskId);
       return upstream.has(mention.subtaskId) && !(mention.adoptedRunId === runId && mention.judgedBy === 'assistant');
     });
     if (unseen.length === 0) return undefined;
