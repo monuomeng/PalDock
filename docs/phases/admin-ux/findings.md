@@ -1612,3 +1612,40 @@ render-checks 新增 1 条（按钮只对正在干活的成员出、空说明不
   - 一、开关后面，step_passed 也像 @ 那样记下来不开轮，带到下一次真正的协调助手轮次（两个执行器都适用，每次约省 30 万；风险是这一步通过后要马上告诉用户的会晚到下一轮）。
   - 二、开关后面，进度回报那一轮给 Claude 加 --disallowedTools 去掉读文件和命令工具，只留 PalDock 的工具（Codex 不能按轮禁用；只适合 step_passed）。
 - **命令检测交给协调助手看**（Willem 2026-12-10 10:10Z 问「命令检测能不能不用程序、让协调助手去看」）：监督线程答的是两层一起用。程序规则管两头：确定可以放行的、必须问他的。中间拿不准的交协调助手判断，协调助手也拿不准再转他。Willem 还没说要不要做。
+
+## 决定 83：只读角色的核对命令交协调助手判（2026-12-14，评估开关后面，没推送）
+
+- **谁定的**：第五次探针（fca2bcb）审阅那一轮的 `cd "<work>/shopdemo-1" && node -e '…'` 问了 Willem（只读角色、没有任务授权，内联脚本不在只读白名单里）。Willem 2026-12-14 打字「协调助手来判吧」「其他的按你的来」，监督线程 02:51Z 给了范围。
+- **交给谁、怎么认出这一类**：只读角色（审阅没有授权、调研有授权）的 Claude 命令，宿主判不是只读（readOnlyCheck 是 no，说不准的 uncertain 照旧）、不是跑测试、操作类是 run_command_in_worktree 的，开关开着时交协调助手在代批席位里判。审批记成 grantOp run_commands：项目授权里跑命令本来就是 allowed，别的路径从来不会拿它来问，所以按它认出这一类。不带指纹：协调助手填 scope task 也只批这一次，你在桌面也不能选「本任务内同范围都允许」。协调助手不在（服务没开代批、项目没有主会话）或项目设成「我来批」的，照旧问你。
+- **decideApproval 没改**：它本来就只认「交给它的、不敏感、带 grantOp 或项目外只读」的审批。变宽的只有提问这一侧：多了一种 grantOp 会交给它；别的请求交不交给它、它能不能判，一处没动。
+- **第一层：只交这两种形状**（domain delegableShape；监督线程 2026-12-14 审 d530c88：第二批 70 条里还有 59 条会交出去，「列出不交的」封不住，边界反过来）。整条命令按引号外面的 ; && || | 分段，每一段只能是：
+  - 只读的一段：readOnlyCheck 认为只读，单引号以外没有 $；或 cd 一个目录（写法同跑测试的 cd），宿主按真实路径核对目录存在、在这一轮自己的目录里，之后的相对路径从它算；
+  - 解释器跑脚本，两种写法：
+    - node / python / python3 / py 加 -e / -p / --eval / --print / -c 和一段带引号的内联脚本（双引号里不许 $ 和反引号），**后面不许再有任何参数**；
+    - 一个相对路径的脚本文件（路径里不许有 node_modules 和点开头的段，例如 .bin、.git、.venv；宿主核对它真实存在、是文件、在自己目录里），外加普通参数（不含 $、引号、通配符，不以 @ 开头）。
+  - 为什么内联脚本后面不许带参数（监督线程 2026-12-14 审 15467d6，在容器里用 node 22 实测）：node 会把 -e '…' 后面的参数当成自己的选项。`node -e '…' -r ./pre.js` 真的预加载了 pre.js；`--inspect-brk=127.0.0.1:0` 真的开了调试端口；不认识的 --foo 报 bad option。所以 -r / --require / --import / --experimental-loader、--inspect、--env-file、--watch 跟在后面都会改变 node 的行为。python 也一样处理，简单一致。脚本文件后面的 @x 在 PowerShell 里是把变量展开成参数，也不认；`node node_modules/.bin/tsc` 等于跑别的程序，所以路径里有 node_modules 和点开头的段也不认。
+  - 段尾可以带 2>&1；至少一段是解释器跑脚本。别的程序（npm / make / tsc / powershell / bash / sh / cmd、编辑器、资源管理器、剪贴板、没列的任何程序）、命令或参数位置的变量展开、重定向到文件、后台（单个 &）、-m / -r 这类解释器选项，一律不交，照旧问你。
+  - 比 Willem 说的「自己目录里的普通命令」窄（会多问他几次），是监督线程的取舍，由它告诉 Willem。
+- **第二层：两层都过才交**（domain readonlyDelegateBlock 对整条命令，加上敏感路径；监督线程审 fb6bcf8 后补全，审 d530c88 后再补起进程、非字面量 require / import 和几种写法。集成测试逐类断言开关开着和关着结果一样，domain 每类至少 3 种写法）：
+  - outside：碰到工作目录以外（outsideReason 任何一条：绝对路径、..、~、环境变量、PowerShell 驱动器等；`> /dev/null` 也因此照旧问你）；
+  - 敏感路径（touchesSensitive，例如 .env、git 凭据）；
+  - delete：单个文件也算（rm、del、Remove-Item、unlink、find -delete、git clean / git rm，脚本里的 rmSync、unlinkSync、rmtree 之类）；
+  - network：classifyCommand 认的，加网址、ssh / ping 这类；脚本里的 fetch(，引号（含反引号）里的 http / https / net / dgram / tls / dns / got / ws 模块名；python 的 http.client、http.server、urllib、requests、httpx、aiohttp、socket、ftplib；node 的 undici、axios、node-fetch；
+  - install：classifyCommand 认的，加 npx、npm exec、pnpm dlx、pip、brew 这类，deno / bun 的 npm: 和 jsr:；
+  - git_history：推送、合并、改写历史；git：命令里（含脚本字符串里）出现 git 这个词就不交（审出 git config、remote set-url、branch、gc、credential fill 等清单列不全，改成认这个词；只读的 git 命令走只读放行，到不了这里）；
+  - message：往外发消息（gh、glab、邮件、飞书 / Telegram / Slack 字样）；
+  - env：读环境变量（process.env、os.environ、os.getenv），里面可能有密钥，读出来再打印就泄露了（审 15467d6 补）；
+  - write：认得出的写——引号外的重定向到文件（2>&1、>$null、NUL 除外；=> >= 不算）、tee、sed -i / perl -i、mv / cp / ren / move / copy / xcopy / robocopy、truncate、touch、mkdir / md / New-Item、Set-Content / Add-Content / Clear-Content / Out-File / Export-*、chmod / chown / icacls / attrib、ln / mklink、patch、tar x / unzip / Expand-Archive，脚本里的 writeFile / appendFile / createWriteStream / copyFile / rename / mkdir、open(…, 'w' / 'a' / '+')，openSync / writeSync / truncate / chmod / chown / utimes / link / fs.cp、shutil.、os.replace 之类、sqlite3.connect、setup.py、.NET 的 [IO.File]:: 这类。短命令名只在命令位置认（开头、; & | 之后），免得误认路径里的 .md；
+  - system：sudo / runas、kill / taskkill / Stop-Process / pkill、shutdown / Restart-Computer、reg / schtasks / crontab / setx / sc / Set-ItemProperty / Set-ExecutionPolicy、docker / kubectl、Start-Process / start、nohup、结尾的 &；
+  - indirect：看不到实际执行的内容——eval、iex / Invoke-Expression、source / 点号执行、-EncodedCommand、脚本里的 new Function，单引号以外的 $( )、反引号和 <( )；脚本里起进程的（child_process、spawn、exec( / execSync / execFile、fork(、subprocess、os.system、popen、xargs），require( / import( 后面不是带引号的字面量的；process.binding / dlopen、__import__、importlib、ctypes、getattr(、globalThis[（审 15467d6 补）。node 的 --eval 选项不算 eval（以前误判成 indirect），脚本里的 eval( 照旧不交；
+  - 敏感路径：内联脚本里读 .env 这种，两层都过，只靠敏感路径拦（集成测试有这一条）。
+  - 改文件照旧 deny:readonly；说不准的只读照旧走原来的路；个人空间那一轮照旧 deny:personal_readonly；单人模式改完后的审阅是对话任务、没有协调助手可交，照旧问你（都有用例）。
+  - **剩下的风险（如实说）**：两层都只看文本。内联脚本里拼接出来的写法（`require('f'+'s')` 被第二层按非字面量拦了，但 `fs['write'+'FileSync']`、`"ht"+"tps"`、getattr 这类拼出来的名字认不出）只能靠协调助手判断；自己目录里的脚本文件，宿主只核对它在哪，不看里面写了什么，内容全靠协调助手读。放行以后脚本实际做什么，宿主管不住（和开发角色自动放行的命令一样），只有下面的兜底对比事后提醒。两层认得宽，误伤只是照旧问你。
+- **协调助手看不全的不让它判**：
+  - 以前：唤醒里的「请求内容」截前 800 字；命令里的换行原样出现在唤醒里，回车、零宽字符、改写显示方向的字符也原样带过去，看到的和执行的可能不是一回事；超过 800 字的后半截协调助手看不到。
+  - 现在这一类：命令超过 2000 字（READONLY_DELEGATE_MAX）的不交；有 HIDDEN_CHARS 里的字符的不交——\p{C}（控制、格式含零宽 / 改方向 / 标签字符 U+E0000–E007F、私用区、未分配）、行和段分隔符、非 ASCII 空格（U+00A0、1680、2000–200A、202F、205F、3000）、变体选择符（U+FE00–FE0F、U+E0100–E01EF）、U+034F、韩文填充（U+115F、1160、3164、FFA0）；中文照常能交。审批内容不是整条命令的（不是 Claude 适配器给的）也不交。交出去的在唤醒里给全文，写明字数和「没有截断」；执行器自述的理由压成一行、去掉这些字符（visibleLine），最多 300 字。别的代批照旧截 800 字。
+  - 选这条而不是「全文上限以内都给、超了再问你」：2000 字以内已经覆盖常见的核对脚本；带换行的多行脚本人读着也容易漏，宁可多问。
+- **唤醒里只给这一类加一句**（钉住）：「这是只读角色要跑的命令：确认它不写文件、不联网、不碰项目外的路径才 allow；看不出来就 unsure」。
+- **兜底对比**（只提醒）：只读角色这一轮开始和结束时比工作区。在项目目录里干活的用已有的开工快照；在工作树里干活的另拍一份，收尾时在后台比。变了记一条审计 readonly.changed（结果 `notice:readonly_changed:个数`，文件名最多列 20 个），团队动态里显示「可能是同时在跑的其他步骤改的；只是提醒，不算失败」。不判失败，不拦任何东西。
+- **评估脚本的判定**（Willem 同意）：交给协调助手判的（routed_to = coordinator）脚本不点、等结果。允许的接着跑，不算卡片；拒绝的成员接着做；拿不准、超时、这一轮没给决定的回到「等你批」，照原来的规则这一轮停下（approvalsOther）。每次记 delegations：命令（过 scrub）、结果、依据、判它那一轮协调回合的用量四项和秒数。只限这一类（grantOp run_commands、不是读）；别的代批（例如调研读项目外文件）照第 81 条原样（监督线程审后定）。device-checks 没有受影响的段（S8 只读那段开关关着）。
+- **开关打开会多出的**（加进开关改动清单）：只读角色命令交协调助手判（run-supervisor readonlyCommandAsk 的开关判断）；只读角色前后对比（readonlyWatched 的开关判断）。去掉开关时这两处不再看开关，测试里开关关着的对照（调研「问你:write」、审阅「问你:null」，兜底对比关着时不记）删掉。
