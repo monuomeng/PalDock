@@ -1673,3 +1673,38 @@ Willem 12-14 07:51Z 转来，监督线程在 b2b38bf 上用临时用例复现了
   3. 两个成员先后登记，更正前一个：新一版只撤它，后一个成员的改动保留；之后 c 交付直接通过，a 交付交给你。
   4. 成员正在跑时调整范围后重启服务（同一个数据目录重开，按启动顺序收拾、恢复、核对 @）：送达、判定、版本都接得上；被打断那一轮没判的追问照旧等你判，判了才放行。
   5. 协调助手给运行中的任务提新一版计划（改一个节点、加一个节点）并确认：要求版本不回退，新节点和改过的节点按它开工；验收依据只给测试和审阅（调研节点的提示里本来就没有这一段）。
+
+## 决定 84：文本工具管道也交协调助手判，引号里的多行脚本能交（2026-12-14，评估开关后面，没推送）
+
+- **谁定的**：第六次探针（b2b38bf）审阅那一轮的 awk 管道 `cd … && cat data/orders.csv | awk … | cut … | sort | uniq -c; awk … data/orders.csv; …` 照旧问了 Willem（awk 不是决定 83 认的形状，0 次交协调助手）。Willem 2026-12-14 09:16Z 在卡片上选「放宽写法并加一句提示」，监督线程 09:19Z 给了边界；之后用设备取回的六次探针命令原文追加了两条（引号里的换行、只读的 git 段）。全部在评估开关后面，出厂行为不变。
+- **第一层多一种段：文本工具**（domain text-tools.ts，delegableShape 的 kind 'text'）。每个工具只认白名单里的选项，认不出的写法不再退回去按只读命令认：
+  - awk：只认 -F、-v 名字=值（值里没有 $），程序必须是一整段单引号串；程序里不许 system、getline、ENVIRON、PROCINFO、ARGV / ARGC、@（@include 之类）、单个 |（管道到命令）、|&、/inet/、/dev/，第一个 print / printf 之后不许再出现 >（往文件写；之前的 > 是比较）。-f、-i inplace、双引号程序都不认。
+  - cut：-d（一个字符）、-f / -c / -b 列表、-s、--complement。sort：-nrufbghVsM 组合、-k、-t（一个字符）；-o、--output、--compress-program、-T 不认。uniq：-cdui、-f / -s / -w 数字，最多一个文件（第二个是输出文件）。grep：-cinvwxohHlLqsEF 组合、-m / -A / -B / -C 数字、-e 模式；-r / -R / -f / --include 不认。tr：-dsc，一到两个字符集，不带文件。sed：-n / -E / -r 和一段单引号脚本，只认 p、d、=、q、打印行号和 s///（标志只许 g、数字、p、I），按 ; 分开逐条认；-i、w、e、r、s///w、s///e、-f 都不认。jq：-rcseSjan、--arg 名字 值，单引号过滤器或 `.`；过滤器里不许 env、$ENV、include、import、input_filename、$__loc__、getpath；--rawfile、--slurpfile、-f 不认。
+  - 通用：单引号以外不许 $、反引号、输入重定向（<、<( )）、环境变量前缀（LC_ALL=C sort …）。文件操作数只能是不带引号的相对路径，没有 .. 和点开头的段（.env、.git/config 都不行）；宿主按真实路径核对每一个都存在、是文件、在这一轮自己的目录里（符号链接指到外面的、目录、不存在的都不交）。没有文件操作数的段必须接在管道后面（不然是读标准输入、挂住）。
+  - tee、xargs、find、perl 不是文本工具段，照旧不交。只读的段（cat、head、wc、git status 等）可以混在里面；至少要有一段是内联脚本、脚本文件或文本工具。
+- **第二层（我做的边界取舍，请监督线程看）**：awk 的 `~`（正则匹配）和 `/^2026-11/`（正则）被「项目外」那条当成家目录和绝对路径，探针 6 那条因此在第二层返回 outside。改法：第一层认出的字面量（awk 程序、sed 脚本、grep 模式、-F / -t / -d 的分隔符、tr 字符集、jq 过滤器）只在「项目外」这一类（outsideReason、classifyCommand）里换成空串再查，别的类都照原文查——字面量里出现 curl、git、writeFile 照旧拦（有用例）。理由：这些字面量不会被当成路径读写（读文件只从核对过的文件操作数，getline、system、重定向、sed 的 w / r 都不认）。这比监督线程事先同意的「print 之后的 > 不算」宽，所以单独写在这里。只在交协调助手这条路上用，outsideReason 本身没改。
+  - 同样的原因，宿主一开始算的操作类会是 write_outside_worktree（不是 run_command_in_worktree）；只读角色这一支现在两种都进 readonlyCommandAsk，由它的第二层（去掉认出的字面量）再判项目外，真碰项目外的照旧不交（集成测试有绝对路径、..、符号链接这几条，开关开着和关着一样）。
+- **引号里的换行**（监督线程 2026-12-14，用设备取回的原文测出）：探针 5 审阅那条是多行的 node -e（单引号里带换行，737 字），决定 83 的第二层把换行当看不见的字符返回 hidden，推上去以后原命令照样不会交。现在：
+  - 第一层：引号外的换行（LF、CR）等于另起一条命令，整条不认；换行只许在内联脚本、awk / sed / jq 的单引号程序里面（只读段、cd、脚本文件、grep 模式、tr 字符集里带换行都不认）。
+  - 第二层：引号里的 LF、CRLF、Tab 换成空格再查（按和分段同样的引号规则），各类按一行的写法判；单独的 CR、引号外的 Tab、别的控制字符和不可见字符照旧 hidden。交给协调助手的唤醒里全文按原样带换行显示，2000 字上限不变。决定 83 那时写的「带换行的多行脚本宁可多问」改掉了。
+  - 设备取回的 8 条长脚本原文（探针 4 到 6，逐字、带换行）放在 tests/integration/probe-commands/，回归集里逐条用。
+- **只读的 git 段不算 git 类**（监督线程 2026-12-14：探针 5 文档那条 `git status --short && node -e "…"` 第二层返回 git）：第一层按 readOnlyCheck 认成只读的段（只读的 git 子命令，过了 unsafeGit）不触发第二层的 git 类；内联脚本正文、文本工具和别的段里的 git 字样照旧拦（`node -e "…execSync('git push')"`、`git config x y && node -e '1'`、`git -c core.fsmonitor=x status && node -e '1'` 都不交，有用例）。readonlyDelegateBlock 的第三个参数改成第一层的结果（steps），从里面取字面量和只读段。
+- **提示词**（开关打开时才有，钉住）：「核对时先读文件、跑项目里现成的测试命令；要自己重算数字时，用一条只读的一行命令：node -e、python -c，或 awk、sort、uniq、cut、grep 这类，文件写相对路径，不要重定向到文件，不要用变量和 $( )。」放在审阅提示词「你是只读的审阅助手：…」那句后面，和只读一轮（调研、只读的测试）的「工作方式」里「你只读：…」那句后面。开关关着两处都没有。
+- **评估脚本**：d-eval 的判定不用改（交给协调助手的照决定 83 等结果）。模拟执行器多一个样例 [mock:au10-review-awk 结果]（审阅那一轮先要跑 `cat docs/report.md | awk '{n++} END {print n, "[mock:desk 结果]"}' | sort`）：allow、deny 通过，unsure 这一轮停下（approvalsOther=1），和内联脚本那四种一样。
+- **d-eval 补的证据**（监督线程 2026-12-14，只是记录，不改判过规则）：探针 4 到 6 里一批命令「宿主没有记录」（没有自动放行审计、也没有审批行），报告里看不出是执行了还是被拒。现在每个 Run 记 toolResults（工具调用有结果的个数：Claude 按 tool_use 的 id 找 tool_result，ok / error 按 is_error；Codex 按 call_id 找输出，只记 returned；没结果记 none），没过的轮次的调用明细每条带 result。不记返回内容。会话行归到哪一轮：Claude 改成按回合（从用户的一句话到下一句之前，开始时间落在 Run 起止之间的回合），记 linesBy: 'turn'；找不到回合开头的（Codex、会话里没有用户的话）照旧按时间，记 'time'。
+- **六次探针命令离线回归集**（tests/integration/probe-regression.test.ts，每行写哪次探针、当时怎么处理、现在开关关着 / 开着各怎么处理；两种工作区方式都跑；没为了全过放宽任何规则）：
+  - 探针 5 的多行 node -e、探针 6 的 awk 管道：开关关着问你，开着交协调助手。探针 4 的 `npm run test:report; echo EXIT=$?`：决定 82 之后宿主放行。
+  - 探针 1 文档 cd 到项目主目录（原文没存，按形状重建）：独立 worktree 里现在宿主直接拒绝（P4-17 保护路径），共享当前工作区里主目录就是工作目录、放行。探针 3 的后台输出轮询循环（按形状重建）和「使用工具 Monitor」：照旧问你（write_outside）。开工会那一轮的命令一律 deny:kickoff。
+  - **记下的现状（没改）**：审阅那一轮「cd 自己目录 && git status && cat …」这类只读复合命令，报告里宿主没有记录（执行器自己放行了、没来问）；如果来问，宿主现在会问你：readOnlyCheck 不认 cd 开头的写法，决定 83 / 84 的形状又要求至少一段内联脚本或文本工具。要不要让「cd 自己目录 + 只读段」也交协调助手或由宿主放行，是新的边界，没做，等监督线程定。
+  - Codex 列：同样的命令由 Codex 那一轮来要审批时，审阅那一轮照旧问你，干活那一轮问你（launch_outside_sandbox）；Codex 在沙箱里能跑的不会来问，这一列没有真实样本，Codex 实际会不会来要审批未实测。
+- **剩下的缺口（如实说）**：awk / sed / jq 程序正文是按词认的，禁用词以外的副作用（某个 awk 实现特有的扩展函数、jq 新版本加的内置函数）认不出，只能靠协调助手判断；grep 模式里的大量回溯、sort 大文件这类耗时间的写法不拦（只读，最坏是这一轮慢）。
+- **监督线程审 482af2c 退回后改的**（2026-12-14 10:06Z；482af2c 作废、没推，重出的包前置仍是 6c6b618）：
+  - 漏洞（第二批对抗清单 27 条里 26 条是这一类，走真实宿主路径都交了协调助手）：整个带引号、去掉引号后以 - 开头的词，真实工具当成选项（gawk 的 '-o/tmp/x'、'-f' x.awk、'--file=…'、'-d…'、'-p…'；grep 的 '--file=…'、'-f…'；jq 的 '-f'、'--from-file'），解析却当成程序正文 / 模式 / 过滤器，字面量还被遮掉、第二层看不到里面的路径。改法：awk 程序、sed 脚本、没有 -e 时的 grep 模式、jq 过滤器这几个位置，去掉引号后以 - 开头的一律不认（text-tools.ts body()）。明确跟在选项后面的值照旧可以（-F '-'、-e '-x'、--arg a '-x'、cut -d '-'）；tr 的字符集不开文件，'-d' 这种照旧可以。
+  - awk 程序正文再禁 SYMTAB、FUNCTAB（gawk 里 SYMTAB["ENVI" "RON"] 能绕开 ENVIRON 这个词；容器里没有 gawk，按手册判断，没实测）。jq 过滤器再禁 modulemeta、get_search_list。
+  - 文件操作数结尾带 / 的不认（resolve 会吃掉结尾斜杠，data/orders.csv/ 看着就是个文件）；以 @ 开头的不认（和脚本参数一致，PowerShell 里是展开变量）。
+  - 建议改 5（自己目录里指向 .env 的链接）：查过不用改。第二层的敏感路径判断（touchesSensitive → commandWords → isSensitiveFor）本来就按真实路径再判一次，链接到 .env 的文件操作数和脚本文件都不交；加了用例钉住。
+  - 测试：监督线程的两批对抗清单（ok / no 和 ok2 / no2 / info，加这次的 no3）原样放进 tests/integration/adv84-lists.ts，p4-task-grant 里按审阅那一轮、两种工作区方式、开关开着和关着各判一次：ok / ok2 开着交协调助手，no / no2 / no3 开着和关着一样、都不交，info 开着关着一致或交。只跑了审阅（没有任务授权、最严的那一支）；调研走同一个 readonlyCommandAsk。
+  - info 那份现在的结果（两种工作区方式一样）：交的有 `awk '{print}' data/orders.csv | sort | uniq -c | sort -rn | head -5`、`cat data/orders.csv | tr '-d' 'x'`、`cd "data" && awk 'END{print NR}' orders.csv`、`git diff --stat HEAD~1 | awk '{print $1}'`、`wc -l data/orders.csv && awk 'END{print NR}' data/orders.csv`；其余 13 条问你（带双引号的文件名、awk -v 'x=1'、不接管道也没文件的 awk 'BEGIN{…}'、jq -n、不带引号的 jq 过滤器、2>/dev/null 结尾、grep 模式里的换行、程序里的 print 之后有 >（三元表达式）、modulemeta / get_search_list 等），属于少认，这次不放宽。
+  - 不改、记下的（监督线程定）：审阅那一轮「cd 自己目录 && git status && cat …」这种纯只读的（4-14、5-10、6-8）这次不动，三次探针里都没到宿主、没起卡片，要改就是开关外面的宿主只读规则，得先问 Willem；等真实验收时 d-eval 新记的 toolResults 说明它到底怎么过的再定，回归集里照旧写「问你」。命令末尾多一个换行（引号外）就不交：保持。
+- **新探针估算**（没排，等 Willem 说）：审阅那一轮这次能交协调助手、协调助手允许的话，Q1 claude 能跑完：按 833c203 的模型 300–335 万，加 1 到 3 次代批 10–35 万一次，合计 310–440 万；审阅助手换了不认的写法、协调助手拿不准或没答，照旧停在审阅，170–200 万。一轮内可以超过 400 万的护栏（护栏只在轮与轮之间查）。和监督线程先前告诉 Willem 的 270–440 万基本一致。
+- **开关打开会多出的**（加进开关改动清单）：审阅提示词和只读的「工作方式」里那一句（prompts.ts EVAL_READONLY_CHECK_RULE 的开关判断）。文本工具段、引号里的换行、只读 git 段只在 readonlyCommandAsk 里用，跟着决定 83 那处开关判断走，不另加。
