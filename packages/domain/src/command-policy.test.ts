@@ -276,18 +276,19 @@ describe('只读角色的命令能不能交协调助手判（决定 83，评估�
       git_history: ['git push', 'git merge x', 'git rebase main', 'git reset --hard HEAD~1'],
       install: ['npm install', 'pnpm add x', 'npx cowsay', 'npm exec x', 'pip install x', 'pip download x', 'brew install x', 'uvx ruff', 'deno run npm:cowsay', 'bun x jsr:@std/x', `node -e "import('npm:left-pad')"`],
       network: [
-        'curl https://x', 'wget x', 'Invoke-WebRequest x', `node -e "fetch('http://x')"`, `node -e "require('https').get('x')"`, `node -e "require('node:net')"`, 'node -e "require(`https`)"', 'ssh host', 'ping x', `node -e "new WebSocket('x')"`,
+        'curl https://x', 'wget x', 'Invoke-WebRequest x', `node -e "fetch('http://x')"`, `node -e "require('https').get('x')"`, `node -e "require('node:net')"`, 'node -e "require(`https`)"', 'ping x', `node -e "new WebSocket('x')"`,
         'python -c "import http.client"', 'python -c "import http.server"', 'python -c "import urllib.request"', 'python -c "import requests"', 'python -c "import httpx"', 'python -c "import aiohttp"', 'python -c "import socket"', 'python -c "import ftplib"',
         `node -e "require('undici')"`, `node -e "require('axios')"`, `node -e "require('node-fetch')"`, `node -e "require('got')"`, `node -e "require('ws')"`,
       ],
       delete: ['rm a.txt', 'del a.txt', 'Remove-Item a.txt', 'rmdir x', 'unlink a', `node -e "require('fs').unlinkSync('a')"`, `node -e "require('fs').rmSync('a')"`, 'find . -name x -delete', 'git clean -fd', 'git rm a', 'python -c "import shutil; shutil.rmtree(\'x\')"'],
       git: [
-        'git config user.name x', 'git remote set-url origin x', 'git symbolic-ref HEAD refs/heads/x', 'git credential fill', 'git init', 'git gc --prune=now', 'git notes add -m x', 'git replace a b', 'git reflog expire --all',
+        'git config user.name x', 'git remote set-url origin x', 'git symbolic-ref HEAD refs/heads/x', 'git init', 'git gc --prune=now', 'git notes add -m x', 'git replace a b', 'git reflog expire --all',
         'git hash-object -w a.txt', 'git branch newb', 'git bundle create x.bundle HEAD', 'git archive -o x.zip HEAD', 'git submodule update --init', 'git daemon', 'git commit -m x', 'git tag v1', 'git stash', 'git add .',
         `node -e "require('child_process').execSync('git config core.hooksPath x')"`, `python -c "import subprocess; subprocess.run(['git', 'status'])"`,
       ],
       env: [`node -e "console.log(process.env.TOKEN)"`, `node -p "JSON.stringify(process.env)"`, `python3 -c "import os; print(os.environ)"`, `python3 -c "import os; print(os.getenv('TOKEN'))"`],
-      message: ['gh issue comment 1 --body hi', 'Send-MailMessage -To a', 'sendmail a', `node -e "require('nodemailer')"`],
+      // 决定 85 以后 Send-MailMessage、sendmail 这类命令行发邮件归远程变更（见下面 remote），这里剩脚本里发消息的
+      message: [`node -e "require('nodemailer')"`, `python3 -c "import smtplib"`, `node -e "console.log(slack)"`],
       write: [
         'echo hi > out.txt', ': > data/orders.csv', 'node x.js >> log.txt', 'node x.js 2> err.txt', 'node x.js &> all.txt', 'node x.js | tee out.txt', "sed -i 's/a/b/' x", 'perl -pi -e s/a/b/ x',
         'mv a b', 'move a b', 'ren a b', 'Move-Item a b', 'Rename-Item a b', 'cp a b', 'copy a b', 'Copy-Item a b', 'xcopy a b', 'robocopy a b', 'truncate -s 0 a', 'touch a', 'mkdir d', 'md d', 'New-Item a',
@@ -303,8 +304,10 @@ describe('只读角色的命令能不能交协调助手判（决定 83，评估�
       ],
       system: [
         'sudo ls', 'runas /user:x cmd', 'kill 1', 'taskkill /pid 1', 'Stop-Process -Id 1', 'pkill node', 'shutdown /s', 'Restart-Computer', 'reg add HKCU\\x', 'schtasks /create x', 'crontab -l', 'setx A 1',
-        'systemctl stop x', 'Set-ItemProperty -Path x', 'Set-ExecutionPolicy Bypass', 'docker ps', 'kubectl get pods', 'Start-Process node', 'start node', 'nohup node x.js', 'node x.js &', `node -e "process.kill(1)"`,
+        'systemctl stop x', 'Set-ItemProperty -Path x', 'Set-ExecutionPolicy Bypass', 'docker ps', 'Start-Process node', 'start node', 'nohup node x.js', 'node x.js &', `node -e "process.kill(1)"`,
       ],
+      // 决定 85：远程变更先于其它类判定（以前分在 network / git / message / system）
+      remote: ['ssh host', 'git credential fill', 'gh issue comment 1 --body hi', 'kubectl get pods', 'npm publish', 'scp a host:b', 'Send-MailMessage -To a', 'sendmail a'],
       indirect: ['eval "$X"', 'iex $x', 'Invoke-Expression $x', 'Get-Content x | iex', 'source x.sh', '. ./x.sh', 'node $(echo x).js', 'node `echo x`.js', `node -e "console.log(\`$(whoami)\`)"`, 'node "$(cat x)"', `node -e "eval('1')"`, `node -e "new Function('1')()"`, 'diff <(ls) x',
         `node -e "require('child_process').spawn('x')"`, `node -e "require('child_process').exec('x')"`, `node -e "const {execFile}=require('child_process')"`, `python3 -c "import subprocess; subprocess.run(['x'])"`,
         `python3 -c "import os; os.system('x')"`, `python3 -c "import os; os.popen('x')"`, `node -e "require(x)"`, `node -e "import(m)"`,

@@ -1,6 +1,7 @@
 import type { OperationKind } from './approval-policy.js';
 import { optionValue, shellWords, touchesProvider } from './shell-words.js';
 import type { ShapeStep } from './delegable-shape.js';
+import { remoteChangeOf } from './remote-change.js';
 import { maskLiterals } from './text-tools.js';
 
 /**
@@ -216,7 +217,7 @@ export const READONLY_DELEGATE_MAX = 2000;
 /**
  * 只读角色要跑的命令为什么不交协调助手判（决定 83，2026-12-14 Willem「协调助手来判吧」，评估开关后面）；能交的返回 null。
  * 宿主照旧自己拦或问你的（按这个顺序认第一类；认得宽，误伤只是照旧问你）：
- * - too_long 超过 READONLY_DELEGATE_MAX；hidden 有 HIDDEN_CHARS 里的字符（看到的和执行的可能不是一回事）；
+ * - too_long 超过 READONLY_DELEGATE_MAX；hidden 有 HIDDEN_CHARS 里的字符（看到的和执行的可能不是一回事）；remote 远程变更（决定 85，remoteChangeOf）；
  * - outside 碰到工作目录以外（outsideReason 有任何一条）；git_history 推送、合并、改写历史；
  * - install 装依赖（classifyCommand 认的，加临时装包运行的 npx、npm exec，deno / bun 的 npm: jsr:）；
  * - network 联网（classifyCommand 认的，加网址、ssh 之类，脚本里的 fetch、联网模块）；
@@ -228,7 +229,7 @@ export const READONLY_DELEGATE_MAX = 2000;
  * 这是第二层：第一层是 delegableShape（只交认得的形状），两层都过才交。
  * 这条边界只看文本：拼接出来的写法（"ht"+"tps"）认不出；放行以后脚本实际做什么，宿主管不住。敏感路径由调用方另判（要看数据目录）。
  */
-export type DelegateBlock = 'too_long' | 'hidden' | 'outside' | 'git_history' | 'install' | 'network' | 'delete' | 'git' | 'message' | 'env' | 'write' | 'system' | 'indirect';
+export type DelegateBlock = 'too_long' | 'hidden' | 'remote' | 'outside' | 'git_history' | 'install' | 'network' | 'delete' | 'git' | 'message' | 'env' | 'write' | 'system' | 'indirect';
 
 /**
  * 人看不见、或看着和执行的不一样的字符（监督线程 2026-12-14 审 fb6bcf8 补全）：\p{C}（控制、格式含零宽 / 改方向 / 标签字符 U+E0000–E007F、
@@ -321,6 +322,8 @@ export function readonlyDelegateBlock(original: string, ctx: CommandContext, ste
   // 引号外的、单独的 CR 和别的控制字符照旧拦
   const command = quotedBreaksAsSpaces(original);
   if (HIDDEN_CHARS.test(command)) return 'hidden';
+  // 远程变更（决定 85，出厂规则）：一律问你，从不交协调助手
+  if (remoteChangeOf(command)) return 'remote';
   // 决定 84：第一层认出的文本工具字面量（awk 程序、sed 脚本、grep 模式、分隔符）里的 ~ 和 /正则/ 会被当成家目录和绝对路径；
   // 这些字面量不会被当成路径去读写（读文件只从核对过的文件操作数，getline、system、重定向、w / r 命令都不认），
   // 所以只有「项目外」这一类把它们换成空串再查，别的类都照原文查（steps 是第一层 delegableShape 的结果，单独用这个函数时不传）

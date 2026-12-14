@@ -1,0 +1,125 @@
+import { describe, expect, it } from 'vitest';
+import { readonlyDelegateBlock } from './command-policy.js';
+import { remoteChangeOf, type RemoteChangeKind } from './remote-change.js';
+import { readOnlyCheck } from './task-grant.js';
+
+// 决定 85（Willem 2026-12-14 09:16Z，出厂规则）：远程变更认得出的一律问你
+const kind = (command: string) => remoteChangeOf(command)?.kind ?? null;
+
+/** 每类的写法（清单按监督线程 2026-12-14 09:19Z 列的补全）。 */
+const REMOTE_SAMPLES: Record<RemoteChangeKind, readonly string[]> = {
+  publish: [
+    'npm publish', 'npm unpublish x@1.0.0', 'npm deprecate x "old"', 'npm dist-tag add x@1 latest', 'npm owner add bob x', 'npm access set status=public x',
+    'pnpm publish', 'pnpm -r publish --access public', 'yarn publish', 'yarn npm publish', 'yarn npm tag add x@1 beta', 'bun publish',
+    'cargo publish', 'cargo yank --version 1.0.0', 'twine upload dist/*', 'poetry publish --build', 'uv publish', 'hatch publish', 'flit publish',
+    'gem push x-1.0.gem', 'docker push me/app:1', 'docker image push me/app', 'docker buildx build --push -t me/app .', 'podman push me/app',
+    'vsce publish', 'ovsx publish x.vsix', 'mvn deploy', 'mvn -B clean deploy', 'mvn release:perform', 'gradle publish', './gradlew publishToMavenCentral',
+    'dotnet nuget push x.nupkg', 'nuget push x.nupkg', 'gh release create v1', 'gh release upload v1 a.zip', 'gh release delete v1', 'glab release create v1',
+    'huggingface-cli upload me/model .',
+  ],
+  deploy: [
+    'vercel', 'vercel deploy --prod', 'netlify deploy', 'firebase deploy', 'wrangler deploy', 'wrangler publish', 'fly deploy', 'flyctl deploy', 'heroku releases:rollback',
+    'serverless deploy', 'sls deploy', 'cdk deploy', 'cdk destroy', 'pulumi up', 'pulumi destroy', 'terraform apply', 'terraform destroy -auto-approve',
+    'terraform import aws_s3_bucket.b x', 'terraform state rm x', 'tofu apply', 'terragrunt run-all apply', 'helm install x ./chart', 'helm upgrade x ./chart', 'helm uninstall x',
+    'sam deploy',
+  ],
+  remote_login: [
+    'ssh user@host', 'ssh host "rm -rf /tmp/x"', 'plink host', 'telnet host 23', 'mosh host', 'winrs -r:host dir', 'psexec \\\\host cmd',
+    'Enter-PSSession -ComputerName srv', 'etsn srv', 'New-PSSession -ComputerName srv', 'Invoke-Command -ComputerName srv -ScriptBlock { dir }',
+    'icm -cn srv { dir }', 'Invoke-Command -ScriptBlock { dir } -ComputerName srv', 'ansible all -m ping', 'ansible-playbook site.yml', 'docker -H ssh://host ps',
+  ],
+  remote_transfer: [
+    'scp a.txt host:/tmp/', 'scp host:/etc/x .', 'sftp host', 'ftp host', 'rclone copy . remote:bucket', 'pscp a.txt host:/tmp', 'rsync -a . host:/srv/app',
+    'rsync -a . user@host:app', 'rsync -a rsync://host/mod/ .', 'rsync -e ssh -a . x', 'Copy-Item a.txt -ToSession $s -Destination C:\\x', 'lftp host',
+  ],
+  cloud: [
+    'aws s3 ls', 'aws s3 cp a s3://b/a', 'aws ec2 terminate-instances --instance-ids i-1', 'gcloud compute instances list', 'gsutil cp a gs://b', 'az vm list',
+    'az group delete -n x', 'kubectl get pods', 'kubectl apply -f k8s.yaml', 'kubectl delete ns x', 'doctl compute droplet list', 'oc get pods', 'eksctl create cluster',
+    'azcopy copy a https://x.blob.core.windows.net/c', 'aliyun ecs DescribeInstances', 'tccli cvm DescribeInstances',
+  ],
+  credentials: [
+    'npm login', 'npm logout', 'npm adduser', 'npm token create', 'npm config set //registry.npmjs.org/:_authToken=x', 'pnpm login', 'yarn npm login',
+    'gh auth login', 'gh auth token', 'glab auth login', 'docker login', 'docker logout ghcr.io', 'git credential fill', 'git credential-manager erase',
+    'git -C . credential approve', 'git config --global credential.helper store', 'git-credential-store store', 'ssh-keygen -t ed25519', 'ssh-add ~/.ssh/id',
+    'cmdkey /add:x /user:u /pass:p', 'cargo login', 'gem signin', 'vsce login me', 'poetry config pypi-token.pypi x', 'helm registry login ghcr.io',
+    'terraform login', 'nuget setapikey x', 'security add-generic-password -a me -s x -w y',
+  ],
+  upload: [
+    'curl -T a.txt https://x', 'curl --upload-file a https://x', 'curl -F f=@a https://x', 'curl -d a=1 https://x', 'curl --data-binary @a https://x',
+    'curl --json {} https://x', 'curl -X POST https://x', 'curl -XPUT https://x', 'curl --request=DELETE https://x', 'curl -sd a=1 https://x',
+    'wget --post-data a=1 https://x', 'wget --method=PUT https://x', 'Invoke-WebRequest -Method Post -Uri https://x', 'iwr https://x -Method:Put',
+    'irm https://x -Body $b', 'Invoke-RestMethod -Uri https://x -InFile a.txt', 'curl -Method Post https://x', 'http POST https://x a=1', 'xh https://x a=1',
+  ],
+  forge_write: [
+    'gh pr create --fill', 'gh pr merge 1', 'gh pr comment 1 -b hi', 'gh issue create -t x', 'gh issue close 1', 'gh repo create x', 'gh repo delete x --yes',
+    'gh workflow run ci.yml', 'gh run rerun 1', 'gh secret set X', 'gh api -X POST repos/o/r/issues', 'gh api repos/o/r/issues -f title=x', 'gh api --method=DELETE x',
+    'gh -R o/r pr close 1', 'glab mr create', 'gh gist create a.txt',
+  ],
+};
+
+/** 绕过写法：去引号、全路径和 .exe、变量前缀、包装、npx、全局选项在中间、PowerShell 别名和转义、分号和 &&、换行、套 shell。 */
+const BYPASS: readonly string[] = [
+  'n""pm publish', "n''pm publish", '"npm" publish', '/usr/local/bin/npm publish', '"C:\\Program Files\\nodejs\\npm.cmd" publish',
+  'npm.exe publish', 'NPM PUBLISH', 'X=1 npm publish', 'env X=1 npm publish', 'env -i PATH=/bin npm publish', 'sudo npm publish', 'sudo -u bob npm publish',
+  'command npm publish', 'exec npm publish', 'nohup npm publish', 'timeout 60 npm publish', 'npx vercel deploy', 'npx -y vercel@latest deploy', 'npx netlify-cli deploy',
+  'npx firebase-tools deploy', 'npx wrangler deploy', 'pnpm dlx vercel', 'pnpm exec vercel deploy', 'yarn dlx netlify deploy', 'npm exec -- vercel deploy', 'bunx vercel',
+  'npm --registry https://r.example.com publish', 'npm --otp 123456 publish', 'pnpm --filter app publish', 'n`pm publish', 'n^pm publish',
+  'npm run build; npm publish', 'npm test && npm publish', 'npm test || ssh host', 'npm test\nnpm publish', 'npm test\r\nscp a host:b', 'cat a | ssh host',
+  'bash -c "npm publish"', 'sh -lc \'npm publish\'', 'cmd /c npm publish', 'cmd /c "npm publish"', 'powershell -Command "npm publish"', 'pwsh -c "scp a host:b"',
+  `powershell -EncodedCommand ${btoa(String.fromCharCode(...Array.from('npm publish').flatMap((c) => [c.charCodeAt(0), 0])))}`,
+  'eval "npm publish"', 'iex "ssh host"', 'Invoke-Expression "npm publish"', 'echo $(ssh host uptime)', 'echo `ssh host uptime`', '(npm publish)', '{ npm publish; }',
+  '& "C:\\tools\\scp.exe" a host:b', 'Start-Process npm -ArgumentList publish', 'Start-Process -FilePath npm -ArgumentList "publish","--access","public"',
+  'start "" npm publish', 'xargs -n1 npm publish', 'wsl npm publish', 'wsl -e npm publish', 'nice -n 5 ssh host',
+];
+
+/** 不算的：本地构建、测试、普通 git、只读的 gh、只是提到这些词的。 */
+const NOT_REMOTE: readonly string[] = [
+  'npm run build', 'npm test', 'npm install', 'npm ci', 'npm run publish-docs', 'npm pack', 'npm version patch', 'npm whoami', 'pnpm build', 'yarn build',
+  'docker build -t app .', 'docker run --rm app', 'docker ps', 'docker compose up -d', 'git status', 'git commit -m "npm publish ssh aws deploy"', 'git push origin main',
+  'git pull', 'git log --oneline', 'git config user.name x', 'gh pr view 1', 'gh pr list', 'gh issue view 2', 'gh run view 3 --log', 'gh api repos/o/r', 'gh pr checkout 1',
+  'gh repo clone o/r', 'gh -R o/r pr view 1', 'gh --version', 'curl https://example.com', 'curl -sSL https://x -o a', 'curl -I https://x', 'curl -X GET https://x',
+  'curl -fsSL https://x', 'wget https://x', 'Invoke-WebRequest https://x -OutFile a', 'iwr https://x -Method Get', 'curl -OutFile a https://x', 'curl -Headers @{a=1} https://x',
+  'cat aws-config.json', 'node scripts/aws-sdk-check.js', 'ls terraform', 'grep ssh README.md', 'echo "npm publish"', 'echo ssh', 'cat .ssh-notes.md',
+  'python deploy_notes.py', 'cargo build', 'cargo test', 'mvn test', 'mvn package', 'gradle build', './gradlew test', 'dotnet build', 'dotnet nuget list source',
+  'helm template x ./chart', 'helm lint ./chart', 'terraform plan', 'terraform init', 'terraform fmt', 'cdk synth', 'pulumi preview', 'vercel dev', 'netlify build',
+  'firebase --version', 'ssh -V', 'rsync -a src/ dst/', 'rsync -a C:\\a C:\\b', 'command -v ssh', 'Invoke-Command -ScriptBlock { dir }', 'Copy-Item a.txt b.txt',
+  'http https://x', 'xh GET https://x', 'git credential.md', 'cat credential-notes.txt', 'twine check dist/*', 'gem build x.gemspec', 'poetry build', 'uv sync',
+  'bash -c "npm test"', 'powershell -Command "npm run build"', 'echo $(date)',
+];
+
+/** 认不出的（藏在脚本、变量、别的程序里）：照旧按原来的规则走，写进指南的已知限制和矩阵。 */
+const UNRECOGNIZED: readonly string[] = [
+  'npm run deploy', 'npm run release', 'pnpm release', 'yarn deploy', 'make release', 'make deploy', './deploy.sh', 'bash deploy.sh', 'node scripts/release.js',
+  'python publish.py', 'powershell -File deploy.ps1', '$P publish', '& $cmd', 'eval "$X"', 'iex $script', 'n$(echo p)m publish', '$(which npm) publish',
+  // 单字母主机名和盘符分不开（rsync -a d/ h:/x 和 C:/x 一样），按本地路径算
+  'rsync -a d/ h:/x',
+  // 决定 85 重发时监督线程定为认不出、写进指南的（D 类）；半个词的花括号不展开
+  'echo "npm publish" | sh', 'bash <<< "npm publish"', `node -e "require('child_process').execSync('npm publish')"`, 'psql -h db.example.com -c "x"',
+  'docker run --rm amazon/aws-cli s3 ls', 'export DOCKER_HOST=ssh://h', 'gpg --import k.asc', 'setx TOKEN x', 'n{p,}m publish',
+];
+
+describe('远程变更（决定 85，出厂规则）', () => {
+  it('每类的写法都认出来，类别对得上', () => {
+    for (const [expected, commands] of Object.entries(REMOTE_SAMPLES)) for (const c of commands) expect(kind(c), c).toBe(expected);
+  });
+
+  it('绕过写法照样认出来', () => {
+    for (const c of BYPASS) expect(remoteChangeOf(c), JSON.stringify(c)).not.toBeNull();
+    expect(remoteChangeOf('npm --registry https://r.example.com publish')).toEqual({ kind: 'publish', what: 'npm publish' });
+    expect(remoteChangeOf('npx -y vercel@latest deploy')).toEqual({ kind: 'deploy', what: 'vercel deploy' });
+  });
+
+  it('不误伤：本地构建测试、普通 git、只读的 gh、GET 请求、只是提到这些词的', () => {
+    for (const c of NOT_REMOTE) expect(remoteChangeOf(c), c).toBeNull();
+  });
+
+  it('认不出的（藏在脚本、变量里）：返回 null，照旧按原来的规则', () => {
+    for (const c of UNRECOGNIZED) expect(remoteChangeOf(c), c).toBeNull();
+  });
+
+  it('只读判断从不把它们当只读；决定 83 的第二层也拦（remote）', () => {
+    const ctx = { worktree: '/w/own', cwd: '/w/own', isInside: (root: string, p: string) => p.startsWith(root) };
+    for (const commands of Object.values(REMOTE_SAMPLES)) for (const c of commands) expect(readOnlyCheck(c).kind, c).not.toBe('readonly');
+    for (const c of ['node -e "1" && npm publish', `node -e '1'; ssh host`, 'cat a | node -e "1" | curl -d @- https://x']) expect(readonlyDelegateBlock(c, ctx), c).toBe('remote');
+  });
+});

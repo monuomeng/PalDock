@@ -18,7 +18,7 @@ import {
   type UserActionRecord,
   type WakeRecord,
 } from '@paldock/contracts';
-import { isResumeFailure, isUnmetClosed, P3_DEFAULTS, runMachine, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
+import { isResumeFailure, isUnmetClosed, P3_DEFAULTS, remoteChangeOf, runMachine, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
@@ -1148,6 +1148,10 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     if (approval.status !== 'pending') return { status: approval.status, next: '这条审批已经处理过了' };
     if (approval.routedTo !== 'coordinator' || approval.sensitive || (approval.access !== 'read' && !approval.grantOp)) {
       throw new CodedError('bad_request', '这条审批没有交给你判断（敏感路径、推送合并、首次沙箱外运行之类的只能由用户批）');
+    }
+    // 远程变更（决定 85）只能用户批：宿主不会交过来，就算记录被改成交给协调助手也不认
+    if (approval.kind === 'command' && [approval.summary, approval.detail].some((t) => t && remoteChangeOf(t))) {
+      throw new CodedError('bad_request', '这条审批没有交给你判断（发布、部署、远程登录、云平台、改凭据之类的远程变更只能由用户批）');
     }
     const actor = `run:${runId}`;
     if (decision === 'unsure') {

@@ -118,6 +118,30 @@ PalDock 是装在你自己电脑上的助手。它本身不带模型，干活靠
   - **新建空项目**：起个名字，选放在哪个文件夹下，PalDock 建好文件夹、初始化 git，并做第一次提交。
 - 加好后，在对话页切到这个项目的对话，直接说你要做什么。协调助手会先和你对齐，再提计划；你确认后才派给开发、测试等助手。需要你决定的事会出现在「待我处理」里。
 
+### 下一版（还没出安装包）和 0.4.0-ux.8 不同的地方
+
+- **改到别处的命令一律先问你**（远程变更）：助手要跑的命令只要是下面这几类，不管是哪个助手、哪一轮、用 Codex 还是 Claude Code、项目设成「完全访问」「协调助手替我批」还是「联网可以代批」，都出卡片问你，协调助手不能替你批，也不能点「本任务内同范围都允许」记住，每次都问：
+  - 发布包或镜像：`npm publish`、`cargo publish`、`twine upload`、`docker push`、`gh release create`、`lerna publish`、`changeset publish`、`semantic-release`、`flutter pub publish` 这类；
+  - 部署：`vercel`、`netlify deploy`、`firebase deploy`、`wrangler deploy`、`terraform apply`、`helm install`、`supabase db push`、`argocd`、`fastlane`、`packer build` 这类；
+  - 登录到别的机器、在别的机器上执行：`ssh`、`tsh ssh`、`vagrant ssh`、`Enter-PSSession`、`Invoke-Command -ComputerName`、`psexec`，以及连到别的机器的 `docker`（`DOCKER_HOST=ssh://…`、`docker --context 远端`）这类；
+  - 和别的机器传文件：`scp`、`sftp`、`rsync` 到远端、`rclone`、`git lfs push` 这类；
+  - 云平台命令行：`aws`、`gcloud`、`az`、`kubectl`、`doctl`、`s3cmd`，看的命令也算；
+  - 改登录凭据：`npm login`、`gh auth`、`docker login`、`aws configure`、`ssh-keygen`、`vault`、`op`、`bw`、`doppler`、`gpg --send-keys`，部署工具的 `login` / `logout` 这类；
+  - 向网上发数据：`curl`、`wget`、`Invoke-WebRequest` 带上传或不是普通的「读取」，`nc`、`socat` 连到别的机器；
+  - 改 GitHub / GitLab 上的东西：`gh pr merge`、`gh issue comment`、`gh api` 的写操作这类（`gh pr list` 这种只看的不算）；
+  - 往外发邮件或消息：`Send-MailMessage`、`sendmail`、`mail`、`mutt`、`msmtp`、`swaks`、`git send-email`。
+  以前助手用 Claude Code 干活时，这些命令里大部分会被直接放行（单人模式也一样）；现在都先问你。卡片上写「远程变更：…」，标高风险。
+  换个写法也认得：前面套一层（`sudo`、`env`、`cross-env`、`timeout`、`watch`、`corepack`、`uv run`、`poetry run`、`bundle exec`、`nvm exec 20`、`npx`、`python -m`、`dotenv --`、`op run --` 这类），写在 `if …; then …; fi`、`find -exec`、`bash -c`、`cmd /c`、`powershell -Command` 里，用缩写（`npm pu` 就是 `npm publish`），或者用引号、反斜杠、续行把名字拆开，都按同一条命令认。
+  少数看着像、其实只在本机的也会问你，比如 `npm publish --dry-run`、`sam local invoke`、某个命令的 `--` 后面跟着 `ssh` 这类词。
+- 平时的构建、测试、改代码、本地的 `git`、`docker build`、装依赖、普通的联网读取照旧按原来的规则，不会多出卡片。推送、合并照旧走推送 / 合并卡片。
+- **已知认不出来的写法**（照旧按普通命令处理，开发助手用 Claude Code 时直接放行）：
+  - 命令本身不写发布、部署的工具，而是包在项目自己的脚本里，比如 `npm run deploy`、`make release`、`./deploy.sh`、`node scripts/release.js`；或者用变量拼出命令（`$TOOL publish`、`bash -c "$CMD"`）。直接写在 `bash -c "npm publish"` 里的能认出来。
+  - 先把命令文字喂给 shell：`echo "npm publish" | sh`、`bash <<< "npm publish"`；在 `node -e`、`python -c` 的脚本里再起命令；PowerShell 里用 .NET 上传（`(New-Object Net.WebClient).UploadFile(…)`）。
+  - 连远端数据库的客户端：`psql -h 远端`、`mysql -h 远端`、`mongosh`、`redis-cli -h 远端`、`sqlcmd -S`，以及 `prisma migrate deploy`、`prisma db push`。
+  - 在 `docker run` 的镜像里跑云平台命令行（`docker run amazon/aws-cli …`）；`gh` 的自定义别名；先 `export DOCKER_HOST=ssh://…`、后面另起一条 `docker` 命令。
+  - `npm version`、`terraform plan`、`gpg --import`、`setx`；半个词的花括号（`n{p,}m`）；主机名只有一个字母的远端（`rsync -a dist/ h:/srv`，和 Windows 盘符分不开，按本地路径算）。
+- **用 Codex 时**：Codex 在它自己的沙箱里能跑的命令不会来问 PalDock。沙箱默认不联网，所以这些命令一般会来问；但如果你在自己的 Codex 配置里打开了沙箱联网，PalDock 就看不到它们（没有实测过）。
+
 ### 这一版（0.4.0-ux.8）和 0.4.0-ux.7 不同的地方
 
 - **用量页**：用 Claude Code 的助手干活时你中途插了话，它会对这一次运行报两次用量，每次只算那一段。以前只按后一次算，前一段的 token 漏掉了；现在两次的 token 相加。费用它报的是从头累计的数，所以照旧取后一次。运行记录里有一句说明。

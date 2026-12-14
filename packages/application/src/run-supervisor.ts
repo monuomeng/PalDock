@@ -51,6 +51,7 @@ import {
   grantPurpose,
   listOf,
   requestContent,
+  remoteChangeContent,
   hasUpload,
   launchTarget,
   routeByGrant,
@@ -61,6 +62,8 @@ import {
   protectedWriteHit,
   readOnlyCheck,
   readOnlyPaths,
+  remoteChangeOf,
+  REMOTE_CHANGE_TEXT,
   routeRead,
   runMachine,
   subtaskMachine,
@@ -1612,6 +1615,7 @@ export class RunSupervisor {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'deny:readonly');
         return this.reply(live, request.nativeRequestId, 'deny');
       }
+      if (this.asksRemoteChange(live, request)) return;
       // 读 git 凭据（.git/config、.git-credentials，2026-11-30 Willem 定）：远端地址可能带令牌，一律问你，不当成盘点或项目内命令放行
       if (request.kind === 'command' && SENSITIVE_GIT.test(request.command ?? '')) return this.askApproval(live, request, 'sensitive');
       // 叫醒看长任务结果的那一轮：只读这个子任务长任务的日志文件（在数据目录里，整个数据目录算敏感），只放行这几个文件本身（AU-14）
@@ -1668,6 +1672,7 @@ export class RunSupervisor {
       if (delegated) return this.askApproval(live, request, undefined, delegated);
       if (live.grant) return this.routeByGrant(live, request, readonlyWrites && operation === 'run_command_in_worktree' ? 'write_in_worktree' : operation);
     }
+    if (this.asksRemoteChange(live, request)) return;
     // 协调助手那一轮不跑测试（评估中，监督线程 2026-12-09）：测试会执行项目代码、可能在项目目录里写文件；
     // 直接拒绝、不出审批卡片，复现写进计划交给成员（提示词里有同一条）。别的非只读命令照旧问你
     if (this.coordinatorRunsTests(live, request)) {
@@ -1680,6 +1685,20 @@ export class RunSupervisor {
       return this.reply(live, request.nativeRequestId, 'allow_once');
     }
     this.askApproval(live, request, request.readPaths?.length ? 'user' : undefined);
+  }
+
+  /**
+   * 决定 85（2026-12-14 Willem 定，出厂规则、不在评估开关后面）：发布、部署、远程登录和执行、远程传文件、云平台命令行、改登录凭据、
+   * 带上传或非 GET 的网络请求、改 GitHub / GitLab 上的东西（远程变更，domain 的 remoteChangeOf）一律问你：
+   * 不看联网设置、审批人、完全访问和角色，不交协调助手，不按「本任务内同范围」记住。拒绝类的规则（叫停、开工会、个人空间、
+   * 禁止写路径、当前方式下的 git 写、只读改文件）在它前面，照旧拒绝。认不出来的写法（npm run deploy、./deploy.sh 之类）照旧走原来的规则。
+   */
+  private asksRemoteChange(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+    const remote = request.kind === 'command' ? remoteChangeOf(request.command ?? '') : null;
+    if (!remote) return false;
+    this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), `ask:remote_change:${remote.kind}`);
+    this.askApproval(live, request, undefined);
+    return true;
   }
 
   /** 答复轮的命令只读、只碰这一轮的工作目录和项目目录里不敏感的路径（别的已登记工作树不算）。 */
@@ -1793,13 +1812,17 @@ export class RunSupervisor {
   private askApproval(live: LiveRun, request: RuntimeApprovalRequest, read: ReadRoute | undefined, grant?: GrantAsk): void {
     const now = Date.now();
     if (!live.approvalGroup || now - live.approvalGroup.at > this.limits.approvalGroupMs) live.approvalGroup = { id: `grp_${randomUUID()}`, at: now };
-    const riskLevel = read ? (read === 'sensitive' ? 'high' : 'medium') : riskOf(request, live.worktree ?? '');
+    // 远程变更（决定 85）：不管从哪条路走到这里，都只能你批：高风险、不交协调助手、不带授权（不能记成本任务的例外）
+    const remote = request.kind === 'command' ? remoteChangeOf(request.command ?? '') : null;
+    if (remote) grant = undefined;
+    const riskLevel = remote ? 'high' : read ? (read === 'sensitive' ? 'high' : 'medium') : riskOf(request, live.worktree ?? '');
     // 外部渠道据此不露路径：读敏感路径（含按授权判成的），改文件、命令碰到敏感路径的也算；敏感的只能你批，不交协调助手
     const sensitive = read === 'sensitive' || grant?.op === 'read_sensitive' || this.touchesSensitive(live, request);
-    const toCoordinator = !sensitive && (read === 'coordinator' || !!grant?.toCoordinator);
+    const toCoordinator = !remote && !sensitive && (read === 'coordinator' || !!grant?.toCoordinator);
     // 审批内容（AU-06）：按授权问的用授权的说明；其余宿主按请求类型写，背景取任务目标 + 执行器原话
-    const content =
-      grant?.content ??
+    const content = remote
+      ? remoteChangeContent(remote, request.summary, live.task.title, this.whoOf(live), request.reason)
+      : grant?.content ??
       requestContent({
         kind: request.kind,
         summary: request.summary,
@@ -1824,6 +1847,7 @@ export class RunSupervisor {
       groupId: live.approvalGroup.id,
       routedTo: toCoordinator ? 'coordinator' : null,
       ...(grant ? { grantOp: grant.op, purpose: grant.purpose, ...(grant.fingerprint ? { fingerprint: grant.fingerprint } : {}) } : {}),
+      ...(remote ? { purpose: `远程变更：${REMOTE_CHANGE_TEXT[remote.kind]}（${remote.what}）` } : {}),
       ...(request.reason ? { reason: request.reason } : {}),
       content,
     });

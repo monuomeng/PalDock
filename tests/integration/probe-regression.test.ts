@@ -3,181 +3,23 @@
 // 每一行写明是哪次探针、当时的结果、现在的结果；没有为了全过放宽任何规则，现在仍会问你的照实写。
 // 命令原文：探针 4 到 6 来自设备上的评估报告（已脱敏，<work>/shopdemo-1 换成这一轮的工作目录）；
 // 超过 600 字的内联脚本全文在 probe-commands/*.txt；探针 1 到 3 的报告没存命令原文，按报告里的形状重建（行里注明）。
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { McpGateway, PlanService, RunSupervisor, TaskGraphScheduler, setCoordinatorEval } from '@paldock/application';
-import type { AgentRole, MainSessionRecord, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
-import { openStore, type Store } from '@paldock/storage-sqlite';
+import { setCoordinatorEval } from '@paldock/application';
+import type { AgentRole } from '@paldock/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
-import { reportGoalMet } from './fake-handoff.js';
+import { command, DEMO, harness, type Ask, type Harness, type Round } from './approval-harness.js';
 import { PROBE4, PROBE6 } from './probe-commands.js';
 
-type Ask = Omit<RuntimeApprovalRequest, 'nativeRequestId'>;
-interface FakeRun {
-  request: RunStartRequest;
-  ask(what: Ask): Promise<string>;
-  finish(): void;
-}
-
-class FakeRuntime implements RuntimeAdapter {
-  constructor(readonly name: 'claude' | 'codex') {}
-  readonly runs: FakeRun[] = [];
-  async discover() {
-    return { runtime: this.name, available: true, capabilities: { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false } };
-  }
-  async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
-    const decisions = new Map<string, (decision: string) => void>();
-    const run: FakeRun = {
-      request,
-      ask: (what) =>
-        new Promise<string>((resolve) => {
-          const id = `perm_${Math.random()}`;
-          decisions.set(id, resolve);
-          onEvent({ type: 'approval_request', request: { ...what, nativeRequestId: id } });
-        }),
-      finish: () => {
-        reportGoalMet(gateway, request);
-        onEvent({ type: 'completed', finalMessage: '完成' });
-      },
-    };
-    this.runs.push(run);
-    onEvent({ type: 'thread', threadId: `thr_${request.runId}` });
-    onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
-    return { respondApproval: (id: string, decision: string) => decisions.get(id)?.(decision), cancel: async () => onEvent({ type: 'interrupted' }), dispose: async () => {} };
-  }
-  async checkTurn() {
-    return { status: 'not_found' as const };
-  }
-}
-
-const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
-
-let root: string;
-let repo: string;
-let store: Store;
-let runtimes: { claude: FakeRuntime; codex: FakeRuntime };
-let supervisor: RunSupervisor;
-let plans: PlanService;
-let gateway: McpGateway;
-let workspaceId: string;
-let main: MainSessionRecord;
-
-/** 演示项目（和探针里的 shopdemo 同样的几个文件，内容是编的）。 */
-const DEMO: Record<string, string> = {
-  'README.md': '# shopdemo\n',
-  'package.json': '{"scripts":{"test:report":"node scripts/check-report.mjs"}}\n',
-  'data/orders.csv': 'id,customer,amount_cents,paid,created_at\n1,客户 A,1200,yes,2026-11-02T08:00:00Z\n2,客户 D,800,no,2026-11-20T08:00:00Z\n',
-  'docs/report.md': '# 11 月报告\n',
-  'scripts/check-report.mjs': 'console.log("ok")\n',
-  'packages/report/src/index.js': 'export {}\n',
-  'packages/api/src/orders.js': 'export {}\n',
-  'db/schema.sql': 'create table orders(id int);\n',
-};
-
-async function setup(mode: 'worktree' | 'current') {
-  root = mkdtempSync(join(tmpdir(), 'paldock-probes-'));
-  repo = join(root, 'repo');
-  const dataRoot = join(root, 'data');
-  for (const d of [repo, dataRoot]) mkdirSync(d);
-  git(repo, 'init', '-q', '-b', 'main');
-  for (const [path, content] of Object.entries(DEMO)) {
-    mkdirSync(join(repo, path, '..'), { recursive: true });
-    writeFileSync(join(repo, path), content);
-  }
-  git(repo, 'add', '-A');
-  git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
-  store = await openStore(':memory:');
-  runtimes = { claude: new FakeRuntime('claude'), codex: new FakeRuntime('codex') };
-  let scheduler!: TaskGraphScheduler;
-  const publish = (events: Parameters<TaskGraphScheduler['onEvents']>[0]) => scheduler.onEvents(events);
-  gateway = new McpGateway({ store, publish, plans: () => plans });
-  supervisor = new RunSupervisor({ store, runtimes, dataRoot, publish, publishEphemeral: () => {}, log: () => {}, coordinatorApprovals: true });
-  scheduler = new TaskGraphScheduler({ store, supervisor, publish, log: () => {} });
-  plans = new PlanService({ store, scheduler, publish });
-  workspaceId = store.tasks.ensureWorkspace('shopdemo', repo).id;
-  main = store.coordinator.createMainSession(workspaceId, '主会话').record;
-  if (mode === 'current') {
-    const ws = store.tasks.getWorkspace(workspaceId)!;
-    store.tasks.setWorkspaceMode(ws.id, ws.version, 'current');
-  }
-}
-
+let h: Harness | undefined;
 afterEach(async () => {
-  setCoordinatorEval(false);
-  await supervisor?.stop();
-  plans?.stop();
-  store?.close();
-  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  await h?.close();
+  h = undefined;
 });
-
-async function until<T>(read: () => T, ok: (value: T) => boolean, what: string): Promise<T> {
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    const value = read();
-    if (ok(value)) return value;
-    if (Date.now() > deadline) throw new Error(`等待超时：${what}（当前 ${JSON.stringify(value)}）`);
-    await new Promise((r) => setTimeout(r, 10));
-  }
-}
-
-/** 一个节点开工（role 的执行器按 executor）：返回它这一轮。 */
-async function startNode(role: AgentRole, executor: 'claude' | 'codex'): Promise<FakeRun> {
-  store.agents.setOverride(workspaceId, role, executor);
-  const coordinatorRun = store.runs.createRun({ subtaskId: store.tasks.getSubtaskOfTask(main.taskId)!.id, sessionId: main.sessionId, runtime: 'claude' }).record.id;
-  const caller = gateway.authenticate(gateway.issue(coordinatorRun, 'coordinator', 60_000))!;
-  const { planId } = (await gateway.call(caller, 'propose_plan', { title: '11 月报告', goal: '写 11 月的客户下单报告', nodes: [{ key: 'n', role, title: '写报告', goal: '写 docs/report.md' }] })) as { planId: string };
-  await plans.confirm(planId, store.plans.getPlan(planId)!.version);
-  const before = runtimes[executor].runs.length;
-  return until(() => runtimes[executor].runs[before], (r) => r !== undefined, '节点开始');
-}
-
-type Round = 'work' | 'review' | 'kickoff';
-
-/** 某一轮：干活（节点自己的一轮）；审阅、开工会（先让一个开发节点做完，再在它的子任务上起这一轮）。 */
-async function roundOf(round: Round, role: AgentRole, executor: 'claude' | 'codex'): Promise<FakeRun> {
-  if (round === 'work') return startNode(role, executor);
-  store.agents.setOverride(workspaceId, round === 'review' ? 'reviewer' : role, executor);
-  const dev = await startNode('developer', 'claude');
-  const subtaskId = store.runs.getRun(dev.request.runId)!.subtaskId;
-  dev.finish();
-  await until(() => supervisor.liveRunOf(subtaskId), (r) => r === undefined, '开发那一轮结束');
-  const session = round === 'review' ? store.tasks.getSessionOfSubtask(subtaskId)!.id : store.tasks.createSession(role).id;
-  const before = runtimes[executor].runs.length;
-  supervisor.enqueue(subtaskId, { prompt: round === 'review' ? '审一下' : '这是开工会', review: { sessionId: session, role: round === 'review' ? 'reviewer' : role }, ...(round === 'kickoff' ? { kickoff: true as const } : {}) });
-  const run = await until(() => runtimes[executor].runs[before], (r) => r !== undefined, `${round} 开始`);
-  await until(() => supervisor.liveRunOf(subtaskId)?.ready, Boolean, `${round} 开好`);
-  expect(store.runs.getRun(run.request.runId)!.purpose).toBe(round);
-  return run;
-}
-
-/** 宿主当场的处理：放行 / 拒绝带审计代码；转成待批的写交给谁、按哪类授权。 */
-async function handling(run: FakeRun, what: Ask): Promise<string> {
-  const total = () => store.db.get<{ n: number }>(`SELECT count(*) AS n FROM approvals`)!.n;
-  const audit = () => store.db.all<{ result: string }>(`SELECT result FROM audit_log WHERE action = 'approval.auto' ORDER BY id`).map((r) => r.result);
-  const before = total();
-  const auditBefore = audit().length;
-  let done = false;
-  const answer = run.ask(what).finally(() => (done = true));
-  const asked = new Promise<string>((resolve) => {
-    const poll = () => {
-      if (done) return;
-      if (total() <= before) return void setTimeout(poll, 5);
-      const row = store.db.get<{ routed_to: string | null; grant_op: string | null }>(`SELECT routed_to, grant_op FROM approvals ORDER BY requested_at DESC, rowid DESC LIMIT 1`)!;
-      resolve(`${row.routed_to === 'coordinator' ? '交协调助手' : '问你'}:${row.grant_op}`);
-    };
-    poll();
-  });
-  const result = await Promise.race([answer, asked]);
-  const code = audit().slice(auditBefore).join(',');
-  return result === 'allow_once' ? `放行:${code}` : result === 'deny' ? `拒绝:${code}` : result;
-}
 
 /** 超过 600 字的内联脚本全文（设备上的报告原文，逐字、带换行；文件末尾多一个换行）。 */
 const full = (name: string) => (dir: string) => readFileSync(join(__dirname, 'probe-commands', `${name}.txt`), 'utf8').replace(/\n$/, '').replaceAll('<work>/shopdemo-1', dir);
 const at = (text: string) => (dir: string) => text.replaceAll('<work>', dir);
-const command = (cmd: string, cwd: string): Ask => ({ kind: 'command', summary: `运行：${cmd.slice(0, 80)}`, command: cmd, cwd, detail: cmd });
 
 interface Row {
   /** 哪次探针、第几条（对应 probe-commands-2026-12-14.md）。 */
@@ -255,9 +97,9 @@ describe('六次探针命令离线回归集（决定 84；评估开关关着、�
   for (const mode of ['worktree', 'current'] as const) {
     for (const [key, list] of groups(rows)) {
       it(`${mode === 'current' ? '当前工作区' : '独立 worktree'}，${key}：${list.map((r) => r.probe).join('、')}`, async () => {
-        await setup(mode);
+        h = await harness(mode);
         const [round, role] = key.split(':') as [Round, AgentRole];
-        const run = await roundOf(round, role, 'claude');
+        const run = await h.roundOf(round, role, 'claude');
         const dir = run.request.cwd;
         for (const [path, content] of Object.entries(DEMO)) {
           mkdirSync(join(dir, path, '..'), { recursive: true });
@@ -268,9 +110,9 @@ describe('六次探针命令离线回归集（决定 84；评估开关关着、�
           const off = row.probe === '1-1' && mode === 'current' ? ALLOW : row.off;
           const on = row.probe === '1-1' && mode === 'current' ? ALLOW : row.on;
           setCoordinatorEval(false);
-          expect(await handling(run, row.request(dir, repo)), `探针 ${row.probe} 开关关着（当时：${row.then}）`).toBe(off);
+          expect(await h.handling(run, row.request(dir, h.repo)), `探针 ${row.probe} 开关关着（当时：${row.then}）`).toBe(off);
           setCoordinatorEval(true);
-          expect(await handling(run, row.request(dir, repo)), `探针 ${row.probe} 开关开着（当时：${row.then}）`).toBe(on);
+          expect(await h.handling(run, row.request(dir, h.repo)), `探针 ${row.probe} 开关开着（当时：${row.then}）`).toBe(on);
         }
       });
     }
@@ -292,15 +134,15 @@ const CODEX: { probe: string; round: Round; role: AgentRole; off: string; on: st
 describe('六次探针命令离线回归集：Codex 列（同样的命令由 Codex 那一轮来要审批）', () => {
   for (const [key, list] of groups(CODEX.map((c) => ({ ...rows.find((r) => r.probe === c.probe)!, ...c })))) {
     it(`独立 worktree，${key}：${list.map((r) => r.probe).join('、')}`, async () => {
-      await setup('worktree');
+      h = await harness('worktree');
       const [round, role] = key.split(':') as [Round, AgentRole];
-      const run = await roundOf(round, role, 'codex');
+      const run = await h.roundOf(round, role, 'codex');
       const dir = run.request.cwd;
       for (const row of list) {
         setCoordinatorEval(false);
-        expect(await handling(run, row.request(dir, repo)), `探针 ${row.probe} Codex 开关关着`).toBe(row.off);
+        expect(await h.handling(run, row.request(dir, h.repo)), `探针 ${row.probe} Codex 开关关着`).toBe(row.off);
         setCoordinatorEval(true);
-        expect(await handling(run, row.request(dir, repo)), `探针 ${row.probe} Codex 开关开着`).toBe(row.on);
+        expect(await h.handling(run, row.request(dir, h.repo)), `探针 ${row.probe} Codex 开关开着`).toBe(row.on);
       }
     });
   }

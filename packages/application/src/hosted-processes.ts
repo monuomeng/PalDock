@@ -18,7 +18,7 @@ import {
   type RuntimeApprovalRequest,
   type StorePort,
 } from '@paldock/contracts';
-import { classifyRisk, commandWords, isGitWrite, OP_TEXT, protectedWriteHit, scopeFingerprint, taskMachine, type OperationKind } from '@paldock/domain';
+import { classifyRisk, commandWords, isGitWrite, OP_TEXT, protectedWriteHit, REMOTE_CHANGE_TEXT, remoteChangeOf, scopeFingerprint, taskMachine, type OperationKind, type RemoteChange } from '@paldock/domain';
 import { childEnv, findSame, isInsideReal, launchHosted, readHostedChildPid, readHostedExit, tailLog, type HostedExit, type HostedSpawnSpec, type ProcessInfo } from '@paldock/platform';
 import { planSpawn, runCheck } from './check-runner.js';
 import { realProcessOps, rootStartedAt, verifyAndKill, type ProcessOps } from './exit-check.js';
@@ -114,6 +114,13 @@ export function hostedGate(processes: readonly HostedProcessRecord[]): HostedGat
 }
 
 /** 命令的一行写法（给人看、算指纹）。 */
+/** 命令策略的结论：风险、碰没碰敏感路径、是不是远程变更（决定 85）。 */
+interface Policy {
+  risk: RiskLevel;
+  sensitive: boolean;
+  remote: RemoteChange | null;
+}
+
 export const commandLine = (command: CheckCommand): string => [command.executable, ...command.args].map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ');
 
 /** 有专门卡片的操作：不能借「启动进程」绕过去。 */
@@ -312,7 +319,7 @@ export class HostedProcessService {
     this.deps.publish(created.events);
     const record = created.record;
     // 本任务里批过同范围的直接启动；要替换已有进程的总要问你
-    const exception = !same && store.grants.exceptions(task.id).find((e) => e.op === 'start_process' && e.fingerprint === fingerprint);
+    const exception = !same && !policy.remote && store.grants.exceptions(task.id).find((e) => e.op === 'start_process' && e.fingerprint === fingerprint);
     if (exception) {
       store.audit.append(`run:${runId}`, 'approval.auto', commandLine(command).slice(0, 200), 'allow:grant:start_process:exception');
       this.launch(record);
@@ -333,9 +340,10 @@ export class HostedProcessService {
    * 命令策略（和执行器的命令同一套分类）：改仓库状态的 git 命令（提交、推送、合并、改历史）有专门的卡片，不能变成一张「启动进程」的审批；
    * 碰到受保护的位置（同仓库其他工作树、git 管理目录）直接拒绝；其余按操作分类定风险（至少中），碰敏感路径或读 git 凭据的记高、只能你批。
    */
-  private policy(commands: readonly CheckCommand[], cwd: string, worktree: string): { risk: RiskLevel; sensitive: boolean } {
+  private policy(commands: readonly CheckCommand[], cwd: string, worktree: string): Policy {
     let risk: RiskLevel = 'medium';
     let sensitive = false;
+    let remote: RemoteChange | null = null;
     const same = (a: string, b: string) => isInsideReal(a, b) && isInsideReal(b, a);
     for (const command of commands) {
       const line = commandLine(command);
@@ -350,12 +358,13 @@ export class HostedProcessService {
       if (hit) throw new CodedError('bad_request', `「${line}」碰到了受保护的位置：${hit}。同仓库其他工作树和 git 管理数据只能经用户确认后由 PalDock 处理`);
       if (SENSITIVE_GIT.test(line) || commandWords(line, cwd, homedir(), resolve).some((p) => isSensitiveFor(this.deps.dataRoot, p))) sensitive = true;
       if (RISK_ORDER.indexOf(classifyRisk(operation)) > RISK_ORDER.indexOf(risk)) risk = classifyRisk(operation);
+      remote ??= remoteChangeOf(line);
     }
-    return { risk: sensitive ? 'high' : risk, sensitive };
+    return { risk: sensitive || remote ? 'high' : risk, sensitive, remote };
   }
 
   /** 记一条启动审批：kind command、grant_op start_process；风险按命令策略（至少中），碰到敏感路径的高、只能你批。 */
-  private ask(record: HostedProcessRecord, goal: string, replaces: HostedProcessRecord | undefined, policy: { risk: RiskLevel; sensitive: boolean }, inWorktree: boolean): void {
+  private ask(record: HostedProcessRecord, goal: string, replaces: HostedProcessRecord | undefined, policy: Policy, inWorktree: boolean): void {
     const { store } = this;
     const line = commandLine(record.command);
     const { sensitive } = policy;
@@ -375,7 +384,8 @@ export class HostedProcessService {
       ttlMs: this.limits.approvalTtlMs,
       sensitive,
       grantOp: 'start_process',
-      fingerprint: record.fingerprint,
+      // 远程变更（决定 85）不带指纹：批了也只算这一次，不记成本任务的例外
+      fingerprint: policy.remote ? null : record.fingerprint,
       purpose: job
         ? `为了：${goal}。${who}要 PalDock 启动一个长任务「${record.name}」：${record.purpose}`
         : `为了：${goal}。${who}要 PalDock 启动一个一直留着的进程「${record.name}」：${record.purpose}`,
@@ -391,7 +401,9 @@ export class HostedProcessService {
             ? `${OP_TEXT.start_process}：程序在沙箱外运行，能读写这台电脑上你能访问的文件；跑的时候${who}这一轮已经结束，不占会话、不花模型额度，跑完 PalDock 叫醒${who}看结果。脚本自己调用大模型的费用 PalDock 记不到，不在用量页里。`
             : `${OP_TEXT.start_process}：程序在沙箱外运行，能读写这台电脑上你能访问的文件；任务结束后还在运行，可以在任务群、项目页停掉，或在飞书 / Telegram 单聊里发「/stop ${record.name}」。`) +
           (inWorktree ? `它在这个任务的独立工作目录里运行：${job ? '' : '任务合并后这个目录还在、跑的仍是这里的代码；'}有它在用时清理工作树会保留这个目录。` : ''),
-        askWhy: replaces ? '同一条命令已经在运行，替换要你确认。' : `启动${job ? '长任务' : '常驻进程'}按规则要你决定（第一次）。`,
+        askWhy: policy.remote
+          ? `命令里有远程变更（${REMOTE_CHANGE_TEXT[policy.remote.kind]}），每次都要你决定，不按「本任务内同范围」记住。`
+          : replaces ? '同一条命令已经在运行，替换要你确认。' : `启动${job ? '长任务' : '常驻进程'}按规则要你决定（第一次）。`,
       },
     });
     const asked = store.processes.update(record.id, record.version, 'asking', { approvalId: change.record.id });

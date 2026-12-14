@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ChannelNotifier, HostedProcessService, IntegrationService, RemoteCommands, type InboundContext, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, RunSupervisor, StopService, TaskGraphScheduler, TaskService, type McpCaller, type ProcessOps } from '@paldock/application';
+import { allowForTask, ChannelNotifier, HostedProcessService, IntegrationService, RemoteCommands, type InboundContext, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, RunSupervisor, StopService, TaskGraphScheduler, TaskService, type McpCaller, type ProcessOps } from '@paldock/application';
 import type { ProcessList } from '@paldock/platform';
 import type { Card, HostedPatch, HostedProcessRecord, HostedStatus, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { canApproveRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, P2_DEFAULTS } from '@paldock/domain';
@@ -479,6 +479,26 @@ describe('AU-14 托管常驻进程', { timeout: 60_000 }, () => {
     expect(canApproveRemotely('L2', approval)).toBe(false);
     // 普通的启动审批：L1 能在外部批
     expect(canApproveRemotely('L1', { ...approval, riskLevel: 'medium', sensitive: 0 })).toBe(true);
+  });
+
+  it('远程变更（决定 85）：发布之类的启动审批记高风险、不带指纹，本任务里记过同范围的例外也不直接启动', async () => {
+    await setup();
+    const publish = { executable: 'npm', args: ['publish', '--access', 'public'] };
+    onWork = startService({ name: '发布', command: publish, purpose: '演示' });
+    const { taskId } = await runTask();
+    const asking = await one(taskId, 'asking');
+    const approval = store.runs.getApproval(asking.approvalId!)!;
+    expect([approval.riskLevel, approval.fingerprint, approval.routedTo]).toEqual(['high', null, null]);
+    expect(approval.askWhy).toContain('远程变更（发布包或镜像）');
+    // 不带指纹：你点「本任务内同范围都允许」也记不成例外（这里不真的批，批了会真去跑 npm publish）
+    expect(allowForTask(store, approval, 'you')).toBe(false);
+    hosted.onEvents(store.runs.decideApproval(approval.id, approval.version, 'denied', 'desktop').events);
+    await one(taskId, 'denied');
+    // 就算有同指纹的例外（比如决定 85 之前批过），也照样问你
+    store.grants.addException(taskId, { op: 'start_process', fingerprint: asking.fingerprint!, label: '旧例外', decidedBy: 'you' });
+    const caller = gateway.authenticate(gateway.issue(asking.runId, 'developer', 60_000))!;
+    expect(gateway.call(caller, 'start_service', { name: '发布', command: publish, purpose: '再试一次' })).toMatchObject({ status: 'asking' });
+    expect(store.audit.ofActor(`run:${asking.runId}`, 'approval.auto').map((e) => e.result)).not.toContain('allow:grant:start_process:exception');
   });
 
   it('命令较长、渠道卡片上会被截短：飞书 / Telegram 只给「拒绝」，写明完整内容在电脑上；点旧的批准按钮也批不了；过期时间写本地时间（AU-14 审）', async () => {

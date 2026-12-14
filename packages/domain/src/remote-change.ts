@@ -1,0 +1,660 @@
+import type { ApprovalContentFields } from '@paldock/contracts';
+import {
+  CLOUD_TOOLS,
+  CURL_VALUE_SHORTS,
+  FORGE_LOCAL,
+  FORGE_READ,
+  FORGE_VALUE_OPTIONS,
+  HELP,
+  KEYWORDS,
+  MAIL_TOOLS,
+  MAIL_VALUES,
+  NPM_ALIASES,
+  NPM_COMMANDS,
+  NPM_CREDENTIALS,
+  NPM_PUBLISH,
+  NPM_VALUE_OPTIONS,
+  PACKAGE_TOOLS,
+  PASSES,
+  REMOTE_LOGIN,
+  REMOTE_TRANSFER,
+  RUNNER_OPTIONS,
+  RUNNER_SUBS,
+  RUNNERS,
+  SOCKET_TOOLS,
+  SOCKET_VALUES,
+  TOOL_RULES,
+  WEB_REQUEST_PARAMS,
+  type Pass,
+  type RemoteChangeKind,
+  type ToolRule,
+} from './remote-change-tables.js';
+
+/**
+ * 远程变更（决定 85，Willem 2026-12-14 09:16Z 定的出厂规则，评估开关外面）：发布、部署、远程登录和执行、远程传输、云平台命令行、
+ * 凭据变更、带上传或非 GET 的 HTTP 请求、gh / glab 的写操作、往外发邮件。认出来的一律问你：不受项目网络、谁来批、完全访问、角色影响，
+ * 从不交协调助手，本任务内也不复用（每次都问）。只认命令文本；藏在脚本、npm run、make 里的认不出（findings 和指南里写明）。
+ *
+ * 怎么认（按规则，宁可多问）：
+ * - 先把续行（行尾的 \ ` ^ 加换行）接起来，把整词的花括号展开（{npm,publish} → npm publish）。
+ * - 三种读法各认一遍：原样（Windows 路径的反斜杠留着）、bash（引号外的反斜杠转义下一个字符：s\sh → ssh）、PowerShell / cmd（去掉 ` 和 ^）。
+ * - 引号外的 ; & | 换行 ( ) { } 反引号和 $( 分段；每段按 shell 规则去引号切词（n""pm → npm，$'ssh' → ssh）。
+ * - 段首跳过变量赋值、shell 关键字（if then do else …、!）、重定向（2>/dev/null、>out）；再跳过包装和转交（表 PASSES：sudo、env、
+ *   timeout、watch、corepack、uv run、bundle exec、nvm exec 20 …），值是一整条命令的选项（env -S、su -c、npx -c）再认一遍。
+ * - npx、pnpm dlx 这类后面的包当程序；python -m 后面的模块当程序；find -exec 后面、concurrently 的每个参数、-- 后面（git 除外）再认一遍。
+ * - 程序名只看文件名，去掉 .exe / .cmd / .bat / .ps1，不分大小写；npm 的子命令按 npm 自己的规则认缩写和别名（npm pu = npm publish）。
+ * - bash / sh -c、cmd /c、powershell -Command（-EncodedCommand 按 UTF-16 解开）、eval、iex 里的字符串再认一遍。
+ */
+
+export type { RemoteChangeKind } from './remote-change-tables.js';
+
+export interface RemoteChange {
+  kind: RemoteChangeKind;
+  /** 认出的是哪个程序的哪一步，例如「npm publish」「ssh」（审批卡片和审计里用）。 */
+  what: string;
+}
+
+/** 给人看的类别名（审批卡片、矩阵）。 */
+export const REMOTE_CHANGE_TEXT: Record<RemoteChangeKind, string> = {
+  publish: '发布包或镜像',
+  deploy: '部署',
+  remote_login: '远程登录或在别的机器上执行',
+  remote_transfer: '和别的机器传文件',
+  cloud: '云平台命令行',
+  credentials: '改登录凭据',
+  upload: '向网上发送或上传数据',
+  forge_write: '改 GitHub / GitLab 上的东西',
+  send_message: '往外发邮件或消息',
+};
+
+/** 远程变更的审批内容：说清是哪一类、为什么只能你批（approval-content.ts 要直接给页面用、不能有 import，所以放这里）。 */
+export function remoteChangeContent(
+  remote: RemoteChange,
+  summary: string,
+  goal: string,
+  who: string,
+  reason?: string | null,
+): Pick<ApprovalContentFields, 'background' | 'change' | 'impact' | 'askWhy'> {
+  return {
+    background: `为了：${goal}。${reason ? `\n${who}说：${reason}` : ''}`,
+    change: `${who}要运行命令（${REMOTE_CHANGE_TEXT[remote.kind]}）：${summary}`,
+    impact: '会改动别的机器、网上的服务或账号里的东西，做了可能撤不回来。',
+    askWhy: '远程变更一律由你决定：不交协调助手，也不按「本任务内同范围」记住。',
+  };
+}
+
+const MAX_DEPTH = 4;
+
+/** 命令里有没有远程变更；有的返回第一处。 */
+export function remoteChangeOf(command: string): RemoteChange | null {
+  return scan(command, 0);
+}
+
+/** 参数可能写在脚本块后面的（Invoke-Command { … } -ComputerName x）：整段文字看。 */
+const WHOLE: readonly [RegExp, RemoteChange][] = [
+  [/\b(?:Invoke-Command|icm)\b[\s\S]*\s-(?:ComputerName|Cn|Session|HostName|VMName|ContainerId|ConnectionUri|SSHConnection)\b/i, { kind: 'remote_login', what: 'Invoke-Command（远程）' }],
+];
+
+function scan(command: string, depth: number): RemoteChange | null {
+  if (depth > MAX_DEPTH) return null;
+  const text = expandBraces(command.replace(/[\\`^]\r?\n/g, ''));
+  for (const [pattern, found] of WHOLE) if (pattern.test(text)) return found;
+  const readings = [
+    { text, escapes: false },
+    { text, escapes: true },
+    { text: text.replace(/[`^]/g, ''), escapes: false },
+  ];
+  for (const reading of readings) {
+    for (const words of commandsOf(reading.text, reading.escapes)) {
+      const found = ofWords(words, depth);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+/** 整词的花括号展开：{npm,publish} → npm publish（a{b,c} 这种半个词的不展开）。 */
+const expandBraces = (text: string): string =>
+  text.replace(/(^|[\s;&|(])\{([^\s{}'"`$]*,[^\s{}'"`$]*)\}(?=$|[\s;&|)])/g, (_, before: string, body: string) => `${before}${body.split(',').join(' ')}`);
+
+/** 切成一条条命令、每条去引号切词。escapes：引号外的反斜杠转义下一个字符（bash 读法）。 */
+function commandsOf(text: string, escapes: boolean): string[][] {
+  const commands: string[][] = [];
+  let words: string[] = [];
+  let word = '';
+  let started = false;
+  let quote: string | null = null;
+  const endWord = () => {
+    if (started) words.push(word);
+    word = '';
+    started = false;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    const next = text[i + 1] ?? '';
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (quote === '"' && ch === '\\' && /["\\$`]/.test(next)) word += text[++i];
+      else word += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      started = true;
+    } else if (ch === '$' && (next === '"' || next === "'")) {
+      started = true; // $'…'、$"…" 就是引号
+    } else if (escapes && ch === '\\' && next) {
+      word += text[++i];
+      started = true;
+    } else if (separates(ch, next, word)) {
+      endWord();
+      if (words.length) commands.push(words);
+      words = [];
+    } else if (/\s/.test(ch)) endWord();
+    else {
+      word += ch;
+      started = true;
+    }
+  }
+  endWord();
+  if (words.length) commands.push(words);
+  return commands;
+}
+
+/** 引号外的分段符；重定向里的 &（2>&1、&>）不算。 */
+const separates = (ch: string, next: string, word: string): boolean =>
+  ch === '&' ? !/[<>]$/.test(word) && next !== '>' : /[;|\r\n(){}`]/.test(ch) || (ch === '$' && next === '(');
+
+/** 程序名：只看文件名，去掉扩展名，小写。 */
+const programOf = (word: string): string =>
+  word
+    .split(/[\\/]/)
+    .pop()!
+    .replace(/\.(?:exe|cmd|bat|ps1)$/i, '')
+    .toLowerCase();
+
+const ASSIGNMENT = /^[A-Za-z_][\w]*=/;
+const REDIRECT = /^(?:\d+|&)?(?:>>|>&|>\||>|<<<|<<|<&|<>|<)(.*)$/s;
+
+/** 段首可以跳过的词：变量赋值、shell 关键字、重定向（目标没连写的连目标一起跳）。 */
+function leading(words: readonly string[], i: number): number {
+  const word = words[i]!;
+  if (ASSIGNMENT.test(word) || KEYWORDS.has(word)) return 1;
+  const redirect = REDIRECT.exec(word);
+  return redirect ? (redirect[1] ? 1 : 2) : 0;
+}
+
+/** 跳过包装以后接着认（next），或者已经有结论（found）。 */
+type Step = { next: number } | { found: RemoteChange | null };
+
+function ofWords(words: readonly string[], depth: number): RemoteChange | null {
+  if (depth > MAX_DEPTH) return null;
+  const env: string[] = [];
+  let i = 0;
+  while (i < words.length) {
+    const skip = leading(words, i);
+    if (skip) {
+      if (ASSIGNMENT.test(words[i]!)) env.push(words[i]!);
+      i += skip;
+      continue;
+    }
+    const step = passOf(words, i, depth);
+    if (!step) return runAt(words, i, env, depth);
+    if ('found' in step) return step.found;
+    i = step.next;
+  }
+  return null;
+}
+
+/** 这个词是包装、转交或跑包的：跳过它；不是的返回 undefined。 */
+function passOf(words: readonly string[], i: number, depth: number): Step | undefined {
+  const name = programOf(words[i]!);
+  const special = (PYTHON.test(name) ? pythonModule : SPECIAL[name])?.(words, i, depth);
+  if (special) return special;
+  const pass = PASSES[name];
+  if (pass) return passOver(pass, words, i + 1, depth);
+  if (RUNNERS.has(name)) return runPackage(words, i + 1, depth);
+  const at = firstOperand(words, i + 1, NPM_VALUE_OPTIONS);
+  return RUNNER_SUBS[name]?.includes(words[at] ?? '') ? runPackage(words, at + 1, depth) : undefined;
+}
+
+function passOver(pass: Pass, words: readonly string[], from: number, depth: number): Step | undefined {
+  let j = from;
+  if (pass.subs) {
+    j = firstOperand(words, j, pass.values ?? [], pass.slash);
+    if (!pass.subs.includes(words[j] ?? '')) return undefined;
+    j++;
+  }
+  const options = optionsFrom(words, j, pass, depth);
+  if ('found' in options) return options;
+  j = options.next;
+  return { next: j < words.length && pass.skip?.test(words[j]!) ? j + 1 : j };
+}
+
+/** 跳过选项（和选项带的值）；值是一整条命令的（env -S、su -c、npx -c）把值再认一遍。 */
+function optionsFrom(words: readonly string[], from: number, pass: Pass, depth: number): Step {
+  let j = from;
+  while (j < words.length && isOption(words[j]!, pass.slash)) {
+    const [name, inline] = splitOption(words[j]!);
+    if (pass.strings?.includes(name)) return { found: scan(inline ?? words[j + 1] ?? '', depth + 1) };
+    j += inline === undefined && pass.values?.includes(name) ? 2 : 1;
+  }
+  return { next: j };
+}
+
+const isOption = (word: string, slash = false): boolean => word.startsWith('-') || (slash && /^\/\w/.test(word));
+const splitOption = (word: string): [string, string | undefined] => {
+  const at = word.indexOf('=');
+  return word.startsWith('--') && at > 0 ? [word.slice(0, at), word.slice(at + 1)] : [word, undefined];
+};
+
+/** 跳过选项（和选项带的值）以后的第一个词的位置。 */
+function firstOperand(words: readonly string[], from: number, valueOptions: readonly string[], slash = false): number {
+  let i = from;
+  while (i < words.length && isOption(words[i]!, slash)) i += valueOptions.includes(words[i]!) ? 2 : 1;
+  return i;
+}
+
+/** npx 这类：选项以后的第一个包名当程序，后面照常认（npx cross-env X=1 npm publish 也认得）。 */
+function runPackage(words: readonly string[], from: number, depth: number): Step {
+  const options = optionsFrom(words, from, RUNNER_OPTIONS, depth);
+  if ('found' in options) return options;
+  const spec = words[options.next];
+  return { found: spec ? ofWords([packageProgram(spec), ...words.slice(options.next + 1)], depth + 1) : null };
+}
+
+/** 包名当程序名：去掉 npm: / jsr:、@版本和 @scope/，几个常见包名换成工具名。 */
+function packageProgram(spec: string): string {
+  const name = spec.replace(/^(?:npm|jsr):/, '').replace(/(.)@[^@/]*$/, '$1').toLowerCase();
+  const bare = name.replace(/^@[^/]+\//, '');
+  return PACKAGE_TOOLS[name] ?? PACKAGE_TOOLS[bare] ?? bare.replace(/-cli$/, '');
+}
+
+type Special = (words: readonly string[], i: number, depth: number) => Step | undefined;
+
+const PYTHON = /^(?:python[\d.]*|py|pypy3?)$/;
+
+/** python -m 模块：模块当程序（python -m twine upload）。-c 的内联脚本认不出。 */
+const pythonModule: Special = (words, i, depth) => {
+  for (let j = i + 1; j < words.length && words[j]!.startsWith('-'); j++) {
+    const word = words[j]!;
+    if (word === '-m') return { next: j + 1 };
+    if (word.startsWith('-m')) return { found: ofWords([word.slice(2), ...words.slice(j + 1)], depth + 1) };
+    if (word === '-c') return undefined;
+    if (word === '-X' || word === '-W') j++;
+  }
+  return undefined;
+};
+
+/** Start-Process -FilePath x -ArgumentList "a b"：程序和参数拼起来再认。 */
+const startProcess: Special = (words, i, depth) => {
+  const args = words.slice(i + 1);
+  const named = (names: RegExp) => {
+    const at = args.findIndex((a) => names.test(a));
+    return at >= 0 ? args[at + 1] : undefined;
+  };
+  const file = named(/^-(?:FilePath|File|FileP|PSPath)$/i) ?? args.find((a) => !a.startsWith('-'));
+  const list = named(/^-(?:ArgumentList|Args|Arg|ArgumentL)$/i) ?? '';
+  return { found: file ? scan(`${file} ${list.replace(/,/g, ' ')}`, depth + 1) : null };
+};
+
+/** find -exec / -execdir / -ok / -okdir 后面到 ; 或 + 为止是一条命令。 */
+const findExec: Special = (words, i, depth) => {
+  for (let j = i + 1; j < words.length; j++) {
+    if (!/^-(?:exec|execdir|ok|okdir)$/.test(words[j]!)) continue;
+    const end = words.findIndex((w, k) => k > j && /^\\?[;+]$/.test(w));
+    const found = ofWords(words.slice(j + 1, end < 0 ? undefined : end), depth + 1);
+    if (found) return { found };
+  }
+  return { found: null };
+};
+
+/** concurrently "a" "b"：每个参数是一条命令。 */
+const concurrently: Special = (words, i, depth) => {
+  for (const command of operands(words.slice(i + 1), ['-n', '--names', '-c', '--prefix-colors', '-p', '--prefix', '-s', '--success', '-m', '--max-processes', '--restart-tries', '--restart-after', '-t', '--timestamp-format'])) {
+    const found = scan(command, depth + 1);
+    if (found) return { found };
+  }
+  return { found: null };
+};
+
+/** deno run npm:vercel / jsr:…：包当程序；跑本地文件的认不出。 */
+const denoRun: Special = (words, i, depth) => {
+  if (!['run', 'x'].includes(words[i + 1] ?? '')) return undefined;
+  const at = firstOperand(words, i + 2, ['--config', '-c', '--import-map', '--location', '--cert', '--lock', '--env-file']);
+  return /^(?:npm|jsr):/.test(words[at] ?? '') ? runPackage(words, at, depth) : { found: null };
+};
+
+const SPECIAL: Record<string, Special> = {
+  command: (words, i) => (/^-[vV]$/.test(words[i + 1] ?? '') ? { found: null } : undefined), // command -v x 是查找，不运行
+  'start-process': startProcess,
+  saps: startProcess,
+  find: findExec,
+  concurrently,
+  deno: denoRun,
+};
+
+/** 真正要运行的程序：套了一层 shell 的再认里面；认不出时看 -- 后面（git 的 -- 后面是路径，不看）。 */
+function runAt(words: readonly string[], i: number, env: readonly string[], depth: number): RemoteChange | null {
+  const word = words[i]!;
+  const program = programOf(word);
+  const args = words.slice(i + 1);
+  const dash = args.indexOf('--');
+  return (
+    nested(program, args, depth) ??
+    classify(program, args, env) ??
+    (dash >= 0 && program !== 'git' ? ofWords(args.slice(dash + 1), depth + 1) : null) ??
+    // 包装后面整条命令写在一个引号里（runas /user:x "ssh host"、watch "ssh host"）
+    (i > 0 && /\s/.test(word) ? scan(words.slice(i).join(' '), depth + 1) : null)
+  );
+}
+
+/** 套了一层 shell 的：里面的字符串再认一遍。 */
+function nested(program: string, args: readonly string[], depth: number): RemoteChange | null {
+  if (['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'wsl'].includes(program)) {
+    const at = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a) || a === '-e' || a === '--exec');
+    if (at >= 0) return scan(args.slice(at + 1).join(' '), depth + 1);
+    return program === 'wsl' ? scan(args.filter((a) => !a.startsWith('-')).join(' '), depth + 1) : null;
+  }
+  if (program === 'cmd') {
+    const at = args.findIndex((a) => /^\/[ckCK]$/.test(a));
+    return at >= 0 ? scan(args.slice(at + 1).join(' '), depth + 1) : null;
+  }
+  if (program === 'powershell' || program === 'pwsh') {
+    const encoded = args.findIndex((a) => /^-(?:e|ec|enc|encodedcommand|encodedc\w*)$/i.test(a));
+    if (encoded >= 0 && args[encoded + 1]) return scan(utf16Base64(args[encoded + 1]!), depth + 1);
+    const at = args.findIndex((a) => /^-(?:c|command|com\w*)$/i.test(a));
+    if (at >= 0) return scan(args.slice(at + 1).join(' '), depth + 1);
+    return scan(args.filter((a) => !a.startsWith('-')).join(' '), depth + 1);
+  }
+  if (['eval', 'iex', 'invoke-expression'].includes(program)) return scan(args.join(' '), depth + 1);
+  return null;
+}
+
+/** -EncodedCommand 的值：UTF-16LE 的 base64；解不开的当空串（认不出）。 */
+function utf16Base64(value: string): string {
+  try {
+    const bytes = atob(value);
+    let out = '';
+    for (let i = 0; i + 1 < bytes.length; i += 2) out += String.fromCharCode(bytes.charCodeAt(i) | (bytes.charCodeAt(i + 1) << 8));
+    return out;
+  } catch {
+    return '';
+  }
+}
+
+/** 位置参数（跳过选项和选项带的值）。 */
+function operands(args: readonly string[], valueOptions: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (!a.startsWith('-')) out.push(a);
+    else if (valueOptions.includes(a)) i++;
+  }
+  return out;
+}
+
+const at = (kind: RemoteChangeKind, what: string): RemoteChange => ({ kind, what });
+
+type Classifier = (program: string, args: readonly string[], env: readonly string[]) => RemoteChange | null;
+
+function classify(program: string, args: readonly string[], env: readonly string[]): RemoteChange | null {
+  const classifier = CLASSIFIERS[program];
+  if (classifier) return classifier(program, args, env);
+  const rules = TOOL_RULES[program];
+  if (rules) return byRules(program, args, rules);
+  const first = args[0];
+  if (program.startsWith('git-credential')) return at('credentials', program);
+  if (CLOUD_TOOLS.has(program)) return first !== undefined && HELP.has(first) ? null : at('cloud', [program, first].filter(Boolean).join(' '));
+  if (REMOTE_LOGIN.has(program)) return program === 'ssh' && args.length === 1 && first === '-V' ? null : at('remote_login', program);
+  if (REMOTE_TRANSFER.has(program)) return at('remote_transfer', program);
+  if (SOCKET_TOOLS.has(program)) return operands(args, SOCKET_VALUES).length && !args.some((a) => HELP.has(a)) ? at('upload', program) : null;
+  if (MAIL_TOOLS.has(program)) return mail(program, args);
+  return null;
+}
+
+/** 按表认：有 subs 的看子命令路径；没有的整个命令行都算，除了帮助、版本和表里写的本机子命令。 */
+function byRules(program: string, args: readonly string[], rules: readonly ToolRule[]): RemoteChange | null {
+  const words = operands(args, []).map((w) => w.toLowerCase());
+  for (const rule of rules) {
+    if (rule.subs) {
+      const path = rule.subs.find((sub) => sub.split(' ').every((part, k) => words[k] === part));
+      if (path) return at(rule.kind, `${program} ${path}`);
+      continue;
+    }
+    const local = (word: string | undefined) => word !== undefined && (HELP.has(word) || rule.local!.some((l) => (l.endsWith(':') ? word.startsWith(l) : l === word)));
+    if (local(args[0]?.toLowerCase()) || local(words[0])) return null;
+    return at(rule.kind, [program, words[0]].filter(Boolean).join(' '));
+  }
+  return null;
+}
+
+/** npm 的子命令：先认别名，再认命令和别名里唯一的前缀（npm 自己的规则）。 */
+const NPM_NAMES = [...NPM_COMMANDS, ...Object.keys(NPM_ALIASES)];
+function npmCommand(word: string): string {
+  const exact = NPM_ALIASES[word] ?? (NPM_COMMANDS.includes(word) ? word : undefined);
+  if (exact) return exact;
+  const hits = NPM_NAMES.filter((name) => name.startsWith(word));
+  return hits.length === 1 ? (NPM_ALIASES[hits[0]!] ?? hits[0]!) : word;
+}
+
+/** yarn workspace x …、yarn workspaces foreach …、yarn npm …：里面那条按 yarn 再认。 */
+function yarnInner(args: readonly string[], at0: number): readonly string[] | null {
+  const sub = args[at0];
+  if (sub === 'npm') return [...args.slice(at0 + 1)];
+  if (sub === 'workspace') return args.slice(firstOperand(args, at0 + 1, []) + 1);
+  const foreach = firstOperand(args, at0 + 1, []);
+  if (sub === 'workspaces' && args[foreach] === 'foreach') return args.slice(firstOperand(args, foreach + 1, ['--from', '--include', '--exclude', '-j', '--jobs']));
+  return null;
+}
+
+const npmFamily: Classifier = (program, args) => {
+  const at0 = firstOperand(args, 0, NPM_VALUE_OPTIONS);
+  const raw = args[at0]?.toLowerCase();
+  if (!raw) return null;
+  const inner = program.startsWith('yarn') ? yarnInner(args, at0) : null;
+  if (inner) return npmFamily('yarn', inner, []);
+  const sub = program === 'npm' ? npmCommand(raw) : raw;
+  if (sub === 'tag' && program.startsWith('yarn')) return at('publish', `${program} tag`);
+  if (NPM_PUBLISH.has(sub)) return at('publish', `${program} ${sub}`);
+  if (NPM_CREDENTIALS.has(sub)) return at('credentials', `${program} ${sub}`);
+  // npm config set //registry…/:_authToken=…
+  if ((sub === 'config' || sub === 'set') && args.some((a) => /_auth/i.test(a))) return at('credentials', `${program} config（令牌）`);
+  return null;
+};
+
+/** docker / podman 连的是别的机器：DOCKER_HOST、-H、--context（default 除外）、podman --remote / --connection / --url。 */
+const DOCKER_GLOBAL_VALUES = ['--config', '-c', '--context', '-H', '--host', '-l', '--log-level', '--tlscacert', '--tlscert', '--tlskey', '--connection', '--url', '--identity'];
+function dockerRemote(args: readonly string[], env: readonly string[]): string | null {
+  if (env.some((e) => /^(?:DOCKER_HOST|CONTAINER_HOST)=(?!unix:|npipe:)./i.test(e))) return 'DOCKER_HOST';
+  if (env.some((e) => /^(?:DOCKER_CONTEXT|CONTAINER_CONNECTION)=(?!default$)./i.test(e))) return 'DOCKER_CONTEXT';
+  const host = args.findIndex((a) => a === '-H' || a === '--host' || a.startsWith('--host='));
+  if (host >= 0 && !/^(?:unix|npipe):/.test(args[host]!.startsWith('--host=') ? args[host]!.slice(7) : (args[host + 1] ?? ''))) return '-H';
+  for (let k = 0; k < args.length && args[k]!.startsWith('-'); k++) {
+    const [name, inline] = splitOption(args[k]!);
+    if (name === '--remote' || name === '-r') return '--remote';
+    const value = inline ?? (DOCKER_GLOBAL_VALUES.includes(name) ? args[++k] : undefined);
+    if (['-c', '--context', '--connection'].includes(name) && value !== 'default') return '--context';
+    if (name === '--url') return '--url';
+  }
+  return null;
+}
+
+const container: Classifier = (program, args, env) => {
+  const remote = dockerRemote(args, env);
+  if (remote) return at('remote_login', `${program} ${remote}`);
+  const words = args.filter((a) => !a.startsWith('-'));
+  const [a, b] = words;
+  if (a === 'push' || (a && ['image', 'manifest', 'compose', 'plugin'].includes(a) && b === 'push')) return at('publish', `${program} ${a === 'push' ? '' : `${a} `}push`);
+  if (a === 'trust' && b === 'sign') return at('publish', `${program} trust sign`);
+  if (a === 'stack' && b === 'deploy') return at('deploy', `${program} stack deploy`);
+  if (a === 'login' || a === 'logout') return at('credentials', `${program} ${a}`);
+  if (a === 'buildx' && (args.includes('--push') || args.some((x) => /^--output=.*push=true/.test(x)) || (b === 'imagetools' && words[2] === 'create'))) return at('publish', `${program} buildx --push`);
+  if (a === 'build' && args.includes('--push')) return at('publish', `${program} build --push`);
+  return null;
+};
+
+const terraform: Classifier = (program, args) => {
+  const lower = args.map((a) => a.toLowerCase());
+  const change = lower.find((a) => ['apply', 'destroy', 'import', 'refresh', 'taint', 'untaint', 'force-unlock', 'login', 'logout'].includes(a));
+  if (change) return at(change === 'login' || change === 'logout' ? 'credentials' : 'deploy', `${program} ${change}`);
+  if (lower.includes('state') && lower.some((a) => ['rm', 'mv', 'push', 'replace-provider'].includes(a))) return at('deploy', `${program} state`);
+  if (lower.includes('workspace') && lower.some((a) => ['new', 'delete'].includes(a))) return at('deploy', `${program} workspace`);
+  return null;
+};
+
+/** gh / glab：读的（list、view、status…）照旧按联网走；auth 是凭据；api 不是 GET 的、别的动作都算写。 */
+const forge: Classifier = (program, args) => {
+  const words = operands(args, FORGE_VALUE_OPTIONS);
+  const [group, action] = words;
+  if (!group || FORGE_LOCAL.has(group)) return null;
+  if (group === 'auth') return at('credentials', `${program} auth`);
+  if (group === 'api') return forgeApi(program, args);
+  if (group === 'release' && action && ['create', 'upload', 'edit', 'delete', 'delete-asset'].includes(action)) return at('publish', `${program} release ${action}`);
+  if (!action || FORGE_READ.has(action)) return null;
+  return at('forge_write', `${program} ${group} ${action}`);
+};
+
+function forgeApi(program: string, args: readonly string[]): RemoteChange | null {
+  const method = args.findIndex((a) => a === '-X' || a === '--method' || a.startsWith('--method=') || /^-X[A-Za-z]/.test(a));
+  const value = method < 0 ? 'GET' : /^-X[A-Za-z]/.test(args[method]!) ? args[method]!.slice(2) : args[method]!.includes('=') ? args[method]!.split('=')[1]! : (args[method + 1] ?? '');
+  const fields = args.some((a) => /^(?:-[fF]|--field|--raw-field|--input)(?:=|$)/.test(a) || /^-[fF]./.test(a));
+  return value.toUpperCase() !== 'GET' || fields ? at('forge_write', `${program} api ${value.toUpperCase() === 'GET' ? 'POST' : value.toUpperCase()}`) : null;
+}
+
+/** git：凭据（credential、config credential.*）、发邮件（send-email）、lfs / subtree 推送；普通推送、合并照旧按原来的规则。 */
+const git: Classifier = (_, args) => {
+  const words = operands(args, ['-C', '-c', '--git-dir', '--work-tree', '--namespace']);
+  const [a, b] = words;
+  if (a === 'credential' || a?.startsWith('credential-')) return at('credentials', `git ${a}`);
+  if (a === 'config' && words.some((w) => /^credential\./i.test(w))) return at('credentials', 'git config credential');
+  if (a === 'send-email') return at('send_message', 'git send-email');
+  return (a === 'lfs' || a === 'subtree') && b === 'push' ? at('remote_transfer', `git ${a} push`) : null;
+};
+
+/** curl：上传（-T、-F、-d、--data*、--json，连写的短选项也认：-sST、-sd）或不是 GET / HEAD 的方法（-X POST、-sXPOST、-sSLX DELETE）。 */
+const curl: Classifier = (program, args) => {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const found = a.startsWith('--') ? curlLong(a, args[i + 1]) : /^-[a-zA-Z]/.test(a) && !webRequestParam(a) ? curlShorts(a.slice(1), args[i + 1]) : null;
+    if (found) return found;
+  }
+  return webRequest(program, args, []);
+};
+
+function curlLong(option: string, next: string | undefined): RemoteChange | null {
+  if (/^--(?:upload-file|form|form-string|data(?:-\w+)?|json)(?:=|$)/.test(option)) return at('upload', 'curl（发送数据）');
+  const [name, inline] = splitOption(option);
+  const method = name === '--request' ? (inline ?? next ?? '') : null;
+  return method !== null && !/^(?:GET|HEAD)$/i.test(method) ? at('upload', `curl ${method.toUpperCase()}`) : null;
+}
+
+/** 连写的短选项：遇到要值的选项为止，后面连着的（或下一个词）是它的值。 */
+function curlShorts(flags: string, next: string | undefined): RemoteChange | null {
+  for (let k = 0; k < flags.length; k++) {
+    const flag = flags[k]!;
+    if (!CURL_VALUE_SHORTS.has(flag)) continue;
+    if ('TFd'.includes(flag)) return at('upload', 'curl（发送数据）');
+    const value = flags.slice(k + 1) || (next ?? '');
+    return flag === 'X' && !/^(?:GET|HEAD)$/i.test(value) ? at('upload', `curl ${value.toUpperCase()}`) : null;
+  }
+  return null;
+}
+
+/** PowerShell 里 curl 是 Invoke-WebRequest 的别名：-TimeoutSec、-OutFile 这类参数名不当 curl 的连写短选项。 */
+const webRequestParam = (option: string): boolean => {
+  const name = option.slice(1);
+  return name.length >= 3 && /^[A-Z][a-z]/.test(name) && WEB_REQUEST_PARAMS.some((p) => p.startsWith(name.toLowerCase()));
+};
+
+/** PowerShell 的 Invoke-WebRequest / Invoke-RestMethod：-Method 不是 GET / HEAD、-Body、-InFile、-Form。 */
+const webRequest: Classifier = (program, args) => {
+  for (let i = 0; i < args.length; i++) {
+    const [name, inline] = args[i]!.split(/:(.*)/s) as [string, string | undefined];
+    if (/^-(?:Body|Bod|InFile|InF|InFi|InFil|Form|Fo|For)$/i.test(name)) return at('upload', `${program}（发送数据）`);
+    if (/^-(?:Method|Met|Meth|Metho|CustomMethod|Cu\w*)$/i.test(name)) {
+      const value = inline ?? args[i + 1] ?? '';
+      if (!/^(?:GET|HEAD|Default)$/i.test(value)) return at('upload', `${program} ${value.toUpperCase()}`);
+    }
+  }
+  return null;
+};
+
+const wget: Classifier = (_, args) => {
+  const lower = args.map((a) => a.toLowerCase());
+  const sends = lower.some(
+    (a, k) => /^--(?:post-data|post-file|body-data|body-file)\b/.test(a) || (/^--method=/.test(a) && !/=(?:get|head)$/.test(a)) || (a === '--method' && !/^(?:get|head)$/.test(lower[k + 1] ?? '')),
+  );
+  return sends ? at('upload', 'wget（发送数据）') : null;
+};
+
+/** HTTPie / xh：方法写在前面（POST、PUT…），或带数据项（a=b、a:=1、@文件、--form）。 */
+const httpie: Classifier = (program, args) => {
+  const words = args.filter((a) => !a.startsWith('-'));
+  if (/^(?:POST|PUT|PATCH|DELETE)$/i.test(words[0] ?? '')) return at('upload', `${program} ${words[0]!.toUpperCase()}`);
+  if (args.some((a) => a === '--form' || a === '-f') || words.slice(1).some((w) => /^[^=:@\s]+(?::=|=(?!=)|@)/.test(w))) return at('upload', `${program}（发送数据）`);
+  return null;
+};
+
+/** 带收件人就是发邮件；mail -f 是读邮箱。 */
+function mail(program: string, args: readonly string[]): RemoteChange | null {
+  if (args.includes('-f') || args.includes('--file')) return null;
+  return operands(args, MAIL_VALUES).length || (program === 'msmtp' && args.includes('-t')) ? at('send_message', program) : null;
+}
+
+const has = (pattern: RegExp, result: RemoteChange): Classifier => (_, args) => (args.some((a) => pattern.test(a)) ? result : null);
+
+const CLASSIFIERS: Record<string, Classifier> = {
+  npm: npmFamily,
+  pnpm: npmFamily,
+  yarn: npmFamily,
+  yarnpkg: npmFamily,
+  bun: npmFamily,
+  poetry: (_, args) =>
+    args[0] === 'publish' ? at('publish', 'poetry publish') : args[0] === 'config' && args.some((a) => /^(?:pypi-token|http-basic)\./.test(a)) ? at('credentials', 'poetry config（令牌）') : null,
+  docker: container,
+  podman: container,
+  nerdctl: container,
+  mvn: has(/^(?:deploy|deploy:.*|release:.*)$/i, at('publish', 'mvn deploy')),
+  mvnw: has(/^(?:deploy|deploy:.*|release:.*)$/i, at('publish', 'mvnw deploy')),
+  gradle: has(/^(?::[\w-]+)*:?(?:publish|uploadarchives)/i, at('publish', 'gradle publish')),
+  gradlew: has(/^(?::[\w-]+)*:?(?:publish|uploadarchives)/i, at('publish', 'gradlew publish')),
+  dotnet: (_, args) => (args[0] === 'nuget' && ['push', 'delete'].includes(args[1] ?? '') ? at('publish', `dotnet nuget ${args[1]}`) : null),
+  nuget: (_, args) => {
+    const first = args[0]?.toLowerCase() ?? '';
+    return ['push', 'delete'].includes(first) ? at('publish', `nuget ${first}`) : first === 'setapikey' ? at('credentials', 'nuget setapikey') : null;
+  },
+  terraform,
+  tofu: terraform,
+  terragrunt: terraform,
+  gh: forge,
+  glab: forge,
+  git,
+  curl,
+  wget,
+  'invoke-webrequest': webRequest,
+  'invoke-restmethod': webRequest,
+  iwr: webRequest,
+  irm: webRequest,
+  http: httpie,
+  https: httpie,
+  xh: httpie,
+  'invoke-command': has(/^-(?:ComputerName|Cn|Session|HostName|VMName|ContainerId|ConnectionUri|SSHConnection)/i, at('remote_login', 'Invoke-Command（远程）')),
+  icm: has(/^-(?:ComputerName|Cn|Session|HostName|VMName|ContainerId|ConnectionUri|SSHConnection)/i, at('remote_login', 'Invoke-Command（远程）')),
+  'copy-item': has(/^-(?:ToSession|FromSession)/i, at('remote_transfer', 'Copy-Item（远程会话）')),
+  cp: has(/^-(?:ToSession|FromSession)/i, at('remote_transfer', 'Copy-Item（远程会话）')),
+  copy: has(/^-(?:ToSession|FromSession)/i, at('remote_transfer', 'Copy-Item（远程会话）')),
+  cpi: has(/^-(?:ToSession|FromSession)/i, at('remote_transfer', 'Copy-Item（远程会话）')),
+  rsync: (_, args) =>
+    args.some((a) => !a.startsWith('-') && (/^[^\s\\/:]{2,}:/.test(a) || a.startsWith('rsync://'))) || args.some((a) => /^(?:-e|--rsh)/.test(a)) ? at('remote_transfer', 'rsync（远端）') : null,
+  'ssh-keygen': (program) => at('credentials', program),
+  'ssh-add': (program) => at('credentials', program),
+  cmdkey: (program) => at('credentials', program),
+  security: (_, args) => (/^(?:add|delete|set)-/.test(args[0] ?? '') ? at('credentials', `security ${args[0]}`) : null),
+  gpg: has(/^--send-keys?$/, at('credentials', 'gpg --send-keys')),
+  gpg2: has(/^--send-keys?$/, at('credentials', 'gpg --send-keys')),
+  socat: has(/(?:^|[,!])(?:tcp|udp|openssl|ssl|socks|proxy|sctp|dccp)[\w-]*:/i, at('upload', 'socat（连到别的机器）')),
+  'electron-builder': (_, args) => {
+    const at0 = args.findIndex((a) => a === '--publish' || a === '-p' || a.startsWith('--publish='));
+    const value = at0 < 0 ? undefined : args[at0]!.includes('=') ? args[at0]!.split('=')[1] : args[at0 + 1];
+    return value !== undefined && value !== 'never' ? at('publish', 'electron-builder --publish') : null;
+  },
+};
