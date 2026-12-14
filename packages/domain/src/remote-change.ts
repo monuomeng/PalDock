@@ -191,14 +191,17 @@ function leading(words: readonly string[], i: number): number {
   return redirect ? (redirect[1] ? 1 : 2) : 0;
 }
 
-/** 跳过包装以后接着认（next），或者已经有结论（found）。 */
-type Step = { next: number } | { found: RemoteChange | null };
+/** 跳过包装以后接着认（next），换成另一串词接着认（then：npx 跑的包、python -m 的模块），或者已经有结论（found）。 */
+type Skip = { next: number } | { found: RemoteChange | null };
+type Step = Skip | { then: readonly string[] };
 
-function ofWords(words: readonly string[], depth: number): RemoteChange | null {
-  if (depth > MAX_DEPTH) return null;
-  const env: string[] = [];
+/** env 是外层已经看到的命令前赋值：一路带到最后认出的程序（DATABASE_URL=… npx prisma db push）。 */
+function ofWords(input: readonly string[], depth: number, outer: readonly string[] = []): RemoteChange | null {
+  const env = [...outer];
+  let words = input;
   let i = 0;
   while (i < words.length) {
+    if (depth > MAX_DEPTH) return null;
     const skip = leading(words, i);
     if (skip) {
       if (ASSIGNMENT.test(words[i]!)) env.push(words[i]!);
@@ -208,7 +211,8 @@ function ofWords(words: readonly string[], depth: number): RemoteChange | null {
     const step = passOf(words, i, depth);
     if (!step) return runAt(words, i, env, depth);
     if ('found' in step) return step.found;
-    i = step.next;
+    if ('then' in step) [words, i, depth] = [step.then, 0, depth + 1];
+    else i = step.next;
   }
   return null;
 }
@@ -240,7 +244,7 @@ function passOver(pass: Pass, words: readonly string[], from: number, depth: num
 }
 
 /** 跳过选项（和选项带的值）；值是一整条命令的（env -S、su -c、npx -c）把值再认一遍；command 里的选项后面剩下的就是命令。 */
-function optionsFrom(words: readonly string[], from: number, pass: Pass, depth: number): Step {
+function optionsFrom(words: readonly string[], from: number, pass: Pass, depth: number): Skip {
   let j = from;
   while (j < words.length && isOption(words[j]!, pass.slash)) {
     const [name, inline] = splitOption(words[j]!);
@@ -269,7 +273,7 @@ function runPackage(words: readonly string[], from: number, depth: number): Step
   const options = optionsFrom(words, from, RUNNER_OPTIONS, depth);
   if ('found' in options) return options;
   const spec = words[options.next];
-  return { found: spec ? ofWords([packageProgram(spec), ...words.slice(options.next + 1)], depth + 1) : null };
+  return spec ? { then: [packageProgram(spec), ...words.slice(options.next + 1)] } : { found: null };
 }
 
 /** 包名当程序名：去掉 npm: / jsr:、@版本和 @scope/，几个常见包名换成工具名。 */
@@ -288,7 +292,7 @@ const pythonModule: Special = (words, i, depth) => {
   for (let j = i + 1; j < words.length && words[j]!.startsWith('-'); j++) {
     const word = words[j]!;
     if (word === '-m') return { next: j + 1 };
-    if (word.startsWith('-m')) return { found: ofWords([word.slice(2), ...words.slice(j + 1)], depth + 1) };
+    if (word.startsWith('-m')) return { then: [word.slice(2), ...words.slice(j + 1)] };
     if (word === '-c') return undefined;
     if (word === '-X' || word === '-W') j++;
   }
@@ -335,8 +339,7 @@ const denoRun: Special = (words, i, depth) => {
 };
 
 /** minikube kubectl -- …：就是 kubectl。 */
-const minikube: Special = (words, i, depth) =>
-  words[i + 1] === 'kubectl' ? { found: ofWords(['kubectl', ...words.slice(words[i + 2] === '--' ? i + 3 : i + 2)], depth + 1) } : undefined;
+const minikube: Special = (words, i) => (words[i + 1] === 'kubectl' ? { then: ['kubectl', ...words.slice(words[i + 2] === '--' ? i + 3 : i + 2)] } : undefined);
 
 const SPECIAL: Record<string, Special> = {
   minikube,
@@ -357,19 +360,19 @@ function runAt(words: readonly string[], i: number, env: readonly string[], dept
   return (
     nested(program, args, depth) ??
     classify(program, args, env) ??
-    (dash >= 0 && program !== 'git' ? ofWords(args.slice(dash + 1), depth + 1) : null) ??
-    binOf(program, args, depth) ??
+    (dash >= 0 && program !== 'git' ? ofWords(args.slice(dash + 1), depth + 1, env) : null) ??
+    binOf(program, args, depth, env) ??
     // 包装后面整条命令写在一个引号里（runas /user:x "ssh host"、watch "ssh host"）
     (i > 0 && /\s/.test(word) ? scan(words.slice(i).join(' '), depth + 1) : null)
   );
 }
 
 /** yarn / pnpm / bun 不认识的子命令、run 后面的名字，可能是项目装的程序（yarn vercel --prod、bun run vercel）：当程序再认。 */
-function binOf(program: string, args: readonly string[], depth: number): RemoteChange | null {
+function binOf(program: string, args: readonly string[], depth: number, env: readonly string[]): RemoteChange | null {
   if (!BIN_RUNNERS.has(program)) return null;
   const at = firstOperand(args, 0, NPM_VALUE_OPTIONS);
   const target = args[at] === 'run' ? firstOperand(args, at + 1, NPM_VALUE_OPTIONS) : at;
-  return args[target] ? ofWords(args.slice(target), depth + 1) : null;
+  return args[target] ? ofWords(args.slice(target), depth + 1, env) : null;
 }
 
 /** 套了一层 shell 的：里面的字符串再认一遍。 */
@@ -625,43 +628,82 @@ const httpie: Classifier = (program, args) => {
 };
 
 /**
- * 数据库客户端连的是不是别的机器（决定 85，Willem 12:14Z）：主机选项、参数里的连接串、命令前的赋值，任何一处不是本机就算；
- * 主机写成变量、看不出来的也算（他的原话：无法明确判断的远程操作交给我）；完全没给主机的是本机。
+ * 数据库客户端连的是不是别的机器（决定 85，Willem 12:14Z）：主机选项、选项里粘着的连接串、命令前的赋值，psql 族和 mongosh / mongo 还有位置参数，
+ * 任何一处不是本机就算；主机写成变量、看不出来的也算（他的原话：无法明确判断的远程操作交给我）；完全没给主机的是本机。
  */
 function database(program: string, args: readonly string[], env: readonly string[]): RemoteChange | null {
   const client = DB_CLIENTS[program]!;
-  const hosts = [...envHosts(env), ...optionHosts(args, client.host)];
-  for (const a of operands(args, [...client.values, ...client.host])) if (DB_URL.test(a) || /\$|%\w+%/.test(a) || /(?:^|\s)host=/i.test(a)) hosts.push(connectionHost(a));
+  const hosts = [...envHosts(env), ...optionHosts(args, client.host), ...inlineHosts(args, [...client.host, ...client.values])];
+  if (client.positional) for (const a of operands(args, [...client.values, ...client.host])) hosts.push(...positionalHosts(program, a));
   return hosts.some((h) => !isLocalHost(h)) ? at('remote_database', program) : null;
 }
 
-/** 主机选项的值：-h x、--host x、--host=x、粘连的 -hx（redis-cli -u 的值是连接串）。 */
-function optionHosts(args: readonly string[], names: readonly string[]): string[] {
+const VARIABLE = /\$|%\w+%/;
+const CONNINFO_HOST = /(?:^|[\s?&])host(?:addr)?=/i;
+const isConnection = (value: string): boolean => DB_URL.test(value) || CONNINFO_HOST.test(value);
+
+/** 主机选项的值：-h x、--host x、--host=x、粘连的 -hx；值是连接串的（redis-cli -u、mongo --uri）取里面的主机。 */
+const optionHosts = (args: readonly string[], names: readonly string[]): string[] =>
+  optionValues(args, names).flatMap((value) => (isConnection(value) || VARIABLE.test(value) ? connectionHosts(value) : [value]));
+
+function optionValues(args: readonly string[], names: readonly string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     const name = names.find((n) => a === n || (n.startsWith('--') ? a.startsWith(`${n}=`) : a.startsWith(n) && a.length > n.length && !a.startsWith('--')));
-    if (!name) continue;
-    const value = a === name ? (args[++i] ?? '') : a.slice(name.length).replace(/^=/, '');
-    out.push(DB_URL.test(value) || value.includes('$') ? connectionHost(value) : value);
+    if (name) out.push(a === name ? (args[++i] ?? '') : a.slice(name.length).replace(/^=/, ''));
   }
   return out;
 }
 
+/** 别的选项等号后面粘着的连接串（psql --dbname=postgres://…、--dbname="host=…"）；主机选项和带普通值的选项（-v name=value）不看。 */
+const inlineHosts = (args: readonly string[], skip: readonly string[]): string[] =>
+  args.flatMap((a) => {
+    const [name, value] = splitOption(a);
+    return value !== undefined && !skip.includes(name) && isConnection(value) ? connectionHosts(value) : [];
+  });
+
+/** 位置参数：连接串、conninfo、变量（psql $DB 分不清是库名还是连接串，交给 Willem）；mongosh / mongo 还有不带协议头的地址（db.example.com:27017/app）。 */
+function positionalHosts(program: string, arg: string): string[] {
+  if (isConnection(arg) || VARIABLE.test(arg)) return connectionHosts(arg);
+  const mongo = program === 'mongosh' || program === 'mongo';
+  return mongo && !/\.(?:js|mjs|cjs|mongodb)$/i.test(arg) && /[/:.]/.test(arg) ? [arg.split('/')[0]!] : [];
+}
+
+/** 写库地址的赋值：PGHOST 这类是主机，DATABASE_URL 这类是连接串。 */
 const envHosts = (env: readonly string[]): string[] =>
   env.flatMap((e) => {
     const m = DB_ENV.exec(e);
-    return m ? [/URL|URI/.test(m[1]!) ? connectionHost(m[2]!) : m[2]!] : [];
+    return !m ? [] : /URL|URI/.test(m[1]!) ? urlHosts(m[2]!) : [m[2]!];
   });
 
-/** 连接串里的主机（postgres://u:p@db:5432/x、mongodb://a,b/x 取第一台不是本机的、host=db dbname=x）；写成变量的原样返回（不是本机）。 */
-function connectionHost(value: string): string {
-  if (/\$|%\w+%/.test(value)) return value;
-  const conninfo = /(?:^|\s)host=(\S*)/i.exec(value);
-  if (conninfo) return conninfo[1]!;
-  const authority = value.replace(DB_URL, '').split(/[/?]/)[0]!.split('@').pop()!;
-  return authority.split(',').find((h) => !isLocalHost(h)) ?? authority.split(',')[0]!;
+/** DATABASE_URL、prisma --url 的值：SQLite（file:、sqlite:、普通路径）是本机；数据库连接串看主机；变量、认不出的协议算不是本机。 */
+function urlHosts(value: string): string[] {
+  if (VARIABLE.test(value)) return [value];
+  const path = !/^[a-z][\w+.-]*:/i.test(value) || /^[a-z]:[\\/]/i.test(value);
+  if (path || /^(?:file|sqlite):/i.test(value)) return [];
+  return isConnection(value) ? connectionHosts(value) : [value];
 }
+
+/**
+ * 连接串里的主机，全部列出：postgres://u:p@db:5432/x 的 db、mongodb://a,b/x 的 a 和 b、查询参数 ?host= / &hostaddr=、
+ * conninfo 的 host= / hostaddr=（可以逗号分开写几台）。写成变量的原样返回（不是本机）。
+ */
+function connectionHosts(value: string): string[] {
+  if (VARIABLE.test(value)) return [value];
+  const params = [...value.matchAll(/(?:^|[\s?&])host(?:addr)?=['"]?([^\s&'"]*)/gi)].flatMap((m) => decoded(m[1]!).split(','));
+  if (!DB_URL.test(value)) return params;
+  const authority = value.replace(DB_URL, '').split(/[/?]/)[0]!.split('@').pop()!;
+  return [...authority.split(','), ...params];
+}
+
+const decoded = (value: string): string => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
 
 /** 本机：localhost、127.0.0.0/8、::1、0.0.0.0、套接字路径，sqlcmd 的 . 、(local)、(localdb)\…；可以带端口、sqlcmd 的 tcp: 前缀和 ,端口。空的看不出来，不算本机。 */
 function isLocalHost(raw: string): boolean {
@@ -675,7 +717,7 @@ function isLocalHost(raw: string): boolean {
 const prisma: Classifier = (_, args, env) => {
   const words = operands(args, ['--url', '--schema']);
   if (words[0] === 'migrate' && words[1] === 'deploy') return at('remote_database', 'prisma migrate deploy');
-  const hosts = [...envHosts(env), ...optionHosts(args, ['--url']).map((u) => connectionHost(u))];
+  const hosts = [...envHosts(env), ...optionValues(args, ['--url']).flatMap(urlHosts)];
   return hosts.some((h) => !isLocalHost(h)) ? at('remote_database', `prisma ${words.slice(0, 2).join(' ')}`.trim()) : null;
 };
 

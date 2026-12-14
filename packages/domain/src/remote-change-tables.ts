@@ -264,18 +264,19 @@ export const SOCKET_VALUES = ['-p', '-s', '-w', '-i', '-e', '-c', '-x', '-X', '-
 /**
  * 数据库客户端（决定 85，Willem 2026-12-14 12:14Z「连非本机的也问你」）：host 是写主机的选项（-h 可以粘连：-hdb.example.com），
  * values 是别的带值选项（跳过它们的值，免得把值当成连接串）。连接串和命令前的赋值见 DB_URL、DB_ENV。
+ * positional：位置参数可以是连接串或地址（psql 族、mongosh / mongo），位置参数里的连接串和变量才看；别的客户端位置参数是库名、键、命令，只看主机选项和赋值。
  */
-export const DB_CLIENTS: Record<string, { host: readonly string[]; values: readonly string[] }> = {
-  psql: { host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-c', '--command', '-f', '--file', '-o', '--output', '-v', '--set', '--variable', '-P', '--pset'] },
-  pg_dump: { host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-f', '--file', '-F', '--format', '-n', '--schema', '-t', '--table', '-j', '--jobs'] },
-  pg_dumpall: { host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-f', '--file', '-l', '--database'] },
-  pg_restore: { host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-f', '--file', '-F', '--format', '-n', '--schema', '-t', '--table', '-j', '--jobs'] },
+export const DB_CLIENTS: Record<string, { host: readonly string[]; values: readonly string[]; positional?: true }> = {
+  psql: { positional: true, host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-c', '--command', '-f', '--file', '-o', '--output', '-v', '--set', '--variable', '-P', '--pset'] },
+  pg_dump: { positional: true, host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-f', '--file', '-F', '--format', '-n', '--schema', '-t', '--table', '-j', '--jobs'] },
+  pg_dumpall: { positional: true, host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-f', '--file', '-l', '--database'] },
+  pg_restore: { positional: true, host: ['-h', '--host'], values: ['-U', '--username', '-p', '--port', '-f', '--file', '-F', '--format', '-n', '--schema', '-t', '--table', '-j', '--jobs'] },
   mysql: { host: ['-h', '--host'], values: ['-u', '--user', '-P', '--port', '-e', '--execute', '-D', '--database', '-S', '--socket'] },
   mariadb: { host: ['-h', '--host'], values: ['-u', '--user', '-P', '--port', '-e', '--execute', '-D', '--database', '-S', '--socket'] },
   mysqldump: { host: ['-h', '--host'], values: ['-u', '--user', '-P', '--port', '-r', '--result-file', '-S', '--socket'] },
   mysqladmin: { host: ['-h', '--host'], values: ['-u', '--user', '-P', '--port', '-S', '--socket'] },
-  mongosh: { host: ['--host', '--uri'], values: ['-u', '--username', '-p', '--password', '--port', '--eval', '-f', '--file', '--authenticationDatabase'] },
-  mongo: { host: ['--host', '--uri'], values: ['-u', '--username', '-p', '--password', '--port', '--eval', '--authenticationDatabase'] },
+  mongosh: { positional: true, host: ['--host', '--uri'], values: ['-u', '--username', '-p', '--password', '--port', '--eval', '-f', '--file', '--authenticationDatabase'] },
+  mongo: { positional: true, host: ['--host', '--uri'], values: ['-u', '--username', '-p', '--password', '--port', '--eval', '--authenticationDatabase'] },
   mongodump: { host: ['-h', '--host', '--uri'], values: ['-u', '--username', '-p', '--password', '--port', '-d', '--db', '-c', '--collection', '-o', '--out', '--authenticationDatabase'] },
   mongorestore: { host: ['-h', '--host', '--uri'], values: ['-u', '--username', '-p', '--password', '--port', '-d', '--db', '-c', '--collection', '--authenticationDatabase', '--dir'] },
   'redis-cli': { host: ['-h', '-u'], values: ['-p', '-a', '-n', '--user', '--pass', '-s', '-r', '-i'] },

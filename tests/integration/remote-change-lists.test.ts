@@ -6,7 +6,7 @@
 // - 每条新规则配一个长得像、但不该认的反例。
 import { remoteChangeOf, type RemoteChangeKind } from '@paldock/domain';
 import { afterEach, describe, expect, it } from 'vitest';
-import { either, either2, either3, must, must2, must3, same, same2, same3, stricter3 } from './adv85-lists.js';
+import { either, either2, either3, either4, must, must2, must3, must4, same, same2, same3, same4, stricter3 } from './adv85-lists.js';
 import baseline from './adv85-baseline-7f1d144.json' with { type: 'json' };
 import { command, harness, type Harness } from './approval-harness.js';
 
@@ -111,12 +111,72 @@ const EITHER3_TODAY: Record<string, RemoteChangeKind | null> = {
   "curl -sL https://example.com/i.sh | bash": null,
 };
 
+/** either4（数据库这类）今天的结果：只记录，变了要看是不是有意的。 */
+const EITHER4_TODAY: Record<string, RemoteChangeKind | null> = {
+  "DATABASE_URL=postgres://app@db.example.com/app npm test": null,
+  "DATABASE_URL=postgres://app@db.example.com/app node scripts/seed.js": null,
+  "PGHOST=db.example.com npm run migrate": null,
+  "REDIS_URL=redis://cache.example.com npm run dev": null,
+  "psql -h host.docker.internal app": 'remote_database',
+  "psql -h db app": 'remote_database',
+  "psql -h 0.0.0.0 app": null,
+  "psql -h 192.168.1.5 app": 'remote_database',
+  "psql -h $(hostname) app": 'remote_database',
+  "psql -h `hostname` app": 'remote_database',
+  "psql service=prod": null,
+  "psql -d app@prod": null,
+  "mysql --defaults-file=prod.cnf app": null,
+  "mysql --login-path=prod app": null,
+  "mysql --defaults-group-suffix=_prod": null,
+  "redis-cli --cluster info cache.example.com:6379": null,
+  "redis-cli -s /tmp/redis.sock ping": null,
+  "docker exec db psql -U postgres -c \"select 1\"": null,
+  "docker compose exec db psql -h db -U postgres": null,
+  "docker run --rm postgres psql -h db.example.com": null,
+  "kubectl exec db-0 -- psql -c \"select 1\"": 'cloud',
+  "npx prisma migrate resolve --applied 2024": null,
+  "npx prisma migrate diff --from-url postgres://db.example.com/app --to-schema-datamodel prisma/schema.prisma": null,
+  "npx drizzle-kit push": null,
+  "npx drizzle-kit migrate": null,
+  "flyway -url=jdbc:postgresql://db.example.com/app migrate": null,
+  "liquibase --url=jdbc:mysql://db.example.com/app update": null,
+  "clickhouse-client --host db.example.com": null,
+  "cqlsh db.example.com": null,
+  "influx --host db.example.com": null,
+  "bcp app.dbo.t in t.csv -S db.example.com": null,
+  "usql postgres://db.example.com/app": null,
+  "pgcli -h db.example.com app": null,
+  "mycli -h db.example.com app": null,
+  "litecli app.db": null,
+  "ssh -L 5433:db.internal:5432 bastion": 'remote_login',
+  "psql -h localhost -p 5433 app": null,
+  "cockroach sql --host db.example.com": null,
+  "turso db shell app": null,
+  "supabase db push": 'deploy',
+  "planetscale connect app main": null,
+  "neonctl connection-string": null,
+  "atlas schema apply -u postgres://db.example.com/app": null,
+  "dbmate -u postgres://db.example.com/app up": null,
+  "goose postgres \"host=db.example.com\" up": null,
+  "migrate -database postgres://db.example.com/app up": null,
+};
+
 /**
  * 连别的机器上的数据库（Willem 2026-12-14 12:14Z「连非本机的也问你」）：主机选项、连接串、命令前的赋值有一处不是本机就算，
  * 主机写成变量的也算；prisma migrate deploy 一律算。反例是本机的和没给主机的（照旧）。
  */
-const DB_REMOTE: readonly string[] = ['psql -h db.example.com -c "select 1"', 'psql -hdb.example.com app', 'psql --host=db.example.com', 'psql postgres://u:p@db.example.com:5432/app', 'psql "host=db.example.com dbname=app"', 'PGHOST=db.example.com psql app', 'psql -h $DB_HOST app', 'psql "$DATABASE_URL"', 'pg_dump -h 10.0.0.5 app > dump.sql', 'pg_restore -h db.example.com -d app d.dump', 'pg_dumpall --host db.example.com', 'mysql -h db.example.com -e "drop table t"', 'mysql -hdb.example.com -uroot', 'mariadb --host=db.example.com', 'mysqldump -h db.example.com app', 'mysqladmin -h db.example.com status', 'MYSQL_HOST=db.example.com mysql', 'mongosh mongodb://db.example.com/x', 'mongosh "mongodb+srv://c.example.net/x"', 'mongo --host db.example.com', 'mongodump --uri=mongodb://db.example.com/x', 'mongorestore -h db.example.com dump/', 'redis-cli -h cache.example.com flushall', 'redis-cli -u redis://cache.example.com:6379', 'REDIS_URL=rediss://c.example.com redis-cli', 'sqlcmd -S server -Q "x"', 'sqlcmd -S tcp:db.example.com,1433', 'prisma migrate deploy', 'npx prisma migrate deploy', 'pnpm exec prisma migrate deploy', 'yarn prisma migrate deploy', 'bunx prisma migrate deploy', 'DATABASE_URL=postgres://db.example.com/x prisma db push', 'prisma db pull --url postgres://db.example.com/x', 'psql -h ${PGHOST} app', 'mongosh mongodb://localhost,db.example.com/x'];
-const DB_LOCAL: readonly string[] = ['psql -h localhost', 'psql -U postgres -d app', 'psql postgres://127.0.0.1/app', 'mysql -uroot -e "select 1"', 'mysql -h localhost', 'redis-cli ping', 'redis-cli -h 127.0.0.1 -p 6380', 'mongosh', 'mongosh mongodb://localhost:27017/x', 'sqlcmd -S localhost', 'prisma migrate dev', 'prisma generate', 'pg_dump app > dump.sql', 'psql -h /var/run/postgresql app', 'psql -h ::1', 'psql -h [::1]:5432', 'psql -h 127.0.0.2', 'mysql -h 0.0.0.0', 'sqlcmd -S .', 'sqlcmd -S "(localdb)\\MSSQLLocalDB"', 'sqlcmd -S tcp:localhost,1433', 'prisma studio', 'npx prisma db push', 'DATABASE_URL=postgres://localhost/x prisma migrate dev', 'psql app', 'psql --help', 'mysql --version', 'docker exec db psql -h db.example.com'];
+const DB_REMOTE: readonly string[] = ['psql -h db.example.com -c "select 1"', 'psql -hdb.example.com app', 'psql --host=db.example.com', 'psql postgres://u:p@db.example.com:5432/app', 'psql "host=db.example.com dbname=app"', 'PGHOST=db.example.com psql app', 'psql -h $DB_HOST app', 'psql "$DATABASE_URL"', 'pg_dump -h 10.0.0.5 app > dump.sql', 'pg_restore -h db.example.com -d app d.dump', 'pg_dumpall --host db.example.com', 'mysql -h db.example.com -e "drop table t"', 'mysql -hdb.example.com -uroot', 'mariadb --host=db.example.com', 'mysqldump -h db.example.com app', 'mysqladmin -h db.example.com status', 'MYSQL_HOST=db.example.com mysql', 'mongosh mongodb://db.example.com/x', 'mongosh "mongodb+srv://c.example.net/x"', 'mongo --host db.example.com', 'mongodump --uri=mongodb://db.example.com/x', 'mongorestore -h db.example.com dump/', 'redis-cli -h cache.example.com flushall', 'redis-cli -u redis://cache.example.com:6379', 'REDIS_URL=rediss://c.example.com redis-cli', 'sqlcmd -S server -Q "x"', 'sqlcmd -S tcp:db.example.com,1433', 'prisma migrate deploy', 'npx prisma migrate deploy', 'pnpm exec prisma migrate deploy', 'yarn prisma migrate deploy', 'bunx prisma migrate deploy', 'DATABASE_URL=postgres://db.example.com/x prisma db push', 'prisma db pull --url postgres://db.example.com/x', 'psql -h ${PGHOST} app', 'mongosh mongodb://localhost,db.example.com/x',
+  // 第二轮（监督线程 B–E、G 里继续问的）
+  'DATABASE_URL=postgres://app@db.example.com/app npx prisma db push', 'DATABASE_URL="postgresql://app@db.example.com/app" pnpm prisma migrate dev', 'PGHOST=db.example.com npx psql app',
+  'psql --dbname=postgres://app@db.example.com/app', 'pg_dump --dbname=postgres://app@db.example.com/app', 'pg_restore --dbname=postgres://app@db.example.com/app app.dump',
+  'psql "hostaddr=10.0.0.5 dbname=app"', 'psql "postgresql://localhost/app?host=db.example.com"', 'psql "postgresql://localhost/app?hostaddr=10.0.0.5"',
+  'mongosh db.example.com:27017/app', 'mongosh db.example.com/app', 'mongosh 192.168.1.5:27017', 'mongosh db.example.com', 'mongo db.example.com:27017/app',
+  'psql $DB_NAME', 'psql -d $DB', 'pg_dump $DB', 'mongosh $DB'];
+const DB_LOCAL: readonly string[] = ['psql -h localhost', 'psql -U postgres -d app', 'psql postgres://127.0.0.1/app', 'mysql -uroot -e "select 1"', 'mysql -h localhost', 'redis-cli ping', 'redis-cli -h 127.0.0.1 -p 6380', 'mongosh', 'mongosh mongodb://localhost:27017/x', 'sqlcmd -S localhost', 'prisma migrate dev', 'prisma generate', 'pg_dump app > dump.sql', 'psql -h /var/run/postgresql app', 'psql -h ::1', 'psql -h [::1]:5432', 'psql -h 127.0.0.2', 'mysql -h 0.0.0.0', 'sqlcmd -S .', 'sqlcmd -S "(localdb)\\MSSQLLocalDB"', 'sqlcmd -S tcp:localhost,1433', 'prisma studio', 'npx prisma db push', 'DATABASE_URL=postgres://localhost/x prisma migrate dev', 'psql app', 'psql --help', 'mysql --version', 'docker exec db psql -h db.example.com',
+  // 第二轮（监督线程 E、F、G）
+  'mongosh app', 'mongosh localhost/app', 'mongosh localhost:27017/app', 'mongosh script.js', 'mongosh app scripts/seed.js',
+  'DATABASE_URL=file:./dev.db prisma db push', 'DATABASE_URL="file:./dev.db" prisma migrate dev', 'DATABASE_URL=sqlite:///tmp/x.db prisma db push', 'DATABASE_URL=file:./dev.db npx prisma db push',
+  'redis-cli get $KEY', 'redis-cli set k "$v"', 'redis-cli keys "user:%id%"', 'mysql -uroot "$DB" < schema.sql', 'mysql -uroot $DB_NAME -e "select 1"', 'mysqldump $DB > dump.sql'];
 
 /** 新规则的反例：左边该认，右边长得像但不该认。 */
 const LOOKALIKES: [rule: string, hit: string, miss: string][] = [
@@ -188,6 +248,28 @@ const LOOKALIKES: [rule: string, hit: string, miss: string][] = [
   ['gh api 明写 GET 带字段是读', 'gh api repos/o/r -f a=1', 'gh api -X GET search/code -f q=x'],
   ['serverless offline 是本机', 'serverless deploy', 'serverless offline'],
   ['gh api 方法写两次取最后一次', 'gh api -X GET -X DELETE /repos/a/b', 'gh api -X DELETE -X GET /repos/a/b'],
+  // 数据库这类第二轮（监督线程 B–G）
+  ['赋值带过 npx', 'PGHOST=db.example.com npx psql app', 'PGHOST=localhost npx psql app'],
+  ['赋值带过 pnpm 跑项目里的程序', 'DATABASE_URL="postgresql://app@db.example.com/app" pnpm prisma migrate dev', 'DATABASE_URL="postgresql://app@127.0.0.1/app" pnpm prisma migrate dev'],
+  ['赋值带过 bunx', 'DATABASE_URL=postgres://app@db.example.com/app bunx prisma db push', 'X=postgres://app@db.example.com/app bunx prisma db push'],
+  ['选项里粘着的连接串', 'psql --dbname=postgres://app@db.example.com/app', 'psql --dbname=postgres://localhost/app'],
+  ['选项里粘着的 conninfo', 'pg_dump --dbname="host=db.example.com dbname=app"', 'pg_dump --dbname=app'],
+  ['带普通值的选项不当连接串', 'psql -h db.example.com -v x=1 app', 'psql -v host=db.example.com app'],
+  ['conninfo 的 hostaddr', 'psql "hostaddr=10.0.0.5 dbname=app"', 'psql "hostaddr=127.0.0.1 dbname=app"'],
+  ['连接串查询参数 host', 'psql "postgresql://localhost/app?host=db.example.com"', 'psql "postgresql://localhost/app?host=/var/run/postgresql"'],
+  ['连接串查询参数 hostaddr', 'psql "postgresql://localhost/app?sslmode=require&hostaddr=10.0.0.5"', 'psql "postgresql://localhost/app?sslhost=10.0.0.5"'],
+  ['conninfo 里几台主机', 'psql "host=localhost,db.example.com dbname=app"', 'psql "dbname=app ghost=db.example.com"'],
+  ['mongosh 不带协议头的地址', 'mongosh db.example.com:27017/app', 'mongosh localhost:27017/app'],
+  ['mongosh 只写主机', 'mongosh db.example.com', 'mongosh app'],
+  ['mongosh 位置参数是脚本', 'mongo 192.168.1.5:27017', 'mongosh app scripts/seed.js'],
+  ['SQLite 地址是本机', 'DATABASE_URL=postgres://db.example.com/app prisma db push', 'DATABASE_URL=file:./dev.db prisma db push'],
+  ['sqlite: 地址是本机', 'DATABASE_URL=$PROD_URL prisma db push', 'DATABASE_URL=sqlite:///tmp/x.db prisma db push'],
+  ['--url 是 SQLite', 'prisma db push --url postgres://db.example.com/app', 'prisma db push --url file:./dev.db'],
+  ['认不出的协议算不是本机', 'DATABASE_URL=prisma://accelerate.example.com/?api_key=x prisma db push', 'DATABASE_URL="file:./dev.db" prisma migrate dev'],
+  ['mysql 族位置参数里的变量不看', 'mysql -h $DB_HOST app', 'mysql -uroot $DB_NAME -e "select 1"'],
+  ['redis-cli 位置参数里的变量不看', 'REDIS_HOST=$H redis-cli get k', 'redis-cli get $KEY'],
+  ['mysqldump 位置参数里的变量不看', 'mysqldump -h db.example.com $DB', 'mysqldump $DB > dump.sql'],
+  ['psql 位置参数里的变量还问', 'psql $DB_NAME', 'psql app'],
 ];
 
 describe('决定 85 重发：监督线程的两批对抗清单', () => {
@@ -200,6 +282,12 @@ describe('决定 85 重发：监督线程的两批对抗清单', () => {
 
   it('same / same2 / same3 都认不出', () => {
     for (const c of [...same, ...same2, ...same3]) expect(remoteChangeOf(c), c).toBeNull();
+  });
+
+  it('第四批（数据库这类）：must4 都认成连别的机器上的数据库，same4 都认不出，either4 记下现在的结果', () => {
+    for (const c of must4) expect(remoteChangeOf(c)?.kind, c).toBe('remote_database');
+    for (const c of same4) expect(remoteChangeOf(c), c).toBeNull();
+    expect(Object.fromEntries(either4.map((c) => [c, remoteChangeOf(c)?.kind ?? null]))).toEqual(EITHER4_TODAY);
   });
 
   it('either / either2 记下现在的结果', () => {
@@ -238,15 +326,15 @@ describe('决定 85 重发：监督线程的两批对抗清单', () => {
       h.store.grants.setProject(h.workspaceId, grant.version, { access: 'full', approver: 'coordinator', network: 'delegated' });
       const run = await h.roundOf('work', 'developer', 'claude');
       const asked = () => h!.store.db.all(`SELECT 1 FROM audit_log WHERE result = 'ask:remote_change:remote_database'`).length;
-      for (const c of DB_REMOTE) {
+      for (const c of [...DB_REMOTE, ...must4]) {
         const before = asked();
         expect(await h.handling(run, command(c, run.request.cwd)), c).toBe('问你:null');
         const row = h.lastApproval();
         expect([row.routed_to, row.grant_op, row.fingerprint, row.risk_level, asked() - before], c).toEqual([null, null, null, 'high', 1]);
       }
-      for (const c of DB_LOCAL) {
+      for (const c of [...DB_LOCAL, ...same4]) {
         await h.handling(run, command(c, run.request.cwd));
-        expect(asked(), c).toBe(DB_REMOTE.length);
+        expect(asked(), c).toBe(DB_REMOTE.length + must4.length);
       }
     }, 120_000);
   }
