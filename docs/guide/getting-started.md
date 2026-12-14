@@ -131,7 +131,7 @@ PalDock 是装在你自己电脑上的助手。它本身不带模型，干活靠
   - 改 GitHub / GitLab 上的东西：`gh pr merge`、`gh issue comment`、`gh api` 的写操作这类（`gh pr list` 这种只看的不算）；
   - 往外发邮件或消息：`Send-MailMessage`、`sendmail`、`mail`、`mutt`、`msmtp`、`swaks`、`git send-email`。
   以前助手用 Claude Code 干活时，这些命令里大部分会被直接放行（单人模式也一样）；现在都先问你。卡片上写「远程变更：…」，标高风险。
-  换个写法也认得：前面套一层（`sudo`、`env`、`cross-env`、`timeout`、`watch`、`corepack`、`uv run`、`poetry run`、`bundle exec`、`nvm exec 20`、`npx`、`python -m`、`dotenv --`、`op run --` 这类），写在 `if …; then …; fi`、`find -exec`、`bash -c`、`cmd /c`、`powershell -Command` 里，用缩写（`npm pu` 就是 `npm publish`），或者用引号、反斜杠、续行把名字拆开，都按同一条命令认。
+  换个写法也认得：前面套一层（`sudo`、`env`、`cross-env`、`timeout`、`watch`、`ssh-agent`、`proxychains`、`corepack`、`uv run`、`poetry run`、`conda run`、`bundle exec`、`nvm exec 20`、`direnv exec .`、`nix develop -c`、`npx`、`python -m`、`dotenv --`、`op run --` 这类），用 `yarn`、`pnpm`、`bun` 跑项目里装的工具（`yarn vercel --prod`、`pnpm run wrangler deploy`），写在 `if …; then …; fi`、`find -exec`、`bash -c`、`cmd /c`、`powershell -Command` 里，用缩写（`npm pu` 就是 `npm publish`），或者用引号、反斜杠、续行把名字拆开，都按同一条命令认。
   少数看着像、其实只在本机的也会问你，比如 `npm publish --dry-run`、`sam local invoke`、某个命令的 `--` 后面跟着 `ssh` 这类词。
 - 平时的构建、测试、改代码、本地的 `git`、`docker build`、装依赖、普通的联网读取照旧按原来的规则，不会多出卡片。推送、合并照旧走推送 / 合并卡片。
 - **已知认不出来的写法**（照旧按普通命令处理，开发助手用 Claude Code 时直接放行）：
@@ -139,7 +139,7 @@ PalDock 是装在你自己电脑上的助手。它本身不带模型，干活靠
   - 先把命令文字喂给 shell：`echo "npm publish" | sh`、`bash <<< "npm publish"`；在 `node -e`、`python -c` 的脚本里再起命令；PowerShell 里用 .NET 上传（`(New-Object Net.WebClient).UploadFile(…)`）。
   - 连远端数据库的客户端：`psql -h 远端`、`mysql -h 远端`、`mongosh`、`redis-cli -h 远端`、`sqlcmd -S`，以及 `prisma migrate deploy`、`prisma db push`。
   - 在 `docker run` 的镜像里跑云平台命令行（`docker run amazon/aws-cli …`）；`gh` 的自定义别名；先 `export DOCKER_HOST=ssh://…`、后面另起一条 `docker` 命令。
-  - `npm version`、`terraform plan`、`gpg --import`、`setx`；半个词的花括号（`n{p,}m`）；主机名只有一个字母的远端（`rsync -a dist/ h:/srv`，和 Windows 盘符分不开，按本地路径算）。
+  - `npm version`、`terraform plan`、`gpg --import`、`setx`；半个词的花括号（`n{p,}m`）；PalDock 不认识的「包装」程序（把别的命令当参数去运行的工具，表里没登记的）后面跟的命令；主机名只有一个字母的远端（`rsync -a dist/ h:/srv`，和 Windows 盘符分不开，按本地路径算）。
 - **用 Codex 时**：Codex 在它自己的沙箱里能跑的命令不会来问 PalDock。沙箱默认不联网，所以这些命令一般会来问；但如果你在自己的 Codex 配置里打开了沙箱联网，PalDock 就看不到它们（没有实测过）。
 
 ### 这一版（0.4.0-ux.8）和 0.4.0-ux.7 不同的地方

@@ -20,9 +20,11 @@ export interface Pass {
   values?: readonly string[];
   /** 值本身是一整条命令的选项（env -S "…"、su -c "…"）：把值当命令再认一遍。 */
   strings?: readonly string[];
-  /** 先要有这个子命令才算转交（uv run、bundle exec）；没有就把它当普通程序。 */
+  /** 先要有这个子命令才算转交（uv run、bundle exec；几个词的用空格隔开：uv tool run）；没有就把它当普通程序。 */
   subs?: readonly string[];
-  /** 选项后面紧跟、要再跳过的一个词（timeout 的时长、nvm 的版本号、flock 的锁文件）。 */
+  /** 这个选项后面剩下的词就是命令（nix develop -c npm publish）。 */
+  command?: readonly string[];
+  /** 选项后面紧跟、要再跳过的一个词（timeout 的时长、nvm 的版本号、flock 的锁文件、direnv exec 的目录）。 */
   skip?: RegExp;
   /** cmd 风格的 /x 选项（start /b、runas /user:x）。 */
   slash?: boolean;
@@ -58,6 +60,11 @@ export const PASSES: Record<string, Pass> = {
   winpty: {},
   busybox: {},
   sshpass: { values: ['-p', '-f', '-d', '-P'] },
+  'ssh-agent': { values: ['-a', '-E', '-t', '-P'] },
+  proxychains: { values: ['-f'] },
+  proxychains4: { values: ['-f'] },
+  torsocks: { values: ['-u', '-p', '-a', '-P', '--user', '--pass', '--address', '--port'] },
+  toolbox: { subs: ['run'], values: ['-c', '--container', '-d', '--distro', '-r', '--release'] },
   // Windows
   start: { slash: true, skip: /^$/ },
   call: {},
@@ -72,12 +79,19 @@ export const PASSES: Record<string, Pass> = {
   nvm: { subs: ['exec', 'run'], skip: /^(?:v?\d|node$|lts|iojs$|stable$|system$)/ },
   fnm: { subs: ['exec'], values: ['--using'] },
   mise: { subs: ['exec', 'x'], values: ['-C', '--cd', '-E', '--env', '-j', '--jobs'] },
-  uv: { subs: ['run'], values: ['--with', '--python', '-p', '--project', '--directory', '--env-file', '--package', '--extra', '--group', '--index', '--from'] },
+  uv: { subs: ['run', 'tool run'], values: ['--with', '--python', '-p', '--project', '--directory', '--env-file', '--package', '--extra', '--group', '--index', '--from'] },
   poetry: { subs: ['run'], values: ['-C', '--directory', '-P', '--project'] },
   pipenv: { subs: ['run'] },
   pdm: { subs: ['run'], values: ['-p', '--project'] },
   hatch: { subs: ['run'], values: ['-e', '--env'] },
   rye: { subs: ['run'] },
+  conda: { subs: ['run'], values: ['-n', '--name', '-p', '--prefix', '--cwd'] },
+  mamba: { subs: ['run'], values: ['-n', '--name', '-p', '--prefix', '--cwd'] },
+  micromamba: { subs: ['run'], values: ['-n', '--name', '-p', '--prefix', '--cwd'] },
+  asdf: { subs: ['exec'] },
+  direnv: { subs: ['exec'], skip: /./ },
+  'nix-shell': { values: ['-p', '--packages', '-I', '--arg', '--argstr', '-A', '--attr'], strings: ['--run', '--command'] },
+  nix: { subs: ['develop', 'shell'], values: ['-f', '--file', '-I'], command: ['-c', '--command'] },
   bundle: { subs: ['exec'], values: ['--gemfile'] },
   // 先注入环境变量或密钥再运行
   dotenv: { values: ['-e', '-c', '-v'] },
@@ -85,6 +99,9 @@ export const PASSES: Record<string, Pass> = {
   op: { subs: ['run'], values: ['--env-file'] },
   doppler: { subs: ['run'], values: ['-p', '--project', '-c', '--config'], strings: ['--command'] },
 };
+
+/** 包管理器不认识的子命令、run 后面的名字，都可能是项目装的程序（yarn vercel --prod、pnpm run wrangler deploy）：当程序再认一遍。 */
+export const BIN_RUNNERS = new Set(['yarn', 'yarnpkg', 'pnpm', 'bun']);
 
 /** 跑包里的程序：后面的第一个包名当程序（npx vercel、pnpm dlx vercel）。 */
 export const RUNNERS = new Set(['npx', 'bunx', 'uvx', 'pnpx']);
@@ -104,7 +121,7 @@ export const PACKAGE_TOOLS: Record<string, string> = {
 };
 
 /** 段首可以跳过的 shell 关键字（if …; then npm publish; fi）。 */
-export const KEYWORDS = new Set(['if', 'then', 'do', 'else', 'elif', 'while', 'until', '!']);
+export const KEYWORDS = new Set(['if', 'then', 'do', 'else', 'elif', 'while', 'until', '!', 'coproc']);
 
 /** npm 的命令和别名（npm 按「命令和别名里唯一的前缀」认缩写：npm pu = npm publish）。 */
 export const NPM_COMMANDS = [
@@ -189,8 +206,8 @@ export const TOOL_RULES: Record<string, readonly ToolRule[]> = {
   fly: hosting,
   flyctl: hosting,
   heroku: hosting,
-  serverless: hosting,
-  sls: hosting,
+  serverless: deploy(...DEPLOY_LOCAL, 'offline'),
+  sls: deploy(...DEPLOY_LOCAL, 'offline'),
   railway: hosting,
   surge: hosting,
   sam: hosting,
@@ -234,7 +251,7 @@ export const TOOL_RULES: Record<string, readonly ToolRule[]> = {
   swaks: [all('send_message')],
 };
 
-export const CLOUD_TOOLS = new Set(['aws', 'gcloud', 'gsutil', 'bq', 'az', 'azcopy', 'kubectl', 'oc', 'doctl', 'eksctl', 'ibmcloud', 'aliyun', 'tccli', 'hcloud', 'oci', 'scw', 'linode-cli', 'vultr-cli']);
+export const CLOUD_TOOLS = new Set(['aws', 'awscli', 'gcloud', 'gsutil', 'bq', 'az', 'azcopy', 'kubectl', 'oc', 'doctl', 'eksctl', 'ibmcloud', 'aliyun', 'tccli', 'hcloud', 'oci', 'scw', 'linode-cli', 'vultr-cli']);
 export const REMOTE_LOGIN = new Set([
   'ssh', 'slogin', 'autossh', 'plink', 'putty', 'kitty', 'telnet', 'mosh', 'rsh', 'rlogin', 'winrs', 'psexec', 'psexec64', 'paexec',
   'enter-pssession', 'etsn', 'new-pssession', 'nsn', 'ansible', 'ansible-playbook', 'ansible-pull', 'ssh-copy-id',
@@ -243,6 +260,8 @@ export const REMOTE_TRANSFER = new Set(['scp', 'sftp', 'ftp', 'tftp', 'lftp', 'r
 /** 直接连网络端口的工具：带了主机（或端口）就算往外发。 */
 export const SOCKET_TOOLS = new Set(['nc', 'ncat', 'netcat']);
 export const SOCKET_VALUES = ['-p', '-s', '-w', '-i', '-e', '-c', '-x', '-X', '-q', '-g', '-G', '-O', '-T', '-V'];
+/** Invoke-Command 带值的参数（其余位置参数是机器名：Invoke-Command server01 { … }）。 */
+export const INVOKE_COMMAND_VALUES = ['-scriptblock', '-filepath', '-argumentlist', '-inputobject', '-credential', '-port', '-authentication', '-configurationname', '-applicationname', '-jobname', '-throttlelimit', '-sessionoption'];
 /** 带收件人就算发邮件的。 */
 export const MAIL_TOOLS = new Set(['mail', 'mailx', 'mutt', 'msmtp', 'neomutt']);
 export const MAIL_VALUES = ['-s', '-c', '-b', '-a', '-r', '-S', '-q', '-u', '-F', '-e', '-C', '--account', '-f', '--file'];

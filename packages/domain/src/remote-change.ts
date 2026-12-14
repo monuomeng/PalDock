@@ -1,11 +1,13 @@
 import type { ApprovalContentFields } from '@paldock/contracts';
 import {
+  BIN_RUNNERS,
   CLOUD_TOOLS,
   CURL_VALUE_SHORTS,
   FORGE_LOCAL,
   FORGE_READ,
   FORGE_VALUE_OPTIONS,
   HELP,
+  INVOKE_COMMAND_VALUES,
   KEYWORDS,
   MAIL_TOOLS,
   MAIL_VALUES,
@@ -159,9 +161,12 @@ function commandsOf(text: string, escapes: boolean): string[][] {
   return commands;
 }
 
-/** 引号外的分段符；重定向里的 &（2>&1、&>）不算。 */
-const separates = (ch: string, next: string, word: string): boolean =>
-  ch === '&' ? !/[<>]$/.test(word) && next !== '>' : /[;|\r\n(){}`]/.test(ch) || (ch === '$' && next === '(');
+/** 引号外的分段符；重定向里的 & 和 |（2>&1、&>、>|）不算。 */
+const separates = (ch: string, next: string, word: string): boolean => {
+  if (ch === '&') return !/[<>]$/.test(word) && next !== '>';
+  if (ch === '|' && word.endsWith('>')) return false;
+  return /[;|\r\n(){}`]/.test(ch) || (ch === '$' && next === '(');
+};
 
 /** 程序名：只看文件名，去掉扩展名，小写。 */
 const programOf = (word: string): string =>
@@ -220,21 +225,23 @@ function passOver(pass: Pass, words: readonly string[], from: number, depth: num
   let j = from;
   if (pass.subs) {
     j = firstOperand(words, j, pass.values ?? [], pass.slash);
-    if (!pass.subs.includes(words[j] ?? '')) return undefined;
-    j++;
+    const path = pass.subs.map((sub) => sub.split(' ')).find((parts) => parts.every((part, k) => words[j + k] === part));
+    if (!path) return undefined;
+    j += path.length;
   }
   const options = optionsFrom(words, j, pass, depth);
-  if ('found' in options) return options;
-  j = options.next;
-  return { next: j < words.length && pass.skip?.test(words[j]!) ? j + 1 : j };
+  if ('found' in options || !pass.skip || options.next >= words.length || !pass.skip.test(words[options.next]!)) return options;
+  // 跳过的那个词后面还可以有选项（start "" /wait npm publish）
+  return optionsFrom(words, options.next + 1, pass, depth);
 }
 
-/** 跳过选项（和选项带的值）；值是一整条命令的（env -S、su -c、npx -c）把值再认一遍。 */
+/** 跳过选项（和选项带的值）；值是一整条命令的（env -S、su -c、npx -c）把值再认一遍；command 里的选项后面剩下的就是命令。 */
 function optionsFrom(words: readonly string[], from: number, pass: Pass, depth: number): Step {
   let j = from;
   while (j < words.length && isOption(words[j]!, pass.slash)) {
     const [name, inline] = splitOption(words[j]!);
     if (pass.strings?.includes(name)) return { found: scan(inline ?? words[j + 1] ?? '', depth + 1) };
+    if (pass.command?.includes(name)) return { next: j + 1 };
     j += inline === undefined && pass.values?.includes(name) ? 2 : 1;
   }
   return { next: j };
@@ -323,7 +330,12 @@ const denoRun: Special = (words, i, depth) => {
   return /^(?:npm|jsr):/.test(words[at] ?? '') ? runPackage(words, at, depth) : { found: null };
 };
 
+/** minikube kubectl -- …：就是 kubectl。 */
+const minikube: Special = (words, i, depth) =>
+  words[i + 1] === 'kubectl' ? { found: ofWords(['kubectl', ...words.slice(words[i + 2] === '--' ? i + 3 : i + 2)], depth + 1) } : undefined;
+
 const SPECIAL: Record<string, Special> = {
+  minikube,
   command: (words, i) => (/^-[vV]$/.test(words[i + 1] ?? '') ? { found: null } : undefined), // command -v x 是查找，不运行
   'start-process': startProcess,
   saps: startProcess,
@@ -342,9 +354,18 @@ function runAt(words: readonly string[], i: number, env: readonly string[], dept
     nested(program, args, depth) ??
     classify(program, args, env) ??
     (dash >= 0 && program !== 'git' ? ofWords(args.slice(dash + 1), depth + 1) : null) ??
+    binOf(program, args, depth) ??
     // 包装后面整条命令写在一个引号里（runas /user:x "ssh host"、watch "ssh host"）
     (i > 0 && /\s/.test(word) ? scan(words.slice(i).join(' '), depth + 1) : null)
   );
+}
+
+/** yarn / pnpm / bun 不认识的子命令、run 后面的名字，可能是项目装的程序（yarn vercel --prod、bun run vercel）：当程序再认。 */
+function binOf(program: string, args: readonly string[], depth: number): RemoteChange | null {
+  if (!BIN_RUNNERS.has(program)) return null;
+  const at = firstOperand(args, 0, NPM_VALUE_OPTIONS);
+  const target = args[at] === 'run' ? firstOperand(args, at + 1, NPM_VALUE_OPTIONS) : at;
+  return args[target] ? ofWords(args.slice(target), depth + 1) : null;
 }
 
 /** 套了一层 shell 的：里面的字符串再认一遍。 */
@@ -501,7 +522,7 @@ const terraform: Classifier = (program, args) => {
   return null;
 };
 
-/** gh / glab：读的（list、view、status…）照旧按联网走；auth 是凭据；api 不是 GET 的、别的动作都算写。 */
+/** gh / glab：读的（list、view、status…）照旧按联网走；auth 是凭据；api 不是 GET / HEAD 的（没写方法、带字段的按 POST）、别的动作都算写。 */
 const forge: Classifier = (program, args) => {
   const words = operands(args, FORGE_VALUE_OPTIONS);
   const [group, action] = words;
@@ -516,8 +537,11 @@ const forge: Classifier = (program, args) => {
 function forgeApi(program: string, args: readonly string[]): RemoteChange | null {
   const method = args.findIndex((a) => a === '-X' || a === '--method' || a.startsWith('--method=') || /^-X[A-Za-z]/.test(a));
   const value = method < 0 ? 'GET' : /^-X[A-Za-z]/.test(args[method]!) ? args[method]!.slice(2) : args[method]!.includes('=') ? args[method]!.split('=')[1]! : (args[method + 1] ?? '');
+  // 明写了 GET / HEAD 的，带字段也是读（字段变成查询参数）；没写方法、带字段的 gh 按 POST 发
+  const explicit = method >= 0;
   const fields = args.some((a) => /^(?:-[fF]|--field|--raw-field|--input)(?:=|$)/.test(a) || /^-[fF]./.test(a));
-  return value.toUpperCase() !== 'GET' || fields ? at('forge_write', `${program} api ${value.toUpperCase() === 'GET' ? 'POST' : value.toUpperCase()}`) : null;
+  const reads = /^(?:GET|HEAD)$/i.test(value) && (explicit || !fields);
+  return reads ? null : at('forge_write', `${program} api ${explicit ? value.toUpperCase() : 'POST'}`);
 }
 
 /** git：凭据（credential、config credential.*）、发邮件（send-email）、lfs / subtree 推送；普通推送、合并照旧按原来的规则。 */
@@ -600,6 +624,13 @@ function mail(program: string, args: readonly string[]): RemoteChange | null {
   return operands(args, MAIL_VALUES).length || (program === 'msmtp' && args.includes('-t')) ? at('send_message', program) : null;
 }
 
+/** Invoke-Command：-ComputerName 这类参数，或者位置参数（第一个位置参数就是机器名：Invoke-Command server01 { … }）。 */
+const invokeCommand: Classifier = (_, args) => {
+  const remote = args.some((a) => /^-(?:ComputerName|Cn|Session|HostName|VMName|ContainerId|ConnectionUri|SSHConnection)/i.test(a));
+  const positional = operands(args.map((a) => (a.startsWith('-') ? a.toLowerCase() : a)), INVOKE_COMMAND_VALUES).length > 0;
+  return remote || positional ? at('remote_login', 'Invoke-Command（远程）') : null;
+};
+
 const has = (pattern: RegExp, result: RemoteChange): Classifier => (_, args) => (args.some((a) => pattern.test(a)) ? result : null);
 
 const CLASSIFIERS: Record<string, Classifier> = {
@@ -637,8 +668,8 @@ const CLASSIFIERS: Record<string, Classifier> = {
   http: httpie,
   https: httpie,
   xh: httpie,
-  'invoke-command': has(/^-(?:ComputerName|Cn|Session|HostName|VMName|ContainerId|ConnectionUri|SSHConnection)/i, at('remote_login', 'Invoke-Command（远程）')),
-  icm: has(/^-(?:ComputerName|Cn|Session|HostName|VMName|ContainerId|ConnectionUri|SSHConnection)/i, at('remote_login', 'Invoke-Command（远程）')),
+  'invoke-command': invokeCommand,
+  icm: invokeCommand,
   'copy-item': has(/^-(?:ToSession|FromSession)/i, at('remote_transfer', 'Copy-Item（远程会话）')),
   cp: has(/^-(?:ToSession|FromSession)/i, at('remote_transfer', 'Copy-Item（远程会话）')),
   copy: has(/^-(?:ToSession|FromSession)/i, at('remote_transfer', 'Copy-Item（远程会话）')),

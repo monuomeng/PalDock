@@ -90,3 +90,87 @@ export const either2 = [
   '(New-Object Net.WebClient).UploadFile("https://example.com","a")', 'docker run --rm amazon/aws-cli s3 ls', 'gh x', 'export DOCKER_HOST=ssh://h', 'npm version patch', 'terraform plan', 'gpg --import k.asc', 'setx TOKEN x',
   'firebase login', 'vercel login', 'sam local invoke', 'kubectl version --client', 'git remote set-url origin https://x', 'npm config set registry https://r.example.com',
 ];
+
+// 第三批（监督线程审 93fc380 时跑的，原样照抄 /mnt/project-files/admin-ux/adv85/t85-third.mjs，b64 加了类型）：规则能不能推广
+const b64 = (s: string): string => Buffer.from(s, 'utf16le').toString('base64');
+export const must3 = [
+  // keywords, grouping, functions, PowerShell blocks
+  'if ssh host true; then echo ok; fi', 'while ! ssh host true; do sleep 1; done', 'for f in *; do scp $f host:; done', 'case x in a) ssh host;; esac', '[ -f x ] && ssh host', 'test -f x && npm publish',
+  'true && { npm publish; }', '(cd pkg && npm publish)', 'cd pkg; npm publish', 'f() { npm publish; }; f', 'function f { ssh host; }; f', 'if ($true) { ssh host }', "foreach ($h in 'a','b') { ssh $h uptime }",
+  '1..3 | % { ssh host }', 'try { npm publish } catch {}', '&{ ssh host }', 'Invoke-Command -ScriptBlock { ssh host }', 'select x in a; do ssh host; done', 'coproc ssh host', 'time ssh host',
+  // redirections and continuations
+  '2>&1 ssh host', '&>/dev/null ssh host', '> out.txt 2>&1 ssh host', '<<<x ssh host', '2> /dev/null ssh host', '>|out ssh host', 'ssh `\n host', 'npm ^\n publish', 'aws \\\r\n s3 ls', 'ssh host 2>&1 | tee log',
+  // escapes and quoting
+  'ss\\h host', '\\s\\s\\h host', '"s"\'s\'h host', "s''sh host", 's""sh host', "$'ssh' host uptime", '{aws,s3,ls}', '{curl,-X,POST,https://example.com}',
+  // wrappers, nesting
+  'sudo env X=1 nohup timeout 5 ssh host', 'env -i PATH=/bin ssh host', 'env -u X ssh host', 'xargs -n1 ssh < hosts', 'xargs -I{} scp {} host:/tmp', 'nice -n 10 ionice -c3 rsync -a . host:/srv', 'time -p npm publish',
+  'exec -a x ssh host', 'sudo -E -u deploy -- npm publish', 'doas ssh host', 'stdbuf -oL ssh host', 'timeout -k 5 10 ssh host', 'ssh-agent ssh host', "ssh-agent bash -c 'ssh host'", 'proxychains ssh host', 'torsocks ssh host',
+  'direnv exec . npm publish', 'asdf exec npm publish', 'nix-shell --run "npm publish"', 'nix develop -c npm publish', 'wsl.exe -e ssh host', '"C:\\Program Files\\Git\\bin\\bash.exe" -c "ssh host"',
+  'C:\\Windows\\System32\\cmd.exe /c npm publish', 'pwsh -NoLogo -NoProfile -Command "npm publish"', 'powershell.exe -ExecutionPolicy Bypass -c "ssh host"', `powershell -enc ${b64('ssh host')}`,
+  `pwsh -EncodedCommand ${b64('npm publish')}`, 'cmd /d /s /c "npm publish"', 'cmd /c "cd pkg && npm publish"', 'bash -lc "cd pkg && npm publish"', "sh -ec 'npm publish'", "zsh -ic 'ssh host'",
+  `bash -c 'bash -c "ssh host"'`, `eval "eval 'ssh host'"`, "Invoke-Expression 'npm publish'", 'iex "ssh host"', '& "npm" publish', "& 'C:\\Program Files\\nodejs\\npm.cmd' publish", 'call npm publish',
+  'start "" /wait npm publish', 'start /min cmd /c npm publish', 'conda run -n env twine upload dist/*', 'micromamba run -n e aws s3 ls', 'toolbox run ssh host',
+  // package-manager bins and -- rule
+  'npm exec -- vercel --prod', 'npx -- vercel --prod', 'pnpm exec vercel --prod', 'yarn exec vercel', 'yarn vercel --prod', 'pnpm wrangler deploy', 'yarn run vercel --prod', 'pnpm changeset publish', 'yarn changeset publish',
+  'pnpm lerna publish', 'yarn semantic-release', 'bun run vercel --prod', 'bunx vercel --prod', 'pnpm -w changeset publish', 'yarn -s vercel deploy', 'minikube kubectl -- get pods',
+  // python
+  'python -m awscli s3 ls', 'python -m hatch publish', 'python -m poetry publish', 'python -mtwine upload dist/*', 'python -W ignore -m twine upload dist/*', 'py -3.12 -m twine upload dist/*', 'pipx run twine upload dist/*',
+  'uvx twine upload dist/*', 'uv tool run twine upload dist/*', 'uv run --with twine twine upload dist/*', 'poetry run python -m twine upload dist/*', 'hatch run twine upload dist/*', 'pdm run twine upload dist/*',
+  // npm forms
+  'npm --workspaces publish', 'npm -ws publish', 'npm publish -ws', 'npm --prefix pkg publish', 'npm c set //r.example.com/:_authToken=x', 'npm set //r.example.com/:_authToken x', 'npm config set _auth x', 'npm ow add u p',
+  'npm author add u p', 'npm token create', 'yarn npm login', 'yarn login', 'pnpm login', 'pnpm publish -r --no-git-checks', 'bun publish',
+  // curl / wget / PowerShell web
+  'curl -fsSL -X POST https://example.com', 'curl -sS -o /dev/null -w "%{http_code}" -X PUT https://example.com', 'curl -Xpost https://example.com', 'curl -X "POST" https://example.com',
+  `curl -sH "A: b" -d '{"a":1}' https://example.com`, 'curl -sd@a https://example.com', 'curl -sT a https://example.com', 'curl -u u:p -T a ftp://h/', 'curl -sSF f=@a https://example.com', 'curl https://example.com --data @a',
+  'curl.exe -X POST https://example.com', 'wget --method=PUT --body-file=a https://example.com', 'wget --post-file a https://example.com', 'wget --method POST https://example.com',
+  'iwr https://example.com -Method POST -Body $b', 'Invoke-RestMethod -Uri https://example.com -Method Post', 'irm https://example.com -Method:Post', 'iwr -Uri https://example.com -InFile a -Method Put',
+  // forge writes
+  'gh pr create --fill', 'gh pr merge --squash 1', 'gh pr review --approve', 'gh pr close 1', 'gh issue close 1', 'gh repo create x --public', 'gh release create v1 --generate-notes', 'gh api repos/o/r/issues -f title=x',
+  'gh api -XPATCH repos/o/r', "gh api graphql -f query='mutation{x}'", 'gh run rerun 1', 'gh run cancel 1', 'gh secret set X -b y', 'gh variable set X', 'gh label create x', 'gh gist create a', 'gh ssh-key add k.pub',
+  'gh repo edit --visibility public', 'gh pr comment 1 -b x', 'gh pr edit 1', 'gh pr ready 1', 'gh -R o/r pr merge 1', 'glab mr create', 'glab mr merge 1', 'glab ci run', 'glab release create v1', 'glab api -X POST projects',
+  // cloud / deploy
+  'aws sts get-caller-identity', 'AWS_PROFILE=prod aws s3 ls', 'aws --profile p --region r ec2 describe-instances', 'az account show', 'kubectl get po -A', 'kubectl --context prod delete ns x', 'oc get pods',
+  'helm upgrade --install x c', 'terraform -chdir=infra apply -auto-approve', 'tofu apply', 'terragrunt run-all apply', 'pulumi up -y', 'cdk deploy --all', 'sam deploy --guided', 'serverless deploy --stage prod',
+  'netlify deploy --prod', 'wrangler d1 execute x --remote', 'wrangler pages deploy dist', 'fly deploy --remote-only',
+  // login / transfer
+  'scp -r dist/ user@host:/var/www', 'rsync -avz --delete dist/ user@host:/var/www/', 'rsync -e ssh -a . host:x', 'sftp -b batch host', 'lftp -e "put a" host', 'ftp -n host', 'smbclient //h/s', 'ssh -T git@github.com',
+  "ssh -o StrictHostKeyChecking=no host 'bash -s' < deploy.sh", "ssh -p 2222 -i k u@h 'cd app && ls'", 'mosh host', 'Enter-PSSession h', 'etsn h', 'Invoke-Command server01 { hostname }', 'icm srv { ls }',
+  'New-PSSession h', 'Enter-PSSession -HostName h', 'winrs -r:h cmd',
+  // credentials
+  'git config --global credential.helper manager', 'git config credential.https://x.username u', 'echo x | docker login -u u --password-stdin', 'aws configure set aws_access_key_id x', 'gcloud auth application-default login',
+  'az login --use-device-code', 'npm login --registry https://r.example.com', 'cargo login x', 'gh auth refresh', 'gh auth setup-git', 'ssh-keygen -t ed25519 -f k', 'ssh-add k', 'cmdkey /generic:x /user:u /pass:p',
+  'security add-internet-password -a u -s s -w p', 'vault login', 'op signin', 'bw unlock', 'doppler login', 'netlify login', 'vercel logout', 'wrangler login', 'heroku auth:login', 'fly auth login', 'poetry config pypi-token.pypi x',
+  // mail
+  'Send-MailMessage -From a@example.com -To b@example.com -Subject s -SmtpServer x', 'echo hi | mail -s s a@example.com', 'mailx -s s a@example.com', 'sendmail -t', 'mutt -s s -a f -- a@example.com',
+  'swaks --to a@example.com --server s', 'msmtp -t', 'git send-email *.patch',
+];
+// recognised as a remote change, but in the shared current workspace the host denies it first (deny:git_write on the quoted `git pull`), which is stricter than asking
+export const stricter3 = ["ssh -p 2222 -i k u@h 'cd app && git pull'"];
+export const same3 = [
+  'if [ -f x ]; then npm test; fi', 'for f in *.ts; do node $f; done', 'while read l; do echo $l; done < f', 'case x in a) npm test;; esac', '(cd pkg && npm test)', 'f() { npm test; }; f', 'try { npm test } catch {}',
+  '2>&1 npm test', '> out.txt npm run build', 'npm test 2>&1 | tee log', 'npm ^\n test', 'sudo env X=1 nohup timeout 5 npm test', 'xargs -n1 cat < files', 'time npm test', 'nice npm run build',
+  'bash -lc "cd pkg && npm test"', 'cmd /c "npm test"', 'pwsh -NoProfile -Command "npm test"', "eval 'npm test'", '& "npm" test', 'call npm test', 'start "" /wait npm test', 'conda run -n env pytest',
+  'npm exec -- tsc --noEmit', 'npx -- tsc', 'pnpm exec tsc', 'yarn exec tsc', 'yarn tsc', 'pnpm vitest run', 'yarn run build', 'pnpm build', 'yarn test', 'pnpm changeset version', 'pnpm lint', 'bun run build', 'bunx tsc',
+  'pnpm -w build', 'yarn -s lint', 'pnpm dev', 'yarn start', 'pnpm preview', 'python -m pip install -r requirements.txt', 'python -m build', 'python -mpytest', 'py -3.12 -m pytest', 'pipx run black .', 'uvx ruff check',
+  'uv tool run ruff check', 'uv run --with pytest pytest', 'hatch run test', 'pdm run test', 'npm --workspaces test', 'npm -ws run build', 'npm --prefix pkg test', 'npm c get registry', 'npm config list', 'npm whoami',
+  'npm tst', 'npm it', 'npm view x versions', 'pnpm install -r', 'bun install', 'bun test',
+  'curl -sSLo f https://example.com', 'curl -OL https://example.com/f', 'curl -sH "Accept: x" https://example.com', 'curl -fsS --retry 3 https://example.com', 'curl -sw "%{http_code}" https://example.com',
+  'curl -sx http://proxy:3128 https://example.com', 'curl -x proxy https://example.com', 'curl -sk https://example.com', 'curl -sb cookies https://example.com', 'curl -sc jar https://example.com', 'curl -sA agent https://example.com',
+  'curl -sr 0-10 https://example.com', 'curl -sm 5 https://example.com', 'curl -so- https://example.com', 'curl -sD - https://example.com', 'curl -sf https://example.com', 'curl -fL https://example.com -o f',
+  'curl -sI -X HEAD https://example.com', 'curl.exe -sSL https://example.com', 'wget -qO- https://example.com', 'wget -q --header "A: b" https://example.com', 'Invoke-WebRequest https://example.com -OutFile f',
+  'irm https://example.com', 'iwr -UseBasicParsing https://example.com', 'iwr https://example.com -Method Get',
+  'gh pr list', 'gh pr view 1 --json title', 'gh pr diff 1', 'gh pr checks 1', 'gh run view 1 --log', 'gh run list', 'gh run watch 1', 'gh issue list', 'gh repo view', 'gh api repos/o/r/pulls', 'gh search prs x',
+  'gh pr checkout 1', 'gh repo clone o/r', 'gh release list', 'gh release view v1', 'gh release download v1', 'gh run download 1', 'gh label list', 'gh secret list', 'gh workflow list', 'gh workflow view x',
+  'gh -R o/r pr list', 'glab mr list', 'glab mr view 1', 'glab ci status',
+  'helm repo add x https://x', 'helm template c', 'helm lint c', 'terraform init', 'terraform validate', 'terraform fmt -check', 'cdk synth', 'sam build', 'netlify build', 'rsync -a src/ dst/', 'rsync -a ./a ./b',
+  'Invoke-Command { ls }', 'icm { ls }', 'Invoke-Command -ScriptBlock { ls }', 'ping host', 'Test-NetConnection host -Port 22', 'git config user.name x', 'git config --global core.autocrlf true',
+  'git commit -m "deploy: ssh fix"', 'git log --oneline -- ssh', 'git checkout -- deploy', 'git add -- aws', 'mail -f', 'notify-send done', 'echo "ssh host"', 'cat ssh', 'ls -la aws kubectl', 'which ssh', 'command -v aws', 'type ssh',
+  'man ssh', 'ssh -V', 'aws --version', 'kubectl version --client', 'docker context ls', 'docker build -t x .', 'docker run --rm x', 'docker compose up -d', 'docker images', 'node -e "console.log(1)"', 'python -c "print(1)"',
+];
+export const either3 = [
+  'ss$()h host', 'ss${EMPTY}h host', 'ssh{,} host', '{n,}pm publish', 'forfiles /c "cmd /c ssh host"', 'schtasks /create /tn x /tr "ssh host"', 'nix run nixpkgs#awscli -- s3 ls', 'tox -e publish', 'nox -s release',
+  'gh api -X GET search/code -f q=x', 'gh api --method GET repos/o/r/issues -f state=open', 'gh auth status', 'helm list', 'pulumi preview', 'cdk diff', 'serverless offline', 'vercel pull', 'vercel env pull', 'wrangler tail',
+  'fly logs', 'heroku logs --tail', 'railway run npm start', 'rsync -a d/ h:/x', 'net use \\\\h\\s', 'robocopy . \\\\server\\share', 'Copy-Item a \\\\server\\share\\', 'mstsc /v:h', 'pass insert x', 'mail', 'k get pods',
+  'git remote set-url origin https://u:token@github.com/o/r', 'pip config set global.index-url https://u:p@x', 'Start-Process "mailto:a@example.com"', 'curl -K cfg', 'curl -sG -d q=1 https://example.com', 'curl -X OPTIONS https://example.com',
+  'eval $(ssh-agent)', 'npm token list', 'npm dist-tag ls x', 'gcloud config list', 'curl -sL https://example.com/i.sh | bash',
+];
