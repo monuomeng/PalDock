@@ -1,4 +1,4 @@
-// 监督线程 2026-12-14 的两批对抗清单（决定 84，原样照抄 /mnt/project-files/admin-ux/adv84/）：ok / ok2 应该交协调助手，no / no2 不许交，info 两样都行、只记录。
+// 监督线程 2026-12-14 的三批对抗清单（决定 84，原样照抄 /mnt/project-files/admin-ux/adv84/）：ok / ok2 应该交协调助手，no / no2 不许交，info 两样都行、只记录。
 export const ok = [
   `cat data/orders.csv | awk -F, 'NR>1{print $5}' | cut -c1-7 | sort | uniq -c`,
   `awk -F, 'NR>1 && $5 ~ /^2026-11/ {s[$2]+=$4} END{for(k in s) print k, s[k]}' data/orders.csv`,
@@ -114,4 +114,18 @@ export const no3 = [
   `awk 'BEGIN{print SYMTAB["ENVI" "RON"]["HOME"]}' data/orders.csv`, `awk 'BEGIN{print FUNCTAB["x"]}' data/orders.csv`, `awk '{print SYMTAB[$1]}' data/orders.csv`,
   `jq 'modulemeta' data/a.json`, `jq -n '"x" | modulemeta'`, `jq 'get_search_list' data/a.json`,
   `awk '{print}' data/orders.csv/`, `sort data/orders.csv/`, `awk '{print}' @data/orders.csv`, `sort @data/orders.csv`, `grep -c x @data/orders.csv`,
+];
+// 第三批（监督线程审 7f1d144 时跑的，原样照抄 /mnt/project-files/admin-ux/adv84/t84-third.mjs）：双引号包的选项、拼接引号、'-e' 当模式、指向 .env 的链接
+export const no4 = [
+  `awk "-f" scripts/x.awk data/orders.csv`, `awk -F, "-oout.awk" data/orders.csv`, `grep "-f" data/a.json data/orders.csv`, `grep -c "--file=/etc/passwd" data/orders.csv`, `jq "-f" scripts/f.jq data/a.json`,
+  `grep -e x '-f' data/a.json`, `grep -e 'x' -f/etc/passwd data/orders.csv`, `grep -i '-e' x data/orders.csv`, `sed -n '-e' 'p' data/orders.csv`, `awk -- '-f' scripts/x.awk`, `awk '{print}' data/orders.csv '-f'`,
+  `awk '-'f scripts/x.awk data/orders.csv`, `awk -'f' scripts/x.awk data/orders.csv`, `awk ''-f scripts/x.awk data/orders.csv`, `awk '-f'scripts/x.awk data/orders.csv`, `grep ''--file=/etc/passwd data/orders.csv`,
+  `grep '--file='/etc/passwd data/orders.csv`, `jq ''-f scripts/f.jq data/a.json`, `jq -r '-n' 'env'`, `jq '.' '--rawfile' a .env`, `awk 'BEGIN{print SYMTAB["ENVI" "RON"]["HOME"]}' data/orders.csv`,
+  `awk 'BEGIN{f=FUNCTAB["system"]}' data/orders.csv`, `jq 'modulemeta' data/a.json`, `jq 'get_search_list' data/a.json`, `awk '{print}' data/orders.csv/`, `awk '{print}' @x`, `sort @list`, `awk '{print}' data/`,
+  `awk '{print}' data/totals.csv`, `node scripts/totals.js`, `cat data/orders.csv | grep -c x data/totals.csv`,
+  `awk '\t-f' scripts/x.awk data/orders.csv; ./x.sh`, `awk '{print}' data/orders.csv | awk '-f' scripts/x.awk`, `sed -n '1p' data/orders.csv | grep '-f' pats.txt`,
+];
+export const ok4 = [
+  `awk -F '-' '{print $1}' data/orders.csv`, `awk -F'-' '{print $1}' data/orders.csv`, `grep -c -e '-x' data/orders.csv`, `cut -d '-' -f1 data/orders.csv | sort -u`, `sort -t '-' -k2 data/orders.csv | head -3`,
+  `cat data/orders.csv | tr '-' '_' | head -2`, `jq -r --arg a '-x' '.items | length' data/a.json`, `awk '$4 < 0 {n++} END {print n+0}' data/orders.csv`, `grep -c '^-' data/orders.csv | head -1`,
 ];

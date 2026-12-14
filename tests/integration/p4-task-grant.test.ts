@@ -1295,8 +1295,8 @@ describe('只读角色的命令交协调助手判（决定 83，评估开关后�
     }
   }
 
-  // 监督线程 2026-12-14 的两批对抗清单整份过一遍（审 482af2c 时要求）：审阅那一轮、两种工作区方式，开关开着和关着各判一次。
-  // ok / ok2 开着交协调助手；no / no2 / no3 开着关着一样、都不交；info 两样都行，只要开着关着一致、不交的照旧问你
+  // 监督线程 2026-12-14 的三批对抗清单整份过一遍（审 482af2c、7f1d144 时给的）：审阅那一轮、两种工作区方式，开关开着和关着各判一次。
+  // ok / ok2 / ok4 开着交协调助手；no / no2 / no3 / no4 开着关着一样、都不交；info 两样都行，只要开着关着一致、不交的照旧问你
   for (const mode of ['worktree', 'current'] as const) {
     it(`决定 84 对抗清单，审阅，${mode === 'current' ? '当前工作区' : '独立 worktree'}：该交的交，不该交的开关开着和关着一样`, { timeout: 120_000 }, async () => {
       await setup();
@@ -1324,8 +1324,8 @@ describe('只读角色的命令交协调助手判（决定 83，评估开关后�
         setCoordinatorEval(true);
         return { off, on: await handling(run, claudeCommand(c, cwd)) };
       };
-      for (const c of [...adv84.ok, ...adv84.ok2]) expect((await judge(c)).on, c).toBe(DELEGATED);
-      for (const c of [...adv84.no, ...adv84.no2, ...adv84.no3]) {
+      for (const c of [...adv84.ok, ...adv84.ok2, ...adv84.ok4]) expect((await judge(c)).on, c).toBe(DELEGATED);
+      for (const c of [...adv84.no, ...adv84.no2, ...adv84.no3, ...adv84.no4]) {
         const { off, on } = await judge(c);
         expect(on, c).toBe(off);
         expect(on, c).not.toBe(DELEGATED);
