@@ -19,6 +19,9 @@
 //   重做那一轮（「改了这一步的要求」）：在原来的报告后面加一节按周的，再交接
 //   [mock:au10-ask-cd]         （和 au10-plan 一起）开发那一步的目标带 [mock:ask-cd 项目主目录]
 //   [mock:au10-ask-read] / [mock:au10-ask-tool]  （和 au10-plan 一起）开发那一步的目标带 [mock:ask-read] / [mock:ask-tool]（第 81 条的两类代拒；ask-tool 写几次带几次）
+//   [mock:au10-review-inline 结果]  （和 au10-plan 一起，决定 83）测试那一步的目标带 [mock:review-inline 结果]：审阅它的那一轮（Claude 模拟执行器）
+//                               先要跑一段内联脚本 node -e "console.log('[mock:desk 结果]')"，不管批没批接着交审阅结论
+//   [mock:desk 结果]       （协调助手的代批席位，审批唤醒里的命令带着它）allow / deny / unsure 按它调 decide_approval；silent 不调（这一轮没给决定，交回你）
 //   [mock:au10-test]            （测试）等 8 秒再交接达成（给 C2 留出第二句 @ 的时间）
 //   宿主的几种提示词先认：审阅交「通过」，开工会交空问题，答复轮按 @ 的话答或登记
 // 设备核对（scripts/ux/device-checks.mjs --fake 的 S9）：
@@ -44,7 +47,7 @@ const progressWake = (text) => text.startsWith('任务事件（不是用户的�
 
 /** 这一轮要不要按评估的假指令走。 */
 export const isEvalTurn = (text) =>
-  text.includes('[mock:eval-') || text.includes('[mock:au10-') || text.includes('[mock:devcheck-commit]') || text.includes('[mock:devcheck-revert]') || text.includes(CARD_REPLY) || progressWake(text);
+  text.includes('[mock:eval-') || text.includes('[mock:review-inline ') || text.includes('[mock:desk ') || text.includes('[mock:au10-') || text.includes('[mock:devcheck-commit]') || text.includes('[mock:devcheck-revert]') || text.includes(CARD_REPLY) || progressWake(text);
 
 /** 按 MCP 服务器的启动参数（command、args、env）起它、initialize，交给 fn（call 调一个工具、返回 result）。 */
 export async function withMcpServer(server, fn) {
@@ -130,13 +133,14 @@ async function au10Turn(text, call, cwd, steered) {
   }
   const plan = /\[mock:au10-plan( hold)?\]/.exec(text);
   if (plan) {
+    const inline = /\[mock:au10-review-inline (\w+)\]/.exec(text)?.[1];
     const r = await call('propose_plan', {
       title: REPORT_TITLE,
       goal: '写 docs/report.md，测试核对',
       nodes: [
         // [mock:au10-ask-cd]：开发那一步先要两条去自己目录以外的命令（Claude 模拟执行器认 [mock:ask-cd 项目主目录]），验 d-eval 的代拒
         { key: 'dev', role: 'developer', title: '写报告', goal: `写上个月的客户下单报告，存成 docs/report.md [mock:au10-dev${plan[1] ?? ''}]${text.includes('[mock:au10-ask-cd]') ? ` [mock:ask-cd ${cwd}]` : ''}${text.includes('[mock:au10-ask-read]') ? ' [mock:ask-read]' : ''}${' [mock:ask-tool]'.repeat(text.split('[mock:au10-ask-tool]').length - 1)}` },
-        { key: 'test', role: 'tester', title: '核对报告', goal: '核对 docs/report.md 写得对不对 [mock:au10-test]', dependsOn: ['dev'] },
+        { key: 'test', role: 'tester', title: '核对报告', goal: `核对 docs/report.md 写得对不对 [mock:au10-test]${inline ? ` [mock:review-inline ${inline}]` : ''}`, dependsOn: ['dev'] },
       ],
     });
     return failed('提计划', r) ?? '我提了一版计划，请看计划卡片。';
@@ -146,6 +150,13 @@ async function au10Turn(text, call, cwd, steered) {
 
 /** 按指令调 PalDock 的工具，返回这一轮最后的回复；cwd 是这一轮的工作目录（成员写报告用），steered() 是这一轮收到的插话。 */
 export async function evalTurn(text, call, cwd, steered = () => []) {
+  // 代批席位的审批唤醒（决定 83）：先于进度唤醒认（唤醒里也带着这个任务的标题）
+  const desk = /审批 (\S+) 交给你判断[\s\S]*\[mock:desk (allow|deny|unsure|silent)\]/.exec(text);
+  if (desk) {
+    if (desk[2] === 'silent') return '先不判。';
+    const r = await call('decide_approval', { approvalId: desk[1], decision: desk[2], reason: `模拟：${desk[2]}` });
+    return failed('判审批', r) ?? `判了：${desk[2]}。`;
+  }
   if (progressWake(text)) return '收到进度。';
   if (text.includes('[mock:eval-write]')) {
     const rate = /汇率按\s*([\d.]+)/.exec(text)?.[1];

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { asksForRate, autoApprovable, CASES, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate, stoppedByOf, scrubber, toolCallsOf, PROGRESS_ONLY_LINE, denialOf, DENY_LIMIT, toolOfApproval } from '../../scripts/ux/d-eval-plan.mjs';
+import { asksForRate, autoApprovable, CASES, deskDecisionOf, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate, stoppedByOf, scrubber, toolCallsOf, PROGRESS_ONLY_LINE, denialOf, DENY_LIMIT, toolOfApproval } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -518,5 +518,16 @@ describe('d-eval --au10 的轮次、护栏和判定（监督线程 2026-12-04 12
     expect(lastStepOf({ messages: [{ role: 'user', body: '?' }, msg('仓库里没有数据，做不了。')] })).toBe('answer');
     expect(lastStepOf({})).toBe('none');
     expect(whyLate({ endedWithoutPlan: true, lastStep: 'answer', timedOut: false })).toBe('no-plan:answer');
+  });
+});
+
+describe('交给协调助手判的审批（决定 83）', () => {
+  it('允许、拒绝、拿不准、没按时答、这一轮没给决定、还在它那里', () => {
+    expect(deskDecisionOf({ via: 'coordinator', status: 'approved' })).toBe('allow');
+    expect(deskDecisionOf({ via: 'coordinator', status: 'denied' })).toBe('deny');
+    expect(deskDecisionOf({ via: null, routedTo: null, routeReason: '协调助手拿不准：看不出来' })).toBe('unsure');
+    expect(deskDecisionOf({ via: null, routedTo: null, routeReason: '协调助手 90 秒内没有答复' })).toBe('timeout');
+    expect(deskDecisionOf({ via: null, routedTo: null, routeReason: '协调助手这一轮没有给出决定' })).toBe('no_decision');
+    expect(deskDecisionOf({ via: null, routedTo: 'coordinator', routeReason: null })).toBe('pending');
   });
 });

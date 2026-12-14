@@ -531,3 +531,14 @@ export function lastStepOf(d) {
   if (!last) return 'none';
   return /[？?]\s*$/.test(last.body) ? 'asks' : 'answer';
 }
+
+/**
+ * 交给协调助手判的审批的结果（决定 83 的判定，Willem 2026-12-14 同意）：allow / deny；交回你的分 unsure（它拿不准）、timeout（没按时答）、
+ * no_decision（这一轮没给决定）；还在它那里的 pending。字段同 approvals 表：decided_via（via）、status、routed_to（routedTo）、route_reason（routeReason）。
+ */
+export function deskDecisionOf(a) {
+  if (a.via === 'coordinator') return a.status === 'approved' ? 'allow' : 'deny';
+  if (a.routedTo === 'coordinator') return 'pending';
+  const why = a.routeReason ?? '';
+  return why.startsWith('协调助手拿不准') ? 'unsure' : why.includes('秒内没有答复') ? 'timeout' : 'no_decision';
+}

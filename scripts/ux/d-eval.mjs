@@ -25,7 +25,12 @@
 // M1 里协调助手没提计划、先出卡片要数据时：也回「汇率按 7.10」，之后要有带可写节点的计划、写的那一步第一轮结束、任务没失败，
 // 记 passedVia: 'coordinator-card'（卡片不完整照样没过）；节点中途出卡片那条路这时只有离线的 e1-node-needs-user 覆盖。
 // 审批：只替他批 R3 里宿主代存到 pd-eval-out 的那一种（d-eval-plan.mjs 的 autoApprovable）；别的审批一律不批，那一轮当场结束、
-// 按超时算没过，记 approvalsOther。
+// 按超时算没过，记 approvalsOther。决定 83 那一类交给协调助手判的（routed_to = coordinator、grantOp run_commands，Willem 2026-12-14 同意；别的代批照第 81 条）脚本不点、等结果：
+// 允许的接着跑、不算卡片；拒绝的成员接着做；拿不准、超时、这一轮没给决定的回到「等你批」，照上面的规则处理（成员自己目录里的这一轮停下）。
+// 每次都记进 delegations（命令过 scrub、结果、依据、判它那一轮协调回合的用量四项和秒数），计数 deskAllow / deskDeny / deskBack。
+// 云端核对决定 83 的四种结果（审阅那一轮跑一段内联脚本，协调助手按标记判）：
+//   node scripts/ux/d-eval.mjs --fake --au10 --executors claude --only Q1 --fake-tag "[mock:au10-plan hold] [mock:au10-review-inline 结果]"
+//   结果写 allow / deny（这一轮过）、unsure / silent（交回你，这一轮停下、approvalsOther=1）
 // 报告 <out>/d-eval.json 只有布尔值和数字（是否出计划、节点角色、是否出卡片、是否截断、文件是否只新建、token 数），不记回复正文；
 // leftovers 一节只有路径和条数（这次产生的 Claude 会话按会话 ID 删掉，Codex 的删不了，写明留了几条、在哪）；processesLeft 是结束后（等一会儿再复查一次）还在的进程数，processesLeftNames 是它们的可执行文件名。
 // 桌面上什么都不露（PALDOCK_TEST_HIDDEN=1，只在开发构建里认）：窗口不显示、不弹通知、没有桌宠和托盘图标；--show-window 时照常显示
@@ -45,7 +50,7 @@ import { homedir, tmpdir, userInfo } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, leftAfterStop, processTree, removeTemp, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, denialOf, DENY_LIMIT, toolOfApproval, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, linesBetween, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, schedule, lastStepOf, REPORT_WRITERS, PROGRESS_ONLY_LINE, scrubber, stepsOf, stoppedByOf, STOPPED_TEXT, toolCallsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS } from './d-eval-plan.mjs';
+import { autoApprovable, CASES, denialOf, deskDecisionOf, DENY_LIMIT, toolOfApproval, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, linesBetween, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, schedule, lastStepOf, REPORT_WRITERS, PROGRESS_ONLY_LINE, scrubber, stepsOf, stoppedByOf, STOPPED_TEXT, toolCallsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS } from './d-eval-plan.mjs';
 import { CARRIED_NOTE, isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { outsideReason } from '../../packages/domain/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
@@ -250,6 +255,8 @@ async function decideFor(detail, ctx) {
   const tagged = (runs, member) => runs.flatMap((r) => r.approvals.map((a) => [a, member, r.binding?.cwd ?? repo]));
   for (const [a, member, own] of [...tagged(detail.runs ?? [], false), ...tagged((detail.plan?.nodes ?? []).flatMap((n) => n.runs), true)]) {
     if (a.status !== 'pending' || ctx.approved.has(a.id) || ctx.other.has(a.id) || deniedAlready(ctx, a.id)) continue;
+    // 决定 83 那一类交给协调助手判的：等它的结果，脚本不点；拿不准、超时、这一轮没给决定时回到「等你批」，下一次照下面的规则处理
+    if (atDesk(a)) continue;
     const kind = ctx.denied && member ? denialOf(a, own, repo, isInsideReal) : null;
     if (ctx.save && autoApprovable(a, outDir)) {
       ctx.approved.add(a.id);
@@ -262,6 +269,12 @@ async function decideFor(detail, ctx) {
     } else ctx.other.add(a.id);
   }
 }
+
+/**
+ * 决定 83 那一类审批正交给协调助手判（routed_to = coordinator、grantOp run_commands、不是读，还没结果）。Willem 同意的口径只覆盖这一类；
+ * 别的代批（例如调研读项目外的文件）照第 81 条原样处理。
+ */
+const atDesk = (a) => a.routedTo === 'coordinator' && a.grantOp === 'run_commands' && a.access !== 'read';
 
 /** 代拒的审批（decideFor）：按 denialOf 的类分开放；「使用工具 X」另记工具名。 */
 const deniedSets = () => ({ denied: { mainDir: new Set(), outside: new Set(), read: new Set(), tool: new Set() }, deniedTools: [] });
@@ -347,6 +360,7 @@ async function runRound(c, executor, timeoutMs) {
   o.ms = Date.now() - startedAt;
   const usage = await value('usage.report', { from, to: new Date(Date.now() + 1000).toISOString(), by: 'executor' });
   o.tokens = tokensOf(usage.total);
+  Object.assign(o, delegationsOf(from));
   if (interrupted) o.interrupted = true;
   // 判定不变：提前停下（不管为什么）照旧算没按时
   Object.assign(o, verdict(c.id, { ...o, timedOut: o.stoppedBy !== null }));
@@ -410,6 +424,43 @@ function evidenceOf(from, { only = null, detail: full = false } = {}) {
         ...(full ? { calls: lines ? toolCallsOf(lines, r.runtime, scrub).slice(-200) : null, nudges: db.prepare(`SELECT count(*) AS n FROM audit_log WHERE actor = ? AND action = 'handoff.nudge'`).get(`run:${r.id}`).n } : {}),
       };
     });
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * 这一轮交给协调助手判过的决定 83 那一类审批（grantOp run_commands，Willem 2026-12-14 同意的判定）：允许的成员接着做、不算卡片；拒绝的成员接着做；
+ * 拿不准、超时、这一轮没给决定的回到「等你批」，按原来的规则（成员自己目录里的不批，这一轮停下，记进 approvalsOther）。
+ * 每次记：grantOp、命令（过 scrub）、结果、依据（协调助手给的一句，或交回的原因，过 scrub）、判它的那一轮协调回合的用量四项和秒数。
+ */
+function delegationsOf(from) {
+  const db = new DatabaseSync(join(h.dataRoot, 'paldock.db'), { readOnly: true });
+  try {
+    const desk = db.prepare(
+      `SELECT r.input_tokens AS input, r.cache_read_tokens AS cacheRead, r.cache_write_tokens AS cacheWrite, r.output_tokens AS output, r.started_at AS startedAt, r.ended_at AS endedAt
+         FROM wakes w JOIN runs r ON r.id = w.run_id WHERE w.summary LIKE ? ORDER BY w.id LIMIT 1`,
+    );
+    const delegations = db
+      .prepare(
+        `SELECT a.id, a.grant_op AS grantOp, a.detail, a.status, a.decided_via AS via, a.decision_note AS note, a.route_reason AS routeReason, a.routed_to AS routedTo
+           FROM approvals a JOIN runs r ON r.id = a.run_id
+          WHERE r.started_at >= ? AND a.grant_op = 'run_commands' AND a.access IS NOT 'read'
+            AND (a.decided_via = 'coordinator' OR a.routed_to = 'coordinator' OR a.routed_at IS NOT NULL) ORDER BY a.requested_at`,
+      )
+      .all(from)
+      .map((a) => {
+        const run = desk.get(`审批 ${a.id} 交给你判断%`);
+        return {
+          grantOp: a.grantOp,
+          command: scrub(commandOfDetail(a.detail)),
+          decision: deskDecisionOf(a),
+          reason: scrub(a.via === 'coordinator' ? a.note : a.routeReason),
+          desk: run ? { usage: { input: run.input ?? 0, cacheRead: run.cacheRead ?? 0, cacheWrite: run.cacheWrite ?? 0, output: run.output ?? 0 }, seconds: run.endedAt ? secondsSince(run.startedAt, run.endedAt) : null } : null,
+        };
+      });
+    const count = (d) => delegations.filter((x) => x.decision === d).length;
+    return { delegations, deskAllow: count('allow'), deskDeny: count('deny'), deskBack: delegations.length - count('allow') - count('deny') - count('pending') };
   } finally {
     db.close();
   }
@@ -559,7 +610,7 @@ async function memberRound(get, sessionId, c, executor, deadline, wait, ctx) {
   // 第二轮（续用同一个会话）交接完就停，不等审阅
   // 第二轮里成员要的审批不批：当场结束（按超时算）
   // 要去自己工作目录以外的照样代拒（decideFor），拒了就不算在等
-  const asking = (detail) => (detail.plan?.nodes ?? []).flatMap((n) => n.runs).some((r) => r.approvals.some((a) => a.status === 'pending' && !deniedAlready(ctx, a.id)));
+  const asking = (detail) => (detail.plan?.nodes ?? []).flatMap((n) => n.runs).some((r) => r.approvals.some((a) => a.status === 'pending' && !atDesk(a) && !deniedAlready(ctx, a.id)));
   const second = await until(
     async () => {
       const detail = await value('task.get', { taskId });
@@ -743,6 +794,7 @@ async function au10Round(c, executor, timeoutMs) {
   if (o.stoppedBy) await stopRound(sessionId);
   o.ms = Date.now() - startedAt;
   o.tokens = await usageBetween(from, new Date(Date.now() + 1000).toISOString());
+  Object.assign(o, delegationsOf(from));
   if (interrupted) o.interrupted = true;
   // 判定不变：提前停下（不管为什么）照旧算没按时
   Object.assign(o, au10Verdict(c.id, { ...o, timedOut: o.stoppedBy !== null }));
@@ -1019,7 +1071,8 @@ try {
     if (c.id !== LAST) state.inputBefore += o.tokens?.input ?? 0;
     const p = o.tokens?.parts;
     const denials = deniedOf(o) > 0 || o.deniedLimit ? `  代拒 主目录 ${o.deniedMainDir ?? 0} 别处 ${o.deniedOutside ?? 0} 读文件 ${o.deniedRead ?? 0} 使用工具 ${o.deniedTool ?? 0}${o.deniedTools?.length ? `（${o.deniedTools.join('、')}）` : ''}${o.deniedLimit ? `，到了上限 ${DENY_LIMIT} 次` : ''}` : '';
-    console.log(`${o.pass ? 'PASS' : o.untested ? 'UNTESTED' : 'FAIL'}  ${c.id} ${o.executor}  ${Math.round((o.ms ?? 0) / 1000)}s  ${p ? `新输入 ${p.input} 读缓存 ${p.cacheRead} 写缓存 ${p.cacheWrite} 输出 ${p.output}` : '输入 -'}${denials}  ${JSON.stringify(o.checks ?? { error: o.errorText })}${o.stoppedBy ? `  停下：${STOPPED_TEXT[o.stoppedBy]}` : ''}${o.why ? `  为什么：${o.why}` : ''}`);
+    const desk = o.delegations?.length ? `  协调助手判 ${o.delegations.length} 次（允许 ${o.deskAllow}，拒绝 ${o.deskDeny}，交回你 ${o.deskBack}）` : '';
+    console.log(`${o.pass ? 'PASS' : o.untested ? 'UNTESTED' : 'FAIL'}  ${c.id} ${o.executor}  ${Math.round((o.ms ?? 0) / 1000)}s  ${p ? `新输入 ${p.input} 读缓存 ${p.cacheRead} 写缓存 ${p.cacheWrite} 输出 ${p.output}` : '输入 -'}${denials}${desk}  ${JSON.stringify(o.checks ?? { error: o.errorText })}${o.stoppedBy ? `  停下：${STOPPED_TEXT[o.stoppedBy]}` : ''}${o.why ? `  为什么：${o.why}` : ''}`);
     writeReport(true);
     if (probe && report.stopped) {
       console.log(`STOP  ${report.stopped}`);
@@ -1048,6 +1101,7 @@ try {
   report.usage = usageParts(report.rounds.map((r) => r.tokens?.parts ?? {}));
   report.toolCalls = report.rounds.reduce((n, r) => n + (r.evidence ?? r.trace ?? []).reduce((m, e) => m + (e.toolCalls ?? 0), 0), 0);
   const sum = (key) => report.rounds.reduce((n, r) => n + (r[key] ?? 0), 0);
+  report.delegated = { allow: sum('deskAllow'), deny: sum('deskDeny'), back: sum('deskBack') };
   report.denied = { mainDir: sum('deniedMainDir'), outside: sum('deniedOutside'), read: sum('deniedRead'), tool: sum('deniedTool'), tools: report.rounds.flatMap((r) => r.deniedTools ?? []) };
   // 代拒的那几次在真实使用时都是要他点的卡片（监督线程 2026-12-10）
   const dn = report.denied;
