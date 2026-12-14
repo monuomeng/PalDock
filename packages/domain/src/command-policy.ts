@@ -208,6 +208,108 @@ function isTestEntry(command: string): boolean {
   return text.slice(entry[0].length).split(/[ \t]+/).filter(Boolean).every((a) => !riskyTestArg(a, runner));
 }
 
+/** 交协调助手判的只读角色命令最长多少字（决定 83）：再长就问你，不让它只看前一半就放行。 */
+export const READONLY_DELEGATE_MAX = 2000;
+
+/**
+ * 只读角色要跑的命令为什么不交协调助手判（决定 83，2026-12-14 Willem「协调助手来判吧」，评估开关后面）；能交的返回 null。
+ * 宿主照旧自己拦或问你的（按这个顺序认第一类；认得宽，误伤只是照旧问你）：
+ * - too_long 超过 READONLY_DELEGATE_MAX；hidden 有 HIDDEN_CHARS 里的字符（看到的和执行的可能不是一回事）；
+ * - outside 碰到工作目录以外（outsideReason 有任何一条）；git_history 推送、合并、改写历史；
+ * - install 装依赖（classifyCommand 认的，加临时装包运行的 npx、npm exec，deno / bun 的 npm: jsr:）；
+ * - network 联网（classifyCommand 认的，加网址、ssh 之类，脚本里的 fetch、联网模块）；
+ * - delete 删除（单个文件也算）；git 命令里（含脚本字符串里）出现 git 这个词（只读的 git 命令走只读放行，到不了这里）；
+ * - message 往外发消息；env 读环境变量（process.env、os.environ、os.getenv：里面可能有密钥，读出来再打印）；write 认得出的写（重定向到文件、tee、sed -i、mv、cp、mkdir、Set-Content，脚本里的 writeFile、open(…, 'w') 之类）；
+ * - system 系统类（提权、结束进程、关机、注册表 / 计划任务、容器、另起进程、放到后台）；
+ * - indirect 看不到实际执行的内容（eval、Invoke-Expression、source、单引号以外的 $( ) 和反引号、脚本里另起程序、require / import 不是字面量、
+ *   process.binding / dlopen、__import__、importlib、ctypes、getattr(、globalThis[）。
+ * 这是第二层：第一层是 delegableShape（只交认得的形状），两层都过才交。
+ * 这条边界只看文本：拼接出来的写法（"ht"+"tps"）认不出；放行以后脚本实际做什么，宿主管不住。敏感路径由调用方另判（要看数据目录）。
+ */
+export type DelegateBlock = 'too_long' | 'hidden' | 'outside' | 'git_history' | 'install' | 'network' | 'delete' | 'git' | 'message' | 'env' | 'write' | 'system' | 'indirect';
+
+/**
+ * 人看不见、或看着和执行的不一样的字符（监督线程 2026-12-14 审 fb6bcf8 补全）：\p{C}（控制、格式含零宽 / 改方向 / 标签字符 U+E0000–E007F、
+ * 私用区、未分配）、行和段分隔符、非 ASCII 的空格、变体选择符、看不见的填充字母（U+034F、韩文填充）。中文等正常文字不在里面。
+ */
+export const HIDDEN_CHARS = /[\p{C}\p{Zl}\p{Zp}\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u034f\u115f\u1160\u3164\uffa0\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+const HIDDEN_ALL = new RegExp(HIDDEN_CHARS.source, 'gu');
+
+/** 交给协调助手看的旁白（执行器自述的理由）：换行和看不见的字符都换成空格，压成一行。 */
+export const visibleLine = (text: string): string => text.replace(HIDDEN_ALL, ' ').replace(/ {2,}/g, ' ').trim();
+
+/** 处在命令位置的词（开头、; & | ( { 之后，do / then / else 之后）：短命令名（cp、md、kill、start）按这个认，免得误认路径里的 .md。 */
+const at = (words: string) => new RegExp(String.raw`(?:^|[;&|({]|\b(?:do|then|else)\b)\s*(?:${words})(?=\s|$|;)`, 'i');
+/** 去掉引号里的内容（重定向、替换要在引号外面认）；single 为真时只去单引号（双引号里的 $( ) 和反引号照样展开）。 */
+const unquoted = (command: string, single = false) => command.replace(single ? /'[^']*'/g : /"(?:[^"\\]|\\.)*"|'[^']*'/g, ' ');
+
+const MORE_INSTALL = [
+  /\b(?:npx|pnpx|bunx|pipx|uvx)\b|\bnpm\s+(?:exec|x|link|update|up|upgrade|uninstall|un|rm|remove)\b|\b(?:pnpm|yarn)\s+(?:exec|dlx|up|upgrade|update|remove|rm|link)\b/i,
+  /\bpip3?\b|\buv\s+(?:add|pip|sync|tool)\b|\b(?:gem|brew|apt|apt-get|dnf|yum|scoop|Install-Module|Install-Package)\b|\b(?:npm|jsr):/i,
+];
+const MORE_NETWORK = [
+  /[a-z][\w+.-]*:\/\/|\b(?:ssh|scp|sftp|rsync|nc|ncat|telnet|ftp|ping|nslookup|Test-NetConnection|Resolve-DnsName)\b|\bfetch\s*\(/i,
+  /\b(?:WebSocket|XMLHttpRequest|EventSource|WebClient|HttpClient|TcpClient|urllib\d?|requests|httpx|aiohttp|socket|ftplib|paramiko|undici|axios|node-fetch)\b|\bhttp\.(?:client|server)\b/i,
+  /['"`](?:node:)?(?:https?|http2|net|dgram|tls|dns|got|ws)['"`]/i,
+];
+const DELETE = /\b(?:rm|rmdir|rd|del|erase|unlink|Remove-Item|ri|rimraf|shred|trash)\b|\b(?:rmSync|rmdirSync|unlinkSync|unlink|rmtree|remove)\s*\(|\s-delete\b/i;
+/** 命令里（含脚本字符串里）出现 git 这个词：这条路上一律不交，不靠 git 写命令的清单（config、remote、gc、branch 之类列不全）。 */
+const GIT = /\bgit\b/i;
+const MESSAGE = /\b(?:gh|glab|hub|mail|mailx|sendmail|msmtp|Send-MailMessage|smtplib|nodemailer|lark|feishu|telegram|slack)\b/i;
+/** 重定向到文件：> >> 2> &> 后面不是 &1 这类、不是 /dev/null、$null、NUL；=> >= -> 不算（脚本里的箭头函数和比较）。只在引号外面认。 */
+const REDIRECT = /(?<![=>-])(?:\d|&)?>>?(?![>=&])\s*(?!(?:\/dev\/null|\$null|nul)(?:\s|$|;|\|))\S/i;
+const WRITE = [
+  at(String.raw`tee|mv|move|ren|rename|cp|copy|xcopy|robocopy|truncate|touch|mkdir|md|ln|mklink|patch|unzip|chmod|chown|icacls|attrib|mi|cpi|ni|sc|ac`),
+  /\b(?:sed|perl)\b[^;|&]*\s(?:-[a-z]*i|--in-place)/i,
+  /\btar\b\s+-?[a-z]*x/i,
+  /\b(?:Move-Item|Rename-Item|Copy-Item|New-Item|Set-Content|Add-Content|Clear-Content|Out-File|Export-\w+|Expand-Archive|Compress-Archive)\b/i,
+  /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|copyFile|copyFileSync|rename|renameSync|mkdir|mkdirSync|cpSync|write_text|write_bytes|makedirs|symlink|symlinkSync|truncateSync)\b/i,
+  /\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?['"`][^'"`]*[wax+]/i,
+  // 监督线程 2026-12-14 第二批：openSync、writeSync、truncate、chmod、chown、utimes、link、fs.cp，python 的 shutil.、os.replace 之类、sqlite3.connect，PowerShell 的 [IO.File]::
+  /\b(?:openSync|writeSync|truncate|truncateSync|ftruncate|chmod|chmodSync|chown|chownSync|lchown|utimes|utimesSync|link|linkSync|cp)\s*\(|\bfs\.cp\b/i,
+  /\bshutil\.|\bos\.(?:replace|rename|renames|remove|unlink|rmdir|makedirs|mkdir|chmod|chown|link|symlink|truncate|utime)\b|\bsqlite3\.connect\b|\bsetup\.py\b|\[(?:System\.)?IO\.\w+\]::/i,
+];
+const SYSTEM = [
+  at(String.raw`sudo|runas|kill|pkill|killall|taskkill|shutdown|reboot|reg|schtasks|crontab|setx|sc|systemctl|launchctl|start|nohup|disown|docker|podman|kubectl`),
+  /\b(?:Stop-Process|Restart-Computer|Stop-Computer|Set-ItemProperty|New-ItemProperty|Set-ExecutionPolicy|Start-Process|Start-Job|Register-ScheduledTask|process\.kill)\b/i,
+  /(?<!&)&\s*$/,
+];
+// new Function 区分大小写：小写的 function 是脚本里普通的函数
+const INDIRECT = [
+  at(String.raw`source|\.|iex|xargs`),
+  // --eval 是 node 的选项（允许的写法），不算 eval
+  /(?<![-\w])(?:eval|Invoke-Expression)\b|-EncodedCommand\b|\s-enc\b/i,
+  /\bnew\s+Function\b/,
+  // 脚本里另起程序（监督线程 2026-12-14 第二批）：child_process、spawn、exec(、execSync、execFile、fork、subprocess、os.system、popen
+  /\b(?:child_process|spawn|spawnSync|execSync|execFile|execFileSync|subprocess|popen|Popen|xargs)\b|\b(?:exec|fork)\s*\(|\bos\.(?:system|exec\w*|spawn\w*)\b/i,
+  // require( / import( 后面不是引号字面量：加载的是什么看不出来
+  /\b(?:require|import)\s*\(\s*(?!['"])/,
+  // 监督线程 2026-12-14 第三批：绕开 require / import 加载、按拼出来的名字取属性
+  /\bprocess\.(?:binding|_linkedBinding|dlopen)\b|\b__import__\b|\bimportlib\b|\bctypes\b|\bgetattr\s*\(|\bglobalThis\s*\[/,
+];
+/** 读环境变量（监督线程 2026-12-14 第三批）：里面可能有密钥，读出来再打印就泄露了。 */
+const ENV_READ = /\bprocess\.env\b|\bos\.(?:environ|getenv|environb)\b/;
+
+const any = (patterns: readonly RegExp[], text: string) => patterns.some((p) => p.test(text));
+
+export function readonlyDelegateBlock(command: string, ctx: CommandContext): DelegateBlock | null {
+  if (command.length > READONLY_DELEGATE_MAX) return 'too_long';
+  if (HIDDEN_CHARS.test(command)) return 'hidden';
+  if (outsideReason(command, ctx)) return 'outside';
+  const operation = classifyCommand(command, ctx);
+  if (operation === 'push_remote' || operation === 'merge_branch' || operation === 'rewrite_git_history') return 'git_history';
+  if (operation === 'install_dependencies' || any(MORE_INSTALL, command)) return 'install';
+  if (operation === 'network_in_worktree' || any(MORE_NETWORK, command)) return 'network';
+  if (operation === 'delete_in_worktree' || DELETE.test(command)) return 'delete';
+  if (GIT.test(command)) return 'git';
+  if (MESSAGE.test(command)) return 'message';
+  if (ENV_READ.test(command)) return 'env';
+  if (REDIRECT.test(unquoted(command)) || any(WRITE, command)) return 'write';
+  if (any(SYSTEM, command)) return 'system';
+  if (any(INDIRECT, command) || /\$\(|`|<\(/.test(unquoted(command, true))) return 'indirect';
+  return operation === 'run_command_in_worktree' ? null : 'outside';
+}
+
 /**
  * 宿主不经审批直接放行的操作（2026-11-25 / 11-26 已定：Windows 上可写角色「不隔离」，不逐条审批）：
  * 改自己 worktree 里的文件；`commandsAreSandboxEscapes` 为假的执行器（Claude）在 worktree 内跑的普通命令。

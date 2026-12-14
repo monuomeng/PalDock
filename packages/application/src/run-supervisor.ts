@@ -56,7 +56,7 @@ import {
   routeByGrant,
   scopeBrief,
   scopeFingerprint,
-  isAutoApproved, isGitWrite, outOfScope, testCommandOf, P1_DEFAULTS,
+  isAutoApproved, isGitWrite, outOfScope, readonlyDelegateBlock, delegableShape, type ShapeStep, testCommandOf, P1_DEFAULTS,
   commandWords,
   protectedWriteHit,
   readOnlyCheck,
@@ -113,6 +113,7 @@ import { CORRECTION_PROMPT, HOSTED_HINT, roleTurnPrompt, workBrief } from './pro
 import { instructionsFor } from './role-prompts.js';
 import { RoleSessionPool, type RoleSessionLease } from './role-sessions.js';
 import { nodeOf } from './task-graph-scheduler.js';
+import { READONLY_CHANGED } from './team-timeline.js';
 import { coordinatorMember, memberOfDispatch } from './members.js';
 import { moveSubtask, settleTask } from './transitions.js';
 import { errorText as sharedErrorText } from './util.js';
@@ -145,6 +146,22 @@ function runsTestsIn(command: string, own: string, base: string): boolean {
   // 目录要存在：isInsideReal 对不存在的路径按最近的存在的上级算，目录都不存在时问一下
   const target = resolve(base, shape.cd);
   return !!statSync(target, { throwIfNoEntry: false })?.isDirectory() && isInsideReal(own, target);
+}
+
+/**
+ * 决定 83 的形状（delegableShape）在自己的目录 own 里成立：从 base 起按顺序走，cd 的目录要真实存在、在 own 之内（之后从它算），
+ * 脚本文件要真实存在、在 own 之内；有一步不成立返回 false（问你）。
+ */
+function shapeInOwnDir(steps: ShapeStep[], own: string, base: string): boolean {
+  let dir = base;
+  for (const step of steps) {
+    if (step.kind !== 'cd' && step.kind !== 'script') continue;
+    const target = resolve(dir, step.kind === 'cd' ? step.dir : step.path);
+    const stat = statSync(target, { throwIfNoEntry: false });
+    if (!(step.kind === 'cd' ? stat?.isDirectory() : stat?.isFile()) || !isInsideReal(own, target)) return false;
+    if (step.kind === 'cd') dir = target;
+  }
+  return true;
 }
 
 /** 只读的请求：只读工具（带读路径），或每一句都只读的命令（AU-16 个人空间用）。 */
@@ -322,6 +339,8 @@ interface LiveRun {
   inProject: boolean;
   /** 在项目目录里干活时，开始时的工作区快照（tree）和分支、HEAD；结束快照记下后清掉 startTree 以外的部分。 */
   snapshot: { startTree: string; branch: string | null; head: string; ended: boolean; index: string } | undefined;
+  /** 只读角色这一轮开始时工作区的快照（决定 83 的兜底对比，评估开关后面；没有 snapshot 的工作树方式才拍，见 watchReadonly）。 */
+  readonlyBaseline?: string | undefined;
   /** 分支保护：开始时 HEAD 的内容（`ref: refs/heads/x`）、git 目录、停止监视的函数；检测到切换后为真。 */
   guard: { headRef: string; gitDir: string; stop: () => void; tripped: boolean } | undefined;
   /** 审批合并展示：这次 Run 当前这一组的编号和开始时间。 */
@@ -349,11 +368,19 @@ const UNREPORTED: Record<ApprovalKind, string> = {
 /** 审批带上的授权信息（P4-15）。 */
 interface GrantAsk {
   op: GrantOp;
-  fingerprint: string;
+  /** 同范围指纹；没有的（决定 83 交协调助手判的只读角色命令）只能批这一次，不能记成本任务的例外。 */
+  fingerprint: string | null;
   purpose: string;
-  content: ReturnType<typeof grantContent>;
+  /** 没给的按请求类型写（requestContent）。 */
+  content?: ReturnType<typeof grantContent>;
   toCoordinator: boolean;
 }
+
+/** 决定 83 交协调助手判的只读角色命令：审批第一屏的「为了什么」（转给你时你也看得到）。 */
+const READONLY_COMMAND_PURPOSE = (who: string) => `${who}只读，这条命令不在 PalDock 认得的只读命令和测试命令里，交协调助手判断它会不会写文件、联网或碰项目外的路径`;
+
+/** 提醒里最多列几个文件名。 */
+const READONLY_CHANGED_SHOWN = 20;
 
 /** 算产物哈希时最多读这么大（更大的按没有哈希处理，指纹只看路径）。 */
 const MAX_HASH_BYTES = 256 * 1024 * 1024;
@@ -975,6 +1002,7 @@ export class RunSupervisor {
     try {
       const runtime = await this.readyRuntime(executor);
       live.worktree = await this.ensureWorktree(live);
+      await this.watchReadonly(live);
       // 启动中叫停（P4-12 三个停止时点之一）：执行器还没起就不起了，免得起来再杀
       if (live.cancelRequested) return this.finish(live, 'cancelled', 'cancelled', CANCELLED);
       live.handle = await this.startRuntime(runtime, live, plan);
@@ -1351,7 +1379,39 @@ export class RunSupervisor {
     this.deps.store.git.endSnapshot(live.run.id, endTree);
     await this.checkIndex(live, repo);
     const [files, stat] = await Promise.all([treeChangedFiles(repo, live.snapshot.startTree, endTree), treeDiffStat(repo, live.snapshot.startTree, endTree)]);
+    this.noteReadonlyChanged(live, files);
     return { files, stat };
+  }
+
+  /** 只读角色的这一轮要不要做前后对比（决定 83，评估开关后面）：开工会那一轮什么都不让跑，不算。 */
+  private readonlyWatched(live: LiveRun): boolean {
+    return coordinatorEvalOn() && live.policy.isolation === 'readonly' && !live.kickoff;
+  }
+
+  /**
+   * 决定 83 的兜底（评估开关后面）：只读角色这一轮开始时记下工作区。在项目目录里干活的已经有开工快照（结束时 endSnapshotDiff 对比）；
+   * 在自己或别人的工作树里（工作树方式的审阅、调研）另拍一份，release 时对比。拍不了（不是 git 仓库之类）就不对比。
+   */
+  private async watchReadonly(live: LiveRun): Promise<void> {
+    if (!this.readonlyWatched(live) || live.snapshot || !live.worktree) return;
+    live.readonlyBaseline = await snapshotTree(live.worktree, join(this.deps.dataRoot, 'tmp')).catch(() => undefined);
+  }
+
+  /** 工作树方式的那份对比（release 时在后台做）。 */
+  private async readonlyDiff(live: LiveRun, worktree: string, baseline: string): Promise<void> {
+    const files = await treeChangedFiles(worktree, baseline, await snapshotTree(worktree, join(this.deps.dataRoot, 'tmp')));
+    if (!this.stopping) this.noteReadonlyChanged(live, files);
+  }
+
+  /**
+   * 只读角色这一轮前后工作区有文件变了：记一条审计（团队动态里显示），只提醒、不判失败、不拦任何东西。
+   * 同一个工作区里可能有别的步骤同时在跑，变了不一定是它改的，提醒里写明。文件名最多列 READONLY_CHANGED_SHOWN 个。
+   */
+  private noteReadonlyChanged(live: LiveRun, files: readonly string[]): void {
+    if (files.length === 0 || !this.readonlyWatched(live)) return;
+    const shown = files.slice(0, READONLY_CHANGED_SHOWN).join('、');
+    const target = files.length > READONLY_CHANGED_SHOWN ? `${shown} 等 ${files.length} 个` : shown;
+    this.deps.store.audit.append(`run:${live.run.id}`, 'readonly.changed', target.slice(0, 600), `${READONLY_CHANGED}:${files.length}`);
   }
 
   /**
@@ -1596,6 +1656,9 @@ export class RunSupervisor {
         return this.reply(live, request.nativeRequestId, 'allow_once');
       }
       if (readonlyWrites && READONLY_ROLE_OTHER_COMMANDS === 'ask_user') return this.askApproval(live, request, undefined);
+      // 决定 83（评估开关后面）：这类命令里宿主排除不了的，交协调助手判；调研（有授权）和审阅（没有授权）一样走这里
+      const delegated = readonlyWrites && operation === 'run_command_in_worktree' && check === 'no' ? this.readonlyCommandAsk(live, request) : null;
+      if (delegated) return this.askApproval(live, request, undefined, delegated);
       if (live.grant) return this.routeByGrant(live, request, readonlyWrites && operation === 'run_command_in_worktree' ? 'write_in_worktree' : operation);
     }
     // 协调助手那一轮不跑测试（评估中，监督线程 2026-12-09）：测试会执行项目代码、可能在项目目录里写文件；
@@ -1622,6 +1685,28 @@ export class RunSupervisor {
   /** 评估开关开着、协调助手的对话 Run（没有任务授权、不是个人空间）：只读命令可由宿主直接放行，Claude 不给 PowerShell。 */
   private coordinatorReadOnlyRound(live: LiveRun): boolean {
     return coordinatorEvalOn() && live.mode === 'conversation' && !live.grant && !isPersonalSpace(this.deps.store, live.task.workspaceId);
+  }
+
+  /**
+   * 决定 83（2026-12-14 Willem「协调助手来判吧」，评估开关后面）：只读角色（审阅、调研）的 Claude 要跑的命令不在只读白名单里、也不是跑测试时，
+   * 只交认得的形状（第一层 delegableShape：只读的段加 node / python 跑内联脚本或自己目录里的脚本文件，cd 和脚本文件按真实路径核对在自己目录里），
+   * 再排除 readonlyDelegateBlock 的那几类（第二层：项目外、删除、联网、装依赖、git、写、系统、间接执行、往外发消息、太长、有换行或看不见的字符）
+   * 和碰到敏感路径的，剩下的交协调助手在代批席位里判；协调助手不在、项目设成「我来批」的返回 null（照旧问你）。
+   * 审批记成 grantOp run_commands：项目授权里跑命令本来就是 allowed，别的路径从来不会拿它来问，按它认出这一类；
+   * 不带指纹，协调助手只能批这一次，不能放行本任务内同范围的。审批内容不是整条命令的（不是 Claude 适配器给的）不交。decideApproval 不用改（交给它的、不敏感、带 grantOp 的才能判）。
+   */
+  private readonlyCommandAsk(live: LiveRun, request: RuntimeApprovalRequest): GrantAsk | null {
+    if (!coordinatorEvalOn() || !this.coordinatorAvailable(live)) return null;
+    // 审批内容就是整条命令（Claude 适配器这样给）才交：协调助手看到的和要执行的是同一段文字，不会只看到截断的摘要
+    if (!request.command || request.detail !== request.command) return null;
+    if (this.deps.store.grants.project(live.task.workspaceId).approver === 'me') return null;
+    // 第一层：只交认得的形状（只读的段加 node / python 跑内联脚本或自己目录里的脚本文件），cd 和脚本文件按真实路径核对在自己目录里
+    const steps = delegableShape(request.command);
+    if (!steps || !shapeInOwnDir(steps, live.worktree!, request.cwd ?? live.worktree!)) return null;
+    // 第二层：整条命令再过 readonlyDelegateBlock 和敏感路径
+    const block = readonlyDelegateBlock(request.command, { worktree: live.worktree!, cwd: request.cwd, isInside: isInsideReal });
+    if (block || this.touchesSensitive(live, request)) return null;
+    return { op: 'run_commands', fingerprint: null, purpose: READONLY_COMMAND_PURPOSE(this.whoOf(live)), toCoordinator: true };
   }
 
   /** 协调助手那一轮要跑测试（testCommandOf 认的，带不带 cd、cd 到哪都算；路径写反斜杠的也算）。 */
@@ -1731,7 +1816,7 @@ export class RunSupervisor {
       sensitive,
       groupId: live.approvalGroup.id,
       routedTo: toCoordinator ? 'coordinator' : null,
-      ...(grant ? { grantOp: grant.op, fingerprint: grant.fingerprint, purpose: grant.purpose } : {}),
+      ...(grant ? { grantOp: grant.op, purpose: grant.purpose, ...(grant.fingerprint ? { fingerprint: grant.fingerprint } : {}) } : {}),
       ...(request.reason ? { reason: request.reason } : {}),
       content,
     });
@@ -1925,6 +2010,10 @@ export class RunSupervisor {
     // 没取证的 Run（单人主会话、审阅、失败的）也记下结束快照，提交时据此找「这次的改动」
     if (live.snapshot && !live.snapshot.ended && live.worktree) {
       this.background(this.endSnapshot(live, live.worktree).then(() => undefined).catch((error) => this.deps.log(`end snapshot ${live.run.id} failed: ${errorText(error)}`)));
+    }
+    if (live.readonlyBaseline && live.worktree) {
+      this.background(this.readonlyDiff(live, live.worktree, live.readonlyBaseline).catch((error) => this.deps.log(`readonly diff ${live.run.id} failed: ${errorText(error)}`)));
+      live.readonlyBaseline = undefined;
     }
     if (live.lease) {
       const usage = this.deps.store.runs.getUsage(live.run.id);

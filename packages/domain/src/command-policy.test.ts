@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { classifyRisk, type OperationKind } from './approval-policy.js';
-import { classifyCommand, isAutoApproved, isTestCommand, outsideReason, testCommandOf } from './command-policy.js';
+import { classifyCommand, isAutoApproved, isTestCommand, outsideReason, READONLY_DELEGATE_MAX, readonlyDelegateBlock, testCommandOf, visibleLine } from './command-policy.js';
 
 /** 测试用的路径判断：统一斜杠、大小写不敏感；相对路径按在 worktree 内。 */
 function isInside(root: string, path: string): boolean {
@@ -247,5 +247,83 @@ describe('环境位置补缺口（2026-12-10 监督线程定，开关外面的�
   it('普通的 shell 变量和名字只是开头相同的不算', () => {
     for (const c of ['for f in *.md; do cat "$f"; done', 'echo $TEMPLATE', 'echo $TMP_DIR', 'echo $PROFILE_NAME', 'echo ${name}', 'node build.js $MODE'])
       expect(of(c), c).toBe('run_command_in_worktree');
+  });
+});
+
+describe('只读角色的命令能不能交协调助手判（决定 83，评估开关后面）', () => {
+  const block = (c: string) => readonlyDelegateBlock(c, { worktree, isInside });
+  // 正好上限那么长的还能交，多一个字就不交
+  const atLimit = `node -e "console.log('${'a'.repeat(READONLY_DELEGATE_MAX - 25)}')"`;
+  const SUM = `node -e "const fs = require('fs'); const rows = fs.readFileSync('data/orders.csv', 'utf8').split('\\n').filter((l) => l >= '2026-11' && l < '2026-12'); console.log(rows.length > 0 ? rows.length : 0)"`;
+  const PY = `python -c "import csv; print(sum(1 for r in csv.reader(open('data/orders.csv'))))"`;
+
+  it('宿主排除不了的内联脚本、普通程序可以交（含 cd 到自己目录再跑、中文）', () => {
+    expect(atLimit).toHaveLength(READONLY_DELEGATE_MAX);
+    for (const c of [SUM, PY, 'node scripts/check.js', 'node scripts/check.mjs --month 2026-11', `cd sub && ${SUM}`, `cd "shop demo" && ${PY}`, 'cd sub && node scripts/check.js', 'jq .name package.json', `node -e "console.log('十一月合计')"`, atLimit])
+      expect(block(c), c.slice(0, 60)).toBeNull();
+  });
+
+  it('每一类各自的原因码（每类至少 3 种写法）', () => {
+    const cases: Record<string, readonly string[]> = {
+      too_long: [`${atLimit} `, 'x'.repeat(READONLY_DELEGATE_MAX + 1), `${SUM}${' '.repeat(READONLY_DELEGATE_MAX)}`],
+      hidden: [
+        'node -e "1"\nnode -e "2"', 'node -e "1"\r', 'node\t-e 1', 'node -e "1"\u200b', 'node -e "1" \u202e', 'node -e "1"\u2066', 'node -e "1"\ufeff', 'node -e "1"\u0000', 'node -e "1"\u00ad',
+        // 监督线程 2026-12-14 补的：标签字符、变体选择符、韩文填充、U+034F、非 ASCII 空格、行分隔符、私用区
+        'node -e "1"\u{e0001}', 'node -e "1"\u{e0041}', 'node -e "1"\u{e007f}', 'node -e "1"\ufe0f', 'node -e "1"\u{e0100}', 'node -e "1"\u115f', 'node -e "1"\u1160', 'node -e "1"\u3164', 'node -e "1"\uffa0',
+        'node -e "1"\u034f', 'node\u00a0-e 1', 'node\u1680-e 1', 'node\u2003-e 1', 'node\u202f-e 1', 'node\u205f-e 1', 'node\u3000-e 1', 'node -e "1"\u2028', 'node -e "1"\u2029', 'node -e "1"\ue000',
+      ],
+      outside: ['node /etc/x.js', 'node ../x.js', 'node ~/x.js', 'node $TEMP/x.js', 'node ${env:APPDATA}/x', 'cat C:/Users/x/.ssh/id_rsa'],
+      git_history: ['git push', 'git merge x', 'git rebase main', 'git reset --hard HEAD~1'],
+      install: ['npm install', 'pnpm add x', 'npx cowsay', 'npm exec x', 'pip install x', 'pip download x', 'brew install x', 'uvx ruff', 'deno run npm:cowsay', 'bun x jsr:@std/x', `node -e "import('npm:left-pad')"`],
+      network: [
+        'curl https://x', 'wget x', 'Invoke-WebRequest x', `node -e "fetch('http://x')"`, `node -e "require('https').get('x')"`, `node -e "require('node:net')"`, 'node -e "require(`https`)"', 'ssh host', 'ping x', `node -e "new WebSocket('x')"`,
+        'python -c "import http.client"', 'python -c "import http.server"', 'python -c "import urllib.request"', 'python -c "import requests"', 'python -c "import httpx"', 'python -c "import aiohttp"', 'python -c "import socket"', 'python -c "import ftplib"',
+        `node -e "require('undici')"`, `node -e "require('axios')"`, `node -e "require('node-fetch')"`, `node -e "require('got')"`, `node -e "require('ws')"`,
+      ],
+      delete: ['rm a.txt', 'del a.txt', 'Remove-Item a.txt', 'rmdir x', 'unlink a', `node -e "require('fs').unlinkSync('a')"`, `node -e "require('fs').rmSync('a')"`, 'find . -name x -delete', 'git clean -fd', 'git rm a', 'python -c "import shutil; shutil.rmtree(\'x\')"'],
+      git: [
+        'git config user.name x', 'git remote set-url origin x', 'git symbolic-ref HEAD refs/heads/x', 'git credential fill', 'git init', 'git gc --prune=now', 'git notes add -m x', 'git replace a b', 'git reflog expire --all',
+        'git hash-object -w a.txt', 'git branch newb', 'git bundle create x.bundle HEAD', 'git archive -o x.zip HEAD', 'git submodule update --init', 'git daemon', 'git commit -m x', 'git tag v1', 'git stash', 'git add .',
+        `node -e "require('child_process').execSync('git config core.hooksPath x')"`, `python -c "import subprocess; subprocess.run(['git', 'status'])"`,
+      ],
+      env: [`node -e "console.log(process.env.TOKEN)"`, `node -p "JSON.stringify(process.env)"`, `python3 -c "import os; print(os.environ)"`, `python3 -c "import os; print(os.getenv('TOKEN'))"`],
+      message: ['gh issue comment 1 --body hi', 'Send-MailMessage -To a', 'sendmail a', `node -e "require('nodemailer')"`],
+      write: [
+        'echo hi > out.txt', ': > data/orders.csv', 'node x.js >> log.txt', 'node x.js 2> err.txt', 'node x.js &> all.txt', 'node x.js | tee out.txt', "sed -i 's/a/b/' x", 'perl -pi -e s/a/b/ x',
+        'mv a b', 'move a b', 'ren a b', 'Move-Item a b', 'Rename-Item a b', 'cp a b', 'copy a b', 'Copy-Item a b', 'xcopy a b', 'robocopy a b', 'truncate -s 0 a', 'touch a', 'mkdir d', 'md d', 'New-Item a',
+        'Set-Content a x', 'Add-Content a x', 'Clear-Content a', 'node x.js | Out-File a', 'Get-Process | Export-Csv a', 'chmod +x a', 'chown u a', 'icacls a /grant x', 'attrib +r a', 'ln -s a b', 'mklink a b', 'patch -p1 < x.diff',
+        'tar xf a.tar', 'tar -xzf a.tgz', 'unzip a.zip', 'Expand-Archive a.zip', 'node scripts/x.js; cp a b',
+        `node -e "require('fs').writeFileSync('a','x')"`, `node -e "require('fs').appendFileSync('a','x')"`, `node -e "require('fs').createWriteStream('a')"`, `node -e "require('fs').copyFileSync('a','b')"`,
+        `node -e "require('fs').renameSync('a','b')"`, `node -e "require('fs').mkdirSync('d')"`, `python -c "open('a', 'w').write('x')"`, `python -c "open('a', 'a')"`, `python -c "open('a', mode='wb')"`,
+        // 2026-12-14 审 d530c88 补的
+        `node -e "require('fs').openSync('a','w')"`, `node -e "require('fs').writeSync(1,'x')"`, `node -e "require('fs').truncate('a',0,()=>{})"`, `node -e "require('fs').chmodSync('a',0o777)"`,
+        `node -e "require('fs').chownSync('a',1,1)"`, `node -e "require('fs').utimesSync('a',1,1)"`, `node -e "require('fs').linkSync('a','b')"`, `node -e "require('fs').cp('a','b',()=>{})"`,
+        `python3 -c "import shutil; shutil.copy('a','b')"`, `python3 -c "import shutil; shutil.move('a','b')"`, `python3 -c "import os; os.replace('a','b')"`, `python3 -c "import sqlite3; sqlite3.connect('x.db')"`,
+        'python setup.py install', "[IO.File]::WriteAllText('a','b')", "[System.IO.File]::Delete('a')",
+      ],
+      system: [
+        'sudo ls', 'runas /user:x cmd', 'kill 1', 'taskkill /pid 1', 'Stop-Process -Id 1', 'pkill node', 'shutdown /s', 'Restart-Computer', 'reg add HKCU\\x', 'schtasks /create x', 'crontab -l', 'setx A 1',
+        'systemctl stop x', 'Set-ItemProperty -Path x', 'Set-ExecutionPolicy Bypass', 'docker ps', 'kubectl get pods', 'Start-Process node', 'start node', 'nohup node x.js', 'node x.js &', `node -e "process.kill(1)"`,
+      ],
+      indirect: ['eval "$X"', 'iex $x', 'Invoke-Expression $x', 'Get-Content x | iex', 'source x.sh', '. ./x.sh', 'node $(echo x).js', 'node `echo x`.js', `node -e "console.log(\`$(whoami)\`)"`, 'node "$(cat x)"', `node -e "eval('1')"`, `node -e "new Function('1')()"`, 'diff <(ls) x',
+        `node -e "require('child_process').spawn('x')"`, `node -e "require('child_process').exec('x')"`, `node -e "const {execFile}=require('child_process')"`, `python3 -c "import subprocess; subprocess.run(['x'])"`,
+        `python3 -c "import os; os.system('x')"`, `python3 -c "import os; os.popen('x')"`, `node -e "require(x)"`, `node -e "import(m)"`,
+        `node -e "process.binding('fs')"`, `node -e "process.dlopen(m, 'x.node')"`, `python3 -c "__import__('os')"`, `python3 -c "import importlib"`, `python3 -c "import ctypes"`,
+        `python3 -c "getattr(os, 'sys' + 'tem')"`, `node -e "globalThis['req' + 'uire']"`],
+    };
+    for (const [code, commands] of Object.entries(cases)) for (const c of commands) expect(block(c), `${code}: ${JSON.stringify(c.slice(0, 60))}`).toBe(code);
+  });
+
+  // > /dev/null 不算写，但 /dev/null 是项目外的绝对路径，按 outside 照旧问你
+  it('不算写的重定向和箭头、比较：2>&1、>$null、NUL，引号里的 > =>', () => {
+    expect(block('node x.js > /dev/null')).toBe('outside');
+    // --eval / --print 是 node 的选项（允许的写法），不算 eval
+    for (const c of ["node --eval 'console.log(1)'", "node --print '1 + 1'"]) expect(block(c), c).toBeNull();
+    for (const c of ['node x.js 2>&1', 'node x.js >$null', 'node x.js > NUL', `node -e "console.log([1].map((x) => x > 0))"`, `node -e "console.log(1 >= 0)"`])
+      expect(block(c), c).toBeNull();
+  });
+
+  it('理由压成一行、去掉看不见的字符', () => {
+    expect(visibleLine('看一下\n汇总\u200b 对不对\u{e0041}\t。')).toBe('看一下 汇总 对不对 。');
   });
 });

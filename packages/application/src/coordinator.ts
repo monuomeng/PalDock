@@ -18,7 +18,7 @@ import {
   type UserActionRecord,
   type WakeRecord,
 } from '@paldock/contracts';
-import { isResumeFailure, isUnmetClosed, P3_DEFAULTS, runMachine, taskMachine, taskRef, type P3Limits } from '@paldock/domain';
+import { isResumeFailure, isUnmetClosed, P3_DEFAULTS, runMachine, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
@@ -46,6 +46,21 @@ const PROGRESS_HINT = '\n这是团队的进度回报，你这一轮的回复不�
 const CARRY_LOOKBACK = 50;
 /** 评估开关后（监督线程 2026-12-10，第二次探针协调助手每次进度都重读文件）：进度唤醒只更新进度。 */
 const PROGRESS_ONLY = '只更新进度，不用读文件核对。';
+/** 决定 83（评估开关后面）：只读角色的命令交协调助手判时，唤醒里只给这一类加的一句（钉住）。 */
+export const READONLY_COMMAND_WAKE = '这是只读角色要跑的命令：确认它不写文件、不联网、不碰项目外的路径才 allow；看不出来就 unsure';
+/** 决定 83 交协调助手判的只读角色命令：宿主记成 grantOp run_commands（别的路径不会拿它来问）。 */
+export const isReadonlyCommandAsk = (a: Pick<ApprovalRecord, 'grantOp' | 'access'>): boolean => a.grantOp === 'run_commands' && a.access !== 'read';
+/** 理由（执行器自述）在唤醒里最多给这么多字；命令本身全给。 */
+const READONLY_REASON_MAX = 300;
+/**
+ * 决定 83 的命令全文：宿主只交 READONLY_DELEGATE_MAX 字以内、没有换行和看不见的字符的命令，所以审批内容的第一行就是整条命令；
+ * 后面是执行器自述的理由：压成一行、去掉看不见的字符（visibleLine），截到 READONLY_REASON_MAX。
+ */
+function readonlyCommandText(detail: string): string {
+  const [command = '', ...rest] = detail.split('\n');
+  const reason = visibleLine(rest.join(' '));
+  return `\n命令全文（${command.length} 字，没有截断）：${command}${reason ? `\n${reason.slice(0, READONLY_REASON_MAX)}` : ''}`;
+}
 import type { RunPlan, RunSupervisor } from './run-supervisor.js';
 import { receiptInput } from './receipt-input.js';
 import { CARRIED_NOTE, carryWake, gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
@@ -718,13 +733,16 @@ export class CoordinatorService {
         out.push(...desk.events);
         const who = subtask.planId ? `节点「${nodeTitle(store, subtask)}」的${subtask.role}` : `任务「${task.title}」的助手`;
         const what = approval.purpose ? `\n${approval.purpose}` : '';
-        const kind = approval.access === 'read' ? '只读、不含 shell' : '项目授权里这类操作可以由你代批';
+        const readonlyCommand = isReadonlyCommandAsk(approval);
+        const kind = readonlyCommand ? READONLY_COMMAND_WAKE : approval.access === 'read' ? '只读、不含 shell' : '项目授权里这类操作可以由你代批';
+        // 决定 83 的只读角色命令给全文（宿主只交 READONLY_DELEGATE_MAX 字以内、不带换行和看不见的字符的）；别的照旧截 800 字
+        const content = approval.detail ? (readonlyCommand ? readonlyCommandText(approval.detail) : `\n请求内容：${approval.detail.slice(0, 800)}。`) : '';
         return {
           sessionId: desk.record.sessionId,
           taskId: task.id,
           summary:
             `审批 ${approval.id} 交给你判断（任务 #${taskRef(task.id)}「${task.title}」）：${who}要${approval.summary}。${what}` +
-            `${approval.detail ? `\n请求内容：${approval.detail.slice(0, 800)}。` : ''}\n` +
+            `${content}\n` +
             `${kind}；请用 decide_approval 回复 allow / deny / unsure（拿不准就 unsure，交给用户）` +
             `${approval.fingerprint ? '；同一任务里同范围的后续请求也可以放行时 scope 填 task' : ''}。`,
         };

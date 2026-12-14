@@ -10,8 +10,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
-import { CoordinatorService, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, McpGateway, IntegrationService, approvalCard, approvalDecidedCard, revokeOnTaskEnd } from '@paldock/application';
-import { approvalView, canApproveRemotely, SAVED_GRANT_NOTE, SAVED_REMOTE_NOTE } from '@paldock/domain';
+import { CoordinatorService, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, McpGateway, IntegrationService, approvalCard, approvalDecidedCard, ensurePersonalSpace, READONLY_COMMAND_WAKE, revokeOnTaskEnd, setCoordinatorEval } from '@paldock/application';
+import { approvalView, canApproveRemotely, READONLY_DELEGATE_MAX, SAVED_GRANT_NOTE, SAVED_REMOTE_NOTE } from '@paldock/domain';
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -116,7 +116,7 @@ let coordinatorRun: string;
 let publishAll: (events: PersistentEvent[]) => void;
 const logs: string[] = [];
 
-async function setup(options: { coordinatorLoop?: boolean } = {}) {
+async function setup(options: { coordinatorLoop?: boolean; coordinatorApprovalMs?: number; coordinatorApprovals?: boolean } = {}) {
   root = mkdtempSync(join(tmpdir(), 'paldock-grant-'));
   repo = join(root, 'repo');
   const dataRoot = join(root, 'data');
@@ -141,7 +141,8 @@ async function setup(options: { coordinatorLoop?: boolean } = {}) {
   publishAll = publish;
   const log = (message: string) => logs.push(message);
   gateway = new McpGateway({ store, publish, plans: () => plans, coordinator: () => coordinator });
-  supervisor = new RunSupervisor({ store, runtimes: { codex, claude }, dataRoot, publish, publishEphemeral: () => {}, log, coordinatorApprovals: true });
+  const limits = options.coordinatorApprovalMs ? { limits: { coordinatorApprovalMs: options.coordinatorApprovalMs } } : {};
+  supervisor = new RunSupervisor({ store, runtimes: { codex, claude }, dataRoot, publish, publishEphemeral: () => {}, log, coordinatorApprovals: options.coordinatorApprovals ?? true, ...limits });
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   plans = new PlanService({ store, scheduler, publish });
   const integration = new IntegrationService({ store, supervisor, dataRoot, publish, log });
@@ -153,6 +154,7 @@ async function setup(options: { coordinatorLoop?: boolean } = {}) {
 }
 
 afterEach(async () => {
+  setCoordinatorEval(false);
   await supervisor?.stop();
   plans?.stop();
   store?.close();
@@ -179,6 +181,8 @@ async function until<T>(read: () => T, ok: (value: T) => boolean, what: string):
 }
 
 const command = (cmd: string, cwd: string) => ({ kind: 'command' as const, summary: `运行：${cmd}`, command: cmd, cwd });
+/** Claude 适配器给的命令审批：审批内容就是命令原文（event-mapping.ts 截到 4000 字）。 */
+const claudeCommand = (cmd: string, cwd: string) => ({ ...command(cmd, cwd), detail: cmd });
 const pending = () =>
   store.db.all<{ id: string; version: number; routed_to: string | null; grant_op: string | null; fingerprint: string | null; purpose: string | null }>(
     `SELECT id, version, routed_to, grant_op, fingerprint, purpose FROM approvals WHERE status = 'pending' ORDER BY requested_at, rowid`,
@@ -1051,5 +1055,336 @@ describe('环境位置的写法（2026-12-10 监督线程：${env:X} 和指向�
     expect(pending().map((a) => a.grant_op)).toEqual(['write_outside', 'write_outside', 'write_outside', 'write_outside', 'write_outside', 'write_outside']);
     // 普通的 shell 变量照旧放行（不把任意 $变量 都算外面）
     expect(await run.ask({ kind: 'command', summary: 'loop', command: 'for f in *.md; do cat "$f"; done' })).toBe('allow_once');
+  });
+});
+
+// 决定 83（2026-12-14 Willem「协调助手来判吧」「其他的按你的来」，评估开关后面）：只读角色（调研有授权、审阅没有）的 Claude 命令
+// 不在只读白名单里、不是跑测试时，宿主排除下面那几类以后交协调助手判；协调助手不在、项目设成「我来批」的照旧问你
+describe('只读角色的命令交协调助手判（决定 83，评估开关后面）', () => {
+  /** 宿主当场的处理：放行 / 拒绝带审计代码；转成待批的写交给谁、按哪类授权。 */
+  async function handling(run: FakeRun, what: Omit<RuntimeApprovalRequest, 'nativeRequestId'>): Promise<string> {
+    const before = total();
+    const auditBefore = audit('approval.auto').length;
+    let done = false;
+    const answer = run.ask(what).finally(() => (done = true));
+    const asked = new Promise<string>((resolve) => {
+      const poll = () => {
+        if (done) return;
+        if (total() <= before) return void setTimeout(poll, 5);
+        const row = store.db.get<{ routed_to: string | null; grant_op: string | null }>(`SELECT routed_to, grant_op FROM approvals ORDER BY requested_at DESC, rowid DESC LIMIT 1`)!;
+        resolve(`${row.routed_to === 'coordinator' ? '交协调助手' : '问你'}:${row.grant_op}`);
+      };
+      poll();
+    });
+    const result = await Promise.race([answer, asked]);
+    const code = audit('approval.auto').slice(auditBefore).join(',');
+    return result === 'allow_once' ? `放行:${code}` : result === 'deny' ? `拒绝:${code}` : result;
+  }
+
+  const INLINE = `node -e "console.log(require('fs').readdirSync('.').length)"`;
+  const DELEGATED = '交协调助手:run_commands';
+
+  function useMode(mode: 'worktree' | 'current') {
+    if (mode !== 'current') return;
+    const ws = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setWorkspaceMode(ws.id, ws.version, 'current');
+  }
+
+  /** 只读角色的一轮：调研是计划节点（有任务授权）；审阅是开发那一步交付以后宿主安排的审阅（没有任务授权）。 */
+  async function readonlyRun(role: 'researcher' | 'reviewer'): Promise<{ run: FakeRun; taskId: string }> {
+    store.agents.setOverride(workspaceId, role === 'researcher' ? 'researcher' : 'tester', 'claude');
+    store.agents.setOverride(workspaceId, 'reviewer', 'claude');
+    if (role === 'researcher') return startNode('researcher', () => claude);
+    const { run: dev, taskId } = await startNode('developer', () => claude);
+    const subtaskId = store.runs.getRun(dev.request.runId)!.subtaskId;
+    dev.write('feature.txt', '改动\n');
+    dev.emit({ type: 'completed', finalMessage: '做完了' });
+    await until(() => supervisor.liveRunOf(subtaskId), (r) => r === undefined, '这一轮结束');
+    supervisor.enqueue(subtaskId, { prompt: '审一下', review: { sessionId: store.tasks.getSessionOfSubtask(subtaskId)!.id, role: 'reviewer' } });
+    const run = await until(() => claude.runs[1], (r) => r !== undefined, '审阅开始');
+    await until(() => supervisor.liveRunOf(subtaskId)?.ready, Boolean, '审阅开好');
+    expect(store.runs.getRun(run.request.runId)!.purpose).toBe('review');
+    return { run, taskId };
+  }
+
+  for (const role of ['researcher', 'reviewer'] as const) {
+    for (const mode of ['worktree', 'current'] as const) {
+      it(`${role === 'researcher' ? '调研' : '审阅'}，${mode === 'current' ? '当前工作区' : '独立 worktree'}：内联脚本交协调助手（不带指纹、唤醒里给全文和那一句）；宿主照旧拦的几类和开关关着时一样`, async () => {
+        await setup();
+        useMode(mode);
+        const { run } = await readonlyRun(role);
+        const cwd = run.request.cwd;
+        writeFileSync(join(cwd, '.env'), 'X=1\n');
+        const today = role === 'researcher' ? '问你:write' : '问你:null';
+        // 开关关着：照旧（调研按改文件问你，审阅没有授权、直接问你）
+        expect(await handling(run, claudeCommand(INLINE, cwd))).toBe(today);
+        setCoordinatorEval(true);
+        expect(await handling(run, claudeCommand(INLINE, cwd))).toBe(DELEGATED);
+        const asked = pending().at(-1)!;
+        expect(asked).toMatchObject({ routed_to: 'coordinator', grant_op: 'run_commands', fingerprint: null });
+        expect(asked.purpose).toContain('交协调助手判断它会不会写文件、联网或碰项目外的路径');
+        coordinator.onEvents(store.events.since(0, 10_000).filter((e) => e.aggregateId === asked.id));
+        const wake = store.coordinator.nextPendingWake(store.coordinator.delegateSession(workspaceId).record.sessionId)!.summary;
+        expect(wake).toContain(`命令全文（${INLINE.length} 字，没有截断）：${INLINE}`);
+        expect(wake).toContain(READONLY_COMMAND_WAKE);
+        expect(wake).not.toContain('scope 填 task');
+
+        // 宿主照旧拦的：每一类开关开着和关着一样，都不交协调助手（读 git 凭据、改文件见下面）
+        const elsewhere = join(root, 'elsewhere.js');
+        const blocked: Record<string, string> = {
+          outsideAbsolute: `node ${elsewhere}`,
+          outsideParent: 'node ../x.js',
+          outsideHome: 'node ~/x.js',
+          outsideEnv: 'node $TEMP/x.js',
+          sensitive: `node -e "console.log(1)" .env`,
+          delete: 'rm a.txt',
+          deleteInline: `node -e "require('fs').unlinkSync('a.txt')"`,
+          deleteFind: 'find . -name x -delete',
+          network: 'curl https://example.com',
+          networkInline: `node -e "fetch('http://example.com')"`,
+          networkModule: `node -e "require('https').get('x')"`,
+          install: 'npm install',
+          installNpx: 'npx cowsay hi',
+          gitWrite: 'git commit -m x',
+          gitTag: 'git tag v1',
+          gitConfig: 'git config user.name x',
+          gitRemote: 'git remote set-url origin x',
+          gitBranch: 'git branch newb',
+          gitInScript: `node -e "require('child_process').execSync('git config core.hooksPath x')"`,
+          redirect: 'echo hi > out.txt',
+          truncateRedirect: ': > data/orders.csv',
+          tee: 'node x.js | tee out.txt',
+          sedInPlace: "sed -i 's/a/b/' README.md",
+          move: 'mv README.md x.md',
+          copy: 'cp README.md x.md',
+          setContent: 'Set-Content a.txt x',
+          writeInScript: `node -e "require('fs').writeFileSync('a.txt','x')"`,
+          openWrite: `python -c "open('a.txt', 'w').write('x')"`,
+          sudo: 'sudo ls',
+          kill: 'taskkill /pid 1',
+          stopProcess: 'Stop-Process -Id 1',
+          docker: 'docker ps',
+          startProcess: 'Start-Process node',
+          background: 'node x.js &',
+          eval: 'eval "$X"',
+          iex: 'Get-Content x.ps1 | iex',
+          source: 'source x.sh',
+          substitution: 'node $(echo x).js',
+          backtick: 'node `echo x`.js',
+          networkBacktick: 'node -e "require(`https`)"',
+          networkPython: 'python -c "import urllib.request"',
+          push: 'git push origin main',
+          merge: 'git merge other',
+          history: 'git reset --hard HEAD~1',
+          message: 'gh issue comment 1 --body hi',
+          mail: 'Send-MailMessage -To a@example.com -Body hi',
+          uncertain: 'cat $X',
+          tooLong: `node -e "console.log('${'a'.repeat(READONLY_DELEGATE_MAX)}')"`,
+          newline: 'node -e "1"\nnode -e "2"',
+          carriageReturn: 'node -e "1"\rnode -e "2"',
+          zeroWidth: 'node -e "1"\u200b',
+          bidi: 'node -e "1" \u202e',
+          tab: 'node\t-e "1"',
+          // 第一层只交认得的形状（监督线程 2026-12-14 审 d530c88 列的）：别的程序、变量展开、重定向、后台都不交
+          npmPublish: 'npm publish', npmVersion: 'npm version patch', makeInstall: 'make install', npmBuild: 'npm run build', npmStart: 'npm start',
+          dotScript: './x.sh', bashScript: 'bash x.sh', cmdBat: 'cmd /c x.bat', psFile: 'powershell -File x.ps1', variable: '$X', callVariable: '& $x',
+          inlineVariable: 'node -e "$CODE"', bashInline: 'bash -c "$X"', explorer: 'explorer .', editor: 'code .', notepad: 'notepad a', clip: 'clip < a',
+          clipboard: 'Set-Clipboard x', setupPy: 'python setup.py install', venv: 'python -m venv v', xargs: 'ls | xargs touch',
+          dotnetWrite: "[IO.File]::WriteAllText('a','b')", dotnetDelete: "[System.IO.File]::Delete('a')", openSync: `node -e "require('fs').openSync('a','w')"`,
+          truncate: `node -e "require('fs').truncate('a',0,()=>{})"`, chmod: `node -e "require('fs').chmodSync('a',0o777)"`, fsCp: `node -e "require('fs').cp('a','b',()=>{})"`,
+          shutilCopy: `python3 -c "import shutil; shutil.copy('a','b')"`, shutilMove: `python3 -c "import shutil; shutil.move('a','b')"`,
+          osReplace: `python3 -c "import os; os.replace('a','b')"`, sqlite: `python3 -c "import sqlite3; sqlite3.connect('x.db')"`,
+          spawn: `node -e "require('child_process').spawn('x')"`, requireVariable: 'node -e "require(x)"', osSystem: `python3 -c "import os; os.system('x')"`,
+          // 形状对，但 cd 或脚本文件不在自己目录里、不存在
+          // 第三批（监督线程 2026-12-14 实测 node 把 -e 后面的参数当自己的选项）：内联脚本后面带参数、脚本文件参数 @ 开头、node_modules 和点开头的段
+          preload: "node -e '1' -r ./pre.js", requireOpt: "node -e '1' --require ./pre.js", importOpt: "node -e '1' --import ./x.js", loader: "node -e '1' --experimental-loader ./x.js",
+          inspect: "node -e '1' --inspect=0.0.0.0:9229", inspectBrk: "node -e '1' --inspect-brk=127.0.0.1:0", envFile: "node -e '1' --env-file=.env", watch: "node -e '1' --watch",
+          splat: 'node scripts/check.js @x', nodeModulesBin: 'node node_modules/.bin/tsc --build', dotDir: 'python .venv/bin/x.py',
+          envRead: `node -e "console.log(process.env.TOKEN)"`, osEnviron: `python3 -c "import os; print(os.environ)"`, getenv: `python3 -c "import os; print(os.getenv('TOKEN'))"`,
+          binding: `node -e "process.binding('fs')"`, dunderImport: `python3 -c "__import__('os')"`, importlib: `python3 -c "import importlib"`, ctypes: `python3 -c "import ctypes"`,
+          getattr: `python3 -c "getattr(os, 'sys' + 'tem')"`, globalThis: `node -e "globalThis['req' + 'uire']"`,
+          // 形状和第二层都过、只靠敏感路径拦的：内联脚本读 .env
+          sensitiveInline: `node -e "console.log(require('fs').readFileSync('.env', 'utf8'))"`,
+          cdParent: 'cd .. && node -e "1"', cdMissing: 'cd nodir && node -e "1"', scriptMissing: 'node missing.js', scriptIsDir: 'node scripts',
+        };
+        for (const [name, c] of Object.entries(blocked)) {
+          setCoordinatorEval(false);
+          const off = await handling(run, claudeCommand(c, cwd));
+          setCoordinatorEval(true);
+          const on = await handling(run, claudeCommand(c, cwd));
+          expect(on, name).toBe(off);
+          expect(on, name).not.toBe(DELEGATED);
+        }
+        // 认得的形状：前面带只读命令和管道、cd 进自己目录里的子目录、自己目录里的脚本文件
+        mkdirSync(join(cwd, 'scripts'), { recursive: true });
+        mkdirSync(join(cwd, 'data'), { recursive: true });
+        writeFileSync(join(cwd, 'scripts', 'check.js'), 'console.log(1)\n');
+        writeFileSync(join(cwd, 'data', 'orders.csv'), 'a,1\n');
+        for (const c of [
+          `cat data/orders.csv | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>console.log(s.length))' | head -20`,
+          `cd data && python3 -c "print(open('orders.csv').read())" 2>&1`,
+          'node scripts/check.js --dry-run',
+          "node --eval 'console.log(1)'",
+          'python3 -c "print(1)" 2>&1',
+        ])
+          expect(await handling(run, claudeCommand(c, cwd)), c).toBe(DELEGATED);
+        // 改文件照旧拒绝（只读）
+        expect(await handling(run, { kind: 'file_change', summary: '写 a.txt', paths: [join(cwd, 'a.txt')] })).toBe('拒绝:deny:readonly');
+        // 跑测试、只读命令照旧由宿主放行
+        expect(await handling(run, claudeCommand('npm test', cwd))).toBe('放行:allow:run_command_in_worktree');
+        expect(await handling(run, claudeCommand('cat README.md', cwd))).toBe('放行:allow:run_command_in_worktree');
+      });
+    }
+  }
+
+  it('协调助手允许、拒绝、拿不准；允许时 scope 填 task 也只批这一次', async () => {
+    await setup();
+    setCoordinatorEval(true);
+    const { run } = await readonlyRun('reviewer');
+    const cwd = run.request.cwd;
+    const desk = store.coordinator.delegateSession(workspaceId).record;
+    const deskRun = store.runs.createRun({ subtaskId: desk.subtaskId, sessionId: desk.sessionId, runtime: 'claude' }).record.id;
+    const judged = async (decision: 'allow' | 'deny' | 'unsure', scope: 'once' | 'task' = 'once') => {
+      const answer = run.ask(claudeCommand(INLINE, cwd));
+      const a = await until(pending, (p) => p.some((x) => x.routed_to === 'coordinator'), '交协调助手');
+      const id = a.find((x) => x.routed_to === 'coordinator')!.id;
+      coordinator.decideApproval(deskRun, id, decision, `模拟${decision}`, scope);
+      return { id, answer };
+    };
+    const allowed = await judged('allow', 'task');
+    expect(await allowed.answer).toBe('allow_once');
+    expect(store.runs.getApproval(allowed.id)).toMatchObject({ status: 'approved', decidedVia: 'coordinator', fingerprint: null });
+    const denied = await judged('deny');
+    expect(await denied.answer).toBe('deny');
+    const unsure = await judged('unsure');
+    const back = store.runs.getApproval(unsure.id)!;
+    expect(back).toMatchObject({ status: 'pending', routedTo: null });
+    expect(back.routeReason).toBe('协调助手拿不准：模拟unsure');
+    expect(audit('approval.coordinator')).toEqual(['allow: 模拟allow', 'deny: 模拟deny', 'unsure: 模拟unsure']);
+    // 交回给你之后协调助手不能再判
+    expect(() => coordinator.decideApproval(deskRun, unsure.id, 'allow', '再判一次')).toThrow();
+    // 你在桌面批这一条：没有指纹，不能按「本任务内同范围」批；批这一次后下一条照旧交协调助手
+    expect(() => decide(unsure.id, 'task')).toThrow('不能按「本任务内同范围」批');
+    decide(unsure.id, 'once');
+    expect(await unsure.answer).toBe('allow_once');
+    expect(await handling(run, claudeCommand(INLINE, cwd))).toBe(DELEGATED);
+  });
+
+  it('协调助手没按时答：回到你这里', async () => {
+    await setup({ coordinatorApprovalMs: 200 });
+    setCoordinatorEval(true);
+    const { run } = await readonlyRun('researcher');
+    void run.ask(claudeCommand(INLINE, run.request.cwd));
+    const [a] = await until(pending, (p) => p.length === 1 && p[0]!.routed_to === null, '超时交回');
+    expect(store.runs.getApproval(a!.id)!.routeReason).toBe('协调助手 0 秒内没有答复');
+  });
+
+  for (const role of ['researcher', 'reviewer'] as const) {
+    for (const why of ['unavailable', 'me'] as const) {
+      it(`${role === 'researcher' ? '调研' : '审阅'}：${why === 'me' ? '项目设成「我来批」' : '协调助手不在（服务没开协调代批）'}，照旧问你`, async () => {
+        await setup({ coordinatorApprovals: why !== 'unavailable' });
+        setCoordinatorEval(true);
+        if (why === 'me') store.grants.setProject(workspaceId, store.grants.project(workspaceId).version, { approver: 'me' });
+        const { run } = await readonlyRun(role);
+        expect(await handling(run, claudeCommand(INLINE, run.request.cwd))).toBe(role === 'researcher' ? '问你:write' : '问你:null');
+      });
+    }
+  }
+
+  // 兜底：只读角色这一轮前后工作区变了，记一条审计、团队动态里提醒（可能是同时在跑的其他步骤改的），不判失败、不拦；开关关着不对比
+  for (const role of ['researcher', 'reviewer'] as const) {
+    for (const mode of ['worktree', 'current'] as const) {
+      it(`兜底对比，${role === 'researcher' ? '调研' : '审阅'}，${mode === 'current' ? '当前工作区' : '独立 worktree'}：前后有文件变了只提醒`, async () => {
+        for (const on of [false, true]) {
+          await setup();
+          useMode(mode);
+          setCoordinatorEval(on);
+          const { run, taskId } = await readonlyRun(role);
+          const subtaskId = store.runs.getRun(run.request.runId)!.subtaskId;
+          for (let i = 0; i < 22; i++) writeFileSync(join(run.request.cwd, `changed-${String(i).padStart(2, '0')}.txt`), `${i}\n`);
+          if (role === 'researcher') run.succeed();
+          else run.emit({ type: 'completed', finalMessage: '通过' });
+          await until(() => supervisor.liveRunOf(subtaskId), (r) => r === undefined, '这一轮结束');
+          const changed = () => store.db.all<{ actor: string; target: string; result: string }>(`SELECT actor, target, result FROM audit_log WHERE action = 'readonly.changed'`);
+          // 工作树方式的对比在收尾时后台做：开着时等它记下来；关着时等这一轮的收尾都做完
+          if (on) await until(changed, (r) => r.length > 0, '记下前后对比');
+          await supervisor.stop();
+          const rows = changed();
+          if (!on) {
+            expect(rows).toEqual([]);
+          } else {
+            expect(rows).toHaveLength(1);
+            expect(rows[0]).toMatchObject({ actor: `run:${run.request.runId}`, result: 'notice:readonly_changed:22' });
+            expect(rows[0]!.target).toMatch(/^changed-00\.txt、changed-01\.txt、.*changed-19\.txt 等 22 个$/);
+            const entry = tasks.getTask(taskId).plan!.timeline!.entries.find((e) => e.text.includes('工作区里有文件变了'))!;
+            expect(entry.text).toContain('可能是同时在跑的其他步骤改的；只是提醒，不算失败');
+            expect(store.runs.getRun(run.request.runId)!.status).toBe('succeeded');
+          }
+          plans.stop();
+          store.close();
+          rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+        }
+        supervisor = undefined as unknown as RunSupervisor;
+        store = undefined as unknown as Store;
+        plans = undefined as unknown as PlanService;
+        root = mkdtempSync(join(tmpdir(), 'paldock-grant-'));
+      });
+    }
+  }
+
+  it('钉住唤醒里加的那一句；别的代批（调研联网）唤醒照旧：请求内容截 800 字、不加那一句', async () => {
+    expect(READONLY_COMMAND_WAKE).toBe('这是只读角色要跑的命令：确认它不写文件、不联网、不碰项目外的路径才 allow；看不出来就 unsure');
+    await setup();
+    setCoordinatorEval(true);
+    const { run } = await readonlyRun('researcher');
+    const long = `curl https://example.com/${'x'.repeat(900)}`;
+    expect(await handling(run, claudeCommand(long, run.request.cwd))).toBe('交协调助手:network');
+    const asked = pending().at(-1)!;
+    coordinator.onEvents(store.events.since(0, 10_000).filter((e) => e.aggregateId === asked.id));
+    const wake = store.coordinator.nextPendingWake(store.coordinator.delegateSession(workspaceId).record.sessionId)!.summary;
+    expect(wake).toContain(`请求内容：${long.slice(0, 800)}。`);
+    expect(wake).not.toContain(READONLY_COMMAND_WAKE);
+  });
+
+  it('执行器自述的理由在唤醒里压成一行、去掉看不见的字符', async () => {
+    await setup();
+    setCoordinatorEval(true);
+    const { run } = await readonlyRun('reviewer');
+    expect(await handling(run, { ...claudeCommand(INLINE, run.request.cwd), reason: '核对\n十一月\u200b合计\u{e0041}' })).toBe(DELEGATED);
+    const asked = pending().at(-1)!;
+    coordinator.onEvents(store.events.since(0, 10_000).filter((e) => e.aggregateId === asked.id));
+    const wake = store.coordinator.nextPendingWake(store.coordinator.delegateSession(workspaceId).record.sessionId)!.summary;
+    expect(wake).toContain(`没有截断）：${INLINE}\n理由（执行器自述）：核对 十一月 合计`);
+  });
+
+  it('个人空间那一轮、单人模式改完后的审阅（只读）：不会交出去，和开关关着一样', async () => {
+    await setup({ coordinatorLoop: true });
+    const space = ensurePersonalSpace(store, join(root, 'data'));
+    const spaceMain = store.coordinator.createMainSession(space.id, '主会话').record;
+    coordinator.send(spaceMain.sessionId, '看看笔记', 'space-1');
+    const turn = await until(() => claude.runs.find((r) => r.request.cwd === space.rootPath), (r) => r !== undefined, '个人空间这一轮');
+    for (const on of [false, true]) {
+      setCoordinatorEval(on);
+      expect(await handling(turn, claudeCommand(INLINE, space.rootPath)), `个人空间 开关${on}`).toBe('拒绝:deny:personal_readonly');
+    }
+    turn.succeed();
+    store.projectSettings.set(workspaceId, store.projectSettings.get(workspaceId).version, { mode: 'solo' });
+    store.agents.setOverride(workspaceId, 'reviewer', 'claude');
+    const subtaskId = store.tasks.getSubtaskOfTask(main.taskId)!.id;
+    supervisor.enqueue(subtaskId, { prompt: '审一下', review: { sessionId: main.sessionId, role: 'reviewer' } });
+    const review = await until(() => claude.runs.find((r) => store.runs.getRun(r.request.runId)?.purpose === 'review'), (r) => r !== undefined, '单人模式的审阅');
+    await until(() => supervisor.liveRunOf(subtaskId)?.ready, Boolean, '审阅开好');
+    for (const on of [false, true]) {
+      setCoordinatorEval(on);
+      expect(await handling(review, claudeCommand(INLINE, review.request.cwd)), `单人审阅 开关${on}`).toBe('问你:null');
+    }
+  });
+
+  it('审批内容不是整条命令（不是 Claude 适配器给的）：不交协调助手', async () => {
+    await setup();
+    setCoordinatorEval(true);
+    const { run } = await readonlyRun('reviewer');
+    expect(await handling(run, command(INLINE, run.request.cwd))).toBe('问你:null');
+    expect(await handling(run, { ...claudeCommand(INLINE, run.request.cwd), detail: INLINE.slice(0, 20) })).toBe('问你:null');
   });
 });
