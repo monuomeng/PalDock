@@ -1,0 +1,76 @@
+name: Measure copy cost
+
+# 一次性副本的耗时、磁盘和删除安全（scripts/measure/measure.ps1）。只在 measure/copy-cost 分支推送时跑，
+# 不跑测试、不打包、不访问真实模型和 IM；结果打印在日志里并存成 artifact。
+on:
+  push:
+    branches: ['measure/copy-cost']
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: git config --global core.longpaths true
+      - run: pnpm install --frozen-lockfile
+
+      # PowerShell 7：所有做法都量（含整份复制，这台机器用完就扔）
+      - name: Measure (PowerShell 7, all methods)
+        shell: pwsh
+        run: |
+          ./scripts/measure/measure.ps1 -Source $env:GITHUB_WORKSPACE -Out (Join-Path $env:RUNNER_TEMP 'pd-measure-pwsh') `
+            -Methods wt_detach,wt_snapshot,clone_local,copy_all,copy_no_nm,node_cp
+
+      # Windows PowerShell 5.1：默认做法（Willem 电脑上默认会跑的那几种）
+      - name: Measure (Windows PowerShell 5.1, default methods)
+        shell: powershell
+        run: |
+          ./scripts/measure/measure.ps1 -Source $env:GITHUB_WORKSPACE -Out (Join-Path $env:RUNNER_TEMP 'pd-measure-ps51')
+
+      # 新 worktree 里离线装依赖要多久、占多少（只用 pnpm 的本地仓库，不联网，不跑安装脚本）
+      - name: Time offline install in a new worktree
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'pd-measure-install'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $wt = Join-Path $out 'wt'
+          $linkcopy = Join-Path $env:GITHUB_WORKSPACE 'scripts/measure/linkcopy.mjs'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          git worktree add --detach $wt HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'git worktree add 失败' }
+          $worktreeSeconds = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+          $sw.Restart()
+          pnpm -C $wt install --offline --frozen-lockfile --ignore-scripts
+          $installExit = $LASTEXITCODE
+          $installSeconds = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+          $size = node $linkcopy size $wt | ConvertFrom-Json
+          $links = node $linkcopy links $wt $env:GITHUB_WORKSPACE | ConvertFrom-Json
+          $sw.Restart()
+          node $linkcopy remove $wt | Out-Null
+          git worktree prune
+          $removeSeconds = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+          $line = "offline_install  worktree $worktreeSeconds s  install $installSeconds s (exit $installExit)  $($size.mb) MB  删除 $removeSeconds s  链接 $($links.links)/绝对 $($links.absolute)/指到外面 $($links.outside)/指到源目录 $($links.intoForbidden)"
+          Set-Content -LiteralPath (Join-Path $out 'results.txt') -Value $line -Encoding UTF8
+          Write-Host $line
+          if ($installExit -ne 0) { exit $installExit }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measure-copy-results
+          path: |
+            ${{ runner.temp }}/pd-measure-pwsh/results.*
+            ${{ runner.temp }}/pd-measure-ps51/results.*
+            ${{ runner.temp }}/pd-measure-install/results.txt
+          if-no-files-found: warn
