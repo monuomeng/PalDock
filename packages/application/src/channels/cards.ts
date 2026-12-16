@@ -91,14 +91,14 @@ export function helpCard(group: boolean): Card {
   const shared = ['/new <目标> 新建任务', '/projects 列出项目，/use <编号> 设置默认项目', '/tasks 最近的任务，/status #编号 查看一个任务'];
   if (group) {
     return card('PalDock 可用命令', 'info', [
-      '@我 说一句话：在默认项目里新建任务（会先让你确认）。',
+      '@我 说一句话：交给默认项目的协调助手，它在这里回复；群里还没设项目时先发 /use <编号>。',
       ...shared,
       '/sessions [页码] 列出会话，/switch <项目名> [编号] 把这个群切到那个会话（只有已绑定的账号能切）',
       '群里不能继续、结束、取消任务或审批，请到单聊或电脑上处理。',
     ]);
   }
   return card('PalDock 可用命令', 'info', [
-    '直接发一句话：当前任务待命中时就是它的下一步指令；没有当前任务时新建任务（会先让你确认）。',
+    '直接发一句话：当前任务待命中时就是它的下一步指令；否则交给协调助手，它在这里回复（没设默认项目时在个人空间里答复）。',
     '/continue 列出最近的任务，选一个作为当前任务；/continue #编号 <指令> 直接继续它',
     '/done 结束当前任务（改动提交到任务分支，不合并）',
     ...shared,
@@ -207,7 +207,7 @@ function nextStep({ actions }: TaskDetail): string {
   if (actions.review) return '直接回复就是下一步指令；/done 结束任务。';
   if (actions.continueFrom) return '任务已结束。回复一句话会基于它新建任务接着做。';
   if (actions.restart) return '任务被阻塞，请到电脑上恢复、重新开始或放弃。';
-  if (!actions.cancel) return '任务已结束。回复一句话会新建任务（会先让你确认）。';
+  if (!actions.cancel) return '任务已结束。回复一句话会交给协调助手。';
   return '正在执行，停下后再发指令。';
 }
 
