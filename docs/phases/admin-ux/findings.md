@@ -1790,3 +1790,7 @@ Willem 12-14 07:51Z 转来，监督线程在 b2b38bf 上用临时用例复现了
 - **upgrade-check** 多报一行：角色设置、单人设置里各值的个数（只报数）。
 - **已知限制**：库里的 all 没有入口改回，只能等以后加入口或手动改库。别处没有依赖 high_only 的代码（查过：只有 runPolicy 和 run-supervisor 的自动放行判断用这个值；答复轮本来就不看它；Codex / Claude 的启动参数不看它）。
 
+
+## e79b9a8 的 CI 第 1 次 macOS 没分到机器（run 49779953964，没重跑；2026-12-16）
+
+- Windows 通过（11:04Z）。macOS 那一项没有分到运行机，一个步骤都没跑，注释「The job was not acquired by Runner of type hosted even after multiple attempts」，11:09Z 被 GitHub 取消，整轮显示失败。不是用例问题（这一提交只改了文档）；没重跑。
