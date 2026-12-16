@@ -83,7 +83,7 @@ PalDock 是装在你自己电脑上的助手。它本身不带模型，干活靠
   4. Claude 桌面版自带的那份。有多个版本时取版本号最大的。
      - Windows：`%LOCALAPPDATA%\Claude-Data\<配置>\claude-code\<版本>\…\claude.exe`（实测过）。
      - macOS：`~/Library/Application Support/Claude/claude-code/<版本>/…`（**没有在 Mac 上验证过**）。
-  - 设置页「可用」后面的括号里写着是从哪里找到的：设置里的路径、PATH、npm 全局安装、独立安装、Claude 桌面版自带。其中「设置里的路径」指的就是环境变量 `PALDOCK_CLAUDE_PATH`，设置页上没有填路径的地方。
+  - 设置页「可用」后面的括号里写着是从哪里找到的：环境变量指定的路径（`PALDOCK_CLAUDE_PATH`，设置页上没有填路径的地方）、在系统路径里找到、npm 全局安装、独立安装、Claude 桌面版自带。
 - **在 PalDock 里选它**：同 Codex，在「设置 → 助手」或项目页按角色选。
 - **常见的接不上**：
   - 「没找到 Claude Code」：没装，或者装在了上面几处以外的地方。可以用 `PALDOCK_CLAUDE_PATH` 指定路径。

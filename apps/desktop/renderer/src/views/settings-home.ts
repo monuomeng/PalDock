@@ -467,7 +467,8 @@ function exceptionsField(picks: ExceptionPick[], projects: WorkspaceRecord[], la
 
 const testing = new Set<string>();
 const SOURCE_LABEL: Record<string, string> = {
-  configured: '设置里的路径',
+  // 指定路径只能用环境变量 PALDOCK_CODEX_PATH / PALDOCK_CLAUDE_PATH，设置页没有这一项
+  configured: '环境变量指定的路径',
   path: '在系统路径里找到',
   native: '在系统路径里找到',
   'npm-shim': 'npm 全局安装',
@@ -483,7 +484,7 @@ const older = (a: string, b: string) => {
 };
 
 /** 一个执行器现在的状态（卡片右上角）和各行。 */
-function executorRows(d: RuntimeDiscovery, roles: string[], tested: RuntimeDiscovery | undefined): { status: string; tone: 'ok' | 'waiting'; rows: [string, string, boolean?][] } {
+export function executorRows(d: RuntimeDiscovery, roles: string[], tested: RuntimeDiscovery | undefined): { status: string; tone: 'ok' | 'waiting'; rows: [string, string, boolean?][] } {
   // Codex 的登录只在测试连接时查，检测结果里没有，从最近一次测试结果里补上
   const loggedIn = d.loggedIn ?? tested?.loggedIn;
   const name = EXECUTOR_LABEL[d.runtime as Executor] ?? d.runtime;

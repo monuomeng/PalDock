@@ -16,7 +16,7 @@ import { JsonRpcStdioClient, RpcError, type RpcHandlers } from './json-rpc.js';
 import { approvalResponse, CodexUsageMeter, commandResult, finalTurnEvent, isReasoningDelta, itemActivityKind, toApprovalRequest, toTurnCheck, type CodexTurn } from './event-mapping.js';
 
 export interface CodexAdapterOptions {
-  /** 设置里填写的 codex 可执行文件或 .js 入口；为空时在 PATH 上查找。 */
+  /** 环境变量 PALDOCK_CODEX_PATH 指定的 codex 可执行文件或 .js 入口；为空时在 PATH 上查找。 */
   configuredPath?: string;
   /** 取消时最多等 turn/started 多久，之后直接结束进程树。 */
   cancelWaitMs?: number;

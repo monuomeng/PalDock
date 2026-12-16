@@ -29,7 +29,7 @@ const TRIPLES: Record<string, string> = {
  * 而 Node 不允许不经 shell 启动 .cmd。npm 包里的 codex.js 只是再启动一个原生 codex.exe，
  * 而且启动时不隐藏窗口，所以优先直接运行这个原生程序（查找方式与 codex.js 相同）；
  * 找不到时才用 Node 运行 codex.js。
- * 只认识 npm 全局安装的布局；其他包管理器请在设置里填写可执行文件路径（configured）。
+ * 只认识 npm 全局安装的布局；其他包管理器用环境变量 PALDOCK_CODEX_PATH 指定可执行文件路径（configured；设置页没有这一项）。
  * `nodePath` 在 Electron 内应传 Electron 可执行文件，并设置 ELECTRON_RUN_AS_NODE=1。
  */
 export function resolveCodexCommand(configured?: string, nodePath = process.execPath): CodexCommand | undefined {

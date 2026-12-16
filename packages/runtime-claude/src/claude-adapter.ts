@@ -30,7 +30,7 @@ const CLAUDE_MODEL_ALIASES = [
 ] as const;
 
 export interface ClaudeAdapterOptions {
-  /** 设置里填写的 claude 可执行文件或 .js 入口；为空时在 PATH 上查找。 */
+  /** 环境变量 PALDOCK_CLAUDE_PATH 指定的 claude 可执行文件或 .js 入口；为空时在 PATH 上查找。 */
   configuredPath?: string;
   /** Claude Code 的配置目录（会话记录、登录状态所在）；设置后以 CLAUDE_CONFIG_DIR 传给子进程。缺省 ~/.claude，不从宿主环境继承。 */
   configDir?: string;
