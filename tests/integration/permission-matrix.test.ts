@@ -69,6 +69,12 @@ describe('权限矩阵（docs/design/07-permission-matrix.md）', () => {
     }
   });
 
+  it('库里留着的审批严格度：high_only 按 worktree_auto 算（runPolicy），all 照旧；文档写着同一句', () => {
+    expect(read('packages/application/src/project-policy.ts')).toContain("(stored === 'high_only' ? 'worktree_auto' : stored)");
+    expect(read('packages/application/src/run-supervisor.ts')).not.toContain("approval === 'high_only'");
+    expect(DOC).toContain('`runPolicy`（packages/application/src/project-policy.ts）把 high_only 一律按 worktree_auto 算（角色设置和单人设置都算）；all 更严，照旧');
+  });
+
   it('表二的审计代码都在宿主里、也都写进了文档', () => {
     const supervisor = read('packages/application/src/run-supervisor.ts');
     for (const code of HOST_CODES) {

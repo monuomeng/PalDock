@@ -607,7 +607,7 @@ describe('项目级助手设置（2026-11-26 已定）', () => {
     expect(x.request.readOnly).toBeUndefined();
   });
 
-  it('审批严格度：工作目录内自动批准（默认）、每条都审批、只审批高风险', async () => {
+  it('审批严格度：工作目录内自动批准（默认）、每条都审批；库里留着的「只审批高风险」按默认算', async () => {
     await setup({ maxRunsPerTask: 1 });
     await runPlan([
       { key: 'a', role: 'developer' },
@@ -633,12 +633,15 @@ describe('项目级助手设置（2026-11-26 已定）', () => {
     setRole('developer', { approval: 'high_only' });
     b.succeed();
 
-    // 只审批高风险：装依赖（中风险）自动批准，写到工作目录外（高风险）要问
+    // 库里留着的「只审批高风险」（0.3.11 项目页设的，P4 团队委托改版去掉了入口）：监督线程 2026-12-16 定按默认（工作目录内自动批准）算，
+    // 0.4.0 挡发布 #6。以前这里装依赖（中风险）被自动批准（allow:install_dependencies:high_only），现在和默认一样要审批；写到工作目录外照样要问
     const c = await started('c');
-    expect(await c.ask({ kind: 'command', command: 'pnpm install' })).toBe('allow_once');
+    expect(await c.ask({ kind: 'file_change', path: join(c.request.cwd, 'c.ts') })).toBe('allow_once');
+    void c.ask({ kind: 'command', command: 'pnpm install' });
+    await until(pending, (p) => p.filter((x) => x.kind === 'command').length === 1, '装依赖要审批');
     void c.ask({ kind: 'file_change', path: join(root, 'outside.txt') });
     await until(pending, (p) => p.some((x) => x.risk_level === 'high'), '高风险要问');
-    expect(auto()).toEqual(['allow:write_in_worktree', 'allow:run_command_in_worktree', 'allow:grant:write', 'allow:grant:run_commands', 'allow:install_dependencies:high_only']);
+    expect(auto()).toEqual(['allow:write_in_worktree', 'allow:run_command_in_worktree', 'allow:grant:write', 'allow:grant:run_commands', 'allow:write_in_worktree']);
     c.succeed();
   });
 });

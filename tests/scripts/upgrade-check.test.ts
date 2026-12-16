@@ -6,7 +6,7 @@ import { ensurePersonalSpace } from '@paldock/application';
 import { Database, MIGRATIONS, migrate, openStore } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { outcome, tableDelta, upgradeCopy } from '../../scripts/ux/upgrade-check.mjs';
+import { approvalLine, outcome, tableDelta, upgradeCopy } from '../../scripts/ux/upgrade-check.mjs';
 
 const dirs: string[] = [];
 const temp = () => {
@@ -58,6 +58,20 @@ describe('只测升级的脚本（打包前在设备上跑）', () => {
     expect(r.rows.dropped).toEqual([]);
     expect(JSON.stringify(r)).not.toMatch(/编的项目|repo|paldock-upgrade-check/);
     expect(outcome(r)).toMatchObject({ code: 0 });
+  });
+
+  it('库里留着的审批严格度（0.4.0 挡发布 #6）：角色设置和单人设置里各值的个数，只报数', async () => {
+    const source = await v58();
+    const db = Database.open(join(source, 'paldock.db'));
+    for (const [role, approval] of [['developer', 'high_only'], ['tester', 'high_only'], ['reviewer', 'all']]) {
+      db.run(`INSERT INTO project_role_settings (workspace_id, role, enabled, isolation, approval, version, updated_at) VALUES ('ws_1', ?, 1, 'worktree', ?, 1, '2026-11-01T00:00:00.000Z')`, role, approval);
+    }
+    db.run(`INSERT INTO project_agent_settings (workspace_id, mode, solo_executor, solo_isolation, solo_approval, solo_review, version, updated_at) VALUES ('ws_1', 'team', NULL, 'direct', 'high_only', 0, 1, '2026-11-01T00:00:00.000Z')`);
+    db.close();
+    const r = await upgradeCopy(source, temp(), deps);
+    expect(r.approvals).toEqual({ role: { all: 1, high_only: 2 }, solo: { high_only: 1 } });
+    expect(approvalLine(r.approvals)).toBe('审批严格度（库里留着的）：角色设置 all 1、high_only 2；单人设置 high_only 1');
+    expect(approvalLine({ role: {}, solo: {} })).toBe('审批严格度（库里留着的）：角色设置 没有；单人设置 没有');
   });
 
   it('已经是当前版：不迁移、不备份，照样过', async () => {

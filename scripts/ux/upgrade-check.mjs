@@ -9,7 +9,7 @@
  * 迁移前自动备份到副本的 backups/）、确认个人空间、中断没结束的工作、撤销已结束任务的授权。不起本地服务的其余部分：
  * 渠道（飞书 / Telegram 会连上去收发）、调度、执行器、IPC 都不起，所以不会往外发任何东西，也没有窗口、托盘、桌宠、通知。
  * 只报数字和表名：升级前后的版本号、迁移有没有报错（只有错误类型和迁移号，不带正文）、各表行数前后（只列变了的）、
- * 新增表数、自动备份有没有生成、用时。不读任何正文列。结束删副本。
+ * 新增表数、自动备份有没有生成、用时，库里留着的审批严格度各值的个数。不读任何正文列。结束删副本。
  * 退出码：升级成功、原目录没变 0；迁移报错或原目录变了 1；起不来（没有库、拷出来校验不过）3。
  * 要在 PalDock 仓库里、`pnpm build` 之后运行。
  */
@@ -37,6 +37,18 @@ export function tableCounts(db) {
 }
 
 const versionOf = (db) => db.prepare('SELECT max(version) AS v FROM schema_migrations').get()?.v ?? 0;
+
+/**
+ * 库里留着的审批严格度各值的个数（0.4.0 挡发布 #6，只报数）：角色设置 project_role_settings.approval、单人设置 project_agent_settings.solo_approval。
+ * 0.3.11 的项目页能设，P4 去掉了入口；high_only 现在按 worktree_auto 算，all 照旧每条都审批。
+ */
+export function approvalCounts(db) {
+  const count = (sql) => Object.fromEntries(db.prepare(sql).all().map(({ v, n }) => [v, n]));
+  return {
+    role: count('SELECT approval AS v, count(*) AS n FROM project_role_settings GROUP BY approval ORDER BY approval'),
+    solo: count('SELECT solo_approval AS v, count(*) AS n FROM project_agent_settings GROUP BY solo_approval ORDER BY solo_approval'),
+  };
+}
 
 /** 升级前后的行数对比：changed 只列行数变了的原有表，added 是新增的表（名字和行数）。 */
 export function tableDelta(before, after) {
@@ -81,6 +93,7 @@ export async function upgradeCopy(source, work, deps) {
     const after = { version: versionOf(db), tables: tableCounts(db) };
     result.after = { version: after.version };
     result.rows = tableDelta(before.tables, after.tables);
+    result.approvals = approvalCounts(db);
   } finally {
     db.close();
   }
@@ -88,6 +101,12 @@ export async function upgradeCopy(source, work, deps) {
   result.sourceUnchanged = JSON.stringify(fingerprint(source)) === JSON.stringify(before0);
   result.ms = Date.now() - startedAt;
   return result;
+}
+
+/** 审批严格度那一行：各值的个数，没有设置行时写「没有」。 */
+export function approvalLine(a) {
+  const part = (counts) => Object.entries(counts ?? {}).map(([v, n]) => `${v} ${n}`).join('、') || '没有';
+  return `审批严格度（库里留着的）：角色设置 ${part(a?.role)}；单人设置 ${part(a?.solo)}`;
 }
 
 /** 退出码和最后一行。 */
@@ -125,6 +144,7 @@ async function main() {
     writeFileSync(resolve(opt('--out')), text);
   }
   console.log(text);
+  console.log(approvalLine(result.approvals));
   const { code, line } = outcome(result);
   console.log(line);
   process.exit(code);

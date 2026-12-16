@@ -1,6 +1,7 @@
 import type { RuntimeDiscovery } from '@paldock/contracts';
 import { describe, expect, it } from 'vitest';
-import { executorRows } from './settings-home.js';
+import { settingsPreview } from '@paldock/domain';
+import { executorRows, ROLES_NOTE } from './settings-home.js';
 
 describe('设置首页的执行器卡片', () => {
   it('程序来源（0.4.0 挡发布 #3）：环境变量指定的路径照实写，不指向设置页里不存在的一项', () => {
@@ -8,5 +9,14 @@ describe('设置首页的执行器卡片', () => {
     const program = executorRows(found, [], undefined).rows.find(([label]) => label === '程序')![1];
     expect(program).toBe('D:/tools/codex.exe（环境变量指定的路径）');
     expect(program).not.toContain('设置里');
+  });
+});
+
+describe('「每类操作现在怎么走」下面那句（0.4.0 挡发布 #6）', () => {
+  it('不再指向项目页里不存在的审批严格度入口；和服务端预览同一句', () => {
+    expect(ROLES_NOTE).not.toContain('以那里为准');
+    expect(ROLES_NOTE).toContain('没有入口改回');
+    const preview = settingsPreview({ grant: { access: 'project', approver: 'coordinator', network: 'delegated' }, remoteApprovalLevel: 'L1', focus: undefined, nowMs: 0 });
+    expect(preview.approve.at(-1)).toBe(ROLES_NOTE);
   });
 });

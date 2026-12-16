@@ -26,7 +26,7 @@
 |---|---|---|---|---|---|---|---|---|
 | read 读项目文件 | 自动放行 | 自动放行 | — | 无 | 宿主 `readRoute`（项目里的放行） | 读工具不来问的不经宿主（见下面「从不到宿主的命令」） | read-only / workspace-write 沙箱里读，不来问 | 无 |
 | write 改项目文件 | 自动放行 | 问你 | 否 | 访问「只读」→ 问你；角色隔离「只读」→ 强制拒绝 | 宿主：`isAutoApproved`（工作目录内改文件）、只读时 `deny:readonly` | 文件工具的改动来问，宿主放行 | 沙箱里改，不来问；只读沙箱里改不了 | 无 |
-| run_commands 运行构建和测试 | 自动放行 | 只读白名单和测试命令放行，其余见表二「只读角色的命令」 | 否 | 角色审批严格度（worktree_auto / all / high_only） | 宿主：`isAutoApproved`、`runsTestsIn` | 工作目录内的普通命令宿主放行（`allow:run_command_in_worktree`） | 沙箱里跑，不来问；来问的是要越过沙箱 → 归 launch_outside_sandbox | 只读角色：开着时认得的形状交协调助手（决定 83 / 84） |
+| run_commands 运行构建和测试 | 自动放行 | 只读白名单和测试命令放行，其余见表二「只读角色的命令」 | 否 | 无（库里留着的角色审批严格度见表一下面那段） | 宿主：`isAutoApproved`、`runsTestsIn` | 工作目录内的普通命令宿主放行（`allow:run_command_in_worktree`） | 沙箱里跑，不来问；来问的是要越过沙箱 → 归 launch_outside_sandbox | 只读角色：开着时认得的形状交协调助手（决定 83 / 84） |
 | inventory_worktrees 盘点已登记的工作树 | 自动放行 | 自动放行 | — | 无 | 宿主：`grantOpFor` 认盘点、`allow:grant:inventory_worktrees` | 宿主看命令文本 | 未实测 | 无 |
 | install_dependencies 联网安装依赖 | 代批（联网「可代批」时），否则问你 | 问你 | 是 | 联网、审批人 | 宿主看命令文本（`classifyCommand`） | 只认命令里写明的；脚本里装的挡不住（能力表 host_text） | 沙箱整轮关网，装依赖直接失败、不来问（能力表注释） | 无 |
 | network 其他联网 | 代批（联网「可代批」时），否则问你 | 同左 | 是 | 联网、审批人 | 宿主看命令文本 | 同上（host_text） | 外网被沙箱挡住、不来问，本机回环挡不住（能力表 none） | 无 |
@@ -42,6 +42,8 @@
 | start_process 启动常驻进程或长任务 | 问你 | 不能启动（只读一轮直接报错） | 否 | 无（你批时可以「本任务内同范围」） | 宿主：`HostedProcessService`，进程由宿主启动，启动前审批（host_pre） | 走 MCP 工具，不经执行器 | 同左 | 无 |
 
 能力表（执行器在哪个平台上实测过能事前挡住哪些）在 `GRANT_ENFORCEMENT`（packages/domain/src/task-grant.ts），只列了 Windows 上 Codex 0.166.0 和 Claude Code 2.1.325 的实测结果；macOS 全部「未实测」。
+
+**库里留着的审批严格度**（0.4.0 挡发布 #6，监督线程 2026-12-16 定）：0.3.11 的项目页能按角色和单人设「审批严格度」（worktree_auto 工作目录内自动批准 / all 每条都审批 / high_only 只审批高风险），P4 团队委托改版按 Willem 2026-11-27 的决定去掉了入口（docs/phases/team-delegation/plan.md 4.1），库里留着的值界面上看不到也改不回。`runPolicy`（packages/application/src/project-policy.ts）把 high_only 一律按 worktree_auto 算（角色设置和单人设置都算）；all 更严，照旧（没有入口改回，写在已知限制里）。以前 high_only 时风险不是「高」的请求宿主直接放行（审计 `allow:…:high_only`），只读角色用 Codex 时越过沙箱的写命令也会执行。
 
 ## 表二：不在任务授权里、宿主另外判的规则
 
@@ -61,7 +63,7 @@
 | 只读角色（调研、审阅）的 Claude 命令 | 只读白名单、跑测试放行；别的：调研按 write 问你，审阅问你 | 开关关着否 | 否 | `readOnlyCheck`、`runsTestsIn`；`READONLY_ROLE_OTHER_COMMANDS` | 见左 | Codex 用只读沙箱，不来问 | 开着：认得的形状（内联脚本、自己目录里的脚本文件、文本工具，决定 83 / 84）交协调助手判一次（`grantOp run_commands`、不带指纹）；第二层排除项目外、删除、联网、装依赖、git、写、系统、间接执行、往外发消息、远程变更、太长、看不见的字符 |
 | 每一句都只读但有变量展开不出 | 按 read_outside（代批） | 是 | 审批人 | `grantOpFor` | 同 | 同 | 无 |
 | 协调助手自己那一轮（对话） | 一律问你 | 否 | 单人模式按单人设置 | `askApproval` | 同 | 同 | 开着：只读命令放行（`allow:coordinator_readonly`），跑测试拒绝（`deny:coordinator_test`），Claude 不给 PowerShell、Codex 不起子代理 |
-| 单人模式的那个助手 | 按单人设置的隔离和审批严格度（`runPolicy`），默认和开发一样放行工作目录内的命令 | 按授权 | 单人设置 | `runPolicy` | 同开发 | 同开发 | 无 |
+| 单人模式的那个助手 | 按单人设置的隔离和审批严格度（`runPolicy`；库里的 high_only 按 worktree_auto 算），默认和开发一样放行工作目录内的命令 | 按授权 | 单人设置 | `runPolicy` | 同开发 | 同开发 | 无 |
 
 ## 从不到宿主的命令（Claude）
 

@@ -599,6 +599,9 @@ const ROUTE: Record<'allow' | 'coordinator' | 'user' | 'fixed', [string, string]
   fixed: ['waiting', '总是问你'],
 };
 
+/** 和 domain settings-preview 的 ROLES_NOTE 同一句（页面引用不了 @paldock/domain，用例对两边）。 */
+export const ROLES_NOTE = '以上按开发助手说；审阅、调研助手只读，改文件一律问你。0.3.x 时在项目页给某个助手设过「每条都审批」的，那个助手仍然每条都问你（现在没有入口改回）。';
+
 export function opsBlock(workspaces: WorkspaceRecord[], grants: ProjectGrant[], rerender: () => void): HTMLElement {
   const projects = workspaces.filter((w) => w.kind === 'project' && grants.some((g) => g.workspaceId === w.id));
   const ops = (...body: Child[]) => block({ id: 'ops' }, '每类操作现在怎么走', '由「谁替我批」的选择算出来，这里只看不改', ...body);
@@ -619,6 +622,6 @@ export function opsBlock(workspaces: WorkspaceRecord[], grants: ProjectGrant[], 
   return ops(
     pick('看哪个项目', Object.fromEntries(projects.map((p) => [p.id, p.name])), w.id, null, false, (v) => ((opsWorkspace = v), rerender())),
     list,
-    h('p', { class: 'hint' }, '以上按开发助手说；审阅、调研助手只读，改文件一律问你；在项目页给某个助手单独设了审批严格度的，以那里为准。'),
+    h('p', { class: 'hint' }, ROLES_NOTE),
   );
 }

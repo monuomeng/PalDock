@@ -75,13 +75,19 @@ export function exceptionLines(exceptions: readonly (Pick<GrantException, 'op' |
   return kept.size > 0 ? [`这个任务里批过、同范围不再问：${[...kept].join('、')}。`] : [];
 }
 
+/**
+ * 预览末尾那句（0.4.0 挡发布 #6）：项目页按角色设审批严格度的入口 P4 就去掉了，不再说「以那里为准」；
+ * 库里留着的 high_only 按默认算，all 照旧每条都问，没有入口改回。桌面设置首页「每类操作现在怎么走」下面是同一句。
+ */
+export const ROLES_NOTE = '以上按开发助手说；审阅、调研助手只读，改文件一律问你。0.3.x 时在项目页给某个助手设过「每条都审批」的，那个助手仍然每条都问你（现在没有入口改回）。';
+
 /** 当前选项翻译成的几句话。 */
 export function settingsPreview(input: SettingsPreviewInput): SettingsPreview {
   const rules = grantRules(grantScope(input.grant, input.role ?? 'developer'));
   const approve = [
     ...grantLines(rules),
     ...(input.workspaceMode === 'current' ? [SHARED_BRANCH_LINE] : []),
-    '以上按开发助手说；审阅、调研助手只读，改文件一律问你；在项目页给某个角色单独设了审批严格度的，以那里为准。',
+    ROLES_NOTE,
   ];
   return {
     rules: rules.map(({ op, route, reason, fixed }) => ({ op, route, reason, name: OP_TEXT[op], fixed })),

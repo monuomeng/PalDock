@@ -1780,3 +1780,13 @@ Willem 12-14 07:51Z 转来，监督线程在 b2b38bf 上用临时用例复现了
   - 重新核对没过、你选了退回重做上游以后，已经通过的下游不会跟着作废，要你自己看。
   - 卡片回了以后、这一步还没判之前，协调助手在别的轮里对这一步交的结论也会记成你定的。
 - **开关打开会多出的**（加进开关改动清单）：协调助手多一个工具 review_requirement_change（开关开着的工具表钉住哈希要更新）；更正回执多一句；唤醒、卡片、时间线、桌面标记和按钮；在跑的那一轮按更正交的不再交给你；任务有待复核步骤时不算完成。去掉开关时 requirementCheckOf / setRequirementCheck 的断言、marksOf / requirementReviewNotes / RequirementReviewService 各入口的开关判断一起去掉，开关关着的对照用例删掉。
+
+## 库里留着的审批严格度（0.4.0 挡发布 #6，2026-12-16 监督线程定，出厂规则、开关外）
+
+- **来历**：0.3.11（ef4b066）项目页有每个角色和单人的「审批严格度」下拉（worktree_auto / all / high_only），P4 团队委托改版按 Willem 2026-11-27 的决定去掉了（team-delegation/plan.md 4.1「不再按开发、测试、审阅分别设审批严格度」），但库里的值 runPolicy 原样传给宿主，界面上看不到也改不回。
+- **改之前**（41e8832 的现状用例）：Codex 调研助手、库里 high_only 时 `rm a.txt`、`echo a > f` 被直接放行（allow:run_command_in_worktree:high_only），`npm install` 也是（allow:install_dependencies:high_only）。
+- **现在**：runPolicy 把库里的 high_only（角色设置和单人设置）一律按 worktree_auto 算，宿主里 high_only 的分支删掉；all 更严，照旧。上面三条变成和默认一样：问你（launch_outside_sandbox / install_dependencies）。开发助手（Claude、Codex）high_only 和 worktree_auto 结果一样（用例）。p3-role-sessions「审批严格度」那条的第三段跟着改（产品决定变了，不是放松测试）。
+- **文字**：设置首页「每类操作现在怎么走」和服务端预览末尾那句不再说「在项目页给某个助手单独设了审批严格度的，以那里为准」（没有这个入口），改成：以前设过「每条都审批」的那个助手仍然每条都问你，现在没有入口改回。两边同一句（用例对两边）。
+- **upgrade-check** 多报一行：角色设置、单人设置里各值的个数（只报数）。
+- **已知限制**：库里的 all 没有入口改回，只能等以后加入口或手动改库。别处没有依赖 high_only 的代码（查过：只有 runPolicy 和 run-supervisor 的自动放行判断用这个值；答复轮本来就不看它；Codex / Claude 的启动参数不看它）。
+
