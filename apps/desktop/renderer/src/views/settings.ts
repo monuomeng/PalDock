@@ -350,9 +350,10 @@ function groupSection(groups: ConversationRecord[], act: Act): HTMLElement {
   );
 }
 
-const LIFECYCLE_CHOICES: [LifecycleMode, string, string][] = [
+// 说明不写系统名：Windows 和 macOS 显示同一句
+export const LIFECYCLE_CHOICES: [LifecycleMode, string, string][] = [
   ['tray', '关窗口后留在托盘（默认）', '任务、飞书和 Telegram 继续运行；右键托盘图标「退出」才完全退出。'],
-  ['login', '开机启动，直接进托盘', '登录 Windows 后在后台启动，不弹窗口；不会自动恢复高风险任务。'],
+  ['login', '开机启动，直接进托盘', '登录电脑后在后台启动，不弹窗口；不会自动恢复高风险任务。'],
   ['exit', '关窗口时退出', '关掉窗口就停止服务，外部渠道也收不到消息。'],
 ];
 
