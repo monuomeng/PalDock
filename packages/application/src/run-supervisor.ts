@@ -1660,7 +1660,7 @@ export class RunSupervisor {
         live.policy.approval === 'worktree_auto' &&
         isAutoApproved(operation, { commandsAreSandboxEscapes: live.run.runtime !== 'claude' });
       if (auto && !(live.policy.isolation === 'readonly' && operation === 'write_in_worktree')) {
-        this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), `allow:${operation}${live.policy.approval === 'worktree_auto' ? '' : `:${live.policy.approval}`}`);
+        this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), `allow:${operation}`);
         return this.reply(live, request.nativeRequestId, 'allow_once');
       }
       if (readonlyWrites && READONLY_ROLE_OTHER_COMMANDS === 'ask_user') return this.askApproval(live, request, undefined);

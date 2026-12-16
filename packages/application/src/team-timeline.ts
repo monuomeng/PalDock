@@ -35,7 +35,7 @@ const DENY_TEXT: Record<string, string> = {
 };
 /** 只读角色前后对比的审计（action readonly.changed，决定 83）的结果：`notice:readonly_changed:变了几个文件`；团队动态按它显示提醒。 */
 export const READONLY_CHANGED = 'notice:readonly_changed';
-/** 日常放行：宿主按授权直接放行的改项目文件、跑命令和测试、读项目文件，只计数（可带审批严格度后缀）；联网、装依赖等其余放行逐条列。 */
+/** 日常放行：宿主按授权直接放行的改项目文件、跑命令和测试、读项目文件，只计数（旧数据里可能带 :high_only 这类审批严格度后缀，0.4.0 起不再写）；联网、装依赖等其余放行逐条列。 */
 const ROUTINE = /^allow:(?:write_in_worktree|run_command_in_worktree|run_tests|read|read_own_output|grant:(?:read|write|run_commands))(?::[a-z_]+)?$/;
 
 /**
