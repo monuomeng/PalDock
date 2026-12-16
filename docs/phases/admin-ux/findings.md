@@ -1795,3 +1795,7 @@ Willem 12-14 07:51Z 转来，监督线程在 b2b38bf 上用临时用例复现了
 ## e79b9a8 的 CI 第 1 次 macOS 没分到机器（run 49779953964，没重跑；2026-12-16）
 
 - Windows 通过（11:04Z）。macOS 那一项没有分到运行机，一个步骤都没跑，注释「The job was not acquired by Runner of type hosted even after multiple attempts」，11:09Z 被 GitHub 取消，整轮显示失败。不是用例问题（这一提交只改了文档）；没重跑。
+
+## 评估前要定（第二段定；2026-12-16 记）
+
+- **开关打开、单人模式下协调助手那一轮用 Claude 且设置是默认（worktree_auto）时，`pnpm test` 这类测试命令直接放行**：宿主先走工作目录内自动批准（allow:run_command_in_worktree），轮不到 ac8bda6 的「协调助手不跑测试」（deny:coordinator_test）；同一轮库里是 all 时，或用 Codex 时，测试命令被拒（eval-on 补丁里 stored-strictness 那条用例的期望就是这样，开关关着不受影响）。监督线程 2026-12-16 的看法：单人模式下那个助手本来就该能跑测试，「协调不跑测试」不该管到单人模式；这次不改，第二段定。
