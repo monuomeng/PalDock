@@ -92,11 +92,11 @@ describe('设置首页的改动即预览（AU-07）', () => {
     expect(settingsPreview({ grant: combos[0]!, remoteApprovalLevel: 'L0', focus: all, nowMs: NOW }).disturb.join('\n')).toContain('例外：所有项目里阻塞的事项仍然立即提醒你');
   });
 
-  it('共享当前分支的项目写明助手自己跑的推送会被拒绝；只读角色、库里留着的审批严格度有一句提醒（0.4.0 挡发布 #6：项目页没有这个入口了，不再说「以那里为准」）；结束时间隔天写「明天」', () => {
+  it('共享当前分支的项目写明助手自己跑的推送会被拒绝；只读角色有一句提醒（0.4.0 挡发布 #6：项目页没有审批严格度的入口了，不再说「以那里为准」）；结束时间隔天写「明天」', () => {
     const current = settingsPreview({ grant: combos[0]!, remoteApprovalLevel: 'L0', focus: undefined, nowMs: NOW, workspaceMode: 'current' });
     expect(current.approve.join('\n')).toContain('推送、合并命令一律拒绝');
     expect(current.approve.at(-1)).toBe(ROLES_NOTE);
-    expect(ROLES_NOTE).toContain('每条都审批');
+    expect(ROLES_NOTE).toBe('以上按开发助手说；审阅、调研助手只读，改文件一律问你。');
     expect(ROLES_NOTE).not.toContain('以那里为准');
     const late = settingsPreview({ grant: combos[0]!, remoteApprovalLevel: 'L0', focus: { mode: 'silent', until: '2026-12-03T06:00:00Z', exceptions: [], setAt: '' }, nowMs: NOW });
     expect(late.disturb[0]).toMatch(/^免打扰到明天 06:00 UTC/);

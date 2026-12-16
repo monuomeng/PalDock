@@ -15,7 +15,7 @@ describe('设置首页的执行器卡片', () => {
 describe('「每类操作现在怎么走」下面那句（0.4.0 挡发布 #6）', () => {
   it('不再指向项目页里不存在的审批严格度入口；和服务端预览同一句', () => {
     expect(ROLES_NOTE).not.toContain('以那里为准');
-    expect(ROLES_NOTE).toContain('没有入口改回');
+    expect(ROLES_NOTE).not.toMatch(/审批严格度|每条都审批|0\.3/);
     const preview = settingsPreview({ grant: { access: 'project', approver: 'coordinator', network: 'delegated' }, remoteApprovalLevel: 'L1', focus: undefined, nowMs: 0 });
     expect(preview.approve.at(-1)).toBe(ROLES_NOTE);
   });

@@ -12,7 +12,7 @@ function fakeStore(solo: ApprovalStrictness, role: ApprovalStrictness, mode: 'te
 const task = { workspaceId: 'w1', workspaceMode: null };
 
 describe('库里留着的审批严格度（0.4.0 挡发布 #6，监督线程 2026-12-16 定）', () => {
-  it('角色设置里的 high_only 按 worktree_auto 算，工作和审阅都一样；all 照旧', () => {
+  it('角色设置里的 high_only 按 worktree_auto 算，工作和审阅都一样；all 原样传', () => {
     for (const mode of ['work', 'review'] as const) {
       expect(runPolicy(fakeStore('worktree_auto', 'high_only'), task, 'developer', mode).approval).toBe('worktree_auto');
       expect(runPolicy(fakeStore('worktree_auto', 'all'), task, 'developer', mode).approval).toBe('all');
@@ -20,7 +20,7 @@ describe('库里留着的审批严格度（0.4.0 挡发布 #6，监督线程 202
     }
   });
 
-  it('单人设置里的 high_only 按 worktree_auto 算；all 照旧；团队模式的对话一律 all', () => {
+  it('单人设置里的 high_only 按 worktree_auto 算；all 原样传；团队模式的对话一律 all', () => {
     expect(runPolicy(fakeStore('high_only', 'worktree_auto', 'solo'), task, 'developer', 'conversation').approval).toBe('worktree_auto');
     expect(runPolicy(fakeStore('all', 'worktree_auto', 'solo'), task, 'developer', 'conversation').approval).toBe('all');
     expect(runPolicy(fakeStore('high_only', 'worktree_auto', 'team'), task, 'developer', 'conversation').approval).toBe('all');

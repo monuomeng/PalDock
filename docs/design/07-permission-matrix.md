@@ -43,7 +43,7 @@
 
 能力表（执行器在哪个平台上实测过能事前挡住哪些）在 `GRANT_ENFORCEMENT`（packages/domain/src/task-grant.ts），只列了 Windows 上 Codex 0.166.0 和 Claude Code 2.1.325 的实测结果；macOS 全部「未实测」。
 
-**库里留着的审批严格度**（0.4.0 挡发布 #6，监督线程 2026-12-16 定）：0.3.11 的项目页能按角色和单人设「审批严格度」（worktree_auto 工作目录内自动批准 / all 每条都审批 / high_only 只审批高风险），P4 团队委托改版按 Willem 2026-11-27 的决定去掉了入口（docs/phases/team-delegation/plan.md 4.1），库里留着的值界面上看不到也改不回。`runPolicy`（packages/application/src/project-policy.ts）把 high_only 一律按 worktree_auto 算（角色设置和单人设置都算）；all 更严，照旧（没有入口改回，写在已知限制里）。以前 high_only 时风险不是「高」的请求宿主直接放行（审计 `allow:…:high_only`），只读角色用 Codex 时越过沙箱的写命令也会执行。
+**库里留着的审批严格度**（0.4.0 挡发布 #6，监督线程 2026-12-16 定）：0.3.11 的项目页能按角色和单人设「审批严格度」（worktree_auto 工作目录内自动批准 / all 每条都审批 / high_only 只审批高风险），P4 团队委托改版按 Willem 2026-11-27 的决定去掉了入口（docs/phases/team-delegation/plan.md 4.1），库里留着的值界面上看不到也改不回。`runPolicy`（packages/application/src/project-policy.ts）把 high_only 一律按 worktree_auto 算（角色设置和单人设置都算）；all 原样传，实测（tests/integration/stored-strictness.test.ts）：有任务授权的那一轮（成员干活）和默认逐条相同，只是审计代码从 `allow:run_command_in_worktree` 换成 `allow:grant:run_commands`；没有任务授权的那一轮（审阅那一轮、单人模式下协调助手那一轮）用 Claude 时每条命令都问你（默认时审阅的只读命令、跑测试和单人的工作目录内命令直接放行），用 Codex 时两边一样（来问的都问你）。没有入口改回（已知限制）。以前 high_only 时风险不是「高」的请求宿主直接放行（审计 `allow:…:high_only`），只读角色用 Codex 时越过沙箱的写命令也会执行。
 
 ## 表二：不在任务授权里、宿主另外判的规则
 

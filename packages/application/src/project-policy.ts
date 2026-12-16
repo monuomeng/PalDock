@@ -21,7 +21,8 @@ export interface RunPolicy {
 /**
  * 库里的审批严格度怎么用（0.4.0 挡发布 #6，监督线程 2026-12-16 定）：0.3.11 项目页能按角色和单人设，P4 团队委托改版去掉了入口
  * （Willem 2026-11-27，team-delegation/plan.md 4.1），库里留着的值界面上看不到也改不回。high_only（只审批高风险）一律按
- * worktree_auto 算，不再让只读角色越过沙箱的写命令直接放行；all（每条都审批）更严，照旧（没有入口改回，写在已知限制里）。
+ * worktree_auto 算，不再让只读角色越过沙箱的写命令直接放行；all（每条都审批）原样传：有任务授权的那一轮结果和默认相同（只是按授权放行），
+ * 没有任务授权的那一轮（审阅、单人模式的对话）Claude 时每条都问你（tests/integration/stored-strictness.test.ts）。没有入口改回，写在已知限制里。
  */
 const strictness = (stored: ApprovalStrictness): ApprovalStrictness => (stored === 'high_only' ? 'worktree_auto' : stored);
 
