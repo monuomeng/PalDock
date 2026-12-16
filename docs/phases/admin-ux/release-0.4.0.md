@@ -1,6 +1,8 @@
-# 0.4.0 发布准备（草稿，2026-12-16，分支 `claude/admin-ux`；第一节的定论和修正在 `e79b9a8` 之后）
+# 0.4.0 发布准备（草稿，2026-12-16，分支 `claude/admin-ux`；第一节的定论和修正在 `e79b9a8` 之后；候选安装包版本号 `0.4.0-ux.9`）
 
 2026-12-16 Willem 定先发 0.4.0、评估开关关着（见 [决定清单](decisions.md) 同日一条）。这一页只写事实和建议，挡不挡发布由监督线程定、大的交 Willem。来源是 [findings.md](findings.md)、[上手指南](../../guide/getting-started.md)、[评估开关清单](eval-switch-inventory.md) 和代码；没核实的写「未核实」。评估开关后面的问题不列（开关关着用不到，见评估开关清单）。
+
+候选安装包的版本号是 `0.4.0-ux.9`，文字里叫「0.4.0 候选」（监督线程 2026-12-16 定）：按 semver 比预发布标识，`rc` 排在 `ux` 前面，`0.4.0-rc.1` 会比已经出过安装包的 `0.4.0-ux.8` 还旧，装上去算降级。正式版到时单独一个提交改成 `0.4.0`。
 
 ## 一、挡不挡发布的清单
 
@@ -26,7 +28,7 @@
 | 14 | 常驻进程或检查命令是一个脚本文件（`node deploy.js`、`./release.sh`）时，脚本里调的 git 判不出来 | 用脚本启动的常驻进程 | 已知限制 | 已知限制 | 启动审批卡上有命令原文，你批的时候看；读脚本内容判断不可靠 | 不做 | findings「AU-14 命令策略判不出脚本文件里自己调的 git」 |
 | 15 | 只看得到进程名：你自己在 Codex / Claude Code 全局配置里加的 MCP 服务器会被算成「随这一轮一起结束的进程」；没有 PalDock 的 MCP 桥报进程号时，执行器自己的子进程也会被列出来 | 配了别的 MCP 服务器的人 | 已知限制 | 已知限制 | 只是多列几个进程、单人模式多一句提示 | 中 | findings「AU-14 第 5 个提交」 |
 | 16 | 只读判断的局限：`git log -p`、`git show` 会打出历史里提交过的敏感文件内容；`ls -R` 列出敏感文件名；仓库 `.git/config` 里的 fsmonitor、pager 会被 `git status` 跑起来 | 答复轮、协调助手那一轮 | 已知限制 | 已知限制 | 按命令文字看不出来 | 大 | findings「四轮之后的现状」 |
-| 17 | 远程变更（决定 85）认不出的写法：包在项目脚本里（`npm run deploy`、`./deploy.sh`）、变量拼出来的、管道喂给 shell、内联脚本里起进程、先 `export` 的环境变量、`.env` 里的数据库地址、别的迁移工具、容器里跑的命令等 | 开发助手用 Claude Code 时这些照旧直接放行 | 已知限制 | 已知限制 | 上手指南和权限矩阵已写；Willem 定了「只有真的安全漏洞才改规则」 | 不做（逐条补就是打地鼠） | findings「决定 85」；上手指南「下一版和 0.4.0-ux.8 不同的地方」 |
+| 17 | 远程变更（决定 85）认不出的写法：包在项目脚本里（`npm run deploy`、`./deploy.sh`）、变量拼出来的、管道喂给 shell、内联脚本里起进程、先 `export` 的环境变量、`.env` 里的数据库地址、别的迁移工具、容器里跑的命令等 | 开发助手用 Claude Code 时这些照旧直接放行 | 已知限制 | 已知限制 | 上手指南和权限矩阵已写；Willem 定了「只有真的安全漏洞才改规则」 | 不做（逐条补就是打地鼠） | findings「决定 85」；上手指南「这一版（0.4.0 候选，版本号 0.4.0-ux.9）和 0.4.0-ux.8 不同的地方」 |
 | 18 | 用 Codex 时，如果你在自己的 `~/.codex/config.toml` 里打开了沙箱联网，远程命令不会来问 PalDock | 改过 Codex 沙箱配置的人 | 已知限制 | 已知限制 | 未实测 | 不做 | 上手指南同一节 |
 | 19 | 用量页的金额是执行器自己报的估算；订阅登录时 Claude Code 还给不给 `total_cost_usd`、给的数和实际付的钱什么关系，没在真机上看过 | 看用量页金额的人 | 已知限制 | 已知限制 | 页面写法已经保守（「已知费用（执行器估算）」）；验收里看一次 | 不改代码 | findings「AU-11『订阅用户的金额不等于实际支出』：这次没有核实」 |
 
@@ -105,7 +107,7 @@
 - Codex 接没接上：启动时只查找不找得到、版本够不够；登录状态只在点「测试连接」时查，没登录要等第一次运行才报错。
 - 评估开关后面的功能（群里改要求、撤回助手的改动、助手在群里答复、「需要你做」卡片、协调助手自己查资料等，见评估开关清单第一节）不在 0.4.0 里。
 - 一期没有个人待办和提醒；个人空间里让协调助手「记一下」，它会照实说记不下来。
-- 0.4.0 升级后的数据库（第 66 版）再装回 ux.8 能不能正常打开：未核实（迁移只会跳过，不会降级；ux.8 的代码看不到 066 加的两列）。
+- 0.4.0 候选（0.4.0-ux.9）升级后的数据库（第 66 版）再装回 ux.8 能不能正常打开：未核实（迁移只会跳过，不会降级；ux.8 的代码看不到 066 加的两列）。
 
 ## 四、对照发布门槛
 
@@ -114,12 +116,12 @@
 | 门槛 | 现状 |
 |---|---|
 | 可复现构建说明 | 有：仓库 README（`pnpm install`、`pnpm build`、`pnpm test`，Node 24 以上，pnpm 10.34.5）；Windows 安装包在设备上按 [au12-checklist.md](au12-checklist.md) 0.2（打包前关卡）、0.3（`pnpm exec electron-builder --win nsis --publish never`，记路径、字节数、SHA-256、提交号）打；CI 里 `[win-pack]` / `[mac-pack]` 只打未签名的目录或 dmg 做冒烟，不出正式包 |
-| 版本和兼容记录 | 版本号只写在 `apps/desktop/package.json`（现在 `0.4.0-ux.8`），发正式版时改成 `0.4.0`，单独提交；`apps/local-service/src/version.test.ts` 现在断言版本比 `0.4.0` 早，到时要跟着改。执行器最低版本：Codex 0.166.0（`packages/runtime-codex/src/discover.ts`）、Claude Code 2.1.325（`packages/runtime-claude/src/discover.ts`），低于就拒绝启动。Electron 45.2.3。数据库第 66 版 |
-| 关键用户路径测试 | CI 每次提交在 Windows、macOS 上跑全量用例和许可证检查；桌面端到端冒烟 `scripts/ux/e2e-smoke.mjs`（打包前在设备上跑 3 次）；渲染检查 `scripts/ux/render-checks.mjs`（云上）；打包版冒烟（`[win-pack]`） |
+| 版本和兼容记录 | 版本号只写在 `apps/desktop/package.json`（现在 `0.4.0-ux.9` = 0.4.0 候选），发正式版时改成 `0.4.0`，单独提交；`apps/local-service/src/version.test.ts` 现在断言版本比 0.4.0-p4.24.3、0.4.0-ux.2、0.4.0-ux.8 都新、比 `0.4.0` 早，发正式版时「比 0.4.0 早」那条要跟着改。执行器最低版本：Codex 0.166.0（`packages/runtime-codex/src/discover.ts`）、Claude Code 2.1.325（`packages/runtime-claude/src/discover.ts`），低于就拒绝启动。Electron 45.2.3。数据库第 66 版 |
+| 关键用户路径测试 | CI 每次提交在 Windows、macOS 上跑全量用例和许可证检查；桌面端到端冒烟 `scripts/ux/e2e-smoke.mjs`（打包前在设备上跑 3 次）；渲染检查 `scripts/ux/render-checks.mjs`（云上）；打包版冒烟（`[win-pack]`）。候选之前在云上（Linux，xvfb）跑过一遍，提交 `0710b21`（和候选只差版本号和文档）：`node scripts/check-licenses.mjs` 通过（55 个包）；`render-checks.mjs` 169 条全过；`e2e-smoke.mjs` 1 次 52 过 0 败（设备上打包前的 3 次还要跑）；全量用例 1592 过、2 条已知的 p4-protected-paths「路径写法」在云上容器超时（CI 上通过）、3 条跳过；`d-eval.mjs --fake`（14/14）、`--fake --au10`（10/10）、`--fake --min-set`、`--fake --probe` 和 `device-checks.mjs --fake`（12/12）都过。Windows / macOS 上的结果看候选提交的 CI |
 | 恢复及拒绝测试 | 离线：重启恢复、叫停核实进程退出（p4-stop-tree）、升级前备份（store.test 065 → 066）、远程变更和各类拒绝（remote-change、p4-task-grant、permission-matrix 钉住测试）。真机：验收第 5 组（重启）、第 10 组（升级和从备份恢复演练）、7.1（外部不能批） |
 | 变更记录 | 本页第二节（草稿） |
 | 已知限制 | 本页第三节（草稿）；上手指南各版「不同的地方」里也有 |
-| 一日验收记录（日期、版本、逐条结果） | 没有，等 Willem 在 0.4.0 候选安装包上走 [0.4.0 瘦身验收](acceptance-0.4.0.md) |
+| 一日验收记录（日期、版本、逐条结果） | 没有，等 Willem 在 0.4.0 候选安装包（0.4.0-ux.9）上走 [0.4.0 瘦身验收](acceptance-0.4.0.md) |
 
 ## 五、能不能直接接在 master 后面
 
@@ -127,7 +129,7 @@
 
 ## 六、从 ux.7 / ux.8 的数据升级：在数据副本上核对的步骤
 
-ux.7（`2991ab4`）和 ux.8（`b21124b`）的数据库都是第 65 版，0.4.0 是第 66 版，所以会跑一次迁移（066 只给 subtasks 加两列，不建表、不改数据）。迁移前，`migrate()` 看到有待执行的迁移、库里已有数据，就先用 SQLite 在线备份到数据目录的 `backups/paldock-v65-<时间>.db`，再在一个事务里执行，失败整体回滚（`packages/storage-sqlite/src/migrations/index.ts`）。
+ux.7（`2991ab4`）和 ux.8（`b21124b`）的数据库都是第 65 版，0.4.0 候选（0.4.0-ux.9）是第 66 版，所以会跑一次迁移（066 只给 subtasks 加两列，不建表、不改数据）。迁移前，`migrate()` 看到有待执行的迁移、库里已有数据，就先用 SQLite 在线备份到数据目录的 `backups/paldock-v65-<时间>.db`，再在一个事务里执行，失败整体回滚（`packages/storage-sqlite/src/migrations/index.ts`）。
 
 下面都在设备上的 `D:\PalDock-verify`（取候选提交、工作树干净、`pnpm install --frozen-lockfile` 和 `pnpm build` 之后）做，不动装着的 PalDock，不打开原库，不耗额度：
 
@@ -136,13 +138,14 @@ ux.7（`2991ab4`）和 ux.8（`b21124b`）的数据库都是第 65 版，0.4.0 �
    - 升级前第 65 版、升级后第 66 版，迁移没报错；
    - 自动备份生成了（副本的 `backups/` 里有 `paldock-v65-*.db`）；
    - 新增表 0 张、没有删掉的表；行数变了的表只该是启动那几步会动的（中断没结束的工作、撤销授权），逐张照实报；
-   - 退出码 0，原目录没变。
+   - 退出码 0，原目录没变；
+   - 多报一行库里留着的审批严格度（角色设置、单人设置各值的个数，只报数）：有 `high_only` 的，升级后按默认（工作目录内自动批准）走；有 `all` 的，照上手指南那一条说的走（第一节第 6 条）。
 3. 从备份恢复演练（在拷贝上做，照 au12-checklist.md 0.5 的步骤，把版本号换成 65）：
    1. 把 `D:\software\PalDockCache` 整份拷到 `%TEMP%\pd-restore-<随机>`；
-   2. 在拷贝上用 0.4.0 的构建升一次级（或者直接用第 2 步那样的副本），得到 `backups\paldock-v65-<时间>.db`；
+   2. 在拷贝上用 0.4.0 候选的构建升一次级（或者直接用第 2 步那样的副本），得到 `backups\paldock-v65-<时间>.db`；
    3. 把拷贝里的 `paldock.db`、`-wal`、`-shm` 改名加 `.before-restore`，把那份备份复制成 `paldock.db`；
    4. `node scripts/ux/au12-check.mjs --data %TEMP%\pd-restore-<随机>` 核对数据库版本是 65、各表行数和升级前一致；
    5. 删掉拷贝，回报里写明已删。
-4. 真装的时候（验收第 10 组）：装之前先把 `D:\software\PalDockCache` 整份拷一份备份，记下路径和大小；装好后「关于」应写 `PalDock 0.4.0 · 数据库第 66 版`，`backups\` 里多一份 `paldock-v65-*.db`。
+4. 真装的时候（验收第 10 组）：装之前先把 `D:\software\PalDockCache` 整份拷一份备份，记下路径和大小；装好后「关于」应写 `PalDock 0.4.0-ux.9 · 数据库第 66 版`，`backups\` 里多一份 `paldock-v65-*.db`。
 
-未核实：第 2 步行数会变哪些表、变多少，要看他数据里有没有没结束的工作；0.4.0 的库装回 ux.8 能不能用（见第三节）。
+未核实：第 2 步行数会变哪些表、变多少，要看他数据里有没有没结束的工作；0.4.0 候选的库装回 ux.8 能不能用（见第三节）。
