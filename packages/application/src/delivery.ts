@@ -208,7 +208,8 @@ export class DeliveryService {
         return this.blocker(event.aggregateId, to === 'failed' ? '失败' : '阻塞', event.payload.reason ?? null);
       }
       case 'gate.decided':
-        if (event.payload.outcome === 'human') this.blocker(event.aggregateId, event.payload.stage === 'check' ? '检查没过，交给你处理' : '交给你处理', event.payload.reason ?? null);
+        // 和对话里的节点决定卡片同一套说法（decisionHead）：按结局写，原因原样带上；没写结局的按「卡住」
+        if (event.payload.outcome === 'human') this.blocker(event.aggregateId, event.payload.kind === 'unmet' ? '没有达成，要你决定' : '卡住了，要你处理', event.payload.reason ?? null);
         return;
       case 'task.status_changed': {
         if (event.payload.to !== 'succeeded') return;

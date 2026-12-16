@@ -170,6 +170,25 @@ describe('提醒投递与免打扰', () => {
     expect(again.view()).toMatchObject({ active: true, until, mode: 'silent', exceptions: [] });
   });
 
+  it('交给你处理的一步（0.4.0 挡发布 #1）：「待我处理」按种类和原因写，和对话里的卡片同一套；检查阶段没交结论、目标没达成不再写成「检查没过」', async () => {
+    const { delivery, interrupts, a, task, move } = await setup();
+    const handTo = (title: string, decision: { stage: 'check' | 'review'; reason: string; kind?: 'unmet' | 'stuck' }) => {
+      const { subtask } = task(a.id, title);
+      move(subtask.id, 'queued', 'running', 'review');
+      const s = store.tasks.getSubtask(subtask.id)!;
+      const change = store.tasks.setGateStage(s.id, s.version, 'human', { ...decision, outcome: 'human', runId: 'r1' });
+      delivery.onEvents(change.events as PersistentEvent[]);
+      return interrupts.at(-1)!.body;
+    };
+    const missing = handTo('交接', { stage: 'check', reason: '开发助手没有交结论', kind: 'stuck' });
+    expect(missing).toContain('卡住了，要你处理：开发助手没有交结论');
+    expect(missing).not.toContain('检查没过');
+    const unmet = handTo('目标', { stage: 'check', reason: '开发助手说这一步的目标没有达成：缺数据', kind: 'unmet' });
+    expect(unmet).toContain('没有达成，要你决定：开发助手说这一步的目标没有达成');
+    expect(unmet).not.toContain('检查没过');
+    expect(handTo('审阅', { stage: 'review', reason: '审阅助手没有给出结论' })).toContain('卡住了，要你处理：审阅助手没有给出结论');
+  });
+
   it('「我知道了」之后这一条静默；手动结束也给摘要', async () => {
     const { delivery, interrupts, a, task, move } = await setup();
     const t = task(a.id, '迁移');
