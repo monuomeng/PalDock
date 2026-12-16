@@ -965,7 +965,7 @@ const QUOTED = ['cat /e""tc/passwd', "cat .''./x", 'cat .e""nv', 'cat .e\\nv', '
 // 按 Willem 2026-11-27 的决定去掉了入口（team-delegation/plan.md 4.1），库里的值 runPolicy 原样传给宿主，界面上看不到也改不回
 describe('库里留着的审批严格度 high_only', () => {
   const COMMANDS = ['rm a.txt', 'echo a > f', 'npm install'];
-  async function handled(role: string, executor: 'claude' | 'codex', approval: 'worktree_auto' | 'high_only' | 'all'): Promise<Record<string, string>> {
+  async function handled(role: string, executor: 'claude' | 'codex', approval: 'worktree_auto' | 'high_only'): Promise<Record<string, string>> {
     await setup();
     store.agents.setOverride(workspaceId, role, executor);
     store.projectSettings.setRole(workspaceId, role, store.projectSettings.role(workspaceId, role).version, { approval });
@@ -982,12 +982,11 @@ describe('库里留着的审批严格度 high_only', () => {
     expect(await handled('researcher', 'codex', 'worktree_auto')).toEqual(expected);
   });
 
-  it('开发助手（Claude、Codex）：库里 high_only 和 worktree_auto 一样；all 更严，照旧不按工作目录内直接放行', async () => {
+  // all 实际怎么走（有授权时和默认相同、没有授权时 Claude 每条都问你）见 stored-strictness.test.ts
+  it('开发助手（Claude、Codex）：库里 high_only 和 worktree_auto 一样', async () => {
     for (const executor of ['claude', 'codex'] as const) {
       expect(await handled('developer', executor, 'high_only'), executor).toEqual(await handled('developer', executor, 'worktree_auto'));
     }
-    const all = await handled('developer', 'claude', 'all');
-    expect(Object.values(all).some((r) => r.includes('allow:run_command_in_worktree'))).toBe(false);
   });
 });
 
