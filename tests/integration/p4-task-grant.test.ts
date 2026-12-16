@@ -191,6 +191,27 @@ const pending = () =>
   );
 const total = () => store.db.get<{ n: number }>(`SELECT count(*) AS n FROM approvals`)!.n;
 const audit = (action: string) => store.db.all<{ result: string }>(`SELECT result FROM audit_log WHERE action = ? ORDER BY id`, action).map((r) => r.result);
+
+/** 宿主当场的处理：放行 / 拒绝带审计代码；转成待批的写交给谁、按哪类授权。 */
+async function handling(run: FakeRun, what: Omit<RuntimeApprovalRequest, 'nativeRequestId'>): Promise<string> {
+  const before = total();
+  const auditBefore = audit('approval.auto').length;
+  let done = false;
+  const answer = run.ask(what).finally(() => (done = true));
+  const asked = new Promise<string>((resolve) => {
+    const poll = () => {
+      if (done) return;
+      if (total() <= before) return void setTimeout(poll, 5);
+      const row = store.db.get<{ routed_to: string | null; grant_op: string | null }>(`SELECT routed_to, grant_op FROM approvals ORDER BY requested_at DESC, rowid DESC LIMIT 1`)!;
+      resolve(`${row.routed_to === 'coordinator' ? '交协调助手' : '问你'}:${row.grant_op}`);
+    };
+    poll();
+  });
+  const result = await Promise.race([answer, asked]);
+  const code = audit('approval.auto').slice(auditBefore).join(',');
+  return result === 'allow_once' ? `放行:${code}` : result === 'deny' ? `拒绝:${code}` : result;
+}
+
 const decide = (id: string, scope: 'once' | 'task') => tasks.decideApproval(id, store.runs.getApproval(id)!.version, 'allow_once', 'desktop', scope);
 
 describe('任务代批（P4-15）', () => {
@@ -844,26 +865,6 @@ describe('只读判断的缺口（2026-12-04 监督线程实测）', () => {
 describe('Claude 成员各类命令宿主怎么处理（Willem 2026-12-04 09:46Z 选定）', () => {
   const COMMANDS = ['rm a.txt', 'echo a > f', `node -e "require('fs').writeFileSync('f','a')"`, 'npm install', 'curl https://example.com', 'git commit -m x', 'pnpm test', 'cat .env'];
 
-  /** 宿主当场的处理：放行 / 拒绝带审计代码；转成待批的写交给谁、按哪类授权。 */
-  async function handling(run: FakeRun, what: Omit<RuntimeApprovalRequest, 'nativeRequestId'>): Promise<string> {
-    const before = total();
-    const auditBefore = audit('approval.auto').length;
-    let done = false;
-    const answer = run.ask(what).finally(() => (done = true));
-    const asked = new Promise<string>((resolve) => {
-      const poll = () => {
-        if (done) return;
-        if (total() <= before) return void setTimeout(poll, 5);
-        const row = store.db.get<{ routed_to: string | null; grant_op: string | null }>(`SELECT routed_to, grant_op FROM approvals ORDER BY requested_at DESC, rowid DESC LIMIT 1`)!;
-        resolve(`${row.routed_to === 'coordinator' ? '交协调助手' : '问你'}:${row.grant_op}`);
-      };
-      poll();
-    });
-    const result = await Promise.race([answer, asked]);
-    const code = audit('approval.auto').slice(auditBefore).join(',');
-    return result === 'allow_once' ? `放行:${code}` : result === 'deny' ? `拒绝:${code}` : result;
-  }
-
   const ALLOW = 'allow:run_command_in_worktree';
   // 只读角色：宿主判定只读的、跑测试的直接放行，别的命令按改文件走授权（调研改文件是「问你」）
   const write = (role: 'researcher' | 'developer') => (role === 'researcher' ? '问你:write' : `放行:${ALLOW}`);
@@ -959,6 +960,21 @@ describe('Claude 成员各类命令宿主怎么处理（Willem 2026-12-04 09:46Z
 
 /** 引号拼接、反斜杠、通配符、~- 的写法（监督线程 2026-12-04 11:15Z 探测）：真实 shell 会读到项目外或敏感文件。 */
 const QUOTED = ['cat /e""tc/passwd', "cat .''./x", 'cat .e""nv', 'cat .e\\nv', 'cat .en*', 'cat *', 'cat ~-/x', 'git show HEAD:.e""nv'];
+
+// 库里留着的审批严格度（0.4.0 挡发布 #6，监督线程 2026-12-16 定）：0.3.11 项目页按角色和单人设的「审批严格度」，P4 团队委托改版
+// 按 Willem 2026-11-27 的决定去掉了入口（team-delegation/plan.md 4.1），库里的值 runPolicy 原样传给宿主，界面上看不到也改不回
+describe('库里留着的审批严格度 high_only', () => {
+  const COMMANDS = ['rm a.txt', 'echo a > f', 'npm install'];
+  it('现状：Codex 调研助手、库里 high_only，风险「中」的越过沙箱写命令被直接放行', async () => {
+    await setup();
+    store.agents.setOverride(workspaceId, 'researcher', 'codex');
+    store.projectSettings.setRole(workspaceId, 'researcher', store.projectSettings.role(workspaceId, 'researcher').version, { approval: 'high_only' });
+    const { run } = await startNode('researcher', () => codex);
+    const got: Record<string, string> = {};
+    for (const c of COMMANDS) got[c] = await handling(run, command(c, run.request.cwd));
+    expect(got).toEqual({ 'rm a.txt': '放行:allow:run_command_in_worktree:high_only', 'echo a > f': '放行:allow:run_command_in_worktree:high_only', 'npm install': '放行:allow:install_dependencies:high_only' });
+  });
+});
 
 // 监督线程 2026-12-04 11:02Z：答复轮（AU-09 3b）的只读由宿主定，不看角色的审批严格度、不走任务授权、不交协调助手
 describe('答复轮里的权限请求宿主怎么处理（AU-09 3b）', () => {
