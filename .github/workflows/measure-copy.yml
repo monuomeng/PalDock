@@ -65,6 +65,29 @@ jobs:
           Write-Host $line
           if ($installExit -ne 0) { exit $installExit }
 
+      # 结果另外写成这一步的 notice 标注：标注能从 GitHub API 直接读到，不用下载 artifact 或日志。
+      # 一步最多 10 条 notice，所以每 4 行并成一条（三份结果加起来二十几行）；换行按工作流命令的规矩转义。
+      - name: Publish results as annotations
+        if: always()
+        shell: pwsh
+        run: |
+          $files = [ordered]@{
+            pwsh7   = Join-Path $env:RUNNER_TEMP 'pd-measure-pwsh/results.txt'
+            ps51    = Join-Path $env:RUNNER_TEMP 'pd-measure-ps51/results.txt'
+            install = Join-Path $env:RUNNER_TEMP 'pd-measure-install/results.txt'
+          }
+          foreach ($name in $files.Keys) {
+            $path = $files[$name]
+            if (-not (Test-Path -LiteralPath $path)) { Write-Host ('::notice title={0} 0/0::no results file' -f $name); continue }
+            $lines = @(Get-Content -LiteralPath $path -Encoding UTF8 | Where-Object { $_.Trim() })
+            $chunks = [Math]::Ceiling($lines.Count / 4)
+            for ($i = 0; $i -lt $chunks; $i++) {
+              $text = ($lines[($i * 4)..([Math]::Min($i * 4 + 3, $lines.Count - 1))] -join "`n")
+              $text = $text.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Host ('::notice title={0} {1}/{2}::{3}' -f $name, ($i + 1), $chunks, $text)
+            }
+          }
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
