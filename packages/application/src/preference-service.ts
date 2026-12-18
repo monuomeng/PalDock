@@ -1,6 +1,6 @@
 import type { MessageRecord, NewPreference, PersistentEvent, PreferenceChannel, PreferencePage, PreferencePageAction, PreferencePageItem, PreferenceRecord, PreferenceScope, PreferenceToolArgs, QuietRule, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, hasSecretValue, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
+import { APPROVAL_NOTE, APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, hasSecretValue, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
 import { personalSpaceOf } from './personal-space.js';
 import { HOST_SOURCE } from './stop-service.js';
 
@@ -232,20 +232,21 @@ export class PreferenceService {
     if (args.action === 'edit') {
       if (!args.text) throw new CodedError('bad_request', 'edit 要给新的文字');
       if (old.topic !== null) throw new CodedError('bad_request', '通知规则不用工具改字：请用户照说法重说一遍，或到偏好页改时段');
-      const editable = (old.status === 'active' || old.status === 'paused' || old.status === 'candidate') && !this.expired(old);
-      if (!editable) throw new CodedError('bad_request', '已替换、已过期的不能改；要的话按新的一条记');
+      this.editable(old);
       const text = oneLine(args.text);
       if (NOTIFY_WORDS.test(text)) throw new CodedError('bad_request', NOTIFY_REFUSED);
       if (hasSecretValue(text) || hasSecretValue(round.ownWords.body)) throw new CodedError('bad_request', SECRET_RECEIPT);
+      if (text === old.text) return done(`没有改动：「${old.text}」。`);
+      if (this.alreadyActive({ ...this.copy(old), text }, old.id)) throw new CodedError('bad_request', '已经有一条一样的了');
       const record = this.supersedeWith([old], { ...this.copy(old), text, source: 'own_words', sourceMessageId: round.ownWords.id, sourceQuote: round.ownWords.body.slice(0, PREFERENCE_QUOTE_MAX) });
       this.store.audit.append('assistant', 'pref.update', record.id, 'ok');
       return done(`改好了：「${record.text}」（原来是「${old.text}」）。偏好页能改、暂停或删。`);
     }
-    const status = args.action === 'pause' ? 'paused' : 'active';
-    if (old.status === 'candidate' || old.status === 'superseded') throw new CodedError('bad_request', '候选和已替换的不能暂停或恢复');
-    this.deps.publish(this.store.preferences.update(old.id, old.version, { status }).events);
-    this.store.audit.append('assistant', 'pref.update', old.id, 'ok');
-    return done(status === 'paused' ? `暂停了：「${old.text}」。在偏好页或说一声能恢复。` : `恢复了：「${old.text}」。`);
+    const pause = args.action === 'pause';
+    if (old.status !== (pause ? 'active' : 'paused')) throw new CodedError('bad_request', pause ? '只有生效的能暂停' : '只有暂停的能恢复');
+    const { record, named } = this.setPaused(old, pause);
+    this.store.audit.append('assistant', 'pref.update', record.id, 'ok');
+    return done(pause ? `暂停了：「${old.text}」。在偏好页或说一声能恢复。` : `恢复了：「${old.text}」。${named}`);
   }
 
   // ---- 成批删（监督 12-18 B8：仓库不发事件，这里发出去、记审计，审计只有条数）----
@@ -323,12 +324,19 @@ export class PreferenceService {
       case 'resume': {
         const from = action === 'pause' ? 'active' : 'paused';
         if (old.status !== from) throw new CodedError('bad_request', action === 'pause' ? '只有生效的能暂停' : '只有暂停的能恢复');
-        this.deps.publish(this.store.preferences.update(old.id, old.version, { status: action === 'pause' ? 'paused' : 'active' }).events);
-        audit('pref.update');
-        return { receipt: action === 'pause' ? `「${old.text}」暂停了，恢复前不发给助手、也不管通知。` : `「${old.text}」恢复了。` };
+        const { record, named } = this.setPaused(old, action === 'pause');
+        audit('pref.update', record.id);
+        return { receipt: action === 'pause' ? `「${old.text}」暂停了，恢复前不发给助手、也不管通知。` : `「${old.text}」恢复了。${named}` };
       }
       case 'confirm': {
         if (old.status !== 'candidate') throw new CodedError('bad_request', '这条已经不是候选了');
+        // 已经有一条一样的生效：候选删掉，不出两条一样的（监督审 f35801d J2a）
+        const same = this.alreadyActive(this.copy(old), old.id);
+        if (same) {
+          this.deps.publish(this.store.preferences.remove(old.id).events);
+          audit('pref.reject');
+          return { receipt: alreadyReceipt(same) };
+        }
         this.deps.publish(this.store.preferences.update(old.id, old.version, { status: 'active', source: 'confirmed' }).events);
         audit('pref.confirm');
         return { receipt: `记住了「${old.text}」（${this.whereOf(old, new Map(this.store.tasks.listWorkspaces().map((w) => [w.id, w.name])))}）。` };
@@ -348,13 +356,15 @@ export class PreferenceService {
     if (!old) throw new CodedError('not_found', '这条偏好已经不在了');
     if (old.version !== expectedVersion) throw new CodedError('conflict', '这条偏好刚被改过，页面已刷新，再改一次');
     if (old.topic !== null) throw new CodedError('bad_request', '通知规则改时段，不改字');
-    if (!(old.status === 'active' || old.status === 'paused' || old.status === 'candidate') || this.expired(old)) throw new CodedError('bad_request', '已替换、已过期的不能改');
+    this.editable(old);
     const next = oneLine(text);
     if (NOTIFY_WORDS.test(next)) throw new CodedError('bad_request', '别打扰、静音这类请加一条通知时段');
     if (hasSecretValue(next)) throw new CodedError('bad_request', SECRET_RECEIPT);
+    if (next === old.text) return { receipt: '没有改动。' };
+    if (this.alreadyActive({ ...this.copy(old), text: next }, old.id)) throw new CodedError('bad_request', '已经有一条一样的了');
     const record = this.supersedeWith([old], { ...this.copy(old), status: old.status === 'paused' ? 'paused' : 'active', text: next, source: 'settings', channel: null, sourceQuote: null, sourceMessageId: null });
     this.store.audit.append('user', 'pref.update', record.id, 'ok');
-    return { receipt: `改好了：「${record.text}」（原来是「${old.text}」）。` };
+    return { receipt: `改好了：「${record.text}」（原来是「${old.text}」）。${APPROVAL_WORDS.test(next) ? APPROVAL_NOTE : ''}` };
   }
 
   /**
@@ -372,8 +382,14 @@ export class PreferenceService {
     const workspaceId = old ? old.workspaceId : (input.workspaceId ?? null);
     if (workspaceId !== null && this.store.tasks.getWorkspace(workspaceId)?.kind !== 'project') throw new CodedError('bad_request', '通知时段只能加在长期或某个项目上');
     const scope: PreferenceScope = workspaceId === null ? 'long' : 'project';
-    const next: NewPreference = { scope, kind: 'notify', topic: 'notify.quiet', rule, text: quietRuleText(rule), status: 'active', source: 'settings', workspaceId };
-    const overlapping = rulesReplacedBy({ scope, workspaceId, topic: 'notify.quiet', rule }, this.store.preferences.active(), this.now()).filter((p) => p.id !== old?.id);
+    const same = (p: PreferenceRecord) => JSON.stringify(p.rule) === JSON.stringify(rule);
+    if (old && same(old)) return { receipt: '没有改动。' };
+    const twin = this.store.preferences.active().find((p) => p.topic === 'notify.quiet' && p.scope === scope && p.workspaceId === workspaceId && p.id !== old?.id && same(p) && !this.expired(p));
+    if (twin) return { receipt: `这条已经有了：${twin.text}。` };
+    // 暂停着的改完还是暂停，暂停时不顶任何规则；恢复时才按新存一条算（监督审 f35801d J1）
+    const paused = old?.status === 'paused';
+    const next: NewPreference = { scope, kind: 'notify', topic: 'notify.quiet', rule, text: quietRuleText(rule), status: paused ? 'paused' : 'active', source: 'settings', workspaceId };
+    const overlapping = paused ? [] : this.overlappingRules(next, old?.id);
     const olds = [...(old ? [old] : []), ...overlapping];
     const record = olds.length ? this.supersedeWith(olds, next) : this.create(next);
     this.store.audit.append('user', old ? 'pref.update' : 'pref.add', record.id, 'ok');
@@ -433,7 +449,8 @@ export class PreferenceService {
       replacedBy,
       candidate: p.status === 'candidate' ? { becomes: where, daysLeft } : null,
       canAllProjects: p.kind === 'personal' && p.status === 'active' && !expired,
-      canEditText: p.topic === null && (p.status === 'active' || p.status === 'paused' || p.status === 'candidate') && !expired,
+      canEditText: p.topic === null && (p.status === 'active' || p.status === 'paused') && !expired,
+      expired,
     };
   }
 
@@ -461,11 +478,38 @@ export class PreferenceService {
       .find((p) => (p.status === 'candidate' || p.status === 'active') && p.scope === input.scope && p.workspaceId === (input.workspaceId ?? null) && p.sessionId === (input.sessionId ?? null) && oneLine(p.text) === input.text);
   }
 
-  /** 同级同对象、文字一样、还生效的那条（本人明说的路不另记，监督审 e33f6b9 H2）。 */
-  private alreadyActive(input: NewPreference): PreferenceRecord | undefined {
+  /** 同级同对象、文字一样、还生效的那条（不另记，监督审 e33f6b9 H2；改字、确认候选也查，f35801d J2）。except：不算它自己。 */
+  private alreadyActive(input: NewPreference, except?: string): PreferenceRecord | undefined {
     return this.store.preferences
       .active()
-      .find((p) => p.scope === input.scope && p.workspaceId === (input.workspaceId ?? null) && p.sessionId === (input.sessionId ?? null) && oneLine(p.text) === input.text && !this.expired(p));
+      .find((p) => p.id !== except && p.scope === input.scope && p.workspaceId === (input.workspaceId ?? null) && p.sessionId === (input.sessionId ?? null) && oneLine(p.text) === input.text && !this.expired(p));
+  }
+
+  /** 能改字的：生效、暂停的，没过期；候选先确认（监督审 f35801d J3）。 */
+  private editable(p: PreferenceRecord): void {
+    if (p.status === 'candidate') throw new CodedError('bad_request', '候选先确认，再改字');
+    if (!(p.status === 'active' || p.status === 'paused') || this.expired(p)) throw new CodedError('bad_request', '已替换、已过期的不能改');
+  }
+
+  /** 同级同对象时段重叠、还生效的别的通知时段（存一条新的时被它顶掉）。 */
+  private overlappingRules(next: Pick<NewPreference, 'scope' | 'workspaceId' | 'topic' | 'rule'>, except?: string): PreferenceRecord[] {
+    return rulesReplacedBy({ scope: next.scope, workspaceId: next.workspaceId ?? null, topic: next.topic ?? null, rule: next.rule ?? null }, this.store.preferences.active(), this.now()).filter((p) => p.id !== except);
+  }
+
+  /**
+   * 暂停 / 恢复（偏好页和 pref_update 共用）。「先别催」不能暂停（不要了就删）。
+   * 恢复一条通知时段按新存一条算：重叠的生效规则被顶掉，named 是回执里点名那句（监督审 f35801d J1）。
+   */
+  private setPaused(old: PreferenceRecord, pause: boolean): { record: PreferenceRecord; named: string } {
+    if (pause && old.topic === 'notify.hold') throw new CodedError('bad_request', '「先别催」不能暂停，不要了就删');
+    const overlapping = !pause && old.topic === 'notify.quiet' ? this.overlappingRules(old, old.id) : [];
+    if (overlapping.length === 0) {
+      const change = this.store.preferences.update(old.id, old.version, { status: pause ? 'paused' : 'active' });
+      this.deps.publish(change.events);
+      return { record: change.record, named: '' };
+    }
+    const record = this.supersedeWith([old, ...overlapping], { ...this.copy(old), status: 'active' });
+    return { record, named: `原来的${overlapping.map((p) => `「${p.text}」`).join('、')}和它时段重叠，不再算了。` };
   }
 
   private expired(p: PreferenceRecord): boolean {

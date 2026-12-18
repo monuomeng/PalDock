@@ -99,6 +99,8 @@ export interface PreferenceStorePort {
   /** 清掉 before 以前建的、还没回的候选：删了几条，和每条一个删除事件（调用方发出去、记审计）。 */
   pruneCandidates(before: string): { count: number; events: PersistentEvent[] };
   /** 清除个人数据：全部偏好真删，同上。 */
+  /** 删对话时一起删它的会话级偏好（各种状态），每条一个删除事件（监督审 f35801d J5）。 */
+  removeOfSession(sessionId: string): { count: number; events: PersistentEvent[] };
   removeAll(): { count: number; events: PersistentEvent[] };
 }
 
@@ -138,6 +140,8 @@ export interface PreferencePageItem {
   canAllProjects: boolean;
   /** 能不能改字（有主题的走「改时段」）。 */
   canEditText: boolean;
+  /** 有效期已过（页面按它放进「已过期」、只给删，不靠那句话的结尾判）。 */
+  expired: boolean;
 }
 
 export interface PreferencePage {

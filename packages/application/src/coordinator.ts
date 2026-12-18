@@ -268,8 +268,13 @@ export class CoordinatorService {
     // 存文件的审批（save_output）挂在对话这个任务上：删了对话就没处写「已存」了
     if (this.store.outputs.ofTask(session.taskId).some((o) => o.status === 'asking')) throw new CodedError('conflict', '这个会话里还有存文件的审批在等你，先批准或拒绝，或改为归档');
     // 协调助手各回合的快照里有对话里的原话：随对话一起删（AU-03）
-    const deleted = this.store.transaction(() => (this.store.launches.deleteForSubtask(session.subtaskId), coordinator.deleteMainSession(sessionId)));
-    this.deps.publish(deleted.events);
+    // 这个对话的会话级偏好也一起删（不然还算生效，页面写「已删除的对话」；监督审 f35801d J5），审计只记条数
+    const { deleted, prefs } = this.store.transaction(() => {
+      this.store.launches.deleteForSubtask(session.subtaskId);
+      return { prefs: this.store.preferences.removeOfSession(sessionId), deleted: coordinator.deleteMainSession(sessionId) };
+    });
+    if (prefs.count) this.store.audit.append('user', 'pref.delete', sessionId, `session:${prefs.count}`);
+    this.deps.publish([...prefs.events, ...deleted.events]);
     return { nextSessionId: landingSession(this.store, session.workspaceId, this.deps.publish).sessionId };
   }
 

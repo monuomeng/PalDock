@@ -163,3 +163,66 @@ describe('偏好页：按钮、改字、通知时段', () => {
     expect(() => service.rule({ id: style.id, expectedVersion: style.version, from: '09:00', to: '10:00', days: 'every', tier: 'quiet' })).toThrow('只有生效或暂停的通知时段能改');
   });
 });
+
+describe('偏好页：监督审 f35801d 的 J1、J2、J3、J5、J14', () => {
+  const quiet = (from: string, to: string) => ({ kind: 'notify' as const, topic: 'notify.quiet' as const, rule: { v: 1, from, to, days: 'every', tier: 'quiet' } as const });
+
+  it('J1 暂停着的通知时段改时段：还是暂停、不顶别的；恢复时按新存一条算，重叠的生效规则被顶掉并点名', async () => {
+    const { service, db, add } = await setup();
+    const morning = add('每天 09:00–12:00 按安静工作处理', quiet('09:00', '12:00'));
+    const paused = add('每天 14:00–16:00 按安静工作处理', { ...quiet('14:00', '16:00'), status: 'paused' });
+    expect(service.rule({ id: paused.id, expectedVersion: paused.version, from: '10:00', to: '13:00', days: 'every', tier: 'quiet' }).receipt).toBe('改好了：每天 10:00–13:00 按安静工作处理。');
+    const edited = db.preferences.all().find((p) => p.text === '每天 10:00–13:00 按安静工作处理')!;
+    expect(edited.status).toBe('paused');
+    expect(db.preferences.get(morning.id)!.status).toBe('active');
+    expect(service.act(edited.id, edited.version, 'resume').receipt).toBe('「每天 10:00–13:00 按安静工作处理」恢复了。原来的「每天 09:00–12:00 按安静工作处理」和它时段重叠，不再算了。');
+    expect(db.preferences.get(morning.id)!.status).toBe('superseded');
+    expect(db.preferences.active().map((p) => p.text)).toEqual(['每天 10:00–13:00 按安静工作处理']);
+  });
+
+  it('J2 一样的不出两条：确认和生效同字的候选、改字改成别的一条、加一模一样的时段、什么都没改', async () => {
+    const { service, db, add, a } = await setup();
+    const kept = add('汇报先给结论', { scope: 'project', workspaceId: a.id });
+    const cand = add('汇报先给结论', { scope: 'project', workspaceId: a.id, status: 'candidate', source: 'inferred' });
+    expect(service.act(cand.id, cand.version, 'confirm').receipt).toBe('这条已经记着了：「汇报先给结论」。偏好页能改、暂停或删。');
+    expect(db.preferences.get(cand.id)).toBeUndefined();
+    const other = add('用表格对比', { scope: 'project', workspaceId: a.id });
+    expect(() => service.editText(other.id, other.version, '汇报先给结论')).toThrow('已经有一条一样的了');
+    expect(service.editText(kept.id, kept.version, ' 汇报先给结论 ').receipt).toBe('没有改动。');
+    const rule = add('每天 09:00–12:00 按安静工作处理', quiet('09:00', '12:00'));
+    expect(service.rule({ workspaceId: null, from: '09:00', to: '12:00', days: 'every', tier: 'quiet' }).receipt).toBe('这条已经有了：每天 09:00–12:00 按安静工作处理。');
+    expect(service.rule({ id: rule.id, expectedVersion: rule.version, from: '09:00', to: '12:00', days: 'every', tier: 'quiet' }).receipt).toBe('没有改动。');
+    expect(db.preferences.get(rule.id)).toMatchObject({ status: 'active', version: rule.version });
+    expect(db.preferences.all()).toHaveLength(3);
+  });
+
+  it('J3 候选不能改字（页面和 pref_update 都拒），页面上候选没有「改字」', async () => {
+    const { service, db, add } = await setup();
+    const cand = add('喜欢表格', { status: 'candidate', source: 'inferred' });
+    expect(() => service.editText(cand.id, cand.version, '喜欢用表格')).toThrow('候选先确认，再改字');
+    expect(service.page('all').candidates[0]).toMatchObject({ canEditText: false, expired: false });
+    expect(db.preferences.get(cand.id)!.text).toBe('喜欢表格');
+  });
+
+  it('J14 改字带权限词回执加那句；「先别催」不能暂停；过期由宿主给布尔值', async () => {
+    const { service, add } = await setup();
+    const style = add('汇报简短');
+    expect(service.editText(style.id, style.version, '推送前先问我').receipt).toBe('改好了：「推送前先问我」（原来是「汇报简短」）。偏好只影响我怎么说话和提醒，审批和权限照旧按规则走。');
+    const hold = add('今天别催我', { kind: 'notify', topic: 'notify.hold', rule: { v: 1, what: 'reminders' }, validUntil: new Date(2026, 11, 19).toISOString() });
+    expect(() => service.act(hold.id, hold.version, 'pause')).toThrow('「先别催」不能暂停，不要了就删');
+    const old = add('今天回复短一点', { validUntil: new Date(2026, 11, 18, 9).toISOString() });
+    expect(service.page('all').expired.map((i) => [i.id, i.expired])).toEqual([[old.id, true]]);
+  });
+
+  it('J5 仓库：按对话删会话级偏好（各种状态），每条一个删除事件（删对话那一步见 p3-coordinator）', async () => {
+    const { db, add, a } = await setup();
+    const session = db.coordinator.createMainSession(a.id, '要删的对话').record.sessionId;
+    add('这个对话里用表格', { scope: 'session', sessionId: session });
+    add('这个对话里先给结论', { scope: 'session', sessionId: session, status: 'paused' });
+    add('长期的', {});
+    const removed = db.transaction(() => db.preferences.removeOfSession(session));
+    expect(removed.count).toBe(2);
+    expect(removed.events.map((e) => e.type)).toEqual(['preference.changed', 'preference.changed']);
+    expect(db.preferences.all().map((p) => p.text)).toEqual(['长期的']);
+  });
+});

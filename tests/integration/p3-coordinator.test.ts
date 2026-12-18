@@ -745,7 +745,14 @@ describe('会话管理（2026-11-30，仿 Claude 侧边栏）', () => {
 
     // 删之前：协调助手那一轮的快照里有你的原话
     expect(store.launches.get(run.request.runId)!.segments.find((x) => x.kind === 'wake')!.body).toBe('你的消息：给登录页加「记住我」');
+    // 这个对话的会话级偏好跟着删（P5-04，监督审 f35801d J5）；别的对话的留着
+    const pref = (sessionId: string, text: string) => store.preferences.create({ scope: 'session', sessionId, kind: 'style', text, status: 'active', source: 'own_words' }).record;
+    pref(other.sessionId, '这个对话里用表格');
+    const kept = pref(session.sessionId, '那个对话里先给结论');
     expect(coordinator.deleteSession(other.sessionId)).toEqual({ nextSessionId: session.sessionId });
+    expect(store.preferences.all().map((p) => p.id)).toEqual([kept.id]);
+    expect(store.db.all(`SELECT result FROM audit_log WHERE action = 'pref.delete' AND target = ?`, other.sessionId)).toEqual([{ result: 'session:1' }]);
+    expect(events.filter((e) => e.type === 'preference.changed')).toHaveLength(1);
     expect(store.coordinator.getMainSession(other.sessionId)).toBeUndefined();
     // 快照随对话删掉，没人引用的正文也清掉
     expect(store.launches.get(run.request.runId)).toBeUndefined();

@@ -44,6 +44,7 @@ const SQL = {
   remove: `DELETE FROM preferences WHERE id = ? RETURNING ${COLS}`,
   pruneCandidates: `DELETE FROM preferences WHERE status = 'candidate' AND created_at < ? RETURNING ${COLS}`,
   removeAll: `DELETE FROM preferences RETURNING ${COLS}`,
+  removeOfSession: `DELETE FROM preferences WHERE session_id = ? RETURNING ${COLS}`,
 } as const;
 
 type Row = Omit<PreferenceRecord, 'rule'> & { rule: string | null };
@@ -129,6 +130,10 @@ export class PreferenceRepository implements PreferenceStorePort {
 
   removeAll(): { count: number; events: PersistentEvent[] } {
     return this.removeRows(SQL.removeAll);
+  }
+
+  removeOfSession(sessionId: string): { count: number; events: PersistentEvent[] } {
+    return this.removeRows(SQL.removeOfSession, sessionId);
   }
 
   /** 成批真删：每条一个删除事件（不带正文），和删的同一个事务。 */
