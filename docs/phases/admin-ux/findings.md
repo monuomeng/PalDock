@@ -1855,4 +1855,13 @@ Willem 12-14 07:51Z 转来，监督线程在 b2b38bf 上用临时用例复现了
 - **实测到什么程度**：只测了判定这一侧。PowerShell 那一侧是按它的词法规则推的，监督线程和我这里都没有 PowerShell，没实测。
 - **改法**：domain 加一个共用判断 hasConfusableChars（shell-words.ts）。命令里只要有 U+2018 到 U+201F、ASCII 减号以外的破折号类（\p{Pd}）、格式字符（\p{Cf}，零宽、改方向）、行或段分隔符、制表和换行以外的控制字符，就不走放行规则：readOnlyCheck 返回不是只读，testCommandOf 返回不是跑测试，交协调助手判的那条路（决定 83，评估开关后面）按看不见的字符不交。中文字和全角标点（，。（）「」）不受影响。破折号「——」也在拦的范围里，宁可多问。同一处把单独的 `\r` 当换行（readOnlyCheck；testCommandOf 原来就不认带 \r 的）。
 - **用例**：task-grant.test.ts 加了监督那 19 条，加上零宽、改方向、行分隔符、响铃字符、`git status\rgit tag v1`，都判不是只读、不算盘点；中文路径、中文 echo（直引号、全角逗号）、`\r` 隔开的两句只读照旧只读。command-policy.test.ts 加了 tc-probe 那几条和长横线、零宽、行分隔符、单独 \r，都不算跑测试；中文目录的 cd 照旧算。集成测试：调研 Codex 发弯引号收尾的两句，宿主问你或拒绝，审计里没有 allow。改之前这条是挂的。
-- **扫出来、还没改的（等监督定）**：classifyCommand（push、merge、改历史、装依赖、删除、碰项目外的判断）、isGitWrite、remoteChangeOf 都按原文读，引号一包就认不出。Claude 写角色在自己目录里，这几条认不出就是直接放行。直引号也一样：`git 'push' origin main`、`g'it' push` 判成 run_command_in_worktree，isGitWrite 也说不是写；`rm ‘/etc/x’` 判成目录里（直引号的 `rm '/etc/x'` 认得出是外面）；`npm ‘install’ x`、`Remove-Item . –Recurse` 也认不出。这些只在判定上测过，没走完整的审批流程。
+- **扫出来的拦截类规则**：classifyCommand、isGitWrite、remoteChangeOf 按原文读，引号一包就认不出，直引号也一样（`git 'push' origin main` 判成 worktree 里的普通命令，Claude 写角色直接放行）。监督线程当天定了改法，见下一节。
+
+## 拦截类规则按三种读法认（出厂规则，0.4.0 验收修正，2026-12-18 监督线程定）
+
+- **问题**：push、合并、改历史、装依赖、联网、大范围删除、碰项目外（classifyCommand）、git 写（isGitWrite）、远程变更（remoteChangeOf）都按命令原文认。引号包起来、转义拆开、续行拆开的就认不出：`git 'push' origin main`、`g'it' push`、`git pu""sh`、`git p\ush`、`git 'merge' feature`、`git 're'set --hard`，都判成 worktree 里的普通命令。Claude 写角色在自己目录里跑，宿主直接放行；当前工作区方式下 git 写的拒绝也拦不到。`git send-pack origin main` 也一样认不出。子命令位置是变量的（`G=push; git $G origin main`、`git ${X:-push}`、`$v="push"; git $v`）也认不出。弯引号、长横线写的（`git ‘push’`、`rm ‘/etc/x’`、`Remove-Item . –Recurse`）也认不出。影响 8853bdc 及之前所有版本，只在判定上测过；集成测试走了一遍 Claude 开发的审批口。
+- **改法**（监督线程定：只会多拦，不放行任何新东西）：三种读法取并集，任何一种读法命中就算命中。第一种是原文；第二种去引号（内容留下）、去转义（`\x`、反引号、`^`）、接上续行；第三种先把弯引号换成直引号、ASCII 以外的破折号类换成减号，再按第二种读。共用的 commandReadings 在 shell-words.ts。碰项目外的原因码：原文没碰到、别的读法才碰到的，记 dequoted。git 子命令位置是 `$`、`%` 开头的（变量或替换）按推送处理，isGitWrite 也算写；`-C $DIR`、`-c x=$P` 这种值在参数位置的照旧。PUSH 加了 send-pack，isGitWrite 的写子命令也加了它。
+- **不多拦的**：不是「有弯引号就整条问」。中文提交说明里的 “” 和 —— 不会多出卡片（`git commit -m "修复“今天”的判断 —— 见说明"` 照旧放行，有用例钉住）。
+- **多拦了一点的**：去引号那种读法会把引号里开头的词也读出来，比如 `git commit -m "push later"` 现在判成推送。原文读法本来就会误伤提交说明里前面有空格的 push、merge（`-m "fix push"`），现在引号里第一个词也算。误伤只会多一次审批。远程变更这边，`node -e "require('child_process').execSync('npm publish')"` 现在认得出了，原来在认不出的单子里，已经移到认得出的用例里。
+- **用例**：监督的探测表 82 条（cc-probe-8853bdc），原来认得出的一条没退步，认不出的 15 条现在都认得出。command-policy.test.ts 加了这些写法和弯引号、长横线写的，还有不多拦的那几条。remote-change.test.ts 加了弯引号、引号拆开的 gh、npm、curl。集成测试：Claude 开发在自己的 worktree 里发 `git 'push' origin main` 等 7 条，宿主都不直接放行，审计里没有 allow；中文提交说明那条照旧放行。改之前这条是挂的。
+- **已知限制**（判定上测过）：子命令拆成两半放进变量的（`a=pu; b=sh; git $a$b`）因为子命令位置是变量，按推送拦住了。认不出的：程序名本身放进变量的（`x=git; $x push`、`g=$(echo git); $g push`），用 `-c alias.p=push` 起别名再调的（`git -c alias.p=push p origin main`）。脚本、别的程序里再拼出来的照旧只看文本。
