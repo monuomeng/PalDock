@@ -146,7 +146,7 @@ export class ChannelService {
       presence: () => this.presence,
       attached: (p) => this.hub.isAttached(p),
       ...(deps.approvals ? { approvals: deps.approvals } : {}),
-      ...(deps.delivery ? { quiet: () => deps.delivery?.()?.quiet() ?? false } : {}),
+      ...(deps.delivery ? { quiet: (workspaceId: string | null) => deps.delivery?.()?.quiet(workspaceId) ?? false } : {}),
     });
   }
 

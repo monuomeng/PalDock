@@ -52,7 +52,7 @@ beforeEach(async () => {
     attached: () => true,
     now: () => new Date(nowMs),
     limits: P2_DEFAULTS,
-    quiet: () => delivery.quiet(),
+    quiet: (workspaceId) => delivery.quiet(workspaceId),
   });
   // 一个已绑定的单聊（提醒目标）
   const ref = { provider: 'telegram' as const, account: 'bot', tenant: '', chatId: 'c1', threadKey: '', kind: 'dm' as const };
@@ -112,6 +112,25 @@ describe('「需要你做」卡片的提醒：桌面对话', () => {
     expect(sent).toHaveLength(0);
     delivery.end();
     expect(interrupts.at(-1)!.body).toContain('在等你 1 件：在你那边跑一段查询');
+  });
+
+  it('项目的通知时段只压那个项目的事（P5-04 K3）：时段里这个项目的卡片不升级到单聊，别的项目照常；时段结束后按等待时间照常升级', () => {
+    const now = new Date(nowMs);
+    const hm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    store.preferences.create({ scope: 'project', workspaceId: main.workspaceId, kind: 'notify', status: 'active', source: 'own_words', topic: 'notify.quiet', rule: { v: 1, from: hm(new Date(nowMs - 30 * 60_000)), to: hm(new Date(nowMs + 30 * 60_000)), days: 'every', tier: 'quiet' }, text: '这个项目这一小时按安静工作处理' });
+    expect(delivery.quiet(main.workspaceId)).toBe(true);
+    expect(delivery.quiet(null)).toBe(false);
+    const other = store.tasks.ensureWorkspace('other', 'D:/other');
+    const otherMain = store.coordinator.createMainSession(other.id, '会话 2').record;
+    away();
+    const mine = card();
+    const theirs = card({ workspaceId: other.id, taskId: otherMain.taskId, sessionId: otherMain.sessionId, title: '别的项目的卡片' });
+    nowMs += 10 * 60_000;
+    notifier.escalate();
+    expect(sent.map((s) => s.subject)).toEqual([`action:${theirs.id}`]);
+    nowMs = now.getTime() + 31 * 60_000;
+    notifier.escalate();
+    expect(sent.map((s) => s.subject)).toEqual([`action:${theirs.id}`, `action:${mine.id}`]);
   });
 
   it('你不在电脑前：发一条到已绑定的单聊（标题、步骤、内容、发回什么，回复要到电脑上）；同一张卡片只发一次，发送失败也不重发', () => {

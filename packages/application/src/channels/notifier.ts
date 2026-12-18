@@ -51,9 +51,15 @@ export interface NotifierDeps {
   approvalGroupMs?: number;
   /** 协调助手在对话里问你的问题（0.3.8）：外部会话里的按钮按远程审批等级。 */
   approvals?: () => ApprovalConversation | undefined;
-  /** 免打扰在生效（P4-09）：要你决定的事留在会话，不升级到单聊。 */
-  quiet?: () => boolean;
+  /**
+   * 免打扰在生效（P4-09）：要你决定的事留在会话，不升级到单聊。按事项所在的项目问（P5-04 K3：项目的通知时段只管那个项目）；
+   * null 问的是管所有项目的（手动的、长期的规则）。
+   */
+  quiet?: (workspaceId: string | null) => boolean;
 }
+
+/** 这件事所在的项目此刻在免打扰里（不升级到单聊）。 */
+type QuietAt = (workspaceId: string | null | undefined) => boolean;
 
 /** 从外部建的任务在这些节点通知来源会话。 */
 const NOTIFY_STATUSES = new Set<SubtaskStatus>(['running', 'review', 'blocked', 'failed', 'succeeded', 'cancelled']);
@@ -230,10 +236,10 @@ export class ChannelNotifier {
   }
 
   /** 计划确认卡片：和审批同一套升级规则；L0 不发，L1 遇到带检查命令的计划只提醒、不放确认按钮。 */
-  private escalatePlans(targets: ConversationRecord[], providers: ChannelProvider[], presence: DesktopPresence, nowMs: number): void {
+  private escalatePlans(quietAt: QuietAt, targets: ConversationRecord[], providers: ChannelProvider[], presence: DesktopPresence, nowMs: number): void {
     const { store } = this.deps;
     for (const c of this.channels.planEscalationCandidates()) {
-      if (c.remoteApprovalLevel === 'L0') continue;
+      if (c.remoteApprovalLevel === 'L0' || quietAt(store.tasks.getTask(c.plan.taskId)?.workspaceId)) continue;
       const preflight = store.plans.preflight(c.plan.id);
       // 开工预检还没查完：等结果出来再发（问题和选项要在同一张卡片上）
       if (preflight?.status === 'pending') continue;
@@ -343,22 +349,23 @@ export class ChannelNotifier {
     // 先看有没有可发的单聊（便宜的查询），没有时不做联表扫描
     const targets = this.escalationTargets();
     if (targets.length === 0) return;
-    // 免打扰期间不升级；结束后按等待时间照常升级（例外里的阻塞由 DeliveryService 发）
-    if (this.deps.quiet?.()) return;
+    // 免打扰期间不升级；结束后按等待时间照常升级（例外里的阻塞由 DeliveryService 发）。项目的时段只压那个项目的事（K3）
+    if (this.deps.quiet?.(null)) return;
+    const quietAt = this.quietCheck();
     const presence = this.deps.presence();
     const nowMs = this.deps.now().getTime();
     this.trackQuestionDelivery();
     // 已经在对话里问过（问题还开着、没有投递失败）的审批只通知那一次，不再另外外发
     const candidates = this.channels
       .escalationCandidates()
-      .filter((c) => !this.askedInConversation(c.approval.questionId))
+      .filter((c) => !this.askedInConversation(c.approval.questionId) && !quietAt(this.deps.store.tasks.getTask(c.taskId)?.workspaceId))
       .filter((c) => shouldEscalateApproval(Date.parse(c.approval.requestedAt), nowMs, presence, this.limits.escalationWaitMs));
     const providers = [...new Set(targets.map((t) => t.provider))] as ChannelProvider[];
-    this.escalateNotices(targets, providers, presence, nowMs);
-    this.escalatePlans(targets, providers, presence, nowMs);
-    this.escalateQuestions(targets, presence, nowMs);
-    this.escalateActions(targets, presence, nowMs);
-    this.escalateDecisions(targets, presence, nowMs);
+    this.escalateNotices(quietAt, targets, providers, presence, nowMs);
+    this.escalatePlans(quietAt, targets, providers, presence, nowMs);
+    this.escalateQuestions(quietAt, targets, presence, nowMs);
+    this.escalateActions(quietAt, targets, presence, nowMs);
+    this.escalateDecisions(quietAt, targets, presence, nowMs);
     // 同一组的审批合在一起发一条；组还在收（第一条到达后不到 approvalGroupMs）时先不发，免得拆成几条
     const groupMs = this.deps.approvalGroupMs ?? P1_DEFAULTS.approvalGroupMs;
     const groups = new Map<string, EscalationCandidate[]>();
@@ -382,10 +389,21 @@ export class ChannelNotifier {
     }
   }
 
+  /** 这一趟升级里按项目问免打扰（同一个项目只问一次）。 */
+  private quietCheck(): QuietAt {
+    const known = new Map<string, boolean>();
+    return (workspaceId) => {
+      if (!workspaceId || !this.deps.quiet) return false;
+      if (!known.has(workspaceId)) known.set(workspaceId, this.deps.quiet(workspaceId));
+      return known.get(workspaceId)!;
+    };
+  }
+
   /** 协调助手的通知：和审批同一套升级规则（桌面没人看、锁屏、空闲）；在桌面看过的不再外发。每条只外发一次。 */
-  private escalateNotices(targets: ConversationRecord[], providers: ChannelProvider[], presence: DesktopPresence, nowMs: number): void {
+  private escalateNotices(quietAt: QuietAt, targets: ConversationRecord[], providers: ChannelProvider[], presence: DesktopPresence, nowMs: number): void {
     const { coordinator } = this.deps.store;
     for (const notice of coordinator.unescalatedNotices()) {
+      if (quietAt(coordinator.getMainSession(notice.sessionId)?.workspaceId)) continue;
       if (!shouldEscalateApproval(Date.parse(notice.createdAt), nowMs, presence, this.limits.escalationWaitMs)) continue;
       this.deps.store.transaction(() => {
         const event = coordinator.markNoticeEscalated(notice.id, providers);
@@ -505,11 +523,11 @@ export class ChannelNotifier {
    * 桌面对话里的卡片：你不在电脑前（锁屏、空闲、或几分钟没处理）时发一条到已绑定的单聊；同一张卡片只发一次。
    * 发过之后等了 24 小时还没回：再发一条提醒，也只一次（还没发过第一条的先发第一条，不一次连发两条）。
    */
-  private escalateActions(targets: ConversationRecord[], presence: DesktopPresence, nowMs: number): void {
+  private escalateActions(quietAt: QuietAt, targets: ConversationRecord[], presence: DesktopPresence, nowMs: number): void {
     const stale = new Set(staleUserActions(this.deps.store, nowMs).map((a) => a.id));
     for (const action of this.deps.store.userActions.allOpen()) {
       // 连着外部聊天的对话：卡片已经当场发到那个聊天（24 小时的提醒见 remindLinkedActions）
-      if (this.channels.conversationOfMainSession(action.sessionId)) continue;
+      if (this.channels.conversationOfMainSession(action.sessionId) || quietAt(action.workspaceId)) continue;
       if (!shouldEscalateApproval(Date.parse(action.createdAt), nowMs, presence, this.limits.escalationWaitMs)) continue;
       const first = actionSubject(action.id);
       const tried = (subject: string) => targets.some((c) => this.actionTried(c, subject));
@@ -545,10 +563,10 @@ export class ChannelNotifier {
   }
 
   /** 桌面对话里交给你的一步：你不在电脑前（锁屏、空闲、或几分钟没处理）时发一条到已绑定的单聊，只发一次。 */
-  private escalateDecisions(targets: ConversationRecord[], presence: DesktopPresence, nowMs: number): void {
+  private escalateDecisions(quietAt: QuietAt, targets: ConversationRecord[], presence: DesktopPresence, nowMs: number): void {
     const { store } = this.deps;
     for (const item of store.attention.list()) {
-      if (item.kind !== 'review' || !item.stuck || !item.subtaskId) continue;
+      if (item.kind !== 'review' || !item.stuck || !item.subtaskId || quietAt(item.workspaceId)) continue;
       const origin = store.coordinator.originSession(item.taskId);
       if (origin && this.channels.conversationOfMainSession(origin.sessionId)) continue;
       if (!shouldEscalateApproval(Date.parse(item.since), nowMs, presence, this.limits.escalationWaitMs)) continue;
@@ -601,9 +619,9 @@ export class ChannelNotifier {
   }
 
   /** 桌面对话里的问题：你不在电脑前（锁屏、空闲、或几分钟没处理）时，发一条问题卡片到已绑定的单聊，只发一次。 */
-  private escalateQuestions(targets: ConversationRecord[], presence: DesktopPresence, nowMs: number): void {
+  private escalateQuestions(quietAt: QuietAt, targets: ConversationRecord[], presence: DesktopPresence, nowMs: number): void {
     for (const q of this.deps.store.questions.allOpen()) {
-      if (q.delivery !== 'desktop' || q.escalatedAt) continue;
+      if (q.delivery !== 'desktop' || q.escalatedAt || quietAt(this.deps.store.coordinator.getMainSession(q.sessionId)?.workspaceId)) continue;
       if (!shouldEscalateApproval(Date.parse(q.createdAt), nowMs, presence, this.limits.escalationWaitMs)) continue;
       if (!this.deps.store.questions.markEscalated(q.id)) continue;
       for (const conversation of targets) this.sendQuestion(conversation, q.id);
