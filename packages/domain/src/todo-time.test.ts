@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { advanceOf, cnNumber, dueFire, nextFire, parseAdvance, parseWhen, recurrenceText, whenText, type Recurrence } from './todo-time.js';
+import { advanceOf, cnNumber, dueFire, localMinute, nextFire, nowText, parseAdvance, parseLocalMinute, parseWhen, recurrenceProblem, recurrenceText, whenText, type Recurrence } from './todo-time.js';
 
 // 时间都按本机时区算：用例钉在一个没有夏令时的时区，夏令时那几条单独换时区
 const savedTz = process.env.TZ;
@@ -262,4 +262,38 @@ describe('回执里的写法', () => {
     expect(recurrenceText({ every: 'workday', at: '08:30' })).toBe('每个工作日 08:30');
     expect(recurrenceText({ every: 'week', weekday: 7, at: '20:00' })).toBe('每周日 20:00');
   });
+});
+
+describe('本机时间的写法（待办工具用）', () => {
+  afterAll(() => useTz('Asia/Shanghai'));
+
+  it('读写「YYYY-MM-DD HH:MM」；写法不对、没有这一天的不认', () => {
+    useTz('Asia/Shanghai');
+    expect(localMinute(parseLocalMinute('2026-12-18 14:30')!)).toBe('2026-12-18 14:30');
+    expect(parseLocalMinute('2026-12-18 14:30')!.toISOString()).toBe('2026-12-18T06:30:00.000Z');
+    for (const bad of ['2026-12-18T14:30', '2026-12-18 14:30+08:00', '2026-02-30 09:00', '2026-12-18 24:00', '2026-12-18', '明天 9:00']) expect(parseLocalMinute(bad)).toBeNull();
+    expect(nowText(parseLocalMinute('2026-12-18 14:30')!)).toBe('2026-12-18（周五）14:30，本机时间');
+  });
+
+  it('夏令时：跳过的 02:30 推到 03:00，重复的 01:30 是第一次', () => {
+    useTz('America/New_York');
+    expect(localMinute(parseLocalMinute('2027-03-14 02:30')!)).toBe('2027-03-14 03:00');
+    expect(parseLocalMinute('2027-11-07 01:30')!.toISOString()).toBe('2027-11-07T05:30:00.000Z');
+  });
+});
+
+describe('周期规则校验（工具交来的）', () => {
+  it.each([
+    [{ every: 'day', at: '08:00' }, null],
+    [{ every: 'workday', at: '09:30' }, null],
+    [{ every: 'week', at: '20:00', weekday: 7 }, null],
+    [{ every: 'month', at: '09:00', monthday: 31 }, null],
+    [{ every: 'day', at: '8:00' }, 'at 写成 HH:MM（本机时间）'],
+    [{ every: 'day', at: '24:00' }, 'at 写成 HH:MM（本机时间）'],
+    [{ every: 'week', at: '20:00' }, '只有每周的要写 weekday（1 周一 … 7 周日）'],
+    [{ every: 'day', at: '20:00', weekday: 3 }, '只有每周的要写 weekday（1 周一 … 7 周日）'],
+    [{ every: 'week', at: '20:00', weekday: 8 }, 'weekday 是 1 到 7'],
+    [{ every: 'month', at: '09:00' }, '只有每月的要写 monthday（1 到 31）'],
+    [{ every: 'month', at: '09:00', monthday: 0 }, 'monthday 是 1 到 31'],
+  ] as [Recurrence, string | null][])('%j → %s', (rule, want) => expect(recurrenceProblem(rule)).toBe(want));
 });

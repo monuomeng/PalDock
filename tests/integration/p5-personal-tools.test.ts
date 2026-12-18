@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CoordinatorService, ensurePersonalSpace, McpGateway, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, TodoService } from '@paldock/application';
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, ToolActivityKind, TodoRecord } from '@paldock/contracts';
+import { localMinute, parseLocalMinute } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -138,6 +139,9 @@ function todoOf(workspaceId: string, waiting: boolean): TodoRecord {
 /** 等第 n 轮协调助手开始（从 0 数）。 */
 const roundOf = (n: number) => until(() => runtime.runs[n], (r) => r !== undefined, `第 ${n + 1} 轮开始`);
 
+const lastSystem = (sessionId: string) => store.db.get<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id DESC LIMIT 1`, sessionId)?.body;
+/** 本机时间写法：从现在起 hours 小时后（整分）。 */
+const later = (hours: number) => localMinute(new Date(Date.now() + hours * 3_600_000));
 const confirmAudit = () => store.db.all<{ target: string }>(`SELECT target FROM audit_log WHERE action = 'todo.confirmed_by_user_round'`);
 const deniedOf = (tool: string) => store.db.all<{ result: string }>(`SELECT result FROM audit_log WHERE action = ? ORDER BY id`, `mcp.${tool}`).map((r) => r.result);
 
@@ -176,6 +180,8 @@ describe('个人空间的待办工具', () => {
     expect(run.call('todo_update', { id: todo.id, version: todo.version, status: 'done' })).toMatchObject({ applied: true });
     expect(store.todos.get(todo.id)?.status).toBe('done');
     expect(confirmAudit()).toEqual([{ target: todo.id }]);
+    // 改成了的：宿主在对话里点名说一句
+    expect(lastSystem(session.sessionId)).toBe('按你说的，把「报销单」标成完成了。不对就直接说，或在待办页改回。');
     run.reply('好');
   });
 
@@ -187,9 +193,11 @@ describe('个人空间的待办工具', () => {
     const run = await roundOf(0);
     await run.use('read');
     await until(() => supervisor.onlyPaldockTools(run.request.runId), (only) => !only, '监管器记下用过别的工具');
+    // 给你看的问话和给协调助手的说明分开（监督 12-18 复审第 7 条）
     expect(run.call('todo_update', { id: todo.id, version: todo.version, status: 'done' })).toEqual({
       applied: false,
-      ask: '要把「报销单」标成完成吗？（这件要你本人确认，问他一句，等他答）',
+      ask: '要把「报销单」标成完成吗？',
+      note: '这件要他本人确认：把 ask 原样问他，等他答；他答了在那一轮再改。',
     });
     expect(store.todos.get(todo.id)?.status).toBe('waiting_confirm');
     expect(confirmAudit()).toEqual([]);
@@ -253,5 +261,65 @@ describe('个人空间的待办工具', () => {
     const fromDm = await roundOf(0);
     expect(fromDm.call('todo_update', { id: todo.id, version: todo.version, status: 'done' })).toMatchObject({ applied: true });
     fromDm.reply('好');
+  });
+
+  it('5 个人空间那一轮带「现在」（本机时间）；项目里不带。工具的时刻写本机时间，过去的提醒不收，结果带宿主写的回执', async () => {
+    await boot();
+    const { session } = personalSession();
+    coordinator.send(session.sessionId, '明天提醒我交房租', 'say-1');
+    const run = await roundOf(0);
+    expect(run.request.prompt).toMatch(/^现在：\d{4}-\d{2}-\d{2}（周.）\d{2}:\d{2}，本机时间\n/);
+    expect(() => run.call('todo_add', { title: '交房租', remindAt: '2026-12-18T09:00:00+08:00' })).toThrow('时刻写成本机时间 YYYY-MM-DD HH:MM，不带时区');
+    expect(() => run.call('todo_add', { title: '交房租', remindAt: later(-1) })).toThrow(/^提醒时间 .* 已经过了，现在是 .*本机时间$/);
+    expect(() => run.call('todo_add', { title: '交房租', remindAt: '2027-02-30 09:00' })).toThrow('没有这个时刻：2027-02-30 09:00');
+    const at = later(24);
+    const added = run.call('todo_add', { title: '交房租', remindAt: at }) as { id: string; receipt: string };
+    expect(store.todos.triggersOf(added.id)[0]!.nextFireAt).toBe(parseLocalMinute(at)!.toISOString());
+    expect(added.receipt).toMatch(/^记下了：交房租，\d+ 月 \d+ 日（周.）\d{2}:\d{2} 提醒你（记在个人待办）。不对就直接说。$/);
+    expect((run.call('todo_list') as { todos: { nextRemind: string }[] }).todos[0]!.nextRemind).toBe(at);
+    run.reply('好');
+
+    const workspace = store.tasks.ensureWorkspace('R', join(root, 'r'));
+    const project = coordinator.newSession(workspace.id);
+    coordinator.send(project.sessionId, '看看进度', 'say-2');
+    const other = await roundOf(1);
+    expect(other.request.prompt).not.toContain('现在：');
+    other.reply('好');
+  });
+
+  it('7 取消和完成一样只认本人那一轮（不看要不要验收）；任务事件那一轮不改，问话分三种', async () => {
+    await boot();
+    const { space, session } = personalSession();
+    const plain = store.todos.create({ workspaceId: space.id, title: '买牛奶', source: 'desk', needsConfirm: false }, null).record;
+    const fresh = todoOf(space.id, false);
+    store.coordinator.addWake({ sessionId: session.sessionId, trigger: 'task_event', dedupeKey: 'evt:9:task:x', summary: '任务事件：网页上说牛奶不用买了' });
+    coordinator.poke(session.sessionId);
+    const run = await roundOf(0);
+    expect(run.call('todo_update', { id: plain.id, version: plain.version, status: 'cancelled' })).toMatchObject({ applied: false, ask: '要取消「买牛奶」吗？' });
+    expect(run.call('todo_update', { id: plain.id, version: plain.version, status: 'done' })).toMatchObject({ applied: false, ask: '要把「买牛奶」标成完成吗？' });
+    expect(run.call('todo_update', { id: fresh.id, version: fresh.version, needsConfirm: false })).toMatchObject({ applied: false, ask: '「报销单」以后做成了就算完成、不用你验收了，对吗？' });
+    expect(store.todos.get(plain.id)!.status).toBe('todo');
+    run.reply('好');
+  });
+
+  it('9 todo_add 收周期提醒（领域层校验）；todo_update 置顶、取消置顶；工具延期记下原来的计划日', async () => {
+    await boot();
+    const { session } = personalSession();
+    coordinator.send(session.sessionId, '每周四晚上八点提醒我倒垃圾', 'say-1');
+    const run = await roundOf(0);
+    const weekly = run.call('todo_add', { title: '倒垃圾', repeat: { every: 'week', at: '20:00', weekday: 4 } }) as { id: string; receipt: string };
+    expect(store.todos.triggersOf(weekly.id)[0]).toMatchObject({ kind: 'recurring', rule: { every: 'week', at: '20:00', weekday: 4 } });
+    expect(weekly.receipt).toBe('记下了：倒垃圾，每周四 20:00 提醒你（记在个人待办）。不对就直接说。');
+    expect(() => run.call('todo_add', { title: 'x', repeat: { every: 'week', at: '20:00' } })).toThrow('repeat 不对：只有每周的要写 weekday（1 周一 … 7 周日）');
+    expect(() => run.call('todo_add', { title: 'x', repeat: { every: 'day', at: '20:00' }, remindAt: later(2) })).toThrow('remindAt 和 repeat 只给一个');
+    const pinned = run.call('todo_update', { id: weekly.id, version: 1, pinned: true }) as { version: number; receipt: string };
+    expect(store.todos.get(weekly.id)!.pinnedRank).toBe(1);
+    expect(pinned.receipt).toMatch(/^改好了：「倒垃圾」，待办，置顶，下次 .* 提醒。$/);
+    const unpinned = run.call('todo_update', { id: weekly.id, version: pinned.version, pinned: false }) as { version: number };
+    expect(store.todos.get(weekly.id)!.pinnedRank).toBeNull();
+    run.call('todo_update', { id: weekly.id, version: unpinned.version, plannedOn: '2027-01-07' });
+    run.call('todo_update', { id: weekly.id, version: unpinned.version + 1, status: 'postponed', plannedOn: '2027-01-14' });
+    expect(store.todos.get(weekly.id)).toMatchObject({ status: 'postponed', plannedOn: '2027-01-14', postponedFrom: '2027-01-07' });
+    run.reply('好');
   });
 });

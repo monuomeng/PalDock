@@ -246,8 +246,14 @@ export function captureReceipt(c: Capture, place: string, now: Date): string {
     const who = c.notify === 'group' ? '到时在群里提醒大家' : '提醒你';
     parts.push(c.rule ? `${recurrenceText(c.rule)} ${who}` : `${whenText(c.at!, now)} ${who}`);
     if (c.rule?.every === 'month' && c.rule.monthday! > 28) parts.push(`没有 ${c.rule.monthday} 号的月份按当月最后一天`);
-  }
+  } else if (c.plannedOn || c.dueAt) parts.push('没设提醒');
   return `${parts.join('，')}（记在${place}）。不对就直接说。`;
+}
+
+/** 群里说的「提醒我」：群里只回时间不回事（时间读错了他看得见），事在单聊或桌面看。 */
+export function groupPersonalReceipt(c: RemindCapture, now: Date): string {
+  const when = c.rule ? recurrenceText(c.rule) : whenText(c.at!, now);
+  return `记下了，${when} 在单聊或桌面提醒你，记在你的个人待办里。不对就直接说。`;
 }
 
 /** 对已有待办的固定说法（零模型操作表）。query：说的是哪一条，由调用方去对；对上两条以上不猜。 */

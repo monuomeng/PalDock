@@ -206,6 +206,18 @@ export class ChannelService {
     return targets.length > 0;
   }
 
+  /**
+   * 只发一个单聊（到点提醒，P5-03）：来源那个单聊；来源是群，发同一渠道的单聊；来源不在了或在桌面记的，发最近用过的。
+   * 没有可发的返回 false。
+   */
+  toOnePhone(card: Card, subject: string, origin: string | null): boolean {
+    const from = origin ? this.deps.store.channels.getConversation(origin) : undefined;
+    const target = pickPhone(this.notifier.escalationTargets(), from);
+    if (!target) return false;
+    this.send(target, card, subject);
+    return true;
+  }
+
   /** 发一条消息到指定的外部聊天（群提醒用，P5-03）；聊天不在了返回 false。 */
   toConversation(conversationId: string, card: Card, subject: string): boolean {
     const conversation = this.deps.store.channels.getConversation(conversationId);
@@ -328,4 +340,10 @@ export class ChannelService {
     });
     this.deps.publish(change.events);
   }
+}
+
+/** 只发一个单聊时发哪个：来源那个单聊；来源是群，同一渠道的单聊；否则最近用过的。targets 是可发的已绑定单聊。 */
+export function pickPhone(targets: readonly ConversationRecord[], from: Pick<ConversationRecord, 'id' | 'provider'> | undefined): ConversationRecord | undefined {
+  const recent = [...targets].sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt));
+  return recent.find((c) => c.id === from?.id) ?? recent.find((c) => c.provider === from?.provider) ?? recent[0];
 }

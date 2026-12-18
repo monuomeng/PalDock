@@ -18,7 +18,7 @@ import {
   type UserActionRecord,
   type WakeRecord,
 } from '@paldock/contracts';
-import { isResumeFailure, isUnmetClosed, P3_DEFAULTS, remoteChangeOf, runMachine, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
+import { isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, remoteChangeOf, runMachine, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
@@ -993,6 +993,8 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
       board: boardChanged ? board : null,
       ...(threadId ? {} : { fresh: this.freshContext(session.sessionId, wake) }),
       askSummary,
+      // 个人空间那一轮要记待办、算提醒时间：给它现在的本机时间（项目里不加，那边的提示词不变）
+      ...(project.kind === 'personal' ? { now: nowText(new Date(this.now())) } : {}),
     });
     // 角色说明只在新开会话时给；续用时会话里已经有了
     const instructions = instructionsFor(store, project.id, 'coordinator', undefined, this.coordinatorAgent(project.id).executor);

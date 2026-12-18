@@ -17,6 +17,18 @@ export interface Recurrence {
   monthday?: number;
 }
 
+/** 周期规则合不合契约（只认四种）：合的返回 null，不合的返回说明。工具交来的规则用它校验。 */
+export function recurrenceProblem(rule: Recurrence): string | null {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(rule.at)) return 'at 写成 HH:MM（本机时间）';
+  const weekly = rule.every === 'week';
+  const monthly = rule.every === 'month';
+  if (weekly !== (rule.weekday !== undefined)) return '只有每周的要写 weekday（1 周一 … 7 周日）';
+  if (monthly !== (rule.monthday !== undefined)) return '只有每月的要写 monthday（1 到 31）';
+  if (weekly && !(Number.isInteger(rule.weekday) && rule.weekday! >= 1 && rule.weekday! <= 7)) return 'weekday 是 1 到 7';
+  if (monthly && !(Number.isInteger(rule.monthday) && rule.monthday! >= 1 && rule.monthday! <= 31)) return 'monthday 是 1 到 31';
+  return null;
+}
+
 /** 解析出的一个时间说法。dayOnly：只说了哪天、没说几点（按缺省 09:00）。 */
 export type When = { kind: 'at'; at: Date; dayOnly: boolean } | { kind: 'recurring'; rule: Recurrence };
 
@@ -358,6 +370,26 @@ export function whenText(at: Date, now: Date): string {
   const year = at.getFullYear() === now.getFullYear() ? '' : `${at.getFullYear()} 年 `;
   return `${year}${at.getMonth() + 1} 月 ${at.getDate()} 日（${WEEKDAY_NAME[isoWeekday(at)]}）${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
+
+const LOCAL_MINUTE = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/;
+
+/**
+ * 本机时间的写法「YYYY-MM-DD HH:MM」（待办工具和协调助手用，不带时区）→ 时刻。写法不对、没有这一天返回 null。
+ * 夏令时：跳过的那一段往后推到整点，重复的那一段算第一次（和 todo-time 别处一样）。
+ */
+export function parseLocalMinute(text: string): Date | null {
+  const m = LOCAL_MINUTE.exec(text);
+  if (!m) return null;
+  const [y, mo, d, h, mi] = m.slice(1).map(Number) as [number, number, number, number, number];
+  if (mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo - 1) || h > 23 || mi > 59) return null;
+  return atLocal(y, mo - 1, d, h, mi);
+}
+
+/** 时刻 → 本机时间的写法「YYYY-MM-DD HH:MM」。 */
+export const localMinute = (at: Date): string => `${localDate(at)} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+
+/** 给协调助手的「现在」：「2026-12-18（周五）14:30，本机时间」。 */
+export const nowText = (now: Date): string => `${localDate(now)}（${WEEKDAY_NAME[isoWeekday(now)]}）${pad(now.getHours())}:${pad(now.getMinutes())}，本机时间`;
 
 /** 回执里的周期：「每个工作日 09:00」「每周四 20:00」「每月 5 号 09:00」。 */
 export function recurrenceText(rule: Recurrence): string {

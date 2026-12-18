@@ -2,7 +2,7 @@
  * P5 第一片（离线）：宿主先认的待办、改待办、今天的次序、到点提醒和错过事项汇总、交办任务成功后等你确认。
  * 真实存储 + DeliveryService + TodoService；时间、桌面在线状态、渠道出口由测试控制。
  */
-import { DeliveryService, TodoService, matchOne } from '@paldock/application';
+import { DeliveryService, TodoService, matchOne, pickPhone } from '@paldock/application';
 import type { Card, EphemeralEvent, PersistentEvent, TodoRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -30,6 +30,8 @@ async function setup() {
   store = await openStore(':memory:', now);
   const interrupts: Extract<EphemeralEvent, { type: 'delivery.interrupt' }>[] = [];
   const phone: Card[] = [];
+  /** 到点提醒交给「只发一个单聊」时带的来源聊天。 */
+  const origins: (string | null)[] = [];
   const groups: { conversationId: string; card: Card }[] = [];
   const presence = { uiRunning: true, locked: false, idle: false };
   const publish = (events: PersistentEvent[]) => {
@@ -46,6 +48,7 @@ async function setup() {
     presence: () => presence,
     sessionOfTask: () => undefined,
     toPhone: (card) => (phone.push(card), true),
+    toOnePhone: (card, _subject, origin) => (phone.push(card), origins.push(origin), true),
     now,
   });
   const todos = new TodoService({
@@ -71,7 +74,7 @@ async function setup() {
   };
   const lastSystem = (sessionId: string) => db().db.get<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id DESC LIMIT 1`, sessionId)?.body;
   const allTodos = () => db().todos.allOpen();
-  return { todos, delivery, interrupts, phone, groups, presence, personal, project, personalSession, projectSession, groupConv, say, lastSystem, allTodos, advance: (ms: number) => (nowMs += ms), setNow: (d: Date) => (nowMs = d.getTime()) };
+  return { todos, delivery, interrupts, phone, origins, groups, presence, personal, project, personalSession, projectSession, groupConv, say, lastSystem, allTodos, advance: (ms: number) => (nowMs += ms), setNow: (d: Date) => (nowMs = d.getTime()) };
 }
 
 describe('宿主先认（零模型）', () => {
@@ -89,25 +92,27 @@ describe('宿主先认（零模型）', () => {
     const { say, personalSession, lastSystem, allTodos } = await setup();
     expect(say(personalSession, '帮我记一下明天下午三点和客户开会')).toEqual({ handled: true, note: '宿主记下了待办' });
     expect(allTodos()).toMatchObject([{ title: '和客户开会', plannedOn: '2026-12-18', dueAt: new Date(2026, 11, 18, 15, 0).toISOString() }]);
-    expect(lastSystem(personalSession)).toBe('记下了：和客户开会，12 月 18 日（周五）15:00 的事（记在个人待办）。不对就直接说。');
+    expect(lastSystem(personalSession)).toBe('记下了：和客户开会，12 月 18 日（周五）15:00 的事，没设提醒（记在个人待办）。不对就直接说。');
     expect(say(personalSession, '提醒我周五下午三点前交报告')).toEqual({ handled: false });
     expect(allTodos()).toHaveLength(1);
   });
 
-  it('项目对话里说「提醒我」也记成个人待办；认不出、说不准的交给协调助手', async () => {
-    const { say, projectSession, allTodos, personal } = await setup();
+  it('项目对话里记的归那个项目（监督 12-18 复审第 2 条）；认不出、说不准的交给协调助手', async () => {
+    const { say, projectSession, allTodos, project, lastSystem } = await setup();
     say(projectSession, '记一下周五交报告');
-    expect(allTodos()).toMatchObject([{ title: '交报告', workspaceId: personal.id, plannedOn: '2026-12-18' }]);
+    expect(allTodos()).toMatchObject([{ title: '交报告', workspaceId: project.id, plannedOn: '2026-12-18' }]);
+    expect(lastSystem(projectSession)).toBe('记下了：交报告，12 月 18 日（周五）做，没设提醒（记在项目「R」的待办里）。不对就直接说。');
     expect(say(projectSession, '提醒我8点吃药')).toEqual({ handled: false });
     expect(say(projectSession, '你上次提醒我明天要交报告，这个报告现在谁在写？')).toEqual({ handled: false });
     expect(allTodos()).toHaveLength(1);
   });
 
-  it('群里说「提醒我」：记成个人提醒，群里只回不带事的一句；明说通知大家才记成群提醒', async () => {
+  it('群里说「提醒我」：记成个人提醒，群里只回时间不回事；明说到时通知大家才记成群提醒', async () => {
     const { say, projectSession, allTodos, personal, project, groupConv, lastSystem } = await setup();
     say(projectSession, '提醒我明天去医院复诊', 'feishu');
-    expect(allTodos()).toMatchObject([{ title: '去医院复诊', workspaceId: personal.id, notify: 'me', source: 'feishu', originConversationId: null }]);
-    expect(lastSystem(projectSession)).toBe('记下了，记在你的个人待办里，到时在单聊或桌面提醒你。不对就直接说。');
+    // 渠道里记的都记下来源聊天（到点只发同渠道的一个单聊）；群里只回时间不回事（监督 12-18 复审第 1、10 条）
+    expect(allTodos()).toMatchObject([{ title: '去医院复诊', workspaceId: personal.id, notify: 'me', source: 'feishu', originConversationId: groupConv.id }]);
+    expect(lastSystem(projectSession)).toBe('记下了，12 月 18 日（周五）09:00 在单聊或桌面提醒你，记在你的个人待办里。不对就直接说。');
     say(projectSession, '周五下午三点开会，到时在群里提醒大家', 'feishu');
     expect(allTodos()[1]).toMatchObject({ title: '开会', workspaceId: project.id, notify: 'group', originConversationId: groupConv.id });
     // 群里说的完成之类不认（可能在跟同事说话）
@@ -277,5 +282,114 @@ describe('交办的任务成功了', () => {
     todos.onEvents([succeeded(t1.id), succeeded(t2.id)]);
     expect(db().todos.get(a.id)!.status).toBe('waiting_confirm');
     expect(db().todos.get(b.id)!.status).toBe('done');
+  });
+});
+
+describe('监督 12-18 复审 8189564', () => {
+  const mk = (ws: string, title: string, extra: Partial<TodoRecord> = {}) => db().todos.create({ workspaceId: ws, title, source: 'desk', ...extra }, null).record;
+
+  it('1 到点只交一个单聊，带上来源聊天：单聊里记的是那个单聊，群里记的个人提醒是那个群（同渠道的单聊由渠道挑），桌面记的为空', async () => {
+    const { say, personalSession, projectSession, todos, origins, presence, setNow, groupConv } = await setup();
+    const dm = db().channels.upsertConversation({ provider: 'telegram', account: 'bot', tenant: '', chatId: 'u1', threadKey: '', kind: 'dm' }, null, '单聊');
+    db().channels.setMainSession(dm.id, personalSession);
+    say(personalSession, '提醒我明天下午三点开会', 'telegram');
+    say(projectSession, '提醒我明天下午三点交报告', 'feishu');
+    const desk = db().coordinator.createMainSession(db().todos.allOpen()[0]!.workspaceId, '桌面').record.sessionId;
+    say(desk, '提醒我明天下午三点喝水');
+    presence.idle = true;
+    setNow(new Date(2026, 11, 18, 15, 0));
+    todos.tick();
+    expect(origins.sort()).toEqual([dm.id, groupConv.id, null].sort());
+  });
+
+  it('1 只发一个：来源单聊优先；群来的发同渠道单聊；否则最近用过的；一个都没有返回空', () => {
+    const c = (id: string, provider: 'feishu' | 'telegram', lastSeenAt: string) => ({ id, provider, lastSeenAt }) as never;
+    const fs = c('fs', 'feishu', '2026-12-17T01:00:00Z');
+    const tg = c('tg', 'telegram', '2026-12-17T05:00:00Z');
+    expect(pickPhone([fs, tg], { id: 'fs', provider: 'feishu' })).toBe(fs);
+    expect(pickPhone([fs, tg], { id: 'group', provider: 'feishu' })).toBe(fs);
+    expect(pickPhone([fs, tg], undefined)).toBe(tg);
+    expect(pickPhone([], undefined)).toBeUndefined();
+  });
+
+  it('2 项目对话里：完成只认带「了」或「已」的；今天先做什么只列这个项目的，项目里没有待办就交协调助手', async () => {
+    const { say, projectSession, project, personal, lastSystem } = await setup();
+    expect(say(projectSession, '今天先做什么')).toEqual({ handled: false });
+    const t = mk(project.id, '部署结果');
+    mk(personal.id, '买牛奶');
+    for (const text of ['完成部署结果', '完成：部署结果', '部署结果完成', '部署结果搞定']) expect(say(projectSession, text)).toEqual({ handled: false });
+    expect(say(projectSession, '今天先做什么').handled).toBe(true);
+    expect(lastSystem(projectSession)).toBe('今天的次序：\n1. 部署结果\n只列了这个项目的，全部在个人空间看。');
+    expect(say(projectSession, '部署结果已完成').handled).toBe(true);
+    expect(db().todos.get(t.id)!.status).toBe('done');
+  });
+
+  it('3 延期的到了日子回到今天的次序；以后才做的不列；计划今天的排在远处截止前；对话里最多 7 条', async () => {
+    const { say, personalSession, lastSystem, personal, setNow } = await setup();
+    mk(personal.id, '写周报', { plannedOn: '2026-12-17' });
+    say(personalSession, '把写周报推到明天');
+    say(personalSession, '今天先做什么');
+    expect(lastSystem(personalSession)).toBe('今天没有要做的待办。');
+    setNow(new Date(2026, 11, 18, 9, 0));
+    mk(personal.id, '十天后截止的事', { dueAt: new Date(2026, 11, 28, 18, 0).toISOString() });
+    mk(personal.id, '下个月才做的事', { plannedOn: '2027-01-20' });
+    mk(personal.id, '标了重要没日期', { importance: 3 });
+    say(personalSession, '今天先做什么');
+    expect(lastSystem(personalSession)).toBe('今天的次序：\n1. 写周报（计划今天做，从 12 月 17 日推过来的）\n2. 标了重要没日期（标了重要）\n3. 十天后截止的事（10 天后截止）');
+    for (let i = 1; i <= 6; i++) mk(personal.id, `杂事${i}`);
+    say(personalSession, '今天先做什么');
+    const lines = lastSystem(personalSession)!.split('\n');
+    expect(lines.filter((l) => /^\d+\. /.test(l))).toHaveLength(7);
+    expect(lines.at(-1)).toBe('另有 2 条排在后面，在待办页看');
+  });
+
+  it('4 一条投递出错不挡后面的、下次再试；群提醒只发一遍；投之前已了结的标掉不投', async () => {
+    const { say, personalSession, projectSession, todos, delivery, interrupts, groups, setNow } = await setup();
+    say(projectSession, '周五下午三点开会，到时在群里提醒大家', 'feishu');
+    say(personalSession, '提醒我明天下午三点交报告');
+    say(personalSession, '提醒我明天下午三点喝水');
+    say(personalSession, '喝水做完了');
+    const remind = delivery.remind.bind(delivery);
+    let failures = 3;
+    delivery.remind = (m, quiet, origin) => {
+      if (m.body === '开会' && failures-- > 0) throw new Error('投递坏了');
+      return remind(m, quiet, origin);
+    };
+    setNow(new Date(2026, 11, 18, 15, 0));
+    for (let i = 0; i < 5; i++) todos.tick();
+    expect(interrupts.map((i) => i.body).sort()).toEqual(['交报告', '开会']);
+    expect(groups).toHaveLength(1);
+    expect(db().todos.pendingFires()).toEqual([]);
+  });
+
+  it('6 错过的里有标了重要的就打扰（不要求已过截止），已过截止的排最前', async () => {
+    const { todos, interrupts, personal, setNow } = await setup();
+    const at = new Date(2026, 11, 18, 9, 0).toISOString();
+    const add = (title: string, extra: Partial<TodoRecord>) => db().todos.create({ workspaceId: personal.id, title, source: 'desk', ...extra }, { kind: 'once', fireAt: at, rule: null, nextFireAt: at });
+    add('普通的', {});
+    add('续签', { importance: 3, dueAt: new Date(2026, 11, 30, 18, 0).toISOString() });
+    add('交税', { importance: 3, dueAt: new Date(2026, 11, 19, 18, 0).toISOString() });
+    setNow(new Date(2026, 11, 21, 10, 0));
+    todos.tick();
+    expect(interrupts).toMatchObject([{ title: '错过的提醒', body: '【重要，已过截止】交税\n【重要】续签\n普通的' }]);
+  });
+
+  it('8 对上多条：宿主列出来，不改，不叫模型', async () => {
+    const { say, personalSession, personal, lastSystem } = await setup();
+    mk(personal.id, '周报初稿');
+    mk(personal.id, '周报终稿');
+    expect(say(personalSession, '周报做完了')).toEqual({ handled: true, note: '宿主列出了对上的几条，没改' });
+    expect(lastSystem(personalSession)).toBe('对上了 2 条：周报初稿、周报终稿。说全一点我再改。');
+    expect(db().todos.allOpen().map((t) => t.status)).toEqual(['todo', 'todo']);
+    // 否定的说法带着否定字，对不上任何一条
+    for (const text of ['周报没完成', '周报不用完成了']) expect(say(personalSession, text)).toEqual({ handled: false });
+  });
+
+  it('12 稍后提醒也发 todo.changed（待办页跟着刷新）', async () => {
+    const { say, personalSession, personal } = await setup();
+    mk(personal.id, '复诊');
+    const before = db().db.get<{ n: number }>(`SELECT count(*) AS n FROM events WHERE type = 'todo.changed'`)!.n;
+    say(personalSession, '复诊明早再提醒');
+    expect(db().db.get<{ n: number }>(`SELECT count(*) AS n FROM events WHERE type = 'todo.changed'`)!.n).toBe(before + 1);
   });
 });

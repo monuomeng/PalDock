@@ -120,6 +120,16 @@ describe('提醒和到点记录（P5-03）', () => {
     expect(store.todos.get(todo.id)!.dueAt).toBeNull();
   });
 
+  it('再提醒一次：改还会响的那条，没有就加一条；发 todo.changed（待办页跟着刷新）', () => {
+    const { trigger, todo } = setup();
+    const again = store.todos.remindAgain(todo.id, '2026-12-17T05:00:00.000Z');
+    expect(again.record).toMatchObject({ id: trigger.id, nextFireAt: '2026-12-17T05:00:00.000Z' });
+    expect(again.events.map((e) => [e.type, e.aggregateId])).toEqual([['todo.changed', todo.id]]);
+    const bare = store.todos.create({ workspaceId: todo.workspaceId, title: '没提醒的', source: 'desk' }, null).record;
+    expect(store.todos.remindAgain(bare.id, '2026-12-18T01:00:00.000Z').record).toMatchObject({ kind: 'once', fireAt: '2026-12-18T01:00:00.000Z', nextFireAt: '2026-12-18T01:00:00.000Z' });
+    expect(store.todos.triggersOf(bare.id)).toHaveLength(1);
+  });
+
   it('周期规则存成 JSON、读回来是对象', () => {
     const { todo } = setup();
     const t = store.todos.addTrigger(todo.id, { kind: 'recurring', fireAt: null, rule: { every: 'week', at: '09:00', weekday: 4 }, nextFireAt: 'n' });

@@ -1,7 +1,7 @@
 /**
- * 今天先做什么（P5-02）：次序和依据都由宿主算，协调助手只把它写成话。
- * 先你手动置顶的，再你排过的今日次序，再三天内截止（含已过）的按截止先后，再重要的，再截止、计划日早的，最后按建的先后。
- * 依据只写事实（置顶、截止哪天、标了重要），不写「紧急」这类判断。
+ * 今天先做什么（P5-02，监督 12-18 复审定）：哪些进今天这一份、次序和依据都由宿主算，协调助手只把它写成话。
+ * 次序：你置顶的，你排过的今日次序，三天内截止（含已过）的按截止先后，计划今天或计划日已过的，重要的，截止早的，计划日早的，建的先后。
+ * 依据只写事实（置顶、截止哪天、标了重要、从哪天推过来的），不写「紧急」这类判断。
  */
 import type { LocalDate } from './todo-time.js';
 
@@ -14,6 +14,28 @@ export interface OrderInput {
   /** day_plans 里今天的次序；没手动排过为 null。 */
   dayRank: number | null;
   createdAt: Date;
+  /** 延期前的计划日（「从 12 月 17 日推过来的」）。 */
+  postponedFrom?: LocalDate | null;
+}
+
+/** 判断进不进今天这一份要的字段。 */
+export interface TodayCandidate {
+  status: string;
+  plannedOn: LocalDate | null;
+  dueAt: Date | null;
+  pinnedRank: number | null;
+  dayRank: number | null;
+}
+
+/**
+ * 进今天这一份的：状态是待办、进行中，或延期且计划日到了。计划日在今天以后的不列，除非置顶、今天排过、或截止在今天或已过。
+ * 暂缓（延期没有计划日）的不列。
+ */
+export function forToday(t: TodayCandidate, today: LocalDate): boolean {
+  const active = t.status === 'todo' || t.status === 'doing' || (t.status === 'postponed' && t.plannedOn !== null && t.plannedOn <= today);
+  if (!active) return false;
+  if (t.plannedOn === null || t.plannedOn <= today) return true;
+  return t.pinnedRank !== null || t.dayRank !== null || (t.dueAt !== null && localDay(t.dueAt) <= dayIndex(today));
 }
 
 export interface Ordered {
@@ -41,12 +63,14 @@ export function orderTodos(items: OrderInput[], today: LocalDate): Ordered[] {
     const d = dueIn(t, today);
     return d !== null && d <= SOON_DAYS;
   };
+  const planned = (t: OrderInput) => t.plannedOn !== null && t.plannedOn <= today;
   const sorted = [...items].sort(
     (a, b) =>
       byNullable(a.pinnedRank, b.pinnedRank) ||
       byNullable(a.dayRank, b.dayRank) ||
       Number(soon(b)) - Number(soon(a)) ||
       (soon(a) && soon(b) ? a.dueAt!.getTime() - b.dueAt!.getTime() : 0) ||
+      Number(planned(b)) - Number(planned(a)) ||
       b.importance - a.importance ||
       byNullable(a.dueAt?.getTime() ?? null, b.dueAt?.getTime() ?? null) ||
       byNullable(a.plannedOn ? dayIndex(a.plannedOn) : null, b.plannedOn ? dayIndex(b.plannedOn) : null) ||
@@ -69,6 +93,10 @@ function reasonsOf(t: OrderInput, today: LocalDate): string[] {
     const p = dayIndex(t.plannedOn) - dayIndex(today);
     if (p === 0) out.push('计划今天做');
     else if (p < 0) out.push(`计划日已过 ${-p} 天`);
+  }
+  if (t.postponedFrom) {
+    const [, m, d] = t.postponedFrom.split('-').map(Number);
+    out.push(`从 ${m} 月 ${d} 日推过来的`);
   }
   return out;
 }

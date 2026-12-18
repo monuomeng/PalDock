@@ -179,6 +179,17 @@ export class TodoRepository implements TodoStorePort {
     return toTrigger(row);
   }
 
+  remindAgain(todoId: string, at: string): Change<TodoTriggerRecord> {
+    return this.db.transaction(() => {
+      const todo = this.get(todoId);
+      if (!todo) throw new CodedError('not_found', '这条待办已经不在了');
+      const triggers = this.triggersOf(todoId);
+      const trigger = triggers.find((t) => t.nextFireAt !== null) ?? triggers[0];
+      const record = trigger ? this.snooze(trigger.id, at) : this.addTrigger(todoId, { kind: 'once', fireAt: at, rule: null, nextFireAt: at });
+      return { record, events: [this.changed(todo, false)] };
+    });
+  }
+
   dueTriggers(at: string): TodoTriggerRecord[] {
     return this.db.all<TriggerRow>(SQL.dueTriggers, at).map(toTrigger);
   }

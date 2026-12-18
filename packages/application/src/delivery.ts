@@ -21,6 +21,11 @@ export interface DeliveryDeps {
   sessionOfTask(taskId: string): string | undefined;
   /** 不在电脑前时的出口：发到已绑定的单聊；没有可发的返回 false。 */
   toPhone(card: Card, subject: string): boolean;
+  /**
+   * 到点提醒的出口（P5，只打扰一个单聊）：来源那个单聊；来源是群发同一渠道的单聊；否则最近用过的。没有可发的返回 false。
+   * 缺省时退回 toPhone。
+   */
+  toOnePhone?(card: Card, subject: string, origin: string | null): boolean;
   now?: () => Date;
   /** 检查免打扰是否到点的间隔（缺省 30 秒）。 */
   tickMs?: number;
@@ -267,7 +272,7 @@ export class DeliveryService {
    * 桌面在用（没锁屏、没空闲、界面开着）打扰桌面，否则发已绑定的单聊，没有可发的就留在桌面。quiet：只记下、不打扰。
    * 返回这次怎么处理的。
    */
-  remind(m: Omit<MatterInput, 'class' | 'taskId'>, quiet = false): 'desktop' | 'channel' | 'held' | 'quiet' | 'skipped' {
+  remind(m: Omit<MatterInput, 'class' | 'taskId'>, quiet = false, origin: string | null = null): 'desktop' | 'channel' | 'held' | 'quiet' | 'skipped' {
     const matter: MatterInput = { ...m, class: 'result', taskId: null };
     const record = this.store.focus.track({ matterKey: m.key, class: 'result', workspaceId: m.workspaceId, taskId: null, sessionId: m.sessionId, title: m.body });
     if (record.acknowledgedAt || record.resolvedAt || !interruptsLeft(record.interrupts, false)) return 'skipped';
@@ -277,7 +282,8 @@ export class DeliveryService {
     const presence = this.deps.presence();
     const away = presence.locked || presence.idle || !presence.uiRunning;
     const card: Card = { title: m.title, tone: 'info', lines: m.body.split('\n'), buttons: [] };
-    if (away && this.deps.toPhone(card, `delivery:${m.key}`)) {
+    const subject = `delivery:${m.key}`;
+    if (away && (this.deps.toOnePhone ? this.deps.toOnePhone(card, subject, origin) : this.deps.toPhone(card, subject))) {
       this.store.focus.recordInterrupt(m.key, 'channel', decision.why);
       return 'channel';
     }

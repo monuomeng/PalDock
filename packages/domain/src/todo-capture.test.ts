@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { captureReceipt, captureTodo, parseTodoCommand, type Capture } from './todo-capture.js';
+import { captureReceipt, captureTodo, groupPersonalReceipt, parseTodoCommand, type Capture, type RemindCapture } from './todo-capture.js';
 
 const savedTz = process.env.TZ;
 beforeAll(() => {
@@ -182,6 +182,10 @@ describe('一句话记下：不该认', () => {
 });
 
 describe('回执', () => {
+  it('群里记的个人提醒：只回时间不回事', () => {
+    expect(groupPersonalReceipt(captureTodo('提醒我明天下午三点开会', now(), inGroup) as RemindCapture, now())).toBe('记下了，12 月 18 日（周五）15:00 在单聊或桌面提醒你，记在你的个人待办里。不对就直接说。');
+    expect(groupPersonalReceipt(captureTodo('提醒我每天晚上九点吃药', now(), inGroup) as RemindCapture, now())).toBe('记下了，每天 21:00 在单聊或桌面提醒你，记在你的个人待办里。不对就直接说。');
+  });
   it('写绝对日期、记在哪、末尾一句不对就说', () => {
     const c = captureTodo('周六复诊提前一天提醒我', now()) as Capture;
     expect(captureReceipt(c, '个人待办', now())).toBe('记下了：复诊，12 月 19 日（周六）的事，12 月 18 日（周五）09:00 提醒你（记在个人待办）。不对就直接说。');
@@ -194,13 +198,14 @@ describe('回执', () => {
       '记下了：开会，12 月 18 日（周五）15:00 到时在群里提醒大家（记在项目 R）。不对就直接说。',
     );
     expect(captureReceipt(captureTodo('记一下周五整理发票，很重要', now()) as Capture, '个人待办', now())).toBe(
-      '记下了：整理发票，标了重要，12 月 18 日（周五）做（记在个人待办）。不对就直接说。',
+      '记下了：整理发票，标了重要，12 月 18 日（周五）做，没设提醒（记在个人待办）。不对就直接说。',
     );
   });
   it('说了钟点的：回执写出那件事的时刻', () => {
     expect(captureReceipt(captureTodo('帮我记一下明天下午三点和客户开会', now()) as Capture, '个人待办', now())).toBe(
-      '记下了：和客户开会，12 月 18 日（周五）15:00 的事（记在个人待办）。不对就直接说。',
+      '记下了：和客户开会，12 月 18 日（周五）15:00 的事，没设提醒（记在个人待办）。不对就直接说。',
     );
+    expect(captureReceipt(captureTodo('记个待办：买牛奶', now()) as Capture, '个人待办', now())).toBe('记下了：买牛奶（记在个人待办）。不对就直接说。');
     expect(captureReceipt(captureTodo('下周一上午十点面试提前两天提醒我', now()) as Capture, '个人待办', now())).toBe(
       '记下了：面试，12 月 21 日（周一）10:00 的事，12 月 19 日（周六）09:00 提醒你（记在个人待办）。不对就直接说。',
     );
