@@ -64,7 +64,9 @@ const WEEKDAY_NAME = ['', '周一', '周二', '周三', '周四', '周五', '周
 /** 说法里带这些词就不猜（大概的时间、没定的时间）。 */
 const FUZZY = /前后|左右|大概|大约|差不多|之前|以前|前几天|过几天|过阵子|过段时间|找时间|有空|回头|改天|最近|尽快|早点|晚点/;
 
-const PERIOD = '(?:早上|早晨|上午|中午|下午|傍晚|晚上|夜里|凌晨)';
+/** 时段词（第一片待办和第二片通知规则认同一组，P5-04 有用例钉住）。 */
+export const PERIOD_WORDS = ['早上', '早晨', '上午', '中午', '下午', '傍晚', '晚上', '夜里', '凌晨'] as const;
+const PERIOD = `(?:${PERIOD_WORDS.join('|')})`;
 /**
  * 「一点」不带半、分、钟，前面也不是时段或某天时，多半是「写短一点」的一点，不当钟点。
  * 前面是时段或某天（「下午一点」「明天一点」「周一一点」）照常当钟点。
@@ -100,7 +102,7 @@ export const localDate = (d: Date): LocalDate => `${d.getFullYear()}-${pad(d.get
  * 本机时间的某天某时。夏令时跳过的时刻（02:30 不存在）挪到跳过以后的第一个整点（03:00）；
  * 重复的时刻（01:30 有两次）取第一次（Date 本身就这样取）。
  */
-function atLocal(y: number, m: number, d: number, h = 0, min = 0): Date {
+export function atLocal(y: number, m: number, d: number, h = 0, min = 0): Date {
   const at = new Date(y, m, d, h, min, 0, 0);
   if (at.getHours() === h && at.getMinutes() === min) return at;
   // 月、日越界（Date 自己进位）时钟点不会变，走到这里只会是夏令时的空档
@@ -109,7 +111,7 @@ function atLocal(y: number, m: number, d: number, h = 0, min = 0): Date {
 const dayStart = (d: Date) => atLocal(d.getFullYear(), d.getMonth(), d.getDate());
 const addDays = (d: Date, n: number) => atLocal(d.getFullYear(), d.getMonth(), d.getDate() + n, d.getHours(), d.getMinutes());
 /** 周一 1 … 周日 7。 */
-const isoWeekday = (d: Date) => ((d.getDay() + 6) % 7) + 1;
+export const isoWeekday = (d: Date) => ((d.getDay() + 6) % 7) + 1;
 const daysInMonth = (y: number, m: number) => new Date(y, m + 1, 0).getDate();
 
 /** loose：没说时段的 7 到 12 点（不补零），上午、晚上都说得通。 */

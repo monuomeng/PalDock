@@ -1,0 +1,229 @@
+/**
+ * 个人偏好的纯规则（P5-04，契约见 docs/phases/p5-personal-assistant/plan.md「P5-04 数据契约」）：
+ * 一行化、此刻对某一轮生效的那几条（五级优先级、谁拿到哪些）、注入提示词的那一层、通知规则的时段和免打扰合成。
+ * 存取、回执、投递由应用层做。审批、权限、命令判定都不读这里。
+ */
+
+import type { FocusState, PreferenceKind, PreferenceRecord, PreferenceScope, QuietRule } from '@paldock/contracts';
+import { atLocal, isoWeekday, PERIOD_WORDS } from './todo-time.js';
+
+export const PREFERENCE_TEXT_MAX = 300;
+export const PREFERENCE_QUOTE_MAX = 200;
+/** 注入的那一层最多这么多字，超了从低级别往上丢。 */
+export const PREFERENCE_LAYER_MAX = 1500;
+
+/** 压成一行：换行、制表、控制字符、行分隔符换成空格，连续空白并成一个。 */
+export const oneLine = (text: string): string =>
+  text
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/**
+ * 这一轮是谁（宿主按 Run 身份定）：
+ * personal 个人空间的协调助手；project 项目主对话的协调助手 / 单人助手；member 项目里的专业助手、审阅；
+ * group 来自项目群的那一轮；none 代批席位、协调代判只读命令（决定 83）、宿主自动判定。
+ */
+export type PreferenceAudience = 'personal' | 'project' | 'member' | 'group' | 'none';
+
+export interface PreferenceContext {
+  audience: PreferenceAudience;
+  /** 这一轮所在的工作区（个人空间的协调助手也传，用不上）。 */
+  workspaceId: string | null;
+  /** 这一轮所在的对话。 */
+  sessionId: string | null;
+}
+
+/** 级别从高到低（本次要求和默认风格不存）。 */
+const LEVEL: Record<PreferenceScope, number> = { session: 0, project: 1, long: 2 };
+export const SCOPE_LABEL: Record<PreferenceScope, string> = { session: '会话', project: '项目', long: '长期' };
+
+const expired = (p: PreferenceRecord, nowMs: number): boolean => p.validUntil !== null && Date.parse(p.validUntil) <= nowMs;
+
+/** 这一条够不够得着这一轮：级别对得上这个对话、这个项目，种类是这一轮能拿的。 */
+function reaches(p: PreferenceRecord, ctx: PreferenceContext): boolean {
+  const own = p.scope === 'long' || (p.scope === 'project' ? p.workspaceId === ctx.workspaceId : p.sessionId === ctx.sessionId);
+  if (!own) return false;
+  const kinds: Record<PreferenceAudience, readonly PreferenceKind[]> = {
+    personal: ['style', 'notify', 'project_rule', 'personal'],
+    project: ['style', 'notify', 'project_rule'],
+    member: ['project_rule'],
+    group: ['style', 'project_rule'],
+    none: [],
+  };
+  if (!kinds[ctx.audience].includes(p.kind)) return false;
+  // 个人空间不拿各项目的 project 级；群里那一轮不拿会话级；成员只拿项目和长期的项目规矩
+  if (p.scope === 'project') return ctx.audience !== 'personal';
+  if (p.scope === 'session') return ctx.audience === 'personal' || ctx.audience === 'project';
+  return true;
+}
+
+/** 级别高的在前，同级后说的在前。 */
+const byLevel = (a: PreferenceRecord, b: PreferenceRecord): number => LEVEL[a.scope] - LEVEL[b.scope] || b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id);
+
+/** 同一主题只留一条：级别高的赢，同级后说的赢（list 已按 byLevel 排好）。 */
+function onePerTopic(list: readonly PreferenceRecord[]): PreferenceRecord[] {
+  const seen = new Set<string>();
+  return list.filter((p) => {
+    if (p.topic === null) return true;
+    if (seen.has(p.topic)) return false;
+    seen.add(p.topic);
+    return true;
+  });
+}
+
+/** 此刻对这一轮生效的偏好，级别从高到低（P1–P12）。暂停、候选、已替换、过期的都不算。 */
+export function effectivePreferences(list: readonly PreferenceRecord[], ctx: PreferenceContext, now: Date): PreferenceRecord[] {
+  const nowMs = now.getTime();
+  return onePerTopic(list.filter((p) => p.status === 'active' && !expired(p, nowMs) && reaches(p, ctx)).sort(byLevel));
+}
+
+const LAYER_TITLE = '你的偏好（级别从高到低，上面的为准；和用户这一轮说的冲突时以这一轮为准。使用者档案算长期里最早的一条，项目说明算项目级里最早的一条）：';
+
+/** 注入 wakePrompt 的那一层；没有生效条目时为空串（这一层不出现）。一条一行，行首标级别；超长从低级别往上丢。 */
+export function preferenceLayer(effective: readonly PreferenceRecord[]): string {
+  if (effective.length === 0) return '';
+  const lines = effective.map((p) => `- [${SCOPE_LABEL[p.scope]}] ${oneLine(p.text)}`);
+  let kept = lines.length;
+  const size = (n: number) => LAYER_TITLE.length + lines.slice(0, n).reduce((s, l) => s + l.length + 1, 0);
+  const tail = (n: number) => {
+    const dropped = effective.slice(n);
+    if (dropped.length === 0) return '';
+    const what = dropped.every((p) => p.scope === 'long') ? '长期偏好' : '偏好';
+    return `\n另有 ${dropped.length} 条${what}没列出，在偏好页看`;
+  };
+  while (kept > 0 && size(kept) + tail(kept).length > PREFERENCE_LAYER_MAX) kept -= 1;
+  return [LAYER_TITLE, ...lines.slice(0, kept)].join('\n') + tail(kept);
+}
+
+/** 时段词的钟点（和第一片待办认同一组词）。夜里跨午夜。 */
+export const QUIET_PERIODS: Record<(typeof PERIOD_WORDS)[number], { from: string; to: string }> = {
+  早上: { from: '06:00', to: '09:00' },
+  早晨: { from: '06:00', to: '09:00' },
+  上午: { from: '09:00', to: '12:00' },
+  中午: { from: '12:00', to: '14:00' },
+  下午: { from: '14:00', to: '18:00' },
+  傍晚: { from: '18:00', to: '19:00' },
+  晚上: { from: '19:00', to: '23:00' },
+  夜里: { from: '23:00', to: '07:00' },
+  凌晨: { from: '00:00', to: '06:00' },
+};
+
+const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+/** 通知规则（notify.quiet）对不对；对返回 null。 */
+export function quietRuleProblem(rule: unknown): string | null {
+  const r = rule as Partial<QuietRule> | null;
+  if (!r || r.v !== 1) return '规则版本不对';
+  if (!HHMM.test(r.from ?? '') || !HHMM.test(r.to ?? '')) return '钟点要写成 HH:MM';
+  if (r.from === r.to) return '全天的规则不收，要一直安静就用桌面的免打扰';
+  if (r.days !== 'every' && r.days !== 'workday') return '日子只认每天或工作日';
+  if (r.tier !== 'quiet' && r.tier !== 'silent') return '档位只认安静工作或完全静音';
+  return null;
+}
+
+export interface QuietWindow {
+  start: Date;
+  end: Date;
+}
+
+const clockOf = (hhmm: string) => hhmm.split(':').map(Number) as [number, number];
+
+/** 从 day 那天开始的那个时段（工作日规则只认周一到周五开始的；跨午夜的结束在第二天）。 */
+function windowFrom(rule: QuietRule, day: Date): QuietWindow | null {
+  if (rule.days === 'workday' && isoWeekday(day) > 5) return null;
+  const [fh, fm] = clockOf(rule.from);
+  const [th, tm] = clockOf(rule.to);
+  const y = day.getFullYear();
+  const m = day.getMonth();
+  const d = day.getDate();
+  return { start: atLocal(y, m, d, fh, fm), end: atLocal(y, m, d + (rule.to <= rule.from ? 1 : 0), th, tm) };
+}
+
+/** 往前几天里每天开始的时段，新的在前。 */
+function recentWindows(rule: QuietRule, now: Date, days: number): QuietWindow[] {
+  const out: QuietWindow[] = [];
+  for (let i = 0; i <= days; i += 1) {
+    const w = windowFrom(rule, atLocal(now.getFullYear(), now.getMonth(), now.getDate() - i));
+    if (w && w.end > w.start) out.push(w);
+  }
+  return out;
+}
+
+/** now 落在哪个时段里（含开始、不含结束）；不在为 null。 */
+export function quietWindowAt(rule: QuietRule, now: Date): QuietWindow | null {
+  return recentWindows(rule, now, 1).find((w) => w.start <= now && now < w.end) ?? null;
+}
+
+/** 最近一个已经结束的时段（结束摘要用）；一周内没有为 null。 */
+export function lastEndedWindow(rule: QuietRule, now: Date): QuietWindow | null {
+  return recentWindows(rule, now, 8).find((w) => w.end <= now) ?? null;
+}
+
+export interface RuleFocus {
+  pref: PreferenceRecord;
+  window: QuietWindow;
+}
+
+/** 此刻在时段里、没被「这次先关掉」跳过的通知规则（long 管所有事项，project 只管那个项目）。 */
+function quietNow(rules: readonly PreferenceRecord[], now: Date): RuleFocus[] {
+  const nowMs = now.getTime();
+  return rules.flatMap((pref) => {
+    if (pref.status !== 'active' || pref.topic !== 'notify.quiet' || pref.scope === 'session' || expired(pref, nowMs)) return [];
+    if (pref.skipUntil !== null && Date.parse(pref.skipUntil) > nowMs) return [];
+    if (quietRuleProblem(pref.rule) !== null) return [];
+    const window = quietWindowAt(pref.rule as QuietRule, now);
+    return window ? [{ pref, window }] : [];
+  });
+}
+
+/** 此刻在管事的每一条（桌面显示、「这次先关掉」用）：长期一条、每个项目一条，各按主题规则只留一条；长期的在前，其余按结束早晚。 */
+export function activeQuietRules(rules: readonly PreferenceRecord[], now: Date): RuleFocus[] {
+  const best = new Map<string, RuleFocus>();
+  for (const hit of quietNow(rules, now)) {
+    const key = hit.pref.scope === 'long' ? '' : (hit.pref.workspaceId ?? '');
+    const had = best.get(key);
+    if (!had || byLevel(hit.pref, had.pref) < 0) best.set(key, hit);
+  }
+  return [...best.values()].sort((a, b) => LEVEL[b.pref.scope] - LEVEL[a.pref.scope] || a.window.end.getTime() - b.window.end.getTime());
+}
+
+export type EffectiveFocus = { state: FocusState; rule: RuleFocus | null } | undefined;
+
+/** 规则合成的免打扰：quiet = 安静工作（所有项目的阻塞照样叫你），silent = 完全静音；到这个时段结束。 */
+function ruleState(hit: RuleFocus): FocusState {
+  const silent = (hit.pref.rule as QuietRule).tier === 'silent';
+  return {
+    mode: silent ? 'silent' : 'exceptions',
+    until: hit.window.end.toISOString(),
+    exceptions: silent ? [] : [{ kind: 'all', id: '', label: '所有项目' }],
+    setAt: hit.window.start.toISOString(),
+  };
+}
+
+/**
+ * 一件事此刻按哪个免打扰算：手动免打扰在有效期内优先；否则取此刻对这个工作区生效的 notify.quiet
+ * （这个项目的 project 级和 long 级，项目的赢；workspaceId 为空的事项只看 long）。都没有为 undefined。
+ * mayInterrupt 不改，调用方先过这里。
+ */
+export function effectiveFocus(manual: FocusState | undefined, rules: readonly PreferenceRecord[], workspaceId: string | null, now: Date): EffectiveFocus {
+  if (manual && Date.parse(manual.until) > now.getTime()) return { state: manual, rule: null };
+  const hits = activeQuietRules(rules, now).filter((h) => h.pref.scope === 'long' || (workspaceId !== null && h.pref.workspaceId === workspaceId));
+  const hit = hits.find((h) => h.pref.scope === 'project') ?? hits[0];
+  return hit ? { state: ruleState(hit), rule: hit } : undefined;
+}
+
+/** 「这次先关掉」：此刻在管事的每一条各自跳到它自己这个时段结束。 */
+export const skipEntries = (rules: readonly PreferenceRecord[], now: Date): { id: string; until: string }[] =>
+  activeQuietRules(rules, now).map((h) => ({ id: h.pref.id, until: h.window.end.toISOString() }));
+
+const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+
+/** 桌面显示的来由：一条时「按你的规则 09:00–12:00 安静工作」；几条时第一行长期那条（没有就最早结束的），下面「另有 项目 A 09:00–10:00 安静工作」一条一行。 */
+export function quietRulesText(hits: readonly RuleFocus[], projectName: (workspaceId: string) => string): string[] {
+  const describe = (h: RuleFocus) => `${hhmm(h.window.start)}–${hhmm(h.window.end)} ${(h.pref.rule as QuietRule).tier === 'silent' ? '完全静音' : '安静工作'}`;
+  return hits.map((h, i) => {
+    const where = h.pref.scope === 'project' && h.pref.workspaceId ? `${projectName(h.pref.workspaceId)} ` : '';
+    return i === 0 ? `按你的规则 ${where}${describe(h)}` : `另有 ${where}${describe(h)}`;
+  });
+}
