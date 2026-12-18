@@ -33,5 +33,6 @@ export * from './shell-words.js';
 export * from './remote-change.js';
 export * from './todo-time.js';
 export * from './preferences.js';
+export * from './preference-capture.js';
 export * from './todo-capture.js';
 export * from './todo-order.js';

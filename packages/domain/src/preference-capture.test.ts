@@ -1,0 +1,111 @@
+import { afterAll, describe, expect, it } from 'vitest';
+import { capturePreference, preferenceReceipt, type PreferencePlace } from './preference-capture.js';
+import { captureTodo } from './todo-capture.js';
+
+// 本机时区钉住；模块加载时就换（NOW 在加载时算）
+const savedTz = process.env.TZ;
+process.env.TZ = 'Asia/Shanghai';
+afterAll(() => {
+  if (savedTz === undefined) delete process.env.TZ;
+  else process.env.TZ = savedTz;
+});
+/** 2026-12-18 是周五。 */
+const NOW = new Date(2026, 11, 18, 10, 0);
+const pad = (n: number) => String(n).padStart(2, '0');
+const show = (d: Date | null) => (d ? `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` : null);
+
+/** 认出来的写成一串，表里好对照。 */
+function got(text: string, place: PreferencePlace = 'personal'): string | null {
+  const c = capturePreference(text, NOW, place);
+  if (!c) return null;
+  const rule = c.rule ? ` ${JSON.stringify(c.rule)}` : '';
+  return `${c.scope} ${c.kind} ${c.text}${rule}${c.validUntil ? ` 到 ${show(c.validUntil)}` : ''}${c.privateInProject ? ' 私事' : ''}`;
+}
+
+describe('「记住…」宿主先认', () => {
+  it.each([
+    ['记住，汇报写短一点', 'personal', 'long style 汇报写短一点'],
+    ['记一下我的习惯：汇报先给结论', 'personal', 'long style 汇报先给结论'],
+    ['以后都用中文回复。', 'dm', 'long style 用中文回复'],
+    ['记住，汇报写短一点', 'project', 'project style 汇报写短一点'],
+    ['记住，提交说明写中文', 'project', 'project project_rule 提交说明写中文'],
+    ['记住，这个对话里用英文回', 'project', 'session style 这个对话里用英文回'],
+    ['记住，今天回复短一点', 'personal', 'long style 今天回复短一点 到 12-19 00:00'],
+    ['记住，这周汇报用表格', 'project', 'project style 这周汇报用表格 到 12-21 00:00'],
+    ['记住，别叫我老板', 'personal', 'long style 别叫我老板'],
+    ['记住，周三下午我去看病', 'personal', null],
+    ['记住，我去医院复诊的事别在项目里提', 'project', 'long personal 我去医院复诊的事别在项目里提 私事'],
+    ['记住，我每周三去医院复诊', 'project', null],
+    ['记住，家里的事别在项目里提', 'project', 'long personal 家里的事别在项目里提 私事'],
+    ['记住，房贷的事只跟我说', 'personal', 'long personal 房贷的事只跟我说'],
+    ['记住，我喜欢安静', 'personal', 'long personal 我喜欢安静'],
+    ['记住，我喜欢安静', 'project', 'project style 我喜欢安静'],
+  ] as const)('%s（%s）→ %s', (text, place, expected) => {
+    expect(got(text, place)).toBe(expected);
+  });
+
+  it('通知规则：九个时段词、工作日、完全静音、钟点以后；单说「上午别打扰」不认', () => {
+    expect(got('记住，以后上午别打扰')).toBe('long notify 以后上午别打扰 {"v":1,"from":"09:00","to":"12:00","days":"every","tier":"quiet"}');
+    expect(got('以后上午别打扰', 'project')).toBe('project notify 以后上午别打扰 {"v":1,"from":"09:00","to":"12:00","days":"every","tier":"quiet"}');
+    expect(got('工作日中午别打扰')).toBe('long notify 工作日中午别打扰 {"v":1,"from":"12:00","to":"14:00","days":"workday","tier":"quiet"}');
+    expect(got('以后夜里完全静音')).toBe('long notify 以后夜里完全静音 {"v":1,"from":"23:00","to":"07:00","days":"every","tier":"silent"}');
+    expect(got('晚上十点以后完全静音')).toBe('long notify 晚上十点以后完全静音 {"v":1,"from":"22:00","to":"07:00","days":"every","tier":"silent"}');
+    expect(got('上午别打扰')).toBeNull();
+    expect(got('记住，以后别打扰')).toBeNull();
+    expect(got('下午三点以后别打扰')).toBeNull();
+  });
+
+  it('今天别催我：到明天 00:00；这两天到后天；这周到下周一', () => {
+    expect(got('今天别催我')).toBe('long notify 今天别催我 {"v":1,"what":"reminders"} 到 12-19 00:00');
+    expect(got('这两天别提醒我待办')).toBe('long notify 这两天别提醒我待办 {"v":1,"what":"reminders"} 到 12-20 00:00');
+    expect(got('记住，这周别催我', 'project')).toBe('project notify 这周别催我 {"v":1,"what":"reminders"} 到 12-21 00:00');
+  });
+
+  it('和第一片待办谁先：待办先过，带具体日期或钟点的偏好这边不认', () => {
+    const table: [string, 'todo' | 'pref' | 'neither'][] = [
+      ['记住明天交周报', 'neither'],
+      ['以后每天下午三点提醒我喝水', 'neither'],
+      ['记一下我的习惯：汇报先给结论', 'pref'],
+      ['记住，以后上午别打扰', 'pref'],
+      ['记住周五前交', 'todo'],
+      ['提醒我明天交周报', 'todo'],
+    ];
+    for (const [text, who] of table) {
+      const todo = captureTodo(text, NOW);
+      const pref = capturePreference(text, NOW, 'personal');
+      const actual = todo !== null ? 'todo' : pref ? 'pref' : 'neither';
+      expect(`${text} → ${actual}`).toBe(`${text} → ${who}`);
+    }
+  });
+
+  it('不是偏好：问句、没前缀的普通话、空的', () => {
+    expect(got('记住了吗？')).toBeNull();
+    expect(got('汇报写短一点')).toBeNull();
+    expect(got('记住')).toBeNull();
+  });
+});
+
+describe('回执', () => {
+  const receipt = (text: string, place: PreferencePlace = 'personal') => preferenceReceipt(capturePreference(text, NOW, place)!, NOW);
+
+  it('私事：只在个人空间用，教一句「所有项目也用」；在项目里说的另加一句', () => {
+    expect(receipt('记住，别叫我老板')).toBe('记住了：别叫我老板（长期）。偏好页能改、暂停或删。');
+    expect(receipt('记住，我喜欢安静')).toBe('记住了：我喜欢安静（长期，只在个人空间用）。要所有项目也照做，说「所有项目也用」。偏好页能改、暂停或删。');
+    expect(receipt('记住，我去医院复诊的事别在项目里提', 'project')).toBe('这条像私事，记在你的个人空间，项目里不用。记住了：我去医院复诊的事别在项目里提（长期，只在个人空间用）。要所有项目也照做，说「所有项目也用」。偏好页能改、暂停或删。');
+  });
+
+  it('范围和有效期写明；带审批、权限这类词的照存，末尾加固定的一句', () => {
+    expect(receipt('记住，汇报写短一点', 'project')).toBe('记住了：汇报写短一点（这个项目）。偏好页能改、暂停或删。');
+    expect(receipt('记住，这个对话里用英文回', 'project')).toBe('记住了：这个对话里用英文回（只在这个对话）。偏好页能改、暂停或删。');
+    expect(receipt('记住，这周汇报用表格', 'project')).toBe('记住了：这周汇报用表格（这个项目，到 12 月 20 日（周日）为止）。偏好页能改、暂停或删。');
+    expect(receipt('记住，推送前不用问我', 'project')).toBe('记住了：推送前不用问我（这个项目）。偏好页能改、暂停或删。偏好只影响我怎么说话和提醒，审批和权限照旧按规则走。');
+  });
+
+  it('通知规则：钟点写具体，结束时刻出摘要', () => {
+    expect(receipt('记住，以后工作日上午别打扰')).toBe('记下了：每周一到周五 09:00–12:00 按安静工作处理（要你决定的事和结果先不弹，所有项目的阻塞照样叫你），12:00 把压住的一起告诉你。偏好页能改或删。');
+    expect(receipt('以后夜里完全静音')).toBe('记下了：每天 23:00 到第二天 07:00 完全静音（什么都不弹，07:00 出摘要）。偏好页能改或删。');
+    expect(receipt('以后上午别打扰', 'project')).toBe('记下了：每天 09:00–12:00 按安静工作处理（要你决定的事和结果先不弹，所有项目的阻塞照样叫你），12:00 把压住的一起告诉你（只管这个项目的事）。偏好页能改或删。');
+    expect(receipt('今天别催我')).toBe('好，今天（12 月 18 日，周五）不催你：待办提醒先不弹，记在待办页，明天 09:00 把今天压住的合成一条告诉你。要你决定的事照常问。');
+    expect(receipt('这两天别提醒我待办')).toBe('好，到 12 月 19 日（周六）为止不催你：待办提醒先不弹，记在待办页，12 月 20 日（周日）09:00 把这几天压住的合成一条告诉你。要你决定的事照常问。');
+  });
+});

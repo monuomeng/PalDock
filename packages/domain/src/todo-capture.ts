@@ -76,6 +76,8 @@ function notACommand(text: string): boolean {
 export function captureTodo(raw: string, now: Date, ctx: CaptureContext = { group: false }): Result {
   const text = raw.trim().replace(END_PUNCT, '');
   if (text === '' || notACommand(text)) return null;
+  // 「记一下我的习惯：…」是偏好（P5-04 和待办谁先那张表），不是待办
+  if (/^记一下我的习惯/.test(text)) return null;
   if (hasRange(text, now)) return 'ambiguous';
   const note = NOTE.exec(text);
   if (note) return noteOf(text.slice(note[0].length), now);

@@ -1,0 +1,161 @@
+/**
+ * 「记住…」宿主先认（P5-04，零模型）：你本人那一轮说的一句话 → 要存的偏好，和宿主的回执。
+ * 先过第一片待办的识别，没认的才到这里；带具体日期或钟点、又不是有效期词（今天 / 这两天 / 这周）的句子这里不认，交协调助手。
+ * 这里只认、只写回执，存和「你本人」的判断在应用层。
+ */
+
+import type { HoldRule, PreferenceKind, PreferenceScope, PreferenceTopic, QuietRule } from '@paldock/contracts';
+import { oneLine, PREFERENCE_TEXT_MAX, QUIET_PERIODS } from './preferences.js';
+import { dayText } from './todo-capture.js';
+import { atLocal, cnNumber, isoWeekday, localDate, PERIOD_WORDS, whenSpans } from './todo-time.js';
+
+/** 说这句话的地方：个人空间、单聊（都记长期）、项目对话（记这个项目）。 */
+export type PreferencePlace = 'personal' | 'dm' | 'project';
+
+export interface PreferenceCapture {
+  scope: PreferenceScope;
+  kind: PreferenceKind;
+  text: string;
+  topic: PreferenceTopic | null;
+  rule: QuietRule | HoldRule | null;
+  validUntil: Date | null;
+  /** 在项目对话里说的私事：记到个人空间，回执说明。 */
+  privateInProject: boolean;
+  /** 文字里有推送、合并、放行、审批、权限、不用问这类词：照存，回执末尾加一句固定的话。 */
+  touchesApproval: boolean;
+}
+
+const PREFIX = /^(?:记住|以后都|记一下我的习惯)[\s，,、：:]*/;
+const END = /[\s。！!~～]+$/;
+const VALIDITY = /今天|这两天|这周/;
+const SESSION = /这次|这个对话里?/;
+/** 看病、家人、钱这类一律私事（表驱动用例钉住）。 */
+const PERSONAL = /看病|医院|复诊|体检|吃药|家人|家里|老婆|老公|爱人|孩子|儿子|女儿|爸|妈|父母|工资|贷款|房贷|房租|还款|存款|理财|借钱|钱/;
+const STYLE = /汇报|回复|回答|语气|称呼|叫我|格式|表格|列表|简短|简洁|详细|啰嗦|先给结论|结论|中文|英文|口吻|长短|写短|写长/;
+const RULE = /提交|测试|分支|代码|部署|发版|上线|评审|审查|合并请求|commit|PR|lint|构建/i;
+/** 推断的候选里不收、本人明说的照存但回执加一句的词。 */
+export const APPROVAL_WORDS = /推送|合并|放行|审批|权限|不用问/;
+/** 推断的候选里一律拒收：上面那些，加密码、密钥。 */
+export const CANDIDATE_REFUSED = /推送|合并|放行|审批|权限|不用问|密码|密钥/;
+export const APPROVAL_NOTE = '偏好只影响我怎么说话和提醒，审批和权限照旧按规则走。';
+
+const PERIOD = `(${PERIOD_WORDS.join('|')})`;
+const LEAD = '(?:以后|今后|每天|往后)?(?:都)?';
+const DONT = '(?:都)?(?:别|不要|不用)(?:来)?打扰(?:我)?';
+const SILENT = '(?:都)?(?:完全静音|全部静音|什么都别弹|啥都别弹)';
+/** 「以后上午别打扰」「工作日中午别打扰」「晚上完全静音」。 */
+const QUIET = new RegExp(`^${LEAD}(工作日)?${PERIOD}(?:${DONT}|(${SILENT}))$`);
+/** 「晚上十点以后完全静音」：钟点到第二天 07:00。 */
+const QUIET_FROM = new RegExp(`^${LEAD}(工作日)?(晚上|夜里)([零一二两三四五六七八九十\\d]{1,3})点(?:以后|之后)(?:${DONT}|(${SILENT}))$`);
+const HOLD = /^(今天|这两天|这周)(?:先)?(?:都)?(?:别|不要|不用)(?:催我|提醒我(?:待办)?)$/;
+
+/** 有效期词 → 到期时刻：今天到明天 00:00，这两天到后天 00:00，这周到下周一 00:00。 */
+function validUntilOf(word: string, now: Date): Date {
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  const d = now.getDate();
+  if (word === '今天') return atLocal(y, m, d + 1);
+  if (word === '这两天') return atLocal(y, m, d + 2);
+  return atLocal(y, m, d + 8 - isoWeekday(now));
+}
+
+const hh = (h: number) => `${String(h).padStart(2, '0')}:00`;
+
+/** 通知规则；standing：说法本身就是长期的（带「以后 / 每天 / 工作日」或「N 点以后」），单说「上午别打扰」可能只是今天。 */
+function quietOf(body: string): { rule: QuietRule; standing: boolean } | null {
+  const q = QUIET.exec(body);
+  if (q) {
+    const span = QUIET_PERIODS[q[2] as keyof typeof QUIET_PERIODS];
+    return { rule: { v: 1, ...span, days: q[1] ? 'workday' : 'every', tier: q[3] ? 'silent' : 'quiet' }, standing: /^(?:以后|今后|每天|往后|工作日)/.test(body) };
+  }
+  const f = QUIET_FROM.exec(body);
+  if (!f) return null;
+  const n = cnNumber(f[3]!);
+  const h = n >= 1 && n <= 11 ? n + 12 : n;
+  if (!(h >= 18 && h <= 23)) return null;
+  return { rule: { v: 1, from: hh(h), to: '07:00', days: f[1] ? 'workday' : 'every', tier: f[4] ? 'silent' : 'quiet' }, standing: true };
+}
+
+/** 认不出种类时按范围小的记：个人空间、单聊里记私事（只在个人空间用），项目对话里记风格（只给这个项目）。 */
+function kindOf(body: string, place: PreferencePlace): PreferenceKind {
+  if (PERSONAL.test(body)) return 'personal';
+  if (RULE.test(body)) return 'project_rule';
+  if (STYLE.test(body)) return 'style';
+  return place === 'project' ? 'style' : 'personal';
+}
+
+/** 带具体日期或钟点（有效期词以外）的说法：偏好这边不认。 */
+function hasWhen(body: string, now: Date): boolean {
+  return whenSpans(body, now).some((s) => !VALIDITY.test(body.slice(s.start, s.end)) || s.clock);
+}
+
+/** 一句话 → 要存的偏好；不是偏好的说法返回 null。 */
+export function capturePreference(raw: string, now: Date, place: PreferencePlace): PreferenceCapture | null {
+  const said = oneLine(raw).replace(END, '');
+  const prefixed = PREFIX.exec(said);
+  const body = (prefixed ? said.slice(prefixed[0].length) : said).replace(END, '');
+  if (body === '' || /[？?]/.test(body)) return null;
+  const notifyScope: PreferenceScope = place === 'project' ? 'project' : 'long';
+  const base = { privateInProject: false, touchesApproval: false };
+
+  const hold = HOLD.exec(body);
+  if (hold) return { ...base, scope: notifyScope, kind: 'notify', text: body, topic: 'notify.hold', rule: { v: 1, what: 'reminders' }, validUntil: validUntilOf(hold[1]!, now) };
+  // 通知规则：「记住」开头，或者说法本身就是长期的
+  const quiet = quietOf(body);
+  if (quiet && (prefixed || quiet.standing)) return { ...base, scope: notifyScope, kind: 'notify', text: body, topic: 'notify.quiet', rule: quiet.rule, validUntil: null };
+
+  if (!prefixed || /打扰|静音|别弹/.test(body) || hasWhen(body, now)) return null;
+  const text = body.slice(0, PREFERENCE_TEXT_MAX);
+  const kind = kindOf(body, place);
+  const validity = VALIDITY.exec(body);
+  // 私事一律长期（只在个人空间用）；说了「这次 / 这个对话里」的记会话级
+  const scope: PreferenceScope = kind === 'personal' ? 'long' : SESSION.test(body) ? 'session' : place === 'project' ? 'project' : 'long';
+  return {
+    scope,
+    kind,
+    text,
+    topic: null,
+    rule: null,
+    validUntil: validity ? validUntilOf(validity[0], now) : null,
+    privateInProject: kind === 'personal' && place === 'project',
+    touchesApproval: APPROVAL_WORDS.test(body),
+  };
+}
+
+const SCOPE_WORDS: Record<PreferenceScope, string> = { session: '只在这个对话', project: '这个项目', long: '长期' };
+
+/** 规则的说法：「每周一到周五 09:00–12:00」「每天 23:00 到第二天 07:00」。 */
+function ruleSpan(rule: QuietRule): string {
+  const days = rule.days === 'workday' ? '每周一到周五' : '每天';
+  return rule.to <= rule.from ? `${days} ${rule.from} 到第二天 ${rule.to}` : `${days} ${rule.from}–${rule.to}`;
+}
+
+const dayBefore = (at: Date) => localDate(atLocal(at.getFullYear(), at.getMonth(), at.getDate() - 1));
+
+/** 宿主的回执（一条系统消息）：原样写出存下的文字和范围，日期写绝对的。 */
+export function preferenceReceipt(c: PreferenceCapture, now: Date): string {
+  if (c.topic === 'notify.hold') {
+    // 到期那天 09:00 把压住的合成一条（到期落在 23:00–09:00 之间的顺延到 09:00；有效期词的到期都是 00:00）
+    const until = c.validUntil!;
+    const where = c.scope === 'project' ? '这个项目的' : '';
+    const today = dayBefore(until) === localDate(now);
+    const head = today ? `今天（${dayText(localDate(now), now).replace(/（(周.)）$/, '，$1')}）` : `到 ${dayText(dayBefore(until), now)}为止`;
+    const sendAt = today ? '明天 09:00' : `${dayText(localDate(until), now)}09:00`;
+    return `好，${head}不催你：${where}待办提醒先不弹，记在待办页，${sendAt} 把${today ? '今天' : '这几天'}压住的合成一条告诉你。要你决定的事照常问。`;
+  }
+  if (c.topic === 'notify.quiet') {
+    const rule = c.rule as QuietRule;
+    const what =
+      rule.tier === 'silent'
+        ? `完全静音（什么都不弹，${rule.to} 出摘要）`
+        : `按安静工作处理（要你决定的事和结果先不弹，所有项目的阻塞照样叫你），${rule.to} 把压住的一起告诉你`;
+    return `记下了：${ruleSpan(rule)} ${what}${c.scope === 'project' ? '（只管这个项目的事）' : ''}。偏好页能改或删。`;
+  }
+  const until = c.validUntil ? `，到 ${dayText(dayBefore(c.validUntil), now)}为止` : '';
+  const scope = c.kind === 'personal' ? '长期，只在个人空间用' : `${SCOPE_WORDS[c.scope]}${until}`;
+  return [
+    ...(c.privateInProject ? ['这条像私事，记在你的个人空间，项目里不用。'] : []),
+    `记住了：${c.text}（${scope}）。${c.kind === 'personal' ? '要所有项目也照做，说「所有项目也用」。' : ''}偏好页能改、暂停或删。`,
+    ...(c.touchesApproval ? [APPROVAL_NOTE] : []),
+  ].join('');
+}
