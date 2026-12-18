@@ -344,6 +344,43 @@ describe('协调助手主会话', () => {
     await waitIdle();
   });
 
+  it('偏好那一层·续用会话（监督 12-18 A4）：清单变了重发写明旧的作废；重启以后按运行快照找回上次发过什么', async () => {
+    await setup();
+    const long = (text: string) => store.preferences.create({ scope: 'long', kind: 'style', text, status: 'active', source: 'own_words' }).record;
+    const nick = long('称呼我老王');
+    const brief = long('汇报简短');
+    const round = async (n: number, text: string) => {
+      say(text);
+      const run = await nthRun(n);
+      run.reply('好');
+      await waitIdle();
+      return run.request.prompt;
+    };
+    const first = await round(1, '一');
+    expect(first).toContain('- [长期] 汇报简短\n- [长期] 称呼我老王');
+    expect(first).not.toContain('作废');
+
+    store.preferences.remove(nick.id);
+    const second = await round(2, '二');
+    expect(second).toMatch(/\n\n你的偏好（[^\n]+\n以这次列的为准，之前列给你的作废。\n- \[长期\] 汇报简短$/);
+    expect(second).not.toContain('老王');
+
+    // 重启：内存里没有上次发的，按这个会话的运行快照找回；没变就不发
+    restartCoordinator();
+    const third = await round(3, '三');
+    expect(third).not.toContain('你的偏好');
+
+    // 删光以后再重启：续用的会话里要说「都不再生效」
+    store.preferences.remove(brief.id);
+    restartCoordinator();
+    const fourth = await round(4, '四');
+    expect(fourth).toContain('你的偏好：之前列给你的都不再生效，现在没有生效的偏好。');
+
+    restartCoordinator();
+    const fifth = await round(5, '五');
+    expect(fifth).not.toContain('你的偏好');
+  });
+
   it('偏好那一层·接着群（监督 12-18 A1、A2）：个人空间的对话接了群也按群算，私事不进；群里拿这个对话自己的会话级风格', async () => {
     await setup();
     const personal = store.tasks.ensurePersonalSpace(join(root, 'personal'));

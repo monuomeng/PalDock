@@ -62,6 +62,8 @@ export interface RunLaunchStorePort {
   get(runId: string): RunLaunchRecord | undefined;
   /** 这个原生会话最近一次真正下发角色说明的那次 Run（续用会话的轮次指向它）；之前没记过返回 undefined。 */
   roleOrigin(nativeThreadId: string): LaunchSegmentRef | undefined;
+  /** 这个原生会话最近一次实际发出去的提示词里含某个标记的那份全文（脱敏后存的）；没有返回 undefined。重启后找「上次发过什么」用。 */
+  lastSentWith(nativeThreadId: string, marks: readonly string[]): string | undefined;
   /** 删对话时：这个对话任务各次 Run 的快照一起删，再清掉没人引用的正文。 */
   deleteForSubtask(subtaskId: string): void;
 }

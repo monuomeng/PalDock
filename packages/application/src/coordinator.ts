@@ -19,7 +19,7 @@ import {
   type UserActionRecord,
   type WakeRecord,
 } from '@paldock/contracts';
-import { effectivePreferences, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, preferenceLayer, PREFERENCES_CLEARED, remoteChangeOf, runMachine, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
+import { effectivePreferences, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
@@ -986,7 +986,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const boardText = board.join('\n');
     const boardChanged = !threadId || this.lastBoard.get(session.sessionId) !== boardText;
     this.lastBoard.set(session.sessionId, boardText);
-    const preferences = this.preferenceLayerOf(session, project, threadId !== undefined);
+    const preferences = this.preferenceLayerOf(session, project, threadId);
     const question = this.deps.questionContext?.(session.sessionId, wake.messageId);
     // 开工会作答的唤醒：摘要只有一行，这里按库里的问题展开（AU-13）
     const summaryText = this.deps.kickoff?.()?.wakeDetail(wake.summary) ?? wake.summary;
@@ -1023,16 +1023,24 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
   /**
    * 这一轮的偏好那一层（P5-04）：接着群的对话一律按群算（风格、项目规矩，含这个对话自己的会话级；不管它在哪个空间，监督 12-18 A1、A2），
    * 个人空间拿会话级和长期的全部种类，项目主对话拿会话、项目、长期（不含私事）。
-   * 续用会话时和上次发的一样就不给；上次发过、现在一条都不生效了，发一句「都不再生效」。
+   * 续用会话：和上次发的一样就不给；变了重发时标题下面写「以这次列的为准」；上次发过、现在一条都不生效了，发一句「都不再生效」。
    */
-  private preferenceLayerOf(session: MainSessionRecord, project: WorkspaceRecord, reused: boolean): string | undefined {
+  private preferenceLayerOf(session: MainSessionRecord, project: WorkspaceRecord, threadId: string | undefined): string | undefined {
     const group = this.store.channels.conversationOfMainSession(session.sessionId)?.kind === 'group';
     const audience = group ? 'group' : project.kind === 'personal' ? 'personal' : 'project';
     const layer = preferenceLayer(effectivePreferences(this.store.preferences.active(), { audience, workspaceId: project.id, sessionId: session.sessionId }, new Date(this.now())));
-    const last = this.lastPrefs.get(session.sessionId);
+    const last = this.lastPrefs.has(session.sessionId) ? this.lastPrefs.get(session.sessionId) : threadId ? this.sentBefore(threadId) : undefined;
     this.lastPrefs.set(session.sessionId, layer);
-    if (reused && last === layer) return undefined;
-    return layer || (reused && last ? PREFERENCES_CLEARED : undefined);
+    if (!threadId) return layer || undefined;
+    if (last === layer) return undefined;
+    if (!layer) return last ? PREFERENCES_CLEARED : undefined;
+    return last ? withReplacedNote(layer) : layer;
+  }
+
+  /** 重启以后内存里没有记录：从这个原生会话的运行快照里找上次实际发出去的偏好那一层（没发过为 undefined）。 */
+  private sentBefore(threadId: string): string | undefined {
+    const body = this.store.launches.lastSentWith(threadId, PREFERENCE_LAYER_MARKS);
+    return body === undefined ? undefined : layerFromSent(body);
   }
 
   /** 本项目任务板：本项目最近的 10 个任务（不含对话任务），每行一个。 */

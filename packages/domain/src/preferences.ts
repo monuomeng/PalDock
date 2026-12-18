@@ -75,6 +75,26 @@ const LAYER_TITLE = '你的偏好（级别从高到低，上面的为准；和�
 /** 续用会话里上次发过偏好、现在一条都不生效了（删了、暂停了、过期了）：发这一句，免得会话里还留着旧的照做。 */
 export const PREFERENCES_CLEARED = '你的偏好：之前列给你的都不再生效，现在没有生效的偏好。';
 
+/** 续用会话里清单变了重发时，标题下面加这一句（第一次发不加）。 */
+export const PREFERENCES_REPLACED = '以这次列的为准，之前列给你的作废。';
+
+/** 清单变了重发：标题行后面插「以这次列的为准」。 */
+export const withReplacedNote = (layer: string): string => layer.replace('\n', `\n${PREFERENCES_REPLACED}\n`);
+
+/** 在发出去的提示词里找偏好那一层用的两个标记（运行快照按它找上次发过什么）。 */
+export const PREFERENCE_LAYER_MARKS = [LAYER_TITLE, PREFERENCES_CLEARED] as const;
+
+/**
+ * 从一次发出去的提示词全文里取出偏好那一层（去掉「以这次列的为准」那一句，好和这一轮的比）。
+ * 发的是「都不再生效」为空串；两样都没有为 undefined。层和层之间空一行，偏好每条一行，所以取到下一个空行为止。
+ */
+export function layerFromSent(body: string): string | undefined {
+  const at = body.lastIndexOf(LAYER_TITLE);
+  if (at < 0) return body.includes(PREFERENCES_CLEARED) ? '' : undefined;
+  const end = body.indexOf('\n\n', at);
+  return body.slice(at, end < 0 ? undefined : end).replace(`\n${PREFERENCES_REPLACED}`, '');
+}
+
 /** 注入 wakePrompt 的那一层；没有生效条目时为空串（这一层不出现）。一条一行，行首标级别；超长从低级别往上丢。 */
 export function preferenceLayer(effective: readonly PreferenceRecord[]): string {
   if (effective.length === 0) return '';

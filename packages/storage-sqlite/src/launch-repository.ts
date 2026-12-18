@@ -31,6 +31,13 @@ const SQL = {
       FROM runs r JOIN run_launches l ON l.run_id = r.id
      WHERE r.native_thread_id = ? AND json_extract(l.segments, '$[0].kind') = 'role' AND json_extract(l.segments, '$[0].hash') IS NOT NULL
      ORDER BY r.started_at DESC, l.rowid DESC LIMIT 1`,
+  // 同一个原生会话里最近一次发出去的全文含某个标记的（runs_by_thread；正文按主键取）
+  lastSentWith: `
+    SELECT b.body FROM runs r JOIN run_launches l ON l.run_id = r.id, json_each(l.segments) s
+      JOIN prompt_blobs b ON b.hash = json_extract(s.value, '$.hash')
+     WHERE r.native_thread_id = ? AND json_extract(s.value, '$.kind') = 'sent'
+       AND EXISTS (SELECT 1 FROM json_each(?) m WHERE instr(b.body, m.value) > 0)
+     ORDER BY r.started_at DESC, l.rowid DESC LIMIT 1`,
   // 删对话：这个对话任务各次 Run（runs_by_subtask）引用的正文先记下，删引用和快照，再删没人引用的正文（主键查引用）
   runsOf: `SELECT id FROM runs WHERE subtask_id = ?`,
   hashesOf: `SELECT DISTINCT hash FROM prompt_blob_refs WHERE run_id IN (SELECT value FROM json_each(?))`,
@@ -82,6 +89,10 @@ export class LaunchRepository implements RunLaunchStorePort {
 
   roleOrigin(nativeThreadId: string): LaunchSegmentRef | undefined {
     return this.db.get<LaunchSegmentRef>(SQL.roleOrigin, nativeThreadId);
+  }
+
+  lastSentWith(nativeThreadId: string, marks: readonly string[]): string | undefined {
+    return this.db.get<{ body: string }>(SQL.lastSentWith, nativeThreadId, JSON.stringify(marks))?.body;
   }
 
   deleteForSubtask(subtaskId: string): void {

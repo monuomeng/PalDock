@@ -93,6 +93,19 @@ describe('运行快照（AU-03）', () => {
     expect(store.launches.roleOrigin('thr_none')).toBeUndefined();
   });
 
+  it('同一个原生会话里最近一次发出去的全文含标记的那份（重启后找回上次发过的偏好）；别的会话、没有标记的不算', () => {
+    const runs = ['m1', 'm2', 'm3', 'm4'].map(seedRun);
+    const sent = ['甲 标记A 一', '乙 标记B 二', '丙 没有标记', '丁 标记A 别的会话'];
+    runs.forEach((r, i) => {
+      store.launches.record({ ...launch(r.id, 'x'), segments: [{ kind: 'role', body: null, note: '沿用' }, { kind: 'sent', body: sent[i]! }] });
+      store.db.run(`UPDATE runs SET native_thread_id = ?, started_at = ? WHERE id = ?`, i === 3 ? 'thr_other' : 'thr_1', `2026-12-18T00:00:0${i}.000Z`, r.id);
+    });
+    expect(store.launches.lastSentWith('thr_1', ['标记A', '标记B'])).toBe('乙 标记B 二');
+    expect(store.launches.lastSentWith('thr_1', ['标记A'])).toBe('甲 标记A 一');
+    expect(store.launches.lastSentWith('thr_1', ['标记C'])).toBeUndefined();
+    expect(store.launches.lastSentWith('thr_none', ['标记A'])).toBeUndefined();
+  });
+
   it('删对话：这个对话任务各次 Run 的快照和引用删掉；别的 Run 还在用的正文留着，没人引用的清掉', () => {
     const a = seedRun('del-a');
     const b = seedRun('del-b');
