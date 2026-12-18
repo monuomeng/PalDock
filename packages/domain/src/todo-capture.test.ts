@@ -21,6 +21,7 @@ function brief(c: Capture | 'ambiguous' | null): string | null {
   const bits = [c.kind, c.title];
   if (c.kind === 'remind') bits.push(c.rule ? `${c.rule.every}${c.rule.monthday ?? c.rule.weekday ?? ''}@${c.rule.at}` : show(c.at)!, c.notify);
   if (c.plannedOn) bits.push(`计划 ${c.plannedOn}`);
+  if (c.dueAt) bits.push(`那件事 ${show(c.dueAt)}`);
   if (c.importance === 3) bits.push('重要');
   return bits.join(' | ');
 }
@@ -63,12 +64,26 @@ describe('一句话记下：该认', () => {
     ['记一下：买牛奶', 'note | 买牛奶'],
     ['记下 汇报要写短一点', 'note | 汇报要写短一点'],
     ['记个待办：整理发票，很重要', 'note | 整理发票 | 重要'],
+    // 监督 12-18 第二轮：说了钟点不能丢，存成那件事的时刻
+    ['帮我记一下明天下午三点和客户开会', 'note | 和客户开会 | 计划 2026-12-18 | 那件事 12-18 15:00'],
+    ['下周一上午十点面试提前两天提醒我', 'remind | 面试 | 12-19 09:00 | me | 计划 2026-12-21 | 那件事 12-21 10:00'],
+    // 指令词后面的冒号、逗号放过
+    ['提醒我：明天交报告', 'remind | 交报告 | 12-18 09:00 | me'],
+    ['提醒我,明天交报告', 'remind | 交报告 | 12-18 09:00 | me'],
+    // 贴着提醒我的「N 号」，后面跟的在白名单里
+    ['提醒我5号要交材料', 'remind | 要交材料 | 1-05 09:00 | me'],
+    ['提醒我5号下午三点开会', 'remind | 开会 | 1-05 15:00 | me'],
+    ['提醒我5号，交材料', 'remind | 交材料 | 1-05 09:00 | me'],
+    ['提醒我5号参加年会', 'remind | 参加年会 | 1-05 09:00 | me'],
+    ['提醒我10分钟后关火', 'remind | 关火 | 12-17 15:10 | me'],
+    ['提醒我明天8点开会', 'remind | 开会 | 12-18 08:00 | me'],
   ])('「%s」→ %s', (text, want) => expect(brief(captureTodo(text, now()))).toBe(want));
 
   it.each([
     ['到时在群里提醒大家明天下午三点开会', 'remind | 开会 | 12-18 15:00 | group'],
-    ['提醒我明天下午三点开会并通知大家', 'remind | 开会 | 12-18 15:00 | group'],
     ['周五下午三点开会，到时在群里提醒大家', 'remind | 开会 | 12-18 15:00 | group'],
+    ['届时提醒大家明天下午三点开会', 'remind | 开会 | 12-18 15:00 | group'],
+    ['明天下午三点开会，到时候通知大家', 'remind | 开会 | 12-18 15:00 | group'],
     // 群里说「提醒我」默认是个人提醒
     ['提醒我明天交周报', 'remind | 交周报 | 12-18 09:00 | me'],
   ])('群里「%s」→ %s', (text, want) => expect(brief(captureTodo(text, now(), inGroup))).toBe(want));
@@ -124,7 +139,46 @@ describe('一句话记下：不该认', () => {
     ['今天先做什么', null],
     ['我明天要交报告', null],
     ['记一下', null],
+    // 监督 12-18 第二轮：时间说法后面紧跟期限、范围的词，不是提醒时刻
+    ['提醒我周五下午三点前交报告', 'ambiguous'],
+    ['提醒我周五前交报告', 'ambiguous'],
+    ['周五前交报告，提醒我', 'ambiguous'],
+    ['提醒我月底前交房租', 'ambiguous'],
+    ['提醒我周五以内交报告', 'ambiguous'],
+    ['提醒我周五之内交报告', 'ambiguous'],
+    ['提醒我明天下午三点后给老王回电话', 'ambiguous'],
+    ['提醒我周五之后再说', 'ambiguous'],
+    ['提醒我周五以后再说', 'ambiguous'],
+    ['提醒我明天起每天跑步', 'ambiguous'],
+    ['提醒我明天开始早睡', 'ambiguous'],
+    ['提醒我明天9点到10点开会', 'ambiguous'],
+    ['提醒我明天9点至10点开会', 'ambiguous'],
+    ['记一下周五下午三点前交报告', 'ambiguous'],
+    ['记一下周五前交报告', 'ambiguous'],
+    // 「三天后续」：后续是一个词
+    ['提醒我三天后续工作要跟上', 'ambiguous'],
+    ['提醒我3天后续签', 'ambiguous'],
+    // 只说了时段：记一下、提前 N 天只记日子会丢掉时段
+    ['记一下明天下午和客户开会', 'ambiguous'],
+    ['记一下今晚交报告', 'ambiguous'],
+    ['下周一下午面试提前两天提醒我', 'ambiguous'],
+    // 贴着提醒我的「N 号」后面跟的不在白名单里：多半是个词
+    ['提醒我一号会议室的投影仪坏了', null],
+    ['提醒我5号楼的快递', null],
+    ['提醒我8号床换药', null],
+    ['提醒我3号仓库盘点', null],
   ])('「%s」→ %s', (text, want) => expect(brief(captureTodo(text, now()))).toBe(want));
+
+  it.each([
+    // 群提醒只认「到时 / 到时候 / 届时」：别的说法可能是要现在就通知
+    ['提醒我明天下午三点开会并通知大家', null],
+    ['提醒大家明天交周报', null],
+    ['通知大家明天下午三点开会', null],
+    ['明天下午三点开会，通知大家', null],
+    ['明天下午三点开会，提醒大家', null],
+    ['提醒大家别忘了明天交周报', null],
+    ['大家明天记得交周报', null],
+  ])('群里「%s」→ %s', (text, want) => expect(brief(captureTodo(text, now(), inGroup))).toBe(want));
 });
 
 describe('回执', () => {
@@ -141,6 +195,14 @@ describe('回执', () => {
     );
     expect(captureReceipt(captureTodo('记一下周五整理发票，很重要', now()) as Capture, '个人待办', now())).toBe(
       '记下了：整理发票，标了重要，12 月 18 日（周五）做（记在个人待办）。不对就直接说。',
+    );
+  });
+  it('说了钟点的：回执写出那件事的时刻', () => {
+    expect(captureReceipt(captureTodo('帮我记一下明天下午三点和客户开会', now()) as Capture, '个人待办', now())).toBe(
+      '记下了：和客户开会，12 月 18 日（周五）15:00 的事（记在个人待办）。不对就直接说。',
+    );
+    expect(captureReceipt(captureTodo('下周一上午十点面试提前两天提醒我', now()) as Capture, '个人待办', now())).toBe(
+      '记下了：面试，12 月 21 日（周一）10:00 的事，12 月 19 日（周六）09:00 提醒你（记在个人待办）。不对就直接说。',
     );
   });
 });
@@ -170,6 +232,9 @@ describe('改待办的固定说法（零模型操作表）', () => {
     ['把周报推到周五', 'postpone | 周报 | 2026-12-18'],
     ['周报改到下周一', 'postpone | 周报 | 2026-12-21'],
     ['E 先暂缓', 'postpone | E | 不定'],
+    ['周报完成', 'done | 周报'],
+    ['周报已完成', 'done | 周报'],
+    ['周报已经做完', 'done | 周报'],
     // 这几句也会认成「完成」，说的词对不上哪条待办，由应用层交给协调助手（应用层有用例）
     ['你觉得什么时候能完成了', 'done | 你觉得什么时候能'],
     ['这个 bug 我已经搞定了', 'done | bug 我'],
@@ -188,5 +253,9 @@ describe('改待办的固定说法（零模型操作表）', () => {
     ['复诊过阵子再提醒', 'ambiguous'],
     ['8点再提醒我', 'ambiguous'],
     ['复诊8点再提醒', 'ambiguous'],
+    // 推到某个钟点、某个时段：只记日子会丢，交协调助手
+    ['复诊推到明天下午三点', null],
+    ['复诊推到明天下午', null],
+    ['周报改到周五前', null],
   ])('「%s」不认 → %s', (text, want) => expect(cmd(text)).toBe(want));
 });

@@ -205,11 +205,15 @@ function repeatOf(g: string[]): Omit<Recurrence, 'at'> | 'ambiguous' {
   return d >= 1 && d <= 31 ? { every: 'month', monthday: d } : 'ambiguous';
 }
 
-/** 一处时间说法。bareDay：只有「N 号 / N 日」（没有月份、时段、钟点），在词里（「一号会议室」）也会碰上。 */
+/**
+ * 一处时间说法。bareDay：只有「N 号 / N 日」（没有月份、时段、钟点），在词里（「一号会议室」）也会碰上。
+ * clock：说了钟点（「三点」「15:30」「10 分钟后」），只说时段（「下午」「今晚」）的不算。
+ */
 export interface WhenSpan {
   start: number;
   end: number;
   bareDay: boolean;
+  clock: boolean;
   when: When | 'ambiguous';
 }
 
@@ -221,7 +225,7 @@ export function whenSpans(text: string, now: Date): WhenSpan[] {
     if (r === null) continue;
     const lead = m[0].length - m[0].trimStart().length;
     const start = m.index! + lead;
-    spans.push({ start, end: start + m[0].trim().length, bareDay: m[13] !== undefined && m[0].trim() === m[7], when: r });
+    spans.push({ start, end: start + m[0].trim().length, bareDay: m[13] !== undefined && m[0].trim() === m[7], clock: m[3] !== undefined || m[15] !== undefined, when: r });
   }
   return spans;
 }

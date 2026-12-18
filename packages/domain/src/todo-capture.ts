@@ -6,6 +6,9 @@
  * - 「记」只认「记一下 / 记下 / 记个待办」。
  * - 时间说法只认贴着指令词的、在句子两头的；事里面夹着时间说法的说不准。只有「N 号」没月份的，只在贴着「提醒我」或句首时算日子。
  * - 标题只去掉指令词、时间说法、「提前 N 天」、单独成句的「很重要」和两头的标点，其余一个字不动。
+ * - 时间说法后面紧跟「前、后、以内、起、到」这类的是期限或范围，不是提醒时刻：说不准（监督 12-18 第二轮）。
+ * - 说了钟点不能丢：记一下、提前 N 天提醒的，那件事的时刻存成截止（dueAt），回执里写出来；只说了时段（「下午」「今晚」）的说不准。
+ * - 群提醒只认「到时 / 到时候 / 届时」提醒（通知）大家，别的说法可能是要现在就通知，交协调助手。
  */
 import { advanceOf, fuzzyTime, localDate, parseAdvance, parseWhen, recurrenceText, whenSpans, whenText, type LocalDate, type Recurrence, type When, type WhenSpan } from './todo-time.js';
 
@@ -16,6 +19,8 @@ export interface RemindCapture {
   at: Date | null;
   rule: Recurrence | null;
   plannedOn: LocalDate | null;
+  /** 那件事本身的时刻（「下周一上午十点面试提前两天提醒我」的 12 月 21 日 10:00）；只说了日子的为 null。 */
+  dueAt: Date | null;
   importance: 2 | 3;
   /** group：在群里说的，而且明说了要在群里提醒大家。 */
   notify: 'me' | 'group';
@@ -26,6 +31,8 @@ export interface NoteCapture {
   kind: 'note';
   title: string;
   plannedOn: LocalDate | null;
+  /** 说了钟点时那件事的时刻（「记一下明天下午三点和客户开会」）。 */
+  dueAt: Date | null;
   importance: 2 | 3;
 }
 
@@ -40,10 +47,15 @@ type Result = Capture | 'ambiguous' | null;
 
 const TITLE_MAX = 200;
 const POLITE = /^(?:请|帮我|麻烦你?)/;
-const VERB = /(?:提醒我(?:一下|一声)?|(?:到时(?:候)?)?(?:在群里)?(?:提醒|通知)大家)/;
+const AT_THAT_TIME = '(?:到时(?:候)?|届时)';
+const VERB = new RegExp(`(?:提醒我(?:一下|一声)?|${AT_THAT_TIME}(?:在群里)?(?:提醒|通知)大家)`);
 const GROUP_VERB = /大家/;
-/** 「…开会并通知大家」：句尾跟着的群提醒。 */
-const GROUP_TAIL = /(?:[，,]\s*|并)(?:到时(?:候)?)?(?:在群里)?(?:通知|提醒)大家$/;
+/** 「…开会，到时提醒大家」：句尾跟着的群提醒。 */
+const GROUP_TAIL = new RegExp(`(?:[，,]\\s*|并)${AT_THAT_TIME}(?:在群里)?(?:通知|提醒)大家$`);
+/** 时间说法后面紧跟这些：是期限或范围（「周五前」「三点后」「明天起」「9 点到 10 点」），不是提醒时刻。 */
+const RANGE_AFTER = /^\s*(?:之?前|之?后|以[前后内]|之内|内|起|开始|到|至)/;
+/** 贴着「提醒我」、没月份的「N 号」后面只能跟这些才算日子（「提醒我一号会议室…」不算）：句尾、标点、空白、时段、钟点、一小张动词。宁可小。 */
+const BARE_DAY_NEXT = /^(?:$|[\s，,。、：:]|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|凌晨|\d|[零〇一二两三四五六七八九十]+点|参加|提交|[要去交开有给把带买还发打写做看回和跟])/;
 const NOTE = /^(?:请|帮我)?(?:记一下|记下|记个待办)[：:，,\s]*/;
 /** 单独成句的「很重要」。 */
 const IMPORTANT = /^(?:这件事|这事|这个)?(?:很|非常|特别)?重要(?:的)?$/;
@@ -64,6 +76,7 @@ function notACommand(text: string): boolean {
 export function captureTodo(raw: string, now: Date, ctx: CaptureContext = { group: false }): Result {
   const text = raw.trim().replace(END_PUNCT, '');
   if (text === '' || notACommand(text)) return null;
+  if (hasRange(text, now)) return 'ambiguous';
   const note = NOTE.exec(text);
   if (note) return noteOf(text.slice(note[0].length), now);
   return remindOf(text, now, ctx);
@@ -80,7 +93,9 @@ function noteOf(rest: string, now: Date): Result {
   const title = cut(body, when);
   if (!validTitle(title)) return null;
   const at = when?.when as When | undefined;
-  return { kind: 'note', title, plannedOn: at?.kind === 'at' ? localDate(at.at) : null, importance };
+  const dueAt = eventTime(when);
+  if (dueAt === 'ambiguous') return dueAt;
+  return { kind: 'note', title, plannedOn: at?.kind === 'at' ? localDate(at.at) : null, dueAt, importance };
 }
 
 /** 「，很重要」单独成句时标重要并去掉。 */
@@ -94,7 +109,24 @@ function cut(text: string, span: Pick<WhenSpan, 'start' | 'end'> | undefined): s
   return trimEdge(span ? `${text.slice(0, span.start)}${text.slice(span.end)}` : text);
 }
 
-const validTitle = (t: string) => t !== '' && t.length <= TITLE_MAX && !BAD_HEAD.test(t) && !/提醒/.test(t);
+const validTitle = (t: string) => t !== '' && t.length <= TITLE_MAX && !BAD_HEAD.test(t) && !/提醒|通知大家/.test(t);
+
+/** 有时间说法后面紧跟期限、范围的词；「三天后续工作」的「后续」也说不准。 */
+const hasRange = (text: string, now: Date) =>
+  whenSpans(text, now).some((sp) => RANGE_AFTER.test(text.slice(sp.end)) || (text[sp.end - 1] === '后' && text[sp.end] === '续'));
+
+/** 只有「N 号」的那处后面跟的不在白名单里：不是日子（多半是「一号会议室」这种词）。 */
+const notADay = (text: string, sp: WhenSpan) => sp.bareDay && !BARE_DAY_NEXT.test(text.slice(sp.end));
+
+/**
+ * 那件事本身的时刻：说了钟点的给出来；只说了时段的（「明天下午」）丢了说不准；只说了日子的为 null。
+ * 用在只记日子的地方（记一下、提前 N 天提醒）。
+ */
+function eventTime(span: WhenSpan | undefined): Date | null | 'ambiguous' {
+  const when = span?.when;
+  if (!when || when === 'ambiguous' || when.kind !== 'at' || when.dayOnly) return null;
+  return span!.clock ? when.at : 'ambiguous';
+}
 
 function remindOf(text: string, now: Date, ctx: CaptureContext): Result {
   let body = text;
@@ -117,6 +149,7 @@ function remindOf(text: string, now: Date, ctx: CaptureContext): Result {
 
 interface RemindParts {
   title: string;
+  span: WhenSpan;
   when: When | null;
   advanceDays: number;
   importance: 2 | 3;
@@ -133,10 +166,12 @@ function headForm(before: string, after: string, now: Date): RemindParts | 'ambi
     leadWhen = spans[0];
   }
   const { body, importance } = splitImportant(after);
-  let rest = body.trim();
+  // 「提醒我：明天交报告」「提醒我，明天…」：指令词后面的冒号、逗号放过
+  let rest = body.replace(/^[\s：:，,]+/, '');
   const spans = whenSpans(rest, now);
-  // 贴着「提醒我」的时间说法（「N 号」也算日子）
+  // 贴着「提醒我」的时间说法（「N 号」后面跟的在白名单里才算日子）
   const near = spans.find((sp) => sp.start === 0);
+  if (near && notADay(rest, near)) return null;
   if (near) rest = rest.slice(near.end).trim();
   const advance = parseAdvance(rest);
   let advanceDays = 0;
@@ -161,6 +196,7 @@ function tailForm(before: string, now: Date): RemindParts | 'ambiguous' | null {
   rest = body.trim();
   const spans = whenSpans(rest, now);
   const edge = spans.filter((sp) => sp.start === 0 || (sp.end === rest.length && !sp.bareDay));
+  if (edge.some((sp) => notADay(rest, sp))) return null;
   const inner = spans.filter((sp) => !edge.includes(sp) && !sp.bareDay);
   if (inner.length > 0 || edge.length > 1) return 'ambiguous';
   return partsOf(cut(rest, edge[0]), edge[0], advanceDays, importance);
@@ -171,12 +207,12 @@ function partsOf(title: string, span: WhenSpan | undefined, advanceDays: number,
   if (!span) return null;
   if (span.when === 'ambiguous') return 'ambiguous';
   if (!validTitle(title)) return null;
-  return { title, when: span.when, advanceDays, importance };
+  return { title, span, when: span.when, advanceDays, importance };
 }
 
 function remindCapture(p: RemindParts, now: Date, notify: 'me' | 'group'): RemindCapture | 'ambiguous' {
-  const { title, when, advanceDays, importance } = p;
-  const base = { kind: 'remind' as const, title, importance, notify };
+  const { title, span, when, advanceDays, importance } = p;
+  const base = { kind: 'remind' as const, title, importance, notify, dueAt: null };
   if (when!.kind === 'recurring') {
     // 「每周四提前一天」说不清是每周三还是只提前这一次
     return advanceDays ? 'ambiguous' : { ...base, at: null, rule: when!.rule, plannedOn: null };
@@ -185,7 +221,10 @@ function remindCapture(p: RemindParts, now: Date, notify: 'me' | 'group'): Remin
   const at = advanceOf(when!.at, advanceDays);
   // 提前以后已经过了：不猜是不是今天马上提醒
   if (at <= now) return 'ambiguous';
-  return { ...base, at, rule: null, plannedOn: localDate(when!.at) };
+  // 「下周一上午十点面试提前两天提醒我」：十点不能丢，存成那件事的时刻
+  const dueAt = eventTime(span);
+  if (dueAt === 'ambiguous') return dueAt;
+  return { ...base, at, rule: null, plannedOn: localDate(when!.at), dueAt };
 }
 
 /** 回执里只写日子：「12 月 18 日（周五）」。 */
@@ -201,7 +240,8 @@ export function dayText(day: LocalDate, now: Date): string {
 export function captureReceipt(c: Capture, place: string, now: Date): string {
   const parts = [`记下了：${c.title}`];
   if (c.importance === 3) parts.push('标了重要');
-  if (c.plannedOn) parts.push(`${dayText(c.plannedOn, now)}${c.kind === 'note' ? '做' : '的事'}`);
+  if (c.dueAt) parts.push(`${whenText(c.dueAt, now)} 的事`);
+  else if (c.plannedOn) parts.push(`${dayText(c.plannedOn, now)}${c.kind === 'note' ? '做' : '的事'}`);
   if (c.kind === 'remind') {
     const who = c.notify === 'group' ? '到时在群里提醒大家' : '提醒你';
     parts.push(c.rule ? `${recurrenceText(c.rule)} ${who}` : `${whenText(c.at!, now)} ${who}`);
@@ -218,7 +258,13 @@ export type TodoCommand =
   | { op: 'today' };
 
 const TODAY = /^(?:我)?(?:今天|今日)?(?:我)?(?:该)?(?:先做什么|先干什么)[？?]?$|^今天(?:的)?(?:安排|次序)(?:是什么|呢)?[？?]?$/;
-const DONE = [/^(.+?)(?:那件事?|这件事?|那个|这个)?(?:已经)?(?:做完|完成|搞定|弄完|办完)了[。！!]?$/, /^(?:完成|做完了?)[：:\s]+(.+?)[。！!]?$/, /^完成(?!了)(.+?)[。！!]?$/];
+const DONE = [
+  /^(.+?)(?:那件事?|这件事?|那个|这个)?(?:已经)?(?:做完|完成|搞定|弄完|办完)了[。！!]?$/,
+  /^(?:完成|做完了?)[：:\s]+(.+?)[。！!]?$/,
+  /^完成(?!了)(.+?)[。！!]?$/,
+  // 「周报完成」「周报已完成」
+  /^(.+?)(?:已经?)?(?:做完|完成|搞定|弄完|办完)[。！!]?$/,
+];
 const SNOOZE = /^(.+?)再提醒(?:我)?(?:一下|一次)?[。！!]?$/;
 const POSTPONE = /^(?:把)?(.+?)(?:推到|改到|延到|挪到|放到)(.+?)(?:再做|做)?[。！!]?$/;
 const PAUSE = /^(?:把)?(.+?)(?:先)?(?:暂缓|放一放|缓一缓|先不做)(?:吧)?[。！!]?$/;
@@ -245,6 +291,8 @@ export function parseTodoCommand(raw: string, now: Date): TodoCommand | 'ambiguo
     const when = parseWhen(postpone[2]!, now);
     if (when === 'ambiguous') return when;
     if (when?.when.kind !== 'at' || when.start !== 0 || when.end !== postpone[2]!.length) return null;
+    // 推到某天的某个钟点、某个时段：只记日子会丢，交协调助手
+    if (!when.when.dayOnly) return null;
     return withQuery({ op: 'postpone' as const, query: postpone[1]!, to: localDate(when.when.at) });
   }
   const pause = PAUSE.exec(text);

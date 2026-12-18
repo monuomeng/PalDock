@@ -103,6 +103,7 @@ export class TodoService {
         workspaceId,
         title: c.title,
         plannedOn: c.plannedOn,
+        dueAt: c.dueAt?.toISOString() ?? null,
         importance: c.importance,
         notify: c.kind === 'remind' ? c.notify : 'me',
         source,

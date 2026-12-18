@@ -85,6 +85,15 @@ describe('宿主先认（零模型）', () => {
     expect(lastSystem(personalSession)).toBe('记下了：开会，12 月 18 日（周五）15:00 提醒你（记在个人待办）。不对就直接说。');
   });
 
+  it('记一下带钟点的：那件事的时刻存成截止，回执写出来，计划日是那天；期限说法交协调助手', async () => {
+    const { say, personalSession, lastSystem, allTodos } = await setup();
+    expect(say(personalSession, '帮我记一下明天下午三点和客户开会')).toEqual({ handled: true, note: '宿主记下了待办' });
+    expect(allTodos()).toMatchObject([{ title: '和客户开会', plannedOn: '2026-12-18', dueAt: new Date(2026, 11, 18, 15, 0).toISOString() }]);
+    expect(lastSystem(personalSession)).toBe('记下了：和客户开会，12 月 18 日（周五）15:00 的事（记在个人待办）。不对就直接说。');
+    expect(say(personalSession, '提醒我周五下午三点前交报告')).toEqual({ handled: false });
+    expect(allTodos()).toHaveLength(1);
+  });
+
   it('项目对话里说「提醒我」也记成个人待办；认不出、说不准的交给协调助手', async () => {
     const { say, projectSession, allTodos, personal } = await setup();
     say(projectSession, '记一下周五交报告');
