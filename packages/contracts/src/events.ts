@@ -4,6 +4,7 @@ import { NoticeKind, WakeStatus, WakeTrigger } from './conversations.js';
 import { OUTPUT_STATUSES } from './outputs.js';
 import { USER_ACTION_STATUSES } from './user-actions.js';
 import { TODO_STATUSES } from './todos.js';
+import { PREFERENCE_KINDS, PREFERENCE_SCOPES, PREFERENCE_STATUSES } from './preferences.js';
 import { MENTION_STATUSES } from './mentions.js';
 import { REQUIREMENT_REVIEW_STEPS } from './records.js';
 import { ChannelAccountStatus, ChannelProvider, ChannelState, InboundRejection } from './channels.js';
@@ -110,6 +111,11 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   z.object({ type: z.literal('todo.changed'), payload: z.object({ workspaceId: Id, status: z.enum(TODO_STATUSES), removed: z.boolean() }) }),
   /** 一次到点交给了投递（P5-03）；聚合 ID 是待办。 */
   z.object({ type: z.literal('todo.reminded'), payload: z.object({ triggerId: Id, fireAt: z.string() }) }),
+  /** 偏好新增、改了、删了（P5-04）；聚合 ID 是偏好。不带正文：fields 只写改了哪几样。removed：真删了。 */
+  z.object({
+    type: z.literal('preference.changed'),
+    payload: z.object({ scope: z.enum(PREFERENCE_SCOPES), kind: z.enum(PREFERENCE_KINDS), status: z.enum(PREFERENCE_STATUSES), fields: z.array(z.string()), removed: z.boolean() }),
+  }),
   // 群里 @ 成员的投递走到下一步（AU-09）：聚合 ID 是投递编号
   z.object({ type: z.literal('mention.changed'), payload: z.object({ taskId: Id, status: z.enum(MENTION_STATUSES) }) }),
   // 改要求后已完成步骤的复核走到下一步（决定 86，评估开关后）：聚合 ID 是子任务。step：marked 标了待复核、still_valid 判仍有效、

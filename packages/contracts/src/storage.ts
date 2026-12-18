@@ -29,6 +29,7 @@ import type { HostedProcessStorePort } from './hosted.js';
 import type { SavedOutputStorePort } from './outputs.js';
 import type { UserActionStorePort } from './user-actions.js';
 import type { TodoStorePort } from './todos.js';
+import type { PreferenceStorePort } from './preferences.js';
 import type { RunLaunchStorePort } from './run-launches.js';
 import type { MemberStorePort } from './members.js';
 import type { MentionStorePort } from './mentions.js';
@@ -708,6 +709,8 @@ export interface StorePort {
   userActions: UserActionStorePort;
   /** 个人待办和提醒（P5 第一片）。 */
   todos: TodoStorePort;
+  /** 个人偏好（P5 第二片）。 */
+  preferences: PreferenceStorePort;
   /** 运行快照（AU-03）。 */
   launches: RunLaunchStorePort;
   /** 任务群成员（AU-04）。 */

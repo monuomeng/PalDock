@@ -27,6 +27,7 @@ export * from './hosted.js';
 export * from './outputs.js';
 export * from './user-actions.js';
 export * from './todos.js';
+export * from './preferences.js';
 export * from './personal-tools.js';
 export * from './mentions.js';
 export type * from './run-launches.js';
