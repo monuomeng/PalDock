@@ -96,7 +96,7 @@ const UNRECOGNIZED: readonly string[] = [
   // 单字母主机名和盘符分不开（rsync -a d/ h:/x 和 C:/x 一样），按本地路径算
   'rsync -a d/ h:/x',
   // 决定 85 重发时监督线程定为认不出、写进指南的（D 类）；半个词的花括号不展开
-  'echo "npm publish" | sh', 'bash <<< "npm publish"',
+  'echo "npm publish" | sh', 'bash <<< "npm publish"', `node -e "require('child_process').execSync('npm publish')"`,
   'docker run --rm amazon/aws-cli s3 ls', 'export PGHOST=db.example.com', 'docker exec db psql -h db.example.com', 'docker compose exec db psql -h db.example.com', 'knex migrate:latest', 'npx sequelize db:migrate', 'typeorm migration:run', 'alembic upgrade head', 'flyway migrate', 'rails db:migrate', 'export DOCKER_HOST=ssh://h', 'gpg --import k.asc', 'setx TOKEN x', 'n{p,}m publish',
 ];
 
@@ -119,9 +119,8 @@ describe('远程变更（决定 85，出厂规则）', () => {
     for (const c of UNRECOGNIZED) expect(remoteChangeOf(c), c).toBeNull();
   });
 
-  // 2026-12-18 监督线程定拦截类规则按三种读法认以后，去掉引号的那种读法把脚本字符串里的这句也读出来了（原来在上面认不出的单子里）
-  it('三种读法：引号包起来、弯引号、长横线写的也认得出', () => {
-    expect(kind(`node -e "require('child_process').execSync('npm publish')"`)).toBe('publish');
+  // 2026-12-18 监督线程定：弯引号、长横线写的也要认（scan 本来就按 shell 规则去直引号）
+  it('弯引号、长横线写的，引号拆开的，也认得出', () => {
     expect(kind('gh pr \u2018merge\u2019 1')).toBe('forge_write');
     expect(kind('gh \u2018pr\u2019 merge 1')).toBe('forge_write');
     expect(kind("n'p'm publish")).toBe('publish');

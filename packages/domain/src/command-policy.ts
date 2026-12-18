@@ -1,5 +1,5 @@
 import type { OperationKind } from './approval-policy.js';
-import { commandReadings, gitVerbIsVariable, hasConfusableChars, optionValue, shellWords, touchesProvider } from './shell-words.js';
+import { commandReadings, gitVerbIsVariable, typographicReadings, hasConfusableChars, optionValue, shellWords, touchesProvider } from './shell-words.js';
 import type { ShapeStep } from './delegable-shape.js';
 import { remoteChangeOf } from './remote-change.js';
 import { maskLiterals } from './text-tools.js';
@@ -105,16 +105,16 @@ function touchesOutside(command: string, ctx: CommandContext): OutsideReason | n
   return pathReason(all.join(' '), ctx) ? 'option_value' : null;
 }
 
-/** 三种读法（commandReadings）里有一种碰到外面就算；原文没碰到、别的读法碰到的，原因码记 dequoted。 */
-function touchesOutsideAny(readings: readonly string[], ctx: CommandContext): OutsideReason | null {
-  const [original = '', ...others] = readings;
+/** 原文和弯引号、长横线换成直的那种读法（typographicReadings）里有一种碰到外面就算；原文没碰到、换过的才碰到的，原因码记 dequoted。 */
+function touchesOutsideAny(command: string, ctx: CommandContext): OutsideReason | null {
+  const [original = '', ...others] = typographicReadings(command);
   return touchesOutside(original, ctx) ?? (others.some((r) => touchesOutside(r, ctx)) ? 'dequoted' : null);
 }
 
 /** classifyCommand 判成 worktree 以外写入时的原因（同样的判断、同样的先后）；不是因为碰到外面时为 null。 */
 export function outsideReason(command: string, ctx: CommandContext): OutsideReason | null {
   if (ctx.cwd && !ctx.isInside(ctx.worktree, ctx.cwd)) return 'cwd';
-  return touchesOutsideAny(commandReadings(command), ctx);
+  return touchesOutsideAny(command, ctx);
 }
 
 /** 拦截类规则按三种读法认（2026-12-18 监督线程定）：引号包起来、转义拆开、弯引号和长横线写的都认得出。 */
@@ -125,7 +125,7 @@ export function classifyCommand(command: string, ctx: CommandContext): Operation
   if (hit(PUSH) || readings.some(gitVerbIsVariable)) return 'push_remote';
   if (hit(MERGE)) return 'merge_branch';
   if (hit(REWRITE_HISTORY)) return 'rewrite_git_history';
-  if (touchesOutsideAny(readings, ctx)) return 'write_outside_worktree';
+  if (touchesOutsideAny(command, ctx)) return 'write_outside_worktree';
   if (hit(INSTALL)) return 'install_dependencies';
   if (hit(NETWORK)) return 'network_in_worktree';
   if (hit(WIDE_DELETE)) return 'delete_in_worktree';

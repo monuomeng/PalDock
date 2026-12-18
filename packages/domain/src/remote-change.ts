@@ -1,4 +1,4 @@
-import { commandReadings } from './shell-words.js';
+import { typographicReadings } from './shell-words.js';
 import type { ApprovalContentFields } from '@paldock/contracts';
 import {
   BIN_RUNNERS,
@@ -95,8 +95,8 @@ const MAX_DEPTH = 4;
 
 /** 命令里有没有远程变更；有的返回第一处。 */
 export function remoteChangeOf(command: string): RemoteChange | null {
-  // 三种读法任何一种认出来就算（弯引号、长横线写的也认；2026-12-18 监督线程定）
-  for (const reading of commandReadings(command)) {
+  // 原文和弯引号、长横线换成直的两种读法，任何一种认出来就算（scan 自己还会按 shell 规则去引号、去转义再看；2026-12-18 监督线程定）
+  for (const reading of typographicReadings(command)) {
     const found = scan(reading, 0);
     if (found) return found;
   }

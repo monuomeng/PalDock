@@ -111,12 +111,20 @@ const dequoted = (command: string): string =>
     .replace(/[`^"']/g, '');
 
 /**
- * 拦截类规则（push、合并、改历史、装依赖、联网、大范围删除、碰项目外、git 写、远程变更）用的三种读法，任何一种命中就算命中
+ * 拦截类规则（push、合并、改历史、装依赖、联网、大范围删除、git 写）用的三种读法，任何一种命中就算命中
  * （2026-12-18 监督线程定，只会多拦不会少拦）：原文；去引号、去转义、接上续行；弯引号和长横线换成直的以后再去引号。
- * 原文排第一：碰项目外的原因码按第一个命中的读法给。
  */
 export function commandReadings(command: string): string[] {
   return [...new Set([command, dequoted(command), dequoted(typographic(command))])];
+}
+
+/**
+ * 自己会按 shell 规则去引号、去转义再看的规则（碰项目外、远程变更）用的两种读法：原文；弯引号和长横线换成直的。
+ * 不再给它们去过一遍引号的文本：双重去引号会把引号里的脚本拆成词、把 Windows 路径的反斜杠吃掉，多出没道理的命中
+ * （探针回归集里 node -e 脚本的 /\r?\n/ 被当成项目外的绝对路径，sqlcmd 的 (localdb)\MSSQLLocalDB 被当成别的机器）。
+ */
+export function typographicReadings(command: string): string[] {
+  return [...new Set([command, typographic(command)])];
 }
 
 /**
