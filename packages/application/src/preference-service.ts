@@ -1,6 +1,6 @@
 import type { MessageRecord, NewPreference, PersistentEvent, PreferenceChannel, PreferenceRecord, PreferenceScope, PreferenceToolArgs, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, type PreferenceCapture, type PreferencePlace } from '@paldock/domain';
+import { APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, hasSecretValue, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, type PreferenceCapture, type PreferencePlace } from '@paldock/domain';
 import { HOST_SOURCE } from './stop-service.js';
 
 /**
@@ -88,9 +88,9 @@ export class PreferenceService {
     const place: PreferencePlace = here.kind === 'personal' ? 'personal' : by === 'desktop' ? 'project' : 'dm';
     const capture = capturePreference(text, this.now(), place);
     if (!capture) return NOT_HANDLED;
-    if (SECRET_WORDS.test(capture.text)) {
+    if (hasSecretValue(capture.text)) {
       this.reply(sessionId, SECRET_RECEIPT);
-      return { handled: true, note: '宿主没记：带密码、密钥这类的不记在偏好里' };
+      return { handled: true, note: '宿主没记：带密码、密钥这类值的不记在偏好里' };
     }
     const channel: PreferenceChannel = by === 'feishu' || by === 'telegram' ? by : 'desk';
     const input: NewPreference = { ...this.fromCapture(capture, here.id, sessionId), source: 'own_words', channel, sourceQuote: text.trim().slice(0, PREFERENCE_QUOTE_MAX), sourceMessageId: messageId };
@@ -135,7 +135,8 @@ export class PreferenceService {
     if (scope === 'project' && round.personal) throw new CodedError('bad_request', '个人空间里没有项目级，记长期或这个对话');
     const text = oneLine(args.text);
     if (NOTIFY_WORDS.test(text)) throw new CodedError('bad_request', NOTIFY_REFUSED);
-    if (SECRET_WORDS.test(text)) throw new CodedError('bad_request', SECRET_RECEIPT);
+    // 本人明说的只拒带了值的（原话也查，它会原样存下）；推断的见词就拒（监督审 e33f6b9 H1）
+    if (direct ? hasSecretValue(text) || hasSecretValue(quote) : SECRET_WORDS.test(text)) throw new CodedError('bad_request', SECRET_RECEIPT);
     const base: NewPreference = {
       scope,
       kind,
@@ -217,7 +218,7 @@ export class PreferenceService {
       if (!editable) throw new CodedError('bad_request', '已替换、已过期的不能改；要的话按新的一条记');
       const text = oneLine(args.text);
       if (NOTIFY_WORDS.test(text)) throw new CodedError('bad_request', NOTIFY_REFUSED);
-      if (SECRET_WORDS.test(text)) throw new CodedError('bad_request', SECRET_RECEIPT);
+      if (hasSecretValue(text) || hasSecretValue(round.ownWords.body)) throw new CodedError('bad_request', SECRET_RECEIPT);
       const record = this.supersedeWith([old], { ...this.copy(old), text, source: 'own_words', sourceMessageId: round.ownWords.id, sourceQuote: round.ownWords.body.slice(0, PREFERENCE_QUOTE_MAX) });
       this.store.audit.append('assistant', 'pref.update', record.id, 'ok');
       return done(`改好了：「${record.text}」（原来是「${old.text}」）。偏好页能改、暂停或删。`);

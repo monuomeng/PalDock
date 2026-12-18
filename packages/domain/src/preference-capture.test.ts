@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { capturePreference, preferenceReceipt, type PreferencePlace } from './preference-capture.js';
+import { capturePreference, hasSecretValue, preferenceReceipt, type PreferencePlace } from './preference-capture.js';
 import { captureTodo } from './todo-capture.js';
 
 // 本机时区钉住；模块加载时就换（NOW 在加载时算）
@@ -115,6 +115,14 @@ describe('「记住…」宿主先认', () => {
   it('正文超过 300 字不认，交协调助手（监督审 f35801d E11）', () => {
     expect(got(`记住，${'汇报'.repeat(150)}`)).toBe(`long style ${'汇报'.repeat(150)}`);
     expect(got(`记住，${'汇报'.repeat(150)}写`)).toBeNull();
+  });
+
+  it('密码、密钥这类：只有像是带了值才算（监督审 e33f6b9 H1）', () => {
+    for (const plain of ['密钥不要写进代码', '提交前检查有没有把密码提交上去', '每次汇报都写 token 用量', '汇报里别贴 api key', '验证码短信到了提醒我看一眼']) expect(hasSecretValue(plain), plain).toBe(false);
+    for (const given of ['测试库的密码是 Abc12345', 'API 密钥是 sk-test-000', 'token 是 ghp_xxxx', '密码 Abc12345 别忘了', 'secret: abc', 'api_key=xyz', '口令改成 春天来了', 'Token：ghp_abcdef12']) expect(hasSecretValue(given), given).toBe(true);
+    // 有串没有词、有词的串不是字母数字都有：都不算
+    expect(hasSecretValue('提交说明带上 PROJ-1234 编号')).toBe(false);
+    expect(hasSecretValue('token 用量写成 abcdefghij')).toBe(false);
   });
 
   it('不是偏好：问句、没前缀的普通话、空的', () => {

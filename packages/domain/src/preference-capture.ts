@@ -37,10 +37,20 @@ const STYLE = /汇报|回复|回答|语气|称呼|叫我|格式|表格|列表|�
 const RULE = /提交|测试|分支|代码|部署|发版|上线|评审|审查|合并请求|commit|PR|lint|构建/i;
 /** 推断的候选里不收、本人明说的照存但回执加一句的词。 */
 export const APPROVAL_WORDS = /推送|合并|放行|审批|权限|不用问/;
+const SECRET_KEY = '(?:密码|密钥|口令|私钥|验证码|token|secret|api[\\s_-]*key)';
+/** 密码、密钥这类的词。推断的候选见词就拒（监督审 f35801d E5）。 */
+export const SECRET_WORDS = new RegExp(SECRET_KEY, 'i');
+/** 词后面紧跟「是、为、改成、换成、冒号、等号」再跟内容：「密码是 …」「token: …」。 */
+const SECRET_GIVEN = new RegExp(`${SECRET_KEY}\\s*(?:是|为|改成|换成|[:：=])\\s*\\S`, 'i');
+/** 8 个字符以上、字母和数字都有的连续串（像是值）。 */
+const VALUE_LIKE = /(?=[\w+/=.-]*[A-Za-z])(?=[\w+/=.-]*\d)[\w+/=.-]{8,}/;
 /**
- * 密码、密钥这类：哪条路都不记（偏好会原样发给助手，也会留在运行记录里；监督审 f35801d E5）。
+ * 本人明说的几条路（宿主先认、pref_save 直接生效、改字）只在像是带了值时拒：「密钥不要写进代码」「汇报里别贴 api key」照记，
+ * 「密码是 Abc12345」「密码 Abc12345 别忘了」拒（偏好会原样发给助手，也会留在运行记录里；监督审 e33f6b9 H1）。
  */
-export const SECRET_WORDS = /密码|密钥|口令|私钥|验证码|token|secret|api[\s_-]*key/i;
+export function hasSecretValue(text: string): boolean {
+  return SECRET_GIVEN.test(text) || (SECRET_WORDS.test(text) && VALUE_LIKE.test(text));
+}
 export const SECRET_RECEIPT = '密码、密钥这类不记在偏好里：偏好会原样发给助手，也会留在运行记录里。要用的时候当场给，或放进项目自己的配置。';
 /** 推断的候选里一律拒收：审批、权限那些，加密码、密钥这类。 */
 export const CANDIDATE_REFUSED = new RegExp(`${APPROVAL_WORDS.source}|${SECRET_WORDS.source}`, 'i');

@@ -571,7 +571,7 @@ describe('偏好：监督审 f35801d 的 E1–E10', () => {
     coordinator.send(project.sessionId, '以后部署都用 API Key 那套', 'say-2');
     const run = await roundOf(0);
     expect(() => run.call('pref_save', { text: '部署时 API key 是 sk-test-000', quote: '以后部署都用 API Key 那套' })).toThrow(SECRET_RECEIPT);
-    expect(() => run.call('pref_save', { text: '部署 token 写在说明里', quote: '以后部署都用 API Key 那套' })).toThrow(SECRET_RECEIPT);
+    expect(() => run.call('pref_save', { text: '部署 token 是 ghp_abc12345', quote: '以后部署都用 API Key 那套' })).toThrow(SECRET_RECEIPT);
     run.reply('好');
     expect(prefs()).toEqual([]);
   });
@@ -635,5 +635,38 @@ describe('偏好：监督审 f35801d 的 E1–E10', () => {
     expect(() => run.call('pref_save', { text: '喜欢长句', quote: 'x' })).toThrow('这一轮候选已经 5 条，挑要紧的');
     run.reply('好');
     expect(prefs().map((p) => p.status)).toEqual(Array(5).fill('candidate'));
+  });
+});
+
+describe('偏好：监督审 e33f6b9 的 H1', () => {
+  const prefs = () => store.preferences.all();
+
+  it('H1 没带值的密码、密钥规矩照记（宿主先认、pref_save 都是）；带了值的拒，回固定的一句', async () => {
+    await boot();
+    const workspace = store.tasks.ensureWorkspace('R', join(root, 'r'));
+    const project = coordinator.newSession(workspace.id);
+    const said = ['密钥不要写进代码', '提交前检查有没有把密码提交上去', '每次汇报都写 token 用量', '汇报里别贴 api key'];
+    said.forEach((text, i) => coordinator.send(project.sessionId, `记住，${text}`, `say-${i}`));
+    await until(() => prefs().length, (n) => n === 4, '四条都记下');
+    expect(prefs().map((p) => [p.text, p.kind, p.status]).sort()).toEqual(
+      [
+        ['密钥不要写进代码', 'project_rule', 'active'],
+        ['提交前检查有没有把密码提交上去', 'project_rule', 'active'],
+        ['每次汇报都写 token 用量', 'style', 'active'],
+        ['汇报里别贴 api key', 'style', 'active'],
+      ].sort(),
+    );
+    for (const [i, text] of ['测试库的密码是 Abc12345', 'API 密钥是 sk-test-000', 'token 是 ghp_xxxx', '密码 Abc12345 别忘了'].entries()) {
+      coordinator.send(project.sessionId, `记住，${text}`, `secret-${i}`);
+      await until(() => lastSystem(project.sessionId), (b) => b === SECRET_RECEIPT, `「${text}」拒`);
+      store.db.run(`DELETE FROM messages WHERE session_id = ? AND role = 'system'`, project.sessionId);
+    }
+    expect(prefs()).toHaveLength(4);
+    coordinator.send(project.sessionId, '以后部署说明里都别贴 secret', 'say-tool');
+    const run = await roundOf(0);
+    expect(run.call('pref_save', { text: '部署说明里别贴 secret', quote: '部署说明里都别贴 secret' })).toMatchObject({ saved: 'active' });
+    expect(() => run.call('pref_save', { text: '部署 secret 换成 Zx9876543', quote: '部署说明里都别贴 secret' })).toThrow(SECRET_RECEIPT);
+    run.reply('好');
+    expect(prefs()).toHaveLength(5);
   });
 });
