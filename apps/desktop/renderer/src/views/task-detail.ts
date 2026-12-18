@@ -1,4 +1,4 @@
-import type { KickoffStatus, RunDetail, SubtaskRecord, TaskDetail, TaskRecord } from '@paldock/contracts';
+import type { KickoffStatus, RunDetail, SubtaskRecord, TaskDetail, TaskRecord, TodoOfTask } from '@paldock/contracts';
 import { call } from '../api.js';
 import { codeBlock, h, mark, maskSecrets, richBlocks, type Child } from '../dom.js';
 import { CHECK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, isUnmetClosed, outsideWritesText, checkCommandText, duration, executorText, kickoffTaskLabel, runNoText, time, taskLabel, statusClass, waitingText } from '../format.js';
@@ -15,7 +15,8 @@ import { continueLink, navigate, taskLink } from '../router.js';
  * 等你处理的审批和决定都作为卡片出现在发言流里；取消、基于此任务继续在标题旁。
  */
 export async function taskDetailView(taskId: string, focusRunId: string | undefined, refresh: () => void): Promise<RenderedDetail> {
-  const detail = await call('task.get', { taskId });
+  // 从哪条待办交办来的：只在桌面任务页给你看（个人待办的标题不进项目的群和时间线）
+  const [detail, todos] = await Promise.all([call('task.get', { taskId }), call('todo.ofTask', { taskId }).catch(() => [])]);
   const error = h('p', { class: 'error', role: 'alert' });
   const act: Act = (action) => async () => {
     error.textContent = '';
@@ -42,10 +43,21 @@ export async function taskDetailView(taskId: string, focusRunId: string | undefi
     banner: h('div', { class: 'tg-banners' }, error, stopBanner(detail)),
     decide: subtask ? decidePanel(detail, subtask, act) : null,
   });
-  const facts = subtask ? singleFacts(detail, subtask) : planFacts(detail);
+  const facts = [todoOrigin(todos), ...(subtask ? singleFacts(detail, subtask) : planFacts(detail))];
   const { side, overlay } = groupSide(detail, act, { runView, facts, focusRunId });
   const element = h('article', { class: 'task-detail task-group' }, main, side, overlay);
   return { element, ids: subtask ? scopeOf(detail, subtask) : planScope(detail) };
+}
+
+/** 右栏最上面：这个任务是从你哪条待办交办出来的，点了去待办页。 */
+function todoOrigin(todos: readonly TodoOfTask[]): HTMLElement | null {
+  if (!todos.length) return null;
+  return h(
+    'p',
+    { class: 'todo-origin', 'data-e2e': 'todo-origin' },
+    '来自你的待办：',
+    ...todos.flatMap((t, i) => [i ? '、' : '', h('a', { href: '#/todos' }, `「${t.title}」`), `（${t.statusText}）`]),
+  );
 }
 
 /** 右栏顶上（单个子任务）：在哪干活、检查命令。 */

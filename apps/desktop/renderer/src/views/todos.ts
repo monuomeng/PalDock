@@ -11,8 +11,9 @@ import { taskLink } from '../router.js';
 
 const TASK_ENDED = ['succeeded', 'failed', 'cancelled'];
 
-/** 上一次操作的回执（页面跟着事件重画后还在）。 */
-let notice: { text: string; error: boolean } | null = null;
+/** 回执多久后收起（下一次操作也会换掉它）。 */
+const NOTICE_MS = 8000;
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 /** 展开了「更多」的那几条、点开了交办的那几条（重画后保持）。 */
 const expanded = new Set<string>();
 const delegating = new Set<string>();
@@ -25,9 +26,9 @@ export async function todosView(rerender: () => void): Promise<HTMLElement> {
   const projects = workspaces.filter((w) => w.kind === 'project');
   const run = async (work: () => Promise<{ receipt: string }>) => {
     try {
-      notice = { text: (await work()).receipt, error: false };
+      showNotice((await work()).receipt, false);
     } catch (error) {
-      notice = { text: (error as Error).message, error: true };
+      showNotice((error as Error).message, true);
     }
     rerender();
   };
@@ -39,7 +40,6 @@ export async function todosView(rerender: () => void): Promise<HTMLElement> {
     { class: 'todo-page', 'aria-labelledby': 'todo-title' },
     h('div', { class: 'todo-head' }, h('h2', { id: 'todo-title' }, '待办'), h('span', { class: 'hint', 'data-e2e': 'todo-date' }, `今天 ${board.dateText}`)),
     quickAdd(ctx),
-    h('p', { class: notice?.error ? 'todo-notice error' : 'todo-notice', role: 'status', 'aria-live': 'polite', 'data-e2e': 'todo-notice' }, notice?.text ?? ''),
     missedBlock(board.missed),
     empty
       ? h('p', { class: 'empty todo-empty', 'data-e2e': 'todo-empty' }, '还没有待办。在上面写一句，或在对话、飞书里说「提醒我明早九点交报告」「记一下买牛奶」，就会记在这里。')
@@ -54,6 +54,23 @@ export async function todosView(rerender: () => void): Promise<HTMLElement> {
   );
 }
 
+/**
+ * 回执（出错的也一样）固定在窗口底部：往下翻着点完成、停掉时也看得见；留到下一次操作或约 8 秒。
+ * 挂在页面外面，页面跟着事件重画不会把它冲掉。
+ */
+function showNotice(text: string, error: boolean): void {
+  let el = document.getElementById('todo-toast');
+  if (!el) {
+    el = h('div', { id: 'todo-toast', role: 'status', 'aria-live': 'polite', 'data-e2e': 'todo-notice' });
+    document.body.append(el);
+  }
+  el.textContent = text;
+  el.className = error ? 'todo-toast error' : 'todo-toast';
+  el.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => (el.hidden = true), NOTICE_MS);
+}
+
 interface Ctx {
   projects: WorkspaceRecord[];
   run: (work: () => Promise<{ receipt: string }>) => Promise<void>;
@@ -61,7 +78,7 @@ interface Ctx {
 
 /** 快速输入：和对话里一样的认法，宿主直接记（不叫模型）；时间说不准的不记，回执里说。 */
 function quickAdd(ctx: Ctx): HTMLElement {
-  const input = h('input', { type: 'text', 'data-keep': 'todo-add', 'aria-label': '记一件事', placeholder: '例如：提醒我明天下午三点交报告；记一下买牛奶', maxlength: 500, 'data-e2e': 'todo-add' }) as HTMLInputElement;
+  const input = h('input', { type: 'text', 'data-keep': 'todo-add', 'aria-label': '记一件事', placeholder: '例如：提醒我明天下午三点交报告；记一下买牛奶', maxlength: 200, 'data-e2e': 'todo-add' }) as HTMLInputElement;
   const submit = (event: Event) => {
     event.preventDefault();
     const text = input.value.trim();
@@ -120,7 +137,8 @@ function card(t: TodoBoardItem, ctx: Ctx): HTMLElement {
   const facts: Child[] = [
     t.reasons.length ? h('li', { class: 'todo-reason' }, t.reasons.join('，')) : null,
     t.plannedText ? h('li', {}, `${t.plannedText}做`) : null,
-    t.dueText ? h('li', { class: t.overdue ? 'todo-overdue' : '' }, t.overdue ? `已过截止：${t.dueText}` : `截止 ${t.dueText}`) : null,
+    // 依据里已经写了「已过截止」的，这里不再写一遍
+    t.dueText ? h('li', { class: t.overdue ? 'todo-overdue' : '' }, t.overdue && !t.reasons.some((r) => r.startsWith('已过截止')) ? `已过截止：${t.dueText}` : `截止 ${t.dueText}`) : null,
     t.repeatText ? h('li', {}, `${t.repeatText} 提醒`) : null,
     t.remindText ? h('li', {}, `下次提醒 ${t.remindText}`) : null,
     t.waitingOn ? h('li', {}, `等 ${t.waitingOn}`) : null,
@@ -233,7 +251,7 @@ function delegateForm(t: TodoBoardItem, ctx: Ctx): HTMLElement | null {
   const goal = h('textarea', { rows: 2, 'aria-label': '要做什么', 'data-keep': `todo-goal-${t.id}` }, t.note ? `${t.title}：${t.note}` : t.title) as HTMLTextAreaElement;
   const key = `todo-${t.id}-${t.version}`;
   const go = h('button', { type: 'button', 'data-act': 'delegate', onclick: () => goal.value.trim() && void ctx.run(() => call('todo.delegate', { todoId: t.id, expectedVersion: t.version, workspaceId: project.value, goal: goal.value.trim(), idempotencyKey: key })) }, t.task ? '重新交办' : '交办');
-  return h('div', { class: 'todo-delegate' }, h('p', { class: 'hint' }, '交给项目里的助手去做；做成了这条进「等你确认」。'), project, goal, go);
+  return h('div', { class: 'todo-delegate' }, h('p', { class: 'hint' }, t.needsConfirm ? '交给项目里的助手去做；做成了这条进「等你确认」。' : '交给项目里的助手去做；做成了这条跟着完成。'), project, goal, go);
 }
 
 function missedBlock(missed: TodoBoardMissed[]): HTMLElement | null {

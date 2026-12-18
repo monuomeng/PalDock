@@ -1921,7 +1921,14 @@ check(
 );
 check('待办页 1280 宽：两栏，今天占左边一整列，其余三栏在右边竖着叠', todoPage.layout.othersLeft.every((x) => x > todoPage.layout.todayLeft + 100) && todoPage.layout.stacked, JSON.stringify(todoPage.layout));
 await page.click('[data-todo="td5"] [data-act="done"]');
-await page.waitForFunction(() => document.querySelector('[data-e2e="todo-notice"]')?.textContent !== '');
+await page.waitForFunction(() => { const n = document.querySelector('[data-e2e="todo-notice"]'); return n && !n.hidden && n.textContent; });
+// 回执固定在视野里：往下翻着点的也看得见
+const toast = await page.evaluate(() => {
+  const n = document.querySelector('[data-e2e="todo-notice"]');
+  const r = n.getBoundingClientRect();
+  return { text: n.textContent, scrolled: document.querySelector('main').scrollTop, inView: r.top >= 0 && r.bottom <= innerHeight && r.height > 0 };
+});
+check('待办页：往下翻着点完成，回执固定在窗口里看得见', toast.inView && toast.scrolled > 0 && toast.text === '好，「买牛奶」标成完成了；提醒也停了。', JSON.stringify(toast));
 const snoozeOptions = await page.evaluate(() => [...document.querySelectorAll('[data-todo="td5"] [data-e2e="todo-snooze"] option')].map((o) => [o.textContent, o.value]));
 await page.selectOption('[data-todo="td5"] [data-e2e="todo-snooze"]', 'pick');
 const picker = await page.evaluate(() => !!document.querySelector('[data-todo="td5"] [data-e2e="todo-snooze-pick"]'));
@@ -1939,6 +1946,13 @@ check(
 );
 await page.setViewportSize({ width: 860, height: 800 });
 await goShown('#/usage');
+await goShown('#/todos');
+// 任务页反查：交办出来的任务在右栏最上面写来自哪条待办，没交办的不写
+await goShown('#/task/task1');
+const origin = await page.evaluate(() => ({ text: document.querySelector('[data-e2e="todo-origin"]')?.textContent ?? null, href: document.querySelector('[data-e2e="todo-origin"] a')?.getAttribute('href') ?? null }));
+await goShown('#/task/task3');
+const noOrigin = await page.evaluate(() => !document.querySelector('[data-e2e="todo-origin"]'));
+check('任务页反查待办：交办出来的写「来自你的待办」能点回待办页；不是交办的不写', origin.text === '来自你的待办：「首页导航改成两级菜单」（进行中）' && origin.href === '#/todos' && noOrigin, JSON.stringify({ origin, noOrigin }));
 await goShown('#/todos');
 const todoNarrow = await page.evaluate(() => ({
   overflow: document.querySelector('main').scrollWidth - document.querySelector('main').clientWidth,
