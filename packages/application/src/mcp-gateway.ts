@@ -7,6 +7,7 @@ import {
   isPreferenceTool,
   PERSONAL_TOOLS,
   PREFERENCE_TOOLS,
+  preferenceToolDefinitions,
   PROJECT_PREFERENCE_TOOLS,
   type PreferenceToolArgs,
   type PreferenceToolName,
@@ -170,10 +171,13 @@ export class McpGateway {
 
   list(caller: McpCaller): McpToolDefinition[] {
     const tools = mcpToolsFor(caller.role, coordinatorEvalOn());
-    if (!this.inPersonalSpace(caller)) return tools;
+    // 主对话那一轮多出偏好工具（P5-04）：个人空间三个，项目里只有 pref_save
+    const round = this.preferenceRound(caller);
+    const prefs = round ? preferenceToolDefinitions(round.personal ? undefined : PROJECT_PREFERENCE_TOOLS) : [];
+    if (!this.inPersonalSpace(caller)) return [...tools, ...prefs];
     // 个人空间（AU-16）：派工、计划、进程这些工具不列出来；协调助手多出待办工具（P5）
     const kept = tools.filter((t) => !PERSONAL_BLOCKED_TOOLS.has(t.name));
-    return caller.role === 'coordinator' ? [...kept, ...personalToolDefinitions()] : kept;
+    return caller.role === 'coordinator' ? [...kept, ...personalToolDefinitions(), ...prefs] : kept;
   }
 
   /** 这次 Run 在个人空间里（AU-16）。 */

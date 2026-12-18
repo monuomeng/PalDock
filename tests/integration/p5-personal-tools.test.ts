@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CoordinatorService, ensurePersonalSpace, McpGateway, PlanService, PreferenceService, RunSupervisor, TaskGraphScheduler, TaskService, TodoService } from '@paldock/application';
-import { type MainSessionRecord, type PersistentEvent, RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type ToolActivityKind, type TodoRecord } from '@paldock/contracts';
+import { mcpToolsFor, type MainSessionRecord, type PersistentEvent, RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type ToolActivityKind, type TodoRecord } from '@paldock/contracts';
 import { localMinute, parseLocalMinute } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -157,7 +157,8 @@ describe('个人空间的待办工具', () => {
     const run = await roundOf(0);
     const caller = gateway.authenticate(run.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
     const names = gateway.list(caller).map((t) => t.name);
-    expect(names.slice(-3)).toEqual(['todo_add', 'todo_update', 'todo_list']);
+    // 偏好工具（P5-04）跟在待办工具后面
+    expect(names.slice(-6)).toEqual(['todo_add', 'todo_update', 'todo_list', 'pref_save', 'pref_list', 'pref_update']);
     const added = run.call('todo_add', { title: '交房租', plannedOn: '2026-12-20', importance: 3 }) as { id: string };
     expect(store.todos.get(added.id)).toMatchObject({ title: '交房租', plannedOn: '2026-12-20', importance: 3, source: 'assistant' });
     expect(run.call('todo_list')).toMatchObject({ todos: [{ id: added.id, title: '交房租' }] });
@@ -168,7 +169,8 @@ describe('个人空间的待办工具', () => {
     coordinator.send(project.sessionId, '记个事', 'say-2');
     const other = await roundOf(1);
     const projectCaller = gateway.authenticate(other.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
-    expect(gateway.list(projectCaller).map((t) => t.name)).not.toContain('todo_add');
+    // 项目主对话那一轮 = 协调助手原来的那些 + 恰好 pref_save（P5-04 取代「项目里那一轮在没有待办 / 偏好时不变」那句，只为它开口）
+    expect(gateway.list(projectCaller).map((t) => t.name)).toEqual([...mcpToolsFor('coordinator', false).map((t) => t.name), 'pref_save']);
     expect(() => other.call('todo_add', { title: 'x' })).toThrow('todo_add 只在个人空间的对话里能用');
     expect(deniedOf('todo_add')).toEqual(['ok', 'denied:personal_only']);
     other.reply('好');

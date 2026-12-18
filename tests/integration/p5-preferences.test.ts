@@ -3,6 +3,7 @@
  * 协调助手那一层的注入见 p3-coordinator.test.ts「偏好那一层」。
  */
 import { memberPreferenceBlock, planNodePrompt } from '@paldock/application';
+import { preferenceToolDefinitions, PROJECT_PREFERENCE_TOOLS } from '@paldock/contracts';
 import { activeQuietRules, effectivePreferences } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -39,6 +40,14 @@ describe('专业助手、审阅那一轮的偏好（P5-04）', () => {
     store.preferences.create({ scope: 'long', kind: 'style', text: '汇报简短', status: 'active', source: 'own_words' });
     expect(memberPreferenceBlock(store, a)).toBeUndefined();
     expect(planNodePrompt({ goal: '记住我' }, node, [], undefined, undefined, memberPreferenceBlock(store, a))).toBe(planNodePrompt({ goal: '记住我' }, node, []));
+  });
+});
+
+describe('偏好工具的定义（P5-04）', () => {
+  it('项目主对话那一轮多出的只有 pref_save，整个定义不超过 600 个字符', () => {
+    const defs = preferenceToolDefinitions(PROJECT_PREFERENCE_TOOLS);
+    expect(defs.map((d) => d.name)).toEqual(['pref_save']);
+    expect(JSON.stringify(defs[0]).length).toBeLessThanOrEqual(600);
   });
 });
 
