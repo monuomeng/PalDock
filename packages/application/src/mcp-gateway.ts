@@ -219,7 +219,7 @@ export class McpGateway {
     // 还在评估的参数（submit_result.needsUser）开关关着时不认：按未知字段拒绝
     const args = mcpToolArgs(tool, evalOn).safeParse(rawArgs ?? {});
     if (!args.success) return deny('bad_request', 'invalid_args', args.error.issues[0]?.message ?? '参数错误');
-    return this.guarded(caller, actor, tool, () => this.run(caller, tool, args.data as never));
+    return this.guarded(caller, actor, tool, () => this.run(caller, tool, args.data as never, before));
   }
 
   /** 执行并记审计；主会话里协调助手的每次调用都计数：到软上限在结果里提醒收尾，超过硬上限这里就抛错。 */
@@ -319,7 +319,7 @@ export class McpGateway {
     return this.deps.coordinator?.()?.ownWordsRound(caller.runId) ?? false;
   }
 
-  private run<N extends McpToolName>(caller: McpCaller, tool: N, args: McpToolArgs<N>): unknown {
+  private run<N extends McpToolName>(caller: McpCaller, tool: N, args: McpToolArgs<N>, before: ReadonlySet<string>): unknown {
     // 开工会那一轮只读、只交问题（AU-13）：交接、请示、审阅结论这些都不收
     const purpose = this.deps.store.runs.getRun(caller.runId)?.purpose;
     if (purpose === 'kickoff' && !KICKOFF_ROUND_TOOLS.has(tool)) {
@@ -465,7 +465,7 @@ export class McpGateway {
         return stop.cancelFromTool(caller.runId, (args as McpToolArgs<'cancel_task'>).task);
       }
       case 'set_focus':
-        return this.setFocus(args as McpToolArgs<'set_focus'>);
+        return this.setFocus(caller, args as McpToolArgs<'set_focus'>, before);
       case 'ask_coordinator':
         return this.askCoordinator(caller, (args as McpToolArgs<'ask_coordinator'>).question);
       case 'get_reply': {
@@ -549,11 +549,19 @@ export class McpGateway {
     return { requestId, status: 'escalated', question: ref, next: '已转给用户；用户的答复会直接交回发起请示的助手，你不用再回复' };
   }
 
-  private setFocus({ minutes, silent, exceptProjects, exceptTasks }: McpToolArgs<'set_focus'>) {
+  /**
+   * set_focus(0)：手动的免打扰结束；通知规则的时段只有用户这一轮亲口说了（和 pref_update 同一个条件）才「这次先关掉」，
+   * 否则照管，返回里写明（监督审 55ed1ba K6）。
+   */
+  private setFocus(caller: McpCaller, { minutes, silent, exceptProjects, exceptTasks }: McpToolArgs<'set_focus'>, before: ReadonlySet<string>) {
     const delivery = this.deps.delivery?.();
     if (!delivery) throw new CodedError('unavailable', '免打扰功能未启用');
     if (minutes === 0) {
-      const view = delivery.end();
+      const round = this.preferenceRound(caller, before);
+      const view = delivery.end(round?.ownWords !== undefined && round.onlyPaldockTools);
+      if (view.active) {
+        return { active: true, rules: view.rules, summary: view.lastSummary, next: `手动的免打扰结束了，但${view.rules.join('；')}还在管。要这次先关掉，请用户在左栏点「这次先关掉」，或者亲口说一句` };
+      }
       return { active: false, summary: view.lastSummary, next: '免打扰已结束；把摘要告诉用户' };
     }
     const { tasks } = this.deps.store;

@@ -160,16 +160,17 @@ export class DeliveryService {
   /**
    * 你结束免打扰（桌面按钮、设置、托盘、渠道命令）：手动的清掉；规则时段在管的「这次先关掉」——此刻在管的每一条各自跳到
    * 它这个时段结束，第二天照常（P5-04）。压住的、现在没有别的免打扰管着的事当场合成一份告诉你，原时段结束时不再出（K1）。
+   * skipRules = false：只结束手动的，规则时段照管（助手的 set_focus(0) 不是你这一轮亲口说的，K6）。
    */
-  end(): FocusView {
+  end(skipRules = true): FocusView {
     const manual = this.finishManual();
     const now = this.now();
-    const hits = activeQuietRules(this.store.preferences.active(), now);
+    const hits = skipRules ? activeQuietRules(this.store.preferences.active(), now) : [];
     if (hits.length) this.deps.publish(this.store.preferences.skip(skipEntries(hits.map((h) => h.pref), now)));
     const from = hits.length ? new Date(Math.min(...hits.map((h) => h.window.start.getTime()))).toISOString() : now.toISOString();
     const ending = manual ?? { key: `focus-summary:off:${now.toISOString()}`, title: '免打扰结束', head: '你关掉了免打扰。', from };
-    // 手动的照旧总给一份（期间没事也说一句）；只关了规则的，有放出来的才出
-    this.tell(this.releasable(), ending, manual !== undefined);
+    // 手动的照旧总给一份（期间没事也说一句），除非规则还在管（只结束手动的那种）；只关了规则的，有放出来的才出
+    this.tell(this.releasable(), ending, manual !== undefined && activeQuietRules(this.store.preferences.active(), now).length === 0);
     return this.view();
   }
 

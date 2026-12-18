@@ -6,7 +6,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ChannelNotifier, CoordinatorService, ensurePersonalSpace, McpGateway, PlanService, PreferenceService, RunSupervisor, TaskGraphScheduler, TaskService, TodoService } from '@paldock/application';
+import { ChannelNotifier, CoordinatorService, DeliveryService, ensurePersonalSpace, McpGateway, PlanService, PreferenceService, RunSupervisor, TaskGraphScheduler, TaskService, TodoService } from '@paldock/application';
 import { mcpToolsFor, type MainSessionRecord, type PersistentEvent, RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type ToolActivityKind, type TodoRecord } from '@paldock/contracts';
 import { localMinute, P2_DEFAULTS, parseLocalMinute, SECRET_RECEIPT } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -60,6 +60,7 @@ let coordinator: CoordinatorService;
 let tasks: TaskService;
 let preferences: PreferenceService;
 let notifier: ChannelNotifier;
+let delivery: DeliveryService;
 /** 真的渠道转发发出去的卡片（哪些消息转到外部聊天，监督审 f35801d E1）。 */
 const forwarded: { kind: string; to: string; card: string }[] = [];
 let booted = false;
@@ -88,6 +89,7 @@ async function boot() {
     coordinator: () => coordinator,
     todos: () => todos,
     preferences: () => preferences,
+    delivery: () => delivery,
     onlyPaldockTools: (runId) => supervisor.onlyPaldockTools(runId),
   });
   runtime = new FakeRuntime(() => gateway);
@@ -103,6 +105,7 @@ async function boot() {
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   plans = new PlanService({ store, scheduler, publish });
   preferences = new PreferenceService({ store, publish });
+  delivery = new DeliveryService({ store, publish, publishEphemeral: () => {}, log, presence: () => ({ uiRunning: true, locked: false, idle: false }), sessionOfTask: () => undefined, toPhone: () => false });
   // 宿主先认「记住…」（P5-04）；待办的宿主先认这里不接（这个文件测的是待办工具）
   coordinator = new CoordinatorService({ store, supervisor, publish, log, intercept: (...args) => preferences.intercept(...args) });
   tasks = new TaskService({ store, supervisor, scheduler, dataRoot, publish });
@@ -444,6 +447,28 @@ describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
       ['candidate', 'inferred', '汇报先给结论'],
     ]);
     expect(prefs().every((p) => p.sourceMessageId === null)).toBe(true);
+  });
+
+  it('set_focus(0)：手动的结束；通知规则的时段只有用户这一轮亲口说了才这次先关掉，否则照管并告诉助手（监督审 55ed1ba K6）', async () => {
+    await boot();
+    const { session } = personalSession();
+    const hm = (ms: number) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+    const rule = store.preferences.create({ scope: 'long', kind: 'notify', status: 'active', source: 'own_words', topic: 'notify.quiet', rule: { v: 1, from: hm(Date.now() - 3_600_000), to: hm(Date.now() + 3_600_000), days: 'every', tier: 'quiet' }, text: '这两小时按安静工作处理' }).record;
+    expect(delivery.view().active).toBe(true);
+    // 读过任务状态那一轮：不算亲口说的
+    coordinator.send(session.sessionId, '先看看任务，再把免打扰关了', 'say-1');
+    const run = await roundOf(0);
+    run.call('get_status', {});
+    expect(run.call('set_focus', { minutes: 0 })).toMatchObject({ active: true, rules: delivery.view().rules, next: expect.stringContaining('还在管。要这次先关掉') });
+    expect(store.preferences.get(rule.id)!.skipUntil).toBeNull();
+    run.reply('好');
+    await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '这一轮结束');
+    coordinator.send(session.sessionId, '把免打扰关了', 'say-2');
+    const second = await roundOf(1);
+    expect(second.call('set_focus', { minutes: 0 })).toMatchObject({ active: false });
+    expect(store.preferences.get(rule.id)!.skipUntil).not.toBeNull();
+    expect(delivery.view().active).toBe(false);
+    second.reply('好');
   });
 
   it('项目主对话：只有 pref_save（缺省记这个项目），pref_list 拒绝；私事记长期', async () => {
