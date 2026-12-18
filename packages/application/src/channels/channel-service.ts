@@ -206,6 +206,14 @@ export class ChannelService {
     return targets.length > 0;
   }
 
+  /** 发一条消息到指定的外部聊天（群提醒用，P5-03）；聊天不在了返回 false。 */
+  toConversation(conversationId: string, card: Card, subject: string): boolean {
+    const conversation = this.deps.store.channels.getConversation(conversationId);
+    if (!conversation) return false;
+    this.send(conversation, card, subject);
+    return true;
+  }
+
   /** 写 outbox 并唤醒投递（唤醒推迟到当前事务之后）。 */
   private send(conversation: ConversationRecord, card: Card, subject?: string): void {
     this.deps.store.outbox.enqueue(conversation.provider, conversation.id, card, subject ?? null);

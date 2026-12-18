@@ -94,7 +94,8 @@ export interface CoordinatorDeps {
   /** 停止优先（P4-12）：你的话先给宿主看，叫停任务由宿主直接处理，不再唤醒协调助手。 */
   /** by：这句话从哪来（desktop / feishu / telegram / 外部客户端名），叫停时记作停止来源。 */
   /** taskId：任务群里说的话，只认停止这一个任务（AU-02 b 段）。 */
-  intercept?: (sessionId: string, text: string, source: string | null, by: string, taskId: string | null) => { handled: false } | { handled: true; note: string };
+  /** messageId：这句话存成的消息（P5 待办记下原话出处用）。 */
+  intercept?: (sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number) => { handled: false } | { handled: true; note: string };
   /** 对话里正在问用户的问题（0.3.8）：唤醒时附上，用户的话可能是在回答它。 */
   questionContext?: (sessionId: string, triggerMessageId: number | null) => string | undefined;
   /** 开工会（AU-13）：作答那次唤醒展开全部问题；你答了开工会那张编号问题时交给它。延后取（开工会依赖调度器）。 */
@@ -413,7 +414,7 @@ export class CoordinatorService {
       // 普通输入一律交给协调助手（2026-12-01 Willem 定）：即使对话里正好有一个待答问题，也不再自动当成答复；
       // 要答问题得明确回复（桌面「回复这个问题」、渠道引用问题或用 Q 编号开头），走 replyToQuestion
       // 任务群里说的话（taskId）：任务是确定的，只认「停止」并只停这一个；「确认」这类按对话找计划的口令不拦
-      const handled = this.deps.intercept?.(sessionId, text, source, channel ?? source ?? 'desktop', taskId);
+      const handled = this.deps.intercept?.(sessionId, text, source, channel ?? source ?? 'desktop', taskId, added.ids.messageId);
       if (handled?.handled) this.deps.publish(this.store.coordinator.setWake(added.ids.wakeId, 'done', { note: handled.note }).events);
       this.schedule(sessionId);
       return { ...added.ids, handled: handled?.handled ?? false };

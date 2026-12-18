@@ -262,6 +262,30 @@ export class DeliveryService {
     this.consider({ key: `blocker:${subtask.id}`, class: 'blocker', workspaceId: task.workspaceId, taskId: task.id, sessionId: this.deps.sessionOfTask(task.id) ?? null, title: '任务卡住了', body });
   }
 
+  /**
+   * 到点的待办提醒、错过事项汇总（P5-03，监督 12-18 定）：按结果类走免打扰（静默的进结束摘要）；只主动打扰一端：
+   * 桌面在用（没锁屏、没空闲、界面开着）打扰桌面，否则发已绑定的单聊，没有可发的就留在桌面。quiet：只记下、不打扰。
+   * 返回这次怎么处理的。
+   */
+  remind(m: Omit<MatterInput, 'class' | 'taskId'>, quiet = false): 'desktop' | 'channel' | 'held' | 'quiet' | 'skipped' {
+    const matter: MatterInput = { ...m, class: 'result', taskId: null };
+    const record = this.store.focus.track({ matterKey: m.key, class: 'result', workspaceId: m.workspaceId, taskId: null, sessionId: m.sessionId, title: m.body });
+    if (record.acknowledgedAt || record.resolvedAt || !interruptsLeft(record.interrupts, false)) return 'skipped';
+    if (quiet) return 'quiet';
+    const decision = mayInterrupt(this.store.focus.current(), { class: 'result', workspaceId: m.workspaceId, taskId: null }, this.now().getTime());
+    if (!decision.interrupt) return this.store.focus.markHeld(m.key), 'held';
+    const presence = this.deps.presence();
+    const away = presence.locked || presence.idle || !presence.uiRunning;
+    const card: Card = { title: m.title, tone: 'info', lines: m.body.split('\n'), buttons: [] };
+    if (away && this.deps.toPhone(card, `delivery:${m.key}`)) {
+      this.store.focus.recordInterrupt(m.key, 'channel', decision.why);
+      return 'channel';
+    }
+    this.store.focus.recordInterrupt(m.key, 'desktop', decision.why);
+    this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: m.key, title: m.title, body: m.body, why: decision.why, sessionId: m.sessionId, taskId: null, sensitive: presence.locked });
+    return 'desktop';
+  }
+
   private consider(m: MatterInput): void {
     const record = this.store.focus.track({ matterKey: m.key, class: m.class, workspaceId: m.workspaceId, taskId: m.taskId, sessionId: m.sessionId, title: m.body });
     if (record.acknowledgedAt || record.resolvedAt || !interruptsLeft(record.interrupts, false)) return;
@@ -294,12 +318,14 @@ export class DeliveryService {
     const expired = held.filter((d) => d.matterKey.startsWith('expired:'));
     const waiting = held.filter((d) => d.class === 'decision' && !d.resolvedAt && !d.matterKey.startsWith('expired:'));
     const blocked = held.filter((d) => d.class === 'blocker' && !d.resolvedAt);
+    const reminders = held.filter((d) => d.matterKey.startsWith('todo:') || d.matterKey.startsWith('todo-missed:'));
     // 只算这次免打扰期间因例外打断过的（why 会从上次留下来）
     const broke = touched.filter((d) => d.why !== null && d.lastInterruptAt !== null && d.lastInterruptAt >= fromIso);
     const lines = [`免打扰 ${clock(fromIso)}–${clock(end)} 结束。`];
     if (done.length) lines.push(`完成了 ${done.length} 个任务：${list(done)}`);
     if (waiting.length) lines.push(`在等你 ${waiting.length} 件：${list(waiting)}（在原对话里直接回复就行）`);
     if (blocked.length) lines.push(`卡住了 ${blocked.length} 个：${list(blocked)}`);
+    if (reminders.length) lines.push(`到点的提醒 ${reminders.length} 条：${list(reminders)}`);
     if (expired.length) lines.push(`期间过期 ${expired.length} 个审批（已自动拒绝，需要的话让协调助手重新发起）：${list(expired)}`);
     if (broke.length) lines.push(`例外打断了你 ${broke.length} 件事：${list(broke)}`);
     if (lines.length === 1) lines.push('期间没有需要你知道的事。');

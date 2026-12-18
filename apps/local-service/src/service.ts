@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -164,6 +164,7 @@ export class LocalService {
   private requirementReview!: RequirementReviewService;
   private approvals!: ApprovalConversation;
   private delivery!: DeliveryService;
+  private todos!: TodoService;
   private stopper!: StopService;
 
   private constructor(
@@ -206,6 +207,7 @@ export class LocalService {
         service.coordinator.onEvents(events);
         service.approvals.onEvents(events);
         service.delivery?.onEvents(events);
+        service.todos?.onEvents(events);
         service.stopper?.onEvents(events);
         service.kickoff?.onEvents(events);
         service.hosted?.onEvents(events);
@@ -284,6 +286,14 @@ export class LocalService {
       const integration = new IntegrationService({ store, supervisor: service.supervisor, dataRoot, publish, log, ...limits });
       service.integration = integration;
       const planConfirm = new PlanConfirmIntent({ store, plans: () => plans, publish, log });
+      // 个人待办和提醒（P5 第一片）：宿主先认的说法、到点提醒
+      service.todos = new TodoService({
+        store,
+        publish,
+        log,
+        delivery: () => service.delivery,
+        toConversation: (conversationId, card, subject) => service.channels.toConversation(conversationId, card, subject),
+      });
       service.coordinator = new CoordinatorService({
         store,
         supervisor: service.supervisor,
@@ -293,12 +303,14 @@ export class LocalService {
         kickoff: () => service.kickoff,
         userActions: () => service.userActions,
         roundEnded: (wake) => service.requirementReview?.roundEnded(wake),
-        // 宿主先处理的话：结束任务（P4-12）、文字确认计划（2026-11-27 实测）；都不是就交给协调助手
+        // 宿主先处理的话：结束任务（P4-12）、文字确认计划（2026-11-27 实测）、记待办和改待办（P5）；都不是就交给协调助手
         // 任务群里说的话只认停止这一个任务（AU-02 b 段）
-        intercept: (sessionId, text, source, by, taskId) => {
+        intercept: (sessionId, text, source, by, taskId, messageId) => {
           if (taskId) return service.stopper.interceptTask(sessionId, taskId, text, by);
           const stop = service.stopper.intercept(sessionId, text, source, by);
-          return stop.handled ? stop : planConfirm.intercept(sessionId, text, source, by);
+          if (stop.handled) return stop;
+          const confirm = planConfirm.intercept(sessionId, text, source, by);
+          return confirm.handled ? confirm : service.todos.intercept(sessionId, text, source, by, taskId, messageId);
         },
         ...(options.coordinatorLimits ? { limits: options.coordinatorLimits } : {}),
       });
@@ -413,6 +425,7 @@ export class LocalService {
       void service.mentions.recoverSending().catch((error) => log(`mention recovery failed: ${(error as Error).message}`));
       service.channels.start();
       service.delivery.start();
+      service.todos.start();
       // 重启前排定的简单计划自动确认重新排上（过了点的马上确认）
       plans.start();
       service.hosted.start();
@@ -606,6 +619,7 @@ export class LocalService {
   /** 正常退出：先停渠道（不再接收外部消息），再停托管进程、结束执行器进程树，让未结束的 Run 进入 interrupted 并落库，最后关闭连接、数据库和锁。 */
   async stop(): Promise<void> {
     this.delivery?.stop();
+    this.todos?.stop();
     if (this.endpointFile) rmSync(this.endpointFile, { force: true });
     await this.channels.stop();
     this.coordinator.stop();
