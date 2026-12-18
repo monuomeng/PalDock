@@ -319,6 +319,24 @@ export function quietRulesText(hits: readonly RuleFocus[], projectName: (workspa
   });
 }
 
+/**
+ * 「先别催」到期后压住的提醒实际什么时候告诉你（回执用，监督审 3d2bb9b M1）：从 holdSummaryAt 起，那一刻有管得到它的通知时段
+ * （长期的；项目的「先别催」再加那个项目的）在管，就推到那段结束，结束那一刻又有别的接着管就接着往后推。
+ * by 是第一次推后时在管的那条。只按存的时候已有的规则算：以后再加的规则、手动免打扰算不到。
+ */
+export function holdTellAt(validUntil: string, rules: readonly PreferenceRecord[], workspaceId: string | null): { at: Date; by: PreferenceRecord | null } {
+  let at = holdSummaryAt({ validUntil })!;
+  let by: PreferenceRecord | null = null;
+  // 一圈最多推几次：每天时段首尾相接也就几段，防止规则写错时死循环
+  for (let i = 0; i < 8; i += 1) {
+    const hits = quietNow(rules, at).filter((h) => h.pref.scope === 'long' || (workspaceId !== null && h.pref.workspaceId === workspaceId));
+    if (hits.length === 0) break;
+    by ??= hits[0]!.pref;
+    at = new Date(Math.max(...hits.map((h) => h.window.end.getTime())));
+  }
+  return { at, by };
+}
+
 /** 此刻管这件事的「先别催」（长期的管所有事项，项目的只管那个项目）；没有为 undefined。只管待办提醒。 */
 export function activeHold(rules: readonly PreferenceRecord[], workspaceId: string | null, now: Date): PreferenceRecord | undefined {
   const nowMs = now.getTime();

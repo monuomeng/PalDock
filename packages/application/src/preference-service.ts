@@ -116,7 +116,7 @@ export class PreferenceService {
     const record = replaced.length > 0 ? this.supersedeWith(replaced, input) : this.create(input);
     this.store.audit.append('host', replaced.length > 0 ? 'pref.update' : 'pref.add', record.id, 'ok');
     const named = replaced.length > 0 ? `原来的${replaced.map((p) => `「${p.text}」`).join('、')}不再算了，以这条为准。` : '';
-    const receipt = this.reply(sessionId, preferenceReceipt(capture, this.now()) + named);
+    const receipt = this.reply(sessionId, preferenceReceipt(capture, this.now(), this.store.preferences.active(), here.id) + named);
     if (record.kind === 'personal') this.lastPersonalReceipt.set(sessionId, { messageId: receipt, prefId: record.id });
     return { handled: true, note: '宿主记下了偏好' };
   }

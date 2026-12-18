@@ -35,7 +35,7 @@ export interface QuietRule {
   tier: 'quiet' | 'silent';
 }
 
-/** 待办提醒和主动跟进先不打断，到期合成一条。 */
+/** 待办提醒和主动跟进先不打断，到期后和别的压住的一起告诉你。 */
 export interface HoldRule {
   v: 1;
   what: 'reminders';

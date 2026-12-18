@@ -409,6 +409,21 @@ describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
     expect(runtime.runs).toHaveLength(0);
   });
 
+  it('「今天别催我」的回执按已经存着的通知时段写告诉你的时刻；没有时段照旧 09:00（监督审 3d2bb9b M1）', async () => {
+    await boot();
+    const { session } = personalSession();
+    const say = async (text: string, n: number) => {
+      coordinator.send(session.sessionId, text, `say-${n}`);
+      await until(() => systemOf(session.sessionId).length, (k) => k === n, `第 ${n} 条回执`);
+      return systemOf(session.sessionId).at(-1)!;
+    };
+    expect(await say('今天别催我', 1)).toContain('明天 09:00 把今天压住的一起告诉你');
+    await say('以后上午别打扰', 2);
+    // 一样的那句会回「已经记着了」，换「这两天」：到期那天 09:00 上午那条在管，写 12:00
+    expect(await say('这两天别催我', 3)).toMatch(/日（周.）12:00（09:00 时「以后上午别打扰」还在管）把这几天压住的一起告诉你/);
+    expect(runtime.runs).toHaveLength(0);
+  });
+
   it('pref_save：本人这一轮、明确说法、原话逐字对上、没用过自己的工具 → 生效，回执宿主发', async () => {
     await boot();
     const { session } = personalSession();

@@ -4,8 +4,8 @@
  * 这里只认、只写回执，存和「你本人」的判断在应用层。
  */
 
-import type { HoldRule, PreferenceKind, PreferenceScope, PreferenceTopic, QuietRule } from '@paldock/contracts';
-import { oneLine, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, QUIET_PERIODS } from './preferences.js';
+import type { HoldRule, PreferenceKind, PreferenceRecord, PreferenceScope, PreferenceTopic, QuietRule } from '@paldock/contracts';
+import { holdSummaryAt, holdTellAt, oneLine, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, QUIET_PERIODS } from './preferences.js';
 import { dayText } from './todo-capture.js';
 import { atLocal, cnNumber, isoWeekday, localDate, PERIOD_WORDS, whenSpans } from './todo-time.js';
 
@@ -202,18 +202,24 @@ function ruleSpan(rule: QuietRule): string {
   return rule.days === 'workday' ? `周一到周五每天 ${rule.from} 到第二天 ${rule.to}，周五夜里算，周日夜里不算，` : `每天 ${rule.from} 到第二天 ${rule.to} `;
 }
 
+const clockText = (at: Date) => `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
 const dayBefore = (at: Date) => localDate(atLocal(at.getFullYear(), at.getMonth(), at.getDate() - 1));
 
 /** 宿主的回执（一条系统消息）：原样写出存下的文字和范围，日期写绝对的。 */
-export function preferenceReceipt(c: PreferenceCapture, now: Date): string {
+export function preferenceReceipt(c: PreferenceCapture, now: Date, rules: readonly PreferenceRecord[] = [], workspaceId: string | null = null): string {
   if (c.topic === 'notify.hold') {
-    // 到期那天 09:00 把压住的合成一条（到期落在 23:00–09:00 之间的顺延到 09:00；有效期词的到期都是 00:00）
+    // 到期那天 09:00 把压住的一起告诉你（到期落在 23:00–09:00 之间的顺延到 09:00；有效期词的到期都是 00:00）；
+    // 那时有存着的通知时段在管，就写它结束的时刻并点名（监督审 3d2bb9b M1）
     const until = c.validUntil!;
     const where = c.scope === 'project' ? '这个项目的' : '';
     const today = dayBefore(until) === localDate(now);
     const head = today ? `今天（${dayText(localDate(now), now).replace(/（(周.)）$/, '，$1')}）` : `到 ${dayText(dayBefore(until), now)}为止`;
-    const sendAt = today ? '明天 09:00' : `${dayText(localDate(until), now)}09:00`;
-    return `好，${head}不催你：${where}待办提醒先不弹，记在待办页，${sendAt} 把${today ? '今天' : '这几天'}压住的合成一条告诉你。要你决定的事照常问。`;
+    const plain = holdSummaryAt({ validUntil: until.toISOString() })!;
+    const tell = holdTellAt(until.toISOString(), rules, c.scope === 'project' ? workspaceId : null);
+    const tomorrow = localDate(atLocal(now.getFullYear(), now.getMonth(), now.getDate() + 1));
+    const day = localDate(tell.at) === tomorrow ? '明天' : dayText(localDate(tell.at), now);
+    const sendAt = `${day}${day === '明天' ? ' ' : ''}${clockText(tell.at)}${tell.by ? `（${clockText(plain)} 时「${tell.by.text}」还在管）` : ' '}`;
+    return `好，${head}不催你：${where}待办提醒先不弹，记在待办页，${sendAt}把${today ? '今天' : '这几天'}压住的一起告诉你。要你决定的事照常问。`;
   }
   if (c.topic === 'notify.quiet') {
     const rule = c.rule as QuietRule;
@@ -243,7 +249,7 @@ export function quietRuleText(rule: QuietRule): string {
 
 /** 通知规则那一行的说明（偏好页卡片上「时段：…」）。 */
 export function ruleDetail(topic: PreferenceTopic, rule: QuietRule | HoldRule): string {
-  if (topic === 'notify.hold') return '待办提醒先不弹，记在待办页，到期那天 09:00 合成一条告诉你；要你决定的事照常问';
+  if (topic === 'notify.hold') return '待办提醒先不弹，记在待办页，到期那天 09:00（那时有通知时段在管就等它结束）把压住的一起告诉你；要你决定的事照常问';
   const r = rule as QuietRule;
   return `${ruleSpan(r).replace(/[，\s]+$/, '')}，${r.tier === 'silent' ? `什么都不弹，${r.to} 出摘要` : `要你决定的事和结果先不弹，所有项目的阻塞照样叫你，${r.to} 把压住的一起告诉你`}`;
 }
