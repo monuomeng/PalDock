@@ -2170,9 +2170,18 @@ check(
 );
 // 底部「个人数据」（G3）：导出存成文件；清除两次确认（先给「先导出一份」，再输入「清除」才能点）
 await goShown('#/settings/prefs');
-const [download] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), page.click('[data-e2e="pref-export"]')]);
-const exported = JSON.parse(readFileSync(await download.path(), 'utf8'));
-const exportName = download.suggestedFilename();
+// 另存取消（L5）：不说「导出了」，说没有存；再选了位置存下：说存到哪，存的是宿主给的那份
+await page.evaluate(() => localStorage.removeItem('preview.save'));
+await page.click('[data-e2e="pref-export"]');
+await page.waitForFunction(() => document.querySelector('[data-e2e="pref-notice"]')?.textContent.includes('没有存'));
+const exportCancel = await page.evaluate(() => document.querySelector('[data-e2e="pref-notice"]').textContent);
+await page.evaluate(() => localStorage.setItem('preview.save', 'D:/导出'));
+await page.click('[data-e2e="pref-export"]');
+await page.waitForFunction(() => document.querySelector('[data-e2e="pref-notice"]')?.textContent.startsWith('导出了'));
+const exportSaved = await page.evaluate(() => ({ notice: document.querySelector('[data-e2e="pref-notice"]').textContent, saved: window.__saved }));
+await page.evaluate(() => localStorage.removeItem('preview.save'));
+const exported = JSON.parse(exportSaved.saved.at(-1).content);
+const exportName = exportSaved.saved.at(-1).name;
 await page.click('[data-e2e="pref-clear"]');
 const clearFirst = await page.evaluate(() => {
   const d = document.querySelector('[data-e2e="pref-clear-dialog"]');
@@ -2187,11 +2196,12 @@ await page.waitForFunction(() => window.__prefCalls.some((c) => c.name === 'pers
 await page.waitForFunction(() => document.querySelector('[data-e2e="pref-notice"]')?.textContent.startsWith('清除了'));
 const cleared = await page.evaluate(() => ({ call: window.__prefCalls.filter((c) => c.name.startsWith('personal.')), dialog: !!document.querySelector('[data-e2e="pref-clear-dialog"]'), notice: document.querySelector('[data-e2e="pref-notice"]').textContent }));
 check(
-  '偏好页底部「个人数据」：导出存成一个 JSON 文件；清除第一步写清清什么不清什么和备份那句、给「先导出一份」，第二步输入「清除」才能点，发出去带确认词，回执显示',
+  '偏好页底部「个人数据」：导出经另存对话框存成一个 JSON 文件，取消了说没有存、存下了说存到哪（L5）；清除第一步写清清什么不清什么和备份那句、给「先导出一份」，第二步输入「清除」才能点，发出去带确认词，回执显示',
   exported.version === 1 && exported.preferences.length === 1 && exportName === 'paldock-personal-20261218.json' &&
+    exportCancel.includes('没有存（另存时取消了）') && !exportCancel.includes('导出了') && exportSaved.saved.length === 2 && exportSaved.notice.startsWith('导出了，存到 D:/导出/paldock-personal-20261218.json') &&
     clearFirst.open && clearFirst.text.includes('共 11 条') && clearFirst.text.includes('项目里的待办不动') && clearFirst.text.includes('backups 目录') && clearFirst.second === true && clearFirst.go === true && clearFirst.exportBtn &&
-    goBlocked && JSON.stringify(cleared.call) === '[{"name":"personal.export","args":{}},{"name":"personal.clear","args":{"confirm":"清除"}}]' && !cleared.dialog && cleared.notice.includes('项目「PalDock」3 条'),
-  JSON.stringify({ exported, exportName, clearFirst, goBlocked, cleared }),
+    goBlocked && JSON.stringify(cleared.call) === '[{"name":"personal.export","args":{}},{"name":"personal.export","args":{}},{"name":"personal.clear","args":{"confirm":"清除"}}]' && !cleared.dialog && cleared.notice.includes('项目「PalDock」3 条'),
+  JSON.stringify({ exported, exportName, exportCancel, exportSaved: exportSaved.notice, clearFirst, goBlocked, cleared }),
 );
 await page.setViewportSize({ width: 860, height: 800 });
 await goShown('#/settings/prefs');

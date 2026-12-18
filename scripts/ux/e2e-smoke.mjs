@@ -161,8 +161,13 @@ try {
   const keys = await page.evaluate(`Object.keys(window.paldock).sort().join(',')`);
   await check(
     'preload 只暴露白名单方法',
-    keys === 'debugCrashService,desktopSettings,importAvatar,onEphemeral,onEvent,onNavigate,onStatus,openUrl,pet,pickProject,removeAvatar,request,reveal,setKeepAwake,setLifecycle,setPet,status',
+    keys === 'debugCrashService,desktopSettings,importAvatar,onEphemeral,onEvent,onNavigate,onStatus,openUrl,pet,pickProject,removeAvatar,request,reveal,saveFile,setKeepAwake,setLifecycle,setPet,status',
     keys,
+  );
+  // 另存（P5 个人数据导出）：主进程只收简单的 .json 文件名；不合规的不弹对话框直接拒（弹不弹对话框本身在验收单上看）
+  await check(
+    '另存只收简单的 .json 文件名，别的直接拒',
+    (await page.evaluate(`Promise.all(['../x.json', 'a.txt', 'C:/x.json'].map((n) => window.paldock.saveFile(n, '{}').then(() => 'allowed', () => 'rejected'))).then((r) => r.join(','))`)) === 'rejected,rejected,rejected',
   );
   await check('未登记的命令被拒绝', (await page.evaluate(`window.paldock.request('fs.deleteAll',{}).then((r) => r.ok ? 'allowed' : 'rejected', () => 'rejected')`)) === 'rejected');
   await check('页面经自定义协议加载', (await page.evaluate('location.protocol')) === 'paldock:');

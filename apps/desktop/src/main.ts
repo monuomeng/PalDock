@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Notification, powerMonitor, powerSaveBlocker, shell, type IpcMainInvokeEvent } from 'electron';
@@ -301,6 +302,11 @@ function fromOurRenderer(event: IpcMainInvokeEvent): boolean {
 /** 桌面外壳的设置、选目录只给管理窗口；桌宠页同源，但只用得着服务命令和它自己的几条 IPC。 */
 const fromMainWindow = (event: IpcMainInvokeEvent) => fromOurRenderer(event) && !!window && !window.isDestroyed() && event.sender === window.webContents;
 
+/** 另存的结果：存下了带路径；取消了只有 saved: false；写失败带原因。 */
+type SaveResult = { saved: true; path: string } | { saved: false; error?: string };
+const SAVE_NAME = /^[\w.-]{1,80}\.json$/;
+const SAVE_MAX_CHARS = 50 * 1024 * 1024;
+
 function registerIpc(): void {
   ipcMain.handle('paldock:request', async (event, name: unknown, args: unknown): Promise<RendererResult> => {
     if (!fromOurRenderer(event) || typeof name !== 'string' || !RENDERER_COMMANDS.has(name)) {
@@ -324,6 +330,20 @@ function registerIpc(): void {
     const title = purpose === 'parent' ? '选择新项目放在哪个文件夹下' : '选择项目文件夹（git 仓库或普通文件夹）';
     const picked = await dialog.showOpenDialog(window, { title, properties: ['openDirectory', ...(purpose === 'parent' ? (['createDirectory'] as const) : [])] });
     return picked.canceled ? undefined : picked.filePaths[0];
+  });
+  // 存文件（P5 个人数据导出）：主进程弹另存对话框、自己写文件，回报真的存下没有；只收简单的 .json 文件名和字符串内容
+  ipcMain.handle('paldock:saveFile', async (event, name: unknown, content: unknown): Promise<SaveResult> => {
+    if (!fromMainWindow(event) || !window || typeof name !== 'string' || !SAVE_NAME.test(name) || typeof content !== 'string' || content.length > SAVE_MAX_CHARS) {
+      throw new Error('不允许的请求');
+    }
+    const picked = await dialog.showSaveDialog(window, { title: '导出个人数据', defaultPath: name, filters: [{ name: 'JSON', extensions: ['json'] }] });
+    if (picked.canceled || !picked.filePath) return { saved: false };
+    try {
+      await writeFile(picked.filePath, content, 'utf8');
+      return { saved: true, path: picked.filePath };
+    } catch (error) {
+      return { saved: false, error: (error as Error).message };
+    }
   });
   // 桌面外壳自己的设置（生命周期模式），不经本地服务
   ipcMain.handle('paldock:desktop:get', (event) => (fromMainWindow(event) ? desktopView() : undefined));

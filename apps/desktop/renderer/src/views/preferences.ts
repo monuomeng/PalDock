@@ -1,5 +1,5 @@
 import type { PreferencePage, PreferencePageAction, PreferencePageItem, QuietRule } from '@paldock/contracts';
-import { call } from '../api.js';
+import { bridge, call } from '../api.js';
 import { h, type Child } from '../dom.js';
 import { chatLink, prefsLink } from '../router.js';
 import { settingsNav } from './prompts.js';
@@ -359,18 +359,17 @@ function dataBlock(ctx: Ctx, total: number): HTMLElement {
   );
 }
 
-/** 导出：宿主给全部行（审计只记条数），这里存成文件（桌面上是系统的另存对话框）。 */
+/** 导出：宿主给全部行（审计只记条数），桌面外壳弹系统的另存对话框写文件；真的存下才说「导出了」，取消了说没有存。 */
 async function exportData(): Promise<void> {
   try {
     const data = await call('personal.export', {});
-    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
     const day = data.exportedAt.slice(0, 10).replaceAll('-', '');
-    const link = h('a', { href: url, download: `paldock-personal-${day}.json`, hidden: true });
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    showNotice(`导出了：偏好 ${data.preferences.length} 条、待办 ${data.todos.length} 条（连提醒和今日次序）。`, false);
+    const result = await bridge().saveFile(`paldock-personal-${day}.json`, JSON.stringify(data, null, 2));
+    if (result.saved) {
+      showNotice(`导出了，存到 ${result.path}：偏好 ${data.preferences.length} 条、待办 ${data.todos.length} 条（连提醒和今日次序）。`, false);
+    } else {
+      showNotice(result.error ? `没有存下：${result.error}` : '没有存（另存时取消了）。', Boolean(result.error));
+    }
   } catch (error) {
     showNotice((error as Error).message, true);
   }

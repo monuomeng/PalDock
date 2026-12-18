@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('paldock', {
   request: (name: string, args: unknown) => ipcRenderer.invoke('paldock:request', name, args),
   status: () => ipcRenderer.invoke('paldock:status'),
   pickProject: (purpose?: 'parent') => ipcRenderer.invoke('paldock:pickProject', purpose === 'parent' ? 'parent' : undefined),
+  // 另存一个文件（个人数据导出）：对话框和写文件都在主进程，回报存下没有
+  saveFile: (name: string, content: string) => ipcRenderer.invoke('paldock:saveFile', name, content),
   onEvent: (listener: Listener) => subscribe('paldock:event', listener),
   onEphemeral: (listener: Listener) => subscribe('paldock:ephemeral', listener),
   onStatus: (listener: Listener) => subscribe('paldock:status', listener),
