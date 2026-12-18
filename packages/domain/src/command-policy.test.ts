@@ -123,6 +123,15 @@ describe('判成项目外的原因码（证据用，监督线程 2026-12-10；cl
   });
 });
 
+describe('重定向到 /dev/null 不算碰项目外（复审 def22bc C5，只改识别碰外面这一处）', () => {
+  it('目标整段恰好是 /dev/null 的不算；别的照旧算外面', () => {
+    for (const c of ['npm test 2>/dev/null', 'ls src 2>/dev/null', 'npm test > /dev/null', 'npm test >>/dev/null', 'npm test 2>>/dev/null', 'npm test 1>/dev/null', 'npm test &>/dev/null', 'npm test >/dev/null 2>&1', 'ls src 2>/dev/null; echo done', 'x=$(git log -1 2>/dev/null)', 'ls 2>/dev/null|wc -l'])
+      expect(of(c), c).toBe('run_command_in_worktree');
+    for (const c of ['npm test 2>/dev/nullx', 'npm test 2>/dev/null/../x', 'echo x >/dev/tcp/1.2.3.4/80', 'cat /dev/null', 'npm test 2>/etc/x', 'ls 2>/dev/null; rm /etc/x', 'npm test 1>>/dev/null', 'npm test 3>/dev/null', 'cat /etc/pa>/dev/null', 'npm test 2>"/dev/null"', 'cp /dev/null x'])
+      expect(of(c), c).toBe('write_outside_worktree');
+  });
+});
+
 describe('自动批准（2026-11-26 已定）', () => {
   const claude = { commandsAreSandboxEscapes: false };
   const codex = { commandsAreSandboxEscapes: true };

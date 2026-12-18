@@ -99,8 +99,15 @@ function pathReason(text: string, ctx: CommandContext): OutsideReason | null {
  * 词以 ~ 开头（~- ~+ ~user 也算），或有一段能通配到 ..，也算外面（2026-12-04 监督线程探测）。
  * 第三轮探测：-参数:值 的值一起看；不是 git 的句子里 Env:、HKCU: 这类 PowerShell 驱动器也算外面。
  */
-function touchesOutside(command: string, ctx: CommandContext): OutsideReason | null {
-  const args = command.replace(LEADING_PROGRAM, '');
+/**
+ * 重定向到空设备不算碰项目外（复审 def22bc C5，监督线程 2026-12-18 定）：目标整段恰好是 /dev/null，前面是 >、>>、2>、2>>、1>、&>
+ * （操作符前面是开头、空白或 ; & | (），后面是空白、结尾或 ; & | )。/dev/nullx、/dev/null/../x、/dev/tcp/…、别的路径照旧。
+ * 只用在识别碰外面这一处；只读判定和交协调助手判（readonlyDelegateBlock 传 devNullInside false）这两条放行规则不动。PowerShell 里 2>/dev/null 不是空设备，当前盘有 \dev 目录时会留一个叫 null 的文件（已知限制）。
+ */
+const TO_DEV_NULL = /(?<![^\s;&|(])(?:2>>|2>|1>|&>|>>|>)\s*\/dev\/null(?=$|[\s;&|)])/g;
+
+function touchesOutside(command: string, ctx: CommandContext, devNullInside = true): OutsideReason | null {
+  const args = (devNullInside ? command.replace(TO_DEV_NULL, ' ') : command).replace(LEADING_PROGRAM, '');
   const first = pathReason(args, ctx);
   if (first) return first;
   if (touchesProvider(args)) return 'provider';
@@ -114,15 +121,15 @@ function touchesOutside(command: string, ctx: CommandContext): OutsideReason | n
 }
 
 /** 原文和弯引号、长横线换成直的那种读法（typographicReadings）里有一种碰到外面就算；原文没碰到、换过的才碰到的，原因码记 dequoted。 */
-function touchesOutsideAny(command: string, ctx: CommandContext): OutsideReason | null {
+function touchesOutsideAny(command: string, ctx: CommandContext, devNullInside = true): OutsideReason | null {
   const [original = '', ...others] = typographicReadings(command);
-  return touchesOutside(original, ctx) ?? (others.some((r) => touchesOutside(r, ctx)) ? 'dequoted' : null);
+  return touchesOutside(original, ctx, devNullInside) ?? (others.some((r) => touchesOutside(r, ctx, devNullInside)) ? 'dequoted' : null);
 }
 
-/** classifyCommand 判成 worktree 以外写入时的原因（同样的判断、同样的先后）；不是因为碰到外面时为 null。 */
-export function outsideReason(command: string, ctx: CommandContext): OutsideReason | null {
+/** classifyCommand 判成 worktree 以外写入时的原因（同样的判断、同样的先后）；不是因为碰到外面时为 null。devNullInside false：重定向到 /dev/null 也算外面（放行规则用）。 */
+export function outsideReason(command: string, ctx: CommandContext, devNullInside = true): OutsideReason | null {
   if (ctx.cwd && !ctx.isInside(ctx.worktree, ctx.cwd)) return 'cwd';
-  return touchesOutsideAny(command, ctx);
+  return touchesOutsideAny(command, ctx, devNullInside);
 }
 
 /** 拦截类规则按三种读法认（2026-12-18 监督线程定）：引号包起来、转义拆开、弯引号和长横线写的都认得出。 */
@@ -352,7 +359,7 @@ export function readonlyDelegateBlock(original: string, ctx: CommandContext, ste
   // 这些字面量不会被当成路径去读写（读文件只从核对过的文件操作数，getline、system、重定向、w / r 命令都不认），
   // 所以只有「项目外」这一类把它们换成空串再查，别的类都照原文查（steps 是第一层 delegableShape 的结果，单独用这个函数时不传）
   const located = quotedBreaksAsSpaces(maskLiterals(original, steps.flatMap((s) => (s.kind === 'text' ? s.literals : []))));
-  if (outsideReason(located, ctx)) return 'outside';
+  if (outsideReason(located, ctx, false)) return 'outside';
   const operation = classifyCommand(located, ctx);
   if (operation === 'push_remote' || operation === 'merge_branch' || operation === 'rewrite_git_history') return 'git_history';
   if (operation === 'install_dependencies' || any(MORE_INSTALL, command)) return 'install';
