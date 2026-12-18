@@ -301,7 +301,7 @@ export class McpGateway {
       case 'pref_save':
         return preferences.toolSave(args as PreferenceToolArgs<'pref_save'>, round);
       case 'pref_list':
-        return preferences.toolList();
+        return preferences.toolList(round);
       case 'pref_update':
         return preferences.toolUpdate(args as PreferenceToolArgs<'pref_update'>, round);
       default:

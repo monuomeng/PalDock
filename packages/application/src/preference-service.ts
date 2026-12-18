@@ -1,6 +1,6 @@
 import type { MessageRecord, NewPreference, PersistentEvent, PreferenceChannel, PreferenceRecord, PreferenceScope, PreferenceToolArgs, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, oneLine, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, type PreferenceCapture, type PreferencePlace } from '@paldock/domain';
+import { APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, type PreferenceCapture, type PreferencePlace } from '@paldock/domain';
 import { HOST_SOURCE } from './stop-service.js';
 
 /**
@@ -17,6 +17,17 @@ export interface PreferenceDeps {
 }
 
 type Handled = { handled: false } | { handled: true; note: string };
+
+interface ToolPreference {
+  id: string;
+  version: number;
+  scope: string;
+  kind: string;
+  status: string;
+  text: string;
+  validUntil: string | null;
+  notSent?: string;
+}
 const NOT_HANDLED: Handled = { handled: false };
 
 /** pref_save 直接生效要的明确说法（触发这一轮的那条消息里得有）。 */
@@ -135,13 +146,27 @@ export class PreferenceService {
     return { saved: 'active', id: record.id, note: '已生效，回执 PalDock 发了，不用再复述' };
   }
 
-  /** pref_list（个人空间）：生效、暂停、候选的，新的在前。 */
-  toolList(): { preferences: { id: string; version: number; scope: string; kind: string; status: string; text: string; validUntil: string | null }[] } {
+  /**
+   * pref_list（个人空间）：生效、暂停、候选的，新的在前。
+   * 生效的里因为总长超过上限、这一轮没列给助手的，标 notSent（监督 12-18 B5：看得见，不当它在起作用）。
+   */
+  toolList(round: Pick<PreferenceRound, 'workspaceId' | 'sessionId'>): { preferences: ToolPreference[] } {
+    const effective = effectivePreferences(this.store.preferences.active(), { audience: 'personal', ...round }, this.now());
+    const unsent = new Set(layerPlan(effective).dropped.map((p) => p.id));
     return {
       preferences: this.store.preferences
         .all()
         .filter((p) => p.status !== 'superseded')
-        .map((p) => ({ id: p.id, version: p.version, scope: SCOPE_LABEL[p.scope], kind: p.kind, status: p.status, text: p.text, validUntil: p.validUntil })),
+        .map((p) => ({
+          id: p.id,
+          version: p.version,
+          scope: SCOPE_LABEL[p.scope],
+          kind: p.kind,
+          status: p.status,
+          text: p.text,
+          validUntil: p.validUntil,
+          ...(unsent.has(p.id) ? { notSent: `偏好合起来超过 ${PREFERENCE_LAYER_MAX} 字，这条没发给助手` } : {}),
+        })),
     };
   }
 

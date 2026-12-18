@@ -453,6 +453,22 @@ describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
     run.reply('好');
   });
 
+  it('pref_list：合起来超过 1500 字、这一轮没列给助手的标出来（监督 12-18 B5）', async () => {
+    await boot();
+    const { session } = personalSession();
+    for (let i = 0; i < 12; i++) store.preferences.create({ scope: 'long', kind: 'style', text: `${i}`.padEnd(300, '长'), status: 'active', source: 'settings' });
+    coordinator.send(session.sessionId, '我的偏好有哪些', 'say-1');
+    const run = await roundOf(0);
+    const listed = (run.call('pref_list') as { preferences: { text: string; notSent?: string }[] }).preferences;
+    const unsent = listed.filter((p) => p.notSent);
+    expect(unsent).toHaveLength(8);
+    expect(unsent[0]!.notSent).toBe('偏好合起来超过 1500 字，这条没发给助手');
+    // 没发的正是注入那一层末尾说「另有 8 条」的那几条
+    expect(run.request.prompt).toContain('另有 8 条长期偏好没列出');
+    for (const p of unsent) expect(run.request.prompt).not.toContain(p.text);
+    run.reply('好');
+  });
+
   it('pref_update（个人空间）：本人那一轮才改；改字是新的一条顶掉旧的', async () => {
     await boot();
     const { session } = personalSession();
