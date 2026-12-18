@@ -175,11 +175,13 @@ export function quietOverlaps(a: QuietRule, b: QuietRule): boolean {
  * 新存一条通知规则时它顶掉哪些（「同一主题一条」是存的时候的事，监督 12-18 A3）：同一主题、同级同对象（同一个项目，或都是长期）、还生效的里，
  * notify.quiet 只顶时段重叠的（不重叠的都留），notify.hold 顶掉旧的 hold。没有主题的不顶。
  */
-export function rulesReplacedBy(next: Pick<PreferenceRecord, 'scope' | 'workspaceId' | 'topic' | 'rule'>, active: readonly PreferenceRecord[]): PreferenceRecord[] {
+export function rulesReplacedBy(next: Pick<PreferenceRecord, 'scope' | 'workspaceId' | 'topic' | 'rule'>, active: readonly PreferenceRecord[], now: Date): PreferenceRecord[] {
   if (next.topic === null) return [];
   return active.filter(
     (p) =>
       p.status === 'active' &&
+      // 已经到期的不算（状态还是 active，但早就不管事了；监督审 f35801d F1）
+      !expired(p, now.getTime()) &&
       p.topic === next.topic &&
       p.scope === next.scope &&
       p.workspaceId === next.workspaceId &&

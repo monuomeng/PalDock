@@ -1,6 +1,6 @@
 import type { MessageRecord, NewPreference, PersistentEvent, PreferenceChannel, PreferenceRecord, PreferenceScope, PreferenceToolArgs, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, type PreferenceCapture, type PreferencePlace } from '@paldock/domain';
+import { APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, type PreferenceCapture, type PreferencePlace } from '@paldock/domain';
 import { HOST_SOURCE } from './stop-service.js';
 
 /**
@@ -32,6 +32,13 @@ const NOT_HANDLED: Handled = { handled: false };
 
 /** 没回的候选留几天。 */
 const CANDIDATE_DAYS = 7;
+
+/** 一轮最多记几条候选（监督审 f35801d E9）。 */
+const CANDIDATES_PER_ROUND = 5;
+/** 原话至少几个字才算对得上（一两个字的「以」「吧」哪句话里都有，监督审 f35801d E8）。 */
+const QUOTE_MIN = 4;
+const NOTIFY_REFUSED =
+  '通知这类（别打扰、静音、先别催）由 PalDock 自己认，记成偏好也不会照着执行。请用户照这几种说法说：以后上午别打扰 / 工作日中午别打扰 / 晚上十点以后完全静音 / 今天别催我；别的钟点到偏好页加一条通知时段。';
 
 /** pref_save 直接生效要的明确说法（触发这一轮的那条消息里得有）。 */
 const EXPLICIT = /记住|以后|别再|不要再|每次都/;
@@ -75,14 +82,20 @@ export class PreferenceService {
     if (!here) return NOT_HANDLED;
     const conversation = by === 'desktop' ? undefined : this.store.channels.conversationOfMainSession(sessionId);
     if (by !== 'desktop' && conversation?.kind !== 'dm') return NOT_HANDLED;
+    // 这个对话里有等你用话回答的（审批问题、需要你做的卡片、开工会的问题）：这句多半是在回答它，不截走（监督审 f35801d E3）
+    if (this.store.attention.waitingSessions().includes(sessionId)) return NOT_HANDLED;
     if (ALL_PROJECTS.test(text.trim())) return this.allProjects(sessionId);
     const place: PreferencePlace = here.kind === 'personal' ? 'personal' : by === 'desktop' ? 'project' : 'dm';
     const capture = capturePreference(text, this.now(), place);
     if (!capture) return NOT_HANDLED;
+    if (SECRET_WORDS.test(capture.text)) {
+      this.reply(sessionId, SECRET_RECEIPT);
+      return { handled: true, note: '宿主没记：带密码、密钥这类的不记在偏好里' };
+    }
     const channel: PreferenceChannel = by === 'feishu' || by === 'telegram' ? by : 'desk';
     const input: NewPreference = { ...this.fromCapture(capture, here.id, sessionId), source: 'own_words', channel, sourceQuote: text.trim().slice(0, PREFERENCE_QUOTE_MAX), sourceMessageId: messageId };
     // 通知规则：同级同对象时段重叠的旧规则（hold 是旧的 hold）由这条顶掉，回执点名
-    const replaced = rulesReplacedBy({ scope: input.scope, workspaceId: input.workspaceId ?? null, topic: input.topic ?? null, rule: input.rule ?? null }, this.store.preferences.active());
+    const replaced = rulesReplacedBy({ scope: input.scope, workspaceId: input.workspaceId ?? null, topic: input.topic ?? null, rule: input.rule ?? null }, this.store.preferences.active(), this.now());
     const record = replaced.length > 0 ? this.supersedeWith(replaced, input) : this.create(input);
     this.store.audit.append('host', replaced.length > 0 ? 'pref.update' : 'pref.add', record.id, 'ok');
     const named = replaced.length > 0 ? `原来的${replaced.map((p) => `「${p.text}」`).join('、')}不再算了，以这条为准。` : '';
@@ -97,7 +110,6 @@ export class PreferenceService {
     if (!last) return NOT_HANDLED;
     const before = this.store.coordinator.recentMessages(sessionId, 10).filter((m) => m.role !== 'user').at(-1);
     if (before?.id !== last.messageId) return NOT_HANDLED;
-    if (this.store.attention.waitingSessions().includes(sessionId)) return NOT_HANDLED;
     const old = this.store.preferences.get(last.prefId);
     if (!old || old.status !== 'active' || old.kind !== 'personal') return NOT_HANDLED;
     // 改种类走「新的一条顶掉旧的」，原话和来源跟着新的走（监督 12-18 B7）
@@ -116,11 +128,14 @@ export class PreferenceService {
    */
   toolSave(args: PreferenceToolArgs<'pref_save'>, round: PreferenceRound): { saved: 'active' | 'candidate'; id: string; note: string } {
     const said = round.ownWords?.body ?? '';
-    const direct = round.ownWords !== undefined && round.onlyPaldockTools && EXPLICIT.test(said) && said.includes(args.quote);
+    const quote = args.quote.trim();
+    const direct = round.ownWords !== undefined && round.onlyPaldockTools && EXPLICIT.test(said) && [...quote].length >= QUOTE_MIN && said.includes(quote);
     const kind = args.kind ?? (round.personal ? 'personal' : 'style');
     const scope: PreferenceScope = kind === 'personal' ? 'long' : (args.scope ?? (round.personal ? 'long' : 'project'));
     if (scope === 'project' && round.personal) throw new CodedError('bad_request', '个人空间里没有项目级，记长期或这个对话');
     const text = oneLine(args.text);
+    if (NOTIFY_WORDS.test(text)) throw new CodedError('bad_request', NOTIFY_REFUSED);
+    if (SECRET_WORDS.test(text)) throw new CodedError('bad_request', SECRET_RECEIPT);
     const base: NewPreference = {
       scope,
       kind,
@@ -130,12 +145,16 @@ export class PreferenceService {
       workspaceId: scope === 'long' ? null : round.workspaceId,
       sessionId: scope === 'session' ? round.sessionId : null,
       channel: round.ownWords?.channel ?? (round.ownWords ? 'desk' : null),
-      sourceQuote: args.quote.slice(0, PREFERENCE_QUOTE_MAX),
+      sourceQuote: quote.slice(0, PREFERENCE_QUOTE_MAX),
       sourceMessageId: direct ? round.ownWords!.id : null,
       sourceRunId: round.runId,
     };
     if (!direct) {
       if (CANDIDATE_REFUSED.test(text)) throw new CodedError('bad_request', '这类只能由用户本人明说');
+      const same = this.sameAs(base);
+      if (same) return { saved: same.status === 'active' ? 'active' : 'candidate', id: same.id, note: '已经有一条一样的，没有另记' };
+      const mine = this.store.preferences.all().filter((p) => p.status === 'candidate' && p.sourceRunId === round.runId).length;
+      if (mine >= CANDIDATES_PER_ROUND) throw new CodedError('bad_request', `这一轮候选已经 ${CANDIDATES_PER_ROUND} 条，挑要紧的`);
       const record = this.create(base);
       this.store.audit.append('assistant', 'pref.add', record.id, 'candidate');
       return { saved: 'candidate', id: record.id, note: '记成候选，交付总结时一起问用户' };
@@ -173,27 +192,41 @@ export class PreferenceService {
     };
   }
 
-  /** pref_update（个人空间）：只有你本人那一轮、执行器没用过自己的工具时才改。 */
+  /**
+   * pref_update（个人空间）：只有你本人那一轮、执行器没用过自己的工具时才改。
+   * 四个动作都核对版本，都由宿主发回执点名那一条（监督审 f35801d E7）；通知规则不用工具改字（偏好页改时段）。
+   */
   toolUpdate(args: PreferenceToolArgs<'pref_update'>, round: PreferenceRound): { applied: boolean; note: string } {
     if (round.ownWords === undefined || !round.onlyPaldockTools) return { applied: false, note: '只有用户这一轮亲口说了才改；请他在偏好页改，或直接说' };
     const old = this.store.preferences.get(args.id);
     if (!old) throw new CodedError('not_found', '这条偏好已经不在了');
+    if (old.version !== args.version) throw new CodedError('conflict', '这条偏好刚被改过，先 pref_list 再看');
+    const done = (receipt: string) => {
+      this.reply(round.sessionId, receipt);
+      return { applied: true, note: '回执 PalDock 发了，不用再复述' };
+    };
     if (args.action === 'delete') {
       this.deps.publish(this.store.preferences.remove(old.id).events);
       this.store.audit.append('assistant', 'pref.delete', old.id, 'ok');
-      return { applied: true, note: '删了' };
+      return done(`删了：「${old.text}」。删了找不回来，要的话再说一遍。`);
     }
     if (args.action === 'edit') {
       if (!args.text) throw new CodedError('bad_request', 'edit 要给新的文字');
-      const record = this.supersedeWith([{ ...old, version: args.version }], { ...this.copy(old), text: oneLine(args.text), source: 'own_words', sourceMessageId: round.ownWords.id, sourceQuote: round.ownWords.body.slice(0, PREFERENCE_QUOTE_MAX) });
+      if (old.topic !== null) throw new CodedError('bad_request', '通知规则不用工具改字：请用户照说法重说一遍，或到偏好页改时段');
+      const editable = (old.status === 'active' || old.status === 'paused' || old.status === 'candidate') && !this.expired(old);
+      if (!editable) throw new CodedError('bad_request', '已替换、已过期的不能改；要的话按新的一条记');
+      const text = oneLine(args.text);
+      if (NOTIFY_WORDS.test(text)) throw new CodedError('bad_request', NOTIFY_REFUSED);
+      if (SECRET_WORDS.test(text)) throw new CodedError('bad_request', SECRET_RECEIPT);
+      const record = this.supersedeWith([old], { ...this.copy(old), text, source: 'own_words', sourceMessageId: round.ownWords.id, sourceQuote: round.ownWords.body.slice(0, PREFERENCE_QUOTE_MAX) });
       this.store.audit.append('assistant', 'pref.update', record.id, 'ok');
-      return { applied: true, note: `改好了：${record.text}` };
+      return done(`改好了：「${record.text}」（原来是「${old.text}」）。偏好页能改、暂停或删。`);
     }
     const status = args.action === 'pause' ? 'paused' : 'active';
     if (old.status === 'candidate' || old.status === 'superseded') throw new CodedError('bad_request', '候选和已替换的不能暂停或恢复');
-    this.deps.publish(this.store.preferences.update(old.id, args.version, { status }).events);
+    this.deps.publish(this.store.preferences.update(old.id, old.version, { status }).events);
     this.store.audit.append('assistant', 'pref.update', old.id, 'ok');
-    return { applied: true, note: status === 'paused' ? '暂停了' : '恢复了' };
+    return done(status === 'paused' ? `暂停了：「${old.text}」。在偏好页或说一声能恢复。` : `恢复了：「${old.text}」。`);
   }
 
   // ---- 成批删（监督 12-18 B8：仓库不发事件，这里发出去、记审计，审计只有条数）----
@@ -232,9 +265,21 @@ export class PreferenceService {
     };
   }
 
-  /** 改口要顶掉的那条：这一轮够得着的、还生效的。 */
+  /** 同级同对象里文字一样的候选或生效偏好（候选不重复记，监督审 f35801d E9）。 */
+  private sameAs(input: NewPreference): PreferenceRecord | undefined {
+    return this.store.preferences
+      .all()
+      .find((p) => (p.status === 'candidate' || p.status === 'active') && p.scope === input.scope && p.workspaceId === (input.workspaceId ?? null) && p.sessionId === (input.sessionId ?? null) && oneLine(p.text) === input.text);
+  }
+
+  private expired(p: PreferenceRecord): boolean {
+    return p.validUntil !== null && Date.parse(p.validUntil) <= this.now().getTime();
+  }
+
+  /** 改口要顶掉的那条：这一轮够得着的、还生效的；通知规则不行（只由用户那几种说法或偏好页改，监督审 f35801d E6）。 */
   private replaceable(id: string, round: PreferenceRound): PreferenceRecord {
     const old = this.store.preferences.get(id);
+    if (old?.topic) throw new CodedError('bad_request', '通知规则不能用 pref_save 顶掉：请用户照说法重说一遍，或到偏好页改时段');
     const reachable = old && (old.scope === 'long' || (old.scope === 'project' ? old.workspaceId === round.workspaceId : old.sessionId === round.sessionId));
     if (!old || !reachable || (old.status !== 'active' && old.status !== 'paused')) throw new CodedError('not_found', `没有能改的偏好 ${id}`);
     if (old.kind === 'personal' && !round.personal) throw new CodedError('not_found', `没有能改的偏好 ${id}`);
@@ -271,9 +316,13 @@ export class PreferenceService {
     return change.record;
   }
 
-  /** 宿主的回执（系统消息），返回消息编号。 */
+  /**
+   * 宿主的回执（系统消息），返回消息编号。对话接着群时只留在桌面、不转到群（监督审 f35801d E1）：
+   * 能走到这里的只有你在桌面上那一轮（群里那一轮宿主不认，也没有偏好工具），群里的人没看到那句话。接着单聊的照旧转。
+   */
   private reply(sessionId: string, text: string): number {
-    const change = this.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE);
+    const deskOnly = this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group';
+    const change = deskOnly ? this.store.messages.append(sessionId, 'system', text, null, null, null, 'paldock') : this.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE);
     this.deps.publish(change.events);
     return change.record.id;
   }

@@ -228,13 +228,16 @@ describe('通知规则', () => {
     const projectMorning = quietPref(quiet('09:00', '12:00'), { scope: 'project', workspaceId: 'A' });
     const hold = pref('今天别催我', { kind: 'notify', topic: 'notify.hold', rule: { v: 1, what: 'reminders' } });
     const list = [morning, noon, projectMorning, hold];
-    const ids = (next: Parameters<typeof rulesReplacedBy>[0]) => rulesReplacedBy(next, list).map((p) => p.id);
+    const ids = (next: Parameters<typeof rulesReplacedBy>[0], among = list) => rulesReplacedBy(next, among, NOW).map((p) => p.id);
     expect(ids({ scope: 'long', workspaceId: null, topic: 'notify.quiet', rule: quiet('10:00', '11:00', { tier: 'silent' }) })).toEqual([morning.id]);
     expect(ids({ scope: 'long', workspaceId: null, topic: 'notify.quiet', rule: quiet('14:00', '16:00') })).toEqual([]);
     expect(ids({ scope: 'project', workspaceId: 'A', topic: 'notify.quiet', rule: quiet('08:00', '13:00') })).toEqual([projectMorning.id]);
     expect(ids({ scope: 'project', workspaceId: 'B', topic: 'notify.quiet', rule: quiet('08:00', '13:00') })).toEqual([]);
     expect(ids({ scope: 'long', workspaceId: null, topic: 'notify.hold', rule: { v: 1, what: 'reminders' } })).toEqual([hold.id]);
     expect(ids({ scope: 'long', workspaceId: null, topic: null, rule: null })).toEqual([]);
+    // 已经到期的（状态还是 active）不算被顶掉，回执也不点名（监督审 f35801d F1）
+    const stale = { ...hold, validUntil: new Date(NOW.getTime() - 1).toISOString() };
+    expect(ids({ scope: 'long', workspaceId: null, topic: 'notify.hold', rule: { v: 1, what: 'reminders' } }, [stale])).toEqual([]);
   });
 
   it('存之前按认出来的字段重新拼规则：多余的字段丢掉，不对的给原因（监督 12-18 B4）', () => {

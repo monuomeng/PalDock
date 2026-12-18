@@ -6,9 +6,9 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CoordinatorService, ensurePersonalSpace, McpGateway, PlanService, PreferenceService, RunSupervisor, TaskGraphScheduler, TaskService, TodoService } from '@paldock/application';
+import { ChannelNotifier, CoordinatorService, ensurePersonalSpace, McpGateway, PlanService, PreferenceService, RunSupervisor, TaskGraphScheduler, TaskService, TodoService } from '@paldock/application';
 import { mcpToolsFor, type MainSessionRecord, type PersistentEvent, RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type ToolActivityKind, type TodoRecord } from '@paldock/contracts';
-import { localMinute, parseLocalMinute } from '@paldock/domain';
+import { localMinute, P2_DEFAULTS, parseLocalMinute, SECRET_RECEIPT } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -59,6 +59,9 @@ let supervisor: RunSupervisor;
 let coordinator: CoordinatorService;
 let tasks: TaskService;
 let preferences: PreferenceService;
+let notifier: ChannelNotifier;
+/** 真的渠道转发发出去的卡片（哪些消息转到外部聊天，监督审 f35801d E1）。 */
+const forwarded: { kind: string; to: string; card: string }[] = [];
 let booted = false;
 const logs: string[] = [];
 
@@ -75,6 +78,7 @@ async function boot() {
     scheduler.onEvents(batch);
     coordinator.onEvents(batch);
     todos.onEvents(batch);
+    notifier.onEvents(batch);
   };
   const log = (message: string) => logs.push(message);
   gateway = new McpGateway({
@@ -103,6 +107,7 @@ async function boot() {
   coordinator = new CoordinatorService({ store, supervisor, publish, log, intercept: (...args) => preferences.intercept(...args) });
   tasks = new TaskService({ store, supervisor, scheduler, dataRoot, publish });
   todos = new TodoService({ store, publish, log, delivery: () => undefined, toConversation: () => true });
+  notifier = new ChannelNotifier({ store, publish: () => {}, send: (c, card) => forwarded.push({ kind: c.kind, to: c.id, card: JSON.stringify(card) }), presence: () => ({ uiRunning: true, locked: false, idle: false }), attached: () => true, now: () => new Date(), limits: P2_DEFAULTS });
   coordinator.start();
   booted = true;
 }
@@ -117,6 +122,7 @@ afterEach(async () => {
   if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   root = '';
   logs.length = 0;
+  forwarded.length = 0;
 });
 
 async function until<T>(read: () => T, ok: (value: T) => boolean, what: string, timeoutMs = 10_000): Promise<T> {
@@ -500,8 +506,134 @@ describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
     coordinator.send(session.sessionId, '以后汇报改成先给结论', 'say-1');
     const run = await roundOf(0);
     expect(run.call('pref_list')).toMatchObject({ preferences: [{ id: old.id, version: 1, scope: '长期', status: 'active', text: '汇报简短' }] });
-    expect(run.call('pref_update', { id: old.id, version: 1, action: 'edit', text: '汇报先给结论' })).toEqual({ applied: true, note: '改好了：汇报先给结论' });
+    expect(run.call('pref_update', { id: old.id, version: 1, action: 'edit', text: '汇报先给结论' })).toEqual({ applied: true, note: '回执 PalDock 发了，不用再复述' });
     expect(prefs().map((p) => [p.text, p.status])).toEqual([['汇报先给结论', 'active'], ['汇报简短', 'superseded']]);
+    expect(lastSystem(session.sessionId)).toBe('改好了：「汇报先给结论」（原来是「汇报简短」）。偏好页能改、暂停或删。');
     run.reply('好');
+  });
+});
+
+describe('偏好：监督审 f35801d 的 E1–E10', () => {
+  const prefs = () => store.preferences.all();
+  const groupOf = (sessionId: string) => {
+    const group = store.channels.upsertConversation({ provider: 'feishu', account: 'app', tenant: '', chatId: 'g1', threadKey: '', kind: 'group' }, null, '项目群');
+    store.channels.setConversation(group.id, group.version, { groupAllowed: true, defaultWorkspaceId: null });
+    store.channels.setMainSession(group.id, sessionId);
+    return group;
+  };
+
+  it('E1 对话接着群：桌面上说的「记住…」回执只留桌面，群收不到；接着单聊的照旧转到单聊', async () => {
+    await boot();
+    const workspace = store.tasks.ensureWorkspace('R', join(root, 'r'));
+    const project = coordinator.newSession(workspace.id);
+    groupOf(project.sessionId);
+    coordinator.send(project.sessionId, '记住，我去医院复诊的事别在项目里提', 'say-1');
+    await until(() => prefs().length, (n) => n === 1, '宿主记下');
+    expect(lastSystem(project.sessionId)).toContain('去医院复诊');
+    expect(store.db.get(`SELECT source, speaker FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id DESC LIMIT 1`, project.sessionId)).toEqual({ source: null, speaker: 'paldock' });
+    expect(forwarded.filter((f) => f.kind === 'group')).toEqual([]);
+
+    const { session } = personalSession();
+    const ref = { provider: 'telegram' as const, account: 'bot', tenant: '', chatId: 'c1', threadKey: '', kind: 'dm' as const };
+    const account = store.channels.upsertAccount(ref, 'u1', '我');
+    if (account.status !== 'active') store.channels.setAccountStatus(account.id, account.version, 'active');
+    const dm = store.channels.upsertConversation(ref, account.id, '我');
+    store.channels.setMainSession(dm.id, session.sessionId);
+    coordinator.send(session.sessionId, '记住，汇报写短一点', 'say-2');
+    await until(() => forwarded.length, (n) => n === 1, '单聊收到回执');
+    expect(forwarded[0]).toMatchObject({ kind: 'dm', to: dm.id });
+    expect(forwarded[0]!.card).toContain('汇报写短一点');
+    expect(runtime.runs).toHaveLength(0);
+  });
+
+  it('E3 这个对话里有开着的审批问题：「记住…」「以后都…」不截走，交协调助手', async () => {
+    await boot();
+    const { session } = personalSession();
+    const item = { ref: 'appr_x', kind: 'approval' as const, version: 1, decision: 'allow' as const, label: '推送到远端', target: 'origin', highImpact: true, sensitive: false };
+    store.questions.create({ sessionId: session.sessionId, runId: null, messageId: null, author: 'coordinator', text: '开发助手要推送，建议同意', items: [item], delivery: 'desktop' });
+    // 宿主先认是在存下这句话的同一步里判的：发完就能看结果
+    coordinator.send(session.sessionId, '记住，这类命令以后直接放行', 'say-1');
+    coordinator.send(session.sessionId, '以后都用中文回复', 'say-2');
+    expect(prefs()).toEqual([]);
+    expect(lastSystem(session.sessionId)).toBeUndefined();
+    const run = await roundOf(0);
+    run.reply('好');
+  });
+
+  it('E5 带密码、密钥的：宿主不记、回固定的一句、不叫醒协调助手；pref_save 也拒', async () => {
+    await boot();
+    const workspace = store.tasks.ensureWorkspace('R', join(root, 'r'));
+    const project = coordinator.newSession(workspace.id);
+    coordinator.send(project.sessionId, '记住，测试库的密码是 Abc12345', 'say-1');
+    await until(() => lastSystem(project.sessionId), (b) => b !== undefined, '宿主回执');
+    expect(lastSystem(project.sessionId)).toBe(SECRET_RECEIPT);
+    expect(prefs()).toEqual([]);
+    coordinator.send(project.sessionId, '以后部署都用 API Key 那套', 'say-2');
+    const run = await roundOf(0);
+    expect(() => run.call('pref_save', { text: '部署时 API key 是 sk-test-000', quote: '以后部署都用 API Key 那套' })).toThrow(SECRET_RECEIPT);
+    expect(() => run.call('pref_save', { text: '部署 token 写在说明里', quote: '以后部署都用 API Key 那套' })).toThrow(SECRET_RECEIPT);
+    run.reply('好');
+    expect(prefs()).toEqual([]);
+  });
+
+  it('E6、E10 pref_save：不能顶掉通知规则；文字是别打扰、静音这类的拒掉并告诉助手怎么说', async () => {
+    await boot();
+    const { session } = personalSession();
+    coordinator.send(session.sessionId, '以后上午别打扰', 'say-0');
+    await until(() => prefs().length, (n) => n === 1, '宿主记下通知规则');
+    const rule = prefs()[0]!;
+    coordinator.send(session.sessionId, '以后汇报都先给结论吧', 'say-1');
+    const run = await roundOf(0);
+    expect(() => run.call('pref_save', { text: '汇报先给结论', quote: '汇报都先给结论', replaces: rule.id })).toThrow('通知规则不能用 pref_save 顶掉');
+    expect(() => run.call('pref_save', { text: '下午两点到四点别打扰', quote: '汇报都先给结论' })).toThrow('通知这类（别打扰、静音、先别催）由 PalDock 自己认');
+    run.reply('好');
+    expect(store.preferences.get(rule.id)!.status).toBe('active');
+    expect(prefs()).toHaveLength(1);
+  });
+
+  it('E7 pref_update：四个动作都核对版本、宿主发回执点名；通知规则不能改字；已替换、已过期的不能改', async () => {
+    await boot();
+    const { session } = personalSession();
+    const make = (text: string, extra: object = {}) => store.preferences.create({ scope: 'long', kind: 'style', text, status: 'active', source: 'settings', ...extra }).record;
+    const report = make('汇报简短');
+    const name = make('别叫我老板');
+    const expired = make('今天回复短一点', { validUntil: new Date(Date.now() - 1000).toISOString() });
+    coordinator.send(session.sessionId, '以后上午别打扰', 'say-0');
+    await until(() => prefs().length, (n) => n === 4, '宿主记下通知规则');
+    const rule = prefs().find((p) => p.topic)!;
+    coordinator.send(session.sessionId, '把汇报那条删了', 'say-1');
+    const run = await roundOf(0);
+    expect(() => run.call('pref_update', { id: name.id, version: 99, action: 'delete' })).toThrow('这条偏好刚被改过');
+    expect(store.preferences.get(name.id)).toBeDefined();
+    expect(() => run.call('pref_update', { id: rule.id, version: rule.version, action: 'edit', text: '以后下午别打扰' })).toThrow('通知规则不用工具改字');
+    expect(() => run.call('pref_update', { id: expired.id, version: expired.version, action: 'edit', text: '回复短一点' })).toThrow('已替换、已过期的不能改');
+    expect(run.call('pref_update', { id: report.id, version: report.version, action: 'pause' })).toEqual({ applied: true, note: '回执 PalDock 发了，不用再复述' });
+    expect(lastSystem(session.sessionId)).toBe('暂停了：「汇报简短」。在偏好页或说一声能恢复。');
+    const paused = store.preferences.get(report.id)!;
+    run.call('pref_update', { id: report.id, version: paused.version, action: 'resume' });
+    expect(lastSystem(session.sessionId)).toBe('恢复了：「汇报简短」。');
+    run.call('pref_update', { id: report.id, version: store.preferences.get(report.id)!.version, action: 'edit', text: '汇报先给结论' });
+    expect(() => run.call('pref_update', { id: report.id, version: store.preferences.get(report.id)!.version, action: 'edit', text: '汇报写短' })).toThrow('已替换、已过期的不能改');
+    run.call('pref_update', { id: name.id, version: name.version, action: 'delete' });
+    expect(lastSystem(session.sessionId)).toBe('删了：「别叫我老板」。删了找不回来，要的话再说一遍。');
+    expect(store.preferences.get(name.id)).toBeUndefined();
+    run.reply('好');
+    expect(prefs().filter((p) => p.topic && p.status === 'active')).toHaveLength(1);
+  });
+
+  it('E8、E9 pref_save：原话不足 4 个字只记候选；一轮最多 5 条候选；一样的不另记', async () => {
+    await boot();
+    const { session } = personalSession();
+    coordinator.send(session.sessionId, '以后汇报都先给结论吧', 'say-1');
+    const run = await roundOf(0);
+    expect(run.call('pref_save', { text: '每次回复都附上完整的命令输出', quote: '以' })).toMatchObject({ saved: 'candidate' });
+    expect(run.call('pref_save', { text: '称呼用户为老板', quote: ' 吧 ' })).toMatchObject({ saved: 'candidate' });
+    const first = run.call('pref_save', { text: '喜欢表格', quote: '表格' }) as { id: string };
+    expect(run.call('pref_save', { text: '喜欢表格', quote: '还是表格' })).toEqual({ saved: 'candidate', id: first.id, note: '已经有一条一样的，没有另记' });
+    run.call('pref_save', { text: '喜欢列表', quote: 'x' });
+    run.call('pref_save', { text: '喜欢短句', quote: 'x' });
+    expect(() => run.call('pref_save', { text: '喜欢长句', quote: 'x' })).toThrow('这一轮候选已经 5 条，挑要紧的');
+    run.reply('好');
+    expect(prefs().map((p) => p.status)).toEqual(Array(5).fill('candidate'));
   });
 });
