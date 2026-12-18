@@ -963,6 +963,27 @@ main .todo-add input { flex: 1 1 auto; min-width: 0; }
   .todo-col-today, .todo-board > .todo-col:not(.todo-col-today) { grid-column: 1; grid-row: auto; }
 }
 .todo-empty { margin: 32px 0; max-width: 40em; }
+
+/* 偏好页（P5-04）：生效一栏宽、候选和暂停叠在右边，窄了一栏；卡片沿用待办卡 */
+.pref-page { max-width: 1400px; }
+.pref-board { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 12px; }
+@media (max-width: 1100px) { .pref-board { grid-template-columns: minmax(0, 1fr); } }
+.pref-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.pref-col h3 .pref-add { margin-left: auto; font-size: 12px; padding: 2px 10px; }
+.pref-level { display: flex; align-items: baseline; gap: 8px; margin: 12px 0 6px; font-size: 13px; color: var(--fg); }
+.pref-level .hint { font-weight: normal; font-size: 12px; }
+.pref-card .todo-title-row .tag { font-size: 11px; }
+.pref-card.editing { border-color: var(--accent); }
+.pref-nothere { margin-top: 12px; font-size: 13px; }
+.pref-nothere summary { cursor: pointer; color: var(--muted); }
+.pref-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
+.pref-form .sh-fields { flex: 1 1 100%; }
+main .pref-edit { flex: 1 1 100%; min-height: 3.2em; resize: vertical; }
+.pref-edit-hint { flex: 1 1 100%; margin: 0; font-size: 12px; }
+.pref-note-list { margin: 0; padding-left: 18px; font-size: 13px; }
+.pref-old summary { cursor: pointer; display: flex; gap: 12px; align-items: baseline; }
+.pref-old-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-top: 8px; }
+.pref-empty { max-width: 40em; margin: 24px 0; }
 .tg-side > .todo-origin { margin: 12px 16px 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .todo-col { min-width: 0; padding: 10px 12px 12px; border-radius: var(--radius); background: var(--canvas); }
 .todo-col h3 { display: flex; align-items: center; gap: 8px; margin: 0; }

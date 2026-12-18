@@ -674,7 +674,53 @@ const projectTodos = {
   ],
 };
 export const emptyTodoBoard = { dateText: day(17), today: [], confirm: [], upcoming: [], parked: [], closed: [], missed: [] };
-export const fixtures = { 'task.get': taskDetail, 'task.get:task-proc': procDetail, 'process.list:w1': [procs.web, procs.stuck, procs.job], 'process.list': [], 'process.stop': procs.web, 'task.get:task-au00': au00Detail, 'task.get:task-mention': mentionDetail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'run.get': singleRun0, 'task.get:task-kick': kickWaitingDetail, 'task.get:task-kick2': kickStartedDetail, 'task.get:task-kick3': kickAskingDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, ...usageFixtures, 'todo.board': todoBoard, 'todo.act': { receipt: '好，「买牛奶」标成完成了；提醒也停了。' }, 'todo.add': { added: true, receipt: '记下了：买牛奶（记在个人待办）。' }, 'todo.delegate': { receipt: '交给项目「官网改版」了。', taskId: 'task1' }, 'todo.ofTask': [], 'todo.ofProject': { today: [], rest: [] }, 'todo.ofProject:w1': projectTodos, 'todo.ofTask:task1': [{ id: 'td4', title: '首页导航改成两级菜单', statusText: '进行中' }], 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
+// ---- 偏好页（P5-04）：数据都是编的；组合按真有的来（通知规则只有项目级和长期，监督 12-18 G5） ----
+const prefItem = (id, text, over = {}) => ({
+  id,
+  version: 1,
+  scope: 'long',
+  kind: 'style',
+  status: 'active',
+  scopeText: '长期',
+  kindText: '说话风格',
+  text,
+  where: '所有项目和个人空间',
+  source: { quote: null, how: '你说的', channelText: '桌面', at: at(60), sessionId: 's1', messageId: 3 },
+  validity: '一直有效',
+  topic: null,
+  rule: null,
+  ruleText: null,
+  notSent: false,
+  replacedBy: null,
+  candidate: null,
+  canAllProjects: false,
+  canEditText: true,
+  ...over,
+});
+const quiet = { v: 1, from: '09:00', to: '12:00', days: 'workday', tier: 'quiet' };
+const prefSession = prefItem('pf1', '这个对话里汇报用表格', { scope: 'session', scopeText: '会话', where: '对话「P4 开发」', source: { quote: '记住，这个对话里汇报用表格', how: '你说的', channelText: '桌面', at: at(30), sessionId: 's1', messageId: 3 } });
+const prefProjectRule = prefItem('pf2', '每周一到周五 09:00–12:00 按安静工作处理', { scope: 'project', scopeText: '项目', kind: 'notify', kindText: '通知规则', where: '项目「PalDock」', topic: 'notify.quiet', rule: quiet, ruleText: '每周一到周五 09:00–12:00，要你决定的事和结果先不弹，所有项目的阻塞照样叫你，12:00 把压住的一起告诉你', canEditText: false, source: { quote: '工作日上午别打扰', how: '你说的', channelText: '飞书', at: at(600), sessionId: null, messageId: null } });
+const prefCommit = prefItem('pf3', '提交说明用中文，第一行不超过 50 字', { scope: 'project', scopeText: '项目', kind: 'project_rule', kindText: '项目规矩', where: '项目「PalDock」', source: { quote: '以后这个项目提交说明都写中文，第一行别太长', how: '助手按你这句话记的', channelText: '桌面', at: at(900), sessionId: 's1', messageId: 3 } });
+const prefSilent = prefItem('pf4', '每天 23:00 到第二天 07:00 完全静音', { kind: 'notify', kindText: '通知规则', topic: 'notify.quiet', rule: { v: 1, from: '23:00', to: '07:00', days: 'every', tier: 'silent' }, ruleText: '每天 23:00 到第二天 07:00，什么都不弹，07:00 出摘要', canEditText: false });
+const prefHold = prefItem('pf5', '今天别催我', { kind: 'notify', kindText: '通知规则', topic: 'notify.hold', rule: { v: 1, what: 'reminders' }, ruleText: '待办提醒先不弹，记在待办页，到期那天 09:00 合成一条告诉你；要你决定的事照常问', canEditText: false, validity: '到 11 月 26 日（周四）为止' });
+const prefPrivate = prefItem('pf6', '别叫我老板', { kind: 'personal', kindText: '私事', where: '只在个人空间用', canAllProjects: true });
+const prefLong = prefItem('pf7', '给外部客户的邮件草稿都用敬语，落款写团队名，不写个人名，附件名带日期，正文先写结论再写细节，最后一段写下一步谁来做、什么时候做完', { notSent: true });
+export const prefPage = {
+  filter: 'all',
+  places: [{ id: 'personal', name: '个人空间' }, { id: 'w1', name: 'PalDock' }, { id: 'w2', name: '博客' }],
+  active: [prefSession, prefProjectRule, prefCommit, prefSilent, prefHold, prefPrivate, prefLong],
+  notHere: [],
+  paused: [prefItem('pf8', '周报写短一点', { status: 'paused' })],
+  candidates: [
+    prefItem('pf9', '喜欢用表格对比方案', { status: 'candidate', scope: 'project', scopeText: '项目', where: '项目「PalDock」', source: { quote: '做个表比一下这三个方案', how: '助手从你的说法里猜的', channelText: '桌面', at: at(20), sessionId: 's1', messageId: 3 }, candidate: { becomes: '项目「PalDock」', daysLeft: 7 } }),
+  ],
+  superseded: [prefItem('pf10', '上午 9 点到 11 点别打扰', { status: 'superseded', scope: 'project', scopeText: '项目', kind: 'notify', kindText: '通知规则', where: '项目「PalDock」', topic: 'notify.quiet', rule: { v: 1, from: '09:00', to: '11:00', days: 'every', tier: 'quiet' }, canEditText: false, replacedBy: '每周一到周五 09:00–12:00 按安静工作处理' })],
+  expired: [prefItem('pf11', '今天别催我改需求文档', { kind: 'notify', kindText: '通知规则', topic: 'notify.hold', rule: { v: 1, what: 'reminders' }, canEditText: false, validity: '11 月 25 日（周三）结束，已过期' })],
+};
+const prefPageW1 = { ...prefPage, filter: 'w1', active: [prefProjectRule, prefCommit, prefSilent], notHere: [prefSession, prefPrivate, prefLong, prefHold] };
+export const emptyPrefPage = { filter: 'all', places: prefPage.places, active: [], notHere: [], paused: [], candidates: [], superseded: [], expired: [] };
+
+export const fixtures = { 'task.get': taskDetail, 'task.get:task-proc': procDetail, 'process.list:w1': [procs.web, procs.stuck, procs.job], 'process.list': [], 'process.stop': procs.web, 'task.get:task-au00': au00Detail, 'task.get:task-mention': mentionDetail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'run.get': singleRun0, 'task.get:task-kick': kickWaitingDetail, 'task.get:task-kick2': kickStartedDetail, 'task.get:task-kick3': kickAskingDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, ...usageFixtures, 'todo.board': todoBoard, 'pref.page': prefPage, 'pref.page#{"filter":"w1"}': prefPageW1, 'pref.act': { receipt: '「周报写短一点」恢复了。' }, 'pref.edit': { receipt: '改好了：「汇报先给结论」（原来是「汇报简短」）。' }, 'pref.rule': { receipt: '加好了：每天 14:00–16:00 按安静工作处理。' }, 'todo.act': { receipt: '好，「买牛奶」标成完成了；提醒也停了。' }, 'todo.add': { added: true, receipt: '记下了：买牛奶（记在个人待办）。' }, 'todo.delegate': { receipt: '交给项目「官网改版」了。', taskId: 'task1' }, 'todo.ofTask': [], 'todo.ofProject': { today: [], rest: [] }, 'todo.ofProject:w1': projectTodos, 'todo.ofTask:task1': [{ id: 'td4', title: '首页导航改成两级菜单', statusText: '进行中' }], 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes },
   'external.list': [], 'agent.overrides': [],

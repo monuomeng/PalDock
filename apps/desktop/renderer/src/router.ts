@@ -5,14 +5,17 @@
 export type Route =
   | { view: 'attention'; workspaceId: string | undefined; filter: string | undefined; focus: string | undefined }
   | { view: 'auto'; workspaceId: string | undefined }
-  | { view: 'chat'; workspaceId: string | undefined; sessionId: string | undefined; taskId: string | undefined; reply?: number | undefined; action?: string | undefined }
+  | { view: 'chat'; workspaceId: string | undefined; sessionId: string | undefined; taskId: string | undefined; reply?: number | undefined; action?: string | undefined; message?: number | undefined }
   | { view: 'tasks'; workspaceId: string | undefined }
   | { view: 'todos' }
   | { view: 'new'; fromTaskId: string | undefined }
-  | { view: 'settings'; page: 'main' | 'prompts'; advanced?: boolean }
+  | { view: 'settings'; page: SettingsPage; advanced?: boolean; place?: string | undefined }
   | { view: 'project'; workspaceId: string | undefined }
   | ({ view: 'usage' } & UsageRoute)
   | { view: 'task'; taskId: string; runId: string | undefined; approvalId: string | undefined; workspaceId: string | undefined };
+
+/** 设置的分页：常用设置、偏好（P5-04）、系统提示词。 */
+export type SettingsPage = 'main' | 'prefs' | 'prompts';
 
 /** 用量页（AU-11）：时间范围（自定义时带起止日期）、按什么拆、按模型筛（「-」= 执行器默认、没回报模型的）。 */
 export interface UsageRoute {
@@ -44,12 +47,25 @@ export function currentRoute(): Route {
     const q = new URLSearchParams(query);
     const reply = Number(q.get('reply'));
     const action = q.get('action');
-    return { view: 'chat', workspaceId: q.get('ws') ?? undefined, sessionId: q.get('session') ?? undefined, taskId: q.get('task') ?? undefined, ...(Number.isInteger(reply) && reply > 0 ? { reply } : {}), ...(action ? { action } : {}) };
+    const message = Number(q.get('msg'));
+    return {
+      view: 'chat',
+      workspaceId: q.get('ws') ?? undefined,
+      sessionId: q.get('session') ?? undefined,
+      taskId: q.get('task') ?? undefined,
+      ...(Number.isInteger(reply) && reply > 0 ? { reply } : {}),
+      ...(action ? { action } : {}),
+      ...(Number.isInteger(message) && message > 0 ? { message } : {}),
+    };
   }
   if (parts[0] === 'new') return { view: 'new', fromTaskId: new URLSearchParams(query).get('from') ?? undefined };
   if (parts[0] === 'todos') return { view: 'todos' };
   if (parts[0] === 'tasks') return { view: 'tasks', workspaceId: new URLSearchParams(query).get('ws') ?? undefined };
-  if (parts[0] === 'settings') return { view: 'settings', page: parts[1] === 'prompts' ? 'prompts' : 'main', ...(new URLSearchParams(query).get('tier') === 'advanced' ? { advanced: true } : {}) };
+  if (parts[0] === 'settings') {
+    const q = new URLSearchParams(query);
+    const page: SettingsPage = parts[1] === 'prompts' || parts[1] === 'prefs' ? parts[1] : 'main';
+    return { view: 'settings', page, ...(q.get('tier') === 'advanced' ? { advanced: true } : {}), ...(page === 'prefs' && q.get('place') ? { place: q.get('place')! } : {}) };
+  }
   const q = new URLSearchParams(query);
   return { view: 'attention', workspaceId: q.get('ws') ?? undefined, filter: q.get('type') ?? undefined, focus: q.get('focus') ?? undefined };
 }
@@ -66,7 +82,7 @@ export function taskLink(taskId: string, runId?: string | null, approvalId?: str
 }
 
 /** 对话页：指定项目（取它的第一个会话）、会话，或对话任务（「待我处理」里的通知）。 */
-export function chatLink(target: { workspaceId?: string; sessionId?: string; taskId?: string; reply?: number; action?: string } = {}): string {
+export function chatLink(target: { workspaceId?: string; sessionId?: string; taskId?: string; reply?: number; action?: string; message?: number } = {}): string {
   const q = new URLSearchParams();
   if (target.workspaceId) q.set('ws', target.workspaceId);
   if (target.sessionId) q.set('session', target.sessionId);
@@ -75,6 +91,8 @@ export function chatLink(target: { workspaceId?: string; sessionId?: string; tas
   if (target.reply) q.set('reply', String(target.reply));
   // 打开时滚到这张「需要你做」卡片并闪一下（待我处理、任务详情点进来，E1）
   if (target.action) q.set('action', target.action);
+  // 打开时滚到你说的那句并闪一下（偏好页「去原消息」，P5-04）
+  if (target.message) q.set('msg', String(target.message));
   const s = q.toString();
   return `#/chat${s ? `?${s}` : ''}`;
 }
@@ -118,6 +136,9 @@ export function attentionLink(workspaceId?: string, filter?: string): string {
 
 /** 设置的分页（AU-20）：常用设置、系统提示词。 */
 /** advanced：常用设置的「高级」档（AU-07）。 */
-export function settingsLink(page: 'main' | 'prompts' = 'main', advanced = false): string {
-  return page === 'prompts' ? '#/settings/prompts' : advanced ? '#/settings?tier=advanced' : '#/settings';
+export function settingsLink(page: SettingsPage = 'main', advanced = false): string {
+  return page === 'prompts' ? '#/settings/prompts' : page === 'prefs' ? prefsLink() : advanced ? '#/settings?tier=advanced' : '#/settings';
 }
+
+/** 偏好页；place：只看个人空间（personal）或某个项目（工作区编号）。 */
+export const prefsLink = (place?: string) => `#/settings/prefs${place ? `?place=${encodeURIComponent(place)}` : ''}`;

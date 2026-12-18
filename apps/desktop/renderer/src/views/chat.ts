@@ -362,7 +362,10 @@ function messageView(m: MessageRecord, runAgents: ConversationDetail['runAgents'
   // 成员在任务群里的答复（AU-09 3b）：对话里没有成员名单，写「任务成员」，去任务群里看是谁
   const member = m.speaker?.startsWith('member:') && m.taskId;
   const meta = [from ? h('span', { class: 'from-tag' }, from) : null, member ? h('a', { class: 'from-tag', href: taskLink(m.taskId!) }, '在任务群里答复的') : null];
-  return speech(mine ? '你' : member ? '任务成员' : '协调助手', mine, meta, mine ? [m.body] : richBlocks(m.body), m.createdAt, null, agent ? `用 ${agentText(agent.executor, agent.model)}` : undefined);
+  const view = speech(mine ? '你' : member ? '任务成员' : '协调助手', mine, meta, mine ? [m.body] : richBlocks(m.body), m.createdAt, null, agent ? `用 ${agentText(agent.executor, agent.model)}` : undefined);
+  // 偏好页「去原消息」按这个找（P5-04）
+  if (mine) view.id = `msg-${m.id}`;
+  return view;
 }
 
 /** 计划：等你确认时整张卡；确认过、退回、被取代的收成一行，带「在任务群里看」。 */

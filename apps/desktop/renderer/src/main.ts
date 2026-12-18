@@ -19,6 +19,7 @@ import { promptsView } from './views/prompts.js';
 import { taskDetailView } from './views/task-detail.js';
 import { tasksView } from './views/tasks.js';
 import { todosView } from './views/todos.js';
+import { preferencesView } from './views/preferences.js';
 
 const $ = (id: string) => document.getElementById(id)!;
 let connected = false;
@@ -160,7 +161,7 @@ async function buildView(route: Route): Promise<BuiltView> {
     case 'todos':
       return plain(todosView(scheduleRender));
     case 'settings':
-      return plain(route.page === 'prompts' ? promptsView(scheduleRender) : settingsView(scheduleRender, route.advanced));
+      return plain(route.page === 'prompts' ? promptsView(scheduleRender) : route.page === 'prefs' ? preferencesView(scheduleRender, route.place) : settingsView(scheduleRender, route.advanced));
     case 'project':
       return plain(projectView(route.workspaceId, scheduleRender));
     case 'task': {
@@ -239,6 +240,7 @@ async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Pr
     }
     if (seq === renderSeq && route.view === 'task' && route.approvalId) locateOnce(`approval-${route.approvalId}`, `timeline-${route.approvalId}`);
     if (seq === renderSeq && route.view === 'chat' && route.action) locateOnce(`action-${route.action}`);
+    if (seq === renderSeq && route.view === 'chat' && route.message) locateOnce(`msg-${route.message}`);
     if (perfOn) {
       const swapped = performance.now();
       const discarded = seq !== renderSeq;
@@ -309,6 +311,8 @@ function isRelevant(event: PersistentEvent): boolean {
   if (event.type === 'message.created' && route.view !== 'task') return false;
   // 系统提示词页不跟事件重绘：正在改的使用者档案不能被打断
   // 设置首页（AU-07）还要跟着免打扰、项目授权、助手的执行器变（别处改的，比如托盘开了免打扰）
+  // 偏好页（P5-04）跟着偏好改了（对话里记的、别处删的）和项目增删（筛选的选项）重画；正在改的字、时段有 data-keep
+  if (route.view === 'settings' && route.page === 'prefs') return event.type === 'preference.changed' || event.type.startsWith('workspace.');
   if (route.view === 'settings') return route.page === 'main' && (isSettingsEvent(event) || event.type === 'focus.changed' || event.type === 'project.settings_changed' || event.type === 'agent.profile_changed');
   if (route.view === 'project') return isSettingsEvent(event) || event.type === 'todo.changed' || event.type === 'todo.reminded' || event.type === 'cleanup.changed' || event.type === 'process.changed' || event.type === 'project.settings_changed' || event.type === 'workspace.agent_override_changed' || event.type === 'agent.profile_changed' || event.type === 'workspace.mode_changed';
   if (route.view === 'auto') return event.type === 'auto.decided';

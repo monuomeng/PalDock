@@ -1,15 +1,15 @@
 import type { PromptSettingsView, RefreshPlan } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
-import { settingsLink } from '../router.js';
+import { settingsLink, type SettingsPage } from '../router.js';
 
 /**
- * 设置左边的分页（AU-20）：现有的设置还是一整页，系统提示词单独一页。
+ * 设置左边的分页（AU-20；偏好页 P5-04）：常用设置一整页，偏好、系统提示词各单独一页。
  */
-export function settingsNav(current: 'main' | 'prompts'): HTMLElement {
-  const item = (page: 'main' | 'prompts', label: string) =>
+export function settingsNav(current: SettingsPage): HTMLElement {
+  const item = (page: SettingsPage, label: string) =>
     h('a', { class: 'dir-row set-nav-row', href: settingsLink(page), 'data-e2e': 'settings-nav', 'aria-current': page === current ? 'page' : undefined }, h('span', { class: 'dir-name' }, label));
-  return h('nav', { class: 'proj-dir set-nav', 'aria-label': '设置分页' }, h('div', { class: 'dir-head' }, h('h2', {}, '设置')), item('main', '常用设置'), item('prompts', '系统提示词'));
+  return h('nav', { class: 'proj-dir set-nav', 'aria-label': '设置分页' }, h('div', { class: 'dir-head' }, h('h2', {}, '设置')), item('main', '常用设置'), item('prefs', '偏好'), item('prompts', '系统提示词'));
 }
 
 /** 使用者档案里还没保存的改动（切走再回来、事件重绘都还在）；null = 没改。 */

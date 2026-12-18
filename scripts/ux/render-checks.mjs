@@ -12,7 +12,7 @@
 // 用法：pnpm build 之后 `node scripts/ux/render-checks.mjs`；有失败时退出码 1。
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
 import { createRequire } from 'node:module';
-import { addProjectFixtures, at, bigFixtures, emptyTodoBoard, fixtures, groupedChatFixtures, kickoffExtras, manyProjectsFixtures, noProjectFixtures, previewServer, rolePromptFilled, versionLowFixtures } from '../p4/ui-fixtures.mjs';
+import { addProjectFixtures, at, bigFixtures, emptyPrefPage, emptyTodoBoard, fixtures, groupedChatFixtures, kickoffExtras, manyProjectsFixtures, noProjectFixtures, previewServer, rolePromptFilled, versionLowFixtures } from '../p4/ui-fixtures.mjs';
 
 const server = previewServer();
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -1570,7 +1570,7 @@ const prompts = await page.evaluate(() => {
 });
 check(
   '系统提示词页：设置左边分页；5 块默认全部收起；桌宠、记忆、文件清单写「还不能用」且没有可点的东西；档案空时撤销、保存、恢复为空都不能点',
-  prompts.nav.join() === '常用设置,系统提示词*' && prompts.blocks.join() === '基础运行约定,使用者档案,桌宠,记忆使用约定,工作区文件清单' && prompts.open === 0 &&
+  prompts.nav.join() === '常用设置,偏好,系统提示词*' && prompts.blocks.join() === '基础运行约定,使用者档案,桌宠,记忆使用约定,工作区文件清单' && prompts.open === 0 &&
     prompts.reservedControls.every((n) => n === 0) && prompts.reservedText && prompts.size === `5 块 · 现在能用 2 块 · 协调助手拿到的最多，合起来大约 ${[...prompts.coordinator].length.toLocaleString('en-US')} 字` &&
     prompts.undo && prompts.save && prompts.clear,
   JSON.stringify({ ...prompts, coordinator: undefined }),
@@ -2000,6 +2000,125 @@ await goShown('#/todos');
 const todoEmpty = await page.evaluate(() => ({ text: document.querySelector('[data-e2e="todo-empty"]')?.textContent ?? null, board: !!document.querySelector('.todo-board'), add: !!document.querySelector('[data-e2e="todo-add"]') }));
 check('待办页一条都没有：不出四个空栏，写一句怎么开始，快速输入还在', todoEmpty.text?.includes('提醒我') && todoEmpty.text.includes('记一下') && !todoEmpty.board && todoEmpty.add, JSON.stringify(todoEmpty));
 await page.evaluate((v) => (window.paldock.__f['todo.board'] = v), savedBoard);
+
+// ---- 偏好页（P5-04，监督 12-18 G1–G8）：分组、按级别、各种卡片的按钮、没发给助手、来源、按地方筛、改字 / 改时段 / 加时段发的参数、窄窗口、空页 ----
+stage('偏好页');
+await page.evaluate(() => {
+  window.__prefCalls = [];
+  const request = window.paldock.request;
+  window.paldock.request = (name, args) => (name.startsWith('pref.') && name !== 'pref.page' && window.__prefCalls.push({ name, args }), request(name, args));
+});
+await goShown('#/settings/prefs');
+const prefCard = () =>
+  page.evaluate(() => {
+    const card = (id) => document.querySelector(`[data-pref="${id}"]`);
+    const acts = (id) => [...(card(id)?.querySelectorAll(':scope > .todo-actions > button') ?? [])].map((b) => b.textContent);
+    const col = (k) => document.querySelector(`[data-e2e="pref-col-${k}"]`);
+    const main = document.querySelector('main');
+    return {
+      nav: [...document.querySelectorAll('.set-nav a')].filter((a) => a.getAttribute('href') === '#/settings/prefs').map((a) => a.textContent),
+      count: document.querySelector('[data-e2e="pref-count"]')?.textContent,
+      places: [...document.querySelectorAll('[data-e2e="pref-place"]')].map((a) => `${a.textContent}${a.getAttribute('aria-current') ? '*' : ''}`),
+      cols: ['active', 'candidates', 'paused'].map((k) => col(k)?.querySelector('.todo-count')?.textContent),
+      levels: [...(col('active')?.querySelectorAll('.pref-level') ?? [])].map((h) => h.firstChild.textContent),
+      acts: Object.fromEntries(['pf1', 'pf2', 'pf5', 'pf6', 'pf8', 'pf9', 'pf10', 'pf11'].map((id) => [id, acts(id).join()])),
+      notSent: [...document.querySelectorAll('[data-e2e="pref-notsent"]')].map((n) => n.closest('[data-pref]').dataset.pref),
+      link: card('pf1')?.querySelector('[data-e2e="pref-source-link"]')?.getAttribute('href') ?? null,
+      noLink: !card('pf2')?.querySelector('[data-e2e="pref-source-link"]'),
+      guessed: card('pf3')?.textContent.includes('助手按你这句话记的') ?? false,
+      rule: card('pf2')?.textContent.includes('时段：每周一到周五 09:00–12:00') ?? false,
+      oldOpen: document.querySelector('[data-e2e="pref-old"]')?.open ?? null,
+      addRule: !!document.querySelector('[data-e2e="pref-add-rule"]'),
+      sideRight: col('candidates').getBoundingClientRect().left > col('active').getBoundingClientRect().right,
+      overflow: main.scrollWidth - main.clientWidth,
+      cardsFit: [...document.querySelectorAll('.pref-card')].every((c) => c.scrollWidth <= c.clientWidth + 1),
+      internal: /notify\.|quiet|silent|project_rule|\bpf\d|\bsession\b|\blong\b|superseded|candidate/.test(document.querySelector('.pref-page')?.textContent ?? ''),
+    };
+  });
+const prefs = await prefCard();
+check(
+  '偏好页：设置左栏有「偏好」；生效 / 候选 / 暂停带条数，生效按会话、项目、长期分小标题；宽窗口候选和暂停在右边',
+  prefs.nav.join() === '偏好' && prefs.count === '7 条生效 · 1 条候选等你确认' && prefs.places.join() === '全部*,个人空间,PalDock,博客' && prefs.cols.join() === '7,1,1' && prefs.levels.join() === '会话,项目,长期' && prefs.sideRight,
+  JSON.stringify(prefs),
+);
+check(
+  '偏好页按钮（G1/G2）：文字的改字、暂停、删除；通知时段改时段；「先别催」只能删；私事多「所有项目也用」；暂停的恢复；候选确认 / 不要；已替换、已过期的只能删',
+  prefs.acts.pf1 === '改字,暂停,删除' && prefs.acts.pf2 === '改时段,暂停,删除' && prefs.acts.pf5 === '删除' && prefs.acts.pf6 === '改字,暂停,所有项目也用,删除' &&
+    prefs.acts.pf8 === '恢复,改字,删除' && prefs.acts.pf9 === '确认,不要' && prefs.acts.pf10 === '删除' && prefs.acts.pf11 === '删除' && prefs.addRule,
+  JSON.stringify(prefs.acts),
+);
+check(
+  '偏好页：超长没发给助手的那条标出来；来源有原消息的能点过去（带消息号），飞书来的不带链接；助手记的写明；时段写全；已替换 · 已过期默认收着；没有内部名字、不横向滚动、卡片不撑出框',
+  prefs.notSent.join() === 'pf7' && prefs.link === '#/chat?session=s1&msg=3' && prefs.noLink && prefs.guessed && prefs.rule && prefs.oldOpen === false && !prefs.internal && prefs.overflow <= 0 && prefs.cardsFit,
+  JSON.stringify(prefs),
+);
+// 恢复、改字、改时段、加一条通知时段：发出去的参数对，回执显示
+await page.click('[data-pref="pf8"] [data-act="resume"]');
+await page.waitForFunction(() => window.__prefCalls.length >= 1);
+const prefNotice = await page.waitForFunction(() => { const n = document.querySelector('[data-e2e="pref-notice"]'); return n && !n.hidden && n.textContent; }).then((h) => h.jsonValue());
+await page.click('[data-pref="pf1"] [data-act="edit"]');
+await page.fill('[data-pref="pf1"] textarea.pref-edit', '这个对话里汇报先给结论');
+const editCount = await page.$eval('[data-pref="pf1"] .pref-edit-hint', (p) => p.textContent);
+await page.click('[data-pref="pf1"] .pref-form button.primary');
+await page.waitForFunction(() => window.__prefCalls.length >= 2 && !document.querySelector('[data-pref="pf1"] textarea'));
+await page.click('[data-pref="pf2"] [data-act="edit"]');
+const ruleShown = await page.evaluate(() => {
+  const f = document.querySelector('[data-pref="pf2"] [data-e2e="pref-rule-form"]');
+  return { values: [...(f?.querySelectorAll('input, select') ?? [])].map((x) => x.value), where: !!f?.querySelector('select[aria-label="管哪里"]') };
+});
+await page.fill('[data-pref="pf2"] input[aria-label="结束"]', '11:30');
+await page.click('[data-pref="pf2"] [data-e2e="pref-rule-form"] button.primary');
+await page.waitForFunction(() => window.__prefCalls.length >= 3);
+await page.click('[data-e2e="pref-add-rule"]');
+const addWhere = await page.evaluate(() => {
+  const s = document.querySelector('[data-e2e="pref-col-active"] > [data-e2e="pref-rule-form"] select[aria-label="管哪里"]');
+  return { options: [...(s?.options ?? [])].map((o) => o.textContent), chosen: s?.value ?? null };
+});
+await page.click('[data-e2e="pref-col-active"] > [data-e2e="pref-rule-form"] button.primary');
+await page.waitForFunction(() => window.__prefCalls.length >= 4);
+const prefCalls = await page.evaluate(() => window.__prefCalls);
+const [resume, editText, editRule, addRule] = prefCalls;
+check(
+  '偏好页：恢复、改字（就在卡片里，数字数）、改时段（带原来的值，不能改管哪里）、加一条通知时段（管哪里只列长期和项目，默认长期）发出去的参数对，回执显示',
+  resume?.name === 'pref.act' && resume.args.id === 'pf8' && resume.args.action === 'resume' && resume.args.expectedVersion === 1 && prefNotice === '「周报写短一点」恢复了。' &&
+    editText?.name === 'pref.edit' && editText.args.id === 'pf1' && editText.args.text === '这个对话里汇报先给结论' && editCount.includes('还能写 289 字') &&
+    ruleShown.values.join() === '09:00,12:00,workday,quiet' && !ruleShown.where &&
+    editRule?.name === 'pref.rule' && editRule.args.id === 'pf2' && editRule.args.expectedVersion === 1 && editRule.args.from === '09:00' && editRule.args.to === '11:30' && editRule.args.days === 'workday' && editRule.args.tier === 'quiet' &&
+    addWhere.options.join() === '长期（所有项目）,只管项目「PalDock」,只管项目「博客」' && addWhere.chosen === 'long' &&
+    addRule?.name === 'pref.rule' && addRule.args.workspaceId === null && addRule.args.id === undefined && addRule.args.from === '14:00' && addRule.args.to === '16:00',
+  JSON.stringify({ prefCalls, prefNotice, editCount, ruleShown, addWhere }),
+);
+// 按地方筛（G4）：只列那里拿到的，其余折成一行；加时段默认管这个项目
+await goShown('#/settings/prefs?place=w1');
+await page.click('[data-e2e="pref-add-rule"]');
+const prefW1 = await page.evaluate(() => {
+  const more = document.querySelector('[data-e2e="pref-nothere"]');
+  return {
+    places: [...document.querySelectorAll('[data-e2e="pref-place"]')].filter((a) => a.getAttribute('aria-current')).map((a) => a.textContent),
+    active: document.querySelectorAll('[data-e2e="pref-col-active"] .pref-level-group [data-pref]').length,
+    more: more?.querySelector('summary')?.textContent ?? null,
+    moreOpen: more?.open ?? null,
+    where: document.querySelector('[data-e2e="pref-col-active"] > [data-e2e="pref-rule-form"] select[aria-label="管哪里"]')?.value ?? null,
+  };
+});
+await page.click('[data-e2e="pref-col-active"] > [data-e2e="pref-rule-form"] .todo-actions button:not(.primary)');
+check('偏好页选了项目：生效只列那里拿到的 3 条，其余折成「另有 4 条在这里不用」默认收着；加通知时段默认只管这个项目', prefW1.places.join() === 'PalDock' && prefW1.active === 3 && prefW1.more === '另有 4 条在这里不用（私事、别的项目、别的对话）' && prefW1.moreOpen === false && prefW1.where === 'w1', JSON.stringify(prefW1));
+await page.setViewportSize({ width: 860, height: 800 });
+await goShown('#/settings/prefs');
+const prefNarrow = await page.evaluate(() => ({
+  cols: getComputedStyle(document.querySelector('.pref-board')).gridTemplateColumns.split(' ').length,
+  overflow: document.querySelector('main').scrollWidth - document.querySelector('main').clientWidth,
+  cardsFit: [...document.querySelectorAll('.pref-card')].every((c) => c.scrollWidth <= c.clientWidth + 1),
+}));
+check('偏好页窄窗口（860）：一栏，不横向滚动，卡片不撑出框', prefNarrow.cols === 1 && prefNarrow.overflow <= 0 && prefNarrow.cardsFit, JSON.stringify(prefNarrow));
+await page.setViewportSize({ width: 1280, height: 800 });
+const savedPrefs = await page.evaluate(() => structuredClone(window.paldock.__f['pref.page']));
+await page.evaluate((v) => (window.paldock.__f['pref.page'] = v), emptyPrefPage);
+await goShown('#/usage');
+await goShown('#/settings/prefs');
+const prefEmpty = await page.evaluate(() => ({ text: document.querySelector('[data-e2e="pref-empty"]')?.textContent ?? null, board: !!document.querySelector('.pref-board'), places: document.querySelectorAll('[data-e2e="pref-place"]').length, count: document.querySelector('[data-e2e="pref-count"]')?.textContent }));
+check('偏好页一条都没有：不出空栏和筛选，写一句怎么在对话里说', prefEmpty.text?.includes('记住，') && prefEmpty.text.includes('今天别催我') && !prefEmpty.board && prefEmpty.places === 0 && prefEmpty.count === '还没有记下的偏好', JSON.stringify(prefEmpty));
+await page.evaluate((v) => (window.paldock.__f['pref.page'] = v), savedPrefs);
 
 server.close();
 
