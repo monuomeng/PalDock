@@ -82,7 +82,11 @@ onParentMessage(async (raw) => {
   }
   if (message.type === 'shown') return service?.noteShown(message.matterKey);
   if (message.type === 'shutdown') {
+    // 正常退出也留一行（查「它怎么没了」时分得清是正常退出还是被强杀、崩溃）
+    const startedAt = Date.now();
+    log('shutdown requested by desktop');
     await service?.stop();
+    log(`stopped cleanly after ${Date.now() - startedAt} ms`);
     process.exit(ServiceExitCode.ok);
   }
   if (message.type === 'session_end') {
