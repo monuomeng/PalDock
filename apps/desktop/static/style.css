@@ -934,7 +934,7 @@ table.usage-rows td .tag { margin-left: 6px; }
   .sh-fields.two { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* 待办页（P5-01）：四栏在宽窗口并排，窄了两栏、再窄一栏；长标题、长备注换行，不截断 */
+/* 待办页（P5-01）：四栏在宽窗口并排（今天宽一半），窄了两栏、再窄一栏；长标题、长备注换行，不截断 */
 .todo-page { max-width: 1400px; }
 .todo-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .todo-add { display: flex; gap: 8px; align-items: center; max-width: 52em; }
@@ -945,9 +945,18 @@ main .todo-add input { flex: 1 1 auto; min-width: 0; }
 .todo-missed ul { margin: 8px 0 0; padding: 0; list-style: none; }
 .todo-missed li { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 3px 0; }
 .todo-missed li.done .todo-missed-title { color: var(--muted); text-decoration: line-through; }
-.todo-board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; align-items: start; margin-top: 8px; }
-@media (max-width: 1180px) { .todo-board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 720px) { .todo-board { grid-template-columns: minmax(0, 1fr); } }
+.todo-board { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; margin-top: 8px; }
+/* 两栏时今天占左边一整列，其余三栏在右边竖着叠 */
+@media (max-width: 1280px) {
+  .todo-board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .todo-col-today { grid-column: 1; grid-row: 1 / span 3; }
+  .todo-board > .todo-col:not(.todo-col-today) { grid-column: 2; }
+}
+@media (max-width: 720px) {
+  .todo-board { grid-template-columns: minmax(0, 1fr); }
+  .todo-col-today, .todo-board > .todo-col:not(.todo-col-today) { grid-column: 1; grid-row: auto; }
+}
+.todo-empty { margin: 32px 0; max-width: 40em; }
 .todo-col { min-width: 0; padding: 10px 12px 12px; border-radius: var(--radius); background: var(--canvas); }
 .todo-col h3 { display: flex; align-items: center; gap: 8px; margin: 0; }
 .todo-count { font-size: 12px; font-weight: 600; color: var(--muted); }

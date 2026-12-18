@@ -12,7 +12,7 @@
 // 用法：pnpm build 之后 `node scripts/ux/render-checks.mjs`；有失败时退出码 1。
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
 import { createRequire } from 'node:module';
-import { addProjectFixtures, at, bigFixtures, fixtures, groupedChatFixtures, kickoffExtras, manyProjectsFixtures, noProjectFixtures, previewServer, rolePromptFilled, versionLowFixtures } from '../p4/ui-fixtures.mjs';
+import { addProjectFixtures, at, bigFixtures, emptyTodoBoard, fixtures, groupedChatFixtures, kickoffExtras, manyProjectsFixtures, noProjectFixtures, previewServer, rolePromptFilled, versionLowFixtures } from '../p4/ui-fixtures.mjs';
 
 const server = previewServer();
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -1876,16 +1876,24 @@ const todoPage = await page.evaluate(() => {
   const acts = (id) => [...(card(id)?.querySelectorAll(':scope > .todo-actions > button') ?? [])].map((b) => b.textContent);
   const main = document.querySelector('main');
   return {
-    counts: ['today', 'upcoming', 'undated', 'closed'].map((k) => col(k)?.querySelector('.todo-count')?.textContent),
+    counts: ['today', 'upcoming', 'parked', 'closed'].map((k) => col(k)?.querySelector('.todo-count')?.textContent),
     today: titles(col('today')?.querySelector('.todo-ordered')),
     confirm: titles(document.querySelector('[data-e2e="todo-confirm"]')),
     reasons: card('td1')?.querySelector('.todo-reason')?.textContent ?? '',
     recurring: acts('td2'),
+    recurringLater: acts('td9'),
+    confirmActs: acts('td6'),
+    stop: [...(card('td2')?.querySelectorAll('.todo-more button.danger') ?? [])].map((b) => b.textContent),
     plain: acts('td5'),
+    date: document.querySelector('[data-e2e="todo-date"]')?.textContent ?? '',
+    layout: (() => {
+      const box = (k) => col(k)?.getBoundingClientRect();
+      return { todayLeft: box('today').left, othersLeft: ['upcoming', 'parked', 'closed'].map((k) => box(k).left), stacked: box('upcoming').top < box('parked').top && box('parked').top < box('closed').top };
+    })(),
     closed: acts('td12'),
     attention: card('td4')?.querySelector('[data-e2e="todo-task"]')?.className ?? '',
     taskHref: card('td4')?.querySelector('[data-e2e="todo-task"] a')?.getAttribute('href') ?? null,
-    projects: [...(card('td4')?.querySelectorAll('[data-e2e="todo-delegate-project"] option') ?? [])].map((o) => o.textContent),
+    delegateClosed: !card('td4')?.querySelector('[data-e2e="todo-delegate-project"]') && !!card('td4')?.querySelector('[data-e2e="todo-delegate-open"]'),
     missedOpen: document.querySelector('[data-e2e="todo-missed"]')?.open ?? null,
     overflow: main.scrollWidth - main.clientWidth,
     cardsFit: [...document.querySelectorAll('.todo-card')].every((c) => c.scrollWidth <= c.clientWidth + 1),
@@ -1893,17 +1901,25 @@ const todoPage = await page.evaluate(() => {
   };
 });
 check(
-  '待办页：四栏带条数，今天按宿主给的次序、括号外写依据，等你确认另列；周期提醒只有「停掉」，了结的只有「重新打开」',
+  '待办页：四栏带条数，页头只写今天的日子；今天按宿主给的次序和依据，等你确认在今天顶上（确认完成、还没好）；周期提醒今天要响的是「这次做了」、不在今天的没有主按钮、停掉在更多里；了结的只有「重新打开」',
   todoPage.counts.join() === '6,3,2,2' && todoPage.today.join('|') === '整理第四季度报销单据，把出差的火车票、住宿发票和打车记录按项目分开，周五前交给财务|吃药|给房东回消息|首页导航改成两级菜单|买牛奶' &&
     todoPage.confirm.join() === '核对体检报告里的几项指标，看要不要复查' && todoPage.reasons === '你置顶的，明天截止，标了重要' &&
-    todoPage.recurring.join() === '停掉' && todoPage.plain.join() === '完成' && todoPage.closed.join() === '重新打开',
+    todoPage.recurring.join() === '这次做了' && todoPage.recurringLater.join() === '' && todoPage.stop.join() === '停掉' && todoPage.confirmActs.join() === '确认完成,还没好' &&
+    todoPage.plain.join() === '完成' && todoPage.closed.join() === '重新打开' && todoPage.date === '今天 12 月 17 日（周四）',
   JSON.stringify(todoPage),
 );
+await page.click('[data-todo="td4"] .todo-more summary');
+await page.click('[data-todo="td4"] [data-e2e="todo-delegate-open"]');
+const delegate = await page.evaluate(() => {
+  const select = document.querySelector('[data-todo="td4"] [data-e2e="todo-delegate-project"]');
+  return { projects: [...(select?.options ?? [])].map((o) => o.textContent), chosen: select?.value ?? null };
+});
 check(
-  '待办页：交办的任务失败了标出来、能点到任务页；交办只列项目（没有个人空间）；有重要的错过提醒时那一块展开；没有内部名字、不横向滚动、长标题换行',
-  todoPage.attention.includes('attention') && todoPage.taskHref === '#/task/task1' && todoPage.projects.join() === 'PalDock,博客' && todoPage.missedOpen === true && !todoPage.internal && todoPage.overflow <= 0 && todoPage.cardsFit,
-  JSON.stringify(todoPage),
+  '待办页：交办的任务失败了标出来、能点到任务页；交办默认收着，点开只列项目（没有个人空间），项目里的待办默认选自己的项目；有重要的错过提醒时那一块展开；没有内部名字、不横向滚动、长标题换行',
+  todoPage.attention.includes('attention') && todoPage.taskHref === '#/task/task1' && todoPage.delegateClosed && delegate.projects.join() === 'PalDock,博客' && delegate.chosen === 'w1' && todoPage.missedOpen === true && !todoPage.internal && todoPage.overflow <= 0 && todoPage.cardsFit,
+  JSON.stringify({ todoPage, delegate }),
 );
+check('待办页 1280 宽：两栏，今天占左边一整列，其余三栏在右边竖着叠', todoPage.layout.othersLeft.every((x) => x > todoPage.layout.todayLeft + 100) && todoPage.layout.stacked, JSON.stringify(todoPage.layout));
 await page.click('[data-todo="td5"] [data-act="done"]');
 await page.waitForFunction(() => document.querySelector('[data-e2e="todo-notice"]')?.textContent !== '');
 const snoozeOptions = await page.evaluate(() => [...document.querySelectorAll('[data-todo="td5"] [data-e2e="todo-snooze"] option')].map((o) => [o.textContent, o.value]));
@@ -1924,9 +1940,21 @@ check(
 await page.setViewportSize({ width: 860, height: 800 });
 await goShown('#/usage');
 await goShown('#/todos');
-const todoNarrow = await page.evaluate(() => ({ overflow: document.querySelector('main').scrollWidth - document.querySelector('main').clientWidth, cols: getComputedStyle(document.querySelector('.todo-board')).gridTemplateColumns.split(' ').length, cardsFit: [...document.querySelectorAll('.todo-card')].every((c) => c.scrollWidth <= c.clientWidth + 1) }));
-check('待办页窄窗口（860）：四栏折成两栏，不横向滚动，卡片里没有东西撑出框', todoNarrow.overflow <= 0 && todoNarrow.cols === 2 && todoNarrow.cardsFit, JSON.stringify(todoNarrow));
+const todoNarrow = await page.evaluate(() => ({
+  overflow: document.querySelector('main').scrollWidth - document.querySelector('main').clientWidth,
+  cols: getComputedStyle(document.querySelector('.todo-board')).gridTemplateColumns.split(' ').length,
+  cardsFit: [...document.querySelectorAll('.todo-card')].every((c) => c.scrollWidth <= c.clientWidth + 1),
+  rightOfToday: ['upcoming', 'parked', 'closed'].every((k) => document.querySelector(`[data-e2e="todo-col-${k}"]`).getBoundingClientRect().left > document.querySelector('[data-e2e="todo-col-today"]').getBoundingClientRect().right),
+}));
+check('待办页窄窗口（860）：两栏，今天在左、其余在右竖着叠，不横向滚动，卡片里没有东西撑出框', todoNarrow.overflow <= 0 && todoNarrow.cols === 2 && todoNarrow.rightOfToday && todoNarrow.cardsFit, JSON.stringify(todoNarrow));
 await page.setViewportSize({ width: 1280, height: 800 });
+const savedBoard = await page.evaluate(() => structuredClone(window.paldock.__f['todo.board']));
+await page.evaluate((v) => (window.paldock.__f['todo.board'] = v), emptyTodoBoard);
+await goShown('#/usage');
+await goShown('#/todos');
+const todoEmpty = await page.evaluate(() => ({ text: document.querySelector('[data-e2e="todo-empty"]')?.textContent ?? null, board: !!document.querySelector('.todo-board'), add: !!document.querySelector('[data-e2e="todo-add"]') }));
+check('待办页一条都没有：不出四个空栏，写一句怎么开始，快速输入还在', todoEmpty.text?.includes('提醒我') && todoEmpty.text.includes('记一下') && !todoEmpty.board && todoEmpty.add, JSON.stringify(todoEmpty));
+await page.evaluate((v) => (window.paldock.__f['todo.board'] = v), savedBoard);
 
 server.close();
 

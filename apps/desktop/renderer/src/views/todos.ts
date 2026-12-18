@@ -13,8 +13,12 @@ const TASK_ENDED = ['succeeded', 'failed', 'cancelled'];
 
 /** 上一次操作的回执（页面跟着事件重画后还在）。 */
 let notice: { text: string; error: boolean } | null = null;
-/** 展开了「更多」的那几条（重画后保持展开）。 */
+/** 展开了「更多」的那几条、点开了交办的那几条（重画后保持）。 */
 const expanded = new Set<string>();
+const delegating = new Set<string>();
+/** 跨天时重取（页头的日子、今天那一栏都跟着变）。 */
+let midnight: ReturnType<typeof setTimeout> | undefined;
+let refocus: (() => void) | undefined;
 
 export async function todosView(rerender: () => void): Promise<HTMLElement> {
   const [board, workspaces] = await Promise.all([call('todo.board', {}), call('workspace.list', {})]);
@@ -28,21 +32,25 @@ export async function todosView(rerender: () => void): Promise<HTMLElement> {
     rerender();
   };
   const ctx: Ctx = { projects, run };
+  watchDay(rerender);
+  const empty = !board.today.length && !board.confirm.length && !board.upcoming.length && !board.parked.length && !board.closed.length;
   return h(
     'article',
     { class: 'todo-page', 'aria-labelledby': 'todo-title' },
-    h('div', { class: 'todo-head' }, h('h2', { id: 'todo-title' }, '待办'), h('span', { class: 'hint', 'data-e2e': 'todo-now' }, `现在 ${board.now}`)),
+    h('div', { class: 'todo-head' }, h('h2', { id: 'todo-title' }, '待办'), h('span', { class: 'hint', 'data-e2e': 'todo-date' }, `今天 ${board.dateText}`)),
     quickAdd(ctx),
     h('p', { class: notice?.error ? 'todo-notice error' : 'todo-notice', role: 'status', 'aria-live': 'polite', 'data-e2e': 'todo-notice' }, notice?.text ?? ''),
     missedBlock(board.missed),
-    h(
-      'div',
-      { class: 'todo-board' },
-      column('今天', 'today', board.today.length + board.confirm.length, todayBody(board, ctx), '排好了次序，每条都写了为什么排这儿。'),
-      column('接下来', 'upcoming', board.upcoming.length, list(board.upcoming, ctx), '以后哪天的，按最早的日子排。'),
-      column('没定日期', 'undated', board.undated.length, list(board.undated, ctx), '暂缓的、没有日子也没有提醒的。'),
-      column('已完成', 'closed', board.closed.length, list(board.closed, ctx), '最近 14 天完成和取消的。'),
-    ),
+    empty
+      ? h('p', { class: 'empty todo-empty', 'data-e2e': 'todo-empty' }, '还没有待办。在上面写一句，或在对话、飞书里说「提醒我明早九点交报告」「记一下买牛奶」，就会记在这里。')
+      : h(
+          'div',
+          { class: 'todo-board' },
+          column('今天', 'today', board.today.length + board.confirm.length, todayBody(board, ctx), '排好了次序，每条都写了为什么排这儿。'),
+          column('接下来', 'upcoming', board.upcoming.length, list(board.upcoming, ctx), '以后哪天的，按最早的日子排。'),
+          column('先放着', 'parked', board.parked.length, list(board.parked, ctx), '暂缓的和等别人的。到了日子或你说要做，才回到今天。'),
+          column('已完成', 'closed', board.closed.length, list(board.closed, ctx), '最近 14 天完成和取消的。'),
+        ),
   );
 }
 
@@ -67,10 +75,22 @@ function quickAdd(ctx: Ctx): HTMLElement {
   return h('form', { class: 'todo-add', onsubmit: submit }, input, h('button', { type: 'submit', class: 'primary' }, '记下'));
 }
 
+/** 跨天（过了零点）、切回这个窗口时重取；离开这一页就不管了。 */
+function watchDay(rerender: () => void): void {
+  const onPage = () => location.hash.startsWith('#/todos');
+  clearTimeout(midnight);
+  const now = new Date();
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5);
+  midnight = setTimeout(() => onPage() && rerender(), next.getTime() - now.getTime());
+  if (refocus) window.removeEventListener('focus', refocus);
+  refocus = () => onPage() && rerender();
+  window.addEventListener('focus', refocus);
+}
+
 function column(title: string, key: string, count: number, body: Child, hint: string): HTMLElement {
   return h(
     'section',
-    { class: 'todo-col', 'aria-labelledby': `todo-col-${key}`, 'data-e2e': `todo-col-${key}` },
+    { class: `todo-col todo-col-${key}`, 'aria-labelledby': `todo-col-${key}`, 'data-e2e': `todo-col-${key}` },
     h('h3', { id: `todo-col-${key}` }, title, h('span', { class: 'todo-count' }, String(count))),
     h('p', { class: 'hint todo-col-hint' }, hint),
     body,
@@ -114,7 +134,7 @@ function card(t: TodoBoardItem, ctx: Ctx): HTMLElement {
     t.note ? h('p', { class: 'todo-note' }, t.note) : null,
     h('ul', { class: 'todo-facts' }, ...facts),
     t.task ? taskLine(t) : null,
-    closed ? h('div', { class: 'todo-actions' }, actButton(t, ctx, 'reopen', '重新打开')) : actions(t, ctx),
+    closed ? h('div', { class: 'todo-actions' }, actButton(t, ctx, 'reopen', '重新打开', {}, 'primary')) : actions(t, ctx),
   );
 }
 
@@ -134,19 +154,25 @@ function actButton(t: TodoBoardItem, ctx: Ctx, action: TodoAction, label: string
   return h('button', { type: 'button', class: cls, 'data-act': action, onclick: () => void ctx.run(() => call('todo.act', { todoId: t.id, expectedVersion: t.version, action, ...extra })) }, label);
 }
 
+/** 主按钮：最常点的那个。周期提醒今天还要响时是「这次做了」，不在今天就不放；等你确认的是「确认完成」加「还没好」。 */
+function mainButtons(t: TodoBoardItem, ctx: Ctx): (HTMLElement | null)[] {
+  if (t.status === 'waiting_confirm') return [actButton(t, ctx, 'done', '确认完成', {}, 'primary'), actButton(t, ctx, 'not_yet', '还没好')];
+  if (t.repeatText) return [t.occurrenceToday ? actButton(t, ctx, 'done_once', '这次做了', {}, 'primary') : null];
+  return [actButton(t, ctx, 'done', '完成', {}, 'primary')];
+}
+
 function actions(t: TodoBoardItem, ctx: Ctx): HTMLElement {
-  // 周期提醒没有「完成」（今天这次做没做完不用记），不用再提醒就停掉
-  const finish = t.repeatText ? actButton(t, ctx, 'cancel', '停掉', {}, 'primary') : actButton(t, ctx, 'done', '完成', {}, 'primary');
   const more = h(
     'details',
     { class: 'todo-more', open: expanded.has(t.id) },
     h('summary', {}, '更多'),
     postponeForm(t, ctx),
-    h('div', { class: 'todo-more-row' }, actButton(t, ctx, 'pause', '暂缓'), t.pinned ? actButton(t, ctx, 'unpin', '取消置顶') : actButton(t, ctx, 'pin', '置顶'), t.repeatText ? null : actButton(t, ctx, 'cancel', '取消这条', {}, 'danger')),
+    // 周期提醒没有「取消这条」，不用再提醒就「停掉」（= 取消，以后不再响）
+    h('div', { class: 'todo-more-row' }, actButton(t, ctx, 'pause', '暂缓'), t.pinned ? actButton(t, ctx, 'unpin', '取消置顶') : actButton(t, ctx, 'pin', '置顶'), actButton(t, ctx, 'cancel', t.repeatText ? '停掉' : '取消这条', {}, 'danger')),
     delegateForm(t, ctx),
   );
   more.addEventListener('toggle', () => (more.open ? expanded.add(t.id) : expanded.delete(t.id)));
-  return h('div', { class: 'todo-actions' }, finish, snoozeSelect(t, ctx), more);
+  return h('div', { class: 'todo-actions' }, ...mainButtons(t, ctx), snoozeSelect(t, ctx), more);
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -200,7 +226,10 @@ function delegateForm(t: TodoBoardItem, ctx: Ctx): HTMLElement | null {
   // 关联的任务还没结束（宿主也不收）：不给交办
   if (t.task && !TASK_ENDED.includes(t.task.status)) return null;
   if (!ctx.projects.length) return h('p', { class: 'hint' }, '还没有项目，交办不了。');
-  const project = h('select', { 'aria-label': '交办到哪个项目', 'data-e2e': 'todo-delegate-project' }, ...ctx.projects.map((p) => h('option', { value: p.id }, p.name))) as HTMLSelectElement;
+  // 默认收着，点了再展开项目和目标
+  if (!delegating.has(t.id)) return h('div', { class: 'todo-more-row' }, h('button', { type: 'button', class: 'link', 'data-e2e': 'todo-delegate-open', onclick: (e: Event) => (delegating.add(t.id), (e.currentTarget as HTMLElement).closest('.todo-more-row')!.replaceWith(delegateForm(t, ctx)!)) }, '交给助手做…'));
+  // 项目里的待办默认交给自己的项目
+  const project = h('select', { 'aria-label': '交办到哪个项目', 'data-e2e': 'todo-delegate-project' }, ...ctx.projects.map((p) => h('option', { value: p.id, selected: p.id === t.projectId }, p.name))) as HTMLSelectElement;
   const goal = h('textarea', { rows: 2, 'aria-label': '要做什么', 'data-keep': `todo-goal-${t.id}` }, t.note ? `${t.title}：${t.note}` : t.title) as HTMLTextAreaElement;
   const key = `todo-${t.id}-${t.version}`;
   const go = h('button', { type: 'button', 'data-act': 'delegate', onclick: () => goal.value.trim() && void ctx.run(() => call('todo.delegate', { todoId: t.id, expectedVersion: t.version, workspaceId: project.value, goal: goal.value.trim(), idempotencyKey: key })) }, t.task ? '重新交办' : '交办');
