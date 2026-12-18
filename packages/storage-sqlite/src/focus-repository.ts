@@ -1,4 +1,4 @@
-import type { Change, DeliveryRecord, FocusException, FocusState, FocusStorePort } from '@paldock/contracts';
+import type { Change, DeliveryRecord, FocusException, FocusState, FocusStorePort, PersistentEvent } from '@paldock/contracts';
 import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
@@ -41,6 +41,10 @@ export class FocusRepository implements FocusStorePort {
       )!;
       return { record: toFocus(row), events: [this.events.append(FOCUS_ID, { type: 'focus.changed', payload: { active: true, until: state.until } })] };
     });
+  }
+
+  announce(active: boolean, until: string | null): PersistentEvent {
+    return this.events.append(FOCUS_ID, { type: 'focus.changed', payload: { active, until } });
   }
 
   clear(): Change<FocusState | undefined> {

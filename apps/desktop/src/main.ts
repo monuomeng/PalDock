@@ -167,7 +167,7 @@ function refreshTray(): void {
     if (!connected) return tray?.update(0, 0, false);
     void Promise.all([client.request('attention.list', {}), client.request('task.list', { limit: 200 }), client.request('focus.get', {})])
       .then(([items, tasks, view]) => {
-        const changed = focus?.active !== view.active || focus?.until !== view.until;
+        const changed = focus?.active !== view.active || focus?.until !== view.until || focus?.rules.join('\n') !== view.rules.join('\n');
         focus = view;
         if (changed) tray?.rebuildMenu();
         tray?.update(items.length, tasks.filter((t) => t.subtaskStatus === 'running' || t.subtaskStatus === 'queued').length, true);

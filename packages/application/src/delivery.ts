@@ -58,6 +58,8 @@ const PRUNE_EVERY_MS = 3_600_000;
 const STOPPED_HOLD_KEEP_MS = 24 * 3_600_000;
 const isReminder = (d: DeliveryRecord) => d.matterKey.startsWith('todo:') || d.matterKey.startsWith('todo-missed:');
 
+const viewKey = (v: FocusView) => JSON.stringify([v.active, v.mode, v.until, v.rules]);
+
 /** 一份摘要的标题行：最后结束的那个免打扰；from 起算「例外打断了你几件事」。 */
 interface Ending {
   key: string;
@@ -70,6 +72,8 @@ export class DeliveryService {
   private readonly now: () => Date;
   private timer: NodeJS.Timeout | undefined;
   private lastSummary: string | null = null;
+  /** 上次告诉桌面的显示（K4）；启动时没有，第一次 tick 只记下。 */
+  private shown: string | undefined;
   /** 上次看到还在管的「先别催」；删掉、暂停了的标题（K2）。 */
   private holds = new Map<string, PreferenceRecord>();
   private readonly stoppedHolds = new Map<string, Ending & Pick<PreferenceRecord, 'scope' | 'workspaceId'> & { at: number }>();
@@ -99,6 +103,7 @@ export class DeliveryService {
       ['release', () => this.releaseDue()],
       ['remind', () => this.remindStale()],
       ['prune', () => this.prune()],
+      ['announce', () => this.announce()],
     ] as const) {
       try {
         work();
@@ -146,7 +151,27 @@ export class DeliveryService {
 
   set(input: FocusInput): FocusView {
     this.deps.publish(this.store.focus.set(this.draft(input)).events);
-    return this.view();
+    return this.remember();
+  }
+
+  /**
+   * 桌面（左栏、设置首页、桌宠、托盘）跟着变（监督审 55ed1ba K4）：算出来的显示和上次告诉桌面的不一样，就记一个 focus.changed，
+   * 桌面收到后重查。tick（时段开始、结束）、规则改了（preference.changed）、你关掉之后都看一次。
+   */
+  private announce(): void {
+    const view = this.view();
+    const key = viewKey(view);
+    if (key === this.shown) return;
+    const first = this.shown === undefined;
+    this.shown = key;
+    if (!first) this.deps.publish([this.store.focus.announce(view.active, view.until)]);
+  }
+
+  /** 手动的设了 / 清了：仓库已经发了 focus.changed，只记下现在的显示，不再另发。 */
+  private remember(): FocusView {
+    const view = this.view();
+    this.shown = viewKey(view);
+    return view;
   }
 
   /** 按选项算出的免打扰（不保存）：设置首页的预览（AU-07）和 set 共用，保证预览说的就是保存后的。 */
@@ -171,6 +196,7 @@ export class DeliveryService {
     const ending = manual ?? { key: `focus-summary:off:${now.toISOString()}`, title: '免打扰结束', head: '你关掉了免打扰。', from };
     // 手动的照旧总给一份（期间没事也说一句），除非规则还在管（只结束手动的那种）；只关了规则的，有放出来的才出
     this.tell(this.releasable(), ending, manual !== undefined && activeQuietRules(this.store.preferences.active(), now).length === 0);
+    this.announce();
     return this.view();
   }
 
@@ -192,6 +218,7 @@ export class DeliveryService {
     const state = change.record;
     this.deps.publish(change.events);
     if (!state) return undefined;
+    this.remember();
     const end = state.until < this.now().toISOString() ? state.until : this.now().toISOString();
     return { key: `focus-summary:${state.setAt}`, title: '免打扰结束', head: `免打扰 ${clock(state.setAt)}–${clock(end)} 结束。`, from: state.setAt };
   }
@@ -363,6 +390,9 @@ export class DeliveryService {
         if (!task) return;
         return this.consider({ key: `done:${task.id}`, class: 'result', workspaceId: task.workspaceId, taskId: task.id, sessionId: this.deps.sessionOfTask(task.id) ?? null, title: '任务完成', body: `#${taskRef(task.id)}「${clip(task.title, 60)}」` });
       }
+      case 'preference.changed':
+        // 在时段里说了 / 改了 / 暂停了 / 删了一条规则：桌面跟着变（K4）
+        return this.announce();
       case 'approval.decided': {
         // 免打扰期间过期的审批进结束摘要（有效期照旧，这是安全约束）
         if (event.payload.status !== 'expired') return;

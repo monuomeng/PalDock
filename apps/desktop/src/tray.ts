@@ -85,11 +85,12 @@ export class AppTray {
   }
 }
 
-/** 免打扰（托盘和桌宠右键菜单共用）：没开时选时长（要设例外请在对话里说）；开着时显示到几点，点了结束。 */
+/** 免打扰（托盘和桌宠右键菜单共用）：没开时选时长（要设例外请在对话里说）；开着时显示到几点，点了结束（规则在管时是「这次先关掉」）。 */
 export function focusMenuItem(focus: FocusView | undefined, setFocus: (minutes: number | null) => void): MenuItemConstructorOptions {
   if (focus?.active && focus.until) {
     const until = new Date(focus.until).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-    return { label: `结束免打扰（到 ${until}）`, click: () => setFocus(null) };
+    // 偏好里的通知规则在管时只关这一段，下次照常（P5-04 K5）
+    return { label: `${focus.rules.length ? '这次先关掉' : '结束免打扰'}（到 ${until}）`, click: () => setFocus(null) };
   }
   return { label: '免打扰', submenu: FOCUS_CHOICES.map((c) => ({ label: c.label, click: () => setFocus(c.minutes) })) };
 }

@@ -1,3 +1,4 @@
+import type { PersistentEvent } from './events.js';
 import type { Change } from './storage.js';
 
 /**
@@ -56,6 +57,8 @@ export interface FocusStorePort {
   /** 当前的免打扰（可能已过期，由调用方按时间判断）；没设过为 undefined。 */
   current(): FocusState | undefined;
   set(state: Omit<FocusState, 'setAt'>): Change<FocusState>;
+  /** 免打扰的显示变了但手动的没动（通知时段开始、结束，规则改了）：记一个 focus.changed 让桌面重查（P5-04 K4）。 */
+  announce(active: boolean, until: string | null): PersistentEvent;
   /** 结束免打扰（到点或手动），返回结束前的状态。 */
   clear(): Change<FocusState | undefined>;
   delivery(matterKey: string): DeliveryRecord | undefined;

@@ -318,7 +318,7 @@ function isRelevant(event: PersistentEvent): boolean {
   // 设置首页（AU-07）还要跟着免打扰、项目授权、助手的执行器变（别处改的，比如托盘开了免打扰）
   // 偏好页（P5-04）跟着偏好改了（对话里记的、别处删的）和项目增删（筛选的选项）重画；正在改的字、时段有 data-keep
   if (route.view === 'settings' && route.page === 'prefs') return event.type === 'preference.changed' || event.type.startsWith('workspace.');
-  if (route.view === 'settings') return route.page === 'main' && (isSettingsEvent(event) || event.type === 'focus.changed' || event.type === 'project.settings_changed' || event.type === 'agent.profile_changed');
+  if (route.view === 'settings') return route.page === 'main' && (isSettingsEvent(event) || event.type === 'focus.changed' || event.type === 'preference.changed' || event.type === 'project.settings_changed' || event.type === 'agent.profile_changed');
   if (route.view === 'project') return isSettingsEvent(event) || event.type === 'todo.changed' || event.type === 'todo.reminded' || event.type === 'cleanup.changed' || event.type === 'process.changed' || event.type === 'project.settings_changed' || event.type === 'workspace.agent_override_changed' || event.type === 'agent.profile_changed' || event.type === 'workspace.mode_changed';
   if (route.view === 'auto') return event.type === 'auto.decided';
   // 待办页（P5-01）：待办改了、提醒到点了、交办的任务状态变了
@@ -342,7 +342,8 @@ function isRelevant(event: PersistentEvent): boolean {
 
 function onEvent(event: PersistentEvent): void {
   if (perfOn) perf({ kind: 'event', type: event.type, at: performance.now() });
-  if (event.type === 'focus.changed') void updateFocus();
+  // 规则改了也重查（服务那边也会发 focus.changed，P5-04 K4）
+  if (event.type === 'focus.changed' || event.type === 'preference.changed') void updateFocus();
   if (event.type === 'message.created' && event.payload.runId) clearLive(event.payload.runId);
   // 正在切到别的页（新页面还没画好）时，旧页面的事件不触发重画，免得一次次顶掉正在取数据的新页面
   const switching = building > 0 && location.hash !== renderedHash;

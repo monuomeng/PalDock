@@ -30,11 +30,12 @@ async function setup(startMs = local(17, 8, 50)) {
   store = await openStore(':memory:', () => new Date(nowMs));
   const interrupts: Extract<EphemeralEvent, { type: 'delivery.interrupt' }>[] = [];
   const phone: Card[] = [];
+  const published: PersistentEvent[] = [];
   let pruned = 0;
   const service = () =>
     new DeliveryService({
       store,
-      publish: (events) => delivery.onEvents(events),
+      publish: (events) => (published.push(...events), delivery.onEvents(events)),
       publishEphemeral: (e) => {
         if (e.type === 'delivery.interrupt') interrupts.push(e);
       },
@@ -74,6 +75,7 @@ async function setup(startMs = local(17, 8, 50)) {
     },
     restart: () => (delivery = service()),
     interrupts,
+    published,
     phone,
     pruned: () => pruned,
     a,
@@ -329,6 +331,45 @@ describe('通知规则接免打扰（P5-04）', () => {
     quiet.at(local(17, 9, 1));
     quiet.delivery.tick();
     expect(quiet.summaries()[0]!.body).toBe('免打扰 08:50–09:00 结束。\n期间没有需要你知道的事。');
+  });
+});
+
+describe('桌面跟着时段变（监督审 55ed1ba K4）', () => {
+  const focusEvents = (t: Awaited<ReturnType<typeof setup>>) => t.published.filter((e) => e.type === 'focus.changed').map((e) => (e.type === 'focus.changed' ? e.payload.active : null));
+
+  it('S11 时段开始、结束时发 focus.changed；启动那一次只记下；没变的 tick 不发', async () => {
+    const t = await setup();
+    t.quiet({});
+    t.delivery.tick();
+    expect(focusEvents(t)).toEqual([]);
+    t.at(local(17, 9) + 30_000);
+    t.delivery.tick();
+    t.delivery.tick();
+    expect(focusEvents(t)).toEqual([true]);
+    t.at(local(17, 12) + 30_000);
+    t.delivery.tick();
+    expect(focusEvents(t)).toEqual([true, false]);
+  });
+
+  it('在时段里说了、暂停了一条规则，这次先关掉：各发一次；手动的设、清只发仓库那一个', async () => {
+    const t = await setup(local(17, 9, 30));
+    t.delivery.tick();
+    const rule = t.quiet({});
+    t.delivery.onEvents(store.events.since(0, 1000).filter((e) => e.type === 'preference.changed') as PersistentEvent[]);
+    expect(focusEvents(t)).toEqual([true]);
+    t.delivery.onEvents(store.preferences.update(rule.id, rule.version, { status: 'paused' }).events as PersistentEvent[]);
+    expect(focusEvents(t)).toEqual([true, false]);
+    t.delivery.set({ minutes: 30, mode: 'silent', exceptions: [] });
+    t.delivery.tick();
+    expect(focusEvents(t)).toEqual([true, false, true]);
+    t.delivery.end();
+    t.delivery.tick();
+    expect(focusEvents(t)).toEqual([true, false, true, false]);
+    const resumed = store.preferences.get(rule.id)!;
+    t.delivery.onEvents(store.preferences.update(resumed.id, resumed.version, { status: 'active' }).events as PersistentEvent[]);
+    expect(focusEvents(t)).toEqual([true, false, true, false, true]);
+    t.delivery.end();
+    expect(focusEvents(t)).toEqual([true, false, true, false, true, false]);
   });
 });
 
