@@ -22,7 +22,7 @@ export const oneLine = (text: string): string =>
 /**
  * 这一轮是谁（宿主按 Run 身份定）：
  * personal 个人空间的协调助手；project 项目主对话的协调助手 / 单人助手；member 项目里的专业助手、审阅；
- * group 来自项目群的那一轮；none 代批席位、协调代判只读命令（决定 83）、宿主自动判定。
+ * group 接着群的对话（不管在哪个空间，先判群）；none 代批席位、协调代判只读命令（决定 83）、宿主自动判定。
  */
 export type PreferenceAudience = 'personal' | 'project' | 'member' | 'group' | 'none';
 
@@ -52,30 +52,22 @@ function reaches(p: PreferenceRecord, ctx: PreferenceContext): boolean {
     none: [],
   };
   if (!kinds[ctx.audience].includes(p.kind)) return false;
-  // 个人空间不拿各项目的 project 级；群里那一轮不拿会话级；成员只拿项目和长期的项目规矩
+  // 个人空间不拿各项目的 project 级；成员只拿项目和长期的项目规矩；群里那一轮拿这个对话自己的会话级（种类上面已限成风格和项目规矩）
   if (p.scope === 'project') return ctx.audience !== 'personal';
-  if (p.scope === 'session') return ctx.audience === 'personal' || ctx.audience === 'project';
+  if (p.scope === 'session') return ctx.audience !== 'member';
   return true;
 }
 
 /** 级别高的在前，同级后说的在前。 */
 const byLevel = (a: PreferenceRecord, b: PreferenceRecord): number => LEVEL[a.scope] - LEVEL[b.scope] || b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id);
 
-/** 同一主题只留一条：级别高的赢，同级后说的赢（list 已按 byLevel 排好）。 */
-function onePerTopic(list: readonly PreferenceRecord[]): PreferenceRecord[] {
-  const seen = new Set<string>();
-  return list.filter((p) => {
-    if (p.topic === null) return true;
-    if (seen.has(p.topic)) return false;
-    seen.add(p.topic);
-    return true;
-  });
-}
-
-/** 此刻对这一轮生效的偏好，级别从高到低（P1–P12）。暂停、候选、已替换、过期的都不算。 */
+/**
+ * 此刻对这一轮生效的偏好，级别从高到低（P1–P12）。暂停、候选、已替换、过期的都不算。
+ * 通知规则不按主题折叠：宿主按时刻一条一条执行，在执行的每一条都列（「同主题一条」是存的时候的事，监督 12-18 A3）。
+ */
 export function effectivePreferences(list: readonly PreferenceRecord[], ctx: PreferenceContext, now: Date): PreferenceRecord[] {
   const nowMs = now.getTime();
-  return onePerTopic(list.filter((p) => p.status === 'active' && !expired(p, nowMs) && reaches(p, ctx)).sort(byLevel));
+  return list.filter((p) => p.status === 'active' && !expired(p, nowMs) && reaches(p, ctx)).sort(byLevel);
 }
 
 const LAYER_TITLE = '你的偏好（级别从高到低，上面的为准；和用户这一轮说的冲突时以这一轮为准。使用者档案算长期里最早的一条，项目说明算项目级里最早的一条）：';

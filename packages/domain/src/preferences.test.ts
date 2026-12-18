@@ -89,15 +89,21 @@ describe('生效的那几条（P1–P12）', () => {
     expect(texts(list, projectMain('A', 'S2'))).toEqual(['中文']);
   });
 
-  it('P5 同主题：项目 A 的事项按项目那条，别处按长期那条', () => {
+  it('P5 通知规则：注入两条都列（项目的在前）；免打扰按时刻算，项目 A 的事 9–10 按 A 的、10–12 按长期的，别处按长期的', () => {
     const list = [quietPref(quiet('09:00', '12:00')), quietPref(quiet('09:00', '10:00'), { scope: 'project', workspaceId: 'A' })];
-    expect(texts(list, projectMain('A'))).toEqual(['09:00–10:00 别打扰']);
+    expect(texts(list, projectMain('A'))).toEqual(['09:00–10:00 别打扰', '09:00–12:00 别打扰']);
     expect(texts(list, projectMain('B'))).toEqual(['09:00–12:00 别打扰']);
+    const until = (ws: string | null, at: string) => effectiveFocus(undefined, list, ws, local(at))?.state.until;
+    expect(until('A', '2026-12-18 09:30')).toBe(local('2026-12-18 10:00').toISOString());
+    expect(until('A', '2026-12-18 10:30')).toBe(local('2026-12-18 12:00').toISOString());
+    expect(until('B', '2026-12-18 09:30')).toBe(local('2026-12-18 12:00').toISOString());
   });
 
-  it('P6 同主题同级：后说的赢', () => {
-    const list = [quietPref(quiet('09:00', '12:00'), { createdAt: '2026-12-18T02:00:00.000Z' }), quietPref(quiet('09:00', '11:00'), { createdAt: '2026-12-18T02:05:00.000Z' })];
-    expect(texts(list, personalMain)).toEqual(['09:00–11:00 别打扰']);
+  it('P6 同级两条不重叠的通知规则：注入不折叠，宿主在执行的每一条都列（「同主题一条」是存的时候的事）', () => {
+    const list = [quietPref(quiet('09:00', '12:00'), { createdAt: '2026-12-18T02:00:00.000Z' }), quietPref(quiet('14:00', '16:00'), { createdAt: '2026-12-18T02:05:00.000Z' })];
+    expect(texts(list, personalMain)).toEqual(['14:00–16:00 别打扰', '09:00–12:00 别打扰']);
+    expect(effectiveFocus(undefined, list, null, local('2026-12-18 09:30'))?.rule?.pref.text).toBe('09:00–12:00 别打扰');
+    expect(effectiveFocus(undefined, list, null, local('2026-12-18 15:00'))?.rule?.pref.text).toBe('14:00–16:00 别打扰');
   });
 
   it('P7 / P8 / P11 暂停、候选、已替换的都不注入', () => {
@@ -124,7 +130,7 @@ describe('生效的那几条（P1–P12）', () => {
     expect(preferenceLayer([])).toBe('');
   });
 
-  it('谁拿到哪些：个人空间不拿项目级；成员只拿项目规矩；群里不拿会话级和私事；代批和代判什么都不拿', () => {
+  it('谁拿到哪些：个人空间不拿项目级；成员只拿项目规矩；群里拿这个对话的会话级，只要风格和规矩；代批和代判什么都不拿', () => {
     const list = [
       pref('长期风格'),
       pref('长期规矩', { kind: 'project_rule' }),
@@ -132,12 +138,16 @@ describe('生效的那几条（P1–P12）', () => {
       pref('A 的风格', { scope: 'project', workspaceId: 'A' }),
       pref('A 的规矩', { scope: 'project', workspaceId: 'A', kind: 'project_rule' }),
       pref('会话', { scope: 'session', sessionId: 'sess_A', workspaceId: 'A' }),
+      pref('会话规矩', { scope: 'session', sessionId: 'sess_A', workspaceId: 'A', kind: 'project_rule' }),
       pref('个人空间会话', { scope: 'session', sessionId: 'sess_p' }),
+      quietPref(quiet('09:00', '12:00')),
     ];
-    expect(texts(list, personalMain).sort()).toEqual(['个人空间会话', '长期私事', '长期规矩', '长期风格'].sort());
-    expect(texts(list, projectMain('A')).sort()).toEqual(['A 的规矩', 'A 的风格', '会话', '长期规矩', '长期风格'].sort());
+    expect(texts(list, personalMain).sort()).toEqual(['09:00–12:00 别打扰', '个人空间会话', '长期私事', '长期规矩', '长期风格'].sort());
+    expect(texts(list, projectMain('A')).sort()).toEqual(['09:00–12:00 别打扰', 'A 的规矩', 'A 的风格', '会话', '会话规矩', '长期规矩', '长期风格'].sort());
     expect(texts(list, { audience: 'member', workspaceId: 'A', sessionId: 'sess_A' })).toEqual(['A 的规矩', '长期规矩']);
-    expect(texts(list, { audience: 'group', workspaceId: 'A', sessionId: 'sess_A' }).sort()).toEqual(['A 的规矩', 'A 的风格', '长期规矩', '长期风格'].sort());
+    // 群里那一轮（监督 12-18 A2）：这个对话自己的会话级也拿，种类只有风格和规矩；别的对话的会话级、私事、通知规则不拿
+    expect(texts(list, { audience: 'group', workspaceId: 'A', sessionId: 'sess_A' }).sort()).toEqual(['A 的规矩', 'A 的风格', '会话', '会话规矩', '长期规矩', '长期风格'].sort());
+    expect(texts(list, { audience: 'group', workspaceId: 'ws_p', sessionId: 'sess_p' }).sort()).toEqual(['个人空间会话', '长期规矩', '长期风格'].sort());
     expect(texts(list, { audience: 'none', workspaceId: 'A', sessionId: 'sess_A' })).toEqual([]);
   });
 });

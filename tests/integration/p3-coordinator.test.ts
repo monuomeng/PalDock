@@ -344,6 +344,27 @@ describe('协调助手主会话', () => {
     await waitIdle();
   });
 
+  it('偏好那一层·接着群（监督 12-18 A1、A2）：个人空间的对话接了群也按群算，私事不进；群里拿这个对话自己的会话级风格', async () => {
+    await setup();
+    const personal = store.tasks.ensurePersonalSpace(join(root, 'personal'));
+    session = coordinator.sessions(personal.id)[0]!;
+    const sessionPref = (text: string, kind: 'style' | 'notify') =>
+      store.preferences.create({ scope: 'session', sessionId: session.sessionId, workspaceId: personal.id, kind, text, status: 'active', source: 'own_words' });
+    store.preferences.create({ scope: 'long', kind: 'personal', text: '周三下午看病', status: 'active', source: 'own_words' });
+    store.preferences.create({ scope: 'long', kind: 'style', text: '汇报简短', status: 'active', source: 'own_words' });
+    sessionPref('这个对话用英文回', 'style');
+    sessionPref('这个对话里晚上别吵', 'notify');
+    const group = store.channels.upsertConversation({ provider: 'feishu', account: 'cli_app', tenant: 't1', chatId: 'oc_home', threadKey: '', kind: 'group' }, null, '家里群');
+    expect(store.channels.setMainSession(group.id, session.sessionId)).toBeDefined();
+    say('群里来的一句');
+    const run = await nthRun(1);
+    run.reply('好');
+    await waitIdle();
+    expect(run.request.prompt).toContain('- [会话] 这个对话用英文回\n- [长期] 汇报简短');
+    expect(run.request.prompt).not.toContain('看病');
+    expect(run.request.prompt).not.toContain('晚上别吵');
+  });
+
   it('会话列表（P4-10）：按项目列出全部会话，带最后一条消息、未读和在等你', async () => {
     await setup();
     const other = coordinator.newSession(session.workspaceId, '第二个');

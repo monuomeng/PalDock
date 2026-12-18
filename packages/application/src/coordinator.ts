@@ -1021,12 +1021,13 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
   }
 
   /**
-   * 这一轮的偏好那一层（P5-04）：个人空间拿会话级和长期的全部种类，项目主对话拿会话、项目、长期（不含私事），
-   * 接着项目群的对话只拿风格和项目规矩。续用会话时和上次发的一样就不给；上次发过、现在一条都不生效了，发一句「都不再生效」。
+   * 这一轮的偏好那一层（P5-04）：接着群的对话一律按群算（风格、项目规矩，含这个对话自己的会话级；不管它在哪个空间，监督 12-18 A1、A2），
+   * 个人空间拿会话级和长期的全部种类，项目主对话拿会话、项目、长期（不含私事）。
+   * 续用会话时和上次发的一样就不给；上次发过、现在一条都不生效了，发一句「都不再生效」。
    */
   private preferenceLayerOf(session: MainSessionRecord, project: WorkspaceRecord, reused: boolean): string | undefined {
     const group = this.store.channels.conversationOfMainSession(session.sessionId)?.kind === 'group';
-    const audience = project.kind === 'personal' ? 'personal' : group ? 'group' : 'project';
+    const audience = group ? 'group' : project.kind === 'personal' ? 'personal' : 'project';
     const layer = preferenceLayer(effectivePreferences(this.store.preferences.active(), { audience, workspaceId: project.id, sessionId: session.sessionId }, new Date(this.now())));
     const last = this.lastPrefs.get(session.sessionId);
     this.lastPrefs.set(session.sessionId, layer);
