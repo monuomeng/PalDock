@@ -1,9 +1,11 @@
 import type { FocusState, PreferenceRecord, QuietRule } from '@paldock/contracts';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
+  activeHold,
   activeQuietRules,
   effectiveFocus,
   effectivePreferences,
+  holdSummaryAt,
   lastEndedWindow,
   layerFromSent,
   oneLine,
@@ -377,5 +379,31 @@ describe('effectiveFocus', () => {
       '按你的规则 项目 A 09:00–10:30 安静工作',
       '另有 B 09:00–11:00 安静工作',
     ]);
+  });
+});
+
+describe('先别催（notify.hold）', () => {
+  const hold = (over: Partial<PreferenceRecord> = {}) => pref('今天别催我', { kind: 'notify', topic: 'notify.hold', rule: { v: 1, what: 'reminders' }, validUntil: local('2026-12-19 00:00').toISOString(), ...over });
+
+  it('到期后那一条什么时候发：白天到期的当时；23:00–09:00 到期的顺延到 09:00（「今天」到 00:00 的发在当天 09:00）', () => {
+    const at = (until: string) => show(holdSummaryAt({ validUntil: local(until).toISOString() })!);
+    expect(at('2026-12-19 00:00')).toBe('2026-12-19 09:00');
+    expect(at('2026-12-18 23:30')).toBe('2026-12-19 09:00');
+    expect(at('2026-12-18 08:59')).toBe('2026-12-18 09:00');
+    expect(at('2026-12-18 09:00')).toBe('2026-12-18 09:00');
+    expect(at('2026-12-18 15:00')).toBe('2026-12-18 15:00');
+    expect(at('2026-12-18 22:59')).toBe('2026-12-18 22:59');
+    expect(holdSummaryAt({ validUntil: null })).toBeNull();
+  });
+
+  it('此刻管这件事的：长期的管所有事项，项目的只管那个项目；过期、暂停的不管', () => {
+    const long = hold();
+    const project = hold({ scope: 'project', workspaceId: 'w1' });
+    expect(activeHold([long], null, NOW)).toBe(long);
+    expect(activeHold([project], 'w2', NOW)).toBeUndefined();
+    expect(activeHold([project], 'w1', NOW)).toBe(project);
+    expect(activeHold([project], null, NOW)).toBeUndefined();
+    expect(activeHold([hold({ validUntil: local('2026-12-18 09:00').toISOString() })], null, NOW)).toBeUndefined();
+    expect(activeHold([hold({ status: 'paused' })], null, NOW)).toBeUndefined();
   });
 });

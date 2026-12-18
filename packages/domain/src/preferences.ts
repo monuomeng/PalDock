@@ -310,3 +310,21 @@ export function quietRulesText(hits: readonly RuleFocus[], projectName: (workspa
     return i === 0 ? `按你的规则 ${where}${describe(h)}` : `另有 ${where}${describe(h)}`;
   });
 }
+
+/** 此刻管这件事的「先别催」（长期的管所有事项，项目的只管那个项目）；没有为 undefined。只管待办提醒。 */
+export function activeHold(rules: readonly PreferenceRecord[], workspaceId: string | null, now: Date): PreferenceRecord | undefined {
+  const nowMs = now.getTime();
+  return rules.find((p) => p.status === 'active' && p.topic === 'notify.hold' && !expired(p, nowMs) && (p.scope === 'long' || (workspaceId !== null && p.workspaceId === workspaceId)));
+}
+
+/**
+ * 「先别催」到期后那一条合成提醒什么时候发：到期时刻；落在 23:00–09:00 之间的顺延到 09:00（「今天」到 00:00 的发在当天 09:00）。
+ * 没有有效期的为 null（不会到期）。
+ */
+export function holdSummaryAt(pref: Pick<PreferenceRecord, 'validUntil'>): Date | null {
+  if (pref.validUntil === null) return null;
+  const end = new Date(pref.validUntil);
+  const hour = end.getHours();
+  if (hour >= 9 && hour < 23) return end;
+  return atLocal(end.getFullYear(), end.getMonth(), end.getDate() + (hour >= 23 ? 1 : 0), 9, 0);
+}
