@@ -117,12 +117,17 @@ describe('「记住…」宿主先认', () => {
     expect(got(`记住，${'汇报'.repeat(150)}写`)).toBeNull();
   });
 
-  it('密码、密钥这类：只有像是带了值才算（监督审 e33f6b9 H1）', () => {
-    for (const plain of ['密钥不要写进代码', '提交前检查有没有把密码提交上去', '每次汇报都写 token 用量', '汇报里别贴 api key', '验证码短信到了提醒我看一眼']) expect(hasSecretValue(plain), plain).toBe(false);
-    for (const given of ['测试库的密码是 Abc12345', 'API 密钥是 sk-test-000', 'token 是 ghp_xxxx', '密码 Abc12345 别忘了', 'secret: abc', 'api_key=xyz', '口令改成 春天来了', 'Token：ghp_abcdef12']) expect(hasSecretValue(given), given).toBe(true);
-    // 有串没有词、有词的串不是字母数字都有：都不算
-    expect(hasSecretValue('提交说明带上 PROJ-1234 编号')).toBe(false);
-    expect(hasSecretValue('token 用量写成 abcdefghij')).toBe(false);
+  it('密码、密钥这类：只有像是给了值才算（监督审 f35801d J9 的表，两句认了不拦）', () => {
+    const keep = ['密钥不要写进代码', '提交前检查有没有把密码提交上去', '每次汇报都写 token 用量', '汇报里别贴 api key', '密码是敏感信息，汇报里别出现', '密码为空的账号要在汇报里标出来', '密码为什么要定期换，汇报里解释一下',
+      'token 是按量计费的，汇报里写用量', '验证码是短信发的，到了提醒我', '口令是什么别在群里问', 'token 用量超过 100000 时提醒我', '每次汇报 token 用量写成 12.5k 这种', '密码长度不到 12 位的要标出来',
+      'api key 放在 .env.local 里，别提交', '密钥文件叫 id_ed25519 的别动', 'secret 相关的改动先问我', 'token 统计按 claude-sonnet-4 分开', '密码：见 1Password', '密钥=环境变量，不写死',
+      // 认了不拦的两句
+      '私钥在下面 -----BEGIN', '密 码是 Abc12345'];
+    const refuse = ['测试库的密码是 Abc12345', 'API 密钥是 sk-test-000', 'token 是 ghp_xxxx', '密码 Abc12345 别忘了', 'secret: abc', 'api_key=xyz', '口令改成 春天来了', 'Token：ghp_abcdef12',
+      '密码是123456', '密码是 hunter2', '密码为 P@ssw0rd', '我的密码就是 Abc12345', '密码用 Abc12345 这个', '验证码 482913', '验证码是 482913', 'token ghp_abcdef12', 'pwd 是 Abc12345', 'passwd=Abc12345', 'password is Abc12345',
+      '密码\u200b是 Abc12345', '密码是：Abc12345', '密码(测试库)是 Abc12345', '密码改为 Abc12345', '密码设成 Abc12345'];
+    for (const t of keep) expect(hasSecretValue(t), t).toBe(false);
+    for (const t of refuse) expect(hasSecretValue(t), t).toBe(true);
   });
 
   it('不是偏好：问句、没前缀的普通话、空的', () => {

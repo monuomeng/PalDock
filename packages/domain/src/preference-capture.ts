@@ -37,19 +37,36 @@ const STYLE = /汇报|回复|回答|语气|称呼|叫我|格式|表格|列表|�
 const RULE = /提交|测试|分支|代码|部署|发版|上线|评审|审查|合并请求|commit|PR|lint|构建/i;
 /** 推断的候选里不收、本人明说的照存但回执加一句的词。 */
 export const APPROVAL_WORDS = /推送|合并|放行|审批|权限|不用问/;
-const SECRET_KEY = '(?:密码|密钥|口令|私钥|验证码|token|secret|api[\\s_-]*key)';
+const SECRET_KEY = '(?:密码|密钥|口令|私钥|验证码|token|secret|api[\\s_-]*key|password|passwd|pwd)';
 /** 密码、密钥这类的词。推断的候选见词就拒（监督审 f35801d E5）。 */
 export const SECRET_WORDS = new RegExp(SECRET_KEY, 'i');
-/** 词后面紧跟「是、为、改成、换成、冒号、等号」再跟内容：「密码是 …」「token: …」。 */
-const SECRET_GIVEN = new RegExp(`${SECRET_KEY}\\s*(?:是|为|改成|换成|[:：=])\\s*\\S`, 'i');
-/** 8 个字符以上、字母和数字都有的连续串（像是值）。 */
-const VALUE_LIKE = /(?=[\w+/=.-]*[A-Za-z])(?=[\w+/=.-]*\d)[\w+/=.-]{8,}/;
+/** 词后面可以隔一个 12 字以内的括号：「密码(测试库)是 …」。 */
+const KEY = `${SECRET_KEY}(?:\\s*[(（][^)）]{0,12}[)）])?`;
+/** (a) 「是 / 为 / 就是 / is / 冒号 / 等号」后面跟一串 ASCII（值另判）。 */
+const SAID_IS = new RegExp(`${KEY}\\s*(?:(就是|是|为|is\\b)|([:：=]))\\s*[:：]?\\s*([\\x21-\\x7e]+)`, 'gi');
+/** (b) 改成、换成、改为、设成、设为 + 任何内容。 */
+const SET_TO = new RegExp(`${KEY}\\s*(?:改成|换成|改为|设成|设为)\\s*\\S`, 'i');
+/** (c) 词后面紧跟（中间只许空白和「是为就用叫」，最多 4 个）一串 6 个以上、字母数字都有的。 */
+const KEY_THEN_VALUE = new RegExp(`${KEY}[\\s是为就用叫]{0,4}(?=[\\w+/=.-]*[A-Za-z])(?=[\\w+/=.-]*\\d)[\\w+/=.-]{6,}`, 'i');
+/** (c) 密码、口令、验证码这几个词后面紧跟 4 位以上纯数字。 */
+const PIN_KEY = '(?:密码|口令|验证码|password|passwd|pwd)';
+const KEY_THEN_PIN = new RegExp(`${PIN_KEY}(?:\\s*[(（][^)）]{0,12}[)）])?[\\s是为就用叫]{0,4}\\d{4,}`, 'i');
+const ZERO_WIDTH = /[\u200b-\u200d\u2060\ufeff]/g;
+
 /**
- * 本人明说的几条路（宿主先认、pref_save 直接生效、改字）只在像是带了值时拒：「密钥不要写进代码」「汇报里别贴 api key」照记，
- * 「密码是 Abc12345」「密码 Abc12345 别忘了」拒（偏好会原样发给助手，也会留在运行记录里；监督审 e33f6b9 H1）。
+ * 本人明说的几条路（宿主先认、pref_save 直接生效、改字）只在像是给了值时拒，命中一条就拒（监督审 f35801d J9，替换 H1）：
+ * (a) 词 +「是 / 为 / 就是 / is」+ 一串 ASCII，这串里有数字或符号、或纯字母 8 个以上；词 + 冒号 / 等号 + 3 个字符以上的 ASCII 串；
+ * (b) 词 +「改成 / 换成 / 改为 / 设成 / 设为」+ 任何内容；
+ * (c) 词后面紧跟一串 6 个以上字母数字都有的，或（密码、口令、验证码）4 位以上纯数字。
+ * 「密码是敏感信息」「token 是按量计费的」「密码：见 1Password」「密钥=环境变量」照记。判断前去掉零宽字符。
  */
 export function hasSecretValue(text: string): boolean {
-  return SECRET_GIVEN.test(text) || (SECRET_WORDS.test(text) && VALUE_LIKE.test(text));
+  const t = text.replace(ZERO_WIDTH, '');
+  if (SET_TO.test(t) || KEY_THEN_VALUE.test(t) || KEY_THEN_PIN.test(t)) return true;
+  for (const [, is, , value = ''] of t.matchAll(SAID_IS)) {
+    if (is ? /[^A-Za-z]/.test(value) || value.length >= 8 : value.length >= 3) return true;
+  }
+  return false;
 }
 export const SECRET_RECEIPT = '密码、密钥这类不记在偏好里：偏好会原样发给助手，也会留在运行记录里。要用的时候当场给，或放进项目自己的配置。';
 /** 推断的候选里一律拒收：审批、权限那些，加密码、密钥这类。 */
