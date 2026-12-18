@@ -1831,3 +1831,19 @@ Willem 12-14 07:51Z 转来，监督线程在 b2b38bf 上用临时用例复现了
 - **改法**：这些名字前面紧挨着字母数字、`-`、`.`、`/`、`\`、`:` 时，算路径或名字的一部分。iex 后面也要断开才算。单独成词的照旧拦，比如 `iex "…"`、`| iex`、`; New-Item`、`| Set-Content`、`(Remove-Item …)`。这是出厂规则，在评估开关外面，比原来宽了一点，只对上面这种情况放宽。
 - **用例**：domain 的 task-grant.test.ts 加了路径里带这些字样的 6 个目录，要判只读；单独成词的 7 条，照旧不是只读。p4-task-grant 那条测试失败时，会把命令原文、cwd、结果、全部审计代码和日志都打出来。改之前，这条测试在另一组集成测试同时跑的负载下连跑了 300 次都过：随机目录名正好以 iex 开头的机会很小。
 - 同样的修正跟 P5 分支下一次推送一起带上。
+
+## 只读判定把管道里 $_ 的任意方法调用当成只读（出厂规则，0.4.0 验收修正，2026-12-18）
+
+- **怎么发现的**：2026-12-18 监督线程复审 a546f48 时，在 8853bdc 上经宿主审批口实测（调研、开发两个角色，Codex、Claude 两种执行器都一样）。`Get-ChildItem "<别的登记目录或项目目录>" | ForEach-Object { $_.Delete() }` 被判成只读盘点，宿主按 `allow:grant:inventory_worktrees` 直接放行。`$_.Parent.Delete($true)`（连上一级整个删）、`$_.Create()`（清空文件）、`$_.CopyTo(…)`，写在 Where-Object、Sort-Object、Select-Object 的脚本块里的，包成 `powershell.exe -Command` 的，也都放行。「同仓库其他工作目录直接拒绝」那条也拦不到，因为这句先被当成只读盘点放了。
+- **影响的版本**：这条表达式（task-grant.ts 的 PIPELINE_EXPRESSION）是 12 月 1 日 P4-08 加的，之后的 ux 版本都有，包括 Willem 现在装着的 ux.9。它在评估开关外面。
+- **实测到什么程度**：只在宿主的审批判定上实测过，没在真执行器上跑过。PowerShell 里 `$_.Delete()` 会真删文件，是它本来的行为。
+- **改法**：`$_` / `$PSItem` 后面的方法调用只认一张写死的清单，都不改东西：ToString、Trim、TrimStart、TrimEnd、ToLower、ToUpper、Substring、Split、StartsWith、EndsWith、Contains、IndexOf、PadLeft、PadRight、GetType。不放 Replace，因为文件对象的 Replace 会替换文件；字符串替换用 `-replace` 运算符，那个本来就支持。括号里只许字符串（双引号里不许 `$`）、数字、`$true` / `$false` / `$null`，逗号分开。取属性不带括号的照旧。算出来的属性 `Select-Object @{Name=…;Expression={ … }}` 走同一条表达式。
+- **同类口子查过的**：比较、替换运算符的右边（OPERAND）不许括号，调不了方法；`$(`、`@(`、反引号整句先拦掉；`ForEach-Object Delete`、`% -MemberName` 这种按名字调方法的写法本来就不算只读；`$_.'Delete'()`、`$_.Delete ()` 也不是只读。
+- **用例**：domain 的 task-grant.test.ts 加了监督那 26 条里会改东西的 22 条，加上算出来的属性、`$PSItem`、清单里的方法后面再接别的、`Split("$x")`、`Replace`、包成 powershell.exe 的，共 33 条，都判不是只读、不算盘点；不改东西的 10 条照旧只读。集成测试：调研（Codex，越沙箱）发 `$_.Delete()`、`$_.Parent.Delete($true)`、算出来的属性三句，碰别的登记目录的宿主按受保护路径直接拒（`deny:protected_path`），碰自己目录的问你，审计里没有 allow。改之前这条集成测试是挂的。
+- 跟 P5 分支下一次推送一起带上。
+
+## 设备核对清会话那一步报错被吞掉（脚本，0.4.0 验收修正，2026-12-18）
+
+- device-checks.mjs 用了 sessionIdsOf 却没引入，清会话一进去就报错，被 try / catch 吃掉，会话一个没删，12 段照样全过（监督线程复审 a546f48 时发现）。补了引入。
+- 结果判定加了一条：清会话报错算没过；模拟跑时哪边有会话，哪边就得真删掉了文件。
+- 加这条以后发现，Codex 的模拟执行器原来不写 rollout 文件，只把 thread 存在 mock-threads 里，模拟跑删不到任何 Codex 文件。现在它像真 Codex 一样，在 CODEX_HOME/sessions/年/月/日/ 下留一份 rollout 记录（开头一行 + 每轮结束时的 token_count）。真 Codex 的 rollout 写法没核对过，这份只是照它的样子写的。
