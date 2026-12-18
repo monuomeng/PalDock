@@ -21,13 +21,27 @@ const resumed: (string | undefined)[] = [];
 /** 协调助手每一轮的提示词（交给你、进度这些唤醒开的轮）。 */
 const coordinatorPrompts: string[] = [];
 
+/**
+ * 每个用例一个：拿的是那个用例自己的库和网关（模块级的 store 到下一个用例就换了）。
+ * 收尾时 retire()：还没跑的回调直接不做（2026-12-18 全量跑出过一次：上一个用例留下的回调读到下一个用例的库，getRun 为空）。
+ */
 class FakeRuntime implements RuntimeAdapter {
   readonly name = 'claude';
+  private retired = false;
+  constructor(
+    private readonly store: Store,
+    private readonly gateway: McpGateway,
+  ) {}
+  retire(): void {
+    this.retired = true;
+  }
   async discover() {
     return { runtime: this.name, available: true, capabilities: { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false } };
   }
   async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
+    const { store, gateway } = this;
     setImmediate(() => {
+      if (this.retired) return;
       onEvent({ type: 'thread', threadId: request.resumeThreadId ?? `thr_${request.runId}` });
       // 协调助手的对话回合：只记提示词，直接答完
       if (store.tasks.getTask(store.tasks.getSubtask(store.runs.getRun(request.runId)!.subtaskId)!.taskId)?.kind === 'conversation') {
@@ -61,6 +75,7 @@ let proposerRunId: string;
 let workspaceId: string;
 let sessionId: string;
 let coordinator: CoordinatorService;
+let runtime: FakeRuntime | undefined;
 let closing = false;
 const events: PersistentEvent[] = [];
 
@@ -87,9 +102,10 @@ async function setup(evalOn: boolean, mode: 'current' | 'worktree' = 'worktree')
   };
   const log = () => {};
   gateway = new McpGateway({ store, publish, plans: () => plans });
+  runtime = new FakeRuntime(store, gateway);
   supervisor = new RunSupervisor({
     store,
-    runtimes: { claude: new FakeRuntime() },
+    runtimes: { claude: runtime },
     mcp: { gateway, server: (token) => ({ name: 'paldock', command: 'node', args: [], env: { PALDOCK_MCP_TOKEN: token } }) },
     dataRoot: data,
     publish,
@@ -113,6 +129,8 @@ afterEach(async () => {
   closing = true;
   coordinator?.stop();
   await supervisor?.stop();
+  runtime?.retire();
+  runtime = undefined;
   expectSendableEvents(store);
   store?.close();
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
