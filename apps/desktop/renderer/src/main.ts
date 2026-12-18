@@ -188,13 +188,22 @@ const held: PersistentEvent[] = [];
 let renderSeq = 0;
 /** 已经定位过的地址：之后事件触发的重绘不再滚动。 */
 let located = '';
-function locateOnce(...ids: string[]): void {
-  if (located === location.hash) return;
+/** 定位一次；返回找没找到（这个地址已经定位过的不算，返回 undefined）。 */
+function locateOnce(...ids: string[]): boolean | undefined {
+  if (located === location.hash) return undefined;
   located = location.hash;
   const el = ids.map((id) => document.getElementById(id)).find((e) => e);
-  if (!el) return;
+  if (!el) return false;
   el.closest('details')?.setAttribute('open', '');
   revealAndFlash(el);
+  return true;
+}
+/** 偏好页「去原消息」找不到那句（比最近 500 条还早）：说一声，不是没反应（J10）。 */
+function messageTooOld(): void {
+  const toast = document.getElementById('msg-toast') ?? document.body.appendChild(h('div', { id: 'msg-toast', class: 'todo-toast', role: 'status', 'aria-live': 'polite', 'data-e2e': 'msg-missing' }));
+  toast.textContent = '原消息比较早，这里翻不到了；原话在偏好页那张卡片上。';
+  toast.hidden = false;
+  setTimeout(() => (toast.hidden = true), 8000);
 }
 /** 切页时数据超过这么久还没到就先换上骨架（AU-01②）：慢请求不会让页面停在旧页上不动。 */
 const SKELETON_AFTER_MS = 100;
@@ -245,7 +254,7 @@ async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Pr
     }
     if (seq === renderSeq && route.view === 'task' && route.approvalId) locateOnce(`approval-${route.approvalId}`, `timeline-${route.approvalId}`);
     if (seq === renderSeq && route.view === 'chat' && route.action) locateOnce(`action-${route.action}`);
-    if (seq === renderSeq && route.view === 'chat' && route.message) locateOnce(`msg-${route.message}`);
+    if (seq === renderSeq && route.view === 'chat' && route.message && locateOnce(`msg-${route.message}`) === false) messageTooOld();
     if (perfOn) {
       const swapped = performance.now();
       const discarded = seq !== renderSeq;

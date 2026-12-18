@@ -36,7 +36,7 @@ export interface RenderedChat {
  * 对话：和协调助手的长期会话，每个项目一个或多个。你在这里说需求，它读项目和任务，经 propose_plan 提计划；
  * 它的通知（带编号）也在这里。打开这一页即把通知标为已读（桌面已看过，不再外发到手机）。
  */
-export async function chatView(route: { workspaceId: string | undefined; sessionId: string | undefined; taskId: string | undefined; reply?: number | undefined }, refresh: () => void): Promise<RenderedChat> {
+export async function chatView(route: { workspaceId: string | undefined; sessionId: string | undefined; taskId: string | undefined; reply?: number | undefined; message?: number | undefined }, refresh: () => void): Promise<RenderedChat> {
   const error = h('p', { class: 'error', role: 'alert' });
   const workspaces = await call('workspace.list', {});
   if (workspaces.length === 0) {
@@ -72,7 +72,9 @@ export async function chatView(route: { workspaceId: string | undefined; session
   }
   let detail: ConversationDetail;
   if (route.sessionId || route.taskId) {
-    detail = await call('chat.get', route.sessionId ? { sessionId: route.sessionId } : { taskId: route.taskId! });
+    // 从偏好页「去原消息」来的：多取一些，原话稍早一点也在页面上（监督审 f35801d J10）
+    const limit = route.message ? { limit: 500 } : {};
+    detail = await call('chat.get', route.sessionId ? { sessionId: route.sessionId, ...limit } : { taskId: route.taskId!, ...limit });
   } else {
     // 没指定项目：落在第一个代码项目，一个都没有时落在个人空间（AU-16）
     const workspace = workspaces.find((w) => w.id === route.workspaceId) ?? workspaces.find((w) => w.kind === 'project') ?? workspaces[0]!;

@@ -691,6 +691,7 @@ const prefItem = (id, text, over = {}) => ({
   rule: null,
   ruleText: null,
   notSent: false,
+  expired: false,
   replacedBy: null,
   candidate: null,
   canAllProjects: false,
@@ -715,7 +716,7 @@ export const prefPage = {
     prefItem('pf9', '喜欢用表格对比方案', { status: 'candidate', scope: 'project', scopeText: '项目', where: '项目「PalDock」', source: { quote: '做个表比一下这三个方案', how: '助手从你的说法里猜的', channelText: '桌面', at: at(20), sessionId: 's1', messageId: 3 }, candidate: { becomes: '项目「PalDock」', daysLeft: 7 } }),
   ],
   superseded: [prefItem('pf10', '上午 9 点到 11 点别打扰', { status: 'superseded', scope: 'project', scopeText: '项目', kind: 'notify', kindText: '通知规则', where: '项目「PalDock」', topic: 'notify.quiet', rule: { v: 1, from: '09:00', to: '11:00', days: 'every', tier: 'quiet' }, canEditText: false, replacedBy: '每周一到周五 09:00–12:00 按安静工作处理' })],
-  expired: [prefItem('pf11', '今天别催我改需求文档', { kind: 'notify', kindText: '通知规则', topic: 'notify.hold', rule: { v: 1, what: 'reminders' }, canEditText: false, validity: '11 月 25 日（周三）结束，已过期' })],
+  expired: [prefItem('pf11', '今天别催我改需求文档', { kind: 'notify', kindText: '通知规则', topic: 'notify.hold', rule: { v: 1, what: 'reminders' }, canEditText: false, validity: '11 月 25 日（周三）结束，已过期', expired: true })],
 };
 const prefPageW1 = { ...prefPage, filter: 'w1', active: [prefProjectRule, prefCommit, prefSilent], notHere: [prefSession, prefPrivate, prefLong, prefHold] };
 export const emptyPrefPage = { filter: 'all', places: prefPage.places, active: [], notHere: [], paused: [], candidates: [], superseded: [], expired: [] };

@@ -14,8 +14,10 @@ const NOTICE_MS = 8000;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 /** 正在改字、改时段的那几条（重画后保持）；'new' 是「加一条通知时段」。 */
 const editing = new Set<string>();
-/** 「另有 N 条在这里不用」「已替换 · 已过期」点开着。 */
+/** 「另有 N 条在这里不用」「已替换 · 已过期」、长句子的「展开」点开着。 */
 const opened = new Set<string>();
+/** 点了「删除」、等你再点一次「确定删除」的那几条（J6）。 */
+const confirmingDelete = new Set<string>();
 
 interface Ctx {
   page: PreferencePage;
@@ -35,7 +37,7 @@ export async function preferencesView(rerender: () => void, place: string | unde
   };
   const ctx: Ctx = { page, run, rerender };
   const total = page.active.length + page.notHere.length + page.paused.length + page.candidates.length + page.superseded.length + page.expired.length;
-  return h('div', { class: 'att-page set-page' }, settingsNav('prefs'), h('section', { class: 'set-main sh-main pref-page', 'aria-labelledby': 'pref-title' }, top(page, total), total === 0 ? emptyBlock() : board(ctx), notes(), total === 0 ? null : oldBlock(ctx)));
+  return h('div', { class: 'att-page set-page' }, settingsNav('prefs'), h('section', { class: 'set-main sh-main pref-page', 'aria-labelledby': 'pref-title' }, top(page, total), total === 0 ? emptyBlock(ctx) : board(ctx), notes(), total === 0 ? null : oldBlock(ctx)));
 }
 
 function showNotice(text: string, error: boolean): void {
@@ -53,13 +55,17 @@ function showNotice(text: string, error: boolean): void {
 
 /** 顶上一行：标题、计数、按地方筛（G3：导出、清空不放这里）。 */
 function top(page: PreferencePage, total: number): HTMLElement {
-  const count = total === 0 ? '还没有记下的偏好' : `${page.active.length + page.notHere.length} 条生效${page.candidates.length ? ` · ${page.candidates.length} 条候选等你确认` : ''}`;
+  // 窄窗口里候选在所有生效的下面：「N 条候选等你确认」点了滚到候选那一栏（J13）
+  const toCandidates = page.candidates.length
+    ? h('a', { href: '#', 'data-e2e': 'pref-to-candidates', onclick: (e: Event) => (e.preventDefault(), document.querySelector('[data-e2e="pref-col-candidates"]')?.scrollIntoView({ block: 'start' })) }, `${page.candidates.length} 条候选等你确认`)
+    : null;
+  const count: Child[] = total === 0 ? ['还没有记下的偏好'] : [`${page.active.length + page.notHere.length} 条生效`, toCandidates ? ' · ' : null, toCandidates];
   const seg = (id: string, name: string) => h('a', { class: page.filter === id ? 'seg-item on' : 'seg-item', href: prefsLink(id === 'all' ? undefined : id), 'aria-current': page.filter === id ? 'true' : undefined, 'data-e2e': 'pref-place' }, name);
   return h(
     'div',
     { class: 'sh-top' },
     h('h2', { id: 'pref-title' }, '偏好'),
-    h('span', { class: 'hint', 'data-e2e': 'pref-count' }, count),
+    h('span', { class: 'hint', 'data-e2e': 'pref-count' }, ...count),
     total === 0 ? null : h('nav', { class: 'seg pref-scope', 'aria-label': '看哪里的偏好' }, seg('all', '全部'), ...page.places.map((p) => seg(p.id, p.name))),
   );
 }
@@ -79,14 +85,15 @@ function notes(): HTMLElement {
   );
 }
 
-/** 空状态（G6）。 */
-function emptyBlock(): HTMLElement {
+/** 空状态（G6）；「加一条通知时段」是自定钟点唯一的入口，空页也给（J7）。 */
+function emptyBlock(ctx: Ctx): HTMLElement {
   return h(
     'section',
     { class: 'sh-block pref-empty', 'data-e2e': 'pref-empty' },
     h('div', { class: 'sh-head' }, h('h3', {}, '还没有偏好')),
     h('p', {}, '在和我的对话里说「记住，…」「以后上午别打扰」「今天别催我」，我会记在这里，回执里写明给谁看、到什么时候。'),
-    h('p', { class: 'hint' }, '也会从你的说法里猜几条候选，交付任务时一起问你，你确认了才算。'),
+    h('p', { class: 'hint' }, '也会从你的说法里猜几条候选，会告诉你一声，你在偏好页确认了才算。'),
+    addRule(ctx),
   );
 }
 
@@ -102,7 +109,7 @@ function board(ctx: Ctx): HTMLElement {
       page.active.length,
       '级别从高到低，上面的为准；和你这一轮说的冲突时以这一轮为准。',
       [byLevel(page.active, ctx), notHere(ctx)],
-      editing.has('new') ? null : h('button', { type: 'button', class: 'pref-add', 'data-e2e': 'pref-add-rule', onclick: () => (editing.add('new'), ctx.rerender()) }, '加一条通知时段'),
+      editing.has('new') ? null : addRuleButton(ctx),
       editing.has('new') ? ruleForm(ctx, undefined) : null,
     ),
     h(
@@ -113,6 +120,9 @@ function board(ctx: Ctx): HTMLElement {
     ),
   );
 }
+
+const addRuleButton = (ctx: Ctx) => h('button', { type: 'button', class: 'pref-add', 'data-e2e': 'pref-add-rule', onclick: () => (editing.add('new'), ctx.rerender()) }, '加一条通知时段');
+const addRule = (ctx: Ctx): HTMLElement => (editing.has('new') ? ruleForm(ctx, undefined) : h('div', { class: 'todo-actions' }, addRuleButton(ctx)));
 
 function column(title: string, key: string, count: number, hint: string, body: Child[], headExtra: Child = null, before: Child = null): HTMLElement {
   return h(
@@ -181,21 +191,32 @@ const fmtTime = (iso: string) => {
 /** 来源一行（G7）：原话 · 谁记的 · 渠道 · 时间 · 去原消息。 */
 function sourceLine(i: PreferencePageItem): HTMLElement {
   const s = i.source;
-  const parts: Child[] = [s.quote ? `${i.status === 'candidate' ? '依据' : '来源'}：「${s.quote}」 · ${s.how}` : `来源：${s.how}`];
+  const parts: Child[] = s.quote ? [`${i.status === 'candidate' ? '依据' : '来源'}：`, clamp(h('span', {}, `「${s.quote}」`), `quote-${i.id}`, 2), ` · ${s.how}`] : [`来源：${s.how}`];
   if (s.channelText) parts.push(` · ${s.channelText}`);
   parts.push(` · ${fmtTime(s.at)}`);
   if (s.sessionId && s.messageId !== null) parts.push(' · ', h('a', { href: chatLink({ sessionId: s.sessionId, message: s.messageId }), 'data-e2e': 'pref-source-link' }, '去原消息'));
   return h('li', {}, ...parts);
 }
 
+/** 超过 lines 行的收起，带「展开」（J12）；量要等进了页面才知道，没超过的不出按钮。 */
+function clamp(el: HTMLElement, key: string, lines: number): HTMLElement {
+  el.classList.add('pref-clamp');
+  el.style.setProperty('--lines', String(lines));
+  if (opened.has(key)) return el;
+  el.classList.add('clamped');
+  const more = h('button', { type: 'button', class: 'link pref-more', hidden: true, onclick: () => (opened.add(key), el.classList.remove('clamped'), more.remove()) }, '展开');
+  requestAnimationFrame(() => (more.hidden = el.scrollHeight <= el.clientHeight + 1));
+  return h('span', { class: 'pref-clamp-box' }, el, more);
+}
+
 function card(i: PreferencePageItem, ctx: Ctx): HTMLElement {
-  const closed = i.status === 'superseded' || i.validity.endsWith('已过期');
+  const closed = i.status === 'superseded' || i.expired;
   const tags = [h('span', { class: 'tag quiet' }, i.scopeText), h('span', { class: 'tag quiet' }, i.kindText), i.status === 'candidate' ? h('span', { class: 'tag warn' }, '候选') : null];
   const facts: Child[] = [
     i.ruleText ? h('li', {}, `时段：${i.ruleText}`) : null,
     h('li', {}, `用在：${i.where}`),
     sourceLine(i),
-    i.candidate ? h('li', {}, `确认后记为：${i.candidate.becomes} · 还剩 ${i.candidate.daysLeft} 天`) : h('li', {}, `有效期：${i.validity}`),
+    i.candidate ? h('li', {}, `确认后记为：${i.candidate.becomes} · ${i.candidate.daysLeft > 0 ? `还剩 ${i.candidate.daysLeft} 天` : '今天到期'}`) : h('li', {}, `有效期：${i.validity}`),
     i.replacedBy ? h('li', {}, `被「${i.replacedBy}」顶掉`) : null,
   ];
   const editingText = editing.has(i.id) && i.canEditText;
@@ -203,9 +224,16 @@ function card(i: PreferencePageItem, ctx: Ctx): HTMLElement {
   return h(
     'article',
     { class: `todo-card pref-card${closed ? ' closed' : ''}${editing.has(i.id) ? ' editing' : ''}`, id: `pref-${i.id}`, 'data-e2e': 'pref-card', 'data-pref': i.id },
-    h('div', { class: 'todo-title-row' }, editingText ? null : h('span', { class: 'todo-title' }, i.text), ...tags),
+    h('div', { class: 'todo-title-row' }, editingText ? null : clamp(h('span', { class: 'todo-title' }, i.text), `title-${i.id}`, 3), ...tags),
     editingText ? textForm(i, ctx) : null,
-    i.notSent ? h('p', { class: 'todo-task attention', 'data-e2e': 'pref-notsent' }, '偏好合起来超过 1500 字，这条没发给助手。删掉或暂停几条用得少的，它就能发出去。') : null,
+    i.notSent
+      ? h(
+          'p',
+          { class: 'todo-task attention', 'data-e2e': 'pref-notsent' },
+          // 通知规则是宿主执行的，没写进提示也照样管用（J8）
+          i.topic ? '偏好合起来超过 1500 字，这条没写进给助手的提示里；PalDock 照样按它执行。' : '偏好合起来超过 1500 字，这条没发给助手。删掉或暂停几条用得少的，它就能发出去。',
+        )
+      : null,
     h('ul', { class: 'todo-facts' }, ...facts),
     editingRule ? ruleForm(ctx, i) : editingText ? null : actions(i, ctx),
   );
@@ -221,8 +249,17 @@ function edit(i: PreferencePageItem, ctx: Ctx, label: string): HTMLElement {
 
 /** 按钮：候选确认 / 不要；生效的改字（通知规则改时段，先别催只有删）、暂停、私事所有项目也用、删；暂停的恢复、删；已替换、已过期的只能删。 */
 function actions(i: PreferencePageItem, ctx: Ctx): HTMLElement {
-  const del = act(i, ctx, 'delete', '删除', 'danger');
-  const closed = i.status === 'superseded' || i.validity.endsWith('已过期');
+  // 删除多一步（J6）：点了先问一句，「不删」收回；候选的「不要」不用
+  if (confirmingDelete.has(i.id))
+    return h(
+      'div',
+      { class: 'todo-actions', 'data-e2e': 'pref-delete-confirm' },
+      h('span', { class: 'hint' }, '删了找不回来。'),
+      h('button', { type: 'button', class: 'danger', 'data-act': 'delete', onclick: () => (confirmingDelete.delete(i.id), void ctx.run(() => call('pref.act', { id: i.id, expectedVersion: i.version, action: 'delete' }))) }, '确定删除'),
+      h('button', { type: 'button', 'data-act': 'keep', onclick: () => (confirmingDelete.delete(i.id), ctx.rerender()) }, '不删'),
+    );
+  const del = h('button', { type: 'button', class: 'danger', 'data-act': 'ask-delete', onclick: () => (confirmingDelete.add(i.id), ctx.rerender()) }, '删除');
+  const closed = i.status === 'superseded' || i.expired;
   const buttons: Child[] = closed
     ? [del]
     : i.status === 'candidate'
@@ -241,9 +278,12 @@ function actions(i: PreferencePageItem, ctx: Ctx): HTMLElement {
 /** 改字：就在卡片里，保存后新的一条顶掉这条。 */
 function textForm(i: PreferencePageItem, ctx: Ctx): HTMLElement {
   const area = h('textarea', { class: 'pref-edit', rows: 2, maxlength: 300, 'aria-label': '改成', 'data-keep': `pref-edit-${i.id}` }, i.text) as HTMLTextAreaElement;
+  const saveButton = h('button', { type: 'button', class: 'primary', 'data-e2e': 'pref-edit-save' }, '保存') as HTMLButtonElement;
   const left = h('span', {}, '');
   const count = () => (left.textContent = `还能写 ${300 - [...area.value].length} 字。`);
-  area.addEventListener('input', count);
+  // 清空了不能保存（J4）
+  const ready = () => (saveButton.disabled = area.value.trim() === '');
+  area.addEventListener('input', () => (count(), ready()));
   count();
   const done = () => (editing.delete(i.id), ctx.rerender());
   const save = () =>
@@ -252,12 +292,14 @@ function textForm(i: PreferencePageItem, ctx: Ctx): HTMLElement {
       editing.delete(i.id);
       return r;
     });
+  saveButton.addEventListener('click', save);
+  ready();
   return h(
     'div',
     { class: 'pref-form' },
     area,
     h('p', { class: 'hint pref-edit-hint' }, '保存后新的一条顶掉这条，这条留在「已替换」里。', left),
-    h('div', { class: 'todo-actions' }, h('button', { type: 'button', class: 'primary', onclick: save }, '保存'), h('button', { type: 'button', onclick: done }, '不改')),
+    h('div', { class: 'todo-actions' }, saveButton, h('button', { type: 'button', onclick: done }, '不改')),
   );
 }
 
@@ -283,11 +325,16 @@ function ruleForm(ctx: Ctx, i: PreferencePageItem | undefined): HTMLElement {
       return r;
     });
   const label = (text: string, control: HTMLElement) => h('label', { class: 'sh-field' }, h('span', { class: 'sh-label' }, text), control);
+  // 钟点没填全不能点（J4）
+  const saveButton = h('button', { type: 'button', class: 'primary', onclick: save, 'data-e2e': 'pref-rule-save' }, i ? '保存' : '加上') as HTMLButtonElement;
+  const ready = () => (saveButton.disabled = !from.value || !to.value);
+  for (const input of [from, to]) input.addEventListener('input', ready);
+  ready();
   return h(
     'div',
     { class: 'pref-form pref-rule-form', 'data-e2e': 'pref-rule-form' },
     h('div', { class: 'sh-fields' }, label('开始', from), label('结束', to), label('哪几天', days), label('怎么处理', tier), where ? label('管哪里', where) : null),
     h('p', { class: 'hint pref-edit-hint' }, i ? '保存后新的一条顶掉这条；说法按这几项写。' : '结束早于开始的算到第二天。和已有的时段重叠的，新的一条顶掉旧的。'),
-    h('div', { class: 'todo-actions' }, h('button', { type: 'button', class: 'primary', onclick: save }, i ? '保存' : '加上'), h('button', { type: 'button', onclick: done }, i ? '不改' : '不加了')),
+    h('div', { class: 'todo-actions' }, saveButton, h('button', { type: 'button', onclick: done }, i ? '不改' : '不加了')),
   );
 }

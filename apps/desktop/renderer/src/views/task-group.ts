@@ -5,7 +5,7 @@ import { autoCode, h, revealButton, richBlocks, type Child } from '../dom.js';
 import { fromChannel, runNoText, PLAN_LABEL, streamTime, time, VIA_LABEL } from '../format.js';
 import { atBottom } from '../scroll-anchor.js';
 import { newMessagesHint } from '../new-messages.js';
-import { chatLink, taskLink } from '../router.js';
+import { chatLink, prefsLink, taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
 import { orderByDeps, planView } from './plan-view.js';
 import { decideCard } from './decide-card.js';
@@ -149,10 +149,15 @@ export function sysLine(...children: Child[]): HTMLElement {
   return h('p', { class: 'sys-line' }, ...children);
 }
 
-/** PalDock 写的一句话：命令和路径切成行内代码；「已存：路径（大小）」后面给「在文件夹中显示」（3.6）。 */
+/**
+ * PalDock 写的一句话：命令和路径切成行内代码；「已存：路径（大小）」后面给「在文件夹中显示」（3.6）；
+ * 这一轮记了候选的那句（以「到偏好页确认。」收尾）后面给偏好页链接。
+ */
 export function sysText(body: string): Child[] {
   const saved = /^已存：(.+)（[^（）]+）$/.exec(body);
-  return saved ? [...autoCode(body), ' ', revealButton(saved[1]!)] : autoCode(body);
+  if (saved) return [...autoCode(body), ' ', revealButton(saved[1]!)];
+  if (body.endsWith('到偏好页确认。')) return [...autoCode(body), ' ', h('a', { href: prefsLink(), 'data-e2e': 'prefs-link' }, '去偏好页')];
+  return autoCode(body);
 }
 
 /** 成员头像：名字的第一个字；你、PalDock 和各个助手各一个颜色。 */

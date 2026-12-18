@@ -1021,3 +1021,8 @@ main .todo-more-row input[type="date"] { display: inline-block; width: auto; pad
 .todo-delegate { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .todo-delegate .hint { margin: 0; font-size: 12px; }
 main .todo-delegate select, main .todo-delegate textarea { width: 100%; font-size: 13px; }
+/* 偏好页的长句子收起（J12）：标题三行、原话两行，带「展开」 */
+.pref-clamp-box { display: inline; }
+.pref-clamp.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--lines); overflow: hidden; }
+.pref-more { margin-left: 4px; font-size: 12px; }
+.pref-empty .todo-actions, .pref-empty .pref-form { margin-top: 8px; }

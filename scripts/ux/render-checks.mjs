@@ -2103,6 +2103,70 @@ const prefW1 = await page.evaluate(() => {
 });
 await page.click('[data-e2e="pref-col-active"] > [data-e2e="pref-rule-form"] .todo-actions button:not(.primary)');
 check('偏好页选了项目：生效只列那里拿到的 3 条，其余折成「另有 4 条在这里不用」默认收着；加通知时段默认只管这个项目', prefW1.places.join() === 'PalDock' && prefW1.active === 3 && prefW1.more === '另有 4 条在这里不用（私事、别的项目、别的对话）' && prefW1.moreOpen === false && prefW1.where === 'w1', JSON.stringify(prefW1));
+// 监督审 f26331c：删除多一步（J6）、没填全不能保存（J4）
+await goShown('#/settings/prefs');
+const callsBefore = await page.evaluate(() => window.__prefCalls.length);
+await page.click('[data-pref="pf8"] [data-act="ask-delete"]');
+const askDelete = await page.$eval('[data-pref="pf8"] [data-e2e="pref-delete-confirm"]', (d) => [...d.querySelectorAll('span, button')].map((x) => x.textContent).join());
+await page.click('[data-pref="pf8"] [data-act="keep"]');
+const prefKept = await page.evaluate(() => ({ confirm: !!document.querySelector('[data-pref="pf8"] [data-e2e="pref-delete-confirm"]'), calls: window.__prefCalls.length }));
+await page.click('[data-pref="pf8"] [data-act="ask-delete"]');
+await page.click('[data-pref="pf8"] [data-act="delete"]');
+await page.waitForFunction((n) => window.__prefCalls.length > n, callsBefore);
+const deleted = await page.evaluate((n) => window.__prefCalls[n], callsBefore);
+check(
+  '偏好页删除多一步（J6）：点「删除」先问「删了找不回来。」，「不删」收回、什么都不发；「确定删除」才发删除',
+  askDelete === '删了找不回来。,确定删除,不删' && !prefKept.confirm && prefKept.calls === callsBefore && deleted?.name === 'pref.act' && deleted.args.id === 'pf8' && deleted.args.action === 'delete',
+  JSON.stringify({ askDelete, prefKept, deleted }),
+);
+await goShown('#/settings/prefs');
+await page.click('[data-pref="pf1"] [data-act="edit"]');
+await page.fill('[data-pref="pf1"] textarea.pref-edit', '  ');
+const emptyText = await page.$eval('[data-pref="pf1"] [data-e2e="pref-edit-save"]', (b) => b.disabled);
+await page.fill('[data-pref="pf1"] textarea.pref-edit', '汇报先给结论');
+const filledText = await page.$eval('[data-pref="pf1"] [data-e2e="pref-edit-save"]', (b) => b.disabled);
+await page.click('[data-pref="pf1"] .pref-form button:not(.primary)');
+await page.click('[data-e2e="pref-add-rule"]');
+const newRule = '[data-e2e="pref-col-active"] > [data-e2e="pref-rule-form"]';
+await page.fill(`${newRule} input[aria-label="开始"]`, '');
+const emptyFrom = await page.$eval(`${newRule} [data-e2e="pref-rule-save"]`, (b) => b.disabled);
+await page.fill(`${newRule} input[aria-label="开始"]`, '13:00');
+const filledFrom = await page.$eval(`${newRule} [data-e2e="pref-rule-save"]`, (b) => b.disabled);
+await page.click(`${newRule} .todo-actions button:not(.primary)`);
+check('偏好页没填全不能保存（J4）：改字清空、钟点空着时保存是灰的，填上就能点', emptyText && !filledText && emptyFrom && !filledFrom, JSON.stringify({ emptyText, filledText, emptyFrom, filledFrom }));
+// 通知规则没写进提示时换一句（J8）；长标题收成 3 行、长原话收成 2 行，带「展开」（J12）
+const longText = '给外部客户的邮件草稿都用敬语，落款写团队名，不写个人名，附件名带日期，正文先写结论再写细节，最后一段写下一步谁来做、什么时候做完。'.repeat(3);
+await page.evaluate((longText) => {
+  const f = structuredClone(window.paldock.__f['pref.page']);
+  const pf4 = f.active.find((x) => x.id === 'pf4');
+  pf4.notSent = true;
+  const pf7 = f.active.find((x) => x.id === 'pf7');
+  pf7.text = longText;
+  pf7.source = { ...pf7.source, quote: longText };
+  window.__savedPrefPage = window.paldock.__f['pref.page'];
+  window.paldock.__f['pref.page'] = f;
+}, longText);
+await goShown('#/usage');
+await goShown('#/settings/prefs');
+await page.waitForTimeout(50);
+const clampOf = () =>
+  page.evaluate(() => {
+    const boxes = [...document.querySelectorAll('[data-pref="pf7"] .pref-clamp-box')];
+    return boxes.map((b) => ({ clamped: b.querySelector('.pref-clamp').classList.contains('clamped'), lines: Math.round(b.querySelector('.pref-clamp').clientHeight / parseFloat(getComputedStyle(b.querySelector('.pref-clamp')).lineHeight)), more: b.querySelector('.pref-more') ? !b.querySelector('.pref-more').hidden : false }));
+  });
+const notSentTexts = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-e2e="pref-notsent"]')].map((n) => [n.closest('[data-pref]').dataset.pref, n.textContent])));
+const clampBefore = await clampOf();
+const shortMore = await page.evaluate(() => [...document.querySelectorAll('[data-pref="pf1"] .pref-more')].filter((b) => !b.hidden).length);
+await page.click('[data-pref="pf7"] .pref-clamp-box:first-of-type .pref-more');
+const clampAfter = await clampOf();
+await page.evaluate(() => (window.paldock.__f['pref.page'] = window.__savedPrefPage));
+check(
+  '偏好页（J8 / J12）：通知规则没写进提示写「PalDock 照样按它执行」，文字的还是「删掉或暂停几条」；长标题收成 3 行、长原话 2 行，带「展开」，点开那段不再收；短的不出「展开」',
+  notSentTexts.pf4?.includes('PalDock 照样按它执行') && notSentTexts.pf7?.includes('删掉或暂停几条') &&
+    clampBefore.length === 2 && clampBefore.every((c) => c.clamped && c.more) && clampBefore[0].lines === 3 && clampBefore[1].lines === 2 && shortMore === 0 &&
+    clampAfter.length === 2 && clampAfter[0].clamped === false && clampAfter[0].more === false && clampAfter[1].clamped,
+  JSON.stringify({ notSentTexts, clampBefore, clampAfter, shortMore }),
+);
 await page.setViewportSize({ width: 860, height: 800 });
 await goShown('#/settings/prefs');
 const prefNarrow = await page.evaluate(() => ({
@@ -2111,14 +2175,35 @@ const prefNarrow = await page.evaluate(() => ({
   cardsFit: [...document.querySelectorAll('.pref-card')].every((c) => c.scrollWidth <= c.clientWidth + 1),
 }));
 check('偏好页窄窗口（860）：一栏，不横向滚动，卡片不撑出框', prefNarrow.cols === 1 && prefNarrow.overflow <= 0 && prefNarrow.cardsFit, JSON.stringify(prefNarrow));
+await page.click('[data-e2e="pref-to-candidates"]');
+await page.waitForTimeout(50);
+const toCandidates = await page.evaluate(() => Math.round(document.querySelector('[data-e2e="pref-col-candidates"]').getBoundingClientRect().top));
+check('偏好页窄窗口：顶上「1 条候选等你确认」点了滚到候选那一栏（J13）', toCandidates >= 0 && toCandidates < 120, String(toCandidates));
 await page.setViewportSize({ width: 1280, height: 800 });
 const savedPrefs = await page.evaluate(() => structuredClone(window.paldock.__f['pref.page']));
 await page.evaluate((v) => (window.paldock.__f['pref.page'] = v), emptyPrefPage);
 await goShown('#/usage');
 await goShown('#/settings/prefs');
-const prefEmpty = await page.evaluate(() => ({ text: document.querySelector('[data-e2e="pref-empty"]')?.textContent ?? null, board: !!document.querySelector('.pref-board'), places: document.querySelectorAll('[data-e2e="pref-place"]').length, count: document.querySelector('[data-e2e="pref-count"]')?.textContent }));
-check('偏好页一条都没有：不出空栏和筛选，写一句怎么在对话里说', prefEmpty.text?.includes('记住，') && prefEmpty.text.includes('今天别催我') && !prefEmpty.board && prefEmpty.places === 0 && prefEmpty.count === '还没有记下的偏好', JSON.stringify(prefEmpty));
+const prefEmpty = await page.evaluate(() => ({ add: !!document.querySelector('[data-e2e="pref-empty"] [data-e2e="pref-add-rule"]'), text: document.querySelector('[data-e2e="pref-empty"]')?.textContent ?? null, board: !!document.querySelector('.pref-board'), places: document.querySelectorAll('[data-e2e="pref-place"]').length, count: document.querySelector('[data-e2e="pref-count"]')?.textContent }));
+check('偏好页一条都没有：不出空栏和筛选，写一句怎么在对话里说，候选那句说「在偏好页确认」，也能加通知时段（J7）', prefEmpty.text?.includes('记住，') && prefEmpty.text.includes('今天别催我') && prefEmpty.text.includes('你在偏好页确认了才算') && prefEmpty.add && !prefEmpty.board && prefEmpty.places === 0 && prefEmpty.count === '还没有记下的偏好', JSON.stringify(prefEmpty));
 await page.evaluate((v) => (window.paldock.__f['pref.page'] = v), savedPrefs);
+// 「去原消息」那句比取到的还早：说一声（J10）；找得到的不说
+const savedChat = await page.evaluate(() => {
+  const saved = window.paldock.__f['chat.get'];
+  const f = structuredClone(saved);
+  f.messages.push({ id: 900, sessionId: 's1', runId: null, role: 'system', body: '这一轮我从你的说法里猜了 1 条习惯，记成候选：1. 汇报先给结论（只在个人空间用）。你确认了才算，没确认的 7 天后自动删，到偏好页确认。', channel: null, createdAt: new Date().toISOString() });
+  window.paldock.__f['chat.get'] = f;
+  return saved;
+});
+await goShown('#/chat?session=s1&msg=99999');
+const tooOld = await page.waitForFunction(() => { const t = document.querySelector('[data-e2e="msg-missing"]'); return t && !t.hidden && t.textContent; }).then((x) => x.jsonValue());
+await page.evaluate(() => (document.getElementById('msg-toast').hidden = true));
+await goShown('#/chat?session=s1&msg=1');
+await page.waitForTimeout(100);
+const foundShown = await page.evaluate(() => ({ toast: !document.getElementById('msg-toast')?.hidden, flashed: !!document.getElementById('msg-1'), prefsLink: [...document.querySelectorAll('[data-e2e="prefs-link"]')].map((a) => `${a.textContent}:${a.getAttribute('href')}`) }));
+await page.evaluate((v) => (window.paldock.__f['chat.get'] = v), savedChat);
+check('对话页「去原消息」找不到那句：出一句「原消息比较早，这里翻不到了」；找得到的不出（J10）', tooOld === '原消息比较早，这里翻不到了；原话在偏好页那张卡片上。' && !foundShown.toast && foundShown.flashed, JSON.stringify({ tooOld, foundShown }));
+check('对话里「这一轮记成候选」那句后面有「去偏好页」链接', foundShown.prefsLink.join() === '去偏好页:#/settings/prefs', JSON.stringify(foundShown.prefsLink));
 
 server.close();
 
