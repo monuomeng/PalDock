@@ -2,8 +2,9 @@
  * P5 第一片（离线）：宿主先认的待办、改待办、今天的次序、到点提醒和错过事项汇总、交办任务成功后等你确认。
  * 真实存储 + DeliveryService + TodoService；时间、桌面在线状态、渠道出口由测试控制。
  */
-import { DeliveryService, TodoService, matchOne, pickPhone } from '@paldock/application';
-import type { Card, EphemeralEvent, PersistentEvent, TodoRecord } from '@paldock/contracts';
+import { ChannelNotifier, DeliveryService, TodoService, matchOne, pickPhone } from '@paldock/application';
+import type { Card, ConversationRecord, EphemeralEvent, PersistentEvent, TodoRecord } from '@paldock/contracts';
+import { P2_DEFAULTS } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
@@ -34,10 +35,22 @@ async function setup() {
   const origins: (string | null)[] = [];
   const groups: { conversationId: string; card: Card }[] = [];
   const presence = { uiRunning: true, locked: false, idle: false };
+  /** 真的渠道转发：对话里的消息哪些转到外部聊天（监督审 f35801d E1）。 */
+  const forwarded: { conversation: ConversationRecord; card: string }[] = [];
   const publish = (events: PersistentEvent[]) => {
     delivery.onEvents(events);
     todos.onEvents(events);
+    notifier.onEvents(events);
   };
+  const notifier = new ChannelNotifier({
+    store,
+    publish: () => {},
+    send: (conversation, card) => forwarded.push({ conversation, card: JSON.stringify(card) }),
+    presence: () => presence,
+    attached: () => true,
+    now,
+    limits: P2_DEFAULTS,
+  });
   const delivery = new DeliveryService({
     store,
     publish,
@@ -74,7 +87,7 @@ async function setup() {
   };
   const lastSystem = (sessionId: string) => db().db.get<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id DESC LIMIT 1`, sessionId)?.body;
   const allTodos = () => db().todos.allOpen();
-  return { todos, delivery, interrupts, phone, origins, groups, presence, personal, project, personalSession, projectSession, groupConv, say, lastSystem, allTodos, advance: (ms: number) => (nowMs += ms), setNow: (d: Date) => (nowMs = d.getTime()) };
+  return { todos, delivery, interrupts, phone, origins, groups, forwarded, presence, personal, project, personalSession, projectSession, groupConv, say, lastSystem, allTodos, advance: (ms: number) => (nowMs += ms), setNow: (d: Date) => (nowMs = d.getTime()) };
 }
 
 describe('宿主先认（零模型）', () => {
@@ -117,6 +130,44 @@ describe('宿主先认（零模型）', () => {
     expect(allTodos()[1]).toMatchObject({ title: '开会', workspaceId: project.id, notify: 'group', originConversationId: groupConv.id });
     // 群里说的完成之类不认（可能在跟同事说话）
     expect(say(projectSession, '去医院复诊做完了', 'feishu')).toEqual({ handled: false });
+  });
+
+  it('对话接着群：你在桌面上说的那句，回执只留在桌面，不发到群；群里说的照旧回到群；接着单聊的桌面回执照旧转到单聊（监督审 f35801d E1）', async () => {
+    const { say, projectSession, personalSession, groupConv, forwarded, lastSystem } = await setup();
+    const fresh = db().channels.getConversation(groupConv.id)!;
+    db().channels.setConversation(fresh.id, fresh.version, { groupAllowed: true, defaultWorkspaceId: fresh.defaultWorkspaceId });
+    const desk = (text: string) => {
+      forwarded.length = 0;
+      expect(say(projectSession, text).handled).toBe(true);
+      return forwarded.filter((f) => f.conversation.kind === 'group');
+    };
+    expect(desk('提醒我明天下午三点去医院复诊')).toEqual([]);
+    expect(lastSystem(projectSession)).toContain('去医院复诊');
+    // 改待办、对上多条这几种回执也一样
+    expect(desk('记一下发版说明')).toEqual([]);
+    expect(db().todos.allOpen().map((t) => t.title)).toContain('发版说明');
+    expect(desk('发版说明做完了')).toEqual([]);
+    expect(lastSystem(projectSession)).toContain('标成完成了');
+    expect(desk('记一下改接口文档')).toEqual([]);
+    expect(desk('记一下改部署文档')).toEqual([]);
+    expect(desk('文档做完了')).toEqual([]);
+    expect(lastSystem(projectSession)).toContain('对上了 2 条');
+    // 桌面上的那条照样署名 PalDock（speaker），只是不带转发的来源
+    const row = db().db.get<{ source: string | null; speaker: string | null }>(`SELECT source, speaker FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id DESC LIMIT 1`, projectSession);
+    expect(row).toEqual({ source: null, speaker: 'paldock' });
+
+    forwarded.length = 0;
+    expect(say(projectSession, '提醒我明天下午四点开会', 'feishu').handled).toBe(true);
+    expect(forwarded.map((f) => f.conversation.id)).toEqual([groupConv.id]);
+
+    const ref = { provider: 'telegram' as const, account: 'bot', tenant: '', chatId: 'c1', threadKey: '', kind: 'dm' as const };
+    const account = db().channels.upsertAccount(ref, 'u1', '我');
+    if (account.status !== 'active') db().channels.setAccountStatus(account.id, account.version, 'active');
+    const dm = db().channels.upsertConversation(ref, account.id, '我');
+    db().channels.setMainSession(dm.id, personalSession);
+    forwarded.length = 0;
+    expect(say(personalSession, '提醒我明天下午五点取快递').handled).toBe(true);
+    expect(forwarded.map((f) => [f.conversation.id, f.card.includes('取快递')])).toEqual([[dm.id, true]]);
   });
 
   it('外部客户端说的、任务群里说的不认', async () => {

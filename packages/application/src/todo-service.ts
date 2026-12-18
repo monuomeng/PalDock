@@ -102,12 +102,15 @@ export class TodoService {
     if (!here || !personal) return NOT_HANDLED;
     const conversation = by === 'desktop' ? undefined : this.store.channels.conversationOfMainSession(sessionId);
     const group = conversation?.kind === 'group';
+    // 对话接着群、这句是你在桌面上说的：群里没看到这句，回执只留在桌面（监督审 f35801d E1）；接着单聊的照旧转过去
+    const deskOnly = by === 'desktop' && this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group';
+    const say = (text: string) => this.reply(sessionId, text, deskOnly);
     const now = this.now();
     if (!group) {
       const command = parseTodoCommand(text, now);
       if (command === 'ambiguous') return NOT_HANDLED;
       // 改已有待办的说法要对得上至少一条（或是「今天先做什么」）；对不上的照新待办认（「提醒我明天把报告做完」）
-      const handled = command ? this.command(sessionId, here.id === personal.id ? null : here, text, command, now) : NOT_HANDLED;
+      const handled = command ? this.command(say, here.id === personal.id ? null : here, text, command, now) : NOT_HANDLED;
       if (handled.handled) return handled;
     }
     const capture = captureTodo(text, now, { group });
@@ -123,7 +126,7 @@ export class TodoService {
       : capture.kind === 'remind'
         ? groupPersonalReceipt(capture, now)
         : '记下了，记在你的个人待办里。不对就直接说。';
-    this.reply(sessionId, receipt);
+    say(receipt);
     this.store.audit.append('host', 'todo.add', todo.id, 'ok');
     return { handled: true, note: '宿主记下了待办' };
   }
@@ -158,23 +161,23 @@ export class TodoService {
    * 对已有待办的固定说法。project：项目对话里只对这个项目的；个人空间里对全部（null）。
    * 说的词对不上返回没处理（调用方再看是不是一条新的）；对上多条宿主列出来，不改。
    */
-  private command(sessionId: string, project: WorkspaceRecord | null, text: string, command: TodoCommand, now: Date): Handled {
+  private command(say: (text: string) => void, project: WorkspaceRecord | null, text: string, command: TodoCommand, now: Date): Handled {
     const open = project === null ? this.store.todos.allOpen() : this.store.todos.openOf(project.id);
     if (command.op === 'today') {
       // 项目里今天这一份是空的：「今天先做什么」多半是问项目的活，交项目的协调助手
       if (project && this.todayOrder(open, now).length === 0) return NOT_HANDLED;
       const list = this.todayText(open, now, TODAY_LIMIT);
-      this.reply(sessionId, project ? `${list}\n只列了这个项目的，全部在个人空间看。` : list);
+      say(project ? `${list}\n只列了这个项目的，全部在个人空间看。` : list);
       return { handled: true, note: '宿主列出了今天的次序' };
     }
     // 「今天先做文档」只在个人空间和单聊认；项目对话、群里多半是指挥团队（监督复审 53f9df3 第 2 条）
-    if (command.op === 'first') return project ? NOT_HANDLED : this.first(sessionId, open, command.query, now);
+    if (command.op === 'first') return project ? NOT_HANDLED : this.first(say, open, command.query, now);
     // 项目对话里「完成周报」可能是让团队去做：只认说了已经做完的（带「了」或「已」）
     if (project && command.op === 'done' && !/[了已]/.test(text)) return NOT_HANDLED;
     const found = matchAll(open, command.query);
     if (found.length === 0) return NOT_HANDLED;
     if (found.length > 1) {
-      this.reply(sessionId, `对上了 ${found.length} 条：${found.map((t) => t.title).join('、')}。说全一点我再改。`);
+      say(`对上了 ${found.length} 条：${found.map((t) => t.title).join('、')}。说全一点我再改。`);
       return { handled: true, note: '宿主列出了对上的几条，没改' };
     }
     const todo = found[0]!;
@@ -184,11 +187,11 @@ export class TodoService {
       // 在等你确认的：你说做完了就是这次确认了，回到待办（和待办页的「确认完成」一样，监督复审 0bddd95 第 2 条）
       const confirmed = todo.status === 'waiting_confirm';
       if (confirmed) this.update(todo, { status: 'todo' });
-      this.reply(sessionId, this.doneToday(todo, recurring, now, confirmed));
+      say(this.doneToday(todo, recurring, now, confirmed));
       this.store.audit.append('host', 'todo.done_occurrence', todo.id, 'ok');
       return { handled: true, note: '宿主按周期提醒的这一次处理了，没标完成' };
     }
-    this.reply(sessionId, this.apply(todo, command, now));
+    say(this.apply(todo, command, now));
     this.store.audit.append('host', `todo.${command.op}`, todo.id, 'ok');
     return { handled: true, note: '宿主改了待办' };
   }
@@ -227,10 +230,10 @@ export class TodoService {
   }
 
   /** 「今天先做 X」：对上恰好一条待办或进行中的，排到今天的次序第一（原来手动排过的顺延），截止和重要不动。 */
-  private first(sessionId: string, open: TodoRecord[], query: string, now: Date): Handled {
+  private first(say: (text: string) => void, open: TodoRecord[], query: string, now: Date): Handled {
     const found = matchFirst(open, query);
     if (found.length > 1) {
-      this.reply(sessionId, `对上了 ${found.length} 条：${found.map((t) => t.title).join('、')}。说全一点我再改。`);
+      say(`对上了 ${found.length} 条：${found.map((t) => t.title).join('、')}。说全一点我再改。`);
       return { handled: true, note: '宿主列出了对上的几条，没改' };
     }
     const todo = found[0];
@@ -241,7 +244,7 @@ export class TodoService {
     // 置顶的还排在它前面
     const ahead = this.todayOrder(open, now).findIndex((o) => o.id === todo.id);
     const where = ahead > 0 ? `排在置顶的 ${ahead} 条后面` : '排到今天最前了';
-    this.reply(sessionId, `好，今天先做「${todo.title}」，${where}。只改了今天的次序，截止和重要都没变。`);
+    say(`好，今天先做「${todo.title}」，${where}。只改了今天的次序，截止和重要都没变。`);
     this.store.audit.append('host', 'todo.first', todo.id, 'ok');
     return { handled: true, note: '宿主改了今天的次序' };
   }
@@ -341,8 +344,10 @@ export class TodoService {
     return after ? `${head}今天这次不提醒了，下次 ${whenText(after, now)} 照常提醒。${tail}` : `${head}今天这次不提醒了，之后没有要响的了。`;
   }
 
-  private reply(sessionId: string, text: string): void {
-    this.deps.publish(this.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE).events);
+  /** deskOnly：只留在桌面，外部聊天不转（source 为空、署名 PalDock，和审批对话里宿主的结果一样）。 */
+  private reply(sessionId: string, text: string, deskOnly = false): void {
+    const change = deskOnly ? this.store.messages.append(sessionId, 'system', text, null, null, null, 'paldock') : this.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE);
+    this.deps.publish(change.events);
   }
 
   // ---- 到点 ----
@@ -479,7 +484,8 @@ export class TodoService {
     if (todayOrder) this.deps.publish(this.store.todos.setDayPlan(localDate(now), todayOrder));
     if (settling) {
       this.store.audit.append('assistant', 'todo.confirmed_by_user_round', id, settling);
-      if (sessionId) this.reply(sessionId, SETTLE_DONE[settling](todo.title, reminder));
+      // 接着群的对话里能走到这里的只有你在桌面上那一轮（群里那一轮没有待办工具）：回执同样只留桌面
+      if (sessionId) this.reply(sessionId, SETTLE_DONE[settling](todo.title, reminder), this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group');
     }
     return { applied: true, id, version: record.version, receipt: this.stateText(record, now) };
   }
