@@ -97,4 +97,6 @@
   - 弯引号、长横线、看不见的字符不走放行规则，单独的 \r 当换行（e2011a9）。
   - 拦截类规则按三种读法认、git 子命令是变量的按推送、加 send-pack（cfbc61c、a231cd4）。
   - 去过引号的读法里推送、合并、改历史只认 git 子命令位置，提交说明开头写 push、merge、reset 的不误判（71516fc）。
+  - 有顺序地切词找 git 子命令，全局参数的值带空格或和参数分开写、子命令又加了引号的推送 / 合并 / 改历史照拦（8d0b91b）。
+  - 重定向到 /dev/null 不算碰项目外，只改识别碰外面那一处，放行规则不动（阶段二 review-copy 73aeced，监督线程定，claude/admin-ux 不带）。已知限制：PowerShell 里 2>/dev/null 不是空设备，当前盘有 \dev 目录时会留一个叫 null 的文件。
 - 那几个只改 admin-ux findings 的提交没拿过来：P5 分支上的 findings.md 比验收分支少几节，拿过来会冲突；master 合并时一起进。
