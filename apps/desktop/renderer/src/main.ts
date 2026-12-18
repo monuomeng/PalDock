@@ -18,6 +18,7 @@ import { settingsView } from './views/settings.js';
 import { promptsView } from './views/prompts.js';
 import { taskDetailView } from './views/task-detail.js';
 import { tasksView } from './views/tasks.js';
+import { todosView } from './views/todos.js';
 
 const $ = (id: string) => document.getElementById(id)!;
 let connected = false;
@@ -156,6 +157,8 @@ async function buildView(route: Route): Promise<BuiltView> {
       return plain(tasksView(undefined, route.workspaceId));
     case 'new':
       return plain(newTaskView(route.fromTaskId));
+    case 'todos':
+      return plain(todosView(scheduleRender));
     case 'settings':
       return plain(route.page === 'prompts' ? promptsView(scheduleRender) : settingsView(scheduleRender, route.advanced));
     case 'project':
@@ -309,6 +312,8 @@ function isRelevant(event: PersistentEvent): boolean {
   if (route.view === 'settings') return route.page === 'main' && (isSettingsEvent(event) || event.type === 'focus.changed' || event.type === 'project.settings_changed' || event.type === 'agent.profile_changed');
   if (route.view === 'project') return isSettingsEvent(event) || event.type === 'cleanup.changed' || event.type === 'process.changed' || event.type === 'project.settings_changed' || event.type === 'workspace.agent_override_changed' || event.type === 'agent.profile_changed' || event.type === 'workspace.mode_changed';
   if (route.view === 'auto') return event.type === 'auto.decided';
+  // 待办页（P5-01）：待办改了、提醒到点了、交办的任务状态变了
+  if (route.view === 'todos') return event.type === 'todo.changed' || event.type === 'todo.reminded' || event.type === 'task.status_changed';
   // 用量页不跟事件重绘：看着的数字不跳，切范围或重新打开时取最新的
   if (route.view === 'usage') return false;
   if (route.view !== 'task') return LIST_EVENTS.has(event.type);

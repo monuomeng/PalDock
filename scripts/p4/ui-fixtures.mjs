@@ -628,7 +628,35 @@ const usageFixtures = {
     usageRow(null, '执行器默认（没回报具体模型）', usageTotals(6, 212_400, 16_900, 220_000, null, 0, 3), { workspaceId: null }),
   ]),
 };
-export const fixtures = { 'task.get': taskDetail, 'task.get:task-proc': procDetail, 'process.list:w1': [procs.web, procs.stuck, procs.job], 'process.list': [], 'process.stop': procs.web, 'task.get:task-au00': au00Detail, 'task.get:task-mention': mentionDetail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'run.get': singleRun0, 'task.get:task-kick': kickWaitingDetail, 'task.get:task-kick2': kickStartedDetail, 'task.get:task-kick3': kickAskingDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, ...usageFixtures, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
+// 待办页（P5-01）：编的事，长标题、长备注、项目名、逾期、周期、等你确认、交办失败的任务、错过的提醒都有
+const todoItem = (id, title, extra = {}) => ({ id, version: 1, title, note: null, status: 'todo', statusText: '待办', importance: 2, project: null, plannedText: null, dueText: null, overdue: false, remindText: null, repeatText: null, pinned: false, needsConfirm: true, waitingOn: null, nextStep: null, reasons: [], task: null, closedText: null, ...extra });
+export const todoBoard = {
+  now: '2026-12-17（周四）15:00，本机时间',
+  today: [
+    todoItem('td1', '整理第四季度报销单据，把出差的火车票、住宿发票和打车记录按项目分开，周五前交给财务', { pinned: true, importance: 3, dueText: '12 月 18 日（周五）18:00', reasons: ['你置顶的', '明天截止', '标了重要'], note: '酒店发票还缺一张，先找前台补开；打车记录从手机里导出' }),
+    todoItem('td2', '吃药', { repeatText: '每天 21:00', remindText: '12 月 17 日（周四）21:00', reasons: ['今天 21:00 提醒'] }),
+    todoItem('td3', '给房东回消息', { dueText: '12 月 16 日（周三）12:00', overdue: true, reasons: ['已过截止'] }),
+    todoItem('td4', '首页导航改成两级菜单', { status: 'doing', statusText: '进行中', project: '官网改版', reasons: ['从 12 月 15 日（周一）推过来的'], task: { id: 'task1', title: '首页导航改成两级菜单', status: 'failed', text: '失败了，等你定', attention: true } }),
+    todoItem('td5', '买牛奶'),
+  ],
+  confirm: [todoItem('td6', '核对体检报告里的几项指标，看要不要复查', { status: 'waiting_confirm', statusText: '等你确认', task: { id: 'task3', title: '整理体检报告要点', status: 'succeeded', text: '做成了', attention: false } })],
+  upcoming: [
+    todoItem('td7', '交房租', { remindText: '12 月 20 日（周日）09:00' }),
+    todoItem('td8', '订春节回家的机票', { plannedText: '12 月 22 日（周二）', importance: 3 }),
+    todoItem('td9', '周会', { repeatText: '每周一 10:00', remindText: '12 月 21 日（周一）10:00', project: '博客' }),
+  ],
+  undated: [todoItem('td10', '学吉他', { status: 'postponed', statusText: '延期' }), todoItem('td11', '等小王把合同扫描件发过来', { status: 'waiting_others', statusText: '等别人', waitingOn: '小王' })],
+  closed: [
+    todoItem('td12', '寄快递', { status: 'done', statusText: '完成', closedText: '12 月 17 日（周四）11:20 完成' }),
+    todoItem('td13', '取消健身房年卡续费', { status: 'cancelled', statusText: '取消', closedText: '12 月 16 日（周三）19:05 取消' }),
+  ],
+  missed: [
+    { todoId: 'td14', title: '交税', text: '错过 12 月 15 日（周一）16:00', important: true, open: true },
+    { todoId: 'td2', title: '吃药', text: '错过 2 次，最近 12 月 16 日（周三）21:00', important: false, open: true },
+    { todoId: 'td12', title: '寄快递', text: '错过 12 月 16 日（周三）09:00', important: false, open: false },
+  ],
+};
+export const fixtures = { 'task.get': taskDetail, 'task.get:task-proc': procDetail, 'process.list:w1': [procs.web, procs.stuck, procs.job], 'process.list': [], 'process.stop': procs.web, 'task.get:task-au00': au00Detail, 'task.get:task-mention': mentionDetail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'run.get': singleRun0, 'task.get:task-kick': kickWaitingDetail, 'task.get:task-kick2': kickStartedDetail, 'task.get:task-kick3': kickAskingDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, ...usageFixtures, 'todo.board': todoBoard, 'todo.act': { receipt: '好，「买牛奶」标成完成了；提醒也停了。' }, 'todo.add': { added: true, receipt: '记下了：买牛奶（记在个人待办）。' }, 'todo.delegate': { receipt: '交给项目「官网改版」了。', taskId: 'task1' }, 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], lastSummary: null },
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes },
   'external.list': [], 'agent.overrides': [],

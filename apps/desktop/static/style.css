@@ -933,3 +933,54 @@ table.usage-rows td .tag { margin-left: 6px; }
   .sh-op-why { grid-column: 1 / -1; }
   .sh-fields.two { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* 待办页（P5-01）：四栏在宽窗口并排，窄了两栏、再窄一栏；长标题、长备注换行，不截断 */
+.todo-page { max-width: 1400px; }
+.todo-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.todo-add { display: flex; gap: 8px; align-items: center; max-width: 52em; }
+main .todo-add input { flex: 1 1 auto; min-width: 0; }
+.todo-notice { min-height: 1.4em; margin: 6px 0 4px; font-size: 13px; color: var(--accent); }
+.todo-notice.error { color: var(--danger); }
+.todo-missed summary { cursor: pointer; font-weight: 600; }
+.todo-missed ul { margin: 8px 0 0; padding: 0; list-style: none; }
+.todo-missed li { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 3px 0; }
+.todo-missed li.done .todo-missed-title { color: var(--muted); text-decoration: line-through; }
+.todo-board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; align-items: start; margin-top: 8px; }
+@media (max-width: 1180px) { .todo-board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 720px) { .todo-board { grid-template-columns: minmax(0, 1fr); } }
+.todo-col { min-width: 0; padding: 10px 12px 12px; border-radius: var(--radius); background: var(--canvas); }
+.todo-col h3 { display: flex; align-items: center; gap: 8px; margin: 0; }
+.todo-count { font-size: 12px; font-weight: 600; color: var(--muted); }
+.todo-col-hint { margin: 2px 0 8px; font-size: 12px; }
+.todo-col h4 { margin: 4px 0 6px; color: var(--warn-fg); }
+.todo-confirm { margin-bottom: 10px; }
+.todo-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.todo-ordered { counter-reset: todo; }
+.todo-ordered > li { counter-increment: todo; display: flex; gap: 6px; }
+.todo-ordered > li::before { content: counter(todo) "."; flex: none; width: 1.4em; padding-top: 10px; font-weight: 600; color: var(--muted); text-align: right; }
+.todo-ordered > li > .todo-card { flex: 1 1 auto; }
+.todo-card { min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); }
+.todo-card.closed { background: var(--panel); }
+.todo-card.closed .todo-title { color: var(--muted); }
+.todo-title-row { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; }
+.todo-title { flex: 1 1 100%; font-weight: 600; overflow-wrap: anywhere; }
+.todo-title-row .tag { max-width: 100%; }
+.tag.warn { background: var(--warn-bg); color: var(--warn-fg); }
+.todo-note { margin: 4px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; }
+.todo-facts { margin: 6px 0 0; padding: 0; list-style: none; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.todo-facts:empty { display: none; }
+.todo-reason { color: var(--fg); }
+.todo-overdue { color: var(--danger); font-weight: 600; }
+.todo-task { margin: 6px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+.todo-task.attention { padding: 4px 8px; border-radius: var(--radius-sm); background: var(--warn-bg); color: var(--warn-fg); }
+.todo-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.todo-actions button { min-height: 28px; padding: 2px 12px; font-size: 13px; }
+main .todo-snooze select { display: inline-block; width: auto; min-height: 28px; padding: 2px 8px; font-size: 13px; }
+main .todo-snooze input { display: inline-block; width: auto; margin-top: 4px; font-size: 13px; }
+.todo-more { flex: 1 1 100%; font-size: 13px; }
+.todo-more summary { cursor: pointer; color: var(--accent); width: fit-content; }
+.todo-more-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+main .todo-more-row input[type="date"] { display: inline-block; width: auto; padding: 3px 8px; font-size: 13px; }
+.todo-delegate { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.todo-delegate .hint { margin: 0; font-size: 12px; }
+main .todo-delegate select, main .todo-delegate textarea { width: 100%; font-size: 13px; }

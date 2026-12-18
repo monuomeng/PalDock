@@ -1,5 +1,5 @@
 /**
- * 基于 hash 的路由：#/attention[?ws=&type=&focus=unconfirmed]、#/chat[?ws=|session=|task=][&action=<卡片>]、#/tasks[?ws=]、#/new[?from=<taskId>]、#/settings[?tier=advanced|/prompts]、#/task/<id>?run=<runId>&approval=<approvalId>&ws=<项目>。
+ * 基于 hash 的路由：#/attention[?ws=&type=&focus=unconfirmed]、#/todos、#/chat[?ws=|session=|task=][&action=<卡片>]、#/tasks[?ws=]、#/new[?from=<taskId>]、#/settings[?tier=advanced|/prompts]、#/task/<id>?run=<runId>&approval=<approvalId>&ws=<项目>。
  * 重启或刷新后同一个地址仍能定位到同一对象（对象都在服务端持久化）。
  */
 export type Route =
@@ -7,6 +7,7 @@ export type Route =
   | { view: 'auto'; workspaceId: string | undefined }
   | { view: 'chat'; workspaceId: string | undefined; sessionId: string | undefined; taskId: string | undefined; reply?: number | undefined; action?: string | undefined }
   | { view: 'tasks'; workspaceId: string | undefined }
+  | { view: 'todos' }
   | { view: 'new'; fromTaskId: string | undefined }
   | { view: 'settings'; page: 'main' | 'prompts'; advanced?: boolean }
   | { view: 'project'; workspaceId: string | undefined }
@@ -46,6 +47,7 @@ export function currentRoute(): Route {
     return { view: 'chat', workspaceId: q.get('ws') ?? undefined, sessionId: q.get('session') ?? undefined, taskId: q.get('task') ?? undefined, ...(Number.isInteger(reply) && reply > 0 ? { reply } : {}), ...(action ? { action } : {}) };
   }
   if (parts[0] === 'new') return { view: 'new', fromTaskId: new URLSearchParams(query).get('from') ?? undefined };
+  if (parts[0] === 'todos') return { view: 'todos' };
   if (parts[0] === 'tasks') return { view: 'tasks', workspaceId: new URLSearchParams(query).get('ws') ?? undefined };
   if (parts[0] === 'settings') return { view: 'settings', page: parts[1] === 'prompts' ? 'prompts' : 'main', ...(new URLSearchParams(query).get('tier') === 'advanced' ? { advanced: true } : {}) };
   const q = new URLSearchParams(query);
