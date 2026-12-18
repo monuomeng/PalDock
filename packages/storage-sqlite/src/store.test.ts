@@ -507,12 +507,63 @@ describe('迁移与备份', () => {
     db.run(`INSERT INTO workspaces (id, name, root_path, created_at) VALUES ('w', 'n', 'D:/p', 't')`);
     db.run(`INSERT INTO tasks (id, workspace_id, title, status, created_at, updated_at) VALUES ('t', 'w', '旧任务', 'running', 't', 't')`);
     db.run(`INSERT INTO subtasks (id, task_id, role, goal, status, created_at, updated_at) VALUES ('s', 't', 'researcher', 'g', 'succeeded', 't', 't')`);
-    const result = await migrate(db, { backupDir: join(dir, 'backups'), now });
+    // 只升到 066（之后的迁移各有自己的用例），断言不变
+    const result = await migrate(db, { backupDir: join(dir, 'backups'), now, migrations: MIGRATIONS.filter((m) => m.version <= 66) });
     expect(result).toMatchObject({ from: 65, to: 66 });
     expect(result.backupPath).toBeDefined();
     expect(db.get(`SELECT status, requirement_checked_version AS v, requirement_check_verdict AS verdict FROM subtasks`)).toEqual({ status: 'succeeded', v: null, verdict: null });
     db.run(`UPDATE subtasks SET requirement_checked_version = 3, requirement_check_verdict = 'still_valid'`);
     expect(() => db.run(`UPDATE subtasks SET requirement_check_verdict = 'maybe'`)).toThrow(/CHECK/);
+    db.close();
+  });
+
+  // P5-00：067 只新建四张表，旧表和旧数据不动
+  it('066 的库升级到 067：先备份，原有行不动，多出待办四张表，都是空的', async () => {
+    const db = Database.open(join(dir, 'paldock.db'));
+    await migrate(db, { now, migrations: MIGRATIONS.filter((m) => m.version <= 66) });
+    db.run(`INSERT INTO workspaces (id, name, root_path, created_at) VALUES ('w', 'n', 'D:/p', 't')`);
+    db.run(`INSERT INTO tasks (id, workspace_id, title, status, created_at, updated_at) VALUES ('t', 'w', '旧任务', 'running', 't', 't')`);
+    const tables = () => db.all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).map((r) => r.name);
+    const before = tables();
+    const result = await migrate(db, { backupDir: join(dir, 'backups'), now, migrations: MIGRATIONS.filter((m) => m.version <= 67) });
+    expect(result).toMatchObject({ from: 66, to: 67 });
+    expect(result.backupPath).toBeDefined();
+    expect(tables().filter((t) => !before.includes(t))).toEqual(['day_plans', 'todo_fires', 'todo_triggers', 'todos']);
+    expect(db.get(`SELECT title, status FROM tasks`)).toEqual({ title: '旧任务', status: 'running' });
+    for (const t of ['todos', 'todo_triggers', 'todo_fires', 'day_plans']) expect(db.get(`SELECT count(*) AS n FROM ${t}`)).toEqual({ n: 0 });
+    db.close();
+  });
+
+  it('067 待办四张表：缺省值、只认契约里的值、真删时提醒和到点记录跟着删、任务删了只断开关联', async () => {
+    const db = Database.open(join(dir, 'paldock.db'));
+    await migrate(db, { now });
+    db.run(`INSERT INTO workspaces (id, name, root_path, created_at) VALUES ('w', 'n', 'D:/p', 't')`);
+    db.run(`INSERT INTO tasks (id, workspace_id, title, status, created_at, updated_at) VALUES ('t', 'w', '任务', 'running', 't', 't')`);
+    const addTodo = (id: string, extra = '') => db.run(`INSERT INTO todos (id, workspace_id, title, source, created_at, updated_at${extra ? ', linked_task_id' : ''}) VALUES (?, 'w', '复诊', 'desk', 't', 't'${extra ? ", 't'" : ''})`, id);
+    addTodo('a', 'linked');
+    expect(db.get(`SELECT status, importance, needs_confirm AS nc, notify, version FROM todos`)).toEqual({ status: 'todo', importance: 2, nc: 1, notify: 'me', version: 1 });
+    expect(() => db.run(`UPDATE todos SET status = 'open'`)).toThrow(/CHECK/);
+    expect(() => db.run(`UPDATE todos SET importance = 4`)).toThrow(/CHECK/);
+    expect(() => db.run(`UPDATE todos SET notify = 'all'`)).toThrow(/CHECK/);
+    expect(() => db.run(`UPDATE todos SET title = ''`)).toThrow(/CHECK/);
+    expect(() => db.run(`INSERT INTO todos (id, workspace_id, title, source, created_at, updated_at) VALUES ('x', 'no-such', 't', 'desk', 't', 't')`)).toThrow(/引用的对象不存在|FOREIGN KEY/);
+    // 一次性要 fire_at、不要 rule；周期要 rule（JSON）
+    expect(() => db.run(`INSERT INTO todo_triggers (id, todo_id, kind, created_at, updated_at) VALUES ('g0', 'a', 'once', 't', 't')`)).toThrow(/CHECK/);
+    expect(() => db.run(`INSERT INTO todo_triggers (id, todo_id, kind, rule, created_at, updated_at) VALUES ('g0', 'a', 'recurring', 'not json', 't', 't')`)).toThrow(/CHECK/);
+    db.run(`INSERT INTO todo_triggers (id, todo_id, kind, fire_at, next_fire_at, created_at, updated_at) VALUES ('g1', 'a', 'once', 'f', 'f', 't', 't')`);
+    db.run(`INSERT INTO todo_triggers (id, todo_id, kind, rule, created_at, updated_at) VALUES ('g2', 'a', 'recurring', '{"every":"day","at":"09:00"}', 't', 't')`);
+    db.run(`INSERT INTO todo_fires (trigger_id, fire_at, todo_id, created_at) VALUES ('g1', 'f', 'a', 't')`);
+    // 同一次到点只有一行
+    expect(() => db.run(`INSERT INTO todo_fires (trigger_id, fire_at, todo_id, created_at) VALUES ('g1', 'f', 'a', 't')`)).toThrow(/对象已存在|UNIQUE/);
+    expect(db.run(`INSERT OR IGNORE INTO todo_fires (trigger_id, fire_at, todo_id, created_at) VALUES ('g1', 'f', 'a', 't')`)).toBe(0);
+    expect(db.get(`SELECT status FROM todo_fires`)).toEqual({ status: 'pending' });
+    db.run(`INSERT INTO day_plans (date, todo_id, rank) VALUES ('2026-12-16', 'a', 1)`);
+    // 任务删了：待办留着，只断开关联
+    db.run(`DELETE FROM tasks WHERE id = 't'`);
+    expect(db.get(`SELECT linked_task_id AS t FROM todos`)).toEqual({ t: null });
+    // 真删：三张跟着删
+    db.run(`DELETE FROM todos WHERE id = 'a'`);
+    for (const t of ['todo_triggers', 'todo_fires', 'day_plans']) expect(db.get(`SELECT count(*) AS n FROM ${t}`)).toEqual({ n: 0 });
     db.close();
   });
 

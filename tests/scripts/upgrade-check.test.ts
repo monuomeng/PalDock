@@ -74,6 +74,25 @@ describe('只测升级的脚本（打包前在设备上跑）', () => {
     expect(approvalLine({ role: {}, solo: {} })).toBe('审批严格度（库里留着的）：角色设置 没有；单人设置 没有');
   });
 
+  // P5-00：0.4.0（第 66 版）的数据升到 067，只多出待办四张空表，原有表的行数一张都不变
+  it('第 66 版的库升到当前版：新增待办四张表（都是空的），原有表行数不变、没有表没了', async () => {
+    const data = temp();
+    const db = Database.open(join(data, 'paldock.db'));
+    await migrate(db, { migrations: MIGRATIONS.filter((m) => m.version <= 66) });
+    db.run(`INSERT INTO workspaces (id, name, root_path, created_at) VALUES ('ws_1', '编的项目', ?, '2026-11-01T00:00:00.000Z')`, join(data, 'repo'));
+    db.run(`INSERT INTO workspaces (id, name, root_path, created_at, kind) VALUES ('ws_p', '个人空间', ?, '2026-11-01T00:00:00.000Z', 'personal')`, join(data, 'personal'));
+    db.run(`INSERT INTO audit_log (at, actor, action, target, result) VALUES ('2026-11-01T00:00:00.000Z', 'user', 'test', 't1', 'ok')`);
+    db.close();
+    const r = await upgradeCopy(data, temp(), deps);
+    expect(r).toMatchObject({ before: { version: 66 }, after: { version: latestMigration }, upToDate: true, error: null, sourceUnchanged: true, migration: { from: 66, to: latestMigration } });
+    expect(r.backup.created).toBe(true);
+    // 只有迁移记录多了几行
+    expect(r.rows.changed).toEqual({ schema_migrations: { before: 66, after: latestMigration } });
+    expect(r.rows.dropped).toEqual([]);
+    expect(r.rows.added).toEqual({ day_plans: 0, todo_fires: 0, todo_triggers: 0, todos: 0 });
+    expect(outcome(r)).toMatchObject({ code: 0 });
+  });
+
   it('已经是当前版：不迁移、不备份，照样过', async () => {
     const data = temp();
     (await openStore(data)).close();

@@ -184,7 +184,7 @@
 | status | TEXT NOT NULL | pending（等投）/ delivered（交给投递了）/ missed（超过 12 小时，等进汇总）/ summarized（已进汇总） |
 | delivered_at | TEXT | |
 
-部分索引：`(status) WHERE status IN ('pending', 'missed')`。
+部分索引：`(status, fire_at) WHERE status IN ('pending', 'missed')`。delivered、summarized 的旧行留 30 天，跟着现有的保留期清；重启以后先处理 pending 的旧行，再算新到点的（监督 12-18 定）。
 
 现有的 deliveries 不是队列（没有「等投」的状态，类别只认 decision / result / blocker，表在 022 冻结），outbox 只管外部渠道的重发，所以到点先落这张表，再交给 DeliveryService（事项编号 `todo:<提醒编号>:<fire_at>`，类别按 result 走免打扰规则）。
 

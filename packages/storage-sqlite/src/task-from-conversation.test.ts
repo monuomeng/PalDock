@@ -1,7 +1,7 @@
 import type { PlanNodeInput } from '@paldock/contracts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openStore, type Store } from './index.js';
-import { migrate } from './migrations/index.js';
+import { MIGRATIONS, migrate } from './migrations/index.js';
 
 let clock = Date.parse('2026-12-03T08:00:00.000Z');
 let store: Store;
@@ -63,7 +63,8 @@ describe('任务从哪个对话提出（迁移 048）', () => {
     b.propose('新一版', first);
     // 退回 047：拿掉这一列和索引（以及后面的迁移），再升级一次
     store.db.raw.exec(`DROP INDEX tasks_from_conversation; ALTER TABLE tasks DROP COLUMN from_conversation_task_id; DROP TABLE user_profile; ALTER TABLE sessions DROP COLUMN fresh_requested; DROP TABLE role_prompts; ALTER TABLE project_role_settings DROP COLUMN source; ALTER TABLE project_role_settings DROP COLUMN source_task_id; ALTER TABLE project_role_settings DROP COLUMN source_at; DROP TABLE kickoff_questions; DROP TABLE kickoff_members; DROP TABLE kickoffs; ALTER TABLE project_agent_settings DROP COLUMN kickoff; ALTER TABLE subtasks DROP COLUMN requirement_check_verdict; ALTER TABLE subtasks DROP COLUMN requirement_checked_version; ALTER TABLE runs DROP COLUMN reply; ALTER TABLE mentions DROP COLUMN reply_message_id; ALTER TABLE runs DROP COLUMN kickoff; DROP TABLE hosted_processes; ALTER TABLE project_agent_settings DROP COLUMN hosted_limit; ALTER TABLE runs DROP COLUMN leftover; DROP TABLE saved_outputs; ALTER TABLE run_reviews DROP COLUMN decided_by; DROP TABLE user_actions; DROP TABLE event_wake_cursor; DROP TABLE mentions; DROP INDEX workspaces_one_personal; ALTER TABLE workspaces DROP COLUMN kind; DELETE FROM schema_migrations WHERE version >= 48;`);
-    expect((await migrate(store.db)).to).toBe(66);
+    // 只重放到 066（067 起的新表没拿掉，也不重放），断言不变
+    expect((await migrate(store.db, { migrations: MIGRATIONS.filter((m) => m.version <= 66) })).to).toBe(66);
     expect(fromOf(first)).toBe(a.session.taskId);
     for (const id of [direct, notFromChat, a.session.taskId, b.session.taskId]) expect(fromOf(id)).toBeNull();
   });
