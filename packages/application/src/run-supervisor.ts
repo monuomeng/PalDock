@@ -311,6 +311,8 @@ interface LiveRun {
   command?: { sinceMs: number; outputMs: number | null } | undefined;
   /** 执行器在问你（AskUserQuestion 已转到对话里、还没答）：从什么时候起（4.7 第 2 条）。 */
   askingSinceMs?: number | undefined;
+  /** 这一轮用过 PalDock 工具以外的工具（读文件、跑命令、联网……）或请过批：只在内存里，P5 待办「只认你本人」那条判用。 */
+  usedOtherTools?: true;
   /** 执行器开了这一轮（离开 starting）的时间：回执的「已用多久」从这里算，不含启动（AU-15）。 */
   runningAtMs?: number;
   worktree: string | undefined;
@@ -692,6 +694,15 @@ export class RunSupervisor {
     if (phase === 'start') live.command = { sinceMs: now, outputMs: null };
     else if (phase === 'output' && live.command) live.command.outputMs = now;
     else if (phase === 'end') live.command = undefined;
+  }
+
+  /**
+   * 这次 Run 到现在只用过 PalDock 工具吗（P5 待办：等你确认的改完成只认你本人直接说的那一轮）。
+   * 不在跑、或用过别的工具都返回 false：判不了就当用过。
+   */
+  onlyPaldockTools(runId: string): boolean {
+    const live = [...this.live.values()].find((l) => l.run.id === runId);
+    return !!live && !live.usedOtherTools;
   }
 
   /** 子任务正在跑的那次 Run（排队中的还没有 Run）。 */
@@ -1504,6 +1515,7 @@ export class RunSupervisor {
     const { store } = this.deps;
     const kind = activityOf(event, live.activity?.kind);
     if (kind) live.activity = { atMs: Date.now(), kind };
+    if ((event.type === 'tool_activity' && event.kind !== 'paldock') || event.type === 'file_written' || event.type === 'approval_request') live.usedOtherTools = true;
     switch (event.type) {
       case 'reasoning':
         return;

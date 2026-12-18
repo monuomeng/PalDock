@@ -251,6 +251,8 @@ export class LocalService {
         userActions: () => service.userActions,
         mentions: () => service.mentions,
         requirementReview: () => service.requirementReview,
+        todos: () => service.todos,
+        onlyPaldockTools: (runId) => service.supervisor?.onlyPaldockTools(runId) ?? false,
       });
       service.supervisor = new RunSupervisor({
         store,

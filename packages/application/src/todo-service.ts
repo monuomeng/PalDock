@@ -1,5 +1,5 @@
-import type { Card, PersistentEvent, StorePort, TodoRecord, TodoSource, WorkspaceRecord } from '@paldock/contracts';
-import { OPEN_TODO_STATUSES } from '@paldock/contracts';
+import type { Card, PersistentEvent, PersonalToolArgs, StorePort, TodoPatch, TodoRecord, TodoSource, WorkspaceRecord } from '@paldock/contracts';
+import { CodedError, OPEN_TODO_STATUSES } from '@paldock/contracts';
 import { captureReceipt, captureTodo, dayText, dueFire, localDate, nextFire, orderTodos, parseTodoCommand, whenText, type Capture, type TodoCommand } from '@paldock/domain';
 import type { DeliveryService } from './delivery.js';
 import { personalSpaceOf } from './personal-space.js';
@@ -238,6 +238,64 @@ export class TodoService {
     this.store.todos.markFires(fires, 'summarized');
   }
 
+  // ---- 个人空间那一轮协调助手的工具 ----
+
+  /** todo_add：记在个人空间，来源记成协调助手。 */
+  toolAdd(args: PersonalToolArgs<'todo_add'>): { id: string; version: number } {
+    const personal = personalSpaceOf(this.store);
+    if (!personal) throw new CodedError('unavailable', '个人空间还没建好');
+    const trigger = args.remindAt ? { kind: 'once' as const, fireAt: toIso(args.remindAt), rule: null, nextFireAt: toIso(args.remindAt) } : null;
+    const change = this.store.todos.create(
+      { workspaceId: personal.id, title: args.title, note: args.note ?? null, plannedOn: args.plannedOn ?? null, dueAt: args.dueAt ? toIso(args.dueAt) : null, importance: args.importance ?? 2, source: 'assistant' },
+      trigger,
+    );
+    this.deps.publish(change.events);
+    return { id: change.record.id, version: change.record.version };
+  }
+
+  /**
+   * todo_update。mayConfirm：这一轮是你本人直接说的、到这时只用过待办工具（宿主判）。
+   * 不是的话，「等你确认」改完成、「要你验收」改成不要都不改，让协调助手问你一句。
+   */
+  toolUpdate(args: PersonalToolArgs<'todo_update'>, mayConfirm: boolean): { applied: true; id: string; version: number } | { applied: false; ask: string } {
+    const todo = this.store.todos.get(args.id);
+    if (!todo || !this.visibleToPersonal(todo)) throw new CodedError('not_found', '没有这条待办');
+    // 比契约多收一步：要你验收的待办（还没到「等你确认」）直接改完成也算确认
+    const confirming = (args.status === 'done' && (todo.status === 'waiting_confirm' || todo.needsConfirm)) || (args.needsConfirm === false && todo.needsConfirm);
+    if (confirming && !mayConfirm) return { applied: false, ask: `要把「${todo.title}」标成完成吗？（这件要你本人确认，问他一句，等他答）` };
+    const { id, version, remindAt, todayOrder, ...fields } = args;
+    const patch: TodoPatch = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+    if (patch.dueAt) patch.dueAt = toIso(patch.dueAt);
+    let record = todo;
+    if (Object.keys(patch).length) {
+      const change = this.store.todos.update(id, version, patch);
+      this.deps.publish(change.events);
+      record = change.record;
+    } else if (todo.version !== version) throw new CodedError('conflict', '这条待办刚被改过，请刷新');
+    if (remindAt) {
+      const trigger = this.store.todos.triggersOf(id).find((t) => t.nextFireAt !== null) ?? this.store.todos.triggersOf(id)[0];
+      if (trigger) this.store.todos.snooze(trigger.id, toIso(remindAt));
+      else this.store.todos.addTrigger(id, { kind: 'once', fireAt: toIso(remindAt), rule: null, nextFireAt: toIso(remindAt) });
+    }
+    if (todayOrder) this.store.todos.setDayPlan(localDate(this.now()), todayOrder);
+    if (confirming) this.store.audit.append('assistant', 'todo.confirmed_by_user_round', id, 'ok');
+    return { applied: true, id, version: record.version };
+  }
+
+  /** todo_list：没了结的个人待办（个人空间看全部）和宿主排好的今天的次序。 */
+  toolList(): { today: string; todos: Pick<TodoRecord, 'id' | 'version' | 'title' | 'status' | 'plannedOn' | 'dueAt' | 'importance' | 'needsConfirm' | 'waitingOn'>[] } {
+    const open = this.store.todos.allOpen();
+    return {
+      today: this.todayText(open, this.now()),
+      todos: open.map(({ id, version, title, status, plannedOn, dueAt, importance, needsConfirm, waitingOn }) => ({ id, version, title, status, plannedOn, dueAt, importance, needsConfirm, waitingOn })),
+    };
+  }
+
+  /** 个人空间看得到全部待办。 */
+  private visibleToPersonal(todo: TodoRecord): boolean {
+    return this.store.tasks.getWorkspace(todo.workspaceId) !== undefined;
+  }
+
   // ---- 交办的任务 ----
 
   onEvents(events: PersistentEvent[]): void {
@@ -264,6 +322,8 @@ export function matchOne(todos: TodoRecord[], query: string): TodoRecord | undef
   const part = todos.filter((t) => t.title.includes(query));
   return part.length === 1 ? part[0] : undefined;
 }
+
+const toIso = (at: string) => new Date(at).toISOString();
 
 const placeOf = (w: WorkspaceRecord) => (w.kind === 'personal' ? '个人待办' : `项目「${w.name}」`);
 

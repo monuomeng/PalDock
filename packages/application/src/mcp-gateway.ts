@@ -3,6 +3,11 @@ import {
   type AgentRole,
   CodedError,
   isMcpTool,
+  isPersonalTool,
+  PERSONAL_TOOLS,
+  personalToolDefinitions,
+  type PersonalToolArgs,
+  type PersonalToolName,
   MCP_TOOLS,
   mcpToolArgs,
   mcpToolEnabled,
@@ -28,6 +33,7 @@ import type { OutputService } from './output-service.js';
 import type { MentionService } from './mentions.js';
 import type { RequirementReviewService } from './requirement-review.js';
 import type { UserActionService } from './user-actions.js';
+import type { TodoService } from './todo-service.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { isPersonalSpace, personalRefusal, PERSONAL_BLOCKED_TOOLS } from './personal-space.js';
@@ -67,6 +73,10 @@ export interface McpGatewayDeps {
   mentions?: () => MentionService | undefined;
   /** 更正后已完成步骤的复核（决定 86）：review_requirement_change。 */
   requirementReview?: () => RequirementReviewService | undefined;
+  /** 个人待办（P5 第一片）：个人空间那一轮协调助手的 todo_add / todo_update / todo_list。 */
+  todos?: () => TodoService | undefined;
+  /** 这次 Run 到现在只用过 PalDock 工具吗（监管器按执行器报的工具判）；缺省时判不了，按用过算。 */
+  onlyPaldockTools?: (runId: string) => boolean;
   now?: () => number;
 }
 
@@ -88,6 +98,8 @@ const REPLY_ROUND_TOOLS: ReadonlySet<string> = new Set(['get_task', 'get_status'
 export class McpGateway {
   private readonly grants = new Map<string, Grant>();
   private readonly byRun = new Map<string, string>();
+  /** 每次 Run 调过的 PalDock 工具名（令牌作废时清掉）：等你确认的改完成要求这一轮只调过待办工具。 */
+  private readonly called = new Map<string, Set<string>>();
   private readonly now: () => number;
 
   constructor(private readonly deps: McpGatewayDeps) {
@@ -127,6 +139,7 @@ export class McpGateway {
     const key = this.byRun.get(runId);
     if (key) this.grants.delete(key);
     this.byRun.delete(runId);
+    this.called.delete(runId);
   }
 
   /** 握手：令牌无效或过期时返回 undefined，并写审计。 */
@@ -149,8 +162,10 @@ export class McpGateway {
 
   list(caller: McpCaller): McpToolDefinition[] {
     const tools = mcpToolsFor(caller.role, coordinatorEvalOn());
-    // 个人空间（AU-16）：派工、计划、进程这些工具不列出来
-    return this.inPersonalSpace(caller) ? tools.filter((t) => !PERSONAL_BLOCKED_TOOLS.has(t.name)) : tools;
+    if (!this.inPersonalSpace(caller)) return tools;
+    // 个人空间（AU-16）：派工、计划、进程这些工具不列出来；协调助手多出待办工具（P5）
+    const kept = tools.filter((t) => !PERSONAL_BLOCKED_TOOLS.has(t.name));
+    return caller.role === 'coordinator' ? [...kept, ...personalToolDefinitions()] : kept;
   }
 
   /** 这次 Run 在个人空间里（AU-16）。 */
@@ -170,6 +185,14 @@ export class McpGateway {
       throw new CodedError(code, message);
     };
     if (!this.stillValid(caller)) return deny('unauthorized', 'revoked', '这次 Run 已结束，令牌已作废');
+    // 这一轮之前调过的工具（不含这一次）：判「到调这个工具为止只用过待办工具」
+    const before = this.noteCall(caller.runId, tool);
+    if (isPersonalTool(tool)) {
+      if (caller.role !== 'coordinator' || !this.inPersonalSpace(caller)) return deny('unauthorized', 'personal_only', `${tool} 只在个人空间的对话里能用`);
+      const args = PERSONAL_TOOLS[tool].args.safeParse(rawArgs ?? {});
+      if (!args.success) return deny('bad_request', 'invalid_args', args.error.issues[0]?.message ?? '参数错误');
+      return this.guarded(caller, actor, tool, () => this.runPersonal(caller, tool, args.data as never, before));
+    }
     const evalOn = coordinatorEvalOn();
     if (!isMcpTool(tool) || !mcpToolEnabled(tool, evalOn)) return deny('bad_request', 'unknown_tool', `没有工具 ${tool}`);
     const spec = MCP_TOOLS[tool];
@@ -177,10 +200,14 @@ export class McpGateway {
     // 还在评估的参数（submit_result.needsUser）开关关着时不认：按未知字段拒绝
     const args = mcpToolArgs(tool, evalOn).safeParse(rawArgs ?? {});
     if (!args.success) return deny('bad_request', 'invalid_args', args.error.issues[0]?.message ?? '参数错误');
+    return this.guarded(caller, actor, tool, () => this.run(caller, tool, args.data as never));
+  }
+
+  /** 执行并记审计；主会话里协调助手的每次调用都计数：到软上限在结果里提醒收尾，超过硬上限这里就抛错。 */
+  private guarded(caller: McpCaller, actor: string, tool: string, execute: () => unknown): unknown {
     try {
-      // 主会话里协调助手的每次调用都计数：到软上限在结果里提醒收尾，超过硬上限这里就抛错
       const warning = caller.role === 'coordinator' ? this.deps.coordinator?.()?.onToolCall(caller.runId) : undefined;
-      const result = this.run(caller, tool, args.data as never);
+      const result = execute();
       // 异步的工具（提出计划要跑开工预检）：等结果出来再记审计、合并提醒
       if (result instanceof Promise) {
         return result.then(
@@ -203,6 +230,39 @@ export class McpGateway {
   private failed(actor: string, tool: string, runId: string, error: unknown): never {
     this.deps.store.audit.append(actor, `mcp.${tool}`, runId, `error:${error instanceof CodedError ? error.code : 'internal'}`);
     throw error;
+  }
+
+  /** 记下这次调用，返回这一轮在它之前调过的工具。 */
+  private noteCall(runId: string, tool: string): ReadonlySet<string> {
+    const seen = this.called.get(runId) ?? new Set<string>();
+    const before = new Set(seen);
+    this.called.set(runId, seen.add(tool.slice(0, 64)));
+    return before;
+  }
+
+  private runPersonal<N extends PersonalToolName>(caller: McpCaller, tool: N, args: PersonalToolArgs<N>, before: ReadonlySet<string>): unknown {
+    const todos = this.deps.todos?.();
+    if (!todos) throw new CodedError('unavailable', '待办功能没启动');
+    switch (tool) {
+      case 'todo_add':
+        return todos.toolAdd(args as PersonalToolArgs<'todo_add'>);
+      case 'todo_list':
+        return todos.toolList();
+      case 'todo_update':
+        return todos.toolUpdate(args as PersonalToolArgs<'todo_update'>, this.ownWordsOnly(caller, before));
+      default:
+        throw new CodedError('bad_request', `没有工具 ${tool}`);
+    }
+  }
+
+  /**
+   * 等你确认的改完成、要你验收的改成不要：只认这一轮是你本人直接说的一句话唤醒的，
+   * 且到这次调用为止只调过待办工具、没用过执行器自己的任何工具（读网页、读文件、跑命令都算）。判不了就不算。
+   */
+  private ownWordsOnly(caller: McpCaller, before: ReadonlySet<string>): boolean {
+    if (![...before].every(isPersonalTool)) return false;
+    if (!(this.deps.onlyPaldockTools?.(caller.runId) ?? false)) return false;
+    return this.deps.coordinator?.()?.ownWordsRound(caller.runId) ?? false;
   }
 
   private run<N extends McpToolName>(caller: McpCaller, tool: N, args: McpToolArgs<N>): unknown {

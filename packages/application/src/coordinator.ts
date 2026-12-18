@@ -1089,6 +1089,18 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
   }
 
   /**
+   * 这次 Run 是你本人直接说的一句话唤醒的吗（P5 待办：等你确认的改完成）。只认桌面或单聊里你打的字；
+   * 任务事件、群里、外部 MCP 客户端、任务群里的话都不算，判不了也不算。
+   */
+  ownWordsRound(runId: string): boolean {
+    const found = this.wakeOfRun(runId);
+    if (!found || found.wake.runId !== runId || found.wake.trigger !== 'user_message' || found.wake.messageId === null) return false;
+    const message = this.store.messages.get(found.wake.messageId);
+    if (!message || message.role !== 'user' || message.speaker !== null || message.source !== null || message.taskId !== null) return false;
+    return message.channel === null || this.store.channels.conversationOfMainSession(found.session.sessionId)?.kind === 'dm';
+  }
+
+  /**
    * 协调助手每调用一次工具计一次（模型请求次数的近似）：到软上限返回提醒；超过硬上限拒绝这次调用、中断这次 Run 并通知你。
    */
   onToolCall(runId: string): string | undefined {
