@@ -266,6 +266,10 @@ describe('通知规则', () => {
     const workNight = quiet('23:00', '07:00', { days: 'workday' });
     expect(quietWindowAt(workNight, local('2026-12-19 02:00'))).not.toBeNull();
     expect(quietWindowAt(workNight, local('2026-12-20 02:00'))).toBeNull();
+    // 周日夜里不算（周一凌晨也不在里面），周一夜里开始的算——回执照这个写（监督 12-18 B6）
+    expect(quietWindowAt(workNight, local('2026-12-20 23:30'))).toBeNull();
+    expect(quietWindowAt(workNight, local('2026-12-21 02:00'))).toBeNull();
+    expect(quietWindowAt(workNight, local('2026-12-21 23:30'))).not.toBeNull();
     expect(show(lastEndedWindow(workday, local('2026-12-21 08:00'))!.end)).toBe('2026-12-18 12:00');
   });
 

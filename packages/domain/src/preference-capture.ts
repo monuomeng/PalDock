@@ -124,10 +124,13 @@ export function capturePreference(raw: string, now: Date, place: PreferencePlace
 
 const SCOPE_WORDS: Record<PreferenceScope, string> = { session: '只在这个对话', project: '这个项目', long: '长期' };
 
-/** 规则的说法：「每周一到周五 09:00–12:00」「每天 23:00 到第二天 07:00」。 */
+/**
+ * 规则的说法：「每周一到周五 09:00–12:00 」「每天 23:00 到第二天 07:00 」；
+ * 工作日又跨午夜的把两头说清楚（监督 12-18 B6）：「周一到周五每天 23:00 到第二天 07:00，周五夜里算，周日夜里不算，」。
+ */
 function ruleSpan(rule: QuietRule): string {
-  const days = rule.days === 'workday' ? '每周一到周五' : '每天';
-  return rule.to <= rule.from ? `${days} ${rule.from} 到第二天 ${rule.to}` : `${days} ${rule.from}–${rule.to}`;
+  if (rule.to > rule.from) return `${rule.days === 'workday' ? '每周一到周五' : '每天'} ${rule.from}–${rule.to} `;
+  return rule.days === 'workday' ? `周一到周五每天 ${rule.from} 到第二天 ${rule.to}，周五夜里算，周日夜里不算，` : `每天 ${rule.from} 到第二天 ${rule.to} `;
 }
 
 const dayBefore = (at: Date) => localDate(atLocal(at.getFullYear(), at.getMonth(), at.getDate() - 1));
@@ -149,7 +152,7 @@ export function preferenceReceipt(c: PreferenceCapture, now: Date): string {
       rule.tier === 'silent'
         ? `完全静音（什么都不弹，${rule.to} 出摘要）`
         : `按安静工作处理（要你决定的事和结果先不弹，所有项目的阻塞照样叫你），${rule.to} 把压住的一起告诉你`;
-    return `记下了：${ruleSpan(rule)} ${what}${c.scope === 'project' ? '（只管这个项目的事）' : ''}。偏好页能改或删。`;
+    return `记下了：${ruleSpan(rule)}${what}${c.scope === 'project' ? '（只管这个项目的事）' : ''}。偏好页能改或删。`;
   }
   const until = c.validUntil ? `，到 ${dayText(dayBefore(c.validUntil), now)}为止` : '';
   const scope = c.kind === 'personal' ? '长期，只在个人空间用' : `${SCOPE_WORDS[c.scope]}${until}`;
