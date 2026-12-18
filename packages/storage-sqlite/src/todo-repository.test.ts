@@ -93,8 +93,9 @@ describe('提醒和到点记录（P5-03）', () => {
   it('投出去改 delivered，发 todo.reminded；再标一次不重发', () => {
     const { trigger, todo } = setup();
     store.todos.advance({ triggerId: trigger.id, fireAt: 'f1', status: 'pending', nextFireAt: null });
-    store.todos.markFires([{ triggerId: trigger.id, fireAt: 'f1' }], 'delivered');
-    store.todos.markFires([{ triggerId: trigger.id, fireAt: 'f1' }], 'delivered');
+    // 发出的事件交给调用方去发布：第一次一条，再标一次没有
+    expect(store.todos.markFires([{ triggerId: trigger.id, fireAt: 'f1' }], 'delivered').map((e) => e.type)).toEqual(['todo.reminded']);
+    expect(store.todos.markFires([{ triggerId: trigger.id, fireAt: 'f1' }], 'delivered')).toEqual([]);
     expect(store.todos.pendingFires()).toEqual([]);
     expect(store.db.all(`SELECT aggregate_id AS id, payload FROM events WHERE type = 'todo.reminded'`)).toEqual([{ id: todo.id, payload: JSON.stringify({ triggerId: trigger.id, fireAt: 'f1' }) }]);
   });

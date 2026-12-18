@@ -3,6 +3,7 @@ import {
   type Change,
   type NewTodo,
   type NewTodoTrigger,
+  type PersistentEvent,
   type TodoFireAdvance,
   type TodoFireRecord,
   type TodoPatch,
@@ -198,14 +199,16 @@ export class TodoRepository implements TodoStorePort {
     return this.db.all<TodoFireRecord>(SQL.missedFires);
   }
 
-  markFires(fires: Pick<TodoFireRecord, 'triggerId' | 'fireAt'>[], status: 'delivered' | 'summarized'): void {
-    this.db.transaction(() => {
+  markFires(fires: Pick<TodoFireRecord, 'triggerId' | 'fireAt'>[], status: 'delivered' | 'summarized'): PersistentEvent[] {
+    return this.db.transaction(() => {
       const at = this.clock.iso();
+      const events: PersistentEvent[] = [];
       for (const f of fires) {
         if (this.db.run(SQL.markFire, f.triggerId, f.fireAt, status, at) === 0 || status !== 'delivered') continue;
         const todoId = this.db.get<{ todoId: string }>(`SELECT todo_id AS todoId FROM todo_fires WHERE trigger_id = ? AND fire_at = ?`, f.triggerId, f.fireAt)!.todoId;
-        this.events.append(todoId, { type: 'todo.reminded', payload: { triggerId: f.triggerId, fireAt: f.fireAt } });
+        events.push(this.events.append(todoId, { type: 'todo.reminded', payload: { triggerId: f.triggerId, fireAt: f.fireAt } }));
       }
+      return events;
     });
   }
 

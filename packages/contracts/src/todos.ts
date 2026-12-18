@@ -1,3 +1,4 @@
+import type { PersistentEvent } from './events.js';
 import type { Change } from './storage.js';
 
 /**
@@ -122,7 +123,7 @@ export interface TodoStorePort {
   pendingFires(): TodoFireRecord[];
   /** 错过、还没进汇总的到点记录。 */
   missedFires(): TodoFireRecord[];
-  markFires(fires: Pick<TodoFireRecord, 'triggerId' | 'fireAt'>[], status: 'delivered' | 'summarized'): void;
+  markFires(fires: Pick<TodoFireRecord, 'triggerId' | 'fireAt'>[], status: 'delivered' | 'summarized'): PersistentEvent[];
   /** 今天的手动次序（只存你调过的）：todoId → rank。 */
   dayPlan(date: string): Map<string, number>;
   /** 整天的次序换成这一份（「今天先做 B」）。 */

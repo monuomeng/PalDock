@@ -217,7 +217,7 @@ export class TodoService {
         if (todo.notify === 'group' && todo.originConversationId) this.deps.toConversation(todo.originConversationId, { title: '到点提醒', tone: 'info', lines: [body], buttons: [] }, key);
         delivery.remind({ key, workspaceId: todo.workspaceId, sessionId: null, title: '到点提醒', body });
       }
-      this.store.todos.markFires([fire], 'delivered');
+      this.deps.publish(this.store.todos.markFires([fire], 'delivered'));
     }
   }
 
@@ -236,7 +236,7 @@ export class TodoService {
     const anyUrgent = sorted.some(urgent);
     const personal = personalSpaceOf(this.store);
     delivery.remind({ key: `todo-missed:${now.toISOString()}`, workspaceId: personal?.id ?? sorted[0]?.workspaceId ?? '', sessionId: null, title: '错过的提醒', body: lines.join('\n') }, !anyUrgent);
-    this.store.todos.markFires(fires, 'summarized');
+    this.deps.publish(this.store.todos.markFires(fires, 'summarized'));
   }
 
   // ---- 个人空间那一轮协调助手的工具 ----
