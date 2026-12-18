@@ -15,9 +15,11 @@ export interface ShellWords {
 }
 
 const SEPARATOR = /[\s;|&<>()]/;
+/** 有顺序地切词时，命令和命令之间（; | & ( ) 换行）放的记号。 */
+const BREAK = '\u0000';
 const GLOB = /[*?[\]{}]/;
 
-function split(command: string, escapes: boolean): ShellWords {
+function split(command: string, escapes: boolean, keepBreaks = false): ShellWords {
   const words: string[] = [];
   let uncertain = false;
   let word = '';
@@ -60,6 +62,7 @@ function split(command: string, escapes: boolean): ShellWords {
     }
     if (SEPARATOR.test(c)) {
       end();
+      if (keepBreaks && /[;|&()\r\n]/.test(c)) words.push(BREAK);
       continue;
     }
     if (c === '`') uncertain = true;
@@ -132,6 +135,52 @@ export function typographicReadings(command: string): string[] {
  * 全局参数照旧跳过，-C、-c 带的值是变量的（git -C $DIR status）不算。
  */
 export const gitVerbIsVariable = (text: string): boolean => /(?<![\w.-])git(?:\.exe)?(?:\s+-[Cc]\s+\S+|\s+(?!-[Cc]\s)--?[\w-]+(?:=\S+)?)*\s+[$%]/i.test(text);
+
+/** git 的全局参数里不带 = 时值是下一个词的。 */
+const GIT_OPTION_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
+const GIT_PROGRAM = /^git(?:\.exe)?$/i;
+/** 嵌在一个词里的命令（sh -c "…"、powershell -Command "…"）最多往里看几层。 */
+const GIT_NESTING = 3;
+
+export interface GitCall {
+  /** 子命令那个词（去过引号）；是变量或替换时以 $ 或 % 开头。 */
+  verb: string;
+  /** 子命令后面到这条命令结束的词，空格连起来。 */
+  rest: string;
+}
+
+/**
+ * 按 shell 规则切成有顺序的词，找出每个 git 调用的子命令（2026-12-18 监督线程定，拦截类规则的又一种读法，和别的读法取并集）：
+ * 程序名是 git / git.exe 的词（带路径的取最后一段），往后跳过全局参数（-C、-c、--git-dir、--work-tree、--namespace、--super-prefix、
+ * --config-env 不带 = 时连后面一个词一起跳，别的 - 开头的跳一个），停下的那个词就是子命令。两种反斜杠读法各走一遍，弯引号换直的也走；
+ * 带空白的词（引号里的一整句）再按同样办法看，最多三层。补的是值带空格、值和参数分开写又给子命令加了引号的：
+ * `& "git" "-C" "D:\My Projects\app" "push"`、`git --git-dir .git 'push'`。
+ */
+export function gitCallsOf(command: string): GitCall[] {
+  const calls: GitCall[] = [];
+  const visit = (text: string, depth: number) => {
+    for (const reading of new Set([text, typographic(text)])) {
+      for (const escapes of [true, false]) {
+        const { words } = split(escapes ? reading.replace(/\\\r?\n/g, '') : reading, escapes, true);
+        words.forEach((word, i) => {
+          if (depth < GIT_NESTING && /\s/.test(word)) visit(word, depth + 1);
+          if (!GIT_PROGRAM.test(word.split(/[\\/]/).pop() ?? '')) return;
+          let at = i + 1;
+          while (at < words.length && words[at] !== BREAK && words[at]!.startsWith('-')) at += GIT_OPTION_WITH_VALUE.has(words[at]!) ? 2 : 1;
+          const verb = words[at];
+          if (verb === undefined || verb === BREAK) return;
+          const end = words.indexOf(BREAK, at + 1);
+          calls.push({ verb, rest: words.slice(at + 1, end === -1 ? undefined : end).join(' ') });
+        });
+      }
+    }
+  };
+  visit(command, 0);
+  return calls;
+}
+
+/** 子命令是变量或替换（$G、${X:-push}、$(…)、%V%）。 */
+export const gitVerbUnknown = (call: GitCall): boolean => /^[$%]/.test(call.verb);
 
 /** 两种反斜杠读法切出来的词合在一起（去重）；任一读法说不准就是说不准。 */
 export function shellWords(command: string): ShellWords {

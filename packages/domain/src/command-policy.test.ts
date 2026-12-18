@@ -288,6 +288,26 @@ describe('拦截类规则按三种读法认（2026-12-18 监督线程定：原�
     // 原文读法照旧宽松，这两种原来就拦，不在这次范围
     for (const c of ['git commit -m "fix push"', 'grep -rn "git push" docs']) expect(classifyCommand(c, ctx), c).toBe('push_remote');
   });
+  it('有顺序地切词找 git 子命令：全局参数的值带空格、和参数分开写，子命令又加了引号的照拦（2026-12-18 监督线程复审 71516fc）', () => {
+    const cases: [string, string][] = [
+      ["git --git-dir .git 'push'", 'push_remote'], ["git --work-tree . 'push'", 'push_remote'], ["git --namespace x 'push'", 'push_remote'], ["git -C 'sub dir' 'push'", 'push_remote'],
+      ['git -C "sub dir" pu""sh', 'push_remote'], ["git -C sub\\ dir 'push'", 'push_remote'], ["git -c 'user.name=a b' 'push'", 'push_remote'], [`"C:\\Program Files\\Git\\cmd\\git.exe" 'push'`, 'push_remote'],
+      ['& "git" "-C" "D:\\My Projects\\app" "push"', 'push_remote'], [`sh -c "git -C 'sub dir' 'push'"`, 'push_remote'], [`powershell -Command "& 'git' -C 'D:\\a b' 'push'"`, 'push_remote'],
+      ["git --super-prefix x 'send-pack' origin", 'push_remote'], ["git --config-env a=B 'push'", 'push_remote'], ["git -C 'sub dir' $G origin", 'push_remote'],
+      ["git --git-dir .git 'merge' x", 'merge_branch'], ["git -C 'sub dir' 're'set --hard", 'rewrite_git_history'], ["git --work-tree . 'rebase' main", 'rewrite_git_history'],
+    ];
+    for (const [c, kind] of cases) {
+      expect(classifyCommand(c, ctx), JSON.stringify(c)).toBe(kind);
+      expect(isGitWrite(c), JSON.stringify(c)).toBe(true);
+    }
+    expect(isGitWrite("git -C 'sub dir' 'commit' -m x")).toBe(true);
+    expect(isGitWrite("git -C 'sub dir' 'stash' list")).toBe(false);
+    // 子命令前面的词都是全局参数的值，后面的参数、提交说明里的词不算子命令
+    for (const c of ["git -C 'sub dir' status", 'git -C "sub dir" log --grep "push"', "git --git-dir .git commit -m 'push later'", "git -C 'sub dir' commit -m \"merge 两处\""]) {
+      expect(classifyCommand(c, ctx), c).toBe('run_command_in_worktree');
+    }
+    for (const c of ["git -C 'sub dir' status", 'git -C "sub dir" log --grep "push"', 'git -C "a b" diff -- push']) expect(isGitWrite(c), c).toBe(false);
+  });
 });
 
 describe('环境位置补缺口（2026-12-10 监督线程定，开关外面的宿主规则）', () => {

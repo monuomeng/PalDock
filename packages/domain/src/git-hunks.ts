@@ -2,7 +2,7 @@
  * 选择性提交用的纯函数（默认在当前仓库协作，2026-11-26 已定；0.3.7 改为按块归属）：把 `git diff` 的统一补丁拆成改动块、
  * 重放助手的写入、按每一行的归属判断哪些块列出和默认勾选，再把选中的块拼回补丁。不碰文件系统和 git。
  */
-import { commandReadings, gitVerbIsVariable } from './shell-words.js';
+import { commandReadings, gitCallsOf, gitVerbIsVariable, gitVerbUnknown } from './shell-words.js';
 
 export interface DiffHunk {
   id: string;
@@ -229,7 +229,14 @@ const READ_UNLESS: Record<string, (rest: string) => boolean> = {
  * 逐个 git 调用看子命令：`git worktree list`、`git stash list`、路径里的 `.git` 不算（P4-18 实测 Claude 盘点被误拒）。 */
 export function isGitWrite(command: string): boolean {
   // 三种读法任何一种是写就算（git 'push'、g'it' push、git ‘reset’；2026-12-18 监督线程定）
-  return commandReadings(command).some(isGitWriteText);
+  // 再加有顺序切词找子命令那种读法（git --git-dir .git 'push'、git -C 'sub dir' 'reset'；监督线程 2026-12-18 复审 71516fc）
+  return commandReadings(command).some(isGitWriteText) || gitCallsOf(command).some(isGitWriteCall);
+}
+
+function isGitWriteCall(call: { verb: string; rest: string }): boolean {
+  if (gitVerbUnknown(call)) return true;
+  const verb = call.verb.toLowerCase();
+  return WRITE_VERBS.has(verb) || !!READ_UNLESS[verb]?.(call.rest);
 }
 
 function isGitWriteText(command: string): boolean {

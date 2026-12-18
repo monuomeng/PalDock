@@ -1,5 +1,5 @@
 import type { OperationKind } from './approval-policy.js';
-import { commandReadings, gitVerbIsVariable, typographicReadings, hasConfusableChars, optionValue, shellWords, touchesProvider } from './shell-words.js';
+import { commandReadings, gitCallsOf, gitVerbIsVariable, gitVerbUnknown, typographicReadings, hasConfusableChars, optionValue, shellWords, touchesProvider } from './shell-words.js';
 import type { ShapeStep } from './delegable-shape.js';
 import { remoteChangeOf } from './remote-change.js';
 import { maskLiterals } from './text-tools.js';
@@ -132,10 +132,13 @@ export function classifyCommand(command: string, ctx: CommandContext): Operation
   const hit = (pattern: RegExp) => readings.some((r) => pattern.test(r));
   // 推送、合并、改历史：原文照旧宽松（会误伤提交说明里的字样，只多一次审批），去过引号的读法只认子命令位置
   const [original = '', ...dequotedReadings] = readings;
-  const gitHit = (loose: RegExp, verb: RegExp) => loose.test(original) || dequotedReadings.some((r) => verb.test(r));
-  if (gitHit(PUSH, PUSH_VERB) || readings.some(gitVerbIsVariable)) return 'push_remote';
-  if (gitHit(MERGE, MERGE_VERB)) return 'merge_branch';
-  if (gitHit(REWRITE_HISTORY, REWRITE_VERB)) return 'rewrite_git_history';
+  // 再加一种：有顺序地切词找 git 的子命令（全局参数的值带空格、和参数分开写，子命令又加了引号的；监督线程 2026-12-18 复审 71516fc）
+  const calls = gitCallsOf(command);
+  const gitHit = (loose: RegExp, verb: RegExp, verbs: readonly string[]) =>
+    loose.test(original) || dequotedReadings.some((r) => verb.test(r)) || calls.some((c) => verbs.includes(c.verb.toLowerCase()));
+  if (gitHit(PUSH, PUSH_VERB, ['push', 'send-pack']) || readings.some(gitVerbIsVariable) || calls.some(gitVerbUnknown)) return 'push_remote';
+  if (gitHit(MERGE, MERGE_VERB, ['merge'])) return 'merge_branch';
+  if (gitHit(REWRITE_HISTORY, REWRITE_VERB, ['rebase', 'reset'])) return 'rewrite_git_history';
   if (touchesOutsideAny(command, ctx)) return 'write_outside_worktree';
   if (hit(INSTALL)) return 'install_dependencies';
   if (hit(NETWORK)) return 'network_in_worktree';
