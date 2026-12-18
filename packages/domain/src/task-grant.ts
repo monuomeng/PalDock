@@ -179,8 +179,12 @@ function unsafeGit(part: string, expand: (s: string) => string[]): boolean {
 
 /** 只读的 shell / PowerShell 命令（看文件、列目录、格式化输出）。 */
 const READONLY_SHELL = /^(?:Get-Item|Get-ChildItem|Get-Content|Get-Location|Test-Path|Resolve-Path|Select-Object|Select-String|Format-List|Format-Table|Measure-Object|Sort-Object|Out-String|Write-Output|Write-Host|echo|ls|dir|cat|type|gci|gi|gc|pwd|head|tail|wc|stat)(?:\s[^=]*)?$/i;
-/** 这些写法可能藏着别的动作（子表达式、调用运算符、重定向、转义、执行字符串），一律不算只读。 */
-const HIDDEN_ACTION = /[`>]|\$\(|@\(|(?:^|[^&])&(?!&)|\b(?:iex|Invoke-|Start-Process|Set-|New-|Remove-|Move-|Copy-|Rename-|Add-Content|Clear-|Out-File|Tee-Object)/i;
+/**
+ * 这些写法可能藏着别的动作（子表达式、调用运算符、重定向、转义、执行字符串），一律不算只读。
+ * iex 和改东西的命令名只在单独成词时算：前面紧挨着字母数字、- . / \ : 的是路径或名字的一部分（2026-12-18 云上全量里临时目录 paldock-grant-iEX3g4 被当成 iex，
+ * git -C 那个目录的只读盘点判成了不是只读）；iex 后面也要断开（iEX3g4 不算）。
+ */
+const HIDDEN_ACTION = /[`>]|\$\(|@\(|(?:^|[^&])&(?!&)|(?<![\w./\\:-])(?:iex\b|Invoke-|Start-Process|Set-|New-|Remove-|Move-|Copy-|Rename-|Add-Content|Clear-|Out-File|Tee-Object)/i;
 /** 执行器常把命令包成 `"…\powershell.exe" -Command "…"`：取出里面的命令。 */
 const WRAPPER = /^\s*(?:"[^"]+\.exe"|'[^']+\.exe'|\S+\.exe)\s+(?:-NoProfile\s+|-NonInteractive\s+)*-Command\s+(?:"([\s\S]*)"|'([\s\S]*)'|([\s\S]*))$/i;
 const STRING = /"([^"]*)"|'([^']*)'/g;

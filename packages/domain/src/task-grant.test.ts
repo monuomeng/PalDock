@@ -305,6 +305,16 @@ describe('参数用引号、转义、变量、通配符写出来的（2026-12-04
   });
 });
 
+describe('路径里碰巧带 iex、New- 这类字样（2026-12-18 云上全量里临时目录 paldock-grant-iEX3g4 判成了不是只读）', () => {
+  it('路径、名字里的不算；单独成词的照旧不是只读', () => {
+    for (const dir of ['/tmp/paldock-grant-iEX3g4', '/tmp/paldock-grant-iex', '/tmp/x-New-y', 'C:\\Temp\\Set-abc', '/tmp/a.Remove-b', '/tmp/a/Invoke-c']) {
+      const c = `git -C "${dir}/old-review" status --short`;
+      expect(readOnlyCheck(c), c).toEqual({ kind: 'readonly', paths: [`${dir}/old-review`] });
+    }
+    for (const c of ['iex "git status"', 'git status; iex $x', 'Get-Content a | Set-Content b', 'git status;New-Item x', '(Remove-Item a)', 'Get-ChildItem | Tee-Object x', '"git status" | iex']) expect(readOnlyCheck(c), c).toEqual({ kind: 'no' });
+  });
+});
+
 describe('「工作树」改叫「工作目录」（AU-07）', () => {
   it('界面上的操作名改了（预览、审批卡片、成员资料、项目页那句规则都用它）；发给助手的授权说明不变', () => {
     expect(OP_TEXT.inventory_worktrees).toBe('只读盘点项目里登记的工作目录');
