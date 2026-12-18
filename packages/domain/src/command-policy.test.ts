@@ -277,6 +277,17 @@ describe('拦截类规则按三种读法认（2026-12-18 监督线程定：原�
     }
     for (const c of ['git commit -m "修复\u201C今天\u201D的判断"', 'git commit -m "改了判断 \u2014\u2014 见说明"', 'echo "a b" && npm test', 'git log --format="%H %s"']) expect(classifyCommand(c, ctx), c).toBe('run_command_in_worktree');
   });
+  it('去引号的读法里推送、合并、改历史只看 git 的子命令位置：提交说明以这些词开头的不拦，拆开写的照拦（2026-12-18 监督线程定）', () => {
+    for (const c of ['git commit -m "push later"', 'git commit -m "merge 两处重复代码"', 'git commit -m "reset 计数器"']) expect(classifyCommand(c, ctx), c).toBe('run_command_in_worktree');
+    const still: [string, string][] = [
+      ["git 'push' origin main", 'push_remote'], ["g'it' push", 'push_remote'], ['git pu""sh', 'push_remote'], ['git p\\ush', 'push_remote'], ['git pu\\\nsh origin main', 'push_remote'],
+      [`sh -c "g'it' push"`, 'push_remote'], ["git commit -m x && g'it' push", 'push_remote'], ['git \u2018push\u2019 origin main', 'push_remote'], ["git -C '/tmp/wt1' 'push'", 'push_remote'],
+      ["git 'merge' x", 'merge_branch'], ["git 're'set --hard", 'rewrite_git_history'],
+    ];
+    for (const [c, kind] of still) expect(classifyCommand(c, ctx), JSON.stringify(c)).toBe(kind);
+    // 原文读法照旧宽松，这两种原来就拦，不在这次范围
+    for (const c of ['git commit -m "fix push"', 'grep -rn "git push" docs']) expect(classifyCommand(c, ctx), c).toBe('push_remote');
+  });
 });
 
 describe('环境位置补缺口（2026-12-10 监督线程定，开关外面的宿主规则）', () => {

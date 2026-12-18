@@ -21,6 +21,14 @@ const git = (verbs: string) => new RegExp(`\\bgit\\b[^;|&\\n]*?\\s(?:${verbs})\\
 const PUSH = git('push|send-pack');
 const MERGE = git('merge');
 const REWRITE_HISTORY = git('rebase|reset');
+/**
+ * 去过引号的读法只认 git 子命令位置上的词（跳过 -C 目录、-c 值、--参数 这些全局参数后的第一个词）：去掉引号以后提交说明里开头的词
+ * 也露出来了（git commit -m "push later" 读成 …-m push later），按原文那种宽松写法会误判成推送（2026-12-18 监督线程定）。
+ */
+const gitVerb = (verbs: string) => new RegExp(String.raw`(?<![\w.-])git(?:\.exe)?(?:\s+-[Cc]\s+\S+|\s+(?!-[Cc]\s)--?[\w-]+(?:=\S+)?)*\s+(?:${verbs})\b`, 'i');
+const PUSH_VERB = gitVerb('push|send-pack');
+const MERGE_VERB = gitVerb('merge');
+const REWRITE_VERB = gitVerb('rebase|reset');
 const INSTALL = /\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|ci)\b|\bpip3?\s+install\b|\bcargo\s+(?:add|install)\b|\bgo\s+(?:get|install)\b|\bwinget\s+install\b|\bchoco\s+install\b/i;
 /** 网络下载：下载工具、PowerShell 的 Web cmdlet、拉代码、临时下载执行包。 */
 const NETWORK = new RegExp(
@@ -122,9 +130,12 @@ export function classifyCommand(command: string, ctx: CommandContext): Operation
   if (ctx.cwd && !ctx.isInside(ctx.worktree, ctx.cwd)) return 'write_outside_worktree';
   const readings = commandReadings(command);
   const hit = (pattern: RegExp) => readings.some((r) => pattern.test(r));
-  if (hit(PUSH) || readings.some(gitVerbIsVariable)) return 'push_remote';
-  if (hit(MERGE)) return 'merge_branch';
-  if (hit(REWRITE_HISTORY)) return 'rewrite_git_history';
+  // 推送、合并、改历史：原文照旧宽松（会误伤提交说明里的字样，只多一次审批），去过引号的读法只认子命令位置
+  const [original = '', ...dequotedReadings] = readings;
+  const gitHit = (loose: RegExp, verb: RegExp) => loose.test(original) || dequotedReadings.some((r) => verb.test(r));
+  if (gitHit(PUSH, PUSH_VERB) || readings.some(gitVerbIsVariable)) return 'push_remote';
+  if (gitHit(MERGE, MERGE_VERB)) return 'merge_branch';
+  if (gitHit(REWRITE_HISTORY, REWRITE_VERB)) return 'rewrite_git_history';
   if (touchesOutsideAny(command, ctx)) return 'write_outside_worktree';
   if (hit(INSTALL)) return 'install_dependencies';
   if (hit(NETWORK)) return 'network_in_worktree';
