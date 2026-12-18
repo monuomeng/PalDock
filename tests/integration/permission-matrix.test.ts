@@ -92,14 +92,14 @@ describe('权限矩阵（docs/design/07-permission-matrix.md）', () => {
     for (const flag of ['--permission-mode default', "--setting-sources ''", '--strict-mcp-config', 'sandbox: workspace-write', 'approvalPolicy: on-request']) expect(DOC, flag).toContain(flag);
   });
 
-  // P5-04：偏好只影响怎么说话和提醒。审批、权限、命令判定、授权都不读偏好表；读它的只有下面这几处（加一处先改这里）
+  // P5-04：偏好只影响怎么说话和提醒。审批、权限、命令判定、授权都不读偏好表；读它的只有下面这几处（加一处先改这里；delivery.ts 是通知规则经 effectiveFocus 管「打不打断」和时段结束的摘要，不管「放不放行」）
   it('偏好表只有提示词和提醒那几处读，审批和权限的代码一处都不读', () => {
     const readers = (dir: string) =>
       readdirSync(join(root, dir))
         .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))
         .filter((f) => /\bpreferences\.(?:active|all|get|candidatesOf)\(|effectivePreferences\(|effectiveFocus\(|activeQuietRules\(/.test(read(`${dir}/${f}`)))
         .sort();
-    expect(readers('packages/application/src')).toEqual(['coordinator.ts', 'preference-layer.ts', 'preference-service.ts']);
+    expect(readers('packages/application/src')).toEqual(['coordinator.ts', 'delivery.ts', 'preference-layer.ts', 'preference-service.ts']);
     expect(readers('packages/domain/src')).toEqual(['preferences.ts']);
   });
 });

@@ -393,6 +393,7 @@ const focusPreview = (args: ReturnType<typeof focusArgs> | undefined) =>
 
 function focusStatus(focus: FocusView): string {
   if (!focus.active || !focus.until) return '现在：正常提醒';
+  if (focus.rules.length) return `现在：${focus.rules.join('；')}（偏好里的通知规则；选「正常提醒」并保存 = 这次先关掉）`;
   const how = focus.mode === 'silent' ? '，完全静音' : focus.exceptions.length ? `，${focus.exceptions.map((e) => e.label).join('、')}除外` : '，没有例外（等于完全静音）';
   return `现在：免打扰到 ${clock(focus.until)}${how}`;
 }

@@ -98,11 +98,16 @@ async function updateFocus(): Promise<void> {
   const el = $('focus-state');
   el.hidden = !active;
   if (!view || !active) return $('focus-pop').hidePopover();
-  const text = focusText(view);
+  // 偏好里的通知规则在管时写来由，按钮是「这次先关掉」（只关这一段，下次照常，P5-04）
+  const byRule = view.rules.length > 0;
+  const text = byRule ? view.rules.join('；') : focusText(view);
   el.querySelector('.focus-until')!.textContent = view.until ? `到 ${shortTime(view.until)}` : '';
   el.title = `${text}。点开看说明`;
   el.setAttribute('aria-label', el.title);
-  $('focus-pop').querySelector('.focus-detail')!.textContent = `${text}。期间普通进展只留在对话和任务群里；结束后照常提醒你。`;
+  $('focus-pop').querySelector('.focus-detail')!.textContent = byRule
+    ? `${text}。期间普通进展只留在对话和任务群里；这段结束后把压住的一起告诉你。「这次先关掉」只关这一段，下次照常。`
+    : `${text}。期间普通进展只留在对话和任务群里；结束后照常提醒你。`;
+  $('focus-end').textContent = byRule ? '这次先关掉' : '结束免打扰';
 }
 
 

@@ -78,5 +78,7 @@ export interface FocusView {
   mode: FocusMode | null;
   until: string | null;
   exceptions: FocusException[];
+  /** 免打扰来自偏好里的通知规则时写明来由（「按你的规则 09:00–12:00 安静工作」，一条一行）；手动的或没有为空（P5-04）。 */
+  rules: string[];
   lastSummary: string | null;
 }

@@ -2315,7 +2315,7 @@ for (const width of [1280, 1024]) {
 await sp.setViewportSize({ width: 1280, height: 800 });
 await homeAt(homeServer.url, '#/settings');
 await sp.evaluate(() => {
-  window.paldock.__f['focus.get'] = { active: false, mode: null, until: null, exceptions: [], lastSummary: null };
+  window.paldock.__f['focus.get'] = { active: false, mode: null, until: null, exceptions: [], rules: [], lastSummary: null };
   window.__previewEvent({ type: 'focus.changed', aggregateId: 'focus', payload: { active: false, until: null } });
 });
 await sp.waitForSelector('[data-e2e="settings-preset"][data-preset="normal"].on', { timeout: 3000 });
@@ -2338,12 +2338,26 @@ check(
 // 托盘、桌宠、/dnd 开的免打扰（没有例外）：照旧，写明等于完全静音
 await sp.evaluate(() => {
   const f = window.paldock.__f;
-  f['focus.get'] = { active: true, mode: 'exceptions', until: new Date(Date.now() + 90 * 60_000).toISOString(), exceptions: [], lastSummary: null };
+  f['focus.get'] = { active: true, mode: 'exceptions', until: new Date(Date.now() + 90 * 60_000).toISOString(), exceptions: [], rules: [], lastSummary: null };
   window.__previewEvent({ type: 'focus.changed', aggregateId: 'focus', payload: { active: true, until: null } });
 });
 await sp.waitForFunction(() => document.querySelector('[data-e2e="settings-focus-now"]')?.textContent.includes('等于完全静音'), null, { timeout: 3000 }).catch(() => {});
 const oldFocus = await sp.evaluate(() => ({ now: document.querySelector('[data-e2e="settings-focus-now"]').textContent, warn: document.getElementById('disturb').innerText.includes('没选：等于完全静音') }));
 check('设置首页：没带例外的免打扰照旧显示，写明等于完全静音', oldFocus.now.includes('没有例外（等于完全静音）') && oldFocus.warn, JSON.stringify(oldFocus));
+// 偏好里的通知规则在管（P5-04）：设置首页和左栏都写来由，左栏的按钮是「这次先关掉」
+await sp.evaluate(() => {
+  const f = window.paldock.__f;
+  f['focus.get'] = { active: true, mode: 'exceptions', until: new Date(Date.now() + 90 * 60_000).toISOString(), exceptions: [{ kind: 'all', id: '', label: '所有项目' }], rules: ['按你的规则 09:00–12:00 安静工作', '另有 项目「博客」 09:00–10:30 安静工作'], lastSummary: null };
+  window.__previewEvent({ type: 'focus.changed', aggregateId: 'focus', payload: { active: true, until: null } });
+});
+await sp.waitForFunction(() => document.querySelector('[data-e2e="settings-focus-now"]')?.textContent.includes('按你的规则') && document.getElementById('focus-end')?.textContent === '这次先关掉', null, { timeout: 3000 }).catch(() => {});
+const ruleFocus = await sp.evaluate(() => ({ now: document.querySelector('[data-e2e="settings-focus-now"]').textContent, button: document.getElementById('focus-end').textContent, detail: document.querySelector('#focus-pop .focus-detail').textContent, rail: document.getElementById('focus-state').hidden }));
+check(
+  '免打扰来自偏好里的通知规则：设置首页写「按你的规则…」和怎么这次先关掉；左栏点开写来由，按钮是「这次先关掉」',
+  ruleFocus.now === '现在：按你的规则 09:00–12:00 安静工作；另有 项目「博客」 09:00–10:30 安静工作（偏好里的通知规则；选「正常提醒」并保存 = 这次先关掉）' &&
+    ruleFocus.button === '这次先关掉' && ruleFocus.detail.startsWith('按你的规则 09:00–12:00 安静工作；另有') && ruleFocus.detail.includes('只关这一段，下次照常') && !ruleFocus.rail,
+  JSON.stringify(ruleFocus),
+);
 // 项目多于 5 个：先列最近活跃的 5 个，其余收在「还有 N 个项目」里
 const manyServer = previewServer(manyProjectsFixtures());
 await homeAt(manyServer.url, '#/settings');

@@ -141,6 +141,8 @@ export function focusCard(view: FocusView): Card {
   const until = new Date(view.until).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
   const lines = [`到 ${until} 结束。期间要你决定的事和任务完成都留在原对话里，不另外提醒；审批照常到期。`];
   lines.push(view.mode === 'silent' ? '完全静音：例外也不打断。' : view.exceptions.length ? `${view.exceptions.map((e) => e.label).join('、')} 里卡住了会告诉你一次。` : '没有设例外：等于完全静音。');
+  // 偏好里的通知规则在管（P5-04）：写来由，/dnd off 只关这一段
+  if (view.rules.length) return card('免打扰中', 'info', [...view.rules, ...lines.slice(1), '发送 /dnd off 这次先关掉，下次照常。']);
   lines.push('发送 /dnd off 提前结束。');
   return card('免打扰中', 'info', lines);
 }

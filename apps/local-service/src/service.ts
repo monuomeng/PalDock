@@ -400,6 +400,7 @@ export class LocalService {
         sessionOfTask: (taskId) => service.coordinator.sessionOfTask(taskId),
         toPhone: (card, subject) => service.channels.toPhone(card, subject),
         toOnePhone: (card, subject, origin) => service.channels.toOnePhone(card, subject, origin),
+        pruneCandidates: () => service.preferences.pruneCandidates(),
       });
       const agents = new AgentService({ store, runtimes, publish });
       // P3 的中间状态由恢复程序收拾（P1 / P2 的单子任务仍由用户手动恢复）；它也负责把唤醒放回队列
