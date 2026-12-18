@@ -1,8 +1,13 @@
 /**
  * 一句话记下、改待办（P5-01，「宿主先认」，规则见 plan.md「P5-00 数据契约」的零模型操作表）。
- * 只认固定说法；认不出返回 null，认出了但时间说不准返回 'ambiguous'，两种都交给协调助手，不猜。
+ * 只认整句就是那个形状的话（监督 12-18 复审定）：宁可多叫一次协调助手，也不存错的。
+ * 认不出返回 null，认出了但时间说不准返回 'ambiguous'，两种都交给协调助手，不猜。
+ * - 「提醒我」只在句首（前面只能是「请 / 帮我 / 麻烦」或一个时间说法）或句尾；问句、两句以上的不认。
+ * - 「记」只认「记一下 / 记下 / 记个待办」。
+ * - 时间说法只认贴着指令词的、在句子两头的；事里面夹着时间说法的说不准。只有「N 号」没月份的，只在贴着「提醒我」或句首时算日子。
+ * - 标题只去掉指令词、时间说法、「提前 N 天」、单独成句的「很重要」和两头的标点，其余一个字不动。
  */
-import { advanceOf, localDate, parseAdvance, parseWhen, recurrenceText, whenText, type LocalDate, type Recurrence, type WhenMatch } from './todo-time.js';
+import { advanceOf, fuzzyTime, localDate, parseAdvance, parseWhen, recurrenceText, whenSpans, whenText, type LocalDate, type Recurrence, type When, type WhenSpan } from './todo-time.js';
 
 /** 「提醒我…」：一次性提醒（at）或周期提醒（rule）。plannedOn：「提前一天」时那件事本身是哪天。 */
 export interface RemindCapture {
@@ -12,7 +17,7 @@ export interface RemindCapture {
   rule: Recurrence | null;
   plannedOn: LocalDate | null;
   importance: 2 | 3;
-  /** group：他明说了要在群里提醒大家。 */
+  /** group：在群里说的，而且明说了要在群里提醒大家。 */
   notify: 'me' | 'group';
 }
 
@@ -26,69 +31,161 @@ export interface NoteCapture {
 
 export type Capture = RemindCapture | NoteCapture;
 
+/** group：这句话是在群里说的（只有这时「通知大家」才算群提醒）。 */
+export interface CaptureContext {
+  group: boolean;
+}
+
+type Result = Capture | 'ambiguous' | null;
+
 const TITLE_MAX = 200;
-const REMIND = /(?:请|帮我)?提醒我(?:一下|一声)?/;
-const REMIND_GROUP = /(?:到时(?:候)?)?(?:在群里|群里)?(?:提醒大家|通知大家|通知群里|在群里提醒)/;
-const NOTE = /^(?:请|帮我)?(?:记一下|记下|记个|记住要|记得)/;
-const IMPORTANT = /(?:这件事)?(?:很|非常)?重要(?:的)?/;
-/** 去掉时间说法以后标题前后常剩下的连接词和标点。 */
-const EDGE = /^[\s，,。：:、！!~～]+|[\s，,。：:、！!~～]+$/g;
-const LEAD = /^(?:要|去|该|得|记得|的时候|时)+/;
-const TAIL = /(?:的时候|时|一下)+$/;
+const POLITE = /^(?:请|帮我|麻烦你?)/;
+const VERB = /(?:提醒我(?:一下|一声)?|(?:到时(?:候)?)?(?:在群里)?(?:提醒|通知)大家)/;
+const GROUP_VERB = /大家/;
+/** 「…开会并通知大家」：句尾跟着的群提醒。 */
+const GROUP_TAIL = /(?:[，,]\s*|并)(?:到时(?:候)?)?(?:在群里)?(?:通知|提醒)大家$/;
+const NOTE = /^(?:请|帮我)?(?:记一下|记下|记个待办)[：:，,\s]*/;
+/** 单独成句的「很重要」。 */
+const IMPORTANT = /^(?:这件事|这事|这个)?(?:很|非常|特别)?重要(?:的)?$/;
+const QUESTION = /[？?]|[吗呢么没][~～]*$/;
+const END_PUNCT = /[。！!~～\s]+$/;
+const EDGE = /^[\s，,、：:]+|[\s，,、：:]+$/g;
+/** 标题不能拿虚词开头（「明天提醒我的那件事取消吧」剩下的「的那件事…」不是一件事）。 */
+const BAD_HEAD = /^[的了过着吗呢么]/;
 
-/** 把原文里 [start, end) 这些段挖掉，拼出标题。 */
-function titleOf(text: string, cuts: { start: number; end: number }[]): string {
-  let out = '';
-  let at = 0;
-  for (const c of [...cuts].sort((a, b) => a.start - b.start)) {
-    out += text.slice(at, c.start) + ' ';
-    at = Math.max(at, c.end);
+const trimEdge = (t: string) => t.replace(EDGE, '');
+
+/** 是问句，或者不止一句话。 */
+function notACommand(text: string): boolean {
+  return QUESTION.test(text) || /[。！!；;]/.test(text);
+}
+
+/** 一句话 → 要记的待办。 */
+export function captureTodo(raw: string, now: Date, ctx: CaptureContext = { group: false }): Result {
+  const text = raw.trim().replace(END_PUNCT, '');
+  if (text === '' || notACommand(text)) return null;
+  const note = NOTE.exec(text);
+  if (note) return noteOf(text.slice(note[0].length), now);
+  return remindOf(text, now, ctx);
+}
+
+/** 「记一下 X」：时间只认句首或句尾的（不认只有「N 号」的），事里夹着时间说不准。 */
+function noteOf(rest: string, now: Date): Result {
+  const { body, importance } = splitImportant(rest);
+  const spans = whenSpans(body, now).filter((sp) => !sp.bareDay);
+  const edge = spans.filter((sp) => sp.start === 0 || sp.end === body.length);
+  if (spans.length > edge.length || edge.length > 1) return 'ambiguous';
+  const when = edge[0];
+  if (when && (when.when === 'ambiguous' || fuzzyTime(body))) return 'ambiguous';
+  const title = cut(body, when);
+  if (!validTitle(title)) return null;
+  const at = when?.when as When | undefined;
+  return { kind: 'note', title, plannedOn: at?.kind === 'at' ? localDate(at.at) : null, importance };
+}
+
+/** 「，很重要」单独成句时标重要并去掉。 */
+function splitImportant(text: string): { body: string; importance: 2 | 3 } {
+  const m = /[，,]\s*([^，,]+)$/.exec(text);
+  return m && IMPORTANT.test(m[1]!.trim()) ? { body: text.slice(0, m.index), importance: 3 } : { body: text, importance: 2 };
+}
+
+/** 去掉一段时间说法，剩下的去两头标点。 */
+function cut(text: string, span: Pick<WhenSpan, 'start' | 'end'> | undefined): string {
+  return trimEdge(span ? `${text.slice(0, span.start)}${text.slice(span.end)}` : text);
+}
+
+const validTitle = (t: string) => t !== '' && t.length <= TITLE_MAX && !BAD_HEAD.test(t) && !/提醒/.test(t);
+
+function remindOf(text: string, now: Date, ctx: CaptureContext): Result {
+  let body = text;
+  let group = false;
+  const tail = GROUP_TAIL.exec(body);
+  if (tail) (group = true), (body = body.slice(0, tail.index));
+  const verb = VERB.exec(body);
+  // 「周五下午三点开会，到时在群里提醒大家」：句尾的群提醒本身就是指令词
+  if (!verb && !group) return null;
+  if (verb && GROUP_VERB.test(verb[0])) group = true;
+  // 「通知大家」只在群里说才算；单聊、桌面说的交给协调助手
+  if (group && !ctx.group) return null;
+  const before = (verb ? body.slice(0, verb.index) : body).replace(POLITE, '');
+  const after = verb ? body.slice(verb.index + verb[0].length) : '';
+  const parts = after.trim() === '' ? tailForm(before, now) : headForm(before, after, now);
+  if (parts === null || parts === 'ambiguous') return parts;
+  if (fuzzyTime(text)) return 'ambiguous';
+  return remindCapture(parts, now, group ? 'group' : 'me');
+}
+
+interface RemindParts {
+  title: string;
+  when: When | null;
+  advanceDays: number;
+  importance: 2 | 3;
+}
+
+/** 「提醒我 [时间] [提前 N 天] 事 [，时间] [，很重要]」，或「时间 提醒我 事」。 */
+function headForm(before: string, after: string, now: Date): RemindParts | 'ambiguous' | null {
+  const lead = before.trim();
+  // 「提醒我」前面只能是一个时间说法（礼貌词已去掉）
+  let leadWhen: WhenSpan | undefined;
+  if (lead !== '') {
+    const spans = whenSpans(lead, now);
+    if (spans.length !== 1 || spans[0]!.start !== 0 || spans[0]!.end !== lead.length) return null;
+    leadWhen = spans[0];
   }
-  out += text.slice(at);
-  return out.replace(/\s+/g, ' ').replace(EDGE, '').replace(LEAD, '').replace(TAIL, '').replace(EDGE, '').trim();
+  const { body, importance } = splitImportant(after);
+  let rest = body.trim();
+  const spans = whenSpans(rest, now);
+  // 贴着「提醒我」的时间说法（「N 号」也算日子）
+  const near = spans.find((sp) => sp.start === 0);
+  if (near) rest = rest.slice(near.end).trim();
+  const advance = parseAdvance(rest);
+  let advanceDays = 0;
+  if (advance && advance.start === 0) (advanceDays = advance.days), (rest = rest.slice(advance.end).trim());
+  // 句尾的时间说法（「，明天」或贴在句尾）；只有「N 号」的不算
+  const restSpans = whenSpans(rest, now);
+  const last = restSpans.at(-1);
+  const end = last && !last.bareDay && last.end === rest.length ? last : undefined;
+  const inner = restSpans.filter((sp) => sp !== end && !sp.bareDay);
+  const found = [leadWhen, near, end].filter((sp): sp is WhenSpan => sp !== undefined);
+  if (inner.length > 0 || found.length > 1) return 'ambiguous';
+  return partsOf(cut(rest, end), found[0], advanceDays, importance);
 }
 
-function spanOf(text: string, re: RegExp): { start: number; end: number } | null {
-  const m = re.exec(text);
-  return m && m[0] !== '' ? { start: m.index, end: m.index + m[0].length } : null;
+/** 「事和时间 [提前 N 天] 提醒我」：时间说法在前半句的头或尾。 */
+function tailForm(before: string, now: Date): RemindParts | 'ambiguous' | null {
+  let rest = trimEdge(before);
+  const advance = parseAdvance(rest);
+  let advanceDays = 0;
+  if (advance && advance.end === rest.length) (advanceDays = advance.days), (rest = trimEdge(rest.slice(0, advance.start)));
+  const { body, importance } = splitImportant(rest);
+  rest = body.trim();
+  const spans = whenSpans(rest, now);
+  const edge = spans.filter((sp) => sp.start === 0 || (sp.end === rest.length && !sp.bareDay));
+  const inner = spans.filter((sp) => !edge.includes(sp) && !sp.bareDay);
+  if (inner.length > 0 || edge.length > 1) return 'ambiguous';
+  return partsOf(cut(rest, edge[0]), edge[0], advanceDays, importance);
 }
 
-/** 一句话 → 要记的待办；不是这两种说法返回 null，时间说不准返回 'ambiguous'。 */
-export function captureTodo(raw: string, now: Date): Capture | 'ambiguous' | null {
-  const text = raw.trim();
-  const remind = spanOf(text, REMIND_GROUP) ?? spanOf(text, REMIND);
-  const note = remind ? null : spanOf(text, NOTE);
-  if (!remind && !note) return null;
-  const notify = remind && REMIND_GROUP.test(text.slice(remind.start, remind.end)) ? 'group' : 'me';
-  const cuts = [(remind ?? note)!];
-  const important = spanOf(text, IMPORTANT);
-  if (important) cuts.push(important);
-  const advance = parseAdvance(text);
-  if (advance) cuts.push(advance);
-  const when = parseWhen(text, now);
-  if (when === 'ambiguous') return 'ambiguous';
-  if (when) cuts.push(when);
-  const title = titleOf(text, cuts);
-  if (title === '' || title.length > TITLE_MAX) return null;
-  const importance = important ? 3 : 2;
-  if (note) return { kind: 'note', title, plannedOn: when ? plannedOf(when) : null, importance };
-  return remindOf(title, when, advance?.days ?? 0, now, notify, importance);
-}
-
-const plannedOf = (when: WhenMatch): LocalDate | null => (when.when.kind === 'at' ? localDate(when.when.at) : null);
-
-function remindOf(title: string, when: WhenMatch | null, advanceDays: number, now: Date, notify: 'me' | 'group', importance: 2 | 3): RemindCapture | 'ambiguous' | null {
+function partsOf(title: string, span: WhenSpan | undefined, advanceDays: number, importance: 2 | 3): RemindParts | 'ambiguous' | null {
   // 「提醒我」没说时间：交给协调助手问
-  if (!when) return null;
-  if (when.when.kind === 'recurring') {
+  if (!span) return null;
+  if (span.when === 'ambiguous') return 'ambiguous';
+  if (!validTitle(title)) return null;
+  return { title, when: span.when, advanceDays, importance };
+}
+
+function remindCapture(p: RemindParts, now: Date, notify: 'me' | 'group'): RemindCapture | 'ambiguous' {
+  const { title, when, advanceDays, importance } = p;
+  const base = { kind: 'remind' as const, title, importance, notify };
+  if (when!.kind === 'recurring') {
     // 「每周四提前一天」说不清是每周三还是只提前这一次
-    return advanceDays ? 'ambiguous' : { kind: 'remind', title, at: null, rule: when.when.rule, plannedOn: null, importance, notify };
+    return advanceDays ? 'ambiguous' : { ...base, at: null, rule: when!.rule, plannedOn: null };
   }
-  if (!advanceDays) return { kind: 'remind', title, at: when.when.at, rule: null, plannedOn: null, importance, notify };
-  const at = advanceOf(when.when.at, advanceDays);
+  if (!advanceDays) return { ...base, at: when!.at, rule: null, plannedOn: null };
+  const at = advanceOf(when!.at, advanceDays);
   // 提前以后已经过了：不猜是不是今天马上提醒
   if (at <= now) return 'ambiguous';
-  return { kind: 'remind', title, at, rule: null, plannedOn: localDate(when.when.at), importance, notify };
+  return { ...base, at, rule: null, plannedOn: localDate(when!.at) };
 }
 
 /** 回执里只写日子：「12 月 18 日（周五）」。 */
@@ -120,7 +217,7 @@ export type TodoCommand =
   | { op: 'postpone'; query: string; to: LocalDate | null }
   | { op: 'today' };
 
-const TODAY = /^(?:今天|今日)?(?:我)?(?:先做什么|该先做什么|先干什么)[？?]?$|^今天(?:的)?(?:安排|次序)(?:是什么|呢)?[？?]?$/;
+const TODAY = /^(?:我)?(?:今天|今日)?(?:我)?(?:该)?(?:先做什么|先干什么)[？?]?$|^今天(?:的)?(?:安排|次序)(?:是什么|呢)?[？?]?$/;
 const DONE = [/^(.+?)(?:那件事?|这件事?|那个|这个)?(?:已经)?(?:做完|完成|搞定|弄完|办完)了[。！!]?$/, /^(?:完成|做完了?)[：:\s]+(.+?)[。！!]?$/, /^完成(?!了)(.+?)[。！!]?$/];
 const SNOOZE = /^(.+?)再提醒(?:我)?(?:一下|一次)?[。！!]?$/;
 const POSTPONE = /^(?:把)?(.+?)(?:推到|改到|延到|挪到|放到)(.+?)(?:再做|做)?[。！!]?$/;
@@ -132,6 +229,8 @@ const cleanQuery = (q: string) => q.replace(EDGE, '').replace(/^(?:那件|这件
 export function parseTodoCommand(raw: string, now: Date): TodoCommand | 'ambiguous' | null {
   const text = raw.trim();
   if (TODAY.test(text)) return { op: 'today' };
+  // 问句（「任务完成了吗？」「测试跑完了没」）、不止一句的：不认
+  if (notACommand(text.replace(END_PUNCT, ''))) return null;
   const snooze = SNOOZE.exec(text);
   if (snooze) {
     // 「复诊明早再提醒」：时间说法要正好在「再提醒」前面，前面剩下的是哪一条

@@ -10,8 +10,8 @@ afterAll(() => {
   else process.env.TZ = savedTz;
 });
 
-/** 2026-12-16 周三 10:00。 */
-const now = () => new Date(2026, 11, 16, 10, 0);
+/** 2026-12-17 周四 15:00（监督复审探查用的同一时刻）。 */
+const now = () => new Date(2026, 11, 17, 15, 0);
 const pad = (n: number) => String(n).padStart(2, '0');
 const show = (d: Date | null) => (d ? `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` : null);
 
@@ -19,62 +19,124 @@ const show = (d: Date | null) => (d ? `${d.getMonth() + 1}-${pad(d.getDate())} $
 function brief(c: Capture | 'ambiguous' | null): string | null {
   if (c === null || c === 'ambiguous') return c;
   const bits = [c.kind, c.title];
-  if (c.kind === 'remind') bits.push(c.rule ? `${c.rule.every}@${c.rule.at}` : show(c.at)!, c.notify);
+  if (c.kind === 'remind') bits.push(c.rule ? `${c.rule.every}${c.rule.monthday ?? c.rule.weekday ?? ''}@${c.rule.at}` : show(c.at)!, c.notify);
   if (c.plannedOn) bits.push(`计划 ${c.plannedOn}`);
   if (c.importance === 3) bits.push('重要');
   return bits.join(' | ');
 }
+const inGroup = { group: true };
 
-describe('一句话记下（宿主先认）', () => {
+// 该认的：整句就是那个形状，时间贴着指令词或在两头，标题一个字不改
+describe('一句话记下：该认', () => {
   it.each([
-    ['提醒我明天下午三点交报告', 'remind | 交报告 | 12-17 15:00 | me'],
-    ['明早九点提醒我给王老师回电话', 'remind | 给王老师回电话 | 12-17 09:00 | me'],
-    ['周五复诊提前一天提醒我', 'remind | 复诊 | 12-17 09:00 | me | 计划 2026-12-18'],
-    // 现在周三 10:00，提前一天的周三 09:00 已经过了
-    ['周四复诊提前一天提醒我', 'ambiguous'],
-    ['周五复诊，提前两天提醒我', 'ambiguous'],
-    ['下周一提前一天提醒我交周报', 'remind | 交周报 | 12-20 09:00 | me | 计划 2026-12-21'],
-    ['两小时后提醒我关烤箱', 'remind | 关烤箱 | 12-16 12:00 | me'],
+    ['提醒我20点开会', 'remind | 开会 | 12-17 20:00 | me'],
+    ['提醒我08:00开会', 'remind | 开会 | 12-18 08:00 | me'],
+    ['提醒我明天给重要客户回电话', 'remind | 给重要客户回电话 | 12-18 09:00 | me'],
+    ['提醒我明天交周报，很重要', 'remind | 交周报 | 12-18 09:00 | me | 重要'],
+    ['提醒我明天交周报，这件事很重要', 'remind | 交周报 | 12-18 09:00 | me | 重要'],
+    ['提醒我明天去医院复诊', 'remind | 去医院复诊 | 12-18 09:00 | me'],
+    ['提醒我明天要紧的事先做', 'remind | 要紧的事先做 | 12-18 09:00 | me'],
+    ['提醒我明天该项目的周报要交', 'remind | 该项目的周报要交 | 12-18 09:00 | me'],
+    ['提醒我明天 下午 3点开会', 'remind | 开会 | 12-18 15:00 | me'],
+    ['提醒我明天下午3点开会', 'remind | 开会 | 12-18 15:00 | me'],
+    ['提醒我给3号客户回电话，明天', 'remind | 给3号客户回电话 | 12-18 09:00 | me'],
+    ['提醒我每月31号交房租', 'remind | 交房租 | month31@09:00 | me'],
+    ['提醒我半小时后喝水', 'remind | 喝水 | 12-17 15:30 | me'],
+    ['提醒我一个半小时后开会', 'remind | 开会 | 12-17 16:30 | me'],
+    ['提醒我晚上交报告', 'remind | 交报告 | 12-17 20:00 | me'],
+    ['提醒我12月25日买礼物', 'remind | 买礼物 | 12-25 09:00 | me'],
+    ['提醒我1月5号交材料', 'remind | 交材料 | 1-05 09:00 | me'],
+    ['提醒我5号交材料', 'remind | 交材料 | 1-05 09:00 | me'],
+    ['提醒我月底交房租', 'remind | 交房租 | 12-31 09:00 | me'],
+    ['请提醒我周五上午十点发版', 'remind | 发版 | 12-18 10:00 | me'],
+    ['明天下午三点提醒我开会', 'remind | 开会 | 12-18 15:00 | me'],
+    ['周六复诊提前一天提醒我', 'remind | 复诊 | 12-18 09:00 | me | 计划 2026-12-19'],
+    // 提前以后的周四 09:00 已经过了
+    ['周五复诊提前一天提醒我', 'ambiguous'],
+    ['下周一提前一天提醒我交周报', null],
+    ['提醒我下周一提前一天交周报', 'remind | 交周报 | 12-20 09:00 | me | 计划 2026-12-21'],
     ['每天晚上九点提醒我吃药', 'remind | 吃药 | day@21:00 | me'],
-    ['每个月31号提醒我交房租', 'remind | 交房租 | month@09:00 | me'],
-    ['帮我提醒一下：周五上午十点发版', null],
-    ['请提醒我：周五上午十点发版', 'remind | 发版 | 12-18 10:00 | me'],
-    ['周五下午三点开会，到时在群里提醒大家', 'remind | 开会 | 12-18 15:00 | group'],
-    ['提醒我明天交报告，很重要', 'remind | 交报告 | 12-17 09:00 | me | 重要'],
+    ['记一下周五交报告', 'note | 交报告 | 计划 2026-12-18'],
+    ['记一下一号会议室的投影仪坏了', 'note | 一号会议室的投影仪坏了'],
+    ['记一下给3号客户回电话', 'note | 给3号客户回电话'],
+    ['记一下 3号楼的钥匙在前台', 'note | 3号楼的钥匙在前台'],
     ['记一下：买牛奶', 'note | 买牛奶'],
-    ['记一下周五整理发票', 'note | 整理发票 | 计划 2026-12-18'],
     ['记下 汇报要写短一点', 'note | 汇报要写短一点'],
+    ['记个待办：整理发票，很重要', 'note | 整理发票 | 重要'],
   ])('「%s」→ %s', (text, want) => expect(brief(captureTodo(text, now()))).toBe(want));
 
   it.each([
-    // 没说时间的提醒、大概的时间：交给协调助手
+    ['到时在群里提醒大家明天下午三点开会', 'remind | 开会 | 12-18 15:00 | group'],
+    ['提醒我明天下午三点开会并通知大家', 'remind | 开会 | 12-18 15:00 | group'],
+    ['周五下午三点开会，到时在群里提醒大家', 'remind | 开会 | 12-18 15:00 | group'],
+    // 群里说「提醒我」默认是个人提醒
+    ['提醒我明天交周报', 'remind | 交周报 | 12-18 09:00 | me'],
+  ])('群里「%s」→ %s', (text, want) => expect(brief(captureTodo(text, now(), inGroup))).toBe(want));
+});
+
+// 不该认的：不是在下指令、问句、标题会被改坏、时间夹在中间、钟点说不清上下午——都交协调助手
+describe('一句话记下：不该认', () => {
+  it.each([
+    // 不是在下指令
+    ['你上次提醒我明天要交报告，这个报告现在谁在写？', null],
+    ['昨天你提醒我的那个会议改到几点了？', null],
+    ['明天提醒我的那件事取消吧', null],
+    ['不用提醒我明天开会了', null],
+    ['别提醒我明天开会', null],
+    ['提醒我明天开会吗？', null],
+    ['提醒我明天开会吗', null],
+    ['能不能提醒我明天开会', null],
+    ['去年的发票明天提醒我整理', null],
+    ['提醒我二号线末班车是几点', null],
+    ['提醒我明天交报告。还有周五开会', null],
+    // 「记」只认记一下 / 记下 / 记个待办
+    ['记得上次那个方案吗？', null],
+    ['记住要用中文回复', null],
+    ['记得帮我看一下日志', null],
+    ['记下老王的电话是多少？', null],
+    // 「通知大家」只在群里说才算
+    ['到时在群里提醒大家明天下午三点开会', null],
+    ['提醒我明天下午三点开会并通知大家', null],
+    // 没说时间、只有时间
+    ['提醒我', null],
+    ['提醒我明天', null],
     ['提醒我交报告', null],
-    ['下周五前后提醒我', 'ambiguous'],
-    ['过阵子提醒我换滤芯', 'ambiguous'],
+    // 时间说不准
+    ['提醒我8点吃药', 'ambiguous'],
+    ['提醒我7:30开会', 'ambiguous'],
+    ['提醒我12点吃饭', 'ambiguous'],
+    ['提醒我9点半给老王回电话', 'ambiguous'],
     ['提醒我三点开会', 'ambiguous'],
-    ['今天上午九点提醒我', 'ambiguous'],
-    ['每周四开会提前一天提醒我', 'ambiguous'],
-    // 提前以后已经过了
-    ['明天下午开会提前一天提醒我', 'ambiguous'],
+    ['提醒我晚上12点关机', 'ambiguous'],
+    ['提醒我今天交报告', 'ambiguous'],
+    ['提醒我下午交报告', 'ambiguous'],
+    ['提醒我17号交材料', 'ambiguous'],
+    ['提醒我周四复诊', 'ambiguous'],
+    ['周四复诊提前一天提醒我', 'ambiguous'],
+    ['提醒我下周五前后交报告', 'ambiguous'],
+    ['过阵子提醒我换滤芯', null],
+    ['提醒我每周四提前一天准备周会', 'ambiguous'],
+    // 时间夹在事中间、两个时间
+    ['提醒我十点读书的稿子明天交', 'ambiguous'],
+    ['提醒我明天上午十点和周五下午三点各开一次会', 'ambiguous'],
+    ['记一下周报里写上周五的数据', 'ambiguous'],
     // 不是这两种说法
     ['今天先做什么', null],
     ['我明天要交报告', null],
-    // 只有说法没有事
-    ['提醒我明天', null],
     ['记一下', null],
-  ])('「%s」不由宿主记 → %s', (text, want) => expect(brief(captureTodo(text, now()))).toBe(want));
+  ])('「%s」→ %s', (text, want) => expect(brief(captureTodo(text, now()))).toBe(want));
 });
 
 describe('回执', () => {
   it('写绝对日期、记在哪、末尾一句不对就说', () => {
-    const c = captureTodo('周五复诊提前一天提醒我', now()) as Capture;
-    expect(captureReceipt(c, '个人待办', now())).toBe('记下了：复诊，12 月 18 日（周五）的事，12 月 17 日（周四）09:00 提醒你（记在个人待办）。不对就直接说。');
+    const c = captureTodo('周六复诊提前一天提醒我', now()) as Capture;
+    expect(captureReceipt(c, '个人待办', now())).toBe('记下了：复诊，12 月 19 日（周六）的事，12 月 18 日（周五）09:00 提醒你（记在个人待办）。不对就直接说。');
   });
   it('周期、群提醒、月末、重要', () => {
-    expect(captureReceipt(captureTodo('每个月31号提醒我交房租', now()) as Capture, '个人待办', now())).toBe(
+    expect(captureReceipt(captureTodo('提醒我每月31号交房租', now()) as Capture, '个人待办', now())).toBe(
       '记下了：交房租，每月 31 号 09:00 提醒你，没有 31 号的月份按当月最后一天（记在个人待办）。不对就直接说。',
     );
-    expect(captureReceipt(captureTodo('周五下午三点开会，到时在群里提醒大家', now()) as Capture, '项目 R', now())).toBe(
+    expect(captureReceipt(captureTodo('周五下午三点开会，到时在群里提醒大家', now(), inGroup) as Capture, '项目 R', now())).toBe(
       '记下了：开会，12 月 18 日（周五）15:00 到时在群里提醒大家（记在项目 R）。不对就直接说。',
     );
     expect(captureReceipt(captureTodo('记一下周五整理发票，很重要', now()) as Capture, '个人待办', now())).toBe(
@@ -95,19 +157,36 @@ describe('改待办的固定说法（零模型操作表）', () => {
   it.each([
     ['今天先做什么', 'today'],
     ['今天先做什么？', 'today'],
+    ['我今天先做什么？', 'today'],
     ['先做什么', 'today'],
     ['今天的安排', 'today'],
+    ['复诊做完了', 'done | 复诊'],
     ['文档那件做完了', 'done | 文档'],
     ['报告已经完成了', 'done | 报告'],
+    ['完成周报', 'done | 周报'],
     ['完成：交周报', 'done | 交周报'],
-    ['复诊明早再提醒', 'snooze | 复诊 | 12-17 09:00'],
-    ['复诊，两小时后再提醒我', 'snooze | 复诊 | 12-16 12:00'],
-    ['把发票推到周五', 'postpone | 发票 | 2026-12-18'],
+    ['复诊明早再提醒', 'snooze | 复诊 | 12-18 09:00'],
+    ['复诊，两小时后再提醒我', 'snooze | 复诊 | 12-17 17:00'],
+    ['把周报推到周五', 'postpone | 周报 | 2026-12-18'],
     ['周报改到下周一', 'postpone | 周报 | 2026-12-21'],
     ['E 先暂缓', 'postpone | E | 不定'],
-    ['复诊过阵子再提醒', 'ambiguous'],
+    // 这几句也会认成「完成」，说的词对不上哪条待办，由应用层交给协调助手（应用层有用例）
+    ['你觉得什么时候能完成了', 'done | 你觉得什么时候能'],
+    ['这个 bug 我已经搞定了', 'done | bug 我'],
+  ])('「%s」→ %s', (text, want) => expect(cmd(text)).toBe(want));
+
+  it.each([
+    ['任务完成了吗？', null],
+    ['测试跑完了没', null],
+    ['完成了', null],
+    ['代码写完了', null],
+    ['把文件放到桌面', null],
     ['把发票推到以后', null],
     ['今天天气怎么样', null],
     ['做完了', null],
-  ])('「%s」→ %s', (text, want) => expect(cmd(text)).toBe(want));
+    ['周报推到下周五前后', 'ambiguous'],
+    ['复诊过阵子再提醒', 'ambiguous'],
+    ['8点再提醒我', 'ambiguous'],
+    ['复诊8点再提醒', 'ambiguous'],
+  ])('「%s」不认 → %s', (text, want) => expect(cmd(text)).toBe(want));
 });

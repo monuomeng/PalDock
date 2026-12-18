@@ -77,7 +77,7 @@ const ADVANCE = `(?:提前(${N})天|前一天)`;
  * 一个时间说法：「N 小时后」，或周期、某天（可带时段、钟点）、只有时段或钟点。
  * 「N 小时后」放前面：后一种每段都可省，会先匹配到空串。
  */
-const WHEN = new RegExp(`${RELATIVE}|(?:(${REPEAT})|(${DAY}))?(${PERIOD})?(${CLOCK})?`, 'g');
+const WHEN = new RegExp(`${RELATIVE}|(?:(${REPEAT})|(${DAY}))?\\s*(${PERIOD})?\\s*(${CLOCK})?`, 'g');
 
 const pad = (n: number) => String(n).padStart(2, '0');
 export const localDate = (d: Date): LocalDate => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -97,7 +97,8 @@ const addDays = (d: Date, n: number) => atLocal(d.getFullYear(), d.getMonth(), d
 const isoWeekday = (d: Date) => ((d.getDay() + 6) % 7) + 1;
 const daysInMonth = (y: number, m: number) => new Date(y, m + 1, 0).getDate();
 
-type Clock = { h: number; m: number };
+/** loose：没说时段的 7 到 12 点（不补零），上午、晚上都说得通。 */
+type Clock = { h: number; m: number; loose?: true };
 type Result<T> = T | 'ambiguous';
 
 /** 时段加钟点算成 24 小时制；没说时段的 1 到 6 点分不清上下午，不猜。 */
@@ -116,7 +117,7 @@ function clockOf(period: string | undefined, raw: { hh: string | undefined; mm: 
   if (!(h >= 0 && h <= 24 && m >= 0 && m < 60)) return 'ambiguous';
   if (!period) {
     if (h >= 13 || h === 0 || padded) return h <= 23 ? { h, m } : 'ambiguous';
-    if (h >= 7 && h <= 12) return { h, m };
+    if (h >= 7 && h <= 12) return { h, m, loose: true };
     return 'ambiguous';
   }
   if (h > 12) return ['下午', '傍晚', '晚上', '夜里'].includes(period) ? { h, m } : 'ambiguous';
@@ -204,27 +205,48 @@ function repeatOf(g: string[]): Omit<Recurrence, 'at'> | 'ambiguous' {
   return d >= 1 && d <= 31 ? { every: 'month', monthday: d } : 'ambiguous';
 }
 
+/** 一处时间说法。bareDay：只有「N 号 / N 日」（没有月份、时段、钟点），在词里（「一号会议室」）也会碰上。 */
+export interface WhenSpan {
+  start: number;
+  end: number;
+  bareDay: boolean;
+  when: When | 'ambiguous';
+}
+
+/** 一句话里所有的时间说法（前后的空白不算在内）。 */
+export function whenSpans(text: string, now: Date): WhenSpan[] {
+  const spans: WhenSpan[] = [];
+  for (const m of text.matchAll(WHEN)) {
+    const r = resolve(m, now);
+    if (r === null) continue;
+    const lead = m[0].length - m[0].trimStart().length;
+    const start = m.index! + lead;
+    spans.push({ start, end: start + m[0].trim().length, bareDay: m[13] !== undefined && m[0].trim() === m[7], when: r });
+  }
+  return spans;
+}
+
+/** 这句话里有没有「大概」一类的词（有就不猜）。 */
+export const fuzzyTime = (text: string): boolean => FUZZY.test(text);
+
 /**
  * 在一句话里找时间说法。返回 null：没有时间说法；'ambiguous'：有但不能确定（大概的词、两个时间、过去的时刻、分不清上下午）。
  * 只认一个时间说法；「提前 N 天」由 captureTodo 另认。
  */
 export function parseWhen(text: string, now: Date): WhenMatch | 'ambiguous' | null {
-  const found: WhenMatch[] = [];
-  let fuzzy = FUZZY.test(text);
-  for (const m of text.matchAll(WHEN)) {
-    if (m[0] === '') continue;
-    const r = resolve(m, now);
-    if (r === 'ambiguous') fuzzy = true;
-    else found.push({ when: r, start: m.index!, end: m.index! + m[0].length });
-  }
-  if (found.length === 0) return fuzzy ? 'ambiguous' : null;
-  if (fuzzy || found.length > 1) return 'ambiguous';
-  return found[0]!;
+  const spans = whenSpans(text, now);
+  const fuzzy = FUZZY.test(text) || spans.some((s) => s.when === 'ambiguous');
+  if (spans.length === 0) return fuzzy ? 'ambiguous' : null;
+  if (fuzzy || spans.length > 1) return 'ambiguous';
+  const { when, start, end } = spans[0]!;
+  return { when: when as When, start, end };
 }
 
 /** WHEN 一次匹配的分组 → 时间。分组顺序见 WHEN 的拼法。 */
-function resolve(m: RegExpMatchArray, now: Date): Result<When> {
-  const [, relN, relHalf, relUnit, repeat, rWeek, rMonthday, day, mon, mday, weekPrefix, week, plusDays, bareDay, period, , hh, mm, ch, half, cm] = m;
+function resolve(m: RegExpMatchArray, now: Date): Result<When> | null {
+  const [, relN, relHalf, relUnit, repeat, rWeek, rMonthday, day, mon, mday, weekPrefix, week, plusDays, bareDay, period, clock, hh, mm, ch, half, cm] = m;
+  // 空串、只有空白：不是时间说法
+  if (relUnit === undefined && repeat === undefined && day === undefined && period === undefined && clock === undefined) return null;
   if (relUnit !== undefined) {
     if (relN === '半' && relHalf !== undefined) return 'ambiguous';
     const n = relN === '半' ? 0.5 : cnNumber(relN!) + (relHalf ? 0.5 : 0);
@@ -254,6 +276,8 @@ function resolve(m: RegExpMatchArray, now: Date): Result<When> {
     const today = atLocal(base.getFullYear(), base.getMonth(), base.getDate(), at.h, at.m);
     if (today <= now) {
       if (c === undefined) return 'ambiguous';
+      // 「8 点」：上午那次今天已过、晚上那次还没到，说不清是今晚还是明早；「12 点」中午以后说同样说不清
+      if (c.loose && (at.h === 12 || atLocal(base.getFullYear(), base.getMonth(), base.getDate(), at.h + 12, at.m) > now)) return 'ambiguous';
       base = addDays(base, 1);
     }
   }
@@ -311,17 +335,18 @@ export interface TriggerState {
 
 /**
  * 到点了该怎么办（P5-03）：到点没响的只补最近一次，而且只补 12 小时以内的；更早的跳过（missed）。
- * 返回这次要响的时刻（没有为 null）、有没有跳过、下一次的时刻（once 响过或跳过以后为 null）。
+ * 返回这次要响的时刻（没有为 null）、有没有跳过、跳过的是哪一次（latest：最近一次本该响的时刻，没到点为 null）、
+ * 下一次的时刻（once 响过或跳过以后为 null）。
  */
-export function dueFire(t: TriggerState, now: Date): { fire: Date | null; missed: boolean; next: Date | null } {
-  if (!t.nextFireAt || t.nextFireAt > now) return { fire: null, missed: false, next: t.nextFireAt };
+export function dueFire(t: TriggerState, now: Date): { fire: Date | null; missed: boolean; latest: Date | null; next: Date | null } {
+  if (!t.nextFireAt || t.nextFireAt > now) return { fire: null, missed: false, latest: null, next: t.nextFireAt };
   let latest = t.nextFireAt;
   if (t.kind === 'recurring' && t.rule) {
     for (let n = nextFire(t.rule, latest, t.activeFrom, t.activeTo); n && n <= now; n = nextFire(t.rule, latest, t.activeFrom, t.activeTo)) latest = n;
   }
   const inTime = now.getTime() - latest.getTime() <= CATCH_UP_MS;
   const next = t.kind === 'recurring' && t.rule ? nextFire(t.rule, now, t.activeFrom, t.activeTo) : null;
-  return { fire: inTime ? latest : null, missed: !inTime, next };
+  return { fire: inTime ? latest : null, missed: !inTime, latest, next };
 }
 
 /** 回执里的时刻：「12 月 18 日（周四）09:00」；跨年时带年份。 */

@@ -74,8 +74,10 @@ describe('时间说法（P5-01，宿主认的）', () => {
     ['下午', '2026-12-16 15:00'],
     ['14:30', '2026-12-16 14:30'],
     ['14：30', '2026-12-16 14:30'],
-    ['9:30', '2026-12-17 09:30'],
-    ['八点', '2026-12-17 08:00'],
+    ['09:30', '2026-12-17 09:30'],
+    ['明天9:30', '2026-12-17 09:30'],
+    ['明天八点', '2026-12-17 08:00'],
+    ['明天 下午 3点', '2026-12-17 15:00'],
     ['十一点钟', '2026-12-16 11:00'],
     ['中午一点', '2026-12-16 13:00'],
     ['下午一点', '2026-12-16 13:00'],
@@ -105,6 +107,9 @@ describe('时间说法（P5-01，宿主认的）', () => {
     // 分不清上下午
     '三点',
     '明天两点',
+    // 10:00 说的：上午那次已过、晚上那次还没到
+    '9:30',
+    '八点',
     '明天一点',
     '周一一点',
     // 已经过去的时刻
@@ -189,7 +194,7 @@ describe('到点和补触发（P5-03）', () => {
   const daily = { kind: 'recurring' as const, rule: { every: 'day' as const, at: '09:00' }, activeFrom: null, activeTo: null };
 
   it('没到点：不响', () => {
-    expect(dueFire({ ...daily, nextFireAt: local('2026-12-16 09:00') }, local('2026-12-16 08:59'))).toEqual({ fire: null, missed: false, next: local('2026-12-16 09:00') });
+    expect(dueFire({ ...daily, nextFireAt: local('2026-12-16 09:00') }, local('2026-12-16 08:59'))).toEqual({ fire: null, missed: false, latest: null, next: local('2026-12-16 09:00') });
   });
 
   it('到点：响这一次，下一次是明天', () => {
@@ -204,7 +209,7 @@ describe('到点和补触发（P5-03）', () => {
 
   it('错过超过 12 小时：不单独响，记错过（进错过事项汇总）', () => {
     const once = { kind: 'once' as const, rule: null, activeFrom: null, activeTo: null };
-    expect(dueFire({ ...once, nextFireAt: local('2026-12-15 21:59') }, local('2026-12-16 10:00'))).toEqual({ fire: null, missed: true, next: null });
+    expect(dueFire({ ...once, nextFireAt: local('2026-12-15 21:59') }, local('2026-12-16 10:00'))).toEqual({ fire: null, missed: true, latest: local('2026-12-15 21:59'), next: null });
     const r = dueFire({ ...once, nextFireAt: local('2026-12-15 22:00') }, local('2026-12-16 10:00'));
     expect([show(r.fire), r.missed, r.next]).toEqual(['2026-12-15 22:00', false, null]);
   });
