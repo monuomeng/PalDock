@@ -117,6 +117,8 @@ export interface TodoStorePort {
   snooze(triggerId: string, until: string): TodoTriggerRecord;
   /** 到 at 再提醒一次：有还会响的提醒就改它下一次的时刻（没有就改第一条），一条都没有就加一条一次性的；发 todo.changed。 */
   remindAgain(todoId: string, at: string): Change<TodoTriggerRecord>;
+  /** 跳过一条周期提醒的下一次（「吃药做完了」说的是今天这次）：下一次改成 next（空 = 不再响），不记到点；发 todo.changed。 */
+  skipTo(triggerId: string, next: string | null): Change<TodoTriggerRecord>;
   /** next_fire_at 不晚于 at 的提醒。 */
   dueTriggers(at: string): TodoTriggerRecord[];
   /** 推进提醒和写这一次的到点记录，同一个事务；同一次只有一行（重复推进不重复记）。 */

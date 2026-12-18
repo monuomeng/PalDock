@@ -81,7 +81,7 @@ describe('今天先做什么（P5-02）', () => {
 });
 
 describe('哪些进今天这一份（监督 12-18）', () => {
-  const c = (over: Partial<TodayCandidate>): TodayCandidate => ({ status: 'todo', plannedOn: null, dueAt: null, pinnedRank: null, dayRank: null, ...over });
+  const c = (over: Partial<TodayCandidate>): TodayCandidate => ({ status: 'todo', plannedOn: null, dueAt: null, pinnedRank: null, dayRank: null, nextRemind: null, ...over });
   it.each([
     ['待办、没计划日', c({}), true],
     ['进行中', c({ status: 'doing' }), true],
@@ -99,5 +99,20 @@ describe('哪些进今天这一份（监督 12-18）', () => {
     ['等你确认', c({ status: 'waiting_confirm' }), false],
     ['等别人', c({ status: 'waiting_others' }), false],
     ['完成', c({ status: 'done' }), false],
+    // 没计划日的按下次提醒算（监督复审 3d3b85e 第 C 条）
+    ['没计划日，今晚提醒', c({ nextRemind: at(TODAY, '20:00') }), true],
+    ['没计划日，下周一提醒', c({ nextRemind: at('2026-12-21', '09:00') }), false],
+    ['没计划日，月底提醒但置顶了', c({ nextRemind: at('2026-12-31', '09:00'), pinnedRank: 1 }), true],
+    ['没计划日，下周提醒但今天截止', c({ nextRemind: at('2026-12-21', '09:00'), dueAt: at(TODAY) }), true],
+    ['计划日今天，提醒在以后（以计划日为准）', c({ plannedOn: TODAY, nextRemind: at('2026-12-21', '09:00') }), true],
   ])('%s', (_name, t, want) => expect(forToday(t, TODAY)).toBe(want));
+
+  it('没计划日、下次提醒在今天的按计划今天排，依据写几点提醒', () => {
+    const items = [todo('important', { importance: 3 }), todo('call', { nextRemind: at(TODAY, '20:00') }), todo('plain')];
+    expect(orderTodos(items, TODAY)).toEqual([
+      { id: 'call', reasons: ['今天 20:00 提醒'] },
+      { id: 'important', reasons: ['标了重要'] },
+      { id: 'plain', reasons: [] },
+    ]);
+  });
 });

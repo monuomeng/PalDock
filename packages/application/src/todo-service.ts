@@ -1,4 +1,4 @@
-import type { Card, PersistentEvent, PersonalToolArgs, StorePort, TodoFireRecord, TodoPatch, TodoRecord, TodoSource, WorkspaceRecord } from '@paldock/contracts';
+import type { Card, PersistentEvent, PersonalToolArgs, StorePort, TodoFireRecord, TodoPatch, TodoRecord, TodoSource, TodoTriggerRecord, WorkspaceRecord } from '@paldock/contracts';
 import { CodedError, OPEN_TODO_STATUSES } from '@paldock/contracts';
 import {
   captureReceipt,
@@ -15,8 +15,10 @@ import {
   parseLocalMinute,
   parseTodoCommand,
   recurrenceProblem,
+  recurrenceText,
   whenText,
   type Capture,
+  type Ordered,
   type Recurrence,
   type TodoCommand,
 } from '@paldock/domain';
@@ -149,8 +151,8 @@ export class TodoService {
   private command(sessionId: string, project: WorkspaceRecord | null, text: string, command: TodoCommand, now: Date): Handled {
     const open = project === null ? this.store.todos.allOpen() : this.store.todos.openOf(project.id);
     if (command.op === 'today') {
-      // 项目里没有没了结的待办：「今天先做什么」多半是问项目的活，交项目的协调助手
-      if (project && open.length === 0) return NOT_HANDLED;
+      // 项目里今天这一份是空的：「今天先做什么」多半是问项目的活，交项目的协调助手
+      if (project && this.todayOrder(open, now).length === 0) return NOT_HANDLED;
       const list = this.todayText(open, now, TODAY_LIMIT);
       this.reply(sessionId, project ? `${list}\n只列了这个项目的，全部在个人空间看。` : list);
       return { handled: true, note: '宿主列出了今天的次序' };
@@ -164,6 +166,13 @@ export class TodoService {
       return { handled: true, note: '宿主列出了对上的几条，没改' };
     }
     const todo = found[0]!;
+    // 带周期提醒的「做完了」多半说的是今天这一次：不标完成、不停提醒（监督复审 3d3b85e 第 A 条）
+    const recurring = command.op === 'done' ? this.liveRecurring(todo.id) : undefined;
+    if (recurring) {
+      this.reply(sessionId, this.doneToday(todo, recurring, now));
+      this.store.audit.append('host', 'todo.done_occurrence', todo.id, 'ok');
+      return { handled: true, note: '宿主按周期提醒的这一次处理了，没标完成' };
+    }
     this.reply(sessionId, this.apply(todo, command, now));
     this.store.audit.append('host', `todo.${command.op}`, todo.id, 'ok');
     return { handled: true, note: '宿主改了待办' };
@@ -181,8 +190,10 @@ export class TodoService {
         return `好，「${todo.title}」${whenText(command.at, now)} 再提醒你${due}。`;
       case 'postpone': {
         if (command.to === null) {
-          this.update(todo, { status: 'postponed' });
-          return `好，「${todo.title}」先暂缓${due}。`;
+          // 暂缓 = 延期加计划日清空（不然计划日是今天的照样列在今天）；原来的计划日记下
+          this.update(todo, { status: 'postponed', plannedOn: null, postponedFrom: todo.plannedOn });
+          const next = this.nextRemind(todo.id);
+          return `好，「${todo.title}」先暂缓${due}。${next ? `提醒还在：${whenText(next, now)}。` : ''}`;
         }
         this.update(todo, { status: 'postponed', plannedOn: command.to, postponedFrom: todo.plannedOn });
         const from = todo.plannedOn ? `从 ${dayText(todo.plannedOn, now)}` : '';
@@ -202,21 +213,62 @@ export class TodoService {
    * limit：对话里最多列几条，后面的说一句在待办页看。
    */
   todayText(open: TodoRecord[], now: Date, limit = Number.POSITIVE_INFINITY): string {
-    const today = localDate(now);
-    const plan = this.store.todos.dayPlan(today);
-    const items = open
-      .map((t) => ({ t, dueAt: t.dueAt ? new Date(t.dueAt) : null, dayRank: plan.get(t.id) ?? null }))
-      .filter(({ t, dueAt, dayRank }) => forToday({ status: t.status, plannedOn: t.plannedOn, dueAt, pinnedRank: t.pinnedRank, dayRank }, today));
-    const ordered = orderTodos(
-      items.map(({ t, dueAt, dayRank }) => ({ id: t.id, dueAt, plannedOn: t.plannedOn, importance: t.importance, pinnedRank: t.pinnedRank, dayRank, createdAt: new Date(t.createdAt), postponedFrom: t.postponedFrom })),
-      today,
-    );
+    const ordered = this.todayOrder(open, now);
     const title = new Map(open.map((t) => [t.id, t.title]));
     const lines = ordered.slice(0, limit).map((o, i) => `${i + 1}. ${title.get(o.id)}${o.reasons.length ? `（${o.reasons.join('，')}）` : ''}`);
     if (ordered.length > limit) lines.push(`另有 ${ordered.length - limit} 条排在后面，在待办页看`);
     const confirm = open.filter((t) => t.status === 'waiting_confirm').map((t) => t.title);
     if (confirm.length) lines.push(`等你确认：${confirm.join('；')}`);
     return lines.length ? `今天的次序：\n${lines.join('\n')}` : '今天没有要做的待办。';
+  }
+
+  /** 今天这一份（哪些进、次序和依据都由领域层的规则算）。 */
+  private todayOrder(open: TodoRecord[], now: Date): Ordered[] {
+    const today = localDate(now);
+    const plan = this.store.todos.dayPlan(today);
+    const items = open
+      .map((t) => ({ t, dueAt: t.dueAt ? new Date(t.dueAt) : null, dayRank: plan.get(t.id) ?? null, nextRemind: this.nextRemind(t.id) }))
+      .filter(({ t, dueAt, dayRank, nextRemind }) => forToday({ status: t.status, plannedOn: t.plannedOn, dueAt, pinnedRank: t.pinnedRank, dayRank, nextRemind }, today));
+    return orderTodos(
+      items.map(({ t, dueAt, dayRank, nextRemind }) => ({
+        id: t.id,
+        dueAt,
+        plannedOn: t.plannedOn,
+        importance: t.importance,
+        pinnedRank: t.pinnedRank,
+        dayRank,
+        createdAt: new Date(t.createdAt),
+        postponedFrom: t.postponedFrom,
+        nextRemind,
+      })),
+      today,
+    );
+  }
+
+  /** 下次提醒的时刻（还会响的那条，最早的）。 */
+  private nextRemind(todoId: string): Date | null {
+    const times = this.store.todos
+      .triggersOf(todoId)
+      .map((t) => t.nextFireAt)
+      .filter((at): at is string => at !== null)
+      .sort();
+    return times.length ? new Date(times[0]!) : null;
+  }
+
+  /** 还会响的周期提醒。 */
+  private liveRecurring(todoId: string): TodoTriggerRecord | undefined {
+    return this.store.todos.triggersOf(todoId).find((t) => t.kind === 'recurring' && t.nextFireAt !== null && t.rule !== null);
+  }
+
+  /** 周期提醒的「做完了」：今天这次还没响就跳过今天这次；回执说下次几点照常提醒。 */
+  private doneToday(todo: TodoRecord, trigger: TodoTriggerRecord, now: Date): string {
+    const next = new Date(trigger.nextFireAt!);
+    const tail = '要整个停掉就说一声。';
+    if (localDate(next) !== localDate(now)) return `「${todo.title}」是${recurrenceText(trigger.rule!)} 的周期提醒，下次 ${whenText(next, now)} 照常提醒。${tail}`;
+    const after = nextFire(trigger.rule!, next, trigger.activeFrom, trigger.activeTo);
+    const change = this.store.todos.skipTo(trigger.id, after?.toISOString() ?? null);
+    this.deps.publish(change.events);
+    return after ? `好，「${todo.title}」今天这次不提醒了，下次 ${whenText(after, now)} 照常提醒。${tail}` : `好，「${todo.title}」今天这次不提醒了，之后没有要响的了。`;
   }
 
   private reply(sessionId: string, text: string): void {
@@ -326,6 +378,15 @@ export class TodoService {
     const todo = this.store.todos.get(args.id);
     if (!todo || !this.visibleToPersonal(todo)) throw new CodedError('not_found', '没有这条待办');
     const settling = settlingOf(args, todo);
+    // 带周期提醒的改完成：说不清是今天这次还是以后都不用（监督复审 3d3b85e 第 A 条），不改、问他
+    const recurring = settling === 'done' ? this.liveRecurring(todo.id) : undefined;
+    if (recurring) {
+      return {
+        applied: false,
+        ask: `「${todo.title}」是${recurrenceText(recurring.rule!)} 的周期提醒。是今天这次做完了，还是以后都不用提醒了？`,
+        note: '把 ask 原样问他。今天这次做完了就不用改；以后都不用提醒了用 status cancelled（同样要他这一轮亲口说）。',
+      };
+    }
     if (settling && !mayConfirm) return { applied: false, ask: SETTLE_ASK[settling](todo.title), note: '这件要他本人确认：把 ask 原样问他，等他答；他答了在那一轮再改。' };
     const now = this.now();
     const { id, version, remindAt, todayOrder, pinned, dueAt, ...fields } = args;
@@ -364,7 +425,7 @@ export class TodoService {
         needsConfirm,
         waitingOn,
         pinned: pinnedRank !== null,
-        nextRemind: local(this.store.todos.triggersOf(id).find((t) => t.nextFireAt !== null)?.nextFireAt ?? null),
+        nextRemind: local(this.nextRemind(id)?.toISOString() ?? null),
       })),
     };
   }
@@ -390,11 +451,13 @@ export class TodoService {
   /** 改完以后这条是什么样（给协调助手照着回）。 */
   private stateText(todo: TodoRecord, now: Date): string {
     const parts = [STATUS_TEXT[todo.status] ?? todo.status];
+    // 了结了的只写到状态
+    if (!OPEN_TODO_STATUSES.includes(todo.status)) return `改好了：「${todo.title}」，${parts[0]}。`;
     if (todo.pinnedRank !== null) parts.push('置顶');
     if (todo.plannedOn) parts.push(`${dayText(todo.plannedOn, now)}做`);
     if (todo.dueAt) parts.push(`截止 ${whenText(new Date(todo.dueAt), now)}`);
-    const next = this.store.todos.triggersOf(todo.id).find((t) => t.nextFireAt !== null)?.nextFireAt;
-    parts.push(next ? `下次 ${whenText(new Date(next), now)} 提醒` : '没设提醒');
+    const next = this.nextRemind(todo.id);
+    parts.push(next ? `下次 ${whenText(next, now)} 提醒` : '没设提醒');
     return `改好了：「${todo.title}」，${parts.join('，')}。`;
   }
 

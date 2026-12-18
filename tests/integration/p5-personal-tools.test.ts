@@ -323,3 +323,23 @@ describe('个人空间的待办工具', () => {
     run.reply('好');
   });
 });
+
+describe('监督 12-18 复审 3d3b85e', () => {
+  it('A 工具把带周期提醒的改完成：不改，问是今天这次还是以后都不用；E 了结后的回执只写到状态', async () => {
+    await boot();
+    const { session } = personalSession();
+    coordinator.send(session.sessionId, '吃药那个不用再提醒了', 'say-1');
+    const run = await roundOf(0);
+    const pills = run.call('todo_add', { title: '吃药', repeat: { every: 'day', at: '08:00' } }) as { id: string; version: number };
+    expect(run.call('todo_update', { id: pills.id, version: pills.version, status: 'done' })).toEqual({
+      applied: false,
+      ask: '「吃药」是每天 08:00 的周期提醒。是今天这次做完了，还是以后都不用提醒了？',
+      note: '把 ask 原样问他。今天这次做完了就不用改；以后都不用提醒了用 status cancelled（同样要他这一轮亲口说）。',
+    });
+    expect(store.todos.get(pills.id)!.status).toBe('todo');
+    const cancelled = run.call('todo_update', { id: pills.id, version: pills.version, status: 'cancelled' }) as { applied: boolean; receipt: string };
+    expect(cancelled).toMatchObject({ applied: true, receipt: '改好了：「吃药」，取消。' });
+    expect(store.todos.triggersOf(pills.id)[0]!.nextFireAt).toBeNull();
+    run.reply('好');
+  });
+});

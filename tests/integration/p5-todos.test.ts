@@ -393,3 +393,54 @@ describe('监督 12-18 复审 8189564', () => {
     expect(db().db.get<{ n: number }>(`SELECT count(*) AS n FROM events WHERE type = 'todo.changed'`)!.n).toBe(before + 1);
   });
 });
+
+describe('监督 12-18 复审 3d3b85e', () => {
+  const mk = (ws: string, title: string, extra: Partial<TodoRecord> = {}) => db().todos.create({ workspaceId: ws, title, source: 'desk', ...extra }, null).record;
+
+  it('A 周期提醒的「做完了」：不标完成、不停提醒；今天这次还没响就跳过今天这次；取消照旧停掉整个周期', async () => {
+    const { say, personalSession, lastSystem, allTodos, todos, interrupts, setNow } = await setup();
+    say(personalSession, '提醒我每天晚上九点吃药');
+    const [todo] = allTodos();
+    expect(say(personalSession, '吃药做完了')).toEqual({ handled: true, note: '宿主按周期提醒的这一次处理了，没标完成' });
+    expect(lastSystem(personalSession)).toBe('好，「吃药」今天这次不提醒了，下次 12 月 18 日（周五）21:00 照常提醒。要整个停掉就说一声。');
+    expect(db().todos.get(todo!.id)!.status).toBe('todo');
+    setNow(new Date(2026, 11, 17, 21, 1));
+    todos.tick();
+    expect(interrupts).toEqual([]);
+    // 今天这次已经跳过（下次在明天）：再说一次只说明，不再跳
+    say(personalSession, '吃药做完了');
+    expect(lastSystem(personalSession)).toBe('「吃药」是每天 21:00 的周期提醒，下次 12 月 18 日（周五）21:00 照常提醒。要整个停掉就说一声。');
+    setNow(new Date(2026, 11, 18, 21, 0));
+    todos.tick();
+    expect(interrupts.map((i) => i.body)).toEqual(['吃药']);
+  });
+
+  it('B 暂缓清掉计划日（记进延期前），不再列在今天；还有会响的提醒回执里带一句', async () => {
+    const { say, personalSession, personal, lastSystem } = await setup();
+    const t = mk(personal.id, '周报', { plannedOn: '2026-12-17' });
+    const at = new Date(2026, 11, 18, 9, 0).toISOString();
+    db().todos.remindAgain(t.id, at);
+    say(personalSession, '周报先暂缓');
+    expect(lastSystem(personalSession)).toBe('好，「周报」先暂缓，截止没变。提醒还在：12 月 18 日（周五）09:00。');
+    expect(db().todos.get(t.id)).toMatchObject({ status: 'postponed', plannedOn: null, postponedFrom: '2026-12-17' });
+    say(personalSession, '今天先做什么');
+    expect(lastSystem(personalSession)).toBe('今天没有要做的待办。');
+  });
+
+  it('C 没计划日的按下次提醒算：以后才提醒的不列，今天提醒的按计划今天排、写几点提醒；没提醒的照旧列', async () => {
+    const { say, personalSession, lastSystem } = await setup();
+    say(personalSession, '提醒我每月31号交房租');
+    say(personalSession, '提醒我下周一交季度总结');
+    say(personalSession, '提醒我晚上八点给老王打电话');
+    say(personalSession, '记一下买牛奶');
+    say(personalSession, '记个待办：整理发票，很重要');
+    say(personalSession, '今天先做什么');
+    expect(lastSystem(personalSession)).toBe('今天的次序：\n1. 给老王打电话（今天 20:00 提醒）\n2. 整理发票（标了重要）\n3. 买牛奶');
+  });
+
+  it('D 项目有待办但今天这一份是空的：「今天先做什么」交项目的协调助手', async () => {
+    const { say, projectSession, project } = await setup();
+    mk(project.id, '下个月的发版', { plannedOn: '2027-01-20' });
+    expect(say(projectSession, '今天先做什么')).toEqual({ handled: false });
+  });
+});

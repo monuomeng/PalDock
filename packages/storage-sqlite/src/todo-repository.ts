@@ -190,6 +190,16 @@ export class TodoRepository implements TodoStorePort {
     });
   }
 
+  skipTo(triggerId: string, next: string | null): Change<TodoTriggerRecord> {
+    return this.db.transaction(() => {
+      this.advance({ triggerId, fireAt: null, status: 'pending', nextFireAt: next });
+      const record = this.db.get<TriggerRow>(`SELECT ${TRIGGER_COLS} FROM todo_triggers WHERE id = ?`, triggerId);
+      if (!record) throw new CodedError('not_found', '这条提醒已经不在了');
+      const trigger = toTrigger(record);
+      return { record: trigger, events: [this.changed(this.get(trigger.todoId)!, false)] };
+    });
+  }
+
   dueTriggers(at: string): TodoTriggerRecord[] {
     return this.db.all<TriggerRow>(SQL.dueTriggers, at).map(toTrigger);
   }

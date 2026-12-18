@@ -16,6 +16,8 @@ export interface OrderInput {
   createdAt: Date;
   /** 延期前的计划日（「从 12 月 17 日推过来的」）。 */
   postponedFrom?: LocalDate | null;
+  /** 下次提醒的时刻（还会响的那条）；没有计划日时按它算哪天的事。 */
+  nextRemind?: Date | null;
 }
 
 /** 判断进不进今天这一份要的字段。 */
@@ -25,16 +27,25 @@ export interface TodayCandidate {
   dueAt: Date | null;
   pinnedRank: number | null;
   dayRank: number | null;
+  /** 下次提醒的时刻（还会响的那条），没有为 null。 */
+  nextRemind: Date | null;
+}
+
+/** 这条是哪天的事：计划日；没有计划日就看下次提醒在哪天（「提醒我…」记下的都没有计划日）；都没有为 null。 */
+function dayOf(t: { plannedOn: LocalDate | null; nextRemind?: Date | null }): number | null {
+  if (t.plannedOn !== null) return dayIndex(t.plannedOn);
+  return t.nextRemind ? localDay(t.nextRemind) : null;
 }
 
 /**
- * 进今天这一份的：状态是待办、进行中，或延期且计划日到了。计划日在今天以后的不列，除非置顶、今天排过、或截止在今天或已过。
- * 暂缓（延期没有计划日）的不列。
+ * 进今天这一份的：状态是待办、进行中，或延期且计划日到了。是以后哪天的事（计划日在今天以后；没计划日的，下次提醒在今天以后）不列，
+ * 除非置顶、今天排过、或截止在今天或已过。暂缓（延期没有计划日）的不列。没有计划日也没有还会响的提醒的照旧列。
  */
 export function forToday(t: TodayCandidate, today: LocalDate): boolean {
   const active = t.status === 'todo' || t.status === 'doing' || (t.status === 'postponed' && t.plannedOn !== null && t.plannedOn <= today);
   if (!active) return false;
-  if (t.plannedOn === null || t.plannedOn <= today) return true;
+  const day = dayOf(t);
+  if (day === null || day <= dayIndex(today)) return true;
   return t.pinnedRank !== null || t.dayRank !== null || (t.dueAt !== null && localDay(t.dueAt) <= dayIndex(today));
 }
 
@@ -63,7 +74,11 @@ export function orderTodos(items: OrderInput[], today: LocalDate): Ordered[] {
     const d = dueIn(t, today);
     return d !== null && d <= SOON_DAYS;
   };
-  const planned = (t: OrderInput) => t.plannedOn !== null && t.plannedOn <= today;
+  // 计划今天或已过的；没计划日的，下次提醒在今天（或更早还没响）的也算
+  const planned = (t: OrderInput) => {
+    const day = dayOf(t);
+    return day !== null && day <= dayIndex(today);
+  };
   const sorted = [...items].sort(
     (a, b) =>
       byNullable(a.pinnedRank, b.pinnedRank) ||
@@ -93,6 +108,8 @@ function reasonsOf(t: OrderInput, today: LocalDate): string[] {
     const p = dayIndex(t.plannedOn) - dayIndex(today);
     if (p === 0) out.push('计划今天做');
     else if (p < 0) out.push(`计划日已过 ${-p} 天`);
+  } else if (t.nextRemind && localDay(t.nextRemind) === dayIndex(today)) {
+    out.push(`今天 ${String(t.nextRemind.getHours()).padStart(2, '0')}:${String(t.nextRemind.getMinutes()).padStart(2, '0')} 提醒`);
   }
   if (t.postponedFrom) {
     const [, m, d] = t.postponedFrom.split('-').map(Number);

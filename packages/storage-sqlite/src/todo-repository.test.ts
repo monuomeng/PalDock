@@ -130,6 +130,14 @@ describe('提醒和到点记录（P5-03）', () => {
     expect(store.todos.triggersOf(bare.id)).toHaveLength(1);
   });
 
+  it('跳过周期提醒的下一次：只改下一次，不记到点；发 todo.changed', () => {
+    const { trigger, todo } = setup();
+    const skipped = store.todos.skipTo(trigger.id, '2026-12-18T13:00:00.000Z');
+    expect(skipped.record).toMatchObject({ id: trigger.id, nextFireAt: '2026-12-18T13:00:00.000Z' });
+    expect(skipped.events.map((e) => [e.type, e.aggregateId])).toEqual([['todo.changed', todo.id]]);
+    expect(store.todos.pendingFires()).toEqual([]);
+  });
+
   it('周期规则存成 JSON、读回来是对象', () => {
     const { todo } = setup();
     const t = store.todos.addTrigger(todo.id, { kind: 'recurring', fireAt: null, rule: { every: 'week', at: '09:00', weekday: 4 }, nextFireAt: 'n' });
