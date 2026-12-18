@@ -1,0 +1,67 @@
+name: M0 记忆组件实验
+
+# P5-11 M0：在 GitHub 的 Windows 机器上（去掉系统 Python）验证「嵌入版 Python + octop-memory wheel + 我们自己的垫片」。
+# 只在推到 claude/p5-personal-assistant、且提交说明里带 [m0] 时运行；不进 CI，不进产品，不花模型额度，不用任何密钥。
+# pins.json 里两个解释器的版本和 sha256 还没写死时只跑「只列不跑」那一步：下载、打印文件名、大小、sha256，不解包、不执行；
+# 写死以后同一个 workflow 才校验、拼包、逐项量，最后把 summary.md 打印进日志。
+on:
+  push:
+    branches: [claude/p5-personal-assistant]
+
+permissions:
+  contents: read
+
+jobs:
+  m0:
+    if: contains(github.event.head_commit.message, '[m0]')
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: 只列不跑：各条线的最新补丁版本和文件的 sha256
+        run: node scripts/m0/fetch.mjs --list --out m0-out
+
+      - name: pins.json 写死了没有
+        id: pins
+        run: >-
+          node --input-type=module -e "import { pinsProblems } from './scripts/m0/m0-plan.mjs';
+          import { appendFileSync, readFileSync } from 'node:fs';
+          const p = pinsProblems(JSON.parse(readFileSync('scripts/m0/pins.json', 'utf8')));
+          console.log(p.length ? '还缺：' + p.join('、') + '，这次只列不跑' : '齐了，往下跑');
+          appendFileSync(process.env.GITHUB_OUTPUT, 'ready=' + (p.length === 0) + '\n');"
+
+      - name: 校验下载（sha256 对不上就失败）
+        if: steps.pins.outputs.ready == 'true'
+        run: node scripts/m0/fetch.mjs --out m0-out
+
+      - name: 拼分发包
+        if: steps.pins.outputs.ready == 'true'
+        run: node scripts/m0/assemble.mjs --out m0-out
+
+      - name: 逐项量
+        if: steps.pins.outputs.ready == 'true'
+        run: node scripts/m0/run.mjs --out m0-out
+
+      - name: 打印结果
+        if: always() && steps.pins.outputs.ready == 'true'
+        run: cat m0-out/summary.md || echo "没有 summary.md"
+
+      # 只传结果文件，不传下载的包和拼出来的运行时
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m0-result
+          path: |
+            m0-out/*.json
+            m0-out/*.md
+          if-no-files-found: ignore
+          retention-days: 14

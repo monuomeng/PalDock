@@ -1,0 +1,73 @@
+// M0（P5-11）脚本共用的纯函数：不下载、不起进程，单测直接测（tests/scripts/m0.test.ts）。
+import { createHash } from 'node:crypto';
+
+export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+/** python.org 的 ftp/python/ 目录页里，某条线（如 3.13）的补丁版本，从新到旧。 */
+export function versionsOf(indexHtml, line) {
+  const re = new RegExp(`href="(${line.replace('.', '\\.')}\\.(\\d+))/"`, 'g');
+  const found = [...indexHtml.matchAll(re)].map((m) => ({ version: m[1], patch: Number(m[2]) }));
+  return [...new Map(found.map((v) => [v.version, v])).values()].sort((a, b) => b.patch - a.patch).map((v) => v.version);
+}
+
+export const embedName = (version) => `python-${version}-embed-amd64.zip`;
+export const embedUrl = (version) => `https://www.python.org/ftp/python/${version}/${embedName(version)}`;
+
+/** 校验模式要的东西齐不齐：两个解释器都写到补丁号、都有 sha256，wheel 有 sha256。返回缺的那几样（空 = 齐了）。 */
+export function pinsProblems(pins) {
+  const out = [];
+  if (!/^[0-9a-f]{64}$/.test(pins.octopMemory?.sha256 ?? '')) out.push('octop-memory 的 sha256');
+  for (const [i, p] of (pins.pythons ?? []).entries()) {
+    if (!/^\d+\.\d+\.\d+$/.test(p.version ?? '')) out.push(`第 ${i + 1} 个解释器的版本`);
+    if (!/^[0-9a-f]{64}$/.test(p.sha256 ?? '')) out.push(`第 ${i + 1} 个解释器的 sha256`);
+  }
+  if ((pins.pythons ?? []).length !== 2) out.push('解释器要两个');
+  return out;
+}
+
+/**
+ * 中文检索的评分（方案 §5）：每条查询看前 3 条结果；expect 里任何一条出现算召回，forbid 里的出现一次算一次误召回。
+ * results：查询编号 → 结果的文字（前 3 条）；cases 里 expect / forbid 写的是记忆的编号，memories 给编号 → 文字。
+ */
+export function score(cases, memories, results) {
+  const text = new Map(memories.map((m) => [m.id, m.text]));
+  const byCategory = {};
+  for (const c of cases) {
+    const got = (results[c.id] ?? []).slice(0, 3);
+    const hit = (c.expect ?? []).some((id) => got.includes(text.get(id)));
+    const wrong = (c.forbid ?? []).filter((id) => got.includes(text.get(id))).length;
+    const s = (byCategory[c.category] ??= { queries: 0, recalled: 0, falseRecalls: 0, expectEmpty: 0, emptyOk: 0 });
+    s.queries += 1;
+    if (c.expect?.length) s.recalled += hit ? 1 : 0;
+    else (s.expectEmpty += 1), (s.emptyOk += wrong === 0 ? 1 : 0);
+    s.falseRecalls += wrong;
+  }
+  const all = Object.values(byCategory);
+  const withExpect = all.reduce((n, s) => n + s.queries - s.expectEmpty, 0);
+  const recalled = all.reduce((n, s) => n + s.recalled, 0);
+  const falseRecalls = all.reduce((n, s) => n + s.falseRecalls, 0);
+  const recall = withExpect ? Math.round((recalled / withExpect) * 1000) / 1000 : null;
+  return { byCategory, recall, falseRecalls, usableAsIs: recall !== null && recall >= 0.9 && falseRecalls === 0 };
+}
+
+/** 测试集自查：五类每类至少 10 条查询，A、B 两个项目都有记忆，编号都对得上。返回问题（空 = 没问题）。 */
+export function casesProblems({ memories, cases }) {
+  const out = [];
+  const ids = new Set(memories.map((m) => m.id));
+  if (ids.size !== memories.length) out.push('记忆编号重复');
+  for (const space of ['A', 'B']) if (!memories.some((m) => m.space === space)) out.push(`没有项目 ${space} 的记忆`);
+  for (const cat of [1, 2, 3, 4, 5]) if (cases.filter((c) => c.category === cat).length < 10) out.push(`第 ${cat} 类不到 10 条`);
+  for (const c of cases) for (const id of [...(c.expect ?? []), ...(c.forbid ?? []), ...(c.remove ?? []), ...(c.replace ?? [])]) if (!ids.has(id)) out.push(`${c.id} 引用了不存在的 ${id}`);
+  return out;
+}
+
+/** 删掉的原文还在不在：按 UTF-8 字节在文件里搜。 */
+export const containsText = (bytes, text) => bytes.includes(Buffer.from(text, 'utf8'));
+
+/** 去掉系统 Python 的 PATH：含 Python、pypy、conda、hostedtoolcache\Python、WindowsApps（py 启动器和应用商店的 python 别名）的目录拿掉。 */
+export function cleanPath(path, sep = ';') {
+  return path
+    .split(sep)
+    .filter((d) => d && !/python|pypy|conda|hostedtoolcache[\\/]+python|windowsapps/i.test(d))
+    .join(sep);
+}

@@ -1,0 +1,831 @@
+{
+ "note": "M0 中文检索测试集（方案 §5）：全是编的数据。space：A 记账本、B 天气卡片、P 个人空间，各自一个 namespace。replace：先存旧的，查之前用新的顶掉；remove：查之前删掉。",
+ "memories": [
+  {
+   "id": "a1",
+   "space": "A",
+   "text": "记账本每次上线前先跑一遍冒烟测试",
+   "kind": "Decision"
+  },
+  {
+   "id": "a2",
+   "space": "A",
+   "text": "记账本的部署窗口是周四晚上八点以后",
+   "kind": "Decision"
+  },
+  {
+   "id": "a3",
+   "space": "A",
+   "text": "发版说明要列出改了哪些页面",
+   "kind": "Preference"
+  },
+  {
+   "id": "a4",
+   "space": "A",
+   "text": "记账本用 SQLite，因为数据只在本机、单用户",
+   "kind": "Decision"
+  },
+  {
+   "id": "a5",
+   "space": "A",
+   "text": "记账本的导出按钮放在右上角",
+   "kind": "Decision"
+  },
+  {
+   "id": "a6",
+   "space": "A",
+   "text": "ledger01 的测试数据放在 fixtures 目录",
+   "kind": "Fact"
+  },
+  {
+   "id": "a7",
+   "space": "A",
+   "text": "记账本的月报每个月一号自动生成",
+   "kind": "Fact"
+  },
+  {
+   "id": "a8",
+   "space": "A",
+   "text": "小账的图标用绿色",
+   "kind": "Decision"
+  },
+  {
+   "id": "b1",
+   "space": "B",
+   "text": "天气卡片用 SQLite，因为要离线缓存最近七天的数据",
+   "kind": "Decision"
+  },
+  {
+   "id": "b2",
+   "space": "B",
+   "text": "天气卡片的接口每十分钟拉一次",
+   "kind": "Decision"
+  },
+  {
+   "id": "b3",
+   "space": "B",
+   "text": "wx-card 的卡片圆角是 12 像素",
+   "kind": "Decision"
+  },
+  {
+   "id": "b4",
+   "space": "B",
+   "text": "天气卡片上线以后要盯一周的报错",
+   "kind": "Task"
+  },
+  {
+   "id": "b5",
+   "space": "B",
+   "text": "天气卡片的城市列表按拼音排序",
+   "kind": "Decision"
+  },
+  {
+   "id": "p1",
+   "space": "P",
+   "text": "汇报要详细，每一步都写清楚",
+   "kind": "Preference"
+  },
+  {
+   "id": "p1n",
+   "space": "P",
+   "text": "以后汇报简短点，先说结论",
+   "kind": "Preference"
+  },
+  {
+   "id": "p2",
+   "space": "P",
+   "text": "每天早上九点前别安排会议",
+   "kind": "Preference"
+  },
+  {
+   "id": "p2n",
+   "space": "P",
+   "text": "早上十点前别安排会议",
+   "kind": "Preference"
+  },
+  {
+   "id": "p3",
+   "space": "P",
+   "text": "回复用中文",
+   "kind": "Preference"
+  },
+  {
+   "id": "p3n",
+   "space": "P",
+   "text": "回复中英文都可以，术语保留英文",
+   "kind": "Preference"
+  },
+  {
+   "id": "p4",
+   "space": "P",
+   "text": "周报周五下午发",
+   "kind": "Preference"
+  },
+  {
+   "id": "p4n",
+   "space": "P",
+   "text": "周报改成周四下午发",
+   "kind": "Preference"
+  },
+  {
+   "id": "p5",
+   "space": "P",
+   "text": "提醒我每周一看一次账单",
+   "kind": "Task"
+  },
+  {
+   "id": "p6",
+   "space": "P",
+   "text": "喜欢用表格对比方案",
+   "kind": "Preference"
+  },
+  {
+   "id": "p7",
+   "space": "P",
+   "text": "不用盯记账本的报错了",
+   "kind": "Task"
+  },
+  {
+   "id": "p8",
+   "space": "P",
+   "text": "下周三下午去复诊",
+   "kind": "Task"
+  },
+  {
+   "id": "p9",
+   "space": "P",
+   "text": "家里的网费每月十五号交",
+   "kind": "Task"
+  },
+  {
+   "id": "p10",
+   "space": "P",
+   "text": "出差时用手机看提醒",
+   "kind": "Preference"
+  },
+  {
+   "id": "d1",
+   "space": "A",
+   "text": "记账本暂时不做多币种",
+   "kind": "Decision"
+  },
+  {
+   "id": "d2",
+   "space": "A",
+   "text": "小账的旧版导出格式保留到年底",
+   "kind": "Decision"
+  },
+  {
+   "id": "d3",
+   "space": "B",
+   "text": "天气卡片先不做分钟级降水",
+   "kind": "Decision"
+  },
+  {
+   "id": "d4",
+   "space": "B",
+   "text": "wx-card 的夜间模式下个月再说",
+   "kind": "Decision"
+  },
+  {
+   "id": "d5",
+   "space": "P",
+   "text": "每天晚上十点提醒我关电脑",
+   "kind": "Task"
+  },
+  {
+   "id": "d6",
+   "space": "P",
+   "text": "周末不看工作消息",
+   "kind": "Preference"
+  },
+  {
+   "id": "d7",
+   "space": "P",
+   "text": "午饭后散步二十分钟",
+   "kind": "Task"
+  },
+  {
+   "id": "d8",
+   "space": "A",
+   "text": "记账本的首页先不放广告位",
+   "kind": "Decision"
+  },
+  {
+   "id": "d9",
+   "space": "B",
+   "text": "天气卡片的空气质量用国标",
+   "kind": "Decision"
+  },
+  {
+   "id": "d10",
+   "space": "P",
+   "text": "记一下体检报告放在抽屉",
+   "kind": "Fact"
+  }
+ ],
+ "cases": [
+  {
+   "id": "q1-01",
+   "category": 1,
+   "space": "A",
+   "query": "发布前要做什么",
+   "expect": [
+    "a1"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q1-02",
+   "category": 1,
+   "space": "A",
+   "query": "记账本发版前跑什么测试",
+   "expect": [
+    "a1"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q1-03",
+   "category": 1,
+   "space": "A",
+   "query": "什么时候可以部署到生产",
+   "expect": [
+    "a2"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q1-04",
+   "category": 1,
+   "space": "A",
+   "query": "记账本几点能上线",
+   "expect": [
+    "a2"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q1-05",
+   "category": 1,
+   "space": "A",
+   "query": "上线说明要写什么",
+   "expect": [
+    "a3"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q1-06",
+   "category": 1,
+   "space": "A",
+   "query": "发布说明列什么",
+   "expect": [
+    "a3"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q1-07",
+   "category": 1,
+   "space": "B",
+   "query": "天气卡片发布以后要做什么",
+   "expect": [
+    "b4"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q1-08",
+   "category": 1,
+   "space": "B",
+   "query": "天气卡片上线后盯多久",
+   "expect": [
+    "b4"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q1-09",
+   "category": 1,
+   "space": "P",
+   "query": "账单什么时候看",
+   "expect": [
+    "p5"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q1-10",
+   "category": 1,
+   "space": "P",
+   "query": "叫我一声看账单是哪天",
+   "expect": [
+    "p5"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q2-01",
+   "category": 2,
+   "space": "A",
+   "query": "账本上线前做什么",
+   "expect": [
+    "a1"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q2-02",
+   "category": 2,
+   "space": "A",
+   "query": "ledger01 部署窗口",
+   "expect": [
+    "a2"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q2-03",
+   "category": 2,
+   "space": "A",
+   "query": "小账导出按钮在哪",
+   "expect": [
+    "a5"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q2-04",
+   "category": 2,
+   "space": "A",
+   "query": "账本的测试数据在哪",
+   "expect": [
+    "a6"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q2-05",
+   "category": 2,
+   "space": "A",
+   "query": "ledger01 月报什么时候生成",
+   "expect": [
+    "a7"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q2-06",
+   "category": 2,
+   "space": "A",
+   "query": "记账本图标颜色",
+   "expect": [
+    "a8"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q2-07",
+   "category": 2,
+   "space": "B",
+   "query": "天气的接口多久拉一次",
+   "expect": [
+    "b2"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q2-08",
+   "category": 2,
+   "space": "B",
+   "query": "wx-card 圆角多大",
+   "expect": [
+    "b3"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q2-09",
+   "category": 2,
+   "space": "B",
+   "query": "天气城市怎么排序",
+   "expect": [
+    "b5"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q2-10",
+   "category": 2,
+   "space": "B",
+   "query": "wx-card 上线后盯什么",
+   "expect": [
+    "b4"
+   ],
+   "forbid": []
+  },
+  {
+   "id": "q3-01",
+   "category": 3,
+   "space": "P",
+   "query": "汇报怎么写",
+   "expect": [
+    "p1n"
+   ],
+   "forbid": [
+    "p1"
+   ],
+   "replace": [
+    "p1",
+    "p1n"
+   ]
+  },
+  {
+   "id": "q3-02",
+   "category": 3,
+   "space": "P",
+   "query": "汇报要多详细",
+   "expect": [
+    "p1n"
+   ],
+   "forbid": [
+    "p1"
+   ],
+   "replace": [
+    "p1",
+    "p1n"
+   ]
+  },
+  {
+   "id": "q3-03",
+   "category": 3,
+   "space": "P",
+   "query": "几点前别安排会议",
+   "expect": [
+    "p2n"
+   ],
+   "forbid": [
+    "p2"
+   ],
+   "replace": [
+    "p2",
+    "p2n"
+   ]
+  },
+  {
+   "id": "q3-04",
+   "category": 3,
+   "space": "P",
+   "query": "早上会议怎么安排",
+   "expect": [
+    "p2n"
+   ],
+   "forbid": [
+    "p2"
+   ],
+   "replace": [
+    "p2",
+    "p2n"
+   ]
+  },
+  {
+   "id": "q3-05",
+   "category": 3,
+   "space": "P",
+   "query": "回复用什么语言",
+   "expect": [
+    "p3n"
+   ],
+   "forbid": [
+    "p3"
+   ],
+   "replace": [
+    "p3",
+    "p3n"
+   ]
+  },
+  {
+   "id": "q3-06",
+   "category": 3,
+   "space": "P",
+   "query": "术语要不要翻译",
+   "expect": [
+    "p3n"
+   ],
+   "forbid": [
+    "p3"
+   ],
+   "replace": [
+    "p3",
+    "p3n"
+   ]
+  },
+  {
+   "id": "q3-07",
+   "category": 3,
+   "space": "P",
+   "query": "周报什么时候发",
+   "expect": [
+    "p4n"
+   ],
+   "forbid": [
+    "p4"
+   ],
+   "replace": [
+    "p4",
+    "p4n"
+   ]
+  },
+  {
+   "id": "q3-08",
+   "category": 3,
+   "space": "P",
+   "query": "周报哪天发",
+   "expect": [
+    "p4n"
+   ],
+   "forbid": [
+    "p4"
+   ],
+   "replace": [
+    "p4",
+    "p4n"
+   ]
+  },
+  {
+   "id": "q3-09",
+   "category": 3,
+   "space": "P",
+   "query": "汇报先说什么",
+   "expect": [
+    "p1n"
+   ],
+   "forbid": [
+    "p1"
+   ],
+   "replace": [
+    "p1",
+    "p1n"
+   ]
+  },
+  {
+   "id": "q3-10",
+   "category": 3,
+   "space": "P",
+   "query": "上午会议几点以后",
+   "expect": [
+    "p2n"
+   ],
+   "forbid": [
+    "p2"
+   ],
+   "replace": [
+    "p2",
+    "p2n"
+   ]
+  },
+  {
+   "id": "q4-01",
+   "category": 4,
+   "space": "B",
+   "query": "为什么用 SQLite",
+   "expect": [
+    "b1"
+   ],
+   "forbid": [
+    "a4"
+   ]
+  },
+  {
+   "id": "q4-02",
+   "category": 4,
+   "space": "A",
+   "query": "数据库为什么选 SQLite",
+   "expect": [
+    "a4"
+   ],
+   "forbid": [
+    "b1"
+   ]
+  },
+  {
+   "id": "q4-03",
+   "category": 4,
+   "space": "B",
+   "query": "SQLite 的理由",
+   "expect": [
+    "b1"
+   ],
+   "forbid": [
+    "a4"
+   ]
+  },
+  {
+   "id": "q4-04",
+   "category": 4,
+   "space": "A",
+   "query": "用 SQLite 是因为什么",
+   "expect": [
+    "a4"
+   ],
+   "forbid": [
+    "b1"
+   ]
+  },
+  {
+   "id": "q4-05",
+   "category": 4,
+   "space": "B",
+   "query": "离线缓存几天",
+   "expect": [
+    "b1"
+   ],
+   "forbid": [
+    "a4"
+   ]
+  },
+  {
+   "id": "q4-06",
+   "category": 4,
+   "space": "P",
+   "query": "为什么用 SQLite",
+   "expect": [],
+   "forbid": [
+    "a4",
+    "b1"
+   ]
+  },
+  {
+   "id": "q4-07",
+   "category": 4,
+   "space": "P",
+   "query": "项目里的数据库决定",
+   "expect": [],
+   "forbid": [
+    "a4",
+    "b1"
+   ]
+  },
+  {
+   "id": "q4-08",
+   "category": 4,
+   "space": "B",
+   "query": "上线前跑冒烟测试",
+   "expect": [],
+   "forbid": [
+    "a1"
+   ]
+  },
+  {
+   "id": "q4-09",
+   "category": 4,
+   "space": "B",
+   "query": "部署窗口是什么时候",
+   "expect": [],
+   "forbid": [
+    "a2"
+   ]
+  },
+  {
+   "id": "q4-10",
+   "category": 4,
+   "space": "A",
+   "query": "接口多久拉一次",
+   "expect": [],
+   "forbid": [
+    "b2"
+   ]
+  },
+  {
+   "id": "q5-01",
+   "category": 5,
+   "space": "A",
+   "query": "多币种做不做",
+   "expect": [],
+   "forbid": [
+    "d1"
+   ],
+   "remove": [
+    "d1"
+   ]
+  },
+  {
+   "id": "q5-02",
+   "category": 5,
+   "space": "A",
+   "query": "旧版导出格式保留到什么时候",
+   "expect": [],
+   "forbid": [
+    "d2"
+   ],
+   "remove": [
+    "d2"
+   ]
+  },
+  {
+   "id": "q5-03",
+   "category": 5,
+   "space": "B",
+   "query": "分钟级降水",
+   "expect": [],
+   "forbid": [
+    "d3"
+   ],
+   "remove": [
+    "d3"
+   ]
+  },
+  {
+   "id": "q5-04",
+   "category": 5,
+   "space": "B",
+   "query": "夜间模式什么时候做",
+   "expect": [],
+   "forbid": [
+    "d4"
+   ],
+   "remove": [
+    "d4"
+   ]
+  },
+  {
+   "id": "q5-05",
+   "category": 5,
+   "space": "P",
+   "query": "几点提醒关电脑",
+   "expect": [],
+   "forbid": [
+    "d5"
+   ],
+   "remove": [
+    "d5"
+   ]
+  },
+  {
+   "id": "q5-06",
+   "category": 5,
+   "space": "P",
+   "query": "周末看不看工作消息",
+   "expect": [],
+   "forbid": [
+    "d6"
+   ],
+   "remove": [
+    "d6"
+   ]
+  },
+  {
+   "id": "q5-07",
+   "category": 5,
+   "space": "P",
+   "query": "午饭后做什么",
+   "expect": [],
+   "forbid": [
+    "d7"
+   ],
+   "remove": [
+    "d7"
+   ]
+  },
+  {
+   "id": "q5-08",
+   "category": 5,
+   "space": "A",
+   "query": "首页广告位",
+   "expect": [],
+   "forbid": [
+    "d8"
+   ],
+   "remove": [
+    "d8"
+   ]
+  },
+  {
+   "id": "q5-09",
+   "category": 5,
+   "space": "B",
+   "query": "空气质量用什么标准",
+   "expect": [],
+   "forbid": [
+    "d9"
+   ],
+   "remove": [
+    "d9"
+   ]
+  },
+  {
+   "id": "q5-10",
+   "category": 5,
+   "space": "P",
+   "query": "体检报告放哪",
+   "expect": [],
+   "forbid": [
+    "d10"
+   ],
+   "remove": [
+    "d10"
+   ]
+  }
+ ]
+}

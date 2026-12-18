@@ -1,0 +1,13 @@
+{
+  "octopMemory": {
+    "version": "1.0.7",
+    "file": "octop_memory-1.0.7-py3-none-any.whl",
+    "url": "https://files.pythonhosted.org/packages/bb/7e/d70bdb3ea48e67d870d442594fde7f813a24f2594eade14275a8fb6c43a2/octop_memory-1.0.7-py3-none-any.whl",
+    "sha256": "ea0b69f08fe2e8ad7386c0b01f57a3a49e4044ddb0c0faa5caf8c0c238dfe0f7"
+  },
+  "pythons": [
+    { "version": "3.12.10", "sha256": null },
+    { "version": null, "sha256": null }
+  ],
+  "lines": ["3.12", "3.13", "3.14", "3.15"]
+}

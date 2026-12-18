@@ -100,3 +100,16 @@
   - 有顺序地切词找 git 子命令，全局参数的值带空格或和参数分开写、子命令又加了引号的推送 / 合并 / 改历史照拦（8d0b91b）。
   - 重定向到 /dev/null 不算碰项目外，只改识别碰外面那一处，放行规则不动（阶段二 review-copy 73aeced，监督线程定，claude/admin-ux 不带）。已知限制：PowerShell 里 2>/dev/null 不是空设备，当前盘有 \dev 目录时会留一个叫 null 的文件。
 - 那几个只改 admin-ux findings 的提交没拿过来：P5 分支上的 findings.md 比验收分支少几节，拿过来会冲突；master 合并时一起进。
+
+## M0：记忆组件实验（2026-12-18，本地，等推）
+
+- 走甲：wheel 加我们自己的垫片，零第三方依赖（wheel 本身是纯 Python，桥那条路只用标准库）。
+  - 乙、丙没选（监督 12-18 定）：甲零第三方依赖，调用面是我们自己写的一个文件，分发包里没有不归我们管的服务代码。乙没试，丙没下载，所以这里只记没选的理由，不比较效果。
+- 垫片用到的方法，哪些是上游公开写过的：README 里只有 `Memory(namespace, backend_config=…)`、`store`、`recall`（以及 `MemoryService.save / recall`）。
+  - `supersede_atom`、`deprecate_atom`、`delete`、`search_atoms` 在代码里有、README 没写，算非公开用法。升级 octop-memory 时这几个要重测。
+  - 垫片打开 `secure_delete` 用的是私有的 `memory._backend._conn`，同样属于非公开。
+- `Memory.delete` 是软删：把 atom 标成作废，日志表里留着 `before={"assertion": …}` 的原文，原始事件和候选也还在。
+  - 所以 M0 加了「删了以后原文还在不在」这一项：普通删、开 secure_delete、再加一次 VACUUM，三种各在库文件和 -wal / -shm 里按字节找一次。
+  - 结果出来之前不下结论（未核实）。如果普通删后原文还在，M1 的「删除是真删」要宿主自己补。
+- 1.0.8 / 1.0.9 的 CHANGELOG 没从这边读，钉在 1.0.7（方案定的）。
+- 垫片和 wheel 没在云端容器里执行过（这边的自动模式不让跑下载来的第三方包），只做了语法检查和读代码核对方法签名。第一次真正执行在 GitHub 的 Windows 机器上。
