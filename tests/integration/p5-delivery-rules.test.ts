@@ -30,6 +30,8 @@ async function setup(startMs = local(17, 8, 50)) {
   store = await openStore(':memory:', () => new Date(nowMs));
   const interrupts: Extract<EphemeralEvent, { type: 'delivery.interrupt' }>[] = [];
   const phone: Card[] = [];
+  const subjects: string[] = [];
+  let away = false;
   const published: PersistentEvent[] = [];
   let pruned = 0;
   const service = () =>
@@ -40,9 +42,9 @@ async function setup(startMs = local(17, 8, 50)) {
         if (e.type === 'delivery.interrupt') interrupts.push(e);
       },
       log: () => {},
-      presence: () => ({ uiRunning: true, locked: false, idle: false }),
+      presence: () => ({ uiRunning: !away, locked: false, idle: false }),
       sessionOfTask: () => undefined,
-      toPhone: (card) => (phone.push(card), true),
+      toPhone: (card, subject) => (phone.push(card), subjects.push(subject), true),
       pruneCandidates: () => void (pruned += 1),
       now: () => new Date(nowMs),
     });
@@ -76,6 +78,8 @@ async function setup(startMs = local(17, 8, 50)) {
     restart: () => (delivery = service()),
     interrupts,
     published,
+    subjects,
+    setAway: (v: boolean) => void (away = v),
     phone,
     pruned: () => pruned,
     a,
@@ -331,6 +335,83 @@ describe('通知规则接免打扰（P5-04）', () => {
     quiet.at(local(17, 9, 1));
     quiet.delivery.tick();
     expect(quiet.summaries()[0]!.body).toBe('免打扰 08:50–09:00 结束。\n期间没有需要你知道的事。');
+  });
+});
+
+describe('摘要的主题和标题（监督审 1cbaa19 L1、L2）', () => {
+  it('N1 两份摘要主题不重（外部聊天里同一主题是改那张卡片）；删了项目规则放出来的，标题不写早就结束的长期时段', async () => {
+    const t = await setup(local(16, 21));
+    t.setAway(true);
+    t.quiet({ from: '22:00', to: '08:00', days: 'every' }, { text: '每天 22:00 到第二天 08:00 按安静工作处理' });
+    const project = t.quiet({ from: '22:00', to: '10:00', days: 'every' }, { scope: 'project', workspaceId: t.a.id, text: '每天 22:00 到第二天 10:00 按安静工作处理' });
+    t.delivery.tick();
+    t.at(local(16, 23));
+    t.finish(t.b.id, 'B 的夜间任务');
+    t.at(local(16, 23, 30));
+    t.finish(t.a.id, 'A 的夜间任务');
+    t.at(local(17, 8, 1));
+    t.delivery.tick();
+    t.at(local(17, 9));
+    t.delivery.onEvents(store.preferences.remove(project.id).events as PersistentEvent[]);
+    t.delivery.tick();
+    expect(t.subjects).toHaveLength(2);
+    expect(new Set(t.subjects).size).toBe(2);
+    expect(t.phone.map((c) => c.lines[0])).toEqual(['按你的规则「每天 22:00 到第二天 08:00 按安静工作处理」，22:00–08:00 这段结束了。', '这几件之前压住了，现在没有免打扰管着：']);
+    expect(t.phone.map((c) => c.title)).toEqual(['免打扰时段结束', '压住的事']);
+    expect(t.phone[1]!.lines.join('\n')).toContain('A 的夜间任务');
+  });
+
+  it('N2 早就到期的「先别催」不当这次的标题；「先别催」只对提醒算', async () => {
+    const t = await setup(local(16, 10));
+    hold(t, local(17, 0));
+    t.delivery.tick();
+    t.at(local(17, 12, 50));
+    const rule = t.quiet({ from: '13:00', to: '15:00' });
+    t.delivery.tick();
+    t.at(local(17, 13, 30));
+    t.finish(t.a.id, '下午的任务');
+    t.at(local(17, 14));
+    t.delivery.onEvents(store.preferences.remove(rule.id).events as PersistentEvent[]);
+    t.delivery.tick();
+    expect(t.summaries().map((s) => [s.title, s.body.split('\n')[0]])).toEqual([['压住的事', '这几件之前压住了，现在没有免打扰管着：']]);
+  });
+
+  it('N3 手动免打扰还开着、改了例外放出来的：标题不说免打扰结束了', async () => {
+    const t = await setup(local(17, 10));
+    t.delivery.set({ minutes: 120, mode: 'silent', exceptions: [] });
+    t.at(local(17, 10, 10));
+    t.fail(t.a.id, 'A 卡住的任务');
+    t.at(local(17, 10, 20));
+    t.delivery.set({ minutes: 120, mode: 'exceptions', exceptions: [{ kind: 'workspace', id: t.a.id }] });
+    t.at(local(17, 10, 21));
+    t.delivery.tick();
+    expect(t.summaries().map((s) => s.title)).toEqual(['压住的事']);
+    expect(t.summaries()[0]!.body).toContain('卡住了 1 个');
+    expect(t.delivery.view().active).toBe(true);
+  });
+
+  it('删掉的「先别催」标题用过一次就删；它那份摘要不带「例外打断了你」那行', async () => {
+    const t = await setup(local(17, 10));
+    const h = hold(t, local(18, 0));
+    t.delivery.set({ minutes: 60, mode: 'exceptions', exceptions: [{ kind: 'workspace', id: t.a.id }] });
+    t.at(local(17, 10, 10));
+    t.fail(t.a.id, '例外里卡住的');
+    t.at(local(17, 11, 30));
+    t.delivery.tick();
+    t.at(local(17, 14));
+    remind(t, 'todo:a:1', '交周报');
+    t.at(local(17, 15));
+    t.delivery.onEvents(store.preferences.remove(h.id).events as PersistentEvent[]);
+    t.delivery.tick();
+    const last = t.summaries().at(-1)!;
+    expect(last.body).toBe('「今天别催我」删掉了。\n到点的提醒 1 条：交周报');
+    const again = hold(t, local(18, 0), { text: '今天还是别催我' });
+    t.at(local(17, 16));
+    remind(t, 'todo:b:1', '买牛奶');
+    t.at(local(17, 16, 30));
+    store.preferences.update(again.id, again.version, { status: 'paused' });
+    t.delivery.tick();
+    expect(t.summaries().at(-1)!.body).toBe('「今天还是别催我」暂停了。\n到点的提醒 1 条：买牛奶');
   });
 });
 
