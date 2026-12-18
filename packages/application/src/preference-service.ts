@@ -30,6 +30,9 @@ interface ToolPreference {
 }
 const NOT_HANDLED: Handled = { handled: false };
 
+/** 没回的候选留几天。 */
+const CANDIDATE_DAYS = 7;
+
 /** pref_save 直接生效要的明确说法（触发这一轮的那条消息里得有）。 */
 const EXPLICIT = /记住|以后|别再|不要再|每次都/;
 const ALL_PROJECTS = /^所有项目(?:也|都)用[。！!]?$/;
@@ -191,6 +194,25 @@ export class PreferenceService {
     this.deps.publish(this.store.preferences.update(old.id, args.version, { status }).events);
     this.store.audit.append('assistant', 'pref.update', old.id, 'ok');
     return { applied: true, note: status === 'paused' ? '暂停了' : '恢复了' };
+  }
+
+  // ---- 成批删（监督 12-18 B8：仓库不发事件，这里发出去、记审计，审计只有条数）----
+
+  /** 没回的候选 7 天后自动删（投递服务的 tick 调）。 */
+  pruneCandidates(): number {
+    const { count, events } = this.store.preferences.pruneCandidates(new Date(this.now().getTime() - CANDIDATE_DAYS * 86_400_000).toISOString());
+    if (count === 0) return 0;
+    this.deps.publish(events);
+    this.store.audit.append('host', 'pref.prune', 'preferences', `count:${count}`);
+    return count;
+  }
+
+  /** 清除个人数据里偏好那一份（两次确认在界面上做）。 */
+  clearAll(): number {
+    const { count, events } = this.store.preferences.removeAll();
+    this.deps.publish(events);
+    this.store.audit.append('user', 'pref.clear', 'preferences', `count:${count}`);
+    return count;
   }
 
   // ---- 内部 ----

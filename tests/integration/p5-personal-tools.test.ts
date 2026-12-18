@@ -469,6 +469,30 @@ describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
     run.reply('好');
   });
 
+  it('成批删：没回的候选 7 天后删、清除全部；都发删除事件、审计只记条数（监督 12-18 B8）', async () => {
+    await boot();
+    const sent: PersistentEvent[] = [];
+    let now = new Date('2026-12-18T02:00:00.000Z');
+    const service = new PreferenceService({ store, publish: (batch) => sent.push(...batch), now: () => now });
+    store.preferences.create({ scope: 'long', kind: 'style', text: '喜欢表格', status: 'candidate', source: 'inferred', sourceRunId: 'run_1' });
+    store.preferences.create({ scope: 'long', kind: 'style', text: '汇报简短', status: 'active', source: 'settings' });
+    expect(service.pruneCandidates()).toBe(0);
+    expect(sent).toEqual([]);
+    now = new Date(now.getTime() + 8 * 86_400_000);
+    expect(service.pruneCandidates()).toBe(1);
+    expect(service.clearAll()).toBe(1);
+    expect(sent.map((e) => [e.type, (e.payload as { removed: boolean; status: string }).status])).toEqual([
+      ['preference.changed', 'candidate'],
+      ['preference.changed', 'active'],
+    ]);
+    const audit = store.db.all<{ action: string; target: string; result: string }>(`SELECT action, target, result FROM audit_log WHERE action IN ('pref.prune', 'pref.clear') ORDER BY id`);
+    expect(audit).toEqual([
+      { action: 'pref.prune', target: 'preferences', result: 'count:1' },
+      { action: 'pref.clear', target: 'preferences', result: 'count:1' },
+    ]);
+    expect(JSON.stringify(audit)).not.toContain('表格');
+  });
+
   it('pref_update（个人空间）：本人那一轮才改；改字是新的一条顶掉旧的', async () => {
     await boot();
     const { session } = personalSession();

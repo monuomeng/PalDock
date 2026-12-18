@@ -81,13 +81,16 @@ describe('偏好（迁移 068，P5-04）', () => {
     store.preferences.create({ ...long('先给结论'), source: 'inferred', status: 'candidate', sourceRunId: 'run_2' });
     expect(store.preferences.candidatesOf(['run_1']).map((p) => p.id)).toEqual([c1.id]);
     expect(store.preferences.candidatesOf([])).toEqual([]);
-    expect(store.preferences.pruneCandidates(c1.createdAt)).toBe(0);
-    expect(store.preferences.pruneCandidates('2027-01-01T00:00:00.000Z')).toBe(2);
+    expect(store.preferences.pruneCandidates(c1.createdAt)).toEqual({ count: 0, events: [] });
+    const pruned = store.preferences.pruneCandidates('2027-01-01T00:00:00.000Z');
+    expect(pruned.count).toBe(2);
+    expect(pruned.events.map((e) => e.payload)).toEqual([0, 1].map(() => ({ scope: 'long', kind: 'style', status: 'candidate', fields: [], removed: true })));
 
     expect(store.preferences.remove(a.id).record.id).toBe(a.id);
     expect(events().at(-1)).toMatchObject({ removed: true, fields: [] });
     expect(() => store.preferences.remove(a.id)).toThrow(/不在了/);
-    expect(store.preferences.removeAll()).toBe(1);
+    const cleared = store.preferences.removeAll();
+    expect([cleared.count, cleared.events.length]).toEqual([1, 1]);
     expect(store.preferences.all()).toEqual([]);
   });
 

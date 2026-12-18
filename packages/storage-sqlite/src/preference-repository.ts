@@ -42,8 +42,8 @@ const SQL = {
   supersede: `UPDATE preferences SET status = 'superseded', superseded_by = ?3, updated_at = ?4, version = version + 1 WHERE id = ?1 AND version = ?2 RETURNING ${COLS}`,
   skip: `UPDATE preferences SET skip_until = ?2, updated_at = ?3, version = version + 1 WHERE id = ?1 RETURNING ${COLS}`,
   remove: `DELETE FROM preferences WHERE id = ? RETURNING ${COLS}`,
-  pruneCandidates: `DELETE FROM preferences WHERE status = 'candidate' AND created_at < ?`,
-  removeAll: `DELETE FROM preferences`,
+  pruneCandidates: `DELETE FROM preferences WHERE status = 'candidate' AND created_at < ? RETURNING ${COLS}`,
+  removeAll: `DELETE FROM preferences RETURNING ${COLS}`,
 } as const;
 
 type Row = Omit<PreferenceRecord, 'rule'> & { rule: string | null };
@@ -123,12 +123,20 @@ export class PreferenceRepository implements PreferenceStorePort {
     });
   }
 
-  pruneCandidates(before: string): number {
-    return this.db.run(SQL.pruneCandidates, before);
+  pruneCandidates(before: string): { count: number; events: PersistentEvent[] } {
+    return this.removeRows(SQL.pruneCandidates, before);
   }
 
-  removeAll(): number {
-    return this.db.run(SQL.removeAll);
+  removeAll(): { count: number; events: PersistentEvent[] } {
+    return this.removeRows(SQL.removeAll);
+  }
+
+  /** 成批真删：每条一个删除事件（不带正文），和删的同一个事务。 */
+  private removeRows(sql: string, ...params: string[]): { count: number; events: PersistentEvent[] } {
+    return this.db.transaction(() => {
+      const events = this.db.all<Row>(sql, ...params).map((row) => this.changed(toRecord(row), [], true));
+      return { count: events.length, events };
+    });
   }
 
   private insert(input: NewPreference): PreferenceRecord {

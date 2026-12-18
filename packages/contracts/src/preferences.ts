@@ -96,8 +96,8 @@ export interface PreferenceStorePort {
   skip(entries: readonly { id: string; until: string }[]): PersistentEvent[];
   /** 真删。 */
   remove(id: string): Change<PreferenceRecord>;
-  /** 清掉 before 以前建的、还没回的候选，返回删了几条。 */
-  pruneCandidates(before: string): number;
-  /** 清除个人数据：全部偏好真删，返回删了几条。 */
-  removeAll(): number;
+  /** 清掉 before 以前建的、还没回的候选：删了几条，和每条一个删除事件（调用方发出去、记审计）。 */
+  pruneCandidates(before: string): { count: number; events: PersistentEvent[] };
+  /** 清除个人数据：全部偏好真删，同上。 */
+  removeAll(): { count: number; events: PersistentEvent[] };
 }
