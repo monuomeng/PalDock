@@ -92,7 +92,9 @@ describe('「记住…」宿主先认', () => {
 
   it('「记住」后面没分隔、「以后都…」：正文命中已知的词才认；有分隔的照旧（监督审 f35801d E2）', () => {
     expect(got('记住汇报写短一点')).toBe('long style 汇报写短一点');
-    expect(got('记住我对花生过敏')).toBeNull();
+    // 「过敏」进了私事词（监督审 3d2bb9b M5）以后这句认了；不命中已知词的照旧不认
+    expect(got('记住我对花生过敏')).toBe('long personal 我对花生过敏');
+    expect(got('记住我对猫毛敏感')).toBeNull();
     expect(got('记住：我对花生过敏')).toBe('long personal 我对花生过敏');
     expect(got('以后都先给结论', 'project')).toBe('project style 先给结论');
     expect(got('以后都早点下班')).toBeNull();
@@ -104,6 +106,14 @@ describe('「记住…」宿主先认', () => {
     expect(got('记住，付钱接口改动要先问我', 'project')).toBe('project style 付钱接口改动要先问我');
     expect(got('记住，回复别他妈这么长', 'project')).toBe('project style 回复别他妈这么长');
     for (const text of ['记住，我妈生日的事别在项目里提', '记住，我爸住院的事只跟我说', '记住，欠钱的事只跟我说', '记住，零花钱的事只跟我说']) expect(got(text, 'project')).toMatch(/^long personal .* 私事$/);
+  });
+
+  it('过敏、生病、住院、怀孕、病假、病历是私事；「毛病」「手术」不算（监督审 3d2bb9b M5）', () => {
+    for (const text of ['记住，我对花生过敏', '记住，生病的事只跟我说', '记住，住院那几天别排会', '记住，怀孕的事别在项目里提', '记住，病假的事只跟我说', '记住，病历别发到群里']) expect(got(text, 'project')).toMatch(/^long personal .* 私事$/);
+    expect(preferenceReceipt(capturePreference('记住，我对花生过敏', NOW, 'project')!, NOW)).toBe('这条像私事，记在你的个人空间，项目里不用。记住了：我对花生过敏（长期，只在个人空间用）。要所有项目也照做，说「所有项目也用」。偏好页能改、暂停或删。');
+    // 「这个」是指代，交协调助手；「手术」按项目里的说法记
+    expect(got('记住，这个项目有个毛病要先修', 'project')).toBeNull();
+    expect(got('记住，登录模块要动一次大手术', 'project')).toBe('project style 登录模块要动一次大手术');
   });
 
   it('通知说法句尾的语气词去掉再认，存下的是去掉以后的（监督审 f35801d E10）', () => {
