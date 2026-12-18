@@ -253,11 +253,16 @@ async function mappingOnce(options: ClaudeSteerOptions, spec: (typeof MAPPING)[n
   }
 }
 
+/** Claude Code 的会话 ID：整串是 UUID 的样子。删文件前先核对，空串、「..」、带斜杠的拼进路径会删到别的东西（监督线程 2026-12-18 实测）。 */
+export const isSessionId = (id: unknown): id is string => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+
 /**
  * 删掉这次探测产生的会话记录：只删文件名或目录名就是这些会话 ID 的，
  * projects 下这次的临时目录对应的目录（名字带 paldock-claude-steer-）删空了也一并删掉。返回删了几项。
+ * 不像会话 ID 的（isSessionId 不过）一律跳过，不拼进路径；调用方自己数跳过了几个。
  */
-export function deleteProbeSessions(configDir: string, sessionIds: string[]): number {
+export function deleteProbeSessions(configDir: string, ids: string[]): number {
+  const sessionIds = ids.filter(isSessionId);
   let removed = 0;
   const remove = (path: string) => existsSync(path) && (rmSync(path, { recursive: true, force: true }), removed++);
   const projects = join(configDir, 'projects');

@@ -393,6 +393,18 @@ export function toolNamesOf(lines, runtime) {
   return names;
 }
 
+/**
+ * 删会话文件前核对编号（监督线程 2026-12-18：空编号在沙盒里删光了 Claude 的 projects、file-history、todos，Codex 那边 endsWith('.jsonl') 谁都匹配）：
+ * Claude 整串是 UUID；Codex 整串是 UUID，或模拟执行器的 thr_ 加 UUID。不合的跳过（skipped 计数进报告），绝不拼进路径。
+ */
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+export const SESSION_ID_SHAPE = { claude: new RegExp(`^${UUID}$`, 'i'), codex: new RegExp(`^(thr_)?${UUID}$`, 'i') };
+export function sessionIdsOf(ids, runtime) {
+  const unique = [...new Set(ids)];
+  const ok = unique.filter((id) => typeof id === 'string' && SESSION_ID_SHAPE[runtime].test(id));
+  return { ok, skipped: unique.length - ok.length };
+}
+
 /** Claude Code 按工作目录给会话分的目录名：路径里不是字母数字的字符都换成「-」。 */
 export const claudeProjectDir = (path) => path.replace(/[^A-Za-z0-9]/g, '-');
 

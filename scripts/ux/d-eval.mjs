@@ -50,7 +50,7 @@ import { homedir, tmpdir, userInfo } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, leftAfterStop, processTree, removeTemp, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, denialOf, deskDecisionOf, DENY_LIMIT, toolOfApproval, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, linesOfRun, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, schedule, lastStepOf, REPORT_WRITERS, PROGRESS_ONLY_LINE, scrubber, stepsOf, stoppedByOf, STOPPED_TEXT, toolCallsOf, toolResultsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS } from './d-eval-plan.mjs';
+import { autoApprovable, CASES, denialOf, deskDecisionOf, DENY_LIMIT, toolOfApproval, claudeProjectDir, commandOfDetail, sessionIdsOf, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, linesOfRun, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, schedule, lastStepOf, REPORT_WRITERS, PROGRESS_ONLY_LINE, scrubber, stepsOf, stoppedByOf, STOPPED_TEXT, toolCallsOf, toolResultsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS } from './d-eval-plan.mjs';
 import { CARRIED_NOTE, isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { outsideReason } from '../../packages/domain/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
@@ -899,7 +899,8 @@ function cleanLeftovers() {
   const threads = db.prepare('SELECT DISTINCT runtime, native_thread_id AS id FROM runs WHERE native_thread_id IS NOT NULL').all();
   db.close();
   const ids = (runtime) => threads.filter((t) => t.runtime === runtime).map((t) => t.id);
-  const claude = ids('claude');
+  // 编号不像会话 ID 的不删，记几个
+  const { ok: claude, skipped: skippedIds } = sessionIdsOf(ids('claude'), 'claude');
   const deleted = claude.length ? deleteProbeSessions(claudeDir, claude) : 0;
   // 会话 ID 还没落库就被叫停的那几轮：Claude Code 按工作目录分目录，这次的工作目录都在 h.work 下（名字带随机后缀，
   // 只属于这一次），所以目录名里带它的整个删掉；删之前把里面会话的工具名记进报告
@@ -913,7 +914,7 @@ function cleanLeftovers() {
     for (const name of readdirSync(join(projects, dir)).filter((n) => n.endsWith('.jsonl'))) unlinked.push(toolNamesOf(readFileSync(join(projects, dir, name), 'utf8').split('\n'), 'claude'));
     rmSync(join(projects, dir), { recursive: true, force: true });
   }
-  return { claude: { dir: claudeDir, sessions: claude.length, deletedFiles: deleted, unlinkedSessions: unlinked.length, unlinkedTools: unlinked, ...(skipped ? { unlinkedSkipped: skipped } : {}) }, codex: { dir: codexSessions, threadsLeft: ids('codex').length } };
+  return { claude: { dir: claudeDir, sessions: claude.length, skippedIds, deletedFiles: deleted, unlinkedSessions: unlinked.length, unlinkedTools: unlinked, ...(skipped ? { unlinkedSkipped: skipped } : {}) }, codex: { dir: codexSessions, threadsLeft: ids('codex').length } };
 }
 
 /**

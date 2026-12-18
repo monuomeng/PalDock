@@ -10,7 +10,7 @@ import { ProbeBudget, STEER_MARKER, STEER_TEXT } from '@paldock/platform';
 import { MOCK_APP_SERVER_PATH, resolveCodexCommand } from '@paldock/runtime-codex';
 import { MOCK_CLAUDE_PATH, resolveClaudeCommand } from '@paldock/runtime-claude';
 import { CODEX_STEER_CASES, runCodexSteerProbe } from '../../packages/runtime-codex/src/steer-probe.js';
-import { approveShell, CLAUDE_STEER_CASES, deleteProbeSessions, plannedClaudeRuns, runClaudeSteerProbe } from '../../packages/runtime-claude/src/steer-probe.js';
+import { approveShell, CLAUDE_STEER_CASES, deleteProbeSessions, isSessionId, plannedClaudeRuns, runClaudeSteerProbe } from '../../packages/runtime-claude/src/steer-probe.js';
 
 const budget = (maxRuns: number, minutes = 5, perRunMs = 30_000) => new ProbeBudget({ maxRuns, deadlineAt: Date.now() + minutes * 60_000, perRunMs });
 
@@ -165,5 +165,20 @@ describe('AU-08 插话实测脚本（模拟执行器）', () => {
     expect(readdirSync(userProject)).toEqual([`${other}.jsonl`]);
     expect(readdirSync(join(dir, 'todos'))).toEqual([`${other}-agent-${other}.json`]);
     expect(readdirSync(join(dir, 'file-history'))).toEqual([other]);
+  });
+
+  it('编号不像会话 ID 的一个文件都不删（空串、a、..、带斜杠的；监督线程 2026-12-18 实测空串删光了 projects）', () => {
+    const dir = join(home, 'claude-config-bad-ids');
+    const other = '22222222-2222-4222-8222-222222222222';
+    const userProject = join(dir, 'projects', 'D--work-repo');
+    for (const d of [userProject, join(dir, 'todos'), join(dir, 'file-history', other), join(dir, 'session-env', other)]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(userProject, `${other}.jsonl`), '');
+    writeFileSync(join(dir, 'todos', `${other}-agent-${other}.json`), '[]');
+    const before = () => ['projects/D--work-repo', 'todos', 'file-history', 'session-env'].map((d) => readdirSync(join(dir, d)).sort());
+    const snapshot = before();
+    expect(deleteProbeSessions(dir, ['', 'a', '..', '../D--work-repo', 'x/y', 'x\\y', `${other}/..`, ` ${other}`])).toBe(0);
+    expect(before()).toEqual(snapshot);
+    expect(isSessionId(other)).toBe(true);
+    for (const id of ['', 'a', '..', `${other}/`, `${other}.jsonl`, `${other.slice(0, -1)}`, null]) expect(isSessionId(id)).toBe(false);
   });
 });

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { asksForRate, autoApprovable, CASES, deskDecisionOf, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate, stoppedByOf, scrubber, toolCallsOf, toolResultsOf, linesOfRun, PROGRESS_ONLY_LINE, denialOf, DENY_LIMIT, toolOfApproval } from '../../scripts/ux/d-eval-plan.mjs';
+import { asksForRate, autoApprovable, CASES, deskDecisionOf, claudeProjectDir, sessionIdsOf, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate, stoppedByOf, scrubber, toolCallsOf, toolResultsOf, linesOfRun, PROGRESS_ONLY_LINE, denialOf, DENY_LIMIT, toolOfApproval } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -377,6 +377,13 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
       JSON.stringify({ type: 'response_item', payload: { type: 'message' } }),
     ];
     expect(toolNamesOf(codex, 'codex')).toEqual(['shell', 'apply_patch', 'local_shell']);
+  });
+
+  it('删会话前核对编号：Claude 只认整串 UUID，Codex 另认模拟执行器的 thr_ 前缀；不合的跳过计数', () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    expect(sessionIdsOf([id, id, '', 'a', '..', `${id}/..`, 'x\\y', null], 'claude')).toEqual({ ok: [id], skipped: 6 });
+    expect(sessionIdsOf([id, `thr_${id}`, 'thr_', '', '../x'], 'codex')).toEqual({ ok: [id, `thr_${id}`], skipped: 3 });
+    expect(sessionIdsOf([`thr_${id}`], 'claude')).toEqual({ ok: [], skipped: 1 });
   });
 
   it('Claude 会话目录名：工作目录里不是字母数字的都换成「-」，只按这次临时目录的名字认', () => {

@@ -580,8 +580,9 @@ function findFile(dir, match, depth) {
 
 /** 删这次的会话：Claude 按会话 ID 删会话记录；Codex 的 rollout 文件按 thread ID 删（sessions 和 archived_sessions 下）。 */
 function cleanSessions() {
-  const claude = [...new Set(report.sessions.claude)];
-  const codex = [...new Set(report.sessions.codex)];
+  // 编号不像会话 ID 的不删（拼进路径会删到别的东西），记几个
+  const { ok: claude, skipped: skippedClaude } = sessionIdsOf(report.sessions.claude, 'claude');
+  const { ok: codex, skipped: skippedCodex } = sessionIdsOf(report.sessions.codex, 'codex');
   const deletedClaude = claude.length ? deleteProbeSessions(claudeDir, claude) : 0;
   let deletedCodex = 0;
   for (const sub of ['sessions', 'archived_sessions']) {
@@ -590,7 +591,7 @@ function cleanSessions() {
       if (file) rmSync(file, { force: true }), deletedCodex++;
     }
   }
-  return { claude: { sessions: claude.length, deletedFiles: deletedClaude }, codex: { threads: codex.length, deletedFiles: deletedCodex, dir: join(codexHome, 'sessions') } };
+  return { claude: { sessions: claude.length, skippedIds: skippedClaude, deletedFiles: deletedClaude }, codex: { threads: codex.length, skippedIds: skippedCodex, deletedFiles: deletedCodex, dir: join(codexHome, 'sessions') } };
 }
 
 /**
