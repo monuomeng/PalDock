@@ -261,13 +261,18 @@ describe('监督复审 718d013', () => {
     expect(long.success ? null : long.error.issues[0]!.message).toBe('太长了：一条待办最多 200 字');
   });
 
-  it('3 工具改回待办：不是他本人那一轮不接回提醒，回执说一句；他本人那一轮接回', async () => {
+  it('3 工具重新打开只认他本人那一轮：不是就不改、问他；是就打开并接回提醒（监督 12-18 定）', async () => {
     const { todos, daily, fresh } = await setup();
     const t = daily('喝水');
     todos.act({ todoId: t.id, expectedVersion: t.version, action: 'cancel' });
-    const r = todos.toolUpdate({ id: t.id, version: fresh(t.id).version, status: 'todo' }, false, null);
-    expect(r).toMatchObject({ applied: true, receipt: '改好了：「喝水」，待办，没设提醒。提醒没有接回，要的话让他说一声，或在待办页点重新打开。' });
+    const before = fresh(t.id);
+    const r = todos.toolUpdate({ id: t.id, version: before.version, status: 'todo' }, false, null);
+    expect(r).toMatchObject({ applied: false, ask: '「喝水」已经了结了。要重新打开吗？' });
+    expect(fresh(t.id)).toMatchObject({ status: 'cancelled', version: before.version });
     expect(db().todos.triggersOf(t.id)[0]!.nextFireAt).toBeNull();
+    const ok = todos.toolUpdate({ id: t.id, version: before.version, status: 'todo' }, true, null);
+    expect(ok).toMatchObject({ applied: true, receipt: '改好了：「喝水」，待办，下次 12 月 17 日（周四）21:00 提醒。' });
+    expect(db().todos.triggersOf(t.id)[0]!.nextFireAt).toBe(new Date(2026, 11, 17, 21, 0).toISOString());
   });
 
   it('4 带周期提醒的交办：任务做成永远不标完成；不用验收的回到待办，要验收的进等你确认，确认完成 = 这次确认了，提醒照旧', async () => {
@@ -312,5 +317,21 @@ describe('监督复审 718d013', () => {
     db().todos.update(t.id, t.version, { status: 'waiting_confirm' });
     expect(todos.act({ todoId: t.id, expectedVersion: fresh(t.id).version, action: 'not_yet' }).receipt).toBe('好，「订机票」放回去了，排在 12 月 22 日（周二）。要再交办，在「更多」里。');
     expect(todos.board().upcoming.map((x) => x.id)).toContain(t.id);
+  });
+});
+
+describe('监督 12-18 复审 0bddd95', () => {
+  it('3 项目页「这个项目的待办」：只列这个项目没了结的；今天的在前带依据，其余按最早的日子；个人空间的、了结的不列', async () => {
+    const { todos, project, personal } = await setup();
+    const mkp = (ws: string, title: string, extra: Partial<TodoRecord> = {}) => db().todos.create({ workspaceId: ws, title, source: 'desk', ...extra }, null).record;
+    mkp(project.id, '发版说明', { dueAt: new Date(2026, 11, 17, 18, 0).toISOString() });
+    mkp(project.id, '晚些的', { plannedOn: '2026-12-22' });
+    mkp(project.id, '早些的', { plannedOn: '2026-12-19' });
+    const done = mkp(project.id, '做完的');
+    db().todos.update(done.id, done.version, { status: 'done' });
+    mkp(personal.id, '私事', { dueAt: new Date(2026, 11, 17, 18, 0).toISOString() });
+    const r = todos.ofProject(project.id);
+    expect(r.today.map((t) => [t.title, t.reasons])).toEqual([['发版说明', ['今天截止']]]);
+    expect(r.rest.map((t) => t.title)).toEqual(['早些的', '晚些的']);
   });
 });

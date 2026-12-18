@@ -1341,7 +1341,7 @@ const proj = await page.evaluate(() => {
 check(
   '项目页：目录每个项目写任务数和等你几件（和待我处理同一个数）；顶上快捷跳转；助手表四列、模型是真下拉；项目现况点了去对应页面（常驻进程跳到本页那一块）',
   proj.dir.find((d) => d.ws === 'w1')?.text === '任务 5等你 6' && proj.dir.find((d) => d.ws === 'w1').current && proj.dir.find((d) => d.ws === 'w2')?.text === '任务 0' &&
-    proj.jump.join() === '助手,项目现况,授权,其他设置,外部 MCP,常驻进程' && proj.heads.join() === '角色,负责,执行器,模型,提示词' && proj.roles > 0 && proj.modelSelects === proj.roles &&
+    proj.jump.join() === '助手,项目现况,待办,授权,其他设置,外部 MCP,常驻进程' && proj.heads.join() === '角色,负责,执行器,模型,提示词' && proj.roles > 0 && proj.modelSelects === proj.roles &&
     proj.stats.join() === '对话 3 ›|#/chat?ws=w1,任务 5 ›|#/tasks?ws=w1,等你处理 6 ›|#/attention?ws=w1,常驻进程 3 ›|#proj-resident' && proj.residentStat === null &&
     proj.grantRows.join() === '助手能碰的范围,需要批准时,联网,工作方式,团队还是单人,简单计划自动确认,手机上能批到哪' && proj.overflow <= 0,
   JSON.stringify(proj),
@@ -1953,6 +1953,27 @@ const origin = await page.evaluate(() => ({ text: document.querySelector('[data-
 await goShown('#/task/task3');
 const noOrigin = await page.evaluate(() => !document.querySelector('[data-e2e="todo-origin"]'));
 check('任务页反查待办：交办出来的写「来自你的待办」能点回待办页；不是交办的不写', origin.text === '来自你的待办：「首页导航改成两级菜单」（进行中）' && origin.href === '#/todos' && noOrigin, JSON.stringify({ origin, noOrigin }));
+// 项目页「这个项目的待办」（监督 12-18 定）：只读，今天的在前带依据，其余按最早的日子，一条一行；没有操作按钮；底下去待办页
+await goShown('#/project?ws=w1');
+const projTodos = await page.evaluate(() => {
+  const box = document.querySelector('[data-e2e="proj-todos"]');
+  return {
+    groups: [...(box?.querySelectorAll('.proj-todo-group') ?? [])].map((g) => g.textContent),
+    rows: [...(box?.querySelectorAll('[data-e2e="proj-todo"]') ?? [])].map((r) => r.textContent),
+    controls: box?.querySelectorAll('button, input, select, textarea').length ?? -1,
+    link: box?.querySelector('[data-e2e="proj-todos-link"]')?.getAttribute('href') ?? null,
+    jumpAfterStatus: [...document.querySelectorAll('.proj-main > .proj-sec')].map((x) => x.id).slice(1, 3).join(),
+  };
+});
+await goShown('#/project?ws=w2');
+const projNoTodos = await page.evaluate(() => document.querySelector('[data-e2e="proj-todos"]')?.textContent ?? null);
+check(
+  '项目页「这个项目的待办」：只读、没有操作按钮；今天的在前带依据，其余按最早的日子，一条一行写状态和日子；底下「去待办页」；没有的写一句',
+  projTodos.groups.join() === '今天 2,其余 3' && projTodos.rows[0]?.startsWith('首页导航改成两级菜单进行中') && projTodos.rows[0].includes('推过来的') &&
+    projTodos.rows[1]?.includes('今天截止') && projTodos.rows[2]?.includes('做') && projTodos.rows[3]?.includes('等别人') && projTodos.rows[4]?.includes('下次提醒') &&
+    projTodos.controls === 0 && projTodos.link === '#/todos' && projTodos.jumpAfterStatus === 'proj-status,proj-todos' && projNoTodos?.startsWith('这个项目没有没了结的待办。'),
+  JSON.stringify({ projTodos, projNoTodos }),
+);
 await goShown('#/todos');
 const todoNarrow = await page.evaluate(() => ({
   overflow: document.querySelector('main').scrollWidth - document.querySelector('main').clientWidth,

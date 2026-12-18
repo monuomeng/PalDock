@@ -462,3 +462,20 @@ describe('监督 12-18 复审 3d3b85e', () => {
     expect(say(projectSession, '今天先做什么')).toEqual({ handled: false });
   });
 });
+
+describe('监督 12-18 复审 0bddd95', () => {
+  it('2 对话「X 做完了」对上带周期提醒、等你确认的：回到待办，也跳过今天这次，一句回执说清（和页面上确认完成一致）', async () => {
+    const { say, personalSession, personal, lastSystem, todos, interrupts, setNow } = await setup();
+    const t = db().todos.create(
+      { workspaceId: personal.id, title: '核对日报', source: 'desk', needsConfirm: true },
+      { kind: 'recurring', fireAt: null, rule: { every: 'day', at: '21:00' }, nextFireAt: new Date(2026, 11, 17, 21, 0).toISOString() },
+    ).record;
+    db().todos.update(t.id, t.version, { status: 'waiting_confirm' });
+    expect(say(personalSession, '核对日报做完了').handled).toBe(true);
+    expect(lastSystem(personalSession)).toBe('好，「核对日报」这次确认了，回到待办；今天这次不提醒了，下次 12 月 18 日（周五）21:00 照常提醒。要整个停掉就说一声。');
+    expect(db().todos.get(t.id)!.status).toBe('todo');
+    setNow(new Date(2026, 11, 17, 21, 1));
+    todos.tick();
+    expect(interrupts).toEqual([]);
+  });
+});

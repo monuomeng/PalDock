@@ -310,7 +310,7 @@ function isRelevant(event: PersistentEvent): boolean {
   // 系统提示词页不跟事件重绘：正在改的使用者档案不能被打断
   // 设置首页（AU-07）还要跟着免打扰、项目授权、助手的执行器变（别处改的，比如托盘开了免打扰）
   if (route.view === 'settings') return route.page === 'main' && (isSettingsEvent(event) || event.type === 'focus.changed' || event.type === 'project.settings_changed' || event.type === 'agent.profile_changed');
-  if (route.view === 'project') return isSettingsEvent(event) || event.type === 'cleanup.changed' || event.type === 'process.changed' || event.type === 'project.settings_changed' || event.type === 'workspace.agent_override_changed' || event.type === 'agent.profile_changed' || event.type === 'workspace.mode_changed';
+  if (route.view === 'project') return isSettingsEvent(event) || event.type === 'todo.changed' || event.type === 'todo.reminded' || event.type === 'cleanup.changed' || event.type === 'process.changed' || event.type === 'project.settings_changed' || event.type === 'workspace.agent_override_changed' || event.type === 'agent.profile_changed' || event.type === 'workspace.mode_changed';
   if (route.view === 'auto') return event.type === 'auto.decided';
   // 待办页（P5-01）：待办改了、提醒到点了、交办的任务状态变了
   if (route.view === 'todos') return event.type === 'todo.changed' || event.type === 'todo.reminded' || event.type === 'task.status_changed';

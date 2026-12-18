@@ -23,7 +23,7 @@ import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView
 import { AgentModel, AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
 import type { ExternalClientRecord } from './external.js';
 import type { HostedProcessView } from './hosted.js';
-import { TODO_ACTIONS, type TodoBoard, type TodoOfTask } from './todos.js';
+import { TODO_ACTIONS, type TodoBoard, type TodoOfProject, type TodoOfTask } from './todos.js';
 
 /** 使用者档案的长度上限（每个新会话都带上）。按 UTF-16 码元算，汉字一个算一个。 */
 export const PROFILE_MAX_CHARS = 4000;
@@ -166,6 +166,8 @@ export const CommandArgs = {
     .refine((v) => (v.action === 'snooze') === (v.at !== undefined) && (v.action === 'postpone') === (v.to !== undefined), { message: '稍后提醒要给时刻，推到哪天要给日期' }),
   /** 任务页反查：这个任务是从哪几条待办交办出来的（只给桌面任务页看，不进提示词、群消息和团队时间线）。 */
   'todo.ofTask': z.object({ taskId: Id }),
+  /** 项目页「这个项目的待办」：这个项目没了结的待办（只读）。 */
+  'todo.ofProject': z.object({ workspaceId: Id }),
   /** 交办：从一条待办在某个项目里起任务（走建任务的同一个入口），记下关联。 */
   'todo.delegate': z.object({ todoId: Id, expectedVersion: Version, workspaceId: Id, goal: z.string().trim().min(1).max(8000), idempotencyKey: z.string().min(8).max(100) }),
   /** 合入集成分支冲突的节点交回开发助手：把集成分支最新提交合进节点 worktree（留冲突标记），回原会话处理。 */
@@ -414,6 +416,7 @@ export interface CommandResults {
   'todo.act': { receipt: string };
   'todo.delegate': { receipt: string; taskId: string };
   'todo.ofTask': TodoOfTask[];
+  'todo.ofProject': TodoOfProject;
   'merge.redo': void;
   'requirement.recheck': void;
   'chat.sessions': MainSessionRecord[];

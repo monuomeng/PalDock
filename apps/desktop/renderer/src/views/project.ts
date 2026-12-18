@@ -1,4 +1,4 @@
-import type { AgentRole, CleanupRecord, CommandArgsOf, Executor, HostedProcessView, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord, WorkspaceStats } from '@paldock/contracts';
+import type { AgentRole, CleanupRecord, TodoBoardItem, TodoOfProject, CommandArgsOf, Executor, HostedProcessView, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord, WorkspaceStats } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h, scrollTable } from '../dom.js';
 import { EXECUTOR_LABEL, ROLE_DUTY, roleSourceText } from '../format.js';
@@ -39,6 +39,7 @@ function select<T extends string>(label: string, options: Record<T, string>, cur
 const SECTIONS = [
   ['assistants', '助手'],
   ['status', '项目现况'],
+  ['todos', '待办'],
   ['grant', '授权'],
   ['other', '其他设置'],
   ['mcp', '外部 MCP'],
@@ -103,10 +104,11 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
   }
   const models = modelLists();
   if (workspace.kind === 'personal') return h('div', { class: 'att-page proj-page' }, dir, await personalMain(workspace, projects.length > 0, models, error, rerender));
-  const [view, cleanups, processes] = await Promise.all([
+  const [view, cleanups, processes, todos] = await Promise.all([
     call('project.assistants', { workspaceId: workspace.id }),
     call('cleanup.list', { workspaceId: workspace.id }).catch(() => []),
     call('process.list', { workspaceId: workspace.id }).catch(() => []),
+    call('todo.ofProject', { workspaceId: workspace.id }).catch((): TodoOfProject => ({ today: [], rest: [] })),
   ]);
   const act = actWith(error, rerender);
   const main = h(
@@ -117,6 +119,7 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     pausedBanner(view.workspace, act),
     block('assistants', assistantsHead(view), `「${workspace.name}」里有哪些助手、各用哪个执行器和模型；没单独设置的跟全局走`, assistantsTable(view, act), models, view.settings.mode === 'team' ? rolesSection(view, act) : null),
     block('status', '项目现况', '只看这个项目；点了去对应的页面', statusLinks(workspace, statOf.get(workspace.id), waitOf(workspace.id), processes.length)),
+    block('todos', '这个项目的待办', '只看；要改去待办页，或在对话里说', projectTodos(todos)),
     block('grant', '授权', '对整个项目生效：开发、测试、审阅用 Codex 还是 Claude Code 都遵守', grantSection(view, act)),
     block('other', '其他设置', null, view.settings.mode === 'team' ? kickoffSection(view, act) : null, prepareSection(view.workspace, act), worktreeSection(view.workspace, cleanups, act)),
     block('mcp', '外部 MCP', null, reserved('还不能用。以后在这里按项目开外部 MCP 服务，再选给哪些助手用；默认哪个助手都不给。')),
@@ -207,6 +210,38 @@ function statusLinks(workspace: WorkspaceRecord, stats: WorkspaceStats | undefin
     link(attentionLink(workspace.id), '等你处理 ', wait, wait ? ' waiting' : ''),
     h('a', { class: 'stat-link', href: '#proj-resident', 'data-e2e': 'proj-stat', onclick: (e: Event) => (e.preventDefault(), document.getElementById('proj-resident')?.scrollIntoView({ block: 'start', behavior: 'smooth' })) }, '常驻进程 ', h('strong', {}, String(resident)), ' ›'),
   );
+}
+
+/**
+ * 「这个项目的待办」（P5，监督 12-18 定）：只读，没有操作按钮。今天的在前（宿主的次序和依据），其余按最早的日子；
+ * 一条一行：标题、状态、最近的日子。底下「去待办页」。
+ */
+function projectTodos({ today, rest }: TodoOfProject): HTMLElement {
+  const row = (t: TodoBoardItem) =>
+    h(
+      'li',
+      { class: 'proj-todo', 'data-e2e': 'proj-todo' },
+      h('span', { class: 'proj-todo-title' }, t.title),
+      h('span', { class: 'tag quiet' }, t.statusText),
+      h('span', { class: 'hint' }, [todoWhen(t), t.reasons.join('，')].filter(Boolean).join(' · ')),
+    );
+  const group = (title: string, items: TodoBoardItem[]) => (items.length ? h('div', {}, h('h4', { class: 'proj-todo-group' }, title), h('ul', { class: 'proj-todos' }, ...items.map(row))) : null);
+  return h(
+    'div',
+    { 'data-e2e': 'proj-todos' },
+    today.length || rest.length ? null : h('p', { class: 'hint' }, '这个项目没有没了结的待办。'),
+    group(`今天 ${today.length}`, today),
+    group(`其余 ${rest.length}`, rest),
+    h('a', { class: 'small-btn', href: '#/todos', 'data-e2e': 'proj-todos-link' }, '去待办页 ›'),
+  );
+}
+
+/** 一行里写的日子：计划哪天做 > 截止 > 下次提醒 > 周期。 */
+function todoWhen(t: TodoBoardItem): string {
+  if (t.plannedText) return `${t.plannedText}做`;
+  if (t.dueText) return t.overdue ? `已过截止：${t.dueText}` : `截止 ${t.dueText}`;
+  if (t.remindText) return `下次提醒 ${t.remindText}`;
+  return t.repeatText ? `${t.repeatText} 提醒` : '';
 }
 
 /** 助手表：角色 / 负责 / 执行器 / 模型；项目单独设置过的在「负责」下面写一句（全局是什么）。 */

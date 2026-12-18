@@ -1,4 +1,4 @@
-import type { Card, PersistentEvent, PersonalToolArgs, StorePort, TodoAction, TodoBoard, TodoFireRecord, TodoOfTask, TodoPatch, TodoRecord, TodoSource, TodoTriggerRecord, WorkspaceRecord } from '@paldock/contracts';
+import type { Card, PersistentEvent, PersonalToolArgs, StorePort, TodoAction, TodoBoard, TodoFireRecord, TodoOfProject, TodoOfTask, TodoPatch, TodoRecord, TodoSource, TodoTriggerRecord, WorkspaceRecord } from '@paldock/contracts';
 import { CodedError, OPEN_TODO_STATUSES } from '@paldock/contracts';
 import {
   captureReceipt,
@@ -179,7 +179,10 @@ export class TodoService {
     // 带周期提醒的「做完了」多半说的是今天这一次：不标完成、不停提醒（监督复审 3d3b85e 第 A 条）
     const recurring = command.op === 'done' ? this.liveRecurring(todo.id) : undefined;
     if (recurring) {
-      this.reply(sessionId, this.doneToday(todo, recurring, now));
+      // 在等你确认的：你说做完了就是这次确认了，回到待办（和待办页的「确认完成」一样，监督复审 0bddd95 第 2 条）
+      const confirmed = todo.status === 'waiting_confirm';
+      if (confirmed) this.update(todo, { status: 'todo' });
+      this.reply(sessionId, this.doneToday(todo, recurring, now, confirmed));
       this.store.audit.append('host', 'todo.done_occurrence', todo.id, 'ok');
       return { handled: true, note: '宿主按周期提醒的这一次处理了，没标完成' };
     }
@@ -225,11 +228,9 @@ export class TodoService {
    * 了结的待办改回没了结（待办页「重新打开」、工具改状态）：了结时停掉的提醒，还没到点的接回去——
    * 一次性的没响过、时刻在以后的照原时刻；周期的从下一次接着算；响过的、时刻已过的不接。返回回执里说提醒的那一句。
    */
-  private reopen(todo: TodoRecord, patch: TodoPatch, now: Date, resume: boolean): string {
+  private reopen(todo: TodoRecord, patch: TodoPatch, now: Date): string {
     this.update(todo, patch);
     const triggers = this.store.todos.triggersOf(todo.id);
-    // 不是他本人那一轮（工具）：改回没了结，但停掉的提醒不接（和标完成同一个条件，监督复审 718d013 第 3 条）
-    if (!resume) return triggers.length ? '提醒没有接回，要的话让他说一声，或在待办页点重新打开。' : '';
     for (const t of triggers) {
       if (t.nextFireAt !== null) continue;
       const next = t.kind === 'recurring' && t.rule ? nextFire(t.rule, now, t.activeFrom, t.activeTo) : this.onceAgain(t, now);
@@ -299,14 +300,17 @@ export class TodoService {
   }
 
   /** 周期提醒的「做完了」：今天这次还没响就跳过今天这次；回执说下次几点照常提醒。 */
-  private doneToday(todo: TodoRecord, trigger: TodoTriggerRecord, now: Date): string {
+  private doneToday(todo: TodoRecord, trigger: TodoTriggerRecord, now: Date, confirmed = false): string {
     const next = new Date(trigger.nextFireAt!);
     const tail = '要整个停掉就说一声。';
-    if (localDate(next) !== localDate(now)) return `「${todo.title}」是${recurrenceText(trigger.rule!)} 的周期提醒，下次 ${whenText(next, now)} 照常提醒。${tail}`;
+    const head = confirmed ? `好，「${todo.title}」这次确认了，回到待办；` : `好，「${todo.title}」`;
+    if (localDate(next) !== localDate(now)) {
+      return confirmed ? `${head}下次 ${whenText(next, now)} 照常提醒。${tail}` : `「${todo.title}」是${recurrenceText(trigger.rule!)} 的周期提醒，下次 ${whenText(next, now)} 照常提醒。${tail}`;
+    }
     const after = nextFire(trigger.rule!, next, trigger.activeFrom, trigger.activeTo);
     const change = this.store.todos.reschedule(trigger.id, after?.toISOString() ?? null);
     this.deps.publish(change.events);
-    return after ? `好，「${todo.title}」今天这次不提醒了，下次 ${whenText(after, now)} 照常提醒。${tail}` : `好，「${todo.title}」今天这次不提醒了，之后没有要响的了。`;
+    return after ? `${head}今天这次不提醒了，下次 ${whenText(after, now)} 照常提醒。${tail}` : `${head}今天这次不提醒了，之后没有要响的了。`;
   }
 
   private reply(sessionId: string, text: string): void {
@@ -436,9 +440,9 @@ export class TodoService {
     const again = remindAt ? this.futureMinute(remindAt, now) : null;
     let record = todo;
     const reopening = !OPEN_TODO_STATUSES.includes(todo.status) && args.status !== undefined && OPEN_TODO_STATUSES.includes(args.status);
-    let reminder = '';
+    // 重新打开和了结一样只认他本人那一轮（settlingOf 里的 reopen，不是就在上面问他）
     if (reopening) {
-      reminder = this.reopen(todo, patch, now, mayConfirm);
+      this.reopen(todo, patch, now);
       record = this.store.todos.get(todo.id)!;
     } else if (Object.keys(patch).length) record = this.update(todo, patch);
     else if (todo.version !== version) throw new CodedError('conflict', '这条待办刚被改过，请刷新');
@@ -448,8 +452,7 @@ export class TodoService {
       this.store.audit.append('assistant', 'todo.confirmed_by_user_round', id, settling);
       if (sessionId) this.reply(sessionId, SETTLE_DONE[settling](todo.title));
     }
-    const receipt = this.stateText(record, now);
-    return { applied: true, id, version: record.version, receipt: reopening && !mayConfirm && reminder ? `${receipt}${reminder}` : receipt };
+    return { applied: true, id, version: record.version, receipt: this.stateText(record, now) };
   }
 
   /** todo_list：没了结的待办（个人空间看全部，时刻是本机时间）和宿主排好的今天的次序（全的）。 */
@@ -545,6 +548,21 @@ export class TodoService {
     };
   }
 
+  /** 项目页「这个项目的待办」（只读）：今天这一份在前（宿主的次序和依据），其余没了结的按最早的日子排。 */
+  ofProject(workspaceId: string): TodoOfProject {
+    const now = this.now();
+    const open = this.store.todos.openOf(workspaceId);
+    const view = new BoardView(this.store, now, (id) => this.nextRemind(id), (id) => this.liveRecurring(id));
+    const ordered = this.todayOrder(open, now);
+    const inToday = new Set(ordered.map((o) => o.id));
+    const byId = new Map(open.map((t) => [t.id, t]));
+    const rest = open
+      .filter((t) => !inToday.has(t.id))
+      .map((t) => ({ t, at: this.firstDate(t) }))
+      .sort((a, b) => a.at - b.at || a.t.createdAt.localeCompare(b.t.createdAt));
+    return { today: ordered.map((o) => view.item(byId.get(o.id)!, o.reasons)), rest: rest.map((r) => view.item(r.t)) };
+  }
+
   /** 接下来那一栏按最早的日子排：计划日、截止、下次提醒里最早的（进这一栏的都有以后的计划日或提醒）。 */
   private firstDate(t: TodoRecord): number {
     const [y, m, d] = (t.plannedOn ?? '').split('-').map(Number);
@@ -613,7 +631,7 @@ export class TodoService {
         this.update(todo, { status: 'cancelled' });
         return recurring ? `好，「${todo.title}」停掉了，以后不再提醒。` : `好，「${todo.title}」取消了；提醒也停了。`;
       case 'reopen':
-        return `好，「${todo.title}」重新打开了。${this.reopen(todo, { status: 'todo' }, now, true)}`;
+        return `好，「${todo.title}」重新打开了。${this.reopen(todo, { status: 'todo' }, now)}`;
       case 'done_once':
         if (!recurring) throw new CodedError('bad_request', `「${todo.title}」没有周期提醒`);
         return this.doneToday(todo, recurring, now);
@@ -710,13 +728,15 @@ function ruleOf({ every, at, weekday, monthday }: NonNullable<PersonalToolArgs<'
   return { every, at, ...(weekday === undefined ? {} : { weekday }), ...(monthday === undefined ? {} : { monthday }) };
 }
 
-type Settling = 'done' | 'cancelled' | 'no_confirm';
+type Settling = 'done' | 'cancelled' | 'no_confirm' | 'reopen';
 
 /** 会了结这条、或放过验收的改法（只认你本人那一轮）：完成、取消、要验收改成不要。 */
 function settlingOf(args: PersonalToolArgs<'todo_update'>, todo: TodoRecord): Settling | null {
   if (args.status === 'done' && todo.status !== 'done') return 'done';
   if (args.status === 'cancelled' && todo.status !== 'cancelled') return 'cancelled';
   if (args.needsConfirm === false && todo.needsConfirm) return 'no_confirm';
+  // 了结的改回没了结：会把停掉的提醒接回去，和了结一样只认他本人（监督复审 0bddd95 第 1 条）
+  if (!OPEN_TODO_STATUSES.includes(todo.status) && args.status !== undefined && OPEN_TODO_STATUSES.includes(args.status)) return 'reopen';
   return null;
 }
 
@@ -725,6 +745,7 @@ const SETTLE_ASK: Record<Settling, (title: string) => string> = {
   done: (t) => `要把「${t}」标成完成吗？`,
   cancelled: (t) => `要取消「${t}」吗？`,
   no_confirm: (t) => `「${t}」以后做成了就算完成、不用你验收了，对吗？`,
+  reopen: (t) => `「${t}」已经了结了。要重新打开吗？`,
 };
 
 /** 工具改成了以后宿主在对话里点名说的一句。 */
@@ -732,6 +753,7 @@ const SETTLE_DONE: Record<Settling, (title: string) => string> = {
   done: (t) => `按你说的，把「${t}」标成完成了。不对就直接说，或在待办页改回。`,
   cancelled: (t) => `按你说的，把「${t}」取消了。不对就直接说，或在待办页改回。`,
   no_confirm: (t) => `按你说的，「${t}」以后做成了就算完成、不用你验收了。不对就直接说，或在待办页改回。`,
+  reopen: (t) => `按你说的，把「${t}」重新打开了，还没到点的提醒接回去了。不对就直接说，或在待办页改回。`,
 };
 
 type ToolUpdateResult = { applied: true; id: string; version: number; receipt: string } | { applied: false; ask: string; note: string };

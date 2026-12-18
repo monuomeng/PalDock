@@ -200,6 +200,12 @@ export interface TodoOfTask {
   statusText: string;
 }
 
+/** 项目页「这个项目的待办」：只读。today 按宿主排的次序（带依据），rest 按最早的日子。 */
+export interface TodoOfProject {
+  today: TodoBoardItem[];
+  rest: TodoBoardItem[];
+}
+
 export interface TodoBoardMissed {
   todoId: string;
   title: string;
