@@ -43,6 +43,7 @@ const NOTIFY_REFUSED =
 /** pref_save 直接生效要的明确说法（触发这一轮的那条消息里得有）。 */
 const EXPLICIT = /记住|以后|别再|不要再|每次都/;
 const ALL_PROJECTS = /^所有项目(?:也|都)用[。！!]?$/;
+const alreadyReceipt = (p: PreferenceRecord) => `这条已经记着了：「${p.text}」。偏好页能改、暂停或删。`;
 
 /** 这一轮是在哪说的（网关按 Run 身份给）。 */
 export interface PreferenceRound {
@@ -94,6 +95,12 @@ export class PreferenceService {
     }
     const channel: PreferenceChannel = by === 'feishu' || by === 'telegram' ? by : 'desk';
     const input: NewPreference = { ...this.fromCapture(capture, here.id, sessionId), source: 'own_words', channel, sourceQuote: text.trim().slice(0, PREFERENCE_QUOTE_MAX), sourceMessageId: messageId };
+    // 同一句说两遍：同级同对象已有一样的生效偏好，不另记（监督审 e33f6b9 H2）
+    const same = this.alreadyActive(input);
+    if (same) {
+      this.reply(sessionId, alreadyReceipt(same));
+      return { handled: true, note: '宿主没另记：一样的偏好已经生效' };
+    }
     // 通知规则：同级同对象时段重叠的旧规则（hold 是旧的 hold）由这条顶掉，回执点名
     const replaced = rulesReplacedBy({ scope: input.scope, workspaceId: input.workspaceId ?? null, topic: input.topic ?? null, rule: input.rule ?? null }, this.store.preferences.active(), this.now());
     const record = replaced.length > 0 ? this.supersedeWith(replaced, input) : this.create(input);
@@ -159,6 +166,11 @@ export class PreferenceService {
       const record = this.create(base);
       this.store.audit.append('assistant', 'pref.add', record.id, 'candidate');
       return { saved: 'candidate', id: record.id, note: '记成候选，交付总结时一起问用户' };
+    }
+    const same = args.replaces ? undefined : this.alreadyActive(base);
+    if (same) {
+      this.reply(round.sessionId, alreadyReceipt(same));
+      return { saved: 'active', id: same.id, note: '一样的已经生效，没有另记；回执 PalDock 发了，不用再复述' };
     }
     const replaced = args.replaces ? this.replaceable(args.replaces, round) : undefined;
     const record = replaced ? this.supersedeWith([replaced], base) : this.create(base);
@@ -271,6 +283,13 @@ export class PreferenceService {
     return this.store.preferences
       .all()
       .find((p) => (p.status === 'candidate' || p.status === 'active') && p.scope === input.scope && p.workspaceId === (input.workspaceId ?? null) && p.sessionId === (input.sessionId ?? null) && oneLine(p.text) === input.text);
+  }
+
+  /** 同级同对象、文字一样、还生效的那条（本人明说的路不另记，监督审 e33f6b9 H2）。 */
+  private alreadyActive(input: NewPreference): PreferenceRecord | undefined {
+    return this.store.preferences
+      .active()
+      .find((p) => p.scope === input.scope && p.workspaceId === (input.workspaceId ?? null) && p.sessionId === (input.sessionId ?? null) && oneLine(p.text) === input.text && !this.expired(p));
   }
 
   private expired(p: PreferenceRecord): boolean {

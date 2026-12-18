@@ -638,7 +638,7 @@ describe('偏好：监督审 f35801d 的 E1–E10', () => {
   });
 });
 
-describe('偏好：监督审 e33f6b9 的 H1', () => {
+describe('偏好：监督审 e33f6b9 的 H1、H2', () => {
   const prefs = () => store.preferences.all();
 
   it('H1 没带值的密码、密钥规矩照记（宿主先认、pref_save 都是）；带了值的拒，回固定的一句', async () => {
@@ -668,5 +668,21 @@ describe('偏好：监督审 e33f6b9 的 H1', () => {
     expect(() => run.call('pref_save', { text: '部署 secret 换成 Zx9876543', quote: '部署说明里都别贴 secret' })).toThrow(SECRET_RECEIPT);
     run.reply('好');
     expect(prefs()).toHaveLength(5);
+  });
+
+  it('H2 同一句说两遍：同级同对象已有一样的生效偏好，宿主和 pref_save 都不另记，回执写已经记着了', async () => {
+    await boot();
+    const { session } = personalSession();
+    coordinator.send(session.sessionId, '记住，汇报写短一点', 'say-1');
+    await until(() => prefs().length, (n) => n === 1, '记下第一条');
+    coordinator.send(session.sessionId, '记住，汇报写短一点', 'say-2');
+    await until(() => lastSystem(session.sessionId), (b) => b?.startsWith('这条已经记着了') ?? false, '第二遍的回执');
+    expect(lastSystem(session.sessionId)).toBe('这条已经记着了：「汇报写短一点」。偏好页能改、暂停或删。');
+    expect(prefs()).toHaveLength(1);
+    coordinator.send(session.sessionId, '以后汇报都写短一点', 'say-3');
+    const run = await roundOf(0);
+    expect(run.call('pref_save', { text: '汇报写短一点', quote: '汇报都写短一点', scope: 'long' })).toMatchObject({ saved: 'active', id: prefs()[0]!.id });
+    run.reply('好');
+    expect(prefs()).toHaveLength(1);
   });
 });
