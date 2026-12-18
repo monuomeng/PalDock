@@ -248,25 +248,31 @@ describe('J4 偏好页的参数没填全：报中文（监督审 f35801d）', ()
 });
 
 describe('个人数据：导出和清除（P5-00，监督 12-18 G3）', () => {
-  it('导出全部行（不含到点记录），审计只记条数；清除所有偏好和个人空间的待办（连提醒、今日次序），项目里的不动，回执照实写备份那句', async () => {
+  it('导出全部行（不含到点记录），审计只记条数；清除所有偏好和个人空间的待办（连提醒、今日次序、投递记录里的提醒原文），项目里的不动，回执照实写不清的几处', async () => {
     const { db, service, personal, a, add } = await setup();
     const at = new Date(2026, 11, 18, 15, 0).toISOString();
     const mine = db.todos.create({ workspaceId: personal.id, title: '买牛奶', source: 'desk' }, { kind: 'once', fireAt: at, rule: null, nextFireAt: at }).record;
     db.todos.create({ workspaceId: personal.id, title: '交房租', source: 'desk' }, null);
-    db.todos.create({ workspaceId: a.id, title: '发版说明', source: 'desk' }, null);
+    const theirs = db.todos.create({ workspaceId: a.id, title: '发版说明', source: 'desk' }, { kind: 'once', fireAt: at, rule: null, nextFireAt: at }).record;
     db.todos.setDayPlan('2026-12-18', [mine.id]);
+    // 投递记录里的提醒原文（监督审 1cbaa19 L3）：个人空间的连同错过汇总一起删，项目的不动
+    const track = (matterKey: string, workspaceId: string, title: string) => (db.focus.track({ matterKey, class: 'result', workspaceId, taskId: null, sessionId: null, title }), db.focus.markHeld(matterKey));
+    track(`todo:${db.todos.triggersOf(mine.id)[0]!.id}:${at}`, personal.id, '买牛奶');
+    track(`todo-missed:${at}`, personal.id, '错过的提醒：买牛奶');
+    track(`todo:${db.todos.triggersOf(theirs.id)[0]!.id}:${at}`, a.id, '发版说明');
     add('汇报先给结论');
     add('别叫我老板', { kind: 'personal' });
     const data = service.exportPersonal();
     expect(data).toMatchObject({ version: 1, exportedAt: new Date(2026, 11, 18, 10, 0).toISOString() });
-    expect([data.todos.length, data.todoTriggers.length, data.dayPlans.length, data.preferences.length]).toEqual([3, 1, 1, 2]);
+    expect([data.todos.length, data.todoTriggers.length, data.dayPlans.length, data.preferences.length]).toEqual([3, 2, 1, 2]);
     expect(Object.keys(data)).toEqual(['version', 'exportedAt', 'todos', 'todoTriggers', 'dayPlans', 'preferences']);
     const audit = () => db.db.all<{ action: string; detail: string }>(`SELECT action, result AS detail FROM audit_log WHERE action LIKE 'personal.%' ORDER BY rowid`);
-    expect(audit()).toEqual([{ action: 'personal.export', detail: 'todos:3 triggers:1 dayPlans:1 preferences:2' }]);
-    expect(service.clearPersonal().receipt).toBe('清除了：偏好 2 条，个人空间的待办 2 条（连提醒和今日次序）。项目里的待办没动：项目「商城后台」1 条。以前自动留的数据库备份（backups 目录）里还有清除前的数据，不在这次清除范围内。');
+    expect(audit()).toEqual([{ action: 'personal.export', detail: 'todos:3 triggers:2 dayPlans:1 preferences:2' }]);
+    expect(service.clearPersonal().receipt).toBe('清除了：偏好 2 条，个人空间的待办 2 条（连提醒和今日次序）。项目里的待办没动：项目「商城后台」1 条。对话里你说的原话和 PalDock 的回执不清（要清就删那个对话）；已经发到手机上的卡片、助手自己的会话记录里已经读到的也不清。以前自动留的数据库备份（backups 目录）里还有清除前的数据，不在这次清除范围内。');
     expect(db.preferences.all()).toEqual([]);
-    expect(db.todos.exportRows()).toMatchObject({ todos: [{ title: '发版说明' }], triggers: [], dayPlans: [] });
-    expect(audit().at(-1)).toEqual({ action: 'personal.clear', detail: 'preferences:2 todos:2' });
+    expect(db.todos.exportRows()).toMatchObject({ todos: [{ title: '发版说明' }], triggers: [{ todoId: theirs.id }], dayPlans: [] });
+    expect(db.focus.held().map((d) => d.title)).toEqual(['发版说明']);
+    expect(audit().at(-1)).toEqual({ action: 'personal.clear', detail: 'preferences:2 todos:2 deliveries:2' });
     expect(JSON.stringify(audit())).not.toContain('买牛奶');
   });
 });

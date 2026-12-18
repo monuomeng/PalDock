@@ -115,6 +115,24 @@ export class FocusRepository implements FocusStorePort {
     return this.db.all<Row>(`SELECT ${COLS} FROM deliveries WHERE held = 1 ORDER BY created_at, rowid`).map(toRecord);
   }
 
+  forget(prefixes: readonly string[], workspaceId: string | null = null): number {
+    if (!prefixes.length) return 0;
+    return this.db.run(
+      `DELETE FROM deliveries WHERE (?2 IS NULL OR workspace_id = ?2) AND EXISTS (SELECT 1 FROM json_each(?1) WHERE substr(matter_key, 1, length(value)) = value)`,
+      JSON.stringify(prefixes),
+      workspaceId,
+    );
+  }
+
+  resolveMatching(prefixes: readonly string[]): void {
+    if (prefixes.length)
+      this.db.run(
+        `UPDATE deliveries SET resolved_at = ?2, updated_at = ?2 WHERE resolved_at IS NULL AND EXISTS (SELECT 1 FROM json_each(?1) WHERE substr(matter_key, 1, length(value)) = value)`,
+        JSON.stringify(prefixes),
+        this.clock.iso(),
+      );
+  }
+
   release(matterKeys: readonly string[]): void {
     if (matterKeys.length) this.db.run(`UPDATE deliveries SET held = 0 WHERE held = 1 AND matter_key IN (SELECT value FROM json_each(?))`, JSON.stringify(matterKeys));
   }

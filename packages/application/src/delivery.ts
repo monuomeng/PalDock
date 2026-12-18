@@ -316,6 +316,12 @@ export class DeliveryService {
     this.deps.pruneCandidates();
   }
 
+  /** 个人数据清除了：记着的「先别催」和它们的标题都不留（L3）。 */
+  forgetHolds(): void {
+    this.holds.clear();
+    this.stoppedHolds.clear();
+  }
+
   /** 「我知道了」：这一条之后静默，问题解决时仍更新同一条。 */
   acknowledge(matterKey: string): void {
     this.store.focus.acknowledge(matterKey);
@@ -507,7 +513,7 @@ export class DeliveryService {
     const expired = held.filter((d) => d.matterKey.startsWith('expired:'));
     const waiting = held.filter((d) => d.class === 'decision' && !d.resolvedAt && !d.matterKey.startsWith('expired:'));
     const blocked = held.filter((d) => d.class === 'blocker' && !d.resolvedAt);
-    const reminders = held.filter(isReminder);
+    const reminders = held.filter((d) => isReminder(d) && !d.resolvedAt);
     // 只算这段期间因例外打断过的（why 会从上次留下来）
     const broke = fromIso === null ? [] : this.store.focus.touchedSince(fromIso).filter((d) => d.why !== null && d.lastInterruptAt !== null && d.lastInterruptAt >= fromIso);
     const lines = [head];

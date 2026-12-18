@@ -299,7 +299,7 @@ export class LocalService {
         delivery: () => service.delivery,
         toConversation: (conversationId, card, subject) => service.channels.toConversation(conversationId, card, subject),
       });
-      service.preferences = new PreferenceService({ store, publish, log });
+      service.preferences = new PreferenceService({ store, publish, log, personalCleared: () => service.delivery?.forgetHolds() });
       service.coordinator = new CoordinatorService({
         store,
         supervisor: service.supervisor,

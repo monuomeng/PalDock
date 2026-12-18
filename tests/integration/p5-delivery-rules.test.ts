@@ -4,7 +4,7 @@
  * 压住的事只告诉一次，在不再有任何免打扰管着它的那一刻（监督审 55ed1ba K1、K2，用例 S1–S10 照审查记录）。
  * 时段按本机时间算，时区钉在东八区。
  */
-import { DeliveryService } from '@paldock/application';
+import { clearPersonalData, DeliveryService } from '@paldock/application';
 import type { Card, EphemeralEvent, NewPreference, PersistentEvent, QuietRule } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -412,6 +412,39 @@ describe('摘要的主题和标题（监督审 1cbaa19 L1、L2）', () => {
     store.preferences.update(again.id, again.version, { status: 'paused' });
     t.delivery.tick();
     expect(t.summaries().at(-1)!.body).toBe('「今天还是别催我」暂停了。\n到点的提醒 1 条：买牛奶');
+  });
+});
+
+describe('清除个人数据、待办了结之后（监督审 1cbaa19 L3）', () => {
+  it('N4 清除之后被清掉的提醒不再弹，「先别催」的标题也不留', async () => {
+    const t = await setup(local(17, 10));
+    const personal = store.tasks.ensurePersonalSpace('D:/data/personal');
+    hold(t, local(18, 0));
+    const fireAt = new Date(local(17, 14)).toISOString();
+    const todo = store.todos.create({ workspaceId: personal.id, title: '给妈妈打电话', source: 'desk' }, { kind: 'once', fireAt, rule: null, nextFireAt: fireAt }).record;
+    t.at(local(17, 14));
+    expect(remind(t, `todo:${store.todos.triggersOf(todo.id)[0]!.id}:${fireAt}`, '给妈妈打电话', personal.id)).toBe('held');
+    t.delivery.tick();
+    t.at(local(17, 15));
+    clearPersonalData(store, (events) => t.delivery.onEvents(events));
+    t.delivery.forgetHolds();
+    t.delivery.tick();
+    t.at(local(18, 9, 1));
+    t.delivery.tick();
+    expect(t.interrupts).toHaveLength(0);
+    expect(store.db.all(`SELECT matter_key FROM deliveries`)).toEqual([]);
+  });
+
+  it('已经解决的提醒放出来时不列', async () => {
+    const t = await setup(local(17, 10));
+    const h = hold(t, local(18, 0));
+    remind(t, 'todo:x:1', '交周报');
+    remind(t, 'todo:y:1', '买牛奶');
+    store.focus.resolveMatching(['todo:x:']);
+    t.at(local(17, 11));
+    t.delivery.onEvents(store.preferences.remove(h.id).events as PersistentEvent[]);
+    t.delivery.tick();
+    expect(t.summaries().map((s) => s.body)).toEqual(['「今天别催我」删掉了。\n到点的提醒 1 条：买牛奶']);
   });
 });
 

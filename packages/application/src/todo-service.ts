@@ -251,6 +251,8 @@ export class TodoService {
 
   private update(todo: TodoRecord, patch: TodoPatch): TodoRecord {
     const change = this.store.todos.update(todo.id, todo.version, patch);
+    // 了结了：它还压着的提醒标成已解决，不再进摘要（监督审 1cbaa19 L3）
+    if (!OPEN_TODO_STATUSES.includes(change.record.status)) this.store.focus.resolveMatching(this.store.todos.triggersOf(todo.id).map((t) => `todo:${t.id}:`));
     this.deps.publish(change.events);
     return change.record;
   }

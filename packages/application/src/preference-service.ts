@@ -17,6 +17,8 @@ export interface PreferenceDeps {
   publish(events: PersistentEvent[]): void;
   now?: () => Date;
   log?: (message: string) => void;
+  /** 个人数据清除之后（投递服务忘掉记着的「先别催」，L3）。 */
+  personalCleared?: () => void;
 }
 
 type Handled = { handled: false } | { handled: true; note: string };
@@ -304,7 +306,9 @@ export class PreferenceService {
   /** 偏好页底部「个人数据」：清除所有偏好和个人空间的待办（页面那边两次确认）。 */
   clearPersonal(): { receipt: string } {
     this.lastPersonalReceipt.clear();
-    return clearPersonalData(this.store, this.deps.publish);
+    const result = clearPersonalData(this.store, this.deps.publish);
+    this.deps.personalCleared?.();
+    return result;
   }
 
   // ---- 偏好页（你本人点的；版式监督 12-18 G1–G8）----

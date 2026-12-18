@@ -335,3 +335,20 @@ describe('监督 12-18 复审 0bddd95', () => {
     expect(r.rest.map((t) => t.title)).toEqual(['早些的', '晚些的']);
   });
 });
+
+describe('待办了结时它还压着的提醒（监督审 1cbaa19 L3）', () => {
+  it('做完、取消：投递记录里它的提醒标成已解决，不再进摘要「到点的提醒」那行', async () => {
+    const { todos, mk } = await setup();
+    const at = new Date(2026, 11, 17, 14, 0);
+    const done = mk('交周报', {}, at);
+    const kept = mk('买牛奶', {}, at);
+    const key = (id: string) => `todo:${db().todos.triggersOf(id)[0]!.id}:${at.toISOString()}`;
+    for (const t of [done, kept]) {
+      db().focus.track({ matterKey: key(t.id), class: 'result', workspaceId: t.workspaceId, taskId: null, sessionId: null, title: t.title });
+      db().focus.markHeld(key(t.id));
+    }
+    todos.act({ todoId: done.id, expectedVersion: done.version, action: 'done' });
+    expect(db().focus.delivery(key(done.id))!.resolvedAt).not.toBeNull();
+    expect(db().focus.delivery(key(kept.id))!.resolvedAt).toBeNull();
+  });
+});

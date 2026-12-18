@@ -73,6 +73,10 @@ export interface FocusStorePort {
   touchedSince(iso: string): DeliveryRecord[];
   /** 被压住、还没告诉过你的事项（按时间）。 */
   held(): DeliveryRecord[];
+  /** 删掉编号以这些开头的事项（workspaceId 给了只删那个工作区的）：清除个人数据时连提醒原文一起删（P5 L3）。返回删了几条。 */
+  forget(prefixes: readonly string[], workspaceId?: string | null): number;
+  /** 编号以这些开头、还没解决的事项标成已解决（待办做完、取消时它还压着的提醒不再进摘要，L3）。 */
+  resolveMatching(prefixes: readonly string[]): void;
   /** 这几条已经在摘要里告诉过你了：清掉 held（P5-04 K1：只清告诉过的，别的照旧压着）。 */
   release(matterKeys: readonly string[]): void;
 }

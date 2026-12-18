@@ -340,6 +340,8 @@ function ruleForm(ctx: Ctx, i: PreferencePageItem | undefined): HTMLElement {
 }
 
 const BACKUP_NOTE = '以前自动留的数据库备份（backups 目录）里还有清除前的数据，不在这次清除范围内。';
+/** 和宿主 personal-data.ts 的 NOT_CLEARED_NOTE 同一句。 */
+const NOT_CLEARED_NOTE = '对话里你说的原话和 PalDock 的回执不清（要清就删那个对话）；已经发到手机上的卡片、助手自己的会话记录里已经读到的也不清。';
 
 /** 底部「个人数据」（G3）：导出一份 JSON（另存到你选的位置）；清除要两次确认，第一步先给「先导出一份」。 */
 function dataBlock(ctx: Ctx, total: number): HTMLElement {
@@ -386,6 +388,7 @@ function clearDialog(ctx: Ctx, total: number): void {
     { class: 'confirm', 'aria-labelledby': 'pref-clear-title', 'data-e2e': 'pref-clear-dialog' },
     h('h2', { id: 'pref-clear-title' }, '清除个人数据'),
     h('p', {}, `会清掉：所有偏好（生效、暂停、候选、已替换、已过期，共 ${total} 条）和个人空间的待办（连提醒和今日次序）。项目里的待办不动。清了找不回来。`),
+    h('p', { class: 'hint' }, NOT_CLEARED_NOTE),
     h('p', { class: 'hint' }, BACKUP_NOTE),
     second,
     message,
