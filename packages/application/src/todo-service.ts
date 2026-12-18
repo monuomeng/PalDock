@@ -484,7 +484,7 @@ export class TodoService {
     if (todayOrder) this.deps.publish(this.store.todos.setDayPlan(localDate(now), todayOrder));
     if (settling) {
       this.store.audit.append('assistant', 'todo.confirmed_by_user_round', id, settling);
-      // 接着群的对话里能走到这里的只有你在桌面上那一轮（群里那一轮没有待办工具）：回执同样只留桌面
+      // 了结只认你本人那一轮（群里的话不算）：对话接着群时这一轮是你在桌面上说的，回执同样只留桌面
       if (sessionId) this.reply(sessionId, SETTLE_DONE[settling](todo.title, reminder), this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group');
     }
     return { applied: true, id, version: record.version, receipt: this.stateText(record, now) };
