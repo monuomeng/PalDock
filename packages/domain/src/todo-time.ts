@@ -1,0 +1,337 @@
+/**
+ * 待办的时间（P5-01、P5-03，规则见 docs/phases/p5-personal-assistant/plan.md「P5-00 数据契约」）。
+ * - 宿主认的中文时间说法解析成绝对时刻；认不准的一律不猜，返回 'ambiguous'，交给协调助手问清楚。
+ * - 周期只认四种：每天、每个工作日、每周某天、每月某号。
+ * - 一律按本机时区算（Date 的本地取值），存的时候是 ISO UTC。
+ */
+
+/** 本机日期 YYYY-MM-DD。 */
+export type LocalDate = string;
+
+/** 周期规则（存在 todo_triggers.rule，JSON）。weekday：1 周一 … 7 周日。 */
+export interface Recurrence {
+  every: 'day' | 'workday' | 'week' | 'month';
+  /** HH:MM（本机时间）。 */
+  at: string;
+  weekday?: number;
+  monthday?: number;
+}
+
+/** 解析出的一个时间说法。dayOnly：只说了哪天、没说几点（按缺省 09:00）。 */
+export type When = { kind: 'at'; at: Date; dayOnly: boolean } | { kind: 'recurring'; rule: Recurrence };
+
+export interface WhenMatch {
+  when: When;
+  /** 时间说法在原文里的起止（取标题时去掉这一段）。 */
+  start: number;
+  end: number;
+}
+
+const CN_DIGITS: Record<string, number> = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+const N = '[0-9零〇一二两三四五六七八九十]{1,3}';
+
+/** 「十二」「二十」「三十一」「7」这类数字；认不出返回 NaN。 */
+export function cnNumber(text: string): number {
+  if (/^\d+$/.test(text)) return Number(text);
+  const ten = text.indexOf('十');
+  if (ten < 0) return text.length === 1 && text in CN_DIGITS ? CN_DIGITS[text]! : NaN;
+  const head = text.slice(0, ten);
+  const tail = text.slice(ten + 1);
+  const tens = head === '' ? 1 : CN_DIGITS[head];
+  const ones = tail === '' ? 0 : CN_DIGITS[tail];
+  if (tens === undefined || ones === undefined || head.length > 1 || tail.length > 1) return NaN;
+  return tens * 10 + ones;
+}
+
+const WEEKDAY: Record<string, number> = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7, '1': 1, '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7 };
+const WEEKDAY_NAME = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+
+/** 说法里带这些词就不猜（大概的时间、没定的时间）。 */
+const FUZZY = /前后|左右|大概|大约|差不多|之前|以前|前几天|过几天|过阵子|过段时间|找时间|有空|回头|改天|最近|尽快|早点|晚点/;
+
+const PERIOD = '(?:早上|早晨|上午|中午|下午|傍晚|晚上|夜里|凌晨)';
+/**
+ * 「一点」不带半、分、钟，前面也不是时段或某天时，多半是「写短一点」的一点，不当钟点。
+ * 前面是时段或某天（「下午一点」「明天一点」「周一一点」）照常当钟点。
+ */
+const AFTER_DAY = `(?<=${PERIOD}|[天日号早晚]|(?:周|星期|礼拜)[一二三四五六日天1-7])`;
+const NOT_A_LITTLE = `(?:${AFTER_DAY}|(?!一点(?![半钟0-9零〇一二两三四五六七八九十])))`;
+const CLOCK = `(?:(\\d{1,2})[:：](\\d{2})|${NOT_A_LITTLE}(${N})点(?:(半)|(${N})分?)?钟?)`;
+const WEEK_DAY = '[一二三四五六日天1-7]';
+const DAY = [
+  `(${N})月(${N})[日号]`,
+  '大后天|后天|明天|明日|今天|今日',
+  '今早|今晚|明早|明晚',
+  // 「记一下周五」的「下」不是「下周」
+  `(下下|(?<!一)下|这|本)?个?(?:周|星期|礼拜)(${WEEK_DAY})`,
+  `(${N})天[之以]?后`,
+  '月底',
+  // 「3 号楼」「5 号线」不是日子
+  `(${N})[号日](?![楼线床房门库位机])`,
+].join('|');
+const REPEAT = `每天|每日|每个工作日|工作日|每个?(?:周|星期|礼拜)(${WEEK_DAY})|每个?月(${N})[号日]`;
+const RELATIVE = `(${N}|半)(个半)?个?(小时|钟头|分钟)[之以]?后`;
+const ADVANCE = `(?:提前(${N})天|前一天)`;
+
+/**
+ * 一个时间说法：「N 小时后」，或周期、某天（可带时段、钟点）、只有时段或钟点。
+ * 「N 小时后」放前面：后一种每段都可省，会先匹配到空串。
+ */
+const WHEN = new RegExp(`${RELATIVE}|(?:(${REPEAT})|(${DAY}))?(${PERIOD})?(${CLOCK})?`, 'g');
+
+const pad = (n: number) => String(n).padStart(2, '0');
+export const localDate = (d: Date): LocalDate => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+/**
+ * 本机时间的某天某时。夏令时跳过的时刻（02:30 不存在）挪到跳过以后的第一个整点（03:00）；
+ * 重复的时刻（01:30 有两次）取第一次（Date 本身就这样取）。
+ */
+function atLocal(y: number, m: number, d: number, h = 0, min = 0): Date {
+  const at = new Date(y, m, d, h, min, 0, 0);
+  if (at.getHours() === h && at.getMinutes() === min) return at;
+  // 月、日越界（Date 自己进位）时钟点不会变，走到这里只会是夏令时的空档
+  return new Date(at.getFullYear(), at.getMonth(), at.getDate(), at.getHours(), 0, 0, 0);
+}
+const dayStart = (d: Date) => atLocal(d.getFullYear(), d.getMonth(), d.getDate());
+const addDays = (d: Date, n: number) => atLocal(d.getFullYear(), d.getMonth(), d.getDate() + n, d.getHours(), d.getMinutes());
+/** 周一 1 … 周日 7。 */
+const isoWeekday = (d: Date) => ((d.getDay() + 6) % 7) + 1;
+const daysInMonth = (y: number, m: number) => new Date(y, m + 1, 0).getDate();
+
+type Clock = { h: number; m: number };
+type Result<T> = T | 'ambiguous';
+
+/** 时段加钟点算成 24 小时制；没说时段的 1 到 6 点分不清上下午，不猜。 */
+function clockOf(period: string | undefined, raw: { hh: string | undefined; mm: string | undefined; ch: string | undefined; half: string | undefined; cm: string | undefined }): Result<Clock> | undefined {
+  let h: number;
+  let m = 0;
+  let padded = false;
+  if (raw.hh !== undefined) {
+    h = Number(raw.hh);
+    m = Number(raw.mm);
+    padded = raw.hh.length === 2 && raw.hh.startsWith('0');
+  } else if (raw.ch !== undefined) {
+    h = cnNumber(raw.ch);
+    m = raw.half ? 30 : raw.cm ? cnNumber(raw.cm) : 0;
+  } else return undefined;
+  if (!(h >= 0 && h <= 24 && m >= 0 && m < 60)) return 'ambiguous';
+  if (!period) {
+    if (h >= 13 || h === 0 || padded) return h <= 23 ? { h, m } : 'ambiguous';
+    if (h >= 7 && h <= 12) return { h, m };
+    return 'ambiguous';
+  }
+  if (h > 12) return ['下午', '傍晚', '晚上', '夜里'].includes(period) ? { h, m } : 'ambiguous';
+  switch (period) {
+    case '早上':
+    case '早晨':
+    case '上午':
+      return h === 12 ? 'ambiguous' : { h, m };
+    case '凌晨':
+      return h <= 6 ? { h, m } : 'ambiguous';
+    case '中午':
+      return h === 12 || h === 11 ? { h, m } : h <= 2 ? { h: h + 12, m } : 'ambiguous';
+    case '下午':
+    case '傍晚':
+      return h === 12 ? { h, m } : { h: h + 12, m };
+    default:
+      // 晚上、夜里：12 点说不清是今天还是明天的零点
+      return h === 12 ? 'ambiguous' : h <= 4 ? 'ambiguous' : { h: h + 12, m };
+  }
+}
+
+/** 只说了时段、没说钟点时的缺省钟点；凌晨不猜。 */
+const PERIOD_DEFAULT: Record<string, Clock | 'ambiguous'> = {
+  早上: { h: 9, m: 0 },
+  早晨: { h: 9, m: 0 },
+  上午: { h: 9, m: 0 },
+  中午: { h: 12, m: 0 },
+  下午: { h: 15, m: 0 },
+  傍晚: { h: 18, m: 0 },
+  晚上: { h: 20, m: 0 },
+  夜里: { h: 20, m: 0 },
+  凌晨: 'ambiguous',
+};
+const DAY_DEFAULT: Clock = { h: 9, m: 0 };
+
+/** 某天的说法 → 那天 0 点；同一个说法有两种说得通的读法时 'ambiguous'。 */
+function dayOf(g: string[], now: Date): Result<Date> {
+  const [whole, mon, mday, weekPrefix, week, plusDays, bareDay] = g;
+  const today = dayStart(now);
+  if (mon !== undefined) {
+    const m = cnNumber(mon) - 1;
+    const d = cnNumber(mday!);
+    if (!(m >= 0 && m < 12 && d >= 1)) return 'ambiguous';
+    let y = now.getFullYear();
+    if (atLocal(y, m, d) < today) y += 1;
+    return d <= daysInMonth(y, m) ? atLocal(y, m, d) : 'ambiguous';
+  }
+  const fixed: Record<string, number> = { 今天: 0, 今日: 0, 今早: 0, 今晚: 0, 明天: 1, 明日: 1, 明早: 1, 明晚: 1, 后天: 2, 大后天: 3 };
+  if (whole! in fixed) return addDays(today, fixed[whole!]!);
+  if (week !== undefined) {
+    const target = WEEKDAY[week]!;
+    const monday = addDays(today, 1 - isoWeekday(today));
+    if (weekPrefix === '下') return addDays(monday, 7 + target - 1);
+    if (weekPrefix === '下下') return addDays(monday, 14 + target - 1);
+    if (weekPrefix === '这' || weekPrefix === '本') return target >= isoWeekday(today) ? addDays(monday, target - 1) : 'ambiguous';
+    // 只说「周四」：今天就是周四时说不清是今天还是下周
+    const ahead = (target - isoWeekday(today) + 7) % 7;
+    return ahead === 0 ? 'ambiguous' : addDays(today, ahead);
+  }
+  if (plusDays !== undefined) {
+    const n = cnNumber(plusDays);
+    return n >= 1 && n <= 60 ? addDays(today, n) : 'ambiguous';
+  }
+  if (whole === '月底') return atLocal(today.getFullYear(), today.getMonth(), daysInMonth(today.getFullYear(), today.getMonth()));
+  if (bareDay !== undefined) {
+    const d = cnNumber(bareDay);
+    if (!(d >= 1 && d <= 31)) return 'ambiguous';
+    let y = today.getFullYear();
+    let m = today.getMonth();
+    if (d < today.getDate()) m += 1;
+    if (m === 12) (m = 0), (y += 1);
+    return d <= daysInMonth(y, m) ? atLocal(y, m, d) : 'ambiguous';
+  }
+  return 'ambiguous';
+}
+
+/** 周期说法 → 规则（钟点另算）。 */
+function repeatOf(g: string[]): Omit<Recurrence, 'at'> | 'ambiguous' {
+  const [whole, week, mday] = g;
+  if (whole === '每天' || whole === '每日') return { every: 'day' };
+  if (whole === '每个工作日' || whole === '工作日') return { every: 'workday' };
+  if (week !== undefined) return { every: 'week', weekday: WEEKDAY[week]! };
+  const d = cnNumber(mday!);
+  // 29 到 31 号：没有那一天的月份按当月最后一天（回执里写明）
+  return d >= 1 && d <= 31 ? { every: 'month', monthday: d } : 'ambiguous';
+}
+
+/**
+ * 在一句话里找时间说法。返回 null：没有时间说法；'ambiguous'：有但不能确定（大概的词、两个时间、过去的时刻、分不清上下午）。
+ * 只认一个时间说法；「提前 N 天」由 captureTodo 另认。
+ */
+export function parseWhen(text: string, now: Date): WhenMatch | 'ambiguous' | null {
+  const found: WhenMatch[] = [];
+  let fuzzy = FUZZY.test(text);
+  for (const m of text.matchAll(WHEN)) {
+    if (m[0] === '') continue;
+    const r = resolve(m, now);
+    if (r === 'ambiguous') fuzzy = true;
+    else found.push({ when: r, start: m.index!, end: m.index! + m[0].length });
+  }
+  if (found.length === 0) return fuzzy ? 'ambiguous' : null;
+  if (fuzzy || found.length > 1) return 'ambiguous';
+  return found[0]!;
+}
+
+/** WHEN 一次匹配的分组 → 时间。分组顺序见 WHEN 的拼法。 */
+function resolve(m: RegExpMatchArray, now: Date): Result<When> {
+  const [, relN, relHalf, relUnit, repeat, rWeek, rMonthday, day, mon, mday, weekPrefix, week, plusDays, bareDay, period, , hh, mm, ch, half, cm] = m;
+  if (relUnit !== undefined) {
+    if (relN === '半' && relHalf !== undefined) return 'ambiguous';
+    const n = relN === '半' ? 0.5 : cnNumber(relN!) + (relHalf ? 0.5 : 0);
+    const minutes = relUnit === '分钟' ? n : n * 60;
+    if (!(minutes >= 1 && minutes <= 24 * 60) || !Number.isInteger(minutes)) return 'ambiguous';
+    return { kind: 'at', at: new Date(now.getTime() + minutes * 60_000), dayOnly: false };
+  }
+  // 只有「早上」这种时段、或者是别的词里的「X 号」碰巧出现：没有天、没有钟点、没有时段的不算
+  const periodName = period ?? (day === '今晚' || day === '明晚' ? '晚上' : day === '今早' || day === '明早' ? '早上' : undefined);
+  const c = clockOf(periodName, { hh, mm, ch, half, cm });
+  if (c === 'ambiguous') return 'ambiguous';
+  const fallback = periodName ? PERIOD_DEFAULT[periodName]! : DAY_DEFAULT;
+  if (c === undefined && fallback === 'ambiguous') return 'ambiguous';
+  const at = (c ?? fallback) as Clock;
+  if (repeat !== undefined) {
+    const rule = repeatOf([repeat, rWeek!, rMonthday!]);
+    return rule === 'ambiguous' ? rule : { kind: 'recurring', rule: { ...rule, at: `${pad(at.h)}:${pad(at.m)}` } };
+  }
+  let base: Date;
+  if (day !== undefined) {
+    const d = dayOf([day, mon!, mday!, weekPrefix!, week!, plusDays!, bareDay!], now);
+    if (d === 'ambiguous') return d;
+    base = d;
+  } else {
+    // 只说了钟点或时段：今天的还没过就是今天；只说钟点的过了算明天，只说时段的过了不猜
+    base = dayStart(now);
+    const today = atLocal(base.getFullYear(), base.getMonth(), base.getDate(), at.h, at.m);
+    if (today <= now) {
+      if (c === undefined) return 'ambiguous';
+      base = addDays(base, 1);
+    }
+  }
+  const result = atLocal(base.getFullYear(), base.getMonth(), base.getDate(), at.h, at.m);
+  // 说的是已经过去的时刻（今天上午九点，现在十点了）：不猜是不是说错了
+  if (result <= now) return 'ambiguous';
+  return { kind: 'at', at: result, dayOnly: c === undefined && !periodName };
+}
+
+/** 「提前一天」「提前 3 天」「前一天」：返回天数和位置；没有返回 null。 */
+export function parseAdvance(text: string): { days: number; start: number; end: number } | null {
+  const m = new RegExp(ADVANCE).exec(text);
+  if (!m) return null;
+  const days = m[1] === undefined ? 1 : cnNumber(m[1]);
+  return days >= 1 && days <= 30 ? { days, start: m.index, end: m.index + m[0].length } : null;
+}
+
+/** 提前 days 天的那天 09:00。 */
+export const advanceOf = (at: Date, days: number): Date => atLocal(at.getFullYear(), at.getMonth(), at.getDate() - days, DAY_DEFAULT.h, DAY_DEFAULT.m);
+
+const [atH, atM] = [(r: Recurrence) => Number(r.at.slice(0, 2)), (r: Recurrence) => Number(r.at.slice(3, 5))];
+
+/** 周期规则在 after 之后（不含）的下一次；超出 activeTo 返回 null。activeFrom / activeTo 是本机日期。 */
+export function nextFire(rule: Recurrence, after: Date, activeFrom: LocalDate | null = null, activeTo: LocalDate | null = null): Date | null {
+  let day = dayStart(after);
+  if (activeFrom && localDate(day) < activeFrom) {
+    const [y, m, d] = activeFrom.split('-').map(Number) as [number, number, number];
+    day = atLocal(y, m - 1, d);
+  }
+  // 最多看 400 天（四种周期一年里一定有）
+  for (let i = 0; i < 400; i++, day = addDays(day, 1)) {
+    if (activeTo && localDate(day) > activeTo) return null;
+    const fire = atLocal(day.getFullYear(), day.getMonth(), day.getDate(), atH(rule), atM(rule));
+    if (fire <= after) continue;
+    const wd = isoWeekday(day);
+    if (rule.every === 'day') return fire;
+    if (rule.every === 'workday' && wd <= 5) return fire;
+    if (rule.every === 'week' && wd === rule.weekday) return fire;
+    if (rule.every === 'month' && day.getDate() === Math.min(rule.monthday!, daysInMonth(day.getFullYear(), day.getMonth()))) return fire;
+  }
+  return null;
+}
+
+/** 错过的提醒最多补多久以内的（关机、睡眠）。 */
+export const CATCH_UP_MS = 12 * 3600_000;
+
+export interface TriggerState {
+  kind: 'once' | 'recurring';
+  rule: Recurrence | null;
+  activeFrom: LocalDate | null;
+  activeTo: LocalDate | null;
+  /** 下一次要响的时刻（稍后提醒已经算进来了）。 */
+  nextFireAt: Date | null;
+}
+
+/**
+ * 到点了该怎么办（P5-03）：到点没响的只补最近一次，而且只补 12 小时以内的；更早的跳过（missed）。
+ * 返回这次要响的时刻（没有为 null）、有没有跳过、下一次的时刻（once 响过或跳过以后为 null）。
+ */
+export function dueFire(t: TriggerState, now: Date): { fire: Date | null; missed: boolean; next: Date | null } {
+  if (!t.nextFireAt || t.nextFireAt > now) return { fire: null, missed: false, next: t.nextFireAt };
+  let latest = t.nextFireAt;
+  if (t.kind === 'recurring' && t.rule) {
+    for (let n = nextFire(t.rule, latest, t.activeFrom, t.activeTo); n && n <= now; n = nextFire(t.rule, latest, t.activeFrom, t.activeTo)) latest = n;
+  }
+  const inTime = now.getTime() - latest.getTime() <= CATCH_UP_MS;
+  const next = t.kind === 'recurring' && t.rule ? nextFire(t.rule, now, t.activeFrom, t.activeTo) : null;
+  return { fire: inTime ? latest : null, missed: !inTime, next };
+}
+
+/** 回执里的时刻：「12 月 18 日（周四）09:00」；跨年时带年份。 */
+export function whenText(at: Date, now: Date): string {
+  const year = at.getFullYear() === now.getFullYear() ? '' : `${at.getFullYear()} 年 `;
+  return `${year}${at.getMonth() + 1} 月 ${at.getDate()} 日（${WEEKDAY_NAME[isoWeekday(at)]}）${pad(at.getHours())}:${pad(at.getMinutes())}`;
+}
+
+/** 回执里的周期：「每个工作日 09:00」「每周四 20:00」「每月 5 号 09:00」。 */
+export function recurrenceText(rule: Recurrence): string {
+  const head = rule.every === 'day' ? '每天' : rule.every === 'workday' ? '每个工作日' : rule.every === 'week' ? `每${WEEKDAY_NAME[rule.weekday!]}` : `每月 ${rule.monthday} 号`;
+  return `${head} ${rule.at}`;
+}
