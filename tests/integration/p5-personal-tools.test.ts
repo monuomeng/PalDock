@@ -10,7 +10,7 @@ import { ChannelNotifier, CoordinatorService, ensurePersonalSpace, McpGateway, P
 import { mcpToolsFor, type MainSessionRecord, type PersistentEvent, RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type ToolActivityKind, type TodoRecord } from '@paldock/contracts';
 import { localMinute, P2_DEFAULTS, parseLocalMinute, SECRET_RECEIPT } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 /** 执行器：开始后把这一轮交给测试（call 调 PalDock 工具，use 报一次执行器自己的工具，reply 结束这一轮）。 */
 interface FakeRun {
@@ -638,7 +638,7 @@ describe('偏好：监督审 f35801d 的 E1–E10', () => {
   });
 });
 
-describe('偏好：监督审 e33f6b9 的 H1、H2', () => {
+describe('偏好：监督审 e33f6b9 的 H1、H2、H4', () => {
   const prefs = () => store.preferences.all();
 
   it('H1 没带值的密码、密钥规矩照记（宿主先认、pref_save 都是）；带了值的拒，回固定的一句', async () => {
@@ -684,5 +684,18 @@ describe('偏好：监督审 e33f6b9 的 H1、H2', () => {
     expect(run.call('pref_save', { text: '汇报写短一点', quote: '汇报都写短一点', scope: 'long' })).toMatchObject({ saved: 'active', id: prefs()[0]!.id });
     run.reply('好');
     expect(prefs()).toHaveLength(1);
+  });
+
+  it('H4 不是偏好、也不是「所有项目也用」的话不查在不在等；认出来要接了才查', async () => {
+    await boot();
+    const { session } = personalSession();
+    const waiting = vi.spyOn(store.attention, 'waitingSessions');
+    coordinator.send(session.sessionId, '今天天气不错', 'say-1');
+    expect(waiting).not.toHaveBeenCalled();
+    coordinator.send(session.sessionId, '记住，汇报用表格', 'say-2');
+    expect(waiting).toHaveBeenCalledTimes(1);
+    waiting.mockRestore();
+    const run = await roundOf(0);
+    run.reply('好');
   });
 });

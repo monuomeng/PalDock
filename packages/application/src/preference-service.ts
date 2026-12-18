@@ -83,12 +83,14 @@ export class PreferenceService {
     if (!here) return NOT_HANDLED;
     const conversation = by === 'desktop' ? undefined : this.store.channels.conversationOfMainSession(sessionId);
     if (by !== 'desktop' && conversation?.kind !== 'dm') return NOT_HANDLED;
+    // 先跑纯规则，认出来要接了再查在不在等（每句话都会走到这里，监督审 e33f6b9 H4）
+    const all = ALL_PROJECTS.test(text.trim());
+    const place: PreferencePlace = here.kind === 'personal' ? 'personal' : by === 'desktop' ? 'project' : 'dm';
+    const capture = all ? null : capturePreference(text, this.now(), place);
+    if (!all && !capture) return NOT_HANDLED;
     // 这个对话里有等你用话回答的（审批问题、需要你做的卡片、开工会的问题）：这句多半是在回答它，不截走（监督审 f35801d E3）
     if (this.store.attention.waitingSessions().includes(sessionId)) return NOT_HANDLED;
-    if (ALL_PROJECTS.test(text.trim())) return this.allProjects(sessionId);
-    const place: PreferencePlace = here.kind === 'personal' ? 'personal' : by === 'desktop' ? 'project' : 'dm';
-    const capture = capturePreference(text, this.now(), place);
-    if (!capture) return NOT_HANDLED;
+    if (!capture) return this.allProjects(sessionId);
     if (hasSecretValue(capture.text)) {
       this.reply(sessionId, SECRET_RECEIPT);
       return { handled: true, note: '宿主没记：带密码、密钥这类值的不记在偏好里' };
