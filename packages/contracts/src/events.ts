@@ -3,6 +3,7 @@ import { AutoDecisionKind, PlanStatus, RecoveryKind } from './plans.js';
 import { NoticeKind, WakeStatus, WakeTrigger } from './conversations.js';
 import { OUTPUT_STATUSES } from './outputs.js';
 import { USER_ACTION_STATUSES } from './user-actions.js';
+import { TODO_STATUSES } from './todos.js';
 import { MENTION_STATUSES } from './mentions.js';
 import { REQUIREMENT_REVIEW_STEPS } from './records.js';
 import { ChannelAccountStatus, ChannelProvider, ChannelState, InboundRejection } from './channels.js';
@@ -105,6 +106,10 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   z.object({ type: z.literal('output.changed'), payload: z.object({ taskId: Id, runId: Id, status: z.enum(OUTPUT_STATUSES) }) }),
   /** 「需要你做」卡片出了、你回了、不做了、作废了（E1）；聚合 ID 为卡片 ID。 */
   z.object({ type: z.literal('user_action.changed'), payload: z.object({ sessionId: Id, taskId: Id, status: z.enum(USER_ACTION_STATUSES) }) }),
+  /** 待办新增、改了、删了（P5-01）；聚合 ID 是待办。removed：真删了。 */
+  z.object({ type: z.literal('todo.changed'), payload: z.object({ workspaceId: Id, status: z.enum(TODO_STATUSES), removed: z.boolean() }) }),
+  /** 一次到点交给了投递（P5-03）；聚合 ID 是待办。 */
+  z.object({ type: z.literal('todo.reminded'), payload: z.object({ triggerId: Id, fireAt: z.string() }) }),
   // 群里 @ 成员的投递走到下一步（AU-09）：聚合 ID 是投递编号
   z.object({ type: z.literal('mention.changed'), payload: z.object({ taskId: Id, status: z.enum(MENTION_STATUSES) }) }),
   // 改要求后已完成步骤的复核走到下一步（决定 86，评估开关后）：聚合 ID 是子任务。step：marked 标了待复核、still_valid 判仍有效、
