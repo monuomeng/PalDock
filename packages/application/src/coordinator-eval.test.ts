@@ -24,13 +24,13 @@ describe('评估开关（research-task-analysis.md 2.5）', () => {
       direct: 'f8ab9c3d012eb4baf7534ae584ee23ab54c3ecab3d13e61a221a79d6d39ef266',
       worktree: 'd81fb5ed5fd039c83c2531c0ffa46c7f7c4dec02b6f5c835819a165be65efda5',
       readonly: '1eb454a596007b0e2c24af98f426b0b6d22510253c453d50ada1959f4f7850cb',
-      personal: '74fcf31882ba6135320d5c524ca8ad2bc51c825246e67414f9853793815dcd76',
+      personal: 'b9b34fbf0a189c1448aa7840bb6d61ad5ea683ea9c4138155175343cbce9156b',
     });
     expect(mcpToolsFor('coordinator').map((t) => t.name)).not.toContain('save_output');
   });
 
   it('待办工具（P5 第一片）：单独一张表钉住；只在个人空间的说明里提到，项目里的协调助手和单人助手的说明、六个角色的工具表都没有', () => {
-    expect(sha(JSON.stringify(personalToolDefinitions()))).toBe('898ceffa2be74e91d295f09cd3ba1634183db48a1a5f198abc0506f95b23f3e4');
+    expect(sha(JSON.stringify(personalToolDefinitions()))).toBe('bb72fdfc2baf821947a36aac5fdbcdd715aab268a329153eba50d0275a818812');
     const { personal, ...others } = texts();
     expect(personal).toContain('todo_add');
     for (const text of Object.values(others)) expect(text).not.toContain('todo_');

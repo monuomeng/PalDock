@@ -145,6 +145,8 @@ export interface WakeContext {
   fresh?: { summary: string | null; messages: { role: string; body: string }[]; history: string[] };
   /** 这次结束前要写滚动摘要。 */
   askSummary: boolean;
+  /** 个人空间那一轮（P5 待办）：宿主算的现在的本机时间，「2026-12-18（周五）14:30，本机时间」。 */
+  now?: string;
 }
 
 const READ_ONLY_RULE = '- 你只读：可以看项目里的代码和文档，不修改、不提交任何文件。';
@@ -257,6 +259,7 @@ export function delegatePrompt(summary: string): string {
  */
 export function wakePrompt(ctx: WakeContext, budget = 24_000): string {
   const layers: string[] = [];
+  if (ctx.now) layers.push(`现在：${ctx.now}`);
   layers.push(ctx.wake.trigger === 'user_message' ? `用户说：\n${ctx.wake.summary}` : `任务事件（不是用户的消息）：\n${ctx.wake.summary}\n请决定下一步：需要时提一个新计划（例如解决冲突的子任务），或用 notify_user 向用户汇报。`);
   if (ctx.askSummary) layers.push('这次结束前请调用 write_summary，写这个会话到目前为止的滚动摘要：目标、已定的事、进行中的任务、待用户决定的问题。');
   if (ctx.fresh?.summary) layers.push(`这个会话之前的摘要：\n${ctx.fresh.summary}`);
@@ -501,8 +504,8 @@ export function userReplyPrompt(goal: string, card: { title: string; sendBack: s
 export const PERSONAL_SPACE_RULES = [
   '这里是个人空间，不是代码项目：你陪用户说话、回答问题、查资料。可以读文件，不能写文件，也不能运行会改东西的命令。',
   '- 不提计划、不派开发和测试、不起进程，这些工具在这里用不了；用户要改代码时，告诉用户到哪个项目里说（项目名用 get_status 能看到的）。',
-  '- 用户让你记待办、提醒他、改待办、问今天先做什么时，用 todo_add、todo_update、todo_list。时间写成绝对的日期时刻；他说得含糊就先问清楚，不要猜。记下后照实说记了什么、什么时候提醒。',
-  '- 「等你确认」的待办改成完成、把「要你验收」改成不要，只有他这一轮亲口说了才改；todo_update 返回 applied 为 false 时，照它给的话问他一句，等他答，不要说已经改了。',
+  '- 用户让你记待办、提醒他、改待办、问今天先做什么时，用 todo_add、todo_update、todo_list。时刻写成本机时间 YYYY-MM-DD HH:MM，按这一轮开头的「现在」算；他说得含糊就先问清楚，不要猜。工具结果里有 receipt 的，照它回他。',
+  '- 完成、取消、不用他验收这三种，只有他这一轮亲口说了才改；todo_update 返回 applied 为 false 时，把 ask 原样问他，等他答，不要说已经改了。',
 ].join('\n');
 
 /** 个人空间里协调助手的说明：协调助手的说明加上个人空间的补充。 */
