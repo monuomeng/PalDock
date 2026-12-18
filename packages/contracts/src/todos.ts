@@ -115,10 +115,13 @@ export interface TodoStorePort {
   addTrigger(todoId: string, input: NewTodoTrigger): TodoTriggerRecord;
   /** 稍后提醒：只改下一次的时刻，不改截止。 */
   snooze(triggerId: string, until: string): TodoTriggerRecord;
-  /** 到 at 再提醒一次：有还会响的提醒就改它下一次的时刻（没有就改第一条），一条都没有就加一条一次性的；发 todo.changed。 */
+  /** 到 at 再提醒一次：只动一次性的提醒（还会响的那条，没有就第一条），一条一次性的都没有就加一条；周期的照旧。发 todo.changed。 */
   remindAgain(todoId: string, at: string): Change<TodoTriggerRecord>;
-  /** 跳过一条周期提醒的下一次（「吃药做完了」说的是今天这次）：下一次改成 next（空 = 不再响），不记到点；发 todo.changed。 */
-  skipTo(triggerId: string, next: string | null): Change<TodoTriggerRecord>;
+  /**
+   * 改一条提醒的下一次时刻（空 = 不再响），不记到点；发 todo.changed。
+   * 用在：跳过周期提醒的今天这次（「吃药做完了」），重新打开时把还没到点的提醒接回去。
+   */
+  reschedule(triggerId: string, next: string | null): Change<TodoTriggerRecord>;
   /** next_fire_at 不晚于 at 的提醒。 */
   dueTriggers(at: string): TodoTriggerRecord[];
   /** 推进提醒和写这一次的到点记录，同一个事务；同一次只有一行（重复推进不重复记）。 */
@@ -167,15 +170,18 @@ export interface TodoBoardItem {
   /** 「待办」「进行中」…… */
   statusText: string;
   importance: TodoImportance;
-  /** 项目的写项目名；个人空间的为 null。 */
+  /** 项目的写项目名、编号（交办时默认选它）；个人空间的为 null。 */
   project: string | null;
+  projectId: string | null;
   plannedText: string | null;
   dueText: string | null;
   /** 截止已过（还没了结的）。 */
   overdue: boolean;
   remindText: string | null;
-  /** 周期提醒：「每天 08:00」；有还会响的周期提醒时只有「停掉」没有「完成」。 */
+  /** 周期提醒：「每天 08:00」；有还会响的周期提醒时没有「完成」，只有「停掉」（在「更多」里）。 */
   repeatText: string | null;
+  /** 周期提醒今天还有一次要响：主按钮是「这次做了」（和对话里「X 做完了」一样，跳过今天这次）。 */
+  occurrenceToday: boolean;
   pinned: boolean;
   needsConfirm: boolean;
   waitingOn: string | null;
@@ -197,18 +203,25 @@ export interface TodoBoardMissed {
   open: boolean;
 }
 
-/** 待办页（个人空间看全部）：今天（宿主排好的次序和依据）、等你确认、接下来、没定日期、已完成，加错过的提醒。 */
+/**
+ * 待办页（个人空间看全部）：今天（宿主排好的次序和依据）、等你确认、接下来、先放着、已完成，加错过的提醒。
+ * 每条没了结的待办恰好在 today / confirm / upcoming / parked 里的一处。
+ */
 export interface TodoBoard {
-  /** 「2026-12-18（周五）14:30，本机时间」。 */
-  now: string;
+  /** 页头的「今天」：「12 月 18 日（周五）」（不写钟点，免得放旧）。 */
+  dateText: string;
   today: TodoBoardItem[];
   confirm: TodoBoardItem[];
   upcoming: TodoBoardItem[];
-  undated: TodoBoardItem[];
+  /** 先放着：等别人的、暂缓的（延期没有计划日）。 */
+  parked: TodoBoardItem[];
   closed: TodoBoardItem[];
   missed: TodoBoardMissed[];
 }
 
-/** 待办页上的操作；周期提醒没有 done，用 cancel（停掉）。 */
-export const TODO_ACTIONS = ['done', 'reopen', 'snooze', 'postpone', 'pause', 'pin', 'unpin', 'cancel'] as const;
+/**
+ * 待办页上的操作。周期提醒没有 done：done_once = 今天这次做了，cancel = 停掉。
+ * not_yet = 等你确认的「还没好」，放回今天（关联的任务留着）。
+ */
+export const TODO_ACTIONS = ['done', 'done_once', 'not_yet', 'reopen', 'snooze', 'postpone', 'pause', 'pin', 'unpin', 'cancel'] as const;
 export type TodoAction = (typeof TODO_ACTIONS)[number];

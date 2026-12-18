@@ -1,6 +1,6 @@
 import type { StorePort, TodoBoardItem, TodoBoardMissed, TodoBoardTask, TodoMissed, TodoRecord, TodoTriggerRecord, WorkspaceRecord } from '@paldock/contracts';
 import { OPEN_TODO_STATUSES } from '@paldock/contracts';
-import { dayText, recurrenceText, whenText } from '@paldock/domain';
+import { dayText, localDate, recurrenceText, whenText } from '@paldock/domain';
 
 /** 待办状态给你看的写法（和工具回执同一套）。 */
 export const TODO_STATUS_TEXT: Record<string, string> = { todo: '待办', doing: '进行中', waiting_others: '等别人', waiting_confirm: '等你确认', postponed: '延期', done: '完成', cancelled: '取消' };
@@ -31,7 +31,8 @@ export class BoardView {
   item(t: TodoRecord, reasons: string[] = []): TodoBoardItem {
     const open = OPEN_TODO_STATUSES.includes(t.status);
     const remind = open ? this.nextRemind(t.id) : null;
-    const rule = open ? this.liveRecurring(t.id)?.rule : null;
+    const recurring = open ? this.liveRecurring(t.id) : undefined;
+    const rule = recurring?.rule;
     const due = t.dueAt ? new Date(t.dueAt) : null;
     return {
       id: t.id,
@@ -42,11 +43,13 @@ export class BoardView {
       statusText: TODO_STATUS_TEXT[t.status] ?? t.status,
       importance: t.importance,
       project: this.projectName(t.workspaceId),
+      projectId: this.projectName(t.workspaceId) === null ? null : t.workspaceId,
       plannedText: t.plannedOn ? dayText(t.plannedOn, this.now) : null,
       dueText: due ? whenText(due, this.now) : null,
       overdue: open && due !== null && due < this.now,
       remindText: remind ? whenText(remind, this.now) : null,
       repeatText: rule ? recurrenceText(rule) : null,
+      occurrenceToday: recurring?.nextFireAt ? localDate(new Date(recurring.nextFireAt)) === localDate(this.now) : false,
       pinned: t.pinnedRank !== null,
       needsConfirm: t.needsConfirm,
       waitingOn: t.waitingOn,

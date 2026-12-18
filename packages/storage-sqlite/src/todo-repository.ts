@@ -190,14 +190,15 @@ export class TodoRepository implements TodoStorePort {
     return this.db.transaction(() => {
       const todo = this.get(todoId);
       if (!todo) throw new CodedError('not_found', '这条待办已经不在了');
-      const triggers = this.triggersOf(todoId);
-      const trigger = triggers.find((t) => t.nextFireAt !== null) ?? triggers[0];
+      // 只动一次性的：周期那条照旧按它的规则响（监督 12-18 定稿意见）
+      const once = this.triggersOf(todoId).filter((t) => t.kind === 'once');
+      const trigger = once.find((t) => t.nextFireAt !== null) ?? once[0];
       const record = trigger ? this.snooze(trigger.id, at) : this.addTrigger(todoId, { kind: 'once', fireAt: at, rule: null, nextFireAt: at });
       return { record, events: [this.changed(todo, false)] };
     });
   }
 
-  skipTo(triggerId: string, next: string | null): Change<TodoTriggerRecord> {
+  reschedule(triggerId: string, next: string | null): Change<TodoTriggerRecord> {
     return this.db.transaction(() => {
       this.advance({ triggerId, fireAt: null, status: 'pending', nextFireAt: next });
       const record = this.db.get<TriggerRow>(`SELECT ${TRIGGER_COLS} FROM todo_triggers WHERE id = ?`, triggerId);

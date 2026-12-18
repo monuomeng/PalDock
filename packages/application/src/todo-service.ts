@@ -191,9 +191,12 @@ export class TodoService {
         // 你本人说的：等你确认的也可以直接完成
         this.update(todo, { status: 'done' });
         return `好，「${todo.title}」标成完成了；提醒也停了。说错了在待办页点重新打开。`;
-      case 'snooze':
+      case 'snooze': {
         this.deps.publish(this.store.todos.remindAgain(todo.id, command.at.toISOString()).events);
-        return `好，「${todo.title}」${whenText(command.at, now)} 再提醒你${due}。`;
+        // 稍后提醒另记一次，周期那条照旧
+        const rule = this.liveRecurring(todo.id)?.rule;
+        return `好，「${todo.title}」${whenText(command.at, now)} 再提醒你${due}。${rule ? `${recurrenceText(rule)} 的周期提醒照旧。` : ''}`;
+      }
       case 'postpone': {
         if (command.to === null) {
           // 暂缓 = 延期加计划日清空（不然计划日是今天的照样列在今天）；原来的计划日记下，计划日已空就留着之前记的
@@ -212,6 +215,23 @@ export class TodoService {
     const change = this.store.todos.update(todo.id, todo.version, patch);
     this.deps.publish(change.events);
     return change.record;
+  }
+
+  /**
+   * 了结的待办改回没了结（待办页「重新打开」、工具改状态）：了结时停掉的提醒，还没到点的接回去——
+   * 一次性的没响过、时刻在以后的照原时刻；周期的从下一次接着算；响过的、时刻已过的不接。返回回执里说提醒的那一句。
+   */
+  private reopen(todo: TodoRecord, patch: TodoPatch, now: Date): string {
+    this.update(todo, patch);
+    const triggers = this.store.todos.triggersOf(todo.id);
+    for (const t of triggers) {
+      const next =
+        t.kind === 'recurring' && t.rule ? nextFire(t.rule, now, t.activeFrom, t.activeTo) : t.lastFiredAt === null && t.fireAt && new Date(t.fireAt) > now ? new Date(t.fireAt) : null;
+      if (next) this.deps.publish(this.store.todos.reschedule(t.id, next.toISOString()).events);
+    }
+    const back = this.nextRemind(todo.id);
+    if (back) return `提醒接着：下次 ${whenText(back, now)}。`;
+    return triggers.length ? '原来的提醒时间已经过了，没有接回。' : '';
   }
 
   /**
@@ -272,7 +292,7 @@ export class TodoService {
     const tail = '要整个停掉就说一声。';
     if (localDate(next) !== localDate(now)) return `「${todo.title}」是${recurrenceText(trigger.rule!)} 的周期提醒，下次 ${whenText(next, now)} 照常提醒。${tail}`;
     const after = nextFire(trigger.rule!, next, trigger.activeFrom, trigger.activeTo);
-    const change = this.store.todos.skipTo(trigger.id, after?.toISOString() ?? null);
+    const change = this.store.todos.reschedule(trigger.id, after?.toISOString() ?? null);
     this.deps.publish(change.events);
     return after ? `好，「${todo.title}」今天这次不提醒了，下次 ${whenText(after, now)} 照常提醒。${tail}` : `好，「${todo.title}」今天这次不提醒了，之后没有要响的了。`;
   }
@@ -403,7 +423,11 @@ export class TodoService {
     if (args.status === 'postponed' && args.plannedOn !== undefined && args.plannedOn !== todo.plannedOn) patch.postponedFrom = todo.plannedOn ?? todo.postponedFrom;
     const again = remindAt ? this.futureMinute(remindAt, now) : null;
     let record = todo;
-    if (Object.keys(patch).length) record = this.update(todo, patch);
+    const reopening = !OPEN_TODO_STATUSES.includes(todo.status) && args.status !== undefined && OPEN_TODO_STATUSES.includes(args.status);
+    if (reopening) {
+      this.reopen(todo, patch, now);
+      record = this.store.todos.get(todo.id)!;
+    } else if (Object.keys(patch).length) record = this.update(todo, patch);
     else if (todo.version !== version) throw new CodedError('conflict', '这条待办刚被改过，请刷新');
     if (again) this.deps.publish(this.store.todos.remindAgain(id, again.toISOString()).events);
     if (todayOrder) this.store.todos.setDayPlan(localDate(now), todayOrder);
@@ -474,7 +498,11 @@ export class TodoService {
 
   // ---- 待办页（你本人在桌面点的） ----
 
-  /** 待办页：今天（宿主排的次序和依据）、等你确认、接下来、没定日期、最近 14 天了结的，加最近 30 天错过的提醒。 */
+  /**
+   * 待办页：每条没了结的恰好落在一栏。等你确认的单列（页面放在今天顶上）；今天这一份按领域层的规则；
+   * 等别人的、暂缓的（延期没有计划日）是「先放着」；其余都是以后哪天的，进「接下来」，按最早的日子排。
+   * 另给最近 14 天了结的，和最近 30 天错过的提醒。
+   */
   board(): TodoBoard {
     const now = this.now();
     const open = this.store.todos.allOpen();
@@ -482,30 +510,32 @@ export class TodoService {
     const ordered = this.todayOrder(open, now);
     const inToday = new Set(ordered.map((o) => o.id));
     const byId = new Map(open.map((t) => [t.id, t]));
-    const rest = open.filter((t) => !inToday.has(t.id) && t.status !== 'waiting_confirm').map((t) => ({ t, at: this.firstDate(t) }));
+    const rest = open.filter((t) => !inToday.has(t.id) && t.status !== 'waiting_confirm');
+    const parked = (t: TodoRecord) => t.status === 'waiting_others' || (t.status === 'postponed' && t.plannedOn === null);
     const ago = (days: number) => new Date(now.getTime() - days * 86_400_000).toISOString();
     return {
-      now: nowText(now),
+      dateText: dayText(localDate(now), now),
       today: ordered.map((o) => view.item(byId.get(o.id)!, o.reasons)),
       confirm: open.filter((t) => t.status === 'waiting_confirm').map((t) => view.item(t)),
       upcoming: rest
-        .filter((r) => r.at !== null)
-        .sort((a, b) => a.at! - b.at!)
+        .filter((t) => !parked(t))
+        .map((t) => ({ t, at: this.firstDate(t) }))
+        .sort((a, b) => a.at - b.at)
         .map((r) => view.item(r.t)),
-      undated: rest
-        .filter((r) => r.at === null)
-        .sort((a, b) => b.t.importance - a.t.importance || a.t.createdAt.localeCompare(b.t.createdAt))
-        .map((r) => view.item(r.t)),
+      parked: rest
+        .filter(parked)
+        .sort((a, b) => b.importance - a.importance || a.createdAt.localeCompare(b.createdAt))
+        .map((t) => view.item(t)),
       closed: this.store.todos.closedSince(ago(CLOSED_DAYS), CLOSED_LIMIT).map((t) => view.item(t)),
       missed: view.missed(this.store.todos.missedSince(ago(30))),
     };
   }
 
-  /** 接下来那一栏按最早的日子排：计划日、截止、下次提醒里最早的；都没有算没定日期。 */
-  private firstDate(t: TodoRecord): number | null {
+  /** 接下来那一栏按最早的日子排：计划日、截止、下次提醒里最早的（进这一栏的都有以后的计划日或提醒）。 */
+  private firstDate(t: TodoRecord): number {
     const [y, m, d] = (t.plannedOn ?? '').split('-').map(Number);
     const days = [t.plannedOn ? new Date(y!, m! - 1, d!).getTime() : null, t.dueAt ? Date.parse(t.dueAt) : null, this.nextRemind(t.id)?.getTime() ?? null].filter((x): x is number => x !== null);
-    return days.length ? Math.min(...days) : null;
+    return days.length ? Math.min(...days) : Number.POSITIVE_INFINITY;
   }
 
   /** 快速输入（零模型）：「提醒我…」「记一下…」照对话里的认法；只写了一件事的按「记一下」记。时间认不准的不记，不猜。 */
@@ -513,6 +543,8 @@ export class TodoService {
     const personal = personalSpaceOf(this.store);
     if (!personal) throw new CodedError('unavailable', '个人空间还没建好');
     const now = this.now();
+    // 只管记新的：改已有待办的说法（做完了、推到明天、暂缓、今天先做什么）不记
+    if (parseTodoCommand(text, now) !== null) return { added: false, receipt: '这里只记新的。要改已有的，点那条上的按钮，或在对话里说。' };
     const first = captureTodo(text, now);
     const capture = first === null ? captureTodo(`记一下${text}`, now) : first;
     if (capture === 'ambiguous') return { added: false, receipt: '时间说得不够准，没记。换个说法（例如「明天下午三点提醒我交报告」），或在个人空间的对话里说。' };
@@ -522,7 +554,10 @@ export class TodoService {
     return { added: true, receipt: captureReceipt(capture, placeOf(personal), now, '') };
   }
 
-  /** 待办页上的一个操作（你本人点的，了结不用再问）。周期提醒没有「完成」，只有「停掉」（= 取消）。 */
+  /**
+   * 待办页上的一个操作（你本人点的，了结不用再问；点错了重新打开，还没到点的提醒会接回去）。
+   * 周期提醒没有「完成」：今天这次做了点「这次做了」，不用再提醒点「停掉」（= 取消）。等你确认的「还没好」放回今天。
+   */
   act({ todoId, expectedVersion, action, at, to }: { todoId: string; expectedVersion: number; action: TodoAction; at?: string | undefined; to?: string | undefined }): { receipt: string } {
     const todo = this.store.todos.get(todoId);
     if (!todo) throw new CodedError('not_found', '没有这条待办');
@@ -546,8 +581,14 @@ export class TodoService {
         this.update(todo, { status: 'cancelled' });
         return recurring ? `好，「${todo.title}」停掉了，以后不再提醒。` : `好，「${todo.title}」取消了；提醒也停了。`;
       case 'reopen':
+        return `好，「${todo.title}」重新打开了。${this.reopen(todo, { status: 'todo' }, now)}`;
+      case 'done_once':
+        if (!recurring) throw new CodedError('bad_request', `「${todo.title}」没有周期提醒`);
+        return this.doneToday(todo, recurring, now);
+      case 'not_yet':
+        if (todo.status !== 'waiting_confirm') throw new CodedError('bad_request', `「${todo.title}」不在等你确认`);
         this.update(todo, { status: 'todo' });
-        return `好，「${todo.title}」重新打开了。原来的提醒没恢复，要提醒就点「稍后提醒」设一个。`;
+        return `好，「${todo.title}」放回今天的单子了。要再交办，在「更多」里。`;
       case 'snooze':
         return this.apply(todo, { op: 'snooze', query: todo.title, at: this.futureMinute(at!, now) }, now);
       case 'postpone':
@@ -555,9 +596,13 @@ export class TodoService {
         return this.apply(todo, { op: 'postpone', query: todo.title, to: to! }, now);
       case 'pause':
         return this.apply(todo, { op: 'postpone', query: todo.title, to: null }, now);
-      case 'pin':
-        this.update(todo, { pinnedRank: todo.pinnedRank ?? this.nextPin() });
-        return `好，「${todo.title}」置顶了。`;
+      case 'pin': {
+        const pinned = this.update(todo, { pinnedRank: todo.pinnedRank ?? this.nextPin() });
+        // 按实际效果说：进了今天的排最前；延期到以后的、等别人的到回到今天时才排最前
+        if (this.todayOrder([pinned], now).length) return `好，「${todo.title}」置顶了，排到今天最前。`;
+        if (pinned.status === 'postponed' && pinned.plannedOn) return `好，「${todo.title}」置顶了。它延期到 ${dayText(pinned.plannedOn, now)}，到那天排最前。`;
+        return `好，「${todo.title}」置顶了，回到今天的单子时排最前。`;
+      }
       case 'unpin':
         this.update(todo, { pinnedRank: null });
         return `好，「${todo.title}」不再置顶。`;

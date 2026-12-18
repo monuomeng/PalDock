@@ -130,9 +130,22 @@ describe('提醒和到点记录（P5-03）', () => {
     expect(store.todos.triggersOf(bare.id)).toHaveLength(1);
   });
 
+  it('再提醒一次不动周期提醒：只有周期的就另加一条一次性的，周期那条的下一次不变', () => {
+    const rule = { every: 'day' as const, at: '21:00' };
+    const { record } = store.todos.create({ workspaceId: workspace(), title: '吃药', source: 'desk' }, { kind: 'recurring', fireAt: null, rule, nextFireAt: '2026-12-17T13:00:00.000Z' });
+    const again = store.todos.remindAgain(record.id, '2026-12-17T08:00:00.000Z').record;
+    expect(again).toMatchObject({ kind: 'once', nextFireAt: '2026-12-17T08:00:00.000Z' });
+    const next = () => Object.fromEntries(store.todos.triggersOf(record.id).map((t) => [t.kind, t.nextFireAt]));
+    expect(next()).toEqual({ recurring: '2026-12-17T13:00:00.000Z', once: '2026-12-17T08:00:00.000Z' });
+    // 再点一次改的是那条一次性的，不再加
+    store.todos.remindAgain(record.id, '2026-12-17T09:00:00.000Z');
+    expect(store.todos.triggersOf(record.id)).toHaveLength(2);
+    expect(next()).toEqual({ recurring: '2026-12-17T13:00:00.000Z', once: '2026-12-17T09:00:00.000Z' });
+  });
+
   it('跳过周期提醒的下一次：只改下一次，不记到点；发 todo.changed', () => {
     const { trigger, todo } = setup();
-    const skipped = store.todos.skipTo(trigger.id, '2026-12-18T13:00:00.000Z');
+    const skipped = store.todos.reschedule(trigger.id, '2026-12-18T13:00:00.000Z');
     expect(skipped.record).toMatchObject({ id: trigger.id, nextFireAt: '2026-12-18T13:00:00.000Z' });
     expect(skipped.events.map((e) => [e.type, e.aggregateId])).toEqual([['todo.changed', todo.id]]);
     expect(store.todos.pendingFires()).toEqual([]);
