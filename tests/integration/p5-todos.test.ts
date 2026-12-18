@@ -270,6 +270,19 @@ describe('到点提醒（P5-03）', () => {
   });
 });
 
+describe('监督复审 718d013 第 2 条：对不上已有待办的完整说法照新待办记（零模型）', () => {
+  it('「提醒我明天下午三点把报告做完」「记一下把报告做完」宿主直接记；对得上已有的照旧是改', async () => {
+    const { say, personalSession, lastSystem, allTodos } = await setup();
+    expect(say(personalSession, '提醒我明天下午三点把报告做完')).toEqual({ handled: true, note: '宿主记下了待办' });
+    expect(lastSystem(personalSession)).toBe('记下了：把报告做完，12 月 18 日（周五）15:00 提醒你（记在个人待办）。不对就直接说。');
+    expect(say(personalSession, '记一下把报告做完')).toEqual({ handled: true, note: '宿主记下了待办' });
+    expect(allTodos()).toHaveLength(2);
+    // 光一句、对不上：照旧交协调助手，不记
+    expect(say(personalSession, '季度总结做完了')).toEqual({ handled: false });
+    expect(allTodos()).toHaveLength(2);
+  });
+});
+
 describe('交办的任务成功了', () => {
   it('要你验收的进等你确认；说了不用验收的跟着完成', async () => {
     const { personal, project, todos } = await setup();

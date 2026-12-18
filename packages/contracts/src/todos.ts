@@ -193,6 +193,13 @@ export interface TodoBoardItem {
   closedText: string | null;
 }
 
+/** 任务页反查到的待办：只有标题和状态，点了去待办页。 */
+export interface TodoOfTask {
+  id: string;
+  title: string;
+  statusText: string;
+}
+
 export interface TodoBoardMissed {
   todoId: string;
   title: string;

@@ -62,6 +62,7 @@ export function createHandlers(
     'todo.act': (args) => todos.act(args),
     // 交办走新建任务的同一个入口
     'todo.delegate': (args) => todos.delegate(args, (input) => tasks.createTask(input)),
+    'todo.ofTask': ({ taskId }) => todos.ofTask(taskId),
     'usage.report': (query) => tasks.usageReport(query),
     'usage.rework': (range) => tasks.reworkReport(range),
     'chat.sessions': ({ workspaceId }) => coordinator.sessions(workspaceId),

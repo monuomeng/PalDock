@@ -57,7 +57,8 @@ const SQL = {
   // 走 todos_by_task（条件逐字一致）
   ofTask: `SELECT ${COLS} FROM todos WHERE linked_task_id = ? AND linked_task_id IS NOT NULL ORDER BY created_at`,
   remove: `DELETE FROM todos WHERE id = ? RETURNING ${COLS}`,
-  stopTriggers: `UPDATE todo_triggers SET next_fire_at = NULL, snoozed_until = NULL, updated_at = ? WHERE todo_id = ? AND next_fire_at IS NOT NULL`,
+  // 稍后提醒改过的时刻（snoozed_until）留着：重新打开时按它接回
+  stopTriggers: `UPDATE todo_triggers SET next_fire_at = NULL, updated_at = ? WHERE todo_id = ? AND next_fire_at IS NOT NULL`,
   triggersOf: `SELECT ${TRIGGER_COLS} FROM todo_triggers WHERE todo_id = ? ORDER BY created_at, id`,
   insertTrigger: `
     INSERT INTO todo_triggers (id, todo_id, kind, fire_at, rule, active_from, active_to, next_fire_at, created_at, updated_at)

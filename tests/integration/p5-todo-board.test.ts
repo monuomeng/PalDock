@@ -3,7 +3,7 @@
  * 真实存储 + TodoService；时间由测试控制，投递不接（这里只看页面要的数据和操作）。
  */
 import { TodoService } from '@paldock/application';
-import type { TodoRecord } from '@paldock/contracts';
+import { CommandArgs, type PersistentEvent, type TodoRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
@@ -128,7 +128,7 @@ describe('待办页的几栏', () => {
 });
 
 describe('待办页上的操作（你本人点的）', () => {
-  it('完成、取消、重新打开（提醒不恢复，回执说清楚）', async () => {
+  it('完成、取消、重新打开（没到点的提醒接回去，回执说清楚）', async () => {
     const { todos, mk, fresh } = await setup();
     const t = mk('复诊', {}, new Date(2026, 11, 18, 9, 0));
     expect(todos.act({ todoId: t.id, expectedVersion: t.version, action: 'done' }).receipt).toBe('好，「复诊」标成完成了；提醒也停了。');
@@ -230,6 +230,8 @@ describe('交办', () => {
     expect(r.receipt).toBe('交给项目「官网改版」了：任务「首页改版：先改导航」。做成了这条进「等你确认」，由你点完成。');
     expect(started).toEqual([{ rootPath: 'D:/site', goal: '首页改版：先改导航' }]);
     expect(fresh(t.id)).toMatchObject({ status: 'doing', linkedTaskId: r.taskId });
+    // 任务页反查（只给桌面任务页）
+    expect(todos.ofTask(r.taskId)).toEqual([{ id: t.id, title: '首页改版', statusText: '进行中' }]);
     expect(todos.board().today.find((x) => x.id === t.id)!.task).toMatchObject({ id: r.taskId, text: '进行中', attention: false });
     await expect(todos.delegate({ todoId: t.id, expectedVersion: fresh(t.id).version, workspaceId: project.id, goal: '再来', idempotencyKey: 'key-0002' }, startTask)).rejects.toThrow('已经交办了：任务「首页改版：先改导航」还在做');
 
@@ -240,5 +242,75 @@ describe('交办', () => {
     expect(fresh(t.id).status).toBe('doing');
     const again = await todos.delegate({ todoId: t.id, expectedVersion: fresh(t.id).version, workspaceId: project.id, goal: '首页改版，换个做法', idempotencyKey: 'key-0003' }, startTask);
     expect(fresh(t.id).linkedTaskId).toBe(again.taskId);
+  });
+});
+
+describe('监督复审 718d013', () => {
+  const succeeded = (taskId: string): PersistentEvent => ({ seq: 1, aggregateId: taskId, type: 'task.status_changed', payload: { from: 'running', to: 'succeeded' }, schemaVersion: 1, occurredAt: '' }) as unknown as PersistentEvent;
+
+  it('2 快速输入：对不上已有待办的完整「提醒我 / 记一下」照新的记；对得上的不记；光一句像改已有的又对不上不猜；「记一下」三个字不记成一条；太长的说太长', async () => {
+    const { todos, mk } = await setup();
+    mk('买牛奶');
+    expect(todos.add('提醒我明天下午三点把报告做完')).toEqual({ added: true, receipt: '记下了：把报告做完，12 月 18 日（周五）15:00 提醒你（记在个人待办）。' });
+    expect(todos.add('记一下把报告做完')).toMatchObject({ added: true });
+    expect(todos.add('买牛奶做完了')).toEqual({ added: false, receipt: '这里只记新的。要改已有的，点那条上的按钮，或在对话里说。' });
+    expect(todos.add('完成季度总结')).toEqual({ added: false, receipt: '没找到这条待办。要记成新的，前面加「记一下」。' });
+    expect(todos.add('记一下')).toEqual({ added: false, receipt: '没认出来，没记。写成「提醒我 + 时间 + 事」或「记一下 + 事」。' });
+    expect(db().todos.allOpen().map((t) => t.title).sort()).toEqual(['买牛奶', '把报告做完', '把报告做完'].sort());
+    const long = CommandArgs['todo.add'].safeParse({ text: '字'.repeat(201) });
+    expect(long.success ? null : long.error.issues[0]!.message).toBe('太长了：一条待办最多 200 字');
+  });
+
+  it('3 工具改回待办：不是他本人那一轮不接回提醒，回执说一句；他本人那一轮接回', async () => {
+    const { todos, daily, fresh } = await setup();
+    const t = daily('喝水');
+    todos.act({ todoId: t.id, expectedVersion: t.version, action: 'cancel' });
+    const r = todos.toolUpdate({ id: t.id, version: fresh(t.id).version, status: 'todo' }, false, null);
+    expect(r).toMatchObject({ applied: true, receipt: '改好了：「喝水」，待办，没设提醒。提醒没有接回，要的话让他说一声，或在待办页点重新打开。' });
+    expect(db().todos.triggersOf(t.id)[0]!.nextFireAt).toBeNull();
+  });
+
+  it('4 带周期提醒的交办：任务做成永远不标完成；不用验收的回到待办，要验收的进等你确认，确认完成 = 这次确认了，提醒照旧', async () => {
+    const { todos, fresh, project, personal } = await setup();
+    const task = (key: string) => db().tasks.createTask({ workspaceId: project.id, title: key, goal: key, role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: key }).record.task;
+    const rule = { every: 'day' as const, at: '21:00' };
+    const next = new Date(2026, 11, 17, 21, 0).toISOString();
+    const mkDaily = (title: string, taskId: string, needsConfirm: boolean) =>
+      db().todos.create({ workspaceId: personal.id, title, source: 'desk', linkedTaskId: taskId, needsConfirm }, { kind: 'recurring', fireAt: null, rule, nextFireAt: next }).record;
+    const t1 = task('key-daily-1');
+    const t2 = task('key-daily-2');
+    const plain = mkDaily('整理日报', t1.id, false);
+    const checked = mkDaily('核对日报', t2.id, true);
+    todos.onEvents([succeeded(t1.id), succeeded(t2.id)]);
+    expect(fresh(plain.id).status).toBe('todo');
+    expect(fresh(checked.id).status).toBe('waiting_confirm');
+    expect(db().todos.triggersOf(plain.id)[0]!.nextFireAt).toBe(next);
+    expect(todos.act({ todoId: checked.id, expectedVersion: fresh(checked.id).version, action: 'done' }).receipt).toBe('好，「核对日报」这次确认了，回到待办；每天 21:00 的提醒照旧，下次 12 月 17 日（周四）21:00。');
+    expect(fresh(checked.id).status).toBe('todo');
+    expect(db().todos.triggersOf(checked.id)[0]!.nextFireAt).toBe(next);
+  });
+
+  it('5 重新打开按稍后提醒改过的时刻接回；响过以后又稍后提醒的也接回', async () => {
+    const { todos, mk, fresh, setNow } = await setup();
+    const t = mk('交报告', {}, new Date(2026, 11, 17, 19, 0));
+    todos.act({ todoId: t.id, expectedVersion: t.version, action: 'snooze', at: '2026-12-18 09:00' });
+    todos.act({ todoId: t.id, expectedVersion: fresh(t.id).version, action: 'done' });
+    expect(todos.act({ todoId: t.id, expectedVersion: fresh(t.id).version, action: 'reopen' }).receipt).toBe('好，「交报告」重新打开了。提醒接着：下次 12 月 18 日（周五）09:00。');
+    // 响过以后又点了稍后提醒
+    const u = mk('回电话', {}, new Date(2026, 11, 17, 16, 0));
+    setNow(new Date(2026, 11, 17, 16, 0));
+    todos.tick();
+    expect(db().todos.triggersOf(u.id)[0]!.lastFiredAt).not.toBeNull();
+    todos.act({ todoId: u.id, expectedVersion: fresh(u.id).version, action: 'snooze', at: '2026-12-17 20:00' });
+    todos.act({ todoId: u.id, expectedVersion: fresh(u.id).version, action: 'done' });
+    expect(todos.act({ todoId: u.id, expectedVersion: fresh(u.id).version, action: 'reopen' }).receipt).toBe('好，「回电话」重新打开了。提醒接着：下次 12 月 17 日（周四）20:00。');
+  });
+
+  it('6 还没好的回执按实际落在哪写', async () => {
+    const { todos, mk, fresh } = await setup();
+    const t = mk('订机票', { plannedOn: '2026-12-22' });
+    db().todos.update(t.id, t.version, { status: 'waiting_confirm' });
+    expect(todos.act({ todoId: t.id, expectedVersion: fresh(t.id).version, action: 'not_yet' }).receipt).toBe('好，「订机票」放回去了，排在 12 月 22 日（周二）。要再交办，在「更多」里。');
+    expect(todos.board().upcoming.map((x) => x.id)).toContain(t.id);
   });
 });
