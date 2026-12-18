@@ -119,6 +119,103 @@
 
 **成本说明**：个人空间里每问一句约 8 万，这是这一期日常使用的主要花费。所以「宿主先认」要尽量多认，模型对比（上面第 8 步）只记数。
 
+#### P5-00 数据契约（第一片，2026-12-18 写定，已按 Willem 补充的八条改）
+
+上面「数据」一段是写计划时的打算，以这一节为准。三张表放在一个迁移 **067 `todos`** 里（三张表一起上、一起用，不分三个编号）；066 及以前冻结。时间一律存 ISO 8601 UTC；「哪一天」存本机时区的日期 `YYYY-MM-DD`；周期按本机时区算。
+
+**067 `todos`（一条待办）**
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT PK | `todo_` 加 UUID |
+| workspace_id | TEXT NOT NULL | 个人空间或某个项目（工作区编号）。私事都在个人空间 |
+| title | TEXT NOT NULL | 1 到 200 字 |
+| note | TEXT | 补充，最多 2000 字 |
+| planned_on | TEXT | 计划哪天做（本机日期），可空 |
+| due_at | TEXT | 硬截止，可空 |
+| importance | INTEGER NOT NULL DEFAULT 2 | 1 低、2 普通、3 重要 |
+| pinned_rank | INTEGER | 手动置顶的次序（小的在前），空 = 没置顶。重算不动它 |
+| status | TEXT NOT NULL | todo（未开始）/ doing（进行中）/ waiting_others（等别人）/ waiting_confirm（等你确认）/ postponed（延期）/ done / cancelled |
+| needs_confirm | INTEGER NOT NULL DEFAULT 1 | 1 = 要你验收：交办的任务成功后待办进 waiting_confirm，由你点完成；0 = 建的时候说了「不用我验收」，任务成功就跟着 done |
+| notify | TEXT NOT NULL DEFAULT 'me' | me = 只提醒你（桌面和你的单聊）；group = 你明说了要通知群，到点投回 origin_conversation_id 那个群 |
+| next_step | TEXT | 下一步，可空 |
+| waiting_on | TEXT | 等谁，可空（waiting_others 时填） |
+| linked_task_id | TEXT | 交办以后关联的执行任务，可空。任务那边按这一列反查（双向跳） |
+| source | TEXT NOT NULL | desk / feishu / telegram / assistant（协调助手用工具记的） |
+| source_message_id | INTEGER | 那句话在 messages 里的编号（跳回原话），可空 |
+| origin_conversation_id | TEXT | 从外部聊天记的：那个单聊或群的会话编号，用来跳回原话；notify = group 时也是投递目标。桌面记的为空 |
+| created_at / updated_at / done_at | TEXT | done_at 只在 done、cancelled 时有 |
+| postponed_from | TEXT | 延期前的 planned_on，可空，只为回执和看板说「从哪天推到哪天」 |
+| version | INTEGER NOT NULL | 乐观锁，改一次加一 |
+
+索引：`(workspace_id, status, due_at)`；`(status, planned_on)`（「今天」那一栏）；`linked_task_id WHERE linked_task_id IS NOT NULL`（任务反查待办）。
+
+**状态怎么走**：todo、doing、waiting_others、postponed 之间随你改；延期 = 状态 postponed 加新的 planned_on，不动 due_at。交办以后任务的结局按 needs_confirm 走：成功 → waiting_confirm（或 needs_confirm = 0 时 done）；失败、卡住 → 不改状态，待办上标出任务的结局，等你定。waiting_confirm 只有你本人（桌面、你的单聊、你在对话里说）能改成 done，协调助手的工具不能把它改成 done。
+
+**067 `todo_triggers`（提醒，一条待办可以有多条）**
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT PK | `trg_` 加 UUID |
+| todo_id | TEXT NOT NULL | 外键，待办删了一起删 |
+| kind | TEXT NOT NULL | once / recurring |
+| fire_at | TEXT | once 的提醒时刻 |
+| rule | TEXT | recurring 的规则 JSON：`{"every":"day"\|"workday"\|"week"\|"month","at":"HH:MM","weekday":1-7?,"monthday":1-31?}`，只认这四种 |
+| active_from / active_to | TEXT | 周期生效的起止日期（本机日期），可空 |
+| next_fire_at | TEXT | 下一次要响的时刻；空 = 不再响 |
+| last_fired_at | TEXT | 上一次真的响了的时刻 |
+| snoozed_until | TEXT | 「稍后提醒」改到的时刻；有它时下一次按它响，响过清空。不改 due_at |
+| created_at / updated_at | TEXT | |
+
+部分索引：`next_fire_at WHERE next_fire_at IS NOT NULL`。
+
+**067 `day_plans`（今日次序，只存你手动调过的）**：`date`（本机日期）、`todo_id`、`rank`，主键 `(date, todo_id)`。「今天先做 B」只写这张表，不改截止、重要性和置顶。
+
+**规则（领域层，表驱动用例）**
+- **时间说法**：宿主认的说法（明早、今晚、明天下午三点、周四、下周一、三天后、月底、X 号、具体时刻）解析成绝对时间；认不准（「下周五前后」「过阵子」、两种都说得通的）一律返回「认不出」，不猜。
+- **排序**：先手动置顶（pinned_rank），再今日次序（day_plans），再截止早的、重要性高的、计划日早的，最后按建的先后。依据（为什么排这儿）和次序一起由宿主给，协调助手只把它写成话。
+- **补触发**：到点没响的（关机、睡眠）只补最近一次，而且只补 12 小时以内的。超过 12 小时的不单独响，开机或醒来后合成**一条「错过事项汇总」**，只发一次（事项编号 `todo-missed:<这次恢复的时刻>`）；里面重要性 3 且已过截止的，汇总之后再各主动提醒一次。周期的跳到下一个未来的时刻。
+- **时区和夏令时**：周期按本机当前时区算「当地的 HH:MM」。夏令时跳过的时刻（例如 02:30 不存在）挪到跳过后的第一个有效时刻；重复的时刻（例如 01:30 出现两次）只响第一次。换时区以后，未来的时刻按新时区重算，已经响过的不重响。每月 29–31 号：这个月没有那一天就挪到当月最后一天（「每月 31 号」在 4 月是 30 号）；宿主认说法时遇到这种日子先回执写明「没有 31 号的月份按最后一天」。
+- **重启**：next_fire_at 和 last_fired_at 在投递成功前一起写进库（同一个事务），重启以后不会把响过的再响一次。
+- **同一次只响一次**：投递记录的事项编号用 `todo:<提醒编号>:<这一次的时刻>`，重复投递只算一次。
+
+**作用域（宿主按 workspace 过滤，不靠提示词）**
+- 个人空间里（桌面待办页、个人空间那一轮的工具、单聊）看得到全部待办，项目的也在内（个人空间只有你一个人看）。
+- 项目里（项目页、项目对话、项目群）只看得到这个项目的待办，看不到个人空间的。
+- 群里说「提醒我」（Willem 12-18 第 7 条）：入站已经只放已绑定账号（你自己的）的话，别人的话进不来。默认记成个人空间的待办，notify = me，不投群；你明说「到时在群里提醒大家」这类，才记成这个群所属项目的待办，notify = group，到点投回这个群。
+
+**投递和多端（只主动打扰一次）**
+- 每次提醒在桌面（待办页、桌宠的待处理）和你的单聊都留记录，但**主动打扰**（弹出、推送）只在一端。
+- 选哪一端：**提议，待监督定**——最近 5 分钟桌面有操作就打扰桌面，否则打扰来源的那个单聊（桌面记的就打扰桌面）。
+- 免打扰照旧先管：普通提醒在免打扰里静默，结束后补报；例外规则照 P4。
+- notify = group 的在群里那一条不算打扰你，桌面那一端照上面的规则。
+- 群里记的个人提醒要投「你的单聊」：同一个渠道里和你绑定的那个单聊。这个会话在不在、怎么找到，**未核实**，写代码时先查；找不到就只投桌面，回执里说清楚。
+
+**宿主先认、回执（零模型）**
+- 桌面快速输入框、对话里整句是「提醒我 + 能解析的时间 + 事」「记一下 + 事」的，宿主直接存，不叫模型。
+- 回执是一条系统消息：「记下了：复诊，12 月 18 日（周四）09:00 提醒你。不对就直接说。」日期时间写绝对的。
+- 认不出就照常交给协调助手（这一轮里它有待办工具）。
+- 零模型操作表（第一片，宿主自己认、自己回，不叫模型）：
+
+  | 操作 | 认的说法（例） | 回执写什么 |
+  |---|---|---|
+  | 新增 | 「提醒我 + 时间 + 事」「记一下 + 事」，桌面快速输入框 | 事、绝对日期时间、记在哪（个人 / 某项目）、提醒谁 |
+  | 完成 | 「X 做完了」「完成 X」，待办页勾选 | 完成了哪一条；X 对上两条以上不猜，列出来让你选 |
+  | 稍后提醒 | 「X 明早再提醒」「X 晚一小时」，到点提醒上的按钮 | 新的提醒时刻，写明截止没变 |
+  | 延期 | 「X 推到周五」 | 从哪天推到哪天，截止没变 |
+  | 今天的次序 | 「今天先做什么」 | 宿主算好的次序和每条依据，原样列出；要「说成话」才交协调助手 |
+
+  说法认不全或对不上就交协调助手，不猜。叫了模型的每一轮按新输入、缓存读、缓存写、输出四项记用量（runs 表已经有 input_tokens、cache_read_tokens、cache_write_tokens、output_tokens 四列，迁移 005；协调助手那一轮是不是每次都写满，未核实，写代码时查）。
+
+**工具（只在个人空间那一轮给协调助手，按工作区授予）**
+- `todo_add`、`todo_update`（改字段、改状态、取消、稍后提醒、延期、置顶、今日次序；不能把 waiting_confirm 改成 done）、`todo_list`（带宿主算好的次序和依据）。
+- 不进 `MCP_TOOLS` 的角色表：另放一张个人空间工具表，网关在个人空间那一轮才列出、才放行。项目里的协调助手第一片不给（项目的待办走宿主认的说法、桌面和群）。
+
+**事件和审计**：每次改动发 `todo.changed`（aggregate = 待办编号，payload：workspaceId、status、改了什么）；提醒响了发 `todo.reminded`。审计 actor 是 user / assistant / host，action `todo.add` / `todo.update` / `todo.remind`。
+
+**删除和导出**：删除是真删（三张表一起）。导出和一键清除放第二片和偏好一起做。
+
+
 ### 第二片：记忆和个人偏好（P5-04 改、P5-11 M0，视结果 P5-12 M1；1 到 2 周，估）
 
 **范围**
