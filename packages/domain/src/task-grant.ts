@@ -1,6 +1,6 @@
 import type { Enforcement, GrantAccess, GrantException, GrantOp, GrantTier, ProjectGrant, TaskGrantScope } from '@paldock/contracts';
 import type { OperationKind } from './approval-policy.js';
-import { optionValue, shellWords, touchesProvider } from './shell-words.js';
+import { hasConfusableChars, loneCrAsNewline, optionValue, shellWords, touchesProvider } from './shell-words.js';
 
 /**
  * 项目授权与任务授权（P4-14，2026-11-27 Willem 定）。
@@ -222,7 +222,10 @@ const msys = (path: string) => path.replace(/^\/([A-Za-z])(?=\/|$)/, (_, drive: 
  * 只读 git、只读查看命令；变量按赋值展开，循环变量取列表里的每一项，MSYS 盘符路径换成 Windows 写法。
  * 展开后的目标和每一句都能确定是只读才算 readonly（2026-11-30 Willem 定）；每一句都只读但有变量展开不出来是 uncertain。不碰文件系统。
  */
-export function readOnlyCheck(command: string): ReadOnlyCheck {
+export function readOnlyCheck(raw: string): ReadOnlyCheck {
+  // 弯引号、长横线、看不见的字符：PowerShell 当真用，下面的规则只认直引号和减号，一律不算只读（2026-12-18 监督线程复审 34f5ebc）
+  if (hasConfusableChars(raw)) return { kind: 'no' };
+  const command = loneCrAsNewline(raw);
   const wrapped = command.match(WRAPPER);
   const text = (wrapped ? (wrapped[1] ?? wrapped[2] ?? wrapped[3] ?? '') : command).trim();
   // 续行（行尾的 \ 或 `）：下一行接在这一句后面，按行拆开就看错了（2026-12-04 实测 git diff --out\⏎put=x）

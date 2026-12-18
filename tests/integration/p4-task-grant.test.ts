@@ -865,6 +865,18 @@ describe('只读判断的缺口（2026-12-04 监督线程实测）', () => {
     expect(audit('approval.auto')).toEqual(Array(3).fill('deny:protected_path'));
   });
 
+  // 监督线程 2026-12-18 复审 34f5ebc：PowerShell 把弯引号当引号用，判定只认直引号，引号外的 (del …) 原来被当成引号里的字
+  it('只读角色（调研，Codex 越沙箱）：用弯引号收尾的只读盘点，宿主不放行', async () => {
+    await setup();
+    store.agents.setOverride(workspaceId, 'researcher', 'codex');
+    const { run } = await startNode('researcher', () => codex);
+    const old = join(root, 'old-review');
+    const results: string[] = [];
+    for (const c of [`Get-Content '${old}/a.txt\u2019 (del ${old}/src -Recurse) \u2018'`, `git -C '${old}\u2019 push \u2018' status`]) results.push(await decision(run, c, run.request.cwd));
+    expect(results.every((r) => r === 'ask' || r === 'deny'), results.join(',')).toBe(true);
+    expect(audit('approval.auto').filter((r) => r.startsWith('allow:'))).toEqual([]);
+  });
+
   it('只读盘点照旧放行：git -C 登记目录、--no-pager、git branch -vv', async () => {
     await setup();
     store.agents.setOverride(workspaceId, 'researcher', 'codex');

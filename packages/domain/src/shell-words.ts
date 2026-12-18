@@ -88,6 +88,19 @@ const escapedDollar = (command: string, at: number) => at > 0 && command[at - 1]
 /** Windows 绝对路径（盘符、UNC）开头的词：bash 读法会把反斜杠吃掉变成 C:Users…，那是没用的读法，只按 Windows 读。 */
 const WINDOWS_ABSOLUTE = /^(?:[A-Za-z]:|\\\\)/;
 
+/**
+ * PowerShell 当真用、放行规则却按普通字符读的字符（2026-12-18 监督线程复审 34f5ebc）：弯引号 U+2018–U+201F（PowerShell 当单 / 双引号，
+ * 能和直引号互相收尾）、ASCII 减号以外的破折号类 \p{Pd}（– — ― 当减号）、格式字符 \p{Cf}（零宽、改方向）、行 / 段分隔符、
+ * 制表和换行（\t \n \r）以外的控制字符。中文字和全角标点（，。（）「」）不在里面；破折号「——」在里面（宁可多问）。
+ */
+const CONFUSABLE = /[\u2018-\u201f\p{Cf}\p{Zl}\p{Zp}\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|(?!-)\p{Pd}/u;
+
+/** 命令里有没有 CONFUSABLE 里的字符：有的不走任何放行规则（只读判定说不是只读、不算跑测试、副本里带 git 的拒）。 */
+export const hasConfusableChars = (command: string): boolean => CONFUSABLE.test(command);
+
+/** 单独的 \r（后面不是 \n）当换行：shell 读到它也是另起一行（修改单 B4）。 */
+export const loneCrAsNewline = (command: string): string => command.replace(/\r(?!\n)/g, '\n');
+
 /** 两种反斜杠读法切出来的词合在一起（去重）；任一读法说不准就是说不准。 */
 export function shellWords(command: string): ShellWords {
   const bash = split(command, true);

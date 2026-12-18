@@ -378,6 +378,55 @@ describe('管道里对 $_ 调方法（2026-12-18 监督线程实测：任意方�
   });
 });
 
+describe('弯引号、长横线、看不见的字符（2026-12-18 监督线程复审 34f5ebc：PowerShell 当真用，判定只认直引号和减号）', () => {
+  const wts = ['D:\\proj\\wt1'];
+  const inside = (root: string, p: string) => p.toLowerCase().replace(/\//g, '\\').startsWith(root.toLowerCase().replace(/\//g, '\\'));
+  it('监督那 19 条、零宽和改方向字符、单独 \\r 接的写命令，都不是只读、不算盘点', () => {
+    for (const c of [
+      "Get-Content 'D:\\proj\\wt1\\a.txt’ (del D:\\proj\\wt1\\src -Recurse) ‘'",
+      "Get-Content \"D:\\proj\\wt1\\a.txt” (del D:\\proj\\wt1\\src -Recurse) “\"",
+      "Get-Content 'D:\\proj\\wt1\\a.txt’ (rm D:\\proj\\wt1\\b.txt) ‘'",
+      "Get-Content 'D:\\proj\\wt1\\a.txt’ (git -C D:\\proj\\wt1 push) ‘'",
+      "git -C 'D:\\proj\\wt1’ push ‘' status",
+      "git -C \"D:\\proj\\wt1” push origin main “\" status",
+      "echo 'a’ (del D:\\proj\\wt1\\b.txt) ‘b'",
+      "Write-Output 'x’ (cmd /c del D:\\proj\\wt1\\b.txt) ‘y'",
+      "'=== ’ + (del D:\\proj\\wt1\\b.txt) + ‘ ==='",
+      "Get-ChildItem \"D:\\proj\\wt1\" | Where-Object { $_.Name -eq 'a’ + (del D:\\proj\\wt1\\b.txt) + ‘b' }",
+      "Get-ChildItem \"D:\\proj\\wt1\" | ForEach-Object { $_.ToString('a’ + (del D:\\proj\\wt1\\b.txt) + ‘b') }",
+      "$a='D:\\proj\\wt1’; del D:\\proj\\wt1\\b.txt #'",
+      "Get-Content ‘D:\\proj\\wt1\\a b.txt’",
+      "Get-Content “D:\\proj\\wt1\\a b.txt”",
+      "Get-Content \"D:\\proj\\wt1\\a.txt\" –Wait",
+      "Get-Content \"D:\\proj\\wt1\\a.txt\" —Wait",
+      "Get-Content \"D:\\proj\\wt1\\a.txt\" ―Wait",
+      "Get-ChildItem \"D:\\proj\\wt1\" –Recurse",
+      "git -C \"D:\\proj\\wt1\" diff ––output=x",
+      'git status\u200b; git tag v1',
+      'Get-Content "D:\\proj\\wt1\\a.txt\u202e"',
+      'git -C "D:\\proj\\wt1" status\u2028git tag v1',
+      'git status\u0007',
+      'git status\rgit tag v1',
+    ]) {
+      expect(readOnlyCheck(c), JSON.stringify(c)).toEqual({ kind: 'no' });
+      expect(isWorktreeInventory(c, wts, inside), JSON.stringify(c)).toBe(false);
+    }
+  });
+  it('中文字、全角标点、直引号照旧只读；单独 \\r 当换行，两句都只读的照旧只读', () => {
+    for (const c of [
+      "Get-Content 'D:\\proj\\wt1\\说明.md'",
+      'Get-ChildItem "D:\\proj\\wt1\\中文目录"',
+      "echo '=== 第一部分，结果（见下）「完」 ==='; git -C 'D:\\proj\\wt1' status",
+      'git -C "D:\\proj\\wt1" status\rgit -C "D:\\proj\\wt1" log -1',
+    ]) {
+      expect(readOnlyCheck(c).kind, JSON.stringify(c)).toBe('readonly');
+      expect(isWorktreeInventory(c, wts, inside), JSON.stringify(c)).toBe(true);
+    }
+    // 破折号「——」也在拦的字符里（宁可多问）
+    expect(readOnlyCheck("echo '—— 分隔 ——'")).toEqual({ kind: 'no' });
+  });
+});
+
 describe('「工作树」改叫「工作目录」（AU-07）', () => {
   it('界面上的操作名改了（预览、审批卡片、成员资料、项目页那句规则都用它）；发给助手的授权说明不变', () => {
     expect(OP_TEXT.inventory_worktrees).toBe('只读盘点项目里登记的工作目录');

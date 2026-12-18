@@ -1,5 +1,5 @@
 import type { OperationKind } from './approval-policy.js';
-import { optionValue, shellWords, touchesProvider } from './shell-words.js';
+import { hasConfusableChars, optionValue, shellWords, touchesProvider } from './shell-words.js';
 import type { ShapeStep } from './delegable-shape.js';
 import { remoteChangeOf } from './remote-change.js';
 import { maskLiterals } from './text-tools.js';
@@ -186,7 +186,8 @@ const TEST_TAIL = new RegExp(String.raw`(?:[ \t]+2>&1)?(?:[ \t]*;[ \t]*echo[ \t]
  * cd 的目录在不在这一轮自己的工作目录里由调用方按真实路径判断。
  */
 export function testCommandOf(command: string): { cd: string | null } | null {
-  if (/[\r\n]/.test(command)) return null; // 第二行就是另一条命令
+  if (/[\r\n]/.test(command)) return null; // 第二行就是另一条命令（单独的 \r 也算）
+  if (hasConfusableChars(command)) return null; // 弯引号、长横线、看不见的字符（2026-12-18 监督线程复审 34f5ebc）
   let text = command.trim();
   const prefix = TEST_CD.exec(text);
   if (prefix) text = text.slice(prefix[0].length);
@@ -321,7 +322,7 @@ export function readonlyDelegateBlock(original: string, ctx: CommandContext, ste
   // 引号里的换行（LF、CRLF）和 Tab 是多行内联脚本、程序的正常写法（探针 5），换成空格再查，各类按一行的写法判；
   // 引号外的、单独的 CR 和别的控制字符照旧拦
   const command = quotedBreaksAsSpaces(original);
-  if (HIDDEN_CHARS.test(command)) return 'hidden';
+  if (HIDDEN_CHARS.test(command) || hasConfusableChars(command)) return 'hidden';
   // 远程变更（决定 85，出厂规则）：一律问你，从不交协调助手
   if (remoteChangeOf(command)) return 'remote';
   // 决定 84：第一层认出的文本工具字面量（awk 程序、sed 脚本、grep 模式、分隔符）里的 ~ 和 /正则/ 会被当成家目录和绝对路径；

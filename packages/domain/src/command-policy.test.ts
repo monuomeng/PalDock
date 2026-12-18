@@ -231,6 +231,26 @@ describe('跑测试的命令前后多出的写法（2026-12-10 第四次探针�
       'cd %USERPROFILE% && npm test', 'cd `pwd` && npm test', 'cd $(pwd) && npm test', 'cd (x) && npm test', 'cd a && npm install', 'cd a && npm test\nrm x', 'cd a && pnpm test --prefix ../x', 'cd a &&', 'cd && npm test',
     ]) expect(testCommandOf(c), JSON.stringify(c)).toBeNull();
   });
+
+  it('弯引号、长横线、看不见的字符、单独 \\r：不算跑测试（2026-12-18 监督线程复审 34f5ebc，PowerShell 当真用）', () => {
+    for (const c of [
+      'cd "D:\\proj\\wt1\u201D ; del x ; cd \u201C" && npm test',
+      "cd 'D:\\proj\\wt1\u2019 ; del x ; cd \u2018' && npm test",
+      'npm test \u2018; del x\u2019',
+      'npm test \u2013\u2013prefix x',
+      'npm test \u2014config x',
+      'npm test\u200b',
+      'npm test\u2028rm x',
+      'npm test\rdel x',
+    ]) expect(testCommandOf(c), JSON.stringify(c)).toBeNull();
+    expect(testCommandOf('cd "D:\\proj\\中文目录" && npm test')).toEqual({ cd: 'D:\\proj\\中文目录' });
+  });
+
+  it('交协调助手判的那条路（决定 83）：弯引号、长横线一样不交', () => {
+    const ctx = { worktree: '/w', cwd: '/w', isInside: (r: string, p: string) => p === r || p.startsWith(`${r}/`) };
+    expect(readonlyDelegateBlock('node -e "console.log(1)" \u2013x', ctx)).toBe('hidden');
+    expect(readonlyDelegateBlock("node -e 'console.log(\u2019x\u2018)'", ctx)).toBe('hidden');
+  });
 });
 
 describe('环境位置补缺口（2026-12-10 监督线程定，开关外面的宿主规则）', () => {
