@@ -1847,3 +1847,12 @@ Willem 12-14 07:51Z 转来，监督线程在 b2b38bf 上用临时用例复现了
 - device-checks.mjs 用了 sessionIdsOf 却没引入，清会话一进去就报错，被 try / catch 吃掉，会话一个没删，12 段照样全过（监督线程复审 a546f48 时发现）。补了引入。
 - 结果判定加了一条：清会话报错算没过；模拟跑时哪边有会话，哪边就得真删掉了文件。
 - 加这条以后发现，Codex 的模拟执行器原来不写 rollout 文件，只把 thread 存在 mock-threads 里，模拟跑删不到任何 Codex 文件。现在它像真 Codex 一样，在 CODEX_HOME/sessions/年/月/日/ 下留一份 rollout 记录（开头一行 + 每轮结束时的 token_count）。真 Codex 的 rollout 写法没核对过，这份只是照它的样子写的。
+
+## 只读判定、跑测试的判定只认直引号和减号（出厂规则，0.4.0 验收修正，2026-12-18）
+
+- **怎么发现的**：2026-12-18 监督线程复审 34f5ebc 时实测了判定这一侧。PowerShell 把弯引号当引号用：‘ ’ ‚ ‛ 当单引号，“ ” „ 当双引号，还能和直引号互相收尾；– — ― 当减号。判定只认直引号，所以它以为还在引号里的内容，PowerShell 其实已经出了引号，会当命令执行。比如 `Get-Content 'D:\proj\wt1\a.txt’ (del D:\proj\wt1\src -Recurse) ‘'` 被判成只读、算只读盘点；`Get-Content x –Wait` 也判只读；`cd "W” ; del x ; cd “" && npm test` 被认成跑测试。
+- **影响的版本**：8853bdc 和之前所有带只读盘点放行的版本。
+- **实测到什么程度**：只测了判定这一侧。PowerShell 那一侧是按它的词法规则推的，监督线程和我这里都没有 PowerShell，没实测。
+- **改法**：domain 加一个共用判断 hasConfusableChars（shell-words.ts）。命令里只要有 U+2018 到 U+201F、ASCII 减号以外的破折号类（\p{Pd}）、格式字符（\p{Cf}，零宽、改方向）、行或段分隔符、制表和换行以外的控制字符，就不走放行规则：readOnlyCheck 返回不是只读，testCommandOf 返回不是跑测试，交协调助手判的那条路（决定 83，评估开关后面）按看不见的字符不交。中文字和全角标点（，。（）「」）不受影响。破折号「——」也在拦的范围里，宁可多问。同一处把单独的 `\r` 当换行（readOnlyCheck；testCommandOf 原来就不认带 \r 的）。
+- **用例**：task-grant.test.ts 加了监督那 19 条，加上零宽、改方向、行分隔符、响铃字符、`git status\rgit tag v1`，都判不是只读、不算盘点；中文路径、中文 echo（直引号、全角逗号）、`\r` 隔开的两句只读照旧只读。command-policy.test.ts 加了 tc-probe 那几条和长横线、零宽、行分隔符、单独 \r，都不算跑测试；中文目录的 cd 照旧算。集成测试：调研 Codex 发弯引号收尾的两句，宿主问你或拒绝，审计里没有 allow。改之前这条是挂的。
+- **扫出来、还没改的（等监督定）**：classifyCommand（push、merge、改历史、装依赖、删除、碰项目外的判断）、isGitWrite、remoteChangeOf 都按原文读，引号一包就认不出。Claude 写角色在自己目录里，这几条认不出就是直接放行。直引号也一样：`git 'push' origin main`、`g'it' push` 判成 run_command_in_worktree，isGitWrite 也说不是写；`rm ‘/etc/x’` 判成目录里（直引号的 `rm '/etc/x'` 认得出是外面）；`npm ‘install’ x`、`Remove-Item . –Recurse` 也认不出。这些只在判定上测过，没走完整的审批流程。
