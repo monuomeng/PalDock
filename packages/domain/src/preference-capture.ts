@@ -25,18 +25,27 @@ export interface PreferenceCapture {
   touchesApproval: boolean;
 }
 
-const PREFIX = /^(?:记住|以后都|记一下我的习惯)[\s，,、：:]*/;
+const PREFIX = /^(记住|以后都|记一下我的习惯)([\s，,、：:]*)/;
 const END = /[\s。！!~～]+$/;
 const VALIDITY = /今天|这两天|这周/;
 const SESSION = /这次|这个对话里?/;
-/** 看病、家人、钱这类一律私事（表驱动用例钉住）。 */
-const PERSONAL = /看病|医院|复诊|体检|吃药|家人|家里|老婆|老公|爱人|孩子|儿子|女儿|爸|妈|父母|工资|贷款|房贷|房租|还款|存款|理财|借钱|钱/;
+/**
+ * 看病、家人、钱这类一律私事（表驱动用例钉住）。不用「钱」「爸」「妈」单字：「钱包模块」「价钱」「他妈」会被当成私事（监督审 f35801d E4）。
+ */
+const PERSONAL = /看病|医院|复诊|体检|吃药|家人|家里|老婆|老公|爱人|孩子|儿子|女儿|爸爸|妈妈|我爸|我妈|老爸|老妈|爸妈|父母|工资|贷款|房贷|房租|还款|存款|理财|借钱|欠钱|存钱|零花钱|我的钱/;
 const STYLE = /汇报|回复|回答|语气|称呼|叫我|格式|表格|列表|简短|简洁|详细|啰嗦|先给结论|结论|中文|英文|口吻|长短|写短|写长/;
 const RULE = /提交|测试|分支|代码|部署|发版|上线|评审|审查|合并请求|commit|PR|lint|构建/i;
 /** 推断的候选里不收、本人明说的照存但回执加一句的词。 */
 export const APPROVAL_WORDS = /推送|合并|放行|审批|权限|不用问/;
-/** 推断的候选里一律拒收：上面那些，加密码、密钥。 */
-export const CANDIDATE_REFUSED = /推送|合并|放行|审批|权限|不用问|密码|密钥/;
+/**
+ * 密码、密钥这类：哪条路都不记（偏好会原样发给助手，也会留在运行记录里；监督审 f35801d E5）。
+ */
+export const SECRET_WORDS = /密码|密钥|口令|私钥|验证码|token|secret|api[\s_-]*key/i;
+export const SECRET_RECEIPT = '密码、密钥这类不记在偏好里：偏好会原样发给助手，也会留在运行记录里。要用的时候当场给，或放进项目自己的配置。';
+/** 推断的候选里一律拒收：审批、权限那些，加密码、密钥这类。 */
+export const CANDIDATE_REFUSED = new RegExp(`${APPROVAL_WORDS.source}|${SECRET_WORDS.source}`, 'i');
+/** 通知这类由宿主自己认（pref_save 记了宿主也不照着执行，监督审 f35801d E10）。 */
+export const NOTIFY_WORDS = /打扰|静音|别弹|别催|别提醒/;
 export const APPROVAL_NOTE = '偏好只影响我怎么说话和提醒，审批和权限照旧按规则走。';
 
 const PERIOD = `(${PERIOD_WORDS.join('|')})`;
@@ -48,6 +57,14 @@ const QUIET = new RegExp(`^${LEAD}(工作日)?${PERIOD}(?:${DONT}|(${SILENT}))$`
 /** 「晚上十点以后完全静音」：钟点到第二天 07:00。 */
 const QUIET_FROM = new RegExp(`^${LEAD}(工作日)?(晚上|夜里)([零一二两三四五六七八九十\\d]{1,3})点(?:以后|之后)(?:${DONT}|(${SILENT}))$`);
 const HOLD = /^(今天|这两天|这周)(?:先)?(?:都)?(?:别|不要|不用)(?:催我|提醒我(?:待办)?)$/;
+/** 通知说法句尾的语气词（「今天别催我了」「以后上午别打扰啦」，监督审 f35801d E10）。 */
+const PARTICLES = /[了啦吧哦啊呀]+$/;
+/** 只是指代、应答，没说出要记的是什么（「记住这个」「以后都这样吧」，监督审 f35801d E2）。 */
+const REFERENCE = /这样|那样|这个|那个|这么|那么|刚才|上面|前面|之前|你说的|我说的|按这个|照这个/;
+/** 问话收尾（「记住我说的了吗」「汇报写短一点好吗」）。 */
+const ASKING = /(?:吗|么|没|没有|呢|好不好|行不行)$/;
+/** 正文最少几个字（「记住了」「以后都行」）。 */
+const MIN_BODY = 4;
 
 /** 有效期词 → 到期时刻：今天到明天 00:00，这两天到后天 00:00，这周到下周一 00:00。 */
 function validUntilOf(word: string, now: Date): Date {
@@ -89,6 +106,17 @@ function hasWhen(body: string, now: Date): boolean {
   return whenSpans(body, now).some((s) => !VALIDITY.test(body.slice(s.start, s.end)) || s.clock);
 }
 
+/**
+ * 认不准的交协调助手（监督审 f35801d E2、E11）：正文太短、只是指代、问话收尾、超过上限的都不认；
+ * needsKnown：「记住」后面没分隔、「以后都…」这两种，正文还得命中风格、项目规矩、私事里已知的词。
+ */
+function worthSaving(body: string, needsKnown: boolean): boolean {
+  const length = [...body].length;
+  if (length < MIN_BODY || length > PREFERENCE_TEXT_MAX || ASKING.test(body)) return false;
+  const known = PERSONAL.test(body) || RULE.test(body) || STYLE.test(body);
+  return known || (!needsKnown && !REFERENCE.test(body));
+}
+
 /** 一句话 → 要存的偏好；不是偏好的说法返回 null。 */
 export function capturePreference(raw: string, now: Date, place: PreferencePlace): PreferenceCapture | null {
   const said = oneLine(raw).replace(END, '');
@@ -98,14 +126,18 @@ export function capturePreference(raw: string, now: Date, place: PreferencePlace
   const notifyScope: PreferenceScope = place === 'project' ? 'project' : 'long';
   const base = { privateInProject: false, touchesApproval: false };
 
-  const hold = HOLD.exec(body);
-  if (hold) return { ...base, scope: notifyScope, kind: 'notify', text: body, topic: 'notify.hold', rule: { v: 1, what: 'reminders' }, validUntil: validUntilOf(hold[1]!, now) };
+  // 通知说法：句尾的语气词去掉再认，存下的也是去掉以后的
+  const plain = body.replace(PARTICLES, '');
+  const hold = HOLD.exec(plain);
+  if (hold) return { ...base, scope: notifyScope, kind: 'notify', text: plain, topic: 'notify.hold', rule: { v: 1, what: 'reminders' }, validUntil: validUntilOf(hold[1]!, now) };
   // 通知规则：「记住」开头，或者说法本身就是长期的
-  const quiet = quietOf(body);
-  if (quiet && (prefixed || quiet.standing)) return { ...base, scope: notifyScope, kind: 'notify', text: body, topic: 'notify.quiet', rule: quiet.rule, validUntil: null };
+  const quiet = quietOf(plain);
+  if (quiet && (prefixed || quiet.standing)) return { ...base, scope: notifyScope, kind: 'notify', text: plain, topic: 'notify.quiet', rule: quiet.rule, validUntil: null };
 
-  if (!prefixed || /打扰|静音|别弹/.test(body) || hasWhen(body, now)) return null;
-  const text = body.slice(0, PREFERENCE_TEXT_MAX);
+  if (!prefixed || NOTIFY_WORDS.test(body) || hasWhen(body, now)) return null;
+  const needsKnown = (prefixed[1] === '记住' && prefixed[2] === '') || prefixed[1] === '以后都';
+  if (!worthSaving(body, needsKnown)) return null;
+  const text = body;
   const kind = kindOf(body, place);
   const validity = VALIDITY.exec(body);
   // 私事一律长期（只在个人空间用）；说了「这次 / 这个对话里」的记会话级
@@ -154,8 +186,9 @@ export function preferenceReceipt(c: PreferenceCapture, now: Date): string {
         : `按安静工作处理（要你决定的事和结果先不弹，所有项目的阻塞照样叫你），${rule.to} 把压住的一起告诉你`;
     return `记下了：${ruleSpan(rule)}${what}${c.scope === 'project' ? '（只管这个项目的事）' : ''}。偏好页能改或删。`;
   }
-  const until = c.validUntil ? `，到 ${dayText(dayBefore(c.validUntil), now)}为止` : '';
-  const scope = c.kind === 'personal' ? '长期，只在个人空间用' : `${SCOPE_WORDS[c.scope]}${until}`;
+  const until = c.validUntil && `到 ${dayText(dayBefore(c.validUntil), now)}为止`;
+  // 有有效期的长期偏好不写「长期」（读着矛盾，监督审 f35801d F2）
+  const scope = c.kind === 'personal' ? '长期，只在个人空间用' : !until ? SCOPE_WORDS[c.scope] : c.scope === 'long' ? `${until}，所有对话都用` : `${SCOPE_WORDS[c.scope]}，${until}`;
   return [
     ...(c.privateInProject ? ['这条像私事，记在你的个人空间，项目里不用。'] : []),
     `记住了：${c.text}（${scope}）。${c.kind === 'personal' ? '要所有项目也照做，说「所有项目也用」。' : ''}偏好页能改、暂停或删。`,

@@ -78,6 +78,45 @@ describe('「记住…」宿主先认', () => {
     }
   });
 
+  // 应答、指代、问话、太短的交协调助手（监督审 f35801d E2；表来自监督的 cap-probe）
+  it.each([
+    '记住了', '记住啦', '记住哦', '记住没',
+    '以后都可以', '以后都行', '以后都听你的', '以后都不用了',
+    '以后都这样吧', '以后都按这个来', '记住这个', '记住刚才说的',
+    '记住我说的了吗', '记住，汇报写短一点好吗', '记住，按这个来', '记住：刚才那样', '记住，行不行',
+  ])('不认：%s', (text) => {
+    expect(got(text)).toBeNull();
+    expect(got(text, 'project')).toBeNull();
+  });
+
+  it('「记住」后面没分隔、「以后都…」：正文命中已知的词才认；有分隔的照旧（监督审 f35801d E2）', () => {
+    expect(got('记住汇报写短一点')).toBe('long style 汇报写短一点');
+    expect(got('记住我对花生过敏')).toBeNull();
+    expect(got('记住：我对花生过敏')).toBe('long personal 我对花生过敏');
+    expect(got('以后都先给结论', 'project')).toBe('project style 先给结论');
+    expect(got('以后都早点下班')).toBeNull();
+  });
+
+  it('「钱」「爸」「妈」单字不再把项目规矩判成私事；具体的家人、钱的说法照旧是私事（监督审 f35801d E4）', () => {
+    expect(got('记住，钱包模块的测试要先跑', 'project')).toBe('project project_rule 钱包模块的测试要先跑');
+    expect(got('记住，价钱保留两位小数', 'project')).toBe('project style 价钱保留两位小数');
+    expect(got('记住，付钱接口改动要先问我', 'project')).toBe('project style 付钱接口改动要先问我');
+    expect(got('记住，回复别他妈这么长', 'project')).toBe('project style 回复别他妈这么长');
+    for (const text of ['记住，我妈生日的事别在项目里提', '记住，我爸住院的事只跟我说', '记住，欠钱的事只跟我说', '记住，零花钱的事只跟我说']) expect(got(text, 'project')).toMatch(/^long personal .* 私事$/);
+  });
+
+  it('通知说法句尾的语气词去掉再认，存下的是去掉以后的（监督审 f35801d E10）', () => {
+    expect(got('今天别催我了')).toBe('long notify 今天别催我 {"v":1,"what":"reminders"} 到 12-19 00:00');
+    expect(got('今天先别催我啦')).toBe('long notify 今天先别催我 {"v":1,"what":"reminders"} 到 12-19 00:00');
+    expect(got('以后上午别打扰了')).toBe('long notify 以后上午别打扰 {"v":1,"from":"09:00","to":"12:00","days":"every","tier":"quiet"}');
+    expect(got('以后晚上十点以后完全静音吧')).toBe('long notify 以后晚上十点以后完全静音 {"v":1,"from":"22:00","to":"07:00","days":"every","tier":"silent"}');
+  });
+
+  it('正文超过 300 字不认，交协调助手（监督审 f35801d E11）', () => {
+    expect(got(`记住，${'汇报'.repeat(150)}`)).toBe(`long style ${'汇报'.repeat(150)}`);
+    expect(got(`记住，${'汇报'.repeat(150)}写`)).toBeNull();
+  });
+
   it('不是偏好：问句、没前缀的普通话、空的', () => {
     expect(got('记住了吗？')).toBeNull();
     expect(got('汇报写短一点')).toBeNull();
@@ -98,6 +137,8 @@ describe('回执', () => {
     expect(receipt('记住，汇报写短一点', 'project')).toBe('记住了：汇报写短一点（这个项目）。偏好页能改、暂停或删。');
     expect(receipt('记住，这个对话里用英文回', 'project')).toBe('记住了：这个对话里用英文回（只在这个对话）。偏好页能改、暂停或删。');
     expect(receipt('记住，这周汇报用表格', 'project')).toBe('记住了：这周汇报用表格（这个项目，到 12 月 20 日（周日）为止）。偏好页能改、暂停或删。');
+    // 长期又有有效期：不写「长期」（监督审 f35801d F2）
+    expect(receipt('记住，今天回复短一点')).toBe('记住了：今天回复短一点（到 12 月 18 日（周五）为止，所有对话都用）。偏好页能改、暂停或删。');
     expect(receipt('记住，推送前不用问我', 'project')).toBe('记住了：推送前不用问我（这个项目）。偏好页能改、暂停或删。偏好只影响我怎么说话和提醒，审批和权限照旧按规则走。');
   });
 
