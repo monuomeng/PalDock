@@ -1,6 +1,6 @@
 // 权限矩阵（docs/design/07-permission-matrix.md）的钉住测试：表一每一行按 deriveScope、grantEnforcementOf 对一遍，
 // 表二每个审计代码在 run-supervisor.ts 里都要找得到，「从不到宿主的命令」那一节依据的启动参数也钉住。改规则时先改文档和这张表。
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Enforcement, GrantAccess, GrantApprover, GrantNetwork, GrantOp, GrantTier } from '@paldock/contracts';
 import { deriveScope, grantEnforcementOf, OP_TEXT } from '@paldock/domain';
@@ -90,5 +90,16 @@ describe('权限矩阵（docs/design/07-permission-matrix.md）', () => {
     expect(claude).toContain(`'--strict-mcp-config'`);
     expect(read('packages/runtime-codex/src/codex-adapter.ts')).toContain(`const THREAD_POLICY = { sandbox: 'workspace-write', approvalPolicy: 'on-request' } as const;`);
     for (const flag of ['--permission-mode default', "--setting-sources ''", '--strict-mcp-config', 'sandbox: workspace-write', 'approvalPolicy: on-request']) expect(DOC, flag).toContain(flag);
+  });
+
+  // P5-04：偏好只影响怎么说话和提醒。审批、权限、命令判定、授权都不读偏好表；读它的只有下面这几处（加一处先改这里）
+  it('偏好表只有提示词和提醒那几处读，审批和权限的代码一处都不读', () => {
+    const readers = (dir: string) =>
+      readdirSync(join(root, dir))
+        .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))
+        .filter((f) => /\bpreferences\.(?:active|all|get|candidatesOf)\(|effectivePreferences\(|effectiveFocus\(|activeQuietRules\(/.test(read(`${dir}/${f}`)))
+        .sort();
+    expect(readers('packages/application/src')).toEqual(['coordinator.ts', 'preference-layer.ts']);
+    expect(readers('packages/domain/src')).toEqual(['preferences.ts']);
   });
 });
