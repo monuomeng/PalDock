@@ -23,7 +23,7 @@ import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView
 import { AgentModel, AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
 import type { ExternalClientRecord } from './external.js';
 import type { HostedProcessView } from './hosted.js';
-import { TODO_ACTIONS, type TodoBoard, type TodoOfProject, type TodoOfTask } from './todos.js';
+import { TODO_ACTIONS, type PersonalDataExport, type TodoBoard, type TodoOfProject, type TodoOfTask } from './todos.js';
 import { PREFERENCE_PAGE_ACTIONS, type PreferencePage } from './preferences.js';
 
 /** 使用者档案的长度上限（每个新会话都带上）。按 UTF-16 码元算，汉字一个算一个。 */
@@ -189,6 +189,9 @@ export const CommandArgs = {
       tier: z.enum(['quiet', 'silent']),
     })
     .refine((v) => (v.id === undefined) === (v.expectedVersion === undefined), { message: '改时段要带编号和版本' }),
+  /** 个人数据（P5-00，偏好页底部）：导出一份 JSON（桌面外壳另存到你选的位置）；清除要带确认词。 */
+  'personal.export': z.object({}),
+  'personal.clear': z.object({ confirm: z.literal('清除') }),
   /** 合入集成分支冲突的节点交回开发助手：把集成分支最新提交合进节点 worktree（留冲突标记），回原会话处理。 */
   'merge.redo': z.object({ subtaskId: Id, expectedVersion: Version }),
   /** 要求更正后，已通过的这一步按现在的要求重新核对（决定 86，评估开关后）：先跑检查命令，再由审阅助手重审同一次交付。 */
@@ -435,6 +438,8 @@ export interface CommandResults {
   'pref.act': { receipt: string };
   'pref.edit': { receipt: string };
   'pref.rule': { receipt: string };
+  'personal.export': PersonalDataExport;
+  'personal.clear': { receipt: string };
   'todo.add': { added: boolean; receipt: string };
   'todo.act': { receipt: string };
   'todo.delegate': { receipt: string; taskId: string };

@@ -1,3 +1,4 @@
+import type { PreferenceRecord } from './preferences.js';
 import type { PersistentEvent } from './events.js';
 import type { Change } from './storage.js';
 
@@ -98,6 +99,23 @@ export interface TodoFireAdvance {
   nextFireAt: string | null;
 }
 
+/** 导出的待办部分（P5-00）：全部待办、全部提醒、全部今日次序；不含到点记录（投递队列）。 */
+export interface TodoExport {
+  todos: TodoRecord[];
+  triggers: TodoTriggerRecord[];
+  dayPlans: { date: string; todoId: string; rank: number }[];
+}
+
+/** 个人数据导出（P5-00）：一个 JSON，全部行；不含到点记录。 */
+export interface PersonalDataExport {
+  version: 1;
+  exportedAt: string;
+  todos: TodoRecord[];
+  todoTriggers: TodoTriggerRecord[];
+  dayPlans: TodoExport['dayPlans'];
+  preferences: PreferenceRecord[];
+}
+
 export interface TodoStorePort {
   create(input: NewTodo, trigger: NewTodoTrigger | null): Change<TodoRecord>;
   get(id: string): TodoRecord | undefined;
@@ -131,6 +149,12 @@ export interface TodoStorePort {
   /** 错过、还没进汇总的到点记录。 */
   missedFires(): TodoFireRecord[];
   markFires(fires: Pick<TodoFireRecord, 'triggerId' | 'fireAt'>[], status: 'delivered' | 'summarized'): PersistentEvent[];
+  /** 导出用：全部行，不含到点记录。 */
+  exportRows(): TodoExport;
+  /** 清掉这个工作区的全部待办（提醒、到点记录、今日次序跟着删），每条发删除事件。 */
+  removeAllOf(workspaceId: string): { count: number; events: PersistentEvent[] };
+  /** 每个工作区有几条待办（全部状态）。 */
+  countByWorkspace(): Map<string, number>;
   /** 今天的手动次序（只存你调过的）：todoId → rank。 */
   dayPlan(date: string): Map<string, number>;
   /** 整天的次序换成这一份（「今天先做 B」）；次序里还在的每条发一个 todo.changed（页面跟着重取）。 */

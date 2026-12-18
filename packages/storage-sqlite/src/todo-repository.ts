@@ -4,6 +4,7 @@ import {
   type NewTodo,
   type NewTodoTrigger,
   type PersistentEvent,
+  type TodoExport,
   type TodoFireAdvance,
   type TodoFireRecord,
   type TodoMissed,
@@ -81,6 +82,12 @@ const SQL = {
     SELECT todo_id AS todoId, COUNT(*) AS count, MAX(fire_at) AS lastAt FROM todo_fires
     WHERE status IN ('missed', 'summarized') AND fire_at >= ? GROUP BY todo_id ORDER BY lastAt DESC`,
   dayPlan: `SELECT todo_id AS todoId, rank FROM day_plans WHERE date = ?`,
+  // 导出、清除（P5-00，监督 12-18 G3）
+  exportTodos: `SELECT ${COLS} FROM todos ORDER BY created_at, id`,
+  exportTriggers: `SELECT ${TRIGGER_COLS} FROM todo_triggers ORDER BY created_at, id`,
+  exportDayPlans: `SELECT date, todo_id AS todoId, rank FROM day_plans ORDER BY date, rank`,
+  removeOf: `DELETE FROM todos WHERE workspace_id = ? RETURNING ${COLS}`,
+  countByWorkspace: `SELECT workspace_id AS workspaceId, count(*) AS n FROM todos GROUP BY workspace_id`,
   clearDayPlan: `DELETE FROM day_plans WHERE date = ?`,
   insertDayPlan: `INSERT INTO day_plans (date, todo_id, rank) VALUES (?, ?, ?)`,
 } as const;
@@ -267,6 +274,25 @@ export class TodoRepository implements TodoStorePort {
 
   missedSince(since: string): TodoMissed[] {
     return this.db.all<TodoMissed>(SQL.missedSince, since);
+  }
+
+  exportRows(): TodoExport {
+    return {
+      todos: this.db.all<Row>(SQL.exportTodos).map(toRecord),
+      triggers: this.db.all<TriggerRow>(SQL.exportTriggers).map(toTrigger),
+      dayPlans: this.db.all<TodoExport['dayPlans'][number]>(SQL.exportDayPlans),
+    };
+  }
+
+  removeAllOf(workspaceId: string): { count: number; events: PersistentEvent[] } {
+    return this.db.transaction(() => {
+      const rows = this.db.all<Row>(SQL.removeOf, workspaceId);
+      return { count: rows.length, events: rows.map((row) => this.changed(toRecord(row), true)) };
+    });
+  }
+
+  countByWorkspace(): Map<string, number> {
+    return new Map(this.db.all<{ workspaceId: string; n: number }>(SQL.countByWorkspace).map((r) => [r.workspaceId, r.n]));
   }
 
   private changed(record: TodoRecord, removed: boolean) {

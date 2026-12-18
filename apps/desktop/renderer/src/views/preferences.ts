@@ -37,7 +37,7 @@ export async function preferencesView(rerender: () => void, place: string | unde
   };
   const ctx: Ctx = { page, run, rerender };
   const total = page.active.length + page.notHere.length + page.paused.length + page.candidates.length + page.superseded.length + page.expired.length;
-  return h('div', { class: 'att-page set-page' }, settingsNav('prefs'), h('section', { class: 'set-main sh-main pref-page', 'aria-labelledby': 'pref-title' }, top(page, total), total === 0 ? emptyBlock(ctx) : board(ctx), notes(), total === 0 ? null : oldBlock(ctx)));
+  return h('div', { class: 'att-page set-page' }, settingsNav('prefs'), h('section', { class: 'set-main sh-main pref-page', 'aria-labelledby': 'pref-title' }, top(page, total), total === 0 ? emptyBlock(ctx) : board(ctx), notes(), total === 0 ? null : oldBlock(ctx), dataBlock(ctx, total)));
 }
 
 function showNotice(text: string, error: boolean): void {
@@ -337,4 +337,89 @@ function ruleForm(ctx: Ctx, i: PreferencePageItem | undefined): HTMLElement {
     h('p', { class: 'hint pref-edit-hint' }, i ? '保存后新的一条顶掉这条；说法按这几项写。' : '结束早于开始的算到第二天。和已有的时段重叠的，新的一条顶掉旧的。'),
     h('div', { class: 'todo-actions' }, saveButton, h('button', { type: 'button', onclick: done }, i ? '不改' : '不加了')),
   );
+}
+
+const BACKUP_NOTE = '以前自动留的数据库备份（backups 目录）里还有清除前的数据，不在这次清除范围内。';
+
+/** 底部「个人数据」（G3）：导出一份 JSON（另存到你选的位置）；清除要两次确认，第一步先给「先导出一份」。 */
+function dataBlock(ctx: Ctx, total: number): HTMLElement {
+  return h(
+    'section',
+    { class: 'sh-block pref-data', 'data-e2e': 'pref-data' },
+    h('div', { class: 'sh-head' }, h('h3', {}, '个人数据')),
+    h('p', { class: 'hint' }, '偏好和待办（个人空间和各项目的）都在这台电脑上。导出是一个 JSON 文件，可以留底或换电脑时看。'),
+    h(
+      'div',
+      { class: 'todo-actions' },
+      h('button', { type: 'button', 'data-e2e': 'pref-export', onclick: () => void exportData() }, '导出一份'),
+      h('button', { type: 'button', class: 'danger', 'data-e2e': 'pref-clear', onclick: () => clearDialog(ctx, total) }, '清除…'),
+    ),
+  );
+}
+
+/** 导出：宿主给全部行（审计只记条数），这里存成文件（桌面上是系统的另存对话框）。 */
+async function exportData(): Promise<void> {
+  try {
+    const data = await call('personal.export', {});
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    const day = data.exportedAt.slice(0, 10).replaceAll('-', '');
+    const link = h('a', { href: url, download: `paldock-personal-${day}.json`, hidden: true });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    showNotice(`导出了：偏好 ${data.preferences.length} 条、待办 ${data.todos.length} 条（连提醒和今日次序）。`, false);
+  } catch (error) {
+    showNotice((error as Error).message, true);
+  }
+}
+
+/** 清除：第一步说清楚清什么、不清什么，先给「先导出一份」；第二步输入「清除」才能点。 */
+function clearDialog(ctx: Ctx, total: number): void {
+  const typed = h('input', { type: 'text', 'aria-label': '输入「清除」', autocomplete: 'off', 'data-e2e': 'pref-clear-word' }) as HTMLInputElement;
+  const go = h('button', { type: 'button', class: 'danger', disabled: true, 'data-e2e': 'pref-clear-go' }, '清除') as HTMLButtonElement;
+  const message = h('p', { class: 'hint', role: 'status' });
+  const second = h('div', { hidden: true, 'data-e2e': 'pref-clear-second' }, h('p', {}, '确认清除：在下面输入「清除」两个字。'), typed);
+  const next = h('button', { type: 'button', class: 'danger', 'data-e2e': 'pref-clear-next' }, '继续') as HTMLButtonElement;
+  const dialog = h(
+    'dialog',
+    { class: 'confirm', 'aria-labelledby': 'pref-clear-title', 'data-e2e': 'pref-clear-dialog' },
+    h('h2', { id: 'pref-clear-title' }, '清除个人数据'),
+    h('p', {}, `会清掉：所有偏好（生效、暂停、候选、已替换、已过期，共 ${total} 条）和个人空间的待办（连提醒和今日次序）。项目里的待办不动。清了找不回来。`),
+    h('p', { class: 'hint' }, BACKUP_NOTE),
+    second,
+    message,
+    h(
+      'div',
+      { class: 'actions' },
+      h('button', { type: 'button', onclick: () => dialog.close() }, '不清了'),
+      h('button', { type: 'button', 'data-e2e': 'pref-clear-export', onclick: () => void exportData() }, '先导出一份'),
+      next,
+      go,
+    ),
+  ) as HTMLDialogElement;
+  go.hidden = true;
+  next.addEventListener('click', () => {
+    second.hidden = false;
+    next.hidden = true;
+    go.hidden = false;
+    typed.focus();
+  });
+  typed.addEventListener('input', () => (go.disabled = typed.value.trim() !== '清除'));
+  go.addEventListener('click', async () => {
+    go.disabled = true;
+    try {
+      const { receipt } = await call('personal.clear', { confirm: '清除' });
+      dialog.close();
+      showNotice(receipt, false);
+      ctx.rerender();
+    } catch (error) {
+      message.textContent = (error as Error).message;
+      go.disabled = false;
+    }
+  });
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  dialog.querySelector<HTMLButtonElement>('.actions button')?.focus();
 }

@@ -11,6 +11,7 @@
 //   5. 任务群中栏（AU-02 b 段）：标签、发言流左右、审批和决定卡片、验收依据全文、输入框、老任务说明、窄窗口。
 // 用法：pnpm build 之后 `node scripts/ux/render-checks.mjs`；有失败时退出码 1。
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { addProjectFixtures, at, bigFixtures, emptyPrefPage, emptyTodoBoard, fixtures, groupedChatFixtures, kickoffExtras, manyProjectsFixtures, noProjectFixtures, previewServer, rolePromptFilled, versionLowFixtures } from '../p4/ui-fixtures.mjs';
 
@@ -2006,7 +2007,7 @@ stage('偏好页');
 await page.evaluate(() => {
   window.__prefCalls = [];
   const request = window.paldock.request;
-  window.paldock.request = (name, args) => (name.startsWith('pref.') && name !== 'pref.page' && window.__prefCalls.push({ name, args }), request(name, args));
+  window.paldock.request = (name, args) => ((name.startsWith('pref.') || name.startsWith('personal.')) && name !== 'pref.page' && window.__prefCalls.push({ name, args }), request(name, args));
 });
 await goShown('#/settings/prefs');
 const prefCard = () =>
@@ -2167,6 +2168,31 @@ check(
     clampAfter.length === 2 && clampAfter[0].clamped === false && clampAfter[0].more === false && clampAfter[1].clamped,
   JSON.stringify({ notSentTexts, clampBefore, clampAfter, shortMore }),
 );
+// 底部「个人数据」（G3）：导出存成文件；清除两次确认（先给「先导出一份」，再输入「清除」才能点）
+await goShown('#/settings/prefs');
+const [download] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), page.click('[data-e2e="pref-export"]')]);
+const exported = JSON.parse(readFileSync(await download.path(), 'utf8'));
+const exportName = download.suggestedFilename();
+await page.click('[data-e2e="pref-clear"]');
+const clearFirst = await page.evaluate(() => {
+  const d = document.querySelector('[data-e2e="pref-clear-dialog"]');
+  return { open: d?.open ?? false, text: d?.textContent ?? '', second: d?.querySelector('[data-e2e="pref-clear-second"]')?.hidden, go: d?.querySelector('[data-e2e="pref-clear-go"]')?.hidden, exportBtn: !!d?.querySelector('[data-e2e="pref-clear-export"]') };
+});
+await page.click('[data-e2e="pref-clear-next"]');
+await page.fill('[data-e2e="pref-clear-word"]', '清 除');
+const goBlocked = await page.$eval('[data-e2e="pref-clear-go"]', (b) => b.disabled);
+await page.fill('[data-e2e="pref-clear-word"]', '清除');
+await page.click('[data-e2e="pref-clear-go"]');
+await page.waitForFunction(() => window.__prefCalls.some((c) => c.name === 'personal.clear'));
+await page.waitForFunction(() => document.querySelector('[data-e2e="pref-notice"]')?.textContent.startsWith('清除了'));
+const cleared = await page.evaluate(() => ({ call: window.__prefCalls.filter((c) => c.name.startsWith('personal.')), dialog: !!document.querySelector('[data-e2e="pref-clear-dialog"]'), notice: document.querySelector('[data-e2e="pref-notice"]').textContent }));
+check(
+  '偏好页底部「个人数据」：导出存成一个 JSON 文件；清除第一步写清清什么不清什么和备份那句、给「先导出一份」，第二步输入「清除」才能点，发出去带确认词，回执显示',
+  exported.version === 1 && exported.preferences.length === 1 && exportName === 'paldock-personal-20261218.json' &&
+    clearFirst.open && clearFirst.text.includes('共 11 条') && clearFirst.text.includes('项目里的待办不动') && clearFirst.text.includes('backups 目录') && clearFirst.second === true && clearFirst.go === true && clearFirst.exportBtn &&
+    goBlocked && JSON.stringify(cleared.call) === '[{"name":"personal.export","args":{}},{"name":"personal.clear","args":{"confirm":"清除"}}]' && !cleared.dialog && cleared.notice.includes('项目「PalDock」3 条'),
+  JSON.stringify({ exported, exportName, clearFirst, goBlocked, cleared }),
+);
 await page.setViewportSize({ width: 860, height: 800 });
 await goShown('#/settings/prefs');
 const prefNarrow = await page.evaluate(() => ({
@@ -2184,8 +2210,8 @@ const savedPrefs = await page.evaluate(() => structuredClone(window.paldock.__f[
 await page.evaluate((v) => (window.paldock.__f['pref.page'] = v), emptyPrefPage);
 await goShown('#/usage');
 await goShown('#/settings/prefs');
-const prefEmpty = await page.evaluate(() => ({ add: !!document.querySelector('[data-e2e="pref-empty"] [data-e2e="pref-add-rule"]'), text: document.querySelector('[data-e2e="pref-empty"]')?.textContent ?? null, board: !!document.querySelector('.pref-board'), places: document.querySelectorAll('[data-e2e="pref-place"]').length, count: document.querySelector('[data-e2e="pref-count"]')?.textContent }));
-check('偏好页一条都没有：不出空栏和筛选，写一句怎么在对话里说，候选那句说「在偏好页确认」，也能加通知时段（J7）', prefEmpty.text?.includes('记住，') && prefEmpty.text.includes('今天别催我') && prefEmpty.text.includes('你在偏好页确认了才算') && prefEmpty.add && !prefEmpty.board && prefEmpty.places === 0 && prefEmpty.count === '还没有记下的偏好', JSON.stringify(prefEmpty));
+const prefEmpty = await page.evaluate(() => ({ add: !!document.querySelector('[data-e2e="pref-empty"] [data-e2e="pref-add-rule"]'), text: document.querySelector('[data-e2e="pref-empty"]')?.textContent ?? null, board: !!document.querySelector('.pref-board'), places: document.querySelectorAll('[data-e2e="pref-place"]').length, count: document.querySelector('[data-e2e="pref-count"]')?.textContent, data: !!document.querySelector('[data-e2e="pref-data"]') }));
+check('偏好页一条都没有：不出空栏和筛选，写一句怎么在对话里说，候选那句说「在偏好页确认」，也能加通知时段（J7）；底部「个人数据」还在（个人空间的待办可能有）', prefEmpty.text?.includes('记住，') && prefEmpty.text.includes('今天别催我') && prefEmpty.text.includes('你在偏好页确认了才算') && prefEmpty.add && !prefEmpty.board && prefEmpty.places === 0 && prefEmpty.count === '还没有记下的偏好' && prefEmpty.data, JSON.stringify(prefEmpty));
 await page.evaluate((v) => (window.paldock.__f['pref.page'] = v), savedPrefs);
 // 「去原消息」那句比取到的还早：说一声（J10）；找得到的不说
 const savedChat = await page.evaluate(() => {

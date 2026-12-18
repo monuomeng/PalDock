@@ -1,6 +1,7 @@
-import type { MessageRecord, NewPreference, PersistentEvent, PreferenceChannel, PreferencePage, PreferencePageAction, PreferencePageItem, PreferenceRecord, PreferenceScope, PreferenceToolArgs, QuietRule, StorePort } from '@paldock/contracts';
+import type { MessageRecord, NewPreference, PersonalDataExport, PersistentEvent, PreferenceChannel, PreferencePage, PreferencePageAction, PreferencePageItem, PreferenceRecord, PreferenceScope, PreferenceToolArgs, QuietRule, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
 import { APPROVAL_NOTE, APPROVAL_WORDS, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, hasSecretValue, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
+import { clearPersonalData, exportPersonalData } from './personal-data.js';
 import { personalSpaceOf } from './personal-space.js';
 import { HOST_SOURCE } from './stop-service.js';
 
@@ -293,6 +294,17 @@ export class PreferenceService {
     const shown = found.slice(0, CANDIDATES_PER_ROUND).map((p, i) => `${i + 1}. ${p.text}（${this.whereOf(p, nameOf)}）`);
     const text = `这一轮我从你的说法里猜了 ${found.length} 条习惯，记成候选：${shown.join(' ')}。你确认了才算，没确认的 7 天后自动删，到偏好页确认。`;
     this.deps.publish(this.store.messages.append(sessionId, 'system', text, null, null, null, 'paldock').events);
+  }
+
+  /** 偏好页底部「个人数据」：导出一份（全部行，审计只记条数）。 */
+  exportPersonal(): PersonalDataExport {
+    return exportPersonalData(this.store, this.now());
+  }
+
+  /** 偏好页底部「个人数据」：清除所有偏好和个人空间的待办（页面那边两次确认）。 */
+  clearPersonal(): { receipt: string } {
+    this.lastPersonalReceipt.clear();
+    return clearPersonalData(this.store, this.deps.publish);
   }
 
   // ---- 偏好页（你本人点的；版式监督 12-18 G1–G8）----

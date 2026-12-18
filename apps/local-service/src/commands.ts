@@ -68,6 +68,8 @@ export function createHandlers(
     'pref.act': ({ id, expectedVersion, action }) => preferences.act(id, expectedVersion, action),
     'pref.edit': ({ id, expectedVersion, text }) => preferences.editText(id, expectedVersion, text),
     'pref.rule': (input) => preferences.rule(input),
+    'personal.export': () => preferences.exportPersonal(),
+    'personal.clear': () => preferences.clearPersonal(),
     'usage.report': (query) => tasks.usageReport(query),
     'usage.rework': (range) => tasks.reworkReport(range),
     'chat.sessions': ({ workspaceId }) => coordinator.sessions(workspaceId),
