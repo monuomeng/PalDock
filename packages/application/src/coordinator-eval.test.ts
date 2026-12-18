@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mcpToolsFor } from '@paldock/contracts';
+import { mcpToolsFor, personalToolDefinitions } from '@paldock/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { setCoordinatorEval } from './coordinator-eval.js';
 import { coordinatorInstructions, mainInstructions, personalSpaceInstructions } from './prompts.js';
@@ -17,15 +17,25 @@ const texts = () => ({
 afterEach(() => setCoordinatorEval(false));
 
 describe('评估开关（research-task-analysis.md 2.5）', () => {
-  it('关着（默认）：协调助手、单人助手、个人空间的说明和开关出现之前逐字相同（0.4.0-ux.5 的哈希），工具里没有 save_output', () => {
+  // 个人空间那一条的哈希在 P5 第一片换过一次：「现在还记不下来」换成用待办工具的两条（这是 P5 的功能本身，不跟开关走）；其余四个仍是 0.4.0-ux.5 的
+  it('关着（默认）：协调助手、单人助手的说明和开关出现之前逐字相同（0.4.0-ux.5 的哈希），个人空间是 P5 第一片的，工具里没有 save_output', () => {
     expect(Object.fromEntries(Object.entries(texts()).map(([k, v]) => [k, sha(v)]))).toEqual({
       coordinator: 'a2a816c23a19a19ebfa793f98a9585547a7a11c0b47597cf59d0823280dacecb',
       direct: 'f8ab9c3d012eb4baf7534ae584ee23ab54c3ecab3d13e61a221a79d6d39ef266',
       worktree: 'd81fb5ed5fd039c83c2531c0ffa46c7f7c4dec02b6f5c835819a165be65efda5',
       readonly: '1eb454a596007b0e2c24af98f426b0b6d22510253c453d50ada1959f4f7850cb',
-      personal: 'b94315a2339aac57236589e9db1dfc2fc2441af577721f4b342538c9f6223596',
+      personal: '74fcf31882ba6135320d5c524ca8ad2bc51c825246e67414f9853793815dcd76',
     });
     expect(mcpToolsFor('coordinator').map((t) => t.name)).not.toContain('save_output');
+  });
+
+  it('待办工具（P5 第一片）：单独一张表钉住；只在个人空间的说明里提到，项目里的协调助手和单人助手的说明、六个角色的工具表都没有', () => {
+    expect(sha(JSON.stringify(personalToolDefinitions()))).toBe('898ceffa2be74e91d295f09cd3ba1634183db48a1a5f198abc0506f95b23f3e4');
+    const { personal, ...others } = texts();
+    expect(personal).toContain('todo_add');
+    for (const text of Object.values(others)) expect(text).not.toContain('todo_');
+    const roles = ['coordinator', 'developer', 'tester', 'reviewer', 'docs', 'researcher'] as const;
+    for (const role of roles) for (const on of [false, true]) expect(mcpToolsFor(role, on).map((t) => t.name).filter((n) => n.startsWith('todo_'))).toEqual([]);
   });
 
   it('关着：六个角色的工具表和 92c7aef 逐字节相同（reply_in_group 不列出）；开着专业助手多一个 reply_in_group', () => {
