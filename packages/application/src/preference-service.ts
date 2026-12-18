@@ -1,6 +1,6 @@
 import type { MessageRecord, NewPreference, PersistentEvent, PreferenceChannel, PreferencePage, PreferencePageAction, PreferencePageItem, PreferenceRecord, PreferenceScope, PreferenceToolArgs, QuietRule, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { APPROVAL_NOTE, APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, hasSecretValue, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
+import { APPROVAL_NOTE, APPROVAL_WORDS, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, hasSecretValue, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
 import { personalSpaceOf } from './personal-space.js';
 import { HOST_SOURCE } from './stop-service.js';
 
@@ -15,6 +15,7 @@ export interface PreferenceDeps {
   store: StorePort;
   publish(events: PersistentEvent[]): void;
   now?: () => Date;
+  log?: (message: string) => void;
 }
 
 type Handled = { handled: false } | { handled: true; note: string };
@@ -137,7 +138,7 @@ export class PreferenceService {
 
   /**
    * pref_save：直接生效要同时满足——你本人那一轮；到这次调用为止执行器没用过自己的工具；那条消息里有明确说法；
-   * quote 是那条消息里逐字出现的原文。少一条就只记候选（交付总结时一起问）。
+   * quote 是那条消息里逐字出现的原文。少一条就只记候选（这一轮结束后宿主在对话里列出来，确认在偏好页点）。
    */
   toolSave(args: PreferenceToolArgs<'pref_save'>, round: PreferenceRound): { saved: 'active' | 'candidate'; id: string; note: string } {
     const said = round.ownWords?.body ?? '';
@@ -171,7 +172,7 @@ export class PreferenceService {
       if (mine >= CANDIDATES_PER_ROUND) throw new CodedError('bad_request', `这一轮候选已经 ${CANDIDATES_PER_ROUND} 条，挑要紧的`);
       const record = this.create(base);
       this.store.audit.append('assistant', 'pref.add', record.id, 'candidate');
-      return { saved: 'candidate', id: record.id, note: '记成候选，交付总结时一起问用户' };
+      return { saved: 'candidate', id: record.id, note: '记成候选，这一轮结束后 PalDock 会在对话里列出来，用户在偏好页确认' };
     }
     const same = args.replaces ? undefined : this.alreadyActive(base);
     if (same) {
@@ -268,6 +269,32 @@ export class PreferenceService {
     return count;
   }
 
+  /**
+   * 一轮里助手记了新候选：这一轮结束后在这个对话发一条只在桌面的系统消息，列出这一轮的候选（最多 5 条）；
+   * 确认在偏好页点（监督审 f35801d：第二片不在对话里一条条问）。
+   */
+  onEvents(events: PersistentEvent[]): void {
+    for (const event of events) {
+      if (event.type !== 'run.status_changed' || !runMachine.isTerminal(event.payload.to)) continue;
+      try {
+        this.noteCandidates(event.aggregateId);
+      } catch (error) {
+        this.deps.log?.(`preference candidates note failed: ${(error as Error).message}`);
+      }
+    }
+  }
+
+  private noteCandidates(runId: string): void {
+    const sessionId = this.store.runs.getRun(runId)?.sessionId;
+    if (!sessionId || !this.store.coordinator.getMainSession(sessionId)) return;
+    const found = this.store.preferences.candidatesOf([runId]);
+    if (!found.length) return;
+    const nameOf = new Map(this.store.tasks.listWorkspaces().map((w) => [w.id, w.name]));
+    const shown = found.slice(0, CANDIDATES_PER_ROUND).map((p, i) => `${i + 1}. ${p.text}（${this.whereOf(p, nameOf)}）`);
+    const text = `这一轮我从你的说法里猜了 ${found.length} 条习惯，记成候选：${shown.join(' ')}。你确认了才算，没确认的 7 天后自动删，到偏好页确认。`;
+    this.deps.publish(this.store.messages.append(sessionId, 'system', text, null, null, null, 'paldock').events);
+  }
+
   // ---- 偏好页（你本人点的；版式监督 12-18 G1–G8）----
 
   /**
@@ -294,7 +321,7 @@ export class PreferenceService {
     const place = filter === 'all' ? undefined : filter === 'personal' ? personal : projects.find((w) => w.id === filter);
     const here: PreferenceContext | undefined = place && { audience: place.kind === 'personal' ? 'personal' : 'project', workspaceId: place.id, sessionId: null };
     const item = (p: PreferenceRecord): PreferencePageItem => this.pageItem(p, now, nameOf, !!(p.status === 'active' && !this.expired(p) && unsentAt(here ?? this.homeOf(p, personal?.id ?? null)).has(p.id)), all);
-    const reached = here ? effectivePreferences(active, here, now) : live;
+    const reached = here ? effectivePreferences(active, here, now) : newestFirst(live);
     const reachedIds = new Set(reached.map((p) => p.id));
     return {
       filter: place ? filter : 'all',
@@ -434,7 +461,7 @@ export class PreferenceService {
       text: p.text,
       where,
       source: {
-        quote: p.sourceQuote,
+        quote: p.sourceQuote && !quoteAddsNothing(p.sourceQuote, p.text) ? p.sourceQuote : null,
         how,
         channelText: p.channel ? CHANNEL_TEXT[p.channel] : null,
         at: p.createdAt,

@@ -3,7 +3,7 @@
  * 页面上的按钮（暂停、恢复、删、候选确认 / 不要、所有项目也用）、改字、改时段和加一条通知时段。版式见监督 12-18 G1–G8。
  */
 import { PreferenceService } from '@paldock/application';
-import type { NewPreference, PreferenceRecord } from '@paldock/contracts';
+import { CommandArgs, type NewPreference, type PreferenceRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
@@ -76,7 +76,9 @@ describe('偏好页：分组和按地方筛', () => {
     add('汇报先给结论', { sourceRunId: 'run_1', sourceQuote: '以后汇报都先给结论吧', channel: 'feishu' });
     add('每周一到周五 09:00–12:00 按安静工作处理', { scope: 'project', workspaceId: a.id, kind: 'notify', topic: 'notify.quiet', rule: { v: 1, from: '09:00', to: '12:00', days: 'workday', tier: 'quiet' } });
     const items = Object.fromEntries(service.page('all').active.map((i) => [i.text, i]));
-    expect(items['别叫我老板']).toMatchObject({ scopeText: '长期', kindText: '私事', where: '只在个人空间用', validity: '一直有效', canAllProjects: true, canEditText: true, source: { quote: '记住，别叫我老板', how: '你说的', channelText: '桌面' } });
+    expect(items['别叫我老板']).toMatchObject({ scopeText: '长期', kindText: '私事', where: '只在个人空间用', validity: '一直有效', canAllProjects: true, canEditText: true, source: { quote: null, how: '你说的', channelText: '桌面' } });
+    // 原话去掉「记住，」后和这条一样：来源那行不重复原话（监督审 f35801d J12）；不一样的照写
+    expect(items['汇报先给结论']!.source.quote).toBe('以后汇报都先给结论吧');
     expect(items['汇报先给结论']).toMatchObject({ where: '所有项目和个人空间', canAllProjects: false, source: { how: '助手按你这句话记的', channelText: '飞书' } });
     expect(items['每周一到周五 09:00–12:00 按安静工作处理']).toMatchObject({
       scopeText: '项目',
@@ -204,6 +206,15 @@ describe('偏好页：监督审 f35801d 的 J1、J2、J3、J5、J14', () => {
     expect(db.preferences.get(cand.id)!.text).toBe('喜欢表格');
   });
 
+  it('J11 选「全部」时每一级里也是后说的在上（同一刻存的按存进去的先后）', async () => {
+    const { service, add, a } = await setup();
+    add('先记的长期');
+    add('先记的项目', { scope: 'project', workspaceId: a.id });
+    add('后记的长期');
+    add('后记的项目', { scope: 'project', workspaceId: a.id });
+    expect(service.page('all').active.map((i) => i.text)).toEqual(['后记的项目', '后记的长期', '先记的项目', '先记的长期']);
+  });
+
   it('J14 改字带权限词回执加那句；「先别催」不能暂停；过期由宿主给布尔值', async () => {
     const { service, add } = await setup();
     const style = add('汇报简短');
@@ -224,5 +235,14 @@ describe('偏好页：监督审 f35801d 的 J1、J2、J3、J5、J14', () => {
     expect(removed.count).toBe(2);
     expect(removed.events.map((e) => e.type)).toEqual(['preference.changed', 'preference.changed']);
     expect(db.preferences.all().map((p) => p.text)).toEqual(['长期的']);
+  });
+});
+
+describe('J4 偏好页的参数没填全：报中文（监督审 f35801d）', () => {
+  it('钟点空着、改字清空：错误说的是哪儿没填', () => {
+    const message = (name: 'pref.rule' | 'pref.edit', args: object) => CommandArgs[name].safeParse(args).error?.issues[0]?.message;
+    expect(message('pref.rule', { workspaceId: null, from: '', to: '12:00', days: 'every', tier: 'quiet' })).toBe('开始的钟点没填好（写成 09:00 这样）');
+    expect(message('pref.rule', { workspaceId: null, from: '09:00', to: '', days: 'every', tier: 'quiet' })).toBe('结束的钟点没填好（写成 12:00 这样）');
+    expect(message('pref.edit', { id: 'pref_1', expectedVersion: 1, text: '  ' })).toBe('改成什么还没写');
   });
 });

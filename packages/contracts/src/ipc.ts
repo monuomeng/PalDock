@@ -176,15 +176,15 @@ export const CommandArgs = {
   /** 偏好页上你本人点的：暂停、恢复、删、候选确认 / 不要、私事「所有项目也用」。 */
   'pref.act': z.object({ id: Id, expectedVersion: Version, action: z.enum(PREFERENCE_PAGE_ACTIONS) }),
   /** 改字（新的一条顶掉旧的）；通知规则不走这里，走 pref.rule。 */
-  'pref.edit': z.object({ id: Id, expectedVersion: Version, text: z.string().trim().min(1).max(300, '一条偏好最多 300 字') }),
+  'pref.edit': z.object({ id: Id, expectedVersion: Version, text: z.string().trim().min(1, '改成什么还没写').max(300, '一条偏好最多 300 字') }),
   /** 改时段（带 id 和版本：新的一条顶掉那条）或加一条通知时段（不带 id：长期或某个项目）。说法由宿主按字段写。 */
   'pref.rule': z
     .object({
       id: Id.optional(),
       expectedVersion: Version.optional(),
       workspaceId: Id.nullable().optional(),
-      from: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-      to: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+      from: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '开始的钟点没填好（写成 09:00 这样）'),
+      to: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '结束的钟点没填好（写成 12:00 这样）'),
       days: z.enum(['every', 'workday']),
       tier: z.enum(['quiet', 'silent']),
     })

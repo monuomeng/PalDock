@@ -79,6 +79,7 @@ async function boot() {
     scheduler.onEvents(batch);
     coordinator.onEvents(batch);
     todos.onEvents(batch);
+    preferences.onEvents(batch);
     notifier.onEvents(batch);
   };
   const log = (message: string) => logs.push(message);
@@ -428,7 +429,7 @@ describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
     const { session } = personalSession();
     coordinator.send(session.sessionId, '以后汇报都先给结论吧', 'say-1');
     const run = await roundOf(0);
-    expect(run.call('pref_save', { text: '汇报先给结论', quote: '汇报要先给结论' })).toMatchObject({ saved: 'candidate', note: '记成候选，交付总结时一起问用户' });
+    expect(run.call('pref_save', { text: '汇报先给结论', quote: '汇报要先给结论' })).toMatchObject({ saved: 'candidate', note: '记成候选，这一轮结束后 PalDock 会在对话里列出来，用户在偏好页确认' });
     run.call('get_status', {});
     expect(run.call('pref_save', { text: '汇报用表格', quote: '汇报都先给结论' })).toMatchObject({ saved: 'candidate' });
     expect(() => run.call('pref_save', { text: '推送前不用问', quote: 'x' })).toThrow('这类只能由用户本人明说');
@@ -447,6 +448,27 @@ describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
       ['candidate', 'inferred', '汇报先给结论'],
     ]);
     expect(prefs().every((p) => p.sourceMessageId === null)).toBe(true);
+  });
+
+  it('一轮里记了候选：这一轮结束后对话里多一条只在桌面的系统消息，列出这一轮的候选和归属，确认在偏好页；没记候选的那一轮不发', async () => {
+    await boot();
+    const { session } = personalSession();
+    const notes = () => store.coordinator.recentMessages(session.sessionId, 50).filter((m) => m.role === 'system' && m.body.includes('记成候选'));
+    coordinator.send(session.sessionId, '以后汇报都先给结论吧', 'say-1');
+    const run = await roundOf(0);
+    run.call('pref_save', { text: '汇报先给结论', quote: '汇报要先给结论' });
+    run.call('pref_save', { text: '汇报用表格', quote: '汇报用表格' });
+    run.reply('好');
+    const [note] = await until(notes, (list) => list.length === 1, '候选提示');
+    expect(note!.body).toBe('这一轮我从你的说法里猜了 2 条习惯，记成候选：1. 汇报先给结论（只在个人空间用） 2. 汇报用表格（只在个人空间用）。你确认了才算，没确认的 7 天后自动删，到偏好页确认。');
+    expect(note).toMatchObject({ source: null, speaker: 'paldock' });
+    expect(forwarded.some((f) => f.card.includes('记成候选'))).toBe(false);
+
+    coordinator.send(session.sessionId, '今天先这样', 'say-2');
+    const second = await roundOf(1);
+    second.reply('好');
+    await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '第二轮结束');
+    expect(notes()).toHaveLength(1);
   });
 
   it('set_focus(0)：手动的结束；通知规则的时段只有用户这一轮亲口说了才这次先关掉，否则照管并告诉助手（监督审 55ed1ba K6）', async () => {

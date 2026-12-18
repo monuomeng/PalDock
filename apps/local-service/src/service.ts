@@ -209,6 +209,7 @@ export class LocalService {
         service.approvals.onEvents(events);
         service.delivery?.onEvents(events);
         service.todos?.onEvents(events);
+        service.preferences?.onEvents(events);
         service.stopper?.onEvents(events);
         service.kickoff?.onEvents(events);
         service.hosted?.onEvents(events);
@@ -298,7 +299,7 @@ export class LocalService {
         delivery: () => service.delivery,
         toConversation: (conversationId, card, subject) => service.channels.toConversation(conversationId, card, subject),
       });
-      service.preferences = new PreferenceService({ store, publish });
+      service.preferences = new PreferenceService({ store, publish, log });
       service.coordinator = new CoordinatorService({
         store,
         supervisor: service.supervisor,

@@ -68,6 +68,14 @@ export function hasSecretValue(text: string): boolean {
   }
   return false;
 }
+/**
+ * 原话去掉「记住，」「以后（都）」这类开头和句尾标点后，和存下的字一样：偏好页来源那行不再重复原话（监督审 f35801d J12）。
+ */
+export function quoteAddsNothing(quote: string, text: string): boolean {
+  const bare = (t: string) => t.trim().replace(PREFIX, '').replace(/^(?:以后|今后|往后)(?:都)?[\s，,]*/, '').replace(/[。！!，,；;\s]+$/, '').replace(/\s+/g, ' ');
+  return bare(quote) === bare(text);
+}
+
 export const SECRET_RECEIPT = '密码、密钥这类不记在偏好里：偏好会原样发给助手，也会留在运行记录里。要用的时候当场给，或放进项目自己的配置。';
 /** 推断的候选里一律拒收：审批、权限那些，加密码、密钥这类。 */
 export const CANDIDATE_REFUSED = new RegExp(`${APPROVAL_WORDS.source}|${SECRET_WORDS.source}`, 'i');

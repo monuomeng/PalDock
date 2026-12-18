@@ -65,6 +65,14 @@ function reaches(p: PreferenceRecord, ctx: PreferenceContext): boolean {
 /** 级别高的在前，同级后说的在前；同一毫秒存的两条比不出来（0），由调用方按存进去的先后定。 */
 const byLevel = (a: PreferenceRecord, b: PreferenceRecord): number => LEVEL[a.scope] - LEVEL[b.scope] || b.createdAt.localeCompare(a.createdAt);
 
+/** 后说的在前（偏好页选「全部」时每一级里的顺序，监督审 f35801d J11）；同一毫秒的按存进去的先后，后进来的在前（D1）。 */
+export function newestFirst(list: readonly PreferenceRecord[]): PreferenceRecord[] {
+  return list
+    .map((p, order) => ({ p, order }))
+    .sort((a, b) => b.p.createdAt.localeCompare(a.p.createdAt) || b.order - a.order)
+    .map(({ p }) => p);
+}
+
 /**
  * 此刻对这一轮生效的偏好，级别从高到低（P1–P12）。暂停、候选、已替换、过期的都不算。
  * 通知规则不按主题折叠：宿主按时刻一条一条执行，在执行的每一条都列（「同主题一条」是存的时候的事，监督 12-18 A3）。
