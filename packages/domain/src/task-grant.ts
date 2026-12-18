@@ -85,9 +85,18 @@ export function grantOpFor(
 /** 管道里的过滤 cmdlet（脚本块在别的分句里单独看）。 */
 const PIPELINE_FILTER = /^(?:ForEach-Object|Where-Object|%|\?)$/i;
 const OPERAND = `(?:"[^"]*"|'[^']*'|\\$?[\\w.]+)`;
-/** 脚本块里只对管道变量做的表达式：$_ / $PSItem 取属性（可带调用）、比较、替换、分割；不许赋值。 */
+/**
+ * $_ / $PSItem 上能调的方法只认这张写死的清单，都不改东西（2026-12-18 监督线程实测：原来允许任意调用，
+ * Get-ChildItem … | ForEach-Object { $_.Delete() }、$_.Parent.Delete($true)、$_.Create()、$_.CopyTo(…) 都被当成只读盘点放行了）。
+ * 不放 Replace（FileInfo.Replace 会替换文件；字符串替换用 -replace 运算符）。参数只许字符串（双引号里不许 $）、数字、$true / $false / $null。
+ */
+const READ_METHODS = 'ToString|Trim|TrimStart|TrimEnd|ToLower|ToUpper|Substring|Split|StartsWith|EndsWith|Contains|IndexOf|PadLeft|PadRight|GetType';
+const METHOD_ARG = `(?:"[^"$]*"|'[^']*'|-?\\d+(?:\\.\\d+)?|\\$(?:true|false|null)\\b)`;
+/** 一段成员访问：清单里的方法调用，或者取属性（后面不许跟括号）。 */
+const MEMBER = `\\.(?:(?:${READ_METHODS})\\(\\s*(?:${METHOD_ARG}(?:\\s*,\\s*${METHOD_ARG})*)?\\s*\\)|\\w+\\b(?!\\s*\\())`;
+/** 脚本块里只对管道变量做的表达式：$_ / $PSItem 取属性、调清单里的方法、比较、替换、分割；不许赋值。算出来的属性（@{Expression={…}}）也走这里。 */
 const PIPELINE_EXPRESSION = new RegExp(
-  `^\\$(?:_|PSItem)\\b(?:\\.\\w+(?:\\([^()]*\\))?)*(?:\\s+-(?:replace|ireplace|creplace|like|notlike|match|notmatch|eq|ne|gt|lt|ge|le|split|contains|notcontains|startswith)\\s+${OPERAND}(?:\\s*,\\s*${OPERAND})?)*$`,
+  `^\\$(?:_|PSItem)\\b(?:${MEMBER})*(?:\\s+-(?:replace|ireplace|creplace|like|notlike|match|notmatch|eq|ne|gt|lt|ge|le|split|contains|notcontains|startswith)\\s+${OPERAND}(?:\\s*,\\s*${OPERAND})?)*$`,
   'i',
 );
 /** 带引号的参数或一个词。 */

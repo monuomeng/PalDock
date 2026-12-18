@@ -850,6 +850,21 @@ describe('只读判断的缺口（2026-12-04 监督线程实测）', () => {
     expect({ results, allowed }).toEqual({ results: Object.fromEntries(RISKY.map((c) => [c, 'ask'])), allowed: [] });
   });
 
+  // 监督线程 2026-12-18 在 8853bdc 上经审批口实测：$_.Delete() 这类方法调用被当成只读盘点，宿主按 allow:grant:inventory_worktrees 直接放行。
+  // 现在不算只读了：碰同仓库别的登记目录的按受保护路径直接拒，碰自己目录的按改文件问你
+  it('只读角色（调研，Codex 越沙箱）：管道里对 $_ 调会改东西的方法，宿主不按只读盘点放行（别的登记目录拒、自己目录问你）', async () => {
+    await setup();
+    store.agents.setOverride(workspaceId, 'researcher', 'codex');
+    const { run } = await startNode('researcher', () => codex);
+    const old = join(root, 'old-review');
+    const own = run.request.cwd;
+    const pipe = (dir: string) => [`Get-ChildItem "${dir}" | ForEach-Object { $_.Delete() }`, `Get-Item "${dir}" | ForEach-Object { $_.Parent.Delete($true) }`, `Get-ChildItem "${dir}" | Select-Object @{Name='x';Expression={ $_.Delete() }}`];
+    const results: Record<string, string> = {};
+    for (const c of [...pipe(old), ...pipe(own)]) results[c] = await decision(run, c, own);
+    expect(results).toEqual({ ...Object.fromEntries(pipe(old).map((c) => [c, 'deny'])), ...Object.fromEntries(pipe(own).map((c) => [c, 'ask'])) });
+    expect(audit('approval.auto')).toEqual(Array(3).fill('deny:protected_path'));
+  });
+
   it('只读盘点照旧放行：git -C 登记目录、--no-pager、git branch -vv', async () => {
     await setup();
     store.agents.setOverride(workspaceId, 'researcher', 'codex');

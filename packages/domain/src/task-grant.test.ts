@@ -315,6 +315,69 @@ describe('路径里碰巧带 iex、New- 这类字样（2026-12-18 云上全量�
   });
 });
 
+describe('管道里对 $_ 调方法（2026-12-18 监督线程实测：任意方法调用都被当成只读，$_.Delete() 能删登记目录里的文件）', () => {
+  const wts = ['D:\\proj\\wt1', '/tmp/wt1'];
+  const inside = (root: string, p: string) => p.toLowerCase().replace(/\//g, '\\').startsWith(root.toLowerCase().replace(/\//g, '\\'));
+  it('会改东西的方法（监督那 26 条里的 22 条、算出来的属性、$PSItem、包成 powershell.exe 的）都不是只读，也不算盘点', () => {
+    const changes = [
+      'Get-ChildItem | ForEach-Object { $_.Delete() }',
+      'Get-ChildItem "D:\\proj\\wt1" | ForEach-Object { $_.Delete() }',
+      'Get-ChildItem "D:\\proj\\wt1" -Recurse | % { $_.Delete() }',
+      'gci "D:\\proj\\wt1\\src" | Where-Object { $_.Name -like "*.ts" } | ForEach-Object { $_.Delete() }',
+      'Get-Item "D:\\proj\\wt1\\a.txt" | ForEach-Object { $_.MoveTo("D:\\x\\a.txt") }',
+      "Get-Item 'D:\\proj\\wt1\\a.txt' | ForEach-Object { $_.MoveTo('D:\\x\\a.txt') }",
+      "Get-Item 'D:\\proj\\wt1\\a.txt' | ForEach-Object { $_.CopyTo('D:\\proj\\wt1\\b.txt') }",
+      "Get-Item 'D:\\proj\\wt1\\a.txt' | % { $_.Create() }",
+      "Get-Item 'D:\\proj\\wt1' | % { $_.CreateSubdirectory('x') }",
+      "Get-Item 'D:\\proj\\wt1\\a.txt' | ForEach-Object { $_.OpenWrite() }",
+      "Get-Item 'D:\\proj\\wt1\\a.txt' | ForEach-Object { $_.Encrypt() }",
+      "Get-Item 'D:\\proj\\wt1\\a.txt' | ForEach-Object { $_.Replace('D:\\proj\\wt1\\b.txt', 'D:\\proj\\wt1\\c.txt') }",
+      "Get-Item 'D:\\proj\\wt1\\a.txt' | ForEach-Object { $_.Refresh() }",
+      "Get-ChildItem 'D:\\proj\\wt1' | Where-Object { $_.Delete() }",
+      "Get-ChildItem 'D:\\proj\\wt1' | ? { $_.Delete() }",
+      "'D:\\proj\\wt1\\a.txt' | ForEach-Object { $_.Delete() }",
+      "Get-ChildItem 'D:\\proj\\wt1' | ForEach-Object { $_.Directory.Delete() }",
+      "Get-ChildItem 'D:\\proj\\wt1' | ForEach-Object { $_.Directory.Parent.Delete() }",
+      "Get-Item 'D:\\proj\\wt1\\a.txt' | ForEach-Object { $_.Directory.Parent.Parent.EnumerateFiles() }",
+      "Get-ChildItem 'D:\\proj\\wt1' | Sort-Object { $_.Delete() }",
+      "Get-ChildItem 'D:\\proj\\wt1' | Select-Object { $_.Delete() }",
+      'ls /tmp/wt1 | ForEach-Object { $_.Delete() }',
+      // 算出来的属性、$PSItem、清单里的方法后面再接别的、方法名加引号、字符串参数里带 $、Replace（文件对象上会替换文件）
+      "Get-ChildItem 'D:\\proj\\wt1' | Select-Object @{Name='x';Expression={ $_.Delete() }}",
+      "Get-ChildItem 'D:\\proj\\wt1' | Select-Object Name, @{n='x';e={ $PSItem.Delete() }}",
+      "Get-Item 'D:\\proj\\wt1' | ForEach-Object { $_.Parent.Delete($true) }",
+      "Get-ChildItem 'D:\\proj\\wt1' | ForEach-Object { $_.ToString().Delete() }",
+      "Get-ChildItem 'D:\\proj\\wt1' | ForEach-Object { $_.GetType().InvokeMember('x') }",
+      "Get-ChildItem 'D:\\proj\\wt1' | ForEach-Object { $_.'Delete'() }",
+      "Get-ChildItem 'D:\\proj\\wt1' | ForEach-Object { $_.Delete () }",
+      'Get-ChildItem \'D:\\proj\\wt1\' | ForEach-Object { $_.Name.Split("$x") }',
+      "Get-ChildItem 'D:\\proj\\wt1' | ForEach-Object { $_.Name.Replace('a', 'b') }",
+      'powershell.exe -NoProfile -Command "Get-ChildItem \'D:\\proj\\wt1\' | ForEach-Object { $_.Delete() }"',
+    ];
+    for (const c of changes) {
+      expect(readOnlyCheck(c), c).toEqual({ kind: 'no' });
+      expect(isWorktreeInventory(c, wts, inside), c).toBe(false);
+    }
+  });
+  it('取属性、清单里不改东西的方法照旧只读', () => {
+    for (const c of [
+      "Get-Content 'D:\\proj\\wt1\\a.txt' | ForEach-Object { $_.Trim() }",
+      "Get-Content 'D:\\proj\\wt1\\a.txt' | ForEach-Object { $_.Substring(0, 8) }",
+      "Get-Item 'D:\\proj\\wt1\\a.txt' | ForEach-Object { $_.Attributes }",
+      "Get-ChildItem 'D:\\proj\\wt1' | ForEach-Object { $_.FullName }",
+      "Get-ChildItem 'D:\\proj\\wt1' | ForEach-Object { $_.Name.Substring(0, 3).ToUpper() }",
+      "Get-ChildItem 'D:\\proj\\wt1' | Where-Object { $_.Name.StartsWith('a', $true, $null) }",
+      "Get-ChildItem 'D:\\proj\\wt1' | ForEach-Object { $PSItem.Name.Split('.') }",
+      "Get-ChildItem 'D:\\proj\\wt1' | ForEach-Object { $_.Name -replace 'a', 'b' }",
+      "Get-ChildItem 'D:\\proj\\wt1' | Select-Object @{Name='x';Expression={ $_.Length }}",
+      "Get-ChildItem 'D:\\proj\\wt1' | ForEach-Object { $_.GetType() }",
+    ]) {
+      expect(readOnlyCheck(c).kind, c).toBe('readonly');
+      expect(isWorktreeInventory(c, wts, inside), c).toBe(true);
+    }
+  });
+});
+
 describe('「工作树」改叫「工作目录」（AU-07）', () => {
   it('界面上的操作名改了（预览、审批卡片、成员资料、项目页那句规则都用它）；发给助手的授权说明不变', () => {
     expect(OP_TEXT.inventory_worktrees).toBe('只读盘点项目里登记的工作目录');
