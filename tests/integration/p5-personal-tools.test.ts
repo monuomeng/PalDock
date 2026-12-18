@@ -364,6 +364,10 @@ describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
     coordinator.send(session.sessionId, '所有项目也用', 'say-2');
     await until(() => prefs().length, (n) => n === 2, '顶掉');
     expect(prefs().map((p) => [p.kind, p.status])).toEqual([['style', 'active'], ['personal', 'superseded']]);
+    // 改种类是新的一条顶掉旧的，原话、渠道、原消息跟着新的走（监督 12-18 B7）
+    const [now, before] = prefs();
+    expect(before!.supersededBy).toBe(now!.id);
+    expect(now).toMatchObject({ source: 'own_words', channel: 'desk', sourceQuote: '记住，我喜欢安静', sourceMessageId: before!.sourceMessageId });
     expect(lastSystem(session.sessionId)).toBe('好，「我喜欢安静」所有项目也照做了（长期）。偏好页能改、暂停或删。');
     // 再说一次不认（回执已经不是最后一条），交给协调助手
     coordinator.send(session.sessionId, '所有项目也用', 'say-3');
@@ -380,6 +384,10 @@ describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
     expect(run.call('pref_save', { text: '汇报先给结论', quote: '汇报都先给结论', kind: 'style' })).toMatchObject({ saved: 'active', note: '已生效，回执 PalDock 发了，不用再复述' });
     expect(prefs()[0]).toMatchObject({ scope: 'long', kind: 'style', status: 'active', source: 'own_words', sourceRunId: run.request.runId });
     expect(systemOf(session.sessionId).at(-1)).toBe('记住了：汇报先给结论（长期）。偏好页能改、暂停或删。');
+    // 存之前宿主先一行化：零宽空格、方向控制符去掉，压完是空的拒掉（监督 12-18 B3）
+    run.call('pref_save', { text: '用\u200b表\u202e格\n对比', quote: '汇报都先给结论', kind: 'style' });
+    expect(prefs()[0]!.text).toBe('用表格 对比');
+    expect(() => run.call('pref_save', { text: ' \u200b\n\u2028 ', quote: '汇报都先给结论', kind: 'style' })).toThrow('偏好的文字是空的');
     run.reply('好');
   });
 

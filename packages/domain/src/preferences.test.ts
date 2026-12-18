@@ -16,6 +16,7 @@ import {
   quietRuleProblem,
   quietRulesText,
   quietWindowAt,
+  ruleFor,
   skipEntries,
   withReplacedNote,
   type PreferenceContext,
@@ -201,8 +202,10 @@ describe('注入那一层', () => {
     expect(layer).toMatch(/另有 \d+ 条长期偏好没列出，在偏好页看$/);
   });
 
-  it('oneLine：控制字符、行分隔符都换成空格', () => {
+  it('oneLine：控制字符、行分隔符都换成空格；零宽字符、方向控制符这类格式字符去掉', () => {
     expect(oneLine(' a\tb\u0000c\u2028d\n\ne ')).toBe('a b c d e');
+    expect(oneLine('汇\u200b报\u202e简\u2066短\ufeff')).toBe('汇报简短');
+    expect(oneLine('\u200b \u200d')).toBe('');
   });
 });
 
@@ -210,6 +213,13 @@ describe('通知规则', () => {
   it('时段词和第一片待办认同一组', () => {
     expect(Object.keys(QUIET_PERIODS).sort()).toEqual([...PERIOD_WORDS].sort());
     expect(QUIET_PERIODS.夜里).toEqual({ from: '23:00', to: '07:00' });
+  });
+
+  it('存之前按认出来的字段重新拼规则：多余的字段丢掉，不对的给原因（监督 12-18 B4）', () => {
+    expect(ruleFor('notify.quiet', { ...quiet('09:00', '12:00'), extra: 1, tier: 'silent' })).toEqual({ rule: { v: 1, from: '09:00', to: '12:00', days: 'every', tier: 'silent' } });
+    expect(ruleFor('notify.quiet', { ...quiet('09:00', '09:00') })).toEqual({ problem: '全天的规则不收，要一直安静就用桌面的免打扰' });
+    expect(ruleFor('notify.hold', { v: 1, what: 'reminders', also: 'approvals' })).toEqual({ rule: { v: 1, what: 'reminders' } });
+    expect(ruleFor('notify.hold', { v: 1, what: 'approvals' })).toEqual({ problem: '「先别催」的规则不对' });
   });
 
   it('规则校验：全天不收、钟点格式、日子、档位、版本', () => {

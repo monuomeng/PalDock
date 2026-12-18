@@ -1,6 +1,6 @@
 import type { MessageRecord, NewPreference, PersistentEvent, PreferenceChannel, PreferenceRecord, PreferenceScope, PreferenceToolArgs, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, oneLine, PREFERENCE_QUOTE_MAX, preferenceReceipt, SCOPE_LABEL, type PreferenceCapture, type PreferencePlace } from '@paldock/domain';
+import { APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, oneLine, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, SCOPE_LABEL, type PreferenceCapture, type PreferencePlace } from '@paldock/domain';
 import { HOST_SOURCE } from './stop-service.js';
 
 /**
@@ -82,11 +82,11 @@ export class PreferenceService {
     if (this.store.attention.waitingSessions().includes(sessionId)) return NOT_HANDLED;
     const old = this.store.preferences.get(last.prefId);
     if (!old || old.status !== 'active' || old.kind !== 'personal') return NOT_HANDLED;
-    const change = this.store.preferences.supersede(old.id, old.version, { ...this.copy(old), kind: 'style' });
-    this.deps.publish(change.events);
+    // 改种类走「新的一条顶掉旧的」，原话和来源跟着新的走（监督 12-18 B7）
+    const record = this.supersedeWith(old, { ...this.copy(old), kind: 'style' });
     this.lastPersonalReceipt.delete(sessionId);
-    this.store.audit.append('host', 'pref.update', change.record.id, 'ok');
-    this.reply(sessionId, `好，「${change.record.text}」所有项目也照做了（长期）。偏好页能改、暂停或删。`);
+    this.store.audit.append('host', 'pref.update', record.id, 'ok');
+    this.reply(sessionId, `好，「${record.text}」所有项目也照做了（长期）。偏好页能改、暂停或删。`);
     return { handled: true, note: '宿主把这条偏好改成所有项目都用' };
   }
 
@@ -194,14 +194,28 @@ export class PreferenceService {
     return { scope: p.scope, kind: p.kind, text: p.text, status: 'active', source: p.source === 'inferred' ? 'confirmed' : p.source, workspaceId: p.workspaceId, sessionId: p.sessionId, topic: p.topic, rule: p.rule, channel: p.channel, sourceQuote: p.sourceQuote, sourceMessageId: p.sourceMessageId, validUntil: p.validUntil };
   }
 
+  /**
+   * 存之前宿主自己再过一遍（监督 12-18 B3、B4）：文字压成一行，空的、超长的拒掉；规则按认出来的字段重新拼，不把给进来的对象原样落库。
+   * 所有写入都走这里（create / supersedeWith）。
+   */
+  private clean(input: NewPreference): NewPreference {
+    const text = oneLine(input.text);
+    if (!text) throw new CodedError('bad_request', '偏好的文字是空的');
+    if ([...text].length > PREFERENCE_TEXT_MAX) throw new CodedError('bad_request', `偏好最多 ${PREFERENCE_TEXT_MAX} 字`);
+    if (!input.topic) return { ...input, text, topic: null, rule: null };
+    const built = ruleFor(input.topic, input.rule);
+    if ('problem' in built) throw new CodedError('bad_request', built.problem);
+    return { ...input, text, rule: built.rule };
+  }
+
   private create(input: NewPreference, extra: Partial<NewPreference> = {}): PreferenceRecord {
-    const change = this.store.preferences.create({ ...input, ...extra });
+    const change = this.store.preferences.create(this.clean({ ...input, ...extra }));
     this.deps.publish(change.events);
     return change.record;
   }
 
   private supersedeWith(old: Pick<PreferenceRecord, 'id' | 'version'>, input: NewPreference): PreferenceRecord {
-    const change = this.store.preferences.supersede(old.id, old.version, input);
+    const change = this.store.preferences.supersede(old.id, old.version, this.clean(input));
     this.deps.publish(change.events);
     return change.record;
   }

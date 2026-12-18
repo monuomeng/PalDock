@@ -4,7 +4,7 @@
  * 存取、回执、投递由应用层做。审批、权限、命令判定都不读这里。
  */
 
-import type { FocusState, PreferenceKind, PreferenceRecord, PreferenceScope, QuietRule } from '@paldock/contracts';
+import type { FocusState, HoldRule, PreferenceKind, PreferenceRecord, PreferenceRule, PreferenceScope, PreferenceTopic, QuietRule } from '@paldock/contracts';
 import { atLocal, isoWeekday, PERIOD_WORDS } from './todo-time.js';
 
 export const PREFERENCE_TEXT_MAX = 300;
@@ -12,9 +12,13 @@ export const PREFERENCE_QUOTE_MAX = 200;
 /** 注入的那一层最多这么多字，超了从低级别往上丢。 */
 export const PREFERENCE_LAYER_MAX = 1500;
 
-/** 压成一行：换行、制表、控制字符、行分隔符换成空格，连续空白并成一个。 */
+/**
+ * 压成一行：换行、制表、控制字符、行分隔符换成空格，连续空白并成一个；
+ * 格式控制字符（零宽空格、方向控制符这一类，\p{Cf}）去掉，免得提示词和偏好页上的字被藏起来或显示反（监督 12-18 B3）。
+ */
 export const oneLine = (text: string): string =>
   text
+    .replace(/\p{Cf}/gu, '')
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -154,6 +158,21 @@ export function quietRuleProblem(rule: unknown): string | null {
   if (r.days !== 'every' && r.days !== 'workday') return '日子只认每天或工作日';
   if (r.tier !== 'quiet' && r.tier !== 'silent') return '档位只认安静工作或完全静音';
   return null;
+}
+
+/**
+ * 存之前宿主按认出来的字段重新拼规则（不把模型或页面给的对象原样落库，监督 12-18 B4）。
+ * 对返回 { rule }，不对返回 { problem }。
+ */
+export function ruleFor(topic: PreferenceTopic, rule: unknown): { rule: PreferenceRule } | { problem: string } {
+  if (topic === 'notify.hold') {
+    const r = rule as Partial<HoldRule> | null;
+    return r?.v === 1 && r.what === 'reminders' ? { rule: { v: 1, what: 'reminders' } } : { problem: '「先别催」的规则不对' };
+  }
+  const problem = quietRuleProblem(rule);
+  if (problem) return { problem };
+  const { from, to, days, tier } = rule as QuietRule;
+  return { rule: { v: 1, from, to, days, tier } };
 }
 
 export interface QuietWindow {
