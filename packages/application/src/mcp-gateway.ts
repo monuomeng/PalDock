@@ -557,12 +557,17 @@ export class McpGateway {
     const delivery = this.deps.delivery?.();
     if (!delivery) throw new CodedError('unavailable', '免打扰功能未启用');
     if (minutes === 0) {
+      const prior = delivery.view();
+      if (!prior.active) return { active: false, summary: null, next: '现在没有免打扰，不用结束' };
+      const manual = prior.rules.length === 0;
       const round = this.preferenceRound(caller, before);
       const view = delivery.end(round?.ownWords !== undefined && round.onlyPaldockTools);
+      const told = view.lastSummary ? '把摘要告诉用户' : '期间没有压住的事';
       if (view.active) {
-        return { active: true, rules: view.rules, summary: view.lastSummary, next: `手动的免打扰结束了，但${view.rules.join('；')}还在管。要这次先关掉，请用户在左栏点「这次先关掉」，或者亲口说一句` };
+        const head = manual ? '手动的免打扰结束了，但' : '没有手动的免打扰；';
+        return { active: true, rules: view.rules, summary: manual ? view.lastSummary : null, next: `${head}${view.rules.join('；')}还在管。要这次先关掉，请用户在左栏点「这次先关掉」，或者亲口说一句` };
       }
-      return { active: false, summary: view.lastSummary, next: '免打扰已结束；把摘要告诉用户' };
+      return { active: false, summary: view.lastSummary, next: `免打扰已结束；${told}` };
     }
     const { tasks } = this.deps.store;
     const workspaces = tasks.listWorkspaces();

@@ -4,7 +4,7 @@
  * 压住的事只告诉一次，在不再有任何免打扰管着它的那一刻（监督审 55ed1ba K1、K2，用例 S1–S10 照审查记录）。
  * 时段按本机时间算，时区钉在东八区。
  */
-import { clearPersonalData, DeliveryService } from '@paldock/application';
+import { clearPersonalData, DeliveryService, focusCard } from '@paldock/application';
 import type { Card, EphemeralEvent, NewPreference, PersistentEvent, QuietRule } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -445,6 +445,22 @@ describe('清除个人数据、待办了结之后（监督审 1cbaa19 L3）', ()
     t.delivery.onEvents(store.preferences.remove(h.id).events as PersistentEvent[]);
     t.delivery.tick();
     expect(t.summaries().map((s) => s.body)).toEqual(['「今天别催我」删掉了。\n到点的提醒 1 条：买牛奶']);
+  });
+});
+
+describe('这一下关掉时返回的摘要（监督审 1cbaa19 L4）', () => {
+  it('N5 这次先关掉、这次没有压住的事：返回的摘要为空，不拿上一次的；/dnd off 的卡片写「期间没有压住的事」', async () => {
+    const t = await setup();
+    t.quiet({ days: 'every' });
+    t.at(local(17, 9, 30));
+    t.finish(t.a.id, '17 日压住的');
+    t.at(local(17, 10));
+    expect(t.delivery.end().lastSummary).toContain('17 日压住的');
+    t.at(local(18, 10));
+    const view = t.delivery.end();
+    expect(view.lastSummary).toBeNull();
+    expect(focusCard(view, true).lines).toEqual(['期间没有压住的事。']);
+    expect(t.interrupts).toHaveLength(1);
   });
 });
 

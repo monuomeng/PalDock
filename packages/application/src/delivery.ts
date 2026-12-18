@@ -198,9 +198,10 @@ export class DeliveryService {
     const from = hits.length ? new Date(Math.min(...hits.map((h) => h.window.start.getTime()))).toISOString() : now.toISOString();
     const ending = manual ?? { key: `focus-summary:off:${now.toISOString()}`, title: '免打扰结束', head: '你关掉了免打扰。', from };
     // 手动的照旧总给一份（期间没事也说一句），除非规则还在管（只结束手动的那种）；只关了规则的，有放出来的才出
-    this.tell(this.releasable(), ending, manual !== undefined && activeQuietRules(this.store.preferences.active(), now).length === 0);
+    const told = this.tell(this.releasable(), ending, manual !== undefined && activeQuietRules(this.store.preferences.active(), now).length === 0);
     this.announce();
-    return this.view();
+    // 这一下真的结束了什么：返回这一下的摘要，没出摘要就是空的，不拿上一次的（监督审 1cbaa19 L4）
+    return manual || hits.length ? { ...this.view(), lastSummary: told } : this.view();
   }
 
   /**
@@ -297,15 +298,16 @@ export class DeliveryService {
   }
 
   /**
-   * 把放出来的这几件合成一份告诉你（桌面一条、不在电脑前时也发到单聊），只清这几条的标记。
+   * 把放出来的这几件合成一份告诉你（桌面一条、不在电脑前时也发到单聊），只清这几条的标记；返回发出去的摘要。
    * 列不出东西（放出来的都已经解决了）时不出，always 时照旧出一份（手动免打扰结束的老行为）。
    */
-  private tell(released: readonly DeliveryRecord[], ending: Ending, always = false): void {
+  private tell(released: readonly DeliveryRecord[], ending: Ending, always = false): string | null {
     this.store.focus.release(released.map((d) => d.matterKey));
     const summary = this.summarize(ending.head, released, ending.from);
-    if (summary.held === 0 && !always) return;
+    if (summary.held === 0 && !always) return null;
     this.lastSummary = summary.text;
     this.interrupt({ key: ending.key, class: 'result', workspaceId: '', taskId: null, sessionId: null, title: ending.title, body: summary.text }, null, true);
+    return summary.text;
   }
 
   /** 没回的候选到期清掉：一小时最多一次。 */

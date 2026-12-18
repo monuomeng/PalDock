@@ -481,7 +481,7 @@ describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
     coordinator.send(session.sessionId, '先看看任务，再把免打扰关了', 'say-1');
     const run = await roundOf(0);
     run.call('get_status', {});
-    expect(run.call('set_focus', { minutes: 0 })).toMatchObject({ active: true, rules: delivery.view().rules, next: expect.stringContaining('还在管。要这次先关掉') });
+    expect(run.call('set_focus', { minutes: 0 })).toMatchObject({ active: true, rules: delivery.view().rules, summary: null, next: expect.stringMatching(/^没有手动的免打扰；.*还在管。要这次先关掉/) });
     expect(store.preferences.get(rule.id)!.skipUntil).toBeNull();
     run.reply('好');
     await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '这一轮结束');

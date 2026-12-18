@@ -461,7 +461,10 @@ export class RemoteCommands implements InboundHandler {
     const [first = '', ...rest] = arg.split(/\s+/);
     if (!first) return this.say(ctx, focusCard(delivery.view()));
     const parsed = parseFocusDuration(first);
-    if (parsed === 'off') return this.say(ctx, focusCard(delivery.end()));
+    if (parsed === 'off') {
+      const wasActive = delivery.view().active;
+      return this.say(ctx, focusCard(wasActive ? delivery.end() : { ...delivery.view(), lastSummary: null }, wasActive));
+    }
     if (parsed === undefined) return this.say(ctx, notice('没看懂时长', '例如 /dnd 2h、/dnd 90m、/dnd 1.5小时；最长 24 小时。/dnd off 结束。'));
     const name = rest.join(' ').trim();
     const workspace = name ? this.projects().find((w) => w.name === name) : undefined;
