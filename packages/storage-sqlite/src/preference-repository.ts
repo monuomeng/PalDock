@@ -93,12 +93,15 @@ export class PreferenceRepository implements PreferenceStorePort {
     });
   }
 
-  supersede(oldId: string, expectedVersion: number, input: NewPreference): Change<PreferenceRecord> {
+  supersede(olds: readonly Pick<PreferenceRecord, 'id' | 'version'>[], input: NewPreference): Change<PreferenceRecord> {
     return this.db.transaction(() => {
       const record = this.insert(input);
-      const old = this.db.get<Row>(SQL.supersede, oldId, expectedVersion, record.id, this.clock.iso());
-      if (!old) throw this.conflict(oldId);
-      return { record, events: [this.changed(toRecord(old), ['status'], false), this.changed(record, ['added'], false)] };
+      const replaced = olds.map(({ id, version }) => {
+        const old = this.db.get<Row>(SQL.supersede, id, version, record.id, this.clock.iso());
+        if (!old) throw this.conflict(id);
+        return this.changed(toRecord(old), ['status'], false);
+      });
+      return { record, events: [...replaced, this.changed(record, ['added'], false)] };
     });
   }
 

@@ -90,8 +90,8 @@ export interface PreferenceStorePort {
   candidatesOf(runIds: readonly string[]): PreferenceRecord[];
   /** 带版本改（先到者为准）。 */
   update(id: string, expectedVersion: number, patch: PreferencePatch): Change<PreferenceRecord>;
-  /** 新的一条顶掉旧的：旧的改 superseded、superseded_by 指新的，同一个事务。 */
-  supersede(oldId: string, expectedVersion: number, input: NewPreference): Change<PreferenceRecord>;
+  /** 新的一条顶掉旧的（可以一次顶掉几条，比如时段重叠的几条通知规则）：旧的改 superseded、superseded_by 指新的，同一个事务；哪条版本不对整个不做。 */
+  supersede(olds: readonly Pick<PreferenceRecord, 'id' | 'version'>[], input: NewPreference): Change<PreferenceRecord>;
   /** 「这次先关掉」：几条各写自己的 skip_until，同一个事务。 */
   skip(entries: readonly { id: string; until: string }[]): PersistentEvent[];
   /** 真删。 */

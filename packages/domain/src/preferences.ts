@@ -160,6 +160,33 @@ export function quietRuleProblem(rule: unknown): string | null {
   return null;
 }
 
+const minutesOf = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+
+/** 两条通知规则每天的钟点有没有重叠：跨午夜的拆成两段比；「工作日」和「每天」总有共同的日子，只比钟点。 */
+export function quietOverlaps(a: QuietRule, b: QuietRule): boolean {
+  const spans = (r: QuietRule): [number, number][] => {
+    const [from, to] = [minutesOf(r.from), minutesOf(r.to)];
+    return from < to ? [[from, to]] : [[from, 1440], [0, to]];
+  };
+  return spans(a).some(([s1, e1]) => spans(b).some(([s2, e2]) => s1 < e2 && s2 < e1));
+}
+
+/**
+ * 新存一条通知规则时它顶掉哪些（「同一主题一条」是存的时候的事，监督 12-18 A3）：同一主题、同级同对象（同一个项目，或都是长期）、还生效的里，
+ * notify.quiet 只顶时段重叠的（不重叠的都留），notify.hold 顶掉旧的 hold。没有主题的不顶。
+ */
+export function rulesReplacedBy(next: Pick<PreferenceRecord, 'scope' | 'workspaceId' | 'topic' | 'rule'>, active: readonly PreferenceRecord[]): PreferenceRecord[] {
+  if (next.topic === null) return [];
+  return active.filter(
+    (p) =>
+      p.status === 'active' &&
+      p.topic === next.topic &&
+      p.scope === next.scope &&
+      p.workspaceId === next.workspaceId &&
+      (next.topic === 'notify.hold' || (quietRuleProblem(p.rule) === null && quietOverlaps(p.rule as QuietRule, next.rule as QuietRule))),
+  );
+}
+
 /**
  * 存之前宿主按认出来的字段重新拼规则（不把模型或页面给的对象原样落库，监督 12-18 B4）。
  * 对返回 { rule }，不对返回 { problem }。

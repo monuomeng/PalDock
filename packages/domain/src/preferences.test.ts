@@ -15,8 +15,10 @@ import {
   QUIET_PERIODS,
   quietRuleProblem,
   quietRulesText,
+  quietOverlaps,
   quietWindowAt,
   ruleFor,
+  rulesReplacedBy,
   skipEntries,
   withReplacedNote,
   type PreferenceContext,
@@ -213,6 +215,26 @@ describe('通知规则', () => {
   it('时段词和第一片待办认同一组', () => {
     expect(Object.keys(QUIET_PERIODS).sort()).toEqual([...PERIOD_WORDS].sort());
     expect(QUIET_PERIODS.夜里).toEqual({ from: '23:00', to: '07:00' });
+  });
+
+  it('存的时候顶掉谁：同主题、同级同对象、时段重叠的通知规则（跨午夜拆开比）；不重叠、别的项目、别的级都留；hold 顶旧 hold', () => {
+    expect(quietOverlaps(quiet('09:00', '12:00'), quiet('11:00', '13:00'))).toBe(true);
+    expect(quietOverlaps(quiet('09:00', '12:00'), quiet('12:00', '14:00'))).toBe(false);
+    expect(quietOverlaps(quiet('23:00', '07:00'), quiet('06:00', '09:00'))).toBe(true);
+    expect(quietOverlaps(quiet('23:00', '07:00'), quiet('07:00', '23:00'))).toBe(false);
+    expect(quietOverlaps(quiet('22:00', '02:00'), quiet('23:00', '01:00', { days: 'workday' }))).toBe(true);
+    const morning = quietPref(quiet('09:00', '12:00'));
+    const noon = quietPref(quiet('12:00', '14:00'));
+    const projectMorning = quietPref(quiet('09:00', '12:00'), { scope: 'project', workspaceId: 'A' });
+    const hold = pref('今天别催我', { kind: 'notify', topic: 'notify.hold', rule: { v: 1, what: 'reminders' } });
+    const list = [morning, noon, projectMorning, hold];
+    const ids = (next: Parameters<typeof rulesReplacedBy>[0]) => rulesReplacedBy(next, list).map((p) => p.id);
+    expect(ids({ scope: 'long', workspaceId: null, topic: 'notify.quiet', rule: quiet('10:00', '11:00', { tier: 'silent' }) })).toEqual([morning.id]);
+    expect(ids({ scope: 'long', workspaceId: null, topic: 'notify.quiet', rule: quiet('14:00', '16:00') })).toEqual([]);
+    expect(ids({ scope: 'project', workspaceId: 'A', topic: 'notify.quiet', rule: quiet('08:00', '13:00') })).toEqual([projectMorning.id]);
+    expect(ids({ scope: 'project', workspaceId: 'B', topic: 'notify.quiet', rule: quiet('08:00', '13:00') })).toEqual([]);
+    expect(ids({ scope: 'long', workspaceId: null, topic: 'notify.hold', rule: { v: 1, what: 'reminders' } })).toEqual([hold.id]);
+    expect(ids({ scope: 'long', workspaceId: null, topic: null, rule: null })).toEqual([]);
   });
 
   it('存之前按认出来的字段重新拼规则：多余的字段丢掉，不对的给原因（监督 12-18 B4）', () => {

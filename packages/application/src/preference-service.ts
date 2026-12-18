@@ -1,6 +1,6 @@
 import type { MessageRecord, NewPreference, PersistentEvent, PreferenceChannel, PreferenceRecord, PreferenceScope, PreferenceToolArgs, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, oneLine, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, SCOPE_LABEL, type PreferenceCapture, type PreferencePlace } from '@paldock/domain';
+import { APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, oneLine, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, type PreferenceCapture, type PreferencePlace } from '@paldock/domain';
 import { HOST_SOURCE } from './stop-service.js';
 
 /**
@@ -66,9 +66,13 @@ export class PreferenceService {
     const capture = capturePreference(text, this.now(), place);
     if (!capture) return NOT_HANDLED;
     const channel: PreferenceChannel = by === 'feishu' || by === 'telegram' ? by : 'desk';
-    const record = this.create(this.fromCapture(capture, here.id, sessionId), { source: 'own_words', channel, sourceQuote: text.trim().slice(0, PREFERENCE_QUOTE_MAX), sourceMessageId: messageId });
-    this.store.audit.append('host', 'pref.add', record.id, 'ok');
-    const receipt = this.reply(sessionId, preferenceReceipt(capture, this.now()));
+    const input: NewPreference = { ...this.fromCapture(capture, here.id, sessionId), source: 'own_words', channel, sourceQuote: text.trim().slice(0, PREFERENCE_QUOTE_MAX), sourceMessageId: messageId };
+    // 通知规则：同级同对象时段重叠的旧规则（hold 是旧的 hold）由这条顶掉，回执点名
+    const replaced = rulesReplacedBy({ scope: input.scope, workspaceId: input.workspaceId ?? null, topic: input.topic ?? null, rule: input.rule ?? null }, this.store.preferences.active());
+    const record = replaced.length > 0 ? this.supersedeWith(replaced, input) : this.create(input);
+    this.store.audit.append('host', replaced.length > 0 ? 'pref.update' : 'pref.add', record.id, 'ok');
+    const named = replaced.length > 0 ? `原来的${replaced.map((p) => `「${p.text}」`).join('、')}不再算了，以这条为准。` : '';
+    const receipt = this.reply(sessionId, preferenceReceipt(capture, this.now()) + named);
     if (record.kind === 'personal') this.lastPersonalReceipt.set(sessionId, { messageId: receipt, prefId: record.id });
     return { handled: true, note: '宿主记下了偏好' };
   }
@@ -83,7 +87,7 @@ export class PreferenceService {
     const old = this.store.preferences.get(last.prefId);
     if (!old || old.status !== 'active' || old.kind !== 'personal') return NOT_HANDLED;
     // 改种类走「新的一条顶掉旧的」，原话和来源跟着新的走（监督 12-18 B7）
-    const record = this.supersedeWith(old, { ...this.copy(old), kind: 'style' });
+    const record = this.supersedeWith([old], { ...this.copy(old), kind: 'style' });
     this.lastPersonalReceipt.delete(sessionId);
     this.store.audit.append('host', 'pref.update', record.id, 'ok');
     this.reply(sessionId, `好，「${record.text}」所有项目也照做了（长期）。偏好页能改、暂停或删。`);
@@ -123,7 +127,7 @@ export class PreferenceService {
       return { saved: 'candidate', id: record.id, note: '记成候选，交付总结时一起问用户' };
     }
     const replaced = args.replaces ? this.replaceable(args.replaces, round) : undefined;
-    const record = replaced ? this.supersedeWith(replaced, base) : this.create(base);
+    const record = replaced ? this.supersedeWith([replaced], base) : this.create(base);
     this.store.audit.append('assistant', replaced ? 'pref.update' : 'pref.add', record.id, 'ok');
     const capture: PreferenceCapture = { scope, kind, text, topic: null, rule: null, validUntil: null, privateInProject: kind === 'personal' && !round.personal, touchesApproval: APPROVAL_WORDS.test(text) };
     const receipt = this.reply(round.sessionId, preferenceReceipt(capture, this.now()));
@@ -153,7 +157,7 @@ export class PreferenceService {
     }
     if (args.action === 'edit') {
       if (!args.text) throw new CodedError('bad_request', 'edit 要给新的文字');
-      const record = this.supersedeWith({ ...old, version: args.version }, { ...this.copy(old), text: oneLine(args.text), source: 'own_words', sourceMessageId: round.ownWords.id, sourceQuote: round.ownWords.body.slice(0, PREFERENCE_QUOTE_MAX) });
+      const record = this.supersedeWith([{ ...old, version: args.version }], { ...this.copy(old), text: oneLine(args.text), source: 'own_words', sourceMessageId: round.ownWords.id, sourceQuote: round.ownWords.body.slice(0, PREFERENCE_QUOTE_MAX) });
       this.store.audit.append('assistant', 'pref.update', record.id, 'ok');
       return { applied: true, note: `改好了：${record.text}` };
     }
@@ -214,8 +218,8 @@ export class PreferenceService {
     return change.record;
   }
 
-  private supersedeWith(old: Pick<PreferenceRecord, 'id' | 'version'>, input: NewPreference): PreferenceRecord {
-    const change = this.store.preferences.supersede(old.id, old.version, this.clean(input));
+  private supersedeWith(olds: readonly Pick<PreferenceRecord, 'id' | 'version'>[], input: NewPreference): PreferenceRecord {
+    const change = this.store.preferences.supersede(olds, this.clean(input));
     this.deps.publish(change.events);
     return change.record;
   }

@@ -376,6 +376,29 @@ describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
     expect(runtime.runs).toHaveLength(1);
   });
 
+  it('通知规则存的时候才「同主题一条」：时段重叠的新的顶掉旧的、回执点名，不重叠的都留；新的 hold 顶掉旧的（监督 12-18 A3）', async () => {
+    await boot();
+    const { session } = personalSession();
+    const say = async (text: string, n: number) => {
+      coordinator.send(session.sessionId, text, `say-${n}`);
+      await until(() => systemOf(session.sessionId).length, (k) => k === n, `第 ${n} 条回执`);
+      return systemOf(session.sessionId).at(-1)!;
+    };
+    await say('以后上午别打扰', 1);
+    expect(await say('以后中午别打扰', 2)).not.toContain('不再算');
+    const third = await say('以后工作日上午完全静音', 3);
+    expect(third).toMatch(/原来的「以后上午别打扰」不再算了，以这条为准。$/);
+    expect(prefs().map((p) => [p.text, p.status])).toEqual([
+      ['以后工作日上午完全静音', 'active'],
+      ['以后中午别打扰', 'active'],
+      ['以后上午别打扰', 'superseded'],
+    ]);
+    await say('今天别催我', 4);
+    expect(await say('这两天别催我', 5)).toMatch(/原来的「今天别催我」不再算了，以这条为准。$/);
+    expect(prefs().filter((p) => p.topic === 'notify.hold').map((p) => p.status)).toEqual(['active', 'superseded']);
+    expect(runtime.runs).toHaveLength(0);
+  });
+
   it('pref_save：本人这一轮、明确说法、原话逐字对上、没用过自己的工具 → 生效，回执宿主发', async () => {
     await boot();
     const { session } = personalSession();

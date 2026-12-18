@@ -55,11 +55,18 @@ describe('偏好（迁移 068，P5-04）', () => {
 
   it('顶掉：同一个事务，旧的 superseded 指新的；旧版本不对时新的也不留', () => {
     const { record: old } = store.preferences.create(long('汇报简短'));
-    const { record: next } = store.preferences.supersede(old.id, 1, long('汇报先给结论'));
+    const { record: next } = store.preferences.supersede([{ id: old.id, version: 1 }], long('汇报先给结论'));
     expect(store.preferences.get(old.id)).toMatchObject({ status: 'superseded', supersededBy: next.id, version: 2 });
     expect(store.preferences.active().map((p) => p.text)).toEqual(['汇报先给结论']);
-    expect(() => store.preferences.supersede(old.id, 1, long('又改了'))).toThrow(/刚被改过/);
+    expect(() => store.preferences.supersede([{ id: old.id, version: 1 }], long('又改了'))).toThrow(/刚被改过/);
     expect(store.preferences.all().map((p) => p.text)).toEqual(['汇报先给结论', '汇报简短']);
+    // 一次顶掉几条；其中一条版本不对，整个不做
+    const a = store.preferences.create(long('甲')).record;
+    const b = store.preferences.create(long('乙')).record;
+    expect(() => store.preferences.supersede([{ id: a.id, version: 1 }, { id: b.id, version: 9 }], long('丙'))).toThrow(/刚被改过/);
+    expect(store.preferences.get(a.id)!.status).toBe('active');
+    const c = store.preferences.supersede([a, b], long('丙')).record;
+    expect([a.id, b.id].map((id) => store.preferences.get(id)!.supersededBy)).toEqual([c.id, c.id]);
   });
 
   it('这次先关掉：几条各写自己的 skip_until；候选按轮取、按时间清；真删和全清', () => {
