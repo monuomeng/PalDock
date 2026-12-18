@@ -217,7 +217,8 @@ function remindCapture(p: RemindParts, now: Date, notify: 'me' | 'group'): Remin
     // 「每周四提前一天」说不清是每周三还是只提前这一次
     return advanceDays ? 'ambiguous' : { ...base, at: null, rule: when!.rule, plannedOn: null };
   }
-  if (!advanceDays) return { ...base, at: when!.at, rule: null, plannedOn: null };
+  // 只说了「今天」、缺省的 09:00 已过：不记一个已经过去的提醒时刻
+  if (!advanceDays) return when!.at <= now ? 'ambiguous' : { ...base, at: when!.at, rule: null, plannedOn: null };
   const at = advanceOf(when!.at, advanceDays);
   // 提前以后已经过了：不猜是不是今天马上提醒
   if (at <= now) return 'ambiguous';
@@ -276,7 +277,7 @@ const DONE = [
 const SNOOZE = /^(.+?)再提醒(?:我)?(?:一下|一次)?[。！!]?$/;
 const POSTPONE = /^(?:把)?(.+?)(?:推到|改到|延到|挪到|放到)(.+?)(?:再做|做)?[。！!]?$/;
 const PAUSE = /^(?:把)?(.+?)(?:先)?(?:暂缓|放一放|缓一缓|先不做)(?:吧)?[。！!]?$/;
-const FIRST = /^今天先(.+?)(?:吧)?[。！!]?$/;
+const FIRST = /^(?:我)?今天(?:我)?先(.+?)(?:吧)?[。！!]?$/;
 
 const cleanQuery = (q: string) => q.replace(EDGE, '').replace(/^(?:那件|这件|那个|这个)/, '').replace(/(?:那件事?|这件事?|那个|这个)$/, '').trim();
 
@@ -293,6 +294,8 @@ export function parseTodoCommand(raw: string, now: Date): TodoCommand | 'ambiguo
     const when = parseWhen(head, now);
     if (when === 'ambiguous') return when;
     if (when?.when.kind !== 'at' || when.end !== head.length) return null;
+    // 「X 今天再提醒」到这时缺省的时刻已过：说不准，交协调助手（不能记一个过去的时刻，更不能立刻响）
+    if (when.when.at <= now) return 'ambiguous';
     return withQuery({ op: 'snooze' as const, query: head.slice(0, when.start), at: when.when.at });
   }
   const postpone = POSTPONE.exec(text);

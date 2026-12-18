@@ -554,3 +554,22 @@ describe('监督 12-18 复审 53f9df3', () => {
     expect(lastSystem(personalSession)).toBe('好，「交报告」12 月 18 日（周五）09:00 再提醒你，截止没变。');
   });
 });
+
+describe('监督 12-18 复审 44832f8', () => {
+  it('1 只说了「今天」：九点以后说「记一下今天 X」也记成今天，「推到今天」也认；「提醒我今天 X」到这时说不准；早上八点照常', async () => {
+    const { say, todos, personal, personalSession, lastSystem, allTodos, setNow } = await setup();
+    setNow(new Date(2026, 11, 17, 15, 0));
+    expect(say(personalSession, '记一下今天交周报')).toEqual({ handled: true, note: '宿主记下了待办' });
+    expect(lastSystem(personalSession)).toBe('记下了：交周报，12 月 17 日（周四）做，没设提醒（记在个人待办）。不对就直接说。');
+    expect(todos.add('记一下今天去银行')).toEqual({ added: true, receipt: '记下了：去银行，12 月 17 日（周四）做，没设提醒（记在个人待办）。' });
+    expect(allTodos().map((t) => [t.title, t.plannedOn])).toEqual([['交周报', '2026-12-17'], ['去银行', '2026-12-17']]);
+    expect(say(personalSession, '提醒我今天去邮局')).toEqual({ handled: false });
+    const later = db().todos.create({ workspaceId: personal.id, title: '体检', source: 'desk', plannedOn: '2026-12-21' }, null).record;
+    say(personalSession, '把体检推到今天');
+    expect(db().todos.get(later.id)).toMatchObject({ status: 'postponed', plannedOn: '2026-12-17' });
+    expect(say(personalSession, '体检今天再提醒')).toEqual({ handled: false });
+    setNow(new Date(2026, 11, 18, 8, 0));
+    say(personalSession, '记一下今天交月报');
+    expect(allTodos().find((t) => t.title === '交月报')).toMatchObject({ plannedOn: '2026-12-18' });
+  });
+});

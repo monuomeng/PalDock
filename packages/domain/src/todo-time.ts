@@ -29,7 +29,10 @@ export function recurrenceProblem(rule: Recurrence): string | null {
   return null;
 }
 
-/** 解析出的一个时间说法。dayOnly：只说了哪天、没说几点（按缺省 09:00）。 */
+/**
+ * 解析出的一个时间说法。dayOnly：只说了哪天、没说几点（按缺省 09:00）。
+ * 只说了「今天」的，at 可能已经过了（几点说都算今天这一天）：要用时刻的地方（提醒、再提醒）自己挡掉。
+ */
 export type When = { kind: 'at'; at: Date; dayOnly: boolean } | { kind: 'recurring'; rule: Recurrence };
 
 export interface WhenMatch {
@@ -298,8 +301,9 @@ function resolve(m: RegExpMatchArray, now: Date): Result<When> | null {
     }
   }
   const result = atLocal(base.getFullYear(), base.getMonth(), base.getDate(), at.h, at.m);
-  // 说的是已经过去的时刻（今天上午九点，现在十点了）：不猜是不是说错了
-  if (result <= now) return 'ambiguous';
+  // 说的是已经过去的时刻（今天上午九点，现在十点了）：不猜是不是说错了。
+  // 只说了「今天」、没钟点也没时段的除外：说的是今天这一天（监督复审 44832f8）
+  if (result <= now) return c === undefined && !periodName && (day === '今天' || day === '今日') ? { kind: 'at', at: result, dayOnly: true } : 'ambiguous';
   return { kind: 'at', at: result, dayOnly: c === undefined && !periodName };
 }
 

@@ -270,3 +270,37 @@ describe('改待办的固定说法（零模型操作表）', () => {
     ['周报改到周五前', null],
   ])('「%s」不认 → %s', (text, want) => expect(cmd(text)).toBe(want));
 });
+
+describe('只说了「今天」（监督复审 44832f8）：几点说都是今天这一天；要用时刻的地方已过就说不准', () => {
+  const at = (h: number) => new Date(2026, 11, 17, h, 0);
+  const capture = (text: string, h: number) => brief(captureTodo(text, at(h)));
+  const command = (text: string, h: number) => {
+    const c = parseTodoCommand(text, at(h));
+    if (c === null || c === 'ambiguous') return c;
+    if (c.op === 'postpone') return `postpone | ${c.query} | ${c.to ?? '不定'}`;
+    if (c.op === 'snooze') return `snooze | ${c.query} | ${show(c.at)}`;
+    return c.op === 'first' ? `first | ${c.query}` : c.op;
+  };
+  it.each([
+    ['记一下今天交周报', 8, 'note | 交周报 | 计划 2026-12-17'],
+    ['记一下今天交周报', 15, 'note | 交周报 | 计划 2026-12-17'],
+    ['记一下今天去银行', 8, 'note | 去银行 | 计划 2026-12-17'],
+    ['记一下今天去银行', 15, 'note | 去银行 | 计划 2026-12-17'],
+    ['提醒我今天去银行', 8, 'remind | 去银行 | 12-17 09:00 | me'],
+    ['提醒我今天去银行', 15, 'ambiguous'],
+    ['今天提醒我交周报', 15, 'ambiguous'],
+    ['记一下今天下午交周报', 8, 'ambiguous'],
+    ['记一下今天下午交周报', 15, 'ambiguous'],
+    ['记一下今晚交周报', 8, 'ambiguous'],
+    ['记一下今晚交周报', 15, 'ambiguous'],
+  ])('「%s」%s 点 → %s', (text, h, want) => expect(capture(text, h)).toBe(want));
+
+  it.each([
+    ['把周报推到今天', 8, 'postpone | 周报 | 2026-12-17'],
+    ['把周报推到今天', 15, 'postpone | 周报 | 2026-12-17'],
+    ['周报今天再提醒', 8, 'snooze | 周报 | 12-17 09:00'],
+    ['周报今天再提醒', 15, 'ambiguous'],
+    ['我今天先做文档', 15, 'first | 做文档'],
+    ['今天我先做文档', 15, 'first | 做文档'],
+  ])('「%s」%s 点 → %s', (text, h, want) => expect(command(text, h)).toBe(want));
+});
