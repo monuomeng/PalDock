@@ -113,3 +113,4 @@
   - 结果出来之前不下结论（未核实）。如果普通删后原文还在，M1 的「删除是真删」要宿主自己补。
 - 1.0.8 / 1.0.9 的 CHANGELOG 没从这边读，钉在 1.0.7（方案定的）。
 - 垫片和 wheel 没在云端容器里执行过（这边的自动模式不让跑下载来的第三方包），只做了语法检查和读代码核对方法签名。第一次真正执行在 GitHub 的 Windows 机器上。
+- 第一次推（f6b67e0，run 50331925504）没走到「只列不跑」那一步：`actions/setup-node@v5` 默认开着按 package.json 的 packageManager 做缓存，去找 pnpm，这个 workflow 没装 pnpm，报 Unable to locate executable file: pnpm。没重跑；workflow 里加 `package-manager-cache: false`（监督线程补）。

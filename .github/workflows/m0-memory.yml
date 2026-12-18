@@ -26,6 +26,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+          # 这里不装 pnpm 也不装依赖（脚本只用 Node 自带的）；不关的话 setup-node 看到 package.json 的 packageManager 会去找 pnpm 做缓存，找不到就失败
+          package-manager-cache: false
 
       - name: 只列不跑：各条线的最新补丁版本和文件的 sha256
         run: node scripts/m0/fetch.mjs --list --out m0-out
