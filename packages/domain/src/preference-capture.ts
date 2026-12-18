@@ -205,3 +205,26 @@ export function preferenceReceipt(c: PreferenceCapture, now: Date): string {
     ...(c.touchesApproval ? [APPROVAL_NOTE] : []),
   ].join('');
 }
+
+// ---- 偏好页用的说法（和回执同一套）----
+
+/** 通知规则的一句话（偏好页「改时段」「加一条」由宿主按字段写这一句，也是存下的文字）。 */
+export function quietRuleText(rule: QuietRule): string {
+  // 跨午夜的工作日说法以「，」收尾，别的以空格收尾（和回执一样）
+  return `${ruleSpan(rule)}${rule.tier === 'silent' ? '完全静音' : '按安静工作处理'}`;
+}
+
+/** 通知规则那一行的说明（偏好页卡片上「时段：…」）。 */
+export function ruleDetail(topic: PreferenceTopic, rule: QuietRule | HoldRule): string {
+  if (topic === 'notify.hold') return '待办提醒先不弹，记在待办页，到期那天 09:00 合成一条告诉你；要你决定的事照常问';
+  const r = rule as QuietRule;
+  return `${ruleSpan(r).replace(/[，\s]+$/, '')}，${r.tier === 'silent' ? `什么都不弹，${r.to} 出摘要` : `要你决定的事和结果先不弹，所有项目的阻塞照样叫你，${r.to} 把压住的一起告诉你`}`;
+}
+
+/** 有效期：一直有效、到哪天为止、哪天结束（已过期）。 */
+export function validityText(validUntil: string | null, now: Date): string {
+  if (validUntil === null) return '一直有效';
+  const until = new Date(validUntil);
+  const last = dayText(dayBefore(until), now);
+  return until.getTime() > now.getTime() ? `到 ${last}为止` : `${last}结束，已过期`;
+}

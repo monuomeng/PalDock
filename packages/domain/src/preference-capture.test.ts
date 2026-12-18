@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { capturePreference, hasSecretValue, preferenceReceipt, type PreferencePlace } from './preference-capture.js';
+import { capturePreference, hasSecretValue, preferenceReceipt, quietRuleText, ruleDetail, validityText, type PreferencePlace } from './preference-capture.js';
 import { captureTodo } from './todo-capture.js';
 
 // 本机时区钉住；模块加载时就换（NOW 在加载时算）
@@ -158,5 +158,18 @@ describe('回执', () => {
     expect(receipt('以后上午别打扰', 'project')).toBe('记下了：每天 09:00–12:00 按安静工作处理（要你决定的事和结果先不弹，所有项目的阻塞照样叫你），12:00 把压住的一起告诉你（只管这个项目的事）。偏好页能改或删。');
     expect(receipt('今天别催我')).toBe('好，今天（12 月 18 日，周五）不催你：待办提醒先不弹，记在待办页，明天 09:00 把今天压住的合成一条告诉你。要你决定的事照常问。');
     expect(receipt('这两天别提醒我待办')).toBe('好，到 12 月 19 日（周六）为止不催你：待办提醒先不弹，记在待办页，12 月 20 日（周日）09:00 把这几天压住的合成一条告诉你。要你决定的事照常问。');
+  });
+});
+
+describe('偏好页的说法', () => {
+  it('通知规则的一句话和说明、有效期', () => {
+    const rule = (from: string, to: string, days: 'every' | 'workday', tier: 'quiet' | 'silent') => ({ v: 1 as const, from, to, days, tier });
+    expect(quietRuleText(rule('09:00', '12:00', 'workday', 'quiet'))).toBe('每周一到周五 09:00–12:00 按安静工作处理');
+    expect(quietRuleText(rule('23:00', '07:00', 'every', 'silent'))).toBe('每天 23:00 到第二天 07:00 完全静音');
+    expect(quietRuleText(rule('23:00', '07:00', 'workday', 'silent'))).toBe('周一到周五每天 23:00 到第二天 07:00，周五夜里算，周日夜里不算，完全静音');
+    expect(ruleDetail('notify.quiet', rule('14:00', '16:00', 'every', 'quiet'))).toBe('每天 14:00–16:00，要你决定的事和结果先不弹，所有项目的阻塞照样叫你，16:00 把压住的一起告诉你');
+    expect(validityText(null, NOW)).toBe('一直有效');
+    expect(validityText(new Date(2026, 11, 19).toISOString(), NOW)).toBe('到 12 月 18 日（周五）为止');
+    expect(validityText(new Date(2026, 11, 18).toISOString(), NOW)).toBe('12 月 17 日（周四）结束，已过期');
   });
 });

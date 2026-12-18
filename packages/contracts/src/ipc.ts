@@ -24,6 +24,7 @@ import { AgentModel, AgentRole, ApprovalDecision, AttentionKind, Executor, Remot
 import type { ExternalClientRecord } from './external.js';
 import type { HostedProcessView } from './hosted.js';
 import { TODO_ACTIONS, type TodoBoard, type TodoOfProject, type TodoOfTask } from './todos.js';
+import { PREFERENCE_PAGE_ACTIONS, type PreferencePage } from './preferences.js';
 
 /** 使用者档案的长度上限（每个新会话都带上）。按 UTF-16 码元算，汉字一个算一个。 */
 export const PROFILE_MAX_CHARS = 4000;
@@ -170,6 +171,24 @@ export const CommandArgs = {
   'todo.ofProject': z.object({ workspaceId: Id }),
   /** 交办：从一条待办在某个项目里起任务（走建任务的同一个入口），记下关联。 */
   'todo.delegate': z.object({ todoId: Id, expectedVersion: Version, workspaceId: Id, goal: z.string().trim().min(1).max(8000), idempotencyKey: z.string().min(8).max(100) }),
+  /** 偏好页（P5-04）：filter = all / personal / 项目的工作区编号。 */
+  'pref.page': z.object({ filter: z.string().min(1).max(100) }),
+  /** 偏好页上你本人点的：暂停、恢复、删、候选确认 / 不要、私事「所有项目也用」。 */
+  'pref.act': z.object({ id: Id, expectedVersion: Version, action: z.enum(PREFERENCE_PAGE_ACTIONS) }),
+  /** 改字（新的一条顶掉旧的）；通知规则不走这里，走 pref.rule。 */
+  'pref.edit': z.object({ id: Id, expectedVersion: Version, text: z.string().trim().min(1).max(300, '一条偏好最多 300 字') }),
+  /** 改时段（带 id 和版本：新的一条顶掉那条）或加一条通知时段（不带 id：长期或某个项目）。说法由宿主按字段写。 */
+  'pref.rule': z
+    .object({
+      id: Id.optional(),
+      expectedVersion: Version.optional(),
+      workspaceId: Id.nullable().optional(),
+      from: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+      to: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+      days: z.enum(['every', 'workday']),
+      tier: z.enum(['quiet', 'silent']),
+    })
+    .refine((v) => (v.id === undefined) === (v.expectedVersion === undefined), { message: '改时段要带编号和版本' }),
   /** 合入集成分支冲突的节点交回开发助手：把集成分支最新提交合进节点 worktree（留冲突标记），回原会话处理。 */
   'merge.redo': z.object({ subtaskId: Id, expectedVersion: Version }),
   /** 要求更正后，已通过的这一步按现在的要求重新核对（决定 86，评估开关后）：先跑检查命令，再由审阅助手重审同一次交付。 */
@@ -412,6 +431,10 @@ export interface CommandResults {
   'usage.report': UsageReport;
   'usage.rework': ReworkReport;
   'todo.board': TodoBoard;
+  'pref.page': PreferencePage;
+  'pref.act': { receipt: string };
+  'pref.edit': { receipt: string };
+  'pref.rule': { receipt: string };
   'todo.add': { added: boolean; receipt: string };
   'todo.act': { receipt: string };
   'todo.delegate': { receipt: string; taskId: string };

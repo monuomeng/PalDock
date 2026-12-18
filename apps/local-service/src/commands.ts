@@ -1,4 +1,4 @@
-import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, MentionService, OutputService, RequirementReviewService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService, TodoService } from '@paldock/application';
+import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, MentionService, OutputService, RequirementReviewService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService, TodoService, PreferenceService } from '@paldock/application';
 import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contracts';
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
@@ -21,7 +21,7 @@ export function createHandlers(
   integration: IntegrationService,
   coordinator: CoordinatorService,
   recovery: RecoveryService,
-  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, todos: TodoService, info: ServiceInfo): Handlers {
+  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, todos: TodoService, preferences: PreferenceService, info: ServiceInfo): Handlers {
   return {
     'service.status': () => info,
     'service.diagnostics': () => diagnostics(info.dataRoot),
@@ -64,6 +64,10 @@ export function createHandlers(
     'todo.delegate': (args) => todos.delegate(args, (input) => tasks.createTask(input)),
     'todo.ofTask': ({ taskId }) => todos.ofTask(taskId),
     'todo.ofProject': ({ workspaceId }) => todos.ofProject(workspaceId),
+    'pref.page': ({ filter }) => preferences.page(filter),
+    'pref.act': ({ id, expectedVersion, action }) => preferences.act(id, expectedVersion, action),
+    'pref.edit': ({ id, expectedVersion, text }) => preferences.editText(id, expectedVersion, text),
+    'pref.rule': (input) => preferences.rule(input),
     'usage.report': (query) => tasks.usageReport(query),
     'usage.rework': (range) => tasks.reworkReport(range),
     'chat.sessions': ({ workspaceId }) => coordinator.sessions(workspaceId),

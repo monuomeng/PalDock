@@ -1,6 +1,7 @@
-import type { MessageRecord, NewPreference, PersistentEvent, PreferenceChannel, PreferenceRecord, PreferenceScope, PreferenceToolArgs, StorePort } from '@paldock/contracts';
+import type { MessageRecord, NewPreference, PersistentEvent, PreferenceChannel, PreferencePage, PreferencePageAction, PreferencePageItem, PreferenceRecord, PreferenceScope, PreferenceToolArgs, QuietRule, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, hasSecretValue, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, type PreferenceCapture, type PreferencePlace } from '@paldock/domain';
+import { APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, hasSecretValue, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
+import { personalSpaceOf } from './personal-space.js';
 import { HOST_SOURCE } from './stop-service.js';
 
 /**
@@ -32,6 +33,9 @@ const NOT_HANDLED: Handled = { handled: false };
 
 /** 没回的候选留几天。 */
 const CANDIDATE_DAYS = 7;
+
+const KIND_TEXT = { style: '说话风格', notify: '通知规则', project_rule: '项目规矩', personal: '私事' } as const;
+const CHANNEL_TEXT = { desk: '桌面', feishu: '飞书', telegram: 'Telegram' } as const;
 
 /** 一轮最多记几条候选（监督审 f35801d E9）。 */
 const CANDIDATES_PER_ROUND = 5;
@@ -261,6 +265,176 @@ export class PreferenceService {
     this.deps.publish(events);
     this.store.audit.append('user', 'pref.clear', 'preferences', `count:${count}`);
     return count;
+  }
+
+  // ---- 偏好页（你本人点的；版式监督 12-18 G1–G8）----
+
+  /**
+   * 偏好页：按 生效 / 暂停 / 候选 / 已替换 / 已过期 分组。filter 选了个人空间或某个项目时，「生效」只列那里主对话实际拿到的
+   * （effectivePreferences，顺序也照它），其余生效的放 notHere；「没发给助手」按所选的地方算，选「全部」时按每条自己的归属算。
+   */
+  page(filter: string): PreferencePage {
+    const now = this.now();
+    const personal = personalSpaceOf(this.store);
+    const workspaces = this.store.tasks.listWorkspaces();
+    const projects = workspaces.filter((w) => w.kind === 'project');
+    const nameOf = new Map(workspaces.map((w) => [w.id, w.name]));
+    const all = this.store.preferences.all();
+    const active = this.store.preferences.active();
+    const live = active.filter((p) => !this.expired(p));
+    const layers = new Map<string, Set<string>>();
+    /** 这个地方这一层没发出去的那几条。 */
+    const unsentAt = (ctx: PreferenceContext): Set<string> => {
+      const key = `${ctx.audience}|${ctx.workspaceId}|${ctx.sessionId}`;
+      let unsent = layers.get(key);
+      if (!unsent) layers.set(key, (unsent = new Set(layerPlan(effectivePreferences(active, ctx, now)).dropped.map((p) => p.id))));
+      return unsent;
+    };
+    const place = filter === 'all' ? undefined : filter === 'personal' ? personal : projects.find((w) => w.id === filter);
+    const here: PreferenceContext | undefined = place && { audience: place.kind === 'personal' ? 'personal' : 'project', workspaceId: place.id, sessionId: null };
+    const item = (p: PreferenceRecord): PreferencePageItem => this.pageItem(p, now, nameOf, !!(p.status === 'active' && !this.expired(p) && unsentAt(here ?? this.homeOf(p, personal?.id ?? null)).has(p.id)), all);
+    const reached = here ? effectivePreferences(active, here, now) : live;
+    const reachedIds = new Set(reached.map((p) => p.id));
+    return {
+      filter: place ? filter : 'all',
+      places: [...(personal ? [{ id: 'personal', name: '个人空间' }] : []), ...projects.map((w) => ({ id: w.id, name: w.name }))],
+      active: reached.map(item),
+      notHere: here ? live.filter((p) => !reachedIds.has(p.id)).map(item) : [],
+      paused: all.filter((p) => p.status === 'paused').map(item),
+      candidates: all.filter((p) => p.status === 'candidate').map(item),
+      superseded: all.filter((p) => p.status === 'superseded').map(item),
+      expired: active.filter((p) => this.expired(p)).map(item),
+    };
+  }
+
+  /** 偏好页上的按钮：暂停、恢复、删、候选确认 / 不要、私事「所有项目也用」。返回回执（页面底部显示）。 */
+  act(id: string, expectedVersion: number, action: PreferencePageAction): { receipt: string } {
+    const old = this.store.preferences.get(id);
+    if (!old) throw new CodedError('not_found', '这条偏好已经不在了');
+    if (old.version !== expectedVersion) throw new CodedError('conflict', '这条偏好刚被改过，页面已刷新，再点一次');
+    const audit = (what: string, target = old.id) => this.store.audit.append('user', what, target, 'ok');
+    switch (action) {
+      case 'delete':
+      case 'reject':
+        this.deps.publish(this.store.preferences.remove(old.id).events);
+        audit(action === 'reject' ? 'pref.reject' : 'pref.delete');
+        return { receipt: action === 'reject' ? `不记「${old.text}」。` : `删了「${old.text}」。删了找不回来。` };
+      case 'pause':
+      case 'resume': {
+        const from = action === 'pause' ? 'active' : 'paused';
+        if (old.status !== from) throw new CodedError('bad_request', action === 'pause' ? '只有生效的能暂停' : '只有暂停的能恢复');
+        this.deps.publish(this.store.preferences.update(old.id, old.version, { status: action === 'pause' ? 'paused' : 'active' }).events);
+        audit('pref.update');
+        return { receipt: action === 'pause' ? `「${old.text}」暂停了，恢复前不发给助手、也不管通知。` : `「${old.text}」恢复了。` };
+      }
+      case 'confirm': {
+        if (old.status !== 'candidate') throw new CodedError('bad_request', '这条已经不是候选了');
+        this.deps.publish(this.store.preferences.update(old.id, old.version, { status: 'active', source: 'confirmed' }).events);
+        audit('pref.confirm');
+        return { receipt: `记住了「${old.text}」（${this.whereOf(old, new Map(this.store.tasks.listWorkspaces().map((w) => [w.id, w.name])))}）。` };
+      }
+      case 'all_projects': {
+        if (old.kind !== 'personal' || old.status !== 'active') throw new CodedError('bad_request', '只有生效的私事能改成所有项目也用');
+        const record = this.supersedeWith([old], { ...this.copy(old), kind: 'style' });
+        audit('pref.update', record.id);
+        return { receipt: `好，「${record.text}」所有项目也照做了（长期）。` };
+      }
+    }
+  }
+
+  /** 偏好页改字：新的一条顶掉旧的（来源记成偏好页）。通知规则走 rule()。 */
+  editText(id: string, expectedVersion: number, text: string): { receipt: string } {
+    const old = this.store.preferences.get(id);
+    if (!old) throw new CodedError('not_found', '这条偏好已经不在了');
+    if (old.version !== expectedVersion) throw new CodedError('conflict', '这条偏好刚被改过，页面已刷新，再改一次');
+    if (old.topic !== null) throw new CodedError('bad_request', '通知规则改时段，不改字');
+    if (!(old.status === 'active' || old.status === 'paused' || old.status === 'candidate') || this.expired(old)) throw new CodedError('bad_request', '已替换、已过期的不能改');
+    const next = oneLine(text);
+    if (NOTIFY_WORDS.test(next)) throw new CodedError('bad_request', '别打扰、静音这类请加一条通知时段');
+    if (hasSecretValue(next)) throw new CodedError('bad_request', SECRET_RECEIPT);
+    const record = this.supersedeWith([old], { ...this.copy(old), status: old.status === 'paused' ? 'paused' : 'active', text: next, source: 'settings', channel: null, sourceQuote: null, sourceMessageId: null });
+    this.store.audit.append('user', 'pref.update', record.id, 'ok');
+    return { receipt: `改好了：「${record.text}」（原来是「${old.text}」）。` };
+  }
+
+  /**
+   * 改时段（带 id：新的一条顶掉那条）或加一条通知时段（workspaceId 空 = 长期，否则那个项目）。
+   * 说法由宿主按字段写；同级同对象时段重叠的别的规则也一起顶掉，回执点名（和你在对话里说的一样）。
+   */
+  rule(input: { id?: string | undefined; expectedVersion?: number | undefined; workspaceId?: string | null | undefined; from: string; to: string; days: QuietRule['days']; tier: QuietRule['tier'] }): { receipt: string } {
+    const built = ruleFor('notify.quiet', { v: 1, from: input.from, to: input.to, days: input.days, tier: input.tier });
+    if ('problem' in built) throw new CodedError('bad_request', built.problem);
+    const rule = built.rule as QuietRule;
+    const old = input.id ? this.store.preferences.get(input.id) : undefined;
+    if (input.id && !old) throw new CodedError('not_found', '这条偏好已经不在了');
+    if (old && old.version !== input.expectedVersion) throw new CodedError('conflict', '这条偏好刚被改过，页面已刷新，再改一次');
+    if (old && (old.topic !== 'notify.quiet' || (old.status !== 'active' && old.status !== 'paused'))) throw new CodedError('bad_request', '只有生效或暂停的通知时段能改');
+    const workspaceId = old ? old.workspaceId : (input.workspaceId ?? null);
+    if (workspaceId !== null && this.store.tasks.getWorkspace(workspaceId)?.kind !== 'project') throw new CodedError('bad_request', '通知时段只能加在长期或某个项目上');
+    const scope: PreferenceScope = workspaceId === null ? 'long' : 'project';
+    const next: NewPreference = { scope, kind: 'notify', topic: 'notify.quiet', rule, text: quietRuleText(rule), status: 'active', source: 'settings', workspaceId };
+    const overlapping = rulesReplacedBy({ scope, workspaceId, topic: 'notify.quiet', rule }, this.store.preferences.active(), this.now()).filter((p) => p.id !== old?.id);
+    const olds = [...(old ? [old] : []), ...overlapping];
+    const record = olds.length ? this.supersedeWith(olds, next) : this.create(next);
+    this.store.audit.append('user', old ? 'pref.update' : 'pref.add', record.id, 'ok');
+    const where = workspaceId ? `（只管项目「${this.store.tasks.getWorkspace(workspaceId)!.name}」的事）` : '';
+    const named = overlapping.length ? `原来的${overlapping.map((p) => `「${p.text}」`).join('、')}和它时段重叠，不再算了。` : '';
+    return { receipt: `${old ? '改好了' : '加好了'}：${record.text}${where}。${named}` };
+  }
+
+  /** 一条在哪一层发给助手（选「全部」时算「没发给助手」用）：长期和私事按个人空间，项目级按那个项目，会话级按那个对话。 */
+  private homeOf(p: PreferenceRecord, personalId: string | null): PreferenceContext {
+    if (p.scope === 'session' && p.sessionId) {
+      const session = this.store.coordinator.getMainSession(p.sessionId);
+      const group = this.store.channels.conversationOfMainSession(p.sessionId)?.kind === 'group';
+      const kind = session && this.store.tasks.getWorkspace(session.workspaceId)?.kind;
+      return { audience: group ? 'group' : kind === 'personal' ? 'personal' : 'project', workspaceId: session?.workspaceId ?? null, sessionId: p.sessionId };
+    }
+    if (p.scope === 'project') return { audience: 'project', workspaceId: p.workspaceId, sessionId: null };
+    return { audience: 'personal', workspaceId: personalId, sessionId: null };
+  }
+
+  private whereOf(p: PreferenceRecord, nameOf: ReadonlyMap<string, string>): string {
+    if (p.kind === 'personal') return '只在个人空间用';
+    if (p.scope === 'long') return '所有项目和个人空间';
+    if (p.scope === 'project') return `项目「${nameOf.get(p.workspaceId ?? '') ?? '已删除的项目'}」`;
+    return `对话「${(p.sessionId && this.store.coordinator.getMainSession(p.sessionId)?.title) || '已删除的对话'}」`;
+  }
+
+  private pageItem(p: PreferenceRecord, now: Date, nameOf: ReadonlyMap<string, string>, notSent: boolean, all: readonly PreferenceRecord[]): PreferencePageItem {
+    const expired = this.expired(p);
+    const replacedBy = p.supersededBy ? (all.find((q) => q.id === p.supersededBy)?.text ?? null) : null;
+    const how = p.source === 'own_words' ? (p.sourceRunId ? '助手按你这句话记的' : '你说的') : p.source === 'settings' ? '你在偏好页加的' : p.source === 'confirmed' ? '你确认过的候选' : '助手从你的说法里猜的';
+    const where = this.whereOf(p, nameOf);
+    const daysLeft = Math.max(0, CANDIDATE_DAYS - Math.floor((now.getTime() - Date.parse(p.createdAt)) / 86_400_000));
+    return {
+      id: p.id,
+      version: p.version,
+      scope: p.scope,
+      kind: p.kind,
+      status: p.status,
+      scopeText: SCOPE_LABEL[p.scope],
+      kindText: KIND_TEXT[p.kind],
+      text: p.text,
+      where,
+      source: {
+        quote: p.sourceQuote,
+        how,
+        channelText: p.channel ? CHANNEL_TEXT[p.channel] : null,
+        at: p.createdAt,
+        sessionId: p.sourceMessageId !== null ? (this.store.messages.get(p.sourceMessageId)?.sessionId ?? null) : null,
+        messageId: p.sourceMessageId,
+      },
+      validity: validityText(p.validUntil, now),
+      topic: p.topic,
+      rule: p.rule,
+      ruleText: p.topic && p.rule ? ruleDetail(p.topic, p.rule) : null,
+      notSent,
+      replacedBy,
+      candidate: p.status === 'candidate' ? { becomes: where, daysLeft } : null,
+      canAllProjects: p.kind === 'personal' && p.status === 'active' && !expired,
+      canEditText: p.topic === null && (p.status === 'active' || p.status === 'paused' || p.status === 'candidate') && !expired,
+    };
   }
 
   // ---- 内部 ----

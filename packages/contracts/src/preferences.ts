@@ -101,3 +101,58 @@ export interface PreferenceStorePort {
   /** 清除个人数据：全部偏好真删，同上。 */
   removeAll(): { count: number; events: PersistentEvent[] };
 }
+
+// ---- 偏好页（设置里一页，P5-04；版式监督 12-18 G1–G8）----
+
+/** 偏好页的筛选：全部、个人空间、某个项目（工作区编号）。 */
+export type PreferencePageFilter = 'all' | 'personal' | string;
+
+export interface PreferencePageItem {
+  id: string;
+  version: number;
+  scope: PreferenceScope;
+  kind: PreferenceKind;
+  status: PreferenceStatus;
+  /** 「会话」「项目」「长期」。 */
+  scopeText: string;
+  /** 「说话风格」「通知规则」「项目规矩」「私事」。 */
+  kindText: string;
+  text: string;
+  /** 用在哪：「所有项目和个人空间」「只在个人空间」「项目「R」」「对话「…」」。 */
+  where: string;
+  /** 来源一行：原话（推断的写依据）、谁记的、渠道、时间；能跳回那个对话时带对话编号。 */
+  source: { quote: string | null; how: string; channelText: string | null; at: string; sessionId: string | null; messageId: number | null };
+  /** 「一直有效」「到 12 月 18 日（周五）为止」「12 月 17 日 24:00 到期」。 */
+  validity: string;
+  /** 通知规则：字段和宿主写的时段说法。 */
+  topic: PreferenceTopic | null;
+  rule: QuietRule | HoldRule | null;
+  ruleText: string | null;
+  /** 这一条在所选的地方（选「全部」时按它自己的归属）因为合起来超过上限没发给助手。 */
+  notSent: boolean;
+  /** 已替换的：被哪条顶掉。 */
+  replacedBy: string | null;
+  /** 候选：确认后记成什么范围、还剩几天。 */
+  candidate: { becomes: string; daysLeft: number } | null;
+  /** 能不能「所有项目也用」（私事）。 */
+  canAllProjects: boolean;
+  /** 能不能改字（有主题的走「改时段」）。 */
+  canEditText: boolean;
+}
+
+export interface PreferencePage {
+  filter: PreferencePageFilter;
+  /** 筛选的选项：个人空间和各项目。 */
+  places: { id: string; name: string }[];
+  /** 生效的（选了某个地方时只列那里主对话实际拿到的，顺序照注入的顺序）。 */
+  active: PreferencePageItem[];
+  /** 选了某个地方时，生效但在那里不用的（私事、别的项目、别的对话）。 */
+  notHere: PreferencePageItem[];
+  paused: PreferencePageItem[];
+  candidates: PreferencePageItem[];
+  superseded: PreferencePageItem[];
+  expired: PreferencePageItem[];
+}
+
+export const PREFERENCE_PAGE_ACTIONS = ['pause', 'resume', 'delete', 'confirm', 'reject', 'all_projects'] as const;
+export type PreferencePageAction = (typeof PREFERENCE_PAGE_ACTIONS)[number];
