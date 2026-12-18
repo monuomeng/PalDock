@@ -5,6 +5,7 @@ import { checkFailedText, gateAfterReview, gateAfterWork, P1_DEFAULTS, REASON, r
 import { commandLine, hostedGate, type HostedGate } from './hosted-processes.js';
 import { outputTail, readCheckOutput } from './check-output.js';
 import { checkReworkPrompt, HANDOFF_NUDGE_PROMPT, hostedReviewBlock, reviewPrompt, reviewReworkPrompt } from './prompts.js';
+import { memberPreferenceBlock } from './preference-layer.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { unseenSince, waitingFor } from './requirement-change.js';
 import { basisOf } from './requirements.js';
@@ -196,7 +197,7 @@ export class ReviewGate {
       node,
       { commitSha: result.commitSha, baseCommit: subtask.baseCommit ?? 'HEAD', diffStat: result.diffStat, handoff: handoffOf(store, work.id) },
       // 验收依据在前、按它判；开工说明在后只作参考（AU-13）
-      [basisOf(store, task, subtask.id), this.deps.kickoff?.()?.reviewBlock(subtask), hostedReview(store.processes.ofRun(work.id))].filter(Boolean).join('\n\n'),
+      [basisOf(store, task, subtask.id), this.deps.kickoff?.()?.reviewBlock(subtask), hostedReview(store.processes.ofRun(work.id)), memberPreferenceBlock(store, task.workspaceId)].filter(Boolean).join('\n\n'),
     );
     this.deps.supervisor.enqueue(subtask.id, { prompt, review: { sessionId: session.id, role: REVIEWER } });
   }

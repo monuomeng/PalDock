@@ -47,12 +47,15 @@ export function planNodePrompt(
   upstream: readonly UpstreamHandoff[],
   basis?: string,
   kickoff?: string,
+  preferences?: string,
 ): string {
   const parts = [`你负责的子任务：${node.title}\n${node.goal}`];
   // 测试按你的原话验（AU-00）：和节点目标并列
   if (basis) parts.push(basis);
   // 开工会上的回答和开工说明（AU-13）：在验收依据后面，只作参考
   if (kickoff) parts.push(kickoff);
+  // 用户定的项目规矩（P5-04）：只有项目规矩这一种，没有就不出现
+  if (preferences) parts.push(preferences);
   if (node.paths.length > 0) parts.push(`相关路径：\n${node.paths.map((p) => `- ${p}`).join('\n')}`);
   if (upstream.length > 0) {
     const lines = upstream.map(
@@ -147,6 +150,8 @@ export interface WakeContext {
   askSummary: boolean;
   /** 个人空间那一轮（P5 待办）：宿主算的现在的本机时间，「2026-12-18（周五）14:30，本机时间」。 */
   now?: string;
+  /** 偏好那一层（P5-04，domain 的 preferenceLayer）：续用会话时和上次发的一样就不给；没有生效条目时不给。 */
+  preferences?: string;
 }
 
 const READ_ONLY_RULE = '- 你只读：可以看项目里的代码和文档，不修改、不提交任何文件。';
@@ -261,6 +266,7 @@ export function wakePrompt(ctx: WakeContext, budget = 24_000): string {
   const layers: string[] = [];
   if (ctx.now) layers.push(`现在：${ctx.now}`);
   layers.push(ctx.wake.trigger === 'user_message' ? `用户说：\n${ctx.wake.summary}` : `任务事件（不是用户的消息）：\n${ctx.wake.summary}\n请决定下一步：需要时提一个新计划（例如解决冲突的子任务），或用 notify_user 向用户汇报。`);
+  if (ctx.preferences) layers.push(ctx.preferences);
   if (ctx.askSummary) layers.push('这次结束前请调用 write_summary，写这个会话到目前为止的滚动摘要：目标、已定的事、进行中的任务、待用户决定的问题。');
   if (ctx.fresh?.summary) layers.push(`这个会话之前的摘要：\n${ctx.fresh.summary}`);
   if (ctx.fresh?.messages.length) layers.push(`最近的对话：\n${ctx.fresh.messages.map((m) => `${m.role === 'user' ? '用户' : m.role === 'system' ? 'PalDock' : '你'}：${m.body.slice(0, 1000)}`).join('\n')}`);

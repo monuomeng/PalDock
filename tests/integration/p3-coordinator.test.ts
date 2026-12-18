@@ -303,6 +303,47 @@ describe('协调助手主会话', () => {
     await waitIdle();
   });
 
+  it('偏好那一层（P5-04）：空表时提示词逐字不变；有了才出现、没变不重发；私事不进项目；都不生效了发一句', async () => {
+    await setup();
+    const long = (text: string, kind: 'style' | 'personal' = 'style') => store.preferences.create({ scope: 'long', kind, text, status: 'active', source: 'own_words' }).record;
+    say('第一句');
+    const first = await nthRun(1);
+    expect(first.request.prompt).not.toContain('你的偏好');
+    first.reply('好');
+    await waitIdle();
+
+    const brief = long('汇报简短');
+    long('周三下午看病', 'personal');
+    store.preferences.create({ scope: 'session', sessionId: session.sessionId, workspaceId: session.workspaceId, kind: 'style', text: '这个对话用英文回', status: 'active', source: 'own_words' });
+    say('第二句');
+    const second = await nthRun(2);
+    expect(second.request.prompt).toMatch(/^用户说：\n第二句\n\n你的偏好（级别从高到低/);
+    expect(second.request.prompt).toContain('- [会话] 这个对话用英文回\n- [长期] 汇报简短');
+    expect(second.request.prompt).not.toContain('看病');
+    second.reply('好');
+    await waitIdle();
+
+    say('第三句');
+    const third = await nthRun(3);
+    expect(third.request.prompt).toBe('用户说：\n第三句');
+    third.reply('好');
+    await waitIdle();
+
+    store.preferences.update(brief.id, 1, { status: 'paused' });
+    for (const p of store.preferences.active().filter((x) => x.scope === 'session')) store.preferences.remove(p.id);
+    say('第四句');
+    const fourth = await nthRun(4);
+    expect(fourth.request.prompt).toBe('用户说：\n第四句\n\n你的偏好：之前列给你的都不再生效，现在没有生效的偏好。');
+    fourth.reply('好');
+    await waitIdle();
+
+    say('第五句');
+    const fifth = await nthRun(5);
+    expect(fifth.request.prompt).toBe('用户说：\n第五句');
+    fifth.reply('好');
+    await waitIdle();
+  });
+
   it('会话列表（P4-10）：按项目列出全部会话，带最后一条消息、未读和在等你', async () => {
     await setup();
     const other = coordinator.newSession(session.workspaceId, '第二个');

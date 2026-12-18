@@ -10,6 +10,7 @@ import {
   type ConversationRecord,
   type ConversationDetail,
   type MainSessionRecord,
+  type WorkspaceRecord,
   type NoticeRecord,
   type SessionOverview,
   type PersistentEvent,
@@ -18,7 +19,7 @@ import {
   type UserActionRecord,
   type WakeRecord,
 } from '@paldock/contracts';
-import { isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, remoteChangeOf, runMachine, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
+import { effectivePreferences, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, preferenceLayer, PREFERENCES_CLEARED, remoteChangeOf, runMachine, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
@@ -139,6 +140,8 @@ export class CoordinatorService {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   /** 每个主会话上次发给协调助手的任务板（续用会话时没变就不重发）。 */
   private readonly lastBoard = new Map<string, string>();
+  /** 每个主会话上次发给协调助手的偏好那一层（P5-04，同任务板：续用会话时没变就不重发）。 */
+  private readonly lastPrefs = new Map<string, string>();
   /** 每个主会话上次用的工作模式（团队 / 单人和隔离方式）；变了就新开会话，换一套角色说明。 */
   private readonly lastMode = new Map<string, string>();
   private readonly batch: MicroBatch<string>;
@@ -983,6 +986,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const boardText = board.join('\n');
     const boardChanged = !threadId || this.lastBoard.get(session.sessionId) !== boardText;
     this.lastBoard.set(session.sessionId, boardText);
+    const preferences = this.preferenceLayerOf(session, project, threadId !== undefined);
     const question = this.deps.questionContext?.(session.sessionId, wake.messageId);
     // 开工会作答的唤醒：摘要只有一行，这里按库里的问题展开（AU-13）
     const summaryText = this.deps.kickoff?.()?.wakeDetail(wake.summary) ?? wake.summary;
@@ -993,6 +997,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
       board: boardChanged ? board : null,
       ...(threadId ? {} : { fresh: this.freshContext(session.sessionId, wake) }),
       askSummary,
+      ...(preferences ? { preferences } : {}),
       // 个人空间那一轮要记待办、算提醒时间：给它现在的本机时间（项目里不加，那边的提示词不变）
       ...(project.kind === 'personal' ? { now: nowText(new Date(this.now())) } : {}),
     });
@@ -1013,6 +1018,20 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const changed = await dirtyFiles(cwd).catch(() => []);
     if (changed.length === 0) return;
     this.deps.supervisor.enqueue(session.subtaskId, { prompt: soloReviewPrompt(cwd), review: { sessionId: session.sessionId, role: 'reviewer' }, wake: '单人模式改完后，PalDock 自动请审阅助手看一遍' });
+  }
+
+  /**
+   * 这一轮的偏好那一层（P5-04）：个人空间拿会话级和长期的全部种类，项目主对话拿会话、项目、长期（不含私事），
+   * 接着项目群的对话只拿风格和项目规矩。续用会话时和上次发的一样就不给；上次发过、现在一条都不生效了，发一句「都不再生效」。
+   */
+  private preferenceLayerOf(session: MainSessionRecord, project: WorkspaceRecord, reused: boolean): string | undefined {
+    const group = this.store.channels.conversationOfMainSession(session.sessionId)?.kind === 'group';
+    const audience = project.kind === 'personal' ? 'personal' : group ? 'group' : 'project';
+    const layer = preferenceLayer(effectivePreferences(this.store.preferences.active(), { audience, workspaceId: project.id, sessionId: session.sessionId }, new Date(this.now())));
+    const last = this.lastPrefs.get(session.sessionId);
+    this.lastPrefs.set(session.sessionId, layer);
+    if (reused && last === layer) return undefined;
+    return layer || (reused && last ? PREFERENCES_CLEARED : undefined);
   }
 
   /** 本项目任务板：本项目最近的 10 个任务（不含对话任务），每行一个。 */

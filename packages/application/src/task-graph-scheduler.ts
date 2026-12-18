@@ -2,6 +2,7 @@ import type { HostedProcessRecord, PersistentEvent, PlanNodeRecord, StorePort, S
 import { graphStep, taskMachine } from '@paldock/domain';
 import { tailLog } from '@paldock/platform';
 import { jobWakePrompt, planNodePrompt, type UpstreamHandoff } from './prompts.js';
+import { memberPreferenceBlock } from './preference-layer.js';
 import { waitingFor } from './requirement-change.js';
 import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
@@ -162,6 +163,6 @@ export class TaskGraphScheduler {
     // 测试助手按你的原话验（AU-00）；开过会的节点，会上的回答和开工说明跟在验收依据后面（AU-13）
     const basis = subtask.role === 'tester' ? basisOf(store, task, subtask.id) : undefined;
     const kickoff = this.deps.kickoff?.()?.workContext(subtask)?.block || undefined;
-    return planNodePrompt(task, node, upstreamOf(store, subtask), basis, kickoff);
+    return planNodePrompt(task, node, upstreamOf(store, subtask), basis, kickoff, memberPreferenceBlock(store, task.workspaceId));
   }
 }

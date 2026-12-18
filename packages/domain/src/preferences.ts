@@ -80,6 +80,9 @@ export function effectivePreferences(list: readonly PreferenceRecord[], ctx: Pre
 
 const LAYER_TITLE = '你的偏好（级别从高到低，上面的为准；和用户这一轮说的冲突时以这一轮为准。使用者档案算长期里最早的一条，项目说明算项目级里最早的一条）：';
 
+/** 续用会话里上次发过偏好、现在一条都不生效了（删了、暂停了、过期了）：发这一句，免得会话里还留着旧的照做。 */
+export const PREFERENCES_CLEARED = '你的偏好：之前列给你的都不再生效，现在没有生效的偏好。';
+
 /** 注入 wakePrompt 的那一层；没有生效条目时为空串（这一层不出现）。一条一行，行首标级别；超长从低级别往上丢。 */
 export function preferenceLayer(effective: readonly PreferenceRecord[]): string {
   if (effective.length === 0) return '';
