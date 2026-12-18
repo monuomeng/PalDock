@@ -6,8 +6,8 @@
     "sha256": "ea0b69f08fe2e8ad7386c0b01f57a3a49e4044ddb0c0faa5caf8c0c238dfe0f7"
   },
   "pythons": [
-    { "version": "3.12.10", "sha256": null },
-    { "version": null, "sha256": null }
+    { "version": "3.12.10", "sha256": "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3" },
+    { "version": "3.15.3", "sha256": "7a81e95e5d28752c0a22b3eb6511738ce22749c78d58785bcd41678477b1be50" }
   ],
   "lines": ["3.12", "3.13", "3.14", "3.15"]
 }

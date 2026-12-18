@@ -11,6 +11,8 @@ const args = process.argv.slice(2);
 const out = args[args.indexOf('--out') + 1] ?? 'm0-out';
 const pins = JSON.parse(readFileSync(new URL('./pins.json', import.meta.url), 'utf8'));
 const dl = join(out, 'dl');
+// Windows 自带的 tar（bsdtar）认 zip；写绝对路径：bash 步骤里 PATH 先找到的多半是 Git 带的 GNU tar，不认 zip
+const TAR = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
 
 function sizeOf(dir) {
   let bytes = 0;
@@ -31,9 +33,8 @@ for (const p of pins.pythons) {
   const rt = join(out, `rt-${p.version}`);
   const site = join(rt, 'site-packages');
   mkdirSync(site, { recursive: true });
-  // Windows 自带的 tar（bsdtar）认 zip
-  execFileSync('tar', ['-xf', join(dl, embedName(p.version)), '-C', rt]);
-  execFileSync('tar', ['-xf', join(dl, pins.octopMemory.file), '-C', site]);
+  execFileSync(TAR, ['-xf', join(dl, embedName(p.version)), '-C', rt]);
+  execFileSync(TAR, ['-xf', join(dl, pins.octopMemory.file), '-C', site]);
   // embeddable 只认 ._pth 里列的路径：加上 site-packages（不开 import site，不读用户目录）
   const pth = readdirSync(rt).find((n) => n.endsWith('._pth'));
   writeFileSync(join(rt, pth), `${readFileSync(join(rt, pth), 'utf8').trimEnd()}\nsite-packages\n`);

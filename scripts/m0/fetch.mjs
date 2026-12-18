@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // M0（P5-11）下载：只在 GitHub 的 Windows 机器上跑（workflow m0-memory.yml），不进产品，不花模型额度。
 //   node scripts/m0/fetch.mjs --list --out m0-out   只列不跑：列出 python.org 各条线有 Windows embeddable 的最新补丁版本，
-//                                                   下载 wheel 和两个解释器包，只打印文件名、大小、sha256，不解包、不执行
+//                                                   下载 wheel、pins 里的解释器和每条线最新的解释器包，只打印文件名、大小、sha256，不解包、不执行
 //   node scripts/m0/fetch.mjs --out m0-out          校验：pins.json 里两个解释器和 wheel 都写死了才下，sha256 对不上就失败
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -45,9 +45,11 @@ if (list) {
   for (const l of lines) console.log(`Python ${l.line}：有 Windows embeddable 的最新版本 ${l.newestEmbed ?? '没有'}`);
   const newest = [...lines].reverse().find((l) => l.newestEmbed)?.newestEmbed ?? null;
   const files = [await download(pins.octopMemory.url, pins.octopMemory.file, pins.octopMemory.sha256)];
-  for (const version of [...new Set([pins.pythons[0].version, newest].filter(Boolean))]) files.push(await download(embedUrl(version), embedName(version), null));
+  // 每条线最新的都下一份、打印哈希（换线时不用再列一次）；已经写死的照 pins 核对
+  const pinned = new Map(pins.pythons.map((p) => [p.version, p.sha256]));
+  for (const version of [...new Set([...pins.pythons.map((p) => p.version), ...lines.map((l) => l.newestEmbed)].filter(Boolean))]) files.push(await download(embedUrl(version), embedName(version), pinned.get(version) ?? null));
   writeFileSync(join(out, 'list.json'), JSON.stringify({ lines, newest, files }, null, 2));
-  process.exit(files[0].matches === false ? 1 : 0);
+  process.exit(files.some((f) => f.matches === false) ? 1 : 0);
 }
 
 const missing = pinsProblems(pins);

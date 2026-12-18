@@ -1,22 +1,21 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 纯 JS 脚本，没有类型声明
-import { casesProblems, cleanPath, containsText, embedUrl, pinsProblems, score, versionsOf } from '../../scripts/m0/m0-plan.mjs';
+import { casesProblems, childEnv, cleanPath, containsText, embedUrl, pinsProblems, score, versionsOf } from '../../scripts/m0/m0-plan.mjs';
 
 const json = (name: string) => JSON.parse(readFileSync(new URL(`../../scripts/m0/${name}`, import.meta.url), 'utf8'));
 
 describe('M0 钉版本', () => {
-  it('wheel 写死 1.0.7 和 sha256，两个解释器位置都在', () => {
+  it('wheel 写死 1.0.7，两个解释器写死到补丁号（3.12.10、3.15.3，监督 12-18 对过 python.org）', () => {
     const pins = json('pins.json');
     expect(pins.octopMemory.version).toBe('1.0.7');
     expect(pins.octopMemory.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(pins.octopMemory.url).toMatch(/^https:\/\/files\.pythonhosted\.org\//);
-    expect(pins.pythons).toHaveLength(2);
-    expect(pins.pythons[0].version).toBe('3.12.10');
+    expect(pins.pythons.map((p: { version: string }) => p.version)).toEqual(['3.12.10', '3.15.3']);
+    expect(pinsProblems(pins)).toEqual([]);
   });
 
-  it('第一次只列不跑：解释器的 sha256 还没写，校验模式会报缺', () => {
-    expect(pinsProblems(json('pins.json'))).toContain('第 1 个解释器的 sha256');
+  it('校验模式要的东西缺一样就报', () => {
     const full = { octopMemory: { sha256: 'a'.repeat(64) }, pythons: [{ version: '3.12.10', sha256: 'b'.repeat(64) }, { version: '3.14.2', sha256: 'c'.repeat(64) }] };
     expect(pinsProblems(full)).toEqual([]);
     expect(pinsProblems({ ...full, pythons: [{ version: '3.12', sha256: 'b'.repeat(64) }] })).toEqual(['第 1 个解释器的版本', '解释器要两个']);
@@ -81,6 +80,11 @@ describe('M0 小工具', () => {
     const bytes = Buffer.concat([Buffer.from([0, 1]), Buffer.from('记账本的导出按钮', 'utf8'), Buffer.from([2])]);
     expect(containsText(bytes, '导出按钮')).toBe(true);
     expect(containsText(bytes, '导入按钮')).toBe(false);
+  });
+
+  it('子进程的环境变量是白名单：只有 Windows 要的几样、清过的 PATH 和给定的目录', () => {
+    const source = { SystemRoot: 'C:\\Windows', windir: 'C:\\Windows', ComSpec: 'C:\\Windows\\system32\\cmd.exe', Path: 'C:\\Python312;C:\\Windows\\system32', PYTHONPATH: 'x', GITHUB_TOKEN: 'y', RUNNER_TEMP: 'z', NUMBER_OF_PROCESSORS: '4' };
+    expect(childEnv(source, { TEMP: 'T', TMP: 'T' })).toEqual({ SystemRoot: 'C:\\Windows', windir: 'C:\\Windows', COMSPEC: 'C:\\Windows\\system32\\cmd.exe', NUMBER_OF_PROCESSORS: '4', PATH: 'C:\\Windows\\system32', TEMP: 'T', TMP: 'T' });
   });
 
   it('PATH 里去掉系统 Python、py 启动器和应用商店别名', () => {

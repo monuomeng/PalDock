@@ -71,3 +71,13 @@ export function cleanPath(path, sep = ';') {
     .filter((d) => d && !/python|pypy|conda|hostedtoolcache[\\/]+python|windowsapps/i.test(d))
     .join(sep);
 }
+
+/** 子进程只拿 Windows 要的这几样（监督 12-18 R5）；PATH 另按 cleanPath 给。 */
+export const ENV_KEEP = ['SystemRoot', 'SystemDrive', 'windir', 'COMSPEC', 'PATHEXT', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE'];
+
+/** 白名单环境：ENV_KEEP 里有的照抄（Windows 上变量名不分大小写），PATH 去掉系统 Python，再盖上 extra（家目录、临时目录）。 */
+export function childEnv(source, extra) {
+  const pick = (name) => Object.entries(source).find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
+  const env = Object.fromEntries(ENV_KEEP.flatMap((k) => (pick(k) === undefined ? [] : [[k, pick(k)]])));
+  return { ...env, PATH: cleanPath(pick('PATH') ?? ''), ...extra };
+}

@@ -114,3 +114,8 @@
 - 1.0.8 / 1.0.9 的 CHANGELOG 没从这边读，钉在 1.0.7（方案定的）。
 - 垫片和 wheel 没在云端容器里执行过（这边的自动模式不让跑下载来的第三方包），只做了语法检查和读代码核对方法签名。第一次真正执行在 GitHub 的 Windows 机器上。
 - 第一次推（f6b67e0，run 50331925504）没走到「只列不跑」那一步：`actions/setup-node@v5` 默认开着按 package.json 的 packageManager 做缓存，去找 pnpm，这个 workflow 没装 pnpm，报 Unable to locate executable file: pnpm。没重跑；workflow 里加 `package-manager-cache: false`（监督线程补）。
+- 只列不跑（5a2f089，run 50332302983）列出来的：3.12 线有 embeddable 的最新是 3.12.10，3.13 是 3.13.17，3.14 是 3.14.11，3.15 是 3.15.3；wheel 455,414 字节，和 pins 一致。
+  - pins 写死 3.12.10（11,133,606 字节）和 3.15.3（13,724,207 字节）。两个 sha256 都交叉核对过（监督线程从 python.org 另走一条路，和 runner 下载的一致）：3.15.3 对发布接口给的 sha256 和大小；3.12.10 的发布接口只给 MD5 和大小，sha256 对的是它的 SBOM（embed zip 的 .spdx.json 里 CPython 那个包的 checksum）。
+  - 备用 3.13.17 只在 3.15.3 跑不过时再用，不进 pins（它的 sha256 只有一条路读到，没在 runner 上下过）。
+- 真量之前按监督审查改的五处：tar 写 `%SystemRoot%\System32\tar.exe` 绝对路径（bash 里 PATH 先找到的多半是 Git 带的 GNU tar，不认 zip，未核实）；检索和上游桥对照分开记，桥出错不冲掉检索分数；每量完一项就写一次 result.json 和 summary.md，每个子进程有硬超时（垫片 2 分钟、检索那几个 10 分钟、上游桥 2 分钟、同步起的 1 分钟），到点 SIGKILL 记进 timeouts；子进程输出按 UTF-8 解码再拼；子进程环境变量改成白名单（SystemRoot、SystemDrive、windir、COMSPEC、PATHEXT、NUMBER_OF_PROCESSORS、PROCESSOR_ARCHITECTURE，加清过的 PATH 和中文家目录、临时目录）。
+  - run.mjs 的 JS 流程在容器里用一个我自己写的假 python.exe（node 脚本，照垫片和桥的协议回话，不碰上游代码）走过一遍，七项都写出了结果；真结果只在 runner 上出。

@@ -6,7 +6,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { cleanPath, containsText, score } from './m0-plan.mjs';
+import { childEnv, containsText, score } from './m0-plan.mjs';
 
 const args = process.argv.slice(2);
 const out = resolve(args[args.indexOf('--out') + 1] ?? 'm0-out');
@@ -15,17 +15,38 @@ const { memories, cases } = JSON.parse(readFileSync(new URL('./cases.json', impo
 
 // 带中文的家目录、数据目录（runner 的真实用户名改不了，只验目录）
 const base = join(process.env.RUNNER_TEMP ?? tmpdir(), 'm0-中文', '用户甲');
-const env = { ...process.env, PATH: cleanPath(process.env.PATH ?? process.env.Path ?? ''), USERPROFILE: join(base, '家'), HOME: join(base, '家'), APPDATA: join(base, '家', 'Roaming'), LOCALAPPDATA: join(base, '家', 'Local'), TEMP: join(base, '临时'), TMP: join(base, '临时') };
-delete env.Path;
-for (const k of Object.keys(env)) if (/^(PYTHON|VIRTUAL_ENV|CONDA)/i.test(k)) delete env[k];
+// 子进程的环境变量是白名单（R5）：上游代码只拿到 Windows 要的那几样，PYTHON*、VIRTUAL_ENV、CONDA* 这些本来就不在里面
+const env = childEnv(process.env, { USERPROFILE: join(base, '家'), HOME: join(base, '家'), APPDATA: join(base, '家', 'Roaming'), LOCALAPPDATA: join(base, '家', 'Local'), TEMP: join(base, '临时'), TMP: join(base, '临时') });
 for (const d of [env.APPDATA, env.LOCALAPPDATA, env.TEMP]) mkdirSync(d, { recursive: true });
 
-/** 系统里还找不找得到 Python（where 找不到时退出码非 0）。 */
-const where = (name) => spawnSync('where', [name], { env, encoding: 'utf8' });
+// 结果每量完一项就写一次（R3）：哪个子进程卡住、job 到 30 分钟被停，前面量到的都还在
+const report = { at: new Date().toISOString(), clean: null, runtimes: [], timeouts: [] };
+function save() {
+  writeFileSync(join(out, 'result.json'), JSON.stringify(report, null, 2));
+  writeFileSync(join(out, 'summary.md'), summary(report));
+}
 
-/** 起一个垫片进程；send 发一行请求等对应的回答。 */
-function shim(rt, db, ns, extra = []) {
+/** 子进程的硬超时（R3）：到点 SIGKILL，记进 report.timeouts。 */
+function watch(child, what, ms) {
+  const timer = setTimeout(() => {
+    report.timeouts.push({ what, ms });
+    child.kill('SIGKILL');
+  }, ms);
+  child.on('exit', () => clearTimeout(timer));
+}
+/** 同步起的子进程（spawnSync / execFileSync）：到点 SIGKILL。 */
+const SYNC = { env, timeout: 60_000, killSignal: 'SIGKILL' };
+
+/** 系统里还找不找得到 Python（where 找不到时退出码非 0）。 */
+const where = (name) => spawnSync('where', [name], { ...SYNC, encoding: 'utf8' });
+
+/** 起一个垫片进程；send 发一行请求等对应的回答。limitMs：这个进程最多活多久，到点杀掉。 */
+function shim(rt, db, ns, extra = [], limitMs = 120_000) {
   const child = spawn(join(rt.dir, 'python.exe'), ['-I', '-X', 'utf8', join(rt.dir, 'shim.py'), '--db', db, '--namespace', ns, ...extra], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  watch(child, `垫片 ${rt.python} ${ns} ${db.split(/[\\/]/).at(-2)}`, limitMs);
+  // 中文字可能被切在两块数据之间：按 UTF-8 解码后再拼（R4）
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
   const waiting = new Map();
   let buf = '';
   let id = 0;
@@ -41,6 +62,7 @@ function shim(rt, db, ns, extra = []) {
     }
   });
   const exited = new Promise((r) => child.on('exit', r));
+  child.on('exit', () => waiting.forEach((done) => done({ error: '进程已退出' })));
   const send = (method, params = {}) =>
     new Promise((ok, fail) => {
       const n = ++id;
@@ -118,7 +140,7 @@ async function residue(rt) {
   };
   const plain = await run('residue', []);
   const secure = await run('residue-secure', ['--secure-delete']);
-  execFileSync(join(rt.dir, 'python.exe'), ['-I', '-c', 'import sqlite3,sys;c=sqlite3.connect(sys.argv[1]);c.execute("PRAGMA wal_checkpoint(TRUNCATE)");c.execute("VACUUM");c.close()', plain.db], { env });
+  execFileSync(join(rt.dir, 'python.exe'), ['-I', '-c', 'import sqlite3,sys;c=sqlite3.connect(sys.argv[1]);c.execute("PRAGMA wal_checkpoint(TRUNCATE)");c.execute("VACUUM");c.close()', plain.db], SYNC);
   const vacuumFound = fileBytes(plain.db).some((b) => containsText(b, marker));
   return { plain: { stillRecalled: plain.stillRecalled, bytesFound: plain.bytesFound }, secureDelete: { stillRecalled: secure.stillRecalled, bytesFound: secure.bytesFound }, afterVacuum: { bytesFound: vacuumFound } };
 }
@@ -130,7 +152,7 @@ async function retrieval(rt) {
   const results = {};
   const shimSearch = {};
   for (const space of ['A', 'B', 'P']) {
-    const s = shim(rt, db, `space_${space}`);
+    const s = shim(rt, db, `space_${space}`, [], 600_000);
     const nodes = new Map();
     for (const m of memories.filter((x) => x.space === space && !later.has(x.id))) nodes.set(m.id, await s.send('save', { text: m.text, kind: m.kind }));
     const text = new Map(memories.map((m) => [m.id, m]));
@@ -150,10 +172,12 @@ async function retrieval(rt) {
 /** 上游 bridge 只作对照：--probe 的一行；同一个库上 memory_search 前 3 条和垫片的 search 是否一样。 */
 async function bridge(rt, db, shimSearch) {
   const py = join(rt.dir, 'python.exe');
-  const probe = spawnSync(py, ['-I', '-X', 'utf8', '-m', 'octop_memory.adapters.bridge.server', '--probe'], { env, encoding: 'utf8' });
+  const probe = spawnSync(py, ['-I', '-X', 'utf8', '-m', 'octop_memory.adapters.bridge.server', '--probe'], { ...SYNC, encoding: 'utf8' });
   const compare = [];
   for (const space of ['A', 'B', 'P']) {
     const child = spawn(py, ['-I', '-X', 'utf8', '-m', 'octop_memory.adapters.bridge.server', '--namespace', `space_${space}`, '--db-path', db, '--log-level', 'error'], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+    watch(child, `上游桥 ${rt.python} space_${space}`, 120_000);
+    child.stdout.setEncoding('utf8');
     const lines = [];
     let buf = '';
     child.stdout.on('data', (d) => {
@@ -171,47 +195,67 @@ async function bridge(rt, db, shimSearch) {
       compare.push({ id: c.id, shim: shimSearch[c.id], bridgeError: reply?.error?.message ?? null, sameTexts: !reply?.error && shimSearch[c.id].every((t) => raw.includes(JSON.stringify(t).slice(1, -1))) });
     }
   }
-  return { probe: probe.stdout.trim(), probeExit: probe.status, same: compare.filter((c) => c.sameTexts).length, of: compare.length, differ: compare.filter((c) => !c.sameTexts) };
+  return { probe: (probe.stdout ?? '').trim(), probeExit: probe.status, probeError: probe.error?.code ?? null, same: compare.filter((c) => c.sameTexts).length, of: compare.length, differ: compare.filter((c) => !c.sameTexts) };
 }
 
-const report = { at: new Date().toISOString(), clean: { wherePython: where('python').status !== 0 ? '找不到' : '找得到', wherePy: where('py').status !== 0 ? '找不到' : '找得到' }, runtimes: [] };
+const mb = (b) => (b / 1048576).toFixed(1);
+function summary(report) {
+  const clean = report.cleanOk === undefined ? '还没量完' : report.cleanOk ? '是' : '否，结果不算';
+  const lines = [`# M0 结果（${report.at}）`, '', `环境干净：${clean}（where python：${report.clean?.wherePython ?? '-'}；where py：${report.clean?.wherePy ?? '-'}）`, ''];
+  if (report.timeouts.length) lines.push(`超时杀掉的子进程：${JSON.stringify(report.timeouts)}`, '');
+  for (const r of report.runtimes) {
+    const s = r.retrieval?.score;
+    lines.push(
+      `## Python ${r.python}`,
+      `- 体积：解开后 ${mb(r.size.bytes)} MB、${r.size.files} 个文件；下载包 ${mb(r.size.downloadBytes)} MB`,
+      `- 分发目录以外的 sys.path：${JSON.stringify(r.syspath)}`,
+      `- 启动：${!r.startup ? '没量' : (r.startup.error ?? `${JSON.stringify(r.startup.ms)} 毫秒，中位数 ${r.startup.median}；${JSON.stringify(r.startup.probe)}`)}`,
+      `- 杀进程重启：${JSON.stringify(r.killRestart)}`,
+      `- 删了还在不在：${JSON.stringify(r.residue)}`,
+      `- 中文检索：${s ? `前 3 条召回率 ${s.recall}，误召回 ${s.falseRecalls}，原样能用：${s.usableAsIs ? '是' : '否'}；分类 ${JSON.stringify(s.byCategory)}` : JSON.stringify(r.retrieval)}`,
+      `- 上游 bridge 对照：${!r.bridge ? '没跑' : r.bridge.error ? r.bridge.error : `--probe 退出码 ${r.bridge.probeExit}，${r.bridge.probe}；memory_search 和垫片一样 ${r.bridge.same}/${r.bridge.of}`}`,
+      '',
+    );
+  }
+  return lines.join('\n');
+}
+
+report.clean = { wherePython: where('python').status !== 0 ? '找不到' : '找得到', wherePy: where('py').status !== 0 ? '找不到' : '找得到' };
+save();
+const failed = (error) => ({ error: error.message.slice(0, 500) });
 for (const rt of runtimes) {
   const r = { python: rt.python, size: { bytes: rt.bytes, files: rt.files, downloadBytes: rt.downloadBytes } };
-  const steps = { syspath: async () => JSON.parse(execFileSync(join(rt.dir, 'python.exe'), ['-I', '-c', 'import json,sys;print(json.dumps(sys.path))'], { env, encoding: 'utf8' })).filter((p) => !resolve(p).toLowerCase().startsWith(resolve(rt.dir).toLowerCase())), startup: () => startup(rt), killRestart: () => killRestart(rt), residue: () => residue(rt) };
+  report.runtimes.push(r);
+  const steps = {
+    syspath: async () => JSON.parse(execFileSync(join(rt.dir, 'python.exe'), ['-I', '-c', 'import json,sys;print(json.dumps(sys.path))'], { ...SYNC, encoding: 'utf8' })).filter((p) => !resolve(p).toLowerCase().startsWith(resolve(rt.dir).toLowerCase())),
+    startup: () => startup(rt),
+    killRestart: () => killRestart(rt),
+    residue: () => residue(rt),
+  };
   for (const [name, step] of Object.entries(steps)) {
     try {
       r[name] = await step();
     } catch (error) {
-      r[name] = { error: error.message.slice(0, 500) };
+      r[name] = failed(error);
     }
+    save();
   }
+  // 检索和上游桥对照分开记（R2）：桥出错不冲掉检索的分数
+  let ret = null;
   try {
-    const ret = await retrieval(rt);
+    ret = await retrieval(rt);
     r.retrieval = { score: ret.score, results: ret.results };
-    r.bridge = await bridge(rt, ret.db, ret.shimSearch);
   } catch (error) {
-    r.retrieval = { error: error.message.slice(0, 500) };
+    r.retrieval = failed(error);
   }
-  report.runtimes.push(r);
+  save();
+  try {
+    r.bridge = ret ? await bridge(rt, ret.db, ret.shimSearch) : { error: '检索没跑完，没有可对照的库' };
+  } catch (error) {
+    r.bridge = failed(error);
+  }
+  save();
 }
 report.cleanOk = report.clean.wherePython === '找不到' && report.clean.wherePy === '找不到' && report.runtimes.every((r) => Array.isArray(r.syspath) && r.syspath.length === 0);
-writeFileSync(join(out, 'result.json'), JSON.stringify(report, null, 2));
-
-const mb = (b) => (b / 1048576).toFixed(1);
-const lines = [`# M0 结果（${report.at}）`, '', `环境干净：${report.cleanOk ? '是' : '否，结果不算'}（where python：${report.clean.wherePython}；where py：${report.clean.wherePy}）`, ''];
-for (const r of report.runtimes) {
-  const s = r.retrieval?.score;
-  lines.push(
-    `## Python ${r.python}`,
-    `- 体积：解开后 ${mb(r.size.bytes)} MB、${r.size.files} 个文件；下载包 ${mb(r.size.downloadBytes)} MB`,
-    `- 分发目录以外的 sys.path：${JSON.stringify(r.syspath)}`,
-    `- 启动：${r.startup?.error ?? `${JSON.stringify(r.startup.ms)} 毫秒，中位数 ${r.startup.median}；${JSON.stringify(r.startup.probe)}`}`,
-    `- 杀进程重启：${JSON.stringify(r.killRestart)}`,
-    `- 删了还在不在：${JSON.stringify(r.residue)}`,
-    `- 中文检索：${s ? `前 3 条召回率 ${s.recall}，误召回 ${s.falseRecalls}，原样能用：${s.usableAsIs ? '是' : '否'}；分类 ${JSON.stringify(s.byCategory)}` : JSON.stringify(r.retrieval)}`,
-    `- 上游 bridge 对照：${r.bridge ? `--probe 退出码 ${r.bridge.probeExit}，${r.bridge.probe}；memory_search 和垫片一样 ${r.bridge.same}/${r.bridge.of}` : '没跑'}`,
-    '',
-  );
-}
-writeFileSync(join(out, 'summary.md'), lines.join('\n'));
-console.log(lines.join('\n'));
+save();
+console.log(summary(report));
