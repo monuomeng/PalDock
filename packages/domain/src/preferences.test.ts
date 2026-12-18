@@ -284,6 +284,22 @@ describe('通知规则', () => {
       process.env.TZ = 'Asia/Shanghai';
     }
   });
+
+  it('冬令时回拨那天重复的那一小时只算第一遍；春令时那天不存在的钟点当天不出现；都不崩（监督 12-18 C，已知限制）', () => {
+    process.env.TZ = 'America/New_York';
+    try {
+      const rule = quiet('01:15', '01:45');
+      // 2026-11-01 02:00 回拨到 01:00：01:20 出现两次（UTC 05:20 是第一遍，06:20 是第二遍）
+      expect(quietWindowAt(rule, new Date('2026-11-01T05:20:00.000Z'))).not.toBeNull();
+      expect(quietWindowAt(rule, new Date('2026-11-01T06:20:00.000Z'))).toBeNull();
+      // 2027-03-14 02:00 跳到 03:00：02:15–02:45 那天没有
+      const gap = quiet('02:15', '02:45');
+      for (const at of ['2027-03-14T06:50:00.000Z', '2027-03-14T07:10:00.000Z', '2027-03-14T07:40:00.000Z']) expect(quietWindowAt(gap, new Date(at))).toBeNull();
+      expect(() => lastEndedWindow(gap, new Date('2027-03-14T12:00:00.000Z'))).not.toThrow();
+    } finally {
+      process.env.TZ = 'Asia/Shanghai';
+    }
+  });
 });
 
 describe('effectiveFocus', () => {
