@@ -29,8 +29,14 @@ describe('免打扰与投递记录（迁移 022）', () => {
     store.focus.markHeld('blocker:sub1');
     store.focus.track({ matterKey: 'decision:a1', ...base, class: 'decision', title: '读两张图' });
     store.focus.markHeld('decision:a1');
-    expect(store.focus.takeHeld().map((d) => d.matterKey)).toEqual(['decision:a1']);
-    expect(store.focus.takeHeld()).toEqual([]);
+    store.focus.track({ matterKey: 'decision:a2', ...base, class: 'decision', title: '再读一张图' });
+    store.focus.markHeld('decision:a2');
+    expect(store.focus.held().map((d) => d.matterKey)).toEqual(['decision:a1', 'decision:a2']);
+    // 只清告诉过的那几条
+    store.focus.release(['decision:a1']);
+    expect(store.focus.held().map((d) => d.matterKey)).toEqual(['decision:a2']);
+    store.focus.release(['decision:a2']);
+    expect(store.focus.held()).toEqual([]);
     store.focus.acknowledge('blocker:sub1');
     expect(store.focus.delivery('blocker:sub1')?.acknowledgedAt).not.toBeNull();
     expect(store.focus.delivery('blocker:sub1')?.resolvedAt).toBeNull();
@@ -38,6 +44,6 @@ describe('免打扰与投递记录（迁移 022）', () => {
     expect(store.focus.delivery('blocker:sub1')?.resolvedAt).not.toBeNull();
     // 解决后又出现：真正复发，重新计数
     expect(store.focus.track({ matterKey: 'blocker:sub1', ...base })).toMatchObject({ interrupts: 0, acknowledgedAt: null, resolvedAt: null });
-    expect(store.focus.touchedSince('2000-01-01T00:00:00Z').map((d) => d.matterKey)).toEqual(['blocker:sub1', 'decision:a1']);
+    expect(store.focus.touchedSince('2000-01-01T00:00:00Z').map((d) => d.matterKey)).toEqual(['blocker:sub1', 'decision:a1', 'decision:a2']);
   });
 });

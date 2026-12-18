@@ -107,11 +107,11 @@ export class FocusRepository implements FocusStorePort {
     return this.db.all<Row>(`SELECT ${COLS} FROM deliveries WHERE updated_at >= ? ORDER BY created_at, rowid`, iso).map(toRecord);
   }
 
-  takeHeld(): DeliveryRecord[] {
-    return this.db.transaction(() => {
-      const rows = this.db.all<Row>(`SELECT ${COLS} FROM deliveries WHERE held = 1 ORDER BY created_at, rowid`).map(toRecord);
-      this.db.run(`UPDATE deliveries SET held = 0 WHERE held = 1`);
-      return rows;
-    });
+  held(): DeliveryRecord[] {
+    return this.db.all<Row>(`SELECT ${COLS} FROM deliveries WHERE held = 1 ORDER BY created_at, rowid`).map(toRecord);
+  }
+
+  release(matterKeys: readonly string[]): void {
+    if (matterKeys.length) this.db.run(`UPDATE deliveries SET held = 0 WHERE held = 1 AND matter_key IN (SELECT value FROM json_each(?))`, JSON.stringify(matterKeys));
   }
 }

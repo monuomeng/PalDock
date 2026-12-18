@@ -7,9 +7,10 @@ import { awaitsUser, judgingReason } from './requirement-change.js';
 /**
  * 提醒投递与免打扰（P4-02 / P4-09，规则见 docs/phases/p4-desktop-pet/plan.md「打扰与审批的统一规则」）。
  * - 每个事项一条投递记录：桌面来源的事项最多主动打断一次（系统通知 / 桌宠气泡），重启后不重弹；
- * - 免打扰期间要你决定的和结果都留在会话（单聊升级由 ChannelNotifier 看 quiet()），只有点名例外里的阻塞打断一次；
- * - 免打扰到点或手动结束时给一份摘要。
- * - 偏好里的通知规则（P5-04）：时段里按 effectiveFocus 合成的免打扰算，时段结束出一份摘要；「先别催」压住待办提醒，到期合成一条。
+ * - 免打扰期间要你决定的和结果都留在会话（单聊升级由 ChannelNotifier 按事项所在的项目看 quiet(工作区)），只有点名例外里的阻塞打断一次；
+ * - 偏好里的通知规则（P5-04）：时段里按 effectiveFocus 合成的免打扰算；「先别催」压住待办提醒。
+ * - 压住的事只告诉一次，在不再有任何免打扰（手动的、通知时段、先别催）管着它的那一刻，合成一份摘要（监督审 55ed1ba K1）；
+ *   手动的结束时照旧总给一份，除非规则时段还在管、又没有放出来的事。
  * 外部会话发起的事项由渠道发回原会话，那一条就是那次打断，这里不再另弹。
  */
 export interface DeliveryDeps {
@@ -52,17 +53,26 @@ interface MatterInput {
 
 const clip = (text: string, n = 80) => (text.length > n ? `${text.slice(0, n)}…` : text);
 const clock = (iso: string) => new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-/** 规则时段、「先别催」结束后多久内还补出摘要（之后的不出，压住的照旧在桌面看得到）。 */
-const SUMMARY_LATE_MS = 12 * 3_600_000;
 const PRUNE_EVERY_MS = 3_600_000;
-const isReminder = (d: DeliveryRecord) => d.matterKey.startsWith('todo:') || d.matterKey.startsWith('todo-missed:') || d.matterKey.startsWith('hold-summary:');
+/** 删掉或暂停的「先别催」留标题多久（放出来时写「「今天别催我」删掉了。」）。 */
+const STOPPED_HOLD_KEEP_MS = 24 * 3_600_000;
+const isReminder = (d: DeliveryRecord) => d.matterKey.startsWith('todo:') || d.matterKey.startsWith('todo-missed:');
+
+/** 一份摘要的标题行：最后结束的那个免打扰；from 起算「例外打断了你几件事」。 */
+interface Ending {
+  key: string;
+  title: string;
+  head: string;
+  from: string;
+}
 
 export class DeliveryService {
   private readonly now: () => Date;
   private timer: NodeJS.Timeout | undefined;
   private lastSummary: string | null = null;
-  /** 已经看过的规则时段、「先别催」结束（看过没压住东西的也记，不每次 tick 再算；重启后清空，补出最多一次）。 */
-  private readonly checked = new Set<string>();
+  /** 上次看到还在管的「先别催」；删掉、暂停了的标题（K2）。 */
+  private holds = new Map<string, PreferenceRecord>();
+  private readonly stoppedHolds = new Map<string, Ending & Pick<PreferenceRecord, 'scope' | 'workspaceId'> & { at: number }>();
   private lastPrune = 0;
 
   constructor(private readonly deps: DeliveryDeps) {
@@ -85,12 +95,9 @@ export class DeliveryService {
   }
 
   tick(): void {
-    const state = this.store.focus.current();
-    if (state && !focusActive(state, this.now().getTime())) this.finishManual();
     for (const [what, work] of [
+      ['release', () => this.releaseDue()],
       ['remind', () => this.remindStale()],
-      ['rule summary', () => this.ruleSummaries()],
-      ['hold summary', () => this.holdSummaries()],
       ['prune', () => this.prune()],
     ] as const) {
       try {
@@ -151,90 +158,114 @@ export class DeliveryService {
   }
 
   /**
-   * 你结束免打扰（桌面按钮、设置、渠道命令）：手动的清掉并给摘要；规则时段在管的「这次先关掉」——
-   * 此刻在管的每一条各自跳到它这个时段结束（别的项目的事也不再压着），第二天照常（P5-04）。
+   * 你结束免打扰（桌面按钮、设置、托盘、渠道命令）：手动的清掉；规则时段在管的「这次先关掉」——此刻在管的每一条各自跳到
+   * 它这个时段结束，第二天照常（P5-04）。压住的、现在没有别的免打扰管着的事当场合成一份告诉你，原时段结束时不再出（K1）。
    */
   end(): FocusView {
-    this.finishManual();
-    const skips = skipEntries(this.store.preferences.active(), this.now());
-    if (skips.length) this.deps.publish(this.store.preferences.skip(skips));
+    const manual = this.finishManual();
+    const now = this.now();
+    const hits = activeQuietRules(this.store.preferences.active(), now);
+    if (hits.length) this.deps.publish(this.store.preferences.skip(skipEntries(hits.map((h) => h.pref), now)));
+    const from = hits.length ? new Date(Math.min(...hits.map((h) => h.window.start.getTime()))).toISOString() : now.toISOString();
+    const ending = manual ?? { key: `focus-summary:off:${now.toISOString()}`, title: '免打扰结束', head: '你关掉了免打扰。', from };
+    // 手动的照旧总给一份（期间没事也说一句）；只关了规则的，有放出来的才出
+    this.tell(this.releasable(), ending, manual !== undefined);
     return this.view();
   }
 
-  /** 手动免打扰结束（你关的或到点）：清掉，给一份摘要（桌面一条、不在电脑前时也发到单聊）。 */
-  private finishManual(): void {
+  /**
+   * 每次 tick：手动的到点就结束；压住了、现在不再被任何免打扰管着的事合成一份告诉你，只清这几条（K1）。
+   * 手动的到点时规则还在管、又没有放出来的事：不弹「免打扰结束」。
+   */
+  private releaseDue(): void {
+    const state = this.store.focus.current();
+    const manual = state && !focusActive(state, this.now().getTime()) ? this.finishManual() : undefined;
+    const released = this.releasable();
+    if (manual) this.tell(released, manual, activeQuietRules(this.store.preferences.active(), this.now()).length === 0);
+    else if (released.length) this.tell(released, this.endingOf(released));
+  }
+
+  /** 手动免打扰结束（你关的或到点）：清掉，返回摘要的标题行（不发）。 */
+  private finishManual(): Ending | undefined {
     const change = this.store.focus.clear();
     const state = change.record;
     this.deps.publish(change.events);
-    if (!state) return;
+    if (!state) return undefined;
     const end = state.until < this.now().toISOString() ? state.until : this.now().toISOString();
-    const summary = this.summarize(`免打扰 ${clock(state.setAt)}–${clock(end)} 结束。`, this.store.focus.touchedSince(state.setAt), state.setAt).text;
-    this.store.focus.takeHeld();
-    this.lastSummary = summary;
-    this.interrupt({ key: `focus-summary:${state.setAt}`, class: 'result', workspaceId: '', taskId: null, sessionId: null, title: '免打扰结束', body: summary }, null, true);
+    return { key: `focus-summary:${state.setAt}`, title: '免打扰结束', head: `免打扰 ${clock(state.setAt)}–${clock(end)} 结束。`, from: state.setAt };
+  }
+
+  /** 压住了、此刻不再被任何免打扰（手动的、通知时段、先别催）管着的事：和投递时同一个判断（K1）。 */
+  private releasable(): DeliveryRecord[] {
+    const now = this.now();
+    const manual = this.store.focus.current();
+    const prefs = this.store.preferences.active();
+    this.noteStoppedHolds(prefs, now);
+    return this.store.focus.held().filter((d) => {
+      const workspaceId = d.workspaceId || null;
+      if (isReminder(d) && (activeHold(prefs, workspaceId, now) || this.nightHold(prefs, d, now))) return false;
+      return mayInterrupt(effectiveFocus(manual, prefs, workspaceId, now)?.state, { class: d.class, workspaceId: d.workspaceId, taskId: d.taskId }, now.getTime()).interrupt;
+    });
+  }
+
+  /** 「先别催」到期落在 23:00–09:00：到期前压住的那几条等到 09:00（K2）；到期以后新到点的提醒不受影响。 */
+  private nightHold(prefs: readonly PreferenceRecord[], d: DeliveryRecord, now: Date): boolean {
+    return prefs.some((p) => p.topic === 'notify.hold' && p.validUntil !== null && Date.parse(p.validUntil) <= now.getTime() && now < holdSummaryAt(p)! && d.createdAt <= p.validUntil && this.covers(p, d));
   }
 
   /**
-   * 规则时段结束的摘要（P5-04）：最近一个已经结束、结束不到 12 小时的时段，期间压住了东西才出，一个时段只出一次
-   * （事项编号 focus-summary:rule:<偏好编号>:<时段开始>，投递记录挡重复）。长期的规则列所有事项，项目的只列那个项目的。
+   * 记下在管的「先别催」；上次还在、这次被删掉或暂停了的，留一个标题（「「今天别催我」删掉了。」），放出来时用（K2）。
+   * 被新的顶掉的不留：它压住的跟新的一起放。重启后这份记录没了，标题退回一般的说法。
    */
-  private ruleSummaries(): void {
-    const now = this.now();
-    for (const pref of this.store.preferences.active()) {
-      if (pref.topic !== 'notify.quiet' || pref.scope === 'session' || quietRuleProblem(pref.rule) !== null) continue;
-      const window = lastEndedWindow(pref.rule as QuietRule, now);
-      if (!window || now.getTime() - window.end.getTime() > SUMMARY_LATE_MS) continue;
-      const key = `focus-summary:rule:${pref.id}:${window.start.toISOString()}`;
-      if (this.seen(key)) continue;
-      // 时段中途才加的规则从加的那一刻算
-      const from = pref.createdAt > window.start.toISOString() ? pref.createdAt : window.start.toISOString();
-      const touched = this.store.focus.touchedSince(from).filter((d) => this.covers(pref, d));
-      const where = pref.scope === 'project' ? `（项目「${this.store.tasks.getWorkspace(pref.workspaceId ?? '')?.name ?? '已删除的项目'}」）` : '';
-      const summary = this.summarize(`按你的规则「${pref.text}」${where}，${clock(window.start.toISOString())}–${clock(window.end.toISOString())} 这段结束了。`, touched, from);
-      if (summary.held === 0) continue;
-      this.send(key, pref, '免打扰时段结束', summary.text);
+  private noteStoppedHolds(prefs: readonly PreferenceRecord[], now: Date): void {
+    const live = new Map(prefs.filter((p) => p.topic === 'notify.hold' && activeHold([p], p.workspaceId, now)).map((p) => [p.id, p]));
+    for (const [id, p] of this.holds) {
+      if (live.has(id)) continue;
+      const status = this.store.preferences.get(id)?.status;
+      const how = status === undefined ? '删掉了' : status === 'paused' ? '暂停了' : null;
+      if (how) this.stoppedHolds.set(id, { at: now.getTime(), key: `focus-summary:hold:${id}`, title: '先别催的提醒', head: `「${p.text}」${how}。`, from: p.createdAt, scope: p.scope, workspaceId: p.workspaceId });
     }
+    this.holds = live;
+    for (const [id, s] of this.stoppedHolds) if (now.getTime() - s.at > STOPPED_HOLD_KEEP_MS) this.stoppedHolds.delete(id);
   }
 
   /**
-   * 「先别催」到期（P5-04）：期间压住了待办提醒才出，合成一条，不逐条补弹；到期落在 23:00–09:00 的顺延到 09:00；
-   * 那时有免打扰的照免打扰算（走 remind）。一条「先别催」只出一次。
+   * 放出来的这几件最后是被哪个免打扰放的：管着它们的通知时段（最近结束的那段）、到期的「先别催」（夜里到期按 09:00）、
+   * 删掉或暂停的「先别催」里，结束得最晚的那个；都找不到时用一般的说法。
    */
-  private holdSummaries(): void {
+  private endingOf(released: readonly DeliveryRecord[]): Ending {
     const now = this.now();
-    for (const pref of this.store.preferences.active()) {
-      if (pref.topic !== 'notify.hold' || pref.validUntil === null || Date.parse(pref.validUntil) > now.getTime()) continue;
-      const due = holdSummaryAt(pref)!;
-      if (now < due || now.getTime() - due.getTime() > SUMMARY_LATE_MS) continue;
-      const key = `hold-summary:${pref.id}`;
-      if (this.seen(key)) continue;
-      const held = this.store.focus
-        .touchedSince(pref.createdAt)
-        .filter((d) => d.held && !d.acknowledgedAt && !d.resolvedAt && isReminder(d) && d.createdAt <= pref.validUntil! && this.covers(pref, d));
-      if (!held.length) continue;
-      const body = `「${pref.text}」到期了，这段时间压住的提醒 ${held.length} 条：${held.map((d) => d.title).join('；')}`;
-      this.remind({ key, workspaceId: pref.workspaceId ?? '', sessionId: null, title: '先别催的提醒', body });
+    const covering = (p: Pick<PreferenceRecord, 'scope' | 'workspaceId'>) => released.some((d) => this.covers(p, d));
+    const endings: (Ending & { at: number })[] = [...this.stoppedHolds.values()].filter(covering);
+    for (const p of this.store.preferences.active()) {
+      if (!covering(p)) continue;
+      if (p.topic === 'notify.quiet' && p.scope !== 'session' && quietRuleProblem(p.rule) === null) {
+        const w = lastEndedWindow(p.rule as QuietRule, now);
+        const where = p.scope === 'project' ? `（项目「${this.store.tasks.getWorkspace(p.workspaceId ?? '')?.name ?? '已删除的项目'}」）` : '';
+        if (w) endings.push({ at: w.end.getTime(), key: `focus-summary:rule:${p.id}:${w.start.toISOString()}`, title: '免打扰时段结束', head: `按你的规则「${p.text}」${where}，${clock(w.start.toISOString())}–${clock(w.end.toISOString())} 这段结束了。`, from: w.start.toISOString() });
+      } else if (p.topic === 'notify.hold' && p.validUntil !== null && Date.parse(p.validUntil) <= now.getTime()) {
+        endings.push({ at: holdSummaryAt(p)!.getTime(), key: `focus-summary:hold:${p.id}`, title: '先别催的提醒', head: `「${p.text}」到期了。`, from: p.createdAt });
+      }
     }
+    const last = endings.filter((e) => e.at <= now.getTime()).sort((a, b) => b.at - a.at)[0];
+    return last ?? { key: `focus-summary:${now.toISOString()}`, title: '免打扰结束', head: '免打扰结束了。', from: released[0]!.createdAt };
   }
 
-  /** 看过就记下（内存）；投递记录里已有的也算看过（重启后不重出）。 */
-  private seen(key: string): boolean {
-    if (this.checked.has(key)) return true;
-    this.checked.add(key);
-    return this.store.focus.delivery(key) !== undefined;
-  }
-
-  /** 长期的规则管所有事项，项目的只管那个项目的。 */
-  private covers(pref: PreferenceRecord, d: DeliveryRecord): boolean {
+  /** 长期的管所有事项，项目的只管那个项目的。 */
+  private covers(pref: Pick<PreferenceRecord, 'scope' | 'workspaceId'>, d: DeliveryRecord): boolean {
     return pref.scope === 'long' || d.workspaceId === pref.workspaceId;
   }
 
-  /** 规则时段的摘要：登记投递记录（挡重复），像手动免打扰结束一样发（不在电脑前时也发到单聊）。 */
-  private send(key: string, pref: PreferenceRecord, title: string, body: string): void {
-    const m: MatterInput = { key, class: 'result', workspaceId: pref.workspaceId ?? '', taskId: null, sessionId: null, title, body };
-    this.store.focus.track({ matterKey: key, class: 'result', workspaceId: m.workspaceId, taskId: null, sessionId: null, title });
-    this.lastSummary = body;
-    this.interrupt(m, null, true);
+  /**
+   * 把放出来的这几件合成一份告诉你（桌面一条、不在电脑前时也发到单聊），只清这几条的标记。
+   * 列不出东西（放出来的都已经解决了）时不出，always 时照旧出一份（手动免打扰结束的老行为）。
+   */
+  private tell(released: readonly DeliveryRecord[], ending: Ending, always = false): void {
+    this.store.focus.release(released.map((d) => d.matterKey));
+    const summary = this.summarize(ending.head, released, ending.from);
+    if (summary.held === 0 && !always) return;
+    this.lastSummary = summary.text;
+    this.interrupt({ key: ending.key, class: 'result', workspaceId: '', taskId: null, sessionId: null, title: ending.title, body: summary.text }, null, true);
   }
 
   /** 没回的候选到期清掉：一小时最多一次。 */
@@ -386,8 +417,9 @@ export class DeliveryService {
     const record = this.store.focus.track({ matterKey: m.key, class: 'result', workspaceId: m.workspaceId, taskId: null, sessionId: m.sessionId, title: m.body });
     if (record.acknowledgedAt || record.resolvedAt || !interruptsLeft(record.interrupts, false)) return 'skipped';
     if (quiet) return 'quiet';
-    // 「先别催」：待办提醒不主动打断，记下等到期合成一条（P5-04）
-    if (activeHold(this.store.preferences.active(), m.workspaceId || null, this.now())) return this.store.focus.markHeld(m.key), 'held';
+    // 「先别催」：待办提醒不主动打断，记下，它不再管时（到期、删掉、暂停）和别的压住的一起告诉你（P5-04 K2）
+    const hold = activeHold(this.store.preferences.active(), m.workspaceId || null, this.now());
+    if (hold) return this.holds.set(hold.id, hold), this.store.focus.markHeld(m.key), 'held';
     const decision = mayInterrupt(this.focusFor(m.workspaceId), { class: 'result', workspaceId: m.workspaceId, taskId: null }, this.now().getTime());
     if (!decision.interrupt) return this.store.focus.markHeld(m.key), 'held';
     const presence = this.deps.presence();
@@ -424,17 +456,17 @@ export class DeliveryService {
     this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: m.key, title: m.title, body: m.body, why, sessionId: m.sessionId, taskId: m.taskId, sensitive: presence.locked });
   }
 
-  /** 摘要：head 一行，下面按类列被压住的（打断过的你已经知道了；已解决的不再列）。held = 列出来的被压住的条数。 */
-  private summarize(head: string, touched: DeliveryRecord[], fromIso: string): { text: string; held: number } {
+  /** 摘要：head 一行，下面按类列放出来的（已知悉的、已解决的不再列）。held = 列出来的条数。 */
+  private summarize(head: string, released: readonly DeliveryRecord[], fromIso: string): { text: string; held: number } {
     const list = (items: DeliveryRecord[]) => items.map((d) => d.title).join('；');
-    const held = touched.filter((d) => d.held && !d.acknowledgedAt);
+    const held = released.filter((d) => !d.acknowledgedAt);
     const done = held.filter((d) => d.matterKey.startsWith('done:'));
     const expired = held.filter((d) => d.matterKey.startsWith('expired:'));
     const waiting = held.filter((d) => d.class === 'decision' && !d.resolvedAt && !d.matterKey.startsWith('expired:'));
     const blocked = held.filter((d) => d.class === 'blocker' && !d.resolvedAt);
     const reminders = held.filter(isReminder);
     // 只算这段期间因例外打断过的（why 会从上次留下来）
-    const broke = touched.filter((d) => d.why !== null && d.lastInterruptAt !== null && d.lastInterruptAt >= fromIso);
+    const broke = this.store.focus.touchedSince(fromIso).filter((d) => d.why !== null && d.lastInterruptAt !== null && d.lastInterruptAt >= fromIso);
     const lines = [head];
     if (done.length) lines.push(`完成了 ${done.length} 个任务：${list(done)}`);
     if (waiting.length) lines.push(`在等你 ${waiting.length} 件：${list(waiting)}（在原对话里直接回复就行）`);

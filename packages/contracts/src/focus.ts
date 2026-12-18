@@ -68,8 +68,10 @@ export interface FocusStorePort {
   resolve(matterKey: string): void;
   /** 这段时间里有变化的事项（免打扰结束摘要用）。 */
   touchedSince(iso: string): DeliveryRecord[];
-  /** 被压住、还没进摘要的事项（按时间）；取走后清掉 held。 */
-  takeHeld(): DeliveryRecord[];
+  /** 被压住、还没告诉过你的事项（按时间）。 */
+  held(): DeliveryRecord[];
+  /** 这几条已经在摘要里告诉过你了：清掉 held（P5-04 K1：只清告诉过的，别的照旧压着）。 */
+  release(matterKeys: readonly string[]): void;
 }
 
 /** 给桌面和渠道看的免打扰状态。lastSummary：上一次免打扰结束时的摘要（服务重启后为 null）。 */

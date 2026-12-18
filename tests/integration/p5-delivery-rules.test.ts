@@ -1,7 +1,7 @@
 /**
  * P5-04 投递接线（离线）：偏好里的通知规则接到免打扰和投递。
- * 规则时段里按合成的免打扰算、时段结束出一份摘要（只一次、重启不重出、结束超过 12 小时不补）；「这次先关掉」；
- * 「先别催」压住待办提醒、到期合成一条（23:00–09:00 到期的顺延到 09:00）；没回的候选到期清理接到 tick。
+ * 规则时段里按合成的免打扰算；「这次先关掉」；「先别催」压住待办提醒；没回的候选到期清理接到 tick。
+ * 压住的事只告诉一次，在不再有任何免打扰管着它的那一刻（监督审 55ed1ba K1、K2，用例 S1–S10 照审查记录）。
  * 时段按本机时间算，时区钉在东八区。
  */
 import { DeliveryService } from '@paldock/application';
@@ -83,14 +83,19 @@ async function setup(startMs = local(17, 8, 50)) {
     pref,
     quiet,
     at: (ms: number) => (nowMs = ms),
-    summaries: () => interrupts.filter((i) => i.matterKey.startsWith('focus-summary:rule:')),
+    summaries: () => interrupts.filter((i) => i.matterKey.startsWith('focus-summary:')),
   };
 }
+
+const hold = (t: Awaited<ReturnType<typeof setup>>, validUntil: number, extra: Partial<NewPreference> = {}) =>
+  t.pref({ topic: 'notify.hold', rule: { v: 1, what: 'reminders' }, text: '今天别催我', validUntil: new Date(validUntil).toISOString(), ...extra });
+const remind = (t: Awaited<ReturnType<typeof setup>>, key: string, body: string, workspaceId = t.a.id) => t.delivery.remind({ key, workspaceId, sessionId: null, title: '到点提醒', body });
+const heads = (t: Awaited<ReturnType<typeof setup>>) => t.summaries().map((i) => i.body.split('\n')[0]);
 
 describe('通知规则接免打扰（P5-04）', () => {
   it('长期的安静工作时段：结果压住、阻塞照样叫你；桌面写来由；时段结束出一份摘要，只一次，重启也不重出', async () => {
     const t = await setup();
-    const rule = t.quiet({});
+    t.quiet({});
     t.at(local(17, 9, 30));
     expect(t.delivery.quiet()).toBe(true);
     expect(t.delivery.view()).toMatchObject({ active: true, mode: 'exceptions', until: new Date(local(17, 12)).toISOString(), rules: ['按你的规则 09:00–12:00 安静工作'] });
@@ -105,7 +110,6 @@ describe('通知规则接免打扰（P5-04）', () => {
     t.at(local(17, 12) + 30_000);
     t.delivery.tick();
     expect(t.summaries()).toHaveLength(1);
-    expect(t.summaries()[0]!.matterKey).toBe(`focus-summary:rule:${rule.id}:${new Date(local(17, 9)).toISOString()}`);
     const lines = t.summaries()[0]!.body.split('\n');
     expect(lines[0]).toBe('按你的规则「每周一到周五 09:00–12:00 按安静工作处理」，09:00–12:00 这段结束了。');
     expect(lines.slice(1).map((l) => l.split('：')[0])).toEqual(['完成了 1 个任务', '例外打断了你 1 件事']);
@@ -116,15 +120,14 @@ describe('通知规则接免打扰（P5-04）', () => {
     expect(t.summaries()).toHaveLength(1);
   });
 
-  it('时段里什么都没压住：不出摘要、不写投递记录', async () => {
+  it('时段里什么都没压住：不出摘要', async () => {
     const t = await setup();
-    const rule = t.quiet({});
+    t.quiet({});
     t.at(local(17, 10));
     t.fail(t.a.id, '阻塞照样叫你');
     t.at(local(17, 12, 1));
     t.delivery.tick();
     expect(t.summaries()).toHaveLength(0);
-    expect(store.focus.delivery(`focus-summary:rule:${rule.id}:${new Date(local(17, 9)).toISOString()}`)).toBeUndefined();
   });
 
   it('项目的规则只管那个项目：别的项目的结果照常打断；摘要只列那个项目的；渠道和桌面都按工作区算', async () => {
@@ -159,20 +162,39 @@ describe('通知规则接免打扰（P5-04）', () => {
     expect(t.summaries()[0]!.body).toContain('卡住了 1 个：');
   });
 
-  it('这次先关掉：此刻在管的每一条（长期的和各项目的）都跳到自己这段结束；之后的事照常打断，第二天照常', async () => {
+  it('S3 这次先关掉：此刻在管的每一条都跳到自己这段结束；压住的当场合成一份，原时段结束时不再出；之后的事照常打断，第二天照常', async () => {
     const t = await setup();
     const long = t.quiet({});
     const project = t.quiet({ from: '09:00', to: '10:30', days: 'every' }, { scope: 'project', workspaceId: t.b.id, text: '每天 09:00–10:30 按安静工作处理' });
     t.at(local(17, 9, 15));
     expect(t.delivery.view().rules).toEqual(['按你的规则 09:00–12:00 安静工作', '另有 项目「B」 09:00–10:30 安静工作']);
-    expect(t.delivery.end()).toMatchObject({ active: false, rules: [] });
+    t.at(local(17, 9, 30));
+    t.finish(t.a.id, '早上压住的任务');
+    t.at(local(17, 10));
+    const view = t.delivery.end();
+    expect(view).toMatchObject({ active: false, rules: [] });
     expect(store.preferences.get(long.id)!.skipUntil).toBe(new Date(local(17, 12)).toISOString());
     expect(store.preferences.get(project.id)!.skipUntil).toBe(new Date(local(17, 10, 30)).toISOString());
+    expect(t.summaries()).toHaveLength(1);
+    expect(t.summaries()[0]!.body).toBe('你关掉了免打扰。\n完成了 1 个任务：#' + t.summaries()[0]!.body.split('#')[1]);
+    expect(t.summaries()[0]!.body).toContain('早上压住的任务');
+    expect(view.lastSummary).toBe(t.summaries()[0]!.body);
     t.finish(t.b.id, 'B 的任务');
-    expect(t.interrupts).toHaveLength(1);
+    expect(t.interrupts.map((i) => i.title)).toEqual(['免打扰结束', '任务完成']);
+    t.at(local(17, 12, 1));
+    t.delivery.tick();
+    expect(t.summaries()).toHaveLength(1);
     t.at(local(18, 9, 15));
     expect(t.delivery.view().active).toBe(true);
     expect(t.delivery.quiet()).toBe(true);
+  });
+
+  it('只关了规则、没有压住东西：什么都不弹', async () => {
+    const t = await setup();
+    t.quiet({});
+    t.at(local(17, 10));
+    t.delivery.end();
+    expect(t.interrupts).toHaveLength(0);
   });
 
   it('手动免打扰在有效期内优先；你关手动的时规则时段一起先关掉', async () => {
@@ -192,71 +214,229 @@ describe('通知规则接免打扰（P5-04）', () => {
     expect(other.delivery.view()).toMatchObject({ active: true, rules: ['按你的规则 09:00–12:00 安静工作'] });
   });
 
-  it('时段结束以后才启动：不到 12 小时补出一次，超过的不出', async () => {
+  it('S1 规则时段里插一段手动免打扰：手动到点时规则还在管，不弹；规则结束时一份，两件都在', async () => {
     const t = await setup();
     t.quiet({});
+    t.at(local(17, 9, 30));
+    t.finish(t.a.id, '甲任务');
     t.at(local(17, 10));
-    t.finish(t.a.id, '上午完成的');
-    t.at(local(17, 20));
-    t.restart().tick();
-    expect(t.summaries()).toHaveLength(1);
-    const late = await setup();
-    late.quiet({});
-    late.at(local(17, 10));
-    late.finish(late.a.id, '上午完成的');
-    late.at(local(18, 0, 1));
-    late.restart().tick();
-    expect(late.summaries()).toHaveLength(0);
-  });
-});
-
-describe('先别催（P5-04）', () => {
-  const hold = (t: Awaited<ReturnType<typeof setup>>, validUntil: number, extra: Partial<NewPreference> = {}) =>
-    t.pref({ topic: 'notify.hold', rule: { v: 1, what: 'reminders' }, text: '今天别催我', validUntil: new Date(validUntil).toISOString(), ...extra });
-
-  it('待办提醒压住、要你决定的和结果照常；今天到 00:00 到期的顺延到 09:00 合成一条，只一次', async () => {
-    const t = await setup(local(17, 10));
-    hold(t, local(18, 0));
-    expect(t.delivery.remind({ key: 'todo:td1:1', workspaceId: t.a.id, sessionId: null, title: '到点提醒', body: '交周报' })).toBe('held');
-    t.at(local(17, 15));
-    expect(t.delivery.remind({ key: 'todo:td2:1', workspaceId: t.b.id, sessionId: null, title: '到点提醒', body: '买牛奶' })).toBe('held');
-    t.finish(t.a.id, '任务照常');
-    expect(t.interrupts.map((i) => i.title)).toEqual(['任务完成']);
-    t.at(local(18, 0, 1));
-    t.delivery.tick();
-    t.at(local(18, 8, 59));
-    t.delivery.tick();
-    expect(t.interrupts).toHaveLength(1);
-    t.at(local(18, 9, 0) + 30_000);
-    t.delivery.tick();
-    expect(t.interrupts).toHaveLength(2);
-    expect(t.interrupts[1]).toMatchObject({ title: '先别催的提醒', body: '「今天别催我」到期了，这段时间压住的提醒 2 条：交周报；买牛奶' });
-    t.delivery.tick();
-    t.restart().tick();
-    expect(t.interrupts).toHaveLength(2);
-  });
-
-  it('白天到期的当时出；期间没压住东西的什么都不出、不写投递记录；项目的只管那个项目', async () => {
-    const t = await setup(local(17, 10));
-    const mine = hold(t, local(17, 15), { scope: 'project', workspaceId: t.a.id, text: '这个项目今天下午三点前别催我' });
-    expect(t.delivery.remind({ key: 'todo:td3:1', workspaceId: t.b.id, sessionId: null, title: '到点提醒', body: '别的项目照常' })).toBe('desktop');
-    t.at(local(17, 15, 1));
-    t.delivery.tick();
-    expect(t.interrupts).toHaveLength(1);
-    expect(store.focus.delivery(`hold-summary:${mine.id}`)).toBeUndefined();
-  });
-
-  it('到期那一刻在免打扰规则时段里：合成的那条照规则压住，进规则时段的摘要', async () => {
-    const t = await setup(local(17, 8));
-    t.quiet({});
-    hold(t, local(17, 8, 30), { text: '这会儿别催我' });
-    t.delivery.remind({ key: 'todo:td4:1', workspaceId: t.a.id, sessionId: null, title: '到点提醒', body: '吃药' });
-    t.at(local(17, 9, 1));
+    t.delivery.set({ minutes: 30, mode: 'silent', exceptions: [] });
+    t.at(local(17, 10, 10));
+    t.finish(t.b.id, '乙任务');
+    t.at(local(17, 10, 31));
     t.delivery.tick();
     expect(t.interrupts).toHaveLength(0);
     t.at(local(17, 12, 1));
     t.delivery.tick();
-    expect(t.summaries()[0]!.body).toContain('到点的提醒 1 条：「这会儿别催我」到期了，这段时间压住的提醒 1 条：吃药');
+    expect(heads(t)).toEqual(['按你的规则「每周一到周五 09:00–12:00 按安静工作处理」，09:00–12:00 这段结束了。']);
+    expect(t.summaries()[0]!.body).toContain('完成了 2 个任务');
+    expect(t.summaries()[0]!.body).toContain('甲任务');
+    expect(t.summaries()[0]!.body).toContain('乙任务');
+    expect(store.focus.held()).toEqual([]);
+  });
+
+  it('手动到点时规则还在管，但有放出来的事（安静工作档里的阻塞）：照弹', async () => {
+    const t = await setup();
+    t.quiet({});
+    t.at(local(17, 10));
+    t.delivery.set({ minutes: 30, mode: 'silent', exceptions: [] });
+    t.at(local(17, 10, 10));
+    t.fail(t.a.id, '静音时卡住的');
+    t.finish(t.a.id, '静音时完成的');
+    expect(t.interrupts).toHaveLength(0);
+    t.at(local(17, 10, 31));
+    t.delivery.tick();
+    expect(heads(t)).toEqual(['免打扰 10:00–10:30 结束。']);
+    expect(t.summaries()[0]!.body).toContain('卡住了 1 个');
+    expect(t.summaries()[0]!.body).not.toContain('静音时完成的');
+    t.at(local(17, 12, 1));
+    t.delivery.tick();
+    expect(heads(t)[1]).toBe('按你的规则「每周一到周五 09:00–12:00 按安静工作处理」，09:00–12:00 这段结束了。');
+    expect(t.summaries()[1]!.body).toContain('静音时完成的');
+  });
+
+  it('S2a 项目的时段结束时长期的完全静音还在管：不弹；第二天静音结束时一份', async () => {
+    const t = await setup(local(17, 18, 50));
+    t.quiet({ from: '19:00', to: '23:00', days: 'every' }, { scope: 'project', workspaceId: t.a.id, text: '每天 19:00–23:00 按安静工作处理' });
+    t.quiet({ from: '22:00', to: '07:00', days: 'every', tier: 'silent' }, { text: '每天 22:00 到第二天 07:00 完全静音' });
+    t.at(local(17, 20));
+    t.finish(t.a.id, 'A 的晚间任务');
+    t.at(local(17, 23, 1));
+    t.delivery.tick();
+    expect(t.interrupts).toHaveLength(0);
+    expect(t.phone).toHaveLength(0);
+    t.at(local(18, 7, 1));
+    t.delivery.tick();
+    expect(heads(t)).toEqual(['按你的规则「每天 22:00 到第二天 07:00 完全静音」，22:00–07:00 这段结束了。']);
+    expect(t.summaries()[0]!.body).toContain('A 的晚间任务');
+  });
+
+  it('S2b 规则时段结束时手动的完全静音还在：不弹；手动到点时一份，里面有上午那件', async () => {
+    const t = await setup();
+    t.quiet({});
+    t.at(local(17, 9, 30));
+    t.finish(t.a.id, '上午的任务');
+    t.at(local(17, 11, 30));
+    t.delivery.set({ minutes: 90, mode: 'silent', exceptions: [] });
+    t.at(local(17, 12, 1));
+    t.delivery.tick();
+    expect(t.interrupts).toHaveLength(0);
+    t.at(local(17, 13, 1));
+    t.delivery.tick();
+    expect(heads(t)).toEqual(['免打扰 11:30–13:00 结束。']);
+    expect(t.summaries()[0]!.body).toContain('上午的任务');
+  });
+
+  it('S5 长期和项目的时段套着：项目的结束时不弹；长期的结束时一份，那件事只一次', async () => {
+    const t = await setup();
+    t.quiet({});
+    t.quiet({ from: '10:00', to: '11:00', days: 'every' }, { scope: 'project', workspaceId: t.a.id, text: '每天 10:00–11:00 按安静工作处理' });
+    t.at(local(17, 10, 30));
+    t.finish(t.a.id, 'A 的任务');
+    t.at(local(17, 11, 1));
+    t.delivery.tick();
+    expect(t.interrupts).toHaveLength(0);
+    t.at(local(17, 12, 1));
+    t.delivery.tick();
+    expect(heads(t)).toEqual(['按你的规则「每周一到周五 09:00–12:00 按安静工作处理」，09:00–12:00 这段结束了。']);
+    expect(t.summaries()[0]!.body.split('A 的任务')).toHaveLength(2);
+  });
+
+  it('时段结束以后才启动：迟了也告诉一次（不设 12 小时上限）', async () => {
+    const t = await setup();
+    t.quiet({});
+    t.at(local(17, 10));
+    t.finish(t.a.id, '上午完成的');
+    t.at(local(18, 0, 1));
+    t.restart().tick();
+    expect(t.summaries()).toHaveLength(1);
+    expect(t.summaries()[0]!.body).toContain('上午完成的');
+    t.restart().tick();
+    expect(t.summaries()).toHaveLength(1);
+  });
+
+  it('S10 没有任何偏好：手动免打扰到点的老行为不变（总有一份，期间没事也说一句）', async () => {
+    const t = await setup();
+    t.at(local(17, 9, 30));
+    t.delivery.set({ minutes: 30, mode: 'silent', exceptions: [] });
+    t.finish(t.a.id, '手动期间的任务');
+    t.at(local(17, 10, 1));
+    t.delivery.tick();
+    expect(t.summaries().map((s) => s.matterKey)).toEqual([`focus-summary:${new Date(local(17, 9, 30)).toISOString()}`]);
+    expect(t.summaries()[0]!.body).toMatch(/^免打扰 09:30–10:00 结束。\n完成了 1 个任务：#\w+「手动期间的任务」$/);
+    const quiet = await setup();
+    quiet.delivery.set({ minutes: 10, mode: 'silent', exceptions: [] });
+    quiet.at(local(17, 9, 1));
+    quiet.delivery.tick();
+    expect(quiet.summaries()[0]!.body).toBe('免打扰 08:50–09:00 结束。\n期间没有需要你知道的事。');
+  });
+});
+
+describe('先别催（P5-04）', () => {
+  it('待办提醒压住、要你决定的和结果照常；今天到 00:00 到期的，已经压住的等到 09:00 一起告诉；到期以后新到点的照常', async () => {
+    const t = await setup(local(17, 10));
+    hold(t, local(18, 0));
+    expect(remind(t, 'todo:td1:1', '交周报')).toBe('held');
+    t.at(local(17, 15));
+    expect(remind(t, 'todo:td2:1', '买牛奶', t.b.id)).toBe('held');
+    t.finish(t.a.id, '任务照常');
+    expect(t.interrupts.map((i) => i.title)).toEqual(['任务完成']);
+    t.at(local(18, 0, 1));
+    t.delivery.tick();
+    t.at(local(18, 8));
+    expect(remind(t, 'todo:td3:1', '早上八点的提醒')).toBe('desktop');
+    t.at(local(18, 8, 59));
+    t.delivery.tick();
+    expect(t.summaries()).toHaveLength(0);
+    t.at(local(18, 9, 0) + 30_000);
+    t.delivery.tick();
+    expect(t.summaries()).toHaveLength(1);
+    expect(t.summaries()[0]).toMatchObject({ title: '先别催的提醒', body: '「今天别催我」到期了。\n到点的提醒 2 条：交周报；买牛奶' });
+    t.delivery.tick();
+    t.restart().tick();
+    expect(t.summaries()).toHaveLength(1);
+  });
+
+  it('白天到期的当时放；期间没压住东西的什么都不出；项目的只管那个项目', async () => {
+    const t = await setup(local(17, 10));
+    hold(t, local(17, 15), { scope: 'project', workspaceId: t.a.id, text: '这个项目今天下午三点前别催我' });
+    expect(remind(t, 'todo:td3:1', '别的项目照常', t.b.id)).toBe('desktop');
+    t.at(local(17, 15, 1));
+    t.delivery.tick();
+    expect(t.interrupts).toHaveLength(1);
+    expect(t.summaries()).toHaveLength(0);
+  });
+
+  it('S9 到期那一刻在规则时段里：跟着时段结束放，同一条提醒只列一次', async () => {
+    const t = await setup(local(17, 8));
+    t.quiet({});
+    hold(t, local(17, 10), { text: '这会儿别催我' });
+    t.at(local(17, 9, 30));
+    expect(remind(t, 'todo:m:1', '吃药')).toBe('held');
+    t.at(local(17, 10, 1));
+    t.delivery.tick();
+    expect(t.interrupts).toHaveLength(0);
+    t.at(local(17, 12, 1));
+    t.delivery.tick();
+    expect(t.summaries()).toHaveLength(1);
+    expect(t.summaries()[0]!.body).toBe('按你的规则「每周一到周五 09:00–12:00 按安静工作处理」，09:00–12:00 这段结束了。\n到点的提醒 1 条：吃药');
+  });
+
+  it('S6a 中途删掉：下一次 tick 就放，标题写删掉了', async () => {
+    const t = await setup(local(17, 10));
+    const h = hold(t, local(18, 0));
+    t.at(local(17, 14));
+    expect(remind(t, 'todo:a:1', '交周报')).toBe('held');
+    t.at(local(17, 15));
+    t.delivery.onEvents(store.preferences.remove(h.id).events as PersistentEvent[]);
+    t.delivery.tick();
+    expect(t.summaries()).toHaveLength(1);
+    expect(t.summaries()[0]!.body).toBe('「今天别催我」删掉了。\n到点的提醒 1 条：交周报');
+    expect(store.focus.delivery('todo:a:1')?.held).toBe(false);
+    t.at(local(18, 9, 1));
+    t.delivery.tick();
+    expect(t.summaries()).toHaveLength(1);
+  });
+
+  it('S7 中途暂停：下一次 tick 就放；那时规则时段在管就跟着时段', async () => {
+    const t = await setup(local(17, 8));
+    const h = hold(t, local(18, 0));
+    t.at(local(17, 8, 30));
+    remind(t, 'todo:a:1', '交周报');
+    t.at(local(17, 8, 40));
+    t.delivery.onEvents(store.preferences.update(h.id, h.version, { status: 'paused' }).events as PersistentEvent[]);
+    t.delivery.tick();
+    expect(t.summaries()[0]!.body).toBe('「今天别催我」暂停了。\n到点的提醒 1 条：交周报');
+    const u = await setup(local(17, 8));
+    u.quiet({});
+    const h2 = hold(u, local(18, 0));
+    u.at(local(17, 9, 30));
+    remind(u, 'todo:a:1', '交周报');
+    u.at(local(17, 10));
+    u.delivery.onEvents(store.preferences.update(h2.id, h2.version, { status: 'paused' }).events as PersistentEvent[]);
+    u.delivery.tick();
+    expect(u.summaries()).toHaveLength(0);
+    u.at(local(17, 12, 1));
+    u.delivery.tick();
+    expect(heads(u)).toEqual(['按你的规则「每周一到周五 09:00–12:00 按安静工作处理」，09:00–12:00 这段结束了。']);
+  });
+
+  it('S6b 被新的顶掉：旧的压住的跟新的一起放', async () => {
+    const t = await setup(local(17, 10));
+    const h1 = hold(t, local(18, 0));
+    t.at(local(17, 14));
+    remind(t, 'todo:a:1', '交周报');
+    t.at(local(17, 15));
+    store.preferences.supersede([h1], { scope: 'long', kind: 'notify', status: 'active', source: 'own_words', topic: 'notify.hold', rule: { v: 1, what: 'reminders' }, text: '这两天别提醒我', validUntil: new Date(local(19, 0)).toISOString() });
+    t.delivery.tick();
+    t.at(local(17, 16));
+    remind(t, 'todo:b:1', '买牛奶');
+    t.at(local(18, 9, 1));
+    t.delivery.tick();
+    expect(t.summaries()).toHaveLength(0);
+    t.at(local(19, 9, 1));
+    t.delivery.tick();
+    expect(t.summaries().map((s) => s.body)).toEqual(['「这两天别提醒我」到期了。\n到点的提醒 2 条：交周报；买牛奶']);
   });
 });
 
