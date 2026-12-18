@@ -2187,6 +2187,12 @@ await page.evaluate(() => localStorage.removeItem('preview.save'));
 await page.click('[data-e2e="pref-export"]');
 await page.waitForFunction(() => document.querySelector('[data-e2e="pref-notice"]')?.textContent.includes('没有存'));
 const exportCancel = await page.evaluate(() => document.querySelector('[data-e2e="pref-notice"]').textContent);
+// 写不进去（M6）：系统给的英文原因前面加半句中文
+await page.evaluate(() => localStorage.setItem('preview.saveError', 'EACCES: permission denied'));
+await page.click('[data-e2e="pref-export"]');
+await page.waitForFunction(() => document.querySelector('[data-e2e="pref-notice"]')?.textContent.includes('EACCES'));
+const exportFailed = await page.evaluate(() => document.querySelector('[data-e2e="pref-notice"]').textContent);
+await page.evaluate(() => localStorage.removeItem('preview.saveError'));
 await page.evaluate(() => localStorage.setItem('preview.save', 'D:/导出'));
 await page.click('[data-e2e="pref-export"]');
 await page.waitForFunction(() => document.querySelector('[data-e2e="pref-notice"]')?.textContent.startsWith('导出了'));
@@ -2210,10 +2216,10 @@ const cleared = await page.evaluate(() => ({ call: window.__prefCalls.filter((c)
 check(
   '偏好页底部「个人数据」：导出经另存对话框存成一个 JSON 文件，取消了说没有存、存下了说存到哪（L5）；清除第一步写清清什么不清什么和备份那句、给「先导出一份」，第二步输入「清除」才能点，发出去带确认词，回执显示',
   exported.version === 1 && exported.preferences.length === 1 && exportName === 'paldock-personal-20261218.json' &&
-    exportCancel.includes('没有存（另存时取消了）') && !exportCancel.includes('导出了') && exportSaved.saved.length === 2 && exportSaved.notice.startsWith('导出了，存到 D:/导出/paldock-personal-20261218.json') &&
+    exportCancel.includes('没有存（另存时取消了）') && !exportCancel.includes('导出了') && exportFailed.startsWith('没有存下，那个位置写不进去：EACCES') && exportSaved.saved.length === 3 && exportSaved.notice.startsWith('导出了，存到 D:/导出/paldock-personal-20261218.json') &&
     clearFirst.open && clearFirst.text.includes('共 11 条') && clearFirst.text.includes('项目里的待办不动') && clearFirst.text.includes('backups 目录') && clearFirst.second === true && clearFirst.go === true && clearFirst.exportBtn &&
-    goBlocked && JSON.stringify(cleared.call) === '[{"name":"personal.export","args":{}},{"name":"personal.export","args":{}},{"name":"personal.clear","args":{"confirm":"清除"}}]' && !cleared.dialog && cleared.notice.includes('项目「PalDock」3 条'),
-  JSON.stringify({ exported, exportName, exportCancel, exportSaved: exportSaved.notice, clearFirst, goBlocked, cleared }),
+    goBlocked && JSON.stringify(cleared.call) === '[{"name":"personal.export","args":{}},{"name":"personal.export","args":{}},{"name":"personal.export","args":{}},{"name":"personal.clear","args":{"confirm":"清除"}}]' && !cleared.dialog && cleared.notice.includes('项目「PalDock」3 条'),
+  JSON.stringify({ exported, exportName, exportCancel, exportFailed, exportSaved: exportSaved.notice, clearFirst, goBlocked, cleared }),
 );
 await page.setViewportSize({ width: 860, height: 800 });
 await goShown('#/settings/prefs');

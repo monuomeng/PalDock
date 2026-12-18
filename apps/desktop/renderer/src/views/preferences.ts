@@ -382,7 +382,7 @@ async function exportData(): Promise<void> {
     if (result.saved) {
       showNotice(`导出了，存到 ${result.path}：偏好 ${data.preferences.length} 条、待办 ${data.todos.length} 条（连提醒和今日次序）。`, false);
     } else {
-      showNotice(result.error ? `没有存下：${result.error}` : '没有存（另存时取消了）。', Boolean(result.error));
+      showNotice(result.error ? `没有存下，那个位置写不进去：${result.error}` : '没有存（另存时取消了）。', Boolean(result.error));
     }
   } catch (error) {
     showNotice((error as Error).message, true);
@@ -426,7 +426,9 @@ function clearDialog(ctx: Ctx, total: number): void {
     go.disabled = true;
     try {
       const { receipt } = await call('personal.clear', { confirm: '清除' });
+      // close 事件是异步发的：当场拿掉，回执出来时对话框已经不在
       dialog.close();
+      dialog.remove();
       showNotice(receipt, false);
       ctx.rerender();
     } catch (error) {
