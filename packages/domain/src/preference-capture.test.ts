@@ -136,6 +136,11 @@ describe('「记住…」宿主先认', () => {
     expect(quoteAddsNothing('记一下我的习惯：汇报先给结论', '汇报先给结论')).toBe(true);
     expect(quoteAddsNothing('以后这个项目提交说明都写中文，第一行别太长', '提交说明用中文，第一行不超过 50 字')).toBe(false);
     expect(quoteAddsNothing('做个表比一下这三个方案', '喜欢用表格对比方案')).toBe(false);
+    // 原话被截到 200 字：截断后的是存下的字的开头也算没多说；没截断的只是开头一样不算（监督审 1cbaa19 L6）
+    const long = '汇报先给结论'.repeat(40);
+    expect(quoteAddsNothing(`记住，${long}`.slice(0, 200), long)).toBe(true);
+    expect(quoteAddsNothing('汇报先给结论', '汇报先给结论，再列细节')).toBe(false);
+    expect(quoteAddsNothing(`记住，${long}`.slice(0, 200), `换一句${long}`)).toBe(false);
   });
 
   it('不是偏好：问句、没前缀的普通话、空的', () => {

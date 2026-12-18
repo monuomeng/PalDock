@@ -188,25 +188,39 @@ const fmtTime = (iso: string) => {
   return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
-/** 来源一行（G7）：原话 · 谁记的 · 渠道 · 时间 · 去原消息。 */
+/** 来源一行（G7）：原话 · 谁记的 · 渠道 · 时间 · 去原消息；原话长的收成两行，「展开」放在这一行最后（L6）。 */
 function sourceLine(i: PreferencePageItem): HTMLElement {
   const s = i.source;
-  const parts: Child[] = s.quote ? [`${i.status === 'candidate' ? '依据' : '来源'}：`, clamp(h('span', {}, `「${s.quote}」`), `quote-${i.id}`, 2), ` · ${s.how}`] : [`来源：${s.how}`];
+  const quote = s.quote ? h('span', { class: 'pref-clamp-box' }, h('span', {}, `「${s.quote}」`)) : null;
+  const more = quote ? clampable(quote.firstElementChild as HTMLElement, `quote-${i.id}`, 2) : null;
+  const parts: Child[] = quote ? [`${i.status === 'candidate' ? '依据' : '来源'}：`, quote, ` · ${s.how}`] : [`来源：${s.how}`];
   if (s.channelText) parts.push(` · ${s.channelText}`);
   parts.push(` · ${fmtTime(s.at)}`);
   if (s.sessionId && s.messageId !== null) parts.push(' · ', h('a', { href: chatLink({ sessionId: s.sessionId, message: s.messageId }), 'data-e2e': 'pref-source-link' }, '去原消息'));
+  if (more) parts.push(more);
   return h('li', {}, ...parts);
 }
 
-/** 超过 lines 行的收起，带「展开」（J12）；量要等进了页面才知道，没超过的不出按钮。 */
+/** 标题超过 lines 行的收起，「展开」紧跟在后面（J12）。 */
 function clamp(el: HTMLElement, key: string, lines: number): HTMLElement {
+  return h('span', { class: 'pref-clamp-box' }, el, clampable(el, key, lines));
+}
+
+/**
+ * 长句子收起（J12）：先照常排在原处，进了页面量一下，真的超过 lines 行才收、才出「展开」；没超出的照常排，不另起行（L6）。
+ * 返回「展开」按钮，由调用方放；点开过的不收，返回 null。
+ */
+function clampable(el: HTMLElement, key: string, lines: number): HTMLElement | null {
   el.classList.add('pref-clamp');
   el.style.setProperty('--lines', String(lines));
-  if (opened.has(key)) return el;
-  el.classList.add('clamped');
+  if (opened.has(key)) return null;
   const more = h('button', { type: 'button', class: 'link pref-more', hidden: true, onclick: () => (opened.add(key), el.classList.remove('clamped'), more.remove()) }, '展开');
-  requestAnimationFrame(() => (more.hidden = el.scrollHeight <= el.clientHeight + 1));
-  return h('span', { class: 'pref-clamp-box' }, el, more);
+  requestAnimationFrame(() => {
+    el.classList.add('clamped');
+    if (el.scrollHeight > el.clientHeight + 1) more.hidden = false;
+    else el.classList.remove('clamped');
+  });
+  return more;
 }
 
 function card(i: PreferencePageItem, ctx: Ctx): HTMLElement {

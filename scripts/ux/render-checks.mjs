@@ -2153,20 +2153,32 @@ await page.waitForTimeout(50);
 const clampOf = () =>
   page.evaluate(() => {
     const boxes = [...document.querySelectorAll('[data-pref="pf7"] .pref-clamp-box')];
-    return boxes.map((b) => ({ clamped: b.querySelector('.pref-clamp').classList.contains('clamped'), lines: Math.round(b.querySelector('.pref-clamp').clientHeight / parseFloat(getComputedStyle(b.querySelector('.pref-clamp')).lineHeight)), more: b.querySelector('.pref-more') ? !b.querySelector('.pref-more').hidden : false }));
+    // 标题的「展开」在框里；原话的在来源那一行最后（L6）
+    const moreOf = (b) => b.querySelector('.pref-more') ?? b.closest('li')?.querySelector(':scope > .pref-more');
+    return boxes.map((b) => ({ clamped: b.querySelector('.pref-clamp').classList.contains('clamped'), lines: Math.round(b.querySelector('.pref-clamp').clientHeight / parseFloat(getComputedStyle(b.querySelector('.pref-clamp')).lineHeight)), more: moreOf(b) ? !moreOf(b).hidden : false }));
   });
 const notSentTexts = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-e2e="pref-notsent"]')].map((n) => [n.closest('[data-pref]').dataset.pref, n.textContent])));
 const clampBefore = await clampOf();
 const shortMore = await page.evaluate(() => [...document.querySelectorAll('[data-pref="pf1"] .pref-more')].filter((b) => !b.hidden).length);
+// L6：短原话不收、不另起行（来源那行一行排完）；长原话的「展开」在「· 你说的 · 桌面…」后面，是那一行最后一个
+const quoteLayout = await page.evaluate(() => {
+  const lineOf = (el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
+  const shortLi = document.querySelector('[data-pref="pf1"] li .pref-clamp-box')?.closest('li');
+  const longLi = document.querySelector('[data-pref="pf7"] li .pref-clamp-box')?.closest('li');
+  const more = longLi?.querySelector(':scope > .pref-more');
+  const how = [...(longLi?.childNodes ?? [])].findIndex((n) => n.nodeType === 3 && n.textContent.startsWith(' · '));
+  return { shortLines: shortLi ? lineOf(shortLi) : null, shortClamped: !!shortLi?.querySelector('.clamped'), moreLast: !!more && longLi.lastElementChild === more && [...longLi.childNodes].indexOf(more) > how && how > 0, moreBelowQuote: !!more && more.getBoundingClientRect().top >= longLi.querySelector('.pref-clamp').getBoundingClientRect().bottom - 1 };
+});
 await page.click('[data-pref="pf7"] .pref-clamp-box:first-of-type .pref-more');
 const clampAfter = await clampOf();
 await page.evaluate(() => (window.paldock.__f['pref.page'] = window.__savedPrefPage));
 check(
-  '偏好页（J8 / J12）：通知规则没写进提示写「PalDock 照样按它执行」，文字的还是「删掉或暂停几条」；长标题收成 3 行、长原话 2 行，带「展开」，点开那段不再收；短的不出「展开」',
+  '偏好页（J8 / J12）：通知规则没写进提示写「PalDock 照样按它执行」，文字的还是「删掉或暂停几条」；长标题收成 3 行、长原话 2 行，带「展开」，点开那段不再收；短的不出「展开」、原话短的那行不断行，长原话的「展开」在来源那行最后（L6）',
   notSentTexts.pf4?.includes('PalDock 照样按它执行') && notSentTexts.pf7?.includes('删掉或暂停几条') &&
     clampBefore.length === 2 && clampBefore.every((c) => c.clamped && c.more) && clampBefore[0].lines === 3 && clampBefore[1].lines === 2 && shortMore === 0 &&
-    clampAfter.length === 2 && clampAfter[0].clamped === false && clampAfter[0].more === false && clampAfter[1].clamped,
-  JSON.stringify({ notSentTexts, clampBefore, clampAfter, shortMore }),
+    clampAfter.length === 2 && clampAfter[0].clamped === false && clampAfter[0].more === false && clampAfter[1].clamped &&
+    quoteLayout.shortLines === 1 && !quoteLayout.shortClamped && quoteLayout.moreLast && quoteLayout.moreBelowQuote,
+  JSON.stringify({ notSentTexts, clampBefore, clampAfter, shortMore, quoteLayout }),
 );
 // 底部「个人数据」（G3）：导出存成文件；清除两次确认（先给「先导出一份」，再输入「清除」才能点）
 await goShown('#/settings/prefs');

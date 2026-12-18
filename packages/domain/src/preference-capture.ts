@@ -5,7 +5,7 @@
  */
 
 import type { HoldRule, PreferenceKind, PreferenceScope, PreferenceTopic, QuietRule } from '@paldock/contracts';
-import { oneLine, PREFERENCE_TEXT_MAX, QUIET_PERIODS } from './preferences.js';
+import { oneLine, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, QUIET_PERIODS } from './preferences.js';
 import { dayText } from './todo-capture.js';
 import { atLocal, cnNumber, isoWeekday, localDate, PERIOD_WORDS, whenSpans } from './todo-time.js';
 
@@ -70,10 +70,12 @@ export function hasSecretValue(text: string): boolean {
 }
 /**
  * 原话去掉「记住，」「以后（都）」这类开头和句尾标点后，和存下的字一样：偏好页来源那行不再重复原话（监督审 f35801d J12）。
+ * 原话存的时候按 PREFERENCE_QUOTE_MAX 截断了，截断后的原话是存下的字的开头，也算没多说什么（监督审 1cbaa19 L6）。
  */
 export function quoteAddsNothing(quote: string, text: string): boolean {
   const bare = (t: string) => t.trim().replace(PREFIX, '').replace(/^(?:以后|今后|往后)(?:都)?[\s，,]*/, '').replace(/[。！!，,；;\s]+$/, '').replace(/\s+/g, ' ');
-  return bare(quote) === bare(text);
+  const said = bare(quote);
+  return said === bare(text) || (quote.length >= PREFERENCE_QUOTE_MAX && bare(text).startsWith(said));
 }
 
 export const SECRET_RECEIPT = '密码、密钥这类不记在偏好里：偏好会原样发给助手，也会留在运行记录里。要用的时候当场给，或放进项目自己的配置。';
