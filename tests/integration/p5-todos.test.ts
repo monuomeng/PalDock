@@ -425,6 +425,11 @@ describe('监督 12-18 复审 3d3b85e', () => {
     expect(db().todos.get(t.id)).toMatchObject({ status: 'postponed', plannedOn: null, postponedFrom: '2026-12-17' });
     say(personalSession, '今天先做什么');
     expect(lastSystem(personalSession)).toBe('今天没有要做的待办。');
+    // 暂缓以后再推：计划日是空的，留着之前记的延期前
+    say(personalSession, '把周报推到下周一');
+    expect(db().todos.get(t.id)).toMatchObject({ status: 'postponed', plannedOn: '2026-12-21', postponedFrom: '2026-12-17' });
+    say(personalSession, '周报先暂缓');
+    expect(db().todos.get(t.id)).toMatchObject({ plannedOn: null, postponedFrom: '2026-12-21' });
   });
 
   it('C 没计划日的按下次提醒算：以后才提醒的不列，今天提醒的按计划今天排、写几点提醒；没提醒的照旧列', async () => {

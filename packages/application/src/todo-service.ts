@@ -190,12 +190,12 @@ export class TodoService {
         return `好，「${todo.title}」${whenText(command.at, now)} 再提醒你${due}。`;
       case 'postpone': {
         if (command.to === null) {
-          // 暂缓 = 延期加计划日清空（不然计划日是今天的照样列在今天）；原来的计划日记下
-          this.update(todo, { status: 'postponed', plannedOn: null, postponedFrom: todo.plannedOn });
+          // 暂缓 = 延期加计划日清空（不然计划日是今天的照样列在今天）；原来的计划日记下，计划日已空就留着之前记的
+          this.update(todo, { status: 'postponed', plannedOn: null, postponedFrom: todo.plannedOn ?? todo.postponedFrom });
           const next = this.nextRemind(todo.id);
           return `好，「${todo.title}」先暂缓${due}。${next ? `提醒还在：${whenText(next, now)}。` : ''}`;
         }
-        this.update(todo, { status: 'postponed', plannedOn: command.to, postponedFrom: todo.plannedOn });
+        this.update(todo, { status: 'postponed', plannedOn: command.to, postponedFrom: todo.plannedOn ?? todo.postponedFrom });
         const from = todo.plannedOn ? `从 ${dayText(todo.plannedOn, now)}` : '';
         return `好，「${todo.title}」${from}推到 ${dayText(command.to, now)}${due}。`;
       }
@@ -394,7 +394,7 @@ export class TodoService {
     if (dueAt !== undefined) patch.dueAt = dueAt === null ? null : this.minute(dueAt).toISOString();
     if (pinned !== undefined) patch.pinnedRank = pinned ? (todo.pinnedRank ?? this.nextPin()) : null;
     // 工具延期也记下原来的计划日
-    if (args.status === 'postponed' && args.plannedOn !== undefined && args.plannedOn !== todo.plannedOn) patch.postponedFrom = todo.plannedOn;
+    if (args.status === 'postponed' && args.plannedOn !== undefined && args.plannedOn !== todo.plannedOn) patch.postponedFrom = todo.plannedOn ?? todo.postponedFrom;
     const again = remindAt ? this.futureMinute(remindAt, now) : null;
     let record = todo;
     if (Object.keys(patch).length) record = this.update(todo, patch);
