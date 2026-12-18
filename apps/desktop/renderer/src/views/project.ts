@@ -182,12 +182,15 @@ function jumpBar(workspace: WorkspaceRecord, sections: readonly (readonly [Secti
     title?.classList.add('flash');
     setTimeout(() => title?.classList.remove('flash'), 1500);
   };
-  return h(
+  const bar = h(
     'header',
     { class: 'proj-jump' },
     h('div', { class: 'proj-id' }, h('h2', { id: 'project-title' }, workspace.name), h('span', { class: 'dir-path' }, workspace.rootPath)),
     h('nav', { class: 'chips', 'aria-label': '跳到本页的一块' }, ...sections.map(([id, label]) => h('button', { type: 'button', class: 'chip', 'data-e2e': 'proj-jump', 'data-target': id, onclick: jump(id) }, label))),
   );
+  // 跳转条是 sticky 的，窄窗口里标签折成几行：各块滚到的位置按它实际的高度让开（不写死，监督复审 53f9df3 第 5 条）
+  new ResizeObserver(() => bar.parentElement?.style.setProperty('--proj-jump-h', `${bar.offsetHeight}px`)).observe(bar);
+  return bar;
 }
 
 /** 预留的格子：只有一句话，没有任何可点的控件。 */
@@ -229,7 +232,7 @@ function projectTodos({ today, rest }: TodoOfProject): HTMLElement {
   return h(
     'div',
     { 'data-e2e': 'proj-todos' },
-    today.length || rest.length ? null : h('p', { class: 'hint' }, '这个项目没有没了结的待办。'),
+    today.length || rest.length ? null : h('p', { class: 'hint' }, '这个项目现在没有待办。'),
     group(`今天 ${today.length}`, today),
     group(`其余 ${rest.length}`, rest),
     h('a', { class: 'small-btn', href: '#/todos', 'data-e2e': 'proj-todos-link' }, '去待办页 ›'),

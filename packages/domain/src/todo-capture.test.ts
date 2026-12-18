@@ -219,6 +219,7 @@ describe('改待办的固定说法（零模型操作表）', () => {
     if (c.op === 'snooze') return `snooze | ${c.query} | ${show(c.at)}`;
     if (c.op === 'postpone') return `postpone | ${c.query} | ${c.to ?? '不定'}`;
     if (c.op === 'done') return `done | ${c.query}`;
+    if (c.op === 'first') return `first | ${c.query}`;
     return c.op;
   };
   it.each([
@@ -240,6 +241,11 @@ describe('改待办的固定说法（零模型操作表）', () => {
     ['周报完成', 'done | 周报'],
     ['周报已完成', 'done | 周报'],
     ['周报已经做完', 'done | 周报'],
+    // 今天先 X（监督复审 53f9df3 第 2 条）：X 原样给应用层，去不去「做」由应用层对待办时定
+    ['今天先做文档', 'first | 做文档'],
+    ['今天先写文档吧', 'first | 写文档'],
+    ['今天先做文档。', 'first | 做文档'],
+    ['今天先把周报做完了', 'done | 今天先把周报'],
     // 这几句也会认成「完成」，说的词对不上哪条待办，由应用层交给协调助手（应用层有用例）
     ['你觉得什么时候能完成了', 'done | 你觉得什么时候能'],
     ['这个 bug 我已经搞定了', 'done | bug 我'],

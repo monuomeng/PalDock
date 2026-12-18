@@ -1971,9 +1971,19 @@ check(
   '项目页「这个项目的待办」：只读、没有操作按钮；今天的在前带依据，其余按最早的日子，一条一行写状态和日子；底下「去待办页」；没有的写一句',
   projTodos.groups.join() === '今天 2,其余 3' && projTodos.rows[0]?.startsWith('首页导航改成两级菜单进行中') && projTodos.rows[0].includes('推过来的') &&
     projTodos.rows[1]?.includes('今天截止') && projTodos.rows[2]?.includes('做') && projTodos.rows[3]?.includes('等别人') && projTodos.rows[4]?.includes('下次提醒') &&
-    projTodos.controls === 0 && projTodos.link === '#/todos' && projTodos.jumpAfterStatus === 'proj-status,proj-todos' && projNoTodos?.startsWith('这个项目没有没了结的待办。'),
+    projTodos.controls === 0 && projTodos.link === '#/todos' && projTodos.jumpAfterStatus === 'proj-status,proj-todos' && projNoTodos?.startsWith('这个项目现在没有待办。'),
   JSON.stringify({ projTodos, projNoTodos }),
 );
+// 窄窗口跳转条折成几行：点「待办」，那一块的标题停在跳转条下面看得见（让开的高度按跳转条实际的高度，不写死）
+await goShown('#/project?ws=w1');
+await page.click('[data-e2e="proj-jump"][data-target="todos"]');
+await page.waitForTimeout(700);
+const narrowJump = await page.evaluate(() => {
+  const bar = document.querySelector('.proj-jump').getBoundingClientRect();
+  const title = document.getElementById('proj-todos-title').getBoundingClientRect();
+  return { barHeight: Math.round(bar.height), gap: Math.round(title.top - bar.bottom) };
+});
+check('项目页窄窗口：跳转条折行后点「待办」，块标题不被跳转条盖住', narrowJump.barHeight > 84 && narrowJump.gap >= 0 && narrowJump.gap < 60, JSON.stringify(narrowJump));
 await goShown('#/todos');
 const todoNarrow = await page.evaluate(() => ({
   overflow: document.querySelector('main').scrollWidth - document.querySelector('main').clientWidth,

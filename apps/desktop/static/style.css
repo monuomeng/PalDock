@@ -600,7 +600,8 @@ main .dir-ways .row input { display: block; width: 100%; min-width: 0; }
 .proj-jump { position: sticky; top: 0; z-index: 2; background: var(--bg); display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; padding: 16px 0 12px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
 .proj-id { display: flex; flex-direction: column; min-width: 0; max-width: 320px; }
 .proj-id h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
-.proj-sec { max-width: 1100px; margin: 0 0 16px; padding: 16px 20px; scroll-margin-top: 84px; }
+/* --proj-jump-h：跳转条的实际高度（项目页脚本量出来写上），72px + 12px = 原来写死的 84px，是量到之前的兜底 */
+.proj-sec { max-width: 1100px; margin: 0 0 16px; padding: 16px 20px; scroll-margin-top: calc(var(--proj-jump-h, 72px) + 12px); }
 .proj-sec-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 10px; }
 .proj-sec-head h3 { margin: 0; font-size: 16px; border-radius: 6px; }
 .proj-sec h4 { margin: 14px 0 4px; font-size: 14px; }

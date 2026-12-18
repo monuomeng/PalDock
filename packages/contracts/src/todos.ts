@@ -133,8 +133,8 @@ export interface TodoStorePort {
   markFires(fires: Pick<TodoFireRecord, 'triggerId' | 'fireAt'>[], status: 'delivered' | 'summarized'): PersistentEvent[];
   /** 今天的手动次序（只存你调过的）：todoId → rank。 */
   dayPlan(date: string): Map<string, number>;
-  /** 整天的次序换成这一份（「今天先做 B」）。 */
-  setDayPlan(date: string, order: string[]): void;
+  /** 整天的次序换成这一份（「今天先做 B」）；次序里还在的每条发一个 todo.changed（页面跟着重取）。 */
+  setDayPlan(date: string, order: string[]): PersistentEvent[];
   /** 清掉 before 以前已投完、已进汇总的到点记录（保留期 30 天），返回删了几行。 */
   pruneFires(before: string): number;
   /** since 以后完成、取消的（按了结时刻，新的在前），最多 limit 条（待办页「已完成」一栏）。 */

@@ -261,6 +261,8 @@ export type TodoCommand =
   | { op: 'done'; query: string }
   | { op: 'snooze'; query: string; at: Date }
   | { op: 'postpone'; query: string; to: LocalDate | null }
+  /** 「今天先做文档」：把这一条排到今天最前（只改今日次序）。query 原样，调用方对不上时再去掉开头的「做」。 */
+  | { op: 'first'; query: string }
   | { op: 'today' };
 
 const TODAY = /^(?:我)?(?:今天|今日)?(?:我)?(?:该)?(?:先做什么|先干什么)[？?]?$|^今天(?:的)?(?:安排|次序)(?:是什么|呢)?[？?]?$/;
@@ -274,6 +276,7 @@ const DONE = [
 const SNOOZE = /^(.+?)再提醒(?:我)?(?:一下|一次)?[。！!]?$/;
 const POSTPONE = /^(?:把)?(.+?)(?:推到|改到|延到|挪到|放到)(.+?)(?:再做|做)?[。！!]?$/;
 const PAUSE = /^(?:把)?(.+?)(?:先)?(?:暂缓|放一放|缓一缓|先不做)(?:吧)?[。！!]?$/;
+const FIRST = /^今天先(.+?)(?:吧)?[。！!]?$/;
 
 const cleanQuery = (q: string) => q.replace(EDGE, '').replace(/^(?:那件|这件|那个|这个)/, '').replace(/(?:那件事?|这件事?|那个|这个)$/, '').trim();
 
@@ -307,6 +310,9 @@ export function parseTodoCommand(raw: string, now: Date): TodoCommand | 'ambiguo
     const m = re.exec(text);
     if (m) return withQuery({ op: 'done' as const, query: m[1]! });
   }
+  // 放在别的说法后面：「今天先把周报做完了」这类还是按原来的认
+  const first = FIRST.exec(text);
+  if (first) return withQuery({ op: 'first' as const, query: first[1]! });
   return null;
 }
 

@@ -246,10 +246,14 @@ export class TodoRepository implements TodoStorePort {
     return new Map(this.db.all<{ todoId: string; rank: number }>(SQL.dayPlan, date).map((r) => [r.todoId, r.rank]));
   }
 
-  setDayPlan(date: string, order: string[]): void {
-    this.db.transaction(() => {
+  setDayPlan(date: string, order: string[]): PersistentEvent[] {
+    return this.db.transaction(() => {
       this.db.run(SQL.clearDayPlan, date);
       order.forEach((todoId, i) => this.db.run(SQL.insertDayPlan, date, todoId, i + 1));
+      return order.flatMap((todoId) => {
+        const todo = this.get(todoId);
+        return todo ? [this.changed(todo, false)] : [];
+      });
     });
   }
 

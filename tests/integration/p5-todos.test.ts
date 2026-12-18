@@ -479,3 +479,78 @@ describe('监督 12-18 复审 0bddd95', () => {
     expect(interrupts).toEqual([]);
   });
 });
+
+describe('监督 12-18 复审 53f9df3', () => {
+  const once = (ws: string, title: string, at: Date | null, extra: Partial<TodoRecord> = {}) =>
+    db().todos.create({ workspaceId: ws, title, source: 'desk', ...extra }, at ? { kind: 'once', fireAt: at.toISOString(), rule: null, nextFireAt: at.toISOString() } : null).record;
+  const changedCount = () => db().db.get<{ n: number }>(`SELECT count(*) AS n FROM events WHERE type = 'todo.changed'`)!.n;
+
+  it('1 他本人那一轮重新打开：对话里那句按真实结果说（接回了 / 时刻已过没接 / 本来没设提醒）', async () => {
+    const { todos, personal, personalSession, lastSystem, setNow } = await setup();
+    const later = once(personal.id, '交报告', new Date(2026, 11, 18, 9, 0));
+    const past = once(personal.id, '复诊', new Date(2026, 11, 17, 16, 0));
+    const bare = once(personal.id, '买牛奶', null);
+    for (const t of [later, past, bare]) todos.act({ todoId: t.id, expectedVersion: t.version, action: 'done' });
+    setNow(new Date(2026, 11, 17, 17, 0));
+    const reopen = (id: string) => todos.toolUpdate({ id, version: db().todos.get(id)!.version, status: 'todo' }, true, personalSession);
+    reopen(later.id);
+    expect(lastSystem(personalSession)).toBe('按你说的，把「交报告」重新打开了。提醒接着：下次 12 月 18 日（周五）09:00。不对就直接说，或在待办页改回。');
+    reopen(past.id);
+    expect(lastSystem(personalSession)).toBe('按你说的，把「复诊」重新打开了。原来的提醒时间已经过了，没有接回。不对就直接说，或在待办页改回。');
+    reopen(bare.id);
+    expect(lastSystem(personalSession)).toBe('按你说的，把「买牛奶」重新打开了。这条本来就没设提醒。不对就直接说，或在待办页改回。');
+  });
+
+  it('2 「今天先做X」宿主认（个人空间和单聊）：只改今日次序、发事件；置顶的还在前面照实说；项目对话、对不上、别的状态不拦', async () => {
+    const { todos, say, personal, project, personalSession, projectSession, lastSystem } = await setup();
+    const report = once(personal.id, '交周报', null, { dueAt: new Date(2026, 11, 17, 18, 0).toISOString() });
+    const doc = once(personal.id, '写文档', null, { plannedOn: '2026-12-17' });
+    const waiting = once(personal.id, '等合同', null);
+    db().todos.update(waiting.id, waiting.version, { status: 'waiting_others', waitingOn: '小王' });
+    once(project.id, '发版说明', null, { plannedOn: '2026-12-17' });
+    const before = changedCount();
+    expect(say(personalSession, '今天先做文档')).toEqual({ handled: true, note: '宿主改了今天的次序' });
+    expect(lastSystem(personalSession)).toBe('好，今天先做「写文档」，排到今天最前了。只改了今天的次序，截止和重要都没变。');
+    expect(changedCount()).toBeGreaterThan(before);
+    expect(todos.board().today.map((t) => t.title).slice(0, 2)).toEqual(['写文档', '交周报']);
+    expect(db().todos.get(doc.id)).toMatchObject({ dueAt: null, importance: 2, pinnedRank: null });
+    // 再说一个：原来排过的顺延
+    say(personalSession, '今天先交周报吧');
+    expect([...db().todos.dayPlan('2026-12-17')].sort((a, b) => a[1] - b[1]).map(([id]) => id)).toEqual([report.id, doc.id]);
+    // 前面有置顶的
+    const pinned = once(personal.id, '回电话', null);
+    todos.act({ todoId: pinned.id, expectedVersion: pinned.version, action: 'pin' });
+    say(personalSession, '今天先写文档');
+    expect(lastSystem(personalSession)).toBe('好，今天先做「写文档」，排在置顶的 1 条后面。只改了今天的次序，截止和重要都没变。');
+    // 不拦：项目对话里、对不上、等别人的
+    expect(say(projectSession, '今天先做发版说明')).toEqual({ handled: false });
+    expect(say(personalSession, '今天先休息')).toEqual({ handled: false });
+    expect(say(personalSession, '今天先做等合同')).toEqual({ handled: false });
+    // 对上多条：列出来不改
+    once(personal.id, '写文档大纲', null);
+    expect(say(personalSession, '今天先做文档')).toEqual({ handled: true, note: '宿主列出了对上的几条，没改' });
+    expect(lastSystem(personalSession)).toBe('对上了 2 条：写文档、写文档大纲。说全一点我再改。');
+  });
+
+  it('2 工具改今日次序也发事件（页面跟着重取）', async () => {
+    const { todos, personal } = await setup();
+    const a = once(personal.id, '甲', null);
+    const before = changedCount();
+    todos.toolUpdate({ id: a.id, version: a.version, todayOrder: [a.id] }, false, null);
+    expect(changedCount()).toBeGreaterThan(before);
+  });
+
+  it('3 稍后提醒挪动还没响的一次性提醒：回执写从哪改到哪；响过的照旧说再提醒你', async () => {
+    const { say, personal, personalSession, lastSystem, todos, setNow } = await setup();
+    // 周一说「周四复诊提前一天提醒我」记的是周三 09:00；没响就说明早再提醒
+    once(personal.id, '复诊', new Date(2026, 11, 19, 9, 0));
+    say(personalSession, '复诊明早再提醒');
+    expect(lastSystem(personalSession)).toBe('好，「复诊」的提醒从 12 月 19 日（周六）09:00 改到 12 月 18 日（周五）09:00，截止没变。');
+    // 响过以后再说
+    once(personal.id, '交报告', new Date(2026, 11, 17, 16, 0));
+    setNow(new Date(2026, 11, 17, 16, 1));
+    todos.tick();
+    say(personalSession, '交报告明早再提醒');
+    expect(lastSystem(personalSession)).toBe('好，「交报告」12 月 18 日（周五）09:00 再提醒你，截止没变。');
+  });
+});
