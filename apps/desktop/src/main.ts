@@ -64,6 +64,12 @@ let tray: AppTray | undefined;
 let pet: PetWindow | undefined;
 /** 托盘菜单「退出」或系统关机：关窗口不再拦成隐藏。 */
 let quitting = false;
+/** 为什么退出（正常退出时写进 desktop 日志，查「它怎么没了」用）：第一个原因算数；没记上的是系统信号之类，写 other。 */
+let quitReason: string | null = null;
+function quitFor(reason: string): void {
+  quitReason ??= reason;
+  app.quit();
+}
 const settingsPath = () => join(app.getPath('userData'), 'desktop-settings.json');
 let settings: DesktopSettings = loadDesktopSettings(settingsPath());
 
@@ -441,11 +447,12 @@ function createWindow(hash = ''): void {
   if (!tests.hidden) surfaced('window');
   if (tests.inactive && !tests.hidden) window.showInactive();
   // 托盘常驻时关窗口只是隐藏；第一次提示一句服务还在跑
+  window.on('session-end', () => void (quitReason ??= 'system-shutdown'));
   window.on('close', (event) => {
     const { action, hint } = onWindowClose(settings, quitting);
     if (action === 'quit') {
       // 桌宠窗口还开着，window-all-closed 不会来，直接退出
-      if (!quitting) app.quit();
+      if (!quitting) quitFor('window-closed');
       return;
     }
     event.preventDefault();
@@ -464,7 +471,7 @@ function startSurfaces(): void {
   surfaced('tray');
   tray = new AppTray(STATIC_DIR, {
     open: () => showWindow(),
-    quit: () => app.quit(),
+    quit: () => quitFor('tray-menu'),
     mode: () => settings.lifecycle,
     setMode: setLifecycle,
     focus: () => focus,
@@ -523,6 +530,8 @@ async function boot(): Promise<void> {
     presence = next;
     host?.setPresence({ ...next, busy });
   });
+  // 系统关机、注销（macOS、Linux 走 powerMonitor；Windows 走窗口的 session-end，见 createWindow）：只记退出原因
+  powerMonitor.on('shutdown', () => void (quitReason ??= 'system-shutdown'));
 
   // 退出（托盘菜单、随界面退出模式下关窗口、系统关机）：先让服务收尾再退出
   // 收尾期间再来的退出请求（比如关窗口后 window-all-closed 又调一次 app.quit）也要挡住，收尾完才真正退出：
@@ -545,6 +554,8 @@ async function boot(): Promise<void> {
       return;
     }
     stopping = true;
+    const startedAt = Date.now();
+    desktopLog(`quit: ${quitReason ?? 'other'}, stopping local service`);
     tray?.destroy();
     pet?.destroy();
     globalShortcut.unregisterAll();
@@ -552,13 +563,14 @@ async function boot(): Promise<void> {
       .close()
       .then(() => host?.stop())
       .finally(() => {
+        desktopLog(`quit: local service stopped after ${Date.now() - startedAt} ms`);
         stopped = true;
         app.quit();
       });
   });
   // 托盘常驻时窗口全关也不退出
   app.on('window-all-closed', () => {
-    if (settings.lifecycle === 'exit') app.quit();
+    if (settings.lifecycle === 'exit') quitFor('window-all-closed');
   });
 }
 
