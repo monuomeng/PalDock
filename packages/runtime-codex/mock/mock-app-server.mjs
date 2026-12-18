@@ -320,14 +320,34 @@ function finish(thread, turn, status, finalMessage = null, error = null) {
   const done = persistTurn(thread, turn, status, finalMessage, error);
   if (status !== 'interrupted') {
     // 每个 turn 固定用量；total 是整个 thread 的累计（续做时含以前的 turn），同一份累计故意报两次
-    const n = (loadThread(thread.id) ?? thread).turns.length;
+    const saved = loadThread(thread.id) ?? thread;
+    const n = saved.turns.length;
     const per = { totalTokens: 110, inputTokens: 100, cachedInputTokens: 20, cacheWriteInputTokens: 0, outputTokens: 10, reasoningOutputTokens: 0 };
     const total = Object.fromEntries(Object.entries(per).map(([k, v]) => [k, v * n]));
     const tokenUsage = { total, last: per, modelContextWindow: null };
     for (let i = 0; i < 2; i++) notify('thread/tokenUsage/updated', { threadId: thread.id, turnId: turn.id, tokenUsage });
+    tokenCount(saved.rollout, total, per);
   }
   notify('turn/completed', { threadId: thread.id, turn: done });
 }
+
+/**
+ * 和真 Codex 一样在 CODEX_HOME/sessions/年/月/日/ 下留一份 rollout 记录（只有开头一行和每轮结束时的 token_count），
+ * 评估脚本按 thread ID 找它、读用量、删它（device-checks 的清会话断言、五任务的用量读数）。
+ */
+function startRollout(id) {
+  const now = new Date();
+  const two = (n) => String(n).padStart(2, '0');
+  const dir = join(home, 'sessions', String(now.getUTCFullYear()), two(now.getUTCMonth() + 1), two(now.getUTCDate()));
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `rollout-${now.toISOString().slice(0, 19).replace(/:/g, '-')}-${id}.jsonl`);
+  appendFileSync(file, `${JSON.stringify({ timestamp: now.toISOString(), type: 'session_meta', payload: { id } })}\n`);
+  return file;
+}
+const tokenCount = (file, total, last) => {
+  const usage = (u) => ({ input_tokens: u.inputTokens, cached_input_tokens: u.cachedInputTokens, output_tokens: u.outputTokens, reasoning_output_tokens: u.reasoningOutputTokens, total_tokens: u.totalTokens });
+  if (file && existsSync(file)) appendFileSync(file, `${JSON.stringify({ timestamp: new Date().toISOString(), type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: usage(total), last_token_usage: usage(last) } } })}\n`);
+};
 
 const newTurn = () => ({ id: `turn_${randomUUID()}`, status: 'inProgress', items: [], error: null });
 
@@ -336,7 +356,8 @@ const handlers = {
   'account/read': () => ({ account: { type: 'mock' }, requiresOpenaiAuth: false }),
   'model/list': async () => (await modelsOverride()) ?? ({ data: [{ id: 'm1', model: 'gpt-mock', displayName: 'GPT Mock', isDefault: true }, { id: 'm2', model: 'gpt-mock-mini', displayName: 'GPT Mock mini', isDefault: false, hidden: true }] }),
   'thread/start': ({ cwd, model, config }) => {
-    const thread = { id: `thr_${randomUUID()}`, cwd, turns: [], model: model ?? null, mcp: config?.mcp_servers ?? null };
+    const id = `thr_${randomUUID()}`;
+    const thread = { id, cwd, turns: [], model: model ?? null, mcp: config?.mcp_servers ?? null, rollout: startRollout(id) };
     saveThread(thread);
     return { thread: { id: thread.id, turns: [] }, model: model ?? 'gpt-mock', cwd, sandbox: { type: 'workspaceWrite' }, approvalPolicy: 'on-request' };
   },

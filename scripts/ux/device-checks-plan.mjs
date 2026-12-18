@@ -194,7 +194,22 @@ export function outcome(report) {
   if (report.stopped) return { code: 2, line: `STOP  护栏停下：${report.stopped}` };
   const failed = report.segments.filter((s) => !s.pass).map((s) => s.id);
   if (failed.length || report.processesLeft > 0) return { code: 1, line: `FAIL  没过：${failed.join('、') || '无'}；留下进程 ${report.processesLeft}` };
+  const left = leftoversProblem(report);
+  if (left) return { code: 1, line: `FAIL  段都过了，但清会话这一步没做好：${left}` };
   return { code: 0, line: `PASS  ${report.segments.length} 段全部通过` };
+}
+
+/**
+ * 清会话这一步有没有做好（监督线程 2026-12-18 复审 a546f48：少引入一个函数，清会话报错被 try / catch 吃掉，会话一个没删，12 段照样全过）：
+ * 报了错算没做好；模拟跑时哪边有会话、哪边就得真删掉了文件。返回说明，没问题为 null。
+ */
+export function leftoversProblem(report) {
+  const l = report.leftovers;
+  if (!l) return null;
+  if (l.error) return `报错 ${l.error}`;
+  if (report.mode !== 'fake') return null;
+  const empty = [l.claude?.sessions > 0 && !(l.claude.deletedFiles > 0) ? 'Claude' : null, l.codex?.threads > 0 && !(l.codex.deletedFiles > 0) ? 'Codex' : null].filter(Boolean);
+  return empty.length ? `${empty.join('、')} 有会话但一个文件都没删` : null;
 }
 
 /**

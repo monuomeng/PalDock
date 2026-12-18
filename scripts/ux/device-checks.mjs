@@ -25,7 +25,7 @@ import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-pr
 import { CodexAdapter, commandEnv as codexEnv, JsonRpcStdioClient, resolveCodexCommand } from '../../packages/runtime-codex/dist/index.js';
 import { harness, leftAfterStop, processTree, removeTemp, request, root, sleep, stopApp, waitFor } from './harness.mjs';
 import { claudeSteerFacts, DEFAULT_LIMITS, deleteEvidence, digest, gate, hasAbsolutePath, inputOf, namesOf, outcome, PROMPTS, readTee, schedule, sessionLastStep, verdict } from './device-checks-plan.mjs';
-import { asksForRate, commandOfDetail, deniablePlace, lastStepOf, placeOfApproval, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, toolNamesOf } from './d-eval-plan.mjs';
+import { asksForRate, commandOfDetail, deniablePlace, lastStepOf, placeOfApproval, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, sessionIdsOf, toolNamesOf } from './d-eval-plan.mjs';
 import { ordersCsv } from './d-eval-au10.mjs';
 import { outsideReason } from '../../packages/domain/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';

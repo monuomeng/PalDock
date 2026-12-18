@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { claudeSteerFacts, DEFAULT_LIMITS, deleteEvidence, digest, gate, hasAbsolutePath, namesOf, outcome, PROMPTS, schedule, SEGMENTS, sessionLastStep, shapeOf, verdict } from '../../scripts/ux/device-checks-plan.mjs';
+import { claudeSteerFacts, DEFAULT_LIMITS, deleteEvidence, digest, gate, hasAbsolutePath, leftoversProblem, namesOf, outcome, PROMPTS, schedule, SEGMENTS, sessionLastStep, shapeOf, verdict } from '../../scripts/ux/device-checks-plan.mjs';
 
 type Seg = { id: string; items: number[] };
 const ids = (segs: Seg[]) => segs.map((s) => s.id);
@@ -100,6 +100,13 @@ describe('设备核对脚本的段落、护栏、转接记录和判定（device-
     expect(outcome({ segments: [{ id: 'S1', pass: false }], processesLeft: 0 }).code).toBe(1);
     expect(outcome({ segments: [{ id: 'S1', pass: true }], processesLeft: 1 }).code).toBe(1);
     expect(outcome({ segments: [{ id: 'S1', pass: true }], processesLeft: 0 }).code).toBe(0);
+    // 清会话报错、模拟跑有会话却没删文件：段都过了也不算过（监督线程 2026-12-18 复审 a546f48）
+    const ok = { segments: [{ id: 'S1', pass: true }], processesLeft: 0, mode: 'fake' };
+    expect(outcome({ ...ok, leftovers: { error: 'sessionIdsOf is not defined' } }).code).toBe(1);
+    expect(outcome({ ...ok, leftovers: { claude: { sessions: 9, deletedFiles: 0 }, codex: { threads: 10, deletedFiles: 10 } } }).line).toContain('Claude 有会话但一个文件都没删');
+    expect(outcome({ ...ok, leftovers: { claude: { sessions: 9, deletedFiles: 9 }, codex: { threads: 0, deletedFiles: 0 } } }).code).toBe(0);
+    expect(leftoversProblem({ ...ok, mode: 'real', leftovers: { claude: { sessions: 9, deletedFiles: 0 } } })).toBeNull();
+    expect(leftoversProblem({ ...ok, mode: 'real', leftovers: { error: 'x' } })).toBe('报错 x');
   });
 
   it('会话记录里最后一步只认类型：工具、文字、什么都没有；认不出的行跳过', () => {
