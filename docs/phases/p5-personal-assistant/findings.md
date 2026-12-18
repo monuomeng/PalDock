@@ -119,3 +119,19 @@
   - 备用 3.13.17 只在 3.15.3 跑不过时再用，不进 pins（它的 sha256 只有一条路读到，没在 runner 上下过）。
 - 真量之前按监督审查改的五处：tar 写 `%SystemRoot%\System32\tar.exe` 绝对路径（bash 里 PATH 先找到的多半是 Git 带的 GNU tar，不认 zip，未核实）；检索和上游桥对照分开记，桥出错不冲掉检索分数；每量完一项就写一次 result.json 和 summary.md，每个子进程有硬超时（垫片 2 分钟、检索那几个 10 分钟、上游桥 2 分钟、同步起的 1 分钟），到点 SIGKILL 记进 timeouts；子进程输出按 UTF-8 解码再拼；子进程环境变量改成白名单（SystemRoot、SystemDrive、windir、COMSPEC、PATHEXT、NUMBER_OF_PROCESSORS、PROCESSOR_ARCHITECTURE，加清过的 PATH 和中文家目录、临时目录）。
   - run.mjs 的 JS 流程在容器里用一个我自己写的假 python.exe（node 脚本，照垫片和桥的协议回话，不碰上游代码）走过一遍，七项都写出了结果；真结果只在 runner 上出。
+- 第一次真量（38e0a22，run 50336192309）：解开 22.9 / 26.7 MB，启动中位数 124 毫秒，FTS5 有，分发目录以外的 sys.path 空，杀进程重启 4 项都对；删了以后三种删法文件里都还有原文；中文检索 35 条该召回的一条没召回（0/35），误召回 0；上游 bridge 50/50「一样」没意义（两边都是空的）。脚本按 where py 找得到判了「环境不干净」。监督没下结论，要下面这包诊断。
+- 诊断包（监督 12-18 M1–M6）改了什么：
+  - 环境判据改成：where python 找不到；用 `python -I` 读，分发目录以外的 sys.path 为空、sys.executable / prefix / base_prefix 都在分发目录里、sys.flags.isolated 是 1、用户 site-packages 关着。py 启动器只记 where 给的路径，不执行；summary 写「机器上另有 Python 启动器，捆绑的解释器没有用到它」，不写「干净的 Windows」。
+  - 检索多报：recall 和 search 各有几条回来非空（共 50）；每类前 3 条查询实际回了什么；正对照（四种 kind 各存一条，拿前一半的字召回）；字面查询整句、连续 4 个汉字、英文词各 5 条；存和召回的毫秒中位数。
+  - 另加一种查法只作对照（监督没要，我加的，不算判定）：我们自己把查询切成相邻两个汉字和英文词，交给 `Memory.search_atom_terms`（README 没写，按词 OR），看换个查法差多少。
+  - bridge 分三个数：两边都空、两边都有且一样、不一样；另报桥自己回来非空几条。
+  - 删除：每种删法先存标记和两条对照、删前先召回一次；列出原文留在哪些表哪一列几行；真删甲 = 按找到的普通表删行（FTS 虚表和影子表不直接动，靠上游的删除触发器同步）+ checkpoint + VACUUM，再看对照那条召回和新存是否照常；真删乙 = 剩下的记忆（`Memory.get_tree`，README 没写）存进新库文件，旧文件连 -wal / -shm 删掉。乙只搬原文，kind、时间这些没搬（只量能不能做、多快）。
+  - 500 条不同短句：存的总毫秒、一次召回的毫秒、按乙重建一遍的毫秒。
+  - summary 每类一行。
+- 读 octop-memory 1.0.7 源码看到的（没执行，只读 wheel 解开的文件）：
+  - `Memory.recall`（core.py:295）直接调 `search_memories`（storage/backends/sqlite.py:904），查询交给 `fts_match_phrase`（storage/backends/fts_text.py:65）：先 `segment_cjk`（fts_text.py:49）在每个汉字两边加空格，再把整句包成一个带引号的短语。
+  - FTS5 表都是 `tokenize='unicode61'`（sqlite.py:438–480），atoms_fts 的列是 assertion、verbatim_quote、search_terms，外部内容表（content= 指向 atoms），写入和删除靠触发器同步（sqlite.py:545 起）。
+  - 所以 recall 只在记忆里按顺序原样出现查询的每一个字时才中，口语问法基本都不中，大概就是 0/35 的原因（推测，诊断包的字面查询和正对照来核实）。`search_atoms`（sqlite.py:1551）同样是整句一个短语。
+  - 按词查的在上游有，但不是 README 写的用法：`recall_multi_source`（pipeline/recall/__init__.py:133）和 `recall_for_prompt`（同文件 :324）先 `parse_query`（pipeline/recall/parser.py:279）把汉字切成 2–4 字的片段（`_han_ngrams`，parser.py:172）加英文词（`_word_tokens`，parser.py:192），再一词一个短语 OR 起来查（`Memory.search_atom_terms`，core.py:1026 → sqlite.py 里 `" OR ".join(fts_match_phrase(term) …)`）。上游 bridge 的 memory_search 走的就是这条路（application/runtime.py:241）。
+  - 没有可配的分词器：unicode61 写死在建表语句里，没有 trigram 之类的选项。
+  - 向量是可选的增强层：`Memory(…, vector_index=…, embedding_provider=…)`（core.py:97–98），实现在 storage/vector/（chroma.py、qdrant.py、embeddings.py）。要的依赖都在 extras 里：chroma → chromadb，embeddings → sentence-transformers，qdrant → qdrant-client；另有 postgres、server / dashboard / cli（click、fastapi、uvicorn、mcp）、langgraph。我们走甲是零第三方依赖，用向量就要带上这些包（体积和许可都没量）。

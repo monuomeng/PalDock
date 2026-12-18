@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 纯 JS 脚本，没有类型声明
-import { casesProblems, childEnv, cleanPath, containsText, embedUrl, pinsProblems, score, versionsOf } from '../../scripts/m0/m0-plan.mjs';
+import { bridgeCounts, casesProblems, childEnv, cleanPath, containsText, embedUrl, envProblems, firstHalf, literalQueries, median, pinsProblems, score, versionsOf } from '../../scripts/m0/m0-plan.mjs';
 
 const json = (name: string) => JSON.parse(readFileSync(new URL(`../../scripts/m0/${name}`, import.meta.url), 'utf8'));
 
@@ -96,5 +96,46 @@ describe('M0 小工具', () => {
       'C:\\Windows\\system32',
     ].join(';');
     expect(cleanPath(path)).toBe('C:\\Program Files\\nodejs;C:\\Windows\\system32');
+  });
+});
+
+describe('M0 诊断（监督 12-18 M1–M3）', () => {
+  const rt = 'D:\\a\\m0-out\\rt-3.12.10';
+  const good = { outside: [], executable: `${rt}\\python.exe`, prefix: rt, basePrefix: `${rt}\\`, isolated: 1, userSite: false };
+
+  it('环境判据：sys.path、三个前缀、isolated、用户 site 一样不满足就报', () => {
+    expect(envProblems(good, rt)).toEqual([]);
+    expect(envProblems({ ...good, executable: 'C:\\Windows\\py.exe' }, rt)).toEqual(['executable 不在分发目录里']);
+    expect(envProblems({ ...good, basePrefix: `${rt}-old` }, rt)).toEqual(['basePrefix 不在分发目录里']);
+    expect(envProblems({ ...good, outside: ['C:\\x'], isolated: 0, userSite: true }, rt)).toEqual(['分发目录以外的 sys.path 1 条', 'sys.flags.isolated 不是 1', '用户 site-packages 没关']);
+  });
+
+  it('bridge 对照分三个数：两边都空不算一样', () => {
+    expect(bridgeCounts([
+      { shim: [], bridge: [] },
+      { shim: ['甲'], bridge: ['…甲…'] },
+      { shim: ['甲'], bridge: [] },
+      { shim: [], bridge: ['乙'] },
+    ])).toEqual({ bothEmpty: 1, sameNonEmpty: 1, differ: 2 });
+  });
+
+  it('字面查询三种各 5 条，不重复，期望的原文都在同一个空间里', () => {
+    const data = json('cases.json');
+    const lit = literalQueries(data);
+    for (const kind of ['sentence', 'han4', 'english'] as const) {
+      const list = lit[kind] as { space: string; query: string; expect: string[] }[];
+      expect(list).toHaveLength(5);
+      expect(new Set(list.map((q) => `${q.space} ${q.query}`)).size).toBe(5);
+      for (const q of list) expect(q.expect.length).toBeGreaterThan(0);
+    }
+    expect(lit.han4.every((q: { query: string }) => /^\p{Script=Han}{4}$/u.test(q.query))).toBe(true);
+    expect(new Set(lit.sentence.map((q: { space: string }) => q.space)).size).toBe(3);
+  });
+
+  it('前一半的字和中位数', () => {
+    expect(firstHalf('记账本用 SQLite')).toBe('记账本用 S');
+    expect(median([5, 1, 3])).toBe(3);
+    expect(median([4, 1, 3, 2])).toBe(2);
+    expect(median([])).toBeNull();
   });
 });

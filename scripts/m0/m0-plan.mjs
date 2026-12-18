@@ -81,3 +81,71 @@ export function childEnv(source, extra) {
   const env = Object.fromEntries(ENV_KEEP.flatMap((k) => (pick(k) === undefined ? [] : [[k, pick(k)]])));
   return { ...env, PATH: cleanPath(pick('PATH') ?? ''), ...extra };
 }
+
+export const median = (xs) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.floor((xs.length - 1) / 2)] : null);
+
+/** 前一半的字（按字符数，向上取整）：正对照拿它去召回。 */
+export const firstHalf = (text) => [...text].slice(0, Math.ceil([...text].length / 2)).join('');
+
+/** 检索时还活着的记忆：没被哪条查询删掉、也不是被改口顶掉的旧的。 */
+export function aliveMemories({ memories, cases }) {
+  const gone = new Set(cases.flatMap((c) => [...(c.remove ?? []), ...(c.replace ? [c.replace[0]] : [])]));
+  return memories.filter((m) => !gone.has(m.id));
+}
+
+/**
+ * 字面查询（监督 12-18 M2）：整句、连续 4 个汉字、英文词各 5 条，从还活着的记忆里轮着三个空间取，同一个查询不重复。
+ * expect 是同一个空间里含这个查询原文的记忆文字（英文词可能不止一条）。
+ */
+export function literalQueries(data, n = 5) {
+  const alive = aliveMemories(data);
+  const spaces = [...new Set(alive.map((m) => m.space))];
+  const queues = spaces.map((sp) => alive.filter((m) => m.space === sp));
+  const turns = Array.from({ length: Math.max(...queues.map((q) => q.length)) }, (_, i) => queues.flatMap((q) => (q[i] ? [q[i]] : []))).flat();
+  const pick = (queriesOf) => {
+    const seen = new Set();
+    const out = [];
+    for (const m of turns) {
+      for (const query of queriesOf(m)) {
+        if (out.length === n || seen.has(`${m.space} ${query}`)) continue;
+        seen.add(`${m.space} ${query}`);
+        out.push({ space: m.space, query, expect: alive.filter((x) => x.space === m.space && x.text.includes(query)).map((x) => x.text) });
+      }
+    }
+    return out;
+  };
+  return {
+    sentence: pick((m) => [m.text]),
+    han4: pick((m) => (m.text.match(/\p{Script=Han}{4}/u) ?? []).slice(0, 1)),
+    english: pick((m) => m.text.match(/[A-Za-z][A-Za-z0-9-]+/g) ?? []),
+  };
+}
+
+/** 垫片 search 和上游桥 memory_search 的前 3 条（监督 12-18 M3）：两边都空、两边都有且一样、不一样，分开数。 */
+export function bridgeCounts(pairs) {
+  const out = { bothEmpty: 0, sameNonEmpty: 0, differ: 0 };
+  for (const { shim, bridge } of pairs) {
+    if (!shim.length && !bridge.length) out.bothEmpty += 1;
+    else if (shim.length === bridge.length && shim.every((t) => bridge.some((b) => b.includes(t)))) out.sameNonEmpty += 1;
+    else out.differ += 1;
+  }
+  return out;
+}
+
+export const insideDir = (path, dir) => {
+  const norm = (p) => p.replace(/[\\/]+/g, '\\').replace(/\\$/, '').toLowerCase();
+  return norm(path) === norm(dir) || norm(path).startsWith(`${norm(dir)}\\`);
+};
+
+/**
+ * 环境判据（监督 12-18 M1）：捆绑的解释器只用自己目录里的东西。
+ * env 是 python -I 里读到的 {outside, executable, prefix, basePrefix, isolated, userSite}；返回不满足的条目（空 = 满足）。
+ */
+export function envProblems(env, rtDir) {
+  const out = [];
+  if (env.outside?.length) out.push(`分发目录以外的 sys.path ${env.outside.length} 条`);
+  for (const k of ['executable', 'prefix', 'basePrefix']) if (!insideDir(env[k] ?? '', rtDir)) out.push(`${k} 不在分发目录里`);
+  if (env.isolated !== 1) out.push('sys.flags.isolated 不是 1');
+  if (env.userSite !== false) out.push('用户 site-packages 没关');
+  return out;
+}
