@@ -3,6 +3,7 @@
  * 协调助手那一层的注入见 p3-coordinator.test.ts「偏好那一层」。
  */
 import { memberPreferenceBlock, planNodePrompt } from '@paldock/application';
+import { activeQuietRules, effectivePreferences } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -38,5 +39,28 @@ describe('专业助手、审阅那一轮的偏好（P5-04）', () => {
     store.preferences.create({ scope: 'long', kind: 'style', text: '汇报简短', status: 'active', source: 'own_words' });
     expect(memberPreferenceBlock(store, a)).toBeUndefined();
     expect(planNodePrompt({ goal: '记住我' }, node, [], undefined, undefined, memberPreferenceBlock(store, a))).toBe(planNodePrompt({ goal: '记住我' }, node, []));
+  });
+});
+
+describe('同级后说的赢：同一毫秒存的也按存进去的先后（监督 12-18 D1）', () => {
+  it('钟停在同一刻连存 400 对：每一对都是后存的在前；通知规则并列时后存的那条管事', async () => {
+    const at = new Date('2026-12-18T02:00:00.000Z');
+    const frozen = await openStore(':memory:', () => at);
+    try {
+      const ctx = { audience: 'personal' as const, workspaceId: null, sessionId: null };
+      for (let i = 0; i < 400; i++) {
+        const first = frozen.preferences.create({ scope: 'long', kind: 'style', text: `先存 ${i}`, status: 'active', source: 'own_words' }).record;
+        const second = frozen.preferences.create({ scope: 'long', kind: 'style', text: `后存 ${i}`, status: 'active', source: 'own_words' }).record;
+        const pair = effectivePreferences(frozen.preferences.active(), ctx, at).filter((p) => p.id === first.id || p.id === second.id);
+        expect(pair.map((p) => p.text)).toEqual([`后存 ${i}`, `先存 ${i}`]);
+      }
+      const rule = (from: string) => ({ v: 1 as const, from, to: '12:00', days: 'every' as const, tier: 'quiet' as const });
+      frozen.preferences.create({ scope: 'long', kind: 'notify', text: '九点起', topic: 'notify.quiet', rule: rule('09:00'), status: 'active', source: 'own_words' });
+      frozen.preferences.create({ scope: 'long', kind: 'notify', text: '八点起', topic: 'notify.quiet', rule: rule('08:00'), status: 'active', source: 'own_words' });
+      expect(activeQuietRules(frozen.preferences.active(), new Date(2026, 11, 18, 10, 30)).map((h) => h.pref.text)).toEqual(['八点起']);
+      expect(frozen.preferences.all().slice(0, 2).map((p) => p.text)).toEqual(['八点起', '九点起']);
+    } finally {
+      frozen.close();
+    }
   });
 });

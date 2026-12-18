@@ -85,7 +85,7 @@ describe('偏好（迁移 068，P5-04）', () => {
   });
 
   it('查询走索引', () => {
-    expect(queryPlan(`SELECT id FROM preferences WHERE status = 'active' ORDER BY created_at, id`)).toMatch(/preferences_active/);
+    expect(queryPlan(`SELECT id FROM preferences WHERE status = 'active' ORDER BY created_at, rowid`)).toMatch(/preferences_active/);
     expect(queryPlan(`SELECT id FROM preferences WHERE status = 'candidate' AND source_run_id IN (SELECT value FROM json_each('["r"]'))`)).toMatch(/preferences_candidates/);
   });
 });

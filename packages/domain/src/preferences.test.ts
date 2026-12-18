@@ -111,6 +111,18 @@ describe('生效的那几条（P1–P12）', () => {
     expect(effectiveFocus(undefined, list, null, local('2026-12-18 15:00'))?.rule?.pref.text).toBe('14:00–16:00 别打扰');
   });
 
+  it('同级同一毫秒存的两条：按传进来的先后，后进来的在前；通知规则并列时后进来的管事（监督 12-18 D1）', () => {
+    const at = '2026-12-18T01:00:00.000Z';
+    const a = pref('先存', { id: 'pref_zzz', createdAt: at });
+    const b = pref('后存', { id: 'pref_aaa', createdAt: at });
+    expect(texts([a, b], personalMain)).toEqual(['后存', '先存']);
+    expect(texts([b, a], personalMain)).toEqual(['先存', '后存']);
+    const q1 = quietPref(quiet('09:00', '12:00'), { id: 'pref_zzz', createdAt: at });
+    const q2 = quietPref(quiet('08:00', '12:00'), { id: 'pref_aaa', createdAt: at });
+    expect(activeQuietRules([q1, q2], NOW).map((h) => h.pref.id)).toEqual(['pref_aaa']);
+    expect(activeQuietRules([q2, q1], NOW).map((h) => h.pref.id)).toEqual(['pref_zzz']);
+  });
+
   it('P7 / P8 / P11 暂停、候选、已替换的都不注入', () => {
     const list = [pref('汇报简短', { status: 'paused' }), pref('喜欢表格', { status: 'candidate', source: 'inferred' }), pref('旧的', { status: 'superseded', supersededBy: 'pref_x' }), pref('新的')];
     expect(texts(list, personalMain)).toEqual(['新的']);

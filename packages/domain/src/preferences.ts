@@ -58,16 +58,21 @@ function reaches(p: PreferenceRecord, ctx: PreferenceContext): boolean {
   return true;
 }
 
-/** 级别高的在前，同级后说的在前。 */
-const byLevel = (a: PreferenceRecord, b: PreferenceRecord): number => LEVEL[a.scope] - LEVEL[b.scope] || b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id);
+/** 级别高的在前，同级后说的在前；同一毫秒存的两条比不出来（0），由调用方按存进去的先后定。 */
+const byLevel = (a: PreferenceRecord, b: PreferenceRecord): number => LEVEL[a.scope] - LEVEL[b.scope] || b.createdAt.localeCompare(a.createdAt);
 
 /**
  * 此刻对这一轮生效的偏好，级别从高到低（P1–P12）。暂停、候选、已替换、过期的都不算。
  * 通知规则不按主题折叠：宿主按时刻一条一条执行，在执行的每一条都列（「同主题一条」是存的时候的事，监督 12-18 A3）。
+ * list 按存进去的先后排（仓库给的就是）：同级同一毫秒的，后进来的在前，不按随机的编号（监督 12-18 D1）。
  */
 export function effectivePreferences(list: readonly PreferenceRecord[], ctx: PreferenceContext, now: Date): PreferenceRecord[] {
   const nowMs = now.getTime();
-  return list.filter((p) => p.status === 'active' && !expired(p, nowMs) && reaches(p, ctx)).sort(byLevel);
+  return list
+    .map((p, order) => ({ p, order }))
+    .filter(({ p }) => p.status === 'active' && !expired(p, nowMs) && reaches(p, ctx))
+    .sort((a, b) => byLevel(a.p, b.p) || b.order - a.order)
+    .map(({ p }) => p);
 }
 
 const LAYER_TITLE = '你的偏好（级别从高到低，上面的为准；和用户这一轮说的冲突时以这一轮为准。使用者档案算长期里最早的一条，项目说明算项目级里最早的一条）：';
@@ -198,7 +203,8 @@ export function activeQuietRules(rules: readonly PreferenceRecord[], now: Date):
   for (const hit of quietNow(rules, now)) {
     const key = hit.pref.scope === 'long' ? '' : (hit.pref.workspaceId ?? '');
     const had = best.get(key);
-    if (!had || byLevel(hit.pref, had.pref) < 0) best.set(key, hit);
+    // 并列（同级同一毫秒）时后进来的赢（监督 12-18 D1）
+    if (!had || byLevel(hit.pref, had.pref) <= 0) best.set(key, hit);
   }
   return [...best.values()].sort((a, b) => LEVEL[b.pref.scope] - LEVEL[a.pref.scope] || a.window.end.getTime() - b.window.end.getTime());
 }

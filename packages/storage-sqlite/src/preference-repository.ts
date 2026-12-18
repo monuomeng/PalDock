@@ -33,11 +33,12 @@ const SQL = {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${COLS}`,
   get: `SELECT ${COLS} FROM preferences WHERE id = ?`,
   // 走 preferences_active（条件逐字一致）
-  active: `SELECT ${COLS} FROM preferences WHERE status = 'active' ORDER BY created_at, id`,
+  // 先后按存进去的顺序（同一毫秒的按 rowid，不按随机的 id；领域层「同级后说的赢」靠它，监督 12-18 D1）
+  active: `SELECT ${COLS} FROM preferences WHERE status = 'active' ORDER BY created_at, rowid`,
   // 偏好页：一个人的偏好最多几百条
-  all: `SELECT ${COLS} FROM preferences ORDER BY created_at DESC, id DESC`,
+  all: `SELECT ${COLS} FROM preferences ORDER BY created_at DESC, rowid DESC`,
   // 走 preferences_candidates（条件逐字一致）
-  candidatesOf: `SELECT ${COLS} FROM preferences WHERE status = 'candidate' AND source_run_id IN (SELECT value FROM json_each(?)) ORDER BY created_at, id`,
+  candidatesOf: `SELECT ${COLS} FROM preferences WHERE status = 'candidate' AND source_run_id IN (SELECT value FROM json_each(?)) ORDER BY created_at, rowid`,
   supersede: `UPDATE preferences SET status = 'superseded', superseded_by = ?3, updated_at = ?4, version = version + 1 WHERE id = ?1 AND version = ?2 RETURNING ${COLS}`,
   skip: `UPDATE preferences SET skip_until = ?2, updated_at = ?3, version = version + 1 WHERE id = ?1 RETURNING ${COLS}`,
   remove: `DELETE FROM preferences WHERE id = ? RETURNING ${COLS}`,
