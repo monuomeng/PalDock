@@ -174,6 +174,22 @@ const alive = (pid: number) => {
   }
 };
 
+/**
+ * 起来时记下的那个进程（进程号 + 创建时间）还在不在。只看进程号会被别的进程接着用了同一个号骗到
+ * （2026-12-18 Windows CI 一次：端口已释放、退出状态 exited，process.kill(pid, 0) 却为真；原因是推测，未证实）。
+ * 号还在、身份不在时打一行，写出现在占着这个号的是谁，下次再出现能证实或推翻。
+ */
+async function sameStillThere(pid: number): Promise<boolean> {
+  const startedAt = identities.get(pid);
+  expect(startedAt, `进程 ${pid} 起来时没记下身份`).toBeTruthy();
+  const list = await realProcessOps.list(30_000);
+  if (!list.ok) throw new Error(`列进程失败：${list.reason} ${list.detail}`);
+  const now = list.processes.find((p) => p.pid === pid);
+  if (now && now.startedAt === startedAt) return true;
+  if (alive(pid)) console.log(`[p4-stop-tree] 进程号 ${pid} 还在，但不是起来时那个（起来时创建于 ${startedAt}）；现在占着它的：${now ? `${now.name}，创建于 ${now.startedAt ?? '查不到'}` : '进程表里没有'}`);
+  return false;
+}
+
 /** 建一个任务，等 A、B、C 都起来，根进程身份已记下。 */
 async function startTree(service: Service, runtime: ProcessRuntime, info: string) {
   const { task } = await service.tasks.createTask({ rootPath: repo, goal: '起一个长跑服务', checkConfirmed: false, idempotencyKey: `k-${Math.random()}` });
@@ -234,8 +250,8 @@ describe('叫停后核实整棵进程树（P4-21 补强）：执行器 A → 包
     expect(run.exitState).toBe('exited');
     expect(run.exitTracked).toBeGreaterThanOrEqual(3);
     expect(await reachable(c.port)).toBe(false);
-    expect(alive(c.pid)).toBe(false);
-    expect(alive(c.b)).toBe(false);
+    expect(await sameStillThere(c.pid)).toBe(false);
+    expect(await sameStillThere(c.b)).toBe(false);
   }, 120_000);
 
   it('补杀失败：C 仍可连上，退出状态保持「待核实」，原因里列出 C', async () => {
