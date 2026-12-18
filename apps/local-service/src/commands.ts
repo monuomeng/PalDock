@@ -1,4 +1,4 @@
-import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, MentionService, OutputService, RequirementReviewService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService } from '@paldock/application';
+import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, MentionService, OutputService, RequirementReviewService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService, TodoService } from '@paldock/application';
 import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contracts';
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
@@ -21,7 +21,7 @@ export function createHandlers(
   integration: IntegrationService,
   coordinator: CoordinatorService,
   recovery: RecoveryService,
-  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, info: ServiceInfo): Handlers {
+  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, todos: TodoService, info: ServiceInfo): Handlers {
   return {
     'service.status': () => info,
     'service.diagnostics': () => diagnostics(info.dataRoot),
@@ -57,6 +57,11 @@ export function createHandlers(
       return hostedView(record, store.tasks.getTask(record.taskId)?.title ?? null);
     },
     'member.profile': ({ taskId, memberId, runId }) => tasks.memberProfile(taskId, memberId, runId),
+    'todo.board': () => todos.board(),
+    'todo.add': ({ text }) => todos.add(text),
+    'todo.act': (args) => todos.act(args),
+    // 交办走新建任务的同一个入口
+    'todo.delegate': (args) => todos.delegate(args, (input) => tasks.createTask(input)),
     'usage.report': (query) => tasks.usageReport(query),
     'usage.rework': (range) => tasks.reworkReport(range),
     'chat.sessions': ({ workspaceId }) => coordinator.sessions(workspaceId),

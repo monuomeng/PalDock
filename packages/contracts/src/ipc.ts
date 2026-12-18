@@ -23,6 +23,7 @@ import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView
 import { AgentModel, AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
 import type { ExternalClientRecord } from './external.js';
 import type { HostedProcessView } from './hosted.js';
+import { TODO_ACTIONS, type TodoBoard } from './todos.js';
 
 /** 使用者档案的长度上限（每个新会话都带上）。按 UTF-16 码元算，汉字一个算一个。 */
 export const PROFILE_MAX_CHARS = 4000;
@@ -149,6 +150,22 @@ export const CommandArgs = {
   'usage.rework': z
     .object({ from: z.iso.datetime(), to: z.iso.datetime() })
     .refine((v) => Date.parse(v.from) < Date.parse(v.to), { message: '开始时间要早于结束时间' }),
+  /** 待办页（P5-01）：个人空间看全部待办，今天那一栏的次序和依据由宿主排。 */
+  'todo.board': z.object({}),
+  /** 待办页快速输入（零模型）：整句是「提醒我…」「记一下…」或一件事，宿主直接记在个人空间；时间认不准的不记。 */
+  'todo.add': z.object({ text: z.string().trim().min(1).max(500) }),
+  /** 待办页上的操作：你本人点的。snooze 带 at（本机时间，要晚于现在），postpone 带 to（日期）。 */
+  'todo.act': z
+    .object({
+      todoId: Id,
+      expectedVersion: Version,
+      action: z.enum(TODO_ACTIONS),
+      at: z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/).optional(),
+      to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    })
+    .refine((v) => (v.action === 'snooze') === (v.at !== undefined) && (v.action === 'postpone') === (v.to !== undefined), { message: '稍后提醒要给时刻，推到哪天要给日期' }),
+  /** 交办：从一条待办在某个项目里起任务（走建任务的同一个入口），记下关联。 */
+  'todo.delegate': z.object({ todoId: Id, expectedVersion: Version, workspaceId: Id, goal: z.string().trim().min(1).max(8000), idempotencyKey: z.string().min(8).max(100) }),
   /** 合入集成分支冲突的节点交回开发助手：把集成分支最新提交合进节点 worktree（留冲突标记），回原会话处理。 */
   'merge.redo': z.object({ subtaskId: Id, expectedVersion: Version }),
   /** 要求更正后，已通过的这一步按现在的要求重新核对（决定 86，评估开关后）：先跑检查命令，再由审阅助手重审同一次交付。 */
@@ -390,6 +407,10 @@ export interface CommandResults {
   'member.profile': MemberProfile;
   'usage.report': UsageReport;
   'usage.rework': ReworkReport;
+  'todo.board': TodoBoard;
+  'todo.add': { added: boolean; receipt: string };
+  'todo.act': { receipt: string };
+  'todo.delegate': { receipt: string; taskId: string };
   'merge.redo': void;
   'requirement.recheck': void;
   'chat.sessions': MainSessionRecord[];

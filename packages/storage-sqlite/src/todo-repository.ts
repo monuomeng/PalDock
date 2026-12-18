@@ -6,6 +6,7 @@ import {
   type PersistentEvent,
   type TodoFireAdvance,
   type TodoFireRecord,
+  type TodoMissed,
   type TodoPatch,
   type TodoRecord,
   type TodoStorePort,
@@ -72,6 +73,12 @@ const SQL = {
   missedFires: `SELECT ${FIRE_COLS} FROM todo_fires WHERE status IN ('pending', 'missed') AND status = 'missed' ORDER BY fire_at`,
   markFire: `UPDATE todo_fires SET status = ?3, delivered_at = ?4 WHERE trigger_id = ?1 AND fire_at = ?2 AND status IN ('pending', 'missed')`,
   pruneFires: `DELETE FROM todo_fires WHERE status IN ('delivered', 'summarized') AND created_at < ?`,
+  // 走 todos_by_planned 的 status 前缀；了结的个人待办一年也就几千条
+  closedSince: `SELECT ${COLS} FROM todos WHERE status IN ('done', 'cancelled') AND done_at >= ? ORDER BY done_at DESC LIMIT ?`,
+  // 到点记录过 30 天就清（pruneFires），整表不大
+  missedSince: `
+    SELECT todo_id AS todoId, COUNT(*) AS count, MAX(fire_at) AS lastAt FROM todo_fires
+    WHERE status IN ('missed', 'summarized') AND fire_at >= ? GROUP BY todo_id ORDER BY lastAt DESC`,
   dayPlan: `SELECT todo_id AS todoId, rank FROM day_plans WHERE date = ?`,
   clearDayPlan: `DELETE FROM day_plans WHERE date = ?`,
   insertDayPlan: `INSERT INTO day_plans (date, todo_id, rank) VALUES (?, ?, ?)`,
@@ -246,6 +253,14 @@ export class TodoRepository implements TodoStorePort {
 
   pruneFires(before: string): number {
     return this.db.run(SQL.pruneFires, before);
+  }
+
+  closedSince(since: string, limit: number): TodoRecord[] {
+    return this.db.all<Row>(SQL.closedSince, since, limit).map(toRecord);
+  }
+
+  missedSince(since: string): TodoMissed[] {
+    return this.db.all<TodoMissed>(SQL.missedSince, since);
   }
 
   private changed(record: TodoRecord, removed: boolean) {

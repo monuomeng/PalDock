@@ -1,4 +1,4 @@
-import type { Card, PersistentEvent, PersonalToolArgs, StorePort, TodoFireRecord, TodoPatch, TodoRecord, TodoSource, TodoTriggerRecord, WorkspaceRecord } from '@paldock/contracts';
+import type { Card, PersistentEvent, PersonalToolArgs, StorePort, TodoAction, TodoBoard, TodoFireRecord, TodoPatch, TodoRecord, TodoSource, TodoTriggerRecord, WorkspaceRecord } from '@paldock/contracts';
 import { CodedError, OPEN_TODO_STATUSES } from '@paldock/contracts';
 import {
   captureReceipt,
@@ -25,6 +25,7 @@ import {
 import type { DeliveryService } from './delivery.js';
 import { personalSpaceOf } from './personal-space.js';
 import { HOST_SOURCE } from './stop-service.js';
+import { BoardView, TODO_STATUS_TEXT } from './todo-board.js';
 
 /**
  * 个人待办和提醒（P5 第一片，契约见 docs/phases/p5-personal-assistant/plan.md「P5-00 数据契约」）。
@@ -54,6 +55,11 @@ const FIRE_KEEP_MS = 30 * 86_400_000;
 const MIN_MATCH = 2;
 /** 「今天先做什么」在对话里最多列几条，后面的在待办页看（监督 12-18 定）。 */
 const TODAY_LIMIT = 7;
+/** 待办页「已完成」一栏：最近几天、最多几条。 */
+const CLOSED_DAYS = 14;
+const CLOSED_LIMIT = 50;
+/** 任务结束了（可以重新交办）。 */
+const TASK_ENDED = new Set(['succeeded', 'failed', 'cancelled']);
 
 export class TodoService {
   private readonly now: () => Date;
@@ -450,7 +456,7 @@ export class TodoService {
 
   /** 改完以后这条是什么样（给协调助手照着回）。 */
   private stateText(todo: TodoRecord, now: Date): string {
-    const parts = [STATUS_TEXT[todo.status] ?? todo.status];
+    const parts = [TODO_STATUS_TEXT[todo.status] ?? todo.status];
     // 了结了的只写到状态
     if (!OPEN_TODO_STATUSES.includes(todo.status)) return `改好了：「${todo.title}」，${parts[0]}。`;
     if (todo.pinnedRank !== null) parts.push('置顶');
@@ -464,6 +470,123 @@ export class TodoService {
   /** 个人空间看得到全部待办。 */
   private visibleToPersonal(todo: TodoRecord): boolean {
     return this.store.tasks.getWorkspace(todo.workspaceId) !== undefined;
+  }
+
+  // ---- 待办页（你本人在桌面点的） ----
+
+  /** 待办页：今天（宿主排的次序和依据）、等你确认、接下来、没定日期、最近 14 天了结的，加最近 30 天错过的提醒。 */
+  board(): TodoBoard {
+    const now = this.now();
+    const open = this.store.todos.allOpen();
+    const view = new BoardView(this.store, now, (id) => this.nextRemind(id), (id) => this.liveRecurring(id));
+    const ordered = this.todayOrder(open, now);
+    const inToday = new Set(ordered.map((o) => o.id));
+    const byId = new Map(open.map((t) => [t.id, t]));
+    const rest = open.filter((t) => !inToday.has(t.id) && t.status !== 'waiting_confirm').map((t) => ({ t, at: this.firstDate(t) }));
+    const ago = (days: number) => new Date(now.getTime() - days * 86_400_000).toISOString();
+    return {
+      now: nowText(now),
+      today: ordered.map((o) => view.item(byId.get(o.id)!, o.reasons)),
+      confirm: open.filter((t) => t.status === 'waiting_confirm').map((t) => view.item(t)),
+      upcoming: rest
+        .filter((r) => r.at !== null)
+        .sort((a, b) => a.at! - b.at!)
+        .map((r) => view.item(r.t)),
+      undated: rest
+        .filter((r) => r.at === null)
+        .sort((a, b) => b.t.importance - a.t.importance || a.t.createdAt.localeCompare(b.t.createdAt))
+        .map((r) => view.item(r.t)),
+      closed: this.store.todos.closedSince(ago(CLOSED_DAYS), CLOSED_LIMIT).map((t) => view.item(t)),
+      missed: view.missed(this.store.todos.missedSince(ago(30))),
+    };
+  }
+
+  /** 接下来那一栏按最早的日子排：计划日、截止、下次提醒里最早的；都没有算没定日期。 */
+  private firstDate(t: TodoRecord): number | null {
+    const [y, m, d] = (t.plannedOn ?? '').split('-').map(Number);
+    const days = [t.plannedOn ? new Date(y!, m! - 1, d!).getTime() : null, t.dueAt ? Date.parse(t.dueAt) : null, this.nextRemind(t.id)?.getTime() ?? null].filter((x): x is number => x !== null);
+    return days.length ? Math.min(...days) : null;
+  }
+
+  /** 快速输入（零模型）：「提醒我…」「记一下…」照对话里的认法；只写了一件事的按「记一下」记。时间认不准的不记，不猜。 */
+  add(text: string): { added: boolean; receipt: string } {
+    const personal = personalSpaceOf(this.store);
+    if (!personal) throw new CodedError('unavailable', '个人空间还没建好');
+    const now = this.now();
+    const first = captureTodo(text, now);
+    const capture = first === null ? captureTodo(`记一下${text}`, now) : first;
+    if (capture === 'ambiguous') return { added: false, receipt: '时间说得不够准，没记。换个说法（例如「明天下午三点提醒我交报告」），或在个人空间的对话里说。' };
+    if (capture === null) return { added: false, receipt: '没认出来，没记。写成「提醒我 + 时间 + 事」或「记一下 + 事」。' };
+    const todo = this.create(capture, personal.id, 'desk', null, null);
+    this.store.audit.append('desktop', 'todo.add', todo.id, 'ok');
+    return { added: true, receipt: captureReceipt(capture, placeOf(personal), now, '') };
+  }
+
+  /** 待办页上的一个操作（你本人点的，了结不用再问）。周期提醒没有「完成」，只有「停掉」（= 取消）。 */
+  act({ todoId, expectedVersion, action, at, to }: { todoId: string; expectedVersion: number; action: TodoAction; at?: string | undefined; to?: string | undefined }): { receipt: string } {
+    const todo = this.store.todos.get(todoId);
+    if (!todo) throw new CodedError('not_found', '没有这条待办');
+    if (todo.version !== expectedVersion) throw new CodedError('conflict', '这条待办刚被改过，页面已经刷新，再看一眼');
+    const open = OPEN_TODO_STATUSES.includes(todo.status);
+    if (open === (action === 'reopen')) throw new CodedError('bad_request', open ? '这条还没了结' : '这条已经了结了，先重新打开');
+    const now = this.now();
+    const receipt = this.actOn(todo, action, now, at, to);
+    this.store.audit.append('desktop', `todo.${action}`, todo.id, 'ok');
+    return { receipt };
+  }
+
+  private actOn(todo: TodoRecord, action: TodoAction, now: Date, at: string | undefined, to: string | undefined): string {
+    const recurring = this.liveRecurring(todo.id);
+    switch (action) {
+      case 'done':
+        if (recurring) throw new CodedError('bad_request', `「${todo.title}」是${recurrenceText(recurring.rule!)} 的周期提醒，没有完成；不用再提醒就点「停掉」`);
+        this.update(todo, { status: 'done' });
+        return `好，「${todo.title}」标成完成了；提醒也停了。`;
+      case 'cancel':
+        this.update(todo, { status: 'cancelled' });
+        return recurring ? `好，「${todo.title}」停掉了，以后不再提醒。` : `好，「${todo.title}」取消了；提醒也停了。`;
+      case 'reopen':
+        this.update(todo, { status: 'todo' });
+        return `好，「${todo.title}」重新打开了。原来的提醒没恢复，要提醒就点「稍后提醒」设一个。`;
+      case 'snooze':
+        return this.apply(todo, { op: 'snooze', query: todo.title, at: this.futureMinute(at!, now) }, now);
+      case 'postpone':
+        if (to! < localDate(now)) throw new CodedError('bad_request', `${dayText(to!, now)}已经过了`);
+        return this.apply(todo, { op: 'postpone', query: todo.title, to: to! }, now);
+      case 'pause':
+        return this.apply(todo, { op: 'postpone', query: todo.title, to: null }, now);
+      case 'pin':
+        this.update(todo, { pinnedRank: todo.pinnedRank ?? this.nextPin() });
+        return `好，「${todo.title}」置顶了。`;
+      case 'unpin':
+        this.update(todo, { pinnedRank: null });
+        return `好，「${todo.title}」不再置顶。`;
+    }
+  }
+
+  /**
+   * 交办：从一条待办在项目里起任务（startTask 就是新建任务那个入口，同一套校验），记下关联、改成进行中。
+   * 关联的任务还在做的不再交办；做完、失败、叫停了的可以重新交办（关联换成新任务）。
+   */
+  async delegate(
+    args: { todoId: string; expectedVersion: number; workspaceId: string; goal: string; idempotencyKey: string },
+    startTask: (input: { rootPath: string; goal: string; idempotencyKey: string; checkConfirmed: boolean }) => Promise<{ task: { id: string; title: string } }>,
+  ): Promise<{ receipt: string; taskId: string }> {
+    const todo = this.store.todos.get(args.todoId);
+    if (!todo) throw new CodedError('not_found', '没有这条待办');
+    if (todo.version !== args.expectedVersion) throw new CodedError('conflict', '这条待办刚被改过，页面已经刷新，再看一眼');
+    if (!OPEN_TODO_STATUSES.includes(todo.status)) throw new CodedError('bad_request', '这条已经了结了');
+    const linked = todo.linkedTaskId ? this.store.tasks.getTask(todo.linkedTaskId) : undefined;
+    if (linked && !TASK_ENDED.has(linked.status)) throw new CodedError('bad_request', `已经交办了：任务「${linked.title}」还在做`);
+    const project = this.store.tasks.getWorkspace(args.workspaceId);
+    if (!project || project.kind !== 'project') throw new CodedError('bad_request', '只能交办到项目');
+    const { task } = await startTask({ rootPath: project.rootPath, goal: args.goal, idempotencyKey: args.idempotencyKey, checkConfirmed: false });
+    // 建任务时 await 过：按现在的版本改（关联已经是这个任务的，是重复提交）
+    const current = this.store.todos.get(todo.id);
+    if (current && current.linkedTaskId !== task.id) this.update(current, { linkedTaskId: task.id, status: 'doing' });
+    this.store.audit.append('desktop', 'todo.delegate', todo.id, task.id);
+    const after = todo.needsConfirm ? '做成了这条进「等你确认」，由你点完成。' : '做成了这条跟着完成。';
+    return { taskId: task.id, receipt: `交给项目「${project.name}」了：任务「${task.title}」。${after}` };
   }
 
   // ---- 交办的任务 ----
@@ -527,8 +650,6 @@ const SETTLE_DONE: Record<Settling, (title: string) => string> = {
   cancelled: (t) => `按你说的，把「${t}」取消了。不对就直接说，或在待办页改回。`,
   no_confirm: (t) => `按你说的，「${t}」以后做成了就算完成、不用你验收了。不对就直接说，或在待办页改回。`,
 };
-
-const STATUS_TEXT: Record<string, string> = { todo: '待办', doing: '进行中', waiting_others: '等别人', waiting_confirm: '等你确认', postponed: '延期', done: '完成', cancelled: '取消' };
 
 type ToolUpdateResult = { applied: true; id: string; version: number; receipt: string } | { applied: false; ask: string; note: string };
 

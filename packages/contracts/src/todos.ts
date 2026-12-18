@@ -134,4 +134,81 @@ export interface TodoStorePort {
   setDayPlan(date: string, order: string[]): void;
   /** 清掉 before 以前已投完、已进汇总的到点记录（保留期 30 天），返回删了几行。 */
   pruneFires(before: string): number;
+  /** since 以后完成、取消的（按了结时刻，新的在前），最多 limit 条（待办页「已完成」一栏）。 */
+  closedSince(since: string, limit: number): TodoRecord[];
+  /** since 以后错过的到点（错过、进过汇总的），按待办合并：错过几次、最近一次（待办页「错过的提醒」）。 */
+  missedSince(since: string): TodoMissed[];
 }
+
+export interface TodoMissed {
+  todoId: string;
+  count: number;
+  lastAt: string;
+}
+
+/** 待办页交办出去的任务现在怎样（失败、卡住的在待办上标出来，等你定）。 */
+export interface TodoBoardTask {
+  id: string;
+  title: string;
+  status: string;
+  /** 给你看的一句：「进行中」「做成了」「失败了，等你定」…… */
+  text: string;
+  /** 失败、卡住、叫停：要你看一眼。 */
+  attention: boolean;
+}
+
+/** 待办页的一条：时刻都是宿主写好的话（和回执同一种写法），页面不自己算。 */
+export interface TodoBoardItem {
+  id: string;
+  version: number;
+  title: string;
+  note: string | null;
+  status: TodoStatus;
+  /** 「待办」「进行中」…… */
+  statusText: string;
+  importance: TodoImportance;
+  /** 项目的写项目名；个人空间的为 null。 */
+  project: string | null;
+  plannedText: string | null;
+  dueText: string | null;
+  /** 截止已过（还没了结的）。 */
+  overdue: boolean;
+  remindText: string | null;
+  /** 周期提醒：「每天 08:00」；有还会响的周期提醒时只有「停掉」没有「完成」。 */
+  repeatText: string | null;
+  pinned: boolean;
+  needsConfirm: boolean;
+  waitingOn: string | null;
+  nextStep: string | null;
+  /** 今天那一栏：为什么排这儿。 */
+  reasons: string[];
+  task: TodoBoardTask | null;
+  /** 已完成那一栏：「12 月 18 日（周五）14:30 完成」。 */
+  closedText: string | null;
+}
+
+export interface TodoBoardMissed {
+  todoId: string;
+  title: string;
+  /** 「错过 3 次，最近 12 月 17 日（周四）08:00」。 */
+  text: string;
+  important: boolean;
+  /** 这条还没了结。 */
+  open: boolean;
+}
+
+/** 待办页（个人空间看全部）：今天（宿主排好的次序和依据）、等你确认、接下来、没定日期、已完成，加错过的提醒。 */
+export interface TodoBoard {
+  /** 「2026-12-18（周五）14:30，本机时间」。 */
+  now: string;
+  today: TodoBoardItem[];
+  confirm: TodoBoardItem[];
+  upcoming: TodoBoardItem[];
+  undated: TodoBoardItem[];
+  closed: TodoBoardItem[];
+  missed: TodoBoardMissed[];
+}
+
+/** 待办页上的操作；周期提醒没有 done，用 cancel（停掉）。 */
+export const TODO_ACTIONS = ['done', 'reopen', 'snooze', 'postpone', 'pause', 'pin', 'unpin', 'cancel'] as const;
+export type TodoAction = (typeof TODO_ACTIONS)[number];

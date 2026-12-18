@@ -234,10 +234,10 @@ export function dayText(day: LocalDate, now: Date): string {
 }
 
 /**
- * 宿主的回执（一条系统消息）：日期、时刻写绝对的，末尾一句「不对就直接说」。
+ * 宿主的回执（一条系统消息）：日期、时刻写绝对的，末尾一句「不对就直接说」（待办页的快速输入不带：页面上直接改）。
  * place：记在哪（「个人待办」「项目 X」），由调用方按工作区给。
  */
-export function captureReceipt(c: Capture, place: string, now: Date): string {
+export function captureReceipt(c: Capture, place: string, now: Date, tail = '不对就直接说。'): string {
   const parts = [`记下了：${c.title}`];
   if (c.importance === 3) parts.push('标了重要');
   if (c.dueAt) parts.push(`${whenText(c.dueAt, now)} 的事`);
@@ -247,7 +247,7 @@ export function captureReceipt(c: Capture, place: string, now: Date): string {
     parts.push(c.rule ? `${recurrenceText(c.rule)} ${who}` : `${whenText(c.at!, now)} ${who}`);
     if (c.rule?.every === 'month' && c.rule.monthday! > 28) parts.push(`没有 ${c.rule.monthday} 号的月份按当月最后一天`);
   } else if (c.plannedOn || c.dueAt) parts.push('没设提醒');
-  return `${parts.join('，')}（记在${place}）。不对就直接说。`;
+  return `${parts.join('，')}（记在${place}）。${tail}`;
 }
 
 /** 群里说的「提醒我」：群里只回时间不回事（时间读错了他看得见），事在单聊或桌面看。 */
