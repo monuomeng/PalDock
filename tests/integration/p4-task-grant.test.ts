@@ -933,6 +933,20 @@ describe('Claude 成员各类命令宿主怎么处理（Willem 2026-12-04 09:46Z
     }
   }
 
+  // 监督线程 2026-12-18 定：拦截类规则按三种读法认。改之前 git 'push' origin main 判成 worktree 里的普通命令，Claude 开发直接放行
+  it('开发（Claude，独立 worktree）发引号包起来、弯引号写的 push / merge / 装依赖：宿主不直接放行', async () => {
+    await setup();
+    store.agents.setOverride(workspaceId, 'developer', 'claude');
+    const { run } = await startNode('developer', () => claude);
+    const cwd = run.request.cwd;
+    const got: Record<string, string> = {};
+    for (const c of ["git 'push' origin main", "g'it' push", 'git \u2018push\u2019 origin main', 'git send-pack origin main', 'G=push; git $G origin main', "git 'merge' feature", 'npm \u2018install\u2019 left-pad']) got[c] = await handling(run, command(c, cwd));
+    for (const [c, r] of Object.entries(got)) expect(r, c).not.toMatch(/^放行/);
+    expect(audit('approval.auto').filter((r) => r.startsWith('allow:'))).toEqual([]);
+    // 中文提交说明里的弯引号、破折号不多出卡片
+    expect(await handling(run, command('git commit -m "修复\u201C今天\u201D的判断 \u2014\u2014 见说明"', cwd))).toBe(`放行:${ALLOW}`);
+  });
+
   // 监督线程 2026-12-04 在 dc3d960 上实测：换行后的第二行是另一条命令，不能按「跑测试」放行
   it('调研（只读）发「跑测试 + 换行 + 别的命令」：宿主不直接放行', async () => {
     await setup();

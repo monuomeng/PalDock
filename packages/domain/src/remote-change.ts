@@ -1,3 +1,4 @@
+import { commandReadings } from './shell-words.js';
 import type { ApprovalContentFields } from '@paldock/contracts';
 import {
   BIN_RUNNERS,
@@ -94,7 +95,12 @@ const MAX_DEPTH = 4;
 
 /** 命令里有没有远程变更；有的返回第一处。 */
 export function remoteChangeOf(command: string): RemoteChange | null {
-  return scan(command, 0);
+  // 三种读法任何一种认出来就算（弯引号、长横线写的也认；2026-12-18 监督线程定）
+  for (const reading of commandReadings(command)) {
+    const found = scan(reading, 0);
+    if (found) return found;
+  }
+  return null;
 }
 
 /** 参数可能写在脚本块后面的（Invoke-Command { … } -ComputerName x）：整段文字看。 */

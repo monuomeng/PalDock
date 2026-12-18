@@ -101,6 +101,30 @@ export const hasConfusableChars = (command: string): boolean => CONFUSABLE.test(
 /** 单独的 \r（后面不是 \n）当换行：shell 读到它也是另起一行（修改单 B4）。 */
 export const loneCrAsNewline = (command: string): string => command.replace(/\r(?!\n)/g, '\n');
 
+/** 弯引号换成直引号、ASCII 以外的破折号类换成减号（PowerShell 就是这么当真用的）。 */
+const typographic = (command: string): string => command.replace(/[\u2018-\u201b]/g, "'").replace(/[\u201c-\u201f]/g, '"').replace(/(?!-)\p{Pd}/gu, '-');
+/** 接上续行、去掉转义（\x → x，PowerShell 的反引号、cmd 的 ^）、去掉引号（内容留下），分隔符照旧：git 'push'、g'it'、pu""sh、p\ush 都读成 push。 */
+const dequoted = (command: string): string =>
+  command
+    .replace(/[\\`^][ \t]*\r?\n/g, '')
+    .replace(/\\(.)/g, '$1')
+    .replace(/[`^"']/g, '');
+
+/**
+ * 拦截类规则（push、合并、改历史、装依赖、联网、大范围删除、碰项目外、git 写、远程变更）用的三种读法，任何一种命中就算命中
+ * （2026-12-18 监督线程定，只会多拦不会少拦）：原文；去引号、去转义、接上续行；弯引号和长横线换成直的以后再去引号。
+ * 原文排第一：碰项目外的原因码按第一个命中的读法给。
+ */
+export function commandReadings(command: string): string[] {
+  return [...new Set([command, dequoted(command), dequoted(typographic(command))])];
+}
+
+/**
+ * git 的子命令位置是变量或替换（git $G、git ${X:-push}、$v="push"; git $v、git %V%）：判断不了是什么（2026-12-18 监督线程定，按推送 / 写处理）。
+ * 全局参数照旧跳过，-C、-c 带的值是变量的（git -C $DIR status）不算。
+ */
+export const gitVerbIsVariable = (text: string): boolean => /(?<![\w.-])git(?:\.exe)?(?:\s+-[Cc]\s+\S+|\s+(?!-[Cc]\s)--?[\w-]+(?:=\S+)?)*\s+[$%]/i.test(text);
+
 /** 两种反斜杠读法切出来的词合在一起（去重）；任一读法说不准就是说不准。 */
 export function shellWords(command: string): ShellWords {
   const bash = split(command, true);

@@ -1,5 +1,5 @@
 import type { OperationKind } from './approval-policy.js';
-import { hasConfusableChars, optionValue, shellWords, touchesProvider } from './shell-words.js';
+import { commandReadings, gitVerbIsVariable, hasConfusableChars, optionValue, shellWords, touchesProvider } from './shell-words.js';
 import type { ShapeStep } from './delegable-shape.js';
 import { remoteChangeOf } from './remote-change.js';
 import { maskLiterals } from './text-tools.js';
@@ -18,7 +18,7 @@ export interface CommandContext {
 
 /** git 子命令：`git` 和子命令之间允许带 `-C 目录` 之类的全局参数；可能误伤 commit 信息里的字样，误伤只会多一次审批。 */
 const git = (verbs: string) => new RegExp(`\\bgit\\b[^;|&\\n]*?\\s(?:${verbs})\\b`, 'i');
-const PUSH = git('push');
+const PUSH = git('push|send-pack');
 const MERGE = git('merge');
 const REWRITE_HISTORY = git('rebase|reset');
 const INSTALL = /\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|ci)\b|\bpip3?\s+install\b|\bcargo\s+(?:add|install)\b|\bgo\s+(?:get|install)\b|\bwinget\s+install\b|\bchoco\s+install\b/i;
@@ -105,21 +105,30 @@ function touchesOutside(command: string, ctx: CommandContext): OutsideReason | n
   return pathReason(all.join(' '), ctx) ? 'option_value' : null;
 }
 
+/** 三种读法（commandReadings）里有一种碰到外面就算；原文没碰到、别的读法碰到的，原因码记 dequoted。 */
+function touchesOutsideAny(readings: readonly string[], ctx: CommandContext): OutsideReason | null {
+  const [original = '', ...others] = readings;
+  return touchesOutside(original, ctx) ?? (others.some((r) => touchesOutside(r, ctx)) ? 'dequoted' : null);
+}
+
 /** classifyCommand 判成 worktree 以外写入时的原因（同样的判断、同样的先后）；不是因为碰到外面时为 null。 */
 export function outsideReason(command: string, ctx: CommandContext): OutsideReason | null {
   if (ctx.cwd && !ctx.isInside(ctx.worktree, ctx.cwd)) return 'cwd';
-  return touchesOutside(command, ctx);
+  return touchesOutsideAny(commandReadings(command), ctx);
 }
 
+/** 拦截类规则按三种读法认（2026-12-18 监督线程定）：引号包起来、转义拆开、弯引号和长横线写的都认得出。 */
 export function classifyCommand(command: string, ctx: CommandContext): OperationKind {
   if (ctx.cwd && !ctx.isInside(ctx.worktree, ctx.cwd)) return 'write_outside_worktree';
-  if (PUSH.test(command)) return 'push_remote';
-  if (MERGE.test(command)) return 'merge_branch';
-  if (REWRITE_HISTORY.test(command)) return 'rewrite_git_history';
-  if (touchesOutside(command, ctx)) return 'write_outside_worktree';
-  if (INSTALL.test(command)) return 'install_dependencies';
-  if (NETWORK.test(command)) return 'network_in_worktree';
-  if (WIDE_DELETE.test(command)) return 'delete_in_worktree';
+  const readings = commandReadings(command);
+  const hit = (pattern: RegExp) => readings.some((r) => pattern.test(r));
+  if (hit(PUSH) || readings.some(gitVerbIsVariable)) return 'push_remote';
+  if (hit(MERGE)) return 'merge_branch';
+  if (hit(REWRITE_HISTORY)) return 'rewrite_git_history';
+  if (touchesOutsideAny(readings, ctx)) return 'write_outside_worktree';
+  if (hit(INSTALL)) return 'install_dependencies';
+  if (hit(NETWORK)) return 'network_in_worktree';
+  if (hit(WIDE_DELETE)) return 'delete_in_worktree';
   return 'run_command_in_worktree';
 }
 

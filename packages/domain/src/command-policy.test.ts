@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { classifyRisk, type OperationKind } from './approval-policy.js';
+import { isGitWrite } from './git-hunks.js';
 import { classifyCommand, isAutoApproved, isTestCommand, outsideReason, READONLY_DELEGATE_MAX, readonlyDelegateBlock, testCommandOf, visibleLine } from './command-policy.js';
 
 /** 测试用的路径判断：统一斜杠、大小写不敏感；相对路径按在 worktree 内。 */
@@ -250,6 +251,31 @@ describe('跑测试的命令前后多出的写法（2026-12-10 第四次探针�
     const ctx = { worktree: '/w', cwd: '/w', isInside: (r: string, p: string) => p === r || p.startsWith(`${r}/`) };
     expect(readonlyDelegateBlock('node -e "console.log(1)" \u2013x', ctx)).toBe('hidden');
     expect(readonlyDelegateBlock("node -e 'console.log(\u2019x\u2018)'", ctx)).toBe('hidden');
+  });
+});
+
+describe('拦截类规则按三种读法认（2026-12-18 监督线程定：原文、去引号去转义接续行、弯引号和长横线换成直的）', () => {
+  const ctx = { worktree: '/tmp/wt1', cwd: '/tmp/wt1', isInside: (r: string, p: string) => p === r || p.startsWith(`${r}/`) };
+  it('原来认不出的：引号、转义、续行拆开的，子命令是变量的，send-pack，弯引号、长横线写的', () => {
+    const cases: [string, string][] = [
+      ["git 'push' origin main", 'push_remote'], ['git "push" origin main', 'push_remote'], ["g'it' push", 'push_remote'], ['g"i"t push', 'push_remote'],
+      ['git pu""sh', 'push_remote'], ["git pu''sh", 'push_remote'], ['git p\\ush', 'push_remote'], ['git pu\\\nsh origin main', 'push_remote'],
+      ['G=push; git $G origin main', 'push_remote'], ['git ${X:-push} origin main', 'push_remote'], ['$v="push"; git $v', 'push_remote'], ['git %V% origin', 'push_remote'],
+      ['git send-pack origin main', 'push_remote'], ['git \u2018push\u2019 origin main', 'push_remote'], ['git push \u2013\u2013force', 'push_remote'],
+      ["git 'merge' feature", 'merge_branch'], ['git \u201Cmerge\u201D x', 'merge_branch'], ["git 're'set --hard", 'rewrite_git_history'], ['git rebase \u2013i x', 'rewrite_git_history'],
+      ['rm \u2018/etc/x\u2019', 'write_outside_worktree'], ['npm \u2018install\u2019 x', 'install_dependencies'], ["n'pm' install x", 'install_dependencies'],
+      ['Remove-Item . \u2013Recurse', 'delete_in_worktree'], ['c\'url\' https://x', 'network_in_worktree'],
+    ];
+    for (const [c, kind] of cases) expect(classifyCommand(c, ctx), JSON.stringify(c)).toBe(kind);
+    expect(outsideReason('rm \u2018/etc/x\u2019', ctx)).toBe('dequoted');
+    for (const c of ["git 'push' origin main", "g'it' push", 'git \u2018reset\u2019 --hard', 'git send-pack origin main', 'git $G origin main', "git 'commit' -m x"]) expect(isGitWrite(c), c).toBe(true);
+  });
+  it('不多拦：-C、-c 的值是变量的照旧，中文提交说明里的弯引号和破折号不多出推送、合并', () => {
+    for (const c of ['git -C $DIR status', 'git -C "$B/wt1" log -1', 'git -c core.pager=$P log']) {
+      expect(classifyCommand(c, ctx), c).toBe('run_command_in_worktree');
+      expect(isGitWrite(c), c).toBe(false);
+    }
+    for (const c of ['git commit -m "修复\u201C今天\u201D的判断"', 'git commit -m "改了判断 \u2014\u2014 见说明"', 'echo "a b" && npm test', 'git log --format="%H %s"']) expect(classifyCommand(c, ctx), c).toBe('run_command_in_worktree');
   });
 });
 

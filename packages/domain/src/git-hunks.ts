@@ -2,6 +2,7 @@
  * 选择性提交用的纯函数（默认在当前仓库协作，2026-11-26 已定；0.3.7 改为按块归属）：把 `git diff` 的统一补丁拆成改动块、
  * 重放助手的写入、按每一行的归属判断哪些块列出和默认勾选，再把选中的块拼回补丁。不碰文件系统和 git。
  */
+import { commandReadings, gitVerbIsVariable } from './shell-words.js';
 
 export interface DiffHunk {
   id: string;
@@ -214,7 +215,7 @@ export function classifyHunk(owners: readonly LineOwner[], inScope: (runId: stri
  * 到命令分隔符（; | & 换行、PowerShell 的花括号和括号）为止。
  */
 const GIT_CALL = /(?<![\w.-])git(?:\.exe)?["']?((?:\s+-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|\s+--?[\w-]+(?:=(?:"[^"]*"|'[^']*'|\S+))?)*)\s+([\w-]+)([^;|&\n{}()]*)/gi;
-const WRITE_VERBS = new Set(['commit', 'push', 'merge', 'rebase', 'reset', 'checkout', 'switch', 'restore', 'cherry-pick', 'revert', 'am', 'apply', 'clean', 'update-ref', 'pull', 'add', 'rm', 'mv', 'update-index', 'read-tree', 'filter-branch']);
+const WRITE_VERBS = new Set(['commit', 'push', 'send-pack', 'merge', 'rebase', 'reset', 'checkout', 'switch', 'restore', 'cherry-pick', 'revert', 'am', 'apply', 'clean', 'update-ref', 'pull', 'add', 'rm', 'mv', 'update-index', 'read-tree', 'filter-branch']);
 /** 子命令本身只读、带某些参数才改状态的：按参数判断。 */
 const READ_UNLESS: Record<string, (rest: string) => boolean> = {
   worktree: (rest) => /^\s*(?:add|remove|move|prune|lock|unlock|repair)\b/i.test(rest),
@@ -227,6 +228,12 @@ const READ_UNLESS: Record<string, (rest: string) => boolean> = {
 /** 改仓库状态或暂存区的 git 命令（当前工作区方式下由宿主拒绝：提交、推送、合并都要用户在对话里指挥，经卡片确认；暂存区是你的）。
  * 逐个 git 调用看子命令：`git worktree list`、`git stash list`、路径里的 `.git` 不算（P4-18 实测 Claude 盘点被误拒）。 */
 export function isGitWrite(command: string): boolean {
+  // 三种读法任何一种是写就算（git 'push'、g'it' push、git ‘reset’；2026-12-18 监督线程定）
+  return commandReadings(command).some(isGitWriteText);
+}
+
+function isGitWriteText(command: string): boolean {
+  if (gitVerbIsVariable(command)) return true; // 子命令是变量或替换：判断不了是什么，按写算
   for (const m of command.matchAll(GIT_CALL)) {
     const verb = m[2]!.toLowerCase();
     const rest = m[3] ?? '';
