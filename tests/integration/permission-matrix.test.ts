@@ -99,7 +99,7 @@ describe('权限矩阵（docs/design/07-permission-matrix.md）', () => {
         .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))
         .filter((f) => /\bpreferences\.(?:active|all|get|candidatesOf)\(|effectivePreferences\(|effectiveFocus\(|activeQuietRules\(/.test(read(`${dir}/${f}`)))
         .sort();
-    expect(readers('packages/application/src')).toEqual(['coordinator.ts', 'preference-layer.ts']);
+    expect(readers('packages/application/src')).toEqual(['coordinator.ts', 'preference-layer.ts', 'preference-service.ts']);
     expect(readers('packages/domain/src')).toEqual(['preferences.ts']);
   });
 });

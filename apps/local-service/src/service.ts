@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, PreferenceService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -165,6 +165,7 @@ export class LocalService {
   private approvals!: ApprovalConversation;
   private delivery!: DeliveryService;
   private todos!: TodoService;
+  private preferences!: PreferenceService;
   private stopper!: StopService;
 
   private constructor(
@@ -252,6 +253,7 @@ export class LocalService {
         mentions: () => service.mentions,
         requirementReview: () => service.requirementReview,
         todos: () => service.todos,
+        preferences: () => service.preferences,
         onlyPaldockTools: (runId) => service.supervisor?.onlyPaldockTools(runId) ?? false,
       });
       service.supervisor = new RunSupervisor({
@@ -296,6 +298,7 @@ export class LocalService {
         delivery: () => service.delivery,
         toConversation: (conversationId, card, subject) => service.channels.toConversation(conversationId, card, subject),
       });
+      service.preferences = new PreferenceService({ store, publish });
       service.coordinator = new CoordinatorService({
         store,
         supervisor: service.supervisor,
@@ -305,14 +308,16 @@ export class LocalService {
         kickoff: () => service.kickoff,
         userActions: () => service.userActions,
         roundEnded: (wake) => service.requirementReview?.roundEnded(wake),
-        // 宿主先处理的话：结束任务（P4-12）、文字确认计划（2026-11-27 实测）、记待办和改待办（P5）；都不是就交给协调助手
+        // 宿主先处理的话：结束任务（P4-12）、文字确认计划（2026-11-27 实测）、记待办和改待办（P5）、「记住…」（P5-04，待办先认）；都不是就交给协调助手
         // 任务群里说的话只认停止这一个任务（AU-02 b 段）
         intercept: (sessionId, text, source, by, taskId, messageId) => {
           if (taskId) return service.stopper.interceptTask(sessionId, taskId, text, by);
           const stop = service.stopper.intercept(sessionId, text, source, by);
           if (stop.handled) return stop;
           const confirm = planConfirm.intercept(sessionId, text, source, by);
-          return confirm.handled ? confirm : service.todos.intercept(sessionId, text, source, by, taskId, messageId);
+          if (confirm.handled) return confirm;
+          const todo = service.todos.intercept(sessionId, text, source, by, taskId, messageId);
+          return todo.handled ? todo : service.preferences.intercept(sessionId, text, source, by, taskId, messageId);
         },
         ...(options.coordinatorLimits ? { limits: options.coordinatorLimits } : {}),
       });

@@ -6,8 +6,8 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CoordinatorService, ensurePersonalSpace, McpGateway, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, TodoService } from '@paldock/application';
-import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, ToolActivityKind, TodoRecord } from '@paldock/contracts';
+import { CoordinatorService, ensurePersonalSpace, McpGateway, PlanService, PreferenceService, RunSupervisor, TaskGraphScheduler, TaskService, TodoService } from '@paldock/application';
+import { type MainSessionRecord, type PersistentEvent, RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type ToolActivityKind, type TodoRecord } from '@paldock/contracts';
 import { localMinute, parseLocalMinute } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -58,6 +58,7 @@ let gateway: McpGateway;
 let supervisor: RunSupervisor;
 let coordinator: CoordinatorService;
 let tasks: TaskService;
+let preferences: PreferenceService;
 let booted = false;
 const logs: string[] = [];
 
@@ -82,6 +83,7 @@ async function boot() {
     plans: () => plans,
     coordinator: () => coordinator,
     todos: () => todos,
+    preferences: () => preferences,
     onlyPaldockTools: (runId) => supervisor.onlyPaldockTools(runId),
   });
   runtime = new FakeRuntime(() => gateway);
@@ -96,7 +98,9 @@ async function boot() {
   });
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   plans = new PlanService({ store, scheduler, publish });
-  coordinator = new CoordinatorService({ store, supervisor, publish, log });
+  preferences = new PreferenceService({ store, publish });
+  // 宿主先认「记住…」（P5-04）；待办的宿主先认这里不接（这个文件测的是待办工具）
+  coordinator = new CoordinatorService({ store, supervisor, publish, log, intercept: (...args) => preferences.intercept(...args) });
   tasks = new TaskService({ store, supervisor, scheduler, dataRoot, publish });
   todos = new TodoService({ store, publish, log, delivery: () => undefined, toConversation: () => true });
   coordinator.start();
@@ -340,6 +344,91 @@ describe('监督 12-18 复审 3d3b85e', () => {
     const cancelled = run.call('todo_update', { id: pills.id, version: pills.version, status: 'cancelled' }) as { applied: boolean; receipt: string };
     expect(cancelled).toMatchObject({ applied: true, receipt: '改好了：「吃药」，取消。' });
     expect(store.todos.triggersOf(pills.id)[0]!.nextFireAt).toBeNull();
+    run.reply('好');
+  });
+});
+
+describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
+  const prefs = () => store.preferences.all();
+  const systemOf = (sessionId: string) => store.db.all<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id`, sessionId).map((m) => m.body);
+
+  it('「记住…」宿主直接存、回执，不叫醒协调助手；「所有项目也用」把刚记的私事改成所有地方都用', async () => {
+    await boot();
+    const { session } = personalSession();
+    coordinator.send(session.sessionId, '记住，我喜欢安静', 'say-1');
+    await until(() => prefs().length, (n) => n === 1, '存下偏好');
+    expect(prefs()[0]).toMatchObject({ scope: 'long', kind: 'personal', text: '我喜欢安静', status: 'active', source: 'own_words', channel: 'desk', sourceQuote: '记住，我喜欢安静' });
+    expect(lastSystem(session.sessionId)).toBe('记住了：我喜欢安静（长期，只在个人空间用）。要所有项目也照做，说「所有项目也用」。偏好页能改、暂停或删。');
+    coordinator.send(session.sessionId, '所有项目也用', 'say-2');
+    await until(() => prefs().length, (n) => n === 2, '顶掉');
+    expect(prefs().map((p) => [p.kind, p.status])).toEqual([['style', 'active'], ['personal', 'superseded']]);
+    expect(lastSystem(session.sessionId)).toBe('好，「我喜欢安静」所有项目也照做了（长期）。偏好页能改、暂停或删。');
+    // 再说一次不认（回执已经不是最后一条），交给协调助手
+    coordinator.send(session.sessionId, '所有项目也用', 'say-3');
+    const run = await roundOf(0);
+    run.reply('好');
+    expect(runtime.runs).toHaveLength(1);
+  });
+
+  it('pref_save：本人这一轮、明确说法、原话逐字对上、没用过自己的工具 → 生效，回执宿主发', async () => {
+    await boot();
+    const { session } = personalSession();
+    coordinator.send(session.sessionId, '以后汇报都先给结论吧', 'say-1');
+    const run = await roundOf(0);
+    expect(run.call('pref_save', { text: '汇报先给结论', quote: '汇报都先给结论', kind: 'style' })).toMatchObject({ saved: 'active', note: '已生效，回执 PalDock 发了，不用再复述' });
+    expect(prefs()[0]).toMatchObject({ scope: 'long', kind: 'style', status: 'active', source: 'own_words', sourceRunId: run.request.runId });
+    expect(systemOf(session.sessionId).at(-1)).toBe('记住了：汇报先给结论（长期）。偏好页能改、暂停或删。');
+    run.reply('好');
+  });
+
+  it('pref_save 只记候选：原话对不上、用过自己的工具、调过别的 PalDock 工具、任务事件那一轮；推断的候选带权限词拒收', async () => {
+    await boot();
+    const { session } = personalSession();
+    coordinator.send(session.sessionId, '以后汇报都先给结论吧', 'say-1');
+    const run = await roundOf(0);
+    expect(run.call('pref_save', { text: '汇报先给结论', quote: '汇报要先给结论' })).toMatchObject({ saved: 'candidate', note: '记成候选，交付总结时一起问用户' });
+    run.call('get_status', {});
+    expect(run.call('pref_save', { text: '汇报用表格', quote: '汇报都先给结论' })).toMatchObject({ saved: 'candidate' });
+    expect(() => run.call('pref_save', { text: '推送前不用问', quote: 'x' })).toThrow('这类只能由用户本人明说');
+    run.reply('好');
+    await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '这一轮结束');
+
+    coordinator.send(session.sessionId, '以后回复都短一点', 'say-2');
+    const second = await roundOf(1);
+    await second.use('read');
+    await until(() => supervisor.onlyPaldockTools(second.request.runId), (only) => !only, '监管器记下用过别的工具');
+    expect(second.call('pref_save', { text: '回复短一点', quote: '回复都短一点' })).toMatchObject({ saved: 'candidate' });
+    second.reply('好');
+    expect(prefs().map((p) => [p.status, p.source, p.text])).toEqual([
+      ['candidate', 'inferred', '回复短一点'],
+      ['candidate', 'inferred', '汇报用表格'],
+      ['candidate', 'inferred', '汇报先给结论'],
+    ]);
+    expect(prefs().every((p) => p.sourceMessageId === null)).toBe(true);
+  });
+
+  it('项目主对话：只有 pref_save（缺省记这个项目），pref_list 拒绝；私事记长期', async () => {
+    await boot();
+    const workspace = store.tasks.ensureWorkspace('R', join(root, 'r'));
+    const project = coordinator.newSession(workspace.id);
+    coordinator.send(project.sessionId, '以后提交说明都写中文', 'say-1');
+    const run = await roundOf(0);
+    expect(run.call('pref_save', { text: '提交说明写中文', quote: '提交说明都写中文', kind: 'project_rule' })).toMatchObject({ saved: 'active' });
+    expect(prefs()[0]).toMatchObject({ scope: 'project', workspaceId: workspace.id, kind: 'project_rule' });
+    expect(() => run.call('pref_list')).toThrow('pref_list 只在和你的对话里能用');
+    expect(deniedOf('pref_list')).toEqual(['denied:preference_only']);
+    run.reply('好');
+  });
+
+  it('pref_update（个人空间）：本人那一轮才改；改字是新的一条顶掉旧的', async () => {
+    await boot();
+    const { session } = personalSession();
+    const old = store.preferences.create({ scope: 'long', kind: 'style', text: '汇报简短', status: 'active', source: 'settings' }).record;
+    coordinator.send(session.sessionId, '以后汇报改成先给结论', 'say-1');
+    const run = await roundOf(0);
+    expect(run.call('pref_list')).toMatchObject({ preferences: [{ id: old.id, version: 1, scope: '长期', status: 'active', text: '汇报简短' }] });
+    expect(run.call('pref_update', { id: old.id, version: 1, action: 'edit', text: '汇报先给结论' })).toEqual({ applied: true, note: '改好了：汇报先给结论' });
+    expect(prefs().map((p) => [p.text, p.status])).toEqual([['汇报先给结论', 'active'], ['汇报简短', 'superseded']]);
     run.reply('好');
   });
 });

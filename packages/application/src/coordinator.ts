@@ -10,6 +10,7 @@ import {
   type ConversationRecord,
   type ConversationDetail,
   type MainSessionRecord,
+  type MessageRecord,
   type WorkspaceRecord,
   type NoticeRecord,
   type SessionOverview,
@@ -1123,11 +1124,26 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
    * 任务事件、群里、外部 MCP 客户端、任务群里的话都不算，判不了也不算。
    */
   ownWordsRound(runId: string): boolean {
+    return this.ownWordsMessage(runId) !== undefined;
+  }
+
+  /** 唤醒这次 Run 的那句你本人直接说的话（P5-04 pref_save 要核对原文）；不是你本人那一轮为 undefined。 */
+  ownWordsMessage(runId: string): MessageRecord | undefined {
     const found = this.wakeOfRun(runId);
-    if (!found || found.wake.runId !== runId || found.wake.trigger !== 'user_message' || found.wake.messageId === null) return false;
+    if (!found || found.wake.runId !== runId || found.wake.trigger !== 'user_message' || found.wake.messageId === null) return undefined;
     const message = this.store.messages.get(found.wake.messageId);
-    if (!message || message.role !== 'user' || message.speaker !== null || message.source !== null || message.taskId !== null) return false;
-    return message.channel === null || this.store.channels.conversationOfMainSession(found.session.sessionId)?.kind === 'dm';
+    if (!message || message.role !== 'user' || message.speaker !== null || message.source !== null || message.taskId !== null) return undefined;
+    return message.channel === null || this.store.channels.conversationOfMainSession(found.session.sessionId)?.kind === 'dm' ? message : undefined;
+  }
+
+  /**
+   * 这次 Run 是主对话正在跑的那一轮（不是代批席位、不是审阅）：偏好工具（P5-04）按它判给不给。
+   * group：这个主对话接着项目群（群里的话不进偏好）。
+   */
+  chatRound(runId: string): { session: MainSessionRecord; group: boolean } | undefined {
+    const found = this.wakeOfRun(runId);
+    if (!found || found.wake.runId !== runId || found.session.lane !== 'chat') return undefined;
+    return { session: found.session, group: this.store.channels.conversationOfMainSession(found.session.sessionId)?.kind === 'group' };
   }
 
   /**

@@ -1,0 +1,215 @@
+import type { MessageRecord, NewPreference, PersistentEvent, PreferenceChannel, PreferenceRecord, PreferenceScope, PreferenceToolArgs, StorePort } from '@paldock/contracts';
+import { CodedError } from '@paldock/contracts';
+import { APPROVAL_WORDS, CANDIDATE_REFUSED, capturePreference, oneLine, PREFERENCE_QUOTE_MAX, preferenceReceipt, SCOPE_LABEL, type PreferenceCapture, type PreferencePlace } from '@paldock/domain';
+import { HOST_SOURCE } from './stop-service.js';
+
+/**
+ * 个人偏好（P5-04，契约见 docs/phases/p5-personal-assistant/plan.md「P5-04 数据契约」）。
+ * - 宿主先认（零模型）：你本人在桌面或单聊说的「记住…」「以后都…」「以后上午别打扰」，宿主直接存、直接回执；
+ *   待办先认，这里只接待办没认的。「所有项目也用」把刚记下的私事改成所有地方都用。
+ * - pref_save：模型记的。四条都成立才直接生效，否则只记候选；推断的候选带审批、权限、密码这类词的拒收。
+ * 审批、权限都不读偏好；这里也不碰它们。
+ */
+export interface PreferenceDeps {
+  store: StorePort;
+  publish(events: PersistentEvent[]): void;
+  now?: () => Date;
+}
+
+type Handled = { handled: false } | { handled: true; note: string };
+const NOT_HANDLED: Handled = { handled: false };
+
+/** pref_save 直接生效要的明确说法（触发这一轮的那条消息里得有）。 */
+const EXPLICIT = /记住|以后|别再|不要再|每次都/;
+const ALL_PROJECTS = /^所有项目(?:也|都)用[。！!]?$/;
+
+/** 这一轮是在哪说的（网关按 Run 身份给）。 */
+export interface PreferenceRound {
+  runId: string;
+  sessionId: string;
+  workspaceId: string;
+  personal: boolean;
+  /** 你本人直接说的那句话（ownWordsRound 为真时）；不是为 undefined。 */
+  ownWords: MessageRecord | undefined;
+  /** 到这次调用为止执行器没用过自己的工具，PalDock 工具也只调过待办和偏好的（别的会读到任务输出）。 */
+  onlyPaldockTools: boolean;
+}
+
+export class PreferenceService {
+  private readonly now: () => Date;
+  /** 每个对话最近一条「记下了私事」的回执（「所有项目也用」只认它是这个对话里最后一条助手或系统消息时）。 */
+  private readonly lastPersonalReceipt = new Map<string, { messageId: number; prefId: string }>();
+
+  constructor(private readonly deps: PreferenceDeps) {
+    this.now = deps.now ?? (() => new Date());
+  }
+
+  private get store() {
+    return this.deps.store;
+  }
+
+  // ---- 宿主先认 ----
+
+  /**
+   * 你在对话里说的一句话（已存成消息）。外部 MCP 客户端的话（source）、任务群里的话（taskId）、群里的话都不认。
+   * by：desktop / feishu / telegram。
+   */
+  intercept(sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number): Handled {
+    if (source !== null || taskId !== null) return NOT_HANDLED;
+    const session = this.store.coordinator.getMainSession(sessionId);
+    const here = session && session.lane === 'chat' ? this.store.tasks.getWorkspace(session.workspaceId) : undefined;
+    if (!here) return NOT_HANDLED;
+    const conversation = by === 'desktop' ? undefined : this.store.channels.conversationOfMainSession(sessionId);
+    if (by !== 'desktop' && conversation?.kind !== 'dm') return NOT_HANDLED;
+    if (ALL_PROJECTS.test(text.trim())) return this.allProjects(sessionId);
+    const place: PreferencePlace = here.kind === 'personal' ? 'personal' : by === 'desktop' ? 'project' : 'dm';
+    const capture = capturePreference(text, this.now(), place);
+    if (!capture) return NOT_HANDLED;
+    const channel: PreferenceChannel = by === 'feishu' || by === 'telegram' ? by : 'desk';
+    const record = this.create(this.fromCapture(capture, here.id, sessionId), { source: 'own_words', channel, sourceQuote: text.trim().slice(0, PREFERENCE_QUOTE_MAX), sourceMessageId: messageId });
+    this.store.audit.append('host', 'pref.add', record.id, 'ok');
+    const receipt = this.reply(sessionId, preferenceReceipt(capture, this.now()));
+    if (record.kind === 'personal') this.lastPersonalReceipt.set(sessionId, { messageId: receipt, prefId: record.id });
+    return { handled: true, note: '宿主记下了偏好' };
+  }
+
+  /** 「所有项目也用」：刚记下的那条私事改成所有地方都用（新的一条顶掉旧的）。三条都成立才认，否则交协调助手。 */
+  private allProjects(sessionId: string): Handled {
+    const last = this.lastPersonalReceipt.get(sessionId);
+    if (!last) return NOT_HANDLED;
+    const before = this.store.coordinator.recentMessages(sessionId, 10).filter((m) => m.role !== 'user').at(-1);
+    if (before?.id !== last.messageId) return NOT_HANDLED;
+    if (this.store.attention.waitingSessions().includes(sessionId)) return NOT_HANDLED;
+    const old = this.store.preferences.get(last.prefId);
+    if (!old || old.status !== 'active' || old.kind !== 'personal') return NOT_HANDLED;
+    const change = this.store.preferences.supersede(old.id, old.version, { ...this.copy(old), kind: 'style' });
+    this.deps.publish(change.events);
+    this.lastPersonalReceipt.delete(sessionId);
+    this.store.audit.append('host', 'pref.update', change.record.id, 'ok');
+    this.reply(sessionId, `好，「${change.record.text}」所有项目也照做了（长期）。偏好页能改、暂停或删。`);
+    return { handled: true, note: '宿主把这条偏好改成所有项目都用' };
+  }
+
+  // ---- 工具 ----
+
+  /**
+   * pref_save：直接生效要同时满足——你本人那一轮；到这次调用为止执行器没用过自己的工具；那条消息里有明确说法；
+   * quote 是那条消息里逐字出现的原文。少一条就只记候选（交付总结时一起问）。
+   */
+  toolSave(args: PreferenceToolArgs<'pref_save'>, round: PreferenceRound): { saved: 'active' | 'candidate'; id: string; note: string } {
+    const said = round.ownWords?.body ?? '';
+    const direct = round.ownWords !== undefined && round.onlyPaldockTools && EXPLICIT.test(said) && said.includes(args.quote);
+    const kind = args.kind ?? (round.personal ? 'personal' : 'style');
+    const scope: PreferenceScope = kind === 'personal' ? 'long' : (args.scope ?? (round.personal ? 'long' : 'project'));
+    if (scope === 'project' && round.personal) throw new CodedError('bad_request', '个人空间里没有项目级，记长期或这个对话');
+    const text = oneLine(args.text);
+    const base: NewPreference = {
+      scope,
+      kind,
+      text,
+      status: direct ? 'active' : 'candidate',
+      source: direct ? 'own_words' : 'inferred',
+      workspaceId: scope === 'long' ? null : round.workspaceId,
+      sessionId: scope === 'session' ? round.sessionId : null,
+      channel: round.ownWords?.channel ?? (round.ownWords ? 'desk' : null),
+      sourceQuote: args.quote.slice(0, PREFERENCE_QUOTE_MAX),
+      sourceMessageId: direct ? round.ownWords!.id : null,
+      sourceRunId: round.runId,
+    };
+    if (!direct) {
+      if (CANDIDATE_REFUSED.test(text)) throw new CodedError('bad_request', '这类只能由用户本人明说');
+      const record = this.create(base);
+      this.store.audit.append('assistant', 'pref.add', record.id, 'candidate');
+      return { saved: 'candidate', id: record.id, note: '记成候选，交付总结时一起问用户' };
+    }
+    const replaced = args.replaces ? this.replaceable(args.replaces, round) : undefined;
+    const record = replaced ? this.supersedeWith(replaced, base) : this.create(base);
+    this.store.audit.append('assistant', replaced ? 'pref.update' : 'pref.add', record.id, 'ok');
+    const capture: PreferenceCapture = { scope, kind, text, topic: null, rule: null, validUntil: null, privateInProject: kind === 'personal' && !round.personal, touchesApproval: APPROVAL_WORDS.test(text) };
+    const receipt = this.reply(round.sessionId, preferenceReceipt(capture, this.now()));
+    if (kind === 'personal') this.lastPersonalReceipt.set(round.sessionId, { messageId: receipt, prefId: record.id });
+    return { saved: 'active', id: record.id, note: '已生效，回执 PalDock 发了，不用再复述' };
+  }
+
+  /** pref_list（个人空间）：生效、暂停、候选的，新的在前。 */
+  toolList(): { preferences: { id: string; version: number; scope: string; kind: string; status: string; text: string; validUntil: string | null }[] } {
+    return {
+      preferences: this.store.preferences
+        .all()
+        .filter((p) => p.status !== 'superseded')
+        .map((p) => ({ id: p.id, version: p.version, scope: SCOPE_LABEL[p.scope], kind: p.kind, status: p.status, text: p.text, validUntil: p.validUntil })),
+    };
+  }
+
+  /** pref_update（个人空间）：只有你本人那一轮、执行器没用过自己的工具时才改。 */
+  toolUpdate(args: PreferenceToolArgs<'pref_update'>, round: PreferenceRound): { applied: boolean; note: string } {
+    if (round.ownWords === undefined || !round.onlyPaldockTools) return { applied: false, note: '只有用户这一轮亲口说了才改；请他在偏好页改，或直接说' };
+    const old = this.store.preferences.get(args.id);
+    if (!old) throw new CodedError('not_found', '这条偏好已经不在了');
+    if (args.action === 'delete') {
+      this.deps.publish(this.store.preferences.remove(old.id).events);
+      this.store.audit.append('assistant', 'pref.delete', old.id, 'ok');
+      return { applied: true, note: '删了' };
+    }
+    if (args.action === 'edit') {
+      if (!args.text) throw new CodedError('bad_request', 'edit 要给新的文字');
+      const record = this.supersedeWith({ ...old, version: args.version }, { ...this.copy(old), text: oneLine(args.text), source: 'own_words', sourceMessageId: round.ownWords.id, sourceQuote: round.ownWords.body.slice(0, PREFERENCE_QUOTE_MAX) });
+      this.store.audit.append('assistant', 'pref.update', record.id, 'ok');
+      return { applied: true, note: `改好了：${record.text}` };
+    }
+    const status = args.action === 'pause' ? 'paused' : 'active';
+    if (old.status === 'candidate' || old.status === 'superseded') throw new CodedError('bad_request', '候选和已替换的不能暂停或恢复');
+    this.deps.publish(this.store.preferences.update(old.id, args.version, { status }).events);
+    this.store.audit.append('assistant', 'pref.update', old.id, 'ok');
+    return { applied: true, note: status === 'paused' ? '暂停了' : '恢复了' };
+  }
+
+  // ---- 内部 ----
+
+  private fromCapture(c: PreferenceCapture, workspaceId: string, sessionId: string): NewPreference {
+    return {
+      scope: c.scope,
+      kind: c.kind,
+      text: c.text,
+      status: 'active',
+      source: 'own_words',
+      topic: c.topic,
+      rule: c.rule,
+      workspaceId: c.scope === 'long' ? null : workspaceId,
+      sessionId: c.scope === 'session' ? sessionId : null,
+      validUntil: c.validUntil?.toISOString() ?? null,
+    };
+  }
+
+  /** 改口要顶掉的那条：这一轮够得着的、还生效的。 */
+  private replaceable(id: string, round: PreferenceRound): PreferenceRecord {
+    const old = this.store.preferences.get(id);
+    const reachable = old && (old.scope === 'long' || (old.scope === 'project' ? old.workspaceId === round.workspaceId : old.sessionId === round.sessionId));
+    if (!old || !reachable || (old.status !== 'active' && old.status !== 'paused')) throw new CodedError('not_found', `没有能改的偏好 ${id}`);
+    if (old.kind === 'personal' && !round.personal) throw new CodedError('not_found', `没有能改的偏好 ${id}`);
+    return old;
+  }
+
+  private copy(p: PreferenceRecord): NewPreference {
+    return { scope: p.scope, kind: p.kind, text: p.text, status: 'active', source: p.source === 'inferred' ? 'confirmed' : p.source, workspaceId: p.workspaceId, sessionId: p.sessionId, topic: p.topic, rule: p.rule, channel: p.channel, sourceQuote: p.sourceQuote, sourceMessageId: p.sourceMessageId, validUntil: p.validUntil };
+  }
+
+  private create(input: NewPreference, extra: Partial<NewPreference> = {}): PreferenceRecord {
+    const change = this.store.preferences.create({ ...input, ...extra });
+    this.deps.publish(change.events);
+    return change.record;
+  }
+
+  private supersedeWith(old: Pick<PreferenceRecord, 'id' | 'version'>, input: NewPreference): PreferenceRecord {
+    const change = this.store.preferences.supersede(old.id, old.version, input);
+    this.deps.publish(change.events);
+    return change.record;
+  }
+
+  /** 宿主的回执（系统消息），返回消息编号。 */
+  private reply(sessionId: string, text: string): number {
+    const change = this.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE);
+    this.deps.publish(change.events);
+    return change.record.id;
+  }
+}

@@ -4,7 +4,12 @@ import {
   CodedError,
   isMcpTool,
   isPersonalTool,
+  isPreferenceTool,
   PERSONAL_TOOLS,
+  PREFERENCE_TOOLS,
+  PROJECT_PREFERENCE_TOOLS,
+  type PreferenceToolArgs,
+  type PreferenceToolName,
   personalToolDefinitions,
   type PersonalToolArgs,
   type PersonalToolName,
@@ -20,6 +25,7 @@ import {
 } from '@paldock/contracts';
 import { createToken } from '@paldock/platform';
 import type { CoordinatorService } from './coordinator.js';
+import type { PreferenceRound, PreferenceService } from './preference-service.js';
 import type { DeliveryService } from './delivery.js';
 import { taskIdPrefix, taskMachine } from '@paldock/domain';
 import type { PlanService } from './plan-service.js';
@@ -75,6 +81,8 @@ export interface McpGatewayDeps {
   requirementReview?: () => RequirementReviewService | undefined;
   /** 个人待办（P5 第一片）：个人空间那一轮协调助手的 todo_add / todo_update / todo_list。 */
   todos?: () => TodoService | undefined;
+  /** 个人偏好（P5-04）：主对话那一轮协调助手的 pref_save（个人空间另有 pref_list、pref_update）。 */
+  preferences?: () => PreferenceService | undefined;
   /** 这次 Run 到现在只用过 PalDock 工具吗（监管器按执行器报的工具判）；缺省时判不了，按用过算。 */
   onlyPaldockTools?: (runId: string) => boolean;
   now?: () => number;
@@ -187,6 +195,13 @@ export class McpGateway {
     if (!this.stillValid(caller)) return deny('unauthorized', 'revoked', '这次 Run 已结束，令牌已作废');
     // 这一轮之前调过的工具（不含这一次）：判「到调这个工具为止只用过待办工具」
     const before = this.noteCall(caller.runId, tool);
+    if (isPreferenceTool(tool)) {
+      const round = this.preferenceRound(caller, before);
+      if (!round || !(round.personal || PROJECT_PREFERENCE_TOOLS.includes(tool))) return deny('unauthorized', 'preference_only', `${tool} 只在和你的对话里能用`);
+      const args = PREFERENCE_TOOLS[tool].args.safeParse(rawArgs ?? {});
+      if (!args.success) return deny('bad_request', 'invalid_args', args.error.issues[0]?.message ?? '参数错误');
+      return this.guarded(caller, actor, tool, () => this.runPreference(tool, args.data as never, round));
+    }
     if (isPersonalTool(tool)) {
       if (caller.role !== 'coordinator' || !this.inPersonalSpace(caller)) return deny('unauthorized', 'personal_only', `${tool} 只在个人空间的对话里能用`);
       const args = PERSONAL_TOOLS[tool].args.safeParse(rawArgs ?? {});
@@ -251,6 +266,40 @@ export class McpGateway {
       case 'todo_update':
         // 改成了的那句点名回执写进这一轮所在的对话
         return todos.toolUpdate(args as PersonalToolArgs<'todo_update'>, this.ownWordsOnly(caller, before), this.deps.store.runs.getRun(caller.runId)?.sessionId ?? null);
+      default:
+        throw new CodedError('bad_request', `没有工具 ${tool}`);
+    }
+  }
+
+  /**
+   * 偏好工具那一轮（P5-04）：协调助手在主对话里正在跑的那一轮（不是代批席位、不是协调代判），接着项目群的对话不算。
+   * 个人空间的那一轮三个工具都有，项目里的只有 pref_save。
+   * before：这一轮在这次调用之前调过的 PalDock 工具；调过待办、偏好以外的（会读到任务输出）同用过执行器自己的工具一样算。
+   */
+  private preferenceRound(caller: McpCaller, before: ReadonlySet<string> = new Set()): PreferenceRound | undefined {
+    const coordinator = this.deps.coordinator?.();
+    const chat = caller.role === 'coordinator' ? coordinator?.chatRound(caller.runId) : undefined;
+    if (!coordinator || !chat || chat.group) return undefined;
+    return {
+      runId: caller.runId,
+      sessionId: chat.session.sessionId,
+      workspaceId: chat.session.workspaceId,
+      personal: isPersonalSpace(this.deps.store, chat.session.workspaceId),
+      ownWords: coordinator.ownWordsMessage(caller.runId),
+      onlyPaldockTools: (this.deps.onlyPaldockTools?.(caller.runId) ?? false) && [...before].every((t) => isPreferenceTool(t) || isPersonalTool(t)),
+    };
+  }
+
+  private runPreference<N extends PreferenceToolName>(tool: N, args: PreferenceToolArgs<N>, round: PreferenceRound): unknown {
+    const preferences = this.deps.preferences?.();
+    if (!preferences) throw new CodedError('unavailable', '偏好功能没启动');
+    switch (tool) {
+      case 'pref_save':
+        return preferences.toolSave(args as PreferenceToolArgs<'pref_save'>, round);
+      case 'pref_list':
+        return preferences.toolList();
+      case 'pref_update':
+        return preferences.toolUpdate(args as PreferenceToolArgs<'pref_update'>, round);
       default:
         throw new CodedError('bad_request', `没有工具 ${tool}`);
     }
