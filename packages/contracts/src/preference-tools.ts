@@ -10,7 +10,7 @@ const Text = z.string().trim().min(1).max(300);
 
 export const PREFERENCE_TOOLS = {
   pref_save: {
-    description: '他说了以后怎么做（称呼、汇报、格式、项目规矩、私事）时记一条，别打扰、静音不用记。quote 抄原话，改口时 replaces 填顶掉的编号。生效与否 PalDock 判，照结果说；回执 PalDock 已发。',
+    description: '他说了以后怎么做（称呼、汇报、格式、项目规矩、私事）时记一条；别打扰、静音这类也调，照返回的话回他。quote 抄原话，改口时 replaces 填顶掉的编号。生效与否 PalDock 判，照结果说；回执 PalDock 已发。',
     args: z
       .object({
         text: Text,
