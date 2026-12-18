@@ -100,12 +100,23 @@ export function layerFromSent(body: string): string | undefined {
   return body.slice(at, end < 0 ? undefined : end).replace(`\n${PREFERENCES_REPLACED}`, '');
 }
 
-/** 注入 wakePrompt 的那一层；没有生效条目时为空串（这一层不出现）。一条一行，行首标级别；超长从低级别往上丢。 */
-export function preferenceLayer(effective: readonly PreferenceRecord[]): string {
-  if (effective.length === 0) return '';
+/** 专业助手那一轮的标题（它没有「用户这一轮」，监督 12-18 B2）。 */
+export const MEMBER_RULES_TITLE = '用户给这个项目定的规矩（做的时候照着来）：';
+/** 审阅那一轮的标题：只作参考，免得拿「没照偏好做」打回、绕回返工循环（监督 12-18 B2）。 */
+export const REVIEW_RULES_TITLE = '用户给这个项目定的规矩（只作参考，通不通过按验收依据判）：';
+
+/** 注入的那一层和因为总长没列进去的那几条（偏好页、pref_list 要标出来，监督 12-18 B5）。 */
+export interface LayerPlan {
+  text: string;
+  dropped: PreferenceRecord[];
+}
+
+/** 一条一行，行首标级别；超过 PREFERENCE_LAYER_MAX 字从低级别往上丢，末尾写另有几条。没有生效条目时 text 为空串。 */
+export function layerPlan(effective: readonly PreferenceRecord[], title = LAYER_TITLE): LayerPlan {
+  if (effective.length === 0) return { text: '', dropped: [] };
   const lines = effective.map((p) => `- [${SCOPE_LABEL[p.scope]}] ${oneLine(p.text)}`);
   let kept = lines.length;
-  const size = (n: number) => LAYER_TITLE.length + lines.slice(0, n).reduce((s, l) => s + l.length + 1, 0);
+  const size = (n: number) => title.length + lines.slice(0, n).reduce((s, l) => s + l.length + 1, 0);
   const tail = (n: number) => {
     const dropped = effective.slice(n);
     if (dropped.length === 0) return '';
@@ -113,8 +124,11 @@ export function preferenceLayer(effective: readonly PreferenceRecord[]): string 
     return `\n另有 ${dropped.length} 条${what}没列出，在偏好页看`;
   };
   while (kept > 0 && size(kept) + tail(kept).length > PREFERENCE_LAYER_MAX) kept -= 1;
-  return [LAYER_TITLE, ...lines.slice(0, kept)].join('\n') + tail(kept);
+  return { text: [title, ...lines.slice(0, kept)].join('\n') + tail(kept), dropped: effective.slice(kept) };
 }
+
+/** 注入 wakePrompt 的那一层（标题默认是协调助手的）；没有生效条目时为空串（这一层不出现）。 */
+export const preferenceLayer = (effective: readonly PreferenceRecord[], title = LAYER_TITLE): string => layerPlan(effective, title).text;
 
 /** 时段词的钟点（和第一片待办认同一组词）。夜里跨午夜。 */
 export const QUIET_PERIODS: Record<(typeof PERIOD_WORDS)[number], { from: string; to: string }> = {

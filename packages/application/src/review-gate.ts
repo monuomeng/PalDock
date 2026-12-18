@@ -197,7 +197,7 @@ export class ReviewGate {
       node,
       { commitSha: result.commitSha, baseCommit: subtask.baseCommit ?? 'HEAD', diffStat: result.diffStat, handoff: handoffOf(store, work.id) },
       // 验收依据在前、按它判；开工说明在后只作参考（AU-13）
-      [basisOf(store, task, subtask.id), this.deps.kickoff?.()?.reviewBlock(subtask), hostedReview(store.processes.ofRun(work.id)), memberPreferenceBlock(store, task.workspaceId)].filter(Boolean).join('\n\n'),
+      [basisOf(store, task, subtask.id), this.deps.kickoff?.()?.reviewBlock(subtask), hostedReview(store.processes.ofRun(work.id)), memberPreferenceBlock(store, task.workspaceId, 'review')].filter(Boolean).join('\n\n'),
     );
     this.deps.supervisor.enqueue(subtask.id, { prompt, review: { sessionId: session.id, role: REVIEWER } });
   }

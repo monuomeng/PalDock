@@ -31,6 +31,10 @@ describe('专业助手、审阅那一轮的偏好（P5-04）', () => {
 
     const block = memberPreferenceBlock(store, a)!;
     expect(block.split('\n').slice(1)).toEqual(['- [项目] 提交说明写中文', '- [长期] 改完先跑测试']);
+    // 专业助手照着做；审阅只作参考，按验收依据判（监督 12-18 B2）
+    expect(block.split('\n')[0]).toBe('用户给这个项目定的规矩（做的时候照着来）：');
+    expect(memberPreferenceBlock(store, a, 'review')!.split('\n')).toEqual(['用户给这个项目定的规矩（只作参考，通不通过按验收依据判）：', ...block.split('\n').slice(1)]);
+    expect(block).not.toContain('用户这一轮');
     const prompt = planNodePrompt({ goal: '记住我' }, node, [], undefined, undefined, block);
     expect(prompt).toContain(`加记住我\n\n${block}\n\n相关路径`);
   });
