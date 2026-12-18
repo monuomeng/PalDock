@@ -855,7 +855,12 @@ describe('只读判断的缺口（2026-12-04 监督线程实测）', () => {
     store.agents.setOverride(workspaceId, 'researcher', 'codex');
     const { run } = await startNode('researcher', () => codex);
     const old = join(root, 'old-review');
-    for (const c of [`git -C "${old}" status --short`, 'git --no-pager log -1 --oneline', 'git branch -vv']) expect(await decision(run, c, run.request.cwd), c).toBe('allow_once');
+    for (const c of [`git -C "${old}" status --short`, 'git --no-pager log -1 --oneline', 'git branch -vv']) {
+      const got = await decision(run, c, run.request.cwd);
+      // 没放行时把命令原文、宿主审计代码和这次 Run 的提示一起打出来（2026-12-18 在云上全量里挂过一次，判成了 deny）
+      const why = () => `命令 ${c}；cwd ${run.request.cwd}；结果 ${got}；审计 ${store.db.all<{ action: string; result: string }>('SELECT action, result FROM audit_log ORDER BY id').map((a) => `${a.action}=${a.result}`).join(', ')}；日志 ${logs.join(' / ')}`;
+      expect(got, got === 'allow_once' ? c : why()).toBe('allow_once');
+    }
     expect(audit('approval.auto')).toEqual(Array(3).fill('allow:grant:inventory_worktrees'));
   });
 });
