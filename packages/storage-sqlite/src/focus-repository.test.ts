@@ -46,4 +46,22 @@ describe('免打扰与投递记录（迁移 022）', () => {
     expect(store.focus.track({ matterKey: 'blocker:sub1', ...base })).toMatchObject({ interrupts: 0, acknowledgedAt: null, resolvedAt: null });
     expect(store.focus.touchedSince('2000-01-01T00:00:00Z').map((d) => d.matterKey)).toEqual(['blocker:sub1', 'decision:a1', 'decision:a2']);
   });
+  it('按前缀删、按前缀标已解决：每个前缀一段主键范围，走主键索引；trg_a 的不碰 trg_ab（监督审 3d2bb9b M6）', async () => {
+    store = await openStore(':memory:', () => new Date('2026-11-26T10:00:00Z'));
+    const track = (matterKey: string, workspaceId = 'w1') => store.focus.track({ matterKey, class: 'result', workspaceId, taskId: null, sessionId: null, title: matterKey });
+    for (const key of ['todo:trg_a:1', 'todo:trg_a:2', 'todo:trg_ab:1', 'todo:trg_a', 'todo:trg_b:1', 'todo-missed:1']) track(key);
+    track('todo-missed:2', 'w2');
+    store.focus.resolveMatching(['todo:trg_a:']);
+    const resolved = () => ['todo:trg_a:1', 'todo:trg_a:2', 'todo:trg_ab:1', 'todo:trg_a', 'todo:trg_b:1'].filter((k) => store.focus.delivery(k)?.resolvedAt);
+    expect(resolved()).toEqual(['todo:trg_a:1', 'todo:trg_a:2']);
+    expect(store.focus.forget(['todo:trg_a:', 'todo:trg_b:'])).toBe(3);
+    expect(store.focus.delivery('todo:trg_ab:1')).toBeDefined();
+    expect(store.focus.delivery('todo:trg_a')).toBeDefined();
+    // 限一个工作区
+    expect(store.focus.forget(['todo-missed:'], 'w1')).toBe(1);
+    expect(store.focus.delivery('todo-missed:2')).toBeDefined();
+    expect(store.focus.forget([])).toBe(0);
+    const plan = (sql: string) => store.db.raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all('a', 'b', null).map((r) => String(r.detail)).join(' | ');
+    expect(plan('DELETE FROM deliveries WHERE matter_key >= ?1 AND matter_key < ?2 AND (?3 IS NULL OR workspace_id = ?3)')).toMatch(/USING (INDEX|PRIMARY KEY).*matter_key>\? AND matter_key<\?/);
+  });
 });

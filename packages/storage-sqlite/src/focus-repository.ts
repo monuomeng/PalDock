@@ -14,6 +14,15 @@ type Row = Omit<DeliveryRecord, 'held'> & { held: number };
 const toRecord = (row: Row): DeliveryRecord => ({ ...row, held: row.held === 1 });
 
 /** 免打扰与投递记录（P4-09 / P4-02）。 */
+/**
+ * 前缀对应的主键范围 [前缀, 前缀最后一个字加一)：SQLite 按字节比文本，最后一个字的码位加一以后，
+ * 所有以这个前缀开头的键都落在里面，别的都不在（前缀不能为空；最后一个字是代理对的不会出现，我们的前缀都以「:」收尾）。
+ */
+function prefixRange(prefix: string): [string, string] {
+  const last = prefix.codePointAt(prefix.length - 1)!;
+  return [prefix, prefix.slice(0, -1) + String.fromCodePoint(last + 1)];
+}
+
 export class FocusRepository implements FocusStorePort {
   constructor(
     private readonly db: Database,
@@ -116,21 +125,17 @@ export class FocusRepository implements FocusStorePort {
   }
 
   forget(prefixes: readonly string[], workspaceId: string | null = null): number {
-    if (!prefixes.length) return 0;
-    return this.db.run(
-      `DELETE FROM deliveries WHERE (?2 IS NULL OR workspace_id = ?2) AND EXISTS (SELECT 1 FROM json_each(?1) WHERE substr(matter_key, 1, length(value)) = value)`,
-      JSON.stringify(prefixes),
-      workspaceId,
-    );
+    // 每个前缀一段主键范围（matter_key 是主键，走索引，不扫全表；监督审 3d2bb9b M6）
+    let removed = 0;
+    for (const [from, to] of prefixes.map(prefixRange))
+      removed += this.db.run(`DELETE FROM deliveries WHERE matter_key >= ?1 AND matter_key < ?2 AND (?3 IS NULL OR workspace_id = ?3)`, from, to, workspaceId);
+    return removed;
   }
 
   resolveMatching(prefixes: readonly string[]): void {
-    if (prefixes.length)
-      this.db.run(
-        `UPDATE deliveries SET resolved_at = ?2, updated_at = ?2 WHERE resolved_at IS NULL AND EXISTS (SELECT 1 FROM json_each(?1) WHERE substr(matter_key, 1, length(value)) = value)`,
-        JSON.stringify(prefixes),
-        this.clock.iso(),
-      );
+    const now = this.clock.iso();
+    for (const [from, to] of prefixes.map(prefixRange))
+      this.db.run(`UPDATE deliveries SET resolved_at = ?3, updated_at = ?3 WHERE matter_key >= ?1 AND matter_key < ?2 AND resolved_at IS NULL`, from, to, now);
   }
 
   release(matterKeys: readonly string[]): void {
