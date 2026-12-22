@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { childEnv, nodeRuntimeEnv, type MemoryLaunch } from '@paldock/platform';
 
@@ -11,6 +11,7 @@ const FAKE_SHIM = new URL('../../desktop/memory/fake-memshim.mjs', import.meta.u
  * - 目录或两样文件缺了回 no_runtime（页面说「这台电脑上的记忆组件不全」），不报错；
  * - Python 带 -I（不读用户目录和环境里的 PYTHON*）-B（不写 .pyc）-X utf8；环境变量走白名单；
  * - fake：用假进程（只给开发和检查脚本，安装版不会打开）。
+ * - version：运行时目录里 runtime.json 记的 octop-memory 版本（拼运行时的脚本写的），换了版本先备份记忆库；读不到就不管备份。
  */
 export function memoryLaunch(input: { platform: NodeJS.Platform; runtimeDir: string | null; fake: boolean }): MemoryLaunch {
   if (input.fake) {
@@ -20,5 +21,15 @@ export function memoryLaunch(input: { platform: NodeJS.Platform; runtimeDir: str
   if (input.platform !== 'win32') return { unavailable: 'unsupported_platform' };
   const dir = input.runtimeDir;
   if (!dir || !existsSync(join(dir, 'python.exe')) || !existsSync(join(dir, 'memshim.py'))) return { unavailable: 'no_runtime' };
-  return { file: join(dir, 'python.exe'), args: ['-I', '-B', '-X', 'utf8', join(dir, 'memshim.py')], env: childEnv() };
+  const version = engineVersion(dir);
+  return { file: join(dir, 'python.exe'), args: ['-I', '-B', '-X', 'utf8', join(dir, 'memshim.py')], env: childEnv(), ...(version ? { version } : {}) };
+}
+
+function engineVersion(dir: string): string | undefined {
+  try {
+    const v = (JSON.parse(readFileSync(join(dir, 'runtime.json'), 'utf8')) as { octopMemory?: unknown }).octopMemory;
+    return typeof v === 'string' ? v : undefined;
+  } catch {
+    return undefined;
+  }
 }

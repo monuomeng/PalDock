@@ -92,7 +92,7 @@ export class MemoryService {
   /** 项目页上次读到的（记忆进程停了时照常列出来，按钮灰掉）。 */
   private readonly lastPage = new Map<string, MemoryPageItem[]>();
   /** 回执说了「记下要忘了」的：清干净以后补一句「忘掉了」（按 op_id；服务重启就不补了，项目页看得见）。 */
-  private readonly owedReceipts = new Map<string, { sessionId: string; count: number }>();
+  private readonly owedReceipts = new Map<string, { sessionId: string; count: number; backupNote: string }>();
 
   constructor(private readonly deps: MemoryDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -148,19 +148,30 @@ export class MemoryService {
   }
 
   /** 忘掉几条（当前的、历史版本都行，V19）。从这一刻起不显示、不给助手；真删在队列里做。 */
-  forget(workspaceId: string, ids: readonly string[], actor: 'user' | 'assistant'): { count: number; opId: string } {
+  /** backupNote：换版本时留的备份里还有这几条时，回执末尾加的那句（V20）；没有是空串。 */
+  forget(workspaceId: string, ids: readonly string[], actor: 'user' | 'assistant'): { count: number; opId: string; backupNote: string } {
     const blocked = this.blocked(workspaceId);
     if (blocked && !blocked.transient) throw new CodedError('bad_request', blocked.text);
     const unique = [...new Set(ids)];
     if (unique.length === 0 || unique.length > 50) throw new CodedError('bad_request', '一次忘 1 到 50 条');
     unique.forEach((id) => this.ownItem(workspaceId, id));
+    const backupNote = this.backupNote(workspaceId, unique);
     const events = this.dropUnwritten(workspaceId, unique);
     const op = opId();
     events.push(...this.store.memory.enqueueForget(workspaceId, op, unique));
     this.publish(events);
     unique.forEach((id) => this.store.audit.append(actor, 'memory.forget', id, 'queued'));
     void this.drain(workspaceId);
-    return { count: unique.length, opId: op };
+    return { count: unique.length, opId: op, backupNote };
+  }
+
+  /** 晚于这几条里最早那条记下的备份还在：「换版本时留的记忆库备份里还有，X 月 X 日自动清掉。」（V20） */
+  private backupNote(workspaceId: string, ids: readonly string[]): string {
+    const since = ids.map((id) => this.store.memory.getItem(id)?.createdAt ?? '').filter(Boolean).sort()[0];
+    const later = since ? this.deps.engine.backups(workspaceId).filter((b) => b.at > since) : [];
+    if (!later.length) return '';
+    const last = new Date(later.map((b) => b.deleteAt).sort().at(-1)!);
+    return `换版本时留的记忆库备份里还有，${last.getMonth() + 1} 月 ${last.getDate()} 日自动清掉。`;
   }
 
   // ---- 读 ----
@@ -381,6 +392,8 @@ export class MemoryService {
     if (memoryProjectOk(workspaceId)) {
       const reply = await this.deps.engine.call('drop', { project: workspaceId });
       if (!reply.ok && this.deps.engine.state().state !== 'unavailable') return { unavailable: MEMORY_UNREADABLE };
+      // 换版本时留的备份里这个项目的文件一起删（V20）
+      this.deps.engine.dropBackups(workspaceId);
     }
     const { count, events } = this.store.memory.removeWorkspace(workspaceId);
     this.publish(events);
@@ -459,15 +472,15 @@ export class MemoryService {
   /** memory_forget：同上的条件；等这一步做完再回，清干净了才说「忘掉了」（监督 12-22）。 */
   async toolForget(args: MemoryToolArgs<'memory_forget'>, round: MemoryRound): Promise<{ applied: boolean; note: string }> {
     if (round.ownWords === undefined || !round.onlyPaldockTools) return { applied: false, note: NOT_OWN_ROUND };
-    const { count, opId: op } = this.forget(round.workspaceId, args.ids, 'assistant');
+    const { count, opId: op, backupNote } = this.forget(round.workspaceId, args.ids, 'assistant');
     await this.drain(round.workspaceId);
     const gone = args.ids.every((id) => this.store.memory.getItem(id) === undefined);
     if (gone) {
-      this.reply(round.sessionId, `忘掉了 ${count} 条项目记忆。`);
+      this.reply(round.sessionId, `忘掉了 ${count} 条项目记忆。${backupNote}`);
       return { applied: true, note: '已真删，回执 PalDock 发了' };
     }
-    this.owedReceipts.set(op, { sessionId: round.sessionId, count });
-    this.reply(round.sessionId, '记下要忘了，等项目记忆恢复后清掉；从现在起不显示，也不再给助手。');
+    this.owedReceipts.set(op, { sessionId: round.sessionId, count, backupNote });
+    this.reply(round.sessionId, `记下要忘了，等项目记忆恢复后清掉；从现在起不显示，也不再给助手。${backupNote}`);
     return { applied: true, note: '记下要忘了，还没清干净；回执 PalDock 发了，照实说，不要说已经忘掉' };
   }
 
@@ -483,7 +496,14 @@ export class MemoryService {
         : state.state === 'backoff'
           ? '刚出过错，稍后再试'
           : '没在跑，用到时再起';
-    const base = { workspaceId, stateText, writable: !blocked || blocked.transient, canRetry: state.state === 'stopped', unclean: this.store.memory.itemsOf(workspaceId).filter((r) => r.status === 'unclean').length };
+    const base = {
+      workspaceId,
+      stateText,
+      writable: !blocked || blocked.transient,
+      canRetry: state.state === 'stopped',
+      unclean: this.store.memory.itemsOf(workspaceId).filter((r) => r.status === 'unclean').length,
+      backups: memoryProjectOk(workspaceId) ? this.deps.engine.backups(workspaceId) : [],
+    };
     if (blocked && !blocked.transient) return { ...base, writable: false, stale: false, items: [], candidates: [] };
     const candidates = this.store.memory.candidatesOf(workspaceId).map((c) => ({ id: c.id, kind: c.kind, text: c.text, quote: c.quote, createdAt: c.createdAt }));
     const listed = blocked ? { unavailable: blocked.text } : await this.list(workspaceId);
@@ -509,10 +529,10 @@ export class MemoryService {
 
   /** 忘掉：等这一步做完再回，清干净了才说「忘掉了」。 */
   async pageForget(workspaceId: string, ids: readonly string[]): Promise<{ receipt: string }> {
-    const { count } = this.forget(workspaceId, ids, 'user');
+    const { count, backupNote } = this.forget(workspaceId, ids, 'user');
     await this.drain(workspaceId);
     const gone = ids.every((id) => this.store.memory.getItem(id) === undefined);
-    return { receipt: gone ? `忘掉了 ${count} 条。` : '记下要忘了，等项目记忆恢复后清掉；从现在起不显示，也不再给助手。' };
+    return { receipt: (gone ? `忘掉了 ${count} 条。` : '记下要忘了，等项目记忆恢复后清掉；从现在起不显示，也不再给助手。') + backupNote };
   }
 
   pageCandidate(id: string, action: 'confirm' | 'reject'): { receipt: string } {
@@ -612,7 +632,7 @@ export class MemoryService {
     const owed = this.owedReceipts.get(op);
     if (!owed) return;
     this.owedReceipts.delete(op);
-    this.reply(owed.sessionId, `忘掉了 ${owed.count} 条项目记忆（刚才记下要忘的，已经清干净）。`);
+    this.reply(owed.sessionId, `忘掉了 ${owed.count} 条项目记忆（刚才记下要忘的，已经清干净）。${owed.backupNote}`);
   }
 
   /** 回执：接着群的对话只发在桌面（同偏好）。 */

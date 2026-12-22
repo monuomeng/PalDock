@@ -12,6 +12,16 @@ const KIND_TEXT: Record<MemoryKind, string> = { Decision: '决定', Fact: '事�
 const EMPTY_NOTE = '这个项目还没有记忆。在这个项目的对话里说「记住，…」就会记在这里；个人空间里说的进偏好，不进这里。';
 /** 清掉以后还留在哪儿（设计 Q3、Q10），和偏好清除的说法一致。 */
 const NOT_CLEARED_NOTE = '对话里你说的原话和 PalDock 的回执不清（要清就删那个对话）；已经发到手机上的卡片、助手自己的会话记录里已经读到的也不清。';
+/** PalDock 自己的数据库备份里可能有排队时的原文和候选（监督审 V21）。 */
+const DB_BACKUP_NOTE = 'PalDock 自动留的数据库备份（backups 目录）里，可能还有当时排队等写的原文和候选，不在这次清除范围内。';
+
+/** 换版本时留的记忆库备份里还有这条（备份晚于这条记下）：哪天自动清掉（V20）。 */
+function backupNote(page: MemoryPage, createdAt: string): string {
+  const later = page.backups.filter((b) => b.at > createdAt).map((b) => b.deleteAt).sort();
+  if (!later.length) return '';
+  const d = new Date(later.at(-1)!);
+  return `换版本时留的记忆库备份里还有，${d.getMonth() + 1} 月 ${d.getDate()} 日自动清掉。`;
+}
 
 interface Ctx {
   workspace: WorkspaceRecord;
@@ -102,7 +112,7 @@ function itemActions(i: MemoryPageItem, ctx: Ctx): HTMLElement {
     return h(
       'div',
       { class: 'todo-actions', 'data-e2e': 'memory-forget-confirm' },
-      h('span', { class: 'hint' }, '忘掉了找不回来，助手也查不到了。'),
+      h('span', { class: 'hint' }, `忘掉了找不回来，助手也查不到了。${backupNote(ctx.page, i.createdAt)}`),
       h('button', { type: 'button', class: 'danger', disabled: off, 'data-act': 'forget', onclick: () => (confirmingForget.delete(i.id), ctx.run(() => call('memory.forget', { workspaceId: ctx.workspace.id, ids: [i.id] }))()) }, '确定忘掉'),
       h('button', { type: 'button', 'data-act': 'keep', onclick: () => (confirmingForget.delete(i.id), ctx.rerender()) }, '不忘'),
     );
@@ -202,6 +212,7 @@ function clearDialog(ctx: Ctx): void {
     h('h2', { id: 'memory-clear-title' }, `清掉「${name}」的记忆`),
     h('p', {}, `会清掉这个项目的全部记忆（生效的、已改口的、候选，共 ${count} 条）和还没写完的操作。清了找不回来，助手也查不到了。别的项目和你的偏好不动。`),
     h('p', { class: 'hint' }, NOT_CLEARED_NOTE),
+    h('p', { class: 'hint' }, ctx.page.backups.length ? '换版本时留的记忆库备份里这个项目的文件一起删。' : null, DB_BACKUP_NOTE),
     second,
     message,
     h('div', { class: 'actions' }, h('button', { type: 'button', onclick: () => dialog.close() }, '不清了'), next, go),

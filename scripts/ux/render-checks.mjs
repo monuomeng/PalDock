@@ -2010,7 +2010,7 @@ const askForget = await page.evaluate(() => ({ confirm: document.querySelector('
 await page.click('[data-memory="mm2"] [data-act="forget"]');
 await page.waitForTimeout(300);
 await page.click('[data-e2e="memory-clear"]');
-const clearSteps = { first: await page.evaluate(() => ({ text: document.querySelector('[data-e2e="memory-clear-dialog"] p')?.textContent ?? null, go: document.querySelector('[data-e2e="memory-clear-go"]')?.hidden ?? null })) };
+const clearSteps = { first: await page.evaluate(() => ({ text: document.querySelector('[data-e2e="memory-clear-dialog"] p')?.textContent ?? null, all: document.querySelector('[data-e2e="memory-clear-dialog"]')?.textContent ?? '', go: document.querySelector('[data-e2e="memory-clear-go"]')?.hidden ?? null })) };
 await page.click('[data-e2e="memory-clear-next"]');
 await page.fill('[data-e2e="memory-clear-name"]', '博客');
 clearSteps.wrong = await page.evaluate(() => document.querySelector('[data-e2e="memory-clear-go"]').disabled);
@@ -2021,9 +2021,9 @@ await page.waitForTimeout(300);
 const memCalls = await page.evaluate(() => ({ calls: window.__memCalls, notice: document.querySelector('[data-e2e="pref-notice"]')?.textContent ?? null, dialog: !!document.querySelector('[data-e2e="memory-clear-dialog"]') }));
 await page.evaluate(() => (window.paldock.request = window.__memOriginal));
 check(
-  '项目页「记忆」：忘掉先问「忘掉了找不回来」再发；清掉第一步写清清什么，第二步项目名对上才能点，发出去的参数对，回执显示、对话框收起',
-  askForget.confirm?.includes('忘掉了找不回来') && askForget.calls === 0 && memCalls.calls[0]?.name === 'memory.forget' && JSON.stringify(memCalls.calls[0].args) === '{"workspaceId":"w1","ids":["mm2"]}' &&
-    clearSteps.first.text?.startsWith('会清掉这个项目的全部记忆') && clearSteps.first.go === true && clearSteps.wrong === true && clearSteps.right === false &&
+  '项目页「记忆」：忘掉先问「忘掉了找不回来」（换版本时的备份里还有的写哪天自动清掉）再发；清掉第一步写清清什么、不清什么（含 PalDock 数据库备份那句），第二步项目名对上才能点，发出去的参数对，回执显示、对话框收起',
+  askForget.confirm?.includes('忘掉了找不回来') && /换版本时留的记忆库备份里还有，\d+ 月 \d+ 日自动清掉。/.test(askForget.confirm) && askForget.calls === 0 && memCalls.calls[0]?.name === 'memory.forget' && JSON.stringify(memCalls.calls[0].args) === '{"workspaceId":"w1","ids":["mm2"]}' &&
+    clearSteps.first.text?.startsWith('会清掉这个项目的全部记忆') && clearSteps.first.all.includes('换版本时留的记忆库备份里这个项目的文件一起删') && clearSteps.first.all.includes('可能还有当时排队等写的原文和候选') && clearSteps.first.go === true && clearSteps.wrong === true && clearSteps.right === false &&
     memCalls.calls[1]?.name === 'memory.clear' && memCalls.calls[1].args.confirmName === 'PalDock' && memCalls.notice === '清掉了这个项目的 4 条记忆。' && !memCalls.dialog,
   JSON.stringify({ askForget, clearSteps, memCalls }),
 );

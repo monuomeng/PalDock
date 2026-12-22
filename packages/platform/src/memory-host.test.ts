@@ -113,6 +113,27 @@ describe('项目记忆垫片的看管', () => {
     }
   });
 
+  it('换了 octop-memory 版本：起之前先备份记忆库；备份不成就不起，停用等重试（V20）', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'paldock-memhost-'));
+    roots.push(root);
+    writeFileSync(join(root, 'engine-version'), '1.0.7\n');
+    writeFileSync(join(root, `proj-${PROJECT}.db`), '旧版本的库');
+    const { h } = host({ root, launch: { file: process.execPath, args: [FAKE], env: { PATH: process.env.PATH }, version: '1.0.8' } });
+    expect((await h.call('probe', {})).ok).toBe(true);
+    expect(h.backups(PROJECT)).toHaveLength(1);
+    expect(readFileSync(join(root, 'engine-version'), 'utf8').trim()).toBe('1.0.8');
+
+    const bad = mkdtempSync(join(tmpdir(), 'paldock-memhost-'));
+    roots.push(bad);
+    writeFileSync(join(bad, 'engine-version'), '1.0.7\n');
+    writeFileSync(join(bad, `proj-${PROJECT}.db`), '旧版本的库');
+    writeFileSync(join(bad, 'backups'), '占着位置的文件，建不了目录');
+    const { h: h2 } = host({ root: bad, launch: { file: process.execPath, args: [FAKE], env: { PATH: process.env.PATH }, version: '1.0.8' } });
+    expect((await h2.call('probe', {})).ok).toBe(false);
+    expect(h2.state().state).toBe('stopped');
+    expect(readFileSync(join(bad, 'engine-version'), 'utf8').trim()).toBe('1.0.7');
+  });
+
   it('这台电脑用不了：不起进程，回用不了', async () => {
     const h = new MemoryHost({ launch: { unavailable: 'unsupported_platform' }, root: tmpdir() });
     expect(h.state()).toEqual({ state: 'unavailable', reason: 'unsupported_platform' });

@@ -20,6 +20,10 @@ describe('项目记忆垫片怎么起', () => {
       const launch = memoryLaunch({ platform: 'win32', runtimeDir: dir, fake: false });
       expect(launch).toMatchObject({ file: join(dir, 'python.exe'), args: ['-I', '-B', '-X', 'utf8', join(dir, 'memshim.py')] });
       if ('env' in launch) expect(Object.keys(launch.env).some((k) => k.startsWith('PYTHON') || k.startsWith('PALDOCK'))).toBe(false);
+      expect('version' in launch).toBe(false);
+      // 拼运行时的脚本写的 runtime.json：带上 octop-memory 的版本（换版本先备份记忆库）
+      writeFileSync(join(dir, 'runtime.json'), JSON.stringify({ python: '3.15.3', octopMemory: '1.0.7' }));
+      expect(memoryLaunch({ platform: 'win32', runtimeDir: dir, fake: false })).toMatchObject({ version: '1.0.7' });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

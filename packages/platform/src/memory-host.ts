@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MemoryEngineReply, MemoryEngineState, MemoryEnginePort } from '@paldock/contracts';
+import { backupOnVersionChange, dropProjectBackups, memoryBackups } from './memory-backups.js';
 import { findSame, killPid as killPidReal, listProcesses as listReal, type ProcessList } from './process-snapshot.js';
 
 /**
@@ -11,7 +12,8 @@ import { findSame, killPid as killPidReal, listProcesses as listReal, type Proce
  * - 起好以后把 PID + 创建时间 + 进程名写进 `<root>/memshim.pid`；下次起之前，上次留下的那个三样都对得上才杀（PID 会被复用）；
  * - 环境变量由调用方按白名单给（childEnv），Python 由调用方带 -I -B -X utf8。
  */
-export type MemoryLaunch = { file: string; args: readonly string[]; env: NodeJS.ProcessEnv } | { unavailable: 'no_runtime' | 'unsupported_platform' };
+/** version：运行时里 octop-memory 的版本，换了版本先备份记忆库（V20）；不给就不管备份。 */
+export type MemoryLaunch = { file: string; args: readonly string[]; env: NodeJS.ProcessEnv; version?: string } | { unavailable: 'no_runtime' | 'unsupported_platform' };
 
 export interface MemoryHostLimits {
   callMs: number;
@@ -126,6 +128,7 @@ export class MemoryHost implements MemoryEnginePort {
     if ('unavailable' in launch) return undefined;
     mkdirSync(this.options.root, { recursive: true });
     await this.killLeftover();
+    if (launch.version !== undefined && !this.backedUp(launch.version)) return undefined;
     const child = spawn(launch.file, [...launch.args, '--root', this.options.root], { env: launch.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     const live: Live = { child, waiting: new Map(), closing: false };
     this.live = live;
@@ -214,6 +217,29 @@ export class MemoryHost implements MemoryEnginePort {
     await exited;
     clearTimeout(timer);
     rmSync(join(this.options.root, PID_FILE), { force: true });
+  }
+
+  /** 换了 octop-memory 版本：起之前先备份记忆库；备份失败不起（新版本可能改库），停用等他点「重试」。 */
+  private backedUp(version: string): boolean {
+    try {
+      const made = backupOnVersionChange(this.options.root, version, this.now());
+      if (made) this.log(`memory: backed up before version change (${made})`);
+      return true;
+    } catch (error) {
+      this.log(`memory: backup before version change failed (${(error as Error).name})`);
+      this.stopped = true;
+      return false;
+    }
+  }
+
+  backups(project: string): { at: string; deleteAt: string }[] {
+    return memoryBackups(this.options.root)
+      .filter((b) => b.projects.includes(project))
+      .map(({ at, deleteAt }) => ({ at, deleteAt }));
+  }
+
+  dropBackups(project: string): void {
+    dropProjectBackups(this.options.root, project);
   }
 
   private async writePidFile(pid: number): Promise<void> {

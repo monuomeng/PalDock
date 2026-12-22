@@ -2,7 +2,7 @@
  * P5-12 M1 项目记忆（离线，假进程）：队列、离线时先写再改或删、重放不把旧内容写回来、没清干净重试、清项目、W2。
  * 垫片用 apps/desktop/memory/fake-memshim.mjs（和 memshim.py 同一套协议，数据落文件），由真的 MemoryHost 看管。
  */
-import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +37,8 @@ class Switchable implements MemoryEnginePort {
   state = () => this.host.state();
   retry = () => this.host.retry();
   stop = () => this.host.stop();
+  backups = (project: string) => this.host.backups(project);
+  dropBackups = (project: string) => this.host.dropBackups(project);
 }
 
 async function setup(fakeArgs: string[] = []) {
@@ -207,6 +209,34 @@ describe('项目记忆：没清干净、清项目、用不了', () => {
     expect(existsSync(join(root, `proj-${ws}.json`))).toBe(false);
     expect(db.memory.itemsOf(ws)).toEqual([]);
     expect(db.db.all('SELECT memory_id AS id FROM memory_tombstones')).toEqual([{ id: `workspace:${ws}` }]);
+  });
+
+  it('换版本时留的备份里还有：忘掉的回执写明哪天自动清掉，页面列出备份；清掉这个项目连备份里的一起删（V20）', async () => {
+    const { service, ws, own, root } = await setup();
+    const a = service.remember(ws, '发票抬头统一写全称', own);
+    await service.drain(ws);
+    // 备份目录名就是留下的时刻：比这条晚
+    const at = new Date(Date.now() + 60_000);
+    const dir = join(root, 'backups', `${at.toISOString().replaceAll(':', '-')}-1.0.7`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `proj-${ws}.db`), 'x');
+    const deleteAt = new Date(at.getTime() + 14 * 86_400_000);
+    expect((await service.page(ws)).backups).toEqual([{ at: at.toISOString(), deleteAt: deleteAt.toISOString() }]);
+    expect((await service.pageForget(ws, [a.id])).receipt).toBe(`忘掉了 1 条。换版本时留的记忆库备份里还有，${deleteAt.getMonth() + 1} 月 ${deleteAt.getDate()} 日自动清掉。`);
+    expect(existsSync(join(dir, `proj-${ws}.db`))).toBe(true);
+    await service.pageClear(ws, '商城后台');
+    expect(existsSync(join(dir, `proj-${ws}.db`))).toBe(false);
+    expect((await service.page(ws)).backups).toEqual([]);
+  });
+
+  it('没有晚于这条的备份：回执不多那句', async () => {
+    const { service, ws, own, root } = await setup();
+    const dir = join(root, 'backups', `${new Date(Date.now() - 60_000).toISOString().replaceAll(':', '-')}-1.0.7`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `proj-${ws}.db`), 'x');
+    const a = service.remember(ws, '发票抬头统一写全称', own);
+    await service.drain(ws);
+    expect((await service.pageForget(ws, [a.id])).receipt).toBe('忘掉了 1 条。');
   });
 
   it('项目编号不是 ws_<UUID>：一句明白话，不是报错（监督审 W2）；个人空间不建', async () => {

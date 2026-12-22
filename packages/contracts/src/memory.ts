@@ -143,6 +143,10 @@ export interface MemoryEnginePort {
   /** 连崩停用以后，他在页面上点「重试」。 */
   retry(): void;
   stop(): Promise<void>;
+  /** 换版本时留的记忆库备份里有这个项目的（新的在前）：留下的时刻、自动删的时刻（V20）。 */
+  backups(project: string): { at: string; deleteAt: string }[];
+  /** 清掉这个项目的记忆时连备份里的一起删。 */
+  dropBackups(project: string): void;
 }
 
 // ---- 项目页「记忆」块（设计 Q4 草图）----
@@ -183,4 +187,6 @@ export interface MemoryPage {
   candidates: MemoryPageCandidate[];
   /** 还没清干净的条数（「删除没做完」）。 */
   unclean: number;
+  /** 换版本时留的记忆库备份里有这个项目的（V20）：忘掉、清掉的确认里说实话。 */
+  backups: { at: string; deleteAt: string }[];
 }
