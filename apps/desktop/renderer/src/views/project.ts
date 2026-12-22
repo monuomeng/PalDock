@@ -10,6 +10,7 @@ import { projectDir, workspaceRow } from './project-dir.js';
 import { cleanupCard, scanView } from './cleanup-card.js';
 import { processCard } from './process-card.js';
 import { openRolePrompt } from './role-prompt.js';
+import { memoryBlock, memoryPage } from './project-memory.js';
 
 type Act = (run: () => Promise<unknown>) => () => Promise<void>;
 type ModePatch = Omit<CommandArgsOf<'project.setMode'>, 'workspaceId' | 'expectedVersion' | 'confirmDirect'>;
@@ -40,6 +41,7 @@ const SECTIONS = [
   ['assistants', '助手'],
   ['status', '项目现况'],
   ['todos', '待办'],
+  ['memory', '记忆'],
   ['grant', '授权'],
   ['other', '其他设置'],
   ['mcp', '外部 MCP'],
@@ -104,11 +106,12 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
   }
   const models = modelLists();
   if (workspace.kind === 'personal') return h('div', { class: 'att-page proj-page' }, dir, await personalMain(workspace, projects.length > 0, models, error, rerender));
-  const [view, cleanups, processes, todos] = await Promise.all([
+  const [view, cleanups, processes, todos, memory] = await Promise.all([
     call('project.assistants', { workspaceId: workspace.id }),
     call('cleanup.list', { workspaceId: workspace.id }).catch(() => []),
     call('process.list', { workspaceId: workspace.id }).catch(() => []),
     call('todo.ofProject', { workspaceId: workspace.id }).catch((): TodoOfProject => ({ today: [], rest: [] })),
+    memoryPage(workspace.id),
   ]);
   const act = actWith(error, rerender);
   const main = h(
@@ -120,6 +123,7 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     block('assistants', assistantsHead(view), `「${workspace.name}」里有哪些助手、各用哪个执行器和模型；没单独设置的跟全局走`, assistantsTable(view, act), models, view.settings.mode === 'team' ? rolesSection(view, act) : null),
     block('status', '项目现况', '只看这个项目；点了去对应的页面', statusLinks(workspace, statOf.get(workspace.id), waitOf(workspace.id), processes.length)),
     block('todos', '这个项目的待办', '只看；要改去待办页，或在对话里说', projectTodos(todos)),
+    memory ? block('memory', '记忆', '这个项目的长期记忆：助手干活时会查；能改、能忘掉', ...memoryBlock(workspace, memory, rerender)) : null,
     block('grant', '授权', '对整个项目生效：开发、测试、审阅用 Codex 还是 Claude Code 都遵守', grantSection(view, act)),
     block('other', '其他设置', null, view.settings.mode === 'team' ? kickoffSection(view, act) : null, prepareSection(view.workspace, act), worktreeSection(view.workspace, cleanups, act)),
     block('mcp', '外部 MCP', null, reserved('还不能用。以后在这里按项目开外部 MCP 服务，再选给哪些助手用；默认哪个助手都不给。')),

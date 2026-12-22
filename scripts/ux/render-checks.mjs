@@ -1342,7 +1342,7 @@ const proj = await page.evaluate(() => {
 check(
   '项目页：目录每个项目写任务数和等你几件（和待我处理同一个数）；顶上快捷跳转；助手表四列、模型是真下拉；项目现况点了去对应页面（常驻进程跳到本页那一块）',
   proj.dir.find((d) => d.ws === 'w1')?.text === '任务 5等你 6' && proj.dir.find((d) => d.ws === 'w1').current && proj.dir.find((d) => d.ws === 'w2')?.text === '任务 0' &&
-    proj.jump.join() === '助手,项目现况,待办,授权,其他设置,外部 MCP,常驻进程' && proj.heads.join() === '角色,负责,执行器,模型,提示词' && proj.roles > 0 && proj.modelSelects === proj.roles &&
+    proj.jump.join() === '助手,项目现况,待办,记忆,授权,其他设置,外部 MCP,常驻进程' && proj.heads.join() === '角色,负责,执行器,模型,提示词' && proj.roles > 0 && proj.modelSelects === proj.roles &&
     proj.stats.join() === '对话 3 ›|#/chat?ws=w1,任务 5 ›|#/tasks?ws=w1,等你处理 6 ›|#/attention?ws=w1,常驻进程 3 ›|#proj-resident' && proj.residentStat === null &&
     proj.grantRows.join() === '助手能碰的范围,需要批准时,联网,工作方式,团队还是单人,简单计划自动确认,手机上能批到哪' && proj.overflow <= 0,
   JSON.stringify(proj),
@@ -1974,6 +1974,71 @@ check(
     projTodos.rows[1]?.includes('今天截止') && projTodos.rows[2]?.includes('做') && projTodos.rows[3]?.includes('等别人') && projTodos.rows[4]?.includes('下次提醒') &&
     projTodos.controls === 0 && projTodos.link === '#/todos' && projTodos.jumpAfterStatus === 'proj-status,proj-todos' && projNoTodos?.startsWith('这个项目现在没有待办。'),
   JSON.stringify({ projTodos, projNoTodos }),
+);
+// 项目页「记忆」块（P5-12，设计 Q4）：待办下面；决定在前，来源一行带「去原消息」；还在写的不给按钮；改口前的收起；候选确认了才算
+await goShown('#/project?ws=w1');
+const memBlock = await page.evaluate(() => {
+  const box = document.getElementById('proj-memory');
+  return {
+    after: [...document.querySelectorAll('.proj-main > .proj-sec')].map((x) => x.id).join().includes('proj-todos,proj-memory'),
+    jump: [...document.querySelectorAll('[data-e2e="proj-jump"]')].some((b) => b.dataset.target === 'memory' && b.textContent === '记忆'),
+    state: box?.querySelector('[data-e2e="memory-state"]')?.textContent ?? null,
+    items: [...(box?.querySelectorAll('[data-e2e="memory-item"]') ?? [])].map((c) => ({ title: c.querySelector('.todo-title-row')?.textContent, buttons: [...c.querySelectorAll('button')].map((b) => b.textContent), link: c.querySelector('[data-e2e="memory-source-link"]')?.getAttribute('href') ?? null })),
+    old: box?.querySelector('[data-e2e="memory-old"] summary')?.textContent ?? null,
+    oldOpen: box?.querySelector('[data-e2e="memory-old"]')?.open ?? null,
+    candidate: box?.querySelector('[data-e2e="memory-candidate"]')?.textContent ?? null,
+    empty: !!box?.querySelector('[data-e2e="memory-empty"]'),
+    clear: box?.querySelector('[data-e2e="memory-clear"]')?.textContent ?? null,
+  };
+});
+check(
+  '项目页「记忆」块：在待办下面、跳转条有「记忆」；记忆进程状态一句；决定在前带来源和「去原消息」，每条「改」「忘掉」；还在写的那条没有按钮；改口前的收在「已改口 1 条」；候选写依据、「确认」「不要」；底部「清掉这个项目的记忆…」',
+  memBlock.after && memBlock.jump && memBlock.state === '记忆进程：正常。' && memBlock.items.length === 3 && memBlock.items[0].title.startsWith('决定记账本决定用 SQLite') && memBlock.items[0].link?.startsWith('#/chat') &&
+    memBlock.items[0].buttons.join() === '改,忘掉' && memBlock.items[2].title.includes('还在写') && memBlock.items[2].buttons.length === 0 && memBlock.old?.startsWith('已改口 1 条') && memBlock.oldOpen === false &&
+    memBlock.candidate?.includes('依据：「导出的表格用 Excel 打开别乱码」') && memBlock.candidate.includes('确认') && memBlock.candidate.includes('不要') && !memBlock.empty && memBlock.clear === '清掉这个项目的记忆…',
+  JSON.stringify(memBlock),
+);
+// 忘掉多问一句；清掉两步，第二步输入项目名才能点
+await page.evaluate(() => {
+  window.__memCalls = [];
+  const original = window.paldock.request;
+  window.__memOriginal = original;
+  window.paldock.request = (name, args) => (name.startsWith('memory.') && name !== 'memory.page' && window.__memCalls.push({ name, args }), original(name, args));
+});
+await page.click('[data-memory="mm2"] [data-act="ask-forget"]');
+const askForget = await page.evaluate(() => ({ confirm: document.querySelector('[data-memory="mm2"] [data-e2e="memory-forget-confirm"]')?.textContent ?? null, calls: window.__memCalls.length }));
+await page.click('[data-memory="mm2"] [data-act="forget"]');
+await page.waitForTimeout(300);
+await page.click('[data-e2e="memory-clear"]');
+const clearSteps = { first: await page.evaluate(() => ({ text: document.querySelector('[data-e2e="memory-clear-dialog"] p')?.textContent ?? null, go: document.querySelector('[data-e2e="memory-clear-go"]')?.hidden ?? null })) };
+await page.click('[data-e2e="memory-clear-next"]');
+await page.fill('[data-e2e="memory-clear-name"]', '博客');
+clearSteps.wrong = await page.evaluate(() => document.querySelector('[data-e2e="memory-clear-go"]').disabled);
+await page.fill('[data-e2e="memory-clear-name"]', 'PalDock');
+clearSteps.right = await page.evaluate(() => document.querySelector('[data-e2e="memory-clear-go"]').disabled);
+await page.click('[data-e2e="memory-clear-go"]');
+await page.waitForTimeout(300);
+const memCalls = await page.evaluate(() => ({ calls: window.__memCalls, notice: document.querySelector('[data-e2e="pref-notice"]')?.textContent ?? null, dialog: !!document.querySelector('[data-e2e="memory-clear-dialog"]') }));
+await page.evaluate(() => (window.paldock.request = window.__memOriginal));
+check(
+  '项目页「记忆」：忘掉先问「忘掉了找不回来」再发；清掉第一步写清清什么，第二步项目名对上才能点，发出去的参数对，回执显示、对话框收起',
+  askForget.confirm?.includes('忘掉了找不回来') && askForget.calls === 0 && memCalls.calls[0]?.name === 'memory.forget' && JSON.stringify(memCalls.calls[0].args) === '{"workspaceId":"w1","ids":["mm2"]}' &&
+    clearSteps.first.text?.startsWith('会清掉这个项目的全部记忆') && clearSteps.first.go === true && clearSteps.wrong === true && clearSteps.right === false &&
+    memCalls.calls[1]?.name === 'memory.clear' && memCalls.calls[1].args.confirmName === 'PalDock' && memCalls.notice === '清掉了这个项目的 4 条记忆。' && !memCalls.dialog,
+  JSON.stringify({ askForget, clearSteps, memCalls }),
+);
+// 空的写怎么记；macOS（用不了）只写一句原因，没有按钮
+await goShown('#/project?ws=w2');
+const memEmpty = await page.evaluate(() => document.querySelector('[data-e2e="memory-empty"]')?.textContent ?? null);
+const savedMem = await page.evaluate(() => structuredClone(window.paldock.__f['memory.page:w1']));
+await page.evaluate((v) => (window.paldock.__f['memory.page:w1'] = { ...v, stateText: '这一版 macOS 上没有项目记忆', writable: false, items: [], candidates: [] }), savedMem);
+await goShown('#/project?ws=w1');
+const memMac = await page.evaluate(() => ({ text: document.getElementById('proj-memory')?.textContent ?? null, controls: document.getElementById('proj-memory')?.querySelectorAll('button, textarea, input').length ?? -1 }));
+await page.evaluate((v) => (window.paldock.__f['memory.page:w1'] = v), savedMem);
+check(
+  '项目页「记忆」：空的写「这个项目还没有记忆…个人空间里说的进偏好」；macOS 上只写「这一版 macOS 上没有项目记忆」，没有可点的',
+  memEmpty === '这个项目还没有记忆。在这个项目的对话里说「记住，…」就会记在这里；个人空间里说的进偏好，不进这里。' && memMac.text?.endsWith('这一版 macOS 上没有项目记忆。') && memMac.controls === 0,
+  JSON.stringify({ memEmpty, memMac }),
 );
 // 窄窗口跳转条折成几行：点「待办」，那一块的标题停在跳转条下面看得见（让开的高度按跳转条实际的高度，不写死）
 await goShown('#/project?ws=w1');

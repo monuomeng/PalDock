@@ -40,7 +40,7 @@ export async function preferencesView(rerender: () => void, place: string | unde
   return h('div', { class: 'att-page set-page' }, settingsNav('prefs'), h('section', { class: 'set-main sh-main pref-page', 'aria-labelledby': 'pref-title' }, top(page, total), total === 0 ? emptyBlock(ctx) : board(ctx), notes(), total === 0 ? null : oldBlock(ctx), dataBlock(ctx, total)));
 }
 
-function showNotice(text: string, error: boolean): void {
+export function showNotice(text: string, error: boolean): void {
   let el = document.getElementById('pref-toast');
   if (!el) {
     el = h('div', { id: 'pref-toast', role: 'status', 'aria-live': 'polite', 'data-e2e': 'pref-notice' });

@@ -125,7 +125,7 @@ export class MemoryService {
     if (workspace.kind === 'personal') return { text: PERSONAL_REFUSED, transient: false };
     if (!memoryProjectOk(workspaceId)) return { text: MEMORY_PROJECT_REFUSED, transient: false };
     const state = this.deps.engine.state();
-    if (state.state === 'unavailable') return { text: state.reason === 'unsupported_platform' ? '这台电脑上这一版还用不了项目记忆' : '这台电脑上的记忆组件不全，项目记忆用不了', transient: false };
+    if (state.state === 'unavailable') return { text: state.reason === 'unsupported_platform' ? '这一版 macOS 上没有项目记忆' : '这台电脑上的记忆组件不全，项目记忆用不了', transient: false };
     if (state.state === 'stopped') return { text: '记忆进程连着出错，已经停用；到项目页「记忆」里点重试', transient: true };
     return null;
   }
