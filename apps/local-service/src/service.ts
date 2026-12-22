@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, PreferenceService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, PreferenceService, MemoryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -19,13 +19,14 @@ import {
   type RuntimeAdapter,
   type ServerFrame,
 } from '@paldock/contracts';
-import { acquirePidLock, listenIpc, nodeRuntimeEnv, readFrames, serializeFrame, tokensEqual, writeFrame } from '@paldock/platform';
+import { acquirePidLock, listenIpc, MemoryHost, nodeRuntimeEnv, readFrames, serializeFrame, tokensEqual, writeFrame } from '@paldock/platform';
 import { P1_DEFAULTS, type P2Limits } from '@paldock/domain';
 import { ClaudeAdapter } from '@paldock/runtime-claude';
 import { CodexAdapter } from '@paldock/runtime-codex';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { createAdapter, systemCredentials } from './channels.js';
 import { createHandlers, type Handlers } from './commands.js';
+import { memoryLaunch } from './memory-launch.js';
 import { SERVICE_VERSION } from './version.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 
@@ -64,6 +65,10 @@ export interface ServiceOptions {
   hostedLimits?: ConstructorParameters<typeof HostedProcessService>[0]['limits'];
   /** 在跑的长任务数变了（AU-14）：主进程据此在退出前问你、阻止睡眠。 */
   onJobs?: (running: number) => void;
+  /** 项目记忆的运行时目录（Windows 安装版 <resources>/memory-runtime，桌面主进程给）；没有就用不了记忆。 */
+  memoryRuntimeDir?: string | null;
+  /** 项目记忆用假进程（开发、离线检查脚本、测试）；安装版不传。 */
+  memoryFake?: boolean;
   /** 外部渠道的适配器工厂、凭据库与默认值；缺省为飞书/Telegram 适配器与系统凭据库（测试注入假的）。 */
   channels?: { createAdapter?: AdapterFactory; credentials?: CredentialPort; limits?: Partial<P2Limits> };
 }
@@ -166,6 +171,8 @@ export class LocalService {
   private delivery!: DeliveryService;
   private todos!: TodoService;
   private preferences!: PreferenceService;
+  private memory!: MemoryService;
+  private memoryHost!: MemoryHost;
   private stopper!: StopService;
 
   private constructor(
@@ -210,6 +217,7 @@ export class LocalService {
         service.delivery?.onEvents(events);
         service.todos?.onEvents(events);
         service.preferences?.onEvents(events);
+        service.memory?.onEvents(events);
         service.stopper?.onEvents(events);
         service.kickoff?.onEvents(events);
         service.hosted?.onEvents(events);
@@ -255,6 +263,7 @@ export class LocalService {
         requirementReview: () => service.requirementReview,
         todos: () => service.todos,
         preferences: () => service.preferences,
+        memory: () => service.memory,
         onlyPaldockTools: (runId) => service.supervisor?.onlyPaldockTools(runId) ?? false,
       });
       service.supervisor = new RunSupervisor({
@@ -300,6 +309,9 @@ export class LocalService {
         toConversation: (conversationId, card, subject) => service.channels.toConversation(conversationId, card, subject),
       });
       service.preferences = new PreferenceService({ store, publish, log, personalCleared: () => service.delivery?.forgetHolds() });
+      // 项目记忆（P5-12）：垫片用到时才起；队列启动时接着走，每小时看一次（没清干净的一天重试一次）
+      service.memoryHost = new MemoryHost({ launch: memoryLaunch({ platform: process.platform, runtimeDir: options.memoryRuntimeDir ?? null, fake: options.memoryFake === true }), root: join(dataRoot, 'memory'), log });
+      service.memory = new MemoryService({ store, engine: service.memoryHost, publish, log });
       service.coordinator = new CoordinatorService({
         store,
         supervisor: service.supervisor,
@@ -436,6 +448,9 @@ export class LocalService {
       service.channels.start();
       service.delivery.start();
       service.todos.start();
+      const memoryTick = () => void service.memory.tick().catch((error) => log(`memory tick failed: ${(error as Error).message}`));
+      memoryTick();
+      setInterval(memoryTick, 60 * 60 * 1000).unref();
       // 重启前排定的简单计划自动确认重新排上（过了点的马上确认）
       plans.start();
       service.hosted.start();
@@ -639,6 +654,8 @@ export class LocalService {
     this.kickoff.stop();
     // 托管的进程先停掉并核实（AU-14 规则 4），和结束执行器同时进行
     await Promise.all([this.hosted.shutdown(), this.supervisor.stop()]);
+    // 项目记忆垫片：等手上那一步做完再关（队列里没做的下次启动接着做）
+    await this.memoryHost?.stop();
     await this.integration.idle();
     // 改要求登记后还在算的三类差异（AU-10）：等它写完再关库
     await Promise.all(this.mentions?.diffsPending ?? []);
