@@ -11,6 +11,7 @@ import {
   localMinute,
   MAX_BRANCHES,
   MIN_INTERVAL_MINUTES,
+  NO_ORIGIN,
   NOT_GITHUB,
   parseGithubRemote,
   repoLink,
@@ -73,6 +74,7 @@ const STOPPED_TEXT = '巡检停了：读不到，仓库可能改成私有的了�
 const TOKEN_MISSING_TEXT = '令牌读不到：系统凭据库里没有这一项了。换一个令牌，或者删掉令牌改成不带令牌查。这次没有查。';
 const UNAUTHORIZED_TEXT = '令牌不能用（GitHub 回了 401）。巡检先停着，换一个令牌以后再查。';
 const FIRST_DONE = '第一次查过了，以后有新的才告诉你。';
+const CONFIGURE_REBASE_TEXT = '改好了。下一次查时，以前就有的条目被指派给你不单独报，新来的照常告诉你。';
 const BUDGET_TEXT = `这一小时不带令牌的 ${UNAUTH_HOURLY_BUDGET} 次快用完了，过一会儿再查。`;
 const BUDGET_REASON = `这一小时不带令牌的 ${UNAUTH_HOURLY_BUDGET} 次快用完了`;
 const BRANCH_TEXT = '这一版分支名只认英文字母、数字和 . _ / -。';
@@ -213,7 +215,9 @@ export class InspectionService {
       if (src.lastResult === 'unauthorized' || src.lastResult === 'token_missing') Object.assign(next, { lastResult: null, lastReason: null, lastCheckedAt: null });
     }
     this.store.inspection.saveSource(workspaceId, src, next);
-    return { ok: true, text: '改好了。' };
+    // 重新打底那一轮唯一不报的：以前就有的条目这次被指派给他（审 6dc39c6 H2），回执说出来
+    const assignedRebase = next.baselineAt === null && src.issuesSince !== null && (next.watch?.assigned ?? src.watch.assigned) && (next.login !== undefined ? next.login : src.login) !== null;
+    return { ok: true, text: assignedRebase ? CONFIGURE_REBASE_TEXT : '改好了。' };
   }
 
   /** 「查一次」：马上查（算进每小时的次数），回执写各类几条。 */
@@ -224,8 +228,8 @@ export class InspectionService {
       if (before(src.limitedUntil, this.now())) return limitedText(src.limitedUntil!);
       const r = await this.check(src, true);
       if (!r.ok) return r.text;
-      if (src.baselineAt === null) return FIRST_DONE;
-      return `查了：新 issue ${r.counts.issues}、新 PR ${r.counts.prs}、Actions 失败 ${r.counts.failed}`;
+      if (src.baselineAt === null && src.issuesSince === null) return FIRST_DONE;
+      return `查了：新 issue ${r.counts.issues}、新 PR ${r.counts.prs}、Actions 失败 ${r.counts.failed}。`;
     });
   }
 
@@ -338,7 +342,8 @@ export class InspectionService {
     const existing = this.store.inspection.source(workspaceId);
     if (existing?.enabled) return { ok: true, text: '巡检已经开着。' };
     const url = await (this.deps.remoteOf ?? originOf)(workspace.rootPath);
-    const ref = url ? parseGithubRemote(url) : null;
+    if (!url) return { ok: false, text: NO_ORIGIN };
+    const ref = parseGithubRemote(url);
     if (!ref) return { ok: false, text: NOT_GITHUB };
     const auth = await this.auth(existing);
     if ('missing' in auth) {
@@ -421,6 +426,9 @@ export class InspectionService {
 
     const { watch } = src;
     const issuesBaseline = src.baselineAt === null;
+    // 底子清了但以前查成过（改了用户名、「指派给我」、打开了 issue 那几类）：重新打底，上一次查成以后新来的照常报（审 6dc39c6 H2）；
+    // 从没查成过（刚打开、换了仓库）才整轮只记下
+    const rebase = issuesBaseline && src.issuesSince !== null;
     let seen: SeenRecord[] = [];
     let hits: NewInspectionHit[] = [];
     let etag = src.issuesEtag;
@@ -431,7 +439,7 @@ export class InspectionService {
       if (!r.ok) return this.fail(src, r, localNow);
       githubNow = r.date ?? localNow;
       if (!r.notModified) {
-        const found = issueHits(r.data, this.store.inspection.seen(ws), { ...watch, login: watch.assigned ? src.login : null }, src.baselineAt ?? githubNow, issuesBaseline);
+        const found = issueHits(r.data, this.store.inspection.seen(ws), { ...watch, login: watch.assigned ? src.login : null }, rebase ? new Date(Date.parse(src.issuesSince!) + SINCE_OVERLAP_MS).toISOString() : (src.baselineAt ?? githubNow), rebase ? 'rebase' : issuesBaseline);
         seen = found.seen;
         hits = found.hits.map((h) => issueRecord(h, ref));
         etag = token ? r.etag : null;

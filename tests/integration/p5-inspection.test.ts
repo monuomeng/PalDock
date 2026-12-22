@@ -3,7 +3,7 @@
  */
 import { GithubReader, InspectionService, type GithubFetch } from '@paldock/application';
 import type { InspectionHitRecord } from '@paldock/contracts';
-import { NOT_GITHUB } from '@paldock/domain';
+import { NO_ORIGIN, NOT_GITHUB } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -147,7 +147,8 @@ describe('打开巡检（X1、X2、X4、X8）', () => {
     expect(await s.checkNow(ws)).toBe('这个项目还没打开巡检。');
     for (const url of ['https://gitlab.com/acme/shop.git', 'https://github.example.com/acme/shop', null]) {
       remote = url;
-      expect(await s.enable(ws)).toEqual({ ok: false, text: NOT_GITHUB });
+      // 根本没有 origin 时照实说没有地址（审 6dc39c6 小的 1）
+      expect(await s.enable(ws)).toEqual({ ok: false, text: url === null ? NO_ORIGIN : NOT_GITHUB });
     }
     expect(github.count()).toBe(0);
     expect(store.inspection.source(ws)).toBeNull();
@@ -213,7 +214,7 @@ describe('命中怎么算（X8–X13）', () => {
     github.issues[0]!.assignees = [{ login: 'me' }];
     github.issues[0]!.updated_at = new Date(now).toISOString();
     github.addRun(101, 'failure');
-    expect(await s.checkNow(ws)).toBe('查了：新 issue 1、新 PR 1、Actions 失败 1');
+    expect(await s.checkNow(ws)).toBe('查了：新 issue 1、新 PR 1、Actions 失败 1。');
     expect(batches).toHaveLength(1);
     const [batch] = batches;
     expect(batch!.map((h) => [h.kind, h.stableKey])).toEqual([
@@ -230,7 +231,7 @@ describe('命中怎么算（X8–X13）', () => {
     // 第二次查：since 往前留了一分钟，接缝处的条目靠见过的编号去重
     expect(new URL(github.sent.at(-2)!.url).searchParams.get('since')).toBe(new Date(T0 - MIN).toISOString());
     later(16);
-    expect(await s.checkNow(ws)).toBe('查了：新 issue 0、新 PR 0、Actions 失败 0');
+    expect(await s.checkNow(ws)).toBe('查了：新 issue 0、新 PR 0、Actions 失败 0。');
     expect(batches).toHaveLength(1);
   });
 
@@ -465,7 +466,7 @@ describe('监督审 b96cea1 量到的场景（Y1–Y10）', () => {
         github.addIssue(n);
       }
       later(16);
-      expect(await s.checkNow(ws), String(skew)).toBe('查了：新 issue 3、新 PR 0、Actions 失败 0');
+      expect(await s.checkNow(ws), String(skew)).toBe('查了：新 issue 3、新 PR 0、Actions 失败 0。');
       expect(store.inspection.source(ws)!.baselineAt).toBe(new Date(T0 - skew).toISOString());
       now = T0;
     }
@@ -623,6 +624,32 @@ describe('监督审 b96cea1 量到的场景（Y1–Y10）', () => {
     github.issues[1]!.assignees = [{ login: 'me' }];
     await s.tick();
     expect(batches.flat().map((h) => [h.kind, h.number, h.assignedToMe])).toEqual([['new_issue', 2, true]]);
+  });
+
+  it('H2 改了用户名（或勾上「指派给我」）以后那一次查：这段时间新来的照常报，回执说清以前就有的被指派不单独报（审 6dc39c6）', async () => {
+    const ws = project();
+    github.addIssue(1);
+    const s = service();
+    await s.enable(ws);
+    later(5);
+    expect(s.configure(ws, { login: 'me' })).toEqual({ ok: true, text: '改好了。下一次查时，以前就有的条目被指派给你不单独报，新来的照常告诉你。' });
+    later(1);
+    github.addIssue(60, { labels: [{ name: 'p0' }] });
+    github.issues[0]!.assignees = [{ login: 'me' }];
+    github.issues[0]!.updated_at = github.githubNow();
+    later(1);
+    expect(await s.checkNow(ws)).toBe('查了：新 issue 1、新 PR 0、Actions 失败 0。');
+    // 新来的 #60 报了；以前就有的 #1 这一轮被指派不报，之后再指派别的照常
+    expect(batches.flat().map((h) => [h.kind, h.number])).toEqual([['new_issue', 60]]);
+    later(16);
+    github.addIssue(61);
+    later(1);
+    github.issues.find((i) => i.number === 60)!.assignees = [{ login: 'me' }];
+    github.issues.find((i) => i.number === 60)!.updated_at = github.githubNow();
+    await s.tick();
+    expect(batches.flat().map((h) => [h.kind, h.number])).toEqual([['new_issue', 60], ['assigned', 60], ['new_issue', 61]]);
+    // 只改标签这类不清底子：回执照旧
+    expect(s.configure(ws, { watch: { issues: true, prs: true, assigned: true, actions: true, urgentLabels: ['p0'] } })).toEqual({ ok: true, text: '改好了。' });
   });
 
   it('Y13 分支名是外部文字：健康依据里清过，请求里用原文', async () => {

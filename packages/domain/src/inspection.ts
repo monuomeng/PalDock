@@ -29,6 +29,8 @@ export interface RepoRef {
 }
 
 export const NOT_GITHUB = '这个地址这一版读不了，只认 github.com 的仓库。';
+/** 项目根本没有 origin（审 6dc39c6 小的 1）。 */
+export const NO_ORIGIN = '这个项目没有 origin 地址，巡检读不了；这一版只认 github.com 的仓库。';
 
 const NAME = /^[A-Za-z0-9_.-]+$/;
 /** 三种写法（X2）；主机名逐字是 github.com，https 写法里的用户信息那一段认出来就丢掉。 */
@@ -144,14 +146,16 @@ const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
  *   打底时刻取 GitHub 响应的 Date 头，不用本机的钟。
  * - 指派给我：以前见过、那时不是指派给他，现在是；新条目指派给他时记在 assignedToMe 上，不另出一条。
  *   打开前就有、底子里没读到的旧条目（翻页上限外）这次第一次出现时只记下，不出「指派给我」：宁可漏一次，不报错一次。
- * baseline 为真时只记下，不出命中。返回的 seen 是要写回的（带条目还开没开着，等跟进只列开着的）。
+ * baseline 为真时只记下，不出命中（第一次打开）。为 'rebase' 时是改了用户名、「指派给我」或打开 issue 那几类以后重新打底：
+ * 没见过、并且是 baselineAt（上一次查成）以后才建的照常出；以前见过的条目这一轮不出「指派给我」（那时是按别的设置记的）。
+ * 返回的 seen 是要写回的（带条目还开没开着，等跟进只列开着的）。
  */
 export function issueHits(
   items: readonly IssueSnap[],
   seen: ReadonlyMap<number, SeenItem>,
   watch: IssueWatch,
   baselineAt: string,
-  baseline: boolean,
+  baseline: boolean | 'rebase',
 ): { hits: IssueHit[]; seen: (SeenItem & { open: boolean })[] } {
   const hits: IssueHit[] = [];
   const next: (SeenItem & { open: boolean })[] = [];
@@ -159,14 +163,14 @@ export function issueHits(
   for (const item of items) {
     const assignedToMe = watch.login !== null && item.assignees.some((a) => sameName(a, watch.login!));
     next.push({ number: item.number, assignedToMe, open: item.state === 'open' });
-    if (baseline || item.state !== 'open') continue;
+    if (baseline === true || item.state !== 'open') continue;
     const before = seen.get(item.number);
     const urgent = item.labels.some((l) => urgentSet.includes(l.toLowerCase()));
     if (!before && isLaterThan(item.createdAt, baselineAt)) {
       const wanted = item.isPr ? watch.prs : watch.issues;
       if (wanted) hits.push({ kind: item.isPr ? 'new_pr' : 'new_issue', item, assignedToMe: watch.assigned && assignedToMe, urgent });
       else if (watch.assigned && assignedToMe) hits.push({ kind: 'assigned', item, assignedToMe, urgent });
-    } else if (before && watch.assigned && assignedToMe && !before.assignedToMe) {
+    } else if (baseline !== 'rebase' && before && watch.assigned && assignedToMe && !before.assignedToMe) {
       hits.push({ kind: 'assigned', item, assignedToMe, urgent });
     }
   }
