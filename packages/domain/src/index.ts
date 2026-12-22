@@ -37,3 +37,4 @@ export * from './preference-capture.js';
 export * from './todo-capture.js';
 export * from './todo-order.js';
 export * from './memory.js';
+export * from './inspection.js';
