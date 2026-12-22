@@ -1,8 +1,9 @@
 // 项目记忆垫片的协议测试（P5-12，监督审 V10）：同一组用例对真垫片（runner 上，真包）和假进程（云端、日常 CI）都跑。
 // ctx：{ send(method, params) → { result } | { error }, project() / mem() / op() 新编号, files(project) 这个项目在数据目录里的文件名,
 //        scan(project, texts) 按字节找到几处（假进程给 null：按字节核对只对真包有意义） }
-// 每个用例回一个失败说明的数组（空 = 过）。文字全是编的。
+// 每个用例回一个失败说明的数组（空 = 过）；要打出来给人看的数记在 notes 里（不判）。文字全是编的。
 import { randomUUID } from 'node:crypto';
+import { filler } from './retrieval-plan.mjs';
 
 export const ids = { project: () => `ws_${randomUUID()}`, mem: () => `mem_${randomUUID()}`, op: () => `op_${randomUUID()}` };
 
@@ -114,6 +115,20 @@ export const PROTOCOL_CASES = [
         const got = await recallIds(ctx, p, q);
         if (got.length) fails.push(`问「${q}」查到了 ${got.length} 条`);
       }
+    },
+  },
+  {
+    // 监督 12-22：上游对 general 命中全库，筛掉不沾边的以后，真沾边的那条要在先取的 COARSE 条里。量过再定 COARSE（假进程不模拟上游的排序）
+    name: '查：问话带 general 时，30 条不沾边的之外真沾边的那条照样查得到',
+    async run(ctx, fails, notes) {
+      const p = ctx.project();
+      for (const text of filler(30)) await remember(ctx, p, text);
+      const hit = await remember(ctx, p, '发票抬头统一写公司全称，不写简称');
+      const r = expectOk(fails, '查', await ctx.send('recall', { project: p, query: 'general 发票抬头怎么写' }));
+      const got = (r?.items ?? []).map((i) => i.mem_id);
+      const rank = got.indexOf(hit) + 1;
+      notes.push(`真沾边的排第 ${rank}（0 = 不在），一共回 ${got.length} 条`);
+      if (!rank) fails.push('真沾边的那条没查到');
     },
   },
   {
@@ -243,12 +258,13 @@ export async function runProtocolCases(ctx) {
   const out = [];
   for (const c of PROTOCOL_CASES) {
     const fails = [];
+    const notes = [];
     try {
-      await c.run({ ...ids, ...ctx }, fails);
+      await c.run({ ...ids, ...ctx }, fails, notes);
     } catch (error) {
       fails.push(`抛错：${error.message}`);
     }
-    out.push({ name: c.name, ok: fails.length === 0, fails });
+    out.push({ name: c.name, ok: fails.length === 0, fails, ...(notes.length ? { notes } : {}) });
   }
   return out;
 }

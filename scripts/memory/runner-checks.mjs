@@ -169,7 +169,7 @@ try {
   const s = shimAt(root, { timeoutMs: 60_000 });
   const results = await within(3 * 60_000, '协议测试的用例', [s], () => runProtocolCases({ send: s.send, files: async (p) => filesOf(root, p), scan: async (p, texts) => scanOf(root, p, texts) }));
   const closed = await s.close();
-  section('协议测试', results.every((r) => r.ok) && closed.code === 0, { passed: results.filter((r) => r.ok).length, of: results.length, failed: results.filter((r) => !r.ok), exit: closed.code });
+  section('协议测试', results.every((r) => r.ok) && closed.code === 0, { passed: results.filter((r) => r.ok).length, of: results.length, failed: results.filter((r) => !r.ok), notes: results.filter((r) => r.notes).map((r) => ({ name: r.name, notes: r.notes })), exit: closed.code });
 } catch (error) {
   section('协议测试', false, { error: String(error?.stack ?? error) });
 }
