@@ -145,6 +145,7 @@ describe('偏好页：按钮、改字、通知时段', () => {
     expect(() => service.editText(rule.id, rule.version, '以后下午别打扰')).toThrow('通知规则改时段，不改字');
     expect(() => service.editText(now!.id, now!.version, '下午两点到四点别打扰')).toThrow('请加一条通知时段');
     expect(() => service.editText(now!.id, now!.version, '测试库密码是 Abc12345')).toThrow('密码、密钥这类不记在偏好里');
+    expect(() => service.editText(now!.id, now!.version, '云账号 AKIAABCDEFGHIJKLMNOP')).toThrow('密码、密钥这类不记在偏好里');
     // 没带值的密码、密钥规矩照改（监督审 e33f6b9 H1）
     expect(service.editText(now!.id, now!.version, '汇报里别贴 api key').receipt).toBe('改好了：「汇报里别贴 api key」（原来是「汇报先给结论」）。');
   });

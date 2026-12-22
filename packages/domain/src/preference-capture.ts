@@ -6,6 +6,7 @@
 
 import type { HoldRule, PreferenceKind, PreferenceRecord, PreferenceScope, PreferenceTopic, QuietRule } from '@paldock/contracts';
 import { holdSummaryAt, holdTellAt, oneLine, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, QUIET_PERIODS } from './preferences.js';
+import { redact } from './redact.js';
 import { dayText } from './todo-capture.js';
 import { atLocal, cnNumber, isoWeekday, localDate, PERIOD_WORDS, whenSpans } from './todo-time.js';
 
@@ -80,6 +81,14 @@ export function quoteAddsNothing(quote: string, text: string): boolean {
   const bare = (t: string) => t.trim().replace(PREFIX, '').replace(/^(?:以后|今后|往后)(?:都)?[\s，,]*/, '').replace(/[。！!，,；;\s]+$/, '').replace(/\s+/g, ' ');
   const said = bare(quote);
   return said === bare(text) || (quote.length >= PREFERENCE_QUOTE_MAX && bare(text).startsWith(said));
+}
+
+/**
+ * 带密码、密钥这类值的样子（监督审 f4387e6 R4）：三种读法命中一种就算——原文；去掉全部空白以后（「密 码 Qw3…」）；
+ * 落盘脱敏（redact）认得的常见格式（sk-…、ghp_…、AKIA…、Bearer …、URL 里的用户信息）。记忆和偏好的每条写入路都用这一个。
+ */
+export function looksSecret(text: string): boolean {
+  return hasSecretValue(text) || hasSecretValue(text.replace(/\s+/g, '')) || redact(text) !== text;
 }
 
 export const SECRET_RECEIPT = '密码、密钥这类不记在偏好里：偏好会原样发给助手，也会留在运行记录里。要用的时候当场给，或放进项目自己的配置。';

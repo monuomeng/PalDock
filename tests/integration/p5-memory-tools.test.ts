@@ -347,6 +347,28 @@ describe('宿主先认「记住…」（设计 Q1）', () => {
     expect(await memory.recall(workspace.id, '商城后台用什么数据库')).toMatchObject({ items: [{ text: '商城后台决定用 SQLite，因为要离线运行' }] });
   });
 
+  it('带密钥样子的话（常见前缀、词中间有空格）：宿主先认、工具直接记、候选、页面新增和改字都拒，不进候选表也不进对话（监督审 f4387e6 R4）', async () => {
+    await boot();
+    const { session, workspace } = project();
+    coordinator.send(session.sessionId, '记住，GitHub 用 ghp_abcdefghijklmnopqrstuvwxyz0123', 'say-1');
+    await until(() => systemOf(session.sessionId).at(-1), (t) => t === SECRET_RECEIPT, '宿主先认拒收');
+    coordinator.send(session.sessionId, '部署机怎么登录来着', 'say-2');
+    const run = await roundOf(0);
+    for (const text of ['部署机登录用 sk-live-51HabcdefghijklmnopQRST1234567890', '跳板机账号 ops 密 码 Qw3rty!9']) {
+      expect(() => run.call('memory_remember', { text, quote: '部署机怎么登录' }), text).toThrow(SECRET_RECEIPT);
+    }
+    run.reply('好');
+    await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '这一轮结束');
+    expect(store.memory.candidatesOf(workspace.id)).toEqual([]);
+    expect(systemOf(session.sessionId).join('\n')).not.toMatch(/sk-live|Qw3rty/);
+    expect(() => memory.pageAdd(workspace.id, '云账号 AKIAABCDEFGHIJKLMNOP')).toThrow(SECRET_RECEIPT);
+    const plain = memory.remember(workspace.id, '部署机在机房二层', { source: 'page' });
+    expect(() => memory.pageCorrect(workspace.id, plain.id, '部署机登录用 sk-live-51HabcdefghijklmnopQRST1234567890')).toThrow(SECRET_RECEIPT);
+    // 照记的句子照记
+    expect(memory.pageAdd(workspace.id, '密码：见 1Password').receipt).toBe('记下了：密码：见 1Password。');
+    expect(store.memory.itemsOf(workspace.id)).toHaveLength(2);
+  });
+
   it('个人空间照旧进偏好，不建记忆', async () => {
     await boot();
     const space = store.tasks.listWorkspaces().find((w) => w.kind === 'personal')!;

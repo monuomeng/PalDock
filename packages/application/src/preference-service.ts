@@ -1,6 +1,6 @@
 import type { MessageRecord, NewPreference, PersonalDataExport, PersistentEvent, PreferenceChannel, PreferencePage, PreferencePageAction, PreferencePageItem, PreferenceRecord, PreferenceScope, PreferenceToolArgs, QuietRule, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { APPROVAL_NOTE, APPROVAL_WORDS, memoryOfCapture, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, hasSecretValue, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
+import { APPROVAL_NOTE, APPROVAL_WORDS, memoryOfCapture, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, looksSecret, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
 import type { MemoryService } from './memory-service.js';
 import { clearPersonalData, exportPersonalData } from './personal-data.js';
 import { personalSpaceOf } from './personal-space.js';
@@ -106,7 +106,7 @@ export class PreferenceService {
     // 这个对话里有等你用话回答的（审批问题、需要你做的卡片、开工会的问题）：这句多半是在回答它，不截走（监督审 f35801d E3）
     if (this.store.attention.waitingSessions().includes(sessionId)) return NOT_HANDLED;
     if (!capture) return this.allProjects(sessionId);
-    if (hasSecretValue(capture.text)) {
+    if (looksSecret(capture.text)) {
       this.reply(sessionId, SECRET_RECEIPT);
       return { handled: true, note: '宿主没记：带密码、密钥这类值的不记在偏好里' };
     }
@@ -164,7 +164,7 @@ export class PreferenceService {
     const text = oneLine(args.text);
     if (NOTIFY_WORDS.test(text)) throw new CodedError('bad_request', NOTIFY_REFUSED);
     // 本人明说的只拒带了值的（原话也查，它会原样存下）；推断的见词就拒（监督审 e33f6b9 H1）
-    if (direct ? hasSecretValue(text) || hasSecretValue(quote) : SECRET_WORDS.test(text)) throw new CodedError('bad_request', SECRET_RECEIPT);
+    if (direct ? looksSecret(text) || looksSecret(quote) : SECRET_WORDS.test(text) || looksSecret(text) || looksSecret(quote)) throw new CodedError('bad_request', SECRET_RECEIPT);
     const base: NewPreference = {
       scope,
       kind,
@@ -250,7 +250,7 @@ export class PreferenceService {
       this.editable(old);
       const text = oneLine(args.text);
       if (NOTIFY_WORDS.test(text)) throw new CodedError('bad_request', NOTIFY_REFUSED);
-      if (hasSecretValue(text) || hasSecretValue(round.ownWords.body)) throw new CodedError('bad_request', SECRET_RECEIPT);
+      if (looksSecret(text) || looksSecret(round.ownWords.body)) throw new CodedError('bad_request', SECRET_RECEIPT);
       if (text === old.text) return done(`没有改动：「${old.text}」。`);
       if (this.alreadyActive({ ...this.copy(old), text }, old.id)) throw new CodedError('bad_request', '已经有一条一样的了');
       const record = this.supersedeWith([old], { ...this.copy(old), text, source: 'own_words', sourceMessageId: round.ownWords.id, sourceQuote: round.ownWords.body.slice(0, PREFERENCE_QUOTE_MAX) });
@@ -413,7 +413,7 @@ export class PreferenceService {
     this.editable(old);
     const next = oneLine(text);
     if (NOTIFY_WORDS.test(next)) throw new CodedError('bad_request', '别打扰、静音这类请加一条通知时段');
-    if (hasSecretValue(next)) throw new CodedError('bad_request', SECRET_RECEIPT);
+    if (looksSecret(next)) throw new CodedError('bad_request', SECRET_RECEIPT);
     if (next === old.text) return { receipt: '没有改动。' };
     if (this.alreadyActive({ ...this.copy(old), text: next }, old.id)) throw new CodedError('bad_request', '已经有一条一样的了');
     const record = this.supersedeWith([old], { ...this.copy(old), status: old.status === 'paused' ? 'paused' : 'active', text: next, source: 'settings', channel: null, sourceQuote: null, sourceMessageId: null });

@@ -1,6 +1,6 @@
 import type { PreferenceRecord } from '@paldock/contracts';
 import { afterAll, describe, expect, it } from 'vitest';
-import { capturePreference, hasSecretValue, quoteAddsNothing, preferenceReceipt, quietRuleText, ruleDetail, validityText, type PreferencePlace } from './preference-capture.js';
+import { capturePreference, hasSecretValue, looksSecret, quoteAddsNothing, preferenceReceipt, quietRuleText, ruleDetail, validityText, type PreferencePlace } from './preference-capture.js';
 import { captureTodo } from './todo-capture.js';
 
 // 本机时区钉住；模块加载时就换（NOW 在加载时算）
@@ -139,6 +139,15 @@ describe('「记住…」宿主先认', () => {
       '密码\u200b是 Abc12345', '密码是：Abc12345', '密码(测试库)是 Abc12345', '密码改为 Abc12345', '密码设成 Abc12345'];
     for (const t of keep) expect(hasSecretValue(t), t).toBe(false);
     for (const t of refuse) expect(hasSecretValue(t), t).toBe(true);
+    // 记忆和偏好的写入用的 looksSecret（监督审 f4387e6 R4）：上面拒的照拒，照记的照记；词中间有空格的、常见前缀的密钥也拒
+    const keepToo = keep.filter((t) => t !== '密 码是 Abc12345' && t !== '私钥在下面 -----BEGIN');
+    for (const t of keepToo) expect(looksSecret(t), t).toBe(false);
+    for (const t of [...refuse, '密 码是 Abc12345']) expect(looksSecret(t), t).toBe(true);
+    // 原来的检测认不出、现在认得的
+    for (const t of ['部署机登录用 sk-live-51HabcdefghijklmnopQRST1234567890', 'GitHub 用 ghp_abcdefghijklmnopqrstuvwxyz0123', '云账号 AKIAABCDEFGHIJKLMNOP', '跳板机账号 ops 密 码 Qw3rty!9']) {
+      expect([hasSecretValue(t), looksSecret(t)], t).toEqual([false, true]);
+    }
+    expect(looksSecret('部署机的 token 是 abc123456789')).toBe(true);
   });
 
   it('偏好页来源那行：原话去掉「记住，」「以后都」开头和句尾标点后和存下的一样就不重复（监督审 f35801d J12）', () => {

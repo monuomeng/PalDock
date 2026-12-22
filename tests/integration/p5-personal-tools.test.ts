@@ -719,7 +719,8 @@ describe('偏好：监督审 e33f6b9 的 H1、H2、H4', () => {
         ['汇报里别贴 api key', 'style', 'active'],
       ].sort(),
     );
-    for (const [i, text] of ['测试库的密码是 Abc12345', 'API 密钥是 sk-test-000', 'token 是 ghp_xxxx', '密码 Abc12345 别忘了'].entries()) {
+    // 后两句：常见前缀的密钥、词中间有空格（监督审 f4387e6 R4，偏好和记忆用同一个检测）
+    for (const [i, text] of ['测试库的密码是 Abc12345', 'API 密钥是 sk-test-000', 'token 是 ghp_xxxx', '密码 Abc12345 别忘了', '部署说明里写 sk-live-51HabcdefghijklmnopQRST1234567890', '跳板机 密 码 Qw3rty!9 别忘了'].entries()) {
       coordinator.send(project.sessionId, `记住，${text}`, `secret-${i}`);
       await until(() => lastSystem(project.sessionId), (b) => b === SECRET_RECEIPT, `「${text}」拒`);
       store.db.run(`DELETE FROM messages WHERE session_id = ? AND role = 'system'`, project.sessionId);
@@ -729,6 +730,7 @@ describe('偏好：监督审 e33f6b9 的 H1、H2、H4', () => {
     const run = await roundOf(0);
     expect(run.call('pref_save', { text: '部署说明里别贴 secret', quote: '部署说明里都别贴 secret' })).toMatchObject({ saved: 'active' });
     expect(() => run.call('pref_save', { text: '部署 secret 换成 Zx9876543', quote: '部署说明里都别贴 secret' })).toThrow(SECRET_RECEIPT);
+    expect(() => run.call('pref_save', { text: '部署时用 ghp_abcdefghijklmnopqrstuvwxyz0123', quote: '部署说明里都别贴 secret' })).toThrow(SECRET_RECEIPT);
     run.reply('好');
     expect(prefs()).toHaveLength(5);
   });

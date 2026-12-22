@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { CodedError, type MemoryPage, type MemoryPageItem, type MemoryCandidateRecord, type MemoryToolArgs, type MemoryChannel, type MemoryEnginePort, type MemoryEngineReply, type MemoryItemRecord, type MemoryKind, type MemoryOpRecord, type MemorySource, type MessageRecord, type PersistentEvent, type StorePort } from '@paldock/contracts';
 import { HOST_SOURCE } from './stop-service.js';
-import { memoryBackground, type LayerMemory, APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, hasSecretValue, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, MEMORY_RECALL_MIN_SHARED, memoryKindOf, memoryProjectOk, memoryText, SECRET_RECEIPT } from '@paldock/domain';
+import { memoryBackground, type LayerMemory, APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, looksSecret, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, MEMORY_RECALL_MIN_SHARED, memoryKindOf, memoryProjectOk, memoryText, SECRET_RECEIPT } from '@paldock/domain';
 
 /**
  * 项目记忆（P5-12 M1，设计 /mnt/project-files/p5/p5-12-m1-design.md，监督审 V1–V26）。
@@ -447,7 +447,7 @@ export class MemoryService {
     if (problem) throw new CodedError('bad_request', `记不了：${problem}`);
     if (APPROVAL_WORDS.test(text) || NOTIFY_WORDS.test(text)) throw new CodedError('bad_request', PREFERENCE_KIND);
     if (direct) {
-      if (hasSecretValue(quote)) throw new CodedError('bad_request', SECRET_RECEIPT);
+      if (looksSecret(quote)) throw new CodedError('bad_request', SECRET_RECEIPT);
       const origin: MemoryOrigin = { source: 'own_words', channel: round.ownWords!.channel ?? 'desk', sessionId: round.sessionId, sourceMessageId: round.ownWords!.id, sourceRunId: round.runId };
       const saved = this.remember(round.workspaceId, text, origin, args.kind);
       this.reply(round.sessionId, this.rememberReceipt(round.workspaceId, saved.text));
@@ -457,6 +457,8 @@ export class MemoryService {
     const reason = this.unavailableReason(round.workspaceId);
     if (reason) throw new CodedError('bad_request', reason);
     if (CANDIDATE_REFUSED.test(text)) throw new CodedError('bad_request', '这类只能由用户本人明说');
+    // 候选的正文和原话都会存下、列进对话：带值的样子就拒（R4）
+    if (looksSecret(text) || looksSecret(quote)) throw new CodedError('bad_request', SECRET_RECEIPT);
     const same = this.store.memory.candidatesOf(round.workspaceId).find((c) => c.text === text);
     if (same) return { saved: 'candidate', id: same.id, note: '已经有一条一样的候选，没有另记' };
     if (this.store.memory.candidatesOfRun(round.runId).length >= CANDIDATES_PER_ROUND) throw new CodedError('bad_request', `这一轮候选已经 ${CANDIDATES_PER_ROUND} 条，挑要紧的`);
@@ -478,7 +480,7 @@ export class MemoryService {
   /** memory_correct：只有用户这一轮亲口说了、执行器没用过自己的工具（V17）。 */
   toolCorrect(args: MemoryToolArgs<'memory_correct'>, round: MemoryRound): { applied: boolean; id?: string; note: string } {
     if (round.ownWords === undefined || !round.onlyPaldockTools) return { applied: false, note: NOT_OWN_ROUND };
-    if (hasSecretValue(round.ownWords.body)) throw new CodedError('bad_request', SECRET_RECEIPT);
+    if (looksSecret(round.ownWords.body)) throw new CodedError('bad_request', SECRET_RECEIPT);
     const { text } = memoryText(args.text);
     if (APPROVAL_WORDS.test(text) || NOTIFY_WORDS.test(text)) throw new CodedError('bad_request', PREFERENCE_KIND);
     const origin: MemoryOrigin = { source: 'own_words', channel: round.ownWords.channel ?? 'desk', sessionId: round.sessionId, sourceMessageId: round.ownWords.id, sourceRunId: round.runId };
@@ -667,7 +669,7 @@ export class MemoryService {
     if (blocked && !blocked.transient) throw new CodedError('bad_request', blocked.text);
     const { text, problem } = memoryText(raw);
     if (problem) throw new CodedError('bad_request', `记不了：${problem}`);
-    if (hasSecretValue(text)) throw new CodedError('bad_request', SECRET_RECEIPT);
+    if (looksSecret(text)) throw new CodedError('bad_request', SECRET_RECEIPT);
     if (this.store.memory.itemsOf(workspaceId).length >= ITEMS_MAX) throw new CodedError('bad_request', `项目记忆满了（${ITEMS_MAX} 条），先在项目页忘掉一些`);
     return text;
   }
