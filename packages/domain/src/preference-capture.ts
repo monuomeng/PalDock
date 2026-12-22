@@ -83,12 +83,20 @@ export function quoteAddsNothing(quote: string, text: string): boolean {
   return said === bare(text) || (quote.length >= PREFERENCE_QUOTE_MAX && bare(text).startsWith(said));
 }
 
+/** 两个汉字之间的空白（「密 码」）。只去这种，英文句子里的空白不动（「token expires in 3600s」不连成一串）。 */
+const CJK_GAP = /(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g;
+/** 地址里 19 个字符以内的纯用户名（ssh://git@、ssh://deploy@）：不算凭据，拿掉再看脱敏会不会改。 */
+const URL_USER = /\b((?:https?|git|ssh|ftp):\/\/)[A-Za-z0-9._-]{1,19}@/gi;
+
 /**
- * 带密码、密钥这类值的样子（监督审 f4387e6 R4）：三种读法命中一种就算——原文；去掉全部空白以后（「密 码 Qw3…」）；
- * 落盘脱敏（redact）认得的常见格式（sk-…、ghp_…、AKIA…、Bearer …、URL 里的用户信息）。记忆和偏好的每条写入路都用这一个。
+ * 带密码、密钥这类值的样子（监督审 f4387e6 R4，d18eaf1 A 改）：三种读法命中一种就算——原文；只去掉两个汉字之间的空白以后；
+ * 拿掉地址里短的纯用户名以后落盘脱敏（redact）还会改（sk-…、ghp_…、AKIA…、Bearer …、地址里的用户名:密码）。记忆和偏好的每条写入路都用这一个。
+ * 已知边界：20 个字符以内、又没有常见前缀的令牌放在地址的用户名位置拦不住。
  */
 export function looksSecret(text: string): boolean {
-  return hasSecretValue(text) || hasSecretValue(text.replace(/\s+/g, '')) || redact(text) !== text;
+  if (hasSecretValue(text) || hasSecretValue(text.replace(CJK_GAP, ''))) return true;
+  const plain = text.replace(URL_USER, '$1');
+  return redact(plain) !== plain;
 }
 
 export const SECRET_RECEIPT = '密码、密钥这类不记在偏好里：偏好会原样发给助手，也会留在运行记录里。要用的时候当场给，或放进项目自己的配置。';

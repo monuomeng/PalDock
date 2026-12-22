@@ -148,6 +148,14 @@ describe('「记住…」宿主先认', () => {
       expect([hasSecretValue(t), looksSecret(t)], t).toEqual([false, true]);
     }
     expect(looksSecret('部署机的 token 是 abc123456789')).toBe(true);
+    // 监督审 d18eaf1 A 的 23 句：英文句子里的空白不连、地址里短的用户名不算凭据
+    const keepMore = ['token expires in 3600s', 'password reset link expires in 24h', 'API key rotation every 90 days', '密码 策略 v2 文档在 wiki', '代码在 ssh://git@github.com/org/repo',
+      '部署走 ssh://deploy@10.0.0.5/srv/app', '仓库地址 https://github.com/org/repo.git', '仓库 git@github.com:org/repo.git', '密码是敏感信息', 'token 是按量计费的', '密码：见 1Password', '密钥=环境变量',
+      '发布前先跑 npm run report', 'secret 管理用 vault，路径 kv/app1'];
+    const refuseMore = ['部署机登录用 sk-live-51HabcdefghijklmnopQRST1234567890', '跳板机账号 ops 密 码 Qw3rty!9', 'GitHub 用 ghp_abcdefghijklmnopqrstuvwxyz0123456789', '云账号 AKIAIOSFODNN7EXAMPLE',
+      '部署机的 token 是 abc123456789', '拉代码用 https://deploy:Passw0rd@git.example.com/x.git', '拉代码用 https://glpat-AbCdEfGhIjKlMnOpQrSt@gitlab.com/x.git', '口 令 是 4821 97', '密码改成 hunter2'];
+    for (const t of keepMore) expect(looksSecret(t), t).toBe(false);
+    for (const t of refuseMore) expect(looksSecret(t), t).toBe(true);
   });
 
   it('偏好页来源那行：原话去掉「记住，」「以后都」开头和句尾标点后和存下的一样就不重复（监督审 f35801d J12）', () => {
