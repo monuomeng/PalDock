@@ -1,0 +1,17 @@
+{
+  "note": "项目记忆运行时的钉子（P5-12）。数和 scripts/m0/pins.json 同一份（M0 在 GitHub Windows 机器上核过）。换版本的步骤见 docs/phases/p5-personal-assistant 的发版清单：改这里 → 推带 [memrt] 的提交 → runner 全过才进版本提交。",
+  "python": {
+    "version": "3.15.3",
+    "file": "python-3.15.3-embed-amd64.zip",
+    "url": "https://www.python.org/ftp/python/3.15.3/python-3.15.3-embed-amd64.zip",
+    "bytes": 13724207,
+    "sha256": "7a81e95e5d28752c0a22b3eb6511738ce22749c78d58785bcd41678477b1be50"
+  },
+  "octopMemory": {
+    "version": "1.0.7",
+    "file": "octop_memory-1.0.7-py3-none-any.whl",
+    "url": "https://files.pythonhosted.org/packages/bb/7e/d70bdb3ea48e67d870d442594fde7f813a24f2594eade14275a8fb6c43a2/octop_memory-1.0.7-py3-none-any.whl",
+    "bytes": 455414,
+    "sha256": "ea0b69f08fe2e8ad7386c0b01f57a3a49e4044ddb0c0faa5caf8c0c238dfe0f7"
+  }
+}

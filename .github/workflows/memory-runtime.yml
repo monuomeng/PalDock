@@ -1,0 +1,38 @@
+name: 项目记忆运行时检查
+
+# P5-12：拼好的运行时（嵌入版 Python + octop-memory wheel + 我们的垫片 memshim.py）在 GitHub 的 Windows 机器上跑一遍。
+# 只在推到 claude/p5-personal-assistant、且提交说明里带 [memrt] 时运行；不进 CI，不花模型额度，不用任何密钥。
+# 两个文件先按 scripts/memory/pins.json 核对大小和 sha256，对上了才解开、才运行。结果全部打印在日志里（不传工件）。
+on:
+  push:
+    branches: [claude/p5-personal-assistant]
+
+permissions:
+  contents: read
+
+jobs:
+  memrt:
+    if: contains(github.event.head_commit.message, '[memrt]')
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          # 不装 pnpm 也不装依赖（脚本只用 Node 自带的）；不关的话 setup-node 看到 packageManager 会去找 pnpm 做缓存
+          package-manager-cache: false
+
+      - name: 取两个文件，核对大小和 sha256（对不上就失败）
+        run: node scripts/memory/fetch-runtime.mjs --out .cache/memory-runtime
+
+      - name: 拼运行时目录
+        run: node scripts/memory/assemble-runtime.mjs --out .cache/memory-runtime
+
+      - name: 逐项检查（环境判据、上游回归、协议测试、崩溃点、50 条问法、真删和耗时）
+        run: node scripts/memory/runner-checks.mjs --out .cache/memory-runtime
