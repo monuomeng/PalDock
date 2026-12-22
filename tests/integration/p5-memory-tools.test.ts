@@ -213,7 +213,7 @@ describe('记忆工具给谁', () => {
     memory.remember(workspace.id, '登录接口统一用 JWT', { source: 'page' });
     await memory.drain(workspace.id);
     expect(gateway.list(developer).map((t) => t.name)).toEqual([...before, 'memory_recall']);
-    expect(await gateway.call(developer, 'memory_recall', { query: '登录接口用什么' })).toMatchObject({ items: [{ text: '登录接口统一用 JWT', kind: 'Decision' }] });
+    expect(await gateway.call(developer, 'memory_recall', { query: '登录接口用什么' })).toMatchObject({ items: [{ text: '登录接口统一用 JWT', kind: 'Decision' }], note: '字面上沾边的，不一定相关；用之前自己判断是不是在说同一件事' });
     expect(() => gateway.call(developer, 'memory_remember', { text: 'x', quote: 'x' })).toThrow('memory_remember 这里用不了');
   });
 });

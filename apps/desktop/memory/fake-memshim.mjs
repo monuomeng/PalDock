@@ -35,7 +35,8 @@ export function splitTerms(query) {
   return [...new Set(out)].slice(0, 24);
 }
 const sharedTerms = (terms, text) => terms.filter((t) => text.toLowerCase().includes(t)).length;
-const needShared = (count, min) => (min === null || min === undefined ? (count >= 3 ? 2 : 1) : min);
+/** 默认至少共有 1 个，不随问话长短变（和垫片一样，监督 12-22）。 */
+const needShared = (count, min) => (min === null || min === undefined ? 1 : min);
 const needles = (text) => [...new Set([text, text.slice(0, 80), text.slice(0, 200)])];
 
 function badText(text) {
@@ -125,6 +126,8 @@ const METHODS = {
     const terms = splitTerms(p.query);
     if (!terms.length) throw new Refused('too_short', '问得太短，换个说法');
     const need = needShared(terms.length, p.min_shared);
+    // coarse：垫片先从上游取多少条再筛；假进程全在内存里，只校验范围
+    if (p.coarse !== undefined && !(Number.isInteger(p.coarse) && p.coarse >= 1 && p.coarse <= 200)) throw new Refused('bad_request', 'coarse 不对');
     const items = load(project)
       .items.filter((i) => i.state === 'current')
       .map((i) => ({ mem_id: i.mem_id, text: i.text, shared: sharedTerms(terms, i.text) }))
@@ -144,7 +147,7 @@ const METHODS = {
     if (!Array.isArray(ids) || !ids.length || ids.length > 50 || new Set(ids).size !== ids.length || !ids.every((m) => typeof m === 'string' && MEM_ID.test(m))) throw new Refused('bad_request', 'mem_ids 不对');
     const db = load(project);
     const done = applied(db, opId);
-    if (done) return { ...done, route: 'rebuild', clean: true, kept: db.items.length };
+    if (done) return { ...done, route: 'rebuild', clean: true, scan: false, kept: db.items.length };
     const targets = ids.map((id) => db.items.find((i) => i.mem_id === id));
     if (targets.some((t) => !t)) throw new Refused('not_found', '没有这条记忆');
     const strings = targets.flatMap((t) => needles(t.text));
@@ -161,7 +164,9 @@ const METHODS = {
     db.applied[opId] = { mem_ids: ids };
     save(project, db);
     const route = p.route === 'rebuild' ? 'rebuild' : shared ? 'rebuild_shared' : 'purge';
-    return { mem_ids: ids, route, clean: true, control: true, ...(route === 'purge' ? {} : { kept: db.items.length, hits: [] }) };
+    // scan 照垫片的路写：甲、指定乙按字节扫过（假进程的数据是 JSON，删了就没了，不真扫），直接走乙靠构造保证、不扫
+    const scanned = route !== 'rebuild_shared';
+    return { mem_ids: ids, route, clean: true, scan: scanned, control: true, ...(route === 'purge' ? {} : { kept: db.items.length }), ...(route === 'rebuild' ? { hits: [] } : {}) };
   },
   close(p) {
     cache.delete(projectOf(p));

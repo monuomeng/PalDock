@@ -454,7 +454,8 @@ export class MemoryService {
     const found = await this.recall(workspaceId, args.query, args.limit ?? MEMORY_RECALL_LIMIT);
     if ('unavailable' in found) return { items: [], note: found.unavailable };
     if ('tooShort' in found) return { items: [], note: '问得太短，拆不出词，换个具体点的说法' };
-    return { items: found.items.map((i) => ({ id: i.id, kind: i.kind, date: i.createdAt.slice(0, 10), text: i.text })), ...(found.items.length ? {} : { note: '没查到；按字面比对，换个说法可能查得到' }) };
+    // 默认筛只要求共有 1 个两字词：回来的是字面上沾边的，要模型自己判断（监督 12-22）
+    return { items: found.items.map((i) => ({ id: i.id, kind: i.kind, date: i.createdAt.slice(0, 10), text: i.text })), note: found.items.length ? '字面上沾边的，不一定相关；用之前自己判断是不是在说同一件事' : '没查到；按字面比对，换个说法可能查得到' };
   }
 
   /** memory_correct：只有用户这一轮亲口说了、执行器没用过自己的工具（V17）。 */
