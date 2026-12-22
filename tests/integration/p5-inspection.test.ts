@@ -346,7 +346,7 @@ describe('次数和时间（X5–X7）', () => {
     for (let i = 0; i < 2; i += 1) {
       later(16);
       github.next = () => new Response('{}', { status: 502 });
-      expect(await s.checkNow(ws)).toBe('上次没查成：GitHub 回了 502。下次照常查。');
+      expect(await s.checkNow(ws)).toBe('这次没查成：GitHub 回了 502。');
     }
     expect(trouble).toEqual(['failing:GitHub 回了 502。']);
     later(16);
@@ -429,9 +429,11 @@ describe('监督审 b96cea1 量到的场景（Y1–Y10）', () => {
     store.inspection.recordRequests('other', false, 36);
     const s = service();
     const r = await s.enable(ws);
-    expect(r).toEqual({ ok: false, text: '这一小时不带令牌的 40 次快用完了，过一会儿再查。' });
-    expect(maxUnauthPerHour()).toBe(40);
-    expect(unauthSent()).toBe(4);
+    // 已经打开；打底要 3 页 + 1 个分支，次数不够就排在后面，不白发（Z4、N1）
+    expect(r).toEqual({ ok: true, text: '巡检打开了。这一小时的次数快用完了，第一次查排在后面，查完才开始报新的。' });
+    expect(store.inspection.source(ws)).toMatchObject({ enabled: true, baselineAt: null });
+    expect(maxUnauthPerHour()).toBe(37);
+    expect(unauthSent()).toBe(1);
 
     later(61);
     const a = project('甲');
@@ -666,5 +668,145 @@ describe('健康的本地证据（监督定的读法 4）', () => {
     store.db.run(`UPDATE run_results SET check_exit_code = 0, collected_at = ? WHERE run_id = ?`, at(3), run.id);
     store.db.run(`UPDATE tasks SET status = 'succeeded', updated_at = ? WHERE id = ?`, at(4), task.subtask.taskId);
     expect(await s.health(ws)).toMatchObject({ health: 'ok', basis: { kind: 'task', ref: task.subtask.taskId } });
+  });
+});
+
+describe('监督审 3472d96 量到的场景（Z1–Z5、N1–N3）', () => {
+  it('Z1 一轮正在跑时填了用户名：不被这一轮盖掉，老早指派给他的不冒出来', async () => {
+    const ws = project();
+    for (const n of [1, 2, 3, 4, 5]) github.addIssue(n, { assignees: [{ login: 'me' }] });
+    const s = service();
+    await s.enable(ws);
+    later(20);
+    let release!: () => void;
+    github.gate = new Promise((r) => (release = r));
+    const ticking = s.tick();
+    await new Promise((r) => setTimeout(r, 10));
+    s.configure(ws, { login: 'me' });
+    expect(store.inspection.source(ws)!.baselineAt).toBeNull();
+    github.gate = null;
+    release();
+    await ticking;
+    expect(store.inspection.source(ws)!.baselineAt).toBeNull();
+    later(16);
+    for (const n of [1, 2, 3]) github.issues[n - 1]!.updated_at = github.githubNow();
+    await s.tick();
+    later(16);
+    for (const n of [1, 2, 3]) github.issues[n - 1]!.updated_at = github.githubNow();
+    await s.tick();
+    expect(batches.flat().filter((h) => h.kind === 'assigned')).toEqual([]);
+  });
+
+  it('Z2 点了关：在路上的那一轮不交命中，没开始的不发请求', async () => {
+    const c = project('丙');
+    const d = project('丁');
+    const s = service();
+    await s.enable(c);
+    await s.enable(d);
+    later(1);
+    github.addIssue(9);
+    later(16);
+    let release!: () => void;
+    github.gate = new Promise((r) => (release = r));
+    const before = github.count();
+    const ticking = s.tick();
+    await new Promise((r) => setTimeout(r, 10));
+    s.disable(c);
+    s.disable(d);
+    github.gate = null;
+    release();
+    await ticking;
+    expect(batches).toEqual([]);
+    expect(store.inspection.hits(c, 10)).toEqual([]);
+    // c 在路上的那个请求是关之前发的；之后 c 和 d 都不再发
+    expect(github.count() - before).toBe(1);
+  });
+
+  it('Z3 401 停了以后往同一个名字里写了新令牌：configure 同名就解开；「查一次」在停着时也试一次', async () => {
+    const ws = project();
+    const s = service();
+    tokens.set('k', 'ghp_badbadbadbadbadbad1234');
+    await s.enable(ws);
+    s.disable(ws);
+    s.configure(ws, { credential: 'k' });
+    await s.enable(ws);
+    later(16);
+    github.next = () => new Response('{}', { status: 401 });
+    await s.tick();
+    expect(store.inspection.source(ws)!.lastResult).toBe('unauthorized');
+    tokens.set('k', 'ghp_goodgoodgoodgood1234');
+    const before = github.count();
+    expect(await s.checkNow(ws)).toMatch(/^(查了|第一次查过了)/);
+    expect(github.count()).toBeGreaterThan(before);
+    // 再停一次，这回用同名 configure 解开
+    later(16);
+    github.next = () => new Response('{}', { status: 401 });
+    await s.tick();
+    expect(store.inspection.source(ws)!.lastResult).toBe('unauthorized');
+    s.configure(ws, { credential: 'k' });
+    expect(store.inspection.source(ws)!.lastResult).toBeNull();
+    const mid = github.count();
+    await s.tick();
+    expect(github.count()).toBeGreaterThan(mid);
+  });
+
+  it('Z4 回执照实说：没打开、已打开但第一次排在后面、这一次没查成，三种分开', async () => {
+    const a = project('甲');
+    const s = service();
+    store.inspection.recordRequests('other', false, 40);
+    expect(await s.enable(a)).toEqual({ ok: false, text: '巡检没打开：这一小时不带令牌的 40 次快用完了。过一会儿再点一次。' });
+    expect(store.inspection.source(a)).toBeNull();
+    later(61);
+    github.repoStatus = 500;
+    expect(await s.enable(a)).toEqual({ ok: false, text: '巡检没打开：GitHub 回了 500。过一会儿再点一次。' });
+    expect(store.inspection.source(a)!.enabled).toBe(false);
+    github.repoStatus = 200;
+    github.next = () => new Response(null, { status: 301, headers: { location: 'https://evil.io/x' } });
+    expect((await s.enable(a)).text).toMatch(/^巡检没打开：GitHub 让转到别处（301），没有跟过去。过一会儿再点一次。$/);
+    expect((await s.enable(a)).ok).toBe(true);
+    later(16);
+    github.issuesStatus = 500;
+    expect(await s.checkNow(a)).toBe('这次没查成：GitHub 回了 500。');
+  });
+
+  it('Z5 令牌读不到：按间隔再试，不每分钟读一次凭据库', async () => {
+    const ws = project();
+    const s = service();
+    let reads = 0;
+    const counting = new InspectionService({ ...{ store, reader: new GithubReader({ fetch: github.fetch, now: () => new Date(now) }), remoteOf: async () => remote, log: () => {}, now: () => new Date(now) }, token: async () => (reads++, null) });
+    await s.enable(ws);
+    s.configure(ws, { credential: 'gone' });
+    later(15);
+    for (let i = 0; i < 5; i += 1) {
+      later(1);
+      await counting.tick();
+    }
+    expect(reads).toBe(1);
+    later(15);
+    await counting.tick();
+    expect(reads).toBe(2);
+  });
+
+  it('N2 分支名说实话；N3 三类 issue 原来都关着、后来打开一类：下一次当底子', async () => {
+    const ws = project();
+    const s = service();
+    await s.enable(ws);
+    expect(s.configure(ws, { branches: ['功能/登录'] })).toEqual({ ok: false, text: '这一版分支名只认英文字母、数字和 . _ / -。' });
+    const off = { issues: false, prs: false, assigned: false, actions: true, urgentLabels: [] };
+    s.configure(ws, { watch: off });
+    for (const n of [1, 2, 3]) {
+      later(30);
+      github.addIssue(n);
+      await s.tick();
+    }
+    s.configure(ws, { watch: { ...off, issues: true } });
+    later(16);
+    await s.tick();
+    expect(batches).toEqual([]);
+    later(1);
+    github.addIssue(4);
+    later(16);
+    await s.tick();
+    expect(batches.flat().map((h) => h.number)).toEqual([4]);
   });
 });

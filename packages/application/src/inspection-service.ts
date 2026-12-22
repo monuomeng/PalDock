@@ -2,6 +2,7 @@ import type { InspectionHitRecord, InspectionLineRecord, InspectionSourcePatch, 
 import {
   externalText,
   healthOf,
+  ISSUE_PAGES,
   issueHits,
   latestCounted,
   lineStep,
@@ -71,6 +72,15 @@ const TOKEN_MISSING_TEXT = '令牌读不到：系统凭据库里没有这一项�
 const UNAUTHORIZED_TEXT = '令牌不能用（GitHub 回了 401）。巡检先停着，换一个令牌以后再查。';
 const FIRST_DONE = '第一次查过了，以后有新的才告诉你。';
 const BUDGET_TEXT = `这一小时不带令牌的 ${UNAUTH_HOURLY_BUDGET} 次快用完了，过一会儿再查。`;
+const BUDGET_REASON = `这一小时不带令牌的 ${UNAUTH_HOURLY_BUDGET} 次快用完了`;
+const BRANCH_TEXT = '这一版分支名只认英文字母、数字和 . _ / -。';
+/** 打开没成（没存、没开）：要他自己再点（Z4）。 */
+const notEnabled = (reason: string) => `巡检没打开：${reason.replace(/。$/, '')}。过一会儿再点一次。`;
+const FIRST_DEFERRED = '巡检打开了。这一小时的次数快用完了，第一次查排在后面，查完才开始报新的。';
+/** 这一次当场没查成（Z4：不说「上次」）。 */
+const thisTime = (reason: string) => `这次没查成：${reason.replace(/。$/, '')}。`;
+/** 三类 issue 开关有没有一个开着。 */
+const watchesIssues = (w: InspectionWatch) => w.issues || w.prs || w.assigned;
 
 const limitedText = (until: string) => `GitHub 限了次数，${localMinute(new Date(until)).slice(11)} 恢复。`;
 const lineKey = (branch: string, workflowId: number) => `check:${branch}:${workflowId}`;
@@ -183,17 +193,20 @@ export class InspectionService {
     if (patch.branches) {
       const branches = [...new Set(patch.branches)].filter((b) => b !== src.defaultBranch);
       if (branches.length > MAX_BRANCHES - 1) return { ok: false, text: `连默认分支最多盯 ${MAX_BRANCHES} 个分支。` };
-      if (!branches.every((b) => BRANCH.test(b) && !b.includes('..'))) return { ok: false, text: '分支名不对。' };
+      if (!branches.every((b) => BRANCH.test(b) && !b.includes('..'))) return { ok: false, text: BRANCH_TEXT };
       next.branches = branches;
       next.baselinedBranches = src.baselinedBranches.filter((b) => b === src.defaultBranch || branches.includes(b));
     }
     if (patch.watch) next.watch = { ...patch.watch, urgentLabels: [...new Set(patch.watch.urgentLabels.map(externalText).filter(Boolean))] };
     if (patch.onHit) next.onHit = patch.onHit;
     if (patch.login !== undefined) next.login = patch.login ? externalText(patch.login) : null;
-    if ((next.login !== undefined && next.login !== src.login) || (next.watch && next.watch.assigned !== src.watch.assigned)) next.baselineAt = null;
-    if (patch.credential !== undefined && patch.credential !== src.credential) {
+    // 用户名、「指派给我」变了，或三类 issue 原来都关着、现在开了一类：下一次 issue 当底子（Y12、N3）
+    const issuesTurnedOn = next.watch !== undefined && !watchesIssues(src.watch) && watchesIssues(next.watch);
+    if ((next.login !== undefined && next.login !== src.login) || (next.watch && next.watch.assigned !== src.watch.assigned) || issuesTurnedOn) next.baselineAt = null;
+    // 带了凭据这一项（同一个名字也算，他可能往同一个名字里写了新令牌）就解开「令牌不能用 / 读不到」（Z3）
+    if (patch.credential !== undefined) {
       next.credential = patch.credential;
-      if (src.lastResult === 'unauthorized' || src.lastResult === 'token_missing') Object.assign(next, { lastResult: null, lastReason: null });
+      if (src.lastResult === 'unauthorized' || src.lastResult === 'token_missing') Object.assign(next, { lastResult: null, lastReason: null, lastCheckedAt: null });
     }
     this.store.inspection.saveSource(workspaceId, src, next);
     return { ok: true, text: '改好了。' };
@@ -205,7 +218,7 @@ export class InspectionService {
       const src = this.store.inspection.source(workspaceId);
       if (!src?.enabled) return '这个项目还没打开巡检。';
       if (before(src.limitedUntil, this.now())) return limitedText(src.limitedUntil!);
-      const r = await this.check(src);
+      const r = await this.check(src, true);
       if (!r.ok) return r.text;
       if (src.baselineAt === null) return FIRST_DONE;
       return `查了：新 issue ${r.counts.issues}、新 PR ${r.counts.prs}、Actions 失败 ${r.counts.failed}`;
@@ -288,9 +301,13 @@ export class InspectionService {
     return this.store.inspection.unauthRequestsSince(new Date(this.now().getTime() - HOUR_MS).toISOString());
   }
 
-  /** 每个请求发之前要的许可：不带令牌时滑动一小时满 40 次就不许；许了当场记一次（翻页、跟重定向都算）。 */
-  private permit(workspaceId: string, authed: boolean): Permit {
+  /**
+   * 每个请求发之前要的许可：不带令牌时滑动一小时满 40 次就不许；巡检中途被关了也不许（Z2，打开时那一次不看）；
+   * 许了当场记一次（翻页、跟重定向都算）。
+   */
+  private permit(workspaceId: string, authed: boolean, whileEnabled = true): Permit {
     return () => {
+      if (whileEnabled && !this.store.inspection.source(workspaceId)?.enabled) return false;
       if (!authed && this.unauthUsed() + 1 > UNAUTH_HOURLY_BUDGET) return false;
       this.store.inspection.recordRequests(workspaceId, authed, 1);
       return true;
@@ -306,7 +323,8 @@ export class InspectionService {
 
   private tokenMissing(workspaceId: string, src: InspectionSourceRecord, ref: RepoRef): { ok: false; text: string } {
     if (src.lastResult !== 'token_missing') this.deps.onTrouble?.(workspaceId, 'token', TOKEN_MISSING_TEXT);
-    this.store.inspection.saveSource(workspaceId, ref, { lastResult: 'token_missing', lastReason: TOKEN_MISSING_TEXT });
+    // 也记查的时刻：按间隔再试，不每分钟读一次凭据库（Z5）
+    this.store.inspection.saveSource(workspaceId, ref, { lastResult: 'token_missing', lastReason: TOKEN_MISSING_TEXT, lastCheckedAt: this.now().toISOString() });
     return { ok: false, text: TOKEN_MISSING_TEXT };
   }
 
@@ -321,11 +339,12 @@ export class InspectionService {
     const auth = await this.auth(existing);
     if ('missing' in auth) return this.tokenMissing(workspaceId, existing!, ref);
     const { token } = auth;
-    if (!token && this.unauthUsed() + 1 > UNAUTH_HOURLY_BUDGET) return { ok: false, text: BUDGET_TEXT };
-    const info = await this.deps.reader.repo(ref, token, this.permit(workspaceId, token !== null));
+    if (!token && this.unauthUsed() + 1 > UNAUTH_HOURLY_BUDGET) return { ok: false, text: notEnabled(BUDGET_REASON) };
+    const info = await this.deps.reader.repo(ref, token, this.permit(workspaceId, token !== null, false));
     if (!info.ok) {
       this.store.inspection.saveSource(workspaceId, ref, { ...ref, enabled: false, ...this.failPatch(info) });
-      return { ok: false, text: this.failText(info) };
+      const text = info.kind === 'not_found' ? NOT_FOUND_TEXT : info.kind === 'budget' ? notEnabled(BUDGET_REASON) : info.kind === 'limited' ? notEnabled(limitedText(info.until)) : notEnabled(info.reason);
+      return { ok: false, text };
     }
     // 换了仓库：清掉旧仓库见过的编号和检查线，重新打底（Y7）
     if (existing && (existing.owner !== ref.owner || existing.repo !== ref.repo)) this.store.inspection.clearRepoState(workspaceId);
@@ -347,18 +366,28 @@ export class InspectionService {
     });
     this.deps.log(`inspection: enabled ${workspaceId}`);
     const first = await this.check(src);
-    return first.ok ? { ok: true, text: FIRST_DONE } : { ok: false, text: first.text };
+    if (first.ok) return { ok: true, text: FIRST_DONE };
+    // 第一次就读到 404 会停掉：照实说停了
+    if (!this.store.inspection.source(workspaceId)?.enabled) return { ok: false, text: first.text };
+    // 还开着：第一次没查成，之后自己打底（Z4）
+    return { ok: true, text: first.text === BUDGET_TEXT ? FIRST_DEFERRED : `巡检打开了。${first.text}之后照常查。` };
   }
 
-  /** 查一次（已在队里）；令牌读不到不发请求，令牌不能用停着，预算不够这次不查。 */
-  private async check(src: InspectionSourceRecord): Promise<Round> {
+  /**
+   * 查一次（已在队里）：先重读这个项目，关了就跳过（Z2）；令牌读不到不发请求；令牌不能用停着，
+   * 他自己点「查一次」时照样试一次（Z3）；预算不够这次不查（打底那次按翻页上限预留，N1）。
+   */
+  private async check(stale: InspectionSourceRecord, manual = false): Promise<Round> {
     if (this.stopping) return { ok: false, text: '正在退出。' };
+    const src = this.store.inspection.source(stale.workspaceId);
+    if (!src?.enabled) return { ok: false, text: '这个项目还没打开巡检。' };
     const ref = { owner: src.owner, repo: src.repo };
-    if (src.lastResult === 'unauthorized') return { ok: false, text: UNAUTHORIZED_TEXT };
+    if (src.lastResult === 'unauthorized' && !manual) return { ok: false, text: UNAUTHORIZED_TEXT };
     try {
       const auth = await this.auth(src);
       if ('missing' in auth) return this.tokenMissing(src.workspaceId, src, ref);
-      const planned = requestsPerRound(this.branchesOf(src).length);
+      const branches = this.branchesOf(src).length;
+      const planned = src.baselineAt === null && watchesIssues(src.watch) ? ISSUE_PAGES + branches : requestsPerRound(branches);
       if (!auth.token && this.unauthUsed() + planned > UNAUTH_HOURLY_BUDGET) return { ok: false, text: BUDGET_TEXT };
       return await this.round(src, auth.token);
     } catch (error) {
@@ -428,12 +457,18 @@ export class InspectionService {
     }
 
     const wasFailing = src.failingSince;
+    const read = watch.actions ? this.branchesOf(src) : [];
     const saved = this.store.transaction(() => {
+      // 收尾前重读：这一轮跑着的时候他改了设置、点了关，不能被这一轮盖掉（Z1、Z2）
+      const fresh = this.store.inspection.source(ws) ?? src;
+      const issueSettingsChanged = fresh.login !== src.login || JSON.stringify(fresh.watch) !== JSON.stringify(src.watch) || (src.baselineAt !== null && fresh.baselineAt === null);
+      const keepHits = fresh.enabled ? (issueSettingsChanged ? hits.filter((h) => h.kind === 'check_failed' || h.kind === 'check_recovered') : hits) : [];
       this.store.inspection.saveSeen(ws, seen);
       for (const l of changed) this.store.inspection.saveLine(l);
+      const stillWatched = new Set(this.branchesOf(fresh));
       this.store.inspection.saveSource(ws, ref, {
-        baselineAt: src.baselineAt ?? githubNow,
-        baselinedBranches: watch.actions ? this.branchesOf(src) : src.baselinedBranches,
+        baselineAt: issueSettingsChanged ? null : (src.baselineAt ?? githubNow),
+        baselinedBranches: [...new Set([...fresh.baselinedBranches, ...read])].filter((b) => stillWatched.has(b)),
         issuesSince: new Date(Date.parse(githubNow) - SINCE_OVERLAP_MS).toISOString(),
         issuesEtag: etag,
         lastCheckedAt: localNow,
@@ -443,7 +478,7 @@ export class InspectionService {
         limitedUntil: null,
         moved,
       });
-      return this.store.inspection.addHits(ws, localNow, hits);
+      return this.store.inspection.addHits(ws, localNow, keepHits);
     });
     if (wasFailing) this.deps.onTrouble?.(ws, 'recovered', '');
     if (saved.length > 0) this.deps.onHits?.(ws, saved);
@@ -457,6 +492,8 @@ export class InspectionService {
    */
   private fail(src: InspectionSourceRecord, r: ReadFail, at: string): Round {
     const ws = src.workspaceId;
+    // 跑着的时候他点了关：什么都不记，不说
+    if (!this.store.inspection.source(ws)?.enabled) return { ok: false, text: '巡检已经关了。' };
     const patch: InspectionSourcePatch = { ...this.failPatch(r) };
     if (r.kind !== 'budget') patch.lastCheckedAt = at;
     if (r.kind === 'not_found') {
@@ -481,6 +518,6 @@ export class InspectionService {
     if (r.kind === 'limited') return limitedText(r.until);
     if (r.kind === 'budget') return BUDGET_TEXT;
     if (r.kind === 'unauthorized') return UNAUTHORIZED_TEXT;
-    return `上次没查成：${r.reason.replace(/。$/, '')}。下次照常查。`;
+    return thisTime(r.reason);
   }
 }
