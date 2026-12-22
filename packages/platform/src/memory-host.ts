@@ -83,9 +83,9 @@ export class MemoryHost implements MemoryEnginePort {
     this.backoffUntil = 0;
   }
 
+  /** 退出时：不等队列（忘掉可能要两分钟），关 stdin 让垫片做完手上这一步，5 秒不退就杀；没回话的那一步下次按同一个 op_id 重放。 */
   async stop(): Promise<void> {
     this.stopped = true;
-    await this.queue;
     await this.close();
   }
 
