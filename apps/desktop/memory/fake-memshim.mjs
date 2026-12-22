@@ -149,7 +149,8 @@ const METHODS = {
     if (targets.some((t) => !t)) throw new Refused('not_found', '没有这条记忆');
     const strings = targets.flatMap((t) => needles(t.text));
     const others = db.items.filter((i) => !ids.includes(i.mem_id));
-    const shared = others.some((o) => strings.some((s) => o.text.includes(s)));
+    // 留着那条的 JSON 转义形态也比（和垫片一样，监督审 61d036f W1）
+    const shared = others.some((o) => [o.text, JSON.stringify(o.text).slice(1, -1)].some((form) => strings.some((s) => form.includes(s))));
     for (const t of targets) {
       for (const o of db.items) {
         if (o.superseded_by === t.mem_id) o.superseded_by = t.superseded_by;

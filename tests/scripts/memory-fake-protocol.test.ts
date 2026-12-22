@@ -10,7 +10,7 @@ const root = mkdtempSync(join(tmpdir(), 'paldock-memfake-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 describe('项目记忆假进程跑同一组协议用例（监督审 V10）', () => {
-  it('14 个用例全过；按字节核对只对真包，这里不给 scan', async () => {
+  it('协议用例全过；按字节核对只对真包，这里不给 scan', async () => {
     const s = startShim({ root, env: process.env, command: { file: process.execPath, args: [fake] } });
     const results = await runProtocolCases({ send: s.send, files: async (p: string) => readdirSync(root).filter((n) => n.startsWith(`proj-${p}.`)), scan: null });
     expect(results.filter((r: { ok: boolean }) => !r.ok)).toEqual([]);
