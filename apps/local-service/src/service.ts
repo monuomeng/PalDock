@@ -66,7 +66,7 @@ export interface ServiceOptions {
   /** 在跑的长任务数变了（AU-14）：主进程据此在退出前问你、阻止睡眠。 */
   onJobs?: (running: number) => void;
   /** 项目记忆的运行时目录（Windows 安装版 <resources>/memory-runtime，桌面主进程给）；没有就用不了记忆。 */
-  memoryRuntimeDir?: string | null;
+  memoryRuntimeDir?: string | null | undefined;
   /** 项目记忆用假进程（开发、离线检查脚本、测试）；安装版不传。 */
   memoryFake?: boolean;
   /** 外部渠道的适配器工厂、凭据库与默认值；缺省为飞书/Telegram 适配器与系统凭据库（测试注入假的）。 */

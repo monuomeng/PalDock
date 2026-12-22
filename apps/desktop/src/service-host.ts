@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { app, utilityProcess, type UtilityProcess } from 'electron';
 import { ServiceToParent, type ParentToService } from '@paldock/contracts';
 import { createIpcPath, createToken } from '@paldock/platform';
+import { memoryRuntimeDir } from './memory-runtime.js';
 import type { Presence } from './presence.js';
 import { RestartPolicy, SHUTDOWN_GRACE_MS, type RestartDecision } from './restart-policy.js';
 
@@ -43,7 +44,8 @@ export class ServiceHost {
     const child = utilityProcess.fork(SERVICE_ENTRY, [], { serviceName: 'PalDock Local Service', stdio: 'inherit' });
     this.child = child;
     child.on('spawn', () => {
-      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token, coordinatorEval: coordinatorEval() });
+      const memory = memoryRuntimeDir({ platform: process.platform, packaged: app.isPackaged, resourcesPath: process.resourcesPath, env: process.env });
+      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token, coordinatorEval: coordinatorEval(), memoryRuntimeDir: memory });
       // 服务重启后补发当前桌面状态
       if (this.presence) this.post({ type: 'presence', ...this.presence });
     });

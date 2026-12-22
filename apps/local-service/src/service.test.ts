@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -127,6 +127,21 @@ describe('本地服务 IPC', () => {
       await new Promise((r) => setTimeout(r, 20));
     }
     throw new Error('任务没有进入阻塞');
+  });
+
+  it('项目记忆：主进程给的运行时目录不全（或不是 Windows）时，项目页说用不了、不能改，服务照常', async () => {
+    await service?.stop();
+    const runtimeDir = join(dir, 'memory-runtime');
+    mkdirSync(runtimeDir);
+    service = await LocalService.start({ dataRoot: join(dir, 'data'), ipcPath, token, runtime: offlineRuntime, memoryRuntimeDir: runtimeDir });
+    const client = await connectClient();
+    await newTask(client, 'key-mmmmmmmm');
+    const workspaces = (await client.request('workspace.list', {})) as { id: string; rootPath: string }[];
+    const workspace = workspaces.find((w) => w.rootPath !== null && realpathSync(w.rootPath) === realpathSync(repo));
+    const page = (await client.request('memory.page', { workspaceId: workspace!.id })) as { stateText: string; writable: boolean; canRetry: boolean };
+    const reason = process.platform === 'win32' ? '这台电脑上的记忆组件不全，项目记忆用不了' : '这一版 macOS 上没有项目记忆';
+    expect(page).toMatchObject({ stateText: reason, writable: false, canRetry: false });
+    await client.close();
   });
 
   it('同一数据根不能启动第二个服务', async () => {

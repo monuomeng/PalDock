@@ -12,6 +12,8 @@ export const ParentToService = z.discriminatedUnion('type', [
     token: z.string().min(32),
     /** 评估中的协调助手改动（research-task-analysis.md 2.5）：只有没打包的开发构建、设了 PALDOCK_COORDINATOR_EVAL=1 时为 true。 */
     coordinatorEval: z.boolean().optional(),
+    /** 项目记忆运行时目录（P5-12）：只有 Windows 安装版是 <resources>/memory-runtime；别的情况不给或 null，服务回「用不了」。 */
+    memoryRuntimeDir: z.string().min(1).nullable().optional(),
   }),
   z.object({ type: z.literal('shutdown') }),
   /** 桌面状态（powerMonitor）：只在变化时发送；审批升级据此判断用户是否在电脑前。 */
