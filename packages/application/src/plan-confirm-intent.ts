@@ -44,6 +44,9 @@ export interface PlanConfirmDeps {
 
 type Handled = { handled: false } | { handled: true; note: string };
 
+/** 交接那一轮提的计划，文字确认不算。 */
+const HANDOVER_PLAN_TEXT = '这份计划是助手看了外面来的资料以后提的，要在计划卡片上点确认。';
+
 export class PlanConfirmIntent {
   constructor(private readonly deps: PlanConfirmDeps) {}
 
@@ -81,6 +84,11 @@ export class PlanConfirmIntent {
         );
         return { handled: true, note: '宿主：开工预检重新检查' };
       }
+    }
+    // 「交给助手看看」那一轮提的（审 2b9b2f7 K5）：只认卡片按钮，「确认」一类和会开工的预检回答都不执行（放弃、重新检查照旧）
+    if (plan.proposedByRunId && store.inspection.isHandOverRun(plan.proposedByRunId)) {
+      this.say(sessionId, HANDOVER_PLAN_TEXT);
+      return { handled: true, note: '宿主：交接那一轮提的计划要点卡片确认' };
     }
     if (via !== 'desktop') {
       const workspace = store.tasks.getWorkspace(task.workspaceId)!;

@@ -88,8 +88,8 @@ export function stewardHandlers({ store, steward, inspection, coordinator, token
       const handed = steward.handOver(hitId);
       if (!handed) return { ok: false, text: '这条命中已经不在了，或者这个项目没接巡检。', sessionId: null };
       const woke = coordinator.handOver(handed.workspaceId, sessionId ?? null, hitId, handed.line, handed.prompt);
-      if (typeof woke === 'object') return { ok: true, text: '交给助手了，回复在对话里。', sessionId: woke.woke };
-      return { ok: woke === 'busy', text: HAND_OVER_TEXT[woke], sessionId: null };
+      if (typeof woke === 'object') return { ok: true, text: 'woke' in woke ? '交给助手了，回复在对话里。' : HAND_OVER_TEXT.busy, sessionId: 'woke' in woke ? woke.woke : woke.busy };
+      return { ok: false, text: HAND_OVER_TEXT[woke], sessionId: null };
     },
     'steward.ruleAdd': ({ workspaceId, kind, label }) => steward.addRule(workspaceId, kind, label ?? null, 'page'),
     'steward.rulePause': ({ ruleId, paused }) => steward.pauseRule(ruleId, paused),

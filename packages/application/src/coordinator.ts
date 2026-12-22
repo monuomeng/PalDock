@@ -1028,10 +1028,12 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const question = this.deps.questionContext?.(session.sessionId, wake.messageId);
     // 开工会作答的唤醒：摘要只有一行，这里按库里的问题展开（AU-13）
     const summaryText = this.deps.kickoff?.()?.wakeDetail(wake.summary) ?? wake.summary;
+    // 「交给助手看看」那一轮（审 2b9b2f7 K6）：不管单人还是团队、什么隔离方式，宿主都按只读起
+    const handOver = store.inspection.isHandOverWake(wake.id);
     const carried = this.carriedInto(session.sessionId, wake.id);
     const prompt = wakePrompt({
       project,
-      wake: { trigger: wake.trigger, summary: `${carried}${question ? `${summaryText}\n\n${question}` : summaryText}` },
+      wake: { trigger: wake.trigger, summary: `${carried}${question ? `${summaryText}\n\n${question}` : summaryText}`, ...(handOver ? { handOver } : {}) },
       board: boardChanged ? board : null,
       ...(threadId ? {} : { fresh: this.freshContext(session.sessionId, wake) }),
       askSummary,
@@ -1046,7 +1048,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     // 要你决定的审批（2026-12-02 Willem 签收前核对）：问题卡片（suggest_decision，或 20 秒内没问时宿主自己问）就是给你看的那句话，
     // 这一轮的其余回复（「我会登记这次审批」之类）不再进主对话，同一件事不说两遍
     const quiet = wake.summary.startsWith(PROGRESS_WAKE_MARK) || wake.summary.startsWith(ASK_WAKE_MARK) ? { quiet: true } : {};
-    const why = { wake: wakeText(wake), ...quiet };
+    const why = { wake: wakeText(wake), ...quiet, ...(handOver ? { readOnly: true as const } : {}) };
     this.deps.supervisor.enqueue(session.subtaskId, threadId ? { prompt, threadId, ...why } : { prompt, instructions, ...why });
   }
 
@@ -1248,19 +1250,21 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
    * 所以这一轮不是你本人说的话；这一轮只能看和汇报（handOverRound），提的计划不自动确认。
    * 没给对话就用这个项目的第一个主对话。同一条命中上一次交接还在排队或在跑：不再开（busy）。
    */
-  handOver(workspaceId: string, sessionId: string | null, hitId: string, line: string, prompt: string): { woke: string } | 'busy' | 'no_session' | 'other_session' {
+  handOver(workspaceId: string, sessionId: string | null, hitId: string, line: string, prompt: string): { woke: string } | { busy: string } | 'no_session' | 'other_session' {
     const { store } = this;
     const session = sessionId ? store.coordinator.getMainSession(sessionId) : store.coordinator.mainSessions(workspaceId)[0];
     if (!session) return sessionId ? 'other_session' : 'no_session';
     if (session.workspaceId !== workspaceId || session.lane !== 'chat') return 'other_session';
+    let busy: string | null = null;
     const events = store.transaction(() => {
-      if (store.inspection.handOverInFlight(hitId)) return undefined;
+      busy = store.inspection.handOverInFlight(hitId);
+      if (busy) return undefined;
       const message = store.messages.append(session.sessionId, 'system', line, null, null, HOST_SOURCE);
       const wake = store.coordinator.addWake({ sessionId: session.sessionId, trigger: 'task_event', dedupeKey: `handover:${hitId}:${message.record.id}`, summary: prompt });
       if (wake) store.inspection.addHandOver(wake.record.id, hitId);
       return [...message.events, ...(wake?.events ?? [])];
     });
-    if (!events) return 'busy';
+    if (!events) return { busy: busy ?? session.sessionId };
     this.deps.publish(events);
     this.schedule(session.sessionId);
     return { woke: session.sessionId };

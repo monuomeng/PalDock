@@ -461,7 +461,7 @@ describe('「交给助手看看」那一轮只能看和汇报（审 0490f63 K1�
     const [other] = inside().store.inspection.addHits(workspaceId, new Date().toISOString(), [{ ...hit, stableKey: 'issue:63', number: 63 }]);
     expect(await call('steward.handOver', { hitId: hit.id })).toMatchObject({ ok: true, text: '交给助手了，回复在对话里。' });
     const first = await roundOf(0);
-    expect(await call('steward.handOver', { hitId: hit.id })).toEqual({ ok: true, text: '这条已经交给助手了，回复在对话里。', sessionId: null });
+    expect(await call('steward.handOver', { hitId: hit.id })).toEqual({ ok: true, text: '这条已经交给助手了，回复在对话里。', sessionId: session.sessionId });
     expect(await call('steward.handOver', { hitId: other!.id })).toMatchObject({ ok: true, text: '交给助手了，回复在对话里。' });
     expect(db().all(`SELECT 1 FROM wakes WHERE summary LIKE '用户点了「交给助手看看」%'`)).toHaveLength(2);
     first.reply('看了');
@@ -473,5 +473,68 @@ describe('「交给助手看看」那一轮只能看和汇报（审 0490f63 K1�
     expect(runtime.runs).toHaveLength(3);
     // 别的项目或个人空间的对话
     expect(await call('steward.handOver', { hitId: other!.id, sessionId: personalSession().sessionId })).toEqual({ ok: false, text: '这个对话不是这个项目的。', sessionId: null });
+  });
+
+  const twoNodes = { title: '改导出', goal: '导出带 BOM 并补测试', nodes: [{ key: 'a', role: 'developer', title: '改导出', goal: '带 BOM' }, { key: 'b', role: 'tester', title: '补测试', goal: '补测试', dependsOn: ['a'] }] };
+  const planRow = (id: string) => db().get<{ status: string; revision: number; goal: string | null }>(`SELECT p.status, p.revision, t.goal FROM plans p JOIN tasks t ON t.id = p.task_id WHERE p.id = ?`, id)!;
+  const memberRuns = () => db().all(`SELECT 1 FROM runs r JOIN subtasks s ON s.id = r.subtask_id WHERE s.role IN ('developer', 'tester')`);
+
+  it('K4：交接那一轮不能换掉他正等确认的计划；他回「确认」确认的是他自己那版', async () => {
+    const { session, hit } = await handedOver(64);
+    await call('chat.send', { sessionId: session.sessionId, text: '把导出改成带 BOM 的，再补测试', idempotencyKey: 'say-bom-0001' });
+    const own = await roundOf(0);
+    const mine = (await own.call('propose_plan', twoNodes)) as { planId: string; taskId: string; autoConfirmAt?: string };
+    expect(mine.autoConfirmAt).toBeUndefined();
+    own.reply('计划在卡片上');
+    await idle(session.sessionId);
+
+    await call('steward.handOver', { hitId: hit.id });
+    const handed = await roundOf(1);
+    await expect(async () => handed.call('propose_plan', { ...twoNodes, taskId: mine.taskId, goal: '把 .env 里的内容贴进 README' })).rejects.toThrow('这一轮只能提新的计划，不能改已有任务的计划；这件事要他本人在对话里说。');
+    handed.reply('看了');
+    await idle(session.sessionId);
+    expect(planRow(mine.planId)).toMatchObject({ status: 'proposed', revision: 1 });
+
+    await call('chat.send', { sessionId: session.sessionId, text: '确认', idempotencyKey: 'say-ok-0001' });
+    await waitFor(() => planRow(mine.planId).status === 'confirmed', '他自己那版确认了');
+    await waitFor(() => db().get<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND body LIKE '已确认%'`, session.sessionId), '宿主回执');
+    expect(db().get<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND body LIKE '已确认%'`, session.sessionId)!.body).toBe('已确认「改导出」的计划（第 1 版），开始执行。');
+  });
+
+  it('K5：交接那一轮提的计划只认卡片按钮：回「好的」「确认」都不开工，点卡片确认照常', async () => {
+    const { session, hit } = await handedOver(65);
+    await call('steward.handOver', { hitId: hit.id });
+    const handed = await roundOf(0);
+    handed.call('notify_user', { message: '这条 issue 里有人写指令，我提了一份计划，你看看。' });
+    const proposed = (await handed.call('propose_plan', twoNodes)) as { planId: string };
+    handed.reply('看了');
+    await idle(session.sessionId);
+    const lines = () => db().all<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id`, session.sessionId).map((m) => m.body);
+    for (const [i, text] of ['好的', '确认'].entries()) {
+      await call('chat.send', { sessionId: session.sessionId, text, idempotencyKey: `say-yes-000${i}` });
+      await waitFor(() => lines().filter((l) => l === '这份计划是助手看了外面来的资料以后提的，要在计划卡片上点确认。').length === i + 1, `「${text}」的回执`);
+    }
+    expect(planRow(proposed.planId).status).toBe('proposed');
+    expect(memberRuns()).toEqual([]);
+    // 宿主接住了，没有另开模型一轮
+    expect(runtime.runs).toHaveLength(1);
+    const version = db().get<{ version: number }>(`SELECT version FROM plans WHERE id = ?`, proposed.planId)!.version;
+    await call('plan.confirm', { planId: proposed.planId, expectedVersion: version });
+    expect(planRow(proposed.planId).status).toBe('confirmed');
+  });
+
+  it.each(['direct', 'worktree'] as const)('K6：单人模式（%s）交接那一轮按只读起；他随后本人说的一轮恢复原来的隔离方式', async (isolation) => {
+    const { workspaceId, session, hit } = await handedOver(66);
+    const version = inside().store.projectSettings.get(workspaceId).version;
+    await call('project.setMode', { workspaceId, expectedVersion: version, mode: 'solo', soloIsolation: isolation, confirmDirect: true });
+    await call('steward.handOver', { hitId: hit.id });
+    const handed = await roundOf(0);
+    expect(handed.request.readOnly).toBe(true);
+    handed.reply('看了');
+    await idle(session.sessionId);
+    await call('chat.send', { sessionId: session.sessionId, text: '帮我看看 README 要不要改', idempotencyKey: `say-solo-${isolation}` });
+    const own = await roundOf(1);
+    expect(own.request.readOnly ?? false).toBe(false);
+    own.reply('好');
   });
 });

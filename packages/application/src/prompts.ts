@@ -1,6 +1,5 @@
 import type { ProjectAgentSettings, TaskGrantScope } from '@paldock/contracts';
 import { coordinatorEvalOn } from './coordinator-eval.js';
-import { HANDOVER_WAKE_MARK } from '@paldock/domain';
 /**
  * 发给执行器的提示词模板。只传目标、下一步指令和工作目录说明，不传整段聊天记录（02「助手间编排」）。
  */
@@ -142,7 +141,7 @@ export function mergeRedoPrompt(goal: string, conflicts: readonly string[], deta
 export interface WakeContext {
   project: { name: string; rootPath: string };
   /** 本次唤醒：你的消息或一行任务事件摘要。 */
-  wake: { trigger: 'user_message' | 'task_event'; summary: string };
+  wake: { trigger: 'user_message' | 'task_event'; summary: string; /** 「交给助手看看」开的那一次（按唤醒判，不看摘要文字）。 */ handOver?: boolean };
   /** 本项目任务板（每行一个任务）；续用会话时和上次发的一样就是 null，不再重发。 */
   board: string[] | null;
   /** 新开原生会话时才有：最新滚动摘要、最近的消息、检索到的历史片段。 */
@@ -272,7 +271,7 @@ const HANDOVER_NEXT = '用 notify_user 把你的看法告诉用户。要动手�
 export function wakePrompt(ctx: WakeContext, budget = 24_000): string {
   const layers: string[] = [];
   if (ctx.now) layers.push(`现在：${ctx.now}`);
-  layers.push(ctx.wake.trigger === 'user_message' ? `用户说：\n${ctx.wake.summary}` : `任务事件（不是用户的消息）：\n${ctx.wake.summary}\n${ctx.wake.summary.startsWith(HANDOVER_WAKE_MARK) ? HANDOVER_NEXT : EVENT_NEXT}`);
+  layers.push(ctx.wake.trigger === 'user_message' ? `用户说：\n${ctx.wake.summary}` : `任务事件（不是用户的消息）：\n${ctx.wake.summary}\n${ctx.wake.handOver ? HANDOVER_NEXT : EVENT_NEXT}`);
   if (ctx.preferences) layers.push(ctx.preferences);
   if (ctx.memory) layers.push(ctx.memory);
   if (ctx.askSummary) layers.push('这次结束前请调用 write_summary，写这个会话到目前为止的滚动摘要：目标、已定的事、进行中的任务、待用户决定的问题。');

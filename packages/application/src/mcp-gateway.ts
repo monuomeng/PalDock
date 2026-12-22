@@ -60,6 +60,7 @@ export interface McpCaller {
 
 /** 「交给助手看看」那一轮收的工具：看、汇报、写摘要、提计划（计划要他确认才做）。 */
 const HANDOVER_TOOLS: ReadonlySet<string> = new Set(['notify_user', 'get_status', 'write_summary', 'propose_plan']);
+const HANDOVER_PLAN_TASK_TEXT = '这一轮只能提新的计划，不能改已有任务的计划；这件事要他本人在对话里说。';
 const HANDOVER_ONLY_TEXT = '这一轮是用户点「交给助手看看」开的，只能看和汇报（notify_user、get_status、write_summary，提计划要他确认才做）；这件事要他本人在对话里说。';
 
 export interface McpGatewayDeps {
@@ -233,7 +234,11 @@ export class McpGateway {
     };
     if (!this.stillValid(caller)) return deny('unauthorized', 'revoked', '这次 Run 已结束，令牌已作废');
     // 「交给助手看看」那一轮（审 0490f63 K1）：提示词里有外人写的字，只能看和汇报；按收的名单判，以后新加的工具默认拒
-    if (caller.role === 'coordinator' && !HANDOVER_TOOLS.has(tool) && this.deps.coordinator?.()?.handOverRound(caller.runId)) return deny('unauthorized', 'handover_round', HANDOVER_ONLY_TEXT);
+    if (caller.role === 'coordinator' && this.deps.coordinator?.()?.handOverRound(caller.runId)) {
+      if (!HANDOVER_TOOLS.has(tool)) return deny('unauthorized', 'handover_round', HANDOVER_ONLY_TEXT);
+      // 只能提新的计划，不能换掉他已有任务的计划（审 2b9b2f7 K4）
+      if (tool === 'propose_plan' && (rawArgs as { taskId?: unknown } | null)?.taskId !== undefined) return deny('unauthorized', 'handover_plan_task', HANDOVER_PLAN_TASK_TEXT);
+    }
     // 这一轮之前调过的工具（不含这一次）：判「到调这个工具为止只用过待办工具」
     const before = this.noteCall(caller.runId, tool);
     if (isPreferenceTool(tool)) {

@@ -279,6 +279,8 @@ export interface RunPlan {
    * 只读由宿主定（命令按只读角色的规则，改文件一律拒绝），不改节点状态、不记派工、不占尝试次数；工作目录同开工会。
    */
   reply?: true;
+  /** 宿主强制只读（「交给助手看看」那一轮，审 2b9b2f7 K6）：不管角色的隔离方式，和选「只读」时一样，也不占项目目录。 */
+  readOnly?: true;
   /** 谁派的（P4-19 派工记录）；缺省按场景推断：审阅和计划节点的返工是闸门，计划节点是协调助手，其余是你。 */
   origin?: DispatchOrigin;
   /** 协调助手的进度唤醒（P4-19）：这一轮的回复不写进主对话，要告诉你时它调 notify_user。 */
@@ -1022,6 +1024,10 @@ export class RunSupervisor {
       this.publish([...moved.events, ...taskEvents, ...run.events]);
       const tracked = this.track(run.record, moved.record, task, role);
       if (plan.quiet) tracked.quiet = true;
+      if (plan.readOnly) {
+        tracked.policy = { ...tracked.policy, isolation: 'readonly' };
+        tracked.inProject = false;
+      }
       // 计划节点和审阅：占用一个角色会话（优先上次用过的原生会话），Run 沿用它的原生会话
       const slot = this.poolSlot(subtaskId, plan);
       if (slot) {

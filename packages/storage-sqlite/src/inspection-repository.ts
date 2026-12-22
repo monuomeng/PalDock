@@ -134,7 +134,7 @@ const SQL = {
   addHandOver: `INSERT INTO handover_wakes (wake_id, hit_id, created_at) VALUES (?, ?, ?)`,
   // 走 handover_wakes_by_hit
   handOverInFlight: `
-    SELECT 1 AS x FROM handover_wakes h JOIN wakes w ON w.id = h.wake_id WHERE h.hit_id = ? AND w.status IN ('pending', 'running') LIMIT 1`,
+    SELECT w.session_id AS sessionId FROM handover_wakes h JOIN wakes w ON w.id = h.wake_id WHERE h.hit_id = ? AND w.status IN ('pending', 'running') LIMIT 1`,
   isHandOverWake: `SELECT 1 AS x FROM handover_wakes WHERE wake_id = ?`,
   addHandOverRun: `INSERT OR IGNORE INTO handover_runs (run_id, wake_id, created_at) VALUES (?, ?, ?)`,
   isHandOverRun: `SELECT 1 AS x FROM handover_runs WHERE run_id = ?`,
@@ -362,8 +362,8 @@ export class InspectionRepository implements InspectionStorePort {
     this.db.run(SQL.addHandOver, wakeId, hitId, this.clock.iso());
   }
 
-  handOverInFlight(hitId: string): boolean {
-    return this.db.get(SQL.handOverInFlight, hitId) !== undefined;
+  handOverInFlight(hitId: string): string | null {
+    return this.db.get<{ sessionId: string }>(SQL.handOverInFlight, hitId)?.sessionId ?? null;
   }
 
   isHandOverWake(wakeId: number): boolean {
