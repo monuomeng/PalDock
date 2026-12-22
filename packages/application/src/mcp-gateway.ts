@@ -5,6 +5,13 @@ import {
   isMcpTool,
   isPersonalTool,
   isPreferenceTool,
+  isMemoryTool,
+  MEMBER_MEMORY_TOOLS,
+  MEMORY_TOOLS,
+  MEMORY_WRITE_TOOLS,
+  memoryToolDefinitions,
+  type MemoryToolArgs,
+  type MemoryToolName,
   PERSONAL_TOOLS,
   PREFERENCE_TOOLS,
   preferenceToolDefinitions,
@@ -27,6 +34,7 @@ import {
 import { createToken } from '@paldock/platform';
 import type { CoordinatorService } from './coordinator.js';
 import type { PreferenceRound, PreferenceService } from './preference-service.js';
+import type { MemoryService } from './memory-service.js';
 import type { DeliveryService } from './delivery.js';
 import { taskIdPrefix, taskMachine } from '@paldock/domain';
 import type { PlanService } from './plan-service.js';
@@ -84,6 +92,8 @@ export interface McpGatewayDeps {
   todos?: () => TodoService | undefined;
   /** 个人偏好（P5-04）：主对话那一轮协调助手的 pref_save（个人空间另有 pref_list、pref_update）。 */
   preferences?: () => PreferenceService | undefined;
+  /** 项目记忆（P5-12）；缺省时没有记忆工具。 */
+  memory?: () => MemoryService | undefined;
   /** 这次 Run 到现在只用过 PalDock 工具吗（监管器按执行器报的工具判）；缺省时判不了，按用过算。 */
   onlyPaldockTools?: (runId: string) => boolean;
   now?: () => number;
@@ -174,7 +184,7 @@ export class McpGateway {
     // 主对话那一轮多出偏好工具（P5-04）：个人空间三个，项目里只有 pref_save
     const round = this.preferenceRound(caller);
     const prefs = round ? preferenceToolDefinitions(round.personal ? undefined : PROJECT_PREFERENCE_TOOLS) : [];
-    if (!this.inPersonalSpace(caller)) return [...tools, ...prefs];
+    if (!this.inPersonalSpace(caller)) return [...tools, ...prefs, ...this.memoryTools(caller, round)];
     // 个人空间（AU-16）：派工、计划、进程这些工具不列出来；协调助手多出待办工具（P5）
     const kept = tools.filter((t) => !PERSONAL_BLOCKED_TOOLS.has(t.name));
     return caller.role === 'coordinator' ? [...kept, ...personalToolDefinitions(), ...prefs] : kept;
@@ -182,11 +192,33 @@ export class McpGateway {
 
   /** 这次 Run 在个人空间里（AU-16）。 */
   private inPersonalSpace(caller: McpCaller): boolean {
+    const workspaceId = this.workspaceOfRun(caller);
+    return !!workspaceId && isPersonalSpace(this.deps.store, workspaceId);
+  }
+
+  private workspaceOfRun(caller: McpCaller): string | undefined {
     const { store } = this.deps;
     const subtaskId = store.runs.getRun(caller.runId)?.subtaskId;
     const taskId = subtaskId && store.tasks.getSubtask(subtaskId)?.taskId;
-    const workspaceId = taskId && store.tasks.getTask(taskId)?.workspaceId;
-    return !!workspaceId && isPersonalSpace(store, workspaceId);
+    return (taskId && store.tasks.getTask(taskId)?.workspaceId) || undefined;
+  }
+
+  /**
+   * 记忆工具给谁（P5-12，监督审 V11–V16）：项目主对话那一轮四个都有（接着群的没有，preferenceRound 已经排除）；
+   * 别的角色只有 memory_recall，且只在这个项目有当前的记忆时；个人空间、这台电脑用不了时一个都没有。
+   */
+  private memoryAccess(caller: McpCaller, round: PreferenceRound | undefined): { workspaceId: string; names: readonly MemoryToolName[] } | undefined {
+    const memory = this.deps.memory?.();
+    if (!memory) return undefined;
+    if (round) return !round.personal && memory.offersTools(round.workspaceId) ? { workspaceId: round.workspaceId, names: Object.keys(MEMORY_TOOLS) as MemoryToolName[] } : undefined;
+    if (caller.role === 'coordinator') return undefined;
+    const workspaceId = this.workspaceOfRun(caller);
+    return workspaceId && memory.offersTools(workspaceId) && this.deps.store.memory.hasActive(workspaceId) ? { workspaceId, names: MEMBER_MEMORY_TOOLS } : undefined;
+  }
+
+  private memoryTools(caller: McpCaller, round: PreferenceRound | undefined): McpToolDefinition[] {
+    const access = this.memoryAccess(caller, round);
+    return access ? memoryToolDefinitions(access.names) : [];
   }
 
   /** 校验身份、角色与参数后执行；拒绝与成功都写审计（不记参数正文）。 */
@@ -205,6 +237,14 @@ export class McpGateway {
       const args = PREFERENCE_TOOLS[tool].args.safeParse(rawArgs ?? {});
       if (!args.success) return deny('bad_request', 'invalid_args', args.error.issues[0]?.message ?? '参数错误');
       return this.guarded(caller, actor, tool, () => this.runPreference(tool, args.data as never, round));
+    }
+    if (isMemoryTool(tool)) {
+      const round = this.preferenceRound(caller, before);
+      const access = this.memoryAccess(caller, round);
+      if (!access || !access.names.includes(tool)) return deny('unauthorized', 'memory_only', `${tool} 这里用不了`);
+      const args = MEMORY_TOOLS[tool].args.safeParse(rawArgs ?? {});
+      if (!args.success) return deny('bad_request', 'invalid_args', args.error.issues[0]?.message ?? '参数错误');
+      return this.guarded(caller, actor, tool, () => this.runMemory(tool, args.data as never, access.workspaceId, round));
     }
     if (isPersonalTool(tool)) {
       if (caller.role !== 'coordinator' || !this.inPersonalSpace(caller)) return deny('unauthorized', 'personal_only', `${tool} 只在个人空间的对话里能用`);
@@ -290,8 +330,25 @@ export class McpGateway {
       workspaceId: chat.session.workspaceId,
       personal: isPersonalSpace(this.deps.store, chat.session.workspaceId),
       ownWords: coordinator.ownWordsMessage(caller.runId),
-      onlyPaldockTools: (this.deps.onlyPaldockTools?.(caller.runId) ?? false) && [...before].every((t) => isPreferenceTool(t) || isPersonalTool(t)),
+      onlyPaldockTools: (this.deps.onlyPaldockTools?.(caller.runId) ?? false) && [...before].every((t) => isPreferenceTool(t) || isPersonalTool(t) || (MEMORY_WRITE_TOOLS as readonly string[]).includes(t)),
     };
+  }
+
+  private runMemory<N extends MemoryToolName>(tool: N, args: MemoryToolArgs<N>, workspaceId: string, round: PreferenceRound | undefined): unknown {
+    const memory = this.deps.memory?.();
+    if (!memory) throw new CodedError('unavailable', '项目记忆没启动');
+    if (tool === 'memory_recall') return memory.toolRecall(args as MemoryToolArgs<'memory_recall'>, workspaceId);
+    if (!round) throw new CodedError('unauthorized', `${tool} 只在和用户的对话里能用`);
+    switch (tool) {
+      case 'memory_remember':
+        return memory.toolRemember(args as MemoryToolArgs<'memory_remember'>, round);
+      case 'memory_correct':
+        return memory.toolCorrect(args as MemoryToolArgs<'memory_correct'>, round);
+      case 'memory_forget':
+        return memory.toolForget(args as MemoryToolArgs<'memory_forget'>, round);
+      default:
+        throw new CodedError('bad_request', `没有工具 ${tool}`);
+    }
   }
 
   private runPreference<N extends PreferenceToolName>(tool: N, args: PreferenceToolArgs<N>, round: PreferenceRound): unknown {

@@ -1,0 +1,293 @@
+/**
+ * P5-12 M1 项目记忆的四个工具（离线，假进程）：谁拿得到（旧表加上正好这四个；成员只有 memory_recall 且要有当前的记忆；
+ * 个人空间、接着群的对话没有）、存成正式还是候选（和偏好同四条）、改口和忘掉只认本人那一轮、回执照实说、候选在这一轮结束后列出来。
+ */
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ChannelNotifier, CoordinatorService, DeliveryService, ensurePersonalSpace, McpGateway, MemoryService, PlanService, PreferenceService, RunSupervisor, TaskGraphScheduler, TaskService, TodoService } from '@paldock/application';
+import { mcpToolsFor, type MainSessionRecord, type PersistentEvent, RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type ToolActivityKind } from '@paldock/contracts';
+import { P2_DEFAULTS } from '@paldock/domain';
+import { MemoryHost } from '@paldock/platform';
+import { openStore, type Store } from '@paldock/storage-sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const FAKE = fileURLToPath(new URL('../../apps/desktop/memory/fake-memshim.mjs', import.meta.url));
+
+/** 执行器：开始后把这一轮交给测试（call 调 PalDock 工具，use 报一次执行器自己的工具，reply 结束这一轮）。 */
+interface FakeRun {
+  request: RunStartRequest;
+  call(tool: string, args?: unknown): unknown;
+  use(kind: ToolActivityKind): Promise<void>;
+  reply(text: string): void;
+}
+class FakeRuntime implements RuntimeAdapter {
+  readonly name = 'claude';
+  readonly runs: FakeRun[] = [];
+  constructor(private readonly gateway: () => McpGateway) {}
+  async discover() {
+    const capabilities = { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false };
+    return { runtime: this.name, available: true, capabilities };
+  }
+  async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
+    const started = new Promise<void>((done) =>
+      setImmediate(() => {
+        onEvent({ type: 'thread', threadId: `thr_${request.runId}` });
+        onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
+        done();
+      }),
+    );
+    this.runs.push({
+      request,
+      call: (tool, args = {}) => {
+        const gateway = this.gateway();
+        return gateway.call(gateway.authenticate(request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!, tool, args);
+      },
+      use: (kind) => started.then(() => onEvent({ type: 'tool_activity', phase: 'start', kind })),
+      reply: (text) => void started.then(() => onEvent({ type: 'completed', finalMessage: text })),
+    });
+    return { cancel: async () => {}, respondApproval: () => {}, dispose: async () => {} };
+  }
+  async checkTurn() {
+    return { status: 'not_found' as const };
+  }
+}
+
+let root = '';
+let store: Store;
+let runtime: FakeRuntime;
+let gateway: McpGateway;
+let supervisor: RunSupervisor;
+let coordinator: CoordinatorService;
+let tasks: TaskService;
+let preferences: PreferenceService;
+let memory: MemoryService;
+let host: MemoryHost;
+let memRoot = '';
+let notifier: ChannelNotifier;
+let delivery: DeliveryService;
+/** 真的渠道转发发出去的卡片（哪些消息转到外部聊天，监督审 f35801d E1）。 */
+const forwarded: { kind: string; to: string; card: string }[] = [];
+let booted = false;
+const logs: string[] = [];
+
+async function boot() {
+  root = mkdtempSync(join(tmpdir(), 'paldock-p5tools-'));
+  const dataRoot = join(root, 'data');
+  mkdirSync(dataRoot);
+  store = await openStore(dataRoot);
+  ensurePersonalSpace(store, dataRoot);
+  let scheduler!: TaskGraphScheduler;
+  let plans!: PlanService;
+  let todos!: TodoService;
+  const publish = (batch: PersistentEvent[]) => {
+    scheduler.onEvents(batch);
+    coordinator.onEvents(batch);
+    todos.onEvents(batch);
+    preferences.onEvents(batch);
+    memory.onEvents(batch);
+    notifier.onEvents(batch);
+  };
+  const log = (message: string) => logs.push(message);
+  gateway = new McpGateway({
+    store,
+    publish,
+    plans: () => plans,
+    coordinator: () => coordinator,
+    todos: () => todos,
+    preferences: () => preferences,
+    memory: () => memory,
+    delivery: () => delivery,
+    onlyPaldockTools: (runId) => supervisor.onlyPaldockTools(runId),
+  });
+  runtime = new FakeRuntime(() => gateway);
+  supervisor = new RunSupervisor({
+    store,
+    runtimes: { claude: runtime },
+    mcp: { gateway, server: (token) => ({ name: 'paldock', command: 'node', args: [], env: { PALDOCK_MCP_TOKEN: token } }) },
+    dataRoot,
+    publish,
+    publishEphemeral: () => {},
+    log,
+  });
+  scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
+  plans = new PlanService({ store, scheduler, publish });
+  preferences = new PreferenceService({ store, publish });
+  memRoot = join(root, 'memory');
+  host = new MemoryHost({ launch: { file: process.execPath, args: [FAKE], env: { PATH: process.env.PATH } }, root: memRoot });
+  memory = new MemoryService({ store, engine: host, publish, log });
+  delivery = new DeliveryService({ store, publish, publishEphemeral: () => {}, log, presence: () => ({ uiRunning: true, locked: false, idle: false }), sessionOfTask: () => undefined, toPhone: () => false });
+  // 宿主先认「记住…」（P5-04）；待办的宿主先认这里不接（这个文件测的是待办工具）
+  coordinator = new CoordinatorService({ store, supervisor, publish, log, intercept: (...args) => preferences.intercept(...args) });
+  tasks = new TaskService({ store, supervisor, scheduler, dataRoot, publish });
+  todos = new TodoService({ store, publish, log, delivery: () => undefined, toConversation: () => true });
+  notifier = new ChannelNotifier({ store, publish: () => {}, send: (c, card) => forwarded.push({ kind: c.kind, to: c.id, card: JSON.stringify(card) }), presence: () => ({ uiRunning: true, locked: false, idle: false }), attached: () => true, now: () => new Date(), limits: P2_DEFAULTS });
+  coordinator.start();
+  booted = true;
+}
+
+afterEach(async () => {
+  if (booted) {
+    booted = false;
+    coordinator.stop();
+    await supervisor.stop();
+    await host.stop();
+    store.close();
+  }
+  if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  root = '';
+  logs.length = 0;
+  forwarded.length = 0;
+});
+
+async function until<T>(read: () => T, ok: (value: T) => boolean, what: string, timeoutMs = 10_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = read();
+    if (ok(value)) return value;
+    if (Date.now() > deadline) throw new Error(`等待超时：${what}（日志 ${logs.join(' / ')}）`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+const personalSession = () => {
+  const space = store.tasks.listWorkspaces().find((w) => w.kind === 'personal')!;
+  return { space, session: (coordinator.sessions(space.id) as MainSessionRecord[])[0]! };
+};
+
+/** 个人空间里一条要你验收的待办；waiting 为真时已到「等你确认」。 */
+function todoOf(workspaceId: string, waiting: boolean): TodoRecord {
+  const created = store.todos.create({ workspaceId, title: '报销单', source: 'desk' }, null).record;
+  return waiting ? store.todos.update(created.id, created.version, { status: 'waiting_confirm' }).record : created;
+}
+
+/** 等第 n 轮协调助手开始（从 0 数）。 */
+const roundOf = (n: number) => until(() => runtime.runs[n], (r) => r !== undefined, `第 ${n + 1} 轮开始`);
+
+const lastSystem = (sessionId: string) => store.db.get<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id DESC LIMIT 1`, sessionId)?.body;
+/** 本机时间写法：从现在起 hours 小时后（整分）。 */
+const later = (hours: number) => localMinute(new Date(Date.now() + hours * 3_600_000));
+const confirmAudit = () => store.db.all<{ target: string }>(`SELECT target FROM audit_log WHERE action = 'todo.confirmed_by_user_round'`);
+const deniedOf = (tool: string) => store.db.all<{ result: string }>(`SELECT result FROM audit_log WHERE action = ? ORDER BY id`, `mcp.${tool}`).map((r) => r.result);
+
+
+const systemOf = (sessionId: string) => store.db.all<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id`, sessionId).map((m) => m.body);
+const callerOf = (run: FakeRun) => gateway.authenticate(run.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
+const MEMORY = ['memory_remember', 'memory_recall', 'memory_correct', 'memory_forget'];
+
+/** 一个项目和它的主对话。 */
+function project(name = '商城后台') {
+  const workspace = store.tasks.ensureWorkspace(name, join(root, name));
+  return { workspace, session: coordinator.newSession(workspace.id) };
+}
+
+describe('记忆工具给谁', () => {
+  it('项目主对话那一轮 = 原来的那些 + pref_save + 正好这四个；个人空间那一轮一个都没有', async () => {
+    await boot();
+    const { session } = project();
+    coordinator.send(session.sessionId, '记个事', 'say-1');
+    const run = await roundOf(0);
+    expect(gateway.list(callerOf(run)).map((t) => t.name)).toEqual([...mcpToolsFor('coordinator', false).map((t) => t.name), 'pref_save', ...MEMORY]);
+    run.reply('好');
+    await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '这一轮结束');
+
+    const space = store.tasks.listWorkspaces().find((w) => w.kind === 'personal')!;
+    const personal = (coordinator.sessions(space.id) as MainSessionRecord[])[0]!;
+    coordinator.send(personal.sessionId, '我还有什么没做', 'say-2');
+    const mine = await roundOf(1);
+    expect(gateway.list(callerOf(mine)).map((t) => t.name).filter((n) => n.startsWith('memory_'))).toEqual([]);
+    expect(() => mine.call('memory_recall', { query: '数据库' })).toThrow('memory_recall 这里用不了');
+    mine.reply('好');
+  });
+
+  it('成员：项目没有当前的记忆时工具表不变；有了只多 memory_recall，查得到；写的三个拒绝', async () => {
+    await boot();
+    const { workspace } = project();
+    const task = store.tasks.createTask({ workspaceId: workspace.id, title: '改登录', goal: '改登录', role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: 'k1' }).record;
+    const sessionId = store.tasks.getSessionOfSubtask(task.subtask.id)!.id;
+    const runId = store.runs.createRun({ subtaskId: task.subtask.id, sessionId, runtime: 'claude' }).record.id;
+    const developer = gateway.authenticate(gateway.issue(runId, 'developer', 60_000))!;
+    const before = gateway.list(developer).map((t) => t.name);
+    expect(before).toEqual(mcpToolsFor('developer', false).map((t) => t.name));
+    memory.remember(workspace.id, '登录接口统一用 JWT', { source: 'page' });
+    await memory.drain(workspace.id);
+    expect(gateway.list(developer).map((t) => t.name)).toEqual([...before, 'memory_recall']);
+    expect(await gateway.call(developer, 'memory_recall', { query: '登录接口用什么' })).toMatchObject({ items: [{ text: '登录接口统一用 JWT', kind: 'Decision' }] });
+    expect(() => gateway.call(developer, 'memory_remember', { text: 'x', quote: 'x' })).toThrow('memory_remember 这里用不了');
+  });
+});
+
+describe('memory_remember', () => {
+  it('本人这一轮、明确说法、原话对上、没用过自己的工具：记成正式的，回执宿主发；查得到', async () => {
+    await boot();
+    const { session, workspace } = project();
+    coordinator.send(session.sessionId, '记住商城后台决定用 SQLite，因为要离线运行', 'say-1');
+    const run = await roundOf(0);
+    expect(run.call('memory_remember', { text: '商城后台决定用 SQLite，因为要离线运行', quote: '商城后台决定用 SQLite' })).toMatchObject({ saved: 'active', note: '已记进项目记忆，回执 PalDock 发了，不用再复述' });
+    expect(systemOf(session.sessionId).at(-1)).toBe('记住了：商城后台决定用 SQLite，因为要离线运行（项目「商城后台」的记忆）。项目页「记忆」里能改或忘掉。');
+    const found = (await run.call('memory_recall', { query: '商城后台用什么数据库' })) as { items: { id: string; kind: string }[] };
+    expect(found.items).toMatchObject([{ kind: 'Decision' }]);
+    expect(store.memory.getItem(found.items[0]!.id)).toMatchObject({ source: 'own_words', channel: 'desk', sourceRunId: run.request.runId, workspaceId: workspace.id });
+    run.reply('好');
+  });
+
+  it('只记候选：原话对不上、用过自己的工具；推断的带权限、密码这类词拒收；审批、通知这类指去 pref_save；一轮最多 5 条', async () => {
+    await boot();
+    const { session } = project();
+    coordinator.send(session.sessionId, '记住支付回调的超时是 30 秒', 'say-1');
+    const run = await roundOf(0);
+    expect(run.call('memory_remember', { text: '支付回调超时 30 秒', quote: '支付超时是 30 秒' })).toMatchObject({ saved: 'candidate' });
+    expect(() => run.call('memory_remember', { text: '测试库密码在群公告里', quote: 'x' })).toThrow('这类只能由用户本人明说');
+    expect(() => run.call('memory_remember', { text: '推送前不用问', quote: '支付回调的超时' })).toThrow('用 pref_save');
+    for (let i = 2; i <= 5; i += 1) run.call('memory_remember', { text: `第 ${i} 条猜的`, quote: 'x' });
+    expect(() => run.call('memory_remember', { text: '第 6 条猜的', quote: 'x' })).toThrow('这一轮候选已经 5 条');
+    run.reply('好');
+    await until(() => systemOf(session.sessionId).at(-1) ?? '', (t) => t.startsWith('这一轮我猜了'), '候选那一条');
+    expect(systemOf(session.sessionId).at(-1)).toBe('这一轮我猜了 5 条可以记进项目记忆的，记成候选：1. 支付回调超时 30 秒 2. 第 2 条猜的 3. 第 3 条猜的 4. 第 4 条猜的 5. 第 5 条猜的。你确认了才算，没确认的 7 天后自动删，到项目页「记忆」里确认。');
+
+    coordinator.send(session.sessionId, '记住订单号统一用 18 位数字', 'say-2');
+    const second = await roundOf(1);
+    await second.use('read');
+    await until(() => supervisor.onlyPaldockTools(second.request.runId), (only) => !only, '监管器记下用过别的工具');
+    expect(second.call('memory_remember', { text: '订单号统一用 18 位数字', quote: '订单号统一用 18 位数字' })).toMatchObject({ saved: 'candidate' });
+    second.reply('好');
+  });
+});
+
+describe('memory_correct / memory_forget', () => {
+  it('改口、忘掉只认本人那一轮；回执照实说，清干净了才说忘掉了', async () => {
+    await boot();
+    const { session, workspace } = project();
+    const old = memory.remember(workspace.id, '小账的图标用蓝色', { source: 'page' });
+    await memory.drain(workspace.id);
+    coordinator.send(session.sessionId, '小账的图标改成绿色', 'say-1');
+    const run = await roundOf(0);
+    const fixed = run.call('memory_correct', { id: old.id, text: '小账的图标用绿色', quote: '改成绿色' }) as { applied: boolean; id: string };
+    expect(fixed.applied).toBe(true);
+    expect(systemOf(session.sessionId).at(-1)).toBe('改好了：小账的图标用绿色。原来那条留作历史，项目页「记忆」里看得见。');
+    expect(await run.call('memory_forget', { ids: [fixed.id] })).toMatchObject({ applied: true, note: '已真删，回执 PalDock 发了' });
+    expect(systemOf(session.sessionId).at(-1)).toBe('忘掉了 1 条项目记忆。');
+    run.call('get_status', {});
+    // 调过会读到任务输出的工具以后不改
+    expect(run.call('memory_correct', { id: old.id, text: '小账的图标用红色', quote: 'x' })).toMatchObject({ applied: false });
+    run.reply('好');
+  });
+
+  it('记忆进程停用时忘掉：回「记下要忘了」；恢复后清干净再补一句忘掉了', async () => {
+    await boot();
+    const { session, workspace } = project();
+    const a = memory.remember(workspace.id, '客户叫张总', { source: 'page' });
+    await memory.drain(workspace.id);
+    (host as unknown as { stopped: boolean }).stopped = true;
+    coordinator.send(session.sessionId, '把张总那条忘了', 'say-1');
+    const run = await roundOf(0);
+    expect(await run.call('memory_forget', { ids: [a.id] })).toMatchObject({ applied: true, note: '记下要忘了，还没清干净；回执 PalDock 发了，照实说，不要说已经忘掉' });
+    expect(systemOf(session.sessionId).at(-1)).toBe('记下要忘了，等项目记忆恢复后清掉；从现在起不显示，也不再给助手。');
+    run.reply('好');
+    host.retry();
+    await memory.drain(workspace.id);
+    expect(store.memory.getItem(a.id)).toBeUndefined();
+    expect(systemOf(session.sessionId).at(-1)).toBe('忘掉了 1 条项目记忆（刚才记下要忘的，已经清干净）。');
+  });
+});

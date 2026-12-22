@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { CodedError, type MemoryChannel, type MemoryEnginePort, type MemoryEngineReply, type MemoryItemRecord, type MemoryKind, type MemoryOpRecord, type MemorySource, type PersistentEvent, type StorePort } from '@paldock/contracts';
-import { hasSecretValue, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, MEMORY_RECALL_MIN_SHARED, memoryKindOf, memoryProjectOk, memoryText, SECRET_RECEIPT } from '@paldock/domain';
+import { CodedError, type MemoryCandidateRecord, type MemoryToolArgs, type MemoryChannel, type MemoryEnginePort, type MemoryEngineReply, type MemoryItemRecord, type MemoryKind, type MemoryOpRecord, type MemorySource, type MessageRecord, type PersistentEvent, type StorePort } from '@paldock/contracts';
+import { HOST_SOURCE } from './stop-service.js';
+import { APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, hasSecretValue, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, MEMORY_RECALL_MIN_SHARED, memoryKindOf, memoryProjectOk, memoryText, SECRET_RECEIPT } from '@paldock/domain';
 
 /**
  * 项目记忆（P5-12 M1，设计 /mnt/project-files/p5/p5-12-m1-design.md，监督审 V1–V26）。
@@ -49,6 +50,24 @@ const TRANSIENT = new Set(['unavailable', 'timeout', 'crashed']);
 const FORGET_MS = 120_000;
 const DAY_MS = 86_400_000;
 
+/** 一轮最多记几条候选、没回的留几天、原话至少几个字（和偏好一样，监督审 V17 / V18）。 */
+const CANDIDATES_PER_ROUND = 5;
+const CANDIDATE_DAYS = 7;
+const QUOTE_MIN = 4;
+/** 直接记成正式的要的明确说法（触发这一轮的那条消息里得有）。 */
+const EXPLICIT = /记住|记一下|记下|以后|别再|不要再|每次都/;
+const PREFERENCE_KIND = '称呼、汇报、通知、审批、权限这类是偏好，用 pref_save';
+const NOT_OWN_ROUND = '只有用户这一轮亲口说了才改；请他在项目页「记忆」里改，或直接说';
+
+/** 主对话那一轮（网关按 Run 身份给，和偏好工具同一个判法）。 */
+export interface MemoryRound {
+  runId: string;
+  sessionId: string;
+  workspaceId: string;
+  ownWords: MessageRecord | undefined;
+  onlyPaldockTools: boolean;
+}
+
 const memId = () => `mem_${randomUUID()}`;
 const opId = () => `op_${randomUUID()}`;
 
@@ -64,6 +83,8 @@ export class MemoryService {
    */
   private readonly dropIfUnwritten = new Set<number>();
   private lastUncleanRetry = 0;
+  /** 回执说了「记下要忘了」的：清干净以后补一句「忘掉了」（按 op_id；服务重启就不补了，项目页看得见）。 */
+  private readonly owedReceipts = new Map<string, { sessionId: string; count: number }>();
 
   constructor(private readonly deps: MemoryDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -75,13 +96,23 @@ export class MemoryService {
 
   /** 这个项目能不能用记忆；不能的话给一句明白话（不是报错）。 */
   unavailableReason(workspaceId: string): string | null {
+    return this.blocked(workspaceId)?.text ?? null;
+  }
+
+  /** 给不给助手记忆工具：只有暂时的毛病（记忆进程停用，写照样排队）还给；个人空间、旧编号、这台电脑用不了就不给。 */
+  offersTools(workspaceId: string): boolean {
+    const blocked = this.blocked(workspaceId);
+    return !blocked || blocked.transient;
+  }
+
+  private blocked(workspaceId: string): { text: string; transient: boolean } | null {
     const workspace = this.store.tasks.getWorkspace(workspaceId);
-    if (!workspace) return '项目已经不在了';
-    if (workspace.kind === 'personal') return PERSONAL_REFUSED;
-    if (!memoryProjectOk(workspaceId)) return MEMORY_PROJECT_REFUSED;
+    if (!workspace) return { text: '项目已经不在了', transient: false };
+    if (workspace.kind === 'personal') return { text: PERSONAL_REFUSED, transient: false };
+    if (!memoryProjectOk(workspaceId)) return { text: MEMORY_PROJECT_REFUSED, transient: false };
     const state = this.deps.engine.state();
-    if (state.state === 'unavailable') return state.reason === 'unsupported_platform' ? '这台电脑上这一版还用不了项目记忆' : '这台电脑上的记忆组件不全，项目记忆用不了';
-    if (state.state === 'stopped') return '记忆进程连着出错，已经停用；到项目页「记忆」里点重试';
+    if (state.state === 'unavailable') return { text: state.reason === 'unsupported_platform' ? '这台电脑上这一版还用不了项目记忆' : '这台电脑上的记忆组件不全，项目记忆用不了', transient: false };
+    if (state.state === 'stopped') return { text: '记忆进程连着出错，已经停用；到项目页「记忆」里点重试', transient: true };
     return null;
   }
 
@@ -103,18 +134,19 @@ export class MemoryService {
   }
 
   /** 忘掉几条（当前的、历史版本都行，V19）。从这一刻起不显示、不给助手；真删在队列里做。 */
-  forget(workspaceId: string, ids: readonly string[], actor: 'user' | 'assistant'): { count: number } {
-    const reason = this.unavailableReason(workspaceId);
-    if (reason && !reason.startsWith('记忆进程')) throw new CodedError('bad_request', reason);
+  forget(workspaceId: string, ids: readonly string[], actor: 'user' | 'assistant'): { count: number; opId: string } {
+    const blocked = this.blocked(workspaceId);
+    if (blocked && !blocked.transient) throw new CodedError('bad_request', blocked.text);
     const unique = [...new Set(ids)];
     if (unique.length === 0 || unique.length > 50) throw new CodedError('bad_request', '一次忘 1 到 50 条');
     unique.forEach((id) => this.ownItem(workspaceId, id));
     const events = this.dropUnwritten(workspaceId, unique);
-    events.push(...this.store.memory.enqueueForget(workspaceId, opId(), unique));
+    const op = opId();
+    events.push(...this.store.memory.enqueueForget(workspaceId, op, unique));
     this.deps.publish(events);
     unique.forEach((id) => this.store.audit.append(actor, 'memory.forget', id, 'queued'));
     void this.drain(workspaceId);
-    return { count: unique.length };
+    return { count: unique.length, opId: op };
   }
 
   // ---- 读 ----
@@ -211,13 +243,17 @@ export class MemoryService {
       const upstream = new Set(((listed.result.items as { mem_id: string }[]) ?? []).map((i) => i.mem_id));
       written = ids.filter((id) => upstream.has(id));
     }
-    if (written.length === 0) return this.finish(op, 'done', this.store.memory.removeItems(ids, true));
+    if (written.length === 0) {
+      this.payReceipt(op.opId);
+      return this.finish(op, 'done', this.store.memory.removeItems(ids, true));
+    }
     const reply = await this.deps.engine.call('forget', { project: op.workspaceId, op_id: op.opId, mem_ids: written }, FORGET_MS);
     if (!reply.ok && TRANSIENT.has(reply.code)) return this.failed(op, reply.code);
     const clean = reply.ok && reply.result.clean === true;
     this.store.audit.append('host', 'memory.purge', op.memoryId, reply.ok ? `${String(reply.result.route)}:${clean ? 'clean' : 'unclean'}` : `refused:${reply.code}`);
     // 没清干净：行留着标 unclean（查不到、不显示），墓碑留着，每天和启动时拿同一个 op_id 重放
     const events = clean ? this.store.memory.removeItems(ids, true) : written.flatMap((id) => this.store.memory.setStatus(id, 'unclean').events);
+    if (clean) this.payReceipt(op.opId);
     if (!clean) events.push(...this.store.memory.removeItems(ids.filter((id) => !written.includes(id)), true));
     return this.finish(op, 'done', events);
   }
@@ -263,13 +299,15 @@ export class MemoryService {
       if (!reply.ok || reply.result.clean !== true) continue;
       this.deps.publish(this.store.memory.removeItems(ids, true));
       this.store.audit.append('host', 'memory.purge', ids[0]!, `retry:clean:${ids.length}`);
+      this.payReceipt(op);
       cleaned += ids.length;
     }
     return cleaned;
   }
 
-  /** 启动时和定时：没走完的队列接着走，没清干净的重试。 */
+  /** 启动时和定时：没走完的队列接着走，没清干净的重试，过期的候选删掉。 */
   async tick(): Promise<void> {
+    this.pruneCandidates();
     for (const workspaceId of this.store.memory.pendingWorkspaces()) {
       if (!this.unavailableReason(workspaceId)) await this.drain(workspaceId);
     }
@@ -289,13 +327,152 @@ export class MemoryService {
     return { count };
   }
 
+  // ---- 工具（主对话那一轮；成员只有 recall）----
+
+  /**
+   * memory_remember：直接记成正式的要同时满足——用户本人那一轮；到这次调用为止执行器没用过自己的工具；
+   * 那条消息里有明确说法；quote 是那条消息里逐字出现的原文（至少 4 个字）。少一条只记候选（监督审 V17）。
+   */
+  toolRemember(args: MemoryToolArgs<'memory_remember'>, round: MemoryRound): { saved: 'active' | 'candidate'; id: string; note: string } {
+    const said = round.ownWords?.body ?? '';
+    const quote = args.quote.trim();
+    const direct = round.ownWords !== undefined && round.onlyPaldockTools && EXPLICIT.test(said) && [...quote].length >= QUOTE_MIN && said.includes(quote);
+    const { text, problem } = memoryText(args.text);
+    if (problem) throw new CodedError('bad_request', `记不了：${problem}`);
+    if (APPROVAL_WORDS.test(text) || NOTIFY_WORDS.test(text)) throw new CodedError('bad_request', PREFERENCE_KIND);
+    if (direct) {
+      if (hasSecretValue(quote)) throw new CodedError('bad_request', SECRET_RECEIPT);
+      const origin: MemoryOrigin = { source: 'own_words', channel: round.ownWords!.channel ?? 'desk', sessionId: round.sessionId, sourceMessageId: round.ownWords!.id, sourceRunId: round.runId };
+      const saved = this.remember(round.workspaceId, text, origin, args.kind);
+      this.reply(round.sessionId, this.rememberReceipt(round.workspaceId, saved.text));
+      return { saved: 'active', id: saved.id, note: '已记进项目记忆，回执 PalDock 发了，不用再复述' };
+    }
+    // 推断的：见审批、权限、密码这类词就拒；一轮最多 5 条；一样的候选不另记
+    const reason = this.unavailableReason(round.workspaceId);
+    if (reason) throw new CodedError('bad_request', reason);
+    if (CANDIDATE_REFUSED.test(text)) throw new CodedError('bad_request', '这类只能由用户本人明说');
+    const same = this.store.memory.candidatesOf(round.workspaceId).find((c) => c.text === text);
+    if (same) return { saved: 'candidate', id: same.id, note: '已经有一条一样的候选，没有另记' };
+    if (this.store.memory.candidatesOfRun(round.runId).length >= CANDIDATES_PER_ROUND) throw new CodedError('bad_request', `这一轮候选已经 ${CANDIDATES_PER_ROUND} 条，挑要紧的`);
+    const { record, events } = this.store.memory.addCandidate({ workspaceId: round.workspaceId, kind: args.kind ?? memoryKindOf(text), text, quote: quote.slice(0, 200), sourceRunId: round.runId });
+    this.deps.publish(events);
+    this.store.audit.append('assistant', 'memory.candidate', record.id, 'ok');
+    return { saved: 'candidate', id: record.id, note: '记成候选，这一轮结束后 PalDock 会在对话里列出来，用户在项目页「记忆」里确认' };
+  }
+
+  /** memory_recall：回来的每条带编号、种类、日期；用不了回一句明白话（不报错）。 */
+  async toolRecall(args: MemoryToolArgs<'memory_recall'>, workspaceId: string): Promise<{ items: { id: string; kind: MemoryKind; date: string; text: string }[]; note?: string }> {
+    const found = await this.recall(workspaceId, args.query, args.limit ?? MEMORY_RECALL_LIMIT);
+    if ('unavailable' in found) return { items: [], note: found.unavailable };
+    if ('tooShort' in found) return { items: [], note: '问得太短，拆不出词，换个具体点的说法' };
+    return { items: found.items.map((i) => ({ id: i.id, kind: i.kind, date: i.createdAt.slice(0, 10), text: i.text })), ...(found.items.length ? {} : { note: '没查到；按字面比对，换个说法可能查得到' }) };
+  }
+
+  /** memory_correct：只有用户这一轮亲口说了、执行器没用过自己的工具（V17）。 */
+  toolCorrect(args: MemoryToolArgs<'memory_correct'>, round: MemoryRound): { applied: boolean; id?: string; note: string } {
+    if (round.ownWords === undefined || !round.onlyPaldockTools) return { applied: false, note: NOT_OWN_ROUND };
+    if (hasSecretValue(round.ownWords.body)) throw new CodedError('bad_request', SECRET_RECEIPT);
+    const { text } = memoryText(args.text);
+    if (APPROVAL_WORDS.test(text) || NOTIFY_WORDS.test(text)) throw new CodedError('bad_request', PREFERENCE_KIND);
+    const origin: MemoryOrigin = { source: 'own_words', channel: round.ownWords.channel ?? 'desk', sessionId: round.sessionId, sourceMessageId: round.ownWords.id, sourceRunId: round.runId };
+    const saved = this.correct(round.workspaceId, args.id, text, origin);
+    this.reply(round.sessionId, `改好了：${saved.text}。原来那条留作历史，项目页「记忆」里看得见。`);
+    return { applied: true, id: saved.id, note: '回执 PalDock 发了，不用再复述' };
+  }
+
+  /** memory_forget：同上的条件；等这一步做完再回，清干净了才说「忘掉了」（监督 12-22）。 */
+  async toolForget(args: MemoryToolArgs<'memory_forget'>, round: MemoryRound): Promise<{ applied: boolean; note: string }> {
+    if (round.ownWords === undefined || !round.onlyPaldockTools) return { applied: false, note: NOT_OWN_ROUND };
+    const { count, opId: op } = this.forget(round.workspaceId, args.ids, 'assistant');
+    await this.drain(round.workspaceId);
+    const gone = args.ids.every((id) => this.store.memory.getItem(id) === undefined);
+    if (gone) {
+      this.reply(round.sessionId, `忘掉了 ${count} 条项目记忆。`);
+      return { applied: true, note: '已真删，回执 PalDock 发了' };
+    }
+    this.owedReceipts.set(op, { sessionId: round.sessionId, count });
+    this.reply(round.sessionId, '记下要忘了，等项目记忆恢复后清掉；从现在起不显示，也不再给助手。');
+    return { applied: true, note: '记下要忘了，还没清干净；回执 PalDock 发了，照实说，不要说已经忘掉' };
+  }
+
+  // ---- 候选（确认、不要在项目页点）----
+
+  confirmCandidate(id: string): { id: string } {
+    const candidate = this.candidate(id);
+    const saved = this.remember(candidate.workspaceId, candidate.text, { source: 'confirmed', sourceRunId: candidate.sourceRunId }, candidate.kind);
+    this.deps.publish(this.store.memory.removeCandidate(id));
+    return { id: saved.id };
+  }
+
+  rejectCandidate(id: string): void {
+    this.candidate(id);
+    this.deps.publish(this.store.memory.removeCandidate(id));
+    this.store.audit.append('user', 'memory.candidate_reject', id, 'ok');
+  }
+
+  /** 没回的候选 7 天后删（审计只记条数）。 */
+  pruneCandidates(): number {
+    const { count, events } = this.store.memory.pruneCandidates(new Date(this.now().getTime() - CANDIDATE_DAYS * DAY_MS).toISOString());
+    if (count === 0) return 0;
+    this.deps.publish(events);
+    this.store.audit.append('host', 'memory.candidate_prune', 'memory', `count:${count}`);
+    return count;
+  }
+
+  /** 一轮里记了候选：这一轮结束后在这个对话发一条只在桌面的系统消息（最多列 5 条，V18）。 */
+  onEvents(events: PersistentEvent[]): void {
+    for (const event of events) {
+      if (event.type !== 'run.status_changed' || !runMachine.isTerminal(event.payload.to)) continue;
+      try {
+        this.noteCandidates(event.aggregateId);
+      } catch (error) {
+        this.deps.log?.(`memory candidates note failed: ${(error as Error).message}`);
+      }
+    }
+  }
+
+  private noteCandidates(runId: string): void {
+    const sessionId = this.store.runs.getRun(runId)?.sessionId;
+    if (!sessionId || !this.store.coordinator.getMainSession(sessionId)) return;
+    const found = this.store.memory.candidatesOfRun(runId);
+    if (!found.length) return;
+    const shown = found.slice(0, CANDIDATES_PER_ROUND).map((c, i) => `${i + 1}. ${c.text}`);
+    const text = `这一轮我猜了 ${found.length} 条可以记进项目记忆的，记成候选：${shown.join(' ')}。你确认了才算，没确认的 7 天后自动删，到项目页「记忆」里确认。`;
+    this.deps.publish(this.store.messages.append(sessionId, 'system', text, null, null, null, 'paldock').events);
+  }
+
   // ---- 内部 ----
+
+  private candidate(id: string): MemoryCandidateRecord {
+    const candidate = this.store.memory.getCandidate(id);
+    if (!candidate) throw new CodedError('not_found', '这条候选已经不在了');
+    return candidate;
+  }
+
+  private rememberReceipt(workspaceId: string, text: string): string {
+    const name = this.store.tasks.getWorkspace(workspaceId)?.name ?? '';
+    return `记住了：${text}（项目「${name}」的记忆）。项目页「记忆」里能改或忘掉。`;
+  }
+
+  private payReceipt(op: string): void {
+    const owed = this.owedReceipts.get(op);
+    if (!owed) return;
+    this.owedReceipts.delete(op);
+    this.reply(owed.sessionId, `忘掉了 ${owed.count} 条项目记忆（刚才记下要忘的，已经清干净）。`);
+  }
+
+  /** 回执：接着群的对话只发在桌面（同偏好）。 */
+  reply(sessionId: string, text: string): void {
+    const deskOnly = this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group';
+    const change = deskOnly ? this.store.messages.append(sessionId, 'system', text, null, null, null, 'paldock') : this.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE);
+    this.deps.publish(change.events);
+  }
 
   /** 正文能不能记：项目用得了、一行、不超长、不带密码这类值。 */
   private writable(workspaceId: string, raw: string): string {
-    const reason = this.unavailableReason(workspaceId);
     // 记忆进程停用时照样排进队列（恢复后补写）；别的用不了直接说
-    if (reason && !reason.startsWith('记忆进程')) throw new CodedError('bad_request', reason);
+    const blocked = this.blocked(workspaceId);
+    if (blocked && !blocked.transient) throw new CodedError('bad_request', blocked.text);
     const { text, problem } = memoryText(raw);
     if (problem) throw new CodedError('bad_request', `记不了：${problem}`);
     if (hasSecretValue(text)) throw new CodedError('bad_request', SECRET_RECEIPT);
