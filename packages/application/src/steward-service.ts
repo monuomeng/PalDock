@@ -92,7 +92,10 @@ const DAY_MS = 86_400_000;
 const WATCH_ACTION_TTL_MS = 3 * DAY_MS;
 /** 桌面通知的正文（宿主写）：外部标题只在项目页看。 */
 const SEE_PAGE = '到项目页「近况」看。';
-const TROUBLE_TEXT: Record<TroubleKind, string> = { failing: '巡检查失败了', recovered: '巡检恢复了', stopped: '巡检停了', token: '巡检的令牌用不了' };
+const LOCAL_CALL_WHY = '你说过检查再失败就叫你。';
+/** 项目页上加 GitHub 那几类规则、巡检没开时（说话那条路是 INSPECTION_OFF_TEXT）。 */
+const PAGE_INSPECTION_OFF = '这个项目的巡检还没打开，先在上面打开。';
+const TROUBLE_TEXT: Record<TroubleKind, string> = { failing: '这次没查成', recovered: '巡检恢复了', stopped: '巡检停了', token: '巡检的令牌用不了' };
 /** 一条命中投到哪一档（监督答复一）：Actions 失败和带了要叫你标签的叫你，恢复了走同一条路，别的告诉你。 */
 const tierOf = (hit: InspectionHitRecord): 'call' | 'recovered' | 'tell' => (hit.kind === 'check_recovered' ? 'recovered' : hit.kind === 'check_failed' || hit.urgent ? 'call' : 'tell');
 /** 命中在投递里的事项键（「知道了」要按它把投递也点上）。 */
@@ -334,7 +337,7 @@ export class StewardService {
     const cleanLabel = kind === 'label' ? externalText(label ?? '') : null;
     if (kind === 'label' && !cleanLabel) return { ok: false, text: '标签是空的。' };
     const src = this.store.inspection.source(workspaceId);
-    if (isGithubKind(kind) && !src?.enabled) return { ok: false, text: INSPECTION_OFF_TEXT };
+    if (isGithubKind(kind) && !src?.enabled) return { ok: false, text: source === 'page' ? PAGE_INSPECTION_OFF : INSPECTION_OFF_TEXT };
     if (src && needsLogin(kind, src)) return { ok: false, text: LOGIN_MISSING_TEXT };
     const { rule, created } = this.store.transaction(() => {
       if (isGithubKind(kind)) this.deps.inspection.configure(workspaceId, { watch: withSwitch(src!.watch, kind, cleanLabel, true) });
@@ -434,7 +437,9 @@ export class StewardService {
     const delivery = this.deps.delivery?.();
     if (!w || !delivery) return;
     const key = `${INSPECT_KEY}trouble:${workspaceId}:${kind}:${this.now().toISOString()}`;
-    delivery.watch({ key, tier: 'trouble', workspaceId, what: `「${w.name}」${TROUBLE_TEXT[kind]}`, body: reason || SEE_PAGE });
+    // 标题已经说了「巡检停了」，正文不再重复
+    const body = reason.replace(/^巡检停了：/, '') || SEE_PAGE;
+    delivery.watch({ key, tier: 'trouble', workspaceId, what: `「${w.name}」${TROUBLE_TEXT[kind]}`, body });
   }
 
   /** 记下了一条运行结果（run.result_collected）：有检查退出码的交给本地那一类规则，要叫的交给投递。 */
@@ -457,8 +462,9 @@ export class StewardService {
     if (!delivery || !w) return;
     for (const call of calls) {
       const what = `「${w.name}」本地检查没过（退出码 ${exitCode}）`;
-      const card: Card = { title: `要叫你：${what}`, tone: 'warning', lines: [call.text], buttons: [] };
-      delivery.watch({ key: `${CALL_KEY}rule:${call.ruleId}:${this.now().toISOString()}`, tier: 'call', workspaceId, what, body: call.text }, () => card);
+      // 标题已经说了哪个项目、退出码几，正文只留为什么叫他
+      const card: Card = { title: `要叫你：${what}`, tone: 'warning', lines: [LOCAL_CALL_WHY], buttons: [] };
+      delivery.watch({ key: `${CALL_KEY}rule:${call.ruleId}:${this.now().toISOString()}`, tier: 'call', workspaceId, what, body: LOCAL_CALL_WHY }, () => card);
     }
   }
 

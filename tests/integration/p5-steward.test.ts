@@ -413,9 +413,11 @@ describe('「交给助手看看」', () => {
 describe('关注规则（监督定 4：GitHub 那几类和巡检的勾是同一个开关）', () => {
   it('巡检没打开时 GitHub 类不存、照实回，不替他打开巡检；本地那一类照存', () => {
     const ws = project('商城后台');
-    expect(steward.addRule(ws, 'actions', null, 'page')).toEqual({ ok: false, text: INSPECTION_OFF_TEXT });
+    // 说话那条路（对话里认出来的）
+    expect(steward.addRule(ws, 'actions', null, 'desk')).toEqual({ ok: false, text: INSPECTION_OFF_TEXT });
     store.inspection.saveSource(ws, REPO, {});
-    expect(steward.addRule(ws, 'new_issue', null, 'page')).toEqual({ ok: false, text: INSPECTION_OFF_TEXT });
+    // 项目页那条路（审 0490f63 字面 5）
+    expect(steward.addRule(ws, 'new_issue', null, 'page')).toEqual({ ok: false, text: '这个项目的巡检还没打开，先在上面打开。' });
     expect(store.inspection.rules(ws)).toEqual([]);
     expect(store.inspection.source(ws)!.enabled).toBe(false);
     expect(steward.addRule(ws, 'local_check', null, 'page')).toEqual({ ok: true, text: '记下了：「商城后台」本地检查再失败就叫你。' });
@@ -731,14 +733,17 @@ describe('投递（接线：两档，交给投递的话宿主写）', () => {
     enabled(ws);
     steward.inspectionTrouble(ws, 'failing', '连不上 api.github.com（ENOTFOUND）。');
     expect(phone).toEqual([]);
-    expect(desk).toEqual([{ title: '巡检：「商城后台」巡检查失败了', body: '连不上 api.github.com（ENOTFOUND）。' }]);
-    expect(store.db.get<{ title: string }>(`SELECT title FROM deliveries WHERE matter_key LIKE 'inspect:trouble:%'`)!.title).toBe('「商城后台」巡检查失败了');
+    expect(desk).toEqual([{ title: '巡检：「商城后台」这次没查成', body: '连不上 api.github.com（ENOTFOUND）。' }]);
+    expect(store.db.get<{ title: string }>(`SELECT title FROM deliveries WHERE matter_key LIKE 'inspect:trouble:%'`)!.title).toBe('「商城后台」这次没查成');
 
     steward.addRule(ws, 'local_check', null, 'page');
     steward.localCheckFinished(ws, 2);
     later(1);
     steward.localCheckFinished(ws, 2);
-    expect(phone.map((p) => [p.card.title, p.card.buttons.length])).toEqual([['要叫你：「商城后台」本地检查没过（退出码 2）', 0]]);
+    expect(phone.map((p) => [p.card.title, p.card.lines, p.card.buttons.length])).toEqual([['要叫你：「商城后台」本地检查没过（退出码 2）', ['你说过检查再失败就叫你。'], 0]]);
+    // 停了的那条：标题说了「巡检停了」，正文不再重复
+    steward.inspectionTrouble(ws, 'stopped', '巡检停了：读不到，仓库可能改成私有的了，或者地址不对。');
+    expect(desk.at(-1)).toEqual({ title: '巡检：「商城后台」巡检停了', body: '读不到，仓库可能改成私有的了，或者地址不对。' });
   });
 
   it('免打扰时两档都压住；点了「知道了」的不再进结束摘要；摘要里叫你的排最前', () => {
