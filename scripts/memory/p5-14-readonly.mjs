@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
- * P5-14 记忆实机验收的只读核对（方案 /mnt/project-files/p5/p5-14-plan.md 第五节；监督审过才在设备上用）：
+ * P5-14 记忆实机验收的只读核对（docs/phases/p5-personal-assistant/acceptance-m1.md B 部分；监督审过才在设备上用）：
  *   node scripts/memory/p5-14-readonly.mjs --data D:\software\PalDockCache --projects "演示A,演示B" --since <ISO> --until <ISO> [--runs run_x,run_y] [--quote 第1步那句话] [--out D:\PalDock-verify\p5-14]
  *
- * 原库从头到尾不打开：库和留着的 -wal 复制到临时目录（不拷 -shm），读拷贝，读完删掉（和 AU-12 核对同一个 openCopy）。
+ * 原库从头到尾不打开：库和留着的 -wal 复制到临时目录（不拷 -shm），读拷贝（要回放 -wal，所以拷贝不是只读打开），读完删掉
+ * （和 AU-12 核对同一个 openCopy）。不给 --runs 时，这几个项目在时间窗里的每一轮都由脚本自己列；给了只从里面挑。
  * 拷贝的 quick_check 不过就删掉再复制一次，还不过就停下报告。复制前后原目录那几个文件的名字、大小、修改时间照读到的报出来，
  * 不下「没变」的结论（PalDock 开着会自己写库）。
  * 只输出编号、状态、计数和布尔值：不读记忆的待写正文（memory_ops.payload）、候选的正文和原话；快照只报段的类别和哈希，
@@ -27,6 +28,16 @@ const look = (dataRoot) =>
     return { name: f, size: s.size, mtime: s.mtime.toISOString() };
   });
 
+/** 删临时目录；删不掉返回 false（Windows 上还开着的文件删不掉）。 */
+function removed(dir) {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 复制并打开拷贝；quick_check 不过就换个目录再复制一次。 */
 function copyTwice(dataRoot) {
   let lastError;
@@ -35,11 +46,19 @@ function copyTwice(dataRoot) {
     try {
       return { dir, db: openCopy(dataRoot, dir).db, attempts: i + 1 };
     } catch (error) {
-      rmSync(dir, { recursive: true, force: true });
       lastError = error;
+      if (!removed(dir)) throw new Error(`${error.message}；拷贝删不掉，留在 ${dir}`);
     }
   }
   throw new Error(`复制两次都没拷到一致的库：${lastError.message}`);
+}
+
+/** 时间窗：解析不了或起点不早于终点就报错；统一成和库里一样的 toISOString 写法。 */
+export function windowOf(since, until) {
+  const [from, to] = [new Date(since ?? ''), new Date(until ?? '')];
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) throw new RangeError('--since / --until 要写成能解析的时刻，例如 2026-12-22T09:00:00+08:00');
+  if (from >= to) throw new RangeError('--since 要早于 --until');
+  return { since: from.toISOString(), until: to.toISOString() };
 }
 
 /** 项目背景那一段的来源只报类别（「项目记忆（查询：…）」里带着任务目标的字）。 */
@@ -62,7 +81,9 @@ const facts = (body, title, quote) => ({
  * 核对一个数据目录。titles 是 domain 包里的 MEMORY_LAYER_TITLE、MEMORY_BACKGROUND_TITLE（命令行取构建产物，用例取源码）。
  * 名字对上 0 个或多个项目就报错停下。返回的对象只有编号、状态、计数和布尔值。
  */
-export function inspect(dataRoot, { projects, since, until, runs = [], quote = '' }, { MEMORY_LAYER_TITLE, MEMORY_BACKGROUND_TITLE }) {
+export function inspect(dataRoot, { projects, since: sinceText, until: untilText, runs = [], quote = '' }, { MEMORY_LAYER_TITLE, MEMORY_BACKGROUND_TITLE }) {
+  const span = windowOf(sinceText, untilText);
+  const { since, until } = span;
   const before = look(dataRoot);
   const copy = copyTwice(dataRoot);
   const { db } = copy;
@@ -80,8 +101,20 @@ export function inspect(dataRoot, { projects, since, until, runs = [], quote = '
     const ops = all(`SELECT seq, op, memory_id, state, attempts, last_error, created_at, done_at FROM memory_ops WHERE workspace_id IN ${ws} ORDER BY seq`, ...workspaces);
     const tombstones = all(`SELECT memory_id, workspace_id, forgotten_at, clean FROM memory_tombstones WHERE workspace_id IN ${ws} ORDER BY forgotten_at`, ...workspaces);
     const candidates = all(`SELECT id, workspace_id, kind, source_run_id, created_at, length(text) AS text_length FROM memory_candidates WHERE workspace_id IN ${ws} ORDER BY created_at`, ...workspaces);
-    // 审计只取这几个项目的记忆编号（条目、墓碑、候选）、项目本身和给的那几轮：同一时间窗里别的项目的行不带出来
-    const targets = [...new Set([...items.map((r) => r.id), ...tombstones.map((r) => r.memory_id), ...candidates.map((r) => r.id), ...workspaces, ...runs])];
+    // 这几个项目在时间窗里的每一轮（有快照的）；给了 --runs 只从里面挑，不属于这几个项目的只标出来、不读
+    const listed = all(
+      `SELECT l.run_id AS runId, s.role, l.runtime, l.created_at AS createdAt, l.segments FROM run_launches l
+         JOIN runs r ON r.id = l.run_id JOIN subtasks s ON s.id = r.subtask_id JOIN tasks t ON t.id = s.task_id
+        WHERE t.workspace_id IN ${ws} AND l.created_at BETWEEN ? AND ? ORDER BY l.created_at, l.run_id`,
+      ...workspaces,
+      since,
+      until,
+    );
+    const known = new Set(listed.map((r) => r.runId));
+    const picked = runs.length > 0 ? listed.filter((r) => runs.includes(r.runId)) : listed;
+    const outside = runs.filter((id) => !known.has(id));
+    // 审计只取这几个项目的记忆编号（条目、墓碑、候选）、项目本身和这几轮：同一时间窗里别的项目的行不带出来
+    const targets = [...new Set([...items.map((r) => r.id), ...tombstones.map((r) => r.memory_id), ...candidates.map((r) => r.id), ...workspaces, ...listed.map((r) => r.runId)])];
     const audit = all(
       `SELECT at, actor, action, target, result FROM audit_log
         WHERE at BETWEEN ? AND ? AND (action LIKE 'memory.%' OR action IN ('mcp.memory_remember', 'mcp.memory_recall', 'mcp.memory_correct', 'mcp.memory_forget'))
@@ -91,17 +124,15 @@ export function inspect(dataRoot, { projects, since, until, runs = [], quote = '
       ...targets,
     );
     const blob = (hash) => (hash ? (db.prepare('SELECT body FROM prompt_blobs WHERE hash = ?').get(hash)?.body ?? '') : '');
-    const launches = runs.map((runId) => {
-      const row = db.prepare('SELECT run_id, runtime, created_at, segments FROM run_launches WHERE run_id = ?').get(runId);
-      if (!row) return { runId, found: false };
+    const launches = picked.map((row) => {
       const segments = JSON.parse(row.segments);
       const sent = segments.find((s) => s.kind === 'sent');
       const background = segments.find((s) => s.kind === 'background');
       return {
-        runId,
-        found: true,
+        runId: row.runId,
+        role: row.role,
         runtime: row.runtime,
-        createdAt: row.created_at,
+        createdAt: row.createdAt,
         segments: segments.map((s) => ({ kind: s.kind, source: sourceKind(s.source), hash: s.hash ?? null, ref: Boolean(s.ref), hasBody: Boolean(s.hash) })),
         // 协调那一轮：整段发出去的提示词里有没有「项目记忆」那一层
         sent: facts(blob(sent?.hash), MEMORY_LAYER_TITLE, head),
@@ -109,10 +140,11 @@ export function inspect(dataRoot, { projects, since, until, runs = [], quote = '
         ...(background ? { background: facts(blob(background.hash), MEMORY_BACKGROUND_TITLE, '') } : {}),
       };
     });
-    return { before, copyAttempts: copy.attempts, dbVersion: Object.values(db.prepare('PRAGMA user_version').get())[0], workspaces, items, ops, tombstones, candidates, audit, launches };
+    const dbVersion = db.prepare('SELECT max(version) AS v FROM schema_migrations').get().v;
+    return { before, window: span, copyAttempts: copy.attempts, dbVersion, workspaces, items, ops, tombstones, candidates, audit, launches, runsOutside: outside };
   } finally {
     db.close();
-    rmSync(copy.dir, { recursive: true, force: true });
+    if (!removed(copy.dir)) console.error(`拷贝删不掉，留在 ${copy.dir}，请手动删`);
   }
 }
 
@@ -121,7 +153,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const opt = (name) => (argv.includes(`--${name}`) ? argv[argv.indexOf(`--${name}`) + 1] : undefined);
   const list = (name) => (opt(name) ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   const data = opt('data');
-  if (!data || list('projects').length === 0 || !opt('since') || !opt('until')) {
+  let badWindow = '';
+  try {
+    windowOf(opt('since'), opt('until'));
+  } catch (error) {
+    badWindow = error.message;
+  }
+  if (badWindow) console.error(badWindow);
+  if (!data || list('projects').length === 0 || badWindow) {
     console.error('用法：node scripts/memory/p5-14-readonly.mjs --data <数据目录> --projects <项目名,项目名> --since <ISO> --until <ISO> [--runs <run,run>] [--quote <那句话>] [--out <目录>]');
     process.exit(2);
   }

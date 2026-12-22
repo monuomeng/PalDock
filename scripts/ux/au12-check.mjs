@@ -27,7 +27,15 @@ export function openCopy(dataRoot, dir) {
   const sidecars = existsSync(`${file}-wal`) || existsSync(`${file}-shm`);
   for (const suffix of ['', '-wal']) if (existsSync(file + suffix)) copyFileSync(file + suffix, join(dir, `paldock.db${suffix}`));
   const db = new DatabaseSync(join(dir, 'paldock.db'));
-  if (Object.values(db.prepare('PRAGMA quick_check').get())[0] !== 'ok') {
+  // 校验本身也会抛（不是库、坏页）：抛之前先关，Windows 上开着的拷贝删不掉
+  let ok = false;
+  try {
+    ok = Object.values(db.prepare('PRAGMA quick_check').get())[0] === 'ok';
+  } catch (error) {
+    db.close();
+    throw new Error(`拷出来的库打不开：${error.message}`);
+  }
+  if (!ok) {
     db.close();
     throw new Error('拷出来的库校验不过（PalDock 可能正在写）：退出 PalDock 后再跑');
   }

@@ -4,7 +4,7 @@
  * 末尾两条用同一套真库跑 P5-14 只读核对脚本，断言只出编号和计数、不出正文。
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +12,7 @@ import { CoordinatorService, McpGateway, MEMORY_LATE, MemoryService, PlanService
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
 import { MEMORY_BACKGROUND_TITLE, MEMORY_LAYER_TITLE } from '@paldock/domain';
 import { MemoryHost } from '@paldock/platform';
-import { openStore, type Store } from '@paldock/storage-sqlite';
+import { MIGRATIONS, openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { inspect } from '../../scripts/memory/p5-14-readonly.mjs';
 
@@ -283,8 +283,25 @@ describe('P5-14 只读核对脚本（scripts/memory/p5-14-readonly.mjs）', () =
     await plans.confirm(...(await proposeGoal('x1', '核对叁柒带签名的导出')));
     const x1 = await started('x1');
     const until_ = new Date(Date.now() + 60_000).toISOString();
-    const result = inspect(join(root, 'data'), { projects: ['repo'], since, until: until_, runs: [round!.request.runId, x1.request.runId], quote: '问一句只在这里的话柒捌玖' }, { MEMORY_LAYER_TITLE, MEMORY_BACKGROUND_TITLE });
+    const titles = { MEMORY_LAYER_TITLE, MEMORY_BACKGROUND_TITLE };
+    // 不给 --runs：这个项目在时间窗里的每一轮都由脚本自己列
+    const result = inspect(join(root, 'data'), { projects: ['repo'], since, until: until_, quote: '问一句只在这里的话柒捌玖' }, titles);
+    // 同一个时间窗写成 +08:00：结果一样；--runs 只从里面挑，不属于这个项目的只标出来
+    const east = (iso: string) => new Date(Date.parse(iso) + 8 * 3_600_000).toISOString().replace('Z', '+08:00');
+    const picked = inspect(join(root, 'data'), { projects: ['repo'], since: east(since), until: east(until_), runs: [x1.request.runId, 'run_not_here'] }, titles);
     x1.succeed();
+
+    expect(result.dbVersion).toBe(MIGRATIONS.at(-1)!.version);
+    expect(result.window).toEqual({ since, until: until_ });
+    expect(picked.window).toEqual(result.window);
+    expect(picked.audit).toEqual(result.audit);
+    expect(picked.launches.map((l: { runId: string }) => l.runId)).toEqual([x1.request.runId]);
+    expect(picked.runsOutside).toEqual(['run_not_here']);
+    expect(result.runsOutside).toEqual([]);
+    expect(result.launches.map((l: { runId: string; role: string }) => [l.runId, l.role])).toEqual([
+      [round!.request.runId, 'coordinator'],
+      [x1.request.runId, 'developer'],
+    ]);
 
     expect(result.workspaces).toEqual([workspaceId]);
     expect(result.items.map((r: { id: string; status: string }) => [r.id, r.status])).toEqual([[kept.id, 'active'], [old.id, 'superseded'], [fixed.id, 'active']]);
@@ -292,6 +309,9 @@ describe('P5-14 只读核对脚本（scripts/memory/p5-14-readonly.mjs）', () =
     expect(result.candidates).toMatchObject([{ kind: 'Fact', text_length: 9 }]);
     expect(result.ops.length).toBeGreaterThanOrEqual(4);
     expect(result.audit.map((a: { action: string }) => a.action)).toEqual(expect.arrayContaining(['memory.remember', 'memory.correct', 'memory.forget']));
+    expect(result.audit.filter((a: { target: string }) => a.target === round!.request.runId || a.target === x1.request.runId).length).toBe(
+      store.db.all(`SELECT 1 FROM audit_log WHERE target IN (?, ?) AND (action LIKE 'memory.%' OR action LIKE 'mcp.memory_%')`, round!.request.runId, x1.request.runId).length,
+    );
     expect(result.audit.map((a: { target: string }) => a.target)).not.toContain(elsewhere.id);
     expect(store.db.all(`SELECT 1 FROM audit_log WHERE target = ?`, elsewhere.id).length).toBeGreaterThan(0);
     const [coord, member] = result.launches;
@@ -313,6 +333,39 @@ describe('P5-14 只读核对脚本（scripts/memory/p5-14-readonly.mjs）', () =
     const titles = { MEMORY_LAYER_TITLE, MEMORY_BACKGROUND_TITLE };
     expect(() => inspect(join(root, 'data'), { ...opts, projects: ['没有这个'] }, titles)).toThrow('项目名对上 0 个项目');
     expect(() => inspect(join(root, 'data'), { ...opts, projects: ['repo'] }, titles)).toThrow('项目名对上 2 个项目');
+  });
+
+  it('时间窗解析不了、起点不早于终点就报错，不悄悄查空', async () => {
+    await setup({ fileStore: true });
+    const titles = { MEMORY_LAYER_TITLE, MEMORY_BACKGROUND_TITLE };
+    for (const [since, until] of [['yesterday', 'tomorrow'], ['2026-12-22T10:00:00Z', '2026-12-22T10:00:00Z'], ['2026-12-23T00:00:00Z', '2026-12-22T00:00:00Z']])
+      expect(() => inspect(join(root, 'data'), { projects: ['repo'], since, until }, titles), since).toThrow(RangeError);
+  });
+
+  it('拷贝是坏库：报错，临时拷贝一个不留（拷贝先关再删）', async () => {
+    await setup();
+    const bad = mkdtempSync(join(tmpdir(), 'pd-bad-'));
+    const ours = () => readdirSync(tmpdir()).filter((n) => n.startsWith('pd-p514-')).length;
+    const before = ours();
+    try {
+      writeFileSync(join(bad, 'paldock.db'), 'not a database '.repeat(400));
+      const opts = { projects: ['repo'], since: '2000-01-01T00:00:00Z', until: '2100-01-01T00:00:00Z' };
+      expect(() => inspect(bad, opts, { MEMORY_LAYER_TITLE, MEMORY_BACKGROUND_TITLE })).toThrow('复制两次都没拷到一致的库');
+      expect(ours()).toBe(before);
+      // Linux 上开着的文件也删得掉，再看一眼句柄：拷贝上一个都不该还开着（Windows 上没关就删不掉）
+      if (existsSync('/proc/self/fd')) {
+        const open = readdirSync('/proc/self/fd').filter((fd) => {
+          try {
+            return readlinkSync(`/proc/self/fd/${fd}`).includes('pd-p514-');
+          } catch {
+            return false;
+          }
+        });
+        expect(open).toEqual([]);
+      }
+    } finally {
+      rmSync(bad, { recursive: true, force: true });
+    }
   });
 });
 
