@@ -119,3 +119,24 @@ export interface MemoryStorePort {
   /** 「清掉这个项目的记忆」：这个项目的条目、队列、候选全删，墓碑只记一条整个项目的（编号用 workspace:<ID>）。 */
   removeWorkspace(workspaceId: string): { count: number; events: PersistentEvent[] };
 }
+
+/**
+ * 垫片进程的一次调用（本地服务的看管代码实现，MemoryService 只认这个口子）。
+ * 垫片自己拒绝的回它的 code（bad_text、not_found、conflict、too_short…）；看管这边的：
+ * unavailable（没有运行时、macOS、连崩停用）、timeout、crashed（这一步进行中进程没了）。
+ */
+export type MemoryEngineReply = { ok: true; result: Record<string, unknown> } | { ok: false; code: string; message: string };
+
+export type MemoryEngineState =
+  | { state: 'idle' | 'running' }
+  | { state: 'unavailable'; reason: 'no_runtime' | 'unsupported_platform' }
+  | { state: 'backoff'; until: string }
+  | { state: 'stopped'; crashes: number };
+
+export interface MemoryEnginePort {
+  call(method: 'remember' | 'correct' | 'recall' | 'list' | 'forget' | 'close' | 'drop' | 'probe', params: Record<string, unknown>, timeoutMs?: number): Promise<MemoryEngineReply>;
+  state(): MemoryEngineState;
+  /** 连崩停用以后，他在页面上点「重试」。 */
+  retry(): void;
+  stop(): Promise<void>;
+}
