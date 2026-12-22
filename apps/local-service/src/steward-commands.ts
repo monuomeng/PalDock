@@ -56,7 +56,7 @@ export interface StewardCommandDeps {
   enabling: Set<string>;
 }
 
-function settingsView(store: StorePort, inspection: InspectionService, workspaceId: string): InspectionSettingsView {
+function settingsView(store: StorePort, inspection: InspectionService, steward: StewardService, workspaceId: string): InspectionSettingsView {
   const src = store.inspection.source(workspaceId);
   return {
     workspaceId,
@@ -69,6 +69,7 @@ function settingsView(store: StorePort, inspection: InspectionService, workspace
     login: src?.login ?? null,
     hasToken: (src?.credential ?? null) !== null,
     intervalMinutes: src?.enabled ? inspection.intervalMinutes(src) : null,
+    status: steward.inspectColumn(workspaceId),
   };
 }
 
@@ -94,7 +95,7 @@ export function stewardHandlers({ store, steward, inspection, coordinator, token
     'steward.ruleAdd': ({ workspaceId, kind, label }) => steward.addRule(workspaceId, kind, label ?? null, 'page'),
     'steward.rulePause': ({ ruleId, paused }) => steward.pauseRule(ruleId, paused),
     'steward.ruleRemove': ({ ruleId }) => steward.removeRule(ruleId),
-    'inspection.view': ({ workspaceId }) => settingsView(store, inspection, workspaceId),
+    'inspection.view': ({ workspaceId }) => settingsView(store, inspection, steward, workspaceId),
     'inspection.enable': async ({ workspaceId, login }) => {
       enabling.add(workspaceId);
       try {

@@ -634,8 +634,8 @@ export class StewardService {
     return [...todos, ...hits].sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
   }
 
-  /** 看板巡检那一列（纸面第 9 节：恢复那次算一条，写「恢复」，24 小时后回「〈时刻〉 无新」）。 */
-  private inspectColumn(workspaceId: string): InspectColumn {
+  /** 看板巡检那一列，也是项目页「巡检」块的状态行（纸面第 9 节：恢复那次算一条，写「恢复」，24 小时后回「〈时刻〉 无新」）。 */
+  inspectColumn(workspaceId: string): InspectColumn {
     const now = this.now();
     const src = this.store.inspection.source(workspaceId);
     if (!src) return { state: 'none', text: '没接' };
@@ -667,7 +667,7 @@ export class StewardService {
   private async recent(w: WorkspaceRecord, before: string | null, limit: number): Promise<RecentPage> {
     const now = this.now();
     const since = new Date(now.getTime() - RECENT_DAYS * DAY_MS).toISOString();
-    const item = (at: string, key: string, text: string, source: RecentItem['source'], ref: string | null): RecentItem => ({
+    const item = (at: string, key: string, text: string, source: RecentItem['source'], ref: string | null, hit?: RecentItem['hit']): RecentItem => ({
       at,
       key: `${source}:${key}`,
       atText: shortWhen(at, now),
@@ -675,9 +675,12 @@ export class StewardService {
       source,
       sourceText: RECENT_SOURCE_TEXT[source],
       ref,
+      ...(hit ? { hit } : {}),
     });
+    const actions = (h: InspectionHitRecord) => (h.kind === 'check_recovered' ? undefined : { url: h.url, acknowledged: h.acknowledgedAt !== null });
     const all: RecentItem[] = [
-      ...this.store.inspection.hitsSince(w.id, since, SOURCE_LIMIT).map((h) => item(h.createdAt, h.id, hitText(h), 'github', h.id)),
+      // 同一轮的几条按条目编号从大到小排（键里编号补齐在前；运行失败、恢复那几类没有编号，排在同一轮有编号的后面）（监督答复第六节）
+      ...this.store.inspection.hitsSince(w.id, since, SOURCE_LIMIT).map((h) => item(h.createdAt, `${String(h.number ?? 0).padStart(12, '0')}:${h.id}`, hitText(h), 'github', h.id, actions(h))),
       ...this.store.inspection
         .endedTasksSince(w.id, since, SOURCE_LIMIT)
         .map((t) => item(t.at, t.taskId, `任务「${externalText(t.title)}」${t.status === 'succeeded' ? '完成' : '没做成'}`, 'task', t.taskId)),

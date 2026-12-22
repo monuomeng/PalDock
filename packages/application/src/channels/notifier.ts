@@ -14,7 +14,7 @@ import type {
   TaskRecord,
 } from '@paldock/contracts';
 import { addsText, runtimeLabel, canApproveRemotely, canConfirmPlanRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, preflightLines, shouldEscalateApproval, subtaskMachine, type DesktopPresence, type P2Limits } from '@paldock/domain';
-import { approvalCard, approvalDecidedCard, approvalGroupCard, approvalGroupDecidedCard, coordinatorReplyCard, hostReplyCard, noticeCard, planCard, planDecidedCard, planPreflightCard, SHARED_OVERRIDE, taskProgressCard, type PlanCardNode } from './cards.js';
+import { approvalCard, approvalDecidedCard, approvalGroupCard, approvalGroupDecidedCard, coordinatorReplyCard, hostReplyCard, noticeCard, planCard, planDecidedCard, planPreflightCard, HANDOVER_PLAN_NOTE, SHARED_OVERRIDE, taskProgressCard, type PlanCardNode } from './cards.js';
 import { P1_DEFAULTS } from '@paldock/domain';
 import type { ApprovalConversation } from '../approval-conversation.js';
 import { questionCard, questionClosedCard, userActionCard, userActionClosedCard } from './cards.js';
@@ -32,7 +32,7 @@ import { roleName } from '../task-service.js';
 
 type PlanCandidate = ReturnType<StorePort['channels']['planEscalationCandidates']>[number];
 /** 一份计划卡片里每个会话都一样的部分（每个会话只另取自己的一次性按钮）。 */
-type PlanCardBase = { c: PlanCandidate; nodes: PlanCardNode[]; remote: boolean; preflight: PlanPreflightRecord | undefined; share: boolean; shared: boolean; adds: string | null };
+type PlanCardBase = { c: PlanCandidate; nodes: PlanCardNode[]; remote: boolean; preflight: PlanPreflightRecord | undefined; share: boolean; shared: boolean; adds: string | null; handOver: boolean };
 
 /** 「30 秒后」：自动确认还要多久（按秒取整，最少 1 秒）。 */
 const autoConfirmClock = (at: string, nowMs: number) => `${Math.max(1, Math.round((Date.parse(at) - nowMs) / 1000))} 秒后`;
@@ -269,14 +269,15 @@ export class ChannelNotifier {
     }));
     const remote = canConfirmPlanRemotely(c.remoteApprovalLevel, nodes.some((n) => n.checkCommand !== null));
     const adds = addsText(rolesToAdd(store, task.workspaceId, nodes.map((n) => n.role)));
-    return { c, nodes: lines, remote, preflight, share: canShareTask(store, task), shared: sharedOverride(store, task), adds };
+    const handOver = c.plan.proposedByRunId !== null && store.inspection.isHandOverRun(c.plan.proposedByRunId);
+    return { c, nodes: lines, remote, preflight, share: canShareTask(store, task), shared: sharedOverride(store, task), adds, handOver };
   }
 
   /**
    * 一张计划卡片（每个会话各自的一次性按钮）。开工预检有问题、你还没选（AU-00）：问题和选项都在这张卡片上，
    * 按钮换成「重新检查 / 照常开工 / 改用共享当前分支 / 放弃」；确认类的按钮同样受远程审批等级约束。
    */
-  private planCardFor({ c, nodes, remote, preflight, share, shared, adds }: PlanCardBase, conversation: ConversationRecord, nowMs: number): Card {
+  private planCardFor({ c, nodes, remote, preflight, share, shared, adds, handOver }: PlanCardBase, conversation: ConversationRecord, nowMs: number): Card {
     const action = (kind: ChannelActionKind) =>
       this.channels.createAction({ conversationId: conversation.id, kind, targetId: c.plan.id, targetVersion: c.plan.version, ttlMs: this.limits.reviewActionTtlMs }).token;
     const notRemote = remote ? null : `这个计划带检查命令，项目「${c.workspaceName}」的远程审批等级是 ${c.remoteApprovalLevel}，请到电脑上确认。`;
@@ -287,11 +288,11 @@ export class ChannelNotifier {
         ...(remote && share ? [{ label: '改用共享当前分支', token: action('preflight_shared') }] : []),
         { label: '放弃', token: action('reject_plan') },
       ];
-      return planPreflightCard(c.taskTitle, c.plan.revision, nodes, [...preflightLines(preflight.issues), PREFLIGHT_CHOICES, ...(adds ? [adds] : [])], buttons, notRemote);
+      return planPreflightCard(c.taskTitle, c.plan.revision, nodes, [...preflightLines(preflight.issues), PREFLIGHT_CHOICES, ...(adds ? [adds] : []), ...(handOver ? [HANDOVER_PLAN_NOTE] : [])], buttons, notRemote);
     }
     const buttons = remote ? { confirm: action('confirm_plan'), reject: action('reject_plan') } : undefined;
     const auto = c.plan.autoConfirmAt ? `简单计划，不用确认：${autoConfirmClock(c.plan.autoConfirmAt, nowMs)}自动开始；想马上开始点「现在开始」，不想做点「退回」。` : null;
-    const why = [adds, notRemote, auto, shared ? SHARED_OVERRIDE : null].filter(Boolean).join('\n') || null;
+    const why = [handOver ? HANDOVER_PLAN_NOTE : null, adds, notRemote, auto, shared ? SHARED_OVERRIDE : null].filter(Boolean).join('\n') || null;
     return planCard(c.taskTitle, c.plan.revision, nodes, buttons, why, !!c.plan.autoConfirmAt);
   }
 

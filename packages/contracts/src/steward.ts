@@ -107,6 +107,8 @@ export interface RecentItem {
   sourceText: string;
   /** 点开看是哪一条：命中编号、任务编号、运行编号、提交号；阶段和里程碑改动为空。 */
   ref: string | null;
+  /** 来自 GitHub、能点「知道了」「记成待办」「交给助手看看」的那几类命中（恢复了那条没有）。url 核对过是这个仓库的。 */
+  hit?: { url: string | null; acknowledged: boolean };
 }
 
 export interface RecentPage {
@@ -152,6 +154,8 @@ export interface InspectionSettingsView {
   hasToken: boolean;
   /** 现在多久查一次（分钟）；没打开为空。 */
   intervalMinutes: number | null;
+  /** 状态那一行：和看板巡检那一列同一个说法。 */
+  status: InspectColumn;
 }
 
 /** 「交给助手看看」的回执：唤醒的是哪个对话（点了跳过去）。 */

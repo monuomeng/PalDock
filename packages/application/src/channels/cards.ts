@@ -309,6 +309,9 @@ export function coordinatorReplyCard(body: string): Card {
 /** 任务改用了共享当前分支（AU-00）：计划卡片和任务详情上都写，和把项目切成共享时的提醒一样。 */
 export const SHARED_OVERRIDE = '这个任务用共享当前分支（项目默认是独立工作目录）：助手会直接在你的项目目录里改文件。';
 
+/** 「交给助手看看」那一轮提的计划（审 477e50d）：桌面和单聊的计划卡片都写这一行，他回「好的」拿到回执时知道去哪点。 */
+export const HANDOVER_PLAN_NOTE = '这份计划是助手看了外面的资料以后提的，只能在计划卡片上点确认，回话确认不算。';
+
 export type PlanCardNode = { title: string; role: string; executor: string; dependsOn: string[]; check: string | null };
 
 /** 计划卡片的节点行：每个节点一行（角色、执行器、依赖），检查命令原样列出。 */

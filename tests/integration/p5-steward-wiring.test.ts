@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { HANDOVER_PLAN_NOTE } from '@paldock/application';
 import type { ChannelCredential, CoordinatorService, CredentialPort, GithubFetch, McpGateway } from '@paldock/application';
 import type { Card, ChannelAdapter, ChannelAddress, ChannelSink, CommandArgsOf, CommandName, CommandResultOf, MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
 import { LocalService } from '@paldock/local-service';
@@ -518,6 +519,15 @@ describe('「交给助手看看」那一轮只能看和汇报（审 0490f63 K1�
     expect(memberRuns()).toEqual([]);
     // 宿主接住了，没有另开模型一轮
     expect(runtime.runs).toHaveLength(1);
+    // 计划卡片上写明只能在卡片上点确认（审 477e50d）：桌面看 fromHandOver，单聊的卡片带那一行
+    const chat = (await call('chat.get', { sessionId: session.sessionId })) as { plans: { plan: { id: string }; fromHandOver?: true }[] };
+    expect(chat.plans.find((p) => p.plan.id === proposed.planId)?.fromHandOver).toBe(true);
+    await pairDm('wang');
+    service.setPresence({ locked: true, idle: false });
+    const planCards = () => db().all<{ payload: string }>(`SELECT payload FROM outbox`).filter((o) => o.payload.includes('计划待确认'));
+    await waitFor(() => planCards().length > 0, '单聊的计划卡片');
+    expect(planCards()[0]!.payload).toContain(HANDOVER_PLAN_NOTE);
+    service.setPresence({ locked: false, idle: false });
     const version = db().get<{ version: number }>(`SELECT version FROM plans WHERE id = ?`, proposed.planId)!.version;
     await call('plan.confirm', { planId: proposed.planId, expectedVersion: version });
     expect(planRow(proposed.planId).status).toBe('confirmed');

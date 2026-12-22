@@ -263,6 +263,8 @@ export interface PlanDetail {
   adds: RoleAddition[];
   /** 等确认的计划里没有一个节点会改文件（只读调研）：卡片上提示可以改成让协调助手直接查。 */
   readOnlyPlan: boolean;
+  /** 「交给助手看看」那一轮提的（看了外面来的资料以后）：只能在卡片上点确认，回话确认不算（审 2b9b2f7 K5）。 */
+  fromHandOver?: true;
   /** edit：计划还在等确认时可以改执行器、检查命令或删节点。 */
   actions: { confirm: boolean; reject: boolean; edit: boolean };
   /** 当前在执行的那一版（这一版是运行中提出的新一版时才和 plan 不同）。 */

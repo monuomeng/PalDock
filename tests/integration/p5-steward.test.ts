@@ -283,6 +283,10 @@ describe('项目页：带日期的近况', () => {
     const got = await pages(ws, 20);
     expect(got.map((p) => p.length)).toEqual([20, 5]);
     expect(new Set(got.flat()).size).toBe(25);
+    // 同一轮的按条目编号从大到小排（监督答复第六节；以前是按随机的命中编号）
+    const items = (await steward.project(ws, { limit: 50 }))!.recent.items;
+    expect(items.map((i) => Number(/#(\d+)/.exec(i.text)![1]))).toEqual(Array.from({ length: 25 }, (_, i) => 25 - i));
+    expect(items.every((i) => i.hit?.acknowledged === false)).toBe(true);
   });
 
   it('翻页每条恰好出现一次：每页 2 条、一轮 3 条', async () => {
