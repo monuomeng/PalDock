@@ -5,6 +5,7 @@ import { OUTPUT_STATUSES } from './outputs.js';
 import { USER_ACTION_STATUSES } from './user-actions.js';
 import { TODO_STATUSES } from './todos.js';
 import { PREFERENCE_KINDS, PREFERENCE_SCOPES, PREFERENCE_STATUSES } from './preferences.js';
+import { MEMORY_STATUSES } from './memory.js';
 import { MENTION_STATUSES } from './mentions.js';
 import { REQUIREMENT_REVIEW_STEPS } from './records.js';
 import { ChannelAccountStatus, ChannelProvider, ChannelState, InboundRejection } from './channels.js';
@@ -115,6 +116,11 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('preference.changed'),
     payload: z.object({ scope: z.enum(PREFERENCE_SCOPES), kind: z.enum(PREFERENCE_KINDS), status: z.enum(PREFERENCE_STATUSES), fields: z.array(z.string()), removed: z.boolean() }),
+  }),
+  /** 项目记忆的一条（或一条候选）新增、改了、删了（P5-12）；聚合 ID 是记忆或候选的编号。不带正文。 */
+  z.object({
+    type: z.literal('memory.changed'),
+    payload: z.object({ workspaceId: Id, status: z.enum(MEMORY_STATUSES).nullable(), candidate: z.boolean(), removed: z.boolean() }),
   }),
   // 群里 @ 成员的投递走到下一步（AU-09）：聚合 ID 是投递编号
   z.object({ type: z.literal('mention.changed'), payload: z.object({ taskId: Id, status: z.enum(MENTION_STATUSES) }) }),

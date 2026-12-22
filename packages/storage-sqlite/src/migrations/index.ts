@@ -70,6 +70,7 @@ import { gitRevertSchema } from './065-git-revert.js';
 import { requirementCheckSchema } from './066-requirement-check.js';
 import { todosSchema } from './067-todos.js';
 import { preferencesSchema } from './068-preferences.js';
+import { memorySchema } from './069-memory.js';
 
 export interface Migration {
   version: number;
@@ -147,6 +148,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 66, name: 'requirement_check', sql: requirementCheckSchema },
   { version: 67, name: 'todos', sql: todosSchema },
   { version: 68, name: 'preferences', sql: preferencesSchema },
+  { version: 69, name: 'memory', sql: memorySchema },
 ];
 
 export interface MigrateResult {

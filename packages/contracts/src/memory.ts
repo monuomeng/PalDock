@@ -1,0 +1,121 @@
+import type { PersistentEvent } from './events.js';
+import type { Change } from './storage.js';
+
+/**
+ * 项目记忆（P5-12 M1，设计见 /mnt/project-files/p5/p5-12-m1-design.md 和监督审 V1–V26）。
+ * 正文和改口链在 octop-memory 里（每个项目一个库文件，由本地服务看管的垫片进程读写）；
+ * PalDock 这边只有：每条记忆的来源和状态（memory_items，不存正文）、待写队列（memory_ops，做完就清掉正文）、墓碑、候选。
+ * 审批、权限、命令判定、授权都不读这几张表。
+ */
+export const MEMORY_KINDS = ['Decision', 'Fact'] as const;
+export type MemoryKind = (typeof MEMORY_KINDS)[number];
+
+/** pending：还在队列里没写进去；active：当前的；superseded：改口顶掉的（历史）；unclean：忘掉了但库文件里还没清干净（已停用，查不到）。忘干净的行直接删，只留墓碑。 */
+export const MEMORY_STATUSES = ['pending', 'active', 'superseded', 'unclean'] as const;
+export type MemoryStatus = (typeof MEMORY_STATUSES)[number];
+
+/** own_words：他自己那一轮说的（宿主先认或协调助手按四条判的）；page：项目页上写的；confirmed：候选确认来的。 */
+export const MEMORY_SOURCES = ['own_words', 'page', 'confirmed'] as const;
+export type MemorySource = (typeof MEMORY_SOURCES)[number];
+
+export interface MemoryItemRecord {
+  id: string;
+  workspaceId: string;
+  kind: MemoryKind;
+  status: MemoryStatus;
+  /** 改口顶掉的那条（编号）。 */
+  supersedes: string | null;
+  source: MemorySource;
+  channel: 'desk' | 'feishu' | 'telegram' | null;
+  sessionId: string | null;
+  sourceMessageId: number | null;
+  sourceRunId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+}
+
+export type NewMemoryItem = Pick<MemoryItemRecord, 'id' | 'workspaceId' | 'kind' | 'source'> &
+  Partial<Pick<MemoryItemRecord, 'supersedes' | 'channel' | 'sessionId' | 'sourceMessageId' | 'sourceRunId'>>;
+
+export const MEMORY_OPS = ['remember', 'correct', 'forget'] as const;
+export type MemoryOpKind = (typeof MEMORY_OPS)[number];
+
+/** 队列里一步的内容：remember / correct 带正文和种类（correct 另带被顶掉的那条），forget 带要删的几条。做完的一步 payload 清空。 */
+export type MemoryOpPayload =
+  | { op: 'remember'; text: string; kind: MemoryKind }
+  | { op: 'correct'; text: string; kind: MemoryKind; oldMemoryId: string }
+  | { op: 'forget'; memoryIds: string[] };
+
+export interface MemoryOpRecord {
+  seq: number;
+  opId: string;
+  memoryId: string;
+  workspaceId: string;
+  op: MemoryOpKind;
+  /** null = 做完了，正文已经清掉。 */
+  payload: MemoryOpPayload | null;
+  state: 'pending' | 'done' | 'dropped' | 'failed';
+  attempts: number;
+  lastError: string | null;
+  createdAt: string;
+}
+
+export interface MemoryTombstone {
+  memoryId: string;
+  workspaceId: string;
+  forgottenAt: string;
+  clean: boolean;
+}
+
+export interface MemoryCandidateRecord {
+  id: string;
+  workspaceId: string;
+  kind: MemoryKind;
+  text: string;
+  quote: string;
+  sourceRunId: string | null;
+  createdAt: string;
+}
+
+export interface MemoryStorePort {
+  // ---- 每条记忆的来源和状态 ----
+  getItem(id: string): MemoryItemRecord | undefined;
+  /** 一个项目的全部（页面用），新的在前。 */
+  itemsOf(workspaceId: string): MemoryItemRecord[];
+  /** 这个项目有没有当前的正式记忆（成员给不给 memory_recall、要不要「项目记忆」那一层）。 */
+  hasActive(workspaceId: string): boolean;
+  /** 记一条新的，并把对应的写入排进队列（同一个事务）；correct 时被顶掉的那条同时改成 superseded。 */
+  enqueueWrite(item: NewMemoryItem, op: { opId: string; payload: Extract<MemoryOpPayload, { op: 'remember' | 'correct' }> }): Change<MemoryItemRecord>;
+  /** 排一步忘掉（几条一起）：同一个事务记墓碑（clean 先记 false），从这一刻起这几条不再显示、不再给助手；行等做完再删。 */
+  enqueueForget(workspaceId: string, opId: string, memoryIds: readonly string[]): PersistentEvent[];
+  setStatus(id: string, status: MemoryStatus): Change<MemoryItemRecord>;
+  /** 忘干净了：删这几行，墓碑改成 clean。 */
+  removeItems(ids: readonly string[], clean: boolean): PersistentEvent[];
+
+  // ---- 待写队列 ----
+  /** 这个项目还没做的，按 seq。 */
+  pendingOps(workspaceId: string): MemoryOpRecord[];
+  /** 有没做完的队列的项目。 */
+  pendingWorkspaces(): string[];
+  /** 这一步做完（done / dropped）：payload 清空；失败只记次数和原因（原因不带正文）。 */
+  finishOp(seq: number, state: 'done' | 'dropped'): void;
+  failOp(seq: number, error: string): void;
+
+  // ---- 墓碑 ----
+  isTombstoned(memoryId: string): boolean;
+  /** 还没清干净的（每天、启动时重试）。 */
+  uncleanTombstones(): MemoryTombstone[];
+  markClean(memoryIds: readonly string[]): void;
+
+  // ---- 候选 ----
+  addCandidate(input: Omit<MemoryCandidateRecord, 'id' | 'createdAt'>): Change<MemoryCandidateRecord>;
+  candidatesOf(workspaceId: string): MemoryCandidateRecord[];
+  candidatesOfRun(runId: string): MemoryCandidateRecord[];
+  getCandidate(id: string): MemoryCandidateRecord | undefined;
+  removeCandidate(id: string): PersistentEvent[];
+  pruneCandidates(before: string): { count: number; events: PersistentEvent[] };
+
+  /** 「清掉这个项目的记忆」：这个项目的条目、队列、候选全删，墓碑只记一条整个项目的（编号用 workspace:<ID>）。 */
+  removeWorkspace(workspaceId: string): { count: number; events: PersistentEvent[] };
+}
