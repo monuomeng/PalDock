@@ -109,9 +109,9 @@ export class GithubReader {
     return { ...r, data: { defaultBranch: body.default_branch, private: body.private === true } };
   }
 
-  /** 按更新时间读 issue（PR 在里面），最多三页；etag 只用在第一页（带令牌时 304 不算次数）。 */
-  async issues(ref: RepoRef, since: string, token: string | null, etag: string | null): Promise<ReadResult<IssueSnap[]>> {
-    const query = new URLSearchParams({ state: 'all', since, sort: 'updated', direction: 'desc', per_page: '100' });
+  /** 按更新时间读 issue（PR 在里面），最多三页；since 为空是打底那一次。etag 只用在第一页（带令牌时 304 不算次数）。 */
+  async issues(ref: RepoRef, since: string | null, token: string | null, etag: string | null): Promise<ReadResult<IssueSnap[]>> {
+    const query = new URLSearchParams({ state: 'all', ...(since ? { since } : {}), sort: 'updated', direction: 'desc', per_page: '100' });
     let url: string | null = `${GITHUB_API}/repos/${ref.owner}/${ref.repo}/issues?${query}`;
     const items: IssueSnap[] = [];
     let first: ReadResult<unknown> | undefined;
