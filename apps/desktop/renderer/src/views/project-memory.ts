@@ -11,7 +11,7 @@ const confirmingForget = new Set<string>();
 const KIND_TEXT: Record<MemoryKind, string> = { Decision: '决定', Fact: '事实' };
 const EMPTY_NOTE = '这个项目还没有记忆。在这个项目的对话里说「记住，…」就会记在这里；个人空间里说的进偏好，不进这里；接了群的对话这一版不读也不写记忆。';
 /** 清掉以后还留在哪儿（设计 Q3、Q10），和偏好清除的说法一致。 */
-const NOT_CLEARED_NOTE = '对话里你说的原话和 PalDock 的回执不清（要清就删那个对话）；已经发到手机上的卡片、助手自己的会话记录里已经读到的也不清。';
+const NOT_CLEARED_NOTE = '对话里你说的原话和 PalDock 的回执不清（要清就删那个对话）；已经发到手机上的卡片、助手自己的会话记录里已经读到的、PalDock 记下的发给助手的内容里已经发过的也不清。';
 /** PalDock 自己的数据库备份里可能有排队时的原文和候选（监督审 V21）。 */
 const DB_BACKUP_NOTE = 'PalDock 自动留的数据库备份（backups 目录）里，可能还有当时排队等写的原文和候选，不在这次清除范围内。';
 
@@ -112,7 +112,7 @@ function itemActions(i: MemoryPageItem, ctx: Ctx): HTMLElement {
     return h(
       'div',
       { class: 'todo-actions', 'data-e2e': 'memory-forget-confirm' },
-      h('span', { class: 'hint' }, `忘掉了找不回来，助手也查不到了。${backupNote(ctx.page, i.createdAt)}`),
+      h('span', { class: 'hint' }, `忘掉了找不回来，助手也查不到了。对话里的原话、已经发给助手的内容不清。${backupNote(ctx.page, i.createdAt)}`),
       h('button', { type: 'button', class: 'danger', disabled: off, 'data-act': 'forget', onclick: () => (confirmingForget.delete(i.id), ctx.run(() => call('memory.forget', { workspaceId: ctx.workspace.id, ids: [i.id] }))()) }, '确定忘掉'),
       h('button', { type: 'button', 'data-act': 'keep', onclick: () => (confirmingForget.delete(i.id), ctx.rerender()) }, '不忘'),
     );

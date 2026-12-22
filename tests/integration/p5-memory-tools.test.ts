@@ -2,7 +2,7 @@
  * P5-12 M1 项目记忆的四个工具（离线，假进程）：谁拿得到（旧表加上正好这四个；成员只有 memory_recall 且要有当前的记忆；
  * 个人空间、接着群的对话没有）、存成正式还是候选（和偏好同四条）、改口和忘掉只认本人那一轮、回执照实说、候选在这一轮结束后列出来。
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -480,5 +480,55 @@ describe('协调助手那一轮的「项目记忆」一层（监督审 V11）', 
     expect(run.request.prompt).toContain(MEMORY_LAYER_UNREADABLE);
     expect(run.request.prompt).not.toContain('商城后台决定用 SQLite');
     await endRound(run, session.sessionId);
+  });
+});
+
+/** 按 UTF-8 字节在目录里找这段字：回「文件名:次数」。 */
+function scanBytes(dir: string, needle: string): string[] {
+  const bytes = Buffer.from(needle, 'utf8');
+  const hits: string[] = [];
+  const walk = (d: string) => {
+    for (const name of readdirSync(d)) {
+      const p = join(d, name);
+      if (statSync(p).isDirectory()) walk(p);
+      else {
+        const data = readFileSync(p);
+        let n = 0;
+        for (let i = data.indexOf(bytes); i >= 0; i = data.indexOf(bytes, i + 1)) n += 1;
+        if (n) hits.push(`${p.slice(dir.length + 1)}:${n}`);
+      }
+    }
+  };
+  walk(dir);
+  return hits;
+}
+
+describe('忘掉、清除以后 PalDock 自己的库（监督审 f4387e6 R5）', () => {
+  it('页面写了又忘掉、写了再清掉：data 目录里按字节找不到（做完会 checkpoint，-wal 里不留）', async () => {
+    await boot();
+    const { workspace } = project();
+    const dataRoot = join(root, 'data');
+    const one = '只在这条用例里出现的一句话柒柒肆玖';
+    memory.pageAdd(workspace.id, one);
+    await memory.drain(workspace.id);
+    expect(scanBytes(dataRoot, one).length).toBeGreaterThan(0);
+    await memory.pageForget(workspace.id, [store.memory.itemsOf(workspace.id)[0]!.id]);
+    expect(scanBytes(dataRoot, one)).toEqual([]);
+    const two = '只在这条用例里出现的另一句话玖壹伍陆';
+    memory.pageAdd(workspace.id, two);
+    await memory.drain(workspace.id);
+    expect(scanBytes(dataRoot, two).length).toBeGreaterThan(0);
+    await memory.pageClear(workspace.id, workspace.name);
+    expect(scanBytes(dataRoot, two)).toEqual([]);
+  });
+
+  it('这台电脑用不了记忆时清除：服务端也拒，PalDock 这边的条目不动（监督审 f4387e6 N2）', async () => {
+    await boot();
+    const { workspace } = project();
+    memory.pageAdd(workspace.id, '商城后台决定用 SQLite');
+    await memory.drain(workspace.id);
+    (host as unknown as { missing: boolean }).missing = true;
+    await expect(memory.pageClear(workspace.id, workspace.name)).rejects.toThrow('项目记忆这会儿用不了，没有清；记忆进程恢复后再清');
+    expect(store.memory.itemsOf(workspace.id)).toHaveLength(1);
   });
 });

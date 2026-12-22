@@ -122,6 +122,8 @@ export interface MemoryStorePort {
 
   /** 「清掉这个项目的记忆」：这个项目的条目、队列、候选全删，墓碑只记一条整个项目的（编号用 workspace:<ID>）。 */
   removeWorkspace(workspaceId: string): { count: number; events: PersistentEvent[] };
+  /** 忘掉、清除做完以后：把 WAL 写回主库并截断（删掉的字不再留在 -wal 里，监督审 f4387e6 R5）；做不成不报错。 */
+  checkpoint(): void;
 }
 
 /**

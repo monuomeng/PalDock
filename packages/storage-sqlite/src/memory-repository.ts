@@ -65,6 +65,14 @@ export class MemoryRepository implements MemoryStorePort {
     private readonly clock: Clock,
   ) {}
 
+  checkpoint(): void {
+    try {
+      this.db.all('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch {
+      // 有别的连接在读、内存库：做不成就算了，下次再做
+    }
+  }
+
   getItem(id: string): MemoryItemRecord | undefined {
     return this.db.get<MemoryItemRecord>(SQL.getItem, id);
   }

@@ -2022,7 +2022,7 @@ const memCalls = await page.evaluate(() => ({ calls: window.__memCalls, notice: 
 await page.evaluate(() => (window.paldock.request = window.__memOriginal));
 check(
   '项目页「记忆」：忘掉先问「忘掉了找不回来」（换版本时的备份里还有的写哪天自动清掉）再发；清掉第一步写清清什么、不清什么（含 PalDock 数据库备份那句），第二步项目名对上才能点，发出去的参数对，回执显示、对话框收起',
-  askForget.confirm?.includes('忘掉了找不回来') && /换版本时留的记忆库备份里还有，\d+ 月 \d+ 日自动清掉。/.test(askForget.confirm) && askForget.calls === 0 && memCalls.calls[0]?.name === 'memory.forget' && JSON.stringify(memCalls.calls[0].args) === '{"workspaceId":"w1","ids":["mm2"]}' &&
+  askForget.confirm?.includes('忘掉了找不回来') && askForget.confirm.includes('对话里的原话、已经发给助手的内容不清。') && clearSteps.first.all.includes('PalDock 记下的发给助手的内容里已经发过的也不清') && /换版本时留的记忆库备份里还有，\d+ 月 \d+ 日自动清掉。/.test(askForget.confirm) && askForget.calls === 0 && memCalls.calls[0]?.name === 'memory.forget' && JSON.stringify(memCalls.calls[0].args) === '{"workspaceId":"w1","ids":["mm2"]}' &&
     clearSteps.first.text?.startsWith('会清掉这个项目的全部记忆') && clearSteps.first.all.includes('换版本时留的记忆库备份里这个项目的文件一起删') && clearSteps.first.all.includes('可能还有当时排队等写的原文和候选') && clearSteps.first.go === true && clearSteps.wrong === true && clearSteps.right === false &&
     memCalls.calls[1]?.name === 'memory.clear' && memCalls.calls[1].args.confirmName === 'PalDock' && memCalls.notice === '清掉了这个项目的 4 条记忆。' && !memCalls.dialog,
   JSON.stringify({ askForget, clearSteps, memCalls }),

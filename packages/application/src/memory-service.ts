@@ -60,6 +60,7 @@ export async function waitAtMost<T>(work: Promise<T>, ms: number): Promise<{ lat
     clearTimeout(timer);
   }
 }
+const CLEAR_UNAVAILABLE = '项目记忆这会儿用不了';
 const PERSONAL_REFUSED = '个人空间不建项目记忆，要记进项目就到那个项目的对话里说。';
 /** 垫片这边的毛病（不是这一步本身的错）：留在队列里，下次再试。 */
 const TRANSIENT = new Set(['unavailable', 'timeout', 'crashed']);
@@ -334,7 +335,9 @@ export class MemoryService {
     }
     if (written.length === 0) {
       this.payReceipt(op.opId);
-      return this.finish(op, 'done', this.store.memory.removeItems(ids, true));
+      this.finish(op, 'done', this.store.memory.removeItems(ids, true));
+      this.store.memory.checkpoint();
+      return true;
     }
     const reply = await this.deps.engine.call('forget', { project: op.workspaceId, op_id: op.opId, mem_ids: written }, FORGET_MS);
     if (!reply.ok && TRANSIENT.has(reply.code)) return this.failed(op, reply.code);
@@ -344,7 +347,10 @@ export class MemoryService {
     const events = clean ? this.store.memory.removeItems(ids, true) : written.flatMap((id) => this.store.memory.setStatus(id, 'unclean').events);
     if (clean) this.payReceipt(op.opId);
     if (!clean) events.push(...this.store.memory.removeItems(ids.filter((id) => !written.includes(id)), true));
-    return this.finish(op, 'done', events);
+    this.finish(op, 'done', events);
+    // 删掉的字不留在 -wal 里（R5）。不开 secure_delete：排队时先落进主库、再写完再忘的那种情形量过，checkpoint 后主库里找不到
+    this.store.memory.checkpoint();
+    return true;
   }
 
   private finish(op: MemoryOpRecord, state: 'done' | 'dropped', events: PersistentEvent[]): true {
@@ -391,6 +397,7 @@ export class MemoryService {
       this.payReceipt(op);
       cleaned += ids.length;
     }
+    if (cleaned) this.store.memory.checkpoint();
     return cleaned;
   }
 
@@ -407,13 +414,16 @@ export class MemoryService {
   async clearProject(workspaceId: string): Promise<{ count: number } | { unavailable: string }> {
     if (!this.store.tasks.getWorkspace(workspaceId)) throw new CodedError('not_found', '项目已经不在了');
     if (memoryProjectOk(workspaceId)) {
+      // 这台电脑用不了记忆（页面上按钮也是灰的）：服务端也拒，不然只删了 PalDock 这边、引擎的文件没删（监督审 f4387e6 N2）
+      if (this.deps.engine.state().state === 'unavailable') return { unavailable: CLEAR_UNAVAILABLE };
       const reply = await this.deps.engine.call('drop', { project: workspaceId });
-      if (!reply.ok && this.deps.engine.state().state !== 'unavailable') return { unavailable: MEMORY_UNREADABLE };
+      if (!reply.ok) return { unavailable: MEMORY_UNREADABLE };
       // 换版本时留的备份里这个项目的文件一起删（V20）
       this.deps.engine.dropBackups(workspaceId);
     }
     const { count, events } = this.store.memory.removeWorkspace(workspaceId);
     this.publish(events);
+    this.store.memory.checkpoint();
     this.store.audit.append('user', 'memory.clear', workspaceId, `count:${count}`);
     return { count };
   }
