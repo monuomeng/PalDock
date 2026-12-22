@@ -28,6 +28,12 @@ export class BoardView {
     private readonly liveRecurring: (todoId: string) => TodoTriggerRecord | undefined,
   ) {}
 
+  /** 「记成待办」来的才带 origin（别的条目不多这个键）。 */
+  private origin(todoId: string): Pick<TodoBoardItem, 'origin'> {
+    const o = this.store.inspection.todoOrigin(todoId);
+    return o ? { origin: { title: o.title, url: o.url } } : {};
+  }
+
   item(t: TodoRecord, reasons: string[] = []): TodoBoardItem {
     const open = OPEN_TODO_STATUSES.includes(t.status);
     const remind = open ? this.nextRemind(t.id) : null;
@@ -57,6 +63,7 @@ export class BoardView {
       reasons,
       task: t.linkedTaskId ? this.task(t.linkedTaskId) : null,
       closedText: t.doneAt && !open ? `${whenText(new Date(t.doneAt), this.now)} ${t.status === 'done' ? '完成' : '取消'}` : null,
+      ...this.origin(t.id),
     };
   }
 

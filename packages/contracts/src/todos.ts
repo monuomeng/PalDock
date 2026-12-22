@@ -215,6 +215,11 @@ export interface TodoBoardItem {
   task: TodoBoardTask | null;
   /** 已完成那一栏：「12 月 18 日（周五）14:30 完成」。 */
   closedText: string | null;
+  /**
+   * 「记成待办」来的（P5 第三片）：外部标题（来自 GitHub，清过、截到 120 字）和核对过的网址。
+   * 只给人看；title 是宿主写的（只含类别和编号），给模型的地方只有 title。
+   */
+  origin?: { title: string; url: string | null };
 }
 
 /** 任务页反查到的待办：只有标题和状态，点了去待办页。 */

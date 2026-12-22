@@ -1,0 +1,536 @@
+import type {
+  BoardRow,
+  InspectColumn,
+  InspectionHitRecord,
+  InspectionSourceRecord,
+  InspectionWatch,
+  PersistentEvent,
+  ProjectStageValue,
+  ProjectSteward,
+  RecentItem,
+  RecentPage,
+  RuleView,
+  StewardBoard,
+  StewardHead,
+  StorePort,
+  TodoSource,
+  WaitingItem,
+  WatchRuleKind,
+  WatchRuleRecord,
+  WatchRuleSource,
+  WorkspaceRecord,
+} from '@paldock/contracts';
+import {
+  commitDays,
+  externalText,
+  handOverText,
+  HEALTH_TEXT,
+  HIT_KIND_TEXT,
+  hostTodoTitle,
+  isLocalDay,
+  localDate,
+  localCheckText,
+  milestoneText,
+  daysPast,
+  oneLine,
+  originKind,
+  parseWatchSentence,
+  RECENT_DAYS,
+  RECENT_NOTE,
+  repoLink,
+  RULE_SWITCH,
+  ruleText,
+  shortWhen,
+  STAGE_TEXT,
+  stageText,
+  type CommitLine,
+  type Evidence,
+  type RepoRef,
+} from '@paldock/domain';
+import { git } from './git.js';
+import type { InspectionService } from './inspection-service.js';
+import { HOST_SOURCE } from './stop-service.js';
+
+/**
+ * P5 第三片项目管家其余宿主侧（清单 /mnt/project-files/p5/p5-slice3-steward-list.md，监督审 2026-12-22）：
+ * 看板、项目页「近况」（阶段、健康和依据、里程碑、等跟进、带日期的近况）、关注规则、「记成待办」「交给助手看看」那段字、
+ * 对话里「替我盯着…」五句说法（零模型）。不叫模型，不投递：要叫他的只产出清单，卡片和飞书等接线。
+ * - 关注规则里 GitHub 那几类和巡检「看什么」的勾是同一个开关（记下的命中就是通知的命中）；本地那一类是规则独有的，上膛 / 卸掉。
+ * - 「记成待办」的标题宿主写（只含类别和编号），外部标题只放 todo_origins，给模型的地方不读。
+ */
+export interface StewardDeps {
+  store: StorePort;
+  inspection: Pick<InspectionService, 'health' | 'configure'>;
+  publish(events: PersistentEvent[]): void;
+  log(message: string): void;
+  /** 项目目录最近的提交，新的在前（最多 200 条）；读不到为 null。缺省跑 `git log`。 */
+  commits?(rootPath: string): Promise<CommitLine[] | null>;
+  now?: () => Date;
+}
+
+type Handled = { handled: false } | { handled: true; note: string };
+const NOT_HANDLED: Handled = { handled: false };
+export type StewardResult = { ok: boolean; text: string };
+
+/** 本地那一类规则要叫他的一次（投递等接线）。 */
+export interface WatchCall {
+  ruleId: string;
+  workspaceId: string;
+  text: string;
+}
+
+const DAY_MS = 86_400_000;
+const COMMIT_MAX = 200;
+/** git log 的结果每个项目在内存里留这么久（看板一开就是每个项目一次）。 */
+const COMMIT_CACHE_MS = 30_000;
+const RECENT_LIMIT = 20;
+/** 近况各来源最多取这么多条再合起来排。 */
+const SOURCE_LIMIT = 500;
+
+const STAGES: readonly ProjectStageValue[] = ['iterating', 'pre_release', 'released'];
+const SOURCE_TEXT: Record<WatchRuleSource, string> = { desk: '你在桌面说的', feishu: '你在飞书说的', telegram: '你在 Telegram 说的', page: '你在这里加的' };
+const RECENT_SOURCE_TEXT: Record<RecentItem['source'], string> = { github: '来自 GitHub', task: '任务事件', git: 'Git', local_check: '本地检查', you: '你改的' };
+
+export const NO_PROJECTS = '还没有项目。到项目页「添加项目」。';
+export const INSPECTION_OFF_TEXT = '这个项目的巡检还没打开，这句先没存。到项目页「巡检」打开以后再说一次，或者在那里直接勾。';
+export const WATCH_NOT_SAVED = '这句没存成关注规则。现在认的说法见项目页「关注规则」。';
+const NO_PROJECT = '没有这个项目。';
+const RULE_GONE = '这条关注规则已经不在了。';
+
+const isGithubKind = (kind: WatchRuleKind): kind is Exclude<WatchRuleKind, 'local_check'> => kind !== 'local_check';
+const sameLabel = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** 这条 GitHub 规则对应的勾开没开着。 */
+function switchIsOn(watch: InspectionWatch, kind: Exclude<WatchRuleKind, 'local_check'>, label: string | null): boolean {
+  if (kind === 'actions') return watch.actions;
+  if (kind === 'new_issue') return watch.issues;
+  if (kind === 'assigned') return watch.assigned;
+  return watch.urgentLabels.some((l) => sameLabel(l, label ?? ''));
+}
+
+/** 开或关这条 GitHub 规则对应的勾（标签类 = 加进或去掉要叫我的标签）。 */
+function withSwitch(watch: InspectionWatch, kind: Exclude<WatchRuleKind, 'local_check'>, label: string | null, on: boolean): InspectionWatch {
+  if (kind === 'actions') return { ...watch, actions: on };
+  if (kind === 'new_issue') return { ...watch, issues: on };
+  if (kind === 'assigned') return { ...watch, assigned: on };
+  const rest = watch.urgentLabels.filter((l) => !sameLabel(l, label ?? ''));
+  return { ...watch, urgentLabels: on ? [...rest, label ?? ''] : rest };
+}
+
+async function gitCommits(rootPath: string): Promise<CommitLine[] | null> {
+  try {
+    const out = await git(rootPath, ['log', `--max-count=${COMMIT_MAX}`, '--format=%H%x09%cI%x09%s'], 10_000);
+    return out
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const [sha = '', at = '', ...subject] = line.split('\t');
+        return { sha, at: new Date(at).toISOString(), subject: subject.join(' ') };
+      });
+  } catch {
+    return null;
+  }
+}
+
+const refOf = (src: InspectionSourceRecord | null): RepoRef | null => (src ? { owner: src.owner, repo: src.repo } : null);
+const kindWord = (hit: InspectionHitRecord) => (originKind(hit) === 'pr' ? 'PR' : 'issue');
+
+/** 近况里一条命中的那句话（外部文字进库前已清过）。 */
+function hitText(hit: InspectionHitRecord): string {
+  const sha = hit.headSha ? `，提交 ${hit.headSha.slice(0, 7)}` : '';
+  const base =
+    hit.kind === 'new_issue' || hit.kind === 'new_pr'
+      ? `${HIT_KIND_TEXT[hit.kind]} #${hit.number}：${hit.title}`
+      : hit.kind === 'assigned'
+        ? `指派给你：${kindWord(hit)} #${hit.number} ${hit.title}`
+        : `${hit.branch ?? ''} ${HIT_KIND_TEXT[hit.kind]}，工作流 ${hit.workflow ?? ''}${sha}`;
+  return hit.acknowledgedAt ? `${base}，你点了「知道了」` : base;
+}
+
+export class StewardService {
+  private readonly now: () => Date;
+  private readonly commitCache = new Map<string, { at: number; value: Promise<CommitLine[] | null> }>();
+
+  constructor(private readonly deps: StewardDeps) {
+    this.now = deps.now ?? (() => new Date());
+  }
+
+  private get store() {
+    return this.deps.store;
+  }
+
+  // ---- 看板和项目页 ----
+
+  /** 看板：每个项目一行（不列个人空间），阻塞、有风险、等跟进多的在前，再按名字。 */
+  async board(): Promise<StewardBoard> {
+    const projects = this.projects();
+    const rows: BoardRow[] = await Promise.all(projects.map(async (w) => ({ ...(await this.head(w)), waiting: this.waiting(w.id).length, inspect: this.inspectColumn(w.id) })));
+    const rank = (r: BoardRow) => (r.health === 'blocked' ? 0 : r.health === 'risk' ? 1 : 2);
+    rows.sort((a, b) => rank(a) - rank(b) || b.waiting - a.waiting || a.name.localeCompare(b.name, 'zh-CN'));
+    const count = (h: string) => rows.filter((r) => r.health === h).length;
+    const parts = [`${rows.length} 个项目`, count('blocked') ? `${count('blocked')} 个阻塞` : '', count('risk') ? `${count('risk')} 个有风险` : ''].filter(Boolean);
+    return { rows, summary: parts.join(' · '), empty: rows.length === 0 ? NO_PROJECTS : null };
+  }
+
+  /** 项目页「近况」「等跟进」「关注规则」；近况一页 20 条，「更早的」用 before 翻（只列最近 30 天）。 */
+  async project(workspaceId: string, page: { before?: string; limit?: number } = {}): Promise<ProjectSteward | null> {
+    const w = this.projectOf(workspaceId);
+    if (!w) return null;
+    return { ...(await this.head(w)), waiting: this.waiting(w.id), recent: await this.recent(w, page.before ?? null, page.limit ?? RECENT_LIMIT), rules: this.rules(w.id) };
+  }
+
+  /** 最新一次提交（给巡检服务算健康用，和近况共用一次 git 调用）。 */
+  async headCommit(rootPath: string): Promise<{ sha: string; at: string } | null> {
+    const first = (await this.commits(rootPath))?.[0];
+    return first ? { sha: first.sha, at: first.at } : null;
+  }
+
+  /** 改阶段：只能他改（接线时只接桌面）；记 audit_log，近况里出一条。 */
+  setStage(workspaceId: string, stage: ProjectStageValue): StewardResult {
+    if (!this.projectOf(workspaceId)) return { ok: false, text: NO_PROJECT };
+    if (!STAGES.includes(stage)) return { ok: false, text: '阶段只有迭代、待上线、已上线三种。' };
+    this.store.transaction(() => {
+      this.store.inspection.setStage(workspaceId, stage);
+      this.store.audit.append('user', 'project.stage', workspaceId, stage);
+    });
+    return { ok: true, text: stage === 'released' ? '阶段改成「已上线」了。还没有发布证据，看板上写「待确认上线」。' : `阶段改成「${STAGE_TEXT[stage]}」了。` };
+  }
+
+  /** 改下一个里程碑：名字 1 到 120 字、日期是本机日期；两个都空 = 清掉。记 audit_log。 */
+  setMilestone(workspaceId: string, title: string | null, on: string | null): StewardResult {
+    if (!this.projectOf(workspaceId)) return { ok: false, text: NO_PROJECT };
+    const name = title === null ? null : oneLine(title);
+    if (name === null && on === null) {
+      this.store.transaction(() => {
+        this.store.inspection.setMilestone(workspaceId, null, null);
+        this.store.audit.append('user', 'project.milestone', workspaceId, '');
+      });
+      return { ok: true, text: '下一个里程碑清掉了。' };
+    }
+    if (name === null || [...name].length < 1 || [...name].length > 120) return { ok: false, text: '里程碑的名字要 1 到 120 个字。' };
+    if (on === null || !isLocalDay(on)) return { ok: false, text: '里程碑的日期要写成 YYYY-MM-DD，并且有这一天。' };
+    this.store.transaction(() => {
+      this.store.inspection.setMilestone(workspaceId, name, on);
+      this.store.audit.append('user', 'project.milestone', workspaceId, `${on} ${name}`);
+    });
+    return { ok: true, text: `下一个里程碑：${milestoneText(name, on, this.now())}。` };
+  }
+
+  // ---- 命中 ----
+
+  /**
+   * 点「知道了」：「指派给你」那类这个编号的都点上（等跟进里不再列）；别的照巡检的规矩（检查线还红着就不再说）。
+   * 待办那类等跟进没有「知道了」，只有「去待办 ›」。
+   */
+  acknowledge(hitId: string): StewardResult {
+    const hit = this.store.inspection.hit(hitId);
+    if (!hit) return { ok: false, text: '这条命中已经不在了。' };
+    if (hit.assignedToMe && hit.number !== null && hit.kind !== 'check_failed' && hit.kind !== 'check_recovered') {
+      this.store.inspection.acknowledgeAssigned(hit.workspaceId, hit.number);
+      return { ok: true, text: '知道了，这条不再列在等跟进里。' };
+    }
+    this.store.inspection.acknowledgeHit(hitId);
+    return { ok: true, text: hit.kind === 'check_failed' ? '知道了，这条线还红着就不再说，恢复了说一次。' : '知道了。' };
+  }
+
+  /**
+   * 「记成待办」：建在命中所属的项目里，标题宿主写（只含类别和编号），外部标题只放 todo_origins。
+   * source 按他在哪点的写；同一条命中只建一条。
+   */
+  hitToTodo(hitId: string, source: TodoSource): StewardResult & { todoId?: string } {
+    const hit = this.store.inspection.hit(hitId);
+    if (!hit) return { ok: false, text: '这条命中已经不在了。' };
+    if (hit.kind === 'check_recovered') return { ok: false, text: '恢复了的不用记成待办。' };
+    const done = this.store.transaction(() => {
+      const had = this.store.inspection.originOfHit(hitId);
+      if (had) return { todoId: had.todoId, title: null, events: [] as PersistentEvent[] };
+      const ref = refOf(this.store.inspection.source(hit.workspaceId));
+      const title = hostTodoTitle(hit, ref);
+      const change = this.store.todos.create({ workspaceId: hit.workspaceId, title, source }, null);
+      this.store.inspection.addTodoOrigin({
+        todoId: change.record.id,
+        hitId,
+        kind: originKind(hit),
+        number: hit.number,
+        url: hit.url && ref ? repoLink(hit.url, ref) : null,
+        title: hit.title,
+      });
+      this.store.audit.append('user', 'todo.add', change.record.id, 'from_hit');
+      return { todoId: change.record.id, title, events: change.events };
+    });
+    this.deps.publish(done.events);
+    if (done.title === null) return { ok: true, todoId: done.todoId, text: '这条已经记成待办了。' };
+    return { ok: true, todoId: done.todoId, text: `记成待办了：「${done.title}」，在「${this.store.tasks.getWorkspace(hit.workspaceId)?.name ?? ''}」的待办里。` };
+  }
+
+  /**
+   * 「交给助手看看」：只拼字，不开轮次（纸面第 8 节）。line 是对话里你的那一行（宿主写，不带外部标题），
+   * prompt 是交给协调助手的那一段（外部文字放在「来自 GitHub 的资料」里）。
+   */
+  handOver(hitId: string): { line: string; prompt: string } | null {
+    const hit = this.store.inspection.hit(hitId);
+    const ref = hit && refOf(this.store.inspection.source(hit.workspaceId));
+    if (!hit || !ref) return null;
+    const what = originKind(hit) === 'check' ? HIT_KIND_TEXT[hit.kind] : `${HIT_KIND_TEXT[hit.kind]} #${hit.number}`;
+    return { line: `交给助手看看：${what}（${ref.owner}/${ref.repo}）`, prompt: handOverText(hit, ref) };
+  }
+
+  // ---- 关注规则 ----
+
+  rules(workspaceId: string): RuleView[] {
+    const src = this.store.inspection.source(workspaceId);
+    return this.store.inspection.rules(workspaceId).map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      label: r.label,
+      text: `替我盯着：${ruleText(r.kind, r.label)}`,
+      sourceText: `${SOURCE_TEXT[r.source]} · ${localDate(new Date(r.createdAt)).slice(5)}`,
+      paused: this.pausedOf(r, src),
+    }));
+  }
+
+  /**
+   * 加一条规则（对话里认出来的、项目页「加一条」的）。GitHub 那几类 = 开同一个勾并记下来源；
+   * 巡检没打开时不存、照实回，不替他打开巡检。本地那一类存下时上膛。同一类已经有了不重复建。
+   */
+  addRule(workspaceId: string, kind: WatchRuleKind, label: string | null, source: WatchRuleSource, messageId: number | null = null): StewardResult {
+    const w = this.projectOf(workspaceId);
+    if (!w) return { ok: false, text: NO_PROJECT };
+    const cleanLabel = kind === 'label' ? externalText(label ?? '') : null;
+    if (kind === 'label' && !cleanLabel) return { ok: false, text: '标签是空的。' };
+    const src = this.store.inspection.source(workspaceId);
+    if (isGithubKind(kind) && !src?.enabled) return { ok: false, text: INSPECTION_OFF_TEXT };
+    const { rule, created } = this.store.transaction(() => {
+      if (isGithubKind(kind)) this.deps.inspection.configure(workspaceId, { watch: withSwitch(src!.watch, kind, cleanLabel, true) });
+      const added = this.store.inspection.addRule({ workspaceId, kind, label: cleanLabel, source, sourceMessageId: messageId });
+      // 本地那一类原来暂停着：接着盯，重新上膛
+      if (!added.created && kind === 'local_check' && added.rule.paused) this.store.inspection.updateRule(added.rule.id, { paused: false, armed: true });
+      if (added.created) this.store.audit.append('user', 'watch_rule.add', added.rule.id, kind);
+      return added;
+    });
+    const head = created ? '记下了' : '这条关注规则已经有了';
+    const tail = isGithubKind(kind) ? `巡检那块的「${RULE_SWITCH[kind]}」是同一个开关，现在勾着。` : '';
+    return { ok: true, text: `${head}：「${w.name}」${ruleText(kind, rule.label)}。${tail}` };
+  }
+
+  /** 暂停或接着盯。GitHub 那几类 = 关或开对应的勾（接着盯要巡检开着）；本地那一类接着盯时重新上膛。 */
+  pauseRule(id: string, paused: boolean): StewardResult {
+    const rule = this.store.inspection.rule(id);
+    const w = rule && this.projectOf(rule.workspaceId);
+    if (!rule || !w) return { ok: false, text: RULE_GONE };
+    const what = `「${w.name}」${ruleText(rule.kind, rule.label)}`;
+    if (!isGithubKind(rule.kind)) {
+      this.store.inspection.updateRule(id, paused ? { paused: true } : { paused: false, armed: true });
+      return { ok: true, text: paused ? `暂停了：${what}。` : `接着盯：${what}。` };
+    }
+    const src = this.store.inspection.source(rule.workspaceId);
+    if (!paused && !src?.enabled) return { ok: false, text: '这个项目的巡检还没打开。到项目页「巡检」打开以后再接着盯。' };
+    if (src) this.deps.inspection.configure(rule.workspaceId, { watch: withSwitch(src.watch, rule.kind, rule.label, !paused) });
+    return { ok: true, text: paused ? `暂停了：${what}。巡检那块的「${RULE_SWITCH[rule.kind]}」也取消了勾。` : `接着盯：${what}。巡检那块的「${RULE_SWITCH[rule.kind]}」也勾上了。` };
+  }
+
+  /** 删掉。GitHub 那几类同时关掉对应的勾。 */
+  removeRule(id: string): StewardResult {
+    const rule = this.store.inspection.rule(id);
+    const w = rule && this.projectOf(rule.workspaceId);
+    if (!rule || !w) return { ok: false, text: RULE_GONE };
+    const kind = rule.kind;
+    const src = this.store.inspection.source(rule.workspaceId);
+    this.store.transaction(() => {
+      if (isGithubKind(kind) && src) this.deps.inspection.configure(rule.workspaceId, { watch: withSwitch(src.watch, kind, rule.label, false) });
+      this.store.inspection.removeRule(id);
+      this.store.audit.append('user', 'watch_rule.remove', id, kind);
+    });
+    const tail = isGithubKind(kind) && src ? `巡检那块的「${RULE_SWITCH[kind]}」也取消了勾。` : '';
+    return { ok: true, text: `删了：「${w.name}」${ruleText(kind, rule.label)}。${tail}` };
+  }
+
+  /**
+   * 这个项目记下了一次检查结果：本地那一类没暂停的规则，上着膛、没过就叫一次并卸掉，通过了再上膛。
+   * 连着失败只叫一次，恢复不叫。只产出要叫的清单（投递等接线）。
+   */
+  localCheckRecorded(workspaceId: string, exitCode: number): WatchCall[] {
+    const w = this.projectOf(workspaceId);
+    if (!w) return [];
+    return this.store.transaction(() => {
+      const calls: WatchCall[] = [];
+      for (const rule of this.store.inspection.localRules(workspaceId)) {
+        if (exitCode === 0) {
+          if (!rule.armed) this.store.inspection.updateRule(rule.id, { armed: true });
+          continue;
+        }
+        if (!rule.armed) continue;
+        this.store.inspection.updateRule(rule.id, { armed: false });
+        calls.push({ ruleId: rule.id, workspaceId, text: `「${w.name}」本地检查没过（退出码 ${exitCode}）。你说过检查再失败就叫你。` });
+      }
+      return calls;
+    });
+  }
+
+  /**
+   * 对话里的「替我盯着…」（零模型）：谁说的才算和待办拦截同一套（外部客户端、任务群里的话不认；群里别人的话到不了这里）。
+   * 整句对上五句之一、项目名和已有项目完全一样（或省略，用这段对话所在的项目；个人空间里省略不认）才存，回执原样写存下的。
+   * 以「替我盯着」开头但没认出来的：照旧交给协调助手，宿主在对话里加一行说明。
+   */
+  intercept(sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number): Handled {
+    if (source !== null || taskId !== null) return NOT_HANDLED;
+    const parsed = parseWatchSentence(text);
+    if (parsed === 'other') return NOT_HANDLED;
+    const session = this.store.coordinator.getMainSession(sessionId);
+    const here = session && this.store.tasks.getWorkspace(session.workspaceId);
+    if (!here) return NOT_HANDLED;
+    // 对话接着群、这句是在桌面上说的：回执只留在桌面（和待办拦截一样）
+    const deskOnly = by === 'desktop' && this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group';
+    const target = parsed && this.targetOf(parsed.project, here);
+    if (!parsed || !target) {
+      this.reply(sessionId, WATCH_NOT_SAVED, deskOnly);
+      return NOT_HANDLED;
+    }
+    const from: WatchRuleSource = by === 'feishu' || by === 'telegram' ? by : 'desk';
+    const result = this.addRule(target.id, parsed.kind, parsed.label, from, messageId);
+    this.reply(sessionId, result.text, deskOnly);
+    return { handled: true, note: result.ok ? '宿主记下了关注规则' : '宿主回了关注规则没存的原因' };
+  }
+
+  // ---- 里面的 ----
+
+  private projects(): WorkspaceRecord[] {
+    return this.store.tasks.listWorkspaces().filter((w) => w.kind !== 'personal');
+  }
+
+  private projectOf(workspaceId: string): WorkspaceRecord | null {
+    const w = this.store.tasks.getWorkspace(workspaceId);
+    return w && w.kind !== 'personal' ? w : null;
+  }
+
+  /** 说的项目名：和已有项目的名字完全一样（同名的不止一个不认）；省略时用对话所在的项目，个人空间里省略不认。 */
+  private targetOf(name: string | null, here: WorkspaceRecord): WorkspaceRecord | null {
+    if (name === null) return here.kind === 'personal' ? null : here;
+    const same = this.projects().filter((w) => w.name === name);
+    return same.length === 1 ? same[0]! : null;
+  }
+
+  private reply(sessionId: string, text: string, deskOnly: boolean): void {
+    const change = deskOnly ? this.store.messages.append(sessionId, 'system', text, null, null, null, 'paldock') : this.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE);
+    this.deps.publish(change.events);
+  }
+
+  private commits(rootPath: string): Promise<CommitLine[] | null> {
+    const at = this.now().getTime();
+    const hit = this.commitCache.get(rootPath);
+    if (hit && at - hit.at < COMMIT_CACHE_MS) return hit.value;
+    const value = (this.deps.commits ?? gitCommits)(rootPath).catch(() => null);
+    this.commitCache.set(rootPath, { at, value });
+    return value;
+  }
+
+  private async head(w: WorkspaceRecord): Promise<StewardHead> {
+    const now = this.now();
+    const status = this.store.inspection.status(w.id);
+    const stage = status?.stage ?? 'iterating';
+    const view = await this.deps.inspection.health(w.id);
+    const title = status?.milestoneTitle ?? null;
+    const on = status?.milestoneOn ?? null;
+    return {
+      workspaceId: w.id,
+      name: w.name,
+      stage,
+      stageText: stageText(stage, false),
+      stageNote: stage === 'released' ? '没有发布证据' : null,
+      health: view.health,
+      healthText: HEALTH_TEXT[view.health],
+      basis: view.basis ? { kind: view.basis.kind, at: view.basis.at, atText: shortWhen(view.basis.at, now), text: this.basisText(view.basis), ref: view.basis.ref } : null,
+      recovered: view.recovered,
+      milestone: title && on ? { title, on, text: milestoneText(title, on, now), daysPast: daysPast(on, now) } : null,
+    };
+  }
+
+  private basisText(e: Evidence): string {
+    if (e.kind === 'commit') return `提交 ${e.text}`;
+    if (e.kind === 'stage') return `你把阶段改成「${STAGE_TEXT[e.text as ProjectStageValue] ?? e.text}」`;
+    if (e.kind === 'check') return `Actions：${e.text}`;
+    return e.text;
+  }
+
+  /** 等跟进：等你确认、等别人的待办（只有「去待办 ›」），指派给你、没点知道了、还开着的命中；按起的时刻排。 */
+  private waiting(workspaceId: string): WaitingItem[] {
+    const now = this.now();
+    const todos: WaitingItem[] = this.store.todos
+      .openOf(workspaceId)
+      .filter((t) => t.status === 'waiting_confirm' || t.status === 'waiting_others')
+      .map((t) => {
+        const origin = this.store.inspection.todoOrigin(t.id);
+        return {
+          kind: t.status === 'waiting_confirm' ? 'todo_confirm' : 'todo_others',
+          todoId: t.id,
+          label: t.status === 'waiting_confirm' ? '等你确认' : '等别人',
+          since: t.updatedAt,
+          sinceText: shortWhen(t.updatedAt, now),
+          text: origin?.title ?? t.title,
+          waitingOn: t.waitingOn,
+          fromGithub: origin !== null,
+        };
+      });
+    const hits: WaitingItem[] = this.store.inspection.waitingHits(workspaceId).map((h) => ({
+      kind: 'assigned',
+      hitId: h.id,
+      label: '指派给你（来自 GitHub）',
+      since: h.createdAt,
+      sinceText: shortWhen(h.createdAt, now),
+      text: `${kindWord(h)} #${h.number} ${h.title}`,
+      url: h.url,
+      fromGithub: true,
+    }));
+    return [...todos, ...hits].sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
+  }
+
+  /** 看板巡检那一列（纸面第 9 节：恢复那次算一条，写「恢复」，24 小时后回「〈时刻〉 无新」）。 */
+  private inspectColumn(workspaceId: string): InspectColumn {
+    const now = this.now();
+    const src = this.store.inspection.source(workspaceId);
+    if (!src) return { state: 'none', text: '没接' };
+    if (!src.enabled) return src.lastResult === 'not_found' ? { state: 'stopped', text: '读不到，已停' } : { state: 'off', text: '关着' };
+    if (src.lastResult === 'token_missing') return { state: 'token_missing', text: '令牌读不到' };
+    if (src.lastResult === 'unauthorized') return { state: 'unauthorized', text: '令牌不能用' };
+    if (src.limitedUntil && Date.parse(src.limitedUntil) > now.getTime()) return { state: 'limited', text: `限了次数，${shortWhen(src.limitedUntil, now)} 恢复` };
+    if (src.lastResult === 'failed') return { state: 'failed', text: '上次没查成' };
+    if (!src.lastCheckedAt) return { state: 'pending', text: '第一次查排在后面' };
+    const at = shortWhen(src.lastCheckedAt, now);
+    const recent = this.store.inspection.hitsSince(workspaceId, new Date(now.getTime() - DAY_MS).toISOString(), SOURCE_LIMIT);
+    const round = recent.filter((h) => h.roundAt === src.lastCheckedAt && h.kind !== 'check_recovered');
+    if (round.length > 0) return { state: 'hits', text: `${at} ${round.length} 条` };
+    const recovered = recent.find((h) => h.kind === 'check_recovered');
+    if (recovered) return { state: 'recovered', text: `${shortWhen(recovered.roundAt, now)} 恢复` };
+    return { state: 'quiet', text: `${at} 无新` };
+  }
+
+  /** GitHub 那几类的暂停看勾（巡检关着也算暂停）；本地那一类看规则自己的。 */
+  private pausedOf(rule: WatchRuleRecord, src: InspectionSourceRecord | null): boolean {
+    if (!isGithubKind(rule.kind)) return rule.paused;
+    return !src?.enabled || !switchIsOn(src.watch, rule.kind, rule.label);
+  }
+
+  /** 带日期的近况：命中、做成和没做成的任务、本地检查、按天合起来的提交、他改的阶段和里程碑；只列最近 30 天。 */
+  private async recent(w: WorkspaceRecord, before: string | null, limit: number): Promise<RecentPage> {
+    const now = this.now();
+    const since = new Date(now.getTime() - RECENT_DAYS * DAY_MS).toISOString();
+    const item = (at: string, text: string, source: RecentItem['source'], ref: string | null): RecentItem => ({ at, atText: shortWhen(at, now), text, source, sourceText: RECENT_SOURCE_TEXT[source], ref });
+    const all: RecentItem[] = [
+      ...this.store.inspection.hitsSince(w.id, since, SOURCE_LIMIT).map((h) => item(h.createdAt, hitText(h), 'github', h.id)),
+      ...this.store.inspection
+        .endedTasksSince(w.id, since, SOURCE_LIMIT)
+        .map((t) => item(t.at, `任务「${externalText(t.title)}」${t.status === 'succeeded' ? '完成' : '没做成'}`, 'task', t.taskId)),
+      ...this.store.inspection.checksSince(w.id, since, SOURCE_LIMIT).map((c) => item(c.at, localCheckText(c.exitCode), 'local_check', c.runId)),
+      ...commitDays(((await this.commits(w.rootPath)) ?? []).filter((c) => c.at >= since)).map((d) => item(d.at, d.text, 'git', d.sha)),
+      ...this.store.audit.ofTarget('user', ['project.stage', 'project.milestone'], w.id, since, SOURCE_LIMIT).map((a) => item(a.at, this.changeText(a.action, a.result), 'you', null)),
+    ];
+    const older = all.filter((i) => before === null || Date.parse(i.at) < Date.parse(before)).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    return { items: older.slice(0, limit), more: older.length > limit, note: RECENT_NOTE };
+  }
+
+  private changeText(action: string, result: string): string {
+    if (action === 'project.stage') return `你把阶段改成「${STAGE_TEXT[result as ProjectStageValue] ?? result}」`;
+    if (!result) return '你清掉了下一个里程碑';
+    return `你把下一个里程碑改成「${result.slice(5, 10)} ${result.slice(11)}」`;
+  }
+}
