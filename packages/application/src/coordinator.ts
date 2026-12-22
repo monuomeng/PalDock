@@ -1239,6 +1239,25 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     );
   }
 
+  /**
+   * 「交给助手看看」（P5 第三片，监督答复四）：对话里只记宿主写的那一行（系统消息），资料那一段只放进这次唤醒的摘要（任务事件），
+   * 所以这一轮不是你本人说的话：要你亲口说才放行的（待办了结、文字确认计划、偏好）一律按不是算。
+   * 没给对话就用这个项目的第一个主对话；对话不是这个项目的、项目没有主对话返回 null。
+   */
+  handOver(workspaceId: string, sessionId: string | null, line: string, prompt: string): string | null {
+    const { store } = this;
+    const session = sessionId ? store.coordinator.getMainSession(sessionId) : store.coordinator.mainSessions(workspaceId)[0];
+    if (!session || session.workspaceId !== workspaceId || session.lane !== 'chat') return null;
+    const events = store.transaction(() => {
+      const message = store.messages.append(session.sessionId, 'system', line, null, null, HOST_SOURCE);
+      const wake = store.coordinator.addWake({ sessionId: session.sessionId, trigger: 'task_event', dedupeKey: `handover:${message.record.id}`, summary: prompt });
+      return [...message.events, ...(wake?.events ?? [])];
+    });
+    this.deps.publish(events);
+    this.schedule(session.sessionId);
+    return session.sessionId;
+  }
+
   /** notify_user：先在桌面，没人看时由渠道按审批升级规则外发。返回编号。 */
   notify(runId: string, message: string, question: boolean): { noticeId: number; ref: string } {
     const session = this.mainSessionOfRun(runId);

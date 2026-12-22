@@ -17,6 +17,7 @@ import { P2_DEFAULTS, type DesktopPresence, type P2Limits } from '@paldock/domai
 import type { CoordinatorService } from '../coordinator.js';
 import type { DeliveryService } from '../delivery.js';
 import type { HostedProcessService } from '../hosted-processes.js';
+import type { StewardService } from '../steward-service.js';
 import type { PlanService } from '../plan-service.js';
 import type { StopService } from '../stop-service.js';
 import type { TaskService } from '../task-service.js';
@@ -78,6 +79,8 @@ export interface ChannelServiceDeps {
   stop?: () => StopService | undefined;
   /** 托管进程（AU-14）：/stop 名字。 */
   hosted?: () => HostedProcessService | undefined;
+  /** 项目管家（P5 第三片）：巡检单聊卡片上的按钮。 */
+  steward?: () => StewardService | undefined;
   /** 回执卡片看执行器进度（AU-15）；缺省时照旧回「收到，已交给协调助手」。 */
   supervisor?: ReceiptSupervisor;
 }
@@ -130,6 +133,7 @@ export class ChannelService {
       ...(deps.delivery ? { delivery: deps.delivery } : {}),
       ...(deps.stop ? { stop: deps.stop } : {}),
       ...(deps.hosted ? { hosted: deps.hosted } : {}),
+      ...(deps.steward ? { steward: deps.steward } : {}),
       ...(this.receipts ? { receipts: this.receipts } : {}),
       reply: send,
     });
@@ -215,6 +219,17 @@ export class ChannelService {
     const target = pickPhone(this.notifier.escalationTargets(), from);
     if (!target) return false;
     this.send(target, card, subject);
+    return true;
+  }
+
+  /**
+   * 巡检「叫你」那一档（P5 第三片）：只发一个单聊（最近用过的），卡片在选定单聊以后现拼（按钮令牌属于那个单聊）。
+   * 只进 outbox，不写任何对话的消息。没有可发的返回 false。
+   */
+  toWatchPhone(build: (conversationId: string) => Card, subject: string): boolean {
+    const target = pickPhone(this.notifier.escalationTargets(), undefined);
+    if (!target) return false;
+    this.send(target, build(target.id), subject);
     return true;
   }
 

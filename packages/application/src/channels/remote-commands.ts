@@ -18,6 +18,7 @@ import type { DeliveryService } from '../delivery.js';
 import type { HostedProcessService } from '../hosted-processes.js';
 import type { CoordinatorService } from '../coordinator.js';
 import type { PlanService } from '../plan-service.js';
+import type { StewardService } from '../steward-service.js';
 import { isStopIntent, type StopService } from '../stop-service.js';
 import { personalSpaceOf } from '../personal-space.js';
 import type { CreateTaskInput, TaskService } from '../task-service.js';
@@ -66,6 +67,8 @@ export interface RemoteCommandsDeps {
   delivery?: () => DeliveryService | undefined;
   /** 停止任务（P4-21）：/cancel 确认后走 StopService（收尾清单发回原对话）；缺省时直接取消。 */
   stop?: () => StopService | undefined;
+  /** 项目管家（P5 第三片）：巡检单聊卡片上的「知道了」「记成待办」「去 GitHub ›」。 */
+  steward?: () => StewardService | undefined;
   /** 托管进程（AU-14）：/stop 名字 停掉一个在运行的进程。 */
   hosted?: () => HostedProcessService | undefined;
   /** 交给协调助手的一句话回一张原地更新的回执（AU-15）；缺省时照旧回「收到，已交给协调助手」。 */
@@ -733,7 +736,28 @@ export class RemoteCommands implements InboundHandler {
         await approvals.decideByButton(questionId!, action.targetVersion!, kind, ref, ctx.conversation.provider);
         return;
       }
+      case 'watch_ack':
+      case 'watch_todo':
+      case 'watch_link':
+        return this.watchAction(ctx, action);
     }
+  }
+
+  /**
+   * 巡检单聊卡片（P5 第三片）：「知道了」「记成待办」走和桌面同一套方法（待办的来源记这个渠道，不经协调助手）；
+   * 「去 GitHub ›」回网址（点的时候再核一次是这个仓库的）。回执是宿主写的，不带外部标题。
+   */
+  private watchAction(ctx: InboundContext, action: ChannelActionRecord): void {
+    const steward = this.deps.steward?.();
+    if (!steward) throw new CodedError('unavailable', '项目管家没有启用');
+    const hitId = action.payload!;
+    if (action.kind === 'watch_link') {
+      const link = steward.hitLink(hitId);
+      this.say(ctx, link ? notice('去 GitHub', link) : notice('这条没有能打开的网址了'));
+      return;
+    }
+    const result = action.kind === 'watch_ack' ? steward.acknowledge(hitId) : steward.hitToTodo(hitId, ctx.conversation.provider);
+    this.say(ctx, result.ok ? notice(result.text) : warning('没有完成', result.text));
   }
 
   /**

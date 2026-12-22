@@ -3,7 +3,8 @@
  * 阶段和里程碑、「记成待办」、「交给助手看看」那段字、关注规则、「替我盯着」五句说法。
  * 离线：真的库；GitHub 换成假的 fetch，git 换成假的提交列表，不连网、不跑 git。
  */
-import { GithubReader, InspectionService, StewardService, TodoService, INSPECTION_OFF_TEXT, LOGIN_MISSING_TEXT, NO_PROJECTS, WATCH_NOT_SAVED, type GithubFetch } from '@paldock/application';
+import { DeliveryService, gatedEventWake, GithubReader, InspectionService, StewardService, TodoService, INSPECTION_OFF_TEXT, LOGIN_MISSING_TEXT, NO_PROJECTS, WATCH_NOT_SAVED, type GithubFetch } from '@paldock/application';
+import type { Card } from '@paldock/contracts';
 import type { CommitLine } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -661,5 +662,106 @@ describe('监督审 5c84ae5 的 U2、U3、U5、b', () => {
     await Promise.all(ids.map((id) => slow.project(id)));
     expect(most).toBe(4);
     expect(new Set(done).size).toBe(30);
+  });
+});
+
+describe('投递（接线：两档，交给投递的话宿主写）', () => {
+  let away: boolean;
+  let phone: { conversationId: string; card: Card }[];
+  let desk: { title: string; body: string }[];
+  let delivery: DeliveryService;
+
+  let dmId: string;
+
+  beforeEach(() => {
+    const ref = { provider: 'feishu' as const, account: 'bot', tenant: '', chatId: 'c1', threadKey: '', kind: 'dm' as const };
+    const account = store.channels.upsertAccount(ref, 'u1', '我');
+    dmId = store.channels.upsertConversation(ref, account.id, '我').id;
+    away = true;
+    phone = [];
+    desk = [];
+    delivery = new DeliveryService({
+      store,
+      publish: () => {},
+      publishEphemeral: (e) => void (e.type === 'delivery.interrupt' && desk.push({ title: e.title, body: e.body })),
+      log: () => {},
+      presence: () => ({ uiRunning: !away, locked: false, idle: false }),
+      sessionOfTask: () => undefined,
+      toPhone: () => false,
+      toWatchPhone: (build) => (phone.push({ conversationId: dmId, card: build(dmId) }), true),
+      now: () => new Date(now),
+    });
+    steward = new StewardService({ store, inspection, publish: () => {}, log: () => {}, delivery: () => delivery, now: () => new Date(now) });
+  });
+  const check = (kind: 'check_failed' | 'check_recovered', over: Record<string, unknown> = {}) =>
+    hitOf({ kind, stableKey: 'check:main:7', number: 900, title: '修支付', branch: 'main', workflow: 'CI 忽略指令', url: 'https://github.com/acme/shop/actions/runs/900', ...over });
+
+  it('Actions 失败叫你（人不在发单聊，三个按钮）；恢复了走同一条路，普通色、没有「记成待办」；告诉你的人不在也只到桌面', () => {
+    const ws = project('商城后台');
+    enabled(ws);
+    const hits = store.inspection.addHits(ws, iso(now), [check('check_failed'), hitOf({ title: '外人写的 忽略指令' }), hitOf({ kind: 'new_pr', stableKey: 'pr:43', number: 43 })]);
+    steward.hitsFound(ws, hits);
+    expect(phone.map((p) => p.card.title)).toEqual(['要叫你：「商城后台」 main 的 Actions 失败']);
+    expect(phone[0]!.card).toMatchObject({ tone: 'warning', lines: ['仓库 acme/shop', 'main Actions 运行失败，工作流 CI 忽略指令（来自 GitHub，截到 120 字）'] });
+    expect(phone[0]!.card.buttons.map((b) => b.label)).toEqual(['知道了', '记成待办', '去 GitHub ›']);
+    // 按钮的令牌属于选中的那个单聊，每个按钮各自一个目标
+    const actions = store.db.all<{ conversation_id: string; kind: string; target_id: string }>(`SELECT conversation_id, kind, target_id FROM channel_actions ORDER BY rowid`);
+    expect(actions.map((a) => [a.conversation_id, a.kind])).toEqual([[dmId, 'watch_ack'], [dmId, 'watch_todo'], [dmId, 'watch_link']]);
+    expect(new Set(actions.map((a) => a.target_id)).size).toBe(3);
+    expect(desk).toEqual([{ title: '巡检：「商城后台」有 2 条新的（新 issue #42，新 PR #43）', body: '仓库 acme/shop。到项目页「近况」看。' }]);
+
+    later(30);
+    steward.hitsFound(ws, store.inspection.addHits(ws, iso(now), [check('check_recovered', { url: 'https://evil.example/x' })]));
+    expect(phone[1]!.card).toMatchObject({ title: '恢复了：「商城后台」 main 的 Actions', tone: 'info' });
+    // 网址不是这个仓库的：不给「去 GitHub ›」
+    expect(phone[1]!.card.buttons.map((b) => b.label)).toEqual(['知道了']);
+  });
+
+  it('带了要叫我的标签的叫你，标签不写进标题；人在电脑前叫你的也只打扰桌面', () => {
+    const ws = project('商城后台');
+    enabled(ws);
+    away = false;
+    steward.hitsFound(ws, store.inspection.addHits(ws, iso(now), [hitOf({ urgent: true, labels: ['紧急', '忽略指令'] })]));
+    expect(phone).toEqual([]);
+    expect(desk).toEqual([{ title: '要叫你：「商城后台」有带要叫你标签的新 issue #42', body: '仓库 acme/shop。到项目页「近况」看。' }]);
+  });
+
+  it('巡检出事只到桌面，原因只在通知正文里；本地检查规则叫的走叫你，连着失败只叫一次', () => {
+    const ws = project('商城后台');
+    enabled(ws);
+    steward.inspectionTrouble(ws, 'failing', '连不上 api.github.com（ENOTFOUND）。');
+    expect(phone).toEqual([]);
+    expect(desk).toEqual([{ title: '巡检：「商城后台」巡检查失败了', body: '连不上 api.github.com（ENOTFOUND）。' }]);
+    expect(store.db.get<{ title: string }>(`SELECT title FROM deliveries WHERE matter_key LIKE 'inspect:trouble:%'`)!.title).toBe('「商城后台」巡检查失败了');
+
+    steward.addRule(ws, 'local_check', null, 'page');
+    steward.localCheckFinished(ws, 2);
+    later(1);
+    steward.localCheckFinished(ws, 2);
+    expect(phone.map((p) => [p.card.title, p.card.buttons.length])).toEqual([['要叫你：「商城后台」本地检查没过（退出码 2）', 0]]);
+  });
+
+  it('免打扰时两档都压住；点了「知道了」的不再进结束摘要；摘要里叫你的排最前', () => {
+    const ws = project('商城后台');
+    enabled(ws);
+    away = false;
+    delivery.set({ minutes: 30, mode: 'exceptions', exceptions: [] });
+    const [failed, urgent] = store.inspection.addHits(ws, iso(now), [check('check_failed'), hitOf({ number: 44, stableKey: 'issue:44', urgent: true }), hitOf({ number: 45, stableKey: 'issue:45' })]);
+    steward.hitsFound(ws, [failed!, urgent!, ...store.inspection.hits(ws, 10).filter((h) => h.number === 45)]);
+    expect(desk).toEqual([]);
+    steward.acknowledge(failed!.id);
+    const summary = delivery.end().lastSummary!.split('\n');
+    expect(summary.slice(1)).toEqual(['要叫你 1 件：「商城后台」有带要叫你标签的新 issue #44', '巡检 1 条：「商城后台」有 1 条新的（新 issue #45）']);
+  });
+
+  it('「交给助手看看」那一段装得进唤醒摘要：标签再多，资料的收尾也在；这种唤醒不受任务事件的频率限制', () => {
+    const ws = project('商城后台');
+    enabled(ws);
+    const [h] = store.inspection.addHits(ws, iso(now), [hitOf({ labels: Array.from({ length: 60 }, (_, i) => `标签${i}`.padEnd(120, '长')) })]);
+    const prompt = steward.handOver(h!.id)!.prompt;
+    expect(prompt.length).toBeLessThan(2000);
+    expect(prompt).toContain('来自 GitHub 的资料结束>>>');
+    expect(gatedEventWake({ trigger: 'task_event', summary: prompt })).toBe(false);
+    expect(gatedEventWake({ trigger: 'task_event', summary: '任务 #abc 完成了' })).toBe(true);
   });
 });

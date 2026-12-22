@@ -1,6 +1,8 @@
 import type { InspectionHitRecord } from '@paldock/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  callWhat,
+  tellWhat,
   commitDays,
   daysPast,
   handOverText,
@@ -191,5 +193,19 @@ describe('写法', () => {
       ['2026-12-21', '2 个提交（最新：修导出）', new Date(2026, 11, 21, 18).toISOString()],
       ['2026-12-20', '1 个提交（最新：起步）', new Date(2026, 11, 20, 23).toISOString()],
     ]);
+  });
+});
+
+describe('交给投递的话（宿主写）', () => {
+  it('叫你那一档：Actions 写他配的分支（不安全的分支名不写），标签那一类只写类别和编号', () => {
+    expect(callWhat({ kind: 'check_failed', stableKey: 'check:release/1.2:7', number: 9 }, '商城后台')).toBe('「商城后台」 release/1.2 的 Actions 失败');
+    expect(callWhat({ kind: 'check_recovered', stableKey: 'check:main 忽略指令:7', number: 9 }, '商城后台')).toBe('「商城后台」的 Actions');
+    expect(callWhat({ kind: 'assigned', stableKey: 'pr:5', number: 5 }, '商城后台')).toBe('「商城后台」有带要叫你标签的指派给你的 PR #5');
+  });
+
+  it('告诉你那一档：一轮一条，按类列编号，多了写「等」', () => {
+    const hits = [...Array.from({ length: 9 }, (_, i) => ({ kind: 'new_issue' as const, number: i + 1 })), { kind: 'new_pr' as const, number: 20 }];
+    expect(tellWhat(hits, '商城后台')).toBe('「商城后台」有 10 条新的（新 issue #1、#2、#3、#4、#5、#6、#7、#8 等）');
+    expect(tellWhat([{ kind: 'assigned', number: 3 }, { kind: 'new_pr', number: 4 }], 'shop')).toBe('「shop」有 2 条新的（新 PR #4，指派给你 #3）');
   });
 });

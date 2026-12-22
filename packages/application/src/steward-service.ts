@@ -1,5 +1,6 @@
 import type {
   BoardRow,
+  Card,
   InspectColumn,
   InspectionHitRecord,
   InspectionSourceRecord,
@@ -21,6 +22,7 @@ import type {
   WorkspaceRecord,
 } from '@paldock/contracts';
 import {
+  callWhat,
   commitDays,
   externalText,
   handOverText,
@@ -45,18 +47,20 @@ import {
   shortWhen,
   STAGE_TEXT,
   stageText,
+  tellWhat,
   type CommitLine,
   type Evidence,
   type RepoRef,
 } from '@paldock/domain';
+import { CALL_KEY, INSPECT_KEY, type DeliveryService } from './delivery.js';
 import { git } from './git.js';
-import type { InspectionService } from './inspection-service.js';
+import type { InspectionService, TroubleKind } from './inspection-service.js';
 import { HOST_SOURCE } from './stop-service.js';
 
 /**
  * P5 第三片项目管家其余宿主侧（清单 /mnt/project-files/p5/p5-slice3-steward-list.md，监督审 2026-12-22）：
  * 看板、项目页「近况」（阶段、健康和依据、里程碑、等跟进、带日期的近况）、关注规则、「记成待办」「交给助手看看」那段字、
- * 对话里「替我盯着…」五句说法（零模型）。不叫模型，不投递：要叫他的只产出清单，卡片和飞书等接线。
+ * 对话里「替我盯着…」五句说法（零模型），巡检命中和本地检查规则的投递（两档：叫你 / 告诉你）。不叫模型。
  * - 关注规则里 GitHub 那几类和巡检「看什么」的勾是同一个开关（记下的命中就是通知的命中）；本地那一类是规则独有的，上膛 / 卸掉。
  * - 「记成待办」的标题宿主写（只含类别和编号），外部标题只放 todo_origins，给模型的地方不读。
  */
@@ -67,6 +71,8 @@ export interface StewardDeps {
   log(message: string): void;
   /** 项目目录最近的提交，新的在前（最多 200 条）；读不到为 null。缺省跑 `git log`。 */
   commits?(rootPath: string): Promise<CommitLine[] | null>;
+  /** 投递（接线后才有）：巡检命中、巡检出事、本地检查规则叫的交给它。 */
+  delivery?: () => Pick<DeliveryService, 'watch' | 'acknowledge'> | undefined;
   now?: () => Date;
 }
 
@@ -82,6 +88,15 @@ export interface WatchCall {
 }
 
 const DAY_MS = 86_400_000;
+/** 单聊卡片上按钮的有效期。 */
+const WATCH_ACTION_TTL_MS = 3 * DAY_MS;
+/** 桌面通知的正文（宿主写）：外部标题只在项目页看。 */
+const SEE_PAGE = '到项目页「近况」看。';
+const TROUBLE_TEXT: Record<TroubleKind, string> = { failing: '巡检查失败了', recovered: '巡检恢复了', stopped: '巡检停了', token: '巡检的令牌用不了' };
+/** 一条命中投到哪一档（监督答复一）：Actions 失败和带了要叫你标签的叫你，恢复了走同一条路，别的告诉你。 */
+const tierOf = (hit: InspectionHitRecord): 'call' | 'recovered' | 'tell' => (hit.kind === 'check_recovered' ? 'recovered' : hit.kind === 'check_failed' || hit.urgent ? 'call' : 'tell');
+/** 命中在投递里的事项键（「知道了」要按它把投递也点上）。 */
+const hitMatterKey = (hit: InspectionHitRecord) => `${tierOf(hit) === 'call' ? CALL_KEY : INSPECT_KEY}hit:${hit.id}`;
 const COMMIT_MAX = 200;
 /** git log 的结果每个项目在内存里留这么久（看板一开就是每个项目一次）。 */
 const COMMIT_CACHE_MS = 30_000;
@@ -243,6 +258,8 @@ export class StewardService {
   acknowledge(hitId: string): StewardResult {
     const hit = this.store.inspection.hit(hitId);
     if (!hit) return { ok: false, text: '这条命中已经不在了。' };
+    // 投递那件也点上：免打扰结束的摘要里不再列
+    this.deps.delivery?.()?.acknowledge(hitMatterKey(hit));
     if (hit.assignedToMe && hit.number !== null && hit.kind !== 'check_failed' && hit.kind !== 'check_recovered') {
       this.store.inspection.acknowledgeAssigned(hit.workspaceId, hit.number);
       return { ok: true, text: '知道了，这条不再列在等跟进里。' };
@@ -285,12 +302,12 @@ export class StewardService {
    * 「交给助手看看」：只拼字，不开轮次（纸面第 8 节）。line 是对话里你的那一行（宿主写，不带外部标题），
    * prompt 是交给协调助手的那一段（外部文字放在「来自 GitHub 的资料」里）。
    */
-  handOver(hitId: string): { line: string; prompt: string } | null {
+  handOver(hitId: string): { workspaceId: string; line: string; prompt: string } | null {
     const hit = this.store.inspection.hit(hitId);
     const ref = hit && refOf(this.store.inspection.source(hit.workspaceId));
     if (!hit || !ref) return null;
     const what = originKind(hit) === 'check' ? HIT_KIND_TEXT[hit.kind] : `${HIT_KIND_TEXT[hit.kind]} #${hit.number}`;
-    return { line: `交给助手看看：${what}（${ref.owner}/${ref.repo}）`, prompt: handOverText(hit, ref) };
+    return { workspaceId: hit.workspaceId, line: `交给助手看看：${what}（${ref.owner}/${ref.repo}）`, prompt: handOverText(hit, ref) };
   }
 
   // ---- 关注规则 ----
@@ -388,6 +405,93 @@ export class StewardService {
       }
       return calls;
     });
+  }
+
+  // ---- 投递（监督答复一、二：交给投递的标题正文全部宿主写，外部文字只在桌面卡片、单聊卡片、项目页） ----
+
+  /**
+   * 一轮巡检的命中：「叫你」的（Actions 失败、带了要叫你的标签）和「恢复了」的每条单独一件，只打扰一端；
+   * 「告诉你」的（新 issue、新 PR、指派给你）一轮合成一件，只打扰桌面。
+   */
+  hitsFound(workspaceId: string, hits: readonly InspectionHitRecord[]): void {
+    const w = this.projectOf(workspaceId);
+    const delivery = this.deps.delivery?.();
+    if (!w || !delivery || hits.length === 0) return;
+    const ref = refOf(this.store.inspection.source(workspaceId));
+    const body = `${ref ? `仓库 ${ref.owner}/${ref.repo}。` : ''}${SEE_PAGE}`;
+    const tells = hits.filter((h) => tierOf(h) === 'tell');
+    for (const hit of hits) {
+      const tier = tierOf(hit);
+      if (tier === 'tell') continue;
+      delivery.watch({ key: hitMatterKey(hit), tier, workspaceId, what: callWhat(hit, w.name), body }, (conversationId) => this.phoneCard(hit, w, ref, conversationId));
+    }
+    if (tells.length > 0) delivery.watch({ key: `${INSPECT_KEY}round:${workspaceId}:${tells[0]!.roundAt}`, tier: 'tell', workspaceId, what: tellWhat(tells, w.name), body });
+  }
+
+  /** 巡检出事（第一次失败、恢复、读不到停了、令牌用不了）：一件一条，只打扰桌面。原因只进桌面通知的正文，不进摘要。 */
+  inspectionTrouble(workspaceId: string, kind: TroubleKind, reason: string): void {
+    const w = this.projectOf(workspaceId);
+    const delivery = this.deps.delivery?.();
+    if (!w || !delivery) return;
+    const key = `${INSPECT_KEY}trouble:${workspaceId}:${kind}:${this.now().toISOString()}`;
+    delivery.watch({ key, tier: 'trouble', workspaceId, what: `「${w.name}」${TROUBLE_TEXT[kind]}`, body: reason || SEE_PAGE });
+  }
+
+  /** 记下了一条运行结果（run.result_collected）：有检查退出码的交给本地那一类规则，要叫的交给投递。 */
+  onEvents(events: readonly PersistentEvent[]): void {
+    for (const event of events) {
+      if (event.type !== 'run.result_collected') continue;
+      const exitCode = this.store.runs.getResult(event.aggregateId)?.checkExitCode;
+      const run = exitCode === null || exitCode === undefined ? undefined : this.store.runs.getRun(event.aggregateId);
+      const subtask = run && this.store.tasks.getSubtask(run.subtaskId);
+      const task = subtask && this.store.tasks.getTask(subtask.taskId);
+      if (task) this.localCheckFinished(task.workspaceId, exitCode!);
+    }
+  }
+
+  /** 本地检查有了结果：规则要叫的每条一件「叫你」（没有外部文字，单聊卡片也只有宿主的话）。 */
+  localCheckFinished(workspaceId: string, exitCode: number): void {
+    const calls = this.localCheckRecorded(workspaceId, exitCode);
+    const delivery = this.deps.delivery?.();
+    const w = this.projectOf(workspaceId);
+    if (!delivery || !w) return;
+    for (const call of calls) {
+      const what = `「${w.name}」本地检查没过（退出码 ${exitCode}）`;
+      const card: Card = { title: `要叫你：${what}`, tone: 'warning', lines: [call.text], buttons: [] };
+      delivery.watch({ key: `${CALL_KEY}rule:${call.ruleId}:${this.now().toISOString()}`, tier: 'call', workspaceId, what, body: call.text }, () => card);
+    }
+  }
+
+  /**
+   * 发到单聊的卡片（只进 outbox，不进对话）：宿主的标题，外部那一行（清过、截到 120 字）标「来自 GitHub」。
+   * 按钮只有「知道了」「记成待办」「去 GitHub ›」（不给「交给助手看看」，手机上点了就花一次模型）；恢复了的不给「记成待办」，
+   * 网址没过 repoLink 的不给「去 GitHub ›」。每个按钮各自一个目标，点了一个不作废别的。
+   */
+  private phoneCard(hit: InspectionHitRecord, w: WorkspaceRecord, ref: RepoRef | null, conversationId: string): Card {
+    const tier = tierOf(hit);
+    const button = (label: string, kind: 'watch_ack' | 'watch_todo' | 'watch_link', style: 'primary' | 'default' = 'default') => ({
+      label,
+      style,
+      token: this.store.channels.createAction({ conversationId, kind, targetId: `${kind}:${hit.id}@${conversationId}`, payload: hit.id, ttlMs: WATCH_ACTION_TTL_MS }).token,
+    });
+    const link = ref && hit.url ? repoLink(hit.url, ref) : null;
+    return {
+      title: `${tier === 'recovered' ? '恢复了：' : '要叫你：'}${callWhat(hit, w.name)}`,
+      tone: tier === 'recovered' ? 'info' : 'warning',
+      lines: [...(ref ? [`仓库 ${ref.owner}/${ref.repo}`] : []), `${hitText(hit)}（来自 GitHub，截到 120 字）`],
+      buttons: [
+        button('知道了', 'watch_ack', 'primary'),
+        ...(tier === 'recovered' ? [] : [button('记成待办', 'watch_todo')]),
+        ...(link ? [button('去 GitHub ›', 'watch_link')] : []),
+      ],
+    };
+  }
+
+  /** 单聊卡片上的「去 GitHub ›」：回这条命中的网址（点的时候再核一次是这个仓库的）。 */
+  hitLink(hitId: string): string | null {
+    const hit = this.store.inspection.hit(hitId);
+    const ref = hit && refOf(this.store.inspection.source(hit.workspaceId));
+    return hit?.url && ref ? repoLink(hit.url, ref) : null;
   }
 
   /**

@@ -28,6 +28,11 @@ export interface DeliveryDeps {
    * 缺省时退回 toPhone。
    */
   toOnePhone?(card: Card, subject: string, origin: string | null): boolean;
+  /**
+   * 巡检「叫你」那一档的出口（P5 第三片）：只发一个绑定的单聊，卡片按选中的那个单聊现拼（按钮的令牌属于那个单聊）。
+   * 没有可发的返回 false。缺省时不发单聊，只打扰桌面。
+   */
+  toWatchPhone?(build: (conversationId: string) => Card, subject: string): boolean;
   now?: () => Date;
   /** 检查免打扰是否到点的间隔（缺省 30 秒）。 */
   tickMs?: number;
@@ -40,6 +45,28 @@ export interface FocusInput {
   mode: FocusMode;
   exceptions: ({ kind: 'all' } | { kind: 'workspace' | 'task'; id: string })[];
 }
+
+/**
+ * 巡检和关注规则要告诉你的一件事（P5 第三片，监督答复一）：
+ * - call「叫你」：标题「要叫你：…」，警示色，只打扰一端（桌面在用打扰桌面，不在就发一个单聊）；
+ * - recovered「恢复了」：和失败走同一条路，普通色；
+ * - tell「告诉你」、trouble「巡检出事」：只打扰桌面。
+ * what 进投递记录和免打扰结束的摘要（摘要会经 set_focus 交给协调助手），body 是桌面通知的正文：两样都要宿主写，不带外部文字。
+ */
+export interface WatchMatter {
+  /** 「叫你」那一档以 CALL_KEY 开头，别的几档以 INSPECT_KEY 开头。 */
+  key: string;
+  tier: 'call' | 'recovered' | 'tell' | 'trouble';
+  workspaceId: string;
+  what: string;
+  body: string;
+}
+
+const WATCH_HEAD: Record<WatchMatter['tier'], string> = { call: '要叫你：', recovered: '恢复了：', tell: '巡检：', trouble: '巡检：' };
+/** 「叫你」那一档的事项键前缀：摘要里单列一行，排最前。 */
+export const CALL_KEY = 'call:';
+/** 巡检别的几档（告诉你、恢复了、出事）的事项键前缀。 */
+export const INSPECT_KEY = 'inspect:';
 
 interface MatterInput {
   key: string;
@@ -486,6 +513,31 @@ export class DeliveryService {
     return 'desktop';
   }
 
+  /**
+   * 巡检和关注规则的一件事（P5 第三片）：按结果类走免打扰（压住的进结束摘要，「叫你」的排最前），不破免打扰；
+   * 「叫你」「恢复了」只打扰一端，人不在电脑前发一个单聊（phoneCard 按那个单聊拼，可以带外部文字，只进出口不进对话）；
+   * 「告诉你」「出事」只打扰桌面。返回这次怎么处理的。
+   */
+  watch(m: WatchMatter, phoneCard?: (conversationId: string) => Card): 'desktop' | 'channel' | 'held' | 'skipped' {
+    // 摘要里「叫你」的单列一行（行头已经说了是要叫你的），恢复了的在巡检那一行里，要带上「恢复了」
+    const recorded = m.tier === 'recovered' ? `${WATCH_HEAD.recovered}${m.what}` : m.what;
+    const record = this.store.focus.track({ matterKey: m.key, class: 'result', workspaceId: m.workspaceId, taskId: null, sessionId: null, title: recorded });
+    if (record.acknowledgedAt || record.resolvedAt || !interruptsLeft(record.interrupts, false)) return 'skipped';
+    const decision = mayInterrupt(this.focusFor(m.workspaceId), { class: 'result', workspaceId: m.workspaceId, taskId: null }, this.now().getTime());
+    if (!decision.interrupt) return this.store.focus.markHeld(m.key), 'held';
+    const presence = this.deps.presence();
+    const away = presence.locked || presence.idle || !presence.uiRunning;
+    const outward = (m.tier === 'call' || m.tier === 'recovered') && phoneCard && this.deps.toWatchPhone;
+    if (away && outward && this.deps.toWatchPhone!(phoneCard!, `delivery:${m.key}`)) {
+      this.store.focus.recordInterrupt(m.key, 'channel', decision.why);
+      return 'channel';
+    }
+    this.store.focus.recordInterrupt(m.key, 'desktop', decision.why);
+    const title = `${WATCH_HEAD[m.tier]}${m.what}`;
+    this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: m.key, title, body: m.body, why: decision.why, sessionId: null, taskId: null, sensitive: presence.locked });
+    return 'desktop';
+  }
+
   private consider(m: MatterInput): void {
     const record = this.store.focus.track({ matterKey: m.key, class: m.class, workspaceId: m.workspaceId, taskId: m.taskId, sessionId: m.sessionId, title: m.body });
     if (record.acknowledgedAt || record.resolvedAt || !interruptsLeft(record.interrupts, false)) return;
@@ -516,16 +568,20 @@ export class DeliveryService {
     const waiting = held.filter((d) => d.class === 'decision' && !d.resolvedAt && !d.matterKey.startsWith('expired:'));
     const blocked = held.filter((d) => d.class === 'blocker' && !d.resolvedAt);
     const reminders = held.filter((d) => isReminder(d) && !d.resolvedAt);
+    const calls = held.filter((d) => d.matterKey.startsWith(CALL_KEY) && !d.resolvedAt);
+    const inspected = held.filter((d) => d.matterKey.startsWith(INSPECT_KEY) && !d.resolvedAt);
     // 只算这段期间因例外打断过的（why 会从上次留下来）
     const broke = fromIso === null ? [] : this.store.focus.touchedSince(fromIso).filter((d) => d.why !== null && d.lastInterruptAt !== null && d.lastInterruptAt >= fromIso);
     const lines = [head];
+    if (calls.length) lines.push(`要叫你 ${calls.length} 件：${list(calls)}`);
     if (done.length) lines.push(`完成了 ${done.length} 个任务：${list(done)}`);
     if (waiting.length) lines.push(`在等你 ${waiting.length} 件：${list(waiting)}（在原对话里直接回复就行）`);
     if (blocked.length) lines.push(`卡住了 ${blocked.length} 个：${list(blocked)}`);
     if (reminders.length) lines.push(`到点的提醒 ${reminders.length} 条：${list(reminders)}`);
     if (expired.length) lines.push(`期间过期 ${expired.length} 个审批（已自动拒绝，需要的话让协调助手重新发起）：${list(expired)}`);
+    if (inspected.length) lines.push(`巡检 ${inspected.length} 条：${list(inspected)}`);
     if (broke.length) lines.push(`例外打断了你 ${broke.length} 件事：${list(broke)}`);
-    const shown = done.length + waiting.length + blocked.length + reminders.length + expired.length;
+    const shown = calls.length + done.length + waiting.length + blocked.length + reminders.length + expired.length + inspected.length;
     if (lines.length === 1) lines.push('期间没有需要你知道的事。');
     return { text: lines.join('\n'), held: shown };
   }

@@ -170,6 +170,10 @@ export const CHANNEL_ACTION_KINDS = [
    */
   'node_rework',
   'node_abandon',
+  /** 巡检「叫你」单聊卡片上的「知道了」「记成待办」「去 GitHub ›」（P5 第三片，只在单聊）：目标是命中编号。 */
+  'watch_ack',
+  'watch_todo',
+  'watch_link',
 ] as const;
 export const ChannelActionKind = z.enum(CHANNEL_ACTION_KINDS);
 export type ChannelActionKind = z.infer<typeof ChannelActionKind>;
