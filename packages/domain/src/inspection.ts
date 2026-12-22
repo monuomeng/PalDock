@@ -58,11 +58,24 @@ export function parseGithubRemote(url: string): RepoRef | null {
 /** 外部文字：去控制字符、零宽和方向字符，压成一行，截到 120 字（按字符，不切半个字）。 */
 export const externalText = (text: string): string => [...oneLine(text)].slice(0, EXTERNAL_TEXT_MAX).join('');
 
-/** 只有 `https://github.com/<这个仓库>/…` 开头的网址才显示成链接（X13），别的返回 null。 */
+/**
+ * 只有这个仓库 `https://github.com/<owner>/<repo>/…` 下的网址才显示成链接（X13），别的返回 null。
+ * 按 URL 解析：解析后的 href 要和原文一字不差（`../`、`%2e%2e`、反斜杠这些会被浏览器改写的写法都不算），
+ * 主机是 github.com、不带用户信息，路径前两段对上这个仓库（GitHub 的 owner 和 repo 不分大小写，按小写比）。
+ */
 export function repoLink(url: string, ref: RepoRef): string | null {
-  const head = `https://github.com/${ref.owner}/${ref.repo}/`;
-  return url.startsWith(head) && !/[\s\p{Cc}\p{Cf}]/u.test(url) ? url : null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const head = `/${ref.owner}/${ref.repo}/`.toLowerCase();
+  return parsed.href === url && parsed.origin === 'https://github.com' && !parsed.username && !parsed.password && parsed.pathname.toLowerCase().startsWith(head) ? url : null;
 }
+
+/** 时刻先后按解析出来的毫秒比（同一秒带不带毫秒、带不带时区写法不同都不会比错）。 */
+export const isLaterThan = (a: string, b: string): boolean => Date.parse(a) > Date.parse(b);
 
 /** 一个项目一次巡检的请求数：issue 一次，加每个盯着的分支的 Actions 运行各一次（X5，不算翻页）。 */
 export const requestsPerRound = (branches: number): number => 1 + branches;
@@ -126,8 +139,9 @@ export interface IssueHit {
 const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 /**
- * 和上次看到的比，按定死的规则出命中：
- * - 新 issue / 新 PR：上次没见过，并且是打开巡检以后才建的（第一次读到的都当底子，X8；后来被更新才出现的旧条目不算新）。
+ * 和上次看到的比，按定死的规则出命中（只出还开着的条目；关着的照记下）：
+ * - 新 issue / 新 PR：上次没见过，并且是打底以后才建的（第一次读到的都当底子，X8；后来被更新才出现的旧条目不算新）。
+ *   打底时刻取 GitHub 响应的 Date 头，不用本机的钟。
  * - 指派给我：以前见过、那时不是指派给他，现在是；新条目指派给他时记在 assignedToMe 上，不另出一条。
  *   打开前就有、底子里没读到的旧条目（翻页上限外）这次第一次出现时只记下，不出「指派给我」：宁可漏一次，不报错一次。
  * baseline 为真时只记下，不出命中。返回的 seen 是要写回的。
@@ -139,10 +153,10 @@ export function issueHits(items: readonly IssueSnap[], seen: ReadonlyMap<number,
   for (const item of items) {
     const assignedToMe = watch.login !== null && item.assignees.some((a) => sameName(a, watch.login!));
     next.push({ number: item.number, assignedToMe });
-    if (baseline) continue;
+    if (baseline || item.state !== 'open') continue;
     const before = seen.get(item.number);
     const urgent = item.labels.some((l) => urgentSet.includes(l.toLowerCase()));
-    if (!before && item.createdAt > baselineAt) {
+    if (!before && isLaterThan(item.createdAt, baselineAt)) {
       const wanted = item.isPr ? watch.prs : watch.issues;
       if (wanted) hits.push({ kind: item.isPr ? 'new_pr' : 'new_issue', item, assignedToMe: watch.assigned && assignedToMe, urgent });
       else if (watch.assigned && assignedToMe) hits.push({ kind: 'assigned', item, assignedToMe, urgent });
@@ -163,6 +177,8 @@ export interface RunSnap {
   status: string;
   conclusion: string | null;
   createdAt: string;
+  /** 重跑同一次运行编号不变，结论和这个时刻会变。 */
+  updatedAt: string;
   headSha: string;
   url: string;
 }
@@ -171,13 +187,13 @@ export interface RunSnap {
 const RED = new Set(['failure', 'timed_out', 'startup_failure']);
 const counts = (run: RunSnap) => run.status === 'completed' && (run.conclusion === 'success' || RED.has(run.conclusion ?? ''));
 
-/** 每个工作流在这个分支上已结束、算数的运行里最新的一次（按建立时间，再按编号）。 */
+/** 每个工作流在这个分支上已结束、算数的运行里编号最大的一次（运行编号只增不减）。 */
 export function latestCounted(runs: readonly RunSnap[]): RunSnap[] {
   const latest = new Map<number, RunSnap>();
   for (const run of runs) {
     if (!counts(run)) continue;
     const had = latest.get(run.workflowId);
-    if (!had || run.createdAt > had.createdAt || (run.createdAt === had.createdAt && run.id > had.id)) latest.set(run.workflowId, run);
+    if (!had || run.id > had.id) latest.set(run.workflowId, run);
   }
   return [...latest.values()];
 }
@@ -193,15 +209,17 @@ export type LineSay = 'failed' | 'recovered' | null;
 
 /**
  * 一条线（仓库、分支、工作流）的状态机：绿变红说一次；红着不重复说（点没点「知道了」都不说）；
- * 红变绿说一次「恢复了」（点过「知道了」的也说）。第一次读到（底子）只记下。
- * 打开巡检以后才第一次出现的工作流，第一次就是红的也说一次。同一次运行再读到不算变化。
+ * 红变绿说一次「恢复了」（点过「知道了」的也说）。底子那一次一律不说，状态照记（X8）。
+ * 底子以后才第一次出现的工作流，第一次就是红的说一次。
+ * 重跑：同一个运行编号结论变了算变化；比记下的编号更早的运行（重跑期间回头取到的）不动这条线。
  */
 export function lineStep(prev: LineState | undefined, run: RunSnap, baseline: boolean): { next: LineState; say: LineSay } {
   const state = RED.has(run.conclusion ?? '') ? 'red' : 'green';
-  if (prev && prev.lastRunId === run.id) return { next: prev, say: null };
+  if (prev && (run.id < prev.lastRunId || (run.id === prev.lastRunId && prev.state === state))) return { next: prev, say: null };
   if (!prev) return { next: { state, lastRunId: run.id, acknowledged: false }, say: !baseline && state === 'red' ? 'failed' : null };
   if (prev.state === state) return { next: { ...prev, lastRunId: run.id }, say: null };
-  return { next: { state, lastRunId: run.id, acknowledged: false }, say: state === 'red' ? 'failed' : 'recovered' };
+  const say = baseline ? null : state === 'red' ? 'failed' : 'recovered';
+  return { next: { state, lastRunId: run.id, acknowledged: false }, say };
 }
 
 // ---- 阶段、健康和依据 ----
@@ -249,14 +267,14 @@ export interface HealthView {
  * 6 否则正常：依据是最新的证据；它若是「恢复了」且已超过 24 小时，换成最新的一条别的证据。
  */
 export function healthOf(evidence: readonly Evidence[], now: Date): HealthView {
-  const ordered = [...evidence].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const ordered = [...evidence].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const current = new Map<string, Evidence>();
   const recoveries = new Set<Evidence>();
   for (const e of ordered) {
     if (e.signal === 'good' && current.get(e.line)?.signal === 'bad') recoveries.add(e);
     current.set(e.line, e);
   }
-  const lines = [...current.values()].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  const lines = [...current.values()].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   const first = (signal: Evidence['signal']) => lines.find((e) => e.signal === signal);
   const blocked = first('blocked');
   if (blocked) return { health: 'blocked', basis: blocked, recovered: false };

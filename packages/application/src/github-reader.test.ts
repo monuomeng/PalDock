@@ -107,9 +107,9 @@ describe('GitHub 读取器（X3–X6）', () => {
 
   it('太大、不是 JSON、断网、超时都是失败；报错里没有令牌', async () => {
     const big = new GithubReader({ fetch: async () => json({ default_branch: 'x'.repeat(2000) }), maxBytes: 1000 });
-    expect(await big.repo(REF, null)).toMatchObject({ ok: false, kind: 'failed', reason: '返回的内容太大或不是 JSON。' });
+    expect(await big.repo(REF, null)).toMatchObject({ ok: false, kind: 'failed', reason: '返回的内容太大。' });
     const notJson = new GithubReader({ fetch: async () => new Response('<html>', { status: 200 }) });
-    expect(await notJson.repo(REF, null)).toMatchObject({ ok: false, kind: 'failed' });
+    expect(await notJson.repo(REF, null)).toMatchObject({ ok: false, kind: 'failed', reason: '返回的不是 JSON。' });
     const down = new GithubReader({ fetch: async () => Promise.reject(new Error('connect ECONNREFUSED Bearer ghp_abcdefabcdefabcdefabcdef1234')) });
     const r = await down.repo(REF, 'ghp_abcdefabcdefabcdefabcdef1234');
     expect(r).toMatchObject({ ok: false, kind: 'failed', requests: 1 });
@@ -118,19 +118,72 @@ describe('GitHub 读取器（X3–X6）', () => {
     expect(await slow.repo(REF, null)).toMatchObject({ ok: false, kind: 'failed', reason: '连不上 GitHub：超时了' });
   });
 
+  it('响应体读到一半断了、一直不结束：回失败，次数照算，不卡住（监督审 Y6）', async () => {
+    const broken = new GithubReader({
+      fetch: async () =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(new TextEncoder().encode('{"default_branch":'));
+              c.error(new Error('socket hang up'));
+            },
+          }),
+          { status: 200 },
+        ),
+    });
+    expect(await broken.repo(REF, null)).toMatchObject({ ok: false, kind: 'failed', requests: 1, reason: '返回的内容读到一半断了：socket hang up' });
+    // 假 fetch 不理超时信号，响应体永远不结束：读取器自己守超时
+    const stuck = new GithubReader({
+      timeoutMs: 30,
+      fetch: async () =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(new TextEncoder().encode('{'));
+            },
+          }),
+          { status: 200 },
+        ),
+    });
+    expect(await stuck.repo(REF, null)).toMatchObject({ ok: false, kind: 'failed', requests: 1, reason: '读返回的内容超时了。' });
+  });
+
+  it('401 是令牌不能用；Date 头带回来；每个请求先要许可，不许就停（翻页、重定向都要）', async () => {
+    const denied = fakeGithub({ '/repos/acme/shop': () => new Response('{}', { status: 401 }) });
+    expect(await denied.reader.repo(REF, 'tok')).toMatchObject({ ok: false, kind: 'unauthorized' });
+    const dated = fakeGithub({ '/repos/acme/shop': () => json({ default_branch: 'main' }, { date: 'Tue, 22 Dec 2026 07:00:00 GMT' }) });
+    expect(await dated.reader.repo(REF, null)).toMatchObject({ ok: true, date: '2026-12-22T07:00:00.000Z' });
+
+    const page = `${ISSUES}&page=2`;
+    let left = 1;
+    const asked: number[] = [];
+    const permit = () => (asked.push(left), left-- > 0);
+    const paged = fakeGithub({ [ISSUES]: () => json([issue(1)], { link: `<https://api.github.com${page}>; rel="next"` }), [page]: () => json([issue(2)]) });
+    expect(await paged.reader.issues(REF, '2026-12-22T00:00:00Z', null, null, permit)).toMatchObject({ ok: false, kind: 'budget', requests: 1 });
+    expect(paged.sent).toHaveLength(1);
+    expect(asked).toHaveLength(2);
+    left = 1;
+    const hop = fakeGithub({
+      '/repos/acme/shop': () => new Response(null, { status: 301, headers: { location: 'https://api.github.com/repositories/9' } }),
+      '/repositories/9': () => json({ default_branch: 'trunk' }),
+    });
+    expect(await hop.reader.repo(REF, null, permit)).toMatchObject({ ok: false, kind: 'budget', requests: 1, moved: true });
+    expect(hop.sent).toHaveLength(1);
+  });
+
   it('Actions 运行：字段逐个验，多出来的不要', async () => {
     const { sent, reader } = fakeGithub({
       '/repos/acme/shop/actions/runs?branch=main&per_page=20': () =>
         json({
           total_count: 2,
           workflow_runs: [
-            { id: 11, workflow_id: 3, name: 'CI', head_branch: 'main', status: 'completed', conclusion: 'failure', created_at: '2026-12-22T13:55:00Z', head_sha: '3f2a1c9', html_url: 'https://github.com/acme/shop/actions/runs/11', actor: { login: 'x' } },
+            { id: 11, workflow_id: 3, name: 'CI', head_branch: 'main', status: 'completed', conclusion: 'failure', created_at: '2026-12-22T13:55:00Z', updated_at: '2026-12-22T14:05:00Z', head_sha: '3f2a1c9', html_url: 'https://github.com/acme/shop/actions/runs/11', actor: { login: 'x' } },
             { id: 12, workflow_id: 3, status: 'completed', conclusion: 5, created_at: 'x', head_sha: 'y', html_url: 'z' },
           ],
         }),
     });
     const r = await reader.runs(REF, 'main', null, null);
-    expect(r.ok && r.data).toEqual([{ id: 11, workflowId: 3, workflowName: 'CI', branch: 'main', status: 'completed', conclusion: 'failure', createdAt: '2026-12-22T13:55:00Z', headSha: '3f2a1c9', url: 'https://github.com/acme/shop/actions/runs/11' }]);
+    expect(r.ok && r.data).toEqual([{ id: 11, workflowId: 3, workflowName: 'CI', branch: 'main', status: 'completed', conclusion: 'failure', createdAt: '2026-12-22T13:55:00Z', updatedAt: '2026-12-22T14:05:00Z', headSha: '3f2a1c9', url: 'https://github.com/acme/shop/actions/runs/11' }]);
     expect(sent).toHaveLength(1);
   });
 });

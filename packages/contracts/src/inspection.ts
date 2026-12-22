@@ -23,7 +23,11 @@ export interface InspectionWatch {
   urgentLabels: string[];
 }
 
-export type InspectionResult = 'ok' | 'not_found' | 'limited' | 'failed';
+/**
+ * 上次查的结果：not_found 读不到（巡检已停）、limited 限了次数、budget 这一小时的次数用完了（不算故障）、
+ * unauthorized 令牌不能用（停到他换令牌）、token_missing 凭据库里读不到令牌（不发请求）、failed 别的失败。
+ */
+export type InspectionResult = 'ok' | 'not_found' | 'limited' | 'budget' | 'unauthorized' | 'token_missing' | 'failed';
 
 export interface InspectionSourceRecord {
   workspaceId: string;
@@ -41,8 +45,10 @@ export interface InspectionSourceRecord {
   credential: string | null;
   /** 他的 GitHub 用户名（「指派给我」用，X12）。 */
   login: string | null;
-  /** 打底的时刻；为空 = 下一次是底子（X8）。 */
+  /** issue 打底的时刻（GitHub 的钟）；为空 = 下一次 issue 是底子（X8）。改了用户名或「指派给我」也清空（Y12）。 */
   baselineAt: string | null;
+  /** 已经打过底的分支；不在里面的分支下一次读当这个分支的底子（Y2）。 */
+  baselinedBranches: string[];
   issuesSince: string | null;
   issuesEtag: string | null;
   lastCheckedAt: string | null;
@@ -116,6 +122,10 @@ export interface InspectionStorePort {
   saveLine(line: InspectionLineRecord): void;
   addHits(workspaceId: string, roundAt: string, hits: readonly NewInspectionHit[]): InspectionHitRecord[];
   hits(workspaceId: string, limit: number): InspectionHitRecord[];
+  /** 换了仓库：清掉这个项目见过的编号和检查线（Y7）。 */
+  clearRepoState(workspaceId: string): void;
+  /** 项目本地的几样证据（监督定的读法 4）。 */
+  localEvidence(workspaceId: string): LocalEvidence;
   /** 点「知道了」：检查失败那条线还红着就不再说。 */
   acknowledgeHit(id: string): InspectionHitRecord | null;
 
@@ -124,4 +134,14 @@ export interface InspectionStorePort {
   /** 从 since 起不带令牌一共发了几个请求。 */
   unauthRequestsSince(since: string): number;
   pruneRequests(before: string): void;
+}
+
+/**
+ * 项目本地的证据：最近一次有检查退出码的运行（run_results.check_exit_code，0 好、非 0 坏）、
+ * 现在处在 blocked 的子任务（各一条线，离开 blocked 就没有）、最近一个做成的任务（只算有动静）。
+ */
+export interface LocalEvidence {
+  lastCheck: { runId: string; exitCode: number; at: string } | null;
+  blocked: { subtaskId: string; at: string }[];
+  lastDoneTask: { taskId: string; at: string } | null;
 }

@@ -31,6 +31,7 @@ interface FakeRun {
   status: string;
   conclusion: string | null;
   created_at: string;
+  updated_at: string;
   head_sha: string;
   html_url: string;
 }
@@ -40,32 +41,59 @@ class FakeGithub {
   issues: FakeIssue[] = [];
   runs: FakeRun[] = [];
   repoStatus = 200;
+  /** issue 接口回这个状态（不是 200 时）。 */
+  issuesStatus = 200;
+  /** 认得的仓库（owner/repo）。 */
+  repos = new Set(['acme/shop']);
+  /** 他电脑的钟比 GitHub 快多少毫秒（GitHub 的钟 = now - skew）。 */
+  skew = 0;
   /** 下一个请求回这个（一次性）。 */
   next: (() => Response) | null = null;
+  /** 每个请求先等这个（模拟慢的网络）。 */
+  gate: Promise<void> | null = null;
   readonly sent: { url: string; auth: string | undefined }[] = [];
   readonly fetch: GithubFetch = async (url, init) => {
     this.sent.push({ url, auth: init.headers.authorization });
     const once = this.next;
     this.next = null;
     if (once) return once();
+    if (this.gate) await this.gate;
     const path = new URL(url).pathname;
     const query = new URL(url).searchParams;
-    const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'x-ratelimit-remaining': '50', 'x-ratelimit-reset': String(Math.floor(now / 1000) + 3600), etag: '"e"' } });
-    if (path === '/repos/acme/shop') return this.repoStatus === 200 ? ok({ default_branch: 'main', private: false }) : new Response('{}', { status: this.repoStatus });
-    if (path === '/repos/acme/shop/issues') {
+    const headers = { 'x-ratelimit-remaining': '50', 'x-ratelimit-reset': String(Math.floor(now / 1000) + 3600), etag: '"e"', date: new Date(now - this.skew).toUTCString() };
+    const ok = (body: unknown, extra: Record<string, string> = {}) => new Response(JSON.stringify(body), { status: 200, headers: { ...headers, ...extra } });
+    const m = /^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/.exec(path);
+    if (!m || !this.repos.has(`${m[1]}/${m[2]}`)) return new Response('{}', { status: 404 });
+    const rest = m[3] ?? '';
+    if (rest === '') return this.repoStatus === 200 ? ok({ default_branch: this.defaultBranch, private: false }) : new Response('{}', { status: this.repoStatus });
+    if (rest === '/issues') {
+      if (this.issuesStatus !== 200) return new Response('{}', { status: this.issuesStatus });
       const since = query.get('since');
-      return ok(this.issues.filter((i) => !since || i.updated_at >= since));
+      const list = this.issues.filter((i) => !since || Date.parse(i.updated_at) >= Date.parse(since));
+      const page = Number(query.get('page') ?? '1');
+      const slice = list.slice((page - 1) * 100, page * 100);
+      const next = list.length > page * 100 ? { link: `<https://api.github.com${path}?${new URLSearchParams({ ...Object.fromEntries(query), page: String(page + 1) })}>; rel="next"` } : {};
+      return ok(slice, next);
     }
-    if (path === '/repos/acme/shop/actions/runs') return ok({ workflow_runs: this.runs.filter((r) => r.head_branch === query.get('branch')) });
+    if (rest === '/actions/runs') return ok({ workflow_runs: this.runs.filter((r) => r.head_branch === query.get('branch')) });
     return new Response('{}', { status: 500 });
   };
+  defaultBranch = 'main';
+  /** GitHub 那边现在几点（ISO）。 */
+  githubNow = () => new Date(now - this.skew).toISOString();
 
   addIssue(number: number, over: Partial<FakeIssue> = {}) {
-    const at = new Date(now).toISOString();
+    const at = this.githubNow();
     this.issues.push({ number, title: `issue ${number}`, created_at: at, updated_at: at, html_url: `https://github.com/acme/shop/issues/${number}`, state: 'open', labels: [], assignees: [], ...over });
   }
   addRun(id: number, conclusion: string | null, over: Partial<FakeRun> = {}) {
-    this.runs.push({ id, workflow_id: 7, name: 'CI', head_branch: 'main', status: conclusion ? 'completed' : 'in_progress', conclusion, created_at: new Date(now).toISOString(), head_sha: 'abc1234', html_url: `https://github.com/acme/shop/actions/runs/${id}`, ...over });
+    const at = this.githubNow();
+    this.runs.push({ id, workflow_id: 7, name: 'CI', head_branch: 'main', status: conclusion ? 'completed' : 'in_progress', conclusion, created_at: at, updated_at: at, head_sha: 'abc1234', html_url: `https://github.com/acme/shop/actions/runs/${id}`, ...over });
+  }
+  /** 重跑同一次运行：编号不变，先变成没跑完，done 时给结论。 */
+  rerun(id: number, conclusion: string | null) {
+    const run = this.runs.find((r) => r.id === id)!;
+    Object.assign(run, { status: conclusion ? 'completed' : 'in_progress', conclusion, updated_at: this.githubNow() });
   }
   count = () => this.sent.length;
 }
@@ -73,6 +101,7 @@ class FakeGithub {
 let github: FakeGithub;
 let batches: InspectionHitRecord[][];
 let trouble: string[];
+let logs: string[];
 let remote: string | null;
 const tokens = new Map<string, string>();
 
@@ -85,7 +114,7 @@ function service() {
     lastCommit: async () => ({ sha: 'c0ffee0000000000000000000000000000000000', at: new Date(T0 - 60 * MIN).toISOString() }),
     onHits: (_ws, hits) => batches.push(hits),
     onTrouble: (_ws, what, reason) => trouble.push(`${what}:${reason}`),
-    log: () => {},
+    log: (m) => logs.push(m),
     now: () => new Date(now),
   });
 }
@@ -96,6 +125,7 @@ beforeEach(async () => {
   github = new FakeGithub();
   batches = [];
   trouble = [];
+  logs = [];
   remote = 'git@github.com:acme/shop.git';
   tokens.clear();
 });
@@ -335,5 +365,306 @@ describe('健康的其余证据', () => {
     expect(await s.health(ws)).toMatchObject({ health: 'ok', basis: { kind: 'stage', ref: 'stage:released' } });
     later(31 * 24 * 60);
     expect(await s.health(ws)).toMatchObject({ health: 'stale', basis: { kind: 'stage' } });
+  });
+});
+
+/** 滑动一小时里不带令牌的请求数的最大值（按库里记的每一次算）。 */
+function maxUnauthPerHour(): number {
+  const rows = store.db.all<{ at: string; count: number }>(`SELECT at, count FROM inspection_requests WHERE authed = 0 ORDER BY at`);
+  return rows.reduce((max, r) => Math.max(max, rows.filter((x) => Date.parse(x.at) <= Date.parse(r.at) && Date.parse(x.at) > Date.parse(r.at) - 60 * MIN).reduce((n, x) => n + x.count, 0)), 0);
+}
+const unauthSent = () => github.sent.filter((x) => x.auth === undefined).length;
+
+describe('监督审 b96cea1 量到的场景（Y1–Y10）', () => {
+  it('Y1 重跑同一次运行：失败、重跑又失败、再重跑通过，只出失败和恢复两张；健康是正常', async () => {
+    const ws = project();
+    github.addRun(100, 'success');
+    const s = service();
+    await s.enable(ws);
+    later(16);
+    github.addRun(101, 'failure');
+    await s.tick();
+    later(16);
+    github.rerun(101, null);
+    await s.tick();
+    later(16);
+    github.rerun(101, 'failure');
+    await s.tick();
+    later(16);
+    github.rerun(101, null);
+    await s.tick();
+    later(16);
+    github.rerun(101, 'success');
+    await s.tick();
+    expect(batches.flat().map((h) => h.kind)).toEqual(['check_failed', 'check_recovered']);
+    expect(store.inspection.lines(ws)).toMatchObject([{ state: 'green', lastRunId: 101, prevState: 'red' }]);
+    expect(await s.health(ws)).toMatchObject({ health: 'ok', recovered: true });
+  });
+
+  it('Y2 关了再开、关着时变红：只回「第一次查过了」，不出失败；后来加的分支第一次读也当底子；底子以后新出现的工作流红了照说', async () => {
+    const ws = project();
+    github.addRun(100, 'success');
+    const s = service();
+    await s.enable(ws);
+    s.disable(ws);
+    later(60);
+    github.addRun(101, 'failure');
+    expect(await s.enable(ws)).toEqual({ ok: true, text: '第一次查过了，以后有新的才告诉你。' });
+    expect(batches).toEqual([]);
+    expect(await s.health(ws)).toMatchObject({ health: 'risk' });
+    github.addRun(200, 'failure', { head_branch: 'release' });
+    s.configure(ws, { branches: ['release'] });
+    later(16);
+    await s.tick();
+    expect(batches).toEqual([]);
+    later(16);
+    github.addRun(300, 'failure', { workflow_id: 9, name: 'Lint' });
+    await s.tick();
+    expect(batches.flat().map((h) => [h.kind, h.stableKey])).toEqual([['check_failed', 'check:main:9']]);
+  });
+
+  it('Y3 每小时 40 次守得住：已用 36 时打开 250 条 issue 的仓库；剩 2 次时两个项目同时「查一次」；翻页、并发都算', async () => {
+    const ws = project();
+    for (let n = 1; n <= 250; n += 1) github.addIssue(n);
+    store.inspection.recordRequests('other', false, 36);
+    const s = service();
+    const r = await s.enable(ws);
+    expect(r).toEqual({ ok: false, text: '这一小时不带令牌的 40 次快用完了，过一会儿再查。' });
+    expect(maxUnauthPerHour()).toBe(40);
+    expect(unauthSent()).toBe(4);
+
+    later(61);
+    const a = project('甲');
+    const b = project('乙');
+    github.issues = [];
+    await s.enable(a);
+    await s.enable(b);
+    store.inspection.recordRequests('other', false, 40 - store.inspection.unauthRequestsSince(new Date(now - 60 * MIN).toISOString()) - 2);
+    later(16);
+    const before = unauthSent();
+    const texts = await Promise.all([s.checkNow(a), s.checkNow(b)]);
+    expect(unauthSent() - before).toBeLessThanOrEqual(2);
+    expect(texts.filter((t) => t.startsWith('查了'))).toHaveLength(1);
+    expect(maxUnauthPerHour()).toBeLessThanOrEqual(40);
+    // 发出去的每一个都记了数
+    expect(store.db.get<{ n: number }>(`SELECT sum(count) AS n FROM inspection_requests WHERE workspace_id <> 'other'`)!.n).toBe(github.count());
+  });
+
+  it('Y4 用 GitHub 的钟：电脑快 5 分钟、快 8 小时，打开以后建的 3 条新 issue 都报', async () => {
+    for (const skew of [5 * MIN, 8 * 60 * MIN]) {
+      github = new FakeGithub();
+      github.skew = skew;
+      batches = [];
+      const ws = project(`快 ${skew}`);
+      const s = service();
+      await s.enable(ws);
+      for (const n of [1, 2, 3]) {
+        later(1);
+        github.addIssue(n);
+      }
+      later(16);
+      expect(await s.checkNow(ws), String(skew)).toBe('查了：新 issue 3、新 PR 0、Actions 失败 0');
+      expect(store.inspection.source(ws)!.baselineAt).toBe(new Date(T0 - skew).toISOString());
+      now = T0;
+    }
+  });
+
+  it('Y5 退出：stop 等正在跑的这一轮，之后关库没有没接住的报错', async () => {
+    const ws = project();
+    const s = service();
+    await s.enable(ws);
+    later(16);
+    let release!: () => void;
+    github.gate = new Promise((r) => (release = r));
+    const ticking = s.tick();
+    await new Promise((r) => setTimeout(r, 10));
+    const stopping = s.stop();
+    setTimeout(release, 30);
+    await stopping;
+    // stop 回来时这一轮已经跑完：之后关库，这一轮不会再碰库
+    expect(store.inspection.source(ws)!.lastCheckedAt).toBe(new Date(now).toISOString());
+    store.close();
+    await expect(ticking).resolves.toBeUndefined();
+    expect(logs.filter((m) => m.includes('failed'))).toEqual([]);
+    store = await openStore(':memory:', () => new Date(now));
+  });
+
+  it('Y6 定时那一轮响应体读到一半断了：次数照记、时刻照记、说一次，不每分钟重试', async () => {
+    const ws = project();
+    const s = service();
+    await s.enable(ws);
+    const broken = () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(new TextEncoder().encode('['));
+            c.error(new Error('reset'));
+          },
+        }),
+        { status: 200 },
+      );
+    later(16);
+    const before = github.count();
+    github.next = broken;
+    await s.tick();
+    expect(github.count() - before).toBe(1);
+    expect(store.inspection.unauthRequestsSince(new Date(now - MIN).toISOString())).toBe(1);
+    expect(store.inspection.source(ws)).toMatchObject({ lastResult: 'failed', lastCheckedAt: new Date(now).toISOString() });
+    expect(trouble).toEqual(['failing:返回的内容读到一半断了：reset']);
+    for (let i = 0; i < 5; i += 1) {
+      later(1);
+      await s.tick();
+    }
+    expect(github.count() - before).toBe(1);
+  });
+
+  it('Y7 换了 origin 再打开：所有请求去新仓库，旧仓库见过的和检查线清掉，重新打底', async () => {
+    const ws = project();
+    github.addIssue(1);
+    github.addRun(100, 'failure');
+    const s = service();
+    await s.enable(ws);
+    s.disable(ws);
+    github.repos.add('acme/shop2');
+    remote = 'https://github.com/acme/shop2.git';
+    const before = github.count();
+    github.runs = [];
+    github.issues = [];
+    expect((await s.enable(ws)).ok).toBe(true);
+    expect(github.sent.slice(before).every((x) => new URL(x.url).pathname.startsWith('/repos/acme/shop2'))).toBe(true);
+    expect(store.inspection.source(ws)).toMatchObject({ owner: 'acme', repo: 'shop2', enabled: true });
+    expect(store.inspection.seen(ws).size).toBe(0);
+    expect(store.inspection.lines(ws)).toEqual([]);
+  });
+
+  it('Y8 已打开的读到 404：巡检停了、说一次；状态分得出「读不到已停」', async () => {
+    const ws = project();
+    const s = service();
+    await s.enable(ws);
+    later(16);
+    github.issuesStatus = 404;
+    expect(await s.checkNow(ws)).toBe('巡检停了：读不到，仓库可能改成私有的了，或者地址不对。');
+    expect(trouble).toEqual(['stopped:巡检停了：读不到，仓库可能改成私有的了，或者地址不对。']);
+    expect(store.inspection.source(ws)).toMatchObject({ enabled: false, lastResult: 'not_found' });
+    const before = github.count();
+    later(60);
+    await s.tick();
+    expect(github.count()).toBe(before);
+  });
+
+  it('Y9 令牌：凭据名在但读不到，不发请求、说一次；401 停到他换令牌、说一次', async () => {
+    const ws = project();
+    const s = service();
+    tokens.set('k1', 'ghp_firstfirstfirstfirst1234');
+    await s.enable(ws);
+    s.disable(ws);
+    s.configure(ws, { credential: 'k1' });
+    expect((await s.enable(ws)).ok).toBe(true);
+    tokens.delete('k1');
+    const before = github.count();
+    for (let i = 0; i < 2; i += 1) {
+      later(16);
+      await s.tick();
+    }
+    expect(github.count()).toBe(before);
+    expect(trouble).toEqual(['token:令牌读不到：系统凭据库里没有这一项了。换一个令牌，或者删掉令牌改成不带令牌查。这次没有查。']);
+    expect(store.inspection.source(ws)!.lastResult).toBe('token_missing');
+
+    tokens.set('k1', 'ghp_revokedrevokedrevoked1234');
+    trouble = [];
+    later(16);
+    github.next = () => new Response('{}', { status: 401 });
+    await s.tick();
+    const after401 = github.count();
+    for (let i = 0; i < 3; i += 1) {
+      later(16);
+      await s.tick();
+    }
+    expect(github.count()).toBe(after401);
+    expect(trouble).toEqual(['token:令牌不能用（GitHub 回了 401）。巡检先停着，换一个令牌以后再查。']);
+    tokens.set('k2', 'ghp_secondsecondsecond1234');
+    s.configure(ws, { credential: 'k2' });
+    later(16);
+    await s.tick();
+    expect(github.count()).toBeGreaterThan(after401);
+    expect(github.sent.at(-1)!.auth).toBe('Bearer ghp_secondsecondsecond1234');
+  });
+
+  it('Y10、Y11 链接写法和关着的条目：../ 的链接不存；新建后已关掉的不出命中', async () => {
+    const ws = project();
+    const s = service();
+    await s.enable(ws);
+    later(1);
+    github.addIssue(5, { html_url: 'https://github.com/acme/shop/../../evil/x' });
+    github.addIssue(6, { state: 'closed' });
+    github.addIssue(7, { html_url: 'https://github.com/Acme/Shop/issues/7' });
+    later(16);
+    await s.tick();
+    expect(batches.flat().map((h) => [h.number, h.url])).toEqual([
+      [5, null],
+      [7, 'https://github.com/Acme/Shop/issues/7'],
+    ]);
+  });
+
+  it('Y12 后来才填用户名：老早指派给他的条目不会一条条冒出来', async () => {
+    const ws = project();
+    github.addIssue(1, { assignees: [{ login: 'me' }] });
+    const s = service();
+    await s.enable(ws);
+    s.configure(ws, { login: 'me' });
+    later(16);
+    github.issues[0]!.updated_at = github.githubNow();
+    await s.tick();
+    later(16);
+    github.addIssue(2);
+    github.issues[0]!.updated_at = github.githubNow();
+    github.issues[1]!.assignees = [{ login: 'me' }];
+    await s.tick();
+    expect(batches.flat().map((h) => [h.kind, h.number, h.assignedToMe])).toEqual([['new_issue', 2, true]]);
+  });
+
+  it('Y13 分支名是外部文字：健康依据里清过，请求里用原文', async () => {
+    const ws = project();
+    github.defaultBranch = 'ma\u200bin';
+    github.addRun(100, 'failure', { head_branch: 'ma\u200bin' });
+    const s = service();
+    await s.enable(ws);
+    expect(new URL(github.sent.at(-1)!.url).searchParams.get('branch')).toBe('ma\u200bin');
+    expect((await s.health(ws)).basis!.text).toBe('main · CI');
+  });
+
+  it('Y15 次数紧时上次查得早的先查', async () => {
+    const a = project('甲');
+    const b = project('乙');
+    const s = service();
+    await s.enable(a);
+    later(5);
+    await s.enable(b);
+    later(20);
+    store.inspection.recordRequests('other', false, 40 - store.inspection.unauthRequestsSince(new Date(now - 60 * MIN).toISOString()) - 2);
+    const before = github.count();
+    await s.tick();
+    expect(github.count() - before).toBe(2);
+    expect(store.inspection.source(a)!.lastCheckedAt).toBe(new Date(now).toISOString());
+    expect(Date.parse(store.inspection.source(b)!.lastCheckedAt!)).toBeLessThan(now);
+  });
+});
+
+describe('健康的本地证据（监督定的读法 4）', () => {
+  it('最近一次检查退出码、阻塞的子任务、最近做成的任务', async () => {
+    const ws = project();
+    const s = service();
+    const task = store.tasks.createTask({ workspaceId: ws, title: 't', goal: 'g', role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: 'k' }).record;
+    const run = store.runs.createRun({ subtaskId: task.subtask.id, sessionId: task.session.id, runtime: 'claude' }).record;
+    const at = (m: number) => new Date(T0 + m * MIN).toISOString();
+    store.db.run(`INSERT INTO run_results (run_id, check_status, check_exit_code, collected_at) VALUES (?, 'failed', 1, ?)`, run.id, at(1));
+    later(2);
+    expect(await s.health(ws)).toMatchObject({ health: 'risk', basis: { kind: 'test', ref: run.id } });
+    store.db.run(`UPDATE subtasks SET status = 'blocked', updated_at = ? WHERE id = ?`, at(2), task.subtask.id);
+    expect(await s.health(ws)).toMatchObject({ health: 'blocked', basis: { kind: 'task', ref: task.subtask.id } });
+    store.db.run(`UPDATE subtasks SET status = 'succeeded', updated_at = ? WHERE id = ?`, at(3), task.subtask.id);
+    store.db.run(`UPDATE run_results SET check_exit_code = 0, collected_at = ? WHERE run_id = ?`, at(3), run.id);
+    store.db.run(`UPDATE tasks SET status = 'succeeded', updated_at = ? WHERE id = ?`, at(4), task.subtask.taskId);
+    expect(await s.health(ws)).toMatchObject({ health: 'ok', basis: { kind: 'task', ref: task.subtask.taskId } });
   });
 });

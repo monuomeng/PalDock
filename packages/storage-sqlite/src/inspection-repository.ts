@@ -1,4 +1,5 @@
 import type {
+  LocalEvidence,
   InspectionHitRecord,
   InspectionLineRecord,
   InspectionSourcePatch,
@@ -14,7 +15,7 @@ import { newId } from './writes.js';
 
 const STATUS = `workspace_id AS workspaceId, stage, stage_changed_at AS stageChangedAt, milestone_title AS milestoneTitle, milestone_on AS milestoneOn, updated_at AS updatedAt`;
 const SOURCE = `workspace_id AS workspaceId, kind, owner, repo, enabled, default_branch AS defaultBranch, branches, watch, on_hit AS onHit, credential, login,
-  baseline_at AS baselineAt, issues_since AS issuesSince, issues_etag AS issuesEtag, last_checked_at AS lastCheckedAt, last_result AS lastResult,
+  baseline_at AS baselineAt, baselined_branches AS baselinedBranches, issues_since AS issuesSince, issues_etag AS issuesEtag, last_checked_at AS lastCheckedAt, last_result AS lastResult,
   last_reason AS lastReason, failing_since AS failingSince, limited_until AS limitedUntil, moved, created_at AS createdAt, updated_at AS updatedAt`;
 const LINE = `workspace_id AS workspaceId, branch, workflow_id AS workflowId, workflow_name AS workflowName, state, last_run_id AS lastRunId, acknowledged,
   run_url AS runUrl, changed_at AS changedAt, prev_state AS prevState, prev_changed_at AS prevChangedAt`;
@@ -33,6 +34,7 @@ const SOURCE_COLUMNS: Record<keyof InspectionSourcePatch, string> = {
   credential: 'credential',
   login: 'login',
   baselineAt: 'baseline_at',
+  baselinedBranches: 'baselined_branches',
   issuesSince: 'issues_since',
   issuesEtag: 'issues_etag',
   lastCheckedAt: 'last_checked_at',
@@ -78,13 +80,31 @@ const SQL = {
   // 走 inspection_requests_by_time
   unauthSince: `SELECT coalesce(sum(count), 0) AS n FROM inspection_requests WHERE authed = 0 AND at >= ?`,
   pruneRequests: `DELETE FROM inspection_requests WHERE at < ?`,
+  clearSeen: `DELETE FROM inspection_seen WHERE workspace_id = ?`,
+  clearLines: `DELETE FROM inspection_lines WHERE workspace_id = ?`,
+  // 走 tasks_by_workspace 再按运行找结果
+  lastCheck: `
+    SELECT rr.run_id AS runId, rr.check_exit_code AS exitCode, rr.collected_at AS at FROM run_results rr
+      JOIN runs r ON r.id = rr.run_id JOIN subtasks s ON s.id = r.subtask_id JOIN tasks t ON t.id = s.task_id
+     WHERE t.workspace_id = ? AND rr.check_exit_code IS NOT NULL ORDER BY rr.collected_at DESC LIMIT 1`,
+  // 走 subtasks_needing_attention（部分索引）
+  blocked: `SELECT s.id AS subtaskId, s.updated_at AS at FROM subtasks s JOIN tasks t ON t.id = s.task_id WHERE s.status = 'blocked' AND t.workspace_id = ? ORDER BY s.updated_at`,
+  // 走 tasks_by_workspace
+  lastDoneTask: `SELECT id AS taskId, updated_at AS at FROM tasks WHERE workspace_id = ? AND status = 'succeeded' ORDER BY updated_at DESC LIMIT 1`,
 };
 
 type Row = Record<string, unknown>;
 
 function sourceOf(row: Row | undefined): InspectionSourceRecord | null {
   if (!row) return null;
-  return { ...(row as unknown as InspectionSourceRecord), enabled: row.enabled === 1, moved: row.moved === 1, branches: JSON.parse(row.branches as string), watch: JSON.parse(row.watch as string) };
+  return {
+    ...(row as unknown as InspectionSourceRecord),
+    enabled: row.enabled === 1,
+    moved: row.moved === 1,
+    branches: JSON.parse(row.branches as string),
+    baselinedBranches: JSON.parse(row.baselinedBranches as string),
+    watch: JSON.parse(row.watch as string),
+  };
 }
 const lineOf = (row: Row): InspectionLineRecord => ({ ...(row as unknown as InspectionLineRecord), acknowledged: row.acknowledged === 1 });
 const hitOf = (row: Row): InspectionHitRecord => ({ ...(row as unknown as InspectionHitRecord), labels: JSON.parse(row.labels as string), urgent: row.urgent === 1, assignedToMe: row.assignedToMe === 1 });
@@ -176,6 +196,21 @@ export class InspectionRepository implements InspectionStorePort {
 
   hits(workspaceId: string, limit: number): InspectionHitRecord[] {
     return this.db.all<Row>(SQL.hits, workspaceId, limit).map(hitOf);
+  }
+
+  clearRepoState(workspaceId: string): void {
+    this.db.transaction(() => {
+      this.db.run(SQL.clearSeen, workspaceId);
+      this.db.run(SQL.clearLines, workspaceId);
+    });
+  }
+
+  localEvidence(workspaceId: string): LocalEvidence {
+    return {
+      lastCheck: this.db.get<{ runId: string; exitCode: number; at: string }>(SQL.lastCheck, workspaceId) ?? null,
+      blocked: this.db.all<{ subtaskId: string; at: string }>(SQL.blocked, workspaceId),
+      lastDoneTask: this.db.get<{ taskId: string; at: string }>(SQL.lastDoneTask, workspaceId) ?? null,
+    };
   }
 
   acknowledgeHit(id: string): InspectionHitRecord | null {

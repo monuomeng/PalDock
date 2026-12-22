@@ -71,6 +71,14 @@ describe('外部文字和链接（X13）', () => {
     expect(repoLink('http://github.com/acme/shop/issues/1', ref)).toBeNull();
     expect(repoLink('https://github.com/acme/shop/issues/1\u202e', ref)).toBeNull();
     expect(repoLink('https://github.com/acme/shop/ x', ref)).toBeNull();
+    // 浏览器会改写的写法：带到这个仓库以外（监督审 Y10）
+    expect(repoLink('https://github.com/acme/shop/../../evil/x', ref)).toBeNull();
+    expect(repoLink('https://github.com/acme/shop/%2e%2e/%2e%2e/evil/x', ref)).toBeNull();
+    expect(repoLink('https://github.com/acme/shop\\..\\..\\evil', ref)).toBeNull();
+    expect(repoLink('https://github.com.evil.io/acme/shop/1', ref)).toBeNull();
+    expect(repoLink('https://user@github.com/acme/shop/1', ref)).toBeNull();
+    // 大小写不同的同一个仓库照样是链接
+    expect(repoLink('https://github.com/Acme/Shop/issues/2', ref)).toBe('https://github.com/Acme/Shop/issues/2');
   });
 });
 
@@ -133,6 +141,17 @@ describe('新 issue、新 PR、指派给我（X8、X12）', () => {
     expect(issueHits(items, seen, { ...watch, login: null }, BASE, false).hits).toEqual([]);
   });
 
+  it('关着的条目不出命中，照记下（监督审 Y11）', () => {
+    const r = issueHits([issue(10, { state: 'closed' }), issue(11, { state: 'closed', assignees: ['me'] })], new Map([[11, { number: 11, assignedToMe: false }]]), watch, BASE, false);
+    expect(r.hits).toEqual([]);
+    expect(r.seen).toEqual([{ number: 10, assignedToMe: false }, { number: 11, assignedToMe: true }]);
+  });
+
+  it('时刻按解析比：同一秒带毫秒、带时区写法都不会比错（监督审 Y4）', () => {
+    const { hits } = issueHits([issue(12, { createdAt: '2026-12-22T09:00:00.500Z' }), issue(13, { createdAt: '2026-12-22T17:00:01+08:00' })], new Map(), watch, '2026-12-22T09:00:00Z', false);
+    expect(hits.map((h) => h.item.number)).toEqual([12, 13]);
+  });
+
   it('只看指派：新 issue 不出，新 issue 指派给他出一条指派', () => {
     const only = { ...watch, issues: false, prs: false };
     const { hits } = issueHits([issue(7), issue(8, { assignees: ['me'] })], new Map(), only, BASE, false);
@@ -148,12 +167,31 @@ const run = (id: number, conclusion: string | null, over: Partial<RunSnap> = {})
   status: 'completed',
   conclusion,
   createdAt: `2026-12-22T1${id}:00:00Z`,
+  updatedAt: `2026-12-22T1${id}:00:00Z`,
   headSha: 'abc',
   url: `https://github.com/acme/shop/actions/runs/${id}`,
   ...over,
 });
 
 describe('检查结果的状态机（X11）', () => {
+  it('重跑同一次运行：结论变了算变化；回头取到更早的运行不动这条线；底子以后的变化照说（监督审 Y1）', () => {
+    let s = lineStep(undefined, run(1, 'success'), true);
+    s = lineStep(s.next, run(2, 'failure'), false);
+    expect(s.say).toBe('failed');
+    // 重跑 2 期间只有 1 算数：不动
+    expect(lineStep(s.next, run(1, 'success'), false)).toEqual({ next: s.next, say: null });
+    // 重跑 2 又失败：同编号同状态，不说
+    expect(lineStep(s.next, run(2, 'failure'), false).say).toBeNull();
+    // 再重跑 2 通过：同编号状态变了，说恢复
+    s = lineStep(s.next, run(2, 'success'), false);
+    expect(s).toMatchObject({ say: 'recovered', next: { state: 'green', lastRunId: 2 } });
+  });
+
+  it('底子那一次一律不说：关了再开时线已经在，变红也只记下（监督审 Y2）', () => {
+    const green = lineStep(undefined, run(1, 'success'), true).next;
+    expect(lineStep(green, run(2, 'failure'), true)).toMatchObject({ say: null, next: { state: 'red', lastRunId: 2 } });
+  });
+
   it('每个工作流只看已结束、算数的最新一次：cancelled、skipped、没跑完的跳过', () => {
     const runs = [run(1, 'failure'), run(2, 'cancelled'), run(3, 'skipped'), run(4, null, { status: 'in_progress' }), run(5, 'success', { workflowId: 2 })];
     expect(latestCounted(runs).map((r) => r.id)).toEqual([1, 5]);
