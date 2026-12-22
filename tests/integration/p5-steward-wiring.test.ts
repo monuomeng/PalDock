@@ -143,6 +143,8 @@ const events: PersistentEvent[] = [];
 const desktop: { title: string; body: string }[] = [];
 /** 项目管家变了的临时事件（整条原样记下，核对只带项目号）。 */
 const changes: Record<string, unknown>[] = [];
+/** 本地服务写的日志（看令牌原文有没有进日志）。 */
+const logs: string[] = [];
 
 function git(cwd: string, ...args: string[]) {
   return execFileSync('git', ['-c', 'core.longpaths=true', '-C', cwd, ...args], { encoding: 'utf8' });
@@ -163,6 +165,7 @@ beforeEach(async () => {
   git(repo, 'remote', 'add', 'origin', 'https://github.com/acme/shop.git');
   events.length = 0;
   desktop.length = 0;
+  logs.length = 0;
   adapter = new FakeAdapter();
   github = new FakeGithub();
   runtime = new FakeRuntime(() => inside().mcp);
@@ -184,6 +187,7 @@ async function boot() {
     token,
     runtime,
     githubFetch: github.fetch,
+    log: (message) => logs.push(message),
     channels: { createAdapter: async () => adapter, credentials, limits: { outboxSpacingMs: 0, escalationScanMs: 50, outboxRetryBaseMs: 20 } },
   });
   client = new IpcClient(
@@ -608,3 +612,20 @@ describe('审 6dc39c6：页面跟着重画的事件、近况里记成待办的�
   });
 });
 
+describe('审 cc2f131 小 3：系统凭据库存不进去', () => {
+  it('存令牌时凭据库拒了：回宿主那一句（不是「内部错误」），令牌没变；原因写日志，日志里没有令牌原文', async () => {
+    const { workspaceId } = project();
+    await enabled(workspaceId);
+    const write = credentials.write.bind(credentials);
+    credentials.write = async (name, value) => {
+      if (name.includes(workspaceId)) throw new Error(`keychain refused ${value.secret}`);
+      return write(name, value);
+    };
+    const token = 'github_pat_EXAMPLE_ONLY_refused';
+    expect(await call('inspection.configure', { workspaceId, token })).toEqual({ ok: false, text: '系统凭据库存不进去，令牌没变。过一会儿再试，或者先不带令牌查。' });
+    expect((await call('inspection.view', { workspaceId }))!.hasToken).toBe(false);
+    const line = logs.find((l) => l.startsWith(`inspection: credential store failed for ${workspaceId}`));
+    expect(line).toBe(`inspection: credential store failed for ${workspaceId}: keychain refused …`);
+    expect(logs.some((l) => l.includes(token))).toBe(false);
+  });
+});

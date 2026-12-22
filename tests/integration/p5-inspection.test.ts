@@ -904,6 +904,36 @@ describe('监督审 c3bd633 的两处（W1、W2）', () => {
     expect(batches.flat().filter((h) => h.kind === 'check_failed')).toEqual([]);
   });
 
+  it('审 cc2f131 小 1：上一次查之前不久建、那次列表里还没有的条目，中间改过用户名也照常报（门槛是 issuesSince）', async () => {
+    const ws = project();
+    const s = service();
+    await s.enable(ws);
+    later(16);
+    await s.tick();
+    // 上一次查之前 10 秒建的，那次 GitHub 的列表里还没有（GitHub 的列表晚一点才出现）
+    const created = new Date(Date.parse(github.githubNow()) - 10_000).toISOString();
+    github.addIssue(70, { created_at: created, updated_at: created });
+    later(5);
+    s.configure(ws, { login: 'me' });
+    later(1);
+    expect(await s.checkNow(ws)).toBe('查了：新 issue 1、新 PR 0、Actions 失败 0。');
+    expect(batches.flat().map((h) => [h.kind, h.number])).toEqual([['new_issue', 70]]);
+  });
+
+  it('审 cc2f131 小 2：一轮跑着时改了用户名，这一轮查到的新条目不交，也不记成见过；下一轮照常报', async () => {
+    const ws = project();
+    const s = service();
+    await s.enable(ws);
+    later(1);
+    github.addIssue(71);
+    later(16);
+    await midRound(s, () => s.configure(ws, { login: 'me' }));
+    expect(batches).toEqual([]);
+    later(16);
+    await s.tick();
+    expect(batches.flat().map((h) => [h.kind, h.number])).toEqual([['new_issue', 71]]);
+  });
+
   it('W2 打开时令牌被拒、令牌读不到：都以「巡检没打开：」开头，办法说对', async () => {
     const ws = project();
     const s = service();

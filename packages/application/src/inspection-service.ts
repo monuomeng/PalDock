@@ -216,6 +216,8 @@ export class InspectionService {
     // 用户名、「指派给我」变了，或三类 issue 原来都关着、现在开了一类：下一次 issue 当底子（Y12、N3）
     const issuesTurnedOn = next.watch !== undefined && !watchesIssues(src.watch) && watchesIssues(next.watch);
     if ((next.login !== undefined && next.login !== src.login) || (next.watch && next.watch.assigned !== src.watch.assigned) || issuesTurnedOn) next.baselineAt = null;
+    // 三类 issue 原来都关着：这段时间里来的他没在看，打开以后整个当底子，不按上次查的时刻补报（审 cc2f131 小 1 改了门槛以后）
+    if (issuesTurnedOn) Object.assign(next, { issuesSince: null, issuesEtag: null });
     // 带了凭据这一项（同一个名字也算，他可能往同一个名字里写了新令牌）就解开「令牌不能用 / 读不到」（Z3）
     if (patch.credential !== undefined) {
       next.credential = patch.credential;
@@ -224,7 +226,7 @@ export class InspectionService {
     this.store.inspection.saveSource(workspaceId, src, next);
     // 重新打底那一轮唯一不报的：以前就有的条目这次被指派给他（审 6dc39c6 H2），回执说出来
     this.deps.changed?.(workspaceId);
-    const assignedRebase = next.baselineAt === null && src.issuesSince !== null && (next.watch?.assigned ?? src.watch.assigned) && (next.login !== undefined ? next.login : src.login) !== null;
+    const assignedRebase = next.baselineAt === null && !issuesTurnedOn && src.issuesSince !== null && (next.watch?.assigned ?? src.watch.assigned) && (next.login !== undefined ? next.login : src.login) !== null;
     return { ok: true, text: assignedRebase ? CONFIGURE_REBASE_TEXT : '改好了。' };
   }
 
@@ -441,7 +443,8 @@ export class InspectionService {
     const { watch } = src;
     const issuesBaseline = src.baselineAt === null;
     // 底子清了但以前查成过（改了用户名、「指派给我」、打开了 issue 那几类）：重新打底，上一次查成以后新来的照常报（审 6dc39c6 H2）；
-    // 从没查成过（刚打开、换了仓库）才整轮只记下
+    // 从没查成过（刚打开、换了仓库）才整轮只记下。门槛就是 issuesSince（上次查成往回一分钟，审 cc2f131 小 1）：
+    // 接住上一次没读到的；上一次读到过的都在见过的表里，不会重复报
     const rebase = issuesBaseline && src.issuesSince !== null;
     let seen: SeenRecord[] = [];
     let hits: NewInspectionHit[] = [];
@@ -453,7 +456,7 @@ export class InspectionService {
       if (!r.ok) return this.fail(src, r, localNow);
       githubNow = r.date ?? localNow;
       if (!r.notModified) {
-        const found = issueHits(r.data, this.store.inspection.seen(ws), { ...watch, login: watch.assigned ? src.login : null }, rebase ? new Date(Date.parse(src.issuesSince!) + SINCE_OVERLAP_MS).toISOString() : (src.baselineAt ?? githubNow), rebase ? 'rebase' : issuesBaseline);
+        const found = issueHits(r.data, this.store.inspection.seen(ws), { ...watch, login: watch.assigned ? src.login : null }, rebase ? src.issuesSince! : (src.baselineAt ?? githubNow), rebase ? 'rebase' : issuesBaseline);
         seen = found.seen;
         hits = found.hits.map((h) => issueRecord(h, ref));
         etag = token ? r.etag : null;
@@ -508,13 +511,15 @@ export class InspectionService {
         return h.kind === 'new_issue' ? fresh.watch.issues : h.kind === 'new_pr' ? fresh.watch.prs : fresh.watch.assigned;
       };
       const keepHits = fresh.enabled ? hits.filter(wanted) : [];
-      this.store.inspection.saveSeen(ws, seen);
+      // 这一轮跑着的时候 issue 那几类设置变了（审 cc2f131 小 2）：这一轮的 issue 命中丢掉，也不记成见过、不挪 issuesSince 和 etag，
+      // 下一轮重新打底时它们照常报
+      if (!issueSettingsChanged) this.store.inspection.saveSeen(ws, seen);
       for (const l of changed) this.store.inspection.saveLine(l);
       this.store.inspection.saveSource(ws, ref, {
         baselineAt: issueSettingsChanged ? null : (src.baselineAt ?? githubNow),
         baselinedBranches: [...new Set([...fresh.baselinedBranches, ...read])].filter((b) => stillWatched.has(b)),
-        issuesSince: new Date(Date.parse(githubNow) - SINCE_OVERLAP_MS).toISOString(),
-        issuesEtag: etag,
+        issuesSince: issueSettingsChanged ? fresh.issuesSince : new Date(Date.parse(githubNow) - SINCE_OVERLAP_MS).toISOString(),
+        issuesEtag: issueSettingsChanged ? fresh.issuesEtag : etag,
         lastCheckedAt: localNow,
         lastResult: 'ok',
         lastReason: null,

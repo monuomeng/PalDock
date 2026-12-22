@@ -53,7 +53,11 @@ export interface StewardCommandDeps {
   tokens: GithubTokens;
   /** 正在打开巡检的项目：那一次的出事不另说（回执已经说了）。 */
   enabling: Set<string>;
+  log: (message: string) => void;
 }
+
+/** 系统凭据库存不进去（审 cc2f131 小 3）：以前抛普通错误，页面上只看到「内部错误」；原因写日志，不带令牌。 */
+const TOKEN_SAVE_FAILED = '系统凭据库存不进去，令牌没变。过一会儿再试，或者先不带令牌查。';
 
 function settingsView(store: StorePort, inspection: InspectionService, steward: StewardService, workspaceId: string): InspectionSettingsView {
   const src = store.inspection.source(workspaceId);
@@ -73,7 +77,7 @@ function settingsView(store: StorePort, inspection: InspectionService, steward: 
 }
 
 /** 项目管家的桌面命令（P5 第三片接线）：只接桌面，没有 MCP 工具、没有渠道命令。 */
-export function stewardHandlers({ store, steward, inspection, coordinator, tokens, enabling }: StewardCommandDeps): Pick<Handlers, StewardCommand> {
+export function stewardHandlers({ store, steward, inspection, coordinator, tokens, enabling, log }: StewardCommandDeps): Pick<Handlers, StewardCommand> {
   return {
     'steward.board': () => steward.board(),
     'steward.project': ({ workspaceId, before, limit }) => steward.project(workspaceId, { ...(before ? { before } : {}), ...(limit ? { limit } : {}) }),
@@ -109,7 +113,16 @@ export function stewardHandlers({ store, steward, inspection, coordinator, token
     },
     'inspection.configure': async ({ workspaceId, branches, watch, login, token }) => {
       if (!store.inspection.source(workspaceId)) return { ok: false, text: '这个项目还没接巡检。先打开一次巡检。' };
-      const credential = token === undefined ? undefined : await tokens.save(workspaceId, token);
+      let credential: string | null | undefined;
+      try {
+        credential = token === undefined ? undefined : await tokens.save(workspaceId, token);
+      } catch (error) {
+        // 令牌只在内存：万一凭据库的报错里带了原文，写日志前去掉
+        const message = error instanceof Error ? error.message : String(error);
+        const reason = token ? message.split(token).join('…') : message;
+        log(`inspection: credential store failed for ${workspaceId}: ${reason}`);
+        return { ok: false, text: TOKEN_SAVE_FAILED };
+      }
       return inspection.configure(workspaceId, {
         ...(branches ? { branches } : {}),
         ...(watch ? { watch } : {}),
