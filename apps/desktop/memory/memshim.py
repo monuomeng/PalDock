@@ -14,7 +14,7 @@
   probe                                    Python、sqlite、octop-memory 版本，隔离判据
   remember  {project, op_id, mem_id, text, kind}
   correct   {project, op_id, mem_id, old_mem_id, text, kind}   存新的并顶掉老的（老的成为改口历史）
-  recall    {project, query, limit?, min_shared?}             两字词查法 + 按原文数共有词的筛
+  recall    {project, query, limit?, min_shared?, coarse?}    两字词查法 + 按原文数共有词的筛（默认至少 1 个）
   list      {project, limit?}                                 全部版本（当前的、改口顶掉的、停用的）
   forget    {project, op_id, mem_ids, route?}                 真删：甲（删行 + 整理）不行就乙（从留着的重建新库），都不行就停用
   close     {project}                                         关掉这个项目的连接（空闲时）
@@ -40,6 +40,7 @@ LIST_MAX = 2000
 FORGET_MAX = 50
 TERMS_MAX = 24
 COARSE = 20
+COARSE_MAX = 200
 # 上游实际存原文的几种形态：全文、candidates.title 的前 80 字、verbatim_quote 的前 200 字
 NEEDLE_CUTS = (None, 80, 200)
 
@@ -78,9 +79,9 @@ def shared_terms(terms, text):
 
 
 def need_shared(term_count, min_shared):
-    """一条结果至少要和问话共有几个词才留：没给就按「问话词数 ≥ 3 要 2 个，否则 1 个」；0 = 不筛（只当量对照用）。"""
+    """一条结果至少要和问话共有几个词才留：没给就是 1 个，不随问话长短变（监督 12-22 看 runner 数字后定）；0 = 不筛（只当量对照用）。"""
     if min_shared is None:
-        return 2 if term_count >= 3 else 1
+        return 1
     return min_shared
 
 
@@ -269,6 +270,8 @@ def recall(project, p):
         raise Refused("bad_request", "query 不对")
     limit = int_param(p, "limit", 5, 1, LIMIT_MAX)
     min_shared = int_param(p, "min_shared", None, 0, TERMS_MAX)
+    # 先从上游取多少条再筛（只给量排位用；结果保持上游的先后，不按共有词数重排）
+    coarse = int_param(p, "coarse", COARSE, 1, COARSE_MAX)
     terms = split_terms(query)
     # 词表为空时不调上游：search_atom_terms 不加 MATCH，会把全部有效记忆按时间倒序返回（监督审 第一节 2）
     if not terms:
@@ -276,7 +279,7 @@ def recall(project, p):
     need = need_shared(len(terms), min_shared)
     mems = project.mem_by_atom()
     items = []
-    for atom in project.memory.search_atom_terms(terms, limit=COARSE):
+    for atom in project.memory.search_atom_terms(terms, limit=coarse):
         shared = shared_terms(terms, atom.assertion)
         if atom.id in mems and shared >= need:
             items.append({"mem_id": mems[atom.id], "text": atom.assertion, "shared": shared})
@@ -479,7 +482,7 @@ def forget(state, p):
     if done is not None:
         # 重放（上次删到一半、或者没删干净）：原文已经不在手上，不能按字节核对；从留着的记忆重建一次，按构造就是干净的
         _, kept = rebuild(state, project, set(done.get("mem_ids", [])))
-        return {**done, "route": "rebuild", "clean": True, "kept": kept}
+        return {**done, "route": "rebuild", "clean": True, "scan": False, "kept": kept}
     targets = [(m, project.memory.get_atom(project.atom_of(m))) for m in mem_ids]
     if any(a is None for _, a in targets):
         raise Refused("not_found", "对照表里有、上游没有的记忆")
@@ -498,23 +501,26 @@ def forget(state, p):
         except Exception as error:  # 乙不行：先把文件收拾回原样，再停用保底
             state.recover(project.id)
             disable(state.open(project.id), targets, op_id, result)
-            return {**result, "route": "disabled", "clean": False, "control": control, "detail": type(error).__name__}
-        hits = [] if shared else found_in_files(project.files() + tmp_files(state.root), strings)
-        return {**result, "route": "rebuild_shared" if shared else "rebuild", "clean": not hits, "control": control, "kept": kept, "hits": hits}
+            return {**result, "route": "disabled", "clean": False, "scan": False, "control": control, "detail": type(error).__name__}
+        if shared:
+            # 按构造：新库只从留着的写出来；留着的那条正当含有这段字，按字节扫没有意义，不扫（scan 写 false）
+            return {**result, "route": "rebuild_shared", "clean": True, "scan": False, "control": control, "kept": kept}
+        hits = found_in_files(project.files() + tmp_files(state.root), strings)
+        return {**result, "route": "rebuild", "clean": not hits, "scan": True, "control": control, "kept": kept, "hits": hits}
     with project.tx():
         delete_rows(project, targets)
         project.record(op_id, result)
     compact(project)
     hits = found_in_files(project.files() + tmp_files(state.root), strings)
     if not hits:
-        return {**result, "route": "purge", "clean": True, "control": control}
+        return {**result, "route": "purge", "clean": True, "scan": True, "control": control}
     try:
         project, kept = rebuild(state, project, set())
     except Exception as error:  # 行已经删了（查不到），只是库文件里还没清干净
         state.recover(project.id)
-        return {**result, "route": "purge", "clean": False, "control": control, "hits": hits, "detail": type(error).__name__}
+        return {**result, "route": "purge", "clean": False, "scan": True, "control": control, "hits": hits, "detail": type(error).__name__}
     again = found_in_files(project.files() + tmp_files(state.root), strings)
-    return {**result, "route": "purge_then_rebuild", "clean": not again, "control": control, "kept": kept, "hits": again}
+    return {**result, "route": "purge_then_rebuild", "clean": not again, "scan": True, "control": control, "kept": kept, "hits": again}
 
 
 # ---------------------------------------------------------------- 进程

@@ -6,8 +6,10 @@ import { join } from 'node:path';
  * 起一个垫片。rtDir：运行时目录（python.exe、memshim.py 都在里面）；root：数据目录；env：白名单环境变量。
  * script：默认 memshim.py，崩溃测试换成包了一层的脚本。timeoutMs：单个请求最多等多久。
  */
-export function startShim({ rtDir, root, env, script = 'memshim.py', flags = ['-I', '-B', '-X', 'utf8'], timeoutMs = 120_000 }) {
-  const child = spawn(join(rtDir, 'python.exe'), [...flags, join(rtDir, script), '--root', root], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+export function startShim({ rtDir, root, env, script = 'memshim.py', flags = ['-I', '-B', '-X', 'utf8'], timeoutMs = 120_000, command }) {
+  // command：换一个说同样协议的程序（假进程：{ file: node, args: [fake-memshim.mjs] }）
+  const [file, args] = command ? [command.file, command.args] : [join(rtDir, 'python.exe'), [...flags, join(rtDir, script)]];
+  const child = spawn(file, [...args, '--root', root], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   // 中文字可能被切在两块数据之间：按 UTF-8 解码后再拼
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');

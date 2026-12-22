@@ -1,9 +1,9 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { checkFile, pinProblems, pthContent, sha256, treeDigest } from '../../scripts/memory/runtime-plan.mjs';
-import { filler, retrievalKind } from '../../scripts/memory/retrieval-plan.mjs';
+import { filler, rankOf, rankSummary, retrievalKind } from '../../scripts/memory/retrieval-plan.mjs';
 import { ids, PROTOCOL_CASES } from '../../scripts/memory/protocol-cases.mjs';
 import { startShim } from '../../scripts/memory/shim-client.mjs';
 
@@ -62,6 +62,14 @@ describe('项目记忆 runner 检查用的数据', () => {
     expect(new Set(filler(600)).size).toBe(600);
   });
 
+  it('排位：期望那条排第几（几条期望取最靠前的，不在是 0）；前 k 条的比例', () => {
+    expect(rankOf(['乙'], ['甲', '乙', '丙'])).toBe(2);
+    expect(rankOf(['丙', '甲'], ['甲', '乙', '丙'])).toBe(1);
+    expect(rankOf(['丁'], ['甲'])).toBe(0);
+    expect(rankSummary([1, 3, 4, 6, 9, 0, 21, 2])).toEqual({ 前3: 0.375, 前5: 0.5, 前8: 0.625, 前20: 0.75 });
+    expect(rankSummary([])).toEqual({ 前3: null, 前5: null, 前8: null, 前20: null });
+  });
+
   it('M0 测试集的四种 kind 映射到记忆的两种', () => {
     expect(['Decision', 'Fact', 'Preference', 'Task'].map(retrievalKind)).toEqual(['Decision', 'Fact', 'Fact', 'Fact']);
   });
@@ -101,13 +109,11 @@ describe('垫片和 workflow 的硬规矩（监督审 V1、V23）', () => {
 });
 
 describe('runner 检查里的等待都有上限（R1）', () => {
-  // 「python.exe」换成一个只读不回的 shell 脚本：模拟垫片卡住
-  it.skipIf(process.platform === 'win32')('请求到点没回：杀掉进程，回 timeout 并写明等的方法；之后的请求马上回「进程已退出」', async () => {
+  // 垫片换成一个只读不回的 node 脚本：模拟垫片卡住（两个平台都跑）
+  it('请求到点没回：杀掉进程，回 timeout 并写明等的方法；之后的请求马上回「进程已退出」', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'memrt-hang-'));
     try {
-      writeFileSync(join(dir, 'python.exe'), '#!/bin/sh\nexec cat > /dev/null\n');
-      chmodSync(join(dir, 'python.exe'), 0o755);
-      const s = startShim({ rtDir: dir, root: dir, env: { PATH: process.env.PATH ?? '' }, timeoutMs: 300 });
+      const s = startShim({ root: dir, env: process.env, timeoutMs: 300, command: { file: process.execPath, args: ['-e', 'process.stdin.resume()', '--'] } });
       const first = await s.send('probe');
       expect(first.error).toMatchObject({ code: 'timeout' });
       expect(first.error.message).toContain('probe');

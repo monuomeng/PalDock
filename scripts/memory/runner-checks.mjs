@@ -10,7 +10,7 @@ import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { childEnv, envOf, median, score } from '../m0/m0-plan.mjs';
-import { filler, retrievalKind } from './retrieval-plan.mjs';
+import { filler, rankOf, rankSummary, retrievalKind } from './retrieval-plan.mjs';
 import { ids, runProtocolCases } from './protocol-cases.mjs';
 import { startShim } from './shim-client.mjs';
 
@@ -260,8 +260,21 @@ async function retrieval(withFiller, deadline) {
       partial.scores[label] = { recall: sc.recall, falseRecalls: sc.falseRecalls };
       console.log(`${withFiller ? '灌 500 条' : '干净库'} ${label}：${sc.recall} / 误召回 ${sc.falseRecalls}`);
     }
+    // 只量不判（监督 12-22 第 4 条）：默认筛、上游先取 200 条、最多回 20 条，期望那条排第几；应为空的问法各带出几条
+    const ranks = {};
+    const emptyCounts = {};
+    for (const c of cases) {
+      check(`${withFiller ? '灌 500 条' : '干净库'}：排位 查到第 ${Object.keys(ranks).length + Object.keys(emptyCounts).length} 条`);
+      const r = await s.send('recall', { project: project[c.space], query: c.query, limit: 20, coarse: 200 });
+      const got = (r.result?.items ?? []).map((i) => i.text);
+      if (c.expect?.length) ranks[c.id] = rankOf(c.expect.map((id) => memories.find((m) => m.id === id).text), got);
+      else emptyCounts[c.id] = got.length;
+    }
+    const rank = { summary: rankSummary(Object.values(ranks)), ranks, emptyCounts };
+    partial.rank = rank.summary;
+    console.log(`${withFiller ? '灌 500 条' : '干净库'} 排位：${JSON.stringify(rank.summary)}；应为空的带出 ${Object.values(emptyCounts).reduce((a, b) => a + b, 0)} 条`);
     await s.close();
-    return { scores, storeMedianMs: median(storeMs), recallMedianMs: median(recallMs) };
+    return { scores, rank, storeMedianMs: median(storeMs), recallMedianMs: median(recallMs) };
   } catch (error) {
     // 不是超总上限的错（某个请求超时、垫片退了）也带上已经量到的数
     s.kill();
@@ -276,9 +289,10 @@ try {
   const full = await retrieval(true, deadlineOf(7 * 60_000));
   const table = FILTERS.map(([label]) => `${label}：干净库 ${clean.scores[label].recall} / 误召回 ${clean.scores[label].falseRecalls}；灌 500 条 ${full.scores[label].recall} / 误召回 ${full.scores[label].falseRecalls}`);
   console.log(table.join('\n'));
-  const def = full.scores['默认筛'];
-  // 过关线（方案 §5、监督审）：经产品路径，该查到的 ≥ 90%，误召回 0；阈值等这四个数出来由监督定，这里按默认筛报
-  section('50 条问法', def.recall >= 0.9 && def.falseRecalls === 0 && clean.scores['默认筛'].recall >= 0.9 && clean.scores['默认筛'].falseRecalls === 0, { table, clean, filler500: full });
+  // 过关线（监督 12-22 看第二次运行的数后定）：默认筛（至少共有 1 个）在干净库该查到的 ≥ 90%、误召回 0；
+  // 灌 500 条只要求误召回 0，召回照打、不设线（线是看数字前定的干净库那条，不事后补）
+  const def = clean.scores['默认筛'];
+  section('50 条问法', def.recall >= 0.9 && def.falseRecalls === 0 && full.scores['默认筛'].falseRecalls === 0, { table, clean, filler500: full });
 } catch (error) {
   section('50 条问法', false, { error: String(error?.stack ?? error), ...(error?.partial ? { partial: error.partial } : {}) });
 }

@@ -134,7 +134,7 @@ export const PROTOCOL_CASES = [
       const gone = await remember(ctx, p, text);
       const before = ctx.scan ? await ctx.scan(p, [text]) : null;
       const r = expectOk(fails, '忘掉', await ctx.send('forget', { project: p, op_id: ctx.op(), mem_ids: [gone] }));
-      if (r && (r.route !== 'purge' || r.clean !== true || r.control !== true)) fails.push(`回的不对：${JSON.stringify(r)}`);
+      if (r && (r.route !== 'purge' || r.clean !== true || r.scan !== true || r.control !== true)) fails.push(`回的不对：${JSON.stringify(r)}`);
       if ((await recallIds(ctx, p, '测试库的备份放在哪')).includes(gone)) fails.push('忘掉以后还查得到');
       if ((await listOf(ctx, p)).some((i) => i.mem_id === gone)) fails.push('忘掉以后列举里还有');
       if (!(await recallIds(ctx, p, '部署窗口是什么时候')).includes(keep)) fails.push('留着的那条查不到了');
@@ -152,7 +152,8 @@ export const PROTOCOL_CASES = [
       const long = await remember(ctx, p, '天气卡片用 SQLite，因为要离线缓存最近七天的数据', 'Decision');
       const short = await remember(ctx, p, '天气卡片用 SQLite', 'Decision');
       const r = expectOk(fails, '忘掉短的', await ctx.send('forget', { project: p, op_id: ctx.op(), mem_ids: [short] }));
-      if (r && (r.route !== 'rebuild_shared' || r.clean !== true || r.kept !== 1)) fails.push(`回的不对：${JSON.stringify(r)}`);
+      // 靠构造保证干净、没做字节扫描：scan 写 false，不给 hits（监督 12-22 第 5 条）
+      if (r && (r.route !== 'rebuild_shared' || r.clean !== true || r.scan !== false || 'hits' in r || r.kept !== 1)) fails.push(`回的不对：${JSON.stringify(r)}`);
       const items = await listOf(ctx, p);
       if (items.length !== 1 || items[0].mem_id !== long || items[0].kind !== 'Decision') fails.push(`留下的不对：${JSON.stringify(items)}`);
       if (!(await recallIds(ctx, p, '天气卡片离线缓存')).includes(long)) fails.push('留着的那条查不到了');
@@ -166,7 +167,8 @@ export const PROTOCOL_CASES = [
       const kept = await remember(ctx, p, '导出路径写成 C:"报表" 这样带引号', 'Fact');
       const gone = await remember(ctx, p, '导出路径写成 C:\\"报表', 'Fact');
       const r = expectOk(fails, '忘掉带反斜杠的', await ctx.send('forget', { project: p, op_id: ctx.op(), mem_ids: [gone] }));
-      if (r && (r.route !== 'rebuild_shared' || r.clean !== true || r.kept !== 1)) fails.push(`回的不对：${JSON.stringify(r)}`);
+      // 靠构造保证干净、没做字节扫描：scan 写 false，不给 hits（监督 12-22 第 5 条）
+      if (r && (r.route !== 'rebuild_shared' || r.clean !== true || r.scan !== false || 'hits' in r || r.kept !== 1)) fails.push(`回的不对：${JSON.stringify(r)}`);
       const items = await listOf(ctx, p);
       if (items.length !== 1 || items[0].mem_id !== kept) fails.push(`留下的不对：${JSON.stringify(items)}`);
     },
@@ -181,7 +183,7 @@ export const PROTOCOL_CASES = [
       expectOk(fails, '改口', await ctx.send('correct', { project: p, op_id: ctx.op(), mem_id: neu, old_mem_id: req.mem_id, text: '回复中英文都可以，术语保留英文', kind: 'Decision' }));
       const gone = await remember(ctx, p, '发版说明要列出改了哪些页面');
       const r = expectOk(fails, '指定乙', await ctx.send('forget', { project: p, op_id: ctx.op(), mem_ids: [gone], route: 'rebuild' }));
-      if (r && (r.route !== 'rebuild' || r.clean !== true || r.kept !== 2)) fails.push(`回的不对：${JSON.stringify(r)}`);
+      if (r && (r.route !== 'rebuild' || r.clean !== true || r.scan !== true || r.kept !== 2)) fails.push(`回的不对：${JSON.stringify(r)}`);
       const items = Object.fromEntries((await listOf(ctx, p)).map((i) => [i.mem_id, i]));
       if (items[req.mem_id]?.state !== 'superseded' || items[req.mem_id]?.superseded_by !== neu || items[neu]?.kind !== 'Decision') fails.push(`重建以后改口链或种类不对：${JSON.stringify(items)}`);
       const replay = expectOk(fails, '重建以后重放最早那次存', await ctx.send('remember', req));
@@ -198,7 +200,7 @@ export const PROTOCOL_CASES = [
       const req = { project: p, op_id: ctx.op(), mem_ids: [gone] };
       expectOk(fails, '第一次', await ctx.send('forget', req));
       const again = expectOk(fails, '重放', await ctx.send('forget', req));
-      if (again && (!again.replayed || again.clean !== true || again.kept !== 1)) fails.push(`重放回的不对：${JSON.stringify(again)}`);
+      if (again && (!again.replayed || again.clean !== true || again.scan !== false || again.kept !== 1)) fails.push(`重放回的不对：${JSON.stringify(again)}`);
       const items = await listOf(ctx, p);
       if (items.length !== 1 || items[0].mem_id !== keep) fails.push('重放以后留下的不对');
     },

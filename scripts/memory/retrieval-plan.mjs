@@ -43,3 +43,14 @@ export function filler(n) {
 
 /** M0 测试集里的四种 kind → 记忆只有的两种（监督审 V15）：决定照旧，其余都按事实存。 */
 export const retrievalKind = (kind) => (kind === 'Decision' ? 'Decision' : 'Fact');
+
+/** 期望那条排第几（从 1 数；期望有几条取最靠前的；0 = 不在结果里）。 */
+export function rankOf(expectTexts, gotTexts) {
+  const ranks = expectTexts.map((t) => gotTexts.indexOf(t) + 1).filter((r) => r > 0);
+  return ranks.length ? Math.min(...ranks) : 0;
+}
+
+/** 前 k 条里查到的比例（三位小数），k 取 3、5、8、20：量产品每次带几条用，不判。 */
+export function rankSummary(ranks, ks = [3, 5, 8, 20]) {
+  return Object.fromEntries(ks.map((k) => [`前${k}`, ranks.length ? Math.round((ranks.filter((r) => r > 0 && r <= k).length / ranks.length) * 1000) / 1000 : null]));
+}
