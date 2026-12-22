@@ -79,6 +79,8 @@ export interface InspectionLineRecord {
   /** 上一个状态和它起的时刻：健康要看出「恢复了」。 */
   prevState: 'green' | 'red' | null;
   prevChangedAt: string | null;
+  /** 那次运行的提交：只存 40 位小写十六进制，别的为空。 */
+  headSha: string | null;
 }
 
 export type InspectionHitKind = 'new_issue' | 'new_pr' | 'assigned' | 'check_failed' | 'check_recovered';
@@ -96,6 +98,8 @@ export interface NewInspectionHit {
   url: string | null;
   urgent: boolean;
   assignedToMe: boolean;
+  /** 检查那类的提交：只存 40 位小写十六进制，别的为空。 */
+  headSha: string | null;
 }
 
 export interface InspectionHitRecord extends NewInspectionHit {
@@ -116,8 +120,8 @@ export interface InspectionStorePort {
   /** 没有就建（关着），有就照 patch 改；返回改后的。 */
   saveSource(workspaceId: string, repo: { owner: string; repo: string }, patch: InspectionSourcePatch): InspectionSourceRecord;
 
-  seen(workspaceId: string): Map<number, { number: number; assignedToMe: boolean }>;
-  saveSeen(workspaceId: string, items: readonly { number: number; assignedToMe: boolean }[]): void;
+  seen(workspaceId: string): Map<number, SeenRecord>;
+  saveSeen(workspaceId: string, items: readonly SeenRecord[]): void;
   lines(workspaceId: string): InspectionLineRecord[];
   saveLine(line: InspectionLineRecord): void;
   addHits(workspaceId: string, roundAt: string, hits: readonly NewInspectionHit[]): InspectionHitRecord[];
@@ -134,6 +138,79 @@ export interface InspectionStorePort {
   /** 从 since 起不带令牌一共发了几个请求。 */
   unauthRequestsSince(since: string): number;
   pruneRequests(before: string): void;
+
+  // ---- 项目管家其余部分（监督审清单 2026-12-22） ----
+
+  hit(id: string): InspectionHitRecord | null;
+  /** 从 since 起的命中（近况用），新的在前。 */
+  hitsSince(workspaceId: string, since: string, limit: number): InspectionHitRecord[];
+  /** 等跟进里「指派给你」那类：没点知道了、条目还开着、还指派给他；同一个编号只给最新那条。 */
+  waitingHits(workspaceId: string): InspectionHitRecord[];
+  /** 这个编号所有没点知道了的「指派给你」命中都点上（同一个条目可能被指派过两次）。 */
+  acknowledgeAssigned(workspaceId: string, number: number): number;
+
+  /** 从 since 起做成和没做成的任务（近况用）。 */
+  endedTasksSince(workspaceId: string, since: string, limit: number): { taskId: string; title: string; status: 'succeeded' | 'failed'; at: string }[];
+  /** 从 since 起有检查退出码的运行结果（近况用），新的在前。 */
+  checksSince(workspaceId: string, since: string, limit: number): { runId: string; taskId: string; exitCode: number; at: string }[];
+
+  rules(workspaceId: string): WatchRuleRecord[];
+  rule(id: string): WatchRuleRecord | null;
+  /** 同一个项目同一类（标签按小写）已经有了就返回那一条，不新建（created 为 false）。 */
+  addRule(input: NewWatchRule): { rule: WatchRuleRecord; created: boolean };
+  updateRule(id: string, patch: Partial<Pick<WatchRuleRecord, 'paused' | 'armed'>>): WatchRuleRecord | null;
+  removeRule(id: string): WatchRuleRecord | null;
+  /** 这个项目本地那一类没暂停的规则。 */
+  localRules(workspaceId: string): WatchRuleRecord[];
+
+  todoOrigin(todoId: string): TodoOriginRecord | null;
+  originOfHit(hitId: string): TodoOriginRecord | null;
+  addTodoOrigin(input: Omit<TodoOriginRecord, 'createdAt'>): TodoOriginRecord;
+}
+
+/** 见过的条目：编号、那时是否指派给他、还开没开着。不存外部文字。 */
+export interface SeenRecord {
+  number: number;
+  assignedToMe: boolean;
+  open: boolean;
+}
+
+/**
+ * 关注规则的几类：local_check 本地检查再失败就叫我（规则独有，上膛 / 卸掉）；
+ * actions、new_issue、assigned、label 和巡检「看什么」的勾是同一个开关（label = 加进要叫我的标签）。
+ */
+export type WatchRuleKind = 'local_check' | 'actions' | 'new_issue' | 'assigned' | 'label';
+/** 在哪说的：desk 桌面对话、feishu、telegram、page 项目页「加一条」。 */
+export type WatchRuleSource = 'desk' | 'feishu' | 'telegram' | 'page';
+
+export interface WatchRuleRecord {
+  id: string;
+  workspaceId: string;
+  kind: WatchRuleKind;
+  /** kind = label 时的标签（外部文字，清过、截到 120 字）；别的为空。 */
+  label: string | null;
+  source: WatchRuleSource;
+  sourceMessageId: number | null;
+  /** 只对 local_check 有意义；GitHub 那几类暂不暂停看勾。 */
+  paused: boolean;
+  /** 只对 local_check 有意义：上着膛，下一次没过的检查叫他。 */
+  armed: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type NewWatchRule = Pick<WatchRuleRecord, 'workspaceId' | 'kind' | 'label' | 'source' | 'sourceMessageId'>;
+
+/** 「记成待办」的来源：外部标题只放这里（清过、截到 120 字），给模型的地方不读。 */
+export interface TodoOriginRecord {
+  todoId: string;
+  hitId: string;
+  kind: 'issue' | 'pr' | 'check';
+  number: number | null;
+  /** 只存核对过是这个仓库的网址。 */
+  url: string | null;
+  title: string;
+  createdAt: string;
 }
 
 /**

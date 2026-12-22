@@ -19,4 +19,18 @@ export class AuditLog implements AuditPort {
   ofActor(actor: string, action: string, limit = 200): AuditEntry[] {
     return this.db.all<AuditEntry>(`SELECT at, target, result FROM audit_log WHERE actor = ? AND action = ? ORDER BY id LIMIT ?`, actor, action, limit);
   }
+
+  // 走索引 audit_by_actor
+  ofTarget(actor: string, actions: readonly string[], target: string, since: string, limit = 200): (AuditEntry & { action: string })[] {
+    if (actions.length === 0) return [];
+    const marks = actions.map(() => '?').join(', ');
+    return this.db.all<AuditEntry & { action: string }>(
+      `SELECT at, action, target, result FROM audit_log WHERE actor = ? AND action IN (${marks}) AND target = ? AND at >= ? ORDER BY id DESC LIMIT ?`,
+      actor,
+      ...actions,
+      target,
+      since,
+      limit,
+    );
+  }
 }

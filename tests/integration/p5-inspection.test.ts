@@ -635,6 +635,21 @@ describe('监督审 b96cea1 量到的场景（Y1–Y10）', () => {
     expect((await s.health(ws)).basis!.text).toBe('main · CI');
   });
 
+  it('检查那类的提交号：40 位小写十六进制的存进线和命中，别的存空（清单 070 续）', async () => {
+    const ws = project();
+    const s = service();
+    await s.enable(ws);
+    later(16);
+    github.addRun(100, 'failure', { head_sha: '3f2a1c9'.padEnd(40, '0') });
+    github.addRun(101, 'failure', { workflow_id: 8, name: 'Lint', head_sha: 'ABC' });
+    await s.tick();
+    expect(batches.flat().map((h) => [h.workflow, h.headSha])).toEqual([
+      ['CI', '3f2a1c9'.padEnd(40, '0')],
+      ['Lint', null],
+    ]);
+    expect(store.inspection.lines(ws).map((l) => l.headSha)).toEqual(['3f2a1c9'.padEnd(40, '0'), null]);
+  });
+
   it('Y15 次数紧时上次查得早的先查', async () => {
     const a = project('甲');
     const b = project('乙');

@@ -1,11 +1,13 @@
-import type { InspectionHitRecord, InspectionLineRecord, InspectionSourcePatch, InspectionSourceRecord, InspectionWatch, NewInspectionHit, StorePort } from '@paldock/contracts';
+import type { InspectionHitRecord, InspectionLineRecord, InspectionSourcePatch, InspectionSourceRecord, InspectionWatch, NewInspectionHit, SeenRecord, StorePort } from '@paldock/contracts';
 import {
   externalText,
   healthOf,
+  headShaOf,
   ISSUE_PAGES,
   issueHits,
   latestCounted,
   lineStep,
+  localCheckText,
   localMinute,
   MAX_BRANCHES,
   MIN_INTERVAL_MINUTES,
@@ -120,6 +122,7 @@ function issueRecord(hit: IssueHit, ref: RepoRef): NewInspectionHit {
     url: repoLink(item.url, ref),
     urgent: hit.urgent,
     assignedToMe: hit.assignedToMe,
+    headSha: null,
   };
 }
 
@@ -135,6 +138,7 @@ function checkRecord(run: RunSnap, say: 'failed' | 'recovered', ref: RepoRef): N
     url: repoLink(run.url, ref),
     urgent: false,
     assignedToMe: false,
+    headSha: headShaOf(run.headSha),
   };
 }
 
@@ -269,13 +273,13 @@ export class InspectionService {
     for (const l of this.store.inspection.lines(workspaceId)) {
       if (!watched.has(l.branch)) continue;
       const line = lineKey(l.branch, l.workflowId);
-      const text = `${externalText(l.branch)} · ${l.workflowName}`;
+      const text = [externalText(l.branch), l.workflowName, l.headSha?.slice(0, 7)].filter(Boolean).join(' · ');
       const signal = (state: 'green' | 'red') => (state === 'red' ? 'bad' : 'good');
       evidence.push({ kind: 'check', at: l.changedAt, ref: l.runUrl ?? `run:${l.lastRunId}`, line, signal: signal(l.state), text });
       if (l.prevState && l.prevChangedAt) evidence.push({ kind: 'check', at: l.prevChangedAt, ref: `${line}@${l.prevChangedAt}`, line, signal: signal(l.prevState), text });
     }
     const local = this.store.inspection.localEvidence(workspaceId);
-    if (local.lastCheck) evidence.push({ kind: 'test', at: local.lastCheck.at, ref: local.lastCheck.runId, line: 'test', signal: local.lastCheck.exitCode === 0 ? 'good' : 'bad', text: `检查退出码 ${local.lastCheck.exitCode}` });
+    if (local.lastCheck) evidence.push({ kind: 'test', at: local.lastCheck.at, ref: local.lastCheck.runId, line: 'test', signal: local.lastCheck.exitCode === 0 ? 'good' : 'bad', text: localCheckText(local.lastCheck.exitCode) });
     for (const b of local.blocked) evidence.push({ kind: 'task', at: b.at, ref: b.subtaskId, line: `task:${b.subtaskId}`, signal: 'blocked', text: '子任务阻塞' });
     if (local.lastDoneTask) evidence.push({ kind: 'task', at: local.lastDoneTask.at, ref: local.lastDoneTask.taskId, line: 'task-done', signal: 'neutral', text: '任务完成' });
     const workspace = this.store.tasks.getWorkspace(workspaceId);
@@ -417,7 +421,7 @@ export class InspectionService {
 
     const { watch } = src;
     const issuesBaseline = src.baselineAt === null;
-    let seen: { number: number; assignedToMe: boolean }[] = [];
+    let seen: SeenRecord[] = [];
     let hits: NewInspectionHit[] = [];
     let etag = src.issuesEtag;
     /** GitHub 的钟（取 issue 那次响应的 Date 头；没有就用本机的）。 */
@@ -458,6 +462,7 @@ export class InspectionService {
             changedAt: !prev || turned ? run.updatedAt : prev.changedAt,
             prevState: turned ? prev.state : (prev?.prevState ?? null),
             prevChangedAt: turned ? prev.changedAt : (prev?.prevChangedAt ?? null),
+            headSha: headShaOf(run.headSha),
           });
           if (step.say) hits.push(checkRecord(run, step.say, ref));
         }

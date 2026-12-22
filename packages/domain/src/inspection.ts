@@ -144,15 +144,21 @@ const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
  *   打底时刻取 GitHub 响应的 Date 头，不用本机的钟。
  * - 指派给我：以前见过、那时不是指派给他，现在是；新条目指派给他时记在 assignedToMe 上，不另出一条。
  *   打开前就有、底子里没读到的旧条目（翻页上限外）这次第一次出现时只记下，不出「指派给我」：宁可漏一次，不报错一次。
- * baseline 为真时只记下，不出命中。返回的 seen 是要写回的。
+ * baseline 为真时只记下，不出命中。返回的 seen 是要写回的（带条目还开没开着，等跟进只列开着的）。
  */
-export function issueHits(items: readonly IssueSnap[], seen: ReadonlyMap<number, SeenItem>, watch: IssueWatch, baselineAt: string, baseline: boolean): { hits: IssueHit[]; seen: SeenItem[] } {
+export function issueHits(
+  items: readonly IssueSnap[],
+  seen: ReadonlyMap<number, SeenItem>,
+  watch: IssueWatch,
+  baselineAt: string,
+  baseline: boolean,
+): { hits: IssueHit[]; seen: (SeenItem & { open: boolean })[] } {
   const hits: IssueHit[] = [];
-  const next: SeenItem[] = [];
+  const next: (SeenItem & { open: boolean })[] = [];
   const urgentSet = watch.urgentLabels.map((l) => l.toLowerCase());
   for (const item of items) {
     const assignedToMe = watch.login !== null && item.assignees.some((a) => sameName(a, watch.login!));
-    next.push({ number: item.number, assignedToMe });
+    next.push({ number: item.number, assignedToMe, open: item.state === 'open' });
     if (baseline || item.state !== 'open') continue;
     const before = seen.get(item.number);
     const urgent = item.labels.some((l) => urgentSet.includes(l.toLowerCase()));

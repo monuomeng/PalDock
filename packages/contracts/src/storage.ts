@@ -485,6 +485,8 @@ export interface AuditPort {
   append(actor: string, action: string, target: string | null, result: string): void;
   /** 某个执行者（`run:<id>`）的某类记录，按时间顺序（团队动态用）。 */
   ofActor(actor: string, action: string, limit?: number): AuditEntry[];
+  /** 某个执行者对某个对象的几类记录，从 since 起，新的在前（项目管家近况用）。 */
+  ofTarget(actor: string, actions: readonly string[], target: string, since: string, limit?: number): (AuditEntry & { action: string })[];
 }
 
 export interface AuditEntry {

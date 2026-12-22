@@ -113,8 +113,8 @@ describe('新 issue、新 PR、指派给我（X8、X12）', () => {
     const r = issueHits([issue(1), issue(2, { assignees: ['me'] })], new Map(), watch, BASE, true);
     expect(r.hits).toEqual([]);
     expect(r.seen).toEqual([
-      { number: 1, assignedToMe: false },
-      { number: 2, assignedToMe: true },
+      { number: 1, assignedToMe: false, open: true },
+      { number: 2, assignedToMe: true, open: true },
     ]);
   });
 
@@ -131,7 +131,7 @@ describe('新 issue、新 PR、指派给我（X8、X12）', () => {
     const old = issue(9, { createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-12-22T11:00:00Z', assignees: ['me'] });
     const r = issueHits([old], new Map(), watch, BASE, false);
     expect(r.hits).toEqual([]);
-    expect(r.seen).toEqual([{ number: 9, assignedToMe: true }]);
+    expect(r.seen).toEqual([{ number: 9, assignedToMe: true, open: true }]);
   });
 
   it('见过的条目后来指派给他：出一条指派；一直指派着不重复；没填用户名就没有这一类', () => {
@@ -144,7 +144,7 @@ describe('新 issue、新 PR、指派给我（X8、X12）', () => {
   it('关着的条目不出命中，照记下（监督审 Y11）', () => {
     const r = issueHits([issue(10, { state: 'closed' }), issue(11, { state: 'closed', assignees: ['me'] })], new Map([[11, { number: 11, assignedToMe: false }]]), watch, BASE, false);
     expect(r.hits).toEqual([]);
-    expect(r.seen).toEqual([{ number: 10, assignedToMe: false }, { number: 11, assignedToMe: true }]);
+    expect(r.seen).toEqual([{ number: 10, assignedToMe: false, open: false }, { number: 11, assignedToMe: true, open: false }]);
   });
 
   it('时刻按解析比：同一秒带毫秒、带时区写法都不会比错（监督审 Y4）', () => {
