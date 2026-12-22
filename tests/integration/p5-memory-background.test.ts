@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { McpGateway, MemoryService, PlanService, RunSupervisor, TaskGraphScheduler } from '@paldock/application';
+import { McpGateway, MEMORY_LATE, MemoryService, PlanService, RunSupervisor, TaskGraphScheduler } from '@paldock/application';
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
 import { MEMORY_BACKGROUND_TITLE } from '@paldock/domain';
 import { MemoryHost } from '@paldock/platform';
@@ -117,7 +117,7 @@ let memory: MemoryService | undefined;
 let host: MemoryHost | undefined;
 const logs: string[] = [];
 
-async function setup(options: { maxRunsPerTask?: number; maxTurns?: number; memory?: boolean } = {}) {
+async function setup(options: { maxRunsPerTask?: number; maxTurns?: number; memory?: boolean; memoryWaitMs?: number } = {}) {
   root = mkdtempSync(join(tmpdir(), 'paldock-p3-roles-'));
   const repo = join(root, 'repo');
   const dataRoot = join(root, 'data');
@@ -141,6 +141,7 @@ async function setup(options: { maxRunsPerTask?: number; maxTurns?: number; memo
     publishEphemeral: () => {},
     log,
     ...(options.memory ? { memory: () => memory } : {}),
+    ...(options.memoryWaitMs ? { memoryWaitMs: options.memoryWaitMs } : {}),
     limits: options.maxRunsPerTask ? { maxRunsPerTask: options.maxRunsPerTask } : {},
     ...(options.maxTurns ? { roleSessionLimits: { roleSessionMaxTurns: options.maxTurns, roleSessionMaxTokens: 1e12 } } : {}),
   });
@@ -226,6 +227,20 @@ describe('成员那一轮的项目背景', () => {
     expect(lines[at + 3]).toContain('支付回调的超时是 30 秒');
     expect(segment(x1.request.runId, 'background')).toMatchObject({ source: '项目记忆（查询：做 x1）' });
     expect(x1.request.prompt).toContain(segment(x1.request.runId, 'background').body!);
+    x1.succeed();
+  });
+
+  it('记忆进程起来了但卡住：最多等那么久就不带项目背景开工，快照写原因（监督审 f4387e6 R3）', async () => {
+    await setup({ maxRunsPerTask: 1, memory: true, memoryWaitMs: 300 });
+    memory!.remember(workspaceId, '数据库选了 PostgreSQL', { source: 'page' });
+    await memory!.drain(workspaceId);
+    host!.call = () => new Promise(() => {});
+    const t0 = Date.now();
+    await runPlan([{ key: 'x1', role: 'developer' }]);
+    const x1 = await started('x1');
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(x1.request.prompt).not.toContain('项目记忆');
+    expect(segment(x1.request.runId, 'background')).toMatchObject({ body: null, note: `无（${MEMORY_LATE}）`, source: '项目记忆' });
     x1.succeed();
   });
 });

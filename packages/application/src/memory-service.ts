@@ -43,6 +43,23 @@ export interface ListedMemory extends RecalledMemory {
 
 /** 用不了的明白话（工具、页面、项目记忆那一层共用）。 */
 export const MEMORY_UNREADABLE = '项目记忆这会儿读不到';
+/** 协调助手那一轮、成员开工前等记忆最多等多久（监督审 f4387e6 R3）：到点不带记忆先走，下一轮再补。真包冷启动的数等 [memrt] 量。 */
+export const MEMORY_WAIT_MS = 5_000;
+export const MEMORY_LATE = `项目记忆 ${MEMORY_WAIT_MS / 1000} 秒内没读出来，这一轮先不带`;
+
+/** 最多等 ms 毫秒：到点回 { late: true }（原来那个照旧跑完，结果不要了）；出错照常抛。 */
+export async function waitAtMost<T>(work: Promise<T>, ms: number): Promise<{ late: false; value: T } | { late: true }> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<{ late: true }>((resolve) => {
+    timer = setTimeout(() => resolve({ late: true }), ms);
+    timer.unref();
+  });
+  try {
+    return await Promise.race([work.then((value) => ({ late: false as const, value })), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 const PERSONAL_REFUSED = '个人空间不建项目记忆，要记进项目就到那个项目的对话里说。';
 /** 垫片这边的毛病（不是这一步本身的错）：留在队列里，下次再试。 */
 const TRANSIENT = new Set(['unavailable', 'timeout', 'crashed']);

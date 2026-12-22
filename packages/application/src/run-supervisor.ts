@@ -112,7 +112,7 @@ function redactRequest(request: RuntimeApprovalRequest): RuntimeApprovalRequest 
 }
 import { operationOf, riskOf } from './risk.js';
 import type { McpGateway } from './mcp-gateway.js';
-import type { MemoryService } from './memory-service.js';
+import { MEMORY_LATE, MEMORY_WAIT_MS, waitAtMost, type MemoryService } from './memory-service.js';
 import { CORRECTION_PROMPT, HOSTED_HINT, roleTurnPrompt, workBrief } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
 import { RoleSessionPool, type RoleSessionLease } from './role-sessions.js';
@@ -237,6 +237,8 @@ export interface SupervisorDeps {
   startNotes?: (run: RunRecord) => string | undefined;
   /** 项目记忆（P5-12）：成员那一轮的「项目背景」按任务目标查；缺省时背景照旧「无」。 */
   memory?: () => Pick<MemoryService, 'background'> | undefined;
+  /** 等项目背景最多等多久（缺省 MEMORY_WAIT_MS；测试里调小）。 */
+  memoryWaitMs?: number;
   /** 答复轮正常结束：最后的回复交给投递服务，记进任务群（AU-09 3b）。 */
   onReplyFinished?: (runId: string, finalMessage: string | null) => void;
   /** 这一步的 Run 让出来了（收尾做完、不在跑了）：投递服务把这一步排着的 @ 再走一次。 */
@@ -1180,8 +1182,14 @@ export class RunSupervisor {
   /** 成员（不是协调助手、不是对话任务）那一轮的项目背景：按任务目标查项目记忆（监督审 V12）。 */
   private async memoryBackground(live: LiveRun): Promise<MemoryBackground | undefined> {
     if (live.role === 'coordinator' || live.mode === 'conversation') return undefined;
+    const memory = this.deps.memory?.();
+    if (!memory) return undefined;
     try {
-      return await this.deps.memory?.()?.background(live.task.workspaceId, live.subtask.goal || live.task.goal);
+      // 最多等 MEMORY_WAIT_MS（R3）：到点不带项目背景先开工，快照里写原因
+      const got = await waitAtMost(memory.background(live.task.workspaceId, live.subtask.goal || live.task.goal), this.deps.memoryWaitMs ?? MEMORY_WAIT_MS);
+      if (!got.late) return got.value;
+      this.deps.log(`run ${live.run.id} memory background late, starting without it`);
+      return { unavailable: MEMORY_LATE };
     } catch (error) {
       this.deps.log(`run ${live.run.id} memory background failed: ${errorText(error)}`);
       return undefined;

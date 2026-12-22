@@ -64,7 +64,7 @@ function readonlyCommandText(detail: string): string {
   return `\n命令全文（${command.length} 字，没有截断）：${command}${reason ? `\n${reason.slice(0, READONLY_REASON_MAX)}` : ''}`;
 }
 import type { RunPlan, RunSupervisor } from './run-supervisor.js';
-import type { MemoryService } from './memory-service.js';
+import { MEMORY_WAIT_MS, waitAtMost, type MemoryService } from './memory-service.js';
 import { receiptInput } from './receipt-input.js';
 import { CARRIED_NOTE, carryWake, gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
@@ -80,6 +80,8 @@ export interface CoordinatorDeps {
   store: StorePort;
   /** 项目记忆（P5-12）：主对话那一轮的「项目记忆」一层；缺省时没有这一层。 */
   memory?: () => MemoryService | undefined;
+  /** 等记忆那一层最多等多久（缺省 MEMORY_WAIT_MS；测试里调小）。 */
+  memoryWaitMs?: number;
   supervisor: {
     enqueue(subtaskId: string, plan: RunPlan): void;
     isActive(subtaskId: string): boolean;
@@ -148,6 +150,9 @@ export class CoordinatorService {
   private readonly lastPrefs = new Map<string, string>();
   /** 每个主会话上次发的项目记忆那一层（同偏好）。 */
   private readonly lastMemory = new Map<string, string>();
+  /** 等项目记忆那一层的会话：在等 / 到点了（这一轮不带先走）。 */
+  private readonly memoryWait = new Map<string, 'waiting' | 'late'>();
+  private readonly memoryWaitMs: number;
   /** 每个主会话上次用的工作模式（团队 / 单人和隔离方式）；变了就新开会话，换一套角色说明。 */
   private readonly lastMode = new Map<string, string>();
   private readonly batch: MicroBatch<string>;
@@ -159,6 +164,7 @@ export class CoordinatorService {
   constructor(private readonly deps: CoordinatorDeps) {
     this.limits = { ...P3_DEFAULTS, ...deps.limits };
     this.now = deps.now ?? Date.now;
+    this.memoryWaitMs = deps.memoryWaitMs ?? MEMORY_WAIT_MS;
     this.batch = new MicroBatch((sessionId) => this.pump(sessionId), deps.log, 'wake');
   }
 
@@ -898,12 +904,22 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const { coordinator } = this.store;
     const session = coordinator.getMainSession(sessionId);
     if (!session || coordinator.runningWake(sessionId) || this.deps.supervisor.isActive(session.subtaskId)) return;
-    // 项目记忆那一层要先从垫片读出正文：还没读过就先读，读完（读不到也算）再来
+    // 项目记忆那一层要先从垫片读出正文：还没读过就先读，读完（读不到也算）再来；
+    // 最多等 MEMORY_WAIT_MS（R3），到点这一轮不带这一层先走，下一轮照「变了才重发」补上
     const memory = this.memoryFor(session);
     if (memory && memory.layerItems(session.workspaceId) === undefined && coordinator.nextPendingWake(sessionId)) {
-      void memory.warm(session.workspaceId).finally(() => this.schedule(sessionId));
-      return;
+      const waiting = this.memoryWait.get(sessionId);
+      if (waiting === undefined) {
+        this.memoryWait.set(sessionId, 'waiting');
+        void waitAtMost(memory.warm(session.workspaceId), this.memoryWaitMs)
+          .then((r) => r.late && this.memoryWait.set(sessionId, 'late'), () => this.memoryWait.set(sessionId, 'late'))
+          .finally(() => this.schedule(sessionId));
+        return;
+      }
+      if (waiting === 'waiting') return;
+      this.deps.log(`coordinator ${sessionId}: memory layer not ready after ${this.memoryWaitMs} ms, round goes without it`);
     }
+    this.memoryWait.delete(sessionId);
     for (let wake = coordinator.nextPendingWake(sessionId); wake; wake = coordinator.nextPendingWake(sessionId)) {
       // 等用户决定的事不能拖：审批唤醒（含代批席位）不受任务事件唤醒的频率限制
       // 进度唤醒（P4-19）也不受限：它不打扰你，也不该挤掉阻塞、收工这些要紧的唤醒（它们不计入频率限制）

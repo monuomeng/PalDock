@@ -72,7 +72,7 @@ const forwarded: { kind: string; to: string; card: string }[] = [];
 let booted = false;
 const logs: string[] = [];
 
-async function boot() {
+async function boot(options: { memoryWaitMs?: number } = {}) {
   root = mkdtempSync(join(tmpdir(), 'paldock-p5tools-'));
   const dataRoot = join(root, 'data');
   mkdirSync(dataRoot);
@@ -119,7 +119,7 @@ async function boot() {
   preferences = new PreferenceService({ store, publish, memory: () => memory });
   delivery = new DeliveryService({ store, publish, publishEphemeral: () => {}, log, presence: () => ({ uiRunning: true, locked: false, idle: false }), sessionOfTask: () => undefined, toPhone: () => false });
   // 宿主先认「记住…」（P5-04）；待办的宿主先认这里不接（这个文件测的是待办工具）
-  coordinator = new CoordinatorService({ store, supervisor, publish, log, memory: () => memory, intercept: (...args) => preferences.intercept(...args) });
+  coordinator = new CoordinatorService({ store, supervisor, publish, log, memory: () => memory, intercept: (...args) => preferences.intercept(...args), ...options });
   tasks = new TaskService({ store, supervisor, scheduler, dataRoot, publish });
   todos = new TodoService({ store, publish, log, delivery: () => undefined, toConversation: () => true });
   notifier = new ChannelNotifier({ store, publish: () => {}, send: (c, card) => forwarded.push({ kind: c.kind, to: c.id, card: JSON.stringify(card) }), presence: () => ({ uiRunning: true, locked: false, idle: false }), attached: () => true, now: () => new Date(), limits: P2_DEFAULTS });
@@ -420,6 +420,31 @@ describe('协调助手那一轮的「项目记忆」一层（监督审 V11）', 
     expect(fourth.request.prompt).toContain(`${MEMORY_LAYER_TITLE}\n${MEMORY_LAYER_REPLACED}\n`);
     expect(fourth.request.prompt).toContain('订单号统一用 18 位数字');
     await endRound(fourth, session.sessionId);
+  });
+
+  it('记忆进程起来了但卡住：最多等那么久，这一轮不带那一层先走；下一轮读到了补上（监督审 f4387e6 R3）', async () => {
+    await boot({ memoryWaitMs: 300 });
+    const { session, workspace } = project();
+    memory.remember(workspace.id, '商城后台决定用 SQLite', { source: 'page' });
+    await memory.drain(workspace.id);
+    const call = host.call.bind(host);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    host.call = (...args) => held.then(() => call(...args));
+    const t0 = Date.now();
+    coordinator.send(session.sessionId, '看看进度', 'say-1');
+    const first = await roundOf(0);
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(first.request.prompt).not.toContain('项目记忆');
+    expect(logs.some((l) => l.includes('memory layer not ready after 300 ms'))).toBe(true);
+    await endRound(first, session.sessionId);
+    release();
+    await until(() => memory.layerItems(workspace.id), (items) => Array.isArray(items) && items.length === 1, '读到记忆');
+    coordinator.send(session.sessionId, '接着说', 'say-2');
+    const second = await roundOf(1);
+    expect(second.request.prompt).toContain(`${MEMORY_LAYER_TITLE}\n`);
+    expect(second.request.prompt).toContain('商城后台决定用 SQLite');
+    await endRound(second, session.sessionId);
   });
 
   it('读不到：只给一句「项目记忆这会儿读不到」', async () => {
