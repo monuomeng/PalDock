@@ -410,6 +410,30 @@ describe('「交给助手看看」那一轮只能看和汇报（审 0490f63 K1�
     return { workspaceId, session, hit: hit! };
   }
 
+  it('H1：没指定对话时落到最近活跃的未归档对话；一个对话都没有就新建一个，不让他自己去开（审 6dc39c6）', async () => {
+    const { workspaceId, session: old, hit } = await handedOver(71);
+    const fresh = await call('chat.newSession', { workspaceId });
+    inside().store.messages.append(fresh.sessionId, 'user', '刚说过的话', null, null);
+    await call('chat.archive', { sessionId: old.sessionId, archived: true });
+    const handed = await call('steward.handOver', { hitId: hit.id });
+    expect(handed).toMatchObject({ ok: true, sessionId: fresh.sessionId });
+    (await roundOf(0)).reply('看了');
+    await idle(fresh.sessionId);
+    // 一个未归档的对话都没有时再交一条（界面上归档最后一个会自动补一个，这里直接改库造出这种状态）：新建一个对话，落在那里
+    for (const s of inside().store.coordinator.mainSessions(workspaceId)) db().run(`UPDATE sessions SET archived_at = ? WHERE id = ?`, new Date().toISOString(), s.sessionId);
+    expect(inside().store.coordinator.mainSessions(workspaceId).filter((s) => !s.archivedAt)).toEqual([]);
+    const [next] = inside().store.inspection.addHits(workspaceId, new Date().toISOString(), [
+      { kind: 'new_issue', stableKey: 'issue:72', number: 72, title: '再来一条', labels: [], branch: null, workflow: null, url: null, urgent: false, assignedToMe: false, headSha: null },
+    ]);
+    const again = await call('steward.handOver', { hitId: next!.id });
+    const made = inside().store.coordinator.mainSessions(workspaceId).filter((s) => !s.archivedAt);
+    expect(made).toHaveLength(1);
+    expect(made[0]!.title).toMatch(/^会话 \d+$/);
+    expect(again).toMatchObject({ ok: true, sessionId: made[0]!.sessionId });
+    (await roundOf(1)).reply('看了');
+    await idle(made[0]!.sessionId);
+  });
+
   it('收的名单以外的工具一律拒、状态不变；提的简单计划不排自动确认，过了点、重启后都不认；之后他本人说的一轮照旧', async () => {
     const { session, hit } = await handedOver(61);
     await call('steward.handOver', { hitId: hit.id });

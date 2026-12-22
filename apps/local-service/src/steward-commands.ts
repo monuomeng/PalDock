@@ -5,7 +5,6 @@ import type { Handlers, StewardCommand } from './commands.js';
 const HAND_OVER_TEXT = {
   // 同一条上一次交接还在排队或在跑（审 0490f63 K3）：不再开一轮
   busy: '这条已经交给助手了，回复在对话里。',
-  no_session: '这个项目还没有对话。先在项目里开一个对话。',
   other_session: '这个对话不是这个项目的。',
 } as const;
 

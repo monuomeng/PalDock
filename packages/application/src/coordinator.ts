@@ -1250,10 +1250,14 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
    * 所以这一轮不是你本人说的话；这一轮只能看和汇报（handOverRound），提的计划不自动确认。
    * 没给对话就用这个项目的第一个主对话。同一条命中上一次交接还在排队或在跑：不再开（busy）。
    */
-  handOver(workspaceId: string, sessionId: string | null, hitId: string, line: string, prompt: string): { woke: string } | { busy: string } | 'no_session' | 'other_session' {
+  handOver(workspaceId: string, sessionId: string | null, hitId: string, line: string, prompt: string): { woke: string } | { busy: string } | 'other_session' {
     const { store } = this;
-    const session = sessionId ? store.coordinator.getMainSession(sessionId) : store.coordinator.mainSessions(workspaceId)[0];
-    if (!session) return sessionId ? 'other_session' : 'no_session';
+    // 同一条还在排队或在跑：不另开一轮，也不为它新建对话
+    const inFlight = sessionId ? null : store.inspection.handOverInFlight(hitId);
+    if (inFlight) return { busy: inFlight };
+    // 没指定对话时落到最近活跃的未归档对话，一个都没有就新建（和通知、卡片同一个落点，审 6dc39c6 H1）
+    const session = sessionId ? store.coordinator.getMainSession(sessionId) : landingSession(store, workspaceId, this.deps.publish);
+    if (!session) return 'other_session';
     if (session.workspaceId !== workspaceId || session.lane !== 'chat') return 'other_session';
     let busy: string | null = null;
     const events = store.transaction(() => {
