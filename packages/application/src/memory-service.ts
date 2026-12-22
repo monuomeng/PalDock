@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { CodedError, type MemoryPage, type MemoryPageItem, type MemoryCandidateRecord, type MemoryToolArgs, type MemoryChannel, type MemoryEnginePort, type MemoryEngineReply, type MemoryItemRecord, type MemoryKind, type MemoryOpRecord, type MemorySource, type MessageRecord, type PersistentEvent, type StorePort } from '@paldock/contracts';
 import { HOST_SOURCE } from './stop-service.js';
-import { memoryBackground, type LayerMemory, APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, looksSecret, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, MEMORY_RECALL_MIN_SHARED, memoryKindOf, memoryProjectOk, memoryText, SECRET_RECEIPT } from '@paldock/domain';
+import { memoryBackground, type LayerMemory, APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, looksSecret, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, memoryKindOf, memoryProjectOk, memoryText, SECRET_RECEIPT } from '@paldock/domain';
 
 /**
  * 项目记忆（P5-12 M1，设计 /mnt/project-files/p5/p5-12-m1-design.md，监督审 V1–V26）。
@@ -200,7 +200,8 @@ export class MemoryService {
     if (reason) return { unavailable: reason };
     if (!this.store.memory.hasActive(workspaceId) && this.store.memory.pendingOps(workspaceId).length === 0) return { items: [] };
     if (!(await this.drain(workspaceId))) return { unavailable: MEMORY_UNREADABLE };
-    const reply = await this.deps.engine.call('recall', { project: workspaceId, query, limit, min_shared: MEMORY_RECALL_MIN_SHARED });
+    // 筛几个共有词只在垫片里定（默认至少 1 个，监督审 f4387e6 D3），这里不传
+    const reply = await this.deps.engine.call('recall', { project: workspaceId, query, limit });
     if (!reply.ok) return reply.code === 'too_short' ? { tooShort: true } : { unavailable: MEMORY_UNREADABLE };
     const hits = (reply.result.items as { mem_id: string; text: string }[]) ?? [];
     return { items: hits.flatMap((hit) => this.shown(hit.mem_id, hit.text, ['active'])) };

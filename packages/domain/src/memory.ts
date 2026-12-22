@@ -8,8 +8,6 @@ import { oneLine } from './preferences.js';
  */
 export const MEMORY_TEXT_MAX = 300;
 
-/** 查的时候至少要几个共有词：null = 垫片的默认（问句拆出 3 个及以上的词要 2 个，否则 1 个）。runner 的数出来以后再定（监督审 W3）。 */
-export const MEMORY_RECALL_MIN_SHARED: number | null = null;
 /** 一次查最多回几条。 */
 export const MEMORY_RECALL_LIMIT = 5;
 
