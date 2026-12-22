@@ -97,7 +97,9 @@ export class PreferenceService {
     // 先跑纯规则，认出来要接了再查在不在等（每句话都会走到这里，监督审 e33f6b9 H4）
     const all = ALL_PROJECTS.test(text.trim());
     const place: PreferencePlace = here.kind === 'personal' ? 'personal' : by === 'desktop' ? 'project' : 'dm';
-    const memory = here.kind === 'project' ? this.deps.memory?.() : undefined;
+    // 接了群的对话这一版不读不写项目记忆，照第二片原样（监督审 V16）
+    const grouped = (conversation ?? this.store.channels.conversationOfMainSession(sessionId))?.kind === 'group';
+    const memory = here.kind === 'project' && !grouped ? this.deps.memory?.() : undefined;
     const memoryOn = memory?.offersTools(here.id) === true;
     const capture = all ? null : capturePreference(text, this.now(), place, memoryOn);
     if (!all && !capture) return NOT_HANDLED;

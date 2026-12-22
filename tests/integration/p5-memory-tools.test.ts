@@ -323,6 +323,31 @@ describe('宿主先认「记住…」（设计 Q1）', () => {
   });
 });
 
+describe('接了群的对话（监督审 V16）', () => {
+  it('这一版不读不写项目记忆：桌面说「记住…」不进记忆，协调助手那一轮没有记忆那一层、没有四个工具；成员照常', async () => {
+    await boot();
+    const { session, workspace } = project();
+    memory.remember(workspace.id, '商城后台决定用 SQLite', { source: 'page' });
+    await memory.drain(workspace.id);
+    const group = store.channels.upsertConversation({ provider: 'feishu', account: 'app', tenant: '', chatId: 'g1', threadKey: '', kind: 'group' }, null, '项目群');
+    store.channels.setConversation(group.id, group.version, { groupAllowed: true, defaultWorkspaceId: null });
+    store.channels.setMainSession(group.id, session.sessionId);
+    // 照第二片原样：分不出种类的「记住…」在项目里记成这个项目的规矩（偏好），不进记忆
+    coordinator.send(session.sessionId, '记住，支付回调的超时是 30 秒', 'say-1');
+    await until(() => store.preferences.all().length, (n) => n === 1, '照第二片记进偏好');
+    expect(store.preferences.all()[0]).toMatchObject({ scope: 'project', text: '支付回调的超时是 30 秒' });
+    expect(store.memory.itemsOf(workspace.id)).toHaveLength(1);
+    coordinator.send(session.sessionId, '看看进度', 'say-2');
+    const run = await roundOf(0);
+    expect(run.request.prompt).not.toContain(MEMORY_LAYER_TITLE);
+    expect(gateway.list(callerOf(run)).map((t) => t.name)).toEqual(mcpToolsFor('coordinator', false).map((t) => t.name));
+    expect(() => run.call('memory_remember', { text: '支付回调的超时是 30 秒', quote: '支付回调的超时是 30 秒' })).toThrow('memory_remember 这里用不了');
+    run.reply('好');
+    await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '这一轮结束');
+    expect(memory.offersTools(workspace.id)).toBe(true);
+  });
+});
+
 describe('协调助手那一轮的「项目记忆」一层（监督审 V11）', () => {
   const endRound = async (run: FakeRun, sessionId: string) => {
     run.reply('好');

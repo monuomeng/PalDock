@@ -2036,8 +2036,8 @@ await goShown('#/project?ws=w1');
 const memMac = await page.evaluate(() => ({ text: document.getElementById('proj-memory')?.textContent ?? null, controls: document.getElementById('proj-memory')?.querySelectorAll('button, textarea, input').length ?? -1 }));
 await page.evaluate((v) => (window.paldock.__f['memory.page:w1'] = v), savedMem);
 check(
-  '项目页「记忆」：空的写「这个项目还没有记忆…个人空间里说的进偏好」；macOS 上只写「这一版 macOS 上没有项目记忆」，没有可点的',
-  memEmpty === '这个项目还没有记忆。在这个项目的对话里说「记住，…」就会记在这里；个人空间里说的进偏好，不进这里。' && memMac.text?.endsWith('这一版 macOS 上没有项目记忆。') && memMac.controls === 0,
+  '项目页「记忆」：空的写「这个项目还没有记忆…个人空间里说的进偏好；接了群的对话这一版不读也不写」；macOS 上只写「这一版 macOS 上没有项目记忆」，没有可点的',
+  memEmpty === '这个项目还没有记忆。在这个项目的对话里说「记住，…」就会记在这里；个人空间里说的进偏好，不进这里；接了群的对话这一版不读也不写记忆。' && memMac.text?.endsWith('这一版 macOS 上没有项目记忆。') && memMac.controls === 0,
   JSON.stringify({ memEmpty, memMac }),
 );
 // 窄窗口跳转条折成几行：点「待办」，那一块的标题停在跳转条下面看得见（让开的高度按跳转条实际的高度，不写死）

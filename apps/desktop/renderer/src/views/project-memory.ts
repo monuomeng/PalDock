@@ -9,7 +9,7 @@ const editing = new Set<string>();
 const confirmingForget = new Set<string>();
 
 const KIND_TEXT: Record<MemoryKind, string> = { Decision: '决定', Fact: '事实' };
-const EMPTY_NOTE = '这个项目还没有记忆。在这个项目的对话里说「记住，…」就会记在这里；个人空间里说的进偏好，不进这里。';
+const EMPTY_NOTE = '这个项目还没有记忆。在这个项目的对话里说「记住，…」就会记在这里；个人空间里说的进偏好，不进这里；接了群的对话这一版不读也不写记忆。';
 /** 清掉以后还留在哪儿（设计 Q3、Q10），和偏好清除的说法一致。 */
 const NOT_CLEARED_NOTE = '对话里你说的原话和 PalDock 的回执不清（要清就删那个对话）；已经发到手机上的卡片、助手自己的会话记录里已经读到的也不清。';
 /** PalDock 自己的数据库备份里可能有排队时的原文和候选（监督审 V21）。 */
