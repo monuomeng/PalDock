@@ -56,6 +56,8 @@ export class MemoryHost implements MemoryEnginePort {
   private crashes: number[] = [];
   private backoffUntil = 0;
   private stopped = false;
+  /** 起的时候文件不在或没有权限（R2）：当运行时不全，页面写「这台电脑上的记忆组件不全」；重启 PalDock 才再试。 */
+  private missing = false;
   private idleTimer: NodeJS.Timeout | undefined;
 
   constructor(private readonly options: MemoryHostOptions) {
@@ -68,6 +70,7 @@ export class MemoryHost implements MemoryEnginePort {
   state(): MemoryEngineState {
     const { launch } = this.options;
     if ('unavailable' in launch) return { state: 'unavailable', reason: launch.unavailable };
+    if (this.missing) return { state: 'unavailable', reason: 'no_runtime' };
     if (this.stopped) return { state: 'stopped', crashes: this.recentCrashes().length };
     if (this.backoffUntil > this.now()) return { state: 'backoff', until: new Date(this.backoffUntil).toISOString() };
     return { state: this.live ? 'running' : 'idle' };
@@ -147,16 +150,33 @@ export class MemoryHost implements MemoryEnginePort {
     let stderrBytes = 0;
     child.stderr?.on('data', (chunk: string) => (stderrBytes += chunk.length));
     child.stdin?.on('error', () => {});
-    child.on('error', (error) => this.log(`memory: spawn failed (${error.name})`));
-    child.on('exit', (code, signal) => {
+    let ended = false;
+    /** 进程没了：等着的马上回 crashed，清掉 live；正常关的不算崩。exit 和起不来的 error 只算一次。 */
+    const end = (why: string, then: () => void) => {
+      if (ended) return;
+      ended = true;
       for (const done of live.waiting.values()) done({ ok: false, code: 'crashed', message: '记忆进程中途退出了' });
       live.waiting.clear();
       if (this.live === live) this.live = undefined;
       if (live.closing) return;
-      this.log(`memory: shim exited code=${code} signal=${signal} stderr=${stderrBytes}B`);
-      if (code === ISOLATION_EXIT) this.stopped = true;
-      else this.recordCrash();
+      this.log(why);
+      then();
+    };
+    // 起不来（没有 pid）时 Node 只发 error 和 close，不发 exit（监督审 f4387e6 R2）：按退出处理。
+    // 文件不在、没有权限再起也一样，当运行时不全；别的错记一次崩。起来以后的 error（比如杀不掉）等 exit。
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      if (child.pid !== undefined) return this.log(`memory: shim error (${error.code ?? error.name})`);
+      end(`memory: shim could not start (${error.code ?? error.name})`, () => {
+        if (error.code === 'ENOENT' || error.code === 'EACCES') this.missing = true;
+        else this.recordCrash();
+      });
     });
+    child.on('exit', (code, signal) =>
+      end(`memory: shim exited code=${code} signal=${signal} stderr=${stderrBytes}B`, () => {
+        if (code === ISOLATION_EXIT) this.stopped = true;
+        else this.recordCrash();
+      }),
+    );
     if (child.pid !== undefined) await this.writePidFile(child.pid);
     return this.live === live ? live : undefined;
   }

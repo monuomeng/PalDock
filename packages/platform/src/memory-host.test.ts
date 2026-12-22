@@ -134,6 +134,32 @@ describe('项目记忆垫片的看管', () => {
     expect(readFileSync(join(bad, 'engine-version'), 'utf8').trim()).toBe('1.0.7');
   });
 
+  it('起不来（Node 只发 error 不发 exit）：等着的马上回，不等满上限；文件不在当运行时不全，不再起（监督审 f4387e6 R2）', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'paldock-memhost-'));
+    roots.push(root);
+    const logs: string[] = [];
+    // 单次上限照产品的 30 秒：修之前要等满才回 timeout，状态一直是 running
+    const h = new MemoryHost({ launch: { file: join(root, 'no-such-python.exe'), args: ['-I'], env: {} }, root: join(root, 'memory'), log: (m) => logs.push(m) });
+    hosts.push(h);
+    const t0 = Date.now();
+    expect(await h.call('probe', {})).toMatchObject({ ok: false, code: 'crashed' });
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(h.state()).toEqual({ state: 'unavailable', reason: 'no_runtime' });
+    expect(await h.call('probe', {})).toMatchObject({ ok: false, code: 'unavailable' });
+    expect(logs).toContain('memory: shim could not start (ENOENT)');
+  });
+
+  it('起不来的别的情形（启动文件是个目录）：同样马上回，状态不是 running', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'paldock-memhost-'));
+    roots.push(root);
+    const h = new MemoryHost({ launch: { file: root, args: [], env: {} }, root: join(root, 'memory') });
+    hosts.push(h);
+    const t0 = Date.now();
+    expect(await h.call('probe', {})).toMatchObject({ ok: false });
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(h.state().state).not.toBe('running');
+  });
+
   it('这台电脑用不了：不起进程，回用不了', async () => {
     const h = new MemoryHost({ launch: { unavailable: 'unsupported_platform' }, root: tmpdir() });
     expect(h.state()).toEqual({ state: 'unavailable', reason: 'unsupported_platform' });
