@@ -298,6 +298,7 @@ describe('P5-14 只读核对脚本（scripts/memory/p5-14-readonly.mjs）', () =
     expect(picked.launches.map((l: { runId: string }) => l.runId)).toEqual([x1.request.runId]);
     expect(picked.runsOutside).toEqual(['run_not_here']);
     expect(result.runsOutside).toEqual([]);
+    expect(result.copyLeft).toBeNull();
     expect(result.launches.map((l: { runId: string; role: string }) => [l.runId, l.role])).toEqual([
       [round!.request.runId, 'coordinator'],
       [x1.request.runId, 'developer'],

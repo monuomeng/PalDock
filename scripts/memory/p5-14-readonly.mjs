@@ -31,7 +31,7 @@ const look = (dataRoot) =>
 /** 删临时目录；删不掉返回 false（Windows 上还开着的文件删不掉）。 */
 function removed(dir) {
   try {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     return true;
   } catch {
     return false;
@@ -89,6 +89,7 @@ export function inspect(dataRoot, { projects, since: sinceText, until: untilText
   const { db } = copy;
   const all = (sql, ...params) => db.prepare(sql).all(...params);
   const head = quote ? [...quote].slice(0, QUOTE_CHARS).join('') : '';
+  let result;
   try {
     const workspaces = projects.map((name) => {
       const ids = all('SELECT id FROM workspaces WHERE name = ?', name).map((r) => r.id);
@@ -141,11 +142,16 @@ export function inspect(dataRoot, { projects, since: sinceText, until: untilText
       };
     });
     const dbVersion = db.prepare('SELECT max(version) AS v FROM schema_migrations').get().v;
-    return { before, window: span, copyAttempts: copy.attempts, dbVersion, workspaces, items, ops, tombstones, candidates, audit, launches, runsOutside: outside };
-  } finally {
+    result = { before, window: span, copyAttempts: copy.attempts, dbVersion, workspaces, items, ops, tombstones, candidates, audit, launches, runsOutside: outside };
+  } catch (error) {
     db.close();
-    if (!removed(copy.dir)) console.error(`拷贝删不掉，留在 ${copy.dir}，请手动删`);
+    if (!removed(copy.dir)) throw new Error(`${error.message}；拷贝删不掉，留在 ${copy.dir}`);
+    throw error;
   }
+  db.close();
+  // 删不掉的拷贝报在结果里：命令行只在真删掉时说「拷贝已删」
+  result.copyLeft = removed(copy.dir) ? null : copy.dir;
+  return result;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -173,6 +179,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     mkdirSync(out, { recursive: true });
     const file = join(out, `readonly-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
     writeFileSync(file, JSON.stringify(result, null, 2));
+    if (result.copyLeft) {
+      console.error(`写好了 ${file}；拷贝没删掉，留在 ${result.copyLeft}，请手动删`);
+      process.exit(1);
+    }
     console.log(`写好了 ${file}；拷贝已删`);
   } catch (error) {
     console.error(`失败：${error.message}`);
