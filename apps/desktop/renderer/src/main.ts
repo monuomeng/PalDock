@@ -13,7 +13,7 @@ import { autoDecisionsView } from './views/auto-decisions.js';
 import { usageView } from './views/usage.js';
 import { chatView } from './views/chat.js';
 import { newTaskView } from './views/new-task.js';
-import { projectView } from './views/project.js';
+import { forgetPageResults, projectView } from './views/project.js';
 import { settingsView } from './views/settings.js';
 import { promptsView } from './views/prompts.js';
 import { taskDetailView } from './views/task-detail.js';
@@ -361,7 +361,11 @@ function onEvent(event: PersistentEvent): void {
   if (LIST_EVENTS.has(event.type)) void updateAttentionCount();
 }
 
-window.addEventListener('hashchange', () => void renderRoute(currentRoute()));
+window.addEventListener('hashchange', () => {
+  // 换页面：上一页「做成了 / 没做成」那一句不跟过来（审 6dc39c6 U2）
+  forgetPageResults();
+  void renderRoute(currentRoute());
+});
 // 回到主窗口：正在看的对话里的通知这时才算看过（不在眼前时不标，见 chat.ts）
 window.addEventListener('focus', () => {
   if (chatSession) void call('notice.ack', { sessionId: chatSession }).catch(() => {});
@@ -386,6 +390,8 @@ bridge().onEphemeral((event) => {
   else if (event.type === 'channel.status' && currentRoute().view === 'settings' && location.hash !== settingsLink('prompts')) scheduleRender();
   // 有持久事件过不了契约没发过来（服务记了日志）：页面靠事件补画，丢了一条就可能停在旧状态，重查一次
   else if (event.type === 'events.skipped') scheduleRender();
+  // 项目管家变了：看板、项目页（左列「全部项目」那行也在项目页上）正开着就重查
+  else if (event.type === 'steward.changed' && currentRoute().view === 'project') scheduleRender();
 });
 void bridge().status().then((status) => status && showStatus(status));
 void renderRoute(currentRoute());

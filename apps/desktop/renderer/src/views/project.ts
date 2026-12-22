@@ -11,7 +11,7 @@ import { cleanupCard, scanView } from './cleanup-card.js';
 import { processCard } from './process-card.js';
 import { openRolePrompt } from './role-prompt.js';
 import { memoryBlock, memoryPage } from './project-memory.js';
-import { BOARD_ID, boardMain, boardSummary, inspectBlock, recentBlock, rulesBlock, stewardData, takeJump } from './steward.js';
+import { BOARD_ID, boardMain, boardSummary, forgetNote, inspectBlock, recentBlock, rulesBlock, scrollOnce, stewardData, takeJump } from './steward.js';
 
 type Act = (run: () => Promise<unknown>) => () => Promise<void>;
 type ModePatch = Omit<CommandArgsOf<'project.setMode'>, 'workspaceId' | 'expectedVersion' | 'confirmDirect'>;
@@ -83,7 +83,7 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     call('attention.list', {}).catch(() => []),
     call('steward.board', {}).catch(() => null),
   ]);
-  const error = h('p', { class: 'error', role: 'alert' });
+  const error = errorLine();
   // 个人空间（AU-16）排在目录第一行；没指定时落在第一个代码项目，一个项目都没有时落在个人空间
   const projects = workspaces.filter((w) => w.kind === 'project');
   const ordered = [...workspaces.filter((w) => w.kind === 'personal'), ...projects];
@@ -152,19 +152,39 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
   return h('div', { class: 'att-page proj-page' }, dir, main);
 }
 
-/** 执行一个修改，失败时把原因写在页面上；成功失败都重绘。 */
+/**
+ * 上一次修改没做成的原因（审 6dc39c6 U1）：以前写进这一页的错误行再整页重画，新页面上那一行是空的，他什么也看不到。
+ * 现在记在这里，重画出来的错误行照着写，留到下一次动作或换页面。
+ */
+let failed: { text: string; fresh: boolean } | null = null;
+
+/** 换了页面（地址变了）就不再留上一页的结果：这里的错误和三块管家里的那一句。 */
+export function forgetPageResults(): void {
+  failed = null;
+  forgetNote();
+}
+
+/** 页面顶上的错误行：有上一次没做成的就写上，刚出的那次滚到看得见。 */
+function errorLine(): HTMLElement {
+  const el = h('p', { class: 'error', role: 'alert', 'data-e2e': 'page-error' }, failed?.text ?? '');
+  if (failed?.fresh) scrollOnce(failed, el);
+  return el;
+}
+
+/** 执行一个修改，没做成时把原因记下来；成功失败都重绘（重画出来的错误行照着写）。 */
 const actWith =
   (error: HTMLElement, rerender: () => void): Act =>
   (run) =>
   async () => {
+    forgetPageResults();
     error.textContent = '';
     try {
       await run();
-      rerender();
     } catch (e) {
-      error.textContent = (e as Error).message;
-      rerender();
+      failed = { text: (e as Error).message, fresh: true };
+      error.textContent = failed.text;
     }
+    rerender();
   };
 
 /** 右边的一块：标题、一句说明、内容；id 也是快捷跳转的锚点。 */

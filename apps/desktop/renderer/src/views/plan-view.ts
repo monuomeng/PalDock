@@ -85,7 +85,7 @@ export function preflightPanel(plan: Pick<PlanRecord, 'id' | 'version'>, preflig
  */
 /** 「交给助手看看」那一轮提的计划（审 477e50d）：他回「好的」只拿到一句回执，这里写明要在卡片上点确认（和单聊卡片同一句）。 */
 export const handOverNote = (fromHandOver: true | undefined) =>
-  fromHandOver ? h('p', { class: 'hint warning', 'data-e2e': 'plan-handover' }, '这份计划是助手看了外面的资料以后提的，只能在计划卡片上点确认，回话确认不算。') : null;
+  fromHandOver ? h('p', { class: 'hint warning', 'data-e2e': 'plan-handover' }, '这份计划是助手看了外面来的资料以后提的，只能在计划卡片上点确认，回话确认不算。') : null;
 
 export function planView({ plan, nodes, actions: allowed, confirmedRevision, preflight, canShare, sharedOverride, adds, fromHandOver }: PlanDetail, act: Act, options: { inChat?: boolean; inGroup?: boolean } = {}): HTMLElement {
   const waitingChoice = preflight?.status === 'issues' && !preflight.choice;

@@ -2730,9 +2730,42 @@ await page.click('[data-e2e="recent-more"]');
 await page.waitForFunction(() => document.querySelectorAll('#proj-recent [data-e2e="recent-item"]').length === 8);
 const paged = await page.evaluate(() => ({ last: [...document.querySelectorAll('#proj-recent [data-e2e="recent-item"]')].at(-1).textContent, more: !!document.querySelector('[data-e2e="recent-more"]'), note: document.querySelector('.steward-more')?.textContent }));
 check('近况「更早的」：用上一页给的记号接着往下列，到底了不再给按钮，底部写只列最近 30 天', paged.last.includes('你把阶段改成「迭代」') && !paged.more && paged.note?.includes('只列最近 30 天'), JSON.stringify(paged));
+// 记成待办以后宿主那一条的 hit.todo 变成 true（这里替宿主改预览数据），重画出来那一行写「已记成待办」、按钮收掉
+await page.evaluate(() => {
+  const request = window.paldock.request;
+  window.paldock.request = (name, args) => {
+    if (name === 'steward.hitToTodo') for (const i of window.paldock.__f['steward.project:w1'].recent.items) if (i.ref === args.hitId) i.hit.todo = true;
+    return request(name, args);
+  };
+});
+await page.evaluate(() => window.scrollTo(0, 0));
 await page.click('#proj-recent [data-e2e="recent-item"]:nth-child(2) [data-e2e="hit-todo"]');
 await page.waitForFunction(() => document.querySelector('#proj-recent [data-e2e="steward-receipt"]'));
-const todoReceipt = await page.evaluate(() => document.querySelector('#proj-recent [data-e2e="steward-receipt"]').textContent);
+// 重画后先按原位置对齐几帧、再滚过去：等到回执连续 10 帧都在窗口里（位置定下来了），两秒等不到就照实判不过
+await page.waitForFunction(() => {
+  const r = document.querySelector('#proj-recent [data-e2e="steward-receipt"]')?.getBoundingClientRect();
+  window.__inViewFrames = r && r.top >= 0 && r.bottom <= window.innerHeight + 1 ? (window.__inViewFrames ?? 0) + 1 : 0;
+  return window.__inViewFrames >= 10;
+}, null, { timeout: 2000, polling: 'raf' }).catch(() => {});
+const todoRow = await page.evaluate(() => {
+  const row = document.querySelector('#proj-recent [data-e2e="recent-item"][data-key$=":h-58"]');
+  const receipt = row?.querySelector('[data-e2e="steward-receipt"]');
+  const r = receipt?.getBoundingClientRect();
+  return {
+    receipt: receipt?.textContent ?? null,
+    receipts: document.querySelectorAll('[data-e2e="steward-receipt"]').length,
+    inView: !!r && r.top >= 0 && r.bottom <= window.innerHeight + 1,
+    done: row?.querySelector('[data-e2e="hit-todo-done"]')?.textContent ?? null,
+    button: !!row?.querySelector('[data-e2e="hit-todo"]'),
+    already: document.querySelector('#proj-recent [data-e2e="recent-item"][data-key$=":h-57"] [data-e2e="hit-todo-done"]')?.textContent ?? null,
+  };
+});
+check(
+  '审 6dc39c6 U2：记成待办的结果写在点的那一行上、在窗口里看得见；那一行写「已记成待办」、按钮收掉（宿主 hit.todo）；早就记过的那一行一打开就是「已记成待办」',
+  todoRow.receipt === '记成待办了：看新 issue #58（acme/shop）。' && todoRow.receipts === 1 && todoRow.inView && todoRow.done === '已记成待办' && !todoRow.button && todoRow.already === '已记成待办',
+  JSON.stringify(todoRow),
+);
+const todoReceipt = todoRow.receipt;
 await page.selectOption('[data-e2e="steward-stage"]', 'pre_release');
 await page.waitForFunction(() => window.__stewardCalls.length >= 2);
 await page.click('#proj-recent [data-e2e="waiting-item"]:nth-child(2) [data-e2e="hit-hand-over"]');
@@ -2746,7 +2779,7 @@ check(
 );
 // 交给助手看看那一轮提的计划：对话里的计划卡片写明只能在卡片上点确认
 const handOverPlan = await page.evaluate(() => document.querySelector('[data-e2e="plan-handover"]')?.textContent ?? null);
-check('交给助手看看那一轮提的计划：卡片上一行写明是看了外面的资料以后提的，只能在卡片上点确认', handOverPlan === '这份计划是助手看了外面的资料以后提的，只能在计划卡片上点确认，回话确认不算。', JSON.stringify(handOverPlan));
+check('交给助手看看那一轮提的计划：卡片上一行写明是看了外面来的资料以后提的，只能在卡片上点确认', handOverPlan === '这份计划是助手看了外面来的资料以后提的，只能在计划卡片上点确认，回话确认不算。', JSON.stringify(handOverPlan));
 await goShown('#/project?ws=w1');
 const rulesPage = await page.evaluate(() => {
   const box = document.getElementById('proj-rules');
@@ -2809,7 +2842,130 @@ check(
   inspectOff.text?.includes('GitHub 看得到你的 IP 和仓库名') && inspectOff.buttons.join() === '打开巡检' && !inspectOff.token && inspectOff.waiting === '现在没有等跟进的。' && inspectOff.recent === '最近 30 天还没有近况。' && inspectOff.rules?.startsWith('还没有规则'),
   JSON.stringify(inspectOff),
 );
+// ---- 审 6dc39c6 U1、U2：没做成的红字留到下一次动作；旧的成功回执不冒充；换页面清掉 ----
+/** 等这一页整页重画过一次（动作做完都重画）：先给现在的页面做个记号，等到没有记号的新页面。 */
+const markPage = () => page.evaluate(() => (document.querySelector('.proj-main').dataset.old = '1'));
+const repainted = () => page.waitForFunction(() => { const m = document.querySelector('.proj-main'); return m && !m.dataset.old; });
+const receiptsOf = () => page.evaluate(() => [...document.querySelectorAll('[data-e2e="steward-receipt"]')].map((x) => {
+  const r = x.getBoundingClientRect();
+  return { text: x.textContent, error: x.dataset.error, red: getComputedStyle(x).color, where: x.closest('[data-key], .s-card')?.dataset.key ?? x.closest('.s-card')?.id, inView: r.top >= 0 && r.bottom <= window.innerHeight + 1 };
+}));
+await goShown('#/project?ws=w1');
+await page.click('[data-e2e="rule-add-open"]');
+await page.click('[data-e2e="rule-add"]');
+await page.waitForFunction(() => document.querySelector('#proj-rules [data-e2e="steward-receipt"]'));
+const beforeFail = await receiptsOf();
+await page.evaluate(() => (window.paldock.__f['steward.rulePause'] = { ok: false, text: '这条规则已经删了。' }));
+await markPage();
+await page.click('#proj-rules [data-e2e="rule-item"]:nth-child(1) [data-e2e="rule-pause"]');
+await repainted();
+const failedOnce = await receiptsOf();
+// 再重画一次（宿主发 steward.changed 也是这样）：红字还在
+await markPage();
+await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+await page.evaluate(() => (location.hash = location.hash));
+await page.waitForTimeout(300);
+const failedKept = await receiptsOf();
+check(
+  '审 6dc39c6 U1：块里的动作没做成，红字写在那一行、整页重画以后还在；前一次「加好了」的回执不再留着冒充这一次',
+  beforeFail.length === 1 && beforeFail[0].text.startsWith('加好了') &&
+    failedOnce.length === 1 && failedOnce[0].text === '这条规则已经删了。' && failedOnce[0].error === 'true' && failedOnce[0].where === 'proj-rules' && failedOnce[0].inView &&
+    failedKept.length === 1 && failedKept[0].text === '这条规则已经删了。',
+  JSON.stringify({ beforeFail, failedOnce, failedKept }),
+);
+// 宿主拒了命令（抛错）也一样是红字
+await page.evaluate(() => delete window.paldock.__f['steward.acknowledge']);
+await markPage();
+await page.click('#proj-recent [data-e2e="waiting-item"]:nth-child(2) [data-e2e="hit-ack"]');
+await repainted();
+const thrown = await receiptsOf();
+check('审 6dc39c6 U1：命令被拒（抛错）的原因同样红字写在点的那一行（指派那条），上一次的红字换掉', thrown.length === 1 && thrown[0].text === '预览里没有 steward.acknowledge' && thrown[0].error === 'true', JSON.stringify(thrown));
+// 存令牌没成：明说没存上
+const savedConfigure = await page.evaluate(() => window.paldock.__f['inspection.configure']);
+await page.evaluate(() => (window.paldock.__f['inspection.configure'] = { ok: false, text: '系统凭据库打不开。' }));
+await page.fill('[data-e2e="token-input"]', 'github_pat_EXAMPLE_ONLY');
+await markPage();
+await page.click('[data-e2e="token-save"]');
+await repainted();
+const tokenFailed = await page.evaluate(() => {
+  const row = document.querySelector('[data-e2e="token-input"]').closest('.grant-row');
+  const x = row.querySelector('[data-e2e="steward-receipt"]');
+  return { text: x?.textContent ?? null, error: x?.dataset.error, all: document.querySelectorAll('[data-e2e="steward-receipt"]').length, left: document.getElementById('content').textContent.includes('github_pat_EXAMPLE_ONLY') };
+});
+await page.evaluate((v) => (window.paldock.__f['inspection.configure'] = v), savedConfigure);
+check('审 6dc39c6 U1：存令牌没成，令牌那一行红字「令牌没存上：」加原因；页面上不留令牌原文', tokenFailed.text === '令牌没存上：系统凭据库打不开。' && tokenFailed.error === 'true' && tokenFailed.all === 1 && !tokenFailed.left, JSON.stringify(tokenFailed));
+// actWith 本身（别的块的动作）：没做成的原因在页面顶上的错误行，重画以后还在
+await markPage();
+await page.locator('#proj-assistants select').first().selectOption('codex');
+await repainted();
+await page.waitForTimeout(100);
+const pageError = await page.evaluate(() => ({ text: document.querySelector('[data-e2e="page-error"]')?.textContent, receipts: document.querySelectorAll('[data-e2e="steward-receipt"]').length }));
+check('审 6dc39c6 U1：项目页别的动作没做成（actWith），原因留在页面顶上的错误行，重画以后还在；管家块里上一次的红字清掉', pageError.text === '预览里没有 agent.setOverride' && pageError.receipts === 0, JSON.stringify(pageError));
+// 查一次：回执在按钮旁、看得见；换页面再回来，结果都清掉
+await page.evaluate(() => window.scrollTo(0, 0));
+await page.click('[data-e2e="inspect-check"]');
+await page.waitForFunction(() => document.querySelector('#proj-inspect [data-e2e="steward-receipt"]'));
+await page.waitForTimeout(100);
+const checked = await receiptsOf();
+const errorAfterCheck = await page.evaluate(() => document.querySelector('[data-e2e="page-error"]')?.textContent);
+await goShown('#/project?ws=w2');
+await goShown('#/project?ws=w1');
+const afterLeave = await page.evaluate(() => ({ receipts: document.querySelectorAll('[data-e2e="steward-receipt"]').length, error: document.querySelector('[data-e2e="page-error"]')?.textContent }));
+check(
+  '审 6dc39c6 U2：「查一次」的回执写在巡检块按钮下面、在窗口里看得见，上一次的错误行清掉；换个项目再回来，回执和错误都不在了',
+  checked.length === 1 && checked[0].text.startsWith('查了：') && checked[0].where === 'proj-inspect' && checked[0].inView && errorAfterCheck === '' && afterLeave.receipts === 0 && afterLeave.error === '',
+  JSON.stringify({ checked, errorAfterCheck, afterLeave }),
+);
+// 小项 5、6：健康未知、没有依据写灰字；令牌已存时没有输入框，点「换一个」才有；「删掉令牌」发 token: null
+await goShown('#/project?ws=w3');
+const saved = await page.evaluate(() => {
+  const input = document.querySelector('[data-e2e="token-input"]');
+  return { saved: document.querySelector('[data-e2e="token-saved"]')?.textContent, inputShown: !!input && input.checkVisibility(), basis: document.querySelector('#proj-recent [data-e2e="health-basis-none"]')?.textContent };
+});
+await page.click('[data-e2e="token-swap"]');
+const tokenSwapped = await page.evaluate(() => document.querySelector('[data-e2e="token-input"]').checkVisibility());
+await page.click('[data-e2e="token-remove"]');
+await page.waitForFunction(() => window.__stewardCalls.at(-1)?.name === 'inspection.configure' && window.__stewardCalls.at(-1).args.workspaceId === 'w3');
+const removed = await page.evaluate(() => window.__stewardCalls.at(-1).args);
+check(
+  '审 6dc39c6 小项 6、5：令牌已存只写「令牌已存」、没有输入框，点「换一个」才出；「删掉令牌」发 token: null；健康未知又没依据写「依据：没有可用的证据」',
+  saved.saved === '令牌已存（系统凭据库），不显示原文。' && !saved.inputShown && tokenSwapped && removed.token === null && Object.keys(removed).join() === 'workspaceId,token' && saved.basis === ' 依据：没有可用的证据',
+  JSON.stringify({ saved, tokenSwapped, removed }),
+);
+await goShown('#/project?ws=all');
+const wideBasis = await page.evaluate(() => ({
+  none: document.querySelector('[data-e2e="board-row"][data-ws="w3"] [data-e2e="health-basis-none"]')?.textContent,
+  noneGray: document.querySelector('[data-e2e="board-row"][data-ws="w3"] [data-e2e="health-basis-none"]')?.classList.contains('hint'),
+  narrowRows: [...document.querySelectorAll('.board-basis')].filter((r) => r.checkVisibility()).length,
+}));
+check('审 6dc39c6 小项 5：看板上健康未知又没依据的那一行写灰字「没有可用的证据」；宽窗口依据写在健康下面，不另起一行', wideBasis.none === '没有可用的证据' && wideBasis.noneGray && wideBasis.narrowRows === 0, JSON.stringify(wideBasis));
+
 await page.setViewportSize({ width: 860, height: 800 });
+// 审 6dc39c6 U3：860 宽看板六列都在、表格本身不横向滚，依据另起一行写「依据：…」
+await goShown('#/project?ws=all');
+const boardNarrow = await page.evaluate(() => {
+  const table = document.querySelector('[data-e2e="board"]');
+  const box = table.closest('.table-scroll');
+  const rows = [...document.querySelectorAll('[data-e2e="board-row"]')];
+  return {
+    table: table.scrollWidth,
+    box: box.clientWidth,
+    boxScroll: box.scrollWidth - box.clientWidth,
+    headers: [...table.querySelectorAll('th')].filter((th) => th.checkVisibility()).length,
+    inspectRight: Math.max(...rows.map((r) => r.querySelector('[data-e2e="board-inspect-cell"]').getBoundingClientRect().right)),
+    window: window.innerWidth,
+    basisRows: [...document.querySelectorAll('.board-basis')].filter((r) => r.checkVisibility()).map((r) => r.textContent),
+    basisInCell: rows.filter((r) => r.querySelector('.board-wide')?.checkVisibility()).length,
+    // 名字和阶段不被挤成一字一行（纸面窄图）
+    split: [...table.querySelectorAll('.board-name, .board-stage')].filter((x) => x.getClientRects().length > 1 || x.getBoundingClientRect().height > 30).map((x) => x.textContent),
+  };
+});
+check(
+  '审 6dc39c6 U3：860 宽看板六列都看得见，表格宽不超过它的滚动框、框不横向滚，巡检那一格右边在窗口里；名字和阶段不拆字；依据另起一行写「依据：…」，没依据的写「依据：没有可用的证据」',
+  boardNarrow.table <= boardNarrow.box && boardNarrow.boxScroll <= 0 && boardNarrow.headers === 6 && boardNarrow.inspectRight <= boardNarrow.window && boardNarrow.basisInCell === 0 && boardNarrow.split.length === 0 &&
+    boardNarrow.basisRows.length === 4 && boardNarrow.basisRows.every((t) => t.startsWith('依据：')) && boardNarrow.basisRows.includes('依据：没有可用的证据') && boardNarrow.basisRows.includes('依据：12-22 13:55 默认分支 Actions 运行失败（工作流 CI）'),
+  JSON.stringify(boardNarrow),
+);
 const narrowSteward = [];
 for (const hash of ['#/project?ws=all', '#/project?ws=w1']) {
   await goShown(hash);

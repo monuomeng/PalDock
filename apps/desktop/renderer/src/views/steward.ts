@@ -20,18 +20,56 @@ const STAGE_OPTION = { iterating: '迭代', pre_release: '待上线', released: 
 const HAND_OVER_LABEL = '交给助手看看 · 要叫一次模型';
 const FROM_GITHUB = '来自 GitHub';
 
-/** 每个项目每块最近一次的回执（点了以后页面重画，回执留着）。 */
-const receipts = new Map<string, string>();
+/**
+ * 最近一次动作的结果（审 6dc39c6 U1、U2）：写在他点的地方（那一行、那一块的按钮旁），没做成的是红字。
+ * 只留一条：下一次动作（哪一块的都算）换掉，离开这一页（地址变了）清掉；做成和没做成都不靠整页的错误行（那一行重画就没了）。
+ */
+let note: { page: string; key: string; text: string; error: boolean; fresh: boolean } | null = null;
 /** 看板上点了依据或巡检列：到了项目页滚到「近况」。 */
 let jumpTo: string | null = null;
 
-const receiptLine = (key: string) => {
-  const text = receipts.get(key);
-  return text ? h('p', { class: 'hint steward-receipt', role: 'status', 'data-e2e': 'steward-receipt' }, text) : null;
-};
+/** 下一次动作开始、换页面时调：上一次的那一句不再留着冒充这一次的结果。 */
+export function forgetNote(): void {
+  note = null;
+}
 
-/** 点了以后把宿主的回执记下（失败的原因由 act 写在页面上）。 */
-const say = (key: string, run: () => Promise<{ text: string }>) => async () => receipts.set(key, (await run()).text);
+/**
+ * 刚做完的结果第一次真的上了页面时滚到看得见。画这一行时页面还在取别的数据、没换上去，所以每帧看一次，
+ * 最多看两秒左右；被更新的一次重画换掉的那份不会上页面，由新的那份来滚。
+ * 上了页面以后再等两帧：整页重画会按原来的位置对齐三次（scroll-anchor.ts restoreAnchor），先滚会被对齐回去。
+ */
+export function scrollOnce(result: { fresh: boolean }, el: HTMLElement, frames = 120): void {
+  requestAnimationFrame(() => {
+    if (!result.fresh) return;
+    if (!el.isConnected) return frames > 0 ? scrollOnce(result, el, frames - 1) : undefined;
+    result.fresh = false;
+    requestAnimationFrame(() => requestAnimationFrame(() => el.isConnected && el.scrollIntoView({ block: 'nearest' })));
+  });
+}
+
+/** 这个位置的结果（有的话）；刚做完的那次画出来以后滚到看得见。 */
+function noteLine(page: string, key: string): HTMLElement | null {
+  if (!note || note.page !== page || note.key !== key) return null;
+  const el = h('p', { class: `steward-receipt${note.error ? ' error' : ' hint'}`, role: note.error ? 'alert' : 'status', 'data-e2e': 'steward-receipt', 'data-error': String(note.error) }, note.text);
+  if (note.fresh) scrollOnce(note, el);
+  return el;
+}
+
+/**
+ * 点了以后把宿主的回执记在这个位置；宿主回「没做成」或命令被拒，同样记在这里、标成红字（prefix 写在原因前面）。
+ * 不往外抛：页面的错误行一重画就空了，他看不到。
+ */
+const say =
+  (page: string, key: string, run: () => Promise<{ ok?: boolean; text: string }>, prefix = '') =>
+  async () => {
+    note = null;
+    try {
+      const r = await run();
+      note = { page, key, text: r.ok === false ? `${prefix}${r.text}` : r.text, error: r.ok === false, fresh: true };
+    } catch (e) {
+      note = { page, key, text: `${prefix}${(e as Error).message}`, error: true, fresh: true };
+    }
+  };
 
 const fromGithub = () => h('span', { class: 'tag quiet', 'data-e2e': 'from-github' }, FROM_GITHUB);
 
@@ -56,33 +94,39 @@ const toProject = (workspaceId: string, section: string | null) => (e: Event) =>
 /** 左列最上面「全部项目」那一行右边的字。 */
 export const boardSummary = (board: StewardBoard | null) => h('span', { class: 'hint', 'data-e2e': 'board-summary' }, board?.summary ?? '看板');
 
+/** 没有依据时那句（纸面看板图）：不替他判，照实说没有。 */
+const NO_BASIS = '没有可用的证据';
+
+/** 健康的依据：有的点了去那个项目的「近况」；没有的写一句灰字。prefix 是窄窗口另起一行时的「依据：」。 */
+function basisOf(head: StewardHead, workspaceId: string, prefix = '', e2e = 'health-basis'): HTMLElement {
+  if (!head.basis) return h('span', { class: 'health-basis hint', 'data-e2e': `${e2e}-none` }, `${prefix}${NO_BASIS}`);
+  return h('a', { class: 'health-basis', href: projectLink(workspaceId), 'data-e2e': e2e, onclick: toProject(workspaceId, 'recent') }, `${prefix}${head.basis.atText} ${head.basis.text}`);
+}
+
+/** 宽窗口：依据写在健康下面；窄窗口（审 6dc39c6 U3）这一格只写健康，依据另起一行横跨后面几列，六列都看得见。 */
 function healthCell(head: StewardHead, workspaceId: string): HTMLElement {
-  return h(
-    'td',
-    { class: 'grow' },
-    h('span', { class: `health ${head.health}`, 'data-e2e': 'health' }, `${HEALTH_MARK[head.health]} ${head.healthText}`),
-    head.basis
-      ? h('a', { class: 'health-basis', href: projectLink(workspaceId), 'data-e2e': 'health-basis', onclick: toProject(workspaceId, 'recent') }, `${head.basis.atText} ${head.basis.text}`)
-      : null,
-  );
+  return h('td', { class: 'grow' }, h('span', { class: `health ${head.health}`, 'data-e2e': 'health' }, `${HEALTH_MARK[head.health]} ${head.healthText}`), h('div', { class: 'board-wide' }, basisOf(head, workspaceId)));
 }
 
 const INSPECT_LINKED = new Set(['hits', 'recovered']);
 
-function boardRow(row: BoardRow): HTMLElement {
+function boardRows(row: BoardRow): HTMLElement[] {
   const inspect = INSPECT_LINKED.has(row.inspect.state)
     ? h('a', { href: projectLink(row.workspaceId), 'data-e2e': 'board-inspect', onclick: toProject(row.workspaceId, 'recent') }, `${row.inspect.text} ›`)
     : h('span', { class: row.inspect.state === 'none' || row.inspect.state === 'off' ? 'hint' : '', 'data-e2e': 'board-inspect' }, row.inspect.text);
-  return h(
-    'tr',
-    { 'data-e2e': 'board-row', 'data-ws': row.workspaceId },
-    h('td', { class: 'nowrap' }, h('a', { href: projectLink(row.workspaceId), class: 'board-name' }, row.name)),
-    h('td', { class: 'nowrap' }, row.stageText, row.stageNote ? h('div', { class: 'hint' }, row.stageNote) : null),
-    healthCell(row, row.workspaceId),
-    h('td', { class: 'nowrap' }, row.milestone?.text ?? '—'),
-    h('td', { class: 'nowrap num' }, String(row.waiting)),
-    h('td', { class: 'nowrap' }, inspect),
-  );
+  return [
+    h(
+      'tr',
+      { 'data-e2e': 'board-row', 'data-ws': row.workspaceId },
+      h('td', {}, h('a', { href: projectLink(row.workspaceId), class: 'board-name' }, row.name)),
+      h('td', {}, h('span', { class: 'board-stage' }, row.stageText), row.stageNote ? h('div', { class: 'hint' }, row.stageNote) : null),
+      healthCell(row, row.workspaceId),
+      h('td', {}, row.milestone?.text ?? '—'),
+      h('td', { class: 'num' }, String(row.waiting)),
+      h('td', { 'data-e2e': 'board-inspect-cell' }, inspect),
+    ),
+    h('tr', { class: 'board-narrow board-basis', 'data-ws': row.workspaceId }, h('td', {}), h('td', { colspan: 5 }, basisOf(row, row.workspaceId, '依据：', 'health-basis-row'))),
+  ];
 }
 
 /** 「全部项目」（看板）：每个项目一行，要你看的在前（宿主排好）；健康的依据点了去那个项目的「近况」。 */
@@ -96,7 +140,7 @@ export function boardMain(board: StewardBoard | null): HTMLElement {
             'table',
             { class: 'agents board', 'data-e2e': 'board' },
             h('thead', {}, h('tr', {}, ...['项目', '阶段', '健康', '下一个里程碑', '等跟进', '巡检'].map((t) => h('th', {}, t)))),
-            h('tbody', {}, ...board.rows.map(boardRow)),
+            h('tbody', {}, ...board.rows.flatMap(boardRows)),
           ),
         );
   return h(
@@ -115,23 +159,36 @@ export function boardMain(board: StewardBoard | null): HTMLElement {
 // ---- 近况 ----
 
 /** 「交给助手看看」：开一轮协调助手，跳到回复所在的对话（「已经交给助手了」同样跳过去）。 */
-async function handOver(workspaceId: string, hitId: string, key: string): Promise<void> {
-  const result = await call('steward.handOver', { hitId });
-  if (result.sessionId) return navigate(chatLink({ workspaceId, sessionId: result.sessionId }));
-  receipts.set(key, result.text);
+function handOver(workspaceId: string, hitId: string) {
+  return say(workspaceId, `hit:${hitId}`, async () => {
+    const result = await call('steward.handOver', { hitId });
+    if (result.sessionId) navigate(chatLink({ workspaceId, sessionId: result.sessionId }));
+    return result;
+  });
 }
 
-function hitActions(workspaceId: string, hitId: string, opts: { acknowledged: boolean; url: string | null; toTodo: boolean }, act: Act): HTMLElement {
-  const key = `${workspaceId}:recent`;
+/**
+ * 一条命中上的动作。做成的结果写在这一行上（审 6dc39c6 U2）：点过「知道了」的那一行宿主已经写明、按钮收掉；
+ * 记成过待办的写「已记成待办」、按钮收掉；别的回执、没做成的红字写在这一行下面。
+ */
+function hitActions(workspaceId: string, hitId: string, opts: { acknowledged: boolean; url: string | null; toTodo: boolean; todoDone: boolean }, act: Act): HTMLElement {
+  const key = `hit:${hitId}`;
   return h(
     'span',
     { class: 'steward-actions' },
-    opts.acknowledged ? null : h('button', { type: 'button', class: 'small-btn', 'data-e2e': 'hit-ack', onclick: act(say(key, () => call('steward.acknowledge', { hitId }))) }, '知道了'),
-    opts.toTodo ? h('button', { type: 'button', class: 'small-btn', 'data-e2e': 'hit-todo', onclick: act(say(key, () => call('steward.hitToTodo', { hitId }))) }, '记成待办') : null,
-    h('button', { type: 'button', class: 'small-btn', 'data-e2e': 'hit-hand-over', title: '开一轮协调助手看这一条，要叫一次模型', onclick: act(() => handOver(workspaceId, hitId, key)) }, HAND_OVER_LABEL),
+    opts.acknowledged ? null : h('button', { type: 'button', class: 'small-btn', 'data-e2e': 'hit-ack', onclick: act(say(workspaceId, key, () => call('steward.acknowledge', { hitId }))) }, '知道了'),
+    opts.todoDone ? h('span', { class: 'hint', 'data-e2e': 'hit-todo-done' }, '已记成待办') : null,
+    opts.toTodo && !opts.todoDone ? h('button', { type: 'button', class: 'small-btn', 'data-e2e': 'hit-todo', onclick: act(say(workspaceId, key, () => call('steward.hitToTodo', { hitId }))) }, '记成待办') : null,
+    h('button', { type: 'button', class: 'small-btn', 'data-e2e': 'hit-hand-over', title: '开一轮协调助手看这一条，要叫一次模型', onclick: act(handOver(workspaceId, hitId)) }, HAND_OVER_LABEL),
     opts.url ? githubLink(opts.url) : null,
   );
 }
+
+/** 这一行下面那句结果（有的话），横跨整行。 */
+const rowNote = (workspaceId: string, key: string) => {
+  const line = noteLine(workspaceId, key);
+  return line ? h('div', { class: 'steward-row-note' }, line) : null;
+};
 
 function waitingRow(workspaceId: string, item: WaitingItem, act: Act): HTMLElement {
   if (item.kind === 'assigned')
@@ -147,7 +204,8 @@ function waitingRow(workspaceId: string, item: WaitingItem, act: Act): HTMLEleme
         fromGithub(),
         item.notChecking ? h('div', { class: 'hint', 'data-e2e': 'not-checking' }, '巡检没在查，这条可能已经变了。') : null,
       ),
-      hitActions(workspaceId, item.hitId, { acknowledged: false, url: item.url, toTodo: false }, act),
+      hitActions(workspaceId, item.hitId, { acknowledged: false, url: item.url, toTodo: false, todoDone: false }, act),
+      rowNote(workspaceId, `hit:${item.hitId}`),
     );
   return h(
     'li',
@@ -164,16 +222,17 @@ function recentRow(workspaceId: string, item: RecentItem, act: Act): HTMLElement
     { class: 'steward-row', 'data-e2e': 'recent-item', 'data-key': item.key },
     h('span', { class: 'hint steward-when' }, item.atText),
     h('span', { class: 'steward-text' }, item.text),
-    item.hit && item.ref ? hitActions(workspaceId, item.ref, { acknowledged: item.hit.acknowledged, url: item.hit.url, toTodo: true }, act) : null,
+    item.hit && item.ref ? hitActions(workspaceId, item.ref, { acknowledged: item.hit.acknowledged, url: item.hit.url, toTodo: true, todoDone: item.hit.todo }, act) : null,
     h('span', { class: 'hint steward-source' }, item.sourceText),
+    item.ref ? rowNote(workspaceId, `hit:${item.ref}`) : null,
   );
 }
 
 /** 阶段（只有你能改）、健康和依据、下一个里程碑（「改」「定一个」点开才是输入框）。 */
 function headRows(workspace: WorkspaceRecord, data: ProjectSteward, act: Act): HTMLElement {
-  const key = `${workspace.id}:recent`;
+  const say_ = (run: () => Promise<{ ok?: boolean; text: string }>) => say(workspace.id, 'head', run);
   const stage = h('select', { 'aria-label': '阶段', 'data-e2e': 'steward-stage' }, ...(Object.keys(STAGE_OPTION) as (keyof typeof STAGE_OPTION)[]).map((v) => h('option', { value: v, selected: v === data.stage }, STAGE_OPTION[v]))) as HTMLSelectElement;
-  stage.addEventListener('change', () => void act(say(key, () => call('steward.setStage', { workspaceId: workspace.id, stage: stage.value as keyof typeof STAGE_OPTION })))());
+  stage.addEventListener('change', () => void act(say_(() => call('steward.setStage', { workspaceId: workspace.id, stage: stage.value as keyof typeof STAGE_OPTION })))());
   const milestone = h('span', { class: 'steward-milestone' });
   const show = () =>
     milestone.replaceChildren(
@@ -185,7 +244,7 @@ function headRows(workspace: WorkspaceRecord, data: ProjectSteward, act: Act): H
     const title = h('input', { type: 'text', maxlength: 120, placeholder: '里程碑叫什么', 'aria-label': '里程碑名字', value: data.milestone?.title ?? '' }) as HTMLInputElement;
     const on = h('input', { type: 'date', 'aria-label': '里程碑日期', value: data.milestone?.on ?? '' }) as HTMLInputElement;
     const save = (clear: boolean) =>
-      act(say(key, () => call('steward.setMilestone', { workspaceId: workspace.id, title: clear ? null : title.value.trim() || null, on: clear ? null : on.value || null })))();
+      act(say_(() => call('steward.setMilestone', { workspaceId: workspace.id, title: clear ? null : title.value.trim() || null, on: clear ? null : on.value || null })))();
     milestone.replaceChildren(
       title,
       on,
@@ -206,10 +265,11 @@ function headRows(workspace: WorkspaceRecord, data: ProjectSteward, act: Act): H
       'span',
       {},
       h('span', { class: `health ${data.health}`, 'data-e2e': 'health' }, `${HEALTH_MARK[data.health]} ${data.healthText}`),
-      data.basis ? h('span', { class: 'health-basis', 'data-e2e': 'health-basis' }, ` ${data.basis.atText} ${data.basis.text}`) : null,
+      data.basis ? h('span', { class: 'health-basis', 'data-e2e': 'health-basis' }, ` ${data.basis.atText} ${data.basis.text}`) : h('span', { class: 'health-basis hint', 'data-e2e': 'health-basis-none' }, ` 依据：${NO_BASIS}`),
     ),
     h('span', { class: 'grant-label' }, '下一个里程碑'),
     milestone,
+    rowNote(workspace.id, 'head'),
   );
 }
 
@@ -241,7 +301,6 @@ export function recentBlock(workspace: WorkspaceRecord, data: ProjectSteward, ac
   };
   page(data.recent.next, data.recent.note);
   return [
-    receiptLine(`${workspace.id}:recent`),
     headRows(workspace, data, act),
     h('h4', { class: 'steward-sub' }, `等跟进（${data.waiting.length}）`),
     data.waiting.length
@@ -266,7 +325,7 @@ const RULE_KINDS: Record<WatchRuleKind, { label: string; tier: string }> = {
 const GITHUB_KINDS = new Set<WatchRuleKind>(['actions', 'new_issue', 'assigned', 'label']);
 
 function ruleRow(workspaceId: string, rule: RuleView, act: Act): HTMLElement {
-  const key = `${workspaceId}:rules`;
+  const key = `rule:${rule.id}`;
   return h(
     'li',
     { class: `steward-row rule${rule.paused ? ' paused' : ''}`, 'data-e2e': 'rule-item' },
@@ -275,15 +334,15 @@ function ruleRow(workspaceId: string, rule: RuleView, act: Act): HTMLElement {
     h(
       'span',
       { class: 'steward-actions' },
-      h('button', { type: 'button', class: 'small-btn', 'data-e2e': 'rule-pause', onclick: act(say(key, () => call('steward.rulePause', { ruleId: rule.id, paused: !rule.paused }))) }, rule.paused ? '接着盯' : '暂停'),
-      h('button', { type: 'button', class: 'small-btn danger', 'data-e2e': 'rule-remove', onclick: act(say(key, () => call('steward.ruleRemove', { ruleId: rule.id }))) }, '删'),
+      h('button', { type: 'button', class: 'small-btn', 'data-e2e': 'rule-pause', onclick: act(say(workspaceId, key, () => call('steward.rulePause', { ruleId: rule.id, paused: !rule.paused }))) }, rule.paused ? '接着盯' : '暂停'),
+      h('button', { type: 'button', class: 'small-btn danger', 'data-e2e': 'rule-remove', onclick: act(say(workspaceId, 'rules', () => call('steward.ruleRemove', { ruleId: rule.id }))) }, '删'),
     ),
+    rowNote(workspaceId, key),
   );
 }
 
 /** 「关注规则」：每条一行（那一句、怎么叫你、谁加的、暂停 / 删）；「加一条」只给固定几种，不写自由文字（标签那一类写标签名）。 */
 export function rulesBlock(workspace: WorkspaceRecord, rules: RuleView[], act: Act): (HTMLElement | null)[] {
-  const key = `${workspace.id}:rules`;
   const kind = h('select', { 'aria-label': '加哪一种', 'data-e2e': 'rule-kind' }, ...(Object.keys(RULE_KINDS) as WatchRuleKind[]).map((k) => h('option', { value: k }, RULE_KINDS[k].label))) as HTMLSelectElement;
   const label = h('input', { type: 'text', maxlength: 120, placeholder: '标签名，比如 bug', 'aria-label': '标签名', hidden: true, 'data-e2e': 'rule-label' }) as HTMLInputElement;
   const tier = h('span', { class: 'hint' }, RULE_KINDS.local_check.tier);
@@ -301,9 +360,9 @@ export function rulesBlock(workspace: WorkspaceRecord, rules: RuleView[], act: A
       'details',
       { class: 'steward-add' },
       h('summary', { 'data-e2e': 'rule-add-open' }, '加一条'),
-      h('div', { class: 'row' }, kind, label, h('button', { type: 'button', 'data-e2e': 'rule-add', onclick: act(say(key, add)) }, '加上'), tier),
+      h('div', { class: 'row' }, kind, label, h('button', { type: 'button', 'data-e2e': 'rule-add', onclick: act(say(workspace.id, 'rules', add)) }, '加上'), tier),
     ),
-    receiptLine(key),
+    noteLine(workspace.id, 'rules'),
   ];
 }
 
@@ -318,16 +377,18 @@ const WATCH_KINDS: { key: Exclude<keyof InspectionWatch, 'urgentLabels'>; label:
 
 /** 「巡检」：没接时一句说明和「打开巡检」（没打开一次请求都不发）；接过以后来源、状态、看什么、用户名、要叫我的标签、令牌。 */
 export function inspectBlock(workspace: WorkspaceRecord, view: InspectionSettingsView, act: Act): (HTMLElement | null)[] {
-  const key = `${workspace.id}:inspect`;
   const id = workspace.id;
-  const enable = h('button', { type: 'button', 'data-e2e': 'inspect-enable', onclick: act(say(key, () => call('inspection.enable', { workspaceId: id }))) }, '打开巡检');
+  const key = 'inspect';
+  const enable = h('button', { type: 'button', 'data-e2e': 'inspect-enable', onclick: act(say(id, key, () => call('inspection.enable', { workspaceId: id }))) }, '打开巡检');
   if (!view.connected)
     return [
       h('p', { 'data-e2e': 'inspect-off' }, '这个项目还没打开巡检。打开以后，PalDock 会定时从你的电脑去读 GitHub 上这个仓库的公开信息，GitHub 看得到你的 IP 和仓库名。'),
       h('div', { class: 'actions end' }, enable),
-      receiptLine(key),
+      noteLine(id, key),
     ];
-  const configure = (patch: Omit<CommandArgsOf<'inspection.configure'>, 'workspaceId'>) => act(say(key, () => call('inspection.configure', { workspaceId: id, ...patch })));
+  type Patch = Omit<CommandArgsOf<'inspection.configure'>, 'workspaceId'>;
+  const configureAs = (at: string, prefix = '') => (patch: Patch) => act(say(id, at, () => call('inspection.configure', { workspaceId: id, ...patch }), prefix));
+  const configure = configureAs(key);
   const watch = (patch: Partial<InspectionWatch>) => configure({ watch: { ...view.watch, ...patch } });
   const boxes = WATCH_KINDS.map(({ key: k, label, tier }) => {
     const box = h('input', { type: 'checkbox', checked: view.watch[k], 'data-e2e': `watch-${k}` }) as HTMLInputElement;
@@ -357,14 +418,14 @@ export function inspectBlock(workspace: WorkspaceRecord, view: InspectionSetting
     row('看什么', h('div', { class: 'steward-watches' }, ...boxes)),
     row('你的 GitHub 名', login, h('button', { type: 'button', class: 'small-btn', 'data-e2e': 'inspect-login-save', onclick: () => void configure({ login: login.value.trim() || null })() }, '存')),
     row('标签算「要叫我」', labels, h('div', { class: 'hint' }, '带这些标签的升成叫你；标签只是记号，后来才打上的不报。')),
-    tokenRow(id, view, configure, row),
+    tokenRow(id, view, configureAs('token', TOKEN_FAILED), row),
     h(
       'div',
       { class: 'actions end' },
-      view.enabled ? h('button', { type: 'button', 'data-e2e': 'inspect-check', onclick: act(say(key, () => call('inspection.checkNow', { workspaceId: id }))) }, '查一次') : null,
-      view.enabled ? h('button', { type: 'button', 'data-e2e': 'inspect-disable', onclick: act(say(key, () => call('inspection.disable', { workspaceId: id }))) }, '关掉巡检') : enable,
+      view.enabled ? h('button', { type: 'button', 'data-e2e': 'inspect-check', onclick: act(say(id, key, () => call('inspection.checkNow', { workspaceId: id }))) }, '查一次') : null,
+      view.enabled ? h('button', { type: 'button', 'data-e2e': 'inspect-disable', onclick: act(say(id, key, () => call('inspection.disable', { workspaceId: id }))) }, '关掉巡检') : enable,
     ),
-    receiptLine(key),
+    noteLine(id, key),
   ];
 }
 
@@ -372,6 +433,9 @@ export function inspectBlock(workspace: WorkspaceRecord, view: InspectionSetting
  * 令牌（接过巡检以后才显示，审 0490f63）：存好以后只写「令牌已存」，不显示原文；输入框的字点了存就清掉，不留在页面上。
  * 权限照纸面第 7 节列三项；只给两项够不够等第一次接私有仓库时实测（未核实）。
  */
+/** 存令牌没成（审 6dc39c6 U1）：明说没存上，后面跟宿主给的原因。 */
+const TOKEN_FAILED = '令牌没存上：';
+
 function tokenRow(
   id: string,
   view: InspectionSettingsView,
@@ -386,9 +450,10 @@ function tokenRow(
   };
   const box = h('span', { class: 'steward-token' }, input, h('button', { type: 'button', 'data-e2e': 'token-save', onclick: save }, '存进系统凭据库'));
   const perms = h('div', { class: 'hint' }, '公开仓库不用填。私有仓库：在 GitHub 上建一个只读令牌，只给这个仓库，权限 Issues 只读、Pull requests 只读、Actions 只读。');
-  if (!view.hasToken) return row('令牌', box, perms);
-  const swap = h('details', { class: 'steward-swap' }, h('summary', {}, '换一个'), box);
-  return row('令牌', h('span', { 'data-e2e': 'token-saved' }, '令牌已存（系统凭据库），不显示原文。'), ' ', swap, h('button', { type: 'button', class: 'small-btn danger', 'data-e2e': 'token-remove', onclick: configure({ token: null }) }, '删掉令牌'));
+  const result = noteLine(id, 'token');
+  if (!view.hasToken) return row('令牌', box, perms, result);
+  const swap = h('details', { class: 'steward-swap' }, h('summary', { 'data-e2e': 'token-swap' }, '换一个'), box);
+  return row('令牌', h('span', { 'data-e2e': 'token-saved' }, '令牌已存（系统凭据库），不显示原文。'), ' ', swap, h('button', { type: 'button', class: 'small-btn danger', 'data-e2e': 'token-remove', onclick: configure({ token: null }) }, '删掉令牌'), result);
 }
 
 /** 项目页上这三块要的数据；读不到的那块不画（不挡别的块）。 */

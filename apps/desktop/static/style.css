@@ -649,6 +649,10 @@ table.agents.proj-agents td.grow { min-width: 9em; }
 .steward-token { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .steward-swap { display: inline-block; margin: 0 8px; }
 .steward-receipt { margin: 4px 0; }
+/* 那一行的结果（审 6dc39c6 U2）：横跨整行写在这一行下面；没做成的是红字（.error） */
+.steward-row-note { grid-column: 1 / -1; }
+.steward-head > .steward-row-note { grid-column: 1 / -1; }
+.steward-row-note .steward-receipt { margin: 2px 0 0; }
 .actions.end { justify-content: flex-end; }
 .health { white-space: nowrap; font-weight: 600; }
 .health.ok { color: var(--ok); }
@@ -659,7 +663,21 @@ span.health-basis { display: inline; }
 .board td { vertical-align: top; }
 .board .num { text-align: right; }
 .board-name { font-weight: 600; }
+/* 依据：宽窗口写在健康下面；窄窗口另起一行横跨后面几列（审 6dc39c6 U3，纸面窄图），六列都放得下、不横向滚 */
+.board .board-narrow { display: none; }
+.board td { white-space: nowrap; }
+.board td.grow { white-space: normal; }
 @media (max-width: 900px) {
+  .board .board-wide { display: none; }
+  .board .board-narrow { display: table-row; }
+  .board tr:has(+ .board-basis) > td { border-bottom: 0; padding-bottom: 0; }
+  .board .board-basis > td { padding-top: 2px; white-space: normal; }
+  .board td, .board th { padding-left: 6px; padding-right: 6px; }
+  /* 名字、阶段、健康不拆字（纸面窄图）；里程碑、巡检那一格放不下时在空格处折行 */
+  .board td { white-space: normal; }
+  table.agents.board td.grow { width: auto; min-width: 0; }
+  .board .board-name, .board .board-stage, .board .health { white-space: nowrap; }
+  table.agents.board th { white-space: normal; }
   .steward-row, .steward-row.rule { grid-template-columns: minmax(0, 1fr); }
   .steward-row > .steward-source, .steward-row.rule > .steward-source, .steward-row > .steward-actions + .steward-source { grid-column: 1; text-align: left; }
   .steward-actions { justify-content: flex-start; }
