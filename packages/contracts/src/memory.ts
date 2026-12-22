@@ -18,6 +18,8 @@ export type MemoryStatus = (typeof MEMORY_STATUSES)[number];
 export const MEMORY_SOURCES = ['own_words', 'page', 'confirmed'] as const;
 export type MemorySource = (typeof MEMORY_SOURCES)[number];
 
+export type MemoryChannel = 'desk' | 'feishu' | 'telegram';
+
 export interface MemoryItemRecord {
   id: string;
   workspaceId: string;
@@ -26,7 +28,7 @@ export interface MemoryItemRecord {
   /** 改口顶掉的那条（编号）。 */
   supersedes: string | null;
   source: MemorySource;
-  channel: 'desk' | 'feishu' | 'telegram' | null;
+  channel: MemoryChannel | null;
   sessionId: string | null;
   sourceMessageId: number | null;
   sourceRunId: string | null;
@@ -65,6 +67,8 @@ export interface MemoryTombstone {
   memoryId: string;
   workspaceId: string;
   forgottenAt: string;
+  /** 忘掉那一步的 op_id（没清干净时拿它重放）；整个项目清掉的那条为 null。 */
+  opId: string | null;
   clean: boolean;
 }
 

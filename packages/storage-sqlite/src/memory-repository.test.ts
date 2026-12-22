@@ -53,7 +53,7 @@ describe('项目记忆在 PalDock 这边的表（迁移 069，P5-12）', () => {
     store.memory.enqueueWrite({ id: mem(1), workspaceId: ws, kind: 'Fact', source: 'own_words' }, { opId: op(1), payload: { op: 'remember', text: '一句', kind: 'Fact' } });
     store.memory.enqueueForget(ws, op(2), [mem(1)]);
     expect(store.memory.isTombstoned(mem(1))).toBe(true);
-    expect(store.memory.uncleanTombstones()).toMatchObject([{ memoryId: mem(1), clean: false }]);
+    expect(store.memory.uncleanTombstones()).toMatchObject([{ memoryId: mem(1), opId: op(2), clean: false }]);
     expect(store.memory.pendingOps(ws).map((o) => o.op)).toEqual(['remember', 'forget']);
     expect(() => store.memory.enqueueForget(ws, op(2), [mem(1)])).toThrow();
     store.memory.removeItems([mem(1)], true);

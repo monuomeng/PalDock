@@ -37,10 +37,10 @@ const SQL = {
   pendingWorkspaces: `SELECT DISTINCT workspace_id AS workspaceId FROM memory_ops WHERE state = 'pending'`,
   finishOp: `UPDATE memory_ops SET state = ?2, payload = NULL, done_at = ?3, attempts = attempts + 1 WHERE seq = ?1`,
   failOp: `UPDATE memory_ops SET attempts = attempts + 1, last_error = ?2 WHERE seq = ?1`,
-  tombstone: `INSERT OR IGNORE INTO memory_tombstones (memory_id, workspace_id, forgotten_at, clean) VALUES (?, ?, ?, ?)`,
+  tombstone: `INSERT OR IGNORE INTO memory_tombstones (memory_id, workspace_id, forgotten_at, op_id, clean) VALUES (?, ?, ?, ?, ?)`,
   isTombstoned: `SELECT 1 FROM memory_tombstones WHERE memory_id = ?`,
   // 走 memory_tombstones_unclean
-  unclean: `SELECT memory_id AS memoryId, workspace_id AS workspaceId, forgotten_at AS forgottenAt, clean FROM memory_tombstones WHERE clean = 0`,
+  unclean: `SELECT memory_id AS memoryId, workspace_id AS workspaceId, forgotten_at AS forgottenAt, op_id AS opId, clean FROM memory_tombstones WHERE clean = 0`,
   markClean: `UPDATE memory_tombstones SET clean = 1 WHERE memory_id = ?`,
   insertCandidate: `INSERT INTO memory_candidates (id, workspace_id, kind, text, quote, source_run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING ${CANDIDATE}`,
   candidatesOf: `SELECT ${CANDIDATE} FROM memory_candidates WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC`,
@@ -106,7 +106,7 @@ export class MemoryRepository implements MemoryStorePort {
     return this.db.transaction(() => {
       const at = this.clock.iso();
       this.db.run(SQL.insertOp, opId, memoryIds[0]!, workspaceId, 'forget', JSON.stringify({ op: 'forget', memoryIds }), at);
-      for (const id of memoryIds) this.db.run(SQL.tombstone, id, workspaceId, at, 0);
+      for (const id of memoryIds) this.db.run(SQL.tombstone, id, workspaceId, at, opId, 0);
       return memoryIds.map((id) => this.changed(id, workspaceId, null, false, false));
     });
   }
@@ -196,7 +196,7 @@ export class MemoryRepository implements MemoryStorePort {
       const candidates = this.db.all<MemoryCandidateRecord>(SQL.removeCandidatesOf, workspaceId).map((r) => this.changed(r.id, workspaceId, null, true, true));
       this.db.run(SQL.removeOpsOf, workspaceId);
       this.db.run(SQL.removeTombstonesOf, workspaceId);
-      this.db.run(SQL.tombstone, `workspace:${workspaceId}`, workspaceId, this.clock.iso(), 1);
+      this.db.run(SQL.tombstone, `workspace:${workspaceId}`, workspaceId, this.clock.iso(), null, 1);
       return { count: items.length, events: [...items, ...candidates] };
     });
   }

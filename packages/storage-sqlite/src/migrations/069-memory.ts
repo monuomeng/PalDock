@@ -44,6 +44,8 @@ CREATE TABLE memory_tombstones (
   memory_id    TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL,
   forgotten_at TEXT NOT NULL,
+  -- 忘掉那一步的 op_id：没清干净时拿它重放，垫片按同一个 op_id 从留着的记忆重建（整个项目清掉的那条为空）
+  op_id        TEXT,
   clean        INTEGER NOT NULL DEFAULT 0 CHECK (clean IN (0, 1))
 ) STRICT;
 CREATE INDEX memory_tombstones_unclean ON memory_tombstones (workspace_id) WHERE clean = 0;
