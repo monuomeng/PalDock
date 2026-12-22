@@ -83,7 +83,11 @@ export function preflightPanel(plan: Pick<PlanRecord, 'id' | 'version'>, preflig
  * 任务详情页和对话页的计划卡片共用；对话页（inChat）不在卡片里改节点，给「在任务页修改」的链接。
  * 任务群右栏（inGroup，AU-02 b 段）不放等你决定的按钮和待批的审批：它们作为卡片在发言流里。
  */
-export function planView({ plan, nodes, actions: allowed, confirmedRevision, preflight, canShare, sharedOverride, adds }: PlanDetail, act: Act, options: { inChat?: boolean; inGroup?: boolean } = {}): HTMLElement {
+/** 「交给助手看看」那一轮提的计划（审 477e50d）：他回「好的」只拿到一句回执，这里写明要在卡片上点确认（和单聊卡片同一句）。 */
+export const handOverNote = (fromHandOver: true | undefined) =>
+  fromHandOver ? h('p', { class: 'hint warning', 'data-e2e': 'plan-handover' }, '这份计划是助手看了外面的资料以后提的，只能在计划卡片上点确认，回话确认不算。') : null;
+
+export function planView({ plan, nodes, actions: allowed, confirmedRevision, preflight, canShare, sharedOverride, adds, fromHandOver }: PlanDetail, act: Act, options: { inChat?: boolean; inGroup?: boolean } = {}): HTMLElement {
   const waitingChoice = preflight?.status === 'issues' && !preflight.choice;
   const oldReviewer = hasReviewerNode(nodes);
   const noteId = `plan-note-${plan.id}`;
@@ -157,6 +161,7 @@ export function planView({ plan, nodes, actions: allowed, confirmedRevision, pre
     isAutoConfirmed(plan) ? h('p', { class: 'hint' }, `简单计划，已自动确认（${time(plan.decidedAt)}）`) : null,
     sharedOverride ? h('p', { class: 'hint warning' }, SHARED_OVERRIDE) : null,
     addsNote(adds),
+    handOverNote(fromHandOver),
     allowed.confirm ? null : preflightChoiceLine(preflight),
     decide,
     scrollTable(

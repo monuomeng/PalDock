@@ -11,6 +11,7 @@ import { cleanupCard, scanView } from './cleanup-card.js';
 import { processCard } from './process-card.js';
 import { openRolePrompt } from './role-prompt.js';
 import { memoryBlock, memoryPage } from './project-memory.js';
+import { BOARD_ID, boardMain, boardSummary, inspectBlock, recentBlock, rulesBlock, stewardData, takeJump } from './steward.js';
 
 type Act = (run: () => Promise<unknown>) => () => Promise<void>;
 type ModePatch = Omit<CommandArgsOf<'project.setMode'>, 'workspaceId' | 'expectedVersion' | 'confirmDirect'>;
@@ -40,6 +41,9 @@ function select<T extends string>(label: string, options: Record<T, string>, cur
 const SECTIONS = [
   ['assistants', '助手'],
   ['status', '项目现况'],
+  ['recent', '近况'],
+  ['rules', '关注规则'],
+  ['inspect', '巡检'],
   ['todos', '待办'],
   ['memory', '记忆'],
   ['grant', '授权'],
@@ -73,25 +77,34 @@ function dirBadges(stats: WorkspaceStats | undefined, wait: number): HTMLElement
  * 全局设置只当默认值，这里按项目覆盖。
  */
 export async function projectView(workspaceId: string | undefined, rerender: () => void): Promise<HTMLElement> {
-  const [workspaces, stats, items] = await Promise.all([call('workspace.list', {}), call('workspace.stats', {}), call('attention.list', {}).catch(() => [])]);
+  const [workspaces, stats, items, board] = await Promise.all([
+    call('workspace.list', {}),
+    call('workspace.stats', {}),
+    call('attention.list', {}).catch(() => []),
+    call('steward.board', {}).catch(() => null),
+  ]);
   const error = h('p', { class: 'error', role: 'alert' });
   // 个人空间（AU-16）排在目录第一行；没指定时落在第一个代码项目，一个项目都没有时落在个人空间
   const projects = workspaces.filter((w) => w.kind === 'project');
   const ordered = [...workspaces.filter((w) => w.kind === 'personal'), ...projects];
-  const workspace = workspaces.find((w) => w.id === workspaceId) ?? projects[0] ?? ordered[0];
+  // 「全部项目」（P5 第三片看板）：左列最上面一行，有代码项目才有
+  const onBoard = workspaceId === BOARD_ID && projects.length > 0;
+  const workspace = onBoard ? undefined : (workspaces.find((w) => w.id === workspaceId) ?? projects[0] ?? ordered[0]);
   // 等你几件和待我处理目录同一个算法（同一组审批算一件、通知不算）
   const cards = grouped(items);
   const waitOf = (id: string) => countCards(cards.filter(([i]) => i.workspaceId === id)).wait;
   const statOf = new Map(stats.map((x) => [x.workspaceId, x]));
+  const all = projects.length ? { id: BOARD_ID, name: '全部项目', href: projectLink(BOARD_ID), badges: boardSummary(board) } : null;
   const dir = projectDir(
-    null,
+    all,
     // 个人空间不派任务，不写「任务 0」
     ordered.map((w) => workspaceRow(w, projectLink(w.id), w.kind === 'personal' ? null : dirBadges(statOf.get(w.id), waitOf(w.id)))),
-    workspace?.id ?? null,
+    onBoard ? BOARD_ID : (workspace?.id ?? null),
     // 加好后选中新项目（2026-12-04：以前留在原来选中的项目上，紧接着改助手设置就改到了别的项目）
     (added) => navigate(projectLink(added.id)),
     projects.length === 0,
   );
+  if (onBoard) return h('div', { class: 'att-page proj-page' }, dir, boardMain(board));
   if (!workspace) {
     return h(
       'div',
@@ -106,12 +119,13 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
   }
   const models = modelLists();
   if (workspace.kind === 'personal') return h('div', { class: 'att-page proj-page' }, dir, await personalMain(workspace, projects.length > 0, models, error, rerender));
-  const [view, cleanups, processes, todos, memory] = await Promise.all([
+  const [view, cleanups, processes, todos, memory, steward] = await Promise.all([
     call('project.assistants', { workspaceId: workspace.id }),
     call('cleanup.list', { workspaceId: workspace.id }).catch(() => []),
     call('process.list', { workspaceId: workspace.id }).catch(() => []),
     call('todo.ofProject', { workspaceId: workspace.id }).catch((): TodoOfProject => ({ today: [], rest: [] })),
     memoryPage(workspace.id),
+    stewardData(workspace.id),
   ]);
   const act = actWith(error, rerender);
   const main = h(
@@ -122,6 +136,9 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     pausedBanner(view.workspace, act),
     block('assistants', assistantsHead(view), `「${workspace.name}」里有哪些助手、各用哪个执行器和模型；没单独设置的跟全局走`, assistantsTable(view, act), models, view.settings.mode === 'team' ? rolesSection(view, act) : null),
     block('status', '项目现况', '只看这个项目；点了去对应的页面', statusLinks(workspace, statOf.get(workspace.id), waitOf(workspace.id), processes.length)),
+    steward.steward ? block('recent', '近况', '阶段只有你能改；健康按定死的规则算，后面写依据', ...recentBlock(workspace, steward.steward, act)) : null,
+    steward.steward ? block('rules', '关注规则', '只读本地证据和巡检命中，不给助手多任何权限；叫你的时候照免打扰的规矩走', ...rulesBlock(workspace, steward.steward.rules, act)) : null,
+    steward.inspection ? block('inspect', '巡检', '只读：定时从你的电脑去读 GitHub 上这个仓库；默认关', ...inspectBlock(workspace, steward.inspection, act)) : null,
     block('todos', '这个项目的待办', '只看；要改去待办页，或在对话里说', projectTodos(todos)),
     memory ? block('memory', '记忆', '这个项目的长期记忆：助手干活时会查；能改、能忘掉', ...memoryBlock(workspace, memory, rerender)) : null,
     block('grant', '授权', '对整个项目生效：开发、测试、审阅用 Codex 还是 Claude Code 都遵守', grantSection(view, act)),
@@ -129,6 +146,9 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
     block('mcp', '外部 MCP', null, reserved('还不能用。以后在这里按项目开外部 MCP 服务，再选给哪些助手用；默认哪个助手都不给。')),
     block('resident', '常驻进程', '助手交给 PalDock 启动、一直留着的进程和在跑的长任务；任务结束后也在这里，不自动重启', residentList(processes, act)),
   );
+  // 从看板点依据或巡检那一列过来的：滚到「近况」
+  const jump = takeJump();
+  if (jump) requestAnimationFrame(() => document.getElementById(`proj-${jump}`)?.scrollIntoView({ block: 'start' }));
   return h('div', { class: 'att-page proj-page' }, dir, main);
 }
 

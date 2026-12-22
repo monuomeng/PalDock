@@ -622,6 +622,49 @@ table.agents.proj-agents td.grow { min-width: 9em; }
 .grant .rule { margin: 0 0 6px; }
 .grant-row { display: grid; grid-template-columns: 9em minmax(0, 1fr); gap: 4px 16px; padding: 8px 0; border-top: 1px solid var(--border); align-items: baseline; }
 .grant-label { color: var(--muted); }
+/* 项目管家（P5 第三片）：看板、近况、关注规则、巡检 */
+.steward-head { display: grid; grid-template-columns: 9em minmax(0, 1fr); gap: 8px 16px; align-items: baseline; margin: 4px 0 8px; }
+.steward-milestone { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.steward-sub { margin: 14px 0 4px; }
+.steward-list { list-style: none; margin: 0; padding: 0; }
+.steward-row { display: grid; grid-template-columns: 7.5em minmax(0, 1fr) auto; gap: 2px 12px; align-items: baseline; padding: 7px 0; border-top: 1px solid var(--border); }
+.steward-row > .steward-source { grid-column: 3; text-align: right; white-space: nowrap; }
+.steward-row > .steward-actions + .steward-source { grid-column: 2 / 4; text-align: left; }
+.steward-row.paused .steward-text { color: var(--muted); }
+.steward-row.rule { grid-template-columns: minmax(0, 1fr) auto auto; }
+.steward-row.rule > .steward-source { grid-column: 2; }
+.steward-head select { width: auto; min-width: 8em; }
+.steward-text { overflow-wrap: anywhere; min-width: 0; }
+.steward-when { white-space: nowrap; }
+.steward-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: baseline; justify-content: flex-end; }
+.steward-actions .small-btn { margin-top: 0; }
+.small-btn.danger { color: var(--danger); }
+.steward-more { margin-top: 8px; }
+.steward-add { margin-top: 8px; }
+.steward-add .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
+.steward-watches { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.steward-watch { overflow-wrap: anywhere; }
+.steward-labels { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.steward-labels input { width: 10em; }
+.steward-token { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.steward-swap { display: inline-block; margin: 0 8px; }
+.steward-receipt { margin: 4px 0; }
+.actions.end { justify-content: flex-end; }
+.health { white-space: nowrap; font-weight: 600; }
+.health.ok { color: var(--ok); }
+.health.risk, .health.blocked { color: var(--warn-fg); }
+.health.unknown, .health.stale { color: var(--muted); font-weight: 500; }
+.health-basis { display: block; color: var(--muted); overflow-wrap: anywhere; }
+span.health-basis { display: inline; }
+.board td { vertical-align: top; }
+.board .num { text-align: right; }
+.board-name { font-weight: 600; }
+@media (max-width: 900px) {
+  .steward-row, .steward-row.rule { grid-template-columns: minmax(0, 1fr); }
+  .steward-row > .steward-source, .steward-row.rule > .steward-source, .steward-row > .steward-actions + .steward-source { grid-column: 1; text-align: left; }
+  .steward-actions { justify-content: flex-start; }
+  .steward-head { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
 .grant-now { overflow-wrap: anywhere; }
 .grant-consequence { margin: 0; }
 .grant-value { min-width: 0; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }

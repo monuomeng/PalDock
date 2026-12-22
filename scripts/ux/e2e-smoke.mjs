@@ -9,7 +9,7 @@
 // 整轮结束前再拍一张 e2e-end-of-run.png。
 // 页面元素只认 data-e2e / data-action / data-status 这类标记（见 apps/desktop/renderer/src），不认样式类名。
 // 覆盖：启动连接与隔离、表单建任务到完成、审批（允许 / 拒绝、待我处理、重载后还在）、服务被结束后自动重启并恢复任务、
-// 开工预检卡片出现并能选（AU-00）、未达成节点的显示（AU-00）、没有项目时落在个人空间（AU-16）、用量页点回任务（AU-11）、关掉再打开后数据还在。后续界面改动把自己的关键路径加进来。
+// 开工预检卡片出现并能选（AU-00）、未达成节点的显示（AU-00）、没有项目时落在个人空间（AU-16）、「全部项目」看板能打开（P5 第三片）、用量页点回任务（AU-11）、关掉再打开后数据还在。后续界面改动把自己的关键路径加进来。
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -335,6 +335,13 @@ try {
   const output = app.output.slice(outputBefore);
   await check('主进程没有跳过坏帧，服务没有发不出去的事件', !/\[ipc\] 跳过|event not sendable|ipc frame too large/.test(output));
 
+  // ---- 项目管家（P5 第三片）：「全部项目」能打开，前面建的项目在看板里一行；巡检默认没接（打开前一次请求都不发） ----
+  await page.evaluate(`location.hash = '#/project?ws=all'`);
+  await check(
+    '「全部项目」能打开，项目在看板里，巡检那一列写没接',
+    await waitFor(page.evaluate, `${q('#content')}.dataset.shown === '#/project?ws=all' && document.querySelectorAll('[data-e2e="board-row"]').length >= 1 && [...document.querySelectorAll('[data-e2e="board-inspect"]')].every((x) => x.textContent === '没接')`),
+    await page.evaluate(text('#content')),
+  );
   // ---- 用量（AU-11）：前面跑过的几轮都算进来，按任务能点回任务 ----
   // AU-12：设置页「关于」的版本就是 apps/desktop/package.json 的版本（版本号只写在那一处），数据库是当前版本
   await page.evaluate(`location.hash = '#/settings?tier=advanced'`);

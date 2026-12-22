@@ -13,7 +13,7 @@
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { addProjectFixtures, at, bigFixtures, emptyPrefPage, emptyTodoBoard, fixtures, groupedChatFixtures, kickoffExtras, manyProjectsFixtures, noProjectFixtures, previewServer, rolePromptFilled, versionLowFixtures } from '../p4/ui-fixtures.mjs';
+import { addProjectFixtures, at, bigFixtures, emptyPrefPage, emptyTodoBoard, fixtures, groupedChatFixtures, kickoffExtras, manyProjectsFixtures, noProjectFixtures, previewServer, rolePromptFilled, stewardFixtures, versionLowFixtures } from '../p4/ui-fixtures.mjs';
 
 const server = previewServer();
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -1342,7 +1342,7 @@ const proj = await page.evaluate(() => {
 check(
   '项目页：目录每个项目写任务数和等你几件（和待我处理同一个数）；顶上快捷跳转；助手表四列、模型是真下拉；项目现况点了去对应页面（常驻进程跳到本页那一块）',
   proj.dir.find((d) => d.ws === 'w1')?.text === '任务 5等你 6' && proj.dir.find((d) => d.ws === 'w1').current && proj.dir.find((d) => d.ws === 'w2')?.text === '任务 0' &&
-    proj.jump.join() === '助手,项目现况,待办,记忆,授权,其他设置,外部 MCP,常驻进程' && proj.heads.join() === '角色,负责,执行器,模型,提示词' && proj.roles > 0 && proj.modelSelects === proj.roles &&
+    proj.jump.join() === '助手,项目现况,近况,关注规则,巡检,待办,记忆,授权,其他设置,外部 MCP,常驻进程' && proj.heads.join() === '角色,负责,执行器,模型,提示词' && proj.roles > 0 && proj.modelSelects === proj.roles &&
     proj.stats.join() === '对话 3 ›|#/chat?ws=w1,任务 5 ›|#/tasks?ws=w1,等你处理 6 ›|#/attention?ws=w1,常驻进程 3 ›|#proj-resident' && proj.residentStat === null &&
     proj.grantRows.join() === '助手能碰的范围,需要批准时,联网,工作方式,团队还是单人,简单计划自动确认,手机上能批到哪' && proj.overflow <= 0,
   JSON.stringify(proj),
@@ -1767,7 +1767,7 @@ const personalDir = await page.evaluate(() => ({
   selected: document.querySelector('.proj-dir [aria-current="page"]')?.dataset.ws,
   personalBadge: document.querySelector('.proj-dir [data-ws="wp"]')?.children.length,
 }));
-check('项目目录：个人空间在第一行、和项目隔开，不算进项目个数、不写任务数；没指定时仍落在第一个项目', personalDir.rows.join() === 'wp,w1,w2' && personalDir.sepAfterFirst && personalDir.count === '2' && personalDir.selected === 'w1' && personalDir.personalBadge === 2, JSON.stringify(personalDir));
+check('项目目录：个人空间在第一行、和项目隔开，不算进项目个数、不写任务数；没指定时仍落在第一个项目', personalDir.rows.join() === 'all,wp,w1,w2' && personalDir.sepAfterFirst && personalDir.count === '2' && personalDir.selected === 'w1' && personalDir.personalBadge === 2, JSON.stringify(personalDir));
 await goShown('#/project?ws=wp');
 const personalPage = await page.evaluate(() => ({
   sections: [...document.querySelectorAll('.proj-main > .proj-sec')].map((x) => x.id),
@@ -2665,6 +2665,159 @@ const bareProject = await page.evaluate(() => ({
 }));
 check('没有项目时项目页选中个人空间，添加项目的方式直接摆出来，项目个数 0', bareProject.selected === 'wp' && bareProject.ways && bareProject.count === '0' && bareProject.hint.includes('先在左边的项目目录里添加'), JSON.stringify(bareProject));
 bare.close();
+
+// ---- 项目管家（P5 第三片界面，稿 p5-slice3-screens.md）：看板、近况、关注规则、巡检；外部文字当纯文字；交给助手看看写明要叫模型、跳到对话 ----
+stage('项目管家');
+const stewardServer = previewServer(stewardFixtures());
+await page.setViewportSize({ width: 1280, height: 800 });
+await page.goto(`${stewardServer.url}#/project?ws=all`);
+await page.waitForSelector('[data-e2e="board"]');
+await page.evaluate(() => {
+  window.__stewardCalls = [];
+  const request = window.paldock.request;
+  window.paldock.request = (name, args) => ((name.startsWith('steward.') || name.startsWith('inspection.')) && !['steward.board', 'steward.project', 'inspection.view'].includes(name) && window.__stewardCalls.push({ name, args }), request(name, args));
+});
+const boardPage = await page.evaluate(() => ({
+  first: document.querySelector('.proj-dir .dir-scroll .dir-row')?.textContent ?? null,
+  current: document.querySelector('.proj-dir [aria-current="page"]')?.dataset.ws ?? null,
+  rows: [...document.querySelectorAll('[data-e2e="board-row"]')].map((r) => r.dataset.ws),
+  health: [...document.querySelectorAll('[data-e2e="board-row"] [data-e2e="health"]')].map((x) => x.textContent),
+  inspectLinks: [...document.querySelectorAll('[data-e2e="board-row"] a[data-e2e="board-inspect"]')].map((x) => x.textContent),
+  title: document.getElementById('project-title')?.textContent ?? null,
+}));
+check(
+  '看板：左列最上面「全部项目」写几个项目几个有风险、选中；每个项目一行按宿主的次序；健康带记号；巡检那一列有命中、恢复的才能点',
+  boardPage.first === '全部项目4 个项目 · 1 个有风险' && boardPage.current === 'all' && boardPage.rows.join() === 'w2,w1,w3,w4' && boardPage.title === '全部项目' &&
+    boardPage.health.join() === '▲ 有风险,● 正常,○ 未知,◌ 待更新' && boardPage.inspectLinks.join() === '13:55 2 条 ›,15:10 恢复 ›',
+  JSON.stringify(boardPage),
+);
+await page.click('[data-e2e="board-row"][data-ws="w1"] [data-e2e="health-basis"]');
+await page.waitForFunction(() => document.getElementById('content')?.dataset.shown === '#/project?ws=w1');
+await page.waitForTimeout(400);
+const boardJump = await page.evaluate(() => {
+  const r = document.getElementById('proj-recent')?.getBoundingClientRect();
+  return { top: r ? Math.round(r.top) : null, order: [...document.querySelectorAll('.proj-main > .proj-sec')].map((x) => x.id).slice(1, 5).join() };
+});
+check('看板上点健康的依据：去那个项目，滚到「近况」；近况、关注规则、巡检排在项目现况下面', boardJump.top !== null && boardJump.top >= 0 && boardJump.top < 300 && boardJump.order === 'proj-status,proj-recent,proj-rules,proj-inspect', JSON.stringify(boardJump));
+const recentPage = await page.evaluate(() => {
+  const box = document.getElementById('proj-recent');
+  const blocks = ['proj-recent', 'proj-rules', 'proj-inspect'].map((id) => document.getElementById(id));
+  return {
+    stage: box.querySelector('[data-e2e="steward-stage"]')?.value,
+    stageOptions: [...box.querySelectorAll('[data-e2e="steward-stage"] option')].map((o) => o.textContent).join(),
+    basis: box.querySelector('[data-e2e="health-basis"]')?.textContent,
+    milestone: box.querySelector('[data-e2e="milestone"]')?.textContent,
+    waiting: [...box.querySelectorAll('[data-e2e="waiting-item"]')].map((w) => ({ github: !!w.querySelector('[data-e2e="from-github"]'), stale: w.querySelector('[data-e2e="not-checking"]')?.textContent ?? null, buttons: [...w.querySelectorAll('button, a.small-btn')].map((b) => b.textContent) })),
+    recent: [...box.querySelectorAll('[data-e2e="recent-item"]')].map((r) => ({ text: r.querySelector('.steward-text').textContent, buttons: [...r.querySelectorAll('button')].map((b) => b.textContent) })),
+    // 外部文字里的尖括号只是字：页面上没有冒出 b、script、img 元素，也没有 onerror 属性
+    planted: blocks.reduce((n, b) => n + b.querySelectorAll('b, script, img, [onerror]').length, 0),
+    raw: box.textContent.includes('<script>alert(1)</script>') && box.textContent.includes('<img src=x onerror=alert(1)>'),
+    handOverPrimary: [...box.querySelectorAll('[data-e2e="hit-hand-over"]')].some((b) => b.classList.contains('primary')),
+    more: box.querySelector('[data-e2e="recent-more"]')?.textContent,
+  };
+});
+check(
+  '近况：阶段三个选项、健康写依据、里程碑；等跟进待办那类只有「去待办」，指派那类「知道了」「交给助手看看 · 要叫一次模型」和核对过的「去 GitHub」，巡检没在查的多一行灰字；外部文字按纯文字画；交给助手看看不是实心按钮',
+  recentPage.stage === 'iterating' && recentPage.stageOptions === '迭代,待上线,已上线' && recentPage.basis === ' 12-22 15:10 默认分支 Actions 运行恢复了（工作流 CI）' && recentPage.milestone === '12-28 支付改版' &&
+    recentPage.waiting.length === 3 && recentPage.waiting[0].buttons.join() === '去待办 ›' && !recentPage.waiting[0].github &&
+    recentPage.waiting[1].buttons.join() === '知道了,交给助手看看 · 要叫一次模型,去 GitHub ›' && recentPage.waiting[1].stale === null && recentPage.waiting[1].github &&
+    recentPage.waiting[2].buttons.join() === '知道了,交给助手看看 · 要叫一次模型' && recentPage.waiting[2].stale === '巡检没在查，这条可能已经变了。' &&
+    recentPage.recent[0].buttons.length === 0 && recentPage.recent[1].buttons.join() === '知道了,记成待办,交给助手看看 · 要叫一次模型,去 GitHub ›' && recentPage.recent[3].buttons.join() === '记成待办,交给助手看看 · 要叫一次模型' &&
+    recentPage.recent[4].buttons.length === 0 && recentPage.planted === 0 && recentPage.raw && !recentPage.handOverPrimary && recentPage.more === '▸ 更早的',
+  JSON.stringify(recentPage),
+);
+await page.click('[data-e2e="recent-more"]');
+await page.waitForFunction(() => document.querySelectorAll('#proj-recent [data-e2e="recent-item"]').length === 8);
+const paged = await page.evaluate(() => ({ last: [...document.querySelectorAll('#proj-recent [data-e2e="recent-item"]')].at(-1).textContent, more: !!document.querySelector('[data-e2e="recent-more"]'), note: document.querySelector('.steward-more')?.textContent }));
+check('近况「更早的」：用上一页给的记号接着往下列，到底了不再给按钮，底部写只列最近 30 天', paged.last.includes('你把阶段改成「迭代」') && !paged.more && paged.note?.includes('只列最近 30 天'), JSON.stringify(paged));
+await page.click('#proj-recent [data-e2e="recent-item"]:nth-child(2) [data-e2e="hit-todo"]');
+await page.waitForFunction(() => document.querySelector('#proj-recent [data-e2e="steward-receipt"]'));
+const todoReceipt = await page.evaluate(() => document.querySelector('#proj-recent [data-e2e="steward-receipt"]').textContent);
+await page.selectOption('[data-e2e="steward-stage"]', 'pre_release');
+await page.waitForFunction(() => window.__stewardCalls.length >= 2);
+await page.click('#proj-recent [data-e2e="waiting-item"]:nth-child(2) [data-e2e="hit-hand-over"]');
+await page.waitForFunction(() => location.hash.startsWith('#/chat'));
+const handed = await page.evaluate(() => ({ hash: location.hash, calls: window.__stewardCalls }));
+check(
+  '近况上的动作：记成待办回执留在块里；改阶段发 setStage；「交给助手看看」发 handOver 后跳到返回的那个对话',
+  todoReceipt === '记成待办了：看新 issue #58（acme/shop）。' && handed.calls[0]?.name === 'steward.hitToTodo' && handed.calls[0].args.hitId === 'h-58' &&
+    handed.calls[1]?.name === 'steward.setStage' && handed.calls[1].args.stage === 'pre_release' && handed.calls[2]?.name === 'steward.handOver' && handed.calls[2].args.hitId === 'h-42' && handed.hash.includes('session=s1'),
+  JSON.stringify(handed),
+);
+// 交给助手看看那一轮提的计划：对话里的计划卡片写明只能在卡片上点确认
+const handOverPlan = await page.evaluate(() => document.querySelector('[data-e2e="plan-handover"]')?.textContent ?? null);
+check('交给助手看看那一轮提的计划：卡片上一行写明是看了外面的资料以后提的，只能在卡片上点确认', handOverPlan === '这份计划是助手看了外面的资料以后提的，只能在计划卡片上点确认，回话确认不算。', JSON.stringify(handOverPlan));
+await goShown('#/project?ws=w1');
+const rulesPage = await page.evaluate(() => {
+  const box = document.getElementById('proj-rules');
+  return {
+    rows: [...box.querySelectorAll('[data-e2e="rule-item"]')].map((r) => ({ text: r.querySelector('.steward-text').textContent, buttons: [...r.querySelectorAll('button')].map((b) => b.textContent), source: r.querySelector('.steward-source').textContent })),
+    kinds: [...box.querySelectorAll('[data-e2e="rule-kind"] option')].map((o) => o.textContent),
+    labelHidden: box.querySelector('[data-e2e="rule-label"]').hidden,
+    freeText: box.querySelectorAll('textarea').length,
+  };
+});
+check(
+  '关注规则：每条写那一句、怎么叫你（会叫你不在电脑前发单聊 / 只在桌面告诉你 / 带这些标签的升成叫你）、谁加的、暂停或接着盯和删；加一条只给五种，没有自由文字',
+  rulesPage.rows.length === 3 && rulesPage.rows[0].text === '替我盯着：本地检查再失败就叫你会叫你，不在电脑前发单聊' && rulesPage.rows[0].buttons.join() === '暂停,删' && rulesPage.rows[0].source === '你在桌面说的 · 12-22' &&
+    rulesPage.rows[1].text.includes('来自 GitHub') && rulesPage.rows[1].text.endsWith('只在桌面告诉你') && rulesPage.rows[2].text.includes('带这些标签的升成叫你') && rulesPage.rows[2].text.endsWith('暂停着') && rulesPage.rows[2].buttons.join() === '接着盯,删' &&
+    rulesPage.kinds.length === 5 && rulesPage.labelHidden && rulesPage.freeText === 0,
+  JSON.stringify(rulesPage),
+);
+await page.click('[data-e2e="rule-add-open"]');
+await page.selectOption('[data-e2e="rule-kind"]', 'label');
+const labelShown = await page.evaluate(() => !document.querySelector('[data-e2e="rule-label"]').hidden);
+await page.fill('[data-e2e="rule-label"]', '紧急');
+await page.click('[data-e2e="rule-add"]');
+await page.waitForFunction(() => document.querySelector('#proj-rules [data-e2e="steward-receipt"]'));
+const ruleAdded = await page.evaluate(() => ({ call: window.__stewardCalls.at(-1), receipt: document.querySelector('#proj-rules [data-e2e="steward-receipt"]').textContent }));
+check('关注规则「加一条」：选了「带某个标签」才出标签框，发 ruleAdd 带 kind 和标签，回执写在块里', labelShown && ruleAdded.call.name === 'steward.ruleAdd' && ruleAdded.call.args.kind === 'label' && ruleAdded.call.args.label === '紧急' && ruleAdded.receipt.startsWith('加好了'), JSON.stringify({ labelShown, ruleAdded }));
+const inspectPage = await page.evaluate(() => {
+  const box = document.getElementById('proj-inspect');
+  return {
+    status: box.querySelector('[data-e2e="inspect-status"]')?.textContent,
+    login: box.querySelector('[data-e2e="watch-login"]')?.textContent,
+    watches: [...box.querySelectorAll('.steward-watch')].map((l) => l.textContent),
+    labels: [...box.querySelectorAll('[data-e2e="urgent-label"]')].map((l) => l.firstChild.textContent),
+    token: !!box.querySelector('[data-e2e="token-input"]'),
+    tokenType: box.querySelector('[data-e2e="token-input"]')?.type,
+    buttons: [...box.querySelectorAll('.actions button')].map((b) => b.textContent),
+    createTask: box.textContent.includes('建一条'),
+  };
+});
+check(
+  '巡检（接过）：状态行写令牌、上次、间隔；「指派给我」旁边写用户名；每种写怎么叫你；要叫我的标签；接过以后有令牌框（密码框）；查一次、关掉巡检；没有「建任务」这个选项',
+  inspectPage.status === '不带令牌查 · 15:10 恢复 · 现在每 15 分钟查一次' && inspectPage.login === '（demo-user）' && inspectPage.watches[0] === ' 新 issue · 只在桌面告诉你' && inspectPage.watches[3] === ' 默认分支 Actions 运行失败 · 会叫你，不在电脑前发单聊' &&
+    inspectPage.labels.join() === 'bug,p0' && inspectPage.token && inspectPage.tokenType === 'password' && inspectPage.buttons.join() === '查一次,关掉巡检' && !inspectPage.createTask,
+  JSON.stringify(inspectPage),
+);
+await page.fill('[data-e2e="token-input"]', 'github_pat_EXAMPLE_ONLY');
+await page.click('[data-e2e="token-save"]');
+await page.waitForFunction(() => window.__stewardCalls.at(-1)?.name === 'inspection.configure');
+const tokenSent = await page.evaluate(() => ({ call: window.__stewardCalls.at(-1), left: document.querySelector('[data-e2e="token-input"]')?.value ?? '', page: document.getElementById('content').textContent.includes('github_pat_EXAMPLE_ONLY') }));
+await page.click('[data-e2e="watch-prs"]');
+await page.waitForFunction(() => window.__stewardCalls.at(-1)?.args.watch);
+const watchSent = await page.evaluate(() => window.__stewardCalls.at(-1).args.watch);
+check('巡检：令牌点了存就从输入框清掉、页面上不留原文，发 configure 带令牌；取消一个勾发整组看什么', tokenSent.call.args.token === 'github_pat_EXAMPLE_ONLY' && tokenSent.left === '' && !tokenSent.page && watchSent.prs === false && watchSent.issues === true && watchSent.urgentLabels.join() === 'bug,p0', JSON.stringify({ tokenSent, watchSent }));
+await goShown('#/project?ws=w2');
+const inspectOff = await page.evaluate(() => {
+  const box = document.getElementById('proj-inspect');
+  return { text: box.querySelector('[data-e2e="inspect-off"]')?.textContent, buttons: [...box.querySelectorAll('button')].map((b) => b.textContent), token: !!box.querySelector('[data-e2e="token-input"]'), waiting: document.querySelector('[data-e2e="waiting-empty"]')?.textContent, recent: document.querySelector('[data-e2e="recent-empty"]')?.textContent, rules: document.querySelector('[data-e2e="rule-empty"]')?.textContent };
+});
+check(
+  '巡检没接：一句说明 GitHub 看得到你的 IP 和仓库名，只有「打开巡检」，没有令牌框；近况、等跟进、规则空的各写一句',
+  inspectOff.text?.includes('GitHub 看得到你的 IP 和仓库名') && inspectOff.buttons.join() === '打开巡检' && !inspectOff.token && inspectOff.waiting === '现在没有等跟进的。' && inspectOff.recent === '最近 30 天还没有近况。' && inspectOff.rules?.startsWith('还没有规则'),
+  JSON.stringify(inspectOff),
+);
+await page.setViewportSize({ width: 860, height: 800 });
+const narrowSteward = [];
+for (const hash of ['#/project?ws=all', '#/project?ws=w1']) {
+  await goShown(hash);
+  narrowSteward.push(await page.evaluate(() => { const m = document.querySelector('.proj-main'); return m.scrollWidth - m.clientWidth; }));
+}
+check('项目管家窄窗口（860）：看板和项目页的三块都不横向滚动', narrowSteward.every((x) => x <= 1), JSON.stringify(narrowSteward));
+await page.setViewportSize({ width: 1280, height: 800 });
+stewardServer.close();
 
 // ---- 长内容只排版看得见的部分 ----
 const big = previewServer(bigFixtures().fixtures);

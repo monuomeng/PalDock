@@ -940,3 +940,81 @@ export function addProjectFixtures() {
   f['workspace.list'] = [...workspaces, added];
   return f;
 }
+
+/**
+ * 项目管家（P5 第三片界面，稿 p5-slice3-screens.md 七张图）：看板四个项目，项目页「近况」「关注规则」「巡检」。
+ * 名字、仓库、标题都是编的；外部文字里放了尖括号和脚本样的字，核对界面按纯文字画。
+ */
+export function stewardFixtures() {
+  const f = structuredClone(fixtures);
+  const report = ws('w2', '报表系统', 'D:\\projects\\report');
+  f['workspace.list'] = [ws('w1', '商城后台', 'D:\\projects\\shop'), report, ws('w3', '小账', 'D:\\projects\\ledger'), ws('w4', '旧官网', 'D:\\projects\\site-old'), personal];
+  const head = (workspaceId, name, over = {}) => ({ workspaceId, name, stage: 'iterating', stageText: '迭代', stageNote: null, health: 'ok', healthText: '正常', basis: null, recovered: false, milestone: null, ...over });
+  const basis = (atText, text, kind = 'check') => ({ kind, at: at(10), atText, text, ref: 'h1' });
+  f['steward.board'] = {
+    summary: '4 个项目 · 1 个有风险',
+    empty: null,
+    rows: [
+      { ...head('w2', '报表系统', { stage: 'released', stageText: '待确认上线', stageNote: '没有发布证据', health: 'risk', healthText: '有风险', basis: basis('12-22 13:55', '默认分支 Actions 运行失败（工作流 CI）') }), waiting: 0, inspect: { state: 'hits', text: '13:55 2 条' } },
+      { ...head('w1', '商城后台', { basis: basis('12-22 15:10', '默认分支 Actions 运行恢复了（工作流 CI）'), recovered: true, milestone: { title: '支付改版', on: '2026-12-28', text: '12-28 支付改版', daysPast: 0 } }), waiting: 2, inspect: { state: 'recovered', text: '15:10 恢复' } },
+      { ...head('w3', '小账', { stage: 'released', stageText: '已上线', health: 'unknown', healthText: '未知', basis: null, milestone: { title: '春节活动', on: '2027-01-05', text: '01-05 春节活动', daysPast: 0 } }), waiting: 1, inspect: { state: 'none', text: '没接' } },
+      { ...head('w4', '旧官网', { health: 'stale', healthText: '待更新', basis: basis('11-20', '最后一次提交 11-20，30 天没有新证据', 'commit') }), waiting: 0, inspect: { state: 'off', text: '关着' } },
+    ],
+  };
+  const item = (atText, min, key, text, source, sourceText, ref = null, hit) => ({ at: at(min), key, atText, text, source, sourceText, ref, ...(hit ? { hit } : {}) });
+  const url = (n, kind = 'issues') => `https://github.com/acme/shop/${kind}/${n}`;
+  f['steward.project:w1'] = {
+    ...f['steward.board'].rows[1],
+    waiting: [
+      { kind: 'todo_others', todoId: 'td-pay', label: '等别人', since: at(3000), sinceText: '12-20', text: '支付回调超时那件，说「明天给结论」', waitingOn: '支付组', fromGithub: false },
+      { kind: 'assigned', hitId: 'h-42', label: '指派给你（来自 GitHub）', since: at(1500), sinceText: '12-21', text: 'PR #42 订单导出改成分页 <b>请审</b>', url: url(42, 'pull'), fromGithub: true, notChecking: false },
+      { kind: 'assigned', hitId: 'h-39', label: '指派给你（来自 GitHub）', since: at(1200), sinceText: '12-21', text: 'issue #39 <script>alert(1)</script> 退款金额对不上', url: null, fromGithub: true, notChecking: true },
+    ],
+    recent: {
+      items: [
+        item('15:10', 10, 'github:000000000000:h-r', '默认分支 Actions 运行恢复了，工作流 CI', 'github', '来自 GitHub', 'h-r'),
+        item('13:41', 99, 'github:000000000058:h-58', '新 issue #58：导出文件在 WPS 里乱码', 'github', '来自 GitHub', 'h-58', { url: url(58), acknowledged: false }),
+        item('13:41', 99, 'github:000000000057:h-57', '新 issue #57：首页 <img src=x onerror=alert(1)> 图片裂了', 'github', '来自 GitHub', 'h-57', { url: url(57), acknowledged: false }),
+        item('12:40', 160, 'github:000000000000:h-f', 'main 默认分支 Actions 运行失败（第一次），工作流 CI，提交 3f2a1c9，你点了「知道了」', 'github', '来自 GitHub', 'h-f', { url: null, acknowledged: true }),
+        item('10:12', 250, 'task:t1', '任务「导出改 BOM」完成', 'task', '任务事件', 't1'),
+        item('12-21 18:30', 1200, 'git:2026-12-21', '3 个提交（最新：修复订单金额四舍五入）', 'git', 'Git', 'a'.repeat(40)),
+        item('12-21 17:02', 1300, 'local_check:r1', '本地检查通过', 'local_check', '本地检查', 'r1'),
+      ],
+      more: true,
+      next: `${at(1300)}|local_check:r1`,
+      note: '只列最近 30 天',
+    },
+    rules: [
+      { id: 'r-local', kind: 'local_check', label: null, text: '替我盯着：本地检查再失败就叫你', sourceText: '你在桌面说的 · 12-22', paused: false },
+      { id: 'r-assigned', kind: 'assigned', label: null, text: '替我盯着：指派给你就告诉你', sourceText: '你在这里加的 · 12-22', paused: false },
+      { id: 'r-label', kind: 'label', label: 'p0', text: '替我盯着：带「p0」标签的叫你', sourceText: '你在这里加的 · 12-22', paused: true },
+    ],
+  };
+  f[`steward.project#${JSON.stringify({ before: `${at(1300)}|local_check:r1`, workspaceId: 'w1' })}`] = {
+    ...f['steward.project:w1'],
+    recent: { items: [item('12-20 09:00', 3000, 'you:000000000001', '你把阶段改成「迭代」', 'you', '你改的')], more: false, next: null, note: '只列最近 30 天' },
+  };
+  f['steward.project:w2'] = { ...f['steward.board'].rows[0], waiting: [], recent: { items: [], more: false, next: null, note: '只列最近 30 天' }, rules: [] };
+  const watch = { issues: true, prs: true, assigned: true, actions: true, urgentLabels: ['bug', 'p0'] };
+  f['inspection.view:w1'] = { workspaceId: 'w1', connected: true, enabled: true, repo: 'acme/shop', defaultBranch: 'main', branches: [], watch, login: 'demo-user', hasToken: false, intervalMinutes: 15, status: { state: 'recovered', text: '15:10 恢复' } };
+  f['inspection.view:w2'] = { workspaceId: 'w2', connected: false, enabled: false, repo: null, defaultBranch: null, branches: [], watch: { issues: false, prs: false, assigned: false, actions: false, urgentLabels: [] }, login: null, hasToken: false, intervalMinutes: null, status: { state: 'none', text: '没接' } };
+  // 「交给助手看看」那一轮提的计划：卡片上那行小字
+  const pending = f['chat.get'].plans.find((x) => x.plan.status === 'proposed');
+  pending.fromHandOver = true;
+  const ok = (text) => ({ ok: true, text });
+  Object.assign(f, {
+    'steward.acknowledge': ok('知道了。这个问题以后不再提醒，恢复时说一次。'),
+    'steward.hitToTodo': ok('记成待办了：看新 issue #58（acme/shop）。'),
+    'steward.handOver': { ok: true, text: '交给助手了，回复在对话里。', sessionId: 's1' },
+    'steward.setStage': ok('阶段改成「待上线」了。'),
+    'steward.setMilestone': ok('下一个里程碑改成「12-30 发版」了。'),
+    'steward.ruleAdd': ok('加好了：替我盯着：有新 issue 就告诉你。'),
+    'steward.rulePause': ok('暂停了，不再盯。'),
+    'steward.ruleRemove': ok('删了。'),
+    'inspection.enable': ok('第一次查过了（现有的 issue、PR、Actions 运行当底子），以后有新的才告诉你。'),
+    'inspection.disable': ok('巡检关了，不再查。记下的命中留着。'),
+    'inspection.configure': ok('改好了。'),
+    'inspection.checkNow': { text: '查了：新 issue 0、新 PR 1、Actions 失败 0。' },
+  });
+  return f;
+}
