@@ -53,3 +53,4 @@ export * from './preference-layer.js';
 export * from './preference-service.js';
 export * from './personal-data.js';
 export * from './memory-service.js';
+export * from './github-reader.js';

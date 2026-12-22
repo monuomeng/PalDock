@@ -1,0 +1,225 @@
+import { GITHUB_API, ISSUE_PAGES, type IssueSnap, type RepoRef, type RunSnap } from '@paldock/domain';
+import { redact } from './redact.js';
+
+/**
+ * P5 第三片：GitHub 巡检的读取器，只读（监督审 X3–X6）。
+ * - 请求只发往 https://api.github.com；令牌只跟着发往这里的请求。
+ * - 重定向不自动跟：301 只在目标还是 api.github.com 时跟一次，并告诉调用方地址变了；别的一律当失败。
+ * - 响应有超时和大小上限；字段逐个验类型，只留用得到的几个，多出来的不要。
+ * - 404 不猜（X4）；403 / 429 带限次的信号就报「限了次数」和恢复时刻，到点前不再发（X6，调用方管）。
+ * 报错文字里不出现令牌（走 redact）。
+ */
+
+/** 只用到 fetch 的这几样，用例换成假的。 */
+export type GithubFetch = (url: string, init: { headers: Record<string, string>; redirect: 'manual'; signal: AbortSignal }) => Promise<Response>;
+
+export interface GithubReaderOptions {
+  fetch?: GithubFetch;
+  /** 一次请求的超时（缺省 15 秒）。 */
+  timeoutMs?: number;
+  /** 一个响应最多读这么多字节（缺省 1 MiB）。 */
+  maxBytes?: number;
+  now?: () => Date;
+}
+
+export interface Rate {
+  remaining: number | null;
+  reset: string | null;
+}
+
+export type ReadFail =
+  | { kind: 'not_found'; reason: string }
+  | { kind: 'limited'; reason: string; until: string }
+  | { kind: 'failed'; reason: string };
+
+export type ReadResult<T> = ({ ok: true; data: T; etag: string | null; notModified: boolean } | ({ ok: false } & ReadFail)) & {
+  /** 这次一共发了几个请求（翻页、跟一次重定向都算），预算按它记。 */
+  requests: number;
+  /** 跟过一次 301：仓库可能改名或搬了。 */
+  moved: boolean;
+  rate: Rate;
+};
+
+export interface RepoInfo {
+  defaultBranch: string;
+  private: boolean;
+}
+
+const API_HEAD = `${GITHUB_API}/`;
+const NOT_FOUND = '读不到：仓库是私有的，或者地址不对。';
+
+type Json = Record<string, unknown>;
+/** 读到了但格式不对：当失败，次数照记。 */
+const malformed = (r: { requests: number; moved: boolean; rate: Rate }): ReadResult<never> => ({ ok: false, kind: 'failed', reason: 'GitHub 返回的格式不对。', requests: r.requests, moved: r.moved, rate: r.rate });
+
+const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
+const str = (v: unknown): v is string => typeof v === 'string';
+const int = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+
+/** issue 接口的一条；字段不对的整条不要。 */
+function issueOf(v: unknown): IssueSnap | null {
+  if (!isObj(v) || !int(v.number) || !str(v.title) || !str(v.state) || !str(v.html_url) || !str(v.created_at) || !str(v.updated_at)) return null;
+  const labels = Array.isArray(v.labels) ? v.labels.flatMap((l) => (str(l) ? [l] : isObj(l) && str(l.name) ? [l.name] : [])) : [];
+  const assignees = Array.isArray(v.assignees) ? v.assignees.flatMap((a) => (isObj(a) && str(a.login) ? [a.login] : [])) : [];
+  return { number: v.number, isPr: isObj(v.pull_request), title: v.title, state: v.state, labels, assignees, createdAt: v.created_at, updatedAt: v.updated_at, url: v.html_url };
+}
+
+/** Actions 运行的一次；字段不对的整条不要。 */
+function runOf(v: unknown): RunSnap | null {
+  if (!isObj(v) || !int(v.id) || !int(v.workflow_id) || !str(v.status) || !str(v.created_at) || !str(v.html_url) || !str(v.head_sha)) return null;
+  if (v.conclusion !== null && !str(v.conclusion)) return null;
+  return {
+    id: v.id,
+    workflowId: v.workflow_id,
+    workflowName: str(v.name) ? v.name : '',
+    branch: str(v.head_branch) ? v.head_branch : '',
+    status: v.status,
+    conclusion: v.conclusion,
+    createdAt: v.created_at,
+    headSha: v.head_sha,
+    url: v.html_url,
+  };
+}
+
+/** Link 头里 rel="next" 的地址，只认 api.github.com 上的。 */
+function nextPage(link: string | null): string | null {
+  const m = link ? /<([^>]+)>;\s*rel="next"/.exec(link) : null;
+  return m && m[1]!.startsWith(API_HEAD) ? m[1]! : null;
+}
+
+export class GithubReader {
+  private readonly fetchImpl: GithubFetch;
+  private readonly timeoutMs: number;
+  private readonly maxBytes: number;
+  private readonly now: () => Date;
+
+  constructor(options: GithubReaderOptions = {}) {
+    this.fetchImpl = options.fetch ?? ((url, init) => fetch(url, init));
+    this.timeoutMs = options.timeoutMs ?? 15_000;
+    this.maxBytes = options.maxBytes ?? 1024 * 1024;
+    this.now = options.now ?? (() => new Date());
+  }
+
+  /** 打开巡检时取一次：默认分支、是不是私有。不带令牌回 404 就是「读不到」。 */
+  async repo(ref: RepoRef, token: string | null): Promise<ReadResult<RepoInfo>> {
+    const r = await this.get(`${GITHUB_API}/repos/${ref.owner}/${ref.repo}`, token, null);
+    if (!r.ok) return r;
+    const body = r.data;
+    if (!isObj(body) || !str(body.default_branch) || body.default_branch === '') return malformed(r);
+    return { ...r, data: { defaultBranch: body.default_branch, private: body.private === true } };
+  }
+
+  /** 按更新时间读 issue（PR 在里面），最多三页；etag 只用在第一页（带令牌时 304 不算次数）。 */
+  async issues(ref: RepoRef, since: string, token: string | null, etag: string | null): Promise<ReadResult<IssueSnap[]>> {
+    const query = new URLSearchParams({ state: 'all', since, sort: 'updated', direction: 'desc', per_page: '100' });
+    let url: string | null = `${GITHUB_API}/repos/${ref.owner}/${ref.repo}/issues?${query}`;
+    const items: IssueSnap[] = [];
+    let first: ReadResult<unknown> | undefined;
+    let requests = 0;
+    let moved = false;
+    for (let page = 0; url && page < ISSUE_PAGES; page += 1) {
+      const r: ReadResult<unknown> & { link?: string | null } = await this.get(url, token, page === 0 ? etag : null);
+      requests += r.requests;
+      moved ||= r.moved;
+      first ??= r;
+      if (!r.ok) return { ...r, requests, moved };
+      if (r.notModified) return { ...r, data: [], requests, moved };
+      if (!Array.isArray(r.data)) return malformed({ requests, moved, rate: r.rate });
+      items.push(...r.data.flatMap((v) => issueOf(v) ?? []));
+      url = nextPage(r.link ?? null);
+    }
+    const head = first as Extract<ReadResult<unknown>, { ok: true }>;
+    return { ok: true, data: items, etag: head.etag, notModified: false, requests, moved, rate: head.rate };
+  }
+
+  /** 一个分支最近 20 次 Actions 运行。 */
+  async runs(ref: RepoRef, branch: string, token: string | null, etag: string | null): Promise<ReadResult<RunSnap[]>> {
+    const query = new URLSearchParams({ branch, per_page: '20' });
+    const r = await this.get(`${GITHUB_API}/repos/${ref.owner}/${ref.repo}/actions/runs?${query}`, token, etag);
+    if (!r.ok || r.notModified) return r.ok ? { ...r, data: [] } : r;
+    const list = isObj(r.data) ? r.data.workflow_runs : undefined;
+    if (!Array.isArray(list)) return malformed(r);
+    return { ...r, data: list.flatMap((v) => runOf(v) ?? []) };
+  }
+
+  /** 发一个 GET；301 到 api.github.com 跟一次，别的重定向当失败。 */
+  private async get(url: string, token: string | null, etag: string | null): Promise<ReadResult<unknown> & { link?: string | null }> {
+    let target = url;
+    let moved = false;
+    for (let hop = 0; ; hop += 1) {
+      const sent = await this.once(target, token, etag);
+      if (!('response' in sent)) return { ok: false, kind: 'failed', reason: sent.reason, requests: hop + 1, moved, rate: { remaining: null, reset: null } };
+      const res = sent.response;
+      const rate = this.rateOf(res);
+      const base = { requests: hop + 1, moved, rate };
+      if (res.status === 301 && hop === 0) {
+        const location = res.headers.get('location') ?? '';
+        if (location.startsWith(API_HEAD)) {
+          target = location;
+          moved = true;
+          continue;
+        }
+      }
+      if (res.status >= 300 && res.status < 400 && res.status !== 304) return { ok: false, kind: 'failed', reason: `GitHub 让转到别处（${res.status}），没有跟过去。`, ...base };
+      if (res.status === 304) return { ok: true, data: null, etag, notModified: true, ...base };
+      if (res.status === 404) return { ok: false, kind: 'not_found', reason: NOT_FOUND, ...base };
+      const limited = this.limitedUntil(res, rate);
+      if (limited) return { ok: false, kind: 'limited', reason: 'GitHub 限了次数。', until: limited, ...base };
+      if (res.status !== 200) return { ok: false, kind: 'failed', reason: `GitHub 回了 ${res.status}。`, ...base };
+      const body = await this.body(res);
+      if (body === undefined) return { ok: false, kind: 'failed', reason: '返回的内容太大或不是 JSON。', ...base };
+      return { ok: true, data: body, etag: res.headers.get('etag'), notModified: false, link: res.headers.get('link'), ...base };
+    }
+  }
+
+  private async once(url: string, token: string | null, etag: string | null): Promise<{ response: Response } | { reason: string }> {
+    if (!url.startsWith(API_HEAD)) return { reason: '只连 api.github.com。' };
+    const headers: Record<string, string> = { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'PalDock' };
+    if (token) headers.authorization = `Bearer ${token}`;
+    if (etag && token) headers['if-none-match'] = etag;
+    try {
+      return { response: await this.fetchImpl(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(this.timeoutMs) }) };
+    } catch (error) {
+      const text = error instanceof Error ? (error.name === 'TimeoutError' ? '超时了' : error.message) : String(error);
+      return { reason: `连不上 GitHub：${redact(text).slice(0, 200)}` };
+    }
+  }
+
+  private rateOf(res: Response): Rate {
+    const remaining = Number.parseInt(res.headers.get('x-ratelimit-remaining') ?? '', 10);
+    const reset = Number.parseInt(res.headers.get('x-ratelimit-reset') ?? '', 10);
+    return { remaining: Number.isFinite(remaining) ? remaining : null, reset: Number.isFinite(reset) ? new Date(reset * 1000).toISOString() : null };
+  }
+
+  /** 403 / 429 带限次信号：剩余 0 等到 reset；有 retry-after 等那么久；429 什么都没给等一分钟。 */
+  private limitedUntil(res: Response, rate: Rate): string | null {
+    if (res.status !== 403 && res.status !== 429) return null;
+    if (rate.remaining === 0 && rate.reset) return rate.reset;
+    const after = Number.parseInt(res.headers.get('retry-after') ?? '', 10);
+    if (Number.isFinite(after) && after >= 0) return new Date(this.now().getTime() + after * 1000).toISOString();
+    return res.status === 429 ? new Date(this.now().getTime() + 60_000).toISOString() : null;
+  }
+
+  /** 读到上限就停；不是 JSON 返回 undefined。 */
+  private async body(res: Response): Promise<unknown> {
+    const reader = res.body?.getReader();
+    if (!reader) return undefined;
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > this.maxBytes) {
+        await reader.cancel();
+        return undefined;
+      }
+      chunks.push(value);
+    }
+    try {
+      return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      return undefined;
+    }
+  }
+}
