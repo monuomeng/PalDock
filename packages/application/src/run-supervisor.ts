@@ -112,6 +112,7 @@ function redactRequest(request: RuntimeApprovalRequest): RuntimeApprovalRequest 
 }
 import { operationOf, riskOf } from './risk.js';
 import type { McpGateway } from './mcp-gateway.js';
+import type { MemoryService } from './memory-service.js';
 import { CORRECTION_PROMPT, HOSTED_HINT, roleTurnPrompt, workBrief } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
 import { RoleSessionPool, type RoleSessionLease } from './role-sessions.js';
@@ -234,6 +235,8 @@ export interface SupervisorDeps {
    * 投递服务在这里把那几条记成「发送中」并指向这次 Run。
    */
   startNotes?: (run: RunRecord) => string | undefined;
+  /** 项目记忆（P5-12）：成员那一轮的「项目背景」按任务目标查；缺省时背景照旧「无」。 */
+  memory?: () => Pick<MemoryService, 'background'> | undefined;
   /** 答复轮正常结束：最后的回复交给投递服务，记进任务群（AU-09 3b）。 */
   onReplyFinished?: (runId: string, finalMessage: string | null) => void;
   /** 这一步的 Run 让出来了（收尾做完、不在跑了）：投递服务把这一步排着的 @ 再走一次。 */
@@ -438,11 +441,22 @@ const errorText = (error: unknown) => sharedErrorText(error, 500);
 /** 这一轮发出去的各段（运行快照用，AU-03）：任务说明、工作方式、交接内容；resumed = 续用原生会话（角色说明不重新下发）。 */
 interface SentParts {
   task: string;
+  /** 项目背景（项目记忆查出来的那一段）；没有为 undefined。 */
+  background: MemoryBackground | undefined;
   brief: string | undefined;
   handoff: string | null;
   resumed: boolean;
   /** 协调助手 / 代批席位这一轮为什么被唤醒（RunPlan.wake）。 */
   wake: string | undefined;
+}
+
+type MemoryBackground = NonNullable<Awaited<ReturnType<MemoryService['background']>>>;
+
+/** 快照里的项目背景：项目记忆查出来的原样记下（来源写查询，审计只有编号，V14）；读不到写原因；没有记忆照旧「无」。 */
+function backgroundSegment(background: MemoryBackground | undefined): { kind: 'background'; body: string | null; note?: string; source: string } {
+  if (background && 'text' in background) return { kind: 'background', body: background.text, source: `项目记忆（查询：${background.query}）` };
+  if (background) return { kind: 'background', body: null, note: `无（${background.unavailable}）`, source: '项目记忆' };
+  return { kind: 'background', body: null, note: '无', source: '项目规则 / 上次确认单' };
 }
 
 /**
@@ -1078,21 +1092,24 @@ export class RunSupervisor {
       );
     };
     const brief = await this.grantBrief(live);
+    const background = await this.memoryBackground(live);
+    // 项目背景在任务包前面（成员那一轮；没有记忆时提示词和原来逐字节一样）
+    const packet = background && 'text' in background ? `${background.text}\n\n${plan.prompt}` : plan.prompt;
     const lease = live.lease;
     if (!lease) {
       return start(
-        { prompt: brief ? `${brief}\n\n${plan.prompt}` : plan.prompt, ...(plan.threadId ? { resumeThreadId: plan.threadId } : {}), ...(plan.instructions ? { instructions: plan.instructions } : {}) },
-        { task: plan.prompt, brief, handoff: null, resumed: !!plan.threadId, wake: plan.wake },
+        { prompt: brief ? `${brief}\n\n${packet}` : packet, ...(plan.threadId ? { resumeThreadId: plan.threadId } : {}), ...(plan.instructions ? { instructions: plan.instructions } : {}) },
+        { task: plan.prompt, background, brief, handoff: null, resumed: !!plan.threadId, wake: plan.wake },
       );
     }
     const turn = (fresh: boolean): [Parameters<typeof start>[0], SentParts] => {
       const handoff = fresh ? this.pool.inheritedSummary(live.lease!.session) : null;
       return [
         {
-          prompt: roleTurnPrompt({ worktree: live.worktree!, packet: plan.prompt, inheritedSummary: handoff, writeSummary: live.lease!.summaryTurn, ...(brief ? { brief } : {}) }),
+          prompt: roleTurnPrompt({ worktree: live.worktree!, packet, inheritedSummary: handoff, writeSummary: live.lease!.summaryTurn, ...(brief ? { brief } : {}) }),
           ...(fresh ? { instructions: instructionsFor(store, live.task.workspaceId, live.role) } : { resumeThreadId: live.lease!.session.nativeThreadId! }),
         },
-        { task: plan.prompt, brief, handoff, resumed: !fresh, wake: plan.wake },
+        { task: plan.prompt, background, brief, handoff, resumed: !fresh, wake: plan.wake },
       ];
     };
     if (!lease.session.nativeThreadId) return start(...turn(true));
@@ -1140,7 +1157,7 @@ export class RunSupervisor {
         segments: [
           { kind: 'role', ...role },
           wakeSegment(parts.wake),
-          { kind: 'background', body: null, note: '无', source: '项目规则 / 上次确认单' },
+          backgroundSegment(parts.background),
           { kind: 'task', body: parts.task },
           { kind: 'brief', body: parts.brief ?? null, ...(parts.brief ? {} : { note: '这一轮没有工作方式说明' }) },
           live.grant
@@ -1157,6 +1174,17 @@ export class RunSupervisor {
       });
     } catch (error) {
       this.deps.log(`run ${live.run.id} launch snapshot failed: ${errorText(error)}`);
+    }
+  }
+
+  /** 成员（不是协调助手、不是对话任务）那一轮的项目背景：按任务目标查项目记忆（监督审 V12）。 */
+  private async memoryBackground(live: LiveRun): Promise<MemoryBackground | undefined> {
+    if (live.role === 'coordinator' || live.mode === 'conversation') return undefined;
+    try {
+      return await this.deps.memory?.()?.background(live.task.workspaceId, live.subtask.goal || live.task.goal);
+    } catch (error) {
+      this.deps.log(`run ${live.run.id} memory background failed: ${errorText(error)}`);
+      return undefined;
     }
   }
 

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ChannelNotifier, CoordinatorService, DeliveryService, ensurePersonalSpace, McpGateway, MemoryService, PlanService, PreferenceService, RunSupervisor, TaskGraphScheduler, TaskService, TodoService } from '@paldock/application';
 import { mcpToolsFor, type MainSessionRecord, type PersistentEvent, RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type ToolActivityKind } from '@paldock/contracts';
-import { P2_DEFAULTS, SECRET_RECEIPT } from '@paldock/domain';
+import { MEMORY_LAYER_REPLACED, MEMORY_LAYER_TITLE, MEMORY_LAYER_UNREADABLE, P2_DEFAULTS, SECRET_RECEIPT } from '@paldock/domain';
 import { MemoryHost } from '@paldock/platform';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -119,7 +119,7 @@ async function boot() {
   preferences = new PreferenceService({ store, publish, memory: () => memory });
   delivery = new DeliveryService({ store, publish, publishEphemeral: () => {}, log, presence: () => ({ uiRunning: true, locked: false, idle: false }), sessionOfTask: () => undefined, toPhone: () => false });
   // 宿主先认「记住…」（P5-04）；待办的宿主先认这里不接（这个文件测的是待办工具）
-  coordinator = new CoordinatorService({ store, supervisor, publish, log, intercept: (...args) => preferences.intercept(...args) });
+  coordinator = new CoordinatorService({ store, supervisor, publish, log, memory: () => memory, intercept: (...args) => preferences.intercept(...args) });
   tasks = new TaskService({ store, supervisor, scheduler, dataRoot, publish });
   todos = new TodoService({ store, publish, log, delivery: () => undefined, toConversation: () => true });
   notifier = new ChannelNotifier({ store, publish: () => {}, send: (c, card) => forwarded.push({ kind: c.kind, to: c.id, card: JSON.stringify(card) }), presence: () => ({ uiRunning: true, locked: false, idle: false }), attached: () => true, now: () => new Date(), limits: P2_DEFAULTS });
@@ -320,5 +320,58 @@ describe('宿主先认「记住…」（设计 Q1）', () => {
     await until(() => store.preferences.all().length, (n) => n === 1, '进偏好');
     expect(store.preferences.all()[0]).toMatchObject({ kind: 'personal' });
     expect(store.memory.itemsOf(space.id)).toEqual([]);
+  });
+});
+
+describe('协调助手那一轮的「项目记忆」一层（监督审 V11）', () => {
+  const endRound = async (run: FakeRun, sessionId: string) => {
+    run.reply('好');
+    await until(() => store.coordinator.runningWake(sessionId), (w) => w === undefined, '这一轮结束');
+  };
+
+  it('没有记忆不给（提示词和原来一样）；有了列出来；续用会话没变不重发，变了重发写「以这次列的为准」', async () => {
+    await boot();
+    const { session, workspace } = project();
+    coordinator.send(session.sessionId, '看看进度', 'say-1');
+    const first = await roundOf(0);
+    expect(first.request.prompt).not.toContain('项目记忆');
+    await endRound(first, session.sessionId);
+
+    const a = memory.remember(workspace.id, '商城后台决定用 SQLite', { source: 'page' });
+    memory.remember(workspace.id, '支付回调的超时是 30 秒', { source: 'page' });
+    await memory.drain(workspace.id);
+    coordinator.send(session.sessionId, '接着说', 'say-2');
+    const second = await roundOf(1);
+    expect(second.request.resumeThreadId).toBeDefined();
+    const lines = second.request.prompt.split('\n');
+    const at = lines.indexOf(MEMORY_LAYER_TITLE);
+    expect(lines.slice(at + 1, at + 3).map((l) => l.replace(/ · \d+ 月 \d+ 日/, ''))).toEqual([`- [决定 · ${a.id}] 商城后台决定用 SQLite`, expect.stringContaining('支付回调的超时是 30 秒')]);
+    await endRound(second, session.sessionId);
+
+    coordinator.send(session.sessionId, '再说一句', 'say-3');
+    const third = await roundOf(2);
+    expect(third.request.prompt).not.toContain('项目记忆');
+    await endRound(third, session.sessionId);
+
+    memory.remember(workspace.id, '订单号统一用 18 位数字', { source: 'page' });
+    await memory.drain(workspace.id);
+    coordinator.send(session.sessionId, '还有', 'say-4');
+    const fourth = await roundOf(3);
+    expect(fourth.request.prompt).toContain(`${MEMORY_LAYER_TITLE}\n${MEMORY_LAYER_REPLACED}\n`);
+    expect(fourth.request.prompt).toContain('订单号统一用 18 位数字');
+    await endRound(fourth, session.sessionId);
+  });
+
+  it('读不到：只给一句「项目记忆这会儿读不到」', async () => {
+    await boot();
+    const { session, workspace } = project();
+    memory.remember(workspace.id, '商城后台决定用 SQLite', { source: 'page' });
+    await memory.drain(workspace.id);
+    (host as unknown as { stopped: boolean }).stopped = true;
+    coordinator.send(session.sessionId, '看看进度', 'say-1');
+    const run = await roundOf(0);
+    expect(run.request.prompt).toContain(MEMORY_LAYER_UNREADABLE);
+    expect(run.request.prompt).not.toContain('商城后台决定用 SQLite');
+    await endRound(run, session.sessionId);
   });
 });

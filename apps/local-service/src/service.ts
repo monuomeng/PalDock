@@ -267,6 +267,7 @@ export class LocalService {
         onlyPaldockTools: (runId) => service.supervisor?.onlyPaldockTools(runId) ?? false,
       });
       service.supervisor = new RunSupervisor({
+        memory: () => service.memory,
         store,
         runtimes,
         // 调度器在监管器之后建：用的时候再取
@@ -314,6 +315,7 @@ export class LocalService {
       service.memory = new MemoryService({ store, engine: service.memoryHost, publish, log });
       service.coordinator = new CoordinatorService({
         store,
+        memory: () => service.memory,
         supervisor: service.supervisor,
         publish,
         log,

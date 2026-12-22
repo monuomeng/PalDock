@@ -152,6 +152,8 @@ export interface WakeContext {
   now?: string;
   /** 偏好那一层（P5-04，domain 的 preferenceLayer）：续用会话时和上次发的一样就不给；没有生效条目时不给。 */
   preferences?: string;
+  /** 项目记忆那一层（P5-12，domain 的 memoryLayer）：同偏好，续用会话时没变就不给；没有记忆时不给。 */
+  memory?: string;
 }
 
 const READ_ONLY_RULE = '- 你只读：可以看项目里的代码和文档，不修改、不提交任何文件。';
@@ -267,6 +269,7 @@ export function wakePrompt(ctx: WakeContext, budget = 24_000): string {
   if (ctx.now) layers.push(`现在：${ctx.now}`);
   layers.push(ctx.wake.trigger === 'user_message' ? `用户说：\n${ctx.wake.summary}` : `任务事件（不是用户的消息）：\n${ctx.wake.summary}\n请决定下一步：需要时提一个新计划（例如解决冲突的子任务），或用 notify_user 向用户汇报。`);
   if (ctx.preferences) layers.push(ctx.preferences);
+  if (ctx.memory) layers.push(ctx.memory);
   if (ctx.askSummary) layers.push('这次结束前请调用 write_summary，写这个会话到目前为止的滚动摘要：目标、已定的事、进行中的任务、待用户决定的问题。');
   if (ctx.fresh?.summary) layers.push(`这个会话之前的摘要：\n${ctx.fresh.summary}`);
   if (ctx.fresh?.messages.length) layers.push(`最近的对话：\n${ctx.fresh.messages.map((m) => `${m.role === 'user' ? '用户' : m.role === 'system' ? 'PalDock' : '你'}：${m.body.slice(0, 1000)}`).join('\n')}`);

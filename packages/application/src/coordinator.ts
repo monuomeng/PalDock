@@ -20,7 +20,7 @@ import {
   type UserActionRecord,
   type WakeRecord,
 } from '@paldock/contracts';
-import { effectivePreferences, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
+import { memoryLayer, memoryLayerFromSent, MEMORY_LAYER_CLEARED, MEMORY_LAYER_MARKS, MEMORY_LAYER_UNREADABLE, withMemoryReplaced, effectivePreferences, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
@@ -64,6 +64,7 @@ function readonlyCommandText(detail: string): string {
   return `\n命令全文（${command.length} 字，没有截断）：${command}${reason ? `\n${reason.slice(0, READONLY_REASON_MAX)}` : ''}`;
 }
 import type { RunPlan, RunSupervisor } from './run-supervisor.js';
+import type { MemoryService } from './memory-service.js';
 import { receiptInput } from './receipt-input.js';
 import { CARRIED_NOTE, carryWake, gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
@@ -77,6 +78,8 @@ const KICKOFF_ASK = 'kickoff:';
 
 export interface CoordinatorDeps {
   store: StorePort;
+  /** 项目记忆（P5-12）：主对话那一轮的「项目记忆」一层；缺省时没有这一层。 */
+  memory?: () => MemoryService | undefined;
   supervisor: {
     enqueue(subtaskId: string, plan: RunPlan): void;
     isActive(subtaskId: string): boolean;
@@ -143,6 +146,8 @@ export class CoordinatorService {
   private readonly lastBoard = new Map<string, string>();
   /** 每个主会话上次发给协调助手的偏好那一层（P5-04，同任务板：续用会话时没变就不重发）。 */
   private readonly lastPrefs = new Map<string, string>();
+  /** 每个主会话上次发的项目记忆那一层（同偏好）。 */
+  private readonly lastMemory = new Map<string, string>();
   /** 每个主会话上次用的工作模式（团队 / 单人和隔离方式）；变了就新开会话，换一套角色说明。 */
   private readonly lastMode = new Map<string, string>();
   private readonly batch: MicroBatch<string>;
@@ -893,6 +898,12 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const { coordinator } = this.store;
     const session = coordinator.getMainSession(sessionId);
     if (!session || coordinator.runningWake(sessionId) || this.deps.supervisor.isActive(session.subtaskId)) return;
+    // 项目记忆那一层要先从垫片读出正文：还没读过就先读，读完（读不到也算）再来
+    const memory = this.memoryFor(session);
+    if (memory && memory.layerItems(session.workspaceId) === undefined && coordinator.nextPendingWake(sessionId)) {
+      void memory.warm(session.workspaceId).finally(() => this.schedule(sessionId));
+      return;
+    }
     for (let wake = coordinator.nextPendingWake(sessionId); wake; wake = coordinator.nextPendingWake(sessionId)) {
       // 等用户决定的事不能拖：审批唤醒（含代批席位）不受任务事件唤醒的频率限制
       // 进度唤醒（P4-19）也不受限：它不打扰你，也不该挤掉阻塞、收工这些要紧的唤醒（它们不计入频率限制）
@@ -993,6 +1004,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const boardChanged = !threadId || this.lastBoard.get(session.sessionId) !== boardText;
     this.lastBoard.set(session.sessionId, boardText);
     const preferences = this.preferenceLayerOf(session, project, threadId);
+    const memory = this.memoryLayerOf(session, threadId);
     const question = this.deps.questionContext?.(session.sessionId, wake.messageId);
     // 开工会作答的唤醒：摘要只有一行，这里按库里的问题展开（AU-13）
     const summaryText = this.deps.kickoff?.()?.wakeDetail(wake.summary) ?? wake.summary;
@@ -1004,6 +1016,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
       ...(threadId ? {} : { fresh: this.freshContext(session.sessionId, wake) }),
       askSummary,
       ...(preferences ? { preferences } : {}),
+      ...(memory ? { memory } : {}),
       // 个人空间那一轮要记待办、算提醒时间：给它现在的本机时间（项目里不加，那边的提示词不变）
       ...(project.kind === 'personal' ? { now: nowText(new Date(this.now())) } : {}),
     });
@@ -1041,6 +1054,39 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     if (last === layer) return undefined;
     if (!layer) return last ? PREFERENCES_CLEARED : undefined;
     return last ? withReplacedNote(layer) : layer;
+  }
+
+  /** 主对话那一轮给不给项目记忆那一层：项目的聊天主对话，接着群的不给（同偏好那一层按群算，监督审 V16）。 */
+  private memoryFor(session: MainSessionRecord): MemoryService | undefined {
+    if (session.lane !== 'chat' || this.store.channels.conversationOfMainSession(session.sessionId)?.kind === 'group') return undefined;
+    return this.deps.memory?.();
+  }
+
+  /**
+   * 项目记忆那一层（监督审 V11）：没有记忆时不给（提示词逐字节和原来一样）；读不到给一句；
+   * 续用会话：和上次发的一样不给，变了重发写「以这次列的为准」，上次发过、现在没有了发一句「都不在了」。
+   */
+  private memoryLayerOf(session: MainSessionRecord, threadId: string | undefined): string | undefined {
+    const memory = this.memoryFor(session);
+    if (!memory) return undefined;
+    const items = memory.layerItems(session.workspaceId);
+    // 读过以后、开这一轮之前刚好变了（缓存作废）：这一轮不动这一层，下一轮再按新的发
+    if (items === undefined) {
+      void memory.warm(session.workspaceId);
+      return undefined;
+    }
+    const layer = items === 'unavailable' ? MEMORY_LAYER_UNREADABLE : memoryLayer(items);
+    const last = this.lastMemory.has(session.sessionId) ? this.lastMemory.get(session.sessionId) : threadId ? this.memorySentBefore(threadId) : undefined;
+    this.lastMemory.set(session.sessionId, layer);
+    if (!threadId) return layer || undefined;
+    if (last === layer) return undefined;
+    if (!layer) return last ? MEMORY_LAYER_CLEARED : undefined;
+    return last ? withMemoryReplaced(layer) : layer;
+  }
+
+  private memorySentBefore(threadId: string): string | undefined {
+    const body = this.store.launches.lastSentWith(threadId, MEMORY_LAYER_MARKS);
+    return body === undefined ? undefined : memoryLayerFromSent(body);
   }
 
   /** 重启以后内存里没有记录：从这个原生会话的运行快照里找上次实际发出去的偏好那一层（没发过为 undefined）。 */

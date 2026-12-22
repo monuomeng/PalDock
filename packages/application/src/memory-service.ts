@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { CodedError, type MemoryCandidateRecord, type MemoryToolArgs, type MemoryChannel, type MemoryEnginePort, type MemoryEngineReply, type MemoryItemRecord, type MemoryKind, type MemoryOpRecord, type MemorySource, type MessageRecord, type PersistentEvent, type StorePort } from '@paldock/contracts';
 import { HOST_SOURCE } from './stop-service.js';
-import { APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, hasSecretValue, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, MEMORY_RECALL_MIN_SHARED, memoryKindOf, memoryProjectOk, memoryText, SECRET_RECEIPT } from '@paldock/domain';
+import { memoryBackground, type LayerMemory, APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, hasSecretValue, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, MEMORY_RECALL_MIN_SHARED, memoryKindOf, memoryProjectOk, memoryText, SECRET_RECEIPT } from '@paldock/domain';
 
 /**
  * 项目记忆（P5-12 M1，设计 /mnt/project-files/p5/p5-12-m1-design.md，监督审 V1–V26）。
@@ -83,6 +83,9 @@ export class MemoryService {
    */
   private readonly dropIfUnwritten = new Set<number>();
   private lastUncleanRetry = 0;
+  /** 每个项目当前记忆的正文（给协调助手那一层；变了就作废，用到时再从垫片列）：'unavailable' = 读不到。 */
+  private readonly layerCache = new Map<string, { at: number; items: LayerMemory[] | 'unavailable' }>();
+  private readonly warming = new Map<string, Promise<void>>();
   /** 回执说了「记下要忘了」的：清干净以后补一句「忘掉了」（按 op_id；服务重启就不补了，项目页看得见）。 */
   private readonly owedReceipts = new Map<string, { sessionId: string; count: number }>();
 
@@ -92,6 +95,12 @@ export class MemoryService {
 
   private get store() {
     return this.deps.store;
+  }
+
+  /** 发事件；记忆变了的项目，那一层的缓存作废。 */
+  private publish(events: PersistentEvent[]): void {
+    for (const e of events) if (e.type === 'memory.changed' && !e.payload.candidate) this.layerCache.delete(e.payload.workspaceId);
+    this.deps.publish(events);
   }
 
   /** 这个项目能不能用记忆；不能的话给一句明白话（不是报错）。 */
@@ -143,7 +152,7 @@ export class MemoryService {
     const events = this.dropUnwritten(workspaceId, unique);
     const op = opId();
     events.push(...this.store.memory.enqueueForget(workspaceId, op, unique));
-    this.deps.publish(events);
+    this.publish(events);
     unique.forEach((id) => this.store.audit.append(actor, 'memory.forget', id, 'queued'));
     void this.drain(workspaceId);
     return { count: unique.length, opId: op };
@@ -179,6 +188,53 @@ export class MemoryService {
         return text === undefined ? [] : [{ ...this.display(r, text), status: r.status, supersedes: r.supersedes }];
       }),
     };
+  }
+
+  // ---- 交给助手的那几段 ----
+
+  /**
+   * 协调助手那一层要的当前记忆（同步）：没有当前记忆回 []；缓存里有回缓存；读不到回 'unavailable'；还没读过回 undefined（先 warm）。
+   * 读不到的缓存一分钟后作废，好再试。
+   */
+  layerItems(workspaceId: string): LayerMemory[] | 'unavailable' | undefined {
+    if (!this.offersTools(workspaceId) || !this.store.memory.hasActive(workspaceId)) return [];
+    const cached = this.layerCache.get(workspaceId);
+    if (cached && (cached.items !== 'unavailable' || this.now().getTime() - cached.at < 60_000)) return cached.items;
+    return undefined;
+  }
+
+  /** 把这个项目的当前记忆读进缓存（读不到也记下）；同一个项目同时只读一次。 */
+  warm(workspaceId: string): Promise<void> {
+    const running = this.warming.get(workspaceId);
+    if (running) return running;
+    const run = this.readLayer(workspaceId)
+      .then((items) => void this.layerCache.set(workspaceId, { at: this.now().getTime(), items }))
+      .finally(() => this.warming.delete(workspaceId));
+    this.warming.set(workspaceId, run);
+    return run;
+  }
+
+  private async readLayer(workspaceId: string): Promise<LayerMemory[] | 'unavailable'> {
+    const listed = await this.list(workspaceId).catch(() => ({ unavailable: MEMORY_UNREADABLE }));
+    if ('unavailable' in listed) return 'unavailable';
+    return listed.items.filter((i) => i.status === 'active').map((i) => ({ id: i.id, kind: i.kind, createdAt: i.createdAt, text: i.text }));
+  }
+
+  /**
+   * 成员那一轮的项目背景（V12）：按任务目标查（最多 3 条），再补到 800 字。没有当前记忆回 undefined（提示词和原来一样）。
+   * 读不到回 unavailable（背景照旧「无」，快照里写原因）。
+   */
+  async background(workspaceId: string, goal: string): Promise<{ text: string; ids: string[]; query: string } | { unavailable: string } | undefined> {
+    if (!this.offersTools(workspaceId) || !this.store.memory.hasActive(workspaceId)) return undefined;
+    const query = goal.replace(/\s+/g, ' ').trim().slice(0, 60);
+    const found = query ? await this.recall(workspaceId, query, 3) : { items: [] as RecalledMemory[] };
+    if ('unavailable' in found) return { unavailable: found.unavailable };
+    if (!this.layerItems(workspaceId)) await this.warm(workspaceId);
+    const others = this.layerItems(workspaceId);
+    if (others === 'unavailable' || others === undefined) return { unavailable: MEMORY_UNREADABLE };
+    const hits = 'items' in found ? found.items : [];
+    const picked = memoryBackground(hits, others);
+    return picked.text ? { ...picked, query } : undefined;
   }
 
   // ---- 队列 ----
@@ -260,7 +316,7 @@ export class MemoryService {
 
   private finish(op: MemoryOpRecord, state: 'done' | 'dropped', events: PersistentEvent[]): true {
     this.store.memory.finishOp(op.seq, state);
-    this.deps.publish(events);
+    this.publish(events);
     return true;
   }
 
@@ -268,11 +324,11 @@ export class MemoryService {
     if (this.dropIfUnwritten.delete(op.seq)) {
       // unavailable 是看管那边没发出去就回的：确实没写。别的（timeout、crashed）不知道写没写，被顶掉的那条也不动
       if (code === 'unavailable') {
-        this.deps.publish(this.dropped(op));
+        this.publish(this.dropped(op));
       } else {
         // 标 unclean（本来就要忘、可能还在库里）：后面那步忘掉看到它不是 pending，一定去问垫片
         this.store.memory.finishOp(op.seq, 'dropped');
-        this.deps.publish(this.store.memory.setStatus(op.memoryId, 'unclean').events);
+        this.publish(this.store.memory.setStatus(op.memoryId, 'unclean').events);
       }
       return true;
     }
@@ -297,7 +353,7 @@ export class MemoryService {
       if (this.unavailableReason(workspaceId)) continue;
       const reply = await this.deps.engine.call('forget', { project: workspaceId, op_id: op, mem_ids: ids }, FORGET_MS);
       if (!reply.ok || reply.result.clean !== true) continue;
-      this.deps.publish(this.store.memory.removeItems(ids, true));
+      this.publish(this.store.memory.removeItems(ids, true));
       this.store.audit.append('host', 'memory.purge', ids[0]!, `retry:clean:${ids.length}`);
       this.payReceipt(op);
       cleaned += ids.length;
@@ -322,7 +378,7 @@ export class MemoryService {
       if (!reply.ok && this.deps.engine.state().state !== 'unavailable') return { unavailable: MEMORY_UNREADABLE };
     }
     const { count, events } = this.store.memory.removeWorkspace(workspaceId);
-    this.deps.publish(events);
+    this.publish(events);
     this.store.audit.append('user', 'memory.clear', workspaceId, `count:${count}`);
     return { count };
   }
@@ -370,7 +426,7 @@ export class MemoryService {
     if (same) return { saved: 'candidate', id: same.id, note: '已经有一条一样的候选，没有另记' };
     if (this.store.memory.candidatesOfRun(round.runId).length >= CANDIDATES_PER_ROUND) throw new CodedError('bad_request', `这一轮候选已经 ${CANDIDATES_PER_ROUND} 条，挑要紧的`);
     const { record, events } = this.store.memory.addCandidate({ workspaceId: round.workspaceId, kind: args.kind ?? memoryKindOf(text), text, quote: quote.slice(0, 200), sourceRunId: round.runId });
-    this.deps.publish(events);
+    this.publish(events);
     this.store.audit.append('assistant', 'memory.candidate', record.id, 'ok');
     return { saved: 'candidate', id: record.id, note: '记成候选，这一轮结束后 PalDock 会在对话里列出来，用户在项目页「记忆」里确认' };
   }
@@ -415,13 +471,13 @@ export class MemoryService {
   confirmCandidate(id: string): { id: string } {
     const candidate = this.candidate(id);
     const saved = this.remember(candidate.workspaceId, candidate.text, { source: 'confirmed', sourceRunId: candidate.sourceRunId }, candidate.kind);
-    this.deps.publish(this.store.memory.removeCandidate(id));
+    this.publish(this.store.memory.removeCandidate(id));
     return { id: saved.id };
   }
 
   rejectCandidate(id: string): void {
     this.candidate(id);
-    this.deps.publish(this.store.memory.removeCandidate(id));
+    this.publish(this.store.memory.removeCandidate(id));
     this.store.audit.append('user', 'memory.candidate_reject', id, 'ok');
   }
 
@@ -429,7 +485,7 @@ export class MemoryService {
   pruneCandidates(): number {
     const { count, events } = this.store.memory.pruneCandidates(new Date(this.now().getTime() - CANDIDATE_DAYS * DAY_MS).toISOString());
     if (count === 0) return 0;
-    this.deps.publish(events);
+    this.publish(events);
     this.store.audit.append('host', 'memory.candidate_prune', 'memory', `count:${count}`);
     return count;
   }
@@ -453,7 +509,7 @@ export class MemoryService {
     if (!found.length) return;
     const shown = found.slice(0, CANDIDATES_PER_ROUND).map((c, i) => `${i + 1}. ${c.text}`);
     const text = `这一轮我猜了 ${found.length} 条可以记进项目记忆的，记成候选：${shown.join(' ')}。你确认了才算，没确认的 7 天后自动删，到项目页「记忆」里确认。`;
-    this.deps.publish(this.store.messages.append(sessionId, 'system', text, null, null, null, 'paldock').events);
+    this.publish(this.store.messages.append(sessionId, 'system', text, null, null, null, 'paldock').events);
   }
 
   // ---- 内部 ----
@@ -480,7 +536,7 @@ export class MemoryService {
   reply(sessionId: string, text: string): void {
     const deskOnly = this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group';
     const change = deskOnly ? this.store.messages.append(sessionId, 'system', text, null, null, null, 'paldock') : this.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE);
-    this.deps.publish(change.events);
+    this.publish(change.events);
   }
 
   /** 正文能不能记：项目用得了、一行、不超长、不带密码这类值。 */
@@ -496,7 +552,7 @@ export class MemoryService {
 
   private enqueue(workspaceId: string, payload: { op: 'remember'; text: string; kind: MemoryKind } | { op: 'correct'; text: string; kind: MemoryKind; oldMemoryId: string }, origin: MemoryOrigin): MemoryItemRecord {
     const { record, events } = this.store.memory.enqueueWrite({ id: memId(), workspaceId, kind: payload.kind, ...origin }, { opId: opId(), payload });
-    this.deps.publish(events);
+    this.publish(events);
     this.store.audit.append(origin.source === 'page' ? 'user' : origin.source === 'confirmed' ? 'user' : 'host', `memory.${payload.op}`, record.id, 'queued');
     void this.drain(workspaceId);
     return record;
