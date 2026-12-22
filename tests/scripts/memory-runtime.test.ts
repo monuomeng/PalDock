@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -6,6 +7,7 @@ import { checkFile, pinProblems, pthContent, sha256, treeDigest } from '../../sc
 import { filler, rankOf, rankSummary, retrievalKind } from '../../scripts/memory/retrieval-plan.mjs';
 import { ids, PROTOCOL_CASES } from '../../scripts/memory/protocol-cases.mjs';
 import { startShim } from '../../scripts/memory/shim-client.mjs';
+import { MANIFEST, runtimeManifest, runtimeProblems, walkTree } from '../../scripts/memory/runtime-tree.mjs';
 
 const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 const pins = JSON.parse(read('scripts/memory/pins.json'));
@@ -105,6 +107,109 @@ describe('垫片和 workflow 的硬规矩（监督审 V1、V23）', () => {
     expect(wf).not.toMatch(/secrets\.|upload-artifact/);
     expect(wf.indexOf('fetch-runtime.mjs')).toBeLessThan(wf.indexOf('assemble-runtime.mjs'));
     expect(wf.indexOf('assemble-runtime.mjs')).toBeLessThan(wf.indexOf('runner-checks.mjs'));
+  });
+});
+
+describe('运行时目录的清单和核对（打包接线）', () => {
+  const shimPath = new URL('../../apps/desktop/memory/memshim.py', import.meta.url);
+  const shim = readFileSync(shimPath);
+
+  /** 一个假的「拼好的」运行时目录：几样必需文件 + 垫片 + 按 pins.json 写的 runtime.json。不是真 Python，不运行。 */
+  function fakeRuntime(root: string) {
+    mkdirSync(join(root, 'site-packages', 'octop_memory'), { recursive: true });
+    writeFileSync(join(root, 'python.exe'), 'not really python');
+    writeFileSync(join(root, 'python315.zip'), 'stdlib');
+    writeFileSync(join(root, 'python315._pth'), 'python315.zip\r\n.\r\nsite-packages\r\n');
+    writeFileSync(join(root, 'site-packages', 'octop_memory', '__init__.py'), '');
+    copyFileSync(shimPath, join(root, 'memshim.py'));
+    writeFileSync(join(root, MANIFEST), JSON.stringify(runtimeManifest(root, pins, 'python315._pth')));
+  }
+
+  function withDir(fn: (dir: string) => void) {
+    const dir = mkdtempSync(join(tmpdir(), 'paldock-rt-'));
+    try {
+      fn(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('拼好的目录核对通过；清单不算 runtime.json 自己，路径和 pins.json 的版本、sha256 都记下', () => {
+    withDir((dir) => {
+      fakeRuntime(dir);
+      expect(runtimeProblems(dir, pins, shim)).toEqual([]);
+      const manifest = JSON.parse(readFileSync(join(dir, MANIFEST), 'utf8'));
+      expect(manifest).toMatchObject({ python: '3.15.3', octopMemory: '1.0.7', pythonSha256: pins.python.sha256, wheelSha256: pins.octopMemory.sha256, pth: 'python315._pth' });
+      expect(manifest.tree.files).toBe(5);
+      expect(walkTree(dir).length).toBe(6);
+    });
+  });
+
+  it('没拼、清单坏了、改了一个字节、多一个文件、少一个文件、垫片是旧的、版本和钉子不一样：都报出来', () => {
+    withDir((dir) => {
+      expect(runtimeProblems(join(dir, 'none'), pins, shim)[0]).toMatch(/没有运行时目录/);
+      fakeRuntime(dir);
+      writeFileSync(join(dir, MANIFEST), '{');
+      expect(runtimeProblems(dir, pins, shim)).toEqual([`${MANIFEST} 读不到或不是 JSON`]);
+    });
+    const cases: [string, (dir: string) => void, RegExp][] = [
+      ['改一个字节', (d) => writeFileSync(join(d, 'python315.zip'), 'stdlic'), /目录指纹/],
+      ['多一个文件', (d) => writeFileSync(join(d, 'site-packages', 'extra.pth'), 'x'), /目录指纹/],
+      ['少一个文件', (d) => rmSync(join(d, 'python315.zip')), /目录指纹/],
+      ['缺 python.exe', (d) => rmSync(join(d, 'python.exe')), /缺 python\.exe/],
+      ['缺 octop_memory', (d) => rmSync(join(d, 'site-packages', 'octop_memory'), { recursive: true }), /缺 site-packages.octop_memory/],
+      ['垫片是旧的', (d) => writeFileSync(join(d, 'memshim.py'), 'old shim'), /memshim\.py 和仓库里的不一样/],
+      [
+        '版本和钉子不一样',
+        (d) => {
+          const m = JSON.parse(readFileSync(join(d, MANIFEST), 'utf8'));
+          writeFileSync(join(d, MANIFEST), JSON.stringify({ ...m, octopMemory: '1.0.6' }));
+        },
+        /octopMemory 和 pins.json 不一样/,
+      ],
+    ];
+    for (const [name, change, problem] of cases) {
+      withDir((dir) => {
+        fakeRuntime(dir);
+        change(dir);
+        expect(runtimeProblems(dir, pins, shim).join('；'), name).toMatch(problem);
+      });
+    }
+  });
+
+  it('electron-builder：只在 win 带 memory-runtime（不进 asar），mac 和公共配置不带；afterPack 接上核对', () => {
+    const build = JSON.parse(read('apps/desktop/package.json')).build;
+    expect(build.win.extraResources).toEqual([{ from: '../../.cache/memory-runtime/memory-runtime', to: 'memory-runtime', filter: ['**/*'] }]);
+    expect(build.extraResources).toBeUndefined();
+    expect(build.mac.extraResources).toBeUndefined();
+    expect(JSON.stringify(build.files)).not.toContain('memory-runtime');
+    expect(build.afterPack).toBe('./build/after-pack.cjs');
+  });
+
+  it('afterPack：Windows 包里的运行时对不上就让打包失败，对上了放行；macOS 包不核', async () => {
+    const afterPack = createRequire(import.meta.url)('../../apps/desktop/build/after-pack.cjs').default as (c: { electronPlatformName: string; appOutDir: string }) => Promise<void>;
+    const dir = mkdtempSync(join(tmpdir(), 'paldock-pack-'));
+    try {
+      await expect(afterPack({ electronPlatformName: 'darwin', appOutDir: dir })).resolves.toBeUndefined();
+      await expect(afterPack({ electronPlatformName: 'win32', appOutDir: dir })).rejects.toThrow(/安装包里的项目记忆运行时不对：没有运行时目录/);
+      fakeRuntime(join(dir, 'resources', 'memory-runtime'));
+      await expect(afterPack({ electronPlatformName: 'win32', appOutDir: dir })).resolves.toBeUndefined();
+      writeFileSync(join(dir, 'resources', 'memory-runtime', 'memshim.py'), 'old shim');
+      await expect(afterPack({ electronPlatformName: 'win32', appOutDir: dir })).rejects.toThrow(/memshim\.py 和仓库里的不一样/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('[win-pack]：先取文件核对、再拼目录、再打包；拼目录前不跳过核对', () => {
+    const wf = read('.github/workflows/win-package.yml');
+    const fetchAt = wf.indexOf('node scripts/memory/fetch-runtime.mjs --out .cache/memory-runtime');
+    const assembleAt = wf.indexOf('node scripts/memory/assemble-runtime.mjs --out .cache/memory-runtime');
+    expect(fetchAt).toBeGreaterThan(0);
+    expect(fetchAt).toBeLessThan(assembleAt);
+    expect(assembleAt).toBeLessThan(wf.indexOf('electron-builder --win dir'));
+    expect(wf).not.toMatch(/fetch-runtime\.mjs[^\n]*--from/);
+    expect(wf).not.toMatch(/secrets\./);
   });
 });
 

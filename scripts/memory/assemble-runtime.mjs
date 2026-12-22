@@ -3,9 +3,10 @@
 // 只在 fetch-runtime.mjs 核对过以后跑（这里再核一次 sha256）。只在 Windows 上跑：用系统自带的 tar.exe 解 zip。
 //   node scripts/memory/assemble-runtime.mjs --out .cache/memory-runtime
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
-import { checkFile, pthContent, sha256, treeDigest } from './runtime-plan.mjs';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { checkFile, pthContent } from './runtime-plan.mjs';
+import { MANIFEST, runtimeManifest } from './runtime-tree.mjs';
 
 const args = process.argv.slice(2);
 const out = args.includes('--out') ? args[args.indexOf('--out') + 1] : '.cache/memory-runtime';
@@ -27,16 +28,8 @@ if (!pth) throw new Error('嵌入版里没有 ._pth');
 writeFileSync(join(rt, pth), pthContent(readFileSync(join(rt, pth), 'utf8'), pth));
 copyFileSync(new URL('../../apps/desktop/memory/memshim.py', import.meta.url), join(rt, 'memshim.py'));
 
-function walk(dir) {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) return walk(p);
-    const bytes = readFileSync(p);
-    return [{ path: relative(rt, p), bytes: statSync(p).size, sha256: sha256(bytes) }];
-  });
-}
-const tree = treeDigest(walk(rt));
-const manifest = { python: pins.python.version, octopMemory: pins.octopMemory.version, pythonSha256: pins.python.sha256, wheelSha256: pins.octopMemory.sha256, pth, tree };
-writeFileSync(join(rt, 'runtime.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+const manifest = runtimeManifest(rt, pins, pth);
+const { tree } = manifest;
+writeFileSync(join(rt, MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
 const download = pins.python.bytes + pins.octopMemory.bytes;
 console.log(`memory-runtime：解开后 ${(tree.bytes / 1048576).toFixed(1)} MB、${tree.files} 个文件（不含 runtime.json）；下载合计 ${(download / 1048576).toFixed(1)} MB；目录指纹 ${tree.sha256}`);

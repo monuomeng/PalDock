@@ -38,6 +38,15 @@
     "win": {
       "target": [
         "nsis"
+      ],
+      "extraResources": [
+        {
+          "from": "../../.cache/memory-runtime/memory-runtime",
+          "to": "memory-runtime",
+          "filter": [
+            "**/*"
+          ]
+        }
       ]
     },
     "nsis": {
@@ -54,6 +63,7 @@
       ],
       "category": "public.app-category.developer-tools"
     },
+    "afterPack": "./build/after-pack.cjs",
     "electronDist": "node_modules/electron/dist",
     "asarUnpack": [
       "**/bridge/external-mcp.mjs"

@@ -30,10 +30,20 @@ jobs:
       - run: pnpm build
       - run: mkdir -p win-out
 
+      # 项目记忆运行时（P5-12）：两个文件按 scripts/memory/pins.json 核对大小和 sha256，对上了才拼目录；
+      # 打包时 win.extraResources 把它放进 resources/memory-runtime，afterPack（apps/desktop/build/after-pack.cjs）照 runtime.json 再核一遍，不对就打包失败
+      - name: 取项目记忆运行时的两个文件，核对大小和 sha256（对不上就失败）
+        run: node scripts/memory/fetch-runtime.mjs --out .cache/memory-runtime
+      - name: 拼项目记忆运行时目录
+        run: node scripts/memory/assemble-runtime.mjs --out .cache/memory-runtime
+
       # 同 mac：runner 上没有 node_modules/electron/dist，清掉 electronDist 让 electron-builder 自己下载 Electron
       - name: 打 win-unpacked（不装）
         working-directory: apps/desktop
         run: pnpm exec electron-builder --win dir --x64 --publish never -c.electronDist= 2>&1 | tee ../../win-out/build.log
+
+      - name: 记下包的大小（整个 win-unpacked、其中的记忆运行时）
+        run: du -sb release/desktop/win-unpacked release/desktop/win-unpacked/resources/memory-runtime | tee win-out/size.txt
 
       # 冒烟最后会把「关窗后」设成退出，打包版里这会调 setLoginItemSettings 改当前账号的开机启动项。
       # 前后各记一份启动项，冒烟后把多出来的删掉、少了的不补（runner 上本来没有 PalDock 的），结果写进 win-out/login-items.txt
