@@ -320,6 +320,8 @@ export class LocalService {
       // 命中、巡检出事、本地检查规则叫的交给投递（两档：叫你 / 告诉你），交给投递的话都是宿主写的
       const tokens = new GithubTokens(options.channels?.credentials ?? systemCredentials);
       const enabling = new Set<string>();
+      // 看板、项目页正开着时跟着重画（审 6dc39c6 第四节）
+      const stewardChanged = (workspaceId: string) => service.broadcastEphemeral({ type: 'steward.changed', workspaceId });
       service.inspection = new InspectionService({
         store,
         reader: new GithubReader(options.githubFetch ? { fetch: options.githubFetch } : {}),
@@ -328,9 +330,10 @@ export class LocalService {
         onHits: (workspaceId, hits) => service.steward.hitsFound(workspaceId, hits),
         // 打开巡检那一次的出事不另说：回执已经说了
         onTrouble: (workspaceId, kind, reason) => void (enabling.has(workspaceId) || service.steward.inspectionTrouble(workspaceId, kind, reason)),
+        changed: stewardChanged,
         log,
       });
-      service.steward = new StewardService({ store, inspection: service.inspection, publish, log, delivery: () => service.delivery });
+      service.steward = new StewardService({ store, inspection: service.inspection, publish, log, delivery: () => service.delivery, changed: stewardChanged });
       // 项目记忆（P5-12）：垫片用到时才起；队列启动时接着走，每小时看一次（没清干净的一天重试一次）
       service.memoryHost = new MemoryHost({ launch: memoryLaunch({ platform: process.platform, runtimeDir: options.memoryRuntimeDir ?? null, fake: options.memoryFake === true }), root: join(dataRoot, 'memory'), log });
       service.memory = new MemoryService({ store, engine: service.memoryHost, publish, log });

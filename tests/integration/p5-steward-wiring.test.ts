@@ -141,6 +141,8 @@ let github: FakeGithub;
 let runtime: FakeRuntime;
 const events: PersistentEvent[] = [];
 const desktop: { title: string; body: string }[] = [];
+/** 项目管家变了的临时事件（整条原样记下，核对只带项目号）。 */
+const changes: Record<string, unknown>[] = [];
 
 function git(cwd: string, ...args: string[]) {
   return execFileSync('git', ['-c', 'core.longpaths=true', '-C', cwd, ...args], { encoding: 'utf8' });
@@ -188,6 +190,7 @@ async function boot() {
     (e) => events.push(e),
     (e) => {
       if (e.type === 'delivery.interrupt') desktop.push({ title: e.title, body: e.body });
+      if (e.type === 'steward.changed') changes.push({ ...e });
     },
   );
   await client.connect(ipcPath, token);
@@ -572,3 +575,36 @@ describe('「交给助手看看」那一轮只能看和汇报（审 0490f63 K1�
     own.reply('好');
   });
 });
+
+describe('审 6dc39c6：页面跟着重画的事件、近况里记成待办的标记', () => {
+  it('打开巡检、查一次、改阶段、加规则、记成待办都发一条只带项目号的事件；记成待办的那一行带标记', async () => {
+    const { workspaceId } = project();
+    changes.length = 0;
+    await enabled(workspaceId);
+    expect(changes.length).toBeGreaterThan(0);
+    expect(changes.every((c) => JSON.stringify(c) === JSON.stringify({ type: 'steward.changed', workspaceId }))).toBe(true);
+    const count = () => changes.length;
+    for (const step of [
+      () => call('steward.setStage', { workspaceId, stage: 'pre_release' }),
+      () => call('steward.ruleAdd', { workspaceId, kind: 'local_check' }),
+      () => call('inspection.checkNow', { workspaceId }),
+    ]) {
+      const before = count();
+      await step();
+      await waitFor(() => count() > before, '项目管家变了的事件');
+    }
+    // 没做成的不发
+    const before = count();
+    await call('steward.ruleAdd', { workspaceId, kind: 'label', label: ' ' }).catch(() => null);
+    expect(count()).toBe(before);
+    github.issue(80);
+    await call('inspection.checkNow', { workspaceId });
+    const hit = (await call('steward.project', { workspaceId }))!.recent.items.find((i) => i.text.includes('#80'))!;
+    expect(hit.hit).toMatchObject({ todo: false });
+    const marked = count();
+    await call('steward.hitToTodo', { hitId: hit.ref! });
+    await waitFor(() => count() > marked, '记成待办后的事件');
+    expect((await call('steward.project', { workspaceId }))!.recent.items.find((i) => i.ref === hit.ref)!.hit).toMatchObject({ todo: true });
+  });
+});
+

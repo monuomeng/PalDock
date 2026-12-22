@@ -310,7 +310,7 @@ export function coordinatorReplyCard(body: string): Card {
 export const SHARED_OVERRIDE = '这个任务用共享当前分支（项目默认是独立工作目录）：助手会直接在你的项目目录里改文件。';
 
 /** 「交给助手看看」那一轮提的计划（审 477e50d）：桌面和单聊的计划卡片都写这一行，他回「好的」拿到回执时知道去哪点。 */
-export const HANDOVER_PLAN_NOTE = '这份计划是助手看了外面的资料以后提的，只能在计划卡片上点确认，回话确认不算。';
+export const HANDOVER_PLAN_NOTE = '这份计划是助手看了外面来的资料以后提的，只能在计划卡片上点确认，回话确认不算。';
 
 export type PlanCardNode = { title: string; role: string; executor: string; dependsOn: string[]; check: string | null };
 

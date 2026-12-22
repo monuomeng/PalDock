@@ -345,7 +345,7 @@ describe('阶段和里程碑', () => {
     expect(steward.setMilestone(ws, '', '2026-12-28')).toEqual({ ok: false, text: '里程碑的名字要 1 到 120 个字。' });
     expect(steward.setMilestone(ws, '字'.repeat(121), '2026-12-28')).toEqual({ ok: false, text: '里程碑的名字要 1 到 120 个字。' });
     expect(steward.setMilestone(ws, '支付改版', '2026-02-30')).toEqual({ ok: false, text: '里程碑的日期要写成 YYYY-MM-DD，并且有这一天。' });
-    expect(steward.setMilestone(ws, '支付改版', null)).toEqual({ ok: false, text: '里程碑的日期要写成 YYYY-MM-DD，并且有这一天。' });
+    expect(steward.setMilestone(ws, '支付改版', null)).toEqual({ ok: false, text: '里程碑要选一个日期。' });
     expect(steward.setMilestone(ws, null, null)).toEqual({ ok: true, text: '下一个里程碑清掉了。' });
     expect(store.inspection.status(ws)).toMatchObject({ stage: 'released', milestoneTitle: null, milestoneOn: null });
     expect(store.audit.ofTarget('user', ['project.stage', 'project.milestone'], ws, iso(0)).map((a) => [a.action, a.result])).toEqual([

@@ -57,6 +57,8 @@ export interface InspectionDeps {
    * token 令牌读不到或不能用（停到他换令牌）。
    */
   onTrouble?(workspaceId: string, what: TroubleKind, reason: string): void;
+  /** 这个项目的巡检状态、设置或命中变了（页面据此重画；只带项目号）。 */
+  changed?(workspaceId: string): void;
   log(message: string): void;
   now?: () => Date;
   /** 看有没有到点的间隔（缺省 60 秒）。 */
@@ -179,13 +181,18 @@ export class InspectionService {
 
   /** 打开巡检：认地址（认不出不发请求）→ 取一次默认分支 → 查一次当底子。 */
   enable(workspaceId: string, options: { login?: string | null } = {}): Promise<{ ok: boolean; text: string }> {
-    return this.serial(() => this.enableNow(workspaceId, options));
+    return this.serial(async () => {
+      const r = await this.enableNow(workspaceId, options);
+      this.deps.changed?.(workspaceId);
+      return r;
+    });
   }
 
   /** 关掉巡检：不再发请求；见过的、命中记录留着。 */
   disable(workspaceId: string): void {
     const src = this.store.inspection.source(workspaceId);
     if (src) this.store.inspection.saveSource(workspaceId, src, { enabled: false });
+    this.deps.changed?.(workspaceId);
   }
 
   /**
@@ -216,6 +223,7 @@ export class InspectionService {
     }
     this.store.inspection.saveSource(workspaceId, src, next);
     // 重新打底那一轮唯一不报的：以前就有的条目这次被指派给他（审 6dc39c6 H2），回执说出来
+    this.deps.changed?.(workspaceId);
     const assignedRebase = next.baselineAt === null && src.issuesSince !== null && (next.watch?.assigned ?? src.watch.assigned) && (next.login !== undefined ? next.login : src.login) !== null;
     return { ok: true, text: assignedRebase ? CONFIGURE_REBASE_TEXT : '改好了。' };
   }
@@ -395,6 +403,12 @@ export class InspectionService {
    * 他自己点「查一次」时照样试一次（Z3）；预算不够这次不查（打底那次按翻页上限预留，N1）。
    */
   private async check(stale: InspectionSourceRecord, manual = false): Promise<Round> {
+    const r = await this.checkOnce(stale, manual);
+    this.deps.changed?.(stale.workspaceId);
+    return r;
+  }
+
+  private async checkOnce(stale: InspectionSourceRecord, manual: boolean): Promise<Round> {
     if (this.stopping) return { ok: false, text: '正在退出。' };
     const src = this.store.inspection.source(stale.workspaceId);
     if (!src?.enabled) return { ok: false, text: '这个项目还没打开巡检。' };

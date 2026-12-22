@@ -73,6 +73,8 @@ export interface StewardDeps {
   commits?(rootPath: string): Promise<CommitLine[] | null>;
   /** 投递（接线后才有）：巡检命中、巡检出事、本地检查规则叫的交给它。 */
   delivery?: () => Pick<DeliveryService, 'watch' | 'acknowledge'> | undefined;
+  /** 这个项目的看板、近况、规则变了（页面据此重画；只带项目号，不带外面来的字）。 */
+  changed?(workspaceId: string): void;
   now?: () => Date;
 }
 
@@ -195,6 +197,12 @@ export class StewardService {
     return this.deps.store;
   }
 
+  /** 做成了的改动：告诉页面这个项目变了。 */
+  private touched<T extends StewardResult>(workspaceId: string, result: T): T {
+    this.deps.changed?.(workspaceId);
+    return result;
+  }
+
   // ---- 看板和项目页 ----
 
   /** 看板：每个项目一行（不列个人空间），阻塞、有风险、等跟进多的在前，再按名字。 */
@@ -229,7 +237,7 @@ export class StewardService {
       this.store.inspection.setStage(workspaceId, stage);
       this.store.audit.append('user', 'project.stage', workspaceId, stage);
     });
-    return { ok: true, text: stage === 'released' ? '阶段改成「已上线」了。还没有发布证据，看板上写「待确认上线」。' : `阶段改成「${STAGE_TEXT[stage]}」了。` };
+    return this.touched(workspaceId, { ok: true, text: stage === 'released' ? '阶段改成「已上线」了。还没有发布证据，看板上写「待确认上线」。' : `阶段改成「${STAGE_TEXT[stage]}」了。` });
   }
 
   /** 改下一个里程碑：名字 1 到 120 字、日期是本机日期；两个都空 = 清掉。记 audit_log。 */
@@ -241,15 +249,17 @@ export class StewardService {
         this.store.inspection.setMilestone(workspaceId, null, null);
         this.store.audit.append('user', 'project.milestone', workspaceId, '');
       });
-      return { ok: true, text: '下一个里程碑清掉了。' };
+      return this.touched(workspaceId, { ok: true, text: '下一个里程碑清掉了。' });
     }
     if (name === null || [...name].length < 1 || [...name].length > 120) return { ok: false, text: '里程碑的名字要 1 到 120 个字。' };
-    if (on === null || !isLocalDay(on)) return { ok: false, text: '里程碑的日期要写成 YYYY-MM-DD，并且有这一天。' };
+    // 桌面上是日期选择框：没选就说选一个（审 6dc39c6 小的 3）
+    if (on === null) return { ok: false, text: '里程碑要选一个日期。' };
+    if (!isLocalDay(on)) return { ok: false, text: '里程碑的日期要写成 YYYY-MM-DD，并且有这一天。' };
     this.store.transaction(() => {
       this.store.inspection.setMilestone(workspaceId, name, on);
       this.store.audit.append('user', 'project.milestone', workspaceId, `${on} ${name}`);
     });
-    return { ok: true, text: `下一个里程碑：${milestoneText(name, on, this.now())}。` };
+    return this.touched(workspaceId, { ok: true, text: `下一个里程碑：${milestoneText(name, on, this.now())}。` });
   }
 
   // ---- 命中 ----
@@ -265,10 +275,10 @@ export class StewardService {
     this.deps.delivery?.()?.acknowledge(hitMatterKey(hit));
     if (hit.assignedToMe && hit.number !== null && hit.kind !== 'check_failed' && hit.kind !== 'check_recovered') {
       this.store.inspection.acknowledgeAssigned(hit.workspaceId, hit.number);
-      return { ok: true, text: '知道了，这条不再列在等跟进里。' };
+      return this.touched(hit.workspaceId, { ok: true, text: '知道了，这条不再列在等跟进里。' });
     }
     this.store.inspection.acknowledgeHit(hitId);
-    return { ok: true, text: hit.kind === 'check_failed' ? '知道了，这条线还红着就不再说，恢复了说一次。' : '知道了。' };
+    return this.touched(hit.workspaceId, { ok: true, text: hit.kind === 'check_failed' ? '知道了，这条线还红着就不再说，恢复了说一次。' : '知道了。' });
   }
 
   /**
@@ -297,8 +307,8 @@ export class StewardService {
       return { todoId: change.record.id, title, events: change.events };
     });
     this.deps.publish(done.events);
-    if (done.title === null) return { ok: true, todoId: done.todoId, text: '这条已经记成待办了。' };
-    return { ok: true, todoId: done.todoId, text: `记成待办了：「${done.title}」，在「${this.store.tasks.getWorkspace(hit.workspaceId)?.name ?? ''}」的待办里。` };
+    if (done.title === null) return this.touched(hit.workspaceId, { ok: true, todoId: done.todoId, text: '这条已经记成待办了。' });
+    return this.touched(hit.workspaceId, { ok: true, todoId: done.todoId, text: `记成待办了：「${done.title}」，在「${this.store.tasks.getWorkspace(hit.workspaceId)?.name ?? ''}」的待办里。` });
   }
 
   /**
@@ -349,9 +359,9 @@ export class StewardService {
     });
     const head = created ? '记下了' : '这条关注规则已经有了';
     const what = `${head}：「${w.name}」${ruleText(kind, rule.label)}`;
-    if (kind === 'label') return { ok: true, text: `${what}的。${LABEL_NOTE}巡检那块的「${RULE_SWITCH.label}」是同一个开关，现在加上了。` };
+    if (kind === 'label') return this.touched(workspaceId, { ok: true, text: `${what}的。${LABEL_NOTE}巡检那块的「${RULE_SWITCH.label}」是同一个开关，现在加上了。` });
     const tail = isGithubKind(kind) ? `巡检那块的「${RULE_SWITCH[kind]}」是同一个开关，现在勾着。` : '';
-    return { ok: true, text: `${what}。${tail}` };
+    return this.touched(workspaceId, { ok: true, text: `${what}。${tail}` });
   }
 
   /** 暂停或接着盯。GitHub 那几类 = 关或开对应的勾（接着盯要巡检开着）；本地那一类接着盯时重新上膛。 */
@@ -362,14 +372,14 @@ export class StewardService {
     const what = `「${w.name}」${ruleText(rule.kind, rule.label)}`;
     if (!isGithubKind(rule.kind)) {
       this.store.inspection.updateRule(id, paused ? { paused: true } : { paused: false, armed: true });
-      return { ok: true, text: paused ? `暂停了：${what}。` : `接着盯：${what}。` };
+      return this.touched(rule.workspaceId, { ok: true, text: paused ? `暂停了：${what}。` : `接着盯：${what}。` });
     }
     const src = this.store.inspection.source(rule.workspaceId);
     if (!paused && !src?.enabled) return { ok: false, text: '这个项目的巡检还没打开。到项目页「巡检」打开以后再接着盯。' };
     if (!paused && src && needsLogin(rule.kind, src)) return { ok: false, text: '巡检那块还没填你的 GitHub 用户名。填上以后再接着盯。' };
     if (src) this.deps.inspection.configure(rule.workspaceId, { watch: withSwitch(src.watch, rule.kind, rule.label, !paused) });
     const box = `巡检那块的「${RULE_SWITCH[rule.kind]}」`;
-    return { ok: true, text: paused ? `暂停了：${what}。${box}${switchedOff(rule.kind)}。` : `接着盯：${what}。${box}${switchedOn(rule.kind)}。` };
+    return this.touched(rule.workspaceId, { ok: true, text: paused ? `暂停了：${what}。${box}${switchedOff(rule.kind)}。` : `接着盯：${what}。${box}${switchedOn(rule.kind)}。` });
   }
 
   /** 删掉。GitHub 那几类同时关掉对应的勾。 */
@@ -385,7 +395,7 @@ export class StewardService {
       this.store.audit.append('user', 'watch_rule.remove', id, kind);
     });
     const tail = isGithubKind(kind) && src ? `巡检那块的「${RULE_SWITCH[kind]}」${switchedOff(kind)}。` : '';
-    return { ok: true, text: `删了：「${w.name}」${ruleText(kind, rule.label)}。${tail}` };
+    return this.touched(rule.workspaceId, { ok: true, text: `删了：「${w.name}」${ruleText(kind, rule.label)}。${tail}` });
   }
 
   /**
@@ -456,6 +466,7 @@ export class StewardService {
 
   /** 本地检查有了结果：规则要叫的每条一件「叫你」（没有外部文字，单聊卡片也只有宿主的话）。 */
   localCheckFinished(workspaceId: string, exitCode: number): void {
+    this.deps.changed?.(workspaceId);
     const calls = this.localCheckRecorded(workspaceId, exitCode);
     const delivery = this.deps.delivery?.();
     const w = this.projectOf(workspaceId);
@@ -677,7 +688,7 @@ export class StewardService {
       ref,
       ...(hit ? { hit } : {}),
     });
-    const actions = (h: InspectionHitRecord) => (h.kind === 'check_recovered' ? undefined : { url: h.url, acknowledged: h.acknowledgedAt !== null });
+    const actions = (h: InspectionHitRecord) => (h.kind === 'check_recovered' ? undefined : { url: h.url, acknowledged: h.acknowledgedAt !== null, todo: false });
     const all: RecentItem[] = [
       // 同一轮的几条按条目编号从大到小排（键里编号补齐在前；运行失败、恢复那几类没有编号，排在同一轮有编号的后面）（监督答复第六节）
       ...this.store.inspection.hitsSince(w.id, since, SOURCE_LIMIT).map((h) => item(h.createdAt, `${String(h.number ?? 0).padStart(12, '0')}:${h.id}`, hitText(h), 'github', h.id, actions(h))),
@@ -694,7 +705,8 @@ export class StewardService {
     const order = (a: Pick<RecentItem, 'at' | 'key'>, b: Pick<RecentItem, 'at' | 'key'>) => Date.parse(b.at) - Date.parse(a.at) || (a.key < b.key ? 1 : a.key > b.key ? -1 : 0);
     const cursor = before === null ? null : cursorOf(before);
     const older = all.sort(order).filter((i) => cursor === null || order(cursor, i) < 0);
-    const items = older.slice(0, limit);
+    // 记成过待办的（todo_origins 里有）：那一行写「已记成待办」、不再给按钮（审 6dc39c6 U2）；只查这一页的
+    const items = older.slice(0, limit).map((i) => (i.hit && i.ref && this.store.inspection.originOfHit(i.ref) ? { ...i, hit: { ...i.hit, todo: true } } : i));
     const last = items.at(-1);
     const more = older.length > limit;
     return { items, more, next: more && last ? `${last.at}|${last.key}` : null, note: RECENT_NOTE };

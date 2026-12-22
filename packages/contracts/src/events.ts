@@ -279,6 +279,8 @@ export const EphemeralEvent = z.discriminatedUnion('type', [
     sensitive: z.boolean(),
   }),
   z.object({ type: z.literal('service.health'), status: z.enum(['ok', 'degraded']) }),
+  /** 项目管家（P5 第三片）：这个项目的看板、近况、规则或巡检变了，页面重查。只带项目号，不带外面来的字。 */
+  z.object({ type: z.literal('steward.changed'), workspaceId: Id }),
   /** 有持久事件过不了契约、没有广播（服务记了日志）：桌面据此重查当前页，免得停在旧状态。 */
   z.object({ type: z.literal('events.skipped'), count: z.number().int().positive() }),
   z.object({

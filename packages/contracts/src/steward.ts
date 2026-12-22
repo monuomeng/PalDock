@@ -108,7 +108,7 @@ export interface RecentItem {
   /** 点开看是哪一条：命中编号、任务编号、运行编号、提交号；阶段和里程碑改动为空。 */
   ref: string | null;
   /** 来自 GitHub、能点「知道了」「记成待办」「交给助手看看」的那几类命中（恢复了那条没有）。url 核对过是这个仓库的。 */
-  hit?: { url: string | null; acknowledged: boolean };
+  hit?: { url: string | null; acknowledged: boolean; todo: boolean };
 }
 
 export interface RecentPage {
