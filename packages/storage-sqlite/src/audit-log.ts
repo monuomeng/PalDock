@@ -21,11 +21,11 @@ export class AuditLog implements AuditPort {
   }
 
   // 走索引 audit_by_actor
-  ofTarget(actor: string, actions: readonly string[], target: string, since: string, limit = 200): (AuditEntry & { action: string })[] {
+  ofTarget(actor: string, actions: readonly string[], target: string, since: string, limit = 200): (AuditEntry & { id: number; action: string })[] {
     if (actions.length === 0) return [];
     const marks = actions.map(() => '?').join(', ');
-    return this.db.all<AuditEntry & { action: string }>(
-      `SELECT at, action, target, result FROM audit_log WHERE actor = ? AND action IN (${marks}) AND target = ? AND at >= ? ORDER BY id DESC LIMIT ?`,
+    return this.db.all<AuditEntry & { id: number; action: string }>(
+      `SELECT id, at, action, target, result FROM audit_log WHERE actor = ? AND action IN (${marks}) AND target = ? AND at >= ? ORDER BY id DESC LIMIT ?`,
       actor,
       ...actions,
       target,

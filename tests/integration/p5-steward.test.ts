@@ -3,7 +3,7 @@
  * 阶段和里程碑、「记成待办」、「交给助手看看」那段字、关注规则、「替我盯着」五句说法。
  * 离线：真的库；GitHub 换成假的 fetch，git 换成假的提交列表，不连网、不跑 git。
  */
-import { GithubReader, InspectionService, StewardService, TodoService, INSPECTION_OFF_TEXT, NO_PROJECTS, WATCH_NOT_SAVED, type GithubFetch } from '@paldock/application';
+import { GithubReader, InspectionService, StewardService, TodoService, INSPECTION_OFF_TEXT, LOGIN_MISSING_TEXT, NO_PROJECTS, WATCH_NOT_SAVED, type GithubFetch } from '@paldock/application';
 import type { CommitLine } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -190,7 +190,7 @@ describe('项目页：等跟进', () => {
     const view = (await steward.project(ws))!;
     expect(view.waiting).toEqual([
       { kind: 'todo_others', todoId: expect.any(String), label: '等别人', since: iso(T0), sinceText: '15:00', text: '支付回调超时那件', waitingOn: '老王', fromGithub: false },
-      { kind: 'assigned', hitId: assigned!.id, label: '指派给你（来自 GitHub）', since: iso(T0 + 10 * MIN), sinceText: '15:10', text: 'PR #42 改结算页', url: 'https://github.com/acme/shop/pull/42', fromGithub: true },
+      { kind: 'assigned', hitId: assigned!.id, label: '指派给你（来自 GitHub）', since: iso(T0 + 10 * MIN), sinceText: '15:10', text: 'PR #42 改结算页', url: 'https://github.com/acme/shop/pull/42', fromGithub: true, notChecking: false },
       { kind: 'todo_confirm', todoId, label: '等你确认', since: iso(T0 + 20 * MIN), sinceText: '15:20', text: '外部写的标题', waitingOn: null, fromGithub: true },
     ]);
     expect(steward.acknowledge(assigned!.id)).toEqual({ ok: true, text: '知道了，这条不再列在等跟进里。' });
@@ -230,12 +230,17 @@ describe('项目页：带日期的近况', () => {
     steward.setMilestone(ws, '支付改版', '2026-12-28');
     steward.setMilestone(ws, null, null);
     const { recent } = (await steward.project(ws))!;
-    expect(recent.items.map((i) => [i.atText, i.text, i.sourceText])).toEqual([
+    // 同一时刻的两条命中按宿主给的键排，先后不定：比的时候按字排一下
+    const shown = recent.items.map((i) => [i.atText, i.text, i.sourceText]);
+    shown.splice(3, 2, ...shown.slice(3, 5).sort((a, b) => a[1]!.localeCompare(b[1]!)));
+    expect(shown).toEqual([
       ['15:01', '你清掉了下一个里程碑', '你改的'],
       ['15:01', '你把下一个里程碑改成「12-28 支付改版」', '你改的'],
       ['15:01', '你把阶段改成「待上线」', '你改的'],
-      ['15:00', '新 issue #42：支付回调超时，你点了「知道了」', '来自 GitHub'],
-      ['15:00', 'main Actions 运行失败，工作流 CI，提交 ccccccc', '来自 GitHub'],
+      ...[
+        ['15:00', '新 issue #42：支付回调超时，你点了「知道了」', '来自 GitHub'],
+        ['15:00', 'main Actions 运行失败，工作流 CI，提交 ccccccc', '来自 GitHub'],
+      ].sort((a, b) => a[1]!.localeCompare(b[1]!)),
       ['14:50', '本地检查通过', '本地检查'],
       ['14:45', '任务「导出改 BOM」没做成', '任务事件'],
       ['14:40', '本地检查没过（退出码 2）', '本地检查'],
@@ -246,15 +251,62 @@ describe('项目页：带日期的近况', () => {
     expect(recent.items[8]!.ref).toBe('b'.repeat(40));
   });
 
-  it('一页 20 条，「更早的」用最后一条的时刻翻', async () => {
+  it('一页 20 条，「更早的」用上一页给的记号翻', async () => {
     const ws = project('商城后台');
     commits.set('D:/商城后台', Array.from({ length: 25 }, (_, i) => commit(i * 24 * 60 + 1, `第 ${i} 天`)));
     const first = (await steward.project(ws))!.recent;
     expect(first.items).toHaveLength(20);
     expect(first.more).toBe(true);
-    const second = (await steward.project(ws, { before: first.items.at(-1)!.at }))!.recent;
+    const second = (await steward.project(ws, { before: first.next! }))!.recent;
     expect(second.items.map((i) => i.text)).toEqual([20, 21, 22, 23, 24].map((d) => `1 个提交（最新：第 ${d} 天）`));
     expect(second.more).toBe(false);
+    expect(second.next).toBeNull();
+  });
+
+  /** 一页一页翻到底，返回每页的条目键。 */
+  async function pages(ws: string, limit: number): Promise<string[][]> {
+    const out: string[][] = [];
+    let before: string | undefined;
+    for (let i = 0; i < 50; i++) {
+      const page = (await steward.project(ws, { limit, ...(before ? { before } : {}) }))!.recent;
+      out.push(page.items.map((x) => x.key));
+      if (!page.next) break;
+      before = page.next;
+    }
+    return out;
+  }
+
+  it('翻页每条恰好出现一次：同一轮 25 条（监督审 5c84ae5 U4）', async () => {
+    const ws = project('商城后台');
+    store.inspection.addHits(ws, iso(now), Array.from({ length: 25 }, (_, i) => hitOf({ number: i + 1, stableKey: `issue:${i + 1}` })));
+    const got = await pages(ws, 20);
+    expect(got.map((p) => p.length)).toEqual([20, 5]);
+    expect(new Set(got.flat()).size).toBe(25);
+  });
+
+  it('翻页每条恰好出现一次：每页 2 条、一轮 3 条', async () => {
+    const ws = project('商城后台');
+    store.inspection.addHits(ws, iso(now), [1, 2, 3].map((n) => hitOf({ number: n, stableKey: `issue:${n}` })));
+    const got = await pages(ws, 2);
+    expect(got.map((p) => p.length)).toEqual([2, 1]);
+    expect(new Set(got.flat()).size).toBe(3);
+  });
+
+  it('翻页每条恰好出现一次：不同来源落在同一时刻', async () => {
+    const ws = project('商城后台');
+    commits.set('D:/商城后台', [commit(0)]);
+    store.inspection.addHits(ws, iso(now), [hitOf(), hitOf({ number: 43, stableKey: 'issue:43' })]);
+    const { task } = failedCheck(ws, 0, now);
+    store.db.run(`UPDATE tasks SET status = 'succeeded', updated_at = ? WHERE id = ?`, iso(now), task.subtask.taskId);
+    store.audit.append('user', 'project.stage', ws, 'released');
+    store.audit.append('user', 'project.stage', ws, 'iterating');
+    const all = (await steward.project(ws, { limit: 100 }))!.recent.items;
+    expect(new Set(all.map((i) => i.at))).toEqual(new Set([iso(now)]));
+    expect(all.map((i) => i.source).sort()).toEqual(['git', 'github', 'github', 'local_check', 'task', 'you', 'you']);
+    for (const limit of [1, 2, 3]) {
+      const got = await pages(ws, limit);
+      expect(got.flat()).toEqual(all.map((i) => i.key));
+    }
   });
 
   it('git 每个项目的结果在内存里留 30 秒（看板和项目页共用）；读不到当没有这条证据，不报错', async () => {
@@ -392,17 +444,20 @@ describe('关注规则（监督定 4：GitHub 那几类和巡检的勾是同一�
 
   it('标签类 = 加进或去掉要叫我的标签；新 issue、指派给我对应各自的勾；巡检关了 GitHub 类都算暂停，不能接着盯', () => {
     const ws = project('商城后台');
-    enabled(ws, { watch: { issues: false, prs: true, assigned: false, actions: true, urgentLabels: ['bug'] } });
-    expect(steward.addRule(ws, 'label', ' P0\u200b ', 'feishu').text).toBe('记下了：「商城后台」打了「P0」标签就叫你。巡检那块的「要叫我的标签」是同一个开关，现在勾着。');
+    enabled(ws, { login: 'me', watch: { issues: false, prs: true, assigned: false, actions: true, urgentLabels: ['bug'] } });
+    expect(steward.addRule(ws, 'label', ' P0\u200b ', 'feishu').text).toBe('记下了：「商城后台」带「P0」标签的算要叫你的。它不单独报，只给巡检勾着的那几类（新 issue、新 PR、指派给你）加上「要叫你」；已有的条目后来才打上这个标签不会报。巡检那块的「要叫我的标签」是同一个开关，现在加上了。');
     steward.addRule(ws, 'new_issue', null, 'desk');
     steward.addRule(ws, 'assigned', null, 'telegram');
     expect(store.inspection.source(ws)!.watch).toEqual({ issues: true, prs: true, assigned: true, actions: true, urgentLabels: ['bug', 'P0'] });
     expect(steward.rules(ws).map((r) => [r.text, r.sourceText])).toEqual([
-      ['替我盯着：打了「P0」标签就叫你', '你在飞书说的 · 12-22'],
+      ['替我盯着：带「P0」标签的算要叫你（不单独报）', '你在飞书说的 · 12-22'],
       ['替我盯着：有新 issue 就告诉你', '你在桌面说的 · 12-22'],
       ['替我盯着：有指派给你的就告诉你', '你在 Telegram 说的 · 12-22'],
     ]);
-    steward.removeRule(steward.rules(ws)[0]!.id);
+    const label = steward.rules(ws)[0]!.id;
+    expect(steward.pauseRule(label, true)).toEqual({ ok: true, text: '暂停了：「商城后台」带「P0」标签的算要叫你。巡检那块的「要叫我的标签」也去掉了。' });
+    expect(steward.pauseRule(label, false)).toEqual({ ok: true, text: '接着盯：「商城后台」带「P0」标签的算要叫你。巡检那块的「要叫我的标签」也加上了。' });
+    expect(steward.removeRule(label)).toEqual({ ok: true, text: '删了：「商城后台」带「P0」标签的算要叫你。巡检那块的「要叫我的标签」也去掉了。' });
     expect(store.inspection.source(ws)!.watch.urgentLabels).toEqual(['bug']);
     expect(steward.addRule(ws, 'label', '\u200b', 'page')).toEqual({ ok: false, text: '标签是空的。' });
     inspection.disable(ws);
@@ -434,8 +489,8 @@ describe('对话里的「替我盯着…」（零模型，监督定 5）', () =>
   function talk() {
     const ws = project('商城后台');
     const other = project('报表');
-    enabled(ws);
-    enabled(other);
+    enabled(ws, { login: 'me' });
+    enabled(other, { login: 'me' });
     const personal = store.tasks.ensurePersonalSpace('D:/data/personal');
     const projectSession = store.coordinator.createMainSession(ws, '项目').record.sessionId;
     const personalSession = store.coordinator.createMainSession(personal.id, '个人').record.sessionId;
@@ -452,7 +507,7 @@ describe('对话里的「替我盯着…」（零模型，监督定 5）', () =>
     ['替我盯着商城后台，Actions 失败就叫我', 'actions', '记下了：「商城后台」Actions 失败就叫你。巡检那块的「Actions 失败」是同一个开关，现在勾着。'],
     ['替我盯着商城后台，有新 issue 就告诉我', 'new_issue', '记下了：「商城后台」有新 issue 就告诉你。巡检那块的「新 issue」是同一个开关，现在勾着。'],
     ['替我盯着商城后台，指派给我就告诉我', 'assigned', '记下了：「商城后台」有指派给你的就告诉你。巡检那块的「指派给我」是同一个开关，现在勾着。'],
-    ['替我盯着商城后台，打了「P0」标签就叫我', 'label', '记下了：「商城后台」打了「P0」标签就叫你。巡检那块的「要叫我的标签」是同一个开关，现在勾着。'],
+    ['替我盯着商城后台，打了「P0」标签就叫我', 'label', '记下了：「商城后台」带「P0」标签的算要叫你的。它不单独报，只给巡检勾着的那几类（新 issue、新 PR、指派给你）加上「要叫你」；已有的条目后来才打上这个标签不会报。巡检那块的「要叫我的标签」是同一个开关，现在加上了。'],
   ])('认得出就存，回执原样写存下的：%s', (text, kind, receipt) => {
     const { ws, projectSession, say, systemLines } = talk();
     expect(say(projectSession, text, 'feishu')).toEqual({ handled: true, note: '宿主记下了关注规则' });
@@ -509,5 +564,102 @@ describe('提交号进检查线和命中', () => {
     store.inspection.saveSource(ws, REPO, { enabled: true, defaultBranch: 'main' });
     store.inspection.saveLine({ workspaceId: ws, branch: 'main', workflowId: 3, workflowName: 'CI', state: 'red', lastRunId: 9, acknowledged: false, runUrl: null, changedAt: iso(now - DAY / 2), prevState: null, prevChangedAt: null, headSha: '3f2a1c9'.padEnd(40, '0') });
     expect((await steward.board()).rows[0]!.basis).toMatchObject({ kind: 'check', text: 'Actions：main · CI · 3f2a1c9', atText: '03:00' });
+  });
+});
+
+describe('监督审 5c84ae5 的 U2、U3、U5、b', () => {
+  it('U2 用户名空着：「指派给我」不存、照实回；用户名清空后已有的标暂停；接着盯先看用户名', () => {
+    const ws = project('商城后台');
+    enabled(ws, { watch: { issues: true, prs: true, assigned: false, actions: true, urgentLabels: [] } });
+    const session = store.coordinator.createMainSession(ws, '项目').record.sessionId;
+    expect(steward.addRule(ws, 'assigned', null, 'page')).toEqual({ ok: false, text: LOGIN_MISSING_TEXT });
+    const id = store.messages.append(session, 'user', '替我盯着，指派给我就告诉我', null, null).record.id;
+    expect(steward.intercept(session, '替我盯着，指派给我就告诉我', null, 'desktop', null, id)).toEqual({ handled: true, note: '宿主回了关注规则没存的原因' });
+    expect(store.inspection.rules(ws)).toEqual([]);
+    expect(store.inspection.source(ws)!.watch.assigned).toBe(false);
+    inspection.configure(ws, { login: 'me' });
+    expect(steward.addRule(ws, 'assigned', null, 'page').ok).toBe(true);
+    expect(steward.rules(ws)[0]!.paused).toBe(false);
+    inspection.configure(ws, { login: null });
+    expect(steward.rules(ws)[0]!.paused).toBe(true);
+    steward.pauseRule(steward.rules(ws)[0]!.id, true);
+    expect(steward.pauseRule(steward.rules(ws)[0]!.id, false)).toEqual({ ok: false, text: '巡检那块还没填你的 GitHub 用户名。填上以后再接着盯。' });
+    expect(store.inspection.source(ws)!.watch.assigned).toBe(false);
+  });
+
+  it('U3 恢复以后同一条线又红了、或者别的线红着：不写「恢复」', async () => {
+    const ws = project('商城后台');
+    enabled(ws);
+    const column = async () => (await steward.board()).rows[0]!.inspect;
+    const line = { workspaceId: ws, branch: 'main', workflowId: 3, workflowName: 'CI', lastRunId: 1, acknowledged: false, runUrl: null, changedAt: iso(now), prevState: null, prevChangedAt: null, headSha: null };
+    const round = (kind: 'check_failed' | 'check_recovered' | null) => {
+      later(20);
+      store.inspection.saveSource(ws, REPO, { lastCheckedAt: iso(now) });
+      if (kind) store.inspection.addHits(ws, iso(now), [hitOf({ kind, stableKey: 'check:main:3', number: now })]);
+    };
+    store.inspection.saveLine({ ...line, state: 'green' });
+    round('check_recovered');
+    expect(await column()).toEqual({ state: 'recovered', text: '15:20 恢复' });
+    round('check_failed');
+    store.inspection.saveLine({ ...line, state: 'red' });
+    expect(await column()).toEqual({ state: 'hits', text: '15:40 1 条' });
+    round(null);
+    expect(await column()).toEqual({ state: 'quiet', text: '16:00 无新' });
+    // 那条线又绿了，但恢复之后出过失败、还没新的恢复：不写恢复
+    store.inspection.saveLine({ ...line, state: 'green' });
+    round(null);
+    expect(await column()).toEqual({ state: 'quiet', text: '16:20 无新' });
+    // 新的恢复以后，盯着的另一条线红着：不写恢复；不盯的分支红着不算
+    round('check_recovered');
+    store.inspection.saveLine({ ...line, workflowId: 4, state: 'red' });
+    round(null);
+    expect(await column()).toEqual({ state: 'quiet', text: '17:00 无新' });
+    store.inspection.saveLine({ ...line, workflowId: 4, state: 'green' });
+    store.inspection.saveLine({ ...line, branch: 'old', workflowId: 5, state: 'red' });
+    expect(await column()).toEqual({ state: 'recovered', text: '16:40 恢复' });
+  });
+
+  it('U5 巡检没在查时「指派给你」那类照列，带上记号', async () => {
+    const ws = project('商城后台');
+    enabled(ws, { login: 'me' });
+    store.inspection.addHits(ws, iso(now), [hitOf({ kind: 'assigned', assignedToMe: true })]);
+    store.inspection.saveSeen(ws, [{ number: 42, assignedToMe: true, open: true }]);
+    const flag = async () => (await steward.project(ws))!.waiting.map((w) => (w.kind === 'assigned' ? w.notChecking : null));
+    expect(await flag()).toEqual([false]);
+    for (const lastResult of ['failed', 'token_missing', 'unauthorized'] as const) {
+      store.inspection.saveSource(ws, REPO, { lastResult });
+      expect(await flag()).toEqual([true]);
+    }
+    store.inspection.saveSource(ws, REPO, { lastResult: 'limited', limitedUntil: iso(now + 10 * MIN) });
+    expect(await flag()).toEqual([false]);
+    inspection.disable(ws);
+    expect(await flag()).toEqual([true]);
+    store.inspection.saveSource(ws, REPO, { lastResult: 'not_found' });
+    expect(await flag()).toEqual([true]);
+    expect((await steward.board()).rows[0]!.waiting).toBe(1);
+  });
+
+  it('b 看板第一次打开 30 个项目，git 同时最多 4 个，都跑到', async () => {
+    let running = 0;
+    let most = 0;
+    const done: string[] = [];
+    const slow = new StewardService({
+      store,
+      inspection: { health: async () => ({ health: 'unknown', basis: null, recovered: false }), configure: () => ({ ok: true, text: '' }) },
+      publish: () => {},
+      log: () => {},
+      commits: async (root) => {
+        most = Math.max(most, ++running);
+        await new Promise((r) => setTimeout(r, 5));
+        running--;
+        done.push(root);
+        return [commit(1)];
+      },
+      now: () => new Date(now),
+    });
+    const ids = Array.from({ length: 30 }, (_, i) => project(`项目${i}`));
+    await Promise.all(ids.map((id) => slow.project(id)));
+    expect(most).toBe(4);
+    expect(new Set(done).size).toBe(30);
   });
 });

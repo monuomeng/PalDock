@@ -38,7 +38,9 @@ import {
   RECENT_DAYS,
   RECENT_NOTE,
   repoLink,
+  LABEL_NOTE,
   RULE_SWITCH,
+  ruleLine,
   ruleText,
   shortWhen,
   STAGE_TEXT,
@@ -83,6 +85,8 @@ const DAY_MS = 86_400_000;
 const COMMIT_MAX = 200;
 /** git log 的结果每个项目在内存里留这么久（看板一开就是每个项目一次）。 */
 const COMMIT_CACHE_MS = 30_000;
+/** 同时最多跑几个 git（看板第一次打开时每个项目一次，监督审 5c84ae5 b）。 */
+const GIT_PARALLEL = 4;
 const RECENT_LIMIT = 20;
 /** 近况各来源最多取这么多条再合起来排。 */
 const SOURCE_LIMIT = 500;
@@ -94,9 +98,15 @@ const RECENT_SOURCE_TEXT: Record<RecentItem['source'], string> = { github: '来�
 export const NO_PROJECTS = '还没有项目。到项目页「添加项目」。';
 export const INSPECTION_OFF_TEXT = '这个项目的巡检还没打开，这句先没存。到项目页「巡检」打开以后再说一次，或者在那里直接勾。';
 export const WATCH_NOT_SAVED = '这句没存成关注规则。现在认的说法见项目页「关注规则」。';
+export const LOGIN_MISSING_TEXT = '巡检那块还没填你的 GitHub 用户名，这句先没存。填上以后再说一次，或者在那里直接勾。';
 const NO_PROJECT = '没有这个项目。';
 const RULE_GONE = '这条关注规则已经不在了。';
 
+/** 勾上 / 取消对标签那一类说成加上 / 去掉（标签不是勾，是一个列表）。 */
+const switchedOn = (kind: WatchRuleKind) => (kind === 'label' ? '也加上了' : '也勾上了');
+const switchedOff = (kind: WatchRuleKind) => (kind === 'label' ? '也去掉了' : '也取消了勾');
+/** 这一类现在能不能报：「指派给我」要先填用户名（监督审 5c84ae5 U2）。 */
+const needsLogin = (kind: WatchRuleKind, src: InspectionSourceRecord) => kind === 'assigned' && !src.login;
 const isGithubKind = (kind: WatchRuleKind): kind is Exclude<WatchRuleKind, 'local_check'> => kind !== 'local_check';
 const sameLabel = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
@@ -132,6 +142,12 @@ async function gitCommits(rootPath: string): Promise<CommitLine[] | null> {
   }
 }
 
+/** 翻页记号「时刻|键」拆开；没有「|」的整段当时刻（只翻到更早的时刻）。 */
+function cursorOf(text: string): Pick<RecentItem, 'at' | 'key'> {
+  const cut = text.indexOf('|');
+  return cut > 0 ? { at: text.slice(0, cut), key: text.slice(cut + 1) } : { at: text, key: '' };
+}
+
 const refOf = (src: InspectionSourceRecord | null): RepoRef | null => (src ? { owner: src.owner, repo: src.repo } : null);
 const kindWord = (hit: InspectionHitRecord) => (originKind(hit) === 'pr' ? 'PR' : 'issue');
 
@@ -150,6 +166,8 @@ function hitText(hit: InspectionHitRecord): string {
 export class StewardService {
   private readonly now: () => Date;
   private readonly commitCache = new Map<string, { at: number; value: Promise<CommitLine[] | null> }>();
+  private gitRunning = 0;
+  private readonly gitWaiting: (() => void)[] = [];
 
   constructor(private readonly deps: StewardDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -172,7 +190,7 @@ export class StewardService {
     return { rows, summary: parts.join(' · '), empty: rows.length === 0 ? NO_PROJECTS : null };
   }
 
-  /** 项目页「近况」「等跟进」「关注规则」；近况一页 20 条，「更早的」用 before 翻（只列最近 30 天）。 */
+  /** 项目页「近况」「等跟进」「关注规则」；近况一页 20 条，「更早的」把上一页的 next 当 before 传回来（只列最近 30 天）。 */
   async project(workspaceId: string, page: { before?: string; limit?: number } = {}): Promise<ProjectSteward | null> {
     const w = this.projectOf(workspaceId);
     if (!w) return null;
@@ -283,7 +301,7 @@ export class StewardService {
       id: r.id,
       kind: r.kind,
       label: r.label,
-      text: `替我盯着：${ruleText(r.kind, r.label)}`,
+      text: ruleLine(r.kind, r.label),
       sourceText: `${SOURCE_TEXT[r.source]} · ${localDate(new Date(r.createdAt)).slice(5)}`,
       paused: this.pausedOf(r, src),
     }));
@@ -300,6 +318,7 @@ export class StewardService {
     if (kind === 'label' && !cleanLabel) return { ok: false, text: '标签是空的。' };
     const src = this.store.inspection.source(workspaceId);
     if (isGithubKind(kind) && !src?.enabled) return { ok: false, text: INSPECTION_OFF_TEXT };
+    if (src && needsLogin(kind, src)) return { ok: false, text: LOGIN_MISSING_TEXT };
     const { rule, created } = this.store.transaction(() => {
       if (isGithubKind(kind)) this.deps.inspection.configure(workspaceId, { watch: withSwitch(src!.watch, kind, cleanLabel, true) });
       const added = this.store.inspection.addRule({ workspaceId, kind, label: cleanLabel, source, sourceMessageId: messageId });
@@ -309,8 +328,10 @@ export class StewardService {
       return added;
     });
     const head = created ? '记下了' : '这条关注规则已经有了';
+    const what = `${head}：「${w.name}」${ruleText(kind, rule.label)}`;
+    if (kind === 'label') return { ok: true, text: `${what}的。${LABEL_NOTE}巡检那块的「${RULE_SWITCH.label}」是同一个开关，现在加上了。` };
     const tail = isGithubKind(kind) ? `巡检那块的「${RULE_SWITCH[kind]}」是同一个开关，现在勾着。` : '';
-    return { ok: true, text: `${head}：「${w.name}」${ruleText(kind, rule.label)}。${tail}` };
+    return { ok: true, text: `${what}。${tail}` };
   }
 
   /** 暂停或接着盯。GitHub 那几类 = 关或开对应的勾（接着盯要巡检开着）；本地那一类接着盯时重新上膛。 */
@@ -325,8 +346,10 @@ export class StewardService {
     }
     const src = this.store.inspection.source(rule.workspaceId);
     if (!paused && !src?.enabled) return { ok: false, text: '这个项目的巡检还没打开。到项目页「巡检」打开以后再接着盯。' };
+    if (!paused && src && needsLogin(rule.kind, src)) return { ok: false, text: '巡检那块还没填你的 GitHub 用户名。填上以后再接着盯。' };
     if (src) this.deps.inspection.configure(rule.workspaceId, { watch: withSwitch(src.watch, rule.kind, rule.label, !paused) });
-    return { ok: true, text: paused ? `暂停了：${what}。巡检那块的「${RULE_SWITCH[rule.kind]}」也取消了勾。` : `接着盯：${what}。巡检那块的「${RULE_SWITCH[rule.kind]}」也勾上了。` };
+    const box = `巡检那块的「${RULE_SWITCH[rule.kind]}」`;
+    return { ok: true, text: paused ? `暂停了：${what}。${box}${switchedOff(rule.kind)}。` : `接着盯：${what}。${box}${switchedOn(rule.kind)}。` };
   }
 
   /** 删掉。GitHub 那几类同时关掉对应的勾。 */
@@ -341,7 +364,7 @@ export class StewardService {
       this.store.inspection.removeRule(id);
       this.store.audit.append('user', 'watch_rule.remove', id, kind);
     });
-    const tail = isGithubKind(kind) && src ? `巡检那块的「${RULE_SWITCH[kind]}」也取消了勾。` : '';
+    const tail = isGithubKind(kind) && src ? `巡检那块的「${RULE_SWITCH[kind]}」${switchedOff(kind)}。` : '';
     return { ok: true, text: `删了：「${w.name}」${ruleText(kind, rule.label)}。${tail}` };
   }
 
@@ -419,9 +442,22 @@ export class StewardService {
     const at = this.now().getTime();
     const hit = this.commitCache.get(rootPath);
     if (hit && at - hit.at < COMMIT_CACHE_MS) return hit.value;
-    const value = (this.deps.commits ?? gitCommits)(rootPath).catch(() => null);
+    const value = this.gitSlot(() => (this.deps.commits ?? gitCommits)(rootPath)).catch(() => null);
     this.commitCache.set(rootPath, { at, value });
     return value;
+  }
+
+  /** 同时最多 GIT_PARALLEL 个；跑完的那个把位子直接交给排着的下一个。 */
+  private async gitSlot<T>(job: () => Promise<T>): Promise<T> {
+    if (this.gitRunning < GIT_PARALLEL) this.gitRunning++;
+    else await new Promise<void>((resolve) => this.gitWaiting.push(resolve));
+    try {
+      return await job();
+    } finally {
+      const next = this.gitWaiting.shift();
+      if (next) next();
+      else this.gitRunning--;
+    }
   }
 
   private async head(w: WorkspaceRecord): Promise<StewardHead> {
@@ -471,6 +507,9 @@ export class StewardService {
           fromGithub: origin !== null,
         };
       });
+    const src = this.store.inspection.source(workspaceId);
+    // 巡检现在没在查（关着、读不到已停、令牌读不到或不能用、上次没查成）：条目照列，带上记号（监督审 5c84ae5 U5）
+    const notChecking = !src?.enabled || src.lastResult === 'token_missing' || src.lastResult === 'unauthorized' || src.lastResult === 'failed';
     const hits: WaitingItem[] = this.store.inspection.waitingHits(workspaceId).map((h) => ({
       kind: 'assigned',
       hitId: h.id,
@@ -480,6 +519,7 @@ export class StewardService {
       text: `${kindWord(h)} #${h.number} ${h.title}`,
       url: h.url,
       fromGithub: true,
+      notChecking,
     }));
     return [...todos, ...hits].sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
   }
@@ -499,33 +539,52 @@ export class StewardService {
     const recent = this.store.inspection.hitsSince(workspaceId, new Date(now.getTime() - DAY_MS).toISOString(), SOURCE_LIMIT);
     const round = recent.filter((h) => h.roundAt === src.lastCheckedAt && h.kind !== 'check_recovered');
     if (round.length > 0) return { state: 'hits', text: `${at} ${round.length} 条` };
-    const recovered = recent.find((h) => h.kind === 'check_recovered');
-    if (recovered) return { state: 'recovered', text: `${shortWhen(recovered.roundAt, now)} 恢复` };
+    // 「恢复」只在盯着的检查线现在都不红、那次恢复之后没再失败时写（监督审 5c84ae5 U3）；recent 是新的在前
+    const recovered = recent.findIndex((h) => h.kind === 'check_recovered');
+    const watched = new Set(src.defaultBranch ? [src.defaultBranch, ...src.branches] : []);
+    const red = this.store.inspection.lines(workspaceId).some((l) => l.state === 'red' && watched.has(l.branch));
+    if (recovered >= 0 && !red && !recent.slice(0, recovered).some((h) => h.kind === 'check_failed')) return { state: 'recovered', text: `${shortWhen(recent[recovered]!.roundAt, now)} 恢复` };
     return { state: 'quiet', text: `${at} 无新` };
   }
 
   /** GitHub 那几类的暂停看勾（巡检关着也算暂停）；本地那一类看规则自己的。 */
   private pausedOf(rule: WatchRuleRecord, src: InspectionSourceRecord | null): boolean {
     if (!isGithubKind(rule.kind)) return rule.paused;
-    return !src?.enabled || !switchIsOn(src.watch, rule.kind, rule.label);
+    return !src?.enabled || needsLogin(rule.kind, src) || !switchIsOn(src.watch, rule.kind, rule.label);
   }
 
   /** 带日期的近况：命中、做成和没做成的任务、本地检查、按天合起来的提交、他改的阶段和里程碑；只列最近 30 天。 */
   private async recent(w: WorkspaceRecord, before: string | null, limit: number): Promise<RecentPage> {
     const now = this.now();
     const since = new Date(now.getTime() - RECENT_DAYS * DAY_MS).toISOString();
-    const item = (at: string, text: string, source: RecentItem['source'], ref: string | null): RecentItem => ({ at, atText: shortWhen(at, now), text, source, sourceText: RECENT_SOURCE_TEXT[source], ref });
+    const item = (at: string, key: string, text: string, source: RecentItem['source'], ref: string | null): RecentItem => ({
+      at,
+      key: `${source}:${key}`,
+      atText: shortWhen(at, now),
+      text,
+      source,
+      sourceText: RECENT_SOURCE_TEXT[source],
+      ref,
+    });
     const all: RecentItem[] = [
-      ...this.store.inspection.hitsSince(w.id, since, SOURCE_LIMIT).map((h) => item(h.createdAt, hitText(h), 'github', h.id)),
+      ...this.store.inspection.hitsSince(w.id, since, SOURCE_LIMIT).map((h) => item(h.createdAt, h.id, hitText(h), 'github', h.id)),
       ...this.store.inspection
         .endedTasksSince(w.id, since, SOURCE_LIMIT)
-        .map((t) => item(t.at, `任务「${externalText(t.title)}」${t.status === 'succeeded' ? '完成' : '没做成'}`, 'task', t.taskId)),
-      ...this.store.inspection.checksSince(w.id, since, SOURCE_LIMIT).map((c) => item(c.at, localCheckText(c.exitCode), 'local_check', c.runId)),
-      ...commitDays(((await this.commits(w.rootPath)) ?? []).filter((c) => c.at >= since)).map((d) => item(d.at, d.text, 'git', d.sha)),
-      ...this.store.audit.ofTarget('user', ['project.stage', 'project.milestone'], w.id, since, SOURCE_LIMIT).map((a) => item(a.at, this.changeText(a.action, a.result), 'you', null)),
+        .map((t) => item(t.at, t.taskId, `任务「${externalText(t.title)}」${t.status === 'succeeded' ? '完成' : '没做成'}`, 'task', t.taskId)),
+      ...this.store.inspection.checksSince(w.id, since, SOURCE_LIMIT).map((c) => item(c.at, c.runId, localCheckText(c.exitCode), 'local_check', c.runId)),
+      ...commitDays(((await this.commits(w.rootPath)) ?? []).filter((c) => c.at >= since)).map((d) => item(d.at, d.day, d.text, 'git', d.sha)),
+      ...this.store.audit
+        .ofTarget('user', ['project.stage', 'project.milestone'], w.id, since, SOURCE_LIMIT)
+        .map((a) => item(a.at, String(a.id).padStart(12, '0'), this.changeText(a.action, a.result), 'you', null)),
     ];
-    const older = all.filter((i) => before === null || Date.parse(i.at) < Date.parse(before)).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-    return { items: older.slice(0, limit), more: older.length > limit, note: RECENT_NOTE };
+    // 先按时刻、同一时刻再按键排（新的在前）；翻页记号是最后一条的「时刻 + 键」，同一时刻的几条也分得开（监督审 5c84ae5 U4）
+    const order = (a: Pick<RecentItem, 'at' | 'key'>, b: Pick<RecentItem, 'at' | 'key'>) => Date.parse(b.at) - Date.parse(a.at) || (a.key < b.key ? 1 : a.key > b.key ? -1 : 0);
+    const cursor = before === null ? null : cursorOf(before);
+    const older = all.sort(order).filter((i) => cursor === null || order(cursor, i) < 0);
+    const items = older.slice(0, limit);
+    const last = items.at(-1);
+    const more = older.length > limit;
+    return { items, more, next: more && last ? `${last.at}|${last.key}` : null, note: RECENT_NOTE };
   }
 
   private changeText(action: string, result: string): string {

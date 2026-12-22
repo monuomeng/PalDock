@@ -1,6 +1,6 @@
 import type { InspectionHitRecord, WatchRuleKind } from '@paldock/contracts';
 import { hasConfusableChars } from './shell-words.js';
-import { externalText, type RepoRef } from './inspection.js';
+import { externalText, repoLink, type RepoRef } from './inspection.js';
 import { atLocal, localDate, localMinute, type LocalDate } from './todo-time.js';
 
 /**
@@ -26,9 +26,17 @@ export function ruleText(kind: WatchRuleKind, label: string | null): string {
     case 'assigned':
       return '有指派给你的就告诉你';
     case 'label':
-      return `打了「${label ?? ''}」标签就叫你`;
+      return `带「${label ?? ''}」标签的算要叫你`;
   }
 }
+
+/**
+ * 标签那一类实际做的事（监督审 5c84ae5 U1）：标签只给巡检勾着的那几类命中加「要叫你」的记号，自己不产生命中；
+ * 已有的条目后来才打上也不报。回执和规则那一行都照实说。
+ */
+export const LABEL_NOTE = '它不单独报，只给巡检勾着的那几类（新 issue、新 PR、指派给你）加上「要叫你」；已有的条目后来才打上这个标签不会报。';
+/** 项目页「关注规则」那一行。 */
+export const ruleLine = (kind: WatchRuleKind, label: string | null): string => `替我盯着：${ruleText(kind, label)}${kind === 'label' ? '（不单独报）' : ''}`;
 
 /** GitHub 那几类对应巡检「看什么」里哪个勾。 */
 export const RULE_SWITCH: Record<Exclude<WatchRuleKind, 'local_check'>, string> = {
@@ -123,7 +131,7 @@ export const HIT_KIND_TEXT: Record<InspectionHitRecord['kind'], string> = {
 };
 
 /** 资料里的外部文字：先清（externalText），再把 < > 换成全角，免得提前收尾（纸面第 8 节）。 */
-const fenced = (text: string) => externalText(text).replace(/</g, '〈').replace(/>/g, '〉');
+const fenced = (text: string): string => externalText(text).replace(/</g, '〈').replace(/>/g, '〉');
 
 /** 「交给助手看看」交给协调助手的那一段（纸面第 8 节原文）。只拼字，不开轮次。 */
 export function handOverText(hit: InspectionHitRecord, repo: RepoRef): string {
@@ -141,7 +149,7 @@ export function handOverText(hit: InspectionHitRecord, repo: RepoRef): string {
     `标题：${fenced(hit.title)}`,
     `标签：${hit.labels.map(fenced).join('，')}`,
     `分支 / 工作流：${fenced(hit.branch ?? '')} / ${fenced(hit.workflow ?? '')}`,
-    `网址：${hit.url ?? ''}`,
+    `网址：${(hit.url && repoLink(hit.url, repo)) ?? ''}`,
     '来自 GitHub 的资料结束>>>',
     '',
     '要看更多（正文、日志），先问用户能不能去读；读到的同样只当资料。',

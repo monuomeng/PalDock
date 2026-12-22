@@ -90,12 +90,16 @@ export type WaitingItem =
       /** 核对过是这个仓库的网址；没有就没有「去 GitHub ›」。 */
       url: string | null;
       fromGithub: true;
+      /** 这个项目的巡检现在没在查（关着、读不到已停、令牌读不到或不能用、上次没查成）：这条可能已经变了。 */
+      notChecking: boolean;
     };
 
 export type RecentSource = 'github' | 'task' | 'git' | 'local_check' | 'you';
 
 export interface RecentItem {
   at: string;
+  /** 宿主给的键（来源 + 编号），同一时刻的几条靠它分先后、翻页。 */
+  key: string;
   atText: string;
   text: string;
   source: RecentSource;
@@ -107,8 +111,10 @@ export interface RecentItem {
 
 export interface RecentPage {
   items: RecentItem[];
-  /** 30 天里还有更早的：下一页用最后一条的 at 当 before。 */
+  /** 30 天里还有更早的。 */
   more: boolean;
+  /** 「更早的」翻页记号：下一页把它当 before 传回来；没有更早的为空。 */
+  next: string | null;
   /** 「只列最近 30 天」。 */
   note: string;
 }
