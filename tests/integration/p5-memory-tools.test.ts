@@ -527,6 +527,9 @@ describe('忘掉、清除以后 PalDock 自己的库（监督审 f4387e6 R5）',
     const { workspace } = project();
     memory.pageAdd(workspace.id, '商城后台决定用 SQLite');
     await memory.drain(workspace.id);
+    // 停用了（读不到）：同一个说法
+    (host as unknown as { stopped: boolean }).stopped = true;
+    await expect(memory.pageClear(workspace.id, workspace.name)).rejects.toThrow('项目记忆这会儿读不到，没有清。等它能用了再点一次。');
     (host as unknown as { missing: boolean }).missing = true;
     await expect(memory.pageClear(workspace.id, workspace.name)).rejects.toThrow('项目记忆这会儿用不了，没有清。等它能用了再点一次。');
     expect(store.memory.itemsOf(workspace.id)).toHaveLength(1);

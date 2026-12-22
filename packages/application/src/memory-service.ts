@@ -60,7 +60,7 @@ export async function waitAtMost<T>(work: Promise<T>, ms: number): Promise<{ lat
     clearTimeout(timer);
   }
 }
-const CLEAR_UNAVAILABLE = '项目记忆这会儿用不了，没有清。等它能用了再点一次。';
+const CLEAR_UNAVAILABLE = '项目记忆这会儿用不了';
 const PERSONAL_REFUSED = '个人空间不建项目记忆，要记进项目就到那个项目的对话里说。';
 /** 垫片这边的毛病（不是这一步本身的错）：留在队列里，下次再试。 */
 const TRANSIENT = new Set(['unavailable', 'timeout', 'crashed']);
@@ -582,7 +582,8 @@ export class MemoryService {
     if (!workspace) throw new CodedError('not_found', '项目已经不在了');
     if (confirmName.trim() !== workspace.name) throw new CodedError('bad_request', '项目名没对上，没有清');
     const done = await this.clearProject(workspaceId);
-    if ('unavailable' in done) throw new CodedError('unavailable', done.unavailable === CLEAR_UNAVAILABLE ? CLEAR_UNAVAILABLE : `${done.unavailable}，没有清；记忆进程恢复后再清`);
+    // 用不了、读不到都是同一个说法：没有清，能用了再点（监督审 d18eaf1 C）
+    if ('unavailable' in done) throw new CodedError('unavailable', `${done.unavailable}，没有清。等它能用了再点一次。`);
     this.lastPage.delete(workspaceId);
     return { receipt: `清掉了这个项目的 ${done.count} 条记忆。` };
   }
