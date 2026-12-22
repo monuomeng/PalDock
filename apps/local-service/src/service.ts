@@ -656,8 +656,10 @@ export class LocalService {
     this.kickoff.stop();
     // 托管的进程先停掉并核实（AU-14 规则 4），和结束执行器同时进行
     await Promise.all([this.hosted.shutdown(), this.supervisor.stop()]);
-    // 项目记忆垫片：等手上那一步做完再关（队列里没做的下次启动接着做）
+    // 项目记忆：队列先停（不再碰库），再关垫片，等手上那一步落完库（队列里没做的下次启动接着做）
+    const memoryIdle = this.memory?.stop();
     await this.memoryHost?.stop();
+    await memoryIdle;
     await this.integration.idle();
     // 改要求登记后还在算的三类差异（AU-10）：等它写完再关库
     await Promise.all(this.mentions?.diffsPending ?? []);

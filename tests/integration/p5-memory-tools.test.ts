@@ -132,7 +132,10 @@ afterEach(async () => {
     booted = false;
     coordinator.stop();
     await supervisor.stop();
+    // 和服务退出一样：记忆队列先停，再停垫片，等手上那一步落完库再关库
+    const memoryIdle = memory.stop();
     await host.stop();
+    await memoryIdle;
     store.close();
   }
   if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5 });
@@ -367,6 +370,8 @@ describe('宿主先认「记住…」（设计 Q1）', () => {
     // 照记的句子照记
     expect(memory.pageAdd(workspace.id, '密码：见 1Password').receipt).toBe('记下了：密码：见 1Password。');
     expect(store.memory.itemsOf(workspace.id)).toHaveLength(2);
+    // 后台那次写入走完再收尾
+    await memory.drain(workspace.id);
   });
 
   it('个人空间照旧进偏好，不建记忆', async () => {
@@ -502,6 +507,38 @@ function scanBytes(dir: string, needle: string): string[] {
   walk(dir);
   return hits;
 }
+
+describe('退出时队列还在走（监督审 a52341c 第七节）', () => {
+  it('记忆先停再关库：后台那次写入不再碰库，没有没接住的报错；停了以后新排的留在队列里下次做', async () => {
+    await boot();
+    const { workspace } = project();
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on('unhandledRejection', onRejection);
+    try {
+      booted = false;
+      coordinator.stop();
+      await supervisor.stop();
+      // 垫片还在起（第一次用）就开始退出
+      memory.pageAdd(workspace.id, '部署机在机房二层');
+      const memoryIdle = memory.stop();
+      memory.pageAdd(workspace.id, '发布前先跑报表');
+      await host.stop();
+      await memoryIdle;
+      // 停了以后排的那步留在队列里；再叫它走也不动（不试、不记错误）
+      const queued = store.memory.pendingOps(workspace.id);
+      expect(queued.map((op) => op.payload?.op === 'remember' && op.payload.text)).toContain('发布前先跑报表');
+      await expect(memory.drain(workspace.id)).resolves.toBe(false);
+      expect(store.memory.pendingOps(workspace.id)).toEqual(queued);
+      store.close();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(rejections).toEqual([]);
+      expect(logs.join('\n')).not.toMatch(/drain failed/);
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
+  });
+});
 
 describe('忘掉、清除以后 PalDock 自己的库（监督审 f4387e6 R5）', () => {
   it('页面写了又忘掉、写了再清掉：data 目录里按字节找不到（做完会 checkpoint，-wal 里不留）', async () => {

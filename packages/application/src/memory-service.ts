@@ -60,6 +60,8 @@ export async function waitAtMost<T>(work: Promise<T>, ms: number): Promise<{ lat
     clearTimeout(timer);
   }
 }
+/** 退出时等手上那一步最多多久：垫片自己 5 秒不退就杀，这里多给一点。 */
+const MEMORY_STOP_MS = 10_000;
 const CLEAR_UNAVAILABLE = '项目记忆这会儿用不了';
 const PERSONAL_REFUSED = '个人空间不建项目记忆，要记进项目就到那个项目的对话里说。';
 /** 垫片这边的毛病（不是这一步本身的错）：留在队列里，下次再试。 */
@@ -111,6 +113,8 @@ export class MemoryService {
   private readonly lastPage = new Map<string, MemoryPageItem[]>();
   /** 回执说了「记下要忘了」的：清干净以后补一句「忘掉了」（按 op_id；服务重启就不补了，项目页看得见）。 */
   private readonly owedReceipts = new Map<string, { sessionId: string; count: number; backupNote: string }>();
+  /** 服务在退出：队列不再往下走，不再碰库（监督审 a52341c 第七节）。 */
+  private stopping = false;
 
   constructor(private readonly deps: MemoryDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -179,7 +183,7 @@ export class MemoryService {
     events.push(...this.store.memory.enqueueForget(workspaceId, op, unique));
     this.publish(events);
     unique.forEach((id) => this.store.audit.append(actor, 'memory.forget', id, 'queued'));
-    void this.drain(workspaceId);
+    this.drainLater(workspaceId);
     return { count: unique.length, opId: op, backupNote };
   }
 
@@ -289,8 +293,23 @@ export class MemoryService {
     return run;
   }
 
+  /** 后台走队列：不等它；出错记一行，不留成没接住的报错。 */
+  private drainLater(workspaceId: string): void {
+    this.drain(workspaceId).catch((error: unknown) => this.deps.log?.(`memory: drain failed: ${(error as Error).message}`));
+  }
+
+  /**
+   * 退出时、关库之前：队列停下，等手上那一步做完（最多 ms 毫秒）。没做完的留在队列里，下次启动按同一个 op_id 接着做。
+   * 先调这个再停垫片：垫片停了，手上那一步很快回「用不了」，照常落库。
+   */
+  async stop(ms = MEMORY_STOP_MS): Promise<void> {
+    this.stopping = true;
+    await waitAtMost(Promise.allSettled([...this.draining.values()]), ms);
+  }
+
   private async drainLoop(workspaceId: string): Promise<boolean> {
     for (;;) {
+      if (this.stopping) return false;
       const op = this.store.memory.pendingOps(workspaceId)[0];
       if (!op) return true;
       this.inFlight.set(workspaceId, op.seq);
@@ -690,7 +709,7 @@ export class MemoryService {
     const { record, events } = this.store.memory.enqueueWrite({ id: memId(), workspaceId, kind: payload.kind, ...origin }, { opId: opId(), payload });
     this.publish(events);
     this.store.audit.append(origin.source === 'page' ? 'user' : origin.source === 'confirmed' ? 'user' : 'host', `memory.${payload.op}`, record.id, 'queued');
-    void this.drain(workspaceId);
+    this.drainLater(workspaceId);
     return record;
   }
 
