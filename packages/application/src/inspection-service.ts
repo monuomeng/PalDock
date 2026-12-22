@@ -337,13 +337,21 @@ export class InspectionService {
     const ref = url ? parseGithubRemote(url) : null;
     if (!ref) return { ok: false, text: NOT_GITHUB };
     const auth = await this.auth(existing);
-    if ('missing' in auth) return this.tokenMissing(workspaceId, existing!, ref);
+    if ('missing' in auth) {
+      this.tokenMissing(workspaceId, existing!, ref);
+      return { ok: false, text: '巡检没打开：令牌读不到，系统凭据库里没有这一项了。换一个令牌，或者删掉令牌改成不带令牌查。' };
+    }
     const { token } = auth;
     if (!token && this.unauthUsed() + 1 > UNAUTH_HOURLY_BUDGET) return { ok: false, text: notEnabled(BUDGET_REASON) };
     const info = await this.deps.reader.repo(ref, token, this.permit(workspaceId, token !== null, false));
     if (!info.ok) {
       this.store.inspection.saveSource(workspaceId, ref, { ...ref, enabled: false, ...this.failPatch(info) });
-      const text = info.kind === 'not_found' ? NOT_FOUND_TEXT : info.kind === 'budget' ? notEnabled(BUDGET_REASON) : info.kind === 'limited' ? notEnabled(limitedText(info.until)) : notEnabled(info.reason);
+      const text =
+        info.kind === 'not_found'
+          ? NOT_FOUND_TEXT
+          : info.kind === 'unauthorized'
+            ? `巡检没打开：${info.reason}换一个令牌再打开。`
+            : notEnabled(info.kind === 'budget' ? BUDGET_REASON : info.kind === 'limited' ? limitedText(info.until) : info.reason);
       return { ok: false, text };
     }
     // 换了仓库：清掉旧仓库见过的编号和检查线，重新打底（Y7）
@@ -461,11 +469,20 @@ export class InspectionService {
     const saved = this.store.transaction(() => {
       // 收尾前重读：这一轮跑着的时候他改了设置、点了关，不能被这一轮盖掉（Z1、Z2）
       const fresh = this.store.inspection.source(ws) ?? src;
-      const issueSettingsChanged = fresh.login !== src.login || JSON.stringify(fresh.watch) !== JSON.stringify(src.watch) || (src.baselineAt !== null && fresh.baselineAt === null);
-      const keepHits = fresh.enabled ? (issueSettingsChanged ? hits.filter((h) => h.kind === 'check_failed' || h.kind === 'check_recovered') : hits) : [];
+      // 只在 configure 自己会清底子的那几种情况重新打底（W1）
+      const issueSettingsChanged =
+        fresh.login !== src.login || fresh.watch.assigned !== src.watch.assigned || (!watchesIssues(src.watch) && watchesIssues(fresh.watch)) || (src.baselineAt !== null && fresh.baselineAt === null);
+      const stillWatched = new Set(this.branchesOf(fresh));
+      // 交命中前按现在的设置再筛一遍：关掉的那类、不再盯的分支不交
+      const wanted = (h: NewInspectionHit) => {
+        // 检查线的稳定编号是 check:<分支>:<工作流编号>（git 的分支名里不会有冒号）
+        if (h.kind === 'check_failed' || h.kind === 'check_recovered') return fresh.watch.actions && stillWatched.has(h.stableKey.slice('check:'.length, h.stableKey.lastIndexOf(':')));
+        if (issueSettingsChanged) return false;
+        return h.kind === 'new_issue' ? fresh.watch.issues : h.kind === 'new_pr' ? fresh.watch.prs : fresh.watch.assigned;
+      };
+      const keepHits = fresh.enabled ? hits.filter(wanted) : [];
       this.store.inspection.saveSeen(ws, seen);
       for (const l of changed) this.store.inspection.saveLine(l);
-      const stillWatched = new Set(this.branchesOf(fresh));
       this.store.inspection.saveSource(ws, ref, {
         baselineAt: issueSettingsChanged ? null : (src.baselineAt ?? githubNow),
         baselinedBranches: [...new Set([...fresh.baselinedBranches, ...read])].filter((b) => stillWatched.has(b)),

@@ -810,3 +810,67 @@ describe('监督审 3472d96 量到的场景（Z1–Z5、N1–N3）', () => {
     expect(batches.flat().map((h) => h.number)).toEqual([4]);
   });
 });
+
+describe('监督审 c3bd633 的两处（W1、W2）', () => {
+  /** 让一次 tick 停在网络上，期间做 during，再放行。 */
+  async function midRound(s: InspectionService, during: () => void) {
+    let release!: () => void;
+    github.gate = new Promise((r) => (release = r));
+    const ticking = s.tick();
+    await new Promise((r) => setTimeout(r, 10));
+    during();
+    github.gate = null;
+    release();
+    await ticking;
+  }
+
+  it('W1 跑着时只改紧急标签：不重打底，这条新 issue 照报', async () => {
+    const ws = project();
+    const s = service();
+    await s.enable(ws);
+    later(1);
+    github.addIssue(1);
+    later(16);
+    await midRound(s, () => s.configure(ws, { watch: { ...store.inspection.source(ws)!.watch, urgentLabels: ['p0'] } }));
+    expect(batches.flat().map((h) => [h.kind, h.number])).toEqual([['new_issue', 1]]);
+    expect(store.inspection.source(ws)!.baselineAt).not.toBeNull();
+  });
+
+  it('W1 跑着时取消「新 issue」：这一轮 issue 不交，PR 照交，之后不丢', async () => {
+    const ws = project();
+    const s = service();
+    await s.enable(ws);
+    later(1);
+    github.addIssue(1);
+    github.addIssue(2, { pull_request: { url: 'x' } });
+    later(16);
+    await midRound(s, () => s.configure(ws, { watch: { ...store.inspection.source(ws)!.watch, issues: false } }));
+    expect(batches.flat().map((h) => [h.kind, h.number])).toEqual([['new_pr', 2]]);
+  });
+
+  it('W1 跑着时去掉刚变红的分支：它的失败不交', async () => {
+    const ws = project();
+    github.addRun(200, 'success', { head_branch: 'release' });
+    const s = service();
+    await s.enable(ws);
+    s.configure(ws, { branches: ['release'] });
+    later(16);
+    await s.tick();
+    later(16);
+    github.addRun(201, 'failure', { head_branch: 'release' });
+    await midRound(s, () => s.configure(ws, { branches: [] }));
+    expect(batches.flat().filter((h) => h.kind === 'check_failed')).toEqual([]);
+  });
+
+  it('W2 打开时令牌被拒、令牌读不到：都以「巡检没打开：」开头，办法说对', async () => {
+    const ws = project();
+    const s = service();
+    await s.enable(ws);
+    s.disable(ws);
+    s.configure(ws, { credential: 'k' });
+    expect((await s.enable(ws)).text).toBe('巡检没打开：令牌读不到，系统凭据库里没有这一项了。换一个令牌，或者删掉令牌改成不带令牌查。');
+    tokens.set('k', 'ghp_revokedrevokedrevoked1234');
+    github.repoStatus = 401;
+    expect((await s.enable(ws)).text).toBe('巡检没打开：令牌不能用（GitHub 回了 401）。换一个令牌再打开。');
+  });
+});
