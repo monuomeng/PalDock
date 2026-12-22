@@ -56,6 +56,13 @@
 
 ### 0.3 打包和记录
 
+- 带项目记忆的版本（P5-12 起）：打包前先在仓库根目录 `D:\PalDock-verify` 取并拼好记忆运行时，不然打包会在 afterPack 失败（「没有运行时目录」）：
+  1. `node scripts/memory/fetch-runtime.mjs --out .cache/memory-runtime`：下载两个文件，大小和 SHA-256 都和 `scripts/memory/pins.json` 对上才往下走。两个文件：
+     - `python-3.15.3-embed-amd64.zip`，来自 https://www.python.org/ftp/python/3.15.3/ ，13,724,207 字节；
+     - `octop_memory-1.0.7-py3-none-any.whl`，来自 files.pythonhosted.org，455,414 字节。
+     - 不在这台电脑上下载：把别处核对过的这两个文件放进一个目录，改用 `--from <目录>`，只拷贝和核对，不联网。
+  2. `node scripts/memory/assemble-runtime.mjs --out .cache/memory-runtime`：用 Windows 自带的 tar.exe 解开，改 `._pth`，拷垫片，写 `runtime.json`。
+  - 两步都不调用模型；下载要不要在他电脑上做先问他（P5-12 设计 Q6）。
 - 在 `D:\PalDock-verify\apps\desktop` 下执行：
   - PowerShell 里先设 `$env:ELECTRON_BUILDER_BINARIES_MIRROR='https://npmmirror.com/mirrors/electron-builder-binaries/'`；
   - 再执行 `pnpm exec electron-builder --win nsis --publish never`。不加 extraMetadata。
