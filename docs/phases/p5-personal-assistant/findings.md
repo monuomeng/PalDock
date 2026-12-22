@@ -213,3 +213,8 @@
   - 按词查的在上游有，但不是 README 写的用法：`recall_multi_source`（pipeline/recall/__init__.py:133）和 `recall_for_prompt`（同文件 :324）先 `parse_query`（pipeline/recall/parser.py:279）把汉字切成 2–4 字的片段（`_han_ngrams`，parser.py:172）加英文词（`_word_tokens`，parser.py:192），再一词一个短语 OR 起来查（`Memory.search_atom_terms`，core.py:1026 → sqlite.py 里 `" OR ".join(fts_match_phrase(term) …)`）。上游 bridge 的 memory_search 走的就是这条路（application/runtime.py:241）。
   - 没有可配的分词器：unicode61 写死在建表语句里，没有 trigram 之类的选项。
   - 向量是可选的增强层：`Memory(…, vector_index=…, embedding_provider=…)`（core.py:97–98），实现在 storage/vector/（chroma.py、qdrant.py、embeddings.py）。要的依赖都在 extras 里：chroma → chromadb，embeddings → sentence-transformers，qdrant → qdrant-client；另有 postgres、server / dashboard / cli（click、fastapi、uvicorn、mcp）、langgraph。我们走甲是零第三方依赖，用向量就要带上这些包（体积和许可都没量）。
+
+## 0.5.0-p5.2 推上去以后（2026-12-22）
+
+- a4d0c8b（0.5.0-p5.2）的 macOS 测试没排到机器（运行 51012497377），没重跑。
+- 记忆运行时在 runner 上第一次运行（61d036f，运行 51013532372）到 30 分钟上限被取消，停在 workflow 第 6 步，日志里没有检查项的输出。原因是推断：脚本里有等子进程的地方没有上限（例如等垫片回话），每一项开始时也不打一行，所以看不出卡在哪一项。修补（每个等待有上限、每项开始打一行、总预算）单独一包，排在这一版之后。
