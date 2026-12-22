@@ -6,7 +6,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { aliveMemories, bridgeCounts, childEnv, containsText, envProblems, firstHalf, insideDir, literalQueries, median, score } from './m0-plan.mjs';
+import { aliveMemories, bridgeCounts, childEnv, containsText, envOf, firstHalf, literalQueries, median, score } from './m0-plan.mjs';
 
 const args = process.argv.slice(2);
 const out = resolve(args[args.indexOf('--out') + 1] ?? 'm0-out');
@@ -47,8 +47,7 @@ function where(name) {
 const ENV_PY = 'import json,sys;p=list(sys.path);import site;print(json.dumps({"path":p,"executable":sys.executable,"prefix":sys.prefix,"basePrefix":sys.base_prefix,"isolated":sys.flags.isolated,"userSite":site.ENABLE_USER_SITE}))';
 function pythonEnv(rt) {
   const got = JSON.parse(execFileSync(join(rt.dir, 'python.exe'), ['-I', '-X', 'utf8', '-c', ENV_PY], { ...SYNC, encoding: 'utf8' }));
-  const env = { outside: got.path.filter((p) => !insideDir(p, rt.dir)), executable: got.executable, prefix: got.prefix, basePrefix: got.basePrefix, isolated: got.isolated, userSite: got.userSite };
-  return { ...env, problems: envProblems(env, rt.dir) };
+  return envOf(got, rt.dir);
 }
 
 /** 起一个垫片进程；send 发一行请求等对应的回答。limitMs：这个进程最多活多久，到点杀掉。 */

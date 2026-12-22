@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { win32 } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 纯 JS 脚本，没有类型声明
-import { bridgeCounts, casesProblems, childEnv, cleanPath, containsText, embedUrl, envProblems, firstHalf, literalQueries, median, pinsProblems, score, versionsOf } from '../../scripts/m0/m0-plan.mjs';
+import { bridgeCounts, casesProblems, childEnv, cleanPath, containsText, embedUrl, envOf, envProblems, firstHalf, literalQueries, median, pinsProblems, score, versionsOf } from '../../scripts/m0/m0-plan.mjs';
 
 const json = (name: string) => JSON.parse(readFileSync(new URL(`../../scripts/m0/${name}`, import.meta.url), 'utf8'));
 
@@ -108,6 +109,20 @@ describe('M0 诊断（监督 12-18 M1–M3）', () => {
     expect(envProblems({ ...good, executable: 'C:\\Windows\\py.exe' }, rt)).toEqual(['executable 不在分发目录里']);
     expect(envProblems({ ...good, basePrefix: `${rt}-old` }, rt)).toEqual(['basePrefix 不在分发目录里']);
     expect(envProblems({ ...good, outside: ['C:\\x'], isolated: 0, userSite: true }, rt)).toEqual(['分发目录以外的 sys.path 1 条', 'sys.flags.isolated 不是 1', '用户 site-packages 没关']);
+  });
+
+  it('环境判据：用户 site 只有明说 true 才算开着（嵌入版里是 None）', () => {
+    expect(envProblems({ ...good, userSite: null }, rt)).toEqual([]);
+    expect(envProblems({ ...good, userSite: undefined }, rt)).toEqual([]);
+    expect(envProblems({ ...good, userSite: true }, rt)).toEqual(['用户 site-packages 没关']);
+  });
+
+  it('环境判据：assemble.json 里的相对 dir 先按工作目录解析成绝对路径再比', () => {
+    const got = { path: [`${rt}\\python312.zip`, rt, `${rt}\\site-packages`], executable: `${rt}\\python.exe`, prefix: rt, basePrefix: rt, isolated: 1, userSite: null };
+    expect(envOf(got, 'm0-out/rt-3.12.10', 'D:\\a', win32.resolve).problems).toEqual([]);
+    // 不解析的话（M0 第二次量的毛病）：每一条 sys.path、三个前缀都算在外面
+    expect(envProblems({ ...got, outside: got.path }, 'm0-out/rt-3.12.10')).toContain('分发目录以外的 sys.path 3 条');
+    expect(envOf(got, 'm0-out/rt-3.12.9', 'D:\\a', win32.resolve).problems).toContain('executable 不在分发目录里');
   });
 
   it('bridge 对照分三个数：两边都空不算一样', () => {

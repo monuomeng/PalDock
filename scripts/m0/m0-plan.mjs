@@ -1,5 +1,6 @@
 // M0（P5-11）脚本共用的纯函数：不下载、不起进程，单测直接测（tests/scripts/m0.test.ts）。
 import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
 
 export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -146,6 +147,17 @@ export function envProblems(env, rtDir) {
   if (env.outside?.length) out.push(`分发目录以外的 sys.path ${env.outside.length} 条`);
   for (const k of ['executable', 'prefix', 'basePrefix']) if (!insideDir(env[k] ?? '', rtDir)) out.push(`${k} 不在分发目录里`);
   if (env.isolated !== 1) out.push('sys.flags.isolated 不是 1');
-  if (env.userSite !== false) out.push('用户 site-packages 没关');
+  // 嵌入版里 site.ENABLE_USER_SITE 是 None（-I 时没人去判它），只有明说 true 才算开着
+  if (env.userSite === true) out.push('用户 site-packages 没关');
   return out;
+}
+
+/**
+ * python -I 读回来的原始结果 → 环境判据的输入。assemble.json 里的 dir 是相对路径（m0-out/rt-<版本>），
+ * sys.path 是绝对路径：先按 base 解析成绝对路径再比，不然每一条都算在分发目录以外。pathResolve 留给测试换成 win32 的。
+ */
+export function envOf(got, dir, base = process.cwd(), pathResolve = resolve) {
+  const rtDir = pathResolve(base, dir);
+  const env = { outside: got.path.filter((p) => !insideDir(p, rtDir)), executable: got.executable, prefix: got.prefix, basePrefix: got.basePrefix, isolated: got.isolated, userSite: got.userSite };
+  return { ...env, problems: envProblems(env, rtDir) };
 }
