@@ -2727,7 +2727,7 @@ check(
   JSON.stringify(recentPage),
 );
 await page.click('[data-e2e="recent-more"]');
-await page.waitForFunction(() => document.querySelectorAll('#proj-recent [data-e2e="recent-item"]').length === 8);
+await page.waitForFunction(() => document.querySelectorAll('#proj-recent [data-e2e="recent-item"]').length === 9);
 const paged = await page.evaluate(() => ({ last: [...document.querySelectorAll('#proj-recent [data-e2e="recent-item"]')].at(-1).textContent, more: !!document.querySelector('[data-e2e="recent-more"]'), note: document.querySelector('.steward-more')?.textContent }));
 check('近况「更早的」：用上一页给的记号接着往下列，到底了不再给按钮，底部写只列最近 30 天', paged.last.includes('你把阶段改成「迭代」') && !paged.more && paged.note?.includes('只列最近 30 天'), JSON.stringify(paged));
 // 记成待办以后宿主那一条的 hit.todo 变成 true（这里替宿主改预览数据），重画出来那一行写「已记成待办」、按钮收掉
@@ -2940,6 +2940,93 @@ const wideBasis = await page.evaluate(() => ({
 }));
 check('审 6dc39c6 小项 5：看板上健康未知又没依据的那一行写灰字「没有可用的证据」；宽窗口依据写在健康下面，不另起一行', wideBasis.none === '没有可用的证据' && wideBasis.noneGray && wideBasis.narrowRows === 0, JSON.stringify(wideBasis));
 
+// ---- 审 cc2f131 N1：后台事件带来的重画不拿走正在填的字、不收起打开的编辑处、不抢焦点，近况翻到的页数和位置照旧 ----
+await page.evaluate(() => {
+  window.__projectReads = 0;
+  const request = window.paldock.request;
+  window.paldock.request = (name, args) => {
+    if (name === 'steward.project' && args.workspaceId === 'w1') window.__projectReads++;
+    // 记成待办：宿主那一条的 hit.todo 变成 true（第一页、第二页的预览数据都改）
+    if (name === 'steward.hitToTodo') for (const [k, v] of Object.entries(window.paldock.__f)) if (k.startsWith('steward.project')) for (const i of v.recent?.items ?? []) if (i.ref === args.hitId) i.hit.todo = true;
+    return request(name, args);
+  };
+});
+await goShown('#/project?ws=w1');
+await page.click('[data-e2e="recent-more"]');
+await page.waitForFunction(() => document.querySelectorAll('#proj-recent [data-e2e="recent-item"]').length === 9);
+await page.click('[data-e2e="milestone-edit"]');
+await page.fill('[data-e2e="milestone-title"]', '支付改');
+await page.click('[data-e2e="rule-add-open"]');
+await page.selectOption('[data-e2e="rule-kind"]', 'label');
+await page.fill('[data-e2e="rule-label"]', '紧');
+await page.fill('[data-e2e="inspect-login"]', 'demo-us');
+await page.fill('[data-e2e="urgent-input"]', 'p');
+await page.fill('[data-e2e="token-input"]', 'github_pat_EX');
+await page.evaluate(() => document.querySelector('[data-e2e="recent-item"][data-key$=":h-60"]').scrollIntoView({ block: 'center' }));
+await page.focus('[data-e2e="milestone-title"]');
+await page.evaluate(() => document.querySelector('[data-e2e="milestone-title"]').setSelectionRange(1, 1));
+const rowTop = () => page.evaluate(() => { const row = document.querySelector('[data-e2e="recent-item"][data-key$=":h-60"]'); return row ? Math.round(row.getBoundingClientRect().top) : null; });
+const beforeTop = await rowTop();
+const readsBefore = await page.evaluate(() => window.__projectReads);
+// 别的项目变了：这一页不重画
+await page.evaluate(() => window.__previewEphemeral({ type: 'steward.changed', workspaceId: 'w2' }));
+await page.waitForTimeout(300);
+const otherProject = await page.evaluate(() => window.__projectReads);
+await markPage();
+await page.evaluate(() => window.__previewEphemeral({ type: 'steward.changed', workspaceId: 'w1' }));
+await repainted();
+await page.waitForTimeout(100);
+const stillThere = await page.evaluate(() => {
+  const v = (e2e) => document.querySelector(`[data-e2e="${e2e}"]`)?.value ?? null;
+  const active = document.activeElement;
+  return {
+    reads: window.__projectReads,
+    title: v('milestone-title'),
+    addOpen: document.querySelector('.steward-add')?.open,
+    kind: v('rule-kind'),
+    labelShown: document.querySelector('[data-e2e="rule-label"]')?.checkVisibility(),
+    label: v('rule-label'),
+    login: v('inspect-login'),
+    urgent: v('urgent-input'),
+    token: v('token-input'),
+    focus: active?.dataset?.e2e ?? active?.tagName,
+    caret: active?.selectionStart,
+    items: document.querySelectorAll('#proj-recent [data-e2e="recent-item"]').length,
+  };
+});
+const afterTop = await rowTop();
+check(
+  '审 cc2f131 N1：后台查完一轮（steward.changed）重画以后，里程碑编辑框、「加一条」（带标签那一种）照旧打开，五个框里打的字都在，焦点和光标还在里程碑名字上；近况还是翻到的两页、眼前那一行不跳；别的项目变了这一页不重画',
+  otherProject === readsBefore && stillThere.reads === readsBefore + 2 && stillThere.title === '支付改' && stillThere.addOpen && stillThere.kind === 'label' && stillThere.labelShown && stillThere.label === '紧' && stillThere.login === 'demo-us' && stillThere.urgent === 'p' &&
+    stillThere.token === 'github_pat_EX' && stillThere.focus === 'milestone-title' && stillThere.caret === 1 && stillThere.items === 9 && afterTop !== null && Math.abs(afterTop - beforeTop) <= 2,
+  JSON.stringify({ readsBefore, otherProject, stillThere, beforeTop, afterTop }),
+);
+// ---- 审 cc2f131 N2：第二页上的条目点了动作，重画以后那一行和它的结果还在眼前 ----
+await markPage();
+await page.click('[data-e2e="recent-item"][data-key$=":h-60"] [data-e2e="hit-todo"]', { timeout: 3000 }).catch(() => {});
+await repainted().catch(() => {});
+await page.waitForFunction(() => {
+  const r = document.querySelector('[data-e2e="recent-item"][data-key$=":h-60"] [data-e2e="steward-receipt"]')?.getBoundingClientRect();
+  window.__inViewFrames2 = r && r.top >= 0 && r.bottom <= window.innerHeight + 1 ? (window.__inViewFrames2 ?? 0) + 1 : 0;
+  return window.__inViewFrames2 >= 10;
+}, null, { timeout: 2000, polling: 'raf' }).catch(() => {});
+const page2 = await page.evaluate(() => {
+  const row = document.querySelector('[data-e2e="recent-item"][data-key$=":h-60"]');
+  const receipt = row?.querySelector('[data-e2e="steward-receipt"]');
+  const r = receipt?.getBoundingClientRect();
+  return { items: document.querySelectorAll('#proj-recent [data-e2e="recent-item"]').length, done: row?.querySelector('[data-e2e="hit-todo-done"]')?.textContent ?? null, receipt: receipt?.textContent ?? null, inView: !!r && r.top >= 0 && r.bottom <= window.innerHeight + 1, title: document.querySelector('[data-e2e="milestone-title"]')?.value ?? null };
+});
+check(
+  '审 cc2f131 N2：在第二页那一条上点「记成待办」，重画以后还是两页，那一行写「已记成待办」，回执在那一行下面、在窗口里；还没存的里程碑名字也还在',
+  page2.items === 9 && page2.done === '已记成待办' && page2.receipt?.startsWith('记成待办了') && page2.inView && page2.title === '支付改',
+  JSON.stringify(page2),
+);
+// 换页面再回来：打开的编辑处、翻到的页数都不跟过来
+await goShown('#/project?ws=w2');
+await goShown('#/project?ws=w1');
+const fresh = await page.evaluate(() => ({ items: document.querySelectorAll('#proj-recent [data-e2e="recent-item"]').length, editing: !!document.querySelector('[data-e2e="milestone-title"]'), addOpen: document.querySelector('.steward-add')?.open }));
+check('审 cc2f131 N1：换个项目再回来，近况回到第一页，里程碑编辑框和「加一条」收起', fresh.items === 7 && !fresh.editing && !fresh.addOpen, JSON.stringify(fresh));
+
 await page.setViewportSize({ width: 860, height: 800 });
 // 审 6dc39c6 U3：860 宽看板六列都在、表格本身不横向滚，依据另起一行写「依据：…」
 await goShown('#/project?ws=all');
@@ -2957,11 +3044,16 @@ const boardNarrow = await page.evaluate(() => {
     basisRows: [...document.querySelectorAll('.board-basis')].filter((r) => r.checkVisibility()).map((r) => r.textContent),
     basisInCell: rows.filter((r) => r.querySelector('.board-wide')?.checkVisibility()).length,
     // 名字和阶段不被挤成一字一行（纸面窄图）
-    split: [...table.querySelectorAll('.board-name, .board-stage')].filter((x) => x.getClientRects().length > 1 || x.getBoundingClientRect().height > 30).map((x) => x.textContent),
+    // 量字本身占几行（格子的高度跟着同一行别的格子走，不能用）
+    split: [...table.querySelectorAll('.board-name, .board-stage, th:not(.board-wrap)')].filter((x) => {
+      const range = document.createRange();
+      range.selectNodeContents(x);
+      return new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size > 1;
+    }).map((x) => x.textContent),
   };
 });
 check(
-  '审 6dc39c6 U3：860 宽看板六列都看得见，表格宽不超过它的滚动框、框不横向滚，巡检那一格右边在窗口里；名字和阶段不拆字；依据另起一行写「依据：…」，没依据的写「依据：没有可用的证据」',
+  '审 6dc39c6 U3：860 宽看板六列都看得见，表格宽不超过它的滚动框、框不横向滚，巡检那一格右边在窗口里；名字、阶段和短表头不拆字；依据另起一行写「依据：…」，没依据的写「依据：没有可用的证据」',
   boardNarrow.table <= boardNarrow.box && boardNarrow.boxScroll <= 0 && boardNarrow.headers === 6 && boardNarrow.inspectRight <= boardNarrow.window && boardNarrow.basisInCell === 0 && boardNarrow.split.length === 0 &&
     boardNarrow.basisRows.length === 4 && boardNarrow.basisRows.every((t) => t.startsWith('依据：')) && boardNarrow.basisRows.includes('依据：没有可用的证据') && boardNarrow.basisRows.includes('依据：12-22 13:55 默认分支 Actions 运行失败（工作流 CI）'),
   JSON.stringify(boardNarrow),

@@ -875,7 +875,7 @@ export function previewServer(data = fixtures) {
   __f: ${JSON.stringify(data)},
   request: async (name, args) => { if ((localStorage.getItem('preview.hold') ?? '').split(',').includes(name)) return new Promise(() => {}); const f = window.paldock.__f; const exact = name + '#' + JSON.stringify(args ?? {}, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v)); const key = name + ':' + (args?.taskId ?? args?.executor ?? args?.workspaceId ?? args?.by ?? args?.sessionId ?? ''); const hit = exact in f ? exact : key in f ? key : name; const reply = hit in f ? { ok: true, value: f[hit] } : { ok: false, code: 'not_found', message: '预览里没有 ' + name }; const delay = (localStorage.getItem('preview.delay') ?? '').split(',').map((x) => x.split(':')).find(([n]) => n === name); if (delay) await new Promise((r) => setTimeout(r, Number(delay[1]))); return reply; },
   status: async () => ({ state: 'connected', interruptedRuns: 0 }),
-  pickProject: async () => localStorage.getItem('preview.pick') ?? undefined, saveFile: async (name, content) => { (window.__saved ??= []).push({ name, content }); const dir = localStorage.getItem('preview.save'); const error = localStorage.getItem('preview.saveError'); return error ? { saved: false, error } : dir ? { saved: true, path: dir + '/' + name } : { saved: false }; }, openUrl: async (url) => { (window.__opened ??= []).push(['url', url]); return true; }, reveal: async (path) => { (window.__opened ??= []).push(['reveal', path]); }, onEvent: (fn) => ((window.__previewEvent = fn), () => {}), onEphemeral: () => () => {}, onStatus: () => () => {}, onNavigate: () => () => {}, debugCrashService: async () => {}, setKeepAwake: async () => {},
+  pickProject: async () => localStorage.getItem('preview.pick') ?? undefined, saveFile: async (name, content) => { (window.__saved ??= []).push({ name, content }); const dir = localStorage.getItem('preview.save'); const error = localStorage.getItem('preview.saveError'); return error ? { saved: false, error } : dir ? { saved: true, path: dir + '/' + name } : { saved: false }; }, openUrl: async (url) => { (window.__opened ??= []).push(['url', url]); return true; }, reveal: async (path) => { (window.__opened ??= []).push(['reveal', path]); }, onEvent: (fn) => ((window.__previewEvent = fn), () => {}), onEphemeral: (fn) => ((window.__previewEphemeral = fn), () => {}), onStatus: () => () => {}, onNavigate: () => () => {}, debugCrashService: async () => {}, setKeepAwake: async () => {},
   desktopSettings: async () => ({ lifecycle: 'tray', packaged: true, keepAwakeForJobs: true, shortcut: 'CommandOrControl+Alt+Space', avatars: [{ id: 'a1b2c3d4e5f6', name: '小橘', author: '某画师', license: 'CC-BY-4.0', poses: {} }], pet: { enabled: true, size: 'm', opacity: 1, alwaysOnTop: true, reducedMotion: 'system', avatar: 'a1b2c3d4e5f6', positions: {} } }),
 };`;
   const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
@@ -992,7 +992,15 @@ export function stewardFixtures() {
   };
   f[`steward.project#${JSON.stringify({ before: `${at(1300)}|local_check:r1`, workspaceId: 'w1' })}`] = {
     ...f['steward.project:w1'],
-    recent: { items: [item('12-20 09:00', 3000, 'you:000000000001', '你把阶段改成「迭代」', 'you', '你改的')], more: false, next: null, note: '只列最近 30 天' },
+    recent: {
+      items: [
+        item('12-20 10:00', 2900, 'github:000000000060:h-60', '新 issue #60：对账单少一行', 'github', '来自 GitHub', 'h-60', { url: url(60), acknowledged: false, todo: false }),
+        item('12-20 09:00', 3000, 'you:000000000001', '你把阶段改成「迭代」', 'you', '你改的'),
+      ],
+      more: false,
+      next: null,
+      note: '只列最近 30 天',
+    },
   };
   f['steward.project:w2'] = { ...f['steward.board'].rows[0], waiting: [], recent: { items: [], more: false, next: null, note: '只列最近 30 天' }, rules: [] };
   // 健康未知、没有依据、令牌已存的项目（审 6dc39c6 小项 5、6）

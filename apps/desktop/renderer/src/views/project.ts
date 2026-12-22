@@ -11,7 +11,7 @@ import { cleanupCard, scanView } from './cleanup-card.js';
 import { processCard } from './process-card.js';
 import { openRolePrompt } from './role-prompt.js';
 import { memoryBlock, memoryPage } from './project-memory.js';
-import { BOARD_ID, boardMain, boardSummary, forgetNote, inspectBlock, recentBlock, rulesBlock, scrollOnce, stewardData, takeJump } from './steward.js';
+import { BOARD_ID, boardMain, boardSummary, forgetNote, forgetStewardPage, inspectBlock, recentBlock, rulesBlock, scrollOnce, stewardData, takeJump } from './steward.js';
 
 type Act = (run: () => Promise<unknown>) => () => Promise<void>;
 type ModePatch = Omit<CommandArgsOf<'project.setMode'>, 'workspaceId' | 'expectedVersion' | 'confirmDirect'>;
@@ -158,10 +158,10 @@ export async function projectView(workspaceId: string | undefined, rerender: () 
  */
 let failed: { text: string; fresh: boolean } | null = null;
 
-/** 换了页面（地址变了）就不再留上一页的结果：这里的错误和三块管家里的那一句。 */
+/** 换了页面（地址变了）就不再留上一页的结果：这里的错误，管家三块里的那一句、打开着的编辑处和翻到的页数。 */
 export function forgetPageResults(): void {
   failed = null;
-  forgetNote();
+  forgetStewardPage();
 }
 
 /** 页面顶上的错误行：有上一次没做成的就写上，刚出的那次滚到看得见。 */
@@ -176,7 +176,8 @@ const actWith =
   (error: HTMLElement, rerender: () => void): Act =>
   (run) =>
   async () => {
-    forgetPageResults();
+    failed = null;
+    forgetNote();
     error.textContent = '';
     try {
       await run();

@@ -677,7 +677,7 @@ span.health-basis { display: inline; }
   .board td { white-space: normal; }
   table.agents.board td.grow { width: auto; min-width: 0; }
   .board .board-name, .board .board-stage, .board .health { white-space: nowrap; }
-  table.agents.board th { white-space: normal; }
+  table.agents.board th.board-wrap { white-space: normal; }
   .steward-row, .steward-row.rule { grid-template-columns: minmax(0, 1fr); }
   .steward-row > .steward-source, .steward-row.rule > .steward-source, .steward-row > .steward-actions + .steward-source { grid-column: 1; text-align: left; }
   .steward-actions { justify-content: flex-start; }

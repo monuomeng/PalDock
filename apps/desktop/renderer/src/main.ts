@@ -14,6 +14,7 @@ import { usageView } from './views/usage.js';
 import { chatView } from './views/chat.js';
 import { newTaskView } from './views/new-task.js';
 import { forgetPageResults, projectView } from './views/project.js';
+import { BOARD_ID } from './views/steward.js';
 import { settingsView } from './views/settings.js';
 import { promptsView } from './views/prompts.js';
 import { taskDetailView } from './views/task-detail.js';
@@ -128,7 +129,10 @@ function preserveInputs(target: HTMLElement, next: HTMLElement, source: Element 
   const kept = new Map<string, string>();
   const isBox = (el: HTMLInputElement | HTMLTextAreaElement): el is HTMLInputElement => el.type === 'checkbox';
   for (const el of source.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-keep]')) kept.set(el.dataset.keep!, isBox(el) ? String(el.checked) : el.value);
-  const focused = (document.activeElement as HTMLElement | null)?.dataset?.keep;
+  const active = document.activeElement as HTMLInputElement | null;
+  const focused = active?.dataset?.keep;
+  // 光标位置也带过去（日期框之类没有光标，读出来是 null）
+  const caret = focused ? [active!.selectionStart, active!.selectionEnd] : null;
   for (const el of next.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-keep]')) {
     const value = kept.get(el.dataset.keep!);
     if (value === undefined) continue;
@@ -136,7 +140,9 @@ function preserveInputs(target: HTMLElement, next: HTMLElement, source: Element 
     else el.value = value;
   }
   target.replaceChildren(next);
-  if (focused) next.querySelector<HTMLElement>(`[data-keep="${CSS.escape(focused)}"]`)?.focus();
+  const refocus = focused ? next.querySelector<HTMLInputElement>(`[data-keep="${CSS.escape(focused)}"]`) : null;
+  refocus?.focus();
+  if (refocus && caret?.[0] != null && caret[1] != null) refocus.setSelectionRange(caret[0], caret[1]);
 }
 
 /** 画好的页面和它关心的范围（详情页涉及的计划、任务、子任务、Run 的编号；对话页的会话）。 */
@@ -305,6 +311,11 @@ const isSettingsEvent = (event: PersistentEvent) =>
   (event.type.startsWith('channel.') && event.type !== 'channel.inbound_rejected') || event.type === 'workspace.settings_changed' || event.type === 'workspace.prepare_command_changed' || event.type === 'workspace.auto_policy_changed';
 
 /** 只在事件涉及当前页面时重绘；流式输出的检查点只清空临时缓冲（文字已在屏幕上）。 */
+function stewardShown(workspaceId: string): boolean {
+  const route = currentRoute();
+  return route.view === 'project' && (!route.workspaceId || route.workspaceId === BOARD_ID || route.workspaceId === workspaceId);
+}
+
 function isRelevant(event: PersistentEvent): boolean {
   const route = currentRoute();
   // 对话页：这个会话的消息、唤醒、通知、摘要，新提出的计划，以及页面上计划卡片涉及的计划、任务、子任务
@@ -390,8 +401,9 @@ bridge().onEphemeral((event) => {
   else if (event.type === 'channel.status' && currentRoute().view === 'settings' && location.hash !== settingsLink('prompts')) scheduleRender();
   // 有持久事件过不了契约没发过来（服务记了日志）：页面靠事件补画，丢了一条就可能停在旧状态，重查一次
   else if (event.type === 'events.skipped') scheduleRender();
-  // 项目管家变了：看板、项目页（左列「全部项目」那行也在项目页上）正开着就重查
-  else if (event.type === 'steward.changed' && currentRoute().view === 'project') scheduleRender();
+  // 项目管家变了：看板，或正开着的就是那个项目（没指定项目时落在哪个页面不知道，也重查）才重查（审 cc2f131 N1）；
+  // 别的项目变了不重画这一页，左列「全部项目」那行的数字等下次打开再更新。正在填的字、打开的编辑框重画后照旧（data-keep、steward.ts）
+  else if (event.type === 'steward.changed' && stewardShown(event.workspaceId)) scheduleRender();
 });
 void bridge().status().then((status) => status && showStatus(status));
 void renderRoute(currentRoute());

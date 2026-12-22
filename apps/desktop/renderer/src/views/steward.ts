@@ -28,10 +28,38 @@ let note: { page: string; key: string; text: string; error: boolean; fresh: bool
 /** 看板上点了依据或巡检列：到了项目页滚到「近况」。 */
 let jumpTo: string | null = null;
 
-/** 下一次动作开始、换页面时调：上一次的那一句不再留着冒充这一次的结果。 */
+/**
+ * 他在这一页打开着的编辑处（审 cc2f131 N1）：里程碑编辑框、「加一条」、「换一个」，键是「项目:哪一处」。
+ * 事件带来的整页重画照样打开着；框里的字由 data-keep 带过去（main.ts preserveInputs，连焦点一起）。做成了才收起。
+ */
+const opened = new Set<string>();
+/** 「加一条」选的哪一种（选「带某个标签」才出标签框），重画以后照旧。 */
+const ruleKind = new Map<string, WatchRuleKind>();
+/** 近况往下翻了几页（审 cc2f131 N1、N2）：重画时照样取到这么多页，眼前那一行和它的结果还在。 */
+let olderPages: { workspaceId: string; count: number } | null = null;
+
+/** 下一次动作开始时调：上一次的那一句不再留着冒充这一次的结果。 */
 export function forgetNote(): void {
   note = null;
 }
+
+/** 换页面（地址变了）时调：结果、打开着的编辑处、翻到的页数都不跟过来。 */
+export function forgetStewardPage(): void {
+  note = null;
+  opened.clear();
+  ruleKind.clear();
+  olderPages = null;
+}
+
+/** 这个 details 打开着就记下，重画出来照旧打开。 */
+function keepOpen(details: HTMLDetailsElement, key: string): HTMLDetailsElement {
+  details.open = opened.has(key);
+  details.addEventListener('toggle', () => (details.open ? opened.add(key) : opened.delete(key)));
+  return details;
+}
+
+/** 页面重画时把框里的字（和焦点）带过去的键：分项目，换项目不串。 */
+const keep = (workspaceId: string, what: string) => `steward:${workspaceId}:${what}`;
 
 /**
  * 刚做完的结果第一次真的上了页面时滚到看得见。画这一行时页面还在取别的数据、没换上去，所以每帧看一次，
@@ -69,6 +97,7 @@ const say =
     } catch (e) {
       note = { page, key, text: `${prefix}${(e as Error).message}`, error: true, fresh: true };
     }
+    return !note.error;
   };
 
 const fromGithub = () => h('span', { class: 'tag quiet', 'data-e2e': 'from-github' }, FROM_GITHUB);
@@ -139,7 +168,8 @@ export function boardMain(board: StewardBoard | null): HTMLElement {
           h(
             'table',
             { class: 'agents board', 'data-e2e': 'board' },
-            h('thead', {}, h('tr', {}, ...['项目', '阶段', '健康', '下一个里程碑', '等跟进', '巡检'].map((t) => h('th', {}, t)))),
+            // 窄窗口只让最长的「下一个里程碑」折行，短表头不拆字（审 cc2f131 小 4）
+            h('thead', {}, h('tr', {}, ...['项目', '阶段', '健康', '下一个里程碑', '等跟进', '巡检'].map((t) => h('th', t === '下一个里程碑' ? { class: 'board-wrap' } : {}, t)))),
             h('tbody', {}, ...board.rows.flatMap(boardRows)),
           ),
         );
@@ -234,17 +264,24 @@ function headRows(workspace: WorkspaceRecord, data: ProjectSteward, act: Act): H
   const stage = h('select', { 'aria-label': '阶段', 'data-e2e': 'steward-stage' }, ...(Object.keys(STAGE_OPTION) as (keyof typeof STAGE_OPTION)[]).map((v) => h('option', { value: v, selected: v === data.stage }, STAGE_OPTION[v]))) as HTMLSelectElement;
   stage.addEventListener('change', () => void act(say_(() => call('steward.setStage', { workspaceId: workspace.id, stage: stage.value as keyof typeof STAGE_OPTION })))());
   const milestone = h('span', { class: 'steward-milestone' });
-  const show = () =>
+  const editing = `${workspace.id}:milestone`;
+  const show = () => {
+    opened.delete(editing);
     milestone.replaceChildren(
       data.milestone ? h('span', { 'data-e2e': 'milestone' }, data.milestone.text) : h('span', { class: 'hint' }, '没定'),
       ' ',
-      h('button', { type: 'button', class: 'link', 'data-e2e': 'milestone-edit', onclick: edit }, data.milestone ? '改' : '定一个'),
+      h('button', { type: 'button', class: 'link', 'data-e2e': 'milestone-edit', onclick: () => edit(true) }, data.milestone ? '改' : '定一个'),
     );
-  function edit(): void {
-    const title = h('input', { type: 'text', maxlength: 120, placeholder: '里程碑叫什么', 'aria-label': '里程碑名字', value: data.milestone?.title ?? '' }) as HTMLInputElement;
-    const on = h('input', { type: 'date', 'aria-label': '里程碑日期', value: data.milestone?.on ?? '' }) as HTMLInputElement;
+  };
+  function edit(focus: boolean): void {
+    opened.add(editing);
+    const title = h('input', { type: 'text', maxlength: 120, placeholder: '里程碑叫什么', 'aria-label': '里程碑名字', value: data.milestone?.title ?? '', 'data-keep': keep(workspace.id, 'milestone-title'), 'data-e2e': 'milestone-title' }) as HTMLInputElement;
+    const on = h('input', { type: 'date', 'aria-label': '里程碑日期', value: data.milestone?.on ?? '', 'data-keep': keep(workspace.id, 'milestone-on') }) as HTMLInputElement;
+    // 存成了才收起编辑框；没存成（比如没选日期）框和字都留着，红字写在下面
     const save = (clear: boolean) =>
-      act(say_(() => call('steward.setMilestone', { workspaceId: workspace.id, title: clear ? null : title.value.trim() || null, on: clear ? null : on.value || null })))();
+      act(async () => {
+        if (await say_(() => call('steward.setMilestone', { workspaceId: workspace.id, title: clear ? null : title.value.trim() || null, on: clear ? null : on.value || null }))()) opened.delete(editing);
+      })();
     milestone.replaceChildren(
       title,
       on,
@@ -252,9 +289,10 @@ function headRows(workspace: WorkspaceRecord, data: ProjectSteward, act: Act): H
       ...(data.milestone ? [h('button', { type: 'button', class: 'quiet', onclick: () => void save(true) }, '清掉')] : []),
       h('button', { type: 'button', class: 'quiet', onclick: show }, '取消'),
     );
-    title.focus();
+    if (focus) title.focus();
   }
-  show();
+  if (opened.has(editing)) edit(false);
+  else show();
   return h(
     'div',
     { class: 'steward-head' },
@@ -289,6 +327,7 @@ export function recentBlock(workspace: WorkspaceRecord, data: ProjectSteward, ac
               onclick: async () => {
                 const older = await call('steward.project', { workspaceId: workspace.id, before: next }).catch(() => null);
                 if (!older) return;
+                olderPages = { workspaceId: workspace.id, count: (olderPages?.workspaceId === workspace.id ? olderPages.count : 0) + 1 };
                 list.append(...older.recent.items.map((i) => recentRow(workspace.id, i, act)));
                 page(older.recent.next, older.recent.note);
               },
@@ -343,24 +382,35 @@ function ruleRow(workspaceId: string, rule: RuleView, act: Act): HTMLElement {
 
 /** 「关注规则」：每条一行（那一句、怎么叫你、谁加的、暂停 / 删）；「加一条」只给固定几种，不写自由文字（标签那一类写标签名）。 */
 export function rulesBlock(workspace: WorkspaceRecord, rules: RuleView[], act: Act): (HTMLElement | null)[] {
-  const kind = h('select', { 'aria-label': '加哪一种', 'data-e2e': 'rule-kind' }, ...(Object.keys(RULE_KINDS) as WatchRuleKind[]).map((k) => h('option', { value: k }, RULE_KINDS[k].label))) as HTMLSelectElement;
-  const label = h('input', { type: 'text', maxlength: 120, placeholder: '标签名，比如 bug', 'aria-label': '标签名', hidden: true, 'data-e2e': 'rule-label' }) as HTMLInputElement;
-  const tier = h('span', { class: 'hint' }, RULE_KINDS.local_check.tier);
+  const id = workspace.id;
+  const chosen = ruleKind.get(id) ?? 'local_check';
+  const kind = h('select', { 'aria-label': '加哪一种', 'data-e2e': 'rule-kind' }, ...(Object.keys(RULE_KINDS) as WatchRuleKind[]).map((k) => h('option', { value: k, selected: k === chosen }, RULE_KINDS[k].label))) as HTMLSelectElement;
+  const label = h('input', { type: 'text', maxlength: 120, placeholder: '标签名，比如 bug', 'aria-label': '标签名', hidden: chosen !== 'label', 'data-keep': keep(id, 'rule-label'), 'data-e2e': 'rule-label' }) as HTMLInputElement;
+  const tier = h('span', { class: 'hint' }, RULE_KINDS[chosen].tier);
   kind.addEventListener('change', () => {
+    ruleKind.set(id, kind.value as WatchRuleKind);
     label.hidden = kind.value !== 'label';
     tier.textContent = RULE_KINDS[kind.value as WatchRuleKind].tier;
   });
-  const add = () => {
+  // 加成了才收起「加一条」、清掉标签框（不然重画时 data-keep 又把字带回来）
+  const add = async () => {
     const k = kind.value as WatchRuleKind;
-    return call('steward.ruleAdd', { workspaceId: workspace.id, kind: k, ...(k === 'label' ? { label: label.value.trim() } : {}) });
+    const added = await say(id, 'rules', () => call('steward.ruleAdd', { workspaceId: id, kind: k, ...(k === 'label' ? { label: label.value.trim() } : {}) }))();
+    if (!added) return;
+    opened.delete(`${id}:add`);
+    ruleKind.delete(id);
+    label.value = '';
   };
   return [
     rules.length ? h('ul', { class: 'steward-list', 'data-e2e': 'rule-list' }, ...rules.map((r) => ruleRow(workspace.id, r, act))) : h('p', { class: 'hint', 'data-e2e': 'rule-empty' }, '还没有规则。在对话里说「替我盯着 …」，或在下面加一条。'),
-    h(
-      'details',
-      { class: 'steward-add' },
-      h('summary', { 'data-e2e': 'rule-add-open' }, '加一条'),
-      h('div', { class: 'row' }, kind, label, h('button', { type: 'button', 'data-e2e': 'rule-add', onclick: act(say(workspace.id, 'rules', add)) }, '加上'), tier),
+    keepOpen(
+      h(
+        'details',
+        { class: 'steward-add' },
+        h('summary', { 'data-e2e': 'rule-add-open' }, '加一条'),
+        h('div', { class: 'row' }, kind, label, h('button', { type: 'button', 'data-e2e': 'rule-add', onclick: act(add) }, '加上'), tier),
+      ) as HTMLDetailsElement,
+      `${id}:add`,
     ),
     noteLine(workspace.id, 'rules'),
   ];
@@ -389,6 +439,11 @@ export function inspectBlock(workspace: WorkspaceRecord, view: InspectionSetting
   type Patch = Omit<CommandArgsOf<'inspection.configure'>, 'workspaceId'>;
   const configureAs = (at: string, prefix = '') => (patch: Patch) => act(say(id, at, () => call('inspection.configure', { workspaceId: id, ...patch }), prefix));
   const configure = configureAs(key);
+  // 存令牌：存成了才收起「换一个」
+  const saveToken = (token: string) =>
+    act(async () => {
+      if (await say(id, 'token', () => call('inspection.configure', { workspaceId: id, token }), TOKEN_FAILED)()) opened.delete(`${id}:swap`);
+    })();
   const watch = (patch: Partial<InspectionWatch>) => configure({ watch: { ...view.watch, ...patch } });
   const boxes = WATCH_KINDS.map(({ key: k, label, tier }) => {
     const box = h('input', { type: 'checkbox', checked: view.watch[k], 'data-e2e': `watch-${k}` }) as HTMLInputElement;
@@ -397,8 +452,15 @@ export function inspectBlock(workspace: WorkspaceRecord, view: InspectionSetting
     const who = k === 'assigned' ? h('span', { class: 'hint', 'data-e2e': 'watch-login' }, view.login ? `（${view.login}）` : '（先填用户名）') : null;
     return h('label', { class: 'steward-watch', title: tier }, box, ` ${label}`, who, h('span', { class: 'hint' }, ` · ${tier}`));
   });
-  const login = h('input', { type: 'text', maxlength: 100, placeholder: '不填就没有「指派给我」这一类', 'aria-label': '你的 GitHub 名', value: view.login ?? '', 'data-e2e': 'inspect-login' }) as HTMLInputElement;
-  const labelInput = h('input', { type: 'text', maxlength: 120, placeholder: '加一个标签', 'aria-label': '加一个要叫我的标签', 'data-e2e': 'urgent-input' }) as HTMLInputElement;
+  const login = h('input', { type: 'text', maxlength: 100, placeholder: '不填就没有「指派给我」这一类', 'aria-label': '你的 GitHub 名', value: view.login ?? '', 'data-keep': keep(id, 'login'), 'data-e2e': 'inspect-login' }) as HTMLInputElement;
+  const labelInput = h('input', { type: 'text', maxlength: 120, placeholder: '加一个标签', 'aria-label': '加一个要叫我的标签', 'data-keep': keep(id, 'urgent'), 'data-e2e': 'urgent-input' }) as HTMLInputElement;
+  // 点了加就清掉框（不然重画时 data-keep 又把字带回来）
+  const addLabel = () => {
+    const added = labelInput.value.trim();
+    if (!added) return labelInput.focus();
+    labelInput.value = '';
+    void watch({ urgentLabels: [...view.watch.urgentLabels, added] })();
+  };
   const labels = h(
     'span',
     { class: 'steward-labels' },
@@ -406,7 +468,7 @@ export function inspectBlock(workspace: WorkspaceRecord, view: InspectionSetting
       h('span', { class: 'tag quiet', 'data-e2e': 'urgent-label' }, l, ' ', h('button', { type: 'button', class: 'link', 'aria-label': `去掉标签 ${l}`, onclick: watch({ urgentLabels: view.watch.urgentLabels.filter((x) => x !== l) }) }, '×')),
     ),
     labelInput,
-    h('button', { type: 'button', class: 'small-btn', 'data-e2e': 'urgent-add', onclick: () => (labelInput.value.trim() ? void watch({ urgentLabels: [...view.watch.urgentLabels, labelInput.value.trim()] })() : labelInput.focus()) }, '＋'),
+    h('button', { type: 'button', class: 'small-btn', 'data-e2e': 'urgent-add', onclick: addLabel }, '＋'),
   );
   const interval = view.intervalMinutes === null ? null : `现在每 ${view.intervalMinutes} 分钟查一次`;
   const status = [view.hasToken ? '令牌已存（系统凭据库）' : '不带令牌查', view.enabled ? view.status.text : '关着', interval].filter(Boolean).join(' · ');
@@ -418,7 +480,7 @@ export function inspectBlock(workspace: WorkspaceRecord, view: InspectionSetting
     row('看什么', h('div', { class: 'steward-watches' }, ...boxes)),
     row('你的 GitHub 名', login, h('button', { type: 'button', class: 'small-btn', 'data-e2e': 'inspect-login-save', onclick: () => void configure({ login: login.value.trim() || null })() }, '存')),
     row('标签算「要叫我」', labels, h('div', { class: 'hint' }, '带这些标签的升成叫你；标签只是记号，后来才打上的不报。')),
-    tokenRow(id, view, configureAs('token', TOKEN_FAILED), row),
+    tokenRow(id, view, configureAs('token', TOKEN_FAILED), saveToken, row),
     h(
       'div',
       { class: 'actions end' },
@@ -440,25 +502,39 @@ function tokenRow(
   id: string,
   view: InspectionSettingsView,
   configure: (patch: { token: string | null }) => () => Promise<void>,
+  saveToken: (token: string) => Promise<void>,
   row: (label: string, ...body: (HTMLElement | string | null)[]) => HTMLElement,
 ): HTMLElement {
-  const input = h('input', { type: 'password', autocomplete: 'off', maxlength: 500, placeholder: 'github_pat_…', 'aria-label': 'GitHub 只读令牌', 'data-e2e': 'token-input' }) as HTMLInputElement;
+  // 框里的字重画时带过去（只在这一页的输入框里，不进日志、不回宿主），点了存就清掉
+  const input = h('input', { type: 'password', autocomplete: 'off', maxlength: 500, placeholder: 'github_pat_…', 'aria-label': 'GitHub 只读令牌', 'data-keep': keep(id, 'token'), 'data-e2e': 'token-input' }) as HTMLInputElement;
   const save = () => {
     const token = input.value.trim();
     input.value = '';
-    if (token) void configure({ token })();
+    if (token) void saveToken(token);
   };
   const box = h('span', { class: 'steward-token' }, input, h('button', { type: 'button', 'data-e2e': 'token-save', onclick: save }, '存进系统凭据库'));
   const perms = h('div', { class: 'hint' }, '公开仓库不用填。私有仓库：在 GitHub 上建一个只读令牌，只给这个仓库，权限 Issues 只读、Pull requests 只读、Actions 只读。');
   const result = noteLine(id, 'token');
   if (!view.hasToken) return row('令牌', box, perms, result);
-  const swap = h('details', { class: 'steward-swap' }, h('summary', { 'data-e2e': 'token-swap' }, '换一个'), box);
+  const swap = keepOpen(h('details', { class: 'steward-swap' }, h('summary', { 'data-e2e': 'token-swap' }, '换一个'), box) as HTMLDetailsElement, `${id}:swap`);
   return row('令牌', h('span', { 'data-e2e': 'token-saved' }, '令牌已存（系统凭据库），不显示原文。'), ' ', swap, h('button', { type: 'button', class: 'small-btn danger', 'data-e2e': 'token-remove', onclick: configure({ token: null }) }, '删掉令牌'), result);
 }
 
 /** 项目页上这三块要的数据；读不到的那块不画（不挡别的块）。 */
 export async function stewardData(workspaceId: string): Promise<{ steward: ProjectSteward | null; inspection: InspectionSettingsView | null }> {
   const [steward, inspection] = await Promise.all([call('steward.project', { workspaceId }).catch(() => null), call('inspection.view', { workspaceId }).catch(() => null)]);
-  return { steward, inspection };
+  return { steward: steward && (await withOlderPages(workspaceId, steward)), inspection };
+}
+
+/** 他往下翻过几页，重画时就接着取几页（每页用上一页给的记号，新来的条目挤到前面也接得上），接到近况后面。 */
+async function withOlderPages(workspaceId: string, data: ProjectSteward): Promise<ProjectSteward> {
+  const pages = olderPages?.workspaceId === workspaceId ? olderPages.count : 0;
+  let recent = data.recent;
+  for (let i = 0; i < pages && recent.next; i++) {
+    const older = await call('steward.project', { workspaceId, before: recent.next }).catch(() => null);
+    if (!older) break;
+    recent = { ...older.recent, items: [...recent.items, ...older.recent.items] };
+  }
+  return recent === data.recent ? data : { ...data, recent };
 }
 
