@@ -2,7 +2,7 @@
  * P5-12 M1 项目记忆（离线，假进程）：队列、离线时先写再改或删、重放不把旧内容写回来、没清干净重试、清项目、W2。
  * 垫片用 apps/desktop/memory/fake-memshim.mjs（和 memshim.py 同一套协议，数据落文件），由真的 MemoryHost 看管。
  */
-import { readFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,11 +39,11 @@ class Switchable implements MemoryEnginePort {
   stop = () => this.host.stop();
 }
 
-async function setup() {
+async function setup(fakeArgs: string[] = []) {
   store = await openStore(':memory:');
   const db = store;
   const root = mkdtempSync(join(tmpdir(), 'paldock-memsvc-'));
-  const host = new MemoryHost({ launch: { file: process.execPath, args: [FAKE], env: { PATH: process.env.PATH } }, root });
+  const host = new MemoryHost({ launch: { file: process.execPath, args: [FAKE, ...fakeArgs], env: { PATH: process.env.PATH } }, root });
   const engine = new Switchable(host);
   cleanups.push(async () => {
     await host.stop();
@@ -57,7 +57,9 @@ async function setup() {
     return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')).items as { mem_id: string; text: string; state: string }[]) : [];
   };
   const own = { source: 'own_words' as const, channel: 'desk' as const };
-  return { db, ws, service, engine, upstream, own, root };
+  /** 按字节：数据目录里所有文件都不含这段字。 */
+  const bytesFree = (text: string) => readdirSync(root, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).every((e) => !readFileSync(join(e.parentPath, e.name)).includes(Buffer.from(text)));
+  return { db, ws, service, engine, upstream, own, root, host, bytesFree };
 }
 
 const texts = (r: Awaited<ReturnType<MemoryService['recall']>>) => ('items' in r ? r.items.map((i) => i.text) : r);
@@ -214,5 +216,42 @@ describe('项目记忆：没清干净、清项目、用不了', () => {
     expect(() => service.remember('ws-old', '一句', own)).toThrow('这个项目用不了记忆');
     const personal = db.tasks.ensurePersonalSpace('D:/data/personal').id;
     expect(() => service.remember(personal, '一句', own)).toThrow(/个人空间不建/);
+  });
+});
+
+/** 等看管那边退避结束（真实时间，最多 3 秒）。 */
+async function afterBackoff(host: MemoryHost): Promise<void> {
+  for (const end = Date.now() + 3_000; host.state().state === 'backoff'; ) {
+    if (Date.now() > end) throw new Error('退避一直没结束');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+describe('项目记忆：写进去了、回话丢了（监督 12-22）', () => {
+  it('没有忘掉：恢复后拿同一个 op_id 重写，上游只有一条', async () => {
+    const { service, ws, upstream, own, host, db } = await setup(['--die-after', 'remember']);
+    const a = service.remember(ws, '支付回调的超时是 30 秒', own);
+    expect(await service.drain(ws)).toBe(false);
+    await afterBackoff(host);
+    expect(await service.drain(ws)).toBe(true);
+    expect(upstream().map((i) => i.mem_id)).toEqual([a.id]);
+    expect(db.memory.getItem(a.id)?.status).toBe('active');
+  });
+
+  it('写入在路上时忘掉：按可能写进去了处理，恢复后到垫片真删，上游和文件里都没有', async () => {
+    const { service, ws, upstream, own, host, db, bytesFree } = await setup(['--die-after', 'remember']);
+    const a = service.remember(ws, '客户的测试环境在三号机房', own);
+    service.forget(ws, [a.id], 'user');
+    expect(await service.drain(ws)).toBe(false);
+    // 写入提交了、回话丢了：本地不作废了事，留着等垫片
+    expect(upstream().map((i) => i.mem_id)).toEqual([a.id]);
+    expect(db.memory.getItem(a.id)?.status).toBe('unclean');
+    expect(bytesFree('客户的测试环境在三号机房')).toBe(false); // 对照：按字节查得出来
+    await afterBackoff(host);
+    expect(await service.drain(ws)).toBe(true);
+    expect(upstream()).toEqual([]);
+    expect(bytesFree('客户的测试环境在三号机房')).toBe(true);
+    expect(db.memory.getItem(a.id)).toBeUndefined();
+    expect(db.memory.uncleanTombstones()).toEqual([]);
   });
 });

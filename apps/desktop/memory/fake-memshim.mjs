@@ -2,7 +2,8 @@
 // 项目记忆的假进程（P5-12，监督审 V10）：说和 memshim.py 同一套协议，云端和日常 CI 用它，不碰 Python 和 octop-memory。
 // 数据落在 <root>/proj-<项目 ID>.json（杀掉重启后还在）；查法照垫片：两字词，按原文数共有词筛。
 // 真删、按字节核对这些只对真包有意义：这里 forget 直接删，回 route purge（留着的正当含有时回 rebuild_shared，和垫片一样）。
-//   node fake-memshim.mjs --root <数据目录>
+//   node fake-memshim.mjs --root <数据目录> [--die-after <方法>]
+// --die-after：只给测试用，这个方法第一次落盘以后、回话之前进程退出（模拟「写进去了，回话丢了」），只死一次（<root>/died 记着）。
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -17,6 +18,7 @@ const WORD = /[A-Za-z0-9][A-Za-z0-9_-]*/g;
 
 const args = process.argv.slice(2);
 const root = args[args.indexOf('--root') + 1];
+const dieAfter = args.includes('--die-after') ? args[args.indexOf('--die-after') + 1] : null;
 mkdirSync(join(root, 'tmp'), { recursive: true });
 
 class Refused extends Error {
@@ -64,10 +66,15 @@ function load(project) {
   if (!cache.has(project)) cache.set(project, existsSync(fileOf(project)) ? JSON.parse(readFileSync(fileOf(project), 'utf8')) : { items: [], applied: {} });
   return cache.get(project);
 }
+let current = null;
 function save(project, db) {
   const tmp = `${fileOf(project)}.new`;
   writeFileSync(tmp, JSON.stringify(db));
   renameSync(tmp, fileOf(project));
+  if (current === dieAfter && !existsSync(join(root, 'died'))) {
+    writeFileSync(join(root, 'died'), '');
+    process.exit(1);
+  }
 }
 const projectOf = (p) => param(p, 'project', PROJECT_ID);
 
@@ -174,6 +181,7 @@ function answer(line) {
     if (!req || typeof req !== 'object' || !Object.hasOwn(METHODS, req.method)) throw new Refused('bad_request', '没有这个方法');
     const params = req.params ?? {};
     if (typeof params !== 'object' || Array.isArray(params)) throw new Refused('bad_request', 'params 不对');
+    current = req.method;
     return { id: req.id, result: METHODS[req.method](params) };
   } catch (error) {
     return { id: req?.id ?? null, error: { code: error instanceof Refused ? error.code : 'internal', message: error instanceof Refused ? error.message : `${error.name}: ${error.message}` } };

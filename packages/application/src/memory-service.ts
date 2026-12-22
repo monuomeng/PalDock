@@ -58,7 +58,10 @@ export class MemoryService {
   private readonly draining = new Map<string, Promise<boolean>>();
   /** 正在交给垫片的那一步：忘掉时先不作废它（可能已经写进去了）。 */
   private readonly inFlight = new Map<string, number>();
-  /** 忘掉时正在交给垫片的写入：这一步没写成（垫片用不了）就作废，写成了由后面那步忘掉去删。 */
+  /**
+   * 忘掉时正在交给垫片的写入（监督 12-22）：写成了由后面那步忘掉去真删；垫片明确没写（用不了）就作废；
+   * 结果不知道（超时被杀、进程崩）按可能写进去了处理：不再重写，后面那步忘掉一定到垫片，以垫片列出来的为准。
+   */
   private readonly dropIfUnwritten = new Set<number>();
   private lastUncleanRetry = 0;
 
@@ -196,11 +199,18 @@ export class MemoryService {
   }
 
   private async applyForget(op: MemoryOpRecord, ids: readonly string[]): Promise<boolean> {
-    // 还没写进去的（写入已经作废）不用交给垫片
-    const written = ids.filter((id) => {
+    // 写没写进去以垫片列出来的为准；只有这几条全都确实没写过（还是 pending：写入在本地作废了）才不问垫片
+    const maybe = ids.some((id) => {
       const item = this.store.memory.getItem(id);
       return item !== undefined && item.status !== 'pending';
     });
+    let written: string[] = [];
+    if (maybe) {
+      const listed = await this.deps.engine.call('list', { project: op.workspaceId });
+      if (!listed.ok) return this.failed(op, listed.code);
+      const upstream = new Set(((listed.result.items as { mem_id: string }[]) ?? []).map((i) => i.mem_id));
+      written = ids.filter((id) => upstream.has(id));
+    }
     if (written.length === 0) return this.finish(op, 'done', this.store.memory.removeItems(ids, true));
     const reply = await this.deps.engine.call('forget', { project: op.workspaceId, op_id: op.opId, mem_ids: written }, FORGET_MS);
     if (!reply.ok && TRANSIENT.has(reply.code)) return this.failed(op, reply.code);
@@ -220,7 +230,14 @@ export class MemoryService {
 
   private failed(op: MemoryOpRecord, code: string): boolean {
     if (this.dropIfUnwritten.delete(op.seq)) {
-      this.deps.publish(this.dropped(op));
+      // unavailable 是看管那边没发出去就回的：确实没写。别的（timeout、crashed）不知道写没写，被顶掉的那条也不动
+      if (code === 'unavailable') {
+        this.deps.publish(this.dropped(op));
+      } else {
+        // 标 unclean（本来就要忘、可能还在库里）：后面那步忘掉看到它不是 pending，一定去问垫片
+        this.store.memory.finishOp(op.seq, 'dropped');
+        this.deps.publish(this.store.memory.setStatus(op.memoryId, 'unclean').events);
+      }
       return true;
     }
     this.store.memory.failOp(op.seq, code);
