@@ -19,8 +19,15 @@ export function startShim({ rtDir, root, env, script = 'memshim.py', flags = ['-
   child.stdout.on('data', (d) => {
     buf += d;
     for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
-      const msg = JSON.parse(buf.slice(0, i));
+      const line = buf.slice(0, i);
       buf = buf.slice(i + 1);
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        stderr += `[stdout 不是 JSON] ${line.slice(0, 200)}\n`;
+        continue;
+      }
       waiting.get(msg.id)?.(msg);
       waiting.delete(msg.id);
     }
@@ -37,9 +44,11 @@ export function startShim({ rtDir, root, env, script = 'memshim.py', flags = ['-
     new Promise((resolve) => {
       const n = ++id;
       const t = Date.now();
+      // 到点没回：杀掉进程（后面的请求马上回「进程已退出」，不再一个个干等），记下等的是哪个方法
       const timer = setTimeout(() => {
         waiting.delete(n);
-        resolve({ error: { code: 'timeout', message: `${method} 超过 ${timeoutMs} 毫秒` }, ms: Date.now() - t });
+        child.kill('SIGKILL');
+        resolve({ error: { code: 'timeout', message: `${method} 超过 ${timeoutMs} 毫秒没回，已杀掉进程` }, ms: Date.now() - t });
       }, timeoutMs);
       waiting.set(n, (msg) => {
         clearTimeout(timer);

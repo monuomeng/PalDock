@@ -1,8 +1,11 @@
-import { readFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { checkFile, pinProblems, pthContent, sha256, treeDigest } from '../../scripts/memory/runtime-plan.mjs';
 import { filler, retrievalKind } from '../../scripts/memory/retrieval-plan.mjs';
 import { ids, PROTOCOL_CASES } from '../../scripts/memory/protocol-cases.mjs';
+import { startShim } from '../../scripts/memory/shim-client.mjs';
 
 const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 const pins = JSON.parse(read('scripts/memory/pins.json'));
@@ -96,3 +99,25 @@ describe('垫片和 workflow 的硬规矩（监督审 V1、V23）', () => {
     expect(wf.indexOf('assemble-runtime.mjs')).toBeLessThan(wf.indexOf('runner-checks.mjs'));
   });
 });
+
+describe('runner 检查里的等待都有上限（R1）', () => {
+  // 「python.exe」换成一个只读不回的 shell 脚本：模拟垫片卡住
+  it.skipIf(process.platform === 'win32')('请求到点没回：杀掉进程，回 timeout 并写明等的方法；之后的请求马上回「进程已退出」', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'memrt-hang-'));
+    try {
+      writeFileSync(join(dir, 'python.exe'), '#!/bin/sh\nexec cat > /dev/null\n');
+      chmodSync(join(dir, 'python.exe'), 0o755);
+      const s = startShim({ rtDir: dir, root: dir, env: { PATH: process.env.PATH ?? '' }, timeoutMs: 300 });
+      const first = await s.send('probe');
+      expect(first.error).toMatchObject({ code: 'timeout' });
+      expect(first.error.message).toContain('probe');
+      expect(await s.exited).toMatchObject({ signal: 'SIGKILL' });
+      const t = Date.now();
+      expect((await s.send('list', { project: 'x' })).error).toMatchObject({ code: 'exited' });
+      expect(Date.now() - t).toBeLessThan(200);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
