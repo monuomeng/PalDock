@@ -1,4 +1,4 @@
-import type { ProjectStageValue, WatchRuleKind } from './inspection.js';
+import type { InspectionWatch, ProjectStageValue, WatchRuleKind } from './inspection.js';
 
 /**
  * P5 第三片项目管家：看板、项目页「近况」「等跟进」「关注规则」给界面的数据（宿主拼好，界面照着画）。
@@ -135,4 +135,28 @@ export interface ProjectSteward extends StewardHead {
   waiting: WaitingItem[];
   recent: RecentPage;
   rules: RuleView[];
+}
+
+/** 项目页「巡检」块的设置（P5 第三片接线）：令牌只说有没有，名字和令牌都不给。 */
+export interface InspectionSettingsView {
+  workspaceId: string;
+  /** 接过巡检（打开过，成没成都算）。 */
+  connected: boolean;
+  enabled: boolean;
+  /** owner/repo；没接过为空。 */
+  repo: string | null;
+  defaultBranch: string | null;
+  branches: string[];
+  watch: InspectionWatch;
+  login: string | null;
+  hasToken: boolean;
+  /** 现在多久查一次（分钟）；没打开为空。 */
+  intervalMinutes: number | null;
+}
+
+/** 「交给助手看看」的回执：唤醒的是哪个对话（点了跳过去）。 */
+export interface HandOverResult {
+  ok: boolean;
+  text: string;
+  sessionId: string | null;
 }

@@ -26,6 +26,7 @@ import type { HostedProcessView } from './hosted.js';
 import { TODO_ACTIONS, type PersonalDataExport, type TodoBoard, type TodoOfProject, type TodoOfTask } from './todos.js';
 import { PREFERENCE_PAGE_ACTIONS, type PreferencePage } from './preferences.js';
 import { MEMORY_KINDS, type MemoryPage } from './memory.js';
+import type { HandOverResult, InspectionSettingsView, ProjectSteward, StewardBoard } from './steward.js';
 
 /** 使用者档案的长度上限（每个新会话都带上）。按 UTF-16 码元算，汉字一个算一个。 */
 export const PROFILE_MAX_CHARS = 4000;
@@ -186,6 +187,42 @@ export const CommandArgs = {
   'memory.clear': z.object({ workspaceId: Id, confirmName: z.string().min(1).max(200) }),
   /** 记忆进程停了以后「再试一次」。 */
   'memory.retry': z.object({}),
+  // ---- 项目管家（P5 第三片）：只接桌面，没有 MCP 工具、没有渠道命令；返回带外部标题的只给界面 ----
+  'steward.board': z.object({}),
+  /** 项目页「近况」：before 是上一页的 next（「时刻|键」），limit 1 到 50。 */
+  'steward.project': z.object({ workspaceId: Id, before: z.string().min(1).max(200).optional(), limit: z.number().int().min(1).max(50).optional() }),
+  'steward.setStage': z.object({ workspaceId: Id, stage: z.enum(['iterating', 'pre_release', 'released']) }),
+  /** 名字 1 到 120 字、日期 YYYY-MM-DD；两个都空 = 清掉（其余由服务核）。 */
+  'steward.setMilestone': z.object({ workspaceId: Id, title: z.string().max(120, '里程碑名字最多 120 字').nullable(), on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable() }),
+  'steward.acknowledge': z.object({ hitId: Id }),
+  /** 「记成待办」：来源固定记桌面。 */
+  'steward.hitToTodo': z.object({ hitId: Id }),
+  /** 「交给助手看看」：没给对话就用这个项目第一个主对话。 */
+  'steward.handOver': z.object({ hitId: Id, sessionId: Id.optional() }),
+  /** 项目页「关注规则」加一条：来源固定记项目页。标签只给 label 那一类，1 到 120 字。 */
+  'steward.ruleAdd': z
+    .object({ workspaceId: Id, kind: z.enum(['local_check', 'actions', 'new_issue', 'assigned', 'label']), label: z.string().trim().min(1, '标签是空的').max(120, '标签最多 120 字').optional() })
+    .refine((v) => (v.kind === 'label') === (v.label !== undefined), { message: '只有「带标签」那一类要写标签' }),
+  'steward.rulePause': z.object({ ruleId: Id, paused: z.boolean() }),
+  'steward.ruleRemove': z.object({ ruleId: Id }),
+  'inspection.view': z.object({ workspaceId: Id }),
+  /** 打开巡检；login 是他的 GitHub 用户名（「指派给我」用）。 */
+  'inspection.enable': z.object({ workspaceId: Id, login: z.string().trim().max(100).nullable().optional() }),
+  'inspection.disable': z.object({ workspaceId: Id }),
+  /**
+   * 改看什么。token：写进系统凭据库（只进进程内存和凭据库，不进库、日志、返回），null = 删掉令牌改成不带令牌查。
+   * 「有命中：建任务」这一版不接，没有这个参数。
+   */
+  'inspection.configure': z.object({
+    workspaceId: Id,
+    branches: z.array(z.string().min(1).max(100)).max(3).optional(),
+    watch: z
+      .object({ issues: z.boolean(), prs: z.boolean(), assigned: z.boolean(), actions: z.boolean(), urgentLabels: z.array(z.string().trim().min(1).max(120)).max(20) })
+      .optional(),
+    login: z.string().trim().max(100).nullable().optional(),
+    token: z.string().trim().min(1).max(500).nullable().optional(),
+  }),
+  'inspection.checkNow': z.object({ workspaceId: Id }),
   /** 偏好页（P5-04）：filter = all / personal / 项目的工作区编号。 */
   'pref.page': z.object({ filter: z.string().min(1).max(100) }),
   /** 偏好页上你本人点的：暂停、恢复、删、候选确认 / 不要、私事「所有项目也用」。 */
@@ -456,6 +493,21 @@ export interface CommandResults {
   'memory.candidate': { receipt: string };
   'memory.clear': { receipt: string };
   'memory.retry': { receipt: string };
+  'steward.board': StewardBoard;
+  'steward.project': ProjectSteward | null;
+  'steward.setStage': { ok: boolean; text: string };
+  'steward.setMilestone': { ok: boolean; text: string };
+  'steward.acknowledge': { ok: boolean; text: string };
+  'steward.hitToTodo': { ok: boolean; text: string };
+  'steward.handOver': HandOverResult;
+  'steward.ruleAdd': { ok: boolean; text: string };
+  'steward.rulePause': { ok: boolean; text: string };
+  'steward.ruleRemove': { ok: boolean; text: string };
+  'inspection.view': InspectionSettingsView;
+  'inspection.enable': { ok: boolean; text: string };
+  'inspection.disable': { ok: boolean; text: string };
+  'inspection.configure': { ok: boolean; text: string };
+  'inspection.checkNow': { text: string };
   'pref.page': PreferencePage;
   'pref.act': { receipt: string };
   'pref.edit': { receipt: string };

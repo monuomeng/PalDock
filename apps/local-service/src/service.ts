@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, PreferenceService, MemoryService, ExternalMcpService, IntegrationService, KickoffService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, PreferenceService, MemoryService, ExternalMcpService, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -26,6 +26,7 @@ import { CodexAdapter } from '@paldock/runtime-codex';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { createAdapter, systemCredentials } from './channels.js';
 import { createHandlers, type Handlers } from './commands.js';
+import { GithubTokens, stewardHandlers } from './steward-commands.js';
 import { memoryLaunch } from './memory-launch.js';
 import { SERVICE_VERSION } from './version.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
@@ -71,6 +72,8 @@ export interface ServiceOptions {
   memoryFake?: boolean;
   /** 外部渠道的适配器工厂、凭据库与默认值；缺省为飞书/Telegram 适配器与系统凭据库（测试注入假的）。 */
   channels?: { createAdapter?: AdapterFactory; credentials?: CredentialPort; limits?: Partial<P2Limits> };
+  /** 巡检读 GitHub 用的 fetch（测试注入假的）；缺省用全局 fetch，只在他打开了巡检的项目上发请求。 */
+  githubFetch?: GithubFetch;
 }
 
 type Outcome = { value: unknown } | { error: { code: ErrorCode; message: string } };
@@ -174,6 +177,8 @@ export class LocalService {
   private memory!: MemoryService;
   private memoryHost!: MemoryHost;
   private stopper!: StopService;
+  private inspection!: InspectionService;
+  private steward!: StewardService;
 
   private constructor(
     private readonly store: Store,
@@ -225,6 +230,7 @@ export class LocalService {
         service.userActions?.onEvents(events);
         service.mentions?.onEvents(events);
         service.requirementReview?.onEvents(events);
+        service.steward?.onEvents(events);
         revokeOnTaskEnd(store, events);
         if (events.some((e) => e.type === 'process.changed' && e.payload.kind === 'job')) service.reportJobs(options.onJobs);
       };
@@ -310,6 +316,21 @@ export class LocalService {
         toConversation: (conversationId, card, subject) => service.channels.toConversation(conversationId, card, subject),
       });
       service.preferences = new PreferenceService({ store, publish, log, personalCleared: () => service.delivery?.forgetHolds(), memory: () => service.memory });
+      // 项目管家（P5 第三片）：定时巡检默认关，按项目他自己打开才连 api.github.com；令牌只放进程内存；
+      // 命中、巡检出事、本地检查规则叫的交给投递（两档：叫你 / 告诉你），交给投递的话都是宿主写的
+      const tokens = new GithubTokens(options.channels?.credentials ?? systemCredentials);
+      const enabling = new Set<string>();
+      service.inspection = new InspectionService({
+        store,
+        reader: new GithubReader(options.githubFetch ? { fetch: options.githubFetch } : {}),
+        token: (name) => tokens.read(name),
+        lastCommit: (rootPath) => service.steward.headCommit(rootPath),
+        onHits: (workspaceId, hits) => service.steward.hitsFound(workspaceId, hits),
+        // 打开巡检那一次的出事不另说：回执已经说了
+        onTrouble: (workspaceId, kind, reason) => void (enabling.has(workspaceId) || service.steward.inspectionTrouble(workspaceId, kind, reason)),
+        log,
+      });
+      service.steward = new StewardService({ store, inspection: service.inspection, publish, log, delivery: () => service.delivery });
       // 项目记忆（P5-12）：垫片用到时才起；队列启动时接着走，每小时看一次（没清干净的一天重试一次）
       service.memoryHost = new MemoryHost({ launch: memoryLaunch({ platform: process.platform, runtimeDir: options.memoryRuntimeDir ?? null, fake: options.memoryFake === true }), root: join(dataRoot, 'memory'), log });
       service.memory = new MemoryService({ store, engine: service.memoryHost, publish, log });
@@ -332,7 +353,10 @@ export class LocalService {
           const confirm = planConfirm.intercept(sessionId, text, source, by);
           if (confirm.handled) return confirm;
           const todo = service.todos.intercept(sessionId, text, source, by, taskId, messageId);
-          return todo.handled ? todo : service.preferences.intercept(sessionId, text, source, by, taskId, messageId);
+          if (todo.handled) return todo;
+          const preference = service.preferences.intercept(sessionId, text, source, by, taskId, messageId);
+          // 「替我盯着…」五句（P5 第三片）接在偏好后面；没认出来的照旧交给协调助手
+          return preference.handled ? preference : service.steward.intercept(sessionId, text, source, by, taskId, messageId);
         },
         ...(options.coordinatorLimits ? { limits: options.coordinatorLimits } : {}),
       });
@@ -402,6 +426,7 @@ export class LocalService {
         delivery: () => service.delivery,
         stop: () => service.stopper,
         hosted: () => service.hosted,
+        steward: () => service.steward,
         supervisor: service.supervisor,
         ...(options.channels?.limits ? { limits: options.channels.limits } : {}),
       });
@@ -415,6 +440,7 @@ export class LocalService {
         sessionOfTask: (taskId) => service.coordinator.sessionOfTask(taskId),
         toPhone: (card, subject) => service.channels.toPhone(card, subject),
         toOnePhone: (card, subject, origin) => service.channels.toOnePhone(card, subject, origin),
+        toWatchPhone: (build, subject) => service.channels.toWatchPhone(build, subject),
         pruneCandidates: () => service.preferences.pruneCandidates(),
       });
       const agents = new AgentService({ store, runtimes, publish });
@@ -434,14 +460,15 @@ export class LocalService {
       // 外部客户端用 PalDock 自己的可执行文件（Electron 以 Node 模式）运行对外服务，不要求另装 Node
       const launch = { command: process.execPath, args: [externalBridgePath()], env: { ...nodeRuntimeEnv(process.execPath), PALDOCK_DATA_ROOT: dataRoot } };
       service.external = new ExternalMcpService({ store, coordinator: service.coordinator, tasks, launch: () => launch });
-      service.handlers = createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, cleanup, service.hosted, service.outputs, service.mentions, service.requirementReview, service.todos, service.preferences, service.memory, {
+      const steward = stewardHandlers({ store, steward: service.steward, inspection: service.inspection, coordinator: service.coordinator, tokens, enabling });
+      service.handlers = { ...steward, ...createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, cleanup, service.hosted, service.outputs, service.mentions, service.requirementReview, service.todos, service.preferences, service.memory, {
         version: SERVICE_VERSION,
         dbVersion: store.migration.to,
         startedAt: new Date().toISOString(),
         interruptedRuns,
         runtime: Object.keys(runtimes).join(', '),
         dataRoot,
-      });
+      }) };
       // 一个代码项目都没有时先给个人空间备好对话：桌宠和渠道有地方说话（有项目的老用户不动，桌宠落点不变）
       if (!store.tasks.listWorkspaces().some((w) => w.kind === 'project')) service.coordinator.sessions(personal.id);
       service.supervisor.start();
@@ -450,6 +477,7 @@ export class LocalService {
       service.channels.start();
       service.delivery.start();
       service.todos.start();
+      service.inspection.start();
       const memoryTick = () => void service.memory.tick().catch((error) => log(`memory tick failed: ${(error as Error).message}`));
       memoryTick();
       setInterval(memoryTick, 60 * 60 * 1000).unref();
@@ -658,8 +686,10 @@ export class LocalService {
     await Promise.all([this.hosted.shutdown(), this.supervisor.stop()]);
     // 项目记忆：队列先停（不再碰库），再关垫片，等手上那一步落完库（队列里没做的下次启动接着做）
     const memoryIdle = this.memory?.stop();
+    // 巡检：不再排新的，等手上那一次查完落库（最多 10 秒），和记忆一起
+    const inspectionIdle = this.inspection?.stop();
     await this.memoryHost?.stop();
-    await memoryIdle;
+    await Promise.all([memoryIdle, inspectionIdle]);
     await this.integration.idle();
     // 改要求登记后还在算的三类差异（AU-10）：等它写完再关库
     await Promise.all(this.mentions?.diffsPending ?? []);

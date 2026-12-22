@@ -13,6 +13,9 @@ export type Handlers = {
 
 export type ServiceInfo = CommandResultOf<'service.status'>;
 
+/** 项目管家的命令另在 steward-commands.ts。 */
+export type StewardCommand = Extract<CommandName, `steward.${string}` | `inspection.${string}`>;
+
 /** 命令 → 用例的映射。每个处理函数只做参数到用例调用的转换，不含业务规则。 */
 export function createHandlers(
   store: Store,
@@ -21,7 +24,7 @@ export function createHandlers(
   integration: IntegrationService,
   coordinator: CoordinatorService,
   recovery: RecoveryService,
-  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, todos: TodoService, preferences: PreferenceService, memory: MemoryService, info: ServiceInfo): Handlers {
+  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, todos: TodoService, preferences: PreferenceService, memory: MemoryService, info: ServiceInfo): Omit<Handlers, StewardCommand> {
   return {
     'service.status': () => info,
     'service.diagnostics': () => diagnostics(info.dataRoot),
