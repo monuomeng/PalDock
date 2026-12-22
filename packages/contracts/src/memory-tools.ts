@@ -44,8 +44,6 @@ export type MemoryToolArgs<N extends MemoryToolName> = z.infer<(typeof MEMORY_TO
 export const isMemoryTool = (name: string): name is MemoryToolName => Object.hasOwn(MEMORY_TOOLS, name);
 /** 成员只有这一个。 */
 export const MEMBER_MEMORY_TOOLS: readonly MemoryToolName[] = ['memory_recall'];
-/** 写的三个：主对话那一轮里调过它们，不影响「到这次为止只用过 PalDock 自己的工具」（查的那个会读到资料，算）。 */
-export const MEMORY_WRITE_TOOLS: readonly MemoryToolName[] = ['memory_remember', 'memory_correct', 'memory_forget'];
 
 export function memoryToolDefinitions(names: readonly MemoryToolName[] = Object.keys(MEMORY_TOOLS) as MemoryToolName[]): McpToolDefinition[] {
   return names.map((name) => ({ name, description: MEMORY_TOOLS[name].description, inputSchema: z.toJSONSchema(MEMORY_TOOLS[name].args, { io: 'input' }) as Record<string, unknown> }));

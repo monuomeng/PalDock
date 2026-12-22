@@ -8,7 +8,6 @@ import {
   isMemoryTool,
   MEMBER_MEMORY_TOOLS,
   MEMORY_TOOLS,
-  MEMORY_WRITE_TOOLS,
   memoryToolDefinitions,
   type MemoryToolArgs,
   type MemoryToolName,
@@ -318,7 +317,8 @@ export class McpGateway {
   /**
    * 偏好工具那一轮（P5-04）：协调助手在主对话里正在跑的那一轮（不是代批席位、不是协调代判），接着项目群的对话不算。
    * 个人空间的那一轮三个工具都有，项目里的只有 pref_save。
-   * before：这一轮在这次调用之前调过的 PalDock 工具；调过待办、偏好以外的（会读到任务输出）同用过执行器自己的工具一样算。
+   * before：这一轮在这次调用之前调过的 PalDock 工具；调过待办、偏好、记忆以外的（会读到任务输出）同用过执行器自己的工具一样算。
+   * memory_recall 也算自己的工具（监督审 f4387e6 R1）：它查到的字每一轮都在「项目记忆」那一层里，拦它挡不住什么，反倒让「先查编号再改口、再忘」都不生效。
    */
   private preferenceRound(caller: McpCaller, before: ReadonlySet<string> = new Set()): PreferenceRound | undefined {
     const coordinator = this.deps.coordinator?.();
@@ -330,7 +330,7 @@ export class McpGateway {
       workspaceId: chat.session.workspaceId,
       personal: isPersonalSpace(this.deps.store, chat.session.workspaceId),
       ownWords: coordinator.ownWordsMessage(caller.runId),
-      onlyPaldockTools: (this.deps.onlyPaldockTools?.(caller.runId) ?? false) && [...before].every((t) => isPreferenceTool(t) || isPersonalTool(t) || (MEMORY_WRITE_TOOLS as readonly string[]).includes(t)),
+      onlyPaldockTools: (this.deps.onlyPaldockTools?.(caller.runId) ?? false) && [...before].every((t) => isPreferenceTool(t) || isPersonalTool(t) || isMemoryTool(t)),
     };
   }
 

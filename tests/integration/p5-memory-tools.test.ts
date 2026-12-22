@@ -274,6 +274,41 @@ describe('memory_correct / memory_forget', () => {
     run.reply('好');
   });
 
+  it('库比那一层大：先用 memory_recall 查到编号，再改口、再忘、再记都照本人那一轮生效（监督审 f4387e6 R1）', async () => {
+    await boot();
+    const { session, workspace } = project();
+    const subjects = ['订单模块', '支付服务', '用户中心', '报表页', '消息队列', '缓存层', '搜索接口', '登录页', '后台任务', '日志服务'];
+    for (let i = 0; i < 30; i += 1) memory.remember(workspace.id, `${subjects[i % 10]}的第 ${i + 1} 条约定：上线前要先在测试环境跑满一整天再发到正式环境`, { source: 'page' });
+    const target = memory.remember(workspace.id, '日志服务的日志保留 14 天', { source: 'page' });
+    await memory.drain(workspace.id);
+    coordinator.send(session.sessionId, '日志保留天数改成 30 天', 'say-1');
+    const run = await roundOf(0);
+    // 那一层列不全，叫助手用 memory_recall 查；助手照做
+    expect(run.request.prompt).toContain('条没列出，用 memory_recall 查。');
+    const found = (await run.call('memory_recall', { query: '日志保留几天' })) as { items: { id: string }[] };
+    expect(found.items.map((i) => i.id)).toContain(target.id);
+    const fixed = run.call('memory_correct', { id: target.id, text: '日志服务的日志保留 30 天', quote: '日志保留天数改成 30 天' }) as { applied: boolean; id: string };
+    expect(fixed.applied).toBe(true);
+    run.reply('好');
+    await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '第一轮结束');
+
+    coordinator.send(session.sessionId, '把日志保留天数那条忘掉', 'say-2');
+    const second = await roundOf(1);
+    const again = (await second.call('memory_recall', { query: '日志保留几天' })) as { items: { id: string }[] };
+    expect(again.items.map((i) => i.id)).toContain(fixed.id);
+    expect(await second.call('memory_forget', { ids: [fixed.id] })).toMatchObject({ applied: true });
+    expect(store.memory.getItem(fixed.id)).toBeUndefined();
+    second.reply('好');
+    await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '第二轮结束');
+
+    // 「记住…」开头的宿主自己认，不叫模型；这句交给协调助手
+    coordinator.send(session.sessionId, '以后发版都先跑冒烟测试，记一下', 'say-3');
+    const third = await roundOf(2);
+    await third.call('memory_recall', { query: '发版冒烟测试' });
+    expect(third.call('memory_remember', { text: '发版前先跑冒烟测试', quote: '发版都先跑冒烟测试' })).toMatchObject({ saved: 'active' });
+    third.reply('好');
+  });
+
   it('记忆进程停用时忘掉：回「记下要忘了」；恢复后清干净再补一句忘掉了', async () => {
     await boot();
     const { session, workspace } = project();
