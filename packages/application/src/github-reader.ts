@@ -196,9 +196,19 @@ export class GithubReader {
     try {
       return { response: await this.fetchImpl(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(this.timeoutMs) }) };
     } catch (error) {
-      const text = error instanceof Error ? (error.name === 'TimeoutError' ? '超时了' : error.message) : String(error);
-      return { reason: `连不上 GitHub：${redact(text).slice(0, 200)}` };
+      return { reason: this.unreachable(error) };
     }
+  }
+
+  /**
+   * 连不上时照实说是连不上 api.github.com（监督答复一第 4 条）：超时一句，别的带系统给的错误码（Node 的 fetch 把它放在 cause 里），
+   * 没有错误码才用报错原文（去掉令牌，截到 200 字）。
+   */
+  private unreachable(error: unknown): string {
+    if (error instanceof Error && error.name === 'TimeoutError') return `连不上 api.github.com：等了 ${Math.round(this.timeoutMs / 1000)} 秒没有回应。`;
+    const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
+    const why = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,39}$/.test(code) ? code : redact(error instanceof Error ? error.message : String(error)).slice(0, 200);
+    return `连不上 api.github.com（${why}）。`;
   }
 
   private rateOf(res: Response): Rate {

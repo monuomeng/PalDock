@@ -115,7 +115,11 @@ describe('GitHub 读取器（X3–X6）', () => {
     expect(r).toMatchObject({ ok: false, kind: 'failed', requests: 1 });
     expect(JSON.stringify(r)).not.toContain('ghp_abcdef');
     const slow = new GithubReader({ timeoutMs: 20, fetch: (_url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason))) });
-    expect(await slow.repo(REF, null)).toMatchObject({ ok: false, kind: 'failed', reason: '连不上 GitHub：超时了' });
+    expect(await slow.repo(REF, null)).toMatchObject({ ok: false, kind: 'failed', reason: '连不上 api.github.com：等了 0 秒没有回应。' });
+    // Node 的 fetch 连不上时报「fetch failed」，错误码在 cause 里
+    const refused = new GithubReader({ fetch: async () => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } })) });
+    expect(await refused.repo(REF, null)).toMatchObject({ ok: false, kind: 'failed', reason: '连不上 api.github.com（ENOTFOUND）。' });
+    expect(r).toMatchObject({ reason: expect.stringMatching(/^连不上 api\.github\.com（connect ECONNREFUSED /) });
   });
 
   it('响应体读到一半断了、一直不结束：回失败，次数照算，不卡住（监督审 Y6）', async () => {
