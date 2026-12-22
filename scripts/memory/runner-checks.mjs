@@ -129,9 +129,18 @@ try {
   const plain = flagsOf(py, ['-B', '-X', 'utf8']);
   console.log(`带 -I：${JSON.stringify({ flags: got.flags, pathCount: got.pathCount })}\n不带 -I：${JSON.stringify({ flags: plain.flags, pathCount: plain.pathCount, path: plain.path })}`);
   const e = envOf(got, rtDir);
-  const s = shimAt(freshRoot('probe'), { timeoutMs: 60_000 });
-  const probe = await s.send('probe');
-  await s.close();
+  // 起进程到第一次应答（监督审 f4387e6 R3：产品里等记忆封顶 5 秒，超过 1.5 秒要重定）：第一次是冷的，再起两次看热的；只记数，不算判据
+  const startupMs = [];
+  let probe;
+  for (let i = 0; i < 3; i += 1) {
+    const t0 = Date.now();
+    const s = shimAt(freshRoot(`probe-${i}`), { timeoutMs: 60_000 });
+    const reply = await s.send('probe');
+    startupMs.push(Date.now() - t0);
+    await s.close();
+    probe ??= reply;
+  }
+  console.log(`起进程到第一次应答：${startupMs.join(' / ')} 毫秒${startupMs.some((ms) => ms > 1500) ? '（有超过 1500 的，告诉监督）' : ''}`);
   // R4：嵌入版自带 ._pth，不带 -I 也可能是隔离的；真会出事的反例是去掉 ._pth、PYTHONPATH 指到目录外
   const copy = join(base, '数据', 'rt-no-pth');
   rmSync(copy, { recursive: true, force: true });
@@ -147,7 +156,7 @@ try {
   // 原来的反例（不带 -I、原样的运行时）只在不带 -I 时确实不隔离才要求拒绝
   const original = plain.flags.isolated === 0 ? await refusedWithout(rtDir, {}) : { skipped: '嵌入版不带 -I 时 sys.flags.isolated 也是 1，原来的反例不适用' };
   const ok = e.problems.length === 0 && probe.result?.isolation?.length === 0 && probe.result?.fts5 === true && pth.length > 0 && noPth.ok && (original.skipped !== undefined || original.ok);
-  section('环境判据', ok, { env: e, flags: { withI: got.flags, withoutI: plain.flags, noPth: noPthFlags.flags }, probe: probe.result ?? probe.error, noPth, original });
+  section('环境判据', ok, { startupMs, env: e, flags: { withI: got.flags, withoutI: plain.flags, noPth: noPthFlags.flags }, probe: probe.result ?? probe.error, noPth, original });
 } catch (error) {
   section('环境判据', false, { error: String(error?.stack ?? error) });
 }
