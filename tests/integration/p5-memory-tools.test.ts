@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ChannelNotifier, CoordinatorService, DeliveryService, ensurePersonalSpace, McpGateway, MemoryService, PlanService, PreferenceService, RunSupervisor, TaskGraphScheduler, TaskService, TodoService } from '@paldock/application';
 import { mcpToolsFor, type MainSessionRecord, type PersistentEvent, RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type ToolActivityKind } from '@paldock/contracts';
-import { MEMORY_LAYER_REPLACED, MEMORY_LAYER_TITLE, MEMORY_LAYER_UNREADABLE, P2_DEFAULTS, SECRET_RECEIPT } from '@paldock/domain';
+import { MEMORY_LAYER_REPLACED, MEMORY_LAYER_TITLE, MEMORY_LAYER_UNREADABLE, MEMORY_SECRET_RECEIPT, P2_DEFAULTS, SECRET_RECEIPT } from '@paldock/domain';
 import { MemoryHost } from '@paldock/platform';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -355,15 +355,15 @@ describe('宿主先认「记住…」（设计 Q1）', () => {
     coordinator.send(session.sessionId, '部署机怎么登录来着', 'say-2');
     const run = await roundOf(0);
     for (const text of ['部署机登录用 sk-live-51HabcdefghijklmnopQRST1234567890', '跳板机账号 ops 密 码 Qw3rty!9']) {
-      expect(() => run.call('memory_remember', { text, quote: '部署机怎么登录' }), text).toThrow(SECRET_RECEIPT);
+      expect(() => run.call('memory_remember', { text, quote: '部署机怎么登录' }), text).toThrow(MEMORY_SECRET_RECEIPT);
     }
     run.reply('好');
     await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '这一轮结束');
     expect(store.memory.candidatesOf(workspace.id)).toEqual([]);
     expect(systemOf(session.sessionId).join('\n')).not.toMatch(/sk-live|Qw3rty/);
-    expect(() => memory.pageAdd(workspace.id, '云账号 AKIAABCDEFGHIJKLMNOP')).toThrow(SECRET_RECEIPT);
+    expect(() => memory.pageAdd(workspace.id, '云账号 AKIAABCDEFGHIJKLMNOP')).toThrow(MEMORY_SECRET_RECEIPT);
     const plain = memory.remember(workspace.id, '部署机在机房二层', { source: 'page' });
-    expect(() => memory.pageCorrect(workspace.id, plain.id, '部署机登录用 sk-live-51HabcdefghijklmnopQRST1234567890')).toThrow(SECRET_RECEIPT);
+    expect(() => memory.pageCorrect(workspace.id, plain.id, '部署机登录用 sk-live-51HabcdefghijklmnopQRST1234567890')).toThrow(MEMORY_SECRET_RECEIPT);
     // 照记的句子照记
     expect(memory.pageAdd(workspace.id, '密码：见 1Password').receipt).toBe('记下了：密码：见 1Password。');
     expect(store.memory.itemsOf(workspace.id)).toHaveLength(2);
@@ -528,7 +528,7 @@ describe('忘掉、清除以后 PalDock 自己的库（监督审 f4387e6 R5）',
     memory.pageAdd(workspace.id, '商城后台决定用 SQLite');
     await memory.drain(workspace.id);
     (host as unknown as { missing: boolean }).missing = true;
-    await expect(memory.pageClear(workspace.id, workspace.name)).rejects.toThrow('项目记忆这会儿用不了，没有清；记忆进程恢复后再清');
+    await expect(memory.pageClear(workspace.id, workspace.name)).rejects.toThrow('项目记忆这会儿用不了，没有清。等它能用了再点一次。');
     expect(store.memory.itemsOf(workspace.id)).toHaveLength(1);
   });
 });

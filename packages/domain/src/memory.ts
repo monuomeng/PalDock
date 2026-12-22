@@ -14,6 +14,8 @@ export const MEMORY_RECALL_LIMIT = 5;
 /** 项目编号得是 ws_<UUID> 才能有记忆（垫片只认这个，库文件名就是它）；别的形态回一句明白话（监督审 W2）。 */
 const PROJECT_ID = /^ws_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const memoryProjectOk = (workspaceId: string): boolean => PROJECT_ID.test(workspaceId);
+/** 记忆这边拒收带密码、密钥值的话（偏好那边是 SECRET_RECEIPT；宿主先认走偏好那句，监督审 d18eaf1 B）。 */
+export const MEMORY_SECRET_RECEIPT = '密码、密钥这类不记在项目记忆里：记忆会原样发给助手，也会留在运行记录里。要用的时候当场给，或放进项目自己的配置。';
 export const MEMORY_PROJECT_REFUSED = '这个项目用不了记忆（项目编号是旧的写法），别的照常。';
 
 /** 正文的毛病，没毛病回 null。和垫片一致：非空、不超过 300 字、前后没空白、不带换行和控制字符。 */
