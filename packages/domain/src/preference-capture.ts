@@ -23,6 +23,10 @@ export interface PreferenceCapture {
   privateInProject: boolean;
   /** 文字里有推送、合并、放行、审批、权限、不用问这类词：照存，回执末尾加一句固定的话。 */
   touchesApproval: boolean;
+  /** 种类是按地方猜的（风格、项目规矩、私事的词一个都没命中）：项目里这一支改存项目记忆（P5-12 设计 Q1）。 */
+  guessed?: boolean;
+  /** 只因为「这个项目」被当成指代才认不出的：只给项目记忆那一支用，偏好照旧不认（监督审，设计 Q1 第 6 条）。 */
+  memoryOnly?: boolean;
 }
 
 const PREFIX = /^(记住|以后都|记一下我的习惯)([\s，,、：:]*)/;
@@ -147,15 +151,22 @@ function hasWhen(body: string, now: Date): boolean {
  * 认不准的交协调助手（监督审 f35801d E2、E11）：正文太短、只是指代、问话收尾、超过上限的都不认；
  * needsKnown：「记住」后面没分隔、「以后都…」这两种，正文还得命中风格、项目规矩、私事里已知的词。
  */
-function worthSaving(body: string, needsKnown: boolean): boolean {
+function worthSaving(body: string, needsKnown: boolean): 'yes' | 'memory_only' | 'no' {
   const length = [...body].length;
-  if (length < MIN_BODY || length > PREFERENCE_TEXT_MAX || ASKING.test(body)) return false;
+  if (length < MIN_BODY || length > PREFERENCE_TEXT_MAX || ASKING.test(body)) return 'no';
   const known = PERSONAL.test(body) || RULE.test(body) || STYLE.test(body);
-  return known || (!needsKnown && !REFERENCE.test(body));
+  if (known || (!needsKnown && !REFERENCE.test(body))) return 'yes';
+  // 「这个项目」在项目对话里没有歧义：去掉它就不算指代的，只给项目记忆那一支
+  return !needsKnown && !REFERENCE.test(body.replace(PROJECT_SELF, '')) ? 'memory_only' : 'no';
 }
+/** 项目对话里说的「这个项目 / 本项目」。 */
+const PROJECT_SELF = /这个项目|本项目/g;
 
-/** 一句话 → 要存的偏好；不是偏好的说法返回 null。 */
-export function capturePreference(raw: string, now: Date, place: PreferencePlace): PreferenceCapture | null {
+/**
+ * 一句话 → 要存的偏好；不是偏好的说法返回 null。
+ * forMemory：项目里接着项目记忆那一支（P5-12）时为真，多认「这个项目」被当成指代的那种（结果带 memoryOnly，偏好不用）。
+ */
+export function capturePreference(raw: string, now: Date, place: PreferencePlace, forMemory = false): PreferenceCapture | null {
   const said = oneLine(raw).replace(END, '');
   const prefixed = PREFIX.exec(said);
   const body = (prefixed ? said.slice(prefixed[0].length) : said).replace(END, '');
@@ -173,7 +184,8 @@ export function capturePreference(raw: string, now: Date, place: PreferencePlace
 
   if (!prefixed || NOTIFY_WORDS.test(body) || hasWhen(body, now)) return null;
   const needsKnown = (prefixed[1] === '记住' && prefixed[2] === '') || prefixed[1] === '以后都';
-  if (!worthSaving(body, needsKnown)) return null;
+  const worth = worthSaving(body, needsKnown);
+  if (worth === 'no' || (worth === 'memory_only' && !forMemory)) return null;
   const text = body;
   const kind = kindOf(body, place);
   const validity = VALIDITY.exec(body);
@@ -188,6 +200,8 @@ export function capturePreference(raw: string, now: Date, place: PreferencePlace
     validUntil: validity ? validUntilOf(validity[0], now) : null,
     privateInProject: kind === 'personal' && place === 'project',
     touchesApproval: APPROVAL_WORDS.test(body),
+    guessed: !(PERSONAL.test(body) || RULE.test(body) || STYLE.test(body)),
+    ...(worth === 'memory_only' ? { memoryOnly: true } : {}),
   };
 }
 

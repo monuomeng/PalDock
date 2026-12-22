@@ -308,7 +308,7 @@ export class LocalService {
         delivery: () => service.delivery,
         toConversation: (conversationId, card, subject) => service.channels.toConversation(conversationId, card, subject),
       });
-      service.preferences = new PreferenceService({ store, publish, log, personalCleared: () => service.delivery?.forgetHolds() });
+      service.preferences = new PreferenceService({ store, publish, log, personalCleared: () => service.delivery?.forgetHolds(), memory: () => service.memory });
       // 项目记忆（P5-12）：垫片用到时才起；队列启动时接着走，每小时看一次（没清干净的一天重试一次）
       service.memoryHost = new MemoryHost({ launch: memoryLaunch({ platform: process.platform, runtimeDir: options.memoryRuntimeDir ?? null, fake: options.memoryFake === true }), root: join(dataRoot, 'memory'), log });
       service.memory = new MemoryService({ store, engine: service.memoryHost, publish, log });

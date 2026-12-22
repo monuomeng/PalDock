@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ChannelNotifier, CoordinatorService, DeliveryService, ensurePersonalSpace, McpGateway, MemoryService, PlanService, PreferenceService, RunSupervisor, TaskGraphScheduler, TaskService, TodoService } from '@paldock/application';
 import { mcpToolsFor, type MainSessionRecord, type PersistentEvent, RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type ToolActivityKind } from '@paldock/contracts';
-import { P2_DEFAULTS } from '@paldock/domain';
+import { P2_DEFAULTS, SECRET_RECEIPT } from '@paldock/domain';
 import { MemoryHost } from '@paldock/platform';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -113,10 +113,10 @@ async function boot() {
   });
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   plans = new PlanService({ store, scheduler, publish });
-  preferences = new PreferenceService({ store, publish });
   memRoot = join(root, 'memory');
   host = new MemoryHost({ launch: { file: process.execPath, args: [FAKE], env: { PATH: process.env.PATH } }, root: memRoot });
   memory = new MemoryService({ store, engine: host, publish, log });
+  preferences = new PreferenceService({ store, publish, memory: () => memory });
   delivery = new DeliveryService({ store, publish, publishEphemeral: () => {}, log, presence: () => ({ uiRunning: true, locked: false, idle: false }), sessionOfTask: () => undefined, toPhone: () => false });
   // 宿主先认「记住…」（P5-04）；待办的宿主先认这里不接（这个文件测的是待办工具）
   coordinator = new CoordinatorService({ store, supervisor, publish, log, intercept: (...args) => preferences.intercept(...args) });
@@ -289,5 +289,36 @@ describe('memory_correct / memory_forget', () => {
     await memory.drain(workspace.id);
     expect(store.memory.getItem(a.id)).toBeUndefined();
     expect(systemOf(session.sessionId).at(-1)).toBe('忘掉了 1 条项目记忆（刚才记下要忘的，已经清干净）。');
+  });
+});
+
+describe('宿主先认「记住…」（设计 Q1）', () => {
+  it('项目里分不出种类的存项目记忆，零模型、宿主回执；「这个项目」不算指代；风格词照旧进偏好；密码照旧拒', async () => {
+    await boot();
+    const { session, workspace } = project();
+    coordinator.send(session.sessionId, '记住，商城后台决定用 SQLite，因为要离线运行', 'say-1');
+    await until(() => store.memory.itemsOf(workspace.id).length, (n) => n === 1, '记进项目记忆');
+    expect(systemOf(session.sessionId).at(-1)).toBe('记住了：商城后台决定用 SQLite，因为要离线运行（项目「商城后台」的记忆）。项目页「记忆」里能改或忘掉。');
+    expect(store.memory.itemsOf(workspace.id)[0]).toMatchObject({ kind: 'Decision', source: 'own_words', channel: 'desk', sessionId: session.sessionId });
+    coordinator.send(session.sessionId, '记住，这个项目用 SQLite', 'say-2');
+    await until(() => store.memory.itemsOf(workspace.id).length, (n) => n === 2, '「这个项目」也记');
+    coordinator.send(session.sessionId, '记住，汇报写短一点', 'say-3');
+    await until(() => store.preferences.all().length, (n) => n === 1, '风格词进偏好');
+    expect(store.preferences.all()[0]).toMatchObject({ scope: 'project', kind: 'style', text: '汇报写短一点' });
+    coordinator.send(session.sessionId, '记住，测试库的密码是 Abc12345', 'say-4');
+    await until(() => systemOf(session.sessionId).at(-1), (t) => t === SECRET_RECEIPT, '密码拒收');
+    expect(store.memory.itemsOf(workspace.id)).toHaveLength(2);
+    expect(runtime.runs).toHaveLength(0);
+    expect(await memory.recall(workspace.id, '商城后台用什么数据库')).toMatchObject({ items: [{ text: '商城后台决定用 SQLite，因为要离线运行' }] });
+  });
+
+  it('个人空间照旧进偏好，不建记忆', async () => {
+    await boot();
+    const space = store.tasks.listWorkspaces().find((w) => w.kind === 'personal')!;
+    const personal = (coordinator.sessions(space.id) as MainSessionRecord[])[0]!;
+    coordinator.send(personal.sessionId, '记住，商城后台决定用 SQLite', 'say-1');
+    await until(() => store.preferences.all().length, (n) => n === 1, '进偏好');
+    expect(store.preferences.all()[0]).toMatchObject({ kind: 'personal' });
+    expect(store.memory.itemsOf(space.id)).toEqual([]);
   });
 });

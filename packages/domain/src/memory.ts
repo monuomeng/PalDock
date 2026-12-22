@@ -1,4 +1,5 @@
 import type { MemoryKind } from '@paldock/contracts';
+import type { PreferenceCapture, PreferencePlace } from './preference-capture.js';
 import { oneLine } from './preferences.js';
 
 /**
@@ -37,3 +38,13 @@ const DECISION_WORDS = /决定|定了|选了|选用|改用|采用|就用|统一�
 export const memoryKindOf = (text: string): MemoryKind => (DECISION_WORDS.test(text) ? 'Decision' : 'Fact');
 
 export const MEMORY_KIND_TEXT: Record<MemoryKind, string> = { Decision: '决定', Fact: '事实' };
+
+/**
+ * 宿主先认的「记住…」落到项目记忆还是偏好（设计 Q1）：待办、通知规则、偏好的词表都先认，一字不改；
+ * 只有项目里「分不出种类」的那一支（风格、项目规矩、私事的词都没命中，没说这次 / 这个对话，没有有效期，没带审批、权限这类词）改存记忆。
+ * 个人空间照旧进偏好。回 null 就照偏好那边原来的走。
+ */
+export function memoryOfCapture(c: PreferenceCapture, place: PreferencePlace): { text: string; kind: MemoryKind } | null {
+  if (place === 'personal' || c.topic !== null || !c.guessed || c.scope === 'session' || c.validUntil !== null || c.touchesApproval) return null;
+  return { text: c.text, kind: memoryKindOf(c.text) };
+}

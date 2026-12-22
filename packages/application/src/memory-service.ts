@@ -327,6 +327,21 @@ export class MemoryService {
     return { count };
   }
 
+  // ---- 宿主先认（偏好那边分到「项目里分不出种类」的那一支，设计 Q1）----
+
+  /** 你本人在项目对话（或接在项目对话上的单聊）说的「记住…」：零模型存进这个项目的记忆，宿主发回执。 */
+  hostRemember(workspaceId: string, sessionId: string, text: string, kind: MemoryKind, channel: MemoryChannel, messageId: number): string {
+    try {
+      const saved = this.remember(workspaceId, text, { source: 'own_words', channel, sessionId, sourceMessageId: messageId }, kind);
+      this.reply(sessionId, this.rememberReceipt(workspaceId, saved.text));
+      return '宿主记进了项目记忆';
+    } catch (error) {
+      if (!(error instanceof CodedError)) throw error;
+      this.reply(sessionId, error.message);
+      return '宿主没记进项目记忆';
+    }
+  }
+
   // ---- 工具（主对话那一轮；成员只有 recall）----
 
   /**

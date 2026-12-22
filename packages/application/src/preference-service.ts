@@ -1,6 +1,7 @@
 import type { MessageRecord, NewPreference, PersonalDataExport, PersistentEvent, PreferenceChannel, PreferencePage, PreferencePageAction, PreferencePageItem, PreferenceRecord, PreferenceScope, PreferenceToolArgs, QuietRule, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { APPROVAL_NOTE, APPROVAL_WORDS, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, hasSecretValue, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
+import { APPROVAL_NOTE, APPROVAL_WORDS, memoryOfCapture, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, hasSecretValue, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
+import type { MemoryService } from './memory-service.js';
 import { clearPersonalData, exportPersonalData } from './personal-data.js';
 import { personalSpaceOf } from './personal-space.js';
 import { HOST_SOURCE } from './stop-service.js';
@@ -19,6 +20,8 @@ export interface PreferenceDeps {
   log?: (message: string) => void;
   /** 个人数据清除之后（投递服务忘掉记着的「先别催」，L3）。 */
   personalCleared?: () => void;
+  /** 项目记忆（P5-12）：项目里分不出种类的「记住…」改存这里；缺省或这台电脑用不了时照旧进偏好。 */
+  memory?: () => MemoryService | undefined;
 }
 
 type Handled = { handled: false } | { handled: true; note: string };
@@ -94,7 +97,9 @@ export class PreferenceService {
     // 先跑纯规则，认出来要接了再查在不在等（每句话都会走到这里，监督审 e33f6b9 H4）
     const all = ALL_PROJECTS.test(text.trim());
     const place: PreferencePlace = here.kind === 'personal' ? 'personal' : by === 'desktop' ? 'project' : 'dm';
-    const capture = all ? null : capturePreference(text, this.now(), place);
+    const memory = here.kind === 'project' ? this.deps.memory?.() : undefined;
+    const memoryOn = memory?.offersTools(here.id) === true;
+    const capture = all ? null : capturePreference(text, this.now(), place, memoryOn);
     if (!all && !capture) return NOT_HANDLED;
     // 这个对话里有等你用话回答的（审批问题、需要你做的卡片、开工会的问题）：这句多半是在回答它，不截走（监督审 f35801d E3）
     if (this.store.attention.waitingSessions().includes(sessionId)) return NOT_HANDLED;
@@ -104,6 +109,10 @@ export class PreferenceService {
       return { handled: true, note: '宿主没记：带密码、密钥这类值的不记在偏好里' };
     }
     const channel: PreferenceChannel = by === 'feishu' || by === 'telegram' ? by : 'desk';
+    // 项目里分不出种类的那一支改存项目记忆（设计 Q1；待办、通知规则、偏好的词表都已经先认过）
+    const toMemory = memoryOn ? memoryOfCapture(capture, place) : null;
+    if (toMemory) return { handled: true, note: memory!.hostRemember(here.id, sessionId, toMemory.text, toMemory.kind, channel, messageId) };
+    if (capture.memoryOnly) return NOT_HANDLED;
     const input: NewPreference = { ...this.fromCapture(capture, here.id, sessionId), source: 'own_words', channel, sourceQuote: text.trim().slice(0, PREFERENCE_QUOTE_MAX), sourceMessageId: messageId };
     // 同一句说两遍：同级同对象已有一样的生效偏好，不另记（监督审 e33f6b9 H2）
     const same = this.alreadyActive(input);
