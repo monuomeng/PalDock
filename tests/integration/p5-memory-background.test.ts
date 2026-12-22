@@ -1,18 +1,20 @@
 /**
  * P5-12 M1 成员那一轮的「项目背景」（监督审 V12、V14）：按子任务目标查项目记忆，查到的在前（最多 3 条），再补到 800 字；
  * 没有记忆时提示词和快照照旧；快照里原样记下发了什么、按什么查的。离线，模拟执行器，假进程。
+ * 末尾两条用同一套真库跑 P5-14 只读核对脚本，断言只出编号和计数、不出正文。
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { McpGateway, MEMORY_LATE, MemoryService, PlanService, RunSupervisor, TaskGraphScheduler } from '@paldock/application';
+import { CoordinatorService, McpGateway, MEMORY_LATE, MemoryService, PlanService, RunSupervisor, TaskGraphScheduler } from '@paldock/application';
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
-import { MEMORY_BACKGROUND_TITLE } from '@paldock/domain';
+import { MEMORY_BACKGROUND_TITLE, MEMORY_LAYER_TITLE } from '@paldock/domain';
 import { MemoryHost } from '@paldock/platform';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { inspect } from '../../scripts/memory/p5-14-readonly.mjs';
 
 const FAKE = fileURLToPath(new URL('../../apps/desktop/memory/fake-memshim.mjs', import.meta.url));
 
@@ -115,9 +117,10 @@ let gateway: McpGateway;
 let workspaceId: string;
 let memory: MemoryService | undefined;
 let host: MemoryHost | undefined;
+let coordinator: CoordinatorService | undefined;
 const logs: string[] = [];
 
-async function setup(options: { maxRunsPerTask?: number; maxTurns?: number; memory?: boolean; memoryWaitMs?: number } = {}) {
+async function setup(options: { maxRunsPerTask?: number; maxTurns?: number; memory?: boolean; memoryWaitMs?: number; fileStore?: boolean; coordinator?: boolean } = {}) {
   root = mkdtempSync(join(tmpdir(), 'paldock-p3-roles-'));
   const repo = join(root, 'repo');
   const dataRoot = join(root, 'data');
@@ -127,10 +130,13 @@ async function setup(options: { maxRunsPerTask?: number; maxTurns?: number; memo
   writeFileSync(join(repo, 'README.md'), '# demo\n');
   git(repo, 'add', '-A');
   git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
-  store = await openStore(':memory:');
+  store = await openStore(options.fileStore ? dataRoot : ':memory:');
   runtime = new FakeRuntime();
   let scheduler!: TaskGraphScheduler;
-  const publish = (events: PersistentEvent[]) => scheduler.onEvents(events);
+  const publish = (events: PersistentEvent[]) => {
+    scheduler.onEvents(events);
+    coordinator?.onEvents(events);
+  };
   const log = (message: string) => logs.push(message);
   gateway = new McpGateway({ store, publish, plans: () => plans });
   supervisor = new RunSupervisor({
@@ -152,9 +158,15 @@ async function setup(options: { maxRunsPerTask?: number; maxTurns?: number; memo
     host = new MemoryHost({ launch: { file: process.execPath, args: [FAKE], env: { PATH: process.env.PATH } }, root: join(root, 'memory') });
     memory = new MemoryService({ store, engine: host, publish: () => {} });
   }
+  if (options.coordinator) {
+    coordinator = new CoordinatorService({ store, supervisor, publish, log, memory: () => memory });
+    coordinator.start();
+  }
 }
 
 afterEach(async () => {
+  coordinator?.stop();
+  coordinator = undefined;
   await supervisor?.stop();
   await host?.stop();
   host = undefined;
@@ -244,3 +256,71 @@ describe('成员那一轮的项目背景', () => {
     x1.succeed();
   });
 });
+
+describe('P5-14 只读核对脚本（scripts/memory/p5-14-readonly.mjs）', () => {
+  it('对真库的拷贝只报编号、状态、计数：协调那一轮有记忆那一层、成员那一步的项目背景按段算；输出里找不到任何正文和查询的字', async () => {
+    await setup({ maxRunsPerTask: 1, memory: true, fileStore: true, coordinator: true });
+    const since = new Date(Date.now() - 60_000).toISOString();
+    // 记一条、改口一条、忘一条、留一个候选（正文都是只在这里出现的字）
+    const kept = memory!.remember(workspaceId, '导出文件统一用叁柒带签名', { source: 'page' });
+    const old = memory!.remember(workspaceId, '周报在周伍下午发', { source: 'page' });
+    const gone = memory!.remember(workspaceId, '临时目录放在捌玖盘', { source: 'page' });
+    await memory!.drain(workspaceId);
+    const fixed = memory!.correct(workspaceId, old.id, '周报改在周肆下午发', { source: 'page' });
+    await memory!.drain(workspaceId);
+    await memory!.forget(workspaceId, [gone.id], 'user');
+    await memory!.drain(workspaceId);
+    store.memory.addCandidate({ workspaceId, kind: 'Fact', text: '候选里的句子壹贰叁', quote: '候选的原话肆伍陆', sourceRunId: null });
+    // 同一时间窗里别的项目也记了一条：它的审计行不该带出来
+    const other = store.tasks.ensureWorkspace('别的项目', join(root, 'other')).id;
+    const elsewhere = memory!.remember(other, '别的项目的话零零', { source: 'page' });
+    // 协调那一轮：带着「项目记忆」那一层
+    const session = coordinator!.newSession(workspaceId);
+    coordinator!.send(session.sessionId, '问一句只在这里的话柒捌玖', 'say-1');
+    const round = await until(() => runtime.runs.find((r) => r.request.prompt.includes('柒捌玖')), (r) => r !== undefined, '协调那一轮');
+    round!.succeed();
+    // 成员那一步：项目背景按目标查（查询里有「叁柒带签名」）
+    await plans.confirm(...(await proposeGoal('x1', '核对叁柒带签名的导出')));
+    const x1 = await started('x1');
+    const until_ = new Date(Date.now() + 60_000).toISOString();
+    const result = inspect(join(root, 'data'), { projects: ['repo'], since, until: until_, runs: [round!.request.runId, x1.request.runId], quote: '问一句只在这里的话柒捌玖' }, { MEMORY_LAYER_TITLE, MEMORY_BACKGROUND_TITLE });
+    x1.succeed();
+
+    expect(result.workspaces).toEqual([workspaceId]);
+    expect(result.items.map((r: { id: string; status: string }) => [r.id, r.status])).toEqual([[kept.id, 'active'], [old.id, 'superseded'], [fixed.id, 'active']]);
+    expect(result.tombstones).toMatchObject([{ memory_id: gone.id, clean: 1 }]);
+    expect(result.candidates).toMatchObject([{ kind: 'Fact', text_length: 9 }]);
+    expect(result.ops.length).toBeGreaterThanOrEqual(4);
+    expect(result.audit.map((a: { action: string }) => a.action)).toEqual(expect.arrayContaining(['memory.remember', 'memory.correct', 'memory.forget']));
+    expect(result.audit.map((a: { target: string }) => a.target)).not.toContain(elsewhere.id);
+    expect(store.db.all(`SELECT 1 FROM audit_log WHERE target = ?`, elsewhere.id).length).toBeGreaterThan(0);
+    const [coord, member] = result.launches;
+    expect(coord.sent).toMatchObject({ hasTitle: true, quoteSeen: true });
+    expect(coord.sent.memIds).toEqual(expect.arrayContaining([kept.id, fixed.id]));
+    expect(coord.sent.memIds).not.toContain(gone.id);
+    expect(member.background).toMatchObject({ hasTitle: true });
+    expect(member.background.memIds).toContain(kept.id);
+    expect(member.segments.find((s: { kind: string }) => s.kind === 'background').source).toBe('memory_query');
+    // 正文不出脚本：记忆、改口前后、忘掉的、候选的正文和原话、查询、第 1 步那句话，一个字都不在输出里
+    const text = JSON.stringify(result);
+    for (const secret of ['叁柒带签名', '周伍下午', '周肆下午', '捌玖盘', '壹贰叁', '肆伍陆', '柒捌玖', '零零', '核对']) expect(text, secret).not.toContain(secret);
+  });
+
+  it('项目名对上 0 个或多个就停下；原目录不多出文件', async () => {
+    await setup({ fileStore: true });
+    store.tasks.ensureWorkspace('repo', join(root, 'repo2'));
+    const opts = { since: '2000-01-01T00:00:00Z', until: '2100-01-01T00:00:00Z' };
+    const titles = { MEMORY_LAYER_TITLE, MEMORY_BACKGROUND_TITLE };
+    expect(() => inspect(join(root, 'data'), { ...opts, projects: ['没有这个'] }, titles)).toThrow('项目名对上 0 个项目');
+    expect(() => inspect(join(root, 'data'), { ...opts, projects: ['repo'] }, titles)).toThrow('项目名对上 2 个项目');
+  });
+});
+
+/** 提一份一个节点的计划，节点目标照给的写。 */
+async function proposeGoal(key: string, goal: string): Promise<[string, number]> {
+  const task = store.tasks.createTask({ workspaceId, title: '协调', goal: 'g', role: 'coordinator', checkCommand: null, checkConfirmed: false, idempotencyKey: `c-${Math.random()}` }).record;
+  const run = store.runs.createRun({ subtaskId: task.subtask.id, sessionId: task.session.id, runtime: 'claude' }).record;
+  const caller = gateway.authenticate(gateway.issue(run.id, 'coordinator', 60_000))!;
+  const { planId } = (await gateway.call(caller, 'propose_plan', { title: '计划', goal: '目标', nodes: [{ key, role: 'developer', title: key, goal, dependsOn: [] }] })) as { planId: string };
+  return [planId, store.plans.getPlan(planId)!.version];
+}
