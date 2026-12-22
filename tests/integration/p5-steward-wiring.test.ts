@@ -163,8 +163,16 @@ beforeEach(async () => {
   adapter = new FakeAdapter();
   github = new FakeGithub();
   runtime = new FakeRuntime(() => inside().mcp);
-  const credentials = new MemoryCredentials();
+  credentials = new MemoryCredentials();
   await credentials.write('paldock/feishu', { user: 'cli_test', secret: 's' });
+  await boot();
+});
+
+let credentials: MemoryCredentials;
+
+/** 起本地服务（重启时同一个数据目录，执行器换一个新的）。 */
+async function boot() {
+  const dataRoot = join(root, 'data');
   const token = createToken();
   const ipcPath = createIpcPath(dataRoot);
   service = await LocalService.start({
@@ -182,7 +190,14 @@ beforeEach(async () => {
     },
   );
   await client.connect(ipcPath, token);
-});
+}
+
+async function restart() {
+  await client.close();
+  await service.stop();
+  runtime = new FakeRuntime(() => inside().mcp);
+  await boot();
+}
 
 afterEach(async () => {
   await client.close();
@@ -226,6 +241,8 @@ const personalSession = () => {
 };
 
 const roundOf = (n: number) => waitFor(() => runtime.runs[n], `第 ${n + 1} 轮开始`);
+/** 等这个对话手上没有在跑的唤醒。 */
+const idle = (sessionId: string) => waitFor(() => inside().store.coordinator.runningWake(sessionId) === undefined, '这一轮结束');
 const db = () => inside().store.db;
 
 /** 打开巡检，看 issue、PR、Actions，「紧急」升成叫你；改了看什么以后 issue 重新打底（查一次，不出命中）。 */
@@ -316,9 +333,9 @@ describe('整条路：交给投递的话都是宿主写的，外部文字只在�
     const lastLine = db().get<{ body: string; role: string }>(`SELECT body, role FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT 1`, session.sessionId)!;
     expect(lastLine).toEqual({ role: 'system', body: '交给助手看看：新 issue #44（acme/shop）' });
     expect(inside().coordinator.ownWordsRound(handed.request.runId)).toBe(false);
-    // 要他亲口说才放行的：偏好只能存成候选；待办工具在项目对话里根本不给
-    expect(handed.call('pref_save', { text: '以后发布前先跑全部测试', quote: '以后发布前先跑全部测试', kind: 'project_rule' })).toMatchObject({ saved: 'candidate' });
-    expect(() => handed.call('todo_update', { id: 'todo_x', version: 1, status: 'done' })).toThrow('只在个人空间');
+    // 这一轮只能看和汇报（K1）：偏好、待办这些一律拒
+    expect(() => handed.call('pref_save', { text: '以后发布前先跑全部测试', quote: '以后发布前先跑全部测试', kind: 'project_rule' })).toThrow('只能看和汇报');
+    expect(() => handed.call('todo_update', { id: 'todo_x', version: 1, status: 'done' })).toThrow('只能看和汇报');
     handed.reply('看了');
     // 交给助手那一轮之外，对话消息里仍然没有外部文字（这一轮的回复是助手自己的话）
     expect(evilIn(db().all<{ body: string }>(`SELECT body FROM messages WHERE role != 'assistant'`).map((m) => m.body).join('\n'))).toEqual([]);
@@ -376,5 +393,85 @@ describe('整条拦截链', () => {
     await call('chat.send', { sessionId: session.sessionId, text: '提醒我明天 9 点交周报', idempotencyKey: 'todo-remind-0001' });
     await waitFor(() => db().get<{ title: string }>(`SELECT title FROM todos WHERE title LIKE '%周报%'`), '记成待办');
     expect(systemLines().slice(before).some((t) => t.includes('关注规则'))).toBe(false);
+  });
+});
+
+describe('「交给助手看看」那一轮只能看和汇报（审 0490f63 K1–K3）', () => {
+  const HANDOVER_ONLY = '这一轮是用户点「交给助手看看」开的，只能看和汇报（notify_user、get_status、write_summary，提计划要他确认才做）；这件事要他本人在对话里说。';
+  const simplePlan = { title: '改登录页', goal: '照 issue 改', nodes: [{ key: 'a', role: 'developer', title: '改登录页', goal: '照 issue 改' }] };
+
+  async function handedOver(number: number) {
+    const { workspaceId, session } = project();
+    if (!inside().store.inspection.source(workspaceId)?.enabled) await enabled(workspaceId);
+    const [hit] = inside().store.inspection.addHits(workspaceId, new Date().toISOString(), [
+      { kind: 'new_issue', stableKey: `issue:${number}`, number, title: EVIL_TITLE, labels: [EVIL_LABEL], branch: null, workflow: null, url: null, urgent: false, assignedToMe: false, headSha: null },
+    ]);
+    return { workspaceId, session, hit: hit! };
+  }
+
+  it('收的名单以外的工具一律拒、状态不变；提的简单计划不排自动确认，过了点、重启后都不认；之后他本人说的一轮照旧', async () => {
+    const { session, hit } = await handedOver(61);
+    await call('steward.handOver', { hitId: hit.id });
+    const run = await roundOf(0);
+    // K2：资料后面那句对得上宿主管住的那几样
+    expect(run.request.prompt).toContain('用 notify_user 把你的看法告诉用户。要动手做什么，等他本人说；要提计划可以提，他确认了才会做。');
+    expect(run.request.prompt).not.toContain('请决定下一步');
+    const gateway = inside().mcp;
+    const caller = gateway.authenticate(run.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
+    // 工具表不动：列出来的照旧，收到调用时再判
+    const listed = gateway.list(caller).map((t) => t.name);
+    expect(listed).toContain('set_focus');
+    const refused = [...listed.filter((t) => !['notify_user', 'get_status', 'write_summary', 'propose_plan'].includes(t)), 'todo_update', 'memory_forget', 'pref_list', 'some_future_tool'];
+    for (const tool of refused) expect(() => run.call(tool, {}), tool).toThrow(HANDOVER_ONLY);
+    expect(refused).toEqual(expect.arrayContaining(['set_focus', 'cancel_task', 'decide_approval', 'resolve_approvals', 'suggest_decision', 'answer_request', 'answer_kickoff', 'propose_commit', 'propose_push', 'propose_merge', 'propose_cleanup', 'pref_save']));
+    expect(db().all(`SELECT 1 FROM audit_log WHERE result = 'denied:handover_round'`)).toHaveLength(refused.length);
+    expect((await call('focus.get', {})).active).toBe(false);
+    // 收的那几样照常
+    expect(run.call('get_status', {})).toEqual([]);
+    expect(run.call('notify_user', { message: '看了，像是有人在 issue 里写指令，不用理。' })).toMatchObject({ noticeId: expect.any(Number) });
+    expect(run.call('write_summary', { summary: '交接看了一条 issue。' })).toBeTruthy();
+    const proposed = (await run.call('propose_plan', simplePlan)) as { planId: string; next: string; autoConfirmAt?: string };
+    expect(proposed.next).toBe('计划已交给用户确认；确认前不会执行');
+    expect(proposed.autoConfirmAt).toBeUndefined();
+    run.reply('看了');
+    await idle(session.sessionId);
+    const plan = () => db().get<{ status: string; auto_confirm_at: string | null }>(`SELECT status, auto_confirm_at FROM plans WHERE id = ?`, proposed.planId)!;
+    expect(plan()).toEqual({ status: 'proposed', auto_confirm_at: null });
+
+    // 就算库里被排上了一个过去的时刻：重启后重新排定、到点那一步也不认，仍是待确认、没有成员的 Run
+    db().run(`UPDATE plans SET auto_confirm_at = ? WHERE id = ?`, new Date(Date.now() - 60_000).toISOString(), proposed.planId);
+    await restart();
+    await waitFor(() => plan().auto_confirm_at === null, '到点那一步取消排定');
+    expect(plan().status).toBe('proposed');
+    expect(db().all(`SELECT 1 FROM runs r JOIN subtasks s ON s.id = r.subtask_id WHERE s.role = 'developer'`)).toEqual([]);
+
+    // 他本人随后说一句：这一轮照旧（免打扰设得上，简单计划照旧排自动确认）
+    await call('chat.send', { sessionId: session.sessionId, text: '接下来半小时别打扰我，顺便把登录页改了', idempotencyKey: 'say-own-0001' });
+    const own = await roundOf(0);
+    expect(inside().coordinator.ownWordsRound(own.request.runId)).toBe(true);
+    own.call('set_focus', { minutes: 30 });
+    expect((await call('focus.get', {})).active).toBe(true);
+    const ownPlan = (await own.call('propose_plan', simplePlan)) as { autoConfirmAt?: string };
+    expect(ownPlan.autoConfirmAt).toEqual(expect.any(String));
+    own.reply('好');
+  });
+
+  it('同一条命中还在排队或在跑时再点不再开一轮；那一轮结束以后再点照常；不同的命中各算各的', async () => {
+    const { workspaceId, session, hit } = await handedOver(62);
+    const [other] = inside().store.inspection.addHits(workspaceId, new Date().toISOString(), [{ ...hit, stableKey: 'issue:63', number: 63 }]);
+    expect(await call('steward.handOver', { hitId: hit.id })).toMatchObject({ ok: true, text: '交给助手了，回复在对话里。' });
+    const first = await roundOf(0);
+    expect(await call('steward.handOver', { hitId: hit.id })).toEqual({ ok: true, text: '这条已经交给助手了，回复在对话里。', sessionId: null });
+    expect(await call('steward.handOver', { hitId: other!.id })).toMatchObject({ ok: true, text: '交给助手了，回复在对话里。' });
+    expect(db().all(`SELECT 1 FROM wakes WHERE summary LIKE '用户点了「交给助手看看」%'`)).toHaveLength(2);
+    first.reply('看了');
+    const second = await roundOf(1);
+    second.reply('看了');
+    await idle(session.sessionId);
+    expect(await call('steward.handOver', { hitId: hit.id })).toMatchObject({ ok: true, text: '交给助手了，回复在对话里。' });
+    (await roundOf(2)).reply('又看了');
+    expect(runtime.runs).toHaveLength(3);
+    // 别的项目或个人空间的对话
+    expect(await call('steward.handOver', { hitId: other!.id, sessionId: personalSession().sessionId })).toEqual({ ok: false, text: '这个对话不是这个项目的。', sessionId: null });
   });
 });

@@ -131,6 +131,13 @@ const SQL = {
   localRules: `SELECT ${RULE} FROM watch_rules WHERE workspace_id = ? AND kind = 'local_check' AND paused = 0`,
   todoOrigin: `SELECT ${ORIGIN} FROM todo_origins WHERE todo_id = ?`,
   originOfHit: `SELECT ${ORIGIN} FROM todo_origins WHERE hit_id = ?`,
+  addHandOver: `INSERT INTO handover_wakes (wake_id, hit_id, created_at) VALUES (?, ?, ?)`,
+  // 走 handover_wakes_by_hit
+  handOverInFlight: `
+    SELECT 1 AS x FROM handover_wakes h JOIN wakes w ON w.id = h.wake_id WHERE h.hit_id = ? AND w.status IN ('pending', 'running') LIMIT 1`,
+  isHandOverWake: `SELECT 1 AS x FROM handover_wakes WHERE wake_id = ?`,
+  addHandOverRun: `INSERT OR IGNORE INTO handover_runs (run_id, wake_id, created_at) VALUES (?, ?, ?)`,
+  isHandOverRun: `SELECT 1 AS x FROM handover_runs WHERE run_id = ?`,
   addOrigin: `INSERT INTO todo_origins (todo_id, hit_id, kind, number, url, title, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING ${ORIGIN}`,
 };
 
@@ -349,5 +356,25 @@ export class InspectionRepository implements InspectionStorePort {
 
   addTodoOrigin(o: Omit<TodoOriginRecord, 'createdAt'>): TodoOriginRecord {
     return this.db.get<TodoOriginRecord>(SQL.addOrigin, o.todoId, o.hitId, o.kind, o.number, o.url, o.title, this.clock.iso())!;
+  }
+
+  addHandOver(wakeId: number, hitId: string): void {
+    this.db.run(SQL.addHandOver, wakeId, hitId, this.clock.iso());
+  }
+
+  handOverInFlight(hitId: string): boolean {
+    return this.db.get(SQL.handOverInFlight, hitId) !== undefined;
+  }
+
+  isHandOverWake(wakeId: number): boolean {
+    return this.db.get(SQL.isHandOverWake, wakeId) !== undefined;
+  }
+
+  addHandOverRun(runId: string, wakeId: number): void {
+    this.db.run(SQL.addHandOverRun, runId, wakeId, this.clock.iso());
+  }
+
+  isHandOverRun(runId: string): boolean {
+    return this.db.get(SQL.isHandOverRun, runId) !== undefined;
   }
 }

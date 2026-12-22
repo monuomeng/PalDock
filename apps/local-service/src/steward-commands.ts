@@ -2,6 +2,13 @@ import type { CoordinatorService, CredentialPort, InspectionService, StewardServ
 import type { InspectionSettingsView, StorePort } from '@paldock/contracts';
 import type { Handlers, StewardCommand } from './commands.js';
 
+const HAND_OVER_TEXT = {
+  // 同一条上一次交接还在排队或在跑（审 0490f63 K3）：不再开一轮
+  busy: '这条已经交给助手了，回复在对话里。',
+  no_session: '这个项目还没有对话。先在项目里开一个对话。',
+  other_session: '这个对话不是这个项目的。',
+} as const;
+
 const NO_WATCH = { issues: false, prs: false, assigned: false, actions: false, urgentLabels: [] };
 
 /**
@@ -80,8 +87,9 @@ export function stewardHandlers({ store, steward, inspection, coordinator, token
     'steward.handOver': ({ hitId, sessionId }) => {
       const handed = steward.handOver(hitId);
       if (!handed) return { ok: false, text: '这条命中已经不在了，或者这个项目没接巡检。', sessionId: null };
-      const woke = coordinator.handOver(handed.workspaceId, sessionId ?? null, handed.line, handed.prompt);
-      return woke ? { ok: true, text: '交给助手了，回复在对话里。', sessionId: woke } : { ok: false, text: '这个项目还没有对话。先在项目里开一个对话。', sessionId: null };
+      const woke = coordinator.handOver(handed.workspaceId, sessionId ?? null, hitId, handed.line, handed.prompt);
+      if (typeof woke === 'object') return { ok: true, text: '交给助手了，回复在对话里。', sessionId: woke.woke };
+      return { ok: woke === 'busy', text: HAND_OVER_TEXT[woke], sessionId: null };
     },
     'steward.ruleAdd': ({ workspaceId, kind, label }) => steward.addRule(workspaceId, kind, label ?? null, 'page'),
     'steward.rulePause': ({ ruleId, paused }) => steward.pauseRule(ruleId, paused),

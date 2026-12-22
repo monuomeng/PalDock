@@ -127,4 +127,18 @@ CREATE TABLE todo_origins (
   title      TEXT NOT NULL CHECK (length(title) <= 120),
   created_at TEXT NOT NULL
 ) STRICT;
+
+-- 「交给助手看看」开的唤醒（同一条命中还在排队或在跑时不再开）和它开出来的协调助手那几次 Run（只能看和汇报，提的计划不自动确认）。
+-- 唤醒重启后会重排、换一次新的 Run，所以 Run 单记一张表，旧的那次也留着。
+CREATE TABLE handover_wakes (
+  wake_id    INTEGER PRIMARY KEY REFERENCES wakes (id) ON DELETE CASCADE,
+  hit_id     TEXT NOT NULL REFERENCES inspection_hits (id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX handover_wakes_by_hit ON handover_wakes (hit_id);
+CREATE TABLE handover_runs (
+  run_id     TEXT PRIMARY KEY REFERENCES runs (id) ON DELETE CASCADE,
+  wake_id    INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+) STRICT;
 `;

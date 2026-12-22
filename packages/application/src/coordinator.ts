@@ -700,7 +700,11 @@ export class CoordinatorService {
       if (event.type === 'run.created') {
         // 续不上原生会话重排的唤醒还挂着失败的那次：换成这次（回复按唤醒找它处理的话，AU-02 b 段）
         const stale = wake?.runId && runMachine.isTerminal(store.runs.getRun(wake.runId)?.status ?? 'failed');
-        if (wake && (!wake.runId || stale)) this.deps.publish(store.coordinator.setWake(wake.id, 'running', { runId: run.id }).events);
+        if (wake && (!wake.runId || stale)) {
+          this.deps.publish(store.coordinator.setWake(wake.id, 'running', { runId: run.id }).events);
+          // 交接那一轮：记下这次 Run（之后提的计划、重启后都按它判）
+          if (store.inspection.isHandOverWake(wake.id)) store.inspection.addHandOverRun(run.id, wake.id);
+        }
         return;
       }
       if (wake) this.wakeEnded(wake, run.status, run.failureReason);
@@ -1240,22 +1244,33 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
   }
 
   /**
-   * 「交给助手看看」（P5 第三片，监督答复四）：对话里只记宿主写的那一行（系统消息），资料那一段只放进这次唤醒的摘要（任务事件），
-   * 所以这一轮不是你本人说的话：要你亲口说才放行的（待办了结、文字确认计划、偏好）一律按不是算。
-   * 没给对话就用这个项目的第一个主对话；对话不是这个项目的、项目没有主对话返回 null。
+   * 「交给助手看看」（P5 第三片，监督答复四、审 0490f63 K1/K3）：对话里只记宿主写的那一行（系统消息），资料那一段只放进这次唤醒的摘要（任务事件），
+   * 所以这一轮不是你本人说的话；这一轮只能看和汇报（handOverRound），提的计划不自动确认。
+   * 没给对话就用这个项目的第一个主对话。同一条命中上一次交接还在排队或在跑：不再开（busy）。
    */
-  handOver(workspaceId: string, sessionId: string | null, line: string, prompt: string): string | null {
+  handOver(workspaceId: string, sessionId: string | null, hitId: string, line: string, prompt: string): { woke: string } | 'busy' | 'no_session' | 'other_session' {
     const { store } = this;
     const session = sessionId ? store.coordinator.getMainSession(sessionId) : store.coordinator.mainSessions(workspaceId)[0];
-    if (!session || session.workspaceId !== workspaceId || session.lane !== 'chat') return null;
+    if (!session) return sessionId ? 'other_session' : 'no_session';
+    if (session.workspaceId !== workspaceId || session.lane !== 'chat') return 'other_session';
     const events = store.transaction(() => {
+      if (store.inspection.handOverInFlight(hitId)) return undefined;
       const message = store.messages.append(session.sessionId, 'system', line, null, null, HOST_SOURCE);
-      const wake = store.coordinator.addWake({ sessionId: session.sessionId, trigger: 'task_event', dedupeKey: `handover:${message.record.id}`, summary: prompt });
+      const wake = store.coordinator.addWake({ sessionId: session.sessionId, trigger: 'task_event', dedupeKey: `handover:${hitId}:${message.record.id}`, summary: prompt });
+      if (wake) store.inspection.addHandOver(wake.record.id, hitId);
       return [...message.events, ...(wake?.events ?? [])];
     });
+    if (!events) return 'busy';
     this.deps.publish(events);
     this.schedule(session.sessionId);
-    return session.sessionId;
+    return { woke: session.sessionId };
+  }
+
+  /** 这次 Run 是「交给助手看看」开的那一轮吗：只能看和汇报（MCP 网关按收的名单判），提的计划不自动确认。 */
+  handOverRound(runId: string): boolean {
+    if (this.store.inspection.isHandOverRun(runId)) return true;
+    const found = this.wakeOfRun(runId);
+    return found !== undefined && (found.wake.runId === null || found.wake.runId === runId) && this.store.inspection.isHandOverWake(found.wake.id);
   }
 
   /** notify_user：先在桌面，没人看时由渠道按审批升级规则外发。返回编号。 */

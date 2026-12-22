@@ -1,5 +1,6 @@
 import type { ProjectAgentSettings, TaskGrantScope } from '@paldock/contracts';
 import { coordinatorEvalOn } from './coordinator-eval.js';
+import { HANDOVER_WAKE_MARK } from '@paldock/domain';
 /**
  * 发给执行器的提示词模板。只传目标、下一步指令和工作目录说明，不传整段聊天记录（02「助手间编排」）。
  */
@@ -260,6 +261,10 @@ export function delegatePrompt(summary: string): string {
   return `${summary}\n\n只处理这一条：用 ${tool}后结束。`;
 }
 
+const EVENT_NEXT = '请决定下一步：需要时提一个新计划（例如解决冲突的子任务），或用 notify_user 向用户汇报。';
+/** 「交给助手看看」那一轮（审 0490f63 K2）：对得上宿主管住的那几样。 */
+const HANDOVER_NEXT = '用 notify_user 把你的看法告诉用户。要动手做什么，等他本人说；要提计划可以提，他确认了才会做。';
+
 /**
  * 协调助手每次唤醒的提示词：这次的消息或事件，加上任务板（变了才发）。角色说明不在这里，见 coordinatorInstructions。
  * 新开会话时再附摘要、最近的对话和历史片段。原生会话的压缩只在单次 Run 内使用，事实以这里给的为准。
@@ -267,7 +272,7 @@ export function delegatePrompt(summary: string): string {
 export function wakePrompt(ctx: WakeContext, budget = 24_000): string {
   const layers: string[] = [];
   if (ctx.now) layers.push(`现在：${ctx.now}`);
-  layers.push(ctx.wake.trigger === 'user_message' ? `用户说：\n${ctx.wake.summary}` : `任务事件（不是用户的消息）：\n${ctx.wake.summary}\n请决定下一步：需要时提一个新计划（例如解决冲突的子任务），或用 notify_user 向用户汇报。`);
+  layers.push(ctx.wake.trigger === 'user_message' ? `用户说：\n${ctx.wake.summary}` : `任务事件（不是用户的消息）：\n${ctx.wake.summary}\n${ctx.wake.summary.startsWith(HANDOVER_WAKE_MARK) ? HANDOVER_NEXT : EVENT_NEXT}`);
   if (ctx.preferences) layers.push(ctx.preferences);
   if (ctx.memory) layers.push(ctx.memory);
   if (ctx.askSummary) layers.push('这次结束前请调用 write_summary，写这个会话到目前为止的滚动摘要：目标、已定的事、进行中的任务、待用户决定的问题。');

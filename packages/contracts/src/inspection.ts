@@ -166,6 +166,17 @@ export interface InspectionStorePort {
   todoOrigin(todoId: string): TodoOriginRecord | null;
   originOfHit(hitId: string): TodoOriginRecord | null;
   addTodoOrigin(input: Omit<TodoOriginRecord, 'createdAt'>): TodoOriginRecord;
+
+  /** 「交给助手看看」开了一次唤醒。 */
+  addHandOver(wakeId: number, hitId: string): void;
+  /** 这条命中有没有一次交接还在排队或在跑。 */
+  handOverInFlight(hitId: string): boolean;
+  /** 这次唤醒是不是交接开的。 */
+  isHandOverWake(wakeId: number): boolean;
+  /** 交接那次唤醒开出了这次 Run（重排后换的新 Run 也记）。 */
+  addHandOverRun(runId: string, wakeId: number): void;
+  /** 这次 Run 是不是交接那一轮（只能看和汇报，提的计划不自动确认）。 */
+  isHandOverRun(runId: string): boolean;
 }
 
 /** 见过的条目：编号、那时是否指派给他、还开没开着。不存外部文字。 */

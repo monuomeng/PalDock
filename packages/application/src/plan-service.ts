@@ -168,6 +168,8 @@ export class PlanService {
     if (blocking(store.plans.preflight(plan.id))) return false;
     const nodes = store.plans.nodes(plan.id);
     if (!task || !workspace) return false;
+    // 「交给助手看看」那一轮提的（审 0490f63 K1）：永远要他确认，项目开着「简单计划自动确认」也一样（到点、重启后都按这里判）
+    if (plan.proposedByRunId && store.inspection.isHandOverRun(plan.proposedByRunId)) return false;
     const roles = nodes.map((n) => n.role);
     // 你撤掉过的助手要加回来（AU-22）：要你点确认，不自动开始
     const readds = rolesToAdd(store, task.workspaceId, roles).some((a) => a.removedByYou);
