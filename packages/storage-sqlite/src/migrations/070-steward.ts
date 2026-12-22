@@ -1,0 +1,95 @@
+/**
+ * P5 第三片项目管家：阶段和巡检（规则见 domain/inspection.ts，监督审 X1–X14）。约定同 001。
+ * - project_status：他手动改的阶段和里程碑；没有这一行 = 迭代、没有里程碑。
+ * - inspection_sources：每个项目一个巡检来源（这一版只有 github）。enabled = 0 时一次请求都不发（X1）。
+ *   watch 是 JSON（看哪几类、哪些标签算要叫我）；credential 只存凭据库里那一项的名字，令牌不进库（X14）。
+ * - inspection_seen：见过的 issue / PR 编号和那时是否指派给他，不存外部文字。
+ * - inspection_lines：每条（分支、工作流）线的检查状态，带上一个状态（健康要看出「恢复了」）。
+ * - inspection_hits：命中记录；标题等外部文字进库前已清过、截到 120 字；url 只存核对过是这个仓库的。
+ * - inspection_requests：每次巡检发了几个请求，不带令牌的预算按滑动一小时算（X6）；一天前的清掉。
+ */
+export const stewardSchema = /* sql */ `
+CREATE TABLE project_status (
+  workspace_id     TEXT PRIMARY KEY REFERENCES workspaces (id),
+  stage            TEXT NOT NULL DEFAULT 'iterating' CHECK (stage IN ('iterating', 'pre_release', 'released')),
+  stage_changed_at TEXT,
+  milestone_title  TEXT CHECK (milestone_title IS NULL OR length(milestone_title) BETWEEN 1 AND 120),
+  milestone_on     TEXT,
+  updated_at       TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE inspection_sources (
+  workspace_id    TEXT PRIMARY KEY REFERENCES workspaces (id),
+  kind            TEXT NOT NULL CHECK (kind IN ('github')),
+  owner           TEXT NOT NULL,
+  repo            TEXT NOT NULL,
+  enabled         INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+  default_branch  TEXT,
+  branches        TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(branches)),
+  watch           TEXT NOT NULL CHECK (json_valid(watch)),
+  on_hit          TEXT NOT NULL DEFAULT 'notify' CHECK (on_hit IN ('notify', 'task')),
+  credential      TEXT,
+  login           TEXT,
+  baseline_at     TEXT,
+  issues_since    TEXT,
+  issues_etag     TEXT,
+  last_checked_at TEXT,
+  last_result     TEXT CHECK (last_result IS NULL OR last_result IN ('ok', 'not_found', 'limited', 'failed')),
+  last_reason     TEXT,
+  failing_since   TEXT,
+  limited_until   TEXT,
+  moved           INTEGER NOT NULL DEFAULT 0 CHECK (moved IN (0, 1)),
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+) STRICT;
+CREATE INDEX inspection_sources_enabled ON inspection_sources (enabled) WHERE enabled = 1;
+
+CREATE TABLE inspection_seen (
+  workspace_id   TEXT NOT NULL REFERENCES workspaces (id),
+  number         INTEGER NOT NULL,
+  assigned_to_me INTEGER NOT NULL CHECK (assigned_to_me IN (0, 1)),
+  PRIMARY KEY (workspace_id, number)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE inspection_lines (
+  workspace_id    TEXT NOT NULL REFERENCES workspaces (id),
+  branch          TEXT NOT NULL,
+  workflow_id     INTEGER NOT NULL,
+  workflow_name   TEXT NOT NULL,
+  state           TEXT NOT NULL CHECK (state IN ('green', 'red')),
+  last_run_id     INTEGER NOT NULL,
+  acknowledged    INTEGER NOT NULL DEFAULT 0 CHECK (acknowledged IN (0, 1)),
+  run_url         TEXT,
+  changed_at      TEXT NOT NULL,
+  prev_state      TEXT CHECK (prev_state IS NULL OR prev_state IN ('green', 'red')),
+  prev_changed_at TEXT,
+  PRIMARY KEY (workspace_id, branch, workflow_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE inspection_hits (
+  id              TEXT PRIMARY KEY,
+  workspace_id    TEXT NOT NULL REFERENCES workspaces (id),
+  round_at        TEXT NOT NULL,
+  kind            TEXT NOT NULL CHECK (kind IN ('new_issue', 'new_pr', 'assigned', 'check_failed', 'check_recovered')),
+  stable_key      TEXT NOT NULL,
+  number          INTEGER,
+  title           TEXT NOT NULL CHECK (length(title) <= 120),
+  labels          TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(labels)),
+  branch          TEXT,
+  workflow        TEXT,
+  url             TEXT,
+  urgent          INTEGER NOT NULL DEFAULT 0 CHECK (urgent IN (0, 1)),
+  assigned_to_me  INTEGER NOT NULL DEFAULT 0 CHECK (assigned_to_me IN (0, 1)),
+  acknowledged_at TEXT,
+  created_at      TEXT NOT NULL
+) STRICT;
+CREATE INDEX inspection_hits_by_workspace ON inspection_hits (workspace_id, created_at);
+
+CREATE TABLE inspection_requests (
+  at           TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  authed       INTEGER NOT NULL CHECK (authed IN (0, 1)),
+  count        INTEGER NOT NULL CHECK (count >= 0)
+) STRICT;
+CREATE INDEX inspection_requests_by_time ON inspection_requests (authed, at);
+`;

@@ -29,6 +29,7 @@ export * from './user-actions.js';
 export * from './todos.js';
 export * from './preferences.js';
 export * from './memory.js';
+export * from './inspection.js';
 export * from './personal-tools.js';
 export * from './mentions.js';
 export type * from './run-launches.js';

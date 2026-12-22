@@ -31,6 +31,7 @@ import type { UserActionStorePort } from './user-actions.js';
 import type { TodoStorePort } from './todos.js';
 import type { PreferenceStorePort } from './preferences.js';
 import type { MemoryStorePort } from './memory.js';
+import type { InspectionStorePort } from './inspection.js';
 import type { RunLaunchStorePort } from './run-launches.js';
 import type { MemberStorePort } from './members.js';
 import type { MentionStorePort } from './mentions.js';
@@ -714,6 +715,7 @@ export interface StorePort {
   preferences: PreferenceStorePort;
   /** 项目记忆在 PalDock 这边的来源、队列、墓碑、候选（P5-12）。 */
   memory: MemoryStorePort;
+  inspection: InspectionStorePort;
   /** 运行快照（AU-03）。 */
   launches: RunLaunchStorePort;
   /** 任务群成员（AU-04）。 */

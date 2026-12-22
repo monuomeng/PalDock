@@ -8,6 +8,7 @@ import { UserActionRepository } from './user-action-repository.js';
 import { TodoRepository } from './todo-repository.js';
 import { PreferenceRepository } from './preference-repository.js';
 import { MemoryRepository } from './memory-repository.js';
+import { InspectionRepository } from './inspection-repository.js';
 import { MentionRepository } from './mention-repository.js';
 import { LaunchRepository } from './launch-repository.js';
 import { MemberRepository } from './member-repository.js';
@@ -100,6 +101,7 @@ export interface Store extends StorePort {
   todos: TodoRepository;
   preferences: PreferenceRepository;
   memory: MemoryRepository;
+  inspection: InspectionRepository;
   mentions: MentionRepository;
   launches: LaunchRepository;
   members: MemberRepository;
@@ -160,6 +162,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     todos: new TodoRepository(db, events, clock),
     preferences: new PreferenceRepository(db, events, clock),
     memory: new MemoryRepository(db, events, clock),
+    inspection: new InspectionRepository(db, clock),
     mentions: new MentionRepository(db, events, clock),
     launches: new LaunchRepository(db, clock),
     members: new MemberRepository(db, events, clock),
