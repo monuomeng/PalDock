@@ -25,6 +25,7 @@ import type { ExternalClientRecord } from './external.js';
 import type { HostedProcessView } from './hosted.js';
 import { TODO_ACTIONS, type PersonalDataExport, type TodoBoard, type TodoOfProject, type TodoOfTask } from './todos.js';
 import { PREFERENCE_PAGE_ACTIONS, type PreferencePage } from './preferences.js';
+import { MEMORY_KINDS, type MemoryPage } from './memory.js';
 
 /** 使用者档案的长度上限（每个新会话都带上）。按 UTF-16 码元算，汉字一个算一个。 */
 export const PROFILE_MAX_CHARS = 4000;
@@ -171,6 +172,20 @@ export const CommandArgs = {
   'todo.ofProject': z.object({ workspaceId: Id }),
   /** 交办：从一条待办在某个项目里起任务（走建任务的同一个入口），记下关联。 */
   'todo.delegate': z.object({ todoId: Id, expectedVersion: Version, workspaceId: Id, goal: z.string().trim().min(1).max(8000), idempotencyKey: z.string().min(8).max(100) }),
+  /** 项目页「记忆」块（P5-12）。 */
+  'memory.page': z.object({ workspaceId: Id }),
+  /** 项目页上写一条（来源记「你在项目页写的」）。 */
+  'memory.add': z.object({ workspaceId: Id, text: z.string().trim().min(1, '还没写').max(300, '一条记忆最多 300 字'), kind: z.enum(MEMORY_KINDS).optional() }),
+  /** 改（新的一条顶掉旧的，旧的留作历史）。 */
+  'memory.correct': z.object({ workspaceId: Id, id: Id, text: z.string().trim().min(1, '改成什么还没写').max(300, '一条记忆最多 300 字') }),
+  /** 忘掉（真删）：当前的、历史版本都行。 */
+  'memory.forget': z.object({ workspaceId: Id, ids: z.array(Id).min(1).max(50) }),
+  /** 候选：确认（存成正式的）或不要（删）。 */
+  'memory.candidate': z.object({ id: Id, action: z.enum(['confirm', 'reject']) }),
+  /** 清掉这个项目的记忆：第二步输入项目名，名字对上才清。 */
+  'memory.clear': z.object({ workspaceId: Id, confirmName: z.string().min(1).max(200) }),
+  /** 记忆进程停了以后「再试一次」。 */
+  'memory.retry': z.object({}),
   /** 偏好页（P5-04）：filter = all / personal / 项目的工作区编号。 */
   'pref.page': z.object({ filter: z.string().min(1).max(100) }),
   /** 偏好页上你本人点的：暂停、恢复、删、候选确认 / 不要、私事「所有项目也用」。 */
@@ -434,6 +449,13 @@ export interface CommandResults {
   'usage.report': UsageReport;
   'usage.rework': ReworkReport;
   'todo.board': TodoBoard;
+  'memory.page': MemoryPage;
+  'memory.add': { receipt: string };
+  'memory.correct': { receipt: string };
+  'memory.forget': { receipt: string };
+  'memory.candidate': { receipt: string };
+  'memory.clear': { receipt: string };
+  'memory.retry': { receipt: string };
   'pref.page': PreferencePage;
   'pref.act': { receipt: string };
   'pref.edit': { receipt: string };

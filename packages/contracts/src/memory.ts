@@ -144,3 +144,43 @@ export interface MemoryEnginePort {
   retry(): void;
   stop(): Promise<void>;
 }
+
+// ---- 项目页「记忆」块（设计 Q4 草图）----
+
+export interface MemoryPageItem {
+  id: string;
+  kind: MemoryKind;
+  status: 'pending' | 'active' | 'superseded';
+  text: string;
+  /** 「你在桌面说的」「协调助手记的（你那一轮说的）」「你在项目页写的」「候选确认的」。 */
+  sourceText: string;
+  createdAt: string;
+  supersedes: string | null;
+  /** 去原消息（有的话）。 */
+  sessionId: string | null;
+  sourceMessageId: number | null;
+}
+
+export interface MemoryPageCandidate {
+  id: string;
+  kind: MemoryKind;
+  text: string;
+  quote: string;
+  createdAt: string;
+}
+
+export interface MemoryPage {
+  workspaceId: string;
+  /** 记忆进程的状态一句话：「正常」「没在跑，用到时再起」「刚出过错，稍后再试」「停了」；用不了时是原因。 */
+  stateText: string;
+  /** 能不能改（用不了、停了时按钮灰掉）。 */
+  writable: boolean;
+  /** 停了：给「再试一次」。 */
+  canRetry: boolean;
+  /** 读不到时列的是上次读到的（缓存）。 */
+  stale: boolean;
+  items: MemoryPageItem[];
+  candidates: MemoryPageCandidate[];
+  /** 还没清干净的条数（「删除没做完」）。 */
+  unclean: number;
+}

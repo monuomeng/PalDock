@@ -1,4 +1,4 @@
-import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, MentionService, OutputService, RequirementReviewService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService, TodoService, PreferenceService } from '@paldock/application';
+import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, MentionService, OutputService, RequirementReviewService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService, TodoService, PreferenceService, MemoryService } from '@paldock/application';
 import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contracts';
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
@@ -21,7 +21,7 @@ export function createHandlers(
   integration: IntegrationService,
   coordinator: CoordinatorService,
   recovery: RecoveryService,
-  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, todos: TodoService, preferences: PreferenceService, info: ServiceInfo): Handlers {
+  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, todos: TodoService, preferences: PreferenceService, memory: MemoryService, info: ServiceInfo): Handlers {
   return {
     'service.status': () => info,
     'service.diagnostics': () => diagnostics(info.dataRoot),
@@ -64,6 +64,13 @@ export function createHandlers(
     'todo.delegate': (args) => todos.delegate(args, (input) => tasks.createTask(input)),
     'todo.ofTask': ({ taskId }) => todos.ofTask(taskId),
     'todo.ofProject': ({ workspaceId }) => todos.ofProject(workspaceId),
+    'memory.page': ({ workspaceId }) => memory.page(workspaceId),
+    'memory.add': ({ workspaceId, text, kind }) => memory.pageAdd(workspaceId, text, kind),
+    'memory.correct': ({ workspaceId, id, text }) => memory.pageCorrect(workspaceId, id, text),
+    'memory.forget': ({ workspaceId, ids }) => memory.pageForget(workspaceId, ids),
+    'memory.candidate': ({ id, action }) => memory.pageCandidate(id, action),
+    'memory.clear': ({ workspaceId, confirmName }) => memory.pageClear(workspaceId, confirmName),
+    'memory.retry': () => memory.retryEngine(),
     'pref.page': ({ filter }) => preferences.page(filter),
     'pref.act': ({ id, expectedVersion, action }) => preferences.act(id, expectedVersion, action),
     'pref.edit': ({ id, expectedVersion, text }) => preferences.editText(id, expectedVersion, text),

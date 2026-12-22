@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { CodedError, type MemoryCandidateRecord, type MemoryToolArgs, type MemoryChannel, type MemoryEnginePort, type MemoryEngineReply, type MemoryItemRecord, type MemoryKind, type MemoryOpRecord, type MemorySource, type MessageRecord, type PersistentEvent, type StorePort } from '@paldock/contracts';
+import { CodedError, type MemoryPage, type MemoryPageItem, type MemoryCandidateRecord, type MemoryToolArgs, type MemoryChannel, type MemoryEnginePort, type MemoryEngineReply, type MemoryItemRecord, type MemoryKind, type MemoryOpRecord, type MemorySource, type MessageRecord, type PersistentEvent, type StorePort } from '@paldock/contracts';
 import { HOST_SOURCE } from './stop-service.js';
 import { memoryBackground, type LayerMemory, APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, hasSecretValue, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, MEMORY_RECALL_MIN_SHARED, memoryKindOf, memoryProjectOk, memoryText, SECRET_RECEIPT } from '@paldock/domain';
 
@@ -49,6 +49,9 @@ const TRANSIENT = new Set(['unavailable', 'timeout', 'crashed']);
 /** 忘掉、重建可能要读写整个库文件。 */
 const FORGET_MS = 120_000;
 const DAY_MS = 86_400_000;
+/** 一个项目最多几条（设计 Q8 补）。 */
+const ITEMS_MAX = 2000;
+const CHANNEL_TEXT: Record<MemoryChannel, string> = { desk: '桌面', feishu: '飞书', telegram: 'Telegram' };
 
 /** 一轮最多记几条候选、没回的留几天、原话至少几个字（和偏好一样，监督审 V17 / V18）。 */
 const CANDIDATES_PER_ROUND = 5;
@@ -86,6 +89,8 @@ export class MemoryService {
   /** 每个项目当前记忆的正文（给协调助手那一层；变了就作废，用到时再从垫片列）：'unavailable' = 读不到。 */
   private readonly layerCache = new Map<string, { at: number; items: LayerMemory[] | 'unavailable' }>();
   private readonly warming = new Map<string, Promise<void>>();
+  /** 项目页上次读到的（记忆进程停了时照常列出来，按钮灰掉）。 */
+  private readonly lastPage = new Map<string, MemoryPageItem[]>();
   /** 回执说了「记下要忘了」的：清干净以后补一句「忘掉了」（按 op_id；服务重启就不补了，项目页看得见）。 */
   private readonly owedReceipts = new Map<string, { sessionId: string; count: number }>();
 
@@ -466,6 +471,84 @@ export class MemoryService {
     return { applied: true, note: '记下要忘了，还没清干净；回执 PalDock 发了，照实说，不要说已经忘掉' };
   }
 
+  // ---- 项目页「记忆」块（你本人点的，设计 Q4）----
+
+  async page(workspaceId: string): Promise<MemoryPage> {
+    const blocked = this.blocked(workspaceId);
+    const state = this.deps.engine.state();
+    const stateText = blocked
+      ? blocked.text
+      : state.state === 'running'
+        ? '正常'
+        : state.state === 'backoff'
+          ? '刚出过错，稍后再试'
+          : '没在跑，用到时再起';
+    const base = { workspaceId, stateText, writable: !blocked || blocked.transient, canRetry: state.state === 'stopped', unclean: this.store.memory.itemsOf(workspaceId).filter((r) => r.status === 'unclean').length };
+    if (blocked && !blocked.transient) return { ...base, writable: false, stale: false, items: [], candidates: [] };
+    const candidates = this.store.memory.candidatesOf(workspaceId).map((c) => ({ id: c.id, kind: c.kind, text: c.text, quote: c.quote, createdAt: c.createdAt }));
+    const listed = blocked ? { unavailable: blocked.text } : await this.list(workspaceId);
+    if ('unavailable' in listed) return { ...base, writable: false, stale: true, items: this.lastPage.get(workspaceId) ?? [], candidates };
+    const items = listed.items.flatMap((i): MemoryPageItem[] => {
+      if (i.status === 'unclean') return [];
+      const row = this.store.memory.getItem(i.id)!;
+      return [{ id: i.id, kind: i.kind, status: i.status, text: i.text, sourceText: this.sourceText(row), createdAt: i.createdAt, supersedes: i.supersedes, sessionId: row.sessionId, sourceMessageId: row.sourceMessageId }];
+    });
+    this.lastPage.set(workspaceId, items);
+    return { ...base, stale: false, items, candidates };
+  }
+
+  pageAdd(workspaceId: string, text: string, kind?: MemoryKind): { receipt: string } {
+    const saved = this.remember(workspaceId, text, { source: 'page' }, kind);
+    return { receipt: `记下了：${saved.text}。` };
+  }
+
+  pageCorrect(workspaceId: string, id: string, text: string): { receipt: string } {
+    const saved = this.correct(workspaceId, id, text, { source: 'page' });
+    return { receipt: `改好了：${saved.text}。原来那条留作历史。` };
+  }
+
+  /** 忘掉：等这一步做完再回，清干净了才说「忘掉了」。 */
+  async pageForget(workspaceId: string, ids: readonly string[]): Promise<{ receipt: string }> {
+    const { count } = this.forget(workspaceId, ids, 'user');
+    await this.drain(workspaceId);
+    const gone = ids.every((id) => this.store.memory.getItem(id) === undefined);
+    return { receipt: gone ? `忘掉了 ${count} 条。` : '记下要忘了，等项目记忆恢复后清掉；从现在起不显示，也不再给助手。' };
+  }
+
+  pageCandidate(id: string, action: 'confirm' | 'reject'): { receipt: string } {
+    if (action === 'reject') {
+      this.rejectCandidate(id);
+      return { receipt: '好，这条不记。' };
+    }
+    const text = this.candidate(id).text;
+    this.confirmCandidate(id);
+    return { receipt: `记下了：${text}。` };
+  }
+
+  /** 清掉这个项目的记忆：项目名对上才清（页面两次确认，第二步输入项目名）。 */
+  async pageClear(workspaceId: string, confirmName: string): Promise<{ receipt: string }> {
+    const workspace = this.store.tasks.getWorkspace(workspaceId);
+    if (!workspace) throw new CodedError('not_found', '项目已经不在了');
+    if (confirmName.trim() !== workspace.name) throw new CodedError('bad_request', '项目名没对上，没有清');
+    const done = await this.clearProject(workspaceId);
+    if ('unavailable' in done) throw new CodedError('unavailable', `${done.unavailable}，没有清；记忆进程恢复后再清`);
+    this.lastPage.delete(workspaceId);
+    return { receipt: `清掉了这个项目的 ${done.count} 条记忆。` };
+  }
+
+  /** 记忆进程停了以后「再试一次」。 */
+  async retryEngine(): Promise<{ receipt: string }> {
+    this.deps.engine.retry();
+    await this.tick();
+    return { receipt: '好，再试一次。' };
+  }
+
+  private sourceText(row: MemoryItemRecord): string {
+    if (row.source === 'page') return '你在项目页写的';
+    if (row.source === 'confirmed') return '候选确认的（助手猜的，你确认了）';
+    return row.sourceRunId ? '协调助手记的（你那一轮说的）' : `你在${CHANNEL_TEXT[row.channel ?? 'desk']}说的`;
+  }
+
   // ---- 候选（确认、不要在项目页点）----
 
   confirmCandidate(id: string): { id: string } {
@@ -547,6 +630,7 @@ export class MemoryService {
     const { text, problem } = memoryText(raw);
     if (problem) throw new CodedError('bad_request', `记不了：${problem}`);
     if (hasSecretValue(text)) throw new CodedError('bad_request', SECRET_RECEIPT);
+    if (this.store.memory.itemsOf(workspaceId).length >= ITEMS_MAX) throw new CodedError('bad_request', `项目记忆满了（${ITEMS_MAX} 条），先在项目页忘掉一些`);
     return text;
   }
 
