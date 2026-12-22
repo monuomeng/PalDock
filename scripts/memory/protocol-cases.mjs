@@ -159,6 +159,19 @@ export const PROTOCOL_CASES = [
     },
   },
   {
+    // 监督审 61d036f W1：要删的原文带反斜杠加引号，留着的那条字一样、不带反斜杠；留着那条在日志里的转义形态按字节含有要删的原文
+    name: '忘掉：留着的记忆转义以后含有它时也直接走乙',
+    async run(ctx, fails) {
+      const p = ctx.project();
+      const kept = await remember(ctx, p, '导出路径写成 C:"报表" 这样带引号', 'Fact');
+      const gone = await remember(ctx, p, '导出路径写成 C:\\"报表', 'Fact');
+      const r = expectOk(fails, '忘掉带反斜杠的', await ctx.send('forget', { project: p, op_id: ctx.op(), mem_ids: [gone] }));
+      if (r && (r.route !== 'rebuild_shared' || r.clean !== true || r.kept !== 1)) fails.push(`回的不对：${JSON.stringify(r)}`);
+      const items = await listOf(ctx, p);
+      if (items.length !== 1 || items[0].mem_id !== kept) fails.push(`留下的不对：${JSON.stringify(items)}`);
+    },
+  },
+  {
     name: '忘掉（指定乙）：重建以后改口链、种类、做过的操作都还在',
     async run(ctx, fails) {
       const p = ctx.project();

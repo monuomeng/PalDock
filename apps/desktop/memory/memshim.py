@@ -486,7 +486,9 @@ def forget(state, p):
     strings = list(dict.fromkeys(s for _, a in targets for s in needles(a.assertion)))
     ids = [a.id for _, a in targets]
     others = [r[0] for r in project.conn.execute(f"SELECT assertion FROM {project.ns}_atoms WHERE id NOT IN ({','.join('?' * len(ids))})", ids)]
-    # 留着的记忆里正当地含有要找的串：按字节分不出来，直接走乙（新库只从留着的写出来）
+    # 留着的记忆里正当地含有要找的串：按字节分不出来，直接走乙（新库只从留着的写出来）。
+    # 留着的那条在日志里是 JSON 转义过的，转义形态也要比（监督审 61d036f W1）
+    others += [json.dumps(o, ensure_ascii=False)[1:-1] for o in others]
     shared = any(s in o for s in strings for o in others)
     control = len(found_in_files(project.files(), strings)) > 0
     result = {"mem_ids": mem_ids}
