@@ -540,7 +540,8 @@ describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
   it('成批删：没回的候选 7 天后删、清除全部；都发删除事件、审计只记条数（监督 12-18 B8）', async () => {
     await boot();
     const sent: PersistentEvent[] = [];
-    let now = new Date('2026-12-18T02:00:00.000Z');
+    // 候选的建立时间是库的真实时钟：起点跟着今天走（写死 12-18 的话过了几天就到不了「7 天以前」，12-20 起这条就红了）
+    let now = new Date();
     const service = new PreferenceService({ store, publish: (batch) => sent.push(...batch), now: () => now });
     store.preferences.create({ scope: 'long', kind: 'style', text: '喜欢表格', status: 'candidate', source: 'inferred', sourceRunId: 'run_1' });
     store.preferences.create({ scope: 'long', kind: 'style', text: '汇报简短', status: 'active', source: 'settings' });
