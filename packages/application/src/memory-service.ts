@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { CodedError, type MemoryPage, type MemoryPageItem, type MemoryCandidateRecord, type MemoryToolArgs, type MemoryChannel, type MemoryEnginePort, type MemoryEngineReply, type MemoryItemRecord, type MemoryKind, type MemoryOpRecord, type MemorySource, type MessageRecord, type PersistentEvent, type StorePort } from '@paldock/contracts';
 import { HOST_SOURCE } from './stop-service.js';
 import { memoryBackground, type LayerMemory, APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, looksSecret, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, memoryKindOf, memoryProjectOk, memoryText, MEMORY_SECRET_RECEIPT } from '@paldock/domain';
@@ -62,6 +62,10 @@ export async function waitAtMost<T>(work: Promise<T>, ms: number): Promise<{ lat
 }
 /** 退出时等手上那一步最多多久：垫片自己 5 秒不退就杀，这里多给一点。 */
 const MEMORY_STOP_MS = 10_000;
+/** 项目页新增、确认候选时，当前已经有一样的一条。 */
+const ALREADY_KEPT = '这条已经记着了。';
+/** 清理后正文的摘要（同一句再说一遍时在本地库查；反推不出正文）。 */
+const textHash = (text: string): string => createHash('sha256').update(text).digest('hex');
 const CLEAR_UNAVAILABLE = '项目记忆这会儿用不了';
 const PERSONAL_REFUSED = '个人空间不建项目记忆，要记进项目就到那个项目的对话里说。';
 /** 垫片这边的毛病（不是这一步本身的错）：留在队列里，下次再试。 */
@@ -158,6 +162,13 @@ export class MemoryService {
     const text = this.writable(workspaceId, raw);
     const record = this.enqueue(workspaceId, { op: 'remember', text, kind: kind ?? memoryKindOf(text) }, origin);
     return { id: record.id, text, kind: record.kind };
+  }
+
+  /**
+   * 同一句再说一遍（监督审 3ca86f1 / 7ce5ae2）：这个项目里生效或排队、没标忘掉、正文一字不差的那条（按正文摘要在本地库同步查，不问垫片）。
+   */
+  private sameCurrent(workspaceId: string, text: string): string | undefined {
+    return this.store.memory.currentByText(workspaceId, textHash(text));
   }
 
   /** 改口：新的一条顶掉旧的（旧的成历史，页面上看得见）。旧的得是这个项目当前的（或还在队列里的）。 */
@@ -453,7 +464,12 @@ export class MemoryService {
   /** 你本人在项目对话（或接在项目对话上的单聊）说的「记住…」：零模型存进这个项目的记忆，宿主发回执。 */
   hostRemember(workspaceId: string, sessionId: string, text: string, kind: MemoryKind, channel: MemoryChannel, messageId: number): string {
     try {
-      const saved = this.remember(workspaceId, text, { source: 'own_words', channel, sessionId, sourceMessageId: messageId }, kind);
+      const clean = this.writable(workspaceId, text);
+      if (this.sameCurrent(workspaceId, clean)) {
+        this.reply(sessionId, this.rememberReceipt(workspaceId, clean, true));
+        return '宿主没另记：项目记忆里已经有一样的';
+      }
+      const saved = this.remember(workspaceId, clean, { source: 'own_words', channel, sessionId, sourceMessageId: messageId }, kind);
       this.reply(sessionId, this.rememberReceipt(workspaceId, saved.text));
       return '宿主记进了项目记忆';
     } catch (error) {
@@ -479,7 +495,13 @@ export class MemoryService {
     if (direct) {
       if (looksSecret(quote)) throw new CodedError('bad_request', MEMORY_SECRET_RECEIPT);
       const origin: MemoryOrigin = { source: 'own_words', channel: round.ownWords!.channel ?? 'desk', sessionId: round.sessionId, sourceMessageId: round.ownWords!.id, sourceRunId: round.runId };
-      const saved = this.remember(round.workspaceId, text, origin, args.kind);
+      const clean = this.writable(round.workspaceId, text);
+      const same = this.sameCurrent(round.workspaceId, clean);
+      if (same) {
+        this.reply(round.sessionId, this.rememberReceipt(round.workspaceId, clean, true));
+        return { saved: 'active', id: same, note: '已经有一条一样的，没有另记；回执 PalDock 发了，不用再复述' };
+      }
+      const saved = this.remember(round.workspaceId, clean, origin, args.kind);
       this.reply(round.sessionId, this.rememberReceipt(round.workspaceId, saved.text));
       return { saved: 'active', id: saved.id, note: '已记进项目记忆，回执 PalDock 发了，不用再复述' };
     }
@@ -568,7 +590,9 @@ export class MemoryService {
   }
 
   pageAdd(workspaceId: string, text: string, kind?: MemoryKind): { receipt: string } {
-    const saved = this.remember(workspaceId, text, { source: 'page' }, kind);
+    const clean = this.writable(workspaceId, text);
+    if (this.sameCurrent(workspaceId, clean)) return { receipt: ALREADY_KEPT };
+    const saved = this.remember(workspaceId, clean, { source: 'page' }, kind);
     return { receipt: `记下了：${saved.text}。` };
   }
 
@@ -590,9 +614,14 @@ export class MemoryService {
       this.rejectCandidate(id);
       return { receipt: '好，这条不记。' };
     }
-    const text = this.candidate(id).text;
+    const candidate = this.candidate(id);
+    // 确认的候选和当前的一条一样：候选去掉，不另记
+    if (this.sameCurrent(candidate.workspaceId, candidate.text)) {
+      this.publish(this.store.memory.removeCandidate(id));
+      return { receipt: ALREADY_KEPT };
+    }
     this.confirmCandidate(id);
-    return { receipt: `记下了：${text}。` };
+    return { receipt: `记下了：${candidate.text}。` };
   }
 
   /** 清掉这个项目的记忆：项目名对上才清（页面两次确认，第二步输入项目名）。 */
@@ -674,9 +703,9 @@ export class MemoryService {
     return candidate;
   }
 
-  private rememberReceipt(workspaceId: string, text: string): string {
+  private rememberReceipt(workspaceId: string, text: string, already = false): string {
     const name = this.store.tasks.getWorkspace(workspaceId)?.name ?? '';
-    return `记住了：${text}（项目「${name}」的记忆）。项目页「记忆」里能改或忘掉。`;
+    return already ? `这条已经记着了：${text}（项目「${name}」的记忆）。` : `记住了：${text}（项目「${name}」的记忆）。项目页「记忆」里能改或忘掉。`;
   }
 
   private payReceipt(op: string): void {
@@ -706,7 +735,7 @@ export class MemoryService {
   }
 
   private enqueue(workspaceId: string, payload: { op: 'remember'; text: string; kind: MemoryKind } | { op: 'correct'; text: string; kind: MemoryKind; oldMemoryId: string }, origin: MemoryOrigin): MemoryItemRecord {
-    const { record, events } = this.store.memory.enqueueWrite({ id: memId(), workspaceId, kind: payload.kind, ...origin }, { opId: opId(), payload });
+    const { record, events } = this.store.memory.enqueueWrite({ id: memId(), workspaceId, kind: payload.kind, ...origin, textHash: textHash(payload.text) }, { opId: opId(), payload });
     this.publish(events);
     this.store.audit.append(origin.source === 'page' ? 'user' : origin.source === 'confirmed' ? 'user' : 'host', `memory.${payload.op}`, record.id, 'queued');
     this.drainLater(workspaceId);

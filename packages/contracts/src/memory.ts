@@ -38,7 +38,10 @@ export interface MemoryItemRecord {
 }
 
 export type NewMemoryItem = Pick<MemoryItemRecord, 'id' | 'workspaceId' | 'kind' | 'source'> &
-  Partial<Pick<MemoryItemRecord, 'supersedes' | 'channel' | 'sessionId' | 'sourceMessageId' | 'sourceRunId'>>;
+  Partial<Pick<MemoryItemRecord, 'supersedes' | 'channel' | 'sessionId' | 'sourceMessageId' | 'sourceRunId'>> & {
+    /** 清理后正文的 SHA-256（同一句再说一遍时查重；不是正文，不进 MemoryItemRecord）。 */
+    textHash?: string;
+  };
 
 export const MEMORY_OPS = ['remember', 'correct', 'forget'] as const;
 export type MemoryOpKind = (typeof MEMORY_OPS)[number];
@@ -89,6 +92,8 @@ export interface MemoryStorePort {
   itemsOf(workspaceId: string): MemoryItemRecord[];
   /** 这个项目有没有当前的正式记忆（成员给不给 memory_recall、要不要「项目记忆」那一层）。 */
   hasActive(workspaceId: string): boolean;
+  /** 这个项目里生效或排队、没标忘掉、正文摘要一样的那条的编号。 */
+  currentByText(workspaceId: string, textHash: string): string | undefined;
   /** 记一条新的，并把对应的写入排进队列（同一个事务）；correct 时被顶掉的那条同时改成 superseded。 */
   enqueueWrite(item: NewMemoryItem, op: { opId: string; payload: Extract<MemoryOpPayload, { op: 'remember' | 'correct' }> }): Change<MemoryItemRecord>;
   /** 排一步忘掉（几条一起）：同一个事务记墓碑（clean 先记 false），从这一刻起这几条不再显示、不再给助手；行等做完再删。 */

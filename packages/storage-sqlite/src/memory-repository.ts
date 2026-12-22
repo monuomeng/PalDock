@@ -23,12 +23,17 @@ const CANDIDATE = `id, workspace_id AS workspaceId, kind, text, quote, source_ru
 
 const SQL = {
   insertItem: `
-    INSERT INTO memory_items (id, workspace_id, kind, status, supersedes, source, channel, session_id, source_message_id, source_run_id, created_at, updated_at)
-    VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${ITEM}`,
+    INSERT INTO memory_items (id, workspace_id, kind, status, supersedes, source, channel, session_id, source_message_id, source_run_id, created_at, updated_at, text_hash)
+    VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${ITEM}`,
   getItem: `SELECT ${ITEM} FROM memory_items WHERE id = ?`,
   // 走 memory_items_by_workspace
   itemsOf: `SELECT ${ITEM} FROM memory_items WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC`,
   hasActive: `SELECT 1 FROM memory_items WHERE workspace_id = ? AND status = 'active' LIMIT 1`,
+  // 走 memory_items_by_text；标忘掉的摘要已清空，墓碑再挡一次
+  currentByText: `
+    SELECT id FROM memory_items i WHERE workspace_id = ? AND text_hash = ? AND status IN ('active', 'pending')
+      AND NOT EXISTS (SELECT 1 FROM memory_tombstones t WHERE t.memory_id = i.id) LIMIT 1`,
+  clearTextHash: `UPDATE memory_items SET text_hash = NULL WHERE id = ?`,
   setStatus: `UPDATE memory_items SET status = ?2, updated_at = ?3, version = version + 1 WHERE id = ?1 RETURNING ${ITEM}`,
   removeItem: `DELETE FROM memory_items WHERE id = ? RETURNING ${ITEM}`,
   insertOp: `INSERT INTO memory_ops (op_id, memory_id, workspace_id, op, payload, state, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
@@ -85,6 +90,10 @@ export class MemoryRepository implements MemoryStorePort {
     return this.db.get(SQL.hasActive, workspaceId) !== undefined;
   }
 
+  currentByText(workspaceId: string, textHash: string): string | undefined {
+    return this.db.get<{ id: string }>(SQL.currentByText, workspaceId, textHash)?.id;
+  }
+
   enqueueWrite(item: NewMemoryItem, op: { opId: string; payload: Extract<MemoryOpPayload, { op: 'remember' | 'correct' }> }): Change<MemoryItemRecord> {
     return this.db.transaction(() => {
       const at = this.clock.iso();
@@ -102,6 +111,7 @@ export class MemoryRepository implements MemoryStorePort {
         item.sourceRunId ?? null,
         at,
         at,
+        item.textHash ?? null,
       )!;
       this.db.run(SQL.insertOp, op.opId, item.id, item.workspaceId, op.payload.op, JSON.stringify(op.payload), at);
       const events = [this.changed(record.id, record.workspaceId, record.status, false, false)];
@@ -114,7 +124,10 @@ export class MemoryRepository implements MemoryStorePort {
     return this.db.transaction(() => {
       const at = this.clock.iso();
       this.db.run(SQL.insertOp, opId, memoryIds[0]!, workspaceId, 'forget', JSON.stringify({ op: 'forget', memoryIds }), at);
-      for (const id of memoryIds) this.db.run(SQL.tombstone, id, workspaceId, at, opId, 0);
+      for (const id of memoryIds) {
+        this.db.run(SQL.tombstone, id, workspaceId, at, opId, 0);
+        this.db.run(SQL.clearTextHash, id);
+      }
       return memoryIds.map((id) => this.changed(id, workspaceId, null, false, false));
     });
   }

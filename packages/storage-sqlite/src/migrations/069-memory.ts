@@ -1,6 +1,7 @@
 /**
  * P5-12 M1：项目记忆在 PalDock 这边的几张表（正文和改口链在 octop-memory 的库文件里，见 contracts/memory.ts）。约定同 001。
- * - memory_items：每条记忆的来源和状态，不存正文；忘干净的行删掉，只留墓碑。
+ * - memory_items：每条记忆的来源和状态，不存正文；忘干净的行删掉，只留墓碑。text_hash 是清理后正文的 SHA-256（同一句再说一遍不另记时在本地同步查），
+ *   反推不出正文，但能验证一个猜测；标忘掉的那一刻清空。
  * - memory_ops：待写队列，按 seq 逐条重放（和在线同一条路，靠 op_id 幂等）；做完的一步 payload 置空，不留正文。
  * - memory_tombstones：忘掉的编号（重放旧写入时挡住）；clean = 0 是还没清干净、要重试的。
  * - memory_candidates：助手推断的候选（这里有正文，7 天过期）；确认才写进 octop-memory，拒绝就删行。
@@ -20,9 +21,11 @@ CREATE TABLE memory_items (
   source_run_id     TEXT,
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL,
-  version           INTEGER NOT NULL DEFAULT 1
+  version           INTEGER NOT NULL DEFAULT 1,
+  text_hash         TEXT
 ) STRICT;
 CREATE INDEX memory_items_by_workspace ON memory_items (workspace_id, status);
+CREATE INDEX memory_items_by_text ON memory_items (workspace_id, text_hash) WHERE text_hash IS NOT NULL;
 
 CREATE TABLE memory_ops (
   seq          INTEGER PRIMARY KEY AUTOINCREMENT,

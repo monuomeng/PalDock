@@ -385,6 +385,84 @@ describe('宿主先认「记住…」（设计 Q1）', () => {
   });
 });
 
+describe('同一句再说一遍不另记（监督审 3ca86f1 / 7ce5ae2）', () => {
+  it('宿主先认、工具直接记、项目页新增、确认候选：当前已有正文一样的（排队的、写进去的）都不另记；同步回执；字不一样、忘掉以后照记', async () => {
+    await boot();
+    const { session, workspace } = project();
+    const said = '商城后台决定用 SQLite';
+    const again = `这条已经记着了：${said}（项目「商城后台」的记忆）。`;
+    coordinator.send(session.sessionId, `记住，${said}`, 'say-1');
+    expect(store.memory.itemsOf(workspace.id)).toHaveLength(1);
+    // 还在排队的时候再说一遍：回执同步就到
+    coordinator.send(session.sessionId, `记住，${said}`, 'say-2');
+    expect(systemOf(session.sessionId).at(-1)).toBe(again);
+    await memory.drain(workspace.id);
+    const [kept] = store.memory.itemsOf(workspace.id);
+    expect(kept).toMatchObject({ status: 'active' });
+    // 写进去以后再说、项目页写（前后空格、句尾句号认得出）
+    coordinator.send(session.sessionId, `记住，${said}。`, 'say-3');
+    expect(systemOf(session.sessionId).filter((t) => t === again)).toHaveLength(2);
+    expect(memory.pageAdd(workspace.id, `  ${said} `)).toEqual({ receipt: '这条已经记着了。' });
+    expect(runtime.runs).toHaveLength(0);
+
+    coordinator.send(session.sessionId, `记住${said}`, 'say-4');
+    const run = await roundOf(0);
+    expect(run.call('memory_remember', { text: said, quote: said })).toEqual({ saved: 'active', id: kept!.id, note: '已经有一条一样的，没有另记；回执 PalDock 发了，不用再复述' });
+    expect(systemOf(session.sessionId).at(-1)).toBe(again);
+    // 候选：确认时当前已经有一样的，候选去掉、不另记
+    expect(run.call('memory_remember', { text: said, quote: '对不上的原话' })).toMatchObject({ saved: 'candidate' });
+    run.reply('好');
+    const [candidate] = store.memory.candidatesOf(workspace.id);
+    expect(memory.pageCandidate(candidate!.id, 'confirm')).toEqual({ receipt: '这条已经记着了。' });
+    expect(store.memory.candidatesOf(workspace.id)).toEqual([]);
+    expect(store.memory.itemsOf(workspace.id)).toHaveLength(1);
+
+    // 意思一样、字不一样的照记（只认正文一字不差）
+    expect(memory.pageAdd(workspace.id, '商城后台决定用 SQLite 数据库').receipt).toBe('记下了：商城后台决定用 SQLite 数据库。');
+    await memory.drain(workspace.id);
+    // 忘掉以后再说：照记（标忘掉的那一刻摘要就清了，不等垫片真删）
+    (host as unknown as { stopped: boolean }).stopped = true;
+    await memory.pageForget(workspace.id, [kept!.id]);
+    expect(memory.pageAdd(workspace.id, said).receipt).toBe(`记下了：${said}。`);
+    expect(store.db.get<{ n: number }>(`SELECT count(*) AS n FROM memory_items WHERE id = ? AND text_hash IS NOT NULL`, kept!.id)?.n ?? 0).toBe(0);
+  });
+
+  it('记忆进程停用时也认得出（不问垫片）；改口以后说旧的照记', async () => {
+    await boot();
+    const { workspace } = project();
+    memory.pageAdd(workspace.id, '周报周五发');
+    await memory.drain(workspace.id);
+    (host as unknown as { stopped: boolean }).stopped = true;
+    expect(memory.pageAdd(workspace.id, '周报周五发')).toEqual({ receipt: '这条已经记着了。' });
+    (host as unknown as { stopped: boolean }).stopped = false;
+    const [old] = store.memory.itemsOf(workspace.id);
+    memory.pageCorrect(workspace.id, old!.id, '周报周四发');
+    expect(memory.pageAdd(workspace.id, '周报周四发')).toEqual({ receipt: '这条已经记着了。' });
+    expect(memory.pageAdd(workspace.id, '周报周五发').receipt).toBe('记下了：周报周五发。');
+  });
+
+  it('说完马上照服务的顺序退出：重开库，这句在队列里，回执在', async () => {
+    await boot();
+    const { session, workspace } = project();
+    coordinator.send(session.sessionId, '记住，日志库统一用 pino', 'say-1');
+    booted = false;
+    coordinator.stop();
+    await supervisor.stop();
+    const memoryIdle = memory.stop();
+    await host.stop();
+    await memoryIdle;
+    store.close();
+    store = await openStore(join(root, 'data'));
+    const texts = store.memory.pendingOps(workspace.id).flatMap((op) => (op.payload && op.payload.op !== 'forget' ? [op.payload.text] : []));
+    const items = store.memory.itemsOf(workspace.id);
+    expect(items).toHaveLength(1);
+    // 退出前可能已经写进去（op 做完、正文清掉），也可能还在队列里：两种都行，条目和回执都得在
+    if (items[0]!.status === 'pending') expect(texts).toContain('日志库统一用 pino');
+    expect(systemOf(session.sessionId).at(-1)).toBe('记住了：日志库统一用 pino（项目「商城后台」的记忆）。项目页「记忆」里能改或忘掉。');
+    store.close();
+  });
+});
+
 describe('接了群的对话（监督审 V16）', () => {
   it('这一版不读不写项目记忆：桌面说「记住…」不进记忆，协调助手那一轮没有记忆那一层、没有四个工具；成员照常', async () => {
     await boot();
