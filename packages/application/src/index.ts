@@ -52,3 +52,4 @@ export { isSensitiveFor, personalSpaceDir } from './sensitive-path.js';
 export * from './preference-layer.js';
 export * from './preference-service.js';
 export * from './personal-data.js';
+export * from './memory-service.js';

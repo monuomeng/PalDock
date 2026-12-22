@@ -1,0 +1,218 @@
+/**
+ * P5-12 M1 项目记忆（离线，假进程）：队列、离线时先写再改或删、重放不把旧内容写回来、没清干净重试、清项目、W2。
+ * 垫片用 apps/desktop/memory/fake-memshim.mjs（和 memshim.py 同一套协议，数据落文件），由真的 MemoryHost 看管。
+ */
+import { readFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { MemoryService } from '@paldock/application';
+import type { MemoryEnginePort, MemoryEngineReply } from '@paldock/contracts';
+import { MemoryHost } from '@paldock/platform';
+import { openStore, type Store } from '@paldock/storage-sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const FAKE = fileURLToPath(new URL('../../apps/desktop/memory/fake-memshim.mjs', import.meta.url));
+let store: Store | undefined;
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  for (const c of cleanups.splice(0)) await c();
+  store?.close();
+  store = undefined;
+});
+
+/** 能拔线的垫片：offline 时回「用不了」；unclean 时忘掉回没清干净。 */
+class Switchable implements MemoryEnginePort {
+  offline = false;
+  unclean = false;
+  calls: string[] = [];
+  constructor(private readonly host: MemoryHost) {}
+  async call(method: Parameters<MemoryEnginePort['call']>[0], params: Record<string, unknown>, timeoutMs?: number): Promise<MemoryEngineReply> {
+    this.calls.push(method);
+    if (this.offline) return { ok: false, code: 'unavailable', message: '拔线了' };
+    const reply = await this.host.call(method, params, timeoutMs);
+    if (method === 'forget' && this.unclean && reply.ok) return { ok: true, result: { ...reply.result, clean: false } };
+    return reply;
+  }
+  state = () => this.host.state();
+  retry = () => this.host.retry();
+  stop = () => this.host.stop();
+}
+
+async function setup() {
+  store = await openStore(':memory:');
+  const db = store;
+  const root = mkdtempSync(join(tmpdir(), 'paldock-memsvc-'));
+  const host = new MemoryHost({ launch: { file: process.execPath, args: [FAKE], env: { PATH: process.env.PATH } }, root });
+  const engine = new Switchable(host);
+  cleanups.push(async () => {
+    await host.stop();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const ws = db.tasks.ensureWorkspace('商城后台', 'D:/a').id;
+  const service = new MemoryService({ store: db, engine, publish: () => {} });
+  /** 上游（假进程的文件）里有几条、什么状态。 */
+  const upstream = () => {
+    const file = join(root, `proj-${ws}.json`);
+    return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')).items as { mem_id: string; text: string; state: string }[]) : [];
+  };
+  const own = { source: 'own_words' as const, channel: 'desk' as const };
+  return { db, ws, service, engine, upstream, own, root };
+}
+
+const texts = (r: Awaited<ReturnType<MemoryService['recall']>>) => ('items' in r ? r.items.map((i) => i.text) : r);
+
+describe('项目记忆：写、查、改口、忘掉', () => {
+  it('记住以后能查到；种类按决定词分；审计只有编号', async () => {
+    const { service, ws, db, own } = await setup();
+    const a = service.remember(ws, '商城后台决定用 SQLite，因为要离线运行', own);
+    service.remember(ws, '支付回调的超时是 30 秒', own);
+    expect(a.kind).toBe('Decision');
+    expect(texts(await service.recall(ws, '商城后台用什么数据库'))).toEqual(['商城后台决定用 SQLite，因为要离线运行']);
+    expect(db.memory.getItem(a.id)?.status).toBe('active');
+    const audit = JSON.stringify(db.db.all("SELECT * FROM audit_log WHERE action LIKE 'memory.%'"));
+    expect(audit).toContain(a.id);
+    expect(audit).not.toContain('SQLite');
+  });
+
+  it('正文压成一行；带密码值的、超长的不记', async () => {
+    const { service, ws, own } = await setup();
+    expect(service.remember(ws, '两行\n文字', own).text).toBe('两行 文字');
+    expect(() => service.remember(ws, '测试库的密码是 Abc12345', own)).toThrow(/密码/);
+    expect(() => service.remember(ws, '字'.repeat(301), own)).toThrow(/超过 300 字/);
+  });
+
+  it('改口：旧的成历史、查不到；页面列出两条', async () => {
+    const { service, ws, own } = await setup();
+    const a = service.remember(ws, '小账的图标用蓝色', own);
+    await service.drain(ws);
+    const b = service.correct(ws, a.id, '小账的图标用绿色', own);
+    expect(texts(await service.recall(ws, '小账的图标什么颜色'))).toEqual(['小账的图标用绿色']);
+    const listed = await service.list(ws);
+    expect('items' in listed && listed.items.map((i) => [i.text, i.status])).toEqual([
+      ['小账的图标用绿色', 'active'],
+      ['小账的图标用蓝色', 'superseded'],
+    ]);
+    expect(b.supersedes).toBe(a.id);
+    expect(() => service.correct(ws, a.id, '再改', own)).toThrow(/不是当前/);
+  });
+
+  it('忘掉：真删，上游一条不剩，墓碑干净，行删掉', async () => {
+    const { service, ws, db, upstream, own } = await setup();
+    const a = service.remember(ws, '客户叫张总，喜欢先看数字', own);
+    await service.drain(ws);
+    expect(upstream()).toHaveLength(1);
+    service.forget(ws, [a.id], 'user');
+    expect(await service.drain(ws)).toBe(true);
+    expect(upstream()).toEqual([]);
+    expect(db.memory.getItem(a.id)).toBeUndefined();
+    expect(db.memory.uncleanTombstones()).toEqual([]);
+    expect(texts(await service.recall(ws, '客户叫张总'))).toEqual([]);
+  });
+});
+
+describe('项目记忆：离线时的队列（设计 Q7，监督审：一步步照做，不合并）', () => {
+  it('离线时存、改：查回一句明白话；恢复后按顺序补写，查只有新的', async () => {
+    const { service, ws, engine, upstream, own } = await setup();
+    engine.offline = true;
+    const a = service.remember(ws, '接口前缀是 /api/v1', own);
+    service.correct(ws, a.id, '接口前缀是 /api/v2', own);
+    expect(await service.recall(ws, '接口前缀是什么')).toEqual({ unavailable: '项目记忆这会儿读不到' });
+    engine.offline = false;
+    expect(texts(await service.recall(ws, '接口前缀是什么'))).toEqual(['接口前缀是 /api/v2']);
+    expect(upstream().map((i) => [i.text, i.state])).toEqual([
+      ['接口前缀是 /api/v1', 'superseded'],
+      ['接口前缀是 /api/v2', 'current'],
+    ]);
+  });
+
+  it('离线时存了又忘：恢复后上游一条都没多', async () => {
+    const { service, ws, engine, upstream, own, db } = await setup();
+    engine.offline = true;
+    const a = service.remember(ws, '订单号统一用 18 位数字', own);
+    service.forget(ws, [a.id], 'user');
+    engine.offline = false;
+    expect(await service.drain(ws)).toBe(true);
+    expect(upstream()).toEqual([]);
+    // 拔线时试过一次记住；恢复后一次都没调（那条写入作废了，忘掉也不用交给垫片）
+    expect(engine.calls).toEqual(['remember']);
+    expect(db.memory.getItem(a.id)).toBeUndefined();
+  });
+
+  it('离线时改口又忘掉新的那条：改口作废，旧的回到当前', async () => {
+    const { service, ws, engine, upstream, own, db } = await setup();
+    const a = service.remember(ws, '数据库选了 MySQL', own);
+    await service.drain(ws);
+    engine.offline = true;
+    const b = service.correct(ws, a.id, '数据库选了 PostgreSQL', own);
+    expect(db.memory.getItem(a.id)?.status).toBe('superseded');
+    service.forget(ws, [b.id], 'user');
+    // 改口没写成就作废，忘掉那步也不用交给垫片：拔着线也能走完
+    expect(await service.drain(ws)).toBe(true);
+    expect(db.memory.getItem(a.id)?.status).toBe('active');
+    expect(db.memory.getItem(b.id)).toBeUndefined();
+    engine.offline = false;
+    expect(texts(await service.recall(ws, '数据库选了什么'))).toEqual(['数据库选了 MySQL']);
+    expect(upstream().map((i) => i.text)).toEqual(['数据库选了 MySQL']);
+  });
+});
+
+describe('项目记忆：重放旧写入不把旧内容写回来（两层）', () => {
+  it('第一层：做过的一步改回待做再补写，上游条数不变', async () => {
+    const { service, ws, db, upstream, own } = await setup();
+    const a = service.remember(ws, '我们不支持 IE', own);
+    await service.drain(ws);
+    db.db.run("UPDATE memory_ops SET state = 'pending', payload = ? WHERE memory_id = ?", JSON.stringify({ op: 'remember', text: '我们不支持 IE', kind: 'Decision' }), a.id);
+    expect(await service.drain(ws)).toBe(true);
+    expect(upstream()).toHaveLength(1);
+  });
+
+  it('第二层：墓碑里的记忆重放记住，上游不出现', async () => {
+    const { service, ws, db, upstream, own } = await setup();
+    const a = service.remember(ws, '本项目用 pnpm 不用 npm', own);
+    await service.drain(ws);
+    service.forget(ws, [a.id], 'user');
+    await service.drain(ws);
+    db.db.run("INSERT INTO memory_ops (op_id, memory_id, workspace_id, op, payload, state, created_at) VALUES ('op_00000000-0000-4000-8000-0000000000aa', ?, ?, 'remember', ?, 'pending', '2026-12-22T00:00:00.000Z')", a.id, ws, JSON.stringify({ op: 'remember', text: '本项目用 pnpm 不用 npm', kind: 'Decision' }));
+    expect(await service.drain(ws)).toBe(true);
+    expect(upstream()).toEqual([]);
+    expect(db.db.get<{ state: string; payload: null }>("SELECT state, payload FROM memory_ops WHERE op_id = 'op_00000000-0000-4000-8000-0000000000aa'")).toEqual({ state: 'dropped', payload: null });
+  });
+});
+
+describe('项目记忆：没清干净、清项目、用不了', () => {
+  it('没清干净：标 unclean、页面不列、查不到；按当初的 op_id 重放后清掉', async () => {
+    const { service, ws, engine, db, own } = await setup();
+    const a = service.remember(ws, '病历模块的接口都要脱敏', own);
+    await service.drain(ws);
+    engine.unclean = true;
+    service.forget(ws, [a.id], 'user');
+    await service.drain(ws);
+    expect(db.memory.getItem(a.id)?.status).toBe('unclean');
+    expect(await service.list(ws)).toEqual({ items: [] });
+    engine.unclean = false;
+    expect(await service.retryUnclean(true)).toBe(1);
+    expect(db.memory.getItem(a.id)).toBeUndefined();
+    expect(db.memory.uncleanTombstones()).toEqual([]);
+  });
+
+  it('清掉这个项目的记忆：库文件删掉，条目、队列、候选都没了，墓碑只一条', async () => {
+    const { service, ws, db, root, own } = await setup();
+    service.remember(ws, '支付走微信', own);
+    await service.drain(ws);
+    expect(existsSync(join(root, `proj-${ws}.json`))).toBe(true);
+    expect(await service.clearProject(ws)).toEqual({ count: 1 });
+    expect(existsSync(join(root, `proj-${ws}.json`))).toBe(false);
+    expect(db.memory.itemsOf(ws)).toEqual([]);
+    expect(db.db.all('SELECT memory_id AS id FROM memory_tombstones')).toEqual([{ id: `workspace:${ws}` }]);
+  });
+
+  it('项目编号不是 ws_<UUID>：一句明白话，不是报错（监督审 W2）；个人空间不建', async () => {
+    const { service, db, own } = await setup();
+    db.db.run("INSERT INTO workspaces (id, name, root_path, created_at) VALUES ('ws-old', '旧项目', 'D:/old', '2026-01-01T00:00:00.000Z')");
+    expect(await service.recall('ws-old', '随便问问')).toEqual({ unavailable: '这个项目用不了记忆（项目编号是旧的写法），别的照常。' });
+    expect(() => service.remember('ws-old', '一句', own)).toThrow('这个项目用不了记忆');
+    const personal = db.tasks.ensurePersonalSpace('D:/data/personal').id;
+    expect(() => service.remember(personal, '一句', own)).toThrow(/个人空间不建/);
+  });
+});
