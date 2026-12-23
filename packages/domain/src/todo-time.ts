@@ -329,6 +329,22 @@ export function parseAdvance(text: string): { days: number; start: number; end: 
   return days >= 1 && days <= 30 ? { days, start: m.index, end: m.index + m[0].length } : null;
 }
 
+const ADVANCE_TAIL = new RegExp(`[，,\\s]*(?:${ADVANCE}|提前\\s*(${N}|半)\\s*个?\\s*(?:小时|钟头))[。！!]?$`);
+/** 看着像提前量、但没认成的（「提前一天半」）：这种句子不照记。 */
+export const LOOKS_LIKE_ADVANCE = new RegExp(`提前\\s*(?:${N}|半)\\s*(?:个\\s*)?(?:天|小时|钟头|分钟)`);
+
+/** 句尾的提前量「，提前一天」「提前 2 小时」「，提前半小时」：返回天数或分钟数和起点；没有返回 null。 */
+export function parseTailAdvance(text: string): { days: number; minutes: number; start: number } | null {
+  const m = ADVANCE_TAIL.exec(text);
+  if (!m) return null;
+  if (m[2] !== undefined) {
+    const minutes = m[2] === '半' ? 30 : cnNumber(m[2]) * 60;
+    return minutes >= 30 && minutes <= 24 * 60 ? { days: 0, minutes, start: m.index } : null;
+  }
+  const days = m[1] === undefined ? 1 : cnNumber(m[1]);
+  return days >= 1 && days <= 30 ? { days, minutes: 0, start: m.index } : null;
+}
+
 /** 提前 days 天的那天 09:00。 */
 export const advanceOf = (at: Date, days: number): Date => atLocal(at.getFullYear(), at.getMonth(), at.getDate() - days, DAY_DEFAULT.h, DAY_DEFAULT.m);
 

@@ -10,7 +10,7 @@
  * - 说了钟点不能丢：记一下、提前 N 天提醒的，那件事的时刻存成截止（dueAt），回执里写出来；只说了时段（「下午」「今晚」）的说不准。
  * - 群提醒只认「到时 / 到时候 / 届时」提醒（通知）大家，别的说法可能是要现在就通知，交协调助手。
  */
-import { advanceOf, fuzzyTime, localDate, parseAdvance, parseWhen, recurrenceText, whenSpans, whenText, type LocalDate, type Recurrence, type When, type WhenSpan } from './todo-time.js';
+import { advanceOf, fuzzyTime, localDate, LOOKS_LIKE_ADVANCE, parseAdvance, parseTailAdvance, parseWhen, recurrenceText, whenSpans, whenText, type LocalDate, type Recurrence, type When, type WhenSpan } from './todo-time.js';
 
 /** 「提醒我…」：一次性提醒（at）或周期提醒（rule）。plannedOn：「提前一天」时那件事本身是哪天。 */
 export interface RemindCapture {
@@ -177,6 +177,8 @@ interface RemindParts {
   span: WhenSpan;
   when: When | null;
   advanceDays: number;
+  /** 句尾说的「提前 N 小时」（分钟）；要那件事有钟点才算得出。 */
+  advanceMinutes?: number;
   importance: 2 | 3;
 }
 
@@ -201,6 +203,10 @@ function headForm(before: string, after: string, now: Date): RemindParts | 'ambi
   const advance = parseAdvance(rest);
   let advanceDays = 0;
   if (advance && advance.start === 0) (advanceDays = advance.days), (rest = rest.slice(advance.end).trim());
+  // 句尾的提前量「…复诊，提前一天」「…开会，提前 2 小时」（监督 12-23）
+  let advanceMinutes = 0;
+  const tail = advanceDays ? null : parseTailAdvance(rest);
+  if (tail) (advanceDays = tail.days), (advanceMinutes = tail.minutes), (rest = rest.slice(0, tail.start).trim());
   // 句尾的时间说法（「，明天」或贴在句尾）；只有「N 号」的不算
   const restSpans = whenSpans(rest, now);
   const last = restSpans.at(-1);
@@ -208,7 +214,8 @@ function headForm(before: string, after: string, now: Date): RemindParts | 'ambi
   const inner = restSpans.filter((sp) => sp !== end && !sp.bareDay);
   const found = [leadWhen, near, end].filter((sp): sp is WhenSpan => sp !== undefined);
   if (inner.length > 0 || found.length > 1) return 'ambiguous';
-  return partsOf(cut(rest, end), found[0], advanceDays, importance);
+  const parts = partsOf(cut(rest, end), found[0], advanceDays, importance);
+  return parts && parts !== 'ambiguous' && advanceMinutes ? { ...parts, advanceMinutes } : parts;
 }
 
 /** 「事和时间 [提前 N 天] 提醒我」：时间说法在前半句的头或尾。 */
@@ -232,6 +239,8 @@ function partsOf(title: string, span: WhenSpan | undefined, advanceDays: number,
   if (!span) return null;
   if (span.when === 'ambiguous') return 'ambiguous';
   if (!validTitle(title)) return null;
+  // 看着像提前量、却没认成（「提前一天半」）：不照记成标题，交给协调助手
+  if (LOOKS_LIKE_ADVANCE.test(title)) return 'ambiguous';
   if (CLOCK_LEFT.test(title)) return 'ambiguous';
   return { title, span, when: span.when, advanceDays, importance };
 }
@@ -241,7 +250,14 @@ function remindCapture(p: RemindParts, now: Date, notify: 'me' | 'group'): Remin
   const base = { kind: 'remind' as const, title, importance, notify, dueAt: null };
   if (when!.kind === 'recurring') {
     // 「每周四提前一天」说不清是每周三还是只提前这一次
-    return advanceDays ? 'ambiguous' : { ...base, at: null, rule: when!.rule, plannedOn: null };
+    return advanceDays || p.advanceMinutes ? 'ambiguous' : { ...base, at: null, rule: when!.rule, plannedOn: null };
+  }
+  if (p.advanceMinutes) {
+    // 提前几小时：要那件事有钟点，从钟点往前推
+    const dueAt = eventTime(span);
+    if (!(dueAt instanceof Date)) return 'ambiguous';
+    const at = new Date(dueAt.getTime() - p.advanceMinutes * 60_000);
+    return at <= now ? 'ambiguous' : { ...base, at, rule: null, plannedOn: localDate(when!.at), dueAt };
   }
   // 只说了「今天」、缺省的 09:00 已过：不记一个已经过去的提醒时刻
   if (!advanceDays) return when!.at <= now ? 'ambiguous' : { ...base, at: when!.at, rule: null, plannedOn: null };
