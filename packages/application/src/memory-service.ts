@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { CodedError, type MemoryPage, type MemoryPageItem, type MemoryCandidateRecord, type MemoryToolArgs, type MemoryChannel, type MemoryEnginePort, type MemoryEngineReply, type MemoryItemRecord, type MemoryKind, type MemoryOpRecord, type MemorySource, type MessageRecord, type PersistentEvent, type StorePort } from '@paldock/contracts';
 import { HOST_SOURCE } from './stop-service.js';
+import { waitAtMost } from './util.js';
 import { memoryBackground, type LayerMemory, APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, looksSecret, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, memoryKindOf, memoryProjectOk, memoryText, MEMORY_SECRET_RECEIPT } from '@paldock/domain';
 
 /**
@@ -47,19 +48,6 @@ export const MEMORY_UNREADABLE = '项目记忆这会儿读不到';
 export const MEMORY_WAIT_MS = 5_000;
 export const MEMORY_LATE = `项目记忆 ${MEMORY_WAIT_MS / 1000} 秒内没读出来，这一轮先不带`;
 
-/** 最多等 ms 毫秒：到点回 { late: true }（原来那个照旧跑完，结果不要了）；出错照常抛。 */
-export async function waitAtMost<T>(work: Promise<T>, ms: number): Promise<{ late: false; value: T } | { late: true }> {
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<{ late: true }>((resolve) => {
-    timer = setTimeout(() => resolve({ late: true }), ms);
-    timer.unref();
-  });
-  try {
-    return await Promise.race([work.then((value) => ({ late: false as const, value })), late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 /** 退出时等手上那一步最多多久：垫片自己 5 秒不退就杀，这里多给一点。 */
 const MEMORY_STOP_MS = 10_000;
 /** 项目页新增、确认候选时，当前已经有一样的一条。 */

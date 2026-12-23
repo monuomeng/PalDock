@@ -112,7 +112,7 @@ function redactRequest(request: RuntimeApprovalRequest): RuntimeApprovalRequest 
 }
 import { operationOf, riskOf } from './risk.js';
 import type { McpGateway } from './mcp-gateway.js';
-import { MEMORY_LATE, MEMORY_WAIT_MS, waitAtMost, type MemoryService } from './memory-service.js';
+import { MEMORY_LATE, MEMORY_WAIT_MS, type MemoryService } from './memory-service.js';
 import { CORRECTION_PROMPT, HOSTED_HINT, roleTurnPrompt, workBrief } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
 import { RoleSessionPool, type RoleSessionLease } from './role-sessions.js';
@@ -120,7 +120,7 @@ import { nodeOf } from './task-graph-scheduler.js';
 import { READONLY_CHANGED } from './team-timeline.js';
 import { coordinatorMember, memberOfDispatch } from './members.js';
 import { moveSubtask, settleTask } from './transitions.js';
-import { errorText as sharedErrorText } from './util.js';
+import { errorText as sharedErrorText, waitAtMost } from './util.js';
 import { landingSession } from './landing-session.js';
 import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type ProcessOps } from './exit-check.js';
 import { HOST_SOURCE } from './stop-service.js';

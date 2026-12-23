@@ -31,7 +31,7 @@ import { allowForTask } from './grant-exceptions.js';
 import { agentOfRole, executorOfRole } from './agent-service.js';
 import { dirtyFiles } from './git.js';
 import { nodeTitle } from './task-graph-scheduler.js';
-import { errorText, MicroBatch } from './util.js';
+import { errorText, MicroBatch, waitAtMost } from './util.js';
 import { ASK_WAKE_MARK } from './approval-conversation.js';
 import { HOST_SOURCE, isStopIntent } from './stop-service.js';
 import { createSession, landingSession, originSession, recentSessions } from './landing-session.js';
@@ -64,7 +64,7 @@ function readonlyCommandText(detail: string): string {
   return `\n命令全文（${command.length} 字，没有截断）：${command}${reason ? `\n${reason.slice(0, READONLY_REASON_MAX)}` : ''}`;
 }
 import type { RunPlan, RunSupervisor } from './run-supervisor.js';
-import { MEMORY_WAIT_MS, waitAtMost, type MemoryService } from './memory-service.js';
+import { MEMORY_WAIT_MS, type MemoryService } from './memory-service.js';
 import { receiptInput } from './receipt-input.js';
 import { CARRIED_NOTE, carryWake, gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';

@@ -26,7 +26,7 @@ import {
 } from '@paldock/domain';
 import { git } from './git.js';
 import type { GithubReader, Permit, ReadFail, ReadResult } from './github-reader.js';
-import { waitAtMost } from './memory-service.js';
+import { waitAtMost } from './util.js';
 
 /**
  * P5 第三片项目管家：定时巡检（宿主这一侧，不叫模型；规则见 domain/inspection.ts，监督审 X1–X14）。
