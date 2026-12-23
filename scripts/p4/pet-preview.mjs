@@ -3,7 +3,7 @@
  * 用法：pnpm build 之后 `node scripts/p4/pet-preview.mjs <输出目录> [dark]`（需要 playwright）。
  */
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -25,6 +25,8 @@ const server = createServer(async (req, res) => {
 const port = server.address().port;
 
 const task = (title, subtaskStatus) => ({ task: { id: title, title }, subtaskStatus, latestRunStatus: null, lastActivityAt: new Date(Date.now() - 3 * 60_000).toISOString() });
+/** 免打扰到一小时以后（写成今天的钟点）。 */
+const quiet = { active: true, until: new Date(Date.now() + 60 * 60_000).toISOString(), mode: 'exceptions', exceptions: [], rules: [] };
 const STATES = {
   idle: {},
   busy: { tasks: [task('改样式', 'running')] },
@@ -79,6 +81,28 @@ const STATES = {
   // 导入的静态形象（只有一张图）：被拎起时的通用倾斜
   'avatar-lifted': { pose: 'idle', view: { avatar: { id: 'x', name: '静态图', author: null, license: null, poses: { idle: 'tray/idle@2x.png', busy: 'tray/idle@2x.png', thinking: 'tray/idle@2x.png', waiting: 'tray/idle@2x.png', dnd: 'tray/idle@2x.png', error: 'tray/idle@2x.png' }, actions: {} } }, lift: 10 },
   lifted: { pose: 'idle', lift: 10 },
+  // P5 第五片：看过的回复收成一行（发一句、收到回复、收起、再点开）
+  history: {
+    sessions: [{ session: { sessionId: 's1', title: 'P5 开发' }, workspaceName: 'PalDock', waiting: false, thinking: false, unread: 0, last: null }],
+    detail: { session: { sessionId: 's1', title: 'P5 开发' }, messages: [{ role: 'assistant', body: '好，我拆成两步：先改气泡，再补用例。', createdAt: new Date(Date.now() - 5 * 60_000).toISOString() }] },
+    send: '先改气泡',
+    pose: 'idle',
+  },
+  // P5 第五片：待办这边等你看的（2 条等你确认、1 条错过的提醒）：状态行一张、气泡一张
+  todos: { board: true, pose: 'idle', wait: '#status:not([hidden])' },
+  'todos-bubble': { board: true, pose: 'idle', click: true, waitText: '待办：' },
+  // P5 第五片：免打扰中悬停（按钮的字另写到 .txt，系统提示框截不进来）；免打扰中任务做成了，仍是戴耳机（.txt 里写当时在演的动作，应为空）
+  'dnd-hover': { focus: quiet, pose: 'dnd', hover: true, note: ['[data-do="dnd"]', 'title'] },
+  'dnd-cheer': { focus: quiet, pose: 'dnd', fire: { type: 'task.status_changed', payload: { to: 'succeeded' } }, note: ['#pet', 'data-action'] },
+};
+
+/** todo.board 的示例：只有等你确认和错过的提醒有内容（桌宠只数这两样）。 */
+const item = (todoId, title) => ({ todoId, title });
+const BOARD = {
+  dateText: '11 月 26 日（周四）',
+  today: [], upcoming: [], parked: [], closed: [],
+  confirm: [item('t1', '交房租'), item('t2', '回复物业')],
+  missed: [{ todoId: 't3', title: '吃药', text: '错过 1 次', important: false, open: true }, { todoId: 't4', title: '浇花', text: '错过 2 次', important: false, open: false }],
 };
 
 const require = createRequire(import.meta.url);
@@ -94,6 +118,8 @@ for (const [pose, data] of Object.entries(STATES)) {
       'focus.get': d.focus ?? { active: false, until: null, mode: 'exceptions', exceptions: [] },
       'chat.get': d.detail ?? { session: {}, messages: [] },
       'task.get': d.detail ?? {},
+      'todo.board': d.board ?? null,
+      'chat.send': {},
     };
     const noop = () => () => {};
     const view = { size: 'm', reducedMotion: 'system', avatar: null, locked: false, walk: false, sounds: false, volume: 0.5, bubbleDwell: 'auto', clickThrough: false, fullscreen: false, ...d.view };
@@ -109,7 +135,7 @@ for (const [pose, data] of Object.entries(STATES)) {
       },
     };
     document.documentElement.style.background = '#9fb3c8';
-  }, data);
+  }, { ...data, board: data.board ? BOARD : undefined });
   await page.goto(`http://localhost:${port}/pet.html`);
   await page.waitForFunction((p) => document.getElementById('pet')?.dataset.pose === p, data.pose ?? (data.click ? 'waiting' : pose));
   if (data.fire) await page.evaluate((e) => window.__events.forEach((l) => l(e)), data.fire);
@@ -130,7 +156,23 @@ for (const [pose, data] of Object.entries(STATES)) {
     if (data.expand) await page.click('.summary button');
     await page.waitForTimeout(100);
   }
+  if (data.waitText) await page.waitForFunction((t) => document.getElementById('bubble-lines').textContent.includes(t), data.waitText);
   if (data.interrupt) await page.waitForSelector('.approval');
+  if (data.wait) await page.waitForSelector(data.wait);
+  if (data.send) {
+    await page.click('#pet');
+    await page.waitForFunction(() => document.querySelectorAll('#quick-session option').length > 0);
+    await page.fill('#quick-text', data.send);
+    await page.press('#quick-text', 'Enter');
+    await page.waitForTimeout(100);
+    await page.evaluate((sessionId) => window.__events.forEach((l) => l({ type: 'message.created', payload: { sessionId, role: 'assistant' } })), data.sessions[0].session.sessionId);
+    await page.waitForFunction(() => document.getElementById('bubble-lines').textContent.includes('先改气泡，再补用例'));
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#bubble', { state: 'hidden' });
+    await page.click('#pet');
+    await page.waitForFunction(() => document.getElementById('bubble-lines').textContent.includes('上一条回复'));
+  }
+  if (data.note) await writeFile(join(out, `pet-${pose}${dark ? '-dark' : ''}.txt`), `${(await page.getAttribute(...data.note)) ?? ''}\n`);
   if (data.lift) {
     // 模拟被拎着：写上 lifted 和倾斜角（真实拖动时由页面按速度逐帧算）
     await page.evaluate((deg) => {
