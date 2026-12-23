@@ -76,11 +76,12 @@ export function teamTimeline(nodes: readonly TimelineUnit[], sources: TimelineSo
     const add = (e: Entry, runId: string | null) => entries.push({ ...e, runId, nodeKey: node.key });
     const dispatches = dispatchesOf(subtask.id);
     for (const d of dispatches) add(dispatchEntry(d, node, nameOf), d.runId);
-    if (!dispatches.some((d) => d.kind === 'work')) {
-      // 迁移 030 之前开始的节点没有第一次派工的记录：按计划推断一行，并注明（计划节点是协调助手派的，单子任务是你）
-      const firstRun = view.runs[0]?.run;
+    // 迁移 030 之前开始的节点没有第一次派工的记录：干过活的按计划推断一行，并注明（计划节点是协调助手派的，单子任务是你）；
+    // 还没派过的（在等前面的步骤、开工会还没开完）不写，免得看着像已经派了
+    const firstRun = view.runs.find((d) => d.run.purpose === 'work')?.run;
+    if (firstRun && !dispatches.some((d) => d.kind === 'work')) {
       const from = subtask.planId ? COORDINATOR : YOU;
-      add({ at: firstRun?.startedAt ?? subtask.updatedAt, kind: 'dispatch', from, to: role, text: `做什么：${node.title}。${firstLine(node.goal)}（早期任务没有派工记录，按计划推断）`, ref: subtask.id }, firstRun?.id ?? null);
+      add({ at: firstRun.startedAt, kind: 'dispatch', from, to: role, text: `做什么：${node.title}。${firstLine(node.goal)}（早期任务没有派工记录，按计划推断）`, ref: subtask.id }, firstRun.id);
     }
     for (const detail of view.runs) {
       const worker = detail.run.purpose === 'review' ? nameOf('reviewer') : role;
