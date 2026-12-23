@@ -188,6 +188,11 @@ export class DeliveryService {
     };
   }
 
+  /** 此刻在管的通知规则存下的说法（你亲口说结束时「这次先关掉」的就是这几条，回执点名，P5 第四片包 3）。 */
+  rulesInForce(): string[] {
+    return activeQuietRules(this.store.preferences.active(), this.now()).map((h) => h.pref.text);
+  }
+
   set(input: FocusInput): FocusView {
     this.deps.publish(this.store.focus.set(this.draft(input)).events);
     const view = this.remember();

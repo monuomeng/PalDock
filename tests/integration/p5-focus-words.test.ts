@@ -197,7 +197,7 @@ describe('说一句话改免打扰（宿主先认）', () => {
     expect(runtime.runs).toEqual([]);
     expect(handledBy(wakeId)).not.toBe('queued');
     expect(delivery.view()).toMatchObject({ active: true, mode: 'exceptions', until: new Date(NOW + 120 * 60_000).toISOString(), exceptions: [{ kind: 'all' }] });
-    expect(lastSystem(session.sessionId)).toBe(`好，到 12:00 别打扰：要你决定的事和结果先不弹，所有项目卡住了照样叫你。${TAIL}`);
+    expect(lastSystem(session.sessionId)).toBe(`好，到 12:00 别打扰：要你决定的事、结果和到点的提醒先不弹，所有项目卡住了照样叫你。${TAIL}`);
     expect(store.db.all(`SELECT action, result FROM audit_log WHERE action LIKE 'focus.%'`)).toEqual([{ action: 'focus.set', result: 'ok' }]);
   });
 
@@ -208,11 +208,11 @@ describe('说一句话改免打扰（宿主先认）', () => {
     const cases: [string, object, string][] = [
       ['接下来半小时完全静音', { mode: 'silent', exceptions: [] }, `好，到 10:30 完全静音：什么都不叫你，结束时把压住的一起告诉你。${TAIL}`],
       ['两小时什么都别弹吧', { mode: 'silent' }, `好，到 12:00 完全静音：什么都不叫你，结束时把压住的一起告诉你。${TAIL}`],
-      ['到下午三点别打扰', { mode: 'exceptions', until: new Date(NOW + 300 * 60_000).toISOString(), exceptions: [{ kind: 'all' }] }, `好，到 15:00 别打扰：要你决定的事和结果先不弹，所有项目卡住了照样叫你。${TAIL}`],
-      ['到 15:30 别打扰啦', { until: new Date(NOW + 330 * 60_000).toISOString() }, `好，到 15:30 别打扰：要你决定的事和结果先不弹，所有项目卡住了照样叫你。${TAIL}`],
-      ['到下午三点别打扰，商城后台出事除外', { exceptions: [{ kind: 'workspace', label: '项目「商城后台」' }] }, `好，到 15:00 别打扰：只有「商城后台」卡住了叫你，别的项目卡住了也先不叫你；要你决定的事和结果先不弹。${TAIL}`],
-      ['这一个小时别打扰我，除了商城后台', { exceptions: [{ kind: 'workspace', label: '项目「商城后台」' }] }, `好，到 11:00 别打扰：只有「商城后台」卡住了叫你，别的项目卡住了也先不叫你；要你决定的事和结果先不弹。${TAIL}`],
-      ['到晚上十一点别打扰', { until: new Date(NOW + 13 * 60 * 60_000).toISOString() }, `好，到 23:00 别打扰：要你决定的事和结果先不弹，所有项目卡住了照样叫你。${TAIL}`],
+      ['到下午三点别打扰', { mode: 'exceptions', until: new Date(NOW + 300 * 60_000).toISOString(), exceptions: [{ kind: 'all' }] }, `好，到 15:00 别打扰：要你决定的事、结果和到点的提醒先不弹，所有项目卡住了照样叫你。${TAIL}`],
+      ['到 15:30 别打扰啦', { until: new Date(NOW + 330 * 60_000).toISOString() }, `好，到 15:30 别打扰：要你决定的事、结果和到点的提醒先不弹，所有项目卡住了照样叫你。${TAIL}`],
+      ['到下午三点别打扰，商城后台出事除外', { exceptions: [{ kind: 'workspace', label: '项目「商城后台」' }] }, `好，到 15:00 别打扰：只有「商城后台」卡住了叫你，别的项目卡住了也先不叫你；要你决定的事、结果和到点的提醒先不弹。${TAIL}`],
+      ['这一个小时别打扰我，除了商城后台', { exceptions: [{ kind: 'workspace', label: '项目「商城后台」' }] }, `好，到 11:00 别打扰：只有「商城后台」卡住了叫你，别的项目卡住了也先不叫你；要你决定的事、结果和到点的提醒先不弹。${TAIL}`],
+      ['到晚上十一点别打扰', { until: new Date(NOW + 13 * 60 * 60_000).toISOString() }, `好，到 23:00 别打扰：要你决定的事、结果和到点的提醒先不弹，所有项目卡住了照样叫你。${TAIL}`],
     ];
     for (const [text, view, receipt] of cases) {
       say(session.sessionId, text);
@@ -225,7 +225,7 @@ describe('说一句话改免打扰（宿主先认）', () => {
     nowMs = NOW + 13 * 3_600_000;
     say(session.sessionId, '到凌晨一点别打扰');
     expect(delivery.view()).toMatchObject({ until: new Date(NOW + 15 * 3_600_000).toISOString() });
-    expect(lastSystem(session.sessionId)).toBe(`好，到明天 01:00 别打扰：要你决定的事和结果先不弹，所有项目卡住了照样叫你。${TAIL}`);
+    expect(lastSystem(session.sessionId)).toBe(`好，到明天 01:00 别打扰：要你决定的事、结果和到点的提醒先不弹，所有项目卡住了照样叫你。${TAIL}`);
     expect(runtime.runs).toEqual([]);
   });
 
@@ -286,6 +286,8 @@ describe('说一句话改免打扰（宿主先认）', () => {
     expect(delivery.view().active).toBe(true);
     say(session.sessionId, '关掉免打扰');
     expect(store.preferences.get(rule.id)!.skipUntil).not.toBeNull();
+    // 回执点名那条规则，说只是这一次（监督审 29ac31e M2）
+    expect(lastSystem(session.sessionId)).toBe('按你的规则「上午别打扰」，这次先关掉了，下一个时段照常。');
     expect(delivery.view().active).toBe(false);
     expect(runtime.runs).toEqual([]);
   });
@@ -351,6 +353,33 @@ describe('说一句话改免打扰（宿主先认）', () => {
 describe('set_focus 设免打扰只认亲口说的那一轮（P5 第四片包 3）', () => {
   const REFUSED = '免打扰只能由用户亲口说的那一轮设。请他单独说一句，例如「接下来两小时别打扰」。';
 
+  it('M3 同一轮里调错了改对再调、改时长：set_focus 自己不算读过外部内容，照常能设；别的工具照旧拒', async () => {
+    await boot();
+    store.tasks.ensureWorkspace('商城后台', join(root, 'shop'));
+    const { session } = personalSession();
+    say(session.sessionId, '帮我挡两小时消息，商城的事还是要叫我');
+    const run = await roundOf(0);
+    expect(() => run.call('set_focus', { minutes: 120, exceptProjects: ['商城'] })).toThrow('没有叫「商城」的项目；现有项目：');
+    expect(run.call('set_focus', { minutes: 120, exceptProjects: ['商城后台'] })).toMatchObject({ active: true, exceptions: [{ label: '项目「商城后台」' }] });
+    expect(run.call('set_focus', { minutes: 60 })).toMatchObject({ active: true, until: new Date(NOW + 60 * 60_000).toISOString() });
+    run.call('get_status', {});
+    expect(() => run.call('set_focus', { minutes: 30 })).toThrow(REFUSED);
+    expect(delivery.view().until).toBe(new Date(NOW + 60 * 60_000).toISOString());
+    run.reply('好');
+  });
+
+  it('M4 点名的项目重名：不挑第一个，拒并说清楚；宿主先认的那句也不认（交协调助手）', async () => {
+    await boot();
+    store.tasks.ensureWorkspace('商城后台', join(root, 'shop'));
+    store.tasks.ensureWorkspace('商城后台', join(root, 'shop-copy'));
+    const { session } = personalSession();
+    say(session.sessionId, '接下来两小时别打扰，商城后台出事除外');
+    const run = await roundOf(0);
+    expect(() => run.call('set_focus', { minutes: 120, exceptProjects: ['商城后台'] })).toThrow('有 2 个叫「商城后台」的项目，分不清是哪一个。请用户先给其中一个改名，或者不点名。');
+    expect(delivery.view().active).toBe(false);
+    run.reply('好');
+  });
+
   it('亲口说、只用过 PalDock 工具的那一轮照常能设；回执宿主发，结果里叫助手别再说一遍', async () => {
     await boot();
     store.tasks.ensureWorkspace('商城后台', join(root, 'shop'));
@@ -359,7 +388,7 @@ describe('set_focus 设免打扰只认亲口说的那一轮（P5 第四片包 3�
     const run = await roundOf(0);
     run.call('todo_list');
     expect(run.call('set_focus', { minutes: 120, exceptProjects: ['商城后台'] })).toMatchObject({ active: true, next: 'PalDock 已经发了回执，不用再说一遍' });
-    expect(lastSystem(session.sessionId)).toBe(`好，到 12:00 别打扰：只有「商城后台」卡住了叫你，别的项目卡住了也先不叫你；要你决定的事和结果先不弹。${TAIL}`);
+    expect(lastSystem(session.sessionId)).toBe(`好，到 12:00 别打扰：只有「商城后台」卡住了叫你，别的项目卡住了也先不叫你；要你决定的事、结果和到点的提醒先不弹。${TAIL}`);
     run.reply('好');
   });
 

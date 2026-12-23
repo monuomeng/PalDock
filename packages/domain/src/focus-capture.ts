@@ -123,14 +123,19 @@ export const exceptionNames = (exceptions: readonly Pick<FocusException, 'kind' 
 export function focusSetReceipt(state: { mode: FocusMode; until: string; exceptions: readonly Pick<FocusException, 'kind' | 'label'>[] }, now: Date): string {
   const until = untilText(new Date(state.until), now);
   if (state.mode === 'silent') return `好，${until} 完全静音：什么都不叫你，结束时把压住的一起告诉你。${TAIL}`;
-  if (state.exceptions.some((e) => e.kind === 'all')) return `好，${until} 别打扰：要你决定的事和结果先不弹，所有项目卡住了照样叫你。${TAIL}`;
+  if (state.exceptions.some((e) => e.kind === 'all')) return `好，${until} 别打扰：要你决定的事、结果和到点的提醒先不弹，所有项目卡住了照样叫你。${TAIL}`;
   if (!state.exceptions.length) return `好，${until} 别打扰：什么都不叫你，结束时把压住的一起告诉你。${TAIL}`;
-  return `好，${until} 别打扰：只有${exceptionNames(state.exceptions)}卡住了叫你，别的项目卡住了也先不叫你；要你决定的事和结果先不弹。${TAIL}`;
+  return `好，${until} 别打扰：只有${exceptionNames(state.exceptions)}卡住了叫你，别的项目卡住了也先不叫你；要你决定的事、结果和到点的提醒先不弹。${TAIL}`;
 }
 
-/** 结束以后的回执：有摘要的照摘要，没有的说一句。 */
-export function focusEndReceipt(wasActive: boolean, summary: string | null, stillActive: readonly string[]): string {
+/**
+ * 结束以后的回执：有摘要的照摘要，没有的说一句；这一下把通知规则的时段「这次先关掉」了的，点名那几条，说只是这一次
+ * （监督审 29ac31e M2）。skipped：那几条规则存下的说法。
+ */
+export function focusEndReceipt(wasActive: boolean, summary: string | null, stillActive: readonly string[], skipped: readonly string[] = []): string {
   if (!wasActive) return '现在没有免打扰，不用结束。';
   if (stillActive.length) return `手动的免打扰结束了，${stillActive.join('；')}还在管。`;
-  return summary ?? '好，免打扰结束了，期间没有压住的事。';
+  const rules = skipped.length ? `按你的规则${skipped.map((t) => `「${t}」`).join('、')}，这次先关掉了，下一个时段照常。` : '';
+  if (summary) return rules ? `${summary}\n${rules}` : summary;
+  return rules || '好，免打扰结束了，期间没有压住的事。';
 }

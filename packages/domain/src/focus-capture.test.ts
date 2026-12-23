@@ -55,13 +55,16 @@ describe('说一句话改免打扰（P5 第四片包 3）', () => {
     const now = at(23);
     const until = at(23, 30).toISOString();
     expect(untilText(new Date(2026, 11, 18, 1, 0), now)).toBe('到明天 01:00');
-    expect(focusSetReceipt({ mode: 'exceptions', until, exceptions: [{ kind: 'all', label: '所有项目' }] }, now)).toMatch(/^好，到 23:30 别打扰：要你决定的事和结果先不弹，所有项目卡住了照样叫你。/);
+    expect(focusSetReceipt({ mode: 'exceptions', until, exceptions: [{ kind: 'all', label: '所有项目' }] }, now)).toMatch(/^好，到 23:30 别打扰：要你决定的事、结果和到点的提醒先不弹，所有项目卡住了照样叫你。/);
     expect(focusSetReceipt({ mode: 'exceptions', until, exceptions: [{ kind: 'workspace', label: '项目「A」' }, { kind: 'task', label: '任务「修登录」' }] }, now)).toMatch(/^好，到 23:30 别打扰：只有「A」、任务「修登录」卡住了叫你，别的项目卡住了也先不叫你；/);
     expect(focusSetReceipt({ mode: 'silent', until, exceptions: [] }, now)).toMatch(/^好，到 23:30 完全静音：什么都不叫你/);
     expect(focusSetReceipt({ mode: 'exceptions', until, exceptions: [] }, now)).toMatch(/^好，到 23:30 别打扰：什么都不叫你/);
     expect(focusEndReceipt(false, null, [])).toBe('现在没有免打扰，不用结束。');
     expect(focusEndReceipt(true, '免打扰 10:00–10:30 结束。', [])).toBe('免打扰 10:00–10:30 结束。');
     expect(focusEndReceipt(true, null, ['按你的规则 09:00–12:00 安静工作'])).toBe('手动的免打扰结束了，按你的规则 09:00–12:00 安静工作还在管。');
+    // 把规则时段这次先关掉了的：点名、说只是这一次；有摘要的接在摘要后面（监督审 29ac31e M2）
+    expect(focusEndReceipt(true, null, [], ['上午别打扰'])).toBe('按你的规则「上午别打扰」，这次先关掉了，下一个时段照常。');
+    expect(focusEndReceipt(true, '你关掉了免打扰。\n完成 1 件：修登录', [], ['上午别打扰', '工作日中午别打扰'])).toBe('你关掉了免打扰。\n完成 1 件：修登录\n按你的规则「上午别打扰」、「工作日中午别打扰」，这次先关掉了，下一个时段照常。');
   });
 
   it('规则加例外（偏好那边认）：长期的、安静工作的才带；完全静音的、项目对话里的不认', () => {

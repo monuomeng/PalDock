@@ -265,7 +265,7 @@ export function preferenceReceipt(c: PreferenceCapture, now: Date, rules: readon
     const what =
       rule.tier === 'silent'
         ? `完全静音（什么都不弹，${rule.to} 出摘要）`
-        : `按安静工作处理（要你决定的事和结果先不弹，${whoCalls(rule)}），${rule.to} 把压住的一起告诉你`;
+        : `按安静工作处理（要你决定的事、结果和到点的提醒先不弹，${whoCalls(rule)}），${rule.to} 把压住的一起告诉你`;
     return `记下了：${ruleSpan(rule)}${what}${c.scope === 'project' ? '（只管这个项目的事）' : ''}。偏好页能改或删。`;
   }
   const until = c.validUntil && `到 ${dayText(dayBefore(c.validUntil), now)}为止`;
@@ -295,7 +295,7 @@ const whoCalls = (rule: QuietRule) => (rule.except ? `${exceptionNames(exceptOf(
 export function ruleDetail(topic: PreferenceTopic, rule: QuietRule | HoldRule): string {
   if (topic === 'notify.hold') return '待办提醒先不弹，记在待办页，到期那天 09:00（那时有通知时段在管就等它结束）把压住的一起告诉你；要你决定的事照常问';
   const r = rule as QuietRule;
-  return `${ruleSpan(r).replace(/[，\s]+$/, '')}，${r.tier === 'silent' ? `什么都不弹，${r.to} 出摘要` : `要你决定的事和结果先不弹，${whoCalls(r)}，${r.to} 把压住的一起告诉你`}`;
+  return `${ruleSpan(r).replace(/[，\s]+$/, '')}，${r.tier === 'silent' ? `什么都不弹，${r.to} 出摘要` : `要你决定的事、结果和到点的提醒先不弹，${whoCalls(r)}，${r.to} 把压住的一起告诉你`}`;
 }
 
 /** 有效期：一直有效、到哪天为止、哪天结束（已过期）。 */

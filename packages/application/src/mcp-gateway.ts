@@ -630,11 +630,12 @@ export class McpGateway {
   private setFocus(caller: McpCaller, { minutes, silent, exceptProjects, exceptTasks }: McpToolArgs<'set_focus'>, before: ReadonlySet<string>) {
     const delivery = this.deps.delivery?.();
     if (!delivery) throw new CodedError('unavailable', '免打扰功能未启用');
+    // set_focus 自己的结果全是宿主写的：同一轮里调过它（调错了改对再调、改时长）不算读过外部内容（监督审 29ac31e M3）
+    const round = this.preferenceRound(caller, new Set([...before].filter((t) => t !== 'set_focus')));
     if (minutes === 0) {
       const prior = delivery.view();
       if (!prior.active) return { active: false, summary: null, next: '现在没有免打扰，不用结束' };
       const manual = prior.rules.length === 0;
-      const round = this.preferenceRound(caller, before);
       const view = delivery.end(round?.ownWords !== undefined && round.onlyPaldockTools);
       const told = view.lastSummary ? '把摘要告诉用户' : '期间没有压住的事';
       if (view.active) {
@@ -644,7 +645,6 @@ export class McpGateway {
       return { active: false, summary: view.lastSummary, next: `免打扰已结束；${told}` };
     }
     // 设免打扰：只认用户亲口说、到这次调用为止只用过 PalDock 工具的那一轮（事件唤醒的、读过外部内容的、群里的都不行）；状态不变
-    const round = this.preferenceRound(caller, before);
     if (!round || round.ownWords === undefined || !round.onlyPaldockTools) {
       const group = this.deps.coordinator?.()?.chatRound(caller.runId)?.group === true;
       this.deps.store.audit.append(`run:${caller.runId}`, 'mcp.set_focus', caller.runId, 'denied:own_words_only');
@@ -654,9 +654,11 @@ export class McpGateway {
     const workspaces = tasks.listWorkspaces();
     const exceptions = [
       ...exceptProjects.map((name) => {
-        const w = workspaces.find((x) => x.name === name);
-        if (!w) throw new CodedError('not_found', `没有叫「${name}」的项目；现有项目：${workspaces.map((x) => x.name).join('、')}`);
-        return { kind: 'workspace' as const, id: w.id };
+        const named = workspaces.filter((x) => x.name === name);
+        if (!named.length) throw new CodedError('not_found', `没有叫「${name}」的项目；现有项目：${workspaces.map((x) => x.name).join('、')}`);
+        // 重名的不挑第一个（监督审 29ac31e M4）
+        if (named.length > 1) throw new CodedError('conflict', `有 ${named.length} 个叫「${name}」的项目，分不清是哪一个。请用户先给其中一个改名，或者不点名。`);
+        return { kind: 'workspace' as const, id: named[0]!.id };
       }),
       ...exceptTasks.map((ref) => {
         const prefix = taskIdPrefix(ref.replace(/^#/, '').toLowerCase());

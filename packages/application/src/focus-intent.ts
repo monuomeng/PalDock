@@ -45,9 +45,11 @@ export class FocusIntent {
     }
     if (capture.kind === 'end') {
       const prior = delivery.view();
+      // 亲口说的结束：此刻在管的通知规则「这次先关掉」，回执点名
+      const skipped = prior.active ? delivery.rulesInForce() : [];
       const view = prior.active ? delivery.end() : prior;
       if (prior.active) this.store.audit.append('host', 'focus.end', sessionId, 'ok');
-      this.reply(sessionId, focusEndReceipt(prior.active, view.lastSummary, view.active ? view.rules : []));
+      this.reply(sessionId, focusEndReceipt(prior.active, view.lastSummary, view.active ? view.rules : [], skipped));
       return { handled: true, note: prior.active ? '宿主结束了免打扰' : '现在没有免打扰' };
     }
     const named = capture.exceptName === null ? undefined : this.project(capture.exceptName);
