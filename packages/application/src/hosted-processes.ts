@@ -18,7 +18,7 @@ import {
   type RuntimeApprovalRequest,
   type StorePort,
 } from '@paldock/contracts';
-import { classifyRisk, commandWords, isGitWrite, OP_TEXT, protectedWriteHit, REMOTE_CHANGE_TEXT, remoteChangeOf, scopeFingerprint, taskMachine, type OperationKind, type RemoteChange } from '@paldock/domain';
+import { classifyRisk, commandWords, gitAskOf, isGitWrite, OP_TEXT, protectedWriteHit, REMOTE_CHANGE_TEXT, remoteChangeOf, scopeFingerprint, taskMachine, type OperationKind, type RemoteChange } from '@paldock/domain';
 import { childEnv, findSame, isInsideReal, launchHosted, readHostedChildPid, readHostedExit, tailLog, type HostedExit, type HostedSpawnSpec, type ProcessInfo } from '@paldock/platform';
 import { planSpawn, runCheck } from './check-runner.js';
 import { realProcessOps, rootStartedAt, verifyAndKill, type ProcessOps } from './exit-check.js';
@@ -356,6 +356,8 @@ export class HostedProcessService {
       }
       const hit = protectedWriteHit(request, { cwd, protectedPaths: protectedPathsOf(worktree, same), isInside: isInsideReal, resolve: (b, p) => resolve(b, p) });
       if (hit) throw new CodedError('bad_request', `「${line}」碰到了受保护的位置：${hit}。同仓库其他工作树和 git 管理数据只能经用户确认后由 PalDock 处理`);
+      // git 认不得、命令名写在变量里（独立审查第 4 条）：启动进程本来就问你，风险记高
+      if (gitAskOf(classified)) risk = 'high';
       if (SENSITIVE_GIT.test(line) || commandWords(line, cwd, homedir(), resolve).some((p) => isSensitiveFor(this.deps.dataRoot, p))) sensitive = true;
       if (RISK_ORDER.indexOf(classifyRisk(operation)) > RISK_ORDER.indexOf(risk)) risk = classifyRisk(operation);
       remote ??= remoteChangeOf(line);

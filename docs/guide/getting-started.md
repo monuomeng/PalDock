@@ -270,6 +270,7 @@ PalDock 是装在你自己电脑上的助手。它本身不带模型，干活靠
 - **群里不再收到你在桌面上说的那句的回执**：对话接着群时，你在桌面上说「提醒我…」「记一下…」，回执只留在桌面，不转到群里。在群里说的照旧在群里回。
 - **助手跑的命令，判得更严的几处**（不管用 Codex 还是 Claude Code，都在判定这一层）：
   - 推送、合并、改历史、装依赖、联网、大范围删除、碰项目以外的命令，换个写法也认得出：`git 'push' origin main`、`g'it' push`、`git pu""sh`、弯引号写的 `git ‘push’`、`git send-pack`、把 git 子命令放在变量里的，以前当成普通命令直接放行，现在照推送、改历史那样问你。
+  - PalDock 认不得的 git 操作一律问你，不再当成普通命令放行：用别名或 `git -c alias.…` 推送、命令名写在变量里（`$g push`、`bash -c "$CMD"`）、`git config` 改设置、`git remote add` / `set-url`、`git gc`、`git bisect run` 这类；强行改或删分支、标签（`git branch -f` / `-D`、`git tag -f`）也问你。用「当前工作区」时，强改或删分支、标签，还有新建分支、`git init`，和提交一样直接拒绝。平常的查看、提交、暂存照旧不问。
   - 命令里带弯引号、长横线、看不见的格式字符的，不再走「只读直接放行」和「跑测试直接放行」（PowerShell 把弯引号当引号、长横线当减号，判定只认直的）。中文提交说明里的弯引号和破折号照旧放行。
   - 在管道里对文件对象调方法，只有不改东西的那几个（`ToString`、`Trim`、`Split`、`StartsWith` 这类）还算只读；`$_.Delete()`、`$_.CopyTo(…)` 这种以前被当成只读盘点放行，现在照删除、写入那样判。
 - **少出的卡片**：
@@ -321,7 +322,7 @@ PalDock 是装在你自己电脑上的助手。它本身不带模型，干活靠
   少数看着像、其实只在本机的也会问你，比如 `npm publish --dry-run`、`sam local invoke`、某个命令的 `--` 后面跟着 `ssh` 这类词。
 - 平时的构建、测试、改代码、本地的 `git`、`docker build`、装依赖、普通的联网读取照旧按原来的规则，不会多出卡片。推送、合并照旧走推送 / 合并卡片。
 - **已知认不出来的写法**（照旧按普通命令处理，开发助手用 Claude Code 时直接放行）：
-  - 命令本身不写发布、部署的工具，而是包在项目自己的脚本里，比如 `npm run deploy`、`make release`、`./deploy.sh`、`node scripts/release.js`；或者用变量拼出命令（`$TOOL publish`、`bash -c "$CMD"`）。直接写在 `bash -c "npm publish"` 里的能认出来。
+  - 命令本身不写发布、部署的工具，而是包在项目自己的脚本里，比如 `npm run deploy`、`make release`、`./deploy.sh`、`node scripts/release.js`；脚本文件和 `npm run` 里面调的 git 也一样，看不见就拦不住。用变量拼出命令的（`$TOOL publish`、`bash -c "$CMD"`）认不出是哪一类，但一律问你。直接写在 `bash -c "npm publish"` 里的能认出来。
   - 先把命令文字喂给 shell：`echo "npm publish" | sh`、`bash <<< "npm publish"`；在 `node -e`、`python -c` 的脚本里再起命令；PowerShell 里用 .NET 上传（`(New-Object Net.WebClient).UploadFile(…)`）。
   - 数据库：之前单独 `export` 过的 `PGHOST`、`DATABASE_URL` 这类，`.env` 和配置文件里写的地址；别的迁移工具（`knex`、`sequelize`、`typeorm`、`alembic`、`flyway`、`rails db:migrate`）；通过 SSH 隧道转到本机端口的连接；图形界面的数据库工具；`docker exec`、`docker compose exec` 进容器以后跑的命令（容器里的命令都不看）。
   - 在 `docker run` 的镜像里跑云平台命令行（`docker run amazon/aws-cli …`）；`gh` 的自定义别名；先 `export DOCKER_HOST=ssh://…`、后面另起一条 `docker` 命令。

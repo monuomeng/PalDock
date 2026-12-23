@@ -284,7 +284,8 @@ describe('协调助手的命令审批（RunSupervisor）', () => {
     expect(await decide(run, 'cat README.md', repo)).toBe('allow_once');
     expect(audits()).toEqual(['allow:coordinator_readonly', 'allow:coordinator_readonly']);
     for (const c of ['cat .env', 'git -c core.pager=calc log', 'node scripts/build.mjs']) expect(await decide(run, c, repo), c).toBe('ask');
-    expect(audits()).toHaveLength(2);
+    // 没有新的自动放行；带 -c core.pager 的那条记了为什么问（独立审查第 4 条）
+    expect(audits()).toEqual(['allow:coordinator_readonly', 'allow:coordinator_readonly', 'ask:git:config']);
   });
 
   it('开关开着：协调助手要跑测试直接拒绝、不出审批（路径写反斜杠的也算），说明里写了不自己跑；别的非只读命令照旧问你', async () => {

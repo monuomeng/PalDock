@@ -51,6 +51,8 @@ import {
   grantPurpose,
   listOf,
   requestContent,
+  gitAskContent,
+  gitAskOf,
   remoteChangeContent,
   hasUpload,
   launchTarget,
@@ -1693,6 +1695,7 @@ export class RunSupervisor {
       if (this.asksRemoteChange(live, request)) return;
       // 读 git 凭据（.git/config、.git-credentials，2026-11-30 Willem 定）：远端地址可能带令牌，一律问你，不当成盘点或项目内命令放行
       if (request.kind === 'command' && SENSITIVE_GIT.test(request.command ?? '')) return this.askApproval(live, request, 'sensitive');
+      if (this.asksGit(live, request)) return;
       // 叫醒看长任务结果的那一轮：只读这个子任务长任务的日志文件（在数据目录里，整个数据目录算敏感），只放行这几个文件本身（AU-14）
       if (this.readsOnlyJobLogs(live, request)) {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:read_job_log');
@@ -1771,6 +1774,18 @@ export class RunSupervisor {
     const remote = request.kind === 'command' ? remoteChangeOf(request.command ?? '') : null;
     if (!remote) return false;
     this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), `ask:remote_change:${remote.kind}`);
+    this.askApproval(live, request, undefined);
+    return true;
+  }
+
+  /**
+   * git 命令认不得、或命令名写在变量里的一律问你（独立审查第 4 条，2026-12-23 监督线程定，评估开关外面）：不认得的子命令、git config 写入、
+   * 强改或删引用、带进来的配置不在无害名单里、命令名是变量或替换。和远程变更一样，不看角色和授权，不交协调助手，不按「本任务内同范围」记住。
+   */
+  private asksGit(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+    const git = request.kind === 'command' ? gitAskOf(request.command ?? '') : null;
+    if (!git) return false;
+    this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), `ask:git:${git.kind}`);
     this.askApproval(live, request, undefined);
     return true;
   }
@@ -1888,25 +1903,29 @@ export class RunSupervisor {
     if (!live.approvalGroup || now - live.approvalGroup.at > this.limits.approvalGroupMs) live.approvalGroup = { id: `grp_${randomUUID()}`, at: now };
     // 远程变更（决定 85）：不管从哪条路走到这里，都只能你批：高风险、不交协调助手、不带授权（不能记成本任务的例外）
     const remote = request.kind === 'command' ? remoteChangeOf(request.command ?? '') : null;
-    if (remote) grant = undefined;
-    const riskLevel = remote ? 'high' : read ? (read === 'sensitive' ? 'high' : 'medium') : riskOf(request, live.worktree ?? '');
+    // git 认不得的也一样（独立审查第 4 条）；读敏感路径的照旧按敏感问
+    const git = request.kind === 'command' && !remote && !read ? gitAskOf(request.command ?? '') : null;
+    if (remote || git) grant = undefined;
+    const riskLevel = remote || git ? 'high' : read ? (read === 'sensitive' ? 'high' : 'medium') : riskOf(request, live.worktree ?? '');
     // 外部渠道据此不露路径：读敏感路径（含按授权判成的），改文件、命令碰到敏感路径的也算；敏感的只能你批，不交协调助手
     const sensitive = read === 'sensitive' || grant?.op === 'read_sensitive' || this.touchesSensitive(live, request);
     const toCoordinator = !remote && !sensitive && (read === 'coordinator' || !!grant?.toCoordinator);
     // 审批内容（AU-06）：按授权问的用授权的说明；其余宿主按请求类型写，背景取任务目标 + 执行器原话
     const content = remote
       ? remoteChangeContent(remote, request.summary, live.task.title, this.whoOf(live), request.reason)
-      : grant?.content ??
-      requestContent({
-        kind: request.kind,
-        summary: request.summary,
-        paths: request.readPaths ?? request.paths,
-        goal: live.task.title,
-        who: this.whoOf(live),
-        reason: request.reason,
-        read: read === 'sensitive' ? 'sensitive' : read ? 'outside' : undefined,
-        risk: riskLevel,
-      });
+      : git
+        ? gitAskContent(git, request.summary, live.task.title, this.whoOf(live), request.reason)
+        : (grant?.content ??
+          requestContent({
+            kind: request.kind,
+            summary: request.summary,
+            paths: request.readPaths ?? request.paths,
+            goal: live.task.title,
+            who: this.whoOf(live),
+            reason: request.reason,
+            read: read === 'sensitive' ? 'sensitive' : read ? 'outside' : undefined,
+            risk: riskLevel,
+          }));
     const change = this.deps.store.runs.requestApproval({
       runId: live.run.id,
       kind: request.kind,

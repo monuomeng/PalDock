@@ -140,7 +140,7 @@ describe('决定 85：远程变更一律问你（角色 × 哪一轮 × 工作�
     }
   });
 
-  it('认不出来的写法（包在项目脚本、make、变量里）：照旧按原来的规则，记进已知限制；bash -c 里直接写的能认出', async () => {
+  it('认不出来的写法（包在项目脚本、make 里）：照旧按原来的规则，记进已知限制；写在变量里的问你；bash -c 里直接写的能认出', async () => {
     h = await harness('worktree');
     const run = await h.roundOf('work', 'developer', 'claude');
     const cwd = run.request.cwd;
@@ -150,12 +150,18 @@ describe('决定 85：远程变更一律问你（角色 × 哪一轮 × 工作�
       'make release': '放行:allow:run_command_in_worktree',
       './deploy.sh': '放行:allow:run_command_in_worktree',
       'node scripts/release.js': '放行:allow:run_command_in_worktree',
-      'bash -c "$CMD"': '放行:allow:run_command_in_worktree',
-      '$TOOL publish': '放行:allow:run_command_in_worktree',
+      // 命令写在变量里的：仍认不出是哪一类远程变更，但 2026-12-23 起一律问你（git-command.ts，独立审查第 4 条；原来放行）
+      'bash -c "$CMD"': ASK,
+      '$TOOL publish': ASK,
     };
     for (const [c, expected] of Object.entries(unrecognized)) {
       expect(remoteChangeOf(c), c).toBeNull();
       expect(await h.handling(run, command(c, cwd)), c).toBe(expected);
+    }
+    // PowerShell 把输出存进变量的，等号后面照样认（原来整句放行）
+    for (const c of ['$r = npm publish', '$r=npm publish', '$out += npm publish']) {
+      expect(remoteChangeOf(c)?.kind, c).toBe('publish');
+      expect(await h.handling(run, command(c, cwd)), c).toBe(ASK);
     }
     for (const c of ['bash -c "npm publish"', `sh -c 'cd dist && npm publish'`, 'cmd /c "npm publish"', 'powershell -Command "npm publish"']) {
       expect(remoteChangeOf(c)?.kind, c).toBe('publish');

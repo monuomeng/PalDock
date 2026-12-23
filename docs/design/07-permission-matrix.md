@@ -57,6 +57,7 @@
 | 当前工作区里助手自己跑改仓库状态的 git | 强制拒绝 | 否 | 工作区方式 | `isGitWrite`（`deny:git_write`） | 同 | 同 | 无 |
 | 只读一轮改文件 | 强制拒绝 | 否 | 角色隔离 | `onApprovalRequest`（`deny:readonly`） | 同 | 只读沙箱本来就改不了 | 无 |
 | **远程变更**（发布、部署、远程登录和执行、远程传文件、云平台命令行、改凭据、上传、改 GitHub / GitLab、往外发邮件或消息、连别的机器上的数据库，决定 85） | 问你，每次都问，高风险，不带授权和指纹 | **否**（decideApproval 也拒） | 否（不看联网、审批人、完全访问、角色） | `asksRemoteChange` + `askApproval` 兜底，认法 `remoteChangeOf`（packages/domain/src/remote-change.ts）（`ask:remote_change:<类>`）；托管进程同样不按例外启动；决定 83 第二层返回 `remote` | 命令里写明的（含包装和转交、bash -c、cmd /c、powershell -Command、find -exec 里的，认法见 findings 决定 85）；包在项目脚本、make、变量里的，喂给 shell 的文字、内联脚本里起的进程、表里没登记的包装程序后面的命令、docker exec 进容器以后的命令、事先 export 的数据库地址和配置文件里的地址、只在跑测试或脚本时带的数据库地址（`DATABASE_URL=… npm test`）、别的迁移工具等认不出（指南「已知认不出来的写法」） | 来问的才看得到；沙箱默认关网，一般会来问；用户自己的 Codex 配置打开沙箱联网时看不到（未实测） | 无 |
+| **认不得的 git 操作**（不在只读和本地写名单里的子命令、`git config` 写入、强改或删引用、带进来的配置不在无害名单里、命令名或子命令是变量或替换；2026-12-23） | 问你 | 否 | 否 | `gitAskOf`（`ask:git:<类>`）；当前工作区里强改或删引用归上面那条拒绝 | 命令文本；脚本文件和 npm run 里面调的看不见 | 沙箱里能跑的不来问 | 不交协调助手，不按本任务内同范围记住 |
 | 读 git 凭据（.git/config、.git-credentials、git config、git remote -v） | 问你（敏感） | 否 | 否 | `SENSITIVE_GIT` | 同 | 同 | 无 |
 | 叫醒看长任务结果那一轮读自己的日志 | 自动放行 | — | 否 | `readsOnlyJobLogs`（`allow:read_job_log`） | 同 | 同 | 无 |
 | 答复轮（@ 某个助手、它没在干活） | 只读命令、跑测试放行；别的问你 | 否 | 否 | `replyReadsOnly`、`runsTestsIn`（`allow:reply_readonly`） | 同 | 同 | 无 |

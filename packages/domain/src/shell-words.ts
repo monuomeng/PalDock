@@ -137,7 +137,7 @@ export function typographicReadings(command: string): string[] {
 export const gitVerbIsVariable = (text: string): boolean => /(?<![\w.-])git(?:\.exe)?(?:\s+-[Cc]\s+\S+|\s+(?!-[Cc]\s)--?[\w-]+(?:=\S+)?)*\s+[$%]/i.test(text);
 
 /** git 的全局参数里不带 = 时值是下一个词的。 */
-const GIT_OPTION_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
+export const GIT_OPTION_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
 const GIT_PROGRAM = /^git(?:\.exe)?$/i;
 /** 嵌在一个词里的命令（sh -c "…"、powershell -Command "…"）最多往里看几层。 */
 const GIT_NESTING = 3;

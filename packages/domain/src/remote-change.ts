@@ -93,11 +93,48 @@ export function remoteChangeContent(
 
 const MAX_DEPTH = 4;
 
+/** 认出一条命令真正运行的程序以后怎么判：word 是命令里写的那个词（program 只剩小写的文件名）。返回 null 接着往下认。 */
+type Judge = (program: string, args: readonly string[], env: readonly string[], word: string, walk: Walk) => RemoteChange | null;
+/** 一趟辨认：depth 套了几层，posix 是在 bash / sh -c 的字符串里面，judge 是每个程序怎么判。 */
+interface Walk {
+  depth: number;
+  posix: boolean;
+  /** 猜的：-- 后面、包管理器的参数里可能是一条命令，也可能只是参数（npm test -- git）。 */
+  guessed: boolean;
+  judge: Judge;
+}
+const deeper = (walk: Walk, posix = walk.posix): Walk => ({ ...walk, depth: walk.depth + 1, posix });
+const guess = (walk: Walk): Walk => ({ ...deeper(walk), guessed: true });
+
+/** 命令里真正运行的一个程序：包装（sudo、env、xargs …）、引号、bash -c 和 powershell -Command 都已经剥掉。 */
+export interface ProgramCall {
+  program: string;
+  word: string;
+  args: readonly string[];
+  /** 命令前面的赋值（NAME=值）。 */
+  env: readonly string[];
+  /** 在 bash / sh -c 的字符串里面。 */
+  posix: boolean;
+  /** 猜的，也可能只是别的程序的参数。 */
+  guessed: boolean;
+}
+
+/** 按远程变更同一套辨认规则，列出命令里运行的每个程序（几种读法各认一遍，会有重复）。 */
+export function programsOf(command: string): ProgramCall[] {
+  const calls: ProgramCall[] = [];
+  const judge: Judge = (program, args, env, word, walk) => {
+    calls.push({ program, word, args, env: [...env], posix: walk.posix, guessed: walk.guessed });
+    return null;
+  };
+  for (const reading of typographicReadings(command)) scan(reading, { depth: 0, posix: false, guessed: false, judge });
+  return calls;
+}
+
 /** 命令里有没有远程变更；有的返回第一处。 */
 export function remoteChangeOf(command: string): RemoteChange | null {
   // 原文和弯引号、长横线换成直的两种读法，任何一种认出来就算（scan 自己还会按 shell 规则去引号、去转义再看；2026-12-18 监督线程定）
   for (const reading of typographicReadings(command)) {
-    const found = scan(reading, 0);
+    const found = scan(reading, { depth: 0, posix: false, guessed: false, judge: classify });
     if (found) return found;
   }
   return null;
@@ -108,8 +145,8 @@ const WHOLE: readonly [RegExp, RemoteChange][] = [
   [/\b(?:Invoke-Command|icm)\b[\s\S]*\s-(?:ComputerName|Cn|Session|HostName|VMName|ContainerId|ConnectionUri|SSHConnection)\b/i, { kind: 'remote_login', what: 'Invoke-Command（远程）' }],
 ];
 
-function scan(command: string, depth: number): RemoteChange | null {
-  if (depth > MAX_DEPTH) return null;
+function scan(command: string, walk: Walk): RemoteChange | null {
+  if (walk.depth > MAX_DEPTH) return null;
   const text = expandBraces(command.replace(/[\\`^]\r?\n/g, ''));
   for (const [pattern, found] of WHOLE) if (pattern.test(text)) return found;
   const readings = [
@@ -119,7 +156,7 @@ function scan(command: string, depth: number): RemoteChange | null {
   ];
   for (const reading of readings) {
     for (const words of commandsOf(reading.text, reading.escapes)) {
-      const found = ofWords(words, depth);
+      const found = ofWords(words, walk);
       if (found) return found;
     }
   }
@@ -188,12 +225,16 @@ const programOf = (word: string): string =>
     .toLowerCase();
 
 const ASSIGNMENT = /^[A-Za-z_][\w]*=/;
+/** PowerShell 把命令的输出存进变量（$r = npm publish）：等号后面照样是一条命令。连着写的（$r=npm publish）见 ofWords。 */
+const POWERSHELL_VARIABLE = /^\$[\w:]+$/;
+const POWERSHELL_ASSIGNMENT = /^\$[\w:]+\+?=(?=.)/;
 const REDIRECT = /^(?:\d+|&)?(?:>>|>&|>\||>|<<<|<<|<&|<>|<)(.*)$/s;
 
 /** 段首可以跳过的词：变量赋值、shell 关键字、重定向（目标没连写的连目标一起跳）。 */
 function leading(words: readonly string[], i: number): number {
   const word = words[i]!;
   if (ASSIGNMENT.test(word) || KEYWORDS.has(word)) return 1;
+  if (POWERSHELL_VARIABLE.test(word) && /^\+?=$/.test(words[i + 1] ?? '')) return 2;
   const redirect = REDIRECT.exec(word);
   return redirect ? (redirect[1] ? 1 : 2) : 0;
 }
@@ -203,40 +244,45 @@ type Skip = { next: number } | { found: RemoteChange | null };
 type Step = Skip | { then: readonly string[] };
 
 /** env 是外层已经看到的命令前赋值：一路带到最后认出的程序（DATABASE_URL=… npx prisma db push）。 */
-function ofWords(input: readonly string[], depth: number, outer: readonly string[] = []): RemoteChange | null {
+function ofWords(input: readonly string[], walk: Walk, outer: readonly string[] = []): RemoteChange | null {
   const env = [...outer];
   let words = input;
   let i = 0;
   while (i < words.length) {
-    if (depth > MAX_DEPTH) return null;
+    if (walk.depth > MAX_DEPTH) return null;
     const skip = leading(words, i);
     if (skip) {
       if (ASSIGNMENT.test(words[i]!)) env.push(words[i]!);
       i += skip;
       continue;
     }
-    const step = passOf(words, i, depth);
-    if (!step) return runAt(words, i, env, depth);
+    const joined = POWERSHELL_ASSIGNMENT.exec(words[i]!);
+    if (joined) {
+      [words, i] = [[words[i]!.slice(joined[0].length), ...words.slice(i + 1)], 0];
+      continue;
+    }
+    const step = passOf(words, i, walk);
+    if (!step) return runAt(words, i, env, walk);
     if ('found' in step) return step.found;
-    if ('then' in step) [words, i, depth] = [step.then, 0, depth + 1];
+    if ('then' in step) [words, i, walk] = [step.then, 0, deeper(walk)];
     else i = step.next;
   }
   return null;
 }
 
 /** 这个词是包装、转交或跑包的：跳过它；不是的返回 undefined。 */
-function passOf(words: readonly string[], i: number, depth: number): Step | undefined {
+function passOf(words: readonly string[], i: number, walk: Walk): Step | undefined {
   const name = programOf(words[i]!);
-  const special = (PYTHON.test(name) ? pythonModule : SPECIAL[name])?.(words, i, depth);
+  const special = (PYTHON.test(name) ? pythonModule : SPECIAL[name])?.(words, i, walk);
   if (special) return special;
   const pass = PASSES[name];
-  if (pass) return passOver(pass, words, i + 1, depth);
-  if (RUNNERS.has(name)) return runPackage(words, i + 1, depth);
+  if (pass) return passOver(pass, words, i + 1, walk);
+  if (RUNNERS.has(name)) return runPackage(words, i + 1, walk);
   const at = firstOperand(words, i + 1, NPM_VALUE_OPTIONS);
-  return RUNNER_SUBS[name]?.includes(words[at] ?? '') ? runPackage(words, at + 1, depth) : undefined;
+  return RUNNER_SUBS[name]?.includes(words[at] ?? '') ? runPackage(words, at + 1, walk) : undefined;
 }
 
-function passOver(pass: Pass, words: readonly string[], from: number, depth: number): Step | undefined {
+function passOver(pass: Pass, words: readonly string[], from: number, walk: Walk): Step | undefined {
   let j = from;
   if (pass.subs) {
     j = firstOperand(words, j, pass.values ?? [], pass.slash);
@@ -244,18 +290,18 @@ function passOver(pass: Pass, words: readonly string[], from: number, depth: num
     if (!path) return undefined;
     j += path.length;
   }
-  const options = optionsFrom(words, j, pass, depth);
+  const options = optionsFrom(words, j, pass, walk);
   if ('found' in options || !pass.skip || options.next >= words.length || !pass.skip.test(words[options.next]!)) return options;
   // 跳过的那个词后面还可以有选项（start "" /wait npm publish）
-  return optionsFrom(words, options.next + 1, pass, depth);
+  return optionsFrom(words, options.next + 1, pass, walk);
 }
 
 /** 跳过选项（和选项带的值）；值是一整条命令的（env -S、su -c、npx -c）把值再认一遍；command 里的选项后面剩下的就是命令。 */
-function optionsFrom(words: readonly string[], from: number, pass: Pass, depth: number): Skip {
+function optionsFrom(words: readonly string[], from: number, pass: Pass, walk: Walk): Skip {
   let j = from;
   while (j < words.length && isOption(words[j]!, pass.slash)) {
     const [name, inline] = splitOption(words[j]!);
-    if (pass.strings?.includes(name)) return { found: scan(inline ?? words[j + 1] ?? '', depth + 1) };
+    if (pass.strings?.includes(name)) return { found: scan(inline ?? words[j + 1] ?? '', deeper(walk)) };
     if (pass.command?.includes(name)) return { next: j + 1 };
     j += inline === undefined && pass.values?.includes(name) ? 2 : 1;
   }
@@ -276,8 +322,8 @@ function firstOperand(words: readonly string[], from: number, valueOptions: read
 }
 
 /** npx 这类：选项以后的第一个包名当程序，后面照常认（npx cross-env X=1 npm publish 也认得）。 */
-function runPackage(words: readonly string[], from: number, depth: number): Step {
-  const options = optionsFrom(words, from, RUNNER_OPTIONS, depth);
+function runPackage(words: readonly string[], from: number, walk: Walk): Step {
+  const options = optionsFrom(words, from, RUNNER_OPTIONS, walk);
   if ('found' in options) return options;
   const spec = words[options.next];
   return spec ? { then: [packageProgram(spec), ...words.slice(options.next + 1)] } : { found: null };
@@ -290,12 +336,12 @@ function packageProgram(spec: string): string {
   return PACKAGE_TOOLS[name] ?? PACKAGE_TOOLS[bare] ?? bare.replace(/-cli$/, '');
 }
 
-type Special = (words: readonly string[], i: number, depth: number) => Step | undefined;
+type Special = (words: readonly string[], i: number, walk: Walk) => Step | undefined;
 
 const PYTHON = /^(?:python[\d.]*|py|pypy3?)$/;
 
 /** python -m 模块：模块当程序（python -m twine upload）。-c 的内联脚本认不出。 */
-const pythonModule: Special = (words, i, depth) => {
+const pythonModule: Special = (words, i, walk) => {
   for (let j = i + 1; j < words.length && words[j]!.startsWith('-'); j++) {
     const word = words[j]!;
     if (word === '-m') return { next: j + 1 };
@@ -307,7 +353,7 @@ const pythonModule: Special = (words, i, depth) => {
 };
 
 /** Start-Process -FilePath x -ArgumentList "a b"：程序和参数拼起来再认。 */
-const startProcess: Special = (words, i, depth) => {
+const startProcess: Special = (words, i, walk) => {
   const args = words.slice(i + 1);
   const named = (names: RegExp) => {
     const at = args.findIndex((a) => names.test(a));
@@ -315,34 +361,34 @@ const startProcess: Special = (words, i, depth) => {
   };
   const file = named(/^-(?:FilePath|File|FileP|PSPath)$/i) ?? args.find((a) => !a.startsWith('-'));
   const list = named(/^-(?:ArgumentList|Args|Arg|ArgumentL)$/i) ?? '';
-  return { found: file ? scan(`${file} ${list.replace(/,/g, ' ')}`, depth + 1) : null };
+  return { found: file ? scan(`${file} ${list.replace(/,/g, ' ')}`, deeper(walk)) : null };
 };
 
 /** find -exec / -execdir / -ok / -okdir 后面到 ; 或 + 为止是一条命令。 */
-const findExec: Special = (words, i, depth) => {
+const findExec: Special = (words, i, walk) => {
   for (let j = i + 1; j < words.length; j++) {
     if (!/^-(?:exec|execdir|ok|okdir)$/.test(words[j]!)) continue;
     const end = words.findIndex((w, k) => k > j && /^\\?[;+]$/.test(w));
-    const found = ofWords(words.slice(j + 1, end < 0 ? undefined : end), depth + 1);
+    const found = ofWords(words.slice(j + 1, end < 0 ? undefined : end), deeper(walk));
     if (found) return { found };
   }
   return { found: null };
 };
 
 /** concurrently "a" "b"：每个参数是一条命令。 */
-const concurrently: Special = (words, i, depth) => {
+const concurrently: Special = (words, i, walk) => {
   for (const command of operands(words.slice(i + 1), ['-n', '--names', '-c', '--prefix-colors', '-p', '--prefix', '-s', '--success', '-m', '--max-processes', '--restart-tries', '--restart-after', '-t', '--timestamp-format'])) {
-    const found = scan(command, depth + 1);
+    const found = scan(command, deeper(walk));
     if (found) return { found };
   }
   return { found: null };
 };
 
 /** deno run npm:vercel / jsr:…：包当程序；跑本地文件的认不出。 */
-const denoRun: Special = (words, i, depth) => {
+const denoRun: Special = (words, i, walk) => {
   if (!['run', 'x'].includes(words[i + 1] ?? '')) return undefined;
   const at = firstOperand(words, i + 2, ['--config', '-c', '--import-map', '--location', '--cert', '--lock', '--env-file']);
-  return /^(?:npm|jsr):/.test(words[at] ?? '') ? runPackage(words, at, depth) : { found: null };
+  return /^(?:npm|jsr):/.test(words[at] ?? '') ? runPackage(words, at, walk) : { found: null };
 };
 
 /** minikube kubectl -- …：就是 kubectl。 */
@@ -359,51 +405,51 @@ const SPECIAL: Record<string, Special> = {
 };
 
 /** 真正要运行的程序：套了一层 shell 的再认里面；认不出时看 -- 后面（git 的 -- 后面是路径，不看）。 */
-function runAt(words: readonly string[], i: number, env: readonly string[], depth: number): RemoteChange | null {
+function runAt(words: readonly string[], i: number, env: readonly string[], walk: Walk): RemoteChange | null {
   const word = words[i]!;
   const program = programOf(word);
   const args = words.slice(i + 1);
   const dash = args.indexOf('--');
   return (
-    nested(program, args, depth) ??
-    classify(program, args, env) ??
-    (dash >= 0 && program !== 'git' ? ofWords(args.slice(dash + 1), depth + 1, env) : null) ??
-    binOf(program, args, depth, env) ??
+    nested(program, args, walk) ??
+    walk.judge(program, args, env, word, walk) ??
+    (dash >= 0 && program !== 'git' ? ofWords(args.slice(dash + 1), guess(walk), env) : null) ??
+    binOf(program, args, walk, env) ??
     // 包装后面整条命令写在一个引号里（runas /user:x "ssh host"、watch "ssh host"）
-    (i > 0 && /\s/.test(word) ? scan(words.slice(i).join(' '), depth + 1) : null)
+    (i > 0 && /\s/.test(word) ? scan(words.slice(i).join(' '), deeper(walk)) : null)
   );
 }
 
 /** yarn / pnpm / bun 不认识的子命令、run 后面的名字，可能是项目装的程序（yarn vercel --prod、bun run vercel）：当程序再认。 */
-function binOf(program: string, args: readonly string[], depth: number, env: readonly string[]): RemoteChange | null {
+function binOf(program: string, args: readonly string[], walk: Walk, env: readonly string[]): RemoteChange | null {
   if (!BIN_RUNNERS.has(program)) return null;
   let at = firstOperand(args, 0, NPM_VALUE_OPTIONS);
   // yarn workspace <名字> …、yarn workspaces foreach [选项] …：后面照样是 yarn 的子命令或项目里的程序
   if (args[at] === 'workspace') at = firstOperand(args, at + 2, NPM_VALUE_OPTIONS);
   else if (args[at] === 'workspaces' && args[at + 1] === 'foreach') at = firstOperand(args, at + 2, YARN_FOREACH_VALUES);
   const target = args[at] === 'run' || args[at] === 'exec' ? firstOperand(args, at + 1, NPM_VALUE_OPTIONS) : at;
-  return args[target] ? ofWords(args.slice(target), depth + 1, env) : null;
+  return args[target] ? ofWords(args.slice(target), guess(walk), env) : null;
 }
 
 /** 套了一层 shell 的：里面的字符串再认一遍。 */
-function nested(program: string, args: readonly string[], depth: number): RemoteChange | null {
+function nested(program: string, args: readonly string[], walk: Walk): RemoteChange | null {
   if (['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'wsl'].includes(program)) {
     const at = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a) || a === '-e' || a === '--exec');
-    if (at >= 0) return scan(args.slice(at + 1).join(' '), depth + 1);
-    return program === 'wsl' ? scan(args.filter((a) => !a.startsWith('-')).join(' '), depth + 1) : null;
+    if (at >= 0) return scan(args.slice(at + 1).join(' '), deeper(walk, true));
+    return program === 'wsl' ? scan(args.filter((a) => !a.startsWith('-')).join(' '), deeper(walk)) : null;
   }
   if (program === 'cmd') {
     const at = args.findIndex((a) => /^\/[ckCK]$/.test(a));
-    return at >= 0 ? scan(args.slice(at + 1).join(' '), depth + 1) : null;
+    return at >= 0 ? scan(args.slice(at + 1).join(' '), deeper(walk)) : null;
   }
   if (program === 'powershell' || program === 'pwsh') {
     const encoded = args.findIndex((a) => /^-(?:e|ec|enc|encodedcommand|encodedc\w*)$/i.test(a));
-    if (encoded >= 0 && args[encoded + 1]) return scan(utf16Base64(args[encoded + 1]!), depth + 1);
+    if (encoded >= 0 && args[encoded + 1]) return scan(utf16Base64(args[encoded + 1]!), deeper(walk));
     const at = args.findIndex((a) => /^-(?:c|command|com\w*)$/i.test(a));
-    if (at >= 0) return scan(args.slice(at + 1).join(' '), depth + 1);
-    return scan(args.filter((a) => !a.startsWith('-')).join(' '), depth + 1);
+    if (at >= 0) return scan(args.slice(at + 1).join(' '), deeper(walk));
+    return scan(args.filter((a) => !a.startsWith('-')).join(' '), deeper(walk));
   }
-  if (['eval', 'iex', 'invoke-expression'].includes(program)) return scan(args.join(' '), depth + 1);
+  if (['eval', 'iex', 'invoke-expression'].includes(program)) return scan(args.join(' '), deeper(walk));
   return null;
 }
 
