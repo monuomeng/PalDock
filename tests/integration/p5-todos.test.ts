@@ -699,3 +699,17 @@ describe('独立审查 6add282 第 8 条：交办的时候待办了结了', () =
     expect(db().todos.triggersOf(t.id)[0]!.nextFireAt).toBeNull();
   });
 });
+
+describe.each(['Asia/Shanghai', 'America/Los_Angeles'])('快速输入：时间已经过去的直说，带空格的钟点照记 · %s', (tz) => {
+  it('昨天的、今天已过的说已经过去；说不清的照旧请他换说法', async () => {
+    process.env.TZ = tz;
+    const { todos, setNow, allTodos } = await setup();
+    setNow(new Date(2026, 11, 23, 10, 0));
+    const past = '这个时间已经过去了，没记。要提醒就说以后的时间（例如「明天下午三点提醒我交报告」）。';
+    for (const text of ['昨天下午三点开会', '提醒我今天上午九点开会']) expect(todos.add(text)).toEqual({ added: false, receipt: past });
+    expect(todos.add('提醒我四点开会').receipt).toMatch(/^时间说得不够准，没记。/);
+    expect(todos.add('提醒我明天下午 ４点开会').receipt).toMatch(/^时间说得不够准，没记。/);
+    expect(allTodos()).toEqual([]);
+    expect(todos.add('提醒我明天下午 4 点开会')).toEqual({ added: true, receipt: '记下了：开会，12 月 24 日（周四）16:00 提醒你（记在个人待办）。' });
+  });
+});

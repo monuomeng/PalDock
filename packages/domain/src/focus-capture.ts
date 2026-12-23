@@ -38,7 +38,7 @@ const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/;
 const FULL_WIDTH = /[\uff01-\uff5e]/;
 /** 说了哪一天的（「明天上午十点」）：可以到第二天；没说的落到第二天时只认 12 小时以内（「到凌晨一点」在 23:00 说照认，「到下午三点」在 16:00 说不当成明天）。 */
 const DAY_WORD = /今|明|后天|周|星期|礼拜|月|号|日/;
-const LOOSE_CLOCK = new RegExp(`^(${N})点(半|(${N})分?)?$`);
+const LOOSE_CLOCK = new RegExp(`^(${N})\\s*点\\s*(半|(${N})\\s*分?)?$`);
 const SAME_DAY_MS = 12 * 3_600_000;
 
 const pad = (n: number) => String(n).padStart(2, '0');

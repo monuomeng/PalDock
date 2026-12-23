@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { captureReceipt, captureTodo, groupPersonalReceipt, parseTodoCommand, type Capture, type RemindCapture } from './todo-capture.js';
+import { captureReceipt, captureTodo, groupPersonalReceipt, parseTodoCommand, saysPastTime, type Capture, type RemindCapture } from './todo-capture.js';
 
 const savedTz = process.env.TZ;
 beforeAll(() => {
@@ -303,4 +303,87 @@ describe('只说了「今天」（监督复审 44832f8）：几点说都是今�
     ['我今天先做文档', 15, 'first | 做文档'],
     ['今天我先做文档', 15, 'first | 做文档'],
   ])('「%s」%s 点 → %s', (text, h, want) => expect(command(text, h)).toBe(want));
+});
+
+describe.each(['Asia/Shanghai', 'America/Los_Angeles'])('数字两边的空格：带不带结果一样（监督 12-23 量出来的） · %s', (tz) => {
+  beforeAll(() => void (process.env.TZ = tz));
+  afterAll(() => void (process.env.TZ = 'Asia/Shanghai'));
+  /** 2026-12-23 周三 10:00。 */
+  const at10 = () => new Date(2026, 11, 23, 10, 0);
+  // [带空格的, 不带空格的, 结果]
+  it.each([
+    ['提醒我明天下午 4 点开会', '提醒我明天下午4点开会', 'remind | 开会 | 12-24 16:00 | me'],
+    ['提醒我明天早上 8 点吃药', '提醒我明天早上8点吃药', 'remind | 吃药 | 12-24 08:00 | me'],
+    ['提醒我今天下午 5 点交房租', '提醒我今天下午5点交房租', 'remind | 交房租 | 12-23 17:00 | me'],
+    ['提醒我明天下午 4 点半开会', '提醒我明天下午4点半开会', 'remind | 开会 | 12-24 16:30 | me'],
+    ['提醒我明天下午 4 点 半开会', '提醒我明天下午4点半开会', 'remind | 开会 | 12-24 16:30 | me'],
+    ['提醒我明天下午 4 点 15 分开会', '提醒我明天下午4点15分开会', 'remind | 开会 | 12-24 16:15 | me'],
+    ['提醒我明天下午 4 点 5 分开会', '提醒我明天下午4点5分开会', 'remind | 开会 | 12-24 16:05 | me'],
+    ['提醒我明天下午 4 点钟 开会', '提醒我明天下午4点钟开会', 'remind | 开会 | 12-24 16:00 | me'],
+    ['提醒我明天 15 : 30 开会', '提醒我明天15:30开会', 'remind | 开会 | 12-24 15:30 | me'],
+    ['提醒我明天下午 3:30 开会', '提醒我明天下午3:30开会', 'remind | 开会 | 12-24 15:30 | me'],
+    ['提醒我明天下午 一点开会', '提醒我明天下午一点开会', 'remind | 开会 | 12-24 13:00 | me'],
+    ['提醒我 2 分钟后喝水', '提醒我2分钟后喝水', 'remind | 喝水 | 12-23 10:02 | me'],
+    ['提醒我 30 分钟后开会', '提醒我30分钟后开会', 'remind | 开会 | 12-23 10:30 | me'],
+    ['提醒我 1 小时后开会', '提醒我1小时后开会', 'remind | 开会 | 12-23 11:00 | me'],
+    ['提醒我 1 个半小时后开会', '提醒我1个半小时后开会', 'remind | 开会 | 12-23 11:30 | me'],
+    ['2 分钟后提醒我喝水', '2分钟后提醒我喝水', 'remind | 喝水 | 12-23 10:02 | me'],
+    ['2 分钟 后 提醒我喝水', '2分钟后提醒我喝水', 'remind | 喝水 | 12-23 10:02 | me'],
+    ['提醒我 12 月 25 日下午 4 点开会', '提醒我12月25日下午4点开会', 'remind | 开会 | 12-25 16:00 | me'],
+    ['提醒我 12 月 25 日买礼物', '提醒我12月25日买礼物', 'remind | 买礼物 | 12-25 09:00 | me'],
+    ['提醒我 25 号下午 4 点开会', '提醒我25号下午4点开会', 'remind | 开会 | 12-25 16:00 | me'],
+    ['提醒我 3 天后交报告', '提醒我3天后交报告', 'remind | 交报告 | 12-26 09:00 | me'],
+    ['提醒我周 5 下午 4 点开会', '提醒我周5下午4点开会', 'remind | 开会 | 12-25 16:00 | me'],
+    ['提醒我下周 5 交报告', '提醒我下周5交报告', 'remind | 交报告 | 1-01 09:00 | me'],
+    ['提醒我每周 4 晚上 8 点开周会', '提醒我每周4晚上8点开周会', 'remind | 开周会 | week4@20:00 | me'],
+    ['提醒我每月 5 号交房租', '提醒我每月5号交房租', 'remind | 交房租 | month5@09:00 | me'],
+    ['每天晚上 9 点提醒我吃药', '每天晚上9点提醒我吃药', 'remind | 吃药 | day@21:00 | me'],
+    ['提醒我下周一提前 1 天交周报', '提醒我下周一提前1天交周报', 'remind | 交周报 | 12-27 09:00 | me | 计划 2026-12-28'],
+    ['记一下明天下午 3 点和客户开会', '记一下明天下午3点和客户开会', 'note | 和客户开会 | 计划 2026-12-24 | 那件事 12-24 15:00'],
+    ['开会 明天下午 4 点 提醒我', '开会明天下午4点提醒我', 'remind | 开会 | 12-24 16:00 | me'],
+    // 本来就说不准的，带空格一样说不准
+    ['提醒我 4 点开会', '提醒我4点开会', 'ambiguous'],
+    ['提醒我 8 点吃药', '提醒我8点吃药', 'ambiguous'],
+    ['提醒我周五下午 3 点前交报告', '提醒我周五下午3点前交报告', 'ambiguous'],
+    ['提醒我明天 9 点到 10 点开会', '提醒我明天9点到10点开会', 'ambiguous'],
+  ])('%s = %s', (spaced, tight, want) => {
+    expect([brief(captureTodo(spaced, at10())), brief(captureTodo(tight, at10()))]).toEqual([want, want]);
+  });
+
+  it.each([
+    ['提醒我明天下午 4 点 3 个人开会', 'remind | 3 个人开会 | 12-24 16:00 | me'],
+    ['提醒我明天买 3 斤苹果', 'remind | 买 3 斤苹果 | 12-24 09:00 | me'],
+    ['提醒我明天 3 个人去吃饭', 'remind | 3 个人去吃饭 | 12-24 09:00 | me'],
+    ['提醒我明天三分钟演讲', 'remind | 三分钟演讲 | 12-24 09:00 | me'],
+    ['提醒我明天 3 小时培训', 'remind | 3 小时培训 | 12-24 09:00 | me'],
+    ['提醒我明天 30 份材料打印', 'remind | 30 份材料打印 | 12-24 09:00 | me'],
+    ['记一下写短 一点', 'note | 写短 一点'],
+    ['记一下下周 一起吃饭', 'note | 下周 一起吃饭'],
+  ])('数字、空格不是时间的照旧：%s', (text, want) => expect(brief(captureTodo(text, at10()))).toBe(want));
+
+  it.each(['提醒我明天下午 ４点开会', '提醒我明天 15 时开会', '提醒我明天 25 点开会', '提醒我明天下午 4 点 30 开会', '提醒我明天下午三刻开会', '记一下明天 ４点半和客户开会', '明天下午提醒我 ４：30 开会'])(
+    '剩下的标题以像钟点的开头：不照记，说不准：%s',
+    (text) => expect(captureTodo(text, at10())).toBe('ambiguous'),
+  );
+});
+
+describe.each(['Asia/Shanghai', 'America/Los_Angeles'])('时间已经过去了：说得清才说过去 · %s', (tz) => {
+  beforeAll(() => void (process.env.TZ = tz));
+  afterAll(() => void (process.env.TZ = 'Asia/Shanghai'));
+  const at10 = () => new Date(2026, 11, 23, 10, 0);
+  it.each([
+    ['记一下昨天下午三点开会', true],
+    ['昨天下午 3 点开会', true],
+    ['昨晚八点提醒我开会', true],
+    ['提醒我今天上午九点开会', true],
+    ['今天 09:00 开会', true],
+    ['提醒我这周一交报告', true],
+    // 说不清的不说过去
+    ['提醒我今天 8 点吃药', false],
+    ['提醒我四点开会', false],
+    ['提醒我明天大概三点开会', false],
+    ['提醒我昨天的报告明天下午三点前交', false],
+    ['提醒我明天上午十点和周五下午三点各开一次会', false],
+    ['提醒我周三复诊', false],
+  ])('%s', (text, want) => expect(saysPastTime(text, at10())).toBe(want));
 });

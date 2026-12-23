@@ -71,24 +71,29 @@ const PERIOD = `(?:${PERIOD_WORDS.join('|')})`;
  * 「一点」不带半、分、钟，前面也不是时段或某天时，多半是「写短一点」的一点，不当钟点。
  * 前面是时段或某天（「下午一点」「明天一点」「周一一点」）照常当钟点。
  */
-const AFTER_DAY = `(?<=${PERIOD}|[天日号早晚]|(?:周|星期|礼拜)[一二三四五六日天1-7])`;
+const AFTER_DAY = `(?<=(?:${PERIOD}|[天日号早晚]|(?:周|星期|礼拜)[一二三四五六日天1-7])\\s*)`;
 const NOT_A_LITTLE = `(?:${AFTER_DAY}|(?!一点(?![半钟0-9零〇一二两三四五六七八九十])))`;
-const CLOCK = `(?:(\\d{1,2})[:：](\\d{2})|${NOT_A_LITTLE}(${N})点(?:(半)|(${N})分?)?钟?)`;
+/**
+ * 数字和单位之间可以有空格（「下午 4 点 半」）。分钟前面有空格时要带「分」才算：「4 点 3 个人开会」的 3 不是分钟。
+ */
+const CLOCK = `(?:(\\d{1,2})\\s*[:：]\\s*(\\d{2})|${NOT_A_LITTLE}(${N})\\s*点(?:\\s*(半)|(${N}\\s*分|\\s+${N}\\s*分|${N}))?(?:\\s*钟)?)`;
+/** 「周 5」：空格后面只认数字，而且不是「周 3 点」「周 3 个人」；「这周 一起吃饭」不是周一。 */
+const WEEK_GAP = '(?:\\s+(?=[1-7](?!\\s*[点:：个\\d])))?';
 const WEEK_DAY = '[一二三四五六日天1-7]';
 const DAY = [
-  `(${N})月(${N})[日号]`,
+  `(${N})\\s*月\\s*(${N})\\s*[日号]`,
   '大后天|后天|明天|明日|今天|今日',
   '今早|今晚|明早|明晚',
   // 「记一下周五」的「下」不是「下周」
-  `(下下|(?<!一)下|这|本)?个?(?:周|星期|礼拜)(${WEEK_DAY})`,
-  `(${N})天[之以]?后`,
+  `(下下|(?<!一)下|这|本)?个?(?:周|星期|礼拜)${WEEK_GAP}(${WEEK_DAY})`,
+  `(${N})\\s*天\\s*[之以]?后`,
   '月底',
   // 「3 号楼」「5 号线」不是日子
-  `(${N})[号日](?![楼线床房门库位机])`,
+  `(${N})\\s*[号日](?![楼线床房门库位机])`,
 ].join('|');
-const REPEAT = `每天|每日|每个工作日|工作日|每个?(?:周|星期|礼拜)(${WEEK_DAY})|每个?月(${N})[号日]`;
-const RELATIVE = `(${N}|半)(个半)?个?(小时|钟头|分钟)[之以]?后`;
-const ADVANCE = `(?:提前(${N})天|前一天)`;
+const REPEAT = `每天|每日|每个工作日|工作日|每个?(?:周|星期|礼拜)${WEEK_GAP}(${WEEK_DAY})|每个?月\\s*(${N})\\s*[号日]`;
+const RELATIVE = `(${N}|半)\\s*(个半)?个?\\s*(小时|钟头|分钟)\\s*[之以]?后`;
+const ADVANCE = `(?:提前\\s*(${N})\\s*天|前一天)`;
 
 /**
  * 一个时间说法：「N 小时后」，或周期、某天（可带时段、钟点）、只有时段或钟点。
@@ -117,6 +122,8 @@ const daysInMonth = (y: number, m: number) => new Date(y, m + 1, 0).getDate();
 /** loose：没说时段的 7 到 12 点（不补零），上午、晚上都说得通。 */
 type Clock = { h: number; m: number; loose?: true };
 type Result<T> = T | 'ambiguous';
+/** 说得清是哪个时刻，但已经过去了（「今天上午九点」，现在十点）。对外照旧算 'ambiguous'，另带一个记号。 */
+type Past = 'past';
 
 /** 时段加钟点算成 24 小时制；没说时段的 1 到 6 点分不清上下午，不猜。 */
 function clockOf(period: string | undefined, raw: { hh: string | undefined; mm: string | undefined; ch: string | undefined; half: string | undefined; cm: string | undefined }): Result<Clock> | undefined {
@@ -129,7 +136,7 @@ function clockOf(period: string | undefined, raw: { hh: string | undefined; mm: 
     padded = raw.hh.length === 2 && raw.hh.startsWith('0');
   } else if (raw.ch !== undefined) {
     h = cnNumber(raw.ch);
-    m = raw.half ? 30 : raw.cm ? cnNumber(raw.cm) : 0;
+    m = raw.half ? 30 : raw.cm ? cnNumber(raw.cm.replace(/[\s分]/g, '')) : 0;
   } else return undefined;
   if (!(h >= 0 && h <= 24 && m >= 0 && m < 60)) return 'ambiguous';
   if (!period) {
@@ -171,7 +178,7 @@ const PERIOD_DEFAULT: Record<string, Clock | 'ambiguous'> = {
 const DAY_DEFAULT: Clock = { h: 9, m: 0 };
 
 /** 某天的说法 → 那天 0 点；同一个说法有两种说得通的读法时 'ambiguous'。 */
-function dayOf(g: string[], now: Date): Result<Date> {
+function dayOf(g: string[], now: Date): Result<Date> | Past {
   const [whole, mon, mday, weekPrefix, week, plusDays, bareDay] = g;
   const today = dayStart(now);
   if (mon !== undefined) {
@@ -189,7 +196,7 @@ function dayOf(g: string[], now: Date): Result<Date> {
     const monday = addDays(today, 1 - isoWeekday(today));
     if (weekPrefix === '下') return addDays(monday, 7 + target - 1);
     if (weekPrefix === '下下') return addDays(monday, 14 + target - 1);
-    if (weekPrefix === '这' || weekPrefix === '本') return target >= isoWeekday(today) ? addDays(monday, target - 1) : 'ambiguous';
+    if (weekPrefix === '这' || weekPrefix === '本') return target >= isoWeekday(today) ? addDays(monday, target - 1) : 'past';
     // 只说「周四」：今天就是周四时说不清是今天还是下周
     const ahead = (target - isoWeekday(today) + 7) % 7;
     return ahead === 0 ? 'ambiguous' : addDays(today, ahead);
@@ -232,6 +239,8 @@ export interface WhenSpan {
   bareDay: boolean;
   clock: boolean;
   when: When | 'ambiguous';
+  /** 'ambiguous' 里能确定是已经过去的时刻。 */
+  past: boolean;
 }
 
 /** 一句话里所有的时间说法（前后的空白不算在内）。 */
@@ -242,7 +251,7 @@ export function whenSpans(text: string, now: Date): WhenSpan[] {
     if (r === null) continue;
     const lead = m[0].length - m[0].trimStart().length;
     const start = m.index! + lead;
-    spans.push({ start, end: start + m[0].trim().length, bareDay: m[13] !== undefined && m[0].trim() === m[7], clock: m[3] !== undefined || m[15] !== undefined, when: r });
+    spans.push({ start, end: start + m[0].trim().length, bareDay: m[13] !== undefined && m[0].trim() === m[7], clock: m[3] !== undefined || m[15] !== undefined, when: r === 'past' ? 'ambiguous' : r, past: r === 'past' });
   }
   return spans;
 }
@@ -264,7 +273,7 @@ export function parseWhen(text: string, now: Date): WhenMatch | 'ambiguous' | nu
 }
 
 /** WHEN 一次匹配的分组 → 时间。分组顺序见 WHEN 的拼法。 */
-function resolve(m: RegExpMatchArray, now: Date): Result<When> | null {
+function resolve(m: RegExpMatchArray, now: Date): Result<When> | Past | null {
   const [, relN, relHalf, relUnit, repeat, rWeek, rMonthday, day, mon, mday, weekPrefix, week, plusDays, bareDay, period, clock, hh, mm, ch, half, cm] = m;
   // 空串、只有空白：不是时间说法
   if (relUnit === undefined && repeat === undefined && day === undefined && period === undefined && clock === undefined) return null;
@@ -289,7 +298,7 @@ function resolve(m: RegExpMatchArray, now: Date): Result<When> | null {
   let base: Date;
   if (day !== undefined) {
     const d = dayOf([day, mon!, mday!, weekPrefix!, week!, plusDays!, bareDay!], now);
-    if (d === 'ambiguous') return d;
+    if (d === 'ambiguous' || d === 'past') return d;
     base = d;
   } else {
     // 只说了钟点或时段：今天的还没过就是今天；只说钟点的过了算明天，只说时段的过了不猜
@@ -305,7 +314,10 @@ function resolve(m: RegExpMatchArray, now: Date): Result<When> | null {
   const result = atLocal(base.getFullYear(), base.getMonth(), base.getDate(), at.h, at.m);
   // 说的是已经过去的时刻（今天上午九点，现在十点了）：不猜是不是说错了。
   // 只说了「今天」、没钟点也没时段的除外：说的是今天这一天（监督复审 44832f8）
-  if (result <= now) return c === undefined && !periodName && (day === '今天' || day === '今日') ? { kind: 'at', at: result, dayOnly: true } : 'ambiguous';
+  if (result <= now) {
+    if (c === undefined) return !periodName && (day === '今天' || day === '今日') ? { kind: 'at', at: result, dayOnly: true } : 'ambiguous';
+    return c.loose ? 'ambiguous' : 'past';
+  }
   return { kind: 'at', at: result, dayOnly: c === undefined && !periodName };
 }
 

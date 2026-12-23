@@ -65,6 +65,17 @@ const EDGE = /^[\s，,、：:]+|[\s，,、：:]+$/g;
 /** 标题不能拿虚词开头（「明天提醒我的那件事取消吧」剩下的「的那件事…」不是一件事）。 */
 const BAD_HEAD = /^[的了过着吗呢么]/;
 
+/**
+ * 去掉认出的时间以后，标题以这些开头：多半是没认全的钟点（「４点」「25 点」「15 时」「4 点 30 开会」剩下的「30 开会」），不照记，请他说清。
+ * 「三分钟演讲」「3 小时培训」「一点心意」不是。
+ */
+const N = '[0-9０-９零〇一二两三四五六七八九十]{1,3}';
+const CLOCK_LEFT = new RegExp(`^(?!一点(?![半钟]))${N}\\s*(?:点(?!心)|[:：]\\s*[0-9０-９]|分(?![钟之享析店部])|刻|时(?![间候段代]))|^[0-5]\\d\\s*(?:$|[开去要交给吃打写做看买和跟叫起出回到])`);
+/** 说过去的日子（解析器不认这几个词）；「昨天的报告」说的是东西，不是时间。 */
+const PAST_DAY = /^(?:大前天|前天|昨天|昨日|昨晚|昨早)(?!的)/;
+/** 指令词在前、在后都去掉，只剩时间和事。 */
+const COMMAND_EDGE = new RegExp(`^(?:请|帮我|麻烦你?)*(?:${VERB.source}|记一下|记下|记个待办)[：:，,\\s]*|[，,\\s]*${VERB.source}$`, 'g');
+
 const trimEdge = (t: string) => t.replace(EDGE, '');
 
 /** 是问句，或者不止一句话。 */
@@ -84,6 +95,17 @@ export function captureTodo(raw: string, now: Date, ctx: CaptureContext = { grou
   return remindOf(text, now, ctx);
 }
 
+/** captureTodo 说不准的一句，是不是因为时间已经过去了：说的是昨天、前天，或者一个说得清、但已经过了的时刻。别的说不准都回 false。 */
+export function saysPastTime(raw: string, now: Date): boolean {
+  const text = raw.trim().replace(END_PUNCT, '').replace(COMMAND_EDGE, '');
+  if (fuzzyTime(text)) return false;
+  const past = PAST_DAY.exec(text);
+  const spans = whenSpans(text, now).filter((sp) => !sp.bareDay);
+  // 「昨天下午三点开会」：后面最多一处时间，紧贴着「昨天」
+  if (past) return spans.length === 0 || (spans.length === 1 && text.slice(past[0].length, spans[0]!.start).trim() === '');
+  return spans.length === 1 && spans[0]!.past && (spans[0]!.start === 0 || spans[0]!.end === text.length);
+}
+
 /** 「记一下 X」：时间只认句首或句尾的（不认只有「N 号」的），事里夹着时间说不准。 */
 function noteOf(rest: string, now: Date): Result {
   const { body, importance } = splitImportant(rest);
@@ -94,6 +116,7 @@ function noteOf(rest: string, now: Date): Result {
   if (when && (when.when === 'ambiguous' || fuzzyTime(body))) return 'ambiguous';
   const title = cut(body, when);
   if (!validTitle(title)) return null;
+  if (when && CLOCK_LEFT.test(title)) return 'ambiguous';
   const at = when?.when as When | undefined;
   const dueAt = eventTime(when);
   if (dueAt === 'ambiguous') return dueAt;
@@ -209,6 +232,7 @@ function partsOf(title: string, span: WhenSpan | undefined, advanceDays: number,
   if (!span) return null;
   if (span.when === 'ambiguous') return 'ambiguous';
   if (!validTitle(title)) return null;
+  if (CLOCK_LEFT.test(title)) return 'ambiguous';
   return { title, span, when: span.when, advanceDays, importance };
 }
 
