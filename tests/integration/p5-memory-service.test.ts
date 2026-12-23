@@ -285,3 +285,112 @@ describe('项目记忆：写进去了、回话丢了（监督 12-22）', () => {
     expect(db.memory.uncleanTombstones()).toEqual([]);
   });
 });
+
+describe('项目记忆：独立审查 6add282 第 1、7 条', () => {
+  it('清掉时队列里还有没写的：排着的作废，清完以后上游和文件里都没有；清的过程中不收新的', async () => {
+    const { service, ws, engine, upstream, own, db, bytesFree } = await setup();
+    for (let i = 0; i < 6; i++) service.remember(ws, `第 ${i} 条机密约定`, own);
+    const clearing = service.clearProject(ws);
+    expect(() => service.remember(ws, '清的时候又说了一条', own)).toThrow('正在清掉这个项目的记忆，等清完再用');
+    expect(await clearing).toEqual({ count: 6 });
+    expect(await service.drain(ws)).toBe(true);
+    expect(engine.calls.at(-1)).toBe('drop');
+    expect(upstream()).toEqual([]);
+    expect(db.memory.itemsOf(ws)).toEqual([]);
+    expect(bytesFree('机密约定')).toBe(true);
+    // 清完以后照常能记
+    service.remember(ws, '清完以后记的', own);
+    expect(await service.drain(ws)).toBe(true);
+    expect(upstream().map((i) => i.text)).toEqual(['清完以后记的']);
+  });
+
+  it('清掉没成（垫片用不了）：排着的还在，恢复后照常写进去', async () => {
+    const { service, ws, engine, upstream, own } = await setup();
+    engine.offline = true;
+    service.remember(ws, '接口前缀是 /api/v2', own);
+    expect(await service.clearProject(ws)).toEqual({ unavailable: '项目记忆这会儿读不到' });
+    engine.offline = false;
+    expect(await service.drain(ws)).toBe(true);
+    expect(upstream().map((i) => i.text)).toEqual(['接口前缀是 /api/v2']);
+  });
+
+  /** 正文是 text 的那一步每次都超时，别的照常。 */
+  const poison = (engine: Switchable, text: string) => {
+    const real = engine.call.bind(engine);
+    let tries = 0;
+    engine.call = async (method, params, ms) => {
+      if (params.text !== text) return real(method, params, ms);
+      tries += 1;
+      return { ok: false, code: 'timeout', message: '超时' };
+    };
+    return () => tries;
+  };
+
+  it('一条每次都让垫片超时：试够次数后跳过、在对话里说一句，后面的照常写', async () => {
+    const { service, ws, engine, upstream, own, db } = await setup();
+    const tries = poison(engine, '会让垫片超时的一句');
+    const { sessionId } = db.coordinator.createMainSession(ws, '商城').record;
+    const bad = service.remember(ws, '会让垫片超时的一句', { ...own, sessionId });
+    service.remember(ws, '接口前缀是 /api/v2', own);
+    for (let i = 0; i < 6; i++) await service.drain(ws);
+    expect(tries()).toBe(4);
+    expect(db.memory.pendingOps(ws)).toEqual([]);
+    expect(db.memory.getItem(bad.id)).toBeUndefined();
+    expect(upstream().map((i) => i.text)).toEqual(['接口前缀是 /api/v2']);
+    expect(db.db.all<{ body: string }>('SELECT body FROM messages WHERE session_id = ?', sessionId).map((m) => m.body)).toEqual(['这条没能记进项目记忆，试了几次都没成：会让垫片超时的一句。换个说法再说一次。']);
+  });
+
+  it('改口那一步每次都超时：跳过以后原来那条回到当前', async () => {
+    const { service, ws, engine, own, db } = await setup();
+    const a = service.remember(ws, '小账的图标用蓝色', own);
+    await service.drain(ws);
+    poison(engine, '小账的图标用绿色');
+    service.correct(ws, a.id, '小账的图标用绿色', own);
+    for (let i = 0; i < 6; i++) await service.drain(ws);
+    expect(db.memory.getItem(a.id)?.status).toBe('active');
+    expect(texts(await service.recall(ws, '小账的图标什么颜色'))).toEqual(['小账的图标用蓝色']);
+  });
+
+  it('垫片用不了不算试过：断多久都留着，恢复后写进去；整个垫片都超时也留着，好了照样写', async () => {
+    const { service, ws, engine, upstream, own, db } = await setup();
+    engine.offline = true;
+    service.remember(ws, '客户叫张总', own);
+    for (let i = 0; i < 10; i++) await service.drain(ws);
+    expect(db.memory.pendingOps(ws)[0]?.attempts).toBe(0);
+    engine.offline = false;
+    const real = engine.call.bind(engine);
+    engine.call = async () => ({ ok: false, code: 'timeout', message: '超时' });
+    for (let i = 0; i < 10; i++) await service.drain(ws);
+    expect(db.memory.pendingOps(ws)).toHaveLength(1);
+    engine.call = real;
+    expect(await service.drain(ws)).toBe(true);
+    expect(upstream().map((i) => i.text)).toEqual(['客户叫张总']);
+  });
+
+  it('忘掉那一步每次都超时：标 unclean、不显示，后面的照常；之后按原来的 op_id 清掉', async () => {
+    const { service, ws, engine, upstream, own, db } = await setup();
+    const a = service.remember(ws, '客户叫张总', own);
+    await service.drain(ws);
+    const real = engine.call.bind(engine);
+    engine.call = async (method, params, ms) => (method === 'forget' ? { ok: false, code: 'timeout', message: '超时' } : real(method, params, ms));
+    service.forget(ws, [a.id], 'user');
+    service.remember(ws, '接口前缀是 /api/v2', own);
+    for (let i = 0; i < 6; i++) await service.drain(ws);
+    expect(db.memory.getItem(a.id)?.status).toBe('unclean');
+    expect(upstream().map((i) => i.text)).toEqual(['客户叫张总', '接口前缀是 /api/v2']);
+    engine.call = real;
+    expect(await service.retryUnclean(true)).toBe(1);
+    expect(upstream().map((i) => i.text)).toEqual(['接口前缀是 /api/v2']);
+  });
+
+  it('查回来的日期按本机的日历（不是 UTC）', async () => {
+    const { service, ws, own, db } = await setup();
+    const a = service.remember(ws, '接口前缀是 /api/v2', own);
+    await service.drain(ws);
+    // 本机 12-23 的头一刻和最后一刻：不管在哪个时区跑，总有一个的 UTC 日期不是 23（UTC 本身除外）
+    for (const at of [new Date(2026, 11, 23, 0, 30), new Date(2026, 11, 23, 23, 30)]) {
+      db.db.run('UPDATE memory_items SET created_at = ? WHERE id = ?', at.toISOString(), a.id);
+      expect((await service.toolRecall({ query: '接口前缀是什么' }, ws)).items.map((i) => i.date)).toEqual(['2026-12-23']);
+    }
+  });
+});

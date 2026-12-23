@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { CodedError, type MemoryPage, type MemoryPageItem, type MemoryCandidateRecord, type MemoryToolArgs, type MemoryChannel, type MemoryEnginePort, type MemoryEngineReply, type MemoryItemRecord, type MemoryKind, type MemoryOpRecord, type MemorySource, type MessageRecord, type PersistentEvent, type StorePort } from '@paldock/contracts';
 import { HOST_SOURCE } from './stop-service.js';
 import { waitAtMost } from './util.js';
-import { memoryBackground, type LayerMemory, APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, looksSecret, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, memoryKindOf, memoryProjectOk, memoryText, MEMORY_SECRET_RECEIPT } from '@paldock/domain';
+import { localDate, memoryBackground, type LayerMemory, APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, looksSecret, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, memoryKindOf, memoryProjectOk, memoryText, MEMORY_SECRET_RECEIPT } from '@paldock/domain';
 
 /**
  * 项目记忆（P5-12 M1，设计 /mnt/project-files/p5/p5-12-m1-design.md，监督审 V1–V26）。
@@ -58,6 +58,9 @@ const CLEAR_UNAVAILABLE = '项目记忆这会儿用不了';
 const PERSONAL_REFUSED = '个人空间不建项目记忆，要记进项目就到那个项目的对话里说。';
 /** 垫片这边的毛病（不是这一步本身的错）：留在队列里，下次再试。 */
 const TRANSIENT = new Set(['unavailable', 'timeout', 'crashed']);
+/** 同一步真的发给垫片、又超时或让它崩了这么多次：问过垫片是好的、再试一次还不成就跳过这一步，不让它一直挡着后面的。 */
+const OP_TRIES = 3;
+const CLEARING = '正在清掉这个项目的记忆，等清完再用';
 /** 忘掉、重建可能要读写整个库文件。 */
 const FORGET_MS = 120_000;
 const DAY_MS = 86_400_000;
@@ -97,6 +100,10 @@ export class MemoryService {
    * 结果不知道（超时被杀、进程崩）按可能写进去了处理：不再重写，后面那步忘掉一定到垫片，以垫片列出来的为准。
    */
   private readonly dropIfUnwritten = new Set<number>();
+  /** 问过垫片是好的、只剩最后一次的那几步（重启后没有了，多试一次）。 */
+  private readonly lastTry = new Set<number>();
+  /** 正在清掉记忆的项目：队列停着，不收新的写入。 */
+  private readonly clearing = new Map<string, Promise<{ count: number } | { unavailable: string }>>();
   private lastUncleanRetry = 0;
   /** 每个项目当前记忆的正文（给协调助手那一层；变了就作废，用到时再从垫片列）：'unavailable' = 读不到。 */
   private readonly layerCache = new Map<string, { at: number; items: LayerMemory[] | 'unavailable' }>();
@@ -138,6 +145,7 @@ export class MemoryService {
     if (!workspace) return { text: '项目已经不在了', transient: false };
     if (workspace.kind === 'personal') return { text: PERSONAL_REFUSED, transient: false };
     if (!memoryProjectOk(workspaceId)) return { text: MEMORY_PROJECT_REFUSED, transient: false };
+    if (this.clearing.has(workspaceId)) return { text: CLEARING, transient: false };
     const state = this.deps.engine.state();
     if (state.state === 'unavailable') return { text: state.reason === 'unsupported_platform' ? '这一版 macOS 上没有项目记忆' : '这台电脑上的记忆组件不全，项目记忆用不了', transient: false };
     if (state.state === 'stopped') return { text: '记忆进程连着出错，已经停用；到项目页「记忆」里点重试', transient: true };
@@ -308,7 +316,7 @@ export class MemoryService {
 
   private async drainLoop(workspaceId: string): Promise<boolean> {
     for (;;) {
-      if (this.stopping) return false;
+      if (this.stopping || this.clearing.has(workspaceId)) return false;
       const op = this.store.memory.pendingOps(workspaceId)[0];
       if (!op) return true;
       this.inFlight.set(workspaceId, op.seq);
@@ -320,6 +328,10 @@ export class MemoryService {
   private async apply(op: MemoryOpRecord): Promise<boolean> {
     const payload = op.payload;
     if (!payload) return this.finish(op, 'dropped', []);
+    if (op.attempts >= OP_TRIES) {
+      const settled = await this.settle(op, payload);
+      if (settled !== 'try') return settled;
+    }
     if (payload.op === 'forget') return this.applyForget(op, payload.memoryIds);
     // 墓碑里的：不写（重放旧写入不把旧内容写回来，第二层）
     if (this.store.memory.isTombstoned(op.memoryId)) return this.finish(op, 'dropped', []);
@@ -337,6 +349,42 @@ export class MemoryService {
     }
     const events = item?.status === 'pending' ? this.store.memory.setStatus(op.memoryId, 'active').events : [];
     return this.finish(op, 'done', events);
+  }
+
+  /**
+   * 试够次数的一步：先问垫片这个项目里有什么。问不到就是垫片自己的毛病，这一步留着；问得到就再做最后一次（回 'try'，
+   * 之前几次可能是整个垫片不好），还不成就是这一步的毛病，跳过它，后面的接着走。
+   * 其实写进去了（回话丢了）当写成；没写进去的作废并告诉他；没删掉的标 unclean，每天按原来的 op_id 再试。
+   */
+  private async settle(op: MemoryOpRecord, payload: NonNullable<MemoryOpRecord['payload']>): Promise<boolean | 'try'> {
+    const listed = await this.deps.engine.call('list', { project: op.workspaceId });
+    if (!listed.ok) return this.failed(op, 'unavailable');
+    const upstream = new Set((listed.result.items as { mem_id: string }[]).map((i) => i.mem_id));
+    const left = payload.op === 'forget' ? payload.memoryIds.filter((id) => upstream.has(id)) : [];
+    const landed = payload.op === 'forget' ? left.length === 0 : upstream.has(op.memoryId);
+    if (!landed && !this.lastTry.has(op.seq)) {
+      this.lastTry.add(op.seq);
+      return 'try';
+    }
+    this.lastTry.delete(op.seq);
+    this.dropIfUnwritten.delete(op.seq);
+    if (payload.op === 'forget') {
+      this.store.audit.append('host', 'memory.purge', op.memoryId, landed ? 'gave_up:clean' : `gave_up:unclean:${left.length}`);
+      const events = left.flatMap((id) => this.store.memory.setStatus(id, 'unclean').events);
+      events.push(...this.store.memory.removeItems(payload.memoryIds.filter((id) => !upstream.has(id)), true));
+      if (landed) this.payReceipt(op.opId);
+      return this.finish(op, 'done', events);
+    }
+    const item = this.store.memory.getItem(op.memoryId);
+    if (landed) return this.finish(op, 'done', item?.status === 'pending' ? this.store.memory.setStatus(op.memoryId, 'active').events : []);
+    this.store.audit.append('host', `memory.${payload.op}`, op.memoryId, 'gave_up');
+    const forgotten = this.store.memory.isTombstoned(op.memoryId);
+    const events = this.dropped(op);
+    if (!forgotten) events.push(...this.store.memory.removeItems([op.memoryId], true));
+    this.publish(events);
+    const sessionId = item?.sessionId ?? this.store.coordinator.mainSessions(op.workspaceId).at(-1)?.sessionId;
+    if (!forgotten && sessionId) this.reply(sessionId, `这条没能记进项目记忆，试了几次都没成：${payload.text}。${payload.op === 'correct' ? '原来那条没有变。' : ''}换个说法再说一次。`);
+    return true;
   }
 
   private async applyForget(op: MemoryOpRecord, ids: readonly string[]): Promise<boolean> {
@@ -430,8 +478,24 @@ export class MemoryService {
   }
 
   /** 「清掉这个项目的记忆」（页面两次确认）：垫片删库文件，PalDock 删条目、队列、候选，墓碑只记一条整个项目的。 */
-  async clearProject(workspaceId: string): Promise<{ count: number } | { unavailable: string }> {
+  clearProject(workspaceId: string): Promise<{ count: number } | { unavailable: string }> {
+    const running = this.clearing.get(workspaceId);
+    if (running) return running;
+    const run = this.clearNow(workspaceId).finally(() => {
+      this.clearing.delete(workspaceId);
+      // 没清成：排着的接着写
+      this.drainLater(workspaceId);
+    });
+    this.clearing.set(workspaceId, run);
+    return run;
+  }
+
+  /** 队列先停、等手上那一步做完，再让垫片删：不然删完以后手上和排着的写入会把它写回来。 */
+  private async clearNow(workspaceId: string): Promise<{ count: number } | { unavailable: string }> {
     if (!this.store.tasks.getWorkspace(workspaceId)) throw new CodedError('not_found', '项目已经不在了');
+    // 让 clearing 先登记上，再看队列
+    await Promise.resolve();
+    await this.draining.get(workspaceId)?.catch(() => {});
     if (memoryProjectOk(workspaceId)) {
       // 这台电脑用不了记忆（页面上按钮也是灰的）：服务端也拒，不然只删了 PalDock 这边、引擎的文件没删（监督审 f4387e6 N2）
       if (this.deps.engine.state().state === 'unavailable') return { unavailable: CLEAR_UNAVAILABLE };
@@ -514,7 +578,7 @@ export class MemoryService {
     if ('unavailable' in found) return { items: [], note: found.unavailable };
     if ('tooShort' in found) return { items: [], note: '问得太短，拆不出词，换个具体点的说法' };
     // 默认筛只要求共有 1 个两字词：回来的是字面上沾边的，要模型自己判断（监督 12-22）
-    return { items: found.items.map((i) => ({ id: i.id, kind: i.kind, date: i.createdAt.slice(0, 10), text: i.text })), note: found.items.length ? '字面上沾边的，不一定相关；用之前自己判断是不是在说同一件事' : '没查到；按字面比对，换个说法可能查得到' };
+    return { items: found.items.map((i) => ({ id: i.id, kind: i.kind, date: localDate(new Date(i.createdAt)), text: i.text })), note: found.items.length ? '字面上沾边的，不一定相关；用之前自己判断是不是在说同一件事' : '没查到；按字面比对，换个说法可能查得到' };
   }
 
   /** memory_correct：只有用户这一轮亲口说了、执行器没用过自己的工具（V17）。 */

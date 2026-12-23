@@ -41,7 +41,8 @@ const SQL = {
   pendingOps: `SELECT ${OP} FROM memory_ops WHERE workspace_id = ? AND state = 'pending' ORDER BY seq`,
   pendingWorkspaces: `SELECT DISTINCT workspace_id AS workspaceId FROM memory_ops WHERE state = 'pending'`,
   finishOp: `UPDATE memory_ops SET state = ?2, payload = NULL, done_at = ?3, attempts = attempts + 1 WHERE seq = ?1`,
-  failOp: `UPDATE memory_ops SET attempts = attempts + 1, last_error = ?2 WHERE seq = ?1`,
+  // 没发出去的（unavailable）不算试过
+  failOp: `UPDATE memory_ops SET attempts = attempts + (?2 <> 'unavailable'), last_error = ?2 WHERE seq = ?1`,
   tombstone: `INSERT OR IGNORE INTO memory_tombstones (memory_id, workspace_id, forgotten_at, op_id, clean) VALUES (?, ?, ?, ?, ?)`,
   isTombstoned: `SELECT 1 FROM memory_tombstones WHERE memory_id = ?`,
   // 走 memory_tombstones_unclean
