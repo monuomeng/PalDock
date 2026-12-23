@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -78,6 +78,49 @@ describe('数据根的锁：核实是不是原来那个进程', () => {
     });
     expect(result).toEqual({ acquired: false, holderPid: PID });
     expect(readFileSync(lock(), 'utf8')).toBe(other);
+    expect(readdirSync(dir)).toEqual([LOCK_FILE]);
+  });
+
+  it('盘不支持硬链接：退回直接建，照样能拿、能放、能接管', () => {
+    const noLink = () => {
+      throw Object.assign(new Error('not supported'), { code: 'ENOTSUP' });
+    };
+    const first = acquirePidLock(dir, process.pid, false, noLink);
+    expect(first).toMatchObject({ acquired: true, leftover: false });
+    expect(acquirePidLock(dir, process.pid, false, noLink)).toEqual({ acquired: false, holderPid: process.pid });
+    if (first.acquired) first.release();
+    writeFileSync(lock(), `999999\n${START} PalDock.exe\n`);
+    expect(acquirePidLock(dir, process.pid, false, noLink)).toMatchObject({ acquired: true, leftover: true });
+    expect(readdirSync(dir)).toEqual([LOCK_FILE]);
+  });
+
+  it('锁读不出来：当成被占着，不动它', async () => {
+    // 用一个同名的文件夹：跑测试的可能是管理员，改权限拦不住
+    mkdirSync(lock());
+    expect(await acquireDataLock(dir)).toEqual({ acquired: false, holderPid: -1 });
+    expect(readdirSync(dir)).toEqual([LOCK_FILE]);
+  });
+
+  it('空的锁（断电后内容没落盘）、上次接管到一半留下的 .takeover：都能接管，不留别的文件', () => {
+    writeFileSync(lock(), '');
+    writeFileSync(`${lock()}.takeover`, '999999\n');
+    expect(acquirePidLock(dir)).toMatchObject({ acquired: true, leftover: true });
+    expect(readdirSync(dir)).toEqual([LOCK_FILE]);
+  });
+
+  it('别人正在接管：等一会儿还没好就说被占着', () => {
+    writeFileSync(lock(), `999999\n${START} PalDock.exe\n`);
+    writeFileSync(`${lock()}.takeover`, `${PID}\n`);
+    expect(acquirePidLock(dir)).toEqual({ acquired: false, holderPid: 999999 });
+    expect(readFileSync(lock(), 'utf8')).toContain('999999');
+  });
+
+  it('接管到一半留下的 .takeover，号现在是别的程序的：放久了也能接管，不会一直说被占着', () => {
+    writeFileSync(lock(), `999999\n${START} PalDock.exe\n`);
+    writeFileSync(`${lock()}.takeover`, `${PID}\n`);
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(`${lock()}.takeover`, old, old);
+    expect(acquirePidLock(dir)).toMatchObject({ acquired: true, leftover: true });
     expect(readdirSync(dir)).toEqual([LOCK_FILE]);
   });
 

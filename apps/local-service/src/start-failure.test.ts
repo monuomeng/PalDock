@@ -1,5 +1,5 @@
 import { ServiceExitCode } from '@paldock/contracts';
-import { DataDamagedError, DataMissingError, NewerDataError, UpgradeFailedError } from '@paldock/storage-sqlite';
+import { DataDamagedError, DataMissingError, NewerDataError, RepairFailedError, UpgradeFailedError } from '@paldock/storage-sqlite';
 import { describe, expect, it } from 'vitest';
 import { DataRootLockedError } from './service.js';
 import { failureText, startFailure } from './start-failure.js';
@@ -13,7 +13,8 @@ describe('启动失败的归类', () => {
     expect(startFailure(new DataDamagedError('rebuilt', new Error('x')))).toEqual({ reason: 'damaged', exitCode: ServiceExitCode.damaged });
     expect(startFailure(new DataDamagedError('index', new Error('x')))).toEqual({ reason: 'index_damaged', exitCode: ServiceExitCode.indexDamaged });
     expect(startFailure(new DataDamagedError('unchecked', new Error('x')))).toEqual({ reason: 'damage_suspected', exitCode: ServiceExitCode.damageSuspected });
-    expect(startFailure(new DataMissingError('D:/data', true, 'backups'))).toEqual({ reason: 'data_missing', exitCode: ServiceExitCode.dataMissing });
+    expect(startFailure(new DataDamagedError('backup', new Error('x')))).toEqual({ reason: 'damage_suspected', exitCode: ServiceExitCode.damageSuspected });
+    expect(startFailure(new DataMissingError('D:/data', 'zero', 'backups'))).toEqual({ reason: 'data_missing', exitCode: ServiceExitCode.dataMissing });
     expect(startFailure(new Error('x'))).toEqual({ reason: 'error', exitCode: ServiceExitCode.error });
   });
 
@@ -22,5 +23,9 @@ describe('启动失败的归类', () => {
     expect(failureText(Object.assign(new Error('unable to open database file'), { errcode: 14 }))).toContain('数据库文件打不开');
     expect(failureText(Object.assign(new Error('EACCES: x'), { code: 'EACCES' }))).toContain('没有权限');
     expect(failureText(new Error('别的'))).toBe('别的');
+    // 恢复页上点的那一步没做成
+    const full = Object.assign(new Error('ENOSPC: x'), { code: 'ENOSPC' });
+    expect(failureText(new RepairFailedError(true, full))).toBe('磁盘满了，写不进去：请腾出一些空间。出错的原话：ENOSPC: x。数据没有改动');
+    expect(failureText(new RepairFailedError(false, full))).toContain('没移完');
   });
 });

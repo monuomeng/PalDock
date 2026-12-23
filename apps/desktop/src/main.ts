@@ -13,8 +13,8 @@ import { jobQuitDialog, LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWi
 import { interruptLink, notificationOf, shouldNotify, shouldReportShown, type InterruptEvent } from './notifications.js';
 import { startPowerDiagnostics } from './power-diagnostics.js';
 import { watchPresence, type Presence } from './presence.js';
-import { recoveryView, rejectExistingRoot, repairStamp, startOverDialog, type RecoveryAction, type RecoveryView, type StopReason } from './recovery.js';
-import { ServiceHost, type HostStatus } from './service-host.js';
+import { afterAttempt, chooseDialog, recoveryView, rejectExistingRoot, repairStamp, startOverDialog, startOverStamp, usedFolderDialog, type Attempt, type RecoveryAction, type RecoveryView, type Stop, type StopReason } from './recovery.js';
+import { ServiceHost, type FirstStart, type HostStatus } from './service-host.js';
 import { PetWindow } from './pet-window.js';
 import { lockDown, secureWebPreferences } from './secure-window.js';
 import { importAvatar, listAvatars, loadAvatar, removeAvatar, type AvatarInfo } from './avatar.js';
@@ -226,19 +226,20 @@ const fixedRoot = process.env.PALDOCK_DATA_ROOT;
  * 也可用环境变量 PALDOCK_DATA_ROOT 指定，便于开发和测试。
  * mayCreate：文件夹不在时可以建。以前选好的不在了，多半是盘没接上或被挪走，不能悄悄建个空的。
  */
-async function resolveDataRoot(): Promise<{ path: string; mayCreate: boolean } | undefined> {
+async function resolveDataRoot(): Promise<{ path: string; mayCreate: boolean; repair?: DataRepair } | undefined> {
   if (fixedRoot) return { path: fixedRoot, mayCreate: true };
   const known = readBootstrap(bootstrapPath());
   if (known) return { path: known.dataRoot, mayCreate: false };
   const chosen = await pickDataRoot();
   if (!chosen) return undefined;
-  writeBootstrap(bootstrapPath(), { dataRoot: chosen });
-  return { path: chosen, mayCreate: true };
+  writeBootstrap(bootstrapPath(), { dataRoot: chosen.path });
+  return { ...chosen, mayCreate: true };
 }
 
-/** 记下这个目录成功打开过：以后库不见了就停下来说，不新建空的。写不进去只记日志，不挡这次使用。 */
+/** 记下这个目录成功打开过：以后库不见了就停下来说，不新建空的。恢复页上换的文件夹也到这时才记下。写不进去只记日志，不挡这次使用。 */
 function rememberOpened(): void {
-  if (fixedRoot || readBootstrap(bootstrapPath())?.opened) return;
+  const known = readBootstrap(bootstrapPath());
+  if (fixedRoot || (known?.opened && known.dataRoot === dataRoot)) return;
   try {
     writeBootstrap(bootstrapPath(), { dataRoot: dataRoot!, opened: true });
   } catch (error) {
@@ -247,7 +248,7 @@ function rememberOpened(): void {
 }
 
 /** 起服务。恢复页上点的每一步最后都回到这里。 */
-function startData({ mayCreate = false, repair }: { mayCreate?: boolean; repair?: DataRepair } = {}): void {
+function startData({ mayCreate = false, ...first }: { mayCreate?: boolean } & FirstStart = {}): void {
   const root = dataRoot!;
   if (!existsSync(root)) {
     try {
@@ -259,20 +260,35 @@ function startData({ mayCreate = false, repair }: { mayCreate?: boolean; repair?
     }
   }
   desktopFile = dailyLog(join(root, 'logs'), 'desktop');
-  const openedBefore = !fixedRoot && readBootstrap(bootstrapPath())?.opened === true;
-  host = new ServiceHost(root, (status) => void onHostStatus(status).catch(() => {}), onJobs, { openedBefore, repair, log: desktopLog });
+  const known = fixedRoot ? undefined : readBootstrap(bootstrapPath());
+  // 换过去试的文件夹里一定有库（选的时候看过）：不见了也不能新建
+  const openedBefore = known?.opened === true || !!attempt?.chosen;
+  host = new ServiceHost(root, (status) => void onHostStatus(status).catch(() => {}), onJobs, { openedBefore, first, log: desktopLog });
   if (presence) host.setPresence({ ...presence, busy });
   host.start();
 }
 
 /** 恢复页现在给的；没停下时没有。 */
 let recovery: RecoveryView | undefined;
+/** 恢复页现在停在哪种情况。 */
+let stop: Stop | undefined;
+/** 恢复页上点了一步，还没连上；root、log 是换文件夹之前的。 */
+let attempt: (Attempt & { root: string; log: typeof desktopFile }) | undefined;
 
 /** 停下了：主窗口换成恢复页。窗口没开着（开机自动启动、收在托盘）时发一条系统通知，不硬弹窗口。 */
 function stopped(reason: StopReason, message?: string): void {
-  recovery = recoveryView(reason, { dataRoot: dataRoot!, message, fixedRoot: !!fixedRoot });
   desktopLog(`service stopped: ${reason}`);
-  publishStatus({ state: 'stopped', reason, message, recovery });
+  const { stop: at, notice, back } = afterAttempt({ reason, message }, attempt);
+  if (back) {
+    dataRoot = attempt!.root;
+    desktopFile = attempt!.log;
+    desktopLog(notice!);
+  }
+  if (notice) reloadOnConnect = false;
+  attempt = undefined;
+  stop = at;
+  recovery = recoveryView(at.reason, { dataRoot: dataRoot!, message: at.message, fixedRoot: !!fixedRoot, notice });
+  publishStatus({ state: 'stopped', reason: at.reason, message: at.message, recovery });
   refreshTray();
   if (!recovery || tests.hidden || (window && !window.isDestroyed() && window.isVisible()) || !Notification.isSupported()) return;
   const notification = new Notification({ title: 'PalDock 停下了', body: `${recovery.title}，点开看看怎么办。` });
@@ -290,22 +306,28 @@ async function recover(action: RecoveryAction): Promise<void> {
   const root = dataRoot!;
   if (action === 'quit') return quitFor('recovery-page');
   if (action === 'open_folder') return void (await shell.openPath(root));
-  let next: Parameters<typeof startData>[0];
+  const from = stop!;
+  // 他可能刚放了一份库进来：从头查，坏的备份当场就知道
+  let next: Parameters<typeof startData>[0] = { check: ['damaged', 'data_missing', 'damage_suspected'].includes(from.reason) };
+  let chosen: string | undefined;
   if (action === 'choose') {
-    const chosen = await chooseExistingRoot(window);
+    chosen = await chooseExistingRoot(window);
     if (!chosen) return;
-    writeBootstrap(bootstrapPath(), { dataRoot: chosen });
-    dataRoot = chosen;
+    // 先只是试：连上以后才把指向写下来（rememberOpened），打不开就回到这一页
+    next = { check: true, once: true };
     reloadOnConnect = true;
   } else if (action === 'start_over') {
-    const stamp = repairStamp();
+    const stamp = startOverStamp(root);
     if ((await dialog.showMessageBox(window, startOverDialog(root, stamp))).response !== 1) return;
-    next = { mayCreate: true, repair: { kind: 'start_over', stamp } };
+    // 文件夹不见了的，建好以后服务看到的是「数据库不见了」
+    next = { mayCreate: true, once: true, repair: { kind: 'start_over', stamp, seen: from.reason === 'damaged' ? 'damaged' : 'data_missing' } };
     reloadOnConnect = true;
   } else if (action === 'rebuild_index') {
-    next = { repair: { kind: 'rebuild_index', stamp: repairStamp() } };
+    next = { once: true, repair: { kind: 'rebuild_index', stamp: repairStamp(), seen: 'index_damaged' } };
   }
   desktopLog(`recovery: ${action}`);
+  attempt = { action, from, chosen, root, log: desktopFile };
+  if (chosen) dataRoot = chosen;
   recovery = undefined;
   // 可能换成了另一份库（他照步骤恢复过备份）：旧的事件序号不算数
   client.forgetSeq();
@@ -319,13 +341,16 @@ async function chooseExistingRoot(parent: BrowserWindow): Promise<string | undef
     const chosen = picked.filePaths[0];
     if (picked.canceled || !chosen) return undefined;
     const reason = rejectExistingRoot(chosen) ?? rejectDataRoot(chosen, installDirOf(app.getPath('exe'), app.isPackaged));
-    if (!reason) return chosen;
+    if (!reason) return (await dialog.showMessageBox(parent, chooseDialog(chosen))).response === 1 ? chosen : undefined;
     await dialog.showMessageBox(parent, { type: 'warning', title: '不能使用这个文件夹', message: reason });
   }
 }
 
-/** 首次启动选数据目录：默认在安装目录旁边，选到安装目录或系统目录里时说明原因并重选。 */
-async function pickDataRoot(): Promise<string | undefined> {
+/**
+ * 首次启动选数据目录：默认在安装目录旁边，选到安装目录或系统目录里时说明原因并重选。
+ * 里面有和 PalDock 同名的文件夹、没有数据库时当场问：不问的话，启动时会当成数据丢了停下。他说就用这个，等于在这里从头开始。
+ */
+async function pickDataRoot(): Promise<{ path: string; repair?: DataRepair } | undefined> {
   const installDir = installDirOf(app.getPath('exe'), app.isPackaged);
   const suggested = defaultDataRoot(installDir);
   for (;;) {
@@ -338,8 +363,13 @@ async function pickDataRoot(): Promise<string | undefined> {
     const chosen = picked.filePaths[0];
     if (picked.canceled || !chosen) return undefined;
     const reason = rejectDataRoot(chosen, installDir);
-    if (!reason) return chosen;
-    await dialog.showMessageBox({ type: 'warning', title: '不能使用这个目录', message: reason });
+    if (reason) {
+      await dialog.showMessageBox({ type: 'warning', title: '不能使用这个目录', message: reason });
+      continue;
+    }
+    const used = usedFolderDialog(chosen);
+    if (!used) return { path: chosen };
+    if ((await dialog.showMessageBox(used)).response === 1) return { path: chosen, repair: { kind: 'start_over', stamp: repairStamp(), seen: 'data_missing' } };
   }
 }
 
@@ -381,6 +411,7 @@ async function onHostStatus(status: HostStatus): Promise<void> {
   connected = true;
   // 连上和重连成功各记一行：文件在就说明日志在工作，排查时有时间线（监督线程 2026-12-04）
   desktopLog(`ipc connected (service ready, ${status.interruptedRuns} interrupted runs)`);
+  attempt = undefined;
   rememberOpened();
   publishStatus({ state: 'connected', interruptedRuns: status.interruptedRuns, dataRoot });
   if (reloadOnConnect && window && !window.isDestroyed()) window.webContents.reload();
@@ -683,7 +714,7 @@ async function boot(): Promise<void> {
   // 开机自动启动时一个窗口都没有，收不到 session-end：留一个不显示的
   if (process.platform === 'win32') watchSessionEnd((sessionWatcher = new BaseWindow({ show: false, skipTaskbar: true })));
   startData(place);
-  if (process.env.PALDOCK_DIAGNOSTICS === '1') startPowerDiagnostics(dataRoot);
+  if (process.env.PALDOCK_DIAGNOSTICS === '1') startPowerDiagnostics(() => dataRoot!);
   watchPresence(powerMonitor, P2_DEFAULTS.idleThresholdSeconds, (next) => {
     // 先让桌宠收起正文，再让服务按新状态投递（锁屏后的打断不会赶在桌宠知道锁屏之前）
     if (next.locked !== locked) {

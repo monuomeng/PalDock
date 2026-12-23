@@ -185,18 +185,25 @@ describe('本地服务 IPC', () => {
     service = undefined;
     const data = join(dir, 'data');
     writeFileSync(join(data, 'paldock.db'), '');
-    const start = (stamp: string) => LocalService.start({ dataRoot: data, ipcPath, token, runtime: offlineRuntime, openedBefore: true, repair: { kind: 'start_over', stamp } });
+    const start = (stamp: string) => LocalService.start({ dataRoot: data, ipcPath, token, runtime: offlineRuntime, openedBefore: true, repair: { kind: 'start_over', stamp, seen: 'data_missing' } });
     service = await start('2026-12-23T10-00-00-000Z');
-    expect(readFileSync(join(data, 'paldock-old-2026-12-23T10-00-00-000Z.db'))).toHaveLength(0);
+    expect(readFileSync(join(data, 'paldock-old-2026-12-23T10-00-00-000Z', 'paldock.db'))).toHaveLength(0);
     const client = await connectClient();
     await newTask(client, 'key-ssssssss');
     await client.close();
     await service.stop();
     service = await start('2026-12-23T11-00-00-000Z');
-    expect(readdirSync(data).filter((name) => name.startsWith('paldock-old'))).toEqual(['paldock-old-2026-12-23T10-00-00-000Z.db']);
+    expect(readdirSync(data).filter((name) => name.startsWith('paldock-old'))).toEqual(['paldock-old-2026-12-23T10-00-00-000Z']);
     const again = await connectClient();
     expect(await again.request('task.list', {})).toHaveLength(1);
     await again.close();
+  });
+
+  it('恢复页上点「再试一次」：没有锁文件也从头查一遍', async () => {
+    await service?.stop();
+    const checking = vi.fn();
+    service = await LocalService.start({ dataRoot: join(dir, 'data'), ipcPath, token, runtime: offlineRuntime, check: true, onChecking: checking });
+    expect(checking).toHaveBeenCalledOnce();
   });
 
   it('系统关机：马上关库、删锁，下次启动不用从头查', async () => {

@@ -1,5 +1,5 @@
 import { ServiceExitCode, type ServiceToParent } from '@paldock/contracts';
-import { DataDamagedError, DataMissingError, NewerDataError, UpgradeFailedError } from '@paldock/storage-sqlite';
+import { DataDamagedError, DataMissingError, NewerDataError, RepairFailedError, UpgradeFailedError } from '@paldock/storage-sqlite';
 import { DataRootLockedError } from './service.js';
 
 type FatalReason = Extract<ServiceToParent, { type: 'fatal' }>['reason'];
@@ -11,7 +11,7 @@ export function startFailure(error: unknown): { reason: FatalReason; exitCode: n
   if (error instanceof UpgradeFailedError) return { reason: 'upgrade_failed', exitCode: ServiceExitCode.upgradeFailed };
   if (error instanceof DataDamagedError) {
     if (error.kind === 'index') return { reason: 'index_damaged', exitCode: ServiceExitCode.indexDamaged };
-    if (error.kind === 'unchecked') return { reason: 'damage_suspected', exitCode: ServiceExitCode.damageSuspected };
+    if (error.kind === 'unchecked' || error.kind === 'backup') return { reason: 'damage_suspected', exitCode: ServiceExitCode.damageSuspected };
     return { reason: 'damaged', exitCode: ServiceExitCode.damaged };
   }
   if (error instanceof DataMissingError) return { reason: 'data_missing', exitCode: ServiceExitCode.dataMissing };
@@ -35,6 +35,9 @@ const FILE_TEXT: Record<string, string> = {
 
 /** 停下时给用户看的话：常见的几种换成人话，后面带上原话方便查；别的照原样。 */
 export function failureText(error: unknown): string {
+  if (error instanceof RepairFailedError) {
+    return `${failureText(error.cause)}。${error.untouched ? '数据没有改动' : '原来的数据库文件没移完，都还在数据文件夹里，没有丢；再点一次会接着移'}`;
+  }
   const { errcode, code, message } = error as { errcode?: number; code?: string; message: string };
   const text = errcode === undefined ? FILE_TEXT[code ?? ''] : SQLITE_TEXT[errcode & 0xff];
   return text ? `${text}。出错的原话：${message}` : message;

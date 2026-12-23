@@ -469,6 +469,8 @@ export type CommandArgsOf<N extends CommandName> = z.input<(typeof CommandArgs)[
 /** 手动备份的结果：放在哪、里面有什么。 */
 export interface BackupResult {
   path: string;
+  /** false：全做完了，但文件夹改不成正式名字（多半正被杀毒软件扫着），还带着 .partial。 */
+  named: boolean;
   /** 有几个项目的记忆。 */
   memory: number;
   /** 几个项目的记忆没备份成。 */

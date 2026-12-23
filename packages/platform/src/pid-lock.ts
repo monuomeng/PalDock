@@ -1,4 +1,5 @@
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { linkSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { listProcesses, type ProcessList } from './process-snapshot.js';
 
@@ -26,12 +27,13 @@ interface Holder {
   startedAt: number | undefined;
 }
 
-function readHolder(path: string): Holder | undefined {
+/** gone：没有这个文件；unreadable：在，但读不出来（比如另一个系统账户的），不知道是谁的，只能当成被占着。 */
+function readHolder(path: string): Holder | 'gone' | 'unreadable' {
   let raw: string;
   try {
     raw = readFileSync(path, 'utf8');
-  } catch {
-    return undefined;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'gone' : 'unreadable';
   }
   // 旧版本只读开头的数字，多出来的第二行不影响它
   const [first = '', second = ''] = raw.split('\n');
@@ -41,18 +43,59 @@ function readHolder(path: string): Holder | undefined {
 }
 
 /**
- * 把确认失效的锁文件改名移走。改名是原子的，同时接管时只有一个进程能移走同一个文件；
- * 若移走的已不是那份失效锁（别人刚写入了新锁），立即放回并放弃接管。
+ * 独占地建一个文件，已经有了返回 false。先在旁边写好再硬链接过去，名字和内容一起出现，别人读不到写了一半的。
+ * 盘不支持硬链接（exFAT、部分网络盘）时直接建：中间有一小会儿是空的，读的那边会等一下再看（readSettled）。
  */
-function removeStaleLock(path: string, stale: Holder | undefined, pid: number): void {
-  const aside = `${path}.stale-${pid}`;
+function createExclusive(path: string, content: string, link: typeof linkSync): boolean {
+  const ready = `${path}.${process.pid}-${randomUUID().slice(0, 8)}`;
   try {
-    renameSync(path, aside);
-  } catch {
-    return; // 已被其他进程移走
+    try {
+      writeFileSync(ready, content, { flag: 'wx' });
+      link(ready, path);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    } finally {
+      rmSync(ready, { force: true });
+    }
+    writeFileSync(path, content, { flag: 'wx' });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw error;
   }
-  if (readHolder(aside)?.raw === stale?.raw) rmSync(aside, { force: true });
-  else renameSync(aside, path);
+}
+
+/** 读到的没有进程号：可能正好写到一半，等一会儿再看一次；还是没有，就是断电后内容没落盘的旧锁。 */
+function readSettled(path: string): ReturnType<typeof readHolder> {
+  const holder = readHolder(path);
+  if (typeof holder === 'string' || holder.pid !== undefined) return holder;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+  return readHolder(path);
+}
+
+/**
+ * 删掉确认失效的锁。几个进程同时要删时，靠旁边的 .takeover 一个一个来：进去以后再读一遍，还是那份才删，
+ * 所以不会把别人刚建的新锁删掉。返回 false：别人正在接管，或它的 .takeover 读不出来。
+ */
+function removeStaleLock(path: string, stale: Holder, link: typeof linkSync): boolean {
+  const gate = `${path}.takeover`;
+  if (!createExclusive(gate, `${process.pid}\n`, link)) {
+    const other = readSettled(gate);
+    if (other === 'gone') return true;
+    const fresh = Math.abs(Date.now() - (statSync(gate, { throwIfNoEntry: false })?.mtimeMs ?? 0)) < TAKEOVER_MS;
+    if (other === 'unreadable' || (fresh && other.pid !== undefined && isProcessAlive(other.pid))) return false;
+    // 上次接管到一半被结束，留下的。放久了的不看进程号：号可能已经是别的程序的
+    rmSync(gate, { force: true });
+    return true;
+  }
+  try {
+    const now = readHolder(path);
+    if (typeof now !== 'string' && now.raw === stale.raw) rmSync(path, { force: true });
+    return true;
+  } finally {
+    rmSync(gate, { force: true });
+  }
 }
 
 /** 本进程的启动时间。不去列进程：Windows 上那要起一次 PowerShell，每次启动都多等。 */
@@ -60,31 +103,39 @@ const ownStart = () => new Date(Date.now() - process.uptime() * 1000).toISOStrin
 
 /**
  * 数据根上的 PID 锁，防止两个服务写同一个数据库（Electron 单实例锁之外的第二道防线）。
- * 用 `wx` 独占创建；已存在时检查持有者是否存活，持有者已死则移走遗留锁后重试一次。
+ * 已存在时检查持有者是否存活，持有者已死则移走遗留锁后重试。读不出来的当成被占着（holderPid 是 -1）。
  * 只看进程号：号还活着就算被占着。号可能已经是别的程序的了，那一步由 acquireDataLock 核实。
  */
-export function acquirePidLock(dataRoot: string, pid = process.pid, leftover = false): LockResult {
+export function acquirePidLock(dataRoot: string, pid = process.pid, leftover = false, link: typeof linkSync = linkSync): LockResult {
   const path = join(dataRoot, LOCK_FILE);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      writeFileSync(path, `${pid}\n${ownStart()} ${basename(process.execPath)}\n`, { flag: 'wx' });
+  const content = `${pid}\n${ownStart()} ${basename(process.execPath)}\n`;
+  for (let attempt = 0; attempt < TAKEOVER_TRIES; attempt++) {
+    if (createExclusive(path, content, link)) {
       return {
         acquired: true,
         leftover,
         release: () => {
-          if (readHolder(path)?.pid === pid) rmSync(path, { force: true });
+          const holder = readHolder(path);
+          if (typeof holder !== 'string' && holder.pid === pid) rmSync(path, { force: true });
         },
       };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      const holder = readHolder(path);
-      if (holder?.pid !== undefined && isProcessAlive(holder.pid)) return { acquired: false, holderPid: holder.pid };
-      removeStaleLock(path, holder, pid);
-      leftover = true;
     }
+    const holder = readSettled(path);
+    // 刚被别人删掉：重来
+    if (holder === 'gone') continue;
+    if (holder === 'unreadable') return { acquired: false, holderPid: -1 };
+    if (holder.pid !== undefined && isProcessAlive(holder.pid)) return { acquired: false, holderPid: holder.pid };
+    if (removeStaleLock(path, holder, link)) leftover = true;
+    else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   }
-  return { acquired: false, holderPid: readHolder(path)?.pid ?? -1 };
+  const holder = readHolder(path);
+  return { acquired: false, holderPid: typeof holder === 'string' ? -1 : (holder.pid ?? -1) };
 }
+
+/** 接管只要几毫秒，.takeover 放了这么久就是没人管的。 */
+const TAKEOVER_MS = 10_000;
+/** 抢锁最多试几轮：每轮都是别人刚动过锁，几轮以后一定有一个拿到了。 */
+const TAKEOVER_TRIES = 10;
 
 /**
  * 锁里记的启动时间是进程自己算的，和系统记的差一点（实测不到 1 秒）：差在这以内算同一个进程。
@@ -102,12 +153,12 @@ export async function acquireDataLock(dataRoot: string, list: () => Promise<Proc
   if (result.acquired) return result;
   const path = join(dataRoot, LOCK_FILE);
   const holder = readHolder(path);
-  if (holder?.startedAt === undefined || holder.pid !== result.holderPid) return result;
+  if (typeof holder === 'string' || holder.startedAt === undefined || holder.pid !== result.holderPid) return result;
   const running = await list();
   if (!running.ok) return result;
   const now = running.processes.find((p) => p.pid === holder.pid);
   if (now && (now.startedAt === null || Math.abs(Date.parse(now.startedAt) - holder.startedAt) <= SAME_START_MS)) return result;
   // 移走以后用同一条路重拿：期间别的进程先拿到了，就按被占着回
-  removeStaleLock(path, holder, process.pid);
+  if (!removeStaleLock(path, holder, linkSync)) return result;
   return acquirePidLock(dataRoot, process.pid, true);
 }

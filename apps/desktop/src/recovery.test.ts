@@ -1,21 +1,21 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readBootstrap, writeBootstrap } from './bootstrap.js';
-import { latestBackup, recoveryView, rejectExistingRoot, repairStamp, startOverDialog, type StopReason } from './recovery.js';
+import { afterAttempt, chooseDialog, latestBackup, recoveryView, rejectExistingRoot, repairStamp, startOverDialog, startOverStamp, usedFolderDialog, type Attempt, type Stop } from './recovery.js';
 
 let dir: string;
 beforeEach(() => (dir = mkdtempSync(join(tmpdir(), 'paldock-recovery-'))));
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 const backup = (name: string) => mkdirSync(join(dir, 'backups', name), { recursive: true });
-const view = (reason: StopReason, dataRoot = dir, fixedRoot = false) => recoveryView(reason, { dataRoot, message: '服务写的原因。', fixedRoot })!;
+const view = (reason: Stop['reason'], dataRoot = dir, fixedRoot = false, notice?: string) => recoveryView(reason, { dataRoot, message: '服务写的原因。', fixedRoot, notice })!;
 const ids = (...args: Parameters<typeof view>) => view(...args).actions.map((a) => a.id);
 
 describe('恢复页', () => {
   it('正常退出没有恢复页；其余都有标题、原因、按钮，都说清飞书和 Telegram 也停了', () => {
     expect(recoveryView('normal_exit', { dataRoot: dir, fixedRoot: false })).toBeUndefined();
-    const all: StopReason[] = ['damaged', 'index_damaged', 'damage_suspected', 'data_missing', 'folder_missing', 'data_root_locked', 'newer_data', 'upgrade_failed', 'too_many_crashes'];
+    const all: Stop['reason'][] = ['damaged', 'index_damaged', 'damage_suspected', 'data_missing', 'folder_missing', 'data_root_locked', 'newer_data', 'upgrade_failed', 'too_many_crashes'];
     for (const reason of all) {
       const page = view(reason);
       expect(page.title).not.toBe('');
@@ -42,6 +42,55 @@ describe('恢复页', () => {
     expect(view('data_missing').steps.join()).toContain('改名为 paldock.db');
   });
 
+  it('坏了、不见了：不管有没有找到备份，都写放备份之前先移走 -wal、-shm；真有 -wal 时再说清它是什么', () => {
+    for (const reason of ['damaged', 'data_missing'] as const) {
+      expect(view(reason).lines.join()).toContain('先把这里的 paldock.db-wal、paldock.db-shm 移走，不要删');
+      expect(view(reason).lines.join()).not.toContain('旁边还有');
+    }
+    expect(view('index_damaged').lines.join()).not.toContain('-wal');
+    writeFileSync(join(dir, 'paldock.db-wal'), 'x');
+    expect(view('damaged').lines.join()).toContain('备份本身不一定坏');
+    // 原来那个库放回来时要连着它，里面可能有最后几条
+    expect(view('data_missing').lines.join()).toContain('放回的是原来那个 paldock.db，就别动它');
+    backup('manual-2026-12-20T02-00-00-000Z');
+    expect(view('damaged').steps.join()).toContain('换更早的一份');
+  });
+
+  it('点的那一步没做成：还是原来那种情况的页面，最上面写原因', () => {
+    const at: Stop = { reason: 'index_damaged', message: '只有搜索索引坏了。' };
+    const tried: Attempt = { action: 'rebuild_index', from: at };
+    expect(afterAttempt({ reason: 'action_failed', message: '磁盘满了。数据没有改动' }, tried)).toEqual({ stop: at, notice: '刚才那一步没做成：磁盘满了。数据没有改动。', back: false });
+    expect(afterAttempt({ reason: 'action_failed' }, tried).notice).toContain('没有说原因');
+    // 做完了、或者再查是另一种情况：照新的显示
+    const other: Stop = { reason: 'damaged', message: '重建以后还是坏的。' };
+    expect(afterAttempt(other, tried)).toEqual({ stop: other, back: false });
+    expect(afterAttempt(other, undefined)).toEqual({ stop: other, back: false });
+    expect(view('index_damaged', dir, false, '没做成').notice).toBe('没做成');
+  });
+
+  it('换过去的文件夹打不开：回到原来那页，写明是哪个、为什么，还能再选', () => {
+    const at: Stop = { reason: 'data_missing', message: '数据库不见了。' };
+    const tried: Attempt = { action: 'choose', from: at, chosen: 'D:/另一个' };
+    const r = afterAttempt({ reason: 'damaged', message: '数据库文件坏了。' }, tried);
+    expect(r).toMatchObject({ stop: at, back: true });
+    expect(r.notice).toContain('D:/另一个');
+    expect(r.notice).toContain('数据库文件坏了');
+    expect(r.notice).toContain('还是原来的位置');
+    expect(afterAttempt({ reason: 'folder_missing' }, tried).notice).toContain('找不到数据文件夹');
+    expect(view(at.reason as 'data_missing').actions.map((a) => a.id)).toContain('choose');
+  });
+
+  it('换过去之前先给他看一眼：路径、数据库最后修改的时间（算上 -wal），默认取消', () => {
+    writeFileSync(join(dir, 'paldock.db'), 'x');
+    utimesSync(join(dir, 'paldock.db'), new Date('2026-11-01T12:00:00'), new Date('2026-11-01T12:00:00'));
+    expect(chooseDialog(dir)).toMatchObject({ defaultId: 0, cancelId: 0, buttons: ['取消', '用这个文件夹'] });
+    expect(chooseDialog(dir).detail).toContain(dir);
+    expect(chooseDialog(dir).detail).toContain('2026年11月1日');
+    writeFileSync(join(dir, 'paldock.db-wal'), 'x');
+    utimesSync(join(dir, 'paldock.db-wal'), new Date('2026-11-03T12:00:00'), new Date('2026-11-03T12:00:00'));
+    expect(chooseDialog(dir).detail).toContain('2026年11月3日');
+  });
+
   it('最近的备份：做到一半的、重建索引前抄的、别人放的都不算', () => {
     for (const name of ['manual-2026-12-23T02-00-00-000Z.partial', 'before-rebuild-2026-12-23T02-00-00-000Z', '我自己放的']) backup(name);
     expect(latestBackup(dir)).toBeUndefined();
@@ -55,12 +104,23 @@ describe('恢复页', () => {
     expect(ids('data_missing', dir, true)).not.toContain('choose');
   });
 
-  it('从头开始的确认框：写明改成什么名字，默认是取消', () => {
+  it('从头开始的确认框：写明移去哪，默认是取消；上次移到一半的接着用同一个名字', () => {
     const stamp = repairStamp(new Date('2026-12-23T10:00:00.000Z'));
     expect(startOverDialog(dir, stamp)).toMatchObject({ defaultId: 0, cancelId: 0, buttons: ['取消', '新建空的数据'] });
     expect(startOverDialog(dir, stamp).detail).toContain('没有找到原来的数据库文件');
     writeFileSync(join(dir, 'paldock.db'), '');
-    expect(startOverDialog(dir, stamp).detail).toContain('改名为 paldock-old-2026-12-23T10-00-00-000Z.db');
+    expect(startOverDialog(dir, stamp).detail).toContain('移进 paldock-old-2026-12-23T10-00-00-000Z 文件夹');
+    expect(startOverStamp(dir, new Date('2026-12-23T11:00:00.000Z'))).toBe('2026-12-23T11-00-00-000Z');
+    // 主库移进去了，-wal 还没移，就被结束了
+    const half = join(dir, `paldock-old-${stamp}.partial`);
+    mkdirSync(half);
+    renameSync(join(dir, 'paldock.db'), join(half, 'paldock.db'));
+    writeFileSync(join(dir, 'paldock.db-wal'), 'x');
+    expect(startOverStamp(dir, new Date('2026-12-23T11:00:00.000Z'))).toBe(stamp);
+    expect(startOverDialog(dir, stamp).detail).toContain('接着移');
+    // 他又放了一份库进来：不是同一份，另起一个
+    writeFileSync(join(dir, 'paldock.db'), 'x');
+    expect(startOverStamp(dir, new Date('2026-12-23T11:00:00.000Z'))).toBe('2026-12-23T11-00-00-000Z');
   });
 
   it('选原来的数据文件夹：没有库、空的库、备份都不收', () => {
@@ -73,6 +133,31 @@ describe('恢复页', () => {
     mkdirSync(manual, { recursive: true });
     writeFileSync(join(manual, 'paldock.db'), 'x');
     expect(rejectExistingRoot(manual)).toContain('这是一份备份');
+  });
+});
+
+describe('第一次选数据文件夹', () => {
+  it('空的、只有别的东西的、里面有库的：不多问', () => {
+    expect(usedFolderDialog(dir)).toBeUndefined();
+    writeFileSync(join(dir, '照片.zip'), 'x');
+    expect(usedFolderDialog(dir)).toBeUndefined();
+    backup('manual-2026-12-20T02-00-00-000Z');
+    writeFileSync(join(dir, 'paldock.db'), 'x');
+    expect(usedFolderDialog(dir)).toBeUndefined();
+  });
+
+  it('有同名的文件夹、没有库（或是 0 字节）：当场问，写明有哪几个；默认是换一个', () => {
+    // 空的 backups 不拦启动，也不用问
+    mkdirSync(join(dir, 'backups'));
+    expect(usedFolderDialog(dir)).toBeUndefined();
+    writeFileSync(join(dir, 'backups', '照片.zip'), 'x');
+    mkdirSync(join(dir, 'personal'));
+    for (const spoil of [() => {}, () => writeFileSync(join(dir, 'paldock.db'), '')]) {
+      spoil();
+      const box = usedFolderDialog(dir)!;
+      expect(box.message + box.detail).toContain('backups、personal');
+      expect(box).toMatchObject({ defaultId: 0, cancelId: 0, buttons: ['换一个文件夹', '就用这个'] });
+    }
   });
 });
 

@@ -116,6 +116,7 @@ export interface DesktopView {
 /** 停下时的恢复页（apps/desktop/src/recovery.ts）。 */
 export interface RecoveryView {
   title: string;
+  notice?: string;
   lines: string[];
   steps: string[];
   actions: { id: string; label: string }[];

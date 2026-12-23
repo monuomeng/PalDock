@@ -18,6 +18,12 @@ describe('服务重启策略', () => {
     expect(new RestartPolicy().onExit(81, 0, false)).toEqual({ action: 'stop', reason: 'damage_suspected' });
   });
 
+  it('恢复页上点的那一步、换过去试的文件夹：没起来就停下说，不自动重启；认得的原因照旧', () => {
+    expect(new RestartPolicy().onExit(1, 0, false, true)).toEqual({ action: 'stop', reason: 'action_failed' });
+    expect(new RestartPolicy().onExit(78, 0, false, true)).toEqual({ action: 'stop', reason: 'damaged' });
+    expect(new RestartPolicy().onExit(1, 0, true, true)).toEqual({ action: 'stop', reason: 'normal_exit' });
+  });
+
   it('5 分钟内第 6 次崩溃时停止；窗口外的崩溃不计', () => {
     const policy = new RestartPolicy();
     for (let i = 0; i < 5; i++) expect(policy.onExit(1, i * 1000, false).action).toBe('restart');

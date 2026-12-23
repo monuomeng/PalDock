@@ -1,8 +1,8 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { checkBeforeOpen, DataDamagedError, DataMissingError, Database, migrate, repairData } from './index.js';
+import { checkBeforeOpen, DataDamagedError, DataMissingError, Database, migrate, repairData, RepairFailedError } from './index.js';
 
 const STAMP = '2026-12-23T10-00-00-000Z';
 let dir: string;
@@ -53,7 +53,7 @@ const thrown = (fn: () => void) => {
 };
 
 describe('只重建搜索索引', () => {
-  const rebuild = (found: unknown) => repairData(dir, { kind: 'rebuild_index', stamp: STAMP }, found);
+  const rebuild = (found: unknown) => repairData(dir, { kind: 'rebuild_index', stamp: STAMP, seen: 'index_damaged' }, found);
 
   it('只有索引坏了：认得出来；先原样抄一份，重建后搜得到，消息一条不少', () => {
     spoilIndex();
@@ -96,25 +96,28 @@ describe('只重建搜索索引', () => {
     const before = readFileSync(file);
     const found = problem();
     writeFileSync(join(dir, 'backups'), '占着位置');
-    expect(thrown(() => rebuild(found))).not.toBeInstanceOf(DataDamagedError);
+    expect(thrown(() => rebuild(found))).toBeInstanceOf(RepairFailedError);
     expect(readFileSync(file).equals(before)).toBe(true);
   });
 });
 
 describe('在这里从头开始', () => {
-  const startOver = (found: unknown) => repairData(dir, { kind: 'start_over', stamp: STAMP }, found);
-  const db = `paldock-old-${STAMP}.db`;
+  const startOver = (found: unknown, seen: 'damaged' | 'data_missing' = found instanceof DataMissingError ? 'data_missing' : 'damaged') =>
+    repairData(dir, { kind: 'start_over', stamp: STAMP, seen }, found);
+  const old = `paldock-old-${STAMP}`;
+  const inside = (name = old) => readdirSync(join(dir, name)).sort();
 
-  it('坏了的库和旁边的 -wal 一起改名，内容不变', () => {
+  it('坏了的库和旁边的 -wal 一起移进一个文件夹，名字和内容不变', () => {
     spoilTable('messages');
     writeFileSync(`${file}-wal`, 'wal');
     const before = readFileSync(file);
     startOver(new DataDamagedError('checked', undefined));
-    expect(readdirSync(dir).sort()).toEqual([db, `${db}-wal`]);
-    expect(readFileSync(join(dir, db)).equals(before)).toBe(true);
+    expect(readdirSync(dir)).toEqual([old]);
+    expect(inside()).toEqual(['paldock.db', 'paldock.db-wal']);
+    expect(readFileSync(join(dir, old, 'paldock.db')).equals(before)).toBe(true);
   });
 
-  it('库不见了：没有可改名的，也不报错；0 字节的改名', () => {
+  it('库不见了：没有可移的，也不报错；0 字节的移开', () => {
     rmSync(file);
     const found = problem();
     expect(found).toBeInstanceOf(DataMissingError);
@@ -122,7 +125,41 @@ describe('在这里从头开始', () => {
     expect(readdirSync(dir)).toEqual([]);
     writeFileSync(file, '');
     startOver(problem());
-    expect(readdirSync(dir)).toEqual([db]);
+    expect(readdirSync(dir)).toEqual([old]);
+    expect(inside()).toEqual(['paldock.db']);
+  });
+
+  it('上次移到一半被结束：接着移进同一个文件夹，主库和 -wal 还在一起', () => {
+    mkdirSync(join(dir, `${old}.partial`));
+    renameSync(file, join(dir, `${old}.partial`, 'paldock.db'));
+    writeFileSync(`${file}-wal`, 'wal');
+    startOver(problem());
+    expect(readdirSync(dir)).toEqual([old]);
+    expect(inside()).toEqual(['paldock.db', 'paldock.db-wal']);
+  });
+
+  it('移不动：移回原样再报，说得出原因', () => {
+    spoilTable('messages');
+    writeFileSync(`${file}-wal`, 'wal');
+    // 里面已经有一个同名的：主库移进去以后，-wal 移不进
+    mkdirSync(join(dir, `${old}.partial`, 'paldock.db-wal'), { recursive: true });
+    const before = readFileSync(file);
+    const error = thrown(() => startOver(new DataDamagedError('checked', undefined)));
+    expect(error).toBeInstanceOf(RepairFailedError);
+    expect((error as RepairFailedError).untouched).toBe(true);
+    expect(readFileSync(file).equals(before)).toBe(true);
+    expect(existsSync(`${file}-wal`)).toBe(true);
+  });
+
+  it('他点的时候是一种，再查是另一种（比如换成了只坏索引的库）：不动手，按新的来', () => {
+    spoilIndex();
+    const found = problem();
+    expect(found).toMatchObject({ kind: 'index' });
+    for (const seen of ['damaged', 'data_missing'] as const) expect(thrown(() => startOver(found, seen))).toBe(found);
+    rmSync(file);
+    const gone = problem();
+    expect(thrown(() => startOver(gone, 'damaged'))).toBe(gone);
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   it('别的原因停下的（比如库比程序新）：不动', () => {

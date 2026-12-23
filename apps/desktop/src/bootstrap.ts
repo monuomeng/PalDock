@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { z } from 'zod';
 
@@ -15,9 +15,15 @@ export function readBootstrap(path: string): Bootstrap | undefined {
   }
 }
 
-/** 先写旁边再改名：写到一半断电，也不会丢了「数据在哪」。 */
+/** 先写旁边、落了盘再改名：写到一半断电，也不会丢了「数据在哪」。 */
 export function writeBootstrap(path: string, value: Bootstrap): void {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(`${path}.tmp`, JSON.stringify(value));
+  const file = openSync(`${path}.tmp`, 'w');
+  try {
+    writeFileSync(file, JSON.stringify(value));
+    fsyncSync(file);
+  } finally {
+    closeSync(file);
+  }
   renameSync(`${path}.tmp`, path);
 }

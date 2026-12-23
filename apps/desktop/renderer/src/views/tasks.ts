@@ -133,9 +133,9 @@ export function taskRow(summary: TaskSummary, current: boolean, workspaceId?: st
 function backupButton(): HTMLElement {
   const status = h('p', { class: 'hint', role: 'status', 'aria-live': 'polite' });
   const backup = async () => {
-    status.textContent = '正在备份…';
+    status.textContent = '正在备份，做完会检查一遍，数据多时要等一会儿…';
     status.textContent = await call('maintenance.backup', {}).then(
-      (r) => `已备份到 ${r.path}（数据库、证据文件${r.memory > 0 ? `、${r.memory} 个项目的记忆` : ''}${r.desktopSettings ? '、桌面设置' : ''}）${r.memoryFailed > 0 ? `。有 ${r.memoryFailed} 个项目的记忆没备份成，别的都在` : ''}`,
+      (r) => `已备份到 ${r.path}（数据库、证据文件${r.memory > 0 ? `、${r.memory} 个项目的记忆` : ''}${r.desktopSettings ? '、桌面设置' : ''}）${r.memoryFailed > 0 ? `。有 ${r.memoryFailed} 个项目的记忆没备份成，别的都在` : ''}${r.named ? '' : '。内容是全的，只是文件夹改名没成，名字还带着 .partial：下次备份时会再改，也可以自己把 .partial 去掉'}`,
       (e: Error) => `备份失败：${e.message}`,
     );
   };

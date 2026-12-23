@@ -47,7 +47,7 @@ import { AutoDecisionLog } from './auto-decisions.js';
 import { interruptActiveWork } from './recovery.js';
 import { RunRepository } from './run-repository.js';
 import { TaskRepository } from './task-repository.js';
-import { assertDataPresent, assertSound } from './open-check.js';
+import { assertDataPresent, assertSound, fileSize, isBlank } from './open-check.js';
 import { assertNotNewer } from './upgrade-guard.js';
 
 export type { AgentRepository } from './agent-repository.js';
@@ -70,7 +70,7 @@ export { ACTIVE_RUN_STATUSES, interruptActiveWork } from './recovery.js';
 export type { RunRepository } from './run-repository.js';
 export type { TaskRepository } from './task-repository.js';
 export { asDamage, DataDamagedError, DataMissingError, isDamage } from './open-check.js';
-export { repairData } from './repair.js';
+export { repairData, RepairFailedError } from './repair.js';
 export { NewerDataError, UpgradeFailedError } from './upgrade-guard.js';
 
 export interface Store extends StorePort {
@@ -129,14 +129,17 @@ export interface Store extends StorePort {
 
 /**
  * 正式打开之前的检查，全程不写库：该有数据却没有、比程序新、坏了，各抛各的错。
- * 从头查一遍只在上次没正常退出、或者要升级时做：平时启动不多等，升级时先查好，坏库不会升到一半才发现。
+ * 从头查一遍只在上次没正常退出、旁边留着有内容的 -wal、或者要升级时做：平时启动不多等，升级时先查好，坏库不会升到一半才发现。
  */
 export function checkBeforeOpen(dataRoot: string, options: { openedBefore?: boolean | undefined; unclean?: boolean | undefined; checking?: (() => void) | undefined } = {}): void {
   assertDataPresent(dataRoot, options.openedBefore);
   const file = join(dataRoot, 'paldock.db');
   const latest = MIGRATIONS.at(-1)!.version;
   const version = assertNotNewer(file, latest);
-  if (version === 0 || (!options.unclean && version === latest)) return;
+  if (version === 0) return void (fileSize(file) && isBlank(file) && assertDataPresent(dataRoot, options.openedBefore, true));
+  // 正常退出会把 -wal 并进主库再删掉。还在就要查，不管锁还在不在：可能是放回备份时没移走的旧的，套上去会把好的备份弄坏
+  const unclean = options.unclean || !!fileSize(`${file}-wal`);
+  if (!unclean && version === latest) return;
   options.checking?.();
   assertSound(file);
 }
@@ -151,6 +154,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     db.close();
     throw error;
   });
+  let backingUp: Promise<BackupResult> | undefined;
   const events = new EventLog(db, clock);
   const tasks = new TaskRepository(db, events, clock);
   return {
@@ -202,7 +206,8 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
       events.append(targetId, { type: 'recovery.performed', payload: detail ? { kind, outcome, detail: detail.slice(0, 500) } : { kind, outcome } }),
     backup: () => {
       if (inMemory) return Promise.reject(new Error('内存库不支持备份'));
-      return backupDataRoot(db, { ...backupExtras, dataRoot, now: now() });
+      // 连点两次等的是同一次：开始前要清掉中断的半份，不能把正在写的那份清了
+      return (backingUp ??= backupDataRoot(db, { ...backupExtras, dataRoot, now: now() }).finally(() => (backingUp = undefined)));
     },
     transaction: (fn) => db.transaction(fn),
     close: () => db.close(),

@@ -213,6 +213,41 @@ describe('升级数据没成功', () => {
     expect(backupFiles()).toHaveLength(1);
   });
 
+  it.each<[string, (path: string) => void]>([
+    ['0 字节', (path) => writeFileSync(path, '')],
+    ['少了一半', (path) => writeFileSync(path, readFileSync(path).subarray(0, 200_000))],
+  ])('那份备份坏了（%s）：不沿用，重新备份', async (_name, spoil) => {
+    await seeded(LATEST);
+    await tryBroken();
+    spoil(join(backups, backupFiles()[0]!));
+    const { backupPath } = (await tryBroken()) as UpgradeFailedError;
+    expect(backupFiles()).toHaveLength(2);
+    const copy = Database.open(backupPath!);
+    expect(counts(copy)).toEqual(SEEDED);
+    copy.close();
+  });
+
+  it('备份写到一半进程被强行结束：留下的带 .partial，不像好的；下次照常备份、升级', async () => {
+    await seeded(66);
+    const db = Database.open(file);
+    // 大一点，抄的时候才来得及结束它
+    db.raw.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+      INSERT INTO messages (session_id, role, body, created_at) SELECT 'c', 'user', hex(randomblob(1500)), 't' FROM n`);
+    db.close();
+    const script = `
+      import { existsSync, readdirSync } from 'node:fs';
+      import { openStore } from ${JSON.stringify(new URL('../dist/index.js', import.meta.url).href)};
+      const [dir] = process.argv.slice(1);
+      setInterval(() => { if (existsSync(dir + '/backups') && readdirSync(dir + '/backups').length) process.kill(process.pid, 'SIGKILL'); }, 0);
+      await openStore(dir);`;
+    expect(spawnSync(process.execPath, ['--input-type=module', '-e', script, dir]).status).not.toBe(0);
+    expect(readdirSync(backups).length).toBeGreaterThan(0);
+    expect(backupFiles()).toEqual([]);
+    (await openStore(dir, now)).close();
+    expect(readdirSync(backups)).toEqual(backupFiles());
+    expect(backupFiles()).toHaveLength(1);
+  });
+
   it('后来升成了：备份留着，下次升级另外备份', async () => {
     await seeded(66);
     const db = Database.open(file);

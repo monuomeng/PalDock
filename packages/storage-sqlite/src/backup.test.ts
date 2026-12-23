@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { MIGRATIONS, manualBackupHasMemory, openStore, type BackupManifest, type Store } from './index.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { backupDataRoot, renameWhenFree } from './backup.js';
+import { DataDamagedError, MIGRATIONS, manualBackupHasMemory, openStore, type BackupManifest, type Store } from './index.js';
 
 const NOW = new Date('2026-12-23T08:00:00.000Z');
 const NAME = 'manual-2026-12-23T08-00-00-000Z';
@@ -54,7 +55,7 @@ describe('手动备份', () => {
     writeFileSync(join(data, 'memory', 'memshim.pid'), '{}');
     mkdirSync(join(data, 'memory', 'backups', '旧的'), { recursive: true });
     const result = await store.backup();
-    expect(result).toEqual({ path: join(data, 'backups', NAME), memory: 2, memoryFailed: 0, desktopSettings: true });
+    expect(result).toEqual({ path: join(data, 'backups', NAME), named: true, memory: 2, memoryFailed: 0, desktopSettings: true });
     expect(backups()).toEqual([NAME]);
     expect(readdirSync(result.path).sort()).toEqual(['artifacts', 'backup.json', 'desktop-settings.json', 'memory', 'paldock.db']);
     expect(readdirSync(join(result.path, 'memory')).sort()).toEqual(['proj-ws_a.db', 'proj-ws_b.db']);
@@ -102,6 +103,95 @@ describe('手动备份', () => {
     mkdirSync(settings());
     await expect(store.backup()).rejects.toThrow();
     expect(backups()).toEqual([]);
+  });
+
+  /** 把对话表的根页写坏：这条连接已经读过的不受影响，平时用着看不出来。 */
+  async function spoilMessages(): Promise<void> {
+    const { rootpage } = store.db.get<{ rootpage: number }>(`SELECT rootpage FROM sqlite_master WHERE name = 'messages'`)!;
+    const { page_size: size } = store.db.get<{ page_size: number }>('PRAGMA page_size')!;
+    store.close();
+    const file = join(data, 'paldock.db');
+    const bytes = readFileSync(file);
+    bytes.fill(0x5a, (rootpage - 1) * size, rootpage * size);
+    writeFileSync(file, bytes);
+    store = await openStore(data, () => new Date(NOW.getTime() + 60_000), { program: '0.6.0-test', desktopSettings: settings() });
+  }
+
+  it('主库坏了一页：不说备份好了，不留这份，以前的好备份不动，按「库坏了」停下', async () => {
+    const good = await store.backup();
+    await spoilMessages();
+    const seen: unknown[] = [];
+    // 停下时进程马上就没了：收拾要在那之前做完
+    store.db.onDamaged = (error) => seen.push([error, backups()]);
+    const error = await store.backup().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DataDamagedError);
+    expect(error).toMatchObject({ kind: 'backup' });
+    expect((error as Error).message).toContain('以前的备份没有动');
+    expect(seen).toEqual([[error, [NAME]]]);
+    const copy = new DatabaseSync(join(good.path, 'paldock.db'), { readOnly: true });
+    expect(copy.prepare('PRAGMA quick_check').get()).toEqual({ quick_check: 'ok' });
+    copy.close();
+  });
+
+  it('以前中断的半份：下次备份时清掉；做完了只差改名的改成正式名字；别人放的不动', async () => {
+    const half = join(data, 'backups', 'manual-2026-12-20T08-00-00-000Z.partial', 'memory');
+    mkdirSync(half, { recursive: true });
+    writeFileSync(join(half, 'proj-ws_a.db'), 'x');
+    const done = join(data, 'backups', 'manual-2026-12-21T08-00-00-000Z.partial');
+    mkdirSync(done);
+    writeFileSync(join(done, 'backup.json'), '{"format":1}');
+    // 清单写到一半断电
+    const torn = join(data, 'backups', 'manual-2026-12-22T08-00-00-000Z.partial');
+    mkdirSync(torn);
+    writeFileSync(join(torn, 'backup.json'), '{"form');
+    writeFileSync(join(data, 'backups', 'paldock-v66-2026-12-20T08-00-00-000Z.db.partial'), 'x');
+    writeFileSync(join(data, 'backups', 'paldock-v66-2026-12-20T08-00-00-000Z.db.partial-journal'), 'x');
+    writeFileSync(join(data, 'backups', '照片.partial'), 'x');
+    await store.backup();
+    expect(backups().sort()).toEqual(['manual-2026-12-21T08-00-00-000Z', NAME, '照片.partial'].sort());
+  });
+
+  it('连点两次：等的是同一次，后一次不会把正在写的当成半份清掉', async () => {
+    const [a, b] = await Promise.all([store.backup(), store.backup()]);
+    expect(b).toEqual(a);
+    expect(backups()).toEqual([NAME]);
+  });
+
+  it('全做完、名字一直改不掉（杀毒软件扫着）：留着这份，说清在哪；下次备份时再改', async () => {
+    const busy = async () => {
+      throw Object.assign(new Error('busy'), { code: 'EPERM' });
+    };
+    const result = await backupDataRoot(store.db, { dataRoot: data, now: NOW, rename: busy });
+    expect(result).toMatchObject({ path: join(data, 'backups', `${NAME}.partial`), named: false });
+    expect(manifest(result.path).at).toBe(NOW.toISOString());
+    await backupDataRoot(store.db, { dataRoot: data, now: new Date(NOW.getTime() + 60_000) });
+    expect(backups().sort()).toEqual([NAME, NAME.replace('08-00', '08-01')]);
+  });
+
+  it('改名被短暂拒绝：接着试，前后等 10 秒；别的错马上抛', async () => {
+    vi.useFakeTimers();
+    try {
+      const refuse = (times: number, code: string) => {
+        const rename = vi.fn(() => {
+          if (rename.mock.calls.length <= times) throw Object.assign(new Error(code), { code });
+        });
+        return rename;
+      };
+      const later = refuse(19, 'EBUSY');
+      const done = renameWhenFree('a', 'b', later);
+      await vi.advanceTimersByTimeAsync(9_500);
+      await done;
+      expect(later).toHaveBeenCalledTimes(20);
+      const never = refuse(100, 'EACCES');
+      const failed = expect(renameWhenFree('a', 'b', never)).rejects.toThrow('EACCES');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await failed;
+      const other = refuse(100, 'ENOSPC');
+      await expect(renameWhenFree('a', 'b', other)).rejects.toThrow('ENOSPC');
+      expect(other).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('同一时刻已经有一份：报错，已有的不动，也不留半份', async () => {

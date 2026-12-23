@@ -229,7 +229,7 @@ describe('项目记忆：没清干净、清项目、用不了', () => {
     expect((await service.page(ws)).backups).toEqual([]);
   });
 
-  it('手动备份里还有：忘掉的回执提醒要他自己删，备份不动；早于这条的、没做完的、没有这个项目的不提', async () => {
+  it('手动备份里还有：忘掉的回执提醒要他自己删，备份不动；做到一半的也算；早于这条的、没有这个项目的不提', async () => {
     const { ws, own, root, host } = await setup();
     const manual = (ms: number, tail = '', project = ws) => {
       const dir = join(root, 'data', 'backups', `manual-${new Date(ms).toISOString().replace(/[:.]/g, '-')}${tail}`, 'memory');
@@ -242,10 +242,10 @@ describe('项目记忆：没清干净、清项目、用不了', () => {
     const b = service.remember(ws, '支付走微信', own);
     await service.drain(ws);
     manual(Date.now() - 3_600_000);
-    manual(Date.now() + 60_000, '.partial');
     manual(Date.now() + 60_000, '', 'w-other');
     expect((await service.pageForget(ws, [a.id])).receipt).toBe('忘掉了 1 条。');
-    const kept = manual(Date.now() + 120_000);
+    // 做到一半被结束的：记忆已经抄进去了，下次备份才清
+    const kept = manual(Date.now() + 120_000, '.partial');
     expect((await service.pageForget(ws, [b.id])).receipt).toBe('忘掉了 1 条。你手动做的备份里也有，要清就删那份备份。');
     expect(existsSync(kept)).toBe(true);
   });

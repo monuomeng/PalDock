@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -87,6 +88,32 @@ describe('该有数据却没有', () => {
     (await openStore(dir)).close();
   });
 
+  it.each(TRACES.filter(([name]) => !name.includes('-wal')))('库里一张表都没有、又有%s：也停下，不当新库', (_trace, leave) => {
+    leave();
+    const db = Database.open(file);
+    db.raw.exec('CREATE TABLE x (a); DROP TABLE x');
+    db.close();
+    expect(statSync(file).size).toBeGreaterThan(0);
+    const before = snapshot();
+    const error = caught(() => checkBeforeOpen(dir));
+    expect(error).toBeInstanceOf(DataMissingError);
+    expect((error as Error).message).toContain('里面什么都没有');
+    expect(snapshot()).toEqual(before);
+  });
+
+  it('第一次新建到一半被结束，留下没有表的库和没提交的 -wal：照常新建', async () => {
+    const script = `
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(process.argv[1]);
+      db.exec('PRAGMA journal_mode = WAL; PRAGMA cache_size = 5; BEGIN IMMEDIATE; CREATE TABLE half (x TEXT)');
+      for (let i = 0; i < 500; i++) db.prepare('INSERT INTO half VALUES (?)').run('x'.repeat(2000));
+      process.kill(process.pid, 'SIGKILL');`;
+    spawnSync(process.execPath, ['-e', script, file]);
+    expect(statSync(`${file}-wal`).size).toBeGreaterThan(0);
+    checkBeforeOpen(dir);
+    (await openStore(dir)).close();
+  });
+
   it('库好好的：有没有痕迹、记没记着都照常', async () => {
     await makeDb();
     put('backups/x.db');
@@ -132,6 +159,33 @@ describe('库坏了', () => {
     const before = snapshot();
     expect(caught(() => checkBeforeOpen(dir))).toBeInstanceOf(DataDamagedError);
     expect(snapshot()).toEqual(before);
+  });
+
+  it('备份放回来了、旧的 -wal 没移走：没有锁文件也从头查，停下，文件都不动；移走 -wal 就能用', async () => {
+    await makeDb();
+    const backup = join(dir, 'backup.db');
+    const talk = (from: number, to: number) => `WITH RECURSIVE n(i) AS (SELECT ${from} UNION ALL SELECT i + 1 FROM n WHERE i < ${to})
+      INSERT INTO messages (session_id, role, body, created_at) SELECT 'c', 'user', '第 ' || i || ' 条' || hex(randomblob(500)), 't' FROM n`;
+    const db = Database.open(file);
+    db.raw.exec(`INSERT INTO sessions (id, kind, role, created_at) VALUES ('c', 'main', 'coordinator', 't'); ${talk(1, 1000)}; PRAGMA wal_checkpoint(TRUNCATE)`);
+    copyFileSync(file, backup);
+    // 备份以后又用了一阵，大部分已经并进主库；最后几条还在 -wal 里就断电了
+    db.raw.exec(`${talk(1001, 4000)}; PRAGMA wal_checkpoint(TRUNCATE); ${talk(4001, 4020)}`);
+    copyFileSync(`${file}-wal`, join(dir, 'old-wal'));
+    db.close();
+    copyFileSync(backup, file);
+    copyFileSync(join(dir, 'old-wal'), `${file}-wal`);
+
+    const hash = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
+    expect(caught(() => checkBeforeOpen(dir))).toBeInstanceOf(DataDamagedError);
+    expect(hash(file)).toBe(hash(backup));
+    expect(hash(`${file}-wal`)).toBe(hash(join(dir, 'old-wal')));
+
+    for (const part of ['-wal', '-shm']) rmSync(file + part, { force: true });
+    checkBeforeOpen(dir, { unclean: true });
+    const store = await openStore(dir);
+    expect(store.db.get('SELECT count(*) AS n FROM messages')).toEqual({ n: 1000 });
+    store.close();
   });
 
   it('强行结束留下的 -wal：查的时候主库和 -wal 都不动', async () => {

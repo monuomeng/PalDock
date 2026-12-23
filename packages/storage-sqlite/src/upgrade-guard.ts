@@ -3,8 +3,9 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync
 import { dirname, join } from 'node:path';
 import { backup, type DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
+import { clearPartials, PARTIAL, renameWhenFree, UPGRADE_PARTIAL } from './backup.js';
 import type { Database } from './database.js';
-import { peek } from './open-check.js';
+import { assertSound, peek } from './open-check.js';
 
 /** 库被更新的版本用过：结构不认识，不能打开，也不能迁移。 */
 export class NewerDataError extends Error {
@@ -88,7 +89,7 @@ export async function backupBeforeUpgrade(db: Database, backupDir: string, from:
   const unmerged = (statSync(`${file}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
   const last = unmerged ? undefined : readAttempt(file);
   let sha256: string | undefined;
-  if (last && last.from === from && last.size === size && last.mtimeMs === mtimeMs && existsSync(join(backupDir, last.backup))) {
+  if (last && last.from === from && last.size === size && last.mtimeMs === mtimeMs && isGoodBackup(join(backupDir, last.backup), from)) {
     // 钟往回拨过、文件系统的时间粒度粗时，变过的库也可能对得上前几项：内容一样才算
     sha256 = await sha256Of(file);
     if (last.sha256 === sha256) return join(backupDir, last.backup);
@@ -98,15 +99,29 @@ export async function backupBeforeUpgrade(db: Database, backupDir: string, from:
   const path = join(backupDir, name);
   try {
     mkdirSync(backupDir, { recursive: true });
-    await backup(db.raw, path);
+    clearPartials(backupDir, UPGRADE_PARTIAL);
+    // 写到一半被结束时留下的带着 .partial，不会被当成好的
+    await backup(db.raw, path + PARTIAL);
+    await renameWhenFree(path + PARTIAL, path);
     sha256 ??= await sha256Of(file);
     writeFileSync(attemptFile(file), JSON.stringify({ from, backup: name, size, mtimeMs, sha256 } satisfies UpgradeAttempt));
   } catch (error) {
     // 没做完的备份不能用，留着只会被当成好的
-    rmSync(path, { force: true });
+    for (const left of [path, path + PARTIAL]) rmSync(left, { force: true });
     throw error;
   }
   return path;
+}
+
+/** 沿用上次那份之前从头查一遍：坏了、被清空了的不算，另外备份。 */
+function isGoodBackup(path: string, from: number): boolean {
+  if (!existsSync(path)) return false;
+  try {
+    assertSound(path);
+    return peek(path, readVersion) === from;
+  } catch {
+    return false;
+  }
 }
 
 async function sha256Of(file: string): Promise<string> {

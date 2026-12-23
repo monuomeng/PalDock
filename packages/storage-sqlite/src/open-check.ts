@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { PERSONAL_DATA_DIR, USED_DATA_DIRS } from '@paldock/contracts';
 
 // SQLite 主错误码：https://www.sqlite.org/rescode.html
 const SQLITE_CORRUPT = 11;
@@ -11,14 +12,16 @@ const SQLITE_NOTADB = 26;
  * - checked：正式打开之前的检查查出来的，主库和 -wal 一个字节没变，可以直接说恢复；
  * - index：同样是查出来的，但坏的只有搜索索引，它能从消息重建，不用恢复备份；
  * - unchecked：打开以后读写时撞上的，还没从头查过。先从头查一遍再定，免得白丢备份之后的数据；
+ * - backup：备份抄出来的那份没通过检查。抄是整页照抄，多半是原来的库坏了，也还没从头查过；
  * - rebuilt：重建过搜索索引，再查还是坏的。
  */
-export type DamageKind = 'checked' | 'index' | 'unchecked' | 'rebuilt';
+export type DamageKind = 'checked' | 'index' | 'unchecked' | 'backup' | 'rebuilt';
 
 const DAMAGE_TEXT: Record<DamageKind, string> = {
   checked: '数据库文件坏了，PalDock 已经停下，没有再往里写。数据库文件没有动过。',
   index: '只有搜索索引坏了，没查出数据本身的问题。PalDock 已经停下，数据库文件没有动过。',
   unchecked: '读数据库时出错，像是文件坏了。PalDock 已经停下，没有再往里写。还没有从头查过。',
+  backup: '备份做完检查了一遍，没通过，像是数据库文件坏了。这份没有留下，以前的备份没有动。PalDock 已经停下，没有再往里写。数据库本身还没有从头查过。',
   rebuilt: '搜索索引重建以后再查，数据库还是坏的。PalDock 已经停下。重建之前的数据库原样抄了一份，在 backups 文件夹里。',
 };
 
@@ -34,18 +37,22 @@ export class DataDamagedError extends Error {
   }
 }
 
+/** 库是什么样：没有这个文件、0 字节、是数据库但一张表都没有。 */
+type Missing = 'gone' | 'zero' | 'blank';
+const MISSING_TEXT: Record<Missing, string> = { gone: '不见了', zero: '是空的（0 字节）', blank: '里面什么都没有' };
+
 /** 这个目录以前用过，库却不在或是空的：不能悄悄新建，不然看着像数据全没了。 */
 export class DataMissingError extends Error {
   override readonly name = 'DataMissingError';
 
   constructor(
     readonly dataRoot: string,
-    readonly empty: boolean,
+    readonly found: Missing,
     /** 凭什么说用过，只进日志。 */
     readonly evidence: string,
   ) {
     super(
-      `${dataRoot} 里以前有 PalDock 的数据，现在数据库${empty ? '是空的（0 字节）' : '不见了'}。没有新建空的，免得盖住原来的。`,
+      `${dataRoot} 里以前有 PalDock 的数据，现在数据库${MISSING_TEXT[found]}。没有新建空的，免得盖住原来的。`,
       { cause: new Error(`evidence: ${evidence}`) },
     );
   }
@@ -63,10 +70,6 @@ export function asDamage(error: unknown): unknown {
   return isDamage(error) || isDamage((error as Error | null)?.cause) ? new DataDamagedError('unchecked', error) : error;
 }
 
-/** 里面有东西就说明用过的目录。logs 不算：桌面在服务启动之前就建它，第一次安装也有。 */
-const USED_DIRS = ['backups', 'artifacts', 'worktrees', 'memory'];
-/** 个人空间的目录：打开库以后服务才建，在就说明打开过，空的也算。 */
-const PERSONAL_DIR = 'personal';
 /** 服务成功打开库以后写的那一行（service.ts）。日志只留 14 天，所以只当兜底。 */
 const OPENED_LINE = /^\S+ migration v\d+→v\d+/m;
 
@@ -74,22 +77,26 @@ const OPENED_LINE = /^\S+ migration v\d+→v\d+/m;
  * 库不在或是 0 字节时，看这个目录以前用没用过，用过就抛 DataMissingError。必须在打开库之前：
  * 一打开就新建了，旁边还有 -wal 的话 SQLite 会当成没用的删掉。
  * openedBefore 是桌面记下的「这个目录成功打开过」，最可靠；其余是老用户第一次升到这一版时的兜底。
+ * blank：有这个文件，但看过了一张表都没有。这时旁边的 -wal 不算痕迹：里面没有提交过的东西，是第一次新建到一半被结束留下的。
  */
-export function assertDataPresent(dataRoot: string, openedBefore = false): void {
+export function assertDataPresent(dataRoot: string, openedBefore = false, blank = false): void {
   const file = join(dataRoot, 'paldock.db');
-  const size = sizeOf(file);
-  if (size) return;
+  const size = fileSize(file);
+  if (size && !blank) return;
   const evidence = openedBefore
     ? 'opened before'
-    : sizeOf(`${file}-wal`)
+    : !blank && fileSize(`${file}-wal`)
       ? 'paldock.db-wal'
-      : existsSync(join(dataRoot, PERSONAL_DIR))
-        ? PERSONAL_DIR
-        : (USED_DIRS.find((name) => entries(join(dataRoot, name)).length > 0) ?? openedLog(join(dataRoot, 'logs')));
-  if (evidence) throw new DataMissingError(dataRoot, size === 0, evidence);
+      : existsSync(join(dataRoot, PERSONAL_DATA_DIR))
+        ? PERSONAL_DATA_DIR
+        : (USED_DATA_DIRS.find((name) => entries(join(dataRoot, name)).length > 0) ?? openedLog(join(dataRoot, 'logs')));
+  if (evidence) throw new DataMissingError(dataRoot, blank ? 'blank' : size === 0 ? 'zero' : 'gone', evidence);
 }
 
-const sizeOf = (path: string) => statSync(path, { throwIfNoEntry: false })?.size;
+export const fileSize = (path: string) => statSync(path, { throwIfNoEntry: false })?.size;
+
+/** 是数据库，但一张表都没有。 */
+export const isBlank = (file: string) => peek(file, (db) => !db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get());
 
 function entries(dir: string): string[] {
   try {

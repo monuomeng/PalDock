@@ -1,12 +1,24 @@
 import { z } from 'zod';
 
 /** stamp：挪开、抄下来的文件名里的时间，由桌面定，确认框里才写得出准确的名字。 */
-export const DataRepair = z.object({ kind: z.enum(['rebuild_index', 'start_over']), stamp: z.string().regex(/^[\dTZ-]{10,40}$/) });
+export const DataRepair = z.object({
+  kind: z.enum(['rebuild_index', 'start_over']),
+  stamp: z.string().regex(/^[\dTZ-]{10,40}$/),
+  /** 他点的时候页面说的是哪一种。服务再查一次，不是同一种就不动手，换成新情况的页面。 */
+  seen: z.enum(['damaged', 'index_damaged', 'data_missing']),
+});
 export type DataRepair = z.infer<typeof DataRepair>;
-/** 从头开始时，原来的数据库文件改成这个名字。 */
-export const asideDbName = (stamp: string) => `paldock-old-${stamp}.db`;
+/** 从头开始时，原来的数据库文件（名字不变）移进数据目录里的这个文件夹；移完之前带 .partial。 */
+export const asideDirName = (stamp: string) => `paldock-old-${stamp}`;
+/** 数据库的三个文件，要一起移：留下的 -wal 会被当成新库的。 */
+export const DB_FILES = ['paldock.db', 'paldock.db-wal', 'paldock.db-shm'];
 /** 重建搜索索引之前，数据库原样抄进 backups 里的这个文件夹。 */
 export const beforeRebuildName = (stamp: string) => `before-rebuild-${stamp}`;
+
+/** 数据目录里，这几个文件夹有东西就说明用过。logs 不算：桌面在服务启动之前就建它，第一次安装也有。 */
+export const USED_DATA_DIRS = ['backups', 'artifacts', 'worktrees', 'memory'];
+/** 个人空间的目录：打开库以后服务才建，在就说明打开过，空的也算。 */
+export const PERSONAL_DATA_DIR = 'personal';
 
 /**
  * Electron 主进程与本地服务子进程之间的控制消息（经 utilityProcess 的 parentPort 传递）。
@@ -28,6 +40,8 @@ export const ParentToService = z.discriminatedUnion('type', [
     openedBefore: z.boolean().optional(),
     /** 恢复页上他点的那一步：只重建搜索索引，或者在这里从头开始。先照常检查，确实是那种情况才动手。只在他点的那次启动带，自动重启不带。 */
     repair: DataRepair.optional(),
+    /** 恢复页上点了「再试一次」、换了文件夹：里面的库可能是他刚放回来的，不管上次怎么退出的都从头查。只在那次启动带。 */
+    check: z.boolean().optional(),
   }),
   z.object({ type: z.literal('shutdown') }),
   /** 系统在关机、注销（Windows）：只有几秒，马上把库关好退出，不走完整收尾。 */

@@ -14,6 +14,16 @@ export type HostStatus =
   | { state: 'restarting'; inMs: number }
   | { state: 'stopped'; reason: Extract<RestartDecision, { action: 'stop' }>['reason'] | 'fatal'; message?: string };
 
+/** 只在第一次启动带的，自动重启不带。 */
+export interface FirstStart {
+  /** 恢复页上他点的那一步。 */
+  repair?: DataRepair | undefined;
+  /** 从头查一遍数据库。 */
+  check?: boolean | undefined;
+  /** 没起来就停下，不自动重启：点的那一步、换过去试的文件夹。 */
+  once?: boolean | undefined;
+}
+
 /** 检查数据库超过这么久才在窗口上写：一般几百毫秒，闪一下反而吓人。 */
 const CHECKING_AFTER_MS = 1000;
 
@@ -29,6 +39,9 @@ const coordinatorEval = (): boolean => !app.isPackaged && process.env.PALDOCK_CO
 export class ServiceHost {
   private child: UtilityProcess | undefined;
   private readonly policy = new RestartPolicy();
+  private first: FirstStart | undefined;
+  /** 这次启动没起来就停下；起来以后照常重启。 */
+  private once = false;
   private stopping = false;
   /** 这次启动失败时服务说的原因：退出后的状态还要带上，不然只剩一个代号。 */
   private fatal: string | undefined;
@@ -41,17 +54,20 @@ export class ServiceHost {
     private readonly onStatus: (status: HostStatus) => void,
     /** 在跑的长任务数变了（AU-14）。服务退出时归零。 */
     private readonly onJobs: (running: number) => void = () => {},
-    /** openedBefore：桌面记着这个目录成功打开过。repair：恢复页上他点的那一步，只在第一次启动带，自动重启不带。 */
-    private readonly data: { openedBefore?: boolean; repair?: DataRepair | undefined; log?: (message: string) => void } = {},
-  ) {}
+    /** openedBefore：桌面记着这个目录成功打开过。 */
+    private readonly data: { openedBefore?: boolean; first?: FirstStart; log?: (message: string) => void } = {},
+  ) {
+    this.first = data.first;
+  }
 
   start(): void {
     if (this.stopping) return;
     const ipcPath = createIpcPath(this.dataRoot);
     const token = createToken();
     this.fatal = undefined;
-    const repair = this.data.repair;
-    this.data.repair = undefined;
+    const { repair, check, once = false } = this.first ?? {};
+    this.first = undefined;
+    this.once = once;
     const rebuilding = repair?.kind === 'rebuild_index';
     this.onStatus({ state: 'starting', rebuilding });
 
@@ -59,7 +75,7 @@ export class ServiceHost {
     this.child = child;
     child.on('spawn', () => {
       const memory = memoryRuntimeDir({ platform: process.platform, packaged: app.isPackaged, resourcesPath: process.resourcesPath, env: process.env });
-      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token, coordinatorEval: coordinatorEval(), memoryRuntimeDir: memory, desktopSettingsPath: join(app.getPath('userData'), 'desktop-settings.json'), openedBefore: this.data.openedBefore, repair });
+      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token, coordinatorEval: coordinatorEval(), memoryRuntimeDir: memory, desktopSettingsPath: join(app.getPath('userData'), 'desktop-settings.json'), openedBefore: this.data.openedBefore, repair, check });
       // 服务重启后补发当前桌面状态
       if (this.presence) this.post({ type: 'presence', ...this.presence });
     });
@@ -72,6 +88,7 @@ export class ServiceHost {
       }
       clearTimeout(this.checkingTimer);
       if (message.data.type === 'ready') {
+        this.once = false;
         this.onStatus({ state: 'ready', ipcPath, token, interruptedRuns: message.data.interruptedRuns });
       } else if (message.data.type === 'jobs') {
         this.onJobs(message.data.running);
@@ -87,7 +104,7 @@ export class ServiceHost {
     this.child = undefined;
     clearTimeout(this.checkingTimer);
     this.onJobs(0);
-    const decision = this.policy.onExit(code, Date.now(), this.stopping);
+    const decision = this.policy.onExit(code, Date.now(), this.stopping, this.once);
     if (!this.stopping) this.data.log?.(`local service exited unexpectedly: code ${code}, ${decision.action}`);
     if (this.stopping) return;
     if (decision.action === 'stop') {

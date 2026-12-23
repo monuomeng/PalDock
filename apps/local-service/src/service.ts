@@ -39,7 +39,7 @@ const REPLAY_BATCH = 500;
 
 export class DataRootLockedError extends Error {
   constructor(readonly holderPid: number) {
-    super(`PalDock 好像已经在运行（进程 ${holderPid}），数据文件夹正被它占用。请先退出那一个，再重新打开`);
+    super(`PalDock 好像已经在运行（${holderPid > 0 ? `进程 ${holderPid}` : '锁文件读不出来，可能是另一个系统账户开着'}），数据文件夹正被它占用。请先退出那一个，再重新打开`);
   }
 }
 
@@ -69,6 +69,8 @@ export interface ServiceOptions {
   openedBefore?: boolean | undefined;
   /** 恢复页上他点的那一步；检查结果对得上才动手。 */
   repair?: DataRepair | undefined;
+  /** 不管上次怎么退出的，都从头查一遍数据库。 */
+  check?: boolean | undefined;
   /** 要从头检查数据库了（可能要几秒）。 */
   onChecking?: () => void;
   /** 跑着的时候发现库坏了；服务不再可靠，由调用方结束进程。 */
@@ -212,7 +214,7 @@ export class LocalService {
     try {
       const { repair } = options;
       try {
-        checkBeforeOpen(dataRoot, { openedBefore: options.openedBefore, unclean: lock.leftover || repair !== undefined, checking: options.onChecking });
+        checkBeforeOpen(dataRoot, { openedBefore: options.openedBefore, unclean: lock.leftover || repair !== undefined || options.check === true, checking: options.onChecking });
       } catch (problem) {
         if (!repair) throw problem;
         repairData(dataRoot, repair, problem);

@@ -51,7 +51,7 @@ process.on('unhandledRejection', (reason) => log(`unhandledRejection: ${stack(re
  */
 function stopDamaged(error: unknown): void {
   log(`database damaged: ${stack(error)}`);
-  const found = new DataDamagedError('unchecked', error);
+  const found = error instanceof DataDamagedError ? error : new DataDamagedError('unchecked', error);
   const { reason, exitCode } = startFailure(found);
   post({ type: 'fatal', reason, message: found.message });
   process.exit(exitCode);

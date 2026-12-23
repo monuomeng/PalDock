@@ -25,6 +25,7 @@ export function showRecovery(view: RecoveryView | undefined): void {
     h(
       'div',
       { class: 'recovery-card' },
+      view.notice !== undefined && h('p', { class: 'error', role: 'alert', 'data-e2e': 'recovery-notice' }, view.notice),
       h('h1', {}, view.title),
       ...view.lines.map((line) => h('p', {}, line)),
       view.steps.length > 0 && h('details', { open: true }, h('summary', {}, '怎么从备份恢复'), h('ol', {}, ...view.steps.map((step) => h('li', {}, step)))),
