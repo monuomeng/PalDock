@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chatLink, currentRoute } from '../router.js';
-import { blurCloser, BLUR_GRACE_MS, bubbleLines, closesOnBlur, Drafts, LOCKED_TEXT, type BubbleInput } from './bubble.js';
+import { blurCloser, BLUR_GRACE_MS, bubbleLines, closesOnBlur, Drafts, keepsAnswer, LOCKED_TEXT, type BubbleInput } from './bubble.js';
 
 const base: BubbleInput = { connected: true, attention: [], sessions: [], focus: undefined };
 const session = (sessionId: string, title: string, waiting: boolean) => ({ session: { sessionId, title } as never, waiting, last: { body: '要读项目外的一张图，可以吗？', at: '2026-11-26T10:00:00Z' } });
@@ -161,6 +161,21 @@ describe('主动聊天和主动提醒分开（P4-22）', () => {
   it('这次快速对话的回复照常显示', () => {
     const lines = bubbleLines({ ...base, reply: { sessionId: 's1', title: 'P4 开发', body: '好的，已经开始。' } }, String);
     expect(lines.map((l) => [l.kind, l.text])).toEqual([['reply', '好的，已经开始。']]);
+  });
+
+  it('历史消息默认隐藏（P5 第五片）：收起过的上一条回复再打开时收成一行，点开才出全文；锁屏时不出', () => {
+    const reply = { sessionId: 's1', title: 'P4 开发', body: '好的，已经开始。', at: '2026-12-23T06:32:00Z', seen: true };
+    const lines = bubbleLines({ ...base, reply }, () => '14:32');
+    expect(lines).toEqual([{ kind: 'reply', text: '上一条回复 · 14:32', detail: '协调助手 · P4 开发 · 点开看全文', opens: 'reply' }]);
+    expect(JSON.stringify(lines)).not.toContain('好的，已经开始。');
+    expect(bubbleLines({ ...base, reply, replyOpen: true }, () => '14:32').map((l) => [l.kind, l.text])).toEqual([['reply', '好的，已经开始。']]);
+    expect(bubbleLines({ ...base, reply, locked: true, attention: [pendingApproval] }, () => '14:32').map((l) => l.text)).toEqual([LOCKED_TEXT]);
+  });
+
+  it('收起气泡时提示一行丢掉，只留还在等回复的那个会话的「已发给…」', () => {
+    expect(keepsAnswer({ sessionId: 's1', awaiting: 's1' })).toBe(true);
+    expect(keepsAnswer({ sessionId: 's1', awaiting: 's2' })).toBe(false);
+    expect(keepsAnswer({ sessionId: 's1', awaiting: undefined })).toBe(false);
   });
 
   it('助手主动要你审批：直接写目标、原因和选项，选项带你去原处那张审批卡', () => {

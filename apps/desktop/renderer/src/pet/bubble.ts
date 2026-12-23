@@ -26,6 +26,8 @@ export interface BubbleLine {
   options?: string[];
   /** 「有 N 件事等你确认」：点了在气泡里展开详情。 */
   expands?: true;
+  /** 收起过的上一条回复：点了在气泡里展开全文（P5 第五片）。 */
+  opens?: 'reply';
 }
 
 export interface BubbleInput {
@@ -37,8 +39,10 @@ export interface BubbleInput {
   interrupt?: InterruptEvent | undefined;
   /** 现在锁着屏（主进程按系统锁屏事件推过来）。 */
   locked?: boolean;
-  /** 这次快速对话的回复（只有经桌宠发出去、选中会话里的那条；不翻旧回复）。 */
-  reply?: { sessionId: string; title: string; body: string } | undefined;
+  /** 这次快速对话的回复（只有经桌宠发出去、选中会话里的那条；不翻旧回复）。seen：气泡收起过，算看过了；at：回复的时刻。 */
+  reply?: { sessionId: string; title: string; body: string; seen?: boolean; at?: string } | undefined;
+  /** 收起过的上一条回复点开了。 */
+  replyOpen?: boolean;
   /** 「有 N 件事等你确认」点开了。 */
   expanded?: boolean;
 }
@@ -156,9 +160,18 @@ export function bubbleLines(input: BubbleInput, clock: (iso: string) => string):
     lines.push(...pendingLines(input));
     if (input.focus?.active && input.focus.until) lines.push({ kind: 'focus', text: focusText(input.focus, clock) });
   }
-  if (input.reply) lines.push({ kind: 'reply', text: clip(input.reply.body, 240), detail: `协调助手 · ${input.reply.title}`, link: chatLink({ sessionId: input.reply.sessionId }) });
+  if (input.reply) lines.push(replyLine(input.reply, !!input.replyOpen, clock));
   return lines;
 }
+
+/** 回复那一行：看过（气泡收起过）的收成一行「上一条回复 · 时刻」，点开才出全文；更早的去主窗口对话页看（P5 第五片）。 */
+function replyLine(reply: NonNullable<BubbleInput['reply']>, open: boolean, clock: (iso: string) => string): BubbleLine {
+  if (reply.seen && !open) return { kind: 'reply', text: `上一条回复${reply.at ? ` · ${clock(reply.at)}` : ''}`, detail: `协调助手 · ${reply.title} · 点开看全文`, opens: 'reply' };
+  return { kind: 'reply', text: clip(reply.body, 240), detail: `协调助手 · ${reply.title}`, link: chatLink({ sessionId: reply.sessionId }) };
+}
+
+/** 收起气泡时提示一行留不留：只留还在等回复的那个会话的「已发给…，等协调助手回复…」（事情还没完），别的算看过了。 */
+export const keepsAnswer = (s: { sessionId: string; awaiting: string | undefined }): boolean => s.awaiting === s.sessionId;
 
 /**
  * 每个会话一份草稿（P4-22）：切会话时先存下当前会话的字，再取出新会话的；收起气泡不清草稿，发出去才清。

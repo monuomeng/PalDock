@@ -2,7 +2,7 @@ import type { AttentionItem, FocusView, PersistentEvent, SessionOverview, TaskSu
 import { bridge, call, type AvatarInfo, type HostStatus, type PetActionName, type PetView } from '../api.js';
 import { autoCode, h } from '../dom.js';
 import { shortTime } from '../format.js';
-import { blurCloser, bubbleLines, closesOnBlur, Drafts, isPrivate, LOCKED_TEXT, type BubbleLine, type InterruptEvent } from './bubble.js';
+import { blurCloser, bubbleLines, closesOnBlur, Drafts, isPrivate, keepsAnswer, LOCKED_TEXT, type BubbleLine, type InterruptEvent } from './bubble.js';
 import { DIZZY_IMPACT, dragLean, isThrow, PokeCounter, RubDetector, Swing, VelocityTracker } from './gesture.js';
 import { avatarMotion, avatarSrc, decide, dwellMs, faceOf, facing, GAIT_MS, nextWalkMs, walkDistance, type Decision } from './idle.js';
 import { reactionOf, ReactionQueue } from './reactions.js';
@@ -41,7 +41,9 @@ let running: RunningTask[] = [];
 /** 最近一次主动打断（「晚点说」或收起后清掉，事项本身还在「待我处理」和原对话里）。 */
 let interrupt: InterruptEvent | undefined;
 /** 经桌宠发出去的那句话收到的回复，按会话放；不取会话里的旧回复（P4-22：主动聊天和提醒分开）。 */
-const replies = new Map<string, { sessionId: string; title: string; body: string }>();
+const replies = new Map<string, { sessionId: string; title: string; body: string; at: string; seen?: boolean }>();
+/** 收起过的上一条回复点开了（收起气泡时合上）。 */
+let replyOpen = false;
 /** 快速对话的提示（「已发给…」「没发出去…」），按会话放，切会话不串。 */
 const answers = new Map<string, string>();
 /** 每个会话一份草稿；currentSession 是草稿现在属于哪个会话。 */
@@ -127,7 +129,7 @@ statusEl.addEventListener('click', () => {
 async function loadReply(sessionId: string): Promise<void> {
   const detail = await call('chat.get', { sessionId, limit: 20 }).catch(() => undefined);
   const last = detail?.messages.filter((m) => m.role === 'assistant').at(-1);
-  if (detail && last) replies.set(sessionId, { sessionId, title: detail.session.title, body: last.body });
+  if (detail && last) replies.set(sessionId, { sessionId, title: detail.session.title, body: last.body, at: last.createdAt });
 }
 
 // 事件多时合并刷新
@@ -383,10 +385,11 @@ function lineEl(line: BubbleLine): HTMLElement {
   const content = [text, line.detail ? h('small', {}, line.detail) : null];
   const go = () => bridge().pet.open(line.link);
   const expand = () => {
-    expanded = true;
+    if (line.opens) replyOpen = true;
+    else expanded = true;
     renderBubble();
   };
-  const inner = line.expands
+  const inner = line.expands || line.opens
     ? h('button', { type: 'button', 'aria-expanded': 'false', onclick: expand }, ...content)
     : line.link
       ? h('button', { type: 'button', onclick: go }, ...content)
@@ -396,7 +399,7 @@ function lineEl(line: BubbleLine): HTMLElement {
     const options = h('div', { class: 'options', role: 'group', 'aria-label': '选项（到原处选）' }, ...line.options.map((o) => h('button', { type: 'button', onclick: go }, o)));
     return h('li', { class: line.kind }, inner, options);
   }
-  if (line.kind === 'reply' && typedReply !== line.text) {
+  if (line.kind === 'reply' && !line.opens && typedReply !== line.text) {
     typedReply = line.text;
     typeInto(text, line.text);
   } else if (line.kind === 'reply' && typing?.text === line.text) typing.el = text;
@@ -405,7 +408,7 @@ function lineEl(line: BubbleLine): HTMLElement {
 
 function renderBubble(): void {
   const reply = replies.get(sessionSelect.value);
-  const lines = bubbleLines({ ...snapshot(), interrupt, reply, locked: view.locked, expanded }, shortTime);
+  const lines = bubbleLines({ ...snapshot(), interrupt, reply, replyOpen, locked: view.locked, expanded }, shortTime);
   // 锁屏时下拉里的会话标题、快速输入的回答也不露
   const hide = isPrivate({ locked: view.locked, interrupt });
   sessionSelect.hidden = hide;
@@ -462,12 +465,20 @@ function closeBubble(auto = false): void {
   expanded = false;
   answerEl.hidden = true;
   hideToday();
+  forgetSeen();
   // 到点提醒你看过、自己收起了：不再举着「等你」
   if (!auto) remindingUntil = 0;
   pet.setAttribute('aria-expanded', 'false');
   showPose();
   showStatus();
   if (over) bridge().pet.hit((over = false));
+}
+
+/** 收起气泡：回复都算看过了（下次打开收成一行），提示一行丢掉，只留还在等回复的那句（P5 第五片）。 */
+function forgetSeen(): void {
+  replyOpen = false;
+  for (const reply of replies.values()) reply.seen = true;
+  for (const sessionId of [...answers.keys()]) if (!keepsAnswer({ sessionId, awaiting })) answers.delete(sessionId);
 }
 
 /** 快速对话的提示，记在 sessionId 名下；只在它还是选中会话时显示。 */
