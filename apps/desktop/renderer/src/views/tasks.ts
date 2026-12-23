@@ -129,13 +129,13 @@ export function taskRow(summary: TaskSummary, current: boolean, workspaceId?: st
   );
 }
 
-/** 备份数据库与证据文件到数据目录的 backups/ 下（不含 worktree 与执行器会话，见运维说明）。 */
+/** 备份数据库、证据文件、项目记忆和桌面设置到数据目录的 backups/ 下（不含 worktree 与执行器会话，见运维说明）。 */
 function backupButton(): HTMLElement {
   const status = h('p', { class: 'hint', role: 'status', 'aria-live': 'polite' });
   const backup = async () => {
     status.textContent = '正在备份…';
     status.textContent = await call('maintenance.backup', {}).then(
-      (r) => `已备份到 ${r.path}`,
+      (r) => `已备份到 ${r.path}（数据库、证据文件${r.memory > 0 ? `、${r.memory} 个项目的记忆` : ''}${r.desktopSettings ? '、桌面设置' : ''}）${r.memoryFailed > 0 ? `。有 ${r.memoryFailed} 个项目的记忆没备份成，别的都在` : ''}`,
       (e: Error) => `备份失败：${e.message}`,
     );
   };

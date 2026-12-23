@@ -14,6 +14,8 @@ export const ParentToService = z.discriminatedUnion('type', [
     coordinatorEval: z.boolean().optional(),
     /** 项目记忆运行时目录（P5-12）：只有 Windows 安装版是 <resources>/memory-runtime；别的情况不给或 null，服务回「用不了」。 */
     memoryRuntimeDir: z.string().min(1).nullable().optional(),
+    /** 桌面设置文件在哪（userData）：手动备份时抄一份，服务不读内容。 */
+    desktopSettingsPath: z.string().min(1).optional(),
   }),
   z.object({ type: z.literal('shutdown') }),
   /** 桌面状态（powerMonitor）：只在变化时发送；审批升级据此判断用户是否在电脑前。 */

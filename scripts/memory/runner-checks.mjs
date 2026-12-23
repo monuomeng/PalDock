@@ -8,7 +8,8 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { backup, DatabaseSync } from 'node:sqlite';
 import { childEnv, envOf, median, score } from '../m0/m0-plan.mjs';
 import { filler, rankOf, rankSummary, retrievalKind } from './retrieval-plan.mjs';
 import { ids, runProtocolCases } from './protocol-cases.mjs';
@@ -348,6 +349,62 @@ try {
   section('真删三种（500 条）', ok, { runs, left: count });
 } catch (error) {
   section('真删三种（500 条）', false, { error: String(error?.stack ?? error), partial: { stored: deleteStored, runs } });
+}
+
+// 7. 手动备份（P6-02）：垫片开着、正一条接一条地写，另一个连接只读在线备份，抄出来的那份能用真的 octop-memory 打开。
+// 做法和 packages/storage-sqlite/src/backup.ts 的 copyDatabase 一样；这里不装依赖，用不了那个文件。总上限 2 分钟
+begin('垫片开着写时在线备份');
+try {
+  const root = freshRoot('backup-live');
+  const s = shimAt(root, { timeoutMs: 60_000 });
+  const p = ids.project();
+  const done = [];
+  let writing = true;
+  const { copies, wrote } = await within(2 * 60_000, '开着写时在线备份', [s], async () => {
+    const store = async (text) => {
+      const mem = ids.mem();
+      await must(s, 'remember', { project: p, op_id: ids.op(), mem_id: mem, text, kind: 'Fact' });
+      done.push(mem);
+    };
+    const texts = filler(300);
+    for (const text of texts.slice(0, 50)) await store(text);
+    const writer = (async () => {
+      for (const text of texts.slice(50)) if (writing) await store(text);
+    })();
+    // 等着的时候出错也算到这一项里，不当成没人接的错
+    writer.catch(() => {});
+    const copies = [];
+    for (let i = 0; i < 3; i += 1) {
+      const to = join(freshRoot(`backup-copy-${i}`), `proj-${p}.db`);
+      const before = done.length;
+      const source = new DatabaseSync(join(root, `proj-${p}.db`), { readOnly: true, timeout: 5000 });
+      const t0 = Date.now();
+      try {
+        await backup(source, to, { rate: 0x7fffffff });
+      } finally {
+        source.close();
+      }
+      copies.push({ root: dirname(to), ms: Date.now() - t0, before, after: done.length });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    writing = false;
+    await writer;
+    return { copies, wrote: (await must(s, 'list', { project: p })).result.items.length };
+  });
+  await s.close();
+  const checked = [];
+  for (const c of copies) {
+    const again = shimAt(c.root, { timeoutMs: 60_000 });
+    const items = (await must(again, 'list', { project: p })).result.items.map((i) => i.mem_id);
+    const stored = await again.send('remember', { project: p, op_id: ids.op(), mem_id: ids.mem(), text: '恢复以后接着记的一条', kind: 'Fact' });
+    await again.close();
+    // 应该正好是写入次序里最前面的那几条：不缺中间的，也不少于开始抄之前就写完的
+    const prefix = new Set(done.slice(0, items.length));
+    checked.push({ ms: c.ms, before: c.before, after: c.after, items: items.length, ok: items.length >= c.before && items.length <= c.after + 1 && items.every((id) => prefix.has(id)) && !!stored.result });
+  }
+  section('垫片开着写时在线备份', wrote === done.length && checked.some((c) => c.after > 50) && checked.every((c) => c.ok), { wrote, copies: checked });
+} catch (error) {
+  section('垫片开着写时在线备份', false, { error: String(error?.stack ?? error) });
 }
 
 console.log(`\n共 ${Object.keys(report.sections).length} 项，不通过 ${failed} 项`);

@@ -34,5 +34,5 @@ jobs:
       - name: 拼运行时目录
         run: node scripts/memory/assemble-runtime.mjs --out .cache/memory-runtime
 
-      - name: 逐项检查（环境判据、上游回归、协议测试、崩溃点、50 条问法、真删和耗时）
+      - name: 逐项检查（环境判据、上游回归、协议测试、崩溃点、50 条问法、真删和耗时、开着写时备份）
         run: node scripts/memory/runner-checks.mjs --out .cache/memory-runtime

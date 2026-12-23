@@ -466,6 +466,16 @@ export type CommandName = keyof typeof CommandArgs;
 export const COMMAND_NAMES = Object.keys(CommandArgs) as [CommandName, ...CommandName[]];
 export type CommandArgsOf<N extends CommandName> = z.input<(typeof CommandArgs)[N]>;
 
+/** 手动备份的结果：放在哪、里面有什么。 */
+export interface BackupResult {
+  path: string;
+  /** 有几个项目的记忆。 */
+  memory: number;
+  /** 几个项目的记忆没备份成。 */
+  memoryFailed: number;
+  desktopSettings: boolean;
+}
+
 /** 各命令的返回值；服务端处理函数与客户端调用共用，返回 void 的命令结果为 null。 */
 export interface CommandResults {
   'service.status': { version: string; /** 数据库迁移到第几版。 */ dbVersion: number; startedAt: string; interruptedRuns: number; runtime: string; dataRoot: string };
@@ -562,7 +572,7 @@ export interface CommandResults {
   'attention.list': AttentionItem[];
   'attention.markRead': void;
   'messages.search': MessageRecord[];
-  'maintenance.backup': { path: string };
+  'maintenance.backup': BackupResult;
   'workspace.list': WorkspaceRecord[];
   'workspace.stats': WorkspaceStats[];
   'prompts.get': PromptSettingsView;

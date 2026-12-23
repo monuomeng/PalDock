@@ -23,7 +23,7 @@ import { acquirePidLock, listenIpc, MemoryHost, nodeRuntimeEnv, readFrames, seri
 import { P1_DEFAULTS, type P2Limits } from '@paldock/domain';
 import { ClaudeAdapter } from '@paldock/runtime-claude';
 import { CodexAdapter } from '@paldock/runtime-codex';
-import { openStore, type Store } from '@paldock/storage-sqlite';
+import { manualBackupHasMemory, openStore, type Store } from '@paldock/storage-sqlite';
 import { createAdapter, systemCredentials } from './channels.js';
 import { createHandlers, type Handlers } from './commands.js';
 import { GithubTokens, stewardHandlers } from './steward-commands.js';
@@ -68,6 +68,8 @@ export interface ServiceOptions {
   onJobs?: (running: number) => void;
   /** 项目记忆的运行时目录（Windows 安装版 <resources>/memory-runtime，桌面主进程给）；没有就用不了记忆。 */
   memoryRuntimeDir?: string | null | undefined;
+  /** 桌面设置文件（桌面主进程给）：手动备份时抄一份。 */
+  desktopSettingsPath?: string | undefined;
   /** 项目记忆用假进程（开发、离线检查脚本、测试）；安装版不传。 */
   memoryFake?: boolean;
   /** 外部渠道的适配器工厂、凭据库与默认值；缺省为飞书/Telegram 适配器与系统凭据库（测试注入假的）。 */
@@ -198,7 +200,7 @@ export class LocalService {
     const lock = acquirePidLock(dataRoot);
     if (!lock.acquired) throw new DataRootLockedError(lock.holderPid);
     try {
-      const store = await openStore(dataRoot);
+      const store = await openStore(dataRoot, undefined, { program: SERVICE_VERSION, desktopSettings: options.desktopSettingsPath });
       // 过不了契约的事件（入库时、补发读库时）：只记类型、序号、字段路径，不带值
       store.events.reportInvalid = (problem) => log(`event not sendable: ${problem}`);
       // 个人空间（AU-16）：第一次启动就有，之后每次启动确认一遍
@@ -343,7 +345,7 @@ export class LocalService {
       service.steward = new StewardService({ store, inspection: service.inspection, publish, log, delivery: () => service.delivery, changed: stewardChanged });
       // 项目记忆（P5-12）：垫片用到时才起；队列启动时接着走，每小时看一次（没清干净的一天重试一次）
       service.memoryHost = new MemoryHost({ launch: memoryLaunch({ platform: process.platform, runtimeDir: options.memoryRuntimeDir ?? null, fake: options.memoryFake === true }), root: join(dataRoot, 'memory'), log });
-      service.memory = new MemoryService({ store, engine: service.memoryHost, publish, log });
+      service.memory = new MemoryService({ store, engine: service.memoryHost, publish, log, manualBackup: (workspaceId, since) => manualBackupHasMemory(dataRoot, workspaceId, since) });
       service.coordinator = new CoordinatorService({
         store,
         memory: () => service.memory,

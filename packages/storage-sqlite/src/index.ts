@@ -18,7 +18,7 @@ export { REWORK_SQL } from './usage-repository.js';
 import { ReceiptRepository } from './receipt-repository.js';
 import { GrantRepository } from './grant-repository.js';
 import { join } from 'node:path';
-import type { PersistentEvent, RecoveryItem, RecoveryReport, StorePort } from '@paldock/contracts';
+import type { BackupResult, PersistentEvent, RecoveryItem, RecoveryReport, StorePort } from '@paldock/contracts';
 import { AgentRepository } from './agent-repository.js';
 import { AttentionQueries } from './attention.js';
 import { AuditLog } from './audit-log.js';
@@ -30,7 +30,7 @@ import { FocusRepository } from './focus-repository.js';
 import { UserProfileRepository } from './user-profile-repository.js';
 import { RolePromptRepository } from './role-prompt-repository.js';
 import { ExternalClientRepository } from './external-client-repository.js';
-import { backupDataRoot, type BackupResult } from './backup.js';
+import { backupDataRoot, type BackupOptions } from './backup.js';
 import { ChannelRepository } from './channel-repository.js';
 import { Clock } from './clock.js';
 import { Database } from './database.js';
@@ -51,7 +51,7 @@ import { assertNotNewer } from './upgrade-guard.js';
 
 export type { AgentRepository } from './agent-repository.js';
 export type { AttentionQueries } from './attention.js';
-export type { BackupResult } from './backup.js';
+export { manualBackupHasMemory, type BackupManifest } from './backup.js';
 export type { ChannelRepository } from './channel-repository.js';
 export { Clock } from './clock.js';
 export { Database } from './database.js';
@@ -117,7 +117,7 @@ export interface Store extends StorePort {
   /** 中断所有未结束的工作（启动恢复、正常退出前）。 */
   interruptActiveWork(reason: string): RecoveryReport;
   recordRecovery(item: Omit<RecoveryItem, 'at'>): PersistentEvent;
-  /** 手动备份数据库与 artifacts/；内存库不支持。 */
+  /** 手动备份（数据库、artifacts/、项目记忆、桌面设置）；内存库不支持。 */
   backup(): Promise<BackupResult>;
   /** 多个仓储写入合成一个事务（内层用 SAVEPOINT）。 */
   transaction<T>(fn: () => T): T;
@@ -125,7 +125,7 @@ export interface Store extends StorePort {
 }
 
 /** 打开数据根下的 paldock.db 并迁移到最新版本；库比程序新、升级没成功都抛错，不留打开的连接。`:memory:` 用于测试。 */
-export async function openStore(dataRoot: string | ':memory:', now: () => Date = () => new Date()): Promise<Store> {
+export async function openStore(dataRoot: string | ':memory:', now: () => Date = () => new Date(), backupExtras: Pick<BackupOptions, 'program' | 'desktopSettings'> = {}): Promise<Store> {
   const inMemory = dataRoot === ':memory:';
   const clock = new Clock(now);
   if (!inMemory) assertNotNewer(join(dataRoot, 'paldock.db'), MIGRATIONS.at(-1)!.version);
@@ -185,7 +185,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
       events.append(targetId, { type: 'recovery.performed', payload: detail ? { kind, outcome, detail: detail.slice(0, 500) } : { kind, outcome } }),
     backup: () => {
       if (inMemory) return Promise.reject(new Error('内存库不支持备份'));
-      return backupDataRoot(db, dataRoot, now());
+      return backupDataRoot(db, { ...backupExtras, dataRoot, now: now() });
     },
     transaction: (fn) => db.transaction(fn),
     close: () => db.close(),

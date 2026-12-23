@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LocalService } from '@paldock/local-service';
+import { LocalService, SERVICE_VERSION } from '@paldock/local-service';
 import type {
   AttentionItem,
   CommandArgsOf,
@@ -443,6 +443,7 @@ describe('备份', () => {
     const created = await create('备份', { check: { executable: process.execPath, args: ['-e', "console.log('ok')"] }, checkConfirmed: true });
     const reviewed = await until(created.task.id, (d) => d.subtask.status === 'review');
     const { path } = (await call('maintenance.backup', {})) as { path: string };
+    expect(JSON.parse(readFileSync(join(path, 'backup.json'), 'utf8'))).toMatchObject({ format: 1, program: SERVICE_VERSION });
     expect(existsSync(join(path, 'paldock.db'))).toBe(true);
     expect(readFileSync(join(path, 'artifacts', latest(reviewed).result!.checkOutputRef!), 'utf8')).toContain('ok');
   });

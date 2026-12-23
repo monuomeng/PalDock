@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, utilityProcess, type UtilityProcess } from 'electron';
 import { ServiceToParent, type ParentToService } from '@paldock/contracts';
@@ -48,7 +49,7 @@ export class ServiceHost {
     this.child = child;
     child.on('spawn', () => {
       const memory = memoryRuntimeDir({ platform: process.platform, packaged: app.isPackaged, resourcesPath: process.resourcesPath, env: process.env });
-      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token, coordinatorEval: coordinatorEval(), memoryRuntimeDir: memory });
+      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token, coordinatorEval: coordinatorEval(), memoryRuntimeDir: memory, desktopSettingsPath: join(app.getPath('userData'), 'desktop-settings.json') });
       // 服务重启后补发当前桌面状态
       if (this.presence) this.post({ type: 'presence', ...this.presence });
     });

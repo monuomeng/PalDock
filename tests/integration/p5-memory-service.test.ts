@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { MemoryService } from '@paldock/application';
 import type { MemoryEnginePort, MemoryEngineReply } from '@paldock/contracts';
 import { MemoryHost } from '@paldock/platform';
-import { openStore, type Store } from '@paldock/storage-sqlite';
+import { manualBackupHasMemory, openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const FAKE = fileURLToPath(new URL('../../apps/desktop/memory/fake-memshim.mjs', import.meta.url));
@@ -227,6 +227,27 @@ describe('项目记忆：没清干净、清项目、用不了', () => {
     await service.pageClear(ws, '商城后台');
     expect(existsSync(join(dir, `proj-${ws}.db`))).toBe(false);
     expect((await service.page(ws)).backups).toEqual([]);
+  });
+
+  it('手动备份里还有：忘掉的回执提醒要他自己删，备份不动；早于这条的、没做完的、没有这个项目的不提', async () => {
+    const { ws, own, root, host } = await setup();
+    const manual = (ms: number, tail = '', project = ws) => {
+      const dir = join(root, 'data', 'backups', `manual-${new Date(ms).toISOString().replace(/[:.]/g, '-')}${tail}`, 'memory');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `proj-${project}.db`), 'x');
+      return join(dir, `proj-${project}.db`);
+    };
+    const service = new MemoryService({ store: store!, engine: host, publish: () => {}, manualBackup: (id, since) => manualBackupHasMemory(join(root, 'data'), id, since) });
+    const a = service.remember(ws, '发票抬头统一写全称', own);
+    const b = service.remember(ws, '支付走微信', own);
+    await service.drain(ws);
+    manual(Date.now() - 3_600_000);
+    manual(Date.now() + 60_000, '.partial');
+    manual(Date.now() + 60_000, '', 'w-other');
+    expect((await service.pageForget(ws, [a.id])).receipt).toBe('忘掉了 1 条。');
+    const kept = manual(Date.now() + 120_000);
+    expect((await service.pageForget(ws, [b.id])).receipt).toBe('忘掉了 1 条。你手动做的备份里也有，要清就删那份备份。');
+    expect(existsSync(kept)).toBe(true);
   });
 
   it('没有晚于这条的备份：回执不多那句', async () => {

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 /**
  * 记忆库的备份（P5-12，监督审 M1 设计 V20）：只在换 octop-memory 版本前留一份，放在 `<root>/backups/<时间>-<旧版本>/`；
- * 最多留 2 份，14 天自动删。PalDock 自己的数据库备份不含记忆库。
+ * 最多留 2 份，14 天自动删。这里只管这一种；手动备份（storage-sqlite 的 backup.ts）里也有记忆库，由他自己删。
  */
 export const MEMORY_BACKUP_KEEP = 2;
 export const MEMORY_BACKUP_DAYS = 14;

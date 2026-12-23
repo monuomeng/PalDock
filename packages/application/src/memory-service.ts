@@ -18,6 +18,8 @@ export interface MemoryDeps {
   publish(events: PersistentEvent[]): void;
   now?: () => Date;
   log?: (message: string) => void;
+  /** 晚于 since 的手动备份里有没有这个项目的记忆。 */
+  manualBackup?: (workspaceId: string, since: string) => boolean;
 }
 
 export interface MemoryOrigin {
@@ -180,7 +182,7 @@ export class MemoryService {
   }
 
   /** 忘掉几条（当前的、历史版本都行，V19）。从这一刻起不显示、不给助手；真删在队列里做。 */
-  /** backupNote：换版本时留的备份里还有这几条时，回执末尾加的那句（V20）；没有是空串。 */
+  /** backupNote：备份里还有这几条时，回执末尾加的那句（V20）；没有是空串。 */
   forget(workspaceId: string, ids: readonly string[], actor: 'user' | 'assistant'): { count: number; opId: string; backupNote: string } {
     const blocked = this.blocked(workspaceId);
     if (blocked && !blocked.transient) throw new CodedError('bad_request', blocked.text);
@@ -197,13 +199,15 @@ export class MemoryService {
     return { count: unique.length, opId: op, backupNote };
   }
 
-  /** 晚于这几条里最早那条记下的备份还在：「换版本时留的记忆库备份里还有，X 月 X 日自动清掉。」（V20） */
+  /** 晚于这几条里最早那条记下的备份还在：换版本时留的写哪天自动清掉（V20），他手动做的写要自己删。 */
   private backupNote(workspaceId: string, ids: readonly string[]): string {
     const since = ids.map((id) => this.store.memory.getItem(id)?.createdAt ?? '').filter(Boolean).sort()[0];
-    const later = since ? this.deps.engine.backups(workspaceId).filter((b) => b.at > since) : [];
-    if (!later.length) return '';
+    if (!since) return '';
+    const manual = this.deps.manualBackup?.(workspaceId, since) ? '你手动做的备份里也有，要清就删那份备份。' : '';
+    const later = this.deps.engine.backups(workspaceId).filter((b) => b.at > since);
+    if (!later.length) return manual;
     const last = new Date(later.map((b) => b.deleteAt).sort().at(-1)!);
-    return `换版本时留的记忆库备份里还有，${last.getMonth() + 1} 月 ${last.getDate()} 日自动清掉。`;
+    return `换版本时留的记忆库备份里还有，${last.getMonth() + 1} 月 ${last.getDate()} 日自动清掉。${manual}`;
   }
 
   // ---- 读 ----
