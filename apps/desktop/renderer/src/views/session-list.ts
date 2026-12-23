@@ -103,8 +103,13 @@ export function sessionList(all: SessionOverview[], current: MainSessionRecord, 
     );
   }
   const create = async (workspaceId: string) => {
-    const created = await call('chat.newSession', { workspaceId });
-    navigate(chatLink({ sessionId: created.sessionId }));
+    ctx.fail('');
+    try {
+      const created = await call('chat.newSession', { workspaceId });
+      navigate(chatLink({ sessionId: created.sessionId }));
+    } catch (e) {
+      ctx.fail((e as Error).message);
+    }
   };
   const groups = workspaces.map((w) => projectGroup(w, orderSessions(live.filter((r) => r.session.workspaceId === w.id)), ctx, () => void create(w.id), () => apply()));
   // 按名字筛所有项目的对话（重绘后保留筛选词，data-keep）：搜索时分组全展开、没命中的组不显示

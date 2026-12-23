@@ -293,7 +293,7 @@ function textForm(i: PreferencePageItem, ctx: Ctx): HTMLElement {
   const count = () => (left.textContent = `还能写 ${300 - [...area.value].length} 字。`);
   // 清空了不能保存（J4）
   const ready = () => (saveButton.disabled = area.value.trim() === '');
-  area.addEventListener('input', () => (count(), ready()));
+  for (const type of ['input', 'kept']) area.addEventListener(type, () => (count(), ready()));
   count();
   const done = () => (editing.delete(i.id), ctx.rerender());
   const save = () =>
@@ -338,7 +338,7 @@ function ruleForm(ctx: Ctx, i: PreferencePageItem | undefined): HTMLElement {
   // 钟点没填全不能点（J4）
   const saveButton = h('button', { type: 'button', class: 'primary', onclick: save, 'data-e2e': 'pref-rule-save' }, i ? '保存' : '加上') as HTMLButtonElement;
   const ready = () => (saveButton.disabled = !from.value || !to.value);
-  for (const input of [from, to]) input.addEventListener('input', ready);
+  for (const input of [from, to]) for (const type of ['input', 'kept']) input.addEventListener(type, ready);
   ready();
   return h(
     'div',
@@ -373,7 +373,9 @@ function dataBlock(ctx: Ctx, total: number): HTMLElement {
 async function exportData(): Promise<void> {
   try {
     const data = await call('personal.export', {});
-    const day = data.exportedAt.slice(0, 10).replaceAll('-', '');
+    // 文件名用这台电脑的日期：exportedAt 是 UTC 的，早上 8 点前会写成昨天
+    const at = new Date(data.exportedAt);
+    const day = [at.getFullYear(), at.getMonth() + 1, at.getDate()].map((n) => String(n).padStart(2, '0')).join('');
     const result = await bridge().saveFile(`paldock-personal-${day}.json`, JSON.stringify(data, null, 2));
     if (result.saved) {
       showNotice(`导出了，存到 ${result.path}：偏好 ${data.preferences.length} 条、待办 ${data.todos.length} 条（连提醒和今日次序）。`, false);

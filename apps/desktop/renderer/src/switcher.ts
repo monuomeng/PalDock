@@ -22,19 +22,28 @@ async function open(workspaceId: string | undefined): Promise<void> {
   const sorted = [...rows.filter((r) => r.waiting), ...rows.filter((r) => !r.waiting)];
   const input = h('input', { type: 'search', placeholder: '搜索会话或项目', 'aria-label': '搜索会话或项目', 'aria-controls': 'switcher-list' }) as HTMLInputElement;
   const list = h('ul', { id: 'switcher-list', role: 'listbox', 'aria-label': '会话' });
-  const dialog = h('dialog', { class: 'switcher', 'aria-label': '切换会话' }, input, list, h('p', { class: 'hint switcher-keys' }, '↑↓ 选择 · Enter 打开 · Esc 关闭'));
+  const error = h('p', { class: 'error', role: 'alert' });
+  const dialog = h('dialog', { class: 'switcher', 'aria-label': '切换会话' }, input, list, error, h('p', { class: 'hint switcher-keys' }, '↑↓ 选择 · Enter 打开 · Esc 关闭'));
   let matches: SessionOverview[] = [];
   let active = 0;
+  let creating = false;
   const close = () => {
     dialog.close();
     dialog.remove();
   };
   const go = (row: SessionOverview | undefined) => {
     const name = input.value.trim();
-    close();
-    if (row) return navigate(chatLink({ sessionId: row.session.sessionId }));
+    if (row) return close(), navigate(chatLink({ sessionId: row.session.sessionId }));
     const target = workspaceId ?? rows[0]?.session.workspaceId;
-    if (target) void call('chat.newSession', { workspaceId: target, ...(name ? { title: name.slice(0, 60) } : {}) }).then((s) => navigate(chatLink({ sessionId: s.sessionId })));
+    if (!target) return close();
+    if (creating) return;
+    creating = true;
+    // 建好了才关：没建成的原因写在这里，名字也还在
+    error.textContent = '';
+    void call('chat.newSession', { workspaceId: target, ...(name ? { title: name.slice(0, 60) } : {}) }).then(
+      (s) => (close(), navigate(chatLink({ sessionId: s.sessionId }))),
+      (e: Error) => ((creating = false), (error.textContent = e.message)),
+    );
   };
   const render = () => {
     const q = input.value.trim().toLowerCase();

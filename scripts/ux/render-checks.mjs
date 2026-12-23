@@ -3513,6 +3513,44 @@ check(
   halfKept.prepare === 'pnpm-half|install\n--half' && halfKept.prepareSaved === 'npm|ci' && halfKept.plan === 'pnpm-check|test' && halfKept.token.name === '我的客户端' && halfKept.token.open && halfKept.token.bound === boundId && halfKept.delegate,
   JSON.stringify(halfKept),
 );
+
+// U0 没做成时不丢字、说得出来：改记忆没存成、新建对话失败；导出的文件名用本机日期
+await uiOpen('#/project?ws=w1');
+await up.locator('[data-e2e="memory-item"] [data-act="edit"]').first().click();
+await up.waitForSelector('[data-e2e="memory-edit-save"]');
+await up.fill('[aria-label="改成"]', '改了一半的记忆');
+await redraw();
+const memoryLeft = await up.evaluate(() => document.querySelector('[aria-label="改成"]').closest('.pref-form').querySelector('.pref-edit-hint').textContent);
+await up.evaluate(() => delete window.paldock.__f['memory.correct']);
+await up.click('[data-e2e="memory-edit-save"]');
+await up.waitForTimeout(400);
+const memoryFailed = await up.evaluate(() => ({ text: document.querySelector('[aria-label="改成"]')?.value ?? null, notice: document.querySelector('#pref-toast')?.textContent ?? '' }));
+await uiOpen('#/chat?session=s1');
+await up.evaluate(() => {
+  const real = window.paldock.request;
+  window.paldock.request = (name, args) => (name === 'chat.newSession' ? Promise.resolve({ ok: false, code: 'unavailable', message: '数据库正忙，没建成' }) : real(name, args));
+});
+await up.locator('.chat-sessions button[aria-label*="新建对话"]').first().click();
+await up.waitForTimeout(200);
+const newChatError = await up.evaluate(() => [...document.querySelectorAll('.chat-sessions .error')].map((e) => e.textContent).join(''));
+await up.keyboard.press('Control+k');
+await up.fill('dialog.switcher input', '没有这个名字的对话');
+await up.keyboard.press('Enter');
+await up.waitForTimeout(200);
+const switcherError = await up.evaluate(() => document.querySelector('dialog.switcher .error')?.textContent ?? '');
+const away = await browser.newPage({ timezoneId: 'Asia/Shanghai' });
+await away.goto(`${ui.url}#/settings/prefs`);
+await away.waitForSelector('[data-e2e="pref-export"]');
+await away.evaluate(() => (window.paldock.__f['personal.export'] = { exportedAt: '2026-12-22T17:30:00.000Z', preferences: [], todos: [] }));
+await away.click('[data-e2e="pref-export"]');
+await away.waitForFunction(() => window.__saved?.length, null, { timeout: 3000 });
+const exportedAs = await away.evaluate(() => window.__saved[0].name);
+await away.close();
+check(
+  '改记忆没存成：写的字和编辑框都在，剩几个字跟着重画算对；新建对话（左栏的「+」、Ctrl+K）没成会说原因；导出文件名用本机的日期',
+  memoryLeft.includes(`还能写 ${300 - 7} 字`) && memoryFailed.text === '改了一半的记忆' && memoryFailed.notice !== '' && newChatError.includes('数据库正忙') && switcherError.includes('数据库正忙') && exportedAs === 'paldock-personal-20261223.json',
+  JSON.stringify({ memoryLeft, memoryFailed, newChatError, switcherError, exportedAs }),
+);
 await up.close();
 ui.close();
 await browser.close();

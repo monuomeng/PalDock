@@ -124,7 +124,7 @@ function textArea(label: string, value: string, key: string): { area: HTMLTextAr
   const area = h('textarea', { class: 'pref-edit', rows: 2, maxlength: 300, 'aria-label': label, 'data-keep': key }, value) as HTMLTextAreaElement;
   const left = h('span', {}, '');
   const count = () => (left.textContent = `还能写 ${300 - [...area.value].length} 字。`);
-  area.addEventListener('input', count);
+  for (const type of ['input', 'kept']) area.addEventListener(type, count);
   count();
   return { area, left, filled: () => area.value.trim() !== '' };
 }
@@ -133,9 +133,15 @@ function editForm(i: MemoryPageItem, ctx: Ctx): HTMLElement {
   const { area, left, filled } = textArea('改成', i.text, `memory-edit-${i.id}`);
   const save = h('button', { type: 'button', class: 'primary', 'data-e2e': 'memory-edit-save' }, '保存') as HTMLButtonElement;
   const ready = () => (save.disabled = !filled() || !ctx.page.writable);
-  area.addEventListener('input', ready);
+  for (const type of ['input', 'kept']) area.addEventListener(type, ready);
   ready();
-  save.addEventListener('click', () => (editing.delete(i.id), ctx.run(() => call('memory.correct', { workspaceId: ctx.workspace.id, id: i.id, text: area.value }))()));
+  // 存成了才收起：没存成（记忆进程正忙、停了）写的字还在框里，能再点一次
+  const correct = async () => {
+    const r = await call('memory.correct', { workspaceId: ctx.workspace.id, id: i.id, text: area.value });
+    editing.delete(i.id);
+    return r;
+  };
+  save.addEventListener('click', ctx.run(correct));
   return h(
     'div',
     { class: 'pref-form' },
@@ -185,9 +191,15 @@ function addForm(ctx: Ctx): HTMLElement {
   area.placeholder = '例如：发布前先跑 npm run report';
   const add = h('button', { type: 'button', 'data-e2e': 'memory-add' }, '记下') as HTMLButtonElement;
   const ready = () => (add.disabled = !filled() || !ctx.page.writable);
-  area.addEventListener('input', ready);
+  for (const type of ['input', 'kept']) area.addEventListener(type, ready);
   ready();
-  add.addEventListener('click', ctx.run(() => call('memory.add', { workspaceId: ctx.workspace.id, text: area.value })));
+  // 记下了才清空，不然重画时又带回来，像没记上
+  const write = async () => {
+    const r = await call('memory.add', { workspaceId: ctx.workspace.id, text: area.value });
+    area.value = '';
+    return r;
+  };
+  add.addEventListener('click', ctx.run(write));
   return h('details', { class: 'pref-old', 'data-e2e': 'memory-add-form' }, h('summary', {}, '自己写一条'), h('div', { class: 'pref-form' }, area, h('p', { class: 'hint pref-edit-hint' }, left), h('div', { class: 'todo-actions' }, add)));
 }
 
