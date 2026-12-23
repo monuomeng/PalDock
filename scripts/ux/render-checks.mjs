@@ -4118,6 +4118,29 @@ check(
   JSON.stringify(notSent),
 );
 
+// 收起时提示一行丢掉，只留还在等回复的那句
+const petHint = await petOpen({ value: { 'chat.send': {}, ...petReply } });
+await petHint.page.click('#pet');
+await petHint.page.selectOption('#quick-session', 'a');
+await petHint.say('你在忙什么');
+await petHint.reopen();
+const hintKept = { answered: await petHint.page.isVisible('#bubble-answer') };
+await petHint.say('问一句');
+await petHint.reopen();
+hintKept.waiting = await petHint.page.isVisible('#bubble-answer');
+await petHint.replied('a');
+hintKept.replied = await petHint.page.isVisible('#bubble-answer');
+// A1 页面这一半：气泡开着报气泡那一块，收起了报状态行或没有
+hintKept.room = await petHint.page.evaluate(() => {
+  const r = document.getElementById('bubble').getBoundingClientRect();
+  const { rect, bubble } = window.__pet.room ?? {};
+  return !!bubble && Math.abs(rect.y - r.top) <= 1 && Math.abs(rect.height - r.height) <= 1;
+});
+await petHint.page.evaluate(() => document.getElementById('bubble-close').click());
+await petHint.wait(100);
+hintKept.roomClosed = await petHint.page.evaluate(() => window.__pet.room?.rect);
+await petHint.page.close();
+check('桌宠：收起时提示丢掉，只留还在等回复的那句；气泡占的那一块照实报给主进程，收起了报没有', !hintKept.answered && hintKept.waiting && !hintKept.replied && hintKept.room && hintKept.roomClosed === null, JSON.stringify(hintKept));
 await up.close();
 ui.close();
 await browser.close();

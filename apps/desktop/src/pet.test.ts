@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bodyRect, clampBody, clampTo, DEFAULT_PET, PetSettings, petWindowSize, placePet, recordCrash, rememberPosition, simulateFling, travelBounds, walkFrames } from './pet.js';
+import { bodyRect, clampBody, DEFAULT_PET, inView, keepIn, PetSettings, petWindowSize, placePet, reach, recordCrash, rememberPosition, simulateFling, walkFrames } from './pet.js';
 
 const primary = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } };
 const second = { id: 2, workArea: { x: 1920, y: 0, width: 2560, height: 1400 } };
@@ -13,8 +13,7 @@ describe('桌宠摆放（P4-03）', () => {
     expect(placePet({ positions }, [primary], primary, size).displayId).toBe(1);
   });
 
-  it('位置夹回工作区（至少留一半在屏上）；坏的设置项回到默认', () => {
-    expect(clampTo(primary.workArea, { x: -5000, y: 5000 }, size)).toEqual({ x: -160, y: 830 });
+  it('坏的设置项回到默认；窗口大小', () => {
     expect(PetSettings.parse({ size: 'xl', opacity: 3, enabled: 'yes' })).toEqual(DEFAULT_PET);
     expect(petWindowSize('l')).toEqual({ width: 380, height: 550 });
   });
@@ -53,6 +52,28 @@ describe('拖拽：身体整个留在工作区里（P5 第五片）', () => {
   });
 });
 
+describe('气泡露在屏幕里（第二次独立审查 A1）', () => {
+  it('放在最上面、最左、最右、角上：有气泡时连气泡一起留在工作区里，没有气泡时身体可以贴边', () => {
+    for (const s of ['s', 'm', 'l'] as const) {
+      const win = petWindowSize(s);
+      // 最高的气泡：从窗口顶到身体上方，两边各空 8 像素（pet.css）
+      const bubble = { x: 8, y: 0, width: win.width - 16, height: bodyRect(win).y - 6 };
+      for (const pos of [{ x: 800, y: -9999 }, { x: -9999, y: 300 }, { x: 9999, y: 300 }, { x: -9999, y: -9999 }, { x: 9999, y: 9999 }]) {
+        const home = clampBody(primary.workArea, pos, win);
+        const at = keepIn(reach(primary.workArea, win, bubble), home);
+        expect(inView(primary.workArea, at, bubble), `${s} ${JSON.stringify(pos)}`).toBe(true);
+        expect(inView(primary.workArea, at, bodyRect(win)), `${s} ${JSON.stringify(pos)}`).toBe(true);
+      }
+      const top = clampBody(primary.workArea, { x: 800, y: -9999 }, win);
+      expect(top.y + bodyRect(win).y).toBe(0);
+      expect(inView(primary.workArea, top, bubble)).toBe(false);
+    }
+    // 本来就放得下的不动
+    const m = petWindowSize('m');
+    expect(keepIn(reach(primary.workArea, m, { x: 8, y: 200, width: 324, height: 100 }), { x: 800, y: 300 })).toEqual({ x: 800, y: 300 });
+  });
+});
+
 describe('设置页改桌宠（P4-05）', () => {
   it('只收能改的几项，值不对就拒绝；位置不能从设置页改', async () => {
     const { PetChange } = await import('./pet.js');
@@ -64,7 +85,7 @@ describe('设置页改桌宠（P4-05）', () => {
 });
 
 describe('走动、甩出去（P4-22）', () => {
-  const bounds = travelBounds(primary.workArea, size);
+  const bounds = { minX: 0, maxX: 1600, minY: 0, maxY: 620 };
 
   it('新设置项的默认值；坏值回到默认', () => {
     expect(DEFAULT_PET).toMatchObject({ walk: true, sounds: false, volume: 0.5, bubbleDwell: 'auto', fullscreen: 'fade' });
@@ -77,8 +98,18 @@ describe('走动、甩出去（P4-22）', () => {
     expect(PetChange.safeParse({ bubbleDwell: 2 }).success).toBe(false);
   });
 
-  it('活动范围是整个窗口留在工作区里', () => {
-    expect(bounds).toEqual({ minX: 0, maxX: 1600, minY: 0, maxY: 620 });
+  it('和拖动松手是同一个范围：放在哪儿松手，走动、甩出去都从那儿起，不跳（第二次独立审查 A2）', () => {
+    for (const s of ['s', 'm', 'l'] as const) {
+      const win = petWindowSize(s);
+      const range = reach(primary.workArea, win);
+      for (const pos of [{ x: 800, y: -9999 }, { x: 800, y: 9999 }, { x: -9999, y: 300 }, { x: 9999, y: 300 }]) {
+        const at = clampBody(primary.workArea, pos, win);
+        expect(keepIn(range, at)).toEqual(at);
+        const first = simulateFling({ ...at, vx: 0.06, vy: 0 }, range).frames[0]!;
+        expect(Math.abs(first.x - at.x), s).toBeLessThanOrEqual(1);
+        expect(first.y, s).toBe(at.y);
+      }
+    }
   });
 
   it('走动每帧最多 3 像素，夹在范围内', () => {

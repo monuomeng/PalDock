@@ -1,6 +1,6 @@
 import { BrowserWindow, ipcMain, Menu, screen, type IpcMainEvent, type MenuItemConstructorOptions } from 'electron';
 import { coversDisplay, FullscreenWatch, type Foreground } from './fullscreen-watch.js';
-import { clampBody, CRASH_REBUILDS, petWindowSize, placePet, recordCrash, rememberPosition, simulateFling, travelBounds, walkFrames, type PetSettings, type PetUpdate, type PetView } from './pet.js';
+import { bodyRect, clampBody, CRASH_REBUILDS, inView, keepIn, petWindowSize, placePet, reach, recordCrash, rememberPosition, simulateFling, walkFrames, type PetSettings, type PetUpdate, type PetView, type Rect } from './pet.js';
 import { lockDown, secureWebPreferences } from './secure-window.js';
 
 export interface PetActions {
@@ -23,6 +23,9 @@ export interface PetActions {
 
 /** 全屏时变淡到这个不透明度（P4-22）。 */
 const FULLSCREEN_OPACITY = 0.35;
+/** 打断交给气泡后，最多等这么久看它露出来没有；没露出来就改走系统通知。 */
+const POPUP_WAIT_MS = 1_500;
+const POPUP_POLL_MS = 100;
 
 /**
  * 桌宠窗口（P4-03）：透明、无边框、不进任务栏，默认置顶。
@@ -30,6 +33,7 @@ const FULLSCREEN_OPACITY = 0.35;
  * 透明的地方鼠标穿透：页面告诉主进程指针是否在身体或气泡上，不在时 setIgnoreMouseEvents(true, forward)。
  * 拖动由页面算屏幕坐标，主进程挪窗口；松手后按所在显示器记位置。
  * P4-22：走动、甩出去由页面发起、这里按工作区夹住并逐帧挪窗口；页面需要时（眼睛跟鼠标、穿透时让开）每秒 8 次推光标位置；
+ * 气泡和状态行画在身体上方：放不下时（桌宠贴着屏幕边）窗口先让一让，收起后回到原处，记的位置始终是原处。
  * 鼠标穿透只在本次运行有效；Windows 上别的程序全屏时按设置变淡或隐藏。
  */
 export class PetWindow {
@@ -45,6 +49,12 @@ export class PetWindow {
   private ready = false;
   private clickThrough = false;
   private fullscreen = false;
+  /** 你放它的地方（窗口左上角）；给气泡让位时窗口暂时不在这里。 */
+  private home = { x: 0, y: 0 };
+  /** 页面上正画着的气泡或状态行（窗口内坐标）。 */
+  private need: { rect: Rect; bubble: boolean } | null = null;
+  /** 正被拖着：这时不挪窗口。 */
+  private held = false;
   private readonly watch = new FullscreenWatch((fg) => this.onForeground(fg));
 
   constructor(
@@ -58,6 +68,7 @@ export class PetWindow {
         'paldock:pet:move',
         (_e, x, y) => {
           this.halt();
+          this.held = true;
           if (typeof x === 'number' && typeof y === 'number') this.window?.setPosition(Math.round(x), Math.round(y));
         },
       ],
@@ -67,6 +78,7 @@ export class PetWindow {
       ['paldock:pet:track', (_e, on) => this.track(on === true)],
       ['paldock:pet:toggle', (_e, what) => (what === 'clickThrough' ? this.setClickThrough(!this.clickThrough) : what === 'hide' ? this.actions.update({ enabled: false }) : undefined)],
       ['paldock:pet:moved', () => this.remember()],
+      ['paldock:pet:room', (_e, rect, bubble) => this.setNeed(rect, bubble === true)],
       ['paldock:pet:menu', () => this.menu()],
       ['paldock:pet:open', (_e, hash) => this.actions.open(typeof hash === 'string' && hash.startsWith('#') ? hash : undefined)],
     ];
@@ -90,7 +102,10 @@ export class PetWindow {
     // 换大小时身体的底边中点不动
     const old = this.window.getBounds();
     if (old.width !== size.width || old.height !== size.height) {
-      this.window.setBounds({ x: Math.round(old.x + (old.width - size.width) / 2), y: old.y + old.height - size.height, ...size });
+      const moved = (at: { x: number; y: number }) => ({ x: Math.round(at.x + (old.width - size.width) / 2), y: at.y + old.height - size.height });
+      this.home = moved(this.home);
+      this.window.setBounds({ ...moved(old), ...size });
+      this.makeRoom();
     }
     this.style(pet);
     this.send('paldock:pet:settings', this.view());
@@ -141,7 +156,7 @@ export class PetWindow {
     let next = false;
     if (fg && this.window && !this.window.isDestroyed()) {
       const rect = process.platform === 'win32' ? screen.screenToDipRect(null, fg.rect) : fg.rect;
-      next = coversDisplay({ ...fg, rect }, screen.getDisplayMatching(this.window.getBounds()).bounds);
+      next = coversDisplay({ ...fg, rect }, this.displayAt(this.window.getBounds()).bounds);
     }
     if (next === this.fullscreen) return;
     this.setFullscreen(next);
@@ -154,28 +169,31 @@ export class PetWindow {
   private walk(dx: number): void {
     if (!this.window || this.window.isDestroyed()) return;
     const bounds = this.window.getBounds();
-    const range = travelBounds(screen.getDisplayMatching(bounds).workArea, bounds);
+    const range = reach(this.displayAt(bounds).workArea, bounds, this.need?.rect);
     // 起点在工作区外（刚换过屏、任务栏挪过）时先按范围夹住高度
-    const y = Math.min(Math.max(bounds.y, range.minY), range.maxY);
+    const { y } = keepIn(range, bounds);
     const frames = walkFrames(bounds.x, bounds.x + dx, range).map((x) => ({ x, y }));
-    this.play(frames, 33, () => this.send('paldock:pet:walked', null));
+    // 只左右走：原来的高度照旧（这时可能正给状态行让着位）
+    this.play(frames, 33, () => this.send('paldock:pet:walked', null), this.home.y);
   }
 
   /** 甩出去（P4-22）：按速度滑行、碰边反弹，落定后回报撞击速度并记位置。 */
   private fling(vx: number, vy: number): void {
     if (!this.window || this.window.isDestroyed()) return;
     const bounds = this.window.getBounds();
-    const range = travelBounds(screen.getDisplayMatching(bounds).workArea, bounds);
-    const { frames, impact } = simulateFling({ x: bounds.x, y: bounds.y, vx, vy }, range);
+    this.held = false;
+    const area = this.displayAt(bounds).workArea;
+    const { frames, impact } = simulateFling({ x: bounds.x, y: bounds.y, vx, vy }, reach(area, bounds));
     // 半路被打断（又被抓住、别的程序全屏了）算没撞到
     this.play(frames, 16, (finished) => this.send('paldock:pet:landed', { impact: finished ? impact : 0 }));
   }
 
-  private play(frames: { x: number; y: number }[], interval: number, done: (finished: boolean) => void): void {
+  private play(frames: { x: number; y: number }[], interval: number, done: (finished: boolean) => void, homeY?: number): void {
     this.halt();
     let i = 0;
     this.motionDone = (finished) => {
-      if (i > 0) this.remember();
+      if (i > 0) this.remember(homeY);
+      else this.makeRoom();
       done(finished);
     };
     this.motion = setInterval(() => {
@@ -260,6 +278,9 @@ export class PetWindow {
       webPreferences: secureWebPreferences(this.preload),
     });
     this.window = window;
+    this.home = { x: at.x, y: at.y };
+    this.need = null;
+    this.held = false;
     this.style(pet);
     window.setIgnoreMouseEvents(true, { forward: true });
     lockDown(window);
@@ -294,14 +315,53 @@ export class PetWindow {
     void window.loadURL(this.url);
   }
 
-  /** 拖完：身体夹回所在屏幕的工作区，记下位置。 */
-  private remember(): void {
+  /** 拖完、走完、甩完：身体夹回所在屏幕的工作区，记下位置；homeY：高度不按现在的窗口、按这个记。 */
+  private remember(homeY?: number): void {
     if (!this.window || this.window.isDestroyed()) return;
+    this.held = false;
     const bounds = this.window.getBounds();
-    const display = screen.getDisplayMatching(bounds);
-    const pos = clampBody(display.workArea, bounds, bounds);
-    if (pos.x !== bounds.x || pos.y !== bounds.y) this.window.setPosition(pos.x, pos.y);
-    this.actions.update({ positions: rememberPosition(this.actions.settings().positions, display.id, pos) });
+    const display = this.displayAt(bounds);
+    this.home = clampBody(display.workArea, { x: bounds.x, y: homeY ?? bounds.y }, bounds);
+    this.makeRoom();
+    this.actions.update({ positions: rememberPosition(this.actions.settings().positions, display.id, this.home) });
+  }
+
+  /** 桌宠在哪块屏：看身体那一块。窗口上面几百像素是透明的，按整个窗口算会归到上面那块屏。 */
+  private displayAt(bounds: Rect): Electron.Display {
+    const body = bodyRect(bounds);
+    return screen.getDisplayMatching({ ...body, x: bounds.x + body.x, y: bounds.y + body.y });
+  }
+
+  /** 页面报来正画着的气泡或状态行（没有就是 null）。 */
+  private setNeed(rect: unknown, bubble: boolean): void {
+    const r = rect as Rect | null;
+    this.need = r && [r.x, r.y, r.width, r.height].every(Number.isFinite) ? { rect: { x: r.x, y: r.y, width: r.width, height: r.height }, bubble } : null;
+    this.makeRoom();
+  }
+
+  /** 从原处起，让正画着的气泡或状态行也露在屏幕里；没有要露的就回原处。拖着、走着时不动，停下来再让。 */
+  private makeRoom(): void {
+    if (!this.window || this.window.isDestroyed() || this.held || this.motion) return;
+    const bounds = this.window.getBounds();
+    const area = this.displayAt({ ...bounds, ...this.home }).workArea;
+    const at = keepIn(reach(area, bounds, this.need?.rect), this.home);
+    if (at.x !== bounds.x || at.y !== bounds.y) this.window.setPosition(at.x, at.y);
+  }
+
+  /** 把一次主动打断交给气泡；返回气泡是不是真的整个露在屏幕里了（没露出来的，调用方改走系统通知）。 */
+  async popup(event: unknown): Promise<boolean> {
+    this.send('paldock:pet:interrupt', event);
+    for (let waited = 0; waited < POPUP_WAIT_MS; waited += POPUP_POLL_MS) {
+      await new Promise((done) => setTimeout(done, POPUP_POLL_MS));
+      if (this.bubbleInView()) return true;
+    }
+    return false;
+  }
+
+  private bubbleInView(): boolean {
+    if (!this.window || !this.visible || !this.need?.bubble) return false;
+    const bounds = this.window.getBounds();
+    return inView(this.displayAt(bounds).workArea, bounds, this.need.rect);
   }
 
   private menu(): void {

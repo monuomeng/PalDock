@@ -53,6 +53,8 @@ interface Bridge {
     halt(): void;
     /** 要不要每秒 8 次收到光标位置（相对窗口左上角）。 */
     track(on: boolean): void;
+    /** 正画着的气泡（bubble）或状态行占窗口里的哪一块，没有就是 null：露不出来时主进程让窗口让一让。 */
+    room(rect: { x: number; y: number; width: number; height: number } | null, bubble: boolean): void;
     toggle(what: 'clickThrough' | 'hide'): void;
     onCursor(listener: (at: { x: number; y: number }) => void): () => void;
     onWalked(listener: () => void): () => void;

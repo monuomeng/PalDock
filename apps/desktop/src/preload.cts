@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('paldock', {
     fling: (vx: number, vy: number) => ipcRenderer.send('paldock:pet:fling', vx, vy),
     halt: () => ipcRenderer.send('paldock:pet:halt'),
     track: (on: boolean) => ipcRenderer.send('paldock:pet:track', on),
+    room: (rect: { x: number; y: number; width: number; height: number } | null, bubble: boolean) => ipcRenderer.send('paldock:pet:room', rect, bubble),
     toggle: (what: 'clickThrough' | 'hide') => ipcRenderer.send('paldock:pet:toggle', what),
     onCursor: (listener: Listener) => subscribe('paldock:pet:cursor', listener),
     onWalked: (listener: Listener) => subscribe('paldock:pet:walked', listener),

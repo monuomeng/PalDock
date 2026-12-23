@@ -139,17 +139,21 @@ function setFocus(minutes: number | null): void {
 
 /** 主动打断一次（P4-02）：桌宠开着走气泡（P4-04），否则弹系统通知；点开回到发起它的对话。 */
 function notify(raw: InterruptEvent): void {
-  // 服务那边的锁屏状态是异步收到的；这边已经知道锁屏了就按锁屏处理，不露正文
-  const event = locked && !raw.sensitive ? { ...raw, sensitive: true } : raw;
+  const event = hideWhenLocked(raw);
   const focused = !!window && !window.isDestroyed() && window.isVisible() && window.isFocused();
   if (!shouldNotify(focused)) return;
-  // 普通消息真的弹到眼前了（没锁屏）才回报给服务，算进每日上限（P5 第四片）；窗口在前台没弹的、没弹系统通知的（测试隐藏模式、不支持通知）不报
-  const shown = () => void (shouldReportShown(event) && host?.reportShown(event.matterKey));
-  // 点开的地址由这里算好，气泡和系统通知去同一个地方
-  if (pet?.visible) {
-    pet.send('paldock:pet:interrupt', { ...event, link: interruptLink(event) });
-    return shown();
-  }
+  if (!pet?.visible) return notifySystem(event);
+  // 点开的地址由这里算好，气泡和系统通知去同一个地方。气泡没露出来（页面没画、窗口挪不动）的不算弹到眼前，改走系统通知
+  void pet.popup({ ...event, link: interruptLink(event) }).then((seen) => (seen ? reportShown(event) : notifySystem(hideWhenLocked(raw))));
+}
+
+/** 服务那边的锁屏状态是异步收到的；这边已经知道锁屏了就按锁屏处理，不露正文。 */
+const hideWhenLocked = (event: InterruptEvent): InterruptEvent => (locked && !event.sensitive ? { ...event, sensitive: true } : event);
+
+/** 普通消息真的弹到眼前了（没锁屏）才回报给服务，算进每日上限（P5 第四片）；窗口在前台没弹的、没弹系统通知的（测试隐藏模式、不支持通知）不报。 */
+const reportShown = (event: InterruptEvent) => void (shouldReportShown(event) && host?.reportShown(event.matterKey));
+
+function notifySystem(event: InterruptEvent): void {
   if (tests.hidden || !Notification.isSupported()) return;
   const notification = new Notification(notificationOf(event));
   notification.on('click', () => {
@@ -157,7 +161,7 @@ function notify(raw: InterruptEvent): void {
   });
   surfaced('notification');
   notification.show();
-  shown();
+  reportShown(event);
 }
 
 /** 桌宠页面反复崩溃、已自动关掉（P4-22）：发一条系统通知，点开到设置页；不支持通知时只留日志。 */

@@ -95,6 +95,21 @@ export function bodyRect(size: { width: number; height: number }): { x: number; 
   return { x: Math.round((size.width - side) / 2), y: size.height - BODY_BOTTOM - side, width: side, height: side };
 }
 
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** 窗口左上角能去的范围。 */
+export interface Reach {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
 export interface DisplayArea {
   id: number;
   workArea: { x: number; y: number; width: number; height: number };
@@ -113,36 +128,37 @@ export function placePet(settings: Pick<PetSettings, 'positions'>, displays: Dis
   return { x: a.x + a.width - size.width - 24, y: a.y + a.height - size.height - 12, displayId: primary.id };
 }
 
-/** 窗口至少有一半留在工作区里，免得拖出屏幕找不回来。 */
-export function clampTo(area: DisplayArea['workArea'], pos: { x: number; y: number }, size: { width: number; height: number }): { x: number; y: number } {
-  const halfW = size.width / 2;
-  const halfH = size.height / 2;
-  return {
-    x: Math.round(Math.min(Math.max(pos.x, area.x - halfW), area.x + area.width - halfW)),
-    y: Math.round(Math.min(Math.max(pos.y, area.y - halfH), area.y + area.height - halfH)),
-  };
+/**
+ * 窗口能去的范围：身体整个留在工作区里，上面放气泡的透明部分可以出界。拖动松手、启动摆放、走动、甩出去都用它（各用各的就会跳）。
+ * need：正画着的气泡或状态行（窗口内坐标），给了就连它一起留在工作区里。
+ */
+export function reach(area: DisplayArea['workArea'], size: { width: number; height: number }, need?: Rect | null): Reach {
+  const body = bodyRect(size);
+  const all = need ? [body, need] : [body];
+  const minX = area.x - Math.min(...all.map((r) => r.x));
+  const minY = area.y - Math.min(...all.map((r) => r.y));
+  const maxX = area.x + area.width - Math.max(...all.map((r) => r.x + r.width));
+  const maxY = area.y + area.height - Math.max(...all.map((r) => r.y + r.height));
+  return { minX, maxX: Math.max(minX, maxX), minY, maxY: Math.max(minY, maxY) };
 }
 
-/**
- * 身体整个留在工作区里（P5 第五片）：窗口上面放气泡的透明部分可以出界。拖完松手和启动摆放都用它；
- * 只留一半窗口的 clampTo 会让贴在窗口底部的身体整个落到屏幕下面，下次启动还在那儿。
- */
-export function clampBody(area: DisplayArea['workArea'], pos: { x: number; y: number }, size: { width: number; height: number }): { x: number; y: number } {
-  const body = bodyRect(size);
-  const fit = (at: number, start: number, length: number, offset: number, extent: number) => Math.round(Math.min(Math.max(at, start - offset), start + length - offset - extent));
-  return { x: fit(pos.x, area.x, area.width, body.x, body.width), y: fit(pos.y, area.y, area.height, body.y, body.height) };
-}
+/** 夹进范围。 */
+export const keepIn = (range: Reach, pos: { x: number; y: number }): { x: number; y: number } => ({
+  x: Math.round(Math.min(Math.max(pos.x, range.minX), range.maxX)),
+  y: Math.round(Math.min(Math.max(pos.y, range.minY), range.maxY)),
+});
+
+/** 身体整个留在工作区里（P5 第五片）。 */
+export const clampBody = (area: DisplayArea['workArea'], pos: { x: number; y: number }, size: { width: number; height: number }) => keepIn(reach(area, size), pos);
+
+/** 窗口里的这一块（气泡）此刻整个在工作区里、看得见。 */
+export const inView = (area: DisplayArea['workArea'], pos: { x: number; y: number }, r: Rect): boolean =>
+  pos.x + r.x >= area.x && pos.y + r.y >= area.y && pos.x + r.x + r.width <= area.x + area.width && pos.y + r.y + r.height <= area.y + area.height;
 
 /** 拖动结束：记下这块屏上的位置（只保留最近 8 块屏，防止无限长）。 */
 export function rememberPosition(positions: PetSettings['positions'], displayId: number, pos: { x: number; y: number }): PetSettings['positions'] {
   const rest = Object.entries(positions).filter(([id]) => id !== String(displayId));
   return Object.fromEntries([...rest.slice(-7), [String(displayId), { x: Math.round(pos.x), y: Math.round(pos.y) }]]);
-}
-
-
-/** 桌宠窗口所在显示器的工作区里，窗口能去的范围（整个窗口留在工作区内）。走动和甩出去都夹在这里面。 */
-export function travelBounds(area: DisplayArea['workArea'], size: { width: number; height: number }): { minX: number; maxX: number; minY: number; maxY: number } {
-  return { minX: area.x, maxX: Math.max(area.x, area.x + area.width - size.width), minY: area.y, maxY: Math.max(area.y, area.y + area.height - size.height) };
 }
 
 export interface Fling {
@@ -157,7 +173,7 @@ export interface Fling {
  * 甩出去（P4-22）：按松手时的速度滑行，摩擦减速，碰到工作区边缘反弹（损失一半速度）。
  * 返回每一帧的位置和最大的一次撞击速度（页面据此决定要不要晕）。纯函数，帧间隔固定 16 毫秒，最多 2 秒。
  */
-export function simulateFling(start: Fling, bounds: ReturnType<typeof travelBounds>): { frames: { x: number; y: number }[]; impact: number } {
+export function simulateFling(start: Fling, bounds: Reach): { frames: { x: number; y: number }[]; impact: number } {
   const DT = 16;
   const FRICTION = 0.93;
   const clampSpeed = (v: number) => Math.max(-4, Math.min(4, v));
@@ -189,7 +205,7 @@ export function simulateFling(start: Fling, bounds: ReturnType<typeof travelBoun
 }
 
 /** 走动（P4-22）：从 from 走到 to（夹在范围内），每帧最多 speed 像素；返回各帧横坐标。 */
-export function walkFrames(from: number, to: number, bounds: Pick<ReturnType<typeof travelBounds>, 'minX' | 'maxX'>, speed = 3): number[] {
+export function walkFrames(from: number, to: number, bounds: Pick<Reach, 'minX' | 'maxX'>, speed = 3): number[] {
   const target = Math.round(Math.min(Math.max(to, bounds.minX), bounds.maxX));
   const frames: number[] = [];
   let x = from;

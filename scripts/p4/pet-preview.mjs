@@ -135,7 +135,7 @@ for (const [pose, data] of Object.entries(STATES)) {
       status: async () => ({ state: 'connected', interruptedRuns: 0 }),
       onEvent: (l) => (window.__events.push(l), () => {}), onEphemeral: noop, onStatus: noop, onNavigate: noop,
       pet: {
-        hit() {}, move() {}, moved() {}, menu() {}, open() {}, walk() {}, fling() {}, halt() {}, track() {}, toggle() {},
+        hit() {}, move() {}, moved() {}, menu() {}, open() {}, walk() {}, fling() {}, halt() {}, track() {}, room() {}, toggle() {},
         onSettings: (l) => (setTimeout(() => l(view), 0), () => {}),
         onInterrupt: (l) => (d.interrupt && setTimeout(() => l(d.interrupt), 300), () => {}), onSummon: noop, onCursor: noop, onWalked: noop, onLanded: noop,
       },
@@ -215,7 +215,7 @@ await gaitPage.addInitScript(() => {
     request: async (name) => ({ ok: true, value: { 'attention.list': [], 'task.list': [], 'chat.overview': [], 'focus.get': { active: false } }[name] ?? null }),
     status: async () => ({ state: 'connected', interruptedRuns: 0 }),
     onEvent: noop, onEphemeral: noop, onStatus: noop, onNavigate: noop,
-    pet: { hit() {}, move() {}, moved() {}, menu() {}, open() {}, walk() {}, fling() {}, halt() {}, track() {}, toggle() {}, onSettings: noop, onInterrupt: noop, onSummon: noop, onCursor: noop, onWalked: noop, onLanded: noop },
+    pet: { hit() {}, move() {}, moved() {}, menu() {}, open() {}, walk() {}, fling() {}, halt() {}, track() {}, room() {}, toggle() {}, onSettings: noop, onInterrupt: noop, onSummon: noop, onCursor: noop, onWalked: noop, onLanded: noop },
   };
   document.documentElement.style.background = '#9fb3c8';
 });

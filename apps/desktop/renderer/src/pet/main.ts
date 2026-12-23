@@ -318,7 +318,8 @@ function fidget(name: keyof typeof FIDGET_MS): void {
 function startWalk(): void {
   // availLeft 是 Chromium 的扩展；主进程还会再夹一次工作区，这里粗算就行
   const left = (screen as Screen & { availLeft?: number }).availLeft ?? 0;
-  const room = { left: window.screenX - left, right: left + screen.availWidth - (window.screenX + window.outerWidth) };
+  const body = pet.getBoundingClientRect();
+  const room = { left: window.screenX + body.left - left, right: left + screen.availWidth - (window.screenX + body.right) };
   const dx = walkDistance(Math.random, room);
   nextWalkAt = Date.now() + nextWalkMs(Math.random);
   if (dx === 0) return;
@@ -491,6 +492,16 @@ function openBubble(ms?: number): void {
   showStatus();
   scheduleCollapse(ms ?? bubbleDwell());
 }
+
+/** 气泡、状态行画在身体上方：把正画着的那一块报给主进程，桌宠贴着屏幕边时窗口让一让，露得出来。 */
+function reportRoom(): void {
+  const el = !bubble.hidden ? bubble : !statusEl.hidden ? statusEl : null;
+  const r = el?.getBoundingClientRect();
+  bridge().pet.room(r ? { x: Math.floor(r.left), y: Math.floor(r.top), width: Math.ceil(r.width), height: Math.ceil(r.height) } : null, el === bubble);
+}
+const roomWatch = new ResizeObserver(reportRoom);
+roomWatch.observe(bubble);
+roomWatch.observe(statusEl);
 
 /** 收起（×、「晚点说」、Esc、点别处、超时）：草稿留在输入框里；打断过的事项、审批还在原处等着，再点桌宠还能接着处理。 */
 /** auto：没人碰、到时间自己收的（这时到点提醒还举着「等你」，你没看到）。 */
@@ -848,6 +859,7 @@ function applyView(next: PetView): void {
   syncHoverButtons();
   tick();
   showFace();
+  reportRoom();
 }
 
 // 步态周期只在 idle.ts 里定，CSS 从这里拿
