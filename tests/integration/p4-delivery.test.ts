@@ -200,4 +200,15 @@ describe('提醒投递与免打扰', () => {
     expect(delivery.end().lastSummary).toContain('期间没有需要你知道的事');
     expect(() => delivery.set({ minutes: 25 * 60, mode: 'silent', exceptions: [] })).toThrow('最长 24 小时');
   });
+
+  it('恢复记录借用的那一行（P6-02）不进免打扰结束的摘要', async () => {
+    const { delivery, advance } = await setup();
+    delivery.set({ minutes: 60, mode: 'silent', exceptions: [] });
+    advance(60_000);
+    store.restores.record({ lastRecordAt: null, todoIds: [], reminders: 0, cards: 0, messages: 0, steps: 0, plans: 0, processIds: [], processes: 0, approvals: 0, inspections: 0 });
+    // 就算被压住也算已解决，不列
+    store.focus.markHeld(store.focus.touchedSince('2000-01-01T00:00:00Z').find((d) => d.matterKey.startsWith('restore:'))!.matterKey);
+    delivery.end();
+    expect(delivery.view().lastSummary).toMatch(/结束。\n期间没有需要你知道的事。$/);
+  });
 });

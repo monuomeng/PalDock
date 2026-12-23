@@ -7,6 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import type { Card, ChannelAdapter, ChannelAddress, ChannelSink, CommandArgsOf, CommandName, CommandResultOf, PersistentEvent, RunStartRequest, RuntimeAdapter } from '@paldock/contracts';
 import { clearPersonalData, exportPersonalData, restoreNotice, voidAfterRestore } from '@paldock/application';
 import { LocalService, type ServiceOptions } from '@paldock/local-service';
@@ -305,6 +306,41 @@ describe('从备份恢复以后', () => {
     await call('run.recover', { subtaskId: ready.id, expectedVersion: ready.version, action: 'restart' });
     await until(() => runtime.prompts.some((p) => p.includes('做 ready')), '点了才叫起来');
     expect(runtime.prompts).toHaveLength(1);
+  });
+
+  it.each([
+    { swapped: false, name: '没换过：审批过期照常叫醒助手' },
+    { swapped: true, name: '换过：恢复前提的审批之后过期，记成没有启动，不叫醒助手、不开一轮' },
+  ])('$name', async ({ swapped }) => {
+    await bindFeishu();
+    const ids = await seed();
+    copyFileSync(db(), backup());
+    if (swapped) {
+      await start();
+      await quit();
+      putBack();
+      await start();
+      await quit();
+    }
+    // 过了有效期：从恢复以后往后拨，不改提出的时间
+    await withStore((s) => s.db.run(`UPDATE approvals SET expires_at = ? WHERE status = 'pending'`, new Date(Date.now() + 800).toISOString()));
+    await start();
+    const look = (sql: string, ...args: string[]) => {
+      const reader = new DatabaseSync(db(), { readOnly: true });
+      try {
+        return reader.prepare(sql).get(...args);
+      } finally {
+        reader.close();
+      }
+    };
+    await until(() => look(`SELECT 1 FROM approvals WHERE status = 'expired'`), '审批过期');
+    const woken = () => look(`SELECT 1 FROM wakes WHERE summary LIKE '%过期（自动拒绝）%'`);
+    if (swapped) {
+      await pause(1000);
+      quiet();
+      expect(woken()).toBeUndefined();
+    } else await until(woken, '照常叫醒');
+    expect(look(`SELECT status FROM hosted_processes WHERE id = ?`, ids.asking)).toEqual({ status: 'denied' });
   });
 
   it('在这里从头开始：新库是空的，没有卡片；接着正常重启也没有', async () => {

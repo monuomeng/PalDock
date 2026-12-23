@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { writeDurable } from '@paldock/platform';
@@ -26,7 +26,7 @@ afterEach(() => {
 
 const db = () => join(root, 'paldock.db');
 const bootOf = (s: Store) => s.db.get<{ user_version: number }>('PRAGMA user_version')!.user_version;
-const outside = () => (JSON.parse(readFileSync(guardFile, 'utf8')) as Record<string, { boot: number; previous: number | null; swapping: number | null; seq: number }>)[root]!;
+const outside = () => (JSON.parse(readFileSync(guardFile, 'utf8')) as Record<string, { boot: number; previous: number | null; swapping: number | null; seq: number }>)[process.platform === 'win32' ? root.toLowerCase() : root]!;
 const addEvent = (s: Store) => s.recordRecovery({ kind: 'wake', targetId: 'x', outcome: '测试', detail: null });
 
 class PowerCut extends Error {}
@@ -99,6 +99,20 @@ describe('同一份库接着用', () => {
       await boot({ write: cutAt(n) }).catch((error: unknown) => expect(error).toBeInstanceOf(PowerCut));
       expect(await boot()).toBe(false);
     }
+  });
+
+  it('同一个目录换一种写法（末尾带斜杠、绕一下；Windows 上大小写）：还是同一条记录，忘掉也认得', async () => {
+    await first();
+    const other = `${root}/../${basename(root)}/`;
+    for (const path of [other, ...(process.platform === 'win32' ? [root.toUpperCase()] : [])]) {
+      store = await openStore(root);
+      new RestoreGuard(store, guardFile, path, () => {}).begin();
+      store.close();
+      store = undefined;
+      expect(Object.keys(JSON.parse(readFileSync(guardFile, 'utf8')))).toHaveLength(1);
+    }
+    RestoreGuard.forget(guardFile, other);
+    expect(JSON.parse(readFileSync(guardFile, 'utf8'))).toEqual({});
   });
 
   it('强行结束：外面记的比库里旧，不当成换过', async () => {

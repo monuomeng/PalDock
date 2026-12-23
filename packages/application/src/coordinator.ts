@@ -22,6 +22,7 @@ import {
   type WakeRecord,
 } from '@paldock/contracts';
 import { memoryLayer, memoryLayerFromSent, MEMORY_LAYER_CLEARED, MEMORY_LAYER_MARKS, MEMORY_LAYER_UNREADABLE, withMemoryReplaced, effectivePreferences, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, STYLE_MARK, STYLE_RESET, styleParagraph, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
+import { beforeRestore } from './restore-cutoff.js';
 import { bodyForModel, handOverSaid, isOwnWords, openHandOvers, questionForModel, titleForModel } from './handover.js';
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
@@ -843,6 +844,8 @@ export class CoordinatorService {
         const approval = store.runs.getApproval(event.aggregateId);
         // 在对话里问过的：结果已经在对话里了，不再另外唤醒
         if (approval?.questionId) return undefined;
+        // 从备份恢复之前提的，过期了不为它开一轮（P6-02）；他自己拒绝的照常
+        if (event.payload.status === 'expired' && approval && beforeRestore(store, approval.requestedAt)) return undefined;
         const run = approval && store.runs.getRun(approval.runId);
         const node = run && this.nodeTitle(run.subtaskId);
         return node && at(node.taskId, `节点「${node.title}」的审批${event.payload.status === 'denied' ? '被拒绝' : '过期（自动拒绝）'}：${approval!.summary}`);

@@ -94,7 +94,8 @@ async function startService(work, dataRoot, log, onOutput) {
   await new Promise((done, fail) => {
     child.on('message', (m) => (m.type === 'ready' ? done() : m.type === 'fatal' ? fail(new Error(m.message)) : undefined));
     child.once('exit', (code) => fail(new Error(`服务退出了（${code}）`)));
-    child.send({ type: 'init', dataRoot, ipcPath, token });
+    // 带上认库的编号文件：每 5 分钟记一次（先把 -wal 并进主库），停多久算进 loopMaxMs，超过 100 毫秒的服务自己写日志
+    child.send({ type: 'init', dataRoot, ipcPath, token, restoreGuardPath: join(work, 'user-data', 'restore-guard.json') });
   });
   const client = new IpcClient(() => {});
   await client.connect(ipcPath, token);
