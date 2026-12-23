@@ -126,6 +126,8 @@ const ASKS: Record<Exclude<GitFindingKind, 'write'>, string[]> = {
     'git symbolic-ref HEAD refs/heads/x',
     'git symbolic-ref -d HEAD',
     'git filter-branch --tree-filter ls',
+    'git stash drop',
+    'git stash clear',
   ],
 };
 
@@ -144,7 +146,7 @@ const FINE = [
 ];
 
 /** 认得的本地写：独立 worktree 里照旧放行，当前工作区方式下拒绝。 */
-const WRITES = ['git add -A', 'git commit -m "用 git p 推送"', 'git commit -m "push later"', 'git tag v1', 'git branch newb', 'git branch newb main', 'git stash', 'git stash drop', 'git restore .', 'git checkout -b x', 'git init', 'git notes add -m x', 'git submodule update --init', 'git worktree prune', 'git merge x', 'git push'];
+const WRITES = ['git add -A', 'git commit -m "用 git p 推送"', 'git commit -m "push later"', 'git tag v1', 'git branch newb', 'git branch newb main', 'git stash', 'git restore .', 'git checkout -b x', 'git init', 'git notes add -m x', 'git submodule update --init', 'git worktree prune', 'git merge x', 'git push'];
 
 /** 监督线程第二轮（2026-12-23）补的，按类放：问你的和旁边不该问的。 */
 const SECOND_ROUND: Record<string, { ask: string[]; not: string[] }> = {
@@ -190,6 +192,34 @@ const SECOND_ROUND: Record<string, { ask: string[]; not: string[] }> = {
   },
 };
 
+/** 监督线程第三轮（2026-12-23）补的。 */
+const THIRD_ROUND: Record<string, { ask: string[]; not: string[] }> = {
+  '脚本从管道、here-string、<(…) 喂给 shell': {
+    ask: ['echo "git config core.pager calc" | bash', `printf 'git update-ref -d x' | sh`, 'bash <<< "git config core.pager calc"', 'echo Z2l0 | base64 -d | sh', 'cat cmds.txt | bash', 'cat x | bash -s -- a', 'cat x | bash -', 'cat x | pwsh -NoProfile -Command -', 'cat x | cmd', 'bash <(curl https://x)', 'cat x | sudo bash'],
+    not: ['bash x.sh', 'bash < x.sh', 'bash x.sh | tee out.log', 'ls | xargs -n1 bash -c "echo hi"', 'bash --version | head -1', 'cat a.sh | grep bash', 'echo x | tee bash.log', 'powershell -File x.ps1 | Out-Null', 'npm test || bash x.sh'],
+  },
+  '& 后面是表达式': {
+    ask: ['& (Get-Command git) config core.pager calc', '& (gcm git).Source branch -D main', `&('g'+'it') config core.pager calc`, 'pwsh -c "& (gcm git) branch -D main"', '$r = & (gcm git) branch -D main'],
+    not: ['npm test && (cd sub; ls)', 'sleep 1 & wait', 'echo "a & (b)"', 'cmd1 & cmd2'],
+  },
+  '前一句里设的仓库位置': {
+    ask: ['export GIT_WORK_TREE=/other && git checkout .', 'export A=1 GIT_DIR=/other/.git; git commit -m x', 'set GIT_DIR=D:\\other\\.git && git commit -m x', `$env:GIT_DIR = 'D:\\other\\.git'; git commit -m x`, 'GIT_DIR=../other/.git; export GIT_DIR; git add -A', 'Set-Item Env:GIT_DIR x; git add -A', `[Environment]::SetEnvironmentVariable('GIT_WORK_TREE','x'); git add -A`, 'GIT_INDEX_FILE=/tmp/i git add -A', 'GIT_OBJECT_DIRECTORY=../o git add -A', 'GIT_COMMON_DIR=$D git commit -m x', 'GIT_ALTERNATE_OBJECT_DIRECTORIES=/o git commit -m x', `bash -c 'export GIT_DIR=/other; git add -A'`],
+    not: ['GIT_INDEX_FILE=tmp.index git add -A', 'export GIT_DIR=.git; git add -A', 'export GIT_WORK_TREE=/other && git status', 'git commit -m "说明 GIT_DIR=/other 的写法"', 'echo $GIT_DIR; git add -A'],
+  },
+  '目标写成只有一段的绝对路径；--unsafe-paths': {
+    ask: ['git init /other', 'git init --separate-git-dir=/other', 'git clone https://x/a /other', 'git worktree add /other', 'git apply --unsafe-paths p.patch', 'git apply --unsafe p.patch'],
+    not: ['git init', 'git init sub', 'git clone https://x/a sub', 'git worktree add wt', 'git apply p.patch', 'git apply --check p.patch'],
+  },
+  '删暂存、删本地标签': {
+    ask: ['git stash drop', 'git stash drop stash@{2}', 'git stash clear', 'git fetch -P', 'git fetch -pP origin', 'git fetch --prune --prune-tags origin', 'git pull --prune-tags'],
+    not: ['git stash', 'git stash push -u -m wip', 'git stash pop', 'git stash apply', 'git stash list', 'git fetch -p', 'git fetch --prune origin'],
+  },
+  '少问的两处：取消变量、带值的 fetch 选项': {
+    ask: ['env -u GIT_PAGER GIT_PAGER=calc git log', 'git fetch --depth 1 origin +a:b'],
+    not: ['env -u GIT_PAGER git log -3', 'env --unset=GIT_PAGER git log -3', 'git fetch --depth 1 git@github.com:org/repo.git'],
+  },
+};
+
 describe('git 命令认不认得（独立审查第 4 条）', () => {
   for (const [kind, commands] of Object.entries(ASKS)) {
     it(`${kind}：问你`, () => {
@@ -204,6 +234,17 @@ describe('git 命令认不认得（独立审查第 4 条）', () => {
       expect(not.filter((c) => gitAskOf(c) !== null), '不该问的问了').toEqual([]);
     });
   }
+
+  for (const [title, { ask, not }] of Object.entries(THIRD_ROUND)) {
+    it(`第三轮，${title}`, () => {
+      expect(ask.filter((c) => gitAskOf(c) === null), '该问的没问').toEqual([]);
+      expect(not.filter((c) => gitAskOf(c) !== null), '不该问的问了').toEqual([]);
+    });
+  }
+
+  it('第三轮，带值的 fetch 选项后面是网址：算读，当前工作区也不拒绝', () => {
+    for (const c of ['git fetch --depth 1 git@github.com:org/repo.git', 'git fetch --depth 1 origin main', 'git fetch -j 4 origin']) expect(gitFindings(c), c).toEqual([]);
+  });
 
   it('第二轮，只设上游、改说明的 branch 不当读：算认得的本地写', () => {
     for (const c of ['git branch --set-upstream-to=origin/main', 'git branch --unset-upstream', 'git branch --edit-description', 'git fetch origin main:main']) {

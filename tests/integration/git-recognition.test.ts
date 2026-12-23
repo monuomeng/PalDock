@@ -102,6 +102,19 @@ describe('git 认不得的一律问你（独立审查第 4 条）', () => {
     for (const c of [...forced, 'git fetch . a:main']) expect(await h.handling(run, command(c, run.request.cwd)), c).toBe(DENY);
   });
 
+  it('第三轮：删暂存、前一句设到别处的仓库、管道喂给 shell 的脚本：独立 worktree 问你；前两种当前工作区拒绝', async () => {
+    const writes = ['git stash clear', 'export GIT_WORK_TREE=/other && git checkout .', 'git init /other'];
+    const hidden = ['cat cmds.txt | bash', '& (gcm git) config core.pager calc'];
+    h = await harness('worktree');
+    let run = await h.roundOf('work', 'developer', 'claude');
+    for (const c of [...writes, ...hidden]) expect(await h.handling(run, command(c, run.request.cwd)), c).toBe(ASK);
+    await h.close();
+    h = await harness('current');
+    run = await h.roundOf('work', 'developer', 'claude');
+    for (const c of writes) expect(await h.handling(run, command(c, run.request.cwd)), c).toBe(DENY);
+    for (const c of hidden) expect(await h.handling(run, command(c, run.request.cwd)), c).toBe(ASK);
+  });
+
   it('真实跑过的 19 条和 41 条日常命令：这条规则一条也不多问（套上 powershell、pwsh 外壳也一样）', async () => {
     const commands = [...realCommands(), ...daily];
     expect(commands.length).toBe(60);

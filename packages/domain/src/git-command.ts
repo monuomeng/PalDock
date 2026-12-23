@@ -61,13 +61,16 @@ const listsRefs: ReadCheck = (args) => {
 };
 
 /** fetch、pull 里带冒号的引用规格（第一个词是远端，网址里的冒号不算），会改本地的分支、标签。 */
+const FETCH_VALUE = new Set(['--depth', '--deepen', '--shallow-since', '--shallow-exclude', '--negotiation-tip', '--filter', '--jobs', '-j', '--server-option', '-o']);
 const refspecs = (args: readonly string[]) => [
-  ...operands(args).slice(1).filter((a) => a.includes(':') && !a.includes('://')),
+  ...operands(args.filter((_, i) => !FETCH_VALUE.has(args[i - 1] ?? ''))).slice(1).filter((a) => a.includes(':') && !a.includes('://')),
   ...options(args).filter((a) => /^--refmap=.*:/.test(a)).map((a) => a.slice('--refmap='.length)),
 ];
 const forcedFetch: ReadCheck = (args) => {
   const specs = refspecs(args);
   if (specs.some((s) => s.startsWith('+'))) return true;
+  // --prune-tags 会删远端没有的本地标签；--prune 只清远端跟踪分支，不算
+  if (options(args).some((a) => /^-[a-zA-Z]*P/.test(a) || (a.startsWith('--prune-') && abbreviates(a, '--prune-tags')))) return true;
   const force = options(args).some((a) => /^-[a-zA-Z]*[fu]/.test(a) || abbreviates(a, '--force', '--update-head-ok'));
   return force && (specs.length > 0 || options(args).some((a) => /^-[a-zA-Z]*t/.test(a) || abbreviates(a, '--tags')));
 };
@@ -81,6 +84,8 @@ const FORCES_REFS: Record<string, ReadCheck> = {
   worktree: (args) => args[0] === 'add' && options(args).some((a) => /^-[a-zA-Z]*B/.test(a)),
   fetch: forcedFetch,
   pull: forcedFetch,
+  // 暂存是主目录和各个副本共用的，删了找不回来
+  stash: sub('drop clear', false),
   'update-ref': always,
   'symbolic-ref': always,
   'filter-branch': always,
@@ -189,7 +194,7 @@ const CONFIG_ENV = assigns(CONFIG_NAME, String.raw`["']?(?:\/dev\/null|nul)\b`);
 /** 空的、cat、true、: 不算（GIT_PAGER=cat、GIT_EDITOR=true 是常见写法）。 */
 const PROGRAM_ENV = assigns(PROGRAM_NAME, String.raw`(?:(?:"\s*"|'\s*'|["']?(?:cat|true|:)["']?)["')]*)?(?:[\s;&|]|$)`);
 /** 名字出现了，但不是「名字=」也不是取它的值：Set-Item Env:GIT_SSH_COMMAND、SetEnvironmentVariable('GIT_…')、setx GIT_… 都是在设它。 */
-const NAMED_ENV = new RegExp(String.raw`(?<!\$|\$\{|%|\$env:|\$\{env:)\b(${CONFIG_NAME}|${PROGRAM_NAME})\b(?!["']?=)`, 'gi');
+const NAMED_ENV = new RegExp(String.raw`(?<!\benv\s[^;&|\n]*(?:-u\s*|--unset[= ]))(?<!\$|\$\{|%|\$env:|\$\{env:)\b(${CONFIG_NAME}|${PROGRAM_NAME})\b(?!["']?=)`, 'gi');
 /** 只是搜、打印、取消这些名字，或者当测试名传的程序：都设不了它。 */
 const NAMES_ONLY = new Set([
   'rg', 'grep', 'egrep', 'fgrep', 'findstr', 'select-string', 'sls', 'echo', 'write-output', 'write-host', 'printenv', 'unset', 'sed', 'awk', 'cat', 'git', 'gh', 'npm', 'pnpm', 'yarn', 'vitest',
@@ -216,8 +221,8 @@ const AFTER_VALUE = /^(?:[-+*/%]?=|\+\+|--|[-+*/%?,]|in|-(?:[ic]?(?:eq|ne|gt|lt|
 /** 替换出来的东西当命令运行：$(echo git) push、`echo git` push。if ($(…)) 这类条件不算。 */
 const SUBSTITUTED_COMMAND = /(?:^|[;&|\n{]|\b(?:do|then|else)\s|(?<!\b(?:if|elseif|while|until|switch|foreach|for)\s*)\()\s*(?:"?\$\((?!\()|`(?=\S))/i;
 
-/** 用 & 或 . 运行一个变量（& $c、. $c）：文件名写明的（. $HOME/.profile）不算。 */
-const INVOKES_VARIABLE = /(?:^|[;|\n({=]|&&)\s*(?:&(?!&)\s*|\.\s+)["']?(\$\{?[\w:]+\}?)(?=["'\s;&|)}]|$)/;
+/** 用 & 或 . 运行一个变量或表达式（& $c、. $c、& (Get-Command git)）：文件名写明的（. $HOME/.profile）不算。 */
+const INVOKES_VARIABLE = /(?:^|[;|\n({=]|&&)\s*(?:&(?!&)\s*|\.\s+)(?:["']?(\$\{?[\w:]+\}?)(?=["'\s;&|)}]|$)|\()/;
 
 /** eval、iex 的参数里有替换：eval $(cat x)、iex (irm x)。 */
 const EVALUATES = /(?:^|[;&|\n({]|\b(?:do|then|else|builtin|command)\s)\s*(?:eval\s[^;&|\n]*?(?:\$\(|`)|(?:iex|invoke-expression)\s[^;&|\n]*?(?:\$?\(|`))/i;
@@ -237,11 +242,20 @@ function variableProgram(call: ProgramCall, assigned: ReadonlySet<string>): stri
 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'cmd', 'powershell', 'pwsh']);
 const SCRIPT_OPTION = /^(?:-[a-z]*c|\/[ck]|-command)$/i;
+/** 没给脚本的 shell，脚本从管道、here-string、<(…) 来。bash x.sh、bash < x.sh 是写明的边界，不算。 */
+function fedScript(args: readonly string[], piped: boolean): boolean {
+  if (args.some((a) => a.startsWith('<<<')) || args.at(-1) === '<') return true;
+  if (!piped || args.some((a) => /^(?:--version|--help|<.*)$/.test(a))) return false;
+  return args.every((a) => a.startsWith('-')) || args.some((a) => a === '-' || a === '-s');
+}
+
 /** 交给另一个 shell 的脚本整个是变量或替换；eval、iex 的参数里只要有展开就算，没有参数的（irm x | iex）也算。 */
-function hiddenScript({ program, args }: ProgramCall): string | null {
+function hiddenScript({ program, args }: ProgramCall, piped: boolean): string | null {
   if (['eval', 'iex', 'invoke-expression'].includes(program)) return args.length === 0 || args.some((a) => EXPANDS.test(a)) ? `${program} ${args.join(' ')}` : null;
-  const at = SHELLS.has(program) ? args.findIndex((a) => SCRIPT_OPTION.test(a)) + 1 : 0;
-  if (at === 0) return null;
+  if (!SHELLS.has(program)) return null;
+  const at = args.findIndex((a) => SCRIPT_OPTION.test(a)) + 1;
+  if (args[at] === '-') return `${program} -`;
+  if (at === 0) return fedScript(args, piped) ? `${program}（脚本从管道来）` : null;
   const script = args.slice(at).join(' ');
   return WHOLLY_EXPANDED.test(script) || SUBSTITUTED_COMMAND.test(script) || EVALUATES.test(script) || INVOKES_VARIABLE.test(script) ? `${program} ${script}` : null;
 }
@@ -249,9 +263,21 @@ function hiddenScript({ program, args }: ProgramCall): string | null {
 /** 仓库写在看不出或者在项目外的地方：变量，或者只有一段的绝对路径（/other）；两段以上的由碰项目外那条规则问。 */
 const ELSEWHERE = /[$`%]|^\/[^/]+\/?$/;
 
+/** 决定仓库、暂存区、对象库在哪的环境变量；值只有空的、不带 .. 的相对路径算在项目里。 */
+const REPOSITORY_NAME = 'GIT_(?:DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR)';
+const INSIDE_VALUE = /^(?![\\/~]|[a-z]:)(?!.*\.\.)[^$`%]*$/i;
+/** 整句里设这些变量的写法：命令前面、export、set、$env:名字 = 值，还有 Set-Item Env:、setx、SetEnvironmentVariable（这几种不看值）。 */
+const REPOSITORY_ENV = new RegExp(String.raw`(?:(?:^|[;&|\n({"']|\b(?:export|set|env|declare|typeset|local|readonly|do|then|else)\s)\s*(?:-\w+\s+)*(?:\w+=\S*\s+)*|\$\{?env:)${REPOSITORY_NAME}\}?\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s;&|"']*))`, 'gi');
+const REPOSITORY_NAMED = new RegExp(String.raw`(?:\b(?:set|new)-\w+\s[^;&|\n]*\benv:[\\/]?|\bSetEnvironmentVariable\(\s*["']|\bsetx\s+["']?)${REPOSITORY_NAME}\b`, 'i');
+const movesRepository = (command: string): boolean =>
+  REPOSITORY_NAMED.test(command) || [...command.matchAll(REPOSITORY_ENV)].some((m) => !INSIDE_VALUE.test(m[1] ?? m[2] ?? m[3] ?? ''));
+
+/** 新建仓库、副本的子命令：目标写成只有一段的绝对路径。 */
+const CREATES_AT = new Set(['init', 'clone', 'worktree']);
+
 /** 一次 git 调用：先看全局参数，再看子命令。 */
-function ofGit(args: readonly string[], env: readonly string[]): GitFinding | null {
-  let elsewhere = env.some((e) => /^GIT_(?:DIR|WORK_TREE)=/i.test(e) && ELSEWHERE.test(e.slice(e.indexOf('=') + 1)));
+function ofGit(args: readonly string[], env: readonly string[], moved: boolean): GitFinding | null {
+  let elsewhere = moved || env.some((e) => new RegExp(`^${REPOSITORY_NAME}=`, 'i').test(e) && !INSIDE_VALUE.test(e.slice(e.indexOf('=') + 1)));
   let i = 0;
   for (; i < args.length && args[i]!.startsWith('-'); i++) {
     const [name = '', inline] = args[i]!.startsWith('--') ? args[i]!.split(/=(.*)/s) : [args[i]!];
@@ -273,6 +299,8 @@ function ofGit(args: readonly string[], env: readonly string[]): GitFinding | nu
   if (runs) return { kind: 'unknown', what: `git ${verb} ${runs}` };
   const configured = verb === 'clone' ? cloneConfig(rest) : undefined;
   if (configured !== undefined) return { kind: 'config', what: `git clone -c ${configured}` };
+  if (CREATES_AT.has(verb) && rest.some((a) => /^(?:--separate-git-dir=)?\/[^/]+\/?$/.test(a))) return { kind: 'elsewhere', what: `git ${verb}` };
+  if (verb === 'apply' && rest.some((a) => abbreviates(a, '--unsafe-paths'))) return { kind: 'elsewhere', what: 'git apply --unsafe-paths' };
   if (Object.hasOwn(READS, verb) && READS[verb]!(rest)) return null;
   if (forcesRefs(verb, rest)) return { kind: 'refs', what: `git ${verb}` };
   if (!(LOCAL_WRITES.has(verb) || (verb === 'bisect' && BISECT_WRITES(rest))) || (verb === 'submodule' && rest.includes('foreach'))) return { kind: 'unknown', what: ['git', verb, ...(verb === 'submodule' ? ['foreach'] : [])].join(' ') };
@@ -288,21 +316,23 @@ export function gitFindings(command: string): GitFinding[] {
   const add = (finding: GitFinding | null) => {
     if (finding && !found.some((f) => f.kind === finding.kind && f.what === finding.what)) found.push(finding);
   };
+  const piped = /(?<!\|)\|(?!\|)/.test(command);
+  const moved = movesRepository(command);
   const calls = programsOf(command).filter((call) => !call.guessed);
   const assigned = new Set([...command.matchAll(/(?:^|[;&|\n({"']|\b(?:do|then|else|export)\s)\s*([A-Za-z_]\w*)=/g)].map((m) => m[1]!));
   for (const call of calls) {
-    const variable = variableProgram(call, assigned) ?? hiddenScript(call);
+    const variable = variableProgram(call, assigned) ?? hiddenScript(call, piped);
     if (variable) add({ kind: 'variable', what: variable });
-    if (call.program === 'git') add(ofGit(call.args, call.env));
+    if (call.program === 'git') add(ofGit(call.args, call.env, moved));
     else if (/^git-(?!bash|cmd|gui)[a-z]/.test(call.program)) {
       // 直接调 git-push 这种：没人这样写，改东西的一律问
-      const direct = ofGit([call.program.slice(4), ...call.args], call.env);
+      const direct = ofGit([call.program.slice(4), ...call.args], call.env, moved);
       add(direct && { kind: 'unknown', what: call.program });
     }
   }
   for (const reading of commandReadings(command)) {
     for (const [, a, b, c, list] of reading.matchAll(SCRIPT_CALL)) {
-      add(ofGit((a ?? b ?? c)?.trim().split(/\s+/).slice(1) ?? list!.split(',').map((w) => w.trim().replace(/^["']|["']$/g, '')).filter(Boolean), []));
+      add(ofGit((a ?? b ?? c)?.trim().split(/\s+/).slice(1) ?? list!.split(',').map((w) => w.trim().replace(/^["']|["']$/g, '')).filter(Boolean), [], moved));
     }
   }
   // 引号里的不看（脚本里的模板字符串），除非引号一开头就是替换："$(echo git)" push
@@ -310,7 +340,7 @@ export function gitFindings(command: string): GitFinding[] {
   if (SUBSTITUTED_COMMAND.test(bare) || EVALUATES.test(bare)) add({ kind: 'variable', what: '替换出来的命令名' });
   // 引号里的 & $5 是别的程序的文字（awk 'a && $5 …'）；引号里整个是变量的照看（. "$c"）
   const invoked = INVOKES_VARIABLE.exec(command.replace(/"(?!\$)(?:[^"\\]|\\.)*"|'[^']*'/g, '_'));
-  if (invoked) add({ kind: 'variable', what: invoked[1]! });
+  if (invoked) add({ kind: 'variable', what: invoked[1] ?? '& (…)' });
   const configured = CONFIG_ENV.exec(command);
   if (configured && !calls.some((call) => harmlessEnv(call.env))) add({ kind: 'config', what: (configured[1] ?? configured[2])! });
   const program = PROGRAM_ENV.exec(command);

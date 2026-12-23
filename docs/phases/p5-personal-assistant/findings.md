@@ -248,6 +248,8 @@
 - `git $G` 这种子命令是变量的，当前工作区方式下照 2026-12-18 定的拒绝，没有改成问。
 - 第二轮（监督审 9cf725c：201 句对抗漏认 34、208 句日常多问 4）补齐：长选项按「是危险选项的前缀」判；`checkout -B`、`switch -C`、`worktree add -B` 和带 `+`、`-f`、`-u` 的引用规格算强改引用，普通的 `源:目标` 算认得的本地写；`branch`、`config` 带不认得的选项不当读；`clone` 自己的 `-u`、`-c`、`--template` 和 `ext::` 这类地址问；`& $c`、`. $c`、`eval`、`iex` 的参数里有展开就问；让 git 另起程序的环境变量名出现、又不是「名字=无害值」的问（`Set-Item Env:`、`setx`、`SetEnvironmentVariable`）；`rebase -x` 问。放宽：`tag -a -m`、`GIT_PAGER= git log`、`bisect start` 这几步、十几个能枚举取值的显示和合并设置。
 - 第二轮自己探到的一处：项目外那条规则认绝对路径要两段以上，`GIT_WORK_TREE=/other git checkout .`、`git -C /other commit` 这种只有一段的以前直接放行，现在归「仓库在别处」问。别的命令（`touch /other`）仍是这个边界，没动。
+- 第三轮（监督线程又写 240 句）补齐：脚本从管道、here-string、`<(…)` 喂给没带脚本的 shell；`& (…)`；前一句里设的 `GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE` 等六个变量，值不是「不带 .. 的相对路径」的本地写都问；`init`、`clone`、`worktree add` 的目标是只有一段的绝对路径、`apply --unsafe-paths` 也问；`stash drop`、`stash clear`（暂存是主目录和各个副本共用的）和 `fetch -P`、`--prune-tags`（会删本地标签）归删引用。少问两处：`env -u GIT_PAGER git log`；`fetch --depth 1 <网址>` 不再把网址当成引用规格。
+- git 识别到第三轮收口，再有新写法记在这里。已知不认的：`bash x.sh`、`bash < x.sh`（脚本文件里的内容看不见）；`git notes prune`、`submodule deinit`、`checkout --orphan` 算普通本地写。
 - 接受会多问的：开头就是替换的（`$(npm bin)/eslint .`）、`git show -O`、把 `GIT_EDITOR` 这类名字当参数传给认不得的程序。
 - 候选，没改：`git help x`、`git x --help` 在 Windows 上会开浏览器，只读角色的 `git log --help` 也直接放行。
 
