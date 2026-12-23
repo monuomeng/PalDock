@@ -112,9 +112,12 @@ export function saysPastTime(raw: string, now: Date): boolean {
  */
 export function advancePassed(raw: string, now: Date): boolean {
   const text = raw.trim().replace(END_PUNCT, '');
-  const tail = parseTailAdvance(text);
+  // 「…，提前一天提醒我」：「提醒我」在句尾的，提前量在它前面（监督审 f71bda9 b）
+  const verb = /提醒我(?:一下|一声)?$/.exec(text);
+  const body = verb ? text.slice(0, verb.index) : text;
+  const tail = parseTailAdvance(body);
   if (!tail || captureTodo(text, now) !== 'ambiguous') return false;
-  const head = text.slice(0, tail.start);
+  const head = body.slice(0, tail.start) + (verb?.[0] ?? '');
   const plain = captureTodo(head, now);
   if (plain === null || plain === 'ambiguous' || plain.kind !== 'remind' || plain.at === null) return false;
   // 提前几分钟、几小时要那件事有钟点；没钟点的说不准不是这个原因
@@ -243,7 +246,11 @@ function tailForm(before: string, now: Date): RemindParts | 'ambiguous' | null {
   let rest = trimEdge(before);
   const advance = parseAdvance(rest);
   let advanceDays = 0;
+  let advanceMinutes = 0;
   if (advance && advance.end === rest.length) (advanceDays = advance.days), (rest = trimEdge(rest.slice(0, advance.start)));
+  // 「…开会，提前半小时提醒我」：提前几小时、几分钟要有分隔才认（监督审 f71bda9 b）；贴着的照原样记
+  const tail = advanceDays ? null : parseTailAdvance(rest);
+  if (tail) (advanceDays = tail.days), (advanceMinutes = tail.minutes), (rest = trimEdge(rest.slice(0, tail.start)));
   const { body, importance } = splitImportant(rest);
   rest = body.trim();
   const spans = whenSpans(rest, now);
@@ -251,7 +258,8 @@ function tailForm(before: string, now: Date): RemindParts | 'ambiguous' | null {
   if (edge.some((sp) => notADay(rest, sp))) return null;
   const inner = spans.filter((sp) => !edge.includes(sp) && !sp.bareDay);
   if (inner.length > 0 || edge.length > 1) return 'ambiguous';
-  return partsOf(cut(rest, edge[0]), edge[0], advanceDays, importance);
+  const parts = partsOf(cut(rest, edge[0]), edge[0], advanceDays, importance);
+  return parts && parts !== 'ambiguous' && advanceMinutes ? { ...parts, advanceMinutes } : parts;
 }
 
 function partsOf(title: string, span: WhenSpan | undefined, advanceDays: number, importance: 2 | 3): RemindParts | 'ambiguous' | null {

@@ -329,9 +329,9 @@ export function parseAdvance(text: string): { days: number; start: number; end: 
   return days >= 1 && days <= 30 ? { days, start: m.index, end: m.index + m[0].length } : null;
 }
 
-// 句尾的提前量（审 9cca468、第二次独立审查 B2）：最后一小句整个就是提前量才切。那一小句前面要有分隔（逗号、分号、空格、换行），
+// 句尾的提前量（审 9cca468、第二次独立审查 B2）：最后一小句整个就是提前量才切。那一小句前面要有分隔（逗号、分号、顿号、空格、换行；顿号见监督审 f71bda9），
 // 可带「记得 / 要 / 请」；没有分隔、贴在标题结尾的（「复诊提前一天」「把会议提前 2 小时」）不切，照原样记，回执另说一句
-const SEP = '[，,；;\\s]';
+const SEP = '[，,；;、\\s]';
 const ADVANCE_UNIT = `(?:提前\\s*(${N})\\s*天|前一天|提前\\s*(${N}|半)\\s*个?\\s*(?:小时|钟头)|提前\\s*(${N})\\s*分钟)`;
 const ADVANCE_CLAUSE = new RegExp(`${SEP}+(?:记得|要|请)?\\s*${ADVANCE_UNIT}[。！!]?$`);
 /** 提前量里会出现的字：数量、单位、「半 / 多 / 左右 / 点 / 一会儿」。 */
