@@ -107,6 +107,15 @@ body { font: 14px/1.6 var(--font); margin: 0; color: var(--fg); background: var(
 
 /* 页面区：状态条 + 内容 */
 .page { min-width: 0; height: 100vh; display: flex; flex-direction: column; }
+/* 恢复页：盖住整个窗口 */
+.recovery { position: fixed; inset: 0; z-index: 50; overflow: auto; padding: 24px; background: var(--canvas); display: grid; place-items: center; outline: none; }
+.recovery[hidden] { display: none; }
+.recovery-card { max-width: 640px; padding: 24px 28px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); overflow-wrap: anywhere; }
+.recovery-card h1 { margin: 0 0 12px; font-size: 20px; }
+.recovery-card p { margin: 0 0 10px; }
+.recovery-card ol { margin: 6px 0 12px; padding-left: 22px; }
+.recovery-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+
 /* 没有页头（v2.1 稿）：连接状态是图标栏底的小圆点；只有出问题时顶上才出一条细横幅（服务没连上、有执行器断线） */
 .statusbar { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; padding: 3px 16px; font-size: 12px; background: var(--warn-bg); color: var(--warn-fg); }
 .statusbar:has(#connection.ok):has(#executor-warning[hidden]) { display: none; }

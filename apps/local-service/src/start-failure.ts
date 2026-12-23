@@ -9,7 +9,11 @@ export function startFailure(error: unknown): { reason: FatalReason; exitCode: n
   if (error instanceof DataRootLockedError) return { reason: 'locked', exitCode: ServiceExitCode.locked };
   if (error instanceof NewerDataError) return { reason: 'newer_data', exitCode: ServiceExitCode.newerData };
   if (error instanceof UpgradeFailedError) return { reason: 'upgrade_failed', exitCode: ServiceExitCode.upgradeFailed };
-  if (error instanceof DataDamagedError) return { reason: 'damaged', exitCode: ServiceExitCode.damaged };
+  if (error instanceof DataDamagedError) {
+    if (error.kind === 'index') return { reason: 'index_damaged', exitCode: ServiceExitCode.indexDamaged };
+    if (error.kind === 'unchecked') return { reason: 'damage_suspected', exitCode: ServiceExitCode.damageSuspected };
+    return { reason: 'damaged', exitCode: ServiceExitCode.damaged };
+  }
   if (error instanceof DataMissingError) return { reason: 'data_missing', exitCode: ServiceExitCode.dataMissing };
   return { reason: 'error', exitCode: ServiceExitCode.error };
 }

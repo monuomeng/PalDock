@@ -70,6 +70,7 @@ export { ACTIVE_RUN_STATUSES, interruptActiveWork } from './recovery.js';
 export type { RunRepository } from './run-repository.js';
 export type { TaskRepository } from './task-repository.js';
 export { asDamage, DataDamagedError, DataMissingError, isDamage } from './open-check.js';
+export { repairData } from './repair.js';
 export { NewerDataError, UpgradeFailedError } from './upgrade-guard.js';
 
 export interface Store extends StorePort {

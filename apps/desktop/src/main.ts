@@ -1,17 +1,19 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Notification, powerMonitor, powerSaveBlocker, shell, type IpcMainInvokeEvent } from 'electron';
-import { COMMAND_NAMES, ErrorCode, type CommandName, type EphemeralEvent, type FocusView, type PersistentEvent, type RendererResult } from '@paldock/contracts';
+import { app, BaseWindow, BrowserWindow, dialog, globalShortcut, ipcMain, Notification, powerMonitor, powerSaveBlocker, shell, type IpcMainInvokeEvent } from 'electron';
+import { COMMAND_NAMES, ErrorCode, type CommandName, type DataRepair, type EphemeralEvent, type FocusView, type PersistentEvent, type RendererResult } from '@paldock/contracts';
 import { P2_DEFAULTS } from '@paldock/domain';
-import { dailyLog, IpcClient, NOT_SENT } from '@paldock/platform';
+import { dailyLog, IpcClient, LOCK_FILE, NOT_SENT } from '@paldock/platform';
 import { APP_ORIGIN, registerAppScheme, serveRenderer } from './app-protocol.js';
+import { readBootstrap, writeBootstrap } from './bootstrap.js';
 import { defaultDataRoot, installDirOf, rejectDataRoot } from './data-root.js';
 import { jobQuitDialog, LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWindowClose, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
 import { interruptLink, notificationOf, shouldNotify, shouldReportShown, type InterruptEvent } from './notifications.js';
 import { startPowerDiagnostics } from './power-diagnostics.js';
 import { watchPresence, type Presence } from './presence.js';
+import { recoveryView, rejectExistingRoot, repairStamp, startOverDialog, type RecoveryAction, type RecoveryView, type StopReason } from './recovery.js';
 import { ServiceHost, type HostStatus } from './service-host.js';
 import { PetWindow } from './pet-window.js';
 import { lockDown, secureWebPreferences } from './secure-window.js';
@@ -204,21 +206,110 @@ function showWindow(hash?: string): void {
   window!.focus();
 }
 
+const bootstrapPath = () => join(app.getPath('userData'), 'bootstrap.json');
+/** 环境变量指定的数据目录（开发、测试）：不读写 bootstrap.json，不在就建。 */
+const fixedRoot = process.env.PALDOCK_DATA_ROOT;
+
 /**
  * 数据根由用户选择（可选 D 盘）。userData 下只存一个指向数据根的 bootstrap.json；
  * 也可用环境变量 PALDOCK_DATA_ROOT 指定，便于开发和测试。
+ * mayCreate：文件夹不在时可以建。以前选好的不在了，多半是盘没接上或被挪走，不能悄悄建个空的。
  */
-async function resolveDataRoot(): Promise<string | undefined> {
-  if (process.env.PALDOCK_DATA_ROOT) return process.env.PALDOCK_DATA_ROOT;
-  const pointer = join(app.getPath('userData'), 'bootstrap.json');
+async function resolveDataRoot(): Promise<{ path: string; mayCreate: boolean } | undefined> {
+  if (fixedRoot) return { path: fixedRoot, mayCreate: true };
+  const known = readBootstrap(bootstrapPath());
+  if (known) return { path: known.dataRoot, mayCreate: false };
+  const chosen = await pickDataRoot();
+  if (!chosen) return undefined;
+  writeBootstrap(bootstrapPath(), { dataRoot: chosen });
+  return { path: chosen, mayCreate: true };
+}
+
+/** 记下这个目录成功打开过：以后库不见了就停下来说，不新建空的。写不进去只记日志，不挡这次使用。 */
+function rememberOpened(): void {
+  if (fixedRoot || readBootstrap(bootstrapPath())?.opened) return;
   try {
-    return (JSON.parse(readFileSync(pointer, 'utf8')) as { dataRoot: string }).dataRoot;
-  } catch {
-    const chosen = await pickDataRoot();
-    if (!chosen) return undefined;
-    mkdirSync(dirname(pointer), { recursive: true });
-    writeFileSync(pointer, JSON.stringify({ dataRoot: chosen }));
-    return chosen;
+    writeBootstrap(bootstrapPath(), { dataRoot: dataRoot!, opened: true });
+  } catch (error) {
+    desktopLog(`bootstrap.json not updated: ${(error as Error).message}`);
+  }
+}
+
+/** 起服务。恢复页上点的每一步最后都回到这里。 */
+function startData({ mayCreate = false, repair }: { mayCreate?: boolean; repair?: DataRepair } = {}): void {
+  const root = dataRoot!;
+  if (!existsSync(root)) {
+    try {
+      if (!mayCreate) throw new Error('not there');
+      mkdirSync(root, { recursive: true });
+    } catch (error) {
+      desktopLog(`data folder unavailable: ${(error as Error).message}`);
+      return stopped('folder_missing');
+    }
+  }
+  desktopFile = dailyLog(join(root, 'logs'), 'desktop');
+  const openedBefore = !fixedRoot && readBootstrap(bootstrapPath())?.opened === true;
+  host = new ServiceHost(root, (status) => void onHostStatus(status).catch(() => {}), onJobs, { openedBefore, repair });
+  if (presence) host.setPresence({ ...presence, busy });
+  host.start();
+}
+
+/** 恢复页现在给的；没停下时没有。 */
+let recovery: RecoveryView | undefined;
+
+/** 停下了：主窗口换成恢复页。窗口没开着（开机自动启动、收在托盘）时发一条系统通知，不硬弹窗口。 */
+function stopped(reason: StopReason, message?: string): void {
+  recovery = recoveryView(reason, { dataRoot: dataRoot!, message, fixedRoot: !!fixedRoot });
+  desktopLog(`service stopped: ${reason}`);
+  publishStatus({ state: 'stopped', reason, message, recovery });
+  refreshTray();
+  if (!recovery || tests.hidden || (window && !window.isDestroyed() && window.isVisible()) || !Notification.isSupported()) return;
+  const notification = new Notification({ title: 'PalDock 停下了', body: `${recovery.title}，点开看看怎么办。` });
+  notification.on('click', () => showWindow());
+  surfaced('notification');
+  notification.show();
+}
+
+/** 换了一份数据：页面里还是旧数据的内容，连上以后整页重新载入。 */
+let reloadOnConnect = false;
+
+/** 恢复页上的按钮。只认现在页面上有的；一次只做一个。 */
+async function recover(action: RecoveryAction): Promise<void> {
+  if (!window || !recovery?.actions.some((a) => a.id === action)) return;
+  const root = dataRoot!;
+  if (action === 'quit') return app.quit();
+  if (action === 'open_folder') return void (await shell.openPath(root));
+  let next: Parameters<typeof startData>[0];
+  if (action === 'choose') {
+    const chosen = await chooseExistingRoot(window);
+    if (!chosen) return;
+    writeBootstrap(bootstrapPath(), { dataRoot: chosen });
+    dataRoot = chosen;
+    reloadOnConnect = true;
+  } else if (action === 'start_over') {
+    const stamp = repairStamp();
+    if ((await dialog.showMessageBox(window, startOverDialog(root, stamp))).response !== 1) return;
+    next = { mayCreate: true, repair: { kind: 'start_over', stamp } };
+    reloadOnConnect = true;
+  } else if (action === 'rebuild_index') {
+    next = { repair: { kind: 'rebuild_index', stamp: repairStamp() } };
+  }
+  desktopLog(`recovery: ${action}`);
+  recovery = undefined;
+  // 可能换成了另一份库（他照步骤恢复过备份）：旧的事件序号不算数
+  client.forgetSeq();
+  startData(next);
+}
+
+/** 指给 PalDock 数据文件夹挪去了哪：只收里面有数据库的。 */
+async function chooseExistingRoot(parent: BrowserWindow): Promise<string | undefined> {
+  for (;;) {
+    const picked = await dialog.showOpenDialog(parent, { title: '选择原来的 PalDock 数据文件夹（里面有 paldock.db）', properties: ['openDirectory'] });
+    const chosen = picked.filePaths[0];
+    if (picked.canceled || !chosen) return undefined;
+    const reason = rejectExistingRoot(chosen) ?? rejectDataRoot(chosen, installDirOf(app.getPath('exe'), app.isPackaged));
+    if (!reason) return chosen;
+    await dialog.showMessageBox(parent, { type: 'warning', title: '不能使用这个文件夹', message: reason });
   }
 }
 
@@ -267,6 +358,8 @@ async function onHostStatus(status: HostStatus): Promise<void> {
   const generation = ++statusGeneration;
   connected = false;
   lastReady = status.state === 'ready' ? status : undefined;
+  // fatal 是退出之前先报的原因；等进程真的退了再给按钮，免得和它抢锁
+  if (status.state === 'stopped' && status.reason !== 'fatal') return stopped(status.reason, status.message);
   // 令牌和管道名只留在主进程
   publishStatus(status.state === 'ready' ? { state: 'ready' } : status);
   if (status.state !== 'ready') return;
@@ -277,7 +370,10 @@ async function onHostStatus(status: HostStatus): Promise<void> {
   connected = true;
   // 连上和重连成功各记一行：文件在就说明日志在工作，排查时有时间线（监督线程 2026-12-04）
   desktopLog(`ipc connected (service ready, ${status.interruptedRuns} interrupted runs)`);
+  rememberOpened();
   publishStatus({ state: 'connected', interruptedRuns: status.interruptedRuns, dataRoot });
+  if (reloadOnConnect && window && !window.isDestroyed()) window.webContents.reload();
+  reloadOnConnect = false;
   refreshTray();
 }
 
@@ -337,6 +433,17 @@ function registerIpc(): void {
   });
   // 窗口重建（刷新页面）后先拿到当前连接状态
   ipcMain.handle('paldock:status', (event) => (fromOurRenderer(event) ? lastStatus : undefined));
+  let recovering = false;
+  ipcMain.handle('paldock:recovery', async (event, action: unknown) => {
+    if (!fromMainWindow(event)) throw new Error('不允许的请求');
+    if (recovering) return;
+    recovering = true;
+    try {
+      await recover(action as RecoveryAction);
+    } finally {
+      recovering = false;
+    }
+  });
   // 选项目目录只能经主进程的系统对话框；渲染进程拿不到任意路径的读写能力
   // parent：新建空项目时选它放在哪个文件夹下（AU-19），只换对话框标题，返回的仍是一个文件夹路径
   ipcMain.handle('paldock:pickProject', async (event, purpose: unknown) => {
@@ -456,7 +563,31 @@ function createWindow(hash = ''): void {
       saveDesktopSettings(settingsPath(), settings);
     }
   });
+  watchSessionEnd(window);
   void window.loadURL(`${RENDERER_URL}${hash}`);
+}
+
+/** 系统给的时间：Windows 上窗口处理这个消息超过 5 秒就算没响应，会被强行结束。 */
+const SESSION_END_WAIT_MS = 4000;
+let sessionEnding = false;
+
+/**
+ * Windows 关机、重启、注销时不发 before-quit（Electron 45.2.3 的类型说明写明），只有窗口收得到 session-end：
+ * 让服务马上把库关好、删掉锁，不然下次开机算没正常退出，要从头查一遍数据库。
+ * 从这个回调返回以后系统随时会结束进程，所以就在这里等，等到锁没了或时间到。没赶上就照没正常退出算。
+ */
+function watchSessionEnd(target: BaseWindow): void {
+  target.on('session-end', () => {
+    if (sessionEnding || !host || !dataRoot) return;
+    sessionEnding = true;
+    quitting = true;
+    if (!host.endSession()) return;
+    const lock = join(dataRoot, LOCK_FILE);
+    const started = Date.now();
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    while (existsSync(lock) && Date.now() - started < SESSION_END_WAIT_MS) Atomics.wait(pause, 0, 0, 20);
+    desktopLog(`session end: ${existsSync(lock) ? 'database not closed in time' : 'database closed'} after ${Date.now() - started} ms`);
+  });
 }
 
 /** 托盘图标、桌宠、召唤桌宠的快捷键（测试时什么都不露的话不建）。 */
@@ -495,25 +626,28 @@ function startSurfaces(): void {
   if (!globalShortcut.register(PET_SHORTCUT, summonPet)) console.warn(`快捷键 ${PET_SHORTCUT} 注册失败`);
 }
 
+/** 只用来收 session-end 的窗口；拿着引用，不让它被回收。 */
+let sessionWatcher: BaseWindow | undefined;
+
 async function boot(): Promise<void> {
   if (!app.requestSingleInstanceLock()) return app.quit();
   app.on('second-instance', () => showWindow());
   await app.whenReady();
 
-  dataRoot = await resolveDataRoot();
-  if (!dataRoot) return app.quit();
-  mkdirSync(dataRoot, { recursive: true });
-  desktopFile = dailyLog(join(dataRoot, 'logs'), 'desktop');
+  const place = await resolveDataRoot();
+  if (!place) return app.quit();
+  dataRoot = place.path;
 
   serveRenderer(STATIC_DIR, avatarsDir());
   registerIpc();
-  if (process.env.PALDOCK_DIAGNOSTICS === '1') startPowerDiagnostics(dataRoot);
   // 测试时什么都不露（test-switches.ts）：没有托盘、桌宠、快捷键，mac 上也不进程序坞
   if (tests.hidden) app.dock?.hide();
   else startSurfaces();
   if (!startsHidden(process.argv, settings.lifecycle)) createWindow();
-  host = new ServiceHost(dataRoot, (status) => void onHostStatus(status).catch(() => {}), onJobs);
-  host.start();
+  // 开机自动启动时一个窗口都没有，收不到 session-end：留一个不显示的
+  if (process.platform === 'win32') watchSessionEnd((sessionWatcher = new BaseWindow({ show: false, skipTaskbar: true })));
+  startData(place);
+  if (process.env.PALDOCK_DIAGNOSTICS === '1') startPowerDiagnostics(dataRoot);
   watchPresence(powerMonitor, P2_DEFAULTS.idleThresholdSeconds, (next) => {
     // 先让桌宠收起正文，再让服务按新状态投递（锁屏后的打断不会赶在桌宠知道锁屏之前）
     if (next.locked !== locked) {
@@ -545,6 +679,7 @@ async function boot(): Promise<void> {
       return;
     }
     stopping = true;
+    sessionWatcher?.destroy();
     tray?.destroy();
     pet?.destroy();
     globalShortcut.unregisterAll();

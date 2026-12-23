@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, utilityProcess, type UtilityProcess } from 'electron';
-import { ServiceToParent, type ParentToService } from '@paldock/contracts';
+import { ServiceToParent, type DataRepair, type ParentToService } from '@paldock/contracts';
 import { createIpcPath, createToken } from '@paldock/platform';
 import { memoryRuntimeDir } from './memory-runtime.js';
 import type { Presence } from './presence.js';
@@ -9,7 +9,7 @@ import { RestartPolicy, SHUTDOWN_GRACE_MS, type RestartDecision } from './restar
 
 export type HostStatus =
   /** checking：正在从头检查数据库，已经超过 1 秒。 */
-  | { state: 'starting'; checking?: true }
+  | { state: 'starting'; checking?: true; rebuilding?: boolean }
   | { state: 'ready'; ipcPath: string; token: string; interruptedRuns: number }
   | { state: 'restarting'; inMs: number }
   | { state: 'stopped'; reason: Extract<RestartDecision, { action: 'stop' }>['reason'] | 'fatal'; message?: string };
@@ -41,6 +41,8 @@ export class ServiceHost {
     private readonly onStatus: (status: HostStatus) => void,
     /** 在跑的长任务数变了（AU-14）。服务退出时归零。 */
     private readonly onJobs: (running: number) => void = () => {},
+    /** openedBefore：桌面记着这个目录成功打开过。repair：恢复页上他点的那一步，只在第一次启动带，自动重启不带。 */
+    private readonly data: { openedBefore?: boolean; repair?: DataRepair | undefined } = {},
   ) {}
 
   start(): void {
@@ -48,13 +50,16 @@ export class ServiceHost {
     const ipcPath = createIpcPath(this.dataRoot);
     const token = createToken();
     this.fatal = undefined;
-    this.onStatus({ state: 'starting' });
+    const repair = this.data.repair;
+    this.data.repair = undefined;
+    const rebuilding = repair?.kind === 'rebuild_index';
+    this.onStatus({ state: 'starting', rebuilding });
 
     const child = utilityProcess.fork(SERVICE_ENTRY, [], { serviceName: 'PalDock Local Service', stdio: 'inherit' });
     this.child = child;
     child.on('spawn', () => {
       const memory = memoryRuntimeDir({ platform: process.platform, packaged: app.isPackaged, resourcesPath: process.resourcesPath, env: process.env });
-      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token, coordinatorEval: coordinatorEval(), memoryRuntimeDir: memory, desktopSettingsPath: join(app.getPath('userData'), 'desktop-settings.json') });
+      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token, coordinatorEval: coordinatorEval(), memoryRuntimeDir: memory, desktopSettingsPath: join(app.getPath('userData'), 'desktop-settings.json'), openedBefore: this.data.openedBefore, repair });
       // 服务重启后补发当前桌面状态
       if (this.presence) this.post({ type: 'presence', ...this.presence });
     });
@@ -62,7 +67,7 @@ export class ServiceHost {
       const message = ServiceToParent.safeParse(raw);
       if (!message.success) return;
       if (message.data.type === 'checking') {
-        this.checkingTimer = setTimeout(() => this.onStatus({ state: 'starting', checking: true }), CHECKING_AFTER_MS);
+        this.checkingTimer = setTimeout(() => this.onStatus({ state: 'starting', checking: true, rebuilding }), CHECKING_AFTER_MS);
         return;
       }
       clearTimeout(this.checkingTimer);
@@ -120,6 +125,14 @@ export class ServiceHost {
       });
       this.post({ type: 'shutdown' });
     });
+  }
+
+  /** 系统在关机、注销：让服务马上把库关好退出。不等，也不再重启。返回有没有服务要等。 */
+  endSession(): boolean {
+    this.stopping = true;
+    clearTimeout(this.restartTimer);
+    this.post({ type: 'session_end' });
+    return this.child !== undefined;
   }
 
   /** 仅供手动验证崩溃恢复：模拟服务崩溃。 */

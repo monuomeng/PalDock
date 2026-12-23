@@ -107,7 +107,7 @@ describe('库坏了', () => {
     const error = caught(() => checkBeforeOpen(dir));
     expect(error).toBeInstanceOf(DataDamagedError);
     expect((error as Error).message).toContain('数据库文件没有动过');
-    expect((error as Error).message).toContain('从最近的备份恢复');
+    expect(error).toMatchObject({ kind: 'checked' });
     expect(snapshot()).toEqual(before);
     // 直接打开也是同一种错
     await expect(openStore(dir)).rejects.toBeInstanceOf(DataDamagedError);
@@ -180,12 +180,12 @@ describe('库坏了', () => {
     const corrupt = Object.assign(new Error('x'), { errcode: 779 });
     expect(asDamage(corrupt)).toBeInstanceOf(DataDamagedError);
     expect((asDamage(corrupt) as Error).message).not.toContain('没有动过');
-    // 还没从头查过：先让他重开，不能一上来就叫他恢复备份
-    expect((asDamage(corrupt) as Error).message).toContain('先退出再打开');
-    expect((asDamage(corrupt) as Error).message).not.toContain('恢复');
+    // 还没从头查过：不能一上来就叫他恢复备份
+    expect(asDamage(corrupt)).toMatchObject({ kind: 'unchecked' });
+    expect((asDamage(corrupt) as Error).message).toContain('还没有从头查过');
     expect(asDamage(new UpgradeFailedError(70, 71, undefined, corrupt))).toBeInstanceOf(DataDamagedError);
     // 已经归过类的不再包一层，不然「没有动过」那句就丢了
-    const known = new DataDamagedError(true, corrupt);
+    const known = new DataDamagedError('checked', corrupt);
     expect(asDamage(known)).toBe(known);
     const full = Object.assign(new Error('x'), { errcode: 13 });
     expect(asDamage(full)).toBe(full);

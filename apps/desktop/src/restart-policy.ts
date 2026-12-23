@@ -13,6 +13,8 @@ const NO_RESTART = {
   [ServiceExitCode.upgradeFailed]: 'upgrade_failed',
   [ServiceExitCode.damaged]: 'damaged',
   [ServiceExitCode.dataMissing]: 'data_missing',
+  [ServiceExitCode.indexDamaged]: 'index_damaged',
+  [ServiceExitCode.damageSuspected]: 'damage_suspected',
 } as const;
 type NoRestartReason = (typeof NO_RESTART)[keyof typeof NO_RESTART];
 

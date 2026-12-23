@@ -1,5 +1,13 @@
 import { z } from 'zod';
 
+/** stamp：挪开、抄下来的文件名里的时间，由桌面定，确认框里才写得出准确的名字。 */
+export const DataRepair = z.object({ kind: z.enum(['rebuild_index', 'start_over']), stamp: z.string().regex(/^[\dTZ-]{10,40}$/) });
+export type DataRepair = z.infer<typeof DataRepair>;
+/** 从头开始时，原来的数据库文件改成这个名字。 */
+export const asideDbName = (stamp: string) => `paldock-old-${stamp}.db`;
+/** 重建搜索索引之前，数据库原样抄进 backups 里的这个文件夹。 */
+export const beforeRebuildName = (stamp: string) => `before-rebuild-${stamp}`;
+
 /**
  * Electron 主进程与本地服务子进程之间的控制消息（经 utilityProcess 的 parentPort 传递）。
  * 令牌只走这条通道，不写盘、不进环境变量或命令行参数。
@@ -18,8 +26,12 @@ export const ParentToService = z.discriminatedUnion('type', [
     desktopSettingsPath: z.string().min(1).optional(),
     /** 桌面记着这个数据目录成功打开过：库不见了就停下来说，不新建空的。 */
     openedBefore: z.boolean().optional(),
+    /** 恢复页上他点的那一步：只重建搜索索引，或者在这里从头开始。先照常检查，确实是那种情况才动手。只在他点的那次启动带，自动重启不带。 */
+    repair: DataRepair.optional(),
   }),
   z.object({ type: z.literal('shutdown') }),
+  /** 系统在关机、注销（Windows）：只有几秒，马上把库关好退出，不走完整收尾。 */
+  z.object({ type: z.literal('session_end') }),
   /** 桌面状态（powerMonitor）：只在变化时发送；审批升级据此判断用户是否在电脑前。 */
   /** busy：前台有全屏程序（只有 Windows 的桌宠全屏观察报；P5 第四片）。 */
   z.object({ type: z.literal('presence'), locked: z.boolean(), idle: z.boolean(), busy: z.boolean().optional() }),
@@ -30,7 +42,7 @@ export type ParentToService = z.infer<typeof ParentToService>;
 
 export const ServiceToParent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ready'), interruptedRuns: z.number().int().nonnegative() }),
-  z.object({ type: z.literal('fatal'), reason: z.enum(['locked', 'newer_data', 'upgrade_failed', 'damaged', 'data_missing', 'error']), message: z.string() }),
+  z.object({ type: z.literal('fatal'), reason: z.enum(['locked', 'newer_data', 'upgrade_failed', 'damaged', 'index_damaged', 'damage_suspected', 'data_missing', 'error']), message: z.string() }),
   /** 正在从头检查数据库（上次没正常退出、或者要升级）：大库要几秒，窗口上写出来，不像卡死。 */
   z.object({ type: z.literal('checking') }),
   /** 在跑的长任务数（AU-14）：变化时发送；主进程据此在退出前问你、长任务运行时不让电脑睡眠。 */
@@ -47,4 +59,8 @@ export const ServiceExitCode = {
   upgradeFailed: 77,
   damaged: 78,
   dataMissing: 79,
+  /** 从头查过，只有搜索索引坏了：重建就行，不用恢复备份。 */
+  indexDamaged: 80,
+  /** 读写时撞上坏的地方，还没从头查过。 */
+  damageSuspected: 81,
 } as const;

@@ -7,20 +7,30 @@ const SQLITE_CORRUPT = 11;
 const SQLITE_NOTADB = 26;
 
 /**
- * 库坏了：不是数据库文件，或里面的页对不上。
- * checked：正式打开之前的检查查出来的，主库和 -wal 一个字节没变，可以直接说恢复。
- * 否则是打开以后读写时撞上的，还没从头查过：先让他重开一次，由启动时的检查来定，免得白丢备份之后的数据。
+ * 库坏了的几种，窗口上的下一步不一样：
+ * - checked：正式打开之前的检查查出来的，主库和 -wal 一个字节没变，可以直接说恢复；
+ * - index：同样是查出来的，但坏的只有搜索索引，它能从消息重建，不用恢复备份；
+ * - unchecked：打开以后读写时撞上的，还没从头查过。先从头查一遍再定，免得白丢备份之后的数据；
+ * - rebuilt：重建过搜索索引，再查还是坏的。
  */
+export type DamageKind = 'checked' | 'index' | 'unchecked' | 'rebuilt';
+
+const DAMAGE_TEXT: Record<DamageKind, string> = {
+  checked: '数据库文件坏了，PalDock 已经停下，没有再往里写。数据库文件没有动过。',
+  index: '只有搜索索引坏了，没查出数据本身的问题。PalDock 已经停下，数据库文件没有动过。',
+  unchecked: '读数据库时出错，像是文件坏了。PalDock 已经停下，没有再往里写。还没有从头查过。',
+  rebuilt: '搜索索引重建以后再查，数据库还是坏的。PalDock 已经停下。重建之前的数据库原样抄了一份，在 backups 文件夹里。',
+};
+
+/** 库坏了：不是数据库文件，或里面对不上。 */
 export class DataDamagedError extends Error {
   override readonly name = 'DataDamagedError';
 
-  constructor(checked: boolean, cause: unknown) {
-    super(
-      checked
-        ? '数据库文件坏了，PalDock 已经停下，没有再往里写。数据库文件没有动过。请从最近的备份恢复，步骤见说明文档「从备份恢复」'
-        : '读数据库时出错，像是文件坏了。PalDock 已经停下，没有再往里写。请先退出再打开 PalDock，它会从头查一遍：查出确实坏了会再告诉你，没查出就能照常用',
-      { cause },
-    );
+  constructor(
+    readonly kind: DamageKind,
+    cause: unknown,
+  ) {
+    super(DAMAGE_TEXT[kind], { cause });
   }
 }
 
@@ -35,8 +45,7 @@ export class DataMissingError extends Error {
     readonly evidence: string,
   ) {
     super(
-      `${dataRoot} 里以前有 PalDock 的数据，现在数据库${empty ? '是空的（0 字节）' : '不见了'}。没有新建空的，免得盖住原来的。` +
-        '请把原来的 paldock.db 放回去，或者从最近的备份恢复，步骤见说明文档「从备份恢复」',
+      `${dataRoot} 里以前有 PalDock 的数据，现在数据库${empty ? '是空的（0 字节）' : '不见了'}。没有新建空的，免得盖住原来的。`,
       { cause: new Error(`evidence: ${evidence}`) },
     );
   }
@@ -51,7 +60,7 @@ export function isDamage(error: unknown): boolean {
 /** 启动途中的错：库坏了的（包括升级到一半才读到坏页的）换成 DataDamagedError，其余原样。 */
 export function asDamage(error: unknown): unknown {
   if (error instanceof DataDamagedError) return error;
-  return isDamage(error) || isDamage((error as Error | null)?.cause) ? new DataDamagedError(false, error) : error;
+  return isDamage(error) || isDamage((error as Error | null)?.cause) ? new DataDamagedError('unchecked', error) : error;
 }
 
 /** 里面有东西就说明用过的目录。logs 不算：桌面在服务启动之前就建它，第一次安装也有。 */
@@ -104,17 +113,24 @@ export function peek<T>(file: string, look: (db: DatabaseSync) => T): T {
     db = new DatabaseSync(file, { readOnly: true });
     return look(db);
   } catch (error) {
-    throw isDamage(error) ? new DataDamagedError(true, error) : error;
+    throw isDamage(error) ? new DataDamagedError('checked', error) : error;
   } finally {
     db?.close();
     for (const path of left) rmSync(path, { force: true });
   }
 }
 
+const MAX_PROBLEMS = 100;
+/** 搜索索引自己的检查报的；它底下的页坏了报的是别的字，那种不算。 */
+const INDEX_PROBLEM = /^fts5: .*"messages_fts"/s;
+
 /** 从头到尾查一遍页对不对得上；坏了抛 DataDamagedError。同步执行，库大时要几秒。 */
 export function assertSound(file: string): void {
   peek(file, (db) => {
-    const problems = db.prepare('PRAGMA quick_check(5)').all().map((row) => String(row.quick_check));
-    if (problems[0] !== 'ok') throw new DataDamagedError(true, new Error(problems.join('; ')));
+    const problems = db.prepare(`PRAGMA quick_check(${MAX_PROBLEMS})`).all().map((row) => String(row.quick_check));
+    if (problems[0] === 'ok') return;
+    // 列满了就可能还有没列出来的，不能说「只有索引坏了」
+    const kind = problems.length < MAX_PROBLEMS && problems.every((line) => INDEX_PROBLEM.test(line)) ? 'index' : 'checked';
+    throw new DataDamagedError(kind, new Error(problems.slice(0, 5).join('; ')));
   });
 }

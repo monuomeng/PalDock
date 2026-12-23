@@ -180,6 +180,39 @@ describe('本地服务 IPC', () => {
     expect(checking).toHaveBeenCalledTimes(3);
   });
 
+  it('在这里从头开始：旧库改名留着，新库是空的；带着同一步再启动，好好的库不会再被挪走', async () => {
+    await service?.stop();
+    service = undefined;
+    const data = join(dir, 'data');
+    writeFileSync(join(data, 'paldock.db'), '');
+    const start = (stamp: string) => LocalService.start({ dataRoot: data, ipcPath, token, runtime: offlineRuntime, openedBefore: true, repair: { kind: 'start_over', stamp } });
+    service = await start('2026-12-23T10-00-00-000Z');
+    expect(readFileSync(join(data, 'paldock-old-2026-12-23T10-00-00-000Z.db'))).toHaveLength(0);
+    const client = await connectClient();
+    await newTask(client, 'key-ssssssss');
+    await client.close();
+    await service.stop();
+    service = await start('2026-12-23T11-00-00-000Z');
+    expect(readdirSync(data).filter((name) => name.startsWith('paldock-old'))).toEqual(['paldock-old-2026-12-23T10-00-00-000Z.db']);
+    const again = await connectClient();
+    expect(await again.request('task.list', {})).toHaveLength(1);
+    await again.close();
+  });
+
+  it('系统关机：马上关库、删锁，下次启动不用从头查', async () => {
+    const data = join(dir, 'data');
+    service!.closeNow();
+    expect(existsSync(join(data, 'paldock.lock'))).toBe(false);
+    expect(existsSync(join(data, 'paldock.db-wal'))).toBe(false);
+    const checking = vi.fn();
+    const next = await LocalService.start({ dataRoot: data, ipcPath: createIpcPath(dir), token, runtime: offlineRuntime, onChecking: checking });
+    expect(checking).not.toHaveBeenCalled();
+    await next.stop();
+    // 真用时关完库进程就退出了；这里还在同一个进程里，把定时器停掉（走到要读库的那步会报错）
+    await service!.stop().catch(() => {});
+    service = undefined;
+  });
+
   it('库不见了、目录里有用过的痕迹：停下，不新建，锁放掉', async () => {
     await service?.stop();
     service = undefined;

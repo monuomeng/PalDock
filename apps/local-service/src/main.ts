@@ -51,8 +51,10 @@ process.on('unhandledRejection', (reason) => log(`unhandledRejection: ${stack(re
  */
 function stopDamaged(error: unknown): void {
   log(`database damaged: ${stack(error)}`);
-  post({ type: 'fatal', reason: 'damaged', message: new DataDamagedError(false, error).message });
-  process.exit(ServiceExitCode.damaged);
+  const found = new DataDamagedError('unchecked', error);
+  const { reason, exitCode } = startFailure(found);
+  post({ type: 'fatal', reason, message: found.message });
+  process.exit(exitCode);
 }
 
 let service: LocalService | undefined;
@@ -81,6 +83,16 @@ onParentMessage(async (raw) => {
   if (message.type === 'shown') return service?.noteShown(message.matterKey);
   if (message.type === 'shutdown') {
     await service?.stop();
+    process.exit(ServiceExitCode.ok);
+  }
+  if (message.type === 'session_end') {
+    log('session ending, closing database');
+    try {
+      service?.closeNow();
+    } catch (error) {
+      // 没关成就留着锁，下次启动按没正常退出从头查
+      log(`close failed: ${stack(error)}`);
+    }
     process.exit(ServiceExitCode.ok);
   }
   if (message.type === 'init' && !service) {

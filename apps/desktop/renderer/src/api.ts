@@ -12,6 +12,7 @@ import { perf, perfOn } from './perf.js';
 interface Bridge {
   request(name: string, args: unknown): Promise<RendererResult>;
   status(): Promise<HostStatus | undefined>;
+  recover(action: string): Promise<void>;
   /** 系统的选文件夹对话框；parent：选新项目放在哪个文件夹下（对话框标题不同）。 */
   pickProject(purpose?: 'parent'): Promise<string | undefined>;
   /** 系统的另存对话框加写文件（个人数据导出）：存下了带路径，取消了 saved 为假，写失败带原因。 */
@@ -112,14 +113,22 @@ export interface DesktopView {
   shortcut: string;
 }
 
+/** 停下时的恢复页（apps/desktop/src/recovery.ts）。 */
+export interface RecoveryView {
+  title: string;
+  lines: string[];
+  steps: string[];
+  actions: { id: string; label: string }[];
+}
+
 /** 主进程推送的连接状态（apps/desktop/src/main.ts 的 publishStatus）。 */
 export type HostStatus =
-  | { state: 'starting' | 'ready'; checking?: boolean }
+  | { state: 'starting' | 'ready'; checking?: boolean; rebuilding?: boolean }
   | { state: 'connected'; interruptedRuns: number; dataRoot?: string }
   | { state: 'restarting'; inMs: number }
   /** 服务还在、和它的连接断了，主进程在重连（重连上会补发断开期间的事件）。 */
   | { state: 'reconnecting' }
-  | { state: 'stopped'; reason: string; message?: string };
+  | { state: 'stopped'; reason: string; message?: string; recovery?: RecoveryView };
 
 declare global {
   interface Window {

@@ -96,6 +96,11 @@ export class IpcClient {
     return this.pending.add((id) => writeFrame(socket, { kind: 'command', id, name, args })) as Promise<CommandResultOf<N>>;
   }
 
+  /** 换了一份数据（从头开始、恢复备份、换数据文件夹）：旧的事件序号对新库没意义，下次连接从新库的最后一条开始。 */
+  forgetSeq(): void {
+    this.lastSeq = undefined;
+  }
+
   /** 等连接真正关闭后再返回，之后不会再收到任何事件。 */
   async close(): Promise<void> {
     const socket = this.socket;

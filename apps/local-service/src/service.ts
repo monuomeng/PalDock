@@ -14,6 +14,7 @@ import {
   type ExternalClientRecord,
   type ExternalEndpoint,
   type CommandName,
+  type DataRepair,
   type ErrorCode,
   type PersistentEvent,
   type RuntimeAdapter,
@@ -23,7 +24,7 @@ import { acquireDataLock, listenIpc, MemoryHost, nodeRuntimeEnv, readFrames, ser
 import { P1_DEFAULTS, type P2Limits } from '@paldock/domain';
 import { ClaudeAdapter } from '@paldock/runtime-claude';
 import { CodexAdapter } from '@paldock/runtime-codex';
-import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, openStore, type Store } from '@paldock/storage-sqlite';
+import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, openStore, repairData, type Store } from '@paldock/storage-sqlite';
 import { createAdapter, systemCredentials } from './channels.js';
 import { createHandlers, type Handlers } from './commands.js';
 import { GithubTokens, stewardHandlers } from './steward-commands.js';
@@ -66,6 +67,8 @@ export interface ServiceOptions {
   hostedLimits?: ConstructorParameters<typeof HostedProcessService>[0]['limits'];
   /** 桌面记着这个数据目录成功打开过：库不见了就停下来说，不新建空的。 */
   openedBefore?: boolean | undefined;
+  /** 恢复页上他点的那一步；检查结果对得上才动手。 */
+  repair?: DataRepair | undefined;
   /** 要从头检查数据库了（可能要几秒）。 */
   onChecking?: () => void;
   /** 跑着的时候发现库坏了；服务不再可靠，由调用方结束进程。 */
@@ -207,7 +210,14 @@ export class LocalService {
     if (!lock.acquired) throw new DataRootLockedError(lock.holderPid);
     if (lock.leftover) log('last exit was not clean: lock file left behind');
     try {
-      checkBeforeOpen(dataRoot, { openedBefore: options.openedBefore, unclean: lock.leftover, checking: options.onChecking });
+      const { repair } = options;
+      try {
+        checkBeforeOpen(dataRoot, { openedBefore: options.openedBefore, unclean: lock.leftover || repair !== undefined, checking: options.onChecking });
+      } catch (problem) {
+        if (!repair) throw problem;
+        repairData(dataRoot, repair, problem);
+        log(`repaired: ${repair.kind} ${repair.stamp}`);
+      }
       const store = await openStore(dataRoot, undefined, { program: SERVICE_VERSION, desktopSettings: options.desktopSettingsPath });
       // 过不了契约的事件（入库时、补发读库时）：只记类型、序号、字段路径，不带值
       store.events.reportInvalid = (problem) => log(`event not sendable: ${problem}`);
@@ -728,6 +738,16 @@ export class LocalService {
     this.busy = busy;
     this.channels.setPresence({ uiRunning: true, ...presence });
     void this.briefs?.presenceChanged({ uiRunning: true, ...presence });
+  }
+
+  /**
+   * 系统关机、注销时用：不等执行器和渠道收尾，只把库关好、删掉锁，下次启动不用从头查。
+   * 没做完的和崩溃时一样，下次启动记成中断。调用方接着就退出进程。
+   */
+  closeNow(): void {
+    if (this.endpointFile) rmSync(this.endpointFile, { force: true });
+    this.store.close();
+    this.releaseLock();
   }
 
   /** 正常退出：先停渠道（不再接收外部消息），再停托管进程、结束执行器进程树，让未结束的 Run 进入 interrupted 并落库，最后关闭连接、数据库和锁。 */

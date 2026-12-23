@@ -9,7 +9,10 @@ describe('启动失败的归类', () => {
     expect(startFailure(new DataRootLockedError(1))).toEqual({ reason: 'locked', exitCode: ServiceExitCode.locked });
     expect(startFailure(new NewerDataError(71, 70))).toEqual({ reason: 'newer_data', exitCode: ServiceExitCode.newerData });
     expect(startFailure(new UpgradeFailedError(70, 71, undefined, new Error('x')))).toEqual({ reason: 'upgrade_failed', exitCode: ServiceExitCode.upgradeFailed });
-    expect(startFailure(new DataDamagedError(true, new Error('x')))).toEqual({ reason: 'damaged', exitCode: ServiceExitCode.damaged });
+    expect(startFailure(new DataDamagedError('checked', new Error('x')))).toEqual({ reason: 'damaged', exitCode: ServiceExitCode.damaged });
+    expect(startFailure(new DataDamagedError('rebuilt', new Error('x')))).toEqual({ reason: 'damaged', exitCode: ServiceExitCode.damaged });
+    expect(startFailure(new DataDamagedError('index', new Error('x')))).toEqual({ reason: 'index_damaged', exitCode: ServiceExitCode.indexDamaged });
+    expect(startFailure(new DataDamagedError('unchecked', new Error('x')))).toEqual({ reason: 'damage_suspected', exitCode: ServiceExitCode.damageSuspected });
     expect(startFailure(new DataMissingError('D:/data', true, 'backups'))).toEqual({ reason: 'data_missing', exitCode: ServiceExitCode.dataMissing });
     expect(startFailure(new Error('x'))).toEqual({ reason: 'error', exitCode: ServiceExitCode.error });
   });

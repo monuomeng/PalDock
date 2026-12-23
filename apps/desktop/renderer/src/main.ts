@@ -4,6 +4,7 @@ import { h } from './dom.js';
 import { appendLive, clearLive } from './live-output.js';
 import { focusText, shortTime } from './format.js';
 import { nextPaint, perf, perfOn } from './perf.js';
+import { showRecovery } from './recovery.js';
 import { captureAnchor, restoreAnchor, revealAndFlash } from './scroll-anchor.js';
 import { currentRoute, navigate, settingsLink, type Route } from './router.js';
 import { installSwitcher } from './switcher.js';
@@ -31,12 +32,10 @@ let detailScope = new Set<string>();
 /** 对话页当前的会话。 */
 let chatSession: string | null = null;
 
-/** 这几种停下，服务自己写了原因和下一步：被另一个 PalDock 占着、库比程序新、升级没成功、库坏了、库不见了。 */
-const EXPLAINED = new Set(['data_root_locked', 'newer_data', 'upgrade_failed', 'damaged', 'data_missing']);
-
 function statusText(status: HostStatus): string {
   switch (status.state) {
     case 'starting':
+      if (status.rebuilding) return '正在重建搜索索引，数据多时要等几分钟…';
       return status.checking ? '正在检查数据，数据多时要等一会儿…' : '本地服务启动中…';
     case 'ready':
       return '本地服务已就绪，连接中…';
@@ -47,9 +46,8 @@ function statusText(status: HostStatus): string {
     case 'reconnecting':
       return '和本地服务的连接断了，正在重连…（后台的任务不受影响）';
     case 'stopped':
-      // 服务已经写清怎么回事、怎么办，重启应用解决不了
-      if (status.message && EXPLAINED.has(status.reason)) return status.message;
-      return `本地服务已停止（${status.message ?? status.reason}），请重启应用`;
+      // 怎么回事、怎么办都在恢复页上
+      return `本地服务已停止（${status.recovery?.title ?? status.message ?? status.reason}）`;
   }
 }
 
@@ -65,6 +63,7 @@ function showStatus(status: HostStatus): void {
   const dot = $('connection-dot');
   dot.className = connected ? 'rail-conn ok' : 'rail-conn';
   dot.title = banner.textContent;
+  showRecovery(status.state === 'stopped' ? status.recovery : undefined);
   if (connected) {
     scheduleRender();
     void updateFocus();

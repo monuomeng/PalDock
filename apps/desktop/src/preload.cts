@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('paldock', {
   // 返回 { ok, value } 或 { ok: false, code, message }：跨 contextBridge 的异常会丢掉错误码，由渲染进程还原
   request: (name: string, args: unknown) => ipcRenderer.invoke('paldock:request', name, args),
   status: () => ipcRenderer.invoke('paldock:status'),
+  // 恢复页上的按钮：主进程只认它现在给出的那几个
+  recover: (action: string) => ipcRenderer.invoke('paldock:recovery', action),
   pickProject: (purpose?: 'parent') => ipcRenderer.invoke('paldock:pickProject', purpose === 'parent' ? 'parent' : undefined),
   // 另存一个文件（个人数据导出）：对话框和写文件都在主进程，回报存下没有
   saveFile: (name: string, content: string) => ipcRenderer.invoke('paldock:saveFile', name, content),

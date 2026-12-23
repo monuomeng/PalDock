@@ -14,6 +14,8 @@ describe('服务重启策略', () => {
     expect(new RestartPolicy().onExit(77, 0, false)).toEqual({ action: 'stop', reason: 'upgrade_failed' });
     expect(new RestartPolicy().onExit(78, 0, false)).toEqual({ action: 'stop', reason: 'damaged' });
     expect(new RestartPolicy().onExit(79, 0, false)).toEqual({ action: 'stop', reason: 'data_missing' });
+    expect(new RestartPolicy().onExit(80, 0, false)).toEqual({ action: 'stop', reason: 'index_damaged' });
+    expect(new RestartPolicy().onExit(81, 0, false)).toEqual({ action: 'stop', reason: 'damage_suspected' });
   });
 
   it('5 分钟内第 6 次崩溃时停止；窗口外的崩溃不计', () => {
