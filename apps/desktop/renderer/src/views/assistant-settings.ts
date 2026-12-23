@@ -13,7 +13,7 @@ const STYLE_TEXT: Record<AssistantStyle, string> = { plain: '平常', brief: '�
 const LEVEL_TEXT: Record<ProactivityLevel, { name: string; cap: number; hint: string }> = {
   low: { name: '低', cap: 4, hint: '只有当天的简报；回到电脑、免打扰结束时不另出。忙的时候 60 分钟合成一条。' },
   mid: { name: '中', cap: 8, hint: '当天的简报，加离开 30 分钟以上回到电脑时、免打扰结束时各一份。忙的时候 30 分钟合成一条。' },
-  high: { name: '高', cap: 12, hint: '离开 15 分钟以上回到电脑就出一份。忙的时候 15 分钟合成一条。' },
+  high: { name: '高', cap: 12, hint: '当天的简报、免打扰结束时那一份照出；离开 15 分钟以上回到电脑就出一份。忙的时候 15 分钟合成一条。' },
 };
 const CAP_CHOICES = [2, 4, 6, 8, 10, 12, 16, 20, 30];
 
@@ -48,8 +48,11 @@ export function assistantBlock(settings: AssistantSettingsRecord, run: (work: ()
     'aria-label': '当天简报的时刻',
     'data-e2e': 'assistant-morning',
     onchange: (e: Event) => {
-      const v = (e.target as HTMLInputElement).value;
-      if (v) save({ morningAt: v }, `当天的简报改到 ${v} 以后你第一次在电脑前时出。`);
+      const box = e.target as HTMLInputElement;
+      if (box.value) return save({ morningAt: box.value }, `当天的简报改到 ${box.value} 以后你第一次在电脑前时出。`);
+      // 清空了：不存，当场放回存着的值，说一句没改
+      box.value = settings.morningAt;
+      void run(async () => ({ receipt: `当天简报的时刻不能空着，还是 ${settings.morningAt}，没改。` }));
     },
   });
   const cap = h(

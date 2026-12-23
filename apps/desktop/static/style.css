@@ -1078,6 +1078,8 @@ main .pref-edit { flex: 1 1 100%; min-height: 3.2em; resize: vertical; }
 .brief-section-head { margin: 0 0 2px; font-size: 13px; }
 .brief-lines, .brief-hits { margin: 0; padding-left: 18px; font-size: 13px; }
 .brief-hits { list-style: none; padding-left: 0; }
+/* 「今天先做」的行自带序号，不再加圆点（复核 S4） */
+.brief-section[data-key="today"] .brief-lines { list-style: none; padding-left: 0; }
 .brief-hit { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; justify-content: space-between; padding: 4px 0; overflow-wrap: anywhere; }
 .brief-hit-text { min-width: 0; flex: 1 1 16em; }
 .brief-hit > p { flex-basis: 100%; margin: 0; }

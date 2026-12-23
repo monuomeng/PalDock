@@ -91,6 +91,8 @@ const STATES = {
   // P5 第五片：待办这边等你看的（2 条等你确认、1 条错过的提醒）：状态行一张、气泡一张
   todos: { board: true, pose: 'idle', wait: '#status:not([hidden])' },
   'todos-bubble': { board: true, pose: 'idle', click: true, waitText: '待办：' },
+  // 第四片包 5：「今天先做什么」列五条（看输入框还在不在眼前）
+  today: { board: true, pose: 'idle', ask: '今天先做什么' },
   // P5 第五片：免打扰中悬停（按钮的字另写到 .txt，系统提示框截不进来）；免打扰中任务做成了，仍是戴耳机（.txt 里写当时在演的动作，应为空）
   'dnd-hover': { focus: quiet, pose: 'dnd', hover: true, note: ['[data-do="dnd"]', 'title'] },
   'dnd-cheer': { focus: quiet, pose: 'dnd', fire: { type: 'task.status_changed', payload: { to: 'succeeded' } }, note: ['#pet', 'data-action'] },
@@ -98,9 +100,11 @@ const STATES = {
 
 /** todo.board 的示例：只有等你确认和错过的提醒有内容（桌宠只数这两样）。 */
 const item = (todoId, title) => ({ todoId, title });
+const todayItem = (id, title, reasons) => ({ id, version: 1, title, reasons, repeatText: null, occurrenceToday: false });
 const BOARD = {
   dateText: '11 月 26 日（周四）',
-  today: [], upcoming: [], parked: [], closed: [],
+  today: [todayItem('d1', '交周报', ['今天截止']), todayItem('d2', '回复物业', ['标了重要']), todayItem('d3', '买牛奶', []), todayItem('d4', '约体检', ['计划今天']), todayItem('d5', '整理发票', []), todayItem('d6', '给猫买粮', [])],
+  upcoming: [], parked: [], closed: [],
   confirm: [item('t1', '交房租'), item('t2', '回复物业')],
   missed: [{ todoId: 't3', title: '吃药', text: '错过 1 次', important: false, open: true }, { todoId: 't4', title: '浇花', text: '错过 2 次', important: false, open: false }],
 };
@@ -108,6 +112,8 @@ const BOARD = {
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const browser = await chromium.launch();
+/** 截图时顺手查的几样，不对就在最后报出来、退出码 1。 */
+const failures = [];
 for (const [pose, data] of Object.entries(STATES)) {
   const page = await browser.newPage({ viewport: { width: 340, height: 490 }, colorScheme: dark ? 'dark' : 'light', reducedMotion: 'reduce' });
   await page.addInitScript((d) => {
@@ -172,6 +178,20 @@ for (const [pose, data] of Object.entries(STATES)) {
     await page.click('#pet');
     await page.waitForFunction(() => document.getElementById('bubble-lines').textContent.includes('上一条回复'));
   }
+  if (data.ask) {
+    await page.click('#pet');
+    await page.fill('#quick-text', data.ask);
+    await page.press('#quick-text', 'Enter');
+    await page.waitForSelector('#bubble-today:not([hidden]) li');
+    await page.waitForTimeout(100);
+    // 复核 S5：列了五条，输入框也得不用滚就看得见
+    const seen = await page.evaluate(() => {
+      const box = document.getElementById('quick-text').getBoundingClientRect();
+      const bubble = document.getElementById('bubble').getBoundingClientRect();
+      return box.top >= bubble.top && box.bottom <= bubble.bottom && box.bottom <= innerHeight;
+    });
+    if (!seen) failures.push(`${pose}：列了「今天先做」以后输入框要滚动才看得见`);
+  }
   if (data.note) await writeFile(join(out, `pet-${pose}${dark ? '-dark' : ''}.txt`), `${(await page.getAttribute(...data.note)) ?? ''}\n`);
   if (data.lift) {
     // 模拟被拎着：写上 lifted 和倾斜角（真实拖动时由页面按速度逐帧算）
@@ -209,3 +229,7 @@ for (const [i, t] of [0, 140, 280, 420].entries()) {
 await browser.close();
 server.close();
 console.log(`截图在 ${out}`);
+if (failures.length) {
+  console.error(failures.join('\n'));
+  process.exitCode = 1;
+}

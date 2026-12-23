@@ -3109,6 +3109,33 @@ check(
   JSON.stringify(assistantSaved),
 );
 
+// 复核 S2：时刻框清空不存，当场放回存着的值、说一句没改
+await page.evaluate(() => {
+  const box = document.querySelector('[data-e2e="assistant-morning"]');
+  box.value = '';
+  box.dispatchEvent(new Event('change', { bubbles: true }));
+});
+await page.waitForFunction(() => document.getElementById('pref-toast')?.textContent.includes('没改'));
+await page.waitForTimeout(200);
+const morningCleared = await page.evaluate(() => ({ value: document.querySelector('[data-e2e="assistant-morning"]').value, calls: window.__assistantCalls.length, toast: document.getElementById('pref-toast')?.textContent }));
+check(
+  '当天简报的时刻框清空：不存，框里当场回到存着的 08:30，提示条说没改（复核 S2）',
+  morningCleared.value === '08:30' && morningCleared.calls === 2 && morningCleared.toast === '当天简报的时刻不能空着，还是 08:30，没改。',
+  JSON.stringify(morningCleared),
+);
+// 复核 S3：主动程度「高」的说明写明当天那份和免打扰结束那份照出
+await page.evaluate(() => {
+  const request = window.paldock.request;
+  window.paldock.request = async (name, args) => {
+    const answer = await request(name, args);
+    return name === 'assistant.settings' ? { ...answer, value: { ...answer.value, proactivity: 'high' } } : answer;
+  };
+});
+await goShown('#/settings');
+await goShown('#/settings/prefs');
+const highHint = await page.evaluate(() => document.querySelector('[data-e2e="assistant-level-hint"]').textContent);
+check('主动程度「高」的说明：当天的简报、免打扰结束时那一份照出，回到电脑那一份门槛更低（复核 S3）', highHint === '主动程度「高」：当天的简报、免打扰结束时那一份照出；离开 15 分钟以上回到电脑就出一份。忙的时候 15 分钟合成一条。', highHint);
+
 await goShown('#/chat?session=sp');
 await page.waitForSelector('[data-e2e="brief-card"]');
 const briefPage = await page.evaluate(() => {
@@ -3143,6 +3170,12 @@ check(
   briefPage.backSections === 2 && briefPage.backJumps.join() === '去看等你确认的 ›#/todos' && briefPage.quiet === '过了今天的主动消息上限，这一份没弹通知。',
   JSON.stringify(briefPage),
 );
+const briefMarks = await page.evaluate(() => {
+  const today = document.querySelector('#brief-brf1 [data-key="today"] .brief-lines');
+  const missed = document.querySelector('#brief-brf1 [data-key="missed"] .brief-lines');
+  return { today: getComputedStyle(today).listStyleType, first: today.querySelector('li')?.textContent ?? '', missed: getComputedStyle(missed).listStyleType };
+});
+check('「今天先做」的行只留序号、不再加圆点；别的节照旧是圆点（复核 S4）', briefMarks.today === 'none' && /^1\. /.test(briefMarks.first) && briefMarks.missed === 'disc', JSON.stringify(briefMarks));
 await page.setViewportSize({ width: 860, height: 800 });
 await page.waitForTimeout(300);
 const briefNarrow = await page.evaluate(() => {
