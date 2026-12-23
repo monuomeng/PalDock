@@ -31,7 +31,7 @@ describe('版本号（AU-12）', () => {
     expect(SERVICE_VERSION).toBe(desktop.version);
   });
 
-  it('这一版比 Willem 装过的 0.4.0-p4.24.3、0.4.0-ux.2、0.4.0-ux.8、0.4.0-ux.9、0.5.0-p5.1、0.5.0-p5.2 和上一个安装包 0.5.0-p5.3 都新，也比正式版 0.4.0 新，装上去不算降级；比正式版 0.5.0 早', () => {
+  it('这一版比 Willem 装过的 0.4.0-p4.24.3、0.4.0-ux.2、0.4.0-ux.8、0.4.0-ux.9、0.5.0-p5.1、0.5.0-p5.2、0.5.0-p5.3 和上一个安装包 0.5.0-p5.4 都新，也比正式版 0.4.0 新，装上去不算降级；比正式版 0.5.0 早', () => {
     expect(compare(desktop.version, '0.4.0-p4.24.3')).toBeGreaterThan(0);
     expect(compare(desktop.version, '0.4.0-ux.2')).toBeGreaterThan(0);
     expect(compare(desktop.version, '0.4.0-ux.8')).toBeGreaterThan(0);
@@ -40,6 +40,7 @@ describe('版本号（AU-12）', () => {
     expect(compare(desktop.version, '0.5.0-p5.1')).toBeGreaterThan(0);
     expect(compare(desktop.version, '0.5.0-p5.2')).toBeGreaterThan(0);
     expect(compare(desktop.version, '0.5.0-p5.3')).toBeGreaterThan(0);
+    expect(compare(desktop.version, '0.5.0-p5.4')).toBeGreaterThan(0);
     expect(compare(desktop.version, '0.5.0')).toBeLessThan(0);
     // 比较本身：数字按大小、数字早于字母、少一段的早
     expect([compare('0.4.0-ux.10', '0.4.0-ux.9'), compare('0.4.0-1', '0.4.0-a'), compare('0.4.0-ux', '0.4.0-ux.1')].map(Math.sign)).toEqual([1, -1, -1]);
