@@ -231,6 +231,12 @@ export const STYLE_PARAGRAPH = {
   warm: `说话风格（用户在设置里选了「亲切一点」）：语气温和，像熟悉的同事，可以带一句简短的问候或体谅的话；不夸张，不用表情符号，事情本身照样说清楚、说准确。坏消息照直说，不绕弯，不奉承。${STYLE_TAIL}`,
 } as const;
 
+/** 风格那一段和改回平常那一句共有的开头（从运行快照里找上次发没发过）。 */
+export const STYLE_MARK = '说话风格（用户在设置里';
+
+/** 改回「平常」以后，续用的会话里上次发过风格那一段：这一轮末尾说一次不再用（监督审 e7cd2ec N2）。 */
+export const STYLE_RESET = `${STYLE_MARK}改回了「平常」）：前面几轮里说话风格的要求不再用，照你平常的方式说。`;
+
 /** 协调助手那一轮末尾的风格段；「平常」和库里读到的不认识的值都没有（按「平常」）。 */
 export function styleParagraph(style: unknown): string | undefined {
   return style === 'brief' || style === 'warm' ? STYLE_PARAGRAPH[style] : undefined;

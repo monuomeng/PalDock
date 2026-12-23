@@ -20,7 +20,7 @@ import {
   type UserActionRecord,
   type WakeRecord,
 } from '@paldock/contracts';
-import { memoryLayer, memoryLayerFromSent, MEMORY_LAYER_CLEARED, MEMORY_LAYER_MARKS, MEMORY_LAYER_UNREADABLE, withMemoryReplaced, effectivePreferences, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, styleParagraph, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
+import { memoryLayer, memoryLayerFromSent, MEMORY_LAYER_CLEARED, MEMORY_LAYER_MARKS, MEMORY_LAYER_UNREADABLE, withMemoryReplaced, effectivePreferences, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, STYLE_MARK, STYLE_RESET, styleParagraph, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
@@ -150,6 +150,8 @@ export class CoordinatorService {
   private readonly lastPrefs = new Map<string, string>();
   /** 每个主会话上次发的项目记忆那一层（同偏好）。 */
   private readonly lastMemory = new Map<string, string>();
+  /** 每个对话上次发出去的风格那一段（或改回平常那一句；没发为 undefined）。 */
+  private readonly lastStyle = new Map<string, string | undefined>();
   /** 等项目记忆那一层的会话：在等 / 到点了（这一轮不带先走）。 */
   private readonly memoryWait = new Map<string, 'waiting' | 'late'>();
   private readonly memoryWaitMs: number;
@@ -1025,7 +1027,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     this.lastBoard.set(session.sessionId, boardText);
     const preferences = this.preferenceLayerOf(session, project, threadId);
     const memory = this.memoryLayerOf(session, threadId);
-    const style = styleParagraph(store.briefs.settings().style);
+    const style = this.styleOf(session.sessionId, threadId);
     const question = this.deps.questionContext?.(session.sessionId, wake.messageId);
     // 开工会作答的唤醒：摘要只有一行，这里按库里的问题展开（AU-13）
     const summaryText = this.deps.kickoff?.()?.wakeDetail(wake.summary) ?? wake.summary;
@@ -1079,6 +1081,25 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     if (last === layer) return undefined;
     if (!layer) return last ? PREFERENCES_CLEARED : undefined;
     return last ? withReplacedNote(layer) : layer;
+  }
+
+  /**
+   * 风格那一段（P5-09）：不是「平常」时每一轮都给当前那一段；改回「平常」后，续用的会话里上次发出去的是风格那一段，
+   * 这一轮给一次「改回了平常」，之后什么都不给（监督审 e7cd2ec N2）。从没带过的会话一个字不变；重启后从运行快照里查。
+   */
+  private styleOf(sessionId: string, threadId: string | undefined): string | undefined {
+    const style = styleParagraph(this.store.briefs.settings().style);
+    const last = this.lastStyle.has(sessionId) ? this.lastStyle.get(sessionId) : threadId ? this.styleSentBefore(threadId) : undefined;
+    const now = style ?? (threadId && last !== undefined && last !== STYLE_RESET ? STYLE_RESET : undefined);
+    // 新开的会话没有前面几轮；改回平常那一句发过以后记成它，下一轮不再发
+    this.lastStyle.set(sessionId, now ?? (threadId ? last : undefined));
+    return now;
+  }
+
+  private styleSentBefore(threadId: string): string | undefined {
+    const body = this.store.launches.lastSentWith(threadId, [STYLE_MARK]);
+    if (body === undefined) return undefined;
+    return body.includes(STYLE_RESET) ? STYLE_RESET : STYLE_MARK;
   }
 
   /** 主对话那一轮给不给项目记忆那一层：项目的聊天主对话，接着群的不给（同偏好那一层按群算，监督审 V16）。 */

@@ -36,7 +36,7 @@ import type { PreferenceRound, PreferenceService } from './preference-service.js
 import type { MemoryService } from './memory-service.js';
 import type { DeliveryService } from './delivery.js';
 import type { FocusIntent } from './focus-intent.js';
-import { taskIdPrefix, taskMachine } from '@paldock/domain';
+import { rulesSkippedText, taskIdPrefix, taskMachine } from '@paldock/domain';
 import type { PlanService } from './plan-service.js';
 import type { ApprovalConversation } from './approval-conversation.js';
 import type { GitOpsService } from './git-ops.js';
@@ -129,6 +129,8 @@ export class McpGateway {
   private readonly byRun = new Map<string, string>();
   /** 每次 Run 调过的 PalDock 工具名（令牌作废时清掉）：等你确认的改完成要求这一轮只调过待办工具。 */
   private readonly called = new Map<string, Set<string>>();
+  /** 这一轮里调过 set_focus(0) 并且拿回了摘要（摘要里有压住的事的标题、成员写的原因）：之后同一轮再设免打扰照旧拒（监督审 047d0d2 N1）。 */
+  private readonly focusSummaryRead = new Set<string>();
   private readonly now: () => number;
 
   constructor(private readonly deps: McpGatewayDeps) {
@@ -169,6 +171,7 @@ export class McpGateway {
     if (key) this.grants.delete(key);
     this.byRun.delete(runId);
     this.called.delete(runId);
+    this.focusSummaryRead.delete(runId);
   }
 
   /** 握手：令牌无效或过期时返回 undefined，并写审计。 */
@@ -630,19 +633,27 @@ export class McpGateway {
   private setFocus(caller: McpCaller, { minutes, silent, exceptProjects, exceptTasks }: McpToolArgs<'set_focus'>, before: ReadonlySet<string>) {
     const delivery = this.deps.delivery?.();
     if (!delivery) throw new CodedError('unavailable', '免打扰功能未启用');
-    // set_focus 自己的结果全是宿主写的：同一轮里调过它（调错了改对再调、改时长）不算读过外部内容（监督审 29ac31e M3）
-    const round = this.preferenceRound(caller, new Set([...before].filter((t) => t !== 'set_focus')));
+    // 同一轮里调过 set_focus 不算读过外部内容（调错了改对再调、改时长，监督审 29ac31e M3）；
+    // 只有「结束」并拿回了摘要的那一次算（摘要里有成员写的字，监督审 047d0d2 N1）
+    const own = this.focusSummaryRead.has(caller.runId) ? before : new Set([...before].filter((t) => t !== 'set_focus'));
+    const round = this.preferenceRound(caller, own);
     if (minutes === 0) {
       const prior = delivery.view();
       if (!prior.active) return { active: false, summary: null, next: '现在没有免打扰，不用结束' };
       const manual = prior.rules.length === 0;
-      const view = delivery.end(round?.ownWords !== undefined && round.onlyPaldockTools);
-      const told = view.lastSummary ? '把摘要告诉用户' : '期间没有压住的事';
+      const skipRules = round?.ownWords !== undefined && round.onlyPaldockTools;
+      const skipped = skipRules ? delivery.rulesInForce() : [];
+      const view = delivery.end(skipRules);
+      const summary = view.active && !manual ? null : view.lastSummary;
+      if (summary) this.focusSummaryRead.add(caller.runId);
       if (view.active) {
         const head = manual ? '手动的免打扰结束了，但' : '没有手动的免打扰；';
-        return { active: true, rules: view.rules, summary: manual ? view.lastSummary : null, next: `${head}${view.rules.join('；')}还在管。要这次先关掉，请用户在左栏点「这次先关掉」，或者亲口说一句` };
+        return { active: true, rules: view.rules, summary, next: `${head}${view.rules.join('；')}还在管。要这次先关掉，请用户在左栏点「这次先关掉」，或者亲口说一句` };
       }
-      return { active: false, summary: view.lastSummary, next: `免打扰已结束；${told}` };
+      const told = summary ? '把摘要告诉用户' : '期间没有压住的事';
+      // 这一下把规则时段这次先关掉了：返回里写明，叫它转述（监督审 047d0d2 S1）
+      if (!skipped.length) return { active: false, summary, next: `免打扰已结束；${told}` };
+      return { active: false, summary, skippedRules: skipped, next: `免打扰已结束；${told}。再告诉用户：${rulesSkippedText(skipped)}` };
     }
     // 设免打扰：只认用户亲口说、到这次调用为止只用过 PalDock 工具的那一轮（事件唤醒的、读过外部内容的、群里的都不行）；状态不变
     if (!round || round.ownWords === undefined || !round.onlyPaldockTools) {

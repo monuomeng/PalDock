@@ -128,6 +128,9 @@ export function focusSetReceipt(state: { mode: FocusMode; until: string; excepti
   return `好，${until} 别打扰：只有${exceptionNames(state.exceptions)}卡住了叫你，别的项目卡住了也先不叫你；要你决定的事、结果和到点的提醒先不弹。${TAIL}`;
 }
 
+/** 规则时段这次先关掉了的那一句（宿主认的结束和协调助手 set_focus(0) 都用）。 */
+export const rulesSkippedText = (skipped: readonly string[]): string => `按你的规则${skipped.map((t) => `「${t}」`).join('、')}，这次先关掉了，下一个时段照常。`;
+
 /**
  * 结束以后的回执：有摘要的照摘要，没有的说一句；这一下把通知规则的时段「这次先关掉」了的，点名那几条，说只是这一次
  * （监督审 29ac31e M2）。skipped：那几条规则存下的说法。
@@ -135,7 +138,7 @@ export function focusSetReceipt(state: { mode: FocusMode; until: string; excepti
 export function focusEndReceipt(wasActive: boolean, summary: string | null, stillActive: readonly string[], skipped: readonly string[] = []): string {
   if (!wasActive) return '现在没有免打扰，不用结束。';
   if (stillActive.length) return `手动的免打扰结束了，${stillActive.join('；')}还在管。`;
-  const rules = skipped.length ? `按你的规则${skipped.map((t) => `「${t}」`).join('、')}，这次先关掉了，下一个时段照常。` : '';
+  const rules = skipped.length ? rulesSkippedText(skipped) : '';
   if (summary) return rules ? `${summary}\n${rules}` : summary;
   return rules || '好，免打扰结束了，期间没有压住的事。';
 }

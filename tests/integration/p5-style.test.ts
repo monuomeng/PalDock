@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChannelNotifier, CoordinatorService, DeliveryService, ensurePersonalSpace, FocusIntent, McpGateway, PlanService, PreferenceService, RunSupervisor, TaskGraphScheduler, TaskService, TodoService, wakePrompt } from '@paldock/application';
 import { ASSISTANT_STYLES, CommandArgs, type AssistantStyle, type PersistentEvent, RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type ToolActivityKind } from '@paldock/contracts';
-import { effectiveFocus, mayInterrupt, P2_DEFAULTS, STYLE_PARAGRAPH, styleParagraph } from '@paldock/domain';
+import { effectiveFocus, mayInterrupt, P2_DEFAULTS, STYLE_MARK, STYLE_PARAGRAPH, STYLE_RESET, styleParagraph } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -234,5 +234,52 @@ describe('风格那一段（P5-09）', () => {
     expect(high.request.prompt).toBe(low.request.prompt);
     expect(high.request.instructions).toBe(low.request.instructions);
     high.reply('好');
+  });
+
+  it('N2 改回「平常」：续用的会话里上次发过风格那一段，这一轮末尾说一次不再用，之后什么都不加；重启后照样对；从没带过的会话一个字不变', async () => {
+    await boot();
+    const workspace = store.tasks.ensureWorkspace('R', join(root, 'r'));
+    expect(STYLE_RESET).toBe('说话风格（用户在设置里改回了「平常」）：前面几轮里说话风格的要求不再用，照你平常的方式说。');
+    const session = coordinator.newSession(workspace.id);
+    let n = 0;
+    const round = async (text: string) => {
+      coordinator.send(session.sessionId, text, `say-${n}`);
+      const run = await roundOf(n++);
+      run.reply('好');
+      await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, `第 ${n} 轮结束`);
+      return run.request;
+    };
+    const forget = () => (coordinator as unknown as { lastStyle: Map<string, unknown> }).lastStyle.clear();
+    store.briefs.saveSettings({ style: 'brief' });
+    expect((await round('第一句')).prompt.endsWith(STYLE_PARAGRAPH.brief)).toBe(true);
+    store.briefs.saveSettings({ style: 'plain' });
+    const reset = await round('第二句');
+    expect(reset.resumeThreadId).toBeDefined();
+    expect(reset.prompt.endsWith(`\n\n${STYLE_RESET}`)).toBe(true);
+    expect(reset.prompt).not.toContain(STYLE_PARAGRAPH.brief);
+    expect((await round('第三句')).prompt).not.toContain(STYLE_MARK);
+    // 重启（内存里的记录没了）：最近发过的是「改回了平常」，不再说
+    forget();
+    expect((await round('第四句')).prompt).not.toContain(STYLE_MARK);
+    // 简短和亲切互相改：每轮末尾都是当前那一段
+    store.briefs.saveSettings({ style: 'warm' });
+    expect((await round('第五句')).prompt.endsWith(STYLE_PARAGRAPH.warm)).toBe(true);
+    // 重启后改回平常：从运行快照里查到上次发的是风格那一段，说一次
+    forget();
+    store.briefs.saveSettings({ style: 'plain' });
+    expect((await round('第六句')).prompt.endsWith(`\n\n${STYLE_RESET}`)).toBe(true);
+    expect((await round('第七句')).prompt).not.toContain(STYLE_MARK);
+
+    // 从没带过风格的会话：续用的那几轮一个字都不多
+    const plain = coordinator.newSession(workspace.id);
+    coordinator.send(plain.sessionId, '第一句', 'say-p1');
+    const first = await roundOf(n++);
+    first.reply('好');
+    await until(() => store.coordinator.runningWake(plain.sessionId), (w) => w === undefined, '另一个对话第一轮结束');
+    coordinator.send(plain.sessionId, '第二句', 'say-p2');
+    const second = await roundOf(n++);
+    expect(second.request.resumeThreadId).toBeDefined();
+    expect(second.request.prompt).not.toContain(STYLE_MARK);
+    second.reply('好');
   });
 });
