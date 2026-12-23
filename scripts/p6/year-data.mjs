@@ -99,6 +99,9 @@ export async function buildYear(dataRoot, { openStore, size = YEAR, repo = 'D:/d
       onDay(day + 1);
     }
 
+    // 真用过的库，事件早就看过了；不推到头，服务第一次启动会把 50 万条当成没处理的过一遍
+    store.coordinator.advanceWakeCursor(store.events.headSeq());
+
     const logs = join(dataRoot, 'logs');
     mkdirSync(logs, { recursive: true });
     for (let i = 0; i < LOG_DAYS; i++) writeFileSync(join(logs, `service-${new Date(endAt.getTime() - (i + 1) * DAY).toISOString().slice(0, 10)}.log`), `${text(i, 80)}\n`.repeat(2000));

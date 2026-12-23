@@ -27,6 +27,7 @@ describe('造一年的数据', () => {
     expect(store.db.get<{ at: string }>('SELECT max(occurred_at) AS at FROM events')!.at < endAt.toISOString()).toBe(true);
     // 对话在库里也是任务，一直是草稿；这里只看干活的
     expect(store.db.all(`SELECT DISTINCT status FROM tasks WHERE title LIKE '任务 %'`)).toEqual([{ status: 'succeeded' }]);
+    expect(store.coordinator.eventsAfterWakeCursor(10)).toEqual([]);
     expect(store.interruptActiveWork('服务重启').interruptedRuns).toEqual([]);
     expect(store.db.all('PRAGMA foreign_key_check')).toEqual([]);
     store.close();
