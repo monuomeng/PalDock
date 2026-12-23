@@ -97,10 +97,10 @@ export function chatLink(target: { workspaceId?: string; sessionId?: string; tas
   return `#/chat${s ? `?${s}` : ''}`;
 }
 
-/** 「项目 → 助手」页。 */
-/** 任务页的列表；workspaceId：只列这个项目的。 */
 export const todosLink = () => '#/todos';
+/** 任务页的列表；workspaceId：只列这个项目的。 */
 export const tasksLink = (workspaceId?: string) => `#/tasks${workspaceId ? `?ws=${encodeURIComponent(workspaceId)}` : ''}`;
+/** 「项目 → 助手」页。 */
 export const projectLink = (workspaceId?: string) => `#/project${workspaceId ? `?ws=${encodeURIComponent(workspaceId)}` : ''}`;
 
 /** 用量页；默认近 7 天、按项目。 */
