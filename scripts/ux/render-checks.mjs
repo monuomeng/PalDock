@@ -3836,6 +3836,29 @@ check('用量页：两张卡中间有间隔，和下面的表一样宽', usageCa
 await uiOpen('#/task/task1');
 const planHead = [await linesOf('.r-plan .r-head b'), await linesOf('.r-plan .r-head .hint')];
 check('任务右栏：「计划第 1 版 · 2 步 · 已确认」和「点开看每一步」各自在一行里，不从中间断开', planHead.join() === '1,1', planHead.join());
+
+// 21 mac / Linux 的路径：开头的斜杠不跑到末尾（路径从左边省略，用了从右往左的排法）
+await uiOpen('#/tasks');
+await up.evaluate(() => {
+  const f = window.paldock.__f;
+  for (const w of [f['workspace.list'].find((x) => x.id === 'w1'), f['project.assistants'].workspace]) w.rootPath = '/tmp/a/b';
+});
+await uiGo('#/project?ws=w1');
+/** 屏幕上从左到右看到的第一个字和最后一个字。 */
+const edges = (selector) =>
+  up.evaluate((s) => {
+    const walker = document.createTreeWalker(document.querySelector(s), NodeFilter.SHOW_TEXT);
+    const text = walker.nextNode();
+    const at = [...text.data].map((ch, i) => {
+      const range = document.createRange();
+      range.setStart(text, i);
+      range.setEnd(text, i + 1);
+      return { ch, x: range.getBoundingClientRect().left };
+    });
+    return at.sort((a, b) => a.x - b.x).map((c) => c.ch).join('');
+  }, selector);
+const pathSeen = [await edges('[data-ws="w1"] .dir-path'), await edges('.proj-id .dir-path')];
+check('项目目录和项目页标题里的 /tmp/a/b 照原样显示', pathSeen.every((p) => p === '/tmp/a/b'), JSON.stringify(pathSeen));
 await up.close();
 ui.close();
 await browser.close();

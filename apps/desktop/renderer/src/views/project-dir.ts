@@ -1,5 +1,5 @@
 import type { WorkspaceRecord } from '@paldock/contracts';
-import { h } from '../dom.js';
+import { dirPath, h } from '../dom.js';
 import { createEmptyProject, pickAndAddProject } from './add-project.js';
 
 /** 目录里一行要显示的东西：选中时去哪、右边的标记、显示得淡一些（没事的项目）。 */
@@ -68,7 +68,7 @@ export function projectDir(all: DirRow | null, rows: readonly DirRow[], selected
       'a',
       { class: `dir-row${r.quiet ? ' quiet' : ''}${r.personal ? ' personal' : ''}`, href: r.href, 'data-e2e': 'dir-row', 'data-ws': r.id ?? '', 'aria-current': r.id === selected ? 'page' : undefined, title: r.path ?? r.name },
       h('span', { class: 'dir-name' }, r.name),
-      r.path ? h('span', { class: 'dir-path' }, r.path) : null,
+      r.path ? dirPath(r.path) : null,
       r.badges,
     );
   return h(

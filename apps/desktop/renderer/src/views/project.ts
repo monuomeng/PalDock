@@ -1,6 +1,6 @@
 import type { AgentRole, CleanupRecord, TodoBoardItem, TodoOfProject, CommandArgsOf, Executor, HostedProcessView, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord, WorkspaceStats } from '@paldock/contracts';
 import { call } from '../api.js';
-import { h, scrollTable } from '../dom.js';
+import { dirPath, h, scrollTable } from '../dom.js';
 import { EXECUTOR_LABEL, ROLE_DUTY, roleSourceText, keepSig } from '../format.js';
 import { attentionLink, chatLink, navigate, projectLink, tasksLink } from '../router.js';
 import { modelInput, modelLists } from './model-picker.js';
@@ -230,7 +230,7 @@ function jumpBar(workspace: WorkspaceRecord, sections: readonly (readonly [Secti
   const bar = h(
     'header',
     { class: 'proj-jump' },
-    h('div', { class: 'proj-id' }, h('h2', { id: 'project-title' }, workspace.name), h('span', { class: 'dir-path' }, workspace.rootPath)),
+    h('div', { class: 'proj-id' }, h('h2', { id: 'project-title' }, workspace.name), dirPath(workspace.rootPath)),
     h('nav', { class: 'chips', 'aria-label': '跳到本页的一块' }, ...sections.map(([id, label]) => h('button', { type: 'button', class: 'chip', 'data-e2e': 'proj-jump', 'data-target': id, onclick: jump(id) }, label))),
   );
   // 跳转条是 sticky 的，窄窗口里标签折成几行：各块滚到的位置按它实际的高度让开（不写死，监督复审 53f9df3 第 5 条）

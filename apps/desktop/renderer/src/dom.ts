@@ -62,6 +62,9 @@ export function revealButton(path: string): HTMLElement {
   return button;
 }
 
+/** 一行里放不下时从左边省略的路径（样式靠从右往左排做到）：路径本身包在 bdi 里照常从左往右，开头的「/」不会跑到末尾。 */
+export const dirPath = (path: string): HTMLElement => h('span', { class: 'dir-path' }, h('bdi', {}, path));
+
 /** 端到端冒烟（scripts/ux/e2e-smoke.mjs）认的稳定标记：不随样式类名改动。 */
 export function mark<T extends HTMLElement>(el: T, name: string): T {
   el.dataset.e2e = name;
