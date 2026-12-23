@@ -3551,6 +3551,35 @@ check(
   memoryLeft.includes(`还能写 ${300 - 7} 字`) && memoryFailed.text === '改了一半的记忆' && memoryFailed.notice !== '' && newChatError.includes('数据库正忙') && switcherError.includes('数据库正忙') && exportedAs === 'paldock-personal-20261223.json',
   JSON.stringify({ memoryLeft, memoryFailed, newChatError, switcherError, exportedAs }),
 );
+
+// 1 选中的筛选按钮，鼠标停上去也看得清字（悬停的浅底以前盖掉了选中的深底，字还是浅色）
+/** 元素的字和它自己底色的对比度（WCAG）。 */
+const contrastOf = (selector) =>
+  up.evaluate((sel) => {
+    const el = document.querySelector(sel);
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    const lum = (color) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = [...ctx.getImageData(0, 0, 1, 1).data].map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const s = getComputedStyle(el);
+    const [a, b] = [lum(s.color), lum(s.backgroundColor)].sort((x, y) => y - x);
+    return Math.round(((a + 0.05) / (b + 0.05)) * 100) / 100;
+  }, selector);
+const hovered = {};
+for (const colorScheme of ['light', 'dark']) {
+  await up.emulateMedia({ colorScheme });
+  for (const [hash, selector] of [['#/tasks', '.split-list .chip[aria-pressed="true"]'], ['#/usage', '[data-e2e="usage-range"][aria-pressed="true"]']]) {
+    await uiOpen(hash);
+    await up.hover(selector);
+    await up.waitForTimeout(250);
+    hovered[`${colorScheme} ${hash}`] = await contrastOf(selector);
+  }
+}
+await up.emulateMedia({ colorScheme: 'light' });
+check('选中的筛选按钮（任务、用量），鼠标停上去字和底的对比度仍不低于 4.5，浅色深色都是', Object.values(hovered).every((n) => n >= 4.5), JSON.stringify(hovered));
 await up.close();
 ui.close();
 await browser.close();

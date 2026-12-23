@@ -364,7 +364,8 @@ dialog.switcher ul { list-style: none; margin: 0; padding: 8px; max-height: 50vh
 .split-main > .empty { margin-top: 40px; text-align: center; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { min-height: 30px; padding: 2px 12px; border-radius: 15px; font-size: 13px; }
-.chip[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+/* 选中的停上去也是这个底色：不写 :hover 会被 button:hover 的浅底盖掉，字就看不清了 */
+.chip[aria-pressed="true"], .chip[aria-pressed="true"]:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .task-detail h2 { font-size: 20px; }
 .task-detail .facts { background: var(--panel); border-radius: var(--radius); padding: 10px 14px; }
 details.run, .plan-nodes { border-radius: var(--radius); }
