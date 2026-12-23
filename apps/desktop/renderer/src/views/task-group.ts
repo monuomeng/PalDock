@@ -341,7 +341,7 @@ function composer({ task, talk, members }: TaskDetail, refresh: () => void): HTM
   const targets = (members ?? []).filter((m) => m.role !== 'coordinator' && !m.id.startsWith('inferred:'));
   const to = h(
     'select',
-    { id: 'task-say-to', 'aria-label': '交给谁' },
+    { id: 'task-say-to', 'aria-label': '交给谁', 'data-keep': `task-say-to-${task.id}` },
     h('option', { value: '' }, '交给协调助手'),
     ...targets.map((m) => h('option', { value: m.id }, `@${m.name}`)),
   ) as HTMLSelectElement;
@@ -369,6 +369,8 @@ function composer({ task, talk, members }: TaskDetail, refresh: () => void): HTM
         await call('task.mention', { taskId: task.id, memberId: to.value, text, quotedMessageId: quoting.get(task.id)?.id ?? null, idempotencyKey: `mention-${crypto.randomUUID()}`, ...(interrupt ? { interrupt: true } : {}) });
         sentTo.delete(task.id);
         quoting.delete(task.id);
+        // 发完回到「交给协调助手」：下一句要 @ 谁重新选（发送途中重画过的话，屏幕上的已经是另一个下拉框）
+        for (const el of [to, document.querySelector<HTMLSelectElement>('#task-say-to')]) if (el) el.value = '';
       } else {
         const { sessionId } = await call('task.say', { taskId: task.id, text, idempotencyKey: `say-${crypto.randomUUID()}` });
         sentTo.set(task.id, { sessionId });
@@ -395,7 +397,7 @@ function composer({ task, talk, members }: TaskDetail, refresh: () => void): HTM
     { type: 'button', 'data-action': 'task-interrupt', title: '停它这一轮，确认停下后按你写的纠偏在原会话里接着做', hidden: !working.has(to.value), onclick: () => void send(true) },
     '打断并纠偏',
   ) as HTMLButtonElement;
-  to.addEventListener('change', () => (interrupt.hidden = !working.has(to.value)));
+  for (const type of ['change', 'kept']) to.addEventListener(type, () => (interrupt.hidden = !working.has(to.value)));
   const sent = sentTo.get(task.id);
   const target = talk?.sessionId ? h('a', { href: chatLink({ sessionId: talk.sessionId }) }, `对话「${talk.sessionTitle ?? '对话'}」`) : '项目最近用过的对话';
   const where = talk?.fromChat

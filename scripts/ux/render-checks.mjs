@@ -3437,6 +3437,36 @@ for (const how of ['version', 'items']) {
   cardReset[how] = { commit: s.commit.join(), revert: s.revert.join(), clean: await up.locator('.cleanup-clean select').first().inputValue() };
 }
 check('卡片版本变了，或里面的条目换了：旧的勾选和处置不带过来，回到默认', Object.values(cardReset).every((r) => r.commit === 'true,true,false' && r.revert === 'true,false' && r.clean === 'remove'), JSON.stringify(cardReset));
+
+// U0 任务群里选的 @ 成员，重画后还在；发出去后回到「交给协调助手」（和以前一样）
+await uiOpen('#/tasks');
+await up.evaluate(() => {
+  const f = window.paldock.__f;
+  f['task.mention'] = {};
+  for (const m of f['task.get:task-mention'].members) m.status = 'working';
+});
+await uiGo('#/task/task-mention');
+const sayTo = () =>
+  up.evaluate(() => {
+    const el = document.querySelector('#task-say-to');
+    return { to: el.selectedOptions[0].textContent, text: document.querySelector('#task-say').value, interrupt: !document.querySelector('[data-action="task-interrupt"]').hidden };
+  });
+const mentionIds = await up.evaluate(() => [...document.querySelector('#task-say-to').options].map((o) => o.value).filter(Boolean));
+await up.selectOption('#task-say-to', mentionIds.at(-1));
+await up.fill('#task-say', '把标题改短');
+const toPicked = await sayTo();
+await redraw();
+const toAfter = await sayTo();
+await up.press('#task-say', 'Enter');
+await up.waitForFunction(() => document.querySelector('#task-say').value === '', null, { timeout: 3000 }).catch(() => {});
+await redraw();
+const toSent = await sayTo();
+const mentionSent = await up.evaluate(() => window.__calls.filter((c) => c.name === 'task.mention').map((c) => c.args.memberId));
+check(
+  '任务群里选了 @ 成员、写了一半时来了重画：对象、文字、「打断并纠偏」都还在；发给的就是选的那个；发完回到「交给协调助手」',
+  toPicked.to.startsWith('@') && toPicked.interrupt && JSON.stringify(toAfter) === JSON.stringify(toPicked) && mentionSent.length === 1 && mentionSent[0] === mentionIds.at(-1) && toSent.to === '交给协调助手' && toSent.text === '' && !toSent.interrupt,
+  JSON.stringify({ toPicked, toAfter, toSent, mentionSent }),
+);
 await up.close();
 ui.close();
 await browser.close();
