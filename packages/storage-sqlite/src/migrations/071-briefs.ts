@@ -5,7 +5,9 @@
  *   同一个键只出一次，重启不重发。
  * - away_periods：离开（锁屏、空闲、退出 PalDock）到回来，带离开那一刻的快照。
  * - focus_snapshots：免打扰（手动的或管个人空间的规则时段）开始那一刻的快照；结束时比。
- * - assistant_settings：只有一行（id = 1），没改过时不存在，读的时候用缺省值。
+ * - briefs.held_by：压着的为什么压着（'focus' 免打扰、'away' 人不在、'busy' 忙、'cap' 当天上限；后两样第二包起用）。
+ * - assistant_settings：只有一行（id = 1），没改过时不存在，读的时候用缺省值；style 风格（包 4）、proactivity 主动程度、
+ *   daily_cap 每日上限（空 = 按主动程度，包 2）。第四片的表结构都在这一版里（推上去以后 071 冻结，监督审 5b877b5 N5）。
  * 三张记录表只留 14 天（和日志一样），进个人数据的导出和清除；不进提示词，不发频道。
  * deliveries.held_by：被谁压着（'focus' 免打扰、'busy' 忙、'cap' 当天上限），第二包起用。
  */
@@ -14,6 +16,7 @@ CREATE TABLE briefs (
   id         TEXT PRIMARY KEY,
   kind       TEXT NOT NULL CHECK (kind IN ('morning', 'return', 'focus_end')),
   status     TEXT NOT NULL CHECK (status IN ('held', 'shown')),
+  held_by    TEXT CHECK (held_by IS NULL OR held_by IN ('focus', 'away', 'busy', 'cap')),
   session_id TEXT,
   base       TEXT NOT NULL CHECK (json_valid(base)),
   snapshot   TEXT NOT NULL CHECK (json_valid(snapshot)),
@@ -50,9 +53,12 @@ CREATE INDEX focus_snapshots_at ON focus_snapshots (at);
 CREATE INDEX focus_snapshots_open ON focus_snapshots (at) WHERE ended_at IS NULL;
 
 CREATE TABLE assistant_settings (
-  id         INTEGER PRIMARY KEY CHECK (id = 1),
-  morning_at TEXT NOT NULL CHECK (length(morning_at) = 5),
-  updated_at TEXT NOT NULL
+  id          INTEGER PRIMARY KEY CHECK (id = 1),
+  style       TEXT NOT NULL DEFAULT 'plain' CHECK (style IN ('plain', 'brief', 'warm')),
+  proactivity TEXT NOT NULL DEFAULT 'mid' CHECK (proactivity IN ('low', 'mid', 'high')),
+  morning_at  TEXT NOT NULL CHECK (length(morning_at) = 5),
+  daily_cap   INTEGER CHECK (daily_cap IS NULL OR daily_cap BETWEEN 0 AND 50),
+  updated_at  TEXT NOT NULL
 ) STRICT;
 
 ALTER TABLE deliveries ADD COLUMN held_by TEXT CHECK (held_by IS NULL OR held_by IN ('focus', 'busy', 'cap'));

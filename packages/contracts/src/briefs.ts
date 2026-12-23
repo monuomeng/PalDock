@@ -9,11 +9,15 @@ export const BRIEF_KINDS = ['morning', 'return', 'focus_end'] as const;
 export type BriefKindValue = (typeof BRIEF_KINDS)[number];
 /** held：免打扰压着，还没给你看；shown：出过了。 */
 export type BriefStatus = 'held' | 'shown';
+/** 压着的为什么压着：免打扰、人不在电脑前、忙、当天上限（后两样第二包起用）。 */
+export type BriefHeldBy = 'focus' | 'away' | 'busy' | 'cap';
 
 export interface BriefRecord {
   id: string;
   kind: BriefKindValue;
   status: BriefStatus;
+  /** 出过的为空。 */
+  heldBy: BriefHeldBy | null;
   /** 出在哪个对话（个人空间的落点会话）；压着的还没定。 */
   sessionId: string | null;
   /** 比较的底和这一份的样子（domain Snapshot）。 */
@@ -29,10 +33,21 @@ export interface BriefRecord {
 export interface NewBrief {
   kind: BriefKindValue;
   status: BriefStatus;
+  heldBy: BriefHeldBy | null;
   sessionId: string | null;
   base: unknown;
   snapshot: unknown;
   changes: unknown;
+}
+
+/** 别的时机并进一份简报：换底、换样子和变化；status 给了就改（压着的放出来），kind 给了就改（并进了当天那一份的键）。 */
+export interface BriefMergePatch {
+  base: unknown;
+  snapshot: unknown;
+  changes: unknown;
+  status?: BriefStatus;
+  sessionId?: string | null;
+  kind?: BriefKindValue;
 }
 
 export interface AwayPeriodRecord {
@@ -70,11 +85,8 @@ export interface BriefStorePort {
   held(): BriefRecord[];
   /** 新的一份，记下它的键；发 brief.changed。 */
   add(key: string, input: NewBrief): { record: BriefRecord; events: PersistentEvent[] };
-  /**
-   * 别的时机并进这一份：换底、换样子和变化，记下新的键（键已经记着的不重记）；
-   * status 给了就改（压着的放出来）。发 brief.changed。
-   */
-  merge(id: string, key: string, patch: { base: unknown; snapshot: unknown; changes: unknown; status?: BriefStatus; sessionId?: string | null }): { record: BriefRecord; events: PersistentEvent[] };
+  /** 别的时机并进这一份，记下新的键（为空不记；已经记着的不重记）。发 brief.changed。 */
+  merge(id: string, key: string | null, patch: BriefMergePatch): { record: BriefRecord; events: PersistentEvent[] };
   /** 压着的几份并到 into 那一份后删掉，它们的键改指 into。 */
   absorb(into: string, ids: readonly string[]): void;
 
@@ -93,7 +105,7 @@ export interface BriefStorePort {
   settings(): AssistantSettingsRecord;
   saveSettings(patch: Partial<Pick<AssistantSettingsRecord, 'morningAt'>>): AssistantSettingsRecord;
 
-  /** 删掉 before 以前的简报（连键）、离开记录、免打扰快照，返回删了几行。 */
+  /** 删掉 before 以前出过的简报（连键）、结束了的离开记录和免打扰快照，返回删了几行；压着的、还开着的不删。 */
   prune(before: string): number;
   exportRows(): BriefExport;
   /** 个人数据清除：三张表清空（设置留着），返回删了几行。 */

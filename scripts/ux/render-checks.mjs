@@ -26,18 +26,22 @@ const results = [];
 const CHECK_TIMEOUT_MS = 120_000;
 let lastPassed = '（第一条）';
 let stageName = null;
+/** 正在跑的那条自己报的进度（超时那句话带上它停在哪；没报过为空）。 */
+let stageProgress = null;
 let watchdog;
 const arm = () => {
   clearTimeout(watchdog);
   watchdog = setTimeout(() => {
-    console.log(`FAIL  ${stageName ?? `「${lastPassed}」之后的那条`}  (超过 ${CHECK_TIMEOUT_MS / 1000} 秒没有结果，按超时记失败)`);
+    const where = stageProgress ? `；${stageProgress()}` : '';
+    console.log(`FAIL  ${stageName ?? `「${lastPassed}」之后的那条`}  (超过 ${CHECK_TIMEOUT_MS / 1000} 秒没有结果，按超时记失败${where})`);
     process.exit(1);
   }, CHECK_TIMEOUT_MS);
   watchdog.unref?.();
 };
-/** 标出接下来要跑的那条（跑得久的循环先标，超时时报它的名字）。 */
-const stage = (name) => {
+/** 标出接下来要跑的那条（跑得久的循环先标，超时时报它的名字）；progress：超时时说它停在哪。 */
+const stage = (name, progress = null) => {
   stageName = name;
+  stageProgress = progress;
   arm();
 };
 const check = (name, pass, detail = '') => {
@@ -45,6 +49,7 @@ const check = (name, pass, detail = '') => {
   console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
   lastPassed = name;
   stageName = null;
+  stageProgress = null;
   arm();
 };
 arm();
@@ -3127,7 +3132,16 @@ await page.waitForSelector('[data-e2e="attention-item"]', { state: 'attached' })
 await go('#/chat?session=s1');
 await page.waitForSelector('.messages .msg', { state: 'attached' });
 await page.waitForTimeout(800);
-stage('对话从底部往上翻到顶，正看着的内容不乱跳');
+// 诊断（监督审 5b877b5 N7：整套脚本里偶发直接到看门狗，慢帧那条没出）：页面每 20 步、每次慢帧报一次进度，
+// 超时那句话带上停在第几步、最后一帧在页面时钟的第几毫秒、离超时那一刻多久。只加诊断，不改超时
+let scrollProgress = null;
+const scrollStarted = Date.now();
+await page.exposeFunction('__scrollProgress', (steps, slowFrames, frameAt) => void (scrollProgress = { steps, slowFrames, frameAt, at: Date.now() }));
+stage('对话从底部往上翻到顶，正看着的内容不乱跳', () =>
+  scrollProgress
+    ? `停在第 ${scrollProgress.steps} 步附近（慢帧 ${scrollProgress.slowFrames} 次），最后一帧在页面时钟 ${scrollProgress.frameAt} 毫秒，那次进度是 ${Math.round((Date.now() - scrollProgress.at) / 1000)} 秒前报的，循环跑了 ${Math.round((scrollProgress.at - scrollStarted) / 1000)} 秒`
+    : `页面一次进度都没报（循环没开始，或第一帧就没等到），已过 ${Math.round((Date.now() - scrollStarted) / 1000)} 秒`,
+);
 const jumps = await page.evaluate(async () => {
   const box = document.querySelector('.messages');
   // 等两帧；页面不在前台时浏览器可能不再出帧，最多等 500 毫秒（排版由下面量位置时同步算）
@@ -3154,7 +3168,10 @@ const jumps = await page.evaluate(async () => {
     box.scrollBy(0, -400);
     const waited = performance.now();
     await frame();
-    if (performance.now() - waited > 400) slowFrames++;
+    const slow = performance.now() - waited > 400;
+    if (slow) slowFrames++;
+    // 不等它回来（报进度不拖慢这一步）
+    if (slow || steps % 20 === 0) void window.__scrollProgress(steps, slowFrames, Math.round(performance.now()));
     const moved = el.getBoundingClientRect().top - t0;
     // 到顶时滚不满 400：按实际滚了多少算（scrollTop 可能被滚动锚定改过，只在滚满时比）
     if (s0 >= 400 && Math.abs(moved - 400) > 40) found.push({ step: steps, moved: Math.round(moved) });

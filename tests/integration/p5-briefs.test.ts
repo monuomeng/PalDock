@@ -120,6 +120,15 @@ describe('快照和比较（领域层）', () => {
     expect(compareSnapshots(before, after).projects).toEqual([]);
   });
 
+  it('窗口里新的一条被删掉、窗口外更老的一条补进来：比底还早的不算新的（N6）', () => {
+    const before = snap('2026-12-17T10:00:00.000Z', ['succeeded:new@2026-12-17T09:00:00.000Z'], { closed: ['d2@2026-12-17T09:00:00.000Z'] });
+    const after = snap('2026-12-17T11:00:00.000Z', ['succeeded:old@2026-12-10T09:00:00.000Z', 'succeeded:late@2026-12-17T10:30:00.000Z'], { closed: ['d1@2026-12-09T09:00:00.000Z'] });
+    after.projects.w1!.hits = ['new_issue:h0@2026-12-01T00:00:00.000Z', 'new_pr:h9@2026-12-17T10:59:00.000Z'];
+    const changes = compareSnapshots(before, after);
+    expect(changes.projects[0]).toMatchObject({ succeeded: ['late'], hits: { new_pr: ['h9'] } });
+    expect(changes.closed).toEqual([]);
+  });
+
   it('同一份比自己：什么都没变', () => {
     expect(changesEmpty(compareSnapshots(snap('t1', ['succeeded:x']), snap('t1', ['succeeded:x'])))).toBe(true);
   });
@@ -133,7 +142,7 @@ describe('早上那一份', () => {
     t.at(local(17, 8, 31));
     await t.briefs.tick();
     expect(t.rows()).toEqual([{ kind: 'morning', status: 'shown' }]);
-    expect(t.notes.map((n) => n.title)).toEqual(['早上的简报']);
+    expect(t.notes.map((n) => n.title)).toEqual(['今天的简报']);
     t.at(local(17, 15, 0));
     await t.briefs.tick();
     expect(t.rows()).toHaveLength(1);
@@ -153,6 +162,19 @@ describe('早上那一份', () => {
     await t.present(true);
     // 离开 70 分钟、期间没变化：回来那一份不出，早上那一份照出
     expect(t.rows()).toEqual([{ kind: 'morning', status: 'shown' }]);
+  });
+
+  it('库里一份底都没有的第一份：照实说变化从下一份开始列（N2）', async () => {
+    const t = await setup(local(17, 8, 40));
+    t.finish('改价格');
+    await t.briefs.tick();
+    expect(t.notes.map((n) => n.body)).toEqual(['这是第一份简报，变化从下一份开始列。']);
+  });
+
+  it('14:00 才第一次到电脑前：标题是「今天的简报」（N3）', async () => {
+    const t = await setup(local(17, 14, 0));
+    await t.briefs.tick();
+    expect(t.notes.map((n) => n.title)).toEqual(['今天的简报']);
   });
 
   it('设置里改了时刻按改的算', async () => {
@@ -307,7 +329,7 @@ describe('回到电脑', () => {
       { kind: 'morning', status: 'shown' },
       { kind: 'return', status: 'shown' },
     ]);
-    expect(t.notes.map((n) => n.title)).toEqual(['早上的简报', '你回来了']);
+    expect(t.notes.map((n) => n.title)).toEqual(['今天的简报', '你回来了']);
   });
 });
 
@@ -324,7 +346,7 @@ describe('免打扰压住、结束时合成一份', () => {
     t.delivery.end();
     await t.briefs.focusChanged();
     expect(t.rows()).toEqual([{ kind: 'morning', status: 'shown' }]);
-    expect(t.notes.map((n) => [n.title, n.body])).toEqual([['早上的简报', '完成了 1 个任务。']]);
+    expect(t.notes.map((n) => [n.title, n.body])).toEqual([['今天的简报', '完成了 1 个任务。']]);
     expect(t.keys()).toEqual([expect.stringMatching(/^focus-end:/), 'morning:2026-12-17']);
     t.at(local(17, 9, 0));
     await t.briefs.tick();
@@ -361,6 +383,89 @@ describe('免打扰压住、结束时合成一份', () => {
   });
 });
 
+describe('人不在电脑前时（监督审 5b877b5 N1–N3）', () => {
+  it('免打扰在人锁着屏时结束：不出不弹；解锁那一刻合成一份，只弹一次（隔 75 分钟）', async () => {
+    const t = await setup(local(17, 9, 0));
+    await t.briefs.tick();
+    t.at(local(17, 10, 0));
+    t.delivery.set({ minutes: 60, mode: 'exceptions', exceptions: [] });
+    await t.briefs.focusChanged();
+    t.at(local(17, 10, 5));
+    await t.present(false);
+    t.at(local(17, 10, 30));
+    t.finish('改价格');
+    t.at(local(17, 11, 1));
+    await t.briefs.tick();
+    expect(t.rows()).toEqual([
+      { kind: 'morning', status: 'shown' },
+      { kind: 'focus_end', status: 'held' },
+    ]);
+    expect(store.db.get<{ h: string }>(`SELECT held_by AS h FROM briefs WHERE status = 'held'`)!.h).toBe('away');
+    t.at(local(17, 11, 20));
+    await t.present(true);
+    expect(t.rows()).toEqual([
+      { kind: 'morning', status: 'shown' },
+      { kind: 'focus_end', status: 'shown' },
+    ]);
+    expect(t.notes.map((n) => [n.title, n.body, n.sensitive])).toEqual([
+      ['今天的简报', expect.any(String), false],
+      ['免打扰结束后的简报', '完成了 1 个任务。', false],
+    ]);
+  });
+
+  it('同上，隔 5 分钟就解锁（离开不够 30 分钟）：照样在回来那一刻出一次', async () => {
+    const t = await setup(local(17, 9, 0));
+    await t.briefs.tick();
+    t.at(local(17, 10, 0));
+    t.delivery.set({ minutes: 60, mode: 'exceptions', exceptions: [] });
+    await t.briefs.focusChanged();
+    t.at(local(17, 10, 30));
+    t.finish('改价格');
+    t.at(local(17, 11, 0));
+    await t.present(false);
+    t.at(local(17, 11, 1));
+    await t.briefs.tick();
+    expect(t.notes).toHaveLength(1);
+    t.at(local(17, 11, 6));
+    await t.present(true);
+    expect(t.notes.map((n) => n.title)).toEqual(['今天的简报', '免打扰结束后的简报']);
+  });
+
+  it('夜里锁屏、第二天 09:00 解锁：出一份「今天的简报」，回来那一份并在里面', async () => {
+    const t = await setup(local(17, 9, 0));
+    await t.briefs.tick();
+    t.at(local(17, 22, 0));
+    await t.present(false);
+    t.finish('改价格');
+    t.at(local(18, 9, 0));
+    await t.present(true);
+    expect(t.notes.map((n) => [n.title, n.body])).toEqual([
+      ['今天的简报', expect.any(String)],
+      ['今天的简报', '完成了 1 个任务。'],
+    ]);
+    expect(t.rows()).toEqual([
+      { kind: 'morning', status: 'shown' },
+      { kind: 'morning', status: 'shown' },
+    ]);
+    expect(t.keys()).toEqual(['morning:2026-12-17', 'morning:2026-12-18', expect.stringMatching(/^return:/)]);
+  });
+
+  it('离开超过 14 天：清理不删还开着的离开记录；回来照实列出期间的变化', async () => {
+    const t = await setup(local(1, 9, 0));
+    await t.briefs.tick();
+    t.at(local(1, 18, 0));
+    await t.present(false);
+    t.finish('改价格');
+    t.at(local(16, 8, 20));
+    await t.briefs.tick();
+    expect(store.briefs.openAway()).toBeDefined();
+    t.at(local(16, 9, 0));
+    await t.present(true);
+    expect(t.notes.at(-1)!.body).toBe('完成了 1 个任务。');
+    expect(t.notes.at(-1)!.title).toBe('今天的简报');
+  });
+});
+
 describe('退出 PalDock 算离开', () => {
   it('退出时存一份；重启后人在电脑前、过了 30 分钟：和那一份比，照回到电脑出', async () => {
     const t = await setup(local(17, 14, 0));
@@ -386,16 +491,20 @@ describe('退出 PalDock 算离开', () => {
 });
 
 describe('只留 14 天；导出和清除', () => {
-  it('一小时清一次：14 天前的简报（连键）、离开记录、免打扰快照删掉', async () => {
+  it('一小时清一次：14 天前出过的简报（连键）、结束了的离开记录删掉；还开着的离开记录留着', async () => {
     const t = await setup(local(1, 8, 40));
     await t.briefs.tick();
     await t.present(false);
+    t.advance(40 * MIN);
+    await t.present(true);
+    await t.present(false);
     expect(t.rows()).toHaveLength(1);
+    expect(store.db.get<{ n: number }>(`SELECT count(*) AS n FROM away_periods`)!.n).toBe(1);
     t.at(local(16, 8, 20));
     await t.briefs.tick();
     expect(t.rows()).toEqual([]);
     expect(t.keys()).toEqual([]);
-    expect(store.db.get<{ n: number }>(`SELECT count(*) AS n FROM away_periods`)!.n).toBe(0);
+    expect(store.db.all<{ open: number }>(`SELECT ended_at IS NULL AS open FROM away_periods`)).toEqual([{ open: 1 }]);
   });
 
   it('导出带简报和离开记录（只有编号和计数）；清除一并清掉，回执说了', async () => {

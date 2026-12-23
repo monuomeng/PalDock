@@ -9,7 +9,7 @@ import { atLocal, localDate } from './todo-time.js';
 
 /** 一个项目此刻的样子。列表都是编号（带类别前缀），不存标题。 */
 export interface ProjectSnapshot {
-  /** 最近 14 天结束的任务（最多 50 个）：`succeeded:<任务>` / `failed:<任务>`。 */
+  /** 最近 14 天结束的任务（最多 50 个）：`succeeded:<任务>@<结束时刻>` / `failed:<任务>@<结束时刻>`。 */
   ended: string[];
   /** 卡住的步骤（子任务编号）。 */
   blocked: string[];
@@ -18,12 +18,12 @@ export interface ProjectSnapshot {
   health: Health | null;
   /** 最新提交；读不到为空（空的两边不比）。 */
   head: string | null;
-  /** 最近的巡检命中（最多 50 条）：`<类别>:<编号>`。 */
+  /** 最近的巡检命中（最多 50 条）：`<类别>:<编号>@<记下的时刻>`。 */
   hits: string[];
 }
 
 export interface PersonalSnapshot {
-  /** 最近 14 天做完的待办。 */
+  /** 最近 14 天做完的待办：`<待办>@<做完的时刻>`。 */
   closed: string[];
   /** 等你确认的待办。 */
   confirm: string[];
@@ -59,18 +59,35 @@ export interface ProjectChanges {
 }
 
 export interface BriefChanges {
+  /** 库里一份底都没有的第一份：变化从下一份开始列（监督审 5b877b5 N2）。 */
+  first?: true;
   projects: ProjectChanges[];
   closed: string[];
   confirm: string[];
   missed: string[];
 }
 
-const added = (before: readonly string[], after: readonly string[]) => {
-  const old = new Set(before);
-  return after.filter((x) => !old.has(x));
+/** 带时刻的条目（`…@<时刻>`）的时刻；不带的为 null。 */
+const stampOf = (x: string) => {
+  const at = x.lastIndexOf('@');
+  return at < 0 ? null : x.slice(at + 1);
+};
+/** 去掉时刻，剩编号。 */
+const idOf = (x: string) => {
+  const at = x.lastIndexOf('@');
+  return at < 0 ? x : x.slice(0, at);
 };
 
-const byKind = (ids: readonly string[], prefix: string) => ids.filter((x) => x.startsWith(`${prefix}:`)).map((x) => x.slice(prefix.length + 1));
+/**
+ * after 里有、before 里没有的。带时刻的条目还要晚于 since（底的时刻）：「最近 50 条」那几样，窗口里新的一条被删掉
+ * （待办删了、改回没做完）时，窗口外更老的一条会补进来，它不是新的（监督审 5b877b5 N6）。
+ */
+const added = (before: readonly string[], after: readonly string[], since: string | null = null) => {
+  const old = new Set(before);
+  return after.filter((x) => !old.has(x) && (since === null || (stampOf(x) ?? since) >= since));
+};
+
+const byKind = (ids: readonly string[], prefix: string) => ids.filter((x) => x.startsWith(`${prefix}:`)).map((x) => idOf(x.slice(prefix.length + 1)));
 
 /**
  * 两份快照之间变了什么。只比两边都有的项目（新加的项目整份算新的不合适，删掉的项目没东西可说）：
@@ -81,11 +98,11 @@ export function compareSnapshots(before: Snapshot, after: Snapshot): BriefChange
   for (const [workspaceId, now] of Object.entries(after.projects)) {
     const was = before.projects[workspaceId];
     if (!was) continue;
-    const ended = added(was.ended, now.ended);
+    const ended = added(was.ended, now.ended, before.at);
     const hits: Partial<Record<string, string[]>> = {};
-    for (const hit of added(was.hits, now.hits)) {
+    for (const hit of added(was.hits, now.hits, before.at)) {
       const cut = hit.indexOf(':');
-      (hits[hit.slice(0, cut)] ??= []).push(hit.slice(cut + 1));
+      (hits[hit.slice(0, cut)] ??= []).push(idOf(hit.slice(cut + 1)));
     }
     const change: ProjectChanges = {
       workspaceId,
@@ -102,7 +119,7 @@ export function compareSnapshots(before: Snapshot, after: Snapshot): BriefChange
   }
   return {
     projects,
-    closed: added(before.personal.closed, after.personal.closed),
+    closed: added(before.personal.closed, after.personal.closed, before.at).map(idOf),
     confirm: added(before.personal.confirm, after.personal.confirm),
     missed: added(before.personal.missed, after.personal.missed),
   };
@@ -112,7 +129,7 @@ const projectQuiet = (c: ProjectChanges) =>
   !c.succeeded.length && !c.failed.length && !c.blocked.length && !c.unblocked.length && !c.cards.length && !c.health && !c.head && !Object.keys(c.hits).length;
 
 /** 什么都没变（回到电脑时这样就什么都不出）。 */
-export const changesEmpty = (c: BriefChanges): boolean => !c.projects.length && !c.closed.length && !c.confirm.length && !c.missed.length;
+export const changesEmpty = (c: BriefChanges): boolean => !c.first && !c.projects.length && !c.closed.length && !c.confirm.length && !c.missed.length;
 
 /** 两份简报并在一起时用更早的那份做底。 */
 export const olderOf = (a: Snapshot, b: Snapshot): Snapshot => (a.at <= b.at ? a : b);
@@ -150,7 +167,8 @@ export function morningReached(now: Date, morningAt: string): boolean {
 
 export type BriefKind = 'morning' | 'return' | 'focus_end';
 
-export const BRIEF_TITLE: Record<BriefKind, string> = { morning: '早上的简报', return: '你回来了', focus_end: '免打扰结束后的简报' };
+/** 早上那一份不一定在早上看到（14:00 才到电脑前），叫「今天的简报」（监督审 5b877b5 N3）。 */
+export const BRIEF_TITLE: Record<BriefKind, string> = { morning: '今天的简报', return: '你回来了', focus_end: '免打扰结束后的简报' };
 
 /** 命中类别的叫法（通知的一行和桌面卡片共用）。 */
 export const BRIEF_HIT_WORD: Record<string, string> = { new_issue: '新 issue', new_pr: '新 PR', assigned: '指派给你', check_failed: 'Actions 失败', check_recovered: 'Actions 恢复' };
@@ -176,5 +194,6 @@ export function briefCountsLine(changes: BriefChanges, now: Snapshot): string {
     waiting && `${waiting} 件等你`,
     now.personal.today.length && `今天先做 ${now.personal.today.length} 条`,
   ].filter((x): x is string => typeof x === 'string');
+  if (changes.first) return `这是第一份简报，变化从下一份开始列${parts.length ? `；${parts.join('，')}` : ''}。`;
   return parts.length ? `${parts.join('，')}。` : '没有新的变化，今天也没有排着的待办。';
 }

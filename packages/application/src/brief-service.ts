@@ -10,6 +10,7 @@ import {
   FOCUS_END_KEY,
   HEALTH_TEXT,
   MERGE_MS,
+  MORNING_KEY,
   morningKey,
   morningReached,
   olderOf,
@@ -108,10 +109,7 @@ export class BriefService {
   tick(): Promise<void> {
     return this.enqueue('tick', async () => {
       await this.checkFocus();
-      if (isPresent(this.deps.presence())) {
-        await this.back();
-        await this.morning();
-      }
+      if (isPresent(this.deps.presence())) await this.arrived();
       this.prune();
     });
   }
@@ -121,9 +119,30 @@ export class BriefService {
     const at = this.now().toISOString();
     return this.enqueue('presence', async () => {
       if (!isPresent(presence)) return this.leave(at, true);
-      await this.back();
-      await this.morning();
+      await this.arrived();
     });
+  }
+
+  /**
+   * 人在电脑前：先看当天那一份（夜里锁屏、早上解锁时，标题按当天那一份算，回来那一份并进去），再收离开记录，
+   * 最后把人不在时压着的放出来（免打扰在人不在时结束的，监督审 5b877b5 N1）。前面哪一步出了，压着的已经跟着放了。
+   */
+  private async arrived(): Promise<void> {
+    await this.checkFocus();
+    await this.morning();
+    await this.back();
+    await this.release();
+  }
+
+  /** 压着的（免打扰已经不管了、人也在）合成一份出：底取最早的，和此刻比。 */
+  private async release(): Promise<void> {
+    const personal = this.personalId();
+    const held = this.store.briefs.held();
+    if (!personal || !held.length || this.deps.holdsResult(personal)) return;
+    const base = held.map((b) => asSnapshot(b.base)).reduce(olderOf);
+    const after = await this.snapshot(true, base.at);
+    this.store.briefs.absorb(held[0]!.id, held.map((b) => b.id));
+    this.show(this.mergeInto(held[0]!, null, base, after, 'shown'));
   }
 
   /** 免打扰可能开始或结束了（DeliveryService 设了、关了、到点了）。 */
@@ -152,7 +171,7 @@ export class BriefService {
     // 离开不到 30 分钟（锁屏又解锁、空闲来回跳也落在这里）：不比，不留
     if (now.getTime() - Date.parse(away.startedAt) < AWAY_MIN_MS) return this.store.briefs.removeAway(away.id);
     const base = asSnapshot(away.snapshot);
-    const after = await this.snapshot(true);
+    const after = await this.snapshot(true, base.at);
     const changes = await this.compare(base, after);
     if (changesEmpty(changes)) return this.store.briefs.removeAway(away.id);
     this.deliver('return', `${RETURN_KEY}${away.id}`, base, after, changes);
@@ -164,10 +183,12 @@ export class BriefService {
     const key = morningKey(now);
     if (!this.personalId() || !morningReached(now, this.store.briefs.settings().morningAt) || this.store.briefs.byKey(key)) return;
     const last = this.store.briefs.latest()?.snapshot ?? this.store.briefs.latestSnapshot()?.snapshot;
-    const after = await this.snapshot(true);
-    // 第一次（库里一份快照都没有）：拿此刻当底，变化一节是空的，只列今天先做和等你的
+    const after = await this.snapshot(true, last ? asSnapshot(last).at : null);
+    // 第一次（库里一份快照都没有）：拿此刻当底，正文照实说变化从下一份开始列，只列今天先做和等你的
     const base = last ? asSnapshot(last) : after;
-    this.deliver('morning', key, base, after, await this.compare(base, after));
+    const changes = await this.compare(base, after);
+    if (!last) changes.first = true;
+    this.deliver('morning', key, base, after, changes);
   }
 
   /**
@@ -187,25 +208,26 @@ export class BriefService {
     this.store.briefs.endFocus(open.id, this.now().toISOString());
     const waiting = this.store.briefs.held();
     const base = waiting.map((b) => asSnapshot(b.base)).reduce(olderOf, asSnapshot(open.snapshot));
-    const after = await this.snapshot(true);
+    const after = await this.snapshot(true, base.at);
     const changes = await this.compare(base, after);
     if (!waiting.length && changesEmpty(changes)) return;
     this.deliver(waiting[0]?.kind ?? 'focus_end', `${FOCUS_END_KEY}${open.id}`, base, after, changes);
   }
 
   /**
-   * 出一份：这个键出过就不出；免打扰压着就存成压着的（已经有压着的就并进去）；
-   * 和上一份隔不到 10 分钟就并进上一份，不再弹；否则新出一份、弹一次桌面通知。
+   * 出一份：这个键出过就不出；免打扰压着、或者人不在电脑前（免打扰在人不在时结束），存成压着的（已经有压着的就并进去），
+   * 不弹；和上一份隔不到 10 分钟就并进上一份，不再弹；否则新出一份、弹一次桌面通知。
    */
   private deliver(kind: BriefKindValue, key: string, base: Snapshot, after: Snapshot, changes: BriefChanges): void {
     const personal = this.personalId();
     if (!personal || this.store.briefs.byKey(key)) return;
     const held = this.store.briefs.held();
-    if (this.deps.holdsResult(personal)) {
-      if (!held.length) return this.deps.publish(this.store.briefs.add(key, { kind, status: 'held', sessionId: null, base, snapshot: after, changes }).events);
+    const heldBy = this.deps.holdsResult(personal) ? 'focus' : isPresent(this.deps.presence()) ? null : 'away';
+    if (heldBy) {
+      if (!held.length) return this.deps.publish(this.store.briefs.add(key, { kind, status: 'held', heldBy, sessionId: null, base, snapshot: after, changes }).events);
       return void this.mergeInto(held[0]!, key, base, after);
     }
-    // 免打扰结束时：压着的并成一份放出来
+    // 压着的并成一份放出来
     if (held.length) {
       this.store.briefs.absorb(held[0]!.id, held.map((b) => b.id));
       return this.show(this.mergeInto(held[0]!, key, base, after, 'shown'));
@@ -213,17 +235,23 @@ export class BriefService {
     const last = this.store.briefs.latest();
     if (last?.status === 'shown' && this.now().getTime() - Date.parse(last.shownAt ?? last.createdAt) < MERGE_MS) return void this.mergeInto(last, key, base, after);
     const sessionId = landingSession(this.store, personal, this.deps.publish).sessionId;
-    const change = this.store.briefs.add(key, { kind, status: 'shown', sessionId, base, snapshot: after, changes });
+    const change = this.store.briefs.add(key, { kind, status: 'shown', heldBy: null, sessionId, base, snapshot: after, changes });
     this.deps.publish(change.events);
     this.show(change.record);
   }
 
-  /** 并进 into：底取两份里更早的，变化按新的底重算（提交数沿用算过的）。 */
-  private mergeInto(into: BriefRecord, key: string, base: Snapshot, after: Snapshot, status?: 'shown'): BriefRecord {
+  /**
+   * 并进 into：底取两份里更早的，变化按新的底重算（提交数沿用算过的；底还是第一份那个时，照旧算第一份）。
+   * 并进来的是当天那一份的键，这一份就按当天那一份算（标题「今天的简报」，监督审 5b877b5 N3）。key 为空：只放出来，不记新键。
+   */
+  private mergeInto(into: BriefRecord, key: string | null, base: Snapshot, after: Snapshot, status?: 'shown'): BriefRecord {
+    const old = into.changes as BriefChanges;
     const merged = olderOf(asSnapshot(into.base), base);
-    const changes = this.withCommits(compareSnapshots(merged, after), [into.changes as BriefChanges]);
+    const changes = this.withCommits(compareSnapshots(merged, after), [old]);
+    if (old.first && merged === into.base) changes.first = true;
     const sessionId = status === 'shown' && into.sessionId === null ? landingSession(this.store, this.personalId()!, this.deps.publish).sessionId : undefined;
-    const change = this.store.briefs.merge(into.id, key, { base: merged, snapshot: after, changes, ...(status ? { status } : {}), ...(sessionId ? { sessionId } : {}) });
+    const kind = key?.startsWith(MORNING_KEY) ? 'morning' : undefined;
+    const change = this.store.briefs.merge(into.id, key, { base: merged, snapshot: after, changes, ...(status ? { status } : {}), ...(sessionId ? { sessionId } : {}), ...(kind ? { kind } : {}) });
     this.deps.publish(change.events);
     return change.record;
   }
@@ -247,10 +275,13 @@ export class BriefService {
   /**
    * 此刻的样子：每个代码项目（不算个人空间）的结束的任务、卡住的步骤、等你的卡片、健康、最新提交、巡检命中；
    * 个人的做完的待办、等你确认的、错过的到点、今天的次序。full = false 时不读 git 和健康（退出时用，空的两边不比）。
+   * from：要和哪一刻的底比（结束的任务、做完的待办、错过的到点从那一刻看起）。
    */
-  async snapshot(full: boolean): Promise<Snapshot> {
+  async snapshot(full: boolean, from: string | null = null): Promise<Snapshot> {
     const now = this.now();
-    const since = new Date(now.getTime() - BRIEF_KEEP_DAYS * DAY_MS).toISOString();
+    // 一般看最近 14 天；和更早的底比时（离开超过 14 天）从底那一刻看起，期间的都算得进来
+    const recent = new Date(now.getTime() - BRIEF_KEEP_DAYS * DAY_MS).toISOString();
+    const since = from !== null && from < recent ? from : recent;
     const attention = this.store.attention.list();
     const workspaces = this.store.tasks.listWorkspaces().filter((w) => w.kind === 'project');
     const entries = await Promise.all(
@@ -260,12 +291,12 @@ export class BriefService {
         return [
           w.id,
           {
-            ended: this.store.inspection.endedTasksSince(w.id, since, SNAPSHOT_LIMIT).map((t) => `${t.status}:${t.taskId}`),
+            ended: this.store.inspection.endedTasksSince(w.id, since, SNAPSHOT_LIMIT).map((t) => `${t.status}:${t.taskId}@${t.at}`),
             blocked: unique(mine.filter((a) => a.stuck && a.subtaskId).map((a) => a.subtaskId!)),
             cards: mine.filter((a) => !a.stuck).map((a) => `${a.kind}:${a.itemId}`),
             health,
             head,
-            hits: this.store.inspection.hits(w.id, SNAPSHOT_LIMIT).map((h) => `${h.kind}:${h.id}`),
+            hits: this.store.inspection.hits(w.id, SNAPSHOT_LIMIT).map((h) => `${h.kind}:${h.id}@${h.createdAt}`),
           },
         ];
       }),
@@ -276,7 +307,7 @@ export class BriefService {
       at: now.toISOString(),
       projects: Object.fromEntries(entries),
       personal: {
-        closed: todos.closedSince(since, 200).filter((t) => t.status === 'done').map((t) => t.id),
+        closed: todos.closedSince(since, 200).filter((t) => t.status === 'done').map((t) => `${t.id}@${t.doneAt}`),
         confirm: todos.allOpen().filter((t) => t.status === 'waiting_confirm').map((t) => t.id),
         missed: todos.missedSince(since).map((m) => `${m.todoId}@${m.lastAt}`),
         today: this.deps.todayIds(now).slice(0, TODAY_SHOWN),
