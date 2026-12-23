@@ -664,11 +664,12 @@ function syncHoverButtons(): void {
   hoverEl.querySelector('[data-do="through"]')?.setAttribute('aria-pressed', String(view.clickThrough));
 }
 async function toggleDnd(): Promise<void> {
+  const ending = !!focus?.active;
   try {
-    await (focus?.active ? call('focus.end', {}) : call('focus.set', { minutes: 60, mode: 'exceptions', exceptions: [] }));
+    await (ending ? call('focus.end', {}) : call('focus.set', { minutes: 60, mode: 'exceptions', exceptions: [] }));
   } catch (error) {
-    // 没设成：状态行临时说一句，5 秒后回到正常
-    dndError = { text: `免打扰没设上：${(error as Error).message}`, until: Date.now() + DND_ERROR_MS };
+    // 没做成：状态行临时说一句，5 秒后回到正常
+    dndError = { text: `${ending ? '免打扰没结束，现在还开着' : '免打扰没设上'}：${(error as Error).message}`, until: Date.now() + DND_ERROR_MS };
     window.setTimeout(showStatus, DND_ERROR_MS);
   }
   await refresh();

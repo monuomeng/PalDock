@@ -4041,6 +4041,20 @@ const slowTodos = await petSlow.status();
 await petSlow.page.close();
 check('桌宠：待办条数取得慢时，「等你」的姿态不等它；取到了再补上那一行', slowPose === 'waiting' && slowTodos.includes('1 条'), JSON.stringify({ slowPose, slowTodos }));
 
+// A7 结束免打扰失败，说的是还开着；没设上的照旧
+const petDnd = await petOpen({ value: { 'focus.get': { ...petOff, active: true, until: new Date(Date.now() + 3_600_000).toISOString() } }, fail: { 'focus.end': '服务忙', 'focus.set': '服务忙' } });
+await petDnd.page.evaluate(() => document.querySelector('[data-do="dnd"]').click());
+await petDnd.wait(300);
+const dndFailed = { end: await petDnd.status() };
+await petDnd.page.evaluate((off) => (window.__pet.value['focus.get'] = off), petOff);
+await petDnd.event({ type: 'focus.changed', payload: {} });
+await petDnd.wait(600);
+await petDnd.page.evaluate(() => document.querySelector('[data-do="dnd"]').click());
+await petDnd.wait(300);
+dndFailed.set = await petDnd.status();
+await petDnd.page.close();
+check('桌宠：结束免打扰失败写「没结束，现在还开着」加原因，和「没设上」分开', dndFailed.end === '免打扰没结束，现在还开着：服务忙' && dndFailed.set === '免打扰没设上：服务忙', JSON.stringify(dndFailed));
+
 await up.close();
 ui.close();
 await browser.close();
