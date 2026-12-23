@@ -200,10 +200,15 @@ function replyLine(reply: NonNullable<BubbleInput['reply']>, open: boolean, cloc
 export class Drafts {
   private readonly texts = new Map<string, string>();
 
-  /** 从 from 切到 to：存 from 的字，返回 to 的字。 */
+  /** 从 from 切到 to：存 from 的字，返回 to 的字。还没有会话时打的字（from 为空）跟到第一个会话，不丢。 */
   switch(from: string, current: string, to: string): string {
     if (from) this.set(from, current);
-    return this.texts.get(to) ?? '';
+    else if (current.trim()) return current;
+    return this.get(to);
+  }
+
+  get(sessionId: string): string {
+    return this.texts.get(sessionId) ?? '';
   }
 
   set(sessionId: string, text: string): void {

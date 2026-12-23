@@ -46,6 +46,8 @@ const replies = new Map<string, { sessionId: string; title: string; body: string
 let replyOpen = false;
 /** 快速对话的提示（「已发给…」「没发出去…」），按会话放，切会话不串。 */
 const answers = new Map<string, string>();
+/** 上一句没发出去的会话：字放回了输入框，「没发出去」的提示留到你改了字或发成功。 */
+const unsent = new Set<string>();
 /** 每个会话一份草稿；currentSession 是草稿现在属于哪个会话。 */
 const drafts = new Drafts();
 let currentSession = '';
@@ -186,7 +188,7 @@ function onEvent(event: PersistentEvent): void {
   if (sessionId !== awaiting) return;
   void loadReply(sessionId).then(() => {
     awaiting = undefined;
-    answers.delete(sessionId);
+    if (!unsent.has(sessionId)) answers.delete(sessionId);
     if (sessionId !== sessionSelect.value) return;
     answerEl.hidden = true;
     openBubble();
@@ -511,12 +513,12 @@ function closeBubble(auto = false): void {
 
 /**
  * 收起气泡：在气泡里显示过的回复算看过了，下次打开收成一行；没显示过的（别的对话里到的、锁屏时到的）照旧。
- * 提示一行丢掉，只留还在等回复的那句（P5 第五片）。
+ * 提示一行丢掉，只留还在等回复的那句和「没发出去」（P5 第五片）。
  */
 function forgetSeen(): void {
   replyOpen = false;
   for (const reply of replies.values()) if (reply.shown) reply.seen = true;
-  for (const sessionId of [...answers.keys()]) if (sessionId !== awaiting) answers.delete(sessionId);
+  for (const sessionId of [...answers.keys()]) if (sessionId !== awaiting && !unsent.has(sessionId)) answers.delete(sessionId);
 }
 
 /** 快速对话的提示，记在 sessionId 名下；只在它还是选中会话时显示。 */
@@ -568,6 +570,21 @@ function todayRow(row: TodayRow): HTMLElement {
 
 const hideToday = () => ((todayEl.hidden = true), todayEl.replaceChildren());
 
+/** 没发出去：字放回那个会话的输入框（等的时候又打了字就接在后面），提示留着。 */
+function giveBack(text: string, why: string, sessionId: string): void {
+  const join = (now: string) => (now.trim() ? `${text} ${now}` : text);
+  if (sessionId === sessionSelect.value) input.value = join(input.value);
+  else drafts.set(sessionId, join(drafts.get(sessionId)));
+  unsent.add(sessionId);
+  say(why, sessionId);
+}
+// 自己改了字：「没发出去」那句不用留了
+input.addEventListener('input', () => {
+  if (!unsent.delete(sessionSelect.value)) return;
+  answers.delete(sessionSelect.value);
+  showAnswer();
+});
+
 async function send(text: string): Promise<void> {
   hideToday();
   if (asksToday(text)) return showToday();
@@ -577,15 +594,16 @@ async function send(text: string): Promise<void> {
   }
   const sessionId = sessionSelect.value;
   const target = sessions.find((s) => s.session.sessionId === sessionId);
-  if (!target) return say('还没有可以发的对话，到主窗口的对话页开一个。');
+  if (!target) return giveBack(text, '还没有可以发的对话，到主窗口的对话页开一个。', sessionId);
   // 新的一句：这个会话上一轮的回复不再显示
   replies.delete(sessionId);
   if (!bubble.hidden) renderBubble();
   try {
     await call('chat.send', { sessionId, text, idempotencyKey: `pet-${crypto.randomUUID()}` });
   } catch (error) {
-    return say(`没发出去：${(error as Error).message}`, sessionId);
+    return giveBack(text, `没发出去：${(error as Error).message}`, sessionId);
   }
+  unsent.delete(sessionId);
   awaiting = sessionId;
   say(`已发给「${target.session.title}」，等协调助手回复…`, sessionId);
 }

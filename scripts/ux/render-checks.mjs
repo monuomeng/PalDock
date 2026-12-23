@@ -4077,6 +4077,47 @@ for (const [n, size, height] of [[600, 'm', 490], [2000, 'm', 490], [400, 's', 4
 }
 check('桌宠：提示很长时输入框和两个按钮都在气泡里看得见，长的那段自己滚得到底', Object.values(petLong).every((s) => Object.values(s).every(Boolean)), JSON.stringify(petLong));
 
+// A9 没发出去：字放回输入框，提示留到再发成功或自己改了字
+const petSend = await petOpen({ fail: { 'chat.send': '服务忙' } });
+const petBox = async () => ({ text: await petSend.page.inputValue('#quick-text'), hint: (await petSend.page.isVisible('#bubble-answer')) ? await petSend.page.innerText('#bubble-answer') : '' });
+await petSend.page.click('#pet');
+await petSend.page.selectOption('#quick-session', 'a');
+await petSend.say('一段写了很久的话');
+const notSent = { now: await petBox() };
+await petSend.reopen();
+notSent.reopened = await petBox();
+await petSend.page.selectOption('#quick-session', 'b');
+notSent.other = await petBox();
+await petSend.page.selectOption('#quick-session', 'a');
+notSent.back = await petBox();
+await petSend.page.press('#quick-text', 'End');
+await petSend.page.type('#quick-text', '。');
+notSent.edited = await petBox();
+await petSend.page.press('#quick-text', 'Enter');
+await petSend.wait(150);
+notSent.failedAgain = await petBox();
+await petSend.page.evaluate(() => (window.__pet.fail = {}));
+await petSend.page.press('#quick-text', 'Enter');
+await petSend.wait(150);
+notSent.sent = await petBox();
+// 发的时候切走了：字回到原来那个对话，不落到眼前这个
+await petSend.page.evaluate(() => ((window.__pet.fail = { 'chat.send': '服务忙' }), (window.__pet.delay = { 'chat.send': 300 })));
+await petSend.say('切走前发的');
+await petSend.page.selectOption('#quick-session', 'b');
+await petSend.wait(400);
+notSent.switched = await petBox();
+await petSend.page.selectOption('#quick-session', 'a');
+notSent.returned = await petBox();
+await petSend.page.close();
+const sameBox = (s, text, hint) => s.text === text && s.hint === hint;
+check(
+  '桌宠：没发出去的字放回输入框；提示收起再开、切走再回来都在，自己改了字或再发成功才没；发的时候切走了，字回到原来的对话',
+  sameBox(notSent.now, '一段写了很久的话', '没发出去：服务忙') && sameBox(notSent.reopened, '一段写了很久的话', '没发出去：服务忙') && sameBox(notSent.other, '', '') && sameBox(notSent.back, '一段写了很久的话', '没发出去：服务忙') &&
+    sameBox(notSent.edited, '一段写了很久的话。', '') && sameBox(notSent.failedAgain, '一段写了很久的话。', '没发出去：服务忙') && notSent.sent.text === '' && notSent.sent.hint.startsWith('已发给') &&
+    sameBox(notSent.switched, '', '') && sameBox(notSent.returned, '切走前发的', '没发出去：服务忙'),
+  JSON.stringify(notSent),
+);
+
 await up.close();
 ui.close();
 await browser.close();

@@ -201,6 +201,7 @@ describe('主动聊天和主动提醒分开（P4-22）', () => {
   it('草稿按会话放：切过去取那个会话的，切回来还在；发出去清掉', () => {
     const drafts = new Drafts();
     expect(drafts.switch('', '', 'a')).toBe('');
+    expect(new Drafts().switch('', '还没有对话时打的字', 'a')).toBe('还没有对话时打的字');
     expect(drafts.switch('a', '帮我看看登', 'b')).toBe('');
     expect(drafts.switch('b', '另一个会话的话', 'a')).toBe('帮我看看登');
     expect(drafts.switch('a', '帮我看看登录页', 'b')).toBe('另一个会话的话');
