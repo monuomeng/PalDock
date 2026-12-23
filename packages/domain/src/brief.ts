@@ -220,3 +220,18 @@ export function briefCountsLine(changes: BriefChanges, now: Snapshot): string {
   if (changes.first) return `这是第一份简报，变化从下一份开始列${parts.length ? `；${parts.join('，')}` : ''}。`;
   return parts.length ? `${parts.join('，')}。` : '没有新的变化，今天也没有排着的待办。';
 }
+
+// ---- 风格（P5-09，第四片包 4）----
+
+const STYLE_TAIL = '这只管你怎么说话：该问的照问，审批和权限照旧按规则走。用户这一轮另有要求、或偏好里另有说话风格的，以那个为准。';
+
+/** 风格那一段（宿主写的固定字，监督审过稿）：只按枚举值选，设置里的任何文字都进不了提示词。「平常」没有这一段。 */
+export const STYLE_PARAGRAPH = {
+  brief: `说话风格（用户在设置里选了「简短直接」）：先给结论，能一两句说完的就一两句；不寒暄、不客套，不复述用户的话；三条以上才用列表。要他决定的事、风险、没做完或没验证的地方不能省。${STYLE_TAIL}`,
+  warm: `说话风格（用户在设置里选了「亲切一点」）：语气温和，像熟悉的同事，可以带一句简短的问候或体谅的话；不夸张，不用表情符号，事情本身照样说清楚、说准确。坏消息照直说，不绕弯，不奉承。${STYLE_TAIL}`,
+} as const;
+
+/** 协调助手那一轮末尾的风格段；「平常」和库里读到的不认识的值都没有（按「平常」）。 */
+export function styleParagraph(style: unknown): string | undefined {
+  return style === 'brief' || style === 'warm' ? STYLE_PARAGRAPH[style] : undefined;
+}

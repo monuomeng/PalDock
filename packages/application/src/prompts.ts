@@ -154,6 +154,8 @@ export interface WakeContext {
   preferences?: string;
   /** 项目记忆那一层（P5-12，domain 的 memoryLayer）：同偏好，续用会话时没变就不给；没有记忆时不给。 */
   memory?: string;
+  /** 风格那一段（P5-09，domain 的 styleParagraph）：「平常」没有；有的时候接在最末尾，不占预算、不改前面一个字。 */
+  style?: string;
 }
 
 const READ_ONLY_RULE = '- 你只读：可以看项目里的代码和文档，不修改、不提交任何文件。';
@@ -285,7 +287,7 @@ export function wakePrompt(ctx: WakeContext, budget = 24_000): string {
     if (next.length > budget) break;
     out = next;
   }
-  return out;
+  return ctx.style ? `${out}\n\n${ctx.style}` : out;
 }
 
 export function resumePrompt(goal: string): string {

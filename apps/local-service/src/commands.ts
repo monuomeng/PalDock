@@ -80,6 +80,9 @@ export function createHandlers(
     'pref.rule': (input) => preferences.rule(input),
     'personal.export': () => preferences.exportPersonal(),
     'personal.clear': () => preferences.clearPersonal(),
+    'assistant.settings': () => store.briefs.settings(),
+    // 只存枚举值和数字（参数已按枚举校验）；主动程度只进宿主的调度，风格只进协调助手那一轮末尾的固定一段
+    'assistant.saveSettings': (patch) => store.briefs.saveSettings(Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined))),
     'usage.report': (query) => tasks.usageReport(query),
     'usage.rework': (range) => tasks.reworkReport(range),
     'chat.sessions': ({ workspaceId }) => coordinator.sessions(workspaceId),

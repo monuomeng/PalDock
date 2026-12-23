@@ -20,7 +20,7 @@ import {
   type UserActionRecord,
   type WakeRecord,
 } from '@paldock/contracts';
-import { memoryLayer, memoryLayerFromSent, MEMORY_LAYER_CLEARED, MEMORY_LAYER_MARKS, MEMORY_LAYER_UNREADABLE, withMemoryReplaced, effectivePreferences, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
+import { memoryLayer, memoryLayerFromSent, MEMORY_LAYER_CLEARED, MEMORY_LAYER_MARKS, MEMORY_LAYER_UNREADABLE, withMemoryReplaced, effectivePreferences, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, styleParagraph, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
@@ -1025,6 +1025,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     this.lastBoard.set(session.sessionId, boardText);
     const preferences = this.preferenceLayerOf(session, project, threadId);
     const memory = this.memoryLayerOf(session, threadId);
+    const style = styleParagraph(store.briefs.settings().style);
     const question = this.deps.questionContext?.(session.sessionId, wake.messageId);
     // 开工会作答的唤醒：摘要只有一行，这里按库里的问题展开（AU-13）
     const summaryText = this.deps.kickoff?.()?.wakeDetail(wake.summary) ?? wake.summary;
@@ -1039,6 +1040,8 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
       askSummary,
       ...(preferences ? { preferences } : {}),
       ...(memory ? { memory } : {}),
+      // 风格（P5-09）：跟着偏好层走，协调助手聊天这一轮才有；只按设置里的枚举值选
+      ...(style ? { style } : {}),
       // 个人空间那一轮要记待办、算提醒时间：给它现在的本机时间（项目里不加，那边的提示词不变）
       ...(project.kind === 'personal' ? { now: nowText(new Date(this.now())) } : {}),
     });
