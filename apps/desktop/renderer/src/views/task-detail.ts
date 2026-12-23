@@ -1,4 +1,4 @@
-import type { KickoffStatus, RunDetail, SubtaskRecord, TaskDetail, TaskRecord, TodoOfTask } from '@paldock/contracts';
+import type { KickoffStatus, RunDetail, RunStatus, SubtaskRecord, TaskDetail, TaskRecord, TodoOfTask } from '@paldock/contracts';
 import { call } from '../api.js';
 import { codeBlock, h, mark, maskSecrets, richBlocks, type Child } from '../dom.js';
 import { CHECK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, isUnmetClosed, outsideWritesText, checkCommandText, duration, executorText, kickoffTaskLabel, runNoText, time, taskLabel, statusClass, waitingText } from '../format.js';
@@ -39,7 +39,7 @@ export async function taskDetailView(taskId: string, focusRunId: string | undefi
       );
   const main = taskGroupMain(detail, act, refresh, {
     status,
-    headActions: headActions(detail, act),
+    headActions: headActions(detail, act, refresh),
     banner: h('div', { class: 'tg-banners' }, error, stopBanner(detail)),
     decide: subtask ? decidePanel(detail, subtask, act) : null,
   });
@@ -146,9 +146,47 @@ function fact(label: string, value: Child): [HTMLElement, HTMLElement] {
   return [h('dt', {}, label), h('dd', {}, value)];
 }
 
+/** 还没结束的执行：取消任务会把它们停下。断线待确认的也算，执行器可能还在跑。 */
+const LIVE_RUN: ReadonlySet<RunStatus> = new Set<RunStatus>(['starting', 'running', 'waiting_approval', 'unconfirmed']);
+const runningCount = ({ runs, plan }: TaskDetail) => [...runs, ...(plan?.nodes.flatMap((n) => n.runs) ?? [])].filter((r) => LIVE_RUN.has(r.run.status)).length;
+
+/** 有执行在跑时点「取消任务」先问一次（和删除对话同一种弹窗）；光标先停在不取消上，免得顺手按了回车。 */
+function confirmCancel(task: TaskRecord, running: number, refresh: () => void): void {
+  const message = h('p', { class: 'error', role: 'alert' });
+  const keep = h('button', { type: 'button', onclick: () => dialog.close() }, '先不取消');
+  const cancel = h('button', { type: 'button', class: 'primary danger-fill' }, '取消任务') as HTMLButtonElement;
+  const dialog = h(
+    'dialog',
+    { class: 'confirm', 'aria-labelledby': 'confirm-title', 'data-e2e': 'cancel-dialog' },
+    h('h2', { id: 'confirm-title' }, `取消「${task.title}」？`),
+    h('p', {}, `正在跑的 ${running} 个执行会停下，没做完的步骤不再做，取消后不能恢复。`),
+    h('p', { class: 'hint' }, '已经改的文件和执行记录都留着。'),
+    message,
+    h('div', { class: 'actions' }, keep, cancel),
+  ) as HTMLDialogElement;
+  cancel.addEventListener('click', async () => {
+    cancel.disabled = true;
+    try {
+      await call('task.cancel', { taskId: task.id });
+      dialog.close();
+      refresh();
+    } catch (e) {
+      // 没取消成（例如刚好做完了）：原因写在弹窗里
+      message.textContent = (e as Error).message;
+      cancel.disabled = false;
+    }
+  });
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  keep.focus();
+}
+
 /** 标题旁的操作：取消任务、基于此任务继续。按钮只按服务端给出的可用操作显示，规则不在界面里重复。 */
-function headActions({ task, actions: allowed }: TaskDetail, act: Act): HTMLElement | null {
-  const cancel = allowed.cancel ? h('button', { type: 'button', class: 'danger', onclick: act(() => call('task.cancel', { taskId: task.id })) }, '取消任务') : null;
+function headActions(detail: TaskDetail, act: Act, refresh: () => void): HTMLElement | null {
+  const { task, actions: allowed } = detail;
+  const running = runningCount(detail);
+  const cancel = allowed.cancel ? h('button', { type: 'button', class: 'danger', onclick: () => (running > 0 ? confirmCancel(task, running, refresh) : void act(() => call('task.cancel', { taskId: task.id }))()) }, '取消任务') : null;
   const next = allowed.continueFrom ? h('button', { type: 'button', class: 'primary', onclick: () => navigate(continueLink(task.id)) }, '基于此任务继续') : null;
   return cancel || next ? h('div', { class: 'actions tg-head-actions' }, next, cancel) : null;
 }

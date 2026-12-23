@@ -3719,6 +3719,39 @@ const mcpSettings = await up.evaluate(() => {
 await uiGo('#/project?ws=w1');
 const mcpProject = await up.evaluate(() => document.getElementById('proj-mcp')?.innerText ?? '');
 check('外部 MCP：设置页和项目页都写「还不能用」，设置页没有「去项目页」那几行', mcpSettings.text.includes('还不能用') && mcpSettings.links === 0 && mcpProject.includes('还不能用'), JSON.stringify({ mcpSettings, mcpProject }));
+
+// 10 有执行在跑时，「取消任务」先确认一次；没有在跑的直接取消
+const cancelButton = '.tg-head-actions button.danger';
+await uiOpen('#/task/task1');
+await up.evaluate(() => (window.paldock.__f['task.cancel'] = {}));
+await up.click(cancelButton);
+await up.waitForTimeout(200);
+const askedCancel = await up.evaluate(() => {
+  const d = document.querySelector('dialog.confirm[open]');
+  return { title: d?.querySelector('h2')?.textContent ?? null, text: d?.innerText ?? '', focus: d?.contains(document.activeElement) ? document.activeElement.textContent : null };
+});
+const cancelBefore = await uiCalls('task.cancel');
+if (askedCancel.title) await up.click('dialog.confirm[open] .actions button:first-child');
+const cancelKept = await uiCalls('task.cancel');
+if (askedCancel.title) {
+  await up.click(cancelButton);
+  await up.click('dialog.confirm[open] .danger-fill');
+  await up.waitForFunction(() => !document.querySelector('dialog.confirm'), null, { timeout: 3000 }).catch(() => {});
+}
+const cancelDone = await uiCalls('task.cancel');
+await uiOpen('#/tasks');
+await up.evaluate(() => {
+  for (const n of window.paldock.__f['task.get'].plan.nodes) for (const r of n.runs) r.run.status = 'succeeded';
+});
+await uiGo('#/task/task1');
+await up.click(cancelButton);
+await up.waitForTimeout(200);
+const idleCancel = { asked: await up.evaluate(() => !!document.querySelector('dialog.confirm[open]')), calls: await uiCalls('task.cancel') };
+check(
+  '取消任务：有执行在跑时先问一次（写明任务名和后果，光标停在「先不取消」），点了才取消；没有在跑的不问',
+  askedCancel.title?.includes('界面改版') && askedCancel.focus === '先不取消' && cancelBefore === 0 && cancelKept === 0 && cancelDone === 1 && !idleCancel.asked && idleCancel.calls === 1,
+  JSON.stringify({ askedCancel, cancelBefore, cancelKept, cancelDone, idleCancel }),
+);
 await up.close();
 ui.close();
 await browser.close();
