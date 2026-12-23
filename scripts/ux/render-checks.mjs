@@ -3709,6 +3709,16 @@ check(
     reservedTexts['记忆使用约定']?.includes('项目记忆已经有了') && !reservedTexts['记忆使用约定'].includes('等记忆功能做好') && !reservedTexts['工作区文件清单']?.includes('和记忆一起做'),
   JSON.stringify({ aboutText, reservedTexts }),
 );
+
+// 8 外部 MCP 现在还不能用：设置页和项目页说法一致，不再指去项目页设
+await uiOpen('#/settings?tier=advanced');
+const mcpSettings = await up.evaluate(() => {
+  const el = document.getElementById('mcp');
+  return { text: el?.innerText ?? '', links: el?.querySelectorAll('a, button, input, select').length };
+});
+await uiGo('#/project?ws=w1');
+const mcpProject = await up.evaluate(() => document.getElementById('proj-mcp')?.innerText ?? '');
+check('外部 MCP：设置页和项目页都写「还不能用」，设置页没有「去项目页」那几行', mcpSettings.text.includes('还不能用') && mcpSettings.links === 0 && mcpProject.includes('还不能用'), JSON.stringify({ mcpSettings, mcpProject }));
 await up.close();
 ui.close();
 await browser.close();

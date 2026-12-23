@@ -134,7 +134,7 @@ async function advancedBlocks(act: Act, rerender: () => void): Promise<HTMLEleme
     ),
     block({ id: 'pet' }, '桌宠和启动', '', desktop ? lifecycleSection(desktop, act) : null, desktop ? petSection(desktop, act) : h('p', { class: 'empty' }, '读不到这台电脑上的设置。')),
     block({ id: 'external' }, '对外接口', '', externalSection(externalClients, workspaces, sessions, externalConfig, act, rerender)),
-    mcpBlock(projects, grants),
+    mcpBlock(),
     prepareBlock(projects),
     diagBlock(diag, status),
     status ? aboutSection(status) : block({ id: 'about' }, '关于', '读不到版本。'),
@@ -145,16 +145,8 @@ async function advancedBlocks(act: Act, rerender: () => void): Promise<HTMLEleme
 const perProject = (projects: WorkspaceRecord[], row: (w: WorkspaceRecord) => HTMLElement): HTMLElement[] =>
   projects.length === 0 ? [h('p', { class: 'empty' }, '还没有项目。')] : projects.map(row);
 
-const mcpBlock = (projects: WorkspaceRecord[], grants: ProjectGrant[]) =>
-  block(
-    { id: 'mcp' },
-    '外部 MCP',
-    '给助手接别的工具；按项目在项目页「外部 MCP」里设',
-    ...perProject(projects, (w) => {
-      const n = grants.find((g) => g.workspaceId === w.id)?.externalMcp.length ?? 0;
-      return kv(w.name, n > 0 ? `接了 ${n} 个 · ` : '没接 · ', h('a', { href: projectLink(w.id) }, '去项目页'));
-    }),
-  );
+/** 助手用的外部 MCP 还没接上（授权里那一项只存着、没人用），和项目页「外部 MCP」同一个说法；做好了再给入口。 */
+const mcpBlock = () => block({ id: 'mcp' }, '外部 MCP', '给助手接别的工具', h('p', { class: 'hint' }, h('strong', {}, '还不能用'), '。以后在项目页按项目开，再选给哪些助手用；默认哪个助手都不给。'));
 
 const prepareBlock = (projects: WorkspaceRecord[]) =>
   block(
