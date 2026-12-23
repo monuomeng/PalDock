@@ -2,7 +2,7 @@ import type { AttentionItem, FocusView, PersistentEvent, SessionOverview, TaskSu
 import { bridge, call, type AvatarInfo, type HostStatus, type PetActionName, type PetView } from '../api.js';
 import { autoCode, h } from '../dom.js';
 import { clockTime, shortTime } from '../format.js';
-import { blurCloser, bubbleLines, closesOnBlur, Drafts, isPrivate, keepsAnswer, LOCKED_TEXT, todoPending, type BubbleLine, type InterruptEvent, type TodoPending } from './bubble.js';
+import { blurCloser, bubbleLines, closesOnBlur, Drafts, isPrivate, LOCKED_TEXT, todoPending, type BubbleLine, type InterruptEvent, type TodoPending } from './bubble.js';
 import { DIZZY_IMPACT, dragLean, isThrow, PokeCounter, RubDetector, Swing, VelocityTracker } from './gesture.js';
 import { avatarMotion, avatarSrc, decide, dwellMs, faceOf, facing, GAIT_MS, nextWalkMs, walkDistance, type Decision } from './idle.js';
 import { reactionOf, ReactionQueue, reactsNow } from './reactions.js';
@@ -41,7 +41,7 @@ let running: RunningTask[] = [];
 /** 最近一次主动打断（「晚点说」或收起后清掉，事项本身还在「待我处理」和原对话里）。 */
 let interrupt: InterruptEvent | undefined;
 /** 经桌宠发出去的那句话收到的回复，按会话放；不取会话里的旧回复（P4-22：主动聊天和提醒分开）。 */
-const replies = new Map<string, { sessionId: string; title: string; body: string; at: string; seen?: boolean }>();
+const replies = new Map<string, { sessionId: string; title: string; body: string; at: string; shown?: boolean; seen?: boolean }>();
 /** 收起过的上一条回复点开了（收起气泡时合上）。 */
 let replyOpen = false;
 /** 快速对话的提示（「已发给…」「没发出去…」），按会话放，切会话不串。 */
@@ -436,6 +436,7 @@ function renderBubble(): void {
   // 锁屏时下拉里的会话标题、快速输入的回答也不露
   const hide = isPrivate({ locked: view.locked, interrupt });
   sessionSelect.hidden = hide;
+  if (reply && !hide) reply.shown = true;
   showAnswer(hide);
   // 什么都没有时只剩输入框，不写「没什么要你处理的」
   linesEl.replaceChildren(...lines.map(lineEl));
@@ -498,11 +499,14 @@ function closeBubble(auto = false): void {
   if (over) bridge().pet.hit((over = false));
 }
 
-/** 收起气泡：回复都算看过了（下次打开收成一行），提示一行丢掉，只留还在等回复的那句（P5 第五片）。 */
+/**
+ * 收起气泡：在气泡里显示过的回复算看过了，下次打开收成一行；没显示过的（别的对话里到的、锁屏时到的）照旧。
+ * 提示一行丢掉，只留还在等回复的那句（P5 第五片）。
+ */
 function forgetSeen(): void {
   replyOpen = false;
-  for (const reply of replies.values()) reply.seen = true;
-  for (const sessionId of [...answers.keys()]) if (!keepsAnswer({ sessionId, awaiting })) answers.delete(sessionId);
+  for (const reply of replies.values()) if (reply.shown) reply.seen = true;
+  for (const sessionId of [...answers.keys()]) if (sessionId !== awaiting) answers.delete(sessionId);
 }
 
 /** 快速对话的提示，记在 sessionId 名下；只在它还是选中会话时显示。 */

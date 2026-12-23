@@ -3944,6 +3944,81 @@ await up.waitForTimeout(300);
 tokenOnce.closed = await tokenShown();
 tokenOnce.name = await up.inputValue('[aria-label="令牌名称"]');
 check('新令牌只显示一次的那段：来了事件重画还在；点「完成」或离开这一页就没了；不进浏览器存储和控制台', tokenOnce.made && tokenOnce.redrawn && !tokenOnce.stored && !tokenOnce.back && !tokenOnce.closed && tokenOnce.name === '', JSON.stringify(tokenOnce));
+
+// ---- 桌宠页面（第二次独立审查 A4 到 A9）：替掉 preload 桥，只看页面自己的行为 ----
+const petOff = { active: false, until: null, mode: 'exceptions', exceptions: [], rules: [] };
+const petSession = (sessionId, title) => ({ session: { sessionId, title, createdAt: '2026-12-01T00:00:00Z' }, workspaceName: 'PalDock', waiting: false, thinking: false, unread: 0, last: null });
+/** 开一个桌宠页；clock：用假钟。value / fail / delay 按命令名给返回值、失败原因、等多久。 */
+const petOpen = async ({ value = {}, fail = {}, delay = {}, clock = false } = {}) => {
+  const page = await browser.newPage({ viewport: { width: 340, height: 490 }, reducedMotion: 'reduce' });
+  page.on('pageerror', (e) => console.error('桌宠页面错误', e.message));
+  if (clock) await page.clock.install({ time: new Date('2026-12-23T08:00:00Z') });
+  await page.addInitScript((d) => {
+    const noop = () => () => {};
+    const w = (window.__pet = { ...d, events: [], settings: [], view: { size: 'm', reducedMotion: 'system', avatar: null, locked: false, walk: false, sounds: false, volume: 0.5, bubbleDwell: 'auto', clickThrough: false, fullscreen: false } });
+    window.paldock = {
+      request: async (name) => {
+        if (w.delay[name]) await new Promise((r) => setTimeout(r, w.delay[name]));
+        return w.fail[name] ? { ok: false, code: 'internal', message: w.fail[name] } : { ok: true, value: w.value[name] ?? null };
+      },
+      status: async () => ({ state: 'connected', interruptedRuns: 0 }),
+      onEvent: (l) => (w.events.push(l), () => {}), onEphemeral: noop, onStatus: noop, onNavigate: noop,
+      pet: {
+        hit() {}, move() {}, moved() {}, menu() {}, open() {}, walk() {}, fling() {}, halt() {}, track() {}, toggle() {}, room: (rect, bubble) => (w.room = { rect, bubble }),
+        onSettings: (l) => (w.settings.push(l), setTimeout(() => l(w.view), 0), () => {}), onInterrupt: noop, onSummon: noop, onCursor: noop, onWalked: noop, onLanded: noop,
+      },
+    };
+  }, { value: { 'attention.list': [], 'task.list': [], 'chat.overview': [petSession('a', 'A'), petSession('b', 'B')], 'focus.get': petOff, ...value }, fail, delay });
+  await page.goto(`${ui.url}pet.html`);
+  const wait = (ms) => (clock ? page.clock.runFor(ms) : page.waitForTimeout(ms));
+  await wait(clock ? 1500 : 700);
+  return {
+    page,
+    wait,
+    say: async (text) => (await page.fill('#quick-text', text), await page.press('#quick-text', 'Enter'), await wait(150)),
+    event: (event) => page.evaluate((e) => window.__pet.events.forEach((l) => l(e)), event),
+    replied: async (sessionId) => (await page.evaluate((id) => window.__pet.events.forEach((l) => l({ type: 'message.created', payload: { sessionId: id, role: 'assistant' } })), sessionId), await wait(700)),
+    lock: async (locked) => (await page.evaluate((v) => window.__pet.settings.forEach((l) => l({ ...window.__pet.view, locked: v })), locked), await wait(100)),
+    lines: () => page.evaluate(() => [...document.querySelectorAll('#bubble-lines li > * > span')].map((e) => e.textContent)),
+    status: () => page.evaluate(() => (document.getElementById('status').hidden ? '' : document.getElementById('status').textContent)),
+    /** 收起再点开。 */
+    reopen: async () => (await page.evaluate(() => document.getElementById('bubble-close').click()), await wait(100), await page.click('#pet'), await wait(100)),
+  };
+};
+const petReply = { 'chat.get': { session: { title: 'A' }, messages: [{ role: 'assistant', body: '新回复的正文', createdAt: '2026-12-23T08:00:00Z' }] } };
+
+// A4 没显示过的回复不算看过：在看 B 时 A 的到了；锁着屏时到的
+const petSeen = await petOpen({ value: petReply });
+await petSeen.page.click('#pet');
+await petSeen.page.selectOption('#quick-session', 'a');
+await petSeen.say('问 A');
+await petSeen.page.selectOption('#quick-session', 'b');
+await petSeen.replied('a');
+await petSeen.reopen();
+await petSeen.page.selectOption('#quick-session', 'a');
+await petSeen.wait(100);
+const seenOther = { first: await petSeen.lines() };
+await petSeen.reopen();
+seenOther.again = await petSeen.lines();
+await petSeen.say('再问 A');
+await petSeen.lock(true);
+await petSeen.replied('a');
+const seenLocked = { locked: await petSeen.lines() };
+await petSeen.page.evaluate(() => document.getElementById('bubble-close').click());
+await petSeen.lock(false);
+await petSeen.page.click('#pet');
+await petSeen.wait(100);
+seenLocked.first = await petSeen.lines();
+await petSeen.reopen();
+seenLocked.again = await petSeen.lines();
+await petSeen.page.close();
+const foldedReply = (lines) => lines.length === 1 && lines[0].startsWith('上一条回复');
+check(
+  '桌宠：别的对话里到的、锁屏时到的回复，切过去或解锁后先照常展开一次；展开过、收起了才收成一行',
+  seenOther.first.join() === '新回复的正文' && foldedReply(seenOther.again) && !seenLocked.locked.join().includes('正文') && seenLocked.first.join() === '新回复的正文' && foldedReply(seenLocked.again),
+  JSON.stringify({ seenOther, seenLocked }),
+);
+
 await up.close();
 ui.close();
 await browser.close();
