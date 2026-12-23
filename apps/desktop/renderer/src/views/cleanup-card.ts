@@ -1,7 +1,7 @@
 import type { CleanupAction, CleanupCategory, CleanupItem, CleanupRecord, CleanupResult, CleanupScan } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h } from '../dom.js';
-import { time } from '../format.js';
+import { keepSig, time } from '../format.js';
 import type { Act } from './approval-card.js';
 
 /**
@@ -58,6 +58,9 @@ export function cleanupCard(record: CleanupRecord, act: Act): HTMLElement {
   const pending = record.status === 'proposed';
   const selects = new Map<string, HTMLSelectElement>();
   const groups = groupsView(record.scan, pending, selects, record.results);
+  // 事件重画时保住选的处置；键里带卡片版本和整份盘点的条目，盘点变了就回到默认
+  const keep = `cleanup-${record.id}-${record.version}-${keepSig(...record.scan.items.flatMap((i) => [i.path, i.category]))}`;
+  for (const [path, el] of selects) el.dataset.keep = `${keep}-${path}`;
   const decide = (decision: 'confirm' | 'cancel') =>
     act(async () => {
       const actions = [...selects.entries()].map(([path, el]) => ({ path, action: el.value as CleanupAction }));

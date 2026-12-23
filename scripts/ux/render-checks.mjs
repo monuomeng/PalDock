@@ -3341,5 +3341,103 @@ await page.evaluate(async () => {
 const taskAfter = await page.evaluate(() => !!document.querySelector('.tg-stream [data-e2e="new-messages"]'));
 check('任务群往上翻着时来了新发言：不跳，底部出「有 2 条新消息」；自己翻到底后收起', taskHint.text === '有 2 条新消息 ↓' && taskHint.button && taskHint.gap > 200 && !taskAfter, JSON.stringify({ taskHint, taskAfter }));
 big.close();
+
+// ---- 点击测试（2026-12-23）发现的问题：悬停、换页、窄窗口、连点 ----
+const ui = previewServer();
+const up = await browser.newPage({ viewport: { width: 1100, height: 760 } });
+up.on('pageerror', (e) => console.error('页面错误', e.message));
+/** 打开一个地址（重新载入，示例数据和页面状态都回到开头），等页面画好；calls 记下之后每次调了哪个命令。 */
+const uiOpen = async (hash, url = ui.url) => {
+  await up.goto('about:blank');
+  await up.goto(`${url}${hash}`);
+  await up.waitForFunction(() => document.getElementById('content')?.dataset.shown === location.hash, null, { timeout: 5000 });
+  await up.evaluate(() => {
+    window.__calls = [];
+    const real = window.paldock.request;
+    window.paldock.request = (name, args) => (window.__calls.push({ name, args }), real(name, args));
+  });
+};
+/** 在同一个窗口里换页（不重新载入）。 */
+const uiGo = async (hash) => {
+  await up.evaluate((h) => (location.hash = h), hash);
+  await up.waitForFunction(() => document.getElementById('content')?.dataset.shown === location.hash, null, { timeout: 5000 });
+};
+const uiCalls = (name) => up.evaluate((n) => window.__calls.filter((c) => c.name === n).length, name);
+
+// U0 同一页重画（来了事件、断过线）时，还没提交的选择和写了一半的字不能丢
+/** 和后台事件一样重画一次这一页，等画完：换上来的是新节点。 */
+const redraw = async () => {
+  await up.evaluate(() => {
+    document.querySelector('#content').firstElementChild.dataset.old = '1';
+    window.__previewEphemeral({ type: 'events.skipped' });
+  });
+  await up.waitForFunction(() => document.querySelector('#content').firstElementChild && !document.querySelector('#content > [data-old]'), null, { timeout: 5000 });
+};
+/** 对话 s1 里放上清理、提交、撤回三张等确认的卡片。 */
+const openCards = async () => {
+  await uiOpen('#/tasks');
+  await up.evaluate(() => {
+    const f = window.paldock.__f;
+    const chat = f['chat.get'];
+    const hunk = (id, path, evidenced, more = {}) => ({ id, path, patch: `@@ -1 +1 @@\n-${path}\n+${id}\n`, evidenced, note: evidenced ? '助手写的' : '本轮期间发生的改动', stagedByUser: false, ...more });
+    const op = (id, kind, request) => ({ id, workspaceId: 'w1', sessionId: 's1', runId: null, kind, status: 'proposed', version: 0, result: null, createdAt: chat.session.createdAt, decidedAt: null, request: { kind, scope: { kind: 'session', label: '这一轮', taskIds: [] }, head: 'a1b2c3d4e5f6', ...request } });
+    chat.gitOps = [
+      op('keep-commit', 'commit', { branch: 'main', message: '改样式', staged: [], hunks: [hunk('0:0', 'src/a.ts', true), hunk('1:0', 'src/b.ts', true), hunk('2:0', 'src/c.ts', false)] }),
+      op('keep-revert', 'revert', { hunks: [hunk('0:0', 'src/a.ts', true), hunk('1:0', 'src/d.ts', false, { uncertain: true })] }),
+    ];
+    const done = chat.cleanups[0];
+    chat.cleanups = [{ ...done, id: 'keep-clean', status: 'proposed', version: 0, results: [], decidedAt: null }];
+    f['gitop.decide'] = {};
+    f['cleanup.decide'] = {};
+  });
+  await uiGo('#/chat?session=s1');
+};
+const cardState = () =>
+  up.evaluate(() => {
+    const boxes = (label) => [...document.querySelector(`.git-card[aria-label="${label}"]`).querySelectorAll('input[type=checkbox]')].map((b) => b.checked);
+    return { commit: boxes('提交卡片'), revert: boxes('撤回助手的改动卡片'), clean: [...document.querySelectorAll('.cleanup-card select')].map((s) => s.value) };
+  });
+await openCards();
+const cardsDefault = await cardState();
+await up.locator('.git-card[aria-label="提交卡片"] input').nth(0).uncheck();
+await up.locator('.git-card[aria-label="提交卡片"] input').nth(2).check();
+await up.locator('.git-card[aria-label="撤回助手的改动卡片"] input').nth(0).uncheck();
+await up.locator('.git-card[aria-label="撤回助手的改动卡片"] input').nth(1).check();
+await up.locator('.cleanup-clean select').first().selectOption('keep');
+await up.locator('.cleanup-dirty select').first().selectOption('backup_remove');
+const cardsChosen = await cardState();
+await redraw();
+const cardsAfter = await cardState();
+await up.locator('.git-card[aria-label="提交卡片"] button.primary').click();
+await up.waitForTimeout(200);
+const cardsSent = await up.evaluate(() => window.__calls.filter((c) => c.name === 'gitop.decide').map((c) => c.args));
+check(
+  '来了事件重画：清理卡片选的处置、提交卡片和撤回卡片改过的勾选都还在，确认时发出去的就是选的那几块',
+  JSON.stringify(cardsAfter) === JSON.stringify(cardsChosen) && JSON.stringify(cardsChosen) !== JSON.stringify(cardsDefault) && cardsChosen.commit.join() === 'false,true,true' && cardsChosen.revert.join() === 'false,true' &&
+    cardsSent.length === 1 && cardsSent[0].opId === 'keep-commit' && cardsSent[0].expectedVersion === 0 && cardsSent[0].hunkIds.join() === '1:0,2:0',
+  JSON.stringify({ cardsDefault, cardsChosen, cardsAfter, cardsSent }),
+);
+// 卡片的版本变了、条目换了：不沿用旧选择，回到默认（块的编号是按次序给的，同一个编号会落到别的块上）
+const cardReset = {};
+for (const how of ['version', 'items']) {
+  await openCards();
+  await up.locator('.git-card[aria-label="提交卡片"] input').nth(0).uncheck();
+  await up.locator('.git-card[aria-label="撤回助手的改动卡片"] input').nth(0).uncheck();
+  await up.locator('.cleanup-clean select').first().selectOption('keep');
+  await up.evaluate((kind) => {
+    const chat = window.paldock.__f['chat.get'];
+    for (const card of [...chat.gitOps, ...chat.cleanups]) {
+      if (kind === 'version') card.version += 1;
+      else if (card.request) card.request.hunks[0] = { ...card.request.hunks[0], path: 'src/other.ts', patch: '@@ -9 +9 @@\n-x\n+y\n' };
+      else card.scan = { ...card.scan, items: card.scan.items.filter((i) => i.category !== 'dirty') };
+    }
+  }, how);
+  await redraw();
+  const s = await cardState();
+  cardReset[how] = { commit: s.commit.join(), revert: s.revert.join(), clean: await up.locator('.cleanup-clean select').first().inputValue() };
+}
+check('卡片版本变了，或里面的条目换了：旧的勾选和处置不带过来，回到默认', Object.values(cardReset).every((r) => r.commit === 'true,true,false' && r.revert === 'true,false' && r.clean === 'remove'), JSON.stringify(cardReset));
+await up.close();
+ui.close();
 await browser.close();
 process.exit(results.every((r) => r.pass) ? 0 : 1);

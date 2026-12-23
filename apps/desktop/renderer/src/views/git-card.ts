@@ -2,7 +2,7 @@ import type { CommitHunk, GitOpRecord } from '@paldock/contracts';
 import { REVERT_BASELINE, revertKeptText } from '../shared-approval-content.js';
 import { call } from '../api.js';
 import { codeBlock, h } from '../dom.js';
-import { time } from '../format.js';
+import { keepSig, time } from '../format.js';
 import type { Act } from './approval-card.js';
 
 const STATUS_LABEL: Record<GitOpRecord['status'], string> = { proposed: '待你确认', done: '已完成', failed: '没成功', cancelled: '已取消', stale: '已作废' };
@@ -25,8 +25,10 @@ export function gitCard(op: GitOpRecord, act: Act): HTMLElement {
   if (request.kind === 'commit' || request.kind === 'revert') {
     const commit = request.kind === 'commit';
     const verb = commit ? '提交' : '撤回';
+    // 事件重画时保住勾选；块的编号是按次序给的，键里带上卡片版本和每块的内容，换了就回到默认
+    const keep = `git-${op.id}-${op.version}-${keepSig(...request.hunks.flatMap((x) => [x.id, x.path, x.patch]))}`;
     const boxes = request.hunks.map((hunk) => {
-      const box = h('input', { type: 'checkbox', checked: hunk.evidenced, disabled: !pending, 'aria-label': `${verb} ${hunk.path} 的这一块` }) as HTMLInputElement;
+      const box = h('input', { type: 'checkbox', checked: hunk.evidenced, disabled: !pending, 'data-keep': pending ? `${keep}-${hunk.id}` : undefined, 'aria-label': `${verb} ${hunk.path} 的这一块` }) as HTMLInputElement;
       return { hunk, box };
     });
     const facts = commit

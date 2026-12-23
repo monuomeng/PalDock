@@ -124,20 +124,29 @@ async function updateAttentionCount(): Promise<void> {
   $('executor-warning').hidden = !items.some((i) => i.kind === 'unconfirmed_run');
 }
 
-/** 重新渲染时保留正在输入的内容和焦点（标了 data-keep 的控件）。 */
+type Kept = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+/** 有没有这一项可选：下拉框里已经没有了的（成员撤了）不硬塞，留默认的。 */
+const canHold = (el: Kept, value: string) => !(el instanceof HTMLSelectElement) || [...el.options].some((o) => o.value === value && !o.disabled);
+
+/**
+ * 重新渲染时保留还没提交的内容和焦点（标了 data-keep 的输入框、勾选框、下拉框）。带过去以后，值和默认的不一样就发一个 kept 事件：
+ * 跟着它显示的东西（还能写几个字、「打断并纠偏」）自己更新。不发 input / change，有的控件一 change 就存。
+ * 键要写全：卡片上的选择带卡片编号、版本和条目（format.ts keepSig），内容换了就对不上，回到默认。
+ */
 function preserveInputs(target: HTMLElement, next: HTMLElement, source: Element = target): void {
   const kept = new Map<string, string>();
-  const isBox = (el: HTMLInputElement | HTMLTextAreaElement): el is HTMLInputElement => el.type === 'checkbox';
-  for (const el of source.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-keep]')) kept.set(el.dataset.keep!, isBox(el) ? String(el.checked) : el.value);
+  const isBox = (el: Kept): el is HTMLInputElement => el.type === 'checkbox';
+  for (const el of source.querySelectorAll<Kept>('[data-keep]')) kept.set(el.dataset.keep!, isBox(el) ? String(el.checked) : el.value);
   const active = document.activeElement as HTMLInputElement | null;
   const focused = active?.dataset?.keep;
   // 光标位置也带过去（日期框之类没有光标，读出来是 null）
   const caret = focused ? [active!.selectionStart, active!.selectionEnd] : null;
-  for (const el of next.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-keep]')) {
+  for (const el of next.querySelectorAll<Kept>('[data-keep]')) {
     const value = kept.get(el.dataset.keep!);
-    if (value === undefined) continue;
+    if (value === undefined || value === (isBox(el) ? String(el.checked) : el.value) || !canHold(el, value)) continue;
     if (isBox(el)) el.checked = value === 'true';
     else el.value = value;
+    el.dispatchEvent(new Event('kept'));
   }
   target.replaceChildren(next);
   const refocus = focused ? next.querySelector<HTMLInputElement>(`[data-keep="${CSS.escape(focused)}"]`) : null;

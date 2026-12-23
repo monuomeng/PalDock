@@ -225,3 +225,13 @@ export function roleSourceText({ enabled, source, sourceAt }: Pick<ProjectRoleSe
   return { default: '新建项目时默认加的', original: '升级前就有', manual: `你手动加的${at}` }[source];
 }
 
+
+/**
+ * data-keep 键里的「内容记号」：几段文字算成一小段，内容变了记号就变。用在选择要跟着具体内容走的地方（卡片的条目、存着的命令）：
+ * 内容换了，旧的选择就对不上新的控件，不会落到别的条目上。只用来认同不同，不防碰撞攻击。
+ */
+export function keepSig(...parts: readonly string[]): string {
+  let hash = 5381;
+  for (const ch of JSON.stringify(parts)) hash = (Math.imul(hash, 33) ^ ch.codePointAt(0)!) >>> 0;
+  return hash.toString(36);
+}
