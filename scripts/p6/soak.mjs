@@ -1,19 +1,21 @@
 #!/usr/bin/env node
 /**
  * 长跑（P6-04）：把本地服务单独起成一个进程，用模拟执行器不停地用，看内存、句柄、子进程涨不涨，命令变不变慢。
- *   node scripts/p6/soak.mjs --out <结果目录> [--data <year-data 造的目录>] [--minutes 1440] [--every 20]
+ *   node scripts/p6/soak.mjs --out <结果目录> [--data <year-data 造的目录>] [--minutes 1440] [--every 20] [--backup-every 60]
  *
  * 不调模型、不连任何渠道和网站；数据、执行器的家目录、git 仓库都在临时目录里，跑完删（--keep 留着）。
- * 给了 --data 就拷一份来跑，原目录不动；没给就从空的开始。--minutes 是量的时长，--every 是隔几秒做一轮。
+ * 给了 --data 就拷一份来跑，原目录不动；没给就从空的开始。--minutes 是量的时长，--every 是隔几秒做一轮，--backup-every 是隔几分钟手动备份一次（0 不备份）。
  * 一轮：把各页要的数据取一遍、记一条待办再勾掉、在对话里说一句；每五轮建一个任务，做完就通过。
- * 每分钟采一次样，写进 <out>/samples.jsonl；结束等手上的事都做完再采最后一次，汇总写进 <out>/summary.json。
+ * 每分钟采一次样，写进 <out>/samples.jsonl；结束等手上的事都做完再采最后一次，汇总写进 <out>/summary.json。报错当场写进 <out>/errors.jsonl。
+ * 采样里的 loopMaxMs、loopP99Ms 是这一分钟里事件循环最长停了多久（服务每 5 秒报一次，取最大）。最后让服务正常退出，再从头查一遍数据库。
  * 句柄数和子进程数从 /proc 读，只有 Linux 有；别的系统上只看内存和命令用时。
  * 退出码：各项都过 0，有一项没过 1，起不来 2。要在 PalDock 仓库里、`pnpm build` 之后运行。
  */
 import { execFileSync, fork } from 'node:child_process';
-import { appendFileSync, cpSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sizeOf } from './year-data.mjs';
 
@@ -73,7 +75,7 @@ function makeRepo(path) {
 }
 
 /** 起服务进程并连上；环境里的执行器全换成模拟的，家目录也指到临时目录。 */
-async function startService(work, dataRoot, log) {
+async function startService(work, dataRoot, log, onOutput) {
   const { IpcClient, createIpcPath, createToken } = await import(pathToFileURL(join(root, 'packages/platform/dist/index.js')).href);
   const env = {
     ...process.env,
@@ -81,10 +83,12 @@ async function startService(work, dataRoot, log) {
     PALDOCK_CLAUDE_PATH: join(root, 'packages/runtime-claude/mock/mock-claude.mjs'),
     CODEX_HOME: join(work, 'mock-codex'),
     CLAUDE_CONFIG_DIR: join(work, 'mock-claude'),
+    PALDOCK_LOOP_MONITOR: '1',
   };
   const child = fork(join(root, 'apps/local-service/dist/main.js'), [], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   child.stdout.pipe(log, { end: false });
   child.stderr.pipe(log, { end: false });
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => onOutput(String(chunk)));
   const token = createToken();
   const ipcPath = createIpcPath(dataRoot);
   await new Promise((done, fail) => {
@@ -97,6 +101,17 @@ async function startService(work, dataRoot, log) {
   return { child, client };
 }
 
+function checkDatabase(file) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return db.prepare('PRAGMA quick_check(10)').all().map((row) => row.quick_check).join('; ');
+  } catch (error) {
+    return error.message;
+  } finally {
+    db.close();
+  }
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const opt = (name, fallback) => {
@@ -104,12 +119,13 @@ async function main() {
     return i >= 0 ? argv[i + 1] : fallback;
   };
   if (!opt('out')) {
-    console.error('用法：node scripts/p6/soak.mjs --out <结果目录> [--data <数据目录>] [--minutes 1440] [--every 20] [--keep]');
+    console.error('用法：node scripts/p6/soak.mjs --out <结果目录> [--data <数据目录>] [--minutes 1440] [--every 20] [--backup-every 60] [--keep]');
     process.exit(2);
   }
   const out = resolve(opt('out'));
   const minutes = Number(opt('minutes', 1440));
   const everyMs = Number(opt('every', 20)) * 1000;
+  const backupEveryMs = Number(opt('backup-every', 60)) * 60_000;
   mkdirSync(out, { recursive: true });
   const work = mkdtempSync(join(tmpdir(), 'pd-soak-'));
   const dataRoot = join(work, 'data');
@@ -119,9 +135,14 @@ async function main() {
   makeRepo(repo);
 
   const log = createWriteStream(join(out, 'service-output.log'));
+  /** 上次采样以来，事件循环最长停了多久。 */
+  let loop = { loopMaxMs: null, loopP99Ms: null };
+  const readLoop = (text) => {
+    for (const [, max, p99] of text.matchAll(/loop delay max (\d+)ms p99 (\d+)ms/g)) loop = { loopMaxMs: Math.max(loop.loopMaxMs ?? 0, Number(max)), loopP99Ms: Math.max(loop.loopP99Ms ?? 0, Number(p99)) };
+  };
   let service;
   try {
-    service = await startService(work, dataRoot, log);
+    service = await startService(work, dataRoot, log, readLoop);
   } catch (error) {
     console.error(`起不来：${error.message}`);
     process.exit(2);
@@ -132,6 +153,9 @@ async function main() {
   const samples = [];
   const latencies = {};
   const errors = [];
+  const errorsFile = join(out, 'errors.jsonl');
+  writeFileSync(errorsFile, '');
+  const backups = [];
   const openTasks = new Set();
   const done = { rounds: 0, tasks: 0, says: 0 };
 
@@ -144,11 +168,19 @@ async function main() {
       return value;
     } catch (error) {
       errors.push({ at: new Date().toISOString(), name, message: error.message });
+      appendFileSync(errorsFile, `${JSON.stringify({ ...errors.at(-1), code: error.code, stack: error.stack })}\n`);
       return undefined;
     }
   };
+  const walSize = () => statSync(join(dataRoot, 'paldock.db-wal'), { throwIfNoEntry: false })?.size ?? 0;
+  const backUp = async () => {
+    const t0 = performance.now();
+    const result = await call('maintenance.backup', {});
+    if (result) backups.push({ at: new Date().toISOString(), ms: Math.round(performance.now() - t0), mb: Math.round(sizeOf(result.path) / 1e6), named: result.named });
+  };
   const sample = () => {
-    const s = { at: new Date().toISOString(), ...done, open: openTasks.size, errors: errors.length, ...processUse(child.pid), dbMb: Math.round(sizeOf(join(dataRoot, 'paldock.db')) / 1e6), dataMb: Math.round(sizeOf(dataRoot) / 1e6) };
+    const s = { at: new Date().toISOString(), ...done, open: openTasks.size, errors: errors.length, ...processUse(child.pid), ...loop, backups: backups.length, backupMs: backups.at(-1)?.ms ?? null, dbMb: Math.round(sizeOf(join(dataRoot, 'paldock.db')) / 1e6), walMb: Math.round(walSize() / 1e5) / 10, dataMb: Math.round(sizeOf(dataRoot) / 1e6) };
+    loop = { loopMaxMs: null, loopP99Ms: null };
     samples.push(s);
     appendFileSync(samplesFile, `${JSON.stringify(s)}\n`);
   };
@@ -180,6 +212,7 @@ async function main() {
   const startedAt = Date.now();
   const endsAt = startedAt + minutes * 60_000;
   let nextSample = startedAt;
+  let nextBackup = backupEveryMs > 0 ? startedAt + backupEveryMs : Infinity;
   while (Date.now() < endsAt && child.exitCode === null) {
     const roundAt = Date.now();
     done.rounds++;
@@ -196,6 +229,10 @@ async function main() {
       if (created) openTasks.add(created.task.id);
     }
     await settleTasks();
+    if (Date.now() >= nextBackup) {
+      await backUp();
+      nextBackup += backupEveryMs;
+    }
     if (Date.now() >= nextSample) {
       sample();
       nextSample += 60_000;
@@ -212,17 +249,21 @@ async function main() {
   const crashed = child.exitCode !== null;
   if (!crashed) sample();
   const verdict = judge(samples, latencies, errors);
-  if (crashed) verdict.ok = false;
-  writeFileSync(join(out, 'summary.json'), JSON.stringify({ minutes, crashed, ...done, first: samples[0], last: samples.at(-1), ...verdict, errors: errors.slice(0, 50) }, null, 2));
-  for (const c of verdict.checks) console.log(`${c.ok ? '过  ' : '没过'}  ${c.name}：${c.detail}`);
-  if (crashed) console.log(`没过  服务中途退出（${child.exitCode}）`);
-
   await client.close();
   if (!crashed) {
     const exited = new Promise((r) => child.once('exit', r));
     child.send({ type: 'shutdown' });
     await Promise.race([exited, sleep(35_000).then(() => child.kill('SIGKILL'))]);
   }
+  // 正常退出会把 -wal 并进主库再删掉；都退了再从头查，查的就是磁盘上的样子
+  const walLeft = walSize();
+  const quickCheck = checkDatabase(join(dataRoot, 'paldock.db'));
+  verdict.checks.push({ name: '退出以后数据库从头查没有问题', ok: quickCheck === 'ok', detail: `${quickCheck}，剩下的 -wal ${walLeft} 字节` });
+  verdict.ok = !crashed && verdict.checks.every((c) => c.ok);
+  const summary = { minutes, everySeconds: everyMs / 1000, startedAt: new Date(startedAt).toISOString(), endedAt: new Date().toISOString(), crashed, ...done, first: samples[0], last: samples.at(-1), backups, quickCheck, ...verdict, errors: errors.slice(0, 50) };
+  writeFileSync(join(out, 'summary.json'), JSON.stringify(summary, null, 2));
+  for (const c of verdict.checks) console.log(`${c.ok ? '过  ' : '没过'}  ${c.name}：${c.detail}`);
+  if (crashed) console.log(`没过  服务中途退出（${child.exitCode}）`);
   if (argv.includes('--keep')) console.log(`数据留在 ${work}`);
   else rmSync(work, { recursive: true, force: true, maxRetries: 5 });
   process.exit(verdict.ok ? 0 : 1);
