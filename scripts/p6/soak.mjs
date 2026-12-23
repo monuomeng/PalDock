@@ -1,0 +1,231 @@
+#!/usr/bin/env node
+/**
+ * 长跑（P6-04）：把本地服务单独起成一个进程，用模拟执行器不停地用，看内存、句柄、子进程涨不涨，命令变不变慢。
+ *   node scripts/p6/soak.mjs --out <结果目录> [--data <year-data 造的目录>] [--minutes 1440] [--every 20]
+ *
+ * 不调模型、不连任何渠道和网站；数据、执行器的家目录、git 仓库都在临时目录里，跑完删（--keep 留着）。
+ * 给了 --data 就拷一份来跑，原目录不动；没给就从空的开始。--minutes 是量的时长，--every 是隔几秒做一轮。
+ * 一轮：把各页要的数据取一遍、记一条待办再勾掉、在对话里说一句；每五轮建一个任务，做完就通过。
+ * 每分钟采一次样，写进 <out>/samples.jsonl；结束等手上的事都做完再采最后一次，汇总写进 <out>/summary.json。
+ * 句柄数和子进程数从 /proc 读，只有 Linux 有；别的系统上只看内存和命令用时。
+ * 退出码：各项都过 0，有一项没过 1，起不来 2。要在 PalDock 仓库里、`pnpm build` 之后运行。
+ */
+import { execFileSync, fork } from 'node:child_process';
+import { appendFileSync, cpSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { sizeOf } from './year-data.mjs';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 过不过的线：内存、句柄拿热身之后那一段和最后一段的中位数比；命令用时看第 95 百分位（旧标准：切页 100 毫秒）。 */
+export const LIMITS = { memoryGrowth: 0.2, handleGrowth: 5, p95Ms: 100 };
+
+const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+export const percentile = (values, p) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * p))];
+
+/**
+ * 判断一次长跑：samples 按时间排，最后一个是手上的事都做完之后采的。
+ * 前 10% 算热身不看；之后的头尾各取 20% 比中位数，一两次尖峰不影响。采样少于 10 个时说不准，直接算没过。
+ */
+export function judge(samples, latencies, errors) {
+  const steady = samples.slice(Math.ceil(samples.length * 0.1));
+  const window = Math.max(1, Math.floor(steady.length * 0.2));
+  const growth = (key) => {
+    const [from, to] = [steady.slice(0, window), steady.slice(-window)].map((part) => median(part.map((s) => s[key]).filter((v) => v !== null)));
+    return from === undefined || to === undefined ? null : { from, to };
+  };
+  const checks = [{ name: '采样够不够判断', ok: samples.length >= 10, detail: `${samples.length} 次` }];
+  const memory = growth('rssMb');
+  if (memory) checks.push({ name: '内存不持续涨', ok: memory.to <= memory.from * (1 + LIMITS.memoryGrowth), detail: `${memory.from} → ${memory.to} MB` });
+  const handles = growth('handles');
+  if (handles) checks.push({ name: '句柄数不涨', ok: handles.to <= handles.from + LIMITS.handleGrowth, detail: `${handles.from} → ${handles.to}` });
+  const last = samples.at(-1);
+  if (last && last.children !== null) checks.push({ name: '停下来后没有留下子进程', ok: last.children === 0, detail: `${last.children} 个` });
+  for (const [name, values] of Object.entries(latencies)) {
+    const p95 = percentile(values, 0.95);
+    checks.push({ name: `${name} 的用时`, ok: p95 <= LIMITS.p95Ms, detail: `第 95 百分位 ${p95} 毫秒，最长 ${Math.max(...values)} 毫秒，${values.length} 次` });
+  }
+  checks.push({ name: '命令没有报错', ok: errors.length === 0, detail: `${errors.length} 次` });
+  return { ok: checks.every((c) => c.ok), checks };
+}
+
+/** 进程占多少：常驻内存（MB）、打开的句柄、直接的子进程；读不到的给 null。 */
+function processUse(pid) {
+  if (!existsSync('/proc')) {
+    const rss = process.platform === 'win32' ? null : Math.round(Number(execFileSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' })) / 1024);
+    return { rssMb: rss, handles: null, children: null };
+  }
+  const rssMb = Math.round(Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))[1]) / 1024);
+  const children = readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim();
+  return { rssMb, handles: readdirSync(`/proc/${pid}/fd`).length, children: children ? children.split(' ').length : 0 };
+}
+
+function makeRepo(path) {
+  mkdirSync(path, { recursive: true });
+  const git = (...args) => execFileSync('git', ['-C', path, ...args], { stdio: 'pipe' });
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(path, 'README.md'), '# 长跑用的项目\n');
+  git('add', '-A');
+  git('-c', 'user.name=soak', '-c', 'user.email=soak@localhost', 'commit', '-q', '-m', 'init');
+}
+
+/** 起服务进程并连上；环境里的执行器全换成模拟的，家目录也指到临时目录。 */
+async function startService(work, dataRoot, log) {
+  const { IpcClient, createIpcPath, createToken } = await import(pathToFileURL(join(root, 'packages/platform/dist/index.js')).href);
+  const env = {
+    ...process.env,
+    PALDOCK_CODEX_PATH: join(root, 'packages/runtime-codex/mock/mock-app-server.mjs'),
+    PALDOCK_CLAUDE_PATH: join(root, 'packages/runtime-claude/mock/mock-claude.mjs'),
+    CODEX_HOME: join(work, 'mock-codex'),
+    CLAUDE_CONFIG_DIR: join(work, 'mock-claude'),
+  };
+  const child = fork(join(root, 'apps/local-service/dist/main.js'), [], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  child.stdout.pipe(log, { end: false });
+  child.stderr.pipe(log, { end: false });
+  const token = createToken();
+  const ipcPath = createIpcPath(dataRoot);
+  await new Promise((done, fail) => {
+    child.on('message', (m) => (m.type === 'ready' ? done() : m.type === 'fatal' ? fail(new Error(m.message)) : undefined));
+    child.once('exit', (code) => fail(new Error(`服务退出了（${code}）`)));
+    child.send({ type: 'init', dataRoot, ipcPath, token });
+  });
+  const client = new IpcClient(() => {});
+  await client.connect(ipcPath, token);
+  return { child, client };
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const opt = (name, fallback) => {
+    const i = argv.indexOf(`--${name}`);
+    return i >= 0 ? argv[i + 1] : fallback;
+  };
+  if (!opt('out')) {
+    console.error('用法：node scripts/p6/soak.mjs --out <结果目录> [--data <数据目录>] [--minutes 1440] [--every 20] [--keep]');
+    process.exit(2);
+  }
+  const out = resolve(opt('out'));
+  const minutes = Number(opt('minutes', 1440));
+  const everyMs = Number(opt('every', 20)) * 1000;
+  mkdirSync(out, { recursive: true });
+  const work = mkdtempSync(join(tmpdir(), 'pd-soak-'));
+  const dataRoot = join(work, 'data');
+  const repo = join(work, 'repo');
+  if (opt('data')) cpSync(resolve(opt('data')), dataRoot, { recursive: true });
+  else mkdirSync(dataRoot);
+  makeRepo(repo);
+
+  const log = createWriteStream(join(out, 'service-output.log'));
+  let service;
+  try {
+    service = await startService(work, dataRoot, log);
+  } catch (error) {
+    console.error(`起不来：${error.message}`);
+    process.exit(2);
+  }
+  const { child, client } = service;
+  const samplesFile = join(out, 'samples.jsonl');
+  writeFileSync(samplesFile, '');
+  const samples = [];
+  const latencies = {};
+  const errors = [];
+  const openTasks = new Set();
+  const done = { rounds: 0, tasks: 0, says: 0 };
+
+  /** 调一个命令；page 给了就把用时记到这一页名下。报错只记命令和原因，接着跑。 */
+  const call = async (name, args, page) => {
+    const t0 = performance.now();
+    try {
+      const value = await client.request(name, args);
+      if (page) (latencies[page] ??= []).push(Math.round(performance.now() - t0));
+      return value;
+    } catch (error) {
+      errors.push({ at: new Date().toISOString(), name, message: error.message });
+      return undefined;
+    }
+  };
+  const sample = () => {
+    const s = { at: new Date().toISOString(), ...done, open: openTasks.size, errors: errors.length, ...processUse(child.pid), dbMb: Math.round(sizeOf(join(dataRoot, 'paldock.db')) / 1e6), dataMb: Math.round(sizeOf(dataRoot) / 1e6) };
+    samples.push(s);
+    appendFileSync(samplesFile, `${JSON.stringify(s)}\n`);
+  };
+
+  const workspace = await client.request('workspace.add', { rootPath: repo });
+  const { sessionId } = await client.request('chat.newSession', { workspaceId: workspace.id, title: '长跑' });
+
+  const visitPages = async () => {
+    await call('attention.list', {}, '待我处理');
+    const tasks = await call('task.list', { limit: 100 }, '任务列表');
+    const some = tasks?.[done.rounds % tasks.length];
+    if (some) await call('task.get', { taskId: some.task.id }, '任务详情');
+    await call('chat.overview', {}, '对话列表');
+    await call('chat.get', { sessionId }, '对话');
+    await call('todo.board', {}, '待办');
+    await call('steward.board', {}, '项目看板');
+    await call('workspace.stats', {}, '项目列表');
+    const to = new Date();
+    await call('usage.report', { from: new Date(to.getTime() - 30 * 86_400_000).toISOString(), to: to.toISOString(), by: 'role' }, '用量');
+  };
+  const settleTasks = async () => {
+    for (const taskId of openTasks) {
+      const detail = await call('task.get', { taskId });
+      if (detail?.subtask.status === 'review') await call('review.decide', { subtaskId: detail.subtask.id, expectedVersion: detail.subtask.version, decision: 'accept' });
+      else if (detail && ['succeeded', 'failed', 'cancelled'].includes(detail.task.status)) openTasks.delete(taskId);
+    }
+  };
+
+  const startedAt = Date.now();
+  const endsAt = startedAt + minutes * 60_000;
+  let nextSample = startedAt;
+  while (Date.now() < endsAt && child.exitCode === null) {
+    const roundAt = Date.now();
+    done.rounds++;
+    await visitPages();
+    const title = `长跑待办 ${done.rounds}`;
+    await call('todo.add', { text: title });
+    const board = await call('todo.board', {});
+    const todo = board && [...board.today, ...board.upcoming, ...board.parked].find((t) => t.title === title);
+    if (todo) await call('todo.act', { todoId: todo.id, expectedVersion: todo.version, action: 'done' });
+    done.says++;
+    await call('chat.send', { sessionId, text: `第 ${done.rounds} 句：现在怎么样了`, idempotencyKey: `soak-say-${done.rounds}` });
+    if (done.rounds % 5 === 1) {
+      const created = await call('task.create', { rootPath: repo, goal: `长跑任务 ${++done.tasks}`, idempotencyKey: `soak-task-${done.tasks}` });
+      if (created) openTasks.add(created.task.id);
+    }
+    await settleTasks();
+    if (Date.now() >= nextSample) {
+      sample();
+      nextSample += 60_000;
+    }
+    await sleep(Math.max(0, Math.min(roundAt + everyMs, endsAt) - Date.now()));
+  }
+
+  // 停手，等手上的都做完（最多两分钟）再采最后一次
+  const quietBy = Date.now() + 120_000;
+  while (Date.now() < quietBy && (openTasks.size > 0 || (processUse(child.pid).children ?? 0) > 0)) {
+    await settleTasks();
+    await sleep(1000);
+  }
+  const crashed = child.exitCode !== null;
+  if (!crashed) sample();
+  const verdict = judge(samples, latencies, errors);
+  if (crashed) verdict.ok = false;
+  writeFileSync(join(out, 'summary.json'), JSON.stringify({ minutes, crashed, ...done, first: samples[0], last: samples.at(-1), ...verdict, errors: errors.slice(0, 50) }, null, 2));
+  for (const c of verdict.checks) console.log(`${c.ok ? '过  ' : '没过'}  ${c.name}：${c.detail}`);
+  if (crashed) console.log(`没过  服务中途退出（${child.exitCode}）`);
+
+  await client.close();
+  if (!crashed) {
+    const exited = new Promise((r) => child.once('exit', r));
+    child.send({ type: 'shutdown' });
+    await Promise.race([exited, sleep(35_000).then(() => child.kill('SIGKILL'))]);
+  }
+  if (argv.includes('--keep')) console.log(`数据留在 ${work}`);
+  else rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+  process.exit(verdict.ok ? 0 : 1);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();
