@@ -434,7 +434,7 @@ export class BriefService {
     if (now.personal.today.length) sections.push({ key: 'today', head: '今天先做', lines: now.personal.today.map((t, i) => `${i + 1}. ${todo(t)}`) });
 
     if (changes.missed.length) {
-      const counts = new Map(this.store.todos.missedSince(base.at).map((m) => [m.todoId, m.count]));
+      const counts = new Map(this.store.todos.missedSince(base.at, now.at).map((m) => [m.todoId, m.count]));
       const lines = changes.missed.map((t) => {
         const n = counts.get(t.split('@')[0]!);
         return `${todo(t)}${n && n > 1 ? ` 错过 ${n} 次` : ''}`;

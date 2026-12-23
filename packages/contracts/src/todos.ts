@@ -167,8 +167,8 @@ export interface TodoStorePort {
   pruneFires(before: string): number;
   /** since 以后完成、取消的（按了结时刻，新的在前），最多 limit 条（待办页「已完成」一栏）。 */
   closedSince(since: string, limit: number): TodoRecord[];
-  /** since 以后错过的到点（错过、进过汇总的），按待办合并：错过几次、最近一次（待办页「错过的提醒」）。 */
-  missedSince(since: string): TodoMissed[];
+  /** since 到 until（含，不给就不设上界）之间错过的到点（错过、进过汇总的），按待办合并：错过几次、最近一次（待办页「错过的提醒」；简报卡片只数到那一份的时刻）。 */
+  missedSince(since: string, until?: string): TodoMissed[];
 }
 
 export interface TodoMissed {

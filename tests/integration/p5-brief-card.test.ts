@@ -83,6 +83,22 @@ describe('简报卡片', () => {
     expect(card!.sections.find((s) => s.key === 'waiting')!.jump!.label).toBe('去看待批的');
   });
 
+  it('「错过 N 次」只数到这一份自己的时刻：之后同一条又错过，卡片上的次数不涨（复核 S1）', async () => {
+    const t = await setup();
+    const trigger = store.todos.addTrigger(t.milk.id, { kind: 'once', fireAt: '2026-12-22T20:00:00.000Z', rule: null, nextFireAt: null });
+    const miss = (fireAt: string) => store.todos.advance({ triggerId: trigger.id, fireAt, status: 'missed', nextFireAt: null });
+    miss('2026-12-22T20:00:00.000Z');
+    miss('2026-12-23T00:00:00.000Z');
+    const changes: BriefChanges = { ...t.empty, missed: [`${t.milk.id}@2026-12-23T00:00:00.000Z`] };
+    t.add({ snapshot: t.snapshot(), changes });
+    const missed = () => t.briefs.cards(t.personal.id)[0]!.sections.find((s) => s.key === 'missed')!.lines;
+    expect(missed()).toEqual(['「买牛奶」 错过 2 次']);
+    // 这一份是 01:30 的；之后又错过两次
+    miss('2026-12-23T01:45:00.000Z');
+    miss('2026-12-23T01:55:00.000Z');
+    expect(missed()).toEqual(['「买牛奶」 错过 2 次']);
+  });
+
   it('外部标题、工作流名只在巡检那一节的命中行里（只上桌面卡片），计数行和各节的字里没有', async () => {
     const t = await setup();
     const changes: BriefChanges = { ...t.empty, projects: [{ workspaceId: t.project.id, succeeded: [], failed: [], blocked: [], unblocked: [], cards: [], health: null, head: null, hits: { new_issue: [t.issue.id], check_failed: [t.failed.id] } }] };

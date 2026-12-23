@@ -46,6 +46,9 @@ const PATCH_COLUMNS: Record<keyof TodoPatch, string> = {
   workspaceId: 'workspace_id',
 };
 
+/** 不给上界时用：比任何 ISO 时刻都大。 */
+const MAX_TIME = '9999';
+
 const SQL = {
   insert: `
     INSERT INTO todos (id, workspace_id, title, note, planned_on, due_at, importance, notify, needs_confirm, next_step, waiting_on, linked_task_id,
@@ -80,7 +83,7 @@ const SQL = {
   // 到点记录过 30 天就清（pruneFires），整表不大
   missedSince: `
     SELECT todo_id AS todoId, COUNT(*) AS count, MAX(fire_at) AS lastAt FROM todo_fires
-    WHERE status IN ('missed', 'summarized') AND fire_at >= ? GROUP BY todo_id ORDER BY lastAt DESC`,
+    WHERE status IN ('missed', 'summarized') AND fire_at >= ?1 AND fire_at <= ?2 GROUP BY todo_id ORDER BY lastAt DESC`,
   dayPlan: `SELECT todo_id AS todoId, rank FROM day_plans WHERE date = ?`,
   // 导出、清除（P5-00，监督 12-18 G3）
   exportTodos: `SELECT ${COLS} FROM todos ORDER BY created_at, id`,
@@ -272,8 +275,8 @@ export class TodoRepository implements TodoStorePort {
     return this.db.all<Row>(SQL.closedSince, since, limit).map(toRecord);
   }
 
-  missedSince(since: string): TodoMissed[] {
-    return this.db.all<TodoMissed>(SQL.missedSince, since);
+  missedSince(since: string, until = MAX_TIME): TodoMissed[] {
+    return this.db.all<TodoMissed>(SQL.missedSince, since, until);
   }
 
   exportRows(): TodoExport {
