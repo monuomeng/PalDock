@@ -1013,6 +1013,7 @@ table.usage-rows td .tag { margin-left: 6px; }
 .todo-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .todo-add { display: flex; gap: 8px; align-items: center; max-width: 52em; margin-bottom: 12px; }
 main .todo-add input { flex: 1 1 auto; min-width: 0; }
+.todo-add button { flex: none; white-space: nowrap; }
 .todo-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 50; max-width: min(640px, calc(100vw - 160px)); padding: 10px 16px; border-radius: var(--radius); background: var(--term-bg); color: var(--term-fg); font-size: 14px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2); overflow-wrap: anywhere; }
 .todo-toast.error { background: var(--danger); color: #fff; }
 .todo-toast[hidden] { display: none; }

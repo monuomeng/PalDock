@@ -3813,6 +3813,18 @@ const toastHere = await up.evaluate(() => document.querySelector('#todo-toast').
 await uiGo('#/tasks');
 const toastAway = await up.evaluate(() => !document.querySelector('#todo-toast').hidden);
 check('待办页的回执，换到别的页就收起', toastHere.startsWith('记下了') && !toastAway, JSON.stringify({ toastHere, toastAway }));
+/** 元素里的字占了几行。 */
+const linesOf = (selector) =>
+  up.evaluate((s) => {
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector(s));
+    return new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top))).size;
+  }, selector);
+await up.setViewportSize({ width: 720, height: 760 });
+await uiOpen('#/todos');
+const addLines = await linesOf('.todo-add button');
+await up.setViewportSize({ width: 1100, height: 760 });
+check('待办页 720 宽：「记下」两个字在一行里', addLines === 1, String(addLines));
 await up.close();
 ui.close();
 await browser.close();
