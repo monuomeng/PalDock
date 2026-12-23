@@ -16,6 +16,8 @@ export const ParentToService = z.discriminatedUnion('type', [
     memoryRuntimeDir: z.string().min(1).nullable().optional(),
     /** 桌面设置文件在哪（userData）：手动备份时抄一份，服务不读内容。 */
     desktopSettingsPath: z.string().min(1).optional(),
+    /** 桌面记着这个数据目录成功打开过：库不见了就停下来说，不新建空的。 */
+    openedBefore: z.boolean().optional(),
   }),
   z.object({ type: z.literal('shutdown') }),
   /** 桌面状态（powerMonitor）：只在变化时发送；审批升级据此判断用户是否在电脑前。 */
@@ -28,17 +30,21 @@ export type ParentToService = z.infer<typeof ParentToService>;
 
 export const ServiceToParent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ready'), interruptedRuns: z.number().int().nonnegative() }),
-  z.object({ type: z.literal('fatal'), reason: z.enum(['locked', 'newer_data', 'upgrade_failed', 'error']), message: z.string() }),
+  z.object({ type: z.literal('fatal'), reason: z.enum(['locked', 'newer_data', 'upgrade_failed', 'damaged', 'data_missing', 'error']), message: z.string() }),
+  /** 正在从头检查数据库（上次没正常退出、或者要升级）：大库要几秒，窗口上写出来，不像卡死。 */
+  z.object({ type: z.literal('checking') }),
   /** 在跑的长任务数（AU-14）：变化时发送；主进程据此在退出前问你、长任务运行时不让电脑睡眠。 */
   z.object({ type: z.literal('jobs'), running: z.number().int().nonnegative() }),
 ]);
 export type ServiceToParent = z.infer<typeof ServiceToParent>;
 
-/** 服务退出码：看护程序据此判断是否重启。数据根被锁、库比程序新、升级数据没成功，重启也没用。 */
+/** 服务退出码：看护程序据此判断是否重启。数据根被锁、库比程序新、升级数据没成功、库坏了、库不见了，重启也没用。 */
 export const ServiceExitCode = {
   ok: 0,
   error: 1,
   locked: 75,
   newerData: 76,
   upgradeFailed: 77,
+  damaged: 78,
+  dataMissing: 79,
 } as const;

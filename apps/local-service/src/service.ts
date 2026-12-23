@@ -19,11 +19,11 @@ import {
   type RuntimeAdapter,
   type ServerFrame,
 } from '@paldock/contracts';
-import { acquirePidLock, listenIpc, MemoryHost, nodeRuntimeEnv, readFrames, serializeFrame, tokensEqual, writeFrame } from '@paldock/platform';
+import { acquireDataLock, listenIpc, MemoryHost, nodeRuntimeEnv, readFrames, serializeFrame, tokensEqual, writeFrame } from '@paldock/platform';
 import { P1_DEFAULTS, type P2Limits } from '@paldock/domain';
 import { ClaudeAdapter } from '@paldock/runtime-claude';
 import { CodexAdapter } from '@paldock/runtime-codex';
-import { manualBackupHasMemory, openStore, type Store } from '@paldock/storage-sqlite';
+import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, openStore, type Store } from '@paldock/storage-sqlite';
 import { createAdapter, systemCredentials } from './channels.js';
 import { createHandlers, type Handlers } from './commands.js';
 import { GithubTokens, stewardHandlers } from './steward-commands.js';
@@ -38,7 +38,7 @@ const REPLAY_BATCH = 500;
 
 export class DataRootLockedError extends Error {
   constructor(readonly holderPid: number) {
-    super(`数据根已被进程 ${holderPid} 占用`);
+    super(`PalDock 好像已经在运行（进程 ${holderPid}），数据文件夹正被它占用。请先退出那一个，再重新打开`);
   }
 }
 
@@ -64,6 +64,12 @@ export interface ServiceOptions {
   approvalLimits?: ConstructorParameters<typeof ApprovalConversation>[0]['limits'];
   /** 托管进程的核实时长（测试里调小）。 */
   hostedLimits?: ConstructorParameters<typeof HostedProcessService>[0]['limits'];
+  /** 桌面记着这个数据目录成功打开过：库不见了就停下来说，不新建空的。 */
+  openedBefore?: boolean | undefined;
+  /** 要从头检查数据库了（可能要几秒）。 */
+  onChecking?: () => void;
+  /** 跑着的时候发现库坏了；服务不再可靠，由调用方结束进程。 */
+  onDamaged?: (error: unknown) => void;
   /** 在跑的长任务数变了（AU-14）：主进程据此在退出前问你、阻止睡眠。 */
   onJobs?: (running: number) => void;
   /** 项目记忆的运行时目录（Windows 安装版 <resources>/memory-runtime，桌面主进程给）；没有就用不了记忆。 */
@@ -197,9 +203,11 @@ export class LocalService {
     const { dataRoot, ipcPath, token, log = () => {} } = options;
     setCoordinatorEval(options.coordinatorEval === true);
     if (options.coordinatorEval) log('coordinator eval: on');
-    const lock = acquirePidLock(dataRoot);
+    const lock = await acquireDataLock(dataRoot);
     if (!lock.acquired) throw new DataRootLockedError(lock.holderPid);
+    if (lock.leftover) log('last exit was not clean: lock file left behind');
     try {
+      checkBeforeOpen(dataRoot, { openedBefore: options.openedBefore, unclean: lock.leftover, checking: options.onChecking });
       const store = await openStore(dataRoot, undefined, { program: SERVICE_VERSION, desktopSettings: options.desktopSettingsPath });
       // 过不了契约的事件（入库时、补发读库时）：只记类型、序号、字段路径，不带值
       store.events.reportInvalid = (problem) => log(`event not sendable: ${problem}`);
@@ -529,9 +537,13 @@ export class LocalService {
       writeFileSync(service.endpointFile, JSON.stringify({ ipcPath, pid: process.pid, serviceVersion: SERVICE_VERSION } satisfies ExternalEndpoint));
       log(`migration v${store.migration.from}→v${store.migration.to}, interrupted runs: ${interruptedRuns}`);
       if (process.env.PALDOCK_LOOP_MONITOR === '1') watchEventLoop(log);
+      store.db.onDamaged = options.onDamaged;
       return service;
-    } catch (error) {
-      lock.release();
+    } catch (raw) {
+      const error = asDamage(raw);
+      // 库坏了、或者上次没正常退出这次又没起来：锁留着当记号，下次启动再从头查。
+      // 放掉的话下次算正常退出、不查，坏一页的库又打开了
+      if (!lock.leftover && !(error instanceof DataDamagedError)) lock.release();
       throw error;
     }
   }

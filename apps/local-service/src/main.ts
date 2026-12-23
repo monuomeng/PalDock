@@ -1,8 +1,9 @@
 import { join } from 'node:path';
 import { ParentToService, ServiceExitCode, type ServiceToParent } from '@paldock/contracts';
 import { dailyLog } from '@paldock/platform';
+import { DataDamagedError } from '@paldock/storage-sqlite';
 import { LocalService } from './service.js';
-import { startFailure } from './start-failure.js';
+import { failureText, startFailure } from './start-failure.js';
 
 /**
  * 子进程入口。优先用 Electron utilityProcess 的 parentPort，
@@ -44,6 +45,16 @@ process.on('uncaughtException', (error) => {
 // docs/phases/admin-ux/findings.md），这里改成退出会让一处次要的拒绝变成反复重启、撞上重启上限
 process.on('unhandledRejection', (reason) => log(`unhandledRejection: ${stack(reason)}`));
 
+/**
+ * 跑着的时候发现库坏了：马上退出，不走正常收尾（收尾还要写库，越写越坏）。没提交的由 SQLite 退回；
+ * 锁文件留着，下次启动会从头查一遍，查出来照样停。执行器和崩溃时一样：管道一断自己退出。
+ */
+function stopDamaged(error: unknown): void {
+  log(`database damaged: ${stack(error)}`);
+  post({ type: 'fatal', reason: 'damaged', message: new DataDamagedError(false, error).message });
+  process.exit(ServiceExitCode.damaged);
+}
+
 let service: LocalService | undefined;
 // 服务启动完成前收到的桌面状态先记下，启动后补上
 let presence: { locked: boolean; idle: boolean; busy?: boolean } | undefined;
@@ -76,14 +87,14 @@ onParentMessage(async (raw) => {
     toFile ??= dailyLog(join(message.dataRoot, 'logs'), 'service');
     log(`starting (pid ${process.pid})`);
     try {
-      service = await LocalService.start({ ...message, log, onJobs: (running) => post({ type: 'jobs', running }) });
+      service = await LocalService.start({ ...message, log, onJobs: (running) => post({ type: 'jobs', running }), onChecking: () => post({ type: 'checking' }), onDamaged: stopDamaged });
       if (presence) service.setPresence(presence);
       post({ type: 'ready', interruptedRuns: service.interruptedRuns });
     } catch (error) {
       const { reason, exitCode } = startFailure(error);
       log(`start failed (${reason}): ${stack(error)}`);
       if (error instanceof Error && error.cause) log(`caused by: ${stack(error.cause)}`);
-      post({ type: 'fatal', reason, message: (error as Error).message });
+      post({ type: 'fatal', reason, message: failureText(error) });
       process.exit(exitCode);
     }
   }

@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { DatabaseSync, backup } from 'node:sqlite';
+import { backup, type DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
 import type { Database } from './database.js';
+import { peek } from './open-check.js';
 
 /** 库被更新的版本用过：结构不认识，不能打开，也不能迁移。 */
 export class NewerDataError extends Error {
@@ -46,29 +47,19 @@ function upgradeFailedText(from: number, step: number | undefined, backupPath: s
   );
 }
 
-/**
- * 正式打开之前只读看一眼版本，比程序认得的新就抛 NewerDataError。
- * 必须在 Database.open 之前：读写打开的连接关闭时会把留着的 -wal 并进主库，那就改了文件。
- * 只读连接会留下空的 -wal 和 -shm，拒绝时把原来没有的删掉（数据根已加锁，没有别的连接）；
- * 原来就在的 -shm 留着，SQLite 可能改它：那是索引，不是数据，下次打开会按 -wal 重建。
- */
-export function assertNotNewer(file: string, supported: number): void {
-  if (!existsSync(file)) return;
-  const left = [`${file}-wal`, `${file}-shm`].filter((path) => !existsSync(path));
-  const found = readVersion(file);
-  if (found <= supported) return;
-  for (const path of left) rmSync(path, { force: true });
-  throw new NewerDataError(found, supported);
+/** 正式打开之前只读看一眼版本，比程序认得的新就抛 NewerDataError；没有库时是 0。 */
+export function assertNotNewer(file: string, supported: number): number {
+  if (!existsSync(file)) return 0;
+  return peek(file, (db) => {
+    const found = readVersion(db);
+    if (found > supported) throw new NewerDataError(found, supported);
+    return found;
+  });
 }
 
-function readVersion(file: string): number {
-  const db = new DatabaseSync(file, { readOnly: true });
-  try {
-    if (!db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`).get()) return 0;
-    return (db.prepare('SELECT max(version) AS v FROM schema_migrations').get() as { v: number | null }).v ?? 0;
-  } finally {
-    db.close();
-  }
+function readVersion(db: DatabaseSync): number {
+  if (!db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`).get()) return 0;
+  return (db.prepare('SELECT max(version) AS v FROM schema_migrations').get() as { v: number | null }).v ?? 0;
 }
 
 /** 上一次升级备份的是什么样的库；升级成功就删，留着说明那次没升完。 */

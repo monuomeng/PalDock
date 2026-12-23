@@ -31,10 +31,13 @@ let detailScope = new Set<string>();
 /** 对话页当前的会话。 */
 let chatSession: string | null = null;
 
+/** 这几种停下，服务自己写了原因和下一步：被另一个 PalDock 占着、库比程序新、升级没成功、库坏了、库不见了。 */
+const EXPLAINED = new Set(['data_root_locked', 'newer_data', 'upgrade_failed', 'damaged', 'data_missing']);
+
 function statusText(status: HostStatus): string {
   switch (status.state) {
     case 'starting':
-      return '本地服务启动中…';
+      return status.checking ? '正在检查数据，数据多时要等一会儿…' : '本地服务启动中…';
     case 'ready':
       return '本地服务已就绪，连接中…';
     case 'connected':
@@ -44,8 +47,8 @@ function statusText(status: HostStatus): string {
     case 'reconnecting':
       return '和本地服务的连接断了，正在重连…（后台的任务不受影响）';
     case 'stopped':
-      // 库比程序新、升级没成功：服务已经写清怎么回事、怎么办，重启应用解决不了
-      if (status.message && (status.reason === 'newer_data' || status.reason === 'upgrade_failed')) return status.message;
+      // 服务已经写清怎么回事、怎么办，重启应用解决不了
+      if (status.message && EXPLAINED.has(status.reason)) return status.message;
       return `本地服务已停止（${status.message ?? status.reason}），请重启应用`;
   }
 }

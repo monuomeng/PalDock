@@ -8,10 +8,14 @@ import type { Presence } from './presence.js';
 import { RestartPolicy, SHUTDOWN_GRACE_MS, type RestartDecision } from './restart-policy.js';
 
 export type HostStatus =
-  | { state: 'starting' }
+  /** checking：正在从头检查数据库，已经超过 1 秒。 */
+  | { state: 'starting'; checking?: true }
   | { state: 'ready'; ipcPath: string; token: string; interruptedRuns: number }
   | { state: 'restarting'; inMs: number }
   | { state: 'stopped'; reason: Extract<RestartDecision, { action: 'stop' }>['reason'] | 'fatal'; message?: string };
+
+/** 检查数据库超过这么久才在窗口上写：一般几百毫秒，闪一下反而吓人。 */
+const CHECKING_AFTER_MS = 1000;
 
 const SERVICE_ENTRY = fileURLToPath(import.meta.resolve('@paldock/local-service'));
 
@@ -29,6 +33,7 @@ export class ServiceHost {
   /** 这次启动失败时服务说的原因：退出后的状态还要带上，不然只剩一个代号。 */
   private fatal: string | undefined;
   private restartTimer: NodeJS.Timeout | undefined;
+  private checkingTimer: NodeJS.Timeout | undefined;
   private presence: Presence | undefined;
 
   constructor(
@@ -56,6 +61,11 @@ export class ServiceHost {
     child.on('message', (raw: unknown) => {
       const message = ServiceToParent.safeParse(raw);
       if (!message.success) return;
+      if (message.data.type === 'checking') {
+        this.checkingTimer = setTimeout(() => this.onStatus({ state: 'starting', checking: true }), CHECKING_AFTER_MS);
+        return;
+      }
+      clearTimeout(this.checkingTimer);
       if (message.data.type === 'ready') {
         this.onStatus({ state: 'ready', ipcPath, token, interruptedRuns: message.data.interruptedRuns });
       } else if (message.data.type === 'jobs') {
@@ -70,6 +80,7 @@ export class ServiceHost {
 
   private onExit(code: number): void {
     this.child = undefined;
+    clearTimeout(this.checkingTimer);
     this.onJobs(0);
     const decision = this.policy.onExit(code, Date.now(), this.stopping);
     if (this.stopping) return;

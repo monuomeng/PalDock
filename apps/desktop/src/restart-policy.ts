@@ -11,6 +11,8 @@ const NO_RESTART = {
   [ServiceExitCode.locked]: 'data_root_locked',
   [ServiceExitCode.newerData]: 'newer_data',
   [ServiceExitCode.upgradeFailed]: 'upgrade_failed',
+  [ServiceExitCode.damaged]: 'damaged',
+  [ServiceExitCode.dataMissing]: 'data_missing',
 } as const;
 type NoRestartReason = (typeof NO_RESTART)[keyof typeof NO_RESTART];
 
@@ -19,7 +21,7 @@ export type RestartDecision =
   | { action: 'stop'; reason: 'normal_exit' | NoRestartReason | 'too_many_crashes' };
 
 /**
- * 服务退出后的处理：只有主进程主动要求的退出算正常；数据根被锁、库比程序新、升级数据没成功不重启；
+ * 服务退出后的处理：只有主进程主动要求的退出算正常；数据根被锁、库比程序新、升级数据没成功、库坏了、库不见了不重启；
  * 其余固定等待 3 秒重启，5 分钟内崩溃超过 5 次则停止并提示用户。
  * 退出码 0 不能当作正常：Windows 上被外部结束的 utilityProcess 退出码也是 0（P0-04 实测）。
  */

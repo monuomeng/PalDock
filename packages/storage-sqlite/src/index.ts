@@ -47,6 +47,7 @@ import { AutoDecisionLog } from './auto-decisions.js';
 import { interruptActiveWork } from './recovery.js';
 import { RunRepository } from './run-repository.js';
 import { TaskRepository } from './task-repository.js';
+import { assertDataPresent, assertSound } from './open-check.js';
 import { assertNotNewer } from './upgrade-guard.js';
 
 export type { AgentRepository } from './agent-repository.js';
@@ -68,6 +69,7 @@ export { MIGRATIONS, migrate, type MigrateResult, type Migration } from './migra
 export { ACTIVE_RUN_STATUSES, interruptActiveWork } from './recovery.js';
 export type { RunRepository } from './run-repository.js';
 export type { TaskRepository } from './task-repository.js';
+export { asDamage, DataDamagedError, DataMissingError, isDamage } from './open-check.js';
 export { NewerDataError, UpgradeFailedError } from './upgrade-guard.js';
 
 export interface Store extends StorePort {
@@ -122,6 +124,20 @@ export interface Store extends StorePort {
   /** 多个仓储写入合成一个事务（内层用 SAVEPOINT）。 */
   transaction<T>(fn: () => T): T;
   close(): void;
+}
+
+/**
+ * 正式打开之前的检查，全程不写库：该有数据却没有、比程序新、坏了，各抛各的错。
+ * 从头查一遍只在上次没正常退出、或者要升级时做：平时启动不多等，升级时先查好，坏库不会升到一半才发现。
+ */
+export function checkBeforeOpen(dataRoot: string, options: { openedBefore?: boolean | undefined; unclean?: boolean | undefined; checking?: (() => void) | undefined } = {}): void {
+  assertDataPresent(dataRoot, options.openedBefore);
+  const file = join(dataRoot, 'paldock.db');
+  const latest = MIGRATIONS.at(-1)!.version;
+  const version = assertNotNewer(file, latest);
+  if (version === 0 || (!options.unclean && version === latest)) return;
+  options.checking?.();
+  assertSound(file);
 }
 
 /** 打开数据根下的 paldock.db 并迁移到最新版本；库比程序新、升级没成功都抛错，不留打开的连接。`:memory:` 用于测试。 */

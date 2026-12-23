@@ -1,11 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { PersistentEvent, RuntimeAdapter } from '@paldock/contracts';
 import { IpcClient, createIpcPath, createToken, readFrames, writeFrame } from '@paldock/platform';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DataDamagedError, DataMissingError } from '@paldock/storage-sqlite';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DataRootLockedError, LocalService } from './service.js';
 
 let dir: string;
@@ -142,6 +144,49 @@ describe('本地服务 IPC', () => {
     const reason = process.platform === 'win32' ? '这台电脑上的记忆组件不全，项目记忆用不了' : '这一版 macOS 上没有项目记忆';
     expect(page).toMatchObject({ stateText: reason, writable: false, canRetry: false });
     await client.close();
+  });
+
+  it('没正常退出又坏了一页：停下，再开一次还是停下；换回好的库照常打开，正常退出后不再查', async () => {
+    await service?.stop();
+    service = undefined;
+    const data = join(dir, 'data');
+    const db = join(data, 'paldock.db');
+    const lock = join(data, 'paldock.lock');
+    const good = readFileSync(db);
+    const raw = new DatabaseSync(db);
+    const page = (raw.prepare(`SELECT rootpage AS n FROM sqlite_master WHERE name = 'messages'`).get() as { n: number }).n;
+    raw.close();
+    const spoiled = Buffer.from(good).fill(0x5a, (page - 1) * 4096, page * 4096);
+    writeFileSync(db, spoiled);
+    const checking = vi.fn();
+    const start = () => LocalService.start({ dataRoot: data, ipcPath, token, runtime: offlineRuntime, onChecking: checking });
+    // 进程号早就没了的锁：上次没正常退出
+    for (let i = 0; i < 2; i++) {
+      if (i === 0) writeFileSync(lock, '999999');
+      // 第二次开是另一个进程：把留下的锁换成已经没了的号
+      else writeFileSync(lock, readFileSync(lock, 'utf8').replace(/^\d+/, '999999'));
+      await expect(start()).rejects.toBeInstanceOf(DataDamagedError);
+      expect(existsSync(lock)).toBe(true);
+      expect(readFileSync(db).equals(spoiled)).toBe(true);
+    }
+    expect(checking).toHaveBeenCalledTimes(2);
+    writeFileSync(db, good);
+    writeFileSync(lock, '999999');
+    service = await start();
+    expect(checking).toHaveBeenCalledTimes(3);
+    await service.stop();
+    expect(existsSync(lock)).toBe(false);
+    service = await start();
+    expect(checking).toHaveBeenCalledTimes(3);
+  });
+
+  it('库不见了、目录里有用过的痕迹：停下，不新建，锁放掉', async () => {
+    await service?.stop();
+    service = undefined;
+    const data = join(dir, 'data');
+    rmSync(join(data, 'paldock.db'));
+    await expect(LocalService.start({ dataRoot: data, ipcPath, token, runtime: offlineRuntime })).rejects.toBeInstanceOf(DataMissingError);
+    expect(readdirSync(data).filter((name) => name.startsWith('paldock.'))).toEqual([]);
   });
 
   it('同一数据根不能启动第二个服务', async () => {
