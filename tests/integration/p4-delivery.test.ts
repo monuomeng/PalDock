@@ -205,7 +205,7 @@ describe('提醒投递与免打扰', () => {
     const { delivery, advance } = await setup();
     delivery.set({ minutes: 60, mode: 'silent', exceptions: [] });
     advance(60_000);
-    store.restores.record({ lastRecordAt: null, todoIds: [], reminders: 0, cards: 0, messages: 0, steps: 0, plans: 0, processIds: [], processes: 0, approvals: 0, inspections: 0 });
+    store.restores.record({ from: null, lastRecordAt: null, todoIds: [], reminders: 0, cards: 0, messages: 0, steps: 0, plans: 0, processIds: [], processes: 0, approvals: 0, inspections: 0 });
     // 就算被压住也算已解决，不列
     store.focus.markHeld(store.focus.touchedSince('2000-01-01T00:00:00Z').find((d) => d.matterKey.startsWith('restore:'))!.matterKey);
     delivery.end();

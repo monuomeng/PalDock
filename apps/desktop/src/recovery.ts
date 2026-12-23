@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { listBackups, localTime, type BackupEntry } from './backups.js';
 import { asideDirName, DB_FILES, PERSONAL_DATA_DIR, USED_DATA_DIRS } from '@paldock/contracts';
 import type { RestartDecision } from './restart-policy.js';
 
@@ -20,6 +21,8 @@ export interface RecoveryView {
   lines: string[];
   /** 手工从备份恢复的步骤；恢复不对症时没有。 */
   steps: string[];
+  /** 能选来恢复的备份；恢复不对症时没有。 */
+  backups: BackupEntry[];
   actions: { id: RecoveryAction; label: string }[];
 }
 
@@ -34,8 +37,9 @@ export interface RecoveryContext {
 
 /** 恢复页上他点了一步，正在做；from 是点的时候停在哪。 */
 export interface Attempt {
-  action: RecoveryAction;
-  from: Stop;
+  action: RecoveryAction | 'restore';
+  /** 数据好好的、在设置页上点的恢复，没有。 */
+  from?: Stop | undefined;
   /** 换过去试的文件夹。 */
   chosen?: string | undefined;
 }
@@ -46,7 +50,7 @@ export interface Attempt {
  */
 export function afterAttempt(now: { reason: StopReason; message?: string | undefined }, tried: Attempt | undefined): { stop: Stop; notice?: string; back: boolean } {
   const why = (now.message ?? (now.reason === 'action_failed' || now.reason === 'normal_exit' ? '本地服务退出了，没有说原因' : TITLES[now.reason])).replace(/。$/, '');
-  if (tried?.chosen && now.reason !== 'normal_exit') {
+  if (tried?.chosen && tried.from && now.reason !== 'normal_exit') {
     return { stop: tried.from, notice: `刚选的 ${tried.chosen} 打不开。原因：${why}。没有换过去，用的还是原来的位置。`, back: true };
   }
   if (now.reason === 'action_failed') return { stop: tried?.from ?? { reason: 'too_many_crashes' }, notice: `刚才那一步没做成：${why}。`, back: false };
@@ -104,6 +108,7 @@ export function recoveryView(reason: Stop['reason'], { dataRoot, message, fixedR
     ...(notice ? { notice } : {}),
     lines: [...(reason === 'folder_missing' ? [`数据文件夹应该在 ${dataRoot}，现在打不开它。没有新建空的。`] : message ? [message] : []), ...nextLines(reason, backup, restorable && hasOldWal(dataRoot)), '停着的时候，飞书和 Telegram 的消息收不到，也发不出去。'],
     steps: backup ? restoreSteps(dataRoot, backup) : [],
+    backups: restorable ? listBackups(dataRoot) : [],
     actions: actions.map((id) => ({ id, label: label(id) })),
   };
 }
@@ -115,7 +120,7 @@ const hasOldWal = (dataRoot: string) => !!statSync(join(dataRoot, 'paldock.db-wa
 const MOVE_WAL = '从别处拿备份放回来之前，先把这里的 paldock.db-wal、paldock.db-shm 移走，不要删。';
 
 function nextLines(reason: Stop['reason'], backup: Backup | undefined, oldWal: boolean): string[] {
-  const latest = backup ? `最近的备份是 ${backup.at} 的，恢复以后，那之后的内容就没有了。步骤在下面。` : '这个文件夹里没有找到备份。';
+  const latest = backup ? `最近的备份是 ${backup.at} 的，恢复以后，那之后的内容就没有了。在下面选一份恢复；想自己动手，步骤也在下面。` : '这个文件夹里没有找到备份。';
   switch (reason) {
     case 'damaged':
       return [
@@ -149,18 +154,11 @@ interface Backup {
   manual: boolean;
 }
 
-/** backups 里最近的一份：手动做的文件夹，或升级前自动做的库文件。做到一半的、重建索引前抄的（那份就是坏的）不算。 */
+/** backups 里最近的一份：手动做的，或升级前自动做的；恢复时换下来的那份多半就是坏的，不推荐。 */
 export function latestBackup(dataRoot: string): Backup | undefined {
-  const found = entries(join(dataRoot, 'backups')).flatMap((name) => {
-    const m = /^(?:(manual)-|paldock-v\d+-)(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z(\.db)?$/.exec(name);
-    if (!m || !!m[1] === !!m[7]) return [];
-    return [{ name, manual: !!m[1], time: Date.parse(`${m[2]}T${m[3]}:${m[4]}:${m[5]}.${m[6]}Z`) }];
-  });
-  const latest = found.sort((a, b) => b.time - a.time)[0];
-  return latest && { name: latest.name, manual: latest.manual, at: localTime(latest.time) };
+  const latest = listBackups(dataRoot).find((b) => b.kind !== 'replaced');
+  return latest && { name: latest.name, manual: latest.kind === 'manual', at: localTime(Date.parse(latest.at)) };
 }
-
-const localTime = (ms: number) => new Date(ms).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 
 function restoreSteps(dataRoot: string, backup: Backup): string[] {
   const from = join(dataRoot, 'backups', backup.name);

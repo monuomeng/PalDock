@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { ParentToService, ServiceExitCode, type ServiceToParent } from '@paldock/contracts';
 import { dailyLog } from '@paldock/platform';
-import { DataDamagedError } from '@paldock/storage-sqlite';
+import { DataDamagedError, restoreUndone } from '@paldock/storage-sqlite';
 import { LocalService } from './service.js';
 import { failureText, startFailure } from './start-failure.js';
 
@@ -105,7 +105,7 @@ onParentMessage(async (raw) => {
     try {
       service = await LocalService.start({ ...message, log, onJobs: (running) => post({ type: 'jobs', running }), onChecking: () => post({ type: 'checking' }), onDamaged: stopDamaged });
       if (presence) service.setPresence(presence);
-      post({ type: 'ready', interruptedRuns: service.interruptedRuns });
+      post({ type: 'ready', interruptedRuns: service.interruptedRuns, ...(restoreUndone(message.dataRoot) ? { restoreUndone: true } : {}) });
     } catch (error) {
       const { reason, exitCode } = startFailure(error);
       log(`start failed (${reason}): ${stack(error)}`);

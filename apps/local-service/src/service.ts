@@ -15,7 +15,10 @@ import {
   type ExternalClientRecord,
   type ExternalEndpoint,
   type CommandName,
+  backupNameOf,
+  beforeRestoreName,
   type DataRepair,
+  type DataRestore,
   type ErrorCode,
   type PersistentEvent,
   type RuntimeAdapter,
@@ -25,7 +28,7 @@ import { acquireDataLock, listenIpc, MemoryHost, nodeRuntimeEnv, readFrames, ser
 import { P1_DEFAULTS, type P2Limits } from '@paldock/domain';
 import { ClaudeAdapter } from '@paldock/runtime-claude';
 import { CodexAdapter } from '@paldock/runtime-codex';
-import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, openStore, repairData, type Store } from '@paldock/storage-sqlite';
+import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, openStore, repairData, restoreBackup, undoHalfRestore, type Store } from '@paldock/storage-sqlite';
 import { createAdapter, systemCredentials } from './channels.js';
 import { createHandlers, type Handlers } from './commands.js';
 import { GithubTokens, stewardHandlers } from './steward-commands.js';
@@ -70,6 +73,8 @@ export interface ServiceOptions {
   openedBefore?: boolean | undefined;
   /** 恢复页上他点的那一步；检查结果对得上才动手。 */
   repair?: DataRepair | undefined;
+  /** 他选了一份备份要恢复：打开数据库之前先换文件。 */
+  restore?: DataRestore | undefined;
   /** 不管上次怎么退出的，都从头查一遍数据库。 */
   check?: boolean | undefined;
   /** 要从头检查数据库了（可能要几秒）。 */
@@ -219,7 +224,13 @@ export class LocalService {
     if (!lock.acquired) throw new DataRootLockedError(lock.holderPid);
     if (lock.leftover) log('last exit was not clean: lock file left behind');
     try {
-      const { repair } = options;
+      const { repair, restore } = options;
+      if (await undoHalfRestore(dataRoot)) log('last restore was cut off halfway: put the previous data back');
+      if (restore) {
+        options.onChecking?.();
+        await restoreBackup(dataRoot, restore);
+        log(`restored from backup ${restore.backup}, previous data in ${beforeRestoreName(restore.stamp)}`);
+      }
       try {
         checkBeforeOpen(dataRoot, { openedBefore: options.openedBefore, unclean: lock.leftover || repair !== undefined || options.check === true, checking: options.onChecking });
       } catch (problem) {
@@ -232,10 +243,13 @@ export class LocalService {
       store.events.reportInvalid = (problem) => log(`event not sendable: ${problem}`);
       const guard = options.restoreGuardPath ? new RestoreGuard(store, options.restoreGuardPath, dataRoot, log) : undefined;
       // 换成了另一份数据（P6-02）：先把旧的都作废，下面照常的恢复就没有东西可以接着做、补发
-      const restored = guard?.begin() ?? false;
+      const replaced = guard?.begin() ?? false;
+      const restored = replaced || restore !== undefined;
       if (restored) {
         const lastRecordAt = store.restores.lastRecordAt();
-        guard!.finish(() => voidAfterRestore(store, new Date(), lastRecordAt));
+        const voidAll = () => void voidAfterRestore(store, new Date(), lastRecordAt, restore ? backupNameOf(restore.backup)!.at : null);
+        if (guard) guard.finish(voidAll);
+        else store.transaction(voidAll);
         log('data was replaced by another copy: old work voided');
       }
       // 个人空间（AU-16）：第一次启动就有，之后每次启动确认一遍

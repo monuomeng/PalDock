@@ -72,6 +72,7 @@ export type { RunRepository } from './run-repository.js';
 export type { TaskRepository } from './task-repository.js';
 export { asDamage, DataDamagedError, DataMissingError, isDamage } from './open-check.js';
 export { repairData, RepairFailedError } from './repair.js';
+export { restoreBackup, restoreUndone, undoHalfRestore } from './file-restore.js';
 export { NewerDataError, UpgradeFailedError } from './upgrade-guard.js';
 
 export interface Store extends StorePort {

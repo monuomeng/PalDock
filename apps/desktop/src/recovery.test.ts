@@ -8,7 +8,10 @@ import { afterAttempt, chooseDialog, latestBackup, recoveryView, rejectExistingR
 let dir: string;
 beforeEach(() => (dir = mkdtempSync(join(tmpdir(), 'paldock-recovery-'))));
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
-const backup = (name: string) => mkdirSync(join(dir, 'backups', name), { recursive: true });
+const backup = (name: string) => {
+  mkdirSync(join(dir, 'backups', name), { recursive: true });
+  writeFileSync(join(dir, 'backups', name, 'paldock.db'), 'x');
+};
 const view = (reason: Stop['reason'], dataRoot = dir, fixedRoot = false, notice?: string) => recoveryView(reason, { dataRoot, message: '服务写的原因。', fixedRoot, notice })!;
 const ids = (...args: Parameters<typeof view>) => view(...args).actions.map((a) => a.id);
 
@@ -23,6 +26,20 @@ describe('恢复页', () => {
       expect(page.lines.at(-1)).toContain('飞书');
       expect(page.lines[0]).toContain(reason === 'folder_missing' ? dir : '服务写的原因');
     }
+  });
+
+  it('坏了、不见了的列出能选的备份，换下来的也列；别的情况不列', () => {
+    backup('manual-2026-12-20T02-00-00-000Z');
+    backup('before-restore-2026-12-21T02-00-00-000Z');
+    expect(view('damaged').backups.map((b) => b.kind)).toEqual(['replaced', 'manual']);
+    expect(view('data_missing').backups).toHaveLength(2);
+    // 推荐的那份不是换下来的
+    expect(view('damaged').steps.join()).toContain('manual-2026-12-20');
+    for (const reason of ['index_damaged', 'damage_suspected', 'newer_data', 'data_root_locked'] as const) expect(view(reason).backups).toEqual([]);
+  });
+
+  it('恢复没做成：从恢复页点的回到原来那一页，写明原因', () => {
+    expect(afterAttempt({ reason: 'action_failed', message: '这份备份的数据库也是坏的，换更早的一份。数据没有改动' }, { action: 'restore', from: { reason: 'damaged' } })).toMatchObject({ stop: { reason: 'damaged' }, notice: '刚才那一步没做成：这份备份的数据库也是坏的，换更早的一份。数据没有改动。', back: false });
   });
 
   it('只有索引坏了、还没查过：不提恢复步骤，也不给从头开始', () => {

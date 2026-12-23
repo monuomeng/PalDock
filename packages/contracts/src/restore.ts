@@ -3,6 +3,8 @@ import type { PersistentEvent } from './events.js';
 
 /** 从备份恢复以后作废了什么（P6-02）：只存编号和条数，标题在看的时候现查（清掉个人数据以后就查不到了）。 */
 export const RestoreSummary = z.object({
+  /** 从界面选了哪一份恢复的：那份备份是什么时候的；自己换的文件为 null。 */
+  from: z.iso.datetime().nullable(),
   /** 这份数据里最后一条记录的时刻；空库为 null。 */
   lastRecordAt: z.iso.datetime().nullable(),
   /** 过了点、没有补发的提醒。 */
@@ -25,6 +27,15 @@ export const RestoreSummary = z.object({
   inspections: z.number().int().nonnegative(),
 });
 export type RestoreSummary = z.infer<typeof RestoreSummary>;
+
+/** 恢复到某一刻会丢掉多少（确认框里写）。 */
+export interface RestoreLoss {
+  /** 现在在跑、在排队的任务。 */
+  running: number;
+  messages: number;
+  tasks: number;
+  todos: number;
+}
 
 export interface RestoreRecord {
   /** 事件号，也是「知道了」用的编号。 */
@@ -54,6 +65,8 @@ export interface VoidedQueues {
 export interface RestoreStorePort {
   /** 等着自动往下走的几张队列一次作废（发件、收件、唤醒、回执、压着的通知、计划倒计时、巡检的底子）。在作废的那个事务里调用。 */
   voidQueues(reason: string): VoidedQueues;
+  /** 从 since 起新添了多少，和现在在跑几个任务。 */
+  lossSince(since: string): RestoreLoss;
   /** 库里最后一条记录的时刻；空库为 null。 */
   lastRecordAt(): string | null;
   /** 记下这次恢复。 */

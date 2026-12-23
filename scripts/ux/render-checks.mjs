@@ -1152,6 +1152,27 @@ await page.evaluate(() => {
 });
 await page.waitForFunction(() => document.querySelectorAll('[data-e2e="attention-item"]').length === 7);
 check('从备份恢复的说明：两行都在、长标题不撑宽；没有别的事时图标栏一个小点；看过就收', restoreSeen.lines === 2 && restoreSeen.overflow <= 0 && restoreSeen.dot && restoreSeen.text === '' && restoreSeen.label === '有一张从备份恢复的说明', JSON.stringify(restoreSeen));
+// 设置 → 高级 → 从备份恢复（P6-02）：三种各写各的；比程序新的灰掉并写原因；点了只把名字交给主进程；窄窗口不撑宽
+await page.evaluate(() => {
+  const one = (name, over) => ({ name, kind: 'manual', at: '2026-12-22T02:00:00.000Z', database: 58, bytes: 5 * 1024 * 1024, artifacts: true, memory: 2, memoryFailed: 1, desktopSettings: true, ...over });
+  window.paldock.__f.__backups = [one('new', { database: 9999 }), one('manual'), one('up', { kind: 'upgrade', artifacts: false, memory: 0, memoryFailed: 0, desktopSettings: false }), one('old', { kind: 'replaced', database: null }), ...Array.from({ length: 6 }, (_, i) => one(`more${i}`))];
+});
+await go('#/settings?tier=advanced&r=p6');
+await page.waitForSelector('#restore [data-e2e="backup-row"]');
+await page.click('#restore [data-name="manual"] button');
+const backupsSeen = await page.evaluate(() => ({
+  rows: [...document.querySelectorAll('#restore [data-e2e="backup-row"]')].slice(0, 4).map((r) => ({ text: r.innerText.replace(/\s+/g, ' '), off: r.querySelector('button').disabled })),
+  more: document.querySelector('#restore details summary')?.textContent,
+  picked: window.paldock.__restored,
+  overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+}));
+check(
+  '从备份恢复：三种各写各的，里面有什么、多大都写；比程序新的灰掉并写原因；超过 8 份的收起来；点了交给主进程',
+  backupsSeen.rows[0].off && backupsSeen.rows[0].text.includes('恢复不了') && !backupsSeen.rows[1].off && backupsSeen.rows[1].text.includes('手动备份 · 5.0 MB') && backupsSeen.rows[1].text.includes('有 1 个项目的记忆当时没备份成') && backupsSeen.rows[2].text.includes('升级前自动备份') && backupsSeen.rows[3].text.includes('恢复之前的数据') && backupsSeen.more === '更早的 2 份' && backupsSeen.picked === 'manual' && backupsSeen.overflow <= 0,
+  JSON.stringify(backupsSeen),
+);
+await go('#/attention?r=p6');
+await page.waitForFunction(() => document.querySelectorAll('[data-e2e="attention-item"]').length === 7);
 // 选一个项目：右边只剩它的卡片，数字（等你 + 通知）和卡片数对得上；选中记在地址里，切页回来还在
 await page.click('.proj-dir [data-e2e="dir-row"][data-ws="w1"]');
 await page.waitForFunction(() => location.hash === '#/attention?ws=w1' && document.querySelectorAll('[data-e2e="attention-item"]').length === 6);
@@ -2507,7 +2528,7 @@ for (const width of [1280, 1024]) {
   const fitAdv = await homeFit();
   check(
     `设置首页 ${width}：高级档，每类操作怎么走只读（16 类，规则定的 7 类写「总是问你」，工作树改叫工作目录），其余各块都在；不挤`,
-    adv.ops === 16 && adv.fixed === 7 && adv.worktree === '只读盘点项目里登记的工作目录' && adv.blocks === '每类操作现在怎么走|外部渠道|桌宠和启动|对外接口|外部 MCP|独立工作目录的准备命令|诊断|关于' &&
+    adv.ops === 16 && adv.fixed === 7 && adv.worktree === '只读盘点项目里登记的工作目录' && adv.blocks === '每类操作现在怎么走|外部渠道|桌宠和启动|对外接口|外部 MCP|独立工作目录的准备命令|从备份恢复|诊断|关于' &&
       adv.diag.includes('保留 14 天') && adv.diag.includes('备份 2 份') && fits(fitAdv),
     JSON.stringify({ adv, fitAdv }),
   );

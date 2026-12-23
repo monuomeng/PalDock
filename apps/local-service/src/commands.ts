@@ -141,6 +141,7 @@ export function createHandlers(
     'attention.markRead': ({ itemKind, itemId }) => store.attention.markRead(itemKind, itemId),
     'messages.search': ({ query, limit }) => store.messages.search(query, limit),
     'maintenance.backup': () => store.backup(),
+    'maintenance.lossSince': ({ since }) => store.restores.lossSince(since),
     'workspace.list': () => store.tasks.listWorkspaces(),
     'workspace.stats': () => store.tasks.workspaceStats(),
     'prompts.get': () => promptSettingsView(store),

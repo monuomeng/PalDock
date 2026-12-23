@@ -30,11 +30,11 @@ export interface BackupManifest {
 }
 
 /** 一个项目的记忆库；它的 -wal、-shm 不拷，内容由在线备份读进来。 */
-const MEMORY_DB = /^proj-.+\.db$/;
+export const MEMORY_DB = /^proj-.+\.db$/;
 export const PARTIAL = '.partial';
 const STAMP = String.raw`\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z`;
-/** 没做完的也算：里面可能已经抄进了记忆，下次备份才清。 */
-const MANUAL = /^manual-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z(?:\.partial)?$/;
+/** 没做完的也算：里面可能已经抄进了记忆，下次备份才清。恢复备份时换下来的也有记忆。 */
+const WITH_MEMORY = /^(?:manual|before-restore)-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z(?:\.partial)?$/;
 /** 升级前备份的半份；写到一半被结束时，SQLite 的 -journal 也留在旁边。 */
 export const UPGRADE_PARTIAL = new RegExp(`^paldock-v\\d+-${STAMP}\\.db\\.partial(-journal|-wal|-shm)?$`);
 /** 我们自己写的各种半份，名字对不上的是别人放的，不动。 */
@@ -174,12 +174,12 @@ function folderSize(dir: string): { files: number; bytes: number } {
   return { files: files.length, bytes: files.reduce((sum, f) => sum + statSync(join(f.parentPath, f.name)).size, 0) };
 }
 
-/** 晚于 since 的手动备份（做到一半的也算）里有没有这个项目的记忆。忘掉时据此提醒他：备份要他自己删。 */
+/** 晚于 since 的手动备份（做到一半的也算）、恢复备份时换下来的那些里有没有这个项目的记忆。忘掉时据此提醒他：备份要他自己删。 */
 export function manualBackupHasMemory(dataRoot: string, workspaceId: string, since: string): boolean {
   const dir = join(dataRoot, 'backups');
   if (!existsSync(dir)) return false;
   return readdirSync(dir).some((name) => {
-    const at = MANUAL.exec(name);
+    const at = WITH_MEMORY.exec(name);
     return at !== null && `${at[1]}T${at[2]}:${at[3]}:${at[4]}.${at[5]}Z` > since && existsSync(join(dir, name, 'memory', `proj-${workspaceId}.db`));
   });
 }

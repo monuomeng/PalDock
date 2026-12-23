@@ -14,9 +14,9 @@ const KEPT_IDS = 50;
  * 再记下一张给他看的卡片。各服务启动之前，由调用方放在一个事务里。没做完的也在这里中断：
  * 之后照常的那次中断就没有东西了，恢复程序不会把它们接着跑。
  * 写的事件不广播：这时还没有人连着，桌面连上来按事件号补；协调助手的游标直接推过去，不为它们叫醒。
- * lastRecordAt：刚打开时库里最后一条记录的时刻。
+ * lastRecordAt：刚打开时库里最后一条记录的时刻；from：从界面选了哪一份恢复的（那份备份的时刻），自己换的文件为空。
  */
-export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: string | null): RestoreRecord {
+export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: string | null, from: string | null = null): RestoreRecord {
   const blocked = store.interruptActiveWork(RESTORED).blockedSubtasks;
   expireApprovals(store);
   const queues = store.restores.voidQueues(RESTORED);
@@ -30,6 +30,7 @@ export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: stri
   const messages = queues.wakes.filter((w) => w.byUser);
   noteDropped(store, messages.map((w) => w.sessionId));
   const record = store.restores.record({
+    from,
     lastRecordAt,
     todoIds: todoIds.slice(0, KEPT_IDS),
     reminders: todoIds.length,
@@ -160,7 +161,7 @@ function named(titles: (string | undefined)[], total: number): string {
 function noticeLines(store: StorePort, s: RestoreSummary, at: Date): string[] {
   const dropped = [s.cards && `${s.cards} 张没发出的卡片作废了`, s.messages && `${s.messages} 句没处理完的话没有接着处理`].filter(Boolean).join('；');
   return [
-    `这份数据和上次用的不是同一份${s.lastRecordAt ? `，最后一条记录在 ${whenText(new Date(s.lastRecordAt), at)}` : ''}。`,
+    `${s.from ? `数据是从 ${whenText(new Date(s.from), at)} 的备份恢复的` : '这份数据和上次用的不是同一份'}${s.lastRecordAt ? `，最后一条记录在 ${whenText(new Date(s.lastRecordAt), at)}` : ''}。`,
     s.reminders && `有 ${s.reminders} 条提醒的时间已过，没有补发${named(s.todoIds.map((id) => store.todos.get(id)?.title), s.reminders)}。`,
     dropped && `${dropped}。`,
     s.steps && `${s.steps} 步计划里的活停下来等你选，没有自动接着做。续做会接着执行器那边现在的会话，那边可能比这份数据新。`,

@@ -1,4 +1,4 @@
-import { CodedError, type PersistentEvent, type RestoreRecord, type RestoreStorePort, type RestoreSummary, type VoidedQueues } from '@paldock/contracts';
+import { CodedError, type PersistentEvent, type RestoreLoss, type RestoreRecord, type RestoreStorePort, type RestoreSummary, type VoidedQueues } from '@paldock/contracts';
 import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
@@ -33,6 +33,12 @@ const SQL = {
       FROM deliveries WHERE matter_key >= '${KEY}' AND matter_key < 'restore;' ORDER BY seq DESC`,
   acknowledge: `UPDATE deliveries SET acknowledged_at = ? WHERE matter_key = ? AND acknowledged_at IS NULL`,
   lastEvent: `SELECT occurred_at AS at FROM events ORDER BY seq DESC LIMIT 1`,
+  // 对话从最后往回找到那一刻为止，不翻整张表；任务走 tasks_in_progress、tasks_by_created；待办不多
+  loss: `
+    SELECT (SELECT count(*) FROM tasks WHERE status IN ('queued', 'running')) AS running,
+           (SELECT count(*) FROM messages WHERE id > coalesce((SELECT id FROM messages WHERE created_at <= ?1 ORDER BY id DESC LIMIT 1), 0)) AS messages,
+           (SELECT count(*) FROM tasks WHERE created_at > ?1 AND kind <> 'conversation') AS tasks,
+           (SELECT count(*) FROM todos WHERE created_at > ?1) AS todos`,
   cursor: `UPDATE event_wake_cursor SET seq = MAX(seq, ?) WHERE id = 1`,
 } as const;
 
@@ -66,6 +72,10 @@ export class RestoreRepository implements RestoreStorePort {
         wakes: wakes.map((w) => ({ sessionId: w.sessionId, byUser: w.trigger === 'user_message' })),
       };
     });
+  }
+
+  lossSince(since: string): RestoreLoss {
+    return this.db.get<RestoreLoss>(SQL.loss, since)!;
   }
 
   lastRecordAt(): string | null {

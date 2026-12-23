@@ -13,6 +13,10 @@ interface Bridge {
   request(name: string, args: unknown): Promise<RendererResult>;
   status(): Promise<HostStatus | undefined>;
   recover(action: string): Promise<void>;
+  /** 能选来恢复的备份，新的在前。 */
+  backups(): Promise<BackupEntry[]>;
+  /** 选一份恢复：主进程先问一次；取消了什么都不做。 */
+  restore(name: string): Promise<void>;
   /** 系统的选文件夹对话框；parent：选新项目放在哪个文件夹下（对话框标题不同）。 */
   pickProject(purpose?: 'parent'): Promise<string | undefined>;
   /** 系统的另存对话框加写文件（个人数据导出）：存下了带路径，取消了 saved 为假，写失败带原因。 */
@@ -119,12 +123,26 @@ export interface RecoveryView {
   notice?: string;
   lines: string[];
   steps: string[];
+  backups: BackupEntry[];
   actions: { id: string; label: string }[];
+}
+
+/** 能选来恢复的一份备份（apps/desktop/src/backups.ts）。 */
+export interface BackupEntry {
+  name: string;
+  kind: 'manual' | 'upgrade' | 'replaced';
+  at: string;
+  database: number | null;
+  bytes: number;
+  artifacts: boolean;
+  memory: number;
+  memoryFailed: number;
+  desktopSettings: boolean;
 }
 
 /** 主进程推送的连接状态（apps/desktop/src/main.ts 的 publishStatus）。 */
 export type HostStatus =
-  | { state: 'starting' | 'ready'; checking?: boolean; rebuilding?: boolean }
+  | { state: 'starting' | 'ready'; checking?: boolean; rebuilding?: boolean; restoring?: boolean }
   | { state: 'connected'; interruptedRuns: number; dataRoot?: string }
   | { state: 'restarting'; inMs: number }
   /** 服务还在、和它的连接断了，主进程在重连（重连上会补发断开期间的事件）。 */

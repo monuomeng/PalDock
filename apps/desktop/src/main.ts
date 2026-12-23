@@ -1,13 +1,14 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BaseWindow, BrowserWindow, dialog, globalShortcut, ipcMain, Notification, powerMonitor, powerSaveBlocker, shell, type IpcMainInvokeEvent } from 'electron';
-import { COMMAND_NAMES, ErrorCode, type CommandName, type DataRepair, type EphemeralEvent, type FocusView, type PersistentEvent, type RendererResult } from '@paldock/contracts';
+import { beforeRestoreName, COMMAND_NAMES, ErrorCode, type CommandName, type DataRepair, type EphemeralEvent, type FocusView, type PersistentEvent, type RendererResult } from '@paldock/contracts';
 import { P2_DEFAULTS } from '@paldock/domain';
 import { dailyLog, IpcClient, LOCK_FILE, NOT_SENT } from '@paldock/platform';
 import { APP_ORIGIN, registerAppScheme, serveRenderer } from './app-protocol.js';
 import { readBootstrap, writeBootstrap } from './bootstrap.js';
+import { listBackups, restoreDialog } from './backups.js';
 import { defaultDataRoot, installDirOf, rejectDataRoot } from './data-root.js';
 import { jobQuitDialog, LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWindowClose, PAGE_RELOADS, pageCrashDialog, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
 import { interruptLink, notificationOf, shouldNotify, shouldReportShown, type InterruptEvent } from './notifications.js';
@@ -215,6 +216,7 @@ function showWindow(hash?: string): void {
   if (tests.inactive) return void window!.showInactive();
   window!.show();
   window!.focus();
+  tellNow();
 }
 
 const bootstrapPath = () => join(app.getPath('userData'), 'bootstrap.json');
@@ -273,11 +275,18 @@ let recovery: RecoveryView | undefined;
 /** 恢复页现在停在哪种情况。 */
 let stop: Stop | undefined;
 /** 恢复页上点了一步，还没连上；root、log 是换文件夹之前的。 */
-let attempt: (Attempt & { root: string; log: typeof desktopFile }) | undefined;
+let attempt: (Attempt & { root: string; log: typeof desktopFile; restore?: { name: string; stamp: string; settings: boolean } }) | undefined;
 
 /** 停下了：主窗口换成恢复页。窗口没开着（开机自动启动、收在托盘）时发一条系统通知，不硬弹窗口。 */
 function stopped(reason: StopReason, message?: string): void {
   desktopLog(`service stopped: ${reason}`);
+  // 数据好好的时候点的恢复，没换成：照常用原来的，不进恢复页
+  if (attempt?.restore && !attempt.from && reason === 'action_failed') {
+    attempt = undefined;
+    reloadOnConnect = false;
+    tell(`没有恢复成。${(message ?? '本地服务退出了，没有说原因').replace(/。$/, '')}。还在用恢复之前的数据。`);
+    return startData();
+  }
   const { stop: at, notice, back } = afterAttempt({ reason, message }, attempt);
   if (back) {
     dataRoot = attempt!.root;
@@ -295,6 +304,70 @@ function stopped(reason: StopReason, message?: string): void {
   notification.on('click', () => showWindow());
   surfaced('notification');
   notification.show();
+}
+
+/** 说给他听的一句话：窗口开着就弹一个框；没开着先发系统通知，等他打开窗口再弹。 */
+let untold: string | undefined;
+function tell(text: string): void {
+  desktopLog(`told: ${text}`);
+  untold = text;
+  if (window && !window.isDestroyed() && window.isVisible()) return tellNow();
+  if (tests.hidden || !Notification.isSupported()) return;
+  const notification = new Notification({ title: 'PalDock', body: text });
+  notification.on('click', () => showWindow());
+  surfaced('notification');
+  notification.show();
+}
+function tellNow(): void {
+  if (!untold || !window) return;
+  void dialog.showMessageBox(window, { type: 'info', title: 'PalDock', message: untold, buttons: ['知道了'] });
+  untold = undefined;
+}
+
+/**
+ * 他在设置页或恢复页上选了一份备份（P6-02）：问过以后停下服务，新起的服务打开数据库之前先换文件。
+ * 备份好不好、盘够不够都由服务在动数据之前查；没换成的照旧用原来的。
+ */
+async function restore(name: unknown): Promise<void> {
+  if (!window || !dataRoot || (!connected && !recovery?.backups.length)) return;
+  const entry = listBackups(dataRoot).find((b) => b.name === name);
+  if (!entry) throw new Error('这份备份不在了');
+  const stamp = repairStamp();
+  const loss = connected ? await client.request('maintenance.lossSince', { since: entry.at }) : undefined;
+  const { response, checkboxChecked } = await dialog.showMessageBox(window, restoreDialog(entry, stamp, loss));
+  // 问的时候服务可能停了、又起来了：情况变了就不做，让他再点
+  if (response !== 1) return;
+  if (connected !== (loss !== undefined)) throw new Error('刚才服务的状态变了，请再点一次');
+  desktopLog(`restore from backup: ${name as string}`);
+  attempt = { action: 'restore', from: connected ? undefined : stop, root: dataRoot, log: desktopFile, restore: { name: entry.name, stamp, settings: entry.desktopSettings && checkboxChecked } };
+  recovery = undefined;
+  if (connected) {
+    connected = false;
+    lastReady = undefined;
+    statusGeneration++;
+    publishStatus({ state: 'starting', restoring: true });
+    await client.close();
+    await host?.stop();
+    if (quitting) return;
+  }
+  client.forgetSeq();
+  reloadOnConnect = true;
+  startData({ restore: { backup: entry.name, stamp }, once: true });
+}
+
+/** 数据换好、连上以后才换桌面设置；现在的先抄一份，和换下来的数据放在一起。做不成只记日志，数据已经恢复了。 */
+function restoreSettings({ name, stamp }: { name: string; stamp: string }): void {
+  try {
+    const backups = join(dataRoot!, 'backups');
+    if (existsSync(settingsPath())) copyFileSync(settingsPath(), join(backups, beforeRestoreName(stamp), 'desktop-settings.json'));
+    settings = loadDesktopSettings(join(backups, name, 'desktop-settings.json'));
+    saveDesktopSettings(settingsPath(), settings);
+    setLifecycle(settings.lifecycle);
+    pet?.apply();
+    onJobs(runningJobs);
+  } catch (error) {
+    desktopLog(`desktop settings not restored: ${(error as Error).message}`);
+  }
 }
 
 /** 换了一份数据：页面里还是旧数据的内容，连上以后整页重新载入。 */
@@ -411,11 +484,13 @@ async function onHostStatus(status: HostStatus): Promise<void> {
   connected = true;
   // 连上和重连成功各记一行：文件在就说明日志在工作，排查时有时间线（监督线程 2026-12-04）
   desktopLog(`ipc connected (service ready, ${status.interruptedRuns} interrupted runs)`);
+  if (attempt?.restore?.settings) restoreSettings(attempt.restore);
   attempt = undefined;
   rememberOpened();
   publishStatus({ state: 'connected', interruptedRuns: status.interruptedRuns, dataRoot });
   if (reloadOnConnect && window && !window.isDestroyed()) window.webContents.reload();
   reloadOnConnect = false;
+  if (status.restoreUndone) tell('上次的恢复没有做完，数据还是恢复之前的样子，需要的话再恢复一次。');
   refreshTray();
 }
 
@@ -482,6 +557,20 @@ function registerIpc(): void {
     recovering = true;
     try {
       await recover(action as RecoveryAction);
+    } finally {
+      recovering = false;
+    }
+  });
+  ipcMain.handle('paldock:backups', (event) => {
+    if (!fromMainWindow(event) || !dataRoot) throw new Error('不允许的请求');
+    return listBackups(dataRoot);
+  });
+  ipcMain.handle('paldock:restore', async (event, name: unknown) => {
+    if (!fromMainWindow(event)) throw new Error('不允许的请求');
+    if (recovering) return;
+    recovering = true;
+    try {
+      await restore(name);
     } finally {
       recovering = false;
     }

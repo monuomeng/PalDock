@@ -36,7 +36,7 @@ const FILE_TEXT: Record<string, string> = {
 /** 停下时给用户看的话：常见的几种换成人话，后面带上原话方便查；别的照原样。 */
 export function failureText(error: unknown): string {
   if (error instanceof RepairFailedError) {
-    return `${failureText(error.cause)}。${error.untouched ? '数据没有改动' : '原来的数据库文件没移完，都还在数据文件夹里，没有丢；再点一次会接着移'}`;
+    return `${failureText(error.cause)}。${error.untouched ? '数据没有改动' : '原来的文件没移完，都还在数据文件夹里，没有丢；再点一次会接着弄'}`;
   }
   const { errcode, code, message } = error as { errcode?: number; code?: string; message: string };
   const text = errcode === undefined ? FILE_TEXT[code ?? ''] : SQLITE_TEXT[errcode & 0xff];

@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, utilityProcess, type UtilityProcess } from 'electron';
-import { ServiceToParent, type DataRepair, type ParentToService } from '@paldock/contracts';
+import { ServiceToParent, type DataRepair, type DataRestore, type ParentToService } from '@paldock/contracts';
 import { createIpcPath, createToken } from '@paldock/platform';
 import { memoryRuntimeDir } from './memory-runtime.js';
 import type { Presence } from './presence.js';
@@ -9,8 +9,9 @@ import { RestartPolicy, SHUTDOWN_GRACE_MS, type RestartDecision } from './restar
 
 export type HostStatus =
   /** checking：正在从头检查数据库，已经超过 1 秒。 */
-  | { state: 'starting'; checking?: true; rebuilding?: boolean }
-  | { state: 'ready'; ipcPath: string; token: string; interruptedRuns: number }
+  | { state: 'starting'; checking?: true; rebuilding?: boolean; restoring?: boolean }
+  /** restoreUndone：上次的恢复没做完，已经换回原来的，要告诉他一次。 */
+  | { state: 'ready'; ipcPath: string; token: string; interruptedRuns: number; restoreUndone?: boolean | undefined }
   | { state: 'restarting'; inMs: number }
   | { state: 'stopped'; reason: Extract<RestartDecision, { action: 'stop' }>['reason'] | 'fatal'; message?: string };
 
@@ -18,6 +19,8 @@ export type HostStatus =
 export interface FirstStart {
   /** 恢复页上他点的那一步。 */
   repair?: DataRepair | undefined;
+  /** 他选来恢复的那份备份。 */
+  restore?: DataRestore | undefined;
   /** 从头查一遍数据库。 */
   check?: boolean | undefined;
   /** 没起来就停下，不自动重启：点的那一步、换过去试的文件夹。 */
@@ -65,17 +68,18 @@ export class ServiceHost {
     const ipcPath = createIpcPath(this.dataRoot);
     const token = createToken();
     this.fatal = undefined;
-    const { repair, check, once = false } = this.first ?? {};
+    const { repair, restore, check, once = false } = this.first ?? {};
     this.first = undefined;
     this.once = once;
     const rebuilding = repair?.kind === 'rebuild_index';
-    this.onStatus({ state: 'starting', rebuilding });
+    const restoring = restore !== undefined;
+    this.onStatus({ state: 'starting', rebuilding, restoring });
 
     const child = utilityProcess.fork(SERVICE_ENTRY, [], { serviceName: 'PalDock Local Service', stdio: 'inherit' });
     this.child = child;
     child.on('spawn', () => {
       const memory = memoryRuntimeDir({ platform: process.platform, packaged: app.isPackaged, resourcesPath: process.resourcesPath, env: process.env });
-      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token, coordinatorEval: coordinatorEval(), memoryRuntimeDir: memory, desktopSettingsPath: join(app.getPath('userData'), 'desktop-settings.json'), restoreGuardPath: join(app.getPath('userData'), 'restore-guard.json'), openedBefore: this.data.openedBefore, repair, check });
+      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token, coordinatorEval: coordinatorEval(), memoryRuntimeDir: memory, desktopSettingsPath: join(app.getPath('userData'), 'desktop-settings.json'), restoreGuardPath: join(app.getPath('userData'), 'restore-guard.json'), openedBefore: this.data.openedBefore, repair, restore, check });
       // 服务重启后补发当前桌面状态
       if (this.presence) this.post({ type: 'presence', ...this.presence });
     });
@@ -83,13 +87,15 @@ export class ServiceHost {
       const message = ServiceToParent.safeParse(raw);
       if (!message.success) return;
       if (message.data.type === 'checking') {
-        this.checkingTimer = setTimeout(() => this.onStatus({ state: 'starting', checking: true, rebuilding }), CHECKING_AFTER_MS);
+        // 恢复时会来两次（查备份、再查换好的），只留一个
+        clearTimeout(this.checkingTimer);
+        this.checkingTimer = setTimeout(() => this.onStatus({ state: 'starting', checking: true, rebuilding, restoring }), CHECKING_AFTER_MS);
         return;
       }
       clearTimeout(this.checkingTimer);
       if (message.data.type === 'ready') {
         this.once = false;
-        this.onStatus({ state: 'ready', ipcPath, token, interruptedRuns: message.data.interruptedRuns });
+        this.onStatus({ state: 'ready', ipcPath, token, interruptedRuns: message.data.interruptedRuns, restoreUndone: message.data.restoreUndone });
       } else if (message.data.type === 'jobs') {
         this.onJobs(message.data.running);
       } else {

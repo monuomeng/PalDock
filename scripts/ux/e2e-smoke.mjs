@@ -161,7 +161,7 @@ try {
   const keys = await page.evaluate(`Object.keys(window.paldock).sort().join(',')`);
   await check(
     'preload 只暴露白名单方法',
-    keys === 'debugCrashService,desktopSettings,importAvatar,onEphemeral,onEvent,onNavigate,onStatus,openUrl,pet,pickProject,recover,removeAvatar,request,reveal,saveFile,setKeepAwake,setLifecycle,setPet,status',
+    keys === 'backups,debugCrashService,desktopSettings,importAvatar,onEphemeral,onEvent,onNavigate,onStatus,openUrl,pet,pickProject,recover,removeAvatar,request,restore,reveal,saveFile,setKeepAwake,setLifecycle,setPet,status',
     keys,
   );
   // 另存（P5 个人数据导出）：主进程只收简单的 .json 文件名；不合规的不弹对话框直接拒（弹不弹对话框本身在验收单上看）

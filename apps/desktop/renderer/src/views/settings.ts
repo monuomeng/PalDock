@@ -13,7 +13,8 @@ import type {
   ServiceDiagnostics,
 } from '@paldock/contracts';
 import { settingsNav } from './prompts.js';
-import { bridge, call, type DesktopView, type LifecycleMode, type PetSettings } from '../api.js';
+import { backupList } from './backup-list.js';
+import { bridge, call, type BackupEntry, type DesktopView, type LifecycleMode, type PetSettings } from '../api.js';
 import { field, h, revealButton, scrollTable, type Child } from '../dom.js';
 import { shortTime, time } from '../format.js';
 import { projectLink, settingsLink } from '../router.js';
@@ -43,13 +44,14 @@ const ADVANCED_ANCHORS = [
   ['external', '对外接口'],
   ['mcp', '外部 MCP'],
   ['prepare', '准备命令'],
+  ['restore', '从备份恢复'],
   ['diag', '诊断'],
   ['about', '关于'],
 ] as const;
 
 /**
  * 常用设置（AU-07 设置首页 v1）：普通档只有「谁替我批」「什么事还会打扰我」「执行器」；
- * 高级档是每类操作怎么走（只读）、外部渠道（凭据、配对、已绑定账号、群聊白名单）、桌宠和启动、对外接口、外部 MCP、准备命令、诊断、关于。
+ * 高级档是每类操作怎么走（只读）、外部渠道（凭据、配对、已绑定账号、群聊白名单）、桌宠和启动、对外接口、外部 MCP、准备命令、从备份恢复、诊断、关于。
  * 凭据只写不读：输入框留空表示不修改，保存后立即清空。
  */
 export async function settingsView(rerender: () => void, advanced = false): Promise<HTMLElement> {
@@ -119,7 +121,7 @@ async function advancedBlocks(act: Act, rerender: () => void): Promise<HTMLEleme
     call('service.status', {}).catch(() => null),
     call('service.diagnostics', {}).catch(() => null),
   ]);
-  const desktop = await bridge().desktopSettings();
+  const [desktop, backups] = await Promise.all([bridge().desktopSettings(), bridge().backups().catch(() => null)]);
   const projects = workspaces.filter((w) => w.kind === 'project');
   return [
     opsBlock(workspaces, grants, rerender),
@@ -136,6 +138,7 @@ async function advancedBlocks(act: Act, rerender: () => void): Promise<HTMLEleme
     block({ id: 'external' }, '对外接口', '', externalSection(externalClients, workspaces, sessions, externalConfig, act, rerender)),
     mcpBlock(),
     prepareBlock(projects),
+    restoreBlock(backups, status),
     diagBlock(diag, status),
     status ? aboutSection(status) : block({ id: 'about' }, '关于', '读不到版本。'),
   ];
@@ -156,6 +159,15 @@ const prepareBlock = (projects: WorkspaceRecord[]) =>
     ...perProject(projects, (w) =>
       kv(w.name, w.prepareCommand ? h('code', {}, [w.prepareCommand.executable, ...w.prepareCommand.args].join(' ')) : '没设', ' · ', h('a', { href: projectLink(w.id) }, w.prepareCommand ? '去改' : '去设')),
     ),
+  );
+
+/** 从备份恢复（P6-02）：和恢复页同一个列表。 */
+const restoreBlock = (backups: BackupEntry[] | null, status: CommandResultOf<'service.status'> | null) =>
+  block(
+    { id: 'restore' },
+    '从备份恢复',
+    '选一份，先问你一次；现在的数据会留着，还能恢复回来',
+    backups === null ? h('p', { class: 'empty' }, '读不到。') : backups.length === 0 ? h('p', { class: 'empty' }, '还没有备份。在任务页最下面可以手动备份。') : backupList(backups, status?.dbVersion ?? null),
   );
 
 function diagBlock(diag: ServiceDiagnostics | null, status: CommandResultOf<'service.status'> | null): HTMLElement {

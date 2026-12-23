@@ -8,12 +8,38 @@ export const DataRepair = z.object({
   seen: z.enum(['damaged', 'index_damaged', 'data_missing']),
 });
 export type DataRepair = z.infer<typeof DataRepair>;
+/** 从界面恢复（P6-02）：backup 是 backups 里的名字，stamp 是「恢复前」那个文件夹名里的时间。 */
+export const DataRestore = z.object({
+  backup: z.string().refine((name) => backupNameOf(name) !== undefined, '不是 PalDock 的备份'),
+  stamp: z.string().regex(/^[\dTZ-]{10,40}$/),
+});
+export type DataRestore = z.infer<typeof DataRestore>;
 /** 从头开始时，原来的数据库文件（名字不变）移进数据目录里的这个文件夹；移完之前带 .partial。 */
 export const asideDirName = (stamp: string) => `paldock-old-${stamp}`;
 /** 数据库的三个文件，要一起移：留下的 -wal 会被当成新库的。 */
 export const DB_FILES = ['paldock.db', 'paldock.db-wal', 'paldock.db-shm'];
 /** 重建搜索索引之前，数据库原样抄进 backups 里的这个文件夹。 */
 export const beforeRebuildName = (stamp: string) => `before-rebuild-${stamp}`;
+
+/** 恢复备份之前，被换下来的那些放进 backups 里的这个文件夹。 */
+export const beforeRestoreName = (stamp: string) => `before-restore-${stamp}`;
+
+/** manual：手动备份（文件夹）；upgrade：升级前自动备份（只有数据库，一个文件）；replaced：恢复备份时换下来的（文件夹）。 */
+export type BackupKind = 'manual' | 'upgrade' | 'replaced';
+export interface BackupName {
+  kind: BackupKind;
+  /** 什么时候的（ISO）。 */
+  at: string;
+  /** 升级前自动备份的：数据库第几版。 */
+  database: number | null;
+}
+
+/** backups 里能恢复的几种名字。做到一半的（.partial）、重建索引前抄的（那份就是坏的）不算。 */
+export function backupNameOf(name: string): BackupName | undefined {
+  const m = /^(?:(manual|before-restore)-|paldock-v(\d+)-)(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z(\.db)?$/.exec(name);
+  if (!m || !!m[1] === !!m[8]) return undefined;
+  return { kind: m[1] === 'manual' ? 'manual' : m[1] ? 'replaced' : 'upgrade', at: `${m[3]}T${m[4]}:${m[5]}:${m[6]}.${m[7]}Z`, database: m[2] ? Number(m[2]) : null };
+}
 
 /** 数据目录里，这几个文件夹有东西就说明用过。logs 不算：桌面在服务启动之前就建它，第一次安装也有。 */
 export const USED_DATA_DIRS = ['backups', 'artifacts', 'worktrees', 'memory'];
@@ -42,6 +68,8 @@ export const ParentToService = z.discriminatedUnion('type', [
     openedBefore: z.boolean().optional(),
     /** 恢复页上他点的那一步：只重建搜索索引，或者在这里从头开始。先照常检查，确实是那种情况才动手。只在他点的那次启动带，自动重启不带。 */
     repair: DataRepair.optional(),
+    /** 他选了一份备份要恢复：打开数据库之前先换文件。只在那次启动带，自动重启不带。 */
+    restore: DataRestore.optional(),
     /** 恢复页上点了「再试一次」、换了文件夹：里面的库可能是他刚放回来的，不管上次怎么退出的都从头查。只在那次启动带。 */
     check: z.boolean().optional(),
   }),
@@ -57,7 +85,8 @@ export const ParentToService = z.discriminatedUnion('type', [
 export type ParentToService = z.infer<typeof ParentToService>;
 
 export const ServiceToParent = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('ready'), interruptedRuns: z.number().int().nonnegative() }),
+  /** restoreUndone：上次的恢复没做完，已经换回原来的数据；只带一次，桌面告诉他。 */
+  z.object({ type: z.literal('ready'), interruptedRuns: z.number().int().nonnegative(), restoreUndone: z.boolean().optional() }),
   z.object({ type: z.literal('fatal'), reason: z.enum(['locked', 'newer_data', 'upgrade_failed', 'damaged', 'index_damaged', 'damage_suspected', 'data_missing', 'error']), message: z.string() }),
   /** 正在从头检查数据库（上次没正常退出、或者要升级）：大库要几秒，窗口上写出来，不像卡死。 */
   z.object({ type: z.literal('checking') }),

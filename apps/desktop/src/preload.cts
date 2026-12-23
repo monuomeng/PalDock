@@ -18,6 +18,9 @@ contextBridge.exposeInMainWorld('paldock', {
   status: () => ipcRenderer.invoke('paldock:status'),
   // 恢复页上的按钮：主进程只认它现在给出的那几个
   recover: (action: string) => ipcRenderer.invoke('paldock:recovery', action),
+  // 从备份恢复：列表和确认框都在主进程，页面只说选了哪一份
+  backups: () => ipcRenderer.invoke('paldock:backups'),
+  restore: (name: string) => ipcRenderer.invoke('paldock:restore', name),
   pickProject: (purpose?: 'parent') => ipcRenderer.invoke('paldock:pickProject', purpose === 'parent' ? 'parent' : undefined),
   // 另存一个文件（个人数据导出）：对话框和写文件都在主进程，回报存下没有
   saveFile: (name: string, content: string) => ipcRenderer.invoke('paldock:saveFile', name, content),

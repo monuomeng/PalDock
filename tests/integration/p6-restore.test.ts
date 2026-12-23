@@ -343,6 +343,47 @@ describe('从备份恢复以后', () => {
     expect(look(`SELECT status FROM hosted_processes WHERE id = ?`, ids.asking)).toEqual({ status: 'denied' });
   });
 
+  it('从界面选一份恢复：一样都不自动做，卡片写从哪一份恢复的；换下来的留着，还能恢复回来；换到一半断过的先换回来', async () => {
+    await bindFeishu();
+    const ids = await seed();
+    const name = 'manual-2026-12-22T02-00-00-000Z';
+    mkdirSync(join(dataRoot, 'backups', name), { recursive: true });
+    copyFileSync(db(), join(dataRoot, 'backups', name, 'paldock.db'));
+    await start();
+    await until(() => existsSync(marker()), '批过的进程照常启动');
+    const later = (await call('todo.add', { text: '备份以后才记的' })) as { added: boolean };
+    expect(later.added).toBe(true);
+    expect((await call('maintenance.lossSince', { since: '2026-12-22T02:00:00.000Z' })).todos).toBeGreaterThan(0);
+    await quit();
+    rmSync(marker());
+
+    const stamp = '2026-12-23T10-00-00-000Z';
+    await start({ restore: { backup: name, stamp } });
+    await pause(1500);
+    quiet();
+    expect((await call('restore.notice', {}))!.lines[0]).toMatch(/^数据是从 .*12 月 2[12] 日.*的备份恢复的，最后一条记录在/);
+    await quit();
+    await withStore((s) => {
+      expect(s.todos.exportRows().todos.map((t) => t.title)).not.toContain('备份以后才记的');
+      expect(s.tasks.listSubtasks(ids.taskId).filter((x) => x.status === 'running' || x.status === 'queued')).toEqual([]);
+    });
+
+    // 再恢复回来：同样算换过，不自动做；备份以后记的又在了
+    await start({ restore: { backup: `before-restore-${stamp}`, stamp: '2026-12-23T11-00-00-000Z' } });
+    await pause(1000);
+    quiet();
+    await quit();
+    await withStore((s) => expect(s.todos.exportRows().todos.map((t) => t.title)).toContain('备份以后才记的'));
+
+    // 没换成的：原来的照常用，不算换过
+    await expect(start({ restore: { backup: 'manual-2026-12-01T02-00-00-000Z', stamp: '2026-12-23T12-00-00-000Z' } })).rejects.toThrow('这份备份不在了');
+    await start();
+    await call('restore.acknowledge', { seq: (await call('restore.notice', {}))!.seq });
+    await quit();
+    await start();
+    expect(await call('restore.notice', {})).toBeNull();
+  });
+
   it('在这里从头开始：新库是空的，没有卡片；接着正常重启也没有', async () => {
     await start();
     await quit();

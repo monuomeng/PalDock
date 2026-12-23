@@ -35,6 +35,7 @@ let chatSession: string | null = null;
 function statusText(status: HostStatus): string {
   switch (status.state) {
     case 'starting':
+      if (status.restoring) return '正在从备份恢复，数据多时要等几分钟…';
       if (status.rebuilding) return '正在重建搜索索引，数据多时要等几分钟…';
       return status.checking ? '正在检查数据，数据多时要等一会儿…' : '本地服务启动中…';
     case 'ready':

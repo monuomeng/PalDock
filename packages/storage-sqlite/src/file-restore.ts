@@ -1,0 +1,206 @@
+import { closeSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, sep } from 'node:path';
+import { backupNameOf, beforeRestoreName, DB_FILES, type DataRestore } from '@paldock/contracts';
+import { MEMORY_DB, PARTIAL, renameWhenFree } from './backup.js';
+import { MIGRATIONS } from './migrations/index.js';
+import { assertSound, DataDamagedError } from './open-check.js';
+import { RepairFailedError } from './repair.js';
+import { assertNotNewer, NewerDataError } from './upgrade-guard.js';
+
+const JOURNAL = 'restore-journal.json';
+/** 换到一半、已经换回来的记号：等桌面告诉他了才删。 */
+const UNDONE = 'restore-undone';
+const STAGING = /^restore-[\dTZ-]{10,40}\.partial$/;
+const stagingName = (stamp: string) => `restore-${stamp}${PARTIAL}`;
+
+/** 换到哪一步了，开始改名之前写下，换完删掉。old：要换下来的，fresh：要放进来的（数据目录里的相对路径）。 */
+interface Journal {
+  stamp: string;
+  old: string[];
+  fresh: string[];
+}
+
+export interface RestoreOptions {
+  /** 盘上还有多少地方（测试用）。 */
+  free?: (dir: string) => number;
+  /** 测试用：改名的那一步。 */
+  rename?: (from: string, to: string) => Promise<void>;
+}
+
+/**
+ * 从 backups 里的一份备份恢复（P6-02 包 3）。先把备份拷到数据目录旁边、从头查过，再一口气改名换进来：
+ * 盘满、备份坏、比程序新都发生在动他的数据之前。换下来的放进 backups/before-restore-<时间>/，名字不变，不删。
+ * 改名之前写一份换到哪了的记录；中途失败当场换回来，被结束的下次启动由 undoHalfRestore 换回来。
+ * 升级前的自动备份只有数据库，产物和记忆保持现在的样子；手动备份里没有的那几样也一样。
+ * 调用方要先拿到数据根的锁，库还没打开。没做成抛 RepairFailedError。
+ */
+export async function restoreBackup(dataRoot: string, { backup, stamp }: DataRestore, { free = freeBytes, rename = renameWhenFree }: RestoreOptions = {}): Promise<void> {
+  const staging = join(dataRoot, stagingName(stamp));
+  let journal: Journal;
+  try {
+    const source = locate(dataRoot, backup);
+    const parts = partsOf(source);
+    const need = parts.reduce((sum, p) => sum + sizeOf(p.from), 0);
+    const left = free(dataRoot);
+    if (left < need) throw new Error(`盘上的地方不够：要 ${megabytes(need)}，只剩 ${megabytes(left)}`);
+    mkdirSync(staging);
+    for (const { from, to } of parts) {
+      mkdirSync(dirname(join(staging, to)), { recursive: true });
+      cpSync(from, join(staging, to), { recursive: true });
+    }
+    checkStaged(join(staging, 'paldock.db'));
+    const fresh = parts.map((p) => p.to);
+    journal = { stamp, old: replacedBy(dataRoot, fresh), fresh };
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true });
+    throw new RepairFailedError(true, error);
+  }
+  const aside = join(dataRoot, 'backups', beforeRestoreName(stamp));
+  try {
+    writeJournal(join(dataRoot, JOURNAL), journal);
+    for (const name of journal.old) await move(join(dataRoot, name), join(aside, name), rename);
+    for (const name of journal.fresh) await move(join(staging, name), join(dataRoot, name), rename);
+    // 删掉记录才算换完
+    rmSync(join(dataRoot, JOURNAL));
+  } catch (error) {
+    let back = true;
+    try {
+      await undoHalfRestore(dataRoot, rename);
+      restoreUndone(dataRoot);
+    } catch {
+      back = false;
+    }
+    throw new RepairFailedError(back, error);
+  }
+  rmSync(staging, { recursive: true, force: true });
+}
+
+/**
+ * 上次恢复换到一半（断电、被结束）：换回原来的，返回有没有换。没换到一半的只清掉拷到一半的备份。每一步都能重复做。
+ * 临时文件夹里没有了的，就是已经放进数据目录的那份。
+ */
+export async function undoHalfRestore(dataRoot: string, rename: NonNullable<RestoreOptions['rename']> = renameWhenFree): Promise<boolean> {
+  const path = join(dataRoot, JOURNAL);
+  const half = existsSync(path);
+  if (half) {
+    const { stamp, old, fresh } = JSON.parse(readFileSync(path, 'utf8')) as Journal;
+    const staging = join(dataRoot, stagingName(stamp));
+    const aside = join(dataRoot, 'backups', beforeRestoreName(stamp));
+    for (const name of fresh) if (existsSync(join(dataRoot, name)) && !existsSync(join(staging, name))) await move(join(dataRoot, name), join(staging, name), rename);
+    for (const name of old) if (existsSync(join(aside, name))) await move(join(aside, name), join(dataRoot, name), rename);
+    renameSync(path, join(dataRoot, UNDONE));
+    for (const dir of [join(aside, 'memory'), aside]) removeEmpty(dir);
+  }
+  for (const name of existsSync(dataRoot) ? readdirSync(dataRoot).filter((n) => STAGING.test(n)) : []) rmSync(join(dataRoot, name), { recursive: true, force: true });
+  return half;
+}
+
+/** 有一次恢复没做完、已经换回来了，还没告诉过他。问一次就算告诉了。 */
+export function restoreUndone(dataRoot: string): boolean {
+  const path = join(dataRoot, UNDONE);
+  if (!existsSync(path)) return false;
+  rmSync(path);
+  return true;
+}
+
+/** 只认 backups 下面真实的文件或文件夹：名字对得上，它自己和里面的都不是链接。 */
+function locate(dataRoot: string, backup: string): string {
+  const root = join(dataRoot, 'backups');
+  const path = join(root, backup);
+  if (!backupNameOf(backup)) throw new Error('不是 PalDock 的备份');
+  if (!existsSync(path)) throw new Error('这份备份不在了');
+  if (!realpathSync(path).startsWith(realpathSync(root) + sep)) throw new Error('这份备份不在 backups 文件夹里，是一个链接');
+  return path;
+}
+
+interface Part {
+  from: string;
+  /** 放到数据目录里的哪（相对路径）。 */
+  to: string;
+}
+
+/** 这份备份里有哪几样要换进来。记忆一个项目一个库，按库换：文件夹里别的东西不动。 */
+function partsOf(source: string): Part[] {
+  const folder = lstatSync(source).isDirectory();
+  const within = (name: string) => ({ from: join(source, name), to: name });
+  const parts = folder
+    ? [
+        within('paldock.db'),
+        ...['paldock.db-wal', 'artifacts'].filter((name) => existsSync(join(source, name))).map(within),
+        ...memoryFiles(join(source, 'memory')).map((name) => ({ from: join(source, 'memory', name), to: join('memory', name) })),
+      ]
+    : [{ from: source, to: 'paldock.db' }];
+  if (!existsSync(parts[0]!.from)) throw new Error('这份备份里没有数据库');
+  for (const { from } of parts) refuseLinks(from);
+  return parts;
+}
+
+/** 记忆库和它旁边的 -wal、-shm。 */
+const memoryFiles = (dir: string) => (existsSync(dir) ? readdirSync(dir).filter((name) => MEMORY_DB.test(name.replace(/-(wal|shm)$/, ''))) : []);
+
+/** 数据目录里要换下来的：数据库三个文件一起；备份里有产物、记忆的，现在的产物、所有记忆库也换下来。 */
+function replacedBy(dataRoot: string, fresh: readonly string[]): string[] {
+  const names = [...DB_FILES];
+  if (fresh.includes('artifacts')) names.push('artifacts');
+  if (fresh.some((name) => name.startsWith('memory'))) names.push(...memoryFiles(join(dataRoot, 'memory')).map((name) => join('memory', name)));
+  return names.filter((name) => existsSync(join(dataRoot, name)));
+}
+
+function refuseLinks(path: string): void {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink()) throw new Error(`备份里的 ${path} 是一个链接，不能用`);
+  if (stat.isDirectory()) for (const name of readdirSync(path)) refuseLinks(join(path, name));
+}
+
+/** 拷好的那份从头查一遍，版本不能比程序新；再落盘。 */
+function checkStaged(file: string): void {
+  try {
+    assertNotNewer(file, MIGRATIONS.at(-1)!.version);
+    assertSound(file);
+  } catch (error) {
+    if (error instanceof NewerDataError) throw new Error(`这份备份是更新版本的 PalDock 做的：数据库是第 ${error.found} 版，现在这个版本只认到第 ${error.supported} 版`, { cause: error });
+    throw error instanceof DataDamagedError ? new Error('这份备份的数据库也是坏的，换更早的一份', { cause: error }) : error;
+  }
+  flush(file);
+}
+
+/** 写完整、落了盘才算有这份记录：半份的会读不懂，换不回来。 */
+function writeJournal(path: string, journal: Journal): void {
+  writeFileSync(`${path}.tmp`, JSON.stringify(journal));
+  flush(`${path}.tmp`);
+  renameSync(`${path}.tmp`, path);
+}
+
+function flush(file: string): void {
+  const fd = openSync(file, 'r+');
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+async function move(from: string, to: string, rename: (from: string, to: string) => Promise<void>): Promise<void> {
+  mkdirSync(dirname(to), { recursive: true });
+  await rename(from, to);
+}
+
+function removeEmpty(dir: string): void {
+  try {
+    rmdirSync(dir);
+  } catch {
+    // 不在，或者里面还有别的
+  }
+}
+
+function sizeOf(path: string): number {
+  const stat = statSync(path);
+  return stat.isDirectory() ? readdirSync(path).reduce((sum, name) => sum + sizeOf(join(path, name)), 0) : stat.size;
+}
+
+const megabytes = (bytes: number) => `${Math.ceil(bytes / 1024 / 1024)} MB`;
+
+function freeBytes(dir: string): number {
+  const { bavail, bsize } = statfsSync(dir);
+  return bavail * bsize;
+}

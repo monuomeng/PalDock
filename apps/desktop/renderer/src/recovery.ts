@@ -1,5 +1,6 @@
 import { bridge, type RecoveryView } from './api.js';
 import { h } from './dom.js';
+import { backupList } from './views/backup-list.js';
 
 /**
  * 恢复页：打不开数据时占满窗口。原来的页面只是盖住、不拆：查完没事接着用时，没发出去的字还在。
@@ -28,7 +29,8 @@ export function showRecovery(view: RecoveryView | undefined): void {
       view.notice !== undefined && h('p', { class: 'error', role: 'alert', 'data-e2e': 'recovery-notice' }, view.notice),
       h('h1', {}, view.title),
       ...view.lines.map((line) => h('p', {}, line)),
-      view.steps.length > 0 && h('details', { open: true }, h('summary', {}, '怎么从备份恢复'), h('ol', {}, ...view.steps.map((step) => h('li', {}, step)))),
+      view.backups.length > 0 && h('section', { 'aria-label': '从备份恢复' }, h('h2', {}, '从备份恢复'), backupList(view.backups, null)),
+      view.steps.length > 0 && h('details', {}, h('summary', {}, '自己动手恢复的步骤'), h('ol', {}, ...view.steps.map((step) => h('li', {}, step)))),
       h('div', { class: 'recovery-actions' }, ...buttons),
       failed,
     ),
