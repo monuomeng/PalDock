@@ -21,3 +21,9 @@ export function notificationOf(event: InterruptEvent): { title: string; body: st
 
 /** 窗口在前台（你正看着 PalDock）时不弹系统通知，事项已经在会话和「待我处理」里了。 */
 export const shouldNotify = (windowFocused: boolean) => !windowFocused;
+
+/**
+ * 已经弹到眼前（桌宠气泡或系统通知）之后要不要回报给服务算进每日上限（P5 第四片）：只报普通消息，
+ * 锁屏时弹的（sensitive，看不见正文）不报。窗口在前台、没弹出来的根本走不到这里。
+ */
+export const shouldReportShown = (event: Pick<InterruptEvent, 'ordinary' | 'sensitive'>) => !!event.ordinary && !event.sensitive;

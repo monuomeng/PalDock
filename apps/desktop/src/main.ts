@@ -9,7 +9,7 @@ import { dailyLog, IpcClient, NOT_SENT } from '@paldock/platform';
 import { APP_ORIGIN, registerAppScheme, serveRenderer } from './app-protocol.js';
 import { defaultDataRoot, installDirOf, rejectDataRoot } from './data-root.js';
 import { jobQuitDialog, LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWindowClose, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
-import { interruptLink, notificationOf, shouldNotify, type InterruptEvent } from './notifications.js';
+import { interruptLink, notificationOf, shouldNotify, shouldReportShown, type InterruptEvent } from './notifications.js';
 import { startPowerDiagnostics } from './power-diagnostics.js';
 import { watchPresence, type Presence } from './presence.js';
 import { ServiceHost, type HostStatus } from './service-host.js';
@@ -144,7 +144,7 @@ function notify(raw: InterruptEvent): void {
   const focused = !!window && !window.isDestroyed() && window.isVisible() && window.isFocused();
   if (!shouldNotify(focused)) return;
   // 普通消息真的弹到眼前了（没锁屏）才回报给服务，算进每日上限（P5 第四片）；窗口在前台没弹的、没弹系统通知的（测试隐藏模式、不支持通知）不报
-  const shown = () => void (event.ordinary && !event.sensitive && host?.reportShown(event.matterKey));
+  const shown = () => void (shouldReportShown(event) && host?.reportShown(event.matterKey));
   // 点开的地址由这里算好，气泡和系统通知去同一个地方
   if (pet?.visible) {
     pet.send('paldock:pet:interrupt', { ...event, link: interruptLink(event) });

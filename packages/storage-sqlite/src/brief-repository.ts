@@ -52,7 +52,8 @@ const SQL = {
   markNotified: `UPDATE briefs SET notified_at = coalesce(notified_at, ?2) WHERE id = ?1`,
   // 走 briefs_notified（条件逐字一致）
   notifiedSince: `SELECT count(*) AS n FROM briefs WHERE notified_at IS NOT NULL AND notified_at >= ?`,
-  lastMorningAt: `SELECT max(created_at) AS at FROM briefs WHERE kind = 'morning'`,
+  // 按这一份真的出的时刻（压着的一份并成当天那一份时 created_at 是之前的，监督审 6f841ee S6）
+  lastMorningAt: `SELECT max(coalesce(shown_at, created_at)) AS at FROM briefs WHERE kind = 'morning' AND status = 'shown'`,
   cappedBetween: `SELECT count(*) AS n FROM briefs WHERE created_at >= ? AND created_at < ? AND quiet = 'cap'`,
   // 还压着的简报、还没结束的离开和免打扰是现状，不是历史：不清（监督审 5b877b5 N2）
   pruneBriefs: `DELETE FROM briefs WHERE created_at < ? AND status = 'shown'`,

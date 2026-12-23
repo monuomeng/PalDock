@@ -396,6 +396,43 @@ describe('只数真的弹到眼前的（监督审 a7aa93f）', () => {
     expect(t.notes.at(-1)!.body).toContain('之前有 1 条过了每日上限，没主动告诉你，在对话和页面里');
   });
 
+  it('S6：压着的一份并成当天那一份：按它真的出的时刻接着数，前一天晚上过了上限的那条不说第二遍', async () => {
+    const t = await setup(local(17, 21, 0));
+    t.level('mid', { dailyCap: 1 });
+    t.finish();
+    // 22:00–23:00 免打扰（期间完成一件），22:10 锁屏：免打扰结束那一份 23:00 出、因为人不在压着
+    t.at(local(17, 22, 0));
+    t.delivery.set({ minutes: 60, mode: 'exceptions', exceptions: [] });
+    await t.briefs.focusChanged();
+    t.at(local(17, 22, 5));
+    t.finish();
+    t.at(local(17, 22, 10));
+    await t.present(false);
+    t.at(local(17, 23, 0));
+    t.delivery.tick();
+    await t.briefs.focusChanged();
+    expect(store.db.all(`SELECT kind, held_by AS h FROM briefs`)).toEqual([{ kind: 'focus_end', h: 'away' }]);
+    // 23:30 锁着屏完成一件：过了上限
+    t.at(local(17, 23, 30));
+    t.finish();
+    expect(store.db.all(`SELECT held, held_by AS h FROM deliveries WHERE matter_key LIKE 'done:%' ORDER BY rowid`)).toEqual([
+      { held: 0, h: null },
+      { held: 0, h: null },
+      { held: 0, h: 'cap' },
+    ]);
+    // 18 日早上回来：当天那一份并进压着的那一份，说一次
+    t.at(local(18, 8, 40));
+    await t.present(true);
+    expect(t.notes.at(-1)).toMatchObject({ title: '今天的简报' });
+    expect(t.notes.at(-1)!.body).toContain('之前有 1 条过了每日上限');
+    const before = t.notes.length;
+    // 19 日早上：之后没有过了上限的，也没别的变化，这一份不为那一句再弹
+    t.at(local(19, 8, 40));
+    await t.briefs.tick();
+    expect(store.db.all(`SELECT quiet FROM briefs WHERE created_at >= ?`, new Date(local(19, 0)).toISOString())).toEqual([{ quiet: 'empty' }]);
+    expect(t.notes).toHaveLength(before);
+  });
+
   it('M4：忙时攒的，人不在（锁屏、空闲）时不放，回来以后放', async () => {
     const t = await setup(local(17, 10, 0));
     t.level('mid', { morningAt: '23:59' });
