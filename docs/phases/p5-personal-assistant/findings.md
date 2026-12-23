@@ -246,3 +246,7 @@
 - 真实跑过的 19 条和日常 41 条，改前放行 50 条，改后还是这 50 条。真实样本少，多是审阅和盘点，不能保证以后不多出卡片。
 - 已知边界：只看命令文字。脚本文件、`npm run`、`make` 里面调的 git 看不见；`python -c` / `node -e` 只认直接写出来的调用。
 - `git $G` 这种子命令是变量的，当前工作区方式下照 2026-12-18 定的拒绝，没有改成问。
+- 第二轮（监督审 9cf725c：201 句对抗漏认 34、208 句日常多问 4）补齐：长选项按「是危险选项的前缀」判；`checkout -B`、`switch -C`、`worktree add -B` 和带 `+`、`-f`、`-u` 的引用规格算强改引用，普通的 `源:目标` 算认得的本地写；`branch`、`config` 带不认得的选项不当读；`clone` 自己的 `-u`、`-c`、`--template` 和 `ext::` 这类地址问；`& $c`、`. $c`、`eval`、`iex` 的参数里有展开就问；让 git 另起程序的环境变量名出现、又不是「名字=无害值」的问（`Set-Item Env:`、`setx`、`SetEnvironmentVariable`）；`rebase -x` 问。放宽：`tag -a -m`、`GIT_PAGER= git log`、`bisect start` 这几步、十几个能枚举取值的显示和合并设置。
+- 第二轮自己探到的一处：项目外那条规则认绝对路径要两段以上，`GIT_WORK_TREE=/other git checkout .`、`git -C /other commit` 这种只有一段的以前直接放行，现在归「仓库在别处」问。别的命令（`touch /other`）仍是这个边界，没动。
+- 接受会多问的：开头就是替换的（`$(npm bin)/eslint .`）、`git show -O`、把 `GIT_EDITOR` 这类名字当参数传给认不得的程序。
+- 候选，没改：`git help x`、`git x --help` 在 Windows 上会开浏览器，只读角色的 `git log --help` 也直接放行。

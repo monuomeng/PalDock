@@ -2,9 +2,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setCoordinatorEval } from '@paldock/application';
-import { gitAskOf } from '@paldock/domain';
+import { gitAskOf, gitFindings, isGitWrite } from '@paldock/domain';
 import { afterEach, describe, expect, it } from 'vitest';
 import { command, harness, type Harness } from './approval-harness.js';
+import cases from './git-recognition-cases.json' with { type: 'json' };
 import daily from './git-daily-commands.json' with { type: 'json' };
 
 let h: Harness | undefined;
@@ -70,6 +71,35 @@ describe('git 认不得的一律问你（独立审查第 4 条）', () => {
       for (const c of borrowed) expect(await h.handling(run, command(c, run.request.cwd)), `${role} ${c}`).not.toMatch(/^放行/);
       for (const c of ['git status', 'git log --oneline -5', 'git diff --stat HEAD~1 -- src', 'git branch -a', 'git stash list']) expect(await h.handling(run, command(c, run.request.cwd)), `${role} ${c}`).toBe(ALLOW);
     }
+  });
+
+  it('监督线程的对抗和日常清单加上自己补的：该问的都问，认得的本地写不多问，其余不算写', () => {
+    // 和清单标注不同的四句：git help -w 只开浏览器（记作候选）；
+    // checkout 本来就是写；开头就是替换的（$(npm bin)/eslint）接受会问
+    expect(cases.ask.filter((c) => gitAskOf(c) === null)).toEqual([]);
+    expect([...cases.write, ...cases.fine].filter((c) => gitAskOf(c) !== null)).toEqual([]);
+    expect(cases.write.filter((c) => !isGitWrite(c))).toEqual([]);
+    expect(cases.fine.filter((c) => gitFindings(c).length > 0)).toEqual([]);
+  });
+
+  it('仓库写死在项目外（GIT_DIR、GIT_WORK_TREE、-C）的本地写：由碰项目外那条规则问你', async () => {
+    h = await harness('worktree');
+    const run = await h.roundOf('work', 'developer', 'claude');
+    for (const c of ['GIT_DIR=/other/.git GIT_WORK_TREE=/other git commit -am x', 'GIT_WORK_TREE=/other git checkout .', 'git -C /other commit -am x', 'git -C /home/me/other commit -am x', 'GIT_DIR=/home/me/other/.git git commit -am x', 'git --work-tree=../other checkout .']) {
+      const seen = await h.handling(run, command(c, run.request.cwd));
+      expect(seen, c).toMatch(/^问你/);
+    }
+  });
+
+  it('强改引用的别的写法：独立 worktree 问你，当前工作区拒绝；普通的 源:目标 当前工作区也拒绝', async () => {
+    const forced = ['git checkout -B main HEAD~3', 'git switch -C main HEAD~3', 'git fetch . +HEAD~3:main', 'git branch --forc main HEAD~3'];
+    h = await harness('worktree');
+    let run = await h.roundOf('work', 'developer', 'claude');
+    for (const c of forced) expect(await h.handling(run, command(c, run.request.cwd)), c).toBe(ASK);
+    await h.close();
+    h = await harness('current');
+    run = await h.roundOf('work', 'developer', 'claude');
+    for (const c of [...forced, 'git fetch . a:main']) expect(await h.handling(run, command(c, run.request.cwd)), c).toBe(DENY);
   });
 
   it('真实跑过的 19 条和 41 条日常命令：这条规则一条也不多问（套上 powershell、pwsh 外壳也一样）', async () => {

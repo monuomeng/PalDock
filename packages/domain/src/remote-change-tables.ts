@@ -39,6 +39,7 @@ export const PASSES: Record<string, Pass> = {
   doas: { values: ['-u', '-C'] },
   env: { values: ['-u', '-C', '--unset', '--chdir'], strings: ['-S', '--split-string'] },
   command: {},
+  builtin: {},
   exec: { values: ['-a'] },
   nohup: {},
   time: {},
