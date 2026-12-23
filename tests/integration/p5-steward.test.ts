@@ -565,6 +565,17 @@ describe('对话里的「替我盯着…」（零模型，监督定 5）', () =>
     expect(say(projectSession, '替我盯着商城后台，测试失败就叫我。')).toEqual({ handled: true, note: '宿主回了关注规则没存' });
   });
 
+  it('上线日期改成过去不到半年的日子：不改，问是今年还是明年；带上年份就改（第二次独立审查 B4）', () => {
+    const { ws, projectSession, say, systemLines } = talk();
+    steward.setMilestone(ws, '支付改版', '2026-12-28');
+    expect(say(projectSession, '商城后台的上线日期记错了，是12月20日')).toMatchObject({ handled: true });
+    expect(systemLines(projectSession).at(-1)).toBe('12 月 20 日已经过去了，是今年的还是明年的？「商城后台」的里程碑没改，带上年份再说一遍（例如「2027 年 12 月 20 日」）。');
+    expect(store.inspection.status(ws)!.milestoneOn).toBe('2026-12-28');
+    say(projectSession, '商城后台的上线日期记错了，是2027年12月20日');
+    expect(store.inspection.status(ws)!.milestoneOn).toBe('2027-12-20');
+    expect(systemLines(projectSession).at(-1)).toMatch(/^改好了：「商城后台」的里程碑「支付改版」从 12 月 28 日（周一） 改到 2027 年 12 月 20 日/);
+  });
+
   it('外部客户端、任务群里的话不认，也不加说明；不以「替我盯着」开头的不管', () => {
     const { projectSession, say, systemLines } = talk();
     expect(say(projectSession, '替我盯着商城后台，测试再失败就叫我', 'desktop', 'mcp-client')).toEqual({ handled: false });

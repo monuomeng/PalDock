@@ -569,7 +569,7 @@ export class StewardService {
     const pause = unwatch || fix ? null : parseProjectPause(text);
     const target = this.namedProject((unwatch ?? fix ?? pause)?.project);
     if (!target) return null;
-    const answer = unwatch ? this.unwatchAll(target) : fix ? this.fixMilestone(target, fix.on, fix.said) : pauseText(target.name);
+    const answer = unwatch ? this.unwatchAll(target) : fix ? this.fixMilestone(target, fix.on, fix.said, fix.passed) : pauseText(target.name);
     this.reply(sessionId, answer, deskOnly);
     return { handled: true, note: unwatch ? '宿主撤了关注规则' : fix ? '宿主回了改里程碑日子的结果' : '宿主说了项目没有暂缓这个状态' };
   }
@@ -592,9 +592,13 @@ export class StewardService {
   }
 
   /** 改下一个里程碑的日子（名字不变）；日子认不准、没有里程碑：照实说没改。 */
-  private fixMilestone(w: WorkspaceRecord, on: LocalDate | null, said: string): string {
+  private fixMilestone(w: WorkspaceRecord, on: LocalDate | null, said: string, passed?: LocalDate): string {
     const status = this.store.inspection.status(w.id);
     if (!status?.milestoneTitle || !status.milestoneOn) return `「${w.name}」还没有里程碑，什么都没改。到项目页加一个里程碑以后再说。`;
+    if (passed) {
+      const [y, m, d] = passed.split('-').map(Number) as [number, number, number];
+      return `${m} 月 ${d} 日已经过去了，是今年的还是明年的？「${w.name}」的里程碑没改，带上年份再说一遍（例如「${y + 1} 年 ${m} 月 ${d} 日」）。`;
+    }
     if (on === null) return `「${said}」我认不准是哪一天，「${w.name}」的里程碑没改。说成「12 月 28 日」「下周一」这样的日子。`;
     const now = this.now();
     if (on === status.milestoneOn) return `「${w.name}」的里程碑「${status.milestoneTitle}」本来就是 ${dayText(on, now)}，没改。`;

@@ -133,17 +133,31 @@ export function parseProjectPause(raw: string): { project: string } | null {
  * 「（刚才）〈项目〉的上线日期记错了，是〈日子〉」：改这个项目下一个里程碑的日子。不是这句返回 null；
  * 日子认不准（带钟点、说不清、有两个时间）时 on 为 null，回执照实说没改。
  */
-export function parseMilestoneFix(raw: string, now: Date): { project: string; on: LocalDate | null; said: string } | null {
+export function parseMilestoneFix(raw: string, now: Date): { project: string; on: LocalDate | null; said: string; passed?: LocalDate } | null {
   const text = raw.trim();
   const m = unsafe(text) ? null : MILESTONE_FIX.exec(text);
   if (!m) return null;
   const project = m[1]!.trim();
   const said = m[2]!.trim();
   if (project === '刚才') return null;
+  // 带年份的「2027 年 1 月 5 日」照说的记（已经过去的也记，是他说的那天）
+  const dated = WITH_YEAR.exec(said);
+  if (dated) {
+    const [y, mo, d] = dated.slice(1).map(Number) as [number, number, number];
+    const day = atLocal(y, mo - 1, d);
+    return { project, on: day.getMonth() === mo - 1 && day.getDate() === d ? localDate(day) : null, said };
+  }
   const when = parseWhen(said, now);
   const day = when && when !== 'ambiguous' && when.when.kind === 'at' && when.when.dayOnly && when.start === 0 && when.end === said.length ? when.when.at : null;
-  return { project, on: day ? localDate(day) : null, said };
+  if (!day) return { project, on: null, said };
+  // 没写年份、推到了明年，而今年那天过去不到半年：多半说的是刚过去的那天，不猜（第二次独立审查 B4）
+  const thisYear = atLocal(now.getFullYear(), day.getMonth(), day.getDate());
+  if (day.getFullYear() > now.getFullYear() && !said.includes('年') && now.getTime() - thisYear.getTime() < HALF_YEAR_MS) return { project, on: null, said, passed: localDate(thisYear) };
+  return { project, on: localDate(day), said };
 }
+
+const WITH_YEAR = /^(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?$/;
+const HALF_YEAR_MS = 183 * 86_400_000;
 
 // ---- 命中：宿主写的待办标题、交给助手那段字 ----
 

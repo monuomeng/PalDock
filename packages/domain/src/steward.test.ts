@@ -261,3 +261,20 @@ describe('认不出的「替我盯着…」点到的项目名（第二次独立�
       expect(watchSentenceProject(no), no).toBeNull();
   });
 });
+
+describe('上线日期改成说过去了的日子（第二次独立审查 B4）', () => {
+  const now = new Date(2026, 11, 23, 10, 0);
+
+  it('没写年份、今年那天过去不到半年：不猜，给出今年那天；超过半年的照旧算明年', () => {
+    expect(parseMilestoneFix('商城后台的上线日期记错了，是12月21日', now)).toEqual({ project: '商城后台', on: null, said: '12月21日', passed: '2026-12-21' });
+    expect(parseMilestoneFix('商城后台的上线日期记错了，是 7 月 1 日', now)).toEqual({ project: '商城后台', on: null, said: '7 月 1 日', passed: '2026-07-01' });
+    expect(parseMilestoneFix('商城后台的上线日期记错了，是6月1日', now)).toEqual({ project: '商城后台', on: '2027-06-01', said: '6月1日' });
+    expect(parseMilestoneFix('商城后台的上线日期记错了，是1月5日', now)).toEqual({ project: '商城后台', on: '2027-01-05', said: '1月5日' });
+  });
+
+  it('带年份的日子认（今年的、明年的、已经过去的都照说的记）；不存在的日子认不准', () => {
+    expect(parseMilestoneFix('商城后台的上线日期记错了，是2027年1月5日', now)).toEqual({ project: '商城后台', on: '2027-01-05', said: '2027年1月5日' });
+    expect(parseMilestoneFix('商城后台的上线日期记错了，是 2026 年 12 月 21 日', now)).toEqual({ project: '商城后台', on: '2026-12-21', said: '2026 年 12 月 21 日' });
+    expect(parseMilestoneFix('商城后台的上线日期记错了，是2027年2月30日', now)).toEqual({ project: '商城后台', on: null, said: '2027年2月30日' });
+  });
+});
