@@ -17,7 +17,7 @@ export const BOARD_ID = 'all';
 const HEALTH_MARK: Record<StewardHead['health'], string> = { ok: '●', risk: '▲', blocked: '■', unknown: '○', stale: '◌' };
 const STAGE_OPTION = { iterating: '迭代', pre_release: '待上线', released: '已上线' } as const;
 /** 交给助手看看要开一轮模型（监督审 477e50d）：按钮上写明，不用实心按钮。 */
-const HAND_OVER_LABEL = '交给助手看看 · 要叫一次模型';
+export const HAND_OVER_LABEL = '交给助手看看 · 要叫一次模型';
 const FROM_GITHUB = '来自 GitHub';
 
 /**
@@ -100,10 +100,10 @@ const say =
     return !note.error;
   };
 
-const fromGithub = () => h('span', { class: 'tag quiet', 'data-e2e': 'from-github' }, FROM_GITHUB);
+export const fromGithub = () => h('span', { class: 'tag quiet', 'data-e2e': 'from-github' }, FROM_GITHUB);
 
 /** 去 GitHub：只给宿主核对过是这个仓库的网址，点了经主进程问一次再开浏览器。 */
-const githubLink = (url: string) => h('button', { type: 'button', class: 'link', title: url, 'data-e2e': 'steward-github', onclick: () => void window.paldock.openUrl(url).catch(() => {}) }, '去 GitHub ›');
+export const githubLink = (url: string) => h('button', { type: 'button', class: 'link', title: url, 'data-e2e': 'steward-github', onclick: () => void window.paldock.openUrl(url).catch(() => {}) }, '去 GitHub ›');
 
 /** 项目页加载完以后要滚到的那一块（看板上点过来的），只用一次。 */
 export function takeJump(): string | null {

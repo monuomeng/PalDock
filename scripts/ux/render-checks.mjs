@@ -13,7 +13,7 @@
 // 不放进 pnpm test：单元测试跑在没有页面的 Node 环境里，CI 上也没有装浏览器。
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { addProjectFixtures, at, bigFixtures, emptyPrefPage, emptyTodoBoard, fixtures, groupedChatFixtures, kickoffExtras, manyProjectsFixtures, noProjectFixtures, previewServer, rolePromptFilled, stewardFixtures, versionLowFixtures } from '../p4/ui-fixtures.mjs';
+import { addProjectFixtures, at, bigFixtures, briefFixtures, emptyPrefPage, emptyTodoBoard, fixtures, groupedChatFixtures, kickoffExtras, manyProjectsFixtures, noProjectFixtures, previewServer, rolePromptFilled, stewardFixtures, versionLowFixtures } from '../p4/ui-fixtures.mjs';
 
 const server = previewServer();
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -3071,6 +3071,100 @@ for (const hash of ['#/project?ws=all', '#/project?ws=w1']) {
 check('项目管家窄窗口（860）：看板和项目页的三块都不横向滚动', narrowSteward.every((x) => x <= 1), JSON.stringify(narrowSteward));
 await page.setViewportSize({ width: 1280, height: 800 });
 stewardServer.close();
+
+// ---- P5 第四片包 5：偏好页上面的「助手」一块；个人空间对话里的简报卡片 ----
+const briefServer = previewServer(briefFixtures());
+await page.setViewportSize({ width: 1280, height: 800 });
+await page.goto(`${briefServer.url}#/settings/prefs`);
+await page.waitForSelector('[data-e2e="assistant-block"]');
+await page.evaluate(() => {
+  window.__assistantCalls = [];
+  const request = window.paldock.request;
+  window.paldock.request = (name, args) => (name === 'assistant.saveSettings' && window.__assistantCalls.push(args), request(name, args));
+});
+const assistantPage = await page.evaluate(() => {
+  const block = document.querySelector('[data-e2e="assistant-block"]');
+  const options = (e2e) => [...block.querySelectorAll(`[data-e2e="${e2e}"] option`)].map((o) => o.textContent).join();
+  const order = [...document.querySelector('.pref-page').children].map((c) => c.dataset.e2e ?? c.className.split(' ')[0]);
+  return {
+    order: order.slice(0, 3).join(),
+    style: block.querySelector('[data-e2e="assistant-style"]').value,
+    level: block.querySelector('[data-e2e="assistant-proactivity"]').value,
+    morning: block.querySelector('[data-e2e="assistant-morning"]').value,
+    cap: block.querySelector('[data-e2e="assistant-cap"]').value,
+    styles: options('assistant-style'),
+    levels: options('assistant-proactivity'),
+    capFirst: block.querySelector('[data-e2e="assistant-cap"] option').textContent,
+    hint: block.querySelector('[data-e2e="assistant-level-hint"]').textContent,
+    labels: [...block.querySelectorAll('.sh-label')].map((l) => l.textContent).join(),
+  };
+});
+check(
+  '偏好页上面的「助手」一块：标题行下面、偏好之前；说话风格三档、主动程度三档、当天简报时刻、每日上限（缺省「按主动程度（8 条）」）；主动程度那一档写明管什么',
+  assistantPage.order === 'sh-top,assistant-block,pref-board' && assistantPage.style === 'plain' && assistantPage.level === 'mid' && assistantPage.morning === '08:30' && assistantPage.cap === 'auto' &&
+    assistantPage.styles === '平常,简短直接,亲切一点' && assistantPage.levels === '低,中,高' && assistantPage.capFirst === '按主动程度（8 条）' && assistantPage.hint.startsWith('主动程度「中」：') &&
+    assistantPage.labels === '说话风格,主动程度,当天简报,每日主动消息上限',
+  JSON.stringify(assistantPage),
+);
+await page.selectOption('[data-e2e="assistant-style"]', 'brief');
+await page.waitForFunction(() => !document.getElementById('pref-toast')?.hidden);
+await page.selectOption('[data-e2e="assistant-cap"]', '12');
+await page.waitForFunction(() => window.__assistantCalls.length === 2);
+await page.waitForTimeout(200);
+const assistantSaved = await page.evaluate(() => ({ calls: window.__assistantCalls, toast: document.getElementById('pref-toast')?.textContent }));
+check(
+  '改了就存：只带改的那一项（风格存枚举值，上限存数字），回执写在偏好页的提示条里',
+  JSON.stringify(assistantSaved.calls) === JSON.stringify([{ style: 'brief' }, { dailyCap: 12 }]) && assistantSaved.toast === '每日主动消息最多 12 条。',
+  JSON.stringify(assistantSaved),
+);
+
+await goShown('#/chat?session=sp');
+await page.waitForSelector('[data-e2e="brief-card"]');
+const briefPage = await page.evaluate(() => {
+  const stream = document.querySelector('.messages');
+  const order = [...stream.children].filter((c) => c.dataset.at).map((c) => (c.dataset.e2e === 'brief-card' ? c.id : 'message'));
+  const cards = [...document.querySelectorAll('[data-e2e="brief-card"]')];
+  const [morning, back, capped] = cards;
+  return {
+    order,
+    head: morning.querySelector('.brief-head').textContent,
+    sections: [...morning.querySelectorAll('[data-e2e="brief-section"]')].map((s) => `${s.dataset.key}:${[...s.querySelectorAll('[data-e2e="brief-jump"]')].map((a) => `${a.textContent}${a.getAttribute('href')}`).join('|')}`),
+    hits: [...morning.querySelectorAll('[data-e2e="brief-hit"]')].map((r) => ({ github: !!r.querySelector('[data-e2e="from-github"]'), buttons: [...r.querySelectorAll('button')].map((b) => b.textContent) })),
+    handOverPrimary: [...morning.querySelectorAll('[data-e2e="brief-hand-over"]')].some((b) => b.classList.contains('primary')),
+    planted: morning.querySelectorAll('.brief-hits b, .brief-hits img, [onerror]').length,
+    raw: morning.textContent.includes('<img src=x onerror=alert(1)>'),
+    backJumps: [...back.querySelectorAll('[data-e2e="brief-jump"]')].map((a) => `${a.textContent}${a.getAttribute('href')}`),
+    backSections: [...back.querySelectorAll('[data-e2e="brief-section"]')].length,
+    quiet: capped.querySelector('[data-e2e="brief-quiet"]')?.textContent ?? null,
+    morningQuiet: !!morning.querySelector('[data-e2e="brief-quiet"]'),
+  };
+});
+check(
+  '简报卡片插在个人空间的对话里出的那一刻；今天的简报五节按次序，每节最多一个跳转（今天先做→待办页，等你的→待批的）；外部标题按纯文字画、标「来自 GitHub」，「交给助手看看 · 要叫一次模型」不是实心按钮，核对过网址的才有「去 GitHub」',
+  briefPage.order.length === 6 && briefPage.order.slice(2, 5).join() === 'brief-brf1,brief-brf2,brief-brf3' && !briefPage.order[1].startsWith('brief-') && !briefPage.order[5].startsWith('brief-') && briefPage.head.startsWith('今天的简报 · ') && briefPage.head.endsWith(' · 只在桌面') &&
+    briefPage.sections.join() === 'today:看今天的次序 ›#/todos,missed:,waiting:去看待批的 ›#/attention?type=approval,changes:,inspection:' &&
+    briefPage.hits.length === 2 && briefPage.hits.every((x) => x.github) && briefPage.hits[0].buttons.join() === '交给助手看看 · 要叫一次模型,去 GitHub ›' && briefPage.hits[1].buttons.join() === '交给助手看看 · 要叫一次模型' &&
+    !briefPage.handOverPrimary && briefPage.planted === 0 && briefPage.raw && !briefPage.morningQuiet,
+  JSON.stringify(briefPage),
+);
+check(
+  '「你回来了」：各节不放按钮，整张卡片只一个（去看等你确认的→待办页）；过了上限没弹的那一份写明',
+  briefPage.backSections === 2 && briefPage.backJumps.join() === '去看等你确认的 ›#/todos' && briefPage.quiet === '过了今天的主动消息上限，这一份没弹通知。',
+  JSON.stringify(briefPage),
+);
+await page.setViewportSize({ width: 860, height: 800 });
+await page.waitForTimeout(300);
+const briefNarrow = await page.evaluate(() => {
+  const m = document.querySelector('.messages');
+  const card = document.querySelector('#brief-brf1');
+  return { overflow: m.scrollWidth - m.clientWidth, cardOverflow: card.scrollWidth - card.clientWidth };
+});
+check('窄窗口（860）：简报卡片里长的外部标题折行，卡片和对话都不横向滚动', briefNarrow.overflow <= 1 && briefNarrow.cardOverflow <= 1, JSON.stringify(briefNarrow));
+await page.setViewportSize({ width: 1280, height: 800 });
+await page.click('#brief-brf1 [data-e2e="brief-hand-over"]');
+await page.waitForFunction(() => location.hash.includes('session=s1'), null, { timeout: 5000 });
+check('点「交给助手看看」：跳到助手回复的那个对话', (await page.evaluate(() => location.hash)).includes('session=s1'), await page.evaluate(() => location.hash));
+briefServer.close();
 
 // ---- 长内容只排版看得见的部分 ----
 const big = previewServer(bigFixtures().fixtures);

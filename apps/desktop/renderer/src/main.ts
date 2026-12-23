@@ -330,6 +330,8 @@ function isRelevant(event: PersistentEvent): boolean {
       (event.type === 'cleanup.changed' && event.payload.sessionId === chatSession) ||
       (event.type === 'user_action.changed' && event.payload.sessionId === chatSession) ||
       ((event.type === 'question.created' || event.type === 'question.closed') && event.payload.sessionId === chatSession) ||
+      // 简报出了、并进了别的时机（只有个人空间的对话插简报卡片；事件不带会话，出了就重画，次数很少）
+      (event.type === 'brief.changed' && event.payload.status === 'shown') ||
       detailScope.has(event.aggregateId)
     );
   }

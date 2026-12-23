@@ -1042,6 +1042,21 @@ main .todo-add input { flex: 1 1 auto; min-width: 0; }
 main .pref-edit { flex: 1 1 100%; min-height: 3.2em; resize: vertical; }
 .pref-edit-hint { flex: 1 1 100%; margin: 0; font-size: 12px; }
 .pref-note-list { margin: 0; padding-left: 18px; font-size: 13px; }
+/* 偏好页上面的「助手」一块（P5-09）：两个下拉框、当天简报的时刻、每日上限，窄窗口自己折行 */
+.assistant-block .sh-fields { display: flex; flex-wrap: wrap; gap: 10px 18px; margin-bottom: 8px; }
+.assistant-block select, .assistant-block input[type="time"] { min-width: 9em; }
+
+/* 简报卡片（P5-07 / P5-08）：插在个人空间的对话里，分几节，按钮只跳转 */
+.brief-card { padding: 10px 14px; }
+.brief-counts { margin: 4px 0 6px; }
+.brief-section { padding-top: 6px; margin-top: 6px; border-top: 1px solid var(--border); }
+.brief-section-head { margin: 0 0 2px; font-size: 13px; }
+.brief-lines, .brief-hits { margin: 0; padding-left: 18px; font-size: 13px; }
+.brief-hits { list-style: none; padding-left: 0; }
+.brief-hit { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; justify-content: space-between; padding: 4px 0; overflow-wrap: anywhere; }
+.brief-hit-text { min-width: 0; flex: 1 1 16em; }
+.brief-hit > p { flex-basis: 100%; margin: 0; }
+.brief-actions { margin-top: 4px; }
 .pref-old summary { cursor: pointer; display: flex; gap: 12px; align-items: baseline; }
 .pref-old-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-top: 8px; }
 .pref-empty { max-width: 40em; margin: 24px 0; }

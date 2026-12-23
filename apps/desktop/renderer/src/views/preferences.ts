@@ -2,6 +2,7 @@ import type { PreferencePage, PreferencePageAction, PreferencePageItem, QuietRul
 import { bridge, call } from '../api.js';
 import { h, type Child } from '../dom.js';
 import { chatLink, prefsLink } from '../router.js';
+import { assistantBlock } from './assistant-settings.js';
 import { settingsNav } from './prompts.js';
 
 /**
@@ -26,7 +27,7 @@ interface Ctx {
 }
 
 export async function preferencesView(rerender: () => void, place: string | undefined): Promise<HTMLElement> {
-  const page = await call('pref.page', { filter: place ?? 'all' });
+  const [page, settings] = await Promise.all([call('pref.page', { filter: place ?? 'all' }), call('assistant.settings', {})]);
   const run = async (work: () => Promise<{ receipt: string }>) => {
     try {
       showNotice((await work()).receipt, false);
@@ -37,7 +38,7 @@ export async function preferencesView(rerender: () => void, place: string | unde
   };
   const ctx: Ctx = { page, run, rerender };
   const total = page.active.length + page.notHere.length + page.paused.length + page.candidates.length + page.superseded.length + page.expired.length;
-  return h('div', { class: 'att-page set-page' }, settingsNav('prefs'), h('section', { class: 'set-main sh-main pref-page', 'aria-labelledby': 'pref-title' }, top(page, total), total === 0 ? emptyBlock(ctx) : board(ctx), notes(), total === 0 ? null : oldBlock(ctx), dataBlock(ctx, total)));
+  return h('div', { class: 'att-page set-page' }, settingsNav('prefs'), h('section', { class: 'set-main sh-main pref-page', 'aria-labelledby': 'pref-title' }, top(page, total), assistantBlock(settings, run), total === 0 ? emptyBlock(ctx) : board(ctx), notes(), total === 0 ? null : oldBlock(ctx), dataBlock(ctx, total)));
 }
 
 export function showNotice(text: string, error: boolean): void {

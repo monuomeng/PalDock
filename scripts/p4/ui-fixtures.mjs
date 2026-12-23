@@ -742,7 +742,10 @@ export const memoryPageW1 = {
 export const memoryPageEmpty = { ...memoryPageW1, workspaceId: 'w2', items: [], candidates: [], backups: [] };
 export const memoryPageMac = { ...memoryPageW1, stateText: '这一版 macOS 上没有项目记忆', writable: false, items: [], candidates: [] };
 
-export const fixtures = { 'task.get': taskDetail, 'task.get:task-proc': procDetail, 'process.list:w1': [procs.web, procs.stuck, procs.job], 'process.list': [], 'process.stop': procs.web, 'task.get:task-au00': au00Detail, 'task.get:task-mention': mentionDetail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'run.get': singleRun0, 'task.get:task-kick': kickWaitingDetail, 'task.get:task-kick2': kickStartedDetail, 'task.get:task-kick3': kickAskingDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, ...usageFixtures, 'todo.board': todoBoard, 'pref.page': prefPage, 'pref.page#{"filter":"w1"}': prefPageW1, 'pref.act': { receipt: '「周报写短一点」恢复了。' }, 'pref.edit': { receipt: '改好了：「汇报先给结论」（原来是「汇报简短」）。' }, 'pref.rule': { receipt: '加好了：每天 14:00–16:00 按安静工作处理。' }, 'personal.export': { version: 1, exportedAt: '2026-12-18T02:00:00.000Z', todos: [{ id: 'td1', title: '交周报' }], todoTriggers: [], dayPlans: [], preferences: [{ id: 'pf1', text: '汇报先给结论' }] }, 'personal.clear': { receipt: '清除了：偏好 11 条，个人空间的待办 2 条（连提醒和今日次序）。项目里的待办没动：项目「PalDock」3 条。以前自动留的数据库备份（backups 目录）里还有清除前的数据，不在这次清除范围内。' }, 'todo.act': { receipt: '好，「买牛奶」标成完成了；提醒也停了。' }, 'todo.add': { added: true, receipt: '记下了：买牛奶（记在个人待办）。' }, 'todo.delegate': { receipt: '交给项目「官网改版」了。', taskId: 'task1' }, 'todo.ofTask': [], 'todo.ofProject': { today: [], rest: [] }, 'todo.ofProject:w1': projectTodos, 'memory.page:w1': memoryPageW1, 'memory.page:w2': memoryPageEmpty, 'memory.forget': { receipt: '忘掉了 1 条。' }, 'memory.clear': { receipt: '清掉了这个项目的 4 条记忆。' }, 'todo.ofTask:task1': [{ id: 'td4', title: '首页导航改成两级菜单', statusText: '进行中' }], 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], rules: [], lastSummary: null },
+/** 助手设置（P5-09）：缺省档。 */
+export const assistantSettings = { style: 'plain', proactivity: 'mid', morningAt: '08:30', dailyCap: null, updatedAt: null };
+
+export const fixtures = { 'task.get': taskDetail, 'task.get:task-proc': procDetail, 'process.list:w1': [procs.web, procs.stuck, procs.job], 'process.list': [], 'process.stop': procs.web, 'task.get:task-au00': au00Detail, 'task.get:task-mention': mentionDetail, 'member.profile:task-au00': au00Profile, 'task.get:task3': singleDetail, 'run.get': singleRun0, 'task.get:task-kick': kickWaitingDetail, 'task.get:task-kick2': kickStartedDetail, 'task.get:task-kick3': kickAskingDetail, 'workspace.list': workspaces, 'chat.sessions': sessions.filter((s) => s.workspaceId === 'w1'), 'chat.get': detail, 'chat.overview': overview, 'attention.list': attentionItems, 'task.list:w2': [], 'prompts.get': promptSettings, 'profile.set': promptSettings, 'sessions.refreshPlan': refreshPlan, 'rolePrompt.get': rolePrompt, 'rolePrompt.set': rolePrompt, 'sessions.refresh': refreshPlan, 'workspace.stats': [{ workspaceId: 'w1', tasks: 5, active: 2, conversations: 3 }, { workspaceId: 'w2', tasks: 0, active: 0, conversations: 1 }], 'recovery.report': [], 'auto.list': autoList, 'cleanup.list': [cleanupProposed], 'cleanup.scan': cleanupScan, 'project.assistants': projectView, 'notice.ack': null, 'task.list': taskList, ...usageFixtures, 'todo.board': todoBoard, 'pref.page': prefPage, 'pref.page#{"filter":"w1"}': prefPageW1, 'pref.act': { receipt: '「周报写短一点」恢复了。' }, 'pref.edit': { receipt: '改好了：「汇报先给结论」（原来是「汇报简短」）。' }, 'pref.rule': { receipt: '加好了：每天 14:00–16:00 按安静工作处理。' }, 'personal.export': { version: 1, exportedAt: '2026-12-18T02:00:00.000Z', todos: [{ id: 'td1', title: '交周报' }], todoTriggers: [], dayPlans: [], preferences: [{ id: 'pf1', text: '汇报先给结论' }] }, 'personal.clear': { receipt: '清除了：偏好 11 条，个人空间的待办 2 条（连提醒和今日次序）。项目里的待办没动：项目「PalDock」3 条。以前自动留的数据库备份（backups 目录）里还有清除前的数据，不在这次清除范围内。' }, 'todo.act': { receipt: '好，「买牛奶」标成完成了；提醒也停了。' }, 'todo.add': { added: true, receipt: '记下了：买牛奶（记在个人待办）。' }, 'todo.delegate': { receipt: '交给项目「官网改版」了。', taskId: 'task1' }, 'todo.ofTask': [], 'todo.ofProject': { today: [], rest: [] }, 'todo.ofProject:w1': projectTodos, 'memory.page:w1': memoryPageW1, 'memory.page:w2': memoryPageEmpty, 'memory.forget': { receipt: '忘掉了 1 条。' }, 'memory.clear': { receipt: '清掉了这个项目的 4 条记忆。' }, 'todo.ofTask:task1': [{ id: 'td4', title: '首页导航改成两级菜单', statusText: '进行中' }], 'focus.get': { active: true, mode: 'exceptions', until: '2026-11-26T12:00:00Z', exceptions: [{ kind: 'workspace', id: 'w1', label: '项目「PalDock」' }], rules: [], lastSummary: null }, 'assistant.settings': assistantSettings, 'assistant.saveSettings': assistantSettings, 'briefs.ofSession': [],
   // 设置页只看桌面外壳的几节
   'channel.overview': [], 'channel.pairings': [], 'channel.accounts': accounts, 'channel.groups': [], 'agent.settings': { agents: profiles.map((profile, i) => ({ profile, check: checks[i] })), runtimes },
   'external.list': [], 'agent.overrides': [],
@@ -928,6 +931,43 @@ export function groupedChatFixtures() {
   const space = { session: session('sp', 'wp', '周末去哪', 70), workspaceName: '个人空间', waiting: false, unread: 0, last: { body: '好的', at: at(60) }, channel: null };
   f['chat.overview'] = [...w1, ...extra, ...ledgerRows, space];
   f['chat.get:sp'] = { ...f['chat.get'], session: space.session, messages: [], notices: [], wakes: [], plans: [], cleanups: [], questions: [], tasks: [] };
+  return f;
+}
+
+/**
+ * 简报卡片（P5 第四片包 5）：个人空间的对话里两条消息之间插着今天的简报（五节、巡检两条 GitHub 来的，一条标题里埋着尖括号），
+ * 后面一份「你回来了」（只一个按钮）和一份过了上限没弹的。标题、仓库都是编的。
+ */
+export function briefFixtures() {
+  const f = structuredClone(fixtures);
+  const space = session('sp', 'wp', '随便聊聊', 200);
+  f['workspace.list'] = [ws('w1', '商城后台', 'D:\\projects\\shop'), personal];
+  f['chat.overview'] = [{ session: space, workspaceName: '个人空间', waiting: false, unread: 0, last: { body: '好', at: at(5) }, channel: null }];
+  const m = (id, role, body, min) => ({ ...msg(id, role, body, min), sessionId: 'sp' });
+  f['chat.get:sp'] = { session: space, messages: [m(1, 'user', '早', 190), m(2, 'assistant', '早，今天要先看哪件？', 189), m(3, 'user', '好', 5)], notices: [], wakes: [], summary: null, cleanups: [], plans: [], gitOps: [], questions: [], tasks: [] };
+  const hostile = '<b>结算页</b> 支付回调超时，<img src=x onerror=alert(1)> 一个很长很长的标题要在窄窗口里折行而不是把卡片撑宽撑出横向滚动条';
+  f['briefs.ofSession:sp'] = [
+    {
+      id: 'brf1', kind: 'morning', title: '今天的简报', at: at(120), quietText: null, jump: null,
+      countsLine: '完成了 1 个任务，1 个项目健康变了，新 issue 1 条，Actions 失败 1 条，错过 1 次提醒，3 件等你，今天先做 2 条。',
+      sections: [
+        { key: 'today', head: '今天先做', lines: ['1. 「交房租」', '2. 「回复物业的邮件」'], jump: { label: '看今天的次序', to: 'today' } },
+        { key: 'missed', head: '错过的提醒', lines: ['「买牛奶」 错过 2 次'] },
+        { key: 'waiting', head: '等你的', lines: ['等你批 1 件', '等你确认的计划 1 个', '等你确认做完了没有：「买牛奶」'], jump: { label: '去看待批的', to: 'approvals' } },
+        { key: 'changes', head: '各项目的变化', lines: ['商城后台：完成了 #a1b2c3「修结算页」，健康 正常→有风险'] },
+        {
+          key: 'inspection', head: '巡检', lines: ['商城后台：新 issue #51，Actions 失败 1'],
+          hits: [
+            { hitId: 'h51', workspaceId: 'w1', text: `新 issue #51：${hostile}`, url: 'https://github.com/acme/shop/issues/51' },
+            { hitId: 'h52', workspaceId: 'w1', text: 'main Actions 失败，工作流 CI', url: null },
+          ],
+        },
+      ],
+    },
+    { id: 'brf2', kind: 'return', title: '你回来了', at: at(60), quietText: null, countsLine: '1 件等你，今天先做 2 条。', sections: [{ key: 'today', head: '今天先做', lines: ['1. 「交房租」', '2. 「回复物业的邮件」'] }, { key: 'waiting', head: '等你的', lines: ['等你确认做完了没有：「买牛奶」'] }], jump: { label: '去看等你确认的', to: 'confirm_todos' } },
+    { id: 'brf3', kind: 'return', title: '你回来了', at: at(30), quietText: '过了今天的主动消息上限，这一份没弹通知。', countsLine: '新 PR 1 条。', sections: [], jump: null },
+  ];
+  f['steward.handOver'] = { ok: true, text: '交给助手了，在「商城后台」的对话里回你。', sessionId: 's1' };
   return f;
 }
 

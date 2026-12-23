@@ -17,11 +17,15 @@ import { approvalCard, speech, sysLine, sysText } from './task-group.js';
 import { taskRow } from './tasks.js';
 import { pickAndAddProject } from './add-project.js';
 import { pausedBanner } from './paused.js';
+import { briefCard } from './brief-card.js';
 import { chatPlanCard } from './plan-card.js';
 import { nodeDecisions, orderByDeps, planView, type Act } from './plan-view.js';
 import { collapseButton, persistedFlag } from './collapse.js';
 
 /** 右栏「这个对话里的任务」收起（AU-17）：记在本机（collapse.ts）；没设过时窗口窄于 1280 默认收起。 */
+/** chat.get 缺省读最近 100 条；从偏好页「去原消息」来的读 500 条。 */
+const CHAT_LIMIT = 100;
+const LONG_LIMIT = 500;
 const sideCollapsed = persistedFlag('chat.sideCollapsed', () => window.innerWidth < 1280);
 
 export interface RenderedChat {
@@ -73,7 +77,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
   let detail: ConversationDetail;
   if (route.sessionId || route.taskId) {
     // 从偏好页「去原消息」来的：多取一些，原话稍早一点也在页面上（监督审 f35801d J10）
-    const limit = route.message ? { limit: 500 } : {};
+    const limit = route.message ? { limit: LONG_LIMIT } : {};
     detail = await call('chat.get', route.sessionId ? { sessionId: route.sessionId, ...limit } : { taskId: route.taskId!, ...limit });
   } else {
     // 没指定项目：落在第一个代码项目，一个都没有时落在个人空间（AU-16）
@@ -82,7 +86,12 @@ export async function chatView(route: { workspaceId: string | undefined; session
     detail = await call('chat.get', { sessionId: first!.sessionId });
   }
   const { session } = detail;
-  const overview = await call('chat.overview', { includeArchived: true });
+  const personal = workspaces.find((w) => w.id === session.workspaceId)?.kind === 'personal';
+  // 简报卡片只出在个人空间的对话里（P5-07 / P5-08）
+  const [overview, briefs] = await Promise.all([call('chat.overview', { includeArchived: true }), personal ? call('briefs.ofSession', { sessionId: session.sessionId }) : Promise.resolve([])]);
+  // 对话长、只读出了最近的几条时，比最早那条还早的简报不往最上面堆
+  const firstAt = detail.messages.length >= (route.message ? LONG_LIMIT : CHAT_LIMIT) ? detail.messages[0]?.createdAt : undefined;
+  const briefItems = briefs.filter((b) => !firstAt || b.at >= firstAt).map((b) => ({ at: b.at, el: briefCard(b, refresh) }));
   // 只有窗口真的在你眼前（可见、拿着焦点）才算看过；窗口停在这里人走开了，新通知照常发到手机。拿回焦点时 main.ts 再补标
   if (detail.notices.some((n) => n.status === 'open') && seen()) void call('notice.ack', { sessionId: session.sessionId }).catch(() => {});
 
@@ -216,7 +225,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
       h(
         'div',
         { class: 'messages tg-stream', 'data-session': session.sessionId },
-        detail.messages.length === 0 && detail.plans.length === 0 && detail.gitOps.length === 0
+        detail.messages.length === 0 && detail.plans.length === 0 && detail.gitOps.length === 0 && !briefItems.length
           ? workspace?.kind === 'personal'
             ? h('div', { class: 'empty chat-empty' }, h('p', {}, h('strong', {}, '想聊什么都可以')), h('p', { class: 'hint' }, '问问题、查资料都行，它只读不改。读这个文件夹以外的文件：用 Claude Code 时每次先问你；用 Codex 时在它的只读沙箱里直接读，不会先问。'))
             : h('div', { class: 'empty chat-empty' }, h('p', {}, h('strong', {}, '跟协调助手说要做什么')), h('p', { class: 'hint' }, '它会先问清楚，再拆成任务、派给开发、测试、审阅这些助手。计划、审批和要你决定的事都作为卡片出现在对话里；每个任务另有自己的任务群。'))
@@ -240,6 +249,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
           })),
           ...approvalItems(detail.plans, titles, act),
           ...decideItems(detail.plans, titles, act),
+          ...briefItems,
         ]
           // 同一时刻的按放进来的顺序（sort 是稳定的）
           .sort((a, b) => a.at.localeCompare(b.at))
