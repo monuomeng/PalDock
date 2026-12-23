@@ -76,18 +76,25 @@ interface Ctx {
   run: (work: () => Promise<{ receipt: string }>) => Promise<void>;
 }
 
+/** 正在记的那一条还没有结果。 */
+let adding = false;
+
 /** 快速输入：和对话里一样的认法，宿主直接记（不叫模型）；时间说不准的不记，回执里说。 */
 function quickAdd(ctx: Ctx): HTMLElement {
   const input = h('input', { type: 'text', 'data-keep': 'todo-add', 'aria-label': '记一件事', placeholder: '例如：提醒我明天下午三点交报告；记一下买牛奶', maxlength: 200, 'data-e2e': 'todo-add' }) as HTMLInputElement;
   const submit = (event: Event) => {
     event.preventDefault();
     const text = input.value.trim();
-    if (!text) return;
-    void ctx.run(async () => {
-      const r = await call('todo.add', { text });
-      if (r.added) input.value = '';
-      return r;
-    });
+    // 还在记就不再记：双击「记下」不会记两条
+    if (!text || adding) return;
+    adding = true;
+    void ctx
+      .run(async () => {
+        const r = await call('todo.add', { text });
+        if (r.added) input.value = '';
+        return r;
+      })
+      .finally(() => (adding = false));
   };
   return h('form', { class: 'todo-add', onsubmit: submit }, input, h('button', { type: 'submit', class: 'primary' }, '记下'));
 }

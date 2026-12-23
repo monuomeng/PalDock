@@ -3629,6 +3629,29 @@ check(
   draftNew.project !== '' && draftNew.goal === '给登录页加「记住我」' && draftNew.exe === 'pnpm' && draftNew.args === 'test' && draftNew.confirmShown && !draftNew.confirmed && draftFrom === '' && draftCreated === '',
   JSON.stringify({ draftNew, draftFrom, draftCreated }),
 );
+
+// 3 双击只算一次：对话「发送」、待办「记下」
+await uiOpen('#/chat?session=s1');
+await up.evaluate(() => localStorage.setItem('preview.delay', 'chat.send:150,todo.add:150'));
+await up.fill('#chat-input', '只发一遍');
+await up.evaluate(() => {
+  const button = [...document.querySelectorAll('.chat-main button')].find((b) => b.textContent.trim() === '发送');
+  button.click();
+  button.click();
+});
+await up.waitForTimeout(500);
+const sentOnce = await uiCalls('chat.send');
+await uiGo('#/todos');
+await up.fill('[data-e2e="todo-add"]', '记一下买牛奶');
+await up.evaluate(() => {
+  const button = document.querySelector('.todo-add button');
+  button.click();
+  button.click();
+});
+await up.waitForTimeout(500);
+const addedOnce = await uiCalls('todo.add');
+await up.evaluate(() => localStorage.removeItem('preview.delay'));
+check('双击「发送」只发一遍，双击「记下」只记一条', sentOnce === 1 && addedOnce === 1, JSON.stringify({ sentOnce, addedOnce }));
 await up.close();
 ui.close();
 await browser.close();

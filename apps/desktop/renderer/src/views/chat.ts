@@ -117,6 +117,8 @@ export async function chatView(route: { workspaceId: string | undefined; session
   const send = async () => {
     const text = input.value.trim();
     if (!text) return input.focus();
+    if (sending.has(session.sessionId)) return;
+    sending.add(session.sessionId);
     error.textContent = '';
     try {
       if (replyTo !== undefined) {
@@ -128,6 +130,8 @@ export async function chatView(route: { workspaceId: string | undefined; session
     } catch (e) {
       error.textContent = (e as Error).message;
       return;
+    } finally {
+      sending.delete(session.sessionId);
     }
     refresh();
   };
@@ -348,6 +352,8 @@ const replying = new Map<string, number>();
 export const seen = () => document.visibilityState === 'visible' && document.hasFocus();
 /** 每个对话最近一次没送达的回复：原话留着，可以一键转给协调助手。 */
 const undelivered = new Map<string, { noticeId: number; text: string; status: 'undelivered' | 'closed' }>();
+/** 正在发的对话：发出去之前不再发，双击「发送」、连按 Enter 不会说两遍（发送途中重画过也算）。 */
+const sending = new Set<string>();
 
 /** PalDock 转来的编号问题（「Q24 …问你：…」）还在等答时，消息下面加「回复这个问题」。 */
 function withReply(view: HTMLElement, m: MessageRecord, open: ReadonlyMap<number, unknown>, startReply: (noticeId: number) => void): HTMLElement {
