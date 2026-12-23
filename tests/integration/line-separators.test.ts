@@ -109,8 +109,17 @@ describe('按行读 JSON 只按 \\n 切', () => {
 
   function start(command: string, args: string[], env: Record<string, string> = {}, cwd?: string): ChildProcessWithoutNullStreams {
     const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: 'pipe' });
-    cleanup.push(() => child.kill());
+    cleanup.push(() => stop(child));
     return child;
+  }
+
+  /** 杀掉并等它真的退出：Windows 上还活着的进程占着自己的工作目录，这时候删那个目录会报 EPERM。 */
+  function stop(child: ChildProcessWithoutNullStreams): Promise<void> {
+    return new Promise<void>((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) return resolve();
+      child.once('exit', () => resolve());
+      child.kill();
+    });
   }
 
   /** 一条 MCP 请求，故意不转义 U+2028 / U+2029（JSON.stringify 本来就不转义），行尾 \r\n。 */
@@ -161,7 +170,7 @@ describe('按行读 JSON 只按 \\n 切', () => {
   it('模拟 Claude：带 U+2028 / U+2029 的一句话原样读到（--replay-user-messages 回写的字一字不差）', async () => {
     // 工作目录给临时目录：模拟 Claude 活得够久会走默认那一轮，往工作目录写 mock-change.txt，不能落在仓库根
     const home = mkdtempSync(join(tmpdir(), 'pd-lines-'));
-    cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+    cleanup.push(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
     const child = start(process.execPath, [MOCK_CLAUDE_PATH, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--replay-user-messages'], { CLAUDE_CONFIG_DIR: home }, home);
     const out = lines(child);
     child.stdin.write(`${JSON.stringify({ type: 'user', uuid: 'u1', message: { role: 'user', content: [{ type: 'text', text: TRICKY }] } })}\n`);
