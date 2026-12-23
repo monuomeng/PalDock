@@ -20,6 +20,8 @@ const GROUP: Record<SubtaskStatus, Exclude<Filter, 'all'>> = {
   cancelled: 'done',
 };
 const PILL: Record<Exclude<Filter, 'all'>, string> = { waiting: 'pill waiting', active: 'pill', done: 'pill ok' };
+/** 结束了但不是做成的：失败用红字，取消的、「未达成，已由你关闭」用中性色，都不用绿的（AU-00）。 */
+const endedPill = (status: SubtaskStatus, unmetClosed: number): string => (status === 'failed' ? 'pill failed' : status === 'cancelled' || unmetClosed > 0 ? 'pill' : PILL.done);
 /** 筛选只是这一页的显示偏好，换页后保留。 */
 let filter: Filter = 'all';
 /** 按项目筛（地址里 ws=，AU-19 项目现况点过来）：列表只列这个项目的，行的链接带上它，「×」去掉。 */
@@ -115,8 +117,6 @@ const WHO_VERB: Record<Exclude<Filter, 'all'>, string> = { waiting: '等你', ac
 export function taskRow(summary: TaskSummary, current: boolean, workspaceId?: string): HTMLElement {
   const { task, subtaskStatus, latestRunStatus, lastActivityAt, unmetClosed, waitingUnmet, waitingStuck, activeAgent, originChannel, kickoff } = summary;
   const group = groupOf(summary);
-  // 有「未达成、已由你关闭」的节点：中性色，不是绿色的已完成，也不再要你处理（AU-00）
-  const closed = group === 'done' && subtaskStatus === 'succeeded' && unmetClosed > 0;
   const waiting = { unmet: waitingUnmet, stuck: waitingStuck };
   const who = activeAgent && WHO_VERB[group] ? `${activeAgent}${WHO_VERB[group]}` : latestRunStatus ? `最近执行${RUN_LABEL[latestRunStatus]}` : '';
   const meta = [shortTime(lastActivityAt), who, originChannel ? fromChannel(originChannel) : ''].filter(Boolean).join(' · ');
@@ -124,7 +124,7 @@ export function taskRow(summary: TaskSummary, current: boolean, workspaceId?: st
     'a',
     { class: 'task-link', href: taskLink(task.id, undefined, undefined, workspaceId), 'aria-current': current ? 'page' : undefined, 'data-e2e': 'task-row', 'data-task-id': task.id },
     h('span', { class: 'name' }, task.title),
-    h('span', { class: closed ? 'pill' : PILL[group], 'data-e2e': 'task-row-status' }, kickoffTaskLabel(kickoff, waiting) ?? taskLabel(subtaskStatus, unmetClosed, waiting)),
+    h('span', { class: group === 'done' ? endedPill(subtaskStatus, unmetClosed) : PILL[group], 'data-e2e': 'task-row-status' }, kickoffTaskLabel(kickoff, waiting) ?? taskLabel(subtaskStatus, unmetClosed, waiting)),
     h('span', { class: 'preview' }, meta),
   );
 }

@@ -3752,6 +3752,23 @@ check(
   askedCancel.title?.includes('界面改版') && askedCancel.focus === '先不取消' && cancelBefore === 0 && cancelKept === 0 && cancelDone === 1 && !idleCancel.asked && idleCancel.calls === 1,
   JSON.stringify({ askedCancel, cancelBefore, cancelKept, cancelDone, idleCancel }),
 );
+
+// 11 任务列表：取消的、失败的不再是绿色标签
+await uiOpen('#/chat');
+await up.evaluate(() => {
+  const f = window.paldock.__f;
+  const base = f['task.list'].find((t) => t.subtaskStatus === 'succeeded' && !t.unmetClosed);
+  const as = (id, status) => ({ ...base, task: { ...base.task, id, title: id, status }, subtaskStatus: status });
+  f['task.list'] = [...f['task.list'], as('t-cancelled', 'cancelled'), as('t-failed', 'failed')];
+});
+await uiGo('#/tasks');
+const pillOf = (id) =>
+  up.evaluate((x) => {
+    const row = document.querySelector(`[data-task-id="${x}"] [data-e2e="task-row-status"]`);
+    return { text: row.textContent, bg: getComputedStyle(row).backgroundColor, color: getComputedStyle(row).color };
+  }, id);
+const pills = { done: await pillOf('task3'), cancelled: await pillOf('t-cancelled'), failed: await pillOf('t-failed') };
+check('任务列表：「已取消」「失败」不用「已完成」的绿色标签', pills.cancelled.text === '已取消' && pills.failed.text === '失败' && pills.cancelled.bg !== pills.done.bg && pills.failed.bg !== pills.done.bg && pills.cancelled.color !== pills.done.color && pills.failed.color !== pills.done.color, JSON.stringify(pills));
 await up.close();
 ui.close();
 await browser.close();

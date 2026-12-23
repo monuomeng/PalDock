@@ -191,6 +191,7 @@ code { font: 0.92em/1.4 var(--mono); padding: 0 4px; border: 1px solid var(--bor
 .pill { display: inline-block; padding: 0 8px; border-radius: 10px; font-size: 12px; font-weight: 500; background: var(--panel); color: var(--muted); }
 .pill.waiting { background: var(--warn-bg); color: var(--warn-fg); }
 .pill.ok { background: var(--ok-bg); color: var(--ok); }
+.pill.failed { color: var(--danger); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* 对话页：会话栏 | 消息 | 正在问你 */
