@@ -59,11 +59,6 @@ export function withWorktreeLock<T>(repo: string, job: () => Promise<T>): Promis
   return run;
 }
 
-/** 项目目录必须是 git 仓库的根目录（不接受子目录，避免 worktree 位置混乱）。 */
-export async function repositoryRoot(path: string): Promise<string> {
-  return (await git(path, ['rev-parse', '--show-toplevel'])).trim();
-}
-
 /** 引用当前指向的提交；不存在时抛 GitError。 */
 async function resolveCommit(repo: string, ref: string): Promise<string> {
   return (await git(repo, ['rev-parse', '--verify', `${ref}^{commit}`])).trim();

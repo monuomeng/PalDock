@@ -88,15 +88,6 @@ export const requestsPerRound = (branches: number): number => 1 + branches;
  */
 export const unauthInterval = (requestsSum: number): number => Math.max(MIN_INTERVAL_MINUTES, Math.ceil((60 * requestsSum) / UNAUTH_HOURLY_BUDGET));
 
-/** 间隔超过一小时时巡检那块多出的一行（纸面第 6 节；不弹窗、不通知）。 */
-export const SLOW_NOTE = '项目多了，不带令牌查得慢。私有和常看的项目可以加只读令牌，加了以后按令牌自己的次数算。';
-
-/** 巡检那块的状态行里说现在的间隔。 */
-export const intervalText = (minutes: number, unauthProjects: number): string =>
-  unauthProjects > 0
-    ? `现在每 ${minutes} 分钟查一次（不带令牌的 ${unauthProjects} 个项目合起来每小时最多 ${UNAUTH_HOURLY_BUDGET} 次）`
-    : `现在每 ${minutes} 分钟查一次`;
-
 // ---- issue 和 PR ----
 
 /** issue 接口里的一条（PR 也在里面，靠 isPr 分）。字是外部的，进卡片前再过 externalText。 */

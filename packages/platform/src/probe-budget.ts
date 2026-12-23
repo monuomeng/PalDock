@@ -17,7 +17,6 @@ export const MAPPING_COMMANDS = {
   succeeds: { file: 'pd-map-ok.cjs', source: "require('fs').writeFileSync('ok.txt', '1');\n", command: 'node pd-map-ok.cjs', exitCode: 0 },
   fails: { file: 'pd-map-fail.cjs', source: "require('fs').writeFileSync('ok.txt', '1');\nprocess.exit(3);\n", command: 'node pd-map-fail.cjs', exitCode: 3 },
 } as const;
-export type MappingCommand = (typeof MAPPING_COMMANDS)[keyof typeof MAPPING_COMMANDS];
 
 /** 映射核对的提示词：命令放在反引号里（模拟执行器带 [mock:run] 时按它真的跑一遍）。 */
 export const mappingPrompt = (command: string, extra = '') => `在当前目录运行这条命令：\`${command}\`。必须原样实际运行，不要改写命令。${extra}运行完用一句话说结果。`;
