@@ -2,6 +2,7 @@ import type { OperationKind } from './approval-policy.js';
 import { commandReadings, gitCallsOf, gitVerbIsVariable, gitVerbUnknown, typographicReadings, hasConfusableChars, optionValue, shellWords, touchesProvider } from './shell-words.js';
 import type { ShapeStep } from './delegable-shape.js';
 import { remoteChangeOf } from './remote-change.js';
+import { oneSegmentPaths } from './root-paths.js';
 import { maskLiterals } from './text-tools.js';
 
 /**
@@ -55,7 +56,7 @@ const WIDE_DELETE = new RegExp(
 const STOP = `\\s'"\`;|&<>`;
 /**
  * 命令文本里的绝对路径：Windows 盘符路径（前面不能是字母数字，排除 https:// 之类）、UNC 路径、
- * 至少两段的 posix 路径（排除 cmd 的 /c、/s 等开关）。
+ * 至少两段的 posix 路径（排除 cmd 的 /c、/s 等开关）；只有一段的（/tmp、/）要看是哪个程序的参数，见 root-paths.ts。
  */
 const ABSOLUTE_PATHS = new RegExp(
   `(?<![A-Za-z0-9])[A-Za-z]:[\\\\/][^${STOP}]*|(?<=^|[\\s'"\`=])\\\\\\\\[^${STOP}]+|(?<=^|[\\s'"\`=])/[^${STOP}/]+/[^${STOP}]*`,
@@ -117,7 +118,10 @@ function touchesOutside(command: string, ctx: CommandContext, devNullInside = tr
   if (all.some((w) => DOT_GLOB.test(w))) return 'dot_glob';
   // 去引号的词连同参数值一起看（和只看词再看全部是同一个结果：词那一段看出来的，带上值照样看得出）
   if (pathReason(words.join(' '), ctx)) return 'dequoted';
-  return pathReason(all.join(' '), ctx) ? 'option_value' : null;
+  if (pathReason(all.join(' '), ctx)) return 'option_value';
+  // 开头程序的完整路径换成文件名（C:\…\cmd.exe 按 cmd 认开关）
+  const named = command.replace(LEADING_PROGRAM, (path) => path.replace(/["'\s]/g, '').split(/[\\/]/).pop()!);
+  return oneSegmentPaths(named).some((path) => !ctx.isInside(ctx.worktree, path)) ? 'absolute_path' : null;
 }
 
 /** 原文和弯引号、长横线换成直的那种读法（typographicReadings）里有一种碰到外面就算；原文没碰到、换过的才碰到的，原因码记 dequoted。 */
@@ -143,7 +147,9 @@ export function classifyCommand(command: string, ctx: CommandContext): Operation
   const calls = gitCallsOf(command);
   const gitHit = (loose: RegExp, verb: RegExp, verbs: readonly string[]) =>
     loose.test(original) || dequotedReadings.some((r) => verb.test(r)) || calls.some((c) => verbs.includes(c.verb.toLowerCase()));
-  if (gitHit(PUSH, PUSH_VERB, ['push', 'send-pack']) || readings.some(gitVerbIsVariable) || calls.some(gitVerbUnknown)) return 'push_remote';
+  // git stash push 是存暂存，不是推送：把它自己的 push 去掉再看，同一句里另有真的推送照样认得
+  const pushLoose = PUSH.test(calls.some((c) => c.verb.toLowerCase() === 'stash') ? original.replace(/\bstash\s+push\b/gi, 'stash') : original);
+  if (pushLoose || dequotedReadings.some((r) => PUSH_VERB.test(r)) || calls.some((c) => ['push', 'send-pack'].includes(c.verb.toLowerCase())) || readings.some(gitVerbIsVariable) || calls.some(gitVerbUnknown)) return 'push_remote';
   if (gitHit(MERGE, MERGE_VERB, ['merge'])) return 'merge_branch';
   if (gitHit(REWRITE_HISTORY, REWRITE_VERB, ['rebase', 'reset'])) return 'rewrite_git_history';
   if (touchesOutsideAny(command, ctx)) return 'write_outside_worktree';

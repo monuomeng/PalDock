@@ -273,3 +273,12 @@
 - 说法前面有「别、不、没」就不删，所以名字里带这几个字的（「别叫我老板那条删了」）会被拒，请他到页面删。宁可多拒。
 - 已知限制：「帮我删掉 build 目录」会过这道门；只记后半句时前面的条件会丢，回执写着正文。
 - 没量：真实模型会不会照返回里的提示用原话再记一次。放进记忆那组真实验收里看。
+
+## 只有一段的绝对路径也算项目外（独立审查 R6，2026-12-23，本地，等审）
+
+- 从 2026-11-25（45bc589）起，认项目外的规则要求绝对路径至少两段，为的是不误伤 cmd 的 `/c`、`/s`。结果 `touch /other`、`cp -r . /tmp`、`cd /tmp && rm -rf *` 都当成项目里的普通命令，带项目授权就放行；`rm -rf /data` 当成「项目内删除」。现在一段的也算（root-paths.ts），两段和盘符的结果不变。
+- 只放过写死的几种：Windows 开关（程序在表里、词长得像开关，`tmp`、`etc`、`data` 这些根目录名除外）；搜索词；`tr`、`cut -d`、`sort -t`、`awk -F`、`xargs -d` 的分隔符和除号；测试名过滤；`git commit -m`、`git log -S` / `--grep` 的值；`echo`、`printf`、`Write-Output` 打印的字。搜出来、打印出来的字接着用管道给 `xargs`、shell、逐行处理的，或者放在 `$(…)` 里的，不放过。
+- 已知会多问：`gh api /user`、`vite build --base=/app`、`BASE_URL=/api npm run build`、`docker run -w /app`、`git check-ignore /dist`、`basename /x`、`find /i "x"`、`schtasks /run`。`$env:名字 = 值` 一律按项目外问（`$env:NODE_ENV='test'; npm test` 也问），是 2026-12-10 定的整类处理，这次没放宽。
+- 仍认不出：写在脚本字符串里、只有一段的（`node -e "fs.writeFileSync('/x','')"`、`awk '{print > "/x"}'`）。
+- 候选，没做：同样的例外要不要用到两段路径上（`git commit -m "fix /api/users"` 现在会问）。
+- `git stash push` 以前被宽松写法当成推送来问，现在照普通本地写；同一句里另有真的推送照样认得。
