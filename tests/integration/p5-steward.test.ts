@@ -545,11 +545,24 @@ describe('对话里的「替我盯着…」（零模型，监督定 5）', () =>
     expect(store.inspection.rules(other)).toHaveLength(1);
     expect(say(projectSession, '替我盯着，测试再失败就叫我').handled).toBe(true);
     expect(store.inspection.rules(ws)).toHaveLength(1);
-    for (const text of ['替我盯着报表系统，测试再失败就叫我', '替我盯着，Actions 失败就叫我', '替我盯着报\u200b表，Actions 失败就叫我', '替我盯着报表，\u0410ctions 失败就叫我']) {
-      expect(say(personalSession, text)).toEqual({ handled: true, note: '宿主回了关注规则没存' });
-    }
-    expect(systemLines(personalSession).slice(1)).toEqual(Array(4).fill(WATCH_NOT_SAVED));
+    // 没点到已有项目名的整条交给协调助手，宿主不回那句（第二次独立审查 B1）
+    for (const text of ['替我盯着报表系统，测试再失败就叫我', '替我盯着，Actions 失败就叫我', '替我盯着报\u200b表，Actions 失败就叫我']) expect(say(personalSession, text), text).toEqual({ handled: false });
+    expect(say(personalSession, '替我盯着报表，\u0410ctions 失败就叫我')).toEqual({ handled: true, note: '宿主回了关注规则没存' });
+    expect(systemLines(personalSession).slice(1)).toEqual([WATCH_NOT_SAVED]);
     expect(store.inspection.rules(other)).toHaveLength(1);
+  });
+
+  it('整条不是一句、或没点到已有项目名的：整条交给协调助手，宿主不回「没存成」（第二次独立审查 B1）', () => {
+    const { ws, projectSession, personalSession, say, systemLines } = talk();
+    for (const text of ['替我盯着商城后台，测试再失败就叫我\n另外把 README 的安装步骤改一下', '替我盯着商城后台，测试再失败就叫我。顺便把首页的错别字改了', '替我盯着商城后台，测试失败就叫我；顺便看看日志', '替我盯着点进度，做完把结果总结给我']) {
+      expect(say(projectSession, text), text).toEqual({ handled: false });
+      expect(say(personalSession, text), text).toEqual({ handled: false });
+    }
+    expect(systemLines(projectSession)).toEqual([]);
+    expect(systemLines(personalSession)).toEqual([]);
+    expect(store.inspection.rules(ws)).toEqual([]);
+    // 一句、点到了项目名、句末带句号的照旧由宿主回
+    expect(say(projectSession, '替我盯着商城后台，测试失败就叫我。')).toEqual({ handled: true, note: '宿主回了关注规则没存' });
   });
 
   it('外部客户端、任务群里的话不认，也不加说明；不以「替我盯着」开头的不管', () => {

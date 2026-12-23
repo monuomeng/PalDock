@@ -40,6 +40,7 @@ import {
   parseMilestoneFix,
   parseProjectPause,
   parseUnwatch,
+  watchSentenceProject,
   parseWatchSentence,
   RECENT_DAYS,
   RECENT_NOTE,
@@ -549,6 +550,8 @@ export class StewardService {
     if (parsed === 'other') return NOT_HANDLED;
     const target = parsed && this.targetOf(parsed.project, here);
     if (!parsed || !target) {
+      // 整条不是一句、没点到已有项目名的（后面多半还有别的事）：整条交给协调助手，宿主不回（第二次独立审查 B1）
+      if (!this.namedProject(watchSentenceProject(text) ?? undefined)) return NOT_HANDLED;
       // 宿主这句就是回答：协调助手没有存关注规则的工具，再开一轮只会让它说「好的」（监督 12-23）
       this.reply(sessionId, WATCH_NOT_SAVED, deskOnly);
       return { handled: true, note: '宿主回了关注规则没存' };

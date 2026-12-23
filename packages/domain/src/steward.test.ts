@@ -16,6 +16,7 @@ import {
   parseMilestoneFix,
   parseProjectPause,
   parseUnwatch,
+  watchSentenceProject,
   parseWatchSentence,
   ruleLine,
   ruleText,
@@ -249,5 +250,14 @@ describe('「〈项目〉先暂缓」（监督 12-23）：宿主直说办不成'
     expect(parseProjectPause('E 先暂缓')).toEqual({ project: 'E' });
     expect(parseProjectPause('商城后台先暂缓。')).toEqual({ project: '商城后台' });
     for (const no of ['先暂缓', 'E 先暂缓，顺便把巡检关了', '把 E 先暂缓吧，明天再说', 'E\u200b 先暂缓']) expect(parseProjectPause(no), no).toBeNull();
+  });
+});
+
+describe('认不出的「替我盯着…」点到的项目名（第二次独立审查 B1）', () => {
+  it('整条一句才给名字；有换行、第二句、分号、没逗号的给 null', () => {
+    expect(watchSentenceProject('替我盯着商城后台，测试失败就叫我')).toBe('商城后台');
+    expect(watchSentenceProject('替我盯着商城后台，测试失败就叫我。')).toBe('商城后台');
+    for (const no of ['替我盯着商城后台，测试再失败就叫我\n另外改下 README', '替我盯着商城后台，测试失败就叫我。顺便改错别字', '替我盯着商城后台，测试失败就叫我；顺便看日志', '替我盯着商城后台', '替我盯着，测试失败就叫我', '帮我盯着商城后台，测试失败就叫我'])
+      expect(watchSentenceProject(no), no).toBeNull();
   });
 });

@@ -94,6 +94,17 @@ export function parseWatchSentence(raw: string): WatchSentence | 'other' | null 
   return null;
 }
 
+/**
+ * 认不出的「替我盯着…」里点到的项目名：整条只有一句（没有换行，句中没有句号、问号、叹号、分号），
+ * 「替我盯着」到第一个逗号之间就是名字。不是一句、没有逗号返回 null（第二次独立审查 B1：这种整条交给协调助手）。
+ */
+export function watchSentenceProject(raw: string): string | null {
+  const text = raw.trim().replace(/[。！!]+$/, '');
+  if (!text.startsWith(WATCH_HEAD) || /[\r\n。！!？?；;]/.test(text)) return null;
+  const comma = text.search(/[，,]/);
+  return comma > 0 ? text.slice(WATCH_HEAD.length, comma).trim() || null : null;
+}
+
 // ---- README 一日验收的两句（监督 12-23）：整句、项目名一字不差且唯一才认（唯一在应用层查） ----
 
 const UNWATCH = /^不用盯\s*([^，,。！!\s][^，,。！!]*?)\s*了[。！!]?$/;
