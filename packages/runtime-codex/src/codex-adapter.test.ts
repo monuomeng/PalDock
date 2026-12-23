@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RuntimeApprovalDecision, RuntimeEvent, RuntimeRun } from '@paldock/contracts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CodexAdapter } from './codex-adapter.js';
+import { CodexAdapter, type CodexAdapterOptions } from './codex-adapter.js';
 import { approvalResponse, commandResult, errorKindOfTurn, finalTurnEvent, itemActivityKind, toApprovalRequest, toTurnCheck } from './event-mapping.js';
 import { MOCK_APP_SERVER_PATH } from './mock-path.js';
 
@@ -22,13 +22,14 @@ afterEach(async () => {
   rmSync(cwd, { recursive: true, force: true });
 });
 
-const adapter = (extraEnv: Record<string, string> = {}) =>
+const adapter = (extraEnv: Record<string, string> = {}, options: CodexAdapterOptions = {}) =>
   new CodexAdapter({
     configuredPath: MOCK_APP_SERVER_PATH,
     extraEnv: { MOCK_CODEX_HOME: home, ...extraEnv },
     cancelWaitMs: 2_000,
     interruptWaitMs: 2_000,
     requestTimeoutMs: 10_000,
+    ...options,
   });
 
 /** 启动一次 Run，收集事件直到出现终态事件；onEvent 可在途中响应（例如批准审批）。 */
@@ -60,6 +61,43 @@ const ofType = <T extends RuntimeEvent['type']>(events: RuntimeEvent[], type: T)
   events.filter((e): e is Extract<RuntimeEvent, { type: T }> => e.type === type);
 
 describe('Codex 适配器（模拟 app-server）', () => {
+  it('一行很大的输出（独立审查第 18 条）：2 MB 的照样收完；超过上限报失败、写明原因，进程也结束', async () => {
+    const ok = await runToEnd('[mock:big-line bytes=2000000]');
+    await ok.finished;
+    expect(ok.events.at(-1)).toMatchObject({ type: 'completed' });
+    const over = await runToEnd('[mock:big-line bytes=2000000]', { codex: adapter({}, { maxFrameBytes: 1024 * 1024 }) });
+    await over.finished;
+    expect(over.events.at(-1)).toMatchObject({ type: 'failed', message: '执行器一次输出的内容太大（一行超过 1 MB），PalDock 收不下，这一轮已停下' });
+    await over.run.dispose();
+    expect(() => process.kill(over.run.pid!, 0)).toThrow();
+    // 只有一个终态，进程退出后不再补一条断线
+    expect(over.events.filter((e) => ['completed', 'failed', 'interrupted', 'disconnected'].includes(e.type))).toHaveLength(1);
+  });
+
+  it('续用时返回的会话历史很大（独立审查第 18 条）：2 MB 照样续上；超过上限按启动失败拒绝、写明原因，不报终态', async () => {
+    const first = await runToEnd('做一点改动');
+    await first.finished;
+    const resumeThreadId = ofType(first.events, 'thread')[0]!.threadId;
+    const history = { MOCK_CODEX_HISTORY_BYTES: '2000000' };
+    const ok = await runToEnd('接着做', { codex: adapter(history), resumeThreadId });
+    await ok.finished;
+    expect(ofType(ok.events, 'thread')[0]!.threadId).toBe(resumeThreadId);
+    expect(ok.events.at(-1)).toMatchObject({ type: 'completed' });
+    const events: RuntimeEvent[] = [];
+    const over = adapter(history, { maxFrameBytes: 1024 * 1024 }).start({ runId: 'run_1', cwd, prompt: '接着做', resumeThreadId }, (e) => events.push(e));
+    await expect(over).rejects.toThrow('一行超过 1 MB');
+    expect(events).toEqual([]);
+  });
+
+  it('改名的改动（独立审查第 19 条）：审批请求里改名前后两头的路径都在，目标在工作目录外也看得到', async () => {
+    writeFileSync(join(cwd, 'a.txt'), 'x\n');
+    const { events, finished } = await runToEnd('[mock:file-move]', { approve: 'deny' });
+    await finished;
+    const { request } = ofType(events, 'approval_request')[0]!;
+    expect(request.paths).toEqual([join(cwd, 'a.txt'), expect.stringMatching(/moved-fc_/)]);
+    expect(request.paths![1]!.startsWith(cwd)).toBe(false);
+  });
+
   it('这一轮结束后、结束进程树之前调 beforeExit（AU-14）：调的时候执行器进程还在，返回后才结束', async () => {
     const alive = (pid: number) => {
       try {

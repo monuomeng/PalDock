@@ -201,7 +201,7 @@ export class RecoveryService {
       store.transaction(() => [...store.tasks.transitionSubtask(subtask.id, subtask.version, 'queued').events, ...settleTask(store, subtask.taskId)]),
     );
     const prompt = resume ? (resumeWith ?? resumePrompt(subtask.goal)) : this.deps.scheduler.promptFor(store.tasks.getSubtask(subtask.id)!);
-    this.deps.supervisor.enqueue(subtask.id, { prompt, ...(resume ?? {}), origin: 'restart' });
+    this.deps.supervisor.enqueue(subtask.id, { prompt, ...(resume ?? {}), ...(resumeWith ? { continues: true } : {}), origin: 'restart' });
     this.record('queued', subtask.id, outcome);
   }
 

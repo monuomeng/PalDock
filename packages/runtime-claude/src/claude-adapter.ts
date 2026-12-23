@@ -18,7 +18,7 @@ import type {
   TurnCheck,
 } from '@paldock/contracts';
 import { RuntimeError, runtimeErrorKind, type RuntimeErrorKind } from '@paldock/contracts';
-import { killProcessTree, readFrames, writeFrame } from '@paldock/platform';
+import { type FrameError, MAX_RUNTIME_FRAME_BYTES, killProcessTree, readFrames, runtimeFrameTooLarge, writeFrame } from '@paldock/platform';
 import { questionResponse, questionsOf } from './ask-user.js';
 import { claudeLoggedIn, claudeVersion, commandEnv, meetsMinimum, MIN_CLAUDE_VERSION, resolveClaudeCommand, type ClaudeCommand } from './discover.js';
 import { isReasoning, permissionResponse, resultEvent, textOfUser, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, usageOf, type ClaudeMessage } from './event-mapping.js';
@@ -42,6 +42,8 @@ export interface ClaudeAdapterOptions {
   extraEnv?: Record<string, string>;
   /** 第一个 result 到达时还有没处理到的插话：最多再等下一个 result 多久（AU-09），到了就结束、插话记送达未知。 */
   steerGraceMs?: number;
+  /** CLI 输出一行的上限，超过就结束这一轮并报失败；缺省 MAX_RUNTIME_FRAME_BYTES（测试里调小）。 */
+  maxFrameBytes?: number;
 }
 
 /** 越界写入（写文件工具、Shell）全部经宿主审批；Shell 获批后能写到哪里不受限制，见 P3-00 实测记录。 */
@@ -90,7 +92,7 @@ export class ClaudeAdapter implements RuntimeAdapter {
     this.configuredPath = configuredPath;
     this.configDir = configDir ?? join(homedir(), '.claude');
     const extraEnv = { ...options.extraEnv, ...(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}) };
-    this.options = { interruptWaitMs: 10_000, requestTimeoutMs: 60_000, steerGraceMs: CLAUDE_STEER_GRACE_MS, ...options, extraEnv };
+    this.options = { interruptWaitMs: 10_000, requestTimeoutMs: 60_000, steerGraceMs: CLAUDE_STEER_GRACE_MS, maxFrameBytes: MAX_RUNTIME_FRAME_BYTES, ...options, extraEnv };
   }
 
   async discover(): Promise<RuntimeDiscovery> {
@@ -221,10 +223,11 @@ class ClaudeRun implements RuntimeRun {
     this.child = child;
     const initialized = new Promise<void>((resolve, reject) => (this.init = { resolve, reject }));
     const timer = setTimeout(() => this.failStart(`等待 Claude Code 启动超时（${this.options.requestTimeoutMs} ms）`, 'timeout'), this.options.requestTimeoutMs);
-    // 非 JSON 行跳过；单行超限说明输出失控，结束进程
-    readFrames(child.stdout, (frame) => this.onMessage(frame as ClaudeMessage), (error) => {
-      if (error.kind === 'too_large') void this.dispose();
-    });
+    // 非 JSON 行跳过；单行超限说明输出失控，这一轮报失败并结束进程
+    const onError = (error: FrameError) => {
+      if (error.kind === 'too_large') this.onTooLarge();
+    };
+    readFrames(child.stdout, (frame) => this.onMessage(frame as ClaudeMessage), onError, this.options.maxFrameBytes);
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => (this.stderrTail = (this.stderrTail + chunk).slice(-STDERR_TAIL)));
     child.stdin.on('error', () => {});
@@ -451,6 +454,15 @@ class ClaudeRun implements RuntimeRun {
     const text = tail ? `${message}：${tail}` : message;
     this.init?.reject(new RuntimeError(text, kind === 'other' ? runtimeErrorKind(text) : kind));
     this.init = undefined;
+  }
+
+  /** 一行超过上限：还没拿到会话按启动失败拒绝；压着一个 result 时这一轮本身已经完成；其余报失败，不能没有终态。 */
+  private onTooLarge(): void {
+    if (this.finished || this.disposing) return;
+    const message = runtimeFrameTooLarge(this.options.maxFrameBytes);
+    if (!this.threadId) return this.failStart(message);
+    if (this.held) clearTimeout(this.held.timer);
+    this.endTurn(this.held?.event ?? { type: 'failed', message, kind: 'other' });
   }
 
   private onExit(reason: string): void {

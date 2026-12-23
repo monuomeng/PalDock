@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { RuntimeApprovalDecision, RuntimeEvent, RuntimeRun } from '@paldock/contracts';
 import { MAPPING_COMMANDS, mappingPrompt } from '@paldock/platform';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ClaudeAdapter } from './claude-adapter.js';
+import { ClaudeAdapter, type ClaudeAdapterOptions } from './claude-adapter.js';
 import { isReasoning, permissionResponse, resultEvent, toApprovalRequest, toolActivityKind, toolStarts, turnCheckFromTranscript } from './event-mapping.js';
 import { MOCK_CLAUDE_PATH } from './mock-path.js';
 
@@ -23,8 +23,8 @@ afterEach(async () => {
   rmSync(cwd, { recursive: true, force: true });
 });
 
-const adapter = (extraEnv: Record<string, string> = {}) =>
-  new ClaudeAdapter({ configuredPath: MOCK_CLAUDE_PATH, configDir: home, extraEnv, interruptWaitMs: 2_000, requestTimeoutMs: 10_000 });
+const adapter = (extraEnv: Record<string, string> = {}, options: ClaudeAdapterOptions = {}) =>
+  new ClaudeAdapter({ configuredPath: MOCK_CLAUDE_PATH, configDir: home, extraEnv, interruptWaitMs: 2_000, requestTimeoutMs: 10_000, ...options });
 
 /** 启动一次 Run，收集事件直到出现终态事件；approve 给出时自动回复每个审批。 */
 async function runToEnd(prompt: string, options: { claude?: ClaudeAdapter; resumeThreadId?: string; model?: string; disallowedTools?: string[]; approve?: RuntimeApprovalDecision; beforeExit?: (handle: Promise<RuntimeRun>) => Promise<void> } = {}) {
@@ -56,6 +56,30 @@ const ids = (events: RuntimeEvent[]) => ({
 });
 
 describe('Claude 适配器（模拟 CLI）', () => {
+  it('一行很大的输出（独立审查第 18 条）：2 MB 的照样收完；超过上限报失败、写明原因，进程也结束', async () => {
+    const ok = await runToEnd('[mock:big-line bytes=2000000]');
+    await ok.finished;
+    expect(ok.events.at(-1)).toMatchObject({ type: 'completed' });
+    const over = await runToEnd('[mock:big-line bytes=2000000]', { claude: adapter({}, { maxFrameBytes: 1024 * 1024 }) });
+    await over.finished;
+    expect(over.events.at(-1)).toMatchObject({ type: 'failed', message: '执行器一次输出的内容太大（一行超过 1 MB），PalDock 收不下，这一轮已停下' });
+    await over.run.dispose();
+    expect(() => process.kill(over.run.pid!, 0)).toThrow();
+    // 只有一个终态，进程退出后不再补一条断线
+    expect(over.events.filter((e) => ['completed', 'failed', 'interrupted', 'disconnected'].includes(e.type))).toHaveLength(1);
+  });
+
+  it('换成空的、写空文件也是写入证据（独立审查第 23 条）：删掉一段的 Edit / MultiEdit、内容为空的 Write', () => {
+    const writes = (tool: string, input: Record<string, unknown>) => toApprovalRequest(tool, { file_path: join(cwd, 'a.ts'), ...input }, 'id', cwd).writes?.map((w) => [w.kind, w.detail]);
+    const removed = [['replace', JSON.stringify({ old: 'x', new: '' })]];
+    expect(writes('Edit', { old_string: 'x', new_string: '' })).toEqual(removed);
+    expect(writes('MultiEdit', { edits: [{ old_string: 'x', new_string: '' }] })).toEqual(removed);
+    expect(writes('Write', { content: '' })).toEqual([['content', '']]);
+    // 没有这一项的认不出内容，照旧不记
+    expect(writes('Edit', { old_string: 'x' }) ?? []).toEqual([]);
+    expect(writes('Write', {}) ?? []).toEqual([]);
+  });
+
   it('这一轮结束后、结束进程树之前调 beforeExit（AU-14）：调的时候执行器进程还在，返回后才结束', async () => {
     const alive = (pid: number) => {
       try {

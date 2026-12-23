@@ -136,6 +136,7 @@ async function setup(options: { maxRunsPerTask?: number; maxTurns?: number } = {
     publish,
     publishEphemeral: () => {},
     log,
+    fullPrompt: (subtask) => scheduler.promptFor(subtask),
     limits: options.maxRunsPerTask ? { maxRunsPerTask: options.maxRunsPerTask } : {},
     ...(options.maxTurns ? { roleSessionLimits: { roleSessionMaxTurns: options.maxTurns, roleSessionMaxTokens: 1e12 } } : {}),
   });
@@ -546,6 +547,68 @@ describe('角色会话复用', () => {
     expect(sessions().map((s) => s.status)).toEqual(['retired', 'idle']);
     expect(store.db.all(`SELECT seq FROM events WHERE type = 'run.notice' AND json_extract(payload, '$.code') = 'resume_failed'`)).toHaveLength(1);
     logs.length = 0; // 「续不上」的日志是预期的
+  });
+});
+
+describe('独立审查 6add282 第 20、21 条', () => {
+  const correct = (run: FakeRun) => supervisor.correct(store.runs.getRun(run.request.runId)!.subtaskId, run.request.runId);
+  const nth = (n: number) => until(() => runtime.runs[n], (r) => r !== undefined, `第 ${n + 1} 轮`).then((r) => r!);
+  const begun = (run: FakeRun) => until(() => store.runs.getRun(run.request.runId)?.status, (s) => s === 'running', '在跑');
+
+  it('第 20 条：打断并纠偏时原会话还在，照旧只发那句短的；续不上换了新会话，先给整份节点提示词、再说接着做什么，快照里也是', async () => {
+    await setup();
+    await runPlan([{ key: 'x1', role: 'developer' }]);
+    const x1 = await started('x1');
+    await begun(x1);
+    correct(x1);
+    const resumed = await nth(1);
+    expect(resumed.request.resumeThreadId).toBe(x1.threadId);
+    expect(resumed.request.prompt).toContain('用户打断了你上一轮');
+    expect(resumed.request.prompt).not.toContain('做 x1');
+    await begun(resumed);
+    runtime.broken.add(x1.threadId);
+    correct(resumed);
+    const fresh = await nth(2);
+    expect(fresh.request.resumeThreadId).toBeUndefined();
+    const { prompt } = fresh.request;
+    expect(prompt).toContain('你负责的子任务：x1');
+    expect(prompt).toContain('做 x1');
+    expect(prompt.indexOf('做 x1')).toBeLessThan(prompt.indexOf('用户打断了你上一轮'));
+    expect(prompt).toContain('不要从头重做');
+    expect(store.launches.get(fresh.request.runId)!.segments.find((x) => x.kind === 'task')!.body).toContain('做 x1');
+    fresh.succeed();
+    await idle();
+    logs.length = 0; // 「续不上」的日志是预期的
+  });
+
+  it('第 21 条：执行器起来的途中切了分支：起来以后马上中断并结束，项目已暂停、这一轮没有在跑', async () => {
+    await setup();
+    const repo = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setWorkspaceMode(repo.id, repo.version, 'current');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const calls: string[] = [];
+    const start = runtime.start.bind(runtime);
+    let entered = false;
+    runtime.start = async (request, onEvent) => {
+      entered = true;
+      await gate;
+      const handle = await start(request, onEvent);
+      return { ...handle, cancel: async () => (calls.push('cancel'), handle.cancel()), dispose: async () => void calls.push('dispose') };
+    };
+    await runPlan([{ key: 'x1', role: 'developer' }]);
+    await until(() => entered, (x) => x, '执行器在启动');
+    git(repo.rootPath, 'checkout', '-q', '-b', 'other');
+    await until(() => store.tasks.getWorkspace(workspaceId)!.pausedReason, (r) => !!r, '项目暂停');
+    release();
+    const run = await nth(0);
+    await until(() => store.runs.getRun(run.request.runId)?.status, (s) => s === 'interrupted', '这一轮停下');
+    expect(run.ended).toBe(true);
+    await until(() => calls.includes('dispose'), (x) => x, '进程结束');
+    expect(calls[0]).toBe('cancel');
+    const subtask = store.tasks.getSubtask(store.runs.getRun(run.request.runId)!.subtaskId)!;
+    expect([subtask.status, subtask.statusReason]).toEqual(['blocked', '分支变了，已暂停']);
+    logs.length = 0; // 分支变化的日志是预期的
   });
 });
 

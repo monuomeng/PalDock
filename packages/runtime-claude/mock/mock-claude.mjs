@@ -7,6 +7,7 @@
 //
 // 行为由提示词里的指令决定：
 //   [mock:file-approval]   请求 Write 审批，批准才写 approved.txt
+//   [mock:big-line bytes=N] 一条工具结果里带 N 字节的图片（一行就有这么大）
 //   [mock:command]         请求 Bash 审批（pnpm install），批准才写 installed.txt；[mock:command-fail] 时报退出码 1
 //     加 [mock:run]：请求的是提示词里「运行这条命令：`…`」反引号中的那条，批准后在 cwd 里真的跑（shell），
 //                    按真实退出码报工具结果（AU-08 映射核对）；再加 [mock:command-unflagged]：非零退出也不置 is_error（只在内容里写 Exit code）
@@ -194,6 +195,8 @@ async function runTurn(text, cwd) {
   state.steerMode = steerModeOf(text);
   if (state.steerMode) for (let i = 0; i < 25; i++) delta(`${i} `), await sleep(40);
   if (text.includes('[mock:crash]')) process.exit(1);
+  const big = /\[mock:big-line bytes=(\d+)\]/.exec(text);
+  if (big) toolResult('toolu_big', [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(Number(big[1])) } }], false);
   if (text.includes('[mock:slow]') || text.includes('[mock:ignore-interrupt]')) {
     for (let i = 0; i < 100; i++) {
       if (state.interrupted && !text.includes('[mock:ignore-interrupt]')) {

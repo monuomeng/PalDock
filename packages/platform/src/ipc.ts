@@ -53,6 +53,15 @@ export class FrameError extends Error {
 }
 
 /**
+ * 执行器 stdout 一行的上限。执行器的一行里有整份工具输出、整段会话历史（Codex 的 thread/resume），比本机 IPC 的帧大得多，
+ * 不共用 MAX_FRAME_BYTES；到了这个数说明输出失控，再收下去会占满内存。
+ */
+export const MAX_RUNTIME_FRAME_BYTES = 64 * 1024 * 1024;
+
+/** 超过上限时写进这一轮的失败原因。 */
+export const runtimeFrameTooLarge = (maxBytes: number): string => `执行器一次输出的内容太大（一行超过 ${Math.round(maxBytes / 1024 / 1024)} MB），PalDock 收不下，这一轮已停下`;
+
+/**
  * 按行分隔的 JSON 帧，用于本机 IPC 和执行器的 stdio JSON-RPC；帧结构由 contracts 中的 schema 校验。
  * 无法解析的行报 `parse` 后跳过、继续处理后续行；缓冲超过上限报 `too_large` 并丢弃缓冲。
  * 是否断开由调用方决定：本机 IPC 两种都断开，执行器 stdout 只在超限时结束进程。
@@ -63,13 +72,16 @@ export function readFrames(
   onError: (error: FrameError) => void,
   maxBytes = MAX_FRAME_BYTES,
 ): void {
-  let pending = '';
+  // 没收完的那一行按块攒着，收到换行才拼：大的一行分成上千块到，每块都拼一次、从头找一次换行是平方级的
+  let pending: string[] = [];
+  let pendingBytes = 0;
   input.setEncoding('utf8');
   input.on('data', (chunk: string) => {
-    const text = pending + chunk;
     let start = 0;
-    for (let newline = text.indexOf('\n'); newline >= 0; newline = text.indexOf('\n', start)) {
-      const line = text.slice(start, newline);
+    for (let newline = chunk.indexOf('\n'); newline >= 0; newline = chunk.indexOf('\n', start)) {
+      const line = pending.join('') + chunk.slice(start, newline);
+      pending = [];
+      pendingBytes = 0;
       start = newline + 1;
       if (line.length === 0) continue;
       let frame: unknown;
@@ -81,10 +93,13 @@ export function readFrames(
       }
       onFrame(frame);
     }
-    pending = text.slice(start);
-    // UTF-8 每个 UTF-16 码元最多 3 字节：先用字符数粗判，超过才精确计算
-    if (pending.length * 3 > maxBytes && Buffer.byteLength(pending) > maxBytes) {
-      pending = '';
+    if (start === chunk.length) return;
+    const rest = chunk.slice(start);
+    pending.push(rest);
+    pendingBytes += Buffer.byteLength(rest);
+    if (pendingBytes > maxBytes) {
+      pending = [];
+      pendingBytes = 0;
       onError(new FrameError('too_large'));
     }
   });

@@ -8,6 +8,8 @@
 // 行为由提示词里的指令决定（可组合）：
 //   [mock:file-approval]   先请求文件改动审批（worktree 内的 approved.txt），批准才写
 //   [mock:file-outside]    请求改 worktree 外的文件（会走审批），批准才写
+//   [mock:file-move]       请求把 a.txt 改名到 worktree 外（change 的 path 在里面，目标在 kind.move_path），批准才改
+//   [mock:big-line bytes=N] 一条命令的完成通知里带 N 字节的输出（一行就有这么大）
 //   [mock:command]         请求命令审批（pnpm install），批准才写 installed.txt；[mock:command-fail] 时退出码 1
 //     加 [mock:run]：请求的是提示词里「运行这条命令：`…`」反引号中的那条，批准后在 cwd 里真的跑（shell），按真实退出码报（AU-08 映射核对）
 //   [mock:permissions]     请求权限扩展（联网）
@@ -44,7 +46,7 @@
 // MOCK_CODEX_STEER_ERROR_ONCE：只有第一次 turn/steer 报这个错误码（还在跑时重发一次的用例）；MOCK_CODEX_STEER_LOG：每次 turn/steer 记一行回合号。
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { evalTurn, isEvalTurn, withMcpServer } from '../../../scripts/ux/d-eval-mock.mjs';
 
@@ -204,6 +206,17 @@ async function runTurn(thread, turn, text) {
     if (result?.decision === 'accept') writeFileSync(path, 'approved\n');
     await say(result?.decision === 'accept' ? '已写入 approved.txt。' : '审批被拒绝，未写入。');
   }
+  if (text.includes('[mock:file-move]')) {
+    const itemId = `fc_${randomUUID()}`;
+    const [from, to] = [join(thread.cwd, 'a.txt'), join(thread.cwd, '..', `moved-${itemId}.txt`)];
+    notify('item/started', { ...base, item: { type: 'fileChange', id: itemId, changes: [{ path: from, kind: { type: 'update', move_path: to }, diff: '' }], status: 'inProgress' } });
+    const { response } = serverRequest('item/fileChange/requestApproval', { ...base, itemId, startedAtMs: Date.now(), reason: null });
+    const { result } = await response;
+    if (result?.decision === 'accept') renameSync(from, to);
+    await say(result?.decision === 'accept' ? '已改名。' : '审批被拒绝，未改名。');
+  }
+  const big = /\[mock:big-line bytes=(\d+)\]/.exec(text);
+  if (big) notify('item/completed', { ...base, item: { type: 'commandExecution', id: 'big', command: 'cat big.log', cwd: thread.cwd, status: 'completed', exitCode: 0, aggregatedOutput: 'x'.repeat(Number(big[1])) } });
   if (text.includes('[mock:command]')) {
     const requested = text.includes('[mock:run]') ? /运行这条命令：`([^`]+)`/.exec(text)?.[1] : undefined;
     const command = requested ?? 'pnpm install';
@@ -388,7 +401,10 @@ const handlers = {
     if (!thread) throw Object.assign(new Error(`thread not found: ${threadId}`), { code: -32600 });
     // 续做时宿主重新注入 MCP 服务器（令牌是这一次 Run 的）
     if (cwd || model || config) saveThread({ ...thread, ...(cwd ? { cwd } : {}), ...(model ? { model } : {}), ...(config?.mcp_servers ? { mcp: config.mcp_servers } : {}) });
-    return { thread: { id: thread.id, turns: thread.turns }, model: model ?? thread.model ?? 'gpt-mock' };
+    // MOCK_CODEX_HISTORY_BYTES：续用时返回的会话历史里垫这么多字节（thread/resume 把整段历史放在一行里返回）
+    const padding = Number(process.env.MOCK_CODEX_HISTORY_BYTES ?? 0);
+    const turns = padding ? [{ id: 'turn_padding', status: 'completed', items: [{ type: 'agentMessage', id: 'pad', text: 'x'.repeat(padding) }] }, ...thread.turns] : thread.turns;
+    return { thread: { id: thread.id, turns }, model: model ?? thread.model ?? 'gpt-mock' };
   },
   'thread/archive': ({ threadId }) => {
     const thread = loadThread(threadId);

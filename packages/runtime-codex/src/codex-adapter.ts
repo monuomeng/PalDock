@@ -11,6 +11,7 @@ import type {
   SteerAck,
   TurnCheck,
 } from '@paldock/contracts';
+import { MAX_RUNTIME_FRAME_BYTES } from '@paldock/platform';
 import { codexLoggedIn, codexVersion, commandEnv, meetsMinimum, MIN_CODEX_VERSION, resolveCodexCommand } from './discover.js';
 import { JsonRpcStdioClient, RpcError, type RpcHandlers } from './json-rpc.js';
 import { approvalResponse, CodexUsageMeter, commandResult, finalTurnEvent, isReasoningDelta, itemActivityKind, toApprovalRequest, toTurnCheck, type CodexTurn } from './event-mapping.js';
@@ -28,6 +29,8 @@ export interface CodexAdapterOptions {
   modelListTimeoutMs?: number;
   /** 额外的环境变量（例如测试用的 MOCK_CODEX_HOME），仍在白名单之上合并。 */
   extraEnv?: Record<string, string>;
+  /** app-server 输出一行的上限，超过就结束这一轮并报失败；缺省 MAX_RUNTIME_FRAME_BYTES（测试里调小）。 */
+  maxFrameBytes?: number;
 }
 
 const CAPABILITIES = {
@@ -54,7 +57,7 @@ export class CodexAdapter implements RuntimeAdapter {
 
   constructor({ configuredPath, ...options }: CodexAdapterOptions = {}) {
     this.configuredPath = configuredPath;
-    this.options = { cancelWaitMs: 10_000, interruptWaitMs: 10_000, requestTimeoutMs: 60_000, modelListTimeoutMs: 20_000, extraEnv: {}, ...options };
+    this.options = { cancelWaitMs: 10_000, interruptWaitMs: 10_000, requestTimeoutMs: 60_000, modelListTimeoutMs: 20_000, extraEnv: {}, maxFrameBytes: MAX_RUNTIME_FRAME_BYTES, ...options };
   }
 
   /** 登录状态：只在「测试连接」时查（AgentService.testConnection），翻页、加载设置、开工前都不跑。 */
@@ -147,7 +150,7 @@ export class CodexAdapter implements RuntimeAdapter {
     if (!cmd) throw new Error('没找到 Codex');
     const env = commandEnv(cmd, this.options.extraEnv);
     const args = [...cmd.prefixArgs, 'app-server', ...disabled.flatMap((f) => ['--disable', f]), '--listen', 'stdio://'];
-    const rpc = new JsonRpcStdioClient(cmd.command, args, handlers, env);
+    const rpc = new JsonRpcStdioClient(cmd.command, args, handlers, env, this.options.maxFrameBytes);
     let stderr = '';
     const onStderr = (chunk: Buffer) => (stderr = (stderr + chunk.toString('utf8')).slice(-STDERR_TAIL));
     rpc.stderr.on('data', onStderr);
@@ -195,12 +198,14 @@ class CodexRun implements RuntimeRun {
   private threadId: string | undefined;
   private turnId: string | undefined;
   private started = false;
+  /** turn/start 已经返回：之后出的事由事件上报，之前的由 start() 拒绝。 */
+  private launched = false;
   private beforeExit: (() => Promise<void>) | undefined;
   private finished = false;
   private disposing = false;
   private lastAgentMessage: string | null = null;
   private readonly usage = new CodexUsageMeter();
-  /** fileChange 条目的路径（审批请求本身不带路径，要从 item/started 里取）。 */
+  /** fileChange 条目的路径，改名的两头都算（审批请求本身不带路径，要从 item/started 里取）。 */
   private readonly fileChanges = new Map<string, string[]>();
   /** 执行器请求 ID → 回复函数。 */
   private readonly approvals = new Map<string, (decision: RuntimeApprovalDecision) => void>();
@@ -250,6 +255,7 @@ class CodexRun implements RuntimeRun {
         timeout,
       );
       this.adoptTurn(turn.id);
+      this.launched = true;
       const early = this.earlyCompletions.get(turn.id);
       if (early) this.complete(early);
     } catch (error) {
@@ -267,6 +273,7 @@ class CodexRun implements RuntimeRun {
       onNotification: (method, params) => this.onNotification(method, params),
       onServerRequest: (method, params, id) => this.onServerRequest(method, params, String(id)),
       onExit: () => this.onExit(),
+      onTooLarge: (message) => this.onTooLarge(message),
     };
     try {
       return await this.open(handlers, disabled);
@@ -392,7 +399,7 @@ class CodexRun implements RuntimeRun {
         const kind = itemActivityKind(item);
         if (kind) this.emit({ type: 'tool_activity', phase: method === 'item/started' ? 'start' : 'end', kind });
         if (method === 'item/completed' && item.type === 'commandExecution') return this.onCommandDone(item.id, item.status, item.exitCode);
-        if (item.type === 'fileChange' && item.changes) this.fileChanges.set(item.id, item.changes.map((c) => c.path));
+        if (item.type === 'fileChange' && item.changes) this.fileChanges.set(item.id, item.changes.flatMap((c) => (c.kind?.move_path ? [c.path, c.kind.move_path] : [c.path])));
         // 写完的文件改动：补丁作为写入证据（提交时据此决定哪些改动块默认勾选）
         if (method === 'item/completed' && item.type === 'fileChange' && item.status === 'completed' && item.changes?.length) {
           this.emit({ type: 'file_written', writes: codexWrites(item.changes) });
@@ -424,7 +431,11 @@ class CodexRun implements RuntimeRun {
   }
 
   private complete(turn: CodexTurn): void {
-    this.finish(finalTurnEvent(turn, this.lastAgentMessage, this.usage.usage()));
+    this.end(finalTurnEvent(turn, this.lastAgentMessage, this.usage.usage()));
+  }
+
+  private end(event: RuntimeEvent): void {
+    this.finish(event);
     // 结束进程树之前让宿主记下还活着、将随之被结束的进程（AU-14）
     void (this.beforeExit?.() ?? Promise.resolve()).catch(() => {}).finally(() => void this.dispose());
   }
@@ -451,6 +462,13 @@ class CodexRun implements RuntimeRun {
       this.approvals.set(nativeRequestId, (decision) => resolve(approvalResponse(request.kind, decision, params)));
       this.emit({ type: 'approval_request', request });
     });
+  }
+
+  /** 一行超过上限：这一轮报失败，不能没有终态；turn/start 返回之前的由 start() 拒绝（例如续用时会话历史太大，宿主据此换新会话）。 */
+  private onTooLarge(message: string): void {
+    if (this.disposing || this.finished || !this.launched) return;
+    const usage = this.usage.usage();
+    this.end({ type: 'failed', message, kind: 'other', ...(usage ? { usage } : {}) });
   }
 
   private onExit(): void {

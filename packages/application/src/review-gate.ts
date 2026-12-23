@@ -279,7 +279,7 @@ export class ReviewGate {
     store.audit.append(`run:${run.id}`, 'handoff.nudge', subtask.id, 'sent');
     this.recordDecision(task, subtask, 'review_rework', NUDGE_NOTE);
     this.deps.publish(store.transaction(() => [...store.tasks.transitionSubtask(subtask.id, subtask.version, 'queued', NUDGE_NOTE).events, ...settleTask(store, subtask.taskId)]));
-    this.deps.supervisor.enqueue(subtask.id, { prompt: HANDOFF_NUDGE_PROMPT, threadId: run.nativeThreadId, resumesRunId: run.id, origin: 'gate' });
+    this.deps.supervisor.enqueue(subtask.id, { prompt: HANDOFF_NUDGE_PROMPT, threadId: run.nativeThreadId, continues: true, resumesRunId: run.id, origin: 'gate' });
     return true;
   }
 

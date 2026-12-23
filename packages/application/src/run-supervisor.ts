@@ -113,7 +113,7 @@ function redactRequest(request: RuntimeApprovalRequest): RuntimeApprovalRequest 
 import { operationOf, riskOf } from './risk.js';
 import type { McpGateway } from './mcp-gateway.js';
 import { MEMORY_LATE, MEMORY_WAIT_MS, type MemoryService } from './memory-service.js';
-import { CORRECTION_PROMPT, HOSTED_HINT, roleTurnPrompt, workBrief } from './prompts.js';
+import { CORRECTION_PROMPT, continuedPrompt, HOSTED_HINT, roleTurnPrompt, workBrief } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
 import { RoleSessionPool, type RoleSessionLease } from './role-sessions.js';
 import { nodeOf } from './task-graph-scheduler.js';
@@ -243,7 +243,7 @@ export interface SupervisorDeps {
   onReplyFinished?: (runId: string, finalMessage: string | null) => void;
   /** 这一步的 Run 让出来了（收尾做完、不在跑了）：投递服务把这一步排着的 @ 再走一次。 */
   onRunReleased?: (subtaskId: string) => void;
-  /** 这一步从头开工的整份提示词（调度器的 promptFor）：打断时还没有原生会话、续不上时用；缺省时只有纠偏说明（测试）。 */
+  /** 这一步从头开工的整份提示词（调度器的 promptFor）：打断时还没有原生会话、续不上换了新会话时用；缺省时只有纠偏说明（测试）。 */
   fullPrompt?: (subtask: SubtaskRecord) => string;
 }
 
@@ -263,6 +263,8 @@ export interface RunPlan {
   /** 角色说明：只在新建原生会话时发（见 RunStartRequest.instructions）。 */
   instructions?: string;
   threadId?: string;
+  /** 提示词只写了接着做什么，这一步的目标在 threadId 那个会话里：实际用的不是那个会话时，宿主在前面补上整份节点提示词。 */
+  continues?: boolean;
   resumesRunId?: string;
   /**
    * 审阅 Run：在给定的审阅会话里以审阅角色运行，不改子任务状态（子任务停在 review），不收集证据；
@@ -802,7 +804,7 @@ export class RunSupervisor {
     }
     this.publish(store.transaction(() => [...store.tasks.requeueSubtask(subtask.id, subtask.version, CORRECTED).events, ...settleTask(store, subtask.taskId)]));
     // 没有原生会话（执行器还在启动时就被打断）：新会话不知道这一步要做什么，用整份节点提示词（和重启时没有会话一样），纠偏那句照旧由投递带在开头
-    const resume = run.nativeThreadId ? { prompt: CORRECTION_PROMPT, threadId: run.nativeThreadId } : { prompt: this.deps.fullPrompt?.(subtask) ?? CORRECTION_PROMPT };
+    const resume = run.nativeThreadId ? { prompt: CORRECTION_PROMPT, threadId: run.nativeThreadId, continues: true } : { prompt: this.deps.fullPrompt?.(subtask) ?? CORRECTION_PROMPT };
     this.enqueue(subtask.id, { ...resume, resumesRunId: run.id, origin: 'you' });
   }
 
@@ -1046,6 +1048,8 @@ export class RunSupervisor {
       await this.watchReadonly(live);
       // 启动中叫停（P4-12 三个停止时点之一）：执行器还没起就不起了，免得起来再杀
       if (live.cancelRequested) return this.finish(live, 'cancelled', 'cancelled', CANCELLED);
+      // 启动中切了分支：项目已经暂停，执行器不起了
+      if (this.branchMoved(live)) return this.finishInterrupted(live, REASON.interrupted);
       live.handle = await this.startRuntime(runtime, live, plan);
       if (live.handle.pid) {
         store.runs.setPid(live.run.id, live.handle.pid);
@@ -1069,6 +1073,8 @@ export class RunSupervisor {
     // 启动期间这次 Run 已经收尾（例如叫停后启动失败之外的收尾路径）：起来的执行器直接结束，不留孤儿进程
     if (this.live.get(live.subtask.id) !== live) return live.handle.dispose();
     if (live.cancelRequested) await this.interrupt(live);
+    // 执行器起来的途中切了分支：那时还没有句柄可以中断，现在补上，不能项目暂停了这一轮还在跑
+    else if (live.guard?.tripped) this.halt(live);
   }
 
   /**
@@ -1102,9 +1108,10 @@ export class RunSupervisor {
     const brief = await this.grantBrief(live);
     const background = await this.memoryBackground(live);
     // 项目背景在任务包前面（成员那一轮；没有记忆时提示词和原来逐字节一样）
-    const packet = background && 'text' in background ? `${background.text}\n\n${plan.prompt}` : plan.prompt;
+    const packetFor = (task: string) => (background && 'text' in background ? `${background.text}\n\n${task}` : task);
     const lease = live.lease;
     if (!lease) {
+      const packet = packetFor(plan.prompt);
       return start(
         { prompt: brief ? `${brief}\n\n${packet}` : packet, ...(plan.threadId ? { resumeThreadId: plan.threadId } : {}), ...(plan.instructions ? { instructions: plan.instructions } : {}) },
         { task: plan.prompt, background, brief, handoff: null, resumed: !!plan.threadId, wake: plan.wake },
@@ -1112,12 +1119,13 @@ export class RunSupervisor {
     }
     const turn = (fresh: boolean): [Parameters<typeof start>[0], SentParts] => {
       const handoff = fresh ? this.pool.inheritedSummary(live.lease!.session) : null;
+      const task = this.taskFor(live, plan, fresh ? null : live.lease!.session.nativeThreadId);
       return [
         {
-          prompt: roleTurnPrompt({ worktree: live.worktree!, packet, inheritedSummary: handoff, writeSummary: live.lease!.summaryTurn, ...(brief ? { brief } : {}) }),
+          prompt: roleTurnPrompt({ worktree: live.worktree!, packet: packetFor(task), inheritedSummary: handoff, writeSummary: live.lease!.summaryTurn, ...(brief ? { brief } : {}) }),
           ...(fresh ? { instructions: instructionsFor(store, live.task.workspaceId, live.role) } : { resumeThreadId: live.lease!.session.nativeThreadId! }),
         },
-        { task: plan.prompt, background, brief, handoff, resumed: !fresh, wake: plan.wake },
+        { task, background, brief, handoff, resumed: !fresh, wake: plan.wake },
       ];
     };
     if (!lease.session.nativeThreadId) return start(...turn(true));
@@ -1135,6 +1143,15 @@ export class RunSupervisor {
       live.run = store.runs.setRoleSession(live.run.id, live.lease.session.id, null);
       return start(...turn(true));
     }
+  }
+
+  /**
+   * 这一轮发的任务：提示词只写了「接着做」、而实际用的不是写它时的那个会话（续不上换了新会话，或者那个会话被别的步骤占着、
+   * 借到了另一个）时，前面补上整份节点提示词，不然助手不知道这一步要做什么。
+   */
+  private taskFor(live: LiveRun, plan: RunPlan, threadId: string | null): string {
+    const full = plan.continues && (!threadId || threadId !== plan.threadId) ? this.deps.fullPrompt?.(live.subtask) : undefined;
+    return full ? continuedPrompt(full, plan.prompt) : plan.prompt;
   }
 
   /**
@@ -1402,9 +1419,7 @@ export class RunSupervisor {
     this.publish(this.deps.store.tasks.setPaused(live.task.workspaceId, reason).events);
     this.publish([this.deps.store.runs.addNotice(live.run.id, 'branch_changed', reason)]);
     live.check.abort();
-    void live.handle?.cancel().catch(() => {});
-    // 中断不一定能让执行器马上停：稍后结束整棵进程树
-    setTimeout(() => void live.handle?.dispose().catch(() => {}), 2000).unref();
+    this.halt(live);
     // 这段时间变动的文件（含切换后已经写进去的，无法撤销）
     const start = live.snapshot?.startTree;
     // 记进进行中的收尾：退出时等它做完，免得在数据库关闭后写入
@@ -1416,6 +1431,12 @@ export class RunSupervisor {
         this.notifyBranch(live, reason, changed);
       })(),
     );
+  }
+
+  /** 中断这一轮；中断不一定能让执行器马上停，稍后结束整棵进程树。执行器还没起来时什么都不做，由 launch 补上。 */
+  private halt(live: LiveRun): void {
+    void live.handle?.cancel().catch(() => {});
+    setTimeout(() => void live.handle?.dispose().catch(() => {}), 2000).unref();
   }
 
   /** 在这个项目的主会话里留一条通知（桌面「待我处理」和对话里都看得到，没人看时按规则发到手机）。 */

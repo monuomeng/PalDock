@@ -423,7 +423,7 @@ export class MentionService {
     this.postDiffs(task);
     if (redo) {
       const thread = store.runs.latestRun(subtask.id)?.nativeThreadId;
-      this.deps.supervisor.enqueue(subtask.id, { prompt: redoPrompt(result.version, mention.body), ...(thread ? { threadId: thread } : {}) });
+      this.deps.supervisor.enqueue(subtask.id, { prompt: redoPrompt(result.version, mention.body), continues: true, ...(thread ? { threadId: thread } : {}) });
     }
     return result;
   }

@@ -19,4 +19,9 @@ describe('AskUserQuestion（2026-11-27 实测：原来被当成审批、问题�
     expect(questionResponse(input, qs, '都行，你定')).toMatchObject({ updatedInput: { answers: { '函数名用哪个？': '都行，你定' } } });
     expect(questionResponse(input, qs, null)).toMatchObject({ behavior: 'deny' });
   });
+
+  it('一次问了几个问题（独立审查第 29 条）：只回一个「1」说不清答的是哪个，原话交回，不替他把每个问题都选成第一项', () => {
+    const two = { questions: [{ question: '函数名？', options: [{ label: 'slugify' }] }, { question: '放哪里？', options: [{ label: 'src/' }, { label: 'lib/' }] }] };
+    expect(questionResponse(two, questionsOf(two), ' 1 ')).toMatchObject({ updatedInput: { answers: { '函数名？': '1', '放哪里？': '1' } } });
+  });
 });

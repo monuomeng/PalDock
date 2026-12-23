@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { PendingRequests, killProcessTree, readFrames, writeFrame } from '@paldock/platform';
+import { MAX_RUNTIME_FRAME_BYTES, PendingRequests, killProcessTree, readFrames, runtimeFrameTooLarge, writeFrame } from '@paldock/platform';
 import { RuntimeError } from '@paldock/contracts';
 
 type RequestId = number | string;
@@ -29,17 +29,19 @@ export interface RpcHandlers {
   /** 服务端请求（有 id），例如审批；返回值作为 result 回复。 */
   onServerRequest?: (method: string, params: unknown, id: RequestId) => Promise<unknown>;
   onExit?: (code: number | null) => void;
+  /** 一行超过上限：等着的请求已经按这个原因拒绝，进程随后结束。 */
+  onTooLarge?: (message: string) => void;
 }
 
 /**
- * 按行分隔的 JSON-RPC over stdio，与本机 IPC 共用帧读写（含单帧上限）。
+ * 按行分隔的 JSON-RPC over stdio，与本机 IPC 共用帧读写（单行上限另算，见 MAX_RUNTIME_FRAME_BYTES）。
  * Codex app-server 的消息不一定带 `jsonrpc: "2.0"`，这里收发两种都接受；参数以数组传给 spawn，不经过 shell。
  */
 export class JsonRpcStdioClient {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly pending = new PendingRequests();
 
-  constructor(command: string, args: readonly string[], private readonly handlers: RpcHandlers = {}, env?: NodeJS.ProcessEnv) {
+  constructor(command: string, args: readonly string[], private readonly handlers: RpcHandlers = {}, env?: NodeJS.ProcessEnv, maxFrameBytes = MAX_RUNTIME_FRAME_BYTES) {
     // posix 下 detached 让子进程成为进程组组长，便于整树结束
     this.child = spawn(command, args, {
       stdio: 'pipe',
@@ -48,9 +50,13 @@ export class JsonRpcStdioClient {
       env: env ?? process.env,
     });
     // 非 JSON 行（例如调试输出）跳过；单行超限说明输出失控，结束进程
-    readFrames(this.child.stdout, (frame) => this.onMessage(frame), (error) => {
-      if (error.kind === 'too_large') void this.dispose();
-    });
+    const onTooLarge = () => {
+      const message = runtimeFrameTooLarge(maxFrameBytes);
+      this.pending.rejectAll(new RuntimeError(message, 'other'));
+      handlers.onTooLarge?.(message);
+      void this.dispose();
+    };
+    readFrames(this.child.stdout, (frame) => this.onMessage(frame), (error) => error.kind === 'too_large' && onTooLarge(), maxFrameBytes);
     // 启动失败（EACCES 等）可能只有 error 没有 exit；进程退出后写 stdin 会得到 EPIPE
     this.child.on('error', (error) => this.pending.rejectAll(error));
     this.child.stdin.on('error', () => {});

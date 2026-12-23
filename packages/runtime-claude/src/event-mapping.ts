@@ -59,24 +59,16 @@ export function toApprovalRequest(toolName: string, input: Record<string, unknow
   return { nativeRequestId, kind: 'permissions', summary: clip(`使用工具 ${toolName}`, 200), detail: clip(JSON.stringify(input), 4000) };
 }
 
-/** 写文件请求的具体内容：Edit / MultiEdit 是替换前后的文本，Write 是全文（批准后作为写入证据）。 */
+/** 写文件请求的具体内容：Edit / MultiEdit 是替换前后的文本，Write 是全文（批准后作为写入证据）。换成空的（删掉一段）、写空文件也是内容。 */
 function writesOf(toolName: string, input: Record<string, unknown>, path: string): RuntimeWrite[] {
   if (toolName === 'Write') {
-    const content = str(input.content);
-    return content === undefined ? [] : [{ path, kind: 'content', detail: content }];
+    const { content } = input;
+    return typeof content !== 'string' ? [] : [{ path, kind: 'content', detail: content }];
   }
-  if (toolName === 'Edit') {
-    const old = str(input.old_string);
-    const next = str(input.new_string);
-    return old === undefined || next === undefined ? [] : [{ path, kind: 'replace', detail: JSON.stringify({ old, new: next }) }];
-  }
-  if (toolName === 'MultiEdit' && Array.isArray(input.edits)) {
-    return (input.edits as Record<string, unknown>[]).flatMap((e) => {
-      const old = str(e.old_string);
-      const next = str(e.new_string);
-      return old === undefined || next === undefined ? [] : [{ path, kind: 'replace' as const, detail: JSON.stringify({ old, new: next }) }];
-    });
-  }
+  const replace = ({ old_string: old, new_string: next }: Record<string, unknown>): RuntimeWrite[] =>
+    str(old) === undefined || typeof next !== 'string' ? [] : [{ path, kind: 'replace', detail: JSON.stringify({ old, new: next }) }];
+  if (toolName === 'Edit') return replace(input);
+  if (toolName === 'MultiEdit' && Array.isArray(input.edits)) return (input.edits as Record<string, unknown>[]).flatMap(replace);
   return [];
 }
 

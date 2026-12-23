@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
+import { PassThrough } from 'node:stream';
 import { join, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -12,6 +13,7 @@ import {
   isSystemDirectory,
   keychainSecret,
   listenIpc,
+  MAX_RUNTIME_FRAME_BYTES,
   readFrames,
   relativeReal,
   tokensEqual,
@@ -73,6 +75,26 @@ describe('IPC', () => {
     expect(received.slice(3)).toEqual([{ kind: 'd', text: '一\u2028二\u2029三' }, { kind: 'e' }]);
     client.destroy();
     await new Promise((resolve) => server.close(resolve));
+  });
+});
+
+describe('按行收帧的上限（独立审查第 18 条）', () => {
+  /** 按管道的块大小（64 KB）喂进去。 */
+  const feed = (text: string, maxBytes?: number) => {
+    const input = new PassThrough();
+    const frames: unknown[] = [];
+    const errors: string[] = [];
+    readFrames(input, (f) => frames.push(f), (e) => errors.push(e.kind), maxBytes);
+    for (let i = 0; i < text.length; i += 65_536) input.write(text.slice(i, i + 65_536));
+    return { frames, errors };
+  };
+
+  it('缺省仍是本机 IPC 的 1 MiB；调用方给了更大的上限时大的一行收得完，汉字按字节算', () => {
+    const line = JSON.stringify({ text: '字'.repeat(700_000) });
+    expect(feed(`${line}\n`).errors[0]).toBe('too_large');
+    const { frames, errors } = feed(`${line}\n{"next":1}\n`, MAX_RUNTIME_FRAME_BYTES);
+    expect(errors).toEqual([]);
+    expect(frames).toEqual([{ text: '字'.repeat(700_000) }, { next: 1 }]);
   });
 });
 

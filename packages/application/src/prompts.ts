@@ -528,5 +528,9 @@ export function personalSpaceInstructions(project: { name: string; rootPath: str
   return withProfile(`${coordinatorRules()}\n${PERSONAL_SPACE_RULES}\n空间：${project.name}（${project.rootPath}）`, profile);
 }
 
+/** 接着做的那一轮换了会话：先给整份节点提示词，再说清前面做过、现在要接着做什么。 */
+export const continuedPrompt = (full: string, next: string): string =>
+  `${full}\n\n这一步之前已经做过，那时的会话接不上了，这一轮是新的会话：上面是这一步完整的说明，工作目录里已经做的改动都还在，不要从头重做。这一轮要做的：\n\n${next}`;
+
 /** 打断并纠偏后新开的那一轮的提示词（AU-09 第 6 条）；你的纠偏原话由投递服务带在后面（startNotes）。 */
 export const CORRECTION_PROMPT = '用户打断了你上一轮，工作目录里已经做的改动都还在。先看下面用户的纠偏说明，在原来的基础上按它接着做这一步；做完照常用 submit_result 交接，并写明按纠偏改了什么。';
