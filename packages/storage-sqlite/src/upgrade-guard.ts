@@ -1,0 +1,122 @@
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync, backup } from 'node:sqlite';
+import type { Database } from './database.js';
+
+/** 库被更新的版本用过：结构不认识，不能打开，也不能迁移。 */
+export class NewerDataError extends Error {
+  override readonly name = 'NewerDataError';
+
+  constructor(
+    readonly found: number,
+    readonly supported: number,
+  ) {
+    super(
+      `这份数据被更新版本的 PalDock 用过：数据库是第 ${found} 版，现在这个版本只认到第 ${supported} 版。` +
+        '为了不弄坏数据，这次没有打开，里面的内容没动。请装回原来用的那个版本，或者更新的版本',
+    );
+  }
+}
+
+/** 升级数据没成功：整体退回了升级前。step 是停在哪一版，没有就是停在升级前的备份。 */
+export class UpgradeFailedError extends Error {
+  override readonly name = 'UpgradeFailedError';
+
+  constructor(
+    readonly from: number,
+    readonly step: number | undefined,
+    readonly backupPath: string | undefined,
+    cause: unknown,
+  ) {
+    super(upgradeFailedText(from, step, backupPath, cause), { cause });
+  }
+}
+
+function upgradeFailedText(from: number, step: number | undefined, backupPath: string | undefined, cause: unknown): string {
+  const reason = `出错的原话：${cause instanceof Error ? cause.message : String(cause)}`;
+  if (step === undefined) {
+    return `升级数据前要先备份，备份没做成，所以没有升级，数据还是第 ${from} 版。请看看磁盘空间够不够，再重新打开 PalDock。${reason}`;
+  }
+  if (from === 0) return `新建数据库没成功，停在升到第 ${step} 版那一步。重新打开 PalDock 会再试一次。${reason}`;
+  return (
+    `升级数据没成功，停在升到第 ${step} 版那一步。数据已经退回升级前的第 ${from} 版` +
+    `${backupPath ? `，升级前的备份在 ${backupPath}` : ''}。可以先装回原来的版本接着用；重新打开 PalDock 会再试一次。${reason}`
+  );
+}
+
+/**
+ * 正式打开之前只读看一眼版本，比程序认得的新就抛 NewerDataError。
+ * 必须在 Database.open 之前：读写打开的连接关闭时会把留着的 -wal 并进主库，那就改了文件。
+ * 只读连接会留下空的 -wal 和 -shm，拒绝时把原来没有的删掉（数据根已加锁，没有别的连接）。
+ */
+export function assertNotNewer(file: string, supported: number): void {
+  if (!existsSync(file)) return;
+  const left = [`${file}-wal`, `${file}-shm`].filter((path) => !existsSync(path));
+  const found = readVersion(file);
+  if (found <= supported) return;
+  for (const path of left) rmSync(path, { force: true });
+  throw new NewerDataError(found, supported);
+}
+
+function readVersion(file: string): number {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    if (!db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`).get()) return 0;
+    return (db.prepare('SELECT max(version) AS v FROM schema_migrations').get() as { v: number | null }).v ?? 0;
+  } finally {
+    db.close();
+  }
+}
+
+/** 上一次升级备份的是什么样的库；升级成功就删，留着说明那次没升完。 */
+interface UpgradeAttempt {
+  from: number;
+  backup: string;
+  size: number;
+  mtimeMs: number;
+}
+
+const databaseFile = (db: Database) => db.get<{ file: string }>(`SELECT file FROM pragma_database_list WHERE name = 'main'`)!.file;
+/** 和库放在一起，不放 backups：那里只有备份，设置里按个数显示。 */
+const attemptFile = (file: string) => join(dirname(file), 'upgrade-attempt.json');
+
+/**
+ * 升级前备份。上次没升成、库从那以后没变过，就用上次那份：
+ * 服务出错会自动重启，每试一次多一份整库备份，几次就把磁盘占满。
+ */
+export async function backupBeforeUpgrade(db: Database, backupDir: string, from: number, now: Date): Promise<string> {
+  // -wal 并进主库之后，主库的大小和修改时间才说得清内容变没变
+  db.raw.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  const file = databaseFile(db);
+  const { size, mtimeMs } = statSync(file);
+  const last = readAttempt(file);
+  if (last && last.from === from && last.size === size && last.mtimeMs === mtimeMs && existsSync(join(backupDir, last.backup))) {
+    return join(backupDir, last.backup);
+  }
+
+  const name = `paldock-v${from}-${now.toISOString().replace(/[:.]/g, '-')}.db`;
+  const path = join(backupDir, name);
+  try {
+    mkdirSync(backupDir, { recursive: true });
+    await backup(db.raw, path);
+    writeFileSync(attemptFile(file), JSON.stringify({ from, backup: name, size, mtimeMs } satisfies UpgradeAttempt));
+  } catch (error) {
+    // 没做完的备份不能用，留着只会被当成好的
+    rmSync(path, { force: true });
+    throw error;
+  }
+  return path;
+}
+
+function readAttempt(file: string): UpgradeAttempt | undefined {
+  try {
+    return JSON.parse(readFileSync(attemptFile(file), 'utf8')) as UpgradeAttempt;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 升级成功：那份备份照常留着，只是不再当成「没升完」。 */
+export function forgetUpgradeAttempt(db: Database): void {
+  rmSync(attemptFile(databaseFile(db)), { force: true });
+}

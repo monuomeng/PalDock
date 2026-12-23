@@ -44,6 +44,8 @@ function statusText(status: HostStatus): string {
     case 'reconnecting':
       return '和本地服务的连接断了，正在重连…（后台的任务不受影响）';
     case 'stopped':
+      // 库比程序新、升级没成功：服务已经写清怎么回事、怎么办，重启应用解决不了
+      if (status.message && (status.reason === 'newer_data' || status.reason === 'upgrade_failed')) return status.message;
       return `本地服务已停止（${status.message ?? status.reason}），请重启应用`;
   }
 }

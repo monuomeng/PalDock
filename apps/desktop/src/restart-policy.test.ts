@@ -9,6 +9,11 @@ describe('服务重启策略', () => {
     expect(policy.onExit(0, 0, false)).toEqual({ action: 'restart', delayMs: 3000 });
   });
 
+  it('库比程序新、升级数据没成功：第一次就停，不重启', () => {
+    expect(new RestartPolicy().onExit(76, 0, false)).toEqual({ action: 'stop', reason: 'newer_data' });
+    expect(new RestartPolicy().onExit(77, 0, false)).toEqual({ action: 'stop', reason: 'upgrade_failed' });
+  });
+
   it('5 分钟内第 6 次崩溃时停止；窗口外的崩溃不计', () => {
     const policy = new RestartPolicy();
     for (let i = 0; i < 5; i++) expect(policy.onExit(1, i * 1000, false).action).toBe('restart');

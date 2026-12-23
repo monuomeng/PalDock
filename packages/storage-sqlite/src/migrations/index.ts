@@ -1,7 +1,5 @@
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
-import { backup } from 'node:sqlite';
 import type { Database } from '../database.js';
+import { UpgradeFailedError, backupBeforeUpgrade, forgetUpgradeAttempt } from '../upgrade-guard.js';
 import { initialSchema } from './001-initial.js';
 import { p1Schema } from './002-p1-sessions-runs.js';
 import { p2Schema } from './003-p2-channels.js';
@@ -178,7 +176,7 @@ export interface MigrateOptions {
 
 /**
  * 有待执行的迁移且库里已有数据时，先用 SQLite online backup 备份到 backupDir，
- * 再在一个事务里依次执行；任何一步失败整体回滚，备份保留供恢复。
+ * 再在一个事务里依次执行；任何一步失败整体回滚、抛 UpgradeFailedError，备份保留供恢复，再试时不重复备份。
  */
 export async function migrate(db: Database, options: MigrateOptions = {}): Promise<MigrateResult> {
   const { backupDir, now = () => new Date(), migrations = MIGRATIONS } = options;
@@ -187,18 +185,20 @@ export async function migrate(db: Database, options: MigrateOptions = {}): Promi
   if (pending.length === 0) return { from, to: from };
 
   let backupPath: string | undefined;
-  if (from > 0 && backupDir) {
-    mkdirSync(backupDir, { recursive: true });
-    backupPath = join(backupDir, `paldock-v${from}-${now().toISOString().replace(/[:.]/g, '-')}.db`);
-    await backup(db.raw, backupPath);
+  let step: number | undefined;
+  try {
+    if (from > 0 && backupDir) backupPath = await backupBeforeUpgrade(db, backupDir, from, now());
+    db.transaction(() => {
+      for (const m of pending) {
+        step = m.version;
+        db.raw.exec(m.sql);
+        db.run('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)', m.version, m.name, now().toISOString());
+      }
+    });
+  } catch (error) {
+    throw new UpgradeFailedError(from, step, backupPath, error);
   }
-
-  db.transaction(() => {
-    for (const m of pending) {
-      db.raw.exec(m.sql);
-      db.run('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)', m.version, m.name, now().toISOString());
-    }
-  });
+  if (backupPath) forgetUpgradeAttempt(db);
   const to = pending.at(-1)!.version;
   return backupPath ? { from, to, backupPath } : { from, to };
 }

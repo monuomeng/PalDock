@@ -1,7 +1,8 @@
 import { join } from 'node:path';
 import { ParentToService, ServiceExitCode, type ServiceToParent } from '@paldock/contracts';
 import { dailyLog } from '@paldock/platform';
-import { DataRootLockedError, LocalService } from './service.js';
+import { LocalService } from './service.js';
+import { startFailure } from './start-failure.js';
 
 /**
  * 子进程入口。优先用 Electron utilityProcess 的 parentPort，
@@ -79,9 +80,11 @@ onParentMessage(async (raw) => {
       if (presence) service.setPresence(presence);
       post({ type: 'ready', interruptedRuns: service.interruptedRuns });
     } catch (error) {
-      const locked = error instanceof DataRootLockedError;
-      post({ type: 'fatal', reason: locked ? 'locked' : 'error', message: (error as Error).message });
-      process.exit(locked ? ServiceExitCode.locked : ServiceExitCode.error);
+      const { reason, exitCode } = startFailure(error);
+      log(`start failed (${reason}): ${stack(error)}`);
+      if (error instanceof Error && error.cause) log(`caused by: ${stack(error.cause)}`);
+      post({ type: 'fatal', reason, message: (error as Error).message });
+      process.exit(exitCode);
     }
   }
 });
