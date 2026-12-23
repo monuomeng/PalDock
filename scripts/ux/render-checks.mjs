@@ -4055,6 +4055,28 @@ dndFailed.set = await petDnd.status();
 await petDnd.page.close();
 check('桌宠：结束免打扰失败写「没结束，现在还开着」加原因，和「没设上」分开', dndFailed.end === '免打扰没结束，现在还开着：服务忙' && dndFailed.set === '免打扰没设上：服务忙', JSON.stringify(dndFailed));
 
+// A8 提示很长：输入框和两个按钮一直看得见，长的那段自己滚
+const petLong = {};
+for (const [n, size, height] of [[600, 'm', 490], [2000, 'm', 490], [400, 's', 450], [400, 'l', 550]]) {
+  const p = await petOpen({ fail: { 'chat.send': 'D:/很长的路径/'.repeat(n / 10) } });
+  await p.page.setViewportSize({ width: size === 'l' ? 380 : 340, height });
+  await p.page.evaluate((s) => window.__pet.settings.forEach((l) => l({ ...window.__pet.view, size: s })), size);
+  await p.page.click('#pet');
+  await p.say('你好');
+  petLong[`${n} ${size}`] = await p.page.evaluate(() => {
+    const box = document.getElementById('bubble').getBoundingClientRect();
+    const seen = (id) => {
+      const r = document.getElementById(id).getBoundingClientRect();
+      return r.height > 0 && r.top >= box.top && r.bottom <= box.bottom && box.top >= 0;
+    };
+    const answer = document.getElementById('bubble-answer');
+    answer.scrollTop = 1e6;
+    return { input: seen('quick-text'), later: seen('later'), open: seen('open-main'), scrolls: answer.scrollTop > 0, wide: answer.scrollWidth <= answer.clientWidth };
+  });
+  await p.page.close();
+}
+check('桌宠：提示很长时输入框和两个按钮都在气泡里看得见，长的那段自己滚得到底', Object.values(petLong).every((s) => Object.values(s).every(Boolean)), JSON.stringify(petLong));
+
 await up.close();
 ui.close();
 await browser.close();
