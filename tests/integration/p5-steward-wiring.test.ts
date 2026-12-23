@@ -443,6 +443,31 @@ describe('README 一日验收的几句（监督 12-23）：宿主自己认，一
     (await roundOf(0)).reply('好');
   });
 
+  it('「〈项目〉先暂缓」：项目名对上时宿主直说没有这个状态、什么都没改，不开协调助手那一轮；对不上的不接手；对上待办的照旧归待办', async () => {
+    const { workspaceId } = project();
+    await enabled(workspaceId);
+    const personal = personalSession();
+    const lines = () => db().all<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id`, personal.sessionId).map((m) => m.body);
+    const say = async (text: string, key: string) => {
+      const n = lines().length;
+      await call('chat.send', { sessionId: personal.sessionId, text, idempotencyKey: key });
+      await waitFor(() => lines().length > n && lines().at(-1), `「${text}」的回执`);
+      return lines().at(-1)!;
+    };
+    expect(await say('替我盯着商城后台，测试再失败就叫我', 'pause-0-watch')).toBe('记下了：「商城后台」本地检查再失败就叫你。');
+    const before = JSON.stringify([inside().store.inspection.status(workspaceId) ?? null, inside().store.inspection.rules(workspaceId), inside().store.inspection.source(workspaceId)]);
+    expect(await say('商城后台先暂缓', 'pause-1-project')).toBe('项目现在没有「暂缓」这个状态，这句什么都没改。不想再被它提醒，可以说「不用盯商城后台了」撤掉关注规则；巡检可以在项目页「巡检」那块点「关掉巡检」。');
+    expect(JSON.stringify([inside().store.inspection.status(workspaceId) ?? null, inside().store.inspection.rules(workspaceId), inside().store.inspection.source(workspaceId)])).toBe(before);
+    expect(runtime.runs).toHaveLength(0);
+    // 名字对上的是待办：照旧归待办
+    await say('记一下报表周报', 'pause-2-note');
+    expect(await say('报表周报先暂缓', 'pause-3-todo')).toMatch(/^好，「报表周报」先暂缓/);
+    expect(runtime.runs).toHaveLength(0);
+    // 对不上的项目：不接手
+    await call('chat.send', { sessionId: personal.sessionId, text: '没有这个项目先暂缓', idempotencyKey: 'pause-4-none' });
+    (await roundOf(0)).reply('好');
+  });
+
   it('「（刚才）〈项目〉的上线日期记错了，是〈日子〉」：改里程碑的日子，回执写从哪天到哪天；日子说不准、没有里程碑，照实说没改', async () => {
     const { workspaceId } = project();
     const personal = personalSession();

@@ -99,6 +99,8 @@ export function parseWatchSentence(raw: string): WatchSentence | 'other' | null 
 const UNWATCH = /^不用盯\s*([^，,。！!\s][^，,。！!]*?)\s*了[。！!]?$/;
 const MILESTONE_FIX = /^(?:刚才\s*)?([^，,。！!]+?)\s*的上线日期记错了\s*[，,]\s*是\s*([^，,。！!]+?)[。！!]?$/;
 
+const PROJECT_PAUSE = /^([^，,。！!\s][^，,。！!]*?)\s*先暂缓[。！!]?$/;
+
 /** 整句里不能有的：零宽、方向字符、形近字母、换行。 */
 const unsafe = (text: string) => hasConfusableChars(text) || hasLookalikeLetters(text) || /[\r\n\t]/.test(text);
 
@@ -106,6 +108,13 @@ const unsafe = (text: string) => hasConfusableChars(text) || hasLookalikeLetters
 export function parseUnwatch(raw: string): { project: string } | null {
   const text = raw.trim();
   const m = unsafe(text) ? null : UNWATCH.exec(text);
+  return m ? { project: m[1]!.trim() } : null;
+}
+
+/** 「〈项目〉先暂缓」：项目没有暂缓这个状态，宿主直说办不成（名字对上待办的在待办那边先认）。不是这句返回 null。 */
+export function parseProjectPause(raw: string): { project: string } | null {
+  const text = raw.trim();
+  const m = unsafe(text) ? null : PROJECT_PAUSE.exec(text);
   return m ? { project: m[1]!.trim() } : null;
 }
 

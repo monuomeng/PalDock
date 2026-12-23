@@ -14,6 +14,7 @@ import {
   localCheckText,
   milestoneText,
   parseMilestoneFix,
+  parseProjectPause,
   parseUnwatch,
   parseWatchSentence,
   ruleLine,
@@ -240,5 +241,13 @@ describe('README 一日验收的两句（监督 12-23）：「不用盯…了」
     expect(parseMilestoneFix('R 的上线日期记错了，是下周一下午三点', now)).toEqual({ project: 'R', on: null, said: '下周一下午三点' });
     expect(parseMilestoneFix('R 的上线日期记错了，是那天', now)).toEqual({ project: 'R', on: null, said: '那天' });
     for (const no of ['R 的上线日期记错了', '刚才的上线日期记错了，是下周一', 'R 的上线日期记错了，是下周一，顺便改下名字']) expect(parseMilestoneFix(no, now), no).toBeNull();
+  });
+});
+
+describe('「〈项目〉先暂缓」（监督 12-23）：宿主直说办不成', () => {
+  it('整句才认；名字留给应用层去对项目', () => {
+    expect(parseProjectPause('E 先暂缓')).toEqual({ project: 'E' });
+    expect(parseProjectPause('商城后台先暂缓。')).toEqual({ project: '商城后台' });
+    for (const no of ['先暂缓', 'E 先暂缓，顺便把巡检关了', '把 E 先暂缓吧，明天再说', 'E\u200b 先暂缓']) expect(parseProjectPause(no), no).toBeNull();
   });
 });

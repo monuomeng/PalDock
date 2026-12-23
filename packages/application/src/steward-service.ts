@@ -38,6 +38,7 @@ import {
   oneLine,
   originKind,
   parseMilestoneFix,
+  parseProjectPause,
   parseUnwatch,
   parseWatchSentence,
   RECENT_DAYS,
@@ -128,6 +129,9 @@ const RULE_GONE = '这条关注规则已经不在了。';
 
 /** 勾上 / 取消对标签那一类说成加上 / 去掉（标签不是勾，是一个列表）。 */
 const switchedOn = (kind: WatchRuleKind) => (kind === 'label' ? '也加上了' : '也勾上了');
+/** 「〈项目〉先暂缓」：没有这个状态，只说真的能做的两件（监督 12-23：没有后果的不许写）。 */
+const pauseText = (name: string) =>
+  `项目现在没有「暂缓」这个状态，这句什么都没改。不想再被它提醒，可以说「不用盯${name}了」撤掉关注规则；巡检可以在项目页「巡检」那块点「关掉巡检」。`;
 const switchedOff = (kind: WatchRuleKind) => (kind === 'label' ? '也去掉了' : '也取消了勾');
 /** 这一类现在能不能报：「指派给我」要先填用户名（监督审 5c84ae5 U2）。 */
 const needsLogin = (kind: WatchRuleKind, src: InspectionSourceRecord) => kind === 'assigned' && !src.login;
@@ -529,7 +533,8 @@ export class StewardService {
    * 对话里的「替我盯着…」（零模型）：谁说的才算和待办拦截同一套（外部客户端、任务群里的话不认；群里别人的话到不了这里）。
    * 整句对上五句之一、项目名和已有项目完全一样（或省略，用这段对话所在的项目；个人空间里省略不认）才存，回执原样写存下的。
    * 以「替我盯着」开头但没认出来的：宿主回一行说明，这句就答完了，不开协调助手那一轮。
-   * 另外认 README 一日验收的两句：「不用盯〈项目〉了」「（刚才）〈项目〉的上线日期记错了，是〈日子〉」（项目名一字不差且唯一，否则交协调助手）。
+   * 另外认 README 一日验收的三句：「不用盯〈项目〉了」「（刚才）〈项目〉的上线日期记错了，是〈日子〉」「〈项目〉先暂缓」（直说办不成；
+   * 名字对上待办的在待办那边先认了）。项目名一字不差且唯一，否则交协调助手。
    */
   intercept(sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number): Handled {
     if (source !== null || taskId !== null) return NOT_HANDLED;
@@ -558,11 +563,12 @@ export class StewardService {
   private interceptOther(sessionId: string, text: string, deskOnly: boolean): Handled | null {
     const unwatch = parseUnwatch(text);
     const fix = unwatch ? null : parseMilestoneFix(text, this.now());
-    const target = this.namedProject((unwatch ?? fix)?.project);
+    const pause = unwatch || fix ? null : parseProjectPause(text);
+    const target = this.namedProject((unwatch ?? fix ?? pause)?.project);
     if (!target) return null;
-    const answer = unwatch ? this.unwatchAll(target) : this.fixMilestone(target, fix!.on, fix!.said);
+    const answer = unwatch ? this.unwatchAll(target) : fix ? this.fixMilestone(target, fix.on, fix.said) : pauseText(target.name);
     this.reply(sessionId, answer, deskOnly);
-    return { handled: true, note: unwatch ? '宿主撤了关注规则' : '宿主回了改里程碑日子的结果' };
+    return { handled: true, note: unwatch ? '宿主撤了关注规则' : fix ? '宿主回了改里程碑日子的结果' : '宿主说了项目没有暂缓这个状态' };
   }
 
   /** 名字一字不差、只有一个的项目。 */
