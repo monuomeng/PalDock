@@ -3827,6 +3827,12 @@ await up.setViewportSize({ width: 1100, height: 760 });
 check('待办页 720 宽：「记下」两个字在一行里', addLines === 1, String(addLines));
 const short = await windowFit([[720, 440, '#/tasks'], [720, 440, '#/chat?session=s1'], [1100, 560, '#/usage']]);
 check('窗口矮（440、560 高，开着免打扰）：整个窗口不滚，左边图标栏每一项连「设置」都放得下', Object.values(short).every((s) => s.x <= 0 && s.y <= 0 && s.settings), JSON.stringify(short));
+await uiOpen('#/usage');
+const usageCards = await up.evaluate(() => {
+  const [a, b, page] = ['.usage-summary', '.usage-rework', '.usage-page'].map((s) => document.querySelector(s).getBoundingClientRect());
+  return { gap: Math.round(b.top - a.bottom), widths: [a, b, page].map((r) => Math.round(r.width)) };
+});
+check('用量页：两张卡中间有间隔，和下面的表一样宽', usageCards.gap >= 8 && new Set(usageCards.widths).size === 1, JSON.stringify(usageCards));
 await up.close();
 ui.close();
 await browser.close();

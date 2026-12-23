@@ -936,6 +936,8 @@ dialog.confirm.role-prompt-dialog { width: min(1120px, calc(100vw - 32px)); max-
 .usage-controls select { width: auto; }
 .usage-dates { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .usage-dates input { width: auto; }
+/* 两张卡和下面的表一样宽，中间留空 */
+.usage-page > .s-card { max-width: none; margin-bottom: 12px; }
 .usage-summary { padding: 14px 18px; }
 .usage-summary p { margin: 8px 0 0; }
 .usage-figures { display: flex; flex-wrap: wrap; gap: 12px 32px; }
