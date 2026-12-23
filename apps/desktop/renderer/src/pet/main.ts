@@ -82,15 +82,25 @@ async function loadRunning(): Promise<RunningTask[]> {
 
 /**
  * 待办这边等你看的条数（P5 第五片）：启动、重新连上、待办有变化时重取，另外每 5 分钟一次
- * （机器睡过一觉醒来时，提醒变成「错过」没有事件）。取不到当零。
+ * （机器睡过一觉醒来时，提醒变成「错过」没有事件）。取不到当零，下一次刷新就重取。不挡姿态：取到了再补画。
  */
 let todos: TodoPending = todoPending(undefined);
 let todosStale = true;
+let todosAsked = 0;
 const TODOS_EVERY_MS = 5 * 60_000;
 async function loadTodos(): Promise<void> {
   if (!todosStale) return;
   todosStale = false;
-  todos = todoPending(await call('todo.board', {}).catch(() => undefined));
+  const asked = ++todosAsked;
+  const board = await call('todo.board', {}).catch(() => undefined);
+  // 等的时候又问了一次、或者断开了：这一次的不要了
+  if (asked !== todosAsked || !connected) return;
+  if (!board) todosStale = true;
+  const next = todoPending(board);
+  if (next.confirm === todos.confirm && next.missed === todos.missed) return;
+  todos = next;
+  showStatus();
+  if (!bubble.hidden) renderBubble();
 }
 
 async function refresh(): Promise<void> {
@@ -103,7 +113,7 @@ async function refresh(): Promise<void> {
     // 免打扰刚开始：戴上耳机
     if (focus?.active && !wasQuiet && !view.locked) fidget('don');
     running = await loadRunning();
-    await loadTodos();
+    void loadTodos();
   }
   showPose();
   fillSessions();

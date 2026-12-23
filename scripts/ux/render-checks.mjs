@@ -4019,6 +4019,28 @@ check(
   JSON.stringify({ seenOther, seenLocked }),
 );
 
+// A5 待办条数取失败一次，下一次刷新（最多 30 秒）就重取
+const petTodos = await petOpen({ clock: true, value: { 'todo.board': { confirm: [{}, {}], missed: [{ open: true }] } }, fail: { 'todo.board': '忙' } });
+const todoRetry = { failed: await petTodos.status() };
+await petTodos.page.evaluate(() => (window.__pet.fail = {}));
+await petTodos.wait(31_000);
+todoRetry.after = await petTodos.status();
+await petTodos.page.close();
+check('桌宠：待办条数取失败一次，下一次刷新就重取，不等 5 分钟', todoRetry.failed === '' && todoRetry.after.includes('3 条'), JSON.stringify(todoRetry));
+
+// A6 待办那个调用慢，姿态不跟着慢
+const petSlow = await petOpen({ clock: true, delay: { 'todo.board': 8_000 }, value: { 'todo.board': { confirm: [{}], missed: [] } } });
+await petSlow.page.evaluate(() => (window.__pet.value['attention.list'] = [{ kind: 'approval', title: 'x' }]));
+await petSlow.event({ type: 'todo.changed', payload: { status: 'active' } });
+await petSlow.wait(1_000);
+const slowPose = await petSlow.page.getAttribute('#pet', 'data-pose');
+await petSlow.page.evaluate(() => (window.__pet.value['attention.list'] = []));
+await petSlow.event({ type: 'approval.resolved', payload: {} });
+await petSlow.wait(9_000);
+const slowTodos = await petSlow.status();
+await petSlow.page.close();
+check('桌宠：待办条数取得慢时，「等你」的姿态不等它；取到了再补上那一行', slowPose === 'waiting' && slowTodos.includes('1 条'), JSON.stringify({ slowPose, slowTodos }));
+
 await up.close();
 ui.close();
 await browser.close();
