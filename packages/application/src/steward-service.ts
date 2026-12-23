@@ -171,8 +171,8 @@ function cursorOf(text: string): Pick<RecentItem, 'at' | 'key'> {
 const refOf = (src: InspectionSourceRecord | null): RepoRef | null => (src ? { owner: src.owner, repo: src.repo } : null);
 const kindWord = (hit: InspectionHitRecord) => (originKind(hit) === 'pr' ? 'PR' : 'issue');
 
-/** 近况里一条命中的那句话（外部文字进库前已清过）。 */
-function hitText(hit: InspectionHitRecord): string {
+/** 近况里一条命中的那句话（外部文字进库前已清过）；简报卡片的巡检那一节也用。只上桌面，不进提示词。 */
+export function hitText(hit: InspectionHitRecord): string {
   const sha = hit.headSha ? `，提交 ${hit.headSha.slice(0, 7)}` : '';
   const base =
     hit.kind === 'new_issue' || hit.kind === 'new_pr'

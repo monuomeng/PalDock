@@ -1,4 +1,4 @@
-import type { MessageRecord, NewPreference, PersonalDataExport, PersistentEvent, PreferenceChannel, PreferencePage, PreferencePageAction, PreferencePageItem, PreferenceRecord, PreferenceScope, PreferenceToolArgs, QuietRule, StorePort } from '@paldock/contracts';
+import type { MessageRecord, NewPreference, PersonalDataExport, PersistentEvent, PreferenceChannel, PreferencePage, PreferencePageAction, PreferencePageItem, PreferenceRecord, PreferenceScope, PreferenceToolArgs, QuietRule, HoldRule, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
 import { APPROVAL_NOTE, APPROVAL_WORDS, memoryOfCapture, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, looksSecret, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
 import type { MemoryService } from './memory-service.js';
@@ -66,6 +66,15 @@ export interface PreferenceRound {
   ownWords: MessageRecord | undefined;
   /** 到这次调用为止执行器没用过自己的工具，PalDock 工具也只调过待办和偏好的（别的会读到任务输出）。 */
   onlyPaldockTools: boolean;
+}
+
+/**
+ * 规则里点名的例外按现在的项目名给人看：改过名的写新名字，删掉的写「已删除的项目」（例外按编号管，存着的名字只是当时的）。
+ * 只用于页面上的说法；存着的规则不改。
+ */
+function withCurrentNames(rule: QuietRule | HoldRule, nameOf: ReadonlyMap<string, string>): QuietRule | HoldRule {
+  if (!('except' in rule) || !rule.except) return rule;
+  return { ...rule, except: rule.except.map((e) => ({ id: e.id, label: nameOf.has(e.id) ? `项目「${nameOf.get(e.id)}」` : '已删除的项目' })) };
 }
 
 export class PreferenceService {
@@ -515,7 +524,7 @@ export class PreferenceService {
       validity: validityText(p.validUntil, now),
       topic: p.topic,
       rule: p.rule,
-      ruleText: p.topic && p.rule ? ruleDetail(p.topic, p.rule) : null,
+      ruleText: p.topic && p.rule ? ruleDetail(p.topic, withCurrentNames(p.rule, nameOf)) : null,
       notSent,
       replacedBy,
       candidate: p.status === 'candidate' ? { becomes: where, daysLeft } : null,

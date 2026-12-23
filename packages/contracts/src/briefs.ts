@@ -89,6 +89,41 @@ export interface AssistantSettingsRecord {
   updatedAt: string | null;
 }
 
+/** 简报卡片上的跳转（只跳，不在卡片上做事）；桌面按它换成页面地址。 */
+export type BriefJump = 'approvals' | 'confirm_plans' | 'confirm_todos' | 'stuck' | 'today';
+
+/** 巡检那一节里的一条 GitHub 命中：标题是外部的字，按编号现查，只在桌面卡片上显示，不进任何提示词。 */
+export interface BriefHitLine {
+  hitId: string;
+  workspaceId: string;
+  text: string;
+  url: string | null;
+}
+
+export interface BriefSection {
+  key: 'today' | 'missed' | 'waiting' | 'changes' | 'inspection';
+  head: string;
+  lines: string[];
+  hits?: BriefHitLine[];
+  /** 这一节的按钮（简报每节各一个；回来那一份只在整张卡片上放一个）。 */
+  jump?: { label: string; to: BriefJump };
+}
+
+/** 桌面对话里的一张简报卡片（简报和回来共用）：正文都是宿主按编号现查的。 */
+export interface BriefView {
+  id: string;
+  kind: BriefKindValue;
+  title: string;
+  countsLine: string;
+  /** 出的时刻（插进对话的位置）。 */
+  at: string;
+  /** 出了但没弹通知的为什么，给人看的一句；弹了的为空。 */
+  quietText: string | null;
+  sections: BriefSection[];
+  /** 回来那一份：整张卡片只有一个按钮。 */
+  jump: { label: string; to: BriefJump } | null;
+}
+
 export interface BriefExport {
   briefs: Pick<BriefRecord, 'id' | 'kind' | 'status' | 'changes' | 'createdAt' | 'shownAt'>[];
   awayPeriods: Pick<AwayPeriodRecord, 'id' | 'startedAt' | 'endedAt'>[];
@@ -102,6 +137,8 @@ export interface BriefStorePort {
   latest(): BriefRecord | undefined;
   /** 压着的，先压的在前。 */
   held(): BriefRecord[];
+  /** 出在这个对话里的几份（桌面卡片），先出的在前；只留 14 天，不分页。 */
+  ofSession(sessionId: string): BriefRecord[];
   /** 新的一份，记下它的键；发 brief.changed。 */
   add(key: string, input: NewBrief): { record: BriefRecord; events: PersistentEvent[] };
   /** 别的时机并进这一份，记下新的键（为空不记；已经记着的不重记）。发 brief.changed。 */

@@ -14,7 +14,7 @@ import type { ConversationDetail, MainSessionRecord, SessionOverview } from './c
 import type { RunLaunchRecord } from './run-launches.js';
 import type { MemberProfile, TaskMemberView } from './members.js';
 import type { MentionRecord } from './mentions.js';
-import { ASSISTANT_STYLES, PROACTIVITY_LEVELS, type AssistantSettingsRecord } from './briefs.js';
+import { ASSISTANT_STYLES, PROACTIVITY_LEVELS, type AssistantSettingsRecord, type BriefView } from './briefs.js';
 import { UsageDimension, type ReworkReport, type UsageReport } from './usage.js';
 import type { FocusView } from './focus.js';
 import type { ModelOption } from './runtime.js';
@@ -253,6 +253,8 @@ export const CommandArgs = {
     morningAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '早上的时刻写成 08:30 这样').optional(),
     dailyCap: z.number().int().min(1, '每日上限至少 1 条').max(50, '每日上限最多 50 条').nullable().optional(),
   }),
+  /** 对话页里插的简报卡片（P5-07 / P5-08）：出在这个对话里的几份，先出的在前。 */
+  'briefs.ofSession': z.object({ sessionId: Id }),
   /** 合入集成分支冲突的节点交回开发助手：把集成分支最新提交合进节点 worktree（留冲突标记），回原会话处理。 */
   'merge.redo': z.object({ subtaskId: Id, expectedVersion: Version }),
   /** 要求更正后，已通过的这一步按现在的要求重新核对（决定 86，评估开关后）：先跑检查命令，再由审阅助手重审同一次交付。 */
@@ -525,6 +527,7 @@ export interface CommandResults {
   'personal.clear': { receipt: string };
   'assistant.settings': AssistantSettingsRecord;
   'assistant.saveSettings': AssistantSettingsRecord;
+  'briefs.ofSession': BriefView[];
   'todo.add': { added: boolean; receipt: string };
   'todo.act': { receipt: string };
   'todo.delegate': { receipt: string; taskId: string };

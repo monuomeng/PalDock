@@ -20,6 +20,8 @@ const SQL = {
   latest: `SELECT ${COLS} FROM briefs ORDER BY created_at DESC, rowid DESC LIMIT 1`,
   // 走 briefs_held（条件逐字一致）
   held: `SELECT ${COLS} FROM briefs WHERE status = 'held' ORDER BY created_at, rowid`,
+  // 走 briefs_session（条件逐字一致）
+  ofSession: `SELECT ${COLS} FROM briefs WHERE session_id = ? AND status = 'shown' ORDER BY created_at, rowid`,
   merge: `
     UPDATE briefs SET base = ?2, snapshot = ?3, changes = ?4, updated_at = ?5,
            status = coalesce(?6, status), session_id = CASE WHEN ?7 THEN ?8 ELSE session_id END, kind = coalesce(?9, kind), quiet = CASE WHEN ?10 THEN ?11 ELSE quiet END,
@@ -95,6 +97,10 @@ export class BriefRepository implements BriefStorePort {
 
   held(): BriefRecord[] {
     return this.db.all<BriefRow>(SQL.held).map(toBrief);
+  }
+
+  ofSession(sessionId: string): BriefRecord[] {
+    return this.db.all<BriefRow>(SQL.ofSession, sessionId).map(toBrief);
   }
 
   add(key: string, input: NewBrief): { record: BriefRecord; events: PersistentEvent[] } {

@@ -1,4 +1,4 @@
-import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, MentionService, OutputService, RequirementReviewService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService, TodoService, PreferenceService, MemoryService } from '@paldock/application';
+import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, MentionService, OutputService, RequirementReviewService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService, TodoService, PreferenceService, MemoryService, BriefService } from '@paldock/application';
 import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contracts';
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
@@ -24,7 +24,7 @@ export function createHandlers(
   integration: IntegrationService,
   coordinator: CoordinatorService,
   recovery: RecoveryService,
-  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, todos: TodoService, preferences: PreferenceService, memory: MemoryService, info: ServiceInfo): Omit<Handlers, StewardCommand> {
+  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, todos: TodoService, preferences: PreferenceService, memory: MemoryService, briefs: BriefService, info: ServiceInfo): Omit<Handlers, StewardCommand> {
   return {
     'service.status': () => info,
     'service.diagnostics': () => diagnostics(info.dataRoot),
@@ -83,6 +83,7 @@ export function createHandlers(
     'assistant.settings': () => store.briefs.settings(),
     // 只存枚举值和数字（参数已按枚举校验）；主动程度只进宿主的调度，风格只进协调助手那一轮末尾的固定一段
     'assistant.saveSettings': (patch) => store.briefs.saveSettings(Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined))),
+    'briefs.ofSession': ({ sessionId }) => briefs.cards(sessionId),
     'usage.report': (query) => tasks.usageReport(query),
     'usage.rework': (range) => tasks.reworkReport(range),
     'chat.sessions': ({ workspaceId }) => coordinator.sessions(workspaceId),

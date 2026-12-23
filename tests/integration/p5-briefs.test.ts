@@ -205,10 +205,8 @@ describe('早上那一份', () => {
     const raw = store.db.all<{ j: string }>(`SELECT base || snapshot || changes AS j FROM briefs`).map((r) => r.j).join('');
     expect(raw).not.toContain('登录页改版');
     expect(raw).not.toContain('交房租');
-    expect(t.briefs.view(latest.id)!.sections).toEqual([
-      { head: '项目「商城后台」', lines: [expect.stringMatching(/^完成了 #\S+「登录页改版」$/), '3 个新提交'] },
-      { head: '待办', lines: ['做完了 「交房租」'] },
-    ]);
+    // 卡片改成契约第 2 节的几节（包 5）：变化一节每个项目一行，做完的待办另一行
+    expect(t.briefs.view(latest.id)!.sections).toEqual([{ key: 'changes', head: '各项目的变化', lines: [expect.stringMatching(/^商城后台：完成了 #\S+「登录页改版」，3 个新提交$/), '待办：做完了 「交房租」'] }]);
     // 不进对话消息（也就不进提示词、不发频道）
     expect(store.db.get<{ n: number }>(`SELECT count(*) AS n FROM messages`)!.n).toBe(0);
   });

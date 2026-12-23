@@ -34,6 +34,7 @@ CREATE TABLE briefs (
 CREATE INDEX briefs_notified ON briefs (notified_at) WHERE notified_at IS NOT NULL;
 CREATE INDEX briefs_created ON briefs (created_at);
 CREATE INDEX briefs_held ON briefs (created_at) WHERE status = 'held';
+CREATE INDEX briefs_session ON briefs (session_id, created_at) WHERE status = 'shown';
 
 CREATE TABLE brief_keys (
   key      TEXT PRIMARY KEY,

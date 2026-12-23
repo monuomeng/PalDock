@@ -348,6 +348,19 @@ describe('说一句话改免打扰（宿主先认）', () => {
     run.reply('好');
     expect(store.preferences.active().filter((p) => p.topic === 'notify.quiet')).toHaveLength(1);
   });
+  it('偏好页上点名的例外按现在的项目名写：改过名的写新名字，删掉的写「已删除的项目」；存着的规则不改', async () => {
+    await boot();
+    const shop = store.tasks.ensureWorkspace('商城后台', join(root, 'shop'));
+    const { session } = personalSession();
+    say(session.sessionId, '以后上午别打扰，商城后台除外');
+    const item = () => preferences.page('all').active.find((p) => p.topic === 'notify.quiet')!;
+    expect(item().ruleText).toContain('「商城后台」卡住了照样叫你');
+    store.db.run(`UPDATE workspaces SET name = '商城后台二期' WHERE id = ?`, shop.id);
+    expect(item().ruleText).toContain('「商城后台二期」卡住了照样叫你');
+    expect((item().rule as QuietRule).except).toEqual([{ id: shop.id, label: '项目「商城后台」' }]);
+    store.db.run(`UPDATE preferences SET rule = json_set(rule, '$.except[0].id', 'ws_gone') WHERE topic = 'notify.quiet'`);
+    expect(item().ruleText).toContain('已删除的项目卡住了照样叫你');
+  });
 });
 
 describe('set_focus 设免打扰只认亲口说的那一轮（P5 第四片包 3）', () => {

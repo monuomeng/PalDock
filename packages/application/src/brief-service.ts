@@ -1,4 +1,4 @@
-import type { BriefKindValue, BriefRecord, EphemeralEvent, PersistentEvent, StorePort } from '@paldock/contracts';
+import type { BriefHitLine, BriefJump, BriefKindValue, BriefQuiet, BriefRecord, BriefSection, BriefView, EphemeralEvent, InspectionHitRecord, PersistentEvent, StorePort } from '@paldock/contracts';
 import {
   BRIEF_HIT_WORD,
   BRIEF_KEEP_DAYS,
@@ -18,6 +18,7 @@ import {
   startOfLocalDay,
   RETURN_KEY,
   taskRef,
+  waitingCards,
   type BriefChanges,
   type DesktopPresence,
   type Health,
@@ -27,6 +28,7 @@ import {
 import { BRIEF_KEY } from './delivery.js';
 import { landingSession } from './landing-session.js';
 import { personalSpaceOf } from './personal-space.js';
+import { hitText } from './steward-service.js';
 
 /**
  * 每日简报和回到电脑时的那一份（P5-07 / P5-08，契约 /mnt/project-files/p5/slice4/contract-v2.md 第 2、3 节）。
@@ -73,15 +75,16 @@ const PRUNE_EVERY_MS = 3_600_000;
 const SNAPSHOT_LIMIT = 50;
 const TODAY_SHOWN = 5;
 
-/** 给桌面卡片的一份（正文都是宿主按编号现查的；外部的字一个不带）。 */
-export interface BriefView {
-  id: string;
-  kind: BriefKindValue;
-  title: string;
-  countsLine: string;
-  createdAt: string;
-  sections: { head: string; lines: string[] }[];
-}
+/** 卡片上的跳转按钮（只跳转，契约第 2 节）。 */
+const JUMP = {
+  approvals: { label: '去看待批的', to: 'approvals' },
+  confirmPlans: { label: '去看等你确认的', to: 'confirm_plans' },
+  confirmTodos: { label: '去看等你确认的', to: 'confirm_todos' },
+  stuck: { label: '去看卡住的任务', to: 'stuck' },
+  today: { label: '看今天的次序', to: 'today' },
+} as const satisfies Record<string, { label: string; to: BriefJump }>;
+
+const QUIET_TEXT: Record<BriefQuiet, string> = { cap: '过了今天的主动消息上限，这一份没弹通知。', empty: '没有新的变化，这一份没弹通知。' };
 
 const isPresent = (p: DesktopPresence) => p.uiRunning && !p.locked && !p.idle;
 const asSnapshot = (value: unknown): Snapshot => value as Snapshot;
@@ -403,37 +406,115 @@ export class BriefService {
 
   // ---- 给桌面看 ----
 
-  /** 一份简报的卡片：每节一行行，任务、待办按编号现查标题（删掉的写「已删除」）。 */
+  /** 出在这个对话里的几份简报的卡片，先出的在前。 */
+  cards(sessionId: string): BriefView[] {
+    return this.store.briefs.ofSession(sessionId).map((b) => this.cardOf(b));
+  }
+
+  /** 一份出过的简报的卡片；压着的、没有的为空。 */
   view(id: string): BriefView | null {
     const brief = this.store.briefs.get(id);
-    if (!brief || brief.status !== 'shown') return null;
+    return brief?.status === 'shown' ? this.cardOf(brief) : null;
+  }
+
+  /**
+   * 一份简报的卡片（契约第 2 节）：今天先做、错过的提醒、等你的、各项目的变化、巡检，没有内容的那一节不出。
+   * 任务、待办、项目按编号现查（删掉的写「已删除」）；巡检那一节的 GitHub 标题也是现查，只上这张卡片，不进任何提示词。
+   * 按钮只跳转：简报每节各一个，回来那一份整张卡片只挑一个（按 待批、等你确认、卡住、今天的次序 挑第一个成立的）。
+   */
+  private cardOf(brief: BriefRecord): BriefView {
     const changes = brief.changes as BriefChanges;
     const now = asSnapshot(brief.snapshot);
+    const base = asSnapshot(brief.base);
     const task = (taskId: string) => `#${taskRef(taskId)}「${this.store.tasks.getTask(taskId)?.title ?? '已删除的任务'}」`;
     const todo = (todoId: string) => `「${this.store.todos.get(todoId.split('@')[0]!)?.title ?? '已删除的待办'}」`;
-    const sections: BriefView['sections'] = [];
-    for (const p of changes.projects) {
-      const name = this.store.tasks.getWorkspace(p.workspaceId)?.name ?? '已删除的项目';
-      const lines = [
-        ...p.succeeded.map((t) => `完成了 ${task(t)}`),
-        ...p.failed.map((t) => `没做成 ${task(t)}`),
-        p.blocked.length ? `新卡住 ${p.blocked.length} 步` : '',
-        p.unblocked.length ? `解开了 ${p.unblocked.length} 步` : '',
-        p.cards.length ? `新来 ${p.cards.length} 件等你的` : '',
-        p.health ? `健康从「${HEALTH_TEXT[p.health.from]}」变成「${HEALTH_TEXT[p.health.to]}」` : '',
-        p.head ? (typeof p.commits === 'number' ? `${p.commits} 个新提交` : '有新提交') : '',
-        ...Object.entries(p.hits).map(([kind, ids]) => `${BRIEF_HIT_WORD[kind] ?? kind} ${ids?.length ?? 0} 条`),
-      ].filter(Boolean);
-      sections.push({ head: `项目「${name}」`, lines });
+    const projectName = (workspaceId: string) => this.store.tasks.getWorkspace(workspaceId)?.name ?? '已删除的项目';
+    const sections: BriefSection[] = [];
+
+    if (now.personal.today.length) sections.push({ key: 'today', head: '今天先做', lines: now.personal.today.map((t, i) => `${i + 1}. ${todo(t)}`) });
+
+    if (changes.missed.length) {
+      const counts = new Map(this.store.todos.missedSince(base.at).map((m) => [m.todoId, m.count]));
+      const lines = changes.missed.map((t) => {
+        const n = counts.get(t.split('@')[0]!);
+        return `${todo(t)}${n && n > 1 ? ` 错过 ${n} 次` : ''}`;
+      });
+      sections.push({ key: 'missed', head: '错过的提醒', lines });
     }
-    const mine = [...changes.closed.map((t) => `做完了 ${todo(t)}`), ...changes.missed.map((t) => `错过了 ${todo(t)} 的提醒`)];
-    if (mine.length) sections.push({ head: '待办', lines: mine });
-    const waiting = Object.values(now.projects).reduce((n, p) => n + p.cards.length, 0);
+
+    const cards = Object.values(now.projects).flatMap((p) => waitingCards(p.cards));
+    const approvals = cards.filter((c) => c.startsWith('approval:')).length;
+    const plans = cards.filter((c) => c.startsWith('plan:') || c.startsWith('kickoff:')).length;
+    const others = cards.length - approvals - plans;
     const stuck = Object.values(now.projects).reduce((n, p) => n + p.blocked.length, 0);
-    const waits = [waiting ? `${waiting} 件等你批或等你定` : '', stuck ? `${stuck} 步卡住了` : '', now.personal.confirm.length ? `${now.personal.confirm.length} 条待办等你确认` : ''].filter(Boolean);
-    if (waits.length) sections.push({ head: '等你的', lines: waits });
-    if (now.personal.today.length) sections.push({ head: '今天先做', lines: now.personal.today.map((t, i) => `${i + 1}. ${todo(t)}`) });
-    return { id: brief.id, kind: brief.kind, title: BRIEF_TITLE[brief.kind], countsLine: briefCountsLine(changes, now), createdAt: brief.createdAt, sections };
+    const confirmTodos = now.personal.confirm;
+    const waits = [
+      approvals ? `等你批 ${approvals} 件` : '',
+      plans ? `等你确认的计划 ${plans} 个` : '',
+      others ? `等你定 ${others} 件` : '',
+      stuck ? `${stuck} 步卡住了` : '',
+      ...confirmTodos.map((t) => `等你确认做完了没有：${todo(t)}`),
+    ].filter(Boolean);
+    const jumps = [
+      approvals ? JUMP.approvals : null,
+      plans ? JUMP.confirmPlans : confirmTodos.length ? JUMP.confirmTodos : null,
+      stuck ? JUMP.stuck : null,
+      now.personal.today.length ? JUMP.today : null,
+    ].filter((j): j is NonNullable<typeof j> => j !== null);
+    if (waits.length) sections.push({ key: 'waiting', head: '等你的', lines: waits });
+
+    const changed = changes.projects
+      .map((p) => {
+        const parts = [
+          p.succeeded.length ? `完成了 ${p.succeeded.map(task).join('、')}` : '',
+          p.failed.length ? `没做成 ${p.failed.map(task).join('、')}` : '',
+          p.blocked.length ? `新卡住 ${p.blocked.length} 步` : '',
+          p.unblocked.length ? `解开了 ${p.unblocked.length} 步` : '',
+          p.cards.length ? `新来 ${p.cards.length} 件等你的` : '',
+          p.health ? `健康 ${HEALTH_TEXT[p.health.from]}→${HEALTH_TEXT[p.health.to]}` : '',
+          p.head ? (typeof p.commits === 'number' ? `${p.commits} 个新提交` : '有新提交') : '',
+        ].filter(Boolean);
+        return parts.length ? `${projectName(p.workspaceId)}：${parts.join('，')}` : '';
+      })
+      .filter(Boolean);
+    if (changes.closed.length) changed.push(`待办：做完了 ${changes.closed.map(todo).join('、')}`);
+    if (changed.length) sections.push({ key: 'changes', head: '各项目的变化', lines: changed });
+
+    const inspected = changes.projects.filter((p) => Object.keys(p.hits).length);
+    if (inspected.length) {
+      const lines: string[] = [];
+      const hits: BriefHitLine[] = [];
+      for (const p of inspected) {
+        const parts: string[] = [];
+        for (const [kind, ids] of Object.entries(p.hits)) {
+          const found = (ids ?? []).map((id) => this.store.inspection.hit(id)).filter((h): h is InspectionHitRecord => h !== null);
+          const numbers = found.filter((h) => h.number !== null).map((h) => `#${h.number}`);
+          parts.push(numbers.length && (kind === 'new_issue' || kind === 'new_pr' || kind === 'assigned') ? `${BRIEF_HIT_WORD[kind] ?? kind} ${numbers.join('、')}` : `${BRIEF_HIT_WORD[kind] ?? kind} ${ids?.length ?? 0}`);
+          for (const h of found) hits.push({ hitId: h.id, workspaceId: p.workspaceId, text: hitText(h), url: h.url });
+        }
+        lines.push(`${projectName(p.workspaceId)}：${parts.join('，')}`);
+      }
+      sections.push({ key: 'inspection', head: '巡检', lines, hits });
+    }
+
+    // 简报每节各一个按钮；回来那一份整张卡片只挑一个
+    const single = brief.kind === 'return';
+    if (!single) {
+      for (const s of sections) {
+        const jump = s.key === 'today' ? JUMP.today : s.key === 'waiting' ? jumps.find((j) => j !== JUMP.today) : undefined;
+        if (jump) s.jump = jump;
+      }
+    }
+    return {
+      id: brief.id,
+      kind: brief.kind,
+      title: BRIEF_TITLE[brief.kind],
+      countsLine: briefCountsLine(changes, now),
+      at: brief.shownAt ?? brief.createdAt,
+      quietText: brief.quiet ? QUIET_TEXT[brief.quiet] : null,
+      sections,
+      jump: single ? (jumps[0] ?? null) : null,
+    };
   }
 
   // ---- 清理 ----
