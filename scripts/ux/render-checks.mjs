@@ -3769,6 +3769,25 @@ const pillOf = (id) =>
   }, id);
 const pills = { done: await pillOf('task3'), cancelled: await pillOf('t-cancelled'), failed: await pillOf('t-failed') };
 check('任务列表：「已取消」「失败」不用「已完成」的绿色标签', pills.cancelled.text === '已取消' && pills.failed.text === '失败' && pills.cancelled.bg !== pills.done.bg && pills.failed.bg !== pills.done.bg && pills.cancelled.color !== pills.done.color && pills.failed.color !== pills.done.color, JSON.stringify(pills));
+
+// 12、18 小窗口：整个窗口不滚，要滚的是里面那一块；左边图标栏一直放得下，「设置」够得着
+/** 按几种窗口大小打开，看整个窗口横竖各能滚多少、「设置」在不在窗口里。 */
+const windowFit = async (cases) => {
+  const out = {};
+  for (const [width, height, hash] of cases) {
+    await up.setViewportSize({ width, height });
+    await uiOpen(hash);
+    out[`${width}x${height} ${hash}`] = await up.evaluate(() => {
+      const root = document.documentElement;
+      const nav = document.querySelector('.rail nav');
+      return { x: root.scrollWidth - root.clientWidth, y: root.scrollHeight - root.clientHeight, settings: nav.scrollHeight <= nav.clientHeight && document.querySelector('.rail nav a.bottom').getBoundingClientRect().bottom <= innerHeight };
+    });
+  }
+  await up.setViewportSize({ width: 1100, height: 760 });
+  return out;
+};
+const narrowFit = await windowFit([[720, 760, '#/project?ws=w1'], [860, 760, '#/project?ws=w1'], [720, 760, '#/project?ws=wp']]);
+check('项目页 720、860 宽：整个窗口不横着滚', Object.values(narrowFit).every((s) => s.x <= 0), JSON.stringify(narrowFit));
 await up.close();
 ui.close();
 await browser.close();

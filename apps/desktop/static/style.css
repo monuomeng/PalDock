@@ -103,7 +103,8 @@ body { font: 14px/1.6 var(--font); margin: 0; color: var(--fg); background: var(
 #connection.ok { display: none; }
 #connection.down { color: var(--danger); font-weight: 600; }
 /* 内容区随窗口铺满（2026-11-30：最大化后右侧留白、滚动条停在内容中间），滚动条贴窗口右边；过宽的表单控件在下面单独限宽 */
-main { padding: 20px 28px 48px; width: 100%; background: var(--bg); flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+/* position：里面绝对定位的隐藏文字（.visually-hidden）归这一层裁和滚，不撑出整个窗口的滚动条 */
+main { position: relative; padding: 20px 28px 48px; width: 100%; background: var(--bg); flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 main[data-view="chat"], main[data-view="tasks"], main[data-view="task"], main[data-view="attention"], main[data-view="project"] { padding: 0; max-width: none; }
 
 h2 { font-size: 18px; margin: 4px 0 12px; }
@@ -706,7 +707,8 @@ span.health-basis { display: inline; }
  * - 其余混排的列（标题加说明、角色加提示）标 mid，正常折行但至少 6 个字宽；
  * - 表格外面包一层 table-scroll：窗口太窄放不下时整张表横向滚动，而不是压字。
  */
-.table-scroll { max-width: 100%; overflow-x: auto; margin: 8px 0 12px; }
+/* position：表里只给读屏软件的字（.visually-hidden，绝对定位）跟着这一层裁掉，不然会把整个窗口撑宽 */
+.table-scroll { position: relative; max-width: 100%; overflow-x: auto; margin: 8px 0 12px; }
 :is(table.tasks, table.agents) { width: 100%; border-collapse: collapse; }
 /* 列少、内容短的表（已绑定的账号）按内容宽度排，不在宽窗口里把列拉散 */
 :is(table.tasks, table.agents).compact { width: auto; }
