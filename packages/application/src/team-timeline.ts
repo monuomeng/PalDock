@@ -1,4 +1,4 @@
-import type { AgentRequestRecord, ApprovalRecord, AuditEntry, DispatchRecord, PlanNodeView, RunDetail, RunHandoffRecord, RunReviewRecord, TimelineEntry, TimelineNodeState } from '@paldock/contracts';
+import type { AgentRequestRecord, ApprovalRecord, AuditEntry, DispatchRecord, PlanNodeView, RunDetail, RunHandoffRecord, RunReviewRecord, SubtaskRecord, TimelineEntry, TimelineNodeState } from '@paldock/contracts';
 import { approvalStatusText, headline, WAITING_EARLIER } from '@paldock/domain';
 import { capText, FRAME_CAPS } from './frame-caps.js';
 
@@ -242,6 +242,7 @@ function nodeState(view: TimelineUnit, role: string, nameOf: NameOf, deliveryOf:
     case 'queued':
       return { ...base, waitingOn: role, next: `${role}执行中` };
     case 'review':
+      if (waitsForYou(subtask!)) return { ...base, waitingOn: YOU, next: reviewNext(subtask!) };
       return { ...base, owner: nameOf('reviewer'), waitingOn: nameOf('reviewer'), next: '审阅这次交付' };
     case 'waiting_dependency':
       return { ...base, waitingOn: WAITING_EARLIER, next: `${WAITING_EARLIER}通过后开始` };
@@ -255,6 +256,15 @@ function nodeState(view: TimelineUnit, role: string, nameOf: NameOf, deliveryOf:
     default:
       return { ...base, waitingOn: COORDINATOR, next: '等协调助手派单' };
   }
+}
+
+/** 交付后在等你、不是在等审阅助手：验收把这一步交给了你（未达成、卡住），或单个子任务做完一轮（没有审阅，由你说继续还是结束）。 */
+const waitsForYou = (subtask: SubtaskRecord): boolean => !subtask.planId || subtask.gateStage === 'human';
+
+function reviewNext({ planId, outcome, statusReason }: SubtaskRecord): string {
+  if (!planId) return `${YOU}决定：继续还是结束`;
+  const why = statusReason ? headline(statusReason) : null;
+  return outcome === 'unmet' ? `${YOU}决定：${why ?? '这一步没有达成'}` : `${YOU}处理：${why ?? '这一步卡住了'}`;
 }
 
 /** git diff --stat 的最后一行（「3 files changed, …」）；只有一行时就是它。 */

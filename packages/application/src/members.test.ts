@@ -87,6 +87,16 @@ describe('成员状态和旧任务推断（AU-04）', () => {
     expect(memberViews([], new Map(), [review], [state('b', '审阅助手', '审阅这次交付')], { nameOf, dispatchesOf: () => [] })[0]).toMatchObject({ statusText: '等审阅：审阅这次交付' });
   });
 
+  it('验收交给了你的一步：成员写「等你处理」，不写等审阅；审阅助手不算在审它', () => {
+    const reviewed = { run: { purpose: 'review' }, approvals: [] };
+    const views = memberViews([], new Map(), [unit('b', 'review', [], [reviewed])], [state('b', '你', '你处理：没有说达成没有')], { nameOf, dispatchesOf: () => [] });
+    expect(views.map((v) => [v.name, v.status, v.statusText])).toEqual([
+      ['开发助手', 'waiting', '等你处理：没有说达成没有'],
+      ['协调助手', 'idle', '没有等它处理的事'],
+      ['审阅助手', 'done', '交付都审过了'],
+    ]);
+  });
+
   it('等审批时是「等谁」；全做完是「完成」，职责写最后一步；团队动态条目按步骤换成成员 ID', () => {
     const pending = { run: { purpose: 'work' }, approvals: [{ status: 'pending' }] };
     const units = [unit('a', 'succeeded'), unit('b', 'running', ['a'], [pending])];

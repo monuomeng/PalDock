@@ -181,7 +181,8 @@ function stepStatus(unit: Unit, state: TimelineNodeState | undefined): { status:
     case 'running':
       return { status: 'working', statusText: next };
     case 'review':
-      return { status: 'waiting', statusText: `等审阅：${next}` };
+      // 交给了你的写「等你处理」「等你决定」（next 以「你」开头），真在审的才写等审阅
+      return { status: 'waiting', statusText: state?.waitingOn === '你' ? `等${next}` : `等审阅：${next}` };
     case 'waiting_approval':
       return { status: 'waiting', statusText: next };
     case 'blocked':
@@ -249,7 +250,7 @@ export function memberViews(
       return { ...base, duty: shown.unit.node.title, status: current.status, statusText: shown.statusText };
     }
     if (row.role === REVIEWER_ROLE) {
-      const reviewing = units.filter((u) => u.subtask?.status === 'review');
+      const reviewing = units.filter((u) => u.subtask?.status === 'review' && stateOf.get(u.node.key)?.waitingOn !== '你');
       const reviewed = units.some((u) => u.runs.some((r) => r.run.purpose === 'review'));
       if (reviewing.length > 0) return { ...base, duty: '审阅各步的交付', status: 'working', statusText: `审阅：${reviewing.map((u) => u.node.title).join('、')}` };
       return { ...base, duty: '审阅各步的交付', status: reviewed ? 'done' : 'idle', statusText: reviewed ? '交付都审过了' : '还没有要审的交付' };
