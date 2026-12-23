@@ -446,6 +446,13 @@ function petSection(desktop: DesktopView, act: Act): HTMLElement {
 }
 
 /**
+ * 刚生成、还没点「完成」的令牌：事件重画这一页时照样显示（库里只有哈希，丢了就只能作废重来）。
+ * 只放在这个窗口的内存里，点「完成」或离开这一页（main.ts 的 hashchange）就清；不写存储、不写日志。
+ */
+let issued: { token: string; config: string | null } | null = null;
+export const forgetIssuedToken = (): void => void (issued = null);
+
+/**
  * 对外接口（试验）：给外部 MCP 客户端（Claude Desktop、claude CLI）用的令牌。令牌只在生成时显示一次，
  * 库里只存哈希；每个令牌限定能看到的项目，可随时作废。外部客户端只能读、给会话发话，不能审批或确认计划。
  */
@@ -467,24 +474,36 @@ function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceR
   };
   // 生成好了：清掉填的，重画时不带到下一个令牌上
   const done = () => {
+    issued = null;
     name.value = bound.value = '';
     for (const p of picks) p.box.checked = false;
     rerender();
   };
+  const showIssued = () => {
+    if (!issued) return;
+    result.replaceChildren(
+      h('p', { class: 'hint' }, '令牌只显示这一次。把下面整段配置粘进 Claude Desktop 的 claude_desktop_config.json（已带上令牌），重启 Claude Desktop 即可。'),
+      issued.config ? copyBlock('Claude Desktop 配置', issued.config) : copyBlock('新令牌', issued.token),
+      h('button', { type: 'button', onclick: done }, '完成'),
+    );
+  };
+  showIssued();
   const create = async () => {
+    const from = location.hash;
+    issued = null;
     result.replaceChildren();
     try {
       const workspaceIds = picks.filter((p) => p.box.checked).map((p) => p.w.id);
-      const { token, config: filled } = await call('external.create', {
+      const made = await call('external.create', {
         name: name.value.trim() || '外部客户端',
         workspaceIds,
         ...(bound.value ? { sessionId: bound.value } : {}),
       });
-      result.replaceChildren(
-        h('p', { class: 'hint' }, '令牌只显示这一次。把下面整段配置粘进 Claude Desktop 的 claude_desktop_config.json（已带上令牌），重启 Claude Desktop 即可。'),
-        filled ? copyBlock('Claude Desktop 配置', filled) : copyBlock('新令牌', token),
-        h('button', { type: 'button', onclick: done }, '完成'),
-      );
+      // 等结果时已经离开这一页的不留；还在这一页、但重画过的，在新画的那一块里显示
+      if (location.hash !== from) return;
+      issued = { token: made.token, config: made.config };
+      if (result.isConnected) showIssued();
+      else rerender();
     } catch (e) {
       result.replaceChildren(h('p', { class: 'error', role: 'alert' }, (e as Error).message));
     }

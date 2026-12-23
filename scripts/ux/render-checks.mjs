@@ -3859,6 +3859,33 @@ const edges = (selector) =>
   }, selector);
 const pathSeen = [await edges('[data-ws="w1"] .dir-path'), await edges('.proj-id .dir-path')];
 check('项目目录和项目页标题里的 /tmp/a/b 照原样显示', pathSeen.every((p) => p === '/tmp/a/b'), JSON.stringify(pathSeen));
+
+// 新令牌只显示一次：来了事件重画也要留着，直到点「完成」或离开这一页；只在这一页的内存里
+await uiOpen('#/settings?tier=advanced');
+await up.evaluate(() => {
+  window.paldock.__f['external.create'] = { token: 'demo-token-once', config: null };
+  window.__logged = [];
+  for (const level of ['log', 'info', 'warn', 'error', 'debug']) console[level] = (...args) => window.__logged.push(args.join(' '));
+});
+const tokenShown = () => up.evaluate(() => [...document.querySelectorAll('#external textarea')].some((t) => t.value === 'demo-token-once'));
+await up.fill('[aria-label="令牌名称"]', '我的客户端');
+await up.click('.ext-new button.primary');
+await up.waitForFunction(() => document.querySelector('#external textarea'), null, { timeout: 3000 });
+const tokenOnce = { made: await tokenShown() };
+await redraw();
+tokenOnce.redrawn = await tokenShown();
+tokenOnce.stored = await up.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }).includes('demo-token-once') || window.__logged.join().includes('demo-token-once'));
+await uiGo('#/tasks');
+await uiGo('#/settings?tier=advanced');
+tokenOnce.back = await tokenShown();
+await up.fill('[aria-label="令牌名称"]', '第二个');
+await up.click('.ext-new button.primary');
+await up.waitForFunction(() => document.querySelector('#external textarea'), null, { timeout: 3000 });
+await up.evaluate(() => [...document.querySelectorAll('#external button')].find((b) => b.textContent === '完成').click());
+await up.waitForTimeout(300);
+tokenOnce.closed = await tokenShown();
+tokenOnce.name = await up.inputValue('[aria-label="令牌名称"]');
+check('新令牌只显示一次的那段：来了事件重画还在；点「完成」或离开这一页就没了；不进浏览器存储和控制台', tokenOnce.made && tokenOnce.redrawn && !tokenOnce.stored && !tokenOnce.back && !tokenOnce.closed && tokenOnce.name === '', JSON.stringify(tokenOnce));
 await up.close();
 ui.close();
 await browser.close();

@@ -15,7 +15,7 @@ import { chatView } from './views/chat.js';
 import { newTaskView } from './views/new-task.js';
 import { forgetPageResults, projectView } from './views/project.js';
 import { BOARD_ID } from './views/steward.js';
-import { settingsView } from './views/settings.js';
+import { forgetIssuedToken, settingsView } from './views/settings.js';
 import { promptsView } from './views/prompts.js';
 import { taskDetailView } from './views/task-detail.js';
 import { tasksView } from './views/tasks.js';
@@ -411,6 +411,7 @@ function onEvent(event: PersistentEvent): void {
 window.addEventListener('hashchange', () => {
   // 换页面：上一页「做成了 / 没做成」那一句不跟过来（审 6dc39c6 U2）
   forgetPageResults();
+  if (location.hash !== renderedHash) forgetIssuedToken();
   // 底部的回执也一样；同一页里换筛选、点开一条的不收
   const pageOf = (hash: string) => hash.split('?')[0];
   if (pageOf(location.hash) !== pageOf(renderedHash)) for (const toast of document.querySelectorAll<HTMLElement>('.todo-toast')) toast.hidden = true;
