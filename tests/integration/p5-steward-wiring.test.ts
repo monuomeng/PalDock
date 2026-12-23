@@ -601,7 +601,7 @@ describe('交接之后的影响范围（独立审查第 2 条）', () => {
   const MARKS = ['走摘要', '走通知', '走计划标题', '走计划目标', '走节点标题', '走节点目标', '走回复'];
   const marksIn = (text: string) => MARKS.filter((m) => text.includes(m));
   const HOST_LINE = '（看外部消息那一轮说的话，这里不带；用户在对话里看得到）';
-  const MASK = '（看外部消息那一轮提的计划，等他确认）';
+  const MASK = '看外部消息那一轮提的那份计划';
   const NO_SUMMARY = '这次结束前请调用 write_summary';
 
   /** 项目、主对话、一条命中；事件唤醒不等频率间隔，协调助手用假执行器那个名字（才续得上）。 */

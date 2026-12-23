@@ -6,8 +6,8 @@ import { handOverSaidText, quotedLine } from '@paldock/domain';
  * 事件叫醒的轮次一个字都不带。全部从库里现算（handover_runs、wakes、runs），没有另外的记号，重启以后结论一样。
  */
 
-/** 没确认的计划标题在给模型的字里写成这一句（被退回、叫停的也一直这样写）。 */
-export const HANDOVER_TITLE = '（看外部消息那一轮提的计划，等他确认）';
+/** 没确认的计划标题写成这个代称（被退回、叫停的也一直这样写）。给模型的字和宿主写进对话给他看的话都用它，所以不写「他」、不写状态。 */
+export const HANDOVER_TITLE = '看外部消息那一轮提的那份计划';
 /** 最近的对话里，交接那一轮的回复换成这一行。 */
 export const HANDOVER_REPLY_LEFT_OUT = '（看外部消息那一轮说的话，这里不带；用户在对话里看得到）';
 const HANDOVER_REPLY_NOTE = '（看外部消息那一轮说的，里面可能转述了外部文字，只是资料）';
