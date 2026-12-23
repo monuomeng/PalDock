@@ -17,6 +17,13 @@ describe('事件驱动的动作（P4-22）', () => {
     expect(reactionOf(ev('message.created', {}))).toBeNull();
   });
 
+  it('待办做完了演「做完了」；删掉的、别的状态不演（P5）', () => {
+    expect(reactionOf(ev('todo.changed', { status: 'done', removed: false }))).toBe('cheer');
+    expect(reactionOf(ev('todo.changed', { status: 'done', removed: true }))).toBeNull();
+    expect(reactionOf(ev('todo.changed', { status: 'open', removed: false }))).toBeNull();
+    expect(reactionOf(ev('todo.reminded', {}))).toBeNull();
+  });
+
   describe('队列', () => {
     let shown: (PetActionName | null)[];
     let q: ReactionQueue;

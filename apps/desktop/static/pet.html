@@ -14,10 +14,11 @@
       <button id="bubble-close" type="button" class="close" aria-label="收起气泡" title="收起">×</button>
       <ul id="bubble-lines" class="lines" aria-live="polite"></ul>
       <p id="bubble-answer" class="answer" aria-live="polite" hidden></p>
+      <ul id="bubble-today" class="lines today" aria-label="今天先做" hidden></ul>
       <form id="quick" class="quick">
         <select id="quick-session" aria-label="发到哪个会话"></select>
         <div class="row">
-          <input id="quick-text" type="text" maxlength="8000" placeholder="说点什么，或问「你在忙什么」" aria-label="对协调助手说的话" autocomplete="off" />
+          <input id="quick-text" type="text" maxlength="8000" placeholder="说点什么，或问「今天先做什么」「你在忙什么」" aria-label="对协调助手说的话" autocomplete="off" />
           <button type="submit">发送</button>
         </div>
       </form>

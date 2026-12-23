@@ -20,6 +20,9 @@ export function reactionOf(event: PersistentEvent): PetActionName | null {
       return 'raise';
     case 'task.stop_requested':
       return 'halt';
+    // 待办做完了（待办页、对话里、气泡里点的都算；删掉的不算）：和任务做成一样「做完了」
+    case 'todo.changed':
+      return event.payload.status === 'done' && !event.payload.removed ? 'cheer' : null;
     default:
       return null;
   }

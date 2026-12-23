@@ -19,6 +19,8 @@ export interface PetSnapshot {
   tasks: Pick<TaskSummary, 'subtaskStatus'>[];
   sessions: (Pick<SessionOverview, 'thinking' | 'waiting'> & Partial<Pick<SessionOverview, 'asks'>>)[];
   focus: Pick<FocusView, 'active'> | undefined;
+  /** 刚弹了到点提醒、你还没收起气泡（P5）：举着「等你」。 */
+  reminding?: boolean;
 }
 
 export const POSE_LABEL: Record<PetPose, string> = {
@@ -30,13 +32,18 @@ export const POSE_LABEL: Record<PetPose, string> = {
   idle: '空闲',
 };
 
+/** 到点提醒和错过提醒的汇总（宿主 todo-service 的事项键）。 */
+export const isReminder = (matterKey: string) => matterKey.startsWith('todo:') || matterKey.startsWith('todo-missed:');
+/** 到点提醒以后最多举着「等你」多久。 */
+export const REMINDING_MS = 10 * 60_000;
+
 /** 「在跑」和托盘一样只算执行中、排队中（任务页的「进行中」还含等依赖）。 */
 const isRunning = (t: Pick<TaskSummary, 'subtaskStatus'>) => t.subtaskStatus === 'running' || t.subtaskStatus === 'queued';
 
 export function poseOf(s: PetSnapshot): PetPose {
   if (!s.connected || s.attention.some((a) => a.kind === 'unconfirmed_run')) return 'error';
   if (s.focus?.active) return 'dnd';
-  if (s.attention.length > 0 || s.sessions.some(needsYou)) return 'waiting';
+  if (s.reminding || s.attention.length > 0 || s.sessions.some(needsYou)) return 'waiting';
   if (s.sessions.some((x) => x.thinking)) return 'thinking';
   return s.tasks.some(isRunning) ? 'busy' : 'idle';
 }

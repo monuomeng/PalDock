@@ -219,6 +219,10 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
 .lines .options button { font: inherit; font-size: 12px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); }
 .lines[hidden] { display: none; }
 .answer { margin: 8px 0 0; padding: 6px 8px; border-radius: 8px; background: rgb(63 125 110 / 0.1); }
+/* 「今天先做什么」的次序（P5）：一条一行，依据小字，完成和稍后提醒两个小按钮 */
+.today { margin-top: 6px; }
+.today li > .today-row { border-left-color: var(--accent); }
+.today .options { padding-left: 0; margin-top: 2px; }
 .quick { margin-top: 8px; display: grid; gap: 6px; }
 .quick select, .quick input {
   font: inherit;

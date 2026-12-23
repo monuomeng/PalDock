@@ -7,8 +7,9 @@ import { DIZZY_IMPACT, dragLean, isThrow, PokeCounter, RubDetector, Swing, Veloc
 import { avatarMotion, avatarSrc, decide, dwellMs, faceOf, facing, GAIT_MS, nextWalkMs, walkDistance, type Decision } from './idle.js';
 import { reactionOf, ReactionQueue } from './reactions.js';
 import { play, type SoundName } from './sound.js';
-import { asksWhatsUp, busySummary, POSE_LABEL, poseOf, type PetPose } from './state.js';
+import { asksWhatsUp, busySummary, isReminder, POSE_LABEL, poseOf, REMINDING_MS, type PetPose } from './state.js';
 import { statusLine, type RunningTask } from './status.js';
+import { asksToday, hourLater, todayAnswer, type TodayRow } from './today.js';
 
 /**
  * 桌宠页面：按服务端状态换姿态（P4-03），点开气泡、快速输入（P4-04），
@@ -21,6 +22,7 @@ const poseText = $('pose');
 const bubble = $('bubble');
 const linesEl = $('bubble-lines');
 const answerEl = $('bubble-answer');
+const todayEl = $('bubble-today');
 const sessionSelect = $<HTMLSelectElement>('quick-session');
 const input = $<HTMLInputElement>('quick-text');
 const avatarImg = $<HTMLImageElement>('avatar');
@@ -93,7 +95,9 @@ async function refresh(): Promise<void> {
   if (!bubble.hidden) renderBubble();
 }
 
-const snapshot = () => ({ connected, attention, tasks, sessions, focus });
+/** 到点提醒弹到气泡以后举着「等你」到这一刻（收起气泡、待办有变化时放下）。 */
+let remindingUntil = 0;
+const snapshot = () => ({ connected, attention, tasks, sessions, focus, reminding: remindingUntil > Date.now() });
 
 function showPose(): void {
   const pose = poseOf(snapshot());
@@ -137,6 +141,8 @@ function scheduleRefresh(): void {
 }
 
 function onEvent(event: PersistentEvent): void {
+  // 待办动了（完成、稍后提醒、改了）：到点提醒那件事你已经处理了，放下「等你」
+  if (event.type === 'todo.changed') remindingUntil = 0;
   scheduleRefresh();
   stir();
   react(event);
@@ -426,7 +432,7 @@ function scheduleCollapse(ms: number): void {
   window.clearTimeout(collapseTimer);
   collapseTimer = window.setTimeout(() => {
     if (bubble.matches(':hover') || bubble.contains(document.activeElement) || input.value.trim() || awaiting || typing) return scheduleCollapse(5_000);
-    closeBubble();
+    closeBubble(true);
   }, ms);
 }
 
@@ -447,14 +453,19 @@ function openBubble(ms?: number): void {
 }
 
 /** 收起（×、「晚点说」、Esc、点别处、超时）：草稿留在输入框里；打断过的事项、审批还在原处等着，再点桌宠还能接着处理。 */
-function closeBubble(): void {
+/** auto：没人碰、到时间自己收的（这时到点提醒还举着「等你」，你没看到）。 */
+function closeBubble(auto = false): void {
   window.clearTimeout(collapseTimer);
   finishTyping();
   bubble.hidden = true;
   interrupt = undefined;
   expanded = false;
   answerEl.hidden = true;
+  hideToday();
+  // 到点提醒你看过、自己收起了：不再举着「等你」
+  if (!auto) remindingUntil = 0;
   pet.setAttribute('aria-expanded', 'false');
+  showPose();
   showStatus();
   if (over) bridge().pet.hit((over = false));
 }
@@ -467,7 +478,50 @@ function say(text: string, sessionId = sessionSelect.value): void {
   answerEl.hidden = false;
 }
 
+// ---- 「今天先做什么」（P5）：宿主排好的次序，点一条标完成或稍后提醒 ----
+
+/** 列今天的次序；receipt：刚点过的那一下的回执（列完再写，盖过开头那句）。 */
+async function showToday(receipt?: string): Promise<void> {
+  let rows: TodayRow[] = [];
+  try {
+    const answer = todayAnswer(await call('todo.board', {}));
+    rows = answer.rows;
+    say(receipt ?? answer.text);
+  } catch (error) {
+    say(`没读出待办：${(error as Error).message}`);
+  }
+  // 锁着屏不列标题（say 已经只写「锁着屏」那一句）
+  todayEl.replaceChildren(...rows.map(todayRow));
+  todayEl.hidden = !rows.length || isPrivate({ locked: view.locked, interrupt });
+}
+
+function todayRow(row: TodayRow): HTMLElement {
+  const act = (action: 'done' | 'done_once' | 'snooze') => async () => {
+    try {
+      const r = await call('todo.act', { todoId: row.id, expectedVersion: row.version, action, ...(action === 'snooze' ? { at: hourLater(new Date()) } : {}) });
+      await showToday(r.receipt);
+    } catch (error) {
+      say(`没做成：${(error as Error).message}`);
+    }
+  };
+  return h(
+    'li',
+    {},
+    h('div', { class: 'today-row' }, row.title, row.why ? h('small', {}, row.why) : null),
+    h(
+      'div',
+      { class: 'options' },
+      row.done ? h('button', { type: 'button', 'data-act': row.done.action, onclick: () => void act(row.done!.action as 'done' | 'done_once')() }, row.done.label) : null,
+      h('button', { type: 'button', 'data-act': 'snooze', onclick: () => void act('snooze')() }, '1 小时后提醒'),
+    ),
+  );
+}
+
+const hideToday = () => ((todayEl.hidden = true), todayEl.replaceChildren());
+
 async function send(text: string): Promise<void> {
+  hideToday();
+  if (asksToday(text)) return showToday();
   if (asksWhatsUp(text)) {
     await refresh();
     return say(busySummary(snapshot(), shortTime));
@@ -515,17 +569,17 @@ sessionSelect.addEventListener('change', () => {
     // 记不住就每次用第一个
   }
 });
-$('later').addEventListener('click', closeBubble);
+$('later').addEventListener('click', () => closeBubble());
 // 点到别处（别的程序、桌面）时桌宠窗口失焦：收起气泡
 window.addEventListener(
   'blur',
   blurCloser({
     hasFocus: () => document.hasFocus(),
     canClose: () => closesOnBlur({ open: !bubble.hidden, dragging: !!drag?.moved }),
-    close: closeBubble,
+    close: () => closeBubble(),
   }),
 );
-$('bubble-close').addEventListener('click', closeBubble);
+$('bubble-close').addEventListener('click', () => closeBubble());
 $('open-main').addEventListener('click', () => bridge().pet.open());
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !bubble.hidden) {
@@ -740,6 +794,11 @@ bridge().pet.onSummon(() => {
 // 主进程判断要打断你、且桌宠开着时，打断走气泡而不是系统通知（P4-04）
 bridge().pet.onInterrupt((event) => {
   interrupt = event;
+  // 到点提醒：换成「等你」的样子，直到你收起气泡、动了那条待办，最多 REMINDING_MS（做完了另演「做完了」，见 reactions.ts）
+  if (isReminder(event.matterKey)) {
+    remindingUntil = Date.now() + REMINDING_MS;
+    showPose();
+  }
   poseText.textContent = event.sensitive ? LOCKED_TEXT : `${event.title}：${event.body}`;
   stir();
   sound('alert');

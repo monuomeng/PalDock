@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asksWhatsUp, busySummary, poseOf, type PetSnapshot } from './state.js';
+import { asksWhatsUp, busySummary, isReminder, poseOf, type PetSnapshot } from './state.js';
 
 const base: PetSnapshot = { connected: true, attention: [], tasks: [], sessions: [], focus: { active: false } };
 
@@ -23,5 +23,17 @@ describe('桌宠姿态（P4-03）', () => {
       () => '12:00',
     );
     expect(text).toBe('在跑 1 个任务：「修登录」。有 1 件事等你处理。免打扰到 12:00。');
+  });
+
+  it('到点提醒弹到气泡后举着「等你」；免打扰、出错照旧在前（P5）', () => {
+    expect(poseOf({ ...base, reminding: true })).toBe('waiting');
+    expect(poseOf({ ...base, reminding: true, tasks: [{ subtaskStatus: 'running' }] })).toBe('waiting');
+    expect(poseOf({ ...base, reminding: true, focus: { active: true } })).toBe('dnd');
+    expect(poseOf({ ...base, reminding: true, connected: false })).toBe('error');
+    expect(poseOf({ ...base, reminding: false })).toBe('idle');
+    expect(isReminder('todo:trg_1:2026-12-23T01:00:00.000Z')).toBe(true);
+    expect(isReminder('todo-missed:2026-12-23T01:00:00.000Z')).toBe(true);
+    expect(isReminder('question:q1')).toBe(false);
+    expect(isReminder('brief:brf_1')).toBe(false);
   });
 });
