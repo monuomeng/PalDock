@@ -91,8 +91,18 @@ const watchesIssues = (w: InspectionWatch) => w.issues || w.prs || w.assigned;
 const limitedText = (until: string) => `GitHub 限了次数，${localMinute(new Date(until)).slice(11)} 恢复。`;
 const lineKey = (branch: string, workflowId: number) => `check:${branch}:${workflowId}`;
 const before = (a: string | null, at: Date) => a !== null && at.getTime() < Date.parse(a);
+/** 上次查的时刻在将来：他把电脑的钟往回拨了。那次记的时刻（上次查、限到几点）都不作数。 */
+const setBack = (s: InspectionSourceRecord, now: Date) => before(s.lastCheckedAt, now);
+const limitedNow = (s: InspectionSourceRecord, now: Date) => before(s.limitedUntil, now) && !setBack(s, now);
 
-type Round = { ok: true; hits: InspectionHitRecord[]; counts: { issues: number; prs: number; failed: number } } | { ok: false; text: string };
+/** 巡检成了、但有一部分没看全时的短句（存进 lastReason，看板和项目页的状态行带上）。 */
+const ACTIONS_UNREAD = 'Actions 没读到';
+const ISSUES_CUT = `更新超过 ${ISSUE_PAGES * 100} 条，没看全`;
+
+/** note：这一轮有一部分没看全，说给他听的整句（没有为空串）。 */
+type Round = { ok: true; note: string; hits: InspectionHitRecord[]; counts: { issues: number; prs: number; failed: number } } | { ok: false; text: string };
+/** 这种没读到要算一次故障（限次数、次数用完不算；令牌另说）。 */
+const isTrouble = (r: ReadFail) => r.kind === 'failed' || r.kind === 'not_found';
 type Auth = { token: string | null } | { missing: true };
 
 async function originOf(rootPath: string): Promise<string | null> {
@@ -235,11 +245,11 @@ export class InspectionService {
     return this.serial(async () => {
       const src = this.store.inspection.source(workspaceId);
       if (!src?.enabled) return '这个项目还没打开巡检。';
-      if (before(src.limitedUntil, this.now())) return limitedText(src.limitedUntil!);
+      if (limitedNow(src, this.now())) return limitedText(src.limitedUntil!);
       const r = await this.check(src, true);
       if (!r.ok) return r.text;
-      if (src.baselineAt === null && src.issuesSince === null) return FIRST_DONE;
-      return `查了：新 issue ${r.counts.issues}、新 PR ${r.counts.prs}、Actions 失败 ${r.counts.failed}。`;
+      if (src.baselineAt === null && src.issuesSince === null) return FIRST_DONE + r.note;
+      return `查了：新 issue ${r.counts.issues}、新 PR ${r.counts.prs}、Actions 失败 ${r.counts.failed}。${r.note}`;
     });
   }
 
@@ -251,8 +261,8 @@ export class InspectionService {
       await this.serial(async () => {
         const due = this.store.inspection
           .enabledSources()
-          .filter((s) => !before(s.limitedUntil, this.now()))
-          .filter((s) => s.lastCheckedAt === null || this.now().getTime() - Date.parse(s.lastCheckedAt) >= this.intervalMinutes(s) * 60_000)
+          .filter((s) => !limitedNow(s, this.now()))
+          .filter((s) => s.lastCheckedAt === null || setBack(s, this.now()) || this.now().getTime() - Date.parse(s.lastCheckedAt) >= this.intervalMinutes(s) * 60_000)
           .sort((a, b) => (a.lastCheckedAt === null ? -1 : b.lastCheckedAt === null ? 1 : Date.parse(a.lastCheckedAt) - Date.parse(b.lastCheckedAt)));
         for (const src of due) {
           if (this.stopping) break;
@@ -316,7 +326,8 @@ export class InspectionService {
   }
 
   private unauthUsed(): number {
-    return this.store.inspection.unauthRequestsSince(new Date(this.now().getTime() - HOUR_MS).toISOString());
+    const now = this.now();
+    return this.store.inspection.unauthRequestsSince(new Date(now.getTime() - HOUR_MS).toISOString(), now.toISOString());
   }
 
   /**
@@ -393,7 +404,7 @@ export class InspectionService {
     });
     this.deps.log(`inspection: enabled ${workspaceId}`);
     const first = await this.check(src);
-    if (first.ok) return { ok: true, text: FIRST_DONE };
+    if (first.ok) return { ok: true, text: FIRST_DONE + first.note };
     // 第一次就读到 404 会停掉：照实说停了
     if (!this.store.inspection.source(workspaceId)?.enabled) return { ok: false, text: first.text };
     // 还开着：第一次没查成，之后自己打底（Z4）
@@ -435,7 +446,7 @@ export class InspectionService {
     const localNow = this.now().toISOString();
     const permit = this.permit(ws, token !== null);
     let moved = src.moved;
-    const take = <T>(r: ReadResult<T>) => {
+    const take = <R extends ReadResult<unknown>>(r: R) => {
       moved ||= r.moved;
       return r;
     };
@@ -449,10 +460,11 @@ export class InspectionService {
     let seen: SeenRecord[] = [];
     let hits: NewInspectionHit[] = [];
     let etag = src.issuesEtag;
+    let cut = false;
     /** GitHub 的钟（取 issue 那次响应的 Date 头；没有就用本机的）。 */
     let githubNow = localNow;
     if (watch.issues || watch.prs || watch.assigned) {
-      const r = take(await this.deps.reader.issues(ref, issuesBaseline ? null : src.issuesSince, token, token ? src.issuesEtag : null, permit));
+      const r = take(await this.deps.reader.issues(ref, issuesBaseline ? null : src.issuesSince, token, token && !issuesBaseline ? src.issuesEtag : null, permit));
       if (!r.ok) return this.fail(src, r, localNow);
       githubNow = r.date ?? localNow;
       if (!r.notModified) {
@@ -460,16 +472,27 @@ export class InspectionService {
         seen = found.seen;
         hits = found.hits.map((h) => issueRecord(h, ref));
         etag = token ? r.etag : null;
+        // 第一次打底本来就只看最近的；重新打底不带 since，读满了也要看最后一条是不是上次查成以后的
+        const oldest = r.data.at(-1);
+        cut = r.truncated === true && src.issuesSince !== null && oldest !== undefined && !before(src.issuesSince, new Date(oldest.updatedAt));
       }
     }
 
     const lines = new Map(this.store.inspection.lines(ws).map((l) => [lineKey(l.branch, l.workflowId), l]));
     const changed: InspectionLineRecord[] = [];
+    const read: string[] = [];
+    let actionsFail: ReadFail | null = null;
     if (watch.actions) {
       for (const branch of this.branchesOf(src)) {
         const branchBaseline = !src.baselinedBranches.includes(branch);
         const r = take(await this.deps.reader.runs(ref, branch, token, null, permit));
-        if (!r.ok) return this.fail(src, r, localNow);
+        if (!r.ok) {
+          // issue 那一半读到了就照常存、照常报，只说 Actions 没读到；只看 Actions 的才算整次没查成
+          if (!watchesIssues(watch)) return this.fail(src, r, localNow);
+          actionsFail = r;
+          break;
+        }
+        read.push(branch);
         for (const run of latestCounted(r.data.filter((x) => x.branch === branch))) {
           const prev = lines.get(lineKey(branch, run.workflowId));
           const step = lineStep(prev, run, branchBaseline);
@@ -495,7 +518,6 @@ export class InspectionService {
     }
 
     const wasFailing = src.failingSince;
-    const read = watch.actions ? this.branchesOf(src) : [];
     const saved = this.store.transaction(() => {
       // 收尾前重读：这一轮跑着的时候他改了设置、点了关，不能被这一轮盖掉（Z1、Z2）
       const fresh = this.store.inspection.source(ws) ?? src;
@@ -521,18 +543,22 @@ export class InspectionService {
         issuesSince: issueSettingsChanged ? fresh.issuesSince : new Date(Date.parse(githubNow) - SINCE_OVERLAP_MS).toISOString(),
         issuesEtag: issueSettingsChanged ? fresh.issuesEtag : etag,
         lastCheckedAt: localNow,
-        lastResult: 'ok',
-        lastReason: null,
-        failingSince: null,
-        limitedUntil: null,
+        ...(actionsFail ? this.actionsPatch(src, actionsFail, localNow) : { lastResult: 'ok', failingSince: null }),
+        limitedUntil: actionsFail?.kind === 'limited' ? actionsFail.until : null,
+        lastReason: [actionsFail && ACTIONS_UNREAD, cut && ISSUES_CUT].filter(Boolean).join('；') || null,
         moved,
       });
       return this.store.inspection.addHits(ws, localNow, keepHits);
     });
-    if (wasFailing) this.deps.onTrouble?.(ws, 'recovered', '');
+    const note = [actionsFail && `${ACTIONS_UNREAD}：${this.whyText(actionsFail)}新 issue、PR 照常查了。`, cut && `${ISSUES_CUT}：更早更新的没有报，到 GitHub 上看。`].filter(Boolean).join('');
+    if (wasFailing && !actionsFail) this.deps.onTrouble?.(ws, 'recovered', '');
+    if (actionsFail && this.store.inspection.source(ws)?.enabled) {
+      if (actionsFail.kind === 'unauthorized') this.deps.onTrouble?.(ws, 'token', UNAUTHORIZED_TEXT);
+      else if (isTrouble(actionsFail) && !wasFailing) this.deps.onTrouble?.(ws, 'failing', note);
+    }
     if (saved.length > 0) this.deps.onHits?.(ws, saved);
     const count = (kind: string) => saved.filter((h) => h.kind === kind).length;
-    return { ok: true, hits: saved, counts: { issues: count('new_issue'), prs: count('new_pr'), failed: count('check_failed') } };
+    return { ok: true, note, hits: saved, counts: { issues: count('new_issue'), prs: count('new_pr'), failed: count('check_failed') } };
   }
 
   /**
@@ -556,6 +582,18 @@ export class InspectionService {
     }
     this.store.inspection.saveSource(ws, src, patch);
     return { ok: false, text: r.kind === 'not_found' ? STOPPED_TEXT : this.failText(r) };
+  }
+
+  /** 只有 Actions 没读到：令牌不能用、限了次数照旧停着；读不到、别的失败不停巡检，记下从什么时候起。 */
+  private actionsPatch(src: InspectionSourceRecord, r: ReadFail, at: string): InspectionSourcePatch {
+    return { lastResult: r.kind === 'unauthorized' || r.kind === 'limited' ? r.kind : 'ok', failingSince: isTrouble(r) ? (src.failingSince ?? at) : src.failingSince };
+  }
+
+  /** 没读到的原因，一句（带句号）。 */
+  private whyText(r: ReadFail): string {
+    if (r.kind === 'limited') return limitedText(r.until);
+    if (r.kind === 'budget') return `${BUDGET_REASON}。`;
+    return r.kind === 'not_found' ? 'GitHub 回了 404。' : r.reason;
   }
 
   private failPatch(r: ReadFail): InspectionSourcePatch {

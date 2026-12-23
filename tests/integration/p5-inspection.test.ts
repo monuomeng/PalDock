@@ -43,6 +43,8 @@ class FakeGithub {
   repoStatus = 200;
   /** issue 接口回这个状态（不是 200 时）。 */
   issuesStatus = 200;
+  /** Actions 接口回这个状态（不是 200 时）。 */
+  runsStatus = 200;
   /** 认得的仓库（owner/repo）。 */
   repos = new Set(['acme/shop']);
   /** 他电脑的钟比 GitHub 快多少毫秒（GitHub 的钟 = now - skew）。 */
@@ -69,12 +71,13 @@ class FakeGithub {
     if (rest === '/issues') {
       if (this.issuesStatus !== 200) return new Response('{}', { status: this.issuesStatus });
       const since = query.get('since');
-      const list = this.issues.filter((i) => !since || Date.parse(i.updated_at) >= Date.parse(since));
+      const list = this.issues.filter((i) => !since || Date.parse(i.updated_at) >= Date.parse(since)).sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
       const page = Number(query.get('page') ?? '1');
       const slice = list.slice((page - 1) * 100, page * 100);
       const next = list.length > page * 100 ? { link: `<https://api.github.com${path}?${new URLSearchParams({ ...Object.fromEntries(query), page: String(page + 1) })}>; rel="next"` } : {};
       return ok(slice, next);
     }
+    if (rest === '/actions/runs' && this.runsStatus !== 200) return new Response('{}', { status: this.runsStatus });
     if (rest === '/actions/runs') return ok({ workflow_runs: this.runs.filter((r) => r.head_branch === query.get('branch')) });
     return new Response('{}', { status: 500 });
   };
@@ -944,5 +947,198 @@ describe('监督审 c3bd633 的两处（W1、W2）', () => {
     tokens.set('k', 'ghp_revokedrevokedrevoked1234');
     github.repoStatus = 401;
     expect((await s.enable(ws)).text).toBe('巡检没打开：令牌不能用（GitHub 回了 401）。换一个令牌再打开。');
+  });
+});
+
+describe('独立审查 6add282：巡检第 3、6、9、10、11 条', () => {
+  const from = (full: string | null) => ({ event: 'pull_request', repository: { full_name: 'acme/shop' }, head_repository: full && { full_name: full } }) as Partial<FakeRun>;
+
+  it('第 3 条：fork 里同名分支的运行一律不算，不报失败、也不把真的失败盖成恢复；本仓库的照常，改过名也对得上', async () => {
+    const ws = project();
+    const s = service();
+    github.addRun(100, 'success', from('acme/shop'));
+    await s.enable(ws);
+    later(16);
+    github.addRun(101, 'failure', from('stranger/shop'));
+    await s.tick();
+    expect(batches).toEqual([]);
+    expect(store.inspection.lines(ws)).toMatchObject([{ state: 'green', lastRunId: 100 }]);
+    later(16);
+    github.addRun(102, 'failure', from('Acme/Shop'));
+    await s.tick();
+    expect(batches.flat().map((h) => h.kind)).toEqual(['check_failed']);
+    later(16);
+    github.addRun(103, 'success', from('stranger/shop'));
+    github.addRun(104, 'success', from(null));
+    await s.tick();
+    expect(batches).toHaveLength(1);
+    expect(store.inspection.lines(ws)).toMatchObject([{ state: 'red', lastRunId: 102 }]);
+    later(16);
+    github.addRun(105, 'success', { repository: { full_name: 'acme/new-shop' }, head_repository: { full_name: 'acme/new-shop' } } as Partial<FakeRun>);
+    await s.tick();
+    expect(batches.flat().map((h) => h.kind)).toEqual(['check_failed', 'check_recovered']);
+  });
+
+  it('第 6 条：Actions 读不到时新 issue 照常报、不重复报；说清是哪一部分没读到，故障只说一次，好了说一次恢复', async () => {
+    const ws = project();
+    const s = service();
+    await s.enable(ws);
+    github.runsStatus = 403;
+    for (const n of [1, 2]) {
+      later(16);
+      github.addIssue(n);
+      await s.tick();
+    }
+    expect(batches.map((b) => b.map((h) => h.number))).toEqual([[1], [2]]);
+    expect(trouble).toEqual(['failing:Actions 没读到：GitHub 回了 403。新 issue、PR 照常查了。']);
+    expect(store.inspection.source(ws)).toMatchObject({ enabled: true, lastResult: 'ok', lastReason: 'Actions 没读到', lastCheckedAt: new Date(now).toISOString() });
+    later(16);
+    expect(await s.checkNow(ws)).toBe('查了：新 issue 0、新 PR 0、Actions 失败 0。Actions 没读到：GitHub 回了 403。新 issue、PR 照常查了。');
+    // 没读到的那段时间红的，读到以后照常报（这个分支打过底了）
+    github.runsStatus = 200;
+    github.addRun(100, 'failure');
+    later(16);
+    await s.tick();
+    expect(batches.at(-1)!.map((h) => h.kind)).toEqual(['check_failed']);
+    expect(trouble.at(-1)).toBe('recovered:');
+    expect(store.inspection.source(ws)).toMatchObject({ lastResult: 'ok', lastReason: null, failingSince: null });
+  });
+
+  it('第 6 条：打开时就读不到 Actions：打开了，回执说清；以后读到的第一次当底子', async () => {
+    const ws = project();
+    const s = service();
+    github.runsStatus = 404;
+    github.addRun(100, 'failure');
+    expect(await s.enable(ws)).toEqual({ ok: true, text: '第一次查过了，以后有新的才告诉你。Actions 没读到：GitHub 回了 404。新 issue、PR 照常查了。' });
+    github.runsStatus = 200;
+    later(16);
+    await s.tick();
+    expect(batches).toEqual([]);
+    expect(store.inspection.lines(ws)).toMatchObject([{ state: 'red' }]);
+  });
+
+  it('第 6 条：Actions 那一步被限了次数：issue 照报，停到恢复时刻；401 照旧停着；只看 Actions 的读不到算整次没查成', async () => {
+    const ws = project();
+    const s = service();
+    await s.enable(ws);
+    const real = github.fetch;
+    let answer: () => Response = () => new Response('{}', { status: 429, headers: { 'retry-after': '1800' } });
+    const reader = new GithubReader({ now: () => new Date(now), fetch: async (url, init) => (url.includes('/actions/runs') ? answer() : real(url, init)) });
+    (s as unknown as { deps: { reader: GithubReader } }).deps.reader = reader;
+    later(16);
+    github.addIssue(1);
+    await s.tick();
+    expect(batches.flat().map((h) => h.number)).toEqual([1]);
+    expect(store.inspection.source(ws)).toMatchObject({ lastResult: 'limited', limitedUntil: new Date(now + 30 * MIN).toISOString() });
+    expect(trouble).toEqual([]);
+    const sent = github.count();
+    later(16);
+    await s.tick();
+    expect(github.count()).toBe(sent);
+    later(16);
+    github.addIssue(2);
+    answer = () => new Response('{}', { status: 401 });
+    await s.tick();
+    expect(batches.flat().map((h) => h.number)).toEqual([1, 2]);
+    expect(store.inspection.source(ws)).toMatchObject({ lastResult: 'unauthorized' });
+    expect(trouble).toHaveLength(1);
+    s.configure(ws, { credential: null, watch: { issues: false, prs: false, assigned: false, actions: true, urgentLabels: [] } });
+    answer = () => new Response('{}', { status: 502 });
+    expect(await s.checkNow(ws)).toBe('这次没查成：GitHub 回了 502。');
+    expect(store.inspection.source(ws)).toMatchObject({ lastResult: 'failed' });
+  });
+
+  it('第 9 条：改过用户名重新打底那次不带旧的 ETag；以前就指派给他的，只改了标题不误报', async () => {
+    const ws = project();
+    tokens.set('c', 'ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxx');
+    const s = service();
+    const real = github.fetch;
+    const asked: (string | undefined)[] = [];
+    // 和 GitHub 一样：同一个网址内容没变就回 304
+    const reader = new GithubReader({
+      now: () => new Date(now),
+      fetch: async (url, init) => {
+        const r = await real(url, init);
+        if (!url.includes('/issues')) return r;
+        asked.push(init.headers['if-none-match']);
+        const body = await r.text();
+        const headers = new Headers(r.headers);
+        headers.set('etag', `"${url.length}:${body.length}"`);
+        return init.headers['if-none-match'] === headers.get('etag') ? new Response(null, { status: 304, headers }) : new Response(body, { status: 200, headers });
+      },
+    });
+    (s as unknown as { deps: { reader: GithubReader } }).deps.reader = reader;
+    github.addIssue(1, { assignees: [{ login: 'bob' }] });
+    await s.enable(ws, { login: 'alice' });
+    s.configure(ws, { credential: 'c' });
+    for (const login of ['carol', 'bob']) {
+      later(16);
+      await s.tick();
+      s.configure(ws, { login });
+    }
+    later(16);
+    asked.length = 0;
+    await s.tick();
+    expect(asked).toEqual([undefined]);
+    later(16);
+    Object.assign(github.issues[0]!, { updated_at: github.githubNow(), title: '改了标题' });
+    await s.tick();
+    expect(batches).toEqual([]);
+  });
+
+  it('第 10 条：电脑的钟往回拨两天：马上接着查，之后照间隔；拨回以前记的次数、限到几点都不挡', async () => {
+    const ws = project();
+    const s = service();
+    await s.enable(ws);
+    later(16);
+    await s.tick();
+    store.inspection.recordRequests('other', false, 38);
+    now -= 48 * 60 * MIN;
+    github.skew = -48 * 60 * MIN;
+    const sent = github.count();
+    github.addIssue(9);
+    await s.tick();
+    expect(github.count()).toBeGreaterThan(sent);
+    expect(batches.flat().map((h) => h.number)).toEqual([9]);
+    const after = github.count();
+    later(1);
+    await s.tick();
+    expect(github.count()).toBe(after);
+    later(16);
+    await s.tick();
+    expect(github.count()).toBeGreaterThan(after);
+    // 限了次数以后往回拨：不等那个将来的时刻
+    later(16);
+    github.next = () => new Response('{}', { status: 429, headers: { 'retry-after': '3600' } });
+    await s.tick();
+    now -= 48 * 60 * MIN;
+    github.skew -= 48 * 60 * MIN;
+    const limited = github.count();
+    await s.tick();
+    expect(github.count()).toBeGreaterThan(limited);
+  });
+
+  it('第 11 条：两次之间更新超过 300 条：报最近的 300 条，状态和回执说没看全；第一次打底不说；正好 300 条不说', async () => {
+    const ws = project();
+    const s = service();
+    const old = new Date(now - 60 * MIN).toISOString();
+    for (let n = 1; n <= 350; n += 1) github.addIssue(n, { created_at: old, updated_at: old });
+    expect(await s.enable(ws)).toEqual({ ok: true, text: '第一次查过了，以后有新的才告诉你。' });
+    expect(store.inspection.source(ws)!.lastReason).toBeNull();
+    later(16);
+    for (let n = 1001; n <= 1300; n += 1) github.addIssue(n);
+    await s.tick();
+    expect(batches.at(-1)).toHaveLength(300);
+    expect(store.inspection.source(ws)!.lastReason).toBeNull();
+    later(16);
+    for (let n = 2001; n <= 2350; n += 1) github.addIssue(n);
+    expect(await s.checkNow(ws)).toBe('查了：新 issue 300、新 PR 0、Actions 失败 0。更新超过 300 条，没看全：更早更新的没有报，到 GitHub 上看。');
+    expect(store.inspection.source(ws)).toMatchObject({ lastResult: 'ok', lastReason: '更新超过 300 条，没看全' });
+    // 接缝处往回多看一分钟，那 350 条会再读到一次；再下一次就没有了
+    later(16);
+    await s.tick();
+    later(16);
+    await s.tick();
+    expect(store.inspection.source(ws)!.lastReason).toBeNull();
   });
 });

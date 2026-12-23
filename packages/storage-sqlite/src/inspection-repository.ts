@@ -87,7 +87,7 @@ const SQL = {
   acknowledgeLine: `UPDATE inspection_lines SET acknowledged = 1 WHERE workspace_id = ? AND branch = ? AND workflow_id = ? AND state = 'red'`,
   recordRequests: `INSERT INTO inspection_requests (at, workspace_id, authed, count) VALUES (?, ?, ?, ?)`,
   // 走 inspection_requests_by_time
-  unauthSince: `SELECT coalesce(sum(count), 0) AS n FROM inspection_requests WHERE authed = 0 AND at >= ?`,
+  unauthSince: `SELECT coalesce(sum(count), 0) AS n FROM inspection_requests WHERE authed = 0 AND at >= ?1 AND (?2 IS NULL OR at <= ?2)`,
   pruneRequests: `DELETE FROM inspection_requests WHERE at < ?`,
   clearSeen: `DELETE FROM inspection_seen WHERE workspace_id = ?`,
   clearLines: `DELETE FROM inspection_lines WHERE workspace_id = ?`,
@@ -280,8 +280,8 @@ export class InspectionRepository implements InspectionStorePort {
     if (count > 0) this.db.run(SQL.recordRequests, this.clock.iso(), workspaceId, authed ? 1 : 0, count);
   }
 
-  unauthRequestsSince(since: string): number {
-    return this.db.get<{ n: number }>(SQL.unauthSince, since)!.n;
+  unauthRequestsSince(since: string, until: string | null = null): number {
+    return this.db.get<{ n: number }>(SQL.unauthSince, since, until)!.n;
   }
 
   pruneRequests(before: string): void {

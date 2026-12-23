@@ -172,6 +172,10 @@ describe('看板', () => {
     later(24 * 60);
     store.inspection.saveSource(ws, REPO, { lastCheckedAt: iso(now) });
     expect(await column()).toEqual({ state: 'quiet', text: '15:40 无新' });
+    // 查成了但有一部分没看全：括号里带上（独立审查 6add282 第 6、11 条）
+    store.inspection.saveSource(ws, REPO, { lastReason: 'Actions 没读到' });
+    expect(await column()).toEqual({ state: 'quiet', text: '15:40 无新（Actions 没读到）' });
+    store.inspection.saveSource(ws, REPO, { lastReason: null });
   });
 });
 

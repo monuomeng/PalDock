@@ -667,15 +667,17 @@ export class StewardService {
     if (src.lastResult === 'failed') return { state: 'failed', text: '上次没查成' };
     if (!src.lastCheckedAt) return { state: 'pending', text: '第一次查排在后面' };
     const at = shortWhen(src.lastCheckedAt, now);
+    // 查成了、但有一部分没看全（Actions 没读到、更新太多）
+    const part = src.lastResult === 'ok' && src.lastReason ? `（${src.lastReason}）` : '';
     const recent = this.store.inspection.hitsSince(workspaceId, new Date(now.getTime() - DAY_MS).toISOString(), SOURCE_LIMIT);
     const round = recent.filter((h) => h.roundAt === src.lastCheckedAt && h.kind !== 'check_recovered');
-    if (round.length > 0) return { state: 'hits', text: `${at} ${round.length} 条` };
+    if (round.length > 0) return { state: 'hits', text: `${at} ${round.length} 条${part}` };
     // 「恢复」只在盯着的检查线现在都不红、那次恢复之后没再失败时写（监督审 5c84ae5 U3）；recent 是新的在前
     const recovered = recent.findIndex((h) => h.kind === 'check_recovered');
     const watched = new Set(src.defaultBranch ? [src.defaultBranch, ...src.branches] : []);
     const red = this.store.inspection.lines(workspaceId).some((l) => l.state === 'red' && watched.has(l.branch));
-    if (recovered >= 0 && !red && !recent.slice(0, recovered).some((h) => h.kind === 'check_failed')) return { state: 'recovered', text: `${shortWhen(recent[recovered]!.roundAt, now)} 恢复` };
-    return { state: 'quiet', text: `${at} 无新` };
+    if (recovered >= 0 && !red && !recent.slice(0, recovered).some((h) => h.kind === 'check_failed')) return { state: 'recovered', text: `${shortWhen(recent[recovered]!.roundAt, now)} 恢复${part}` };
+    return { state: 'quiet', text: `${at} 无新${part}` };
   }
 
   /** GitHub 那几类的暂停看勾（巡检关着也算暂停）；本地那一类看规则自己的。 */

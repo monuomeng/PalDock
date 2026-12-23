@@ -135,8 +135,8 @@ export interface InspectionStorePort {
 
   /** 记这次发了几个请求（预算按滑动一小时算）。 */
   recordRequests(workspaceId: string, authed: boolean, count: number): void;
-  /** 从 since 起不带令牌一共发了几个请求。 */
-  unauthRequestsSince(since: string): number;
+  /** 从 since 起（到 until 为止）不带令牌一共发了几个请求。 */
+  unauthRequestsSince(since: string, until?: string | null): number;
   pruneRequests(before: string): void;
 
   // ---- 项目管家其余部分（监督审清单 2026-12-22） ----

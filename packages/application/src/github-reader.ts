@@ -55,6 +55,9 @@ export interface RepoInfo {
   private: boolean;
 }
 
+/** truncated：读满三页还有下一页，更早更新的没读到。 */
+export type IssuesResult = ReadResult<IssueSnap[]> & { truncated?: boolean };
+
 const API_HEAD = `${GITHUB_API}/`;
 const NOT_FOUND = '读不到：仓库是私有的，或者地址不对。';
 const NO_RATE: Rate = { remaining: null, reset: null };
@@ -75,11 +78,22 @@ function issueOf(v: unknown): IssueSnap | null {
   return { number: v.number, isPr: isObj(v.pull_request), title: v.title, state: v.state, labels, assignees, createdAt: v.created_at, updatedAt: v.updated_at, url: v.html_url };
 }
 
-/** Actions 运行的一次；字段不对的整条不要。 */
-function runOf(v: unknown): RunSnap | null {
+/**
+ * 这次运行的代码是不是别的仓库的（fork 发来的 PR）：分支同名也不是本仓库的分支。和运行自己带的 repository 比，仓库改过名也对得上；
+ * head_repository 是 null（fork 删了）算别的仓库；响应里根本没有这一项才当本仓库的。
+ */
+function fromElsewhere(v: Json, ref: RepoRef): boolean {
+  if (v.head_repository === undefined) return false;
+  const nameOf = (repo: unknown) => (isObj(repo) && str(repo.full_name) ? repo.full_name.toLowerCase() : null);
+  return nameOf(v.head_repository) !== (nameOf(v.repository) ?? `${ref.owner}/${ref.repo}`.toLowerCase());
+}
+
+/** Actions 运行的一次；字段不对的、别的仓库来的整条不要。 */
+function runOf(v: unknown, ref: RepoRef): RunSnap | null {
   if (!isObj(v) || !int(v.id) || !int(v.workflow_id) || !str(v.status) || !str(v.created_at) || !str(v.html_url) || !str(v.head_sha)) return null;
   if (v.updated_at !== undefined && !str(v.updated_at)) return null;
   if (v.conclusion !== null && !str(v.conclusion)) return null;
+  if (fromElsewhere(v, ref)) return null;
   return {
     id: v.id,
     workflowId: v.workflow_id,
@@ -123,7 +137,7 @@ export class GithubReader {
   }
 
   /** 按更新时间读 issue（PR 在里面），最多三页；since 为空是打底那一次。etag 只用在第一页（带令牌时 304 不算次数）。 */
-  async issues(ref: RepoRef, since: string | null, token: string | null, etag: string | null, permit: Permit = () => true): Promise<ReadResult<IssueSnap[]>> {
+  async issues(ref: RepoRef, since: string | null, token: string | null, etag: string | null, permit: Permit = () => true): Promise<IssuesResult> {
     const query = new URLSearchParams({ state: 'all', ...(since ? { since } : {}), sort: 'updated', direction: 'desc', per_page: '100' });
     let url: string | null = `${GITHUB_API}/repos/${ref.owner}/${ref.repo}/issues?${query}`;
     const items: IssueSnap[] = [];
@@ -142,7 +156,7 @@ export class GithubReader {
       url = nextPage(r.link ?? null);
     }
     const head = first as Extract<ReadResult<unknown>, { ok: true }>;
-    return { ok: true, data: items, etag: head.etag, notModified: false, requests, moved, rate: head.rate, date: head.date };
+    return { ok: true, data: items, truncated: url !== null, etag: head.etag, notModified: false, requests, moved, rate: head.rate, date: head.date };
   }
 
   /** 一个分支最近 20 次 Actions 运行。 */
@@ -152,7 +166,7 @@ export class GithubReader {
     if (!r.ok || r.notModified) return r.ok ? { ...r, data: [] } : r;
     const list = isObj(r.data) ? r.data.workflow_runs : undefined;
     if (!Array.isArray(list)) return malformed(r);
-    return { ...r, data: list.flatMap((v) => runOf(v) ?? []) };
+    return { ...r, data: list.flatMap((v) => runOf(v, ref) ?? []) };
   }
 
   /** 发一个 GET；301 到 api.github.com 跟一次，别的重定向当失败。 */
