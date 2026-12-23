@@ -92,6 +92,8 @@ export type StewardResult = { ok: boolean; text: string };
 export interface WatchCall {
   ruleId: string;
   workspaceId: string;
+  /** call：没过叫你；recovered：叫过以后通过了，说一次。 */
+  tier: 'call' | 'recovered';
   text: string;
 }
 
@@ -101,6 +103,7 @@ const WATCH_ACTION_TTL_MS = 3 * DAY_MS;
 /** 桌面通知的正文（宿主写）：外部标题只在项目页看。 */
 const SEE_PAGE = '到项目页「近况」看。';
 const LOCAL_CALL_WHY = '你说过检查再失败就叫你。';
+const LOCAL_RECOVERED_WHY = '上次没过叫过你。';
 /** 项目页上加 GitHub 那几类规则、巡检没开时（说话那条路是 INSPECTION_OFF_TEXT）。 */
 const PAGE_INSPECTION_OFF = '这个项目的巡检还没打开，先在上面打开。';
 const TROUBLE_TEXT: Record<TroubleKind, string> = { failing: '这次没查成', recovered: '巡检恢复了', stopped: '巡检停了', token: '巡检的令牌用不了' };
@@ -419,7 +422,7 @@ export class StewardService {
 
   /**
    * 这个项目记下了一次检查结果：本地那一类没暂停的规则，上着膛、没过就叫一次并卸掉，通过了再上膛。
-   * 连着失败只叫一次，恢复不叫。只产出要叫的清单（投递等接线）。
+   * 连着失败只叫一次；叫过以后通过了说一次「恢复了」（和 Actions 那一类一样），没叫过的通过不说。只产出清单（投递等接线）。
    */
   localCheckRecorded(workspaceId: string, exitCode: number): WatchCall[] {
     const w = this.projectOf(workspaceId);
@@ -428,12 +431,14 @@ export class StewardService {
       const calls: WatchCall[] = [];
       for (const rule of this.store.inspection.localRules(workspaceId)) {
         if (exitCode === 0) {
-          if (!rule.armed) this.store.inspection.updateRule(rule.id, { armed: true });
+          if (rule.armed) continue;
+          this.store.inspection.updateRule(rule.id, { armed: true });
+          calls.push({ ruleId: rule.id, workspaceId, tier: 'recovered', text: `「${w.name}」本地检查通过了。${LOCAL_RECOVERED_WHY}` });
           continue;
         }
         if (!rule.armed) continue;
         this.store.inspection.updateRule(rule.id, { armed: false });
-        calls.push({ ruleId: rule.id, workspaceId, text: `「${w.name}」本地检查没过（退出码 ${exitCode}）。你说过检查再失败就叫你。` });
+        calls.push({ ruleId: rule.id, workspaceId, tier: 'call', text: `「${w.name}」本地检查没过（退出码 ${exitCode}）。${LOCAL_CALL_WHY}` });
       }
       return calls;
     });
@@ -490,11 +495,19 @@ export class StewardService {
     const delivery = this.deps.delivery?.();
     const w = this.projectOf(workspaceId);
     if (!delivery || !w) return;
+    const at = this.now().toISOString();
     for (const call of calls) {
+      if (call.tier === 'recovered') {
+        // 恢复了：走结果类（免打扰时压进摘要的巡检那一行，不打断）
+        const what = `「${w.name}」本地检查`;
+        const card: Card = { title: `恢复了：${what}`, tone: 'info', lines: [LOCAL_RECOVERED_WHY], buttons: [] };
+        delivery.watch({ key: `${INSPECT_KEY}local:${call.ruleId}:${at}`, tier: 'recovered', workspaceId, what, body: LOCAL_RECOVERED_WHY }, () => card);
+        continue;
+      }
       const what = `「${w.name}」本地检查没过（退出码 ${exitCode}）`;
       // 标题已经说了哪个项目、退出码几，正文只留为什么叫他
       const card: Card = { title: `要叫你：${what}`, tone: 'warning', lines: [LOCAL_CALL_WHY], buttons: [] };
-      delivery.watch({ key: `${CALL_KEY}rule:${call.ruleId}:${this.now().toISOString()}`, tier: 'call', workspaceId, what, body: LOCAL_CALL_WHY }, () => card);
+      delivery.watch({ key: `${CALL_KEY}rule:${call.ruleId}:${at}`, tier: 'call', workspaceId, what, body: LOCAL_CALL_WHY }, () => card);
     }
   }
 

@@ -288,8 +288,8 @@ export function quietRuleText(rule: QuietRule): string {
 
 const exceptOf = (rule: QuietRule) => (rule.except ?? []).map((e) => ({ kind: 'workspace' as const, label: e.label }));
 
-/** 安静工作那一档谁卡住了照样叫你：没点名的所有项目，点名的只有那几个（P5 第四片包 3）。 */
-const whoCalls = (rule: QuietRule) => (rule.except ? `${exceptionNames(exceptOf(rule))}卡住了照样叫你，别的项目先不叫你` : '所有项目的阻塞照样叫你');
+/** 安静工作那一档谁卡住了（或盯着的事要叫你）照样叫你：没点名的所有项目，点名的只有那几个（P5 第四片包 3；盯着的事见监督审一日验收排练）。 */
+const whoCalls = (rule: QuietRule) => (rule.except ? `${exceptionNames(exceptOf(rule))}卡住了、或者盯着它的事要叫你，照样叫你，别的项目先不叫你` : '所有项目卡住了、或者盯着的事要叫你，照样叫你');
 
 /** 通知规则那一行的说明（偏好页卡片上「时段：…」）。 */
 export function ruleDetail(topic: PreferenceTopic, rule: QuietRule | HoldRule): string {

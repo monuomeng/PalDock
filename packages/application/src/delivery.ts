@@ -620,7 +620,8 @@ export class DeliveryService {
   }
 
   /**
-   * 巡检和关注规则的一件事（P5 第三片）：按结果类走免打扰（压住的进结束摘要，「叫你」的排最前），不破免打扰；
+   * 巡检和关注规则的一件事（P5 第三片）：按结果类走免打扰（压住的进结束摘要，「叫你」的排最前）；
+   * 「叫你」那一档在免打扰的例外点到的项目里照样打断（监督审一日验收排练），别的不破免打扰；
    * 「叫你」「恢复了」只打扰一端，人不在电脑前发一个单聊（phoneCard 按那个单聊拼，可以带外部文字，只进出口不进对话）；
    * 「告诉你」「出事」只打扰桌面。返回这次怎么处理的。
    */
@@ -629,7 +630,7 @@ export class DeliveryService {
     const recorded = m.tier === 'recovered' ? `${WATCH_HEAD.recovered}${m.what}` : m.what;
     const record = this.store.focus.track({ matterKey: m.key, class: 'result', workspaceId: m.workspaceId, taskId: null, sessionId: null, title: recorded });
     if (record.acknowledgedAt || record.resolvedAt || !interruptsLeft(record.interrupts, false)) return 'skipped';
-    const decision = mayInterrupt(this.focusFor(m.workspaceId), { class: 'result', workspaceId: m.workspaceId, taskId: null }, this.now().getTime());
+    const decision = mayInterrupt(this.focusFor(m.workspaceId), { class: 'result', workspaceId: m.workspaceId, taskId: null, watchCall: m.tier === 'call' }, this.now().getTime());
     if (!decision.interrupt) return this.store.focus.markHeld(m.key), 'held';
     const presence = this.deps.presence();
     const away = presence.locked || presence.idle || !presence.uiRunning;

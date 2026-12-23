@@ -58,8 +58,8 @@ describe('说一句话改免打扰（P5 第四片包 3）', () => {
     const now = at(23);
     const until = at(23, 30).toISOString();
     expect(untilText(new Date(2026, 11, 18, 1, 0), now)).toBe('到明天 01:00');
-    expect(focusSetReceipt({ mode: 'exceptions', until, exceptions: [{ kind: 'all', label: '所有项目' }] }, now)).toMatch(/^好，到 23:30 别打扰：要你决定的事、结果和到点的提醒先不弹，所有项目卡住了照样叫你。/);
-    expect(focusSetReceipt({ mode: 'exceptions', until, exceptions: [{ kind: 'workspace', label: '项目「A」' }, { kind: 'task', label: '任务「修登录」' }] }, now)).toMatch(/^好，到 23:30 别打扰：只有「A」、任务「修登录」卡住了叫你，别的项目卡住了也先不叫你；/);
+    expect(focusSetReceipt({ mode: 'exceptions', until, exceptions: [{ kind: 'all', label: '所有项目' }] }, now)).toMatch(/^好，到 23:30 别打扰：要你决定的事、结果和到点的提醒先不弹，所有项目卡住了、或者盯着的事要叫你，照样叫你。/);
+    expect(focusSetReceipt({ mode: 'exceptions', until, exceptions: [{ kind: 'workspace', label: '项目「A」' }, { kind: 'task', label: '任务「修登录」' }] }, now)).toMatch(/^好，到 23:30 别打扰：只有「A」、任务「修登录」卡住了、或者盯着它的事要叫你，才叫你，别的项目先不叫你；/);
     expect(focusSetReceipt({ mode: 'silent', until, exceptions: [] }, now)).toMatch(/^好，到 23:30 完全静音：什么都不叫你/);
     expect(focusSetReceipt({ mode: 'exceptions', until, exceptions: [] }, now)).toMatch(/^好，到 23:30 别打扰：什么都不叫你/);
     expect(focusEndReceipt(false, null, [])).toBe('现在没有免打扰，不用结束。');

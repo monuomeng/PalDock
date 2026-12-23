@@ -483,6 +483,8 @@ describe('关注规则（监督定 4：GitHub 那几类和巡检的勾是同一�
     expect(called(0)).toEqual([]);
     expect(called(1)).toEqual(['「商城后台」本地检查没过（退出码 1）。你说过检查再失败就叫你。']);
     expect(called(2)).toEqual([]);
+    // 叫过以后通过了说一次（监督审排练，二）
+    expect(called(0)).toEqual(['「商城后台」本地检查通过了。上次没过叫过你。']);
     expect(called(0)).toEqual([]);
     expect(called(3)).toEqual(['「商城后台」本地检查没过（退出码 3）。你说过检查再失败就叫你。']);
     const [rule] = steward.rules(ws);
@@ -789,6 +791,102 @@ describe('投递（接线：两档，交给投递的话宿主写）', () => {
     steward.acknowledge(failed!.id);
     const summary = delivery.end().lastSummary!.split('\n');
     expect(summary.slice(1)).toEqual(['要叫你 1 件：「商城后台」有带要叫你标签的新 issue #44', '巡检 1 条：「商城后台」有 1 条新的（新 issue #45）']);
+  });
+
+  describe('免打扰的例外点到的项目，「叫你」照样打断（监督审排练，乙）', () => {
+    let whys: (string | null)[];
+    beforeEach(() => {
+      whys = [];
+      const base = delivery;
+      delivery = new DeliveryService({
+        store,
+        publish: () => {},
+        publishEphemeral: (e) => void (e.type === 'delivery.interrupt' && (desk.push({ title: e.title, body: e.body }), whys.push(e.why))),
+        log: () => {},
+        presence: () => ({ uiRunning: !away, locked: false, idle: false }),
+        sessionOfTask: () => undefined,
+        toPhone: () => false,
+        toWatchPhone: (build) => (phone.push({ conversationId: dmId, card: build(dmId) }), true),
+        now: () => new Date(now),
+      });
+      void base;
+      steward = new StewardService({ store, inspection, publish: () => {}, log: () => {}, delivery: () => delivery, now: () => new Date(now) });
+      away = false;
+    });
+    const summaryOf = () => delivery.end().lastSummary!.split('\n').slice(1);
+
+    it('例外点了 R：R 本地检查没过当场弹，写明原因，不进结束摘要的「要叫你」；I 没点名照压；R 的「告诉你」照压', () => {
+      const r = project('R');
+      const i = project('I');
+      enabled(r);
+      steward.addRule(r, 'local_check', null, 'desk');
+      steward.addRule(i, 'local_check', null, 'desk');
+      delivery.set({ minutes: 120, mode: 'exceptions', exceptions: [{ kind: 'workspace', id: r }] });
+      steward.localCheckFinished(r, 1);
+      steward.localCheckFinished(i, 1);
+      steward.hitsFound(r, store.inspection.addHits(r, iso(now), [hitOf({ number: 45, stableKey: 'issue:45' })]));
+      expect(desk).toEqual([{ title: '要叫你：「R」本地检查没过（退出码 1）', body: '你说过检查再失败就叫你。' }]);
+      expect(whys).toEqual(['你设了免打扰，项目「R」除外']);
+      const summary = summaryOf();
+      expect(summary).toContain('要叫你 1 件：「I」本地检查没过（退出码 1）');
+      expect(summary.join('\n')).toContain('巡检 1 条：「R」有 1 条新的（新 issue #45）');
+      expect(summary.join('\n')).not.toMatch(/要叫你 \d 件：[^\n]*「R」本地检查/);
+    });
+
+    it('Actions 失败同样；人不在电脑前走单聊；不带例外的、完全静音的照压', () => {
+      const r = project('R');
+      enabled(r);
+      delivery.set({ minutes: 120, mode: 'exceptions', exceptions: [{ kind: 'workspace', id: r }] });
+      away = true;
+      steward.hitsFound(r, store.inspection.addHits(r, iso(now), [check('check_failed')]));
+      expect(phone.map((p) => p.card.title)).toEqual(['要叫你：「R」 main 的 Actions 失败']);
+      delivery.end();
+      away = false;
+      for (const input of [{ minutes: 60, mode: 'exceptions' as const, exceptions: [] }, { minutes: 60, mode: 'silent' as const, exceptions: [{ kind: 'workspace' as const, id: r }] }]) {
+        delivery.set(input);
+        later(5);
+        steward.addRule(r, 'local_check', null, 'desk');
+        steward.localCheckFinished(r, 0);
+        steward.localCheckFinished(r, 1);
+        expect(desk.filter((d) => d.title.startsWith('要叫你'))).toEqual([]);
+        delivery.end();
+        steward.removeRule(steward.rules(r).find((x) => x.kind === 'local_check')!.id);
+      }
+    });
+
+    it('长期规则时段（安静工作、点了 R）走同一个判断', () => {
+      const r = project('R');
+      const i = project('I');
+      const h = new Date(now).getHours();
+      const hh = (n: number) => `${String((n + 24) % 24).padStart(2, '0')}:00`;
+      store.preferences.create({ scope: 'long', kind: 'notify', status: 'active', source: 'own_words', topic: 'notify.quiet', rule: { v: 1, from: hh(h - 1), to: hh(h + 1), days: 'every', tier: 'quiet', except: [{ id: r, label: 'R' }] }, text: '这段时间别打扰，R 除外' });
+      steward.addRule(r, 'local_check', null, 'desk');
+      steward.addRule(i, 'local_check', null, 'desk');
+      steward.localCheckFinished(r, 1);
+      steward.localCheckFinished(i, 1);
+      expect(desk.map((d) => d.title)).toEqual(['要叫你：「R」本地检查没过（退出码 1）']);
+    });
+
+    it('本地检查叫过以后通过了：用「恢复了」说一次；没叫过的通过不说；免打扰（例外点了 R）时压进摘要不打断', () => {
+      const r = project('R');
+      steward.addRule(r, 'local_check', null, 'desk');
+      steward.localCheckFinished(r, 0);
+      expect(desk).toEqual([]);
+      steward.localCheckFinished(r, 1);
+      later(1);
+      steward.localCheckFinished(r, 0);
+      expect(desk.map((d) => d.title)).toEqual(['要叫你：「R」本地检查没过（退出码 1）', '恢复了：「R」本地检查']);
+      later(1);
+      steward.localCheckFinished(r, 0);
+      expect(desk).toHaveLength(2);
+      delivery.set({ minutes: 120, mode: 'exceptions', exceptions: [{ kind: 'workspace', id: r }] });
+      later(1);
+      steward.localCheckFinished(r, 1);
+      later(1);
+      steward.localCheckFinished(r, 0);
+      expect(desk.map((d) => d.title)).toEqual(['要叫你：「R」本地检查没过（退出码 1）', '恢复了：「R」本地检查', '要叫你：「R」本地检查没过（退出码 1）']);
+      expect(summaryOf().join('\n')).toContain('恢复了：「R」本地检查');
+    });
   });
 
   it('「交给助手看看」那一段装得进唤醒摘要：标签再多，资料的收尾也在；这种唤醒不受任务事件的频率限制', () => {

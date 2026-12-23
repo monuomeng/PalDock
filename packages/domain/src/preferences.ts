@@ -289,7 +289,7 @@ export function activeQuietRules(rules: readonly PreferenceRecord[], now: Date):
 
 export type EffectiveFocus = { state: FocusState; rule: RuleFocus | null } | undefined;
 
-/** 规则合成的免打扰：quiet = 安静工作（所有项目的阻塞照样叫你；点名了例外的只有那几个项目），silent = 完全静音；到这个时段结束。 */
+/** 规则合成的免打扰：quiet = 安静工作（所有项目卡住了、或者盯着的事要叫你，照样叫你；点名了例外的只有那几个项目），silent = 完全静音；到这个时段结束。 */
 function ruleState(hit: RuleFocus): FocusState {
   const rule = hit.pref.rule as QuietRule;
   const silent = rule.tier === 'silent';

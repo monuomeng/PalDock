@@ -119,13 +119,13 @@ export function untilText(until: Date, now: Date): string {
 export const exceptionNames = (exceptions: readonly Pick<FocusException, 'kind' | 'label'>[]): string =>
   exceptions.map((e) => (e.kind === 'workspace' ? e.label.replace(/^项目/, '') : e.label)).join('、');
 
-/** 设好以后的回执：安静工作（所有项目卡住了照样叫你）、点名例外、完全静音；带例外的又一个例外都没有的等于完全静音。 */
+/** 设好以后的回执：安静工作（所有项目卡住了、盯着的事要叫你照样叫你）、点名例外、完全静音；带例外的又一个例外都没有的等于完全静音。 */
 export function focusSetReceipt(state: { mode: FocusMode; until: string; exceptions: readonly Pick<FocusException, 'kind' | 'label'>[] }, now: Date): string {
   const until = untilText(new Date(state.until), now);
   if (state.mode === 'silent') return `好，${until} 完全静音：什么都不叫你，结束时把压住的一起告诉你。${TAIL}`;
-  if (state.exceptions.some((e) => e.kind === 'all')) return `好，${until} 别打扰：要你决定的事、结果和到点的提醒先不弹，所有项目卡住了照样叫你。${TAIL}`;
+  if (state.exceptions.some((e) => e.kind === 'all')) return `好，${until} 别打扰：要你决定的事、结果和到点的提醒先不弹，所有项目卡住了、或者盯着的事要叫你，照样叫你。${TAIL}`;
   if (!state.exceptions.length) return `好，${until} 别打扰：什么都不叫你，结束时把压住的一起告诉你。${TAIL}`;
-  return `好，${until} 别打扰：只有${exceptionNames(state.exceptions)}卡住了叫你，别的项目卡住了也先不叫你；要你决定的事、结果和到点的提醒先不弹。${TAIL}`;
+  return `好，${until} 别打扰：只有${exceptionNames(state.exceptions)}卡住了、或者盯着它的事要叫你，才叫你，别的项目先不叫你；要你决定的事、结果和到点的提醒先不弹。${TAIL}`;
 }
 
 /** 规则时段这次先关掉了的那一句（宿主认的结束和协调助手 set_focus(0) 都用）。 */
