@@ -241,13 +241,26 @@ function headForm(before: string, after: string, now: Date): RemindParts | 'ambi
   return parts && parts !== 'ambiguous' && advanceMinutes ? { ...parts, advanceMinutes } : parts;
 }
 
+/**
+ * 提前量前面的引子，紧挨着提前量：「记得」贴着、隔开都算；「要 / 请 / 需要」前面要隔开才算
+ * （「会议纪要」「发邀请」的末字不是引子，贴着写的「复诊要」照原样留在标题里）。
+ */
+const ADVANCE_LEAD = /(?:[，,；;、\s]*记得|[，,；;、\s]+(?:需要|要|请))$/;
+/** 提前量前面那一小句是处置式（「把上线提前一天」「将发布提前一天」）：提前量是事情本身，不切。 */
+const CONTENT_ADVANCE = /[把将]/;
+const lastClause = (text: string) => text.split(/[，,；;、\s]/).at(-1) ?? '';
+
 /** 「事和时间 [提前 N 天] 提醒我」：时间说法在前半句的头或尾。 */
 function tailForm(before: string, now: Date): RemindParts | 'ambiguous' | null {
   let rest = trimEdge(before);
   const advance = parseAdvance(rest);
   let advanceDays = 0;
   let advanceMinutes = 0;
-  if (advance && advance.end === rest.length) (advanceDays = advance.days), (rest = trimEdge(rest.slice(0, advance.start)));
+  if (advance && advance.end === rest.length && !CONTENT_ADVANCE.test(lastClause(rest.slice(0, advance.start)))) {
+    advanceDays = advance.days;
+    // 「…，记得提前一天提醒我」：引子「记得 / 要 / 请」连同前面的分隔一起去掉（监督审 98f82bb）
+    rest = trimEdge(rest.slice(0, advance.start).replace(ADVANCE_LEAD, ''));
+  }
   // 「…开会，提前半小时提醒我」：提前几小时、几分钟要有分隔才认（监督审 f71bda9 b）；贴着的照原样记
   const tail = advanceDays ? null : parseTailAdvance(rest);
   if (tail) (advanceDays = tail.days), (advanceMinutes = tail.minutes), (rest = trimEdge(rest.slice(0, tail.start)));
