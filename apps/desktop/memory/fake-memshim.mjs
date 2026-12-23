@@ -6,7 +6,29 @@
 // --die-after：只给测试用，这个方法第一次落盘以后、回话之前进程退出（模拟「写进去了，回话丢了」），只死一次（<root>/died 记着）。
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
+
+/**
+ * 按行收一条条 JSON：只按 \n 切，行尾多出的 \r 由 JSON.parse 当空白；和真进程（PalDock 的 readFrames、MCP 桥）切法一样。
+ * 不用 readline：Node 24 的 readline 把没转义的 U+2028 / U+2029 也当换行，JSON.stringify 不转义这两个字符。
+ * 流结束时没收尾的半行也交出去（和 readline 一样）。
+ */
+function onLines(stream, handle) {
+  let buffer = '';
+  stream.setEncoding('utf8');
+  stream.on('data', (chunk) => {
+    buffer += chunk;
+    for (let i = buffer.indexOf('\n'); i >= 0; i = buffer.indexOf('\n')) {
+      const line = buffer.slice(0, i);
+      buffer = buffer.slice(i + 1);
+      handle(line);
+    }
+  });
+  stream.on('end', () => {
+    const rest = buffer;
+    buffer = '';
+    if (rest) handle(rest);
+  });
+}
 
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const PROJECT_ID = new RegExp(`^ws_${UUID}$`);
@@ -194,8 +216,7 @@ function answer(line) {
   }
 }
 
-const rl = createInterface({ input: process.stdin });
-rl.on('line', (line) => {
+onLines(process.stdin, (line) => {
   if (line.trim()) process.stdout.write(`${JSON.stringify(answer(line))}\n`);
 });
-rl.on('close', () => process.exit(0));
+process.stdin.on('end', () => process.exit(0));

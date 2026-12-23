@@ -10,7 +10,6 @@
 import { readFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 
 const SCHEMA_VERSION = 1;
 const ENDPOINT_FILE = 'external-endpoint.json';
@@ -24,6 +23,30 @@ if (!dataRoot || !token) {
 const out = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const reply = (id, result) => out({ jsonrpc: '2.0', id, result });
 const fail = (id, code, message) => out({ jsonrpc: '2.0', id, error: { code, message } });
+
+/**
+ * 按行收一条条 JSON：只按 \n 切，行尾多出的 \r 由 JSON.parse 当空白。
+ * 不用 readline：Node 24 的 readline 把没转义的 U+2028 / U+2029 也当换行（单独的 \r 也切），
+ * 而 JSON.stringify 不转义这两个字符，参数里带了就会把一条请求切成两半、再也没人回。
+ * 流结束时没收尾的半行也交出去（和 readline 一样）。
+ */
+function onLines(stream, handle) {
+  let buffer = '';
+  stream.setEncoding('utf8');
+  stream.on('data', (chunk) => {
+    buffer += chunk;
+    for (let i = buffer.indexOf('\n'); i >= 0; i = buffer.indexOf('\n')) {
+      const line = buffer.slice(0, i);
+      buffer = buffer.slice(i + 1);
+      handle(line);
+    }
+  });
+  stream.on('end', () => {
+    const rest = buffer;
+    buffer = '';
+    if (rest) handle(rest);
+  });
+}
 
 // ---- 与本地服务的连接（按需建立，断开后下次调用重连）----
 let nextId = 0;
@@ -40,7 +63,6 @@ function open() {
     const pending = new Map();
     const socket = connect(endpoint.ipcPath);
     let welcomed = false;
-    let buffer = '';
     const conn = {
       request(frame) {
         const id = `x${++nextId}`;
@@ -50,7 +72,6 @@ function open() {
         });
       },
     };
-    socket.setEncoding('utf8');
     socket.on('connect', () => socket.write(`${JSON.stringify({ kind: 'mcp_hello', schemaVersion: SCHEMA_VERSION, token })}\n`));
     socket.on('error', () => {});
     socket.on('close', () => {
@@ -59,26 +80,21 @@ function open() {
       for (const { reject: rej } of pending.values()) rej(new Error('与 PalDock 的连接已断开'));
       pending.clear();
     });
-    socket.on('data', (chunk) => {
-      buffer += chunk;
-      for (let i = buffer.indexOf('\n'); i >= 0; i = buffer.indexOf('\n')) {
-        const line = buffer.slice(0, i);
-        buffer = buffer.slice(i + 1);
-        let frame;
-        try {
-          frame = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (frame.kind === 'welcome') {
-          welcomed = true;
-          resolve(conn);
-        } else if (frame.kind === 'result' && pending.has(frame.id)) {
-          const { resolve: res, reject: rej } = pending.get(frame.id);
-          pending.delete(frame.id);
-          if (frame.ok) res(frame.value);
-          else rej(Object.assign(new Error(frame.error.message), { code: frame.error.code }));
-        }
+    onLines(socket, (line) => {
+      let frame;
+      try {
+        frame = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (frame.kind === 'welcome') {
+        welcomed = true;
+        resolve(conn);
+      } else if (frame.kind === 'result' && pending.has(frame.id)) {
+        const { resolve: res, reject: rej } = pending.get(frame.id);
+        pending.delete(frame.id);
+        if (frame.ok) res(frame.value);
+        else rej(Object.assign(new Error(frame.error.message), { code: frame.error.code }));
       }
     });
   });
@@ -134,7 +150,7 @@ async function handle(message) {
   }
 }
 
-createInterface({ input: process.stdin }).on('line', (line) => {
+onLines(process.stdin, (line) => {
   if (!line.trim()) return;
   let message;
   try {

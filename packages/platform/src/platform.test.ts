@@ -67,6 +67,10 @@ describe('IPC', () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     // 解析失败的行被跳过，同一块里后面的帧照常处理
     expect(received).toEqual([{ kind: 'a' }, { kind: 'b' }, { kind: 'c' }]);
+    // 只按 \n 切：没转义的 U+2028 / U+2029（JSON.stringify 不转义）、行里单独的 \r、行尾的 \r\n 都不切开
+    client.write(`${JSON.stringify({ kind: 'd', text: '一\u2028二\u2029三' })}\r\n{"kind":\r"e"}\n`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(received.slice(3)).toEqual([{ kind: 'd', text: '一\u2028二\u2029三' }, { kind: 'e' }]);
     client.destroy();
     await new Promise((resolve) => server.close(resolve));
   });

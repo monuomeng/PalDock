@@ -46,8 +46,30 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { evalTurn, isEvalTurn, withMcpServer } from '../../../scripts/ux/d-eval-mock.mjs';
+
+/**
+ * 按行收一条条 JSON：只按 \n 切，行尾多出的 \r 由 JSON.parse 当空白；和真进程（PalDock 的 readFrames、MCP 桥）切法一样。
+ * 不用 readline：Node 24 的 readline 把没转义的 U+2028 / U+2029 也当换行，JSON.stringify 不转义这两个字符。
+ * 流结束时没收尾的半行也交出去（和 readline 一样）。
+ */
+function onLines(stream, handle) {
+  let buffer = '';
+  stream.setEncoding('utf8');
+  stream.on('data', (chunk) => {
+    buffer += chunk;
+    for (let i = buffer.indexOf('\n'); i >= 0; i = buffer.indexOf('\n')) {
+      const line = buffer.slice(0, i);
+      buffer = buffer.slice(i + 1);
+      handle(line);
+    }
+  });
+  stream.on('end', () => {
+    const rest = buffer;
+    buffer = '';
+    if (rest) handle(rest);
+  });
+}
 
 const home = process.env.MOCK_CODEX_HOME ?? process.env.CODEX_HOME ?? join(process.cwd(), '.mock-codex');
 // MOCK_ARGV_LOG：每次被启动时把参数记一行（AU-07 用例据此证明「测试连接」只跑了 --version 和 login status、没起 app-server）
@@ -101,7 +123,7 @@ function realModels(command, args, extraEnv, codexHome) {
     const child = spawn(command, [...args, 'app-server', '--listen', 'stdio://'], { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     const done = (fn, value) => (child.kill(), fn(value));
     child.on('error', (error) => reject(error));
-    createInterface({ input: child.stdout }).on('line', (text) => {
+    onLines(child.stdout, (text) => {
       let m;
       try {
         m = JSON.parse(text);
@@ -431,7 +453,7 @@ const handlers = {
   },
 };
 
-createInterface({ input: process.stdin }).on('line', async (line) => {
+onLines(process.stdin, async (line) => {
   let message;
   try {
     message = JSON.parse(line);

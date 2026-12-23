@@ -31,7 +31,29 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
+
+/**
+ * 按行收一条条 JSON：只按 \n 切，行尾多出的 \r 由 JSON.parse 当空白；和真进程（PalDock 的 readFrames、MCP 桥）切法一样。
+ * 不用 readline：Node 24 的 readline 把没转义的 U+2028 / U+2029 也当换行，JSON.stringify 不转义这两个字符。
+ * 流结束时没收尾的半行也交出去（和 readline 一样）。
+ */
+function onLines(stream, handle) {
+  let buffer = '';
+  stream.setEncoding('utf8');
+  stream.on('data', (chunk) => {
+    buffer += chunk;
+    for (let i = buffer.indexOf('\n'); i >= 0; i = buffer.indexOf('\n')) {
+      const line = buffer.slice(0, i);
+      buffer = buffer.slice(i + 1);
+      handle(line);
+    }
+  });
+  stream.on('end', () => {
+    const rest = buffer;
+    buffer = '';
+    if (rest) handle(rest);
+  });
+}
 
 const CARD_REPLY = '【这是对「需要你做」卡片的回复】';
 const THEN_PLAN = '[mock:eval-then-plan]';
@@ -55,7 +77,7 @@ export async function withMcpServer(server, fn) {
   const child = spawn(server.command, server.args ?? [], { env: { ...process.env, ...server.env }, stdio: ['pipe', 'pipe', 'inherit'] });
   const waiting = new Map();
   let next = 0;
-  createInterface({ input: child.stdout }).on('line', (line) => {
+  onLines(child.stdout, (line) => {
     const message = JSON.parse(line);
     waiting.get(message.id)?.(message);
     waiting.delete(message.id);

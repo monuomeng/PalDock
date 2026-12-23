@@ -9,7 +9,6 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createInterface } from 'node:readline';
 import { EXTERNAL_ENDPOINT_FILE, type CommandArgsOf, type CommandName } from '@paldock/contracts';
 import { LocalService } from '@paldock/local-service';
 import { IpcClient, createIpcPath, createToken } from '@paldock/platform';
@@ -23,10 +22,17 @@ const BRIDGE = fileURLToPath(new URL('../../apps/local-service/bridge/external-m
 function mcpClient(env: Record<string, string>, launch: { command: string; args: string[] } = { command: process.execPath, args: [BRIDGE] }) {
   const child: ChildProcessWithoutNullStreams = spawn(launch.command, launch.args, { env: { ...process.env, ...env }, stdio: 'pipe' });
   const waiting = new Map<number, (message: Record<string, unknown>) => void>();
-  createInterface({ input: child.stdout }).on('line', (line) => {
-    const message = JSON.parse(line) as { id: number };
-    waiting.get(message.id)?.(message);
-    waiting.delete(message.id);
+  // 只按 \n 切（readline 在 Node 24 下会在 U+2028 / U+2029 处切开）
+  let buffer = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => {
+    buffer += chunk;
+    for (let i = buffer.indexOf('\n'); i >= 0; i = buffer.indexOf('\n')) {
+      const message = JSON.parse(buffer.slice(0, i)) as { id: number };
+      buffer = buffer.slice(i + 1);
+      waiting.get(message.id)?.(message);
+      waiting.delete(message.id);
+    }
   });
   let id = 0;
   const rpc = (method: string, params: unknown = {}) =>
