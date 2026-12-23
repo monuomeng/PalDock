@@ -79,8 +79,8 @@ function promptsMain(view: PromptSettingsView, rerender: () => void): HTMLElemen
     baseBlock(view),
     profileBlock(body, savedBody, view.profileMax, onDirty, rerender),
     reservedBlock('桌宠', '只给桌宠', '桌宠叫什么、说话的口吻、什么时候主动冒泡提醒你。'),
-    reservedBlock('记忆使用约定', '所有助手', '什么时候查记忆、什么能记、记之前要不要先问你。等记忆功能做好再有（个人事务那一轮）。'),
-    reservedBlock('工作区文件清单', '所有助手', '开工时给助手看的项目文件清单，PalDock 自动生成。和记忆一起做。'),
+    reservedBlock('记忆使用约定', '所有助手', '什么时候查记忆、什么能记、记之前要不要先问你。项目记忆已经有了（眼下只有 Windows 安装版能用，在项目页「记忆」里看和改），这些约定现在是写定的，在这里改还没做。'),
+    reservedBlock('工作区文件清单', '所有助手', '开工时给助手看的项目文件清单，PalDock 自动生成。还没做。'),
     h('p', { class: 'hint prompts-foot' }, '协调助手、单人助手、各专业助手最终拿到的 = 基础运行约定（它那一段）+ 使用者档案；代批席位只拿基础运行约定。'),
   );
 }

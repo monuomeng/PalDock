@@ -475,7 +475,7 @@ function personalBanner(hasProjects: boolean, error: HTMLElement): HTMLElement {
   return h(
     'section',
     { class: 'panel personal-note', 'aria-label': '个人空间', 'data-e2e': 'personal-note' },
-    h('p', {}, h('strong', {}, '个人空间：'), '陪你说话、回答问题、查东西，不改文件、不派开发和测试、不起进程；记事和提醒是后面的版本才有的。'),
+    h('p', {}, h('strong', {}, '个人空间：'), '陪你说话、回答问题、查东西，也能记待办、到点提醒你、记住你的偏好；不改文件、不派开发和测试、不起进程。'),
     hasProjects
       ? h('p', { class: 'hint' }, '要让助手改代码，在左边对话列表里点那个项目下的对话，或点项目名旁的「+」新建一个再说。')
       : h(

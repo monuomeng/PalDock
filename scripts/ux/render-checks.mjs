@@ -2651,7 +2651,7 @@ const bareChat = await page.evaluate(() => ({
   tag: document.querySelector('.chat-head .tag')?.textContent,
   side: document.querySelector('[data-e2e="personal-side"]')?.textContent ?? '',
 }));
-check('没有项目时对话页落在个人空间：写明只聊天不改代码、记事提醒以后才有，给「添加项目」；右栏说这里不派任务', bareChat.tag === '个人空间' && bareChat.note.includes('不改文件') && bareChat.note.includes('后面的版本') && bareChat.add && bareChat.empty === '想聊什么都可以' && bareChat.side.includes('不派任务'), JSON.stringify(bareChat));
+check('没有项目时对话页落在个人空间：写明不改代码、能记待办和提醒，给「添加项目」；右栏说这里不派任务', bareChat.tag === '个人空间' && bareChat.note.includes('不改文件') && bareChat.note.includes('记待办') && !bareChat.note.includes('后面的版本') && bareChat.add && bareChat.empty === '想聊什么都可以' && bareChat.side.includes('不派任务'), JSON.stringify(bareChat));
 await goShown('#/project');
 const bareProject = await page.evaluate(() => ({
   selected: document.querySelector('.proj-dir [aria-current="page"]')?.dataset.ws,
@@ -3697,6 +3697,18 @@ await up.waitForTimeout(400);
 const topAfterOther = await detailTop();
 await up.setViewportSize({ width: 1100, height: 760 });
 check('窗口 860 宽时点一个任务：滚到它的详情；自己翻回列表后来了事件不抢着滚；再点另一个又滚过去', Math.abs(topAfterClick) <= 2 && scrollAfterEvent === 0 && Math.abs(topAfterOther) <= 2, JSON.stringify({ topAfterClick, scrollAfterEvent, topAfterOther }));
+
+// 7 过时的话：待办、提醒、偏好、项目记忆都已经有了，不再写「后面的版本才有」
+await uiOpen('#/project?ws=wp');
+const aboutText = await up.evaluate(() => document.querySelector('[data-e2e="personal-about"]')?.textContent ?? '');
+await uiGo('#/settings/prompts');
+const reservedTexts = await up.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-e2e="prompt-reserved"]')].map((b) => [b.querySelector('h3').textContent, b.textContent])));
+check(
+  '个人空间写能记待办、提醒、记偏好；「记忆使用约定」写项目记忆已经有了、约定还不能改；都不说以后才有记忆和提醒',
+  aboutText.includes('记待办') && aboutText.includes('提醒') && aboutText.includes('偏好') && !aboutText.includes('后面的版本') &&
+    reservedTexts['记忆使用约定']?.includes('项目记忆已经有了') && !reservedTexts['记忆使用约定'].includes('等记忆功能做好') && !reservedTexts['工作区文件清单']?.includes('和记忆一起做'),
+  JSON.stringify({ aboutText, reservedTexts }),
+);
 await up.close();
 ui.close();
 await browser.close();

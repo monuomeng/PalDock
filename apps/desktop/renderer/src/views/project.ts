@@ -209,7 +209,7 @@ async function personalMain(workspace: WorkspaceRecord, hasProjects: boolean, mo
       'about',
       '这里能做什么',
       null,
-      h('p', { 'data-e2e': 'personal-about' }, '陪你说话、回答问题、查东西。助手在这个文件夹里只能读，不改文件、不派开发和测试、不提计划、不起进程；记事和提醒是后面的版本才有的。'),
+      h('p', { 'data-e2e': 'personal-about' }, '陪你说话、回答问题、查东西，也能记待办、到点提醒你、记住你的偏好。助手在这个文件夹里只能读，不改文件、不派开发和测试、不提计划、不起进程。'),
       h('p', { class: 'hint' }, hasProjects ? '要让助手改代码，到对应项目的对话里说。' : '要让助手改代码，先在左边的项目目录里添加一个项目。'),
     ),
     block('assistants', '助手 1', '个人空间只有协调助手；可以改它用哪个执行器和模型', assistantsTable(coordinatorOnly, act, true), models),
