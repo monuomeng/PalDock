@@ -679,10 +679,12 @@ export class McpGateway {
       }),
     ];
     const view = delivery.set({ minutes, mode: silent ? 'silent' : 'exceptions', exceptions });
+    // 「设」的返回不带上一次免打扰结束的摘要（里面有成员写的字）：设的结果全是宿主写的，同一轮接着设才放得行（监督审 43dc567 N3）
+    const { lastSummary: _summary, ...shown } = view;
     const focusIntent = this.deps.focusIntent?.();
-    if (!focusIntent) return { ...view, next: '已设好。用一句话告诉用户：到几点结束、哪些例外（或完全静音），期间审批照常到期；可以随时说「结束免打扰」' };
+    if (!focusIntent) return { ...shown, next: '已设好。用一句话告诉用户：到几点结束、哪些例外（或完全静音），期间审批照常到期；可以随时说「结束免打扰」' };
     focusIntent.receipt(round.sessionId, view);
-    return { ...view, next: 'PalDock 已经发了回执，不用再说一遍' };
+    return { ...shown, next: 'PalDock 已经发了回执，不用再说一遍' };
   }
 
   private approvalConversation(): ApprovalConversation {
