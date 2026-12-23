@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { advanceOf, cnNumber, dueFire, localMinute, nextFire, nowText, parseAdvance, parseLocalMinute, parseWhen, recurrenceProblem, recurrenceText, whenText, type Recurrence } from './todo-time.js';
+import { advanceOf, cnNumber, dueFire, localMinute, nextFire, nowText, parseAdvance, parseLocalMinute, parseWhen, recurrenceProblem, recurrenceText, rezoned, whenText, type Recurrence } from './todo-time.js';
 
 // 时间都按本机时区算：用例钉在一个没有夏令时的时区，夏令时那几条单独换时区
 const savedTz = process.env.TZ;
@@ -250,6 +250,26 @@ describe('夏令时和换时区', () => {
     expect(nextFire(rule, after)!.toISOString()).toBe('2026-12-17T01:00:00.000Z');
     useTz('Asia/Tokyo');
     expect(nextFire(rule, after)!.toISOString()).toBe('2026-12-17T00:00:00.000Z');
+  });
+
+  it('换时区以后重算存着的下一次：哪一天不变，钟点按新时区；没换原样', () => {
+    const rezone = (from: string, to: string, rule: Recurrence, next: string) => {
+      useTz(from);
+      const stored = local(next);
+      expect(rezoned(rule, stored)).toBe(stored);
+      useTz(to);
+      return show(rezoned(rule, stored));
+    };
+    const daily = { every: 'day' as const, at: '09:00' };
+    const weekly = { every: 'week' as const, at: '21:30', weekday: 4 };
+    expect(rezone('Asia/Shanghai', 'America/Los_Angeles', daily, '2026-12-18 09:00')).toBe('2026-12-18 09:00');
+    expect(rezone('America/Los_Angeles', 'Asia/Shanghai', daily, '2026-12-18 09:00')).toBe('2026-12-18 09:00');
+    expect(rezone('Asia/Shanghai', 'America/Los_Angeles', weekly, '2026-12-17 21:30')).toBe('2026-12-17 21:30');
+    expect(rezone('Pacific/Auckland', 'Pacific/Honolulu', daily, '2026-12-18 09:00')).toBe('2026-12-18 09:00');
+    expect(rezone('Pacific/Honolulu', 'Pacific/Auckland', weekly, '2026-12-17 21:30')).toBe('2026-12-17 21:30');
+    expect(rezone('Asia/Kolkata', 'Europe/London', { every: 'month', at: '00:00', monthday: 31 }, '2027-02-28 00:00')).toBe('2027-02-28 00:00');
+    // 夏令时跳过的 02:30 存的是 03:00：没换时区不动
+    expect(rezone('America/New_York', 'Asia/Shanghai', { every: 'day', at: '02:30' }, '2027-03-14 03:00')).toBe('2027-03-14 02:30');
   });
 });
 

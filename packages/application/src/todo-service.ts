@@ -16,6 +16,7 @@ import {
   parseTodoCommand,
   recurrenceProblem,
   recurrenceText,
+  rezoned,
   whenText,
   type Capture,
   type Ordered,
@@ -58,6 +59,8 @@ const TODAY_LIMIT = 7;
 /** 待办页「已完成」一栏：最近几天、最多几条。 */
 const CLOSED_DAYS = 14;
 const CLOSED_LIMIT = 50;
+/** 比任何提醒都晚：取全部还会响的。 */
+const FAR = '9999-12-31T23:59:59.999Z';
 /** 待办页快速输入：以这些开头的是在记新的，认不出就说认不出，不当成一件事整句记。 */
 const CAPTURE_HEAD = /^\s*(?:帮我)?(?:提醒我|记一下|记下|记个待办)/;
 /** 任务结束了（可以重新交办）。 */
@@ -359,14 +362,23 @@ export class TodoService {
 
   // ---- 到点 ----
 
-  /** 先投重启前等投的，再推进到点的提醒，再投新的，最后把错过的合成汇总。每一步出错只记日志，下次再试。 */
+  /** 先投重启前等投的，再看换没换时区，再推进到点的提醒，再投新的，最后把错过的合成汇总。每一步出错只记日志，下次再试。 */
   tick(): void {
-    for (const step of [() => this.dispatch(), () => this.advanceDue(this.now()), () => this.dispatch(), () => this.summarizeMissed(this.now())]) {
+    for (const step of [() => this.dispatch(), () => this.rezone(), () => this.advanceDue(this.now()), () => this.dispatch(), () => this.summarizeMissed(this.now())]) {
       try {
         step();
       } catch (error) {
         this.deps.log(`todo tick failed: ${(error as Error).message}`);
       }
+    }
+  }
+
+  /** 换过时区的话，周期提醒的下一次改到新时区的当地钟点（plan.md「时区和夏令时」）；一次性的是绝对时刻，不动。 */
+  private rezone(): void {
+    for (const t of this.store.todos.dueTriggers(FAR)) {
+      if (t.kind !== 'recurring' || !t.rule) continue;
+      const next = rezoned(t.rule, new Date(t.nextFireAt!), t.activeFrom, t.activeTo).toISOString();
+      if (next !== t.nextFireAt) this.deps.publish(this.store.todos.reschedule(t.id, next).events);
     }
   }
 
@@ -719,8 +731,14 @@ export class TodoService {
     const { task } = await startTask({ rootPath: project.rootPath, goal: args.goal, idempotencyKey: args.idempotencyKey, checkConfirmed: false });
     // 建任务时 await 过：按现在的版本改（关联已经是这个任务的，是重复提交）
     const current = this.store.todos.get(todo.id);
-    if (current && current.linkedTaskId !== task.id) this.update(current, { linkedTaskId: task.id, status: 'doing' });
+    const closed = current !== undefined && !OPEN_TODO_STATUSES.includes(current.status);
+    // 建任务的时候他把这条了结了：只记下关联，不改回进行中
+    if (current && current.linkedTaskId !== task.id) this.update(current, closed ? { linkedTaskId: task.id } : { linkedTaskId: task.id, status: 'doing' });
     this.store.audit.append('desktop', 'todo.delegate', todo.id, task.id);
+    if (!current || closed) {
+      const how = !current ? '删了' : current.status === 'done' ? '标成完成了' : '取消了';
+      return { taskId: task.id, receipt: `交给项目「${project.name}」了：任务「${task.title}」。交办的时候这条待办已经${how}，没有改回来；任务照常在做，不要的话到任务页停掉。` };
+    }
     const after = todo.needsConfirm ? '做成了这条进「等你确认」，由你点完成。' : '做成了这条跟着完成。';
     return { taskId: task.id, receipt: `交给项目「${project.name}」了：任务「${task.title}」。${after}` };
   }

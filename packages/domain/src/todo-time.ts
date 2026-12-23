@@ -343,6 +343,26 @@ export function nextFire(rule: Recurrence, after: Date, activeFrom: LocalDate | 
   return null;
 }
 
+/** 存着的下一次原来是当地哪一天：由规则的钟点和这个时刻的 UTC 钟点倒推当时的时差（取 -11 到 +13 之间的那个）。 */
+function plannedDay(rule: Recurrence, next: Date): { y: number; m: number; d: number } {
+  let offset = atH(rule) * 60 + atM(rule) - (next.getUTCHours() * 60 + next.getUTCMinutes());
+  if (offset <= -11 * 60) offset += 24 * 60;
+  if (offset > 13 * 60) offset -= 24 * 60;
+  const local = new Date(next.getTime() + offset * 60_000);
+  return { y: local.getUTCFullYear(), m: local.getUTCMonth(), d: local.getUTCDate() };
+}
+
+/**
+ * 换时区以后，周期提醒存着的下一次按现在的时区重算：哪一天不变，钟点按新时区的当地时间；没换时区原样返回。
+ * 认「哪一天」而不是从现在起找下一次：响过的、说了「今天不提醒」的那天不会再响一次。算出来已经过了的照常当到点处理。
+ */
+export function rezoned(rule: Recurrence, next: Date, activeFrom: LocalDate | null = null, activeTo: LocalDate | null = null): Date {
+  const fits = nextFire(rule, new Date(next.getTime() - 1), activeFrom, activeTo);
+  if (fits?.getTime() === next.getTime()) return next;
+  const { y, m, d } = plannedDay(rule, next);
+  return nextFire(rule, new Date(dayStart(atLocal(y, m, d)).getTime() - 1), activeFrom, activeTo) ?? next;
+}
+
 /** 错过的提醒最多补多久以内的（关机、睡眠）。 */
 export const CATCH_UP_MS = 12 * 3600_000;
 

@@ -624,3 +624,78 @@ describe('监督 12-18 复审 44832f8', () => {
     expect(allTodos().find((t) => t.title === '交月报')).toMatchObject({ plannedOn: '2026-12-18' });
   });
 });
+
+describe('独立审查 6add282 第 5 条：换时区后周期提醒按当地钟点', () => {
+  const at = (iso: string) => new Date(iso);
+
+  it('还没响的那次：到新时区的当地 09:00 才响，原来的时刻不响；到点前一分钟不响', async () => {
+    const { say, personalSession, todos, interrupts, setNow } = await setup();
+    say(personalSession, '每天早上九点提醒我喝水'); // 上海 12-17 15:00 说的，下一次 12-18 09:00
+    process.env.TZ = 'America/Los_Angeles';
+    setNow(at('2026-12-18T01:00:00Z')); // 上海 12-18 09:00，洛杉矶 12-17 17:00
+    todos.tick();
+    expect(interrupts).toEqual([]);
+    setNow(new Date(2026, 11, 18, 8, 59));
+    todos.tick();
+    expect(interrupts).toEqual([]);
+    setNow(new Date(2026, 11, 18, 9, 0));
+    todos.tick();
+    todos.tick();
+    expect(interrupts).toMatchObject([{ body: '喝水' }]);
+    setNow(new Date(2026, 11, 19, 9, 0));
+    todos.tick();
+    expect(interrupts).toHaveLength(2);
+  });
+
+  it('当天已经响过：换过去以后同一天不再响，第二天当地 09:00 响', async () => {
+    const { say, personalSession, todos, interrupts, setNow } = await setup();
+    say(personalSession, '每天早上九点提醒我喝水');
+    setNow(new Date(2026, 11, 18, 9, 0));
+    todos.tick();
+    expect(interrupts).toHaveLength(1);
+    process.env.TZ = 'America/Los_Angeles';
+    setNow(new Date(2026, 11, 18, 9, 0)); // 洛杉矶的 12-18 09:00：这一天在上海响过了
+    todos.tick();
+    expect(interrupts).toHaveLength(1);
+    setNow(new Date(2026, 11, 19, 9, 0));
+    todos.tick();
+    expect(interrupts).toHaveLength(2);
+  });
+
+  it('往东换、当地钟点已经过了：当到点没响的补一次；一次性的是绝对时刻，不跟着变', async () => {
+    process.env.TZ = 'America/Los_Angeles';
+    const { say, personalSession, todos, interrupts, setNow } = await setup();
+    setNow(new Date(2026, 11, 17, 15, 0));
+    say(personalSession, '每天早上九点提醒我喝水'); // 洛杉矶 12-18 09:00
+    say(personalSession, '提醒我明天下午三点开会'); // 洛杉矶 12-18 15:00 = 上海 12-19 07:00
+    process.env.TZ = 'Asia/Shanghai';
+    setNow(new Date(2026, 11, 18, 10, 0));
+    todos.tick();
+    expect(interrupts.map((i) => i.body)).toEqual(['喝水']);
+    setNow(new Date(2026, 11, 19, 6, 59));
+    todos.tick();
+    expect(interrupts).toHaveLength(1);
+    setNow(new Date(2026, 11, 19, 7, 0));
+    todos.tick();
+    expect(interrupts.map((i) => i.body)).toEqual(['喝水', '开会']);
+  });
+});
+
+describe('独立审查 6add282 第 8 条：交办的时候待办了结了', () => {
+  it.each([
+    ['done', '标成完成了'],
+    ['cancelled', '取消了'],
+  ] as const)('建任务的时候改成 %s：只记关联，不改回进行中，提醒不接回，回执照实说', async (status, said) => {
+    const { say, personalSession, project, todos, allTodos } = await setup();
+    say(personalSession, '提醒我明天下午三点开会');
+    const t = allTodos()[0]!;
+    const task = db().tasks.createTask({ workspaceId: project.id, title: '开会材料', goal: 'g', role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: 'k' }).record.task;
+    const r = await todos.delegate({ todoId: t.id, expectedVersion: t.version, workspaceId: project.id, goal: 'g', idempotencyKey: 'k' }, async () => {
+      db().todos.update(t.id, t.version, { status });
+      return { task };
+    });
+    expect(r.receipt).toBe(`交给项目「R」了：任务「开会材料」。交办的时候这条待办已经${said}，没有改回来；任务照常在做，不要的话到任务页停掉。`);
+    expect(db().todos.get(t.id)).toMatchObject({ status, linkedTaskId: task.id });
+    expect(db().todos.triggersOf(t.id)[0]!.nextFireAt).toBeNull();
+  });
+});
