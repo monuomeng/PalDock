@@ -3825,6 +3825,8 @@ await uiOpen('#/todos');
 const addLines = await linesOf('.todo-add button');
 await up.setViewportSize({ width: 1100, height: 760 });
 check('待办页 720 宽：「记下」两个字在一行里', addLines === 1, String(addLines));
+const short = await windowFit([[720, 440, '#/tasks'], [720, 440, '#/chat?session=s1'], [1100, 560, '#/usage']]);
+check('窗口矮（440、560 高，开着免打扰）：整个窗口不滚，左边图标栏每一项连「设置」都放得下', Object.values(short).every((s) => s.x <= 0 && s.y <= 0 && s.settings), JSON.stringify(short));
 await up.close();
 ui.close();
 await browser.close();
