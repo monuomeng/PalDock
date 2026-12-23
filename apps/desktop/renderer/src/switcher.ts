@@ -73,6 +73,10 @@ async function open(workspaceId: string | undefined): Promise<void> {
       e.preventDefault();
       active = (active + (e.key === 'ArrowDown' ? 1 : -1) + Math.max(1, matches.length)) % Math.max(1, matches.length);
       render();
+    } else if (e.key === 'Escape' && !e.isComposing) {
+      // 搜索框里有字时，浏览器把第一下 Esc 用来清空，弹窗不关；这里直接关
+      e.preventDefault();
+      close();
     } else if (e.key === 'Enter' && !e.isComposing) {
       e.preventDefault();
       go(matches[active]);

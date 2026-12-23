@@ -3793,6 +3793,15 @@ check('项目页 720、860 宽：整个窗口不横着滚', Object.values(narrow
 await uiOpen('#/project?ws=all');
 const boardGap = await up.evaluate(() => Math.round(document.querySelector('.proj-main > :not(.error)').getBoundingClientRect().top - document.querySelector('.proj-main').getBoundingClientRect().top));
 check('「全部项目」顶上留白，不贴着窗口边', boardGap >= 16, String(boardGap));
+
+// 14 Ctrl+K 里打了字，按一次 Esc 就关（和提示写的一样）
+await uiOpen('#/chat?session=s1');
+await up.keyboard.press('Control+k');
+await up.fill('dialog.switcher input', '打包');
+await up.keyboard.press('Escape');
+await up.waitForTimeout(150);
+const switcherOpen = await up.evaluate(() => !!document.querySelector('dialog.switcher'));
+check('快速切换里打了字，按一次 Esc 就关掉', !switcherOpen, String(switcherOpen));
 await up.close();
 ui.close();
 await browser.close();
