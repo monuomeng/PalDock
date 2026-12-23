@@ -1,6 +1,6 @@
 import type { Enforcement, GrantAccess, GrantException, GrantOp, GrantTier, ProjectGrant, TaskGrantScope } from '@paldock/contracts';
 import type { OperationKind } from './approval-policy.js';
-import { hasConfusableChars, loneCrAsNewline, optionValue, shellWords, touchesProvider } from './shell-words.js';
+import { hasConfusableChars, loneCrAsNewline, msys, optionValue, shellWords, touchesProvider } from './shell-words.js';
 
 /**
  * 项目授权与任务授权（P4-14，2026-11-27 Willem 定）。
@@ -213,8 +213,6 @@ const BASH_FOR = /^for\s+([A-Za-z_]\w*)\s+in\s+(.+)$/;
 const ENV_VAR = /\$env:|\$\{?(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|PWD|OLDPWD)\b\}?|%[A-Za-z_]\w*%|(?:^|[\s'"=])~(?:[\\/]|$)/i;
 /** 输出一段文字的字符串（PowerShell 里单独一句字符串就是输出）：不带路径分隔符，并且以非字母数字开头或带空格 / 等号，免得在 bash 里被当成要运行的程序。 */
 const OUTPUT_STRING = /^(?:"(?:[^"\\/\w][^"\\/]*|[^"\\/]*[\s=][^"\\/]*)"|'(?:[^'\\/\w][^'\\/]*|[^'\\/]*[\s=][^'\\/]*)')$/;
-/** MSYS / Git Bash 的盘符路径 `/c/Users/…` → `C:/Users/…`。 */
-const msys = (path: string) => path.replace(/^\/([A-Za-z])(?=\/|$)/, (_, drive: string) => `${drive.toUpperCase()}:`);
 
 /**
  * 命令是不是只读查看（P4-18 实测：Claude 盘点时写成 PowerShell 循环 `$b='…'; foreach ($w in 'a','b') { git -C "$b/$w" status }`，

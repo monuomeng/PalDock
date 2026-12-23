@@ -1,4 +1,4 @@
-import { optionValue, shellWords } from './shell-words.js';
+import { msys, optionValue, shellWords } from './shell-words.js';
 import { readOnlyCheck } from './task-grant.js';
 
 /**
@@ -26,8 +26,6 @@ const GIT_MANAGE = new RegExp(
 
 /** 命令文本里像路径的片段：带 / 或 \ 的词，或者单独的 .git。引号、分号、括号、逗号、等号都当分隔。 */
 const PATH_TOKEN = /[^\s'"`;|&<>(),=]*[\\/][^\s'"`;|&<>(),]*|(?<=^|[\s'"`;|&<>(),=])\.git(?=$|[\s'"`;|&<>(),])/g;
-/** MSYS / Git Bash 的盘符路径 `/c/Users/…` → `C:/Users/…`。 */
-const msys = (path: string) => path.replace(/^\/([A-Za-z])(?=\/|$)/, (_, drive: string) => `${drive.toUpperCase()}:`);
 
 /** Windows 的长路径前缀：`\\?\C:\…` → `C:\…`，`\\?\UNC\server\…` → `\\server\…`。 */
 const stripLong = (path: string) => path.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '');

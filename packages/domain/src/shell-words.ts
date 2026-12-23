@@ -217,3 +217,6 @@ export function touchesProvider(command: string): boolean {
     return words.some((w) => PROVIDER.test(w) || PROVIDER.test(optionValue(w) ?? ''));
   });
 }
+
+/** MSYS / Git Bash 的盘符路径 `/c/Users/…` → `C:/Users/…`。 */
+export const msys = (path: string) => path.replace(/^\/([A-Za-z])(?=\/|$)/, (_, drive: string) => `${drive.toUpperCase()}:`);

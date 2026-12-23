@@ -1,6 +1,7 @@
 import type { PreferencePage, PreferencePageAction, PreferencePageItem, QuietRule } from '@paldock/contracts';
 import { bridge, call } from '../api.js';
 import { h, type Child } from '../dom.js';
+import { dayMinute } from '../format.js';
 import { chatLink, prefsLink } from '../router.js';
 import { assistantBlock } from './assistant-settings.js';
 import { settingsNav } from './prompts.js';
@@ -183,12 +184,6 @@ function oldBlock(ctx: Ctx): HTMLElement | null {
   return block;
 }
 
-const fmtTime = (iso: string) => {
-  const d = new Date(iso);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
-
 /** 来源一行（G7）：原话 · 谁记的 · 渠道 · 时间 · 去原消息；原话长的收成两行，「展开」放在这一行最后（L6）。 */
 function sourceLine(i: PreferencePageItem): HTMLElement {
   const s = i.source;
@@ -196,7 +191,7 @@ function sourceLine(i: PreferencePageItem): HTMLElement {
   const more = quote ? clampable(quote.firstElementChild as HTMLElement, `quote-${i.id}`, 2) : null;
   const parts: Child[] = quote ? [`${i.status === 'candidate' ? '依据' : '来源'}：`, quote, ` · ${s.how}`] : [`来源：${s.how}`];
   if (s.channelText) parts.push(` · ${s.channelText}`);
-  parts.push(` · ${fmtTime(s.at)}`);
+  parts.push(` · ${dayMinute(s.at)}`);
   if (s.sessionId && s.messageId !== null) parts.push(' · ', h('a', { href: chatLink({ sessionId: s.sessionId, message: s.messageId }), 'data-e2e': 'pref-source-link' }, '去原消息'));
   if (more) parts.push(more);
   return h('li', {}, ...parts);

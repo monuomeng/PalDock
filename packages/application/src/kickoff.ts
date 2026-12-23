@@ -20,6 +20,7 @@ import { basisOf, MAX_REQUIREMENT } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
 import { HOST_SOURCE } from './stop-service.js';
 import { nodeOf, nodeTitle } from './task-graph-scheduler.js';
+import { roleName } from './task-service.js';
 import { MicroBatch } from './util.js';
 import { PROGRESS_WAKE_MARK } from './wake-marks.js';
 
@@ -464,9 +465,4 @@ function firstNodeOfEachRole(subtasks: readonly SubtaskRecord[]): { role: string
   const first = new Map<string, string>();
   for (const s of subtasks) if (!first.has(s.role)) first.set(s.role, s.id);
   return [...first].map(([role, subtaskId]) => ({ role, subtaskId }));
-}
-
-function roleName(store: StorePort, role: string): string {
-  const parsed = AgentRole.safeParse(role);
-  return (parsed.success && store.agents.getProfile(parsed.data)?.displayName) || role;
 }

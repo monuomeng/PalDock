@@ -1,6 +1,7 @@
 import type { MemoryKind, MemoryPage, MemoryPageCandidate, MemoryPageItem, WorkspaceRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h, type Child } from '../dom.js';
+import { dayMinute } from '../format.js';
 import { chatLink } from '../router.js';
 import { showNotice } from './preferences.js';
 
@@ -80,15 +81,9 @@ function stateLine(ctx: Ctx): HTMLElement {
   );
 }
 
-const fmtTime = (iso: string) => {
-  const d = new Date(iso);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
-
 /** 来源一行：谁记的 · 时间 · 去原消息。 */
 function sourceLine(i: MemoryPageItem): HTMLElement {
-  const parts: Child[] = [`${i.sourceText} · ${fmtTime(i.createdAt)}`];
+  const parts: Child[] = [`${i.sourceText} · ${dayMinute(i.createdAt)}`];
   if (i.sessionId && i.sourceMessageId !== null) parts.push(' · ', h('a', { href: chatLink({ sessionId: i.sessionId, message: i.sourceMessageId }), 'data-e2e': 'memory-source-link' }, '去原消息'));
   return h('li', {}, ...parts);
 }
@@ -156,7 +151,7 @@ function oldItems(old: MemoryPageItem[]): HTMLElement {
     'details',
     { class: 'pref-old', 'data-e2e': 'memory-old' },
     h('summary', {}, h('strong', {}, `已改口 ${old.length} 条`), h('span', { class: 'hint' }, '留作历史，不给助手')),
-    h('ul', { class: 'todo-facts' }, ...old.map((i) => h('li', {}, `${KIND_TEXT[i.kind]}  ${i.text}（${i.sourceText} · ${fmtTime(i.createdAt)}）`))),
+    h('ul', { class: 'todo-facts' }, ...old.map((i) => h('li', {}, `${KIND_TEXT[i.kind]}  ${i.text}（${i.sourceText} · ${dayMinute(i.createdAt)}）`))),
   );
 }
 
@@ -172,7 +167,7 @@ function candidates(list: MemoryPageCandidate[], ctx: Ctx): HTMLElement {
         'div',
         { class: 'todo-card', 'data-e2e': 'memory-candidate', 'data-memory': c.id },
         h('div', { class: 'todo-title-row' }, h('span', { class: 'tag quiet' }, KIND_TEXT[c.kind]), h('span', { class: 'todo-title' }, c.text), h('span', { class: 'tag warn' }, '候选')),
-        h('ul', { class: 'todo-facts' }, h('li', {}, `依据：「${c.quote}」 · ${fmtTime(c.createdAt)}`)),
+        h('ul', { class: 'todo-facts' }, h('li', {}, `依据：「${c.quote}」 · ${dayMinute(c.createdAt)}`)),
         h(
           'div',
           { class: 'todo-actions' },

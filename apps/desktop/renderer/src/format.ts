@@ -136,6 +136,12 @@ export const time = (iso: string | null | undefined) => (iso ? timeFormat.format
 const clockFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' });
 /** 只写时分（14:05）。 */
 export const clockTime = (iso: string) => clockFormat.format(new Date(iso));
+/** 来源一行里的时间：月-日 时:分（7-3 09:05），偏好页和项目记忆共用。 */
+export function dayMinute(iso: string): string {
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 const dayFormat = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric' });
 
 /** 列表里的短时间：今天的只写时分，更早的只写月日。 */
