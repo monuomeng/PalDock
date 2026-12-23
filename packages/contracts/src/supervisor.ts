@@ -19,6 +19,8 @@ export const ParentToService = z.discriminatedUnion('type', [
   /** 桌面状态（powerMonitor）：只在变化时发送；审批升级据此判断用户是否在电脑前。 */
   /** busy：前台有全屏程序（只有 Windows 的桌宠全屏观察报；P5 第四片）。 */
   z.object({ type: z.literal('presence'), locked: z.boolean(), idle: z.boolean(), busy: z.boolean().optional() }),
+  /** 普通消息真的弹到你眼前了（桌宠气泡或系统通知，没锁屏）：服务这时才算进每日上限（P5 第四片）。 */
+  z.object({ type: z.literal('shown'), matterKey: z.string().min(1).max(200) }),
 ]);
 export type ParentToService = z.infer<typeof ParentToService>;
 

@@ -294,6 +294,10 @@ describe('整条路：交给投递的话都是宿主写的，外部文字只在�
 
     // ③ 回到电脑前，协调助手设免打扰；期间新的叫你和告诉你都压住，结束时摘要里叫你的排最前
     service.setPresence({ locked: false, idle: false });
+    // 回到电脑前这一刻按本机的钟可能正好过了当天那一份的时间（第四片）：等简报出完、到了桌面再记数，不和下面压住的混在一起
+    await (service as unknown as { briefs: { tick(): Promise<void> } }).briefs.tick();
+    const briefsOut = db().get<{ n: number }>(`SELECT count(*) AS n FROM briefs WHERE status = 'shown' AND quiet IS NULL`)!.n;
+    await waitFor(() => desktop.filter((d) => /简报|你回来了/.test(d.title)).length === briefsOut, '简报到了桌面');
     const sentBefore = adapter.sent.length;
     const desktopBefore = desktop.length;
     await call('chat.send', { sessionId: session.sessionId, text: '接下来半小时别打扰我', idempotencyKey: 'say-dnd-0001' });

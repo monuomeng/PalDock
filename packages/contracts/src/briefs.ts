@@ -123,8 +123,12 @@ export interface BriefStorePort {
 
   settings(): AssistantSettingsRecord;
   saveSettings(patch: Partial<Omit<AssistantSettingsRecord, 'updatedAt'>>): AssistantSettingsRecord;
-  /** since 以后弹过通知的简报几份（每日上限）。 */
+  /** 桌面回报这一份真的弹到眼前了（记时刻，只记第一次）。 */
+  markNotified(id: string): void;
+  /** since 以后真的弹到眼前的简报几份（每日上限）。 */
   notifiedSince(since: string): number;
+  /** 最近一份当天那一份（早上那一份）建的时刻；没有为空。 */
+  lastMorningAt(): string | null;
   /** [from, to) 之间过了上限没弹的简报几份。 */
   cappedBetween(from: string, to: string): number;
 

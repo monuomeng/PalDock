@@ -49,8 +49,10 @@ const SQL = {
     ON CONFLICT (id) DO UPDATE SET style = excluded.style, proactivity = excluded.proactivity, morning_at = excluded.morning_at,
       daily_cap = excluded.daily_cap, updated_at = excluded.updated_at
     RETURNING ${SETTINGS}`,
-  // 走 briefs_created 按时间扫当天的（一天没几份）
-  notifiedSince: `SELECT count(*) AS n FROM briefs WHERE created_at >= ?1 AND status = 'shown' AND quiet IS NULL AND shown_at >= ?1`,
+  markNotified: `UPDATE briefs SET notified_at = coalesce(notified_at, ?2) WHERE id = ?1`,
+  // 走 briefs_notified（条件逐字一致）
+  notifiedSince: `SELECT count(*) AS n FROM briefs WHERE notified_at IS NOT NULL AND notified_at >= ?`,
+  lastMorningAt: `SELECT max(created_at) AS at FROM briefs WHERE kind = 'morning'`,
   cappedBetween: `SELECT count(*) AS n FROM briefs WHERE created_at >= ? AND created_at < ? AND quiet = 'cap'`,
   // 还压着的简报、还没结束的离开和免打扰是现状，不是历史：不清（监督审 5b877b5 N2）
   pruneBriefs: `DELETE FROM briefs WHERE created_at < ? AND status = 'shown'`,
@@ -195,6 +197,14 @@ export class BriefRepository implements BriefStorePort {
   saveSettings(patch: Partial<Omit<AssistantSettingsRecord, 'updatedAt'>>): AssistantSettingsRecord {
     const next = { ...this.settings(), ...patch };
     return this.db.get<AssistantSettingsRecord>(SQL.saveSettings, next.style, next.proactivity, next.morningAt, next.dailyCap, this.clock.iso())!;
+  }
+
+  markNotified(id: string): void {
+    this.db.run(SQL.markNotified, id, this.clock.iso());
+  }
+
+  lastMorningAt(): string | null {
+    return this.db.get<{ at: string | null }>(SQL.lastMorningAt)?.at ?? null;
   }
 
   notifiedSince(since: string): number {

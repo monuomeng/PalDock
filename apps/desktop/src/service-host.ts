@@ -83,6 +83,11 @@ export class ServiceHost {
     this.post({ type: 'presence', ...presence });
   }
 
+  /** 普通消息真的弹到眼前了（桌宠气泡或系统通知，没锁屏）：回报给服务算进每日上限（P5 第四片）。 */
+  reportShown(matterKey: string): void {
+    this.post({ type: 'shown', matterKey });
+  }
+
   /** 正常退出：通知服务收尾（Run 置为 interrupted 并落库），最多等 35 秒后强制结束。 */
   stop(): Promise<void> {
     this.stopping = true;

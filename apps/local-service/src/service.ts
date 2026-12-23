@@ -460,6 +460,7 @@ export class LocalService {
         busy: () => service.busy,
         capReached: () => service.delivery.capReached(),
         cappedBetween: (from, to) => service.delivery.cappedBetween(from, to),
+        ordinaryEvent: (event) => service.delivery.ordinaryEvent(event),
         health: async (workspaceId) => (await service.inspection.health(workspaceId)).health,
         head: async (rootPath) => (await service.steward.headCommit(rootPath))?.sha ?? null,
         commitsBetween: (rootPath, from, to) => service.steward.commitsBetween(rootPath, from, to),
@@ -687,6 +688,11 @@ export class LocalService {
     if (running === this.runningJobs) return;
     this.runningJobs = running;
     onJobs?.(running);
+  }
+
+  /** 桌面回报：这条普通消息真的弹到眼前了（P5 第四片，只认服务自己发出去等着回报的键）。 */
+  noteShown(matterKey: string): void {
+    this.delivery?.noteShown(matterKey);
   }
 
   /** 前台有全屏程序（Windows 的桌宠全屏观察报上来的；macOS 不报）：普通消息攒着（P5 第四片）。 */

@@ -10,9 +10,10 @@
  *   daily_cap 每日上限（空 = 按主动程度，包 2）。第四片的表结构都在这一版里（推上去以后 071 冻结，监督审 5b877b5 N5）。
  * 三张记录表只留 14 天（和日志一样），进个人数据的导出和清除；不进提示词，不发频道。
  * - briefs.quiet：出了但没弹通知的为什么（'empty' 什么都没有的当天那一份，'cap' 过了当天上限）。
+ * - briefs.notified_at：桌面回报真的弹到眼前的时刻（没锁屏、窗口不在前台）；每日上限按它数。
  * deliveries.held_by：普通消息被谁压着（'busy' 忙时攒着、'cap' 过了当天上限；'focus' 留着不用，免打扰照旧用 held）。
  *   这一列不动 held：免打扰结束的摘要只认 held，忙时攒的、超过上限的不进那份摘要。
- * deliveries.ordinary_at：作为「普通消息」主动弹出的时刻（每日上限从这里和 briefs 现数）。
+ * deliveries.ordinary_at：作为「普通消息」真的弹到眼前的时刻（桌面回报的；每日上限从这里和 briefs.notified_at 现数）。
  */
 export const briefsSchema = /* sql */ `
 CREATE TABLE briefs (
@@ -27,8 +28,10 @@ CREATE TABLE briefs (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   shown_at   TEXT,
-  quiet      TEXT CHECK (quiet IS NULL OR quiet IN ('empty', 'cap'))
+  quiet      TEXT CHECK (quiet IS NULL OR quiet IN ('empty', 'cap')),
+  notified_at TEXT
 ) STRICT;
+CREATE INDEX briefs_notified ON briefs (notified_at) WHERE notified_at IS NOT NULL;
 CREATE INDEX briefs_created ON briefs (created_at);
 CREATE INDEX briefs_held ON briefs (created_at) WHERE status = 'held';
 
@@ -61,7 +64,7 @@ CREATE TABLE assistant_settings (
   style       TEXT NOT NULL DEFAULT 'plain' CHECK (style IN ('plain', 'brief', 'warm')),
   proactivity TEXT NOT NULL DEFAULT 'mid' CHECK (proactivity IN ('low', 'mid', 'high')),
   morning_at  TEXT NOT NULL CHECK (length(morning_at) = 5),
-  daily_cap   INTEGER CHECK (daily_cap IS NULL OR daily_cap BETWEEN 0 AND 50),
+  daily_cap   INTEGER CHECK (daily_cap IS NULL OR daily_cap BETWEEN 1 AND 50),
   updated_at  TEXT NOT NULL
 ) STRICT;
 

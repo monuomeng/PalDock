@@ -66,6 +66,7 @@ onParentMessage(async (raw) => {
     presence = { locked: message.locked, idle: message.idle, ...(message.busy !== undefined ? { busy: message.busy } : {}) };
     return service?.setPresence(presence);
   }
+  if (message.type === 'shown') return service?.noteShown(message.matterKey);
   if (message.type === 'shutdown') {
     await service?.stop();
     process.exit(ServiceExitCode.ok);

@@ -280,6 +280,11 @@ export const EphemeralEvent = z.discriminatedUnion('type', [
     taskId: Id.nullable(),
     /** 锁屏时只显示概要。 */
     sensitive: z.boolean(),
+    /**
+     * 普通消息（P5 第四片：任务完成、巡检「告诉你」、「刚才你在忙」、简报）：桌面真的弹到眼前（没锁屏、窗口不在前台）时
+     * 经控制通道回报一声，服务这时才算进每日上限。
+     */
+    ordinary: z.boolean().optional(),
   }),
   z.object({ type: z.literal('service.health'), status: z.enum(['ok', 'degraded']) }),
   /** 项目管家（P5 第三片）：这个项目的看板、近况、规则或巡检变了，页面重查。只带项目号，不带外面来的字。 */

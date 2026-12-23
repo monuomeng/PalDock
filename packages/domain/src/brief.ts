@@ -62,7 +62,7 @@ export interface ProjectChanges {
 export interface BriefChanges {
   /** 库里一份底都没有的第一份：变化从下一份开始列（监督审 5b877b5 N2）。 */
   first?: true;
-  /** 当天第一份带上：昨天过了上限、没主动告诉你的几条。 */
+  /** 当天那一份带上：上一份当天那一份之后过了上限、没主动告诉你的几条。 */
   capped?: number;
   projects: ProjectChanges[];
   closed: string[];
@@ -216,7 +216,7 @@ export function briefCountsLine(changes: BriefChanges, now: Snapshot): string {
     waiting && `${waiting} 件等你`,
     now.personal.today.length && `今天先做 ${now.personal.today.length} 条`,
   ].filter((x): x is string => typeof x === 'string');
-  if (changes.capped) parts.push(`昨天还有 ${changes.capped} 条没主动告诉你，在对话和页面里`);
+  if (changes.capped) parts.push(`之前有 ${changes.capped} 条过了每日上限，没主动告诉你，在对话和页面里`);
   if (changes.first) return `这是第一份简报，变化从下一份开始列${parts.length ? `；${parts.join('，')}` : ''}。`;
   return parts.length ? `${parts.join('，')}。` : '没有新的变化，今天也没有排着的待办。';
 }

@@ -24,6 +24,7 @@ import {
   type ProjectSnapshot,
   type Snapshot,
 } from '@paldock/domain';
+import { BRIEF_KEY } from './delivery.js';
 import { landingSession } from './landing-session.js';
 import { personalSpaceOf } from './personal-space.js';
 
@@ -51,6 +52,8 @@ export interface BriefDeps {
   capReached?: () => boolean;
   /** [from, to) 之间过了上限没弹的普通消息（投递那边的，简报自己的另数）。 */
   cappedBetween?: (from: string, to: string) => number;
+  /** 作为普通消息发出去（DeliveryService.ordinaryEvent：等桌面回报才算进上限）。缺省原样发。 */
+  ordinaryEvent?: (event: Extract<EphemeralEvent, { type: 'delivery.interrupt' }>) => Extract<EphemeralEvent, { type: 'delivery.interrupt' }>;
   /** 项目健康（InspectionService.health）。 */
   health(workspaceId: string): Promise<Health | null>;
   /** 最新提交（StewardService.headCommit）。 */
@@ -196,7 +199,7 @@ export class BriefService {
     const base = last ? asSnapshot(last) : after;
     const changes = await this.compare(base, after);
     if (!last) changes.first = true;
-    const capped = this.cappedYesterday(now);
+    const capped = this.cappedSinceLastMorning(now);
     if (capped) changes.capped = capped;
     this.deliver('morning', key, base, after, changes);
   }
@@ -247,7 +250,7 @@ export class BriefService {
     const last = this.store.briefs.latest();
     if (last?.status === 'shown' && this.now().getTime() - Date.parse(last.shownAt ?? last.createdAt) < MERGE_MS) return void this.mergeInto(last, key, base, after, changes);
     const sessionId = landingSession(this.store, personal, this.deps.publish).sessionId;
-    const change = this.store.briefs.add(key, { kind, status: 'shown', heldBy: null, quiet: this.quietOf(changes, after), sessionId, base, snapshot: after, changes });
+    const change = this.store.briefs.add(key, { kind, status: 'shown', heldBy: null, quiet: this.quietOf(kind, changes, after), sessionId, base, snapshot: after, changes });
     this.deps.publish(change.events);
     this.show(change.record);
   }
@@ -259,22 +262,36 @@ export class BriefService {
   private holdReason(personal: string, held: readonly BriefRecord[]): 'focus' | 'away' | 'busy' | null {
     if (this.deps.holdsResult(personal)) return 'focus';
     if (!isPresent(this.deps.presence())) return 'away';
-    if (!this.deps.busy?.()) return null;
-    const since = held.length ? Date.parse(held[0]!.createdAt) : this.now().getTime();
-    return this.now().getTime() - since >= this.level().busyMs ? null : 'busy';
+    if (!this.deps.busy?.()) {
+      this.busySince = null;
+      return null;
+    }
+    // 间隔从开始因为忙而压着的那一刻算（之前因为免打扰、人不在压着的不算进去，监督审 a7aa93f S1）
+    const nowMs = this.now().getTime();
+    this.busySince ??= nowMs;
+    return held.length && nowMs - this.busySince >= this.level().busyMs ? null : 'busy';
   }
 
-  /** 出了不弹的为什么：什么都没有的当天那一份不弹、不算上限（监督审 5b877b5 S1）；过了当天上限不弹。 */
-  private quietOf(changes: BriefChanges, after: Snapshot): 'empty' | 'cap' | null {
+  /** 开始因为忙而压着简报的时刻（不忙了清掉；重启后从头算）。 */
+  private busySince: number | null = null;
+
+  /**
+   * 出了不弹的为什么：什么都没有的当天那一份不弹、不算上限（监督审 5b877b5 S1）；过了当天上限的不弹，
+   * 当天那一份不受上限管（监督审 a7aa93f M1）。
+   */
+  private quietOf(kind: BriefKindValue, changes: BriefChanges, after: Snapshot): 'empty' | 'cap' | null {
     if (briefHasNothing(changes, after)) return 'empty';
-    return this.deps.capReached?.() ? 'cap' : null;
+    return kind !== 'morning' && this.deps.capReached?.() ? 'cap' : null;
   }
 
-  /** 昨天过了上限没主动告诉你的（投递那边的和简报的）：当天那一份末尾说一句。 */
-  private cappedYesterday(now: Date): number {
-    const today = startOfLocalDay(now);
-    const yesterday = startOfLocalDay(new Date(today.getTime() - 12 * 3_600_000)).toISOString();
-    return this.store.briefs.cappedBetween(yesterday, today.toISOString()) + (this.deps.cappedBetween?.(yesterday, today.toISOString()) ?? 0);
+  /**
+   * 上一份当天那一份之后到此刻过了上限、没主动告诉你的（投递那边的和简报的）：当天那一份末尾说一句。
+   * 不按日历的昨天（隔一天没在电脑前的也接得上，监督审 a7aa93f M3）；一份都没有时看最近 14 天。
+   */
+  private cappedSinceLastMorning(now: Date): number {
+    const from = this.store.briefs.lastMorningAt() ?? new Date(now.getTime() - BRIEF_KEEP_DAYS * DAY_MS).toISOString();
+    const to = now.toISOString();
+    return this.store.briefs.cappedBetween(from, to) + (this.deps.cappedBetween?.(from, to) ?? 0);
   }
 
   private level() {
@@ -294,7 +311,7 @@ export class BriefService {
     if (capped) changes.capped = capped;
     const sessionId = status === 'shown' && into.sessionId === null ? landingSession(this.store, this.personalId()!, this.deps.publish).sessionId : undefined;
     const kind = key?.startsWith(MORNING_KEY) ? 'morning' : undefined;
-    const quiet = status === 'shown' ? { quiet: this.quietOf(changes, after) } : {};
+    const quiet = status === 'shown' ? { quiet: this.quietOf(kind ?? into.kind, changes, after) } : {};
     const change = this.store.briefs.merge(into.id, key, { base: merged, snapshot: after, changes, ...(status ? { status } : {}), ...(sessionId ? { sessionId } : {}), ...(kind ? { kind } : {}), ...quiet });
     this.deps.publish(change.events);
     return change.record;
@@ -303,16 +320,18 @@ export class BriefService {
   /** 弹一次桌面通知（正文只有计数）；不弹的（什么都没有、过了上限）不弹。 */
   private show(brief: BriefRecord): void {
     if (brief.quiet) return;
-    this.deps.publishEphemeral({
-      type: 'delivery.interrupt',
-      matterKey: `brief:${brief.id}`,
+    const event = {
+      type: 'delivery.interrupt' as const,
+      matterKey: `${BRIEF_KEY}${brief.id}`,
       title: BRIEF_TITLE[brief.kind],
       body: briefCountsLine(brief.changes as BriefChanges, asSnapshot(brief.snapshot)),
       why: null,
       sessionId: brief.sessionId,
       taskId: null,
       sensitive: this.deps.presence().locked,
-    });
+    };
+    // 普通消息：桌面真的弹到眼前了才算进每日上限
+    this.deps.publishEphemeral(this.deps.ordinaryEvent ? this.deps.ordinaryEvent(event) : event);
   }
 
   // ---- 快照和比较 ----

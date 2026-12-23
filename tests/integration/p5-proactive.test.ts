@@ -32,7 +32,13 @@ async function setup(startMs = local(17, 7, 0)) {
   const notes: Extract<EphemeralEvent, { type: 'delivery.interrupt' }>[] = [];
   const presence = { uiRunning: true, locked: false, idle: false };
   const state = { busy: false };
-  const note = (e: EphemeralEvent) => void (e.type === 'delivery.interrupt' && notes.push(e));
+  /** 桌面那边：窗口在前台（不弹）、没连上（收不到）时不回报；锁屏时（sensitive）弹的也不回报。 */
+  const desktop = { focused: false, connected: true };
+  const note = (e: EphemeralEvent) => {
+    if (e.type !== 'delivery.interrupt' || !desktop.connected) return;
+    notes.push(e);
+    if (e.ordinary && !e.sensitive && !desktop.focused) delivery.noteShown(e.matterKey);
+  };
   const delivery: DeliveryService = new DeliveryService({
     store,
     publish: (events) => delivery.onEvents(events),
@@ -54,6 +60,7 @@ async function setup(startMs = local(17, 7, 0)) {
     busy: () => state.busy,
     capReached: () => delivery.capReached(),
     cappedBetween: (from, to) => delivery.cappedBetween(from, to),
+    ordinaryEvent: (event) => delivery.ordinaryEvent(event),
     health: async () => 'ok',
     head: async () => 'a'.repeat(40),
     commitsBetween: async () => null,
@@ -76,6 +83,8 @@ async function setup(startMs = local(17, 7, 0)) {
     briefs,
     notes,
     state,
+    desktop,
+    presence,
     finish,
     level,
     titles: () => notes.map((x) => x.title),
@@ -145,7 +154,7 @@ describe('每日上限', () => {
     t.at(local(18, 8, 40));
     await t.briefs.tick();
     expect(t.notes.at(-1)).toMatchObject({ title: '今天的简报' });
-    expect(t.notes.at(-1)!.body).toContain('昨天还有 1 条没主动告诉你，在对话和页面里');
+    expect(t.notes.at(-1)!.body).toContain('之前有 1 条过了每日上限，没主动告诉你，在对话和页面里');
   });
 
   it('设置里填了上限按填的；简报弹过通知的也算一条', async () => {
@@ -279,5 +288,206 @@ describe('忙时攒着（前台全屏）', () => {
     expect(t.delivery.watch({ key: 'inspect:tell:1', tier: 'tell', workspaceId: ws, what: '新 issue #1', body: '新 issue #1' })).toBe('held');
     expect(t.delivery.watch({ key: 'call:1', tier: 'call', workspaceId: ws, what: 'Actions 失败', body: 'Actions 失败' })).toBe('desktop');
     expect(t.titles()).toEqual(['要叫你：Actions 失败']);
+  });
+});
+
+/** 某一天（东八区）真的弹到眼前、算进上限的条数。 */
+const shownOn = (day: number) => {
+  const since = new Date(local(day, 0)).toISOString();
+  return store.focus.ordinarySince(since) + store.briefs.notifiedSince(since);
+};
+
+describe('只数真的弹到眼前的（监督审 a7aa93f）', () => {
+  it('M1：当天那一份不受上限管，照弹；弹了照样算一条', async () => {
+    const t = await setup(local(17, 7, 0));
+    t.level('mid', { dailyCap: 2 });
+    t.finish();
+    t.finish();
+    expect(t.delivery.capReached()).toBe(true);
+    t.at(local(17, 8, 40));
+    await t.briefs.tick();
+    expect(store.db.all(`SELECT kind, quiet FROM briefs`)).toEqual([{ kind: 'morning', quiet: null }]);
+    expect(t.titles()).toEqual(['任务完成', '任务完成', '今天的简报']);
+    expect(shownOn(17)).toBe(3);
+  });
+
+  it('M1 回报：窗口在前台没回报的不算；锁屏时弹的不算；桌面没连上的不算；没发过的键、不是普通消息的键报上来也不记', async () => {
+    const t = await setup(local(17, 10, 0));
+    t.level('mid', { dailyCap: 2, morningAt: '23:59' });
+    const ws = store.tasks.listWorkspaces().find((w) => w.kind === 'project')!.id;
+    t.desktop.focused = true;
+    t.finish();
+    t.finish();
+    t.finish();
+    expect(t.titles()).toEqual(Array(3).fill('任务完成'));
+    expect(shownOn(17)).toBe(0);
+    t.desktop.focused = false;
+    t.presence.locked = true;
+    t.finish();
+    expect(t.notes.at(-1)).toMatchObject({ ordinary: true, sensitive: true });
+    expect(shownOn(17)).toBe(0);
+    t.presence.locked = false;
+    t.desktop.connected = false;
+    t.finish();
+    expect(shownOn(17)).toBe(0);
+    t.desktop.connected = true;
+    // 别处来的回报：服务没发过的键、「叫你」那一档的键、简报的假键都不记
+    t.delivery.noteShown('done:nope');
+    t.delivery.noteShown('brief:nope');
+    expect(t.delivery.watch({ key: 'call:1', tier: 'call', workspaceId: ws, what: 'Actions 失败', body: 'Actions 失败' })).toBe('desktop');
+    expect(t.notes.at(-1)!.ordinary).toBeUndefined();
+    t.delivery.noteShown('call:1');
+    expect(shownOn(17)).toBe(0);
+    expect(t.delivery.capReached()).toBe(false);
+    // 真的弹了的才算：两条到上限，第三条不弹
+    t.finish();
+    t.finish();
+    t.finish();
+    expect(shownOn(17)).toBe(2);
+    expect(store.db.get<{ n: number }>(`SELECT count(*) AS n FROM deliveries WHERE held_by = 'cap'`)!.n).toBe(1);
+    // 同一个键报两遍只算一次
+    t.delivery.noteShown(t.notes.at(-1)!.matterKey);
+    expect(shownOn(17)).toBe(2);
+  });
+
+  it('M1：简报出了但没回报（窗口在前台）不算，按 notified_at 数', async () => {
+    const t = await setup(local(17, 8, 0));
+    t.level('mid', { dailyCap: 2 });
+    t.desktop.focused = true;
+    t.at(local(17, 8, 40));
+    await t.briefs.tick();
+    expect(t.titles()).toEqual(['今天的简报']);
+    expect(store.db.all(`SELECT notified_at AS n FROM briefs`)).toEqual([{ n: null }]);
+    expect(shownOn(17)).toBe(0);
+  });
+
+  it('M2：放忙时攒的那几件时已经到上限：只把那几件记成过了上限，不建合成的那一行', async () => {
+    const t = await setup(local(17, 10, 0));
+    t.level('mid', { dailyCap: 1, morningAt: '23:59' });
+    t.state.busy = true;
+    t.finish('改价格');
+    t.finish('改库存');
+    t.state.busy = false;
+    t.finish('改运费');
+    expect(t.titles()).toEqual(['任务完成']);
+    t.advance(MIN);
+    t.delivery.tick();
+    expect(t.notes).toHaveLength(1);
+    expect(store.db.all(`SELECT matter_key FROM deliveries WHERE matter_key LIKE 'busy:%'`)).toEqual([]);
+    expect(store.db.get<{ n: number }>(`SELECT count(*) AS n FROM deliveries WHERE held_by = 'cap'`)!.n).toBe(2);
+    expect(store.db.get<{ n: number }>(`SELECT count(*) AS n FROM deliveries WHERE held_by = 'busy'`)!.n).toBe(0);
+  });
+
+  it('M3：当天那一份数的是上一份当天那一份之后过了上限的（隔一天没来也接得上，之前说过的不再说）', async () => {
+    const t = await setup(local(17, 7, 0));
+    t.level('mid', { dailyCap: 1 });
+    t.finish();
+    t.finish();
+    t.at(local(17, 8, 40));
+    await t.briefs.tick();
+    expect(t.notes.at(-1)!.body).toContain('之前有 1 条过了每日上限');
+    t.at(local(17, 20, 0));
+    t.finish();
+    await t.present(false);
+    // 18 日一整天锁着屏
+    t.at(local(19, 8, 40));
+    await t.present(true);
+    expect(t.notes.at(-1)).toMatchObject({ title: '今天的简报' });
+    expect(t.notes.at(-1)!.body).toContain('之前有 1 条过了每日上限，没主动告诉你，在对话和页面里');
+  });
+
+  it('M4：忙时攒的，人不在（锁屏、空闲）时不放，回来以后放', async () => {
+    const t = await setup(local(17, 10, 0));
+    t.level('mid', { morningAt: '23:59' });
+    t.state.busy = true;
+    t.finish('改价格');
+    t.state.busy = false;
+    t.presence.locked = true;
+    t.advance(MIN);
+    t.delivery.tick();
+    t.presence.locked = false;
+    t.presence.idle = true;
+    t.delivery.tick();
+    expect(t.notes).toEqual([]);
+    expect(store.focus.heldBusy()).toHaveLength(1);
+    t.presence.idle = false;
+    t.delivery.tick();
+    expect(t.titles()).toEqual(['刚才你在忙']);
+  });
+
+  it('S1：简报因为忙压着的间隔从开始忙着压的那一刻算（之前免打扰压着的不算）', async () => {
+    const t = await setup(local(17, 8, 0));
+    t.level('mid');
+    // 先离开一下留个底，免打扰里完成一件，08:40 回来：当天那一份被免打扰压着
+    await t.present(false);
+    t.delivery.set({ minutes: 90, mode: 'exceptions', exceptions: [] });
+    t.finish('改价格');
+    t.at(local(17, 8, 40));
+    await t.present(true);
+    expect(store.db.all(`SELECT held_by AS h FROM briefs`)).toEqual([{ h: 'focus' }]);
+    t.state.busy = true;
+    t.at(local(17, 9, 30));
+    t.delivery.end();
+    await t.briefs.focusChanged();
+    await t.briefs.tick();
+    // 免打扰结束那一句照旧（不是普通消息）；简报还压着
+    const briefsShown = () => t.titles().filter((x) => !x.startsWith('免打扰结束') || x.includes('简报'));
+    expect(briefsShown()).toEqual([]);
+    t.at(local(17, 9, 59));
+    await t.briefs.tick();
+    expect(briefsShown()).toEqual([]);
+    t.at(local(17, 10, 0));
+    await t.briefs.tick();
+    expect(briefsShown()).toEqual(['今天的简报']);
+  });
+
+  it('S2：昨天压着、今天才弹的简报算今天的', async () => {
+    const t = await setup(local(17, 23, 0));
+    t.level('high', { dailyCap: 1, morningAt: '23:59' });
+    t.delivery.set({ minutes: 90, mode: 'exceptions', exceptions: [] });
+    await t.present(false);
+    t.finish();
+    t.at(local(17, 23, 40));
+    await t.present(true);
+    expect(store.db.all(`SELECT kind, held_by AS h FROM briefs`)).toEqual([{ kind: 'return', h: 'focus' }]);
+    t.at(local(18, 0, 40));
+    await t.briefs.tick();
+    expect(t.titles().at(-1)).toBe('你回来了');
+    expect(shownOn(18)).toBe(1);
+    expect(t.delivery.capReached()).toBe(true);
+  });
+
+  it('S3：用掉最后一个名额的那一条末尾说一句（任务、巡检「告诉你」、忙时合成的、简报）', async () => {
+    const tail = '今天主动告诉你的到上限了（2 条），后面的不再弹，在对话和页面里看。';
+    const cases: Array<(t: Awaited<ReturnType<typeof setup>>) => Promise<void>> = [
+      async (t) => void t.finish(),
+      async (t) => {
+        const ws = store.tasks.listWorkspaces().find((w) => w.kind === 'project')!.id;
+        t.delivery.watch({ key: 'inspect:tell:1', tier: 'tell', workspaceId: ws, what: '新 issue #1', body: '新 issue #1' });
+      },
+      async (t) => {
+        t.state.busy = true;
+        t.finish();
+        t.state.busy = false;
+        t.advance(MIN);
+        t.delivery.tick();
+      },
+      async (t) => {
+        t.at(local(17, 8, 40));
+        await t.briefs.tick();
+      },
+    ];
+    for (const last of cases) {
+      const t = await setup(local(17, 7, 0));
+      t.level('mid', { dailyCap: 2 });
+      t.finish();
+      expect(t.notes[0]!.body).not.toContain(tail);
+      await last(t);
+      expect(t.notes).toHaveLength(2);
+      expect(t.notes[1]!.body).toContain(tail);
+      expect(t.delivery.capReached()).toBe(true);
+      store.close();
+      store = undefined as unknown as Store;
+    }
   });
 });

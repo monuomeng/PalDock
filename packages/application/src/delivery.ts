@@ -85,6 +85,10 @@ interface MatterInput {
 const clip = (text: string, n = 80) => (text.length > n ? `${text.slice(0, n)}…` : text);
 const clock = (iso: string) => new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 const PRUNE_EVERY_MS = 3_600_000;
+/** 普通消息发出后等桌面回报多久（过了的回报不记）。 */
+const SHOWN_WAIT_MS = 10 * 60_000;
+/** 简报的事项键前缀（桌面通知用 brief:<编号>）。 */
+export const BRIEF_KEY = 'brief:';
 /** 删掉或暂停的「先别催」留标题多久（放出来时写「「今天别催我」删掉了。」）。 */
 const STOPPED_HOLD_KEEP_MS = 24 * 3_600_000;
 const isReminder = (d: DeliveryRecord) => d.matterKey.startsWith('todo:') || d.matterKey.startsWith('todo-missed:');
@@ -362,10 +366,41 @@ export class DeliveryService {
     return this.capReached() ? 'cap' : null;
   }
 
-  /** 今天主动弹的普通消息（投递这边记的、简报弹过通知的）到上限了没有；按本机日期的零点清零。 */
+  /**
+   * 今天真的弹到你眼前的普通消息（桌面回报的：投递这边的、简报的）到上限了没有；按本机日期的零点清零。
+   * 窗口在前台没弹的、锁屏时弹的、桌面没连上的都没有回报，不算（监督审 a7aa93f M1）。
+   */
   capReached(): boolean {
+    return this.shownToday() >= dailyCap(this.store.briefs.settings());
+  }
+
+  private shownToday(): number {
     const since = startOfLocalDay(this.now()).toISOString();
-    return this.store.focus.ordinarySince(since) + this.store.briefs.notifiedSince(since) >= dailyCap(this.store.briefs.settings());
+    return this.store.focus.ordinarySince(since) + this.store.briefs.notifiedSince(since);
+  }
+
+  /** 这一条要是弹到眼前了就用掉今天最后一个名额：正文末尾说一句（S3），不然后面安静下来分不清是没事还是被压了。 */
+  lastSlotNote(): string {
+    const cap = dailyCap(this.store.briefs.settings());
+    return this.shownToday() === cap - 1 ? `\n今天主动告诉你的到上限了（${cap} 条），后面的不再弹，在对话和页面里看。` : '';
+  }
+
+  /** 服务自己发出去、标了普通消息、还在等桌面回报的键（发出时刻）；回报只认这些（重启后清空，晚到的回报不记）。 */
+  private readonly awaitingShown = new Map<string, number>();
+
+  /** 作为普通消息发出去：记下等回报，标上 ordinary，正文末尾按需说一句名额用完了。简报那边也走这里。 */
+  ordinaryEvent(event: Extract<EphemeralEvent, { type: 'delivery.interrupt' }>): Extract<EphemeralEvent, { type: 'delivery.interrupt' }> {
+    const nowMs = this.now().getTime();
+    for (const [key, at] of this.awaitingShown) if (nowMs - at > SHOWN_WAIT_MS) this.awaitingShown.delete(key);
+    this.awaitingShown.set(event.matterKey, nowMs);
+    return { ...event, body: `${event.body}${this.lastSlotNote()}`, ordinary: true };
+  }
+
+  /** 桌面回报：这一条真的弹到眼前了（没锁屏、窗口不在前台）。只认等着回报的键；简报记到简报上，别的记到投递记录上。 */
+  noteShown(matterKey: string): void {
+    if (!this.awaitingShown.delete(matterKey)) return;
+    if (matterKey.startsWith(BRIEF_KEY)) this.store.briefs.markNotified(matterKey.slice(BRIEF_KEY.length));
+    else this.store.focus.markOrdinary(matterKey);
   }
 
   /** [from, to) 之间过了上限没弹的（简报那边的另数）。 */
@@ -375,12 +410,16 @@ export class DeliveryService {
 
   /**
    * 忙时攒着的：不忙了马上放，还忙着就按主动程度的间隔（低 60、中 30、高 15 分钟）放一次，合成一条「刚才你在忙」。
-   * 放的时候又被免打扰管着的交给免打扰（进结束的摘要）；合成的那一条也算一条普通消息，过了上限就不弹。只打扰桌面。
+   * 人不在电脑前（锁屏、空闲）时不放，继续攒着，回来以后第一次 tick 放（监督审 a7aa93f M4）。
+   * 放的时候又被免打扰管着的交给免打扰（进结束的摘要）；合成的那一条也算一条普通消息，过了上限就不弹、不建，只把那几件记成过了上限。
+   * 只打扰桌面。
    */
   private releaseBusy(): void {
     const held = this.store.focus.heldBusy();
     if (!held.length) return;
     const now = this.now();
+    const presence = this.deps.presence();
+    if (presence.locked || presence.idle || !presence.uiRunning) return;
     if (this.deps.busy?.() && now.getTime() - Date.parse(held[0]!.updatedAt) < PROACTIVITY[this.store.briefs.settings().proactivity].busyMs) return;
     this.store.focus.releaseOrdinary(held.map((d) => d.matterKey));
     const free = held.filter((d) => {
@@ -389,16 +428,14 @@ export class DeliveryService {
       return ok;
     });
     if (!free.length) return;
+    // 过了上限：只把那几件记成过了上限（合成的那一行不建，不多数一条，M2）
+    if (this.capReached()) return free.forEach((d) => this.store.focus.holdOrdinary(d.matterKey, 'cap'));
     const key = `busy:${held[0]!.updatedAt}`;
     const body = `刚才你在忙，有 ${free.length} 件事：${free.map((d) => d.title).join('；')}`;
-    this.store.focus.track({ matterKey: key, class: 'result', workspaceId: '', taskId: null, sessionId: null, title: clip(body, 200) });
-    if (this.capReached()) {
-      for (const d of [...free.map((f) => f.matterKey), key]) this.store.focus.holdOrdinary(d, 'cap');
-      return;
-    }
+    // 这一行只用来挡重复和计数：标题只写件数，正文只在事件里（S4）
+    this.store.focus.track({ matterKey: key, class: 'result', workspaceId: '', taskId: null, sessionId: null, title: `忙时攒的 ${free.length} 件` });
     this.store.focus.recordInterrupt(key, 'desktop', null);
-    this.store.focus.markOrdinary(key);
-    this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: key, title: '刚才你在忙', body, why: null, sessionId: null, taskId: null, sensitive: this.deps.presence().locked });
+    this.deps.publishEphemeral(this.ordinaryEvent({ type: 'delivery.interrupt', matterKey: key, title: '刚才你在忙', body, why: null, sessionId: null, taskId: null, sensitive: presence.locked }));
   }
 
   /** 没回的候选到期清掉：一小时最多一次。 */
@@ -600,9 +637,9 @@ export class DeliveryService {
     const gate = m.tier === 'tell' ? this.ordinaryGate() : null;
     if (gate) return this.store.focus.holdOrdinary(m.key, gate), 'held';
     this.store.focus.recordInterrupt(m.key, 'desktop', decision.why);
-    if (m.tier === 'tell') this.store.focus.markOrdinary(m.key);
     const title = `${WATCH_HEAD[m.tier]}${m.what}`;
-    this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: m.key, title, body: m.body, why: decision.why, sessionId: null, taskId: null, sensitive: presence.locked });
+    const event = { type: 'delivery.interrupt' as const, matterKey: m.key, title, body: m.body, why: decision.why, sessionId: null, taskId: null, sensitive: presence.locked };
+    this.deps.publishEphemeral(m.tier === 'tell' ? this.ordinaryEvent(event) : event);
     return 'desktop';
   }
 
@@ -614,21 +651,22 @@ export class DeliveryService {
     // 结果类（任务完成）是普通消息：忙时攒着，过了当天上限不弹（P5 第四片）；要你决定的、卡住的照旧
     const gate = m.class === 'result' ? this.ordinaryGate() : null;
     if (gate) return this.store.focus.holdOrdinary(m.key, gate);
-    this.interrupt(m, decision.why, false);
-    if (m.class === 'result') this.store.focus.markOrdinary(m.key);
+    this.interrupt(m, decision.why, false, m.class === 'result');
   }
 
   /**
    * 打断一次：桌面弹通知（窗口在前台时由桌面自己决定不弹）；
    * 不在电脑前时，免打扰例外和结束摘要按「平时的出口」发到已绑定的单聊（要你决定的照旧由渠道按升级规则发）。
    */
-  private interrupt(m: MatterInput, why: string | null, untracked: boolean): void {
+  private interrupt(m: MatterInput, why: string | null, untracked: boolean, ordinary = false): void {
     const presence = this.deps.presence();
     const away = presence.locked || presence.idle || !presence.uiRunning;
     const outward = away && (why !== null || untracked);
     const sent = outward && this.deps.toPhone({ title: m.title, tone: m.class === 'blocker' ? 'warning' : 'info', lines: [...(why ? [`为什么现在提醒：${why}`] : []), ...m.body.split('\n')], buttons: [] }, `delivery:${m.key}`);
     if (!untracked) this.store.focus.recordInterrupt(m.key, sent ? 'channel' : 'desktop', why);
-    this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: m.key, title: m.title, body: m.body, why, sessionId: m.sessionId, taskId: m.taskId, sensitive: presence.locked });
+    const event = { type: 'delivery.interrupt' as const, matterKey: m.key, title: m.title, body: m.body, why, sessionId: m.sessionId, taskId: m.taskId, sensitive: presence.locked };
+    // 发到单聊的不是桌面上的普通消息
+    this.deps.publishEphemeral(ordinary && !sent ? this.ordinaryEvent(event) : event);
   }
 
   /** 摘要：head 一行，下面按类列放出来的（已知悉的、已解决的不再列）。held = 列出来的条数。 */
