@@ -10,7 +10,7 @@
  * - 说了钟点不能丢：记一下、提前 N 天提醒的，那件事的时刻存成截止（dueAt），回执里写出来；只说了时段（「下午」「今晚」）的说不准。
  * - 群提醒只认「到时 / 到时候 / 届时」提醒（通知）大家，别的说法可能是要现在就通知，交协调助手。
  */
-import { advanceOf, fuzzyTime, localDate, LOOKS_LIKE_ADVANCE, parseAdvance, parseTailAdvance, parseWhen, recurrenceText, whenSpans, whenText, type LocalDate, type Recurrence, type When, type WhenSpan } from './todo-time.js';
+import { advanceOf, fuzzyTime, GLUED_ADVANCE, localDate, LOOKS_LIKE_ADVANCE, parseAdvance, parseTailAdvance, parseWhen, recurrenceText, whenSpans, whenText, type LocalDate, type Recurrence, type When, type WhenSpan } from './todo-time.js';
 
 /** 「提醒我…」：一次性提醒（at）或周期提醒（rule）。plannedOn：「提前一天」时那件事本身是哪天。 */
 export interface RemindCapture {
@@ -208,7 +208,9 @@ function headForm(before: string, after: string, now: Date): RemindParts | 'ambi
     if (spans.length !== 1 || spans[0]!.start !== 0 || spans[0]!.end !== lead.length) return null;
     leadWhen = spans[0];
   }
-  const { body, importance } = splitImportant(after);
+  const split = splitImportant(after);
+  let { importance } = split;
+  const { body } = split;
   // 「提醒我：明天交报告」「提醒我，明天…」：指令词后面的冒号、逗号放过
   let rest = body.replace(/^[\s：:，,]+/, '');
   const spans = whenSpans(rest, now);
@@ -223,6 +225,8 @@ function headForm(before: string, after: string, now: Date): RemindParts | 'ambi
   let advanceMinutes = 0;
   const tail = advanceDays ? null : parseTailAdvance(rest);
   if (tail) (advanceDays = tail.days), (advanceMinutes = tail.minutes), (rest = rest.slice(0, tail.start).trim());
+  // 「…，很重要，提前半小时」：提前量摘掉以后再看一次「很重要」（谁先谁后都摘干净，第二次独立审查 B5）
+  if (tail && importance === 2) ({ body: rest, importance } = splitImportant(rest));
   // 句尾的时间说法（「，明天」或贴在句尾）；只有「N 号」的不算
   const restSpans = whenSpans(rest, now);
   const last = restSpans.at(-1);
@@ -306,7 +310,10 @@ export function captureReceipt(c: Capture, place: string, now: Date, tail = '不
     parts.push(c.rule ? `${recurrenceText(c.rule)} ${who}` : `${whenText(c.at!, now)} ${who}`);
     if (c.rule?.every === 'month' && c.rule.monthday! > 28) parts.push(`没有 ${c.rule.monthday} 号的月份按当月最后一天`);
   } else if (c.plannedOn || c.dueAt) parts.push('没设提醒');
-  return `${parts.join('，')}（记在${place}）。${tail}`;
+  // 没切、标题结尾像提前量（「复诊提前一天」）：说一句没当成提前提醒（第二次独立审查 B2）
+  const glued = c.kind === 'remind' ? GLUED_ADVANCE.exec(c.title)?.[0] : undefined;
+  const note = glued ? `「${glued.trim()}」记在标题里了，没有当成提前提醒；要提前提醒，中间加个逗号再说一遍。` : '';
+  return `${parts.join('，')}（记在${place}）。${note}${tail}`;
 }
 
 /** 群里说的「提醒我」：群里只回时间不回事（时间读错了他看得见），事在单聊或桌面看。 */

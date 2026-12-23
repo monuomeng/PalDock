@@ -329,29 +329,29 @@ export function parseAdvance(text: string): { days: number; start: number; end: 
   return days >= 1 && days <= 30 ? { days, start: m.index, end: m.index + m[0].length } : null;
 }
 
-// 句尾的提前量（审 9cca468）：分隔（，, 、空格）以后的最后一小句只是提前量，可带「记得 / 要 / 请」；没有分隔时贴在句尾
+// 句尾的提前量（审 9cca468、第二次独立审查 B2）：最后一小句整个就是提前量才切。那一小句前面要有分隔（逗号、分号、空格、换行），
+// 可带「记得 / 要 / 请」；没有分隔、贴在标题结尾的（「复诊提前一天」「把会议提前 2 小时」）不切，照原样记，回执另说一句
+const SEP = '[，,；;\\s]';
 const ADVANCE_UNIT = `(?:提前\\s*(${N})\\s*天|前一天|提前\\s*(${N}|半)\\s*个?\\s*(?:小时|钟头)|提前\\s*(${N})\\s*分钟)`;
-const ADVANCE_CLAUSE = new RegExp(`[，,、\\s]+(?:记得|要|请)?\\s*${ADVANCE_UNIT}[。！!]?$`);
-const ADVANCE_BARE = new RegExp(`${ADVANCE_UNIT}[。！!]?$`);
-/** 没有分隔时，提前量前面是这些字的不切（「复诊要提前一天」）：同一小句里还有别的词。 */
-const BARE_LEAD = /(?:记得|要|请|说|得|再|[^\p{L}\p{N}])$/u;
-/**
- * 看着像提前量、但没认成的，只看句尾：「提前」后面到句末只有数量、单位、「半 / 多 / 左右 / 点 / 一会儿」、语气词和括号；
- * 「早 N 天」「头一天」也算（不当「前一天」认，说不准）；后面跟「说 / 告诉我 / 叫我」的也算。光一个「提前」要在小句开头或跟着「记得 / 要 / 请」（「把会议提前」是内容）。
- */
+const ADVANCE_CLAUSE = new RegExp(`${SEP}+(?:记得|要|请)?\\s*${ADVANCE_UNIT}[。！!]?$`);
+/** 提前量里会出现的字：数量、单位、「半 / 多 / 左右 / 点 / 一会儿」。 */
 const QTY = '[\\s0-9０-９.．零〇一二两三四五六七八九十百半多个点会儿刻钟小时头分天周星期礼拜月左右]';
-// 「…，提前一天告诉我 / 说一声」也是在说提前量，不照记
+// 「…，提前一天告诉我 / 说一声」也是在说提前量
 const LOOSE_END = '(?:说一?声|说|告诉我|叫我|通知我)?[。！!）)哦吧啊呀呢]*$';
-// 按行看（m）：提前量在一行的行尾、后面还有一行的也算（审 6828c19）
-export const LOOKS_LIKE_ADVANCE = new RegExp(`(?:(?:^|[，,、\\s（(]|记得|要|请)提前|提前${QTY}+|早\\s*[0-9零〇一二两三四五六七八九十]*\\s*天|头一?天)${QTY}*${LOOSE_END}`, 'm');
+/** 「早 N 天」「头一天」：不当「前一天」认。 */
+const EARLY_DAY = '早\\s*[0-9零〇一二两三四五六七八九十]*\\s*天|头一?天';
+/**
+ * 单独成一小句、看着像提前量却没认成的（「，提前一周」「，提前一天半」「，小王说要提前两天」「（提前一天）」）：说不准，不照记成标题。
+ * 那一小句里「提前」前面有别的词时，要跟着「记得 / 要 / 请」才算（「，把上线提前一天」是内容）。按行看（m）：一行的行尾也算（审 6828c19）。
+ */
+export const LOOKS_LIKE_ADVANCE = new RegExp(`(?:^|[，,；;\\s（(])(?:[^，,；;\\s（(]*(?:记得|要|请))?(?:提前|${EARLY_DAY})${QTY}*${LOOSE_END}`, 'm');
+/** 没有分隔、贴在标题（或其中一行）结尾、像提前量的那几个字（回执里说「记在标题里了」）。 */
+export const GLUED_ADVANCE = new RegExp(`(?:提前${QTY}*[天时钟分周期拜月]|${EARLY_DAY})$`, 'm');
 
-/** 句尾的提前量「，提前一天」「，记得提前 2 小时」「提前 10 分钟」：返回天数或分钟数和起点；没有返回 null。 */
+/** 句尾的提前量「，提前一天」「，记得提前 2 小时」「；提前 10 分钟」：返回天数或分钟数和起点；没有返回 null。 */
 export function parseTailAdvance(text: string): { days: number; minutes: number; start: number } | null {
-  let m = ADVANCE_CLAUSE.exec(text);
-  if (!m) {
-    m = ADVANCE_BARE.exec(text);
-    if (!m || BARE_LEAD.test(text.slice(0, m.index))) return null;
-  }
+  const m = ADVANCE_CLAUSE.exec(text);
+  if (!m) return null;
   const [, days, hours, mins] = m;
   if (hours !== undefined || mins !== undefined) {
     const minutes = hours === '半' ? 30 : hours !== undefined ? cnNumber(hours) * 60 : cnNumber(mins!);
