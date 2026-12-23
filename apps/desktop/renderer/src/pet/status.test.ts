@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { WAITING_EARLIER } from '../shared-waiting-text.js';
+import { todoPending } from './bubble.js';
 import { elapsed, statusLine, taskLine, type StatusInput } from './status.js';
 
 const now = Date.parse('2026-11-30T10:10:00Z');
@@ -42,5 +43,26 @@ describe('状态气泡（P4-22）', () => {
     expect(statusLine({ ...base, locked: true, running: [{ title: '机密', states: [], since: '' }] }, now, clock)).toEqual({ text: '有事', tone: 'work' });
     expect(statusLine({ ...base, locked: true, attention: [{ kind: 'approval' }] }, now, clock)).toEqual({ text: '有事', tone: 'wait' });
     expect(statusLine({ ...base, locked: true }, now, clock)).toBeNull();
+  });
+});
+
+describe('待处理提示：待办（P5 第五片）', () => {
+  const item = (todoId: string) => ({ todoId }) as never;
+  const missed = (todoId: string, open: boolean) => ({ todoId, title: 'x', text: '', important: false, open });
+
+  it('只数等你确认的待办和还没了结的错过提醒；取不到当零', () => {
+    expect(todoPending({ confirm: [item('a'), item('b')], missed: [missed('c', true), missed('d', false)] })).toEqual({ confirm: 2, missed: 1 });
+    expect(todoPending(undefined)).toEqual({ confirm: 0, missed: 0 });
+  });
+
+  it('状态行：没有「在等你」、没有在跑、协调助手没在想时，安静地说待办；免打扰、锁屏不说', () => {
+    const todos = { confirm: 2, missed: 1 };
+    expect(statusLine({ ...base, todos }, now, clock)).toEqual({ text: '待办 3 条等你看', tone: 'quiet' });
+    expect(statusLine({ ...base, todos, attention: [{ kind: 'approval' }] }, now, clock)).toEqual({ text: '在等你：1 件事', tone: 'wait' });
+    expect(statusLine({ ...base, todos, running: [{ title: '修登录页', states: [], since: '' }] }, now, clock)?.tone).toBe('work');
+    expect(statusLine({ ...base, todos, sessions: [{ thinking: true, waiting: false, session: { title: '路线图' } }] }, now, clock)?.tone).toBe('think');
+    expect(statusLine({ ...base, todos, focus: { active: true, until: '2026-11-30T14:00:00Z' } }, now, clock)).toEqual({ text: '免打扰到 12:00', tone: 'quiet' });
+    expect(statusLine({ ...base, todos, locked: true }, now, clock)).toBeNull();
+    expect(statusLine({ ...base, todos: { confirm: 0, missed: 0 } }, now, clock)).toBeNull();
   });
 });

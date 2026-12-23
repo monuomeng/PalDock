@@ -215,3 +215,22 @@ describe('主动聊天和主动提醒分开（P4-22）', () => {
     expect(drafts.switch('a', '', 'b')).toBe('');
   });
 });
+
+describe('气泡里的待办一行（P5 第五片）', () => {
+  const todos = { confirm: 2, missed: 1 };
+
+  it('不展开也有，排在「有 N 件事等你确认」下面，点了去待办页；展开时排在详情后面', () => {
+    const folded = bubbleLines({ ...base, todos, attention: [{ kind: 'approval', taskId: 't1', runId: 'r1', title: '读图' }] }, () => '12:00');
+    expect(folded.map((l) => l.text)).toEqual(['有 1 件事等你确认', '待办：2 条等你确认，1 条错过的提醒']);
+    expect(folded[1]!.link).toBe('#/todos');
+    const open = bubbleLines({ ...base, todos, expanded: true, focus: { active: true, until: '2026-11-30T14:00:00Z', mode: 'manual', exceptions: [] } as never, attention: [{ kind: 'approval', taskId: 't1', runId: 'r1', title: '读图' }] }, () => '12:00');
+    expect(open.map((l) => l.kind)).toEqual(['attention', 'attention', 'focus']);
+    expect(open[1]!.text).toBe('待办：2 条等你确认，1 条错过的提醒');
+    expect(bubbleLines({ ...base, todos: { confirm: 0, missed: 1 } }, () => '12:00').map((l) => l.text)).toEqual(['待办：1 条错过的提醒']);
+    expect(bubbleLines({ ...base, todos: { confirm: 0, missed: 0 } }, () => '12:00')).toEqual([]);
+  });
+
+  it('锁屏时不露，也不因为待办多出「有一件事需要你」', () => {
+    expect(bubbleLines({ ...base, todos, locked: true }, () => '12:00')).toEqual([]);
+  });
+});

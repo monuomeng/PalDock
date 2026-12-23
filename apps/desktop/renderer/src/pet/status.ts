@@ -1,11 +1,11 @@
 import type { AttentionItem, FocusView, SessionOverview, TimelineNodeState } from '@paldock/contracts';
 import { clip } from '../format.js';
 import { WAITING_EARLIER } from '../shared-waiting-text.js';
-import { pendingCount } from './bubble.js';
+import { pendingCount, type TodoPending } from './bubble.js';
 
 /**
  * 状态气泡（P4-22）：身体上方一行小字，说团队此刻在干什么。全部来自宿主已有的状态，不调模型：
- * 在等你的事、在跑任务的团队动态（谁负责、在等谁、下一步）、协调助手在想、免打扰。
+ * 在等你的事、在跑任务的团队动态（谁负责、在等谁、下一步）、协调助手在想、待办等你看（P5 第五片）、免打扰。
  * 锁屏时只说「有事」，不露标题（和 P4-04 的锁屏规则一致）。大气泡打开时页面不显示它。
  */
 export interface RunningTask {
@@ -23,6 +23,8 @@ export interface StatusInput {
   sessions: (Pick<SessionOverview, 'thinking' | 'waiting'> & Partial<Pick<SessionOverview, 'asks'>> & { session: { title: string } })[];
   focus: Pick<FocusView, 'active' | 'until'> | undefined;
   running: RunningTask[];
+  /** 待办这边等你看的条数（P5 第五片）。 */
+  todos?: TodoPending;
 }
 
 export interface StatusLine {
@@ -83,6 +85,9 @@ export function statusLine(s: StatusInput, now: number, clock: (iso: string) => 
   }
   const thinking = s.sessions.find((x) => x.thinking);
   if (thinking) return { text: `协调助手在想 · ${clip(thinking.session.title, 16)}`, tone: 'think' };
+  // 待办只在最后、用安静的色调说：等你确认的待办可能放好几天，不该像「在等你」那样催；免打扰时不说
+  const todos = (s.todos?.confirm ?? 0) + (s.todos?.missed ?? 0);
+  if (todos > 0 && !s.focus?.active) return { text: `待办 ${todos} 条等你看`, tone: 'quiet' };
   if (s.focus?.active) return { text: s.focus.until ? `免打扰到 ${clock(s.focus.until)}` : '免打扰中', tone: 'quiet' };
   return null;
 }

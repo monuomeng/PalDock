@@ -99,6 +99,7 @@ export function chatLink(target: { workspaceId?: string; sessionId?: string; tas
 
 /** 「项目 → 助手」页。 */
 /** 任务页的列表；workspaceId：只列这个项目的。 */
+export const todosLink = () => '#/todos';
 export const tasksLink = (workspaceId?: string) => `#/tasks${workspaceId ? `?ws=${encodeURIComponent(workspaceId)}` : ''}`;
 export const projectLink = (workspaceId?: string) => `#/project${workspaceId ? `?ws=${encodeURIComponent(workspaceId)}` : ''}`;
 

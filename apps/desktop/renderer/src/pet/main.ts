@@ -2,7 +2,7 @@ import type { AttentionItem, FocusView, PersistentEvent, SessionOverview, TaskSu
 import { bridge, call, type AvatarInfo, type HostStatus, type PetActionName, type PetView } from '../api.js';
 import { autoCode, h } from '../dom.js';
 import { shortTime } from '../format.js';
-import { blurCloser, bubbleLines, closesOnBlur, Drafts, isPrivate, keepsAnswer, LOCKED_TEXT, type BubbleLine, type InterruptEvent } from './bubble.js';
+import { blurCloser, bubbleLines, closesOnBlur, Drafts, isPrivate, keepsAnswer, LOCKED_TEXT, todoPending, type BubbleLine, type InterruptEvent, type TodoPending } from './bubble.js';
 import { DIZZY_IMPACT, dragLean, isThrow, PokeCounter, RubDetector, Swing, VelocityTracker } from './gesture.js';
 import { avatarMotion, avatarSrc, decide, dwellMs, faceOf, facing, GAIT_MS, nextWalkMs, walkDistance, type Decision } from './idle.js';
 import { reactionOf, ReactionQueue } from './reactions.js';
@@ -80,7 +80,21 @@ async function loadRunning(): Promise<RunningTask[]> {
   });
 }
 
+/**
+ * 待办这边等你看的条数（P5 第五片）：启动、重新连上、待办有变化时重取，另外每 5 分钟一次
+ * （机器睡过一觉醒来时，提醒变成「错过」没有事件）。取不到当零。
+ */
+let todos: TodoPending = todoPending(undefined);
+let todosStale = true;
+const TODOS_EVERY_MS = 5 * 60_000;
+async function loadTodos(): Promise<void> {
+  if (!todosStale) return;
+  todosStale = false;
+  todos = todoPending(await call('todo.board', {}).catch(() => undefined));
+}
+
 async function refresh(): Promise<void> {
+  if (!connected) todos = todoPending(undefined);
   if (connected) {
     const loaded = await Promise.all([call('attention.list', {}), call('task.list', { limit: 200 }), call('chat.overview', {}), call('focus.get', {})]).catch(() => undefined);
     if (!loaded) return;
@@ -89,6 +103,7 @@ async function refresh(): Promise<void> {
     // 免打扰刚开始：戴上耳机
     if (focus?.active && !wasQuiet && !view.locked) fidget('don');
     running = await loadRunning();
+    await loadTodos();
   }
   showPose();
   fillSessions();
@@ -113,7 +128,7 @@ function showPose(): void {
 
 /** 状态气泡：大气泡开着时不显示；点它打开大气泡。 */
 function showStatus(): void {
-  const line = bubble.hidden ? statusLine({ connected, locked: view.locked, attention, sessions, focus, running }, Date.now(), shortTime) : null;
+  const line = bubble.hidden ? statusLine({ connected, locked: view.locked, attention, sessions, focus, running, todos }, Date.now(), shortTime) : null;
   statusEl.hidden = !line;
   if (!line) return;
   if (statusEl.textContent !== line.text) statusEl.textContent = line.text;
@@ -145,6 +160,7 @@ function scheduleRefresh(): void {
 function onEvent(event: PersistentEvent): void {
   // 待办动了（完成、稍后提醒、改了）：到点提醒那件事你已经处理了，放下「等你」
   if (event.type === 'todo.changed') remindingUntil = 0;
+  if (event.type === 'todo.changed' || event.type === 'todo.reminded') todosStale = true;
   scheduleRefresh();
   stir();
   react(event);
@@ -162,7 +178,9 @@ function onEvent(event: PersistentEvent): void {
 }
 
 function onStatus(status: HostStatus | undefined): void {
+  const was = connected;
   connected = status?.state === 'connected';
+  if (connected && !was) todosStale = true;
   scheduleRefresh();
 }
 
@@ -408,7 +426,7 @@ function lineEl(line: BubbleLine): HTMLElement {
 
 function renderBubble(): void {
   const reply = replies.get(sessionSelect.value);
-  const lines = bubbleLines({ ...snapshot(), interrupt, reply, replyOpen, locked: view.locked, expanded }, shortTime);
+  const lines = bubbleLines({ ...snapshot(), interrupt, reply, replyOpen, locked: view.locked, expanded, todos }, shortTime);
   // 锁屏时下拉里的会话标题、快速输入的回答也不露
   const hide = isPrivate({ locked: view.locked, interrupt });
   sessionSelect.hidden = hide;
@@ -821,4 +839,8 @@ bridge().onStatus(onStatus);
 void bridge().status().then(onStatus);
 // 免打扰到点、协调助手想完之类不一定有事件，隔一会儿兜底刷新
 window.setInterval(scheduleRefresh, 30_000);
+window.setInterval(() => {
+  todosStale = true;
+  scheduleRefresh();
+}, TODOS_EVERY_MS);
 window.setInterval(tick, 1_000);

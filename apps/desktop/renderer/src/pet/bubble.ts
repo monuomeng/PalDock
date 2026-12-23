@@ -1,7 +1,7 @@
-import type { AttentionItem, EphemeralEvent, FocusView, SessionOverview } from '@paldock/contracts';
+import type { AttentionItem, EphemeralEvent, FocusView, SessionOverview, TodoBoard } from '@paldock/contracts';
 import { clip, focusText } from '../format.js';
 import { headline } from '../shared-reason-text.js';
-import { attentionLink, chatLink, taskLink } from '../router.js';
+import { attentionLink, chatLink, taskLink, todosLink } from '../router.js';
 
 /**
  * 桌宠气泡的内容（P4-04 / P4-22）。只列要紧的几行，每行能点的都带着回到原处的地址；气泡里不直接批准，
@@ -45,6 +45,8 @@ export interface BubbleInput {
   replyOpen?: boolean;
   /** 「有 N 件事等你确认」点开了。 */
   expanded?: boolean;
+  /** 待办这边等你看的条数（P5 第五片）；和上面那个数分开，不并进 pendingCount。 */
+  todos?: TodoPending;
 }
 
 /** 锁屏时不露正文；和 apps/desktop/src/notifications.ts 的 LOCKED_BODY 一致。 */
@@ -99,6 +101,27 @@ export const needsYou = (s: PendingSession) => s.waiting || (s.asks?.length ?? 0
 export const pendingCount = (input: { attention: unknown[]; sessions: PendingSession[] }) =>
   input.attention.length + input.sessions.reduce((n, s) => n + (s.waiting ? 1 : 0) + (s.asks?.length ?? 0), 0);
 
+/**
+ * 待办这边等你看的（P5 第五片）：等你确认做完没有的待办、还没了结的错过提醒。和 pendingCount 分开：
+ * 「在等你：N 件事」和托盘、主窗口「待我处理」是同一个口径，并进去几处数就对不上；姿态也不因为它换成「等你」。
+ */
+export interface TodoPending {
+  confirm: number;
+  missed: number;
+}
+
+/** 从待办页的数据里数；取不到（没连上、出错）当零。 */
+export const todoPending = (board: Pick<TodoBoard, 'confirm' | 'missed'> | undefined): TodoPending => ({
+  confirm: board?.confirm.length ?? 0,
+  missed: board?.missed.filter((m) => m.open).length ?? 0,
+});
+
+/** 气泡里的「待办：2 条等你确认，1 条错过的提醒」，点了去待办页；锁屏时不走到这里。 */
+function todoLine(todos: TodoPending | undefined): BubbleLine | null {
+  const parts = [todos?.confirm ? `${todos.confirm} 条等你确认` : '', todos?.missed ? `${todos.missed} 条错过的提醒` : ''].filter(Boolean);
+  return parts.length > 0 ? { kind: 'attention', text: `待办：${parts.join('，')}`, link: todosLink() } : null;
+}
+
 /** 展开后每类最多列几行（其余在主窗口里看）。 */
 const MAX_LINES = 3;
 
@@ -146,7 +169,7 @@ function pendingLines(input: BubbleInput): BubbleLine[] {
 }
 
 /**
- * 气泡里的行：主动打断 → 没连上 → 待确认（收成一行，点开才列）→ 免打扰（只在展开时）→ 这次快速对话的回复。
+ * 气泡里的行：主动打断 → 没连上 → 待确认（收成一行，点开才列）→ 待办 → 免打扰（只在展开时）→ 这次快速对话的回复。
  * 什么都没有时为空：输入框就是全部内容。
  */
 export function bubbleLines(input: BubbleInput, clock: (iso: string) => string): BubbleLine[] {
@@ -156,10 +179,10 @@ export function bubbleLines(input: BubbleInput, clock: (iso: string) => string):
   if (!input.connected) lines.push({ kind: 'error', text: '本地服务没连上，任务和渠道的状态暂时看不到。', detail: '主窗口里能看到重启进度' });
   const pending = pendingCount(input);
   if (pending > 0 && !input.expanded) lines.push({ kind: 'summary', text: `有 ${pending} 件事等你确认`, detail: '点开看详情', expands: true });
-  if (input.expanded) {
-    lines.push(...pendingLines(input));
-    if (input.focus?.active && input.focus.until) lines.push({ kind: 'focus', text: focusText(input.focus, clock) });
-  }
+  if (input.expanded) lines.push(...pendingLines(input));
+  const todo = todoLine(input.todos);
+  if (todo) lines.push(todo);
+  if (input.expanded && input.focus?.active && input.focus.until) lines.push({ kind: 'focus', text: focusText(input.focus, clock) });
   if (input.reply) lines.push(replyLine(input.reply, !!input.replyOpen, clock));
   return lines;
 }
