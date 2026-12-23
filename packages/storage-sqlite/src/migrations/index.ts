@@ -73,6 +73,7 @@ import { preferencesSchema } from './068-preferences.js';
 import { memorySchema } from './069-memory.js';
 import { stewardSchema } from './070-steward.js';
 import { briefsSchema } from './071-briefs.js';
+import { dayEndsSchema } from './072-day-ends.js';
 
 export interface Migration {
   version: number;
@@ -153,6 +154,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 69, name: 'memory', sql: memorySchema },
   { version: 70, name: 'steward', sql: stewardSchema },
   { version: 71, name: 'briefs', sql: briefsSchema },
+  { version: 72, name: 'day_ends', sql: dayEndsSchema },
 ];
 
 export interface MigrateResult {

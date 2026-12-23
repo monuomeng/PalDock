@@ -3188,6 +3188,31 @@ await page.setViewportSize({ width: 1280, height: 800 });
 await page.click('#brief-brf1 [data-e2e="brief-hand-over"]');
 await page.waitForFunction(() => location.hash.includes('session=s1'), null, { timeout: 5000 });
 check('点「交给助手看看」：跳到助手回复的那个对话', (await page.evaluate(() => location.hash)).includes('session=s1'), await page.evaluate(() => location.hash));
+await goShown('#/chat?session=sp2');
+await page.waitForSelector('#brief-dayend1');
+const dayEndPage = await page.evaluate(() => {
+  const card = document.querySelector('#brief-dayend1');
+  const morning = document.querySelector('#brief-brf9');
+  const links = (root) => [...root.querySelectorAll('[data-e2e="brief-link"]')].map((a) => `${a.textContent}→${a.getAttribute('href')}`);
+  return {
+    kind: card.dataset.kind,
+    head: card.querySelector('.brief-head strong').textContent,
+    counts: card.querySelector('[data-e2e="brief-counts"]').textContent,
+    sections: [...card.querySelectorAll('[data-e2e="brief-section"]')].map((s) => `${s.dataset.key}:${s.querySelector('h4').textContent}:${s.querySelectorAll('.brief-lines li').length}`),
+    links: links(card),
+    emptyLists: card.querySelectorAll('ul.brief-lines:empty').length,
+    first: morning.querySelector('[data-e2e="brief-section"]').dataset.key,
+    firstHead: morning.querySelector('[data-e2e="brief-section"] h4').textContent,
+    morningLinks: links(morning),
+  };
+});
+check(
+  '「今天先到这」当场那张卡：已完成 / 卡在哪 / 下一步三栏，下一步能点（回那条待办所在的对话，没有对话的去待办页），没有空的列表；第二天的简报第一节是「昨天停在哪」（P5-10）',
+  dayEndPage.kind === 'day_end' && dayEndPage.head === '今天先到这' && dayEndPage.counts === '做完 2 件 · 卡着 2 件 · 下一步 2 件' &&
+    dayEndPage.sections.join() === 'done:已完成:2,stuck:卡在哪:2,next:下一步:2' && dayEndPage.links.join() === '「写周报」：补上数据那一节→#/chat?ws=wp&session=sp,明天先做：「约体检」→#/todos' && dayEndPage.emptyLists === 0 &&
+    dayEndPage.first === 'yesterday' && dayEndPage.firstHead === '昨天停在哪' && dayEndPage.morningLinks.join() === '「写周报」（做完了）→#/chat?ws=wp&session=sp,明天先做：「约体检」→#/todos',
+  JSON.stringify(dayEndPage),
+);
 briefServer.close();
 
 // ---- 长内容只排版看得见的部分 ----

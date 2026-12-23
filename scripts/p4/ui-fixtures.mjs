@@ -968,6 +968,30 @@ export function briefFixtures() {
     { id: 'brf3', kind: 'return', title: '你回来了', at: at(30), quietText: '过了今天的主动消息上限，这一份没弹通知。', countsLine: '新 PR 1 条。', sections: [], jump: null },
   ];
   f['steward.handOver'] = { ok: true, text: '交给助手了，在「商城后台」的对话里回你。', sessionId: 's1' };
+  // 「今天先到这」（P5-10）：当场那张卡（三栏，下一步能点），第二天当天的简报第一节「昨天停在哪」
+  const evening = session('sp2', 'wp', '晚上', 300);
+  f['chat.get:sp2'] = { session: evening, messages: [{ ...msg(11, 'user', '今天先到这', 240), sessionId: 'sp2' }, { ...msg(12, 'system', '好，今天先到这。收了一下：做完 2 件，卡着 2 件，下一步 2 件，卡片在下面。明天当天的简报从这里接着说。', 239), sessionId: 'sp2' }], notices: [], wakes: [], summary: null, cleanups: [], plans: [], gitOps: [], questions: [], tasks: [] };
+  const next = [
+    { text: '「写周报」：补上数据那一节', to: { kind: 'chat', workspaceId: 'wp', sessionId: 'sp' } },
+    { text: '明天先做：「约体检」', to: { kind: 'todos' } },
+  ];
+  f['briefs.ofSession:sp2'] = [
+    {
+      id: 'dayend1', kind: 'day_end', title: '今天先到这', at: at(239), quietText: null, jump: null, countsLine: '做完 2 件 · 卡着 2 件 · 下一步 2 件',
+      sections: [
+        { key: 'done', head: '已完成', lines: ['「寄快递」', '#a1b2c3「导出报表」'] },
+        { key: 'stuck', head: '卡在哪', lines: ['等你确认做完了没有：「交房租」', '在等法务：「合同盖章」'] },
+        { key: 'next', head: '下一步', lines: [], links: next },
+      ],
+    },
+    {
+      id: 'brf9', kind: 'morning', title: '今天的简报', at: at(20), quietText: null, jump: null, countsLine: '今天先做 1 条。',
+      sections: [
+        { key: 'yesterday', head: '昨天停在哪', lines: ['做完了 2 件', '等你确认做完了没有：「交房租」（已经处理了）', '在等法务：「合同盖章」'], links: [{ ...next[0], text: '「写周报」（做完了）' }, next[1]] },
+        { key: 'today', head: '今天先做', lines: ['1. 「约体检」'], jump: { label: '看今天的次序', to: 'today' } },
+      ],
+    },
+  ];
   return f;
 }
 

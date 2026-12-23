@@ -1,4 +1,4 @@
-import type { BriefHitLine, BriefJump, BriefKindValue, BriefQuiet, BriefRecord, BriefSection, BriefView, EphemeralEvent, InspectionHitRecord, PersistentEvent, StorePort } from '@paldock/contracts';
+import type { BriefHitLine, BriefJump, BriefKindValue, BriefLinkLine, BriefQuiet, BriefRecord, BriefSection, BriefView, DayEndRecord, EphemeralEvent, InspectionHitRecord, PersistentEvent, StorePort } from '@paldock/contracts';
 import {
   BRIEF_HIT_WORD,
   BRIEF_KEEP_DAYS,
@@ -7,6 +7,8 @@ import {
   briefCountsLine,
   changesEmpty,
   compareSnapshots,
+  DAY_END_SHOW_DAYS,
+  dayText,
   FOCUS_END_KEY,
   HEALTH_TEXT,
   MERGE_MS,
@@ -15,11 +17,13 @@ import {
   morningReached,
   olderOf,
   PROACTIVITY,
+  localDate,
   startOfLocalDay,
   RETURN_KEY,
   taskRef,
   waitingCards,
   type BriefChanges,
+  type DayEndItems,
   type DesktopPresence,
   type Health,
   type ProjectSnapshot,
@@ -196,15 +200,39 @@ export class BriefService {
     const now = this.now();
     const key = morningKey(now);
     if (!this.personalId() || !morningReached(now, this.store.briefs.settings().morningAt) || this.store.briefs.byKey(key)) return;
-    const last = this.store.briefs.latest()?.snapshot ?? this.store.briefs.latestSnapshot()?.snapshot;
+    const previous = this.store.briefs.latest()?.snapshot ?? this.store.briefs.latestSnapshot()?.snapshot;
+    // 上一次说「今天先到这」以后还没出过当天那一份：那一刻是底（比别的底新时），卡片第一节「昨天停在哪」（3 天以内的）
+    const ended = this.dayEndToShow(now);
+    const last = ended && (!previous || asSnapshot(ended.snapshot).at > asSnapshot(previous).at) ? ended.snapshot : previous;
     const after = await this.snapshot(true, last ? asSnapshot(last).at : null);
     // 第一次（库里一份快照都没有）：拿此刻当底，正文照实说变化从下一份开始列，只列今天先做和等你的
     const base = last ? asSnapshot(last) : after;
     const changes = await this.compare(base, after);
     if (!last) changes.first = true;
+    if (ended) changes.dayEnd = ended.id;
     const capped = this.cappedSinceLastMorning(now);
     if (capped) changes.capped = capped;
     this.deliver('morning', key, base, after, changes);
+  }
+
+  /** 上一次当天那一份以后、今天以前说的「今天先到这」，3 天以内的；没有为空。 */
+  private dayEndToShow(now: Date): DayEndRecord | undefined {
+    const ended = this.store.briefs.latestDayEnd();
+    // 当天说的留给第二天（当天那一份可能晚到，比如下午才第一次开电脑）
+    if (!ended || ended.day >= localDate(now) || now.getTime() - Date.parse(ended.saidAt) > DAY_END_SHOW_DAYS * DAY_MS) return undefined;
+    const lastMorning = this.store.briefs.lastMorningAt();
+    return lastMorning && lastMorning >= ended.saidAt ? undefined : ended;
+  }
+
+  /**
+   * 「今天先到这」（P5-10）：那一刻存一份快照，当下一份当天简报的底；不记离开（人接着用电脑不会出「你回来了」）。
+   * 快照要读 git，排进队里做；返回做完的时刻（测试等它）。条目只有编号，由 DayEndService 收好传进来。
+   */
+  recordDayEnd(sessionId: string, items: DayEndItems, at: Date): Promise<void> {
+    return this.enqueue('day end', async () => {
+      const change = this.store.briefs.saveDayEnd({ day: localDate(at), saidAt: at.toISOString(), sessionId, snapshot: await this.snapshot(true), items });
+      this.deps.publish(change.events);
+    });
   }
 
   /**
@@ -312,6 +340,8 @@ export class BriefService {
     if (old.first && merged === into.base) changes.first = true;
     const capped = Math.max(old.capped ?? 0, incoming?.capped ?? 0);
     if (capped) changes.capped = capped;
+    const dayEnd = old.dayEnd ?? incoming?.dayEnd;
+    if (dayEnd) changes.dayEnd = dayEnd;
     const sessionId = status === 'shown' && into.sessionId === null ? landingSession(this.store, this.personalId()!, this.deps.publish).sessionId : undefined;
     const kind = key?.startsWith(MORNING_KEY) ? 'morning' : undefined;
     const quiet = status === 'shown' ? { quiet: this.quietOf(kind ?? into.kind, changes, after) } : {};
@@ -408,7 +438,9 @@ export class BriefService {
 
   /** 出在这个对话里的几份简报的卡片，先出的在前。 */
   cards(sessionId: string): BriefView[] {
-    return this.store.briefs.ofSession(sessionId).map((b) => this.cardOf(b));
+    const briefs = this.store.briefs.ofSession(sessionId).map((b) => this.cardOf(b));
+    const ends = this.store.briefs.dayEndsOfSession(sessionId).map((d) => this.dayEndCard(d));
+    return ends.length ? [...briefs, ...ends].sort((a, b) => a.at.localeCompare(b.at)) : briefs;
   }
 
   /** 一份出过的简报的卡片；压着的、没有的为空。 */
@@ -430,6 +462,9 @@ export class BriefService {
     const todo = (todoId: string) => `「${this.store.todos.get(todoId.split('@')[0]!)?.title ?? '已删除的待办'}」`;
     const projectName = (workspaceId: string) => this.store.tasks.getWorkspace(workspaceId)?.name ?? '已删除的项目';
     const sections: BriefSection[] = [];
+
+    const ended = changes.dayEnd ? this.store.briefs.getDayEnd(changes.dayEnd) : undefined;
+    if (ended) sections.push(this.yesterdaySection(ended, new Date(brief.shownAt ?? brief.createdAt)));
 
     if (now.personal.today.length) sections.push({ key: 'today', head: '今天先做', lines: now.personal.today.map((t, i) => `${i + 1}. ${todo(t)}`) });
 
@@ -517,9 +552,76 @@ export class BriefService {
     };
   }
 
+  // ---- 「今天先到这」（P5-10） ----
+
+  /** 当场那张卡：已完成 / 卡在哪 / 下一步，按此刻的样子现查（编号指的东西删了写「已删除」）。 */
+  private dayEndCard(ended: DayEndRecord): BriefView {
+    const { done, stuck, next } = this.dayEndLines(ended);
+    const sections: BriefSection[] = [];
+    if (done.length) sections.push({ key: 'done', head: '已完成', lines: done });
+    if (stuck.length) sections.push({ key: 'stuck', head: '卡在哪', lines: stuck });
+    if (next.length) sections.push({ key: 'next', head: '下一步', lines: [], links: next });
+    const { items } = ended;
+    return {
+      id: ended.id,
+      kind: 'day_end',
+      title: '今天先到这',
+      countsLine: `做完 ${items.done.length} 件 · 卡着 ${items.stuck.length} 件 · 下一步 ${items.next.length} 件`,
+      at: ended.saidAt,
+      quietText: sections.length ? null : '今天没有记下的事。',
+      sections,
+      jump: null,
+    };
+  }
+
+  /** 当天简报的第一节：上次停在哪（做完的只说件数；卡着的、下一步按此刻的样子）。 */
+  private yesterdaySection(ended: DayEndRecord, shownAt: Date): BriefSection {
+    const { stuck, next } = this.dayEndLines(ended);
+    const yesterday = localDate(new Date(startOfLocalDay(shownAt).getTime() - DAY_MS / 2));
+    const head = ended.day === yesterday ? '昨天停在哪' : `${dayText(ended.day, shownAt)}停在哪`;
+    const lines = [ended.items.done.length ? `做完了 ${ended.items.done.length} 件` : '', ...stuck].filter(Boolean);
+    return { key: 'yesterday', head, lines, ...(next.length ? { links: next } : {}) };
+  }
+
+  /** 条目按编号现查成字：处理过的、做完的标出来。 */
+  private dayEndLines(ended: DayEndRecord): { done: string[]; stuck: string[]; next: BriefLinkLine[] } {
+    const attention = this.store.attention.list();
+    const pending = new Set(attention.map((a) => (a.stuck ? `blocked:${a.subtaskId}` : `${a.kind}:${a.itemId}`)));
+    const todoOf = (id: string) => this.store.todos.get(id);
+    const todoName = (id: string) => `「${todoOf(id)?.title ?? '已删除的待办'}」`;
+    const taskName = (id: string) => `#${taskRef(id)}「${this.store.tasks.getTask(id)?.title ?? '已删除的任务'}」`;
+    const split = (item: string) => {
+      const [kind, rest = ''] = [item.slice(0, item.indexOf(':')), item.slice(item.indexOf(':') + 1)];
+      const [id, taskId = ''] = rest.split('@');
+      return { kind, id: id!, taskId };
+    };
+    const done = ended.items.done.map((item) => {
+      const { kind, id } = split(item);
+      return kind === 'task' ? taskName(id) : todoName(id);
+    });
+    const stuck = ended.items.stuck.map((item) => {
+      const { kind, id, taskId } = split(item);
+      const todo = todoOf(id);
+      if (kind === 'confirm') return `等你确认做完了没有：${todoName(id)}${todo?.status === 'waiting_confirm' ? '' : '（已经处理了）'}`;
+      if (kind === 'others') return `在等${todo?.waitingOn ?? '别人'}：${todoName(id)}${todo?.status === 'waiting_others' ? '' : '（不再等了）'}`;
+      if (kind === 'approval') return `等你批：${taskName(taskId)}${pending.has(`approval:${id}`) ? '' : '（已经处理了）'}`;
+      if (kind === 'blocked') return `有一步卡住了：${taskName(taskId)}${pending.has(`blocked:${id}`) ? '' : '（已经不卡了）'}`;
+      return `没做成：${taskName(id)}${this.store.tasks.getTask(id)?.status === 'failed' ? '' : '（之后又动过了）'}`;
+    });
+    const next = ended.items.next.map((item): BriefLinkLine => {
+      const { kind, id } = split(item);
+      const todo = todoOf(id);
+      const closed = todo && (todo.status === 'done' || todo.status === 'cancelled') ? `（${todo.status === 'done' ? '做完了' : '取消了'}）` : '';
+      const text = kind === 'step' && todo?.nextStep && !closed ? `${todoName(id)}：${todo.nextStep}` : kind === 'step' ? `${todoName(id)}${closed}` : `明天先做：${todoName(id)}${closed}`;
+      const conversation = todo?.originConversationId;
+      return { text, to: todo && conversation ? { kind: 'chat', workspaceId: todo.workspaceId, sessionId: conversation } : { kind: 'todos' } };
+    });
+    return { done, stuck, next };
+  }
+
   // ---- 清理 ----
 
-  /** 简报、离开记录、免打扰快照只留 14 天：一小时最多清一次。 */
+  /** 简报、离开记录、免打扰快照、「今天先到这」只留 14 天：一小时最多清一次。 */
   private prune(): void {
     const nowMs = this.now().getTime();
     if (nowMs - this.lastPrune < PRUNE_EVERY_MS) return;

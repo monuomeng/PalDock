@@ -1,12 +1,13 @@
-import type { BriefJump, BriefSection, BriefView } from '@paldock/contracts';
+import type { BriefJump, BriefLinkTarget, BriefSection, BriefView } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
 import { streamTime } from '../format.js';
-import { attentionLink, chatLink, navigate } from '../router.js';
+import { attentionLink, chatLink, navigate, taskLink, todosLink } from '../router.js';
 import { fromGithub, githubLink, HAND_OVER_LABEL } from './steward.js';
 
 /**
- * 简报卡片（P5-07 / P5-08，契约第 2 节）：当天的简报、回到电脑、免打扰结束三种共用。插在个人空间的对话里，排在出的那一刻。
+ * 简报卡片（P5-07 / P5-08，契约第 2 节）：当天的简报、回到电脑、免打扰结束三种共用；「今天先到这」那张卡也借它（P5-10）。
+ * 插在个人空间的对话里，排在出的那一刻。
  * 字都是宿主按编号现查好的；按钮只跳转，不在卡片上做事。巡检那一节的 GitHub 标题只在这张卡片上显示。
  * 每条 GitHub 来的另有「交给助手看看 · 要叫一次模型」（第三片那条路），点了跳到助手回复的那个对话。
  */
@@ -22,6 +23,9 @@ export const JUMP_LINK: Record<BriefJump, string> = {
 
 /** 「交给助手看看」的结果写在那一条下面（重画后还在）；键是命中编号。 */
 const handed = new Map<string, { text: string; error: boolean }>();
+
+/** 一条能点的去哪：待办所在的对话、待办页、任务页。 */
+const linkHref = (to: BriefLinkTarget) => (to.kind === 'chat' ? chatLink({ workspaceId: to.workspaceId, sessionId: to.sessionId }) : to.kind === 'task' ? taskLink(to.taskId) : todosLink());
 
 const jumpLink = (jump: { label: string; to: BriefJump }) => h('a', { class: 'small-btn', href: JUMP_LINK[jump.to], 'data-e2e': 'brief-jump', 'data-to': jump.to }, `${jump.label} ›`);
 
@@ -42,7 +46,8 @@ function section(s: BriefSection, refresh: () => void): HTMLElement {
     'section',
     { class: 'brief-section', 'data-e2e': 'brief-section', 'data-key': s.key },
     h('h4', { class: 'brief-section-head' }, s.head),
-    h('ul', { class: 'brief-lines' }, ...s.lines.map((line) => h('li', {}, line))),
+    s.lines.length ? h('ul', { class: 'brief-lines' }, ...s.lines.map((line) => h('li', {}, line))) : null,
+    s.links?.length ? h('ul', { class: 'brief-lines brief-links' }, ...s.links.map((l) => h('li', {}, h('a', { href: linkHref(l.to), 'data-e2e': 'brief-link' }, l.text)))) : null,
     s.hits?.length ? h('ul', { class: 'brief-hits' }, ...s.hits.map((hit) => hitRow(hit, refresh))) : null,
     s.jump ? h('div', { class: 'todo-actions brief-actions' }, jumpLink(s.jump)) : null,
   );

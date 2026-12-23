@@ -121,6 +121,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   /** 项目记忆的一条（或一条候选）新增、改了、删了（P5-12）；聚合 ID 是记忆或候选的编号。不带正文。 */
   /** 简报新出、并进了别的时机、压着的放出来了（P5 第四片）；聚合 ID 是简报。不带正文。 */
   z.object({ type: z.literal('brief.changed'), payload: z.object({ kind: z.enum(BRIEF_KINDS), status: z.enum(['held', 'shown']) }) }),
+  // 「今天先到这」记下了（P5-10）：个人空间的对话插那张卡，重画
+  z.object({ type: z.literal('day_end.saved'), payload: z.object({ replaced: z.boolean() }) }),
   z.object({
     type: z.literal('memory.changed'),
     payload: z.object({ workspaceId: Id, status: z.enum(MEMORY_STATUSES).nullable(), candidate: z.boolean(), removed: z.boolean() }),

@@ -100,11 +100,22 @@ export interface BriefHitLine {
   url: string | null;
 }
 
+/** 卡片上一条能点的（「今天先到这」的下一步）：去那条待办所在的对话，没有对话的去待办页；任务去任务页。 */
+export type BriefLinkTarget = { kind: 'todos' } | { kind: 'chat'; workspaceId: string; sessionId: string } | { kind: 'task'; taskId: string };
+
+export interface BriefLinkLine {
+  text: string;
+  to: BriefLinkTarget;
+}
+
 export interface BriefSection {
-  key: 'today' | 'missed' | 'waiting' | 'changes' | 'inspection';
+  /** yesterday：当天简报的第一节「昨天停在哪」；done / stuck / next：「今天先到这」那张卡的三栏。 */
+  key: 'today' | 'missed' | 'waiting' | 'changes' | 'inspection' | 'yesterday' | 'done' | 'stuck' | 'next';
   head: string;
   lines: string[];
   hits?: BriefHitLine[];
+  /** 能点的几条（排在 lines 后面）。 */
+  links?: BriefLinkLine[];
   /** 这一节的按钮（简报每节各一个；回来那一份只在整张卡片上放一个）。 */
   jump?: { label: string; to: BriefJump };
 }
@@ -112,7 +123,8 @@ export interface BriefSection {
 /** 桌面对话里的一张简报卡片（简报和回来共用）：正文都是宿主按编号现查的。 */
 export interface BriefView {
   id: string;
-  kind: BriefKindValue;
+  /** day_end：「今天先到这」当场那张卡（不是简报，借同一种卡片）。 */
+  kind: BriefKindValue | 'day_end';
   title: string;
   countsLine: string;
   /** 出的时刻（插进对话的位置）。 */
@@ -128,6 +140,23 @@ export interface BriefExport {
   briefs: Pick<BriefRecord, 'id' | 'kind' | 'status' | 'changes' | 'createdAt' | 'shownAt'>[];
   awayPeriods: Pick<AwayPeriodRecord, 'id' | 'startedAt' | 'endedAt'>[];
 }
+
+/**
+ * 「今天先到这」（P5-10 第二包，迁移 072）：一天一份，同一天再说一遍替换。items 只有编号（domain DayEndItems），
+ * snapshot 是那一刻的快照，当下一份当天简报的底。只留 14 天，进个人数据的导出和清除，不进提示词、不发频道。
+ */
+export interface DayEndRecord {
+  id: string;
+  /** 本机日期 YYYY-MM-DD。 */
+  day: string;
+  saidAt: string;
+  /** 说那句的对话（卡片插在那里）。 */
+  sessionId: string;
+  snapshot: unknown;
+  items: { done: string[]; stuck: string[]; next: string[] };
+}
+
+export type DayEndExport = Pick<DayEndRecord, 'id' | 'day' | 'saidAt' | 'items'>[];
 
 export interface BriefStorePort {
   /** 这个键（时机）出过、并过、压着了没有：出过就是那一份。 */
@@ -169,9 +198,19 @@ export interface BriefStorePort {
   /** [from, to) 之间过了上限没弹的简报几份。 */
   cappedBetween(from: string, to: string): number;
 
-  /** 删掉 before 以前出过的简报（连键）、结束了的离开记录和免打扰快照，返回删了几行；压着的、还开着的不删。 */
+  /** 记下这一天的「今天先到这」；这一天已经有一份就替换（编号不变）。发 day_end.saved。 */
+  saveDayEnd(input: Omit<DayEndRecord, 'id'>): { record: DayEndRecord; replaced: boolean; events: PersistentEvent[] };
+  dayEndOn(day: string): DayEndRecord | undefined;
+  getDayEnd(id: string): DayEndRecord | undefined;
+  /** 最近说的那一份。 */
+  latestDayEnd(): DayEndRecord | undefined;
+  /** 说在这个对话里的几份，先说的在前。 */
+  dayEndsOfSession(sessionId: string): DayEndRecord[];
+  exportDayEnds(): DayEndExport;
+
+  /** 删掉 before 以前出过的简报（连键）、结束了的离开记录和免打扰快照、说过的「今天先到这」，返回删了几行；压着的、还开着的不删。 */
   prune(before: string): number;
   exportRows(): BriefExport;
-  /** 个人数据清除：三张表清空（设置留着），返回删了几行。 */
+  /** 个人数据清除：简报、离开、免打扰快照、「今天先到这」四张表清空（设置留着），返回删了几行。 */
   removeAll(): number;
 }

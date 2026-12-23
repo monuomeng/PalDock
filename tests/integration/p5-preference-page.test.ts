@@ -266,7 +266,7 @@ describe('个人数据：导出和清除（P5-00，监督 12-18 G3）', () => {
     const data = service.exportPersonal();
     expect(data).toMatchObject({ version: 1, exportedAt: new Date(2026, 11, 18, 10, 0).toISOString() });
     expect([data.todos.length, data.todoTriggers.length, data.dayPlans.length, data.preferences.length]).toEqual([3, 2, 1, 2]);
-    expect(Object.keys(data)).toEqual(['version', 'exportedAt', 'todos', 'todoTriggers', 'dayPlans', 'preferences', 'briefs', 'awayPeriods']);
+    expect(Object.keys(data)).toEqual(['version', 'exportedAt', 'todos', 'todoTriggers', 'dayPlans', 'preferences', 'briefs', 'awayPeriods', 'dayEnds']);
     const audit = () => db.db.all<{ action: string; detail: string }>(`SELECT action, result AS detail FROM audit_log WHERE action LIKE 'personal.%' ORDER BY rowid`);
     expect(audit()).toEqual([{ action: 'personal.export', detail: 'todos:3 triggers:2 dayPlans:1 preferences:2' }]);
     expect(service.clearPersonal().receipt).toBe('清除了：偏好 2 条，个人空间的待办 2 条（连提醒和今日次序）。项目里的待办没动：项目「商城后台」1 条。对话里你说的原话和 PalDock 的回执不清（要清就删那个对话）；已经发到手机上的卡片、助手自己的会话记录里已经读到的也不清。以前自动留的数据库备份（backups 目录）里还有清除前的数据，不在这次清除范围内。');

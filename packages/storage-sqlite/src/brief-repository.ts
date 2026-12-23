@@ -1,4 +1,4 @@
-import type { AssistantSettingsRecord, AwayPeriodRecord, BriefExport, BriefMergePatch, BriefRecord, BriefStatus, BriefStorePort, FocusSnapshotRecord, NewBrief, PersistentEvent } from '@paldock/contracts';
+import type { AssistantSettingsRecord, AwayPeriodRecord, BriefExport, BriefMergePatch, BriefRecord, BriefStatus, BriefStorePort, DayEndExport, DayEndRecord, FocusSnapshotRecord, NewBrief, PersistentEvent } from '@paldock/contracts';
 import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
@@ -10,6 +10,7 @@ const COLS = `id, kind, status, held_by AS heldBy, session_id AS sessionId, base
 const SETTINGS = `style, proactivity, morning_at AS morningAt, daily_cap AS dailyCap, updated_at AS updatedAt`;
 const AWAY_COLS = `id, started_at AS startedAt, ended_at AS endedAt, snapshot`;
 const FOCUS_COLS = `id, at, ended_at AS endedAt, snapshot`;
+const DAY_END_COLS = `id, day, said_at AS saidAt, session_id AS sessionId, snapshot, items`;
 
 const SQL = {
   insert: `INSERT INTO briefs (id, kind, status, held_by, session_id, base, snapshot, changes, created_at, updated_at, shown_at, quiet) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${COLS}`,
@@ -61,6 +62,18 @@ const SQL = {
   pruneBriefs: `DELETE FROM briefs WHERE created_at < ? AND status = 'shown'`,
   pruneAway: `DELETE FROM away_periods WHERE started_at < ? AND ended_at IS NOT NULL`,
   pruneFocus: `DELETE FROM focus_snapshots WHERE at < ? AND ended_at IS NOT NULL`,
+  // 一天一份：同一天再说一遍替换那一行（编号不变）；replaced 看插入前有没有
+  saveDayEnd: `
+    INSERT INTO day_ends (id, day, said_at, session_id, snapshot, items) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (day) DO UPDATE SET said_at = excluded.said_at, session_id = excluded.session_id, snapshot = excluded.snapshot, items = excluded.items
+    RETURNING ${DAY_END_COLS}`,
+  dayEndOn: `SELECT ${DAY_END_COLS} FROM day_ends WHERE day = ?`,
+  getDayEnd: `SELECT ${DAY_END_COLS} FROM day_ends WHERE id = ?`,
+  // 走 day_ends_said / day_ends_session
+  latestDayEnd: `SELECT ${DAY_END_COLS} FROM day_ends ORDER BY said_at DESC LIMIT 1`,
+  dayEndsOfSession: `SELECT ${DAY_END_COLS} FROM day_ends WHERE session_id = ? ORDER BY said_at`,
+  pruneDayEnds: `DELETE FROM day_ends WHERE said_at < ?`,
+  exportDayEnds: `SELECT id, day, said_at AS saidAt, items FROM day_ends ORDER BY said_at`,
   exportBriefs: `SELECT id, kind, status, changes, created_at AS createdAt, shown_at AS shownAt FROM briefs ORDER BY created_at, rowid`,
   exportAway: `SELECT id, started_at AS startedAt, ended_at AS endedAt FROM away_periods ORDER BY started_at, rowid`,
 } as const;
@@ -71,8 +84,10 @@ type FocusRow = Omit<FocusSnapshotRecord, 'snapshot'> & { snapshot: string };
 const toBrief = (r: BriefRow): BriefRecord => ({ ...r, base: JSON.parse(r.base) as unknown, snapshot: JSON.parse(r.snapshot) as unknown, changes: JSON.parse(r.changes) as unknown });
 const toAway = (r: AwayRow): AwayPeriodRecord => ({ ...r, snapshot: JSON.parse(r.snapshot) as unknown });
 const toFocus = (r: FocusRow): FocusSnapshotRecord => ({ ...r, snapshot: JSON.parse(r.snapshot) as unknown });
+type DayEndRow = Omit<DayEndRecord, 'snapshot' | 'items'> & { snapshot: string; items: string };
+const toDayEnd = (r: DayEndRow): DayEndRecord => ({ ...r, snapshot: JSON.parse(r.snapshot) as unknown, items: JSON.parse(r.items) as DayEndRecord['items'] });
 
-/** 简报、离开记录、免打扰快照、助手设置（迁移 071）。简报变了发 brief.changed（聚合 ID 是简报，不带正文）。 */
+/** 简报、离开记录、免打扰快照、助手设置（迁移 071），「今天先到这」（迁移 072）。简报变了发 brief.changed（聚合 ID 是简报，不带正文）。 */
 export class BriefRepository implements BriefStorePort {
   constructor(
     private readonly db: Database,
@@ -222,8 +237,39 @@ export class BriefRepository implements BriefStorePort {
     return this.db.get<{ n: number }>(SQL.cappedBetween, from, to)!.n;
   }
 
+  saveDayEnd(input: Omit<DayEndRecord, 'id'>): { record: DayEndRecord; replaced: boolean; events: PersistentEvent[] } {
+    return this.db.transaction(() => {
+      const replaced = this.dayEndOn(input.day) !== undefined;
+      const record = toDayEnd(this.db.get<DayEndRow>(SQL.saveDayEnd, newId('dayend'), input.day, input.saidAt, input.sessionId, JSON.stringify(input.snapshot), JSON.stringify(input.items))!);
+      return { record, replaced, events: [this.events.append(record.id, { type: 'day_end.saved', payload: { replaced } })] };
+    });
+  }
+
+  dayEndOn(day: string): DayEndRecord | undefined {
+    const row = this.db.get<DayEndRow>(SQL.dayEndOn, day);
+    return row && toDayEnd(row);
+  }
+
+  getDayEnd(id: string): DayEndRecord | undefined {
+    const row = this.db.get<DayEndRow>(SQL.getDayEnd, id);
+    return row && toDayEnd(row);
+  }
+
+  latestDayEnd(): DayEndRecord | undefined {
+    const row = this.db.get<DayEndRow>(SQL.latestDayEnd);
+    return row && toDayEnd(row);
+  }
+
+  dayEndsOfSession(sessionId: string): DayEndRecord[] {
+    return this.db.all<DayEndRow>(SQL.dayEndsOfSession, sessionId).map(toDayEnd);
+  }
+
+  exportDayEnds(): DayEndExport {
+    return this.db.all<{ id: string; day: string; saidAt: string; items: string }>(SQL.exportDayEnds).map((r) => ({ ...r, items: JSON.parse(r.items) as DayEndRecord['items'] }));
+  }
+
   prune(before: string): number {
-    return this.db.transaction(() => this.db.run(SQL.pruneBriefs, before) + this.db.run(SQL.pruneAway, before) + this.db.run(SQL.pruneFocus, before));
+    return this.db.transaction(() => this.db.run(SQL.pruneBriefs, before) + this.db.run(SQL.pruneAway, before) + this.db.run(SQL.pruneFocus, before) + this.db.run(SQL.pruneDayEnds, before));
   }
 
   exportRows(): BriefExport {
@@ -234,6 +280,6 @@ export class BriefRepository implements BriefStorePort {
   }
 
   removeAll(): number {
-    return this.db.transaction(() => this.db.run(`DELETE FROM briefs`) + this.db.run(`DELETE FROM away_periods`) + this.db.run(`DELETE FROM focus_snapshots`));
+    return this.db.transaction(() => this.db.run(`DELETE FROM briefs`) + this.db.run(`DELETE FROM away_periods`) + this.db.run(`DELETE FROM focus_snapshots`) + this.db.run(`DELETE FROM day_ends`));
   }
 }

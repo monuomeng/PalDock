@@ -89,7 +89,7 @@ describe('只测升级的脚本（打包前在设备上跑）', () => {
     // 只有迁移记录多了几行
     expect(r.rows.changed).toEqual({ schema_migrations: { before: 66, after: latestMigration } });
     expect(r.rows.dropped).toEqual([]);
-    expect(r.rows.added).toEqual({ assistant_settings: 0, away_periods: 0, brief_keys: 0, briefs: 0, day_plans: 0, focus_snapshots: 0, handover_runs: 0, handover_wakes: 0, inspection_hits: 0, inspection_lines: 0, inspection_requests: 0, inspection_seen: 0, inspection_sources: 0, memory_candidates: 0, memory_items: 0, memory_ops: 0, memory_tombstones: 0, preferences: 0, project_status: 0, todo_fires: 0, todo_origins: 0, todo_triggers: 0, todos: 0, watch_rules: 0 });
+    expect(r.rows.added).toEqual({ assistant_settings: 0, away_periods: 0, brief_keys: 0, briefs: 0, day_ends: 0, day_plans: 0, focus_snapshots: 0, handover_runs: 0, handover_wakes: 0, inspection_hits: 0, inspection_lines: 0, inspection_requests: 0, inspection_seen: 0, inspection_sources: 0, memory_candidates: 0, memory_items: 0, memory_ops: 0, memory_tombstones: 0, preferences: 0, project_status: 0, todo_fires: 0, todo_origins: 0, todo_triggers: 0, todos: 0, watch_rules: 0 });
     expect(outcome(r)).toMatchObject({ code: 0 });
   });
 

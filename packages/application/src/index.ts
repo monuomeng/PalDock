@@ -26,6 +26,7 @@ export * from './delivery.js';
 export * from './focus-intent.js';
 export * from './todo-service.js';
 export * from './brief-service.js';
+export * from './day-end-service.js';
 export * from './external-mcp.js';
 export * from './stop-service.js';
 export * from './grant-exceptions.js';

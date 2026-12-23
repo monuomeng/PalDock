@@ -443,6 +443,19 @@ describe('README 一日验收的几句（监督 12-23）：宿主自己认，一
     (await roundOf(0)).reply('好');
   });
 
+  it('「今天先到这」（P5-10）：个人空间里宿主回一句、不开协调助手那一轮；项目对话里照旧交给协调助手', async () => {
+    const projectSession = project().session.sessionId;
+    const personal = personalSession();
+    const lines = () => db().all<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id`, personal.sessionId).map((m) => m.body);
+    await call('chat.send', { sessionId: personal.sessionId, text: '今天先到这', idempotencyKey: 'dayend-1' });
+    await waitFor(() => lines().at(-1)?.startsWith('好，今天先到这。'), '「今天先到这」的回执');
+    await waitFor(() => db().get<{ n: number }>(`SELECT count(*) AS n FROM day_ends`)!.n === 1, '那一份记下了');
+    expect(runtime.runs).toHaveLength(0);
+    await call('chat.send', { sessionId: projectSession, text: '今天先到这', idempotencyKey: 'dayend-2' });
+    (await roundOf(0)).reply('好');
+    expect(db().get<{ n: number }>(`SELECT count(*) AS n FROM day_ends`)!.n).toBe(1);
+  });
+
   it('「〈项目〉先暂缓」：项目名对上时宿主直说没有这个状态、什么都没改，不开协调助手那一轮；对不上的不接手；对上待办的照旧归待办', async () => {
     const { workspaceId } = project();
     await enabled(workspaceId);

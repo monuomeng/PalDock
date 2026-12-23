@@ -64,6 +64,8 @@ export interface BriefChanges {
   first?: true;
   /** 当天那一份带上：上一份当天那一份之后过了上限、没主动告诉你的几条。 */
   capped?: number;
+  /** 当天那一份带上：上一次说「今天先到这」的那一份（编号），卡片第一节「昨天停在哪」按它现查（P5-10）。 */
+  dayEnd?: string;
   projects: ProjectChanges[];
   closed: string[];
   confirm: string[];
@@ -199,8 +201,9 @@ export const BRIEF_HIT_WORD: Record<string, string> = { new_issue: '新 issue', 
 /** 此刻等你的件数：等你批 / 等你定的卡片、卡住的步骤、等你确认的待办。 */
 const waitingCount = (now: Snapshot) => Object.values(now.projects).reduce((n, p) => n + waitingCards(p.cards).length + p.blocked.length, 0) + now.personal.confirm.length;
 
-/** 什么都没有：没变化、没等你的、今天没排待办、也不是第一份（这样的当天那一份照记下，不弹通知，不算进上限）。 */
-export const briefHasNothing = (changes: BriefChanges, now: Snapshot): boolean => changesEmpty(changes) && waitingCount(now) === 0 && now.personal.today.length === 0;
+/** 什么都没有：没变化、没「昨天停在哪」、没等你的、今天没排待办、也不是第一份（这样的当天那一份照记下，不弹通知，不算进上限）。 */
+export const briefHasNothing = (changes: BriefChanges, now: Snapshot): boolean =>
+  changesEmpty(changes) && changes.dayEnd === undefined && waitingCount(now) === 0 && now.personal.today.length === 0;
 
 export function briefCountsLine(changes: BriefChanges, now: Snapshot): string {
   const sum = (pick: (p: ProjectChanges) => number) => changes.projects.reduce((n, p) => n + pick(p), 0);
