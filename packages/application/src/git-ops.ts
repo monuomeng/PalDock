@@ -662,7 +662,6 @@ async function commitList(repo: string, range: readonly string[]): Promise<{ com
   return { commits, total };
 }
 
-/** `-z` 输出 → 各项（NUL 分隔，去掉空项）。 */
 /**
  * 逐个快照看范围内的 Run：first 是第一个改过现在还脏的文件的快照下标（没有是 -1），files 是这些文件；
  * settled 是范围内的 Run 改过、现在和 HEAD 一样的文件，记着改它的那次 Run 开始时的 HEAD。
@@ -727,6 +726,7 @@ function hunkItems(attributed: readonly AttributedHunk[], scoped: (runId: string
   });
 }
 
+/** `-z` 输出 → 各项（NUL 分隔，去掉空项）。 */
 function nul(out: string): string[] {
   return out.split('\0').filter((x) => x !== '');
 }

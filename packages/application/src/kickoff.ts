@@ -35,7 +35,6 @@ const ROUND_TIMEOUT_MS = 10 * 60 * 1000;
 /** 唤醒协调助手作答时摘要的开头（唤醒结束时据此找回开工会）。 */
 const WAKE_HEAD = /^开工会 (kick_[0-9a-zA-Z_-]+)/;
 
-
 export interface KickoffDeps {
   store: StorePort;
   supervisor: { enqueue(subtaskId: string, plan: RunPlan): void; cancel(subtaskId: string): boolean };

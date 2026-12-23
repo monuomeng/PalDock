@@ -37,7 +37,6 @@ export interface RecoveryDeps {
 
 const STOPPED = '已叫停，重启后不再续做';
 
-
 /**
  * 服务启动时收拾 P3 的中间状态（存储层的 interruptActiveWork 已先跑过）：计划节点被中断的 Run 按原生会话查实后
  * 补记、续做或重做；排队中被打断的节点重新排队；审阅中的节点用新会话重新审；没结束的合并补记、重做或交给人；
@@ -180,7 +179,6 @@ export class RecoveryService {
     }
   }
 
-  /** 阻塞 → 排队，交给监管器：有原生会话就续做，否则按节点的提示词重新开始。 */
   /**
    * 排队中被重启打断的节点重新排队。打断并纠偏之后、新一轮还没起来时重启的（AU-09 第 6 条：上一轮干活的 Run 记了取消、
    * 纠偏那句还排着）：续用被打断那一轮的会话，提示词同纠偏后新开的那一轮，纠偏原话照样在开工时带上；其余用新会话重派。
@@ -196,6 +194,7 @@ export class RecoveryService {
     this.requeue(subtask, '排队中被重启打断，重新排队');
   }
 
+  /** 阻塞 → 排队，交给监管器：有原生会话就续做，否则按节点的提示词重新开始。 */
   private requeue(subtask: SubtaskRecord, outcome: string, resume?: { threadId: string; resumesRunId: string }, resumeWith?: string): void {
     const { store } = this.deps;
     this.deps.publish(

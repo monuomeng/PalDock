@@ -129,7 +129,6 @@ export function classify(input: {
   return { category: 'clean', reasons };
 }
 
-
 // ---- 被忽略的文件（2026-11-30 Willem 定）：只有明确可以重建的产物才跟着工作树一起删 ----
 
 /** 展开被忽略的目录时最多看这么多个文件；超过就按「无法判断」保留整个工作树。 */
