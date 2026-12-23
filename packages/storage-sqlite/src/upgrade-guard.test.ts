@@ -163,6 +163,48 @@ describe('升级数据没成功', () => {
     copy.close();
   });
 
+  /** 备份里「后写的」那条有几行。 */
+  const later = (path: string) => {
+    const copy = Database.open(path);
+    try {
+      return copy.get<{ n: number }>(`SELECT count(*) AS n FROM messages WHERE body = '后写的'`)!.n;
+    } finally {
+      copy.close();
+    }
+  };
+  const WRITE_LATER = `INSERT INTO messages (session_id, role, body, created_at) VALUES ('c', 'user', '后写的', 't')`;
+
+  it('旧版本写过又被强行结束，后写的还只在 -wal 里：重新备份，备份里有后写的', async () => {
+    await seeded(LATEST);
+    await tryBroken();
+    const script = `
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(process.argv[1]);
+      db.exec('PRAGMA journal_mode = WAL');
+      db.exec(process.argv[2]);
+      process.kill(process.pid, 'SIGKILL');`;
+    spawnSync(process.execPath, ['-e', script, file, WRITE_LATER]);
+    expect(statSync(`${file}-wal`).size).toBeGreaterThan(0);
+    const { backupPath } = (await tryBroken()) as UpgradeFailedError;
+    expect(backupFiles()).toHaveLength(2);
+    expect(later(backupPath!)).toBe(1);
+  });
+
+  it('别的程序正读着库，-wal 并不回主库：重新备份，备份里有后写的', { timeout: 20_000 }, async () => {
+    await seeded(LATEST);
+    await tryBroken();
+    const reader = Database.open(file);
+    reader.raw.exec('BEGIN; SELECT count(*) FROM messages');
+    reader.get('SELECT count(*) AS n FROM messages');
+    const db = Database.open(file);
+    db.run(WRITE_LATER);
+    db.close();
+    const { backupPath } = (await tryBroken()) as UpgradeFailedError;
+    reader.close();
+    expect(backupFiles()).toHaveLength(2);
+    expect(later(backupPath!)).toBe(1);
+  });
+
   it('那份备份被删了：重新备份', async () => {
     await seeded(LATEST);
     await tryBroken();

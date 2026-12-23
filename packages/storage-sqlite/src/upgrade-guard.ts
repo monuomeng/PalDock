@@ -93,7 +93,9 @@ export async function backupBeforeUpgrade(db: Database, backupDir: string, from:
   db.raw.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   const file = databaseFile(db);
   const { size, mtimeMs } = statSync(file);
-  const last = readAttempt(file);
+  // 别的程序正读着库时并不回去：后写的还在 -wal 里，主库看着没变，不能拿旧备份顶
+  const unmerged = (statSync(`${file}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
+  const last = unmerged ? undefined : readAttempt(file);
   let sha256: string | undefined;
   if (last && last.from === from && last.size === size && last.mtimeMs === mtimeMs && existsSync(join(backupDir, last.backup))) {
     // 钟往回拨过、文件系统的时间粒度粗时，变过的库也可能对得上前几项：内容一样才算
