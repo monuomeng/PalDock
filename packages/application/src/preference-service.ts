@@ -1,6 +1,6 @@
 import type { MessageRecord, NewPreference, PersonalDataExport, PersistentEvent, PreferenceChannel, PreferencePage, PreferencePageAction, PreferencePageItem, PreferenceRecord, PreferenceScope, PreferenceToolArgs, QuietRule, HoldRule, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { APPROVAL_NOTE, APPROVAL_WORDS, memoryOfCapture, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, looksSecret, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
+import { asksToForget, NOT_VERBATIM_CANDIDATE, NOT_VERBATIM_REFUSED, notAskedToForget, notVerbatimEdit, oneForgetPerRound, ownClauses, recordedDay, APPROVAL_NOTE, APPROVAL_WORDS, memoryOfCapture, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, looksSecret, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
 import type { MemoryService } from './memory-service.js';
 import { clearPersonalData, exportPersonalData } from './personal-data.js';
 import { personalSpaceOf } from './personal-space.js';
@@ -81,6 +81,9 @@ export class PreferenceService {
   private readonly now: () => Date;
   /** 每个对话最近一条「记下了私事」的回执（「所有项目也用」只认它是这个对话里最后一条助手或系统消息时）。 */
   private readonly lastPersonalReceipt = new Map<string, { messageId: number; prefId: string }>();
+
+  /** 每个对话最近一次用工具删偏好的是哪一轮（一轮只删一条，独立审查第 3 条）。 */
+  private readonly deletedIn = new Map<string, string>();
 
   constructor(private readonly deps: PreferenceDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -174,19 +177,24 @@ export class PreferenceService {
 
   /**
    * pref_save：直接生效要同时满足——你本人那一轮；到这次调用为止执行器没用过自己的工具；那条消息里有明确说法；
-   * quote 是那条消息里逐字出现的原文。少一条就只记候选（这一轮结束后宿主在对话里列出来，确认在偏好页点）。
+   * quote 是那条消息里逐字出现的原文；正文对得上他原话里完整的分句（存的是宿主从原话里切出来的那一段，独立审查第 3 条）。
+   * 少一条就只记候选（这一轮结束后宿主在对话里列出来，确认在偏好页点）。
    */
   toolSave(args: PreferenceToolArgs<'pref_save'>, round: PreferenceRound): { saved: 'active' | 'candidate'; id: string; note: string } {
     const said = round.ownWords?.body ?? '';
     const quote = args.quote.trim();
-    const direct = round.ownWords !== undefined && round.onlyPaldockTools && EXPLICIT.test(said) && [...quote].length >= QUOTE_MIN && said.includes(quote);
+    const explicit = round.ownWords !== undefined && round.onlyPaldockTools && EXPLICIT.test(said) && [...quote].length >= QUOTE_MIN && said.includes(quote);
+    const own = explicit ? ownClauses(said, args.text) : null;
+    const direct = own !== null;
     const kind = args.kind ?? (round.personal ? 'personal' : 'style');
     const scope: PreferenceScope = kind === 'personal' ? 'long' : (args.scope ?? (round.personal ? 'long' : 'project'));
     if (scope === 'project' && round.personal) throw new CodedError('bad_request', '个人空间里没有项目级，记长期或这个对话');
-    const text = oneLine(args.text);
+    const text = oneLine(own ?? args.text);
     if (NOTIFY_WORDS.test(text)) throw new CodedError('bad_request', NOTIFY_REFUSED);
     // 本人明说的只拒带了值的（原话也查，它会原样存下）；推断的见词就拒（监督审 e33f6b9 H1）
-    if (direct ? looksSecret(text) || looksSecret(quote) : SECRET_WORDS.test(text) || looksSecret(text) || looksSecret(quote)) throw new CodedError('bad_request', SECRET_RECEIPT);
+    if (looksSecret(text) || looksSecret(quote)) throw new CodedError('bad_request', SECRET_RECEIPT);
+    if (explicit && !direct && (SECRET_WORDS.test(text) || CANDIDATE_REFUSED.test(text))) throw new CodedError('bad_request', NOT_VERBATIM_REFUSED);
+    if (!direct && SECRET_WORDS.test(text)) throw new CodedError('bad_request', SECRET_RECEIPT);
     const base: NewPreference = {
       scope,
       kind,
@@ -208,8 +216,9 @@ export class PreferenceService {
       if (mine >= CANDIDATES_PER_ROUND) throw new CodedError('bad_request', `这一轮候选已经 ${CANDIDATES_PER_ROUND} 条，挑要紧的`);
       const record = this.create(base);
       this.store.audit.append('assistant', 'pref.add', record.id, 'candidate');
-      return { saved: 'candidate', id: record.id, note: '记成候选，这一轮结束后 PalDock 会在对话里列出来，用户在偏好页确认' };
+      return { saved: 'candidate', id: record.id, note: explicit ? NOT_VERBATIM_CANDIDATE : '记成候选，这一轮结束后 PalDock 会在对话里列出来，用户在偏好页确认' };
     }
+    this.dropReworded(round.runId, quote);
     const same = args.replaces ? undefined : this.alreadyActive(base);
     if (same) {
       this.reply(round.sessionId, alreadyReceipt(same));
@@ -222,6 +231,12 @@ export class PreferenceService {
     const receipt = this.reply(round.sessionId, preferenceReceipt(capture, this.now()));
     if (kind === 'personal') this.lastPersonalReceipt.set(round.sessionId, { messageId: receipt, prefId: record.id });
     return { saved: 'active', id: record.id, note: '已生效，回执 PalDock 发了，不用再复述' };
+  }
+
+  /** 同一轮里先换了说法（记成候选）、又用原话记成了：撤掉引的是同一处原话的那条候选。 */
+  private dropReworded(runId: string, quote: string): void {
+    const reworded = this.store.preferences.candidatesOf([runId]).findLast((p) => p.sourceQuote && (p.sourceQuote.includes(quote) || quote.includes(p.sourceQuote)));
+    if (reworded) this.deps.publish(this.store.preferences.remove(reworded.id).events);
   }
 
   /**
@@ -251,6 +266,8 @@ export class PreferenceService {
   /**
    * pref_update（个人空间）：只有你本人那一轮、执行器没用过自己的工具时才改。
    * 四个动作都核对版本，都由宿主发回执点名那一条（监督审 f35801d E7）；通知规则不用工具改字（偏好页改时段）。
+   * 删：他那句话里要有删除的说法，一轮只删一条，回执带哪天记的和类别、不带正文；改字：新的文字要是他原话里完整的分句。
+   * 暂停、恢复不加这道门：反着做就回来了，只看是不是他亲口说的那一轮（监督 12-23，有意的）。
    */
   toolUpdate(args: PreferenceToolArgs<'pref_update'>, round: PreferenceRound): { applied: boolean; note: string } {
     if (round.ownWords === undefined || !round.onlyPaldockTools) return { applied: false, note: '只有用户这一轮亲口说了才改；请他在偏好页改，或直接说' };
@@ -262,17 +279,22 @@ export class PreferenceService {
       return { applied: true, note: '回执 PalDock 发了，不用再复述' };
     };
     if (args.action === 'delete') {
+      if (!asksToForget(round.ownWords.body)) return { applied: false, note: notAskedToForget('偏好页') };
+      if (this.deletedIn.get(round.sessionId) === round.runId) return { applied: false, note: oneForgetPerRound('偏好页') };
+      this.deletedIn.set(round.sessionId, round.runId);
       this.deps.publish(this.store.preferences.remove(old.id).events);
       this.store.audit.append('assistant', 'pref.delete', old.id, 'ok');
-      return done(`删了：「${old.text}」。删了找不回来，要的话再说一遍。`);
+      return done(`删了 1 条偏好（${recordedDay(old.createdAt)}${KIND_TEXT[old.kind]}）。删了找不回来，要的话再说一遍。`);
     }
     if (args.action === 'edit') {
       if (!args.text) throw new CodedError('bad_request', 'edit 要给新的文字');
       if (old.topic !== null) throw new CodedError('bad_request', '通知规则不用工具改字：请用户照说法重说一遍，或到偏好页改时段');
       this.editable(old);
-      const text = oneLine(args.text);
+      const own = ownClauses(round.ownWords.body, args.text, true);
+      const text = oneLine(own ?? args.text);
       if (NOTIFY_WORDS.test(text)) throw new CodedError('bad_request', NOTIFY_REFUSED);
       if (looksSecret(text) || looksSecret(round.ownWords.body)) throw new CodedError('bad_request', SECRET_RECEIPT);
+      if (own === null) return { applied: false, note: notVerbatimEdit('偏好页') };
       if (text === old.text) return done(`没有改动：「${old.text}」。`);
       if (this.alreadyActive({ ...this.copy(old), text }, old.id)) throw new CodedError('bad_request', '已经有一条一样的了');
       const record = this.supersedeWith([old], { ...this.copy(old), text, source: 'own_words', sourceMessageId: round.ownWords.id, sourceQuote: round.ownWords.body.slice(0, PREFERENCE_QUOTE_MAX) });

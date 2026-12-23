@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChannelNotifier, CoordinatorService, DeliveryService, ensurePersonalSpace, McpGateway, PlanService, PreferenceService, RunSupervisor, TaskGraphScheduler, TaskService, TodoService } from '@paldock/application';
 import { mcpToolsFor, type MainSessionRecord, type PersistentEvent, RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type ToolActivityKind, type TodoRecord } from '@paldock/contracts';
-import { localMinute, P2_DEFAULTS, parseLocalMinute, SECRET_RECEIPT } from '@paldock/domain';
+import { localMinute, P2_DEFAULTS, parseLocalMinute, SECRET_RECEIPT, recordedDay } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -429,9 +429,9 @@ describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
     const { session } = personalSession();
     coordinator.send(session.sessionId, '以后汇报都先给结论吧', 'say-1');
     const run = await roundOf(0);
-    expect(run.call('pref_save', { text: '汇报先给结论', quote: '汇报都先给结论', kind: 'style' })).toMatchObject({ saved: 'active', note: '已生效，回执 PalDock 发了，不用再复述' });
+    expect(run.call('pref_save', { text: '汇报都先给结论', quote: '汇报都先给结论', kind: 'style' })).toMatchObject({ saved: 'active', note: '已生效，回执 PalDock 发了，不用再复述' });
     expect(prefs()[0]).toMatchObject({ scope: 'long', kind: 'style', status: 'active', source: 'own_words', sourceRunId: run.request.runId });
-    expect(systemOf(session.sessionId).at(-1)).toBe('记住了：汇报先给结论（长期）。偏好页能改、暂停或删。');
+    expect(systemOf(session.sessionId).at(-1)).toBe('记住了：汇报都先给结论（长期）。偏好页能改、暂停或删。');
     // 存之前宿主先一行化：零宽空格、方向控制符去掉，压完是空的拒掉（监督 12-18 B3）
     run.call('pref_save', { text: '用\u200b表\u202e格\n对比', quote: '汇报都先给结论', kind: 'style' });
     expect(prefs()[0]!.text).toBe('用表格 对比');
@@ -514,7 +514,7 @@ describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
     const project = coordinator.newSession(workspace.id);
     coordinator.send(project.sessionId, '以后提交说明都写中文', 'say-1');
     const run = await roundOf(0);
-    expect(run.call('pref_save', { text: '提交说明写中文', quote: '提交说明都写中文', kind: 'project_rule' })).toMatchObject({ saved: 'active' });
+    expect(run.call('pref_save', { text: '提交说明都写中文', quote: '提交说明都写中文', kind: 'project_rule' })).toMatchObject({ saved: 'active' });
     expect(prefs()[0]).toMatchObject({ scope: 'project', workspaceId: workspace.id, kind: 'project_rule' });
     expect(() => run.call('pref_list')).toThrow('pref_list 只在和你的对话里能用');
     expect(deniedOf('pref_list')).toEqual(['denied:preference_only']);
@@ -566,7 +566,7 @@ describe('偏好（P5-04）：宿主先认和 pref_* 工具', () => {
     await boot();
     const { session } = personalSession();
     const old = store.preferences.create({ scope: 'long', kind: 'style', text: '汇报简短', status: 'active', source: 'settings' }).record;
-    coordinator.send(session.sessionId, '以后汇报改成先给结论', 'say-1');
+    coordinator.send(session.sessionId, '把汇报那条改成汇报先给结论', 'say-1');
     const run = await roundOf(0);
     expect(run.call('pref_list')).toMatchObject({ preferences: [{ id: old.id, version: 1, scope: '长期', status: 'active', text: '汇报简短' }] });
     expect(run.call('pref_update', { id: old.id, version: 1, action: 'edit', text: '汇报先给结论' })).toEqual({ applied: true, note: '回执 PalDock 发了，不用再复述' });
@@ -647,7 +647,7 @@ describe('偏好：监督审 f35801d 的 E1–E10', () => {
     const rule = prefs()[0]!;
     coordinator.send(session.sessionId, '以后汇报都先给结论吧', 'say-1');
     const run = await roundOf(0);
-    expect(() => run.call('pref_save', { text: '汇报先给结论', quote: '汇报都先给结论', replaces: rule.id })).toThrow('通知规则不能用 pref_save 顶掉');
+    expect(() => run.call('pref_save', { text: '汇报都先给结论', quote: '汇报都先给结论', replaces: rule.id })).toThrow('通知规则不能用 pref_save 顶掉');
     expect(() => run.call('pref_save', { text: '下午两点到四点别打扰', quote: '汇报都先给结论' })).toThrow('通知这类（别打扰、静音、先别催）由 PalDock 自己认');
     run.reply('好');
     expect(store.preferences.get(rule.id)!.status).toBe('active');
@@ -664,7 +664,7 @@ describe('偏好：监督审 f35801d 的 E1–E10', () => {
     coordinator.send(session.sessionId, '以后上午别打扰', 'say-0');
     await until(() => prefs().length, (n) => n === 4, '宿主记下通知规则');
     const rule = prefs().find((p) => p.topic)!;
-    coordinator.send(session.sessionId, '把汇报那条删了', 'say-1');
+    coordinator.send(session.sessionId, '把老板那条删了，汇报先给结论', 'say-1');
     const run = await roundOf(0);
     expect(() => run.call('pref_update', { id: name.id, version: 99, action: 'delete' })).toThrow('这条偏好刚被改过');
     expect(store.preferences.get(name.id)).toBeDefined();
@@ -678,7 +678,7 @@ describe('偏好：监督审 f35801d 的 E1–E10', () => {
     run.call('pref_update', { id: report.id, version: store.preferences.get(report.id)!.version, action: 'edit', text: '汇报先给结论' });
     expect(() => run.call('pref_update', { id: report.id, version: store.preferences.get(report.id)!.version, action: 'edit', text: '汇报写短' })).toThrow('已替换、已过期的不能改');
     run.call('pref_update', { id: name.id, version: name.version, action: 'delete' });
-    expect(lastSystem(session.sessionId)).toBe('删了：「别叫我老板」。删了找不回来，要的话再说一遍。');
+    expect(lastSystem(session.sessionId)).toBe(`删了 1 条偏好（${recordedDay(new Date().toISOString())}说话风格）。删了找不回来，要的话再说一遍。`);
     expect(store.preferences.get(name.id)).toBeUndefined();
     run.reply('好');
     expect(prefs().filter((p) => p.topic && p.status === 'active')).toHaveLength(1);
@@ -728,7 +728,7 @@ describe('偏好：监督审 e33f6b9 的 H1、H2、H4', () => {
     expect(prefs()).toHaveLength(4);
     coordinator.send(project.sessionId, '以后部署说明里都别贴 secret', 'say-tool');
     const run = await roundOf(0);
-    expect(run.call('pref_save', { text: '部署说明里别贴 secret', quote: '部署说明里都别贴 secret' })).toMatchObject({ saved: 'active' });
+    expect(run.call('pref_save', { text: '部署说明里都别贴 secret', quote: '部署说明里都别贴 secret' })).toMatchObject({ saved: 'active' });
     expect(() => run.call('pref_save', { text: '部署 secret 换成 Zx9876543', quote: '部署说明里都别贴 secret' })).toThrow(SECRET_RECEIPT);
     expect(() => run.call('pref_save', { text: '部署时用 ghp_abcdefghijklmnopqrstuvwxyz0123', quote: '部署说明里都别贴 secret' })).toThrow(SECRET_RECEIPT);
     run.reply('好');
@@ -762,5 +762,74 @@ describe('偏好：监督审 e33f6b9 的 H1、H2、H4', () => {
     waiting.mockRestore();
     const run = await roundOf(0);
     run.reply('好');
+  });
+});
+
+describe('偏好：正文要是他的原话，删除要他说删（独立审查第 3 条）', () => {
+  const prefs = () => store.preferences.all();
+  const VERBATIM = '正文不是他的原话，先记成候选；用他原话里完整的一句再记一次，就直接生效';
+
+  it('pref_save：正文换了说法、去掉「不」的先成候选，note 教它用原话再记；同一轮用原话记成了，那条候选撤掉；存的是从原话里切出来的', async () => {
+    await boot();
+    const { session } = personalSession();
+    coordinator.send(session.sessionId, '以后提交说明不用中文，写英文', 'say-1');
+    const run = await roundOf(0);
+    const quote = '以后提交说明不用中文';
+    expect(run.call('pref_save', { text: '提交说明用中文', quote, kind: 'style' })).toMatchObject({ saved: 'candidate', note: VERBATIM });
+    expect(prefs().map((p) => [p.status, p.text])).toEqual([['candidate', '提交说明用中文']]);
+    expect(run.call('pref_save', { text: '提交说明不用中文,写英文。', quote, kind: 'style' })).toMatchObject({ saved: 'active' });
+    expect(prefs().map((p) => [p.status, p.text])).toEqual([['active', '提交说明不用中文，写英文']]);
+    run.reply('好');
+  });
+
+  it('pref_save：不许记成候选的那类（权限、密码），换了说法就拒，说清用原话再记', async () => {
+    await boot();
+    const { session } = personalSession();
+    coordinator.send(session.sessionId, '以后密钥都别写进代码', 'say-1');
+    const run = await roundOf(0);
+    expect(() => run.call('pref_save', { text: '代码里不放密钥', quote: '以后密钥都别写进代码' })).toThrow('正文不是他的原话，这类不记成候选；用他原话里完整的一句再记一次');
+    expect(prefs()).toEqual([]);
+    expect(run.call('pref_save', { text: '密钥都别写进代码', quote: '以后密钥都别写进代码' })).toMatchObject({ saved: 'active' });
+    run.reply('好');
+  });
+
+  it('pref_update 改字：新的文字不是他的原话就不改，请他到偏好页；「把那条改成…」后面的原话照改', async () => {
+    await boot();
+    const { session } = personalSession();
+    const old = store.preferences.create({ scope: 'long', kind: 'style', text: '汇报简短', status: 'active', source: 'settings' }).record;
+    coordinator.send(session.sessionId, '把汇报那条改成先说风险再说进度', 'say-1');
+    const run = await roundOf(0);
+    expect(run.call('pref_update', { id: old.id, version: 1, action: 'edit', text: '汇报先讲风险' })).toEqual({ applied: false, note: '新的正文不是他的原话，没改；用他原话里完整的一句再改一次，或请他到偏好页改' });
+    expect(prefs()).toMatchObject([{ text: '汇报简短', version: 1, status: 'active' }]);
+    expect(run.call('pref_update', { id: old.id, version: 1, action: 'edit', text: '先说风险再说进度' })).toMatchObject({ applied: true });
+    expect(prefs()[0]).toMatchObject({ text: '先说风险再说进度', status: 'active' });
+    run.reply('好');
+  });
+
+  it('pref_update 删：他没说删就不删；说了一轮只删一条，回执带哪天记的和类别、不带正文；暂停、恢复不加这道门', async () => {
+    await boot();
+    const { session } = personalSession();
+    const make = (text: string) => store.preferences.create({ scope: 'long', kind: 'style', text, status: 'active', source: 'settings' }).record;
+    const [a, b] = [make('汇报简短'), make('喜欢表格')];
+    const del = (run: { call(tool: string, args?: unknown): unknown }, p: typeof a) => run.call('pref_update', { id: p.id, version: store.preferences.get(p.id)!.version, action: 'delete' });
+    coordinator.send(session.sessionId, '汇报那条不要删', 'say-1');
+    const run = await roundOf(0);
+    expect(del(run, a)).toEqual({ applied: false, note: '他这句话里没有让你删，没删；请他明说删掉哪一条，或到偏好页删' });
+    expect(run.call('pref_update', { id: a.id, version: a.version, action: 'pause' })).toMatchObject({ applied: true });
+    run.reply('好');
+    await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '第一轮结束');
+    coordinator.send(session.sessionId, '这两条都删掉吧', 'say-2');
+    const second = await roundOf(1);
+    expect(del(second, a)).toMatchObject({ applied: true });
+    expect(lastSystem(session.sessionId)).toBe(`删了 1 条偏好（${recordedDay(a.createdAt)}说话风格）。删了找不回来，要的话再说一遍。`);
+    expect(lastSystem(session.sessionId)).not.toContain('汇报');
+    expect(del(second, b)).toEqual({ applied: false, note: '一轮只能删一条；要删多条，请他到偏好页里删' });
+    expect(prefs().map((p) => p.id)).toEqual([b.id]);
+    second.reply('好');
+    await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '第二轮结束');
+    coordinator.send(session.sessionId, '表格那条也删了', 'say-3');
+    const third = await roundOf(2);
+    expect(del(third, b)).toMatchObject({ applied: true });
+    third.reply('好');
   });
 });

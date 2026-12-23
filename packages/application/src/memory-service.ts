@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { CodedError, type MemoryPage, type MemoryPageItem, type MemoryCandidateRecord, type MemoryToolArgs, type MemoryChannel, type MemoryEnginePort, type MemoryEngineReply, type MemoryItemRecord, type MemoryKind, type MemoryOpRecord, type MemorySource, type MessageRecord, type PersistentEvent, type StorePort } from '@paldock/contracts';
 import { HOST_SOURCE } from './stop-service.js';
 import { waitAtMost } from './util.js';
-import { localDate, memoryBackground, type LayerMemory, APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, looksSecret, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, memoryKindOf, memoryProjectOk, memoryText, MEMORY_SECRET_RECEIPT } from '@paldock/domain';
+import { asksToForget, localDate, MEMORY_KIND_TEXT, memoryBackground, NOT_VERBATIM_CANDIDATE, NOT_VERBATIM_REFUSED, notAskedToForget, notVerbatimEdit, oneForgetPerRound, ownClauses, recordedDay, type LayerMemory, APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, looksSecret, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, memoryKindOf, memoryProjectOk, memoryText, MEMORY_SECRET_RECEIPT } from '@paldock/domain';
 
 /**
  * 项目记忆（P5-12 M1，设计 /mnt/project-files/p5/p5-12-m1-design.md，监督审 V1–V26）。
@@ -75,6 +75,7 @@ const QUOTE_MIN = 4;
 /** 直接记成正式的要的明确说法（触发这一轮的那条消息里得有）。 */
 const EXPLICIT = /记住|记一下|记下|以后|别再|不要再|每次都/;
 const PREFERENCE_KIND = '称呼、汇报、通知、审批、权限这类是偏好，用 pref_save';
+const PAGE = '项目页「记忆」';
 const NOT_OWN_ROUND = '只有用户这一轮亲口说了才改；请他在项目页「记忆」里改，或直接说';
 
 /** 主对话那一轮（网关按 Run 身份给，和偏好工具同一个判法）。 */
@@ -111,7 +112,9 @@ export class MemoryService {
   /** 项目页上次读到的（记忆进程停了时照常列出来，按钮灰掉）。 */
   private readonly lastPage = new Map<string, MemoryPageItem[]>();
   /** 回执说了「记下要忘了」的：清干净以后补一句「忘掉了」（按 op_id；服务重启就不补了，项目页看得见）。 */
-  private readonly owedReceipts = new Map<string, { sessionId: string; count: number; backupNote: string }>();
+  private readonly owedReceipts = new Map<string, { sessionId: string; what: string; backupNote: string }>();
+  /** 每个对话最近一次用工具忘掉东西的是哪一轮（一轮只忘一条，独立审查第 3 条）。 */
+  private readonly forgotIn = new Map<string, string>();
   /** 服务在退出：队列不再往下走，不再碰库（监督审 a52341c 第七节）。 */
   private stopping = false;
 
@@ -536,18 +539,21 @@ export class MemoryService {
   /**
    * memory_remember：直接记成正式的要同时满足——用户本人那一轮；到这次调用为止执行器没用过自己的工具；
    * 那条消息里有明确说法；quote 是那条消息里逐字出现的原文（至少 4 个字）。少一条只记候选（监督审 V17）。
+   * 正文也要对得上他原话里完整的分句，存的是宿主从原话里切出来的那一段；对不上降成候选（独立审查第 3 条）。
    */
   toolRemember(args: MemoryToolArgs<'memory_remember'>, round: MemoryRound): { saved: 'active' | 'candidate'; id: string; note: string } {
     const said = round.ownWords?.body ?? '';
     const quote = args.quote.trim();
-    const direct = round.ownWords !== undefined && round.onlyPaldockTools && EXPLICIT.test(said) && [...quote].length >= QUOTE_MIN && said.includes(quote);
-    const { text, problem } = memoryText(args.text);
+    const explicit = round.ownWords !== undefined && round.onlyPaldockTools && EXPLICIT.test(said) && [...quote].length >= QUOTE_MIN && said.includes(quote);
+    const own = explicit ? ownClauses(said, args.text) : null;
+    const { text, problem } = memoryText(own ?? args.text);
     if (problem) throw new CodedError('bad_request', `记不了：${problem}`);
     if (APPROVAL_WORDS.test(text) || NOTIFY_WORDS.test(text)) throw new CodedError('bad_request', PREFERENCE_KIND);
-    if (direct) {
+    if (own !== null) {
       if (looksSecret(quote)) throw new CodedError('bad_request', MEMORY_SECRET_RECEIPT);
       const origin: MemoryOrigin = { source: 'own_words', channel: round.ownWords!.channel ?? 'desk', sessionId: round.sessionId, sourceMessageId: round.ownWords!.id, sourceRunId: round.runId };
       const clean = this.writable(round.workspaceId, text);
+      this.dropReworded(round.runId, quote);
       const same = this.sameCurrent(round.workspaceId, clean);
       if (same) {
         this.reply(round.sessionId, this.rememberReceipt(round.workspaceId, clean, true));
@@ -560,7 +566,7 @@ export class MemoryService {
     // 推断的：见审批、权限、密码这类词就拒；一轮最多 5 条；一样的候选不另记
     const reason = this.unavailableReason(round.workspaceId);
     if (reason) throw new CodedError('bad_request', reason);
-    if (CANDIDATE_REFUSED.test(text)) throw new CodedError('bad_request', '这类只能由用户本人明说');
+    if (CANDIDATE_REFUSED.test(text)) throw new CodedError('bad_request', explicit ? NOT_VERBATIM_REFUSED : '这类只能由用户本人明说');
     // 候选的正文和原话都会存下、列进对话：带值的样子就拒（R4）
     if (looksSecret(text) || looksSecret(quote)) throw new CodedError('bad_request', MEMORY_SECRET_RECEIPT);
     const same = this.store.memory.candidatesOf(round.workspaceId).find((c) => c.text === text);
@@ -569,7 +575,13 @@ export class MemoryService {
     const { record, events } = this.store.memory.addCandidate({ workspaceId: round.workspaceId, kind: args.kind ?? memoryKindOf(text), text, quote: quote.slice(0, 200), sourceRunId: round.runId });
     this.publish(events);
     this.store.audit.append('assistant', 'memory.candidate', record.id, 'ok');
-    return { saved: 'candidate', id: record.id, note: '记成候选，这一轮结束后 PalDock 会在对话里列出来，用户在项目页「记忆」里确认' };
+    return { saved: 'candidate', id: record.id, note: explicit ? NOT_VERBATIM_CANDIDATE : '记成候选，这一轮结束后 PalDock 会在对话里列出来，用户在项目页「记忆」里确认' };
+  }
+
+  /** 同一轮里先换了说法（记成候选）、又用原话记成了：撤掉引的是同一处原话的那条候选。 */
+  private dropReworded(runId: string, quote: string): void {
+    const reworded = this.store.memory.candidatesOfRun(runId).findLast((c) => c.quote !== null && (c.quote.includes(quote) || quote.includes(c.quote)));
+    if (reworded) this.publish(this.store.memory.removeCandidate(reworded.id));
   }
 
   /** memory_recall：回来的每条带编号、种类、日期；用不了回一句明白话（不报错）。 */
@@ -581,31 +593,43 @@ export class MemoryService {
     return { items: found.items.map((i) => ({ id: i.id, kind: i.kind, date: localDate(new Date(i.createdAt)), text: i.text })), note: found.items.length ? '字面上沾边的，不一定相关；用之前自己判断是不是在说同一件事' : '没查到；按字面比对，换个说法可能查得到' };
   }
 
-  /** memory_correct：只有用户这一轮亲口说了、执行器没用过自己的工具（V17）。 */
+  /** memory_correct：只有用户这一轮亲口说了、执行器没用过自己的工具（V17）；新的正文也要是他原话里完整的分句。 */
   toolCorrect(args: MemoryToolArgs<'memory_correct'>, round: MemoryRound): { applied: boolean; id?: string; note: string } {
     if (round.ownWords === undefined || !round.onlyPaldockTools) return { applied: false, note: NOT_OWN_ROUND };
     if (looksSecret(round.ownWords.body)) throw new CodedError('bad_request', MEMORY_SECRET_RECEIPT);
-    const { text } = memoryText(args.text);
+    const own = ownClauses(round.ownWords.body, args.text, true);
+    const { text } = memoryText(own ?? args.text);
     if (APPROVAL_WORDS.test(text) || NOTIFY_WORDS.test(text)) throw new CodedError('bad_request', PREFERENCE_KIND);
+    if (own === null) return { applied: false, note: notVerbatimEdit(PAGE) };
     const origin: MemoryOrigin = { source: 'own_words', channel: round.ownWords.channel ?? 'desk', sessionId: round.sessionId, sourceMessageId: round.ownWords.id, sourceRunId: round.runId };
     const saved = this.correct(round.workspaceId, args.id, text, origin);
     this.reply(round.sessionId, `改好了：${saved.text}。原来那条留作历史，项目页「记忆」里看得见。`);
     return { applied: true, id: saved.id, note: '回执 PalDock 发了，不用再复述' };
   }
 
-  /** memory_forget：同上的条件；等这一步做完再回，清干净了才说「忘掉了」（监督 12-22）。 */
+  /** memory_forget：同上的条件，另外他那句话里要有删除的说法、一轮只忘一条；等这一步做完再回，清干净了才说「忘掉了」（监督 12-22）。 */
   async toolForget(args: MemoryToolArgs<'memory_forget'>, round: MemoryRound): Promise<{ applied: boolean; note: string }> {
     if (round.ownWords === undefined || !round.onlyPaldockTools) return { applied: false, note: NOT_OWN_ROUND };
-    const { count, opId: op, backupNote } = this.forget(round.workspaceId, args.ids, 'assistant');
+    if (!asksToForget(round.ownWords.body)) return { applied: false, note: notAskedToForget(PAGE) };
+    if (new Set(args.ids).size > 1 || this.forgotIn.get(round.sessionId) === round.runId) return { applied: false, note: oneForgetPerRound(PAGE) };
+    const what = this.whatItWas(args.ids[0]!);
+    const { opId: op, backupNote } = this.forget(round.workspaceId, args.ids, 'assistant');
+    this.forgotIn.set(round.sessionId, round.runId);
     await this.drain(round.workspaceId);
     const gone = args.ids.every((id) => this.store.memory.getItem(id) === undefined);
     if (gone) {
-      this.reply(round.sessionId, `忘掉了 ${count} 条项目记忆。${backupNote}`);
+      this.reply(round.sessionId, `忘掉了 1 条项目记忆（${what}）。${backupNote}`);
       return { applied: true, note: '已真删，回执 PalDock 发了' };
     }
-    this.owedReceipts.set(op, { sessionId: round.sessionId, count, backupNote });
-    this.reply(round.sessionId, `记下要忘了，等项目记忆恢复后清掉；从现在起不显示，也不再给助手。${backupNote}`);
+    this.owedReceipts.set(op, { sessionId: round.sessionId, what, backupNote });
+    this.reply(round.sessionId, `记下要忘了 1 条（${what}），等项目记忆恢复后清掉；从现在起不显示，也不再给助手。${backupNote}`);
     return { applied: true, note: '记下要忘了，还没清干净；回执 PalDock 发了，照实说，不要说已经忘掉' };
+  }
+
+  /** 回执里说是哪一条：哪天记的、哪一类。不带正文，不然忘掉的内容又留在对话里。 */
+  private whatItWas(id: string): string {
+    const item = this.store.memory.getItem(id);
+    return item ? `${recordedDay(item.createdAt)}${MEMORY_KIND_TEXT[item.kind]}` : '';
   }
 
   // ---- 项目页「记忆」块（你本人点的，设计 Q4）----
@@ -764,7 +788,7 @@ export class MemoryService {
     const owed = this.owedReceipts.get(op);
     if (!owed) return;
     this.owedReceipts.delete(op);
-    this.reply(owed.sessionId, `忘掉了 ${owed.count} 条项目记忆（刚才记下要忘的，已经清干净）。${owed.backupNote}`);
+    this.reply(owed.sessionId, `忘掉了 1 条项目记忆（${owed.what}，刚才记下要忘的，已经清干净）。${owed.backupNote}`);
   }
 
   /** 回执：接着群的对话只发在桌面（同偏好）。 */

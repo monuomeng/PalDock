@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ChannelNotifier, CoordinatorService, DeliveryService, ensurePersonalSpace, McpGateway, MemoryService, PlanService, PreferenceService, RunSupervisor, TaskGraphScheduler, TaskService, TodoService } from '@paldock/application';
 import { mcpToolsFor, type MainSessionRecord, type PersistentEvent, RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type ToolActivityKind } from '@paldock/contracts';
-import { MEMORY_LAYER_REPLACED, MEMORY_LAYER_TITLE, MEMORY_LAYER_UNREADABLE, MEMORY_SECRET_RECEIPT, P2_DEFAULTS, SECRET_RECEIPT } from '@paldock/domain';
+import { MEMORY_LAYER_REPLACED, MEMORY_LAYER_TITLE, MEMORY_LAYER_UNREADABLE, MEMORY_SECRET_RECEIPT, P2_DEFAULTS, recordedDay, SECRET_RECEIPT } from '@paldock/domain';
 import { MemoryHost } from '@paldock/platform';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -221,6 +221,8 @@ describe('记忆工具给谁', () => {
   });
 });
 
+const today = () => recordedDay(new Date().toISOString()).replace(/记的$/, '');
+
 describe('memory_remember', () => {
   it('本人这一轮、明确说法、原话对上、没用过自己的工具：记成正式的，回执宿主发；查得到', async () => {
     await boot();
@@ -264,13 +266,13 @@ describe('memory_correct / memory_forget', () => {
     const { session, workspace } = project();
     const old = memory.remember(workspace.id, '小账的图标用蓝色', { source: 'page' });
     await memory.drain(workspace.id);
-    coordinator.send(session.sessionId, '小账的图标改成绿色', 'say-1');
+    coordinator.send(session.sessionId, '小账的图标改成绿色，刚才那条删掉', 'say-1');
     const run = await roundOf(0);
-    const fixed = run.call('memory_correct', { id: old.id, text: '小账的图标用绿色', quote: '改成绿色' }) as { applied: boolean; id: string };
+    const fixed = run.call('memory_correct', { id: old.id, text: '小账的图标改成绿色', quote: '改成绿色' }) as { applied: boolean; id: string };
     expect(fixed.applied).toBe(true);
-    expect(systemOf(session.sessionId).at(-1)).toBe('改好了：小账的图标用绿色。原来那条留作历史，项目页「记忆」里看得见。');
+    expect(systemOf(session.sessionId).at(-1)).toBe('改好了：小账的图标改成绿色。原来那条留作历史，项目页「记忆」里看得见。');
     expect(await run.call('memory_forget', { ids: [fixed.id] })).toMatchObject({ applied: true, note: '已真删，回执 PalDock 发了' });
-    expect(systemOf(session.sessionId).at(-1)).toBe('忘掉了 1 条项目记忆。');
+    expect(systemOf(session.sessionId).at(-1)).toBe(`忘掉了 1 条项目记忆（${today()}记的事实）。`);
     run.call('get_status', {});
     // 调过会读到任务输出的工具以后不改
     expect(run.call('memory_correct', { id: old.id, text: '小账的图标用红色', quote: 'x' })).toMatchObject({ applied: false });
@@ -290,7 +292,7 @@ describe('memory_correct / memory_forget', () => {
     expect(run.request.prompt).toContain('条没列出，用 memory_recall 查。');
     const found = (await run.call('memory_recall', { query: '日志保留几天' })) as { items: { id: string }[] };
     expect(found.items.map((i) => i.id)).toContain(target.id);
-    const fixed = run.call('memory_correct', { id: target.id, text: '日志服务的日志保留 30 天', quote: '日志保留天数改成 30 天' }) as { applied: boolean; id: string };
+    const fixed = run.call('memory_correct', { id: target.id, text: '日志保留天数改成 30 天', quote: '日志保留天数改成 30 天' }) as { applied: boolean; id: string };
     expect(fixed.applied).toBe(true);
     run.reply('好');
     await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '第一轮结束');
@@ -308,7 +310,7 @@ describe('memory_correct / memory_forget', () => {
     coordinator.send(session.sessionId, '以后发版都先跑冒烟测试，记一下', 'say-3');
     const third = await roundOf(2);
     await third.call('memory_recall', { query: '发版冒烟测试' });
-    expect(third.call('memory_remember', { text: '发版前先跑冒烟测试', quote: '发版都先跑冒烟测试' })).toMatchObject({ saved: 'active' });
+    expect(third.call('memory_remember', { text: '发版都先跑冒烟测试', quote: '发版都先跑冒烟测试' })).toMatchObject({ saved: 'active' });
     third.reply('好');
   });
 
@@ -321,12 +323,12 @@ describe('memory_correct / memory_forget', () => {
     coordinator.send(session.sessionId, '把张总那条忘了', 'say-1');
     const run = await roundOf(0);
     expect(await run.call('memory_forget', { ids: [a.id] })).toMatchObject({ applied: true, note: '记下要忘了，还没清干净；回执 PalDock 发了，照实说，不要说已经忘掉' });
-    expect(systemOf(session.sessionId).at(-1)).toBe('记下要忘了，等项目记忆恢复后清掉；从现在起不显示，也不再给助手。');
+    expect(systemOf(session.sessionId).at(-1)).toBe(`记下要忘了 1 条（${today()}记的事实），等项目记忆恢复后清掉；从现在起不显示，也不再给助手。`);
     run.reply('好');
     host.retry();
     await memory.drain(workspace.id);
     expect(store.memory.getItem(a.id)).toBeUndefined();
-    expect(systemOf(session.sessionId).at(-1)).toBe('忘掉了 1 条项目记忆（刚才记下要忘的，已经清干净）。');
+    expect(systemOf(session.sessionId).at(-1)).toBe(`忘掉了 1 条项目记忆（${today()}记的事实，刚才记下要忘的，已经清干净）。`);
   });
 });
 
@@ -648,5 +650,66 @@ describe('忘掉、清除以后 PalDock 自己的库（监督审 f4387e6 R5）',
     (host as unknown as { missing: boolean }).missing = true;
     await expect(memory.pageClear(workspace.id, workspace.name)).rejects.toThrow('项目记忆这会儿用不了，没有清。等它能用了再点一次。');
     expect(store.memory.itemsOf(workspace.id)).toHaveLength(1);
+  });
+});
+
+describe('项目记忆：正文要是他的原话，忘掉要他说忘（独立审查第 3 条）', () => {
+  it('memory_remember：换了说法先成候选，note 教它用原话再记；用原话记成了那条候选撤掉；存的是从原话里切出来的，引导词去掉', async () => {
+    await boot();
+    const { session, workspace } = project();
+    coordinator.send(session.sessionId, '我们发版一般走周四，周五不发，记一下', 'say-1');
+    const run = await roundOf(0);
+    const quote = '我们发版一般走周四';
+    expect(run.call('memory_remember', { text: '周五可以发版', quote })).toMatchObject({ saved: 'candidate', note: '正文不是他的原话，先记成候选；用他原话里完整的一句再记一次，就直接生效' });
+    expect(store.memory.itemsOf(workspace.id)).toEqual([]);
+    expect(run.call('memory_remember', { text: '我们发版一般走周四,周五不发。', quote })).toMatchObject({ saved: 'active' });
+    expect(store.memory.candidatesOf(workspace.id)).toEqual([]);
+    expect(systemOf(session.sessionId).at(-1)).toContain('记住了：我们发版一般走周四，周五不发（项目');
+    run.reply('好');
+    await memory.drain(workspace.id);
+  });
+
+  it('memory_correct：新的正文不是他的原话就不改，请他到项目页', async () => {
+    await boot();
+    const { session, workspace } = project();
+    const old = memory.remember(workspace.id, '主库用 MySQL', { source: 'page' });
+    await memory.drain(workspace.id);
+    coordinator.send(session.sessionId, '主库那条改成主库用 Postgres 16', 'say-1');
+    const run = await roundOf(0);
+    expect(run.call('memory_correct', { id: old.id, text: '主库用 PostgreSQL', quote: '主库用 Postgres 16' })).toEqual({ applied: false, note: '新的正文不是他的原话，没改；用他原话里完整的一句再改一次，或请他到项目页「记忆」改' });
+    expect(store.memory.itemsOf(workspace.id)).toHaveLength(1);
+    expect(run.call('memory_correct', { id: old.id, text: '主库用 Postgres 16', quote: '主库用 Postgres 16' })).toMatchObject({ applied: true });
+    run.reply('好');
+    await memory.drain(workspace.id);
+  });
+
+  it('memory_forget：他没说忘就不忘；一次给多条、同一轮第二条都不忘；回执带哪天记的和类别、不带正文', async () => {
+    await boot();
+    const { session, workspace } = project();
+    const [a, b] = ['客户叫张总', '决定用 SQLite'].map((t) => memory.remember(workspace.id, t, { source: 'page' }));
+    await memory.drain(workspace.id);
+    const kept = () => store.memory.itemsOf(workspace.id).map((i) => i.id).sort();
+    coordinator.send(session.sessionId, '我忘了客户叫什么，别忘了提醒我', 'say-1');
+    const run = await roundOf(0);
+    expect(await run.call('memory_forget', { ids: [a!.id] })).toEqual({ applied: false, note: '他这句话里没有让你删，没删；请他明说删掉哪一条，或到项目页「记忆」删' });
+    run.reply('好');
+    await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '第一轮结束');
+    coordinator.send(session.sessionId, '这两条都忘掉', 'say-2');
+    const second = await roundOf(1);
+    const many = { applied: false, note: '一轮只能删一条；要删多条，请他到项目页「记忆」里删' };
+    expect(await second.call('memory_forget', { ids: [a!.id, b!.id] })).toEqual(many);
+    expect(kept()).toEqual([a!.id, b!.id].sort());
+    // 同时发两次：第一次还没清完，第二次也不许
+    const [first, again] = await Promise.all([second.call('memory_forget', { ids: [b!.id] }), second.call('memory_forget', { ids: [a!.id] })]);
+    expect([first, again]).toEqual([{ applied: true, note: '已真删，回执 PalDock 发了' }, many]);
+    expect(kept()).toEqual([a!.id]);
+    expect(systemOf(session.sessionId).at(-1)).toBe(`忘掉了 1 条项目记忆（${today()}记的决定）。`);
+    second.reply('好');
+  });
+
+  it('回执里的日期按本机时区', () => {
+    const at = new Date(2026, 11, 3, 23, 30);
+    expect(recordedDay(at.toISOString())).toBe('12 月 3 日记的');
+    expect(recordedDay(new Date(2026, 11, 4, 0, 10).toISOString())).toBe('12 月 4 日记的');
   });
 });
