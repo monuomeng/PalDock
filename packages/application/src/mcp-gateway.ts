@@ -31,6 +31,7 @@ import {
   type StorePort,
 } from '@paldock/contracts';
 import { createToken } from '@paldock/platform';
+import { titleForModel } from './handover.js';
 import type { CoordinatorService } from './coordinator.js';
 import type { PreferenceRound, PreferenceService } from './preference-service.js';
 import type { MemoryService } from './memory-service.js';
@@ -60,12 +61,12 @@ export interface McpCaller {
 }
 
 /** 「交给助手看看」那一轮收的工具：看、汇报、写摘要、提计划（计划要他确认才做）。 */
-const HANDOVER_TOOLS: ReadonlySet<string> = new Set(['notify_user', 'get_status', 'write_summary', 'propose_plan']);
+const HANDOVER_TOOLS: ReadonlySet<string> = new Set(['notify_user', 'get_status', 'propose_plan']);
 /** set_focus 设免打扰只认用户亲口说的那一轮（P5 第四片包 3，和 pref_update 同一个条件）。 */
 const FOCUS_OWN_WORDS_TEXT = '免打扰只能由用户亲口说的那一轮设。请他单独说一句，例如「接下来两小时别打扰」。';
 const FOCUS_GROUP_TEXT = `${FOCUS_OWN_WORDS_TEXT}群里说的不算，请他在桌面或单聊里说。`;
 const HANDOVER_PLAN_TASK_TEXT = '这一轮只能提新的计划，不能改已有任务的计划；这件事要他本人在对话里说。';
-const HANDOVER_ONLY_TEXT = '这一轮是用户点「交给助手看看」开的，只能看和汇报（notify_user、get_status、write_summary，提计划要他确认才做）；这件事要他本人在对话里说。';
+const HANDOVER_ONLY_TEXT = '这一轮是用户点「交给助手看看」开的，只能看和汇报（notify_user、get_status，提计划要他确认才做）；这件事要他本人在对话里说。';
 
 export interface McpGatewayDeps {
   store: StorePort;
@@ -452,7 +453,7 @@ export class McpGateway {
         const run = this.deps.store.runs.getRun(caller.runId);
         const own = run && this.deps.store.tasks.getTask(this.deps.store.tasks.getSubtask(run.subtaskId)!.taskId);
         if (!own) return [];
-        return this.deps.store.tasks.listTasksOfWorkspace(own.workspaceId, limit).map((t) => ({ taskId: t.task.id, title: t.task.title, status: t.task.status, subtaskStatus: t.subtaskStatus, lastActivityAt: t.lastActivityAt }));
+        return this.deps.store.tasks.listTasksOfWorkspace(own.workspaceId, limit).map((t) => ({ taskId: t.task.id, title: titleForModel(this.deps.store, t.task), status: t.task.status, subtaskStatus: t.subtaskStatus, lastActivityAt: t.lastActivityAt }));
       }
       case 'submit_review': {
         const { decision, reason, requirementMet } = args as McpToolArgs<'submit_review'>;

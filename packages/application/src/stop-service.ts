@@ -1,5 +1,6 @@
 import { CodedError, noticeRef, type PersistentEvent, type StorePort, type SubtaskRecord, type TaskRecord } from '@paldock/contracts';
 import { approvalRef, taskIdPrefix, taskMachine, taskRef } from '@paldock/domain';
+import { titleForModel } from './handover.js';
 import { isSolo } from './project-policy.js';
 import { nodeTitle } from './task-graph-scheduler.js';
 import { roleName } from './task-service.js';
@@ -106,7 +107,7 @@ export class StopService {
     }
     if (candidates.length > 1) {
       this.choices.set(sessionId, { taskIds: candidates.map((t) => t.id), at: this.now() });
-      const lines = candidates.map((t, i) => `${i + 1}. ${t.title}（#${taskRef(t.id)}）`);
+      const lines = candidates.map((t, i) => `${i + 1}. ${titleForModel(this.deps.store, t)}（#${taskRef(t.id)}）`);
       this.say(sessionId, `你要结束哪个任务？回复编号，或回复「全部」：\n${lines.join('\n')}`);
       return { handled: true, note: '宿主：问结束哪个' };
     }
@@ -137,7 +138,7 @@ export class StopService {
     if (!isStopIntent(text.trim())) return { handled: false };
     const task = this.deps.store.tasks.getTask(taskId);
     if (!task || taskMachine.isTerminal(task.status)) {
-      this.say(sessionId, `「${task?.title ?? '这个任务'}」已经结束了，没有要停的。`, taskId);
+      this.say(sessionId, `「${task ? titleForModel(this.deps.store, task) : '这个任务'}」已经结束了，没有要停的。`, taskId);
       return { handled: true, note: '宿主：任务已结束，没有要停的' };
     }
     this.stop(sessionId, [taskId], by, false, taskId);
@@ -208,7 +209,7 @@ export class StopService {
     const sessionId = task?.stopSessionId ?? this.deps.sessionOfTask(taskId);
     if (!sessionId || !task) return;
     const lines = this.summary(task, { sessionId, runIds, revoked: [], hosted: [] });
-    this.say(sessionId, [`PalDock 重启过。「${task.title}」重启前已经叫停，没有续做。`, ...lines].join('\n'));
+    this.say(sessionId, [`PalDock 重启过。「${titleForModel(this.deps.store, task)}」重启前已经叫停，没有续做。`, ...lines].join('\n'));
   }
 
   /** 取消并在对话里如实说明；全部已停时返回 true。 */
@@ -231,7 +232,7 @@ export class StopService {
       } catch (error) {
         this.stopping.delete(taskId);
         if (strict) throw error;
-        lines.push(`「${task.title}」没能停止：${error instanceof Error ? error.message : String(error)}`);
+        lines.push(`「${titleForModel(this.deps.store, task)}」没能停止：${error instanceof Error ? error.message : String(error)}`);
         allStopped = false;
         continue;
       }
@@ -248,7 +249,7 @@ export class StopService {
       const running = subtasks.filter((s) => this.deps.supervisor.isActive(s.id)).length;
       const revokedText = revoked.length > 0 ? `撤销了 ${revoked.length} 条待批` : '没有待批项';
       const waiting = running > 0 ? `正在中断 ${running} 个执行，退出后告诉你` : '正在等执行器进程确认退出';
-      const line = `正在停止「${task.title}」：已拦住新的派单和审批，${revokedText}，${waiting}。`;
+      const line = `正在停止「${titleForModel(this.deps.store, task)}」：已拦住新的派单和审批，${revokedText}，${waiting}。`;
       lines.push(line);
       if (entry.originSessionId) this.say(entry.originSessionId, line);
     }
@@ -320,8 +321,8 @@ export class StopService {
     const stuckText = stuck > 0 ? `有 ${stuck} 个常驻进程没能确认停掉` : '';
     const head =
       unverified === 0 && stuck === 0
-        ? `已停止「${task.title}」：${tracked > 0 ? `已追踪的 ${tracked} 个进程均已退出` : '所有执行都已退出'}${processes.length > 0 ? '，它启动的常驻进程也都不在运行了' : ''}。`
-        : `「${task.title}」停止已请求，不会再续做；${[unverified > 0 ? `有 ${unverified} 个执行的退出状态待核实` : '', stuckText].filter(Boolean).join('，')}。`;
+        ? `已停止「${titleForModel(this.deps.store, task)}」：${tracked > 0 ? `已追踪的 ${tracked} 个进程均已退出` : '所有执行都已退出'}${processes.length > 0 ? '，它启动的常驻进程也都不在运行了' : ''}。`
+        : `「${titleForModel(this.deps.store, task)}」停止已请求，不会再续做；${[unverified > 0 ? `有 ${unverified} 个执行的退出状态待核实` : '', stuckText].filter(Boolean).join('，')}。`;
     return [head, ...items, ...processes, ...approvals];
   }
 

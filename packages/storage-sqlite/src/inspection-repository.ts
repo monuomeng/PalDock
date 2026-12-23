@@ -138,6 +138,30 @@ const SQL = {
   isHandOverWake: `SELECT 1 AS x FROM handover_wakes WHERE wake_id = ?`,
   addHandOverRun: `INSERT OR IGNORE INTO handover_runs (run_id, wake_id, created_at) VALUES (?, ?, ?)`,
   isHandOverRun: `SELECT 1 AS x FROM handover_runs WHERE run_id = ?`,
+  // 按子任务的 Run 走 UNIQUE (subtask_id, attempt)，handover_runs 按主键核
+  handOverRunsOf: `
+    SELECT r.id AS runId, r.attempt FROM runs r JOIN handover_runs h ON h.run_id = r.id
+     WHERE r.subtask_id = ?1 AND r.attempt <= coalesce((SELECT attempt FROM runs WHERE id = ?2), r.attempt) ORDER BY r.attempt`,
+  // 走 wakes_by_run
+  userRoundsAfter: `
+    SELECT w.message_id AS messageId, r.attempt FROM runs r JOIN wakes w ON w.run_id = r.id
+     WHERE r.subtask_id = ?1 AND r.attempt > ?3 AND r.attempt <= coalesce((SELECT attempt FROM runs WHERE id = ?2), r.attempt)
+       AND (r.native_turn_id IS NOT NULL OR r.id = ?2) AND w.trigger = 'user_message' AND w.message_id IS NOT NULL`,
+  latestOutsideHandOver: `
+    SELECT r.id AS runId, EXISTS (SELECT 1 FROM runs o JOIN handover_runs h ON h.run_id = o.id WHERE o.subtask_id = r.subtask_id AND o.native_thread_id = r.native_thread_id) AS used
+      FROM runs r
+     WHERE r.subtask_id = ?1 AND r.purpose = 'work' AND NOT EXISTS (SELECT 1 FROM handover_runs h WHERE h.run_id = r.id)
+     ORDER BY r.attempt DESC LIMIT 1`,
+  // messages_by_run；通知按会话走 notices_by_session
+  saidInRun: `
+    SELECT body, created_at AS at, 1 AS kind, id FROM messages WHERE run_id = ?1 AND role = 'assistant'
+     UNION ALL
+    SELECT body, created_at, 0, id FROM user_notices WHERE session_id = (SELECT session_id FROM runs WHERE id = ?1) AND run_id = ?1
+     ORDER BY at, kind, id`,
+  // 计划走 UNIQUE (task_id, revision)；确认过才有带 plan_id 的子任务（subtasks_by_task）
+  isUnconfirmedHandOverTask: `
+    SELECT 1 AS x FROM plans p JOIN handover_runs h ON h.run_id = p.proposed_by_run_id
+     WHERE p.task_id = ?1 AND NOT EXISTS (SELECT 1 FROM subtasks s WHERE s.task_id = ?1 AND s.plan_id IS NOT NULL) LIMIT 1`,
   addOrigin: `INSERT INTO todo_origins (todo_id, hit_id, kind, number, url, title, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING ${ORIGIN}`,
 };
 
@@ -376,5 +400,24 @@ export class InspectionRepository implements InspectionStorePort {
 
   isHandOverRun(runId: string): boolean {
     return this.db.get(SQL.isHandOverRun, runId) !== undefined;
+  }
+
+  handOverRounds(subtaskId: string, runId: string | null) {
+    const handOvers = this.db.all<{ runId: string; attempt: number }>(SQL.handOverRunsOf, subtaskId, runId);
+    const first = handOvers[0]?.attempt;
+    return { handOvers, rounds: first === undefined ? [] : this.db.all<{ messageId: number; attempt: number }>(SQL.userRoundsAfter, subtaskId, runId, first) };
+  }
+
+  latestRunOutsideHandOver(subtaskId: string): { runId: string; threadUsedByHandOver: boolean } | null {
+    const row = this.db.get<{ runId: string; used: number }>(SQL.latestOutsideHandOver, subtaskId);
+    return row ? { runId: row.runId, threadUsedByHandOver: row.used === 1 } : null;
+  }
+
+  saidInRun(runId: string): string[] {
+    return this.db.all<{ body: string }>(SQL.saidInRun, runId).map((r) => r.body);
+  }
+
+  isUnconfirmedHandOverTask(taskId: string): boolean {
+    return this.db.get(SQL.isUnconfirmedHandOverTask, taskId) !== undefined;
   }
 }

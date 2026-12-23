@@ -166,8 +166,11 @@ const SQL = {
     INSERT INTO session_summaries (session_id, version, body, run_id, wakes_done, created_at)
     VALUES (?1, (SELECT coalesce(max(version), 0) + 1 FROM session_summaries WHERE session_id = ?1), ?2, ?3, ?4, ?5)
     RETURNING ${COLUMNS.summary()}`,
-  // 主键 (session_id, version) 倒序取一条
-  latestSummary: `SELECT ${COLUMNS.summary()} FROM session_summaries WHERE session_id = ? ORDER BY version DESC LIMIT 1`,
+  // 主键 (session_id, version) 倒序取一条；老版本交接那一轮写的不算（里面可能转述了外部文字）
+  latestSummary: `
+    SELECT ${COLUMNS.summary()} FROM session_summaries
+     WHERE session_id = ? AND NOT EXISTS (SELECT 1 FROM handover_runs h WHERE h.run_id = session_summaries.run_id)
+     ORDER BY version DESC LIMIT 1`,
 } as const;
 
 /** 协调助手主会话的存储：会话、唤醒、通知、滚动摘要。每个写方法一个事务，写入与事件同时提交。 */

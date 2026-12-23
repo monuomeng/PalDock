@@ -582,8 +582,8 @@ export class RunSupervisor {
     const { store } = this.deps;
     const subtask = store.tasks.getSubtask(subtaskId);
     const task = subtask && store.tasks.getTask(subtask.taskId);
-    // 开工会、答复轮只读，不占项目目录
-    if (!subtask || !task || plan.kickoff || plan.reply) return undefined;
+    // 开工会、答复轮、「交给助手看看」那一轮只读，不占项目目录：不等别的写入，项目暂停写入时也照样开
+    if (!subtask || !task || plan.kickoff || plan.reply || plan.readOnly) return undefined;
     return this.occupiesProject(task, subtask, plan.review?.role ?? subtask.role, this.modeOf(task, plan)) ? task.workspaceId : undefined;
   }
 

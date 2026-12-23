@@ -1,6 +1,7 @@
 import type { StorePort } from '@paldock/contracts';
 import { canConfirmPlanRemotely, taskMachine } from '@paldock/domain';
 import type { PlanService, PreflightAction } from './plan-service.js';
+import { titleForModel } from './handover.js';
 import { HOST_SOURCE } from './stop-service.js';
 import { errorText } from './util.js';
 
@@ -68,18 +69,19 @@ export class PlanConfirmIntent {
     if (waiting.length !== 1) return { handled: false };
     const plan = waiting[0]!;
     const task = store.tasks.getTask(plan.taskId)!;
+    const title = titleForModel(store, task);
     const via = by === 'feishu' || by === 'telegram' ? by : 'desktop';
     if (reply) {
       const preflight = store.plans.preflight(plan.id);
       if (preflight?.status !== 'issues' || preflight.choice) return { handled: false };
       if (reply === 'abandon') {
         plans.reject(plan.id, plan.version, '开工预检后你放弃了这个计划', via);
-        this.say(sessionId, `已放弃「${task.title}」的计划。`);
+        this.say(sessionId, `已放弃「${title}」的计划。`);
         return { handled: true, note: '宿主：开工预检后放弃计划' };
       }
       if (reply === 'recheck') {
         plans.resolvePreflight(plan.id, plan.version, 'recheck', via).then(
-          (again) => this.say(sessionId, again.status === 'issues' ? `重新检查了「${task.title}」：还有 ${again.issues.length} 个文件拿不到，见计划卡片。` : `重新检查了「${task.title}」：没问题了，可以确认计划。`),
+          (again) => this.say(sessionId, again.status === 'issues' ? `重新检查了「${title}」：还有 ${again.issues.length} 个文件拿不到，见计划卡片。` : `重新检查了「${title}」：没问题了，可以确认计划。`),
           (error) => this.say(sessionId, `没能重新检查：${errorText(error, 200)}`),
         );
         return { handled: true, note: '宿主：开工预检重新检查' };
@@ -94,14 +96,14 @@ export class PlanConfirmIntent {
       const workspace = store.tasks.getWorkspace(task.workspaceId)!;
       const hasChecks = store.plans.nodes(plan.id).some((n) => n.checkCommand !== null);
       if (!canConfirmPlanRemotely(workspace.remoteApprovalLevel, hasChecks)) {
-        this.say(sessionId, hasChecks ? `「${task.title}」的计划带检查命令，按项目的远程审批等级只能在电脑上确认。` : `「${task.title}」的计划按项目的远程审批等级只能在电脑上确认。`);
+        this.say(sessionId, hasChecks ? `「${title}」的计划带检查命令，按项目的远程审批等级只能在电脑上确认。` : `「${title}」的计划按项目的远程审批等级只能在电脑上确认。`);
         return { handled: true, note: '宿主：计划只能在电脑上确认' };
       }
     }
     const start = reply ? plans.resolvePreflight(plan.id, plan.version, reply, via) : plans.confirm(plan.id, plan.version, undefined, via);
     start.then(
-      () => this.say(sessionId, `已确认「${task.title}」的计划（第 ${plan.revision} 版），开始执行。`),
-      (error) => this.say(sessionId, `「${task.title}」的计划没能确认：${errorText(error, 200)}`),
+      () => this.say(sessionId, `已确认「${titleForModel(store, task)}」的计划（第 ${plan.revision} 版），开始执行。`),
+      (error) => this.say(sessionId, `「${title}」的计划没能确认：${errorText(error, 200)}`),
     );
     return { handled: true, note: '宿主：文字确认计划' };
   }

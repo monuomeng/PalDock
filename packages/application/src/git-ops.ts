@@ -17,6 +17,7 @@ import {
 import { classifyHunk, GIT_DOING, hunkFromPatch, INDEX_PAUSE, isIndexPause, joinHunks, revertKeptText, type DiffHunk } from '@paldock/domain';
 import { attributeHunks, LITERAL, type AttributedHunk } from './attribution.js';
 import { branchAndHead, git, gitInput, withWorktreeLock, indexTree, snapshotTree, treeChangedFiles } from './git.js';
+import { titleForModel } from './handover.js';
 import { errorText } from './util.js';
 import { landingSession } from './landing-session.js';
 import { modeOf } from './project-policy.js';
@@ -102,7 +103,8 @@ export class GitOpsService {
     const mine = ctx.tasks;
     if (taskId) {
       if (!mine.includes(taskId)) throw new CodedError('bad_request', '这个任务不是这个对话发起的或不在项目目录里干活；要看别的任务或整个项目的改动，请用户明确说');
-      return { kind: 'task', label: `任务「${store.tasks.getTask(taskId)?.title ?? taskId}」`, taskIds: [taskId] };
+      const task = store.tasks.getTask(taskId);
+      return { kind: 'task', label: `任务「${task ? titleForModel(store, task) : taskId}」`, taskIds: [taskId] };
     }
     return { kind: 'session', label: '这个对话发起的任务', taskIds: mine };
   }

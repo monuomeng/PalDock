@@ -1,5 +1,6 @@
 import { CodedError, type McpToolArgs, type PersistentEvent, type PlanNodeEdit, type PlanPreflightRecord, type PlanRecord, type PreflightChoice, type StorePort, type SubtaskRecord, type TaskRecord } from '@paldock/contracts';
 import { isSimplePlan, OLD_REVIEWER_PLAN, P3_DEFAULTS, preflightLines, validatePlan } from '@paldock/domain';
+import { handOverHoldsPlan } from './handover.js';
 import { checkPlan } from './preflight.js';
 import { canShareTask, modeOf, worksInProject, type TaskModeSource } from './project-policy.js';
 import type { IntegrationService } from './integration.js';
@@ -168,8 +169,8 @@ export class PlanService {
     if (blocking(store.plans.preflight(plan.id))) return false;
     const nodes = store.plans.nodes(plan.id);
     if (!task || !workspace) return false;
-    // 「交给助手看看」那一轮提的（审 0490f63 K1）：永远要他确认，项目开着「简单计划自动确认」也一样（到点、重启后都按这里判）
-    if (plan.proposedByRunId && store.inspection.isHandOverRun(plan.proposedByRunId)) return false;
+    // 「交给助手看看」那一轮提的（审 0490f63 K1）、交接之后他还没说过话时提的（独立审查第 2 条）：永远要他确认，到点、重启后都按这里判
+    if (handOverHoldsPlan(store, plan)) return false;
     const roles = nodes.map((n) => n.role);
     // 你撤掉过的助手要加回来（AU-22）：要你点确认，不自动开始
     const readds = rolesToAdd(store, task.workspaceId, roles).some((a) => a.removedByYou);

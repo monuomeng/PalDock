@@ -177,6 +177,17 @@ export interface InspectionStorePort {
   addHandOverRun(runId: string, wakeId: number): void;
   /** 这次 Run 是不是交接那一轮（只能看和汇报，提的计划不自动确认）。 */
   isHandOverRun(runId: string): boolean;
+  /**
+   * 这个主会话（按子任务）里交接的轮次，和最早那次交接之后用户消息开的、真的开起来了的轮次；runId：只看到这一轮为止（它自己不用等 turn）。
+   * attempt 是同一个主会话里第几次 Run。
+   */
+  handOverRounds(subtaskId: string, runId: string | null): { handOvers: { runId: string; attempt: number }[]; rounds: { messageId: number; attempt: number }[] };
+  /** 主会话最近一次不是交接的 Run（续用哪个原生会话看它）；那个原生会话交接用过（老版本）就标出来。 */
+  latestRunOutsideHandOver(subtaskId: string): { runId: string; threadUsedByHandOver: boolean } | null;
+  /** 交接那一轮对用户说过的话：回复和通知的原文，按先后。 */
+  saidInRun(runId: string): string[];
+  /** 任务是交接那一轮的计划建的，而且哪一版都没确认过（被退回、叫停的也算）。 */
+  isUnconfirmedHandOverTask(taskId: string): boolean;
 }
 
 /** 见过的条目：编号、那时是否指派给他、还开没开着。不存外部文字。 */

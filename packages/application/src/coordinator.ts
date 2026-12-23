@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   AgentRole,
   CodedError,
@@ -21,6 +22,7 @@ import {
   type WakeRecord,
 } from '@paldock/contracts';
 import { memoryLayer, memoryLayerFromSent, MEMORY_LAYER_CLEARED, MEMORY_LAYER_MARKS, MEMORY_LAYER_UNREADABLE, withMemoryReplaced, effectivePreferences, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, STYLE_MARK, STYLE_RESET, styleParagraph, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
+import { bodyForModel, handOverSaid, isOwnWords, openHandOvers, questionForModel, titleForModel } from './handover.js';
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
@@ -387,7 +389,7 @@ export class CoordinatorService {
     const task = this.store.tasks.getTask(taskId);
     if (!task || task.kind !== 'work') throw new CodedError('not_found', '找不到这个任务');
     const sessionId = this.sessionOfTask(taskId) ?? landingSession(this.store, task.workspaceId, this.deps.publish).sessionId;
-    this.ingest(sessionId, text, `task:${idempotencyKey}`, `关于任务「${task.title}」，用户在任务群里说：\n${text}`, null, null, taskId);
+    this.ingest(sessionId, text, `task:${idempotencyKey}`, `关于任务「${titleForModel(this.store, task)}」，用户在任务群里说：\n${text}`, null, null, taskId);
     return { sessionId };
   }
 
@@ -601,7 +603,7 @@ export class CoordinatorService {
   private answerCoordinatorQuestion(notice: NoticeRecord, text: string, channel: ChannelProvider | null, eventKey: string): void {
     const where = channel ? `在${CHANNEL_NAME[channel]}` : '在桌面上';
     const events = this.store.transaction(() => {
-      const summary = `用户${where}回复了你的问题 ${noticeRef(notice.id)}（${notice.body.slice(0, 200)}）：\n${text}`;
+      const summary = `用户${where}回复了你的问题 ${noticeRef(notice.id)}（${questionForModel(this.store, notice)}）：\n${text}`;
       const wake = this.store.coordinator.addWake({ sessionId: notice.sessionId, trigger: 'user_message', dedupeKey: `ext:${eventKey}`, summary });
       if (!wake) return [];
       const message = this.store.messages.append(notice.sessionId, 'user', `回复 ${noticeRef(notice.id)}：${text}`, null, channel);
@@ -745,7 +747,7 @@ export class CoordinatorService {
     const at = (taskId: string, summary: string) => {
       const sessionId = this.sessionOfTask(taskId);
       const task = store.tasks.getTask(taskId);
-      return sessionId && task ? { sessionId, taskId, summary: `任务 #${taskRef(task.id)}「${task.title}」：${summary}` } : undefined;
+      return sessionId && task ? { sessionId, taskId, summary: `任务 #${taskRef(task.id)}「${titleForModel(store, task)}」：${summary}` } : undefined;
     };
     switch (event.type) {
       case 'approval.requested':
@@ -1002,43 +1004,51 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
       const member = taskId && store.tasks.getTask(taskId) ? { memberId: coordinatorMember(store, taskId) } : {};
       return this.deps.supervisor.enqueue(session.subtaskId, { prompt: delegatePrompt(wake.summary), instructions: delegateInstructions(project), wake: wakeText(wake), ...member });
     }
-    const latest = store.runs.latestRun(session.subtaskId);
+    // 「交给助手看看」那一轮（独立审查第 2 条）：开一个一次性的会话，不续用、也不当作发过什么；之后的轮次接回交接之前的那个。
+    // 单人还是团队、什么隔离方式都按只读起（审 2b9b2f7 K6）
+    const handOver = store.inspection.isHandOverWake(wake.id);
+    const before = store.inspection.latestRunOutsideHandOver(session.subtaskId);
+    const latest = before && !before.threadUsedByHandOver ? store.runs.getRun(before.runId) : undefined;
     // 工作模式（2026-11-26 已定，项目级助手设置）：单人模式的主会话换一套说明和执行器；模式或执行器变了就新开会话
     const settings = store.projectSettings.get(session.workspaceId);
     const solo = settings.mode === 'solo';
     const modeKey = solo ? `solo:${settings.soloIsolation}` : 'team';
     const executor = (solo ? settings.soloExecutor : null) ?? executorOfRole(store, session.workspaceId, 'coordinator');
     const modeChanged = this.lastMode.has(session.sessionId) && this.lastMode.get(session.sessionId) !== modeKey;
-    this.lastMode.set(session.sessionId, modeKey);
+    if (!handOver) this.lastMode.set(session.sessionId, modeKey);
     // 沿用上一次的原生会话；上次续做失败、从没有过、或者换了模式 / 执行器，就新开并注入摘要和最近的消息
-    // 设置里点了「现在就让助手换新会话」（AU-20）：这次开新会话，开了就清掉记号
+    // 设置里点了「现在就让助手换新会话」（AU-20）：这次开新会话，开了就清掉记号（交接那一轮不清，留给下一轮）
     const freshRequested = store.coordinator.freshRequested(session.sessionId);
-    const reusable = latest?.nativeThreadId && !isResumeFailure(latest.failureReason) && !modeChanged && !freshRequested && latest.runtime === executor;
+    const reusable = !handOver && latest?.nativeThreadId && !isResumeFailure(latest.failureReason) && !modeChanged && !freshRequested && latest.runtime === executor;
     const threadId = reusable ? latest.nativeThreadId! : undefined;
-    if (freshRequested) store.coordinator.clearFresh(session.sessionId);
+    if (freshRequested && !handOver) store.coordinator.clearFresh(session.sessionId);
     const done = store.coordinator.doneWakes(session.sessionId);
     const summary = store.coordinator.latestSummary(session.sessionId);
-    const askSummary = (!threadId && done > 0) || done - (summary?.wakesDone ?? 0) >= this.limits.summaryEveryWakes;
+    const askSummary = !handOver && ((!threadId && done > 0) || done - (summary?.wakesDone ?? 0) >= this.limits.summaryEveryWakes);
     const project = store.tasks.getWorkspace(session.workspaceId)!;
     // 续用会话时任务板没变就不重发（同一个服务进程里记着上次发的；重启后第一次照发）
     const board = this.board(session.workspaceId);
     const boardText = board.join('\n');
     const boardChanged = !threadId || this.lastBoard.get(session.sessionId) !== boardText;
-    this.lastBoard.set(session.sessionId, boardText);
-    const preferences = this.preferenceLayerOf(session, project, threadId);
-    const memory = this.memoryLayerOf(session, threadId);
-    const style = this.styleOf(session.sessionId, threadId);
+    if (!handOver) this.lastBoard.set(session.sessionId, boardText);
+    const preferences = this.preferenceLayerOf(session, project, threadId, !handOver);
+    const memory = this.memoryLayerOf(session, threadId, !handOver);
+    const style = this.styleOf(session.sessionId, threadId, !handOver);
     const question = this.deps.questionContext?.(session.sessionId, wake.messageId);
     // 开工会作答的唤醒：摘要只有一行，这里按库里的问题展开（AU-13）
     const summaryText = this.deps.kickoff?.()?.wakeDetail(wake.summary) ?? wake.summary;
-    // 「交给助手看看」那一轮（审 2b9b2f7 K6）：不管单人还是团队、什么隔离方式，宿主都按只读起
-    const handOver = store.inspection.isHandOverWake(wake.id);
-    const carried = this.carriedInto(session.sessionId, wake.id);
+    // 只记进度的那几条不给交接那一轮带：带过就不再带，主对话会漏掉
+    const carried = handOver ? '' : this.carriedInto(session.sessionId, wake.id);
+    // 他亲口说话的那一轮，带上交接之后它还没听到的那几句（只有真的开起来了才算带过，见 openHandOvers）
+    const ownWords = wake.trigger === 'user_message' && wake.messageId !== null && isOwnWords(store, session.sessionId, store.messages.get(wake.messageId));
+    const handOvers = ownWords ? openHandOvers(store, session.sessionId, session.subtaskId) : [];
+    const said = handOverSaid(store, handOvers, randomBytes(6).toString('hex'));
     const prompt = wakePrompt({
       project,
       wake: { trigger: wake.trigger, summary: `${carried}${question ? `${summaryText}\n\n${question}` : summaryText}`, ...(handOver ? { handOver } : {}) },
       board: boardChanged ? board : null,
-      ...(threadId ? {} : { fresh: this.freshContext(session.sessionId, wake) }),
+      ...(said ? { handOverSaid: said } : {}),
+      ...(threadId ? {} : { fresh: this.freshContext(session.sessionId, wake, ownWords, handOvers) }),
       askSummary,
       ...(preferences ? { preferences } : {}),
       ...(memory ? { memory } : {}),
@@ -1070,13 +1080,14 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
    * 这一轮的偏好那一层（P5-04）：接着群的对话一律按群算（风格、项目规矩，含这个对话自己的会话级；不管它在哪个空间，监督 12-18 A1、A2），
    * 个人空间拿会话级和长期的全部种类，项目主对话拿会话、项目、长期（不含私事）。
    * 续用会话：和上次发的一样就不给；变了重发时标题下面写「以这次列的为准」；上次发过、现在一条都不生效了，发一句「都不再生效」。
+   * record：记成「上次发过的」；交接那一轮的会话用完就扔，偏好、记忆、风格三层都不记（独立审查第 2 条）。
    */
-  private preferenceLayerOf(session: MainSessionRecord, project: WorkspaceRecord, threadId: string | undefined): string | undefined {
+  private preferenceLayerOf(session: MainSessionRecord, project: WorkspaceRecord, threadId: string | undefined, record: boolean): string | undefined {
     const group = this.store.channels.conversationOfMainSession(session.sessionId)?.kind === 'group';
     const audience = group ? 'group' : project.kind === 'personal' ? 'personal' : 'project';
     const layer = preferenceLayer(effectivePreferences(this.store.preferences.active(), { audience, workspaceId: project.id, sessionId: session.sessionId }, new Date(this.now())));
     const last = this.lastPrefs.has(session.sessionId) ? this.lastPrefs.get(session.sessionId) : threadId ? this.sentBefore(threadId) : undefined;
-    this.lastPrefs.set(session.sessionId, layer);
+    if (record) this.lastPrefs.set(session.sessionId, layer);
     if (!threadId) return layer || undefined;
     if (last === layer) return undefined;
     if (!layer) return last ? PREFERENCES_CLEARED : undefined;
@@ -1087,12 +1098,12 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
    * 风格那一段（P5-09）：不是「平常」时每一轮都给当前那一段；改回「平常」后，续用的会话里上次发出去的是风格那一段，
    * 这一轮给一次「改回了平常」，之后什么都不给（监督审 e7cd2ec N2）。从没带过的会话一个字不变；重启后从运行快照里查。
    */
-  private styleOf(sessionId: string, threadId: string | undefined): string | undefined {
+  private styleOf(sessionId: string, threadId: string | undefined, record: boolean): string | undefined {
     const style = styleParagraph(this.store.briefs.settings().style);
     const last = this.lastStyle.has(sessionId) ? this.lastStyle.get(sessionId) : threadId ? this.styleSentBefore(threadId) : undefined;
     const now = style ?? (threadId && last !== undefined && last !== STYLE_RESET ? STYLE_RESET : undefined);
     // 新开的会话没有前面几轮；改回平常那一句发过以后记成它，下一轮不再发
-    this.lastStyle.set(sessionId, now ?? (threadId ? last : undefined));
+    if (record) this.lastStyle.set(sessionId, now ?? (threadId ? last : undefined));
     return now;
   }
 
@@ -1112,7 +1123,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
    * 项目记忆那一层（监督审 V11）：没有记忆时不给（提示词逐字节和原来一样）；读不到给一句；
    * 续用会话：和上次发的一样不给，变了重发写「以这次列的为准」，上次发过、现在没有了发一句「都不在了」。
    */
-  private memoryLayerOf(session: MainSessionRecord, threadId: string | undefined): string | undefined {
+  private memoryLayerOf(session: MainSessionRecord, threadId: string | undefined, record: boolean): string | undefined {
     const memory = this.memoryFor(session);
     if (!memory) return undefined;
     const items = memory.layerItems(session.workspaceId);
@@ -1123,7 +1134,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     }
     const layer = items === 'unavailable' ? MEMORY_LAYER_UNREADABLE : memoryLayer(items);
     const last = this.lastMemory.has(session.sessionId) ? this.lastMemory.get(session.sessionId) : threadId ? this.memorySentBefore(threadId) : undefined;
-    this.lastMemory.set(session.sessionId, layer);
+    if (record) this.lastMemory.set(session.sessionId, layer);
     if (!threadId) return layer || undefined;
     if (last === layer) return undefined;
     if (!layer) return last ? MEMORY_LAYER_CLEARED : undefined;
@@ -1145,11 +1156,14 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
   private board(workspaceId: string): string[] {
     return this.store.tasks
       .listTasksOfWorkspace(workspaceId, 10)
-      .map(({ task, subtaskStatus }: { task: TaskRecord; subtaskStatus: string }) => `- #${taskRef(task.id)} ${task.title}（${subtaskStatus}）`);
+      .map(({ task, subtaskStatus }: { task: TaskRecord; subtaskStatus: string }) => `- #${taskRef(task.id)} ${titleForModel(this.store, task)}（${subtaskStatus}）`);
   }
 
-  /** 新开原生会话时的上下文：最新摘要、最近的消息（不含这次的）、FTS5 检索到的这个会话的历史片段。 */
-  private freshContext(sessionId: string, wake: WakeRecord) {
+  /**
+   * 新开原生会话时的上下文：最新摘要、最近的消息（不含这次的）、FTS5 检索到的这个会话的历史片段。
+   * 交接那一轮的回复：不是他亲口说话的轮次不带（ownWords、carried 见 bodyForModel）。
+   */
+  private freshContext(sessionId: string, wake: WakeRecord, ownWords: boolean, carried: readonly string[]) {
     const { coordinator, messages } = this.store;
     const recent = coordinator.recentMessages(sessionId, this.limits.contextMessages + 1);
     const shown = (wake.trigger === 'user_message' ? recent.slice(0, -1) : recent).slice(-this.limits.contextMessages);
@@ -1160,9 +1174,9 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
             .search(wake.summary.slice(0, 50), 20)
             .filter((m) => m.sessionId === sessionId && !shownIds.has(m.id))
             .slice(0, this.limits.historySnippets)
-            .map((m) => m.body)
+            .map((m) => bodyForModel(this.store, m, ownWords, carried))
         : [];
-    return { summary: coordinator.latestSummary(sessionId)?.body ?? null, messages: shown.map((m) => ({ role: m.role, body: m.body })), history };
+    return { summary: coordinator.latestSummary(sessionId)?.body ?? null, messages: shown.map((m) => ({ role: m.role, body: bodyForModel(this.store, m, ownWords, carried) })), history };
   }
 
   /** 代批回合结束了还没决定的那条审批：交回给你（不等超时）。 */
@@ -1229,8 +1243,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const found = this.wakeOfRun(runId);
     if (!found || found.wake.runId !== runId || found.wake.trigger !== 'user_message' || found.wake.messageId === null) return undefined;
     const message = this.store.messages.get(found.wake.messageId);
-    if (!message || message.role !== 'user' || message.speaker !== null || message.source !== null || message.taskId !== null) return undefined;
-    return message.channel === null || this.store.channels.conversationOfMainSession(found.session.sessionId)?.kind === 'dm' ? message : undefined;
+    return isOwnWords(this.store, found.session.sessionId, message) ? message : undefined;
   }
 
   /**
