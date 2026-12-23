@@ -17,7 +17,8 @@ export const ParentToService = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('shutdown') }),
   /** 桌面状态（powerMonitor）：只在变化时发送；审批升级据此判断用户是否在电脑前。 */
-  z.object({ type: z.literal('presence'), locked: z.boolean(), idle: z.boolean() }),
+  /** busy：前台有全屏程序（只有 Windows 的桌宠全屏观察报；P5 第四片）。 */
+  z.object({ type: z.literal('presence'), locked: z.boolean(), idle: z.boolean(), busy: z.boolean().optional() }),
 ]);
 export type ParentToService = z.infer<typeof ParentToService>;
 

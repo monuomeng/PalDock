@@ -6,12 +6,13 @@ import { newId } from './writes.js';
 
 const DEFAULT_MORNING_AT = '08:30';
 
-const COLS = `id, kind, status, held_by AS heldBy, session_id AS sessionId, base, snapshot, changes, created_at AS createdAt, updated_at AS updatedAt, shown_at AS shownAt`;
+const COLS = `id, kind, status, held_by AS heldBy, session_id AS sessionId, base, snapshot, changes, created_at AS createdAt, updated_at AS updatedAt, shown_at AS shownAt, quiet`;
+const SETTINGS = `style, proactivity, morning_at AS morningAt, daily_cap AS dailyCap, updated_at AS updatedAt`;
 const AWAY_COLS = `id, started_at AS startedAt, ended_at AS endedAt, snapshot`;
 const FOCUS_COLS = `id, at, ended_at AS endedAt, snapshot`;
 
 const SQL = {
-  insert: `INSERT INTO briefs (id, kind, status, held_by, session_id, base, snapshot, changes, created_at, updated_at, shown_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${COLS}`,
+  insert: `INSERT INTO briefs (id, kind, status, held_by, session_id, base, snapshot, changes, created_at, updated_at, shown_at, quiet) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${COLS}`,
   key: `INSERT INTO brief_keys (key, brief_id) VALUES (?, ?) ON CONFLICT (key) DO NOTHING`,
   byKey: `SELECT ${COLS} FROM briefs WHERE id = (SELECT brief_id FROM brief_keys WHERE key = ?)`,
   get: `SELECT ${COLS} FROM briefs WHERE id = ?`,
@@ -21,7 +22,7 @@ const SQL = {
   held: `SELECT ${COLS} FROM briefs WHERE status = 'held' ORDER BY created_at, rowid`,
   merge: `
     UPDATE briefs SET base = ?2, snapshot = ?3, changes = ?4, updated_at = ?5,
-           status = coalesce(?6, status), session_id = CASE WHEN ?7 THEN ?8 ELSE session_id END, kind = coalesce(?9, kind),
+           status = coalesce(?6, status), session_id = CASE WHEN ?7 THEN ?8 ELSE session_id END, kind = coalesce(?9, kind), quiet = CASE WHEN ?10 THEN ?11 ELSE quiet END,
            shown_at = CASE WHEN coalesce(?6, status) = 'shown' THEN coalesce(shown_at, ?5) ELSE shown_at END,
            held_by = CASE WHEN coalesce(?6, status) = 'shown' THEN NULL ELSE held_by END
      WHERE id = ?1 RETURNING ${COLS}`,
@@ -42,11 +43,15 @@ const SQL = {
       UNION ALL SELECT * FROM (SELECT started_at AS at, snapshot FROM away_periods ORDER BY started_at DESC LIMIT 1)
       UNION ALL SELECT * FROM (SELECT at, snapshot FROM focus_snapshots ORDER BY at DESC LIMIT 1)
     ) ORDER BY at DESC LIMIT 1`,
-  settings: `SELECT morning_at AS morningAt, updated_at AS updatedAt FROM assistant_settings WHERE id = 1`,
+  settings: `SELECT ${SETTINGS} FROM assistant_settings WHERE id = 1`,
   saveSettings: `
-    INSERT INTO assistant_settings (id, morning_at, updated_at) VALUES (1, ?, ?)
-    ON CONFLICT (id) DO UPDATE SET morning_at = excluded.morning_at, updated_at = excluded.updated_at
-    RETURNING morning_at AS morningAt, updated_at AS updatedAt`,
+    INSERT INTO assistant_settings (id, style, proactivity, morning_at, daily_cap, updated_at) VALUES (1, ?, ?, ?, ?, ?)
+    ON CONFLICT (id) DO UPDATE SET style = excluded.style, proactivity = excluded.proactivity, morning_at = excluded.morning_at,
+      daily_cap = excluded.daily_cap, updated_at = excluded.updated_at
+    RETURNING ${SETTINGS}`,
+  // 走 briefs_created 按时间扫当天的（一天没几份）
+  notifiedSince: `SELECT count(*) AS n FROM briefs WHERE created_at >= ?1 AND status = 'shown' AND quiet IS NULL AND shown_at >= ?1`,
+  cappedBetween: `SELECT count(*) AS n FROM briefs WHERE created_at >= ? AND created_at < ? AND quiet = 'cap'`,
   // 还压着的简报、还没结束的离开和免打扰是现状，不是历史：不清（监督审 5b877b5 N2）
   pruneBriefs: `DELETE FROM briefs WHERE created_at < ? AND status = 'shown'`,
   pruneAway: `DELETE FROM away_periods WHERE started_at < ? AND ended_at IS NOT NULL`,
@@ -105,6 +110,7 @@ export class BriefRepository implements BriefStorePort {
         now,
         now,
         input.status === 'shown' ? now : null,
+        input.status === 'shown' ? (input.quiet ?? null) : null,
       )!;
       this.db.run(SQL.key, key, row.id);
       return this.changed(toBrief(row));
@@ -124,6 +130,8 @@ export class BriefRepository implements BriefStorePort {
         patch.sessionId !== undefined ? 1 : 0,
         patch.sessionId ?? null,
         patch.kind ?? null,
+        patch.quiet !== undefined ? 1 : 0,
+        patch.quiet ?? null,
       );
       if (!row) throw new Error(`brief ${id} not found`);
       if (key !== null) this.db.run(SQL.key, key, id);
@@ -181,11 +189,20 @@ export class BriefRepository implements BriefStorePort {
   }
 
   settings(): AssistantSettingsRecord {
-    return this.db.get<AssistantSettingsRecord>(SQL.settings) ?? { morningAt: DEFAULT_MORNING_AT, updatedAt: null };
+    return this.db.get<AssistantSettingsRecord>(SQL.settings) ?? { style: 'plain', proactivity: 'mid', morningAt: DEFAULT_MORNING_AT, dailyCap: null, updatedAt: null };
   }
 
-  saveSettings(patch: Partial<Pick<AssistantSettingsRecord, 'morningAt'>>): AssistantSettingsRecord {
-    return this.db.get<AssistantSettingsRecord>(SQL.saveSettings, patch.morningAt ?? this.settings().morningAt, this.clock.iso())!;
+  saveSettings(patch: Partial<Omit<AssistantSettingsRecord, 'updatedAt'>>): AssistantSettingsRecord {
+    const next = { ...this.settings(), ...patch };
+    return this.db.get<AssistantSettingsRecord>(SQL.saveSettings, next.style, next.proactivity, next.morningAt, next.dailyCap, this.clock.iso())!;
+  }
+
+  notifiedSince(since: string): number {
+    return this.db.get<{ n: number }>(SQL.notifiedSince, since)!.n;
+  }
+
+  cappedBetween(from: string, to: string): number {
+    return this.db.get<{ n: number }>(SQL.cappedBetween, from, to)!.n;
   }
 
   prune(before: string): number {

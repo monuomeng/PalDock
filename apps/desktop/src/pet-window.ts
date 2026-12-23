@@ -17,6 +17,8 @@ export interface PetActions {
   clickThroughChanged(): void;
   /** 页面崩得太频繁、已经把桌宠关掉了：告诉你一声。 */
   crashedOff(): void;
+  /** 前台全屏变了（只在全屏观察开着时报；观察停了按不全屏报）。 */
+  fullscreenChanged?(on: boolean): void;
 }
 
 /** 全屏时变淡到这个不透明度（P4-22）。 */
@@ -99,6 +101,13 @@ export class PetWindow {
     return { ...this.actions.view(), clickThrough: this.clickThrough, fullscreen: this.fullscreen };
   }
 
+  /** 全屏变了：告诉主进程（转给服务算「忙」，P5 第四片）。 */
+  private setFullscreen(on: boolean): void {
+    if (on === this.fullscreen) return;
+    this.fullscreen = on;
+    this.actions.fullscreenChanged?.(on);
+  }
+
   /** 鼠标穿透（P4-22）：悬停按钮、右键菜单、托盘都走这里；重启后恢复成关。 */
   setClickThrough(on: boolean): void {
     this.clickThrough = on;
@@ -117,7 +126,7 @@ export class PetWindow {
     if (pet.fullscreen !== 'none' && !this.actions.view().locked) this.watch.start();
     else {
       this.watch.stop();
-      this.fullscreen = false;
+      this.setFullscreen(false);
     }
     const hide = this.fullscreen && pet.fullscreen === 'hide';
     this.window.setOpacity(this.fullscreen && pet.fullscreen === 'fade' ? Math.min(pet.opacity, FULLSCREEN_OPACITY) : pet.opacity);
@@ -135,7 +144,7 @@ export class PetWindow {
       next = coversDisplay({ ...fg, rect }, screen.getDisplayMatching(this.window.getBounds()).bounds);
     }
     if (next === this.fullscreen) return;
-    this.fullscreen = next;
+    this.setFullscreen(next);
     if (next) this.halt();
     this.style(this.actions.settings());
     this.send('paldock:pet:settings', this.view());
@@ -221,7 +230,7 @@ export class PetWindow {
     this.halt();
     this.track(false);
     this.watch.stop();
-    this.fullscreen = false;
+    this.setFullscreen(false);
     if (this.window && !this.window.isDestroyed()) this.window.destroy();
     this.window = undefined;
   }
@@ -271,7 +280,7 @@ export class PetWindow {
       this.halt();
       this.track(false);
       this.watch.stop();
-      this.fullscreen = false;
+      this.setFullscreen(false);
       if (this.window === window) this.window = undefined;
       window.destroy();
       if (rebuild) return this.apply();

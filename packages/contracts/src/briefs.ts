@@ -28,12 +28,18 @@ export interface BriefRecord {
   createdAt: string;
   updatedAt: string;
   shownAt: string | null;
+  /** 出了但没弹通知：empty 什么都没有的当天那一份，cap 过了当天上限。 */
+  quiet: BriefQuiet | null;
 }
+
+export type BriefQuiet = 'empty' | 'cap';
 
 export interface NewBrief {
   kind: BriefKindValue;
   status: BriefStatus;
   heldBy: BriefHeldBy | null;
+  /** 出了但不弹通知的为什么（压着的为空）。 */
+  quiet?: BriefQuiet | null;
   sessionId: string | null;
   base: unknown;
   snapshot: unknown;
@@ -48,6 +54,8 @@ export interface BriefMergePatch {
   status?: BriefStatus;
   sessionId?: string | null;
   kind?: BriefKindValue;
+  /** 放出来时定的：不弹通知的为什么。 */
+  quiet?: BriefQuiet | null;
 }
 
 export interface AwayPeriodRecord {
@@ -64,9 +72,20 @@ export interface FocusSnapshotRecord {
   snapshot: unknown;
 }
 
+export const ASSISTANT_STYLES = ['plain', 'brief', 'warm'] as const;
+export type AssistantStyle = (typeof ASSISTANT_STYLES)[number];
+export const PROACTIVITY_LEVELS = ['low', 'mid', 'high'] as const;
+export type ProactivityLevel = (typeof PROACTIVITY_LEVELS)[number];
+
 export interface AssistantSettingsRecord {
+  /** 风格（包 4 起用）。 */
+  style: AssistantStyle;
+  /** 主动程度：只进宿主的调度（简报时机、上限、忙时间隔），不进提示词、不改免打扰和审批。 */
+  proactivity: ProactivityLevel;
   /** 早上那一份的时刻 HH:MM。 */
   morningAt: string;
+  /** 每日主动消息上限；空 = 按主动程度。 */
+  dailyCap: number | null;
   updatedAt: string | null;
 }
 
@@ -103,7 +122,11 @@ export interface BriefStorePort {
   latestSnapshot(): { at: string; snapshot: unknown } | undefined;
 
   settings(): AssistantSettingsRecord;
-  saveSettings(patch: Partial<Pick<AssistantSettingsRecord, 'morningAt'>>): AssistantSettingsRecord;
+  saveSettings(patch: Partial<Omit<AssistantSettingsRecord, 'updatedAt'>>): AssistantSettingsRecord;
+  /** since 以后弹过通知的简报几份（每日上限）。 */
+  notifiedSince(since: string): number;
+  /** [from, to) 之间过了上限没弹的简报几份。 */
+  cappedBetween(from: string, to: string): number;
 
   /** 删掉 before 以前出过的简报（连键）、结束了的离开记录和免打扰快照，返回删了几行；压着的、还开着的不删。 */
   prune(before: string): number;

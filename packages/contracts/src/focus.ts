@@ -79,6 +79,18 @@ export interface FocusStorePort {
   resolveMatching(prefixes: readonly string[]): void;
   /** 这几条已经在摘要里告诉过你了：清掉 held（P5-04 K1：只清告诉过的，别的照旧压着）。 */
   release(matterKeys: readonly string[]): void;
+  /** 普通消息被压着（忙时攒着、过了当天上限；P5 第四片）：只记 held_by，不动 held（免打扰的摘要不收它们）。 */
+  holdOrdinary(matterKey: string, by: 'busy' | 'cap'): void;
+  /** 忙时攒着、还没了结的（先来的在前）。 */
+  heldBusy(): DeliveryRecord[];
+  /** 攒着的放了：清掉 held_by。 */
+  releaseOrdinary(matterKeys: readonly string[]): void;
+  /** 这一件作为普通消息主动弹出了（记时刻，每日上限数它）。 */
+  markOrdinary(matterKey: string): void;
+  /** since 以后作为普通消息弹出的几件。 */
+  ordinarySince(since: string): number;
+  /** [from, to) 之间记下、过了上限没弹的几件。 */
+  cappedBetween(from: string, to: string): number;
 }
 
 /** 给桌面和渠道看的免打扰状态。lastSummary：上一次免打扰结束时的摘要（服务重启后为 null）。 */

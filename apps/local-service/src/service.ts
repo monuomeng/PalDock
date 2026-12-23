@@ -447,6 +447,7 @@ export class LocalService {
         toWatchPhone: (build, subject) => service.channels.toWatchPhone(build, subject),
         pruneCandidates: () => service.preferences.pruneCandidates(),
         focusChanged: () => void service.briefs?.focusChanged(),
+        busy: () => service.busy,
       });
       // 每日简报和回到电脑时的那一份（P5 第四片）：宿主拼，只在桌面，不叫模型
       service.briefs = new BriefService({
@@ -456,6 +457,9 @@ export class LocalService {
         log,
         presence: () => service.channels.currentPresence(),
         holdsResult: (workspaceId) => service.delivery.holdsResult(workspaceId),
+        busy: () => service.busy,
+        capReached: () => service.delivery.capReached(),
+        cappedBetween: (from, to) => service.delivery.cappedBetween(from, to),
         health: async (workspaceId) => (await service.inspection.health(workspaceId)).health,
         head: async (rootPath) => (await service.steward.headCommit(rootPath))?.sha ?? null,
         commitsBetween: (rootPath, from, to) => service.steward.commitsBetween(rootPath, from, to),
@@ -685,8 +689,12 @@ export class LocalService {
     onJobs?.(running);
   }
 
-  /** 桌面状态由 Electron 主进程经控制通道送来。 */
-  setPresence(presence: { locked: boolean; idle: boolean }): void {
+  /** 前台有全屏程序（Windows 的桌宠全屏观察报上来的；macOS 不报）：普通消息攒着（P5 第四片）。 */
+  private busy = false;
+
+  /** 桌面状态由 Electron 主进程经控制通道送来；busy 是前台全屏（只有 Windows 报）。 */
+  setPresence({ busy = false, ...presence }: { locked: boolean; idle: boolean; busy?: boolean }): void {
+    this.busy = busy;
     this.channels.setPresence({ uiRunning: true, ...presence });
     void this.briefs?.presenceChanged({ uiRunning: true, ...presence });
   }

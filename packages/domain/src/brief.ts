@@ -1,3 +1,4 @@
+import type { AssistantSettingsRecord, ProactivityLevel } from '@paldock/contracts';
 import type { Health } from './inspection.js';
 import { atLocal, localDate } from './todo-time.js';
 
@@ -61,6 +62,8 @@ export interface ProjectChanges {
 export interface BriefChanges {
   /** 库里一份底都没有的第一份：变化从下一份开始列（监督审 5b877b5 N2）。 */
   first?: true;
+  /** 当天第一份带上：昨天过了上限、没主动告诉你的几条。 */
+  capped?: number;
   projects: ProjectChanges[];
   closed: string[];
   confirm: string[];
@@ -129,15 +132,28 @@ const projectQuiet = (c: ProjectChanges) =>
   !c.succeeded.length && !c.failed.length && !c.blocked.length && !c.unblocked.length && !c.cards.length && !c.health && !c.head && !Object.keys(c.hits).length;
 
 /** 什么都没变（回到电脑时这样就什么都不出）。 */
-export const changesEmpty = (c: BriefChanges): boolean => !c.first && !c.projects.length && !c.closed.length && !c.confirm.length && !c.missed.length;
+export const changesEmpty = (c: BriefChanges): boolean => !c.first && !c.capped && !c.projects.length && !c.closed.length && !c.confirm.length && !c.missed.length;
 
 /** 两份简报并在一起时用更早的那份做底。 */
 export const olderOf = (a: Snapshot, b: Snapshot): Snapshot => (a.at <= b.at ? a : b);
 
 // ---- 时机 ----
 
-/** 离开不到这么久，回来时不出。 */
-export const AWAY_MIN_MS = 30 * 60_000;
+/**
+ * 主动程度（P5-09）：只进宿主的调度。低：只有当天那一份；高：离开 15 分钟就算。
+ * cap：每日主动消息上限的缺省（设置里填了上限就按填的）；busyMs：忙的时候多久合成一条。
+ */
+export const PROACTIVITY: Record<ProactivityLevel, { returns: boolean; awayMinMs: number; cap: number; busyMs: number }> = {
+  low: { returns: false, awayMinMs: 30 * 60_000, cap: 4, busyMs: 60 * 60_000 },
+  mid: { returns: true, awayMinMs: 30 * 60_000, cap: 8, busyMs: 30 * 60_000 },
+  high: { returns: true, awayMinMs: 15 * 60_000, cap: 12, busyMs: 15 * 60_000 },
+};
+
+export const dailyCap = (s: Pick<AssistantSettingsRecord, 'proactivity' | 'dailyCap'>): number => s.dailyCap ?? PROACTIVITY[s.proactivity].cap;
+
+/** 本机这一天的零点（每日上限按它清零；夏令时切换那天也是本机日期的零点）。 */
+export const startOfLocalDay = (now: Date): Date => atLocal(now.getFullYear(), now.getMonth(), now.getDate());
+
 /** 和上一份隔不到这么久，并进上一份（改那一份，不再弹）。 */
 export const MERGE_MS = 10 * 60_000;
 /** 简报、离开记录、免打扰开始时的快照只留这么多天（和日志一样）。 */
@@ -177,11 +193,17 @@ export const BRIEF_HIT_WORD: Record<string, string> = { new_issue: '新 issue', 
  * 一行只有计数（桌面通知的正文、投递记录的标题）：变了的在前，再是此刻等你的和今天先做几条。
  * 不带任何标题、仓库里的字。
  */
+/** 此刻等你的件数：等你批 / 等你定的卡片、卡住的步骤、等你确认的待办。 */
+const waitingCount = (now: Snapshot) => Object.values(now.projects).reduce((n, p) => n + p.cards.length + p.blocked.length, 0) + now.personal.confirm.length;
+
+/** 什么都没有：没变化、没等你的、今天没排待办、也不是第一份（这样的当天那一份照记下，不弹通知，不算进上限）。 */
+export const briefHasNothing = (changes: BriefChanges, now: Snapshot): boolean => changesEmpty(changes) && waitingCount(now) === 0 && now.personal.today.length === 0;
+
 export function briefCountsLine(changes: BriefChanges, now: Snapshot): string {
   const sum = (pick: (p: ProjectChanges) => number) => changes.projects.reduce((n, p) => n + pick(p), 0);
   const hitCount = new Map<string, number>();
   for (const p of changes.projects) for (const [kind, ids] of Object.entries(p.hits)) hitCount.set(kind, (hitCount.get(kind) ?? 0) + (ids?.length ?? 0));
-  const waiting = Object.values(now.projects).reduce((n, p) => n + p.cards.length + p.blocked.length, 0) + now.personal.confirm.length;
+  const waiting = waitingCount(now);
   const parts = [
     sum((p) => p.succeeded.length) && `完成了 ${sum((p) => p.succeeded.length)} 个任务`,
     sum((p) => p.failed.length) && `${sum((p) => p.failed.length)} 个任务没做成`,
@@ -194,6 +216,7 @@ export function briefCountsLine(changes: BriefChanges, now: Snapshot): string {
     waiting && `${waiting} 件等你`,
     now.personal.today.length && `今天先做 ${now.personal.today.length} 条`,
   ].filter((x): x is string => typeof x === 'string');
+  if (changes.capped) parts.push(`昨天还有 ${changes.capped} 条没主动告诉你，在对话和页面里`);
   if (changes.first) return `这是第一份简报，变化从下一份开始列${parts.length ? `；${parts.join('，')}` : ''}。`;
   return parts.length ? `${parts.join('，')}。` : '没有新的变化，今天也没有排着的待办。';
 }

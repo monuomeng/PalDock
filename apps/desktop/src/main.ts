@@ -11,7 +11,7 @@ import { defaultDataRoot, installDirOf, rejectDataRoot } from './data-root.js';
 import { jobQuitDialog, LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWindowClose, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
 import { interruptLink, notificationOf, shouldNotify, type InterruptEvent } from './notifications.js';
 import { startPowerDiagnostics } from './power-diagnostics.js';
-import { watchPresence } from './presence.js';
+import { watchPresence, type Presence } from './presence.js';
 import { ServiceHost, type HostStatus } from './service-host.js';
 import { PetWindow } from './pet-window.js';
 import { lockDown, secureWebPreferences } from './secure-window.js';
@@ -96,6 +96,10 @@ function petView(): Omit<PetView, 'clickThrough' | 'fullscreen'> {
 
 /** 现在是否锁屏；变了就推给桌宠（锁屏时气泡整个不露正文）。 */
 let locked = false;
+/** 最近一次的锁屏、空闲（全屏变了时连同它一起报给服务）。 */
+let presence: Presence | undefined;
+/** 前台全屏（只在 Windows 上算忙）。 */
+let busy = false;
 
 /** 在跑的长任务数（AU-14，服务告诉的）：退出前问你；设置开着时不让电脑自动睡眠。 */
 let runningJobs = 0;
@@ -469,6 +473,11 @@ function startSurfaces(): void {
     view: petView,
     clickThroughChanged: () => tray?.rebuildMenu(),
     crashedOff: petCrashedOff,
+    // 前台全屏算「忙」：只在 Windows 上算（macOS 上永远不忙，P5 第四片）
+    fullscreenChanged: (on) => {
+      busy = on && process.platform === 'win32';
+      if (presence) host?.setPresence({ ...presence, busy });
+    },
   });
   pet.apply();
   // 被别的程序占了就算了，设置页照样写着；用托盘和主窗口也能做同样的事
@@ -495,13 +504,14 @@ async function boot(): Promise<void> {
   if (!startsHidden(process.argv, settings.lifecycle)) createWindow();
   host = new ServiceHost(dataRoot, (status) => void onHostStatus(status).catch(() => {}), onJobs);
   host.start();
-  watchPresence(powerMonitor, P2_DEFAULTS.idleThresholdSeconds, (presence) => {
+  watchPresence(powerMonitor, P2_DEFAULTS.idleThresholdSeconds, (next) => {
     // 先让桌宠收起正文，再让服务按新状态投递（锁屏后的打断不会赶在桌宠知道锁屏之前）
-    if (presence.locked !== locked) {
-      locked = presence.locked;
+    if (next.locked !== locked) {
+      locked = next.locked;
       pet?.apply();
     }
-    host?.setPresence(presence);
+    presence = next;
+    host?.setPresence({ ...next, busy });
   });
 
   // 退出（托盘菜单、随界面退出模式下关窗口、系统关机）：先让服务收尾再退出

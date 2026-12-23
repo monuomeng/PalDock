@@ -3,6 +3,8 @@ import type { PowerMonitor } from 'electron';
 export interface Presence {
   locked: boolean;
   idle: boolean;
+  /** 前台全屏（只有 Windows 报，P5 第四片）；watchPresence 自己不报。 */
+  busy?: boolean;
 }
 
 type PresenceSource = Pick<PowerMonitor, 'on' | 'getSystemIdleState'>;

@@ -1,9 +1,9 @@
 import type { BriefKindValue, BriefRecord, EphemeralEvent, PersistentEvent, StorePort } from '@paldock/contracts';
 import {
-  AWAY_MIN_MS,
   BRIEF_HIT_WORD,
   BRIEF_KEEP_DAYS,
   BRIEF_TITLE,
+  briefHasNothing,
   briefCountsLine,
   changesEmpty,
   compareSnapshots,
@@ -14,6 +14,8 @@ import {
   morningKey,
   morningReached,
   olderOf,
+  PROACTIVITY,
+  startOfLocalDay,
   RETURN_KEY,
   taskRef,
   type BriefChanges,
@@ -43,6 +45,12 @@ export interface BriefDeps {
   presence(): DesktopPresence;
   /** 结果类的事此刻会不会被免打扰压住（DeliveryService.holdsResult）。 */
   holdsResult(workspaceId: string): boolean;
+  /** 前台有全屏程序（只有 Windows 报，macOS 永远不忙）。缺省不忙。 */
+  busy?: () => boolean;
+  /** 今天主动弹的普通消息到上限了没有（DeliveryService.capReached）。缺省没到。 */
+  capReached?: () => boolean;
+  /** [from, to) 之间过了上限没弹的普通消息（投递那边的，简报自己的另数）。 */
+  cappedBetween?: (from: string, to: string) => number;
   /** 项目健康（InspectionService.health）。 */
   health(workspaceId: string): Promise<Health | null>;
   /** 最新提交（StewardService.headCommit）。 */
@@ -134,15 +142,15 @@ export class BriefService {
     await this.release();
   }
 
-  /** 压着的（免打扰已经不管了、人也在）合成一份出：底取最早的，和此刻比。 */
+  /** 压着的（免打扰已经不管了、人也在、不忙或者忙着也攒够了一个间隔）合成一份出：底取最早的，和此刻比。 */
   private async release(): Promise<void> {
     const personal = this.personalId();
     const held = this.store.briefs.held();
-    if (!personal || !held.length || this.deps.holdsResult(personal)) return;
+    if (!personal || !held.length || this.holdReason(personal, held) !== null) return;
     const base = held.map((b) => asSnapshot(b.base)).reduce(olderOf);
     const after = await this.snapshot(true, base.at);
     this.store.briefs.absorb(held[0]!.id, held.map((b) => b.id));
-    this.show(this.mergeInto(held[0]!, null, base, after, 'shown'));
+    this.show(this.mergeInto(held[0]!, null, base, after, null, 'shown'));
   }
 
   /** 免打扰可能开始或结束了（DeliveryService 设了、关了、到点了）。 */
@@ -168,8 +176,8 @@ export class BriefService {
     if (!away) return;
     const now = this.now();
     this.store.briefs.endAway(away.id, now.toISOString());
-    // 离开不到 30 分钟（锁屏又解锁、空闲来回跳也落在这里）：不比，不留
-    if (now.getTime() - Date.parse(away.startedAt) < AWAY_MIN_MS) return this.store.briefs.removeAway(away.id);
+    // 离开不够久（中低档 30 分钟、高档 15 分钟；锁屏又解锁、空闲来回跳也落在这里）：不比，不留
+    if (now.getTime() - Date.parse(away.startedAt) < this.level().awayMinMs) return this.store.briefs.removeAway(away.id);
     const base = asSnapshot(away.snapshot);
     const after = await this.snapshot(true, base.at);
     const changes = await this.compare(base, after);
@@ -188,6 +196,8 @@ export class BriefService {
     const base = last ? asSnapshot(last) : after;
     const changes = await this.compare(base, after);
     if (!last) changes.first = true;
+    const capped = this.cappedYesterday(now);
+    if (capped) changes.capped = capped;
     this.deliver('morning', key, base, after, changes);
   }
 
@@ -222,42 +232,77 @@ export class BriefService {
     const personal = this.personalId();
     if (!personal || this.store.briefs.byKey(key)) return;
     const held = this.store.briefs.held();
-    const heldBy = this.deps.holdsResult(personal) ? 'focus' : isPresent(this.deps.presence()) ? null : 'away';
+    // 主动程度「低」：只有当天那一份；回到电脑、免打扰结束不单出（压着的照样跟着放）
+    if (kind !== 'morning' && !held.length && !this.level().returns) return;
+    const heldBy = this.holdReason(personal, held);
     if (heldBy) {
       if (!held.length) return this.deps.publish(this.store.briefs.add(key, { kind, status: 'held', heldBy, sessionId: null, base, snapshot: after, changes }).events);
-      return void this.mergeInto(held[0]!, key, base, after);
+      return void this.mergeInto(held[0]!, key, base, after, changes);
     }
     // 压着的并成一份放出来
     if (held.length) {
       this.store.briefs.absorb(held[0]!.id, held.map((b) => b.id));
-      return this.show(this.mergeInto(held[0]!, key, base, after, 'shown'));
+      return this.show(this.mergeInto(held[0]!, key, base, after, changes, 'shown'));
     }
     const last = this.store.briefs.latest();
-    if (last?.status === 'shown' && this.now().getTime() - Date.parse(last.shownAt ?? last.createdAt) < MERGE_MS) return void this.mergeInto(last, key, base, after);
+    if (last?.status === 'shown' && this.now().getTime() - Date.parse(last.shownAt ?? last.createdAt) < MERGE_MS) return void this.mergeInto(last, key, base, after, changes);
     const sessionId = landingSession(this.store, personal, this.deps.publish).sessionId;
-    const change = this.store.briefs.add(key, { kind, status: 'shown', heldBy: null, sessionId, base, snapshot: after, changes });
+    const change = this.store.briefs.add(key, { kind, status: 'shown', heldBy: null, quiet: this.quietOf(changes, after), sessionId, base, snapshot: after, changes });
     this.deps.publish(change.events);
     this.show(change.record);
+  }
+
+  /**
+   * 这一份此刻要不要压着：免打扰管着、人不在电脑前、忙（前台全屏）。忙着的已经压了一个间隔（按主动程度）就放，
+   * 合成一份出（「忙」只攒普通消息，攒够一个间隔照样告诉你一次）。
+   */
+  private holdReason(personal: string, held: readonly BriefRecord[]): 'focus' | 'away' | 'busy' | null {
+    if (this.deps.holdsResult(personal)) return 'focus';
+    if (!isPresent(this.deps.presence())) return 'away';
+    if (!this.deps.busy?.()) return null;
+    const since = held.length ? Date.parse(held[0]!.createdAt) : this.now().getTime();
+    return this.now().getTime() - since >= this.level().busyMs ? null : 'busy';
+  }
+
+  /** 出了不弹的为什么：什么都没有的当天那一份不弹、不算上限（监督审 5b877b5 S1）；过了当天上限不弹。 */
+  private quietOf(changes: BriefChanges, after: Snapshot): 'empty' | 'cap' | null {
+    if (briefHasNothing(changes, after)) return 'empty';
+    return this.deps.capReached?.() ? 'cap' : null;
+  }
+
+  /** 昨天过了上限没主动告诉你的（投递那边的和简报的）：当天那一份末尾说一句。 */
+  private cappedYesterday(now: Date): number {
+    const today = startOfLocalDay(now);
+    const yesterday = startOfLocalDay(new Date(today.getTime() - 12 * 3_600_000)).toISOString();
+    return this.store.briefs.cappedBetween(yesterday, today.toISOString()) + (this.deps.cappedBetween?.(yesterday, today.toISOString()) ?? 0);
+  }
+
+  private level() {
+    return PROACTIVITY[this.store.briefs.settings().proactivity];
   }
 
   /**
    * 并进 into：底取两份里更早的，变化按新的底重算（提交数沿用算过的；底还是第一份那个时，照旧算第一份）。
    * 并进来的是当天那一份的键，这一份就按当天那一份算（标题「今天的简报」，监督审 5b877b5 N3）。key 为空：只放出来，不记新键。
    */
-  private mergeInto(into: BriefRecord, key: string | null, base: Snapshot, after: Snapshot, status?: 'shown'): BriefRecord {
+  private mergeInto(into: BriefRecord, key: string | null, base: Snapshot, after: Snapshot, incoming: BriefChanges | null, status?: 'shown'): BriefRecord {
     const old = into.changes as BriefChanges;
     const merged = olderOf(asSnapshot(into.base), base);
-    const changes = this.withCommits(compareSnapshots(merged, after), [old]);
+    const changes = this.withCommits(compareSnapshots(merged, after), incoming ? [old, incoming] : [old]);
     if (old.first && merged === into.base) changes.first = true;
+    const capped = Math.max(old.capped ?? 0, incoming?.capped ?? 0);
+    if (capped) changes.capped = capped;
     const sessionId = status === 'shown' && into.sessionId === null ? landingSession(this.store, this.personalId()!, this.deps.publish).sessionId : undefined;
     const kind = key?.startsWith(MORNING_KEY) ? 'morning' : undefined;
-    const change = this.store.briefs.merge(into.id, key, { base: merged, snapshot: after, changes, ...(status ? { status } : {}), ...(sessionId ? { sessionId } : {}), ...(kind ? { kind } : {}) });
+    const quiet = status === 'shown' ? { quiet: this.quietOf(changes, after) } : {};
+    const change = this.store.briefs.merge(into.id, key, { base: merged, snapshot: after, changes, ...(status ? { status } : {}), ...(sessionId ? { sessionId } : {}), ...(kind ? { kind } : {}), ...quiet });
     this.deps.publish(change.events);
     return change.record;
   }
 
-  /** 弹一次桌面通知（正文只有计数）。 */
+  /** 弹一次桌面通知（正文只有计数）；不弹的（什么都没有、过了上限）不弹。 */
   private show(brief: BriefRecord): void {
+    if (brief.quiet) return;
     this.deps.publishEphemeral({
       type: 'delivery.interrupt',
       matterKey: `brief:${brief.id}`,

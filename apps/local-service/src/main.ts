@@ -45,7 +45,7 @@ process.on('unhandledRejection', (reason) => log(`unhandledRejection: ${stack(re
 
 let service: LocalService | undefined;
 // 服务启动完成前收到的桌面状态先记下，启动后补上
-let presence: { locked: boolean; idle: boolean } | undefined;
+let presence: { locked: boolean; idle: boolean; busy?: boolean } | undefined;
 
 // 以 child_process.fork 启动时，父进程没了（被强杀、崩溃）IPC 通道会断开：这时正常收尾并退出，
 // 不留下没人管的服务和执行器子进程（P3-11 实测发现）。utilityProcess 随宿主一起结束，不走这里。
@@ -63,7 +63,7 @@ onParentMessage(async (raw) => {
   const message = parsed.data;
 
   if (message.type === 'presence') {
-    presence = { locked: message.locked, idle: message.idle };
+    presence = { locked: message.locked, idle: message.idle, ...(message.busy !== undefined ? { busy: message.busy } : {}) };
     return service?.setPresence(presence);
   }
   if (message.type === 'shutdown') {

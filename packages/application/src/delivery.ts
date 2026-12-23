@@ -1,6 +1,6 @@
 import type { Card, DeliveryRecord, EphemeralEvent, FocusException, FocusMode, FocusState, FocusView, MatterClass, PersistentEvent, PreferenceRecord, QuietRule, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { activeHold, activeQuietRules, approvalView, effectiveFocus, focusActive, holdSummaryAt, interruptsLeft, lastEndedWindow, MAX_FOCUS_MS, mayInterrupt, quietRuleProblem, quietRulesText, skipEntries, taskRef, type DesktopPresence } from '@paldock/domain';
+import { activeHold, activeQuietRules, approvalView, dailyCap, effectiveFocus, PROACTIVITY, startOfLocalDay, focusActive, holdSummaryAt, interruptsLeft, lastEndedWindow, MAX_FOCUS_MS, mayInterrupt, quietRuleProblem, quietRulesText, skipEntries, taskRef, type DesktopPresence } from '@paldock/domain';
 import { staleUserActions } from './user-actions.js';
 import { awaitsUser, judgingReason } from './requirement-change.js';
 
@@ -40,6 +40,8 @@ export interface DeliveryDeps {
   pruneCandidates?: () => void;
   /** 免打扰可能开始或结束了（设了、你关了、到点、时段放出压住的事）：简报看一眼要不要存快照、出那一份（P5 第四片）。 */
   focusChanged?: () => void;
+  /** 前台有全屏程序（只有 Windows 报，macOS 永远不忙；P5 第四片）。缺省不忙。 */
+  busy?: () => boolean;
 }
 
 export interface FocusInput {
@@ -135,6 +137,7 @@ export class DeliveryService {
       ['release', () => this.releaseDue()],
       ['remind', () => this.remindStale()],
       ['prune', () => this.prune()],
+      ['busy', () => this.releaseBusy()],
       ['announce', () => this.announce()],
     ] as const) {
       try {
@@ -348,6 +351,56 @@ export class DeliveryService {
     return summary.text;
   }
 
+  // ---- 普通消息：忙时攒着、每日上限（P5 第四片，契约 contract-v2.md 第 3 节） ----
+
+  /**
+   * 普通消息（结果类、只打扰桌面的那一档：任务完成、巡检「告诉你」）这一次能不能弹：忙就攒着，过了当天上限就不弹。
+   * 要你决定的、卡住的、「叫你」的、到点提醒、免打扰结束的摘要都不走这里。
+   */
+  private ordinaryGate(): 'busy' | 'cap' | null {
+    if (this.deps.busy?.()) return 'busy';
+    return this.capReached() ? 'cap' : null;
+  }
+
+  /** 今天主动弹的普通消息（投递这边记的、简报弹过通知的）到上限了没有；按本机日期的零点清零。 */
+  capReached(): boolean {
+    const since = startOfLocalDay(this.now()).toISOString();
+    return this.store.focus.ordinarySince(since) + this.store.briefs.notifiedSince(since) >= dailyCap(this.store.briefs.settings());
+  }
+
+  /** [from, to) 之间过了上限没弹的（简报那边的另数）。 */
+  cappedBetween(from: string, to: string): number {
+    return this.store.focus.cappedBetween(from, to);
+  }
+
+  /**
+   * 忙时攒着的：不忙了马上放，还忙着就按主动程度的间隔（低 60、中 30、高 15 分钟）放一次，合成一条「刚才你在忙」。
+   * 放的时候又被免打扰管着的交给免打扰（进结束的摘要）；合成的那一条也算一条普通消息，过了上限就不弹。只打扰桌面。
+   */
+  private releaseBusy(): void {
+    const held = this.store.focus.heldBusy();
+    if (!held.length) return;
+    const now = this.now();
+    if (this.deps.busy?.() && now.getTime() - Date.parse(held[0]!.updatedAt) < PROACTIVITY[this.store.briefs.settings().proactivity].busyMs) return;
+    this.store.focus.releaseOrdinary(held.map((d) => d.matterKey));
+    const free = held.filter((d) => {
+      const ok = mayInterrupt(this.focusFor(d.workspaceId), { class: d.class, workspaceId: d.workspaceId, taskId: d.taskId }, now.getTime()).interrupt;
+      if (!ok) this.store.focus.markHeld(d.matterKey);
+      return ok;
+    });
+    if (!free.length) return;
+    const key = `busy:${held[0]!.updatedAt}`;
+    const body = `刚才你在忙，有 ${free.length} 件事：${free.map((d) => d.title).join('；')}`;
+    this.store.focus.track({ matterKey: key, class: 'result', workspaceId: '', taskId: null, sessionId: null, title: clip(body, 200) });
+    if (this.capReached()) {
+      for (const d of [...free.map((f) => f.matterKey), key]) this.store.focus.holdOrdinary(d, 'cap');
+      return;
+    }
+    this.store.focus.recordInterrupt(key, 'desktop', null);
+    this.store.focus.markOrdinary(key);
+    this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: key, title: '刚才你在忙', body, why: null, sessionId: null, taskId: null, sensitive: this.deps.presence().locked });
+  }
+
   /** 没回的候选到期清掉：一小时最多一次。 */
   private prune(): void {
     const nowMs = this.now().getTime();
@@ -543,7 +596,11 @@ export class DeliveryService {
       this.store.focus.recordInterrupt(m.key, 'channel', decision.why);
       return 'channel';
     }
+    // 「告诉你」那一档是普通消息：忙时攒着，过了当天上限不弹（P5 第四片）
+    const gate = m.tier === 'tell' ? this.ordinaryGate() : null;
+    if (gate) return this.store.focus.holdOrdinary(m.key, gate), 'held';
     this.store.focus.recordInterrupt(m.key, 'desktop', decision.why);
+    if (m.tier === 'tell') this.store.focus.markOrdinary(m.key);
     const title = `${WATCH_HEAD[m.tier]}${m.what}`;
     this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: m.key, title, body: m.body, why: decision.why, sessionId: null, taskId: null, sensitive: presence.locked });
     return 'desktop';
@@ -554,7 +611,11 @@ export class DeliveryService {
     if (record.acknowledgedAt || record.resolvedAt || !interruptsLeft(record.interrupts, false)) return;
     const decision = mayInterrupt(this.focusFor(m.workspaceId), { class: m.class, workspaceId: m.workspaceId, taskId: m.taskId }, this.now().getTime());
     if (!decision.interrupt) return this.store.focus.markHeld(m.key);
+    // 结果类（任务完成）是普通消息：忙时攒着，过了当天上限不弹（P5 第四片）；要你决定的、卡住的照旧
+    const gate = m.class === 'result' ? this.ordinaryGate() : null;
+    if (gate) return this.store.focus.holdOrdinary(m.key, gate);
     this.interrupt(m, decision.why, false);
+    if (m.class === 'result') this.store.focus.markOrdinary(m.key);
   }
 
   /**

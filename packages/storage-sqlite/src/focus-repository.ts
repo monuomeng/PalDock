@@ -141,4 +141,30 @@ export class FocusRepository implements FocusStorePort {
   release(matterKeys: readonly string[]): void {
     if (matterKeys.length) this.db.run(`UPDATE deliveries SET held = 0 WHERE held = 1 AND matter_key IN (SELECT value FROM json_each(?))`, JSON.stringify(matterKeys));
   }
+
+  holdOrdinary(matterKey: string, by: 'busy' | 'cap'): void {
+    this.db.run(`UPDATE deliveries SET held_by = ?, updated_at = ? WHERE matter_key = ? AND interrupts = 0`, by, this.clock.iso(), matterKey);
+  }
+
+  heldBusy(): DeliveryRecord[] {
+    // 走 deliveries_held_by（条件逐字一致）
+    return this.db.all<Row>(`SELECT ${COLS} FROM deliveries WHERE held_by IS NOT NULL AND held_by = 'busy' AND resolved_at IS NULL AND acknowledged_at IS NULL ORDER BY created_at, rowid`).map(toRecord);
+  }
+
+  releaseOrdinary(matterKeys: readonly string[]): void {
+    if (matterKeys.length) this.db.run(`UPDATE deliveries SET held_by = NULL WHERE matter_key IN (SELECT value FROM json_each(?))`, JSON.stringify(matterKeys));
+  }
+
+  markOrdinary(matterKey: string): void {
+    this.db.run(`UPDATE deliveries SET ordinary_at = ?1 WHERE matter_key = ?2`, this.clock.iso(), matterKey);
+  }
+
+  ordinarySince(since: string): number {
+    // 走 deliveries_ordinary（条件逐字一致）
+    return this.db.get<{ n: number }>(`SELECT count(*) AS n FROM deliveries WHERE ordinary_at IS NOT NULL AND ordinary_at >= ?`, since)!.n;
+  }
+
+  cappedBetween(from: string, to: string): number {
+    return this.db.get<{ n: number }>(`SELECT count(*) AS n FROM deliveries WHERE held_by IS NOT NULL AND held_by = 'cap' AND created_at >= ? AND created_at < ?`, from, to)!.n;
+  }
 }
