@@ -3139,7 +3139,11 @@ const jumps = await page.evaluate(async () => {
   const found = [];
   let steps = 0;
   let stalled = 0;
-  while (box.scrollTop > 0 && steps < 2000 && stalled < 3) {
+  // 诊断（偶发超过看门狗的 120 秒）：正常每步等两帧共约 35 毫秒（每帧约 17 毫秒，4 遍 953 步里没有一步超过 400 毫秒）；
+  // 一步等帧超过 400 毫秒（快到 500 毫秒的兜底了）算一次慢帧，累计 60 次就停下按失败记，说是浏览器不出帧。
+  // 60 次 × 最多 500 毫秒 = 30 秒，加上正常的 35 秒左右，还在 120 秒以内，先于看门狗报出来。
+  let slowFrames = 0;
+  while (box.scrollTop > 0 && steps < 2000 && stalled < 3 && slowFrames < 60) {
     const rect = box.getBoundingClientRect();
     // 正看着的那条：跨过视口三分之一高那条线的消息（点在两条消息的空隙里时也找得到）
     const y = rect.top + rect.height / 3;
@@ -3148,7 +3152,9 @@ const jumps = await page.evaluate(async () => {
     const t0 = el.getBoundingClientRect().top;
     const s0 = box.scrollTop;
     box.scrollBy(0, -400);
+    const waited = performance.now();
     await frame();
+    if (performance.now() - waited > 400) slowFrames++;
     const moved = el.getBoundingClientRect().top - t0;
     // 到顶时滚不满 400：按实际滚了多少算（scrollTop 可能被滚动锚定改过，只在滚满时比）
     if (s0 >= 400 && Math.abs(moved - 400) > 40) found.push({ step: steps, moved: Math.round(moved) });
@@ -3157,9 +3163,13 @@ const jumps = await page.evaluate(async () => {
     stalled = moved < 1 ? stalled + 1 : 0;
     steps++;
   }
-  return { steps, found: found.slice(0, 5), count: found.length, stalled: stalled >= 3, top: box.scrollTop === 0 };
+  return { steps, slowFrames, found: found.slice(0, 5), count: found.length, stalled: stalled >= 3, top: box.scrollTop === 0 };
 });
-check('对话从底部往上翻到顶，正看着的内容不乱跳', jumps.count === 0 && !jumps.stalled && jumps.top, JSON.stringify(jumps));
+check(
+  '对话从底部往上翻到顶，正看着的内容不乱跳',
+  jumps.count === 0 && !jumps.stalled && jumps.top && jumps.slowFrames < 60,
+  jumps.slowFrames >= 60 ? `浏览器这段时间不出帧（${jumps.slowFrames} 次慢帧，第 ${jumps.steps} 步停下）` : JSON.stringify(jumps),
+);
 
 // d. 停在对话底部时来了新消息（事件重绘）：仍然跟到底部，新消息看得见
 const follow = await page.evaluate(async () => {
