@@ -1,6 +1,7 @@
 import type { Card, PersistentEvent, PersonalToolArgs, StorePort, TodoAction, TodoBoard, TodoFireRecord, TodoOfProject, TodoOfTask, TodoPatch, TodoRecord, TodoSource, TodoTriggerRecord, WorkspaceRecord } from '@paldock/contracts';
 import { CodedError, OPEN_TODO_STATUSES } from '@paldock/contracts';
 import {
+  advancePassed,
   captureReceipt,
   captureTodo,
   dayText,
@@ -639,6 +640,7 @@ export class TodoService {
     if (first === null && CAPTURE_HEAD.test(text)) return { added: false, receipt: '没认出来，没记。写成「提醒我 + 时间 + 事」或「记一下 + 事」。' };
     if (first === null && command !== null) return { added: false, receipt: '没找到这条待办。要记成新的，前面加「记一下」。' };
     const capture = first === null ? captureTodo(`记一下${text}`, now) : first;
+    if (capture === 'ambiguous' && advancePassed(text, now)) return { added: false, receipt: '提前以后的时间已经过去了，没记。要提醒就说以后的时间，或者少提前一点。' };
     if (capture === 'ambiguous' && saysPastTime(text, now)) return { added: false, receipt: '这个时间已经过去了，没记。要提醒就说以后的时间（例如「明天下午三点提醒我交报告」）。' };
     if (capture === 'ambiguous') return { added: false, receipt: '时间说得不够准，没记。换个说法（例如「明天下午三点提醒我交报告」），或在个人空间的对话里说。' };
     if (capture === null) return { added: false, receipt: '没认出来，没记。写成「提醒我 + 时间 + 事」或「记一下 + 事」。' };

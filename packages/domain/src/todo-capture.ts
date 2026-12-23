@@ -106,6 +106,22 @@ export function saysPastTime(raw: string, now: Date): boolean {
   return spans.length === 1 && spans[0]!.past && (spans[0]!.start === 0 || spans[0]!.end === text.length);
 }
 
+/**
+ * captureTodo 说不准的一句，是不是因为提前以后的时刻已经过去了（周三 10:00 说「提醒我周四复诊，提前一天」）：
+ * 去掉句尾的提前量记得下来、那一刻还没到，往前推过以后却已经过了。别的说不准都回 false。
+ */
+export function advancePassed(raw: string, now: Date): boolean {
+  const text = raw.trim().replace(END_PUNCT, '');
+  const tail = parseTailAdvance(text);
+  if (!tail || captureTodo(text, now) !== 'ambiguous') return false;
+  const head = text.slice(0, tail.start);
+  const plain = captureTodo(head, now);
+  if (plain === null || plain === 'ambiguous' || plain.kind !== 'remind' || plain.at === null) return false;
+  // 提前几分钟、几小时要那件事有钟点；没钟点的说不准不是这个原因
+  if (tail.minutes) return whenSpans(head, now).some((sp) => sp.clock) && plain.at.getTime() - tail.minutes * 60_000 <= now.getTime();
+  return advanceOf(plain.at, tail.days) <= now;
+}
+
 /** 「记一下 X」：时间只认句首或句尾的（不认只有「N 号」的），事里夹着时间说不准。 */
 function noteOf(rest: string, now: Date): Result {
   const { body, importance } = splitImportant(rest);

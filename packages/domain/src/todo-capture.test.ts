@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { captureReceipt, captureTodo, groupPersonalReceipt, parseTodoCommand, saysPastTime, type Capture, type RemindCapture } from './todo-capture.js';
+import { advancePassed, captureReceipt, captureTodo, groupPersonalReceipt, parseTodoCommand, saysPastTime, type Capture, type RemindCapture } from './todo-capture.js';
 
 const savedTz = process.env.TZ;
 beforeAll(() => {
@@ -396,4 +396,46 @@ describe.each(['Asia/Shanghai', 'America/Los_Angeles'])('时间已经过去了�
     ['提醒我明天上午十点和周五下午三点各开一次会', false],
     ['提醒我周三复诊', false],
   ])('%s', (text, want) => expect(saysPastTime(text, at10())).toBe(want));
+});
+
+// 监督审 9cca468：提前量只在句尾算；后面还有事的是内容；最后一小句只能是提前量（可带「记得 / 要 / 请」）；
+// 看着像提前量、又没认成的不照记成标题。「早一天」「头一天」也说不准（不当「前一天」认）。现在是 12-17（周四）15:00。
+describe('句尾的提前量（审 9cca468）', () => {
+  it.each([
+    // 退步的三句：「提前…」后面还有事，是内容，照原样记
+    ['提醒我明天告诉小王提前三天订票', 'remind | 告诉小王提前三天订票 | 12-18 09:00 | me'],
+    ['提醒我明天提前半小时出门', 'remind | 提前半小时出门 | 12-18 09:00 | me'],
+    ['提醒我明天下午三点出门，记得提前一天订车', 'remind | 出门，记得提前一天订车 | 12-18 15:00 | me'],
+    ['提醒我明天把会议提前', 'remind | 把会议提前 | 12-18 09:00 | me'],
+    ['提醒我下周一交报告，提前两天交', 'remind | 交报告，提前两天交 | 12-21 09:00 | me'],
+    // 引子「记得 / 要 / 请」连提前量一起去掉
+    ['提醒我周六复诊，记得提前一天', 'remind | 复诊 | 12-18 09:00 | me | 计划 2026-12-19'],
+    ['提醒我周六复诊，要提前一天', 'remind | 复诊 | 12-18 09:00 | me | 计划 2026-12-19'],
+    ['提醒我周六复诊，请提前一天。', 'remind | 复诊 | 12-18 09:00 | me | 计划 2026-12-19'],
+    ['提醒我周六复诊、提前一天', 'remind | 复诊 | 12-18 09:00 | me | 计划 2026-12-19'],
+    // 提前 N 分钟：5 到 1440 分钟，要有钟点
+    ['提醒我明天下午三点开会，提前 10 分钟', 'remind | 开会 | 12-18 14:50 | me | 计划 2026-12-18 | 那件事 12-18 15:00'],
+    ['提醒我明天下午三点开会，提前十五分钟', 'remind | 开会 | 12-18 14:45 | me | 计划 2026-12-18 | 那件事 12-18 15:00'],
+    ['提醒我明天下午三点开会，提前 3 分钟', 'ambiguous'],
+    ['提醒我明天开会，提前 10 分钟', 'ambiguous'],
+    // 同一小句里还有别的词：说不准，不切标题
+    ['提醒我下周一交报告，小王说要提前两天', 'ambiguous'],
+    ['提醒我周六复诊，记得要提前一天', 'ambiguous'],
+    // 看着像提前量、没认成的：都不照记成标题
+    ...['提前一周', '提前一个星期', '提前一礼拜', '提前一个月', '提前半天', '提前３天', '早一天', '早两天', '头一天', '提前点', '提前一会儿', '要提前', '提前', '提前一天哦', '（提前一天）', '提前一天告诉我', '提前一天说一声'].map(
+      (tail) => [`提醒我周六复诊，${tail}`, 'ambiguous'] as [string, string],
+    ),
+    ...['提前一个半小时', '提前一刻钟', '提前 1.5 小时', '提前两天半'].map((tail) => [`提醒我明天下午三点开会，${tail}`, 'ambiguous'] as [string, string]),
+  ])('%s', (text, want) => {
+    expect(brief(captureTodo(text, now()))).toBe(want);
+  });
+
+  it('提前以后已经过去：说得出是这个原因（快速输入据此说实话）；别的说不准不算', () => {
+    expect(captureTodo('提醒我明天复诊，提前一天', now())).toBe('ambiguous');
+    expect(advancePassed('提醒我明天复诊，提前一天', now())).toBe(true);
+    expect(advancePassed('提醒我今天下午三点半开会，提前一小时', now())).toBe(true);
+    expect(saysPastTime('提醒我明天复诊，提前一天', now())).toBe(false);
+    for (const no of ['提醒我周六复诊，提前一天', '提醒我明天复诊，提前一天半', '提醒我明天开会，提前 2 小时', '提醒我昨天复诊，提前一天', '提醒我每周五复诊，提前一天', '提醒我四点开会'])
+      expect(advancePassed(no, now()), no).toBe(false);
+  });
 });

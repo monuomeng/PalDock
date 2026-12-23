@@ -712,4 +712,13 @@ describe.each(['Asia/Shanghai', 'America/Los_Angeles'])('快速输入：时间�
     expect(allTodos()).toEqual([]);
     expect(todos.add('提醒我明天下午 4 点开会')).toEqual({ added: true, receipt: '记下了：开会，12 月 24 日（周四）16:00 提醒你（记在个人待办）。' });
   });
+
+  it('提前以后已经过去的直说是这个原因（审 9cca468）；「提前…」后面还有事的照原样记', async () => {
+    process.env.TZ = tz;
+    const { todos, setNow, allTodos } = await setup();
+    setNow(new Date(2026, 11, 23, 10, 0));
+    expect(todos.add('提醒我周四复诊，提前一天')).toEqual({ added: false, receipt: '提前以后的时间已经过去了，没记。要提醒就说以后的时间，或者少提前一点。' });
+    expect(allTodos()).toEqual([]);
+    expect(todos.add('提醒我明天告诉小王提前三天订票')).toEqual({ added: true, receipt: '记下了：告诉小王提前三天订票，12 月 24 日（周四）09:00 提醒你（记在个人待办）。' });
+  });
 });

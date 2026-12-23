@@ -329,20 +329,35 @@ export function parseAdvance(text: string): { days: number; start: number; end: 
   return days >= 1 && days <= 30 ? { days, start: m.index, end: m.index + m[0].length } : null;
 }
 
-const ADVANCE_TAIL = new RegExp(`[，,\\s]*(?:${ADVANCE}|提前\\s*(${N}|半)\\s*个?\\s*(?:小时|钟头))[。！!]?$`);
-/** 看着像提前量、但没认成的（「提前一天半」）：这种句子不照记。 */
-export const LOOKS_LIKE_ADVANCE = new RegExp(`提前\\s*(?:${N}|半)\\s*(?:个\\s*)?(?:天|小时|钟头|分钟)`);
+// 句尾的提前量（审 9cca468）：分隔（，, 、空格）以后的最后一小句只是提前量，可带「记得 / 要 / 请」；没有分隔时贴在句尾
+const ADVANCE_UNIT = `(?:提前\\s*(${N})\\s*天|前一天|提前\\s*(${N}|半)\\s*个?\\s*(?:小时|钟头)|提前\\s*(${N})\\s*分钟)`;
+const ADVANCE_CLAUSE = new RegExp(`[，,、\\s]+(?:记得|要|请)?\\s*${ADVANCE_UNIT}[。！!]?$`);
+const ADVANCE_BARE = new RegExp(`${ADVANCE_UNIT}[。！!]?$`);
+/** 没有分隔时，提前量前面是这些字的不切（「复诊要提前一天」）：同一小句里还有别的词。 */
+const BARE_LEAD = /(?:记得|要|请|说|得|再|[^\p{L}\p{N}])$/u;
+/**
+ * 看着像提前量、但没认成的，只看句尾：「提前」后面到句末只有数量、单位、「半 / 多 / 左右 / 点 / 一会儿」、语气词和括号；
+ * 「早 N 天」「头一天」也算（不当「前一天」认，说不准）；后面跟「说 / 告诉我 / 叫我」的也算。光一个「提前」要在小句开头或跟着「记得 / 要 / 请」（「把会议提前」是内容）。
+ */
+const QTY = '[\\s0-9０-９.．零〇一二两三四五六七八九十百半多个点会儿刻钟小时头分天周星期礼拜月左右]';
+// 「…，提前一天告诉我 / 说一声」也是在说提前量，不照记
+const LOOSE_END = '(?:说一?声|说|告诉我|叫我|通知我)?[。！!）)哦吧啊呀呢]*$';
+export const LOOKS_LIKE_ADVANCE = new RegExp(`(?:(?:^|[，,、\\s（(]|记得|要|请)提前|提前${QTY}+|早\\s*[0-9零〇一二两三四五六七八九十]*\\s*天|头一?天)${QTY}*${LOOSE_END}`);
 
-/** 句尾的提前量「，提前一天」「提前 2 小时」「，提前半小时」：返回天数或分钟数和起点；没有返回 null。 */
+/** 句尾的提前量「，提前一天」「，记得提前 2 小时」「提前 10 分钟」：返回天数或分钟数和起点；没有返回 null。 */
 export function parseTailAdvance(text: string): { days: number; minutes: number; start: number } | null {
-  const m = ADVANCE_TAIL.exec(text);
-  if (!m) return null;
-  if (m[2] !== undefined) {
-    const minutes = m[2] === '半' ? 30 : cnNumber(m[2]) * 60;
-    return minutes >= 30 && minutes <= 24 * 60 ? { days: 0, minutes, start: m.index } : null;
+  let m = ADVANCE_CLAUSE.exec(text);
+  if (!m) {
+    m = ADVANCE_BARE.exec(text);
+    if (!m || BARE_LEAD.test(text.slice(0, m.index))) return null;
   }
-  const days = m[1] === undefined ? 1 : cnNumber(m[1]);
-  return days >= 1 && days <= 30 ? { days, minutes: 0, start: m.index } : null;
+  const [, days, hours, mins] = m;
+  if (hours !== undefined || mins !== undefined) {
+    const minutes = hours === '半' ? 30 : hours !== undefined ? cnNumber(hours) * 60 : cnNumber(mins!);
+    return minutes >= (hours !== undefined ? 30 : 5) && minutes <= 24 * 60 ? { days: 0, minutes, start: m.index } : null;
+  }
+  const n = days === undefined ? 1 : cnNumber(days);
+  return n >= 1 && n <= 30 ? { days: n, minutes: 0, start: m.index } : null;
 }
 
 /** 提前 days 天的那天 09:00。 */
