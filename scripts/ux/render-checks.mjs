@@ -3652,6 +3652,32 @@ await up.waitForTimeout(500);
 const addedOnce = await uiCalls('todo.add');
 await up.evaluate(() => localStorage.removeItem('preview.delay'));
 check('双击「发送」只发一遍，双击「记下」只记一条', sentOnce === 1 && addedOnce === 1, JSON.stringify({ sentOnce, addedOnce }));
+
+// 5 对话里的计划卡片：窗口窄时各格折行，字不叠在一起
+/** 计划卡片一步里，字和字有没有叠在一起（按每行文字的框比，同一格里的不算）。 */
+const planOverlap = () =>
+  up.evaluate(() => {
+    const boxes = (td) => {
+      const range = document.createRange();
+      range.selectNodeContents(td);
+      return [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1);
+    };
+    const rows = [...document.querySelectorAll('.message-plan .plan-nodes tr[data-e2e="plan-node"]')];
+    const hit = rows.filter((tr) => {
+      const cells = [...tr.children].map(boxes);
+      return cells.some((a, i) => cells.slice(i + 1).some((b) => a.some((x) => b.some((y) => Math.min(x.right, y.right) - Math.max(x.left, y.left) > 1 && Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top) > 1))));
+    });
+    const out = rows.filter((tr) => [...tr.children].some((td) => boxes(td).some((r) => r.right > tr.getBoundingClientRect().right + 1)));
+    return { rows: rows.length, overlap: hit.length, out: out.length };
+  });
+const planFits = {};
+for (const width of [720, 800, 860, 960, 1100]) {
+  await up.setViewportSize({ width, height: 760 });
+  await uiOpen('#/chat?session=s1');
+  planFits[width] = await planOverlap();
+}
+await up.setViewportSize({ width: 1100, height: 760 });
+check('对话里的计划卡片：720 到 1100 宽，每一步的字不叠在一起、不出卡片', Object.values(planFits).every((r) => r.rows > 0 && r.overlap === 0 && r.out === 0), JSON.stringify(planFits));
 await up.close();
 ui.close();
 await browser.close();

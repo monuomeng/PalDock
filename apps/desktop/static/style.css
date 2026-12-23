@@ -297,7 +297,7 @@ button.danger-fill { background: var(--danger); border-color: var(--danger); col
 .message { max-width: 78%; display: flex; flex-direction: column; gap: 4px; }
 .message pre { font-family: var(--font); font-size: 14px; line-height: 1.6; margin: 0; padding: 10px 14px; border: none; background: var(--panel); border-radius: 14px 14px 14px 4px; }
 .message-user { align-self: flex-end; align-items: flex-end; }
-.message-plan { max-width: 92%; }
+.message-plan { max-width: 92%; overflow-wrap: anywhere; }
 .message.live pre { font-family: var(--mono); font-size: 13px; }
 .message.live pre[data-empty] { display: none; }
 .composer { border-top: 1px solid var(--border); padding: 12px 24px; display: flex; gap: 10px; align-items: flex-end; }
@@ -821,8 +821,9 @@ fieldset.ext-new > :empty { display: none; }
 /* 宽的计划面板里：每一步一块，标题、谁做、等哪一步一行，状态和原因占整行（窄栏不塞长原因） */
 :is(.tg-panel, .message-plan) .plan-nodes thead { display: none; }
 :is(.tg-panel, .message-plan) :is(.plan-nodes, .plan-nodes tbody) { display: block; width: auto; }
-:is(.tg-panel, .message-plan) .plan-nodes tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 2px 20px; padding: 12px 16px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: var(--radius); }
-:is(.tg-panel, .message-plan) .plan-nodes td { display: block; padding: 0; border: none; }
+:is(.tg-panel, .message-plan) .plan-nodes tr { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(32%) fit-content(26%); gap: 2px 20px; padding: 12px 16px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: var(--radius); }
+/* 宽窄由上面三列定：不要表格里的最小宽度，窄了会伸到旁边的格子上（字叠在一起） */
+:is(.tg-panel, .message-plan) .plan-nodes td { display: block; width: auto; min-width: 0; padding: 0; border: none; overflow-wrap: anywhere; }
 :is(.tg-panel, .message-plan) .plan-nodes td:nth-child(4) { grid-column: 1 / -1; padding-top: 6px; margin-top: 4px; border-top: 1px dashed var(--border); }
 :is(.tg-panel, .message-plan) .plan-nodes tr:not([data-e2e="plan-node"]) { display: block; border: none; padding: 0 16px; margin: -6px 0 10px; }
 :is(.tg-panel, .message-plan) .plan-nodes tr:not([data-e2e="plan-node"]) td { border-top: none; margin: 0; padding: 0; }
