@@ -229,7 +229,8 @@ describe('P3 任务集成分支', () => {
     // 你自己的分支和工作区没动；临时 worktree 已清理
     expect(git(repo, 'rev-parse', 'main')).toBe(initial);
     expect(git(repo, 'status', '--porcelain')).toBe('');
-    expect(git(repo, 'worktree', 'list')).not.toContain(join('data', 'merges'));
+    // git 在 Windows 上也用正斜杠列 worktree：两边统一成正斜杠再比，免得在 Windows 上恒真
+    expect(git(repo, 'worktree', 'list').replaceAll('\\', '/')).not.toContain('data/merges');
   });
 
   it('冲突：集成分支不动，节点交给人并写明冲突文件；交回开发助手在集成分支最新提交上解决后合入', async () => {
