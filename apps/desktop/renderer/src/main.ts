@@ -226,6 +226,16 @@ function locateOnce(...ids: string[]): boolean | undefined {
   revealAndFlash(el);
   return true;
 }
+/** 详情已经带到眼前的那个任务：同一个任务重画、换标签、开面板不再滚。 */
+let broughtTask = '';
+/** 窗口窄、列表和详情上下排时（style.css 的 .split）：新点开一个任务就滚到它的详情，不然看着像没反应。左右排时详情本来就在旁边，不动。 */
+function bringDetail(taskId: string): void {
+  if (broughtTask === taskId) return;
+  broughtTask = taskId;
+  const list = document.querySelector('.split-list');
+  const detail = document.querySelector('.split-main');
+  if (list && detail && detail.getBoundingClientRect().top >= list.getBoundingClientRect().bottom) detail.scrollIntoView({ block: 'start' });
+}
 /** 偏好页「去原消息」找不到那句（比最近 500 条还早）：说一声，不是没反应（J10）。 */
 function messageTooOld(): void {
   const toast = document.getElementById('msg-toast') ?? document.body.appendChild(h('div', { id: 'msg-toast', class: 'todo-toast', role: 'status', 'aria-live': 'polite', 'data-e2e': 'msg-missing' }));
@@ -280,6 +290,8 @@ async function renderRoute(route: Route, cause: 'route' | 'event' = 'route'): Pr
       // 页面真的换成了这个地址（不是切页取数据期间还留着的旧页面）：测试脚本按它等
       main.dataset.shown = renderedHash;
     }
+    if (seq === renderSeq && route.view === 'task') bringDetail(route.taskId);
+    else if (seq === renderSeq) broughtTask = '';
     if (seq === renderSeq && route.view === 'task' && route.approvalId) locateOnce(`approval-${route.approvalId}`, `timeline-${route.approvalId}`);
     if (seq === renderSeq && route.view === 'chat' && route.action) locateOnce(`action-${route.action}`);
     if (seq === renderSeq && route.view === 'chat' && route.message && locateOnce(`msg-${route.message}`) === false) messageTooOld();

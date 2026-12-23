@@ -3678,6 +3678,25 @@ for (const width of [720, 800, 860, 960, 1100]) {
 }
 await up.setViewportSize({ width: 1100, height: 760 });
 check('对话里的计划卡片：720 到 1100 宽，每一步的字不叠在一起、不出卡片', Object.values(planFits).every((r) => r.rows > 0 && r.overlap === 0 && r.out === 0), JSON.stringify(planFits));
+
+// 6 窗口窄时列表和详情上下排：点一个任务，滚到它的详情；同一个任务重画不再滚
+await up.setViewportSize({ width: 860, height: 760 });
+await uiOpen('#/tasks');
+await up.click('[data-e2e="task-row"][data-task-id="task1"]');
+await up.waitForFunction(() => document.getElementById('content')?.dataset.shown?.startsWith('#/task/task1'), null, { timeout: 5000 });
+await up.waitForTimeout(400);
+const detailTop = () => up.evaluate(() => Math.round(document.querySelector('.split-main').getBoundingClientRect().top - document.getElementById('content').getBoundingClientRect().top));
+const topAfterClick = await detailTop();
+await up.evaluate(() => (document.getElementById('content').scrollTop = 0));
+await up.evaluate(() => window.__previewEvent({ type: 'task.status_changed', aggregateId: 'task1', payload: {} }));
+await up.waitForTimeout(500);
+const scrollAfterEvent = await up.evaluate(() => document.getElementById('content').scrollTop);
+await up.click('[data-e2e="task-row"][data-task-id="task-au00"]');
+await up.waitForFunction(() => document.getElementById('content')?.dataset.shown?.startsWith('#/task/task-au00'), null, { timeout: 5000 });
+await up.waitForTimeout(400);
+const topAfterOther = await detailTop();
+await up.setViewportSize({ width: 1100, height: 760 });
+check('窗口 860 宽时点一个任务：滚到它的详情；自己翻回列表后来了事件不抢着滚；再点另一个又滚过去', Math.abs(topAfterClick) <= 2 && scrollAfterEvent === 0 && Math.abs(topAfterOther) <= 2, JSON.stringify({ topAfterClick, scrollAfterEvent, topAfterOther }));
 await up.close();
 ui.close();
 await browser.close();
