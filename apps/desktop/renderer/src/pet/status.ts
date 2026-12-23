@@ -91,3 +91,13 @@ export function statusLine(s: StatusInput, now: number, clock: (iso: string) => 
   if (s.focus?.active) return { text: s.focus.until ? `免打扰到 ${clock(s.focus.until)}` : '免打扰中', tone: 'quiet' };
   return null;
 }
+
+/**
+ * 悬停的免打扰按钮说状态（P5 第五片），和托盘、右键菜单同一套字（apps/desktop/src/tray.ts 的 focusMenuItem）：
+ * 没开时点了开 1 小时（托盘第一档）；开着时写到几点；偏好里的通知规则在管时只关这一段，写「这次先关掉」。
+ */
+export function dndButtonText(focus: Pick<FocusView, 'active' | 'until' | 'rules'> | undefined, clock: (iso: string) => string): string {
+  if (!focus?.active) return '免打扰 1 小时';
+  const head = focus.rules.length ? '这次先关掉' : '结束免打扰';
+  return focus.until ? `${head}（到 ${clock(focus.until)}）` : head;
+}

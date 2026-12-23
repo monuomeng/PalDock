@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { WAITING_EARLIER } from '../shared-waiting-text.js';
 import { todoPending } from './bubble.js';
-import { elapsed, statusLine, taskLine, type StatusInput } from './status.js';
+import { dndButtonText, elapsed, statusLine, taskLine, type StatusInput } from './status.js';
 
 const now = Date.parse('2026-11-30T10:10:00Z');
 const base: StatusInput = { connected: true, locked: false, attention: [], sessions: [], focus: { active: false, until: null }, running: [] };
@@ -64,5 +65,23 @@ describe('待处理提示：待办（P5 第五片）', () => {
     expect(statusLine({ ...base, todos, focus: { active: true, until: '2026-11-30T14:00:00Z' } }, now, clock)).toEqual({ text: '免打扰到 12:00', tone: 'quiet' });
     expect(statusLine({ ...base, todos, locked: true }, now, clock)).toBeNull();
     expect(statusLine({ ...base, todos: { confirm: 0, missed: 0 } }, now, clock)).toBeNull();
+  });
+});
+
+describe('悬停的免打扰按钮说状态（P5 第五片）', () => {
+  const at = (iso: string) => iso.slice(11, 16);
+
+  it('没开、开着、规则时段在管，三种字', () => {
+    expect(dndButtonText(undefined, at)).toBe('免打扰 1 小时');
+    expect(dndButtonText({ active: false, until: null, rules: [] }, at)).toBe('免打扰 1 小时');
+    expect(dndButtonText({ active: true, until: '2026-11-30T14:00:00Z', rules: [] }, at)).toBe('结束免打扰（到 14:00）');
+    expect(dndButtonText({ active: true, until: '2026-11-30T14:00:00Z', rules: ['工作日晚上'] }, at)).toBe('这次先关掉（到 14:00）');
+  });
+
+  it('和托盘、右键菜单是同一套字（托盘在主进程，渲染进程不能导入它，读出来比）', () => {
+    const tray = readFileSync(new URL('../../../src/tray.ts', import.meta.url), 'utf8');
+    expect(tray).toContain("'这次先关掉' : '结束免打扰'}（到 ${until}）");
+    expect(tray).toContain("{ label: '1 小时', minutes: 60 }");
+    expect(tray).toContain("label: '免打扰', submenu");
   });
 });

@@ -28,6 +28,14 @@ export function reactionOf(event: PersistentEvent): PetActionName | null {
   }
 }
 
+/**
+ * 这次要不要演（P5 第五片）：锁屏不演；免打扰时宿主事件带出来的动作不演，姿态保持戴耳机。
+ * 待办做完的「做完了」照演：多半是你自己点的完成，算你的动作。你的手势、能穿过免打扰的打断不走这里。
+ */
+export function reactsNow(event: PersistentEvent, s: { locked: boolean; dnd: boolean }): boolean {
+  return !s.locked && (!s.dnd || event.type === 'todo.changed');
+}
+
 /** 每个动作放多久（毫秒）。walk、lifted、doze、sleep 是持续状态，不走这里。 */
 export const ACTION_MS: Partial<Record<PetActionName, number>> = {
   cheer: 1800,

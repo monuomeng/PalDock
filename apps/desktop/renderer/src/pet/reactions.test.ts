@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PetActionName } from '../api.js';
-import { reactionOf, ReactionQueue } from './reactions.js';
+import { reactionOf, ReactionQueue, reactsNow } from './reactions.js';
 
 const ev = (type: string, payload: object) => ({ type, payload }) as never;
 
@@ -59,5 +59,19 @@ describe('事件驱动的动作（P4-22）', () => {
       expect(shown.at(-1)).toBeNull();
       expect(shown.filter((a) => a === 'raise')).toHaveLength(1);
     });
+  });
+});
+
+describe('免打扰时哪些动作不演（P5 第五片）', () => {
+  const ev = (type: string, payload: object) => ({ type, payload }) as never;
+  const done = ev('task.status_changed', { to: 'succeeded' });
+  const todoDone = ev('todo.changed', { workspaceId: 'w', status: 'done', removed: false });
+
+  it('免打扰时宿主事件的动作不演；待办做完的「做完了」照演；锁屏都不演', () => {
+    expect(reactsNow(done, { locked: false, dnd: false })).toBe(true);
+    expect(reactsNow(done, { locked: false, dnd: true })).toBe(false);
+    expect(reactsNow(ev('approval.requested', {}), { locked: false, dnd: true })).toBe(false);
+    expect(reactsNow(todoDone, { locked: false, dnd: true })).toBe(true);
+    expect(reactsNow(todoDone, { locked: true, dnd: false })).toBe(false);
   });
 });

@@ -1,14 +1,14 @@
 import type { AttentionItem, FocusView, PersistentEvent, SessionOverview, TaskSummary } from '@paldock/contracts';
 import { bridge, call, type AvatarInfo, type HostStatus, type PetActionName, type PetView } from '../api.js';
 import { autoCode, h } from '../dom.js';
-import { shortTime } from '../format.js';
+import { clockTime, shortTime } from '../format.js';
 import { blurCloser, bubbleLines, closesOnBlur, Drafts, isPrivate, keepsAnswer, LOCKED_TEXT, todoPending, type BubbleLine, type InterruptEvent, type TodoPending } from './bubble.js';
 import { DIZZY_IMPACT, dragLean, isThrow, PokeCounter, RubDetector, Swing, VelocityTracker } from './gesture.js';
 import { avatarMotion, avatarSrc, decide, dwellMs, faceOf, facing, GAIT_MS, nextWalkMs, walkDistance, type Decision } from './idle.js';
-import { reactionOf, ReactionQueue } from './reactions.js';
+import { reactionOf, ReactionQueue, reactsNow } from './reactions.js';
 import { play, type SoundName } from './sound.js';
 import { asksWhatsUp, busySummary, isReminder, POSE_LABEL, poseOf, REMINDING_MS, type PetPose } from './state.js';
-import { statusLine, type RunningTask } from './status.js';
+import { dndButtonText, statusLine, type RunningTask } from './status.js';
 import { asksToday, hourLater, todayAnswer, type TodayRow } from './today.js';
 
 /**
@@ -126,9 +126,15 @@ function showPose(): void {
   showFace();
 }
 
+/** 悬停按钮开关免打扰没设成时的那一句（P5 第五片）。 */
+let dndError: { text: string; until: number } | undefined;
+const DND_ERROR_MS = 5_000;
+
 /** 状态气泡：大气泡开着时不显示；点它打开大气泡。 */
 function showStatus(): void {
-  const line = bubble.hidden ? statusLine({ connected, locked: view.locked, attention, sessions, focus, running, todos }, Date.now(), shortTime) : null;
+  if (dndError && dndError.until <= Date.now()) dndError = undefined;
+  const failed = dndError && !view.locked ? { text: dndError.text, tone: 'wait' as const } : null;
+  const line = bubble.hidden ? (failed ?? statusLine({ connected, locked: view.locked, attention, sessions, focus, running, todos }, Date.now(), shortTime)) : null;
   statusEl.hidden = !line;
   if (!line) return;
   if (statusEl.textContent !== line.text) statusEl.textContent = line.text;
@@ -236,7 +242,7 @@ function showAvatar(pose: PetPose, action: PetActionName | null): void {
 
 /** 宿主事件直接变成身体语言；锁屏时不演。 */
 function react(event: PersistentEvent): void {
-  if (view.locked) return;
+  if (!reactsNow(event, { locked: view.locked, dnd: !!focus?.active })) return;
   const action = reactionOf(event);
   if (!action) return;
   if (action === 'cheer') sound('done');
@@ -636,11 +642,21 @@ stage.addEventListener('focusout', (e) => {
   if (!(e.relatedTarget instanceof Node && stage.contains(e.relatedTarget))) hoverOn(false);
 });
 function syncHoverButtons(): void {
-  hoverEl.querySelector('[data-do="dnd"]')?.setAttribute('aria-pressed', String(!!focus?.active));
+  const dnd = hoverEl.querySelector('[data-do="dnd"]');
+  dnd?.setAttribute('aria-pressed', String(!!focus?.active));
+  const text = dndButtonText(focus, clockTime);
+  dnd?.setAttribute('title', text);
+  dnd?.setAttribute('aria-label', text);
   hoverEl.querySelector('[data-do="through"]')?.setAttribute('aria-pressed', String(view.clickThrough));
 }
 async function toggleDnd(): Promise<void> {
-  await (focus?.active ? call('focus.end', {}) : call('focus.set', { minutes: 60, mode: 'exceptions', exceptions: [] })).catch(() => undefined);
+  try {
+    await (focus?.active ? call('focus.end', {}) : call('focus.set', { minutes: 60, mode: 'exceptions', exceptions: [] }));
+  } catch (error) {
+    // 没设成：状态行临时说一句，5 秒后回到正常
+    dndError = { text: `免打扰没设上：${(error as Error).message}`, until: Date.now() + DND_ERROR_MS };
+    window.setTimeout(showStatus, DND_ERROR_MS);
+  }
   await refresh();
 }
 hoverEl.addEventListener('click', (e) => {
