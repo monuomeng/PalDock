@@ -342,7 +342,8 @@ const BARE_LEAD = /(?:记得|要|请|说|得|再|[^\p{L}\p{N}])$/u;
 const QTY = '[\\s0-9０-９.．零〇一二两三四五六七八九十百半多个点会儿刻钟小时头分天周星期礼拜月左右]';
 // 「…，提前一天告诉我 / 说一声」也是在说提前量，不照记
 const LOOSE_END = '(?:说一?声|说|告诉我|叫我|通知我)?[。！!）)哦吧啊呀呢]*$';
-export const LOOKS_LIKE_ADVANCE = new RegExp(`(?:(?:^|[，,、\\s（(]|记得|要|请)提前|提前${QTY}+|早\\s*[0-9零〇一二两三四五六七八九十]*\\s*天|头一?天)${QTY}*${LOOSE_END}`);
+// 按行看（m）：提前量在一行的行尾、后面还有一行的也算（审 6828c19）
+export const LOOKS_LIKE_ADVANCE = new RegExp(`(?:(?:^|[，,、\\s（(]|记得|要|请)提前|提前${QTY}+|早\\s*[0-9零〇一二两三四五六七八九十]*\\s*天|头一?天)${QTY}*${LOOSE_END}`, 'm');
 
 /** 句尾的提前量「，提前一天」「，记得提前 2 小时」「提前 10 分钟」：返回天数或分钟数和起点；没有返回 null。 */
 export function parseTailAdvance(text: string): { days: number; minutes: number; start: number } | null {
