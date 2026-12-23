@@ -13,6 +13,8 @@ import {
   isLocalDay,
   localCheckText,
   milestoneText,
+  parseMilestoneFix,
+  parseUnwatch,
   parseWatchSentence,
   ruleLine,
   ruleText,
@@ -33,6 +35,8 @@ describe('「替我盯着」五句说法（监督定 5：整句对上才认）',
     ['替我盯着商城后台，测试再失败就叫我', '商城后台', 'local_check', null],
     ['替我盯着商城后台，检查再失败就叫我。', '商城后台', 'local_check', null],
     ['替我盯着，本地测试再失败就叫我', null, 'local_check', null],
+    // README 一日验收的原话（监督 12-23）
+    ['替我盯着 R，发布前测试再失败就叫我', 'R', 'local_check', null],
     ['替我盯着shop,本地检查再失败就叫我！', 'shop', 'local_check', null],
     ['替我盯着商城后台，Actions 失败就叫我', '商城后台', 'actions', null],
     ['替我盯着，Actions失败就叫我', null, 'actions', null],
@@ -218,5 +222,23 @@ describe('交接之后带给他说话那一轮的那段话（独立审查第 2 �
     const long = handOverSaidText(['长'.repeat(3000)], 'abc123').split('\n');
     expect(long[3]).toBe(`${'长'.repeat(2000)}…`);
     expect(long.at(-1)).toBe('看外部消息那一轮你说过的话 abc123 结束>>>');
+  });
+});
+
+describe('README 一日验收的两句（监督 12-23）：「不用盯…了」「…的上线日期记错了，是…」', () => {
+  const now = new Date(2026, 11, 17, 15, 0);
+
+  it('不用盯〈项目〉了：整句才认，项目名不能省', () => {
+    expect(parseUnwatch('不用盯 R 了')).toEqual({ project: 'R' });
+    expect(parseUnwatch('不用盯商城后台了。')).toEqual({ project: '商城后台' });
+    for (const no of ['不用盯了', '先不用盯 R 了', '不用盯 R 了，顺便把代码改了', '不用盯\u200bR 了', '替我盯着 R，测试再失败就叫我']) expect(parseUnwatch(no), no).toBeNull();
+  });
+
+  it('上线日期记错了：日子认得准才给日子，说不准（带钟点、没有日子）给 null；没说「是…」的不认', () => {
+    expect(parseMilestoneFix('刚才 R 的上线日期记错了，是下周一', now)).toEqual({ project: 'R', on: '2026-12-21', said: '下周一' });
+    expect(parseMilestoneFix('商城后台的上线日期记错了，是12月28日。', now)).toEqual({ project: '商城后台', on: '2026-12-28', said: '12月28日' });
+    expect(parseMilestoneFix('R 的上线日期记错了，是下周一下午三点', now)).toEqual({ project: 'R', on: null, said: '下周一下午三点' });
+    expect(parseMilestoneFix('R 的上线日期记错了，是那天', now)).toEqual({ project: 'R', on: null, said: '那天' });
+    for (const no of ['R 的上线日期记错了', '刚才的上线日期记错了，是下周一', 'R 的上线日期记错了，是下周一，顺便改下名字']) expect(parseMilestoneFix(no, now), no).toBeNull();
   });
 });

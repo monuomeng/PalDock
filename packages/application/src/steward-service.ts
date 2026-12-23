@@ -34,8 +34,11 @@ import {
   localCheckText,
   milestoneText,
   daysPast,
+  dayText,
   oneLine,
   originKind,
+  parseMilestoneFix,
+  parseUnwatch,
   parseWatchSentence,
   RECENT_DAYS,
   RECENT_NOTE,
@@ -50,6 +53,7 @@ import {
   tellWhat,
   type CommitLine,
   type Evidence,
+  type LocalDate,
   type RepoRef,
 } from '@paldock/domain';
 import { CALL_KEY, INSPECT_KEY, type DeliveryService } from './delivery.js';
@@ -524,26 +528,69 @@ export class StewardService {
   /**
    * 对话里的「替我盯着…」（零模型）：谁说的才算和待办拦截同一套（外部客户端、任务群里的话不认；群里别人的话到不了这里）。
    * 整句对上五句之一、项目名和已有项目完全一样（或省略，用这段对话所在的项目；个人空间里省略不认）才存，回执原样写存下的。
-   * 以「替我盯着」开头但没认出来的：照旧交给协调助手，宿主在对话里加一行说明。
+   * 以「替我盯着」开头但没认出来的：宿主回一行说明，这句就答完了，不开协调助手那一轮。
+   * 另外认 README 一日验收的两句：「不用盯〈项目〉了」「（刚才）〈项目〉的上线日期记错了，是〈日子〉」（项目名一字不差且唯一，否则交协调助手）。
    */
   intercept(sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number): Handled {
     if (source !== null || taskId !== null) return NOT_HANDLED;
-    const parsed = parseWatchSentence(text);
-    if (parsed === 'other') return NOT_HANDLED;
     const session = this.store.coordinator.getMainSession(sessionId);
     const here = session && this.store.tasks.getWorkspace(session.workspaceId);
     if (!here) return NOT_HANDLED;
     // 对话接着群、这句是在桌面上说的：回执只留在桌面（和待办拦截一样）
     const deskOnly = by === 'desktop' && this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group';
+    const other = this.interceptOther(sessionId, text, deskOnly);
+    if (other) return other;
+    const parsed = parseWatchSentence(text);
+    if (parsed === 'other') return NOT_HANDLED;
     const target = parsed && this.targetOf(parsed.project, here);
     if (!parsed || !target) {
+      // 宿主这句就是回答：协调助手没有存关注规则的工具，再开一轮只会让它说「好的」（监督 12-23）
       this.reply(sessionId, WATCH_NOT_SAVED, deskOnly);
-      return NOT_HANDLED;
+      return { handled: true, note: '宿主回了关注规则没存' };
     }
     const from: WatchRuleSource = by === 'feishu' || by === 'telegram' ? by : 'desk';
     const result = this.addRule(target.id, parsed.kind, parsed.label, from, messageId);
     this.reply(sessionId, result.text, deskOnly);
     return { handled: true, note: result.ok ? '宿主记下了关注规则' : '宿主回了关注规则没存的原因' };
+  }
+
+  /** 「不用盯〈项目〉了」「〈项目〉的上线日期记错了，是〈日子〉」；不是这两句、项目对不上返回 null。 */
+  private interceptOther(sessionId: string, text: string, deskOnly: boolean): Handled | null {
+    const unwatch = parseUnwatch(text);
+    const fix = unwatch ? null : parseMilestoneFix(text, this.now());
+    const target = this.namedProject((unwatch ?? fix)?.project);
+    if (!target) return null;
+    const answer = unwatch ? this.unwatchAll(target) : this.fixMilestone(target, fix!.on, fix!.said);
+    this.reply(sessionId, answer, deskOnly);
+    return { handled: true, note: unwatch ? '宿主撤了关注规则' : '宿主回了改里程碑日子的结果' };
+  }
+
+  /** 名字一字不差、只有一个的项目。 */
+  private namedProject(name: string | undefined): WorkspaceRecord | null {
+    if (name === undefined) return null;
+    const same = this.projects().filter((w) => w.name === name);
+    return same.length === 1 ? same[0]! : null;
+  }
+
+  /** 撤掉这个项目的全部关注规则（GitHub 那几类同时取消对应的勾），回执列出撤了哪几条、怎么恢复。 */
+  private unwatchAll(w: WorkspaceRecord): string {
+    const rules = this.store.inspection.rules(w.id);
+    if (!rules.length) return `「${w.name}」现在没有关注规则，什么都没改。`;
+    const src = this.store.inspection.source(w.id);
+    const lines = rules.map((r) => `${ruleText(r.kind, r.label)}${isGithubKind(r.kind) && src ? `（巡检那块的「${RULE_SWITCH[r.kind]}」${switchedOff(r.kind)}）` : ''}`);
+    for (const r of rules) this.removeRule(r.id);
+    return `不盯「${w.name}」了，撤掉 ${rules.length} 条：${lines.join('；')}。要恢复就再说一遍「替我盯着${w.name}，…」，或者到项目页「关注规则」加。`;
+  }
+
+  /** 改下一个里程碑的日子（名字不变）；日子认不准、没有里程碑：照实说没改。 */
+  private fixMilestone(w: WorkspaceRecord, on: LocalDate | null, said: string): string {
+    const status = this.store.inspection.status(w.id);
+    if (!status?.milestoneTitle || !status.milestoneOn) return `「${w.name}」还没有里程碑，什么都没改。到项目页加一个里程碑以后再说。`;
+    if (on === null) return `「${said}」我认不准是哪一天，「${w.name}」的里程碑没改。说成「12 月 28 日」「下周一」这样的日子。`;
+    const now = this.now();
+    if (on === status.milestoneOn) return `「${w.name}」的里程碑「${status.milestoneTitle}」本来就是 ${dayText(on, now)}，没改。`;
+    const result = this.setMilestone(w.id, status.milestoneTitle, on);
+    return result.ok ? `改好了：「${w.name}」的里程碑「${status.milestoneTitle}」从 ${dayText(status.milestoneOn, now)} 改到 ${dayText(on, now)}。` : `${result.text}里程碑没改。`;
   }
 
   // ---- 里面的 ----

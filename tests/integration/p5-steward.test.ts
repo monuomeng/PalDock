@@ -532,9 +532,9 @@ describe('对话里的「替我盯着…」（零模型，监督定 5）', () =>
     '替我盯着商城后台，有新 issues 就告诉我',
     '替我盯着商城后台，指派给我就叫我',
     '替我盯着商城后台，打了「」标签就叫我',
-  ])('差一点的不存：照旧交给协调助手，宿主加一行说明：%s', (text) => {
+  ])('差一点的不存：宿主回一行说明，这句就答完了，不交给协调助手（监督 12-23 改）：%s', (text) => {
     const { ws, projectSession, say, systemLines } = talk();
-    expect(say(projectSession, text)).toEqual({ handled: false });
+    expect(say(projectSession, text)).toEqual({ handled: true, note: '宿主回了关注规则没存' });
     expect(systemLines(projectSession)).toEqual([WATCH_NOT_SAVED]);
     expect(store.inspection.rules(ws)).toEqual([]);
   });
@@ -546,7 +546,7 @@ describe('对话里的「替我盯着…」（零模型，监督定 5）', () =>
     expect(say(projectSession, '替我盯着，测试再失败就叫我').handled).toBe(true);
     expect(store.inspection.rules(ws)).toHaveLength(1);
     for (const text of ['替我盯着报表系统，测试再失败就叫我', '替我盯着，Actions 失败就叫我', '替我盯着报\u200b表，Actions 失败就叫我', '替我盯着报表，\u0410ctions 失败就叫我']) {
-      expect(say(personalSession, text)).toEqual({ handled: false });
+      expect(say(personalSession, text)).toEqual({ handled: true, note: '宿主回了关注规则没存' });
     }
     expect(systemLines(personalSession).slice(1)).toEqual(Array(4).fill(WATCH_NOT_SAVED));
     expect(store.inspection.rules(other)).toHaveLength(1);

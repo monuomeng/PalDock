@@ -2,7 +2,7 @@ import type { InspectionHitRecord, WatchRuleKind } from '@paldock/contracts';
 import { hasConfusableChars } from './shell-words.js';
 import { externalText, repoLink, type RepoRef } from './inspection.js';
 import { oneLine } from './preferences.js';
-import { atLocal, localDate, localMinute, type LocalDate } from './todo-time.js';
+import { atLocal, localDate, localMinute, parseWhen, type LocalDate } from './todo-time.js';
 
 /**
  * P5 第三片项目管家其余部分的定死规则（清单 /mnt/project-files/p5/p5-slice3-steward-list.md，监督审 2026-12-22）：
@@ -51,7 +51,7 @@ export const WATCH_HEAD = '替我盯着';
 
 /**
  * 五句说法（整句对上才认，变体写死，验收单照抄）：
- * 1 本地检查：「…，测试再失败就叫我」「…，检查再失败就叫我」「…，本地测试再失败就叫我」「…，本地检查再失败就叫我」
+ * 1 本地检查：「…，测试再失败就叫我」「…，检查再失败就叫我」「…，本地测试再失败就叫我」「…，本地检查再失败就叫我」「…，发布前测试再失败就叫我」（README 一日验收的原话）
  * 2 Actions：「…，Actions 失败就叫我」（Actions 和「失败」之间的空格可有可无）
  * 3 新 issue：「…，有新 issue 就告诉我」（issue 或 Issue，前后空格可有可无）
  * 4 指派给我：「…，指派给我就告诉我」「…，有指派给我的就告诉我」
@@ -59,7 +59,7 @@ export const WATCH_HEAD = '替我盯着';
  * 「…」是「替我盯着〈项目名〉」，项目名可以省略（「替我盯着，…」），逗号是全角或半角，句末可以带一个 。！!
  */
 const CLAUSES: { kind: WatchRuleKind; re: RegExp }[] = [
-  { kind: 'local_check', re: /^(?:本地)?(?:测试|检查)再失败就叫我$/ },
+  { kind: 'local_check', re: /^(?:(?:本地)?(?:测试|检查)|发布前测试)再失败就叫我$/ },
   { kind: 'actions', re: /^Actions ?失败就叫我$/ },
   { kind: 'new_issue', re: /^有新 ?[Ii]ssue ?就告诉我$/ },
   { kind: 'assigned', re: /^(?:指派给我|有指派给我的)就告诉我$/ },
@@ -92,6 +92,37 @@ export function parseWatchSentence(raw: string): WatchSentence | 'other' | null 
     return { project: project || null, kind, label };
   }
   return null;
+}
+
+// ---- README 一日验收的两句（监督 12-23）：整句、项目名一字不差且唯一才认（唯一在应用层查） ----
+
+const UNWATCH = /^不用盯\s*([^，,。！!\s][^，,。！!]*?)\s*了[。！!]?$/;
+const MILESTONE_FIX = /^(?:刚才\s*)?([^，,。！!]+?)\s*的上线日期记错了\s*[，,]\s*是\s*([^，,。！!]+?)[。！!]?$/;
+
+/** 整句里不能有的：零宽、方向字符、形近字母、换行。 */
+const unsafe = (text: string) => hasConfusableChars(text) || hasLookalikeLetters(text) || /[\r\n\t]/.test(text);
+
+/** 「不用盯〈项目〉了」：撤掉这个项目的全部关注规则。不是这句返回 null。 */
+export function parseUnwatch(raw: string): { project: string } | null {
+  const text = raw.trim();
+  const m = unsafe(text) ? null : UNWATCH.exec(text);
+  return m ? { project: m[1]!.trim() } : null;
+}
+
+/**
+ * 「（刚才）〈项目〉的上线日期记错了，是〈日子〉」：改这个项目下一个里程碑的日子。不是这句返回 null；
+ * 日子认不准（带钟点、说不清、有两个时间）时 on 为 null，回执照实说没改。
+ */
+export function parseMilestoneFix(raw: string, now: Date): { project: string; on: LocalDate | null; said: string } | null {
+  const text = raw.trim();
+  const m = unsafe(text) ? null : MILESTONE_FIX.exec(text);
+  if (!m) return null;
+  const project = m[1]!.trim();
+  const said = m[2]!.trim();
+  if (project === '刚才') return null;
+  const when = parseWhen(said, now);
+  const day = when && when !== 'ambiguous' && when.when.kind === 'at' && when.when.dayOnly && when.start === 0 && when.end === said.length ? when.when.at : null;
+  return { project, on: day ? localDate(day) : null, said };
 }
 
 // ---- 命中：宿主写的待办标题、交给助手那段字 ----

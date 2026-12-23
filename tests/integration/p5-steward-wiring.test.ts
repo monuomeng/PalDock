@@ -4,7 +4,7 @@
  *   进得了模型的地方（对话消息、set_focus / todo_list / get_status 的返回、唤醒摘要、每一轮的提示词）外部文字 0 处；
  *   只有点了「交给助手看看」的那一轮例外。单聊卡片只进 outbox，不进对话。
  * - 「交给助手看看」那一轮不是他亲口说的。
- * - 整条拦截链：五句话不管前面有哪几个拦截都到得了管家；不是模板的照旧到协调助手；「提醒我…」不受影响。
+ * - 整条拦截链：五句话不管前面有哪几个拦截都到得了管家；不是模板的宿主回一句没存（不再开协调助手那一轮）；「提醒我…」不受影响。
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -381,7 +381,7 @@ describe('打开巡检时不说两遍', () => {
 });
 
 describe('整条拦截链', () => {
-  it('五句话不管前面有哪几个拦截都到得了管家；不是模板的照旧到协调助手；「提醒我…」不受影响', async () => {
+  it('五句话不管前面有哪几个拦截都到得了管家；不是模板的宿主回一句没存、不再开协调助手那一轮；「提醒我…」不受影响', async () => {
     const { workspaceId, session } = project();
     await enabled(workspaceId);
     const systemLines = () => db().all<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id`, session.sessionId).map((m) => m.body);
@@ -405,18 +405,69 @@ describe('整条拦截链', () => {
     // 五句都被宿主接住：协调助手一轮都没开
     expect(runtime.runs).toHaveLength(0);
 
-    // 不是模板的：加一行说明，照旧交给协调助手
+    // 不是模板的：宿主回一行说明就是这句的回答，不再开协调助手那一轮（它办不成，监督 12-23 改）
     await call('chat.send', { sessionId: session.sessionId, text: '替我盯着商城后台，测试失败就叫我', idempotencyKey: 'watch-other-0001' });
-    const round = await roundOf(0);
-    expect(systemLines().at(-1)).toBe('这句没存成关注规则。现在认的说法见项目页「关注规则」。');
-    expect(round.request.prompt).toContain('替我盯着商城后台，测试失败就叫我');
-    round.reply('好');
+    await waitFor(() => systemLines().at(-1) === '这句没存成关注规则。现在认的说法见项目页「关注规则」。', '没存成的说明');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(runtime.runs).toHaveLength(0);
 
     // 「提醒我…」照旧由待办先认，管家不出声
     const before = systemLines().length;
     await call('chat.send', { sessionId: session.sessionId, text: '提醒我明天 9 点交周报', idempotencyKey: 'todo-remind-0001' });
     await waitFor(() => db().get<{ title: string }>(`SELECT title FROM todos WHERE title LIKE '%周报%'`), '记成待办');
     expect(systemLines().slice(before).some((t) => t.includes('关注规则'))).toBe(false);
+  });
+});
+
+describe('README 一日验收的几句（监督 12-23）：宿主自己认，一句话只有一个回答', () => {
+  it('「发布前测试再失败就叫我」存成本地检查；「不用盯〈项目〉了」撤掉全部规则并说怎么恢复；项目名对不上的照旧交给协调助手', async () => {
+    const { workspaceId } = project();
+    await enabled(workspaceId);
+    const personal = personalSession();
+    const lines = () => db().all<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id`, personal.sessionId).map((m) => m.body);
+    const say = async (text: string, key: string) => {
+      const n = lines().length;
+      await call('chat.send', { sessionId: personal.sessionId, text, idempotencyKey: key });
+      await waitFor(() => lines().length > n && lines().at(-1), `「${text}」的回执`);
+      return lines().at(-1)!;
+    };
+    expect(await say('替我盯着商城后台，发布前测试再失败就叫我', 'readme-watch-1')).toBe('记下了：「商城后台」本地检查再失败就叫你。');
+    expect(await say('替我盯着商城后台，Actions 失败就叫我', 'readme-watch-2')).toMatch(/^记下了：「商城后台」Actions 失败就叫你。/);
+    const off = await say('不用盯商城后台了', 'readme-unwatch-1');
+    expect(off).toBe('不盯「商城后台」了，撤掉 2 条：本地检查再失败就叫你；Actions 失败就叫你（巡检那块的「Actions 失败」也取消了勾）。要恢复就再说一遍「替我盯着商城后台，…」，或者到项目页「关注规则」加。');
+    expect(inside().store.inspection.rules(workspaceId)).toEqual([]);
+    expect(inside().store.inspection.source(workspaceId)!.watch.actions).toBe(false);
+    expect(await say('不用盯商城后台了。', 'readme-unwatch-2')).toBe('「商城后台」现在没有关注规则，什么都没改。');
+    expect(runtime.runs).toHaveLength(0);
+    await call('chat.send', { sessionId: personal.sessionId, text: '不用盯没有这个项目了', idempotencyKey: 'readme-unwatch-3' });
+    (await roundOf(0)).reply('好');
+  });
+
+  it('「（刚才）〈项目〉的上线日期记错了，是〈日子〉」：改里程碑的日子，回执写从哪天到哪天；日子说不准、没有里程碑，照实说没改', async () => {
+    const { workspaceId } = project();
+    const personal = personalSession();
+    const lines = () => db().all<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id`, personal.sessionId).map((m) => m.body);
+    const say = async (text: string, key: string) => {
+      const n = lines().length;
+      await call('chat.send', { sessionId: personal.sessionId, text, idempotencyKey: key });
+      await waitFor(() => lines().length > n && lines().at(-1), `「${text}」的回执`);
+      return lines().at(-1)!;
+    };
+    expect(await say('刚才商城后台的上线日期记错了，是下周一', 'readme-ms-1')).toBe('「商城后台」还没有里程碑，什么都没改。到项目页加一个里程碑以后再说。');
+    const day = (offset: number) => {
+      const d = new Date();
+      d.setDate(d.getDate() + offset);
+      return d;
+    };
+    const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    inside().store.inspection.setMilestone(workspaceId, '上线', iso(day(3)));
+    const target = day(10);
+    const fixed = await say(`刚才商城后台的上线日期记错了，是${target.getMonth() + 1}月${target.getDate()}日`, 'readme-ms-2');
+    expect(fixed).toMatch(/^改好了：「商城后台」的里程碑「上线」从 .+ 改到 .+。$/);
+    expect(inside().store.inspection.status(workspaceId)!.milestoneOn).toBe(iso(target));
+    expect(await say('商城后台的上线日期记错了，是下周一下午三点', 'readme-ms-3')).toBe('「下周一下午三点」我认不准是哪一天，「商城后台」的里程碑没改。说成「12 月 28 日」「下周一」这样的日子。');
+    expect(inside().store.inspection.status(workspaceId)!.milestoneOn).toBe(iso(target));
+    expect(runtime.runs).toHaveLength(0);
   });
 });
 
