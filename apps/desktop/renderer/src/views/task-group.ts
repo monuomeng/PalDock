@@ -2,6 +2,7 @@ import type { ApprovalRecord, MentionRecord, MessageRecord, PlanDetail, PlanNode
 import { judgementText, mentionText } from '../shared-mention-status.js';
 import { call } from '../api.js';
 import { autoCode, h, revealButton, richBlocks, type Child } from '../dom.js';
+import { clearSent, keepDraft } from '../drafts.js';
 import { fromChannel, runNoText, PLAN_LABEL, streamTime, time, VIA_LABEL } from '../format.js';
 import { atBottom } from '../scroll-anchor.js';
 import { newMessagesHint } from '../new-messages.js';
@@ -345,12 +346,14 @@ function composer({ task, talk, members }: TaskDetail, refresh: () => void): HTM
     h('option', { value: '' }, '交给协调助手'),
     ...targets.map((m) => h('option', { value: m.id }, `@${m.name}`)),
   ) as HTMLSelectElement;
-  const input = h('textarea', {
+  const draftKey = `task-say-${task.id}`;
+  const box = h('textarea', {
     id: 'task-say',
     rows: 3,
-    'data-keep': `task-say-${task.id}`,
+    'data-keep': draftKey,
     placeholder: '在群里说点什么…（Enter 发送，Shift+Enter 换行）',
   }) as HTMLTextAreaElement;
+  const input = keepDraft(box, draftKey);
   // 发送中不再发：连按两次 Enter 不会说两遍
   let sending = false;
   // interrupt：打断并纠偏（AU-09 第 6 条），停它正在干活的这一轮，这句话就是纠偏说明
@@ -375,7 +378,7 @@ function composer({ task, talk, members }: TaskDetail, refresh: () => void): HTM
         const { sessionId } = await call('task.say', { taskId: task.id, text, idempotencyKey: `say-${crypto.randomUUID()}` });
         sentTo.set(task.id, { sessionId });
       }
-      input.value = '';
+      clearSent(draftKey, input, text);
     } catch (e) {
       error.textContent = (e as Error).message;
       return;

@@ -1,6 +1,7 @@
 import type { CleanupRecord, ConversationDetail, GitOpRecord, MessageRecord, PlanDetail, QuestionRecord, TaskSummary, UserActionRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, richBlocks } from '../dom.js';
+import { clearSent, keepDraft } from '../drafts.js';
 import { agentText, fromChannel, noticeRef, PLAN_LABEL, streamTime, time } from '../format.js';
 import { chatLink, navigate, taskLink } from '../router.js';
 import { liveText } from '../live-output.js';
@@ -105,12 +106,14 @@ export async function chatView(route: { workspaceId: string | undefined; session
   // 回复到一半问题结束了（提问的执行结束、被叫停）：不悄悄改成发给协调助手，提示留着并说明，发出后给「没送达 + 转给协调助手」（2026-12-01 实机验收发现）
   const replyTo = replying.get(session.sessionId);
   const replyClosed = replyTo !== undefined && !openQuestions.has(replyTo);
-  const input = h('textarea', {
+  const draftKey = `chat-${session.sessionId}`;
+  const box = h('textarea', {
     id: 'chat-input',
     rows: 2,
-    'data-keep': `chat-${session.sessionId}`,
+    'data-keep': draftKey,
     placeholder: replyTo !== undefined ? `回复 ${noticeRef(replyTo)}…（Enter 发送，Shift+Enter 换行）` : '和协调助手说…（Enter 发送，Shift+Enter 换行）',
   }) as HTMLTextAreaElement;
+  const input = keepDraft(box, draftKey);
   const send = async () => {
     const text = input.value.trim();
     if (!text) return input.focus();
@@ -121,7 +124,7 @@ export async function chatView(route: { workspaceId: string | undefined; session
         replying.delete(session.sessionId);
         if (result.status !== 'delivered') undelivered.set(session.sessionId, { noticeId: result.noticeId, text: result.text, status: result.status });
       } else await call('chat.send', { sessionId: session.sessionId, text, idempotencyKey: `chat-${crypto.randomUUID()}` });
-      input.value = '';
+      clearSent(draftKey, input, text);
     } catch (e) {
       error.textContent = (e as Error).message;
       return;

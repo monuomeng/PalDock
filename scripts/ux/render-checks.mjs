@@ -81,16 +81,7 @@ await page.evaluate(() => window.__previewEvent({ type: 'main_session.renamed', 
 await page.waitForSelector('input[data-keep="chat-filter"]', { timeout: 5000 });
 check('骨架期间被事件重绘顶掉，输入还在', (await page.inputValue('input[data-keep="chat-filter"]')) === '发布清单');
 
-// 现状记录：新建任务表单的草稿切走再回来（data-keep 只管同一页重绘，切到别的页再回来不保留）
 await page.evaluate(() => localStorage.removeItem('preview.delay'));
-await go('#/new');
-await page.waitForSelector('#goal');
-await page.fill('#goal', '给登录页加「记住我」');
-await go('#/tasks');
-await page.waitForSelector('[data-e2e="task-row"]');
-await go('#/new');
-await page.waitForSelector('#goal');
-console.log(`现状  新建任务草稿切走再回来：${(await page.inputValue('#goal')) ? '还在' : '没了'}`);
 
 // 切页取数据期间来的事件：按正在显示的页面看无关、按新页面看相关（以前取数据时范围先清空，这条被丢掉，页面停在旧状态；
 // 冒烟里抓到过计划卡片停在「预检中」）。task.get 慢回：它回的是请求那一刻的任务，这段时间里任务变了、事件到了
@@ -3580,6 +3571,64 @@ for (const colorScheme of ['light', 'dark']) {
 }
 await up.emulateMedia({ colorScheme: 'light' });
 check('选中的筛选按钮（任务、用量），鼠标停上去字和底的对比度仍不低于 4.5，浅色深色都是', Object.values(hovered).every((n) => n >= 4.5), JSON.stringify(hovered));
+
+// 2 没发出去的字换页不丢：对话、任务群、新建任务；只在内存里，发出去就清
+await uiOpen('#/chat?session=s1');
+await up.evaluate(() => {
+  const f = window.paldock.__f;
+  f['chat.get:s2'] = { ...f['chat.get'], session: { ...f['chat.get'].session, sessionId: 's2' } };
+  f['task.create'] = f['task.get'];
+  f['chat.send'] = { messageId: 1 };
+  f['workspace.inspect'] = { state: 'repo', path: 'D:\\PalDock' };
+});
+await up.fill('#chat-input', '写到一半的话');
+await uiGo('#/chat?session=s2');
+const draftOther = await up.inputValue('#chat-input');
+await uiGo('#/tasks');
+await uiGo('#/chat?session=s1');
+const draftBack = await up.inputValue('#chat-input');
+await up.press('#chat-input', 'Enter');
+await up.waitForFunction(() => document.querySelector('#chat-input')?.value === '', null, { timeout: 3000 }).catch(() => {});
+await uiGo('#/tasks');
+await uiGo('#/chat?session=s1');
+const draftSent = await up.inputValue('#chat-input');
+await uiGo('#/task/task1');
+await up.fill('#task-say', '群里写到一半');
+await uiGo('#/chat?session=s1');
+await uiGo('#/task/task1');
+const draftGroup = await up.inputValue('#task-say');
+const draftStored = await up.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }).includes('写到一半'));
+check(
+  '对话和任务群里没发出去的字，换页再回来还在；各个对话分开记；发出去就清；不写进浏览器存储',
+  draftOther === '' && draftBack === '写到一半的话' && draftSent === '' && draftGroup === '群里写到一半' && !draftStored,
+  JSON.stringify({ draftOther, draftBack, draftSent, draftGroup, draftStored }),
+);
+await up.evaluate(() => localStorage.setItem('preview.pick', 'D:\\PalDock'));
+await uiGo('#/new');
+await up.click('form.new-task .row button');
+await up.waitForFunction(() => document.querySelector('#project')?.value !== '', null, { timeout: 3000 });
+await up.fill('#goal', '给登录页加「记住我」');
+await up.fill('#check-exe', 'pnpm');
+await up.fill('#check-args', 'test');
+await up.check('#check-confirmed');
+await uiGo('#/tasks');
+await uiGo('#/new');
+const draftNew = await up.evaluate(() => ({ project: document.querySelector('#project').value, goal: document.querySelector('#goal').value, exe: document.querySelector('#check-exe').value, args: document.querySelector('#check-args').value, confirmShown: !document.querySelector('.check-confirm').hidden, confirmed: document.querySelector('#check-confirmed').checked }));
+// 「基于此任务继续」是另一张表单，不串
+await uiGo('#/new?from=task3');
+const draftFrom = await up.inputValue('#goal');
+await uiGo('#/new');
+await up.check('#check-confirmed');
+await up.click('form.new-task button[type=submit]');
+await up.waitForFunction(() => location.hash.startsWith('#/task/'), null, { timeout: 3000 }).catch(() => {});
+await uiGo('#/new');
+const draftCreated = await up.evaluate(() => ['#project', '#goal', '#check-exe', '#check-args'].map((s) => document.querySelector(s).value).join(''));
+await up.evaluate(() => localStorage.removeItem('preview.pick'));
+check(
+  '新建任务填到一半，换页再回来还在（项目、目标、检查命令），检查命令要重新勾确认；「基于此任务继续」不串；建好后清掉',
+  draftNew.project !== '' && draftNew.goal === '给登录页加「记住我」' && draftNew.exe === 'pnpm' && draftNew.args === 'test' && draftNew.confirmShown && !draftNew.confirmed && draftFrom === '' && draftCreated === '',
+  JSON.stringify({ draftNew, draftFrom, draftCreated }),
+);
 await up.close();
 ui.close();
 await browser.close();
