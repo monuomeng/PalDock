@@ -81,8 +81,19 @@ export function applyPetChange(current: PetSettings, change: PetUpdate): PetSett
   return { ...current, ...given };
 }
 
+/** 窗口比身体高这么多：上面留出气泡的地方。 */
+const ABOVE_BODY = 330;
+/** 身体离窗口底边（pet.css body 的 padding-bottom）。 */
+const BODY_BOTTOM = 8;
+
 /** 桌宠窗口比身体大一圈：上面留出气泡的地方。 */
-export const petWindowSize = (size: PetSize) => ({ width: Math.max(340, PET_SIZES[size] + 160), height: PET_SIZES[size] + 330 });
+export const petWindowSize = (size: PetSize) => ({ width: Math.max(340, PET_SIZES[size] + 160), height: PET_SIZES[size] + ABOVE_BODY });
+
+/** 身体在窗口里的那一块：底部居中（pet.css 的 justify-content: flex-end、align-items: center），边长按窗口高推回去。 */
+export function bodyRect(size: { width: number; height: number }): { x: number; y: number; width: number; height: number } {
+  const side = Math.max(0, size.height - ABOVE_BODY);
+  return { x: Math.round((size.width - side) / 2), y: size.height - BODY_BOTTOM - side, width: side, height: side };
+}
 
 export interface DisplayArea {
   id: number;
@@ -90,13 +101,13 @@ export interface DisplayArea {
 }
 
 /**
- * 桌宠窗口放在哪：有记录且那块屏还在，用记录（夹回工作区内）；否则主屏右下角。
+ * 桌宠窗口放在哪：有记录且那块屏还在，用记录（身体夹回工作区内，以前记下的坏位置也就拉回来了）；否则主屏右下角。
  * 返回位置和所在显示器的 ID（拖动后按它记）。
  */
 export function placePet(settings: Pick<PetSettings, 'positions'>, displays: DisplayArea[], primary: DisplayArea, size: { width: number; height: number }): { x: number; y: number; displayId: number } {
   for (const d of displays) {
     const saved = settings.positions[String(d.id)];
-    if (saved) return { ...clampTo(d.workArea, saved, size), displayId: d.id };
+    if (saved) return { ...clampBody(d.workArea, saved, size), displayId: d.id };
   }
   const a = primary.workArea;
   return { x: a.x + a.width - size.width - 24, y: a.y + a.height - size.height - 12, displayId: primary.id };
@@ -110,6 +121,16 @@ export function clampTo(area: DisplayArea['workArea'], pos: { x: number; y: numb
     x: Math.round(Math.min(Math.max(pos.x, area.x - halfW), area.x + area.width - halfW)),
     y: Math.round(Math.min(Math.max(pos.y, area.y - halfH), area.y + area.height - halfH)),
   };
+}
+
+/**
+ * 身体整个留在工作区里（P5 第五片）：窗口上面放气泡的透明部分可以出界。拖完松手和启动摆放都用它；
+ * 只留一半窗口的 clampTo 会让贴在窗口底部的身体整个落到屏幕下面，下次启动还在那儿。
+ */
+export function clampBody(area: DisplayArea['workArea'], pos: { x: number; y: number }, size: { width: number; height: number }): { x: number; y: number } {
+  const body = bodyRect(size);
+  const fit = (at: number, start: number, length: number, offset: number, extent: number) => Math.round(Math.min(Math.max(at, start - offset), start + length - offset - extent));
+  return { x: fit(pos.x, area.x, area.width, body.x, body.width), y: fit(pos.y, area.y, area.height, body.y, body.height) };
 }
 
 /** 拖动结束：记下这块屏上的位置（只保留最近 8 块屏，防止无限长）。 */

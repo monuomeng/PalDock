@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clampTo, DEFAULT_PET, PetSettings, petWindowSize, placePet, recordCrash, rememberPosition, simulateFling, travelBounds, walkFrames } from './pet.js';
+import { bodyRect, clampBody, clampTo, DEFAULT_PET, PetSettings, petWindowSize, placePet, recordCrash, rememberPosition, simulateFling, travelBounds, walkFrames } from './pet.js';
 
 const primary = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } };
 const second = { id: 2, workArea: { x: 1920, y: 0, width: 2560, height: 1400 } };
@@ -17,6 +17,39 @@ describe('桌宠摆放（P4-03）', () => {
     expect(clampTo(primary.workArea, { x: -5000, y: 5000 }, size)).toEqual({ x: -160, y: 830 });
     expect(PetSettings.parse({ size: 'xl', opacity: 3, enabled: 'yes' })).toEqual(DEFAULT_PET);
     expect(petWindowSize('l')).toEqual({ width: 380, height: 550 });
+  });
+});
+
+describe('拖拽：身体整个留在工作区里（P5 第五片）', () => {
+  const m = petWindowSize('m');
+  const inside = (area: { x: number; y: number; width: number; height: number }, pos: { x: number; y: number }, win: { width: number; height: number }) => {
+    const b = bodyRect(win);
+    return pos.x + b.x >= area.x && pos.y + b.y >= area.y && pos.x + b.x + b.width <= area.x + area.width && pos.y + b.y + b.height <= area.y + area.height;
+  };
+
+  it('身体在窗口底部居中，三档尺寸', () => {
+    expect(bodyRect(petWindowSize('s'))).toEqual({ x: 110, y: 322, width: 120, height: 120 });
+    expect(bodyRect(m)).toEqual({ x: 90, y: 322, width: 160, height: 160 });
+    expect(bodyRect(petWindowSize('l'))).toEqual({ x: 80, y: 322, width: 220, height: 220 });
+  });
+
+  it('拖到屏幕最底下、左右两边外面松手：身体整个回到工作区里（只留一半窗口的旧规矩会让身体整个在屏幕下面）', () => {
+    for (const pos of [{ x: 800, y: 5000 }, { x: -5000, y: 300 }, { x: 5000, y: 300 }, { x: 800, y: -5000 }]) {
+      expect(inside(primary.workArea, clampBody(primary.workArea, pos, m), m), JSON.stringify(pos)).toBe(true);
+    }
+    expect(clampBody(primary.workArea, { x: 800, y: 5000 }, m)).toEqual({ x: 800, y: 1040 - 322 - 160 });
+    // 在工作区里的不动
+    expect(clampBody(primary.workArea, { x: 800, y: 300 }, m)).toEqual({ x: 800, y: 300 });
+  });
+
+  it('任务栏挪到下边以后按旧记录启动：身体看得见；多屏按所在屏夹', () => {
+    const positions = rememberPosition({}, 1, { x: 1500, y: 800 });
+    const taskbarBottom = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1000 } };
+    const at = placePet({ positions }, [taskbarBottom], taskbarBottom, m);
+    expect(inside(taskbarBottom.workArea, at, m)).toBe(true);
+    const onSecond = placePet({ positions: rememberPosition({}, 2, { x: 4600, y: 1300 }) }, [primary, second], primary, m);
+    expect(onSecond.displayId).toBe(2);
+    expect(inside(second.workArea, onSecond, m)).toBe(true);
   });
 });
 

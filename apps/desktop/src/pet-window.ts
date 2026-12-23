@@ -1,6 +1,6 @@
 import { BrowserWindow, ipcMain, Menu, screen, type IpcMainEvent, type MenuItemConstructorOptions } from 'electron';
 import { coversDisplay, FullscreenWatch, type Foreground } from './fullscreen-watch.js';
-import { clampTo, CRASH_REBUILDS, petWindowSize, placePet, recordCrash, rememberPosition, simulateFling, travelBounds, walkFrames, type PetSettings, type PetUpdate, type PetView } from './pet.js';
+import { clampBody, CRASH_REBUILDS, petWindowSize, placePet, recordCrash, rememberPosition, simulateFling, travelBounds, walkFrames, type PetSettings, type PetUpdate, type PetView } from './pet.js';
 import { lockDown, secureWebPreferences } from './secure-window.js';
 
 export interface PetActions {
@@ -294,12 +294,12 @@ export class PetWindow {
     void window.loadURL(this.url);
   }
 
-  /** 拖完：夹回所在屏幕的工作区，记下位置。 */
+  /** 拖完：身体夹回所在屏幕的工作区，记下位置。 */
   private remember(): void {
     if (!this.window || this.window.isDestroyed()) return;
     const bounds = this.window.getBounds();
     const display = screen.getDisplayMatching(bounds);
-    const pos = clampTo(display.workArea, bounds, bounds);
+    const pos = clampBody(display.workArea, bounds, bounds);
     if (pos.x !== bounds.x || pos.y !== bounds.y) this.window.setPosition(pos.x, pos.y);
     this.actions.update({ positions: rememberPosition(this.actions.settings().positions, display.id, pos) });
   }
