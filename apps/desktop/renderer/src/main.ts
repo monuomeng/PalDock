@@ -411,6 +411,9 @@ function onEvent(event: PersistentEvent): void {
 window.addEventListener('hashchange', () => {
   // 换页面：上一页「做成了 / 没做成」那一句不跟过来（审 6dc39c6 U2）
   forgetPageResults();
+  // 底部的回执也一样；同一页里换筛选、点开一条的不收
+  const pageOf = (hash: string) => hash.split('?')[0];
+  if (pageOf(location.hash) !== pageOf(renderedHash)) for (const toast of document.querySelectorAll<HTMLElement>('.todo-toast')) toast.hidden = true;
   void renderRoute(currentRoute());
 });
 // 回到主窗口：正在看的对话里的通知这时才算看过（不在眼前时不标，见 chat.ts）

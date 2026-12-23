@@ -3802,6 +3802,17 @@ await up.keyboard.press('Escape');
 await up.waitForTimeout(150);
 const switcherOpen = await up.evaluate(() => !!document.querySelector('dialog.switcher'));
 check('快速切换里打了字，按一次 Esc 就关掉', !switcherOpen, String(switcherOpen));
+
+// 15 底部的回执只留在这一页：换到别的页就收起
+await uiOpen('#/todos');
+await up.evaluate(() => (window.paldock.__f['todo.add'] = { added: true, receipt: '记下了：买牛奶。' }));
+await up.fill('[data-e2e="todo-add"]', '记一下买牛奶');
+await up.press('[data-e2e="todo-add"]', 'Enter');
+await up.waitForSelector('#todo-toast:not([hidden])');
+const toastHere = await up.evaluate(() => document.querySelector('#todo-toast').textContent);
+await uiGo('#/tasks');
+const toastAway = await up.evaluate(() => !document.querySelector('#todo-toast').hidden);
+check('待办页的回执，换到别的页就收起', toastHere.startsWith('记下了') && !toastAway, JSON.stringify({ toastHere, toastAway }));
 await up.close();
 ui.close();
 await browser.close();
