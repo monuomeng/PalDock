@@ -165,8 +165,16 @@ export function quietRuleProblem(rule: unknown): string | null {
   if (r.from === r.to) return '全天的规则不收，要一直安静就用桌面的免打扰';
   if (r.days !== 'every' && r.days !== 'workday') return '日子只认每天或工作日';
   if (r.tier !== 'quiet' && r.tier !== 'silent') return '档位只认安静工作或完全静音';
+  if (r.except !== undefined) {
+    if (r.tier !== 'quiet') return '完全静音没有例外';
+    const ok = Array.isArray(r.except) && r.except.length >= 1 && r.except.length <= EXCEPT_MAX && r.except.every((e) => typeof e?.id === 'string' && e.id.length > 0 && e.id.length <= 100 && typeof e.label === 'string' && e.label.length <= 120);
+    if (!ok) return '例外的项目不对';
+  }
   return null;
 }
+
+/** 一条通知规则最多点名几个例外项目。 */
+const EXCEPT_MAX = 5;
 
 const minutesOf = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
 
@@ -208,8 +216,8 @@ export function ruleFor(topic: PreferenceTopic, rule: unknown): { rule: Preferen
   }
   const problem = quietRuleProblem(rule);
   if (problem) return { problem };
-  const { from, to, days, tier } = rule as QuietRule;
-  return { rule: { v: 1, from, to, days, tier } };
+  const { from, to, days, tier, except } = rule as QuietRule;
+  return { rule: { v: 1, from, to, days, tier, ...(except ? { except: except.map(({ id, label }) => ({ id, label })) } : {}) } };
 }
 
 export interface QuietWindow {
@@ -281,13 +289,15 @@ export function activeQuietRules(rules: readonly PreferenceRecord[], now: Date):
 
 export type EffectiveFocus = { state: FocusState; rule: RuleFocus | null } | undefined;
 
-/** 规则合成的免打扰：quiet = 安静工作（所有项目的阻塞照样叫你），silent = 完全静音；到这个时段结束。 */
+/** 规则合成的免打扰：quiet = 安静工作（所有项目的阻塞照样叫你；点名了例外的只有那几个项目），silent = 完全静音；到这个时段结束。 */
 function ruleState(hit: RuleFocus): FocusState {
-  const silent = (hit.pref.rule as QuietRule).tier === 'silent';
+  const rule = hit.pref.rule as QuietRule;
+  const silent = rule.tier === 'silent';
+  const named = rule.except?.map((e) => ({ kind: 'workspace' as const, id: e.id, label: e.label }));
   return {
     mode: silent ? 'silent' : 'exceptions',
     until: hit.window.end.toISOString(),
-    exceptions: silent ? [] : [{ kind: 'all', id: '', label: '所有项目' }],
+    exceptions: silent ? [] : (named ?? [{ kind: 'all', id: '', label: '所有项目' }]),
     setAt: hit.window.start.toISOString(),
   };
 }

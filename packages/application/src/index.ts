@@ -23,6 +23,7 @@ export * from './worktree-cleanup.js';
 export * from './attribution.js';
 export * from './approval-conversation.js';
 export * from './delivery.js';
+export * from './focus-intent.js';
 export * from './todo-service.js';
 export * from './brief-service.js';
 export * from './external-mcp.js';

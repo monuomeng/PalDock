@@ -101,8 +101,10 @@ export class PreferenceService {
     const grouped = (conversation ?? this.store.channels.conversationOfMainSession(sessionId))?.kind === 'group';
     const memory = here.kind === 'project' && !grouped ? this.deps.memory?.() : undefined;
     const memoryOn = memory?.offersTools(here.id) === true;
-    const capture = all ? null : capturePreference(text, this.now(), place, memoryOn);
-    if (!all && !capture) return NOT_HANDLED;
+    const captured = all ? null : capturePreference(text, this.now(), place, memoryOn);
+    if (!all && !captured) return NOT_HANDLED;
+    const capture = captured && this.withExcept(captured);
+    if (captured && !capture) return NOT_HANDLED;
     // 这个对话里有等你用话回答的（审批问题、需要你做的卡片、开工会的问题）：这句多半是在回答它，不截走（监督审 f35801d E3）
     if (this.store.attention.waitingSessions().includes(sessionId)) return NOT_HANDLED;
     if (!capture) return this.allProjects(sessionId);
@@ -130,6 +132,17 @@ export class PreferenceService {
     const receipt = this.reply(sessionId, preferenceReceipt(capture, this.now(), this.store.preferences.active(), here.id) + named);
     if (record.kind === 'personal') this.lastPersonalReceipt.set(sessionId, { messageId: receipt, prefId: record.id });
     return { handled: true, note: '宿主记下了偏好' };
+  }
+
+  /**
+   * 通知规则点名的例外（P5 第四片包 3）：项目名要和现有项目一字不差且唯一，换成编号存进规则；对不上返回 null（整句交协调助手）。
+   */
+  private withExcept(capture: PreferenceCapture): PreferenceCapture | null {
+    if (capture.exceptName === undefined) return capture;
+    const named = this.store.tasks.listWorkspaces().filter((w) => w.kind === 'project' && w.name === capture.exceptName);
+    if (named.length !== 1) return null;
+    const except = [{ id: named[0]!.id, label: `项目「${named[0]!.name}」` }];
+    return { ...capture, rule: { ...(capture.rule as QuietRule), except } };
   }
 
   /** 「所有项目也用」：刚记下的那条私事改成所有地方都用（新的一条顶掉旧的）。三条都成立才认，否则交协调助手。 */
@@ -426,10 +439,13 @@ export class PreferenceService {
    * 说法由宿主按字段写；同级同对象时段重叠的别的规则也一起顶掉，回执点名（和你在对话里说的一样）。
    */
   rule(input: { id?: string | undefined; expectedVersion?: number | undefined; workspaceId?: string | null | undefined; from: string; to: string; days: QuietRule['days']; tier: QuietRule['tier'] }): { receipt: string } {
-    const built = ruleFor('notify.quiet', { v: 1, from: input.from, to: input.to, days: input.days, tier: input.tier });
+    const old = input.id ? this.store.preferences.get(input.id) : undefined;
+    // 改时段时点名的例外跟着走（改成完全静音的不带，回执说一句）
+    const oldExcept = old?.topic === 'notify.quiet' ? (old.rule as QuietRule | null)?.except : undefined;
+    const keepExcept = oldExcept && input.tier === 'quiet' ? { except: oldExcept } : {};
+    const built = ruleFor('notify.quiet', { v: 1, from: input.from, to: input.to, days: input.days, tier: input.tier, ...keepExcept });
     if ('problem' in built) throw new CodedError('bad_request', built.problem);
     const rule = built.rule as QuietRule;
-    const old = input.id ? this.store.preferences.get(input.id) : undefined;
     if (input.id && !old) throw new CodedError('not_found', '这条偏好已经不在了');
     if (old && old.version !== input.expectedVersion) throw new CodedError('conflict', '这条偏好刚被改过，页面已刷新，再改一次');
     if (old && (old.topic !== 'notify.quiet' || (old.status !== 'active' && old.status !== 'paused'))) throw new CodedError('bad_request', '只有生效或暂停的通知时段能改');
@@ -449,7 +465,8 @@ export class PreferenceService {
     this.store.audit.append('user', old ? 'pref.update' : 'pref.add', record.id, 'ok');
     const where = workspaceId ? `（只管项目「${this.store.tasks.getWorkspace(workspaceId)!.name}」的事）` : '';
     const named = overlapping.length ? `原来的${overlapping.map((p) => `「${p.text}」`).join('、')}和它时段重叠，不再算了。` : '';
-    return { receipt: `${old ? '改好了' : '加好了'}：${record.text}${where}。${named}` };
+    const dropped = oldExcept && !rule.except ? '完全静音没有例外，原来点名的项目不再单独叫你。' : '';
+    return { receipt: `${old ? '改好了' : '加好了'}：${record.text}${where}。${named}${dropped}` };
   }
 
   /** 一条在哪一层发给助手（选「全部」时算「没发给助手」用）：长期和私事按个人空间，项目级按那个项目，会话级按那个对话。 */

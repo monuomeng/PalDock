@@ -300,7 +300,8 @@ describe('整条路：交给投递的话都是宿主写的，外部文字只在�
     await waitFor(() => desktop.filter((d) => /简报|你回来了/.test(d.title)).length === briefsOut, '简报到了桌面');
     const sentBefore = adapter.sent.length;
     const desktopBefore = desktop.length;
-    await call('chat.send', { sessionId: session.sessionId, text: '接下来半小时别打扰我', idempotencyKey: 'say-dnd-0001' });
+    // 「接下来半小时别打扰我」这种整句宿主自己认（第四片包 3），这里换一句宿主不认的，让协调助手那一轮去设
+    await call('chat.send', { sessionId: session.sessionId, text: '帮我挡半小时消息，我要专心', idempotencyKey: 'say-dnd-0001' });
     const dnd = await roundOf(0);
     dnd.call('set_focus', { minutes: 30 });
     github.issue(44, { labels: [{ name: '紧急' }, { name: EVIL_LABEL }] });

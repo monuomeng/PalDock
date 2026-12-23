@@ -35,6 +35,7 @@ import type { CoordinatorService } from './coordinator.js';
 import type { PreferenceRound, PreferenceService } from './preference-service.js';
 import type { MemoryService } from './memory-service.js';
 import type { DeliveryService } from './delivery.js';
+import type { FocusIntent } from './focus-intent.js';
 import { taskIdPrefix, taskMachine } from '@paldock/domain';
 import type { PlanService } from './plan-service.js';
 import type { ApprovalConversation } from './approval-conversation.js';
@@ -60,6 +61,9 @@ export interface McpCaller {
 
 /** 「交给助手看看」那一轮收的工具：看、汇报、写摘要、提计划（计划要他确认才做）。 */
 const HANDOVER_TOOLS: ReadonlySet<string> = new Set(['notify_user', 'get_status', 'write_summary', 'propose_plan']);
+/** set_focus 设免打扰只认用户亲口说的那一轮（P5 第四片包 3，和 pref_update 同一个条件）。 */
+const FOCUS_OWN_WORDS_TEXT = '免打扰只能由用户亲口说的那一轮设。请他单独说一句，例如「接下来两小时别打扰」。';
+const FOCUS_GROUP_TEXT = `${FOCUS_OWN_WORDS_TEXT}群里说的不算，请他在桌面或单聊里说。`;
 const HANDOVER_PLAN_TASK_TEXT = '这一轮只能提新的计划，不能改已有任务的计划；这件事要他本人在对话里说。';
 const HANDOVER_ONLY_TEXT = '这一轮是用户点「交给助手看看」开的，只能看和汇报（notify_user、get_status、write_summary，提计划要他确认才做）；这件事要他本人在对话里说。';
 
@@ -76,6 +80,8 @@ export interface McpGatewayDeps {
   approvals?: () => ApprovalConversation | undefined;
   /** 免打扰（P4-09）：set_focus。 */
   delivery?: () => DeliveryService | undefined;
+  /** set_focus 设好以后宿主写回执（P5 第四片包 3）；缺省不写。 */
+  focusIntent?: () => FocusIntent | undefined;
   /** 停止任务（P4-12）：cancel_task。 */
   stop?: () => StopService | undefined;
   /** 主会话：请求计数、notify_user、write_summary 的后端；同样延后取。 */
@@ -637,6 +643,13 @@ export class McpGateway {
       }
       return { active: false, summary: view.lastSummary, next: `免打扰已结束；${told}` };
     }
+    // 设免打扰：只认用户亲口说、到这次调用为止只用过 PalDock 工具的那一轮（事件唤醒的、读过外部内容的、群里的都不行）；状态不变
+    const round = this.preferenceRound(caller, before);
+    if (!round || round.ownWords === undefined || !round.onlyPaldockTools) {
+      const group = this.deps.coordinator?.()?.chatRound(caller.runId)?.group === true;
+      this.deps.store.audit.append(`run:${caller.runId}`, 'mcp.set_focus', caller.runId, 'denied:own_words_only');
+      throw new CodedError('unauthorized', group ? FOCUS_GROUP_TEXT : FOCUS_OWN_WORDS_TEXT);
+    }
     const { tasks } = this.deps.store;
     const workspaces = tasks.listWorkspaces();
     const exceptions = [
@@ -653,7 +666,10 @@ export class McpGateway {
       }),
     ];
     const view = delivery.set({ minutes, mode: silent ? 'silent' : 'exceptions', exceptions });
-    return { ...view, next: '已设好。用一句话告诉用户：到几点结束、哪些例外（或完全静音），期间审批照常到期；可以随时说「结束免打扰」' };
+    const focusIntent = this.deps.focusIntent?.();
+    if (!focusIntent) return { ...view, next: '已设好。用一句话告诉用户：到几点结束、哪些例外（或完全静音），期间审批照常到期；可以随时说「结束免打扰」' };
+    focusIntent.receipt(round.sessionId, view);
+    return { ...view, next: 'PalDock 已经发了回执，不用再说一遍' };
   }
 
   private approvalConversation(): ApprovalConversation {

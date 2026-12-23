@@ -5,6 +5,7 @@
  */
 
 import type { HoldRule, PreferenceKind, PreferenceRecord, PreferenceScope, PreferenceTopic, QuietRule } from '@paldock/contracts';
+import { exceptionNames, splitExcept } from './focus-capture.js';
 import { holdSummaryAt, holdTellAt, oneLine, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, QUIET_PERIODS } from './preferences.js';
 import { redact } from './redact.js';
 import { dayText } from './todo-capture.js';
@@ -28,6 +29,8 @@ export interface PreferenceCapture {
   guessed?: boolean;
   /** 只因为「这个项目」被当成指代才认不出的：只给项目记忆那一支用，偏好照旧不认（监督审，设计 Q1 第 6 条）。 */
   memoryOnly?: boolean;
+  /** 通知规则点名的例外项目（「以后上午别打扰，商城后台除外」，P5 第四片包 3）：应用层按项目名一字不差找，找不到不认。 */
+  exceptName?: string;
 }
 
 const PREFIX = /^(记住|以后都|记一下我的习惯)([\s，,、：:]*)/;
@@ -195,9 +198,14 @@ export function capturePreference(raw: string, now: Date, place: PreferencePlace
   const plain = body.replace(PARTICLES, '');
   const hold = HOLD.exec(plain);
   if (hold) return { ...base, scope: notifyScope, kind: 'notify', text: plain, topic: 'notify.hold', rule: { v: 1, what: 'reminders' }, validUntil: validUntilOf(hold[1]!, now) };
-  // 通知规则：「记住」开头，或者说法本身就是长期的
-  const quiet = quietOf(plain);
-  if (quiet && (prefixed || quiet.standing)) return { ...base, scope: notifyScope, kind: 'notify', text: plain, topic: 'notify.quiet', rule: quiet.rule, validUntil: null };
+  // 通知规则：「记住」开头，或者说法本身就是长期的；可以带一个点名的例外（只跟安静工作、长期的，项目对话里的规则只管这个项目，不认）
+  const except = splitExcept(plain);
+  const quiet = except === 'bad' ? null : quietOf(except ? except.body : plain);
+  if (quiet && (prefixed || quiet.standing)) {
+    const named = except === 'bad' ? null : except;
+    if (named && (quiet.rule.tier === 'silent' || place === 'project')) return null;
+    return { ...base, scope: notifyScope, kind: 'notify', text: plain, topic: 'notify.quiet', rule: quiet.rule, validUntil: null, ...(named ? { exceptName: named.name } : {}) };
+  }
 
   if (!prefixed || NOTIFY_WORDS.test(body) || hasWhen(body, now)) return null;
   const needsKnown = (prefixed[1] === '记住' && prefixed[2] === '') || prefixed[1] === '以后都';
@@ -257,7 +265,7 @@ export function preferenceReceipt(c: PreferenceCapture, now: Date, rules: readon
     const what =
       rule.tier === 'silent'
         ? `完全静音（什么都不弹，${rule.to} 出摘要）`
-        : `按安静工作处理（要你决定的事和结果先不弹，所有项目的阻塞照样叫你），${rule.to} 把压住的一起告诉你`;
+        : `按安静工作处理（要你决定的事和结果先不弹，${whoCalls(rule)}），${rule.to} 把压住的一起告诉你`;
     return `记下了：${ruleSpan(rule)}${what}${c.scope === 'project' ? '（只管这个项目的事）' : ''}。偏好页能改或删。`;
   }
   const until = c.validUntil && `到 ${dayText(dayBefore(c.validUntil), now)}为止`;
@@ -275,14 +283,19 @@ export function preferenceReceipt(c: PreferenceCapture, now: Date, rules: readon
 /** 通知规则的一句话（偏好页「改时段」「加一条」由宿主按字段写这一句，也是存下的文字）。 */
 export function quietRuleText(rule: QuietRule): string {
   // 跨午夜的工作日说法以「，」收尾，别的以空格收尾（和回执一样）
-  return `${ruleSpan(rule)}${rule.tier === 'silent' ? '完全静音' : '按安静工作处理'}`;
+  return `${ruleSpan(rule)}${rule.tier === 'silent' ? '完全静音' : '按安静工作处理'}${rule.except ? `，${exceptionNames(exceptOf(rule))}除外` : ''}`;
 }
+
+const exceptOf = (rule: QuietRule) => (rule.except ?? []).map((e) => ({ kind: 'workspace' as const, label: e.label }));
+
+/** 安静工作那一档谁卡住了照样叫你：没点名的所有项目，点名的只有那几个（P5 第四片包 3）。 */
+const whoCalls = (rule: QuietRule) => (rule.except ? `${exceptionNames(exceptOf(rule))}卡住了照样叫你，别的项目先不叫你` : '所有项目的阻塞照样叫你');
 
 /** 通知规则那一行的说明（偏好页卡片上「时段：…」）。 */
 export function ruleDetail(topic: PreferenceTopic, rule: QuietRule | HoldRule): string {
   if (topic === 'notify.hold') return '待办提醒先不弹，记在待办页，到期那天 09:00（那时有通知时段在管就等它结束）把压住的一起告诉你；要你决定的事照常问';
   const r = rule as QuietRule;
-  return `${ruleSpan(r).replace(/[，\s]+$/, '')}，${r.tier === 'silent' ? `什么都不弹，${r.to} 出摘要` : `要你决定的事和结果先不弹，所有项目的阻塞照样叫你，${r.to} 把压住的一起告诉你`}`;
+  return `${ruleSpan(r).replace(/[，\s]+$/, '')}，${r.tier === 'silent' ? `什么都不弹，${r.to} 出摘要` : `要你决定的事和结果先不弹，${whoCalls(r)}，${r.to} 把压住的一起告诉你`}`;
 }
 
 /** 有效期：一直有效、到哪天为止、哪天结束（已过期）。 */

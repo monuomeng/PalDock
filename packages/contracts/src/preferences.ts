@@ -33,6 +33,11 @@ export interface QuietRule {
   to: string;
   days: 'every' | 'workday';
   tier: 'quiet' | 'silent';
+  /**
+   * 点名的例外（P5 第四片包 3，只跟安静工作那一档）：只有这几个项目卡住了能叫你，别的项目卡住了也先不叫。
+   * 没有这一项 = 所有项目卡住了照样叫你。label 是存的时候的说法（「项目「商城后台」」），免打扰的原因里用。
+   */
+  except?: { id: string; label: string }[];
 }
 
 /** 待办提醒和主动跟进先不打断，到期后和别的压住的一起告诉你。 */

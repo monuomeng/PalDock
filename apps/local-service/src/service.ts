@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, PreferenceService, MemoryService, ExternalMcpService, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, PreferenceService, MemoryService, ExternalMcpService, FocusIntent, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -175,6 +175,7 @@ export class LocalService {
   private todos!: TodoService;
   private briefs!: BriefService;
   private preferences!: PreferenceService;
+  private focusIntent!: FocusIntent;
   private memory!: MemoryService;
   private memoryHost!: MemoryHost;
   private stopper!: StopService;
@@ -261,6 +262,7 @@ export class LocalService {
         cleanup: () => cleanup,
         approvals: () => service.approvals,
         delivery: () => service.delivery,
+        focusIntent: () => service.focusIntent,
         stop: () => service.stopper,
         kickoff: () => service.kickoff,
         hosted: () => service.hosted,
@@ -317,6 +319,7 @@ export class LocalService {
         toConversation: (conversationId, card, subject) => service.channels.toConversation(conversationId, card, subject),
       });
       service.preferences = new PreferenceService({ store, publish, log, personalCleared: () => service.delivery?.forgetHolds(), memory: () => service.memory });
+      service.focusIntent = new FocusIntent({ store, publish, delivery: () => service.delivery });
       // 项目管家（P5 第三片）：定时巡检默认关，按项目他自己打开才连 api.github.com；令牌只放进程内存；
       // 命中、巡检出事、本地检查规则叫的交给投递（两档：叫你 / 告诉你），交给投递的话都是宿主写的
       const tokens = new GithubTokens(options.channels?.credentials ?? systemCredentials);
@@ -358,6 +361,9 @@ export class LocalService {
           if (confirm.handled) return confirm;
           const todo = service.todos.intercept(sessionId, text, source, by, taskId, messageId);
           if (todo.handled) return todo;
+          // 「接下来两小时别打扰」「到下午三点别打扰」「现在可以打扰我」（P5 第四片包 3）；规则加例外的那种在偏好里认
+          const focus = service.focusIntent.intercept(sessionId, text, source, by, taskId);
+          if (focus.handled) return focus;
           const preference = service.preferences.intercept(sessionId, text, source, by, taskId, messageId);
           // 「替我盯着…」五句（P5 第三片）接在偏好后面；没认出来的照旧交给协调助手
           return preference.handled ? preference : service.steward.intercept(sessionId, text, source, by, taskId, messageId);
