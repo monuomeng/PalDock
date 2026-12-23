@@ -30,8 +30,8 @@ const PATTERN_OPTION = /^(?:-e|--regexp|--expression|-pattern)$/i;
 /** 搜索程序里带值的选项：后面那个词不是模式。 */
 const SEARCH_VALUE = /^(?:-[ABCmgtTFvf]|--(?:glob|type|type-not|include|exclude|exclude-dir|max-count|context|after-context|before-context|field-separator|assign|file)|-(?:path|literalpath|context|include|exclude|encoding))$/i;
 const PRINTS = set('echo printf write-output');
-/** 印出来、搜出来的字被接着当路径或命令用：管道给 xargs、shell、逐行处理的，或者放在替换里。 */
-const FED_ON = /\|\s*(?:sudo\s+)?(?:\S*[\\/])?(?:(?:xargs|parallel|(?:ba|z|da|k|fi)?sh|pwsh|powershell|cmd|iex|invoke-expression|foreach-object|foreach|while|for)\b|%(?=\s|\{))/i;
+/** 印出来、搜出来的字被接着当路径或命令用：管道下游那一段里有 xargs、shell、逐行处理的（前面隔着 env、nohup 也算），或者放在替换里。 */
+const FED_ON = /\|&?\s*%(?=\s|\{)|\|(?:[^|;&\n]|(?<=\|)&)*?(?<=[\s|&\\/])(?:xargs|parallel|(?:ba|z|da|k|fi)?sh|pwsh|powershell|cmd|iex|invoke-expression|foreach-object|foreach|while|for)\b/i;
 const SUBSTITUTED = /(?:\$\(|`|<\()\s*(?:\S*[\\/])?(?:echo|printf|write-output|rg|[ef]?grep|findstr|select-string|sls|sed|g?awk|git)\b/i;
 
 /** 分隔符：这几个程序的这个选项，值恰好是一个 /。 */
