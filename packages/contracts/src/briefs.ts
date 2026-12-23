@@ -174,6 +174,8 @@ export interface BriefStorePort {
   merge(id: string, key: string | null, patch: BriefMergePatch): { record: BriefRecord; events: PersistentEvent[] };
   /** 压着的几份并到 into 那一份后删掉，它们的键改指 into。 */
   absorb(into: string, ids: readonly string[]): void;
+  /** 从备份恢复（P6-02）：没结束的离开、免打扰快照和压着的几份都删掉，不拿备份那时候的样子和现在比。 */
+  dropOpen(): void;
 
   openAway(): AwayPeriodRecord | undefined;
   startAway(startedAt: string, snapshot: unknown): AwayPeriodRecord;

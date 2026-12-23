@@ -24,6 +24,7 @@ export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: stri
   const todoIds = stopReminders(store, now);
   const processIds = settleProcesses(store);
   dropMentions(store);
+  store.briefs.dropOpen();
   const focus = store.focus.current();
   if (focus && Date.parse(focus.until) <= now.getTime()) store.focus.clear();
   const messages = queues.wakes.filter((w) => w.byUser);

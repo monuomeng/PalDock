@@ -62,6 +62,8 @@ export interface ProjectChanges {
 export interface BriefChanges {
   /** 库里一份底都没有的第一份：变化从下一份开始列（监督审 5b877b5 N2）。 */
   first?: true;
+  /** 和 first 一起：从备份恢复后的第一份（P6-02），底都是恢复之前的，不拿来比。 */
+  restored?: true;
   /** 当天那一份带上：上一份当天那一份之后过了上限、没主动告诉你的几条。 */
   capped?: number;
   /** 当天那一份带上：上一次说「今天先到这」的那一份（编号），卡片第一节「昨天停在哪」按它现查（P5-10）。 */
@@ -223,7 +225,7 @@ export function briefCountsLine(changes: BriefChanges, now: Snapshot): string {
     now.personal.today.length && `今天先做 ${now.personal.today.length} 条`,
   ].filter((x): x is string => typeof x === 'string');
   if (changes.capped) parts.push(`之前有 ${changes.capped} 条过了每日上限，没主动告诉你，在对话和页面里`);
-  if (changes.first) return `这是第一份简报，变化从下一份开始列${parts.length ? `；${parts.join('，')}` : ''}。`;
+  if (changes.first) return `${changes.restored ? '数据换过以后的第一份' : '这是第一份简报'}，变化从下一份开始列${parts.length ? `；${parts.join('，')}` : ''}。`;
   return parts.length ? `${parts.join('，')}。` : '没有新的变化，今天也没有排着的待办。';
 }
 

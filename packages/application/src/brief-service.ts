@@ -34,6 +34,7 @@ import {
 import { BRIEF_KEY } from './delivery.js';
 import { landingSession } from './landing-session.js';
 import { personalSpaceOf } from './personal-space.js';
+import { beforeRestore } from './restore-cutoff.js';
 import { hitText } from './steward-service.js';
 
 /**
@@ -197,25 +198,39 @@ export class BriefService {
     this.deliver('return', `${RETURN_KEY}${away.id}`, base, after, changes);
   }
 
-  /** 早上那一份：今天第一次在电脑前、过了设的时刻；和上一份简报比（没有简报就和库里最近的快照比，PalDock 关着的那段也算进去）。 */
+  /**
+   * 早上那一份：今天第一次在电脑前、过了设的时刻；和上一份简报比（没有简报就和库里最近的快照比，PalDock 关着的那段也算进去）。
+   * 从备份恢复过的（P6-02）：恢复那一刻已经过了当天早上，当天不出；恢复之前的快照不当底，恢复后的第一份不列变化。
+   */
   private async morning(): Promise<void> {
     const now = this.now();
     const key = morningKey(now);
-    if (!this.personalId() || !morningReached(now, this.store.briefs.settings().morningAt) || this.store.briefs.byKey(key)) return;
-    const previous = this.store.briefs.latest()?.snapshot ?? this.store.briefs.latestSnapshot()?.snapshot;
+    const { morningAt } = this.store.briefs.settings();
+    if (!this.personalId() || !morningReached(now, morningAt) || this.store.briefs.byKey(key)) return;
+    const restoredAt = this.store.restores.lastAt();
+    const restored = restoredAt === null ? null : new Date(restoredAt);
+    if (restored && morningKey(restored) === key && morningReached(restored, morningAt)) return;
+    const previous = this.usable(this.store.briefs.latest()?.snapshot) ?? this.usable(this.store.briefs.latestSnapshot()?.snapshot);
     // 上一次说「今天先到这」以后还没出过当天那一份：那一刻是底（比别的底新时），卡片第一节「昨天停在哪」（3 天以内的）
     const ended = this.dayEndToShow(now);
-    const last = ended && (!previous || asSnapshot(ended.snapshot).at > asSnapshot(previous).at) ? ended.snapshot : previous;
+    const stopped = this.usable(ended?.snapshot);
+    const last = stopped && (!previous || asSnapshot(stopped).at > asSnapshot(previous).at) ? stopped : previous;
     const after = await this.snapshot(true, last ? asSnapshot(last).at : null);
     // 第一次（库里一份快照都没有）：拿此刻当底，正文照实说变化从下一份开始列，只列今天先做和等你的
     const base = last ? asSnapshot(last) : after;
     const changes = await this.compare(base, after);
     if (!last) changes.first = true;
+    if (!last && restored) changes.restored = true;
     // 三栏都空的那一份不带那一节，也不让「什么都没有」变成有
     if (ended && hasDayEndItems(ended.items)) changes.dayEnd = ended.id;
     const capped = this.cappedSinceLastMorning(now);
     if (capped) changes.capped = capped;
     this.deliver('morning', key, base, after, changes);
+  }
+
+  /** 能当底的快照：恢复那一刻之前拍的不算（备份那时候的样子和现在比没有意义）。 */
+  private usable(snapshot: unknown): unknown {
+    return snapshot && !beforeRestore(this.store, asSnapshot(snapshot).at) ? snapshot : undefined;
   }
 
   /**
@@ -290,7 +305,7 @@ export class BriefService {
       return this.show(this.mergeInto(held[0]!, key, base, after, changes, 'shown'));
     }
     const last = this.store.briefs.latest();
-    if (last?.status === 'shown' && this.now().getTime() - Date.parse(last.shownAt ?? last.createdAt) < MERGE_MS) return void this.mergeInto(last, key, base, after, changes);
+    if (last?.status === 'shown' && this.usable(last.snapshot) && this.now().getTime() - Date.parse(last.shownAt ?? last.createdAt) < MERGE_MS) return void this.mergeInto(last, key, base, after, changes);
     const sessionId = landingSession(this.store, personal, this.deps.publish).sessionId;
     const change = this.store.briefs.add(key, { kind, status: 'shown', heldBy: null, quiet: this.quietOf(kind, changes, after), sessionId, base, snapshot: after, changes });
     this.deps.publish(change.events);
@@ -331,7 +346,9 @@ export class BriefService {
    * 不按日历的昨天（隔一天没在电脑前的也接得上，监督审 a7aa93f M3）；一份都没有时看最近 14 天。
    */
   private cappedSinceLastMorning(now: Date): number {
-    const from = this.store.briefs.lastMorningAt() ?? new Date(now.getTime() - BRIEF_KEEP_DAYS * DAY_MS).toISOString();
+    const since = this.store.briefs.lastMorningAt() ?? new Date(now.getTime() - BRIEF_KEEP_DAYS * DAY_MS).toISOString();
+    const restoredAt = this.store.restores.lastAt();
+    const from = restoredAt !== null && restoredAt > since ? restoredAt : since;
     const to = now.toISOString();
     return this.store.briefs.cappedBetween(from, to) + (this.deps.cappedBetween?.(from, to) ?? 0);
   }
@@ -349,6 +366,7 @@ export class BriefService {
     const merged = olderOf(asSnapshot(into.base), base);
     const changes = this.withCommits(compareSnapshots(merged, after), incoming ? [old, incoming] : [old]);
     if (old.first && merged === into.base) changes.first = true;
+    if (changes.first && old.restored) changes.restored = true;
     const capped = Math.max(old.capped ?? 0, incoming?.capped ?? 0);
     if (capped) changes.capped = capped;
     const dayEnd = old.dayEnd ?? incoming?.dayEnd;

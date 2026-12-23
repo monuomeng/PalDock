@@ -31,6 +31,9 @@ const SQL = {
      WHERE id = ?1 RETURNING ${COLS}`,
   rekey: `UPDATE brief_keys SET brief_id = ?1 WHERE brief_id IN (SELECT value FROM json_each(?2))`,
   removeMany: `DELETE FROM briefs WHERE id IN (SELECT value FROM json_each(?))`,
+  dropHeld: `DELETE FROM briefs WHERE status = 'held'`,
+  dropAway: `DELETE FROM away_periods WHERE ended_at IS NULL`,
+  dropFocus: `DELETE FROM focus_snapshots WHERE ended_at IS NULL`,
   // 走 away_periods_open / focus_snapshots_open（条件逐字一致）
   openAway: `SELECT ${AWAY_COLS} FROM away_periods WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1`,
   startAway: `INSERT INTO away_periods (id, started_at, snapshot) VALUES (?, ?, ?) RETURNING ${AWAY_COLS}`,
@@ -170,6 +173,14 @@ export class BriefRepository implements BriefStorePort {
     this.db.transaction(() => {
       this.db.run(SQL.rekey, into, JSON.stringify(others));
       this.db.run(SQL.removeMany, JSON.stringify(others));
+    });
+  }
+
+  dropOpen(): void {
+    this.db.transaction(() => {
+      this.db.run(SQL.dropHeld);
+      this.db.run(SQL.dropAway);
+      this.db.run(SQL.dropFocus);
     });
   }
 
