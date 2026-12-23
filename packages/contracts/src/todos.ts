@@ -1,3 +1,4 @@
+import type { RestoreRecord } from './restore.js';
 import type { PreferenceRecord } from './preferences.js';
 import type { BriefExport, DayEndExport } from './briefs.js';
 import type { PersistentEvent } from './events.js';
@@ -120,6 +121,8 @@ export interface PersonalDataExport {
   awayPeriods: BriefExport['awayPeriods'];
   /** 「今天先到这」（P5-10，只有编号，只留 14 天）。 */
   dayEnds: DayEndExport;
+  /** 从备份恢复过几次、每次作废了多少（P6-02，只有编号和计数）。 */
+  restores: RestoreRecord[];
 }
 
 export interface TodoStorePort {

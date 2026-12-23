@@ -26,10 +26,18 @@ function seenAs(problem: unknown): DataRepair['seen'] | undefined {
 /**
  * 恢复页上他点的那一步。problem 是这次启动检查抛的错：和他点的时候是同一种才动手，不是（比如他刚把好的库放回来、
  * 或者坏得更多了）就按 problem 原样抛。没做成抛 RepairFailedError。调用方要先拿到数据根的锁。
+ * beforeStartOver：从头开始、确定要挪文件了，挪之前做的（忘掉外面的启动编号，P6-02）；没做成就不挪。
  */
-export function repairData(dataRoot: string, repair: DataRepair, problem: unknown): void {
+export function repairData(dataRoot: string, repair: DataRepair, problem: unknown, beforeStartOver: () => void = () => {}): void {
   if (seenAs(problem) !== repair.seen) throw problem;
-  if (repair.kind === 'start_over') return setAside(dataRoot, join(dataRoot, asideDirName(repair.stamp)));
+  if (repair.kind === 'start_over') {
+    try {
+      beforeStartOver();
+    } catch (error) {
+      throw new RepairFailedError(true, error);
+    }
+    return setAside(dataRoot, join(dataRoot, asideDirName(repair.stamp)));
+  }
   if (repair.seen !== 'index_damaged') throw problem;
   const file = join(dataRoot, 'paldock.db');
   try {

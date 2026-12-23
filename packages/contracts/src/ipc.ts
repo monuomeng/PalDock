@@ -27,6 +27,7 @@ import type { HostedProcessView } from './hosted.js';
 import { TODO_ACTIONS, type PersonalDataExport, type TodoBoard, type TodoOfProject, type TodoOfTask } from './todos.js';
 import { PREFERENCE_PAGE_ACTIONS, type PreferencePage } from './preferences.js';
 import { MEMORY_KINDS, type MemoryPage } from './memory.js';
+import type { RestoreNotice } from './restore.js';
 import type { HandOverResult, InspectionSettingsView, ProjectSteward, StewardBoard } from './steward.js';
 
 /** 使用者档案的长度上限（每个新会话都带上）。按 UTF-16 码元算，汉字一个算一个。 */
@@ -86,6 +87,9 @@ export const CommandArgs = {
   'project.grants': z.object({}),
   /** 这次启动时恢复了哪些 P3 的中间状态。 */
   'recovery.report': z.object({}),
+  /** 从备份恢复以后给他看的那张卡（P6-02）；没有、点过「知道了」为 null。 */
+  'restore.notice': z.object({}),
+  'restore.acknowledge': z.object({ seq: z.number().int().positive() }),
   'task.create': z
     .object({
       /** 用户在桌面选的项目目录（git 仓库）；接续任务时不填，项目取自来源任务。 */
@@ -484,6 +488,8 @@ export interface CommandResults {
   'service.diagnostics': ServiceDiagnostics;
   'project.grants': ProjectGrant[];
   'recovery.report': RecoveryItem[];
+  'restore.notice': RestoreNotice | null;
+  'restore.acknowledge': void;
   'task.create': TaskDetail;
   'task.list': TaskSummary[];
   'task.get': TaskDetail;

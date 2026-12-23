@@ -1,4 +1,4 @@
-import type { ApprovalRecord, AttentionItem, RecoveryItem, RecoveryKind, WorkspaceRecord } from '@paldock/contracts';
+import type { ApprovalRecord, AttentionItem, RecoveryItem, RecoveryKind, RestoreNotice, WorkspaceRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
 import { ATTENTION_LABEL, time } from '../format.js';
@@ -29,7 +29,12 @@ function badges({ wait, stuck, notices }: DirCounts): HTMLElement {
  * focus = unconfirmed：从顶上「有执行器断线」那条点进来，滚到第一条执行状态待确认并闪一下。
  */
 export async function attentionView(route: { workspaceId: string | undefined; filter?: string | undefined; focus?: string | undefined }, refresh: () => void): Promise<HTMLElement> {
-  const [items, recovered, workspaces] = await Promise.all([call('attention.list', {}), call('recovery.report', {}).catch(() => [] as RecoveryItem[]), call('workspace.list', {})]);
+  const [items, recovered, workspaces, restored] = await Promise.all([
+    call('attention.list', {}),
+    call('recovery.report', {}).catch(() => [] as RecoveryItem[]),
+    call('workspace.list', {}),
+    call('restore.notice', {}).catch(() => null),
+  ]);
   const error = h('p', { class: 'error', role: 'alert' });
   // 处理完由事件重绘（审批决定后条目消失）；失败时把原因留在页面上
   const act: Act = (action) => async () => {
@@ -75,6 +80,7 @@ export async function attentionView(route: { workspaceId: string | undefined; fi
       h('header', { class: 'att-top' }, h('h2', { id: 'attention-title' }, '待我处理'), h('span', { class: 'hint' }, selected ? selected.name : '全部项目')),
       inProject.length > 0 ? h('nav', { class: 'chips att-filters', 'aria-label': '按类别筛选' }, chip(null, '全部', inProject.length), ...filters.map(([f, n]) => chip(f, FILTER_LABEL[f], n))) : null,
       error,
+      restored ? restoreCard(restored, act) : null,
       recovered.length > 0 ? recoveryPanel(recovered) : null,
       inProject.length === 0 ? emptyState(selected) : list,
     ),
@@ -87,6 +93,17 @@ function emptyState(selected: WorkspaceRecord | null): HTMLElement {
     { class: 'att-empty' },
     h('p', {}, h('strong', {}, selected ? `「${selected.name}」没有要你处理的事` : '没有要你处理的事')),
     h('p', { class: 'hint' }, '审批、未达成和卡住的步骤、等你确认的计划、执行状态待确认都会出现在这里；免打扰期间也会先攒在这里。左边的项目目录会标出哪个项目有事。'),
+  );
+}
+
+/** 数据换成了另一份（从备份恢复，P6-02）：没有自动接着做、没有补发的都写在这里，一直留到他点「知道了」。 */
+function restoreCard(notice: RestoreNotice, act: Act): HTMLElement {
+  return h(
+    'section',
+    { class: 'panel review', 'data-e2e': 'restore-card', 'aria-label': '数据换成了另一份' },
+    h('p', {}, h('strong', {}, '数据换成了另一份'), h('span', { class: 'hint' }, ` · ${time(notice.at)}`)),
+    h('ul', {}, ...notice.lines.map((line) => h('li', {}, line))),
+    h('div', { class: 'actions' }, h('button', { type: 'button', 'data-e2e': 'restore-ack', onclick: act(() => call('restore.acknowledge', { seq: notice.seq })) }, '知道了')),
   );
 }
 

@@ -16,8 +16,9 @@ export function exportPersonalData(store: StorePort, now: Date): PersonalDataExp
   const { briefs, awayPeriods } = store.briefs.exportRows();
   const dayEnds = store.briefs.exportDayEnds();
   const briefPart = briefs.length || awayPeriods.length ? ` briefs:${briefs.length} away:${awayPeriods.length}` : '';
-  store.audit.append('user', 'personal.export', 'personal', `todos:${todos.length} triggers:${triggers.length} dayPlans:${dayPlans.length} preferences:${preferences.length}${briefPart}${dayEnds.length ? ` dayEnds:${dayEnds.length}` : ''}`);
-  return { version: 1, exportedAt: now.toISOString(), todos, todoTriggers: triggers, dayPlans, preferences, briefs, awayPeriods, dayEnds };
+  const restores = store.restores.list();
+  store.audit.append('user', 'personal.export', 'personal', `todos:${todos.length} triggers:${triggers.length} dayPlans:${dayPlans.length} preferences:${preferences.length}${briefPart}${dayEnds.length ? ` dayEnds:${dayEnds.length}` : ''}${restores.length ? ` restores:${restores.length}` : ''}`);
+  return { version: 1, exportedAt: now.toISOString(), todos, todoTriggers: triggers, dayPlans, preferences, briefs, awayPeriods, dayEnds, restores };
 }
 
 export function clearPersonalData(store: StorePort, publish: (events: PersistentEvent[]) => void): { receipt: string } {

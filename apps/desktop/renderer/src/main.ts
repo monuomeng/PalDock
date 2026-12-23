@@ -117,14 +117,14 @@ async function updateFocus(): Promise<void> {
 
 
 async function updateAttentionCount(): Promise<void> {
-  const items = await call('attention.list', {}).catch(() => undefined);
+  const [items, restored] = await Promise.all([call('attention.list', {}).catch(() => undefined), call('restore.notice', {}).catch(() => null)]);
   if (!items) return;
-  // 和待我处理目录「全部项目」的等你数一致（同一组审批算一件、通知不算）；只有通知时只放一个小点
+  // 和待我处理目录「全部项目」的等你数一致（同一组审批算一件、通知不算）；只有通知、只有恢复备份的说明时只放一个小点
   const { wait, notices } = countCards(grouped(items));
   const badge = $('attention-count');
   badge.textContent = wait > 0 ? String(wait) : '';
-  badge.toggleAttribute('data-dot', wait === 0 && notices > 0);
-  badge.setAttribute('aria-label', wait > 0 ? `等你 ${wait} 件` : notices > 0 ? `${notices} 条通知` : '没有要你处理的');
+  badge.toggleAttribute('data-dot', wait === 0 && (notices > 0 || restored !== null));
+  badge.setAttribute('aria-label', wait > 0 ? `等你 ${wait} 件` : notices > 0 ? `${notices} 条通知` : restored ? '有一张从备份恢复的说明' : '没有要你处理的');
   $('executor-warning').hidden = !items.some((i) => i.kind === 'unconfirmed_run');
 }
 
@@ -329,6 +329,8 @@ function scheduleRender(): void {
 
 /** 这些事件会改变「待我处理」或任务列表；其余（消息、证据、提示）只影响详情页。 */
 const LIST_EVENTS = new Set<PersistentEvent['type']>([
+  'data.restored',
+  'data.restore_seen',
   'task.created',
   'task.status_changed',
   'subtask.status_changed',

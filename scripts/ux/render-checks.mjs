@@ -1130,6 +1130,28 @@ await page.evaluate(() => {
 await page.waitForFunction(() => document.querySelector('[data-e2e="attention-count"]').textContent === '6');
 check('图标栏铃铛的数字等于「全部项目」的等你数（通知不算）；只有通知时一个小点、不显示数字', bell.text === '6' && !bell.dot && bellDot.text === '' && bellDot.dot && bellDot.w === 8 && bellDot.label === '1 条通知', JSON.stringify({ bell, bellDot }));
 check('全部项目时每张卡写项目名', allDir.cards.length === 7 && allDir.cards.every((c) => c.tag === (c.ws === 'w1' ? 'PalDock' : '博客')), JSON.stringify(allDir.cards));
+// 从备份恢复后的说明卡（P6-02）：在最上面，一直留着，点「知道了」才收；没有别的事时图标栏给一个小点
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['attention.list'] = [];
+  f['restore.notice'] = { seq: 7, at: '2026-12-23T06:00:00.000Z', lines: ['这份数据和上次用的不是同一份，最后一条记录在 12 月 22 日 14:00。', '有 2 条提醒的时间已过，没有补发：「交周报」「一条名字特别特别长的待办'.concat('很长'.repeat(60), '」。')] };
+  window.__previewEvent({ type: 'data.restored', aggregateId: 'data', payload: {} });
+});
+await page.waitForSelector('[data-e2e="restore-card"]');
+await page.waitForFunction(() => document.querySelector('[data-e2e="attention-count"]').hasAttribute('data-dot'));
+const restoreSeen = { ...(await badgeOf()), ...(await page.evaluate(() => ({ lines: document.querySelectorAll('[data-e2e="restore-card"] li').length, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth }))) };
+await page.evaluate(() => {
+  window.paldock.__f['restore.notice'] = null;
+  window.__previewEvent({ type: 'data.restore_seen', aggregateId: 'data', payload: { seq: 7 } });
+});
+await page.waitForFunction(() => !document.querySelector('[data-e2e="restore-card"]') && !document.querySelector('[data-e2e="attention-count"]').hasAttribute('data-dot'));
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['attention.list'] = f.__att0;
+  window.__previewEvent({ type: 'task.status_changed', aggregateId: 'x', payload: {} });
+});
+await page.waitForFunction(() => document.querySelectorAll('[data-e2e="attention-item"]').length === 7);
+check('从备份恢复的说明：两行都在、长标题不撑宽；没有别的事时图标栏一个小点；看过就收', restoreSeen.lines === 2 && restoreSeen.overflow <= 0 && restoreSeen.dot && restoreSeen.text === '' && restoreSeen.label === '有一张从备份恢复的说明', JSON.stringify(restoreSeen));
 // 选一个项目：右边只剩它的卡片，数字（等你 + 通知）和卡片数对得上；选中记在地址里，切页回来还在
 await page.click('.proj-dir [data-e2e="dir-row"][data-ws="w1"]');
 await page.waitForFunction(() => location.hash === '#/attention?ws=w1' && document.querySelectorAll('[data-e2e="attention-item"]').length === 6);
@@ -2404,7 +2426,7 @@ for (const width of [1280, 1024]) {
   await sp.click(`${editorOf} [data-e2e="settings-save"]`);
   await sp.waitForSelector(`${editorOf} [data-e2e="settings-saved"]`, { timeout: 5000 });
   // 只看改东西的命令（读的那些按名字排除）
-  const saved = await sp.evaluate((sel) => ({ calls: window.__calls.filter(([n]) => !/\.(list|get|overview|grants|settings|preview|models|stats|status|report|config|pairings|accounts|groups)$/.test(n)), line: document.querySelector(`${sel} [data-e2e="settings-saved"]`).textContent }), editorOf);
+  const saved = await sp.evaluate((sel) => ({ calls: window.__calls.filter(([n]) => !/\.(list|get|overview|grants|settings|preview|models|stats|status|report|notice|config|pairings|accounts|groups)$/.test(n)), line: document.querySelector(`${sel} [data-e2e="settings-saved"]`).textContent }), editorOf);
   const grantCall = saved.calls.find(([n]) => n === 'project.setGrant')?.[1];
   const levelCall = saved.calls.find(([n]) => n === 'workspace.setRemoteApprovalLevel')?.[1];
   check(

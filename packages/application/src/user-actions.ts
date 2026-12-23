@@ -4,6 +4,7 @@ import { landingSession, originSession } from './landing-session.js';
 import { userReplyPrompt } from './prompts.js';
 import { settleTask } from './transitions.js';
 import type { OutputService } from './output-service.js';
+import { beforeRestore } from './restore-cutoff.js';
 
 /** 一个对话里最多同时有几张卡片在等你：多了他也顾不过来，也免得对话详情一帧装不下。 */
 export const MAX_OPEN_ACTIONS = 5;
@@ -183,5 +184,5 @@ export function bindReply(
   return { summary: `${summary}\n\n（这个对话里有 ${open.length} 张「需要你做」卡片在等他：${list}。${nodes}按内容判断他回的是哪张；判断不了就问他一句。）` };
 }
 
-/** 等了 24 小时还没回的卡片（再提醒一次用）。 */
-export const staleUserActions = (store: StorePort, nowMs: number): UserActionRecord[] => store.userActions.allOpen().filter((a) => Date.parse(a.createdAt) <= nowMs - USER_ACTION_REMIND_MS);
+/** 等了 24 小时还没回的卡片（再提醒一次用）。从备份恢复之前就有的不再提醒（P6-02）。 */
+export const staleUserActions = (store: StorePort, nowMs: number): UserActionRecord[] => store.userActions.allOpen().filter((a) => Date.parse(a.createdAt) <= nowMs - USER_ACTION_REMIND_MS && !beforeRestore(store, a.createdAt));

@@ -8,6 +8,7 @@ import { PREFERENCE_KINDS, PREFERENCE_SCOPES, PREFERENCE_STATUSES } from './pref
 import { MEMORY_STATUSES } from './memory.js';
 import { BRIEF_KINDS } from './briefs.js';
 import { MENTION_STATUSES } from './mentions.js';
+import { RestoreSummary } from './restore.js';
 import { REQUIREMENT_REVIEW_STEPS } from './records.js';
 import { ChannelAccountStatus, ChannelProvider, ChannelState, InboundRejection } from './channels.js';
 import {
@@ -205,6 +206,10 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
     type: z.literal('recovery.performed'),
     payload: z.object({ kind: RecoveryKind, outcome: z.string().min(1).max(60), detail: Reason }),
   }),
+  /** 数据换成了另一份（从备份恢复），这些没有自动接着做（P6-02）；聚合 ID 固定为 data。 */
+  z.object({ type: z.literal('data.restored'), payload: RestoreSummary }),
+  /** 他在那张卡上点了「知道了」；seq 是 data.restored 的事件号，聚合 ID 固定为 data。 */
+  z.object({ type: z.literal('data.restore_seen'), payload: z.object({ seq: z.number().int().positive() }) }),
   /** 新建了协调助手主会话；聚合 ID 为会话 ID。 */
   z.object({ type: z.literal('main_session.created'), payload: z.object({ workspaceId: Id }) }),
   /** 会话改名、置顶、归档（会话管理）；聚合 ID 为会话 ID。 */

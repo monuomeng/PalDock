@@ -16,6 +16,7 @@ import type { DecidedBy } from './states.js';
 import type { PersistentEvent, RunNoticeCode } from './events.js';
 import type { MainSessionRecord, NoticeKind, NoticeRecord, SummaryRecord, WakeRecord, WakeStatus, WakeTrigger } from './conversations.js';
 import type { FocusStorePort } from './focus.js';
+import type { RestoreStorePort } from './restore.js';
 import type { ExternalClientStorePort } from './external.js';
 import type { AutoDecisionRecord, AutoPolicy, PlanNodeEdit, RecoveryItem } from './plans.js';
 import type { RoleSessionStorePort } from './role-sessions.js';
@@ -730,6 +731,8 @@ export interface StorePort {
   usage: UsageStorePort;
   /** 外部渠道的回执卡片（AU-15）。 */
   receipts: ReceiptStorePort;
+  /** 从备份恢复（P6-02）：作废排着的队列、记下恢复过。 */
+  restores: RestoreStorePort;
   /** 使用者档案（AU-20）。 */
   userProfile: UserProfileStorePort;
   /** 按项目、按助手的提示词（AU-21）。 */

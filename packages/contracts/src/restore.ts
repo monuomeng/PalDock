@@ -1,0 +1,68 @@
+import { z } from 'zod';
+import type { PersistentEvent } from './events.js';
+
+/** 从备份恢复以后作废了什么（P6-02）：只存编号和条数，标题在看的时候现查（清掉个人数据以后就查不到了）。 */
+export const RestoreSummary = z.object({
+  /** 这份数据里最后一条记录的时刻；空库为 null。 */
+  lastRecordAt: z.iso.datetime().nullable(),
+  /** 过了点、没有补发的提醒。 */
+  todoIds: z.array(z.string().min(1)).max(50),
+  reminders: z.number().int().nonnegative(),
+  /** 没发出去的渠道卡片。 */
+  cards: z.number().int().nonnegative(),
+  /** 他说过、没接着处理的话（桌面和渠道的都算）。 */
+  messages: z.number().int().nonnegative(),
+  /** 停下来等他选的计划步骤。 */
+  steps: z.number().int().nonnegative(),
+  /** 取消了倒计时的计划。 */
+  plans: z.number().int().nonnegative(),
+  /** 批准了、没有启动的常驻进程和长任务。 */
+  processIds: z.array(z.string().min(1)).max(50),
+  processes: z.number().int().nonnegative(),
+  /** 备份时在等他批、现在还能批的审批。 */
+  approvals: z.number().int().nonnegative(),
+  /** 重新打底的巡检。 */
+  inspections: z.number().int().nonnegative(),
+});
+export type RestoreSummary = z.infer<typeof RestoreSummary>;
+
+export interface RestoreRecord {
+  /** 事件号，也是「知道了」用的编号。 */
+  seq: number;
+  /** 恢复的时刻：这之前有的事不再往外发。 */
+  at: string;
+  acknowledgedAt: string | null;
+  summary: RestoreSummary;
+}
+
+/** 「待我处理」最上面那张卡。 */
+export interface RestoreNotice {
+  seq: number;
+  at: string;
+  lines: string[];
+}
+
+/** 库里一次作废掉的几种队列（各多少条）。 */
+export interface VoidedQueues {
+  cards: number;
+  inbound: number;
+  plans: number;
+  inspections: number;
+  wakes: { sessionId: string; byUser: boolean }[];
+}
+
+export interface RestoreStorePort {
+  /** 等着自动往下走的几张队列一次作废（发件、收件、唤醒、回执、压着的通知、计划倒计时、巡检的底子）。在作废的那个事务里调用。 */
+  voidQueues(reason: string): VoidedQueues;
+  /** 库里最后一条记录的时刻；空库为 null。 */
+  lastRecordAt(): string | null;
+  /** 记下这次恢复。 */
+  record(summary: RestoreSummary): RestoreRecord;
+  /** 协调助手的事件游标推过现有的全部事件；lookback 是它每次往回多看的条数。 */
+  skipEvents(lookback: number): void;
+  /** 恢复过几次，新的在前。 */
+  list(): RestoreRecord[];
+  /** 最近一次恢复的时刻；没恢复过为 null。 */
+  lastAt(): string | null;
+  acknowledge(seq: number): PersistentEvent[];
+}

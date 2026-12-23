@@ -36,6 +36,8 @@ export const ParentToService = z.discriminatedUnion('type', [
     memoryRuntimeDir: z.string().min(1).nullable().optional(),
     /** 桌面设置文件在哪（userData）：手动备份时抄一份，服务不读内容。 */
     desktopSettingsPath: z.string().min(1).optional(),
+    /** 认库用的编号文件（userData，不在数据目录里）；不给就不认（测试、长跑脚本）。 */
+    restoreGuardPath: z.string().min(1).optional(),
     /** 桌面记着这个数据目录成功打开过：库不见了就停下来说，不新建空的。 */
     openedBefore: z.boolean().optional(),
     /** 恢复页上他点的那一步：只重建搜索索引，或者在这里从头开始。先照常检查，确实是那种情况才动手。只在他点的那次启动带，自动重启不带。 */

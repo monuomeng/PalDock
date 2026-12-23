@@ -1,10 +1,10 @@
 import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, MentionService, OutputService, RequirementReviewService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService, TodoService, PreferenceService, MemoryService, BriefService } from '@paldock/application';
-import type { CommandArgs, CommandName, CommandResultOf } from '@paldock/contracts';
+import type { CommandArgs, CommandName, CommandResultOf, PersistentEvent } from '@paldock/contracts';
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
 import { settingsPreview } from '@paldock/domain';
 import { diagnostics } from './diagnostics.js';
-import { fitConversation, hostedView, mentionsForFrame, promptSettingsView, refreshPlan, requestRefresh, rolePromptView, saveRolePrompt } from '@paldock/application';
+import { acknowledgeRestore, restoreNotice, fitConversation, hostedView, mentionsForFrame, promptSettingsView, refreshPlan, requestRefresh, rolePromptView, saveRolePrompt } from '@paldock/application';
 
 /** 处理函数的返回类型由 contracts 的 CommandResults 约束；写入产生的事件由用例层直接广播。 */
 export type Handlers = {
@@ -24,12 +24,14 @@ export function createHandlers(
   integration: IntegrationService,
   coordinator: CoordinatorService,
   recovery: RecoveryService,
-  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, todos: TodoService, preferences: PreferenceService, memory: MemoryService, briefs: BriefService, info: ServiceInfo): Omit<Handlers, StewardCommand> {
+  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, todos: TodoService, preferences: PreferenceService, memory: MemoryService, briefs: BriefService, publish: (events: PersistentEvent[]) => void, info: ServiceInfo): Omit<Handlers, StewardCommand> {
   return {
     'service.status': () => info,
     'service.diagnostics': () => diagnostics(info.dataRoot),
     'project.grants': () => store.tasks.listWorkspaces().filter((w) => w.kind === 'project').map((w) => store.grants.project(w.id)),
     'recovery.report': () => recovery.report(),
+    'restore.notice': () => restoreNotice(store),
+    'restore.acknowledge': ({ seq }) => acknowledgeRestore(store, publish, seq),
     'task.create': ({ rootPath, goal, check, checkConfirmed, idempotencyKey, continuedFromTaskId }) =>
       tasks.createTask({ rootPath, goal, check, checkConfirmed, idempotencyKey, continuedFromTaskId }),
     'task.list': ({ limit, workspaceId }) => tasks.listTasks(limit, workspaceId),

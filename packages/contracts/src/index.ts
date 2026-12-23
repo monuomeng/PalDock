@@ -30,6 +30,7 @@ export * from './todos.js';
 export * from './briefs.js';
 export * from './preferences.js';
 export * from './memory.js';
+export * from './restore.js';
 export * from './inspection.js';
 export * from './steward.js';
 export * from './personal-tools.js';

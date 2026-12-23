@@ -28,6 +28,7 @@ import { operationOf } from './risk.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
 import { HOST_SOURCE } from './stop-service.js';
 import { MicroBatch } from './util.js';
+import { beforeRestore } from './restore-cutoff.js';
 
 /** 启动审批的关联键：approvals.native_request_id = 'host:' + 进程 ID（不挂执行器，Run 结束时不撤销）。 */
 export const HOSTED_REQUEST = 'host:';
@@ -516,7 +517,7 @@ export class HostedProcessService {
     if (now.status !== 'starting' || this.stopping) return;
     const seconds = Math.round(this.limits.aliveMs / 1000);
     this.finish(now, 'running', 'met', record.readyCheck ? `存活满 ${seconds} 秒，就绪检查通过` : `存活满 ${seconds} 秒`, { readyAt: nowIso() });
-    this.say(this.sessionOf(now), `常驻进程「${now.name}」已启动并保持运行${this.taskText(now)}，目录 ${now.cwd}。PalDock 核实过：存活满 ${seconds} 秒${now.readyCheck ? '、就绪检查通过' : ''}。${stopHint(now.name)}。`, now.taskId);
+    this.say(this.sessionOf(now), `常驻进程「${now.name}」已启动并保持运行${this.taskText(now)}，目录 ${now.cwd}。PalDock 核实过：存活满 ${seconds} 秒${now.readyCheck ? '、就绪检查通过' : ''}。${stopHint(now.name)}。`, now.taskId, begunAt(now));
   }
 
   /** 包装写了退出码，或包装和命令都已不在（按身份核实）：返回退出码和给人看的原因。 */
@@ -599,7 +600,7 @@ export class HostedProcessService {
         else this.deps.publish(this.store.processes.update(record.id, record.version, 'stopped', { endedAt: nowIso(), ...(exit ? { exitCode: exit.code } : {}), outcomeText: '之后核实已经停掉了' }).events);
       }
       for (const [sessionId, list] of this.bySession(rebooted)) {
-        this.say(sessionId, `电脑重启或关机后，这些托管的进程不在了，PalDock 不会自动重新启动（要用时让助手再启动）：\n${list.map((p) => `- 「${p.name}」${this.taskText(p)}`).join('\n')}`);
+        this.say(sessionId, `电脑重启或关机后，这些托管的进程不在了，PalDock 不会自动重新启动（要用时让助手再启动）：\n${list.map((p) => `- 「${p.name}」${this.taskText(p)}`).join('\n')}`, null, newest(list));
       }
       for (const p of rebooted) this.store.processes.mark(p.id, { notifiedAt: nowIso() });
     } finally {
@@ -616,7 +617,7 @@ export class HostedProcessService {
     if (record.notifiedAt || !notify) return;
     const tail = record.logPath ? tailLog(record.logPath, TAIL_LINES) : '';
     const body = `常驻进程「${record.name}」${text}${this.taskText(record)}。PalDock 不会自动重启它，要用时让助手再启动。${tail ? `\n最后几行输出：\n${tail}` : ''}`;
-    this.say(this.sessionOf(record), body, record.taskId);
+    this.say(this.sessionOf(record), body, record.taskId, begunAt(record));
     this.store.processes.mark(record.id, { notifiedAt: nowIso() });
   }
 
@@ -631,7 +632,7 @@ export class HostedProcessService {
     }
     if (size < this.limits.logWarnBytes) return;
     const mb = Math.round(size / 1024 / 1024);
-    this.say(this.sessionOf(record), `${KIND_TEXT[record.kind]}「${record.name}」的输出日志已经 ${mb} MB${this.taskText(record)}，还在涨。PalDock 不会停它、也不截断日志；不需要了就停掉。${stopHint(record.name)}。`, record.taskId);
+    this.say(this.sessionOf(record), `${KIND_TEXT[record.kind]}「${record.name}」的输出日志已经 ${mb} MB${this.taskText(record)}，还在涨。PalDock 不会停它、也不截断日志；不需要了就停掉。${stopHint(record.name)}。`, record.taskId, begunAt(record));
     this.store.processes.mark(record.id, { logWarnedAt: nowIso() });
   }
 
@@ -641,7 +642,7 @@ export class HostedProcessService {
     if (live.length === 0) return;
     const task = this.store.tasks.getTask(taskId);
     const lines = live.map((p) => `- 「${p.name}」（${KIND_TEXT[p.kind]}，目录 ${p.cwd}）：${stopHint(p.name)}`);
-    this.say(this.sessionOf(live[0]!), `任务「${task?.title ?? taskId}」结束了，它启动的这些进程还在运行：\n${lines.join('\n')}`, taskId);
+    this.say(this.sessionOf(live[0]!), `任务「${task?.title ?? taskId}」结束了，它启动的这些进程还在运行：\n${lines.join('\n')}`, taskId, newest(live));
   }
 
   /**
@@ -661,7 +662,7 @@ export class HostedProcessService {
     const rows = this.store.processes.quitUnreported();
     for (const [sessionId, list] of this.bySession(rows)) {
       const lines = list.map((p) => `- 「${p.name}」：${p.status === 'stopped' ? '已停止' : `${p.outcomeText ?? '没能确认停掉'}；可以在项目页再停一次`}`);
-      this.say(sessionId, `上次退出 PalDock 时停掉了这些常驻进程，没有自动重新启动（要用时让助手再启动）：\n${lines.join('\n')}`);
+      this.say(sessionId, `上次退出 PalDock 时停掉了这些常驻进程，没有自动重新启动（要用时让助手再启动）：\n${lines.join('\n')}`, null, newest(list));
     }
     for (const p of rows) this.store.processes.mark(p.id, { reportedAt: nowIso() });
   }
@@ -686,9 +687,13 @@ export class HostedProcessService {
     return (originSession(this.store, record.taskId) ?? landingSession(this.store, record.workspaceId, (events) => this.deps.publish(events))).sessionId;
   }
 
-  /** 宿主写进对话的一句话；带任务的也记到任务上，任务群里看得到。 */
-  private say(sessionId: string, text: string, taskId: string | null = null): void {
-    this.deps.publish(this.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE, undefined, taskId).events);
+  /**
+   * 宿主写进对话的一句话；带任务的也记到任务上，任务群里看得到。
+   * since 是说的那几个进程启动（没启动的按提出）的时刻：从备份恢复之前就有的（P6-02）只留在对话里，不带来源，渠道就不转发。
+   */
+  private say(sessionId: string, text: string, taskId: string | null = null, since: string | null = null): void {
+    const source = since !== null && beforeRestore(this.store, since) ? null : HOST_SOURCE;
+    this.deps.publish(this.store.messages.append(sessionId, 'system', text, null, null, source, 'paldock', taskId).events);
   }
 
   /** 停掉一个进程（同一个正在停的不重复停）：按包装和命令的身份往下找整棵树，从叶子到根逐个结束并核实。确认停掉返回 true。 */
@@ -783,6 +788,9 @@ const NEXT: Record<HostedKind, { started: string; asking: string }> = {
   },
 };
 
+const begunAt = (p: HostedProcessRecord) => p.launchedAt ?? p.createdAt;
+/** 几个进程里最晚的那个是什么时候启动的。 */
+const newest = (list: readonly HostedProcessRecord[]) => list.map(begunAt).reduce((a, b) => (a > b ? a : b));
 const nowIso = () => new Date().toISOString();
 
 /** 退出码给人看的写法：没有退出码时写信号或启动错误。 */

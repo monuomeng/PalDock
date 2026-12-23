@@ -2,7 +2,8 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, DayEndService, PreferenceService, MemoryService, ExternalMcpService, FocusIntent, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, DayEndService, PreferenceService, MemoryService, ExternalMcpService, FocusIntent, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, voidAfterRestore, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
+import { RestoreGuard } from './restore-guard.js';
 import {
   ClientFrame,
   CodedError,
@@ -81,6 +82,8 @@ export interface ServiceOptions {
   memoryRuntimeDir?: string | null | undefined;
   /** 桌面设置文件（桌面主进程给）：手动备份时抄一份。 */
   desktopSettingsPath?: string | undefined;
+  /** 认库用的编号文件（桌面主进程给，P6-02）；不给就不认，从备份恢复也当成同一份。 */
+  restoreGuardPath?: string | undefined;
   /** 项目记忆用假进程（开发、离线检查脚本、测试）；安装版不传。 */
   memoryFake?: boolean;
   /** 外部渠道的适配器工厂、凭据库与默认值；缺省为飞书/Telegram 适配器与系统凭据库（测试注入假的）。 */
@@ -153,6 +156,9 @@ function watchEventLoop(log: (message: string) => void): void {
   }, 5000).unref();
 }
 
+/** 隔多久把最大事件号记到外面（认库用）。 */
+const GUARD_TRACK_MS = 5 * 60 * 1000;
+
 /** 本地服务处理一条命令超过这么久就记一条慢请求日志（AU-01）。 */
 const SLOW_COMMAND_MS = 200;
 
@@ -202,6 +208,7 @@ export class LocalService {
     private readonly releaseLock: () => void,
     readonly interruptedRuns: number,
     private readonly log: (message: string) => void,
+    private readonly guard?: RestoreGuard,
   ) {}
 
   static async start(options: ServiceOptions): Promise<LocalService> {
@@ -217,12 +224,20 @@ export class LocalService {
         checkBeforeOpen(dataRoot, { openedBefore: options.openedBefore, unclean: lock.leftover || repair !== undefined || options.check === true, checking: options.onChecking });
       } catch (problem) {
         if (!repair) throw problem;
-        repairData(dataRoot, repair, problem);
+        repairData(dataRoot, repair, problem, () => options.restoreGuardPath && RestoreGuard.forget(options.restoreGuardPath, dataRoot));
         log(`repaired: ${repair.kind} ${repair.stamp}`);
       }
       const store = await openStore(dataRoot, undefined, { program: SERVICE_VERSION, desktopSettings: options.desktopSettingsPath });
       // 过不了契约的事件（入库时、补发读库时）：只记类型、序号、字段路径，不带值
       store.events.reportInvalid = (problem) => log(`event not sendable: ${problem}`);
+      const guard = options.restoreGuardPath ? new RestoreGuard(store, options.restoreGuardPath, dataRoot, log) : undefined;
+      // 换成了另一份数据（P6-02）：先把旧的都作废，下面照常的恢复就没有东西可以接着做、补发
+      const restored = guard?.begin() ?? false;
+      if (restored) {
+        const lastRecordAt = store.restores.lastRecordAt();
+        guard!.finish(() => voidAfterRestore(store, new Date(), lastRecordAt));
+        log('data was replaced by another copy: old work voided');
+      }
       // 个人空间（AU-16）：第一次启动就有，之后每次启动确认一遍
       const personal = ensurePersonalSpace(store, dataRoot);
       // 启动时没有任何执行器连接：未结束的 Run 一律中断，由用户在「待我处理」里选择恢复、重新开始或放弃
@@ -230,7 +245,7 @@ export class LocalService {
       // 重启后只保留仍有效的任务授权：已结束任务的例外补一遍撤销
       store.grants.revokeEnded();
       const interruptedRuns = recoveryReport.interruptedRuns.length;
-      const service = new LocalService(store, token, lock.release, interruptedRuns, log);
+      const service = new LocalService(store, token, lock.release, interruptedRuns, log, guard);
       const runtimes: Record<string, RuntimeAdapter> = options.runtimes ??
         (options.runtime
         ? { [options.runtime.name]: options.runtime }
@@ -508,16 +523,16 @@ export class LocalService {
         gate: service.gate,
         integration,
         coordinator: service.coordinator,
-        stops: service.stopper,
         kickoff: service.kickoff,
-        publish,
+        // 换过数据的这次启动：收拾出来的事只告诉桌面，不往渠道发、不叫醒协调助手
+        ...(restored ? { publish: (events: PersistentEvent[]) => service.broadcast(events) } : { stops: service.stopper, publish }),
         log,
       });
       // 外部客户端用 PalDock 自己的可执行文件（Electron 以 Node 模式）运行对外服务，不要求另装 Node
       const launch = { command: process.execPath, args: [externalBridgePath()], env: { ...nodeRuntimeEnv(process.execPath), PALDOCK_DATA_ROOT: dataRoot } };
       service.external = new ExternalMcpService({ store, coordinator: service.coordinator, tasks, launch: () => launch });
       const steward = stewardHandlers({ store, steward: service.steward, inspection: service.inspection, coordinator: service.coordinator, tokens, enabling, log });
-      service.handlers = { ...steward, ...createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, cleanup, service.hosted, service.outputs, service.mentions, service.requirementReview, service.todos, service.preferences, service.memory, service.briefs, {
+      service.handlers = { ...steward, ...createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, cleanup, service.hosted, service.outputs, service.mentions, service.requirementReview, service.todos, service.preferences, service.memory, service.briefs, publish, {
         version: SERVICE_VERSION,
         dbVersion: store.migration.to,
         startedAt: new Date().toISOString(),
@@ -540,6 +555,7 @@ export class LocalService {
       setInterval(memoryTick, 60 * 60 * 1000).unref();
       // 重启前排定的简单计划自动确认重新排上（过了点的马上确认）
       plans.start();
+      if (guard) setInterval(() => guard.track(), GUARD_TRACK_MS).unref();
       service.hosted.start();
       service.outputs.recover();
       service.reportJobs(options.onJobs);
@@ -748,6 +764,7 @@ export class LocalService {
    */
   closeNow(): void {
     if (this.endpointFile) rmSync(this.endpointFile, { force: true });
+    this.guard?.track();
     this.store.close();
     this.releaseLock();
   }
@@ -785,6 +802,7 @@ export class LocalService {
     }, 1000);
     await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
     clearTimeout(linger);
+    this.guard?.track();
     this.store.close();
     this.releaseLock();
   }

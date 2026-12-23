@@ -1,0 +1,388 @@
+/**
+ * 从备份恢复以后（P6-02 第 3、9 节）：整个本地服务 + 只记账的执行器 + 假的飞书。
+ * 同一份数据走三遍：没换过时该跑的照常跑、该发的照常发；换回备份以后一样都不自动做；之后正常重启也还是不做，他点了才动。
+ */
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { Card, ChannelAdapter, ChannelAddress, ChannelSink, CommandArgsOf, CommandName, CommandResultOf, PersistentEvent, RunStartRequest, RuntimeAdapter } from '@paldock/contracts';
+import { clearPersonalData, exportPersonalData, restoreNotice, voidAfterRestore } from '@paldock/application';
+import { LocalService, type ServiceOptions } from '@paldock/local-service';
+import { IpcClient, createIpcPath, createToken } from '@paldock/platform';
+import { openStore, type Store } from '@paldock/storage-sqlite';
+import { beforeRestore } from '../../packages/application/src/restore-cutoff.js';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { expectSendableEvents } from './sendable-events.js';
+
+const HOUR = 60 * 60 * 1000;
+
+/** 只记账：谁被叫起来、提示词是什么；一直不结束。 */
+class CountingRuntime implements RuntimeAdapter {
+  readonly name = 'claude';
+  prompts: string[] = [];
+  async discover() {
+    return { runtime: this.name, available: true, capabilities: { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false } };
+  }
+  async start(request: RunStartRequest) {
+    this.prompts.push(request.prompt);
+    return { cancel: async () => {}, respondApproval: () => {}, dispose: async () => {} };
+  }
+  async checkTurn() {
+    return { status: 'not_found' as const };
+  }
+}
+
+class FakeFeishu implements ChannelAdapter {
+  readonly provider = 'feishu' as const;
+  readonly account = 'cli_test';
+  sink: ChannelSink | undefined;
+  cards: Card[] = [];
+  async start(sink: ChannelSink) {
+    this.sink = sink;
+    sink.state('connected');
+  }
+  async stop() {}
+  async send(_address: ChannelAddress, card: Card) {
+    this.cards.push(card);
+    return `om_${randomUUID()}`;
+  }
+  async edit(_address: ChannelAddress, _ref: string, card: Card) {
+    this.cards.push(card);
+  }
+  say(text: string) {
+    this.sink!.inbound({ eventId: randomUUID(), address: { provider: 'feishu', account: this.account, tenant: 't1', chatId: 'oc_w', threadKey: '', kind: 'dm' }, sender: { externalId: 'ou_w', displayName: 'w' }, body: { kind: 'text', text, mentionsBot: false } });
+  }
+}
+
+let root: string;
+let dataRoot: string;
+let repo: string;
+let guardPath: string;
+let runtime: CountingRuntime;
+let feishu: FakeFeishu;
+let service: LocalService | undefined;
+let client: IpcClient | undefined;
+let logs: string[];
+const secrets = new Map<string, { user: string; secret: string }>();
+
+const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+const db = () => join(dataRoot, 'paldock.db');
+const backup = () => join(root, 'backup.db');
+const marker = () => join(root, 'started.txt');
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'paldock-restore-'));
+  dataRoot = join(root, 'data');
+  repo = join(root, 'repo');
+  guardPath = join(root, 'user', 'restore-guard.json');
+  mkdirSync(dataRoot);
+  mkdirSync(repo);
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'README.md'), '# demo\n');
+  git('add', '-A');
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
+  runtime = new CountingRuntime();
+  feishu = new FakeFeishu();
+  logs = [];
+  secrets.clear();
+  secrets.set('paldock/feishu', { user: 'cli_test', secret: 's' });
+});
+afterEach(async () => {
+  await quit();
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+});
+
+async function start(more: Partial<ServiceOptions> = {}): Promise<void> {
+  runtime.prompts = [];
+  feishu.cards = [];
+  const token = createToken();
+  const ipcPath = createIpcPath(dataRoot);
+  service = await LocalService.start({
+    dataRoot,
+    ipcPath,
+    token,
+    runtime,
+    restoreGuardPath: guardPath,
+    log: (m) => logs.push(m),
+    limits: { expiryScanMs: 50 },
+    ...more,
+    channels: {
+      createAdapter: async () => feishu,
+      credentials: { read: async (t) => secrets.get(t), write: async (t, c) => void secrets.set(t, c), remove: async (t) => void secrets.delete(t) },
+      limits: { outboxSpacingMs: 0, escalationScanMs: 50 },
+    },
+  });
+  client = new IpcClient(() => {}, () => {});
+  await client.connect(ipcPath, token);
+}
+async function quit(): Promise<void> {
+  await client?.close();
+  await service?.stop();
+  client = service = undefined;
+}
+const call = <N extends CommandName>(name: N, args: CommandArgsOf<N>) => client!.request(name, args) as Promise<CommandResultOf<N>>;
+const titles = () => feishu.cards.map((c) => c.title);
+
+async function until(ok: () => unknown, what: string): Promise<void> {
+  const deadline = Date.now() + 15_000;
+  while (!(await ok())) {
+    if (Date.now() > deadline) throw new Error(`等待超时：${what}；叫起来的：${runtime.prompts.map((p) => p.slice(0, 40)).join(' | ')}；卡片：${titles().join(' / ')}；日志：${logs.slice(-8).join(' / ')}`);
+    await pause(20);
+  }
+}
+async function withStore<T>(work: (s: Store) => T | Promise<T>, now?: () => Date): Promise<T> {
+  const store = await openStore(dataRoot, now);
+  try {
+    return await work(store);
+  } finally {
+    expectSendableEvents(store);
+    store.close();
+  }
+}
+
+async function bindFeishu(): Promise<void> {
+  await start();
+  const [ch] = await call('channel.overview', {});
+  await call('channel.configure', { provider: 'feishu', expectedVersion: ch!.settings.version, enabled: true });
+  await until(() => feishu.sink, '飞书连上');
+  feishu.say('你好');
+  await until(() => titles().includes('请在电脑上确认绑定'), '配对码');
+  const [pairing] = await call('channel.pairings', {});
+  await call('channel.decidePairing', { code: pairing!.code, approve: true });
+  await until(() => titles().includes('绑定成功'), '绑定成功');
+  await quit();
+}
+
+interface Seeded {
+  taskId: string;
+  sessionId: string;
+  todo: string;
+  weekly: string;
+  asking: string;
+  approved: string;
+}
+
+/** 备份那一刻的样子：每一种会自己往下走的都欠着一件。时间是 26 小时前。 */
+async function seed(): Promise<Seeded> {
+  const past = Date.now() - 26 * HOUR;
+  let tick = 0;
+  return withStore((s) => {
+    const ws = s.tasks.ensureWorkspace('repo', repo);
+    s.tasks.setAutoPolicy(ws.id, ws.version, { ...ws.autoPolicy, autoConfirmSimplePlans: true });
+    const session = s.coordinator.createMainSession(ws.id, '主对话').record;
+    const round = s.runs.createRun({ subtaskId: session.subtaskId, sessionId: session.sessionId, runtime: 'claude' }).record;
+    s.runs.transitionRun(round.id, round.version, 'failed', '测试');
+    const node = (key: string, dependsOn: string[] = []) => ({ key, role: 'developer', title: key, goal: `做 ${key}`, paths: [], dependsOn });
+
+    const plan = s.plans.propose({ workspaceId: ws.id, title: '大活', goal: '做完', proposedByRunId: round.id, nodes: [node('running'), node('queued'), node('done'), node('ready', ['done']), node('later', ['running']), node('review'), node('gate'), node('merge')] }).record;
+    s.plans.confirm(plan.id, s.plans.getPlan(plan.id)!.version);
+    const at = (key: string) => s.tasks.listSubtasks(plan.taskId).find((x) => x.nodeKey === key)!;
+    const set = (key: string, sql: string) => s.db.run(`UPDATE subtasks SET ${sql} WHERE id = ?`, at(key).id);
+    const runOf = (key: string) => s.runs.createRun({ subtaskId: at(key).id, sessionId: s.tasks.getSessionOfSubtask(at(key).id)!.id, runtime: 'claude' }).record;
+    for (const key of ['running', 'done', 'review', 'gate', 'merge']) runOf(key);
+    s.db.run(`UPDATE runs SET status = 'succeeded' WHERE subtask_id IN (?, ?, ?, ?)`, at('done').id, at('review').id, at('gate').id, at('merge').id);
+    set('running', `status = 'running'`);
+    set('done', `status = 'succeeded'`);
+    set('review', `status = 'review', gate_stage = 'review'`);
+    set('gate', `status = 'review'`);
+    set('merge', `status = 'review', gate_stage = 'review'`);
+    s.db.run(`UPDATE tasks SET status = 'running' WHERE id = ?`, plan.taskId);
+    s.merges.start({ taskId: plan.taskId, subtaskId: at('merge').id, sourceSha: git('rev-parse', 'HEAD'), targetOld: git('rev-parse', 'HEAD') });
+
+    // 到了自动确认时间的简单计划
+    const simple = s.plans.propose({ workspaceId: ws.id, title: '小活', goal: '小', proposedByRunId: round.id, nodes: [node('auto')] }).record;
+    s.plans.setPreflight(simple.id, 'clear', []);
+    s.plans.setAutoConfirm(simple.id, s.plans.getPlan(simple.id)!.version, new Date(past).toISOString());
+
+    // 他说过、还没处理的一句；等着发的卡片；收到没处理的外部消息
+    s.messages.append(session.sessionId, 'user', '帮我看看日志');
+    s.coordinator.addWake({ sessionId: session.sessionId, trigger: 'user_message', dedupeKey: 'msg:1', summary: '用户说：帮我看看日志' });
+    const dm = s.channels.activeDirectConversations()[0]!;
+    s.outbox.enqueue('feishu', dm.id, { title: '旧卡片', color: 'blue', lines: ['旧'], buttons: [] } as Card);
+
+    // 通知、「需要你做」卡片：桌面没人看就外发
+    s.coordinator.addNotice({ sessionId: session.sessionId, runId: null, kind: 'info', body: '旧通知' });
+
+    // 提醒：一次性的、每天的
+    const todo = s.todos.create({ workspaceId: ws.id, title: '交周报', source: 'desk' }, { kind: 'once', rule: null, fireAt: new Date(past + HOUR).toISOString(), nextFireAt: new Date(past + HOUR).toISOString() }).record;
+    const weekly = s.todos.create({ workspaceId: ws.id, title: '浇花', source: 'desk' }, { kind: 'recurring', rule: { every: 'day', at: '09:00' }, fireAt: null, nextFireAt: new Date(past + HOUR).toISOString() }).record;
+
+    // 常驻进程：批过没启动的，还在等他批的
+    const ask = (name: string) => {
+      const p = s.processes.create({ kind: 'service', workspaceId: ws.id, taskId: plan.taskId, subtaskId: at('running').id, runId: s.runs.latestRun(at('running').id)!.id, role: 'developer', name, purpose: '演示', command: { executable: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker())}, ${JSON.stringify(name)})`] }, cwd: repo, readyCheck: null, fingerprint: name, replaces: null }).record;
+      const a = s.runs.requestApproval({ runId: p.runId, kind: 'command', riskLevel: 'medium', summary: `启动 ${name}`, detail: 'x', cwd: repo, nativeRequestId: null, ttlMs: 100 * HOUR, grantOp: 'start_process', fingerprint: name }).record;
+      s.processes.mark(p.id, { approvalId: a.id });
+      return { process: p.id, approval: a };
+    };
+    const approved = ask('批过的');
+    s.runs.decideApproval(approved.approval.id, approved.approval.version, 'approved', 'desktop');
+    const asking = ask('等他批的');
+
+    // 免打扰早过点了，还压着一条
+    s.focus.track({ matterKey: 'x:1', class: 'result', workspaceId: ws.id, taskId: null, sessionId: null, title: '压着的事' });
+    s.focus.markHeld('x:1');
+    s.focus.set({ mode: 'silent', until: new Date(past + HOUR).toISOString(), exceptions: [] });
+    return { taskId: plan.taskId, sessionId: session.sessionId, todo: todo.id, weekly: weekly.id, asking: asking.process, approved: approved.process };
+  }, () => new Date(past + tick++));
+}
+
+/** 换回备份：和指南里写的一样，-wal、-shm 一起挪走。 */
+function putBack(): void {
+  for (const f of ['paldock.db-wal', 'paldock.db-shm']) rmSync(join(dataRoot, f), { force: true });
+  copyFileSync(backup(), db());
+  rmSync(marker(), { force: true });
+}
+const statuses = (s: Store, taskId: string) => Object.fromEntries(s.tasks.listSubtasks(taskId).map((x) => [x.nodeKey, x.gateStage ? `${x.status}/${x.gateStage}` : x.status]));
+const quiet = () => {
+  expect(runtime.prompts).toEqual([]);
+  expect(titles()).toEqual([]);
+  expect(existsSync(marker())).toBe(false);
+};
+
+describe('从备份恢复以后', () => {
+  it('没换过照常接着做、照常发；换过以后一样都不自动做，之后正常重启也一样；他点了才动', async () => {
+    await bindFeishu();
+    const ids = await seed();
+    copyFileSync(db(), backup());
+
+    // 一、没换过：该做的都做，免得把正常的也压掉了
+    await start();
+    const asked = (text: string) => runtime.prompts.some((p) => p.includes(text));
+    await until(() => asked('做 running') && asked('做 queued') && asked('做 ready') && asked('做 auto') && asked('帮我看看日志'), '照常叫起执行器');
+    await until(() => existsSync(marker()), '批过的进程照常启动');
+    await until(() => titles().includes('旧卡片') && feishu.cards.some((c) => JSON.stringify(c).includes('旧通知')), '照常外发');
+    expect(await call('restore.notice', {})).toBeNull();
+    await quit();
+    await withStore((s) => expect(s.db.all(`SELECT * FROM todo_fires`).length).toBeGreaterThan(0));
+
+    // 二、换回备份
+    putBack();
+    await start();
+    await pause(1500);
+    quiet();
+    const notice = (await call('restore.notice', {}))!;
+    const text = notice.lines.join('\n');
+    expect(text).toMatch(/这份数据和上次用的不是同一份，最后一条记录在 \d+ 月 \d+ 日/);
+    expect(text).toContain('有 2 条提醒的时间已过，没有补发：「交周报」「浇花」。');
+    expect(text).toContain('1 张没发出的卡片作废了；1 句没处理完的话没有接着处理。');
+    expect(text).toContain('6 步计划里的活停下来等你选');
+    expect(text).toContain('1 份计划取消了自动开始');
+    expect(text).toContain('1 个批准过的进程没有启动，要用时再让助手提一次：「批过的」。');
+    expect(text).toContain('下面 1 张审批是备份时等你批的');
+    expect(text).toContain('项目仓库和分支没有动');
+    const held = { running: 'blocked', queued: 'blocked', done: 'succeeded', ready: 'blocked', later: 'blocked', review: 'review/human', gate: 'review/human', merge: 'review/human' };
+    await quit();
+    await withStore((s) => {
+      expect(statuses(s, ids.taskId)).toEqual(held);
+      expect(s.merges.open()).toEqual([]);
+      expect(s.todos.triggersOf(ids.todo)[0]!.nextFireAt).toBeNull();
+      expect(Date.parse(s.todos.triggersOf(ids.weekly)[0]!.nextFireAt!)).toBeGreaterThan(Date.now());
+      expect(s.processes.get(ids.approved)!.status).toBe('denied');
+      expect(s.processes.get(ids.asking)!.status).toBe('asking');
+      expect(s.focus.current()).toBeUndefined();
+      expect(s.focus.held()).toEqual([]);
+      expect(s.coordinator.recentMessages(ids.sessionId, 5).at(-1)!.body).toBe('从备份恢复后，最后这句话没有接着处理，需要的话再说一次。');
+      expect(s.coordinator.sessionsWithPendingWakes()).toEqual([]);
+    });
+
+    // 三、之后正常重启：还是一样都不自动做，卡片还在
+    await start();
+    await pause(1500);
+    quiet();
+    expect((await call('restore.notice', {}))!.seq).toBe(notice.seq);
+    await call('restore.acknowledge', { seq: notice.seq });
+    expect(await call('restore.notice', {})).toBeNull();
+    // 导出个人数据带上恢复过几次
+    expect((await call('personal.export', {})).restores).toMatchObject([{ seq: notice.seq, summary: { reminders: 2 } }]);
+
+    // 他点「重来」才动
+    const detail = await call('task.get', { taskId: ids.taskId });
+    const ready = detail.plan!.nodes.map((x) => x.subtask).find((x) => x.nodeKey === 'ready')!;
+    expect(ready.statusReason).toBe('数据换成了另一份（从备份恢复），没有自动接着做');
+    await call('run.recover', { subtaskId: ready.id, expectedVersion: ready.version, action: 'restart' });
+    await until(() => runtime.prompts.some((p) => p.includes('做 ready')), '点了才叫起来');
+    expect(runtime.prompts).toHaveLength(1);
+  });
+
+  it('在这里从头开始：新库是空的，没有卡片；接着正常重启也没有', async () => {
+    await start();
+    await quit();
+    writeFileSync(db(), 'not a database, just some text that is long enough'.repeat(200));
+    for (const f of ['paldock.db-wal', 'paldock.db-shm']) rmSync(join(dataRoot, f), { force: true });
+    await expect(start({ openedBefore: true })).rejects.toThrow();
+    rmSync(join(dataRoot, 'paldock.lock')); // 真的跑起来时进程已经退了，锁由下一个进程接过去
+    await start({ openedBefore: true, repair: { kind: 'start_over', stamp: '2026-12-23T10-00-00Z', seen: 'damaged' } });
+    expect(await call('restore.notice', {})).toBeNull();
+    await quit();
+    await start({ openedBefore: true });
+    expect(await call('restore.notice', {})).toBeNull();
+  });
+});
+
+describe('作废这一步（不起服务）', () => {
+  const NOW = new Date('2026-12-23T06:00:00.000Z');
+  const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000).toISOString();
+  let store: Store;
+  beforeEach(async () => {
+    store = await openStore(':memory:', () => NOW);
+  });
+  afterEach(() => {
+    expectSendableEvents(store);
+    store.close();
+  });
+  const personal = () => store.tasks.ensureWorkspace('个人', '/tmp/p').id;
+  const remind = (title: string, minutes: number) => store.todos.create({ workspaceId: personal(), title, source: 'desk' }, { kind: 'once', rule: null, fireAt: at(minutes), nextFireAt: at(minutes) }).record;
+  const next = (id: string) => store.todos.triggersOf(id)[0]!.nextFireAt;
+
+  it('提醒卡在恢复那一刻两边：一分钟前、正好、一分钟后', () => {
+    const [before, exact, after] = [remind('前', -1), remind('正好', 0), remind('后', 1)];
+    const record = voidAfterRestore(store, NOW, null);
+    expect([next(before.id), next(exact.id), next(after.id)]).toEqual([null, null, at(1)]);
+    expect(record.summary.reminders).toBe(2);
+    expect(store.todos.dueTriggers(at(0))).toEqual([]);
+    expect(store.todos.dueTriggers(at(2))).toHaveLength(1);
+  });
+
+  it('什么都没欠：卡片只剩两行；没恢复过时没有卡片，也不算「恢复之前」', () => {
+    expect(restoreNotice(store)).toBeNull();
+    expect(beforeRestore(store, at(-1000))).toBe(false);
+    voidAfterRestore(store, NOW, at(-60));
+    expect(restoreNotice(store)!.lines).toEqual([expect.stringContaining('不是同一份'), '项目仓库和分支没有动，个别任务的状态可能和代码对不上。']);
+    expect([beforeRestore(store, at(-1)), beforeRestore(store, at(0)), beforeRestore(store, at(1))]).toEqual([true, true, false]);
+  });
+
+  it('不叫醒协调助手：恢复写的事件都在游标之前', () => {
+    remind('前', -1);
+    voidAfterRestore(store, NOW, null);
+    expect(store.db.get<{ seq: number }>('SELECT seq FROM event_wake_cursor WHERE id = 1')!.seq).toBeGreaterThanOrEqual(store.events.headSeq());
+  });
+
+  it('个人数据：导出带上恢复记录；清除待办以后，卡片和库里的恢复记录都不留标题', () => {
+    remind('体检报告', -1);
+    const { seq } = voidAfterRestore(store, NOW, null);
+    expect(exportPersonalData(store, NOW).restores).toMatchObject([{ seq, acknowledgedAt: null, summary: { reminders: 1 } }]);
+    expect(restoreNotice(store)!.lines.join()).toContain('「体检报告」');
+    const event = JSON.stringify(store.events.since(seq - 1, 1));
+    expect(event).not.toContain('体检报告');
+    for (const t of store.todos.exportRows().todos) store.todos.removeAllOf(t.workspaceId);
+    clearPersonalData(store, () => {});
+    expect(restoreNotice(store)!.lines.join()).not.toContain('体检报告');
+    expect(restoreNotice(store)!.lines).toContain('有 1 条提醒的时间已过，没有补发。');
+  });
+
+  it('作废排着的几条语句走索引，不整表扫', () => {
+    const plan = (sql: string) => store.db.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`).map((r) => r.detail).join(' | ');
+    for (const sql of [
+      `UPDATE outbox SET status = 'failed' WHERE status = 'pending'`,
+      `UPDATE inbox SET status = 'rejected' WHERE status IN ('pending', 'processing')`,
+      `UPDATE wakes SET status = 'dropped' WHERE id IN (SELECT id FROM wakes WHERE status = 'pending' UNION ALL SELECT id FROM wakes WHERE status = 'running')`,
+      `UPDATE deliveries SET held = 0 WHERE held = 1`,
+      `UPDATE deliveries SET held_by = NULL WHERE held_by IS NOT NULL`,
+      `UPDATE plans SET auto_confirm_at = NULL WHERE status = 'proposed' AND auto_confirm_at IS NOT NULL`,
+      `SELECT created_at FROM deliveries WHERE matter_key >= 'restore:' AND matter_key < 'restore;'`,
+    ]) expect(plan(sql), sql).not.toMatch(/SCAN (?!.*USING (COVERING )?INDEX)/);
+  });
+});

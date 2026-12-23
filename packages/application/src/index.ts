@@ -9,6 +9,7 @@ export * from './integration.js';
 export * from './coordinator.js';
 export { CARRIED_NOTE, gatedEventWake } from './wake-marks.js';
 export * from './recovery-service.js';
+export * from './restore-service.js';
 export * from './exit-check.js';
 export * from './prompts.js';
 export * from './redact.js';

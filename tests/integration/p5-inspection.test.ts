@@ -1,7 +1,7 @@
 /**
  * P5 第三片项目管家：巡检服务（宿主这一侧，监督审 X1–X14）。离线：假的 GitHub（换掉 fetch），真的库，不连网。
  */
-import { GithubReader, InspectionService, type GithubFetch } from '@paldock/application';
+import { GithubReader, InspectionService, voidAfterRestore, type GithubFetch } from '@paldock/application';
 import type { InspectionHitRecord } from '@paldock/contracts';
 import { NO_ORIGIN, NOT_GITHUB } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -174,6 +174,25 @@ describe('打开巡检（X1、X2、X4、X8）', () => {
     expect(store.inspection.lines(ws)).toMatchObject([{ branch: 'main', workflowId: 7, state: 'red', prevState: null }]);
     expect(store.inspection.unauthRequestsSince(new Date(T0 - MIN).toISOString())).toBe(3);
     expect(dump()).not.toContain('ghp_');
+  });
+
+  it('从备份恢复以后重新打底（P6-02）：恢复之前的变化不报，之后新的照报', async () => {
+    const ws = project();
+    github.addIssue(1);
+    const s = service();
+    await s.enable(ws, { login: 'me' });
+    later(120);
+    github.addIssue(2);
+    github.addRun(100, 'failure');
+    const record = voidAfterRestore(store, new Date(now), null);
+    expect(record.summary.inspections).toBe(1);
+    await s.checkNow(ws);
+    expect(batches).toEqual([]);
+    expect(store.inspection.source(ws)!.baselineAt).toBe(new Date(now).toISOString());
+    later(120);
+    github.addIssue(3);
+    await s.checkNow(ws);
+    expect(batches.flat().map((h) => h.number)).toEqual([3]);
   });
 
   it('不带令牌读到 404：说读不到、给加令牌的路，不打开，之后不再试', async () => {

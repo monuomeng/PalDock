@@ -16,6 +16,7 @@ import { MemberRepository } from './member-repository.js';
 import { UsageRepository } from './usage-repository.js';
 export { REWORK_SQL } from './usage-repository.js';
 import { ReceiptRepository } from './receipt-repository.js';
+import { RestoreRepository } from './restore-repository.js';
 import { GrantRepository } from './grant-repository.js';
 import { join } from 'node:path';
 import type { BackupResult, PersistentEvent, RecoveryItem, RecoveryReport, StorePort } from '@paldock/contracts';
@@ -197,6 +198,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     launches: new LaunchRepository(db, clock),
     members: new MemberRepository(db, events, clock),
     receipts: new ReceiptRepository(db, clock),
+    restores: new RestoreRepository(db, events, clock),
     usage: new UsageRepository(db),
     userProfile: new UserProfileRepository(db, clock),
     rolePrompts: new RolePromptRepository(db, clock),
