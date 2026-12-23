@@ -334,6 +334,12 @@ describe('从备份恢复以后', () => {
     await expect(start({ restore: { backup: 'manual-2026-12-01T02-00-00-000Z', stamp: '2026-12-23T10-30-00-000Z' } })).rejects.toThrow('不在了');
     expect(JSON.parse(readFileSync(join(dataRoot, 'restore-unopened.json'), 'utf8'))).toMatchObject({ backup: name, stamp });
 
+    // 又恢复了一次、还是没打开：他原来的数据还是第一次换下来的那份
+    await expect(start({ restore: { backup: name, stamp: '2026-12-23T10-45-00-000Z', broken: true } })).rejects.toThrow('升级数据没成功');
+    const record = JSON.parse(readFileSync(join(dataRoot, 'restore-unopened.json'), 'utf8')) as Record<string, unknown>;
+    expect(record).toMatchObject({ stamp: '2026-12-23T10-45-00-000Z', original: `before-restore-${stamp}` });
+    expect(record.broken).toBeUndefined();
+
     await start({ restore: { backup: `before-restore-${stamp}`, stamp: '2026-12-23T11-00-00-000Z' } });
     expect(unopened()).toBe(false);
     expect((await call('restore.notice', {}))!.lines[0]).toMatch(/^数据是从 /);

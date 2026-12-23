@@ -138,6 +138,7 @@ export interface BackupEntry {
   memory: number;
   memoryFailed: number;
   desktopSettings: boolean;
+  lastGood?: boolean;
 }
 
 /** 主进程推送的连接状态（apps/desktop/src/main.ts 的 publishStatus）。 */

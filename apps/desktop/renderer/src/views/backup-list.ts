@@ -21,12 +21,13 @@ export function backupList(backups: readonly BackupEntry[], supported: number | 
   };
   const row = (b: BackupEntry) => {
     const newer = supported !== null && b.database !== null && b.database > supported;
-    const button = h('button', { type: 'button', 'data-e2e': 'backup-restore', 'aria-label': `恢复 ${time(b.at)} 的${KIND[b.kind]}`, disabled: newer, onclick: () => void restore(b.name) }, '恢复…') as HTMLButtonElement;
+    const kind = b.lastGood ? '上次能正常打开的数据' : KIND[b.kind];
+    const button = h('button', { type: 'button', class: b.lastGood ? 'primary' : undefined, 'data-e2e': 'backup-restore', 'aria-label': `恢复 ${time(b.at)} 的${kind}`, disabled: newer, onclick: () => void restore(b.name) }, '恢复…') as HTMLButtonElement;
     buttons.push(button);
     return h(
       'li',
       { 'data-e2e': 'backup-row', 'data-name': b.name },
-      h('div', {}, h('strong', {}, time(b.at)), ` · ${KIND[b.kind]} · ${sizeText(b.bytes)}`, h('p', { class: 'hint' }, newer ? `数据库是第 ${b.database} 版，现在的程序只认到第 ${supported} 版，恢复不了。` : contentsOf(b))),
+      h('div', {}, h('strong', {}, time(b.at)), ` · ${kind} · ${sizeText(b.bytes)}`, h('p', { class: 'hint' }, newer ? `数据库是第 ${b.database} 版，现在的程序只认到第 ${supported} 版，恢复不了。` : contentsOf(b))),
       button,
     );
   };

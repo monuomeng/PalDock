@@ -1,6 +1,6 @@
 import { closeSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
-import { backupNameOf, beforeRestoreName, DataRestore, DB_FILES, RESTORE_JOURNAL as JOURNAL, RESTORE_UNOPENED } from '@paldock/contracts';
+import { backupNameOf, beforeRestoreName, DataRestore, DB_FILES, RESTORE_JOURNAL as JOURNAL, RESTORE_UNOPENED, UnopenedRestore } from '@paldock/contracts';
 import { MEMORY_DB, PARTIAL, renameWhenFree } from './backup.js';
 import { MIGRATIONS } from './migrations/index.js';
 import { assertSound, DataDamagedError } from './open-check.js';
@@ -13,7 +13,7 @@ const STAGING = /^restore-[\dTZ-]{10,40}\.partial$/;
 const stagingName = (stamp: string) => `restore-${stamp}${PARTIAL}`;
 
 /** 换到哪一步了，开始改名之前写下，换完删掉。old：要换下来的，fresh：要放进来的（数据目录里的相对路径）。 */
-interface Journal extends DataRestore {
+interface Journal extends UnopenedRestore {
   old: string[];
   fresh: string[];
 }
@@ -45,7 +45,7 @@ export interface RestoreOptions {
  * 升级前的自动备份只有数据库，产物和记忆保持现在的样子；手动备份里没有的那几样也一样。
  * 调用方要先拿到数据根的锁，库还没打开。没做成抛 RepairFailedError。
  */
-export async function restoreBackup(dataRoot: string, { backup, stamp }: DataRestore, { free = freeBytes, rename = renameWhenFree }: RestoreOptions = {}): Promise<void> {
+export async function restoreBackup(dataRoot: string, { backup, stamp, broken }: DataRestore, { free = freeBytes, rename = renameWhenFree }: RestoreOptions = {}): Promise<void> {
   const staging = join(dataRoot, stagingName(stamp));
   const aside = join(dataRoot, 'backups', beforeRestoreName(stamp));
   let journal: Journal;
@@ -64,7 +64,10 @@ export async function restoreBackup(dataRoot: string, { backup, stamp }: DataRes
     }
     checkStaged(join(staging, 'paldock.db'));
     const fresh = parts.map((p) => p.to);
-    journal = { backup, stamp, old: replacedBy(dataRoot, fresh), fresh };
+    // 上一次换进来的还没打开过：他原来的数据是更早换下来的那份，不是这次要换下来的
+    const last = unopenedRestore(dataRoot);
+    const original = last ? { original: last.original, broken: last.broken } : { original: beforeRestoreName(stamp), broken };
+    journal = { backup, stamp, ...original, old: replacedBy(dataRoot, fresh), fresh };
   } catch (error) {
     rmSync(staging, { recursive: true, force: true });
     throw new RepairFailedError(true, error);
@@ -124,11 +127,15 @@ export function restoreOpened(dataRoot: string): void {
 
 /** 换进来还没成功打开过的，是从哪一份备份来的（ISO 时刻）。 */
 export function unopenedRestoreAt(dataRoot: string): string | null {
+  const last = unopenedRestore(dataRoot);
+  return last ? backupNameOf(last.backup)!.at : null;
+}
+
+function unopenedRestore(dataRoot: string): UnopenedRestore | undefined {
   try {
-    const { backup } = JSON.parse(readFileSync(join(dataRoot, RESTORE_UNOPENED), 'utf8')) as { backup: string };
-    return backupNameOf(backup)?.at ?? null;
+    return UnopenedRestore.parse(JSON.parse(readFileSync(join(dataRoot, RESTORE_UNOPENED), 'utf8')));
   } catch {
-    return null;
+    return undefined;
   }
 }
 

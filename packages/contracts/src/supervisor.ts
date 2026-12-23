@@ -12,6 +12,8 @@ export type DataRepair = z.infer<typeof DataRepair>;
 export const DataRestore = z.object({
   backup: z.string().refine((name) => backupNameOf(name) !== undefined, '不是 PalDock 的备份'),
   stamp: z.string().regex(/^[\dTZ-]{10,40}$/),
+  /** 他点的时候，现在的数据就打不开（在恢复页上点的）：换下来的那份不能说成能打开的。 */
+  broken: z.boolean().optional(),
 });
 export type DataRestore = z.infer<typeof DataRestore>;
 /** 从头开始时，原来的数据库文件（名字不变）移进数据目录里的这个文件夹；移完之前带 .partial。 */
@@ -20,6 +22,13 @@ export const asideDirName = (stamp: string) => `paldock-old-${stamp}`;
 export const DB_FILES = ['paldock.db', 'paldock.db-wal', 'paldock.db-shm'];
 /** 重建搜索索引之前，数据库原样抄进 backups 里的这个文件夹。 */
 export const beforeRebuildName = (stamp: string) => `before-rebuild-${stamp}`;
+
+/** RESTORE_UNOPENED 里写的。 */
+export const UnopenedRestore = DataRestore.extend({
+  /** 最早换下来的、恢复之前一直在用的那份，在 backups 里的哪个文件夹。连着几次都没打开时不变；broken 说的也是它。 */
+  original: z.string().refine((name) => backupNameOf(name)?.kind === 'replaced').optional(),
+});
+export type UnopenedRestore = z.infer<typeof UnopenedRestore>;
 
 /** 恢复备份之前，被换下来的那些放进 backups 里的这个文件夹。 */
 export const beforeRestoreName = (stamp: string) => `before-restore-${stamp}`;

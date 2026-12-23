@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { backupNameOf, beforeRestoreName, DataRestore, RESTORE_JOURNAL, RESTORE_UNOPENED, type BackupKind, type RestoreLoss } from '@paldock/contracts';
+import { backupNameOf, beforeRestoreName, RESTORE_JOURNAL, RESTORE_UNOPENED, UnopenedRestore, type BackupKind, type RestoreLoss } from '@paldock/contracts';
 
 /** 一份能选来恢复的备份（设置页和恢复页上的列表，P6-02）。和渲染进程 api.ts 的同名类型同形。 */
 export interface BackupEntry {
@@ -17,6 +17,8 @@ export interface BackupEntry {
   /** 当时没备份成的记忆：恢复以后这几个项目的记忆是空的。 */
   memoryFailed: number;
   desktopSettings: boolean;
+  /** 上次能正常打开的那份（恢复以后没打开的恢复页上才有）：放第一行，推荐选它。 */
+  lastGood?: boolean;
 }
 
 export const localTime = (ms: number) => new Date(ms).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
@@ -56,17 +58,18 @@ export interface SwappedRestore {
   /** 换成的那份是什么时候的（ISO）。 */
   at: string;
   stamp: string;
-  /** 换之前的数据在 backups 里的哪个文件夹；换之前这里没有数据库的，没有。 */
+  /** 他原来的数据（连着恢复几次的，最早换下来的那份）在 backups 里的哪个文件夹；那时候没有数据库的，没有。 */
   kept: string | undefined;
+  /** 原来的数据在恢复之前就打不开。 */
+  broken: boolean;
 }
 
 /** 看服务留在数据目录里的记录：服务被结束了、PalDock 关掉再开，也认得。 */
 export function restoreState(dataRoot: string): RestoreState {
   const halfway = existsSync(join(dataRoot, RESTORE_JOURNAL));
   try {
-    const { backup, stamp } = DataRestore.parse(JSON.parse(readFileSync(join(dataRoot, RESTORE_UNOPENED), 'utf8')));
-    const kept = beforeRestoreName(stamp);
-    return { halfway, swapped: { at: backupNameOf(backup)!.at, stamp, kept: existsSync(join(dataRoot, 'backups', kept, 'paldock.db')) ? kept : undefined } };
+    const { backup, stamp, broken = false, original: kept = beforeRestoreName(stamp) } = UnopenedRestore.parse(JSON.parse(readFileSync(join(dataRoot, RESTORE_UNOPENED), 'utf8')));
+    return { halfway, swapped: { at: backupNameOf(backup)!.at, stamp, kept: existsSync(join(dataRoot, 'backups', kept, 'paldock.db')) ? kept : undefined, broken } };
   } catch {
     return { halfway };
   }

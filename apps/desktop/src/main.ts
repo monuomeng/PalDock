@@ -356,7 +356,7 @@ async function restore(name: unknown): Promise<void> {
   }
   client.forgetSeq();
   reloadOnConnect = true;
-  startData({ restore: { backup: entry.name, stamp }, once: true });
+  startData({ restore: { backup: entry.name, stamp, broken: attempt.from !== undefined }, once: true });
 }
 
 /** 数据换好、连上以后才换桌面设置；现在的先抄一份，和换下来的数据放在一起。做不成只记日志，数据已经恢复了。 */

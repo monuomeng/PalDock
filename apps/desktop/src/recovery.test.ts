@@ -43,7 +43,7 @@ describe('恢复页', () => {
   });
 
   const STAMP = '2026-12-23T10-00-00-000Z';
-  const swapped = { at: '2026-12-20T02:00:00.000Z', stamp: STAMP, kept: `before-restore-${STAMP}` };
+  const swapped = { at: '2026-12-20T02:00:00.000Z', stamp: STAMP, kept: `before-restore-${STAMP}`, broken: false };
 
   it('恢复以后服务退了：没动过的、换到一半的说完接着用；已经换成备份的停下来，不说还在用原来的', () => {
     const now = { reason: 'action_failed' as const, message: '磁盘满了' };
@@ -65,14 +65,40 @@ describe('恢复页', () => {
     for (const reason of ['upgrade_failed', 'damaged', 'damage_suspected', 'index_damaged', 'newer_data', 'too_many_crashes', 'restored_unopened'] as const) {
       const page = view(reason);
       expect(page.notice, reason).toMatch(/^数据已经换成 2026年12月(19|20)日 .*的备份，但没能打开。/);
-      expect(page.notice).toContain(`换之前的数据在 backups 里的 ${swapped.kept}，没有动；在下面选最近的一份「恢复之前的数据」就能换回去`);
+      expect(page.notice).toContain(`上次能正常打开的数据在 backups 里的 ${swapped.kept}，没有动；在下面选第一行就能换回去`);
       expect(page.backups.map((b) => b.name)).toContain(swapped.kept);
     }
     expect(view('upgrade_failed', dir, false, '刚才那一步没做成：x。').notice).toMatch(/^刚才那一步没做成：x。数据已经换成/);
     expect(view('data_root_locked')).toMatchObject({ backups: [] });
     expect(view('data_root_locked').notice).toBeUndefined();
     rmSync(join(dir, 'backups'), { recursive: true });
-    expect(view('upgrade_failed').notice).toContain('换之前这里没有数据库');
+    expect(view('upgrade_failed').notice).toContain('恢复之前这里没有数据库');
+  });
+
+  it('连着恢复几次都没打开：指的是最早那份，放第一行；那份恢复之前就打不开的，不推荐它', () => {
+    const later = 'before-restore-2026-12-23T11-00-00-000Z';
+    for (const name of [swapped.kept, later, 'manual-2026-12-23T12-00-00-000Z']) backup(name);
+    const record = (more: object) => writeFileSync(join(dir, 'restore-unopened.json'), JSON.stringify({ backup: 'manual-2026-12-20T02-00-00-000Z', stamp: '2026-12-23T11-00-00-000Z', original: swapped.kept, ...more }));
+    record({});
+    const page = view('upgrade_failed');
+    expect(page.notice).toContain(swapped.kept);
+    expect(page.backups.map((b) => [b.name, b.lastGood])).toEqual([[swapped.kept, true], ['manual-2026-12-23T12-00-00-000Z', undefined], [later, undefined]]);
+    record({ broken: true });
+    expect(view('damaged').notice).toContain(`${swapped.kept}，没有动，不过那时候就打不开`);
+    expect(view('damaged').backups[0]).toMatchObject({ name: 'manual-2026-12-23T12-00-00-000Z' });
+    expect(view('damaged').backups.some((b) => b.lastGood)).toBe(false);
+  });
+
+  it('恢复那次停在别的原因、没换过文件：说没有恢复；换过的不说', () => {
+    const tried: Attempt = { action: 'restore', stamp: STAMP };
+    const locked = { reason: 'data_root_locked' as const, message: 'x' };
+    expect(afterAttempt(locked, tried)).toEqual({ stop: locked, notice: '刚才选的备份没有恢复，数据没有改动。', back: false });
+    expect(afterAttempt(locked, { ...tried, stamp: 'x' }, { halfway: false, swapped }).notice).toContain('没有恢复');
+    // 数据是什么样说不准的，不说没有改动
+    expect(afterAttempt({ reason: 'restore_unreadable' }, tried, { halfway: true }).notice).toBe('刚才选的备份没有恢复。');
+    expect(afterAttempt({ reason: 'folder_missing' }, tried).notice).toBe('刚才选的备份没有恢复。');
+    expect(afterAttempt(locked, tried, { halfway: false, swapped }).notice).toBeUndefined();
+    expect(afterAttempt(locked, { action: 'retry' }).notice).toBeUndefined();
   });
 
   it('只有索引坏了、还没查过：不提恢复步骤，也不给从头开始', () => {

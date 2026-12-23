@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { listBackups, localTime, restoreState, type BackupEntry, type RestoreState } from './backups.js';
+import { listBackups, localTime, restoreState, type BackupEntry, type RestoreState, type SwappedRestore } from './backups.js';
 import { asideDirName, DB_FILES, PERSONAL_DATA_DIR, USED_DATA_DIRS } from '@paldock/contracts';
 import type { RestartDecision } from './restart-policy.js';
 
@@ -65,6 +65,11 @@ export function afterAttempt(now: { reason: StopReason; message?: string | undef
     return { stop: tried.from, notice: `刚才那一步没做成：${said}`, back: false };
   }
   if (now.reason === 'action_failed') return { stop: tried?.from ?? { reason: 'too_many_crashes' }, notice: `刚才那一步没做成：${why}。`, back: false };
+  // 停在别的原因、文件还没换：比如锁被占着。不说的话，再试以后用着原来的数据，他会以为恢复成了
+  if (tried?.action === 'restore' && now.reason !== 'normal_exit' && data.swapped?.stamp !== tried.stamp) {
+    const same = data.halfway || now.reason === 'folder_missing' ? '' : '，数据没有改动';
+    return { stop: { reason: now.reason, message: now.message }, notice: `刚才选的备份没有恢复${same}。`, back: false };
+  }
   return { stop: { reason: now.reason, message: now.message }, back: false };
 }
 
@@ -128,14 +133,24 @@ export function recoveryView(reason: Stop['reason'], { dataRoot, message, fixedR
     ...(top ? { notice: top } : {}),
     lines: [...(reason === 'folder_missing' ? [`数据文件夹应该在 ${dataRoot}，现在打不开它。没有新建空的。`] : message ? [message] : []), ...nextLines(reason, backup, restorable && hasOldWal(dataRoot)), '停着的时候，飞书和 Telegram 的消息收不到，也发不出去。'],
     steps: backup ? restoreSteps(dataRoot, backup) : [],
-    backups: restorable || swapped ? listBackups(dataRoot) : [],
+    backups: swapped ? lastGoodFirst(listBackups(dataRoot), swapped) : restorable ? listBackups(dataRoot) : [],
     actions: actions.map((id) => ({ id, label: label(id) })),
   };
 }
 
-function swappedText({ at, kept }: NonNullable<RestoreState['swapped']>): string {
-  const before = kept ? `换之前的数据在 backups 里的 ${kept}，没有动；在下面选最近的一份「恢复之前的数据」就能换回去。` : '换之前这里没有数据库。';
+function swappedText({ at, kept, broken }: SwappedRestore): string {
+  const before = !kept
+    ? '恢复之前这里没有数据库。'
+    : broken
+      ? `恢复之前的数据在 backups 里的 ${kept}，没有动，不过那时候就打不开；在下面换一份试试。`
+      : `上次能正常打开的数据在 backups 里的 ${kept}，没有动；在下面选第一行就能换回去。`;
   return `数据已经换成 ${localTime(Date.parse(at))} 的备份，但没能打开。${before}`;
+}
+
+/** 上次能正常打开的那份放第一行，别的照旧。 */
+function lastGoodFirst(backups: BackupEntry[], { kept, broken }: SwappedRestore): BackupEntry[] {
+  const good = broken ? undefined : backups.find((b) => b.name === kept);
+  return good ? [{ ...good, lastGood: true }, ...backups.filter((b) => b !== good)] : backups;
 }
 
 /** 有内容的 -wal：上次没正常退出时还没并进主库的改动。 */

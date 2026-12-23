@@ -12,7 +12,7 @@ export function showRecovery(view: RecoveryView | undefined): void {
   for (const other of document.querySelectorAll<HTMLElement>('body > .rail, body > .page')) other.inert = !!view;
   if (!view) return page.replaceChildren();
   const buttons = view.actions.map(({ id, label }, i) =>
-    h('button', { type: 'button', class: i === 0 ? 'primary' : undefined, 'data-e2e': `recovery-${id}`, onclick: () => void run(id) }, label),
+    h('button', { type: 'button', class: i === 0 && !view.backups[0]?.lastGood ? 'primary' : undefined, 'data-e2e': `recovery-${id}`, onclick: () => void run(id) }, label),
   );
   const failed = h('p', { class: 'error', role: 'status' });
   const run = async (id: string) => {

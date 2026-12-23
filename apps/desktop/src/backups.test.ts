@@ -45,7 +45,7 @@ describe('恢复动没动数据', () => {
     writeFileSync(join(dir, 'restore-unopened.json'), '{}');
     expect(restoreState(dir)).toEqual({ halfway: false });
     writeFileSync(join(dir, 'restore-unopened.json'), JSON.stringify({ backup: 'manual-2026-12-20T02-00-00-000Z', stamp: STAMP, old: [], fresh: [] }));
-    expect(restoreState(dir).swapped).toEqual({ at: '2026-12-20T02:00:00.000Z', stamp: STAMP, kept: undefined });
+    expect(restoreState(dir).swapped).toEqual({ at: '2026-12-20T02:00:00.000Z', stamp: STAMP, kept: undefined, broken: false });
     put(`before-restore-${STAMP}/paldock.db`);
     expect(restoreState(dir).swapped?.kept).toBe(`before-restore-${STAMP}`);
   });
