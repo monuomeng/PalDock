@@ -1,6 +1,6 @@
 {
   "name": "@paldock/desktop",
-  "version": "0.5.0-p5.5",
+  "version": "0.5.0-p5.6",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
