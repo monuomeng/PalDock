@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, PreferenceService, MemoryService, ExternalMcpService, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, PreferenceService, MemoryService, ExternalMcpService, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
 import {
   ClientFrame,
   CodedError,
@@ -173,6 +173,7 @@ export class LocalService {
   private approvals!: ApprovalConversation;
   private delivery!: DeliveryService;
   private todos!: TodoService;
+  private briefs!: BriefService;
   private preferences!: PreferenceService;
   private memory!: MemoryService;
   private memoryHost!: MemoryHost;
@@ -445,6 +446,20 @@ export class LocalService {
         toOnePhone: (card, subject, origin) => service.channels.toOnePhone(card, subject, origin),
         toWatchPhone: (build, subject) => service.channels.toWatchPhone(build, subject),
         pruneCandidates: () => service.preferences.pruneCandidates(),
+        focusChanged: () => void service.briefs?.focusChanged(),
+      });
+      // 每日简报和回到电脑时的那一份（P5 第四片）：宿主拼，只在桌面，不叫模型
+      service.briefs = new BriefService({
+        store,
+        publish,
+        publishEphemeral: (event) => service.broadcastEphemeral(event),
+        log,
+        presence: () => service.channels.currentPresence(),
+        holdsResult: (workspaceId) => service.delivery.holdsResult(workspaceId),
+        health: async (workspaceId) => (await service.inspection.health(workspaceId)).health,
+        head: async (rootPath) => (await service.steward.headCommit(rootPath))?.sha ?? null,
+        commitsBetween: (rootPath, from, to) => service.steward.commitsBetween(rootPath, from, to),
+        todayIds: (now) => service.todos.todayIds(now),
       });
       const agents = new AgentService({ store, runtimes, publish });
       // P3 的中间状态由恢复程序收拾（P1 / P2 的单子任务仍由用户手动恢复）；它也负责把唤醒放回队列
@@ -480,6 +495,7 @@ export class LocalService {
       service.channels.start();
       service.delivery.start();
       service.todos.start();
+      service.briefs.start();
       service.inspection.start();
       const memoryTick = () => void service.memory.tick().catch((error) => log(`memory tick failed: ${(error as Error).message}`));
       memoryTick();
@@ -672,12 +688,16 @@ export class LocalService {
   /** 桌面状态由 Electron 主进程经控制通道送来。 */
   setPresence(presence: { locked: boolean; idle: boolean }): void {
     this.channels.setPresence({ uiRunning: true, ...presence });
+    void this.briefs?.presenceChanged({ uiRunning: true, ...presence });
   }
 
   /** 正常退出：先停渠道（不再接收外部消息），再停托管进程、结束执行器进程树，让未结束的 Run 进入 interrupted 并落库，最后关闭连接、数据库和锁。 */
   async stop(): Promise<void> {
     this.delivery?.stop();
     this.todos?.stop();
+    // 退出算离开：存一份只读库的快照，下次启动人在电脑前时照回到电脑出（P5 第四片）
+    this.briefs?.stop();
+    await this.briefs?.quit();
     if (this.endpointFile) rmSync(this.endpointFile, { force: true });
     await this.channels.stop();
     this.coordinator.stop();

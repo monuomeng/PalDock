@@ -294,6 +294,11 @@ export class TodoService {
     return lines.length ? `今天的次序：\n${lines.join('\n')}` : '今天没有要做的待办。';
   }
 
+  /** 今天的次序（全部待办，个人空间看的那一份）：简报的「今天先做」用（P5 第四片）。 */
+  todayIds(now: Date): string[] {
+    return this.todayOrder(this.store.todos.allOpen(), now).map((o) => o.id);
+  }
+
   /** 今天这一份（哪些进、次序和依据都由领域层的规则算）。 */
   private todayOrder(open: TodoRecord[], now: Date): Ordered[] {
     const today = localDate(now);

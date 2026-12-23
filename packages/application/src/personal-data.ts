@@ -3,7 +3,7 @@ import { personalSpaceOf } from './personal-space.js';
 
 /**
  * 个人数据的导出和清除（P5-00，偏好页底部「个人数据」，监督 12-18 G3）。审计只记条数，不记内容。
- * 清除：所有偏好、个人空间的待办（连提醒、今日次序、到点记录、投递记录里的提醒原文），一个事务；项目里的待办不动。
+ * 清除：所有偏好、个人空间的待办（连提醒、今日次序、到点记录、投递记录里的提醒原文）、简报和离开记录（P5 第四片），一个事务；项目里的待办不动。
  * 以前自动留的数据库备份、对话里的原话和回执、已发到手机上的卡片不在范围内，对话框和回执照实写（监督审 1cbaa19 L3）。
  */
 export const BACKUP_NOTE = '以前自动留的数据库备份（backups 目录）里还有清除前的数据，不在这次清除范围内。';
@@ -13,14 +13,15 @@ export const NOT_CLEARED_NOTE = '对话里你说的原话和 PalDock 的回执�
 export function exportPersonalData(store: StorePort, now: Date): PersonalDataExport {
   const { todos, triggers, dayPlans } = store.todos.exportRows();
   const preferences = store.preferences.all();
-  store.audit.append('user', 'personal.export', 'personal', `todos:${todos.length} triggers:${triggers.length} dayPlans:${dayPlans.length} preferences:${preferences.length}`);
-  return { version: 1, exportedAt: now.toISOString(), todos, todoTriggers: triggers, dayPlans, preferences };
+  const { briefs, awayPeriods } = store.briefs.exportRows();
+  store.audit.append('user', 'personal.export', 'personal', `todos:${todos.length} triggers:${triggers.length} dayPlans:${dayPlans.length} preferences:${preferences.length}${briefs.length || awayPeriods.length ? ` briefs:${briefs.length} away:${awayPeriods.length}` : ''}`);
+  return { version: 1, exportedAt: now.toISOString(), todos, todoTriggers: triggers, dayPlans, preferences, briefs, awayPeriods };
 }
 
 export function clearPersonalData(store: StorePort, publish: (events: PersistentEvent[]) => void): { receipt: string } {
   const personal = personalSpaceOf(store);
   // 偏好、待办、被删待办的提醒投递记录（带原文）放一个事务；事件在事务之后发
-  const { prefs, todos } = store.transaction(() => {
+  const { prefs, todos, briefs } = store.transaction(() => {
     const prefs = store.preferences.removeAll();
     let todos = { count: 0, events: [] as PersistentEvent[] };
     let forgotten = 0;
@@ -31,11 +32,13 @@ export function clearPersonalData(store: StorePort, publish: (events: Persistent
       todos = store.todos.removeAllOf(personal.id);
       forgotten = store.focus.forget(triggers.map((t) => `todo:${t.id}:`)) + store.focus.forget(['todo-missed:'], personal.id);
     }
-    store.audit.append('user', 'personal.clear', 'personal', `preferences:${prefs.count} todos:${todos.count} deliveries:${forgotten}`);
-    return { prefs, todos };
+    // 简报、离开记录、免打扰开始时的快照（P5 第四片）：只有编号和计数，一并清
+    const briefs = store.briefs.removeAll();
+    store.audit.append('user', 'personal.clear', 'personal', `preferences:${prefs.count} todos:${todos.count} deliveries:${forgotten}${briefs ? ` briefs:${briefs}` : ''}`);
+    return { prefs, todos, briefs };
   });
   publish([...prefs.events, ...todos.events]);
   const kept = [...store.todos.countByWorkspace()].map(([id, n]) => `项目「${store.tasks.getWorkspace(id)?.name ?? id}」${n} 条`);
   const left = kept.length ? `项目里的待办没动：${kept.join('、')}。` : '';
-  return { receipt: `清除了：偏好 ${prefs.count} 条，个人空间的待办 ${todos.count} 条（连提醒和今日次序）。${left}${NOT_CLEARED_NOTE}${BACKUP_NOTE}` };
+  return { receipt: `清除了：偏好 ${prefs.count} 条，个人空间的待办 ${todos.count} 条（连提醒和今日次序）${briefs ? `，简报和离开记录 ${briefs} 条` : ''}。${left}${NOT_CLEARED_NOTE}${BACKUP_NOTE}` };
 }

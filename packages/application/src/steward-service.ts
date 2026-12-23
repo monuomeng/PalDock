@@ -229,6 +229,16 @@ export class StewardService {
     return first ? { sha: first.sha, at: first.at } : null;
   }
 
+  /**
+   * from 之后到 to 有几个提交（简报用，和近况共用一次 git 调用）：最近 COMMIT_MAX 个里找不到 from、读不到 git 为 null。
+   */
+  async commitsBetween(rootPath: string, from: string, to: string): Promise<number | null> {
+    const shas = (await this.commits(rootPath))?.map((c) => c.sha);
+    const end = shas?.indexOf(to) ?? -1;
+    const start = shas?.indexOf(from) ?? -1;
+    return end >= 0 && start > end ? start - end : null;
+  }
+
   /** 改阶段：只能他改（接线时只接桌面）；记 audit_log，近况里出一条。 */
   setStage(workspaceId: string, stage: ProjectStageValue): StewardResult {
     if (!this.projectOf(workspaceId)) return { ok: false, text: NO_PROJECT };

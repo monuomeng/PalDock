@@ -27,6 +27,7 @@ export * from './hosted.js';
 export * from './outputs.js';
 export * from './user-actions.js';
 export * from './todos.js';
+export * from './briefs.js';
 export * from './preferences.js';
 export * from './memory.js';
 export * from './inspection.js';

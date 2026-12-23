@@ -1,0 +1,357 @@
+import type { BriefKindValue, BriefRecord, EphemeralEvent, PersistentEvent, StorePort } from '@paldock/contracts';
+import {
+  AWAY_MIN_MS,
+  BRIEF_HIT_WORD,
+  BRIEF_KEEP_DAYS,
+  BRIEF_TITLE,
+  briefCountsLine,
+  changesEmpty,
+  compareSnapshots,
+  FOCUS_END_KEY,
+  HEALTH_TEXT,
+  MERGE_MS,
+  morningKey,
+  morningReached,
+  olderOf,
+  RETURN_KEY,
+  taskRef,
+  type BriefChanges,
+  type DesktopPresence,
+  type Health,
+  type ProjectSnapshot,
+  type Snapshot,
+} from '@paldock/domain';
+import { landingSession } from './landing-session.js';
+import { personalSpaceOf } from './personal-space.js';
+
+/**
+ * 每日简报和回到电脑时的那一份（P5-07 / P5-08，契约 /mnt/project-files/p5/slice4/contract-v2.md 第 2、3 节）。
+ * - 三个时机共用一个快照、一个比较：早上和上一份简报比，回到电脑和离开那一刻比，免打扰结束和开始那一刻比；
+ *   退出 PalDock 算离开（退出时存一份只读库的快照）。
+ * - 每个时机一个键，出过就不再出（重启也不重出）；和上一份隔不到 10 分钟的并进上一份（改那一份，不再弹）。
+ * - 回到电脑时什么都没变：什么都不写、不弹。早上那一份每天一次，没变化也出（列今天先做、等你的）。
+ * - 算「结果」类：免打扰压住（不弹，存成压着的），免打扰结束时和那一刻的变化合成一份出。
+ * - 只在桌面：一份记在个人空间的落点会话上（桌面卡片），弹一次桌面通知；不进对话消息、不进提示词、不发频道。
+ * 宿主拼，不叫模型。所有步骤排成一队一个个做（快照要读 git，是异步的）。
+ */
+export interface BriefDeps {
+  store: StorePort;
+  publish(events: PersistentEvent[]): void;
+  publishEphemeral(event: EphemeralEvent): void;
+  log(message: string): void;
+  presence(): DesktopPresence;
+  /** 结果类的事此刻会不会被免打扰压住（DeliveryService.holdsResult）。 */
+  holdsResult(workspaceId: string): boolean;
+  /** 项目健康（InspectionService.health）。 */
+  health(workspaceId: string): Promise<Health | null>;
+  /** 最新提交（StewardService.headCommit）。 */
+  head(rootPath: string): Promise<string | null>;
+  /** 两个提交之间有几个（StewardService.commitsBetween）。 */
+  commitsBetween(rootPath: string, from: string, to: string): Promise<number | null>;
+  /** 今天的次序（TodoService.todayIds）。 */
+  todayIds(now: Date): string[];
+  now?: () => Date;
+  /** 看一眼时机的间隔（缺省 30 秒；启动后第一次也等这么久，桌面先把在不在电脑前报上来）。 */
+  tickMs?: number;
+}
+
+const DAY_MS = 86_400_000;
+const PRUNE_EVERY_MS = 3_600_000;
+/** 快照里列最近几条（任务、命中），今天的次序列前几条。 */
+const SNAPSHOT_LIMIT = 50;
+const TODAY_SHOWN = 5;
+
+/** 给桌面卡片的一份（正文都是宿主按编号现查的；外部的字一个不带）。 */
+export interface BriefView {
+  id: string;
+  kind: BriefKindValue;
+  title: string;
+  countsLine: string;
+  createdAt: string;
+  sections: { head: string; lines: string[] }[];
+}
+
+const isPresent = (p: DesktopPresence) => p.uiRunning && !p.locked && !p.idle;
+const asSnapshot = (value: unknown): Snapshot => value as Snapshot;
+const unique = <T>(items: T[]) => [...new Set(items)];
+
+export class BriefService {
+  private readonly now: () => Date;
+  private timer: NodeJS.Timeout | undefined;
+  private queue: Promise<void> = Promise.resolve();
+  private lastPrune = 0;
+
+  constructor(private readonly deps: BriefDeps) {
+    this.now = deps.now ?? (() => new Date());
+  }
+
+  private get store() {
+    return this.deps.store;
+  }
+
+  start(): void {
+    this.timer = setInterval(() => void this.tick(), this.deps.tickMs ?? 30_000);
+    this.timer.unref();
+  }
+
+  stop(): void {
+    clearInterval(this.timer);
+  }
+
+  /** 排进队里一个个做；出错只记日志。返回这一步做完的时刻（测试等它）。 */
+  private enqueue(what: string, work: () => Promise<void>): Promise<void> {
+    this.queue = this.queue.then(work).catch((error: unknown) => this.deps.log(`brief ${what} failed: ${(error as Error).message}`));
+    return this.queue;
+  }
+
+  /** 定时看一眼：免打扰开始或结束了没有；人在电脑前时，离开记录该收了没有、早上那一份到了没有；一小时清一次过期的。 */
+  tick(): Promise<void> {
+    return this.enqueue('tick', async () => {
+      await this.checkFocus();
+      if (isPresent(this.deps.presence())) {
+        await this.back();
+        await this.morning();
+      }
+      this.prune();
+    });
+  }
+
+  /** 在不在电脑前变了（桌面报上来的）：离开就记一条，回来就看离开期间变了什么、早上那一份到了没有。 */
+  presenceChanged(presence: DesktopPresence): Promise<void> {
+    const at = this.now().toISOString();
+    return this.enqueue('presence', async () => {
+      if (!isPresent(presence)) return this.leave(at, true);
+      await this.back();
+      await this.morning();
+    });
+  }
+
+  /** 免打扰可能开始或结束了（DeliveryService 设了、关了、到点了）。 */
+  focusChanged(): Promise<void> {
+    return this.enqueue('focus', () => this.checkFocus());
+  }
+
+  /** 退出 PalDock 算离开：存一份只读库的快照（不读 git），下次启动、人在电脑前时照回到电脑出。 */
+  quit(): Promise<void> {
+    const at = this.now().toISOString();
+    return this.enqueue('quit', () => this.leave(at, false));
+  }
+
+  // ---- 时机 ----
+
+  private async leave(at: string, full: boolean): Promise<void> {
+    if (!this.personalId() || this.store.briefs.openAway()) return;
+    this.store.briefs.startAway(at, await this.snapshot(full));
+  }
+
+  private async back(): Promise<void> {
+    const away = this.store.briefs.openAway();
+    if (!away) return;
+    const now = this.now();
+    this.store.briefs.endAway(away.id, now.toISOString());
+    // 离开不到 30 分钟（锁屏又解锁、空闲来回跳也落在这里）：不比，不留
+    if (now.getTime() - Date.parse(away.startedAt) < AWAY_MIN_MS) return this.store.briefs.removeAway(away.id);
+    const base = asSnapshot(away.snapshot);
+    const after = await this.snapshot(true);
+    const changes = await this.compare(base, after);
+    if (changesEmpty(changes)) return this.store.briefs.removeAway(away.id);
+    this.deliver('return', `${RETURN_KEY}${away.id}`, base, after, changes);
+  }
+
+  /** 早上那一份：今天第一次在电脑前、过了设的时刻；和上一份简报比（没有简报就和库里最近的快照比，PalDock 关着的那段也算进去）。 */
+  private async morning(): Promise<void> {
+    const now = this.now();
+    const key = morningKey(now);
+    if (!this.personalId() || !morningReached(now, this.store.briefs.settings().morningAt) || this.store.briefs.byKey(key)) return;
+    const last = this.store.briefs.latest()?.snapshot ?? this.store.briefs.latestSnapshot()?.snapshot;
+    const after = await this.snapshot(true);
+    // 第一次（库里一份快照都没有）：拿此刻当底，变化一节是空的，只列今天先做和等你的
+    const base = last ? asSnapshot(last) : after;
+    this.deliver('morning', key, base, after, await this.compare(base, after));
+  }
+
+  /**
+   * 免打扰（管个人空间的：手动的，或长期的规则时段）开始那一刻存一份快照；结束时和它比，压着的几份并进来一起出。
+   * 状态都在库里（重启后照样接上）。
+   */
+  private async checkFocus(): Promise<void> {
+    const personal = this.personalId();
+    if (!personal) return;
+    const held = this.deps.holdsResult(personal);
+    const open = this.store.briefs.openFocus();
+    if (held && !open) {
+      this.store.briefs.startFocus(this.now().toISOString(), await this.snapshot(true));
+      return;
+    }
+    if (held || !open) return;
+    this.store.briefs.endFocus(open.id, this.now().toISOString());
+    const waiting = this.store.briefs.held();
+    const base = waiting.map((b) => asSnapshot(b.base)).reduce(olderOf, asSnapshot(open.snapshot));
+    const after = await this.snapshot(true);
+    const changes = await this.compare(base, after);
+    if (!waiting.length && changesEmpty(changes)) return;
+    this.deliver(waiting[0]?.kind ?? 'focus_end', `${FOCUS_END_KEY}${open.id}`, base, after, changes);
+  }
+
+  /**
+   * 出一份：这个键出过就不出；免打扰压着就存成压着的（已经有压着的就并进去）；
+   * 和上一份隔不到 10 分钟就并进上一份，不再弹；否则新出一份、弹一次桌面通知。
+   */
+  private deliver(kind: BriefKindValue, key: string, base: Snapshot, after: Snapshot, changes: BriefChanges): void {
+    const personal = this.personalId();
+    if (!personal || this.store.briefs.byKey(key)) return;
+    const held = this.store.briefs.held();
+    if (this.deps.holdsResult(personal)) {
+      if (!held.length) return this.deps.publish(this.store.briefs.add(key, { kind, status: 'held', sessionId: null, base, snapshot: after, changes }).events);
+      return void this.mergeInto(held[0]!, key, base, after);
+    }
+    // 免打扰结束时：压着的并成一份放出来
+    if (held.length) {
+      this.store.briefs.absorb(held[0]!.id, held.map((b) => b.id));
+      return this.show(this.mergeInto(held[0]!, key, base, after, 'shown'));
+    }
+    const last = this.store.briefs.latest();
+    if (last?.status === 'shown' && this.now().getTime() - Date.parse(last.shownAt ?? last.createdAt) < MERGE_MS) return void this.mergeInto(last, key, base, after);
+    const sessionId = landingSession(this.store, personal, this.deps.publish).sessionId;
+    const change = this.store.briefs.add(key, { kind, status: 'shown', sessionId, base, snapshot: after, changes });
+    this.deps.publish(change.events);
+    this.show(change.record);
+  }
+
+  /** 并进 into：底取两份里更早的，变化按新的底重算（提交数沿用算过的）。 */
+  private mergeInto(into: BriefRecord, key: string, base: Snapshot, after: Snapshot, status?: 'shown'): BriefRecord {
+    const merged = olderOf(asSnapshot(into.base), base);
+    const changes = this.withCommits(compareSnapshots(merged, after), [into.changes as BriefChanges]);
+    const sessionId = status === 'shown' && into.sessionId === null ? landingSession(this.store, this.personalId()!, this.deps.publish).sessionId : undefined;
+    const change = this.store.briefs.merge(into.id, key, { base: merged, snapshot: after, changes, ...(status ? { status } : {}), ...(sessionId ? { sessionId } : {}) });
+    this.deps.publish(change.events);
+    return change.record;
+  }
+
+  /** 弹一次桌面通知（正文只有计数）。 */
+  private show(brief: BriefRecord): void {
+    this.deps.publishEphemeral({
+      type: 'delivery.interrupt',
+      matterKey: `brief:${brief.id}`,
+      title: BRIEF_TITLE[brief.kind],
+      body: briefCountsLine(brief.changes as BriefChanges, asSnapshot(brief.snapshot)),
+      why: null,
+      sessionId: brief.sessionId,
+      taskId: null,
+      sensitive: this.deps.presence().locked,
+    });
+  }
+
+  // ---- 快照和比较 ----
+
+  /**
+   * 此刻的样子：每个代码项目（不算个人空间）的结束的任务、卡住的步骤、等你的卡片、健康、最新提交、巡检命中；
+   * 个人的做完的待办、等你确认的、错过的到点、今天的次序。full = false 时不读 git 和健康（退出时用，空的两边不比）。
+   */
+  async snapshot(full: boolean): Promise<Snapshot> {
+    const now = this.now();
+    const since = new Date(now.getTime() - BRIEF_KEEP_DAYS * DAY_MS).toISOString();
+    const attention = this.store.attention.list();
+    const workspaces = this.store.tasks.listWorkspaces().filter((w) => w.kind === 'project');
+    const entries = await Promise.all(
+      workspaces.map(async (w): Promise<[string, ProjectSnapshot]> => {
+        const mine = attention.filter((a) => a.workspaceId === w.id);
+        const [health, head] = full ? await Promise.all([this.deps.health(w.id), this.deps.head(w.rootPath)]) : [null, null];
+        return [
+          w.id,
+          {
+            ended: this.store.inspection.endedTasksSince(w.id, since, SNAPSHOT_LIMIT).map((t) => `${t.status}:${t.taskId}`),
+            blocked: unique(mine.filter((a) => a.stuck && a.subtaskId).map((a) => a.subtaskId!)),
+            cards: mine.filter((a) => !a.stuck).map((a) => `${a.kind}:${a.itemId}`),
+            health,
+            head,
+            hits: this.store.inspection.hits(w.id, SNAPSHOT_LIMIT).map((h) => `${h.kind}:${h.id}`),
+          },
+        ];
+      }),
+    );
+    const todos = this.store.todos;
+    return {
+      v: 1,
+      at: now.toISOString(),
+      projects: Object.fromEntries(entries),
+      personal: {
+        closed: todos.closedSince(since, 200).filter((t) => t.status === 'done').map((t) => t.id),
+        confirm: todos.allOpen().filter((t) => t.status === 'waiting_confirm').map((t) => t.id),
+        missed: todos.missedSince(since).map((m) => `${m.todoId}@${m.lastAt}`),
+        today: this.deps.todayIds(now).slice(0, TODAY_SHOWN),
+      },
+    };
+  }
+
+  /** 比较，再数一数最新提交之间有几个（读 git；数不出就只说有新提交）。 */
+  private async compare(base: Snapshot, after: Snapshot): Promise<BriefChanges> {
+    const changes = compareSnapshots(base, after);
+    await Promise.all(
+      changes.projects.map(async (p) => {
+        const w = p.head && this.store.tasks.getWorkspace(p.workspaceId);
+        if (w && p.head) p.commits = await this.deps.commitsBetween(w.rootPath, p.head.from, p.head.to);
+      }),
+    );
+    return changes;
+  }
+
+  /** 重算的变化里沿用已经数过的提交数（同一个底和顶的）。 */
+  private withCommits(changes: BriefChanges, known: readonly BriefChanges[]): BriefChanges {
+    for (const p of changes.projects) {
+      if (!p.head) continue;
+      const same = known.flatMap((k) => k.projects).find((k) => k.workspaceId === p.workspaceId && k.head?.from === p.head!.from && k.head.to === p.head!.to);
+      p.commits = same?.commits ?? null;
+    }
+    return changes;
+  }
+
+  // ---- 给桌面看 ----
+
+  /** 一份简报的卡片：每节一行行，任务、待办按编号现查标题（删掉的写「已删除」）。 */
+  view(id: string): BriefView | null {
+    const brief = this.store.briefs.get(id);
+    if (!brief || brief.status !== 'shown') return null;
+    const changes = brief.changes as BriefChanges;
+    const now = asSnapshot(brief.snapshot);
+    const task = (taskId: string) => `#${taskRef(taskId)}「${this.store.tasks.getTask(taskId)?.title ?? '已删除的任务'}」`;
+    const todo = (todoId: string) => `「${this.store.todos.get(todoId.split('@')[0]!)?.title ?? '已删除的待办'}」`;
+    const sections: BriefView['sections'] = [];
+    for (const p of changes.projects) {
+      const name = this.store.tasks.getWorkspace(p.workspaceId)?.name ?? '已删除的项目';
+      const lines = [
+        ...p.succeeded.map((t) => `完成了 ${task(t)}`),
+        ...p.failed.map((t) => `没做成 ${task(t)}`),
+        p.blocked.length ? `新卡住 ${p.blocked.length} 步` : '',
+        p.unblocked.length ? `解开了 ${p.unblocked.length} 步` : '',
+        p.cards.length ? `新来 ${p.cards.length} 件等你的` : '',
+        p.health ? `健康从「${HEALTH_TEXT[p.health.from]}」变成「${HEALTH_TEXT[p.health.to]}」` : '',
+        p.head ? (typeof p.commits === 'number' ? `${p.commits} 个新提交` : '有新提交') : '',
+        ...Object.entries(p.hits).map(([kind, ids]) => `${BRIEF_HIT_WORD[kind] ?? kind} ${ids?.length ?? 0} 条`),
+      ].filter(Boolean);
+      sections.push({ head: `项目「${name}」`, lines });
+    }
+    const mine = [...changes.closed.map((t) => `做完了 ${todo(t)}`), ...changes.missed.map((t) => `错过了 ${todo(t)} 的提醒`)];
+    if (mine.length) sections.push({ head: '待办', lines: mine });
+    const waiting = Object.values(now.projects).reduce((n, p) => n + p.cards.length, 0);
+    const stuck = Object.values(now.projects).reduce((n, p) => n + p.blocked.length, 0);
+    const waits = [waiting ? `${waiting} 件等你批或等你定` : '', stuck ? `${stuck} 步卡住了` : '', now.personal.confirm.length ? `${now.personal.confirm.length} 条待办等你确认` : ''].filter(Boolean);
+    if (waits.length) sections.push({ head: '等你的', lines: waits });
+    if (now.personal.today.length) sections.push({ head: '今天先做', lines: now.personal.today.map((t, i) => `${i + 1}. ${todo(t)}`) });
+    return { id: brief.id, kind: brief.kind, title: BRIEF_TITLE[brief.kind], countsLine: briefCountsLine(changes, now), createdAt: brief.createdAt, sections };
+  }
+
+  // ---- 清理 ----
+
+  /** 简报、离开记录、免打扰快照只留 14 天：一小时最多清一次。 */
+  private prune(): void {
+    const nowMs = this.now().getTime();
+    if (nowMs - this.lastPrune < PRUNE_EVERY_MS) return;
+    this.lastPrune = nowMs;
+    this.store.briefs.prune(new Date(nowMs - BRIEF_KEEP_DAYS * DAY_MS).toISOString());
+  }
+
+  private personalId(): string | undefined {
+    return personalSpaceOf(this.store)?.id;
+  }
+}

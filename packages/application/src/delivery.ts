@@ -38,6 +38,8 @@ export interface DeliveryDeps {
   tickMs?: number;
   /** 没回的候选到期清掉（P5-04，tick 里一小时最多一次）。 */
   pruneCandidates?: () => void;
+  /** 免打扰可能开始或结束了（设了、你关了、到点、时段放出压住的事）：简报看一眼要不要存快照、出那一份（P5 第四片）。 */
+  focusChanged?: () => void;
 }
 
 export interface FocusInput {
@@ -181,7 +183,14 @@ export class DeliveryService {
 
   set(input: FocusInput): FocusView {
     this.deps.publish(this.store.focus.set(this.draft(input)).events);
-    return this.remember();
+    const view = this.remember();
+    this.deps.focusChanged?.();
+    return view;
+  }
+
+  /** 结果类的事此刻会不会被免打扰压住（简报按个人空间问，P5 第四片）。 */
+  holdsResult(workspaceId: string): boolean {
+    return !mayInterrupt(this.focusFor(workspaceId), { class: 'result', workspaceId, taskId: null }, this.now().getTime()).interrupt;
   }
 
   /**
@@ -227,6 +236,7 @@ export class DeliveryService {
     // 手动的照旧总给一份（期间没事也说一句），除非规则还在管（只结束手动的那种）；只关了规则的，有放出来的才出
     const told = this.tell(this.releasable(), ending, manual !== undefined && activeQuietRules(this.store.preferences.active(), now).length === 0);
     this.announce();
+    this.deps.focusChanged?.();
     // 这一下真的结束了什么：返回这一下的摘要，没出摘要就是空的，不拿上一次的（监督审 1cbaa19 L4）
     return manual || hits.length ? { ...this.view(), lastSummary: told } : this.view();
   }
@@ -242,6 +252,7 @@ export class DeliveryService {
     if (manual) this.tell(released, manual, activeQuietRules(this.store.preferences.active(), this.now()).length === 0);
     else if (released.length) this.tell(released, this.endingOf(released));
     this.checkedAt = this.now().getTime();
+    if (manual || released.length) this.deps.focusChanged?.();
   }
 
   /** 手动免打扰结束（你关的或到点）：清掉，返回摘要的标题行（不发）。 */

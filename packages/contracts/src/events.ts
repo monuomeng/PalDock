@@ -6,6 +6,7 @@ import { USER_ACTION_STATUSES } from './user-actions.js';
 import { TODO_STATUSES } from './todos.js';
 import { PREFERENCE_KINDS, PREFERENCE_SCOPES, PREFERENCE_STATUSES } from './preferences.js';
 import { MEMORY_STATUSES } from './memory.js';
+import { BRIEF_KINDS } from './briefs.js';
 import { MENTION_STATUSES } from './mentions.js';
 import { REQUIREMENT_REVIEW_STEPS } from './records.js';
 import { ChannelAccountStatus, ChannelProvider, ChannelState, InboundRejection } from './channels.js';
@@ -118,6 +119,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
     payload: z.object({ scope: z.enum(PREFERENCE_SCOPES), kind: z.enum(PREFERENCE_KINDS), status: z.enum(PREFERENCE_STATUSES), fields: z.array(z.string()), removed: z.boolean() }),
   }),
   /** 项目记忆的一条（或一条候选）新增、改了、删了（P5-12）；聚合 ID 是记忆或候选的编号。不带正文。 */
+  /** 简报新出、并进了别的时机、压着的放出来了（P5 第四片）；聚合 ID 是简报。不带正文。 */
+  z.object({ type: z.literal('brief.changed'), payload: z.object({ kind: z.enum(BRIEF_KINDS), status: z.enum(['held', 'shown']) }) }),
   z.object({
     type: z.literal('memory.changed'),
     payload: z.object({ workspaceId: Id, status: z.enum(MEMORY_STATUSES).nullable(), candidate: z.boolean(), removed: z.boolean() }),

@@ -1,0 +1,201 @@
+import type { AssistantSettingsRecord, AwayPeriodRecord, BriefExport, BriefRecord, BriefStatus, BriefStorePort, FocusSnapshotRecord, NewBrief, PersistentEvent } from '@paldock/contracts';
+import type { Clock } from './clock.js';
+import type { Database } from './database.js';
+import type { EventLog } from './event-log.js';
+import { newId } from './writes.js';
+
+const DEFAULT_MORNING_AT = '08:30';
+
+const COLS = `id, kind, status, session_id AS sessionId, base, snapshot, changes, created_at AS createdAt, updated_at AS updatedAt, shown_at AS shownAt`;
+const AWAY_COLS = `id, started_at AS startedAt, ended_at AS endedAt, snapshot`;
+const FOCUS_COLS = `id, at, ended_at AS endedAt, snapshot`;
+
+const SQL = {
+  insert: `INSERT INTO briefs (id, kind, status, session_id, base, snapshot, changes, created_at, updated_at, shown_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${COLS}`,
+  key: `INSERT INTO brief_keys (key, brief_id) VALUES (?, ?) ON CONFLICT (key) DO NOTHING`,
+  byKey: `SELECT ${COLS} FROM briefs WHERE id = (SELECT brief_id FROM brief_keys WHERE key = ?)`,
+  get: `SELECT ${COLS} FROM briefs WHERE id = ?`,
+  // 走 briefs_created
+  latest: `SELECT ${COLS} FROM briefs ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+  // 走 briefs_held（条件逐字一致）
+  held: `SELECT ${COLS} FROM briefs WHERE status = 'held' ORDER BY created_at, rowid`,
+  merge: `
+    UPDATE briefs SET base = ?2, snapshot = ?3, changes = ?4, updated_at = ?5,
+           status = coalesce(?6, status), session_id = CASE WHEN ?7 THEN ?8 ELSE session_id END,
+           shown_at = CASE WHEN coalesce(?6, status) = 'shown' THEN coalesce(shown_at, ?5) ELSE shown_at END
+     WHERE id = ?1 RETURNING ${COLS}`,
+  rekey: `UPDATE brief_keys SET brief_id = ?1 WHERE brief_id IN (SELECT value FROM json_each(?2))`,
+  removeMany: `DELETE FROM briefs WHERE id IN (SELECT value FROM json_each(?))`,
+  // 走 away_periods_open / focus_snapshots_open（条件逐字一致）
+  openAway: `SELECT ${AWAY_COLS} FROM away_periods WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1`,
+  startAway: `INSERT INTO away_periods (id, started_at, snapshot) VALUES (?, ?, ?) RETURNING ${AWAY_COLS}`,
+  endAway: `UPDATE away_periods SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL RETURNING ${AWAY_COLS}`,
+  removeAway: `DELETE FROM away_periods WHERE id = ?`,
+  openFocus: `SELECT ${FOCUS_COLS} FROM focus_snapshots WHERE ended_at IS NULL ORDER BY at DESC LIMIT 1`,
+  startFocus: `INSERT INTO focus_snapshots (id, at, snapshot) VALUES (?, ?, ?) RETURNING ${FOCUS_COLS}`,
+  endFocus: `UPDATE focus_snapshots SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL`,
+  // 三处各取最新的一份（各走自己的时间索引），再比谁新
+  latestSnapshot: `
+    SELECT at, snapshot FROM (
+      SELECT * FROM (SELECT updated_at AS at, snapshot FROM briefs ORDER BY created_at DESC LIMIT 1)
+      UNION ALL SELECT * FROM (SELECT started_at AS at, snapshot FROM away_periods ORDER BY started_at DESC LIMIT 1)
+      UNION ALL SELECT * FROM (SELECT at, snapshot FROM focus_snapshots ORDER BY at DESC LIMIT 1)
+    ) ORDER BY at DESC LIMIT 1`,
+  settings: `SELECT morning_at AS morningAt, updated_at AS updatedAt FROM assistant_settings WHERE id = 1`,
+  saveSettings: `
+    INSERT INTO assistant_settings (id, morning_at, updated_at) VALUES (1, ?, ?)
+    ON CONFLICT (id) DO UPDATE SET morning_at = excluded.morning_at, updated_at = excluded.updated_at
+    RETURNING morning_at AS morningAt, updated_at AS updatedAt`,
+  pruneBriefs: `DELETE FROM briefs WHERE created_at < ?`,
+  pruneAway: `DELETE FROM away_periods WHERE started_at < ?`,
+  pruneFocus: `DELETE FROM focus_snapshots WHERE at < ?`,
+  exportBriefs: `SELECT id, kind, status, changes, created_at AS createdAt, shown_at AS shownAt FROM briefs ORDER BY created_at, rowid`,
+  exportAway: `SELECT id, started_at AS startedAt, ended_at AS endedAt FROM away_periods ORDER BY started_at, rowid`,
+} as const;
+
+type BriefRow = Omit<BriefRecord, 'base' | 'snapshot' | 'changes'> & { base: string; snapshot: string; changes: string };
+type AwayRow = Omit<AwayPeriodRecord, 'snapshot'> & { snapshot: string };
+type FocusRow = Omit<FocusSnapshotRecord, 'snapshot'> & { snapshot: string };
+const toBrief = (r: BriefRow): BriefRecord => ({ ...r, base: JSON.parse(r.base) as unknown, snapshot: JSON.parse(r.snapshot) as unknown, changes: JSON.parse(r.changes) as unknown });
+const toAway = (r: AwayRow): AwayPeriodRecord => ({ ...r, snapshot: JSON.parse(r.snapshot) as unknown });
+const toFocus = (r: FocusRow): FocusSnapshotRecord => ({ ...r, snapshot: JSON.parse(r.snapshot) as unknown });
+
+/** 简报、离开记录、免打扰快照、助手设置（迁移 071）。简报变了发 brief.changed（聚合 ID 是简报，不带正文）。 */
+export class BriefRepository implements BriefStorePort {
+  constructor(
+    private readonly db: Database,
+    private readonly events: EventLog,
+    private readonly clock: Clock,
+  ) {}
+
+  byKey(key: string): BriefRecord | undefined {
+    const row = this.db.get<BriefRow>(SQL.byKey, key);
+    return row && toBrief(row);
+  }
+
+  get(id: string): BriefRecord | undefined {
+    const row = this.db.get<BriefRow>(SQL.get, id);
+    return row && toBrief(row);
+  }
+
+  latest(): BriefRecord | undefined {
+    const row = this.db.get<BriefRow>(SQL.latest);
+    return row && toBrief(row);
+  }
+
+  held(): BriefRecord[] {
+    return this.db.all<BriefRow>(SQL.held).map(toBrief);
+  }
+
+  add(key: string, input: NewBrief): { record: BriefRecord; events: PersistentEvent[] } {
+    return this.db.transaction(() => {
+      const now = this.clock.iso();
+      const row = this.db.get<BriefRow>(
+        SQL.insert,
+        newId('brief'),
+        input.kind,
+        input.status,
+        input.sessionId,
+        JSON.stringify(input.base),
+        JSON.stringify(input.snapshot),
+        JSON.stringify(input.changes),
+        now,
+        now,
+        input.status === 'shown' ? now : null,
+      )!;
+      this.db.run(SQL.key, key, row.id);
+      return this.changed(toBrief(row));
+    });
+  }
+
+  merge(id: string, key: string, patch: { base: unknown; snapshot: unknown; changes: unknown; status?: BriefStatus; sessionId?: string | null }): { record: BriefRecord; events: PersistentEvent[] } {
+    return this.db.transaction(() => {
+      const row = this.db.get<BriefRow>(
+        SQL.merge,
+        id,
+        JSON.stringify(patch.base),
+        JSON.stringify(patch.snapshot),
+        JSON.stringify(patch.changes),
+        this.clock.iso(),
+        patch.status ?? null,
+        patch.sessionId !== undefined ? 1 : 0,
+        patch.sessionId ?? null,
+      );
+      if (!row) throw new Error(`brief ${id} not found`);
+      this.db.run(SQL.key, key, id);
+      return this.changed(toBrief(row));
+    });
+  }
+
+  absorb(into: string, ids: readonly string[]): void {
+    const others = ids.filter((id) => id !== into);
+    if (!others.length) return;
+    this.db.transaction(() => {
+      this.db.run(SQL.rekey, into, JSON.stringify(others));
+      this.db.run(SQL.removeMany, JSON.stringify(others));
+    });
+  }
+
+  private changed(record: BriefRecord): { record: BriefRecord; events: PersistentEvent[] } {
+    return { record, events: [this.events.append(record.id, { type: 'brief.changed', payload: { kind: record.kind, status: record.status } })] };
+  }
+
+  openAway(): AwayPeriodRecord | undefined {
+    const row = this.db.get<AwayRow>(SQL.openAway);
+    return row && toAway(row);
+  }
+
+  startAway(startedAt: string, snapshot: unknown): AwayPeriodRecord {
+    return toAway(this.db.get<AwayRow>(SQL.startAway, newId('away'), startedAt, JSON.stringify(snapshot))!);
+  }
+
+  endAway(id: string, endedAt: string): AwayPeriodRecord | undefined {
+    const row = this.db.get<AwayRow>(SQL.endAway, id, endedAt);
+    return row && toAway(row);
+  }
+
+  removeAway(id: string): void {
+    this.db.run(SQL.removeAway, id);
+  }
+
+  openFocus(): FocusSnapshotRecord | undefined {
+    const row = this.db.get<FocusRow>(SQL.openFocus);
+    return row && toFocus(row);
+  }
+
+  startFocus(at: string, snapshot: unknown): FocusSnapshotRecord {
+    return toFocus(this.db.get<FocusRow>(SQL.startFocus, newId('focussnap'), at, JSON.stringify(snapshot))!);
+  }
+
+  endFocus(id: string, endedAt: string): void {
+    this.db.run(SQL.endFocus, id, endedAt);
+  }
+
+  latestSnapshot(): { at: string; snapshot: unknown } | undefined {
+    const row = this.db.get<{ at: string; snapshot: string }>(SQL.latestSnapshot);
+    return row && { at: row.at, snapshot: JSON.parse(row.snapshot) as unknown };
+  }
+
+  settings(): AssistantSettingsRecord {
+    return this.db.get<AssistantSettingsRecord>(SQL.settings) ?? { morningAt: DEFAULT_MORNING_AT, updatedAt: null };
+  }
+
+  saveSettings(patch: Partial<Pick<AssistantSettingsRecord, 'morningAt'>>): AssistantSettingsRecord {
+    return this.db.get<AssistantSettingsRecord>(SQL.saveSettings, patch.morningAt ?? this.settings().morningAt, this.clock.iso())!;
+  }
+
+  prune(before: string): number {
+    return this.db.transaction(() => this.db.run(SQL.pruneBriefs, before) + this.db.run(SQL.pruneAway, before) + this.db.run(SQL.pruneFocus, before));
+  }
+
+  exportRows(): BriefExport {
+    return {
+      briefs: this.db.all<{ id: string; kind: BriefRecord['kind']; status: BriefStatus; changes: string; createdAt: string; shownAt: string | null }>(SQL.exportBriefs).map((r) => ({ ...r, changes: JSON.parse(r.changes) as unknown })),
+      awayPeriods: this.db.all<BriefExport['awayPeriods'][number]>(SQL.exportAway),
+    };
+  }
+
+  removeAll(): number {
+    return this.db.transaction(() => this.db.run(`DELETE FROM briefs`) + this.db.run(`DELETE FROM away_periods`) + this.db.run(`DELETE FROM focus_snapshots`));
+  }
+}

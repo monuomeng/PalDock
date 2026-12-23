@@ -1,0 +1,180 @@
+import type { Health } from './inspection.js';
+import { atLocal, localDate } from './todo-time.js';
+
+/**
+ * P5 第四片：每日简报和回到电脑时的那一份（契约见 /mnt/project-files/p5/slice4/contract-v2.md 第 2 节）。
+ * 三个时机（早上、回到电脑、免打扰结束）共用一个快照形状、一个比较：快照只存编号和计数，不存任何正文；
+ * 「变了什么」只从两份快照算，不另按时间筛事件。宿主拼、宿主写，不叫模型。
+ */
+
+/** 一个项目此刻的样子。列表都是编号（带类别前缀），不存标题。 */
+export interface ProjectSnapshot {
+  /** 最近 14 天结束的任务（最多 50 个）：`succeeded:<任务>` / `failed:<任务>`。 */
+  ended: string[];
+  /** 卡住的步骤（子任务编号）。 */
+  blocked: string[];
+  /** 等你的卡片（不算卡住的步骤）：`<类别>:<编号>`。 */
+  cards: string[];
+  health: Health | null;
+  /** 最新提交；读不到为空（空的两边不比）。 */
+  head: string | null;
+  /** 最近的巡检命中（最多 50 条）：`<类别>:<编号>`。 */
+  hits: string[];
+}
+
+export interface PersonalSnapshot {
+  /** 最近 14 天做完的待办。 */
+  closed: string[];
+  /** 等你确认的待办。 */
+  confirm: string[];
+  /** 最近 14 天错过的到点：`<待办>@<最近一次>`。 */
+  missed: string[];
+  /** 今天的次序（前几条，只为「今天先做」）。 */
+  today: string[];
+}
+
+export interface Snapshot {
+  v: 1;
+  at: string;
+  projects: Record<string, ProjectSnapshot>;
+  personal: PersonalSnapshot;
+}
+
+export interface ProjectChanges {
+  workspaceId: string;
+  succeeded: string[];
+  failed: string[];
+  /** 新卡住的步骤、解开的步骤。 */
+  blocked: string[];
+  unblocked: string[];
+  /** 新来的等你的卡片。 */
+  cards: string[];
+  health: { from: Health; to: Health } | null;
+  /** 最新提交变了（宿主再数中间有几个）。 */
+  head: { from: string; to: string } | null;
+  /** 中间有几个提交（宿主数的；数不出为空，只说「有新提交」）。 */
+  commits?: number | null;
+  /** 新的命中，按类别。 */
+  hits: Partial<Record<string, string[]>>;
+}
+
+export interface BriefChanges {
+  projects: ProjectChanges[];
+  closed: string[];
+  confirm: string[];
+  missed: string[];
+}
+
+const added = (before: readonly string[], after: readonly string[]) => {
+  const old = new Set(before);
+  return after.filter((x) => !old.has(x));
+};
+
+const byKind = (ids: readonly string[], prefix: string) => ids.filter((x) => x.startsWith(`${prefix}:`)).map((x) => x.slice(prefix.length + 1));
+
+/**
+ * 两份快照之间变了什么。只比两边都有的项目（新加的项目整份算新的不合适，删掉的项目没东西可说）：
+ * 新加的项目这一份不列，下一份起照常比。
+ */
+export function compareSnapshots(before: Snapshot, after: Snapshot): BriefChanges {
+  const projects: ProjectChanges[] = [];
+  for (const [workspaceId, now] of Object.entries(after.projects)) {
+    const was = before.projects[workspaceId];
+    if (!was) continue;
+    const ended = added(was.ended, now.ended);
+    const hits: Partial<Record<string, string[]>> = {};
+    for (const hit of added(was.hits, now.hits)) {
+      const cut = hit.indexOf(':');
+      (hits[hit.slice(0, cut)] ??= []).push(hit.slice(cut + 1));
+    }
+    const change: ProjectChanges = {
+      workspaceId,
+      succeeded: byKind(ended, 'succeeded'),
+      failed: byKind(ended, 'failed'),
+      blocked: added(was.blocked, now.blocked),
+      unblocked: added(now.blocked, was.blocked),
+      cards: added(was.cards, now.cards),
+      health: was.health && now.health && was.health !== now.health ? { from: was.health, to: now.health } : null,
+      head: was.head && now.head && was.head !== now.head ? { from: was.head, to: now.head } : null,
+      hits,
+    };
+    if (!projectQuiet(change)) projects.push(change);
+  }
+  return {
+    projects,
+    closed: added(before.personal.closed, after.personal.closed),
+    confirm: added(before.personal.confirm, after.personal.confirm),
+    missed: added(before.personal.missed, after.personal.missed),
+  };
+}
+
+const projectQuiet = (c: ProjectChanges) =>
+  !c.succeeded.length && !c.failed.length && !c.blocked.length && !c.unblocked.length && !c.cards.length && !c.health && !c.head && !Object.keys(c.hits).length;
+
+/** 什么都没变（回到电脑时这样就什么都不出）。 */
+export const changesEmpty = (c: BriefChanges): boolean => !c.projects.length && !c.closed.length && !c.confirm.length && !c.missed.length;
+
+/** 两份简报并在一起时用更早的那份做底。 */
+export const olderOf = (a: Snapshot, b: Snapshot): Snapshot => (a.at <= b.at ? a : b);
+
+// ---- 时机 ----
+
+/** 离开不到这么久，回来时不出。 */
+export const AWAY_MIN_MS = 30 * 60_000;
+/** 和上一份隔不到这么久，并进上一份（改那一份，不再弹）。 */
+export const MERGE_MS = 10 * 60_000;
+/** 简报、离开记录、免打扰开始时的快照只留这么多天（和日志一样）。 */
+export const BRIEF_KEEP_DAYS = 14;
+export const DEFAULT_MORNING_AT = '08:30';
+
+export const MORNING_KEY = 'morning:';
+export const RETURN_KEY = 'return:';
+export const FOCUS_END_KEY = 'focus-end:';
+
+/** 早上那一份的键：本机日期（夏令时切换那天也按本机日期，一天一份）。 */
+export const morningKey = (now: Date): string => `${MORNING_KEY}${localDate(now)}`;
+
+/** HH:MM（00:00–23:59），别的为 null。 */
+export function morningTimeProblem(text: string): string | null {
+  const m = /^(\d{2}):(\d{2})$/.exec(text);
+  return m && Number(m[1]) < 24 && Number(m[2]) < 60 ? null : '早上的时间写成 HH:MM，例如 08:30';
+}
+
+/** 今天早上那一刻到了没有（本机时间；夏令时跳过的时刻按跳过以后的第一个整点）。 */
+export function morningReached(now: Date, morningAt: string): boolean {
+  const [h, min] = morningAt.split(':').map(Number) as [number, number];
+  return now >= atLocal(now.getFullYear(), now.getMonth(), now.getDate(), h, min);
+}
+
+// ---- 给人看的一行（桌面通知的正文） ----
+
+export type BriefKind = 'morning' | 'return' | 'focus_end';
+
+export const BRIEF_TITLE: Record<BriefKind, string> = { morning: '早上的简报', return: '你回来了', focus_end: '免打扰结束后的简报' };
+
+/** 命中类别的叫法（通知的一行和桌面卡片共用）。 */
+export const BRIEF_HIT_WORD: Record<string, string> = { new_issue: '新 issue', new_pr: '新 PR', assigned: '指派给你', check_failed: 'Actions 失败', check_recovered: 'Actions 恢复' };
+
+/**
+ * 一行只有计数（桌面通知的正文、投递记录的标题）：变了的在前，再是此刻等你的和今天先做几条。
+ * 不带任何标题、仓库里的字。
+ */
+export function briefCountsLine(changes: BriefChanges, now: Snapshot): string {
+  const sum = (pick: (p: ProjectChanges) => number) => changes.projects.reduce((n, p) => n + pick(p), 0);
+  const hitCount = new Map<string, number>();
+  for (const p of changes.projects) for (const [kind, ids] of Object.entries(p.hits)) hitCount.set(kind, (hitCount.get(kind) ?? 0) + (ids?.length ?? 0));
+  const waiting = Object.values(now.projects).reduce((n, p) => n + p.cards.length + p.blocked.length, 0) + now.personal.confirm.length;
+  const parts = [
+    sum((p) => p.succeeded.length) && `完成了 ${sum((p) => p.succeeded.length)} 个任务`,
+    sum((p) => p.failed.length) && `${sum((p) => p.failed.length)} 个任务没做成`,
+    sum((p) => p.blocked.length) && `新卡住 ${sum((p) => p.blocked.length)} 步`,
+    sum((p) => (p.health ? 1 : 0)) && `${sum((p) => (p.health ? 1 : 0))} 个项目健康变了`,
+    sum((p) => (p.head ? 1 : 0)) && `${sum((p) => (p.head ? 1 : 0))} 个项目有新提交`,
+    ...[...hitCount].map(([kind, n]) => `${BRIEF_HIT_WORD[kind] ?? kind} ${n} 条`),
+    changes.closed.length && `做完 ${changes.closed.length} 条待办`,
+    changes.missed.length && `错过 ${changes.missed.length} 次提醒`,
+    waiting && `${waiting} 件等你`,
+    now.personal.today.length && `今天先做 ${now.personal.today.length} 条`,
+  ].filter((x): x is string => typeof x === 'string');
+  return parts.length ? `${parts.join('，')}。` : '没有新的变化，今天也没有排着的待办。';
+}

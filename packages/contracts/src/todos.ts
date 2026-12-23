@@ -1,4 +1,5 @@
 import type { PreferenceRecord } from './preferences.js';
+import type { BriefExport } from './briefs.js';
 import type { PersistentEvent } from './events.js';
 import type { Change } from './storage.js';
 
@@ -114,6 +115,9 @@ export interface PersonalDataExport {
   todoTriggers: TodoTriggerRecord[];
   dayPlans: TodoExport['dayPlans'];
   preferences: PreferenceRecord[];
+  /** 简报和离开记录（P5 第四片，只有编号和计数，只留 14 天）。 */
+  briefs: BriefExport['briefs'];
+  awayPeriods: BriefExport['awayPeriods'];
 }
 
 export interface TodoStorePort {
