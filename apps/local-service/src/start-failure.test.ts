@@ -1,5 +1,5 @@
 import { ServiceExitCode } from '@paldock/contracts';
-import { DataDamagedError, DataMissingError, NewerDataError, RepairFailedError, UpgradeFailedError } from '@paldock/storage-sqlite';
+import { DataDamagedError, DataMissingError, NewerDataError, RepairFailedError, RestoreJournalError, UpgradeFailedError } from '@paldock/storage-sqlite';
 import { describe, expect, it } from 'vitest';
 import { DataRootLockedError } from './service.js';
 import { failureText, startFailure } from './start-failure.js';
@@ -15,6 +15,7 @@ describe('启动失败的归类', () => {
     expect(startFailure(new DataDamagedError('unchecked', new Error('x')))).toEqual({ reason: 'damage_suspected', exitCode: ServiceExitCode.damageSuspected });
     expect(startFailure(new DataDamagedError('backup', new Error('x')))).toEqual({ reason: 'damage_suspected', exitCode: ServiceExitCode.damageSuspected });
     expect(startFailure(new DataMissingError('D:/data', 'zero', 'backups'))).toEqual({ reason: 'data_missing', exitCode: ServiceExitCode.dataMissing });
+    expect(startFailure(new RestoreJournalError('D:/data/restore-journal.json', new Error('x')))).toEqual({ reason: 'restore_unreadable', exitCode: ServiceExitCode.restoreUnreadable });
     expect(startFailure(new Error('x'))).toEqual({ reason: 'error', exitCode: ServiceExitCode.error });
   });
 
@@ -27,5 +28,11 @@ describe('启动失败的归类', () => {
     const full = Object.assign(new Error('ENOSPC: x'), { code: 'ENOSPC' });
     expect(failureText(new RepairFailedError(true, full))).toBe('磁盘满了，写不进去：请腾出一些空间。出错的原话：ENOSPC: x。数据没有改动');
     expect(failureText(new RepairFailedError(false, full))).toContain('没移完');
+    expect(failureText(new RepairFailedError(false, new Error('占着'), '文件换到一半'))).toBe('占着。文件换到一半');
+    // 刚从备份换进来的：不叫他装回旧版本
+    const upgrade = new UpgradeFailedError(70, 71, undefined, new Error('x'));
+    expect(failureText(upgrade)).toContain('装回原来的版本');
+    expect(failureText(upgrade, true)).not.toContain('装回原来的版本');
+    expect(failureText(upgrade, true)).toContain('停在升到第 71 版那一步');
   });
 });

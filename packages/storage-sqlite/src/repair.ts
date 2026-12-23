@@ -4,13 +4,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { asideDirName, beforeRebuildName, DB_FILES, type DataRepair } from '@paldock/contracts';
 import { assertSound, DataDamagedError, DataMissingError, isDamage } from './open-check.js';
 
-/** 恢复页上他点的那一步没做成（盘满、文件被占着）。untouched：数据和点之前一样；不是的话，再点一次会接着做。 */
+/** 恢复页上他点的那一步没做成（盘满、文件被占着）。untouched：数据和点之前一样；不是的话，halfway 写停在哪、接下来会怎样。 */
 export class RepairFailedError extends Error {
   override readonly name = 'RepairFailedError';
 
   constructor(
     readonly untouched: boolean,
     cause: unknown,
+    readonly halfway = '原来的文件没移完，都还在数据文件夹里，没有丢；再点一次会接着弄',
   ) {
     super((cause as Error).message, { cause });
   }

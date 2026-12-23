@@ -28,7 +28,7 @@ import { acquireDataLock, listenIpc, MemoryHost, nodeRuntimeEnv, readFrames, ser
 import { P1_DEFAULTS, type P2Limits } from '@paldock/domain';
 import { ClaudeAdapter } from '@paldock/runtime-claude';
 import { CodexAdapter } from '@paldock/runtime-codex';
-import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, openStore, repairData, restoreBackup, undoHalfRestore, type Store } from '@paldock/storage-sqlite';
+import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, openStore, repairData, restoreBackup, restoreOpened, undoHalfRestore, unopenedRestoreAt, type Store } from '@paldock/storage-sqlite';
 import { createAdapter, systemCredentials } from './channels.js';
 import { createHandlers, type Handlers } from './commands.js';
 import { GithubTokens, stewardHandlers } from './steward-commands.js';
@@ -238,6 +238,8 @@ export class LocalService {
         repairData(dataRoot, repair, problem, () => options.restoreGuardPath && RestoreGuard.forget(options.restoreGuardPath, dataRoot));
         log(`repaired: ${repair.kind} ${repair.stamp}`);
       }
+      // 换进来以后上次没打开的，这次打开了，卡片上照样写从哪一份来的
+      const swappedFrom = unopenedRestoreAt(dataRoot);
       const store = await openStore(dataRoot, undefined, { program: SERVICE_VERSION, desktopSettings: options.desktopSettingsPath });
       // 过不了契约的事件（入库时、补发读库时）：只记类型、序号、字段路径，不带值
       store.events.reportInvalid = (problem) => log(`event not sendable: ${problem}`);
@@ -247,7 +249,7 @@ export class LocalService {
       const restored = replaced || restore !== undefined;
       if (restored) {
         const lastRecordAt = store.restores.lastRecordAt();
-        const voidAll = () => void voidAfterRestore(store, new Date(), lastRecordAt, restore ? backupNameOf(restore.backup)!.at : null);
+        const voidAll = () => void voidAfterRestore(store, new Date(), lastRecordAt, swappedFrom);
         if (guard) guard.finish(voidAll);
         else store.transaction(voidAll);
         log('data was replaced by another copy: old work voided');
@@ -580,6 +582,7 @@ export class LocalService {
       log(`migration v${store.migration.from}→v${store.migration.to}, interrupted runs: ${interruptedRuns}`);
       if (process.env.PALDOCK_LOOP_MONITOR === '1') watchEventLoop(log);
       store.db.onDamaged = options.onDamaged;
+      restoreOpened(dataRoot);
       return service;
     } catch (raw) {
       const error = asDamage(raw);

@@ -8,7 +8,7 @@ import { P2_DEFAULTS } from '@paldock/domain';
 import { dailyLog, IpcClient, LOCK_FILE, NOT_SENT } from '@paldock/platform';
 import { APP_ORIGIN, registerAppScheme, serveRenderer } from './app-protocol.js';
 import { readBootstrap, writeBootstrap } from './bootstrap.js';
-import { listBackups, restoreDialog } from './backups.js';
+import { listBackups, restoreDialog, restoreState } from './backups.js';
 import { defaultDataRoot, installDirOf, rejectDataRoot } from './data-root.js';
 import { jobQuitDialog, LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWindowClose, PAGE_RELOADS, pageCrashDialog, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
 import { interruptLink, notificationOf, shouldNotify, shouldReportShown, type InterruptEvent } from './notifications.js';
@@ -216,7 +216,7 @@ function showWindow(hash?: string): void {
   if (tests.inactive) return void window!.showInactive();
   window!.show();
   window!.focus();
-  tellNow();
+  void tellNow();
 }
 
 const bootstrapPath = () => join(app.getPath('userData'), 'bootstrap.json');
@@ -280,14 +280,13 @@ let attempt: (Attempt & { root: string; log: typeof desktopFile; restore?: { nam
 /** 停下了：主窗口换成恢复页。窗口没开着（开机自动启动、收在托盘）时发一条系统通知，不硬弹窗口。 */
 function stopped(reason: StopReason, message?: string): void {
   desktopLog(`service stopped: ${reason}`);
-  // 数据好好的时候点的恢复，没换成：照常用原来的，不进恢复页
-  if (attempt?.restore && !attempt.from && reason === 'action_failed') {
+  const { stop: at, notice, back, resume } = afterAttempt({ reason, message }, attempt, dataRoot ? restoreState(dataRoot) : undefined);
+  if (resume) {
     attempt = undefined;
     reloadOnConnect = false;
-    tell(`没有恢复成。${(message ?? '本地服务退出了，没有说原因').replace(/。$/, '')}。还在用恢复之前的数据。`);
+    tell(resume);
     return startData();
   }
-  const { stop: at, notice, back } = afterAttempt({ reason, message }, attempt);
   if (back) {
     dataRoot = attempt!.root;
     desktopFile = attempt!.log;
@@ -306,22 +305,27 @@ function stopped(reason: StopReason, message?: string): void {
   notification.show();
 }
 
-/** 说给他听的一句话：窗口开着就弹一个框；没开着先发系统通知，等他打开窗口再弹。 */
-let untold: string | undefined;
+/** 说给他听的话，按顺序一句一个框：窗口开着就弹；没开着先发系统通知，等他打开窗口再弹。 */
+const untold: string[] = [];
+let telling = false;
 function tell(text: string): void {
   desktopLog(`told: ${text}`);
-  untold = text;
-  if (window && !window.isDestroyed() && window.isVisible()) return tellNow();
+  untold.push(text);
+  if (window && !window.isDestroyed() && window.isVisible()) return void tellNow();
   if (tests.hidden || !Notification.isSupported()) return;
   const notification = new Notification({ title: 'PalDock', body: text });
   notification.on('click', () => showWindow());
   surfaced('notification');
   notification.show();
 }
-function tellNow(): void {
-  if (!untold || !window) return;
-  void dialog.showMessageBox(window, { type: 'info', title: 'PalDock', message: untold, buttons: ['知道了'] });
-  untold = undefined;
+async function tellNow(): Promise<void> {
+  if (telling) return;
+  telling = true;
+  try {
+    while (untold.length && window && !window.isDestroyed()) await dialog.showMessageBox(window, { type: 'info', title: 'PalDock', message: untold.shift()!, buttons: ['知道了'] });
+  } finally {
+    telling = false;
+  }
 }
 
 /**
@@ -339,7 +343,7 @@ async function restore(name: unknown): Promise<void> {
   if (response !== 1) return;
   if (connected !== (loss !== undefined)) throw new Error('刚才服务的状态变了，请再点一次');
   desktopLog(`restore from backup: ${name as string}`);
-  attempt = { action: 'restore', from: connected ? undefined : stop, root: dataRoot, log: desktopFile, restore: { name: entry.name, stamp, settings: entry.desktopSettings && checkboxChecked } };
+  attempt = { action: 'restore', from: connected ? undefined : stop, root: dataRoot, log: desktopFile, stamp, restore: { name: entry.name, stamp, settings: entry.desktopSettings && checkboxChecked } };
   recovery = undefined;
   if (connected) {
     connected = false;
@@ -359,7 +363,10 @@ async function restore(name: unknown): Promise<void> {
 function restoreSettings({ name, stamp }: { name: string; stamp: string }): void {
   try {
     const backups = join(dataRoot!, 'backups');
-    if (existsSync(settingsPath())) copyFileSync(settingsPath(), join(backups, beforeRestoreName(stamp), 'desktop-settings.json'));
+    const aside = join(backups, beforeRestoreName(stamp));
+    // 换之前是空的，没有换下来的，文件夹也就没建
+    mkdirSync(aside, { recursive: true });
+    if (existsSync(settingsPath())) copyFileSync(settingsPath(), join(aside, 'desktop-settings.json'));
     settings = loadDesktopSettings(join(backups, name, 'desktop-settings.json'));
     saveDesktopSettings(settingsPath(), settings);
     setLifecycle(settings.lifecycle);

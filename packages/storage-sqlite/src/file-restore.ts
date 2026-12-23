@@ -1,24 +1,34 @@
 import { closeSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
-import { backupNameOf, beforeRestoreName, DB_FILES, type DataRestore } from '@paldock/contracts';
+import { backupNameOf, beforeRestoreName, DataRestore, DB_FILES, RESTORE_JOURNAL as JOURNAL, RESTORE_UNOPENED } from '@paldock/contracts';
 import { MEMORY_DB, PARTIAL, renameWhenFree } from './backup.js';
 import { MIGRATIONS } from './migrations/index.js';
 import { assertSound, DataDamagedError } from './open-check.js';
 import { RepairFailedError } from './repair.js';
-import { assertNotNewer, NewerDataError } from './upgrade-guard.js';
+import { assertNotNewer, NewerDataError, versionOf } from './upgrade-guard.js';
 
-const JOURNAL = 'restore-journal.json';
 /** 换到一半、已经换回来的记号：等桌面告诉他了才删。 */
 const UNDONE = 'restore-undone';
 const STAGING = /^restore-[\dTZ-]{10,40}\.partial$/;
 const stagingName = (stamp: string) => `restore-${stamp}${PARTIAL}`;
 
 /** 换到哪一步了，开始改名之前写下，换完删掉。old：要换下来的，fresh：要放进来的（数据目录里的相对路径）。 */
-interface Journal {
-  stamp: string;
+interface Journal extends DataRestore {
   old: string[];
   fresh: string[];
 }
+
+/** 换到哪了的记录读不懂，或者写着不归这里管的文件：照着搬会动到别的东西，所以什么都不动，也不打开数据库。 */
+export class RestoreJournalError extends Error {
+  override readonly name = 'RestoreJournalError';
+
+  constructor(path: string, cause: unknown) {
+    super(`恢复记录读不懂，没有动任何文件：${path}`, { cause });
+  }
+}
+
+/** 盘上要多留的：日志、记录和刚打开时新写的。 */
+const SPARE_BYTES = 64 * 1024 * 1024;
 
 export interface RestoreOptions {
   /** 盘上还有多少地方（测试用）。 */
@@ -31,16 +41,20 @@ export interface RestoreOptions {
  * 从 backups 里的一份备份恢复（P6-02 包 3）。先把备份拷到数据目录旁边、从头查过，再一口气改名换进来：
  * 盘满、备份坏、比程序新都发生在动他的数据之前。换下来的放进 backups/before-restore-<时间>/，名字不变，不删。
  * 改名之前写一份换到哪了的记录；中途失败当场换回来，被结束的下次启动由 undoHalfRestore 换回来。
+ * 换完把记录改名成 RESTORE_UNOPENED 留着，打开了由调用方 restoreOpened 删。
  * 升级前的自动备份只有数据库，产物和记忆保持现在的样子；手动备份里没有的那几样也一样。
  * 调用方要先拿到数据根的锁，库还没打开。没做成抛 RepairFailedError。
  */
 export async function restoreBackup(dataRoot: string, { backup, stamp }: DataRestore, { free = freeBytes, rename = renameWhenFree }: RestoreOptions = {}): Promise<void> {
   const staging = join(dataRoot, stagingName(stamp));
+  const aside = join(dataRoot, 'backups', beforeRestoreName(stamp));
   let journal: Journal;
   try {
+    // 换下来的不能盖掉以前换下来的
+    if (existsSync(aside)) throw new Error(`${beforeRestoreName(stamp)} 已经有了，请再点一次`);
     const source = locate(dataRoot, backup);
     const parts = partsOf(source);
-    const need = parts.reduce((sum, p) => sum + sizeOf(p.from), 0);
+    const need = parts.reduce((sum, p) => sum + sizeOf(p.from), 0) + upgradeCopy(parts[0]!.from) + SPARE_BYTES;
     const left = free(dataRoot);
     if (left < need) throw new Error(`盘上的地方不够：要 ${megabytes(need)}，只剩 ${megabytes(left)}`);
     mkdirSync(staging);
@@ -50,18 +64,17 @@ export async function restoreBackup(dataRoot: string, { backup, stamp }: DataRes
     }
     checkStaged(join(staging, 'paldock.db'));
     const fresh = parts.map((p) => p.to);
-    journal = { stamp, old: replacedBy(dataRoot, fresh), fresh };
+    journal = { backup, stamp, old: replacedBy(dataRoot, fresh), fresh };
   } catch (error) {
     rmSync(staging, { recursive: true, force: true });
     throw new RepairFailedError(true, error);
   }
-  const aside = join(dataRoot, 'backups', beforeRestoreName(stamp));
   try {
     writeJournal(join(dataRoot, JOURNAL), journal);
     for (const name of journal.old) await move(join(dataRoot, name), join(aside, name), rename);
     for (const name of journal.fresh) await move(join(staging, name), join(dataRoot, name), rename);
-    // 删掉记录才算换完
-    rmSync(join(dataRoot, JOURNAL));
+    // 记录改了名才算换完
+    renameSync(join(dataRoot, JOURNAL), join(dataRoot, RESTORE_UNOPENED));
   } catch (error) {
     let back = true;
     try {
@@ -70,20 +83,20 @@ export async function restoreBackup(dataRoot: string, { backup, stamp }: DataRes
     } catch {
       back = false;
     }
-    throw new RepairFailedError(back, error);
+    throw new RepairFailedError(back, error, '文件换到一半，下次启动会先换回原来的');
   }
   rmSync(staging, { recursive: true, force: true });
 }
 
 /**
  * 上次恢复换到一半（断电、被结束）：换回原来的，返回有没有换。没换到一半的只清掉拷到一半的备份。每一步都能重复做。
- * 临时文件夹里没有了的，就是已经放进数据目录的那份。
+ * 临时文件夹里没有了的，就是已经放进数据目录的那份。记录读不懂抛 RestoreJournalError。
  */
 export async function undoHalfRestore(dataRoot: string, rename: NonNullable<RestoreOptions['rename']> = renameWhenFree): Promise<boolean> {
   const path = join(dataRoot, JOURNAL);
   const half = existsSync(path);
   if (half) {
-    const { stamp, old, fresh } = JSON.parse(readFileSync(path, 'utf8')) as Journal;
+    const { stamp, old, fresh } = readJournal(path);
     const staging = join(dataRoot, stagingName(stamp));
     const aside = join(dataRoot, 'backups', beforeRestoreName(stamp));
     for (const name of fresh) if (existsSync(join(dataRoot, name)) && !existsSync(join(staging, name))) await move(join(dataRoot, name), join(staging, name), rename);
@@ -91,6 +104,7 @@ export async function undoHalfRestore(dataRoot: string, rename: NonNullable<Rest
     renameSync(path, join(dataRoot, UNDONE));
     for (const dir of [join(aside, 'memory'), aside]) removeEmpty(dir);
   }
+  rmSync(`${path}.tmp`, { force: true });
   for (const name of existsSync(dataRoot) ? readdirSync(dataRoot).filter((n) => STAGING.test(n)) : []) rmSync(join(dataRoot, name), { recursive: true, force: true });
   return half;
 }
@@ -102,6 +116,43 @@ export function restoreUndone(dataRoot: string): boolean {
   rmSync(path);
   return true;
 }
+
+/** 换进来的这份成功打开了：不用再记着。 */
+export function restoreOpened(dataRoot: string): void {
+  rmSync(join(dataRoot, RESTORE_UNOPENED), { force: true });
+}
+
+/** 换进来还没成功打开过的，是从哪一份备份来的（ISO 时刻）。 */
+export function unopenedRestoreAt(dataRoot: string): string | null {
+  try {
+    const { backup } = JSON.parse(readFileSync(join(dataRoot, RESTORE_UNOPENED), 'utf8')) as { backup: string };
+    return backupNameOf(backup)?.at ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** 启动时没人看着，照着记录搬之前先验：只能是数据库的三个文件、产物文件夹、记忆库，都在数据目录里面。 */
+function readJournal(path: string): Pick<Journal, 'stamp' | 'old' | 'fresh'> {
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as Journal;
+    const stamp = DataRestore.shape.stamp.parse(raw.stamp);
+    for (const list of [raw.old, raw.fresh]) if (!Array.isArray(list) || !list.every(isOurs)) throw new Error('unexpected file name');
+    return { stamp, old: raw.old, fresh: raw.fresh };
+  } catch (error) {
+    throw new RestoreJournalError(path, error);
+  }
+}
+
+function isOurs(name: unknown): boolean {
+  if (typeof name !== 'string') return false;
+  if (DB_FILES.includes(name) || name === 'artifacts') return true;
+  const parts = name.split(/[\\/]/);
+  return parts.length === 2 && parts[0] === 'memory' && MEMORY_DB.test(withoutSidecar(parts[1]!));
+}
+
+/** 备份的数据库比程序旧，打开时会先抄一份升级前备份，也要地方。坏的读不出版本，后面从头查时再说。 */
+const upgradeCopy = (file: string) => ((versionOf(file) ?? Infinity) < MIGRATIONS.at(-1)!.version ? sizeOf(file) : 0);
 
 /** 只认 backups 下面真实的文件或文件夹：名字对得上，它自己和里面的都不是链接。 */
 function locate(dataRoot: string, backup: string): string {
@@ -136,7 +187,8 @@ function partsOf(source: string): Part[] {
 }
 
 /** 记忆库和它旁边的 -wal、-shm。 */
-const memoryFiles = (dir: string) => (existsSync(dir) ? readdirSync(dir).filter((name) => MEMORY_DB.test(name.replace(/-(wal|shm)$/, ''))) : []);
+const memoryFiles = (dir: string) => (existsSync(dir) ? readdirSync(dir).filter((name) => MEMORY_DB.test(withoutSidecar(name))) : []);
+const withoutSidecar = (name: string) => name.replace(/-(wal|shm)$/, '');
 
 /** 数据目录里要换下来的：数据库三个文件一起；备份里有产物、记忆的，现在的产物、所有记忆库也换下来。 */
 function replacedBy(dataRoot: string, fresh: readonly string[]): string[] {

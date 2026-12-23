@@ -15,6 +15,7 @@ const NO_RESTART = {
   [ServiceExitCode.dataMissing]: 'data_missing',
   [ServiceExitCode.indexDamaged]: 'index_damaged',
   [ServiceExitCode.damageSuspected]: 'damage_suspected',
+  [ServiceExitCode.restoreUnreadable]: 'restore_unreadable',
 } as const;
 type NoRestartReason = (typeof NO_RESTART)[keyof typeof NO_RESTART];
 

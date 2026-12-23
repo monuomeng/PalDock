@@ -18,7 +18,7 @@ const ids = (...args: Parameters<typeof view>) => view(...args).actions.map((a) 
 describe('恢复页', () => {
   it('正常退出没有恢复页；其余都有标题、原因、按钮，都说清飞书和 Telegram 也停了', () => {
     expect(recoveryView('normal_exit', { dataRoot: dir, fixedRoot: false })).toBeUndefined();
-    const all: Stop['reason'][] = ['damaged', 'index_damaged', 'damage_suspected', 'data_missing', 'folder_missing', 'data_root_locked', 'newer_data', 'upgrade_failed', 'too_many_crashes'];
+    const all: Stop['reason'][] = ['damaged', 'index_damaged', 'damage_suspected', 'data_missing', 'folder_missing', 'data_root_locked', 'newer_data', 'upgrade_failed', 'too_many_crashes', 'restore_unreadable', 'restored_unopened'];
     for (const reason of all) {
       const page = view(reason);
       expect(page.title).not.toBe('');
@@ -40,6 +40,39 @@ describe('恢复页', () => {
 
   it('恢复没做成：从恢复页点的回到原来那一页，写明原因', () => {
     expect(afterAttempt({ reason: 'action_failed', message: '这份备份的数据库也是坏的，换更早的一份。数据没有改动' }, { action: 'restore', from: { reason: 'damaged' } })).toMatchObject({ stop: { reason: 'damaged' }, notice: '刚才那一步没做成：这份备份的数据库也是坏的，换更早的一份。数据没有改动。', back: false });
+  });
+
+  const STAMP = '2026-12-23T10-00-00-000Z';
+  const swapped = { at: '2026-12-20T02:00:00.000Z', stamp: STAMP, kept: `before-restore-${STAMP}` };
+
+  it('恢复以后服务退了：没动过的、换到一半的说完接着用；已经换成备份的停下来，不说还在用原来的', () => {
+    const now = { reason: 'action_failed' as const, message: '磁盘满了' };
+    const tried: Attempt = { action: 'restore', stamp: STAMP };
+    expect(afterAttempt(now, tried).resume).toBe('没有恢复成。磁盘满了。还在用恢复之前的数据。');
+    // 说得出原因的，服务那句里已经写了换到一半
+    expect(afterAttempt({ ...now, message: '占着。文件换到一半，下次启动会先换回原来的' }, tried, { halfway: true }).resume).toBe('没有恢复成。占着。文件换到一半，下次启动会先换回原来的。');
+    expect(afterAttempt({ reason: 'action_failed' }, tried, { halfway: true }).resume).toBe('没有恢复成。本地服务退出了，没有说原因。文件换到一半，下次启动会先换回原来的。');
+    expect(afterAttempt({ reason: 'action_failed' }, { ...tried, from: { reason: 'damaged' } }, { halfway: true })).toEqual({ stop: { reason: 'damaged' }, notice: '刚才那一步没做成：本地服务退出了，没有说原因。文件换到一半，下次启动会先换回原来的。', back: false });
+    for (const from of [undefined, { reason: 'damaged' } as const]) expect(afterAttempt(now, { ...tried, from }, { halfway: false, swapped })).toEqual({ stop: { reason: 'restored_unopened', message: '磁盘满了。' }, back: false });
+    // 换过的是上一次，这一次没换成
+    expect(afterAttempt(now, { ...tried, stamp: 'x', from: { reason: 'upgrade_failed' } }, { halfway: false, swapped })).toMatchObject({ stop: { reason: 'upgrade_failed' }, notice: '刚才那一步没做成：磁盘满了。' });
+    expect(afterAttempt({ reason: 'upgrade_failed', message: 'x' }, tried, { halfway: false, swapped })).toEqual({ stop: { reason: 'upgrade_failed', message: 'x' }, back: false });
+  });
+
+  it('已经换成备份、没打开过的：不管停在哪种情况，最上面都写明，列出备份能换回去；被别的进程占着时除外', () => {
+    backup(swapped.kept);
+    writeFileSync(join(dir, 'restore-unopened.json'), JSON.stringify({ backup: 'manual-2026-12-20T02-00-00-000Z', stamp: STAMP }));
+    for (const reason of ['upgrade_failed', 'damaged', 'damage_suspected', 'index_damaged', 'newer_data', 'too_many_crashes', 'restored_unopened'] as const) {
+      const page = view(reason);
+      expect(page.notice, reason).toMatch(/^数据已经换成 2026年12月(19|20)日 .*的备份，但没能打开。/);
+      expect(page.notice).toContain(`换之前的数据在 backups 里的 ${swapped.kept}，没有动；在下面选最近的一份「恢复之前的数据」就能换回去`);
+      expect(page.backups.map((b) => b.name)).toContain(swapped.kept);
+    }
+    expect(view('upgrade_failed', dir, false, '刚才那一步没做成：x。').notice).toMatch(/^刚才那一步没做成：x。数据已经换成/);
+    expect(view('data_root_locked')).toMatchObject({ backups: [] });
+    expect(view('data_root_locked').notice).toBeUndefined();
+    rmSync(join(dir, 'backups'), { recursive: true });
+    expect(view('upgrade_failed').notice).toContain('换之前这里没有数据库');
   });
 
   it('只有索引坏了、还没查过：不提恢复步骤，也不给从头开始', () => {

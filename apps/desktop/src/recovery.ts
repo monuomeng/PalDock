@@ -1,11 +1,11 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { listBackups, localTime, type BackupEntry } from './backups.js';
+import { listBackups, localTime, restoreState, type BackupEntry, type RestoreState } from './backups.js';
 import { asideDirName, DB_FILES, PERSONAL_DATA_DIR, USED_DATA_DIRS } from '@paldock/contracts';
 import type { RestartDecision } from './restart-policy.js';
 
-/** 为什么停下：服务的几种，加上桌面自己发现数据文件夹不在。 */
-export type StopReason = Extract<RestartDecision, { action: 'stop' }>['reason'] | 'folder_missing';
+/** 为什么停下：服务的几种，加上桌面自己发现数据文件夹不在、换成备份以后没说原因就退了。 */
+export type StopReason = Extract<RestartDecision, { action: 'stop' }>['reason'] | 'folder_missing' | 'restored_unopened';
 /** 停在哪种情况，和服务写的原因。 */
 export interface Stop {
   reason: Exclude<StopReason, 'action_failed'>;
@@ -16,7 +16,7 @@ export type RecoveryAction = 'retry' | 'rebuild_index' | 'open_folder' | 'choose
 /** 恢复页：占满主窗口，服务没起来也能用，所以内容由主进程给。第一个按钮是推荐的。 */
 export interface RecoveryView {
   title: string;
-  /** 刚才点的那一步没做成：写在最上面。 */
+  /** 写在最上面：刚才点的那一步没做成；数据已经换成备份、还没打开过。 */
   notice?: string | undefined;
   lines: string[];
   /** 手工从备份恢复的步骤；恢复不对症时没有。 */
@@ -42,20 +42,33 @@ export interface Attempt {
   from?: Stop | undefined;
   /** 换过去试的文件夹。 */
   chosen?: string | undefined;
+  /** 恢复：这一次换下来的文件夹名里的时间。 */
+  stamp?: string | undefined;
 }
 
 /**
  * 点了一步以后又停下：页面该显示什么。那一步没做成的回到原来那种情况，写明原因；做完了、再查是另一种情况的，照新的显示。
- * back：换过去的文件夹打不开，用回原来的位置。
+ * back：换过去的文件夹打不开，用回原来的位置。resume：数据还是原来的、点之前好好的，不进恢复页，说这一句，照常再起服务。
+ * data：恢复动没动数据。
  */
-export function afterAttempt(now: { reason: StopReason; message?: string | undefined }, tried: Attempt | undefined): { stop: Stop; notice?: string; back: boolean } {
+export function afterAttempt(now: { reason: StopReason; message?: string | undefined }, tried: Attempt | undefined, data: RestoreState = { halfway: false }): { stop: Stop; notice?: string; back: boolean; resume?: string } {
   const why = (now.message ?? (now.reason === 'action_failed' || now.reason === 'normal_exit' ? '本地服务退出了，没有说原因' : TITLES[now.reason])).replace(/。$/, '');
   if (tried?.chosen && tried.from && now.reason !== 'normal_exit') {
     return { stop: tried.from, notice: `刚选的 ${tried.chosen} 打不开。原因：${why}。没有换过去，用的还是原来的位置。`, back: true };
   }
+  if (now.reason === 'action_failed' && tried?.action === 'restore') {
+    // 换完以后才退的：不是「没做成」，数据已经是备份那份了
+    if (data.swapped && data.swapped.stamp === tried.stamp) return { stop: { reason: 'restored_unopened', message: `${why}。` }, back: false };
+    // 服务来得及说的，原因里已经有这句
+    const said = data.halfway && !now.message ? `${why}。${HALFWAY}` : `${why}。`;
+    if (!tried.from) return { stop: { reason: 'too_many_crashes', message: now.message }, back: false, resume: `没有恢复成。${said}${data.halfway ? '' : '还在用恢复之前的数据。'}` };
+    return { stop: tried.from, notice: `刚才那一步没做成：${said}`, back: false };
+  }
   if (now.reason === 'action_failed') return { stop: tried?.from ?? { reason: 'too_many_crashes' }, notice: `刚才那一步没做成：${why}。`, back: false };
   return { stop: { reason: now.reason, message: now.message }, back: false };
 }
+
+const HALFWAY = '文件换到一半，下次启动会先换回原来的。';
 
 type PageReason = Exclude<Stop['reason'], 'normal_exit'>;
 const TITLES: Record<PageReason, string> = {
@@ -68,6 +81,8 @@ const TITLES: Record<PageReason, string> = {
   newer_data: '数据被更新的版本用过',
   upgrade_failed: '升级数据没成功',
   too_many_crashes: '本地服务反复退出',
+  restore_unreadable: '上次的恢复没有做完',
+  restored_unopened: '换成备份以后没能打开',
 };
 
 const LABELS: Record<RecoveryAction, string> = {
@@ -89,12 +104,17 @@ const ACTIONS: Record<PageReason, RecoveryAction[]> = {
   newer_data: ['retry', 'open_folder', 'quit'],
   upgrade_failed: ['retry', 'open_folder', 'quit'],
   too_many_crashes: ['retry', 'open_folder', 'quit'],
+  restore_unreadable: ['retry', 'open_folder', 'quit'],
+  restored_unopened: ['retry', 'open_folder', 'quit'],
 };
 
 /** 停下时恢复页写什么、给哪些按钮；正常退出没有恢复页。 */
 export function recoveryView(reason: Stop['reason'], { dataRoot, message, fixedRoot, notice }: RecoveryContext): RecoveryView | undefined {
   if (reason === 'normal_exit') return undefined;
   const restorable = reason === 'damaged' || reason === 'data_missing';
+  // 换成备份以后没打开过的，停在哪种情况都写明、都能换回去。被别的进程占着时除外：可能正是它在打开
+  const swapped = reason === 'data_root_locked' ? undefined : restoreState(dataRoot).swapped;
+  const top = [notice, swapped && swappedText(swapped)].filter(Boolean).join('');
   const backup = restorable ? latestBackup(dataRoot) : undefined;
   const actions = ACTIONS[reason].filter((id) => {
     if (id === 'choose') return !fixedRoot;
@@ -105,12 +125,17 @@ export function recoveryView(reason: Stop['reason'], { dataRoot, message, fixedR
   const label = (id: RecoveryAction) => (reason === 'damage_suspected' && id === 'retry' ? '从头检查一遍' : LABELS[id]);
   return {
     title: TITLES[reason],
-    ...(notice ? { notice } : {}),
+    ...(top ? { notice: top } : {}),
     lines: [...(reason === 'folder_missing' ? [`数据文件夹应该在 ${dataRoot}，现在打不开它。没有新建空的。`] : message ? [message] : []), ...nextLines(reason, backup, restorable && hasOldWal(dataRoot)), '停着的时候，飞书和 Telegram 的消息收不到，也发不出去。'],
     steps: backup ? restoreSteps(dataRoot, backup) : [],
-    backups: restorable ? listBackups(dataRoot) : [],
+    backups: restorable || swapped ? listBackups(dataRoot) : [],
     actions: actions.map((id) => ({ id, label: label(id) })),
   };
+}
+
+function swappedText({ at, kept }: NonNullable<RestoreState['swapped']>): string {
+  const before = kept ? `换之前的数据在 backups 里的 ${kept}，没有动；在下面选最近的一份「恢复之前的数据」就能换回去。` : '换之前这里没有数据库。';
+  return `数据已经换成 ${localTime(Date.parse(at))} 的备份，但没能打开。${before}`;
 }
 
 /** 有内容的 -wal：上次没正常退出时还没并进主库的改动。 */
@@ -141,6 +166,8 @@ function nextLines(reason: Stop['reason'], backup: Backup | undefined, oldWal: b
       return ['点「从头检查一遍」：查出确实坏了会再告诉你怎么办，没查出就能照常用。总是停在同一个地方，再考虑恢复备份。'];
     case 'folder_missing':
       return ['如果它在移动硬盘或别的盘上，接好再点「再试一次」。如果你把它挪到了别处，点「选择数据文件夹」指给 PalDock。'];
+    case 'restore_unreadable':
+      return ['打开数据文件夹，把 restore-journal.json 移到别处，不要删，再点「再试一次」。恢复之前的数据可能在 backups 里最新的 before-restore 文件夹，那里的东西别动。'];
     case 'data_root_locked':
       return ['任务管理器里确实没有 PalDock 的话，重启电脑再打开。'];
     default:

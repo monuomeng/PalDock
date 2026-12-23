@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { backupNameOf, beforeRestoreName, type BackupKind, type RestoreLoss } from '@paldock/contracts';
+import { backupNameOf, beforeRestoreName, DataRestore, RESTORE_JOURNAL, RESTORE_UNOPENED, type BackupKind, type RestoreLoss } from '@paldock/contracts';
 
 /** 一份能选来恢复的备份（设置页和恢复页上的列表，P6-02）。和渲染进程 api.ts 的同名类型同形。 */
 export interface BackupEntry {
@@ -47,6 +47,31 @@ export function listBackups(dataRoot: string): BackupEntry[] {
     .sort((a, b) => b.at.localeCompare(a.at));
 }
 
+/** 恢复动没动数据。halfway：换到一半，下次启动会换回来；swapped：已经换成备份了，还没成功打开过。都没有就是没动过。 */
+export interface RestoreState {
+  halfway: boolean;
+  swapped?: SwappedRestore | undefined;
+}
+export interface SwappedRestore {
+  /** 换成的那份是什么时候的（ISO）。 */
+  at: string;
+  stamp: string;
+  /** 换之前的数据在 backups 里的哪个文件夹；换之前这里没有数据库的，没有。 */
+  kept: string | undefined;
+}
+
+/** 看服务留在数据目录里的记录：服务被结束了、PalDock 关掉再开，也认得。 */
+export function restoreState(dataRoot: string): RestoreState {
+  const halfway = existsSync(join(dataRoot, RESTORE_JOURNAL));
+  try {
+    const { backup, stamp } = DataRestore.parse(JSON.parse(readFileSync(join(dataRoot, RESTORE_UNOPENED), 'utf8')));
+    const kept = beforeRestoreName(stamp);
+    return { halfway, swapped: { at: backupNameOf(backup)!.at, stamp, kept: existsSync(join(dataRoot, 'backups', kept, 'paldock.db')) ? kept : undefined } };
+  } catch {
+    return { halfway };
+  }
+}
+
 /** 恢复之前再问一次。按钮 0 是取消，也是默认和 Esc。loss 为空：现在的数据打不开，数不出来。 */
 export function restoreDialog(entry: BackupEntry, stamp: string, loss: RestoreLoss | undefined): RestoreBox {
   const lost = loss && [loss.messages && `${loss.messages} 条对话`, loss.tasks && `${loss.tasks} 个任务`, loss.todos && `${loss.todos} 条待办`].filter(Boolean).join('、');
@@ -57,9 +82,9 @@ export function restoreDialog(entry: BackupEntry, stamp: string, loss: RestoreLo
     detail: [
       loss ? `那之后的内容会从 PalDock 里消失：${lost || '没有新添的对话、任务和待办，改过的会退回去'}。` : '那之后的内容会从 PalDock 里消失。现在的数据打不开，数不出会丢多少。',
       ...(loss?.running ? [`正在跑和排队的 ${loss.running} 个任务会停下。`] : []),
-      '那之后忘掉的记忆、清除过的个人数据会回来。',
-      entry.artifacts || entry.memory ? '' : '这份只有数据库，任务的产出和项目记忆保持现在的样子。',
-      entry.memoryFailed ? `有 ${entry.memoryFailed} 个项目的记忆当时没备份成，恢复以后是空的。` : '',
+      `那之后${entry.memory ? '忘掉的记忆、' : ''}清除过的个人数据会回来。`,
+      keptAsIs(entry),
+      entry.memory && entry.memoryFailed ? `有 ${entry.memoryFailed} 个项目的记忆当时没备份成，恢复以后是空的。` : '',
       '项目仓库和分支不动。没做完的活会停下来等你选，不会自动接着做。',
       `现在的数据不删，放进 backups 里的 ${beforeRestoreName(stamp)}，以后还能恢复回来。`,
     ]
@@ -71,6 +96,14 @@ export function restoreDialog(entry: BackupEntry, stamp: string, loss: RestoreLo
     ...(entry.desktopSettings ? { checkboxLabel: '桌面设置也恢复（开机启动、关窗口后怎么办、桌宠）', checkboxChecked: true } : {}),
   };
 }
+
+/** 备份里没有的那几样不换。 */
+function keptAsIs({ artifacts, memory }: BackupEntry): string {
+  if (!artifacts && !memory) return '这份只有数据库，任务的产出和项目记忆保持现在的样子。';
+  if (!artifacts) return '这份里没有任务的产出，产出保持现在的样子。';
+  return memory ? '' : '这份里没有项目记忆，记忆保持现在的样子。';
+}
+
 export interface RestoreBox {
   type: 'warning';
   title: string;

@@ -3,7 +3,7 @@
  * 同一份数据走三遍：没换过时该跑的照常跑、该发的照常发；换回备份以后一样都不自动做；之后正常重启也还是不做，他点了才动。
  */
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -306,6 +306,57 @@ describe('从备份恢复以后', () => {
     await call('run.recover', { subtaskId: ready.id, expectedVersion: ready.version, action: 'restart' });
     await until(() => runtime.prompts.some((p) => p.includes('做 ready')), '点了才叫起来');
     expect(runtime.prompts).toHaveLength(1);
+  });
+
+  it('换进来以后没能打开（升级失败）：记着已经换过，再起还是记着；选换下来的那份就回去了，打开了才不记', async () => {
+    const unopened = () => existsSync(join(dataRoot, 'restore-unopened.json'));
+    const name = 'manual-2026-12-22T02-00-00-000Z';
+    const stamp = '2026-12-23T10-00-00-000Z';
+    await start();
+    await quit();
+    mkdirSync(join(dataRoot, 'backups', name), { recursive: true });
+    const copy = join(dataRoot, 'backups', name, 'paldock.db');
+    copyFileSync(db(), copy);
+    // 少记一版：程序以为还要升，表已经在了，升级失败
+    const old = new DatabaseSync(copy);
+    const last = old.prepare('SELECT * FROM schema_migrations ORDER BY version DESC LIMIT 1').get() as { version: number; name: string; applied_at: string };
+    old.exec(`DELETE FROM schema_migrations WHERE version = ${last.version}`);
+    old.close();
+    await start();
+    await call('todo.add', { text: '备份以后才记的' });
+    await quit();
+
+    await expect(start({ restore: { backup: name, stamp } })).rejects.toThrow('升级数据没成功');
+    expect(unopened()).toBe(true);
+    await expect(start()).rejects.toThrow('升级数据没成功');
+    expect(unopened()).toBe(true);
+    // 没换成的那次不改记着的
+    await expect(start({ restore: { backup: 'manual-2026-12-01T02-00-00-000Z', stamp: '2026-12-23T10-30-00-000Z' } })).rejects.toThrow('不在了');
+    expect(JSON.parse(readFileSync(join(dataRoot, 'restore-unopened.json'), 'utf8'))).toMatchObject({ backup: name, stamp });
+
+    await start({ restore: { backup: `before-restore-${stamp}`, stamp: '2026-12-23T11-00-00-000Z' } });
+    expect(unopened()).toBe(false);
+    expect((await call('restore.notice', {}))!.lines[0]).toMatch(/^数据是从 /);
+    expect(JSON.stringify(await call('todo.board', {}))).toContain('备份以后才记的');
+    await quit();
+
+    // 换进来的那份后来能打开了：不带恢复再起，卡片照样写从哪一份来的
+    await expect(start({ restore: { backup: name, stamp: '2026-12-23T12-00-00-000Z' } })).rejects.toThrow('升级数据没成功');
+    const fixed = new DatabaseSync(db());
+    fixed.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(last.version, last.name, last.applied_at);
+    fixed.close();
+    await start();
+    expect((await call('restore.notice', {}))!.lines[0]).toMatch(/^数据是从 .*12 月 2[12] 日/);
+    expect(unopened()).toBe(false);
+  });
+
+  it('恢复记录读不懂：不打开数据库，什么都不动', async () => {
+    await start();
+    await quit();
+    writeFileSync(join(dataRoot, 'restore-journal.json'), '{');
+    const before = readFileSync(db());
+    await expect(start()).rejects.toThrow('恢复记录读不懂，没有动任何文件');
+    expect(readFileSync(db()).equals(before)).toBe(true);
   });
 
   it.each([

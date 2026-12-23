@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { backup, type DatabaseSync } from 'node:sqlite';
+import { backup, DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
+import { pathToFileURL } from 'node:url';
 import { clearPartials, PARTIAL, renameWhenFree, UPGRADE_PARTIAL } from './backup.js';
 import type { Database } from './database.js';
 import { assertSound, peek } from './open-check.js';
@@ -36,7 +37,8 @@ export class UpgradeFailedError extends Error {
   }
 }
 
-function upgradeFailedText(from: number, step: number | undefined, backupPath: string | undefined, cause: unknown): string {
+/** restored：库是刚从备份换进来的。装回旧版本接着用不对症，他要的是换回去（恢复页上有）。 */
+export function upgradeFailedText(from: number, step: number | undefined, backupPath: string | undefined, cause: unknown, restored = false): string {
   const reason = `出错的原话：${cause instanceof Error ? cause.message : String(cause)}`;
   if (step === undefined) {
     return `升级数据前要先备份，备份没做成，所以没有升级，数据还是第 ${from} 版。请看看磁盘空间够不够，再重新打开 PalDock。${reason}`;
@@ -44,7 +46,7 @@ function upgradeFailedText(from: number, step: number | undefined, backupPath: s
   if (from === 0) return `新建数据库没成功，停在升到第 ${step} 版那一步。重新打开 PalDock 会再试一次。${reason}`;
   return (
     `升级数据没成功，停在升到第 ${step} 版那一步。数据已经退回升级前的第 ${from} 版` +
-    `${backupPath ? `，升级前的备份在 ${backupPath}` : ''}。可以先装回原来的版本接着用；重新打开 PalDock 会再试一次。${reason}`
+    `${backupPath ? `，升级前的备份在 ${backupPath}` : ''}。${restored ? '' : '可以先装回原来的版本接着用；'}重新打开 PalDock 会再试一次。${reason}`
   );
 }
 
@@ -56,6 +58,21 @@ export function assertNotNewer(file: string, supported: number): number {
     if (found > supported) throw new NewerDataError(found, supported);
     return found;
   });
+}
+
+/** 备份里的库是第几版；读不出来的没有。immutable：不在备份旁边留下 -wal、-shm，没并进去的 -wal 不算。 */
+export function versionOf(file: string): number | undefined {
+  const url = pathToFileURL(file);
+  url.searchParams.set('immutable', '1');
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(url, { readOnly: true });
+    return readVersion(db);
+  } catch {
+    return undefined;
+  } finally {
+    db?.close();
+  }
 }
 
 function readVersion(db: DatabaseSync): number {

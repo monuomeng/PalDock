@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { ParentToService, ServiceExitCode, type ServiceToParent } from '@paldock/contracts';
 import { dailyLog } from '@paldock/platform';
-import { DataDamagedError, restoreUndone } from '@paldock/storage-sqlite';
+import { DataDamagedError, restoreUndone, unopenedRestoreAt } from '@paldock/storage-sqlite';
 import { LocalService } from './service.js';
 import { failureText, startFailure } from './start-failure.js';
 
@@ -110,7 +110,7 @@ onParentMessage(async (raw) => {
       const { reason, exitCode } = startFailure(error);
       log(`start failed (${reason}): ${stack(error)}`);
       if (error instanceof Error && error.cause) log(`caused by: ${stack(error.cause)}`);
-      post({ type: 'fatal', reason, message: failureText(error) });
+      post({ type: 'fatal', reason, message: failureText(error, unopenedRestoreAt(message.dataRoot) !== null) });
       process.exit(exitCode);
     }
   }

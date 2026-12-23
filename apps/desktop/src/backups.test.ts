@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { listBackups, restoreDialog, type BackupEntry } from './backups.js';
+import { listBackups, restoreDialog, restoreState, type BackupEntry } from './backups.js';
 
 let dir: string;
 beforeEach(() => (dir = mkdtempSync(join(tmpdir(), 'paldock-backups-'))));
@@ -36,6 +36,21 @@ describe('备份列表', () => {
   });
 });
 
+describe('恢复动没动数据', () => {
+  it('没动过、换到一半、换成了还没打开；记录读不懂的算没换成；换之前没有数据库的没有文件夹可指', () => {
+    expect(restoreState(dir)).toEqual({ halfway: false });
+    writeFileSync(join(dir, 'restore-journal.json'), '{');
+    expect(restoreState(dir)).toEqual({ halfway: true });
+    rmSync(join(dir, 'restore-journal.json'));
+    writeFileSync(join(dir, 'restore-unopened.json'), '{}');
+    expect(restoreState(dir)).toEqual({ halfway: false });
+    writeFileSync(join(dir, 'restore-unopened.json'), JSON.stringify({ backup: 'manual-2026-12-20T02-00-00-000Z', stamp: STAMP, old: [], fresh: [] }));
+    expect(restoreState(dir).swapped).toEqual({ at: '2026-12-20T02:00:00.000Z', stamp: STAMP, kept: undefined });
+    put(`before-restore-${STAMP}/paldock.db`);
+    expect(restoreState(dir).swapped?.kept).toBe(`before-restore-${STAMP}`);
+  });
+});
+
 describe('恢复之前的确认框', () => {
   const entry: BackupEntry = { name: 'x', kind: 'manual', at: '2026-12-20T02:00:00.000Z', database: 72, bytes: 1, artifacts: true, memory: 1, memoryFailed: 0, desktopSettings: true };
 
@@ -44,6 +59,14 @@ describe('恢复之前的确认框', () => {
     expect(box).toMatchObject({ buttons: ['取消', '恢复'], defaultId: 0, cancelId: 0, checkboxChecked: true });
     for (const part of ['消失：30 条对话、4 条待办。', '正在跑和排队的 2 个任务会停下', '忘掉的记忆、清除过的个人数据会回来', '项目仓库和分支不动', `before-restore-${STAMP}`]) expect(box.detail).toContain(part);
     expect(box.detail).not.toContain('这份只有数据库');
+  });
+
+  it('忘掉的记忆只在备份里有记忆时会回来；缺哪样写哪样保持现在的样子', () => {
+    const detail = (more: Partial<BackupEntry>) => restoreDialog({ ...entry, ...more }, STAMP, undefined).detail;
+    expect(detail({})).not.toContain('保持现在的样子');
+    expect(detail({ memory: 0, memoryFailed: 2 })).toContain('那之后清除过的个人数据会回来。\n这份里没有项目记忆，记忆保持现在的样子。\n项目仓库');
+    expect(detail({ artifacts: false })).toContain('忘掉的记忆、清除过的个人数据会回来。\n这份里没有任务的产出，产出保持现在的样子。');
+    expect(detail({ artifacts: false, memory: 0 })).not.toContain('忘掉的记忆');
   });
 
   it('没有新添的、数不出来的、只有数据库的，各有各的说法；没有桌面设置就不给勾选', () => {

@@ -1,5 +1,5 @@
 import { ServiceExitCode, type ServiceToParent } from '@paldock/contracts';
-import { DataDamagedError, DataMissingError, NewerDataError, RepairFailedError, UpgradeFailedError } from '@paldock/storage-sqlite';
+import { DataDamagedError, DataMissingError, NewerDataError, RepairFailedError, RestoreJournalError, UpgradeFailedError, upgradeFailedText } from '@paldock/storage-sqlite';
 import { DataRootLockedError } from './service.js';
 
 type FatalReason = Extract<ServiceToParent, { type: 'fatal' }>['reason'];
@@ -15,6 +15,7 @@ export function startFailure(error: unknown): { reason: FatalReason; exitCode: n
     return { reason: 'damaged', exitCode: ServiceExitCode.damaged };
   }
   if (error instanceof DataMissingError) return { reason: 'data_missing', exitCode: ServiceExitCode.dataMissing };
+  if (error instanceof RestoreJournalError) return { reason: 'restore_unreadable', exitCode: ServiceExitCode.restoreUnreadable };
   return { reason: 'error', exitCode: ServiceExitCode.error };
 }
 
@@ -33,10 +34,11 @@ const FILE_TEXT: Record<string, string> = {
   EBUSY: '数据文件被别的程序占着',
 };
 
-/** 停下时给用户看的话：常见的几种换成人话，后面带上原话方便查；别的照原样。 */
-export function failureText(error: unknown): string {
+/** 停下时给用户看的话：常见的几种换成人话，后面带上原话方便查；别的照原样。restored：库是刚从备份换进来的。 */
+export function failureText(error: unknown, restored = false): string {
+  if (error instanceof UpgradeFailedError) return upgradeFailedText(error.from, error.step, error.backupPath, error.cause, restored);
   if (error instanceof RepairFailedError) {
-    return `${failureText(error.cause)}。${error.untouched ? '数据没有改动' : '原来的文件没移完，都还在数据文件夹里，没有丢；再点一次会接着弄'}`;
+    return `${failureText(error.cause)}。${error.untouched ? '数据没有改动' : error.halfway}`;
   }
   const { errcode, code, message } = error as { errcode?: number; code?: string; message: string };
   const text = errcode === undefined ? FILE_TEXT[code ?? ''] : SQLITE_TEXT[errcode & 0xff];

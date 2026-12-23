@@ -24,6 +24,11 @@ export const beforeRebuildName = (stamp: string) => `before-rebuild-${stamp}`;
 /** 恢复备份之前，被换下来的那些放进 backups 里的这个文件夹。 */
 export const beforeRestoreName = (stamp: string) => `before-restore-${stamp}`;
 
+/** 数据目录里：换到哪一步了，改名之前写，换完改名成下面那个。在就是换到一半，下次启动先换回原来的。 */
+export const RESTORE_JOURNAL = 'restore-journal.json';
+/** 数据目录里：已经换成备份了，还没成功打开过；打开了就删。桌面靠它知道停下时数据已经不是原来那份，关掉再开也知道。 */
+export const RESTORE_UNOPENED = 'restore-unopened.json';
+
 /** manual：手动备份（文件夹）；upgrade：升级前自动备份（只有数据库，一个文件）；replaced：恢复备份时换下来的（文件夹）。 */
 export type BackupKind = 'manual' | 'upgrade' | 'replaced';
 export interface BackupName {
@@ -87,7 +92,7 @@ export type ParentToService = z.infer<typeof ParentToService>;
 export const ServiceToParent = z.discriminatedUnion('type', [
   /** restoreUndone：上次的恢复没做完，已经换回原来的数据；只带一次，桌面告诉他。 */
   z.object({ type: z.literal('ready'), interruptedRuns: z.number().int().nonnegative(), restoreUndone: z.boolean().optional() }),
-  z.object({ type: z.literal('fatal'), reason: z.enum(['locked', 'newer_data', 'upgrade_failed', 'damaged', 'index_damaged', 'damage_suspected', 'data_missing', 'error']), message: z.string() }),
+  z.object({ type: z.literal('fatal'), reason: z.enum(['locked', 'newer_data', 'upgrade_failed', 'damaged', 'index_damaged', 'damage_suspected', 'data_missing', 'restore_unreadable', 'error']), message: z.string() }),
   /** 正在从头检查数据库（上次没正常退出、或者要升级）：大库要几秒，窗口上写出来，不像卡死。 */
   z.object({ type: z.literal('checking') }),
   /** 在跑的长任务数（AU-14）：变化时发送；主进程据此在退出前问你、长任务运行时不让电脑睡眠。 */
@@ -108,4 +113,6 @@ export const ServiceExitCode = {
   indexDamaged: 80,
   /** 读写时撞上坏的地方，还没从头查过。 */
   damageSuspected: 81,
+  /** 上次恢复换到一半，记录又读不懂：什么都没动，等他看。 */
+  restoreUnreadable: 82,
 } as const;

@@ -1,8 +1,8 @@
-import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Database, migrate, RepairFailedError, restoreBackup, undoHalfRestore } from './index.js';
+import { Database, migrate, RepairFailedError, restoreBackup, RestoreJournalError, restoreOpened, undoHalfRestore, unopenedRestoreAt } from './index.js';
 
 const STAMP = '2026-12-23T10-00-00-000Z';
 const MANUAL = 'manual-2026-12-20T02-00-00-000Z';
@@ -30,8 +30,8 @@ const put = (path: string, text: string) => {
   mkdirSync(join(path, '..'), { recursive: true });
   writeFileSync(path, text);
 };
-/** 数据目录里除了 backups 之外的每个文件和内容。 */
-const tree = () => Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && !f.parentPath.startsWith(at('backups'))).map((f) => [join(f.parentPath, f.name).slice(dir.length + 1), readFileSync(join(f.parentPath, f.name)).toString('base64')]));
+/** 数据目录里除了 backups 和「换过、还没打开」的记录之外的每个文件和内容。 */
+const tree = () => Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && f.name !== 'restore-unopened.json' && !f.parentPath.startsWith(at('backups'))).map((f) => [join(f.parentPath, f.name).slice(dir.length + 1), readFileSync(join(f.parentPath, f.name)).toString('base64')]));
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'paldock-restore-files-'));
@@ -68,7 +68,11 @@ describe('从备份恢复：换文件', () => {
     expect(says(aside('paldock.db'))).toBe('现在的');
     expect(readdirSync(aside('memory')).sort()).toEqual(['proj-a.db', 'proj-late.db']);
     expect(says(at('backups', MANUAL, 'paldock.db'))).toBe('备份里的');
-    expect(readdirSync(dir).filter((n) => n.startsWith('restore-'))).toEqual([]);
+    // 只留一条「换过、还没打开」的记录，打开了就删
+    expect(readdirSync(dir).filter((n) => n.startsWith('restore-'))).toEqual(['restore-unopened.json']);
+    expect(unopenedRestoreAt(dir)).toBe('2026-12-20T02:00:00.000Z');
+    restoreOpened(dir);
+    expect(unopenedRestoreAt(dir)).toBeNull();
   });
 
   it('升级前的自动备份：只换数据库；恢复以后再恢复回来，和原来一样', async () => {
@@ -117,6 +121,30 @@ describe('从备份恢复：换文件', () => {
       expect(tree()).toEqual(before);
       expect(existsSync(aside())).toBe(false);
     }
+  });
+
+  it('盘上的地方：拷的加 64 MB；备份比程序旧的，再加一份数据库（打开时要抄升级前备份）；刚好够就做', async () => {
+    const old = Database.open(at('backups', UPGRADE));
+    old.run('DELETE FROM schema_migrations WHERE version = (SELECT max(version) FROM schema_migrations)');
+    old.close();
+    const db = statSync(at('backups', UPGRADE)).size;
+    const spare = 64 * 1024 * 1024;
+    const beside = readdirSync(at('backups'));
+    expect((await failure(restoreBackup(dir, { backup: UPGRADE, stamp: STAMP }, { free: () => 2 * db + spare - 1 }))).message).toMatch(/地方不够：要 \d+ MB，只剩 \d+ MB/);
+    // 看版本不在备份旁边留文件
+    expect(readdirSync(at('backups'))).toEqual(beside);
+    await restoreBackup(dir, { backup: UPGRADE, stamp: STAMP }, { free: () => 2 * db + spare });
+    const next = '2026-12-23T11-00-00-000Z';
+    expect((await failure(restoreBackup(dir, { backup: `before-restore-${STAMP}`, stamp: next }, { free: () => db + spare - 1 }))).untouched).toBe(true);
+    await restoreBackup(dir, { backup: `before-restore-${STAMP}`, stamp: next }, { free: () => db + spare });
+  });
+
+  it('同一个时间用两次：以前换下来的不盖掉，第二次不做', async () => {
+    await restoreBackup(dir, { backup: MANUAL, stamp: STAMP });
+    const before = tree();
+    expect(await failure(restoreBackup(dir, { backup: UPGRADE, stamp: STAMP }))).toMatchObject({ untouched: true, message: `before-restore-${STAMP} 已经有了，请再点一次` });
+    expect(tree()).toEqual(before);
+    expect(says(aside('paldock.db'))).toBe('现在的');
   });
 
   it('链接一律不用：备份本身是、里面有', async () => {
@@ -207,6 +235,37 @@ describe('换到一半', () => {
       closeSync(held);
     }
     expect(tree()).toEqual(before);
+  });
+
+  it('记录读不懂、写着不归这里管的文件：什么都不搬，抛错带文件名；移走以后照常', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'paldock-outside-'));
+    const journal = at('restore-journal.json');
+    try {
+      put(join(outside, 'proj-x.db'), '外面的');
+      put(at(`restore-${STAMP}.partial`, 'x'), 'x');
+      const good = { backup: MANUAL, stamp: STAMP, old: ['paldock.db'], fresh: ['paldock.db'] };
+      const up = join('..', basename(outside), 'proj-x.db');
+      const bad = [
+        '{',
+        '{}',
+        ...[{ stamp: '../x' }, { fresh: [up] }, { old: [up] }, { fresh: [join(outside, 'proj-x.db')] }, { fresh: ['memory/../../x.db'] }, { fresh: [`memory/proj-/../../${up}`] }, { fresh: ['backups'] }, { fresh: ['memory'] }, { fresh: ['memory/settings.txt'] }, { old: 'paldock.db' }, { fresh: [1] }].map((x) => JSON.stringify({ ...good, ...x })),
+      ];
+      const before = tree();
+      for (const text of bad) {
+        writeFileSync(journal, text);
+        const error = await undoHalfRestore(dir).catch((e: unknown) => e);
+        expect(error, text).toBeInstanceOf(RestoreJournalError);
+        expect((error as Error).message).toBe(`恢复记录读不懂，没有动任何文件：${journal}`);
+        expect(tree(), text).toEqual({ ...before, 'restore-journal.json': Buffer.from(text).toString('base64') });
+      }
+      expect(readFileSync(join(outside, 'proj-x.db'), 'utf8')).toBe('外面的');
+      rmSync(journal);
+      writeFileSync(`${journal}.tmp`, '半份记录');
+      expect(await undoHalfRestore(dir)).toBe(false);
+      expect(readdirSync(dir).filter((n) => n.startsWith('restore-'))).toEqual([]);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   it('拷到一半的只清掉，不算换过', async () => {
