@@ -8,7 +8,10 @@ import {
   changesEmpty,
   compareSnapshots,
   DAY_END_SHOW_DAYS,
+  dayEndDay,
+  dayEndStart,
   dayText,
+  hasDayEndItems,
   FOCUS_END_KEY,
   HEALTH_TEXT,
   MERGE_MS,
@@ -18,7 +21,6 @@ import {
   olderOf,
   PROACTIVITY,
   localDate,
-  startOfLocalDay,
   RETURN_KEY,
   taskRef,
   waitingCards,
@@ -209,29 +211,38 @@ export class BriefService {
     const base = last ? asSnapshot(last) : after;
     const changes = await this.compare(base, after);
     if (!last) changes.first = true;
-    if (ended) changes.dayEnd = ended.id;
+    // 三栏都空的那一份不带那一节，也不让「什么都没有」变成有
+    if (ended && hasDayEndItems(ended.items)) changes.dayEnd = ended.id;
     const capped = this.cappedSinceLastMorning(now);
     if (capped) changes.capped = capped;
     this.deliver('morning', key, base, after, changes);
   }
 
-  /** 上一次当天那一份以后、今天以前说的「今天先到这」，3 天以内的；没有为空。 */
+  /**
+   * 出简报这一天（05:00 翻页）以前说的最近一份「今天先到这」，3 天以内的；那一份那天以后还没出过当天那一份才带。
+   * 今天（含过了半夜、简报出之前）说的留给下一份。
+   */
   private dayEndToShow(now: Date): DayEndRecord | undefined {
-    const ended = this.store.briefs.latestDayEnd();
-    // 当天说的留给第二天（当天那一份可能晚到，比如下午才第一次开电脑）
-    if (!ended || ended.day >= localDate(now) || now.getTime() - Date.parse(ended.saidAt) > DAY_END_SHOW_DAYS * DAY_MS) return undefined;
+    const ended = this.store.briefs.dayEndBefore(dayEndDay(now));
+    if (!ended || now.getTime() - Date.parse(ended.saidAt) > DAY_END_SHOW_DAYS * DAY_MS) return undefined;
     const lastMorning = this.store.briefs.lastMorningAt();
-    return lastMorning && lastMorning >= ended.saidAt ? undefined : ended;
+    return lastMorning && dayEndDay(new Date(lastMorning)) > ended.day ? undefined : ended;
   }
 
   /**
    * 「今天先到这」（P5-10）：那一刻存一份快照，当下一份当天简报的底；不记离开（人接着用电脑不会出「你回来了」）。
    * 快照要读 git，排进队里做；返回做完的时刻（测试等它）。条目只有编号，由 DayEndService 收好传进来。
    */
-  recordDayEnd(sessionId: string, items: DayEndItems, at: Date): Promise<void> {
+  recordDayEnd(sessionId: string, day: string, items: DayEndItems, at: Date, settled: (error?: Error) => void): Promise<void> {
     return this.enqueue('day end', async () => {
-      const change = this.store.briefs.saveDayEnd({ day: localDate(at), saidAt: at.toISOString(), sessionId, snapshot: await this.snapshot(true), items });
-      this.deps.publish(change.events);
+      try {
+        const change = this.store.briefs.saveDayEnd({ day, saidAt: at.toISOString(), sessionId, snapshot: await this.snapshot(true), items });
+        this.deps.publish(change.events);
+      } catch (error) {
+        settled(error as Error);
+        throw error;
+      }
+      settled();
     });
   }
 
@@ -577,7 +588,7 @@ export class BriefService {
   /** 当天简报的第一节：上次停在哪（做完的只说件数；卡着的、下一步按此刻的样子）。 */
   private yesterdaySection(ended: DayEndRecord, shownAt: Date): BriefSection {
     const { stuck, next } = this.dayEndLines(ended);
-    const yesterday = localDate(new Date(startOfLocalDay(shownAt).getTime() - DAY_MS / 2));
+    const yesterday = localDate(dayEndStart(dayEndDay(shownAt), -1));
     const head = ended.day === yesterday ? '昨天停在哪' : `${dayText(ended.day, shownAt)}停在哪`;
     const lines = [ended.items.done.length ? `做完了 ${ended.items.done.length} 件` : '', ...stuck].filter(Boolean);
     return { key: 'yesterday', head, lines, ...(next.length ? { links: next } : {}) };

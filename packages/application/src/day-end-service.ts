@@ -1,5 +1,5 @@
 import type { PersistentEvent, StorePort } from '@paldock/contracts';
-import { DAY_END_LIMIT, dayEndReceipt, localDate, parseDayEnd, startOfLocalDay, type DayEndItems } from '@paldock/domain';
+import { DAY_END_LIMIT, dayEndDay, dayEndReceipt, dayEndStart, parseDayEnd, type DayEndItems } from '@paldock/domain';
 import type { BriefService } from './brief-service.js';
 import { personalSpaceOf } from './personal-space.js';
 import { HOST_SOURCE } from './stop-service.js';
@@ -9,6 +9,7 @@ import { HOST_SOURCE } from './stop-service.js';
  * 已完成（今天做完的待办、今天完成的任务）、卡在哪（等你确认的、等别人的待办，待批的、卡住的步骤，今天没做成的任务）、
  * 下一步（在做的待办写着的下一步，明天排在前面的几条）。只存编号，卡片按出的时候现查。
  * 那一刻的快照当下一份当天简报的底；不记离开。同一天再说一遍替换上一份，回执说了。
+ * 「一天」在本机 05:00 翻页：过了半夜说的还算前一天。存成了才记审计；没存成在同一个对话里补一句。
  */
 export interface DayEndDeps {
   store: StorePort;
@@ -23,7 +24,6 @@ type Handled = { handled: false } | { handled: true; note: string };
 const NOT_HANDLED: Handled = { handled: false };
 /** 明天排在前面的取几条。 */
 const TOMORROW_SHOWN = 3;
-const DAY_MS = 86_400_000;
 
 export class DayEndService {
   private readonly now: () => Date;
@@ -46,17 +46,25 @@ export class DayEndService {
     // 这个对话里有等你用话回答的：这句多半是在回答它，不截走（和偏好、免打扰一样）
     if (this.store.attention.waitingSessions().includes(sessionId)) return NOT_HANDLED;
     const now = this.now();
-    const items = this.collect(now);
-    const replaced = this.store.briefs.dayEndOn(localDate(now)) !== undefined;
+    const day = dayEndDay(now);
+    const items = this.collect(day);
+    const replaced = this.store.briefs.dayEndOn(day) !== undefined;
     this.reply(sessionId, dayEndReceipt(items, replaced));
-    this.store.audit.append('host', 'day_end.save', sessionId, `done:${items.done.length} stuck:${items.stuck.length} next:${items.next.length}${replaced ? ' replaced' : ''}`);
-    void briefs.recordDayEnd(sessionId, items, now);
+    void briefs.recordDayEnd(sessionId, day, items, now, (error) => {
+      if (!error) {
+        this.store.audit.append('host', 'day_end.save', sessionId, `done:${items.done.length} stuck:${items.stuck.length} next:${items.next.length}${replaced ? ' replaced' : ''}`);
+        return;
+      }
+      const reason = error.message.split('\n')[0]!.slice(0, 200);
+      this.store.audit.append('host', 'day_end.save_failed', sessionId, reason);
+      this.reply(sessionId, `刚才那份没存成：存的时候出错（${reason}）。可以再说一遍。`);
+    });
     return { handled: true, note: '宿主收了今天停在哪' };
   }
 
-  /** 此刻的三栏（只有编号）。 */
-  private collect(now: Date): DayEndItems {
-    const since = startOfLocalDay(now).toISOString();
+  /** 这一天到此刻的三栏（只有编号）：做完的从这一天 05:00 算，明天先做取后一天的次序。 */
+  private collect(day: string): DayEndItems {
+    const since = dayEndStart(day).toISOString();
     const open = this.store.todos.allOpen();
     const projects = this.store.tasks.listWorkspaces().filter((w) => w.kind === 'project');
     const ended = projects.flatMap((w) => this.store.inspection.endedTasksSince(w.id, since, DAY_END_LIMIT));
@@ -74,7 +82,7 @@ export class DayEndService {
     ];
     const steps = open.filter((t) => t.status === 'doing' && t.nextStep);
     const stepIds = new Set(steps.map((t) => t.id));
-    const tomorrow = new Date(startOfLocalDay(now).getTime() + DAY_MS * 1.5);
+    const tomorrow = dayEndStart(day, 1);
     const next = [...steps.map((t) => `step:${t.id}`), ...this.deps.todayIds(tomorrow).filter((id) => !stepIds.has(id)).slice(0, TOMORROW_SHOWN).map((id) => `today:${id}`)];
     const cap = (items: string[]) => items.slice(0, DAY_END_LIMIT);
     return { done: cap(done), stuck: cap(stuck), next: cap(next) };

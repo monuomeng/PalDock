@@ -69,8 +69,9 @@ const SQL = {
     RETURNING ${DAY_END_COLS}`,
   dayEndOn: `SELECT ${DAY_END_COLS} FROM day_ends WHERE day = ?`,
   getDayEnd: `SELECT ${DAY_END_COLS} FROM day_ends WHERE id = ?`,
-  // 走 day_ends_said / day_ends_session
-  latestDayEnd: `SELECT ${DAY_END_COLS} FROM day_ends ORDER BY said_at DESC LIMIT 1`,
+  // 走 day 的唯一索引
+  dayEndBefore: `SELECT ${DAY_END_COLS} FROM day_ends WHERE day < ? ORDER BY day DESC LIMIT 1`,
+  // 走 day_ends_session
   dayEndsOfSession: `SELECT ${DAY_END_COLS} FROM day_ends WHERE session_id = ? ORDER BY said_at`,
   pruneDayEnds: `DELETE FROM day_ends WHERE said_at < ?`,
   exportDayEnds: `SELECT id, day, said_at AS saidAt, items FROM day_ends ORDER BY said_at`,
@@ -255,8 +256,8 @@ export class BriefRepository implements BriefStorePort {
     return row && toDayEnd(row);
   }
 
-  latestDayEnd(): DayEndRecord | undefined {
-    const row = this.db.get<DayEndRow>(SQL.latestDayEnd);
+  dayEndBefore(day: string): DayEndRecord | undefined {
+    const row = this.db.get<DayEndRow>(SQL.dayEndBefore, day);
     return row && toDayEnd(row);
   }
 

@@ -202,8 +202,8 @@ export interface BriefStorePort {
   saveDayEnd(input: Omit<DayEndRecord, 'id'>): { record: DayEndRecord; replaced: boolean; events: PersistentEvent[] };
   dayEndOn(day: string): DayEndRecord | undefined;
   getDayEnd(id: string): DayEndRecord | undefined;
-  /** 最近说的那一份。 */
-  latestDayEnd(): DayEndRecord | undefined;
+  /** day 以前（不含）最近的那一份。 */
+  dayEndBefore(day: string): DayEndRecord | undefined;
   /** 说在这个对话里的几份，先说的在前。 */
   dayEndsOfSession(sessionId: string): DayEndRecord[];
   exportDayEnds(): DayEndExport;

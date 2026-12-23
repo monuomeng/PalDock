@@ -20,7 +20,7 @@ let store: Store;
 afterEach(() => store?.close());
 
 const MIN = 60_000;
-const RECEIPT = '好，今天先到这。收了一下：做完 2 件，卡着 3 件，下一步 2 件，卡片在下面。明天当天的简报从这里接着说。';
+const RECEIPT = '好，今天先到这。收了一下：做完 2 件，卡着 3 件，下一步 2 件，卡片在下面。下一份当天的简报从这里接着说。';
 
 describe.each(['Asia/Shanghai', 'America/Los_Angeles'])('今天先到这 · %s', (tz) => {
   beforeAll(() => {
@@ -30,7 +30,7 @@ describe.each(['Asia/Shanghai', 'America/Los_Angeles'])('今天先到这 · %s',
   /** 本地时刻：2026-12-23 是周三。 */
   const local = (day: number, hh: number, mm = 0) => new Date(2026, 11, day, hh, mm).getTime();
 
-  async function setup(startMs = local(23, 9, 0)) {
+  async function setup(startMs = local(23, 9, 0), opts: { headFails?: boolean } = {}) {
     let nowMs = startMs;
     store = await openStore(':memory:', () => new Date(nowMs));
     const personal = store.tasks.ensurePersonalSpace('D:/data/personal');
@@ -49,7 +49,10 @@ describe.each(['Asia/Shanghai', 'America/Los_Angeles'])('今天先到这 · %s',
       presence: () => presence,
       holdsResult: () => false,
       health: async () => 'ok',
-      head: async () => 'a'.repeat(40),
+      head: async () => {
+        if (opts.headFails) throw new Error('读不到 HEAD');
+        return 'a'.repeat(40);
+      },
       commitsBetween: async () => 0,
       todayIds,
       now,
@@ -71,7 +74,11 @@ describe.each(['Asia/Shanghai', 'America/Los_Angeles'])('今天先到这 · %s',
     const say = (text: string, sessionId = personalChat.sessionId, by = 'desktop', source: string | null = null, taskId: string | null = null) => dayEnd.intercept(sessionId, text, source, by, taskId);
     const cards = (): BriefView[] => briefs.cards(personalChat.sessionId);
     const kinds = () => store.db.all<{ kind: string }>(`SELECT kind FROM briefs ORDER BY created_at`).map((r) => r.kind);
-    return { store, personal, project, personalChat, projectChat, events, briefs, dayEnd, todo, task, lines, say, cards, kinds, at: (ms: number) => void (nowMs = ms), advance: (ms: number) => void (nowMs += ms) };
+    const audit = () => store.db.all<{ action: string; result: string }>(`SELECT action, result FROM audit_log WHERE action LIKE 'day_end%' ORDER BY id`);
+    const rows = () => store.db.all<{ day: string; said_at: string }>(`SELECT day, said_at FROM day_ends ORDER BY said_at`);
+    const yesterday = () => t2(cards().filter((c) => c.kind === 'morning').at(-1));
+    const t2 = (card: BriefView | undefined) => card?.sections.find((s) => s.key === 'yesterday');
+    return { store, personal, project, personalChat, projectChat, events, briefs, dayEnd, todo, task, lines, say, cards, kinds, audit, rows, yesterday, at: (ms: number) => void (nowMs = ms), advance: (ms: number) => void (nowMs += ms) };
   }
 
   /** 一天的样子：做完的待办和任务、等你确认的、等别人的、没做成的任务、在做的（有下一步）、明天排着的。 */
@@ -215,5 +222,143 @@ describe.each(['Asia/Shanghai', 'America/Los_Angeles'])('今天先到这 · %s',
     expect(dayEnds()).toBe(1);
     clearPersonalData(t.store, () => {});
     expect(dayEnds()).toBe(0);
+  });
+  describe('一天在本机 05:00 翻页（监督审 f71bda9 第 1、2 条）', () => {
+    it('过了半夜说：算前一天的；做完的从前一天 05:00 算，明天先做是日历上的当天；那天早上的简报带上', async () => {
+      const t = await aDay();
+      t.at(local(24, 0, 30));
+      t.say('今天先到这');
+      expect(t.lines(t.personalChat.sessionId)).toEqual([RECEIPT]);
+      await t.briefs.tick();
+      expect(t.rows()).toEqual([{ day: '2026-12-23', said_at: new Date(local(24, 0, 30)).toISOString() }]);
+      const card = t.cards().find((c) => c.kind === 'day_end')!;
+      expect(card.sections.find((s) => s.key === 'next')!.links).toEqual([
+        { text: '「写周报」：补上数据那一节', to: { kind: 'todos' } },
+        { text: '明天先做：「约体检」', to: { kind: 'todos' } },
+      ]);
+      t.at(local(24, 9, 0));
+      await t.briefs.tick();
+      expect(t.yesterday()?.head).toBe('昨天停在哪');
+    });
+
+    it('23:00 说、01:00 再说：同一天，替换；第二天的简报带上', async () => {
+      const t = await aDay();
+      t.at(local(23, 23, 0));
+      t.say('今天先到这');
+      await t.briefs.tick();
+      t.at(local(24, 1, 0));
+      t.say('收工了');
+      expect(t.lines(t.personalChat.sessionId).at(-1)).toBe(`${RECEIPT}今天早些时候说过一次，这一份替换了那一份。`);
+      await t.briefs.tick();
+      expect(t.rows()).toEqual([{ day: '2026-12-23', said_at: new Date(local(24, 1, 0)).toISOString() }]);
+      t.at(local(24, 9, 0));
+      await t.briefs.tick();
+      expect(t.yesterday()?.head).toBe('昨天停在哪');
+    });
+
+    it('昨天 18:30 说过、今天简报出之前 08:00 又说：今天的简报带昨天那份，今天那份留给明天', async () => {
+      const t = await aDay();
+      t.say('今天先到这');
+      await t.briefs.tick();
+      t.at(local(24, 8, 0));
+      t.say('先到这');
+      await t.briefs.tick();
+      expect(t.rows().map((r) => r.day)).toEqual(['2026-12-23', '2026-12-24']);
+      t.at(local(24, 9, 0));
+      await t.briefs.tick();
+      expect(t.yesterday()?.head).toBe('昨天停在哪');
+      expect(t.yesterday()?.lines[0]).toBe('做完了 2 件');
+      t.at(local(25, 9, 0));
+      await t.briefs.tick();
+      expect(t.yesterday()?.head).toBe('昨天停在哪');
+      expect(t.yesterday()?.lines).not.toContain('做完了 2 件');
+    });
+  });
+
+  it('什么都没有的一天说了：第二天的简报不带那一节，「什么都没有」照算（监督审 f71bda9 第 3 条）', async () => {
+    const quietOf = async (saying: boolean) => {
+      const t = await setup(local(23, 9, 0));
+      await t.briefs.tick();
+      t.at(local(23, 18, 30));
+      if (saying) t.say('今天先到这');
+      await t.briefs.tick();
+      t.at(local(24, 9, 0));
+      await t.briefs.tick();
+      const row = t.store.db.all<{ quiet: string | null; changes: string }>(`SELECT quiet, changes FROM briefs WHERE kind = 'morning' ORDER BY created_at`).at(-1)!;
+      return { quiet: row.quiet, dayEnd: 'dayEnd' in JSON.parse(row.changes), section: t.yesterday() };
+    };
+    const said = await quietOf(true);
+    store.close();
+    expect(said).toEqual(await quietOf(false));
+    expect(said).toEqual({ quiet: 'empty', dayEnd: false, section: undefined });
+  });
+
+  it('存快照出错：对话里补一句宿主的话，审计记没存成；没有行、没有卡（监督审 f71bda9 第 4 条）', async () => {
+    const t = await setup(local(23, 18, 30), { headFails: true });
+    t.say('今天先到这');
+    await t.briefs.tick();
+    expect(t.rows()).toEqual([]);
+    expect(t.cards().some((c) => c.kind === 'day_end')).toBe(false);
+    const said = t.lines(t.personalChat.sessionId);
+    expect(said).toHaveLength(2);
+    expect(said[1]).toBe('刚才那份没存成：存的时候出错（读不到 HEAD）。可以再说一遍。');
+    expect(t.audit()).toEqual([{ action: 'day_end.save_failed', result: '读不到 HEAD' }]);
+  });
+
+  it('存成了才记审计', async () => {
+    const t = await aDay();
+    t.say('今天先到这');
+    await t.briefs.tick();
+    expect(t.audit()).toEqual([{ action: 'day_end.save', result: 'done:2 stuck:3 next:2' }]);
+  });
+
+  it('待批、卡住的步骤：当场卡片一条；处理掉以后第二天标出来（监督审 f71bda9 第 5 条）', async () => {
+    const t = await setup(local(23, 9, 0));
+    await t.briefs.tick();
+    const make = (title: string) => {
+      const record = t.store.tasks.createTask({ workspaceId: t.project.id, title, goal: title, role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: title }).record;
+      const run = t.store.runs.createRun({ subtaskId: record.subtask.id, sessionId: record.session.id, runtime: 'claude' }).record.id;
+      return { task: record.task.id, subtask: record.subtask.id, run };
+    };
+    const ask = make('装依赖');
+    const approval = t.store.runs.requestApproval({ runId: ask.run, kind: 'command', riskLevel: 'medium', summary: 'pnpm install', detail: null, cwd: null, nativeRequestId: 'r1', ttlMs: 86_400_000 }).record;
+    const stuck = make('迁移数据');
+    t.store.db.run(`UPDATE subtasks SET status = 'blocked' WHERE id = ?`, stuck.subtask);
+    t.at(local(23, 18, 30));
+    t.say('今天先到这');
+    await t.briefs.tick();
+    const row = JSON.parse(t.store.db.get<{ items: string }>(`SELECT items FROM day_ends`)!.items);
+    expect(row.stuck).toEqual([`approval:${approval.id}@${ask.task}`, `blocked:${stuck.subtask}@${stuck.task}`]);
+    const card = t.cards().find((c) => c.kind === 'day_end')!;
+    expect(card.sections.find((s) => s.key === 'stuck')!.lines).toEqual([expect.stringMatching(/^等你批：#\S+「装依赖」$/), expect.stringMatching(/^有一步卡住了：#\S+「迁移数据」$/)]);
+    t.store.runs.decideApproval(approval.id, approval.version, 'approved', 'desktop');
+    t.store.db.run(`UPDATE subtasks SET status = 'running' WHERE id = ?`, stuck.subtask);
+    t.at(local(24, 9, 0));
+    await t.briefs.tick();
+    expect(t.yesterday()!.lines).toEqual([expect.stringMatching(/^等你批：#\S+「装依赖」（已经处理了）$/), expect.stringMatching(/^有一步卡住了：#\S+「迁移数据」（已经不卡了）$/)]);
+  });
+
+  it('夏令时那天也按本机日期翻页', async () => {
+    const t = await setup(new Date(2026, 2, 7, 9, 0).getTime());
+    await t.briefs.tick();
+    const done = t.todo('寄快递');
+    t.store.todos.update(done.id, done.version, { status: 'done' });
+    t.todo('约体检', { plannedOn: '2026-03-08' });
+    // 洛杉矶 3 月 8 日 02:00 拨快一小时；11 月 1 日 02:00 拨回
+    t.at(new Date(2026, 2, 8, 0, 30).getTime());
+    t.say('今天先到这');
+    expect(t.lines(t.personalChat.sessionId).at(-1)).toContain('做完 1 件');
+    t.at(new Date(2026, 2, 8, 5, 30).getTime());
+    t.say('先到这');
+    await t.briefs.tick();
+    expect(t.rows().map((r) => r.day)).toEqual(['2026-03-07', '2026-03-08']);
+    expect(JSON.parse(t.store.db.get<{ items: string }>(`SELECT items FROM day_ends WHERE day = '2026-03-07'`)!.items).next).toHaveLength(1);
+    // 过了 14 天的清掉
+    t.at(new Date(2026, 10, 1, 4, 30).getTime());
+    t.say('收工了');
+    t.at(new Date(2026, 10, 1, 5, 0).getTime());
+    t.say('下班了');
+    await t.briefs.tick();
+    expect(t.rows().map((r) => r.day)).toEqual(['2026-10-31', '2026-11-01']);
   });
 });
