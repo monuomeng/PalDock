@@ -125,7 +125,15 @@ describe('git 认不得的一律问你（独立审查第 4 条）', () => {
     const run = await h.roundOf('work', 'developer', 'claude');
     const seen: string[] = [];
     for (const c of commands) seen.push(await h.handling(run, command(c, run.request.cwd)));
-    // 改之前在 86c3264 上量的：这 60 条里有 50 条由宿主直接放行
-    expect(seen.filter((s) => s.startsWith('放行')).length).toBe(50);
+    // 这条规则自己一次也没问
+    expect(h.store.db.all(`SELECT result FROM audit_log WHERE result LIKE 'ask:git:%'`)).toEqual([]);
+    // 改之前在 86c3264 上量的（Linux）：这 60 条里有 50 条由宿主直接放行。
+    // 带盘符路径（D:\…、C:/…）的分开数：Windows 上那是项目外的绝对路径，由碰项目外那条规则问，改之前也一样；
+    // Linux、macOS 不认盘符，照旧放行。不带盘符的，各个系统上一样。
+    const allowed = commands.filter((_, i) => seen[i]!.startsWith('放行'));
+    const drive = (c: string): boolean => /(?<![A-Za-z])[A-Za-z]:[\\/]/.test(c);
+    expect(commands.filter(drive).length).toBe(8);
+    expect(allowed.filter((c) => !drive(c)).length).toBe(44);
+    expect(allowed.filter(drive).length).toBe(process.platform === 'win32' ? 0 : 6);
   });
 });
