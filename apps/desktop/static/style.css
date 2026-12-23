@@ -601,6 +601,8 @@ main .dir-ways .row input { display: block; width: 100%; min-width: 0; }
 
 /* 项目页（AU-19 稿 v2）：目录｜右边；右边顶上一条快捷跳转固定，下面一块一张卡 */
 .proj-main { overflow-y: auto; padding: 0 28px 48px; min-width: 0; }
+/* 顶上没有跳转条的（「全部项目」看板）自己留白 */
+.proj-main:not(.set-main, :has(> .proj-jump)) { padding-top: 16px; }
 .proj-jump { position: sticky; top: 0; z-index: 2; background: var(--bg); display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; padding: 16px 0 12px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
 .proj-id { display: flex; flex-direction: column; min-width: 0; max-width: 320px; }
 .proj-id h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }

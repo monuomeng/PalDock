@@ -3788,6 +3788,11 @@ const windowFit = async (cases) => {
 };
 const narrowFit = await windowFit([[720, 760, '#/project?ws=w1'], [860, 760, '#/project?ws=w1'], [720, 760, '#/project?ws=wp']]);
 check('项目页 720、860 宽：整个窗口不横着滚', Object.values(narrowFit).every((s) => s.x <= 0), JSON.stringify(narrowFit));
+
+// 13、17、19、20 版式小处
+await uiOpen('#/project?ws=all');
+const boardGap = await up.evaluate(() => Math.round(document.querySelector('.proj-main > :not(.error)').getBoundingClientRect().top - document.querySelector('.proj-main').getBoundingClientRect().top));
+check('「全部项目」顶上留白，不贴着窗口边', boardGap >= 16, String(boardGap));
 await up.close();
 ui.close();
 await browser.close();
