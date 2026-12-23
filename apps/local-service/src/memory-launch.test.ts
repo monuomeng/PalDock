@@ -31,6 +31,7 @@ describe('项目记忆垫片怎么起', () => {
 
   it('假进程：用本进程的 Node 跑仓库里的 fake-memshim.mjs', () => {
     const launch = memoryLaunch({ platform: 'darwin', runtimeDir: null, fake: true });
-    expect('args' in launch && launch.args[0]?.endsWith(join('desktop', 'memory', 'fake-memshim.mjs'))).toBe(true);
+    // 产品给的是 URL 换来的正斜杠路径（Windows 上也是 D:/…），Node 认；比较时不分斜杠方向
+    expect('args' in launch && launch.args[0]?.replaceAll('\\', '/').endsWith('desktop/memory/fake-memshim.mjs')).toBe(true);
   });
 });

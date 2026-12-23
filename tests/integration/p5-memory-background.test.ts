@@ -18,6 +18,9 @@ import { inspect } from '../../scripts/memory/p5-14-readonly.mjs';
 
 const FAKE = fileURLToPath(new URL('../../apps/desktop/memory/fake-memshim.mjs', import.meta.url));
 
+/** 缺省交付的文件名：标题里 Windows 文件名不许有的字（例如协调那一轮的标题「?」）换成 _。 */
+const fileSafe = (title: string) => title.replace(/[<>:"/\\|?*]/g, '_');
+
 interface FakeRun {
   request: RunStartRequest;
   title: string;
@@ -64,7 +67,7 @@ class FakeRuntime implements RuntimeAdapter {
       succeed: (files) => {
         if (run.ended) return;
         run.ended = true;
-        for (const [path, content] of Object.entries(files ?? { [`${title}.txt`]: title })) {
+        for (const [path, content] of Object.entries(files ?? { [`${fileSafe(title)}.txt`]: title })) {
           mkdirSync(dirname(join(request.cwd, path)), { recursive: true });
           writeFileSync(join(request.cwd, path), content);
         }

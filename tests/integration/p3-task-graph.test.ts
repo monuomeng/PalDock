@@ -14,6 +14,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { expectSendableEvents } from './sendable-events.js';
 
 /** 一次模拟 Run：测试调用 succeed / fail 结束它；取消时报告 interrupted。 */
+/** 缺省交付的文件名：标题里 Windows 文件名不许有的字（例如协调那一轮的标题「?」）换成 _。 */
+const fileSafe = (title: string) => title.replace(/[<>:"/\\|?*]/g, '_');
+
 interface FakeRun {
   request: RunStartRequest;
   title: string;
@@ -54,7 +57,7 @@ class FakeRuntime implements RuntimeAdapter {
         if (run.ended) return;
         run.ended = true;
         // 留一个改动，结束任务时有东西可提交
-        writeFileSync(join(request.cwd, `${title}.txt`), message);
+        writeFileSync(join(request.cwd, `${fileSafe(title)}.txt`), message);
         begin();
         onEvent({ type: 'completed', finalMessage: message });
       },

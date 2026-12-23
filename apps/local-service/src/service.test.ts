@@ -137,7 +137,7 @@ describe('本地服务 IPC', () => {
     const client = await connectClient();
     await newTask(client, 'key-mmmmmmmm');
     const workspaces = (await client.request('workspace.list', {})) as { id: string; rootPath: string }[];
-    const workspace = workspaces.find((w) => w.rootPath !== null && realpathSync(w.rootPath) === realpathSync(repo));
+    const workspace = workspaces.find((w) => w.rootPath !== null && realpathSync.native(w.rootPath) === realpathSync.native(repo));
     const page = (await client.request('memory.page', { workspaceId: workspace!.id })) as { stateText: string; writable: boolean; canRetry: boolean };
     const reason = process.platform === 'win32' ? '这台电脑上的记忆组件不全，项目记忆用不了' : '这一版 macOS 上没有项目记忆';
     expect(page).toMatchObject({ stateText: reason, writable: false, canRetry: false });
