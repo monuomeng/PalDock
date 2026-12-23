@@ -145,5 +145,7 @@ describe('桌宠页面崩溃（P4-22）', () => {
     });
     expect(rebuilds).toEqual([true, true, true, false]);
     expect(recordCrash([0, 1000, 2000], 61_000)).toEqual({ crashes: [2000, 61_000], rebuild: true });
+    // 主窗口只自己重新载入一次
+    expect([recordCrash([], 0, 1).rebuild, recordCrash([0], 1000, 1).rebuild, recordCrash([0], 61_000, 1).rebuild]).toEqual([true, false, true]);
   });
 });

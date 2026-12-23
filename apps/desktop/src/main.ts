@@ -9,7 +9,7 @@ import { dailyLog, IpcClient, LOCK_FILE, NOT_SENT } from '@paldock/platform';
 import { APP_ORIGIN, registerAppScheme, serveRenderer } from './app-protocol.js';
 import { readBootstrap, writeBootstrap } from './bootstrap.js';
 import { defaultDataRoot, installDirOf, rejectDataRoot } from './data-root.js';
-import { jobQuitDialog, LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWindowClose, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
+import { jobQuitDialog, LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWindowClose, PAGE_RELOADS, pageCrashDialog, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
 import { interruptLink, notificationOf, shouldNotify, shouldReportShown, type InterruptEvent } from './notifications.js';
 import { startPowerDiagnostics } from './power-diagnostics.js';
 import { watchPresence, type Presence } from './presence.js';
@@ -18,7 +18,7 @@ import { ServiceHost, type HostStatus } from './service-host.js';
 import { PetWindow } from './pet-window.js';
 import { lockDown, secureWebPreferences } from './secure-window.js';
 import { importAvatar, listAvatars, loadAvatar, removeAvatar, type AvatarInfo } from './avatar.js';
-import { applyPetChange, CRASH_REBUILDS, PetChange, type PetSettings, type PetUpdate, type PetView } from './pet.js';
+import { applyPetChange, CRASH_REBUILDS, PetChange, recordCrash, type PetSettings, type PetUpdate, type PetView } from './pet.js';
 import { AppTray, focusMenuItem } from './tray.js';
 import { surfaceRecorder, testSwitches } from './test-switches.js';
 import { httpsUrl, revealable } from './links.js';
@@ -62,6 +62,11 @@ function desktopLog(message: string): void {
   console.error(message);
   desktopFile?.(message);
 }
+const stack = (error: unknown) => (error instanceof Error ? (error.stack ?? error.message) : String(error));
+// 主进程没接住的异常：只记下来，不改原来的行为（Electron 照旧弹它自己的错误框）
+process.on('uncaughtExceptionMonitor', (error) => desktopLog(`uncaughtException: ${stack(error)}`));
+// 没接住的 promise 拒绝：Electron 本来就只打一行警告接着跑（45.2.3 实跑确认），改成记日志
+process.on('unhandledRejection', (reason) => desktopLog(`unhandledRejection: ${stack(reason)}`));
 let tray: AppTray | undefined;
 let pet: PetWindow | undefined;
 /** 托盘菜单「退出」或系统关机：关窗口不再拦成隐藏。 */
@@ -255,7 +260,7 @@ function startData({ mayCreate = false, repair }: { mayCreate?: boolean; repair?
   }
   desktopFile = dailyLog(join(root, 'logs'), 'desktop');
   const openedBefore = !fixedRoot && readBootstrap(bootstrapPath())?.opened === true;
-  host = new ServiceHost(root, (status) => void onHostStatus(status).catch(() => {}), onJobs, { openedBefore, repair });
+  host = new ServiceHost(root, (status) => void onHostStatus(status).catch(() => {}), onJobs, { openedBefore, repair, log: desktopLog });
   if (presence) host.setPresence({ ...presence, busy });
   host.start();
 }
@@ -283,7 +288,7 @@ let reloadOnConnect = false;
 async function recover(action: RecoveryAction): Promise<void> {
   if (!window || !recovery?.actions.some((a) => a.id === action)) return;
   const root = dataRoot!;
-  if (action === 'quit') return app.quit();
+  if (action === 'quit') return quitFor('recovery-page');
   if (action === 'open_folder') return void (await shell.openPath(root));
   let next: Parameters<typeof startData>[0];
   if (action === 'choose') {
@@ -554,7 +559,6 @@ function createWindow(hash = ''): void {
   if (!tests.hidden) surfaced('window');
   if (tests.inactive && !tests.hidden) window.showInactive();
   // 托盘常驻时关窗口只是隐藏；第一次提示一句服务还在跑
-  window.on('session-end', () => void (quitReason ??= 'system-shutdown'));
   window.on('close', (event) => {
     const { action, hint } = onWindowClose(settings, quitting);
     if (action === 'quit') {
@@ -571,7 +575,31 @@ function createWindow(hash = ''): void {
     }
   });
   watchSessionEnd(window);
+  watchPageCrash(window);
   void window.loadURL(`${RENDERER_URL}${hash}`);
+}
+
+let pageCrashes: number[] = [];
+
+/**
+ * 主窗口的页面崩了（窗口还在、一片空白）：第一次自己重新载入，回到原来那一页；一分钟内又崩就先问，免得反复闪。
+ * 服务在另一个进程里，任务不受影响；没发出去的字只在页面里，找不回来，框里写明。
+ */
+function watchPageCrash(target: BrowserWindow): void {
+  target.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
+    if (quitting || reason === 'clean-exit') return;
+    desktopLog(`main window page gone: ${reason} (${exitCode})`);
+    const { crashes, rebuild } = recordCrash(pageCrashes, Date.now(), PAGE_RELOADS);
+    pageCrashes = crashes;
+    if (rebuild) return target.webContents.reload();
+    pageCrashes = [];
+    // 收在托盘里、没人看着：先关掉，下次点开时重新建
+    if (tests.hidden || !target.isVisible()) return target.destroy();
+    void dialog.showMessageBox(target, pageCrashDialog()).then(({ response }) => {
+      if (response === 1) return quitFor('page-crashed');
+      if (!target.isDestroyed()) target.webContents.reload();
+    });
+  });
 }
 
 /** 系统给的时间：Windows 上窗口处理这个消息超过 5 秒就算没响应，会被强行结束。 */
@@ -588,6 +616,7 @@ function watchSessionEnd(target: BaseWindow): void {
     if (sessionEnding || !host || !dataRoot) return;
     sessionEnding = true;
     quitting = true;
+    quitReason ??= 'system-shutdown';
     if (!host.endSession()) return;
     const lock = join(dataRoot, LOCK_FILE);
     const started = Date.now();
@@ -683,6 +712,7 @@ async function boot(): Promise<void> {
     if (ask) surfaced('quit-dialog');
     if (ask && dialog.showMessageBoxSync(ask) === 0) {
       quitting = false;
+      quitReason = null;
       // 随界面退出模式下窗口已经关了：重新打开，不留一个看不见的进程
       if (!window || window.isDestroyed()) createWindow();
       return;

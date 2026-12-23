@@ -42,7 +42,7 @@ export class ServiceHost {
     /** 在跑的长任务数变了（AU-14）。服务退出时归零。 */
     private readonly onJobs: (running: number) => void = () => {},
     /** openedBefore：桌面记着这个目录成功打开过。repair：恢复页上他点的那一步，只在第一次启动带，自动重启不带。 */
-    private readonly data: { openedBefore?: boolean; repair?: DataRepair | undefined } = {},
+    private readonly data: { openedBefore?: boolean; repair?: DataRepair | undefined; log?: (message: string) => void } = {},
   ) {}
 
   start(): void {
@@ -88,6 +88,7 @@ export class ServiceHost {
     clearTimeout(this.checkingTimer);
     this.onJobs(0);
     const decision = this.policy.onExit(code, Date.now(), this.stopping);
+    if (!this.stopping) this.data.log?.(`local service exited unexpectedly: code ${code}, ${decision.action}`);
     if (this.stopping) return;
     if (decision.action === 'stop') {
       return this.onStatus({ state: 'stopped', reason: decision.reason, ...(this.fatal ? { message: this.fatal } : {}) });

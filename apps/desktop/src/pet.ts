@@ -221,7 +221,7 @@ export function walkFrames(from: number, to: number, bounds: Pick<Reach, 'minX' 
 export const CRASH_REBUILDS = 3;
 
 /** 记一次崩溃（只留一分钟内的）；rebuild：还要不要重建。 */
-export function recordCrash(crashes: number[], now: number): { crashes: number[]; rebuild: boolean } {
+export function recordCrash(crashes: number[], now: number, limit = CRASH_REBUILDS): { crashes: number[]; rebuild: boolean } {
   const recent = crashes.filter((t) => now - t < 60_000).concat(now);
-  return { crashes: recent, rebuild: recent.length <= CRASH_REBUILDS };
+  return { crashes: recent, rebuild: recent.length <= limit };
 }

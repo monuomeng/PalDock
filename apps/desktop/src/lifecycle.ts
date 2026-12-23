@@ -54,6 +54,22 @@ export function jobQuitDialog(running: number): { title: string; message: string
   };
 }
 
+/** 主窗口页面崩了，一分钟内自己重新载入几次；再崩就问。 */
+export const PAGE_RELOADS = 1;
+
+/** 主窗口页面反复崩：问重新打开还是退出。按钮 0 是重新打开，也是按 Esc 时的选择。 */
+export function pageCrashDialog(): { type: 'warning'; title: string; message: string; detail: string; buttons: [string, string]; defaultId: 0; cancelId: 0 } {
+  return {
+    type: 'warning',
+    title: 'PalDock',
+    message: '窗口里的页面一分钟内崩溃了两次',
+    detail: '后台的任务不受影响。输入框里没发出去的字已经丢了，要重新写。',
+    buttons: ['重新打开窗口', '退出 PalDock'],
+    defaultId: 0,
+    cancelId: 0,
+  };
+}
+
 export const BACKGROUND_ARG = '--background';
 export const LOGIN_ITEM_NAME = 'PalDock';
 
