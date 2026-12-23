@@ -3833,6 +3833,9 @@ const usageCards = await up.evaluate(() => {
   return { gap: Math.round(b.top - a.bottom), widths: [a, b, page].map((r) => Math.round(r.width)) };
 });
 check('用量页：两张卡中间有间隔，和下面的表一样宽', usageCards.gap >= 8 && new Set(usageCards.widths).size === 1, JSON.stringify(usageCards));
+await uiOpen('#/task/task1');
+const planHead = [await linesOf('.r-plan .r-head b'), await linesOf('.r-plan .r-head .hint')];
+check('任务右栏：「计划第 1 版 · 2 步 · 已确认」和「点开看每一步」各自在一行里，不从中间断开', planHead.join() === '1,1', planHead.join());
 await up.close();
 ui.close();
 await browser.close();
