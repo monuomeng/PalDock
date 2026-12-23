@@ -3467,6 +3467,52 @@ check(
   toPicked.to.startsWith('@') && toPicked.interrupt && JSON.stringify(toAfter) === JSON.stringify(toPicked) && mentionSent.length === 1 && mentionSent[0] === mentionIds.at(-1) && toSent.to === '交给协调助手' && toSent.text === '' && !toSent.interrupt,
   JSON.stringify({ toPicked, toAfter, toSent, mentionSent }),
 );
+
+// U0 写了一半的设置，重画后还在：准备命令、计划里的检查命令、新令牌的名称和勾选、交办到哪个项目
+const halfKept = {};
+await uiOpen('#/project?ws=w1');
+await up.fill('[aria-label="准备命令"]', 'pnpm-half');
+await up.fill('[aria-label="准备命令参数"]', 'install\n--half');
+await redraw();
+halfKept.prepare = [await up.inputValue('[aria-label="准备命令"]'), await up.inputValue('[aria-label="准备命令参数"]')].join('|');
+// 存好了：服务端的值变了，按新的显示，不把刚才写的带回来
+await up.evaluate(() => (window.paldock.__f['project.assistants'].workspace.prepareCommand = { executable: 'npm', args: ['ci'] }));
+await redraw();
+halfKept.prepareSaved = [await up.inputValue('[aria-label="准备命令"]'), await up.inputValue('[aria-label="准备命令参数"]')].join('|');
+await uiOpen('#/tasks');
+await up.evaluate(() => {
+  const f = window.paldock.__f;
+  const detail = f['task.get'];
+  f['task.get'] = { ...detail, plan: { ...detail.plan, plan: { ...detail.plan.plan, status: 'proposed' }, actions: { confirm: true, reject: true, edit: true } } };
+});
+await uiGo('#/task/task1');
+await up.click('[data-action="open-plan"]');
+await up.locator('[aria-label$="的检查命令"]').first().fill('pnpm-check');
+await up.locator('[aria-label$="的检查命令参数"]').first().fill('test');
+await redraw();
+if (!(await up.locator('[aria-label$="的检查命令"]').count())) await up.click('[data-action="open-plan"]');
+halfKept.plan = [await up.locator('[aria-label$="的检查命令"]').first().inputValue(), await up.locator('[aria-label$="的检查命令参数"]').first().inputValue()].join('|');
+await uiOpen('#/settings?tier=advanced');
+await up.fill('[aria-label="令牌名称"]', '我的客户端');
+await up.check('[aria-label^="开放 "]');
+const boundId = await up.evaluate(() => [...document.querySelector('[aria-label="只绑定一个会话"]').options].at(-1).value);
+await up.selectOption('[aria-label="只绑定一个会话"]', boundId);
+await redraw();
+halfKept.token = await up.evaluate(() => ({ name: document.querySelector('[aria-label="令牌名称"]').value, open: document.querySelector('[aria-label^="开放 "]').checked, bound: document.querySelector('[aria-label="只绑定一个会话"]').value }));
+await uiOpen('#/todos');
+// 这一块收在卡片的「更多」里，直接在页面里点
+const delegateTo = await up.evaluate(() => {
+  document.querySelector('[data-e2e="todo-delegate-open"]').click();
+  const el = document.querySelector('[data-e2e="todo-delegate-project"]');
+  return (el.value = [...el.options].find((o) => !o.selected).value);
+});
+await redraw();
+halfKept.delegate = (await up.evaluate(() => document.querySelector('[data-e2e="todo-delegate-project"]').value)) === delegateTo;
+check(
+  '写了一半的准备命令、计划里的检查命令、新令牌的名称和勾选、交办选的项目，重画后还在；准备命令存好后按存好的显示',
+  halfKept.prepare === 'pnpm-half|install\n--half' && halfKept.prepareSaved === 'npm|ci' && halfKept.plan === 'pnpm-check|test' && halfKept.token.name === '我的客户端' && halfKept.token.open && halfKept.token.bound === boundId && halfKept.delegate,
+  JSON.stringify(halfKept),
+);
 await up.close();
 ui.close();
 await browser.close();

@@ -1,7 +1,7 @@
 import type { PlanDetail, PlanNodeView, PlanPreflightRecord, PlanRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { autoCode, h, scrollTable } from '../dom.js';
-import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, PREFLIGHT_PROBLEM, RUN_LABEL, SHARED_OVERRIDE, VIA_LABEL, bindingText, isUnmetClosed, nodeLabel, statusClass, outsideWritesText, duration, agentText, executorText, runNoText, time } from '../format.js';
+import { APPROVAL_LABEL, CHECK_LABEL, PLAN_LABEL, PREFLIGHT_PROBLEM, RUN_LABEL, SHARED_OVERRIDE, VIA_LABEL, bindingText, isUnmetClosed, nodeLabel, statusClass, outsideWritesText, duration, agentText, executorText, runNoText, time, keepSig } from '../format.js';
 import { approvalOutcomeText } from '../shared-approval-content.js';
 import { taskLink } from '../router.js';
 import { approvalView, type Act } from './approval-card.js';
@@ -250,8 +250,10 @@ function editControls(view: PlanNodeView, plan: PlanDetail['plan'], act: Act): H
     ...(['codex', 'claude'] as const).map((e) => h('option', { value: e, selected: node.executor === e }, executorText(e))),
   ) as HTMLSelectElement;
   executor.addEventListener('change', () => void edit({ kind: 'executor', nodeKey: node.key, executor: (executor.value || null) as 'codex' | 'claude' | null })());
-  const exe = h('input', { type: 'text', value: node.checkCommand?.executable ?? '', placeholder: '检查命令，例如 pnpm', 'aria-label': `${node.title} 的检查命令` }) as HTMLInputElement;
-  const args = h('textarea', { rows: 2, placeholder: '参数，每行一个', 'aria-label': `${node.title} 的检查命令参数` }, (node.checkCommand?.args ?? []).join('\n')) as HTMLTextAreaElement;
+  // 写了一半时事件重画不丢；键里带现在存着的命令，存好了就按存好的显示
+  const keep = `plan-check-${plan.id}-${node.key}-${keepSig(JSON.stringify(node.checkCommand ?? null))}`;
+  const exe = h('input', { type: 'text', 'data-keep': `${keep}-exe`, value: node.checkCommand?.executable ?? '', placeholder: '检查命令，例如 pnpm', 'aria-label': `${node.title} 的检查命令` }) as HTMLInputElement;
+  const args = h('textarea', { rows: 2, 'data-keep': `${keep}-args`, placeholder: '参数，每行一个', 'aria-label': `${node.title} 的检查命令参数` }, (node.checkCommand?.args ?? []).join('\n')) as HTMLTextAreaElement;
   const saveCheck = () => {
     const executable = exe.value.trim();
     return edit({ kind: 'check', nodeKey: node.key, check: executable ? { executable, args: args.value.split(/\r?\n/).filter((l) => l !== '') } : null })();

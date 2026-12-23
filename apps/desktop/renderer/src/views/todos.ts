@@ -247,7 +247,7 @@ function delegateForm(t: TodoBoardItem, ctx: Ctx): HTMLElement | null {
   // 默认收着，点了再展开项目和目标
   if (!delegating.has(t.id)) return h('div', { class: 'todo-more-row' }, h('button', { type: 'button', class: 'link', 'data-e2e': 'todo-delegate-open', onclick: (e: Event) => (delegating.add(t.id), (e.currentTarget as HTMLElement).closest('.todo-more-row')!.replaceWith(delegateForm(t, ctx)!)) }, '交给助手做…'));
   // 项目里的待办默认交给自己的项目
-  const project = h('select', { 'aria-label': '交办到哪个项目', 'data-e2e': 'todo-delegate-project' }, ...ctx.projects.map((p) => h('option', { value: p.id, selected: p.id === t.projectId }, p.name))) as HTMLSelectElement;
+  const project = h('select', { 'aria-label': '交办到哪个项目', 'data-keep': `todo-project-${t.id}`, 'data-e2e': 'todo-delegate-project' }, ...ctx.projects.map((p) => h('option', { value: p.id, selected: p.id === t.projectId }, p.name))) as HTMLSelectElement;
   const goal = h('textarea', { rows: 2, 'aria-label': '要做什么', 'data-keep': `todo-goal-${t.id}` }, t.note ? `${t.title}：${t.note}` : t.title) as HTMLTextAreaElement;
   const key = `todo-${t.id}-${t.version}`;
   const go = h('button', { type: 'button', 'data-act': 'delegate', onclick: () => goal.value.trim() && void ctx.run(() => call('todo.delegate', { todoId: t.id, expectedVersion: t.version, workspaceId: project.value, goal: goal.value.trim(), idempotencyKey: key })) }, t.task ? '重新交办' : '交办');

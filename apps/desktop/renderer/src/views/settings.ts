@@ -458,13 +458,13 @@ function petSection(desktop: DesktopView, act: Act): HTMLElement {
  * 库里只存哈希；每个令牌限定能看到的项目，可随时作废。外部客户端只能读、给会话发话，不能审批或确认计划。
  */
 function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceRecord[], sessions: SessionOverview[], config: string | null, act: Act, rerender: () => void): HTMLElement {
-  const name = h('input', { type: 'text', placeholder: '例如：Claude Desktop', 'aria-label': '令牌名称', maxlength: '100' });
+  const name = h('input', { type: 'text', placeholder: '例如：Claude Desktop', 'aria-label': '令牌名称', maxlength: '100', 'data-keep': 'ext-name' });
   // 外部客户端只开放代码项目，个人空间（AU-16）不列
-  const picks = workspaces.filter((w) => w.kind === 'project').map((w) => ({ w, box: h('input', { type: 'checkbox', 'aria-label': `开放 ${w.name}` }) }));
+  const picks = workspaces.filter((w) => w.kind === 'project').map((w) => ({ w, box: h('input', { type: 'checkbox', 'aria-label': `开放 ${w.name}`, 'data-keep': `ext-open-${w.id}` }) }));
   // 只绑定一个会话（P4-06）：选了会话就只开放它，项目勾选不再起作用
   const bound = h(
     'select',
-    { 'aria-label': '只绑定一个会话' },
+    { 'aria-label': '只绑定一个会话', 'data-keep': 'ext-bound' },
     h('option', { value: '' }, '不绑定（按上面勾选的项目）'),
     ...sessions.map((s) => h('option', { value: s.session.sessionId }, `${s.workspaceName} · ${s.session.title}`)),
   ) as HTMLSelectElement;
@@ -472,6 +472,12 @@ function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceR
   const copyBlock = (label: string, text: string) => {
     const area = h('textarea', { readonly: true, rows: String(Math.min(14, text.split('\n').length + 1)), 'aria-label': label, class: 'config' }, text) as HTMLTextAreaElement;
     return h('div', {}, area, h('button', { type: 'button', onclick: () => void navigator.clipboard.writeText(text) }, '复制'));
+  };
+  // 生成好了：清掉填的，重画时不带到下一个令牌上
+  const done = () => {
+    name.value = bound.value = '';
+    for (const p of picks) p.box.checked = false;
+    rerender();
   };
   const create = async () => {
     result.replaceChildren();
@@ -485,7 +491,7 @@ function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceR
       result.replaceChildren(
         h('p', { class: 'hint' }, '令牌只显示这一次。把下面整段配置粘进 Claude Desktop 的 claude_desktop_config.json（已带上令牌），重启 Claude Desktop 即可。'),
         filled ? copyBlock('Claude Desktop 配置', filled) : copyBlock('新令牌', token),
-        h('button', { type: 'button', onclick: rerender }, '完成'),
+        h('button', { type: 'button', onclick: done }, '完成'),
       );
     } catch (e) {
       result.replaceChildren(h('p', { class: 'error', role: 'alert' }, (e as Error).message));

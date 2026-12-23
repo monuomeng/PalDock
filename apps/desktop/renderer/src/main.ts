@@ -134,22 +134,35 @@ const canHold = (el: Kept, value: string) => !(el instanceof HTMLSelectElement) 
  * 键要写全：卡片上的选择带卡片编号、版本和条目（format.ts keepSig），内容换了就对不上，回到默认。
  */
 function preserveInputs(target: HTMLElement, next: HTMLElement, source: Element = target): void {
-  const kept = new Map<string, string>();
   const isBox = (el: Kept): el is HTMLInputElement => el.type === 'checkbox';
-  for (const el of source.querySelectorAll<Kept>('[data-keep]')) kept.set(el.dataset.keep!, isBox(el) ? String(el.checked) : el.value);
+  const valueOf = (el: Kept) => (isBox(el) ? String(el.checked) : el.value);
+  const all = (root: Element) => [...root.querySelectorAll<Kept>('[data-keep]')];
+  // 同一个控件一页里可能画两处（发言流里的计划和右边的计划面板）：同一个键的按出现次序各对各的
+  const numbered = (els: Kept[]) => {
+    const seen = new Map<string, number>();
+    return els.map((el) => {
+      const key = el.dataset.keep!;
+      const nth = seen.get(key) ?? 0;
+      seen.set(key, nth + 1);
+      return { el, slot: `${nth}:${key}` };
+    });
+  };
+  const old = numbered(all(source));
+  const kept = new Map(old.map(({ el, slot }) => [slot, valueOf(el)]));
   const active = document.activeElement as HTMLInputElement | null;
-  const focused = active?.dataset?.keep;
+  const focused = active?.dataset?.keep === undefined ? undefined : (old.find(({ el }) => el === active)?.slot ?? `0:${active.dataset.keep}`);
   // 光标位置也带过去（日期框之类没有光标，读出来是 null）
   const caret = focused ? [active!.selectionStart, active!.selectionEnd] : null;
-  for (const el of next.querySelectorAll<Kept>('[data-keep]')) {
-    const value = kept.get(el.dataset.keep!);
-    if (value === undefined || value === (isBox(el) ? String(el.checked) : el.value) || !canHold(el, value)) continue;
+  const fresh = numbered(all(next));
+  for (const { el, slot } of fresh) {
+    const value = kept.get(slot);
+    if (value === undefined || value === valueOf(el) || !canHold(el, value)) continue;
     if (isBox(el)) el.checked = value === 'true';
     else el.value = value;
     el.dispatchEvent(new Event('kept'));
   }
   target.replaceChildren(next);
-  const refocus = focused ? next.querySelector<HTMLInputElement>(`[data-keep="${CSS.escape(focused)}"]`) : null;
+  const refocus = focused ? (fresh.find(({ slot }) => slot === focused)?.el as HTMLInputElement | undefined) : undefined;
   refocus?.focus();
   if (refocus && caret?.[0] != null && caret[1] != null) refocus.setSelectionRange(caret[0], caret[1]);
 }

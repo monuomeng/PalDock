@@ -1,7 +1,7 @@
 import type { AgentRole, CleanupRecord, TodoBoardItem, TodoOfProject, CommandArgsOf, Executor, HostedProcessView, Isolation, ProjectAssistantsView, RemoteApprovalLevel, RoleIsolation, WorkspaceRecord, WorkspaceStats } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h, scrollTable } from '../dom.js';
-import { EXECUTOR_LABEL, ROLE_DUTY, roleSourceText } from '../format.js';
+import { EXECUTOR_LABEL, ROLE_DUTY, roleSourceText, keepSig } from '../format.js';
 import { attentionLink, chatLink, navigate, projectLink, tasksLink } from '../router.js';
 import { modelInput, modelLists } from './model-picker.js';
 import { pausedBanner } from './paused.js';
@@ -577,8 +577,10 @@ function kickoffSection({ workspace, settings }: ProjectAssistantsView, act: Act
 }
 
 function prepareSection(workspace: WorkspaceRecord, act: Act): HTMLElement {
-  const exe = h('input', { type: 'text', value: workspace.prepareCommand?.executable ?? '', placeholder: 'pnpm', 'aria-label': '准备命令' }) as HTMLInputElement;
-  const args = h('textarea', { rows: 2, placeholder: '每行一个参数', 'aria-label': '准备命令参数' }, (workspace.prepareCommand?.args ?? []).join('\n')) as HTMLTextAreaElement;
+  // 写了一半时事件重画不丢；键里带现在存着的命令，存好了就按存好的显示
+  const keep = `prepare-${workspace.id}-${keepSig(JSON.stringify(workspace.prepareCommand ?? null))}`;
+  const exe = h('input', { type: 'text', value: workspace.prepareCommand?.executable ?? '', placeholder: 'pnpm', 'aria-label': '准备命令', 'data-keep': `${keep}-exe` }) as HTMLInputElement;
+  const args = h('textarea', { rows: 2, placeholder: '每行一个参数', 'aria-label': '准备命令参数', 'data-keep': `${keep}-args` }, (workspace.prepareCommand?.args ?? []).join('\n')) as HTMLTextAreaElement;
   const save = () => {
     const executable = exe.value.trim();
     const command = executable ? { executable, args: args.value.split(/\r?\n/).filter((line) => line !== '') } : null;
