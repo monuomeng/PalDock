@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -140,6 +140,26 @@ describe('升级数据没成功', () => {
     expect(backupFiles()).toHaveLength(2);
     const copy = Database.open(backupPath!);
     expect(copy.get(`SELECT count(*) AS n FROM messages`)).toEqual({ n: 3 });
+    copy.close();
+  });
+
+  it('库变了，大小和修改时间却和上次一样（钟往回拨过）：也重新备份，不拿旧的顶', async () => {
+    await seeded(LATEST);
+    await tryBroken();
+    const { size, mtime, atime } = statSync(file);
+    const db = Database.open(file);
+    db.run(`UPDATE messages SET body = '改过的' WHERE body = '第一句'`);
+    db.close();
+    utimesSync(file, atime, mtime);
+    // 记下的修改时间精确到毫秒以下，改回去会差一点：记录跟着改成现在的样子，只留内容不同
+    const attempt = join(dir, 'upgrade-attempt.json');
+    const now = statSync(file);
+    expect(now.size).toBe(size);
+    writeFileSync(attempt, JSON.stringify({ ...JSON.parse(readFileSync(attempt, 'utf8')), mtimeMs: now.mtimeMs }));
+    const { backupPath } = (await tryBroken()) as UpgradeFailedError;
+    expect(backupFiles()).toHaveLength(2);
+    const copy = Database.open(backupPath!);
+    expect(copy.get(`SELECT count(*) AS n FROM messages WHERE body = '改过的'`)).toEqual({ n: 1 });
     copy.close();
   });
 

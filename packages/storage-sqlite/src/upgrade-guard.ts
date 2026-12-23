@@ -1,6 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
+import { pipeline } from 'node:stream/promises';
 import type { Database } from './database.js';
 
 /** 库被更新的版本用过：结构不认识，不能打开，也不能迁移。 */
@@ -47,7 +49,8 @@ function upgradeFailedText(from: number, step: number | undefined, backupPath: s
 /**
  * 正式打开之前只读看一眼版本，比程序认得的新就抛 NewerDataError。
  * 必须在 Database.open 之前：读写打开的连接关闭时会把留着的 -wal 并进主库，那就改了文件。
- * 只读连接会留下空的 -wal 和 -shm，拒绝时把原来没有的删掉（数据根已加锁，没有别的连接）。
+ * 只读连接会留下空的 -wal 和 -shm，拒绝时把原来没有的删掉（数据根已加锁，没有别的连接）；
+ * 原来就在的 -shm 留着，SQLite 可能改它：那是索引，不是数据，下次打开会按 -wal 重建。
  */
 export function assertNotNewer(file: string, supported: number): void {
   if (!existsSync(file)) return;
@@ -74,6 +77,7 @@ interface UpgradeAttempt {
   backup: string;
   size: number;
   mtimeMs: number;
+  sha256: string;
 }
 
 const databaseFile = (db: Database) => db.get<{ file: string }>(`SELECT file FROM pragma_database_list WHERE name = 'main'`)!.file;
@@ -90,8 +94,11 @@ export async function backupBeforeUpgrade(db: Database, backupDir: string, from:
   const file = databaseFile(db);
   const { size, mtimeMs } = statSync(file);
   const last = readAttempt(file);
+  let sha256: string | undefined;
   if (last && last.from === from && last.size === size && last.mtimeMs === mtimeMs && existsSync(join(backupDir, last.backup))) {
-    return join(backupDir, last.backup);
+    // 钟往回拨过、文件系统的时间粒度粗时，变过的库也可能对得上前几项：内容一样才算
+    sha256 = await sha256Of(file);
+    if (last.sha256 === sha256) return join(backupDir, last.backup);
   }
 
   const name = `paldock-v${from}-${now.toISOString().replace(/[:.]/g, '-')}.db`;
@@ -99,13 +106,20 @@ export async function backupBeforeUpgrade(db: Database, backupDir: string, from:
   try {
     mkdirSync(backupDir, { recursive: true });
     await backup(db.raw, path);
-    writeFileSync(attemptFile(file), JSON.stringify({ from, backup: name, size, mtimeMs } satisfies UpgradeAttempt));
+    sha256 ??= await sha256Of(file);
+    writeFileSync(attemptFile(file), JSON.stringify({ from, backup: name, size, mtimeMs, sha256 } satisfies UpgradeAttempt));
   } catch (error) {
     // 没做完的备份不能用，留着只会被当成好的
     rmSync(path, { force: true });
     throw error;
   }
   return path;
+}
+
+async function sha256Of(file: string): Promise<string> {
+  const hash = createHash('sha256');
+  await pipeline(createReadStream(file), hash);
+  return hash.digest('hex');
 }
 
 function readAttempt(file: string): UpgradeAttempt | undefined {
