@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { PersistentEvent, RuntimeAdapter } from '@paldock/contracts';
 import { IpcClient, createIpcPath, createToken, readFrames, writeFrame } from '@paldock/platform';
-import { MIGRATIONS } from '@paldock/storage-sqlite';
+import { INDEX_PAUSE } from '@paldock/domain';
+import { MIGRATIONS, openStore } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DataRootLockedError, LocalService } from './service.js';
 
@@ -170,6 +171,42 @@ describe('本地服务 IPC', () => {
     back.close();
     const ok = await start();
     await ok.stop();
+  });
+
+  it('启动时收尾上次没执行完的 Git 卡片：一次就起来，两张都记失败，暂停原因换成到项目页继续，被打断的运行不丢（P5.10，独立审查）', async () => {
+    const data = join(dir, 'unfinished');
+    mkdirSync(data);
+    const store = await openStore(data);
+    const ws = store.tasks.ensureWorkspace('demo', repo);
+    for (const kind of ['push', 'index']) {
+      const op = store.git.proposeOp({ workspaceId: ws.id, sessionId: null, runId: null, request: { kind } as never }).record;
+      store.git.confirmOp(op.id, op.version);
+    }
+    store.tasks.setPaused(ws.id, `${INDEX_PAUSE}，请在卡片上点`);
+    const { subtask, session } = store.tasks.createTask({
+      workspaceId: ws.id,
+      title: '做到一半',
+      goal: '做到一半',
+      role: 'developer',
+      checkCommand: null,
+      checkConfirmed: true,
+      idempotencyKey: 'unfinished-1',
+    }).record;
+    store.runs.createRun({ subtaskId: subtask.id, sessionId: session.id, runtime: 'offline' });
+    store.close();
+
+    const logs: string[] = [];
+    const started = await LocalService.start({ dataRoot: data, ipcPath: createIpcPath(data), token, runtime: offlineRuntime, log: (m) => void logs.push(m) });
+    expect(started.interruptedRuns).toBe(1);
+    await started.stop();
+
+    const after = await openStore(data);
+    expect(after.db.all(`SELECT kind, status FROM git_ops ORDER BY kind`)).toEqual([
+      { kind: 'index', status: 'failed' },
+      { kind: 'push', status: 'failed' },
+    ]);
+    expect(after.tasks.getWorkspace(ws.id)!.pausedReason).toContain('再到「项目」页点继续');
+    after.close();
   });
 
   it('同一数据根不能启动第二个服务', async () => {

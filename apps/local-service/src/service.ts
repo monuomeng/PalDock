@@ -247,8 +247,6 @@ export class LocalService {
         indexChanged: (workspaceId) => void service.supervisor?.rebaseIndex(workspaceId).catch(() => {}),
         kick: () => service.supervisor?.kick(),
       });
-      // 上次批准后没执行完的 Git 卡片（执行中途退出）如实记失败（AU-06）
-      gitOps.recoverUnfinished();
       // 撤回留底保留 7 天（AU-10）：启动时清一次，之后每天一次
       gitOps.pruneReverted();
       setInterval(() => gitOps.pruneReverted(), 24 * 60 * 60 * 1000).unref();
@@ -506,6 +504,9 @@ export class LocalService {
       }) };
       // 一个代码项目都没有时先给个人空间备好对话：桌宠和渠道有地方说话（有项目的老用户不动，桌宠落点不变）
       if (!store.tasks.listWorkspaces().some((w) => w.kind === 'project')) service.coordinator.sessions(personal.id);
+      // 上次批准后没执行完的 Git 卡片（执行中途退出）如实记失败（AU-06）。要等上面的服务都建好再做：记失败会发事件，
+      // publish 送给渠道、调度器等；放在前面时渠道还没建，服务起不来（独立审查，0.4.0 候选起就有）
+      gitOps.recoverUnfinished();
       service.supervisor.start();
       void recovery.recover(recoveryReport).catch((error) => log(`recovery failed: ${(error as Error).message}`));
       void service.mentions.recoverSending().catch((error) => log(`mention recovery failed: ${(error as Error).message}`));
