@@ -164,6 +164,8 @@ export interface WakeContext {
   board: string[] | null;
   /** 新开原生会话时才有：最新滚动摘要、最近的消息、检索到的历史片段。 */
   fresh?: { summary: string | null; messages: { role: string; body: string }[]; history: string[] };
+  /** 新开会话时宿主写的事实（context_budget，评估开关后面）：没结束的任务、要求、等用户答的问题。 */
+  facts?: string;
   /** 这次结束前要写滚动摘要。 */
   askSummary: boolean;
   /** 个人空间那一轮（P5 待办）：宿主算的现在的本机时间，「2026-12-18（周五）14:30，本机时间」。 */
@@ -286,15 +288,19 @@ const EVENT_NEXT = '请决定下一步：需要时提一个新计划（例如解
 /** 「交给助手看看」那一轮（审 0490f63 K2）：对得上宿主管住的那几样。 */
 const HANDOVER_NEXT = '用 notify_user 把你的看法告诉用户。要动手做什么，等他本人说；要提计划可以提，他确认了才会做。';
 
+/** 唤醒提示词按层装，最多多少字。 */
+export const WAKE_BUDGET = 24_000;
+
 /**
  * 协调助手每次唤醒的提示词：这次的消息或事件，加上任务板（变了才发）。角色说明不在这里，见 coordinatorInstructions。
  * 新开会话时再附摘要、最近的对话和历史片段。原生会话的压缩只在单次 Run 内使用，事实以这里给的为准。
  */
-export function wakePrompt(ctx: WakeContext, budget = 24_000): string {
+export function wakePrompt(ctx: WakeContext, budget = WAKE_BUDGET): string {
   const layers: string[] = [];
   if (ctx.now) layers.push(`现在：${ctx.now}`);
   if (ctx.handOverSaid) layers.push(ctx.handOverSaid);
   layers.push(ctx.wake.trigger === 'user_message' ? `用户说${ctx.wake.late ? `（${ctx.wake.late}；话里的「今天」「多久以后」按发的时候算）` : ''}：\n${ctx.wake.summary}` : `任务事件（不是用户的消息）：\n${ctx.wake.summary}\n${ctx.wake.handOver ? HANDOVER_NEXT : EVENT_NEXT}`);
+  if (ctx.facts) layers.push(ctx.facts);
   if (ctx.preferences) layers.push(ctx.preferences);
   if (ctx.memory) layers.push(ctx.memory);
   if (ctx.askSummary) layers.push('这次结束前请调用 write_summary，写这个会话到目前为止的滚动摘要：目标、已定的事、进行中的任务、待用户决定的问题。');

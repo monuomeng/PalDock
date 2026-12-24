@@ -490,6 +490,8 @@ export interface RunStorePort {
   /** Run 结束时记下用量（只写一次）；执行器不报告时不调用。 */
   recordUsage(runId: string, usage: RunUsageRecord): void;
   getUsage(runId: string): RunUsageRecord | undefined;
+  /** 这个原生会话跑了几轮、累计 token（输入 + 输出 + 缓存，和角色会话轮换同一个口径）；没上报用量的轮按 0。 */
+  threadUsage(nativeThreadId: string): { turns: number; tokens: number };
   /** 交接记录每次 Run 只收一份；已有时抛 conflict。 */
   submitHandoff(runId: string, summary: string, notes: string | null, goalMet: boolean | null): Change<RunHandoffRecord>;
   getHandoff(runId: string): RunHandoffRecord | undefined;

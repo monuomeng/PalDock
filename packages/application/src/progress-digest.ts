@@ -75,7 +75,8 @@ function nodeLine(store: StorePort, subtask: SubtaskRecord, handoffChars: number
   return `  - 「${nodeTitle(store, subtask)}」（${roleName(store, subtask.role)}）${parts.join('。')}`;
 }
 
-function taskBlock(store: StorePort, task: TaskRecord): string {
+/** 一个任务现在怎么样：几步通过、每一步的状态。 */
+export function taskBlock(store: StorePort, task: TaskRecord): string {
   const nodes = store.tasks.listSubtasks(task.id).filter((s) => s.planId);
   const passed = nodes.filter((s) => s.status === 'succeeded' && !isUnmetClosed(s)).length;
   const finished = task.status === 'succeeded';
@@ -94,6 +95,8 @@ export interface ProgressDigest {
   text: string;
   /** 这一段写到了的那几条（这一轮成功以后才记成带过）。 */
   wakeIds: number[];
+  /** 写了现状的任务。 */
+  taskIds: string[];
 }
 
 /**
@@ -118,12 +121,16 @@ export function progressDigest(store: StorePort, carried: readonly WakeRecord[],
   };
   const written: number[] = [];
   const blocks: string[] = [];
+  const taskIds: string[] = [];
   let left = 0;
   const addTask = (taskId: string): void => {
     const task = store.tasks.getTask(taskId);
     const block = task && taskBlock(store, task);
     if (block && (blocks.length >= MAX_TASKS || !fits(block))) return void (left += 1);
-    if (block) blocks.push(block);
+    if (block) {
+      blocks.push(block);
+      taskIds.push(taskId);
+    }
     written.push(...byTask.get(taskId)!);
   };
   // 先写这一轮自己的任务，再写原话，最后写别的任务：前两样都有上限，别的任务每一轮至少带得动一个，不会一直轮不到
@@ -148,5 +155,5 @@ export function progressDigest(store: StorePort, carried: readonly WakeRecord[],
     ...(left > 0 ? [`还有 ${left} 个任务有进度，下一轮带给你；现在要看用 get_status`] : []),
   ].join('\n');
   // 原话没写下的那几条留着：它的任务写了，原话还没带到
-  return { text, wakeIds: [...new Set(written)].filter((id) => !held.has(id)) };
+  return { text, wakeIds: [...new Set(written)].filter((id) => !held.has(id)), taskIds };
 }

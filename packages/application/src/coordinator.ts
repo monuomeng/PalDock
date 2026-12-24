@@ -25,7 +25,7 @@ import { memoryLayer, memoryLayerFromSent, MEMORY_LAYER_CLEARED, MEMORY_LAYER_MA
 import { beforeRestore } from './restore-cutoff.js';
 import { bodyForModel, handOverSaid, isOwnWords, openHandOvers, questionForModel, titleForModel } from './handover.js';
 import { coordinatorMember } from './members.js';
-import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
+import { delegateInstructions, delegatePrompt, soloReviewPrompt, WAKE_BUDGET, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
 import { NOT_AN_ANSWER, questionSubject, SAY_AGAIN, type AnswerOrder, type Said } from './answer-order.js';
 import { bindReply, cardFor, type UserActionService } from './user-actions.js';
@@ -77,6 +77,7 @@ import { MEMORY_WAIT_MS, type MemoryService } from './memory-service.js';
 import { lateWake, receiptInput } from './receipt-input.js';
 import { CARRIED_NOTE, carriedBecause, carryWake, gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
 import { evalOn } from './coordinator-eval.js';
+import { HOST_FACTS_CHARS, hostFacts } from './host-facts.js';
 import { progressDigest } from './progress-digest.js';
 
 export { PROGRESS_WAKE_MARK };
@@ -911,7 +912,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
    * host_progress 开着时换成宿主按库里现状写的一段（progress-digest.ts），任务事件那一轮还写上它那个任务的现状；
    * 只开别的组时照旧逐条带第一行，去掉进度标记。
    */
-  private carriedInto(sessionId: string, wake: WakeRecord): string {
+  private carriedInto(sessionId: string, wake: WakeRecord, shown: Set<string>): string {
     this.carrying.delete(wake.id);
     // 会记这种唤醒的：交给你处理（team_finish）、群里 @（requirement_change，判定以后另有真的唤醒）、普通进度（host_progress）
     const digested = evalOn('host_progress');
@@ -921,6 +922,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
       const digest = progressDigest(this.store, carried, wake);
       if (!digest) return '';
       this.carrying.set(wake.id, digest.wakeIds);
+      for (const id of digest.taskIds) shown.add(id);
       return `${digest.text}\n\n`;
     }
     if (carried.length === 0) return '';
@@ -1058,12 +1060,16 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     // 沿用上一次的原生会话；上次续做失败、从没有过、或者换了模式 / 执行器，就新开并注入摘要和最近的消息
     // 设置里点了「现在就让助手换新会话」（AU-20）：这次开新会话，开了就清掉记号（交接那一轮不清，留给下一轮）
     const freshRequested = store.coordinator.freshRequested(session.sessionId);
-    const reusable = !handOver && latest?.nativeThreadId && !isResumeFailure(latest.failureReason) && !modeChanged && !freshRequested && latest.runtime === executor;
+    // 主对话的会话太长就换新（context_budget，评估开关后面）：每一轮都要重读整个会话，越长每一轮越贵
+    const length = evalOn('context_budget') && latest?.nativeThreadId ? this.threadLength(latest.nativeThreadId) : undefined;
+    const reusable = !handOver && length !== 'full' && latest?.nativeThreadId && !isResumeFailure(latest.failureReason) && !modeChanged && !freshRequested && latest.runtime === executor;
     const threadId = reusable ? latest.nativeThreadId! : undefined;
     if (freshRequested && !handOver) store.coordinator.clearFresh(session.sessionId);
     const done = store.coordinator.doneWakes(session.sessionId);
     const summary = store.coordinator.latestSummary(session.sessionId);
-    const askSummary = !handOver && ((!threadId && done > 0) || done - (summary?.wakesDone ?? 0) >= this.limits.summaryEveryWakes);
+    const summaryDue = done - (summary?.wakesDone ?? 0) >= this.limits.summaryEveryWakes;
+    // context_budget：快换新时请旧会话写摘要（它还记得），新会话里不再请（它只看得到转述，会把好的那份盖掉），除非从没写过
+    const askSummary = !handOver && (evalOn('context_budget') ? length === 'closing' || summaryDue || (!threadId && done > 0 && !summary) : (!threadId && done > 0) || summaryDue);
     const project = store.tasks.getWorkspace(session.workspaceId)!;
     // 续用会话时任务板没变就不重发（同一个服务进程里记着上次发的；重启后第一次照发）
     const board = this.board(session.workspaceId);
@@ -1077,7 +1083,9 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     // 开工会作答的唤醒：摘要只有一行，这里按库里的问题展开（AU-13）
     const summaryText = this.deps.kickoff?.()?.wakeDetail(wake.summary) ?? wake.summary;
     // 只记进度的那几条不给交接那一轮带：带过就不再带，主对话会漏掉
-    const carried = handOver ? '' : this.carriedInto(session.sessionId, wake);
+    const shown = new Set<string>();
+    const carried = handOver ? '' : this.carriedInto(session.sessionId, wake, shown);
+    const facts = evalOn('context_budget') && !threadId && !handOver ? hostFacts(store, session, shown) : undefined;
     // 他亲口说话的那一轮，带上交接之后它还没听到的那几句（只有真的开起来了才算带过，见 openHandOvers）
     const ownWords = wake.trigger === 'user_message' && wake.messageId !== null && isOwnWords(store, session.sessionId, store.messages.get(wake.messageId));
     const handOvers = ownWords ? openHandOvers(store, session.sessionId, session.subtaskId) : [];
@@ -1089,13 +1097,14 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
       ...(said ? { handOverSaid: said } : {}),
       ...(threadId ? {} : { fresh: this.freshContext(session.sessionId, wake, ownWords, handOvers) }),
       askSummary,
+      ...(facts ? { facts } : {}),
       ...(preferences ? { preferences } : {}),
       ...(memory ? { memory } : {}),
       // 风格（P5-09）：跟着偏好层走，协调助手聊天这一轮才有；只按设置里的枚举值选
       ...(style ? { style } : {}),
       // 个人空间那一轮要记待办、算提醒时间：给它现在的本机时间（项目里不加，那边的提示词不变）
       ...(project.kind === 'personal' ? { now: nowText(new Date(this.now())) } : {}),
-    });
+    }, WAKE_BUDGET + (facts ? HOST_FACTS_CHARS * 2 : 0));
     // 角色说明只在新开会话时给；续用时会话里已经有了
     const instructions = instructionsFor(store, project.id, 'coordinator', undefined, this.coordinatorAgent(project.id).executor);
     // 进度唤醒：这一轮的回复不进主对话，要告诉用户时它调 notify_user。
@@ -1104,6 +1113,13 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const quiet = wake.summary.startsWith(PROGRESS_WAKE_MARK) || wake.summary.startsWith(ASK_WAKE_MARK) ? { quiet: true } : {};
     const why = { wake: wakeText(wake), ...quiet, ...(handOver ? { readOnly: true as const } : {}) };
     this.deps.supervisor.enqueue(session.subtaskId, threadId ? { prompt, threadId, ...why } : { prompt, instructions, ...why });
+  }
+
+  /** 主对话的原生会话有多长：full 该换新了，closing 快到了（先请它写摘要）。 */
+  private threadLength(nativeThreadId: string): 'ok' | 'closing' | 'full' {
+    const { turns, tokens } = this.store.runs.threadUsage(nativeThreadId);
+    const share = Math.max(turns / this.limits.chatSessionMaxTurns, tokens / this.limits.chatSessionMaxTokens);
+    return share >= 1 ? 'full' : share >= this.limits.chatSessionClosing ? 'closing' : 'ok';
   }
 
   /** 单人模式改完后：工作目录（独立 worktree 或项目目录）有未提交的改动时，审阅助手在只读会话里看一遍，结论作为一条消息。 */

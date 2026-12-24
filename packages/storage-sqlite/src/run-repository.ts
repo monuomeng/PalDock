@@ -151,6 +151,11 @@ const SQL = {
     UPDATE runs SET input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, cost_usd = ?
      WHERE id = ? AND input_tokens IS NULL`,
   selectUsage: `SELECT ${COLUMNS.usage()} FROM runs WHERE id = ? AND input_tokens IS NOT NULL`,
+  // runs_by_thread
+  threadUsage: `
+    SELECT count(*) AS turns,
+           coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0) + coalesce(cache_read_tokens, 0) + coalesce(cache_write_tokens, 0)), 0) AS tokens
+      FROM runs WHERE native_thread_id = ?`,
   // 每次 Run 一份：主键冲突时不插入，RETURNING 为空
   insertHandoff: `
     INSERT INTO run_handoffs (run_id, summary, notes, goal_met, submitted_at) VALUES (?, ?, ?, ?, ?)
@@ -506,6 +511,10 @@ export class RunRepository implements RunStorePort {
 
   getUsage(runId: string): RunUsageRecord | undefined {
     return this.db.get<RunUsageRecord>(SQL.selectUsage, runId);
+  }
+
+  threadUsage(nativeThreadId: string): { turns: number; tokens: number } {
+    return this.db.get<{ turns: number; tokens: number }>(SQL.threadUsage, nativeThreadId)!;
   }
 
   submitHandoff(runId: string, summary: string, notes: string | null, goalMet: boolean | null): Change<RunHandoffRecord> {

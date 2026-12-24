@@ -116,6 +116,10 @@ export const P3_DEFAULTS = {
    */
   roleSessionMaxTurns: 30,
   roleSessionMaxTokens: 4_000_000,
+  /** 主对话协调助手的会话轮换（context_budget，评估开关后面）：口径和上限同角色会话；到 closing 这个比例先请它写摘要。基线跑完再调。 */
+  chatSessionMaxTurns: 30,
+  chatSessionMaxTokens: 4_000_000,
+  chatSessionClosing: 0.8,
 } as const;
 
 export type P3Limits = typeof P3_DEFAULTS;
