@@ -137,10 +137,28 @@ async function quit(): Promise<void> {
   await service?.stop();
   client = service = undefined;
 }
-async function until(ok: () => boolean, what: string): Promise<void> {
-  for (const end = Date.now() + 10_000; !ok(); await new Promise((r) => setTimeout(r, 10))) if (Date.now() > end) throw new Error(`等不到：${what}（日志 ${logs.join(' / ')}）`);
+/** 走到哪一步了：等不到的时候写进报错里。 */
+function where(): string {
+  const runs = store().db.all<{ id: string; status: string }>(`SELECT subtask_id AS id, status FROM runs ORDER BY rowid`);
+  const name = (id: string) => (id === ids.a ? '大活' : id === ids.other ? '小活' : id === ids.main.subtaskId ? '主对话' : id);
+  const steps = [ids.a, ids.other, ids.main.subtaskId].map((id) => `${name(id)} ${step(id).status} ${JSON.stringify(supervisor().progress(id) ?? null)}`);
+  return `步骤：${steps.join('、')}；运行：${runs.map((r) => `${name(r.id)} ${r.status}`).join('、')}；锁：${JSON.stringify(store().runs.oldLocks())}；日志 ${logs.join(' / ')}`;
 }
-const settle = () => new Promise((r) => setTimeout(r, 150));
+async function until(ok: () => boolean, what: string): Promise<void> {
+  for (const end = Date.now() + 10_000; !ok(); await new Promise((r) => setTimeout(r, 10))) if (Date.now() > end) throw new Error(`等不到：${what}。${where()}`);
+}
+/**
+ * 等到不会再有新的起来：先让排着的那一下过去，再等已经决定要起的都起完。决定起的那一刻就写了一条 starting 的运行，
+ * 后面读 git 才慢，所以慢机器上也不会漏看一个多起的。
+ */
+async function settle(): Promise<void> {
+  await new Promise((r) => setTimeout(r, 150));
+  const handed = () => new Set([...runtime.started, ...runtime.talks].map((r) => r.runId));
+  await until(() => store().db.all<{ id: string }>(`SELECT id FROM runs WHERE status = 'starting'`).every(({ id }) => handed().has(id)), '正在起的都交给执行器');
+}
+const supervisor = () => (service as unknown as { supervisor: RunSupervisor }).supervisor;
+/** 轮到过这一步、被锁挡下来了：这时候再说「没有起」才算数。 */
+const held = (id: string) => until(() => /^locked/.test(String((supervisor().progress(id) as { locked?: unknown } | undefined)?.locked)), '轮到了、被锁挡着');
 const states = (): string[] => store().events.since(0, 5000).flatMap((e: PersistentEvent) => (e.type === 'run.old_checked' ? [e.payload.state] : []));
 const started = () => runtime.started.map((r) => store().runs.getRun(r.runId)!.subtaskId);
 
@@ -183,6 +201,7 @@ describe('上次的执行器没退干净', () => {
   it('执行器还在：不续做，别的任务在同一个目录里也不开工，写明在等什么；它自己退了就接着做', async () => {
     ps.table = [proc(ROOT, 9, 0, 'claude.exe'), proc(70_002, ROOT, 900, 'node.exe')];
     await start();
+    await held(ids.other);
     await settle();
     expect(runtime.started).toEqual([]);
     expect(step(ids.a).status).toBe('blocked');
@@ -237,6 +256,7 @@ describe('上次的执行器没退干净', () => {
   it('说不清是谁的：不给结束，点「我看过了」才解开，一个进程都不动', async () => {
     ps.table = [proc(80_001, 79_999, 900, 'python.exe')];
     await start();
+    await held(ids.other);
     await settle();
     expect(runtime.started).toEqual([]);
     expect((await call('oldRun.list', {}))[0]).toMatchObject({ state: 'unclear', processes: [{ pid: 80_001, name: 'python.exe' }] });
@@ -290,6 +310,7 @@ describe('上次的执行器没退干净', () => {
   it('列不出进程：当成说不清；能列出来以后自己解开', async () => {
     ps.broken = true;
     await start();
+    await held(ids.other);
     await settle();
     expect(runtime.started).toEqual([]);
     expect((await call('oldRun.list', {}))[0]).toMatchObject({ state: 'unclear', processes: [], why: '列不出进程（没有权限）' });
@@ -341,6 +362,7 @@ describe('上次的执行器没退干净', () => {
     const other = step(ids.other);
     await call('task.cancel', { taskId: other.taskId });
     await call('run.recover', { subtaskId: ids.a, expectedVersion: step(ids.a).version, action: 'restart' });
+    await held(ids.a);
     await settle();
     expect(runtime.started).toEqual([]);
     expect((await call('oldRun.list', {}))[0]!.waiting).toEqual(['「大活的一步」']);
@@ -358,6 +380,7 @@ describe('上次的执行器没退干净', () => {
     s.close();
     ps.table = [proc(ROOT, 9, 0, 'claude.exe')];
     await start();
+    await held(ids.other);
     await settle();
     expect(runtime.started).toEqual([]);
     expect(step(ids.a).status).toBe('cancelled');
@@ -398,6 +421,7 @@ describe('只读的那一轮被打断', () => {
     await start();
     await until(() => runtime.started.length === 1, '大活续做');
     await say('怎么样了');
+    await held(ids.main.subtaskId);
     await settle();
     expect(runtime.talks).toEqual([]);
     const views = await call('oldRun.list', {});
@@ -414,14 +438,15 @@ describe('只读的那一轮被打断', () => {
     const run = await seedReadOnly();
     ps.table = [stranger()];
     await start();
+    await held(ids.main.subtaskId);
     await settle();
     expect(runtime.talks).toEqual([]);
     expect((await call('oldRun.list', {})).map((v) => [v.runId, v.state, v.writes])).toEqual([[ids.run, 'unclear', true], [run, 'unclear', false]]);
-    const inner = service as unknown as { supervisor: RunSupervisor; oldRuns: OldRuns };
-    expect(inner.supervisor.progress(ids.main.subtaskId)).toEqual({ state: 'queued', locked: 'locked_talk' });
+    const inner = service as unknown as { oldRuns: OldRuns };
+    expect(supervisor().progress(ids.main.subtaskId)).toEqual({ state: 'queued', locked: 'locked_talk' });
     // 外部 MCP 客户端发来的不算他说的
     inner.oldRuns.onEvents(store().messages.append(ids.main.sessionId, 'user', '外面来的', null, null, '别的程序').events);
-    expect(inner.supervisor.progress(ids.main.subtaskId)).toEqual({ state: 'queued', locked: 'locked_talk' });
+    expect(supervisor().progress(ids.main.subtaskId)).toEqual({ state: 'queued', locked: 'locked_talk' });
     await say('接着说');
     await until(() => runtime.talks.length === 1, '接着做');
     await settle();
@@ -445,6 +470,8 @@ describe('只读的那一轮被打断', () => {
     const run = await seedReadOnly('kickoff');
     ps.table = [talking()];
     await start();
+    await until(() => runtime.started.length === 1, '大活续做');
+    await held(ids.other);
     await settle();
     expect((await call('oldRun.list', {}))[0]).toMatchObject({ runId: run, state: 'alive', writes: false, talk: false, waiting: ['「小活的一步」'] });
     expect(started()).toEqual([ids.a]);
@@ -472,6 +499,7 @@ describe('平时叫停', () => {
     await call('task.cancel', { taskId: ids.task });
     await until(() => store().runs.getRun(run)!.exitState === 'unverified', '核实完');
     await until(() => store().runs.oldLocks()[0]?.lock.state === 'alive', '接着看着');
+    await held(ids.other);
     await settle();
     expect(started()).toEqual([ids.a]);
     expect((await call('oldRun.list', {}))[0]).toMatchObject({ runId: run, state: 'alive', dir: repo, writes: true, stopped: true, resume: false, waiting: ['「小活的一步」'] });
@@ -480,6 +508,7 @@ describe('平时叫停', () => {
     await quit();
     await start();
     await call('run.recover', { subtaskId: ids.other, expectedVersion: step(ids.other).version, action: 'restart' });
+    await held(ids.other);
     await settle();
     expect(runtime.started).toEqual([]);
     expect((await call('oldRun.list', {}))[0]).toMatchObject({ runId: run, stopped: true, waiting: ['「小活的一步」'] });
