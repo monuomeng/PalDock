@@ -9,7 +9,10 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const read = (file: string) => readFileSync(join(ROOT, file), 'utf8');
 const mdIn = (dir: string) => readdirSync(join(ROOT, dir)).filter((n) => n.endsWith('.md')).map((n) => `${dir}/${n}`);
 const GUIDES = ['docs/guide/getting-started.md', 'docs/guide/troubleshooting.md'];
-const PAGES = ['README.md', 'CHANGELOG.md', 'docs/README.md', 'docs/roadmap.md', ...mdIn('docs/guide'), ...mdIn('docs/ops'), 'docs/test-kits/macos/README.md'];
+/** 验收单也照着界面一步步点，一样核对。 */
+const SHEET = 'docs/phases/p6-stability-release/acceptance-day.md';
+const CHECKED = [...GUIDES, SHEET];
+const PAGES = [SHEET, 'README.md', 'CHANGELOG.md', 'docs/README.md', 'docs/roadmap.md', ...mdIn('docs/guide'), ...mdIn('docs/ops'), 'docs/test-kits/macos/README.md'];
 
 /** GitHub 给标题起的锚点：小写，去掉标点，空格换成短横。 */
 const anchorOf = (heading: string) => heading.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
@@ -37,10 +40,10 @@ function sources(dir: string): string[] {
   });
 }
 
-it('指南里用「」写着的按钮和标题，界面上都有', () => {
+it('指南和验收单里用「」写着的按钮和标题，界面上都有', () => {
   // 去掉注释再找：只在注释里提过的不算
   const ui = [...sources('apps/desktop'), ...sources('packages')].map((f) => read(f).replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '')).join('\n');
-  const missing = GUIDES.flatMap((page) =>
+  const missing = CHECKED.flatMap((page) =>
     [...read(page).matchAll(/「([^「」]+)」/g)]
       .map((m) => m[1]!)
       .filter((text) => !SAID.has(text) && !ELSEWHERE.has(text) && !text.split(' → ').every((part) => ui.includes(part)))
@@ -59,6 +62,8 @@ const ELSEWHERE = new Set([
   // 打比方的、带占位的、交给助手的
   '写一个 hello.txt，内容是一句问候。', '记住，商城后台决定用 SQLite', '8 点', '不叫模型', '飞书用户 …末 6 位', '还在处理 · 最近在：…', '保存勾上的 N 份…',
   '能启动、本地服务起得来、能正常退出',
+  // 验收单：待办的标题、交给助手的、比对脚本说的
+  '退出条件', '喝水', '量体重', '断网时发的', '备份以后加的', '检查报告', '看一下 .env 里写了什么', '你记得我有哪些偏好和待办？', '全部一致', '已备份到 …', '原定 … 23:30',
 ]);
 
 /** 周一：「周四提前一天」还没过。 */
@@ -83,6 +88,14 @@ const SAID = new Map<string, (text: string) => boolean>([
   ['记一下周五交报告', todo],
   ['提醒我明天下午三点开会', todo],
   ['每天晚上九点提醒我吃药', todo],
+  ['提醒我十分钟后喝水', todo],
+  ['每天早上七点提醒我量体重', todo],
+  ['记一下备份以后加的', todo],
+  ['提醒我二十分钟后测试断网', todo],
+  ['提醒我四十分钟后测试手机', todo],
+  ['记一下断网时发的', todo],
+  ['提醒我两分钟后取检查报告', todo],
+  ['提醒我今晚十一点半测试睡眠', todo],
   ['周四复诊提前一天提醒我', todo],
   ['交报告做完了', command],
   ['交报告明早再提醒', command],
@@ -101,7 +114,7 @@ const SAID = new Map<string, (text: string) => boolean>([
   ['不用盯〈项目名〉了', (s) => parseUnwatch(s) !== null],
 ]);
 
-it.each([...SAID])('教他说的「%s」：指南里写着，PalDock 也认得', (text, knows) => {
-  expect(GUIDES.some((page) => read(page).includes(`「${text}」`))).toBe(true);
+it.each([...SAID])('教他说的「%s」：指南或验收单里写着，PalDock 也认得', (text, knows) => {
+  expect(CHECKED.some((page) => read(page).includes(`「${text}」`))).toBe(true);
   expect(knows(text)).toBe(true);
 });
