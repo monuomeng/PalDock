@@ -1,6 +1,6 @@
-import type { Card, DeliveryRecord, EphemeralEvent, FocusException, FocusMode, FocusState, FocusView, MatterClass, PersistentEvent, PreferenceRecord, QuietRule, StorePort } from '@paldock/contracts';
+import type { Card, DeliveryRecord, EphemeralEvent, FocusException, FocusMode, FocusState, FocusView, MatterClass, OutboxPort, PersistentEvent, PreferenceRecord, QuietRule, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { activeHold, activeQuietRules, approvalView, dailyCap, effectiveFocus, PROACTIVITY, startOfLocalDay, focusActive, holdSummaryAt, interruptsLeft, lastEndedWindow, MAX_FOCUS_MS, mayInterrupt, quietRuleProblem, quietRulesText, skipEntries, taskRef, type DesktopPresence } from '@paldock/domain';
+import { activeHold, activeQuietRules, approvalView, dailyCap, effectiveFocus, PROACTIVITY, startOfLocalDay, focusActive, holdSummaryAt, interruptsLeft, LATE_MS, momentText, lastEndedWindow, MAX_FOCUS_MS, mayInterrupt, quietRuleProblem, quietRulesText, skipEntries, taskRef, type DesktopPresence } from '@paldock/domain';
 import { staleUserActions } from './user-actions.js';
 import { awaitsUser, judgingReason } from './requirement-change.js';
 
@@ -33,6 +33,8 @@ export interface DeliveryDeps {
    * 没有可发的返回 false。缺省时不发单聊，只打扰桌面。
    */
   toWatchPhone?(build: (conversationId: string) => Card, subject: string): boolean;
+  /** 往手机上发、还排着没发出去的（P6-05）：看有哪些主题，把确定没发出去的一条拿回来。缺省时不撤回。 */
+  unsent?: Pick<OutboxPort, 'waiting' | 'takeBack'>;
   now?: () => Date;
   /** 检查免打扰是否到点的间隔（缺省 30 秒）。 */
   tickMs?: number;
@@ -91,6 +93,10 @@ const SHOWN_WAIT_MS = 10 * 60_000;
 export const BRIEF_KEY = 'brief:';
 /** 删掉或暂停的「先别催」留标题多久（放出来时写「「今天别催我」删掉了。」）。 */
 const STOPPED_HOLD_KEEP_MS = 24 * 3_600_000;
+/** 发到手机的消息的主题 = 这个 + 事项键。 */
+const SUBJECT = 'delivery:';
+/** 没发出去可以改在电脑上说的：到点提醒、错过的提醒、巡检、免打扰结束的摘要。 */
+const TAKEN_BACK_KEYS = ['todo:', 'todo-missed:', CALL_KEY, INSPECT_KEY, 'focus-summary:'];
 const isReminder = (d: DeliveryRecord) => d.matterKey.startsWith('todo:') || d.matterKey.startsWith('todo-missed:');
 
 const viewKey = (v: FocusView) => JSON.stringify([v.active, v.mode, v.until, v.rules]);
@@ -116,6 +122,8 @@ export class DeliveryService {
   private holds = new Map<string, PreferenceRecord>();
   private readonly stoppedHolds = new Map<string, Ending & Pick<PreferenceRecord, 'scope' | 'workspaceId'> & { at: number }>();
   private lastPrune = 0;
+  /** 桌面报过人在不在（没报过的时候当成在，不能据此把手机上的撤回来）。 */
+  private reported = false;
 
   constructor(private readonly deps: DeliveryDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -138,6 +146,7 @@ export class DeliveryService {
 
   tick(): void {
     for (const [what, work] of [
+      ['take back', () => this.takeBack()],
       ['release', () => this.releaseDue()],
       ['remind', () => this.remindStale()],
       ['prune', () => this.prune()],
@@ -150,6 +159,52 @@ export class DeliveryService {
         this.deps.log(`delivery ${what} failed: ${(error as Error).message}`);
       }
     }
+  }
+
+  /** 桌面报了人在不在：在的话，手机上还没发出去的改在电脑上说。 */
+  presenceChanged(): void {
+    this.reported = true;
+    try {
+      this.takeBack();
+    } catch (error) {
+      this.deps.log(`delivery take back failed: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * 断网时排在手机那边、确定没发出去的提醒和巡检（P6-05）：免打扰已经在管的，撤回来压着，进结束时的摘要；
+   * 人已经在电脑前的，撤回来在电脑上说一次，写明是几点的。免打扰结束那份摘要当时电脑上就弹过了（interrupt），
+   * 人回来了只撤手机的，不重说。
+   * 要你决定的不撤：电脑上一直都在，处理掉了就不发（ChannelNotifier.wanted）。
+   */
+  private takeBack(): void {
+    const { unsent } = this.deps;
+    if (!unsent) return;
+    const presence = this.deps.presence();
+    const here = this.reported && presence.uiRunning && !presence.locked && !presence.idle;
+    for (const key of TAKEN_BACK_KEYS.flatMap((prefix) => unsent.waiting(`${SUBJECT}${prefix}`)).map((s) => s.slice(SUBJECT.length))) {
+      const record = this.store.focus.delivery(key);
+      const hold = record !== undefined && this.heldNow(record);
+      if (!hold && !here) continue;
+      this.store.transaction(() => {
+        const item = unsent.takeBack(`${SUBJECT}${key}`);
+        if (!item || !record) return;
+        this.store.focus.takeBack(key);
+        if (hold) return this.store.focus.markHeld(key);
+        this.store.focus.recordInterrupt(key, 'desktop', record.why);
+        const [now, sent] = [this.now(), new Date(item.createdAt)];
+        // 巡检发到手机的卡片可以带外部文字，电脑上只写宿主记下的那一句
+        const body = !isReminder(record) ? record.title : item.card.lines.join('\n');
+        const late = now.getTime() - sent.getTime() < LATE_MS ? '' : `\n（${momentText(sent, now)} 的，手机上没发出去）`;
+        this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: key, title: item.card.title, body: `${body}${late}`, why: record.why, sessionId: record.sessionId, taskId: record.taskId, sensitive: false });
+      });
+    }
+  }
+
+  /** 这条提醒、巡检此刻有没有免打扰（手动的、通知时段、先别催）管着，和投递时同一个判断。 */
+  private heldNow(d: DeliveryRecord): boolean {
+    if (isReminder(d) && activeHold(this.store.preferences.active(), d.workspaceId || null, this.now())) return true;
+    return !mayInterrupt(this.focusFor(d.workspaceId), { class: d.class, workspaceId: d.workspaceId, taskId: d.taskId, watchCall: d.matterKey.startsWith(CALL_KEY) }, this.now().getTime()).interrupt;
   }
 
   /** 「需要你做」卡片等了 24 小时还没回：再打断一次，只一次（免打扰照旧）。连着外部聊天的由渠道在那个聊天里提醒。 */
@@ -609,7 +664,7 @@ export class DeliveryService {
     const presence = this.deps.presence();
     const away = presence.locked || presence.idle || !presence.uiRunning;
     const card: Card = { title: m.title, tone: 'info', lines: m.body.split('\n'), buttons: [] };
-    const subject = `delivery:${m.key}`;
+    const subject = `${SUBJECT}${m.key}`;
     if (away && (this.deps.toOnePhone ? this.deps.toOnePhone(card, subject, origin) : this.deps.toPhone(card, subject))) {
       this.store.focus.recordInterrupt(m.key, 'channel', decision.why);
       return 'channel';
@@ -635,7 +690,7 @@ export class DeliveryService {
     const presence = this.deps.presence();
     const away = presence.locked || presence.idle || !presence.uiRunning;
     const outward = (m.tier === 'call' || m.tier === 'recovered') && phoneCard && this.deps.toWatchPhone;
-    if (away && outward && this.deps.toWatchPhone!(phoneCard!, `delivery:${m.key}`)) {
+    if (away && outward && this.deps.toWatchPhone!(phoneCard!, `${SUBJECT}${m.key}`)) {
       this.store.focus.recordInterrupt(m.key, 'channel', decision.why);
       return 'channel';
     }
@@ -668,7 +723,7 @@ export class DeliveryService {
     const presence = this.deps.presence();
     const away = presence.locked || presence.idle || !presence.uiRunning;
     const outward = away && (why !== null || untracked);
-    const sent = outward && this.deps.toPhone({ title: m.title, tone: m.class === 'blocker' ? 'warning' : 'info', lines: [...(why ? [`为什么现在提醒：${why}`] : []), ...m.body.split('\n')], buttons: [] }, `delivery:${m.key}`);
+    const sent = outward && this.deps.toPhone({ title: m.title, tone: m.class === 'blocker' ? 'warning' : 'info', lines: [...(why ? [`为什么现在提醒：${why}`] : []), ...m.body.split('\n')], buttons: [] }, `${SUBJECT}${m.key}`);
     if (!untracked) this.store.focus.recordInterrupt(m.key, sent ? 'channel' : 'desktop', why);
     const event = { type: 'delivery.interrupt' as const, matterKey: m.key, title: m.title, body: m.body, why, sessionId: m.sessionId, taskId: m.taskId, sensitive: presence.locked };
     // 发到单聊的不是桌面上的普通消息

@@ -66,6 +66,8 @@ export interface FocusStorePort {
   track(input: Pick<DeliveryRecord, 'matterKey' | 'class' | 'workspaceId' | 'taskId' | 'sessionId' | 'title'>): DeliveryRecord;
   /** 记一次打断。 */
   recordInterrupt(matterKey: string, via: 'desktop' | 'channel', why: string | null): DeliveryRecord;
+  /** 交给手机的那次确定没发出去、撤回来了：不算打断过。 */
+  takeBack(matterKey: string): DeliveryRecord | undefined;
   markHeld(matterKey: string): void;
   acknowledge(matterKey: string): void;
   resolve(matterKey: string): void;

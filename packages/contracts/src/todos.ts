@@ -157,6 +157,9 @@ export interface TodoStorePort {
   pendingFires(): TodoFireRecord[];
   /** 错过、还没进汇总的到点记录。 */
   missedFires(): TodoFireRecord[];
+  fire(triggerId: string, fireAt: string): TodoFireRecord | undefined;
+  /** 交给手机的这次一直没发出去：改记成错过。返回改没改。 */
+  missFire(triggerId: string, fireAt: string): boolean;
   markFires(fires: Pick<TodoFireRecord, 'triggerId' | 'fireAt'>[], status: 'delivered' | 'summarized'): PersistentEvent[];
   /** 导出用：全部行，不含到点记录。 */
   exportRows(): TodoExport;

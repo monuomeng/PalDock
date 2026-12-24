@@ -276,6 +276,8 @@ export class BriefService {
     }
     if (held || !open) return;
     this.store.briefs.endFocus(open.id, this.now().toISOString());
+    // 早上那一份也到点了：先出它，免打扰结束这一份并进去，弹窗和页面写的都是「今天的简报」（P6-05）
+    if (isPresent(this.deps.presence())) await this.morning();
     const waiting = this.store.briefs.held();
     const base = waiting.map((b) => asSnapshot(b.base)).reduce(olderOf, asSnapshot(open.snapshot));
     const after = await this.snapshot(true, base.at);

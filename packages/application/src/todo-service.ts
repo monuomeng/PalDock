@@ -20,6 +20,8 @@ import {
   rezoned,
   saysPastTime,
   whenText,
+  LATE_MS,
+  momentText,
   type Capture,
   type Ordered,
   type Recurrence,
@@ -71,6 +73,8 @@ const TASK_ENDED = new Set(['succeeded', 'failed', 'cancelled']);
 export class TodoService {
   private readonly now: () => Date;
   private timer: NodeJS.Timeout | undefined;
+  /** 周期提醒现在按哪个时区排的；启动后头一次没有。 */
+  private zone: string | undefined;
 
   constructor(private readonly deps: TodoDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -375,13 +379,25 @@ export class TodoService {
     }
   }
 
-  /** 换过时区的话，周期提醒的下一次改到新时区的当地钟点（plan.md「时区和夏令时」）；一次性的是绝对时刻，不动。 */
+  /**
+   * 换过时区的话（启动时也看一次），周期提醒的下一次改到新时区的当地钟点（plan.md「时区和夏令时」）；一次性的是绝对时刻，不动。
+   */
   private rezone(): void {
+    // 名字和差几小时都要看：有的进程里名字先变、钟点还是旧的
+    const zone = `${Intl.DateTimeFormat().resolvedOptions().timeZone} ${this.now().getTimezoneOffset()}`;
+    if (zone === this.zone) return;
     for (const t of this.store.todos.dueTriggers(FAR)) {
       if (t.kind !== 'recurring' || !t.rule) continue;
       const next = rezoned(t.rule, new Date(t.nextFireAt!), t.activeFrom, t.activeTo).toISOString();
       if (next !== t.nextFireAt) this.deps.publish(this.store.todos.reschedule(t.id, next).events);
     }
+    this.zone = zone;
+  }
+
+  /** 交给手机的这次提醒等了 12 小时都没发出去（P6-05）：改记成错过，和睡过头的一起合成汇总、列在「错过的提醒」。 */
+  undelivered(subject: string): void {
+    const [, triggerId, fireAt] = /^delivery:todo:([^:]+):(.+)$/.exec(subject) ?? [];
+    if (triggerId && fireAt) this.store.todos.missFire(triggerId, fireAt);
   }
 
   private advanceDue(now: Date): void {
@@ -414,7 +430,7 @@ export class TodoService {
     // 等投期间已经了结（或删了）的：标掉，不投
     if (!todo || !OPEN_TODO_STATUSES.includes(todo.status)) return void this.deps.publish(this.store.todos.markFires([fire], 'delivered'));
     const key = `todo:${fire.triggerId}:${fire.fireAt}`;
-    const body = reminderBody(todo, this.now());
+    const body = reminderBody(todo, new Date(fire.fireAt), this.now());
     delivery.remind({ key, workspaceId: todo.workspaceId, sessionId: null, title: '到点提醒', body }, false, todo.originConversationId);
     this.deps.publish(this.store.todos.markFires([fire], 'delivered'));
     // 群提醒在标完之后发：发群出错也不会让这一次重投、群里收到两遍
@@ -831,6 +847,9 @@ function matchFirst(open: TodoRecord[], query: string): TodoRecord[] {
   return found.length || !query.startsWith('做') || query.length < 2 ? found : matchAll(open, query.slice(1));
 }
 
-function reminderBody(todo: TodoRecord, now: Date): string {
-  return todo.dueAt ? `${todo.title}（截止 ${whenText(new Date(todo.dueAt), now)}）` : todo.title;
+function reminderBody(todo: TodoRecord, fireAt: Date, now: Date): string {
+  const due = todo.dueAt ? `（截止 ${whenText(new Date(todo.dueAt), now)}）` : '';
+  // 电脑睡着、关着时到点的，醒来补的这一次写明原定几点
+  const late = now.getTime() - fireAt.getTime() < LATE_MS ? '' : `（原定 ${momentText(fireAt, now)}）`;
+  return `${todo.title}${due}${late}`;
 }

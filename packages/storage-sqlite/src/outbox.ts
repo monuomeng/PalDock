@@ -2,17 +2,28 @@ import type { Card, ChannelProvider, OutboxItem, OutboxPort } from '@paldock/con
 import type { Clock } from './clock.js';
 import { COLUMNS } from './columns.js';
 import type { Database } from './database.js';
+import { prefixRange } from './prefix-range.js';
 
 /** 同主题的新卡片到了、旧的还没发：旧的作废（不是发送失败，收起时会删掉）。 */
 const SUPERSEDED = '已被同主题的新卡片取代';
+/** 确定没发出去的两种收场：等得太久；人先回到电脑前（或开了免打扰），改在电脑上说。 */
+const EXPIRED = '一直没发出去，过期了';
+const TAKEN_BACK = '还没发出去，改在电脑上说';
+
+const DAY_MS = 24 * 3_600_000;
 
 const SQL = {
   insert: `
     INSERT INTO outbox (channel, target, subject, payload, next_attempt_at, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
-  // 取最早到期的一条并标为发送中（走部分索引 outbox_due）；同一时刻只有投递工作器一个消费者
+  /**
+   * 取最早到期的一条并标为发送中（走部分索引 outbox_due）；同一时刻只有投递工作器一个消费者。
+   * 到期时刻比最长的重试间隔还远：电脑的时钟往回调过，当场算到期。?3 是此刻停着不发的渠道。
+   */
   claimDue: `
     UPDATE outbox SET status = 'sending', attempts = attempts + 1
-     WHERE id = (SELECT id FROM outbox WHERE status = 'pending' AND next_attempt_at <= ? ORDER BY next_attempt_at, id LIMIT 1)
+     WHERE id = (SELECT id FROM outbox
+                  WHERE status = 'pending' AND (next_attempt_at <= ?1 OR next_attempt_at > ?2) AND channel NOT IN (SELECT value FROM json_each(?3))
+                  ORDER BY next_attempt_at, id LIMIT 1)
     RETURNING ${COLUMNS.outbox()}`,
   // 走部分索引 outbox_pending_by_subject（hasSubject 的前半同样）
   supersede: `UPDATE outbox SET status = 'failed', last_error = '${SUPERSEDED}' WHERE status = 'pending' AND target = ? AND subject = ?`,
@@ -35,9 +46,20 @@ const SQL = {
   markFinal: `UPDATE outbox SET status = ?, last_error = ? WHERE id = ?`,
   // 走部分索引 outbox_pending_by_channel
   failPending: `UPDATE outbox SET status = 'failed', last_error = ? WHERE channel = ? AND status = 'pending'`,
+  resume: `UPDATE outbox SET next_attempt_at = ? WHERE channel = ? AND status = 'pending'`,
+  expire: `UPDATE outbox SET status = 'failed', last_error = '${EXPIRED}' WHERE status = 'pending' AND created_at < ? RETURNING ${COLUMNS.outbox()}`,
+  // 等着的不多：扫 pending 的部分索引
+  waiting: `SELECT DISTINCT subject FROM outbox WHERE status = 'pending' AND subject >= ? AND subject < ? ORDER BY id`,
+  // 一次状态变化拿走：正在发的、发到了的、结果不明的（哪怕只有一个单聊是）都不动
+  takeBack: `
+    UPDATE outbox SET status = 'failed', last_error = '${TAKEN_BACK}'
+     WHERE status = 'pending' AND subject = ?1
+       AND NOT EXISTS (SELECT 1 FROM external_conversations c JOIN outbox o ON o.target = c.id AND o.subject = ?1 WHERE o.status IN ('sending', 'sent', 'unknown'))
+    RETURNING ${COLUMNS.outbox()}`,
 } as const;
 
 type OutboxRow = Omit<OutboxItem, 'card'> & { payload: string };
+const toItem = ({ payload, ...rest }: OutboxRow): OutboxItem => ({ ...rest, card: JSON.parse(payload) as Card });
 
 /**
  * 出站队列：业务代码与状态变更同一事务写入，投递工作器按到期时间逐条发送。
@@ -70,11 +92,26 @@ export class Outbox implements OutboxPort {
     return this.db.get(SQL.hasSubject, conversationId, subject, conversationId, subject) !== undefined;
   }
 
-  claimDue(): OutboxItem | undefined {
-    const row = this.db.get<OutboxRow>(SQL.claimDue, this.clock.iso());
-    if (!row) return undefined;
-    const { payload, ...rest } = row;
-    return { ...rest, card: JSON.parse(payload) as Card };
+  claimDue(maxDelayMs = DAY_MS, paused: readonly ChannelProvider[] = []): OutboxItem | undefined {
+    const row = this.db.get<OutboxRow>(SQL.claimDue, this.clock.iso(), this.clock.isoAfter(maxDelayMs), JSON.stringify(paused));
+    return row && toItem(row);
+  }
+
+  resume(provider: ChannelProvider): number {
+    return this.db.run(SQL.resume, this.clock.iso(), provider);
+  }
+
+  expire(keepMs: number): OutboxItem[] {
+    return this.db.all<OutboxRow>(SQL.expire, this.clock.isoAfter(-keepMs)).map(toItem);
+  }
+
+  waiting(prefix: string): string[] {
+    return this.db.all<{ subject: string }>(SQL.waiting, ...prefixRange(prefix)).map((r) => r.subject);
+  }
+
+  takeBack(subject: string): OutboxItem | undefined {
+    const [row] = this.db.all<OutboxRow>(SQL.takeBack, subject);
+    return row && toItem(row);
   }
 
   messageRef(conversationId: string, subject: string): string | undefined {

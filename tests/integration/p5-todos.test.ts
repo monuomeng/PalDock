@@ -304,7 +304,7 @@ describe('到点提醒（P5-03）', () => {
     // 21 日 08:00 开机：吃药 20 日 21:00 在 12 小时内补一次；开会 18 日 15:00 错过
     setNow(new Date(2026, 11, 21, 8, 0));
     todos.tick();
-    expect(interrupts.map((i) => i.body)).toEqual(['吃药']);
+    expect(interrupts.map((i) => i.body)).toEqual(['吃药（原定 12 月 20 日（周日）21:00）']);
     expect(db().todos.missedFires()).toEqual([]);
     const summary = db().db.get<{ title: string; interrupts: number }>(`SELECT title, interrupts FROM deliveries WHERE matter_key LIKE 'todo-missed:%'`);
     expect(summary).toEqual({ title: '开会', interrupts: 0 });
@@ -671,13 +671,13 @@ describe('独立审查 6add282 第 5 条：换时区后周期提醒按当地钟�
     process.env.TZ = 'Asia/Shanghai';
     setNow(new Date(2026, 11, 18, 10, 0));
     todos.tick();
-    expect(interrupts.map((i) => i.body)).toEqual(['喝水']);
+    expect(interrupts.map((i) => i.body)).toEqual(['喝水（原定 09:00）']);
     setNow(new Date(2026, 11, 19, 6, 59));
     todos.tick();
     expect(interrupts).toHaveLength(1);
     setNow(new Date(2026, 11, 19, 7, 0));
     todos.tick();
-    expect(interrupts.map((i) => i.body)).toEqual(['喝水', '开会']);
+    expect(interrupts.map((i) => i.body)).toEqual(['喝水（原定 09:00）', '开会']);
   });
 });
 

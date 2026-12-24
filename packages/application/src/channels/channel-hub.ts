@@ -1,6 +1,8 @@
 import {
+  CHANNEL_PROVIDERS,
   ChannelDeliveryError,
   InboundEnvelope,
+  type Card,
   type ChannelAdapter,
   type ChannelAddress,
   type ChannelProvider,
@@ -11,7 +13,7 @@ import {
   type OutboxItem,
   type StorePort,
 } from '@paldock/contracts';
-import type { P2Limits } from '@paldock/domain';
+import { LATE_MS, momentText, type P2Limits } from '@paldock/domain';
 import { errorText } from '../util.js';
 
 export type InboundOutcome = 'done' | 'rejected';
@@ -22,6 +24,10 @@ export interface ChannelHubDeps {
   log(message: string): void;
   /** 处理一条已落库的入站事件（身份、准入、路由、命令），见 InboundProcessor。 */
   process(envelope: InboundEnvelope): Promise<InboundOutcome>;
+  /** 这张还没发过的卡片还要不要发（排着的时候可能已经在别处处理掉了）。 */
+  wanted(item: OutboxItem): boolean;
+  /** 一直没发出去、不再试了。 */
+  gaveUp(item: OutboxItem): unknown;
   now: () => Date;
   limits: P2Limits;
 }
@@ -44,6 +50,8 @@ export class ChannelHub {
   private timer: NodeJS.Timeout | undefined;
   private stopped = false;
   private kickQueued = false;
+  /** 发不出去的渠道：整队停着，到 until 才拿一条去试；连着几次没成，间隔就越长。 */
+  private readonly down = new Map<ChannelProvider, { failures: number; until: number }>();
 
   constructor(private readonly deps: ChannelHubDeps) {}
 
@@ -51,9 +59,12 @@ export class ChannelHub {
     return this.deps.limits;
   }
 
-  /** 定时兜底：租约过期的入站事件、到期重试的出站消息；没有连接任何渠道时不做事。 */
+  /** 定时兜底：等得太久的出站消息、租约过期的入站事件、到期重试的出站消息；没有连接任何渠道时只做头一样。 */
   start(): void {
-    this.timer = setInterval(() => this.adapters.size > 0 && this.kick(), 5_000);
+    this.timer = setInterval(() => {
+      this.expire();
+      if (this.adapters.size > 0) this.kick();
+    }, 5_000);
     this.timer.unref();
     this.kick();
   }
@@ -136,6 +147,45 @@ export class ChannelHub {
     const status: ChannelStatus = { provider, state, detail, since: at, recoveredAt: recovered ? at : (previous?.recoveredAt ?? null) };
     this.statuses.set(provider, status);
     this.deps.publishEphemeral({ type: 'channel.status', ...status });
+    if (state === 'reconnecting') this.pause(provider, detail ?? '连接断了');
+    else if (state === 'connected') this.recover(provider);
+  }
+
+  /** 发不出去了：这个渠道整队停一会儿。断着的这段日志只记头一行。 */
+  private pause(provider: ChannelProvider, why: string): number {
+    const failures = (this.down.get(provider)?.failures ?? 0) + 1;
+    const delay = Math.min(this.limits.outboxRetryBaseMs * 2 ** (failures - 1), this.limits.outboxRetryMaxMs);
+    if (failures === 1) this.deps.log(`${provider} 断了，先不发：${why}`);
+    this.down.set(provider, { failures, until: this.deps.now().getTime() + delay });
+    return delay;
+  }
+
+  /** 又能发了：攒着的按原来的次序接着发。 */
+  private recover(provider: ChannelProvider): void {
+    if (!this.down.delete(provider)) return;
+    this.deps.log(`${provider} 恢复了，攒着 ${this.deps.store.outbox.resume(provider)} 条`);
+    this.kick();
+  }
+
+  /** 此刻先不发的渠道：没连上的、平台报断开的、刚发不出去还没到再试的时刻的（那个时刻比最长间隔还远，是时钟往回调过）。 */
+  private paused(): ChannelProvider[] {
+    const now = this.deps.now().getTime();
+    const waiting = (p: ChannelProvider) => {
+      const until = this.down.get(p)?.until;
+      return until !== undefined && until > now && until <= now + this.limits.outboxRetryMaxMs;
+    };
+    return CHANNEL_PROVIDERS.filter((p) => !this.adapters.has(p) || this.statuses.get(p)?.state === 'reconnecting' || waiting(p));
+  }
+
+  private expire(): void {
+    try {
+      for (const item of this.deps.store.outbox.expire(this.limits.outboxKeepMs)) {
+        this.deps.log(`${item.provider} delivery gave up: ${item.subject ?? `#${item.id}`}`);
+        this.deps.gaveUp(item);
+      }
+    } catch (error) {
+      this.deps.log(`outbox expire failed: ${errorText(error)}`);
+    }
   }
 
   /** 适配器回调：校验后整体写入 inbox（平台事件 ID 去重），返回后适配器才向平台确认。 */
@@ -176,7 +226,7 @@ export class ChannelHub {
   private async dispatchOutbox(): Promise<void> {
     for (;;) {
       if (this.stopped) return;
-      const item = this.deps.store.outbox.claimDue();
+      const item = this.deps.store.outbox.claimDue(this.limits.outboxRetryMaxMs, this.paused());
       if (!item) return;
       await this.deliver(item);
       await sleep(this.limits.outboxSpacingMs);
@@ -189,30 +239,37 @@ export class ChannelHub {
     const adapter = this.adapters.get(item.provider);
     const conversation = store.channels.getConversation(item.conversationId);
     if (!conversation) return store.outbox.markFinal(item.id, 'failed', '会话不存在');
-    if (!adapter) return this.retryOrFail(item, '渠道未连接');
+    if (!adapter) return store.outbox.markRetry(item.id, 0, '渠道未连接');
     const address: ChannelAddress = conversation;
     try {
       const ref = item.subject ? store.outbox.messageRef(item.conversationId, item.subject) : undefined;
+      if (!ref && !this.deps.wanted(item)) return store.outbox.markFinal(item.id, 'failed', '还没发出去就处理掉了');
       if (ref) {
         try {
           await adapter.edit(address, ref, item.card);
-          return store.outbox.markSent(item, ref);
+          store.outbox.markSent(item, ref);
+          return this.recover(item.provider);
         } catch (error) {
           // 原卡片不能再更新（被删、过期）时改发新卡片
           if (!(error instanceof ChannelDeliveryError && error.outcome === 'failed')) throw error;
         }
       }
-      store.outbox.markSent(item, await adapter.send(address, item.card));
+      store.outbox.markSent(item, await adapter.send(address, this.withTime(item)));
+      this.recover(item.provider);
     } catch (error) {
       const outcome = error instanceof ChannelDeliveryError ? error.outcome : 'retry';
-      if (outcome === 'retry') return this.retryOrFail(item, errorText(error));
+      // 平台回了话（拒绝）说明连得上；连不上、结果不明的先停一会儿，免得后面的一条条撞上去
+      const delay = outcome === 'failed' ? this.recover(item.provider) : this.pause(item.provider, errorText(error));
+      if (outcome === 'retry') return store.outbox.markRetry(item.id, delay ?? 0, errorText(error));
       store.outbox.markFinal(item.id, outcome, errorText(error));
       this.deps.log(`${item.provider} delivery ${outcome}: ${errorText(error)}`);
     }
   }
 
-  private retryOrFail(item: OutboxItem, error: string): void {
-    if (item.attempts >= this.limits.outboxMaxAttempts) return this.deps.store.outbox.markFinal(item.id, 'failed', error);
-    this.deps.store.outbox.markRetry(item.id, this.limits.outboxRetryBaseMs * 2 ** (item.attempts - 1), error);
+  /** 晚到的新卡片末尾写明是几点发出的，不然 09:45 的提醒 10:50 才到，看着像刚到点。 */
+  private withTime(item: OutboxItem): Card {
+    const now = this.deps.now();
+    const sent = new Date(item.createdAt);
+    return now.getTime() - sent.getTime() < LATE_MS ? item.card : { ...item.card, lines: [...item.card.lines, `（${momentText(sent, now)} 发出，晚到了）`] };
   }
 }

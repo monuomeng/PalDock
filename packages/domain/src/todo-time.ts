@@ -435,6 +435,12 @@ export function dueFire(t: TriggerState, now: Date): { fire: Date | null; missed
   return { fire: inTime ? latest : null, missed: !inTime, latest, next };
 }
 
+/** 晚了多久以上，要写明原来是几点的。 */
+export const LATE_MS = 5 * 60_000;
+
+/** 写在一句话里的时刻：当天的只写钟点，别的日子带上日期。 */
+export const momentText = (at: Date, now: Date): string => (localDate(at) === localDate(now) ? `${pad(at.getHours())}:${pad(at.getMinutes())}` : whenText(at, now));
+
 /** 回执里的时刻：「12 月 18 日（周四）09:00」；跨年时带年份。 */
 export function whenText(at: Date, now: Date): string {
   const year = at.getFullYear() === now.getFullYear() ? '' : `${at.getFullYear()} 年 `;

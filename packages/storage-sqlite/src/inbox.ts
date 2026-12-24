@@ -17,19 +17,19 @@ const SQL = {
     RETURNING event_id`,
   /**
    * 取最早的可处理事件，同一会话串行：该会话已有未过期租约时跳过。
-   * 过期的 processing 视为崩溃遗留，可被重新领取。候选走 inbox_open，会话占用检查走 inbox_processing。
+   * 过期的 processing 视为崩溃遗留，可被重新领取；租约比一整段还长的，是电脑的时钟往回调过，同样算过期。候选走 inbox_open，会话占用检查走 inbox_processing。
    */
   claim: `
     UPDATE inbox SET status = 'processing', lease_until = $leaseUntil, attempts = attempts + 1
      WHERE (queue, event_id) = (
        SELECT queue, event_id FROM inbox AS candidate
         WHERE status IN ('pending', 'processing')
-          AND (status = 'pending' OR lease_until < $now)
+          AND (status = 'pending' OR lease_until < $now OR lease_until > $leaseUntil)
           AND NOT EXISTS (
             SELECT 1 FROM inbox AS busy
              WHERE busy.status = 'processing'
                AND busy.conversation_key = candidate.conversation_key
-               AND busy.lease_until >= $now)
+               AND busy.lease_until BETWEEN $now AND $leaseUntil)
         ORDER BY received_at
         LIMIT 1)
     RETURNING queue, event_id AS eventId, conversation_key AS conversationKey, payload, attempts`,

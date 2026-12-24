@@ -81,6 +81,8 @@ export interface ChannelServiceDeps {
   hosted?: () => HostedProcessService | undefined;
   /** 项目管家（P5 第三片）：巡检单聊卡片上的按钮。 */
   steward?: () => StewardService | undefined;
+  /** 一直没发出去、不再试了的那条消息的主题：到点提醒落进「错过的提醒」。 */
+  gaveUp?: (subject: string) => void;
   /** 回执卡片看执行器进度（AU-15）；缺省时照旧回「收到，已交给协调助手」。 */
   supervisor?: ReceiptSupervisor;
 }
@@ -143,6 +145,8 @@ export class ChannelService {
       publishEphemeral: deps.publishEphemeral,
       log: deps.log,
       process: (envelope) => processor.process(envelope),
+      wanted: (item) => item.subject === null || this.notifier.wanted(item.subject),
+      gaveUp: (item) => item.subject !== null && deps.gaveUp?.(item.subject),
     });
     this.notifier = new ChannelNotifier({
       ...common,

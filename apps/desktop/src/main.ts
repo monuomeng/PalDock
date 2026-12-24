@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { app, BaseWindow, BrowserWindow, dialog, globalShortcut, ipcMain, Notification, powerMonitor, powerSaveBlocker, shell, type IpcMainInvokeEvent } from 'electron';
 import { beforeRestoreName, COMMAND_NAMES, ErrorCode, type CommandName, type DataRepair, type EphemeralEvent, type FocusView, type PersistentEvent, type RendererResult } from '@paldock/contracts';
 import { P2_DEFAULTS } from '@paldock/domain';
-import { dailyLog, IpcClient, LOCK_FILE, NOT_SENT } from '@paldock/platform';
+import { dailyLog, IpcClient, LOCK_FILE, NOT_SENT, watchTimeZone } from '@paldock/platform';
 import { APP_ORIGIN, registerAppScheme, serveRenderer } from './app-protocol.js';
 import { readBootstrap, writeBootstrap } from './bootstrap.js';
 import { listBackups, restoreDialog, restoreState } from './backups.js';
@@ -811,6 +811,7 @@ async function boot(): Promise<void> {
   if (process.platform === 'win32') watchSessionEnd((sessionWatcher = new BaseWindow({ show: false, skipTaskbar: true })));
   startData(place);
   if (process.env.PALDOCK_DIAGNOSTICS === '1') startPowerDiagnostics(() => dataRoot!);
+  watchTimeZone((from, to) => desktopLog(`time zone changed: ${from} → ${to}`));
   watchPresence(powerMonitor, P2_DEFAULTS.idleThresholdSeconds, (next) => {
     // 先让桌宠收起正文，再让服务按新状态投递（锁屏后的打断不会赶在桌宠知道锁屏之前）
     if (next.locked !== locked) {

@@ -196,6 +196,60 @@ describe('outbox', () => {
     expect(plan(`UPDATE outbox SET status = 'failed' WHERE status = 'pending' AND target = 'c' AND subject = 's'`)).toContain('outbox_pending_by_subject');
   });
 
+  it('停着的渠道先不发，别的照发；好了以后按放进来的次序都算到期', () => {
+    const { conversation } = seedDm();
+    const enqueue = (title: string) => store.outbox.enqueue('feishu', conversation.id, { ...card, title });
+    const [a, b] = [enqueue('a'), enqueue('b')];
+    expect(store.outbox.claimDue(60_000, ['telegram'])!.id).toBe(a);
+    store.outbox.markRetry(a, 60_000, 'network');
+    expect(store.outbox.claimDue(60_000, ['feishu'])).toBeUndefined();
+    expect(store.outbox.resume('telegram')).toBe(0);
+    expect(store.outbox.resume('feishu')).toBe(2);
+    expect([store.outbox.claimDue(60_000)!.id, store.outbox.claimDue(60_000)!.id]).toEqual([a, b]);
+  });
+
+  it('时钟往回调过：到期时刻比最长间隔还远的当场算到期', () => {
+    const { conversation } = seedDm();
+    const id = store.outbox.enqueue('feishu', conversation.id, card);
+    advance(-59_000);
+    expect(store.outbox.claimDue(60_000)).toBeUndefined();
+    advance(-2_000);
+    expect(store.outbox.claimDue(60_000)!.id).toBe(id);
+  });
+
+  it('等了太久的一律失败，说得出是哪几条；正在发的不算', () => {
+    const { conversation } = seedDm();
+    const enqueue = (subject: string) => store.outbox.enqueue('feishu', conversation.id, card, subject);
+    enqueue('sending');
+    store.outbox.claimDue();
+    enqueue('old');
+    advance(3_600_000);
+    enqueue('new');
+    advance(1);
+    expect(store.outbox.expire(3_600_000).map((i) => i.subject)).toEqual(['old']);
+    expect(store.outbox.expire(3_600_000)).toEqual([]);
+    expect(store.outbox.waiting('n')).toEqual(['new']);
+  });
+
+  it('撤回只拿确定没发出去的：正在发、发到了、结果不明的不动；拿走了就不再发', () => {
+    const { conversation } = seedDm();
+    const other = seedDm('ou_2').conversation;
+    const enqueue = (subject: string, to = conversation) => store.outbox.enqueue('feishu', to.id, card, subject);
+    enqueue('delivery:todo:a');
+    enqueue('delivery:todo:a', other);
+    enqueue('delivery:call:b');
+    expect(store.outbox.waiting('delivery:todo:')).toEqual(['delivery:todo:a']);
+    const first = store.outbox.claimDue()!;
+    expect(store.outbox.takeBack('delivery:todo:a')).toBeUndefined();
+    store.outbox.markFinal(first.id, 'unknown', '超时');
+    expect(store.outbox.takeBack('delivery:todo:a')).toBeUndefined();
+    store.outbox.markFinal(first.id, 'failed', '拒绝');
+    expect(store.outbox.takeBack('delivery:todo:a')).toMatchObject({ subject: 'delivery:todo:a', card });
+    expect(store.outbox.takeBack('delivery:todo:a')).toBeUndefined();
+    expect(store.outbox.claimDue()!.subject).toBe('delivery:call:b');
+    expect(store.outbox.claimDue()).toBeUndefined();
+  });
+
   it('启动恢复把发送中的消息记为 unknown，不重发', () => {
     const { conversation } = seedDm();
     const id = store.outbox.enqueue('feishu', conversation.id, card);

@@ -585,12 +585,23 @@ export interface OutboxItem {
   subject: string | null;
   card: Card;
   attempts: number;
+  /** 放进来的时刻。 */
+  createdAt: string;
 }
 
 export interface OutboxPort {
   /** subject 非空时：同一会话里该主题已有卡片就更新它，否则发新卡片。 */
   enqueue(provider: ChannelProvider, conversationId: string, card: Card, subject?: string | null): number;
-  claimDue(): OutboxItem | undefined;
+  /** 最早到期的一条。maxDelayMs：最长的重试间隔，缺省一天（到期时刻更远的是时钟往回调过，算到期）；paused 里的渠道先不发。 */
+  claimDue(maxDelayMs?: number, paused?: readonly ChannelProvider[]): OutboxItem | undefined;
+  /** 渠道好了：等着重试的都算到期，按原来的次序发。返回有几条。 */
+  resume(provider: ChannelProvider): number;
+  /** 放进来超过 keepMs 还没发出去的一律失败，返回这几条。 */
+  expire(keepMs: number): OutboxItem[];
+  /** 主题以 prefix 开头、还排着的有哪些（按先后，不重复）。 */
+  waiting(prefix: string): string[];
+  /** 把这个主题确定没发出去的撤回来；正在发、发到了、结果不明的不动，返回 undefined。 */
+  takeBack(subject: string): OutboxItem | undefined;
   messageRef(conversationId: string, subject: string): string | undefined;
   /** 这个会话里该主题的卡片已发出或在待发队列里。 */
   hasSubject(conversationId: string, subject: string): boolean;

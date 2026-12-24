@@ -85,7 +85,7 @@ export class InboundProcessor {
 
   private withinRate(accountId: string): boolean {
     const now = this.deps.now().getTime();
-    const window = (this.recent.get(accountId) ?? []).filter((t) => now - t < 60_000);
+    const window = (this.recent.get(accountId) ?? []).filter((t) => t <= now && now - t < 60_000);
     const ok = window.length < this.limits.inboundPerMinute;
     if (ok) window.push(now);
     this.recent.set(accountId, window);

@@ -1,3 +1,4 @@
+import { OPEN_TODO_STATUSES } from '@paldock/contracts';
 import { executorOfRole } from '../agent-service.js';
 import type {
   Card,
@@ -77,6 +78,12 @@ const actionSubject = (actionId: string) => `action:${actionId}`;
 const remindSubject = (actionId: string) => `action-24h:${actionId}`;
 /** 交给你决定的一步：按交给你的那次交付记（退回重做后又交给你是新的一张）。 */
 const decisionSubject = (subtaskId: string, runId: string) => `decide:${subtaskId}@${runId}`;
+
+/** 主题拆成种类和后面的编号。 */
+const split = (subject: string): [kind: string, id: string] => {
+  const at = subject.indexOf(':');
+  return [subject.slice(0, at), subject.slice(at + 1)];
+};
 
 /**
  * 业务事件 → 外部渠道：
@@ -341,6 +348,47 @@ export class ChannelNotifier {
     // 只更新收到过（或正排队要收）审批卡片的会话
     for (const conversation of this.channels.activeDirectConversations()) {
       if (this.deps.store.outbox.hasSubject(conversation.id, subject)) this.deps.send(conversation, card, subject);
+    }
+  }
+
+  /**
+   * 排着、还没到过那个聊天的卡片还要不要发（断网时可能排上几个小时，P6-05）：期间在电脑上处理掉的不发了。
+   * 认不出主题的照发；已经到过的不问这个，由各自的「更新那张卡片」处理。
+   */
+  wanted(subject: string): boolean {
+    const { store } = this.deps;
+    const [kind, id] = split(subject);
+    switch (kind) {
+      case 'approval':
+        return store.runs.getApproval(id)?.status === 'pending';
+      case 'approval-group':
+        return store.runs.approvalsOfGroup(id).some((a) => a.status === 'pending');
+      case 'question':
+        return store.questions.get(id)?.status === 'open';
+      case 'plan':
+        return store.plans.getPlan(id)?.status === 'proposed';
+      case 'action':
+      case 'action-24h':
+        return store.userActions.get(id)?.status === 'open';
+      case 'decide': {
+        const subtaskId = id.slice(0, id.lastIndexOf('@'));
+        return this.decisionKey(subtaskId) === subject && decisionOf(store, store.tasks.getSubtask(subtaskId)) !== undefined;
+      }
+      case 'notice': {
+        // 连着这个聊天的对话像它的回复一样照转；别的在电脑上看过就不用再说
+        const notice = store.coordinator.getNotice(Number(id));
+        return !!notice && !notice.answeredAt && (notice.kind === 'question' || notice.status !== 'read' || this.channels.conversationOfMainSession(notice.sessionId) !== undefined);
+      }
+      case 'delivery':
+        return !store.focus.delivery(id)?.resolvedAt && this.wanted(id);
+      case 'todo': {
+        const at = id.indexOf(':');
+        const fire = store.todos.fire(id.slice(0, at), id.slice(at + 1));
+        const todo = fire && store.todos.get(fire.todoId);
+        return !!todo && OPEN_TODO_STATUSES.includes(todo.status);
+      }
+      default:
+        return true;
     }
   }
 

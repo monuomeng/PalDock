@@ -77,6 +77,8 @@ const SQL = {
   pendingFires: `SELECT ${FIRE_COLS} FROM todo_fires WHERE status IN ('pending', 'missed') AND status = 'pending' ORDER BY fire_at`,
   missedFires: `SELECT ${FIRE_COLS} FROM todo_fires WHERE status IN ('pending', 'missed') AND status = 'missed' ORDER BY fire_at`,
   markFire: `UPDATE todo_fires SET status = ?3, delivered_at = ?4 WHERE trigger_id = ?1 AND fire_at = ?2 AND status IN ('pending', 'missed')`,
+  fire: `SELECT ${FIRE_COLS} FROM todo_fires WHERE trigger_id = ? AND fire_at = ?`,
+  missFire: `UPDATE todo_fires SET status = 'missed', delivered_at = NULL WHERE trigger_id = ? AND fire_at = ? AND status = 'delivered'`,
   pruneFires: `DELETE FROM todo_fires WHERE status IN ('delivered', 'summarized') AND created_at < ?`,
   // 走 todos_by_planned 的 status 前缀；了结的个人待办一年也就几千条
   closedSince: `SELECT ${COLS} FROM todos WHERE status IN ('done', 'cancelled') AND done_at >= ? ORDER BY done_at DESC LIMIT ?`,
@@ -237,6 +239,14 @@ export class TodoRepository implements TodoStorePort {
 
   missedFires(): TodoFireRecord[] {
     return this.db.all<TodoFireRecord>(SQL.missedFires);
+  }
+
+  fire(triggerId: string, fireAt: string): TodoFireRecord | undefined {
+    return this.db.get<TodoFireRecord>(SQL.fire, triggerId, fireAt);
+  }
+
+  missFire(triggerId: string, fireAt: string): boolean {
+    return this.db.run(SQL.missFire, triggerId, fireAt) > 0;
   }
 
   markFires(fires: Pick<TodoFireRecord, 'triggerId' | 'fireAt'>[], status: 'delivered' | 'summarized'): PersistentEvent[] {

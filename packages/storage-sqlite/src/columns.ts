@@ -100,7 +100,7 @@ export const COLUMNS = {
     `input_tokens AS inputTokens, output_tokens AS outputTokens, cache_read_tokens AS cacheReadTokens,
      cache_write_tokens AS cacheWriteTokens, cost_usd AS costUsd`,
   ),
-  outbox: cols(`id, channel AS provider, target AS conversationId, subject, payload, attempts`),
+  outbox: cols(`id, channel AS provider, target AS conversationId, subject, payload, attempts, created_at AS createdAt`),
 } as const;
 
 /** prepare_command、auto_policy 以 JSON 文本存储，读出时还原。 */

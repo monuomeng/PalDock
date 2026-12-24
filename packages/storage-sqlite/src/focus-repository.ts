@@ -2,6 +2,7 @@ import type { Change, DeliveryRecord, FocusException, FocusState, FocusStorePort
 import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
+import { prefixRange } from './prefix-range.js';
 
 const FOCUS_ID = 'focus';
 const FOCUS_COLS = `mode, until, exceptions, set_at AS setAt`;
@@ -14,15 +15,6 @@ type Row = Omit<DeliveryRecord, 'held'> & { held: number };
 const toRecord = (row: Row): DeliveryRecord => ({ ...row, held: row.held === 1 });
 
 /** 免打扰与投递记录（P4-09 / P4-02）。 */
-/**
- * 前缀对应的主键范围 [前缀, 前缀最后一个字加一)：SQLite 按字节比文本，最后一个字的码位加一以后，
- * 所有以这个前缀开头的键都落在里面，别的都不在（前缀不能为空；最后一个字是代理对的不会出现，我们的前缀都以「:」收尾）。
- */
-function prefixRange(prefix: string): [string, string] {
-  const last = prefix.codePointAt(prefix.length - 1)!;
-  return [prefix, prefix.slice(0, -1) + String.fromCodePoint(last + 1)];
-}
-
 export class FocusRepository implements FocusStorePort {
   constructor(
     private readonly db: Database,
@@ -102,6 +94,15 @@ export class FocusRepository implements FocusStorePort {
         matterKey,
       )!,
     );
+  }
+
+  takeBack(matterKey: string): DeliveryRecord | undefined {
+    const row = this.db.get<Row>(
+      `UPDATE deliveries SET interrupts = MAX(interrupts - 1, 0), last_via = NULL, updated_at = ? WHERE matter_key = ? RETURNING ${COLS}`,
+      this.clock.iso(),
+      matterKey,
+    );
+    return row && toRecord(row);
   }
 
   markHeld(matterKey: string): void {

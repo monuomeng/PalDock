@@ -24,7 +24,7 @@ import {
   type RuntimeAdapter,
   type ServerFrame,
 } from '@paldock/contracts';
-import { acquireDataLock, listenIpc, MemoryHost, nodeRuntimeEnv, readFrames, serializeFrame, tokensEqual, writeFrame } from '@paldock/platform';
+import { acquireDataLock, listenIpc, MemoryHost, nodeRuntimeEnv, readFrames, serializeFrame, tokensEqual, watchTimeZone, writeFrame } from '@paldock/platform';
 import { P1_DEFAULTS, type P2Limits } from '@paldock/domain';
 import { ClaudeAdapter } from '@paldock/runtime-claude';
 import { CodexAdapter } from '@paldock/runtime-codex';
@@ -198,6 +198,7 @@ export class LocalService {
   private delivery!: DeliveryService;
   private todos!: TodoService;
   private briefs!: BriefService;
+  private unwatchZone: (() => void) | undefined;
   private preferences!: PreferenceService;
   private focusIntent!: FocusIntent;
   private dayEnd!: DayEndService;
@@ -496,6 +497,7 @@ export class LocalService {
         hosted: () => service.hosted,
         steward: () => service.steward,
         supervisor: service.supervisor,
+        gaveUp: (subject) => service.todos.undelivered(subject),
         ...(options.channels?.limits ? { limits: options.channels.limits } : {}),
       });
       // 提醒投递与免打扰（P4-02 / P4-09）
@@ -509,6 +511,7 @@ export class LocalService {
         toPhone: (card, subject) => service.channels.toPhone(card, subject),
         toOnePhone: (card, subject, origin) => service.channels.toOnePhone(card, subject, origin),
         toWatchPhone: (build, subject) => service.channels.toWatchPhone(build, subject),
+        unsent: store.outbox,
         pruneCandidates: () => service.preferences.pruneCandidates(),
         focusChanged: () => void service.briefs?.focusChanged(),
         busy: () => service.busy,
@@ -564,6 +567,10 @@ export class LocalService {
       service.channels.start();
       service.delivery.start();
       service.todos.start();
+      service.unwatchZone = watchTimeZone((from, to) => {
+        log(`time zone changed: ${from} → ${to}`);
+        service.todos.tick();
+      });
       service.briefs.start();
       service.inspection.start();
       const memoryTick = () => void service.memory.tick().catch((error) => log(`memory tick failed: ${(error as Error).message}`));
@@ -772,6 +779,7 @@ export class LocalService {
   setPresence({ busy = false, ...presence }: { locked: boolean; idle: boolean; busy?: boolean }): void {
     this.busy = busy;
     this.channels.setPresence({ uiRunning: true, ...presence });
+    this.delivery?.presenceChanged();
     void this.briefs?.presenceChanged({ uiRunning: true, ...presence });
   }
 
@@ -790,6 +798,7 @@ export class LocalService {
   async stop(): Promise<void> {
     this.delivery?.stop();
     this.todos?.stop();
+    this.unwatchZone?.();
     // 退出算离开：存一份只读库的快照，下次启动人在电脑前时照回到电脑出（P5 第四片）
     this.briefs?.stop();
     await this.briefs?.quit();
