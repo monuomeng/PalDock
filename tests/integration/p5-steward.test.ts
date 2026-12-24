@@ -67,8 +67,8 @@ beforeEach(async () => {
     remoteOf: async () => 'git@github.com:acme/shop.git',
     token: async () => null,
     lastCommit: (root) => steward.headCommit(root),
-    // 项目目录是假的：当成干净的仓库（合并冲突的用例在 p5-inspection 和 repo-state.test）
-    repoState: async () => ({ readable: true, conflicts: [], inProgress: null }),
+    // 和 service.ts 一样走管家的缓存和 git 位子
+    repoState: (root) => steward.repoState(root),
     log: () => {},
     now: () => new Date(now),
   });
@@ -83,6 +83,8 @@ beforeEach(async () => {
       if (c === 'throw') throw new Error('git 读不了');
       return c ?? null;
     },
+    // 项目目录是假的：当成干净的仓库（合并冲突的用例在 p5-inspection 和 repo-state.test）
+    repoState: async () => ({ readable: true, conflicts: [], inProgress: null }),
     now: () => new Date(now),
   });
 });
@@ -700,6 +702,49 @@ describe('监督审 5c84ae5 的 U2、U3、U5、b', () => {
     await Promise.all(ids.map((id) => slow.project(id)));
     expect(most).toBe(4);
     expect(new Set(done).size).toBe(30);
+  });
+
+  it('看合并冲突那一读和最新提交共用 30 秒缓存和 4 个位子：短时间连着看两次只读一次（监督审 c5d4f5b 第 1 条）', async () => {
+    let running = 0;
+    let most = 0;
+    const reads: string[] = [];
+    const slot = async <T>(value: T) => {
+      most = Math.max(most, ++running);
+      await new Promise((r) => setTimeout(r, 5));
+      running--;
+      return value;
+    };
+    let pair!: StewardService;
+    const health = new InspectionService({
+      store,
+      reader: new GithubReader({ fetch, now: () => new Date(now) }),
+      remoteOf: async () => null,
+      token: async () => null,
+      lastCommit: (root) => pair.headCommit(root),
+      repoState: (root) => pair.repoState(root),
+      log: () => {},
+      now: () => new Date(now),
+    });
+    pair = new StewardService({
+      store,
+      inspection: health,
+      publish: () => {},
+      log: () => {},
+      commits: () => slot([commit(1)]),
+      repoState: (root) => {
+        reads.push(root);
+        return slot({ readable: true, conflicts: [], inProgress: null });
+      },
+      now: () => new Date(now),
+    });
+    for (let i = 0; i < 10; i += 1) project(`项目${i}`);
+    await Promise.all([pair.board(), pair.board()]);
+    await pair.board();
+    expect(reads).toHaveLength(10);
+    expect(most).toBeLessThanOrEqual(4);
+    now += 31_000;
+    await pair.board();
+    expect(reads).toHaveLength(20);
   });
 });
 

@@ -55,12 +55,14 @@ import {
   stageText,
   tellWhat,
   type CommitLine,
+  type RepoState,
   type Evidence,
   type LocalDate,
   type RepoRef,
 } from '@paldock/domain';
 import { CALL_KEY, INSPECT_KEY, type DeliveryService } from './delivery.js';
 import { git } from './git.js';
+import { repoStateOf } from './repo-state.js';
 import type { InspectionService, TroubleKind } from './inspection-service.js';
 import { HOST_SOURCE } from './stop-service.js';
 
@@ -78,6 +80,8 @@ export interface StewardDeps {
   log(message: string): void;
   /** 项目目录最近的提交，新的在前（最多 200 条）；读不到为 null。缺省跑 `git log`。 */
   commits?(rootPath: string): Promise<CommitLine[] | null>;
+  /** 项目目录有没有没合完的（只读）；缺省见 repo-state.ts。 */
+  repoState?(rootPath: string): Promise<RepoState>;
   /** 投递（接线后才有）：巡检命中、巡检出事、本地检查规则叫的交给它。 */
   delivery?: () => Pick<DeliveryService, 'watch' | 'acknowledge'> | undefined;
   /** 这个项目的看板、近况、规则变了（页面据此重画；只带项目号，不带外面来的字）。 */
@@ -205,6 +209,7 @@ export function hitText(hit: InspectionHitRecord): string {
 export class StewardService {
   private readonly now: () => Date;
   private readonly commitCache = new Map<string, { at: number; value: Promise<CommitLine[] | null> }>();
+  private readonly repoCache = new Map<string, { at: number; value: Promise<RepoState> }>();
   private gitRunning = 0;
   private readonly gitWaiting: (() => void)[] = [];
 
@@ -654,6 +659,16 @@ export class StewardService {
   private reply(sessionId: string, text: string, deskOnly: boolean): void {
     const change = deskOnly ? this.store.messages.append(sessionId, 'system', text, null, null, null, 'paldock') : this.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE);
     this.deps.publish(change.events);
+  }
+
+  /** 项目目录有没有没合完的（给巡检服务算健康用）：和提交记录一样在内存里留 30 秒、占同一组 git 位子。 */
+  repoState(rootPath: string): Promise<RepoState> {
+    const at = this.now().getTime();
+    const hit = this.repoCache.get(rootPath);
+    if (hit && at - hit.at < COMMIT_CACHE_MS) return hit.value;
+    const value = this.gitSlot(() => (this.deps.repoState ?? repoStateOf)(rootPath)).catch((): RepoState => ({ readable: false, conflicts: [], inProgress: null }));
+    this.repoCache.set(rootPath, { at, value });
+    return value;
   }
 
   private commits(rootPath: string): Promise<CommitLine[] | null> {

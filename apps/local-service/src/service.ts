@@ -334,6 +334,7 @@ export class LocalService {
         reader: new GithubReader(options.githubFetch ? { fetch: options.githubFetch } : {}),
         token: (name) => tokens.read(name),
         lastCommit: (rootPath) => service.steward.headCommit(rootPath),
+        repoState: (rootPath) => service.steward.repoState(rootPath),
         onHits: (workspaceId, hits) => service.steward.hitsFound(workspaceId, hits),
         // 打开巡检那一次的出事不另说：回执已经说了
         onTrouble: (workspaceId, kind, reason) => void (enabling.has(workspaceId) || service.steward.inspectionTrouble(workspaceId, kind, reason)),
