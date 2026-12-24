@@ -347,6 +347,7 @@ export class LocalService {
       cleanup.recoverUnfinished();
       service.mcp = new McpGateway({
         store,
+        dataRoot,
         publish,
         plans: () => plans,
         coordinator: () => service.coordinator,

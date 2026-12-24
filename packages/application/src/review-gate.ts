@@ -7,6 +7,7 @@ import { outputTail, readCheckOutput } from './check-output.js';
 import { checkReworkPrompt, HANDOFF_NUDGE_PROMPT, hostedReviewBlock, reviewPrompt, reviewReworkPrompt } from './prompts.js';
 import { memberPreferenceBlock } from './preference-layer.js';
 import { evalOn } from './coordinator-eval.js';
+import { handoffCard } from './handoff-card.js';
 import { unseenSince, waitingFor } from './requirement-change.js';
 import { REVIEW_COPY_CHANGED } from './review-copy.js';
 import { basisOf } from './requirements.js';
@@ -196,7 +197,7 @@ export class ReviewGate {
     const task = store.tasks.getTask(subtask.taskId)!;
     const prompt = reviewPrompt(
       node,
-      { commitSha: result.commitSha, baseCommit: subtask.baseCommit ?? 'HEAD', diffStat: result.diffStat, handoff: handoffOf(store, work.id) },
+      { commitSha: result.commitSha, baseCommit: subtask.baseCommit ?? 'HEAD', diffStat: result.diffStat, handoff: handoffOf(store, work.id), ...(evalOn('handoff_card') ? { card: handoffCard(store, subtask) } : {}) },
       // 验收依据在前、按它判；开工说明在后只作参考（AU-13）
       [basisOf(store, task, subtask.id), this.deps.kickoff?.()?.reviewBlock(subtask), hostedReview(store.processes.ofRun(work.id)), memberPreferenceBlock(store, task.workspaceId, 'review')].filter(Boolean).join('\n\n'),
     );

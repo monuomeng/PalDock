@@ -51,7 +51,8 @@ import type { RequirementReviewService } from './requirement-review.js';
 import type { UserActionService } from './user-actions.js';
 import type { TodoService } from './todo-service.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
-import { evalGroups } from './coordinator-eval.js';
+import { evalGroups, evalOn } from './coordinator-eval.js';
+import { handoffCard, readEvidence } from './handoff-card.js';
 import { isPersonalSpace, personalRefusal, PERSONAL_BLOCKED_TOOLS } from './personal-space.js';
 
 /** 令牌对应的调用者：只认服务签发时记下的 Run 和角色，不信模型自报身份。 */
@@ -107,6 +108,8 @@ export interface McpGatewayDeps {
   memory?: () => MemoryService | undefined;
   /** 这次 Run 到现在只用过 PalDock 工具吗（监管器按执行器报的工具判）；缺省时判不了，按用过算。 */
   onlyPaldockTools?: (runId: string) => boolean;
+  /** 数据根目录：read_evidence 取检查输出用；缺省时取不到检查输出。 */
+  dataRoot?: string;
   /** 只用来算令牌过没过期、等了多久：宿主给的是醒着的钟，睡一夜醒来那一轮的令牌还能用。 */
   now?: () => number;
 }
@@ -448,7 +451,9 @@ export class McpGateway {
         return this.getTask(caller);
       case 'submit_result': {
         if (this.reviewRun(caller)) throw new CodedError('bad_request', '审阅请用 submit_review 交结论');
-        const { summary, notes, goalMet, needsUser } = args as McpToolArgs<'submit_result'>;
+        const { summary, notes: said, goalMet, needsUser, unresolved } = args as McpToolArgs<'submit_result'>;
+        // 没解决的问题（handoff_card，评估开关后面）并进 notes 存，不加列
+        const notes = unresolved?.length ? [said, `没解决的：\n${unresolved.map((u) => `- ${u}`).join('\n')}`].filter(Boolean).join('\n\n') : said;
         // 目标达成没有（2026-12-02 飞书复测：脚本缺失、进程没起来，如实报告了就被当成完成）：闸门据此判定，没达成交给用户
         const handoff = () => this.deps.store.runs.submitHandoff(caller.runId, summary, notes ?? null, goalMet);
         // 要用户做事（E1，评估开关开着才有这个参数）：卡片和交接同一个事务，节点交接后等你，闸门不判
@@ -458,6 +463,10 @@ export class McpGateway {
           ? '「需要你做」卡片已经出在对话里，这一步等用户。这一轮到此结束；他回了 PalDock 会开新一轮，带上他的回复'
           : 'PalDock 会在 Run 结束后核对检查命令和交付范围';
         return { handoffId: record.runId, submittedAt: record.submittedAt, next };
+      }
+      case 'read_evidence': {
+        const { ref, offset } = args as McpToolArgs<'read_evidence'>;
+        return readEvidence(this.deps.store, this.deps.dataRoot, caller.runId, ref, offset);
       }
       case 'get_status': {
         const { limit } = args as McpToolArgs<'get_status'>;
@@ -793,7 +802,7 @@ export class McpGateway {
               commitSha: delivered?.commitSha ?? null,
               baseCommit: subtask.baseCommit,
               diffStat: delivered?.diffStat ?? null,
-              handoff: handoffOf(store, work.id),
+              handoff: (evalOn('handoff_card') && handoffCard(store, subtask)) || handoffOf(store, work.id),
             },
           }
         : {}),

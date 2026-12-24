@@ -5,6 +5,7 @@ export * from './git.js';
 export * from './mcp-gateway.js';
 export * from './plan-service.js';
 export * from './task-graph-scheduler.js';
+export { statFiles } from './diff-stat.js';
 export * from './review-gate.js';
 export * from './integration.js';
 export * from './coordinator.js';

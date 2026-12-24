@@ -1,5 +1,7 @@
 import type { StorePort, SubtaskRecord, TaskRecord, WakeRecord } from '@paldock/contracts';
 import { isUnmetClosed, taskRef, visibleLine } from '@paldock/domain';
+import { evalOn } from './coordinator-eval.js';
+import { handoffMismatches } from './handoff-card.js';
 import { titleForModel } from './handover.js';
 import { decisionOf } from './node-decisions.js';
 import { handoffOf, nodeTitle } from './task-graph-scheduler.js';
@@ -68,6 +70,8 @@ function nodeLine(store: StorePort, subtask: SubtaskRecord, handoffChars: number
   const run = subtask.status === 'succeeded' ? store.runs.latestRun(subtask.id) : undefined;
   const handoff = run && handoffOf(store, run.id);
   if (handoff) parts.push(`交接：${oneLine(handoff, handoffChars)}`);
+  const mismatches = run && evalOn('handoff_card') ? handoffMismatches(store, subtask, run) : [];
+  if (mismatches.length > 0) parts.push(`和 PalDock 核实的对不上：${mismatches.join('；')}`);
   return `  - 「${nodeTitle(store, subtask)}」（${roleName(store, subtask.role)}）${parts.join('。')}`;
 }
 

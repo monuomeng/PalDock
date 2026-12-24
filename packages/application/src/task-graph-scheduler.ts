@@ -7,6 +7,9 @@ import { waitingFor } from './requirement-change.js';
 import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
 import { settleTask } from './transitions.js';
+import { evalOn } from './coordinator-eval.js';
+import { statFiles } from './diff-stat.js';
+import { handoffCard } from './handoff-card.js';
 import { MicroBatch } from './util.js';
 
 /** 叫醒时提示里带的长任务输出末尾行数。 */
@@ -52,28 +55,14 @@ export function upstreamOf(store: StorePort, subtask: SubtaskRecord): UpstreamHa
   const graph = store.plans.graph(subtask.taskId);
   const self = graph.find((n) => n.id === subtask.id);
   return (self?.dependsOn ?? []).map((id) => {
+    const title = graph.find((n) => n.id === id)?.title ?? id;
+    // 固定结构的交接（handoff_card，评估开关后面）：宿主核实的和助手说的分开
+    const upstream = evalOn('handoff_card') ? store.tasks.getSubtask(id) : undefined;
+    if (upstream) return { title, summary: null, card: handoffCard(store, upstream) ?? '  没有交接说明' };
     const latest = store.runs.latestRun(id);
     const files = statFiles(latest ? store.runs.getResult(latest.id)?.diffStat : null);
-    return { title: graph.find((n) => n.id === id)?.title ?? id, summary: latest ? handoffOf(store, latest.id, UPSTREAM_MAX) : null, ...(files.length > 0 ? { files } : {}) };
+    return { title, summary: latest ? handoffOf(store, latest.id, UPSTREAM_MAX) : null, ...(files.length > 0 ? { files } : {}) };
   });
-}
-
-/** `git diff --stat` 每一行开头的文件名（最后一行汇总不算）。 */
-export function statFiles(stat: string | null | undefined): string[] {
-  if (!stat) return [];
-  return stat
-    .split('\n')
-    .map((line) => /^\s*(.+?)\s+\|\s/.exec(line)?.[1]?.trim())
-    .filter((f): f is string => !!f)
-    .map(renamedTo);
-}
-
-/** 重命名行取新路径：`src/{a.ts => b.ts}` → `src/b.ts`，`a.ts => b.ts` → `b.ts`。 */
-function renamedTo(file: string): string {
-  const braced = /^(.*)\{(.*) => (.*)\}(.*)$/.exec(file);
-  if (braced) return `${braced[1]}${braced[3]}${braced[4]}`.replace(/\/\//g, '/');
-  const plain = file.split(' => ');
-  return plain.length === 2 ? plain[1]! : file;
 }
 
 /**

@@ -52,6 +52,17 @@ export const MCP_TOOLS = {
         needsUser: UserActionArgs.optional().describe(
           '只有用户能做的事（在他那边跑查询或命令、提供文件或数据、登录某个系统）才能接着做时填：PalDock 出一张「需要你做」卡片，这一步等他；他回了 PalDock 开新一轮、带上他的回复',
         ),
+        unresolved: z.array(z.string().trim().min(1).max(300)).max(10).optional().describe('没解决的问题，一条一句；下一步和审阅都会看到。没有就不填'),
+      })
+      .strict(),
+  },
+  read_evidence: {
+    roles: [...COORDINATOR, ...SPECIALISTS],
+    description: '按引用取原文：检查命令的输出（check:…）、交接全文（handoff:…）、那一轮最后的回复（reply:…）。引用写在 PalDock 给你的交接里；只在开头不够判断时才取。太长时分段，用返回的 nextOffset 接着取。',
+    args: z
+      .object({
+        ref: z.string().trim().min(1).max(120).describe('交接里写的引用，原样填'),
+        offset: z.number().int().min(0).default(0).describe('从第几个字开始'),
       })
       .strict(),
   },
@@ -424,13 +435,13 @@ export const isMcpTool = (name: string): name is McpToolName => Object.hasOwn(MC
  * requirement_change 群里改要求（AU-10）、readonly_judge 只读核对交协调助手判（一次性副本做成后可能整组撤掉）、revert 撤回助手的改动、
  * review_copy 计划节点的审阅那一轮放进一次性副本（第二段原型，监督线程 2026-12-16 定；开着时 readonly_judge 不再管审阅轮，只管调研）。
  */
-export const EVAL_GROUPS = ['self_research', 'user_action', 'group_reply', 'team_finish', 'requirement_change', 'readonly_judge', 'revert', 'review_copy', 'host_progress'] as const;
+export const EVAL_GROUPS = ['self_research', 'user_action', 'group_reply', 'team_finish', 'requirement_change', 'readonly_judge', 'revert', 'review_copy', 'host_progress', 'handoff_card'] as const;
 export type EvalGroup = (typeof EVAL_GROUPS)[number];
 /**
  * 原型组：「全开」（PALDOCK_COORDINATOR_EVAL=1、true）不含它们，只能按名字开（PALDOCK_EVAL_GROUPS）。
  * 评估开关那一套（前七组）的评估和钉住测试不受原型影响。
  */
-export const PROTOTYPE_GROUPS: ReadonlySet<EvalGroup> = new Set<EvalGroup>(['review_copy', 'host_progress']);
+export const PROTOTYPE_GROUPS: ReadonlySet<EvalGroup> = new Set<EvalGroup>(['review_copy', 'host_progress', 'handoff_card']);
 /** 「全开」开的组：除了原型组的全部。 */
 export const EVAL_ALL: readonly EvalGroup[] = EVAL_GROUPS.filter((g) => !PROTOTYPE_GROUPS.has(g));
 /** 开着的组；true = 全开（不含原型组）、false = 全关（测试和老的调用方便）。 */
@@ -450,6 +461,7 @@ export const EVAL_TOOLS: Readonly<Partial<Record<McpToolName, EvalGroup>>> = {
   record_requirement_change: 'requirement_change',
   review_requirement_change: 'requirement_change',
   propose_revert: 'revert',
+  read_evidence: 'handoff_card',
 };
 
 /** 这些组开着时这个工具存在吗。 */
@@ -462,13 +474,14 @@ export const mcpToolEnabled = (name: McpToolName, groups: EvalGroupsInput): bool
  * 还在评估的参数和它跟的组：参数的说明专业助手在工具列表里看得到，也是提示词。
  * 组关着时不列出，带了按未知字段拒绝（参数都是 strict）。
  */
-const EVAL_FIELDS: Partial<Record<McpToolName, { group: EvalGroup; fields: Record<string, true> }>> = { submit_result: { group: 'team_finish', fields: { needsUser: true } } };
+const EVAL_FIELDS: Partial<Record<McpToolName, Readonly<Record<string, EvalGroup>>>> = { submit_result: { needsUser: 'team_finish', unresolved: 'handoff_card' } };
 
 /** 这些组开着时这个工具的参数。 */
 export function mcpToolArgs(name: McpToolName, groups: EvalGroupsInput): z.ZodType {
   const args: z.ZodType = MCP_TOOLS[name].args;
-  const gated = EVAL_FIELDS[name];
-  return !gated || evalGroupOn(groups, gated.group) ? args : (args as z.ZodObject).omit(gated.fields);
+  const off = Object.entries(EVAL_FIELDS[name] ?? {}).filter(([, group]) => !evalGroupOn(groups, group));
+  const fields: Record<string, true> = Object.fromEntries(off.map(([field]) => [field, true as const]));
+  return off.length === 0 ? args : (args as z.ZodObject).omit(fields);
 }
 
 /** 某个角色能看到的工具（MCP tools/list）。 */

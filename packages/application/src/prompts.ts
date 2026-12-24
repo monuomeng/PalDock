@@ -35,6 +35,8 @@ export interface UpstreamHandoff {
   summary: string | null;
   /** 上游这次改了哪些文件（P4-20，取自它交付时的改动统计）；拿不到为空。 */
   files?: string[];
+  /** 固定结构的交接（handoff_card，评估开关后面）：给了就只用它。 */
+  card?: string;
 }
 
 /**
@@ -59,7 +61,7 @@ export function planNodePrompt(
   if (node.paths.length > 0) parts.push(`相关路径：\n${node.paths.map((p) => `- ${p}`).join('\n')}`);
   if (upstream.length > 0) {
     const lines = upstream.map(
-      (u) => `- ${u.title}：${u.summary ? u.summary.slice(0, 2000) : '（没有交接说明）'}${u.files?.length ? `\n  这次改了：${u.files.join('、')}` : ''}`,
+      (u) => u.card !== undefined ? `- ${u.title}\n${u.card}` : `- ${u.title}：${u.summary ? u.summary.slice(0, 2000) : '（没有交接说明）'}${u.files?.length ? `\n  这次改了：${u.files.join('、')}` : ''}`,
     );
     parts.push(`上游子任务已经完成（它们的改动在哪里、你要验证什么，见「工作方式」）：\n${lines.join('\n')}`);
   }
@@ -74,6 +76,8 @@ export interface ReviewSubject {
   baseCommit: string;
   diffStat: string | null;
   handoff: string | null;
+  /** 固定结构的交接（handoff_card，评估开关后面）：给了就代替 handoff。 */
+  card?: string | null;
 }
 
 /**
@@ -94,7 +98,8 @@ export function reviewPrompt(node: { title: string; goal: string; paths: readonl
   ];
   if (subject.diffStat) parts.push(`改动统计：\n${subject.diffStat}`);
   if (node.paths.length > 0) parts.push(`相关路径：\n${node.paths.map((p) => `- ${p}`).join('\n')}`);
-  if (subject.handoff) parts.push(`开发助手的交接：\n${subject.handoff.slice(0, 4000)}`);
+  if (subject.card) parts.push(`这次交付的交接（助手说的只供参考，按验收依据自己核对）：\n${subject.card}`);
+  else if (subject.handoff) parts.push(`开发助手的交接：\n${subject.handoff.slice(0, 4000)}`);
   parts.push(
     [
       ...(inCopy ? REVIEW_COPY_RULES : ['你是只读的审阅助手：不要修改、提交或删除任何文件。', ...(evalGroupOn(groups, 'readonly_judge') ? [EVAL_READONLY_CHECK_RULE] : [])]),
