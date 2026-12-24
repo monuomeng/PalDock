@@ -66,6 +66,27 @@ describe('协调助手主会话的存储', () => {
     expect(store.coordinator.listWakes(sid, 10).map((w) => w.status)).toEqual(['pending', 'done']);
   });
 
+  it('重启时正在处理的那次说的是已经叫停的任务：不放回队列；说别的任务的、你说的话照旧放回', () => {
+    const { ws, session } = seed();
+    const task = (key: string) => store.tasks.createTask({ workspaceId: ws.id, title: key, goal: key, role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: `key-${key}-0000` }).record.task.id;
+    const [stopped, other] = [task('a'), task('b')];
+    const running = (sessionId: string, trigger: 'task_event' | 'user_message', dedupeKey: string) => {
+      const wake = store.coordinator.addWake({ sessionId, trigger, dedupeKey, summary: dedupeKey })!.record;
+      store.coordinator.setWake(wake.id, 'running');
+      return wake.id;
+    };
+    // 一个对话同时只处理一次：分在三个对话里
+    const more = () => store.coordinator.createMainSession(ws.id, '另一个').record.sessionId;
+    const a = running(session.sessionId, 'task_event', `evt:7:task:${stopped}`);
+    const b = running(more(), 'task_event', `evt:8:task:${other}`);
+    const c = running(more(), 'user_message', 'msg:1');
+    store.tasks.requestStop(stopped, 'desktop', null);
+    const { record, events } = store.coordinator.requeueRunningWakes('服务重启');
+    expect(record.map((w) => w.id).sort()).toEqual([b, c]);
+    expect(events).toHaveLength(3);
+    expect(store.coordinator.listWakes(session.sessionId, 5)).toEqual([expect.objectContaining({ id: a, status: 'dropped', note: '任务已叫停' })]);
+  });
+
   it('通知进「待我处理」；看过后不再出现、不再升级；升级只标一次', () => {
     const { session } = seed();
     const sid = session.sessionId;

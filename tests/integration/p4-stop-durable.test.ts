@@ -323,10 +323,16 @@ describe('停止意图持久化（P4-21）', () => {
     expect(hostSays().at(-1)).toMatch(/^正在停止「贪吃蛇」/);
     // 快照已落库再重启（快照落库前就重启的时机见 p4-stop-tree.test.ts）
     await until(() => s().store.runs.getExitTree(dev.request.runId), (t) => t !== null, '进程快照落库');
+    // 被杀的那一刻，协调助手正在处理这个任务的一件事
+    const wake = s().store.coordinator.addWake({ sessionId: main.sessionId, trigger: 'task_event', dedupeKey: `evt:99999:task:${taskId}`, summary: '开发在等审批' })!.record;
+    s().store.coordinator.setWake(wake.id, 'running');
     const before = runtime.runs.length;
     await kill(s());
 
     await boot({ restart: { alive: true } });
+    // 任务已经叫停：那件事不再重新处理，协调助手也不会为它再开一轮
+    expect(s().store.coordinator.listWakes(main.sessionId, 5).find((w) => w.id === wake.id)).toMatchObject({ status: 'dropped' });
+    expect(pendingWakes()).toBe(0);
     // 不续做：没有新的执行，开发和测试都取消，任务取消
     await new Promise((r) => setTimeout(r, 100));
     expect(runtime.runs.length).toBe(before);

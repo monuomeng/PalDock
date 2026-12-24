@@ -237,7 +237,7 @@ describe('P3 重启恢复', () => {
     await until(() => s.store.runs.latestRun(node(s, taskId, 'a').id)?.nativeTurnId, (t) => !!t, 'turn 记下');
     writeFileSync(join(a.request.cwd, 'a.txt'), 'a\n');
     // 被杀之前它已经经 MCP 交了交接、说目标达成（AU-00 起没说不算完成）
-    s.store.runs.submitHandoff(a.request.runId, 'a 做完了', null, true);
+    s.store.runs.submitHandoff(a.request.runId, 'a 做完了', '端口改成了 8081', true);
     await kill(s);
 
     runtime.turns.set(`turn_${a.request.runId}`, { status: 'completed', finalMessage: 'a 做完了' });
@@ -247,7 +247,8 @@ describe('P3 重启恢复', () => {
     expect(runtime.of('a')).toHaveLength(1); // 没重新执行
     expect(s.store.runs.getRun(a.request.runId)).toMatchObject({ status: 'succeeded' });
     expect(s.store.runs.getResult(a.request.runId)).toMatchObject({ finalMessage: 'a 做完了' });
-    await started('b');
+    // 它写的补充真的交到了下游手里
+    expect((await started('b')).request.prompt).toMatch(/- a：a 做完了\n它给下游和审阅的补充（.*）：「端口改成了 8081」/);
     // 事件里能看到恢复了什么
     expect(s.store.events.since(0, 5000).filter((e) => e.type === 'recovery.performed').map((e) => e.aggregateId)).toContain(node(s, taskId, 'a').id);
   });

@@ -121,6 +121,12 @@ const SQL = {
   // wakes_by_run
   eventWakeKeysOfRun: `SELECT dedupe_key AS key FROM wakes WHERE run_id = ? AND trigger = 'task_event'`,
   listWakes: `SELECT ${COLUMNS.wake()} FROM wakes WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
+  // 正在处理的那次说的是已经叫停的任务：不再重开一轮（叫停不能撤回，P4-21）；没跑完的唤醒只有几条
+  dropStopped: `
+    UPDATE wakes SET status = 'dropped', note = '任务已叫停', ended_at = ?
+     WHERE status = 'running' AND trigger = 'task_event'
+       AND EXISTS (SELECT 1 FROM tasks t WHERE t.stop_requested_at IS NOT NULL AND t.id = substr(wakes.dedupe_key, -length(t.id)))
+    RETURNING ${COLUMNS.wake()}`,
   requeueRunning: `
     UPDATE wakes SET status = 'pending', note = ?, run_id = NULL WHERE status = 'running'
     RETURNING ${COLUMNS.wake()}`,
@@ -377,8 +383,9 @@ export class CoordinatorRepository implements CoordinatorStorePort {
 
   requeueRunningWakes(note: string): Change<WakeRecord[]> {
     return this.db.transaction(() => {
+      const dropped = this.db.all<WakeRecord>(SQL.dropStopped, this.clock.iso());
       const record = this.db.all<WakeRecord>(SQL.requeueRunning, note);
-      return { record, events: record.map((w) => this.wakeEvent(w)) };
+      return { record, events: [...dropped, ...record].map((w) => this.wakeEvent(w)) };
     });
   }
 

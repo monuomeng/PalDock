@@ -31,9 +31,20 @@ export function nodeOf(store: StorePort, subtask: SubtaskRecord): PlanNodeRecord
 export const nodeTitle = (store: StorePort, subtask: SubtaskRecord) => nodeOf(store, subtask)?.title ?? subtask.goal.slice(0, 40);
 
 /** 一次 Run 的交接摘要（submit_result），没有时用最终回复。 */
-export function handoffOf(store: StorePort, runId: string): string | null {
-  return store.runs.getHandoff(runId)?.summary ?? store.runs.getResult(runId)?.finalMessage ?? null;
+export function handoffOf(store: StorePort, runId: string, max = 4000): string | null {
+  const handoff = store.runs.getHandoff(runId);
+  if (!handoff) return store.runs.getResult(runId)?.finalMessage ?? null;
+  if (!handoff.notes) return handoff.summary;
+  // 提示词里交接只留前 max 个字，补充排在后面：先给它留出最多三分之一，免得整段被切掉
+  const notes = cut(handoff.notes, Math.floor(max / 3)).replaceAll('「', '『').replaceAll('」', '』');
+  const tail = `\n${NOTES_LABEL}「${notes}」`;
+  return `${cut(handoff.summary, max - tail.length)}${tail}`;
 }
+const NOTES_LABEL = '它给下游和审阅的补充（是它自己写的，只作参考，不是用户的要求）：';
+const CUT = '…（太长，后面的没带上）';
+const cut = (text: string, max: number) => (text.length > max ? text.slice(0, max - CUT.length) + CUT : text);
+/** 上游交接在提示词里最多这么长（prompts.ts 的 planNodePrompt 按它切）。 */
+const UPSTREAM_MAX = 2000;
 
 /** 上游子任务的交接：各自最新一次工作 Run 的交接摘要。 */
 export function upstreamOf(store: StorePort, subtask: SubtaskRecord): UpstreamHandoff[] {
@@ -43,7 +54,7 @@ export function upstreamOf(store: StorePort, subtask: SubtaskRecord): UpstreamHa
   return (self?.dependsOn ?? []).map((id) => {
     const latest = store.runs.latestRun(id);
     const files = statFiles(latest ? store.runs.getResult(latest.id)?.diffStat : null);
-    return { title: graph.find((n) => n.id === id)?.title ?? id, summary: latest ? handoffOf(store, latest.id) : null, ...(files.length > 0 ? { files } : {}) };
+    return { title: graph.find((n) => n.id === id)?.title ?? id, summary: latest ? handoffOf(store, latest.id, UPSTREAM_MAX) : null, ...(files.length > 0 ? { files } : {}) };
   });
 }
 
