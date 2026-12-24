@@ -231,6 +231,27 @@ describe('改待办：说的词对上恰好一条才改', () => {
     expect(say(personalSession, '我今天先做什么？').handled).toBe(true);
     expect(lastSystem(personalSession)).toBe('今天的次序：\n1. 交周报（今天截止）\n2. 整理发票（标了重要）\n等你确认：验收登录页');
   });
+
+  it('今天先做什么：有审批、卡住的步骤在等你时末尾说一句在简报里；个人空间算全部项目，项目里只算这个项目（P5 收尾第 2 项）', async () => {
+    const { say, personalSession, projectSession, personal, project, lastSystem } = await setup();
+    mk(personal.id, '交周报', { importance: 3 });
+    mk(project.id, '部署结果');
+    const make = (workspaceId: string, title: string) => {
+      const record = db().tasks.createTask({ workspaceId, title, goal: title, role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: title }).record;
+      const run = db().runs.createRun({ subtaskId: record.subtask.id, sessionId: record.session.id, runtime: 'claude' }).record.id;
+      return { subtask: record.subtask.id, run };
+    };
+    expect(say(personalSession, '今天先做什么').handled).toBe(true);
+    expect(lastSystem(personalSession)).toBe('今天的次序：\n1. 交周报（标了重要）\n2. 部署结果');
+    const other = db().tasks.ensureWorkspace('另一个项目', 'D:/另一个项目');
+    const ask = make(project.id, '装依赖');
+    db().runs.requestApproval({ runId: ask.run, kind: 'command', riskLevel: 'medium', summary: 'pnpm install', detail: null, cwd: null, nativeRequestId: 'r1', ttlMs: 86_400_000 });
+    db().db.run(`UPDATE subtasks SET status = 'blocked' WHERE id = ?`, make(other.id, '迁移数据').subtask);
+    expect(say(personalSession, '今天先做什么').handled).toBe(true);
+    expect(lastSystem(personalSession)).toBe('今天的次序：\n1. 交周报（标了重要）\n2. 部署结果\n另有 2 件等你决定，在简报里');
+    expect(say(projectSession, '今天先做什么').handled).toBe(true);
+    expect(lastSystem(projectSession)).toBe('今天的次序：\n1. 部署结果\n另有 1 件等你决定，在简报里\n只列了这个项目的，全部在个人空间看。');
+  });
 });
 
 describe('到点提醒（P5-03）', () => {

@@ -95,6 +95,17 @@ const added = (before: readonly string[], after: readonly string[], since: strin
 /** 快照里的卡片哪些算「等你的」：通知只是告诉你一声，不等你（卡片键是 `<类别>:<编号>`）。 */
 export const waitingCards = (cards: readonly string[]): string[] => cards.filter((c) => !c.startsWith('notice:'));
 
+/** 待处理的条目分成卡住的步骤（同一步只算一次）和卡片（`<类别>:<编号>`）：简报「等你的」一节和「今天先做什么」末尾那句同一套。 */
+export function attentionWaits(items: readonly { stuck: boolean; subtaskId: string | null; kind: string; itemId: string }[]): { blocked: string[]; cards: string[] } {
+  return {
+    blocked: [...new Set(items.filter((a) => a.stuck && a.subtaskId).map((a) => a.subtaskId!))],
+    cards: items.filter((a) => !a.stuck).map((a) => `${a.kind}:${a.itemId}`),
+  };
+}
+
+/** 「另有 N 件等你决定」的 N：卡住的步骤加等你的卡片（通知不算）。 */
+export const projectWaits = (waits: { blocked: readonly string[]; cards: readonly string[] }): number => waits.blocked.length + waitingCards(waits.cards).length;
+
 const byKind = (ids: readonly string[], prefix: string) => ids.filter((x) => x.startsWith(`${prefix}:`)).map((x) => idOf(x.slice(prefix.length + 1)));
 
 /**
@@ -199,7 +210,7 @@ export const BRIEF_HIT_WORD: Record<string, string> = { new_issue: '新 issue', 
  * 不带任何标题、仓库里的字。
  */
 /** 此刻等你的件数：等你批 / 等你定的卡片、卡住的步骤、等你确认的待办。 */
-const waitingCount = (now: Snapshot) => Object.values(now.projects).reduce((n, p) => n + waitingCards(p.cards).length + p.blocked.length, 0) + now.personal.confirm.length;
+const waitingCount = (now: Snapshot) => Object.values(now.projects).reduce((n, p) => n + projectWaits(p), 0) + now.personal.confirm.length;
 
 /** 什么都没有：没变化、没「昨天停在哪」、没等你的、今天没排待办、也不是第一份（这样的当天那一份照记下，不弹通知，不算进上限）。 */
 export const briefHasNothing = (changes: BriefChanges, now: Snapshot): boolean =>
