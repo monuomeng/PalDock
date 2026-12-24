@@ -7,7 +7,7 @@
  * 2. 运行时并发：复制中途、备份核对完之后、改名到隔离区之后，另一个进程改了工作树 → 保留并提示重新预览，原目录和登记都在。
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { applyBackup, backupDirName, readBackupManifest, WorktreeCleanupService } from '@paldock/application';
@@ -58,7 +58,7 @@ async function setup(hooks: { copyFile?: (from: string, to: string) => void; onS
     return at(name);
   };
   const propose = () => cleanup.propose({ workspaceId, sessionId: session.sessionId, runId: null });
-  return { repo, cleanup, add, propose };
+  return { repo, cleanup, add, propose, session };
 }
 
 afterEach(() => {
@@ -301,5 +301,26 @@ describe('P4-17 工作树清理·往返校验（能恢复到清理前）', () =>
     expect(readFileSync(join(wt, 'src', 'a.js'), 'utf8')).toBe('隔离后才改的\n');
     expect(readdirSync(root!).some((n) => n.includes('.paldock-removing-'))).toBe(false);
     expect(registered(repo)).toContain(norm(wt));
+  });
+
+  it('清理到一半进程退出：启动时照盘上看到的收尾，不接着删；备份后改了名的写清在哪、备份在哪', async () => {
+    const { repo, cleanup, add, propose, session } = await setup();
+    const [gone, moved, untouched] = [add('gone'), add('moved'), add('untouched')];
+    const record = await propose();
+    store!.cleanups.start(record.id, record.version, record.scan.items.map((i) => ({ path: i.path, action: i.path === itemAt(record, untouched).path ? 'remove' : i.category === 'keep' ? 'keep' : 'backup_remove', state: 'pending', note: null })));
+    rmSync(gone, { recursive: true });
+    const aside = `${itemAt(record, moved).path}.paldock-removing-${record.id.slice(-8)}`;
+    renameSync(moved, aside);
+
+    cleanup.recoverUnfinished();
+    const done = store!.cleanups.get(record.id)!;
+    expect(done.status).toBe('done');
+    expect([gone, moved, untouched].map((path) => resultAt(done, path).state)).toEqual(['done', 'failed', 'skipped']);
+    expect(resultAt(done, moved).note).toContain(aside);
+    expect(existsSync(join(aside, 'README.md'))).toBe(true);
+    expect(registered(repo)).toContain(norm(untouched));
+    expect(store!.db.get<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT 1`, session.sessionId)?.body).toContain('清理到一半 PalDock 退出了');
+    // 收过尾的不再收第二遍
+    expect(store!.cleanups.running()).toEqual([]);
   });
 });

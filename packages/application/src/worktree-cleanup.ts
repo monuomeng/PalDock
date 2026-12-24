@@ -616,6 +616,9 @@ export interface CleanupDeps {
   onStage?: (stage: 'backed-up' | 'quarantined', path: string) => void;
 }
 
+/** 删之前先改成的隔离名（同级）。 */
+const quarantineOf = (id: string, path: string) => `${path.replace(/[\\/]+$/, '')}.paldock-removing-${id.slice(-8)}`;
+
 /** 备份目录名里用的安全片段：只留字母数字和 . _ -，不以点开头，最长 60。 */
 const safeSegment = (text: string) => text.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+/, '').slice(0, 60) || 'wt';
 
@@ -853,6 +856,30 @@ export class WorktreeCleanupService {
     return done;
   }
 
+  /**
+   * 清理到一半进程退出的卡片：启动时照盘上看到的收尾，不接着删，也不挪东西。
+   * 每一项做到哪了没有记下来，只能看目录还在不在；挪到隔离名下的可能已经删了一部分，完整的改动在备份里。
+   */
+  recoverUnfinished(): void {
+    for (const record of this.deps.store.cleanups.running()) {
+      const results = record.results.map((r, i): CleanupResult => {
+        if (r.state !== 'pending') return r;
+        if (r.action === 'keep') return { ...r, state: 'kept', note: '按你的选择保留' };
+        const aside = quarantineOf(record.id, r.path);
+        if (existsSync(aside)) return { ...r, state: 'failed', note: `清理到一半 PalDock 退出了。目录改名成了 ${aside}，里面可能已经删了一部分；完整的改动备份在 ${this.backupDir(record.id, i, r.path)}` };
+        if (existsSync(r.path)) return { ...r, state: 'skipped', note: '清理到一半 PalDock 退出了，这个目录还在。要清就重新扫描' };
+        return { ...r, state: 'done', note: '清理到一半 PalDock 退出了，目录已经不在了。git 里要是还有登记，重新扫描会列出来' };
+      });
+      const { record: done, events } = this.deps.store.cleanups.finish(record.id, 'done', results);
+      this.deps.publish(events);
+      this.report(done);
+    }
+  }
+
+  private backupDir(id: string, index: number, path: string): string {
+    return join(this.deps.dataRoot, 'cleanup-backups', id, backupDirName(index, path));
+  }
+
   /** 执行一项。保留的不动；指纹对不上就跳过，原样保住目录、分支和文件。 */
   private async execute(id: string, index: number, repo: string, item: CleanupItem, action: CleanupAction): Promise<Pick<CleanupResult, 'state' | 'note'>> {
     if (action === 'keep') return { state: 'kept', note: item.category === 'keep' ? (item.reasons[0] ?? null) : '按你的选择保留' };
@@ -894,7 +921,7 @@ export class WorktreeCleanupService {
     }
     const kept = item.branch ? `，分支 ${item.branch} 保留` : rescued ? `，独有提交留在恢复分支 ${rescued}` : '';
     if (action === 'backup_remove') {
-      const dir = join(this.deps.dataRoot, 'cleanup-backups', id, backupDirName(index, item.path));
+      const dir = this.backupDir(id, index, item.path);
       // 备份期间别的进程改了工作树：保留并提示重新预览（这次的备份留着，不影响原目录）
       const changedSince = async (path: string) =>
         (await currentFingerprint(path, item.branch)) !== item.fingerprint ? `备份期间工作目录又有变化（${await describeChange({ ...item, path })}），已保留，请重新预览` : null;
@@ -914,7 +941,7 @@ export class WorktreeCleanupService {
       }
       // 原子改名到同级的隔离名：改名之后再有进程往原路径写，写的是新目录，不会被删；
       // Windows 上目录里有文件被占用时改名会失败，这时也保留
-      const quarantine = `${item.path.replace(/[\\/]+$/, '')}.paldock-removing-${id.slice(-8)}`;
+      const quarantine = quarantineOf(id, item.path);
       try {
         renameSync(item.path, quarantine);
       } catch (error) {
@@ -1022,7 +1049,7 @@ export class WorktreeCleanupService {
       .filter((r) => r.state !== 'kept' || record.scan.items.find((i) => i.path === r.path)?.category !== 'keep')
       .map((r) => `- ${basename(r.path)}：${CLEANUP_STATE_LABEL[r.state]}${r.note ? `，${r.note}` : ''}`);
     const count = (s: CleanupResult['state']) => record.results.filter((r) => r.state === s).length;
-    const head = `工作目录清理完成：处理了 ${count('done')} 项，保留 ${count('kept')} 项${count('skipped') > 0 ? `，跳过 ${count('skipped')} 项（执行前内容变了）` : ''}${count('failed') > 0 ? `，${count('failed')} 项出错` : ''}。`;
+    const head = `工作目录清理完成：处理了 ${count('done')} 项，保留 ${count('kept')} 项${count('skipped') > 0 ? `，跳过 ${count('skipped')} 项` : ''}${count('failed') > 0 ? `，${count('failed')} 项出错` : ''}。`;
     this.deps.publish(this.deps.store.messages.append(record.sessionId, 'system', [head, ...lines].join('\n'), null, null, 'paldock').events);
   }
 }

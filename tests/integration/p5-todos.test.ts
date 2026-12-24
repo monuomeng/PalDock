@@ -318,6 +318,12 @@ describe('到点提醒（P5-03）', () => {
     setNow(new Date(2026, 11, 21, 10, 0));
     todos.tick();
     expect(interrupts).toMatchObject([{ title: '错过的提醒', body: '【重要，已过截止】交税\n普通的' }]);
+    // 说出去了、还没记账就被结束：下次启动不再说一遍，账补上
+    db().db.run(`UPDATE todo_fires SET status = 'missed'`);
+    setNow(new Date(2026, 11, 21, 10, 5));
+    todos.tick();
+    expect(interrupts).toHaveLength(1);
+    expect(db().todos.missedFires()).toEqual([]);
   });
 });
 
@@ -346,6 +352,22 @@ describe('交办的任务成功了', () => {
     todos.onEvents([succeeded(t1.id), succeeded(t2.id)]);
     expect(db().todos.get(a.id)!.status).toBe('waiting_confirm');
     expect(db().todos.get(b.id)!.status).toBe('done');
+  });
+
+  it('做成的那一刻被强行结束：下次启动补上；做成以后他重新打开的不动', async () => {
+    const { personal, project, todos, setNow } = await setup();
+    const delegated = (title: string) => {
+      const task = db().tasks.createTask({ workspaceId: project.id, title, goal: title, role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: title }).record.task;
+      return { task, todo: db().todos.create({ workspaceId: personal.id, title, source: 'desk', linkedTaskId: task.id }, null).record };
+    };
+    const [lost, reopened, running] = [delegated('漏了的'), delegated('重新打开的'), delegated('还在做的')];
+    const at = new Date(2026, 11, 17, 16, 0);
+    for (const { task } of [lost, reopened]) db().db.run(`UPDATE tasks SET status = 'succeeded', updated_at = ? WHERE id = ?`, at.toISOString(), task.id);
+    setNow(new Date(2026, 11, 17, 17, 0));
+    db().todos.update(reopened.todo.id, reopened.todo.version, { status: 'doing' });
+    todos.start();
+    todos.stop();
+    expect([lost, reopened, running].map(({ todo }) => db().todos.get(todo.id)!.status)).toEqual(['waiting_confirm', 'doing', 'todo']);
   });
 });
 

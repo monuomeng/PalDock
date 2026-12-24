@@ -71,12 +71,16 @@ const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && 
 const str = (v: unknown): v is string => typeof v === 'string';
 const int = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
 
+/** 网址按项目里记的仓库名自己拼，不用接口给的：仓库改过名时接口给的是新名字，和项目对不上就没有链接了；旧名字 GitHub 会自己跳过去。 */
+const webUrl = ({ owner, repo }: RepoRef, path: string): string => `https://github.com/${owner}/${repo}/${path}`;
+
 /** issue 接口的一条；字段不对的整条不要。 */
-function issueOf(v: unknown): IssueSnap | null {
-  if (!isObj(v) || !int(v.number) || !str(v.title) || !str(v.state) || !str(v.html_url) || !str(v.created_at) || !str(v.updated_at)) return null;
+function issueOf(v: unknown, ref: RepoRef): IssueSnap | null {
+  if (!isObj(v) || !int(v.number) || !str(v.title) || !str(v.state) || !str(v.created_at) || !str(v.updated_at)) return null;
   const labels = Array.isArray(v.labels) ? v.labels.flatMap((l) => (str(l) ? [l] : isObj(l) && str(l.name) ? [l.name] : [])) : [];
   const assignees = Array.isArray(v.assignees) ? v.assignees.flatMap((a) => (isObj(a) && str(a.login) ? [a.login] : [])) : [];
-  return { number: v.number, isPr: isObj(v.pull_request), title: v.title, state: v.state, labels, assignees, createdAt: v.created_at, updatedAt: v.updated_at, url: v.html_url };
+  const isPr = isObj(v.pull_request);
+  return { number: v.number, isPr, title: v.title, state: v.state, labels, assignees, createdAt: v.created_at, updatedAt: v.updated_at, url: webUrl(ref, `${isPr ? 'pull' : 'issues'}/${v.number}`) };
 }
 
 /**
@@ -91,7 +95,7 @@ function fromElsewhere(v: Json, ref: RepoRef): boolean {
 
 /** Actions 运行的一次；字段不对的、别的仓库来的整条不要。 */
 function runOf(v: unknown, ref: RepoRef): RunSnap | null {
-  if (!isObj(v) || !int(v.id) || !int(v.workflow_id) || !str(v.status) || !str(v.created_at) || !str(v.html_url) || !str(v.head_sha)) return null;
+  if (!isObj(v) || !int(v.id) || !int(v.workflow_id) || !str(v.status) || !str(v.created_at) || !str(v.head_sha)) return null;
   if (v.updated_at !== undefined && !str(v.updated_at)) return null;
   if (v.conclusion !== null && !str(v.conclusion)) return null;
   if (fromElsewhere(v, ref)) return null;
@@ -105,7 +109,7 @@ function runOf(v: unknown, ref: RepoRef): RunSnap | null {
     createdAt: v.created_at,
     updatedAt: str(v.updated_at) ? v.updated_at : v.created_at,
     headSha: v.head_sha,
-    url: v.html_url,
+    url: webUrl(ref, `actions/runs/${v.id}`),
   };
 }
 
@@ -153,7 +157,7 @@ export class GithubReader {
       if (!r.ok) return { ...r, requests, moved };
       if (r.notModified) return { ...r, data: [], requests, moved };
       if (!Array.isArray(r.data)) return malformed({ requests, moved, rate: r.rate, date: r.date });
-      items.push(...r.data.flatMap((v) => issueOf(v) ?? []));
+      items.push(...r.data.flatMap((v) => issueOf(v, ref) ?? []));
       url = nextPage(r.link ?? null);
     }
     const head = first as Extract<ReadResult<unknown>, { ok: true }>;

@@ -97,6 +97,7 @@ export class TodoService {
   /** 先清过了保留期的到点记录，再补投、补算重启前的。 */
   start(): void {
     this.store.todos.pruneFires(new Date(this.now().getTime() - FIRE_KEEP_MS).toISOString());
+    this.catchUp();
     this.tick();
     this.timer = setInterval(() => this.tick(), this.deps.tickMs ?? 30_000);
     this.timer.unref();
@@ -488,7 +489,9 @@ export class TodoService {
     const mark = (t: TodoRecord) => (overdue(t) ? '【重要，已过截止】' : important(t) ? '【重要】' : '');
     const lines = sorted.map((t) => `${mark(t)}${t.title}${counts.get(t.id)! > 1 ? `（错过 ${counts.get(t.id)} 次）` : ''}`);
     const personal = personalSpaceOf(this.store);
-    delivery.remind({ key: `todo-missed:${now.toISOString()}`, workspaceId: personal?.id ?? sorted[0]?.workspaceId ?? '', sessionId: null, title: '错过的提醒', body: lines.join('\n') }, !sorted.some(important));
+    // 键跟着最近错过的那一次走：发出去了、还没记账就被结束的，重开后是同一个键，不再说一遍
+    const last = fires.at(-1)!;
+    delivery.remind({ key: `todo-missed:${last.triggerId}:${last.fireAt}`, workspaceId: personal?.id ?? sorted[0]?.workspaceId ?? '', sessionId: null, title: '错过的提醒', body: lines.join('\n') }, !sorted.some(important));
     this.deps.publish(this.store.todos.markFires(fires, 'summarized'));
   }
 
@@ -800,19 +803,31 @@ export class TodoService {
   }
 
   onEvents(events: PersistentEvent[]): void {
-    for (const event of events) {
-      if (event.type !== 'task.status_changed' || event.payload.to !== 'succeeded') continue;
-      try {
-        for (const todo of this.store.todos.ofTask(event.aggregateId)) {
-          if (!OPEN_TODO_STATUSES.includes(todo.status) || todo.status === 'waiting_confirm') continue;
-          // 要你验收的不因为助手做成了就完成（Willem 12-18 第 1 条）；带周期提醒的永远不标完成，
-          // 不用验收的回到待办、提醒照旧（监督复审 718d013 第 4 条）
-          const recurring = this.liveRecurring(todo.id) !== undefined;
-          this.update(todo, { status: todo.needsConfirm ? 'waiting_confirm' : recurring ? 'todo' : 'done' });
-        }
-      } catch (error) {
-        this.deps.log(`todo task link failed: ${(error as Error).message}`);
+    for (const event of events) if (event.type === 'task.status_changed' && event.payload.to === 'succeeded') this.taskDone(this.store.todos.ofTask(event.aggregateId));
+  }
+
+  /** 任务做成了、还没记到待办上就被结束的，启动时补上。做成以后他又动过的（比如重新打开）不算。 */
+  private catchUp(): void {
+    this.taskDone(
+      this.store.todos.allOpen().filter((todo) => {
+        const task = todo.linkedTaskId ? this.store.tasks.getTask(todo.linkedTaskId) : undefined;
+        return task?.status === 'succeeded' && todo.updatedAt <= task.updatedAt;
+      }),
+    );
+  }
+
+  /** 交办的任务做成了，它的待办跟着走。 */
+  private taskDone(todos: TodoRecord[]): void {
+    try {
+      for (const todo of todos) {
+        if (!OPEN_TODO_STATUSES.includes(todo.status) || todo.status === 'waiting_confirm') continue;
+        // 要你验收的不因为助手做成了就完成（Willem 12-18 第 1 条）；带周期提醒的永远不标完成，
+        // 不用验收的回到待办、提醒照旧（监督复审 718d013 第 4 条）
+        const recurring = this.liveRecurring(todo.id) !== undefined;
+        this.update(todo, { status: todo.needsConfirm ? 'waiting_confirm' : recurring ? 'todo' : 'done' });
       }
+    } catch (error) {
+      this.deps.log(`todo task link failed: ${(error as Error).message}`);
     }
   }
 }

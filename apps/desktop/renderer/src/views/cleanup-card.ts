@@ -75,7 +75,7 @@ export function cleanupCard(record: CleanupRecord, act: Act): HTMLElement {
     h('p', {}, h('strong', {}, '工作目录清理 · '), h('span', { class: `status cleanup-${record.status}` }, STATUS_LABEL[record.status]), h('span', { class: 'hint' }, ` 盘点于 ${time(record.scan.scannedAt)}`)),
     pending ? h('p', { class: 'hint' }, '盘点只读，没有改动任何东西。确认后由 PalDock 逐项执行；执行前哪个目录有了变化，就跳过那一项并告诉你原因。') : null,
     record.status === 'done'
-      ? h('p', {}, `处理了 ${counts('done')} 项，保留 ${counts('kept')} 项${counts('skipped') ? `，跳过 ${counts('skipped')} 项（执行前内容变了）` : ''}${counts('failed') ? `，${counts('failed')} 项出错` : ''}。`)
+      ? h('p', {}, `处理了 ${counts('done')} 项，保留 ${counts('kept')} 项${counts('skipped') ? `，跳过 ${counts('skipped')} 项` : ''}${counts('failed') ? `，${counts('failed')} 项出错` : ''}。`)
       : null,
     ...groups,
     pending

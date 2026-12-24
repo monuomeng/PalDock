@@ -224,7 +224,7 @@ describe('打开巡检（X1、X2、X4、X8）', () => {
 });
 
 describe('命中怎么算（X8–X13）', () => {
-  it('新 issue、新 PR、指派给我、检查失败合成一批；外部文字清过截到 120 字；别的仓库的链接不存', async () => {
+  it('新 issue、新 PR、指派给我、检查失败合成一批；外部文字清过截到 120 字；接口给的网址一律不用', async () => {
     const ws = project();
     github.addIssue(1);
     github.addRun(100, 'success');
@@ -248,7 +248,7 @@ describe('命中怎么算（X8–X13）', () => {
     const issue3 = batch!.find((h) => h.number === 3)!;
     expect(issue3.title.startsWith('导出乱码')).toBe(true);
     expect([...issue3.title]).toHaveLength(120);
-    expect(batch!.find((h) => h.number === 4)!.url).toBeNull();
+    expect(batch!.find((h) => h.number === 4)!.url).toBe('https://github.com/acme/shop/pull/4');
     expect(batch!.find((h) => h.kind === 'check_failed')).toMatchObject({ number: 101, workflow: 'CI', branch: 'main', url: 'https://github.com/acme/shop/actions/runs/101' });
     // 第二次查：since 往前留了一分钟，接缝处的条目靠见过的编号去重
     expect(new URL(github.sent.at(-2)!.url).searchParams.get('since')).toBe(new Date(T0 - MIN).toISOString());
@@ -615,19 +615,19 @@ describe('监督审 b96cea1 量到的场景（Y1–Y10）', () => {
     expect(github.sent.at(-1)!.auth).toBe('Bearer ghp_secondsecondsecond1234');
   });
 
-  it('Y10、Y11 链接写法和关着的条目：../ 的链接不存；新建后已关掉的不出命中', async () => {
+  it('Y10、Y11 链接和关着的条目：链接按项目里记的仓库名自己拼（仓库改过名也有）；新建后已关掉的不出命中', async () => {
     const ws = project();
     const s = service();
     await s.enable(ws);
     later(1);
     github.addIssue(5, { html_url: 'https://github.com/acme/shop/../../evil/x' });
     github.addIssue(6, { state: 'closed' });
-    github.addIssue(7, { html_url: 'https://github.com/Acme/Shop/issues/7' });
+    github.addIssue(7, { html_url: 'https://github.com/acme-new/shop2/issues/7' });
     later(16);
     await s.tick();
     expect(batches.flat().map((h) => [h.number, h.url])).toEqual([
-      [5, null],
-      [7, 'https://github.com/Acme/Shop/issues/7'],
+      [5, 'https://github.com/acme/shop/issues/5'],
+      [7, 'https://github.com/acme/shop/issues/7'],
     ]);
   });
 

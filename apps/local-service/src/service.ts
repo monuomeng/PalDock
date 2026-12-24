@@ -339,6 +339,7 @@ export class LocalService {
       setInterval(() => gitOps.pruneReverted(), 24 * 60 * 60 * 1000).unref();
       // 工作树清理（P4-17）：盘点只读，确认后由宿主执行
       const cleanup = new WorktreeCleanupService({ store, dataRoot, publish, log, oldRuns });
+      cleanup.recoverUnfinished();
       service.mcp = new McpGateway({
         store,
         publish,

@@ -20,6 +20,8 @@ const SQL = {
   finish: `
     UPDATE worktree_cleanups SET status = ?2, results = ?3, decided_at = coalesce(decided_at, ?4), version = version + 1
      WHERE id = ?1 AND status IN ('proposed', 'running') RETURNING ${COLS}`,
+  // 只在启动时查一次；这张表一次清理一行
+  running: `SELECT ${COLS} FROM worktree_cleanups WHERE status = 'running' ORDER BY created_at`,
   // worktree_cleanups_by_session / _by_workspace，取最近的
   ofSession: `SELECT * FROM (SELECT ${COLS} FROM worktree_cleanups WHERE session_id = ? ORDER BY created_at DESC LIMIT ?) ORDER BY createdAt`,
   ofWorkspace: `SELECT ${COLS} FROM worktree_cleanups WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?`,
@@ -62,6 +64,10 @@ export class CleanupRepository implements CleanupStorePort {
       const record = toRecord(row);
       return { record, events: [this.event(record)] };
     });
+  }
+
+  running(): CleanupRecord[] {
+    return this.db.all<Row>(SQL.running).map(toRecord);
   }
 
   ofSession(sessionId: string, limit: number): CleanupRecord[] {
