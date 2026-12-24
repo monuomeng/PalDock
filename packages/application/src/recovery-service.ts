@@ -5,10 +5,12 @@ import type { ProcessList } from '@paldock/platform';
 import { realProcessOps, verdictAfterRestart, type ProcessOps } from './exit-check.js';
 import { oldRunText, type OldRuns } from './old-runs.js';
 import type { CoordinatorService } from './coordinator.js';
+import { titleForModel } from './handover.js';
 import type { IntegrationService } from './integration.js';
 import { CORRECTION_PROMPT, resumePrompt } from './prompts.js';
 import type { ReviewGate } from './review-gate.js';
 import type { RunPlan } from './run-supervisor.js';
+import { HOST_SOURCE } from './stop-service.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
 import { settleTask } from './transitions.js';
 import { errorText } from './util.js';
@@ -81,6 +83,7 @@ export class RecoveryService {
     // 叫停时追踪到的进程按身份核实（只核实、不补杀）：先列一次进程，下面同步处理
     const processes = store.tasks.stopsToSettle().length > 0 ? await (this.deps.processes ?? realProcessOps).list() : ({ ok: false, reason: 'list_failed', detail: '没有要核实的任务' } as const);
     const handled = this.attempt('stops', () => this.settleStops(processes)) ?? new Set<string>();
+    this.attempt('stopped messages', () => this.dropStoppedMessages());
     // 唤醒放回队列：后面哪一项出错都不影响主会话继续处理
     const wakes = this.attempt('wakes', () => this.deps.coordinator?.start() ?? []) ?? [];
     for (const wake of wakes) this.record('wake', wake.sessionId, '唤醒放回队列', wake.summary.slice(0, 200));
@@ -174,6 +177,28 @@ export class RecoveryService {
     const unverified = checked.filter((id) => store.runs.getRun(id)?.exitState === 'unverified').length;
     this.record('stop', task.id, '叫停的任务不续做', checked.length > 0 ? `核实了 ${checked.length} 个执行的退出：${checked.length - unverified} 个已退出，${unverified} 个待核实` : null);
     this.deps.stops?.reportAfterRestart(task.id, checked);
+  }
+
+  /**
+   * 重启前正在处理他的一句话，那句话建出来的任务已经被他叫停了：不再处理，在那个对话里说一声。
+   * 不放回队列和说的那一句同一事务：再断一次也不会既没处理又没说。
+   */
+  private dropStoppedMessages(): void {
+    const { store } = this.deps;
+    const dropped: { sessionId: string; titles: string }[] = [];
+    const events = store.transaction(() => {
+      const { record, events: out } = store.coordinator.dropStoppedMessages();
+      for (const { wake, tasks } of record) {
+        const titles = tasks.map((t) => `「${titleForModel(store, t)}」`).join('、');
+        store.audit.append('host', 'wake.dropped_stopped', wake.sessionId, `wake:${wake.id} tasks:${tasks.map((t) => t.id).join(',')}`.slice(0, 500));
+        out.push(...store.messages.append(wake.sessionId, 'system', `PalDock 重启过。你叫停了${titles}，那句话没有再处理，需要的话再说一次。`, null, null, HOST_SOURCE).events);
+        dropped.push({ sessionId: wake.sessionId, titles });
+      }
+      return out;
+    });
+    if (events.length === 0) return;
+    this.deps.publish(events);
+    for (const { sessionId, titles } of dropped) this.record('wake', sessionId, '那句话没有再处理', `它建的${titles}已经叫停`.slice(0, 200));
   }
 
   /** 每一项单独兜底：一项出错只记日志，不打断其余的恢复。 */

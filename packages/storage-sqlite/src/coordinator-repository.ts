@@ -127,6 +127,13 @@ const SQL = {
      WHERE status = 'running' AND trigger = 'task_event'
        AND EXISTS (SELECT 1 FROM tasks t WHERE t.stop_requested_at IS NOT NULL AND wakes.dedupe_key LIKE 'evt:%:task:' || t.id)
     RETURNING ${COLUMNS.wake()}`,
+  runningMessages: `SELECT ${COLUMNS.wake()} FROM wakes WHERE status = 'running' AND trigger = 'user_message' AND run_id IS NOT NULL ORDER BY id`,
+  // 这一轮提过计划的任务（plans_by_proposer）：created 是这一轮建的（第一版就是它提的），stopped 是他叫停的（协调助手自己停的不算）
+  plannedInRun: `
+    SELECT t.id, t.title, min(p.revision) = 1 AS created, t.stop_requested_at IS NOT NULL AND t.stop_requested_by <> 'coordinator' AS stopped
+      FROM plans p JOIN tasks t ON t.id = p.task_id
+     WHERE p.proposed_by_run_id = ?
+     GROUP BY t.id ORDER BY t.created_at`,
   requeueRunning: `
     UPDATE wakes SET status = 'pending', note = ?, run_id = NULL WHERE status = 'running'
     RETURNING ${COLUMNS.wake()}`,
@@ -379,6 +386,22 @@ export class CoordinatorRepository implements CoordinatorStorePort {
 
   listWakes(sessionId: string, limit: number): WakeRecord[] {
     return this.db.all<WakeRecord>(SQL.listWakes, sessionId, limit);
+  }
+
+  dropStoppedMessages(): Change<{ wake: WakeRecord; tasks: { id: string; title: string }[] }[]> {
+    return this.db.transaction(() => {
+      const record: { wake: WakeRecord; tasks: { id: string; title: string }[] }[] = [];
+      const events: PersistentEvent[] = [];
+      for (const running of this.db.all<WakeRecord>(SQL.runningMessages)) {
+        const planned = this.db.all<{ id: string; title: string; created: number; stopped: number }>(SQL.plannedInRun, running.runId);
+        const tasks = planned.filter((t) => t.created);
+        if (tasks.length === 0 || planned.some((t) => !t.stopped)) continue;
+        const { record: wake, events: changed } = this.setWake(running.id, 'dropped', { note: '它建的任务已叫停' });
+        record.push({ wake, tasks: tasks.map(({ id, title }) => ({ id, title })) });
+        events.push(...changed);
+      }
+      return { record, events };
+    });
   }
 
   requeueRunningWakes(note: string): Change<WakeRecord[]> {

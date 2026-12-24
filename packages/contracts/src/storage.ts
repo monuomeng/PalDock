@@ -346,6 +346,11 @@ export interface CoordinatorStorePort {
   pendingWakesBefore(wake: Pick<WakeRecord, 'id' | 'sessionId'>): Pick<WakeRecord, 'trigger' | 'summary'>[];
   /** 这个会话里所有待处理的唤醒，按编号（排队提示、合并进度唤醒用）。 */
   pendingWakes(sessionId: string): Pick<WakeRecord, 'id' | 'trigger' | 'summary'>[];
+  /**
+   * 服务重启：正在处理他的一句话，那一轮建出来的任务已经被他叫停了，这句不放回队列（放回去会重新建一遍）。
+   * 那一轮还给别的没叫停的任务提过计划的、是协调助手自己停的，照旧放回。返回收掉的唤醒和那些任务。
+   */
+  dropStoppedMessages(): Change<{ wake: WakeRecord; tasks: { id: string; title: string }[] }[]>;
   /** 服务重启：正在跑的唤醒放回队列（对应的 Run 已中断），开始时间保留，频率计数照旧。 */
   requeueRunningWakes(note: string): Change<WakeRecord[]>;
   /** 你在这个对话里说的第一句（对话从什么时候、从哪个外部聊天开始，AU-17）。 */

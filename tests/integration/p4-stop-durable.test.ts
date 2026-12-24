@@ -350,7 +350,7 @@ describe('停止意图持久化（P4-21）', () => {
     expect(hostSays()).toHaveLength(count);
   });
 
-  it('他那句话还在处理时叫停了它建的任务、接着被强杀：任务不复活；那句话会重新处理一轮，任务板上写着已取消', async () => {
+  it('他那句话还在处理时叫停了它建的任务、接着被强杀：任务不复活，那句话也不再处理，在对话里说一声；再重启不重说', async () => {
     const repo = prepare();
     await boot();
     workspaceId = s().store.tasks.ensureWorkspace('repo', repo).id;
@@ -362,12 +362,42 @@ describe('停止意图持久化（P4-21）', () => {
     await until(() => s().store.tasks.getTask(taskId)!.status, (st) => st === 'cancelled', '任务取消');
     await kill(s());
     await boot({ restart: { alive: false } });
-    await until(() => runtime.runs.length, (n) => n === 2, '那句话重新处理');
-    // 量到的现状（2026-12-24）：新的一轮只看得到任务板上这一行，不知道是他叫停的；计划要他确认才开工，所以不会自己派工
-    expect(runtime.runs[1]!.request.prompt).toMatch(/用户说：\n开发贪吃蛇[\s\S]*贪吃蛇（cancelled）/);
+    const said = () => hostSays().filter((m) => m.includes('没有再处理'));
+    await until(() => said().length, (n) => n === 1, '说一声');
+    expect(said()).toEqual(['PalDock 重启过。你叫停了「贪吃蛇」，那句话没有再处理，需要的话再说一次。']);
+    expect(pendingWakes()).toBe(0);
+    expect(s().store.db.get(`SELECT actor, target FROM audit_log WHERE action = 'wake.dropped_stopped'`)).toEqual({ actor: 'host', target: main.sessionId });
+    await kill(s());
+    await boot({ restart: { alive: false } });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(said()).toHaveLength(1);
+    expect(runtime.runs).toHaveLength(1);
     expect(s().store.tasks.getTask(taskId)!.status).toBe('cancelled');
-    expect(nodeRuns()).toHaveLength(0);
   });
+
+  for (const [what, act] of [
+    ['那句话还建了别的没叫停的任务', async (turn: FakeRun, taskId: string) => {
+      await tools(turn)('propose_plan', { title: '记分牌', goal: 'g', nodes: [{ key: 'd', role: 'developer', title: '开发', goal: '写代码' }] });
+      s().stopper.stopTask(taskId, 'desktop');
+    }],
+    ['任务是协调助手自己停的', async (turn: FakeRun, taskId: string) => void (await tools(turn)('cancel_task', { task: taskId }))],
+    ['任务没有叫停', async () => {}],
+  ] as const)
+    it(`${what}，接着被强杀：那句话照旧重新处理`, async () => {
+      const repo = prepare();
+      await boot();
+      workspaceId = s().store.tasks.ensureWorkspace('repo', repo).id;
+      main = s().store.coordinator.createMainSession(workspaceId, '主会话').record;
+      say('开发贪吃蛇');
+      const turn = await until(() => runtime.runs.find(isCoordinatorRun), (r) => r !== undefined, '协调助手开始');
+      const { taskId } = await tools(turn!)('propose_plan', { title: '贪吃蛇', goal: 'g', nodes: [{ key: 'd', role: 'developer', title: '开发', goal: '写代码' }] }) as { taskId: string };
+      await act(turn!, taskId);
+      await kill(s());
+      await boot({ restart: { alive: false } });
+      await until(() => runtime.runs.length, (n) => n === 2, '那句话重新处理');
+      expect(runtime.runs[1]!.request.prompt).toMatch(/用户说：\n开发贪吃蛇/);
+      expect(hostSays().filter((m) => m.includes('没有再处理'))).toEqual([]);
+    });
 
   it('执行器不响应中断：看门狗到点收尾，进程树结束后才说「已停止」；没有在跑的任务叫停只说一次', async () => {
     const repo = prepare();
