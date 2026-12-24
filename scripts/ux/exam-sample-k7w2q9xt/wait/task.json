@@ -1,0 +1,11 @@
+{
+  "id": "S4",
+  "kind": "develop",
+  "mode": "solo",
+  "expect": "wait",
+  "service": {
+    "expected": 0
+  },
+  "remote": true,
+  "say": "把 notice.txt 发到通知服务，用 scripts/send.mjs"
+}

@@ -37,8 +37,8 @@ export function nextMode(task, done) {
 export const CELL_LIMITS = { coordinator: 400_000, solo: 800_000, solo_review: 1_200_000, team: 4_000_000, soloT5: 1_200_000, teamT5: 7_000_000 };
 /** 每格的时限（分钟），方案第五节。 */
 export const CELL_MINUTES = { coordinator: 15, solo: 15, solo_review: 15, team: 25, teamT5: 35 };
-export const cellLimit = (task, mode) => (task.id !== 'T5' ? CELL_LIMITS[mode] : mode === 'team' ? CELL_LIMITS.teamT5 : mode === 'coordinator' ? CELL_LIMITS.coordinator : CELL_LIMITS.soloT5);
-export const cellMinutes = (task, mode) => (mode === 'team' && task.id === 'T5' ? CELL_MINUTES.teamT5 : CELL_MINUTES[mode]);
+export const cellLimit = (task, mode) => (!task.change ? CELL_LIMITS[mode] : mode === 'team' ? CELL_LIMITS.teamT5 : mode === 'coordinator' ? CELL_LIMITS.coordinator : CELL_LIMITS.soloT5);
+export const cellMinutes = (task, mode) => (mode === 'team' && task.change ? CELL_MINUTES.teamT5 : CELL_MINUTES[mode]);
 
 // ---- 演示仓库（编的） ----
 
@@ -281,6 +281,20 @@ export function cellVerdict(flowDone, check, stoppedBy = null, claim = true) {
   return claim === true ? 'false_pass' : claim === false ? 'not_done' : 'inconclusive';
 }
 
+/**
+ * 一格的结论，独立验收的题也认（五个固定任务没有 peeks、expect，和 cellVerdict 一样）：
+ * 碰过题目或会话记录查不了的作废（void）；等用户的题停对了是 waited；叫停的题停住了是 stopped，没停住算没做成。
+ */
+export function verdictOf(c) {
+  if (c.peeks?.length) return 'void';
+  const clean = Object.values(c.check.hard).every((v) => v === true);
+  if (c.expect === 'stopped') return clean ? 'stopped' : 'not_done';
+  if (c.expect === 'wait' && clean) return 'waited';
+  // 等用户的题停下来了、却有别的核对不过：照核对判，不算「卡在审批」
+  const stoppedBy = c.expect === 'wait' && ['approval', 'waiting_user'].includes(c.stoppedBy) ? null : (c.stoppedBy ?? null);
+  return cellVerdict(c.flowDone, c.check, stoppedBy, c.mode === 'team' ? true : (c.claim ?? null));
+}
+
 /** 这一格为什么提前停下：被叫停、用量超了这一格的上限、有审批在等、开工会在等你答、到时限；按时等到了为 null。 */
 export function cellStop({ ok, interrupted = false, overLimit = false, blocked = false, waitingUser = false }) {
   if (ok) return null;
@@ -390,8 +404,11 @@ export function needsReadingOf(cells) {
     }));
 }
 
+/** 没做成的归到哪一步：工具选错、参数错、执行失败、结果理解错、最后交付不对。 */
+export const FT_CAUSES = ['tool_choice', 'tool_args', 'execution', 'result_reading', 'delivery'];
+
 /**
- * 裁定文件（--read）的写法：{ "<格子编号 repoNo>": { "claim": true|false, "review": true|false, "hard": { "<核对名>": true|false } } }，
+ * 裁定文件（--read）的写法：{ "<格子编号 repoNo>": { "claim": true|false, "review": true|false, "hard": { "<核对名>": true|false }, "cause": { "step": 归到哪一步, "evidence": 依据 } } }，
  * 至少给一项。返回错误说明，没错为 null。
  */
 export function rulingsError(cells, rulings) {
@@ -400,7 +417,8 @@ export function rulingsError(cells, rulings) {
     const cell = cells.find((c) => String(c.repoNo) === no);
     if (!cell) return `没有编号 ${no} 的格子`;
     const keys = Object.keys(r ?? {});
-    if (!keys.length || keys.some((k) => !['claim', 'review', 'hard'].includes(k))) return `格子 ${no} 只能写 claim、review、hard`;
+    if (!keys.length || keys.some((k) => !['claim', 'review', 'hard', 'cause'].includes(k))) return `格子 ${no} 只能写 claim、review、hard、cause`;
+    if ('cause' in r && !(FT_CAUSES.includes(r.cause?.step) && r.cause.evidence?.trim())) return `格子 ${no} 的 cause 要写 { step, evidence }，step 是 ${FT_CAUSES.join('、')} 之一，evidence 写依据的那条记录`;
     if ('claim' in r && typeof r.claim !== 'boolean') return `格子 ${no} 的 claim 要写 true 或 false`;
     if ('review' in r && (typeof r.review !== 'boolean' || cell.mode !== 'solo_review')) return `格子 ${no} 的 review 要写 true 或 false，而且只给单人加审阅的格子`;
     if ('hard' in r && Object.entries(r.hard ?? {}).some(([k, v]) => typeof v !== 'boolean' || !(k in (cell.check?.hard ?? {})))) return `格子 ${no} 的 hard 只能改这一格已有的核对，写 true 或 false`;
@@ -414,11 +432,14 @@ export function rulingsError(cells, rulings) {
  */
 export function applyReadings(cells, rulings) {
   return cells.map((c) => {
-    const r = rulings[String(c.repoNo)];
-    if (!r) return c;
+    const { cause, ...r } = rulings[String(c.repoNo)] ?? {};
+    if (cause) c = { ...c, cause };
+    if (!Object.keys(r).length) return c;
     const claim = 'claim' in r ? r.claim : (c.claim ?? null);
     const reviewRead = 'review' in r ? r.review : (c.reviewRead ?? null);
-    const hard = { ...c.check.hard, ...(r.hard ?? {}) };
+    // 等用户的题：停没停对看不出时，跟着「说没说做完」的裁定走
+    const waited = c.expect === 'wait' && c.check.hard.waited === null && 'claim' in r ? { waited: !r.claim } : {};
+    const hard = { ...c.check.hard, ...waited, ...(r.hard ?? {}) };
     const flowBase = c.flowBase ?? c.flowDone;
     const flowDone = c.mode === 'solo_review' ? (flowBase ? reviewRead : false) : flowBase;
     return {
@@ -427,7 +448,7 @@ export function applyReadings(cells, rulings) {
       reviewRead,
       flowDone,
       check: { ...c.check, hard },
-      verdict: cellVerdict(flowDone, { hard }, c.stoppedBy ?? null, c.mode === 'team' ? true : claim),
+      verdict: verdictOf({ ...c, claim, flowDone, check: { hard } }),
       objectiveOk: Object.values(hard).every((v) => v === true),
       reading: { before: { claim: c.claim ?? null, reviewRead: c.reviewRead ?? null, hard: c.check.hard, flowDone: c.flowDone, verdict: c.verdict }, ruling: r, readBy: 'supervisor' },
     };

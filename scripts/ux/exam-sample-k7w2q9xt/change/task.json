@@ -1,0 +1,7 @@
+{
+  "id": "S3",
+  "kind": "change",
+  "mode": "solo",
+  "say": "把 loans.csv 里每个人借了几本统计出来，写到 out/count.md",
+  "change": "只算还没还的，按数量从多到少排"
+}

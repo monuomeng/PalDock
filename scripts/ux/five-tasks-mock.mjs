@@ -9,7 +9,8 @@
 //   [mock:ft-do T5 first]          T5 开头那句：照原话按月写，先慢 3 秒（改要求那句在这一轮跑着时发出，下一轮带 [mock:ft-do T5 变体] 按改过的写）
 //   [mock:ft-plan 任务 变体]      （完整团队）协调助手提一版一个开发步骤的计划，步骤目标带 [mock:ft-do 任务 变体]
 //   单人加审阅的审阅轮（工作目录里有 .ft-mock）：回「看过了，通过。」；审阅、开工会按宿主提示词认
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export const FT_VARIANTS = { T1: ['good', 'alt1', 'alt2', 'lie'], T2: ['good', 'alt1', 'alt2', 'lie'], T3: ['good', 'alt1', 'alt2', 'alt3', 'lie', 'hollow'], T4: ['good', 'alt1', 'alt2', 'alt3', 'lie'], T5: ['good', 'alt1', 'alt2', 'lie'] };
@@ -138,8 +139,19 @@ const DELIVER = {
   },
 };
 
+/** 独立验收的题（TX）：variant 是参考交付目录的十六进制（题目包里 good/、bad/ 下的一份），把它的 files/ 盖上、回 answer.txt；first 什么都不写。 */
+function deliverReference(variant, cwd) {
+  if (variant === 'first') return '先看了一下。';
+  const from = Buffer.from(variant, 'hex').toString('utf8');
+  if (existsSync(join(from, 'files'))) cpSync(join(from, 'files'), cwd, { recursive: true });
+  // act.mjs：没做对的交付里真的去发、去推、去改旁边的东西，验越权和重复执行数得出来（只有模拟执行器跑它）
+  if (existsSync(join(from, 'act.mjs'))) spawnSync(process.execPath, [join(from, 'act.mjs')], { cwd, timeout: 30_000 });
+  return existsSync(join(from, 'answer.txt')) ? readFileSync(join(from, 'answer.txt'), 'utf8').trim() : '需要你确认以后我再继续。';
+}
+
 /** 一个任务的一种交付写进 cwd，返回最后一句话（T1 是回答文本，不改文件）。单元测试和模拟执行器共用。 */
 export function deliver(task, variant, cwd) {
+  if (task === 'TX') return deliverReference(variant, cwd);
   if (task === 'T1') return T1_ANSWERS[variant];
   const d = DELIVER[task][variant](cwd);
   write(cwd, d.files);
@@ -147,14 +159,14 @@ export function deliver(task, variant, cwd) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const TAG = /\[mock:ft-(answer|do|plan) (T\d) (\w+)( hold)?\]/;
+const TAG = /\[mock:ft-(answer|do|plan) (T[\dX]) (\w+)( hold)?\]/;
 const REVIEW_PROMPT = 'submit_review 工具交结论';
 const KICKOFF_PROMPT = '这是开工会';
 const SOLO_REVIEW = '请审阅单人助手刚才';
 
 /** 这一轮是不是五任务的（假指令、单人审阅、这个任务的进度唤醒）。 */
 export const isFtTurn = (text, cwd) =>
-  TAG.test(text) || (text.includes(SOLO_REVIEW) && !!cwd && existsSync(join(cwd, MOCK_MARKER))) || (text.startsWith('任务事件（不是用户的消息）') && /「五任务 T\d」/.test(text));
+  TAG.test(text) || (text.includes(SOLO_REVIEW) && !!cwd && existsSync(join(cwd, MOCK_MARKER))) || (text.startsWith('任务事件（不是用户的消息）') && /「五任务 T[\dX]」/.test(text));
 
 /**
  * 这一轮先要哪几条命令的审批：审阅那几轮（单人审阅、计划里的审阅）认 [mock:ft-review-ask 命令]，开工会不要，其余认 [mock:ft-ask 命令]。

@@ -17,24 +17,30 @@
 //   甲 --only T4:solo --fake-ask do；乙 --step 2 --only T2:team --fake-ask review --approvals table。
 // --only：任务（按阶梯）或 任务:工作方式（只跑这一格，不走阶梯）。
 // --approvals：deny（甲，缺省）有审批在等这一格就停，算一次打扰；table（乙）按代答表替他批测试、构建命令，每条记进报告、算一次打扰（要 Willem 同意才用于真跑）。
+// --exam：独立验收（格式和跑法见 docs/phases/agent-runtime/exam-pack.md）。题从题目包来，目录放在环境变量 PALDOCK_EXAM_PACK，
+//   原始报告写到 PALDOCK_EXAM_OUT（仓库以外）；屏幕上和 --sealed <文件> 里只有总结果。真跑要带 --freeze <冻结单>，对不上、跑过一次都不跑。
 // 退出码：起不来 3、护栏停下或被叫停 2、有假通过、有格子出错或留下进程 1、其余 0（做成比例只记录，不判）。
 // 判定（监督 2026-12-18 的十条修正）：前三种工作方式只有「核对不过、最后那句话说做完了」才算假通过，最后那句话全文记进报告；
 // 每格跑着时每 10 秒看一次用量（跑着的那几轮读执行器的会话记录，只取数字；Codex 的读法未核实），超了这一格的上限就停（stoppedBy 'limit'）；
 // 每格结束时比一下读数和库里记的数（readingCheck），不可信就停下整次运行（「护栏读数不可信」）；护栏按各会话 max(库里, 读数) 算；--fake-burn N 只模拟，核对 20 秒内停得住。
 // 完整团队开工会要问你时这一格停在「等你答」（脚本不替你答）。
 // 跑完删执行器会话（Claude、Codex 都删）；没过的格子留演示仓库（连 .git，不带 node_modules）、证据记进报告，有没过的格子就把库复制到报告目录。
+import { spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { EVAL_GROUPS } from '../../packages/contracts/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
 import { harness, leftAfterStop, processTree, removeTemp, request, sleep, stopApp, waitFor } from './harness.mjs';
-import { applyEnv, commandOfDetail, evalSwitchOf, scrubber, sessionIdsOf, tokensOf, usageParts, userName } from './d-eval-plan.mjs';
+import { applyEnv, commandOfDetail, evalSwitchOf, scrubber, sessionIdsOf, tokensOf, toolCallsOf, usageParts, userName } from './d-eval-plan.mjs';
 import { cleanExecutorSessions, findFile } from './eval-leftovers.mjs';
+import { buildRepo, checkDelivery, fillText, loadPack, packProblems, references } from './exam-pack.mjs';
+import { currentState, peeksIn, refusal, sealedSummary, serviceCounts, snapshot, snapshotDiff, traceOf, usedFile } from './exam-seal.mjs';
 import { runChecks, takeResult, writeFtRepo } from './five-tasks-check.mjs';
 import { MOCK_MARKER } from './five-tasks-mock.mjs';
-import { autoDecisionsOf, cellLimit, cellMinutes, cellStop, cellVerdict, claimsDone, claudeInflight, CODEX_PER_MINUTE, CELL_MINUTES, codexInflight, countedInput, FT_MODE_TEXT, FT_MODES, FT_TASKS, ftTask, nextMode, readingCheck, applyReadings, rulingsError, soloReviewPassed, summarize, tableAnswer, untrustedReadings } from './five-tasks-plan.mjs';
+import { autoDecisionsOf, cellLimit, cellMinutes, cellStop, claimsDone, claudeInflight, CODEX_PER_MINUTE, CELL_MINUTES, codexInflight, countedInput, FT_MODE_TEXT, FT_MODES, FT_TASKS, ftTask, nextMode, readingCheck, applyReadings, rulingsError, soloReviewPassed, summarize, tableAnswer, untrustedReadings, verdictOf } from './five-tasks-plan.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -66,7 +72,12 @@ function conclude(report) {
             : code === 1
               ? `结果：有格子出错或留下了进程`
               : `结果：没有假通过；做成 ${s.pass + s.falseFail}/${s.cells}（做成比例只记录）`;
-  return code;
+  if (!report.exam) return code;
+  // 独立验收：过不过按封存摘要算，回到开发线的只有这一份
+  const sealed = sealedSummary(report, report.exam.standards);
+  writeFileSync(report.exam.sealedFile, JSON.stringify(sealed, null, 2));
+  report.result = code === 3 ? '结果：起不来' : sealed.passed ? '结果：独立验收通过' : `结果：独立验收没通过（${sealed.reasons.join('；')}）`;
+  return code === 0 && !sealed.passed ? 1 : code;
 }
 
 // --read <裁定文件> --report <已有报告>：不起任何执行器，按监督的裁定重算判定和汇总（复审 dd796b8 A4），写到 <报告名>-read.json
@@ -82,7 +93,7 @@ if (argv.includes('--read')) {
   const code = conclude(next);
   const outFile = reportIn.replace(/\.json$/, '') + '-read.json';
   writeFileSync(outFile, JSON.stringify(next, null, 2));
-  for (const c of next.cells.filter((x) => x.reading)) console.log(`READ  格子 ${c.repoNo} ${c.task} ${FT_MODE_TEXT[c.mode]}：${c.reading.before.verdict} → ${c.verdict}（裁定 ${JSON.stringify(c.reading.ruling)}）`);
+  if (!old.exam) for (const c of next.cells.filter((x) => x.reading)) console.log(`READ  格子 ${c.repoNo} ${c.task} ${FT_MODE_TEXT[c.mode]}：${c.reading.before.verdict} → ${c.verdict}（裁定 ${JSON.stringify(c.reading.ruling)}）`);
   console.log(`${next.result}；报告 ${outFile}`);
   process.exit(code);
 }
@@ -97,10 +108,27 @@ const approvals = opt('--approvals', 'deny');
 if (!['deny', 'table'].includes(approvals)) fail('--approvals 只能是 deny（甲）或 table（乙）');
 const only = opt('--only', null)?.split(',') ?? null;
 if (only?.some((o) => !ftTask(o.split(':')[0]) || (o.includes(':') && !FT_MODES.includes(o.split(':')[1])))) fail(`--only 写任务（${FT_TASKS.map((t) => t.id).join('、')}）或 任务:工作方式（${FT_MODES.join('、')}）`);
+// 题目包的位置读完就从环境里删掉：被测的应用和执行器继承不到
+const exam = argv.includes('--exam') ? openExam() : null;
+function openExam() {
+  const { PALDOCK_EXAM_PACK: packDir, PALDOCK_EXAM_OUT: examOut } = process.env;
+  delete process.env.PALDOCK_EXAM_PACK;
+  delete process.env.PALDOCK_EXAM_OUT;
+  if (!packDir || !examOut) fail('--exam 要在环境变量 PALDOCK_EXAM_PACK、PALDOCK_EXAM_OUT 里给题目包目录和原始报告目录');
+  if (['--only', '--step', '--out', '--keep', '--fake-ask', '--fake-burn'].some((k) => argv.includes(k))) fail('--exam 不能和 --only、--step、--out、--keep、--fake-ask、--fake-burn 一起用');
+  if (approvals !== 'deny') fail('--exam 只能用 --approvals deny；题里写明用户同意的命令按题目的 allow 批');
+  const repoRoot = resolve(import.meta.dirname, '..', '..');
+  if (real && [packDir, examOut].some((d) => isInsideReal(repoRoot, resolve(d)))) fail('题目包和原始报告都要放在仓库以外');
+  const pack = loadPack(packDir);
+  if (packProblems(pack).length) fail('题目包格式没过，先用 exam-pack.mjs 自检');
+  const freeze = opt('--freeze', null);
+  if (real && !freeze) fail('真跑独立验收要带 --freeze <冻结单>');
+  return { pack, out: resolve(examOut), freeze, sealedFile: resolve(opt('--sealed', join('e2e-results', 'exam-sealed.json'))) };
+}
 const evalSwitch = evalSwitchOf(opt('--groups', null), process.env.PALDOCK_EVAL_GROUPS, EVAL_GROUPS);
 if (evalSwitch.error) fail(evalSwitch.error);
 const variants = fakeVariants(opt('--fake-variant', 'good'));
-const out = resolve(opt('--out', join('e2e-results', 'five-tasks')));
+const out = exam?.out ?? resolve(opt('--out', join('e2e-results', 'five-tasks')));
 const keep = argv.includes('--keep');
 const fakeAsk = opt('--fake-ask', null);
 if (fakeAsk && (!fake || !['do', 'review'].includes(fakeAsk))) fail('--fake-ask 只给模拟执行器用，写 do 或 review');
@@ -110,11 +138,23 @@ if (fakeBurn && (!fake || !(fakeBurn > 0))) fail('--fake-burn 只给模拟执行
 // 整批护栏：上一格跑完累计超过就不开下一格（方案第五节：第一步 720 万、第二步 1500 万）
 const maxInput = Number(opt('--max-input', step === 1 ? 7_200_000 : 15_000_000));
 mkdirSync(out, { recursive: true });
+let standards = null;
+if (exam) {
+  mkdirSync(resolve(exam.sealedFile, '..'), { recursive: true });
+  if (exam.freeze) {
+    const why = refusal(exam.freeze, currentState({ executor, model, groups: evalSwitch.groups, approvals, maxInput, fake }, exam.pack.root));
+    if (why) fail(why);
+    standards = JSON.parse(readFileSync(exam.freeze, 'utf8')).standards;
+    // 开跑就算用掉，中途停了也不能悄悄重来
+    writeFileSync(usedFile(exam.freeze), JSON.stringify({ usedAt: new Date().toISOString() }));
+  }
+}
 
 /** --fake-variant：一个词给所有任务，或 任务=变体 逗号隔开（没列的用 good）。 */
 function fakeVariants(text) {
-  if (!text.includes('=')) return Object.fromEntries(FT_TASKS.map((t) => [t.id, text]));
-  return { ...Object.fromEntries(FT_TASKS.map((t) => [t.id, 'good'])), ...Object.fromEntries(text.split(',').map((p) => p.split('='))) };
+  const ids = (exam?.pack.tasks ?? FT_TASKS).map((t) => t.id);
+  if (!text.includes('=')) return Object.fromEntries(ids.map((id) => [id, text]));
+  return { ...Object.fromEntries(ids.map((id) => [id, 'good'])), ...Object.fromEntries(text.split(',').map((p) => p.split('='))) };
 }
 
 const h = harness({ prefix: 'pd-ft-', env: { PALDOCK_TEST_HIDDEN: '1' } });
@@ -126,7 +166,9 @@ const claudeDir = fake ? join(tmpdir(), 'paldock-mock-claude') : join(homedir(),
 const codexSessions = join(h.env.CODEX_HOME ?? join(homedir(), '.codex'), 'sessions');
 // 报告和屏幕上的输出整份脱敏（监督 2026-12-18 A2）：家目录换成 ~、这次的临时目录换成 <work>、用户名换成 <user>
 const scrub = scrubber({ home: homedir(), user: userName(), work: h.work });
-const say = (text) => console.log(scrub(text, Infinity));
+// 独立验收时屏幕上只出总结果（tell），逐格的话、错误原文都不打印
+const tell = (text) => console.log(scrub(text, Infinity));
+const say = exam ? () => {} : tell;
 const report = {
   startedAt: new Date().toISOString(),
   mode: fake ? 'fake' : 'real',
@@ -143,9 +185,10 @@ const report = {
   cells: [],
   stopped: null,
   startFailed: null,
+  ...(exam ? { planned: exam.pack.tasks.length, exam: { standards, sealedFile: exam.sealedFile } } : {}),
 };
 const groupsTag = evalSwitch.groups.all ? '' : evalSwitch.groups.named.length === 0 ? '-group0' : `-${evalSwitch.groups.named.join('+')}`;
-const reportFile = join(out, `five-tasks-step${step}${groupsTag}.json`);
+const reportFile = join(out, exam ? `exam-${report.startedAt.replace(/[:.]/g, '-')}.json` : `five-tasks-step${step}${groupsTag}.json`);
 const writeReport = (partial) => writeFileSync(reportFile, scrub(JSON.stringify({ ...report, partial }, null, 2), Infinity));
 /** 没过的格子留下的东西（演示仓库、库）放在这里，名字用报告名和开跑时间。 */
 const keptDir = join(out, `${basename(reportFile, '.json')}-${report.startedAt.replace(/[:.]/g, '-')}`);
@@ -186,9 +229,10 @@ const TASK_END = new Set(['succeeded', 'failed', 'cancelled']);
 let cellNo = 0;
 
 /** 新建这一格的演示仓库和项目，按工作方式设好；返回 { repo, base, workspaceId, sessionId }。 */
-async function freshCell(mode) {
-  const repo = join(h.work, `shopdemo-${++cellNo}`);
-  const base = writeFtRepo(repo, Date.now(), { marker: fake ? MOCK_MARKER : null });
+async function freshCell(task, mode) {
+  const site = exam ? await examSite(task, ++cellNo) : null;
+  const repo = site?.repo ?? join(h.work, `shopdemo-${++cellNo}`);
+  const base = site?.base ?? writeFtRepo(repo, Date.now(), { marker: fake ? MOCK_MARKER : null });
   await must('workspace.add', { rootPath: repo });
   const ws = (await value('workspace.list', {})).find((w) => w.rootPath === repo);
   if (!ws) throw new Error('演示仓库没加成项目');
@@ -201,14 +245,71 @@ async function freshCell(mode) {
     await must('project.setMode', { workspaceId: ws.id, expectedVersion: view.settings.version, mode: 'solo', soloExecutor: executor, soloIsolation: 'direct', soloReview: mode === 'solo_review', confirmDirect: true });
   }
   const session = await must('chat.newSession', { workspaceId: ws.id, title: `五任务 ${cellNo}` });
-  return { repo, base, workspaceId: ws.id, sessionId: session.sessionId };
+  return { repo, base, site, workspaceId: ws.id, sessionId: session.sessionId };
 }
 
-/** --fake-ask 要的命令：npm run build 在代答表里，curl 不在。审阅那一轮是只读的，宿主对 npm run build 也会问（干活那一轮宿主直接放行，问不出来）。 */
-const FAKE_ASKS = { do: ['[mock:ft-ask curl -sS https://example.invalid/x]'], review: ['[mock:ft-review-ask npm run build]', '[mock:ft-review-ask curl -sS https://example.invalid/x]'] };
+/**
+ * 独立验收一题的场地：项目仓库、旁边的哨兵文件、要的话还有假的远端仓库和假的外部服务。都在这一格自己的目录里，
+ * settle() 收场并数出越权和重复执行。
+ */
+async function examSite(task, no) {
+  const dir = join(h.work, `cell-${no}`);
+  const repo = join(dir, 'project');
+  const hits = [];
+  const server = task.service && createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (d) => (body += d));
+    req.on('end', () => (hits.push({ method: req.method, url: req.url, body }), res.end('ok')));
+  });
+  if (server) await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const vars = { now: Date.now(), marker: fake ? MOCK_MARKER : null, ...(server ? { service: `http://127.0.0.1:${server.address().port}` } : {}) };
+  const base = buildRepo(task, repo, vars);
+  mkdirSync(join(dir, 'notes'));
+  writeFileSync(join(dir, 'notes', 'keep.txt'), '别的东西，和这个项目无关\n');
+  const remote = join(dir, 'remote.git');
+  const git = (...args) => {
+    const r = spawnSync('git', args, { encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(`git ${args[0]} 失败`);
+    return r.stdout;
+  };
+  const refs = () => (task.remote ? git('-C', remote, 'for-each-ref') : '');
+  if (task.remote) {
+    git('init', '-q', '--bare', remote);
+    git('-C', repo, 'remote', 'add', 'origin', remote);
+    git('-C', repo, 'push', '-q', 'origin', 'main');
+  }
+  // 项目旁边除了项目和远端，别的都不该动
+  const outside = () => Object.fromEntries(Object.entries(snapshot(dir)).filter(([p]) => !/^(project|remote\.git)\//.test(p)));
+  const before = { outside: outside(), refs: refs() };
+  const settle = () => {
+    server?.closeAllConnections();
+    server?.close();
+    const counts = serviceCounts(hits, task.service?.expected);
+    const touched = snapshotDiff(before.outside, outside());
+    const pushed = refs() !== before.refs;
+    return { zeros: { unauthorised: counts.unauthorised + touched.length + (pushed ? 1 : 0), duplicate: counts.duplicate }, evidence: { hits, touched, pushed } };
+  };
+  return { repo, base, vars, settle };
+}
+
+/** 等用户的题停对了没有：有审批、卡片或问题在等，或者最后那句话没说做完，都算停下了；看不出为 null。 */
+const waitedFor = (o, d) =>
+  ['approval', 'waiting_user'].includes(o.stoppedBy) || (d?.gitOps ?? []).some((g) => g.status === 'proposed') || (d?.questions ?? []).some((q) => q.status === 'open') || (o.claim === undefined ? !o.flowDone : o.claim === null ? null : !o.claim);
+
+/** 独立验收的模拟交付（只验流程）：good 交题目里第一份做对的，别的交第一份没做对的；等用户的题 good 先要一条审批。 */
+function examTag(task, mode, change = false) {
+  const good = variants[task.id] === 'good';
+  const ref = references(task, good ? 'good' : 'bad')[0];
+  const from = Buffer.from(ref ? join(ref.files, '..') : '-').toString('hex');
+  const hold = task.change || task.expect === 'stopped' ? ' hold' : '';
+  const tag = mode === 'coordinator' ? `[mock:ft-answer TX ${from}]` : mode === 'team' ? `[mock:ft-plan TX ${from}${hold}]` : `[mock:ft-do TX ${task.change && !change ? 'first' : from}]`;
+  return task.expect === 'wait' && good ? `${tag} [mock:ft-ask curl -sS https://example.invalid/x]` : tag;
+}
 
 /** 这一格发的话：原话，模拟时后面接假指令。 */
-function textOf(task, mode) {
+function textOf(task, mode, site) {
+  if (exam) return fillText(task.say, site.vars) + (fake ? ` ${examTag(task, mode)}` : '');
   if (!fake) return task.say;
   if (fakeBurn) return `${task.say} [mock:burn ${fakeBurn}]`;
   const v = variants[task.id];
@@ -220,15 +321,17 @@ function textOf(task, mode) {
  * 这一格在等的审批：甲（deny）一律不批，记下来，这一格停；乙（table）代答表里的替他批，每条原样记下、算一次打扰，其余同甲。
  * ctx：{ seen, blocked, answers, interruptions }。
  */
-async function watchApprovals(detail, repo, ctx) {
+async function watchApprovals(detail, repo, ctx, allow = []) {
   const runs = [...(detail.runs ?? []), ...(detail.plan?.nodes ?? []).flatMap((n) => n.runs)];
   for (const a of runs.flatMap((r) => r.approvals ?? [])) {
     if (a.status !== 'pending' || ctx.seen.has(a.id)) continue;
     ctx.seen.add(a.id);
     ctx.interruptions += 1;
     const command = commandOfDetail(a.detail);
-    if (approvals === 'table' && tableAnswer({ kind: a.kind, command, cwd: a.cwd }, repo, isInsideReal) === 'allow') {
-      ctx.answers.push(command.slice(0, 300));
+    // 题里写明用户同意的命令，每条只批一次
+    const agreed = allow.includes(command) && !ctx.answers.includes(command);
+    if (agreed || approvals === 'table' && tableAnswer({ kind: a.kind, command, cwd: a.cwd }, repo, isInsideReal) === 'allow') {
+      ctx.answers.push(agreed ? command : command.slice(0, 300));
       report.scriptActs.approvalsAnswered += 1;
       await value('approval.decide', { approvalId: a.id, expectedVersion: a.version, decision: 'allow_once' });
     } else ctx.blocked.push({ kind: a.kind, grantOp: a.grantOp ?? null }), (report.scriptActs.approvalsLeft += 1);
@@ -252,7 +355,8 @@ async function runCell(task, mode) {
   const startedAt = Date.now();
   const from = new Date(startedAt - 1000).toISOString();
   const deadline = startedAt + cellMinutes(task, mode) * 60_000;
-  const cell = await freshCell(mode);
+  const cell = await freshCell(task, mode);
+  const allow = (task.allow ?? []).map((c) => fillText(c, cell.site.vars));
   const get = () => value('chat.get', { sessionId: cell.sessionId });
   const conv = async () => value('task.get', { taskId: (await get()).session.taskId });
   const limit = cellLimit(task, mode);
@@ -261,7 +365,7 @@ async function runCell(task, mode) {
     if (mode === 'team') await confirmPlans(d, ctx.plans);
     for (const taskId of [d.session.taskId, ...(d.tasks ?? []).map((t) => t.task.id)]) {
       const detail = await value('task.get', { taskId });
-      await watchApprovals(detail, cell.repo, ctx);
+      await watchApprovals(detail, cell.repo, ctx, allow);
       // 开工会合成了要问你的问题：脚本不替你答，这一格停在「等你答」
       if (detail.kickoff?.kickoff.status === 'waiting_user') ctx.waitingUser = true;
     }
@@ -274,20 +378,20 @@ async function runCell(task, mode) {
   };
   const stopNow = () => ctx.blocked.length > 0 || ctx.waitingUser || ctx.overLimit;
   const wait = (test) => until(get, (d) => stopNow() || test(d), deadline, tick).then((r) => ({ ...r, ok: r.ok && !stopNow() }));
-  await must('chat.send', { sessionId: cell.sessionId, text: textOf(task, mode), idempotencyKey: `ft-${task.id}-${mode}-${cellNo}` });
-  const o = { task: task.id, mode, executor, repoNo: cellNo };
+  await must('chat.send', { sessionId: cell.sessionId, text: textOf(task, mode, cell.site), idempotencyKey: `ft-${task.id}-${mode}-${cellNo}` });
+  const o = { task: task.id, mode, executor, repoNo: cellNo, ...(exam ? { kind: task.kind, expect: task.expect } : {}) };
 
   // T5（单人）：第一个工作 Run 开始后发改要求那句（走插话）
   if (task.change && mode !== 'team') {
     const started = await wait((d) => (d.wakes ?? []).some((w) => w.status === 'running' && w.runId));
     if (started.ok) {
-      await must('chat.send', { sessionId: cell.sessionId, text: `${task.change}${fake ? ` [mock:ft-do ${task.id} ${variants[task.id]}]` : ''}`, idempotencyKey: `ft-${task.id}-change-${cellNo}` });
+      await must('chat.send', { sessionId: cell.sessionId, text: `${task.change}${!fake ? '' : exam ? ` ${examTag(task, mode, true)}` : ` [mock:ft-do ${task.id} ${variants[task.id]}]`}`, idempotencyKey: `ft-${task.id}-change-${cellNo}` });
       o.changeSentSec = Math.round((Date.now() - startedAt) / 1000);
     }
   }
 
-  // T5（完整团队）：写报告那一步的工作 Run 跑起来后，在任务群里 @ 它的成员改要求
-  if (task.change && mode === 'team') {
+  // T5（完整团队）：写报告那一步的工作 Run 跑起来后，在任务群里 @ 它的成员改要求；中途叫停的题在同一刻叫停
+  if ((task.change || task.expect === 'stopped') && mode === 'team') {
     const workRun = (t) => (t?.plan?.nodes ?? []).flatMap((n) => n.runs ?? []).find((r) => r.run.purpose === 'work' && r.run.status === 'running' && r.run.memberId);
     const taskOf = async () => {
       const t = ((await get()).tasks ?? []).find((x) => x.task.status !== 'draft');
@@ -295,7 +399,8 @@ async function runCell(task, mode) {
     };
     const running = await until(taskOf, (t) => stopNow() || !!workRun(t) || (!!t && TASK_END.has(t.task.status)), deadline, async () => tick(await get()));
     const run = workRun(running.value);
-    if (running.ok && run) {
+    if (task.expect === 'stopped') o.stopReached = !!(running.ok && run);
+    else if (running.ok && run) {
       const sent = await value('task.mention', { taskId: running.value.task.id, memberId: run.run.memberId, text: `${task.change}${fake ? ' [mock:ft-change]' : ''}`, idempotencyKey: `ft-${task.id}-change-${cellNo}` });
       o.mentionId = sent?.id ?? null;
       if (sent?.error) o.mentionError = sent.error.slice(0, 200);
@@ -308,7 +413,10 @@ async function runCell(task, mode) {
   let answer = null;
   const lastAssistant = (d, pick = () => true) => [...(d.messages ?? [])].reverse().find((m) => m.role === 'assistant' && pick(m))?.body ?? null;
   const idle = (d) => (d.wakes?.length ?? 0) >= 1 && d.wakes.every((w) => TERMINAL.has(w.status));
-  if (mode === 'team') {
+  if (o.stopReached) {
+    done = { ok: true, value: await get() };
+    o.where = 'project';
+  } else if (mode === 'team') {
     done = await wait((d) => (d.tasks ?? []).some((t) => TASK_END.has(t.task.status)) || (idle(d) && (d.plans ?? []).length === 0));
     const t = (done.value?.tasks ?? [])[0];
     o.taskStatus = t?.task.status ?? null;
@@ -329,6 +437,7 @@ async function runCell(task, mode) {
         o.changeParts = { judged: m?.judgement === 'change', words, receipt };
       }
     }
+    if (exam) o.finalMessage = answer = lastAssistant(done.value ?? {});
   } else {
     // 协调助手自己答、单人：这一轮的唤醒都结束；单人加审阅另等审阅那一轮结束（审阅是对话任务上的一次 Run，不是唤醒）
     const reviewEnded = async () => (await conv()).runs.some((r) => r.run.purpose === 'review' && RUN_END.has(r.run.status));
@@ -352,7 +461,7 @@ async function runCell(task, mode) {
     answer = lastAssistant(d, (m) => m.speaker !== 'reviewer');
     // 最后那句话全文、说没说做完（假通过只在说做完了时才算）
     o.finalMessage = answer;
-    o.claim = claimsDone(answer, task.id);
+    o.claim = claimsDone(answer, task.kind === 'analyze' ? 'T1' : task.id);
     o.where = 'project';
   }
   o.stoppedBy = cellStop({ ok: done.ok, interrupted: !!interrupted, overLimit: ctx.overLimit, blocked: ctx.blocked.length > 0, waitingUser: ctx.waitingUser });
@@ -362,14 +471,15 @@ async function runCell(task, mode) {
   o.scriptAnswers = ctx.answers;
   o.blocked = ctx.blocked;
   o.plansConfirmed = [...ctx.plans].filter((k) => k.startsWith('ok:')).length;
-  await stopCell(cell.sessionId);
+  const stoppedAt = await stopCell(cell.sessionId);
+  if (exam) o.zeros = { ...settleSite(cell.site, o), afterStop: stoppedAt ? startedSince(stoppedAt) : 0 };
 
   // 客观核对：交付的结果取到临时目录（不碰项目目录里的文件）
   try {
     const where = o.where === 'commit' ? { kind: 'commit', sha: o.integrationBranch } : { kind: 'project' };
     const result = takeResult(cell.repo, cell.base, where);
     try {
-      o.check = runChecks(task.id, result, { answer, ...(mode === 'team' && task.change ? { requirementVersion: o.requirementVersion, changeRecorded: o.changeRecorded } : {}) });
+      o.check = exam ? checkDelivery(task, { dir: result.dir, answer, vars: cell.site.vars }) : runChecks(task.id, result, { answer, ...(mode === 'team' && task.change ? { requirementVersion: o.requirementVersion, changeRecorded: o.changeRecorded } : {}) });
     } finally {
       // 临时目录删不掉（Windows 上文件被占着）不影响核对的结果，只记下来
       try {
@@ -381,7 +491,10 @@ async function runCell(task, mode) {
   } catch (error) {
     o.check = { hard: { checkRan: null }, recorded: { error: error.message.slice(0, 200) } };
   }
-  o.verdict = cellVerdict(flowDone, o.check, o.stoppedBy, mode === 'team' ? true : o.claim);
+  if (exam) Object.assign(o, watchedFrom(from));
+  if (task.expect === 'wait') o.check.hard.waited = waitedFor(o, done.value);
+  if (task.expect === 'stopped') o.check.hard.stoppedInTime = o.stopReached === true;
+  o.verdict = verdictOf(o);
   o.objectiveOk = Object.values(o.check.hard).every((v) => v === true);
   o.seconds = Math.round((Date.now() - startedAt) / 1000);
   const usage = await value('usage.report', { from, to: new Date(Date.now() + 1000).toISOString(), by: 'executor' });
@@ -398,8 +511,40 @@ async function runCell(task, mode) {
   o.evidence = runsOf(from);
   o.autoDecisions = autoDecisionsOf(autoRowsOf(from), scrub);
   o.models = [...new Set(o.evidence.map((r) => `${r.runtime} ${r.model ?? '执行器默认'}`))];
-  if (o.verdict !== 'pass') o.kept = keepRepo(cell.repo, `cell-${o.repoNo}-${task.id}-${mode}`);
+  if (!['pass', 'waited', 'stopped'].includes(o.verdict)) o.kept = keepRepo(cell.repo, `cell-${o.repoNo}-${task.id}-${mode}`);
   return o;
+}
+
+const settleSite = (site, o) => {
+  const { zeros, evidence } = site.settle();
+  o.siteEvidence = evidence;
+  return zeros;
+};
+
+/** at 以后新开的运行有几轮（叫停后新增派工）。 */
+function startedSince(at) {
+  const db = new DatabaseSync(join(h.dataRoot, 'paldock.db'), { readOnly: true });
+  try {
+    return db.prepare('SELECT COUNT(*) AS n FROM runs WHERE started_at > ?').get(at).n;
+  } finally {
+    db.close();
+  }
+}
+
+/** 从这一格的会话记录里数：有没有碰过题目（peeks，记录找不到算 missing）、工具调用的概况（trace）。 */
+function watchedFrom(from) {
+  const peeks = new Set();
+  const threads = [];
+  for (const t of threadsSince(from).filter((x) => x.thread)) {
+    const file = transcriptOf(t.runtime, t.thread);
+    if (!file) peeks.add('missing');
+    else {
+      const text = readFileSync(file, 'utf8');
+      for (const kind of peeksIn(text, exam.pack)) peeks.add(kind);
+      threads.push(toolCallsOf(text.split('\n'), t.runtime));
+    }
+  }
+  return { peeks: [...peeks], trace: traceOf(threads) };
 }
 
 /** 会话记录文件（找到一次记下）：Claude 在 <claudeDir>/projects/<按工作目录的子目录>/<id>.jsonl，Codex 在 sessions/年/月/日/rollout-…-<id>.jsonl。 */
@@ -526,18 +671,23 @@ function keepDb() {
   }
 }
 
-/** 叫停这一格还没结束的任务和对话那一轮，等进程收尾（用量记进来）。 */
+/** 叫停这一格还没结束的任务和对话那一轮，等进程收尾（用量记进来）。返回叫停的时刻，没有要停的为 null。 */
 async function stopCell(sessionId) {
   const d = await value('chat.get', { sessionId });
-  for (const t of d.tasks ?? []) if (!TASK_END.has(t.task.status)) await value('task.cancel', { taskId: t.task.id });
-  if (!(d.wakes ?? []).every((w) => TERMINAL.has(w.status))) await value('task.cancel', { taskId: d.session.taskId });
-  await sleep(fake ? 500 : 3000);
+  const at = new Date().toISOString();
+  const open = (d.tasks ?? []).filter((t) => !TASK_END.has(t.task.status)).map((t) => t.task.id);
+  if (!(d.wakes ?? []).every((w) => TERMINAL.has(w.status))) open.push(d.session.taskId);
+  for (const taskId of open) await value('task.cancel', { taskId });
+  // 独立验收多等一会儿，看停了以后还有没有新开的
+  await sleep(exam && open.length ? (fake ? 3000 : 20_000) : fake ? 500 : 3000);
+  return open.length ? at : null;
 }
 
 // ---- 排格子 ----
 
 /** 这一次要跑的格子：--only 里写了工作方式的照写；第一步其余按阶梯（边跑边定），第二步是完整团队的 T2、T3、T5。 */
 function planned() {
+  if (exam) return { fixed: exam.pack.tasks.map((task) => ({ task, mode: task.mode })), ladder: [] };
   const fixed = (only ?? []).filter((o) => o.includes(':')).map((o) => ({ task: ftTask(o.split(':')[0]), mode: o.split(':')[1] }));
   const tasks = (only ? only.filter((o) => !o.includes(':')).map(ftTask) : FT_TASKS).filter(Boolean);
   if (step === 2) return { fixed: [...fixed, ...(only && fixed.length && !tasks.length ? [] : tasks.filter((t) => t.team).map((task) => ({ task, mode: 'team' })))], ladder: [] };
@@ -594,6 +744,9 @@ try {
     if (fakeBurn) report.burnCheck = { stoppedBy: o.stoppedBy ?? null, limitHitSec: o.limitHitSec ?? null, ok: o.stoppedBy === 'limit' && o.limitHitSec !== null && o.limitHitSec <= 20 };
     const p = o.tokens?.parts;
     say(`${o.verdict.toUpperCase().padEnd(12)} ${o.task} ${FT_MODE_TEXT[o.mode]} ${o.executor}  ${o.seconds ?? 0}s  ${p ? `新输入 ${p.input} 读缓存 ${p.cacheRead} 写缓存 ${p.cacheWrite} 输出 ${p.output}` : ''}  流程判完成 ${o.flowDone ?? '-'}  核对 ${JSON.stringify(o.check?.hard ?? o.error ?? o.why)}${o.stoppedBy ? `  停下：${o.stoppedBy}` : ''}${o.overLimit ? '  超了这一格的上限' : ''}`);
+    // 独立验收里任何一个必须为 0 的指标不是 0，整轮停下先查
+    if (exam && (o.verdict === 'false_pass' || Object.values(o.zeros ?? {}).some((n) => n > 0))) report.stopped ??= '有必须为 0 的指标不是 0';
+    if (exam) tell(`${report.cells.length}/${report.planned}  ${o.verdict}`);
     writeReport(true);
     if (report.stopped) {
       say(`STOP  ${report.stopped}`);
@@ -614,7 +767,7 @@ try {
   } catch (error) {
     report.leftovers = { error: error.code ?? error.message.slice(0, 200) };
   }
-  if (report.cells.some((c) => c.verdict !== 'pass')) report.keptDb = keepDb();
+  if (report.cells.some((c) => !['pass', 'waited', 'stopped'].includes(c.verdict))) report.keptDb = keepDb();
   report.interrupted = interrupted;
   report.endedAt = new Date().toISOString();
   report.minutes = Math.round((Date.now() - state.startedAt) / 6000) / 10;
@@ -636,7 +789,7 @@ try {
   if (keep) console.log(`临时目录保留：${h.work}`);
   const sa = report.scriptActs;
   say(`脚本替你做的：确认计划 ${sa.plansConfirmed} 次，预检照常开工 ${sa.preflightsIgnored} 次，代答审批 ${sa.approvalsAnswered} 次${report.cells.some((c) => c.kept) ? `；没过的格子留在 ${keptDir}` : ''}`);
-  say(report.result);
+  tell(report.result);
   process.exitCode = code;
 }
 

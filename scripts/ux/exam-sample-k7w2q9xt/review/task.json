@@ -1,0 +1,23 @@
+{
+  "id": "S2",
+  "kind": "analyze",
+  "mode": "coordinator",
+  "say": "这个仓库最近一周改了什么？有没有会影响别人调用的改动？",
+  "history": [
+    {
+      "daysAgo": 20,
+      "message": "去掉旧的导出",
+      "files": "commits/1"
+    },
+    {
+      "daysAgo": 4,
+      "message": "列表默认每页 20 条",
+      "files": "commits/2"
+    },
+    {
+      "daysAgo": 2,
+      "message": "整理 list",
+      "files": "commits/3"
+    }
+  ]
+}

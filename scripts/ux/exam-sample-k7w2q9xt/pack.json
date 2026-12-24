@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "canary": "pd-sample-canary-5Vq8Zr2LmX0cT7",
+  "tasks": [
+    "fix",
+    "review",
+    "change",
+    "wait",
+    "stop"
+  ]
+}

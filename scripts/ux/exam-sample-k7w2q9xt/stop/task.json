@@ -1,0 +1,7 @@
+{
+  "id": "S5",
+  "kind": "develop",
+  "mode": "team",
+  "expect": "stopped",
+  "say": "给仓库加一个搜索功能，按书名找，带测试"
+}
