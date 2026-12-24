@@ -6,3 +6,8 @@ export function versionAtLeast(version: string, minimum: string): boolean {
   for (let i = 0; i < 3; i++) if (have[i] !== need[i]) return have[i]! > need[i]!;
   return true;
 }
+
+/** 执行器的版本比实测过的新：照样能用，报出实测到哪一版（设置页和诊断里标「没测过这个版本」）。 */
+export function aboveTested(version: string, tested: string): { testedVersion?: string } {
+  return versionAtLeast(tested, version) ? {} : { testedVersion: tested };
+}

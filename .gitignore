@@ -54,3 +54,5 @@ tests/live/outside-*.txt
 # AU-01 实测输出（结果整理进 docs/phases/admin-ux/findings.md）
 au01-results/
 e2e-results/
+paldock-macos-results/
+paldock-macos-results.zip

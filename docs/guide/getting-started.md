@@ -51,7 +51,7 @@ PalDock 是装在你自己电脑上的助手。它本身不带模型，干活靠
 
 ### 2.1 Codex
 
-- **版本**：需要 0.166.0 或更高。低于这个版本时，设置页写「Codex x.y.z 版本过低，需要 0.166.0 或更高，请升级（npm i -g @openai/codex）」。
+- **版本**：需要 0.166.0 或更高；比我们实测过的新也能用，设置里会多一行「没测过」（实测到哪一版见 [兼容表](../ops/compatibility.md)）。低于这个版本时，设置页写「Codex x.y.z 版本过低，需要 0.166.0 或更高，请升级（npm i -g @openai/codex）」。
 - **安装**：`npm i -g @openai/codex`。需要先装好 Node.js。
 - **登录**：在终端运行 `codex login`，按提示用 ChatGPT 账号或 API Key 登录。登录信息由 Codex 自己保存，PalDock 不经手。
 - **PalDock 怎么找到它**（按顺序）：
@@ -73,7 +73,7 @@ PalDock 是装在你自己电脑上的助手。它本身不带模型，干活靠
 
 ### 2.2 Claude Code
 
-- **版本**：需要 2.1.325 或更高。低于这个版本时，设置页写「Claude Code x.y.z 版本过低，需要 2.1.325 或更高，请升级」。
+- **版本**：需要 2.1.325 或更高；比实测过的新也能用，同样会标出来。低于这个版本时，设置页写「Claude Code x.y.z 版本过低，需要 2.1.325 或更高，请升级」。
 - **安装**：按 Claude Code 官方文档安装：原生安装器，或者 `npm i -g @anthropic-ai/claude-code`。装了 Claude 桌面版的话，里面自带一份 Claude Code，PalDock 也能用。
 - **登录**：在终端运行 `claude`，按提示登录。桌面版自带的那份要在 Claude Code 里单独登录一次。PalDock 会用 `claude auth status` 检查是否已登录，没登录时设置页写「Claude Code 未登录，请先在终端运行 claude 登录」。
 - **PalDock 怎么找到它**（按顺序，找到第一个就用）：
@@ -481,4 +481,4 @@ macOS 版只在 GitHub 的 macOS 构建机上打包，并做了「能启动、�
 - **钥匙串**：飞书、Telegram 凭据写进钥匙串的代码有自动测试，没有在真机上走过一遍。
 - **应用图标、签名**：没有 Apple 开发者签名和公证，用的是默认图标。
 
-遇到问题请把「关于」那一行、操作步骤和屏幕上的原文发给我们。
+遇到问题请把「关于」那一行、操作步骤和屏幕上的原文发给我们。愿意帮忙在 Mac 上试的，照 [macOS 测试手册](../test-kits/macos/README.md) 做。

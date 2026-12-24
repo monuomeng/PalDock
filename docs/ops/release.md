@@ -22,6 +22,7 @@
 - 版本号只改 `apps/desktop/package.json` 的 `version`，单独一个提交。打包时不传 `extraMetadata.version`，不然和「关于」里的对不上。
 - 试用版写成 `0.6.0-p6.1` 这样，正式版去掉 `-` 后面的。
 - `apps/local-service/src/version.test.ts` 写着这一版该比哪些新、比哪个早，跟着改。
+- [兼容表](compatibility.md) 按候选版重填。
 - `CHANGELOG.md` 里这一版的一节写完，标题后面的「还没发布」换成日期。
 
 ## 2. 全量测试
@@ -50,12 +51,16 @@ node scripts/memory/assemble-runtime.mjs --out .cache/memory-runtime
 node scripts/release.mjs before 0.6.0
 ```
 
-最后一条查六样：版本号、有没有一样或更新的标签、变更记录、工作区干不干净、Node 大版本和 Electron 自带的一不一样、项目记忆运行时。有「没过」就不打包。
+最后一条查五样：版本号、有没有一样或更新的标签、变更记录、工作区干不干净、项目记忆运行时。有「没过」就不打包。
 
-再拿他数据的副本验一次升级，原来的不动：
+再拿他数据的副本验一次升级，原来的不动。用 Electron 自带的 Node 跑，和装好以后是同一个（他电脑上装的 Node 是另一个大版本）：
 
 ```powershell
-node scripts/ux/upgrade-check.mjs --data D:\software\PalDockCache --out upgrade.json
+cd apps\desktop
+$env:ELECTRON_RUN_AS_NODE='1'
+pnpm exec electron ..\..\scripts\ux\upgrade-check.mjs --data D:\software\PalDockCache --out ..\..\release\upgrade.json
+Remove-Item Env:ELECTRON_RUN_AS_NODE
+cd ..\..
 ```
 
 ## 5. 打安装包

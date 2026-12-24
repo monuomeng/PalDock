@@ -1,84 +1,78 @@
-# PalDock P0 macOS 测试手册
+# macOS 测试手册
 
-本文写给协助测试的人，以及他们使用的 AI 编码助手（Claude Code、Codex 等）。AI 助手可以按本文从头到尾执行；遇到标注「需要人操作」的步骤时停下来请人完成。
+给愿意帮忙在真的 Mac 上试 PalDock 的人，也给他们的 AI 编码助手（Claude Code、Codex 等）。分两段，可以只做一段：
 
-## 背景
+- **A. 自动检查**：在终端里跑一个脚本，约 15 分钟。AI 助手可以从头做到尾。
+- **B. 打包好的应用**：要人动手，约半小时。这一段还没有人在真的 Mac 上做过，最有用。
 
-PalDock 是一个本地优先的 AI 桌面助手，主机支持 Windows 和 macOS。P0 阶段的技术验证已在 Windows 上完成，这次要在 Mac 上确认同一套代码能正常工作，重点是 macOS 特有的部分：Unix 域套接字、Electron 子进程看护、电源与锁屏事件、文件系统大小写。
+PalDock 是开源的（Apache-2.0），这份手册和结果都可以公开。两段都用不着你的飞书、Telegram 账号。
 
-这是私有项目的内部测试包，**不要转发、不要上传到公开位置**。
+## 给 AI 助手的规矩
 
-## 安全边界（AI 助手必须遵守）
+- 只在这个仓库的目录里操作，不读写测试者的其他项目和文件。
+- 不输入账号、密码、API Key，不替人登录任何服务。
+- 不 `git push`，不改全局的 git 配置，不装下面没列的软件。
+- 哪一步没过就记下来接着做，不改 PalDock 的代码让它通过。
+- B 段不要代做：放行、锁屏、睡眠都要人来。
 
-- 只在本测试包解压出来的目录里操作；所有数据写在系统临时目录，不读写测试者的其他项目或个人文件。
-- 不需要、也不要输入任何账号、密码、API Key 或令牌。不要登录 Codex、Claude、飞书等服务；第 7 步只读取本机是否安装及登录状态，不会发起对话。
-- 不要 `git push`，不要修改全局 git 配置，不要安装除下面前置条件以外的软件。
-- 某一步失败时，记录输出并继续下一步，不要尝试修改 PalDock 源码让它通过。
+## 要先有的
 
-## 前置条件
-
-| 项 | 要求 | 检查命令 |
+| 东西 | 要求 | 怎么看 |
 |---|---|---|
-| macOS | 13 或更高（Apple Silicon 或 Intel 均可） | `sw_vers` |
-| Node.js | 24 或更高 | `node -v` |
-| pnpm | 10.x（Node 自带的 corepack 可提供） | `corepack enable && pnpm -v` |
-| git | 任意近期版本（Xcode 命令行工具自带） | `git --version` |
-| 网络 | 能访问 npm 和 Electron 下载源；中国大陆网络建议先 `export ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` | — |
+| macOS | Apple 芯片或 Intel 都行 | `sw_vers` |
+| Node.js | 24（只有 A 段用） | `node -v` |
+| pnpm | 仓库 `package.json` 里 `packageManager` 写的那一版，`corepack enable` 后自动用它 | `pnpm -v` |
+| git | Xcode 命令行工具自带的就行 | `git --version` |
+| 网络 | 能访问 npm 和 GitHub。在中国大陆建议先 `export ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` | |
 
-磁盘空间约 1 GB（依赖和 Electron 二进制）。
+## A. 自动检查
 
-## 执行步骤
+```bash
+git clone https://github.com/monuomeng/PalDock.git && cd PalDock
+git checkout <要测的提交或标签>
+bash scripts/macos/check.sh
+```
 
-1. 解压测试包，进入目录：
+第 4 步会弹出 PalDock 的窗口，脚本自己点、自己关，这几分钟别动它。已经装了打包好的应用时，先退出它，再加上 `--app /Applications/PalDock.app`，会用那个应用再跑一遍同样的冒烟（临时的数据，不碰你的）。
 
-   ```bash
-   unzip paldock-macos-test-kit.zip && cd paldock
-   ```
-
-2. 运行一键检查（约 5–15 分钟，主要是安装依赖和下载 Electron）：
-
-   ```bash
-   bash scripts/macos/run-p0-checks.sh
-   ```
-
-   AI 助手独立运行时可加 `--skip-manual`，跳过第 8 步；之后请人单独补做第 8 步（见下文）。
-
-3. 第 5 步会弹出一个「PalDock（P0 样机）」窗口，脚本会自动操作并在几十秒后关闭它，期间不要点击窗口。若 macOS 弹出「是否允许 Electron 接受传入网络连接」之类的提示，选「拒绝」即可（调试端口只在本机使用，不影响测试）。
-
-4. **第 8 步（需要人操作）**：脚本会再打开一次 PalDock 窗口并暂停，按终端提示依次：
-   - 按 `Control + Command + Q` 锁屏，等 30 秒后解锁；
-   - 不碰鼠标和键盘 90 秒；
-   - 可选：让 Mac 睡眠约 1 分钟后唤醒；
-   - 回到终端按回车。
-
-5. 结束后仓库根目录会生成 `p0-macos-results.zip`，把这个文件发回给 PalDock 开发者即可。里面只有检查结果和日志，不含个人数据。
-
-## 每一步在验证什么、预期结果
-
-| 步骤 | 验证内容 | 预期 |
+| 步骤 | 查什么 | 怎样算过 |
 |---|---|---|
-| 2 安装 | 锁定版本的依赖能在 macOS 安装；Electron 45.2.3 能下载 | `exit=0` |
-| 3 构建与测试 | TypeScript 严格模式构建；全部单元/集成测试（含 SQLite FTS5 中文检索、Unix 套接字通信） | 构建 `exit=0`，测试全部通过 |
-| 4 服务进程 | 本地服务经 Unix 套接字握手；同一数据目录第二个服务被拒（退出码 75）；强杀后遗留锁被接管；正常退出码 0 | 日志中依次出现 `ready`、`locked`、`ready`、`graceful exit 0` |
-| 5 Electron | 窗口连上服务；渲染进程拿不到 Node；命令白名单；**套接字文件权限为 600**；建任务→执行→回显→验收、审批、取消；服务被结束后 3 秒自动重启并可恢复任务；单实例；禁止跳转外部网址；关闭窗口后锁文件和套接字被清理（P1 起改用 `scripts/p1/e2e-check.mjs`） | `p1-e2e-check.json` 中 `failed: 0` |
-| 6 worktree | 默认不区分大小写的 APFS 上，只差大小写的分支名和文件名会冲突；深层路径可用 | 记录事实即可，`INFO` 不算失败 |
-| 7 执行器发现 | 能否在 PATH 上找到 Codex / Claude Code 及登录状态（不发起对话） | 未安装时报告 `available: false` 属正常 |
-| 7b 钥匙串 | P2 渠道凭据（飞书 App Secret、Telegram Bot Token）存在登录钥匙串：用随机假秘密写入、读回、覆盖、删除 | `p2-credential-check.json` 中 `failed: 0`；若弹出钥匙串授权框，选「允许」并记下 |
-| 8 电源事件 | Electron `powerMonitor` 在 macOS 上实际发出的事件 | `power-diagnostics.log` 中应出现 `lock-screen`、`unlock-screen`、`idle-state`（active → idle → active），睡眠时有 `suspend` / `resume` |
+| 1 环境 | 系统、Node、git 的版本 | 记下来就行 |
+| 2 装依赖 | 锁定的依赖和 Electron 在 Mac 上装得上 | `exit=0` |
+| 3 构建和用例 | 全部单元和集成测试 | 两个 `exit=0` |
+| 4 冒烟：源码 | 真窗口里建任务、审批、关掉再开、服务被结束后自己恢复；套接字权限是 600 | `smoke-source/e2e-smoke.json` 里 `failed` 是 0 |
+| 5 冒烟：装好的应用 | 同上；另记签名和系统的判定 | `smoke-app/e2e-smoke.json` 里 `failed` 是 0；`signing.txt` 里写被拒绝是正常的，这个包没有公证 |
+| 6 找执行器 | 找不找得到 Codex、Claude Code，登没登录。不发起对话，不耗额度 | 没装时报找不到，也算正常 |
+| 7 钥匙串 | 用随机的假内容写入、读回、覆盖、删除 | `p2-credential-check.json` 里 `failed` 是 0。弹出授权框时选「允许」，并记一笔 |
 
-## 结果包内容
+跑完在仓库目录里有一个 `paldock-macos-results.zip`，把它发回来。里面是日志和演示项目的截图，你的用户名已经换成 `~`；发之前可以自己打开看一遍。
 
-`p0-macos-results/` 目录（已打包为 `p0-macos-results.zip`）：
+## B. 打包好的应用
 
-- `environment.txt`：系统、Node、pnpm、git 版本与文件系统类型
-- `run.log`：每一步的命令、输出和退出码
-- `p1-e2e-check.json`、`p0-worktree-check.json`：逐项结果
-- `codex-discovery.json`、`claude-discovery.json`：执行器发现结果（只有版本和是否登录）
-- `p2-credential-check.json`：钥匙串读写结果（不含秘密）
-- `power-diagnostics.log`、`power-app.log`：第 8 步的事件记录（P2 的审批升级依赖其中的锁屏与空闲状态）
+安装包从 PalDock 开发者那里拿，或者从 GitHub Release 下载（有的话）。每一条记「行 / 不行 / 没试」，不行的附上屏幕上的原文或截图。
+
+| # | 做什么 | 应该看到 |
+|---|---|---|
+| 1 | 打开 dmg，把 PalDock 拖进「应用程序」，双击 | 被系统拦下。照 [上手指南](../../guide/getting-started.md) 第 1 节放行。步骤对不上的，记下你的系统版本和实际的字 |
+| 2 | 选数据目录，用默认的 | 出现主窗口，菜单栏有 PalDock 的图标 |
+| 3 | 设置 → 助手 | 装过 Codex、Claude Code 的，看找没找到、版本对不对。找不到的，从终端运行 `/Applications/PalDock.app/Contents/MacOS/PalDock` 再看一次，记下两次的差别 |
+| 4 | 待办页加一条，设两分钟后提醒 | 到点弹系统通知；第一次可能先问你给不给通知权限 |
+| 5 | 关窗口 | 应用还在菜单栏，点图标能再打开 |
+| 6 | 打开桌宠 | 能拖动，透明的地方点得穿，别的应用全屏时不挡着 |
+| 7 | 设一条十分钟后的提醒，让 Mac 睡眠十五分钟再唤醒 | 醒来后只补一次 |
+| 8 | 锁屏时让一条提醒到点 | 锁屏上的通知不带提醒的内容 |
+| 9 | 任务页「备份数据」，再退出、重新打开 | 说备份好了；重新打开后待办都在 |
+| 10 | 设置里选「开机启动，直接进托盘」，重新登录一次 | PalDock 在菜单栏里，不弹窗口 |
+| 11 | 从菜单栏退出，等十秒，在终端运行 `pgrep -fl PalDock` | 什么都没有 |
+
+有登录好的 Codex 或 Claude Code、也愿意花一点自己额度的，再试一件：新建一个空项目，让它写一个 `hello.txt`，看能不能做完、验收。
+
+最后把这几样一起发回来：上面的记录，「关于」里的那一行，`sw_vers` 的输出，设置 → 高级里导出的诊断（存之前能看到全文，默认不带日志）。
+
+**删干净**：退出 PalDock，把应用移到废纸篓，再删 `~/PalDockData` 和 `~/Library/Application Support/PalDock`。
 
 ## 常见问题
 
-- **`pnpm install` 卡在 Electron 下载**：设置上面的 `ELECTRON_MIRROR` 后重试；或删除 `node_modules` 后重新运行脚本。
-- **第 5 步窗口没出现或连接超时**：查看 `p1-e2e-check.json` 末尾的 `appOutputTail`，原样发回即可。
-- **只想单独补做第 8 步**：先完成第 2、3 步，然后运行 `bash scripts/macos/run-p0-checks.sh`，等前面步骤跑完后按提示操作；或者手动执行脚本第 8 步中的命令。
+- **装依赖时卡在 Electron**：设上面的 `ELECTRON_MIRROR` 再跑一遍脚本。
+- **第 4 步没看到窗口**：结果包照样发回来，`e2e-smoke.json` 里有当时的情况。
+- **提示「已损坏，无法打开」**：不要在网上找命令绕过，把原文和系统版本发回来。

@@ -88,6 +88,8 @@ function compareVersions(a: string, b: string): number {
 
 /** 只在 2.1.325 上实测过 stream-json、宿主审批与按会话注入 MCP（P3-00），更低的版本拒绝启动。 */
 export const MIN_CLAUDE_VERSION = '2.1.325';
+/** 真机上跑过的最新一版（docs/ops/compatibility.md）。在更新的版本上验收过再往上改。 */
+export const TESTED_CLAUDE_VERSION = '2.1.325';
 
 /**
  * 启动 Claude Code 子进程的环境变量：白名单 + Electron 跑 Node 所需 + 调用方额外的。

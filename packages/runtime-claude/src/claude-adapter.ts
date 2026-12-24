@@ -18,9 +18,9 @@ import type {
   TurnCheck,
 } from '@paldock/contracts';
 import { RuntimeError, runtimeErrorKind, type RuntimeErrorKind } from '@paldock/contracts';
-import { type FrameError, MAX_RUNTIME_FRAME_BYTES, killProcessTree, readFrames, runtimeFrameTooLarge, writeFrame } from '@paldock/platform';
+import { aboveTested, type FrameError, MAX_RUNTIME_FRAME_BYTES, killProcessTree, readFrames, runtimeFrameTooLarge, writeFrame } from '@paldock/platform';
 import { questionResponse, questionsOf } from './ask-user.js';
-import { claudeLoggedIn, claudeVersion, commandEnv, meetsMinimum, MIN_CLAUDE_VERSION, resolveClaudeCommand, type ClaudeCommand } from './discover.js';
+import { claudeLoggedIn, claudeVersion, commandEnv, meetsMinimum, MIN_CLAUDE_VERSION, resolveClaudeCommand, TESTED_CLAUDE_VERSION, type ClaudeCommand } from './discover.js';
 import { isReasoning, permissionResponse, resultEvent, retryEvent, textOfUser, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, usageOf, type ClaudeMessage } from './event-mapping.js';
 
 const CLAUDE_MODEL_ALIASES = [
@@ -113,7 +113,7 @@ export class ClaudeAdapter implements RuntimeAdapter {
     if (!meetsMinimum(version)) return { ...unavailable(`Claude Code ${version} 版本过低，需要 ${MIN_CLAUDE_VERSION} 或更高，请升级`, version), ...found };
     const loggedIn = await claudeLoggedIn(cmd, env);
     if (loggedIn === false) return { ...unavailable('Claude Code 未登录，请先在终端运行 claude 登录', version), ...found, loggedIn };
-    return { runtime: this.name, available: true, version, ...found, ...(loggedIn ? { loggedIn } : {}), capabilities: CAPABILITIES };
+    return { runtime: this.name, available: true, version, ...found, ...aboveTested(version, TESTED_CLAUDE_VERSION), ...(loggedIn ? { loggedIn } : {}), capabilities: CAPABILITIES };
   }
 
   /** 每个适配器只检查一次；不满足时不缓存，升级或登录后下一次 Run 重新检查。 */

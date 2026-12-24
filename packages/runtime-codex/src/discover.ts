@@ -102,6 +102,8 @@ export async function codexLoggedIn(cmd: CodexCommand, extraEnv: Record<string, 
 
 /** P2 起锁定的最低版本：更低的版本没有测过 app-server 协议，拒绝启动。 */
 export const MIN_CODEX_VERSION = '0.166.0';
+/** 真机上跑过的最新一版（docs/ops/compatibility.md）。在更新的版本上验收过再往上改。 */
+export const TESTED_CODEX_VERSION = '0.166.0';
 
 export const meetsMinimum = (version: string, minimum = MIN_CODEX_VERSION) => versionAtLeast(version, minimum);
 

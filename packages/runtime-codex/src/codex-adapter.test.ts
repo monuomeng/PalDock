@@ -5,6 +5,7 @@ import type { RuntimeApprovalDecision, RuntimeEvent, RuntimeRun } from '@paldock
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CodexAdapter, type CodexAdapterOptions } from './codex-adapter.js';
 import { approvalResponse, commandResult, errorKindOfTurn, finalTurnEvent, itemActivityKind, toApprovalRequest, toTurnCheck } from './event-mapping.js';
+import { TESTED_CODEX_VERSION } from './discover.js';
 import { MOCK_APP_SERVER_PATH } from './mock-path.js';
 
 let home: string;
@@ -158,9 +159,14 @@ describe('Codex 适配器（模拟 app-server）', () => {
     const out = await adapter({ MOCK_ARGV_LOG: log }).discover();
     expect(out).toMatchObject({ available: true, minimumVersion: '0.166.0', executable: { path: MOCK_APP_SERVER_PATH, source: 'configured' } });
     expect(out).not.toHaveProperty('loggedIn');
+    expect(out).not.toHaveProperty('testedVersion');
     const old = await adapter({ MOCK_ARGV_LOG: log, MOCK_CODEX_VERSION: '0.152.0' }).discover();
     expect(old).toMatchObject({ available: false, version: '0.152.0', minimumVersion: '0.166.0', reason: expect.stringContaining('版本过低') });
     expect(readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[])).toEqual([['--version'], ['--version']]);
+  });
+
+  it('比实测过的新：照样能用，报出实测到哪一版', async () => {
+    expect(await adapter({ MOCK_CODEX_VERSION: '0.999.0' }).discover()).toMatchObject({ available: true, version: '0.999.0', testedVersion: TESTED_CODEX_VERSION });
   });
 
   it('查登录（只在「测试连接」时跑）：退出 0 = 已登录，退出 1 且说没登录 = 未登录，其余 = 没查出来；只跑 login status', async () => {

@@ -59,7 +59,7 @@ function plant(): number {
 }
 
 const channel = { settings: { provider: `渠道${WORD}`, enabled: true, proxyUrl: `http://${WORD}:1` }, status: { state: `状态${WORD}`, since: `时间${WORD}`, detail: WORD } } as unknown as ChannelOverview;
-const runtime = { runtime: `执行器${WORD}`, available: true, version: `9.9.9 ${WORD}`, minimumVersion: WORD, loggedIn: true, path: `C:/${WORD}` } as unknown as RuntimeDiscovery;
+const runtime = { runtime: `执行器${WORD}`, available: true, version: `9.9.9 ${WORD}`, minimumVersion: WORD, testedVersion: WORD, loggedIn: true, path: `C:/${WORD}` } as unknown as RuntimeDiscovery;
 const facts = () => diagnosticFacts({ store, dataRoot: dir, dbVersion: 74, startedAt: AT, runtimes: async () => [runtime], channels: () => [channel] });
 const PROGRAM = '/opt/PalDock/resources/app.asar';
 const ERRORS = `
@@ -86,6 +86,7 @@ it('每张表、每个文字列、一批带原话的错误里都埋了词：默�
   for (const { name, text } of entries.filter((e) => !e.log)) expect([name, text.includes(WORD), text.includes('/home/'), text.includes('Users')]).toEqual([name, false, false, false]);
 
   // 确实读到了埋的那几行，不是空的
+  expect(answered.executors).toEqual([expect.objectContaining({ 能用: true, 没测过这个版本: true })]);
   expect(answered.runs).toEqual([expect.objectContaining({ 运行: '（认不得的值）', 状态: '（认不得的值）', 执行器版本: '（认不得的值）' })]);
   expect(JSON.stringify(answered.settings)).toContain('（认不得的值）');
   expect((answered.data as { 各表行数: Record<string, number> }).各表行数).toMatchObject({ messages: 1, todos: 1, memory_ops: 1 });

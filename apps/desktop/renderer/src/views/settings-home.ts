@@ -511,6 +511,7 @@ export function executorRows(d: RuntimeDiscovery, roles: string[], tested: Runti
       !d.version ? '读不到版本（运行 --version 失败）' : low ? `${d.version}，太低：至少要 ${d.minimumVersion}。更低的版本 PalDock 没测过，不会用它开工` : `${d.version}${d.minimumVersion ? `，够用（至少要 ${d.minimumVersion}）` : ''}`,
       low || !d.version,
     ]);
+    if (d.testedVersion) rows.push(['没测过', `PalDock 只实测到 ${d.testedVersion}，这一版更新，没测过。照常能用；出了问题，报的时候带上这个版本号`]);
     if (low) rows.push(['怎么办', d.runtime === 'codex' ? '更新 Codex（命令行版在终端里更新，桌面版自带的跟着桌面版更新），更新后点「测试连接」' : '更新 Claude Code，更新后点「测试连接」']);
   }
   if (!d.available && roles.length > 0) rows.push(['影响', `${roles.join('、')}现在开不了工；已经在跑的不受影响`]);

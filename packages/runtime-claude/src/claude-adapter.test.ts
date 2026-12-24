@@ -5,6 +5,7 @@ import type { RuntimeApprovalDecision, RuntimeEvent, RuntimeRun } from '@paldock
 import { MAPPING_COMMANDS, mappingPrompt } from '@paldock/platform';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeAdapter, type ClaudeAdapterOptions } from './claude-adapter.js';
+import { TESTED_CLAUDE_VERSION } from './discover.js';
 import { isReasoning, permissionResponse, resultEvent, retryEvent, toApprovalRequest, toolActivityKind, toolStarts, turnCheckFromTranscript } from './event-mapping.js';
 import { MOCK_CLAUDE_PATH } from './mock-path.js';
 
@@ -118,10 +119,15 @@ describe('Claude 适配器（模拟 CLI）', () => {
     const log = join(cwd, 'argv.log');
     const ok = await adapter({ MOCK_ARGV_LOG: log }).discover();
     expect(ok).toMatchObject({ available: true, loggedIn: true, minimumVersion: '2.1.325', executable: { path: MOCK_CLAUDE_PATH, source: 'configured' } });
+    expect(ok).not.toHaveProperty('testedVersion');
     const out = await adapter({ MOCK_ARGV_LOG: log, MOCK_CLAUDE_LOGGED_OUT: '1' }).discover();
     expect(out).toMatchObject({ available: false, loggedIn: false, version: '2.1.325-mock', executable: { path: MOCK_CLAUDE_PATH } });
     const calls = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
     expect(calls).toEqual([['--version'], ['auth', 'status'], ['--version'], ['auth', 'status']]);
+  });
+
+  it('比实测过的新：照样能用，报出实测到哪一版', async () => {
+    expect(await adapter({ MOCK_CLAUDE_VERSION: '9.9.9' }).discover()).toMatchObject({ available: true, version: '9.9.9', testedVersion: TESTED_CLAUDE_VERSION });
   });
 
   it('正常流程：thread、turn、只转发主会话的流式输出、完成并带用量', async () => {

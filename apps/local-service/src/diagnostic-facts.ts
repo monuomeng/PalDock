@@ -58,7 +58,7 @@ export async function diagnosticFacts(deps: { store: Store; dataRoot: string; db
         };
       }),
     },
-    executors: runtimes.map((r) => ({ 执行器: executor(r.runtime), 能用: r.available, 版本: version(r.version), 最低要求: version(r.minimumVersion), 已登录: r.loggedIn ?? null })),
+    executors: runtimes.map((r) => ({ 执行器: executor(r.runtime), 能用: r.available, 版本: version(r.version), 最低要求: version(r.minimumVersion), 没测过这个版本: r.testedVersion !== undefined, 已登录: r.loggedIn ?? null })),
     runs: store.diagnostics.runs(RUNS).map((r) => ({
       运行: id(r.runId),
       任务: id(r.taskId),

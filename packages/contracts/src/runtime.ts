@@ -30,6 +30,8 @@ export interface RuntimeDiscovery {
   loggedIn?: boolean;
   /** PalDock 要求的最低版本（低于它拒绝启动）。 */
   minimumVersion?: string;
+  /** 找到的版本比 PalDock 实测过的新时才有：实测过的最新一版。不拦，只告诉他没测过。 */
+  testedVersion?: string;
   capabilities: RuntimeCapabilities;
 }
 

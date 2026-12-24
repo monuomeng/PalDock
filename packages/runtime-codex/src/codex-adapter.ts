@@ -12,8 +12,8 @@ import type {
   SteerAck,
   TurnCheck,
 } from '@paldock/contracts';
-import { MAX_RUNTIME_FRAME_BYTES } from '@paldock/platform';
-import { codexLoggedIn, codexVersion, commandEnv, meetsMinimum, MIN_CODEX_VERSION, resolveCodexCommand } from './discover.js';
+import { aboveTested, MAX_RUNTIME_FRAME_BYTES } from '@paldock/platform';
+import { codexLoggedIn, codexVersion, commandEnv, meetsMinimum, MIN_CODEX_VERSION, resolveCodexCommand, TESTED_CODEX_VERSION } from './discover.js';
 import { JsonRpcStdioClient, RpcError, type RpcHandlers } from './json-rpc.js';
 import { approvalResponse, CodexUsageMeter, commandResult, errorKindOfTurn, finalTurnEvent, isReasoningDelta, itemActivityKind, toApprovalRequest, toTurnCheck, type CodexTurn } from './event-mapping.js';
 
@@ -78,7 +78,7 @@ export class CodexAdapter implements RuntimeAdapter {
       const reason = `Codex ${version} 版本过低，需要 ${MIN_CODEX_VERSION} 或更高，请升级（npm i -g @openai/codex）`;
       return { ...found, available: false, version, reason };
     }
-    return { ...found, available: true, version };
+    return { ...found, available: true, version, ...aboveTested(version, TESTED_CODEX_VERSION) };
   }
 
   /** 每个适配器只检查一次版本；不满足时不缓存，升级后下一次 Run 重新检查。 */
