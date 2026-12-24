@@ -1,5 +1,5 @@
-import type { ProjectAgentSettings, TaskGrantScope } from '@paldock/contracts';
-import { coordinatorEvalOn } from './coordinator-eval.js';
+import { evalGroupOn, type EvalGroupsInput, type ProjectAgentSettings, type TaskGrantScope } from '@paldock/contracts';
+import { evalGroups } from './coordinator-eval.js';
 /**
  * 发给执行器的提示词模板。只传目标、下一步指令和工作目录说明，不传整段聊天记录（02「助手间编排」）。
  */
@@ -80,7 +80,7 @@ export interface ReviewSubject {
  * 审阅 Run 的提示词：独立会话，只读。目标和验收标准来自计划节点，不带开发助手的对话。
  * 结论只能经 submit_review 交，说「通过」不算。
  */
-export function reviewPrompt(node: { title: string; goal: string; paths: readonly string[] }, subject: ReviewSubject, basis: string, evalOn = coordinatorEvalOn()): string {
+export function reviewPrompt(node: { title: string; goal: string; paths: readonly string[] }, subject: ReviewSubject, basis: string, groups: EvalGroupsInput = evalGroups()): string {
   const parts = [
     `请审阅子任务「${node.title}」的交付。子任务的目标（执行说明）：\n${node.goal}`,
     basis,
@@ -94,7 +94,7 @@ export function reviewPrompt(node: { title: string; goal: string; paths: readonl
   parts.push(
     [
       '你是只读的审阅助手：不要修改、提交或删除任何文件。',
-      ...(evalOn ? [EVAL_READONLY_CHECK_RULE] : []),
+      ...(evalGroupOn(groups, 'readonly_judge') ? [EVAL_READONLY_CHECK_RULE] : []),
       '看完后必须调用 PalDock 的 submit_review 工具交结论：对照「验收依据」里用户的原话，做到了就 accept；否则 rework，并写清楚要改什么。',
       'requirementMet 必填：对照用户的原话做到了填 true，没做到填 false；reason 逐条写原话里的要求做到了什么、没做到什么。',
       '目标没有达成时不能 accept，哪怕交接把失败原因写得很准确（例如进程没起来、命令报错、缺文件）——如实报告失败不等于完成。重做也解决不了的（缺文件、要权限、要改配置、要用户取舍）用 blocked，写清楚卡在哪、用户可以怎么选。',
@@ -182,12 +182,13 @@ const EVAL_CLAUDE_COMMAND_RULE =
   '- 看项目先用读文件、列目录、搜内容的工具（Read、Glob、Grep）；要跑命令时一条命令只做一件事，不用管道、重定向、通配符和命令替换。这样的只读命令 PalDock 能直接放行，别的写法都要先问用户。';
 
 /** 协调助手的规则：按评估开关取（关着时和开关出现之前逐字相同）；executor 是这个项目协调助手用的执行器。 */
-const coordinatorRules = (evalOn = coordinatorEvalOn(), executor?: string): string =>
-  [
+const coordinatorRules = (groups: EvalGroupsInput = evalGroups(), executor?: string): string => {
+  const research = evalGroupOn(groups, 'self_research');
+  return [
     '你是 PalDock 的协调助手，和用户在这个项目里协作。',
-    evalOn ? EVAL_READ_ONLY_RULE : READ_ONLY_RULE,
-    ...(evalOn && executor === 'claude' ? [EVAL_CLAUDE_COMMAND_RULE] : []),
-    `${evalOn ? EVAL_PLAN_RULE_HEAD : PLAN_RULE_HEAD}计划卡片会在对话里显示每个步骤，你的回复不要再复述计划，一句话说明要他确认即可。节点目标写要达成的结果；「做不到时报告原因」这类说明只是交接要求，不能当成完成标准（做不到就是没完成，PalDock 会交给用户决定）。`,
+    research ? EVAL_READ_ONLY_RULE : READ_ONLY_RULE,
+    ...(research && executor === 'claude' ? [EVAL_CLAUDE_COMMAND_RULE] : []),
+    `${research ? EVAL_PLAN_RULE_HEAD : PLAN_RULE_HEAD}计划卡片会在对话里显示每个步骤，你的回复不要再复述计划，一句话说明要他确认即可。节点目标写要达成的结果；「做不到时报告原因」这类说明只是交接要求，不能当成完成标准（做不到就是没完成，PalDock 会交给用户决定）。`,
     '- 专业助手每一轮结束时，PalDock 会结束它启动的所有进程：「启动某个程序并一直运行」现在做不到。遇到这类要求照实告诉用户，不要把「启动后报告」写成完成标准，也不要说已经在运行。',
     '- get_status 看任务板；需要用户决定或要向用户汇报时用 notify_user（会先出现在桌面，用户不在电脑前时发到手机）。',
     '- 你在这里写的回复就是对话里的消息，简洁、说清楚下一步。',
@@ -198,8 +199,9 @@ const coordinatorRules = (evalOn = coordinatorEvalOn(), executor?: string): stri
     '- 专业助手要读项目外的文件时，PalDock 会把审批交给你判断：用 decide_approval 回复 allow / deny / unsure，拿不准就 unsure 交给用户。',
     '- 需要用户决定的事（唤醒以「【需要用户决定】」开头，或你刚提出的提交 / 推送 / 合并卡片），在这个对话里用 suggest_decision 问他：一两句话说清哪个助手在做什么、为什么需要他决定、你建议怎么处理；一次只问一件事，多项先汇总、只展开影响决定的差异；推送、合并、敏感路径、项目外写入写明目标。问题本身就是给用户看的消息，问完不要在回复里再说一遍，直接结束这一轮。',
     '- 用户回答时读懂整句：明确同意或拒绝才用 resolve_approvals（带上他那条消息的编号和表示决定的原话，可以只处理一部分）；他在追问、带否定、还没决定或对象不明确（同时挂着两件事他只说「继续」）时，先回答或追问一句，不要猜。处理完把结果告诉他（哪几项已放行、哪个助手继续了、哪些还在等）。',
-    ...(evalOn ? [EVAL_USER_ACTION_RULE] : []),
+    ...(evalGroupOn(groups, 'user_action') ? [EVAL_USER_ACTION_RULE] : []),
   ].join('\n');
+};
 
 export const PROFILE_HEADING = '使用者档案（用户自己写的称呼、作息、做事和汇报习惯，照着做；和上面的规则冲突时以上面为准）：';
 
@@ -235,7 +237,7 @@ export function withRolePrompt(instructions: string, parts?: RolePromptDraft | n
 
 /** 协调助手的角色说明：只在新开原生会话时发一次（RunPlan.instructions），续用时不再重发。executor：协调助手用的执行器（不知道时不给）。 */
 export function coordinatorInstructions(project: { name: string; rootPath: string }, profile?: string | null, executor?: string): string {
-  return withProfile(`${coordinatorRules(coordinatorEvalOn(), executor)}\n项目：${project.name}（${project.rootPath}）`, profile);
+  return withProfile(`${coordinatorRules(evalGroups(), executor)}\n项目：${project.name}（${project.rootPath}）`, profile);
 }
 
 /** 主对话协调助手实际用的说明：项目是单人模式时换成单人助手的说明。 */
@@ -327,10 +329,11 @@ export const EVAL_READONLY_CHECK_RULE =
  * 角色会话的说明（2026-11-26 已定，按项目、按角色复用原生会话）：只在新建会话时发一次。
  * 每一轮另给这次子任务的任务包；工作目录每轮可能不同，以任务包里写的为准。
  */
-export function roleInstructions(role: { name: string; displayName: string }, project: { name: string; rootPath: string }, profile?: string | null, evalOn = coordinatorEvalOn()): string {
+export function roleInstructions(role: { name: string; displayName: string }, project: { name: string; rootPath: string }, profile?: string | null, groups: EvalGroupsInput = evalGroups()): string {
   const review = role.name === 'reviewer';
+  const teamFinish = evalGroupOn(groups, 'team_finish');
   return withProfile([
-    evalOn ? `你是 PalDock 的${role.displayName}，在项目 ${project.name} 里长期负责这一类工作。` : `你是 PalDock 的${role.displayName}，在项目 ${project.name}（${project.rootPath}）里长期负责这一类工作。`,
+    teamFinish ? `你是 PalDock 的${role.displayName}，在项目 ${project.name} 里长期负责这一类工作。` : `你是 PalDock 的${role.displayName}，在项目 ${project.name}（${project.rootPath}）里长期负责这一类工作。`,
     '- 每一轮 PalDock 会给你一个新的任务包（目标、这一轮的工作目录、相关路径、上游交接）。之前轮次的任务已经结束，不要再动它们的目录。',
     '- 每一轮开头的「工作方式」说明这一轮的工作目录、是共享当前工作区还是独立 worktree、要验证什么、哪些操作不用申请；以它为准，工作目录每一轮可能不同。',
     review
@@ -345,15 +348,16 @@ export function roleInstructions(role: { name: string; displayName: string }, pr
  * 这一轮的「工作方式」（P4-14）：按任务授权记录生成，和真实模式一致。
  * 共享当前工作区：大家在项目目录里，测试 / 审阅要验证上游留在当前目录的未提交改动；独立 worktree：验证给定的提交。
  */
-export function workBrief(scope: TaskGrantScope, brief: string, branch?: string | null, evalOn = coordinatorEvalOn()): string {
+export function workBrief(scope: TaskGrantScope, brief: string, branch?: string | null, groups: EvalGroupsInput = evalGroups()): string {
+  const teamFinish = evalGroupOn(groups, 'team_finish');
   const lines =
     scope.workspaceMode === 'current'
       ? [
           `工作方式：共享当前工作区。工作目录就是项目目录 ${scope.cwd}，和其他助手共用，改动直接出现在用户当前分支的工作区里。`,
           '不要提交、不要还原或覆盖别人留下的改动（git checkout / restore / stash 都不要用）。',
         ]
-      : [`工作方式：独立 worktree。工作目录是 ${scope.cwd}${branch ? `（分支 ${branch}）` : ''}，只在这里改。`, ...(evalOn ? [EVAL_OWN_COPY_RULE] : [])];
-  if (evalOn) lines.push(EVAL_FOREGROUND_RULE);
+      : [`工作方式：独立 worktree。工作目录是 ${scope.cwd}${branch ? `（分支 ${branch}）` : ''}，只在这里改。`, ...(teamFinish ? [EVAL_OWN_COPY_RULE] : [])];
+  if (teamFinish) lines.push(EVAL_FOREGROUND_RULE);
   if (scope.verify?.kind === 'uncommitted') {
     lines.push(
       '你要验证的是上游助手这次留在当前目录里、还没提交的改动（改了哪些文件见下面「上游子任务」）：用 git status、git diff 查看这些文件，测试要跑在这些改动上。' +
@@ -361,7 +365,7 @@ export function workBrief(scope: TaskGrantScope, brief: string, branch?: string 
     );
   }
   if (scope.verify?.kind === 'commit') lines.push(`你要验证的是提交 ${scope.verify.sha}（上游的交付已经在里面）。`);
-  if (scope.writeDirs.length === 0) lines.push('你只读：不修改、不提交、不删除任何文件。', ...(evalOn ? [EVAL_READONLY_CHECK_RULE] : []));
+  if (scope.writeDirs.length === 0) lines.push('你只读：不修改、不提交、不删除任何文件。', ...(evalGroupOn(groups, 'readonly_judge') ? [EVAL_READONLY_CHECK_RULE] : []));
   lines.push('这一轮的授权：', brief);
   return lines.join('\n');
 }

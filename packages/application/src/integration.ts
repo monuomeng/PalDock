@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { CodedError, type CheckCommand, type GateDecision, type PersistentEvent, type StorePort, type SubtaskRecord, type TaskRecord } from '@paldock/contracts';
 import { P1_DEFAULTS, REASON, taskKey } from '@paldock/domain';
 import { runCheck } from './check-runner.js';
-import { coordinatorEvalOn } from './coordinator-eval.js';
+import { evalOn } from './coordinator-eval.js';
 import { addWorktree, branchCommit, git, headCommit, mergeInto, mergeNoCommit, removeWorktree, withWorktreeLock } from './git.js';
 import { mergeRedoPrompt } from './prompts.js';
 import type { RunPlan } from './run-supervisor.js';
@@ -188,7 +188,7 @@ export class IntegrationService {
     if (!source) return this.handOver(subtask.id, { stage: 'merge', outcome: 'human', runId, reason: REASON.deliveryMissing });
     // 更正后重新核对过的同一次交付（决定 86，评估开关后）：这个提交已经合进去了，不再合
     const merged = store.merges.latestOf(subtask.id);
-    if (coordinatorEvalOn() && merged?.phase === 'done' && merged.sourceSha === source) return this.succeed(subtask, { stage: 'merge', outcome: 'passed', runId, reason: '这次交付已经合进集成分支，重新核对后不再合' });
+    if (evalOn('requirement_change') && merged?.phase === 'done' && merged.sourceSha === source) return this.succeed(subtask, { stage: 'merge', outcome: 'passed', runId, reason: '这次交付已经合进集成分支，重新核对后不再合' });
     if (from === 'reviewed' && head && head !== source) {
       const reason = `节点分支在验收之后又有新提交（验收的是 ${source.slice(0, 10)}，现在是 ${head.slice(0, 10)}），没有自动合并；确认后在桌面上「重试合并」`;
       return this.handOver(subtask.id, { stage: 'merge', outcome: 'human', runId, reason });

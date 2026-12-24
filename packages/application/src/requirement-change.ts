@@ -1,5 +1,5 @@
 import type { GraphNode, MentionRecord, RequirementCheck, RequirementReviewNote, StorePort, SubtaskRecord, TaskRequirementRecord } from '@paldock/contracts';
-import { coordinatorEvalOn } from './coordinator-eval.js';
+import { evalOn } from './coordinator-eval.js';
 import { memberName } from './members.js';
 import { MAX_REQUIREMENT } from './requirements.js';
 import { nodeTitle } from './task-graph-scheduler.js';
@@ -34,7 +34,7 @@ export function waitingFor(store: StorePort, taskId: string, subtaskId: string, 
  * 进「待我处理」、任务的「等你」和角标，提醒一次（和 storage 的 MENTION_NEEDS_YOU 同一口径）；评估开关关着时没有。
  */
 export function awaitsUser(store: StorePort, mention: MentionRecord): boolean {
-  if (!coordinatorEvalOn() || mention.judgement !== 'pending') return false;
+  if (!evalOn('requirement_change') || mention.judgement !== 'pending') return false;
   if (mention.status === 'unknown') return true;
   if (mention.status !== 'delivered' || !mention.targetRunId) return false;
   const status = store.runs.getRun(mention.targetRunId)?.status;
@@ -159,7 +159,7 @@ export interface RequirementMark {
  * 协调助手判过「仍有效」或重新核对通过的，按那时的版本算（requirement_checked_version）。按计划顺序。
  */
 export function marksOf(store: StorePort, taskId: string): RequirementMark[] {
-  if (!coordinatorEvalOn()) return [];
+  if (!evalOn('requirement_change')) return [];
   const graph = store.plans.graph(taskId);
   const marks: RequirementMark[] = [];
   for (const node of graph) {
@@ -199,7 +199,7 @@ export const REQUIREMENT_REVIEW_AUDIT = 'requirement.review';
 
 /** 这个任务时间线上的复核记录，按时间（评估开关关着时没有）。 */
 export function requirementReviewNotes(store: StorePort, taskId: string): RequirementReviewNote[] {
-  if (!coordinatorEvalOn()) return [];
+  if (!evalOn('requirement_change')) return [];
   return store.audit.ofActor(`task:${taskId}`, REQUIREMENT_REVIEW_AUDIT).flatMap((e) => {
     try {
       return [{ at: e.at, subtaskId: e.target ?? '', ...(JSON.parse(e.result) as Omit<RequirementReviewNote, 'at' | 'subtaskId'>) }];
@@ -211,7 +211,7 @@ export function requirementReviewNotes(store: StorePort, taskId: string): Requir
 
 /** 迁移 066 的两列只在评估开关开着时读写（决定 86）：关着时走到这里是代码错了，直接报错，不悄悄读写。 */
 function assertEvalOn(): void {
-  if (!coordinatorEvalOn()) throw new Error('requirement check columns are only used with the coordinator eval switch on');
+  if (!evalOn('requirement_change')) throw new Error('requirement check columns are only used with the coordinator eval switch on');
 }
 
 export function requirementCheckOf(store: StorePort, subtaskId: string): RequirementCheck {

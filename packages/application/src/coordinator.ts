@@ -71,7 +71,7 @@ import type { RunPlan, RunSupervisor } from './run-supervisor.js';
 import { MEMORY_WAIT_MS, type MemoryService } from './memory-service.js';
 import { lateWake, receiptInput } from './receipt-input.js';
 import { CARRIED_NOTE, carryWake, gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
-import { coordinatorEvalOn } from './coordinator-eval.js';
+import { evalOn } from './coordinator-eval.js';
 
 export { PROGRESS_WAKE_MARK };
 
@@ -214,7 +214,7 @@ export class CoordinatorService {
    */
   overview(includeArchived = false): SessionOverview[] {
     const { coordinator, tasks, attention } = this.store;
-    const waiting = new Set(attention.waitingSessions({ judging: coordinatorEvalOn() }));
+    const waiting = new Set(attention.waitingSessions({ judging: evalOn('requirement_change') }));
     return tasks.listWorkspaces().flatMap((workspace) =>
       this.ordered(coordinator.mainSessions(workspace.id))
         .filter((session) => includeArchived || !session.archivedAt)
@@ -709,7 +709,7 @@ export class CoordinatorService {
     if (!wake) return;
     out.push(...wake.events);
     // 只记进度的（评估开关后）：不开轮，下次协调助手真的开轮时带上
-    if (found.carry && coordinatorEvalOn()) return void out.push(...carryWake(this.store, wake.record.id));
+    if (found.carry && evalOn('team_finish')) return void out.push(...carryWake(this.store, wake.record.id));
     sessions.add(found.sessionId);
   }
 
@@ -900,7 +900,8 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
    * 开关关着时不会有这种唤醒，返回空串。
    */
   private carriedInto(sessionId: string, wakeId: number): string {
-    if (!coordinatorEvalOn()) return '';
+    // 带进下一轮的唤醒只有两处会记：交给你处理那几次（team_finish）和群里 @（requirement_change，判定以后另有真的唤醒）
+    if (!evalOn('team_finish') && !evalOn('requirement_change')) return '';
     const { coordinator } = this.store;
     const carried = coordinator
       .listWakes(sessionId, CARRY_LOOKBACK)
@@ -914,7 +915,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
 
   /** 进度唤醒的摘要：带上标记和说明（回复不进主对话）。 */
   private progress(found: { sessionId: string; summary: string; taskId: string } | undefined) {
-    return found && { ...found, summary: `${PROGRESS_WAKE_MARK}${found.summary}${PROGRESS_HINT}${coordinatorEvalOn() ? PROGRESS_ONLY : ''}` };
+    return found && { ...found, summary: `${PROGRESS_WAKE_MARK}${found.summary}${PROGRESS_HINT}${evalOn('team_finish') ? PROGRESS_ONLY : ''}` };
   }
 
   // ---- 唤醒循环 ----

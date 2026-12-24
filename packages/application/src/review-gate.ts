@@ -6,7 +6,7 @@ import { commandLine, hostedGate, type HostedGate } from './hosted-processes.js'
 import { outputTail, readCheckOutput } from './check-output.js';
 import { checkReworkPrompt, HANDOFF_NUDGE_PROMPT, hostedReviewBlock, reviewPrompt, reviewReworkPrompt } from './prompts.js';
 import { memberPreferenceBlock } from './preference-layer.js';
-import { coordinatorEvalOn } from './coordinator-eval.js';
+import { evalOn } from './coordinator-eval.js';
 import { unseenSince, waitingFor } from './requirement-change.js';
 import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
@@ -274,7 +274,7 @@ export class ReviewGate {
    */
   private nudgeHandoff(task: TaskRecord, subtask: SubtaskRecord, run: RunRecord): boolean {
     const { store } = this.deps;
-    if (!coordinatorEvalOn() || !run.nativeThreadId || store.runs.getHandoff(run.id)) return false;
+    if (!evalOn('team_finish') || !run.nativeThreadId || store.runs.getHandoff(run.id)) return false;
     if (this.nudged(run.id) || (run.resumesRunId !== null && this.nudged(run.resumesRunId))) return false;
     store.audit.append(`run:${run.id}`, 'handoff.nudge', subtask.id, 'sent');
     this.recordDecision(task, subtask, 'review_rework', NUDGE_NOTE);
@@ -357,7 +357,7 @@ export class ReviewGate {
    * 返回重开的那个上游的标题；都通过了返回 undefined。
    */
   private reopenedUpstream(task: TaskRecord, subtask: SubtaskRecord): string | undefined {
-    if (!coordinatorEvalOn()) return undefined;
+    if (!evalOn('requirement_change')) return undefined;
     const graph = this.deps.store.plans.graph(task.id);
     const deps = graph.find((n) => n.id === subtask.id)?.dependsOn ?? [];
     // 上游为更正在复核（重新核对或交给你，决定 86）：没有重做，这一步的结论照常算
@@ -372,7 +372,7 @@ export class ReviewGate {
    */
   private staleVersion(task: TaskRecord, subtask: SubtaskRecord, runId: string): ({ used: number; current: number } & NonNullable<ReturnType<typeof unseenSince>>) | undefined {
     const { store } = this.deps;
-    if (!coordinatorEvalOn()) return undefined;
+    if (!evalOn('requirement_change')) return undefined;
     const used = store.launches.get(runId)?.requirementVersion ?? null;
     const current = store.requirements.current(task.id, subtask.id)?.version;
     if (used === null || current === undefined || used >= current) return undefined;
@@ -428,7 +428,7 @@ export class ReviewGate {
 
   /** 为更正开始的复核还没收尾：最近一次工作 Run 上最后一条复核记录不是「收尾」（通过时 closeReverify 记）。 */
   reverifyOpen(subtaskId: string): boolean {
-    if (!coordinatorEvalOn()) return false;
+    if (!evalOn('requirement_change')) return false;
     const work = this.deps.store.runs.latestRun(subtaskId)?.id;
     const last = work ? this.deps.store.audit.ofActor(`subtask:${subtaskId}`, 'requirement.reverify').filter((e) => e.target === work).at(-1) : undefined;
     return last !== undefined && last.result !== 'done';

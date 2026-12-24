@@ -7,7 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { coordinatorReadOnly, CoordinatorService, readOnlyRejection, ensurePersonalSpace, isSensitiveFor, RunSupervisor, setCoordinatorEval } from '@paldock/application';
+import { coordinatorReadOnly, CoordinatorService, readOnlyRejection, ensurePersonalSpace, isSensitiveFor, RunSupervisor, setCoordinatorEval, setEvalGroups } from '@paldock/application';
+import { EVAL_GROUPS } from '@paldock/contracts';
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
 import { readOnlyCheck } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -310,6 +311,28 @@ describe('协调助手的命令审批（RunSupervisor）', () => {
     expect(await decide(run, 'git log --oneline -3', repo)).toBe('ask');
     expect(await decide(run, 'pnpm test', repo)).toBe('ask');
     expect(run.request.instructions).not.toContain('不自己跑测试或构建');
+    expect(audits()).toEqual([]);
+  });
+
+  it('评估开关按组拆开（2026-12-16）：只开 self_research 和全开一样放行、拒测试、去掉 PowerShell', async () => {
+    await setup();
+    setEvalGroups(['self_research']);
+    const run = await turnIn(store.tasks.ensureWorkspace('repo', repo).id);
+    expect(run.request.disallowedTools).toEqual(['PowerShell']);
+    expect(await decide(run, 'git log --oneline -3', repo)).toBe('allow_once');
+    expect(await decide(run, 'pnpm test', repo)).toBe('deny');
+    expect(audits()).toEqual(['allow:coordinator_readonly', 'deny:coordinator_test']);
+  });
+
+  it('评估开关按组拆开（2026-12-16）：别的组全开、只关 self_research 时和全关一样每条都问', async () => {
+    await setup();
+    setEvalGroups(EVAL_GROUPS.filter((g) => g !== 'self_research'));
+    const run = await turnIn(store.tasks.ensureWorkspace('repo', repo).id);
+    expect(run.request).not.toHaveProperty('disallowedTools');
+    expect(run.request).not.toHaveProperty('disabledFeatures');
+    expect(run.request.instructions).not.toContain('一条命令只做一件事');
+    expect(await decide(run, 'git log --oneline -3', repo)).toBe('ask');
+    expect(await decide(run, 'pnpm test', repo)).toBe('ask');
     expect(audits()).toEqual([]);
   });
 

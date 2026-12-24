@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EVAL_GROUPS } from './mcp.js';
 
 /** stamp：挪开、抄下来的文件名里的时间，由桌面定，确认框里才写得出准确的名字。 */
 export const DataRepair = z.object({
@@ -92,6 +93,8 @@ export const ParentToService = z.discriminatedUnion('type', [
     restore: DataRestore.optional(),
     /** 恢复页上点了「再试一次」、换了文件夹：里面的库可能是他刚放回来的，不管上次怎么退出的都从头查。只在那次启动带。 */
     check: z.boolean().optional(),
+    /** 按组开的评估开关（只认没打包的开发构建里的 PALDOCK_EVAL_GROUPS，逗号分隔）；coordinatorEval 为 true 时全开，这个不看。 */
+    evalGroups: z.array(z.enum(EVAL_GROUPS)).optional(),
   }),
   z.object({ type: z.literal('shutdown') }),
   /** 系统在关机、注销（Windows）：只有几秒，马上把库关好退出，不走完整收尾。 */

@@ -419,30 +419,53 @@ export type McpToolArgs<N extends McpToolName> = z.output<(typeof MCP_TOOLS)[N][
 export const isMcpTool = (name: string): name is McpToolName => Object.hasOwn(MCP_TOOLS, name);
 
 /**
- * 还在评估的协调助手工具（research-task-analysis.md 2.5）：工具说明也算提示词，和协调助手规则的改动跟同一个开关。
- * 开关关着（默认）时不列出，被调用也按没有这个工具拒绝；评估过了再去掉。
+ * 评估开关按组分（2026-12-16 监督线程定，拆分方案 eval-switch-split/split-plan-2026-12-16.md）：
+ * self_research 协调助手自己查、user_action「需要你做」卡片、group_reply 助手在群里答复、team_finish 成员缺东西和收尾、
+ * requirement_change 群里改要求（AU-10）、readonly_judge 只读核对交协调助手判（一次性副本做成后可能整组撤掉）、revert 撤回助手的改动。
  */
-export const EVAL_TOOLS: ReadonlySet<McpToolName> = new Set(['save_output', 'request_user_action', 'reply_in_group', 'record_requirement_change', 'propose_revert', 'review_requirement_change']);
+export const EVAL_GROUPS = ['self_research', 'user_action', 'group_reply', 'team_finish', 'requirement_change', 'readonly_judge', 'revert'] as const;
+export type EvalGroup = (typeof EVAL_GROUPS)[number];
+/** 开着的组；true = 全开、false = 全关（测试和老的调用方便）。 */
+export type EvalGroupsInput = ReadonlySet<EvalGroup> | boolean;
 
-/** 开关状态下这个工具存在吗。 */
-export const mcpToolEnabled = (name: McpToolName, evalOn: boolean): boolean => evalOn || !EVAL_TOOLS.has(name);
+/** 这一组在 groups 里开着吗（true / false = 全开 / 全关）。 */
+export const evalGroupOn = (groups: EvalGroupsInput, group: EvalGroup): boolean => (typeof groups === 'boolean' ? groups : groups.has(group));
 
 /**
- * 还在评估的参数（同一个开关）：参数的说明专业助手在工具列表里看得到，也是提示词。
- * 开关关着时不列出，带了按未知字段拒绝（参数都是 strict）。
+ * 还在评估的工具（research-task-analysis.md 2.5）和它跟的组：工具说明也算提示词，跟着组开关。
+ * 组关着（默认）时不列出，被调用也按没有这个工具拒绝；评估过了再去掉。
  */
-const EVAL_FIELDS: Partial<Record<McpToolName, Record<string, true>>> = { submit_result: { needsUser: true } };
+export const EVAL_TOOLS: Readonly<Partial<Record<McpToolName, EvalGroup>>> = {
+  save_output: 'self_research',
+  request_user_action: 'user_action',
+  reply_in_group: 'group_reply',
+  record_requirement_change: 'requirement_change',
+  review_requirement_change: 'requirement_change',
+  propose_revert: 'revert',
+};
 
-/** 开关状态下这个工具的参数。 */
-export function mcpToolArgs(name: McpToolName, evalOn: boolean): z.ZodType {
+/** 这些组开着时这个工具存在吗。 */
+export const mcpToolEnabled = (name: McpToolName, groups: EvalGroupsInput): boolean => {
+  const group = EVAL_TOOLS[name];
+  return !group || evalGroupOn(groups, group);
+};
+
+/**
+ * 还在评估的参数和它跟的组：参数的说明专业助手在工具列表里看得到，也是提示词。
+ * 组关着时不列出，带了按未知字段拒绝（参数都是 strict）。
+ */
+const EVAL_FIELDS: Partial<Record<McpToolName, { group: EvalGroup; fields: Record<string, true> }>> = { submit_result: { group: 'team_finish', fields: { needsUser: true } } };
+
+/** 这些组开着时这个工具的参数。 */
+export function mcpToolArgs(name: McpToolName, groups: EvalGroupsInput): z.ZodType {
   const args: z.ZodType = MCP_TOOLS[name].args;
   const gated = EVAL_FIELDS[name];
-  return evalOn || !gated ? args : (args as z.ZodObject).omit(gated);
+  return !gated || evalGroupOn(groups, gated.group) ? args : (args as z.ZodObject).omit(gated.fields);
 }
 
 /** 某个角色能看到的工具（MCP tools/list）。 */
-export function mcpToolsFor(role: AgentRole, evalOn = false): McpToolDefinition[] {
+export function mcpToolsFor(role: AgentRole, groups: EvalGroupsInput = false): McpToolDefinition[] {
   return Object.entries(MCP_TOOLS)
-    .filter(([name, tool]) => tool.roles.includes(role) && mcpToolEnabled(name as McpToolName, evalOn))
-    .map(([name, tool]) => ({ name, description: tool.description, inputSchema: z.toJSONSchema(mcpToolArgs(name as McpToolName, evalOn), { io: 'input' }) as Record<string, unknown> }));
+    .filter(([name, tool]) => tool.roles.includes(role) && mcpToolEnabled(name as McpToolName, groups))
+    .map(([name, tool]) => ({ name, description: tool.description, inputSchema: z.toJSONSchema(mcpToolArgs(name as McpToolName, groups), { io: 'input' }) as Record<string, unknown> }));
 }

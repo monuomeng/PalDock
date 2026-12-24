@@ -3,7 +3,7 @@ import type { Server, Socket } from 'node:net';
 import { hostname } from 'node:os';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, OldRuns, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, DayEndService, PreferenceService, MemoryService, ExternalMcpService, FocusIntent, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, voidAfterRestore, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, evalGroups, OldRuns, setCoordinatorEval, setEvalGroups, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, DayEndService, PreferenceService, MemoryService, ExternalMcpService, FocusIntent, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, voidAfterRestore, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
 import { RestoreGuard } from './restore-guard.js';
 import {
   ClientFrame,
@@ -21,6 +21,7 @@ import {
   type DataRepair,
   type DataRestore,
   type ErrorCode,
+  type EvalGroup,
   type PersistentEvent,
   type RuntimeAdapter,
   type ServerFrame,
@@ -54,6 +55,8 @@ export interface ServiceOptions {
   token: string;
   /** 评估中的协调助手改动（research-task-analysis.md 2.5），缺省关；桌面主进程只在开发构建里传 true。 */
   coordinatorEval?: boolean | undefined;
+  /** 按组开的评估开关（开发构建里的 PALDOCK_EVAL_GROUPS）；coordinatorEval 为 true 时全开，不看这个。 */
+  evalGroups?: readonly EvalGroup[] | undefined;
   log?: (message: string) => void;
   /**
    * 只用这一个执行器（测试、离线模拟）；缺省时 Codex 与 Claude 都接入，各角色按设置选用。
@@ -227,8 +230,9 @@ export class LocalService {
 
   static async start(options: ServiceOptions): Promise<LocalService> {
     const { dataRoot, ipcPath, token, log = () => {} } = options;
-    setCoordinatorEval(options.coordinatorEval === true);
-    if (options.coordinatorEval) log('coordinator eval: on');
+    if (options.coordinatorEval) setCoordinatorEval(true);
+    else setEvalGroups(options.evalGroups ?? []);
+    if (evalGroups().size > 0) log(`coordinator eval: ${[...evalGroups()].join(',')}`);
     const lock = await acquireDataLock(dataRoot);
     if (!lock.acquired) throw new DataRootLockedError(lock.holderPid);
     // 隔一会儿在锁文件上说一声「还在」：下次没正常退出时，据此知道这次活到了什么时候（P6-03）

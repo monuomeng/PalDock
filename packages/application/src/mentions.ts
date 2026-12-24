@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import {
   AgentRole,
   CodedError,
+  evalGroupOn,
+  type EvalGroupsInput,
   type MentionJudgedBy,
   type MentionRecord,
   type PersistentEvent,
@@ -16,7 +18,7 @@ import {
 } from '@paldock/contracts';
 import { runMachine, taskMachine, taskRef, textHead } from '@paldock/domain';
 import { awakeTimeout, type AwakeTimer } from '@paldock/platform';
-import { coordinatorEvalOn } from './coordinator-eval.js';
+import { evalGroups, evalOn } from './coordinator-eval.js';
 import { capText, FRAME_CAPS } from './frame-caps.js';
 import { landingSession, originSession } from './landing-session.js';
 import { COORDINATOR_ROLE, memberNodeKey } from './members.js';
@@ -146,7 +148,7 @@ export class MentionService {
       const interrupting = live && store.mentions.update(id, { via: 'interrupt', targetRunId: live.runId, reason: WAIT.interrupting });
       if (interrupting) added.events.push(...interrupting.events);
       // 评估开关开着（AU-10）：先记「待判定」，依赖这一步的测试、审阅开工和判通过前等它判定完
-      const judged = coordinatorEvalOn() ? store.mentions.judge(id, 'pending', null) : undefined;
+      const judged = evalOn('requirement_change') ? store.mentions.judge(id, 'pending', null) : undefined;
       const summary = `${PROGRESS_WAKE_MARK}任务 #${taskRef(task.id)}「${task.title}」：用户在任务群里 @了${name}：「${input.text.slice(0, 300)}」。PalDock 直接交给它，由它自己答复（在任务群或它那一轮的执行记录里）；你只用来更新进度，不要转述。`;
       const wake = store.coordinator.addWake({ sessionId: session.sessionId, trigger: 'task_event', dedupeKey: `mention:${id}`, summary });
       // 评估开关开着：这次不单开一轮协调助手，只记进度（判成改要求时另有一次真的唤醒，那一轮会带上它；判成追问就到它下次开轮）
@@ -278,7 +280,7 @@ export class MentionService {
     const own = run.nativeThreadId !== null && run.nativeThreadId === this.deps.supervisor.replyThread(run.subtaskId);
     this.started.set(run.id, own ? 'resumed' : run.roleSessionId !== null ? 'handoff' : 'fresh');
     const head = run.purpose === 'reply' ? '' : corrected ? '用户的纠偏说明：\n\n' : '开工前用户在任务群里 @ 了你：\n\n';
-    return `${head}${notes.join('\n\n')}\n\n${this.tail(run.purpose)}`;
+    return `${head}${notes.join('\n\n')}\n\n${mentionTail(run.purpose)}`;
   }
 
   /**
@@ -465,7 +467,7 @@ export class MentionService {
         `已按你说的「只是问问」更正：撤掉了 @${this.nameOf(mention.memberId)} 的「${clipWords(mention.body)}」（v${change.version} 加的这一句），` +
         `现在的要求是 v${requirement.version}：v${rebuilt.base.version} 的内容${kept}${lost}。之前各轮按 v${change.version} 做的照旧记着；已经回到待做的步骤不自动撤回，要停的话直接说。`;
       // 按旧要求验收通过的步骤待复核（决定 86，评估开关后；关着时回执一字不变）
-      const review = coordinatorEvalOn() ? this.deps.requirementReview?.()?.onCorrected(task, clipWords(mention.body)) : undefined;
+      const review = evalOn('requirement_change') ? this.deps.requirementReview?.()?.onCorrected(task, clipWords(mention.body)) : undefined;
       const said = review?.note ? `${note}${review.note}` : note;
       return { mention: judged.record, events: [...judged.events, ...(review?.events ?? []), ...this.hostSays(task, said)] };
     });
@@ -700,34 +702,15 @@ export class MentionService {
 
   /** 插进执行器的那句话：你的原话（引用的消息附在后面），再加怎么答复。 */
   private steerText(mention: MentionRecord, purpose: RunRecord['purpose']): string {
-    return `${this.mentionBlock(mention)}\n\n${this.tail(purpose)}`;
+    return `${this.mentionBlock(mention)}\n\n${mentionTail(purpose)}`;
   }
 
   private mentionBlock(mention: MentionRecord): string {
     const quoted = mention.quotedMessageId == null ? null : this.store.messages.get(mention.quotedMessageId);
     const quote = quoted ? `\n\n用户引用了这条消息：\n${textHead(quoted.body, Number.MAX_SAFE_INTEGER, 6000).text}` : '';
     // 评估开关开着时带上编号：同一轮收到好几条时，reply_in_group、record_requirement_change 用它指明是哪一条（Codex 2026-12-14 审 b2b38bf P1）
-    const id = coordinatorEvalOn() ? MENTION_ID_LINE(mention.id) : '';
+    const id = evalOn('group_reply') || evalOn('requirement_change') ? MENTION_ID_LINE(mention.id) : '';
     return `用户在任务群里 @你 说${id}：\n${mention.body}${quote}`;
-  }
-
-  /**
-   * 怎么答复（监督线程 10:16Z 第 2 条、10:27Z 第 7 条）：答复轮的最后回复就是群里的答复；干活那一轮里，
-   * 评估开关开着用 reply_in_group 答，关着在这一轮的回复里答（会出现在执行记录里）。
-   * 开关开着时改要求由它判断、用 record_requirement_change 登记（AU-10）；关着时不自己改，由协调助手安排。
-   */
-  private tail(purpose: RunRecord['purpose']): string {
-    if (coordinatorEvalOn()) {
-      // AU-10：改要求由它自己判断、用 record_requirement_change 登记，版本由 PalDock 按用户原话生成
-      const judge =
-        '先判断这句话是只是问问，还是在改这一步的要求：改要求就调用 record_requirement_change 登记（PalDock 按用户的原话记成新版本，你不用转述）；' +
-        '两种理解做法不同、上下文又确实分不清时，先追问一句。';
-      if (purpose === 'reply') return `${judge}你这一轮最后的回复会署你的名记进任务群，直接写给用户。这一轮只读，登记了改要求的，PalDock 会安排按新要求重做。`;
-      return `${judge}用 reply_in_group 在任务群里答复用户（一条 @ 答一次）；登记了改要求的按新要求接着做，否则答完接着做你这一步。`;
-    }
-    const keep = '不要因为这句话自己改这一步的要求：要改的话说清楚你理解的改动，由协调助手安排。';
-    if (purpose === 'reply') return `你这一轮最后的回复会署你的名记进任务群，直接写给用户。${keep}`;
-    return `在这一轮的回复里答复用户（会出现在执行记录里），答完接着做你这一步。${keep}`;
   }
 
   /** 成员现在负责的步骤：有正在跑的 Run 的那一步，否则还没做完的第一步，都没有就最后一步。 */
@@ -781,3 +764,28 @@ const REPLY_PROMPT = [
   '这一轮只读：可以看文件、跑只读的命令，不能改文件，也不要开始干活或返工。',
   '答复要直接、具体；不知道的说不知道，需要先查的说清楚查了什么。',
 ].join('\n');
+
+/**
+ * 怎么答复（监督线程 10:16Z 第 2 条、10:27Z 第 7 条）：答复轮的最后回复就是群里的答复；干活那一轮里，
+ * group_reply 开着用 reply_in_group 答，关着在这一轮的回复里答（会出现在执行记录里）。
+ * requirement_change 开着时改要求由它判断、用 record_requirement_change 登记（AU-10）；关着时不自己改，由协调助手安排。
+ * 两组都开、都关时和拆开关之前的两份逐字相同；只开一组的两份是拆的时候新写的（拆分方案第二节）。
+ */
+export function mentionTail(purpose: RunRecord['purpose'], groups: EvalGroupsInput = evalGroups()): string {
+  const judging = evalGroupOn(groups, 'requirement_change');
+  const replying = evalGroupOn(groups, 'group_reply');
+  if (judging) {
+    // AU-10：改要求由它自己判断、用 record_requirement_change 登记，版本由 PalDock 按用户原话生成
+    const judge =
+      '先判断这句话是只是问问，还是在改这一步的要求：改要求就调用 record_requirement_change 登记（PalDock 按用户的原话记成新版本，你不用转述）；' +
+      '两种理解做法不同、上下文又确实分不清时，先追问一句。';
+    if (purpose === 'reply') return `${judge}你这一轮最后的回复会署你的名记进任务群，直接写给用户。这一轮只读，登记了改要求的，PalDock 会安排按新要求重做。`;
+    if (replying) return `${judge}用 reply_in_group 在任务群里答复用户（一条 @ 答一次）；登记了改要求的按新要求接着做，否则答完接着做你这一步。`;
+    return `${judge}在这一轮的回复里答复用户（会出现在执行记录里）；登记了改要求的按新要求接着做，否则答完接着做你这一步。`;
+  }
+  const keep = '不要因为这句话自己改这一步的要求：要改的话说清楚你理解的改动，由协调助手安排。';
+  if (purpose === 'reply') return `你这一轮最后的回复会署你的名记进任务群，直接写给用户。${keep}`;
+  // 只开 group_reply：答复进任务群，改要求照旧由协调助手安排
+  if (replying) return `用 reply_in_group 在任务群里答复用户（一条 @ 答一次），答完接着做你这一步。${keep}`;
+  return `在这一轮的回复里答复用户（会出现在执行记录里），答完接着做你这一步。${keep}`;
+}

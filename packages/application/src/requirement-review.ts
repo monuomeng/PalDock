@@ -1,6 +1,6 @@
 import { CodedError, type McpToolArgs, type PersistentEvent, type RequirementReviewNote, type RequirementReviewStep, type StorePort, type SubtaskRecord, type TaskRecord, type WakeRecord } from '@paldock/contracts';
 import { taskMachine, taskRef } from '@paldock/domain';
-import { coordinatorEvalOn } from './coordinator-eval.js';
+import { evalOn } from './coordinator-eval.js';
 import { landingSession, originSession } from './landing-session.js';
 import { marksOf, REQUIREMENT_REVIEW_AUDIT, requirementCheckOf, requirementReviewNotes, setRequirementCheck, type RequirementMark } from './requirement-change.js';
 import type { ReviewGate } from './review-gate.js';
@@ -66,7 +66,7 @@ export class RequirementReviewService {
   /** review_requirement_change：协调助手（或它转述的你在卡片上的回复）对一步待复核的结论。 */
   judge(runId: string, args: McpToolArgs<'review_requirement_change'>): { next: string } {
     const { store } = this;
-    if (!coordinatorEvalOn()) throw new CodedError('bad_request', '没有这个工具');
+    if (!evalOn('requirement_change')) throw new CodedError('bad_request', '没有这个工具');
     const run = store.runs.getRun(runId);
     const session = run?.sessionId ? store.coordinator.getMainSession(run.sessionId) : undefined;
     if (!run || !session) throw new CodedError('bad_request', '只有协调助手能判要求变了的步骤');
@@ -98,7 +98,7 @@ export class RequirementReviewService {
   /** 桌面「重新核对」（决定 86）：你点的，不受自动上限；判过仍有效的也能推翻。 */
   async recheck(subtaskId: string, expectedVersion: number): Promise<void> {
     const { store } = this;
-    if (!coordinatorEvalOn()) throw new CodedError('bad_request', '这个操作还没开放');
+    if (!evalOn('requirement_change')) throw new CodedError('bad_request', '这个操作还没开放');
     const subtask = store.tasks.getSubtask(subtaskId);
     if (!subtask || subtask.status !== 'succeeded' || subtask.version !== expectedVersion) throw new CodedError('conflict', '这一步的状态已变化，请刷新');
     if (!this.canRecheck(subtask)) throw new CodedError('conflict', '这一步的要求没有变过，不用重新核对');
@@ -111,7 +111,7 @@ export class RequirementReviewService {
 
   /** 桌面上这一步能不能点「重新核对」：待复核的，或协调助手判过仍有效的（你可以推翻）。 */
   canRecheck(subtask: SubtaskRecord): boolean {
-    if (!coordinatorEvalOn() || subtask.status !== 'succeeded') return false;
+    if (!evalOn('requirement_change') || subtask.status !== 'succeeded') return false;
     return marksOf(this.store, subtask.taskId).some((m) => m.subtask.id === subtask.id) || requirementCheckOf(this.store, subtask.id).verdict === 'still_valid';
   }
 
@@ -120,7 +120,7 @@ export class RequirementReviewService {
    * 这一轮是你回超出上限那张卡片的，卡片上还没说到的再问一次，问过两次的交给你。
    */
   roundEnded(wake: WakeRecord): void {
-    if (!coordinatorEvalOn()) return;
+    if (!evalOn('requirement_change')) return;
     const { store } = this;
     try {
       for (const entry of store.audit.ofActor(`wake:${wake.id}`, AUDIT.wake)) {
@@ -138,7 +138,7 @@ export class RequirementReviewService {
    * 通过以后带标记，唤醒协调助手判（去重键带这一步：只唤醒一次）。
    */
   onEvents(events: readonly PersistentEvent[]): void {
-    if (!coordinatorEvalOn()) return;
+    if (!evalOn('requirement_change')) return;
     for (const event of events) {
       if (event.type !== 'subtask.status_changed' || event.payload.to !== 'succeeded') continue;
       try {

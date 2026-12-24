@@ -51,7 +51,7 @@ import type { RequirementReviewService } from './requirement-review.js';
 import type { UserActionService } from './user-actions.js';
 import type { TodoService } from './todo-service.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
-import { coordinatorEvalOn } from './coordinator-eval.js';
+import { evalGroups } from './coordinator-eval.js';
 import { isPersonalSpace, personalRefusal, PERSONAL_BLOCKED_TOOLS } from './personal-space.js';
 
 /** 令牌对应的调用者：只认服务签发时记下的 Run 和角色，不信模型自报身份。 */
@@ -206,7 +206,7 @@ export class McpGateway {
   }
 
   list(caller: McpCaller): McpToolDefinition[] {
-    const tools = mcpToolsFor(caller.role, coordinatorEvalOn());
+    const tools = mcpToolsFor(caller.role, evalGroups());
     // 主对话那一轮多出偏好工具（P5-04）：个人空间三个，项目里只有 pref_save
     const round = this.preferenceRound(caller);
     const prefs = round ? preferenceToolDefinitions(round.personal ? undefined : PROJECT_PREFERENCE_TOOLS) : [];
@@ -284,12 +284,12 @@ export class McpGateway {
       if (!args.success) return deny('bad_request', 'invalid_args', args.error.issues[0]?.message ?? '参数错误');
       return this.guarded(caller, actor, tool, () => this.runPersonal(caller, tool, args.data as never, before));
     }
-    const evalOn = coordinatorEvalOn();
-    if (!isMcpTool(tool) || !mcpToolEnabled(tool, evalOn)) return deny('bad_request', 'unknown_tool', `没有工具 ${tool}`);
+    const groups = evalGroups();
+    if (!isMcpTool(tool) || !mcpToolEnabled(tool, groups)) return deny('bad_request', 'unknown_tool', `没有工具 ${tool}`);
     const spec = MCP_TOOLS[tool];
     if (!(spec.roles as readonly string[]).includes(caller.role)) return deny('unauthorized', 'role', `${caller.role} 不能调用 ${tool}`);
     // 还在评估的参数（submit_result.needsUser）开关关着时不认：按未知字段拒绝
-    const args = mcpToolArgs(tool, evalOn).safeParse(rawArgs ?? {});
+    const args = mcpToolArgs(tool, groups).safeParse(rawArgs ?? {});
     if (!args.success) return deny('bad_request', 'invalid_args', args.error.issues[0]?.message ?? '参数错误');
     return this.guarded(caller, actor, tool, () => this.run(caller, tool, args.data as never, before));
   }

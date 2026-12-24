@@ -103,7 +103,7 @@ import {
   treeChangedFiles,
   workingDiffStat,
 } from './git.js';
-import { accessOf, modeOf, runPolicy, worksInProject, type RunPolicy } from './project-policy.js';
+import { accessOf, isSolo, modeOf, runPolicy, worksInProject, type RunPolicy } from './project-policy.js';
 import { redact } from './redact.js';
 
 /** 执行器的审批请求里给人看的文字先脱敏（说明、命令原文、细节、执行器自述）。 */
@@ -133,7 +133,7 @@ import { HOST_SOURCE } from './stop-service.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
-import { coordinatorEvalOn } from './coordinator-eval.js';
+import { evalOn } from './coordinator-eval.js';
 import { coordinatorReadOnly } from './coordinator-readonly.js';
 
 /**
@@ -1538,7 +1538,7 @@ export class RunSupervisor {
 
   /** 只读角色的这一轮要不要做前后对比（决定 83，评估开关后面）：开工会那一轮什么都不让跑，不算。 */
   private readonlyWatched(live: LiveRun): boolean {
-    return coordinatorEvalOn() && live.policy.isolation === 'readonly' && !live.kickoff;
+    return evalOn('readonly_judge') && live.policy.isolation === 'readonly' && !live.kickoff;
   }
 
   /**
@@ -1869,9 +1869,18 @@ export class RunSupervisor {
     return coordinatorReadOnly(command, { cwd, roots, sensitive: (p) => this.sensitive(p) });
   }
 
-  /** 评估开关开着、协调助手的对话 Run（没有任务授权、不是个人空间）：只读命令可由宿主直接放行，Claude 不给 PowerShell。 */
+  /**
+   * self_research 开着、团队模式下协调助手的对话 Run（没有任务授权、不是个人空间）：只读命令可由宿主直接放行，Claude 不给 PowerShell。
+   * 单人模式不管（监督线程 2026-12-16 定：单人那个助手本来就该能跑测试，照单人设置走）。
+   */
   private coordinatorReadOnlyRound(live: LiveRun): boolean {
-    return coordinatorEvalOn() && live.mode === 'conversation' && !live.grant && !isPersonalSpace(this.deps.store, live.task.workspaceId);
+    return (
+      evalOn('self_research') &&
+      live.mode === 'conversation' &&
+      !live.grant &&
+      !isPersonalSpace(this.deps.store, live.task.workspaceId) &&
+      !isSolo(this.deps.store, live.task.workspaceId)
+    );
   }
 
   /**
@@ -1883,7 +1892,7 @@ export class RunSupervisor {
    * 不带指纹，协调助手只能批这一次，不能放行本任务内同范围的。审批内容不是整条命令的（不是 Claude 适配器给的）不交。decideApproval 不用改（交给它的、不敏感、带 grantOp 的才能判）。
    */
   private readonlyCommandAsk(live: LiveRun, request: RuntimeApprovalRequest): GrantAsk | null {
-    if (!coordinatorEvalOn() || !this.coordinatorAvailable(live)) return null;
+    if (!evalOn('readonly_judge') || !this.coordinatorAvailable(live)) return null;
     // 审批内容就是整条命令（Claude 适配器这样给）才交：协调助手看到的和要执行的是同一段文字，不会只看到截断的摘要
     if (!request.command || request.detail !== request.command) return null;
     if (this.deps.store.grants.project(live.task.workspaceId).approver === 'me') return null;

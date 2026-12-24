@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, utilityProcess, type UtilityProcess } from 'electron';
-import { ServiceToParent, type DataRepair, type DataRestore, type ParentToService } from '@paldock/contracts';
+import { EVAL_GROUPS, ServiceToParent, type DataRepair, type DataRestore, type EvalGroup, type ParentToService } from '@paldock/contracts';
 import { createIpcPath, createToken } from '@paldock/platform';
 import { memoryRuntimeDir } from './memory-runtime.js';
 import type { Presence } from './presence.js';
@@ -34,6 +34,10 @@ const SERVICE_ENTRY = fileURLToPath(import.meta.resolve('@paldock/local-service'
 
 /** 评估中的协调助手改动（research-task-analysis.md 2.5）：只在没打包的开发构建里认这个环境变量，装好的 PalDock 一直是关的。 */
 const coordinatorEval = (): boolean => !app.isPackaged && process.env.PALDOCK_COORDINATOR_EVAL === '1';
+
+/** 按组开的评估开关（逗号分隔的组名，认不出的忽略）：同样只在没打包的开发构建里认，装好的 PalDock 只开代码里定的那几组。 */
+const evalGroups = (): EvalGroup[] =>
+  app.isPackaged ? [] : (process.env.PALDOCK_EVAL_GROUPS ?? '').split(',').map((g) => g.trim()).filter((g): g is EvalGroup => (EVAL_GROUPS as readonly string[]).includes(g));
 
 /**
  * 在 utilityProcess 中启动并看护本地服务。每次启动生成新的管道名和令牌，
@@ -79,7 +83,7 @@ export class ServiceHost {
     this.child = child;
     child.on('spawn', () => {
       const memory = memoryRuntimeDir({ platform: process.platform, packaged: app.isPackaged, resourcesPath: process.resourcesPath, env: process.env });
-      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token, coordinatorEval: coordinatorEval(), memoryRuntimeDir: memory, desktopSettingsPath: join(app.getPath('userData'), 'desktop-settings.json'), restoreGuardPath: join(app.getPath('userData'), 'restore-guard.json'), openedBefore: this.data.openedBefore, oldCopy: this.data.oldCopy, repair, restore, check });
+      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token, coordinatorEval: coordinatorEval(), evalGroups: evalGroups(), memoryRuntimeDir: memory, desktopSettingsPath: join(app.getPath('userData'), 'desktop-settings.json'), restoreGuardPath: join(app.getPath('userData'), 'restore-guard.json'), openedBefore: this.data.openedBefore, oldCopy: this.data.oldCopy, repair, restore, check });
       // 服务重启后补发当前桌面状态
       if (this.presence) this.post({ type: 'presence', ...this.presence });
     });

@@ -65,7 +65,7 @@ import { canShareTask, modeOf, sharedOverride } from './project-policy.js';
 import { addRolesForTask, rolesToAdd, writesNothing } from './role-roster.js';
 import { PERSONAL_SETTINGS_FIXED, personalRefusal } from './personal-space.js';
 import { capRunDetail, foldPlan, foldRuns, mentionsForFrame } from './frame-caps.js';
-import { coordinatorEvalOn } from './coordinator-eval.js';
+import { evalOn } from './coordinator-eval.js';
 import { awaitsUser, judgingReason, marksOf, requirementCheckOf, requirementReviewNotes, type RequirementMark } from './requirement-change.js';
 
 export interface CreateTaskInput {
@@ -513,7 +513,7 @@ export class TaskService {
     const grant = this.store.grants.project(task.workspaceId);
     const workspaceMode = modeOf(this.store, task);
     // 等你判定的 @（AU-10）只在评估开关开着时有
-    const graph = coordinatorEvalOn() && !pending ? this.store.plans.graph(task.id) : undefined;
+    const graph = evalOn('requirement_change') && !pending ? this.store.plans.graph(task.id) : undefined;
     // 一次按任务查完再按步分组，不每个节点各查一次
     const byStep = graph && this.judgingByStep(task.id);
     // 要求更正后待复核的步骤（决定 86）：也只在评估开关开着时算
@@ -585,7 +585,7 @@ export class TaskService {
   attentionCards(): AttentionItem[] {
     const { store } = this;
     const { nameOf } = this.timelineSources();
-    return store.attention.list({ judging: coordinatorEvalOn() }).map((item) => {
+    return store.attention.list({ judging: evalOn('requirement_change') }).map((item) => {
       if (item.kind === 'judgement') {
         const mention = store.mentions.get(item.itemId);
         if (mention) item = { ...item, reason: judgingReason(store, mention) };
