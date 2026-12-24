@@ -155,4 +155,6 @@ export interface GitStorePort {
   finishOp(id: string, expectedVersion: number, status: Exclude<GitOpStatus, 'proposed'>, result: string | null): Change<GitOpRecord>;
   opsOfSession(sessionId: string, limit: number): GitOpRecord[];
   openOps(workspaceId: string): GitOpRecord[];
+  /** since（含）以后做完的卡片：PalDock 自己在项目目录里动过什么。 */
+  doneOpsSince(workspaceId: string, since: string): GitOpRecord[];
 }

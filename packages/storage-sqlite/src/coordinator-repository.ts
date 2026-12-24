@@ -140,7 +140,7 @@ const SQL = {
   // wakes_by_session；每开一轮查一次
   wakesNoted: `
     SELECT ${COLUMNS.wake()} FROM wakes
-     WHERE session_id = ?1 AND status IN ('dropped', 'failed') AND substr(note, 1, length(?2)) = ?2 ORDER BY id`,
+     WHERE session_id = ?1 AND status IN ('dropped', 'failed') AND substr(note, 1, length(?2)) = ?2 ORDER BY id LIMIT ?3`,
   requeueRunning: `
     UPDATE wakes SET status = 'pending', note = ?, run_id = NULL WHERE status = 'running'
     RETURNING ${COLUMNS.wake()}`,
@@ -413,8 +413,8 @@ export class CoordinatorRepository implements CoordinatorStorePort {
     });
   }
 
-  wakesNoted(sessionId: string, notePrefix: string): WakeRecord[] {
-    return this.db.all<WakeRecord>(SQL.wakesNoted, sessionId, notePrefix);
+  wakesNoted(sessionId: string, notePrefix: string, limit: number): WakeRecord[] {
+    return this.db.all<WakeRecord>(SQL.wakesNoted, sessionId, notePrefix, limit);
   }
 
   requeueRunningWakes(note: string): Change<WakeRecord[]> {

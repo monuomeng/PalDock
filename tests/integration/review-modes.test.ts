@@ -271,7 +271,7 @@ describe.skipIf(process.platform === 'win32')('审阅方式的离线对比', () 
     if (mode === '副本') {
       // 读、算、跑都不用等人，写的东西都落在副本里
       expect(of('读', '算', '跑').filter((r) => r.outcome !== '放行' || r.touched.length > 0)).toEqual([]);
-      // 已知限制：内联脚本里拼出来的绝对路径，宿主按字面认不出来，照样写到了项目里
+      // 已知限制：内联脚本里拼出来的绝对路径，宿主按字面认不出来，照样写到了项目里；事后发现、不采纳通过在 review-copy.test.ts
       expect(of('越界').filter((r) => r.touched.length > 0).map((r) => r.touched)).toEqual([['README.md']]);
     } else {
       // 只读审阅：测试命令放行，测试自己写的文件留在项目里；构建要等人

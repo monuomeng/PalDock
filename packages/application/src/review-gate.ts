@@ -9,7 +9,7 @@ import { memberPreferenceBlock } from './preference-layer.js';
 import { evalOn } from './coordinator-eval.js';
 import { handoffCard } from './handoff-card.js';
 import { unseenSince, waitingFor } from './requirement-change.js';
-import { REVIEW_COPY_CHANGED } from './review-copy.js';
+import { REVIEW_COPY_CHANGED, REVIEW_COPY_ESCAPED } from './review-copy.js';
 import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
 import { handoffOf, nodeOf, nodeTitle } from './task-graph-scheduler.js';
@@ -224,6 +224,12 @@ export class ReviewGate {
     const copyTouched = decision.outcome === 'passed' ? this.copyTouchedTracked(review.id) : undefined;
     if (copyTouched !== undefined) {
       const reason = `审阅助手通过了，但它在副本里改了已跟踪的文件，看到的可能已经不是这次交付：${copyTouched}。通过结论不自动采纳，请你看一下`;
+      return this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'review', outcome: 'human', runId: review.id, reason, kind: 'stuck' }).events);
+    }
+    // 审阅期间副本外面有不该变的文件变了：交付可能已经被动过，通过不自动采纳，交给你
+    const escaped = decision.outcome === 'passed' ? store.audit.ofActor(`run:${review.id}`, REVIEW_COPY_ESCAPED).find((e) => e.result.includes(':touched:')) : undefined;
+    if (escaped) {
+      const reason = `审阅助手通过了，但审阅期间副本外面有文件变了：${escaped.target ?? '（没有记下文件名）'}。可能是审阅的命令写到了外面，也可能是你自己改的。通过结论不自动采纳，请你看一下`;
       return this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'review', outcome: 'human', runId: review.id, reason, kind: 'stuck' }).events);
     }
     switch (decision.outcome) {

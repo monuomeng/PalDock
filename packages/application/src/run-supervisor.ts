@@ -124,7 +124,7 @@ import { CORRECTION_PROMPT, continuedPrompt, HOSTED_HINT, roleTurnPrompt, workBr
 import { instructionsFor } from './role-prompts.js';
 import { RoleSessionPool, type RoleSessionLease } from './role-sessions.js';
 import { nodeOf } from './task-graph-scheduler.js';
-import { READONLY_CHANGED, REVIEW_COPY_CHANGED_RESULT } from './team-timeline.js';
+import { READONLY_CHANGED, REVIEW_COPY_CHANGED_RESULT, REVIEW_COPY_ESCAPED_RESULT } from './team-timeline.js';
 import { coordinatorMember, memberOfDispatch } from './members.js';
 import { moveSubtask, settleTask } from './transitions.js';
 import { errorText as sharedErrorText, waitAtMost } from './util.js';
@@ -136,7 +136,7 @@ import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
 import { evalOn } from './coordinator-eval.js';
 import { commandLine } from './hosted-processes.js';
-import { copyChanges, copyGitDenied, createReviewCopy, removeReviewCopy, REVIEW_COPY_CHANGED, REVIEW_COPY_EDIT_DENIED, REVIEW_COPY_GIT_DENIED, type ReviewCopy } from './review-copy.js';
+import { copyChanges, copyGitDenied, createReviewCopy, removeReviewCopy, REVIEW_COPY_CHANGED, REVIEW_COPY_EDIT_DENIED, REVIEW_COPY_ESCAPED, REVIEW_COPY_GIT_DENIED, outsideChanges, watchOutside, type OutsideBaseline, type ReviewCopy } from './review-copy.js';
 import { coordinatorReadOnly } from './coordinator-readonly.js';
 
 /**
@@ -383,6 +383,11 @@ interface LiveRun {
   inCopy?: boolean;
   /** 建好的审阅副本；结束时比出改动、删掉。 */
   copy?: ReviewCopy | undefined;
+  /**
+   * 副本外面审阅前的样子（事后发现副本挡不住的写入）；shared：审阅期间有别的写入方在项目目录里干过活，项目目录的变化说不清是谁的。
+   * baselines 为 null 是没拍成。
+   */
+  outside?: { baselines: OutsideBaseline[] | null; shared: boolean; since: string } | undefined;
   /** 审阅副本的改动已经比过（finishSucceeded 只比一次）。 */
   copyChecked?: boolean;
   /** 分支保护：开始时 HEAD 的内容（`ref: refs/heads/x`）、git 目录、停止监视的函数；检测到切换后为真。 */
@@ -426,10 +431,12 @@ const READONLY_COMMAND_PURPOSE = (who: string) => `${who}只读，这条命令�
 /** 提醒里最多列几个文件名。 */
 const READONLY_CHANGED_SHOWN = 20;
 
-/** review_copy.changed 的 target：两类分开列文件名，每类最多 READONLY_CHANGED_SHOWN 个。 */
+/** 列文件名，最多 READONLY_CHANGED_SHOWN 个。 */
+const listed = (files: readonly string[]): string => (files.length > READONLY_CHANGED_SHOWN ? `${files.slice(0, READONLY_CHANGED_SHOWN).join('、')} 等 ${files.length} 个` : files.join('、'));
+
+/** review_copy.changed 的 target：两类分开列文件名。 */
 function reviewCopyTarget(changes: { tracked: readonly string[]; added: readonly string[] }): string {
-  const list = (files: readonly string[]) => (files.length > READONLY_CHANGED_SHOWN ? `${files.slice(0, READONLY_CHANGED_SHOWN).join('、')} 等 ${files.length} 个` : files.join('、'));
-  return [changes.tracked.length > 0 ? `改了或删了已跟踪的文件：${list(changes.tracked)}` : '', changes.added.length > 0 ? `新建：${list(changes.added)}` : ''].filter(Boolean).join('；');
+  return [changes.tracked.length > 0 ? `改了或删了已跟踪的文件：${listed(changes.tracked)}` : '', changes.added.length > 0 ? `新建：${listed(changes.added)}` : ''].filter(Boolean).join('；');
 }
 
 /** 算产物哈希时最多读这么大（更大的按没有哈希处理，指纹只看路径）。 */
@@ -1384,6 +1391,8 @@ export class RunSupervisor {
     live.policy = side ? { ...this.policyOf(task, subtask, role, live.mode), isolation: 'readonly' } : this.policyOf(task, subtask, role, live.mode);
     live.inCopy = live.mode === 'review' && this.reviewsInCopy(task, subtask, { review: true, kickoff: live.kickoff, reply: live.reply });
     live.inProject = !side && !live.inCopy && this.occupiesProject(task, subtask, role, live.mode);
+    // 审阅在副本里跑着时有别的步骤进了项目目录：项目目录的变化分不清是谁的
+    if (live.inProject) for (const other of this.live.values()) if (other.outside && other.task.workspaceId === task.workspaceId) other.outside.shared = true;
     this.live.set(subtask.id, live);
     return live;
   }
@@ -1471,11 +1480,18 @@ export class RunSupervisor {
         const prepared = await this.runLogged(live, prepare, copy.path, `checks/${live.run.id}.prepare.log`);
         store.audit.append(actor, 'review_copy.prepare', commandLine(prepare).slice(0, 600), prepared.status);
       }
+      // 先挂上再拍：拍的时候别的步骤开始在项目目录里写，也要记成说不清
+      live.outside = { baselines: null, shared: this.projectBusy(live), since: new Date().toISOString() };
+      live.outside.baselines = await watchOutside(repo, current ? null : own, join(this.deps.dataRoot, 'tmp')).catch((error) => {
+        this.deps.log(`watch outside ${live.run.id} failed: ${errorText(error)}`);
+        return null;
+      });
       return copy.path;
     } catch (error) {
       store.audit.append(actor, 'review_copy.failed', errorText(error).slice(0, 600), current ? 'not_started' : 'fallback_readonly');
       if (live.copy) await removeReviewCopy(repo, live.copy.path).catch(() => {});
       live.copy = undefined;
+      live.outside = undefined;
       if (current) throw new ReasonError(`审阅副本建不出来：${errorText(error)}`);
       live.inCopy = false;
       return undefined;
@@ -1510,6 +1526,45 @@ export class RunSupervisor {
       this.deps.store.audit.append(actor, REVIEW_COPY_CHANGED, reviewCopyTarget(changes).slice(0, 600), `${REVIEW_COPY_CHANGED_RESULT}:tracked:${changes.tracked.length}:added:${changes.added.length}`);
     } catch (error) {
       this.deps.store.audit.append(actor, REVIEW_COPY_CHANGED, `比不出改动：${errorText(error)}`.slice(0, 600), `${REVIEW_COPY_CHANGED_RESULT}:tracked:unknown`);
+    }
+  }
+
+  /** 别的写入方现在占着这个项目目录：在里面干活的 Run、还在跑的长任务、正在执行的 git 卡片。 */
+  private projectBusy(live: LiveRun): boolean {
+    const { store } = this.deps;
+    const { workspaceId } = live.task;
+    return (
+      [...this.live.values()].some((o) => o !== live && o.inProject && o.task.workspaceId === workspaceId) ||
+      store.processes.activeOfWorkspace(workspaceId).some((p) => p.status !== 'asking') ||
+      store.git.openOps(workspaceId).some((op) => op.confirmedAt !== null)
+    );
+  }
+
+  /**
+   * 审阅前后比副本外面（监督线程 2026-12-24 定）：副本里的脚本拼出绝对路径写到外面，事先拦不住，事后要看得出来。
+   * 记一条 review_copy.escaped，result 里 touched 是确实不该变的（自己的目录变了，或没有别的写入方时项目目录变了），闸门据此不采纳通过；
+   * unclear 是项目目录变了、但期间有别的写入方，只记数。没比成记 touched:unknown，同样不采纳。
+   */
+  private async noteOutside(live: LiveRun): Promise<void> {
+    const watch = live.outside;
+    if (!watch) return;
+    live.outside = undefined;
+    const { store } = this.deps;
+    const note = (target: string, result: string) => store.audit.append(`run:${live.run.id}`, REVIEW_COPY_ESCAPED, target.slice(0, 600), `${REVIEW_COPY_ESCAPED_RESULT}:${result}`);
+    try {
+      if (!watch.baselines) throw new Error('审阅开始时没拍成');
+      const touched: string[] = [];
+      let unclear: string[] = [];
+      for (const before of watch.baselines) {
+        const project = before.place === 'project';
+        const files = await outsideChanges(before, project ? store.git.doneOpsSince(live.task.workspaceId, watch.since) : [], join(this.deps.dataRoot, 'tmp'));
+        if (project && files.length > 0 && (watch.shared || this.projectBusy(live))) unclear = files;
+        else touched.push(...files.map((f) => `${project ? '项目目录' : '这一步的工作目录'} ${f}`));
+      }
+      if (touched.length > 0) note(listed(touched), `touched:${touched.length}`);
+      if (unclear.length > 0) note(listed(unclear), `unclear:${unclear.length}`);
+    } catch (error) {
+      note(`比不出改动：${errorText(error)}`, 'touched:unknown');
     }
   }
 
@@ -2341,6 +2396,8 @@ export class RunSupervisor {
     if (live.copy) {
       const copy = live.copy;
       live.copy = undefined;
+      // 没跑成、被叫停的审阅也比一次副本外面（结论不会被采纳，只留记录）
+      if (live.outside && !this.stopping) this.background(this.noteOutside(live));
       this.background(removeReviewCopy(copy.repo, copy.path).catch((error) => this.deps.log(`remove review copy ${copy.path} failed: ${errorText(error)}`)));
     }
     if (live.readonlyBaseline && live.worktree) {
@@ -2558,6 +2615,7 @@ export class RunSupervisor {
     if (live.copy && !live.copyChecked) {
       live.copyChecked = true;
       await this.noteCopyChanges(live);
+      await this.noteOutside(live);
       // 比的时候可能已经被别的路径收尾了（叫停、断线核对）
       if (this.live.get(live.subtask.id) !== live || (live.run.status as RunStatus) === 'succeeded') return;
     }

@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CARRIED_NOTE, CoordinatorService, HANDOFF_NUDGE_PROMPT, IntegrationService, McpGateway, NUDGE_NOTE, PlanService, ReviewGate, RunSupervisor, setCoordinatorEval, setEvalGroups, TaskGraphScheduler, type McpCaller } from '@paldock/application';
+import { CARRIED_NOTE, carryWake, CoordinatorService, HANDOFF_NUDGE_PROMPT, IntegrationService, McpGateway, NUDGE_NOTE, PlanService, ReviewGate, RunSupervisor, setCoordinatorEval, setEvalGroups, TaskGraphScheduler, type McpCaller } from '@paldock/application';
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { REASON } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -254,6 +254,23 @@ describe('交给你那次不单开一轮协调助手，只记进度（评估开�
     coordinator.send(sessionId, '好的', 'k-ok');
     await until(() => coordinatorPrompts.length, (n) => n === 2, '第二轮');
     expect(coordinatorPrompts[1]).not.toContain('只记下了');
+  });
+
+  it('攒了很多条：逐条只列最近 50 条，前面说清另有几条；一轮最多取 200 条，剩下的下一轮接着带', async () => {
+    await setup(true);
+    for (let i = 1; i <= 230; i++) {
+      const wake = store.coordinator.addWake({ sessionId, trigger: 'task_event', summary: `第 ${i} 条。`, dedupeKey: `many-${i}` })!.record;
+      carryWake(store, wake.id);
+    }
+    coordinator.send(sessionId, '怎么样了？', 'k-many-1');
+    await until(() => coordinatorPrompts.length, (n) => n === 1, '第一轮');
+    expect(coordinatorPrompts[0]).toContain('- 另有 150 条更早的没列');
+    expect(coordinatorPrompts[0]!.match(/^- 第 \d+ 条。$/gm)).toEqual(Array.from({ length: 50 }, (_, i) => `- 第 ${151 + i} 条。`));
+    await until(() => store.coordinator.runningWake(sessionId), (w) => !w, '第一轮结束');
+    coordinator.send(sessionId, '还有吗？', 'k-many-2');
+    await until(() => coordinatorPrompts.length, (n) => n === 2, '第二轮');
+    expect(coordinatorPrompts[1]!.match(/^- 第 \d+ 条。$/gm)).toHaveLength(30);
+    expect(coordinatorPrompts[1]).not.toContain('- 另有');
   });
 
   it('开关开着：带着进度的那一轮没跑成，下一轮照样带上，不丢', async () => {

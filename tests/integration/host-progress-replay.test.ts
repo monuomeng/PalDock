@@ -240,7 +240,7 @@ describe('普通进度由宿主记：离线回放', { timeout: 120_000 }, () => 
     for (let seed = 1; seed <= SEEDS; seed++) {
       setEvalGroups([]);
       const off = await play(seed);
-      expect(off.store.coordinator.wakesNoted(off.sessionId, CARRIED_NOTE), `种子 ${seed}：关着时不该有只记进度的`).toEqual([]);
+      expect(off.store.coordinator.wakesNoted(off.sessionId, CARRIED_NOTE, 500), `种子 ${seed}：关着时不该有只记进度的`).toEqual([]);
       expect(off.rounds.some((r) => r.prompt.includes('PalDock 记下的进度')), `种子 ${seed}：关着时提示词里不该有`).toBe(false);
       total.off += off.rounds.filter((r) => r.wake.trigger === 'task_event').length;
       off.store.close();
@@ -260,7 +260,7 @@ describe('普通进度由宿主记：离线回放', { timeout: 120_000 }, () => 
       for (const f of on.facts) {
         expect(good(f.after).some((r) => r.prompt.includes(f.text)), `种子 ${seed}：任务 #${taskRef(f.taskId)} 的「${f.text}」没带到`).toBe(true);
       }
-      expect(on.store.coordinator.wakesNoted(on.sessionId, CARRIED_NOTE), `种子 ${seed}：还攒着没带的`).toEqual([]);
+      expect(on.store.coordinator.wakesNoted(on.sessionId, CARRIED_NOTE, 500), `种子 ${seed}：还攒着没带的`).toEqual([]);
       total.facts += on.facts.length;
       total.retried += on.rounds.filter((r) => !r.ok && r.prompt.includes('PalDock 记下的进度')).length;
       total.stopped += on.stopped.size;

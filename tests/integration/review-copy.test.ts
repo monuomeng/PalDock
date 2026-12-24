@@ -9,8 +9,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { IntegrationService, McpGateway, PlanService, ReviewGate, RunSupervisor, setEvalGroups, TaskGraphScheduler } from '@paldock/application';
-import type { CheckCommand, EvalGroup, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
+import { IntegrationService, McpGateway, PlanService, outsideChanges, ReviewGate, RunSupervisor, setEvalGroups, TaskGraphScheduler, watchOutside } from '@paldock/application';
+import type { CheckCommand, EvalGroup, GitOpRecord, HostedProcessRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { linksInto } from '@paldock/platform';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -216,6 +216,66 @@ describe('审阅放进一次性副本（review_copy）', () => {
     review.succeed({ 'scratch/try.js': 'console.log(1)\n' });
     await until(() => store.tasks.getSubtask(dev.id)!.status, (s) => s === 'succeeded', '通过');
     expect(audit(review.request.runId, 'review_copy.changed')[0]!.result).toBe('notice:review_copy_changed:tracked:0:added:1');
+  });
+
+  const gateReason = (id: string) => store.db.get<{ reason: string }>(`SELECT json_extract(payload, '$.reason') AS reason FROM events WHERE type = 'gate.decided' AND aggregate_id = ? ORDER BY seq DESC LIMIT 1`, id)!.reason;
+
+  it.each(['worktree', 'current'] as const)('%s：审阅期间项目目录变了、没有别的写入方，通过不采纳，交给你并列出文件；没变的照常通过、不记', async (mode) => {
+    const plans = await setup(mode);
+    const { dev, review } = await deliver(plans, { 'src/report.md': '# 报告\n' });
+    // 内联脚本里拼出来的绝对路径，放行之前认不出来（review-modes.test.ts 量到的），只能事后发现
+    writeFileSync(join(repo, 'README.md'), '审阅从副本外面改的\n');
+    submitReview(review, 'accept');
+    review.succeed();
+    await until(() => store.tasks.getSubtask(dev.id)!.gateStage, (s) => s === 'human', '交给你');
+    expect(gateReason(dev.id)).toContain('项目目录 README.md');
+    expect(audit(review.request.runId, 'review_copy.escaped')).toMatchObject([{ result: 'notice:review_copy_escaped:touched:1', target: '项目目录 README.md' }]);
+  });
+
+  it('审阅期间这一步自己的工作目录变了：不管有没有别的步骤在跑，都不采纳通过', async () => {
+    const plans = await setup('worktree');
+    const { dev, review } = await deliver(plans, { 'src/report.md': '# 报告\n' });
+    store.processes.activeOfWorkspace = () => [{ status: 'running' } as HostedProcessRecord];
+    writeFileSync(join(store.tasks.getSubtask(dev.id)!.worktreePath!, 'src/report.md'), '审阅改过\n');
+    submitReview(review, 'accept');
+    review.succeed();
+    await until(() => store.tasks.getSubtask(dev.id)!.gateStage, (s) => s === 'human', '交给你');
+    expect(gateReason(dev.id)).toContain('这一步的工作目录 src/report.md');
+  });
+
+  it('审阅期间项目目录变了、同时有别的写入方：记说不清，通过照常', async () => {
+    const plans = await setup('worktree');
+    const { dev, review } = await deliver(plans, { 'src/report.md': '# 报告\n' });
+    store.processes.activeOfWorkspace = () => [{ status: 'running' } as HostedProcessRecord];
+    writeFileSync(join(repo, 'README.md'), '不知道谁改的\n');
+    submitReview(review, 'accept');
+    review.succeed();
+    await until(() => store.tasks.getSubtask(dev.id)!.status, (s) => s === 'succeeded', '通过');
+    expect(audit(review.request.runId, 'review_copy.escaped')).toMatchObject([{ result: 'notice:review_copy_escaped:unclear:1' }]);
+  });
+
+  it('减掉 PalDock 自己按卡片做的提交和合并；合并以后又改过的、没有卡片的提交照样列出来', async () => {
+    await setup('worktree');
+    const scratch = join(dataRoot, 'tmp');
+    const commit = (...args: string[]) => git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args);
+    const op = (kind: 'commit' | 'merge') => ({ kind, request: { kind } }) as GitOpRecord;
+    git(repo, 'checkout', '-q', '-b', 'side');
+    writeFileSync(join(repo, 'side.txt'), 'side\n');
+    git(repo, 'add', 'side.txt');
+    commit('commit', '-q', '-m', 'side');
+    git(repo, 'checkout', '-q', 'main');
+    writeFileSync(join(repo, 'old.txt'), '审阅前就改了、没提交\n');
+    const [before] = await watchOutside(repo, null, scratch);
+    expect(await outsideChanges(before!, [], scratch)).toEqual([]);
+
+    commit('commit', '-q', '-am', '卡片提交');
+    expect(await outsideChanges(before!, [op('commit')], scratch)).toEqual([]);
+    expect(await outsideChanges(before!, [], scratch)).toEqual(['HEAD']);
+    commit('merge', '-q', '--no-edit', 'side');
+    expect(await outsideChanges(before!, [op('commit'), op('merge')], scratch)).toEqual([]);
+    writeFileSync(join(repo, 'side.txt'), '合并以后又改\n');
+    writeFileSync(join(repo, 'new.txt'), 'x\n');
+    expect(await outsideChanges(before!, [op('commit'), op('merge')], scratch)).toEqual(['new.txt', 'side.txt']);
   });
 
   it('当前工作区方式：副本的 HEAD 是开工时的工作区、工作区是交付时的（开工前就有的改动不在 git diff 里，被忽略的 .env 不带）；审阅不占项目、不给项目拍快照', async () => {

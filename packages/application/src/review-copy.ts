@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { hasConfusableChars, readOnlyCheck, shellWords } from '@paldock/domain';
 import { copyWithLinks, nodeModulesDirs, removeWithLinks, type LinkCopyStats } from '@paldock/platform';
-import { git, IDENTITY, snapshotTree, withWorktreeLock } from './git.js';
+import type { GitOpRecord } from '@paldock/contracts';
+import { branchAndHead, git, IDENTITY, snapshotTree, treeChangedFiles, withWorktreeLock } from './git.js';
 import { SENSITIVE_GIT } from './sensitive-path.js';
 
 /**
@@ -13,6 +14,8 @@ import { SENSITIVE_GIT } from './sensitive-path.js';
 
 /** 审阅副本改动的审计 action：run-supervisor 记，review-gate 按它判、团队动态按它显示。 */
 export const REVIEW_COPY_CHANGED = 'review_copy.changed';
+/** 审阅前后，副本外面（被审那一步自己的目录、项目目录）变了的审计 action。只能事后发现，拦不住。 */
+export const REVIEW_COPY_ESCAPED = 'review_copy.escaped';
 /** 审阅在副本里时拒绝改文件工具的那句话（监督线程 2026-12-16 定）。 */
 export const REVIEW_COPY_EDIT_DENIED = 'PalDock 拒绝了这次改文件：审阅不能用改文件的工具。要临时文件就用命令在副本里建。';
 
@@ -153,6 +156,41 @@ export async function copyChanges(copy: ReviewCopy, scratchDir: string): Promise
   const changes: CopyChanges = { tracked: [], added: [] };
   for (let i = 0; i + 1 < fields.length; i += 2) (fields[i] === 'A' ? changes.added : changes.tracked).push(fields[i + 1]!);
   return changes;
+}
+
+/** 审阅开始时拍下的一处目录。own：被审那一步自己的工作树，没有别人会写；project：项目目录，别的步骤、你自己也可能在写。 */
+export interface OutsideBaseline {
+  place: 'own' | 'project';
+  dir: string;
+  branch: string | null;
+  head: string;
+  tree: string;
+}
+
+/** 拍副本外面的两处目录。current 方式没有自己的工作树，只拍项目目录。被 git 忽略的文件看不到（和别处的工作区快照一样）。 */
+export async function watchOutside(repo: string, own: string | null, scratchDir: string): Promise<OutsideBaseline[]> {
+  const out: OutsideBaseline[] = [];
+  for (const [place, dir] of [['own', own], ['project', repo]] as const) if (dir) out.push({ place, dir, ...(await branchAndHead(dir)), tree: await snapshotTree(dir, scratchDir) });
+  return out;
+}
+
+/**
+ * 审阅期间这处目录里变了什么，减掉 PalDock 自己按卡片做的（ops：期间做完的提交 / 合并 / 撤回）。
+ * 合并换进来的文件只减内容和新 HEAD 一致的，合并以后又被改过的照样列；HEAD 或分支变了、又没有卡片说得清的，列成「HEAD」。
+ */
+export async function outsideChanges(before: OutsideBaseline, ops: readonly GitOpRecord[], scratchDir: string): Promise<string[]> {
+  const { dir } = before;
+  const now = await branchAndHead(dir);
+  const tree = await snapshotTree(dir, scratchDir);
+  const changed = new Set(await treeChangedFiles(dir, before.tree, tree));
+  const moved = now.head !== before.head || now.branch !== before.branch;
+  const explained = now.branch === before.branch && ops.some((op) => op.kind === 'commit' || op.kind === 'merge');
+  if (moved && explained && changed.size > 0) {
+    const unlikeHead = new Set(await treeChangedFiles(dir, now.head, tree));
+    for (const path of await treeChangedFiles(dir, before.head, now.head)) if (!unlikeHead.has(path)) changed.delete(path);
+  }
+  for (const op of ops) if (op.request.kind === 'revert') for (const hunk of op.request.hunks) changed.delete(hunk.path);
+  return [...(moved && !explained ? ['HEAD'] : []), ...changed].sort();
 }
 
 /** 删副本：先删链接本身再删其余（不用 git worktree remove --force，不对含链接的目录直接递归删），再 prune 掉登记。 */

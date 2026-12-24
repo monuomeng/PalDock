@@ -50,7 +50,7 @@ export function packProblems({ root, meta, tasks }) {
   const out = [];
   if (meta.format !== PACK_FORMAT) out.push(`pack.json 的 format 要写 ${PACK_FORMAT}`);
   if (!/^[\w-]{24,}$/.test(meta.canary ?? '')) out.push('pack.json 的 canary 要是至少 24 个字符的随机串（字母、数字、- 和 _）');
-  if (basename(root).length < 12) out.push('题目包的目录名至少 12 个字符，最好带随机后缀（防偷看按它找）');
+  if (!/^[\w.-]{12,}$/.test(basename(root))) out.push('题目包的目录名至少 12 个字符，只用英文字母、数字、.、- 和 _，最好带随机后缀（防偷看按它找，别的字符在会话记录里会变样）');
   if (!tasks.length) out.push('pack.json 的 tasks 是空的');
   const ids = tasks.map((t) => t.id);
   if (new Set(ids).size !== ids.length) out.push('题目编号有重复');

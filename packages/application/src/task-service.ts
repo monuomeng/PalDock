@@ -504,7 +504,7 @@ export class TaskService {
   /** 团队动态要的宿主记录：放行 / 拒绝（approval.auto）和叫停时点（run.stop），按时间。 */
   private runAudit(runId: string) {
     const actor = `run:${runId}`;
-    return [...this.store.audit.ofActor(actor, 'approval.auto'), ...this.store.audit.ofActor(actor, 'run.stop'), ...this.store.audit.ofActor(actor, 'readonly.changed'), ...this.store.audit.ofActor(actor, 'review_copy.changed')].sort((a, b) => a.at.localeCompare(b.at));
+    return [...this.store.audit.ofActor(actor, 'approval.auto'), ...this.store.audit.ofActor(actor, 'run.stop'), ...this.store.audit.ofActor(actor, 'readonly.changed'), ...this.store.audit.ofActor(actor, 'review_copy.changed'), ...this.store.audit.ofActor(actor, 'review_copy.escaped')].sort((a, b) => a.at.localeCompare(b.at));
   }
 
   private planDetail(task: TaskRecord, plan: PlanRecord, sources = this.timelineSources()): PlanDetail {

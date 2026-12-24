@@ -55,6 +55,9 @@ interface FoundEvent {
   taskId: string;
   carry?: 'team_finish' | 'host_progress';
 }
+/** 攒着的进度一轮最多取多少条（从最早的取，剩下的下一轮接着取）；逐条列的最多列最近几条。 */
+const CARRY_TAKE = 200;
+const CARRY_LINES = 50;
 /** 攒着的话一轮最多合几句、合计多少字（唤醒提示词第一层太长会整层丢掉）。 */
 const JOIN_MAX = 10;
 const JOIN_CHARS = 6000;
@@ -922,7 +925,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     // 会记这种唤醒的：交给你处理（team_finish）、群里 @（requirement_change，判定以后另有真的唤醒）、普通进度（host_progress）
     const digested = evalOn('host_progress');
     if (!digested && !evalOn('team_finish') && !evalOn('requirement_change')) return '';
-    const carried = this.store.coordinator.wakesNoted(sessionId, CARRIED_NOTE);
+    const carried = this.store.coordinator.wakesNoted(sessionId, CARRIED_NOTE, CARRY_TAKE);
     if (digested) {
       const digest = progressDigest(this.store, carried, wake);
       if (!digest) return '';
@@ -932,8 +935,9 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     }
     if (carried.length === 0) return '';
     this.carrying.set(wake.id, carried.map((w) => w.id));
-    const lines = carried.map((w) => `- ${w.summary.replace(PROGRESS_WAKE_MARK, '').split('\n', 1)[0]}`);
-    return `（这之前还有 ${carried.length} 条进度，只记下了、没有单开一轮）\n${lines.join('\n')}\n\n`;
+    const lines = carried.slice(-CARRY_LINES).map((w) => `- ${w.summary.replace(PROGRESS_WAKE_MARK, '').split('\n', 1)[0]}`);
+    const more = carried.length - lines.length;
+    return `（这之前还有 ${carried.length} 条进度，只记下了、没有单开一轮）\n${more > 0 ? `- 另有 ${more} 条更早的没列，要看现状用 get_status\n` : ''}${lines.join('\n')}\n\n`;
   }
 
   /** 进度唤醒的摘要：带上标记和说明（回复不进主对话）。ordinary：普通进度，host_progress 开着时只记、不开轮。 */

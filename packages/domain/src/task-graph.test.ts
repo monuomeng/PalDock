@@ -21,7 +21,7 @@ describe('worthKickoff', () => {
     expect(worthKickoff([n(['src/a']), n(['src/ab', 'docs/x.md'])])).toBe(false);
     expect(worthKickoff([n(['src/a']), n(['src/b'], ['x'])])).toBe(true);
     expect(worthKickoff([n(['src/a']), n([])])).toBe(true);
-    for (const other of ['src/a/b.ts', 'SRC\\A', './src//a/', 'src/*.ts', '**/a', '.', 'src', 'docs/../src/a', '..\\x']) expect(worthKickoff([n(['src/a']), n([other])]), other).toBe(true);
+    for (const other of ['src/a/b.ts', 'SRC\\A', './src//a/', 'src/*.ts', '**/a', '.', 'src', 'docs/../src/a', '..\\x', '/repo/b', 'D:\\repo\\b', 'd:b', '\\\\host\\b', '~/b', ' /b']) expect(worthKickoff([n(['src/a']), n([other])]), other).toBe(true);
   });
 });
 

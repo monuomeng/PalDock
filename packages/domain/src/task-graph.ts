@@ -198,13 +198,15 @@ const scopeOf = (path: string): string[] => {
 };
 const scopesMeet = (a: readonly string[], b: readonly string[]): boolean => a.slice(0, b.length).every((p, i) => p === b[i]);
 
+const UNSURE_PATH = /(?:^|[\\/])\.\.(?:[\\/]|$)|^(?:[\\/~]|[A-Za-z]:)/;
+
 /**
  * 这份计划要不要开开工会（lean_rounds，评估开关后面）：只有一个步骤的不开；各步骤互不依赖、都写了相关路径、路径互不重叠的也不开。
- * 往上走的路径（..）看不出范围，算重叠。不开会的成员有疑问照旧用 ask_coordinator。
+ * 往上走的（..）和绝对路径（/a、C:\a、~）看不出和别的写法是不是同一处，算重叠。不开会的成员有疑问照旧用 ask_coordinator。
  */
 export function worthKickoff(nodes: readonly { paths: readonly string[]; dependsOn: readonly string[] }[]): boolean {
   if (nodes.length <= 1) return false;
-  if (nodes.some((n) => n.dependsOn.length > 0 || n.paths.length === 0 || n.paths.some((p) => /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(p)))) return true;
+  if (nodes.some((n) => n.dependsOn.length > 0 || n.paths.length === 0 || n.paths.some((p) => UNSURE_PATH.test(p.trim())))) return true;
   const scopes = nodes.map((n) => n.paths.map(scopeOf));
   return scopes.some((mine, i) => scopes.slice(i + 1).some((other) => mine.some((a) => other.some((b) => scopesMeet(a, b)))));
 }

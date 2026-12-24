@@ -60,6 +60,8 @@ const SQL = {
   opsOfSession: `SELECT * FROM (SELECT ${OP} FROM git_ops WHERE session_id = ? ORDER BY created_at DESC LIMIT ?) ORDER BY createdAt`,
   // git_ops_open
   openOps: `SELECT ${OP} FROM git_ops WHERE workspace_id = ? AND status = 'proposed' ORDER BY created_at`,
+  // 只在评估开关后的审阅副本用，每次审阅一次
+  doneOpsSince: `SELECT ${OP} FROM git_ops WHERE workspace_id = ? AND status = 'done' AND decided_at >= ? ORDER BY decided_at`,
 } as const;
 
 /** 快照、写入记录、提交 / 推送 / 合并卡片（默认在当前仓库协作，2026-11-26 已定）。 */
@@ -155,4 +157,7 @@ export class GitRepository implements GitStorePort {
     return this.db.all<OpRow>(SQL.openOps, workspaceId).map(toOp);
   }
 
+  doneOpsSince(workspaceId: string, since: string): GitOpRecord[] {
+    return this.db.all<OpRow>(SQL.doneOpsSince, workspaceId, since).map(toOp);
+  }
 }

@@ -42,6 +42,8 @@ export const READONLY_CHANGED = 'notice:readonly_changed';
  * `notice:review_copy_changed:tracked:N:added:M`（比不出来时 tracked:unknown）；target 里列文件名。闸门按 tracked 判，团队动态按它显示。
  */
 export const REVIEW_COPY_CHANGED_RESULT = 'notice:review_copy_changed';
+/** 审阅前后副本外面变了（action review_copy.escaped）：touched:N 不该变的（没比成是 touched:unknown），unclear:N 期间有别的写入方、说不清是谁改的。 */
+export const REVIEW_COPY_ESCAPED_RESULT = 'notice:review_copy_escaped';
 /** 日常放行：宿主按授权直接放行的改项目文件、跑命令和测试、读项目文件，只计数（旧数据里可能带 :high_only 这类审批严格度后缀，0.4.0 起不再写）；联网、装依赖等其余放行逐条列。 */
 const ROUTINE = /^allow:(?:write_in_worktree|run_command_in_worktree|run_tests|read|read_own_output|grant:(?:read|write|run_commands))(?::[a-z_]+)?$/;
 
@@ -156,6 +158,8 @@ function hostEntries(audit: readonly AuditEntry[], worker: string, runId: string
   for (const e of audit) {
     // 只读角色这一轮前后工作区变了（决定 83 的兜底，评估开关后面）：只提醒，不算失败
     if (e.result.startsWith(REVIEW_COPY_CHANGED_RESULT)) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${worker}在副本里审阅，副本里有文件被改了（副本已丢掉，不进交付）：${e.target ?? ''}`, ref: runId });
+    else if (e.result.startsWith(`${REVIEW_COPY_ESCAPED_RESULT}:unclear`)) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${worker}审阅期间项目目录里有文件变了，同时有别的步骤在写，说不清是谁改的：${e.target ?? ''}`, ref: runId });
+    else if (e.result.startsWith(REVIEW_COPY_ESCAPED_RESULT)) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${worker}审阅期间副本外面有文件变了：${e.target ?? ''}`, ref: runId });
     else if (e.result.startsWith(READONLY_CHANGED)) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${worker}只读，但这一轮开始到结束之间工作区里有文件变了（可能是同时在跑的其他步骤改的；只是提醒，不算失败）：${e.target ?? ''}`, ref: runId });
     else if (e.result.endsWith(':exception')) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${worker}申请${e.target ?? ''}；产物和范围与上次批准一致，由 PalDock 放行`, ref: runId });
     else if (e.result === 'allow:grant:inventory_worktrees') out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `只读盘点已登记的工作目录，直接放行：${e.target ?? ''}`, ref: runId });
