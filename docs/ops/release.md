@@ -22,7 +22,7 @@
 - 版本号只改 `apps/desktop/package.json` 的 `version`，单独一个提交。打包时不传 `extraMetadata.version`，不然和「关于」里的对不上。
 - 试用版写成 `0.6.0-p6.1` 这样，正式版去掉 `-` 后面的。
 - `apps/local-service/src/version.test.ts` 写着这一版该比哪些新、比哪个早，跟着改。
-- [兼容表](compatibility.md) 按候选版重填。
+- [兼容表](compatibility.md) 按候选版重填，[已知限制](../guide/known-limits.md) 逐组抽查。
 - `CHANGELOG.md` 里这一版的一节写完，标题后面的「还没发布」换成日期。
 
 ## 2. 全量测试
