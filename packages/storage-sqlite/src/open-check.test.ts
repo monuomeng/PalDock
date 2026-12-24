@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { asDamage, checkBeforeOpen, DataDamagedError, DataMissingError, Database, MIGRATIONS, NewerDataError, migrate, openStore, UpgradeFailedError } from './index.js';
+import { asDamage, checkBeforeOpen, DataDamagedError, DataMissingError, DataReadOnlyError, Database, MIGRATIONS, NewerDataError, migrate, openStore, UpgradeFailedError } from './index.js';
 
 const LATEST = MIGRATIONS.at(-1)!.version;
 let dir: string;
@@ -246,4 +246,17 @@ describe('库坏了', () => {
     const failed = new UpgradeFailedError(70, 71, undefined, full);
     expect(asDamage(failed)).toBe(failed);
   });
+});
+
+// root 不受权限限制；Windows 上看的是只读属性
+it.runIf(process.platform === 'win32' || process.getuid!() !== 0)('库文件是只读的：不打开，说是只读，旁边不留东西；去掉只读就能打开', async () => {
+  await makeDb();
+  const before = snapshot();
+  chmodSync(file, 0o444);
+  const error = await openStore(dir).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(DataReadOnlyError);
+  expect((error as Error).message).toContain('paldock.db 是只读的');
+  expect(snapshot()).toEqual(before);
+  chmodSync(file, 0o644);
+  (await openStore(dir)).close();
 });

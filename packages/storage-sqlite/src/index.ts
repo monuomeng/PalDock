@@ -48,7 +48,7 @@ import { AutoDecisionLog } from './auto-decisions.js';
 import { interruptActiveWork } from './recovery.js';
 import { RunRepository } from './run-repository.js';
 import { TaskRepository } from './task-repository.js';
-import { assertDataPresent, assertSound, fileSize, isBlank } from './open-check.js';
+import { assertDataPresent, assertSound, assertWritable, fileSize, isBlank } from './open-check.js';
 import { assertNotNewer } from './upgrade-guard.js';
 
 export type { AgentRepository } from './agent-repository.js';
@@ -70,7 +70,7 @@ export { MIGRATIONS, migrate, type MigrateResult, type Migration } from './migra
 export { ACTIVE_RUN_STATUSES, interruptActiveWork } from './recovery.js';
 export type { RunRepository } from './run-repository.js';
 export type { TaskRepository } from './task-repository.js';
-export { asDamage, DataDamagedError, DataMissingError, isDamage } from './open-check.js';
+export { asDamage, DataDamagedError, DataMissingError, DataReadOnlyError, isDamage } from './open-check.js';
 export { repairData, RepairFailedError } from './repair.js';
 export { brokenLinksIn, memoryAfterRestore, restoreBackup, RestoreJournalError, restoreOpened, restoreUndone, undoHalfRestore, unopenedRestoreAt, unopenedRestoreFaults } from './file-restore.js';
 export { NewerDataError, UpgradeFailedError, upgradeFailedText } from './upgrade-guard.js';
@@ -150,7 +150,10 @@ export function checkBeforeOpen(dataRoot: string, options: { openedBefore?: bool
 export async function openStore(dataRoot: string | ':memory:', now: () => Date = () => new Date(), backupExtras: Pick<BackupOptions, 'program' | 'computer' | 'desktopSettings'> = {}): Promise<Store> {
   const inMemory = dataRoot === ':memory:';
   const clock = new Clock(now);
-  if (!inMemory) assertNotNewer(join(dataRoot, 'paldock.db'), MIGRATIONS.at(-1)!.version);
+  if (!inMemory) {
+    assertNotNewer(join(dataRoot, 'paldock.db'), MIGRATIONS.at(-1)!.version);
+    assertWritable(dataRoot);
+  }
   const db = Database.open(inMemory ? ':memory:' : join(dataRoot, 'paldock.db'));
   const migration = await migrate(db, inMemory ? { now } : { backupDir: join(dataRoot, 'backups'), now }).catch((error: unknown) => {
     db.close();

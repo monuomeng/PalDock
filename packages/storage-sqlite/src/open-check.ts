@@ -1,7 +1,7 @@
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { accessSync, constants, existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { PERSONAL_DATA_DIR, USED_DATA_DIRS } from '@paldock/contracts';
+import { DB_FILES, PERSONAL_DATA_DIR, USED_DATA_DIRS } from '@paldock/contracts';
 
 // SQLite 主错误码：https://www.sqlite.org/rescode.html
 const SQLITE_CORRUPT = 11;
@@ -55,6 +55,29 @@ export class DataMissingError extends Error {
       `${dataRoot} 里以前有 PalDock 的数据，现在数据库${MISSING_TEXT[found]}。没有新建空的，免得盖住原来的。`,
       { cause: new Error(`evidence: ${evidence}`) },
     );
+  }
+}
+
+/** 数据库文件不许写（从光盘、网盘拷回来的常带只读属性）。 */
+export class DataReadOnlyError extends Error {
+  override readonly name = 'DataReadOnlyError';
+
+  constructor(path: string, cause: unknown) {
+    super(`数据库写不进去：${basename(path)} 是只读的，或者没有权限。去掉只读以后再试一次。数据库文件没有动过。文件在：${path}`, { cause });
+  }
+}
+
+/**
+ * 正式打开之前看库文件能不能写。只读的库 SQLite 打得开、第一次写才报错，这时旁边已经留下同样只读的 -wal 和 -shm
+ * （macOS、Linux 上量到的）：他把库改回能写也还是打不开。
+ */
+export function assertWritable(dataRoot: string): void {
+  for (const path of DB_FILES.map((name) => join(dataRoot, name)).filter(existsSync)) {
+    try {
+      accessSync(path, constants.W_OK);
+    } catch (error) {
+      throw new DataReadOnlyError(path, error);
+    }
   }
 }
 
