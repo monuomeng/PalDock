@@ -457,6 +457,8 @@ function askText(who: string, questions: readonly RuntimeQuestion[]): string {
   });
   return `${who}问你：\n${blocks.join('\n')}\n回复选项编号、选项文字，或直接写你的答复。`;
 }
+/** 叫停的时候执行器还没起：这一轮按取消收尾。 */
+class StoppedBeforeStart extends Error {}
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const errorText = (error: unknown) => sharedErrorText(error, 500);
 
@@ -1119,6 +1121,7 @@ export class RunSupervisor {
       }
     } catch (error) {
       if (this.stopping) return;
+      if (error instanceof StoppedBeforeStart) return this.finishCancelled(live);
       const resumed = live.lease ? !!live.lease.session.nativeThreadId : !!plan.threadId;
       // PalDock 自己的检查没过：原样显示；续做时仍标成续做失败（协调助手据此换新会话重试，和以前一样）
       const reason =
@@ -1149,6 +1152,8 @@ export class RunSupervisor {
     // 发出去之前存一份运行快照（AU-03）：发了什么就记什么
     const start = async (request: { prompt: string; resumeThreadId?: string; instructions?: string }, parts: SentParts) => {
       await this.recordLaunch(live, runtime, request, parts);
+      // 备开工说明的这一会儿里叫停了：执行器还没起，就不起了（和 launch 里建好工作目录后的那次检查是同一条）
+      if (live.cancelRequested) throw new StoppedBeforeStart();
       return runtime.start(
         {
           runId: live.run.id,
@@ -1195,7 +1200,7 @@ export class RunSupervisor {
       return await start(...turn(false));
     } catch (error) {
       // 服务在退出：不是会话续不上，不能换掉这个会话
-      if (this.stopping) throw error;
+      if (this.stopping || error instanceof StoppedBeforeStart) throw error;
       // 原生会话续不上（被删、执行器换了）：换下它，开新会话重试一次
       this.deps.log(`role session ${lease.session.id} resume failed, starting a new one: ${errorText(error)}`);
       this.publish([store.runs.addNotice(live.run.id, 'resume_failed', REASON.sessionReset(errorText(error)))]);

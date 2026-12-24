@@ -110,10 +110,15 @@ let tasks: TaskService;
 let stopper: StopService;
 let workspaceId: string;
 let main: MainSessionRecord;
+/** 设了就让备开工说明卡在查项目记忆上；查过几次。 */
+let memoryGate: Promise<void> | undefined;
+let memoryAsked = 0;
 const gitCalls: string[] = [];
 const logs: string[] = [];
 
 async function setup(options: { hostFallbackMs?: number } = {}) {
+  memoryGate = undefined;
+  memoryAsked = 0;
   root = mkdtempSync(join(tmpdir(), 'paldock-askconv-'));
   const repo = join(root, 'repo');
   outside = join(root, 'assets');
@@ -157,6 +162,7 @@ async function setup(options: { hostFallbackMs?: number } = {}) {
     // 检查点间隔调短：用来复现「回复中途停顿被拆成两条」
     limits: { outputCheckpointMs: 20 },
     askUser: (question) => coordinator.askForExecutor(question),
+    memory: () => ({ background: async () => (memoryAsked++, await memoryGate, undefined) }),
   });
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   plans = new PlanService({ store, scheduler, publish });
@@ -490,6 +496,37 @@ describe('停止任务', () => {
     expect(entries.filter((e) => e.kind === 'stop').map((e) => e.text)).toEqual(expect.arrayContaining(['叫停：执行器还在启动，不再启动它', expect.stringMatching(/^已停止这次执行/)]));
     expect(approvals()).toHaveLength(0);
   });
+
+  for (const reused of [false, true])
+    it(`助手在备开工说明、执行器还没起时叫停${reused ? '（接着用原来的角色会话）' : ''}：执行器不再起来，任务取消`, async () => {
+      await setup();
+      say('开发贪吃蛇');
+      const turn = await coordinatorTurn(1);
+      const propose = (title: string) => tools(turn).call('propose_plan', { title, goal: 'g', nodes: [{ key: 'd', role: 'developer', title, goal: '写代码' }] }) as Promise<{ planId: string; taskId: string }>;
+      if (reused) {
+        const first = await propose('先做一个');
+        await plans.confirm(first.planId, store.plans.getPlan(first.planId)!.version);
+        const work = await until(() => runtime.runs.find((r) => !isCoordinatorRun(r)), (r) => r !== undefined, '第一个任务开工');
+        work!.succeed('好了');
+        await until(() => supervisor.isActive(store.tasks.listSubtasks(first.taskId)[0]!.id), (busy) => !busy, '第一个任务做完一轮');
+      }
+      const { planId, taskId } = await propose('开发贪吃蛇');
+      turn.succeed('计划已提出');
+      let release!: () => void;
+      memoryGate = new Promise((r) => (release = r));
+      const [started, asked] = [runtime.starting, memoryAsked];
+      await plans.confirm(planId, store.plans.getPlan(planId)!.version);
+      await until(() => memoryAsked, (n) => n > asked, '在备开工说明');
+      tasks.cancelTask(taskId);
+      release();
+      await until(() => taskStatus(taskId), (st) => st === 'cancelled', '任务取消');
+      const run = store.runs.latestRun(store.tasks.listSubtasks(taskId)[0]!.id)!;
+      expect(await until(() => store.runs.getRun(run.id)!, (r) => r.exitState === 'exited', '核实退出')).toMatchObject({ status: 'cancelled', endCode: 'stopped' });
+      expect(runtime.starting).toBe(started);
+      // 不当成原来的会话续不上：不换新会话，也不留「续做失败」
+      expect(store.db.all('SELECT id FROM role_sessions WHERE role = ?', 'developer')).toHaveLength(1);
+      expect(logs.filter((l) => l.includes('resume failed'))).toEqual([]);
+    });
 
   it('对话里有两个在跑的任务：只问一句结束哪个，回编号后结束那一个', async () => {
     await setup();
