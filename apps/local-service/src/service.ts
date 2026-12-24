@@ -8,6 +8,7 @@ import { RestoreGuard } from './restore-guard.js';
 import {
   ClientFrame,
   CodedError,
+  EVAL_ALL,
   CommandArgs,
   EphemeralEvent,
   EXTERNAL_ENDPOINT_FILE,
@@ -55,7 +56,7 @@ export interface ServiceOptions {
   token: string;
   /** 评估中的协调助手改动（research-task-analysis.md 2.5），缺省关；桌面主进程只在开发构建里传 true。 */
   coordinatorEval?: boolean | undefined;
-  /** 按组开的评估开关（开发构建里的 PALDOCK_EVAL_GROUPS）；coordinatorEval 为 true 时全开，不看这个。 */
+  /** 按组开的评估开关（开发构建里的 PALDOCK_EVAL_GROUPS）；coordinatorEval 为 true 时全开（不含原型组），再加上这里列的。 */
   evalGroups?: readonly EvalGroup[] | undefined;
   log?: (message: string) => void;
   /**
@@ -230,8 +231,8 @@ export class LocalService {
 
   static async start(options: ServiceOptions): Promise<LocalService> {
     const { dataRoot, ipcPath, token, log = () => {} } = options;
-    if (options.coordinatorEval) setCoordinatorEval(true);
-    else setEvalGroups(options.evalGroups ?? []);
+    // 全开不含原型组（review_copy）：原型组要另外按名字开，和全开一起时两样都开
+    setEvalGroups([...(options.coordinatorEval ? EVAL_ALL : []), ...(options.evalGroups ?? [])]);
     if (evalGroups().size > 0) log(`coordinator eval: ${[...evalGroups()].join(',')}`);
     const lock = await acquireDataLock(dataRoot);
     if (!lock.acquired) throw new DataRootLockedError(lock.holderPid);

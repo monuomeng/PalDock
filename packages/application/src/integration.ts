@@ -9,6 +9,7 @@ import { mergeRedoPrompt } from './prompts.js';
 import type { RunPlan } from './run-supervisor.js';
 import { nodeOf, nodeTitle } from './task-graph-scheduler.js';
 import { requireSubtask, settleTask, succeedSubtask } from './transitions.js';
+import { cleanCopies } from './review-copy.js';
 import { errorText } from './util.js';
 
 export interface IntegrationDeps {
@@ -85,6 +86,11 @@ export class IntegrationService {
       }
     }
     items.push(...(await this.cleanLeftovers(repos)));
+    // 上次留下的审阅副本（review_copy；启动时没有审阅在跑）
+    const projects = store.tasks.listWorkspaces().filter((w) => w.kind !== 'personal').map((w) => w.rootPath);
+    const copies = await cleanCopies(this.deps.dataRoot, projects).catch((error) => (this.deps.log(`clean review copies failed: ${errorText(error)}`), { removed: [], failed: [] }));
+    for (const path of copies.removed) items.push({ targetId: path, outcome: '清理审阅副本', detail: path });
+    for (const { path, error } of copies.failed) items.push({ targetId: path, outcome: '审阅副本没清掉', detail: error.slice(0, 300) });
     // 重做的合并用当时记下的源提交（就是验收过的那个），不改用节点分支后来的提交
     for (const retry of retries) void this.merge(retry.subtaskId, { sha: retry.sourceSha });
     return items;

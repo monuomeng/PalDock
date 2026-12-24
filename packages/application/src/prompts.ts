@@ -81,20 +81,23 @@ export interface ReviewSubject {
  * 结论只能经 submit_review 交，说「通过」不算。
  */
 export function reviewPrompt(node: { title: string; goal: string; paths: readonly string[] }, subject: ReviewSubject, basis: string, groups: EvalGroupsInput = evalGroups()): string {
+  // 审阅在一次性副本里（review_copy，评估开关后面）：说法换成副本里的，E6 那句核对写法不再拼（副本里的命令按自己目录里的规则走）
+  const inCopy = evalGroupOn(groups, 'review_copy');
   const parts = [
     `请审阅子任务「${node.title}」的交付。子任务的目标（执行说明）：\n${node.goal}`,
     basis,
     subject.commitSha
       ? `被审的提交：${subject.commitSha}（基线 ${subject.baseCommit}），用 git diff ${subject.baseCommit} ${subject.commitSha} 查看改动。`
-      : '这个子任务直接在项目目录里改，改动还没提交：用 git status 和 git diff 查看工作区里的改动（开始前就有的改动不算这次的交付）。',
+      : inCopy
+        ? REVIEW_COPY_CURRENT
+        : '这个子任务直接在项目目录里改，改动还没提交：用 git status 和 git diff 查看工作区里的改动（开始前就有的改动不算这次的交付）。',
   ];
   if (subject.diffStat) parts.push(`改动统计：\n${subject.diffStat}`);
   if (node.paths.length > 0) parts.push(`相关路径：\n${node.paths.map((p) => `- ${p}`).join('\n')}`);
   if (subject.handoff) parts.push(`开发助手的交接：\n${subject.handoff.slice(0, 4000)}`);
   parts.push(
     [
-      '你是只读的审阅助手：不要修改、提交或删除任何文件。',
-      ...(evalGroupOn(groups, 'readonly_judge') ? [EVAL_READONLY_CHECK_RULE] : []),
+      ...(inCopy ? REVIEW_COPY_RULES : ['你是只读的审阅助手：不要修改、提交或删除任何文件。', ...(evalGroupOn(groups, 'readonly_judge') ? [EVAL_READONLY_CHECK_RULE] : [])]),
       '看完后必须调用 PalDock 的 submit_review 工具交结论：对照「验收依据」里用户的原话，做到了就 accept；否则 rework，并写清楚要改什么。',
       'requirementMet 必填：对照用户的原话做到了填 true，没做到填 false；reason 逐条写原话里的要求做到了什么、没做到什么。',
       '目标没有达成时不能 accept，哪怕交接把失败原因写得很准确（例如进程没起来、命令报错、缺文件）——如实报告失败不等于完成。重做也解决不了的（缺文件、要权限、要改配置、要用户取舍）用 blocked，写清楚卡在哪、用户可以怎么选。',
@@ -103,6 +106,14 @@ export function reviewPrompt(node: { title: string; goal: string; paths: readonl
   );
   return parts.join('\n\n');
 }
+
+/** 当前工作区方式的审阅在副本里时怎么看改动：副本的 HEAD 是开工时的状态，工作区是交付时的状态（review_copy）。 */
+export const REVIEW_COPY_CURRENT = '这个子任务直接在项目目录里改，改动还没提交。你在这次交付的一份副本里：副本的 HEAD 是开工时的状态，用 git diff 和 git status 查看的就是这次交付的改动。';
+/** 审阅在副本里时代替「你是只读的审阅助手」那句（review_copy，监督线程 2026-12-16 定）。 */
+export const REVIEW_COPY_RULES = [
+  '你在这次交付的一份副本里审阅：可以运行测试和核对命令，需要构建就在副本里构建；审阅结束后副本整个丢掉，不会进交付。',
+  '不要改已跟踪的文件，要临时文件就用命令在副本里建；改文件的工具会被拒绝。副本里的 git 只能用来查看（status、diff、log、show 这类），别的 git 命令（含读 git 配置、fetch）都会被拒绝。改了已跟踪的文件时，你的通过结论不会自动采纳，交给用户看。',
+];
 
 /** 审阅助手退回：回到开发助手同一个会话、同一个 worktree，按审阅意见接着改。 */
 export function reviewReworkPrompt(goal: string, reason: string): string {

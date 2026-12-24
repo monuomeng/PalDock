@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 设备核对清单（额度估算第 3 组，docs/phases/admin-ux/device-checks.md）：一条命令跑完，或用 --only 只跑几段。
 //
-//   node scripts/ux/device-checks.mjs --fake [--only S1,9] [--out 目录] [--keep]
+//   node scripts/ux/device-checks.mjs --fake [--only S1,9] [--out 目录] [--keep] [--groups 组,组]
 //     云端：两个模拟执行器，只验流程，不花额度
 //   node scripts/ux/device-checks.mjs --real [--only …] [--claude-model 模型] [--codex-model 模型]
 //     设备上：会花真实额度，Willem 在对话里打字同意后才跑
@@ -25,8 +25,9 @@ import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-pr
 import { CodexAdapter, commandEnv as codexEnv, JsonRpcStdioClient, resolveCodexCommand } from '../../packages/runtime-codex/dist/index.js';
 import { harness, leftAfterStop, processTree, removeTemp, request, root, sleep, stopApp, waitFor } from './harness.mjs';
 import { claudeSteerFacts, DEFAULT_LIMITS, deleteEvidence, digest, gate, hasAbsolutePath, inputOf, namesOf, outcome, PROMPTS, readTee, schedule, sessionLastStep, verdict } from './device-checks-plan.mjs';
-import { asksForRate, commandOfDetail, deniablePlace, lastStepOf, placeOfApproval, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, sessionIdsOf, toolNamesOf } from './d-eval-plan.mjs';
+import { applyEnv, asksForRate, commandOfDetail, evalSwitchOf, deniablePlace, lastStepOf, placeOfApproval, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, toolNamesOf, sessionIdsOf } from './d-eval-plan.mjs';
 import { ordersCsv } from './d-eval-au10.mjs';
+import { EVAL_GROUPS } from '../../packages/contracts/dist/index.js';
 import { outsideReason } from '../../packages/domain/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
 
@@ -43,6 +44,12 @@ const only = opt('--only')?.split(',') ?? null;
 const models = { codex: opt('--codex-model', undefined), claude: opt('--claude-model', undefined) };
 const limits = { maxMinutes: Number(opt('--max-minutes', DEFAULT_LIMITS.maxMinutes)), segmentMinutes: Number(opt('--segment-minutes', DEFAULT_LIMITS.segmentMinutes)), maxInput: Number(opt('--max-input', DEFAULT_LIMITS.maxInput)) };
 const keep = argv.includes('--keep');
+// --groups a,b：要开评估开关的那几段只开这几组（不给就全开，和原来一样）；报告里记 evalGroups
+const evalSwitch = evalSwitchOf(opt('--groups', null), process.env.PALDOCK_EVAL_GROUPS, EVAL_GROUPS);
+if (evalSwitch.error) {
+  console.error(evalSwitch.error);
+  process.exit(4);
+}
 const work = mkdtempSync(join(tmpdir(), 'pd-devcheck-'));
 const tee = join(root, 'scripts', 'ux', 'device-tee.mjs');
 const mockClaude = join(root, 'packages', 'runtime-claude', 'mock', 'mock-claude.mjs');
@@ -53,7 +60,7 @@ const codexHome = fake ? join(work, 'mock-codex') : (process.env.CODEX_HOME ?? j
 const mock = (tag) => (fake ? ` ${tag}` : '');
 mkdirSync(out, { recursive: true });
 
-const report = { startedAt: new Date().toISOString(), mode: fake ? 'fake' : 'real', platform: process.platform, limits, segments: [], stopped: null, startFailed: null, sessions: { claude: [], codex: [] } };
+const report = { startedAt: new Date().toISOString(), mode: fake ? 'fake' : 'real', platform: process.platform, evalGroups: evalSwitch.groups, limits, segments: [], stopped: null, startFailed: null, sessions: { claude: [], codex: [] } };
 const reportFile = join(out, 'device-checks.json');
 const writeReport = (partial) => writeFileSync(reportFile, JSON.stringify({ ...report, partial }, null, 2));
 
@@ -271,7 +278,8 @@ async function toolMapping(executor, dir, deadline) {
 
 /** 起一个隐藏的开发版：临时数据、临时 userData；eval 为真时打开评估开关（只在开发构建里认）。返回 IPC 调用和收尾。 */
 async function openApp(dir, { eval: evalOn }) {
-  const h = harness({ prefix: 'pd-devcheck-app-', dataRoot: join(dir, 'data'), env: { PALDOCK_TEST_HIDDEN: '1', ...(evalOn ? { PALDOCK_COORDINATOR_EVAL: '1' } : {}) } });
+  const h = harness({ prefix: 'pd-devcheck-app-', dataRoot: join(dir, 'data'), env: { PALDOCK_TEST_HIDDEN: '1' } });
+  if (evalOn) applyEnv(h.env, evalSwitch.env);
   h.env.PALDOCK_TEST_SURFACE_LOG = join(dir, 'surfaces.log');
   if (real) for (const key of ['PALDOCK_CODEX_PATH', 'PALDOCK_CLAUDE_PATH', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR']) delete h.env[key];
   else Object.assign(h.env, { CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: claudeDir });

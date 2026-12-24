@@ -421,15 +421,23 @@ export const isMcpTool = (name: string): name is McpToolName => Object.hasOwn(MC
 /**
  * 评估开关按组分（2026-12-16 监督线程定，拆分方案 eval-switch-split/split-plan-2026-12-16.md）：
  * self_research 协调助手自己查、user_action「需要你做」卡片、group_reply 助手在群里答复、team_finish 成员缺东西和收尾、
- * requirement_change 群里改要求（AU-10）、readonly_judge 只读核对交协调助手判（一次性副本做成后可能整组撤掉）、revert 撤回助手的改动。
+ * requirement_change 群里改要求（AU-10）、readonly_judge 只读核对交协调助手判（一次性副本做成后可能整组撤掉）、revert 撤回助手的改动、
+ * review_copy 计划节点的审阅那一轮放进一次性副本（第二段原型，监督线程 2026-12-16 定；开着时 readonly_judge 不再管审阅轮，只管调研）。
  */
-export const EVAL_GROUPS = ['self_research', 'user_action', 'group_reply', 'team_finish', 'requirement_change', 'readonly_judge', 'revert'] as const;
+export const EVAL_GROUPS = ['self_research', 'user_action', 'group_reply', 'team_finish', 'requirement_change', 'readonly_judge', 'revert', 'review_copy'] as const;
 export type EvalGroup = (typeof EVAL_GROUPS)[number];
-/** 开着的组；true = 全开、false = 全关（测试和老的调用方便）。 */
+/**
+ * 原型组：「全开」（PALDOCK_COORDINATOR_EVAL=1、true）不含它们，只能按名字开（PALDOCK_EVAL_GROUPS）。
+ * 评估开关那一套（前七组）的评估和钉住测试不受原型影响。
+ */
+export const PROTOTYPE_GROUPS: ReadonlySet<EvalGroup> = new Set<EvalGroup>(['review_copy']);
+/** 「全开」开的组：除了原型组的全部。 */
+export const EVAL_ALL: readonly EvalGroup[] = EVAL_GROUPS.filter((g) => !PROTOTYPE_GROUPS.has(g));
+/** 开着的组；true = 全开（不含原型组）、false = 全关（测试和老的调用方便）。 */
 export type EvalGroupsInput = ReadonlySet<EvalGroup> | boolean;
 
-/** 这一组在 groups 里开着吗（true / false = 全开 / 全关）。 */
-export const evalGroupOn = (groups: EvalGroupsInput, group: EvalGroup): boolean => (typeof groups === 'boolean' ? groups : groups.has(group));
+/** 这一组在 groups 里开着吗（true / false = 全开 / 全关；全开不含原型组）。 */
+export const evalGroupOn = (groups: EvalGroupsInput, group: EvalGroup): boolean => (typeof groups === 'boolean' ? groups && !PROTOTYPE_GROUPS.has(group) : groups.has(group));
 
 /**
  * 还在评估的工具（research-task-analysis.md 2.5）和它跟的组：工具说明也算提示词，跟着组开关。

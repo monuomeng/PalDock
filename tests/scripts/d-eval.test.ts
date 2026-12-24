@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { asksForRate, autoApprovable, CASES, deskDecisionOf, claudeProjectDir, sessionIdsOf, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate, stoppedByOf, scrubber, toolCallsOf, toolResultsOf, linesOfRun, PROGRESS_ONLY_LINE, denialOf, DENY_LIMIT, toolOfApproval } from '../../scripts/ux/d-eval-plan.mjs';
+import { asksForRate, autoApprovable, CASES, deskDecisionOf, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, reviewPlaceOf, evalSwitchOf, applyEnv, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate, stoppedByOf, scrubber, toolCallsOf, toolResultsOf, linesOfRun, PROGRESS_ONLY_LINE, denialOf, DENY_LIMIT, toolOfApproval, sessionIdsOf } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -149,6 +149,31 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
       work: [{ submitted: false, goalMet: null, outOfScope: false, nudged: true }],
     });
     expect(JSON.stringify(stepsOf(nodes, facts))).not.toContain('没有明确说');
+  });
+
+  it('--groups：不给就全开（外面环境里按名字开的组照记）；给了只开这几组、不用继承的两个变量；认不出的名字报错', async () => {
+    const { EVAL_GROUPS } = await import('@paldock/contracts');
+    const known = [...EVAL_GROUPS];
+    expect(evalSwitchOf(null, undefined, known)).toEqual({ env: { PALDOCK_COORDINATOR_EVAL: '1' }, groups: { all: true, named: [] } });
+    expect(evalSwitchOf(null, 'review_copy, nope', known).groups).toEqual({ all: true, named: ['review_copy'] });
+    const some = evalSwitchOf('review_copy,readonly_judge,review_copy', 'revert', known);
+    expect(some).toEqual({ env: { PALDOCK_COORDINATOR_EVAL: undefined, PALDOCK_EVAL_GROUPS: 'review_copy,readonly_judge' }, groups: { all: false, named: ['review_copy', 'readonly_judge'] } });
+    expect(applyEnv({ PALDOCK_COORDINATOR_EVAL: '1', PALDOCK_EVAL_GROUPS: 'revert', KEEP: 'x' }, some.env!)).toEqual({ PALDOCK_EVAL_GROUPS: 'review_copy,readonly_judge', KEEP: 'x' });
+    expect(evalSwitchOf('review_copy,nope', undefined, known).error).toContain('认不出：nope');
+    expect(evalSwitchOf('', undefined, known).error).toContain('--groups 只能是');
+  });
+
+  it('审阅 Run 在哪儿审的：工作目录在数据目录的 copies 下面记 copy，别处 elsewhere，没记下 null；给了才带 review', () => {
+    const data = resolve('/x/data');
+    expect(reviewPlaceOf(join(data, 'copies', 'run_1'), data)).toBe('copy');
+    expect(reviewPlaceOf(join(data, 'copies'), data)).toBe('elsewhere');
+    expect(reviewPlaceOf(join(data, 'copies-old', 'run_1'), data)).toBe('elsewhere');
+    expect(reviewPlaceOf(join(data, 'worktrees', 'k-dev'), data)).toBe('elsewhere');
+    expect(reviewPlaceOf(null, data)).toBeNull();
+    const run = (id: string, purpose: string) => ({ run: { id, purpose, status: 'succeeded' }, reviews: [] });
+    const nodes = [{ node: { role: 'developer' }, subtask: { status: 'succeeded', reworkCount: 1 }, runs: [run('w1', 'work'), run('v1', 'review'), run('w2', 'work'), run('v2', 'review')] }];
+    expect(stepsOf(nodes)[0]).not.toHaveProperty('review');
+    expect(stepsOf(nodes, null, null, (id: string) => ({ place: id === 'v1' ? 'copy' : 'elsewhere' }))[0]!.review).toEqual([{ place: 'copy' }, { place: 'elsewhere' }]);
   });
 
   it('协调助手唤醒的种类按去重键和摘要开头认', () => {

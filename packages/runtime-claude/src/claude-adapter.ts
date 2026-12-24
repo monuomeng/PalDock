@@ -182,7 +182,7 @@ class ClaudeRun implements RuntimeRun {
   private nextControlId = 0;
   private init: { resolve: () => void; reject: (error: Error) => void } | undefined;
   /** 执行器请求 ID → 回复函数。 */
-  private readonly approvals = new Map<string, (decision: RuntimeApprovalDecision) => void>();
+  private readonly approvals = new Map<string, (decision: RuntimeApprovalDecision, message?: string) => void>();
   /** 审批过的工具调用 ID → 审批请求 ID：之后的工具结果据此回报（AU-06）。 */
   private readonly toolUses = new Map<string, string>();
   /** 已开始、还没结果的工具调用 → 类别（4.7 第 2 条）。 */
@@ -262,11 +262,11 @@ class ClaudeRun implements RuntimeRun {
     if (!(await this.waitForCompletion(this.options.interruptWaitMs))) await this.forceStop();
   }
 
-  respondApproval(nativeRequestId: string, decision: RuntimeApprovalDecision): void {
+  respondApproval(nativeRequestId: string, decision: RuntimeApprovalDecision, message?: string): void {
     const reply = this.approvals.get(nativeRequestId);
     if (!reply) return;
     this.approvals.delete(nativeRequestId);
-    reply(decision);
+    reply(decision, message);
   }
 
   answerQuestion(nativeRequestId: string, answer: string | null): void {
@@ -443,8 +443,8 @@ class ClaudeRun implements RuntimeRun {
     }
     const approval = toApprovalRequest(request.tool_name ?? 'unknown', input, requestId, this.cwd);
     if (request.tool_use_id) this.toolUses.set(request.tool_use_id, requestId);
-    this.approvals.set(requestId, (decision) =>
-      this.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response: permissionResponse(decision, input) } }),
+    this.approvals.set(requestId, (decision, message) =>
+      this.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response: permissionResponse(decision, input, message) } }),
     );
     this.emit({ type: 'approval_request', request: approval });
   }

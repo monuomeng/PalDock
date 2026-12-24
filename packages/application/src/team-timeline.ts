@@ -29,12 +29,19 @@ const DISPATCHED_BY: Record<DispatchRecord['origin'], string> = { coordinator: C
 /** 宿主拦下的请求（approval.auto 的 deny 结果）：逐条列出，说明为什么拦。 */
 const DENY_TEXT: Record<string, string> = {
   'deny:git_write': '拦下改仓库状态的 git 命令（提交、推送、合并要你在对话里指挥）',
+  // 审阅副本里（review_copy）：只放查看用的 git
+  'deny:copy_git': '副本里只放查看用的 git，别的拦下了',
   'deny:readonly': '拦下写文件：这个角色只读',
   // 2026-12-02 第 2 组实测：被拒的那一步团队动态里看不到，只看到「没有文件改动」的交付
   'deny:protected_path': '拒绝了：要动同仓库的主工作区、其他工作目录或 git 管理数据，只能经你确认后由 PalDock 处理',
 };
 /** 只读角色前后对比的审计（action readonly.changed，决定 83）的结果：`notice:readonly_changed:变了几个文件`；团队动态按它显示提醒。 */
 export const READONLY_CHANGED = 'notice:readonly_changed';
+/**
+ * 审阅副本里改了东西的审计（action review_copy.changed，review_copy，评估开关后面）的结果：
+ * `notice:review_copy_changed:tracked:N:added:M`（比不出来时 tracked:unknown）；target 里列文件名。闸门按 tracked 判，团队动态按它显示。
+ */
+export const REVIEW_COPY_CHANGED_RESULT = 'notice:review_copy_changed';
 /** 日常放行：宿主按授权直接放行的改项目文件、跑命令和测试、读项目文件，只计数（旧数据里可能带 :high_only 这类审批严格度后缀，0.4.0 起不再写）；联网、装依赖等其余放行逐条列。 */
 const ROUTINE = /^allow:(?:write_in_worktree|run_command_in_worktree|run_tests|read|read_own_output|grant:(?:read|write|run_commands))(?::[a-z_]+)?$/;
 
@@ -148,7 +155,8 @@ function hostEntries(audit: readonly AuditEntry[], worker: string, runId: string
   if (routine.length > 0) out.push({ at: routine[0]!.at, kind: 'auto', from: HOST, to: worker, text: `按授权直接放行 ${routine.length} 次（改项目文件、运行构建和测试），没有问你`, ref: runId });
   for (const e of audit) {
     // 只读角色这一轮前后工作区变了（决定 83 的兜底，评估开关后面）：只提醒，不算失败
-    if (e.result.startsWith(READONLY_CHANGED)) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${worker}只读，但这一轮开始到结束之间工作区里有文件变了（可能是同时在跑的其他步骤改的；只是提醒，不算失败）：${e.target ?? ''}`, ref: runId });
+    if (e.result.startsWith(REVIEW_COPY_CHANGED_RESULT)) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${worker}在副本里审阅，副本里有文件被改了（副本已丢掉，不进交付）：${e.target ?? ''}`, ref: runId });
+    else if (e.result.startsWith(READONLY_CHANGED)) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${worker}只读，但这一轮开始到结束之间工作区里有文件变了（可能是同时在跑的其他步骤改的；只是提醒，不算失败）：${e.target ?? ''}`, ref: runId });
     else if (e.result.endsWith(':exception')) out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `${worker}申请${e.target ?? ''}；产物和范围与上次批准一致，由 PalDock 放行`, ref: runId });
     else if (e.result === 'allow:grant:inventory_worktrees') out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `只读盘点已登记的工作目录，直接放行：${e.target ?? ''}`, ref: runId });
     else if (e.result === 'allow:coordinator_readonly') out.push({ at: e.at, kind: 'auto', from: HOST, to: worker, text: `只读查看项目，直接放行：${e.target ?? ''}`, ref: runId });

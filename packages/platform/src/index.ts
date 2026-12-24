@@ -16,3 +16,4 @@ export * from './memory-host.js';
 export * from './durable-file.js';
 export * from './time-zone.js';
 export * from './awake.js';
+export * from './link-tree.js';

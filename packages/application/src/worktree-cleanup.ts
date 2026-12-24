@@ -18,6 +18,7 @@ import { taskMachine } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
 import { git, gitInput, withWorktreeLock } from './git.js';
 import type { OldRuns } from './old-runs.js';
+import { copiesDir } from './review-copy.js';
 import { errorText } from './util.js';
 
 /**
@@ -771,6 +772,9 @@ export class WorktreeCleanupService {
       if (task.integrationWorktree) keep.set(task.integrationWorktree, `还没结束的任务「${task.title}」的集成工作目录`);
       for (const s of store.tasks.listSubtasks(task.id)) if (s.worktreePath) keep.set(s.worktreePath, `还没结束的任务「${task.title}」正在用`);
     }
+    // 审阅副本（review_copy）：审阅那一轮结束时 PalDock 自己删，启动时清残留，不交给清理卡片
+    const copies = copiesDir(this.deps.dataRoot);
+    for (const name of existsSync(copies) ? readdirSync(copies) : []) keep.set(join(copies, name), '审阅副本：这一轮审阅结束后 PalDock 自己删');
     // 有 PalDock 托管的进程在里面跑的（AU-14）：任务结束了也不清
     for (const p of store.processes.activeOfWorkspace(workspaceId)) {
       const dir = store.tasks.getSubtask(p.subtaskId)?.worktreePath;

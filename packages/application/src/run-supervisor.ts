@@ -16,6 +16,7 @@ import type {
   NewRunResult,
   PersistentEvent,
   RunRecord,
+  RunSnapshotRecord,
   DispatchKind,
   DispatchRecord,
   DispatchOrigin,
@@ -123,7 +124,7 @@ import { CORRECTION_PROMPT, continuedPrompt, HOSTED_HINT, roleTurnPrompt, workBr
 import { instructionsFor } from './role-prompts.js';
 import { RoleSessionPool, type RoleSessionLease } from './role-sessions.js';
 import { nodeOf } from './task-graph-scheduler.js';
-import { READONLY_CHANGED } from './team-timeline.js';
+import { READONLY_CHANGED, REVIEW_COPY_CHANGED_RESULT } from './team-timeline.js';
 import { coordinatorMember, memberOfDispatch } from './members.js';
 import { moveSubtask, settleTask } from './transitions.js';
 import { errorText as sharedErrorText, waitAtMost } from './util.js';
@@ -134,6 +135,8 @@ import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
 import { evalOn } from './coordinator-eval.js';
+import { commandLine } from './hosted-processes.js';
+import { copyChanges, copyGitDenied, createReviewCopy, removeReviewCopy, REVIEW_COPY_CHANGED, REVIEW_COPY_EDIT_DENIED, REVIEW_COPY_GIT_DENIED, type ReviewCopy } from './review-copy.js';
 import { coordinatorReadOnly } from './coordinator-readonly.js';
 
 /**
@@ -339,7 +342,7 @@ interface LiveRun {
   worktree: string | undefined;
   handle: RuntimeRun | undefined;
   /** 拿到 handle 之前就要回复的审批（事件可能先于 start() 的返回值送达），拿到后补发。 */
-  pendingReplies: [string, RuntimeApprovalDecision][];
+  pendingReplies: [string, RuntimeApprovalDecision, string | undefined][];
   /** approvalId → 执行器请求 ID；回复时原样带回。 */
   approvals: Map<string, string>;
   output: string;
@@ -376,6 +379,12 @@ interface LiveRun {
   snapshot: { startTree: string; branch: string | null; head: string; ended: boolean; index: string } | undefined;
   /** 只读角色这一轮开始时工作区的快照（决定 83 的兜底对比，评估开关后面；没有 snapshot 的工作树方式才拍，见 watchReadonly）。 */
   readonlyBaseline?: string | undefined;
+  /** 这一轮审阅在一次性副本里（review_copy，评估开关后面）：track 时定；副本建不出来、退回原来的目录时清掉。 */
+  inCopy?: boolean;
+  /** 建好的审阅副本；结束时比出改动、删掉。 */
+  copy?: ReviewCopy | undefined;
+  /** 审阅副本的改动已经比过（finishSucceeded 只比一次）。 */
+  copyChecked?: boolean;
   /** 分支保护：开始时 HEAD 的内容（`ref: refs/heads/x`）、git 目录、停止监视的函数；检测到切换后为真。 */
   guard: { headRef: string; gitDir: string; stop: () => void; tripped: boolean } | undefined;
   /** 审批合并展示：这次 Run 当前这一组的编号和开始时间。 */
@@ -416,6 +425,12 @@ const READONLY_COMMAND_PURPOSE = (who: string) => `${who}只读，这条命令�
 
 /** 提醒里最多列几个文件名。 */
 const READONLY_CHANGED_SHOWN = 20;
+
+/** review_copy.changed 的 target：两类分开列文件名，每类最多 READONLY_CHANGED_SHOWN 个。 */
+function reviewCopyTarget(changes: { tracked: readonly string[]; added: readonly string[] }): string {
+  const list = (files: readonly string[]) => (files.length > READONLY_CHANGED_SHOWN ? `${files.slice(0, READONLY_CHANGED_SHOWN).join('、')} 等 ${files.length} 个` : files.join('、'));
+  return [changes.tracked.length > 0 ? `改了或删了已跟踪的文件：${list(changes.tracked)}` : '', changes.added.length > 0 ? `新建：${list(changes.added)}` : ''].filter(Boolean).join('；');
+}
 
 /** 算产物哈希时最多读这么大（更大的按没有哈希处理，指纹只看路径）。 */
 const MAX_HASH_BYTES = 256 * 1024 * 1024;
@@ -635,6 +650,8 @@ export class RunSupervisor {
     const task = subtask && store.tasks.getTask(subtask.taskId);
     // 开工会、答复轮、「交给助手看看」那一轮只读，不占项目目录：不等别的写入，项目暂停写入时也照样开
     if (!subtask || !task || plan.kickoff || plan.reply || plan.readOnly) return undefined;
+    // 审阅在副本里不碰项目目录，不占
+    if (this.reviewsInCopy(task, subtask, plan)) return undefined;
     return this.occupiesProject(task, subtask, plan.review?.role ?? subtask.role, this.modeOf(task, plan)) ? task.workspaceId : undefined;
   }
 
@@ -646,6 +663,14 @@ export class RunSupervisor {
     if (task.kind === 'conversation') return mode === 'review' || this.policyOf(task, subtask, role, mode).isolation === 'direct';
     if (!subtask.planId) return false;
     return worksInProject(this.deps.store, task, role) || this.policyOf(task, subtask, role, mode).isolation === 'direct';
+  }
+
+  /**
+   * 这一轮审阅放进一次性副本吗（review_copy，评估开关后面，监督线程 2026-12-16 定）：只换计划节点的审阅那一轮；
+   * 开工会、答复轮、单人模式改完后的审阅、个人空间不换。
+   */
+  private reviewsInCopy(task: TaskRecord, subtask: SubtaskRecord, plan: { review?: unknown; kickoff?: boolean; reply?: boolean }): boolean {
+    return evalOn('review_copy') && !!plan.review && !plan.kickoff && !plan.reply && task.kind !== 'conversation' && !!subtask.planId && !isPersonalSpace(this.deps.store, task.workspaceId);
   }
 
   /** 计划节点上指定的执行器：干活、开工会、答复轮按它（用的都是干活的那个会话），审阅不按。 */
@@ -942,15 +967,15 @@ export class RunSupervisor {
     this.reply(live, nativeId, decision);
   }
 
-  private reply(live: LiveRun, nativeId: string, decision: RuntimeApprovalDecision): void {
+  private reply(live: LiveRun, nativeId: string, decision: RuntimeApprovalDecision, message?: string): void {
     // 批准的写文件请求：内容记成写入证据
     const writes = live.writeRequests.get(nativeId);
     live.writeRequests.delete(nativeId);
     if (writes && decision === 'allow_once') this.recordWrites(live, writes);
     // 没批的命令不会跑：Claude 先报工具调用开始、再来要权限，拒绝后不一定报结束，不能一直算「有命令在跑」（4.7 第 2 条）
     if (decision !== 'allow_once') live.command = undefined;
-    if (live.handle) live.handle.respondApproval(nativeId, decision);
-    else live.pendingReplies.push([nativeId, decision]);
+    if (live.handle) live.handle.respondApproval(nativeId, decision, message);
+    else live.pendingReplies.push([nativeId, decision, message]);
   }
 
   /** 助手的写入证据（路径统一成相对项目目录、`/` 分隔；项目目录外的不记）。 */
@@ -1133,7 +1158,7 @@ export class RunSupervisor {
       if (resumed) this.publish([store.runs.addNotice(live.run.id, 'resume_failed', reason)]);
       return this.finishFailed(live, reason, error instanceof ReasonError ? 'not_ready' : `${resumed ? 'resume' : 'start'}_${errorKindOf(error)}`);
     }
-    for (const [nativeId, decision] of live.pendingReplies.splice(0)) live.handle.respondApproval(nativeId, decision);
+    for (const [nativeId, decision, message] of live.pendingReplies.splice(0)) live.handle.respondApproval(nativeId, decision, message);
     if (this.stopping) return live.handle.dispose();
     // 启动期间这次 Run 已经收尾（例如叫停后启动失败之外的收尾路径）：起来的执行器直接结束，不留孤儿进程
     if (this.live.get(live.subtask.id) !== live) return live.handle.dispose();
@@ -1163,7 +1188,8 @@ export class RunSupervisor {
           ...(mcpServer ? { mcpServer } : {}),
           ...(live.run.model ? { model: live.run.model } : {}),
           ...(request.instructions ? { instructions: request.instructions } : {}),
-          ...(live.policy.isolation === 'readonly' ? { readOnly: true } : {}),
+          // 审阅在副本里（review_copy）：Codex 用 workspace-write 沙箱、cwd 是副本（副本外的写由沙箱挡住，越过沙箱的照旧来问）
+          ...(live.policy.isolation === 'readonly' && !live.inCopy ? { readOnly: true } : {}),
           // 评估开关开着时协调助手那一轮不给 PowerShell：宿主的只读判断只认得 Bash 那种写法（监督线程 2026-12-09 定）；
           // Codex 不起自己的子代理（multi_agent）：子代理不走 PalDock 的派工，审批和沙箱都没验证过（重跑 B 第二段之后定）
           ...(this.coordinatorReadOnlyRound(live) ? { disallowedTools: ['PowerShell'], disabledFeatures: ['multi_agent'] } : {}),
@@ -1356,7 +1382,8 @@ export class RunSupervisor {
     // 开工会、答复轮：只读由宿主定（执行器按只读起），不按角色的隔离方式，也不占项目目录
     const side = live.kickoff || live.reply;
     live.policy = side ? { ...this.policyOf(task, subtask, role, live.mode), isolation: 'readonly' } : this.policyOf(task, subtask, role, live.mode);
-    live.inProject = !side && this.occupiesProject(task, subtask, role, live.mode);
+    live.inCopy = live.mode === 'review' && this.reviewsInCopy(task, subtask, { review: true, kickoff: live.kickoff, reply: live.reply });
+    live.inProject = !side && !live.inCopy && this.occupiesProject(task, subtask, role, live.mode);
     this.live.set(subtask.id, live);
     return live;
   }
@@ -1372,6 +1399,11 @@ export class RunSupervisor {
     if (live.kickoff || live.reply) return live.subtask.worktreePath && existsSync(live.subtask.worktreePath) ? live.subtask.worktreePath : workspace.rootPath;
     // 个人空间（AU-16）：不是 git 仓库，工作目录就是它的文件夹，不建 worktree、不拍快照
     if (workspace.kind === 'personal') return workspace.rootPath;
+    // 审阅在一次性副本里（review_copy）：建不出来时独立 worktree 方式退回下面原来的做法，当前工作区方式不开始
+    if (live.inCopy) {
+      const copy = await this.openReviewCopy(live, workspace.rootPath, workspace.prepareCommand ?? null);
+      if (copy) return copy;
+    }
     // 在项目目录里干活（当前工作区方式的计划节点与审阅、直接写入者、单人主会话）：工作目录就是项目根目录，不建 worktree，
     // 也不把它记成 worktree（记成 worktree 会被当成 PalDock 的目录清理）；记下开始前已有的改动，交付时不算进去
     const soloWorktree = live.task.kind === 'conversation' && this.deps.store.projectSettings.get(live.task.workspaceId).soloIsolation === 'worktree';
@@ -1403,6 +1435,82 @@ export class RunSupervisor {
     const updated = this.deps.store.tasks.setWorktree(live.subtask.id, path, branch, start);
     if (updated) live.subtask = updated;
     return path;
+  }
+
+  /**
+   * 建审阅副本（review_copy，评估开关后面，设计 review-in-copy-design-2026-12-16.md）：被审的是这一步最近一次工作 Run 的交付——
+   * 独立 worktree 方式是它的提交，当前工作区方式是它开工和交付时的两份快照。依赖目录从开发助手的目录（独立 worktree 方式）
+   * 或项目目录（当前工作区方式）认链接地复制；一个都没有、项目又设了准备命令时在副本里跑准备命令（失败照样开始审阅，审阅照实写）。
+   * 建不出来：记审计 review_copy.failed；当前工作区方式抛出（这一轮不开始：没占项目目录，不能退回在项目目录里审阅），
+   * 独立 worktree 方式返回 undefined，退回在开发助手的目录里只读审阅（和开关关着时一样）。
+   */
+  private async openReviewCopy(live: LiveRun, repo: string, prepare: CheckCommand | null): Promise<string | undefined> {
+    const { store } = this.deps;
+    const current = modeOf(store, live.task) === 'current';
+    const actor = `run:${live.run.id}`;
+    try {
+      const work = store.runs.latestRun(live.subtask.id);
+      if (!work) throw new Error('这一步还没有交付过');
+      let source: { commit: string } | { head: string; startTree: string; endTree: string };
+      if (current) {
+        const end = store.git.snapshot(work.id);
+        if (!end?.endTree) throw new Error('找不到这次交付的工作区快照');
+        const base = this.firstWorkSnapshot(live.subtask.id) ?? end;
+        source = { head: base.head, startTree: base.startTree, endTree: end.endTree };
+      } else {
+        const commit = store.runs.getResult(work.id)?.commitSha;
+        if (!commit) throw new Error('找不到这次交付的提交');
+        source = { commit };
+      }
+      const own = live.subtask.worktreePath && existsSync(live.subtask.worktreePath) ? live.subtask.worktreePath : null;
+      const copy = await createReviewCopy({ repo, dataRoot: this.deps.dataRoot, runId: live.run.id, source, depsFrom: current ? repo : own });
+      live.copy = copy;
+      const deps = copy.deps.stats;
+      store.audit.append(actor, 'review_copy.created', copy.path.slice(0, 600), deps ? `deps:${copy.deps.dirs.length}:links:${deps.links}:outside:${deps.outsideKept}` : 'deps:0');
+      if (!deps && prepare) {
+        const prepared = await this.runLogged(live, prepare, copy.path, `checks/${live.run.id}.prepare.log`);
+        store.audit.append(actor, 'review_copy.prepare', commandLine(prepare).slice(0, 600), prepared.status);
+      }
+      return copy.path;
+    } catch (error) {
+      store.audit.append(actor, 'review_copy.failed', errorText(error).slice(0, 600), current ? 'not_started' : 'fallback_readonly');
+      if (live.copy) await removeReviewCopy(repo, live.copy.path).catch(() => {});
+      live.copy = undefined;
+      if (current) throw new ReasonError(`审阅副本建不出来：${errorText(error)}`);
+      live.inCopy = false;
+      return undefined;
+    }
+  }
+
+  /**
+   * 这一步第一次工作 Run 的开工快照（当前工作区方式审阅副本的基线）：退回返工后再审时，副本里 git diff 是这一步历次交付的
+   * 改动合在一起，不只是最近一次。项目目录是共用的，两轮之间别的步骤在项目目录里的改动也会落在这份差异里（已知限制，设计稿九）。
+   */
+  private firstWorkSnapshot(subtaskId: string): RunSnapshotRecord | undefined {
+    const { store } = this.deps;
+    for (const { run } of store.runs.runDetails(subtaskId, { messages: false })) {
+      const snap = run.purpose === 'work' ? store.git.snapshot(run.id) : undefined;
+      if (snap) return snap;
+    }
+    return undefined;
+  }
+
+  /**
+   * 审阅副本里改了什么（审阅那一轮正常结束、闸门判结论之前）：记一条审计 review_copy.changed，两类分开——
+   * 已跟踪的文件改了或删了（第一类，result 里 tracked:N）、新建的文件（第二类，added:M）；target 里列文件名。
+   * 第一类不为空时闸门不采纳「通过」，交给你（review-gate 按这条审计判）。比不出来（git 出错）记 tracked:unknown，同样交给你。
+   */
+  private async noteCopyChanges(live: LiveRun): Promise<void> {
+    const copy = live.copy;
+    if (!copy) return;
+    const actor = `run:${live.run.id}`;
+    try {
+      const changes = await copyChanges(copy, join(this.deps.dataRoot, 'tmp'));
+      if (changes.tracked.length === 0 && changes.added.length === 0) return;
+      this.deps.store.audit.append(actor, REVIEW_COPY_CHANGED, reviewCopyTarget(changes).slice(0, 600), `${REVIEW_COPY_CHANGED_RESULT}:tracked:${changes.tracked.length}:added:${changes.added.length}`);
+    } catch (error) {
+      this.deps.store.audit.append(actor, REVIEW_COPY_CHANGED, `比不出改动：${errorText(error)}`.slice(0, 600), `${REVIEW_COPY_CHANGED_RESULT}:tracked:unknown`);
+    }
   }
 
   /**
@@ -1538,7 +1646,7 @@ export class RunSupervisor {
 
   /** 只读角色的这一轮要不要做前后对比（决定 83，评估开关后面）：开工会那一轮什么都不让跑，不算。 */
   private readonlyWatched(live: LiveRun): boolean {
-    return evalOn('readonly_judge') && live.policy.isolation === 'readonly' && !live.kickoff;
+    return evalOn('readonly_judge') && live.policy.isolation === 'readonly' && !live.kickoff && !live.inCopy;
   }
 
   /**
@@ -1754,15 +1862,24 @@ export class RunSupervisor {
         return this.reply(live, request.nativeRequestId, 'deny');
       }
       // 当前工作区方式：提交、推送、合并由你在对话里指挥（卡片确认），助手自己运行改仓库状态的 git 命令一律拒绝
+      // 审阅副本和项目共用 .git（review_copy）：两种方式下 git 只放只读的（白名单），别的一律拒绝
       const current = modeOf(this.deps.store, live.task) === 'current';
-      if (current && request.kind === 'command' && isGitWrite(request.command ?? '')) {
+      const command = request.kind === 'command' ? (request.command ?? '') : null;
+      if (command !== null && (current || live.inCopy) && isGitWrite(command)) {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'deny:git_write');
-        this.publish([this.deps.store.runs.addNotice(live.run.id, 'git_write_denied', `拒绝了助手自己运行的 git 命令：${(request.command ?? '').slice(0, 200)}`)]);
+        this.publish([this.deps.store.runs.addNotice(live.run.id, 'git_write_denied', `拒绝了助手自己运行的 git 命令：${command.slice(0, 200)}`)]);
         return this.reply(live, request.nativeRequestId, 'deny');
+      }
+      // 副本里只放查看用的 git（白名单）：单用一个结果码，告诉执行器能用哪些（监督复审 dd796b8 B6）
+      if (command !== null && live.inCopy && copyGitDenied(command)) {
+        this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'deny:copy_git');
+        this.publish([this.deps.store.runs.addNotice(live.run.id, 'git_write_denied', `副本里拒绝了助手运行的 git 命令（只放查看用的）：${command.slice(0, 200)}`)]);
+        return this.reply(live, request.nativeRequestId, 'deny', REVIEW_COPY_GIT_DENIED);
       }
       if (live.policy.isolation === 'readonly' && request.kind === 'file_change') {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'deny:readonly');
-        return this.reply(live, request.nativeRequestId, 'deny');
+        // 审阅在副本里（review_copy）：改文件的工具照旧拒绝，告诉它临时文件用命令建
+        return this.reply(live, request.nativeRequestId, 'deny', live.inCopy ? REVIEW_COPY_EDIT_DENIED : undefined);
       }
       if (this.asksRemoteChange(live, request)) return;
       // 读 git 凭据（.git/config、.git-credentials，2026-11-30 Willem 定）：远端地址可能带令牌，一律问你，不当成盘点或项目内命令放行
@@ -1803,7 +1920,9 @@ export class RunSupervisor {
       }
       // 只读角色（调研、审阅）的 Claude 命令：宿主判定只读的、跑测试的才直接放行；别的命令可能写文件，
       // 按改文件走授权（能代批的交协调助手，否则问你；审阅没有任务授权，一律问你）（Willem 2026-12-04 09:46Z 选定）
-      const readonlyWrites = live.policy.isolation === 'readonly' && live.run.runtime === 'claude' && request.kind === 'command' && check !== 'readonly' && !runsTestsIn(request.command ?? '', own, request.cwd ?? own);
+      // 审阅在副本里（review_copy）的命令不按只读角色算：按可写角色在自己目录里的规则走（命令放行看审批严格度，项目外、装依赖、删除照旧问）
+      const readonlyWrites =
+        live.policy.isolation === 'readonly' && !live.inCopy && live.run.runtime === 'claude' && request.kind === 'command' && check !== 'readonly' && !runsTestsIn(request.command ?? '', own, request.cwd ?? own);
       const auto =
         !uncertain &&
         !readonlyWrites &&
@@ -2218,6 +2337,12 @@ export class RunSupervisor {
     if (live.snapshot && !live.snapshot.ended && live.worktree) {
       this.background(this.endSnapshot(live, live.worktree).then(() => undefined).catch((error) => this.deps.log(`end snapshot ${live.run.id} failed: ${errorText(error)}`)));
     }
+    // 审阅副本：整个删掉（先删链接再删其余）；删不掉的留给下次启动时清
+    if (live.copy) {
+      const copy = live.copy;
+      live.copy = undefined;
+      this.background(removeReviewCopy(copy.repo, copy.path).catch((error) => this.deps.log(`remove review copy ${copy.path} failed: ${errorText(error)}`)));
+    }
     if (live.readonlyBaseline && live.worktree) {
       this.background(this.readonlyDiff(live, live.worktree, live.readonlyBaseline).catch((error) => this.deps.log(`readonly diff ${live.run.id} failed: ${errorText(error)}`)));
       live.readonlyBaseline = undefined;
@@ -2429,6 +2554,13 @@ export class RunSupervisor {
   /** turn 完成：Run 成功，收集证据后子任务进入待命中（不直接成功）。证据收集期间仍占用名额、仍可取消。 */
   private async finishSucceeded(live: LiveRun, finalMessage: string | null): Promise<void> {
     if (this.live.get(live.subtask.id) !== live || live.run.status === 'succeeded') return;
+    // 审阅副本里改了什么要在 Run 记成成功之前记下：闸门在成功事件之后判结论，要看得到这条
+    if (live.copy && !live.copyChecked) {
+      live.copyChecked = true;
+      await this.noteCopyChanges(live);
+      // 比的时候可能已经被别的路径收尾了（叫停、断线核对）
+      if (this.live.get(live.subtask.id) !== live || (live.run.status as RunStatus) === 'succeeded') return;
+    }
     const { store } = this.deps;
     this.flushOutput(live);
     // 执行器在 turn 事件之前就报了完成（没收到 turn 时 Run 还在 starting）：先补进 running 再成功

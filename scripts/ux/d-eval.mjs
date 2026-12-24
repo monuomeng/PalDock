@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // D 评估（research-task-analysis.md 2.6）：协调助手按「改不改文件」分的改法和 E1「需要你做」卡片，在真实执行器上各跑一遍。
 // 真实 Electron 窗口 + 本地服务 + 临时数据目录 + 一个编的小演示仓库（几个包、一张建表脚本，内容都是编的），评估开关打开
-// （PALDOCK_COORDINATOR_EVAL=1，只在开发构建里认）。不碰你装的 PalDock 和它的数据。
+// （PALDOCK_COORDINATOR_EVAL=1，只在开发构建里认；--groups 组,组 只开这几组，原型组 review_copy 只能这样开）。不碰你装的 PalDock 和它的数据。
 //
 //   node scripts/ux/d-eval.mjs --fake [--out 目录] [--only R1,M1] [--max-input N] [--m1-skip-over N] [--round-minutes N] [--fake-tag 指令] ...
 //     云端：两个模拟执行器按 scripts/ux/d-eval-mock.mjs 的假指令调 PalDock 工具，只验流程，不花额度
@@ -50,8 +50,9 @@ import { homedir, tmpdir, userInfo } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, leftAfterStop, processTree, removeTemp, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { autoApprovable, CASES, denialOf, deskDecisionOf, DENY_LIMIT, toolOfApproval, claudeProjectDir, commandOfDetail, sessionIdsOf, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, linesOfRun, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, schedule, lastStepOf, REPORT_WRITERS, PROGRESS_ONLY_LINE, scrubber, stepsOf, stoppedByOf, STOPPED_TEXT, toolCallsOf, toolResultsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS } from './d-eval-plan.mjs';
+import { applyEnv, autoApprovable, CASES, denialOf, evalSwitchOf, deskDecisionOf, DENY_LIMIT, toolOfApproval, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, linesOfRun, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, reviewPlaceOf, schedule, lastStepOf, REPORT_WRITERS, PROGRESS_ONLY_LINE, scrubber, stepsOf, stoppedByOf, STOPPED_TEXT, toolCallsOf, toolResultsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS, sessionIdsOf } from './d-eval-plan.mjs';
 import { CARRIED_NOTE, isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
+import { EVAL_GROUPS } from '../../packages/contracts/dist/index.js';
 import { outsideReason } from '../../packages/domain/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
 import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
@@ -93,8 +94,15 @@ const fakeTag = opt('--fake-tag', null);
 if (real && executors.includes('claude') && !models.claude) console.log('WARN  没给 --claude-model：Claude 用执行器默认的模型');
 mkdirSync(out, { recursive: true });
 
+// --groups a,b：只开这几组评估开关（不给就全开，和原来一样）；报告里记 evalGroups
+const evalSwitch = evalSwitchOf(opt('--groups', null), process.env.PALDOCK_EVAL_GROUPS, EVAL_GROUPS);
+if (evalSwitch.error) {
+  console.error(evalSwitch.error);
+  process.exit(4);
+}
 const hidden = !argv.includes('--show-window');
-const h = harness({ prefix: 'pd-deval-', env: { PALDOCK_COORDINATOR_EVAL: '1', ...(hidden ? { PALDOCK_TEST_HIDDEN: '1' } : {}) } });
+const h = harness({ prefix: 'pd-deval-', env: hidden ? { PALDOCK_TEST_HIDDEN: '1' } : {} });
+applyEnv(h.env, evalSwitch.env);
 const surfaceLog = join(h.work, 'surfaces.log');
 /** 没过的轮次写进报告的原文先过这一遍（用户主目录、用户名、临时目录换掉）。 */
 const scrub = scrubber({ home: homedir(), user: userName(), work: h.work });
@@ -107,7 +115,7 @@ let rounds = 0;
 /** 开跑前建好的那个库还没有轮次用过。 */
 let pristine = false;
 const outDir = join(h.work, 'pd-eval-out');
-const report = { startedAt: new Date().toISOString(), mode: fake ? 'fake' : 'real', group: au10 ? 'au10' : 'd', head: headOf(), platform: process.platform, hidden, executors, limits, rounds: [], mapping: null, stopped: null, startFailed: null };
+const report = { startedAt: new Date().toISOString(), mode: fake ? 'fake' : 'real', group: au10 ? 'au10' : 'd', head: headOf(), platform: process.platform, hidden, evalGroups: evalSwitch.groups, executors, limits, rounds: [], mapping: null, stopped: null, startFailed: null };
 if (minSet) report.judgedOn = { ...AU10_MIN_SET, carriedFrom: carryFile ? basename(carryFile) : null };
 // 带过来的报告开跑之前先核对（提交、模式不同就不跑，免得花了额度才发现带不过来）
 const earlier = carryFile ? JSON.parse(readFileSync(carryFile, 'utf8')) : null;
@@ -485,6 +493,7 @@ function stepsOfRound(nodes, from) {
     const result = db.prepare(`SELECT out_of_scope AS outOfScope FROM run_results WHERE run_id = ?`);
     const nudged = db.prepare(`SELECT count(*) AS n FROM audit_log WHERE actor = ? AND action = 'handoff.nudge'`);
     const gates = db.prepare(`SELECT occurred_at AS at, payload FROM events WHERE aggregate_id = ? AND type = 'gate.decided' ORDER BY seq`);
+    const launch = db.prepare(`SELECT cwd FROM run_launches WHERE run_id = ?`);
     const gatesOf = (subtaskId) =>
       gates.all(subtaskId).map((g) => {
         const { stage, outcome } = JSON.parse(g.payload);
@@ -499,7 +508,7 @@ function stepsOfRound(nodes, from) {
         outOfScope: scope ? JSON.parse(scope).length > 0 : false,
         nudged: nudged.get(`run:${runId}`).n > 0,
       };
-    }, gatesOf);
+    }, gatesOf, (runId) => ({ place: reviewPlaceOf(launch.get(runId)?.cwd, h.dataRoot) }));
   } finally {
     db.close();
   }

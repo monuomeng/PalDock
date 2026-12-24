@@ -100,6 +100,7 @@ const EXPECTED: Record<EvalGroup, Record<string, { added: string[]; removed: str
   },
   readonly_judge: { briefReadonly: CHECK_RULE, review: CHECK_RULE },
   revert: { 'tools:coordinator': tool('propose_revert') },
+  review_copy: { review: { added: ['你在这次交付的一份副本里审阅：可以运行测试和核对命令，需要构建就在副本里构建', '不要改已跟踪的文件，要临时文件就用命令在副本里建'], removed: ['你是只读的审阅助手：不要修改、提交或删除任何文件。'] } },
 };
 
 /** 行首对得上就算这一行（EXPECTED 里写的是行首）。 */
@@ -122,7 +123,8 @@ describe('评估开关按组拆开', () => {
 
   it('全开（PALDOCK_COORDINATOR_EVAL=1）：说明和工具表和评估开关补丁里 prompt-pins 钉的一样；@ 的两句和拆之前开关开着时一样', () => {
     setCoordinatorEval(true);
-    expect([...evalGroups()]).toEqual([...EVAL_GROUPS]);
+    // 全开不含原型组（review_copy 只能按名字开）
+    expect([...evalGroups()]).toEqual(EVAL_GROUPS.filter((g) => g !== 'review_copy'));
     const hashes = {
       coordinator: sha(coordinatorInstructions(project)),
       direct: sha(mainInstructions(project, { mode: 'solo', soloIsolation: 'direct' })),
@@ -154,6 +156,15 @@ describe('评估开关按组拆开', () => {
       }
     });
   }
+
+  it('review_copy 和 readonly_judge 都开：审阅说明里没有核对写法那句（副本里的命令按自己目录里的规则走）；当前工作区方式看改动的说法换成副本里的', () => {
+    const both = new Set<EvalGroup>(['review_copy', 'readonly_judge']);
+    expect(reviewPrompt(node, subject, '验收依据', both)).not.toContain('核对时先读文件');
+    expect(reviewPrompt(node, subject, '验收依据', new Set(['readonly_judge']))).toContain('核对时先读文件');
+    const current = { ...subject, commitSha: null };
+    expect(reviewPrompt(node, current, '验收依据', new Set(['review_copy']))).toContain('副本的 HEAD 是开工时的状态');
+    expect(reviewPrompt(node, current, '验收依据', new Set())).toContain('开始前就有的改动不算这次的交付');
+  });
 
   it('@ 的两句：只开 requirement_change 时干活那一轮在回复里答（没有 reply_in_group 这个工具），只开 group_reply 时改要求照旧交协调助手', () => {
     expect(mentionTail('work', new Set(['requirement_change']))).toContain('在这一轮的回复里答复用户（会出现在执行记录里）；登记了改要求的按新要求接着做');

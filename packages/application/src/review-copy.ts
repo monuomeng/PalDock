@@ -1,0 +1,183 @@
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { hasConfusableChars, readOnlyCheck, shellWords } from '@paldock/domain';
+import { copyWithLinks, nodeModulesDirs, removeWithLinks, type LinkCopyStats } from '@paldock/platform';
+import { git, IDENTITY, snapshotTree, withWorktreeLock } from './git.js';
+import { SENSITIVE_GIT } from './sensitive-path.js';
+
+/**
+ * 审阅副本（第二段原型，review_copy 组，评估开关后面；设计 isolation/review-in-copy-design-2026-12-16.md，监督线程 2026-12-16 定）：
+ * 计划节点的审阅那一轮不在开发助手的目录或项目目录里跑，而在数据目录 copies/<审阅 Run 编号> 下的一次性副本里跑，跑完整个删掉。
+ * 副本是同一仓库的 detached worktree（共用 .git，所以副本里的 git 写由宿主一律拒绝）；依赖目录认链接地复制进来。
+ */
+
+/** 审阅副本改动的审计 action：run-supervisor 记，review-gate 按它判、团队动态按它显示。 */
+export const REVIEW_COPY_CHANGED = 'review_copy.changed';
+/** 审阅在副本里时拒绝改文件工具的那句话（监督线程 2026-12-16 定）。 */
+export const REVIEW_COPY_EDIT_DENIED = 'PalDock 拒绝了这次改文件：审阅不能用改文件的工具。要临时文件就用命令在副本里建。';
+
+/** 副本里这条规则拒绝时给执行器的话（监督复审 dd796b8 B6）。 */
+export const REVIEW_COPY_GIT_DENIED = 'PalDock 拒绝了这条命令：副本里的 git 只能查看（status、diff、log、show、ls-files、rev-parse、branch 列表）。命令里带 git 这个词的其他写法也会被拒，换个写法。';
+
+/**
+ * 程序名是 git 的写法（监督复审 dd796b8 B1）：git、带后缀的 git.exe / git.cmd / git.bat、git-lfs、git-receive-pack 这类 git-<名字>，还有 gitk；
+ * 前面紧挨着字母数字、. - 的不算（.gitignore、.github、simple-git、digit），后面紧跟字母数字的也不算（github）。
+ */
+const GIT_TEXT = /(?<![\w.-])gitk?(?!\w)/i;
+/** 去掉续行、转义符和引号以后的样子（B3：PowerShell 反引号、cmd 的 ^、bash 的 \ 和续行、拆开的引号拼起来的 git）。 */
+const joined = (text: string): string => text.replace(/[\\`^][ \t]*\r?\n/g, '');
+/** 去掉引号、转义、弯引号和看不见的格式字符再看（g‘i’t、gi\u200bt 都算带 git）。 */
+const unescaped = (text: string): string => joined(text).replace(/[`^"'\\\u2018-\u201f\p{Cf}]/gu, '');
+const mentionsGit = (text: string): boolean => GIT_TEXT.test(text) || GIT_TEXT.test(unescaped(text));
+/** 变量赋值那一段（B2）：bash 的 NAME=、export NAME=，PowerShell 的 $name =，cmd 的 set NAME=。带 git 的一律拒。 */
+const ASSIGNMENT = /^\s*(?:export\s+|set\s+(?:\/a\s+)?|\$)?[A-Za-z_][\w:]*\s*=/i;
+/** 只扔掉错误输出的尾巴（B5）：2>&1、2>/dev/null、2>nul、2>$null，后面是这一段的结尾。去掉再判，别的重定向照旧拒。 */
+const QUIET_TAIL = /\s+2>(?:&1|\/dev\/null|nul|\$null)(?=[ \t]*(?:$|[;&|\r\n]))/gim;
+/** 只看版本（B5）：整段恰好是 git --version 或 git version。 */
+const GIT_VERSION = /^\s*git\s+(?:--version|version)\s*$/i;
+
+/** 按不在引号里的 ; & | 和各种换行（含单独的回车、换页、行分隔符，B4）切成几段（只用来找出带 git 的那几段，判断本身仍用只读判定）。 */
+function segments(command: string): string[] {
+  const out: string[] = [];
+  let quote: string | null = null;
+  let current = '';
+  for (const c of command) {
+    if (quote) {
+      if (c === quote) quote = null;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (/[;&|\n\r\f\v\u2028\u2029]/.test(c)) {
+      out.push(current);
+      current = '';
+      continue;
+    }
+    current += c;
+  }
+  out.push(current);
+  return out.filter((s) => s.trim() !== '');
+}
+
+/** 带 git 的一段能不能放：只看版本的；或者不是赋值、只读判定认作只读、不碰 git 配置和远端地址的。 */
+const readonlyGit = (segment: string): boolean =>
+  GIT_VERSION.test(segment) || (!ASSIGNMENT.test(segment) && readOnlyCheck(segment).kind === 'readonly' && !SENSITIVE_GIT.test(segment));
+
+/**
+ * 副本里的 git 只放只读的（白名单，监督复审 a5ce68c 第 1、2 条，dd796b8 B1–B5）：副本和项目共用 .git，
+ * branch、remote add、notes、replace、lfs install 这类会改到共用的仓库、副本删了也还在。
+ * 带 git 的每一段（去掉转义和引号再找一次）都要只读判定认作只读，且不碰 git 配置和远端地址（git config 读的也拒，不问你）；
+ * 带 git 的赋值段直接拒；命令里有说不准的写法（通配符、反引号、$'…' 等）又带 git 的也拒。fetch 不是只读，在这里拒。
+ * 返回 true = 拒绝（deny:copy_git）。认不出的写法（git 拆成两半拼起来、别的程序在里面调 git）见 findings 的已知限制。
+ */
+export function copyGitDenied(command: string): boolean {
+  // 续行先接上（不然 g\⏎it 切段时被拆成两半）
+  const text = joined(command).replace(QUIET_TAIL, '');
+  if (!mentionsGit(text)) return false;
+  // 读不准的（shell 规则说不准，或有 PowerShell 当真用的弯引号、长横线、看不见的字符）：带 git 的一律拒（监督线程 2026-12-18 复审 34f5ebc）
+  if (shellWords(text).uncertain || hasConfusableChars(command)) return true;
+  return segments(text).some((segment) => mentionsGit(segment) && !readonlyGit(segment));
+}
+
+/** 数据目录下放副本的目录。启动时整个清掉（没有审阅在跑）。 */
+export const copiesDir = (dataRoot: string): string => join(dataRoot, 'copies');
+
+/** 副本里放什么：独立 worktree 方式是被审的提交；当前工作区方式是那次工作 Run 开工和交付时的两份快照。 */
+export type ReviewCopySource = { commit: string } | { head: string; startTree: string; endTree: string };
+
+export interface ReviewCopy {
+  path: string;
+  repo: string;
+  /** 交付时的树：结束时拿副本的快照和它比，看审阅改了什么。 */
+  deliveredTree: string;
+  /** 复制进来的依赖目录（相对路径）和复制统计；一个都没有时 stats 为 null。 */
+  deps: { dirs: string[]; stats: LinkCopyStats | null };
+}
+
+/** 审阅在副本里改了什么：已跟踪的文件改了或删了（第一类），新建的文件（第二类）。都是相对副本根目录、`/` 分隔。 */
+export interface CopyChanges {
+  tracked: string[];
+  added: string[];
+}
+
+/**
+ * 建副本：独立 worktree 方式在被审的提交上建 detached worktree；当前工作区方式把开工时的工作区做成一个基线提交
+ * （commit-tree，不动任何分支，没有引用，以后 gc 会清掉），在它上面建 worktree，再把工作区换成交付时的树
+ * （read-tree -u --reset 再 reset：带上改动、删除和未跟踪文件，不带被忽略的文件）。
+ * 然后把 depsFrom 里被 git 忽略的 node_modules（各层）认链接地复制进来。中途出错删掉已经建了的部分再抛出。
+ */
+export async function createReviewCopy(input: { repo: string; dataRoot: string; runId: string; source: ReviewCopySource; depsFrom: string | null }): Promise<ReviewCopy> {
+  const { repo, source } = input;
+  const path = join(copiesDir(input.dataRoot), input.runId);
+  mkdirSync(copiesDir(input.dataRoot), { recursive: true });
+  if (existsSync(path)) await removeReviewCopy(repo, path);
+  try {
+    let deliveredTree: string;
+    if ('commit' in source) {
+      await withWorktreeLock(repo, () => git(repo, ['worktree', 'add', '--detach', path, source.commit]));
+      deliveredTree = (await git(repo, ['rev-parse', `${source.commit}^{tree}`])).trim();
+    } else {
+      const base = (await git(repo, [...IDENTITY, 'commit-tree', source.startTree, '-p', source.head, '-m', 'paldock: review copy base'])).trim();
+      await withWorktreeLock(repo, () => git(repo, ['worktree', 'add', '--detach', path, base]));
+      await git(path, ['read-tree', '-u', '--reset', source.endTree]);
+      await git(path, ['reset', '-q']);
+      deliveredTree = source.endTree;
+    }
+    const dirs = input.depsFrom ? await ignoredDependencyDirs(input.depsFrom, path) : [];
+    const stats = dirs.length > 0 ? await copyWithLinks(input.depsFrom!, path, dirs) : null;
+    return { path, repo, deliveredTree, deps: { dirs, stats } };
+  } catch (error) {
+    await removeReviewCopy(repo, path).catch(() => {});
+    throw error;
+  }
+}
+
+/**
+ * 要复制的依赖目录：来源里各层的 node_modules，只要被 git 忽略的（没被忽略的本来就随快照进了副本，
+ * 再复制一份会被结束时的快照当成新文件整份写进对象库），副本里已经有同名目录的不复制。
+ */
+async function ignoredDependencyDirs(from: string, copy: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const dir of await nodeModulesDirs(from)) {
+    if (existsSync(join(copy, dir))) continue;
+    const ignored = await git(from, ['check-ignore', '-q', '--', dir]).then(
+      () => true,
+      () => false,
+    );
+    if (ignored) out.push(dir);
+  }
+  return out;
+}
+
+/** 审阅结束时副本里改了什么：拿副本现在的快照（不含被忽略的文件）和交付时的树比。 */
+export async function copyChanges(copy: ReviewCopy, scratchDir: string): Promise<CopyChanges> {
+  const end = await snapshotTree(copy.path, scratchDir);
+  const fields = (await git(copy.path, ['diff', '--name-status', '--no-renames', '-z', copy.deliveredTree, end])).split('\0').filter((f) => f !== '');
+  const changes: CopyChanges = { tracked: [], added: [] };
+  for (let i = 0; i + 1 < fields.length; i += 2) (fields[i] === 'A' ? changes.added : changes.tracked).push(fields[i + 1]!);
+  return changes;
+}
+
+/** 删副本：先删链接本身再删其余（不用 git worktree remove --force，不对含链接的目录直接递归删），再 prune 掉登记。 */
+export async function removeReviewCopy(repo: string, path: string): Promise<void> {
+  await removeWithLinks(path);
+  await withWorktreeLock(repo, () => git(repo, ['worktree', 'prune']));
+}
+
+/**
+ * 启动时清掉上次留下的副本（启动时没有审阅在跑）；返回清掉的路径和没清掉的（带原因）。repos 用来 prune 掉登记。
+ * 一项删不掉不影响别的项（监督复审 a5ce68c 第 3 条：copies 下的文件、链接、删不掉的目录都不能让整个清理停下）。
+ */
+export async function cleanCopies(dataRoot: string, repos: Iterable<string>): Promise<{ removed: string[]; failed: { path: string; error: string }[] }> {
+  const dir = copiesDir(dataRoot);
+  const removed: string[] = [];
+  const failed: { path: string; error: string }[] = [];
+  for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+    const path = join(dir, name);
+    try {
+      await removeWithLinks(path);
+      removed.push(path);
+    } catch (error) {
+      failed.push({ path, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  if (removed.length > 0) for (const repo of repos) await withWorktreeLock(repo, () => git(repo, ['worktree', 'prune'])).catch(() => {});
+  return { removed, failed };
+}

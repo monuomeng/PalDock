@@ -2,6 +2,13 @@
 
 只写现状和判断，不改开关本身，不写以后怎么做。开关是环境变量 `PALDOCK_COORDINATOR_EVAL=1`，只在没打包的开发版里认（`apps/desktop/src/service-host.ts`：`!app.isPackaged`），安装包里一律关着。代码里按 `coordinatorEvalOn()`（`packages/application/src/coordinator-eval.ts`）分；工具和参数按 `EVAL_TOOLS` / `EVAL_FIELDS`（`packages/contracts/src/mcp.ts`）分。开关关着时六个角色的工具表和 `92c7aef` 一样、提示词和启动参数逐字不变，由 `prompt-pins` 等测试钉住。
 
+2026-12-16 起开关按组分（本地分支 local/eval-split、local/review-copy，没推；拆分方案在项目文件 eval-switch-split/split-plan-2026-12-16.md）：
+- 组名在 `EVAL_GROUPS`（`packages/contracts/src/mcp.ts`）：self_research、user_action、group_reply、team_finish、requirement_change、readonly_judge、revert，加原型组 review_copy。代码里按 `evalOn(组)`（`packages/application/src/coordinator-eval.ts`）分，上面说的 `coordinatorEvalOn()` 在这两个分支上已经换掉。
+- 安装包里开的组是 `RELEASED_GROUPS`，现在是空的，所以安装包里照旧全关。
+- 开发版里 `PALDOCK_COORDINATOR_EVAL=1` 仍然是全开，但不含原型组；`PALDOCK_EVAL_GROUPS=组,组` 按名字开，原型组只能这样开。两个一起给时是全开再加上列出的组。
+- 评估脚本 d-eval、device-checks 加了 `--groups 组,组`：只开列出的组，继承来的上面两个变量不用；不给就和原来一样全开。报告里 `evalGroups` 记开了哪几组（`all` 为真是全开，`named` 是按名字开的）。
+- 下面第一节还按整个开关写，没按组重排（未做）。
+
 列的意思：
 
 - **和「人不在场团队自己跑完」的关系**：直接 = 没有它，人不在时任务会停下或走错；间接 = 让过程更省、更看得清，但没有它也能跑完；无。

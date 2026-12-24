@@ -1,4 +1,4 @@
-import { EVAL_GROUPS, type EvalGroup } from '@paldock/contracts';
+import { EVAL_ALL, type EvalGroup } from '@paldock/contracts';
 
 /**
  * 评估开关（research-task-analysis.md 2.5 起），2026-12-16 按组拆开（拆分方案 eval-switch-split/split-plan-2026-12-16.md）。
@@ -23,7 +23,7 @@ export function setEvalGroups(groups: Iterable<EvalGroup>): void {
   on = new Set<EvalGroup>([...RELEASED_GROUPS, ...groups]);
 }
 
-/** 全开或回到安装包那一份（PALDOCK_COORDINATOR_EVAL=1 和老测试用）。 */
+/** 全开（不含原型组 PROTOTYPE_GROUPS）或回到安装包那一份（PALDOCK_COORDINATOR_EVAL=1 和老测试用）。 */
 export function setCoordinatorEval(value: boolean): void {
-  setEvalGroups(value ? EVAL_GROUPS : []);
+  setEvalGroups(value ? EVAL_ALL : []);
 }

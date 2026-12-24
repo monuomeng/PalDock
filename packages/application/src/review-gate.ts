@@ -8,6 +8,7 @@ import { checkReworkPrompt, HANDOFF_NUDGE_PROMPT, hostedReviewBlock, reviewPromp
 import { memberPreferenceBlock } from './preference-layer.js';
 import { evalOn } from './coordinator-eval.js';
 import { unseenSince, waitingFor } from './requirement-change.js';
+import { REVIEW_COPY_CHANGED } from './review-copy.js';
 import { basisOf } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
 import { handoffOf, nodeOf, nodeTitle } from './task-graph-scheduler.js';
@@ -218,6 +219,12 @@ export class ReviewGate {
       ...this.goalReport(store.runs.latestRun(subtask.id)?.id),
     });
     const task = store.tasks.getTask(subtask.taskId)!;
+    // 审阅在副本里改了已跟踪的文件（review_copy）：它看到的可能已经不是交付本身，通过不自动采纳，交给你
+    const copyTouched = decision.outcome === 'passed' ? this.copyTouchedTracked(review.id) : undefined;
+    if (copyTouched !== undefined) {
+      const reason = `审阅助手通过了，但它在副本里改了已跟踪的文件，看到的可能已经不是这次交付：${copyTouched}。通过结论不自动采纳，请你看一下`;
+      return this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'review', outcome: 'human', runId: review.id, reason, kind: 'stuck' }).events);
+    }
     switch (decision.outcome) {
       case 'passed':
         return this.pass(task, subtask, { stage: 'review', runId: review.id }, 'review_passed', `审阅助手通过${verdict?.note ? `：${verdict.note}` : ''}`);
@@ -297,6 +304,16 @@ export class ReviewGate {
     if (!before) return result;
     const outOfScope = [...new Set([...(before.outOfScope ?? []), ...(result.outOfScope ?? [])])];
     return { ...result, outOfScope, diffStat: result.diffStat?.trim() ? result.diffStat : before.diffStat };
+  }
+
+  /**
+   * 审阅副本里改了或删了已跟踪的文件（review_copy 的审计，run-supervisor 在这一轮记成成功之前记下）：返回文件名那一段；
+   * 没改、只新建了文件、不在副本里审阅的返回 undefined。比不出来（tracked:unknown）也算改了。
+   */
+  private copyTouchedTracked(reviewRunId: string): string | undefined {
+    const entry = this.deps.store.audit.ofActor(`run:${reviewRunId}`, REVIEW_COPY_CHANGED).at(-1);
+    if (!entry || /:tracked:0(?::|$)/.test(entry.result)) return undefined;
+    return entry.target ?? '（没有记下文件名）';
   }
 
   /** 最近一次工作 Run 有没有产出（改动或交接说明）。 */

@@ -1799,3 +1799,40 @@ Willem 12-14 07:51Z 转来，监督线程在 b2b38bf 上用临时用例复现了
 ## 评估前要定（第二段定；2026-12-16 记）
 
 - **开关打开、单人模式下协调助手那一轮用 Claude 且设置是默认（worktree_auto）时，`pnpm test` 这类测试命令直接放行**：宿主先走工作目录内自动批准（allow:run_command_in_worktree），轮不到 ac8bda6 的「协调助手不跑测试」（deny:coordinator_test）；同一轮库里是 all 时，或用 Codex 时，测试命令被拒（eval-on 补丁里 stored-strictness 那条用例的期望就是这样，开关关着不受影响）。监督线程 2026-12-16 的看法：单人模式下那个助手本来就该能跑测试，「协调不跑测试」不该管到单人模式；这次不改，第二段定。
+
+## 审阅放进一次性副本（review_copy 原型，第二段，本地不推；2026-12-16 记）
+
+- **范围**：评估组 review_copy（只能按名字打开，「全开」不含它，监督线程 2026-12-16 定）。设计稿在项目文件 isolation/review-in-copy-design-2026-12-16.md，用例 tests/integration/review-copy.test.ts。开关关着时提示词、启动参数、工具表都不变。
+- **当前工作区方式退回返工后再审**：副本的基线是这一步第一次工作 Run 的开工快照，工作区是最近一次的交付快照，第二次审阅的 `git diff` 是历次交付合在一起。项目目录共用，两次工作之间别的步骤的改动也会落进这份差异。
+- **建不出副本**：独立 worktree 方式退回在开发助手的目录里只读审阅；当前工作区方式这一轮不开始，这一步交给你（卡住，原因「审阅副本建不出来：…」），不重试。
+- **已知限制**：
+  - 结束时比的是净改动。审阅中途改了被审的文件、跑完测试又改回去，结束时没差别，「改了已跟踪文件就不采纳通过」这道闸看不到。
+  - 命令一旦放行，内联脚本运行时用绝对路径写到副本外面，宿主管不到（和可写角色现在自动放行的命令一样）；副本只让相对路径的写落在副本里。
+  - 建副本前不看磁盘剩余空间（设计稿七提过，原型没做）；建不出副本时团队动态里还没有那句原因。
+- **没测过的**：Windows 上的 junction 复制和删除只在 Linux 上用 symlink 测过逻辑，真机未测；真执行器在副本里审阅未跑过。
+- **副本里的 git 改成白名单**（监督 2026-12-18 复审 a5ce68c 第 1、2 条）：
+  - 副本和项目共用 .git。所以带 git 的每一段，都要只读判定认作只读才放行，读 git 配置、看远端地址的也不算。命令里有说不准的写法、又带 git 的，也拒。拒了都记 deny:git_write，直接拒，不出卡片。
+  - 以前在副本里被直接放行的：branch、remote add、notes add、replace、submodule add、symbolic-ref、pack-refs、sparse-checkout、lfs install、init、hash-object -w、checkout-index、bisect、maintenance、rerere。以前问你的：git config（读的也问）、fetch、fast-import。这两类现在都拒。
+  - 代价：只读判定不认的 `git grep`、`git blame`，带重定向的 `git rev-parse HEAD > x`，还有 `git remote -v`，在副本里也拒。审阅要用的话，换 status、diff、log、show 这类。
+  - 提示词那句改成「副本里的 git 只能用来查看（status、diff、log、show 这类），别的 git 命令（含读 git 配置、fetch）都会被拒绝」。
+- **第二轮（监督 2026-12-18 复审 dd796b8 B1–B6）**：
+  - 程序名：git-<名字>（git-lfs、git-receive-pack、git-upload-pack、git-shell、git-gui）、带后缀的 git.exe、git.cmd、git.bat，还有 gitk，都算 git，于是都拒。.gitignore、.github、simple-git、digit、github 不算。
+  - 变量：带 git 字样的赋值段直接拒，包括 bash 的 `G=git`、`export G=git`，PowerShell 的 `$g = 'git'`，cmd 的 `set G=git`。
+  - 转义：先接上续行，再去掉反引号、`^`、`\`、引号，然后再找一次 git 字样，找到了又不是只读的就拒。
+  - 换行：切段时单独的回车、换页、垂直制表、行分隔符都当换行。
+  - 尾巴：只读 git 段末尾恰好是 `2>&1`、`2>/dev/null`、`2>nul`、`2>$null` 的，副本规则去掉尾巴再判；`git --version`、`git version` 整段放。别的重定向照旧拒。
+  - 结果码：副本规则拒的单用 deny:copy_git，团队动态写「副本里只放查看用的 git，别的拦下了」，同时告诉执行器能用哪些。isGitWrite 命中的照旧是 deny:git_write。
+- **还没解决的**：`git log 2>/dev/null` 过了副本规则，但宿主通用的命令分类（classifyCommand，出厂规则、开关外）把 `/dev/null` 当成写到项目外面（write_outside_worktree），所以在副本里会问你，不是放行。可写角色在自己目录里也一样。`2>&1` 没有这个问题。要不要让分类认得 `/dev/null`、`nul`、`$null`，是开关外的规则，等监督定。
+- **监督定了 /dev/null**（复审 def22bc C5，2026-12-18）：只改识别碰外面那一处（touchesOutside）：重定向目标整段恰好是 `/dev/null`，前面是 `>`、`>>`、`2>`、`2>>`、`1>`、`&>`（操作符前面是开头、空白或 ; & | (），后面是空白、结尾或 ; & | )，不算碰外面。`npm test 2>/dev/null`、`ls src 2>/dev/null` 回到 worktree 里的普通命令。`/dev/nullx`、`/dev/null/../x`、`/dev/tcp/…`、带引号的 `"/dev/null"`、`1>>`、`3>`、别的绝对路径照旧算外面。放行规则不动：只读判定没碰；交协调助手判（readonlyDelegateBlock）调 outsideReason 时传 devNullInside false，`node x.js > /dev/null` 照旧 outside。`nul`、`$null` 没加（监督只定了 /dev/null）。**已知限制**：PowerShell 里 `2>/dev/null` 不是空设备，当前盘有 `\dev` 目录时会在里面留一个叫 null 的文件（没实测，没有 PowerShell）。出厂规则，开关外；claude/admin-ux 不动，跟 P5 本地包和阶段二分支走。
+- **认不出的（已知限制，不改）**：
+  - git 拆成两半拼起来的：`a=gi; b=t; $a$b`、`&('gi'+'t')`。
+  - 别的程序在里面调 git 的：npm 脚本、`gh pr checkout`、`npx husky install`、`hub`、`tig`、`lazygit`、`scalar`、`git diff | sh`。
+  - git 只是个参数或目录名时会被误拒：`grep -rn git src`、`node /x/git/tool.js`、`npm run lint -- --ignore-pattern git`。
+  - 宿主只读清单以外的查看命令在副本里也拒：`git blame`、`git tag -l`、`git cat-file -p`、`git describe`、`git reflog`、`git shortlog`、`git grep`、`git rev-list`、`git ls-tree`、`git merge-base`。要不要放宽，等真跑以后看五任务报告里记下的被拒次数再定。监督 12-18 定：现在不加第二张清单。
+- **候选（P5 分支下次推的时候做，admin-ux 不动）**：只读判定（宿主规则，开关外）也把单独的回车当换行。现在 `git status\rgit tag v1` 会被当成一句只读。PowerShell 里单独的回车算不算换行，没在 Windows 上核实过，按最保守的算。
+- **清理副本**：给的路径本身是链接时只删链接；是文件时删文件。启动清理时一项删不掉，不影响别的项，删不掉的那项在恢复报告里写「审阅副本没清掉」和原因。删不掉的情况在 Linux 上做不出来，没有专门的用例。
+- **候选，不进 0.4.0**：同一张单子（remote add、replace、lfs install、notes、symbolic-ref 这类）在出厂规则里，对可写角色在自己的 worktree 里也是直接放行的。它们改的是共用仓库的配置、引用和钩子，worktree 删了也还在。要不要收紧，第二段再定。
+- **已知情况**（2026-12-18 监督线程定，不改）：一行以单独的 git 结尾、下一行以 $ 或 % 开头时（`G=git` 换行 `$G tag v1`），拦截类规则会读成 git 的子命令是变量，多一次审批或一次拒绝；在副本里这条因此是 deny:git_write，不是 deny:copy_git（分号写的照旧 copy_git）。少见。
+- **同类挪组**（2026-12-18 监督线程同意）：`g`it tag v1`、续行的 `g\⏎it tag v1`、`git status\rgit tag v1`、`git status\fgit tag v1` 现在先被验收包的读法认成 git 写（去引号去转义接续行读出 git tag；单独的 \r 当换行；\f 是空白），副本里结果码 deny:git_write，照样拒。
+- **有顺序切词那种读法多拦的两种怪写法**（监督复审 8d0b91b，不改）：包一层（sh -c、powershell -Command）且里面用 \" 的时候，(1) 程序名加了引号的 `"git" stash list` 被当成写；(2) `'git'` 加上每个参数都带引号、后面参数里有 merge 这类词的被当成合并。原因是外层按 Windows 读法、里层按 bash 读法拼出了不存在的词。
+- **阶段二候选**（和 ux.9 一样的老误伤，原文读法造成）：`git merge-base`、`git stash push`、`git checkout -b push-button`、`git show push.md`、`git branch reset-counter` 会多出卡片；a231cd4 起 `git --git-dir "$GD" status`、`git --work-tree $WT status` 被读成子命令是变量。统一规则时把原文读法和变量那条都换成按词的读法。

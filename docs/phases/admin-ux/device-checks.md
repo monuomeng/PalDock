@@ -20,6 +20,8 @@ node scripts/ux/device-checks.mjs --real [--only S1,9] [--claude-model 模型] [
 
 云上用 `--fake`（两个模拟执行器，Linux 上起 PalDock 的几段要套 `xvfb-run -a`）验流程，不花额度。
 
+要开评估开关的几段默认全开（`PALDOCK_COORDINATOR_EVAL=1`，不含原型组 review_copy）。只开某几组时加 `--groups 组,组`（d-eval 也一样），名字认不出时退出码 4；报告里 `evalGroups` 记开了哪几组。本地分支上的功能，没推（2026-12-16）。
+
 执行器外面套一层 `scripts/ux/device-tee.mjs`：原样转发，只把每条消息的类型、编号、计数、错误码和摘要记到这一段的临时目录里。
 
 ## 重跑第 1、2 组（d-eval）之前

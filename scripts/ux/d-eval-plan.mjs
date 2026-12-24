@@ -92,6 +92,33 @@ export function gate(state, round, limits, now = Date.now()) {
   return { run: true, timeoutMs: Math.min(roundMs, left) };
 }
 
+/**
+ * 评估开关怎么开（拆组方案第 5 条，监督线程 2026-12-16）：不给 --groups 和原来一样全开（PALDOCK_COORDINATOR_EVAL=1，不含原型组；
+ * 外面环境里的 PALDOCK_EVAL_GROUPS 照旧加上）；给了就只开列出的这几组（原型组 review_copy 也只能这样开），外面环境里的两个变量不用。
+ * 返回给应用的环境变量（env，值为 undefined 的要从继承的环境里删掉）和报告里记的 groups（all 为真表示全开，named 是按名字开的组）；
+ * 名字认不出、或给了空的返回 error。known 是 contracts 的 EVAL_GROUPS。
+ */
+export function evalSwitchOf(groupsText, inherited, known) {
+  const parse = (text) => String(text ?? '').split(',').map((g) => g.trim()).filter(Boolean);
+  if (groupsText === null || groupsText === undefined) {
+    const named = parse(inherited).filter((g) => known.includes(g));
+    return { env: { PALDOCK_COORDINATOR_EVAL: '1' }, groups: { all: true, named } };
+  }
+  const named = [...new Set(parse(groupsText))];
+  const unknown = named.filter((g) => !known.includes(g));
+  if (named.length === 0 || unknown.length > 0) return { error: `--groups 只能是 ${known.join('、')}，用逗号隔开${unknown.length > 0 ? `（认不出：${unknown.join('、')}）` : ''}` };
+  return { env: { PALDOCK_COORDINATOR_EVAL: undefined, PALDOCK_EVAL_GROUPS: named.join(',') }, groups: { all: false, named } };
+}
+
+/** 把 evalSwitchOf 的 env 套到继承来的环境上：undefined 的删掉，其余覆盖。 */
+export function applyEnv(env, changes) {
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === undefined) delete env[key];
+    else env[key] = value;
+  }
+  return env;
+}
+
 /** 可写的角色（计划里有这些才算「该派的还会派」）。 */
 export const WRITERS = new Set(['developer', 'tester', 'docs']);
 /** 写报告的那一步：协调助手可能派给开发，也可能派给文档（重跑 B 第二段 Q1）。 */
@@ -101,7 +128,7 @@ export const REPORT_WRITERS = new Set(['developer', 'docs']);
  * 每一步的经过（报告里，只有代码和数字）：角色、状态、返工次数、每个 Run「用途:状态」、每条审阅「结论:谁定的:做到没有」。
  * nodes 是任务详情或对话里计划的 nodes。
  */
-export const stepsOf = (nodes, workFacts = null, gatesOf = null) =>
+export const stepsOf = (nodes, workFacts = null, gatesOf = null, reviewFacts = null) =>
   (nodes ?? []).map((n) => ({
     role: n.node.role,
     status: n.subtask?.status ?? null,
@@ -111,9 +138,23 @@ export const stepsOf = (nodes, workFacts = null, gatesOf = null) =>
     // 停在哪道闸门、交给人的种类和原因代码（监督线程 2026-12-10：第二次探针测试那一步停在 review:human，报告里看不出为什么）
     gate: n.subtask?.gateStage ? { stage: n.subtask.gateStage, kind: n.subtask.outcome ?? null, reasons: gateReasonCodes(n.subtask.statusReason) } : null,
     ...(workFacts ? { work: (n.runs ?? []).filter((r) => r.run.purpose === 'work').map((r) => workFacts(r.run.id)) } : {}),
+    // 每个审阅 Run 在哪儿审的（监督线程 2026-12-16：开 review_copy 跑假执行器时直接看出审阅进了副本）
+    ...(reviewFacts ? { review: (n.runs ?? []).filter((r) => r.run.purpose === 'review').map((r) => reviewFacts(r.run.id)) } : {}),
     // 每次到达闸门（gate.decided）相对这一轮开始的秒数和结论代码，按先后（监督线程 2026-12-10：量关键路径）
     ...(gatesOf && n.subtask?.id ? { gates: gatesOf(n.subtask.id) } : {}),
   }));
+
+/**
+ * 审阅那一轮的工作目录在哪儿（报告里只记类别）：copy 在数据目录的 copies 下面（review_copy 的一次性副本），elsewhere 别处，
+ * null 没记下工作目录。按路径文本比（副本路径是 PalDock 自己拼的，不经链接）。
+ */
+export function reviewPlaceOf(cwd, dataRoot) {
+  if (!cwd) return null;
+  const copies = resolve(dataRoot, 'copies') + sep;
+  const at = resolve(cwd) + sep;
+  const fold = (p) => (sep === '\\' ? p.toLowerCase() : p);
+  return fold(at).startsWith(fold(copies)) && at !== copies ? 'copy' : 'elsewhere';
+}
 
 /**
  * 闸门的原因（subtasks.status_reason，宿主写的固定说法）归成代码，原文不记；几条问题一起交给人时都列出，认不出的记 other。

@@ -93,7 +93,7 @@ export const ParentToService = z.discriminatedUnion('type', [
     restore: DataRestore.optional(),
     /** 恢复页上点了「再试一次」、换了文件夹：里面的库可能是他刚放回来的，不管上次怎么退出的都从头查。只在那次启动带。 */
     check: z.boolean().optional(),
-    /** 按组开的评估开关（只认没打包的开发构建里的 PALDOCK_EVAL_GROUPS，逗号分隔）；coordinatorEval 为 true 时全开，这个不看。 */
+    /** 按组开的评估开关（只认没打包的开发构建里的 PALDOCK_EVAL_GROUPS，逗号分隔）；coordinatorEval 为 true 时全开（不含原型组），再加上这里列的。 */
     evalGroups: z.array(z.enum(EVAL_GROUPS)).optional(),
   }),
   z.object({ type: z.literal('shutdown') }),
