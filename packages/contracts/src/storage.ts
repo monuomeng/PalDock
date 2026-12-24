@@ -493,9 +493,11 @@ export interface RunStorePort {
   getHandoff(runId: string): RunHandoffRecord | undefined;
 }
 
-/** 审计日志：只追加。actor 是调用者（例如 run:<id>），result 是 ok 或拒绝原因。 */
+/** 审计日志：只追加，不写他说的原话（记消息编号）。actor 是调用者（例如 run:<id>），result 是 ok 或拒绝原因。 */
 export interface AuditPort {
   append(actor: string, action: string, target: string | null, result: string): void;
+  /** 以前的审计里引用着他说的话，抹掉（清除个人数据时）；删对话时存储那边自己抹。 */
+  forgetQuotes(): void;
   /** 某个执行者（`run:<id>`）的某类记录，按时间顺序（团队动态用）。 */
   ofActor(actor: string, action: string, limit?: number): AuditEntry[];
   /** 某个执行者对某个对象的几类记录，从 since 起，新的在前（项目管家近况用）。 */

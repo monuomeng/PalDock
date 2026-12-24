@@ -14,6 +14,7 @@ import {
   type WakeStatus,
   type WakeTrigger,
 } from '@paldock/contracts';
+import { forgetQuotes } from './audit-log.js';
 import type { Clock } from './clock.js';
 import { COLUMNS } from './columns.js';
 import type { Database } from './database.js';
@@ -279,6 +280,8 @@ export class CoordinatorRepository implements CoordinatorStorePort {
       const { workspaceId } = this.existing(sessionId);
       const purge = [SQL.deleteQuestionDecisions, SQL.deleteQuestions, SQL.deleteNotices, SQL.deleteMessages, SQL.deleteSummaries, SQL.deleteReceipts, SQL.deleteWakes, SQL.unbindConversations, SQL.dropTitle];
       for (const sql of purge) this.db.run(sql, sessionId);
+      // 以前的审计里引用着他说的话，没记是哪个对话的，一起抹
+      forgetQuotes(this.db);
       this.db.run(SQL.markDeleted, sessionId, this.clock.iso());
       // 发到手机的那份里也有这个对话的话（卡片没记是哪个对话的，有了结果的一起抹）
       blankSent(this.db, this.clock.iso());

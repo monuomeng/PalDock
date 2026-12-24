@@ -2,6 +2,7 @@
  * 清除以后还搜不搜得到（P6-07，表见 docs/ops/where-content-shows.md）：用真的服务走一遍，埋几个词，清除，再把库里每张表的每一列翻一遍。
  * 剩下的只能是回执里写明不清的那几处；新一轮的提示词、日志、手机和电脑上都不再出现。
  */
+import type { McpCaller } from '@paldock/application';
 import type { MainSessionRecord } from '@paldock/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FakeAssistant, fakeDay, type FakeDay } from './fake-day.js';
@@ -102,5 +103,35 @@ describe('删掉那个对话以后', () => {
     run('chat.delete', { sessionId });
     expect([search('柒柒肆玖'), search('玖壹伍陆')]).toEqual([0, 0]);
     expect([where('柒柒肆玖'), where('玖壹伍陆')]).toEqual([[], []]);
+  });
+
+  it('走过批准再删：他批准时说的那一句，审计里只有消息编号；旧版本记过的原话也抹掉', async () => {
+    const claude = await withClaude();
+    const sessionId = personal();
+    const main = day.store.coordinator.getMainSession(sessionId)!;
+    const caller = (): McpCaller => day.s.mcp.authenticate(claude.rounds.at(-1)!.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
+    run('chat.send', { sessionId, text: '把依赖装上', idempotencyKey: 'a' });
+    await day.when('第一轮', () => claude.rounds.length === 1);
+    const runId = day.store.runs.latestRun(main.subtaskId)!.id;
+    const approvalId = day.store.runs.requestApproval({ runId, kind: 'command', riskLevel: 'medium', summary: '装依赖', detail: 'pnpm install', cwd: day.dir, nativeRequestId: null, ttlMs: 3_600_000 }).record.id;
+    const { questionId } = day.s.mcp.call(caller(), 'suggest_decision', { text: '要装依赖吗？', items: [{ ref: approvalId, decision: 'allow' }] }) as { questionId: string };
+    run('chat.send', { sessionId, text: '可以，记得柒柒肆玖', idempotencyKey: 'b' });
+    claude.rounds[0]!.done();
+    await day.when('第二轮', () => claude.rounds.length === 2);
+    const { id } = day.store.db.get<{ id: number }>(`SELECT id FROM messages WHERE body LIKE '%柒柒肆玖%'`)!;
+    await day.s.mcp.call(caller(), 'resolve_approvals', { questionId, items: [{ ref: approvalId, decision: 'allow' }], userMessageId: id, decisionQuote: '可以，记得柒柒肆玖' });
+    claude.rounds[1]!.done();
+    await day.when('这一轮结束', () => day.store.db.get(`SELECT 1 FROM wakes WHERE status IN ('pending', 'running')`) === undefined);
+    const audited = () => day.store.audit.ofActor(`run:${day.store.runs.latestRun(main.subtaskId)!.id}`, 'approval.conversation').map((e) => e.result);
+    expect(audited().map((r) => JSON.parse(r))).toEqual([{ question: questionId, message: id, via: 'desktop', decision: 'allow' }]);
+    // 旧版本记的：完整的，和截断了解不开的
+    const old = [JSON.stringify({ question: 'q', quote: '柒柒肆玖', decision: 'allow' }), '{"question":"q","quote":"柒柒肆玖'];
+    for (const r of old) day.store.audit.append('run:old', 'approval.conversation', '装依赖', r);
+    run('chat.delete', { sessionId });
+    expect(where('柒柒肆玖')).toEqual([]);
+    expect(day.store.audit.ofActor('run:old', 'approval.conversation').map((e) => e.result)).toEqual(['{"question":"q","decision":"allow"}', '{}']);
+    for (const r of old) day.store.audit.append('run:old', 'approval.conversation', '装依赖', r);
+    clear();
+    expect(where('柒柒肆玖')).toEqual([]);
   });
 });
