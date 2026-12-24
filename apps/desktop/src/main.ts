@@ -341,7 +341,7 @@ async function restore(name: unknown): Promise<void> {
   const entry = listBackups(dataRoot).find((b) => b.name === name);
   if (!entry) throw new Error('这份备份不在了');
   const stamp = repairStamp();
-  const loss = connected ? await client.request('maintenance.lossSince', { since: entry.at }) : undefined;
+  const loss = connected ? await client.request('maintenance.lossSince', { since: entry.at, backup: entry.name }) : undefined;
   const { response, checkboxChecked } = await dialog.showMessageBox(window, restoreDialog(entry, stamp, loss));
   // 问的时候服务可能停了、又起来了：情况变了就不做，让他再点
   if (response !== 1) return;

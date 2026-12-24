@@ -332,7 +332,7 @@ export const CommandArgs = {
   'messages.search': z.object({ query: z.string().min(1).max(200), limit: z.number().int().positive().max(100).default(20) }),
   'maintenance.backup': z.object({}),
   /** 恢复到 since 那一刻的备份会丢掉多少（P6-02）。 */
-  'maintenance.lossSince': z.object({ since: z.iso.datetime() }),
+  'maintenance.lossSince': z.object({ since: z.iso.datetime(), backup: z.string().max(200).optional() }),
   'workspace.list': z.object({}),
   /** 项目页的数字（AU-19）：每个项目几个任务、几个没结束、几个对话。 */
   'workspace.stats': z.object({}),
@@ -596,7 +596,7 @@ export interface CommandResults {
   'attention.markRead': void;
   'messages.search': MessageRecord[];
   'maintenance.backup': BackupResult;
-  'maintenance.lossSince': RestoreLoss;
+  'maintenance.lossSince': RestoreLoss & { brokenLinks: number };
   'workspace.list': WorkspaceRecord[];
   'workspace.stats': WorkspaceStats[];
   'prompts.get': PromptSettingsView;

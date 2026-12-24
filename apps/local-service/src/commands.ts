@@ -1,6 +1,6 @@
 import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, MentionService, OldRuns, OutputService, RequirementReviewService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService, TodoService, PreferenceService, MemoryService, BriefService } from '@paldock/application';
 import type { CommandArgs, CommandName, CommandResultOf, PersistentEvent } from '@paldock/contracts';
-import type { Store } from '@paldock/storage-sqlite';
+import { brokenLinksIn, type Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
 import { settingsPreview } from '@paldock/domain';
 import { diagnostics } from './diagnostics.js';
@@ -147,7 +147,7 @@ export function createHandlers(
     'attention.markRead': ({ itemKind, itemId }) => store.attention.markRead(itemKind, itemId),
     'messages.search': ({ query, limit }) => store.messages.search(query, limit),
     'maintenance.backup': () => store.backup(),
-    'maintenance.lossSince': ({ since }) => store.restores.lossSince(since),
+    'maintenance.lossSince': ({ since, backup }) => ({ ...store.restores.lossSince(since), brokenLinks: backup ? brokenLinksIn(info.dataRoot, backup) : 0 }),
     'workspace.list': () => store.tasks.listWorkspaces(),
     'workspace.stats': () => store.tasks.workspaceStats(),
     'prompts.get': () => promptSettingsView(store),

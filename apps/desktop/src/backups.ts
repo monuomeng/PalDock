@@ -80,7 +80,7 @@ export function restoreState(dataRoot: string): RestoreState {
 }
 
 /** 恢复之前再问一次。按钮 0 是取消，也是默认和 Esc。loss 为空：现在的数据打不开，数不出来。 */
-export function restoreDialog(entry: BackupEntry, stamp: string, loss: RestoreLoss | undefined): RestoreBox {
+export function restoreDialog(entry: BackupEntry, stamp: string, loss: (RestoreLoss & { brokenLinks?: number }) | undefined): RestoreBox {
   const lost = loss && [loss.messages && `${loss.messages} 条对话`, loss.tasks && `${loss.tasks} 个任务`, loss.todos && `${loss.todos} 条待办`].filter(Boolean).join('、');
   return {
     type: 'warning',
@@ -92,6 +92,7 @@ export function restoreDialog(entry: BackupEntry, stamp: string, loss: RestoreLo
       `那之后${entry.memory ? '忘掉的记忆、' : ''}清除过的个人数据会回来。`,
       keptAsIs(entry, loss !== undefined),
       entry.memory && entry.memoryFailed ? `有 ${entry.memoryFailed} 个项目的记忆当时没备份成，恢复以后是空的。` : '',
+      loss?.brokenLinks ? `这份里有 ${loss.brokenLinks} 处记录互相对不上（指着已经没有的记录），照样能恢复，个别地方可能显示不全。` : '',
       entry.otherComputer ? `这份是在另一台电脑（${entry.otherComputer}）上做的${entry.desktopSettings ? '，桌面设置默认不带过来' : ''}。那些项目文件夹要是不在这台电脑上，得重新添加项目；飞书、Telegram 和执行器的账号要在这台电脑上重新登录。` : '',
       '项目仓库和分支不动。没做完的活会停下来等你选，不会自动接着做。',
       `现在的数据不删，放进 backups 里的 ${beforeRestoreName(stamp)}，以后还能恢复回来。`,

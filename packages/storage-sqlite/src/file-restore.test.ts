@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Database, memoryAfterRestore, migrate, RepairFailedError, restoreBackup, RestoreJournalError, restoreOpened, undoHalfRestore, unopenedRestoreAltered, unopenedRestoreAt } from './index.js';
+import { brokenLinksIn, Database, memoryAfterRestore, migrate, RepairFailedError, restoreBackup, RestoreJournalError, restoreOpened, undoHalfRestore, unopenedRestoreAt, unopenedRestoreFaults } from './index.js';
 
 const STAMP = '2026-12-23T10-00-00-000Z';
 const MANUAL = 'manual-2026-12-20T02-00-00-000Z';
@@ -124,20 +124,26 @@ describe('从备份恢复：换文件', () => {
     }
   });
 
-  it('页都好、表和表之间对不上的：不换；换下来的那份本来就是他的，对不上也换得回去', async () => {
-    const spoil = (file: string) => {
+  it('页都好、表和表之间对不上的：照样换，记下几处；换之前数得出来，备份不动', async () => {
+    const spoil = (file: string, version: number) => {
       const db = new DatabaseSync(file);
-      db.exec(`PRAGMA foreign_keys = OFF; INSERT INTO tasks (id, workspace_id, title, status, created_at, updated_at) VALUES ('t', '没有的项目', 'x', 'draft', 't', 't')`);
+      db.exec(`PRAGMA foreign_keys = OFF; INSERT INTO tasks (id, workspace_id, title, status, created_at, updated_at) VALUES ('t', '没有的项目', 'x', 'draft', 't', 't'); DELETE FROM schema_migrations WHERE version > ${version}`);
       db.close();
     };
-    spoil(at('backups', MANUAL, 'paldock.db'));
-    const before = tree();
-    expect((await failure(restoreBackup(dir, { backup: MANUAL, stamp: STAMP }))).message).toBe('这份备份里的数据互相对不上（1 处），换更早的一份');
-    expect(tree()).toEqual(before);
-    spoil(at('paldock.db'));
-    await restoreBackup(dir, { backup: UPGRADE, stamp: STAMP });
-    await restoreBackup(dir, { backup: `before-restore-${STAMP}`, stamp: '2026-12-23T11-00-00-000Z' });
-    expect(says(at('paldock.db'))).toBe('现在的');
+    expect(brokenLinksIn(dir, MANUAL)).toBe(0);
+    spoil(at('backups', MANUAL, 'paldock.db'), 73);
+    const files = readdirSync(at('backups', MANUAL)).sort();
+    expect([brokenLinksIn(dir, MANUAL), brokenLinksIn(dir, UPGRADE), brokenLinksIn(dir, 'manual-2026-12-01T02-00-00-000Z'), brokenLinksIn(dir, '../x')]).toEqual([1, 0, 0, 0]);
+    expect(readdirSync(at('backups', MANUAL)).sort()).toEqual(files);
+    await restoreBackup(dir, { backup: MANUAL, stamp: STAMP });
+    expect(unopenedRestoreFaults(dir)).toEqual({ brokenLinks: 1 });
+    // 旧版本的这一份，升级也过得去
+    const db = Database.open(at('paldock.db'));
+    expect((await migrate(db)).from).toBe(73);
+    expect(db.all('PRAGMA foreign_key_check')).toHaveLength(1);
+    db.close();
+    await restoreBackup(dir, { backup: UPGRADE, stamp: '2026-12-23T11-00-00-000Z' });
+    expect(unopenedRestoreFaults(dir)).toEqual({});
   });
 
   it('和清单对不上的照样换，记下来；一样的、没有清单的不记', async () => {
@@ -149,7 +155,7 @@ describe('从备份恢复：换文件', () => {
     let hour = 10;
     const altered = async () => {
       await restoreBackup(dir, { backup: MANUAL, stamp: `2026-12-23T${hour++}-00-00-000Z` });
-      return unopenedRestoreAltered(dir);
+      return unopenedRestoreFaults(dir).altered === true;
     };
     expect(await altered()).toBe(false);
     list();

@@ -64,6 +64,12 @@ describe('恢复之前的确认框', () => {
     expect(box.detail).not.toContain('这份只有数据库');
   });
 
+  it('备份里有互相对不上的：写明几处，照样能恢复；没有、数不了的不提', () => {
+    const loss = { running: 0, messages: 0, tasks: 0, todos: 0 };
+    expect(restoreDialog(entry, STAMP, { ...loss, brokenLinks: 3 }).detail).toContain('这份里有 3 处记录互相对不上');
+    for (const none of [{ ...loss, brokenLinks: 0 }, undefined]) expect(restoreDialog(entry, STAMP, none).detail).not.toContain('对不上');
+  });
+
   it('在另一台电脑上做的：说明白，桌面设置默认不勾', () => {
     const box = restoreDialog({ ...entry, otherComputer: '书房' }, STAMP, undefined);
     expect(box).toMatchObject({ checkboxChecked: false });

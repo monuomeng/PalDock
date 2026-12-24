@@ -29,7 +29,7 @@ import { acquireDataLock, LOCK_BEAT_MS, AwakeClock, listenIpc, MemoryHost, nodeR
 import { P1_DEFAULTS, type P2Limits } from '@paldock/domain';
 import { ClaudeAdapter } from '@paldock/runtime-claude';
 import { CodexAdapter } from '@paldock/runtime-codex';
-import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, memoryAfterRestore, openStore, repairData, restoreBackup, restoreOpened, undoHalfRestore, unopenedRestoreAltered, unopenedRestoreAt, type Store } from '@paldock/storage-sqlite';
+import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, memoryAfterRestore, openStore, repairData, restoreBackup, restoreOpened, undoHalfRestore, unopenedRestoreAt, unopenedRestoreFaults, type Store } from '@paldock/storage-sqlite';
 import { createAdapter, systemCredentials } from './channels.js';
 import { createHandlers, type Handlers } from './commands.js';
 import { GithubTokens, stewardHandlers } from './steward-commands.js';
@@ -256,7 +256,7 @@ export class LocalService {
       }
       // 换进来以后上次没打开的，这次打开了，卡片上照样写从哪一份来的
       const swappedFrom = unopenedRestoreAt(dataRoot);
-      const altered = unopenedRestoreAltered(dataRoot);
+      const faults = unopenedRestoreFaults(dataRoot);
       const store = await openStore(dataRoot, undefined, { program: SERVICE_VERSION, computer: hostname(), desktopSettings: options.desktopSettingsPath });
       // 过不了契约的事件（入库时、补发读库时）：只记类型、序号、字段路径，不带值
       store.events.reportInvalid = (problem) => log(`event not sendable: ${problem}`);
@@ -267,7 +267,7 @@ export class LocalService {
       if (restored) {
         const lastRecordAt = store.restores.lastRecordAt();
         const memory = memoryAfterRestore(dataRoot);
-        const voidAll = () => void voidAfterRestore(store, new Date(), lastRecordAt, swappedFrom, { missingFiles: store.restores.missingFiles(dataRoot), ...(altered ? { altered } : {}), ...(options.oldCopy && !swappedFrom ? { oldCopy: true } : {}) }, memory);
+        const voidAll = () => void voidAfterRestore(store, new Date(), lastRecordAt, swappedFrom, { missingFiles: store.restores.missingFiles(dataRoot), ...faults, ...(options.oldCopy && !swappedFrom ? { oldCopy: true } : {}) }, memory);
         if (guard) guard.finish(voidAll);
         else store.transaction(voidAll);
         log('data was replaced by another copy: old work voided');

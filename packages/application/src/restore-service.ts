@@ -18,10 +18,10 @@ const KEPT_IDS = 50;
  * 之后照常的那次中断就没有东西了，恢复程序不会把它们接着跑。
  * 写的事件不广播：这时还没有人连着，桌面连上来按事件号补；协调助手的游标直接推过去，不为它们叫醒。
  * lastRecordAt：刚打开时库里最后一条记录的时刻；from：从界面选了哪一份恢复的（那份备份的时刻），自己换的文件为空。
- * seen：调用方看到的：盘上找不到几个文件、选的那份和清单对不对得上、是不是他说的旧备份。
+ * seen：调用方看到的：盘上找不到几个文件、选的那份和清单对不对得上、里面有几处互相对不上、是不是他说的旧备份。
  * memory：记忆文件那边看到的；给了就把要对的项目记下，记忆进程起来以后由 MemoryService 对。
  */
-export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: string | null, from: string | null = null, seen: Pick<RestoreSummary, 'missingFiles' | 'altered' | 'oldCopy'> = {}, memory?: MemoryAfterRestore): RestoreRecord {
+export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: string | null, from: string | null = null, seen: Pick<RestoreSummary, 'missingFiles' | 'altered' | 'brokenLinks' | 'oldCopy'> = {}, memory?: MemoryAfterRestore): RestoreRecord {
   const blocked = store.interruptActiveWork(RESTORED, 'data_restored').blockedSubtasks;
   // 上次没退干净的执行器锁着的目录照样锁着，停下以后不自动续做（P6-03）
   for (const { runId, lock } of store.runs.oldLocks()) store.runs.setOldLock(runId, { ...lock, resume: false });
@@ -214,6 +214,7 @@ function noticeLines(store: StorePort, s: RestoreSummary, at: Date): string[] {
     s.buttons && '手机上以前那些卡片的按钮都失效了。',
     s.inspections && '巡检重新打底，这之前的变化不再报。',
     s.missingFiles && `有 ${s.missingFiles} 个文件找不到了（检查的输出、助手存下的文件），点开时会说文件不在，别的不受影响。`,
+    s.brokenLinks && `这份数据里有 ${s.brokenLinks} 处记录互相对不上（指着已经没有的记录），个别地方可能显示不全。`,
     s.altered && '这份备份和它自己的清单对不上，做完以后可能被动过，里面的内容可能不全。',
   ].filter((line): line is string => !!line);
 }

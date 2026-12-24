@@ -29,6 +29,8 @@ export const UnopenedRestore = DataRestore.extend({
   original: z.string().refine((name) => backupNameOf(name)?.kind === 'replaced').optional(),
   /** 换进来的这份和它自己的清单对不上。 */
   altered: z.boolean().optional(),
+  /** 换进来的这份里，表和表之间有几处对不上；没有就不写。 */
+  brokenLinks: z.number().int().positive().optional(),
 });
 export type UnopenedRestore = z.infer<typeof UnopenedRestore>;
 

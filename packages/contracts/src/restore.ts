@@ -36,6 +36,8 @@ export const RestoreSummary = z.object({
   missingFiles: z.number().int().nonnegative().optional(),
   /** 选的那份备份和它自己的清单对不上：做完以后有人动过。 */
   altered: z.boolean().optional(),
+  /** 这份数据里表和表之间有几处对不上（指着已经没有的记录）；没有就不写。 */
+  brokenLinks: z.number().int().positive().optional(),
   /** 第一次在这台电脑上打开，他说这是旧备份。 */
   oldCopy: z.boolean().optional(),
   /**

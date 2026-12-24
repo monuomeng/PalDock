@@ -72,7 +72,7 @@ export type { RunRepository } from './run-repository.js';
 export type { TaskRepository } from './task-repository.js';
 export { asDamage, DataDamagedError, DataMissingError, isDamage } from './open-check.js';
 export { repairData, RepairFailedError } from './repair.js';
-export { memoryAfterRestore, restoreBackup, RestoreJournalError, restoreOpened, restoreUndone, undoHalfRestore, unopenedRestoreAltered, unopenedRestoreAt } from './file-restore.js';
+export { brokenLinksIn, memoryAfterRestore, restoreBackup, RestoreJournalError, restoreOpened, restoreUndone, undoHalfRestore, unopenedRestoreAt, unopenedRestoreFaults } from './file-restore.js';
 export { NewerDataError, UpgradeFailedError, upgradeFailedText } from './upgrade-guard.js';
 
 export interface Store extends StorePort {

@@ -542,12 +542,16 @@ describe('从备份恢复以后', () => {
     const name = 'manual-2026-12-22T02-00-00-000Z';
     mkdirSync(join(dataRoot, 'backups', name), { recursive: true });
     copyFileSync(db(), join(dataRoot, 'backups', name, 'paldock.db'));
+    const spoiled = new DatabaseSync(join(dataRoot, 'backups', name, 'paldock.db'));
+    spoiled.exec(`PRAGMA foreign_keys = OFF; INSERT INTO user_notices (session_id, run_id, kind, body, created_at) VALUES ('没有的会话', NULL, 'info', 'x', 't')`);
+    spoiled.close();
     // 清单上写着两个产物，备份里没有
     writeFileSync(join(dataRoot, 'backups', name, 'backup.json'), JSON.stringify({ format: 1, contents: { database: { bytes: statSync(db()).size }, artifacts: { files: 2, bytes: 9 }, memory: [], desktopSettings: null }, failedMemory: [] }));
     await start();
     await until(() => existsSync(marker()), '批过的进程照常启动');
     const later = (await call('todo.add', { text: '备份以后才记的' })) as { added: boolean };
     expect(later.added).toBe(true);
+    expect((await call('maintenance.lossSince', { since: '2026-12-22T02:00:00.000Z', backup: name }))).toMatchObject({ brokenLinks: 1, todos: expect.any(Number) });
     expect((await call('maintenance.lossSince', { since: '2026-12-22T02:00:00.000Z' })).todos).toBeGreaterThan(0);
     await quit();
     rmSync(marker());
@@ -558,6 +562,7 @@ describe('从备份恢复以后', () => {
     quiet();
     const { lines } = (await call('restore.notice', {}))!;
     expect(lines[0]).toMatch(/^数据是从 .*12 月 2[12] 日.*的备份恢复的，最后一条记录在/);
+    expect(lines).toContain('这份数据里有 1 处记录互相对不上（指着已经没有的记录），个别地方可能显示不全。');
     expect(lines).toContain('这份备份和它自己的清单对不上，做完以后可能被动过，里面的内容可能不全。');
     await quit();
     await withStore((s) => {
