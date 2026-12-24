@@ -233,9 +233,9 @@ describe('升级数据没成功', () => {
   it('备份写到一半进程被强行结束：留下的带 .partial，不像好的；下次照常备份、升级', async () => {
     await seeded(66);
     const db = Database.open(file);
-    // 大一点，抄的时候才来得及结束它
-    db.raw.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
-      INSERT INTO messages (session_id, role, body, created_at) SELECT 'c', 'user', hex(randomblob(1500)), 't' FROM n`);
+    // 大一点，抄的时候才来得及结束它。放在一张没人用的表里：塞进消息的话，还要给这 60 MB 建搜索索引，Windows 上慢到超时
+    db.raw.exec(`CREATE TABLE padding (x BLOB);
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60) INSERT INTO padding SELECT randomblob(1048576) FROM n`);
     db.close();
     const script = `
       import { existsSync, readdirSync } from 'node:fs';
