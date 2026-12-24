@@ -41,7 +41,7 @@ process.on('uncaughtException', (error) => {
   log(`uncaughtException: ${stack(error)}`);
   process.exit(ServiceExitCode.error);
 });
-// 没接住的 promise 拒绝：只记堆栈，不退出。utilityProcess 里原来就只打一行警告接着跑（Electron 45.2.3 实跑确认，
+// 没接住的 promise 拒绝：只记堆栈，不退出。utilityProcess 里原来就只打一行警告接着跑（Electron 45.8.2 实跑确认，
 // docs/phases/admin-ux/findings.md），这里改成退出会让一处次要的拒绝变成反复重启、撞上重启上限
 process.on('unhandledRejection', (reason) => log(`unhandledRejection: ${stack(reason)}`));
 

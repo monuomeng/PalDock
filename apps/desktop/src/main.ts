@@ -69,7 +69,7 @@ function desktopLog(message: string): void {
 const stack = (error: unknown) => (error instanceof Error ? (error.stack ?? error.message) : String(error));
 // 主进程没接住的异常：只记下来，不改原来的行为（Electron 照旧弹它自己的错误框）
 process.on('uncaughtExceptionMonitor', (error) => desktopLog(`uncaughtException: ${stack(error)}`));
-// 没接住的 promise 拒绝：Electron 本来就只打一行警告接着跑（45.2.3 实跑确认），改成记日志
+// 没接住的 promise 拒绝：Electron 本来就只打一行警告接着跑（45.8.2 实跑确认），改成记日志
 process.on('unhandledRejection', (reason) => desktopLog(`unhandledRejection: ${stack(reason)}`));
 let tray: AppTray | undefined;
 let pet: PetWindow | undefined;
@@ -809,7 +809,7 @@ const SESSION_END_WAIT_MS = 4000;
 let sessionEnding = false;
 
 /**
- * Windows 关机、重启、注销时不发 before-quit（Electron 45.2.3 的类型说明写明），只有窗口收得到 session-end：
+ * Windows 关机、重启、注销时不发 before-quit（Electron 45.8.2 的类型说明写明），只有窗口收得到 session-end：
  * 让服务马上把库关好、删掉锁，不然下次开机算没正常退出，要从头查一遍数据库。
  * 从这个回调返回以后系统随时会结束进程，所以就在这里等，等到锁没了或时间到。没赶上就照没正常退出算。
  */
