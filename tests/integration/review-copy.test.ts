@@ -286,34 +286,23 @@ describe('审阅放进一次性副本（review_copy）', () => {
     const denied = [
       'git config user.name x',
       'git config --get user.name',
-      'git branch newb',
       'git remote add evil https://example.invalid/x.git',
-      'git notes add -m x',
       'git replace HEAD HEAD~1',
-      'git bisect start',
       'git fetch',
-      'git submodule add https://example.invalid/x.git sub',
-      'git symbolic-ref HEAD refs/heads/main',
       'git pack-refs --all',
       'git checkout-index -a -f',
       'git sparse-checkout set src',
       'git lfs install',
       'git rev-parse HEAD > .git-head.txt',
-      'git init',
       'git hash-object -w src/report.md',
       'git fast-import < /dev/null',
       'git maintenance run',
       'git rerere clear',
       'git remote -v',
-      'sh -c "git branch x"',
-      'g"i"t branch x',
-      'echo $(git branch x)',
       // 监督复审 dd796b8：B1 带横线、带后缀的程序名和 gitk；B2 变量里放 git；B3 转义和续行；B4 单独的回车、换页；B5 别的重定向照旧拒
       'git-lfs install --local',
       'git-receive-pack .',
       'git-upload-pack .',
-      'git.cmd tag v1',
-      'git.bat branch x',
       'gitk',
       'git-gui',
       'G=git; $G tag v1',
@@ -325,6 +314,23 @@ describe('审阅放进一次性副本（review_copy）', () => {
     for (const c of denied) {
       expect([c, await review.ask(command(c, cwd))]).toEqual([c, 'deny']);
       expect([c, auto()]).toEqual([c, 'deny:copy_git']);
+    }
+    // P5 的 git 识别第二轮（88287e4a）以后，这几条先被 isGitWrite 认出来：照样拒，结果码是 git_write
+    for (const c of [
+      'git branch newb',
+      'git notes add -m x',
+      'git bisect start',
+      'git submodule add https://example.invalid/x.git sub',
+      'git symbolic-ref HEAD refs/heads/main',
+      'git init',
+      'sh -c "git branch x"',
+      'g"i"t branch x',
+      'echo $(git branch x)',
+      'git.cmd tag v1',
+      'git.bat branch x',
+    ]) {
+      expect([c, await review.ask(command(c, cwd))]).toEqual([c, 'deny']);
+      expect([c, auto()]).toEqual([c, 'deny:git_write']);
     }
     // 改仓库状态的（isGitWrite）照旧 deny:git_write；副本规则拒的给执行器一句能用哪些的话
     expect(await review.ask(command('git diff; git tag v1', cwd))).toBe('deny');

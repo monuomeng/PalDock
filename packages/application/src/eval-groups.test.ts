@@ -117,7 +117,7 @@ describe('评估开关按组拆开', () => {
     const off = surface(new Set());
     expect(sha(JSON.stringify(ROLES.map((r) => [r, mcpToolsFor(r, new Set())])))).toBe('db6d5c7b92b4cccaca23780c1579bdf8daadb461d3f50c1de215ac22acea037f');
     expect(sha(off.coordinator)).toBe('a2a816c23a19a19ebfa793f98a9585547a7a11c0b47597cf59d0823280dacecb');
-    expect(sha(off.personal)).toBe('b94315a2339aac57236589e9db1dfc2fc2441af577721f4b342538c9f6223596');
+    expect(sha(off.personal)).toBe('b9b34fbf0a189c1448aa7840bb6d61ad5ea683ea9c4138155175343cbce9156b');
     expect(off.mentionWork).toBe('在这一轮的回复里答复用户（会出现在执行记录里），答完接着做你这一步。不要因为这句话自己改这一步的要求：要改的话说清楚你理解的改动，由协调助手安排。');
   });
 
@@ -137,7 +137,7 @@ describe('评估开关按组拆开', () => {
       direct: 'f8ab9c3d012eb4baf7534ae584ee23ab54c3ecab3d13e61a221a79d6d39ef266',
       worktree: 'd81fb5ed5fd039c83c2531c0ffa46c7f7c4dec02b6f5c835819a165be65efda5',
       readonly: '1eb454a596007b0e2c24af98f426b0b6d22510253c453d50ada1959f4f7850cb',
-      personal: 'f900afbee326d0a59d3f069b5b30b65c60d7ef9e387d10cb5b76ae7e03251dde',
+      personal: '0f1fb542984d4d56bc52780058c50fd3fc03747de1171882cbb583dfc18b0595',
     });
     expect(sha(JSON.stringify(ROLES.map((r) => [r, mcpToolsFor(r, evalGroups())])))).toBe('e90d76993b350605643df21b428660fd31d2052ce2d5ba83f4f72d6335ea14cb');
     expect(mentionTail('work')).toBe(`${JUDGE}（PalDock 按用户的原话记成新版本，你不用转述）；两种理解做法不同、上下文又确实分不清时，先追问一句。用 reply_in_group 在任务群里答复用户（一条 @ 答一次）；登记了改要求的按新要求接着做，否则答完接着做你这一步。`);
