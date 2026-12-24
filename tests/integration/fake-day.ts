@@ -260,10 +260,11 @@ export async function fakeDay(start: [number, number] = [18, 50], options: Parti
       const r = s.todos.add(text);
       if (!r.added) throw new Error(`没记下「${text}」：${r.receipt}`);
     },
-    /** 退出再打开（时钟接着走）。 */
-    restart: async () => {
+    /** 退出再打开（时钟接着走）；closed：关着的时候做什么（换文件）。 */
+    restart: async (closed?: () => void) => {
       const now = Date.now();
       await quit();
+      closed?.();
       vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'], now });
       await open();
     },
