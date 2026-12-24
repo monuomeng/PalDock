@@ -26,8 +26,13 @@ import { errorText } from './util.js';
  * 只问「哪些能清」时零审批、零改动（Willem 2026-11-30 的验收 A）。
  */
 
+/** 看状态时不跑仓库自己配的监视程序（core.fsmonitor）：看一眼不该执行仓库里指定的命令。 */
+const NO_MONITOR = ['-c', 'core.fsmonitor=false'] as const;
+const READ_ONLY = ['--no-optional-locks', ...NO_MONITOR] as const;
 /** 只读：不刷新索引、不拿可选的锁。 */
-const readGit = (cwd: string, args: readonly string[]) => git(cwd, ['--no-optional-locks', ...args]);
+export const readGit = (cwd: string, args: readonly string[]) => git(cwd, [...READ_ONLY, ...args]);
+/** 用 git 删一个工作目录、注销登记；有没提交的改动它自己会拒绝。它删之前也会看一遍状态。 */
+export const dropWorktree = (repo: string, path: string) => git(repo, [...NO_MONITOR, 'worktree', 'remove', path], 300_000);
 
 interface WorktreeEntry {
   path: string;
@@ -266,7 +271,7 @@ async function ignoreRoots(worktree: string, files: readonly string[]): Promise<
   }
   const ignoredDirs = new Set<string>();
   if (prefixes.size > 0) {
-    const out = await gitInput(worktree, ['--no-optional-locks', 'check-ignore', '-z', '--stdin'], `${[...prefixes].join('\0')}\0`).catch(() => '');
+    const out = await gitInput(worktree, [...READ_ONLY, 'check-ignore', '-z', '--stdin'], `${[...prefixes].join('\0')}\0`).catch(() => '');
     for (const p of out.split(/\0|\r?\n/).filter(Boolean)) ignoredDirs.add(p.replace(/\\/g, '/'));
   }
   const roots: Record<string, string | null> = {};
@@ -893,7 +898,7 @@ export class WorktreeCleanupService {
       const refsChanged = await this.commitRefsChanged(repo, item);
       if (refsChanged) return { state: 'skipped', note: refsChanged };
       // 只注销这一条登记（目录已经不在，worktree remove 会清掉它的登记）；不跑仓库级 prune，别的失效登记不受影响
-      await withWorktreeLock(repo, () => git(repo, ['worktree', 'remove', item.path]));
+      await withWorktreeLock(repo, () => dropWorktree(repo, item.path));
       return { state: 'done', note: '目录已经不在了，注销了 git 里这一条登记' };
     }
     // 白名单外的状态、暂存改动由宿主强制保留：不管卡片上选了什么，也不管是盘点时就有还是预览后才出现的
@@ -963,11 +968,11 @@ export class WorktreeCleanupService {
       if (existsSync(item.path)) {
         return { state: 'done', note: `改动已备份到 ${dir}，工作目录已删；原路径上又出现了一个新目录（不是这次清理的），没有动它，git 里的登记也留着` };
       }
-      await withWorktreeLock(repo, () => git(repo, ['worktree', 'remove', item.path]));
+      await withWorktreeLock(repo, () => dropWorktree(repo, item.path));
       return { state: 'done', note: `未提交的 ${item.files.length} 处改动（新增、修改、删除）已备份到 ${dir}（清单 ${BACKUP_MANIFEST}，文件在 ${BACKUP_PAYLOAD}/）；删了工作目录${kept}` };
     }
     // 干净的工作树：不加 --force（有改动 git 会拒绝，等于再兜一层底）；被忽略的文件随目录一起删
-    await withWorktreeLock(repo, () => git(repo, ['worktree', 'remove', item.path]));
+    await withWorktreeLock(repo, () => dropWorktree(repo, item.path));
     if (action === 'remove_keep_branch' || !item.branch) return { state: 'done', note: `删了工作目录${kept}` };
     const branchGone = await git(repo, ['branch', '-d', item.branch]).then(() => true, () => false);
     return { state: 'done', note: branchGone ? `删了工作目录和分支 ${item.branch}` : `删了工作目录；分支 ${item.branch} 没删：git 认为它还没合进当前分支（不用 -D）` };

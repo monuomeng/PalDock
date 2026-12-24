@@ -774,18 +774,19 @@ export function withSettingsHome(f, { versionLow = false } = {}) {
   f['service.status'] = { ...f['service.status'], dataRoot: 'D:\\PalDockData' };
   f['service.diskUse'] = { bytes: { database: 523 * 1024 * 1024, backups: 2.4 * 1024 * 1024 * 1024, worktrees: 890 * 1024 * 1024, artifacts: 41.5 * 1024 * 1024, logs: 812 * 1024, memory: 0, personal: 2048, other: 1.5 * 1024 * 1024 }, unread: 2, free: 118.4 * 1024 * 1024 * 1024, at: '2026-12-24T02:00:00.000Z' };
   const oldFile = (kind, name, label, bytes, at) => ({ id: `${kind}/${name}`, kind, label, bytes, at, changedAt: 1 });
-  f['oldFiles.list'] = [
+  const files = [
     oldFile('upgrade_backup', 'a', '数据库第 60 版，升级前', 520 * 1024 * 1024, '2026-11-02T02:00:00Z'),
     oldFile('upgrade_backup', 'b', '数据库第 61 版，升级前', 530 * 1024 * 1024, '2026-11-08T02:00:00Z'),
     oldFile('process_log', 'p1', '名字特别长的演示网页服务'.repeat(8), 210 * 1024 * 1024, '2026-11-10T02:00:00Z'),
     oldFile('replaced_data', 'r', '恢复时换下来的数据', 700 * 1024 * 1024, '2026-11-01T02:00:00Z'),
   ];
+  f['oldFiles.list'] = { files, links: ['D:\\PalDockData\\logs\\hosted'] };
   f['oldFiles.remove'] = { removed: 2, bytes: 740 * 1024 * 1024, kept: [{ label: '数据库第 61 版，升级前', why: 'busy' }] };
   f.__diagnostics = [
     { name: 'program.json', about: '程序和系统的版本、本地服务现在的状态', text: '{\n  "版本": "0.6.0",\n  "系统": "win32"\n}\n', log: false },
     { name: 'starts.json', about: '每次启动、退出、恢复和出错的时间和代号，没有原话', text: '{\n  "记录": []\n}\n', log: false },
     { name: 'runs.json', about: '最近 200 次运行：结果、原因代号、用时', text: `${'{ "状态": "succeeded", "结束原因": "done" }\n'.repeat(400)}`, log: false },
-    { name: 'logs/service-2026-12-24.log', about: '日志原文：路径换成了代号，但可能还有命令、文件名和你写的字', text: `2026-12-24T01:02:03.004Z open <项目 1>/${'很长的文件名'.repeat(40)}.ts\n<img src=x onerror="window.__xss=1">\n`, log: true },
+    { name: 'logs/service-2026-12-24.log', about: '日志原文：完整的路径和网址尽量抹掉了，但可能还有相对路径、文件名、命令、别的程序的名字和你写的字', text: `2026-12-24T01:02:03.004Z open <项目 1>/${'很长的文件名'.repeat(40)}.ts\n<img src=x onerror="window.__xss=1">\n`, log: true },
   ];
   f['service.diagnostics'] = { dataRoot: 'D:\\PalDockData', logDir: 'D:\\PalDockData\\logs', logRetentionDays: 14, backups: 2, backupDir: 'D:\\PalDockData\\backups' };
   const codex = versionLow

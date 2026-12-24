@@ -120,21 +120,31 @@ export interface Place {
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** 带账号密码的网址（密码里可能有 /）、git@主机:仓库：整段抹掉。 */
+const WITH_ACCOUNT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"]*@[^\s"]*|[\w.-]+@[\w.-]+:[^\s"'<>]+/gi;
+const URL_TAIL = /\b((?!file:)[a-z][a-z0-9+.-]*:\/\/)([^\s/"'<>()]+)[^\s"'<>]*/gi;
+/** 完整路径从哪开始：file://、盘符、两条反斜杠、~/、/；<项目 1>\src 和 src/a.ts 这样的不算。 */
+const PATH_START = String.raw`(?:file:\/\/|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|(?<![\w>\\])(?:\\\\|~[\\/])|(?<![\p{L}\p{N}_>/.\\~…-])\/(?=[^\s/]))`;
+/** 单引号括着的到那个引号；别的到双引号、反引号、尖括号、行尾。名字里会有空格和逗号，宁可多抹；冒号后面不是斜杠的留着（行号、错误原因）。 */
+const QUOTED_PATH = new RegExp(`'${PATH_START}[^\\r\\n]*?'(?![\\p{L}\\p{N}])`, 'giu');
+const BARE_PATH = new RegExp(`${PATH_START}(?:[^\\r\\n"\`<>|:]|:(?=[\\\\/]))*`, 'giu');
+
 /**
- * 日志原文带出去之前：密钥按已有的规则盖掉，认得的位置换成代号，别的绝对路径换成「路径」，网址只留到主机名。
- * 只是尽力：命令、文件名、他写的字还可能在里面，所以默认不带、勾之前要他自己看。
+ * 日志原文带出去之前：密钥按已有的规则盖掉，认得的位置换成代号，别的完整路径换成「路径」，网址只留到主机名。
+ * 只是尽力：相对路径、命令、别的程序的名字、他写的字还可能在里面，所以默认不带、勾之前要他自己看。
  */
 export function scrubLog(text: string, places: readonly Place[]): string {
   const known = [...places].filter(({ path }) => path.length > 3).sort((a, b) => b.path.length - a.path.length);
+  // 网址先抹：电脑名换成代号以后就认不出是网址了
+  const plain = redact(text)
+    .replace(WITH_ACCOUNT, '<地址>')
+    .replace(URL_TAIL, '$1$2/…');
   const swapped = known.reduce((out, { path, name }) => {
     // 正反斜杠、JSON 里写两遍的反斜杠都算；Windows 的路径不分大小写
     const pattern = path.split(/[\\/]+/).map(escaped).join('(?:\\\\{1,2}|/)');
     return out.replace(new RegExp(`${pattern}(?![\\w-])`, 'gi'), `<${name}>`);
-  }, redact(text));
-  return swapped
-    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)([^\s/"'<>()]+)[^\s"'<>()]*/gi, (whole, scheme: string, host: string) => (scheme.toLowerCase() === 'file://' ? '<路径>' : `${scheme}${host}/…`))
-    .replace(/(^|[\s"'(=：，])(?:[A-Za-z]:[\\/]|\\\\)[^\s"'<>|()]+/gm, '$1<路径>')
-    .replace(/(^|[\s"'(=：，])\/(?:[^\s"'<>|()/]+\/)+[^\s"'<>|()]*/gm, '$1<路径>');
+  }, plain);
+  return swapped.replace(QUOTED_PATH, "'<路径>'").replace(BARE_PATH, '<路径>');
 }
 
 /** 日志目录里每天的那几份，旧的在前；读不了的跳过。 */
@@ -184,6 +194,6 @@ export function diagnosticEntries(input: { program: Record<string, unknown>; fac
           plain('runs.json', '最近 200 次运行：结果、原因代号、用时', facts.runs),
         ]
       : []),
-    ...input.logs.map(({ name, text }) => ({ name: `logs/${name}`, about: '日志原文：路径换成了代号，但可能还有命令、文件名和你写的字', text: scrubLog(text, input.places), log: true })),
+    ...input.logs.map(({ name, text }) => ({ name: `logs/${name}`, about: '日志原文：完整的路径和网址尽量抹掉了，但可能还有相对路径、文件名、命令、别的程序的名字和你写的字', text: scrubLog(text, input.places), log: true })),
   ];
 }

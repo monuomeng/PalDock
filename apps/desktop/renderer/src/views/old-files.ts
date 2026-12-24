@@ -37,12 +37,13 @@ export function oldFiles(cleared: () => void): HTMLElement {
     said.textContent = after || '在看…';
     showing = box;
     try {
-      const files = await call('oldFiles.list', {});
+      const { files, links } = await call('oldFiles.list', {});
+      const skipped = links.length ? `没有看的（是连到别处的链接）：${links.join('、')}。` : '';
       if (files.length === 0) {
-        said.textContent = after || '没有可以清的。';
+        said.textContent = `${after || '没有可以清的。'}${skipped}`;
         close();
       } else {
-        said.textContent = after;
+        said.textContent = `${after}${skipped}`;
         box.replaceChildren(picker(files, said, close, (result) => {
           cleared();
           return look(resultText(result));

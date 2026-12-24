@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { lstat, readdir, readlink, realpath, rm, rmdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { credentialTarget, git, ignoredNow, parseStatus, reviewIgnored } from '@paldock/application';
+import { credentialTarget, dropWorktree, ignoredNow, parseStatus, readGit, reviewIgnored } from '@paldock/application';
 import { backupNameOf, CHANNEL_PROVIDERS, DB_FILES, PERSONAL_DATA_DIR, RESTORE_JOURNAL, RESTORE_UNOPENED } from '@paldock/contracts';
 import { acquireDataLock, isInside, LOCK_FILE, samePath } from '@paldock/platform';
 import { peek } from '@paldock/storage-sqlite';
@@ -102,14 +102,18 @@ export async function surveyData(dataRoot: string): Promise<DataSurvey> {
   return survey;
 }
 
+/** `git ls-files -v` 里他让 git 别看的文件：小写字母是 assume-unchanged，S 是 skip-worktree。改过也不会出现在 status 里。 */
+const UNWATCHED = /(?:^|\0)(?:[a-z]|S) /;
+
 /** 工作目录里的东西是不是全在分支上：没有改动、没有新文件，被忽略的都能重建，提交都在某个分支上。查不了算不是。 */
 async function nothingToLose(path: string): Promise<boolean> {
   try {
     if (!(await lstat(path)).isDirectory()) return false;
-    const ask = (...args: string[]) => git(path, ['--no-optional-locks', ...args]);
+    const ask = (...args: string[]) => readGit(path, args);
     // 自己的 .git 没了的话，git 会往上找到别的仓库
     if (!samePath(await realpath((await ask('rev-parse', '--show-toplevel')).trim()), await realpath(path))) return false;
     await ask('symbolic-ref', '-q', 'HEAD');
+    if (UNWATCHED.test(await ask('ls-files', '-v', '-z'))) return false;
     const status = await ask('status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored');
     return parseStatus(status).changed.length === 0 && reviewIgnored(await ignoredNow(path, status)).total === 0;
   } catch {
@@ -177,8 +181,8 @@ export async function removeData(dataRoot: string, agreed: DataSurvey, remove: (
 async function removeItem({ kind, path }: DataItem): Promise<void> {
   if (kind !== 'worktree') return rm(path, { recursive: true, maxRetries: 3, retryDelay: 300 });
   // 让 git 删：仓库里的登记一起去掉；有没提交的改动它自己也会拒绝（不带 --force）
-  const repo = (await git(path, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim();
-  await git(repo, ['worktree', 'remove', path], 300_000);
+  const repo = (await readGit(path, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim();
+  await dropWorktree(repo, path);
 }
 
 /** 空的才删；是链接的不动。 */

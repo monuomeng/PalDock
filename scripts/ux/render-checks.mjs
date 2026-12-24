@@ -621,7 +621,7 @@ const tidyCleared = await page.evaluate(async () => {
 });
 check(
   '诊断里「看看能清什么」：按类勾、换下来的数据默认不勾；再问一次写清各几份多大；点「取消」不清；清完说空出多少、哪份没清，重算「占多少」',
-  JSON.stringify(tidySeen.ticks) === '[["upgrade_backup",true],["process_log",true],["replaced_data",false]]' && tidySeen.button === '清掉勾上的 3 份（1.2 GB）…' && !tidySeen.wide && tidyCleared.refused.length === 0 && tidyCleared.asked === '要清掉这些：\n\n· 升级前的自动备份：2 份，1.0 GB\n· 结束了的进程的日志：1 份，210 MB\n\n删了找不回来。' && JSON.stringify(tidyCleared.ids) === '["upgrade_backup/a","upgrade_backup/b","process_log/p1"]' && tidyCleared.agreed.includes('service.diskUse') && tidyCleared.agreed.includes('oldFiles.list') && tidyCleared.said === '清了 2 份，空出 740 MB。有 1 份没清：数据库第 61 版，升级前（没删成，可能被别的程序占着）。' && tidyCleared.closed,
+  JSON.stringify(tidySeen.ticks) === '[["upgrade_backup",true],["process_log",true],["replaced_data",false]]' && tidySeen.button === '清掉勾上的 3 份（1.2 GB）…' && !tidySeen.wide && tidyCleared.refused.length === 0 && tidyCleared.asked === '要清掉这些：\n\n· 升级前的自动备份：2 份，1.0 GB\n· 结束了的进程的日志：1 份，210 MB\n\n删了找不回来。' && JSON.stringify(tidyCleared.ids) === '["upgrade_backup/a","upgrade_backup/b","process_log/p1"]' && tidyCleared.agreed.includes('service.diskUse') && tidyCleared.agreed.includes('oldFiles.list') && tidyCleared.said === '清了 2 份，空出 740 MB。有 1 份没清：数据库第 61 版，升级前（没删成，可能被别的程序占着）。没有看的（是连到别处的链接）：D:\\PalDockData\\logs\\hosted。' && tidyCleared.closed,
   JSON.stringify({ tidySeen, tidyCleared }),
 );
 // 导出诊断（P6-06）：点了才收集；日志默认不勾；全文点开看；重画后勾过的还在；存的只交名字

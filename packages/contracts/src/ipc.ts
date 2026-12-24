@@ -26,7 +26,7 @@ import type { ExternalClientRecord } from './external.js';
 import type { HostedProcessView } from './hosted.js';
 import { TODO_ACTIONS, type PersonalDataExport, type TodoBoard, type TodoOfProject, type TodoOfTask } from './todos.js';
 import { PREFERENCE_PAGE_ACTIONS, type PreferencePage } from './preferences.js';
-import { PickedOldFile, type OldFile, type OldFilesRemoved } from './old-files.js';
+import { PickedOldFile, type OldFilesFound, type OldFilesRemoved } from './old-files.js';
 import { MEMORY_KINDS, type MemoryPage } from './memory.js';
 import type { HeldMessage, RestoreLoss, RestoreNotice } from './restore.js';
 import type { HandOverResult, InspectionSettingsView, ProjectSteward, StewardBoard } from './steward.js';
@@ -507,7 +507,7 @@ export interface CommandResults {
   'service.status': { version: string; /** 数据库迁移到第几版。 */ dbVersion: number; startedAt: string; interruptedRuns: number; runtime: string; dataRoot: string };
   'service.diagnostics': ServiceDiagnostics;
   'service.diskUse': DiskUse;
-  'oldFiles.list': OldFile[];
+  'oldFiles.list': OldFilesFound;
   'oldFiles.remove': OldFilesRemoved;
   'service.diagnosticFacts': DiagnosticFacts;
   'project.grants': ProjectGrant[];
