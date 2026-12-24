@@ -17,7 +17,9 @@
     System::Call 'kernel32::CreateFileW(w "${_FILE}", i 0x40000000, i 7, p 0, i 3, i 0, p 0) p .R9 ?e'
     Pop ${_OUT}
     ${if} $R9 = -1
-      ${if} ${_OUT} <> 32
+      ${if} ${_OUT} = 32
+        StrCpy ${_OUT} 1
+      ${else}
         StrCpy ${_OUT} 0
       ${endIf}
     ${else}
@@ -78,6 +80,17 @@
       !insertmacro paldockWaitClosed "$INSTDIR" 0
     ${endIf}
   !endif
+!macroend
+
+; The old copy could not be removed. electron-builder's own version shows a box even in a silent setup, which then never ends.
+!macro customUnInstallCheck
+  ${if} ${Errors}
+    DetailPrint "Uninstall was not successful. Not able to launch uninstaller!"
+  ${elseIf} $R0 <> 0
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0" /SD IDOK
+    SetErrorLevel 2
+    Quit
+  ${endIf}
 !macroend
 
 !macro customInstall

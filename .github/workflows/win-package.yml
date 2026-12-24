@@ -53,6 +53,7 @@ jobs:
           done
           ls -la old-setup/*.exe new-setup/*.exe | tee win-out/size.txt
       - name: 装、升级、卸载走一遍
+        timeout-minutes: 30
         run: node new/scripts/p6/install-check.mjs --old old-setup/PalDock-Setup-*.exe --new new-setup/PalDock-Setup-*.exe --out win-out 2>&1 | tee win-out/install-check.log
       - uses: actions/upload-artifact@v4
         if: always()
