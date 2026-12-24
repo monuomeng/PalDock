@@ -4,7 +4,7 @@
  * 命令都是本机 node 脚本（云端不碰真实执行器）；Windows 进程树、睡眠、退出对话框留到设备上验。
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -100,7 +100,7 @@ const humanReason = (subtaskId: string) => events.flatMap((e) => (e.type === 'ga
 
 const LIMITS = { aliveMs: 1_000, readyTimeoutMs: 3_000, readyPollMs: 100, watchMs: 100, minuteMs: 600 };
 
-async function setup(limits: Partial<typeof LIMITS & { approvalTtlMs: number; logWarnBytes: number }> = {}) {
+async function setup(limits: Partial<typeof LIMITS & { approvalTtlMs: number; logWarnBytes: number; logKeepBytes: number }> = {}) {
   root = mkdtempSync(join(tmpdir(), 'paldock-au14-'));
   repo = join(root, 'repo');
   mkdirSync(repo);
@@ -111,6 +111,8 @@ async function setup(limits: Partial<typeof LIMITS & { approvalTtlMs: number; lo
   writeFileSync(join(repo, 'server.js'), "require('node:http').createServer((q, s) => s.end('ok')).listen(Number(process.argv[2]), '127.0.0.1');\nconsole.log('listening');\n");
   writeFileSync(join(repo, 'crash.js'), "console.log('boom: 缺少配置');\nprocess.exit(3);\n");
   writeFileSync(join(repo, 'idle.js'), 'setInterval(() => {}, 1000);\n');
+  // 一直往外打字的：每行带序号
+  writeFileSync(join(repo, 'chatty.js'), "let n = 0;\nsetInterval(() => console.log('第 ' + ++n + ' 行'), 5);\n");
   // 模拟的长任务：等一会儿写结果文件，按参数的退出码退出
   writeFileSync(join(repo, 'job.js'), "setTimeout(() => { require('node:fs').writeFileSync('result.json', '{\"pass\":9}'); console.log('通过 9/10'); process.exit(Number(process.argv[2] ?? 0)); }, Number(process.argv[3] ?? 800));\n");
   // 跑着，直到测试放下 exit-now 这个文件才以退出码 7 退出（不靠计时：Windows 上核实要列进程，慢）
@@ -274,21 +276,13 @@ describe('AU-14 托管常驻进程', { timeout: 60_000 }, () => {
     expect([card.status, card.taskTitle !== null, card.logBytes! > 0, card.recentOutput.length > 0]).toEqual(['running', true, true, true]);
   });
 
-  it('你停一个进程（桌面和飞书 / Telegram 的 /stop）：按进程树核实后「已停止」；已经不在的停不了；重名不猜；日志过大提醒一次', async () => {
-    await setup({ logWarnBytes: 1 });
+  it('你停一个进程（桌面和飞书 / Telegram 的 /stop）：按进程树核实后「已停止」；已经不在的停不了；重名不猜', async () => {
+    await setup();
     const port = await freePort();
     onWork = startService({ name: '演示网页', command: node('server.js', String(port)), purpose: '让用户能打开网页', readyPort: port });
     const { taskId } = await runTask();
     approve(await one(taskId, 'asking'));
     const running = await one(taskId, 'running');
-    // 日志超过提醒的大小：说一次，记下时间，不停、不截断
-    await until(() => store.processes.get(running.id)!.logWarnedAt, (v) => v !== null, '日志提醒');
-    await new Promise((r) => setTimeout(r, 400));
-    const warned = said().filter((m) => m.body.includes('的输出日志已经'));
-    expect(warned).toHaveLength(1);
-    expect(warned[0]!.body).toContain('PalDock 不会停它、也不截断日志');
-    expect(store.processes.get(running.id)!.status).toBe('running');
-
     const replies: { title: string; lines: string[] }[] = [];
     const commands = new RemoteCommands({ store, tasks, publish: () => {}, reply: (_c, card) => void replies.push(card as never), now: () => new Date(), limits: P2_DEFAULTS, hosted: () => hosted });
     const ctx = (kind: 'dm' | 'group') => ({ eventId: `e-${Math.random()}`, account: {}, conversation: { id: 'c1', kind, provider: 'feishu', defaultWorkspaceId: workspaceId } }) as unknown as InboundContext;
@@ -307,6 +301,26 @@ describe('AU-14 托管常驻进程', { timeout: 60_000 }, () => {
     await expect(hosted.stopByUser(running.id)).rejects.toThrow('「演示网页」已经不在运行了');
     await commands.text(ctx('dm'), '/stop 演示网页');
     expect(replies.at(-1)!.title).toBe('现在没有在运行的进程');
+  });
+
+  it('常驻进程的日志到了上限（P6-04）：旧的删掉只留最近的，进程照跑、接着往里写；到几次都只说一次', async () => {
+    await setup({ logWarnBytes: 4000, logKeepBytes: 1000 });
+    onWork = startService({ name: '话多的', command: node('chatty.js'), purpose: '演示' });
+    const { taskId } = await runTask();
+    approve(await one(taskId, 'asking'));
+    const running = await one(taskId, 'running');
+    const text = () => readFileSync(running.logPath!, 'utf8');
+    const first = () => Number(/^第 (\d+) 行$/m.exec(text())?.[1] ?? 0);
+    const cut = await until(first, (n) => n > 200, '截过一次');
+    expect(text()).toMatch(/^(第 \d+ 行\n)*\[PalDock 在 \S+ 删掉了更早的输出，只留最近 0 MB\]\n/);
+    await until(first, (n) => n > cut + 200, '又截了一次');
+    expect(statSync(running.logPath!).size).toBeLessThan(20_000);
+    const told = said().filter((m) => m.body.includes('的输出日志已经'));
+    expect(told).toHaveLength(1);
+    expect(told[0]!.body).toMatch(/^常驻进程「话多的」.*PalDock 删掉了旧的，只留最近.*进程照常在跑/s);
+    const now = store.processes.get(running.id)!;
+    expect([now.status, now.outcome, now.logWarnedAt !== null]).toEqual(['running', 'met', true]);
+    expect([running.pid!, running.childPid!].map(alive)).toEqual([true, true]);
   });
 
   it('启动即退出：未达成，带退出码和最后几行输出；闸门按「未达成」交给你，不看助手自报的达成', async () => {
@@ -703,6 +717,20 @@ describe('AU-14 长任务', { timeout: 60_000 }, () => {
     await one(taskId, 'exited');
     await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
     expect(prompts).toHaveLength(2);
+  });
+
+  it('长任务的日志不截（整份输出要交给成员看）：到了上限只提醒一次', async () => {
+    await setup({ logWarnBytes: 1000, logKeepBytes: 100 });
+    onWork = startJobOnce({ name: '回归测试', command: node('chatty.js'), purpose: '跑一遍样例', maxMinutes: 30 });
+    const { taskId } = await runTask('跑回归测试并汇报通过率');
+    approve(await one(taskId, 'asking'));
+    const running = await one(taskId, 'running');
+    await until(() => store.processes.get(running.id)!.logWarnedAt, (v) => v !== null, '日志提醒');
+    await new Promise((r) => setTimeout(r, 400));
+    const told = said().filter((m) => m.body.includes('的输出日志已经'));
+    expect(told.map((m) => m.body)).toEqual([expect.stringContaining('PalDock 不会停它、也不截断日志')]);
+    expect(readFileSync(running.logPath!, 'utf8')).toMatch(/^第 1 行\n第 2 行\n/);
+    expect(store.processes.get(running.id)!.status).toBe('running');
   });
 
   it('叫醒那一轮：提示里直接带输出末尾；读这个长任务的日志文件由宿主放行，同目录别的文件、整个日志目录照常算敏感', async () => {

@@ -131,6 +131,14 @@ export function checkCommandText({ checkCommand, checkConfirmedAt }: TaskRecord)
 
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
+const MB = 1024 * 1024;
+
+/** 文件多大：不到 100 MB 带一位小数，到了 1 GB 换单位。 */
+export function sizeText(bytes: number): string {
+  if (bytes < MB) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return bytes < 1024 * MB ? `${(bytes / MB).toFixed(bytes < 100 * MB ? 1 : 0)} MB` : `${(bytes / 1024 / MB).toFixed(1)} GB`;
+}
+
 export const time = (iso: string | null | undefined) => (iso ? timeFormat.format(new Date(iso)) : '—');
 
 const clockFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' });

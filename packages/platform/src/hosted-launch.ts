@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, truncateSync } from 'node:fs';
 import { childEnv, nodeRuntimeEnv } from './child-env.js';
 
 /**
@@ -92,18 +92,37 @@ export function readHostedChildPid(logPath: string): number | undefined {
   }
 }
 
-/** 日志最后几行（只读文件末尾 maxBytes 字节）；没有日志为空串。 */
-export function tailLog(logPath: string, lines: number, maxBytes = 64 * 1024): string {
-  if (!existsSync(logPath)) return '';
-  const fd = openSync(logPath, 'r');
+/** 文件末尾最多 maxBytes 字节，和文件一共多大。 */
+function readEnd(path: string, maxBytes: number): { end: Buffer; size: number } {
+  const fd = openSync(path, 'r');
   try {
     const size = fstatSync(fd).size;
-    const length = Math.min(size, maxBytes);
-    const buffer = Buffer.alloc(length);
-    readSync(fd, buffer, 0, length, size - length);
-    const text = buffer.toString('utf8').replace(/\r\n/g, '\n').replace(/\n+$/, '');
-    return text.split('\n').slice(-lines).join('\n');
+    const buffer = Buffer.alloc(Math.min(size, maxBytes));
+    return { end: buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, size - buffer.length)), size };
   } finally {
     closeSync(fd);
   }
+}
+
+/** 日志最后几行（只读文件末尾 maxBytes 字节）；没有日志为空串。 */
+export function tailLog(logPath: string, lines: number, maxBytes = 64 * 1024): string {
+  if (!existsSync(logPath)) return '';
+  const text = readEnd(logPath, maxBytes).end.toString('utf8').replace(/\r\n/g, '\n').replace(/\n+$/, '');
+  return text.split('\n').slice(-lines).join('\n');
+}
+
+/**
+ * 删掉日志里旧的，只留最后 keepBytes 字节（从整行开始），最前面写一句 note；本来就不超过的不动。返回截了没有。
+ * 命令还在往里写也能截：包装是按追加打开的，清空以后它接着从头写。读完到清空之间写进来的几行会丢，
+ * 清空到写回之间写进来的会排到前面。
+ */
+export function trimLog(logPath: string, keepBytes: number, note: string): boolean {
+  const { end, size } = readEnd(logPath, keepBytes);
+  if (size <= keepBytes) return false;
+  // 留的那段里除了末尾没有别的换行（一行特别长）：从中间切开也留着
+  const line = end.indexOf(0x0a) + 1;
+  const kept = Buffer.concat([Buffer.from(`${note}\n`), end.subarray(line === end.length ? 0 : line)]);
+  truncateSync(logPath);
+  appendFileSync(logPath, kept);
+  return true;
 }

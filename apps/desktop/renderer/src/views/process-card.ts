@@ -1,7 +1,7 @@
 import type { HostedProcessView, HostedStatus } from '@paldock/contracts';
 import { call } from '../api.js';
 import { codeBlock, h } from '../dom.js';
-import { time } from '../format.js';
+import { sizeText, time } from '../format.js';
 import { taskLink } from '../router.js';
 import type { Act } from './approval-card.js';
 
@@ -12,7 +12,7 @@ import type { Act } from './approval-card.js';
  */
 const KIND = { service: '常驻进程', job: '长任务' } as const;
 
-/** 日志超过多大标出来（和宿主提醒你的 200 MB 一致；值在这里各写一份，渲染进程只引类型）。 */
+/** 日志到了多大标出来（和宿主的 200 MB 一致；值在这里各写一份，渲染进程只引类型）。 */
 const LOG_WARN_BYTES = 200 * 1024 * 1024;
 
 /** 能点停止的状态：在运行、启动中、没确认停掉的（再停一次）。 */
@@ -49,7 +49,6 @@ function runFor(fromIso: string, toIso: string | null): string {
   return hours < 24 ? `${hours} 小时 ${m % 60} 分钟` : `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`;
 }
 
-const sizeText = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(bytes < 100 * 1024 * 1024 ? 1 : 0)} MB`);
 const minutesText = (m: number) => (m % 60 === 0 ? `${m / 60} 小时` : m > 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分钟` : `${m} 分钟`);
 
 export function processCard(p: HostedProcessView, act: Act, options: { compact?: boolean } = {}): HTMLElement {
@@ -63,7 +62,7 @@ export function processCard(p: HostedProcessView, act: Act, options: { compact?:
     p.logBytes !== null ? `日志 ${sizeText(p.logBytes)}` : null,
     p.launchedAt ? `启动于 ${time(p.launchedAt)}` : null,
   ].filter(Boolean);
-  const bigLog = p.logBytes !== null && (p.logBytes >= LOG_WARN_BYTES || !!p.logWarnedAt);
+  const bigLog = job && p.logBytes !== null && (p.logBytes >= LOG_WARN_BYTES || !!p.logWarnedAt);
   const stop = STOPPABLE.includes(p.status)
     ? h('button', { type: 'button', class: 'danger', 'data-action': 'process-stop', onclick: act(() => call('process.stop', { processId: p.id })) }, p.status === 'stopping' && p.endedAt ? '再停一次' : '停止')
     : null;
@@ -87,6 +86,7 @@ export function processCard(p: HostedProcessView, act: Act, options: { compact?:
     p.status === 'running' && p.outcome === 'unmet' && p.outcomeText ? h('p', { class: 'process-outcome tone-warn' }, p.outcomeText) : null,
     p.wrapperGone && STOPPABLE.includes(p.status) ? h('p', { class: 'hint' }, '启动包装不在了，命令还在：之后退出时记不到退出码，输出不再采集。') : null,
     job ? h('p', { class: 'hint' }, '脚本自己调用大模型的费用 PalDock 记不到，不在用量页里。') : null,
+    !job && p.logWarnedAt ? h('p', { class: 'hint' }, `日志到过 ${sizeText(LOG_WARN_BYTES)}，旧的已经删掉，只留最近的。`) : null,
     bigLog ? h('p', { class: 'process-outcome tone-warn' }, `日志已经 ${sizeText(p.logBytes!)}，还在涨：PalDock 不会停它、也不截断，不需要了就停掉。`) : null,
     !options.compact && p.recentOutput
       ? h('details', { class: 'process-output', open: p.status === 'exited' && p.outcome !== 'met' }, h('summary', {}, '最近输出'), codeBlock(p.recentOutput))

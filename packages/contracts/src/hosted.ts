@@ -74,7 +74,7 @@ export interface HostedProcessRecord {
   reportedAt: string | null;
   /** 长任务结束后叫醒过发起的成员。 */
   wokeAt: string | null;
-  /** 日志超过提醒的大小后提醒过你（只提醒一次，不停、不截断）。 */
+  /** 日志到过上限，跟你说过了（只说一次）：常驻进程的从那以后只留最近的，长任务的不截。 */
   logWarnedAt: string | null;
   version: number;
   createdAt: string;

@@ -19,7 +19,7 @@ import {
   type StorePort,
 } from '@paldock/contracts';
 import { classifyRisk, commandWords, gitAskOf, isGitWrite, OP_TEXT, protectedWriteHit, REMOTE_CHANGE_TEXT, remoteChangeOf, scopeFingerprint, taskMachine, type OperationKind, type RemoteChange } from '@paldock/domain';
-import { childEnv, findSame, isInsideReal, launchHosted, readHostedChildPid, readHostedExit, tailLog, type HostedExit, type HostedSpawnSpec, type ProcessInfo } from '@paldock/platform';
+import { childEnv, findSame, isInsideReal, launchHosted, readHostedChildPid, readHostedExit, tailLog, trimLog, type HostedExit, type HostedSpawnSpec, type ProcessInfo } from '@paldock/platform';
 import { planSpawn, runCheck } from './check-runner.js';
 import { realProcessOps, rootStartedAt, verifyAndKill, type ProcessOps } from './exit-check.js';
 import { protectedPathsOf } from './git.js';
@@ -51,11 +51,13 @@ export interface HostedLimits {
   aliveCheckMs: number;
   /** 长任务最长运行时间的一分钟有多长（测试里调小）。 */
   minuteMs: number;
-  /** 日志超过多大提醒你一次（不停、不截断；默认 200 MB）。 */
+  /** 日志到了多大：常驻进程的删掉旧的，长任务的不截、提醒你一次（默认 200 MB）。 */
   logWarnBytes: number;
+  /** 常驻进程的日志截的时候留最近多少（默认 20 MB）。 */
+  logKeepBytes: number;
 }
 
-const DEFAULT_LIMITS: HostedLimits = { aliveMs: 10_000, readyTimeoutMs: 60_000, readyPollMs: 1_000, watchMs: 5_000, approvalTtlMs: 30 * 60 * 1000, aliveCheckMs: 30_000, minuteMs: 60_000, logWarnBytes: 200 * 1024 * 1024 };
+const DEFAULT_LIMITS: HostedLimits = { aliveMs: 10_000, readyTimeoutMs: 60_000, readyPollMs: 1_000, watchMs: 5_000, approvalTtlMs: 30 * 60 * 1000, aliveCheckMs: 30_000, minuteMs: 60_000, logWarnBytes: 200 * 1024 * 1024, logKeepBytes: 20 * 1024 * 1024 };
 
 export interface HostedDeps {
   store: StorePort;
@@ -133,6 +135,8 @@ const RISK_ORDER: readonly RiskLevel[] = ['low', 'medium', 'high'];
 /** 在哪停（启动通知、任务结束时点名还在运行的进程用）。 */
 export const stopHint = (name: string): string => `要停：桌面项目页「常驻进程」里点「停止」，或在飞书 / Telegram 单聊里发「/stop ${name}」`;
 
+const megabytes = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
+
 const KIND_TEXT: Record<HostedKind, string> = { service: '常驻进程', job: '长任务' };
 
 /** 给界面看的一条托管进程：记录加日志大小和最近一段输出（界面只取最近一段）。 */
@@ -163,6 +167,8 @@ const DENIED_TEXT: Record<string, string> = {
 export class HostedProcessService {
   private readonly limits: HostedLimits;
   private readonly ops: ProcessOps;
+  /** 日志截不动、已经记过一次的。 */
+  private readonly untrimmed = new Set<string>();
   private readonly batch: MicroBatch<PersistentEvent>;
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private watcher: ReturnType<typeof setInterval> | undefined;
@@ -572,7 +578,7 @@ export class HostedProcessService {
     for (const id of this.launched.keys()) if (!active.some((p) => p.id === id)) this.launched.delete(id);
     for (const record of active) {
       if (record.status !== 'running' || !record.logPath) continue;
-      this.warnLog(record);
+      this.capLog(record);
       const exit = readHostedExit(record.logPath);
       if (record.kind === 'service') {
         if (exit) this.exited(record, exit.code, `自己退出了，退出码 ${codeText(exit)}`);
@@ -637,9 +643,12 @@ export class HostedProcessService {
     this.store.processes.mark(record.id, { notifiedAt: nowIso() });
   }
 
-  /** 日志超过 logWarnBytes 时提醒你一次（不停、不截断）。 */
-  private warnLog(record: HostedProcessRecord): void {
-    if (record.logWarnedAt || !record.logPath) return;
+  /**
+   * 日志到了 logWarnBytes（都不停进程）：常驻进程的删掉旧的、只留最近 logKeepBytes，第一次说一声，以后到了照删不再说（P6-04）；
+   * 长任务的整份输出要交给发起的成员看，不删，提醒你一次。
+   */
+  private capLog(record: HostedProcessRecord): void {
+    if (!record.logPath || (record.logWarnedAt && record.kind === 'job')) return;
     let size: number;
     try {
       size = statSync(record.logPath).size;
@@ -647,9 +656,24 @@ export class HostedProcessService {
       return;
     }
     if (size < this.limits.logWarnBytes) return;
-    const mb = Math.round(size / 1024 / 1024);
-    this.say(this.sessionOf(record), `${KIND_TEXT[record.kind]}「${record.name}」的输出日志已经 ${mb} MB${this.taskText(record)}，还在涨。PalDock 不会停它、也不截断日志；不需要了就停掉。${stopHint(record.name)}。`, record.taskId, begunAt(record));
+    if (record.kind === 'service' && !this.trimLog(record)) return;
+    if (record.logWarnedAt) return;
+    const what = record.kind === 'service'
+      ? `PalDock 删掉了旧的，只留最近 ${megabytes(this.limits.logKeepBytes)}；以后每次到 ${megabytes(this.limits.logWarnBytes)} 都这样，不再说。进程照常在跑，不需要了就停掉`
+      : '还在涨。PalDock 不会停它、也不截断日志；不需要了就停掉';
+    this.say(this.sessionOf(record), `${KIND_TEXT[record.kind]}「${record.name}」的输出日志已经 ${megabytes(size)}${this.taskText(record)}，${what}。${stopHint(record.name)}。`, record.taskId, begunAt(record));
     this.store.processes.mark(record.id, { logWarnedAt: nowIso() });
+  }
+
+  /** 截一次；截不动（比如被别的程序占着）的先不说，下次看到再试，日志里只记第一次。 */
+  private trimLog(record: HostedProcessRecord): boolean {
+    try {
+      return trimLog(record.logPath!, this.limits.logKeepBytes, `[PalDock 在 ${nowIso()} 删掉了更早的输出，只留最近 ${megabytes(this.limits.logKeepBytes)}]`);
+    } catch (error) {
+      if (!this.untrimmed.has(record.id)) this.deps.log(`trim hosted log ${record.id}: ${(error as Error).message}`);
+      this.untrimmed.add(record.id);
+      return false;
+    }
   }
 
   /** 任务完成或失败时还在运行的进程：在发起任务的对话里点名一次，写清在哪停。 */
