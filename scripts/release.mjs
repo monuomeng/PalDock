@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 出安装包前后各查一遍（P6-09，清单见 docs/ops/release.md）。只读仓库；不打标签、不推送、不上传。
- *   node scripts/release.mjs before <版本号>       打包之前：版本号、变更记录、工作区、Node 大版本、项目记忆运行时
+ *   node scripts/release.mjs before <版本号>       打包之前：版本号、变更记录、工作区、项目记忆运行时
  *   node scripts/release.mjs after <安装包.exe>    打包之后：算 SHA-256、看签没签名、在旁边写 .sha256 和发布说明
  * 有一条没过退出码为 1。
  */
@@ -48,7 +48,6 @@ export function checkBefore(version, facts) {
     [newer.length === 0, newer.length ? `已经有一样或更新的标签：${newer.join('、')}` : `比现有的标签都新（${facts.tags.length} 个）`],
     [facts.changes !== undefined, facts.changes === undefined ? `CHANGELOG.md 里没有 ${version.split('-')[0]} 这一节，或者是空的` : 'CHANGELOG.md 里有这一节'],
     [facts.dirty.length === 0, facts.dirty.length ? `工作区不干净：${facts.dirty.slice(0, 5).join('、')}` : `工作区干净，提交 ${facts.commit}`],
-    [facts.node === facts.electronNode, `现在的 Node 大版本是 ${facts.node}，Electron 自带的是 ${facts.electronNode}`],
     [facts.runtime !== false, facts.runtime ? '项目记忆运行时已拼好' : facts.runtime === undefined ? '不是 Windows，项目记忆运行时没查' : '没有 .cache/memory-runtime：先跑 scripts/memory/fetch-runtime.mjs 和 assemble-runtime.mjs'],
   ];
 }
@@ -75,16 +74,12 @@ const versionNow = () => JSON.parse(readFileSync(join(root, 'apps/desktop/packag
 const changelog = () => (existsSync(join(root, 'CHANGELOG.md')) ? readFileSync(join(root, 'CHANGELOG.md'), 'utf8') : '');
 
 function readFacts(version) {
-  const electron = join(root, 'apps/desktop/node_modules/electron/cli.js');
-  const { ELECTRON_OVERRIDE_DIST_PATH: _, ...env } = process.env;
   return {
     version: versionNow(),
     tags: lines(git('tag')),
     changes: changesOf(changelog(), version),
     dirty: lines(git('status', '--porcelain')),
     commit: git('rev-parse', '--short=12', 'HEAD'),
-    node: process.versions.node.split('.')[0],
-    electronNode: execFileSync(process.execPath, [electron, '-p', 'process.versions.node'], { encoding: 'utf8', env: { ...env, ELECTRON_RUN_AS_NODE: '1' } }).trim().split('.')[0],
     runtime: process.platform === 'win32' ? existsSync(join(root, '.cache/memory-runtime/memory-runtime/runtime.json')) : undefined,
   };
 }

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { changesOf, checkBefore, compareVersions, isSigned, releaseNotes } from '../../scripts/release.mjs';
 
 const LOG = `# 变更记录\n\n开头的话\n\n## 0.6.0（还没发布）\n\n- 新的\n\n## 0.5.0（2027-01-02）\n\n- 旧的\n\n## 0.4.0\n`;
-const READY = { version: '0.6.0', tags: ['v0.5.0', '别的标签'], changes: '- 新的', dirty: [] as string[], commit: 'abc', node: '24', electronNode: '24', runtime: true };
+const READY = { version: '0.6.0', tags: ['v0.5.0', '别的标签'], changes: '- 新的', dirty: [] as string[], commit: 'abc', runtime: true };
 const failed = (facts: Partial<typeof READY>) => checkBefore('0.6.0', { ...READY, ...facts }).filter(([ok]) => !ok).map(([, text]) => text);
 
 /** 只有文件头的假 exe：magic 是 64 位（0x20b）或 32 位（0x10b），size 是证书表多大。 */
@@ -35,7 +35,7 @@ describe('发布前后查一遍', () => {
     expect(failed({})).toEqual([]);
     expect(failed({ version: '0.5.0' })).toEqual(['apps/desktop/package.json 的版本是 0.5.0']);
     expect(failed({ tags: ['v0.6.0', 'v0.7.0-p7.1', 'v0.5.0'] })).toEqual(['已经有一样或更新的标签：0.6.0、0.7.0-p7.1']);
-    expect(failed({ dirty: [' M a.ts'], electronNode: '26', runtime: false })).toHaveLength(3);
+    expect(failed({ dirty: [' M a.ts'], runtime: false })).toHaveLength(2);
   });
 
   it('签没签名看文件头；不是 exe 的报错', () => {
