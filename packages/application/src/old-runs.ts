@@ -1,6 +1,6 @@
 import { uptime } from 'node:os';
 import { CodedError, type OldRunLock, type OldRunView, type PersistentEvent, type RunRecord, type StorePort } from '@paldock/contracts';
-import { ancestorsOf, describe, findLeftBehind, isInsideReal, withDescendants, workingDirs, type ProcessInfo } from '@paldock/platform';
+import { ancestorsOf, describe, findLeftBehind, isInsideReal, LOCK_BEAT_MS, withDescendants, workingDirs, type ProcessInfo } from '@paldock/platform';
 import { realProcessOps, verifyAndKill, type ProcessOps } from './exit-check.js';
 import { runPolicy } from './project-policy.js';
 import { nodeTitle } from './task-graph-scheduler.js';
@@ -30,6 +30,13 @@ const RELIST_MS = 30_000;
 const LIST_MS = 15_000;
 /** 上一个服务最后一次说「还在」以后，它可能又活了一小会儿。 */
 const BEAT_SLACK_MS = 30_000;
+/**
+ * 认「是它起的」时只多算到下一次本该说「还在」的时候：根进程一没，它的进程号就可能给别人，算多了会把别人的程序当成它的。
+ * 这一段到上面那 30 秒之间起的，算说不清。
+ */
+const ROOT_SLACK_MS = LOCK_BEAT_MS + 2_000;
+
+const shown = ({ known: _, ...lock }: OldRunLock): string => JSON.stringify(lock);
 
 /** 锁着目录的原因，排队、提卡片时照着说。 */
 export const oldRunText = (lock: OldRunLock): string => {
@@ -64,11 +71,12 @@ export class OldRuns {
     for (const { runId, lock } of store.runs.oldLocks()) this.locks.set(runId, { ...lock, state: 'checking' });
     const beat = this.deps.lastBeat ?? null;
     const until = beat === null ? null : new Date(beat + BEAT_SLACK_MS).toISOString();
+    const rootSeenAt = beat === null ? null : new Date(beat + ROOT_SLACK_MS).toISOString();
     for (const runId of interrupted) {
       const run = store.runs.getRun(runId);
       const dir = run && this.dirOf(run);
       if (!dir) continue;
-      const lock: OldRunLock = { state: 'checking', dir, since: new Date().toISOString(), until, resume: true, processes: [], why: null };
+      const lock: OldRunLock = { state: 'checking', dir, since: new Date().toISOString(), until, resume: true, processes: [], known: [], rootSeenAt, why: null };
       this.locks.set(runId, lock);
       store.runs.setOldLock(runId, lock);
     }
@@ -157,6 +165,8 @@ export class OldRuns {
 
   private async checkAll(): Promise<void> {
     if (this.locks.size === 0) return;
+    // 列的过程中退出的也可能在单子上：按开始列的时刻算「看见它活着」
+    const seenAt = new Date().toISOString();
     const list = await this.ops.list(LIST_MS);
     this.listedAt = Date.now();
     if (!list.ok) {
@@ -171,15 +181,18 @@ export class OldRuns {
         continue;
       }
       const found = await findLeftBehind(
-        // 上次认得出的才接着往下找；说不清的那几个不能当成它的
-        { root: { pid: run.pid, startedAt: run.rootStartedAt }, known: lock.state === 'unclear' ? [] : lock.processes, from: run.startedAt, until: lock.until, dir: lock.dir },
+        { root: { pid: run.pid, startedAt: run.rootStartedAt, seenAt: lock.rootSeenAt }, known: lock.known, from: run.startedAt, until: lock.until, dir: lock.dir },
         { processes: list.processes, ours, bootAt: (this.deps.bootAt ?? (() => Date.now() - uptime() * 1000))(), windows: this.windows, workingDirs: this.deps.workingDirs ?? workingDirs },
       );
       // 核实的这一会儿他点了「我看过了」
       if (!this.locks.has(runId)) continue;
       if (found.state === 'gone') this.release(runId, '都退出了');
       // 它还在就还可能起新的进程，以后来路不明的也要算进来
-      else this.update(runId, { ...lock, state: found.state, processes: found.processes, why: null, until: found.state === 'alive' ? null : lock.until });
+      else {
+        const alive = found.state === 'alive';
+        // 说不清的那几个不能当成它的，下次也不从它们往下找
+        this.update(runId, { ...lock, state: found.state, processes: found.processes, known: alive ? found.processes.map((p) => ({ ...p, seenAt })) : [], why: null, until: alive ? null : lock.until });
+      }
     }
   }
 
@@ -192,7 +205,8 @@ export class OldRuns {
   private update(runId: string, lock: OldRunLock): void {
     const before = this.locks.get(runId);
     this.locks.set(runId, lock);
-    if (before && JSON.stringify(before) === JSON.stringify(lock)) return;
+    // 只是又看见它活着一次：记在内存里就行，不写库、不发事件（重启后按旧的时刻算，只会少认，不会多认）
+    if (before && shown(before) === shown(lock)) return;
     const text = oldRunText(lock);
     this.deps.log(`old run ${runId}: ${lock.state}, ${describe(lock.processes, 20) || lock.why}`);
     this.deps.publish(this.deps.store.runs.setOldLock(runId, lock, text));

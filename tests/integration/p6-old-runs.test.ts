@@ -221,6 +221,45 @@ describe('上次的执行器没退干净', () => {
     expect(await call('oldRun.list', {})).toEqual([]);
   });
 
+  it('说不清的，退出再打开还是说不清，不会变成认得出、给他结束', async () => {
+    ps.table = [proc(80_001, 79_999, 900, 'python.exe')];
+    await start();
+    await settle();
+    await quit();
+    await start();
+    await settle();
+    expect((await call('oldRun.list', {}))[0]).toMatchObject({ state: 'unclear', processes: [{ pid: 80_001 }] });
+    await expect(call('oldRun.end', { runId: ids.run })).rejects.toThrow('认不出');
+    expect(ps.killed).toEqual([]);
+  });
+
+  it('留下的还在时，根进程的号给过别人：别人起的不列、不结束；留下的退了以后只说不清（监督审 F1）', async () => {
+    const left = proc(70_002, ROOT, 900, 'node.exe');
+    const strangers = [proc(81_000, ROOT, 7_200_000, 'chrome.exe'), proc(81_001, 81_000, 7_201_000, 'chrome.exe')];
+    ps.table = [proc(ROOT, 9, 0, 'claude.exe'), left];
+    await start();
+    await settle();
+    ps.table = [left, ...strangers];
+    await settle();
+    expect(await call('oldRun.end', { runId: ids.run })).toEqual({ left: '说不清上次的执行器和它跑的命令退了没有：chrome.exe（PID 81000）、chrome.exe（PID 81001）' });
+    expect(ps.killed).toEqual([70_002]);
+    await expect(call('oldRun.end', { runId: ids.run })).rejects.toThrow('认不出');
+    expect(ps.table).toEqual(strangers);
+  });
+
+  it('认出来以后有一次列不出进程：不忘掉认出来的那几个', async () => {
+    ps.table = [proc(ROOT, 9, 0, 'claude.exe'), proc(70_002, ROOT, 900, 'node.exe')];
+    await start();
+    await settle();
+    ps.broken = true;
+    ps.table = [proc(70_002, ROOT, 900, 'node.exe')];
+    await until(() => store().runs.oldLocks()[0]?.lock.state === 'unclear', '列不出来');
+    ps.broken = false;
+    await until(() => store().runs.oldLocks()[0]?.lock.state === 'alive', '又列得出来');
+    expect((await call('oldRun.list', {}))[0]!.processes.map((p) => p.pid)).toEqual([70_002]);
+    expect(runtime.started).toEqual([]);
+  });
+
   it('列不出进程：当成说不清；能列出来以后自己解开', async () => {
     ps.broken = true;
     await start();

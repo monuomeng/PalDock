@@ -6,16 +6,21 @@ import { isInsideReal } from './paths.js';
  * 只看、不结束任何进程；列进程和读工作目录由调用方注入。
  */
 export interface OldRun {
-  /** 执行器根进程；没来得及记下的为 null。 */
-  root: { pid: number | null; startedAt: string | null };
-  /** 之前认出来的（已经退出的也留着：它起的进程还能顺着父进程号找到）。 */
-  known: readonly TrackedProcess[];
+  /** 执行器根进程；没来得及记下的为 null。seenAt 是最晚能确定它还活着的时刻（ISO），不知道为 null。 */
+  root: { pid: number | null; startedAt: string | null; seenAt: string | null };
+  /** 之前认出来的，各自带着最后一次看见它活着的时刻（刚退出的也给：它在那以前起的进程还能顺着父进程号认出来）。 */
+  known: readonly SeenProcess[];
   /** 这次运行从什么时候开始（ISO）。 */
   from: string;
   /** 它最晚到什么时候还可能起新的进程（ISO）；null 为一直到现在。之后才出现的来路不明的进程和它没有关系。 */
   until: string | null;
   /** 它干活的目录。 */
   dir: string;
+}
+
+/** 认出来的进程，和最后一次看见它活着的时刻（ISO）。 */
+export interface SeenProcess extends TrackedProcess {
+  seenAt: string;
 }
 
 export interface Surroundings {
@@ -41,7 +46,8 @@ const BOOT_SLACK_MS = 60_000;
 
 const at = (iso: string) => Date.parse(iso);
 type Started = ProcessInfo & { startedAt: string };
-const isSame = (a: { pid: number; startedAt: string }, b: { pid: number; startedAt: string }) => a.pid === b.pid && Math.abs(at(a.startedAt) - at(b.startedAt)) <= SLACK_MS;
+/** 可能是父进程的：seen 是最晚能确定它还占着这个进程号的时刻（毫秒）；这次还在的不看这个。 */
+type Parent = { pid: number; startedAt: string; seen: number };
 const toTracked = ({ pid, ppid, name, startedAt }: Started): TrackedProcess => ({ pid, ppid, name, startedAt });
 
 /** 这几个进程和它们的子子孙孙。 */
@@ -69,7 +75,9 @@ export function ancestorsOf(pid: number, processes: readonly ProcessInfo[]): Set
 /**
  * 找这次运行留下的进程。
  * - 认得出：根进程本身（进程号加创建时间）；父进程是它、或者是已经认出来的；macOS、Linux 上进程组是它的。
- * - 来路不明：Windows 上父进程已经不在、又是那次运行期间起来的（中间那一层先退了，查不到是谁的）；
+ *   进程号会再给别人：父进程已经不在的，只有在最后一次看见父进程活着以前起的才算；进程组同理，见 groupIsOurs。
+ *   他点一下就会结束这一类，所以宁可少认。
+ * - 来路不明：父进程号、进程组号对得上，但起得比最后一次看见它活着还晚（可能是它最后起的，也可能号已经给了别人）；Windows 上父进程已经不在、又是那次运行期间起来的（中间那一层先退了，查不到是谁的）；
  *   macOS、Linux 上自己另开一组、那次运行期间起来、工作目录在它干活的目录里的。
  * 电脑重启过的，进程号都重新排了，只认根进程本身。
  */
@@ -79,8 +87,16 @@ export async function findLeftBehind(run: OldRun, around: Surroundings): Promise
   const byPid = new Map(around.processes.map((p) => [p.pid, p]));
   const alive: TrackedProcess[] = [];
   const unclear: TrackedProcess[] = [];
-  const parents: { pid: number; startedAt: string }[] = [...run.known];
-  if (root.pid !== null && root.startedAt !== null) parents.push({ pid: root.pid, startedAt: root.startedAt });
+  const slack = around.windows ? 0 : SLACK_MS;
+  const isSame = (a: { pid: number; startedAt: string }, b: { pid: number; startedAt: string }) => a.pid === b.pid && Math.abs(at(a.startedAt) - at(b.startedAt)) <= slack;
+  const rootSeen = root.seenAt === null ? -Infinity : at(root.seenAt) + slack;
+  const parents: Parent[] = run.known.map((k) => ({ pid: k.pid, startedAt: k.startedAt, seen: at(k.seenAt) + slack }));
+  if (root.pid !== null && root.startedAt !== null) {
+    const self = { pid: root.pid, startedAt: root.startedAt, seen: rootSeen };
+    const seen = parents.find((k) => isSame(k, self));
+    if (seen) seen.seen = Math.max(seen.seen, rootSeen);
+    else parents.push(self);
+  }
   const rebooted = around.bootAt > at(run.from) + BOOT_SLACK_MS;
   const from = at(run.from) - SLACK_MS;
   const until = run.until === null ? Infinity : at(run.until);
@@ -90,7 +106,7 @@ export async function findLeftBehind(run: OldRun, around: Surroundings): Promise
   const take = (list: TrackedProcess[], p: Started) => {
     taken.add(p.pid);
     list.push(toTracked(p));
-    parents.push(p);
+    parents.push({ pid: p.pid, startedAt: p.startedAt, seen: Infinity });
   };
   for (const p of started) if (parents.some((k) => isSame(k, p))) take(alive, p);
   if (rebooted) return { state: alive.length > 0 ? 'alive' : 'gone', processes: alive };
@@ -98,21 +114,35 @@ export async function findLeftBehind(run: OldRun, around: Surroundings): Promise
   // 没记下根进程的创建时间：同一个号的进程说不准是不是它
   const nameless = root.pid !== null && root.startedAt === null ? started.find((p) => p.pid === root.pid && at(p.startedAt) >= from) : undefined;
   if (nameless && !taken.has(nameless.pid)) take(unclear, nameless);
-  if (!around.windows && root.pid !== null) for (const p of started) if (!taken.has(p.pid) && p.pgid === root.pid && at(p.startedAt) >= from) take(alive, p);
+  if (!around.windows && root.pid !== null) {
+    const holder = byPid.get(root.pid);
+    const stillRoot = holder !== undefined && holder !== nameless && taken.has(holder.pid);
+    const group = started.filter((p) => p.pgid === root.pid && at(p.startedAt) >= from);
+    // 组里还有人，这个号就不会给别人：有一个成员认得出、或者是根进程还在的时候起的，整组就还是它的。
+    // 号已经给了别人的，一组都是新主人的
+    const groupIsOurs = stillRoot || (!holder && group.some((p) => taken.has(p.pid) || at(p.startedAt) <= rootSeen));
+    if (groupIsOurs || !holder || holder === nameless) for (const p of group) if (!taken.has(p.pid)) take(groupIsOurs ? alive : unclear, p);
+  }
 
-  /** p 的父进程是不是 k：父进程号对得上，p 起得比 k 晚，而且这个号没有在 p 之前换过主人。 */
-  const childOf = (p: Started, k: { pid: number; startedAt: string }) => {
-    if (p.ppid !== k.pid || p.pid === k.pid || at(p.startedAt) < at(k.startedAt) - (around.windows ? 0 : SLACK_MS)) return false;
+  /**
+   * p 是不是 k 起的。父进程号对不上、或者起 p 的时候这个号已经是别人的：不是。k 还在：是。
+   * k 不在了：最后一次看见 k 活着以前起的才是；更晚的说不清，那个号中间可能给过别人。
+   */
+  const childOf = (p: Started, k: Parent): 'yes' | 'maybe' | 'no' => {
+    if (p.ppid !== k.pid || p.pid === k.pid || at(p.startedAt) < at(k.startedAt) - slack) return 'no';
     const holder = byPid.get(k.pid);
-    return !holder?.startedAt || isSame({ pid: k.pid, startedAt: holder.startedAt }, k) || at(holder.startedAt) > at(p.startedAt);
+    if (holder?.startedAt) {
+      if (isSame({ pid: k.pid, startedAt: holder.startedAt }, k)) return 'yes';
+      if (at(holder.startedAt) <= at(p.startedAt)) return 'no';
+    }
+    return at(p.startedAt) <= k.seen ? 'yes' : 'maybe';
   };
   for (let i = 0; i < parents.length; i++) {
     const parent = parents[i]!;
     const doubtful = unclear.some((u) => u.pid === parent.pid);
     for (const p of started) {
-      if (taken.has(p.pid) || !childOf(p, parent)) continue;
-      // 父进程早就不在了、又是它没了以后才起来的：那个号可能给过别人
-      take(doubtful || (!byPid.has(parent.pid) && !inTime(p)) ? unclear : alive, p);
+      const mine = taken.has(p.pid) ? 'no' : childOf(p, parent);
+      if (mine !== 'no') take(doubtful || mine === 'maybe' ? unclear : alive, p);
     }
   }
 

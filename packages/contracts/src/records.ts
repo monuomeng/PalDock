@@ -217,7 +217,12 @@ export interface OldRunLock {
   until: string | null;
   /** 都没了以后要不要照旧续做：数据换成另一份以后不自动接着做。 */
   resume: boolean;
+  /** 给他看的：alive 时是认得出的，unclear 时是来路不明的。 */
   processes: RunExitTree['members'];
+  /** 最近一次认得出是它的，和那时的时刻；接着找它们起的进程用。列不出进程时留着上一次的。 */
+  known: (RunExitTree['members'][number] & { seenAt: string })[];
+  /** 根进程最晚能确定还活着的时刻：上一个服务最后一次说「还在」。不知道为 null。 */
+  rootSeenAt: string | null;
   /** 核实不了的原因（列不出进程）；能列出来的为 null。 */
   why: string | null;
 }
