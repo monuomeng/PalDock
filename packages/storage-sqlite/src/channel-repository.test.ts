@@ -175,11 +175,11 @@ describe('outbox', () => {
   it('重试按退避时间再次到期；停用渠道时待发送的一律失败', () => {
     const { conversation } = seedDm();
     const id = store.outbox.enqueue('feishu', conversation.id, card);
-    store.outbox.markRetry(store.outbox.claimDue()!.id, 2_000, 'network');
+    store.outbox.markRetry(store.outbox.claimDue()!.id, 2_000, 'network', true);
     expect(store.outbox.claimDue()).toBeUndefined();
     advance(2_000);
     expect(store.outbox.claimDue()).toMatchObject({ id, attempts: 2 });
-    store.outbox.markRetry(id, 0, 'network');
+    store.outbox.markRetry(id, 0, 'network', true);
     expect(store.outbox.failPending('feishu', '渠道已停用')).toBe(1);
     expect(store.db.get(`SELECT status, last_error AS e FROM outbox WHERE id = ?`, id)).toEqual({ status: 'failed', e: '渠道已停用' });
   });
@@ -188,7 +188,7 @@ describe('outbox', () => {
     const { conversation } = seedDm();
     expect(store.outbox.hasSubject(conversation.id, 'approval:1')).toBe(false);
     const old = store.outbox.enqueue('feishu', conversation.id, card, 'approval:1');
-    store.outbox.markRetry(store.outbox.claimDue()!.id, 2_000, 'network'); // 重试中
+    store.outbox.markRetry(store.outbox.claimDue()!.id, 2_000, 'network', true); // 重试中
     expect(store.outbox.hasSubject(conversation.id, 'approval:1')).toBe(true);
     const fresh = store.outbox.enqueue('feishu', conversation.id, { ...card, title: '已批准' }, 'approval:1');
     expect(store.db.get(`SELECT status FROM outbox WHERE id = ?`, old)).toEqual({ status: 'failed' });
@@ -201,7 +201,7 @@ describe('outbox', () => {
     const enqueue = (title: string) => store.outbox.enqueue('feishu', conversation.id, { ...card, title });
     const [a, b] = [enqueue('a'), enqueue('b')];
     expect(store.outbox.claimDue(60_000, ['telegram'])!.id).toBe(a);
-    store.outbox.markRetry(a, 60_000, 'network');
+    store.outbox.markRetry(a, 60_000, 'network', true);
     expect(store.outbox.claimDue(60_000, ['feishu'])).toBeUndefined();
     expect(store.outbox.resume('telegram')).toBe(0);
     expect(store.outbox.resume('feishu')).toBe(2);

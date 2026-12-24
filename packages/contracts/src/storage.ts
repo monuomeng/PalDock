@@ -606,7 +606,8 @@ export interface OutboxPort {
   /** 这个会话里该主题的卡片已发出或在待发队列里。 */
   hasSubject(conversationId: string, subject: string): boolean;
   markSent(item: OutboxItem, messageRef: string): void;
-  markRetry(id: number, delayMs: number, error: string): void;
+  /** counted：算不算试过一次（没连上平台的不算）。 */
+  markRetry(id: number, delayMs: number, error: string, counted: boolean): void;
   markFinal(id: number, status: 'unknown' | 'failed', error: string): void;
   /** 渠道停用：待发送的一律失败，不在重新启用时补发。 */
   failPending(provider: ChannelProvider, error: string): number;

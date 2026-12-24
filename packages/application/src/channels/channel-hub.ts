@@ -50,7 +50,7 @@ export class ChannelHub {
   private timer: NodeJS.Timeout | undefined;
   private stopped = false;
   private kickQueued = false;
-  /** 发不出去的渠道：整队停着，到 until 才拿一条去试；连着几次没成，间隔就越长。 */
+  /** 连不上的渠道：整队停着，到 until 拿最早的一条去试；连着几次没成，间隔就越长。failures 为 0 的只是平台说在重连，还没试过。 */
   private readonly down = new Map<ChannelProvider, { failures: number; until: number }>();
 
   constructor(private readonly deps: ChannelHubDeps) {}
@@ -147,11 +147,12 @@ export class ChannelHub {
     const status: ChannelStatus = { provider, state, detail, since: at, recoveredAt: recovered ? at : (previous?.recoveredAt ?? null) };
     this.statuses.set(provider, status);
     this.deps.publishEphemeral({ type: 'channel.status', ...status });
-    if (state === 'reconnecting') this.pause(provider, detail ?? '连接断了');
+    // 平台报的是收消息那条连接，发不发得出去要试了才知道：只当提示，先等一下再试；已经停着的不延长
+    if (state === 'reconnecting' && !this.down.has(provider)) this.down.set(provider, { failures: 0, until: this.deps.now().getTime() + this.limits.outboxRetryBaseMs });
     else if (state === 'connected') this.recover(provider);
   }
 
-  /** 发不出去了：这个渠道整队停一会儿。断着的这段日志只记头一行。 */
+  /** 连不上：这个渠道整队停一会儿。断着的这段日志只记头一行。 */
   private pause(provider: ChannelProvider, why: string): number {
     const failures = (this.down.get(provider)?.failures ?? 0) + 1;
     const delay = Math.min(this.limits.outboxRetryBaseMs * 2 ** (failures - 1), this.limits.outboxRetryMaxMs);
@@ -162,19 +163,22 @@ export class ChannelHub {
 
   /** 又能发了：攒着的按原来的次序接着发。 */
   private recover(provider: ChannelProvider): void {
-    if (!this.down.delete(provider)) return;
-    this.deps.log(`${provider} 恢复了，攒着 ${this.deps.store.outbox.resume(provider)} 条`);
+    const was = this.down.get(provider);
+    if (!was) return;
+    this.down.delete(provider);
+    const waiting = this.deps.store.outbox.resume(provider);
+    if (was.failures > 0) this.deps.log(`${provider} 恢复了，攒着 ${waiting} 条`);
     this.kick();
   }
 
-  /** 此刻先不发的渠道：没连上的、平台报断开的、刚发不出去还没到再试的时刻的（那个时刻比最长间隔还远，是时钟往回调过）。 */
+  /** 此刻先不发的渠道：没启动的、连不上还没到再试的时刻的（那个时刻比最长间隔还远，是时钟往回调过）。 */
   private paused(): ChannelProvider[] {
     const now = this.deps.now().getTime();
     const waiting = (p: ChannelProvider) => {
       const until = this.down.get(p)?.until;
       return until !== undefined && until > now && until <= now + this.limits.outboxRetryMaxMs;
     };
-    return CHANNEL_PROVIDERS.filter((p) => !this.adapters.has(p) || this.statuses.get(p)?.state === 'reconnecting' || waiting(p));
+    return CHANNEL_PROVIDERS.filter((p) => !this.adapters.has(p) || waiting(p));
   }
 
   private expire(): void {
@@ -226,7 +230,10 @@ export class ChannelHub {
   private async dispatchOutbox(): Promise<void> {
     for (;;) {
       if (this.stopped) return;
-      const item = this.deps.store.outbox.claimDue(this.limits.outboxRetryMaxMs, this.paused());
+      const paused = this.paused();
+      // 停着的到了再试的时刻：等着的都算到期，拿去试的就是最早的那条
+      for (const provider of this.down.keys()) if (!paused.includes(provider)) this.deps.store.outbox.resume(provider);
+      const item = this.deps.store.outbox.claimDue(this.limits.outboxRetryMaxMs, paused);
       if (!item) return;
       await this.deliver(item);
       await sleep(this.limits.outboxSpacingMs);
@@ -239,7 +246,7 @@ export class ChannelHub {
     const adapter = this.adapters.get(item.provider);
     const conversation = store.channels.getConversation(item.conversationId);
     if (!conversation) return store.outbox.markFinal(item.id, 'failed', '会话不存在');
-    if (!adapter) return store.outbox.markRetry(item.id, 0, '渠道未连接');
+    if (!adapter) return store.outbox.markRetry(item.id, 0, '渠道未连接', false);
     const address: ChannelAddress = conversation;
     try {
       const ref = item.subject ? store.outbox.messageRef(item.conversationId, item.subject) : undefined;
@@ -257,12 +264,24 @@ export class ChannelHub {
       store.outbox.markSent(item, await adapter.send(address, this.withTime(item)));
       this.recover(item.provider);
     } catch (error) {
-      const outcome = error instanceof ChannelDeliveryError ? error.outcome : 'retry';
-      // 平台回了话（拒绝）说明连得上；连不上、结果不明的先停一会儿，免得后面的一条条撞上去
-      const delay = outcome === 'failed' ? this.recover(item.provider) : this.pause(item.provider, errorText(error));
-      if (outcome === 'retry') return store.outbox.markRetry(item.id, delay ?? 0, errorText(error));
-      store.outbox.markFinal(item.id, outcome, errorText(error));
-      this.deps.log(`${item.provider} delivery ${outcome}: ${errorText(error)}`);
+      const known = error instanceof ChannelDeliveryError ? error : undefined;
+      const outcome = known?.outcome ?? 'retry';
+      // 连不上、结果不明的：整个渠道先停一会儿，免得后面的一条条撞上去
+      if (known?.offline || outcome === 'unknown') {
+        const delay = this.pause(item.provider, errorText(error));
+        if (outcome === 'retry') return store.outbox.markRetry(item.id, delay, errorText(error), false);
+      } else if (known) this.recover(item.provider); // 平台回了话，说明连得上
+      if (outcome === 'retry' && item.attempts < this.limits.outboxMaxAttempts) {
+        const delay = Math.min(this.limits.outboxRetryBaseMs * 2 ** (item.attempts - 1), this.limits.outboxRetryMaxMs);
+        // 适配器自己出错，说不清连没连上：原来停着的接着停到这条再试的时刻
+        const down = this.down.get(item.provider);
+        if (down) this.down.set(item.provider, { ...down, until: this.deps.now().getTime() + delay });
+        return store.outbox.markRetry(item.id, delay, errorText(error), true);
+      }
+      const final = outcome === 'unknown' ? 'unknown' : 'failed';
+      store.outbox.markFinal(item.id, final, errorText(error));
+      this.deps.log(`${item.provider} delivery ${final}: ${errorText(error)}`);
+      if (outcome === 'retry') this.deps.gaveUp(item);
     }
   }
 

@@ -87,11 +87,13 @@ export interface ChannelSink {
 /**
  * 发送失败的分类：`retry` 确定没有发出，可以重试；`unknown` 可能已经发出（超时），不盲目重发；
  * `failed` 平台明确拒绝（权限、参数），重试也不会成功。
+ * offline：连平台都没连上（断网、代理不通），换哪一条都发不出去；没有它的 `retry` 是平台回了话说稍后，只是这一条的事。
  */
 export class ChannelDeliveryError extends Error {
   constructor(
     readonly outcome: 'retry' | 'unknown' | 'failed',
     message: string,
+    readonly offline = false,
   ) {
     super(message);
     this.name = 'ChannelDeliveryError';
@@ -107,7 +109,7 @@ const CONNECT_FAILURES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHO
  */
 export function classifyNetworkError(error: { code?: string; status?: number; message: string }): ChannelDeliveryError {
   const { code, status, message } = error;
-  if (code && CONNECT_FAILURES.has(code)) return new ChannelDeliveryError('retry', `网络不可用：${message}`);
+  if (code && CONNECT_FAILURES.has(code)) return new ChannelDeliveryError('retry', `网络不可用：${message}`, true);
   if (status === 429 || (status !== undefined && status >= 500)) return new ChannelDeliveryError('retry', `平台暂时不可用（${status}）：${message}`);
   if (status !== undefined) return new ChannelDeliveryError('failed', `平台拒绝了请求（${status}）：${message}`);
   return new ChannelDeliveryError('unknown', `网络中断或超时：${message}`);

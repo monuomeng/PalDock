@@ -79,7 +79,7 @@ export function classifyTelegramError(error: unknown): ChannelDeliveryError {
   const e = error as { code?: string; message?: string };
   const message = `Telegram：${(e.message ?? String(error)).slice(0, 200)}`;
   // undici 的代理隧道失败没有专门的错误码（UND_ERR_ABORTED 也用于其他中止），只能看说明
-  if (message.includes('HTTP Tunneling')) return new ChannelDeliveryError('retry', `代理不可用：${message}`);
+  if (message.includes('HTTP Tunneling')) return new ChannelDeliveryError('retry', `代理不可用：${message}`, true);
   return classifyNetworkError({ ...(e.code ? { code: e.code } : {}), message });
 }
 

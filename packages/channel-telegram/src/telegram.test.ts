@@ -78,6 +78,10 @@ describe('错误分类', () => {
     expect(classifyTelegramError(Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' })).outcome).toBe('unknown');
     const own = new ChannelDeliveryError('retry', 'x');
     expect(classifyTelegramError(own)).toBe(own);
+    // 只有连平台都没连上的才算断网；平台回了话的是那一条自己的事
+    const offline = (e: unknown) => classifyTelegramError(e).offline;
+    expect([offline(Object.assign(new Error('x'), { code: 'ENOTFOUND' })), offline(new Error('Proxy response (403) !== 200 when HTTP Tunneling'))]).toEqual([true, true]);
+    expect([offline(new TelegramApiError(429, 'x')), offline(new TelegramApiError(502, 'x'))]).toEqual([false, false]);
     expect(isNotModified(new TelegramApiError(400, 'Bad Request: message is not modified: ...'))).toBe(true);
   });
 });

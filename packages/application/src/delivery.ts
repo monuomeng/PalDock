@@ -124,6 +124,8 @@ export class DeliveryService {
   private lastPrune = 0;
   /** 桌面报过人在不在（没报过的时候当成在，不能据此把手机上的撤回来）。 */
   private reported = false;
+  /** 免打扰结束的摘要里，当时在电脑上就能读到正文的（没锁屏）；重启后不记得，当作没读到。 */
+  private readonly readable = new Set<string>();
 
   constructor(private readonly deps: DeliveryDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -173,8 +175,8 @@ export class DeliveryService {
 
   /**
    * 断网时排在手机那边、确定没发出去的提醒和巡检（P6-05）：免打扰已经在管的，撤回来压着，进结束时的摘要；
-   * 人已经在电脑前的，撤回来在电脑上说一次，写明是几点的。免打扰结束那份摘要当时电脑上就弹过了（interrupt），
-   * 人回来了只撤手机的，不重说。
+   * 人已经在电脑前的，撤回来在电脑上说一次，写明是几点的。免打扰结束那份摘要当时电脑上也弹过（interrupt）：
+   * 那时没锁屏、读得到正文的只撤手机的；锁着屏的弹出来只有一句「有一件事需要你」，要带正文再说。
    * 要你决定的不撤：电脑上一直都在，处理掉了就不发（ChannelNotifier.wanted）。
    */
   private takeBack(): void {
@@ -186,17 +188,21 @@ export class DeliveryService {
       const record = this.store.focus.delivery(key);
       const hold = record !== undefined && this.heldNow(record);
       if (!hold && !here) continue;
+      // 摘要没有记录：他又开了免打扰就先留着，结束了再说
+      if (!record && this.quiet()) continue;
       this.store.transaction(() => {
         const item = unsent.takeBack(`${SUBJECT}${key}`);
-        if (!item || !record) return;
-        this.store.focus.takeBack(key);
-        if (hold) return this.store.focus.markHeld(key);
-        this.store.focus.recordInterrupt(key, 'desktop', record.why);
+        if (!item || this.readable.has(key)) return;
+        if (record) {
+          this.store.focus.takeBack(key);
+          if (hold) return this.store.focus.markHeld(key);
+          this.store.focus.recordInterrupt(key, 'desktop', record.why);
+        }
         const [now, sent] = [this.now(), new Date(item.createdAt)];
         // 巡检发到手机的卡片可以带外部文字，电脑上只写宿主记下的那一句
-        const body = !isReminder(record) ? record.title : item.card.lines.join('\n');
+        const body = record && !isReminder(record) ? record.title : item.card.lines.join('\n');
         const late = now.getTime() - sent.getTime() < LATE_MS ? '' : `\n（${momentText(sent, now)} 的，手机上没发出去）`;
-        this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: key, title: item.card.title, body: `${body}${late}`, why: record.why, sessionId: record.sessionId, taskId: record.taskId, sensitive: false });
+        this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: key, title: item.card.title, body: `${body}${late}`, why: record?.why ?? null, sessionId: record?.sessionId ?? null, taskId: record?.taskId ?? null, sensitive: false });
       });
     }
   }
@@ -724,6 +730,7 @@ export class DeliveryService {
     const away = presence.locked || presence.idle || !presence.uiRunning;
     const outward = away && (why !== null || untracked);
     const sent = outward && this.deps.toPhone({ title: m.title, tone: m.class === 'blocker' ? 'warning' : 'info', lines: [...(why ? [`为什么现在提醒：${why}`] : []), ...m.body.split('\n')], buttons: [] }, `${SUBJECT}${m.key}`);
+    if (sent && untracked && presence.uiRunning && !presence.locked) this.readable.add(m.key);
     if (!untracked) this.store.focus.recordInterrupt(m.key, sent ? 'channel' : 'desktop', why);
     const event = { type: 'delivery.interrupt' as const, matterKey: m.key, title: m.title, body: m.body, why, sessionId: m.sessionId, taskId: m.taskId, sensitive: presence.locked };
     // 发到单聊的不是桌面上的普通消息

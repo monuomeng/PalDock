@@ -68,9 +68,13 @@ export const P2_DEFAULTS = {
   inboundPerMinute: 10,
   /** 入站事件的处理租约；进程崩溃后超时的事件被重新领取。 */
   inboxLeaseMs: 60_000,
-  /** 确定没发出去的一直重试：首次退避、最长间隔、最多等多久（和提醒补发的期限一样）；以及两次发送之间的最小间隔（平台限速）。 */
+  /**
+   * 连不上平台的一直重试：首次退避、最长间隔、最多等多久（和提醒补发的期限一样）。平台回了话说稍后的、适配器自己出错的，
+   * 只有那一条退避，最多试 outboxMaxAttempts 次。以及两次发送之间的最小间隔（平台限速）。
+   */
   outboxRetryBaseMs: 2_000,
   outboxRetryMaxMs: 60_000,
+  outboxMaxAttempts: 5,
   outboxKeepMs: 12 * 60 * 60 * 1000,
   outboxSpacingMs: 300,
   /** 单次发送或更新的超时；超时记为 unknown，不重发。 */

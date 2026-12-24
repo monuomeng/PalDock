@@ -88,6 +88,7 @@ describe('错误分类', () => {
     expect(classifyFeishuError({ code: 'ENOTFOUND' }).outcome).toBe('retry');
     expect(classifyFeishuError({ response: { status: 429 } }).outcome).toBe('retry');
     expect(classifyFeishuError({ response: { status: 502 } }).outcome).toBe('retry');
+    expect([{ code: 'ENOTFOUND' }, { response: { status: 429 } }, { response: { status: 502 } }].map((e) => classifyFeishuError(e).offline)).toEqual([true, false, false]);
     expect(classifyFeishuError({ response: { status: 400 }, message: 'bad' }).outcome).toBe('failed');
     const own = new ChannelDeliveryError('retry', 'x');
     expect(classifyFeishuError(own)).toBe(own);

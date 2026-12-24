@@ -45,6 +45,8 @@ export class FakePhone implements ChannelAdapter {
   /** 卡住正在发的这一条，直到放开。 */
   gate: Promise<void> | undefined;
   tries = 0;
+  /** 平台对某几张卡片总不收（回 500 之类）：返回要抛的错。 */
+  refuse: ((card: Card) => Error | undefined) | undefined;
   private refs = 0;
 
   constructor(private readonly got: (card: Card, edited: boolean) => void) {}
@@ -59,7 +61,9 @@ export class FakePhone implements ChannelAdapter {
   private async pass(card: Card, edited: boolean) {
     this.tries++;
     await this.gate;
-    if (this.net === 'off') throw new ChannelDeliveryError('retry', '网络不可用：ENOTFOUND');
+    if (this.net === 'off') throw new ChannelDeliveryError('retry', '网络不可用：ENOTFOUND', true);
+    const refused = this.refuse?.(card);
+    if (refused) throw refused;
     this.got(card, edited);
     if (this.net === 'lost') throw new ChannelDeliveryError('unknown', '网络中断或超时');
   }

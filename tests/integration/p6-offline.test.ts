@@ -1,7 +1,7 @@
 /**
  * 断网、睡眠、改时区、时钟往回调（P6-05，设计见 docs 里的 P6 说明）：该告诉他的，手机和电脑两边加起来正好一次。
  */
-import type { Card } from '@paldock/contracts';
+import { ChannelDeliveryError, type Card } from '@paldock/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fakeDay, type FakeDay } from './fake-day.js';
 
@@ -14,7 +14,7 @@ const phoneAt = (d: FakeDay, text: string) => d.on('phone', text).map((x) => x.a
 const deskAt = (d: FakeDay, text: string) => d.on('desktop', text).map((x) => x.at);
 
 describe('断网', () => {
-  it('断一小时：压着的恢复后按原来的次序各到一次，看得出是几点的；断着的时候不去撞，日志只留断了、恢复了两行', async () => {
+  it('断一小时：压着的恢复后按原来的次序各到一次，看得出是几点的；断着的时候只拿一条试、一小时不超过 70 次，日志只留断了、恢复了两行', async () => {
     day = await fakeDay();
     for (const t of ['每天 9 点半提醒我吃药', '每天 9 点 45 分提醒我喝水', '每天 10 点半提醒我站起来']) day.remind(t);
     await day.sleepUntil(day.at(2, 9, 20));
@@ -23,7 +23,8 @@ describe('断网', () => {
     const [tries, logged] = [day.phone.tries, day.logs.length];
     day.phone.cut();
     await day.until(day.at(2, 10, 28));
-    expect(day.phone.tries).toBe(tries);
+    expect(day.phone.tries - tries).toBeGreaterThan(50);
+    expect(day.phone.tries - tries).toBeLessThanOrEqual(70);
     day.phone.back();
     await day.until(day.at(2, 10, 40));
     expect(day.on('phone', '到点提醒').map((x) => [x.at, x.body.split('\n')[0]])).toEqual([
@@ -37,7 +38,68 @@ describe('断网', () => {
     expect(day.logs.slice(logged).filter((l) => l.startsWith('feishu'))).toEqual([expect.stringContaining('断'), expect.stringContaining('2')]);
   });
 
-  it('平台没报断开、只是发不出去：整队只拿一条去试，间隔越来越长；好了各到一次', async () => {
+  for (const [what, every] of [['报了一次断开', 0], ['每 20 秒报一次断开', 20_000]] as const)
+    it(`平台${what}、其实发得出去（断的是收消息那条）：一分钟内到手机，日志不说断了`, async () => {
+      day = await fakeDay();
+      for (const t of ['每天 9 点半提醒我吃药', '每天 9 点 35 分提醒我喝水']) day.remind(t);
+      await day.sleepUntil(day.at(2, 9, 20));
+      await day.lock(true);
+      const [tries, logged] = [day.phone.tries, day.logs.length];
+      day.phone.sink!.state('reconnecting', '收消息的连接断了');
+      while (Date.now() < day.at(2, 9, 40)) {
+        await day.go(every || 60_000);
+        if (every) day.phone.sink!.state('reconnecting', '轮询失败');
+      }
+      const said = day.on('phone', '到点提醒').map((x) => [x.at, x.body.split('\n')[0]]);
+      expect(said.map((x) => x[1])).toEqual(['吃药', '喝水']);
+      expect(['18 日 09:30', '18 日 09:31']).toContain(said[0]![0]);
+      expect(['18 日 09:35', '18 日 09:36']).toContain(said[1]![0]);
+      expect(day.phone.tries - tries).toBe(2);
+      expect(day.logs.slice(logged).filter((l) => l.startsWith('feishu') && !l.includes('reconnecting'))).toEqual([]);
+    });
+
+  it('真的断了、平台又每 20 秒报一次：次数照样有上限，不因为报得勤就停更久', async () => {
+    day = await fakeDay();
+    day.remind('每天 9 点半提醒我吃药');
+    await day.sleepUntil(day.at(2, 9, 20));
+    await day.lock(true);
+    const tries = day.phone.tries;
+    day.phone.net = 'off';
+    while (Date.now() < day.at(2, 10, 30)) {
+      day.phone.sink!.state('reconnecting', '轮询失败');
+      await day.go(20_000);
+    }
+    expect(day.phone.tries - tries).toBeGreaterThan(50);
+    expect(day.phone.tries - tries).toBeLessThanOrEqual(70);
+    day.phone.net = 'on';
+    await day.minutes(1.5);
+    expect(phoneAt(day, '吃药')).toHaveLength(1);
+  });
+
+  for (const [what, fail] of [
+    ['平台每次回 500', () => new ChannelDeliveryError('retry', '平台暂时不可用（500）')],
+    ['适配器自己抛错', () => new TypeError('boom')],
+  ] as const)
+    it(`一张卡片总发不出去（${what}）：只有它退避、最多试 5 次，别的准点到，最后落进「错过的提醒」`, async () => {
+      day = await fakeDay();
+      for (const t of ['明天 9 点半提醒我吃药', '明天 9 点 31 分提醒我喝水', '明天 9 点 32 分提醒我开窗', '明天 10 点 15 分提醒我站起来']) day.remind(t);
+      await day.sleepUntil(day.at(2, 9, 20));
+      await day.lock(true);
+      let refused = 0;
+      day.phone.refuse = (card) => (card.lines.join('').includes('喝水') ? (refused++, fail()) : undefined);
+      const logged = day.logs.length;
+      await day.until(day.at(2, 22));
+      expect(refused).toBe(5);
+      expect(day.on('phone', '到点提醒').map((x) => [x.at, x.body.split('\n')[0]])).toEqual([
+        ['18 日 09:30', '吃药'],
+        ['18 日 09:32', '开窗'],
+        ['18 日 10:15', '站起来'],
+      ]);
+      expect(day.logs.slice(logged).filter((l) => l.startsWith('feishu'))).toHaveLength(1);
+      expect(day.s.todos.board().missed.map((m) => m.title)).toEqual(['喝水']);
+    });
+
+  it('平台没报断开、只是发不出去：整队只拿最早的一条去试，间隔越来越长；好了按原来的次序各到一次', async () => {
     day = await fakeDay();
     for (const t of ['每天 9 点半提醒我吃药', '每天 9 点 31 分提醒我喝水', '每天 9 点 32 分提醒我开窗']) day.remind(t);
     await day.sleepUntil(day.at(2, 9, 20));
@@ -48,7 +110,7 @@ describe('断网', () => {
     expect(day.phone.tries - before).toBeLessThan(75);
     day.phone.net = 'on';
     await day.minutes(3);
-    expect(day.on('phone', '到点提醒').map((x) => x.body.split('\n')[0]).sort()).toEqual(['吃药', '喝水', '开窗'].sort());
+    expect(day.on('phone', '到点提醒').map((x) => x.body.split('\n')[0])).toEqual(['吃药', '喝水', '开窗']);
   });
 
   it('他先回到电脑前：撤回手机那一份，改在电脑上说一次；网好了手机上不再来', async () => {
@@ -104,7 +166,7 @@ describe('断网', () => {
     expect(day.on('phone', '吃药').map((x) => x.title)).toEqual(['免打扰结束']);
   });
 
-  it('巡检叫你的，回到电脑前说一次，外部文字不上电脑；免打扰结束的摘要当时电脑上弹过了，只撤手机的', async () => {
+  it('巡检叫你的，回到电脑前说一次，外部文字不上电脑；免打扰结束的摘要出来时锁着屏，回来带正文再说一次', async () => {
     day = await fakeDay();
     day.remind('每天 9 点半提醒我吃药');
     await day.sleepUntil(day.at(2, 9, 20));
@@ -125,10 +187,27 @@ describe('断网', () => {
       ['desktop', '免打扰结束'],
       ['desktop', '要叫你：检查没过'],
       ['desktop', '恢复了：检查'],
+      ['desktop', '免打扰结束'],
     ]);
+    expect(said[3]!.body).toContain('吃药');
+    expect(said[3]!.body).toContain('09:40 的，手机上没发出去');
     expect(said[0]!.body).toContain('吃药');
     expect(said[1]!.body).toContain('「商城后台」的检查没过');
     expect(said.map((x) => x.body).join()).not.toContain('外面的人');
+  });
+
+  it('免打扰结束的摘要出来时没锁屏、只是人不在：正文电脑上弹过，回来只撤手机的，不重说', async () => {
+    day = await fakeDay();
+    day.remind('每天 9 点半提醒我吃药');
+    await day.sleepUntil(day.at(2, 9, 20));
+    day.s.delivery.set({ minutes: 20, mode: 'silent', exceptions: [] });
+    day.s.setPresence({ locked: false, idle: true });
+    day.phone.cut();
+    await day.until(day.at(2, 9, 55));
+    await day.lock(false);
+    day.phone.back();
+    await day.minutes(5);
+    expect(day.seen.filter((x) => x.title === '免打扰结束').map((x) => x.where)).toEqual(['desktop']);
   });
 
   it('平台说出错、其实还能发的（同一个 Token 有别处在收）：照发，不停着', async () => {

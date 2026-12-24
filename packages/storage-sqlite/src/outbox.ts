@@ -42,7 +42,7 @@ const SQL = {
     INSERT INTO channel_messages (conversation_id, subject, message_ref, updated_at) VALUES (?, ?, ?, ?)
     ON CONFLICT (conversation_id, subject) DO UPDATE SET message_ref = excluded.message_ref, updated_at = excluded.updated_at`,
   selectRef: `SELECT message_ref AS ref FROM channel_messages WHERE conversation_id = ? AND subject = ?`,
-  markRetry: `UPDATE outbox SET status = 'pending', next_attempt_at = ?, last_error = ? WHERE id = ?`,
+  markRetry: `UPDATE outbox SET status = 'pending', next_attempt_at = ?, last_error = ?, attempts = attempts - ? WHERE id = ?`,
   markFinal: `UPDATE outbox SET status = ?, last_error = ? WHERE id = ?`,
   // 走部分索引 outbox_pending_by_channel
   failPending: `UPDATE outbox SET status = 'failed', last_error = ? WHERE channel = ? AND status = 'pending'`,
@@ -126,8 +126,8 @@ export class Outbox implements OutboxPort {
     });
   }
 
-  markRetry(id: number, delayMs: number, error: string): void {
-    this.db.run(SQL.markRetry, this.clock.isoAfter(delayMs), error.slice(0, 500), id);
+  markRetry(id: number, delayMs: number, error: string, counted: boolean): void {
+    this.db.run(SQL.markRetry, this.clock.isoAfter(delayMs), error.slice(0, 500), counted ? 0 : 1, id);
   }
 
   markFinal(id: number, status: 'unknown' | 'failed', error: string): void {
