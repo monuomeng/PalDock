@@ -9,7 +9,8 @@ const RUNS = 200;
 const UNKNOWN = '（认不得的值）';
 const matching = (ok: (text: string) => boolean) => (value: string | null | undefined): string | null => (value === null || value === undefined ? null : ok(value) ? value : UNKNOWN);
 const oneOf = (list: readonly string[]) => matching((text) => list.includes(text));
-const id = matching((text) => /^[0-9A-Za-z-]{8,40}$/.test(text));
+/** newId 出的编号：前缀_UUID。 */
+const id = matching((text) => /^[a-z]{1,12}_[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(text));
 const at = matching((text) => /^\d{4}-\d\d-\d\dT[\d:.]{8,12}Z$/.test(text));
 const version = matching((text) => APP_VERSION_PATTERN.test(text));
 const role = oneOf(AGENT_ROLES);

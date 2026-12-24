@@ -91,6 +91,13 @@ it('每张表、每个文字列、一批带原话的错误里都埋了词：默�
   expect((answered.data as { 各表行数: Record<string, number> }).各表行数).toMatchObject({ messages: 1, todos: 1, memory_ops: 1 });
 });
 
+it('真的编号原样留着：运行和任务对得上', async () => {
+  const space = store.tasks.ensureWorkspace('R', dir);
+  const chat = store.coordinator.createMainSession(space.id, '对话').record;
+  const run = store.runs.createRun({ subtaskId: chat.subtaskId, sessionId: chat.sessionId, runtime: 'claude' }).record;
+  expect((await facts()).runs).toEqual([expect.objectContaining({ 运行: run.id, 任务: chat.taskId, 状态: 'starting', 执行器: 'claude' })]);
+});
+
 it('启动和退出：认得的行原样留，出错的只留代号、类名和自己程序里的位置，别的只数有几行', () => {
   const at = { 时间: AT, 来自: '本地服务' };
   expect(startsAndExits([{ name: 'service-2026-12-24.log', text: ERRORS }], PROGRAM)).toEqual({
