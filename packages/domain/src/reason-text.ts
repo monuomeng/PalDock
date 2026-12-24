@@ -67,7 +67,7 @@ export const REASON = {
   indexChanged: (paths: string[]) => `${INDEX_PAUSE}（${paths.join('、')}），先暂停`,
   indexUnreadable: (raw: string) => withDetail('读不出项目的 git 暂存区（常见原因是有没解决的合并冲突），先在项目里处理好再让助手改', raw),
   indexUncheckable: (raw: string) => withDetail('这一轮结束时读不出 git 暂存区，没法核对助手有没有改它，先暂停；处理好之后在「项目」页选择继续', raw),
-  unknownRuntime: (runtime: string) => `设置里选的执行器「${runtime}」PalDock 不认识，请在设置的「助手」里换一个`,
+  unknownRuntime: (runtime: string) => `设置里选的执行器「${runtime}」PalDock 不认识，请在设置的「执行器」里换一个`,
   taskBranchMissing: (branch: string) => `这个任务的工作分支 ${branch} 找不到了（可能被删了），没法给助手准备独立工作目录`,
   noCommits: '项目还没有任何提交，先提交一次再派活',
   continuedBranchMissing: (branch: string) => `要接着做的那个任务的分支 ${branch} 找不到了，没法接着做`,

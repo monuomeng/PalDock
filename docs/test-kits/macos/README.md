@@ -55,7 +55,7 @@ bash scripts/macos/check.sh
 |---|---|---|
 | 1 | 打开 dmg，把 PalDock 拖进「应用程序」，双击 | 被系统拦下。照 [上手指南](../../guide/getting-started.md) 第 1 节放行。步骤对不上的，记下你的系统版本和实际的字 |
 | 2 | 选数据目录，用默认的 | 出现主窗口，菜单栏有 PalDock 的图标 |
-| 3 | 设置 → 助手 | 装过 Codex、Claude Code 的，看找没找到、版本对不对。找不到的，从终端运行 `/Applications/PalDock.app/Contents/MacOS/PalDock` 再看一次，记下两次的差别 |
+| 3 | 设置 →「执行器」，点「测试连接」 | 装过 Codex、Claude Code 的，看找没找到、版本对不对。找不到的，从终端运行 `/Applications/PalDock.app/Contents/MacOS/PalDock` 再看一次，记下两次的差别 |
 | 4 | 待办页加一条，设两分钟后提醒 | 到点弹系统通知；第一次可能先问你给不给通知权限 |
 | 5 | 关窗口 | 应用还在菜单栏，点图标能再打开 |
 | 6 | 打开桌宠 | 能拖动，透明的地方点得穿，别的应用全屏时不挡着 |
