@@ -366,13 +366,15 @@ describe('次数和时间（X5–X7）', () => {
 });
 
 describe('健康的其余证据', () => {
-  it('没接巡检时按最新提交；他改了阶段算一条证据；30 天没有新证据是待更新', async () => {
+  it('没接巡检时按最新提交；他改了阶段算一条证据；14 天没有新证据是待更新', async () => {
     const ws = project();
     const s = service();
     expect(await s.health(ws)).toMatchObject({ health: 'ok', basis: { kind: 'commit', ref: 'c0ffee0000000000000000000000000000000000' } });
     store.inspection.setStage(ws, 'released');
     expect(await s.health(ws)).toMatchObject({ health: 'ok', basis: { kind: 'stage', ref: 'stage:released' } });
-    later(31 * 24 * 60);
+    later(14 * 24 * 60 - 1);
+    expect(await s.health(ws)).toMatchObject({ health: 'ok', basis: { kind: 'stage' } });
+    later(2);
     expect(await s.health(ws)).toMatchObject({ health: 'stale', basis: { kind: 'stage' } });
   });
 });

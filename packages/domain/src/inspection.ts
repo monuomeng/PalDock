@@ -20,8 +20,8 @@ export const MAX_BRANCHES = 3;
 export const ISSUE_PAGES = 3;
 /** 「恢复了」那行依据留多久（纸面第 9 节）。 */
 export const RECOVERED_BASIS_MS = 24 * 3_600_000;
-/** 最新的证据比这更早就标「待更新」（纸面看板「30 天没有新提交」）。 */
-export const STALE_MS = 30 * 86_400_000;
+/** 最新的证据比这更早就标「待更新」：两周（README 一日验收补测「两周没更新」，P5 收尾第 5 项从 30 天改回）。 */
+export const STALE_MS = 14 * 86_400_000;
 
 export interface RepoRef {
   owner: string;
@@ -265,7 +265,7 @@ export interface HealthView {
  * 2 有线是 blocked → 阻塞，依据是最新的那条；
  * 3 有线是 bad → 有风险，依据是最新的那条 bad；
  * 4 有线是 unknown（项目目录读不了）→ 未知，依据是它；一条证据都没有 → 未知；
- * 5 最新的证据早于 30 天 → 待更新，依据是它；
+ * 5 最新的证据早于 14 天 → 待更新，依据是它；
  * 6 否则正常：依据是最新的证据；它若是「恢复了」且已超过 24 小时，换成最新的一条别的证据。
  */
 export function healthOf(evidence: readonly Evidence[], now: Date): HealthView {

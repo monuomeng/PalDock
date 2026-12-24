@@ -225,10 +225,13 @@ const ev = (at: string, line: string, signal: Evidence['signal'], kind: Evidence
 const NOW = new Date('2026-12-22T15:20:00Z');
 
 describe('健康和依据（定死的规则）', () => {
-  it('没有证据是未知；30 天没有新证据是待更新', () => {
+  it('没有证据是未知；14 天没有新证据是待更新', () => {
     expect(healthOf([], NOW)).toEqual({ health: 'unknown', basis: null, recovered: false });
     const old = ev('2026-11-01T00:00:00Z', 'commit', 'neutral', 'commit');
     expect(healthOf([old], NOW)).toMatchObject({ health: 'stale', basis: old });
+    // P5 收尾第 5 项：两周（14 天）为界，13 天还是正常
+    expect(healthOf([ev('2026-12-09T15:20:00Z', 'commit', 'neutral', 'commit')], NOW)).toMatchObject({ health: 'ok' });
+    expect(healthOf([ev('2026-12-08T15:19:00Z', 'commit', 'neutral', 'commit')], NOW)).toMatchObject({ health: 'stale' });
   });
 
   it('同一条线只算最新那条：红着是有风险（依据是那次失败），恢复后正常', () => {
