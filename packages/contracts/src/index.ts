@@ -14,7 +14,7 @@ export * from './plans.js';
 export * from './conversations.js';
 export type * from './runtime.js';
 export * from './runtime-errors.js';
-export type * from './run-end.js';
+export * from './run-end.js';
 export * from './supervisor.js';
 export * from './errors.js';
 export type * from './storage.js';

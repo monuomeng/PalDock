@@ -24,6 +24,9 @@ contextBridge.exposeInMainWorld('paldock', {
   pickProject: (purpose?: 'parent') => ipcRenderer.invoke('paldock:pickProject', purpose === 'parent' ? 'parent' : undefined),
   // 另存一个文件（个人数据导出）：对话框和写文件都在主进程，回报存下没有
   saveFile: (name: string, content: string) => ipcRenderer.invoke('paldock:saveFile', name, content),
+  // 诊断导出（P6-06）：先拿到每一份的全文，再说要存哪几份
+  diagnostics: () => ipcRenderer.invoke('paldock:diagnostics'),
+  saveDiagnostics: (names: string[]) => ipcRenderer.invoke('paldock:diagnostics:save', names),
   onEvent: (listener: Listener) => subscribe('paldock:event', listener),
   onEphemeral: (listener: Listener) => subscribe('paldock:ephemeral', listener),
   onStatus: (listener: Listener) => subscribe('paldock:status', listener),

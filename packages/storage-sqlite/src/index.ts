@@ -17,6 +17,7 @@ import { UsageRepository } from './usage-repository.js';
 export { REWORK_SQL } from './usage-repository.js';
 import { ReceiptRepository } from './receipt-repository.js';
 import { RestoreRepository } from './restore-repository.js';
+import { DiagnosticQueries } from './diagnostic-queries.js';
 import { GrantRepository } from './grant-repository.js';
 import { join } from 'node:path';
 import type { BackupResult, PersistentEvent, RecoveryItem, RecoveryReport, RunEndCode, StorePort } from '@paldock/contracts';
@@ -116,6 +117,7 @@ export interface Store extends StorePort {
   launches: LaunchRepository;
   members: MemberRepository;
   receipts: ReceiptRepository;
+  diagnostics: DiagnosticQueries;
   usage: UsageRepository;
   userProfile: UserProfileRepository;
   rolePrompts: RolePromptRepository;
@@ -204,6 +206,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     members: new MemberRepository(db, events, clock),
     receipts: new ReceiptRepository(db, clock),
     restores: new RestoreRepository(db, events, clock),
+    diagnostics: new DiagnosticQueries(db),
     usage: new UsageRepository(db),
     userProfile: new UserProfileRepository(db, clock),
     rolePrompts: new RolePromptRepository(db, clock),

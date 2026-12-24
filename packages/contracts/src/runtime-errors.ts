@@ -1,7 +1,8 @@
 /**
  * 执行器报错的类别（原因文案第四部分）：适配器交原文和类别，给人看的第一句由 domain 按类别和执行器名字生成（reason-text.ts）。
  */
-export type RuntimeErrorKind = 'quota' | 'auth' | 'network' | 'exited' | 'timeout' | 'other';
+export const RUNTIME_ERROR_KINDS = ['quota', 'auth', 'network', 'exited', 'timeout', 'other'] as const;
+export type RuntimeErrorKind = (typeof RUNTIME_ERROR_KINDS)[number];
 
 /** 按常见写法从原文猜类别（执行器多半只给英文原文）；猜不出是 other。 */
 // 中文只认明确的说法：失败原文里常有助手自己的话（比如任务就是改「登录页」），宽了会误判

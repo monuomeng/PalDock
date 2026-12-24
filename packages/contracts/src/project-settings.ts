@@ -149,6 +149,12 @@ export interface ServiceDiagnostics {
   backupDir: string;
 }
 
+/** 版本号的样子：三段数字，后面可以带 -p5.8 这类。诊断包里不像的不写。 */
+export const APP_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+.][0-9A-Za-z.+-]{1,20})?$/;
+
+/** 诊断包里要问本地服务的几份（P6-06），键是中文、给人看的；内容只有数字、开关、已知取值、时间和版本号。 */
+export type DiagnosticFacts = Record<'data' | 'settings' | 'executors' | 'runs', unknown>;
+
 /** 数据目录里分开算的几项（P6-04）；other 是没归进前面几项的。 */
 export type DiskUsePart = 'database' | 'backups' | 'worktrees' | 'artifacts' | 'logs' | 'memory' | 'personal' | 'other';
 

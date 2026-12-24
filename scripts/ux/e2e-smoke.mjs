@@ -11,6 +11,7 @@
 // 覆盖：启动连接与隔离、表单建任务到完成、审批（允许 / 拒绝、待我处理、重载后还在）、服务被结束后自动重启并恢复任务、
 // 开工预检卡片出现并能选（AU-00）、未达成节点的显示（AU-00）、没有项目时落在个人空间（AU-16）、「全部项目」看板能打开（P5 第三片）、用量页点回任务（AU-11）、关掉再打开后数据还在。后续界面改动把自己的关键路径加进来。
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { alive, harness, lastWait, makeRepo, request, root, sleep, stopApp, waitFor } from './harness.mjs';
@@ -161,7 +162,7 @@ try {
   const keys = await page.evaluate(`Object.keys(window.paldock).sort().join(',')`);
   await check(
     'preload 只暴露白名单方法',
-    keys === 'backups,debugCrashService,desktopSettings,importAvatar,onEphemeral,onEvent,onNavigate,onStatus,openUrl,pet,pickProject,recover,removeAvatar,request,restore,reveal,saveFile,setKeepAwake,setLifecycle,setPet,status',
+    keys === 'backups,debugCrashService,desktopSettings,diagnostics,importAvatar,onEphemeral,onEvent,onNavigate,onStatus,openUrl,pet,pickProject,recover,removeAvatar,request,restore,reveal,saveDiagnostics,saveFile,setKeepAwake,setLifecycle,setPet,status',
     keys,
   );
   // 另存（P5 个人数据导出）：主进程只收简单的 .json 文件名；不合规的不弹对话框直接拒（弹不弹对话框本身在验收单上看）
@@ -169,6 +170,15 @@ try {
     '另存只收简单的 .json 文件名，别的直接拒',
     (await page.evaluate(`Promise.all(['../x.json', 'a.txt', 'C:/x.json'].map((n) => window.paldock.saveFile(n, '{}').then(() => 'allowed', () => 'rejected'))).then((r) => r.join(','))`)) === 'rejected,rejected,rejected',
   );
+  // 诊断导出（P6-06）：真的收集一次，六份加日志；默认带的里没有数据目录和个人文件夹；没勾的、不认识的名字不弹对话框直接拒
+  const diag = await page.evaluate(`window.paldock.diagnostics()`);
+  const plain = diag.filter((e) => !e.log);
+  await check(
+    '收集诊断：六份加日志原文，默认带的几份里没有路径，认得出这次启动',
+    plain.map((e) => e.name).join(',') === 'program.json,starts.json,data.json,settings.json,executors.json,runs.json' && diag.some((e) => e.log && e.name.startsWith('logs/service-')) && !diag.some((e) => e.text.includes(dataRoot)) && !plain.some((e) => e.text.includes(homedir())) && plain[1].text.includes('starting (pid '),
+    JSON.stringify(plain.map((e) => [e.name, e.text.length])) + plain[1].text.slice(0, 600),
+  );
+  await check('存诊断只认刚才那几份的名字', (await page.evaluate(`Promise.all([[], ['../x'], 'program.json'].map((n) => window.paldock.saveDiagnostics(n).then(() => 'allowed', () => 'rejected'))).then((r) => r.join(','))`)) === 'rejected,rejected,rejected');
   await check('未登记的命令被拒绝', (await page.evaluate(`window.paldock.request('fs.deleteAll',{}).then((r) => r.ok ? 'allowed' : 'rejected', () => 'rejected')`)) === 'rejected');
   await check('页面经自定义协议加载', (await page.evaluate('location.protocol')) === 'paldock:');
   if (process.platform !== 'win32') {

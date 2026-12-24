@@ -1,6 +1,7 @@
 import { bridge, type RecoveryView } from './api.js';
 import { h } from './dom.js';
 import { backupList } from './views/backup-list.js';
+import { diagnosticExport } from './views/diagnostic-export.js';
 
 /**
  * 恢复页：打不开数据时占满窗口。原来的页面只是盖住、不拆：查完没事接着用时，没发出去的字还在。
@@ -33,6 +34,7 @@ export function showRecovery(view: RecoveryView | undefined): void {
       view.steps.length > 0 && h('details', {}, h('summary', {}, '自己动手恢复的步骤'), h('ol', {}, ...view.steps.map((step) => h('li', {}, step)))),
       h('div', { class: 'recovery-actions' }, ...buttons),
       failed,
+      diagnosticExport(),
     ),
   );
   page.focus();

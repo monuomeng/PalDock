@@ -590,6 +590,34 @@ check(
   !diskBefore.includes('一共') && diskBefore.endsWith('算一下') && diskAfter.includes('一共 3.8 GB：备份 2.4 GB、工作目录 890 MB、数据库 523 MB、任务的产出 41.5 MB、其余 1.5 MB、日志 812 KB、个人空间 2 KB；这个盘还空着 118.4 GB；有 2 处没权限看，没算进去') && !diskAfter.includes('项目记忆') && diskAfter.endsWith('再算一次'),
   JSON.stringify({ diskBefore, diskAfter }),
 );
+// 导出诊断（P6-06）：点了才收集；日志默认不勾；全文点开看；重画后勾过的还在；存的只交名字
+await page.click('[data-e2e="diag-collect"]');
+await page.waitForSelector('[data-e2e="diag-save"]');
+const diagOf = () =>
+  page.evaluate(() => ({
+    ticks: [...document.querySelectorAll('[data-e2e="diag-entry"]')].map((e) => [e.dataset.name, e.querySelector('input').checked]),
+    save: document.querySelector('[data-e2e="diag-save"]')?.textContent,
+    drawn: [...document.querySelectorAll('.diag-text')].filter((e) => e.textContent).length,
+    wide: [...document.querySelectorAll('[data-e2e="diag-export"], [data-e2e="diag-export"] *')].some((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline'),
+  }));
+const diagFirst = await diagOf();
+await page.click('[data-name="starts.json"] input');
+await page.click('[data-name="logs/service-2026-12-24.log"] input');
+await page.click('[data-name="logs/service-2026-12-24.log"] summary');
+await page.waitForFunction(() => document.querySelector('[data-name="logs/service-2026-12-24.log"] .diag-text').textContent);
+await goShown('#/settings?tier=advanced&r=diag');
+const diagAgain = await diagOf();
+const diagLog = await page.evaluate(() => ({ text: document.querySelector('[data-name="logs/service-2026-12-24.log"] .diag-text').textContent, xss: window.__xss ?? 0 }));
+await page.click('[data-e2e="diag-save"]');
+await page.waitForFunction(() => document.querySelector('[data-e2e="diag-export"]').innerText.includes('已存到'));
+const diagSaved = await page.evaluate(() => window.__savedDiag);
+await page.evaluate(() => [...document.querySelectorAll('.diag-actions button')].at(-1).click());
+const diagClosed = await page.evaluate(() => !!document.querySelector('[data-e2e="diag-collect"]') && !document.querySelector('[data-e2e="diag-entry"]'));
+check(
+  '诊断里点「导出诊断」：每份能看全文、日志默认不勾；重画后勾过的还在；存的是勾上的几份；收起回到按钮',
+  JSON.stringify(diagFirst.ticks.map(([, on]) => on)) === '[true,true,true,false]' && diagFirst.save === '保存勾上的 3 份…' && diagFirst.drawn === 0 && !diagFirst.wide && !diagAgain.wide && JSON.stringify(diagAgain.ticks.map(([, on]) => on)) === '[true,false,true,true]' && diagLog.text.includes('<img src=x') && diagLog.xss === 0 && JSON.stringify(diagSaved) === '[["program.json","runs.json","logs/service-2026-12-24.log"]]' && diagClosed,
+  JSON.stringify({ diagFirst, diagAgain, diagSaved, diagClosed }),
+);
 
 // 046 之前建的任务：原话后面说明开工后的话没记到任务上，给去对话的链接
 const oldNote = await page.evaluate(async () => {

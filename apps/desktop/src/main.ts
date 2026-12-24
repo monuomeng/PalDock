@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
+import { arch, homedir, hostname, release, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BaseWindow, BrowserWindow, dialog, globalShortcut, ipcMain, Notification, powerMonitor, powerSaveBlocker, shell, type IpcMainInvokeEvent } from 'electron';
@@ -10,6 +11,7 @@ import { APP_ORIGIN, registerAppScheme, serveRenderer } from './app-protocol.js'
 import { openedHere, readBootstrap, writeBootstrap } from './bootstrap.js';
 import { listBackups, restoreDialog, restoreState } from './backups.js';
 import { defaultDataRoot, installDirOf, rejectDataRoot } from './data-root.js';
+import { diagnosticEntries, readLogs, type DiagnosticEntry } from './diagnostic-bundle.js';
 import { jobQuitDialog, LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWindowClose, PAGE_RELOADS, pageCrashDialog, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
 import { interruptLink, notificationOf, shouldNotify, shouldReportShown, type InterruptEvent } from './notifications.js';
 import { startPowerDiagnostics } from './power-diagnostics.js';
@@ -23,6 +25,7 @@ import { applyPetChange, CRASH_REBUILDS, PetChange, recordCrash, type PetSetting
 import { AppTray, focusMenuItem } from './tray.js';
 import { surfaceRecorder, testSwitches } from './test-switches.js';
 import { httpsUrl, revealable } from './links.js';
+import { zip } from './zip.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const STATIC_DIR = join(here, '..', 'static');
@@ -137,6 +140,45 @@ function desktopView(): { lifecycle: LifecycleMode; packaged: boolean; keepAwake
 function summonPet(): void {
   if (pet?.summon()) return;
   showWindow('#/chat');
+}
+
+/** 给他看过的那几份诊断：存的时候从这里取，看到什么就存什么。 */
+let diagnostics: DiagnosticEntry[] = [];
+
+/** 诊断包的内容（P6-06）。服务没起来也能做，少问服务的那几份。不联网。 */
+async function collectDiagnostics(): Promise<DiagnosticEntry[]> {
+  const [facts, projects] = connected
+    ? await Promise.all([client.request('service.diagnosticFacts', {}).catch(() => undefined), client.request('workspace.list', {}).catch(() => [])])
+    : [undefined, []];
+  const status = lastStatus as { state?: string; reason?: string } | undefined;
+  return diagnosticEntries({
+    program: {
+      版本: app.getVersion(),
+      安装版: app.isPackaged,
+      系统: process.platform,
+      系统版本: release(),
+      处理器: arch(),
+      内存字节: totalmem(),
+      Electron: process.versions.electron,
+      Node: process.versions.node,
+      本地服务: status?.state ?? null,
+      停下的原因: status?.reason ?? null,
+      关窗口后: settings.lifecycle,
+      长任务时不睡眠: settings.keepAwakeForJobs,
+      桌宠: settings.pet.enabled,
+    },
+    facts,
+    logs: dataRoot ? readLogs(join(dataRoot, 'logs')) : [],
+    // 打包后是 app.asar，开发时是仓库根目录：两边程序都在它下面
+    programDir: app.isPackaged ? app.getAppPath() : join(app.getAppPath(), '..', '..'),
+    places: [
+      ...projects.map((w, i) => ({ path: w.rootPath, name: `项目 ${i + 1}` })),
+      ...(dataRoot ? [{ path: dataRoot, name: '数据目录' }] : []),
+      { path: app.getAppPath(), name: '程序目录' },
+      { path: homedir(), name: '个人文件夹' },
+      { path: hostname(), name: '这台电脑' },
+    ],
+  });
 }
 
 /** 当前的免打扰（托盘菜单用），随托盘一起刷新。 */
@@ -615,6 +657,24 @@ function registerIpc(): void {
     try {
       await writeFile(picked.filePath, content, 'utf8');
       return { saved: true, path: picked.filePath };
+    } catch (error) {
+      return { saved: false, error: (error as Error).message };
+    }
+  });
+  // 诊断导出（P6-06）：先给他看每一份的全文，再按他勾的存成 zip；存的是刚才看到的那几份，页面只交名字
+  ipcMain.handle('paldock:diagnostics', async (event) => {
+    if (!fromMainWindow(event)) throw new Error('不允许的请求');
+    return (diagnostics = await collectDiagnostics());
+  });
+  ipcMain.handle('paldock:diagnostics:save', async (event, names: unknown): Promise<SaveResult> => {
+    const picked = diagnostics.filter(({ name }) => Array.isArray(names) && names.includes(name));
+    if (!fromMainWindow(event) || !window || picked.length === 0) throw new Error('不允许的请求');
+    const now = new Date();
+    const target = await dialog.showSaveDialog(window, { title: '保存诊断', defaultPath: `paldock-diagnostics-${repairStamp()}.zip`, filters: [{ name: 'ZIP', extensions: ['zip'] }] });
+    if (target.canceled || !target.filePath) return { saved: false };
+    try {
+      await writeFile(target.filePath, zip(picked.map(({ name, text }) => ({ name, data: Buffer.from(text, 'utf8') })), now));
+      return { saved: true, path: target.filePath };
     } catch (error) {
       return { saved: false, error: (error as Error).message };
     }

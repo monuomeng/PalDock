@@ -16,6 +16,7 @@ import type {
 } from '@paldock/contracts';
 import { settingsNav } from './prompts.js';
 import { backupList } from './backup-list.js';
+import { diagnosticExport } from './diagnostic-export.js';
 import { bridge, call, type BackupEntry, type DesktopView, type LifecycleMode, type PetSettings } from '../api.js';
 import { field, h, revealButton, scrollTable, type Child } from '../dom.js';
 import { shortTime, sizeText, time } from '../format.js';
@@ -181,7 +182,7 @@ function diagBlock(diag: ServiceDiagnostics | null, status: CommandResultOf<'ser
       ]
     : [h('p', { class: 'empty' }, '读不到。')];
   const service = status ? kv('本地服务', `在运行 · ${shortTime(status.startedAt)} 启动 · ${status.interruptedRuns > 0 ? `启动时发现 ${status.interruptedRuns} 个被打断的运行` : '没有被打断的运行'}`) : null;
-  return block({ id: 'diag' }, '诊断', '出了问题时给我看的东西', ...rows, service);
+  return block({ id: 'diag' }, '诊断', '出了问题时给我看的东西', ...rows, service, diagnosticExport());
 }
 
 const DISK_PARTS: readonly (readonly [part: DiskUsePart, label: string])[] = [

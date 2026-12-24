@@ -773,6 +773,12 @@ export function withSettingsHome(f, { versionLow = false } = {}) {
   f['project.grants'] = projects.map(grant);
   f['service.status'] = { ...f['service.status'], dataRoot: 'D:\\PalDockData' };
   f['service.diskUse'] = { bytes: { database: 523 * 1024 * 1024, backups: 2.4 * 1024 * 1024 * 1024, worktrees: 890 * 1024 * 1024, artifacts: 41.5 * 1024 * 1024, logs: 812 * 1024, memory: 0, personal: 2048, other: 1.5 * 1024 * 1024 }, unread: 2, free: 118.4 * 1024 * 1024 * 1024, at: '2026-12-24T02:00:00.000Z' };
+  f.__diagnostics = [
+    { name: 'program.json', about: '程序和系统的版本、本地服务现在的状态', text: '{\n  "版本": "0.6.0",\n  "系统": "win32"\n}\n', log: false },
+    { name: 'starts.json', about: '每次启动、退出、恢复和出错的时间和代号，没有原话', text: '{\n  "记录": []\n}\n', log: false },
+    { name: 'runs.json', about: '最近 200 次运行：结果、原因代号、用时', text: `${'{ "状态": "succeeded", "结束原因": "done" }\n'.repeat(400)}`, log: false },
+    { name: 'logs/service-2026-12-24.log', about: '日志原文：路径换成了代号，但可能还有命令、文件名和你写的字', text: `2026-12-24T01:02:03.004Z open <项目 1>/${'很长的文件名'.repeat(40)}.ts\n<img src=x onerror="window.__xss=1">\n`, log: true },
+  ];
   f['service.diagnostics'] = { dataRoot: 'D:\\PalDockData', logDir: 'D:\\PalDockData\\logs', logRetentionDays: 14, backups: 2, backupDir: 'D:\\PalDockData\\backups' };
   const codex = versionLow
     ? { runtime: 'codex', available: false, version: '0.152.0', minimumVersion: '0.166.0', reason: 'Codex 0.152.0 版本过低，需要 0.166.0 或更高，请升级', executable: { path: 'C:\\Users\\me\\AppData\\Local\\Programs\\Codex\\resources\\codex.exe', source: 'configured' }, capabilities: {} }
@@ -881,6 +887,8 @@ export function previewServer(data = fixtures) {
   status: async () => ({ state: 'connected', interruptedRuns: 0 }),
   pickProject: async () => localStorage.getItem('preview.pick') ?? undefined, saveFile: async (name, content) => { (window.__saved ??= []).push({ name, content }); const dir = localStorage.getItem('preview.save'); const error = localStorage.getItem('preview.saveError'); return error ? { saved: false, error } : dir ? { saved: true, path: dir + '/' + name } : { saved: false }; }, openUrl: async (url) => { (window.__opened ??= []).push(['url', url]); return true; }, reveal: async (path) => { (window.__opened ??= []).push(['reveal', path]); }, onEvent: (fn) => ((window.__previewEvent = fn), () => {}), onEphemeral: (fn) => ((window.__previewEphemeral = fn), () => {}), onStatus: () => () => {}, onNavigate: () => () => {}, debugCrashService: async () => {}, setKeepAwake: async () => {},
   backups: async () => window.paldock.__f.__backups ?? [],
+  diagnostics: async () => { if (localStorage.getItem('preview.diagError')) throw new Error('读不到日志'); return window.paldock.__f.__diagnostics; },
+  saveDiagnostics: async (names) => { (window.__savedDiag ??= []).push(names); return { saved: true, path: 'D:/下载/paldock-diagnostics.zip' }; },
   restore: async (name) => void (window.paldock.__restored = name),
   desktopSettings: async () => ({ lifecycle: 'tray', packaged: true, keepAwakeForJobs: true, shortcut: 'CommandOrControl+Alt+Space', avatars: [{ id: 'a1b2c3d4e5f6', name: '小橘', author: '某画师', license: 'CC-BY-4.0', poses: {} }], pet: { enabled: true, size: 'm', opacity: 1, alwaysOnTop: true, reducedMotion: 'system', avatar: 'a1b2c3d4e5f6', positions: {} } }),
 };`;

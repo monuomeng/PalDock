@@ -4,6 +4,7 @@ import { brokenLinksIn, type Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
 import { settingsPreview } from '@paldock/domain';
 import { diagnostics } from './diagnostics.js';
+import { diagnosticFacts } from './diagnostic-facts.js';
 import { diskUse } from './disk-use.js';
 import { acknowledgeRestore, restoreNotice, fitConversation, hostedView, mentionsForFrame, promptSettingsView, refreshPlan, requestRefresh, rolePromptView, saveRolePrompt } from '@paldock/application';
 
@@ -31,6 +32,7 @@ export function createHandlers(
     'service.status': () => info,
     'service.diagnostics': () => diagnostics(info.dataRoot),
     'service.diskUse': () => diskUse(info.dataRoot),
+    'service.diagnosticFacts': () => diagnosticFacts({ store, dataRoot: info.dataRoot, dbVersion: info.dbVersion, startedAt: info.startedAt, runtimes: async () => (await agents.settings()).runtimes, channels: () => channels.overview() }),
     'project.grants': () => store.tasks.listWorkspaces().filter((w) => w.kind === 'project').map((w) => store.grants.project(w.id)),
     'recovery.report': () => recovery.report(),
     'oldRun.list': () => oldRuns.list(),

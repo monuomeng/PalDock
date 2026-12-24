@@ -20,7 +20,10 @@ interface Bridge {
   /** 系统的选文件夹对话框；parent：选新项目放在哪个文件夹下（对话框标题不同）。 */
   pickProject(purpose?: 'parent'): Promise<string | undefined>;
   /** 系统的另存对话框加写文件（个人数据导出）：存下了带路径，取消了 saved 为假，写失败带原因。 */
-  saveFile(name: string, content: string): Promise<{ saved: true; path: string } | { saved: false; error?: string }>;
+  saveFile(name: string, content: string): Promise<SaveResult>;
+  /** 诊断包里的每一份（P6-06）；存的时候只交名字，主进程存的就是这几份。 */
+  diagnostics(): Promise<DiagnosticEntry[]>;
+  saveDiagnostics(names: string[]): Promise<SaveResult>;
   onEvent(listener: (event: PersistentEvent) => void): () => void;
   onEphemeral(listener: (event: EphemeralEvent) => void): () => void;
   onStatus(listener: (status: HostStatus) => void): () => void;
@@ -115,6 +118,16 @@ export interface DesktopView {
   pet: PetSettings;
   avatars: AvatarInfo[];
   shortcut: string;
+}
+
+export type SaveResult = { saved: true; path: string } | { saved: false; error?: string };
+
+/** 诊断包里的一份（apps/desktop/src/diagnostic-bundle.ts）。 */
+export interface DiagnosticEntry {
+  name: string;
+  about: string;
+  text: string;
+  log: boolean;
 }
 
 /** 停下时的恢复页（apps/desktop/src/recovery.ts）。 */
