@@ -250,7 +250,7 @@ export function startOverDialog(dataRoot: string, stamp: string): { type: 'warni
  * 不用问时返回 undefined。按钮 0 是换一个，也是默认和 Esc。
  */
 export function usedFolderDialog(chosen: string): { type: 'question'; title: string; message: string; detail: string; buttons: [string, string]; defaultId: 0; cancelId: 0 } | undefined {
-  if (statSync(join(chosen, 'paldock.db'), { throwIfNoEntry: false })?.size) return undefined;
+  if (hasDatabase(chosen)) return undefined;
   const names = [...USED_DATA_DIRS.filter((name) => entries(join(chosen, name)).length > 0), ...(existsSync(join(chosen, PERSONAL_DATA_DIR)) ? [PERSONAL_DATA_DIR] : [])];
   if (!names.length) return undefined;
   return {
@@ -272,25 +272,58 @@ function entries(dir: string): string[] {
   }
 }
 
+/** 里面的数据库最后是什么时候改的。 */
+const lastChange = (dataRoot: string) => localTime(Math.max(...['paldock.db', 'paldock.db-wal'].map((name) => statSync(join(dataRoot, name), { throwIfNoEntry: false })?.mtimeMs ?? 0)));
+
 /** 换过去之前先给他看一眼是不是这个。按钮 0 是取消，也是默认和 Esc。 */
 export function chooseDialog(chosen: string): { type: 'question'; title: string; message: string; detail: string; buttons: [string, string]; defaultId: 0; cancelId: 0 } {
-  const times = ['paldock.db', 'paldock.db-wal'].map((name) => statSync(join(chosen, name), { throwIfNoEntry: false })?.mtimeMs ?? 0);
   return {
     type: 'question',
     title: 'PalDock',
     message: '用这个文件夹里的数据？',
-    detail: `${chosen}\n里面的数据库最后修改是 ${localTime(Math.max(...times))}。\n会先从头检查一遍，打得开才换过去。`,
+    detail: `${chosen}\n里面的数据库最后修改是 ${lastChange(chosen)}。\n会先从头检查一遍，打得开才换过去。`,
     buttons: ['取消', '用这个文件夹'],
     defaultId: 0,
     cancelId: 0,
   };
 }
 
+/**
+ * 里面有数据、这个位置又没打开过（换电脑、重装系统、挪了文件夹、从别处拷来的）：问一句是一直在用的那份，还是旧备份（P6-02，2026-12-24 Willem 定）。
+ * 旧备份按恢复处理：欠着的事不自己跑。按钮 0 是不用它，也是默认和 Esc。
+ */
+export function unseenDataDialog(chosen: string, cancel: string): { type: 'question'; title: string; message: string; detail: string; buttons: [string, string, string]; defaultId: 0; cancelId: 0 } {
+  return {
+    type: 'question',
+    title: 'PalDock',
+    message: '这个文件夹里已经有 PalDock 的数据，这里还没有打开过它。是搬过来接着用，还是一份旧备份？',
+    detail: [
+      `${chosen}\n里面的数据库最后修改是 ${lastChange(chosen)}。`,
+      '「搬过来接着用」：一直在用的就是这份，换了电脑、重装了系统或者挪了位置。错过的提醒会补上，没做完的任务会接着做。从别的电脑搬来的，那台上别再开着用，不然两边会各做各的。',
+      '「这是旧备份」：内容都在，但没做完的任务、没发出去的消息、过了点的提醒都不会自己动，打开后给你一张清单，由你决定。',
+      '拿不准就选「这是旧备份」。',
+    ].join('\n\n'),
+    buttons: [cancel, '搬过来接着用', '这是旧备份'],
+    defaultId: 0,
+    cancelId: 0,
+  };
+}
+
+/** 第一次选数据文件夹时选中了一份备份：该怎么把它用起来。 */
+export const BACKUP_PICKED =
+  '这是一份备份，不能直接当数据文件夹用，不然以后会写进备份里。请另选一个空文件夹，打开以后把这份备份放进它里面的 backups 文件夹（名字别改），再到「设置 → 高级 → 从备份恢复」里选它。';
+
+/** 里面有数据库，不是空的。 */
+export const hasDatabase = (dataRoot: string): boolean => !!statSync(join(dataRoot, 'paldock.db'), { throwIfNoEntry: false })?.size;
+
+/** 选中的是一份备份，不是数据文件夹。 */
+export const isBackupFolder = (chosen: string): boolean => basename(dirname(chosen)) === 'backups' || existsSync(join(chosen, 'backup.json'));
+
 /** 「选择数据文件夹」只收真的数据文件夹；返回不能用的原因。 */
 export function rejectExistingRoot(chosen: string): string | undefined {
-  if (basename(dirname(chosen)) === 'backups' || existsSync(join(chosen, 'backup.json'))) {
+  if (isBackupFolder(chosen)) {
     return '这是一份备份，不能直接当数据文件夹用，不然以后会写进备份里。请选原来的数据文件夹。';
   }
-  if (!statSync(join(chosen, 'paldock.db'), { throwIfNoEntry: false })?.size) return '这个文件夹里没有 PalDock 的数据库（paldock.db）。请选原来的数据文件夹。';
+  if (!hasDatabase(chosen)) return '这个文件夹里没有 PalDock 的数据库（paldock.db）。请选原来的数据文件夹。';
   return undefined;
 }

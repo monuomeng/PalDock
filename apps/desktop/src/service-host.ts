@@ -57,8 +57,8 @@ export class ServiceHost {
     private readonly onStatus: (status: HostStatus) => void,
     /** 在跑的长任务数变了（AU-14）。服务退出时归零。 */
     private readonly onJobs: (running: number) => void = () => {},
-    /** openedBefore：桌面记着这个目录成功打开过。 */
-    private readonly data: { openedBefore?: boolean; first?: FirstStart; log?: (message: string) => void } = {},
+    /** openedBefore：桌面记着这个目录成功打开过；oldCopy：第一次打开这份数据时他说是旧备份。 */
+    private readonly data: { openedBefore?: boolean; oldCopy?: boolean | undefined; first?: FirstStart; log?: (message: string) => void } = {},
   ) {
     this.first = data.first;
   }
@@ -79,7 +79,7 @@ export class ServiceHost {
     this.child = child;
     child.on('spawn', () => {
       const memory = memoryRuntimeDir({ platform: process.platform, packaged: app.isPackaged, resourcesPath: process.resourcesPath, env: process.env });
-      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token, coordinatorEval: coordinatorEval(), memoryRuntimeDir: memory, desktopSettingsPath: join(app.getPath('userData'), 'desktop-settings.json'), restoreGuardPath: join(app.getPath('userData'), 'restore-guard.json'), openedBefore: this.data.openedBefore, repair, restore, check });
+      this.post({ type: 'init', dataRoot: this.dataRoot, ipcPath, token, coordinatorEval: coordinatorEval(), memoryRuntimeDir: memory, desktopSettingsPath: join(app.getPath('userData'), 'desktop-settings.json'), restoreGuardPath: join(app.getPath('userData'), 'restore-guard.json'), openedBefore: this.data.openedBefore, oldCopy: this.data.oldCopy, repair, restore, check });
       // 服务重启后补发当前桌面状态
       if (this.presence) this.post({ type: 'presence', ...this.presence });
     });

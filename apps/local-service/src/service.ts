@@ -92,6 +92,8 @@ export interface ServiceOptions {
   desktopSettingsPath?: string | undefined;
   /** 认库用的编号文件（桌面主进程给，P6-02）；不给就不认，从备份恢复也当成同一份。 */
   restoreGuardPath?: string | undefined;
+  /** 第一次打开这份数据时，他说这是旧备份：按恢复处理。 */
+  oldCopy?: boolean | undefined;
   /** 项目记忆用假进程（开发、离线检查脚本、测试）；安装版不传。 */
   memoryFake?: boolean;
   /** 外部渠道的适配器工厂、凭据库与默认值；缺省为飞书/Telegram 适配器与系统凭据库（测试注入假的）。 */
@@ -260,11 +262,11 @@ export class LocalService {
       store.events.reportInvalid = (problem) => log(`event not sendable: ${problem}`);
       const guard = options.restoreGuardPath ? new RestoreGuard(store, options.restoreGuardPath, dataRoot, log) : undefined;
       // 换成了另一份数据（P6-02）：先把旧的都作废，下面照常的恢复就没有东西可以接着做、补发
-      const replaced = guard?.begin() ?? false;
+      const replaced = guard?.begin(options.oldCopy) ?? options.oldCopy === true;
       const restored = replaced || restore !== undefined;
       if (restored) {
         const lastRecordAt = store.restores.lastRecordAt();
-        const voidAll = () => void voidAfterRestore(store, new Date(), lastRecordAt, swappedFrom, { missingFiles: store.restores.missingFiles(dataRoot), ...(altered ? { altered } : {}) });
+        const voidAll = () => void voidAfterRestore(store, new Date(), lastRecordAt, swappedFrom, { missingFiles: store.restores.missingFiles(dataRoot), ...(altered ? { altered } : {}), ...(options.oldCopy && !swappedFrom ? { oldCopy: true } : {}) });
         if (guard) guard.finish(voidAll);
         else store.transaction(voidAll);
         log('data was replaced by another copy: old work voided');

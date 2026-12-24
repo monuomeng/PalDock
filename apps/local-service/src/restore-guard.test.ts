@@ -46,15 +46,17 @@ interface Boot {
   voids?: () => void;
   /** 启动以后、退出之前做的事。 */
   use?: (s: Store) => void | Promise<void>;
+  /** 第一次打开时他说这是旧备份。 */
+  oldCopy?: boolean;
   /** 退出时没赶上记（强行结束）。 */
   killed?: boolean;
 }
 /** 起一次再退出：返回这次有没有当成换过。断电时抛 PowerCut，库也关掉。 */
-async function boot({ write, voids = () => {}, use, killed = false }: Boot = {}): Promise<boolean> {
+async function boot({ write, voids = () => {}, use, oldCopy, killed = false }: Boot = {}): Promise<boolean> {
   store = await openStore(root);
   try {
     const guard = new RestoreGuard(store, guardFile, root, () => {}, write);
-    const swapped = guard.begin();
+    const swapped = guard.begin(oldCopy);
     if (swapped) guard.finish(voids);
     await use?.(store);
     if (!killed) guard.track();
@@ -216,6 +218,23 @@ describe('库被换过', () => {
     await boot();
     putBack(copy);
     expect(await boot()).toBe(true);
+  });
+
+  it('没在这里打开过、他说是旧备份：处理一次；断在哪一步都正好一次，以后再带着也不重来', async () => {
+    await first();
+    for (const cut of [1, 2, 3]) {
+      rmSync(guardFile, { force: true });
+      let voided = 0;
+      const voids = () => void voided++;
+      await boot({ oldCopy: true, voids, write: cutAt(cut) }).catch((e: unknown) => expect(e).toBeInstanceOf(PowerCut));
+      await boot({ oldCopy: true, voids });
+      expect(voided, `断在第 ${cut} 次写`).toBe(1);
+      expect(await boot({ oldCopy: true, voids })).toBe(false);
+      expect(voided).toBe(1);
+    }
+    // 说是接着用的，照常
+    rmSync(guardFile);
+    expect(await boot()).toBe(false);
   });
 
   it('外面那份读不懂：宁可当成换过', async () => {

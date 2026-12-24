@@ -7,14 +7,14 @@ import { beforeRestoreName, COMMAND_NAMES, ErrorCode, type CommandName, type Dat
 import { P2_DEFAULTS } from '@paldock/domain';
 import { dailyLog, IpcClient, LOCK_FILE, NOT_SENT, watchTimeZone } from '@paldock/platform';
 import { APP_ORIGIN, registerAppScheme, serveRenderer } from './app-protocol.js';
-import { readBootstrap, writeBootstrap } from './bootstrap.js';
+import { openedHere, readBootstrap, writeBootstrap } from './bootstrap.js';
 import { listBackups, restoreDialog, restoreState } from './backups.js';
 import { defaultDataRoot, installDirOf, rejectDataRoot } from './data-root.js';
 import { jobQuitDialog, LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWindowClose, PAGE_RELOADS, pageCrashDialog, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
 import { interruptLink, notificationOf, shouldNotify, shouldReportShown, type InterruptEvent } from './notifications.js';
 import { startPowerDiagnostics } from './power-diagnostics.js';
 import { watchPresence, type Presence } from './presence.js';
-import { afterAttempt, chooseDialog, recoveryView, rejectExistingRoot, repairStamp, startOverDialog, startOverStamp, usedFolderDialog, type Attempt, type RecoveryAction, type RecoveryView, type Stop, type StopReason } from './recovery.js';
+import { afterAttempt, BACKUP_PICKED, chooseDialog, hasDatabase, isBackupFolder, recoveryView, rejectExistingRoot, repairStamp, startOverDialog, startOverStamp, unseenDataDialog, usedFolderDialog, type Attempt, type RecoveryAction, type RecoveryView, type Stop, type StopReason } from './recovery.js';
 import { ServiceHost, type FirstStart, type HostStatus } from './service-host.js';
 import { PetWindow } from './pet-window.js';
 import { lockDown, secureWebPreferences } from './secure-window.js';
@@ -220,6 +220,7 @@ function showWindow(hash?: string): void {
 }
 
 const bootstrapPath = () => join(app.getPath('userData'), 'bootstrap.json');
+const guardPath = () => join(app.getPath('userData'), 'restore-guard.json');
 /** 环境变量指定的数据目录（开发、测试）：不读写 bootstrap.json，不在就建。 */
 const fixedRoot = process.env.PALDOCK_DATA_ROOT;
 
@@ -234,8 +235,10 @@ async function resolveDataRoot(): Promise<{ path: string; mayCreate: boolean; re
   if (known) return { path: known.dataRoot, mayCreate: false };
   const chosen = await pickDataRoot();
   if (!chosen) return undefined;
-  writeBootstrap(bootstrapPath(), { dataRoot: chosen.path });
-  return { ...chosen, mayCreate: true };
+  const { oldCopy, ...place } = chosen;
+  // 记下来：还没打开就被关掉的，下次不用再问，也不会当成接着用
+  writeBootstrap(bootstrapPath(), { dataRoot: place.path, ...(oldCopy ? { oldCopy } : {}) });
+  return { ...place, mayCreate: true };
 }
 
 /** 记下这个目录成功打开过：以后库不见了就停下来说，不新建空的。恢复页上换的文件夹也到这时才记下。写不进去只记日志，不挡这次使用。 */
@@ -265,7 +268,8 @@ function startData({ mayCreate = false, ...first }: { mayCreate?: boolean } & Fi
   const known = fixedRoot ? undefined : readBootstrap(bootstrapPath());
   // 换过去试的文件夹里一定有库（选的时候看过）：不见了也不能新建
   const openedBefore = known?.opened === true || !!attempt?.chosen;
-  host = new ServiceHost(root, (status) => void onHostStatus(status).catch(() => {}), onJobs, { openedBefore, first, log: desktopLog });
+  const oldCopy = attempt?.chosen ? attempt.oldCopy : known?.oldCopy;
+  host = new ServiceHost(root, (status) => void onHostStatus(status).catch(() => {}), onJobs, { openedBefore, oldCopy, first, log: desktopLog });
   if (presence) host.setPresence({ ...presence, busy });
   host.start();
 }
@@ -275,7 +279,7 @@ let recovery: RecoveryView | undefined;
 /** 恢复页现在停在哪种情况。 */
 let stop: Stop | undefined;
 /** 恢复页上点了一步，还没连上；root、log 是换文件夹之前的。 */
-let attempt: (Attempt & { root: string; log: typeof desktopFile; restore?: { name: string; stamp: string; settings: boolean } }) | undefined;
+let attempt: (Attempt & { oldCopy?: boolean | undefined; root: string; log: typeof desktopFile; restore?: { name: string; stamp: string; settings: boolean } }) | undefined;
 
 /** 停下了：主窗口换成恢复页。窗口没开着（开机自动启动、收在托盘）时发一条系统通知，不硬弹窗口。 */
 function stopped(reason: StopReason, message?: string): void {
@@ -390,9 +394,11 @@ async function recover(action: RecoveryAction): Promise<void> {
   // 他可能刚放了一份库进来：从头查，坏的备份当场就知道
   let next: Parameters<typeof startData>[0] = { check: ['damaged', 'data_missing', 'damage_suspected'].includes(from.reason) };
   let chosen: string | undefined;
+  let oldCopy: boolean | undefined;
   if (action === 'choose') {
-    chosen = await chooseExistingRoot(window);
-    if (!chosen) return;
+    const picked = await chooseExistingRoot(window);
+    if (!picked) return;
+    ({ path: chosen, oldCopy } = picked);
     // 先只是试：连上以后才把指向写下来（rememberOpened），打不开就回到这一页
     next = { check: true, once: true };
     reloadOnConnect = true;
@@ -406,7 +412,7 @@ async function recover(action: RecoveryAction): Promise<void> {
     next = { once: true, repair: { kind: 'rebuild_index', stamp: repairStamp(), seen: 'index_damaged' } };
   }
   desktopLog(`recovery: ${action}`);
-  attempt = { action, from, chosen, root, log: desktopFile };
+  attempt = { action, from, chosen, oldCopy, root, log: desktopFile };
   if (chosen) dataRoot = chosen;
   recovery = undefined;
   // 可能换成了另一份库（他照步骤恢复过备份）：旧的事件序号不算数
@@ -415,13 +421,17 @@ async function recover(action: RecoveryAction): Promise<void> {
 }
 
 /** 指给 PalDock 数据文件夹挪去了哪：只收里面有数据库的。 */
-async function chooseExistingRoot(parent: BrowserWindow): Promise<string | undefined> {
+async function chooseExistingRoot(parent: BrowserWindow): Promise<{ path: string; oldCopy: boolean } | undefined> {
   for (;;) {
     const picked = await dialog.showOpenDialog(parent, { title: '选择原来的 PalDock 数据文件夹（里面有 paldock.db）', properties: ['openDirectory'] });
     const chosen = picked.filePaths[0];
     if (picked.canceled || !chosen) return undefined;
     const reason = rejectExistingRoot(chosen) ?? rejectDataRoot(chosen, installDirOf(app.getPath('exe'), app.isPackaged));
-    if (!reason) return (await dialog.showMessageBox(parent, chooseDialog(chosen))).response === 1 ? chosen : undefined;
+    if (!reason) {
+      const box = openedHere(guardPath(), chosen) ? chooseDialog(chosen) : unseenDataDialog(chosen, '取消');
+      const { response } = await dialog.showMessageBox(parent, box);
+      return response === 0 ? undefined : { path: chosen, oldCopy: response === 2 };
+    }
     await dialog.showMessageBox(parent, { type: 'warning', title: '不能使用这个文件夹', message: reason });
   }
 }
@@ -430,7 +440,7 @@ async function chooseExistingRoot(parent: BrowserWindow): Promise<string | undef
  * 首次启动选数据目录：默认在安装目录旁边，选到安装目录或系统目录里时说明原因并重选。
  * 里面有和 PalDock 同名的文件夹、没有数据库时当场问：不问的话，启动时会当成数据丢了停下。他说就用这个，等于在这里从头开始。
  */
-async function pickDataRoot(): Promise<{ path: string; repair?: DataRepair } | undefined> {
+async function pickDataRoot(): Promise<{ path: string; repair?: DataRepair; oldCopy?: boolean } | undefined> {
   const installDir = installDirOf(app.getPath('exe'), app.isPackaged);
   const suggested = defaultDataRoot(installDir);
   for (;;) {
@@ -442,13 +452,18 @@ async function pickDataRoot(): Promise<{ path: string; repair?: DataRepair } | u
     });
     const chosen = picked.filePaths[0];
     if (picked.canceled || !chosen) return undefined;
-    const reason = rejectDataRoot(chosen, installDir);
+    const reason = isBackupFolder(chosen) ? BACKUP_PICKED : rejectDataRoot(chosen, installDir);
     if (reason) {
       await dialog.showMessageBox({ type: 'warning', title: '不能使用这个目录', message: reason });
       continue;
     }
     const used = usedFolderDialog(chosen);
-    if (!used) return { path: chosen };
+    if (!used) {
+      if (!hasDatabase(chosen) || openedHere(guardPath(), chosen)) return { path: chosen };
+      const { response } = await dialog.showMessageBox(unseenDataDialog(chosen, '换一个文件夹'));
+      if (response === 0) continue;
+      return { path: chosen, oldCopy: response === 2 };
+    }
     if ((await dialog.showMessageBox(used)).response === 1) return { path: chosen, repair: { kind: 'start_over', stamp: repairStamp(), seen: 'data_missing' } };
   }
 }

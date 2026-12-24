@@ -353,6 +353,33 @@ describe('从备份恢复以后', () => {
     expect(runtime.prompts).toHaveLength(1);
   });
 
+  it('第一次在这台电脑上打开一份旧数据：说接着用的照常接着做；说是旧备份的一样都不自动做，连着重启也一样', async () => {
+    await bindFeishu();
+    const ids = await seed();
+    copyFileSync(db(), backup());
+    // 换了一台电脑：桌面设置目录是新的，没有编号
+    rmSync(guardPath);
+    await start();
+    await until(() => runtime.prompts.some((p) => p.includes('做 running')) && titles().includes('旧卡片'), '搬过来的照常接着做');
+    expect(await call('restore.notice', {})).toBeNull();
+    await quit();
+
+    putBack();
+    rmSync(guardPath);
+    // 桌面记着他说的，直到打开成功：中间服务自己重启，会再带一次
+    for (const more of [{ oldCopy: true }, { oldCopy: true }, {}]) {
+      await start(more);
+      await pause(700);
+      quiet();
+      expect((await call('restore.notice', {}))!.lines[0]).toMatch(/^这份数据你说是旧备份，最后一条记录在 \d+ 月 \d+ 日/);
+      await quit();
+    }
+    await withStore((s) => {
+      expect(statuses(s, ids.taskId)).toMatchObject({ running: 'blocked', ready: 'blocked' });
+      expect(s.db.all(`SELECT 1 FROM deliveries WHERE matter_key LIKE 'restore:%'`)).toHaveLength(1);
+    });
+  });
+
   it('换进来以后没能打开（升级失败）：记着已经换过，再起还是记着；选换下来的那份就回去了，打开了才不记', async () => {
     const unopened = () => existsSync(join(dataRoot, 'restore-unopened.json'));
     const name = 'manual-2026-12-22T02-00-00-000Z';

@@ -18,9 +18,9 @@ const KEPT_IDS = 50;
  * 之后照常的那次中断就没有东西了，恢复程序不会把它们接着跑。
  * 写的事件不广播：这时还没有人连着，桌面连上来按事件号补；协调助手的游标直接推过去，不为它们叫醒。
  * lastRecordAt：刚打开时库里最后一条记录的时刻；from：从界面选了哪一份恢复的（那份备份的时刻），自己换的文件为空。
- * files：盘上找不到几个文件、选的那份和清单对不对得上，调用方看过传进来。
+ * seen：调用方看到的：盘上找不到几个文件、选的那份和清单对不对得上、是不是他说的旧备份。
  */
-export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: string | null, from: string | null = null, files: Pick<RestoreSummary, 'missingFiles' | 'altered'> = {}): RestoreRecord {
+export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: string | null, from: string | null = null, seen: Pick<RestoreSummary, 'missingFiles' | 'altered' | 'oldCopy'> = {}): RestoreRecord {
   const blocked = store.interruptActiveWork(RESTORED, 'data_restored').blockedSubtasks;
   // 上次没退干净的执行器锁着的目录照样锁着，停下以后不自动续做（P6-03）
   for (const { runId, lock } of store.runs.oldLocks()) store.runs.setOldLock(runId, { ...lock, resume: false });
@@ -53,7 +53,7 @@ export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: stri
     buttons: queues.buttons,
     exceptions: queues.exceptions,
     inspections: queues.inspections,
-    ...files,
+    ...seen,
   });
   store.restores.skipEvents(REPLAY_LOOKBACK);
   return record;
@@ -194,7 +194,7 @@ function noticeLines(store: StorePort, s: RestoreSummary, at: Date): string[] {
   const dropped = [s.cards && `${s.cards} 张没发出的卡片作废了`, s.messages && `${s.messages} 句没处理完的话没有接着处理`].filter(Boolean).join('；');
   const voided = [s.approvals && `${s.approvals} 张等你批的审批`, s.gitOps && `${s.gitOps} 张等你确认的 Git 卡片`].filter(Boolean).join('、');
   return [
-    `${s.from ? `数据是从 ${whenText(new Date(s.from), at)} 的备份恢复的` : '这份数据和上次用的不是同一份'}${s.lastRecordAt ? `，最后一条记录在 ${whenText(new Date(s.lastRecordAt), at)}` : ''}。`,
+    `${s.from ? `数据是从 ${whenText(new Date(s.from), at)} 的备份恢复的` : s.oldCopy ? '这份数据你说是旧备份' : '这份数据和上次用的不是同一份'}${s.lastRecordAt ? `，最后一条记录在 ${whenText(new Date(s.lastRecordAt), at)}` : ''}。`,
     s.reminders && `有 ${s.reminders} 条提醒的时间已过，没有补发${named(s.todoIds.map((id) => store.todos.get(id)?.title), s.reminders)}。`,
     dropped && `${dropped}。`,
     s.steps && `${s.steps} 步计划里的活停下来等你选，没有自动接着做。续做会接着执行器那边现在的会话，那边可能比这份数据新。`,

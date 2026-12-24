@@ -1,7 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { writeDurable } from '@paldock/platform';
+import { dataRootKey, writeDurable } from '@paldock/platform';
 import type { Store } from '@paldock/storage-sqlite';
 import { z } from 'zod';
 
@@ -25,9 +24,6 @@ const SLOW_TRACK_MS = 100;
 /** user_version 是有符号 32 位；0 是从没写过的。 */
 const newBoot = () => randomInt(1, 2 ** 31 - 1);
 
-/** 同一个目录写法不同（末尾的斜杠、Windows 上的大小写）也是同一条记录，不然会当成第一次用、认不出换过。 */
-const keyOf = (dataRoot: string) => (process.platform === 'win32' ? resolve(dataRoot).toLowerCase() : resolve(dataRoot));
-
 function readGuard(file: string): Record<string, Entry> | 'unreadable' {
   try {
     return GuardFile.parse(JSON.parse(readFileSync(file, 'utf8')));
@@ -50,16 +46,19 @@ export class RestoreGuard {
     private readonly log: (message: string) => void,
     private readonly write: (path: string, text: string) => void = writeDurable,
   ) {
-    this.key = keyOf(dataRoot);
+    this.key = dataRootKey(dataRoot);
   }
 
-  /** 启动时认一次，返回是不是换过。没换过的当场换好新编号；换过的由 finish 处理，它做完之前各服务不能启动。 */
-  begin(): boolean {
+  /**
+   * 启动时认一次，返回是不是换过。没换过的当场换好新编号；换过的由 finish 处理，它做完之前各服务不能启动。
+   * oldCopy：第一次打开这个目录时他说「这是旧备份」。只在还没有编号时看，处理过一次以后就有编号了。
+   */
+  begin(oldCopy = false): boolean {
     const known = this.read();
     // 新建的空库（第一次用、在这里从头开始）没有要作废的
     if (known === 'unreadable' && this.head() > 0) return true;
     const entry = known === 'unreadable' ? undefined : known[this.key];
-    if (entry && this.head() > 0 && !this.same(entry)) return true;
+    if (this.head() > 0 && (entry ? !this.same(entry) : oldCopy)) return true;
     this.renew();
     return false;
   }
@@ -101,7 +100,7 @@ export class RestoreGuard {
   /** 在这里从头开始之前先忘掉这个目录的编号，再去挪文件：次序反过来断在中间，新建的空库会被当成换过。 */
   static forget(file: string, dataRoot: string, write: (path: string, text: string) => void = writeDurable): void {
     const known = readGuard(file);
-    const key = keyOf(dataRoot);
+    const key = dataRootKey(dataRoot);
     if (known !== 'unreadable' && !known[key]) return;
     const { [key]: _gone, ...rest } = known === 'unreadable' ? {} : known;
     write(file, JSON.stringify(rest));

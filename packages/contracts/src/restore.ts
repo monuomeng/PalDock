@@ -35,6 +35,8 @@ export const RestoreSummary = z.object({
   missingFiles: z.number().int().nonnegative().optional(),
   /** 选的那份备份和它自己的清单对不上：做完以后有人动过。 */
   altered: z.boolean().optional(),
+  /** 第一次在这台电脑上打开，他说这是旧备份。 */
+  oldCopy: z.boolean().optional(),
 });
 export type RestoreSummary = z.infer<typeof RestoreSummary>;
 

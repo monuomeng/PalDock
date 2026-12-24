@@ -1,9 +1,10 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { dataRootKey } from '@paldock/platform';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { readBootstrap, writeBootstrap } from './bootstrap.js';
-import { afterAttempt, chooseDialog, latestBackup, recoveryView, rejectExistingRoot, repairStamp, startOverDialog, startOverStamp, usedFolderDialog, type Attempt, type Stop } from './recovery.js';
+import { openedHere, readBootstrap, writeBootstrap } from './bootstrap.js';
+import { afterAttempt, chooseDialog, latestBackup, recoveryView, rejectExistingRoot, repairStamp, startOverDialog, startOverStamp, unseenDataDialog, usedFolderDialog, type Attempt, type Stop } from './recovery.js';
 
 let dir: string;
 beforeEach(() => (dir = mkdtempSync(join(tmpdir(), 'paldock-recovery-'))));
@@ -237,6 +238,26 @@ describe('第一次选数据文件夹', () => {
   });
 });
 
+describe('没在这台电脑上打开过的数据', () => {
+  it('问是接着用还是旧备份：写明在哪、什么时候改的、两种各会怎样；默认是不用它', () => {
+    writeFileSync(join(dir, 'paldock.db'), 'x');
+    utimesSync(join(dir, 'paldock.db'), new Date('2026-11-01T12:00:00'), new Date('2026-11-01T12:00:00'));
+    const box = unseenDataDialog(dir, '换一个文件夹');
+    expect(box).toMatchObject({ defaultId: 0, cancelId: 0, buttons: ['换一个文件夹', '搬过来接着用', '这是旧备份'] });
+    for (const part of [dir, '2026年11月1日', '错过的提醒会补上', '都不会自己动', '拿不准就选']) expect(box.detail).toContain(part);
+  });
+
+  it('打开过没有：看编号文件里有没有这个目录；没有这个文件是没打开过，读不懂的不问', () => {
+    const guard = join(dir, 'restore-guard.json');
+    expect(openedHere(guard, dir)).toBe(false);
+    writeFileSync(guard, JSON.stringify({ [dataRootKey(join(dir, '别处'))]: {} }));
+    expect(openedHere(guard, dir)).toBe(false);
+    expect(openedHere(guard, `${join(dir, '别处')}/`)).toBe(true);
+    writeFileSync(guard, '{');
+    expect(openedHere(guard, dir)).toBe(true);
+  });
+});
+
 describe('bootstrap.json', () => {
   it('旧版本写的只有目录也读得懂；写完不留临时文件；坏的算没选过', () => {
     const path = join(dir, 'user', 'bootstrap.json');
@@ -248,6 +269,8 @@ describe('bootstrap.json', () => {
     expect((JSON.parse(readFileSync(path, 'utf8')) as { dataRoot: string }).dataRoot).toBe('D:/data');
     writeFileSync(path, '{"dataRoot":"D:/old"}');
     expect(readBootstrap(path)).toEqual({ dataRoot: 'D:/old' });
+    writeBootstrap(path, { dataRoot: 'D:/old', oldCopy: true });
+    expect(readBootstrap(path)).toEqual({ dataRoot: 'D:/old', oldCopy: true });
     for (const bad of ['', '{', '{}', '{"dataRoot":""}']) {
       writeFileSync(path, bad);
       expect(readBootstrap(path)).toBeUndefined();

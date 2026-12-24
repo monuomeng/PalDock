@@ -82,6 +82,8 @@ export const ParentToService = z.discriminatedUnion('type', [
     restoreGuardPath: z.string().min(1).optional(),
     /** 桌面记着这个数据目录成功打开过：库不见了就停下来说，不新建空的。 */
     openedBefore: z.boolean().optional(),
+    /** 桌面没见过的一份旧数据，他说「这是旧备份」：按恢复处理，欠着的事不自己跑。处理过一次以后再带也不会重来。 */
+    oldCopy: z.boolean().optional(),
     /** 恢复页上他点的那一步：只重建搜索索引，或者在这里从头开始。先照常检查，确实是那种情况才动手。只在他点的那次启动带，自动重启不带。 */
     repair: DataRepair.optional(),
     /** 他选了一份备份要恢复：打开数据库之前先换文件。只在那次启动带，自动重启不带。 */

@@ -81,3 +81,6 @@ export function systemDirectories(env: NodeJS.ProcessEnv = process.env): string[
 export function isSystemDirectory(path: string, env: NodeJS.ProcessEnv = process.env): boolean {
   return systemDirectories(env).some((dir) => isInside(dir, path));
 }
+
+/** 按数据目录记东西时用的键：同一个目录写法不同（末尾的斜杠、Windows 上的大小写）也是同一条。 */
+export const dataRootKey = (dataRoot: string): string => (process.platform === 'win32' ? resolve(dataRoot).toLowerCase() : resolve(dataRoot));
