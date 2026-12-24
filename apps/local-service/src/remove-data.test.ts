@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { acquirePidLock } from '@paldock/platform';
+import { LOCK_FILE } from '@paldock/platform';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { credentialNames, removeData, surveyData } from './remove-data.js';
 
@@ -96,9 +96,9 @@ describe('卸载时一起删数据', () => {
 
   it('另一个 PalDock 正用着：一样都不删', async () => {
     const survey = await surveyData(root);
-    // 测试进程的父进程还活着，拿它当占着的那个
-    const lock = acquirePidLock(root, process.ppid);
-    expect(lock.acquired).toBe(true);
+    // 测试进程的父进程还活着，拿它当占着的那个。只写进程号（旧版本的写法）：带上启动时间的话，写的是测试进程自己的，
+    // 整套跑到一分钟以后和父进程对不上，会被当成号让别的程序占了
+    writeFileSync(join(root, LOCK_FILE), String(process.ppid));
     expect(await removeData(root, survey)).toEqual({ done: false });
     expect(await kinds()).toMatchObject({ 'paldock.db': 'database', memory: 'memory', logs: 'logs' });
   });
