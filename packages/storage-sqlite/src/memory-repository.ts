@@ -39,6 +39,8 @@ const SQL = {
   insertOp: `INSERT INTO memory_ops (op_id, memory_id, workspace_id, op, payload, state, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
   // 走 memory_ops_pending（条件逐字一致）
   pendingOps: `SELECT ${OP} FROM memory_ops WHERE workspace_id = ? AND state = 'pending' ORDER BY seq`,
+  // 走 memory_ops_pending；正文摘要清掉：他再说一遍要能另记
+  holdWrites: `UPDATE memory_ops SET payload = json_set(payload, '$.held', json('true')) WHERE state = 'pending' AND op <> 'forget' RETURNING memory_id AS id`,
   pendingWorkspaces: `SELECT DISTINCT workspace_id AS workspaceId FROM memory_ops WHERE state = 'pending'`,
   finishOp: `UPDATE memory_ops SET state = ?2, payload = NULL, done_at = ?3, attempts = attempts + 1 WHERE seq = ?1`,
   // 没发出去的（unavailable）不算试过
@@ -153,6 +155,10 @@ export class MemoryRepository implements MemoryStorePort {
 
   pendingOps(workspaceId: string): MemoryOpRecord[] {
     return this.db.all<OpRow>(SQL.pendingOps, workspaceId).map(toOp);
+  }
+
+  holdWrites(): void {
+    this.db.transaction(() => this.db.all<{ id: string }>(SQL.holdWrites).forEach(({ id }) => this.db.run(SQL.clearTextHash, id)));
   }
 
   pendingWorkspaces(): string[] {

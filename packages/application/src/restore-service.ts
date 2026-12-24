@@ -33,6 +33,7 @@ export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: stri
   for (const q of store.questions.allOpen()) store.questions.close(q.id, q.version, 'void', ASK_AGAIN, q.items.map((i) => i.ref));
   dropMentions(store);
   store.briefs.dropOpen();
+  store.memory.holdWrites();
   const focus = store.focus.current();
   if (focus && Date.parse(focus.until) <= now.getTime()) store.focus.clear();
   const messages = queues.wakes.filter((w) => w.byUser);

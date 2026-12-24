@@ -46,10 +46,12 @@ export type NewMemoryItem = Pick<MemoryItemRecord, 'id' | 'workspaceId' | 'kind'
 export const MEMORY_OPS = ['remember', 'correct', 'forget'] as const;
 export type MemoryOpKind = (typeof MEMORY_OPS)[number];
 
-/** 队列里一步的内容：remember / correct 带正文和种类（correct 另带被顶掉的那条），forget 带要删的几条。做完的一步 payload 清空。 */
+/**
+ * 队列里一步的内容：remember / correct 带正文和种类（correct 另带被顶掉的那条），forget 带要删的几条。做完的一步 payload 清空。
+ * held：数据从备份恢复过，这一步是备份那时排着的，后来忘掉没有不知道，不能照写。 */
 export type MemoryOpPayload =
-  | { op: 'remember'; text: string; kind: MemoryKind }
-  | { op: 'correct'; text: string; kind: MemoryKind; oldMemoryId: string }
+  | { op: 'remember'; text: string; kind: MemoryKind; held?: true }
+  | { op: 'correct'; text: string; kind: MemoryKind; oldMemoryId: string; held?: true }
   | { op: 'forget'; memoryIds: string[] };
 
 export interface MemoryOpRecord {
@@ -105,6 +107,8 @@ export interface MemoryStorePort {
   // ---- 待写队列 ----
   /** 这个项目还没做的，按 seq。 */
   pendingOps(workspaceId: string): MemoryOpRecord[];
+  /** 从备份恢复以后：排着的记住、改口都标上 held（忘掉照做）。 */
+  holdWrites(): void;
   /** 有没做完的队列的项目。 */
   pendingWorkspaces(): string[];
   /** 这一步做完（done / dropped）：payload 清空；失败只记次数和原因（原因不带正文）。 */

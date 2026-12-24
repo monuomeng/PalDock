@@ -103,6 +103,8 @@ export class MemoryService {
    * 结果不知道（超时被杀、进程崩）按可能写进去了处理：不再重写，后面那步忘掉一定到垫片，以垫片列出来的为准。
    */
   private readonly dropIfUnwritten = new Set<number>();
+  /** 恢复之前排着、没有写的（每个项目几条）：队列走完时说一句。 */
+  private readonly notWritten = new Map<string, number>();
   /** 问过垫片是好的、只剩最后一次的那几步（重启后没有了，多试一次）。 */
   private readonly lastTry = new Set<number>();
   /** 正在清掉记忆的项目：队列停着，不收新的写入。 */
@@ -231,7 +233,7 @@ export class MemoryService {
     if (reason) return { unavailable: reason };
     const rows = this.store.memory.itemsOf(workspaceId).filter((r) => !this.store.memory.isTombstoned(r.id));
     if (rows.length === 0) return { items: [] };
-    const queued = new Map(this.store.memory.pendingOps(workspaceId).flatMap((op) => (op.payload && op.payload.op !== 'forget' ? [[op.memoryId, op.payload.text] as const] : [])));
+    const queued = new Map(this.store.memory.pendingOps(workspaceId).flatMap((op) => (op.payload && op.payload.op !== 'forget' && !op.payload.held ? [[op.memoryId, op.payload.text] as const] : [])));
     const written = rows.some((r) => r.status !== 'pending') ? await this.deps.engine.call('list', { project: workspaceId }) : ({ ok: true, result: { items: [] } } as MemoryEngineReply);
     if (!written.ok) return { unavailable: MEMORY_UNREADABLE };
     const texts = new Map(((written.result.items as { mem_id: string; text: string }[]) ?? []).map((i) => [i.mem_id, i.text]));
@@ -325,7 +327,10 @@ export class MemoryService {
     for (;;) {
       if (this.stopping || this.clearing.has(workspaceId)) return false;
       const op = this.store.memory.pendingOps(workspaceId)[0];
-      if (!op) return true;
+      if (!op) {
+        this.tellNotWritten(workspaceId);
+        return true;
+      }
       this.inFlight.set(workspaceId, op.seq);
       if (!(await this.apply(op))) return false;
     }
@@ -335,6 +340,7 @@ export class MemoryService {
   private async apply(op: MemoryOpRecord): Promise<boolean> {
     const payload = op.payload;
     if (!payload) return this.finish(op, 'dropped', []);
+    if (payload.op !== 'forget' && payload.held) return this.applyHeld(op);
     if (op.attempts >= OP_TRIES) {
       const settled = await this.settle(op, payload);
       if (settled !== 'try') return settled;
@@ -356,6 +362,31 @@ export class MemoryService {
     }
     const events = item?.status === 'pending' ? this.store.memory.setStatus(op.memoryId, 'active').events : [];
     return this.finish(op, 'done', events);
+  }
+
+  /**
+   * 数据从备份恢复过，这一步是备份那时排着的：后来可能写进去了，也可能忘掉了、整个项目清掉了（做过的编号跟着库文件没了）。
+   * 垫片里有的算写好；没有的不写，免得把忘掉的写回来。
+   */
+  private async applyHeld(op: MemoryOpRecord): Promise<boolean> {
+    const listed = await this.deps.engine.call('list', { project: op.workspaceId });
+    if (!listed.ok) return this.failed(op, 'unavailable');
+    const found = (listed.result.items as { mem_id: string; state: string }[]).find((i) => i.mem_id === op.memoryId);
+    if (found) return this.finish(op, 'done', this.store.memory.getItem(op.memoryId) ? this.store.memory.setStatus(op.memoryId, found.state === 'current' ? 'active' : 'superseded').events : []);
+    this.store.audit.append('host', `memory.${op.op}`, op.memoryId, 'held:not_written');
+    const events = [...this.dropped(op), ...this.store.memory.removeItems([op.memoryId], true)];
+    this.notWritten.set(op.workspaceId, (this.notWritten.get(op.workspaceId) ?? 0) + 1);
+    this.publish(events);
+    return true;
+  }
+
+  /** 恢复之前排着、没有写的：在这个项目最近的对话里说一句。不带正文（可能正是他忘掉的那条），不发到手机。 */
+  private tellNotWritten(workspaceId: string): void {
+    const count = this.notWritten.get(workspaceId);
+    this.notWritten.delete(workspaceId);
+    const sessionId = count && this.store.coordinator.mainSessions(workspaceId).at(-1)?.sessionId;
+    if (!sessionId) return;
+    this.publish(this.store.messages.append(sessionId, 'system', `备份那时有 ${count} 条话排着要记进项目记忆，不确定你后来忘掉没有，没有记。还要的话再说一次。`, null, null, null, 'paldock').events);
   }
 
   /**
